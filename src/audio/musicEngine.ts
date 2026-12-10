@@ -1,14 +1,17 @@
 import type { SimPhase, TidebringerId } from '../sim/types.ts';
-import type {
-  AudioBufferLike,
-  AudioBufferSourceNodeLike,
-  AudioContextLike,
-  AudioNodeLike,
-  AudioParamLike,
-  AudioToneShape,
-  BiquadFilterNodeLike,
-  GainNodeLike,
-  OscillatorNodeLike,
+import {
+  MAX_SPATIAL_PAN,
+  SPATIAL_PAN_DEADZONE,
+  type AudioBufferLike,
+  type AudioBufferSourceNodeLike,
+  type AudioContextLike,
+  type AudioNodeLike,
+  type AudioParamLike,
+  type AudioToneShape,
+  type BiquadFilterNodeLike,
+  type GainNodeLike,
+  type OscillatorNodeLike,
+  type StereoPannerNodeLike,
 } from './types.ts';
 
 export const MAX_MUSIC_VOICES = 8;
@@ -56,11 +59,13 @@ export interface MusicTelemetrySnapshot {
   readonly musicEnabled: boolean;
   readonly activeMusicVoices: number;
   readonly duckGain: number;
+  readonly spatialPanEnabled?: boolean;
 }
 
 export interface ProceduralMusicEngineOptions {
   readonly musicVolume?: number | undefined;
   readonly musicEnabled?: boolean | undefined;
+  readonly spatialPanEnabled?: boolean | undefined;
   readonly seed?: number | undefined;
 }
 
@@ -70,6 +75,7 @@ interface ActiveMusicVoice {
   readonly source: OscillatorNodeLike | AudioBufferSourceNodeLike;
   readonly filter: BiquadFilterNodeLike | null;
   readonly gain: GainNodeLike;
+  readonly panner: StereoPannerNodeLike | null;
   readonly priority: MusicVoicePriority;
   readonly startedAtSec: number;
   readonly peakGain: number;
@@ -105,6 +111,15 @@ const DAWN_D3_HZ = 146.83;
 const DAWN_A3_HZ = 220.0;
 const DAWN_D4_HZ = 293.66;
 const DAWN_FS4_HZ = 369.99;
+const STEREO_MIN_OSC_HZ = 180;
+const HAT_PAN_WIDTH = 0.22;
+const DAWN_CHORD_PANS = new Float64Array([-0.28, -0.09, 0.09, 0.28]);
+const BOSS_STEREO_SWEEP_PANS = new Float64Array([
+  -0.36, -0.27, -0.18, -0.09,
+  0.09, 0.18, 0.27, 0.36,
+  0.36, 0.27, 0.18, 0.09,
+  -0.09, -0.18, -0.27, -0.36,
+]);
 
 // Precomputed semitone frequency ratios for offsets -24..+36 (zero Math.pow in hot loop).
 const SEMITONE_TABLE_OFFSET = 24;
@@ -429,6 +444,31 @@ function sanitizeVoiceStartTime(startTime: number): number {
   return startTime > MAX_SAFE_VOICE_START_SEC ? MAX_SAFE_VOICE_START_SEC : startTime;
 }
 
+function sanitizeVoicePan(pan: number | undefined): number {
+  if (pan === undefined || !Number.isFinite(pan)) {
+    return 0;
+  }
+  const clamped =
+    pan <= -MAX_SPATIAL_PAN ? -MAX_SPATIAL_PAN : pan >= MAX_SPATIAL_PAN ? MAX_SPATIAL_PAN : pan;
+  if (Math.abs(clamped) < SPATIAL_PAN_DEADZONE) {
+    return 0;
+  }
+  return clamped;
+}
+
+function resolveBossSweepPan(step: number): number {
+  const len = BOSS_STEREO_SWEEP_PANS.length;
+  const idx = ((step % len) + len) % len;
+  return BOSS_STEREO_SWEEP_PANS[idx] ?? 0;
+}
+
+function disconnectVoiceNodes(voice: ActiveMusicVoice): void {
+  safeDisconnect(voice.source);
+  safeDisconnect(voice.filter);
+  safeDisconnect(voice.gain);
+  safeDisconnect(voice.panner);
+}
+
 function safeDisconnect(node: AudioNodeLike | null | undefined): void {
   if (!node) {
     return;
@@ -468,6 +508,7 @@ export class ProceduralMusicEngine {
 
   private musicVolume: number;
   private musicEnabled: boolean;
+  private spatialPanEnabled = true;
   private disposed = false;
 
   // Lazily created audio subgraph references
@@ -551,6 +592,7 @@ export class ProceduralMusicEngine {
       DEFAULT_MUSIC_VOLUME,
     );
     this.musicEnabled = Boolean(opts?.musicEnabled ?? true);
+    this.spatialPanEnabled = Boolean(opts?.spatialPanEnabled ?? true);
   }
 
   isGraphInitialized(): boolean {
@@ -663,6 +705,14 @@ export class ProceduralMusicEngine {
 
   isEnabled(): boolean {
     return this.musicEnabled;
+  }
+
+  setSpatialPanEnabled(enabled: boolean): void {
+    this.spatialPanEnabled = Boolean(enabled);
+  }
+
+  isSpatialPanEnabled(): boolean {
+    return this.spatialPanEnabled;
   }
 
   suspend(nowSec: number): void {
@@ -918,6 +968,22 @@ export class ProceduralMusicEngine {
       this.ctx !== null &&
       this.ctx.state === 'running' &&
       this.playing;
+
+    if (initialized) {
+      return {
+        initialized,
+        playing: isPlaying,
+        mode: this.currentMode,
+        bossId: this.currentBossId,
+        bossForm: this.currentBossForm,
+        bpm: this.currentBpm,
+        musicVolume: this.musicVolume,
+        musicEnabled: this.musicEnabled,
+        activeMusicVoices: this.activeVoices.length,
+        duckGain: this.sampleDuckGain(now),
+        spatialPanEnabled: this.spatialPanEnabled,
+      };
+    }
 
     return {
       initialized,
@@ -1623,7 +1689,8 @@ export class ProceduralMusicEngine {
     if (shimmerSemi !== REST) {
       const octaveLift = (bar & 1) === 1 ? 7 : 0;
       const hz = semitoneHz(COMBAT_ROOT_HZ, shimmerSemi + octaveLift);
-      this.spawnToneVoice('triangle', hz, undefined, time, stepDur * 3.8, 0.05, 0.12, 0.044, 2);
+      const shimmerPan = step === 4 ? -0.24 : 0.24;
+      this.spawnToneVoice('triangle', hz, undefined, time, stepDur * 3.8, 0.05, 0.12, 0.044, 2, shimmerPan);
     }
   }
 
@@ -1652,7 +1719,8 @@ export class ProceduralMusicEngine {
 
     const hatVel = COMBAT_HAT_L1[step] ?? 0;
     if (hatVel > 0) {
-      this.spawnNoiseVoice('white', time, 0.032, 0.002, hatVel * 0.048, 'highpass', 6800, 7400, 0.9, 1);
+      const hatPan = ((step >> 2) & 1) === 0 ? -HAT_PAN_WIDTH : HAT_PAN_WIDTH;
+      this.spawnNoiseVoice('white', time, 0.032, 0.002, hatVel * 0.048, 'highpass', 6800, 7400, 0.9, 1, hatPan);
     }
 
     // Layer 2: Mid-bass D Phrygian riff + industrial snare accent (intensity >= 0.35 or tide >= 6)
@@ -1715,7 +1783,8 @@ export class ProceduralMusicEngine {
 
       const l3Hat = COMBAT_HAT_L3[step] ?? 0;
       if (l3Hat > 0) {
-        this.spawnNoiseVoice('white', time, 0.026, 0.002, l3Hat * 0.036, 'highpass', 7800, undefined, 1.0, 1);
+        const l3HatPan = ((step >> 1) & 1) === 0 ? -HAT_PAN_WIDTH : HAT_PAN_WIDTH;
+        this.spawnNoiseVoice('white', time, 0.026, 0.002, l3Hat * 0.036, 'highpass', 7800, undefined, 1.0, 1, l3HatPan);
       }
     }
   }
@@ -1793,7 +1862,8 @@ export class ProceduralMusicEngine {
       }
       const clank = IRON_F1_CLANK[step] ?? 0;
       if (clank > 0) {
-        this.spawnNoiseVoice('white', time, 0.075, 0.002, clank * 0.07, 'bandpass', 1850, 1250, 3.2, 2);
+        const clankPan = step === 4 ? -HAT_PAN_WIDTH : HAT_PAN_WIDTH;
+        this.spawnNoiseVoice('white', time, 0.075, 0.002, clank * 0.07, 'bandpass', 1850, 1250, 3.2, 2, clankPan);
       }
       return;
     }
@@ -1809,7 +1879,19 @@ export class ProceduralMusicEngine {
       }
       const clank = IRON_F2_CLANK[step] ?? 0;
       if (clank > 0) {
-        this.spawnNoiseVoice('white', time, 0.062, 0.002, clank * 0.072, 'bandpass', 2100, 1380, 3.6, 2);
+        this.spawnNoiseVoice(
+          'white',
+          time,
+          0.062,
+          0.002,
+          clank * 0.072,
+          'bandpass',
+          2100,
+          1380,
+          3.6,
+          2,
+          resolveBossSweepPan(step),
+        );
       }
       return;
     }
@@ -1829,7 +1911,19 @@ export class ProceduralMusicEngine {
     }
     const clank = IRON_F3_CLANK[step] ?? 0;
     if (clank > 0) {
-      this.spawnNoiseVoice('white', time, 0.052, 0.002, clank * 0.072, 'bandpass', 2350, 1500, 3.8, 1);
+      this.spawnNoiseVoice(
+        'white',
+        time,
+        0.052,
+        0.002,
+        clank * 0.072,
+        'bandpass',
+        2350,
+        1500,
+        3.8,
+        1,
+        resolveBossSweepPan(step),
+      );
     }
   }
 
@@ -1850,9 +1944,11 @@ export class ProceduralMusicEngine {
       }
       const arp = VEIL_F1_ARP[step] ?? REST;
       if (arp !== REST) {
+        const arpHz = semitoneHz(root, arp + barTurnaround);
+        const arpPan = arpHz >= STEREO_MIN_OSC_HZ ? resolveBossSweepPan(step) : 0;
         this.spawnFilteredToneVoice(
           'triangle',
-          semitoneHz(root, arp + barTurnaround),
+          arpHz,
           undefined,
           time,
           stepDur * 1.45,
@@ -1864,6 +1960,7 @@ export class ProceduralMusicEngine {
           980,
           2.6,
           3,
+          arpPan,
         );
       }
       const kick = VEIL_F1_KICK[step] ?? 0;
@@ -1880,9 +1977,11 @@ export class ProceduralMusicEngine {
       }
       const arp = VEIL_F2_ARP[step] ?? REST;
       if (arp !== REST) {
+        const arpHz = semitoneHz(root, arp);
+        const arpPan = arpHz >= STEREO_MIN_OSC_HZ ? resolveBossSweepPan(step) : 0;
         this.spawnFilteredToneVoice(
           'triangle',
-          semitoneHz(root, arp),
+          arpHz,
           undefined,
           time,
           stepDur * 0.92,
@@ -1894,6 +1993,7 @@ export class ProceduralMusicEngine {
           1200,
           3.0,
           3,
+          arpPan,
         );
       }
       const kick = VEIL_F2_KICK[step] ?? 0;
@@ -1902,7 +2002,8 @@ export class ProceduralMusicEngine {
       }
       const tick = VEIL_F2_TICK[step] ?? 0;
       if (tick > 0) {
-        this.spawnNoiseVoice('white', time, 0.034, 0.002, tick * 0.052, 'highpass', 5600, 7200, 1.5, 1);
+        const tickPan = ((step >> 1) & 1) === 0 ? -HAT_PAN_WIDTH : HAT_PAN_WIDTH;
+        this.spawnNoiseVoice('white', time, 0.034, 0.002, tick * 0.052, 'highpass', 5600, 7200, 1.5, 1, tickPan);
       }
       return;
     }
@@ -1914,7 +2015,9 @@ export class ProceduralMusicEngine {
     }
     const arp = VEIL_F3_ARP[step] ?? REST;
     if (arp !== REST) {
-      this.spawnToneVoice('triangle', semitoneHz(root, arp), undefined, time, stepDur * 0.78, 0.003, 0.01, 0.066, 3);
+      const arpHz = semitoneHz(root, arp);
+      const arpPan = arpHz >= STEREO_MIN_OSC_HZ ? resolveBossSweepPan(step) : 0;
+      this.spawnToneVoice('triangle', arpHz, undefined, time, stepDur * 0.78, 0.003, 0.01, 0.066, 3, arpPan);
     }
     const kick = VEIL_F3_KICK[step] ?? 0;
     if (kick > 0) {
@@ -1922,7 +2025,8 @@ export class ProceduralMusicEngine {
     }
     const tick = VEIL_F3_TICK[step] ?? 0;
     if (tick > 0) {
-      this.spawnNoiseVoice('white', time, 0.03, 0.002, tick * 0.054, 'highpass', 6400, 8200, 1.4, 1);
+      const tickPan = ((step >> 2) & 1) === 0 ? -HAT_PAN_WIDTH : HAT_PAN_WIDTH;
+      this.spawnNoiseVoice('white', time, 0.03, 0.002, tick * 0.054, 'highpass', 6400, 8200, 1.4, 1, tickPan);
     }
   }
 
@@ -1970,7 +2074,19 @@ export class ProceduralMusicEngine {
       }
       const snap = BREACH_F2_SNAP[step] ?? 0;
       if (snap > 0) {
-        this.spawnNoiseVoice('pink', time, 0.048, 0.002, snap * 0.068, 'bandpass', 1800, 950, 1.8, 1);
+        this.spawnNoiseVoice(
+          'pink',
+          time,
+          0.048,
+          0.002,
+          snap * 0.068,
+          'bandpass',
+          1800,
+          950,
+          1.8,
+          1,
+          resolveBossSweepPan(step),
+        );
       }
       return;
     }
@@ -2005,7 +2121,19 @@ export class ProceduralMusicEngine {
     }
     const snap = BREACH_F3_SNAP[step] ?? 0;
     if (snap > 0) {
-      this.spawnNoiseVoice('white', time, 0.036, 0.002, snap * 0.062, 'bandpass', 2400, 1100, 1.6, 1);
+      this.spawnNoiseVoice(
+        'white',
+        time,
+        0.036,
+        0.002,
+        snap * 0.062,
+        'bandpass',
+        2400,
+        1100,
+        1.6,
+        1,
+        resolveBossSweepPan(step),
+      );
     }
   }
 
@@ -2089,12 +2217,15 @@ export class ProceduralMusicEngine {
       this.spawnToneVoice('sawtooth', fifthHz, undefined, time, stepDur * 1.9, 0.014, 0.05, 0.064, 3);
       if (step === 0 || step === 12) {
         const thirdHz = semitoneHz(rootD1, brass + 15);
-        this.spawnToneVoice('triangle', thirdHz, undefined, time, stepDur * 1.7, 0.014, 0.04, 0.052, 2);
+        const thirdPan = thirdHz >= STEREO_MIN_OSC_HZ ? 0.28 : 0;
+        this.spawnToneVoice('triangle', thirdHz, undefined, time, stepDur * 1.7, 0.014, 0.04, 0.052, 2, thirdPan);
       }
     }
     const arp = ASHEN_F3_ARP[step] ?? REST;
     if (arp !== REST) {
-      this.spawnToneVoice('sawtooth', semitoneHz(rootD1, arp), undefined, time, stepDur * 0.72, 0.003, 0.01, 0.058, 2);
+      const arpHz = semitoneHz(rootD1, arp);
+      const arpPan = arpHz >= STEREO_MIN_OSC_HZ ? resolveBossSweepPan(step) : 0;
+      this.spawnToneVoice('sawtooth', arpHz, undefined, time, stepDur * 0.72, 0.003, 0.01, 0.058, 2, arpPan);
     }
     const kick = ASHEN_F3_KICK[step] ?? 0;
     if (kick > 0) {
@@ -2102,19 +2233,20 @@ export class ProceduralMusicEngine {
     }
     const hat = ASHEN_F3_HAT[step] ?? 0;
     if (hat > 0) {
-      this.spawnNoiseVoice('white', time, 0.028, 0.002, hat * 0.05, 'highpass', 7200, 8800, 1.1, 1);
+      const hatPan = step === 1 || step === 7 || step === 13 ? -HAT_PAN_WIDTH : HAT_PAN_WIDTH;
+      this.spawnNoiseVoice('white', time, 0.028, 0.002, hat * 0.05, 'highpass', 7200, 8800, 1.1, 1, hatPan);
     }
   }
 
   private scheduleDawnPadStep(step: number, _bar: number, time: number, stepDur: number): void {
     // Warm D-major dawn resolution harmonic pad: D3 146.83 / A3 220 / D4 293.66 / F#4 369.99 Hz
     if (step === 0) {
-      this.spawnToneVoice('sine', DAWN_D3_HZ, undefined, time, stepDur * 13.5, 0.18, 0.55, 0.078, 4);
-      this.spawnToneVoice('triangle', DAWN_A3_HZ, undefined, time, stepDur * 13.0, 0.22, 0.5, 0.062, 3);
+      this.spawnToneVoice('sine', DAWN_D3_HZ, undefined, time, stepDur * 13.5, 0.18, 0.55, 0.078, 4, DAWN_CHORD_PANS[0]);
+      this.spawnToneVoice('triangle', DAWN_A3_HZ, undefined, time, stepDur * 13.0, 0.22, 0.5, 0.062, 3, DAWN_CHORD_PANS[1]);
     } else if (step === 4) {
-      this.spawnToneVoice('triangle', DAWN_D4_HZ, undefined, time, stepDur * 10.5, 0.16, 0.35, 0.058, 3);
+      this.spawnToneVoice('triangle', DAWN_D4_HZ, undefined, time, stepDur * 10.5, 0.16, 0.35, 0.058, 3, DAWN_CHORD_PANS[2]);
     } else if (step === 8) {
-      this.spawnToneVoice('sine', DAWN_FS4_HZ, undefined, time, stepDur * 8.5, 0.14, 0.3, 0.052, 2);
+      this.spawnToneVoice('sine', DAWN_FS4_HZ, undefined, time, stepDur * 8.5, 0.14, 0.3, 0.052, 2, DAWN_CHORD_PANS[3]);
     }
   }
 
@@ -2123,13 +2255,14 @@ export class ProceduralMusicEngine {
       const baseHz = DAWN_PAD_HZ[0] ?? DAWN_D3_HZ;
       const fifthHz = DAWN_PAD_HZ[1] ?? DAWN_A3_HZ;
       this.spawnToneVoice('sine', baseHz, undefined, time, stepDur * 13.0, 0.16, 0.5, 0.074, 4);
-      this.spawnToneVoice('triangle', fifthHz, undefined, time, stepDur * 12.0, 0.2, 0.45, 0.056, 3);
+      this.spawnToneVoice('triangle', fifthHz, undefined, time, stepDur * 12.0, 0.2, 0.45, 0.056, 3, DAWN_CHORD_PANS[1]);
     } else if (step === 6) {
-      this.spawnToneVoice('triangle', DAWN_FS4_HZ, undefined, time, stepDur * 8.0, 0.12, 0.25, 0.048, 2);
+      this.spawnToneVoice('triangle', DAWN_FS4_HZ, undefined, time, stepDur * 8.0, 0.12, 0.25, 0.048, 2, DAWN_CHORD_PANS[2]);
     } else if (step === 12) {
       const chimeIdx = bar % VICTORY_CHIME_HZ.length;
       const chimeHz = VICTORY_CHIME_HZ[chimeIdx] ?? DAWN_D4_HZ;
-      this.spawnToneVoice('sine', chimeHz, undefined, time, stepDur * 5.0, 0.05, 0.12, 0.044, 2);
+      const chimePan = DAWN_CHORD_PANS[chimeIdx] ?? 0;
+      this.spawnToneVoice('sine', chimeHz, undefined, time, stepDur * 5.0, 0.05, 0.12, 0.044, 2, chimePan);
     }
   }
 
@@ -2141,7 +2274,8 @@ export class ProceduralMusicEngine {
       const dur = DEFEAT_PAD_DURS[i] ?? 1.8;
       const gain = DEFEAT_PAD_GAINS[i] ?? 0.068;
       const shape: AudioToneShape = i < 2 ? 'triangle' : 'sine';
-      this.spawnToneVoice(shape, hz, undefined, baseTime + offset, dur, 0.14, 0.25, gain, 4);
+      const pan = i === 0 ? -0.28 : i === 1 ? 0.28 : 0;
+      this.spawnToneVoice(shape, hz, undefined, baseTime + offset, dur, 0.14, 0.25, gain, 4, pan);
     }
   }
 
@@ -2159,6 +2293,37 @@ export class ProceduralMusicEngine {
     this.spawnToneVoice('sine', startHz, endHz, startTime, durationSec, 0.002, 0, peakGain, 3);
   }
 
+  private connectVoiceWithOptionalPan(
+    ctx: AudioContextLike,
+    gainNode: GainNodeLike,
+    dest: AudioNodeLike,
+    safeStart: number,
+    pan: number | undefined,
+  ): StereoPannerNodeLike | null {
+    const clampedPan = this.spatialPanEnabled ? sanitizeVoicePan(pan) : 0;
+    if (clampedPan !== 0 && typeof ctx.createStereoPanner === 'function') {
+      let panner: StereoPannerNodeLike | null = null;
+      let gainWired = false;
+      try {
+        panner = ctx.createStereoPanner();
+        panner.pan.value = clampedPan;
+        panner.pan.setValueAtTime(clampedPan, safeStart);
+        gainNode.connect(panner);
+        gainWired = true;
+        panner.connect(dest);
+        return panner;
+      } catch {
+        // Fallback to direct mono bus wiring if StereoPanner creation or connection fails.
+        if (gainWired) {
+          safeDisconnect(gainNode);
+        }
+        safeDisconnect(panner);
+      }
+    }
+    gainNode.connect(dest);
+    return null;
+  }
+
   private spawnToneVoice(
     shape: AudioToneShape,
     startHz: number,
@@ -2169,6 +2334,7 @@ export class ProceduralMusicEngine {
     sustainSec: number,
     peakGain: number,
     priority: MusicVoicePriority,
+    pan?: number,
   ): void {
     const ctx = this.ctx;
     const dest = this.musicFilter;
@@ -2184,6 +2350,7 @@ export class ProceduralMusicEngine {
     const safeStart = sanitizeVoiceStartTime(startTime);
     let osc: OscillatorNodeLike | null = null;
     let gainNode: GainNodeLike | null = null;
+    let panner: StereoPannerNodeLike | null = null;
     let started = false;
 
     try {
@@ -2203,7 +2370,7 @@ export class ProceduralMusicEngine {
       );
 
       osc.connect(gainNode);
-      gainNode.connect(dest);
+      panner = this.connectVoiceWithOptionalPan(ctx, gainNode, dest, safeStart, pan);
 
       const stopTime = endTime + STOP_PAD_SEC;
       osc.start(safeStart);
@@ -2213,7 +2380,7 @@ export class ProceduralMusicEngine {
       if (victim !== null) {
         this.fadeOutVoice(victim, safeStart);
       }
-      this.registerActiveVoice(osc, null, gainNode, priority, safeStart, stopTime);
+      this.registerActiveVoice(osc, null, gainNode, panner, priority, safeStart, stopTime);
     } catch {
       if (osc !== null) {
         osc.onended = null;
@@ -2223,6 +2390,7 @@ export class ProceduralMusicEngine {
         safeDisconnect(osc);
       }
       safeDisconnect(gainNode);
+      safeDisconnect(panner);
     }
   }
 
@@ -2240,6 +2408,7 @@ export class ProceduralMusicEngine {
     filterEndHz: number | undefined,
     filterQ: number,
     priority: MusicVoicePriority,
+    pan?: number,
   ): void {
     const ctx = this.ctx;
     const dest = this.musicFilter;
@@ -2256,6 +2425,7 @@ export class ProceduralMusicEngine {
     let osc: OscillatorNodeLike | null = null;
     let filter: BiquadFilterNodeLike | null = null;
     let gainNode: GainNodeLike | null = null;
+    let panner: StereoPannerNodeLike | null = null;
     let started = false;
 
     try {
@@ -2283,7 +2453,7 @@ export class ProceduralMusicEngine {
 
       osc.connect(filter);
       filter.connect(gainNode);
-      gainNode.connect(dest);
+      panner = this.connectVoiceWithOptionalPan(ctx, gainNode, dest, safeStart, pan);
 
       const stopTime = endTime + STOP_PAD_SEC;
       osc.start(safeStart);
@@ -2293,7 +2463,7 @@ export class ProceduralMusicEngine {
       if (victim !== null) {
         this.fadeOutVoice(victim, safeStart);
       }
-      this.registerActiveVoice(osc, filter, gainNode, priority, safeStart, stopTime);
+      this.registerActiveVoice(osc, filter, gainNode, panner, priority, safeStart, stopTime);
     } catch {
       if (osc !== null) {
         osc.onended = null;
@@ -2304,6 +2474,7 @@ export class ProceduralMusicEngine {
       }
       safeDisconnect(filter);
       safeDisconnect(gainNode);
+      safeDisconnect(panner);
     }
   }
 
@@ -2318,6 +2489,7 @@ export class ProceduralMusicEngine {
     filterEndHz: number | undefined,
     filterQ: number,
     priority: MusicVoicePriority,
+    pan?: number,
   ): void {
     const ctx = this.ctx;
     const dest = this.musicFilter;
@@ -2335,6 +2507,7 @@ export class ProceduralMusicEngine {
     let source: AudioBufferSourceNodeLike | null = null;
     let filter: BiquadFilterNodeLike | null = null;
     let gainNode: GainNodeLike | null = null;
+    let panner: StereoPannerNodeLike | null = null;
     let started = false;
 
     try {
@@ -2362,7 +2535,7 @@ export class ProceduralMusicEngine {
 
       source.connect(filter);
       filter.connect(gainNode);
-      gainNode.connect(dest);
+      panner = this.connectVoiceWithOptionalPan(ctx, gainNode, dest, safeStart, pan);
 
       const stopTime = endTime + STOP_PAD_SEC;
       const offset = this.nextBufferOffset(buffer);
@@ -2373,7 +2546,7 @@ export class ProceduralMusicEngine {
       if (victim !== null) {
         this.fadeOutVoice(victim, safeStart);
       }
-      this.registerActiveVoice(source, filter, gainNode, priority, safeStart, stopTime);
+      this.registerActiveVoice(source, filter, gainNode, panner, priority, safeStart, stopTime);
     } catch {
       if (source !== null) {
         source.onended = null;
@@ -2384,6 +2557,7 @@ export class ProceduralMusicEngine {
       }
       safeDisconnect(filter);
       safeDisconnect(gainNode);
+      safeDisconnect(panner);
     }
   }
 
@@ -2479,6 +2653,7 @@ export class ProceduralMusicEngine {
     source: OscillatorNodeLike | AudioBufferSourceNodeLike,
     filter: BiquadFilterNodeLike | null,
     gain: GainNodeLike,
+    panner: StereoPannerNodeLike | null,
     priority: MusicVoicePriority,
     startedAtSec: number,
     stopTime: number,
@@ -2487,6 +2662,7 @@ export class ProceduralMusicEngine {
       source,
       filter,
       gain,
+      panner,
       priority,
       startedAtSec,
       peakGain: this.lastAdrPeak,
@@ -2554,9 +2730,7 @@ export class ProceduralMusicEngine {
       }
       voice.source.onended = null;
       safeStopAt(voice.source, voice.startedAtSec);
-      safeDisconnect(voice.source);
-      safeDisconnect(voice.filter);
-      safeDisconnect(voice.gain);
+      disconnectVoiceNodes(voice);
       return;
     }
 
@@ -2589,9 +2763,7 @@ export class ProceduralMusicEngine {
     } catch {
       voice.source.onended = null;
       safeStop(voice.source);
-      safeDisconnect(voice.source);
-      safeDisconnect(voice.filter);
-      safeDisconnect(voice.gain);
+      disconnectVoiceNodes(voice);
     }
   }
 
@@ -2622,9 +2794,7 @@ export class ProceduralMusicEngine {
   private finalizeFadingVoice(voice: ActiveMusicVoice): void {
     this.removeVoiceFrom(this.fadingVoices, voice);
     voice.source.onended = null;
-    safeDisconnect(voice.source);
-    safeDisconnect(voice.filter);
-    safeDisconnect(voice.gain);
+    disconnectVoiceNodes(voice);
   }
 
   private releaseVoiceImmediate(voice: ActiveMusicVoice, stopSource: boolean): void {
@@ -2637,9 +2807,7 @@ export class ProceduralMusicEngine {
     if (stopSource) {
       safeStop(voice.source);
     }
-    safeDisconnect(voice.source);
-    safeDisconnect(voice.filter);
-    safeDisconnect(voice.gain);
+    disconnectVoiceNodes(voice);
   }
 
   private removeVoiceFrom(voices: ActiveMusicVoice[], target: ActiveMusicVoice): void {
@@ -2712,9 +2880,7 @@ export class ProceduralMusicEngine {
         this.removeVoiceFrom(fading, voice);
         voice.source.onended = null;
         safeStop(voice.source);
-        safeDisconnect(voice.source);
-        safeDisconnect(voice.filter);
-        safeDisconnect(voice.gain);
+        disconnectVoiceNodes(voice);
       }
     }
   }
