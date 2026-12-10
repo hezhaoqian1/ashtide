@@ -36,6 +36,7 @@ import {
   drawArmoryPreviewButton,
   drawArmoryUnlockPulse,
   drawSettlementMilestoneExtras,
+  drawSettlementRecapPanel,
   drawTurretShowcaseModal,
   getShowcaseStatBarRect,
   type Rect,
@@ -55,6 +56,10 @@ import {
   formatRunStartLoadoutCue,
   type RunSettlementViewState,
   type RunStartLoadoutChange,
+  type SettlementFatalCause,
+  type SettlementOutcome,
+  type SettlementRunRecapInput,
+  type SettlementSurvivingBossSnapshot,
   type ShowcaseActionState,
 } from './settlementFlow.ts';
 import {
@@ -764,6 +769,8 @@ const SETTLEMENT_TITLE_Y = 338;
 const SETTLEMENT_CLIMAX_TITLE_Y = 322;
 const SETTLEMENT_CLIMAX_SUBTITLE_Y = 355;
 const SETTLEMENT_HINT_Y = 688;
+const SETTLEMENT_RECAP_HEADLINE_Y = 748;
+const SETTLEMENT_RECAP_BUILD_Y = 772;
 const ARMORY_SETTLEMENT_INPUT_LOCK_MS = 240;
 const ARMORY_POINTER_INPUT_LOCK_MS = 180;
 const SHOWCASE_INSUFFICIENT_HINT_DURATION_MS = 2200;
@@ -6043,6 +6050,8 @@ export class AshtideScene extends Phaser.Scene {
   private settlementCtaLabel!: Phaser.GameObjects.Text;
   private settlementQuickRestartLabel!: Phaser.GameObjects.Text;
   private overlayHint!: Phaser.GameObjects.Text;
+  private settlementRecapHeadlineLabel!: Phaser.GameObjects.Text;
+  private settlementRecapBuildLabel!: Phaser.GameObjects.Text;
   private upgradeHeader!: Phaser.GameObjects.Text;
   private upgradeSubHint!: Phaser.GameObjects.Text;
   private upgradeDetailTitle!: Phaser.GameObjects.Text;
@@ -6131,6 +6140,7 @@ export class AshtideScene extends Phaser.Scene {
   private cachedShowcaseRosterTurretId: TurretId | null = null;
   private hasSettledCurrentRun = false;
   private lastRunSettlement: RunAshSettlement | null = null;
+  private lastFatalTurretHit: SettlementFatalCause | null = null;
   private settlementRollMs = 0;
   private settlementRollTickMs = 0;
   private settlementRollChimePlayed = false;
@@ -6155,6 +6165,32 @@ export class AshtideScene extends Phaser.Scene {
   private lastSettlementViewRef: RunSettlementViewState | null = null;
   private lastSettlementStatsViewRef: RunSettlementViewState | null = null;
   private lastSettlementStatsText = '';
+  private readonly settlementRecapFingerprintScratch = {
+    turretId: '',
+    cardsCount: 0,
+    cardsHash: 0,
+    tuningTotal: 0,
+    bossKind: '',
+    bossHpPct: 0,
+    bossHasShield: 0,
+    bossFormIndex: 0,
+    fatalSelfBurn: false,
+    fatalKind: '',
+    fatalIsBoss: false,
+    fatalAttackKind: '',
+  };
+  private lastSettlementRecapTurretId = '';
+  private lastSettlementRecapCardsCount = -1;
+  private lastSettlementRecapCardsHash = 0;
+  private lastSettlementRecapTuningTotal = -1;
+  private lastSettlementRecapBossKind = '';
+  private lastSettlementRecapBossHpPct = -1;
+  private lastSettlementRecapBossHasShield = -1;
+  private lastSettlementRecapBossFormIndex = -1;
+  private lastSettlementRecapFatalSelfBurn = false;
+  private lastSettlementRecapFatalKind = '';
+  private lastSettlementRecapFatalIsBoss = false;
+  private lastSettlementRecapFatalAttackKind = '';
   private readonly climaxFlashA11yScratch = {
     flashEnabled: false,
     flashIntensity: 0,
@@ -6567,6 +6603,7 @@ export class AshtideScene extends Phaser.Scene {
   private preStepNonBossXs = new Float32Array(64);
   private preStepNonBossYs = new Float32Array(64);
   private preStepNonBossRs = new Float32Array(64);
+  private preStepNonBossKinds: string[] = new Array<string>(64);
   private preStepNonBossCount = 0;
   private midTickDisplacedIds = new Int32Array(64);
   private midTickDisplacedCount = 0;
@@ -7464,6 +7501,161 @@ export class AshtideScene extends Phaser.Scene {
     return this.turretShowcase.getRenderState();
   }
 
+  private findSurvivingSettlementBoss(): Asher | null {
+    const ashers = this.sim?.ashers;
+    if (!ashers || ashers.length === 0) {
+      return null;
+    }
+    let bestBoss: Asher | null = null;
+    let bestMaxHp = -1;
+    for (let i = 0; i < ashers.length; i += 1) {
+      const a = ashers[i];
+      if (
+        a !== undefined &&
+        a.isBoss &&
+        Number.isFinite(a.hp) &&
+        a.hp > 0 &&
+        Number.isFinite(a.maxHp) &&
+        a.maxHp > 0 &&
+        a.maxHp > bestMaxHp
+      ) {
+        bestBoss = a;
+        bestMaxHp = a.maxHp;
+      }
+    }
+    return bestBoss;
+  }
+
+  private buildCurrentSettlementRecapInput(outcome: SettlementOutcome): SettlementRunRecapInput {
+    const rawTurretId = this.sim.turret.spec.id;
+    const turretId = Object.prototype.hasOwnProperty.call(TURRET_BY_ID, rawTurretId)
+      ? rawTurretId
+      : this.activeRunTurretId;
+    let survivingBoss: SettlementSurvivingBossSnapshot | null = null;
+    if (outcome === 'defeat') {
+      const boss = this.findSurvivingSettlementBoss();
+      if (boss !== null) {
+        survivingBoss = {
+          kind: boss.tidebringerId ?? boss.kind,
+          hp: boss.hp,
+          maxHp: boss.maxHp,
+          shield: Number.isFinite(boss.shield) && boss.shield > 0 ? boss.shield : 0,
+          maxShield: Number.isFinite(boss.maxShield) && boss.maxShield > 0 ? boss.maxShield : 0,
+          formIndex: Number.isFinite(boss.formIndex) ? boss.formIndex : undefined,
+        };
+      }
+    }
+    return {
+      outcome,
+      turretId,
+      appliedCardIds: this.sim.appliedUpgrades,
+      ownedTuningCounts: this.sim.ownedTuningCounts,
+      survivingBoss,
+      fatalCause: outcome === 'defeat' ? this.lastFatalTurretHit : null,
+    };
+  }
+
+  private fillSettlementRecapFingerprint(outcome: SettlementOutcome, isMetaDisabled: boolean): void {
+    const fp = this.settlementRecapFingerprintScratch;
+    if (isMetaDisabled) {
+      fp.turretId = '';
+      fp.cardsCount = 0;
+      fp.cardsHash = 0;
+      fp.tuningTotal = 0;
+      fp.bossKind = '';
+      fp.bossHpPct = 0;
+      fp.bossHasShield = 0;
+      fp.bossFormIndex = 0;
+      fp.fatalSelfBurn = false;
+      fp.fatalKind = '';
+      fp.fatalIsBoss = false;
+      fp.fatalAttackKind = '';
+      return;
+    }
+    const rawTurretId = this.sim.turret.spec.id;
+    fp.turretId = Object.prototype.hasOwnProperty.call(TURRET_BY_ID, rawTurretId)
+      ? rawTurretId
+      : this.activeRunTurretId;
+    const cards = this.sim.appliedUpgrades;
+    let cardsHash = 2166136261;
+    for (let i = 0; i < cards.length; i += 1) {
+      const cid = cards[i]!;
+      for (let j = 0; j < cid.length; j += 1) {
+        cardsHash = Math.imul(cardsHash ^ cid.charCodeAt(j), 16777619);
+      }
+      cardsHash = Math.imul(cardsHash ^ 0x7c, 16777619);
+    }
+    fp.cardsCount = cards.length;
+    fp.cardsHash = cardsHash;
+    let tuningTotal = 0;
+    const tuningCounts = this.sim.ownedTuningCounts;
+    for (const k in tuningCounts) {
+      if (Object.prototype.hasOwnProperty.call(tuningCounts, k)) {
+        const v = tuningCounts[k];
+        if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+          tuningTotal += Math.floor(v);
+        }
+      }
+    }
+    fp.tuningTotal = tuningTotal;
+    if (outcome === 'defeat') {
+      const boss = this.findSurvivingSettlementBoss();
+      if (boss !== null) {
+        fp.bossKind = boss.tidebringerId ?? boss.kind;
+        fp.bossHpPct = Math.max(1, Math.min(100, Math.round((boss.hp / boss.maxHp) * 100)));
+        fp.bossHasShield = Number.isFinite(boss.shield) && boss.shield > 0 ? 1 : 0;
+        fp.bossFormIndex =
+          Number.isFinite(boss.formIndex) && Math.trunc(boss.formIndex) >= 1
+            ? Math.trunc(boss.formIndex)
+            : 0;
+      } else {
+        fp.bossKind = '';
+        fp.bossHpPct = 0;
+        fp.bossHasShield = 0;
+        fp.bossFormIndex = 0;
+      }
+      const fc = this.lastFatalTurretHit;
+      if (fc !== null) {
+        fp.fatalSelfBurn = fc.isSelfBurn === true;
+        fp.fatalKind = typeof fc.enemyKind === 'string' ? fc.enemyKind : '';
+        fp.fatalIsBoss = fc.isBoss === true;
+        fp.fatalAttackKind = fc.attackKind ?? '';
+      } else {
+        fp.fatalSelfBurn = false;
+        fp.fatalKind = '';
+        fp.fatalIsBoss = false;
+        fp.fatalAttackKind = '';
+      }
+    } else {
+      fp.bossKind = '';
+      fp.bossHpPct = 0;
+      fp.bossHasShield = 0;
+      fp.bossFormIndex = 0;
+      fp.fatalSelfBurn = false;
+      fp.fatalKind = '';
+      fp.fatalIsBoss = false;
+      fp.fatalAttackKind = '';
+    }
+  }
+
+  private matchesLastSettlementRecapFingerprint(): boolean {
+    const fp = this.settlementRecapFingerprintScratch;
+    return (
+      this.lastSettlementRecapTurretId === fp.turretId &&
+      this.lastSettlementRecapCardsCount === fp.cardsCount &&
+      this.lastSettlementRecapCardsHash === fp.cardsHash &&
+      this.lastSettlementRecapTuningTotal === fp.tuningTotal &&
+      this.lastSettlementRecapBossKind === fp.bossKind &&
+      this.lastSettlementRecapBossHpPct === fp.bossHpPct &&
+      this.lastSettlementRecapBossHasShield === fp.bossHasShield &&
+      this.lastSettlementRecapBossFormIndex === fp.bossFormIndex &&
+      this.lastSettlementRecapFatalSelfBurn === fp.fatalSelfBurn &&
+      this.lastSettlementRecapFatalKind === fp.fatalKind &&
+      this.lastSettlementRecapFatalIsBoss === fp.fatalIsBoss &&
+      this.lastSettlementRecapFatalAttackKind === fp.fatalAttackKind
+    );
+  }
+
   /**
    * Read-only presentation contract for the end-of-run Settlement screen.
    * Returns null outside victory/defeat so `tide-juice` can reskin cleanly
@@ -7506,6 +7698,7 @@ export class AshtideScene extends Phaser.Scene {
       elapsedMs: this.settlementRollMs,
       durationMs: SETTLEMENT_ROLL_DURATION_MS,
       isTouchMode: this.touchTracker.isTouchModeActive(),
+      recapInput: isMetaDisabled ? null : this.buildCurrentSettlementRecapInput(this.sim.phase),
     });
   }
 
@@ -7545,6 +7738,7 @@ export class AshtideScene extends Phaser.Scene {
     const store = this.getMetaStore();
     this.unsubscribeMetaStore?.();
     this.metaStoreRevision = 0;
+    this.lastFatalTurretHit = null;
     this.devCardsSelectedTurretId = null;
     this.cachedLoadoutSignature = '';
     this.cachedLoadoutSignatureRevision = -1;
@@ -7677,6 +7871,7 @@ export class AshtideScene extends Phaser.Scene {
     this.resetShowcaseActionCache();
     this.hasSettledCurrentRun = false;
     this.lastRunSettlement = null;
+    this.lastFatalTurretHit = null;
     this.settlementRollMs = 0;
     this.settlementRollTickMs = 0;
     this.settlementRollChimePlayed = false;
@@ -9357,7 +9552,7 @@ export class AshtideScene extends Phaser.Scene {
         poolIdx += 1;
         continue;
       }
-      this.recordPreStepNonBossSnap(a.id, a.x, a.y, a.radius);
+      this.recordPreStepNonBossSnap(a.id, a.x, a.y, a.radius, a.kind);
       if (a.shield > 0 && a.maxShield > 0) {
         if (a.kind === 'cinder-brood') {
           this.recordPreShieldedAegisId(a.id, 1, true, a.shield);
@@ -9742,7 +9937,13 @@ export class AshtideScene extends Phaser.Scene {
     }
   }
 
-  private recordPreStepNonBossSnap(id: number, x: number, y: number, radius: number): void {
+  private recordPreStepNonBossSnap(
+    id: number,
+    x: number,
+    y: number,
+    radius: number,
+    kind: string,
+  ): void {
     if (this.preStepNonBossCount >= this.preStepNonBossIds.length) {
       const nextCap = this.preStepNonBossIds.length * 2;
       const nextIds = new Int32Array(nextCap);
@@ -9757,12 +9958,14 @@ export class AshtideScene extends Phaser.Scene {
       const nextRs = new Float32Array(nextCap);
       nextRs.set(this.preStepNonBossRs);
       this.preStepNonBossRs = nextRs;
+      this.preStepNonBossKinds.length = nextCap;
     }
     const idx = this.preStepNonBossCount;
     this.preStepNonBossIds[idx] = id;
     this.preStepNonBossXs[idx] = x;
     this.preStepNonBossYs[idx] = y;
     this.preStepNonBossRs[idx] = radius;
+    this.preStepNonBossKinds[idx] = kind;
     this.preStepNonBossCount = idx + 1;
   }
 
@@ -13912,6 +14115,8 @@ export class AshtideScene extends Phaser.Scene {
       this.clearArmoryLockedPulse();
       this.hasSettledCurrentRun = false;
       this.lastRunSettlement = null;
+      this.lastFatalTurretHit = null;
+      this.preStepNonBossKinds.fill('');
       this.settlementRollMs = 0;
       this.settlementRollTickMs = 0;
       this.settlementRollChimePlayed = false;
@@ -14655,6 +14860,7 @@ export class AshtideScene extends Phaser.Scene {
     const isStressMode = this.stressTargetCount > 0;
     this.hasSettledCurrentRun = false;
     this.lastRunSettlement = null;
+    this.lastFatalTurretHit = null;
     this.settlementRollMs = 0;
     this.settlementRollTickMs = 0;
     this.settlementRollChimePlayed = false;
@@ -19366,6 +19572,31 @@ export class AshtideScene extends Phaser.Scene {
             this.releaseHpTrailEntry(ev.targetId);
           }
           const dealtHullDamage = Number.isFinite(ev.damage) && ev.damage > 0;
+          if (dealtHullDamage && ev.blockedByAegis !== true) {
+            if (isSelfBurn) {
+              this.lastFatalTurretHit = { isSelfBurn: true };
+            } else {
+              let enemyKind: string | undefined;
+              let enemyIsBoss = isBossAttacker;
+              if (livingAttacker !== null) {
+                enemyKind = livingAttacker.tidebringerId ?? livingAttacker.kind;
+                enemyIsBoss = livingAttacker.isBoss;
+              } else if (preSnap !== undefined) {
+                enemyKind = preSnap.kind;
+                enemyIsBoss = preSnap.isBoss || isBossAttacker;
+              } else {
+                const preNonBossIdx = this.findPreStepNonBossIndex(ev.targetId);
+                if (preNonBossIdx >= 0) {
+                  enemyKind = this.preStepNonBossKinds[preNonBossIdx];
+                }
+              }
+              this.lastFatalTurretHit = {
+                ...(enemyKind !== undefined ? { enemyKind } : {}),
+                isBoss: enemyIsBoss,
+                ...(attackKind !== undefined ? { attackKind } : {}),
+              };
+            }
+          }
           let handledTurretHitAudio = false;
           let spawnedAegisDeflectedBolt = false;
           let nonBossRangedImpactX: number | undefined;
@@ -25162,6 +25393,37 @@ export class AshtideScene extends Phaser.Scene {
           callback: (text: string, textObj: Phaser.GameObjects.Text) =>
             this.wrapCjkText(text, textObj, 428),
         },
+      },
+    )
+      .setOrigin(0.5, 0.5)
+      .setDepth(65)
+      .setScrollFactor(0)
+      .setVisible(false);
+
+    this.settlementRecapHeadlineLabel = this.createManagedText(
+      WORLD_WIDTH / 2,
+      SETTLEMENT_RECAP_HEADLINE_Y,
+      '',
+      {
+        fontFamily,
+        fontSize: '12px',
+        fontStyle: 'bold',
+        color: '#e2e8f0',
+      },
+    )
+      .setOrigin(0.5, 0.5)
+      .setDepth(65)
+      .setScrollFactor(0)
+      .setVisible(false);
+
+    this.settlementRecapBuildLabel = this.createManagedText(
+      WORLD_WIDTH / 2,
+      SETTLEMENT_RECAP_BUILD_Y,
+      '',
+      {
+        fontFamily,
+        fontSize: '11px',
+        color: '#cbd5e1',
       },
     )
       .setOrigin(0.5, 0.5)
@@ -43083,6 +43345,8 @@ export class AshtideScene extends Phaser.Scene {
     this.settlementCtaLabel?.setVisible(false);
     this.settlementQuickRestartLabel?.setVisible(false);
     this.overlayHint?.setVisible(false);
+    this.settlementRecapHeadlineLabel?.setVisible(false);
+    this.settlementRecapBuildLabel?.setVisible(false);
   }
 
   private resetSettlementOverlayCache(): void {
@@ -43108,6 +43372,18 @@ export class AshtideScene extends Phaser.Scene {
     this.lastSettlementViewRef = null;
     this.lastSettlementStatsViewRef = null;
     this.lastSettlementStatsText = '';
+    this.lastSettlementRecapTurretId = '';
+    this.lastSettlementRecapCardsCount = -1;
+    this.lastSettlementRecapCardsHash = 0;
+    this.lastSettlementRecapTuningTotal = -1;
+    this.lastSettlementRecapBossKind = '';
+    this.lastSettlementRecapBossHpPct = -1;
+    this.lastSettlementRecapBossHasShield = -1;
+    this.lastSettlementRecapBossFormIndex = -1;
+    this.lastSettlementRecapFatalSelfBurn = false;
+    this.lastSettlementRecapFatalKind = '';
+    this.lastSettlementRecapFatalIsBoss = false;
+    this.lastSettlementRecapFatalAttackKind = '';
   }
 
   private invalidateSettlementOverlayCacheIfDirty(): void {
@@ -43151,6 +43427,19 @@ export class AshtideScene extends Phaser.Scene {
     this.lastSettlementPressedTargetId = pressedTargetId;
     this.lastSettlementViewRef = view;
     this.lastSettlementOverlayDrawnComplete = roll.complete;
+    const fp = this.settlementRecapFingerprintScratch;
+    this.lastSettlementRecapTurretId = fp.turretId;
+    this.lastSettlementRecapCardsCount = fp.cardsCount;
+    this.lastSettlementRecapCardsHash = fp.cardsHash;
+    this.lastSettlementRecapTuningTotal = fp.tuningTotal;
+    this.lastSettlementRecapBossKind = fp.bossKind;
+    this.lastSettlementRecapBossHpPct = fp.bossHpPct;
+    this.lastSettlementRecapBossHasShield = fp.bossHasShield;
+    this.lastSettlementRecapBossFormIndex = fp.bossFormIndex;
+    this.lastSettlementRecapFatalSelfBurn = fp.fatalSelfBurn;
+    this.lastSettlementRecapFatalKind = fp.fatalKind;
+    this.lastSettlementRecapFatalIsBoss = fp.fatalIsBoss;
+    this.lastSettlementRecapFatalAttackKind = fp.fatalAttackKind;
   }
 
   private resetUpgradeOverlayCache(): void {
@@ -43546,10 +43835,13 @@ export class AshtideScene extends Phaser.Scene {
           ? this.touchSettlementPressedTargetId
           : null;
       const rollCompleteNow = this.settlementRollMs >= SETTLEMENT_ROLL_DURATION_MS;
+      this.fillSettlementRecapFingerprint(this.sim.phase, isMetaDisabled);
+      const recapFingerprintMatch = this.matchesLastSettlementRecapFingerprint();
       const fastCompleteMatch =
         this.lastOverlayHadGraphics &&
         this.lastSettlementOverlayDrawnComplete &&
         rollCompleteNow &&
+        recapFingerprintMatch &&
         this.lastSettlementPhase === this.sim.phase &&
         this.lastSettlementStressMode === isMetaDisabled &&
         this.lastSettlementFlashKey === flashKey &&
@@ -43585,6 +43877,7 @@ export class AshtideScene extends Phaser.Scene {
       );
       const fastRollMatch =
         this.lastOverlayHadGraphics &&
+        recapFingerprintMatch &&
         this.lastSettlementPhase === this.sim.phase &&
         this.lastSettlementStressMode === isMetaDisabled &&
         this.lastSettlementFlashKey === flashKey &&
@@ -43641,11 +43934,12 @@ export class AshtideScene extends Phaser.Scene {
         elapsedMs: this.settlementRollMs,
         durationMs: SETTLEMENT_ROLL_DURATION_MS,
         isTouchMode,
+        recapInput: isMetaDisabled ? null : this.buildCurrentSettlementRecapInput(this.sim.phase),
       });
       const roll = view.roll;
       const hasNewBest = !isMetaDisabled && view.newBestBadgeText.length > 0 ? 1 : 0;
       const progressPct = Math.round(view.unlockProgressRatio * 100);
-      const endKey = `${this.sim.phase}|${isMetaDisabled ? 1 : 0}|${view.isClimaxVictory ? 1 : 0}|${roll.tideReached}|${roll.kills}|${roll.ashEarned}|${roll.ashBalance}|${roll.complete ? 1 : 0}|${scrap}|${score}|${elapsedTenths}|${hasNewBest}|${view.ashBreakdownText}|${view.unlockTeaserText}|${view.hasAffordableUnlock ? 1 : 0}|${progressPct}|${flashKey}|${saveFailed ? 1 : 0}|${isTouchMode ? 1 : 0}|${pressedSettlementTargetId ?? ''}`;
+      const endKey = `${this.sim.phase}|${isMetaDisabled ? 1 : 0}|${view.isClimaxVictory ? 1 : 0}|${roll.tideReached}|${roll.kills}|${roll.ashEarned}|${roll.ashBalance}|${roll.complete ? 1 : 0}|${scrap}|${score}|${elapsedTenths}|${hasNewBest}|${view.ashBreakdownText}|${view.unlockTeaserText}|${view.hasAffordableUnlock ? 1 : 0}|${progressPct}|${flashKey}|${saveFailed ? 1 : 0}|${isTouchMode ? 1 : 0}|${pressedSettlementTargetId ?? ''}|${view.recap?.visible ? 1 : 0}|${view.recap?.headlineTone ?? ''}|${view.recap?.headlineText ?? ''}|${view.recap?.buildLineText ?? ''}`;
       if (!isClimaxAct3Active && this.lastOverlayHadGraphics && endKey === this.lastEndOverlayKey) {
         this.syncSettlementOverlayCache(
           isMetaDisabled,
@@ -44203,6 +44497,10 @@ export class AshtideScene extends Phaser.Scene {
       drawSettlementMilestoneExtras(g, msIn);
     }
 
+    if (!isMetaDisabled && view.recap !== null && view.recap.visible && fadeAlpha > 0.001) {
+      drawSettlementRecapPanel(g, view.recap.headlineTone, fadeAlpha);
+    }
+
     let ctaTextColor = '#0b0e14';
     let quickRestartTextColor = '#e2e8f0';
     if (!isMetaDisabled) {
@@ -44398,6 +44696,28 @@ export class AshtideScene extends Phaser.Scene {
     this.overlayStats.setVisible(true);
     this.settlementCtaLabel?.setVisible(!isMetaDisabled);
     this.overlayHint.setVisible(true);
+
+    if (!isMetaDisabled && view.recap !== null && view.recap.visible) {
+      const recapHeadlineColor =
+        view.recap.headlineTone === 'boss_close'
+          ? '#fde68a'
+          : view.recap.headlineTone === 'defeat_cause'
+            ? '#fecaca'
+            : '#e2e8f0';
+      if (this.settlementRecapHeadlineLabel) {
+        this.setTextIfChanged(this.settlementRecapHeadlineLabel, view.recap.headlineText);
+        this.setColorIfChanged(this.settlementRecapHeadlineLabel, recapHeadlineColor);
+        this.settlementRecapHeadlineLabel.setAlpha(fadeAlpha).setVisible(true);
+      }
+      if (this.settlementRecapBuildLabel) {
+        this.setTextIfChanged(this.settlementRecapBuildLabel, view.recap.buildLineText);
+        this.setColorIfChanged(this.settlementRecapBuildLabel, '#cbd5e1');
+        this.settlementRecapBuildLabel.setAlpha(fadeAlpha).setVisible(true);
+      }
+    } else {
+      this.settlementRecapHeadlineLabel?.setVisible(false);
+      this.settlementRecapBuildLabel?.setVisible(false);
+    }
     // Settlement already provides centered CTAs, desktop canvas click, and [H]/[Enter]/[Space]/[R]
     this.armoryPillLabel?.setVisible(false);
   }

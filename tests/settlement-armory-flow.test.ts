@@ -22,6 +22,7 @@ import {
   SETTLEMENT_BREAKDOWN_Y,
   SETTLEMENT_MILESTONE_BAR,
   SETTLEMENT_NEW_BEST_BADGE,
+  SETTLEMENT_RECAP_PANEL,
   SHOWCASE_NEXT_BTN,
   SHOWCASE_PREV_BTN,
   SHOWCASE_ROSTER_STRIP_RECT,
@@ -29,8 +30,10 @@ import {
 import {
   ARMORY_POST_PURCHASE_NOTICE_MAX_WIDTH_PX,
   RUN_START_LOADOUT_CUE_MAX_WIDTH_PX,
+  SETTLEMENT_RECAP_LINE_MAX_WIDTH_PX,
   SETTLEMENT_ROLL_DURATION_MS,
   buildRunSettlementViewState,
+  buildSettlementRunRecap,
   computeArmoryGuidanceView,
   computeSettlementRollDisplay,
   computeShowcaseActionState,
@@ -677,6 +680,24 @@ type SceneTestAccess = InstanceType<typeof MockSceneBase> & {
     text: string;
     y: number;
     fontSizePx: number;
+    visible: boolean;
+    setTextCalls: number;
+    style: { color: string };
+  };
+  settlementRecapHeadlineLabel: {
+    text: string;
+    y: number;
+    fontSizePx: number;
+    alpha: number;
+    visible: boolean;
+    setTextCalls: number;
+    style: { color: string };
+  };
+  settlementRecapBuildLabel: {
+    text: string;
+    y: number;
+    fontSizePx: number;
+    alpha: number;
     visible: boolean;
     setTextCalls: number;
     style: { color: string };
@@ -16487,6 +16508,523 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       win.matchMedia = prevMatchMedia;
       win.innerWidth = prevInnerWidth;
       win.navigator = prevNavigator;
+    }
+  });
+
+  it('73. [Wave-32B] Pure buildSettlementRunRecap & buildRunSettlementViewState recap contract (headline priority, prototype-safe Chinese names, 424px card packing, stress/back-compat)', () => {
+    expect(SETTLEMENT_RECAP_LINE_MAX_WIDTH_PX).toBe(424);
+
+    // 1. Priority 1: Defeat with surviving Boss (T20 Ashencrown) takes precedence over fatalCause
+    const t20BossClose = buildSettlementRunRecap({
+      outcome: 'defeat',
+      turretId: 'ridgebreaker',
+      appliedCardIds: [
+        'ballistics-trifurcate-prism',
+        'chassis-kill-vent',
+        'ballistics-trifurcate-prism',
+      ],
+      ownedTuningCounts: { 'tuning-bore-polish': 2, 'tuning-coolant-flush': 1 },
+      survivingBoss: {
+        kind: 'tidebringer-ashencrown',
+        hp: 540,
+        maxHp: 4500,
+        shield: 120,
+        maxShield: 400,
+        formIndex: 3,
+      },
+      fatalCause: { enemyKind: 'cinder-dart', attackKind: 'breach' },
+    });
+    expect(t20BossClose.visible).toBe(true);
+    expect(t20BossClose.headlineTone).toBe('boss_close');
+    expect(t20BossClose.headlineText).toContain('惜败于 终烬执潮者');
+    expect(t20BossClose.headlineText).toContain('剩 12% 血');
+    expect(t20BossClose.headlineText).toContain('形态三');
+    expect(t20BossClose.headlineText).toContain(' · 含盾');
+    expect(estimateCjk12PxWidth(t20BossClose.headlineText)).toBeLessThanOrEqual(424);
+    expect(t20BossClose.buildLineText).toBe('构筑（断脊）：三棱折裂×2 · 杀烬急冷 · 整备×3');
+    expect(estimateCjk11PxWidth(t20BossClose.buildLineText)).toBeLessThanOrEqual(424);
+
+    // 1b. HP% clamping: tiny living HP clamps to 1% (never 0%), over-max clamps to 100%, shield=0 omits 含盾, no formIndex omits formSuffix
+    const tinyHpBoss = buildSettlementRunRecap({
+      outcome: 'defeat',
+      turretId: 'ashrain',
+      survivingBoss: { kind: 'tidebringer-ironspine', hp: 0.2, maxHp: 560, shield: 0 },
+    });
+    expect(tinyHpBoss.headlineTone).toBe('boss_close');
+    expect(tinyHpBoss.headlineText).toBe('惜败于 铁脊执潮者 · 剩 1% 血');
+
+    const fullHpBoss = buildSettlementRunRecap({
+      outcome: 'defeat',
+      turretId: 'ashrain',
+      survivingBoss: { kind: 'tidebringer-veilcaster', hp: 1200, maxHp: 950, shield: -5, formIndex: 1 },
+    });
+    expect(fullHpBoss.headlineTone).toBe('boss_close');
+    expect(fullHpBoss.headlineText).toContain('惜败于 灰幕铸潮者 · 剩 100% 血');
+    expect(fullHpBoss.headlineText).not.toContain('含盾');
+
+    // 2. Priority 2: Defeat with fatalCause (self-burn + all 4 attackKind verbs + expansion/base/boss + prototype-safe fallback)
+    const selfBurn = buildSettlementRunRecap({
+      outcome: 'defeat',
+      turretId: 'mawbore',
+      appliedCardIds: ['chassis-overheat-blast'],
+      fatalCause: { isSelfBurn: true },
+    });
+    expect(selfBurn.headlineTone).toBe('defeat_cause');
+    expect(selfBurn.headlineText).toBe('败因：过热自灼耗尽防线');
+    expect(selfBurn.buildLineText).toBe('构筑（裂口）：熔芯泄爆');
+
+    const spitDefeat = buildSettlementRunRecap({
+      outcome: 'defeat',
+      turretId: 'ashrain',
+      fatalCause: { enemyKind: 'scorch-hexer', attackKind: 'spit' },
+    });
+    expect(spitDefeat.headlineTone).toBe('defeat_cause');
+    expect(spitDefeat.headlineText).toBe('败因：被 炙喉热蚀 远吐破防');
+    expect(spitDefeat.buildLineText).toBe('出战：骤雨 · 尚无局内规则卡');
+
+    const barrageDefeat = buildSettlementRunRecap({
+      outcome: 'defeat',
+      turretId: 'ashlance',
+      fatalCause: { enemyKind: 'tidebringer-ashencrown', isBoss: true, attackKind: 'barrage' },
+    });
+    expect(barrageDefeat.headlineTone).toBe('defeat_cause');
+    expect(barrageDefeat.headlineText).toBe('败因：被 终烬执潮者 齐射破防');
+
+    const meleeDefeat = buildSettlementRunRecap({
+      outcome: 'defeat',
+      turretId: 'tidereel',
+      fatalCause: { enemyKind: 'tidebringer-breachfang', isBoss: true, attackKind: 'melee' },
+    });
+    expect(meleeDefeat.headlineTone).toBe('defeat_cause');
+    expect(meleeDefeat.headlineText).toBe('败因：被 蚀壁冲潮者 重击破防');
+
+    const breachDefeat = buildSettlementRunRecap({
+      outcome: 'defeat',
+      turretId: 'cinderlob',
+      ownedTuningCounts: { 'tuning-bore-polish': 4 },
+      fatalCause: { enemyKind: 'cinder-dart', attackKind: 'breach' },
+    });
+    expect(breachDefeat.headlineTone).toBe('defeat_cause');
+    expect(breachDefeat.headlineText).toBe('败因：被 掠灰疾足 突破防线');
+    expect(breachDefeat.buildLineText).toBe('构筑（余烬）：野战整备 4 层');
+
+    // Prototype keys never leak Object.prototype properties
+    const protoSafe = buildSettlementRunRecap({
+      outcome: 'defeat',
+      turretId: 'toString',
+      appliedCardIds: ['constructor', '__proto__', 'hasOwnProperty'],
+      fatalCause: { enemyKind: 'toString' },
+    });
+    expect(protoSafe.headlineTone).toBe('defeat_cause');
+    expect(protoSafe.headlineText).toBe('败因：被 灰者 突破防线');
+    expect(protoSafe.buildLineText).toBe('尚无局内规则卡');
+
+    // 3. Priority 3: Victory (ignores survivingBoss / fatalCause) & defeat without boss/fatalCause -> 'loadout'
+    const victoryManyCards = buildSettlementRunRecap({
+      outcome: 'victory',
+      turretId: 'ashlance',
+      appliedCardIds: [
+        'ballistics-trifurcate-prism',
+        'chassis-kill-vent',
+        'survival-redline-adrenaline',
+        'chassis-overheat-blast',
+        'ballistics-ricochet-edge',
+        'tide-blood-surge',
+        'chassis-cold-bore-chamber',
+        'chassis-charge-capacitor',
+        'chassis-alternating-barrels',
+        'ballistics-shrapnel-deathburst',
+      ],
+      ownedTuningCounts: { 'tuning-bore-polish': 3, 'tuning-coolant-flush': 2 },
+      survivingBoss: { kind: 'tidebringer-ashencrown', hp: 100, maxHp: 4500 },
+      fatalCause: { isSelfBurn: true },
+    });
+    expect(victoryManyCards.headlineTone).toBe('loadout');
+    expect(victoryManyCards.headlineText).toBe('出战：贯灰 · 规则卡 10 张 · 整备 5 层');
+    expect(victoryManyCards.buildLineText.startsWith('构筑：')).toBe(true);
+    expect(victoryManyCards.buildLineText).toMatch(/ \+\d+$/);
+    expect(victoryManyCards.buildLineText).not.toContain('整备×');
+    expect(estimateCjk12PxWidth(victoryManyCards.headlineText)).toBeLessThanOrEqual(424);
+    expect(estimateCjk11PxWidth(victoryManyCards.buildLineText)).toBeLessThanOrEqual(424);
+
+    // Defeat with many cards + tunings still fits <= 424px and packs +remaining cleanly
+    const defeatManyCards = buildSettlementRunRecap({
+      outcome: 'defeat',
+      turretId: 'ridgebreaker',
+      appliedCardIds: [
+        'ballistics-trifurcate-prism',
+        'chassis-kill-vent',
+        'survival-redline-adrenaline',
+        'chassis-overheat-blast',
+        'ballistics-ricochet-edge',
+        'tide-blood-surge',
+        'chassis-cold-bore-chamber',
+        'chassis-charge-capacitor',
+      ],
+      ownedTuningCounts: { 'tuning-bore-polish': 5 },
+      survivingBoss: { kind: 'tidebringer-ashencrown', hp: 400, maxHp: 4500, formIndex: 3 },
+    });
+    expect(defeatManyCards.buildLineText.startsWith('构筑（断脊）：')).toBe(true);
+    expect(defeatManyCards.buildLineText).toMatch(/ \+\d+/);
+    expect(defeatManyCards.buildLineText).toContain(' · 整备×5');
+    expect(estimateCjk11PxWidth(defeatManyCards.buildLineText)).toBeLessThanOrEqual(424);
+
+    // Unknown turret on loadout falls back to '灰潮炮台'
+    const fallbackTurretLoadout = buildSettlementRunRecap({
+      outcome: 'defeat',
+      turretId: 'nonexistent',
+      appliedCardIds: [],
+    });
+    expect(fallbackTurretLoadout.headlineTone).toBe('loadout');
+    expect(fallbackTurretLoadout.headlineText).toBe('出战：灰潮炮台 · 规则卡 0 张');
+    expect(fallbackTurretLoadout.buildLineText).toBe('尚无局内规则卡');
+
+    // 4. buildRunSettlementViewState integration & backwards compatibility
+    const baseViewIn = {
+      active: true,
+      isStressMode: false,
+      outcome: 'defeat' as const,
+      tideReached: 10,
+      kills: 200,
+      scrap: 500,
+      score: 12000,
+      runDurationMs: 180000,
+      settlement: null,
+      elapsedMs: SETTLEMENT_ROLL_DURATION_MS,
+    };
+    expect(buildRunSettlementViewState(baseViewIn).recap).toBeNull();
+    expect(
+      buildRunSettlementViewState({
+        ...baseViewIn,
+        isStressMode: true,
+        recapInput: { outcome: 'defeat', turretId: 'ashrain', fatalCause: { isSelfBurn: true } },
+      }).recap,
+    ).toBeNull();
+    const withRecap = buildRunSettlementViewState({
+      ...baseViewIn,
+      recapInput: { outcome: 'defeat', turretId: 'ashrain', fatalCause: { isSelfBurn: true } },
+    });
+    expect(withRecap.recap).not.toBeNull();
+    expect(withRecap.recap!.headlineTone).toBe('defeat_cause');
+    expect(withRecap.recap!.headlineText).toBe('败因：过热自灼耗尽防线');
+  });
+
+  it('74. [Wave-32B] AshtideScene Settlement Run Recap end-to-end: surviving Boss, fatal enemy/self-burn, victory, stress suppression, Armory/restart reset, 0 idle redraws & live invalidation', () => {
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+    };
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+
+    try {
+      win.location.search = '';
+      win.localStorage = createMemoryStorage();
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        ash: 100,
+        totalAshEarned: 100,
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        selectedTurretId: 'ridgebreaker',
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      scene.create();
+      const s = scene as unknown as SceneTestAccess & {
+        capturePreStepAsherSnapshots: () => void;
+        lastFatalTurretHit: unknown;
+      };
+
+      try {
+        // --- 1. Surviving Boss defeat (picks highest maxHp living Boss), locks existing Settlement card coords, 0 earcut, 0 idle redraws ---
+        s.sim.tide = 20;
+        s.sim.appliedUpgrades.push('ballistics-trifurcate-prism', 'chassis-kill-vent');
+        s.sim.ownedTuningCounts['tuning-bore-polish'] = 2;
+        s.sim.ashers.push(
+          {
+            id: 901,
+            kind: 'tidebringer-ironspine',
+            tidebringerId: 'tidebringer-ironspine',
+            name: '铁脊执潮者',
+            archetype: 'warden',
+            x: 240,
+            y: 420,
+            vx: 0,
+            vy: 0,
+            radius: 38,
+            hp: 400,
+            maxHp: 560,
+            shield: 0,
+            maxShield: 100,
+            armor: 0,
+            hardness: 0.4,
+            speed: 30,
+            contactDamage: 20,
+            reward: 65,
+            isBoss: true,
+            formIndex: 2,
+            hitFlashMs: 0,
+          },
+          {
+            id: 902,
+            kind: 'tidebringer-ashencrown',
+            tidebringerId: 'tidebringer-ashencrown',
+            name: '终烬执潮者',
+            archetype: 'warden',
+            x: 270,
+            y: 480,
+            vx: 0,
+            vy: 0,
+            radius: 44,
+            hp: 675,
+            maxHp: 4500,
+            shield: 90,
+            maxShield: 360,
+            armor: 0,
+            hardness: 0.35,
+            speed: 24,
+            contactDamage: 15,
+            reward: 220,
+            isBoss: true,
+            formIndex: 3,
+            hitFlashMs: 0,
+          },
+        );
+        s.sim.phase = 'defeat';
+        s.settlementRollMs = SETTLEMENT_ROLL_DURATION_MS;
+        s.renderOverlays();
+
+        const bossView = scene.getRunSettlementViewState()!;
+        expect(bossView.recap).not.toBeNull();
+        expect(bossView.recap!.headlineTone).toBe('boss_close');
+        expect(bossView.recap!.headlineText).toContain('惜败于 终烬执潮者 · 剩 15% 血（形态三） · 含盾');
+        expect(bossView.recap!.buildLineText).toBe('构筑（断脊）：三棱折裂 · 杀烬急冷 · 整备×2');
+
+        // Managed labels rendered at exact positions & colors
+        expect(s.settlementRecapHeadlineLabel.visible).toBe(true);
+        expect(s.settlementRecapHeadlineLabel.y).toBe(748);
+        expect(s.settlementRecapHeadlineLabel.fontSizePx).toBe(12);
+        expect(s.settlementRecapHeadlineLabel.style.color).toBe('#fde68a');
+        expect(s.settlementRecapHeadlineLabel.text).toBe(bossView.recap!.headlineText);
+        expect(s.settlementRecapBuildLabel.visible).toBe(true);
+        expect(s.settlementRecapBuildLabel.y).toBe(772);
+        expect(s.settlementRecapBuildLabel.fontSizePx).toBe(11);
+        expect(s.settlementRecapBuildLabel.style.color).toBe('#cbd5e1');
+        expect(s.settlementRecapBuildLabel.text).toBe(bossView.recap!.buildLineText);
+
+        // Locked main Settlement card coordinates completely untouched
+        expect(s.settlementBreakdownLabel.y).toBe(SETTLEMENT_BREAKDOWN_Y);
+        expect(s.overlayStats.y).toBe(456);
+        expect(SETTLEMENT_MILESTONE_BAR.y).toBe(529);
+        expect(SETTLEMENT_CTA_BTN.y).toBe(556);
+        expect(SETTLEMENT_QUICK_RESTART_BTN.y).toBe(614);
+        expect(s.overlayHint.y).toBe(688);
+
+        // Recap panel drawn with pure fillRect (bg + border + 3px amber rail), 0 earcut
+        expect(
+          s.overlayGfx.fillRects.some(
+            (r) =>
+              r.x === SETTLEMENT_RECAP_PANEL.x &&
+              r.y === SETTLEMENT_RECAP_PANEL.y &&
+              r.w === SETTLEMENT_RECAP_PANEL.w &&
+              r.h === SETTLEMENT_RECAP_PANEL.h &&
+              r.color === 0x141822,
+          ),
+        ).toBe(true);
+        expect(
+          s.overlayGfx.fillRects.some(
+            (r) =>
+              r.x === SETTLEMENT_RECAP_PANEL.x &&
+              r.y === SETTLEMENT_RECAP_PANEL.y &&
+              r.w === 3 &&
+              r.h === SETTLEMENT_RECAP_PANEL.h &&
+              r.color === 0xf59e0b,
+          ),
+        ).toBe(true);
+        expect(s.overlayGfx.fillRoundedRectCalls).toBe(0);
+        expect(s.overlayGfx.strokeRoundedRectCalls).toBe(0);
+        expect(s.overlayGfx.strokePathCalls).toBe(0);
+        expect(s.overlayGfx.arcCalls).toBe(0);
+        expect(s.overlayGfx.fillCircleCalls).toBe(0);
+
+        // Steady Settlement keeps strictly 0 idle redraws & 0 setText churn across 60 frames
+        const steadyClears = s.overlayGfx.clearCalls;
+        const steadyHeadlineSets = s.settlementRecapHeadlineLabel.setTextCalls;
+        const steadyBuildSets = s.settlementRecapBuildLabel.setTextCalls;
+        for (let f = 0; f < 60; f += 1) {
+          scene.update(1000 + f * 16.67, 16.67);
+        }
+        expect(s.overlayGfx.clearCalls).toBe(steadyClears);
+        expect(s.settlementRecapHeadlineLabel.setTextCalls).toBe(steadyHeadlineSets);
+        expect(s.settlementRecapBuildLabel.setTextCalls).toBe(steadyBuildSets);
+
+        // Live cache invalidation: mutating surviving boss HP updates recap on next renderOverlays()
+        s.sim.ashers[1]!.hp = 225; // 5%
+        s.renderOverlays();
+        expect(s.overlayGfx.clearCalls).toBe(steadyClears + 1);
+        expect(s.settlementRecapHeadlineLabel.text).toContain('剩 5% 血');
+
+        // Opening Armory hides both recap labels cleanly via hideEndOverlayTexts()
+        s.openArmory(0);
+        s.renderOverlays();
+        expect(s.settlementRecapHeadlineLabel.visible).toBe(false);
+        expect(s.settlementRecapBuildLabel.visible).toBe(false);
+
+        // --- 2. Fatal non-boss breach (routine cinder-dart removed from sim.ashers after pre-step snapshot) + Aegis non-overwrite ---
+        s.startNewRun(101);
+        expect(s.lastFatalTurretHit).toBeNull();
+        s.sim.ashers.push({
+          id: 501,
+          kind: 'cinder-dart',
+          name: '掠灰疾足',
+          archetype: 'sprinter',
+          x: 270,
+          y: 780,
+          vx: 0,
+          vy: 120,
+          radius: 12,
+          hp: 17,
+          maxHp: 17,
+          shield: 0,
+          maxShield: 0,
+          armor: 0,
+          hardness: 0.08,
+          speed: 124,
+          contactDamage: 4,
+          reward: 8,
+          isBoss: false,
+          formIndex: 0,
+          hitFlashMs: 0,
+        });
+        s.capturePreStepAsherSnapshots();
+        // Simulate cinder-dart breaching and being removed from sim.ashers
+        s.sim.ashers.length = 0;
+        s.consumeSimEvents([
+          {
+            type: 'turret_hit',
+            tick: 120,
+            targetId: 501,
+            damage: 4,
+            remainingHp: 10,
+            sourceX: 270,
+            sourceY: 790,
+            attackKind: 'breach',
+          },
+          // Aegis-blocked hit must NOT overwrite lastFatalTurretHit
+          {
+            type: 'turret_hit',
+            tick: 121,
+            targetId: 0,
+            damage: 5,
+            remainingHp: 10,
+            sourceX: 270,
+            sourceY: 790,
+            isSelfBurn: true,
+            blockedByAegis: true,
+          },
+          // 0-damage barrier-absorbed hit must NOT overwrite lastFatalTurretHit
+          {
+            type: 'turret_hit',
+            tick: 122,
+            targetId: 0,
+            damage: 0,
+            remainingHp: 10,
+            sourceX: 270,
+            sourceY: 790,
+            isSelfBurn: true,
+          },
+        ]);
+        s.sim.phase = 'defeat';
+        s.settlementRollMs = SETTLEMENT_ROLL_DURATION_MS;
+        s.renderOverlays();
+        expect(scene.getRunSettlementViewState()!.recap!.headlineTone).toBe('defeat_cause');
+        expect(s.settlementRecapHeadlineLabel.text).toBe('败因：被 掠灰疾足 突破防线');
+        expect(s.settlementRecapHeadlineLabel.style.color).toBe('#fecaca');
+        expect(
+          s.overlayGfx.fillRects.some(
+            (r) =>
+              r.x === SETTLEMENT_RECAP_PANEL.x &&
+              r.y === SETTLEMENT_RECAP_PANEL.y &&
+              r.w === 3 &&
+              r.color === 0xf87171,
+          ),
+        ).toBe(true);
+
+        // --- 3. Self-burn defeat & Victory ('loadout') & startNewRun reset ---
+        s.startNewRun(102);
+        expect(s.lastFatalTurretHit).toBeNull();
+        s.consumeSimEvents([
+          {
+            type: 'turret_hit',
+            tick: 200,
+            targetId: 0,
+            damage: 6,
+            remainingHp: 0,
+            sourceX: 270,
+            sourceY: 820,
+            isSelfBurn: true,
+          },
+        ]);
+        s.sim.phase = 'defeat';
+        s.settlementRollMs = SETTLEMENT_ROLL_DURATION_MS;
+        s.renderOverlays();
+        expect(s.settlementRecapHeadlineLabel.text).toBe('败因：过热自灼耗尽防线');
+
+        // Victory uses 'loadout' tone even if lastFatalTurretHit was recorded earlier in run
+        s.sim.appliedUpgrades.push('chassis-overheat-blast');
+        s.sim.phase = 'victory';
+        s.renderOverlays();
+        expect(scene.getRunSettlementViewState()!.recap!.headlineTone).toBe('loadout');
+        expect(s.settlementRecapHeadlineLabel.style.color).toBe('#e2e8f0');
+        expect(s.settlementRecapHeadlineLabel.text).toBe('出战：断脊 · 规则卡 1 张');
+        expect(s.settlementRecapBuildLabel.text).toBe('构筑：熔芯泄爆');
+        expect(
+          s.overlayGfx.fillRects.some(
+            (r) =>
+              r.x === SETTLEMENT_RECAP_PANEL.x &&
+              r.y === SETTLEMENT_RECAP_PANEL.y &&
+              r.w === 3 &&
+              r.color === 0x64748b,
+          ),
+        ).toBe(true);
+
+        // Starting a fresh run resets lastFatalTurretHit so an unattributed defeat falls back to 'loadout'
+        s.startNewRun(103);
+        expect(s.lastFatalTurretHit).toBeNull();
+        s.sim.phase = 'defeat';
+        s.settlementRollMs = SETTLEMENT_ROLL_DURATION_MS;
+        s.renderOverlays();
+        expect(scene.getRunSettlementViewState()!.recap!.headlineTone).toBe('loadout');
+      } finally {
+        s.events.emit('shutdown');
+      }
+
+      // --- 4. Stress mode (?stress=100): recap is null, labels hidden, panel not drawn ---
+      win.location.search = '?stress=100';
+      const stressScene = new AshtideScene();
+      stressScene.create();
+      const ss = stressScene as unknown as SceneTestAccess;
+      try {
+        ss.sim.phase = 'defeat';
+        ss.settlementRollMs = SETTLEMENT_ROLL_DURATION_MS;
+        ss.renderOverlays();
+        expect(stressScene.getRunSettlementViewState()!.recap).toBeNull();
+        expect(ss.settlementRecapHeadlineLabel.visible).toBe(false);
+        expect(ss.settlementRecapBuildLabel.visible).toBe(false);
+        expect(
+          ss.overlayGfx.fillRects.some(
+            (r) =>
+              r.x === SETTLEMENT_RECAP_PANEL.x &&
+              r.y === SETTLEMENT_RECAP_PANEL.y &&
+              r.w === SETTLEMENT_RECAP_PANEL.w &&
+              r.h === SETTLEMENT_RECAP_PANEL.h,
+          ),
+        ).toBe(false);
+      } finally {
+        ss.events.emit('shutdown');
+      }
+    } finally {
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
     }
   });
 });

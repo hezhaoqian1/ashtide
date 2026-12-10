@@ -1,5 +1,9 @@
+import { EXPANSION_ASHLING_BY_ID } from '../data/ashlingsExpansion.ts';
+import { ALL_CARD_BY_ID } from '../data/cardsExpansion.ts';
+import { ASHLING_BY_ID } from '../data/enemies.ts';
+import { TIDEBRINGER_BY_ID } from '../data/tidebringers.ts';
 import { TURRET_BY_ID } from '../data/turrets.ts';
-import type { TurretId } from '../data/types.ts';
+import type { TidebringerId, TurretId } from '../data/types.ts';
 import type { MetaUnlockMilestones, RunAshSettlement } from '../meta/types.ts';
 
 /** Default duration (ms) for end-of-run numeric rolling animation. */
@@ -22,6 +26,43 @@ export const ARMORY_POST_PURCHASE_NOTICE_MAX_WIDTH_PX = 448;
 
 /** Maximum logical width (px) for the Run-Start active loadout confirmation subtitle at 13px CJK sizing. */
 export const RUN_START_LOADOUT_CUE_MAX_WIDTH_PX = 436;
+
+/** Maximum logical width (px) for each line inside the Settlement "战局复盘" panel. */
+export const SETTLEMENT_RECAP_LINE_MAX_WIDTH_PX = 424;
+
+export type SettlementRecapHeadlineTone = 'boss_close' | 'defeat_cause' | 'loadout';
+
+export interface SettlementFatalCause {
+  readonly isSelfBurn?: boolean;
+  readonly enemyKind?: string;
+  readonly isBoss?: boolean;
+  readonly attackKind?: 'breach' | 'melee' | 'spit' | 'barrage';
+}
+
+export interface SettlementSurvivingBossSnapshot {
+  readonly kind: string;
+  readonly hp: number;
+  readonly maxHp: number;
+  readonly shield?: number;
+  readonly maxShield?: number;
+  readonly formIndex?: number;
+}
+
+export interface SettlementRunRecapInput {
+  readonly outcome: SettlementOutcome;
+  readonly turretId?: string;
+  readonly appliedCardIds?: readonly string[];
+  readonly ownedTuningCounts?: Readonly<Record<string, number>>;
+  readonly survivingBoss?: SettlementSurvivingBossSnapshot | null;
+  readonly fatalCause?: SettlementFatalCause | null;
+}
+
+export interface SettlementRunRecapView {
+  readonly visible: boolean;
+  readonly headlineText: string;
+  readonly headlineTone: SettlementRecapHeadlineTone;
+  readonly buildLineText: string;
+}
 
 export type RunStartLoadoutChangeKind =
   | 'unlock_turret'
@@ -113,6 +154,8 @@ export interface RunSettlementViewState {
   readonly hasAffordableUnlock: boolean;
   readonly unlockTeaserText: string;
   readonly unlockProgressRatio: number;
+  /** Optional "战局复盘" (Run Recap) view beneath the main Settlement card; null in stress mode or when omitted. */
+  readonly recap: SettlementRunRecapView | null;
 }
 
 export interface BuildRunSettlementViewInput {
@@ -137,6 +180,8 @@ export interface BuildRunSettlementViewInput {
   readonly isClimaxVictory?: boolean;
   /** When true on a non-stress run, surfaces a storage/private-mode save-failure warning in secondaryHintText. */
   readonly saveFailed?: boolean;
+  /** Optional input for building the "战局复盘" (Run Recap) view beneath the Settlement card. */
+  readonly recapInput?: SettlementRunRecapInput | null;
 }
 
 export type RunSettlementViewInput = BuildRunSettlementViewInput;
@@ -220,6 +265,228 @@ function estimateCjk12PxTenths(text: string): number {
 /** Estimates rendered logical width (px) at 12px CJK font sizing (CJK > 0xff = 12px, ASCII/Latin = 6.8px). */
 export function estimateCjk12PxWidth(text: string): number {
   return estimateCjk12PxTenths(text) / 10;
+}
+
+function fitTextToWidth12PxTenths(text: string, maxWidthTenths: number): string {
+  if (estimateCjk12PxTenths(text) <= maxWidthTenths) {
+    return text;
+  }
+  const ellipsisTenths = 120; // '…' (U+2026) = 12.0px
+  const contentBudgetTenths = Math.max(0, maxWidthTenths - ellipsisTenths);
+  let widthTenths = 0;
+  let endIdx = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const charTenths = text.charCodeAt(i) > 0xff ? 120 : 68;
+    if (widthTenths + charTenths > contentBudgetTenths) {
+      break;
+    }
+    widthTenths += charTenths;
+    endIdx = i + 1;
+  }
+  const trimmed = text.slice(0, endIdx).replace(/[\s，、；：·/]+$/, '');
+  if (trimmed.length > 0) {
+    return `${trimmed}…`;
+  }
+  return maxWidthTenths >= ellipsisTenths ? '…' : '';
+}
+
+function resolveRecapEnemyName(kind: unknown, isBoss: boolean): string {
+  if (typeof kind === 'string') {
+    if (hasOwn(TIDEBRINGER_BY_ID, kind)) {
+      return TIDEBRINGER_BY_ID[kind as TidebringerId].name;
+    }
+    if (hasOwn(ASHLING_BY_ID, kind)) {
+      return ASHLING_BY_ID[kind]!.name;
+    }
+    if (hasOwn(EXPANSION_ASHLING_BY_ID, kind)) {
+      return EXPANSION_ASHLING_BY_ID[kind]!.name;
+    }
+  }
+  return isBoss ? '执潮者' : '灰者';
+}
+
+/**
+ * Builds the compact 2-line Settlement "战局复盘" (Run Recap) view-model beneath the main
+ * Settlement card: surviving Boss remaining HP% / fatal defeat cause / loadout summary on line 1,
+ * and deduplicated width-capped rule-card + field-tuning build summary on line 2.
+ */
+export function buildSettlementRunRecap(input: SettlementRunRecapInput): SettlementRunRecapView {
+  const maxWidthTenths = toMaxWidthTenths(SETTLEMENT_RECAP_LINE_MAX_WIDTH_PX);
+  const turretName = isKnownTurretId(input.turretId) ? TURRET_BY_ID[input.turretId].name : '';
+
+  const orderedCardIds: string[] = [];
+  const cardCounts = new Map<string, number>();
+  let totalCardCount = 0;
+  if (Array.isArray(input.appliedCardIds)) {
+    for (let i = 0; i < input.appliedCardIds.length; i += 1) {
+      const cardId = input.appliedCardIds[i];
+      if (typeof cardId !== 'string' || !hasOwn(ALL_CARD_BY_ID, cardId)) {
+        continue;
+      }
+      totalCardCount += 1;
+      const prev = cardCounts.get(cardId);
+      if (prev === undefined) {
+        orderedCardIds.push(cardId);
+        cardCounts.set(cardId, 1);
+      } else {
+        cardCounts.set(cardId, prev + 1);
+      }
+    }
+  }
+
+  const cardLabels: string[] = [];
+  for (let i = 0; i < orderedCardIds.length; i += 1) {
+    const cardId = orderedCardIds[i]!;
+    const name = ALL_CARD_BY_ID[cardId]!.name;
+    const count = cardCounts.get(cardId) ?? 1;
+    cardLabels.push(count > 1 ? `${name}×${count}` : name);
+  }
+
+  let tuningTotal = 0;
+  const tuningCounts = input.ownedTuningCounts;
+  if (tuningCounts !== undefined && tuningCounts !== null) {
+    const keys = Object.keys(tuningCounts);
+    for (let i = 0; i < keys.length; i += 1) {
+      const key = keys[i]!;
+      tuningTotal += sanitizeFloorNonNegInt(tuningCounts[key]!);
+    }
+  }
+
+  let headlineTone: SettlementRecapHeadlineTone;
+  let headlineText: string;
+
+  const boss = input.survivingBoss;
+  const hasSurvivingBoss =
+    input.outcome === 'defeat' &&
+    boss !== null &&
+    boss !== undefined &&
+    Number.isFinite(boss.maxHp) &&
+    boss.maxHp > 0 &&
+    Number.isFinite(boss.hp) &&
+    boss.hp > 0;
+
+  if (hasSurvivingBoss) {
+    headlineTone = 'boss_close';
+    const bossName = resolveRecapEnemyName(boss.kind, true);
+    const hpPct = Math.max(1, Math.min(100, Math.round((boss.hp / boss.maxHp) * 100)));
+    let formSuffix = '';
+    if (
+      boss.formIndex !== undefined &&
+      Number.isFinite(boss.formIndex) &&
+      Math.trunc(boss.formIndex) >= 1
+    ) {
+      const formNum = Math.trunc(boss.formIndex);
+      const formCn =
+        formNum === 1 ? '一' : formNum === 2 ? '二' : formNum === 3 ? '三' : String(formNum);
+      formSuffix = `（形态${formCn}）`;
+    }
+    const baseHeadline = `惜败于 ${bossName} · 剩 ${hpPct}% 血${formSuffix}`;
+    const hasShield =
+      boss.shield !== undefined && Number.isFinite(boss.shield) && boss.shield > 0;
+    const withShield = hasShield ? `${baseHeadline} · 含盾` : baseHeadline;
+    if (hasShield && estimateCjk12PxTenths(withShield) <= maxWidthTenths) {
+      headlineText = withShield;
+    } else {
+      headlineText = fitTextToWidth12PxTenths(baseHeadline, maxWidthTenths);
+    }
+  } else if (
+    input.outcome === 'defeat' &&
+    input.fatalCause !== null &&
+    input.fatalCause !== undefined
+  ) {
+    headlineTone = 'defeat_cause';
+    const cause = input.fatalCause;
+    if (cause.isSelfBurn === true) {
+      headlineText = '败因：过热自灼耗尽防线';
+    } else {
+      const attackerName = resolveRecapEnemyName(cause.enemyKind, cause.isBoss === true);
+      let verb: string;
+      switch (cause.attackKind) {
+        case 'spit':
+          verb = '远吐破防';
+          break;
+        case 'barrage':
+          verb = '齐射破防';
+          break;
+        case 'melee':
+          verb = '重击破防';
+          break;
+        default:
+          verb = '突破防线';
+          break;
+      }
+      headlineText = fitTextToWidth12PxTenths(
+        `败因：被 ${attackerName} ${verb}`,
+        maxWidthTenths,
+      );
+    }
+  } else {
+    headlineTone = 'loadout';
+    const displayTurret = turretName.length > 0 ? turretName : '灰潮炮台';
+    const tuningPart = tuningTotal > 0 ? ` · 整备 ${tuningTotal} 层` : '';
+    headlineText = fitTextToWidth12PxTenths(
+      `出战：${displayTurret} · 规则卡 ${totalCardCount} 张${tuningPart}`,
+      maxWidthTenths,
+    );
+  }
+
+  const prefix =
+    headlineTone !== 'loadout' && turretName.length > 0 ? `构筑（${turretName}）：` : '构筑：';
+  let buildLineText: string;
+  if (cardLabels.length === 0) {
+    buildLineText =
+      tuningTotal > 0
+        ? fitTextToWidthTenths(`${prefix}野战整备 ${tuningTotal} 层`, maxWidthTenths)
+        : fitTextToWidthTenths(
+            `${turretName.length > 0 ? `出战：${turretName} · ` : ''}尚无局内规则卡`,
+            maxWidthTenths,
+          );
+  } else {
+    const wantTuningSuffix = headlineTone !== 'loadout' && tuningTotal > 0;
+    const tuningSuffix = wantTuningSuffix ? ` · 整备×${tuningTotal}` : '';
+    const allCards = `${prefix}${cardLabels.join(' · ')}`;
+    if (
+      wantTuningSuffix &&
+      estimateCjk11PxTenths(`${allCards}${tuningSuffix}`) <= maxWidthTenths
+    ) {
+      buildLineText = `${allCards}${tuningSuffix}`;
+    } else if (estimateCjk11PxTenths(allCards) <= maxWidthTenths) {
+      buildLineText = allCards;
+    } else {
+      const packCards = (tailSuffix: string): string | null => {
+        let best: string | null = null;
+        let body = prefix;
+        for (let i = 0; i < cardLabels.length - 1; i += 1) {
+          body = i === 0 ? `${body}${cardLabels[i]!}` : `${body} · ${cardLabels[i]!}`;
+          const remaining = cardLabels.length - (i + 1);
+          const candidate = `${body} +${remaining}${tailSuffix}`;
+          if (estimateCjk11PxTenths(candidate) <= maxWidthTenths) {
+            best = candidate;
+          } else {
+            break;
+          }
+        }
+        return best;
+      };
+      const packedWithTuning = wantTuningSuffix ? packCards(tuningSuffix) : null;
+      if (packedWithTuning !== null) {
+        buildLineText = packedWithTuning;
+      } else {
+        const packedPlain = packCards('');
+        buildLineText =
+          packedPlain !== null
+            ? packedPlain
+            : fitTextToWidthTenths(`${prefix}${cardLabels[0]!}`, maxWidthTenths);
+      }
+    }
+  }
+
+  return {
+    visible: true,
+    headlineText,
+    headlineTone,
+    buildLineText,
+  };
 }
 
 /**
@@ -653,6 +920,11 @@ export function buildRunSettlementViewState(
     input.settlement !== undefined &&
     input.settlement.outcome === 'victory';
 
+  const recap =
+    !input.isStressMode && input.recapInput !== null && input.recapInput !== undefined
+      ? buildSettlementRunRecap(input.recapInput)
+      : null;
+
   return {
     active: input.active,
     isStressMode: input.isStressMode,
@@ -690,6 +962,7 @@ export function buildRunSettlementViewState(
     hasAffordableUnlock,
     unlockTeaserText,
     unlockProgressRatio,
+    recap,
   };
 }
 
