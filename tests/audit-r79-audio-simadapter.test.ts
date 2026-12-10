@@ -237,10 +237,17 @@ function makeStateAtTick(tick: number, ashers: Asher[]): SimState {
   return sim;
 }
 
-describe('[R79-F1 · P1] soundEngine heat_flare counterplayBreak positive-value fail-closed guard', () => {
-  it('routes heat_flare counterplayBreak === true with positive value (12, 0.001, +Infinity) to playBossAbility instead of playHeatVent', () => {
-    const positiveValues: readonly number[] = [12, 0.001, Number.POSITIVE_INFINITY];
-    for (const val of positiveValues) {
+describe('[R79-F1 · P1] soundEngine heat_flare counterplayBreak fail-closed value guard', () => {
+  it('routes heat_flare counterplayBreak === true with positive, negative, or non-finite value (12, 0.001, +Infinity, -12, NaN, -Infinity) to playBossAbility instead of playHeatVent', () => {
+    const rejectedValues: readonly number[] = [
+      12,
+      0.001,
+      Number.POSITIVE_INFINITY,
+      -12,
+      Number.NaN,
+      Number.NEGATIVE_INFINITY,
+    ];
+    for (const val of rejectedValues) {
       const { ctx, engine } = createAudioHarness(0x79f101);
       try {
         const ventSpy = vi.spyOn(engine, 'playHeatVent');
@@ -268,28 +275,13 @@ describe('[R79-F1 · P1] soundEngine heat_flare counterplayBreak positive-value 
     }
   });
 
-  it('preserves playHeatVent(true) routing and playBossAbility suppression for counterplayBreak === true with value 0, -0, -12, NaN, -Infinity, or omitted', () => {
+  it('preserves playHeatVent(true) routing and playBossAbility suppression for counterplayBreak === true ONLY with value 0, -0, undefined, or omitted', () => {
     const ventCases: ReadonlyArray<{
       readonly label: string;
       readonly ev: BossAbilityEventLike;
     }> = [
       { label: 'value=0', ev: makeHeatFlareEvent('trigger', { counterplayBreak: true, value: 0 }) },
       { label: 'value=-0', ev: makeHeatFlareEvent('trigger', { counterplayBreak: true, value: -0 }) },
-      {
-        label: 'value=-12',
-        ev: makeHeatFlareEvent('trigger', { counterplayBreak: true, value: -12 }),
-      },
-      {
-        label: 'value=NaN',
-        ev: makeHeatFlareEvent('trigger', { counterplayBreak: true, value: Number.NaN }),
-      },
-      {
-        label: 'value=-Infinity',
-        ev: makeHeatFlareEvent('trigger', {
-          counterplayBreak: true,
-          value: Number.NEGATIVE_INFINITY,
-        }),
-      },
       {
         label: 'value=undefined',
         ev: makeHeatFlareEvent('trigger', { counterplayBreak: true, value: undefined }),
