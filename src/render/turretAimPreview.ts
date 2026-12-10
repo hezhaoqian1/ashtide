@@ -31,6 +31,7 @@ export interface TurretAimPreviewInput {
   readonly flashVisible: boolean;
   readonly flashIntensity: number;
   readonly timeMs: number;
+  readonly reducedMotion?: boolean | undefined;
 }
 
 const TWO_PI = Math.PI * 2;
@@ -2309,7 +2310,10 @@ export function drawTurretAimPreview(g: GraphicsLike, input: TurretAimPreviewInp
   const shotsFired = finiteOr(input.shotsFired ?? 0, 0);
   const effFlash = effectiveFlash(Boolean(input.flashVisible), input.flashIntensity);
   const timeSec = finiteOr(input.timeMs, 0) * 0.001;
-  const pulse01 = effFlash > 0 ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * TURRET_AIM_PREVIEW_PULSE_HZ) : 0;
+  const pulse01 =
+    effFlash > 0 && input.reducedMotion !== true
+      ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * TURRET_AIM_PREVIEW_PULSE_HZ)
+      : 0;
   const inRedline = Boolean(input.inRedline);
   const overheated = Boolean(input.overheated);
 

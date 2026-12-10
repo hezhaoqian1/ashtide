@@ -82,6 +82,7 @@ export interface UpgradeCardChromeParams {
   readonly flashEnabled: boolean;
   readonly flashIntensity: number;
   readonly visualTimeMs: number;
+  readonly reducedMotion?: boolean | undefined;
 }
 
 export interface WorldDeployableDrawInput {
@@ -174,6 +175,7 @@ export interface PainShackleTetherOptions {
   readonly flashIntensity: number;
   readonly clipBounds?: ClipBoundsRect | undefined;
   readonly alpha?: number | undefined;
+  readonly reducedMotion?: boolean | undefined;
 }
 
 export interface BulwarkSlamRingOptions {
@@ -2048,9 +2050,12 @@ export function drawUpgradeCardChrome(
       g.fillRect(crestCx + crestHalfBot - 5, y + crestH * 0.35, 2, 2);
     }
 
-    // Gentle breathing sheen strictly gated by flashEnabled & flashIntensity (0% => steady-state!)
+    // Gentle breathing sheen strictly gated by flashEnabled & flashIntensity (0% or reducedMotion => steady-state!)
     if (effFlash > 0 && w > 4 && h > 4) {
-      const pulse01 = 0.5 + 0.5 * Math.sin(timeSec * RELIC_BREATH_HZ * TWO_PI);
+      const pulse01 =
+        params.reducedMotion === true
+          ? 0
+          : 0.5 + 0.5 * Math.sin(timeSec * RELIC_BREATH_HZ * TWO_PI);
       const sheenAlpha = effFlash * (0.14 + 0.16 * pulse01);
       drawChamferedCardOutlineFast(g, x + 1, y + 1, w - 2, h - 2, Math.max(0, c - CHAMFER_INSET_FACTOR), 1.4, CARD_SURFACE_COLORS.relicHighlightGold, sheenAlpha);
     }
@@ -5756,8 +5761,8 @@ export function drawPainShackleTether(
     ey = CLIP_SEG_SCRATCH[3]!;
   }
 
-  // Strictly below 2.0 Hz (WCAG 2.1 SC 2.3.1); Flash-OFF keeps pulseBoost = 0 (zero flicker)
-  const pulse01 = 0.5 + 0.5 * Math.sin(safeTimeSec * 1.4 * TWO_PI);
+  // Strictly below 2.0 Hz (WCAG 2.1 SC 2.3.1); Flash-OFF or reducedMotion keeps pulse01 = 0 (zero flicker)
+  const pulse01 = opts.reducedMotion === true ? 0 : 0.5 + 0.5 * Math.sin(safeTimeSec * 1.4 * TWO_PI);
 
   // Monotonic Flash-OFF -> Flash-ON molten-amber & electric-yellow chain colors (Flash-OFF rawL < 0.55; WCAG >= 3.91:1 over Pass-0 across #22262e..#FFFDF7)
   const strandOff = lerpColorHex(0xf2a43c, 0xf6b048, tension);

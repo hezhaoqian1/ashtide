@@ -105,6 +105,7 @@ const MAX_WIDE_WALL_DIAG_DISP_SQ = MAX_WIDE_WALL_DIAG_DISP * MAX_WIDE_WALL_DIAG_
 const MAX_RESIDUAL_WIDE_PASS1_CALLS = 6;
 const MAX_RESIDUAL_WIDE_TOTAL_PLACEMENTS = 16;
 const MAX_RESIDUAL_WIDE_SWAP_TRIALS = 24;
+const MAX_RESIDUAL_WIDE_OVERLAP_PROBES = 96;
 const MAX_RESIDUAL_WIDE_PAIR_CHECKS = 24;
 const MAX_RESIDUAL_WIDE_EDGE_SAMPLES = 16;
 // Minimum pre-collision frame-sync displacement leaving <= 20px of MAX_STD_FRAME_DISP (136px)
@@ -9612,40 +9613,67 @@ export class DamageNumberPool {
       activeLen > MAX_RESIDUAL_WIDE_EDGE_SAMPLES ? MAX_RESIDUAL_WIDE_EDGE_SAMPLES : activeLen;
     const spanY = rMaxY - rMinY;
 
+    const hasVerticalSpan = spanY > 1e-4;
+    const rowSteps = hasVerticalSpan ? 8 : 0;
+
     for (let ci = 0; ci < colCount; ci += 1) {
       const cx = ci === 0 ? rMinX : ci === 1 ? rMaxX : midX;
-      // Bounded edge-hugging rows (<= 16 strided samples when activeLen > 16) + 9-row flight sweep
-      for (let si = 0; si < edgeSampleCount; si += 1) {
-        const oi =
-          edgeSampleCount === activeLen
-            ? si
-            : Math.floor((si * activeLen) / edgeSampleCount);
-        if (oi === uOrderIdx) {
-          continue;
-        }
-        const other = this.slots[activeIndices[oi]!]!;
-        const rawReqY = (u.boxHeight + other.boxHeight) * 0.5 + OVERLAP_GAP_Y;
-        const reqY = (minY > rawReqY ? minY : rawReqY) + 0.5;
-        for (let dir = -1; dir <= 1; dir += 2) {
-          const cy = hasRect ? clamp(other.y + dir * reqY, rMinY, rMaxY) : other.y + dir * reqY;
-          if (this.violatesResidualWideExclusions(u, cx, cy, checkCorridor)) {
+      let testedMinY = false;
+      let testedMaxY = false;
+      // Bounded edge-hugging rows (<= 16 strided samples when activeLen > 16) + 9-row flight sweep.
+      // When the vertical flight strip collapses (spanY <= 1e-4), all candidates clamp to rMinY.
+      if (hasVerticalSpan) {
+        for (let si = 0; si < edgeSampleCount; si += 1) {
+          const oi =
+            edgeSampleCount === activeLen
+              ? si
+              : Math.floor((si * activeLen) / edgeSampleCount);
+          if (oi === uOrderIdx) {
             continue;
           }
-          const dx = cx - refX;
-          const dy = cy - refY;
-          const distSq = dx * dx + dy * dy;
-          if (
-            distSq < bestDistSq &&
-            !this.overlapsOtherRevealed(activeLen, uOrderIdx, cx, cy, u.boxWidth, u.boxHeight, minX, minY)
-          ) {
-            bestDistSq = distSq;
-            bestX = cx;
-            bestY = cy;
+          const other = this.slots[activeIndices[oi]!]!;
+          const rawReqY = (u.boxHeight + other.boxHeight) * 0.5 + OVERLAP_GAP_Y;
+          const reqY = (minY > rawReqY ? minY : rawReqY) + 0.5;
+          for (let dir = -1; dir <= 1; dir += 2) {
+            const cy = hasRect ? clamp(other.y + dir * reqY, rMinY, rMaxY) : other.y + dir * reqY;
+            if (hasRect) {
+              if (cy === rMinY) {
+                if (testedMinY) {
+                  continue;
+                }
+                testedMinY = true;
+              } else if (cy === rMaxY) {
+                if (testedMaxY) {
+                  continue;
+                }
+                testedMaxY = true;
+              }
+            }
+            if (this.violatesResidualWideExclusions(u, cx, cy, checkCorridor)) {
+              continue;
+            }
+            const dx = cx - refX;
+            const dy = cy - refY;
+            const distSq = dx * dx + dy * dy;
+            if (
+              distSq < bestDistSq &&
+              !this.overlapsOtherRevealed(activeLen, uOrderIdx, cx, cy, u.boxWidth, u.boxHeight, minX, minY)
+            ) {
+              bestDistSq = distSq;
+              bestX = cx;
+              bestY = cy;
+            }
           }
         }
       }
-      for (let r = 0; r <= 8; r += 1) {
-        const cy = rMinY + spanY * (r * 0.125);
+      for (let r = 0; r <= rowSteps; r += 1) {
+        if (r === 0 && testedMinY) {
+          continue;
+        }
+        if (r === 8 && testedMaxY) {
+          continue;
+        }
+        const cy = r === 8 ? rMaxY : rMinY + spanY * (r * 0.125);
         if (this.violatesResidualWideExclusions(u, cx, cy, checkCorridor)) {
           continue;
         }
@@ -9762,12 +9790,14 @@ export class DamageNumberPool {
 
     let pairChecks = 0;
     let swapTrials = 0;
+    let overlapProbes = 0;
 
     for (
       let ai = activeLen - 1;
       ai >= 1 &&
       pairChecks < MAX_RESIDUAL_WIDE_PAIR_CHECKS &&
       swapTrials < MAX_RESIDUAL_WIDE_SWAP_TRIALS &&
+      overlapProbes < MAX_RESIDUAL_WIDE_OVERLAP_PROBES &&
       totalPlacementCalls < MAX_RESIDUAL_WIDE_TOTAL_PLACEMENTS;
       ai -= 1
     ) {
@@ -9777,6 +9807,7 @@ export class DamageNumberPool {
         bi >= 0 &&
         pairChecks < MAX_RESIDUAL_WIDE_PAIR_CHECKS &&
         swapTrials < MAX_RESIDUAL_WIDE_SWAP_TRIALS &&
+        overlapProbes < MAX_RESIDUAL_WIDE_OVERLAP_PROBES &&
         totalPlacementCalls < MAX_RESIDUAL_WIDE_TOTAL_PLACEMENTS;
         bi -= 1
       ) {
@@ -9804,6 +9835,7 @@ export class DamageNumberPool {
           ui >= 0 &&
           !resolvedPair &&
           swapTrials < MAX_RESIDUAL_WIDE_SWAP_TRIALS &&
+          overlapProbes < MAX_RESIDUAL_WIDE_OVERLAP_PROBES &&
           totalPlacementCalls < MAX_RESIDUAL_WIDE_TOTAL_PLACEMENTS;
           ui -= 1
         ) {
@@ -9824,6 +9856,7 @@ export class DamageNumberPool {
             role < 2 &&
             !resolvedPair &&
             swapTrials < MAX_RESIDUAL_WIDE_SWAP_TRIALS &&
+            overlapProbes < MAX_RESIDUAL_WIDE_OVERLAP_PROBES &&
             totalPlacementCalls < MAX_RESIDUAL_WIDE_TOTAL_PLACEMENTS;
             role += 1
           ) {
@@ -9845,6 +9878,10 @@ export class DamageNumberPool {
             if (this.violatesResidualWideExclusions(mover, mTargetX, mTargetY, preferCorridorNow)) {
               continue;
             }
+            if (overlapProbes >= MAX_RESIDUAL_WIDE_OVERLAP_PROBES) {
+              break;
+            }
+            overlapProbes += 1;
             if (
               this.overlapsOtherRevealed(
                 activeLen,
@@ -9889,6 +9926,7 @@ export class DamageNumberPool {
               pc < 6 &&
               !resolvedPair &&
               swapTrials < MAX_RESIDUAL_WIDE_SWAP_TRIALS &&
+              overlapProbes < MAX_RESIDUAL_WIDE_OVERLAP_PROBES &&
               totalPlacementCalls < MAX_RESIDUAL_WIDE_TOTAL_PLACEMENTS;
               pc += 1
             ) {
@@ -9930,6 +9968,10 @@ export class DamageNumberPool {
               ) {
                 continue;
               }
+              if (overlapProbes >= MAX_RESIDUAL_WIDE_OVERLAP_PROBES) {
+                break;
+              }
+              overlapProbes += 1;
               if (
                 this.overlapsOtherRevealed(
                   activeLen,
