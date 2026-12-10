@@ -219,6 +219,7 @@ export interface BossPresentationInput {
   readonly tideTick: number;
   readonly pendingSpawns: readonly BossPendingSpawnInput[];
   readonly activeBoss: BossSnapshot | null;
+  readonly enteringBoss?: BossSnapshot | null;
   readonly visualTimeMs?: number;
   readonly dtMs?: number;
   readonly flashEnabled?: boolean;
@@ -1327,7 +1328,9 @@ export class BossPresentationController {
 
   private warningHornFiredForTide: number | null = null;
   private warningHornFiredSpawnTick = -1;
-  private warningHornFiredBossId: number | null = null;
+  private readonly firedHornBossIds: number[] = [-1, -1, -1, -1];
+  private firedHornBossCount = 0;
+  private pendingHornAwaitingBossBind = false;
   private activeWarningPendingSpawnTick: number | null = null;
   private wasWarningActive = false;
   private warningElapsedMs = 0;
@@ -1470,7 +1473,7 @@ export class BossPresentationController {
 
     this.warningHornFiredForTide = null;
     this.warningHornFiredSpawnTick = -1;
-    this.warningHornFiredBossId = null;
+    this.clearFiredHornBossIds();
     this.activeWarningPendingSpawnTick = null;
     this.wasWarningActive = false;
     this.warningElapsedMs = 0;
@@ -1496,7 +1499,6 @@ export class BossPresentationController {
     this.explicitShiftLatch = false;
     this.awaitingSnapshotPhaseForm = null;
     this.clearPendingIncomingShift();
-    this.lastReducedMotion = false;
 
     this.cachedRawBossName = '';
     this.cachedTidebringerId = undefined;
@@ -1529,6 +1531,7 @@ export class BossPresentationController {
         ? accessibility.reducedMotion === true
         : this.lastReducedMotion;
     const flashVisible = flashEnabled && flashIntensity > 0;
+    const effectiveFlashVisible = flashVisible && !reducedMotion;
     this.lastFlashEnabled = flashEnabled;
     this.lastFlashIntensity = flashIntensity;
     this.lastReducedMotion = reducedMotion;
@@ -1561,13 +1564,47 @@ export class BossPresentationController {
       bar.formLabel = getBossFormLabel(this.lastBossFormIndex, this.lastBossTidebringerId);
       bar.profile = getBossFormVisualProfile(
         this.lastBossFormIndex,
-        flashVisible,
+        effectiveFlashVisible,
         this.lastBossTidebringerId,
       );
       this.syncPhaseOutputs(flashEnabled, flashIntensity);
     }
 
     return this.state;
+  }
+
+  private clearFiredHornBossIds(): void {
+    this.firedHornBossIds[0] = -1;
+    this.firedHornBossIds[1] = -1;
+    this.firedHornBossIds[2] = -1;
+    this.firedHornBossIds[3] = -1;
+    this.firedHornBossCount = 0;
+    this.pendingHornAwaitingBossBind = false;
+  }
+
+  private hasFiredHornBossId(bossId: number): boolean {
+    const count = this.firedHornBossCount;
+    for (let i = 0; i < count; i += 1) {
+      if (this.firedHornBossIds[i] === bossId) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private recordFiredHornBossId(bossId: number): void {
+    if (this.hasFiredHornBossId(bossId)) {
+      return;
+    }
+    if (this.firedHornBossCount < this.firedHornBossIds.length) {
+      this.firedHornBossIds[this.firedHornBossCount] = bossId;
+      this.firedHornBossCount += 1;
+    } else {
+      this.firedHornBossIds[0] = this.firedHornBossIds[1]!;
+      this.firedHornBossIds[1] = this.firedHornBossIds[2]!;
+      this.firedHornBossIds[2] = this.firedHornBossIds[3]!;
+      this.firedHornBossIds[3] = bossId;
+    }
   }
 
   private clearPendingIncomingShift(): void {
@@ -1728,7 +1765,8 @@ export class BossPresentationController {
     const flashIntensity = clamp01(
       sanitizeFinite(accessibility?.flashIntensity ?? input.flashIntensity, 1),
     );
-    const reducedMotion = (accessibility?.reducedMotion ?? input.reducedMotion ?? false) === true;
+    const reducedMotion =
+      (accessibility?.reducedMotion ?? input.reducedMotion ?? this.lastReducedMotion) === true;
     const flashVisible = flashEnabled && flashIntensity > 0;
     this.lastFlashEnabled = flashEnabled;
     this.lastFlashIntensity = flashIntensity;
@@ -1737,32 +1775,42 @@ export class BossPresentationController {
     // 1. Evaluate Boss walk-in state (if an alive Boss is active).
     const activeBoss = input.activeBoss;
     const bossAlive = activeBoss !== null && sanitizeFinite(activeBoss.hp, 0) > 0;
+    const enteringBoss = input.enteringBoss ?? null;
+    const enteringBossAlive = enteringBoss !== null && sanitizeFinite(enteringBoss.hp, 0) > 0;
+    const walkInBoss = enteringBossAlive ? enteringBoss : bossAlive ? activeBoss : null;
+    const walkInBossAlive = walkInBoss !== null;
+    let activeBossIsEntering = false;
 
-    if (bossAlive) {
-      const hasRuleOverride = hasBossRuleOverride(activeBoss);
+    if (walkInBossAlive) {
+      const hasRuleOverride = hasBossRuleOverride(walkInBoss);
       const defaultTopClearY = hasRuleOverride
         ? DEFAULT_RULE_OVERRIDE_BOSS_TOP_CLEAR_Y
         : DEFAULT_BOSS_TOP_CLEAR_Y;
-      const topClearY = sanitizeFinite(input.topHudBottomY, defaultTopClearY);
-      const visualRadius = computeBossVisualRadius(activeBoss.radius);
+      // [R55-C1-2] When an explicit enteringBoss drives walk-in (e.g. non-Law Ironspine entering while
+      // Ashencrown's Law Badge sets topHudBottomY=130), use walkInBoss's own rule-override clearance so
+      // entryProgress tapers smoothly to 1.0 on its exact simEngageY tick with zero 0.370->0 snap.
+      const topClearY = enteringBossAlive
+        ? defaultTopClearY
+        : sanitizeFinite(input.topHudBottomY, defaultTopClearY);
+      const visualRadius = computeBossVisualRadius(walkInBoss.radius);
       const walk = computeBossWalkInRenderY(
-        activeBoss.y,
+        walkInBoss.y,
         visualRadius,
         topClearY,
         this.walkInScratch,
       );
-      const safeSimY = sanitizeFinite(activeBoss.y, 0);
+      const safeSimY = sanitizeFinite(walkInBoss.y, 0);
       const safeSimRadius =
-        Number.isFinite(activeBoss.radius) && activeBoss.radius > 0
-          ? Math.min(200, activeBoss.radius)
+        Number.isFinite(walkInBoss.radius) && walkInBoss.radius > 0
+          ? Math.min(200, walkInBoss.radius)
           : 0;
       const simEngageY = Math.max(BOSS_ENGAGE_Y, defaultTopClearY + safeSimRadius);
       // [R35-C1-1] Align walkIn.fullyInFrame with sim isBossEntering & rule-override topClearY (130px):
       // explicit entranceComplete === true marks fullyInFrame immediately; explicit entranceComplete === false
       // below simEngageY prevents premature walkInCompletedBossId latching even if a caller passes topHudBottomY=108.
-      const isSimStillEntering = activeBoss.entranceComplete === false && safeSimY < simEngageY;
+      const isSimStillEntering = walkInBoss.entranceComplete === false && safeSimY < simEngageY;
       const fullyInFrame =
-        activeBoss.entranceComplete === true
+        walkInBoss.entranceComplete === true
           ? true
           : isSimStillEntering
             ? false
@@ -1784,7 +1832,43 @@ export class BossPresentationController {
       this.walkInState.entryProgress = entryProgress;
       this.walkInState.fullyInFrame = fullyInFrame;
       if (fullyInFrame) {
-        this.walkInCompletedBossId = activeBoss.id;
+        this.walkInCompletedBossId = walkInBoss.id;
+      }
+      if (bossAlive) {
+        if (walkInBoss === activeBoss) {
+          activeBossIsEntering = !fullyInFrame;
+        } else {
+          const activeHasRuleOverride = hasBossRuleOverride(activeBoss);
+          const activeDefaultTopClearY = activeHasRuleOverride
+            ? DEFAULT_RULE_OVERRIDE_BOSS_TOP_CLEAR_Y
+            : DEFAULT_BOSS_TOP_CLEAR_Y;
+          const activeTopClearY = activeDefaultTopClearY;
+          const activeVisualRadius = computeBossVisualRadius(activeBoss.radius);
+          const activeWalk = computeBossWalkInRenderY(
+            activeBoss.y,
+            activeVisualRadius,
+            activeTopClearY,
+            this.walkInScratch,
+          );
+          const activeSimY = sanitizeFinite(activeBoss.y, 0);
+          const activeSimRadius =
+            Number.isFinite(activeBoss.radius) && activeBoss.radius > 0
+              ? Math.min(200, activeBoss.radius)
+              : 0;
+          const activeSimEngageY = Math.max(
+            BOSS_ENGAGE_Y,
+            activeDefaultTopClearY + activeSimRadius,
+          );
+          const activeSimStillEntering =
+            activeBoss.entranceComplete === false && activeSimY < activeSimEngageY;
+          const activeFullyInFrame =
+            activeBoss.entranceComplete === true
+              ? true
+              : activeSimStillEntering
+                ? false
+                : activeWalk.fullyInFrame;
+          activeBossIsEntering = !activeFullyInFrame;
+        }
       }
     } else {
       this.resetWalkInOutputs();
@@ -1794,9 +1878,9 @@ export class BossPresentationController {
     const incomingPending = findIncomingBossPendingSpawn(input.pendingSpawns, safeTideTick);
     const pendingWarning = incomingPending !== null;
     const walkInWarning =
-      bossAlive &&
+      walkInBossAlive &&
       !this.walkInState.fullyInFrame &&
-      this.walkInCompletedBossId !== activeBoss.id;
+      this.walkInCompletedBossId !== walkInBoss.id;
     const warningActive = pendingWarning || walkInWarning;
 
     const warning = this.warningState;
@@ -1823,38 +1907,47 @@ export class BossPresentationController {
         this.activeWarningPendingSpawnTick = nextPendingSpawnTick;
       }
 
-      // [R49-C2-2] Key warning horn deduplication on (tide, spawnAtTick) for pending Bosses
-      // (and distinct Boss id for direct walk-in) so a second Boss on the same tide triggers its horn once
-      // while single-Boss walk-in handoff never double-fires.
+      // [R49-C2-2 / R55-C1-1] Key warning horn deduplication on (tide, spawnAtTick) for pending Bosses
+      // and a fixed zero-GC 4-slot firedHornBossIds table for co-entering Boss IDs so switching enteringBoss
+      // across co-entering Bosses never double-fires a warning horn.
       if (pendingWarning) {
-        if (
-          this.warningHornFiredForTide !== safeTide ||
-          this.warningHornFiredSpawnTick !== incomingPending.spawnAtTick
-        ) {
+        if (this.warningHornFiredForTide !== safeTide) {
+          this.clearFiredHornBossIds();
           this.warningHornFiredForTide = safeTide;
           this.warningHornFiredSpawnTick = incomingPending.spawnAtTick;
-          this.warningHornFiredBossId = null;
+          this.pendingHornAwaitingBossBind = true;
+          warning.justTriggeredWarningHorn = true;
+        } else if (this.warningHornFiredSpawnTick !== incomingPending.spawnAtTick) {
+          if (this.pendingHornAwaitingBossBind && walkInBossAlive && !this.walkInState.fullyInFrame) {
+            this.recordFiredHornBossId(walkInBoss.id);
+          }
+          this.warningHornFiredSpawnTick = incomingPending.spawnAtTick;
+          this.pendingHornAwaitingBossBind = true;
           warning.justTriggeredWarningHorn = true;
         }
-      } else if (bossAlive) {
+      } else if (walkInBossAlive) {
         if (this.warningHornFiredForTide !== safeTide) {
+          this.clearFiredHornBossIds();
           this.warningHornFiredForTide = safeTide;
           this.warningHornFiredSpawnTick = -1;
-          this.warningHornFiredBossId = activeBoss.id;
+          this.recordFiredHornBossId(walkInBoss.id);
           warning.justTriggeredWarningHorn = true;
-        } else if (this.warningHornFiredBossId === null) {
-          this.warningHornFiredBossId = activeBoss.id;
-        } else if (this.warningHornFiredBossId !== activeBoss.id) {
-          this.warningHornFiredSpawnTick = -1;
-          this.warningHornFiredBossId = activeBoss.id;
-          warning.justTriggeredWarningHorn = true;
+        } else if (!this.hasFiredHornBossId(walkInBoss.id)) {
+          if (this.pendingHornAwaitingBossBind) {
+            this.recordFiredHornBossId(walkInBoss.id);
+            this.pendingHornAwaitingBossBind = false;
+          } else {
+            this.warningHornFiredSpawnTick = -1;
+            this.recordFiredHornBossId(walkInBoss.id);
+            warning.justTriggeredWarningHorn = true;
+          }
         }
       }
 
-      const rawName = pendingWarning ? incomingPending.spec.name : activeBoss!.name;
+      const rawName = pendingWarning ? incomingPending.spec.name : walkInBoss!.name;
       const tbId = pendingWarning
         ? incomingPending.spec.tidebringerId
-        : activeBoss!.tidebringerId;
+        : walkInBoss!.tidebringerId;
       this.updateCachedIdentity(rawName, tbId);
 
       // Determine center-corridor lane X clamped safely inside road walls.
@@ -1866,8 +1959,8 @@ export class BossPresentationController {
           incomingPending.laneX !== null && Number.isFinite(incomingPending.laneX)
             ? incomingPending.laneX
             : roadCenterX;
-      } else if (bossAlive && Number.isFinite(activeBoss.x)) {
-        rawLaneX = activeBoss.x;
+      } else if (walkInBossAlive && Number.isFinite(walkInBoss.x)) {
+        rawLaneX = walkInBoss.x;
       }
       const corridorLaneX =
         corridorMinX <= corridorMaxX
@@ -1952,6 +2045,7 @@ export class BossPresentationController {
     } else {
       this.wasWarningActive = false;
       this.activeWarningPendingSpawnTick = null;
+      this.pendingHornAwaitingBossBind = false;
       this.warningElapsedMs = 0;
       this.warningTimeMs = 0;
       this.resetWarningOutputs(this.lastCorridorLaneX);
@@ -1969,6 +2063,7 @@ export class BossPresentationController {
       flashEnabled,
       flashIntensity,
       upcomingBossPending,
+      activeBossIsEntering,
     );
 
     return this.state;
@@ -2026,7 +2121,7 @@ export class BossPresentationController {
     flashEnabled: boolean,
     flashIntensity: number,
   ): void {
-    const flashVisible = flashEnabled && flashIntensity > 0;
+    const flashVisible = flashEnabled && flashIntensity > 0 && !this.lastReducedMotion;
     this.lastBossFormIndex = toForm;
     this.lastTriggeredPhaseForm = toForm;
     this.phaseFlashRemainingMs = PHASE_FLASH_DURATION_MS;
@@ -2058,7 +2153,7 @@ export class BossPresentationController {
 
   private syncPhaseOutputs(flashEnabled: boolean, flashIntensity: number): void {
     const bar = this.barState;
-    const flashVisible = flashEnabled && flashIntensity > 0;
+    const flashVisible = flashEnabled && flashIntensity > 0 && !this.lastReducedMotion;
 
     if (this.phaseFlashRemainingMs > 0) {
       const flashRatio = clamp01(this.phaseFlashRemainingMs / PHASE_FLASH_DURATION_MS);
@@ -2104,9 +2199,10 @@ export class BossPresentationController {
     flashEnabled: boolean,
     flashIntensity: number,
     upcomingBossPending: BossPendingSpawnInput | null = null,
+    activeBossIsEntering = !this.walkInState.fullyInFrame,
   ): void {
     const bar = this.barState;
-    const flashVisible = flashEnabled && flashIntensity > 0;
+    const flashVisible = flashEnabled && flashIntensity > 0 && !this.lastReducedMotion;
 
     if (bossAlive && activeBoss !== null) {
       const hpMax = Math.max(1, sanitizeFinite(activeBoss.maxHp, 1));
@@ -2272,9 +2368,9 @@ export class BossPresentationController {
       ltIn.formIndex = effectiveFormIndex;
       ltIn.hpRatio = hpRatio;
       ltIn.bossAlive = true;
-      // [R34-4 / R35-C1-1] walkInState.fullyInFrame already reconciles entranceComplete with simEngageY
-      // (including rule-override topClearY=130px) so !fullyInFrame stays 100% aligned with sim isBossEntering().
-      ltIn.isEntering = !this.walkInState.fullyInFrame;
+      // [R34-4 / R35-C1-1 / R54-C1-1] Keep activeBoss law telegraph aligned with activeBoss's own entrance state
+      // even when a distinct enteringBoss drives walkInState & warning presentation.
+      ltIn.isEntering = activeBossIsEntering;
       ltIn.phaseTransitionTicks = sanitizeFinite(activeBoss.phaseTransitionTicks, 0);
       ltIn.lawCycleTicksLeft = activeBoss.lawCycleTicksLeft;
       ltIn.lawCycleRemainingSec = undefined;
@@ -2393,7 +2489,7 @@ export class BossPresentationController {
   private resetForNewTide(roadCenterX: number): void {
     this.warningHornFiredForTide = null;
     this.warningHornFiredSpawnTick = -1;
-    this.warningHornFiredBossId = null;
+    this.clearFiredHornBossIds();
     this.activeWarningPendingSpawnTick = null;
     this.wasWarningActive = false;
     this.warningElapsedMs = 0;

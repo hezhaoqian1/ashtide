@@ -160,6 +160,10 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
       slagBleed?.kind === 'slag_bleed_heat_band' ? slagBleed.ceaseFireDelaySec : 0.15,
     slagBleedBandDepthRoadUnits:
       slagBleed?.kind === 'slag_bleed_heat_band' ? slagBleed.bandDepthRoadUnits : 280,
+    slagBleedFiringCoolMult:
+      slagBleed?.kind === 'slag_bleed_heat_band' ? slagBleed.firingCoolMultiplier : 0.85,
+    slagBleedVentingCoolMult:
+      slagBleed?.kind === 'slag_bleed_heat_band' ? slagBleed.ventingCoolMultiplier : 1.85,
     chokeBoreFireRateMult:
       chokeBore?.kind === 'choke_bore_sabot' ? chokeBore.fireRateMultiplier : 0.86,
     chokeBoreHeatPerShotMult:
