@@ -272,6 +272,11 @@ function makeSampleRunReport(overrides?: {
     unlockedCardCount: 16,
     ...overrides?.gameplay,
   };
+  const defaultWallDurationMs = Math.max(12000, gameplay.measuredFrames * 2 + 1000);
+  const defaultCombatWallDurationMs = Math.min(
+    defaultWallDurationMs,
+    Math.max(gameplay.combatFrames > 0 ? gameplay.combatFrames * 2 + 500 : 0, 11800),
+  );
   return {
     schemaVersion: 1,
     timestampIso: '2026-11-30T00:00:00.000Z',
@@ -315,20 +320,20 @@ function makeSampleRunReport(overrides?: {
     gameplay,
     difficultyGate: evaluateDifficultyGate(gameplay, mode),
     performance: {
-      wallDurationMs: 12000,
-      combatWallDurationMs: 11800,
+      wallDurationMs: defaultWallDurationMs,
+      combatWallDurationMs: defaultCombatWallDurationMs,
       screenshotPauseMs: 0,
       warmupFrames: 0,
       measuredFrames: gameplay.measuredFrames,
       hitstopFrozenFrames,
       hitstopFrozenFrameRatio: 0,
-      effectiveFps: Math.round(((gameplay.measuredFrames * 1000) / 12000) * 100) / 100,
+      effectiveFps: Math.round(((gameplay.measuredFrames * 1000) / defaultWallDurationMs) * 100) / 100,
       combatEffectiveFps:
         gameplay.combatFrames > 1
           ? 500
           : Math.round(
               (((gameplay.combatFrames > 0 ? gameplay.combatFrames : gameplay.measuredFrames) * 1000) /
-                11800) *
+                defaultCombatWallDurationMs) *
                 100,
             ) / 100,
       rafDtMs: makeFrameStats(Math.max(0, gameplay.measuredFrames - 1)),

@@ -14,16 +14,19 @@ import {
   runPlaytest,
 } from './runner.ts';
 import {
+  DEFAULT_P50_WARN_THRESHOLD_RATIO,
   evaluateComparableMultiRunSpread,
   evaluateMultiRunSpread,
   evaluatePolicyPairGate,
   formatInvalidEntityIdListReason,
   isValidTimerResolutionMs,
   readOwnExactNonBlankString,
+  resolveComparableSpreadThresholds,
   validateCoreSingleRunProvenance,
   validateOutcomeHpBounds,
   validateSimActiveCombatFrameWorkMs,
   validateThrottleAndRedlineConsistency,
+  type ComparableMultiRunSpreadOptions,
   type ComparableMultiRunSpreadResult,
 } from './stats.ts';
 import type {
@@ -468,13 +471,13 @@ export function validateRunReport(
     };
   }
   const missingSections: string[] = [];
-  if (!isPlainRecord(report['gameplay'])) {
+  if (!isPlainRecord(readOwnRecordProp(report, 'gameplay'))) {
     missingSections.push('gameplay');
   }
-  if (!isPlainRecord(report['performance'])) {
+  if (!isPlainRecord(readOwnRecordProp(report, 'performance'))) {
     missingSections.push('performance');
   }
-  if (!isPlainRecord(report['environment'])) {
+  if (!isPlainRecord(readOwnRecordProp(report, 'environment'))) {
     missingSections.push('environment');
   }
   if (missingSections.length > 0) {
@@ -560,14 +563,12 @@ export function validateRunReport(
       `[${safeLabel}] Unrecognized offered card/tuning ID(s): [${Array.prototype.join.call(g.unrecognizedOfferedCardIds, ', ')}] (update bot-policy catalog or pass allowUnrecognizedEntities: true)`,
     );
   }
-  if (
-    !isValidTimerResolutionMs(
-      report.environment.crossOriginIsolated,
-      report.environment.timerResolutionMs,
-    )
-  ) {
+  const envRecord = report.environment as unknown as Record<string, unknown>;
+  const ownCrossOriginIsolated = readOwnRecordProp(envRecord, 'crossOriginIsolated');
+  const ownTimerResolutionMs = readOwnRecordProp(envRecord, 'timerResolutionMs');
+  if (!isValidTimerResolutionMs(ownCrossOriginIsolated, ownTimerResolutionMs)) {
     errors.push(
-      `[${safeLabel}] Invalid environment.timerResolutionMs=${safeScalarString(report.environment.timerResolutionMs)} for crossOriginIsolated=${safeScalarString(report.environment.crossOriginIsolated)}`,
+      `[${safeLabel}] Invalid environment.timerResolutionMs=${safeScalarString(ownTimerResolutionMs)} for crossOriginIsolated=${safeScalarString(ownCrossOriginIsolated)}`,
     );
   }
   if (
@@ -1040,9 +1041,15 @@ function hasValidSpreadSamples(
   return typeof count === 'number' && Number.isFinite(count) && count >= 2;
 }
 
+function formatThresholdPct(threshold: number): string {
+  const pct = threshold * 100;
+  return Number.isInteger(pct) ? `${pct}%` : `${Number(pct.toFixed(1))}%`;
+}
+
 export function formatComparableHighVarianceWarning(
   result: ComparableMultiRunSpreadResult,
-  warnThresholdRatio = 0.15,
+  warnThresholdRatio = DEFAULT_P50_WARN_THRESHOLD_RATIO,
+  options?: ComparableMultiRunSpreadOptions,
 ): string | null {
   if (!isPlainRecord(result)) {
     return null;
@@ -1056,29 +1063,28 @@ export function formatComparableHighVarianceWarning(
   const simTailP95 = readOwnSubRecord(simTailSpread, 'p95');
   const simTailP99 = readOwnSubRecord(simTailSpread, 'p99');
 
-  const metrics: readonly (readonly [string, Record<string, unknown> | null])[] = [
-    ['p50', spread],
-    ['p95', tailP95],
-    ['p99', tailP99],
-    ['simActive.p50', simActiveSpread],
-    ['simActive.p95', simTailP95],
-    ['simActive.p99', simTailP99],
+  const thresholds = resolveComparableSpreadThresholds(warnThresholdRatio, options);
+  const metrics: readonly (readonly [string, Record<string, unknown> | null, number])[] = [
+    ['p50', spread, thresholds.p50],
+    ['p95', tailP95, thresholds.p95],
+    ['p99', tailP99, thresholds.p99],
+    ['simActive.p50', simActiveSpread, thresholds.p50],
+    ['simActive.p95', simTailP95, thresholds.p95],
+    ['simActive.p99', simTailP99, thresholds.p99],
   ];
 
-  const anyWarning = metrics.some(
+  const topTailWarning = readOwnRecordProp(result, 'tailHighVarianceWarning') === true;
+  const anyMetricWarning = metrics.some(
     ([, entry]) => entry !== null && readOwnRecordProp(entry, 'highVarianceWarning') === true,
   );
-  if (!anyWarning) {
+  if (!topTailWarning && !anyMetricWarning) {
     return null;
   }
 
-  const safeThreshold =
-    Number.isFinite(warnThresholdRatio) && warnThresholdRatio >= 0 ? warnThresholdRatio : 0.15;
-  const thresholdPct = `${Math.round(safeThreshold * 100)}%`;
   const ratioExceededParts: string[] = [];
   const nonPositiveParts: string[] = [];
   for (let i = 0; i < metrics.length; i += 1) {
-    const [name, entry] = metrics[i]!;
+    const [name, entry, metricThreshold] = metrics[i]!;
     if (!hasValidSpreadSamples(entry)) {
       continue;
     }
@@ -1086,10 +1092,12 @@ export function formatComparableHighVarianceWarning(
     const min = readOwnRecordProp(entry, 'min');
     const ratioExceeded =
       typeof ratio === 'number' &&
-      (ratio === Number.POSITIVE_INFINITY || (Number.isFinite(ratio) && ratio > safeThreshold));
+      (ratio === Number.POSITIVE_INFINITY || (Number.isFinite(ratio) && ratio > metricThreshold));
     const hasNonPositive = typeof min === 'number' && Number.isFinite(min) && min <= 0;
     if (ratioExceeded) {
-      ratioExceededParts.push(`${name}=${formatSpreadRatioPct(ratio)}`);
+      ratioExceededParts.push(
+        `${name}=${formatSpreadRatioPct(ratio)} (> ${formatThresholdPct(metricThreshold)})`,
+      );
     } else if (hasNonPositive) {
       nonPositiveParts.push(
         `${name}(min=${safeScalarString(min)}ms <= 0ms, spreadRatio=${formatSpreadRatioPct(ratio)})`,
@@ -1098,10 +1106,10 @@ export function formatComparableHighVarianceWarning(
   }
 
   if (ratioExceededParts.length > 0 && nonPositiveParts.length > 0) {
-    return `[MultiRunSpread] HIGH VARIANCE WARNING: ${ratioExceededParts.join(', ')} (> ${thresholdPct}); non-positive sample(s): ${nonPositiveParts.join(', ')} — cross-build attribution requires interleaved A/B re-test.`;
+    return `[MultiRunSpread] HIGH VARIANCE WARNING: ${ratioExceededParts.join(', ')}; non-positive sample(s): ${nonPositiveParts.join(', ')} — cross-build attribution requires interleaved A/B re-test.`;
   }
   if (ratioExceededParts.length > 0) {
-    return `[MultiRunSpread] HIGH VARIANCE WARNING: ${ratioExceededParts.join(', ')} (> ${thresholdPct}) — cross-build attribution requires interleaved A/B re-test.`;
+    return `[MultiRunSpread] HIGH VARIANCE WARNING: ${ratioExceededParts.join(', ')} — cross-build attribution requires interleaved A/B re-test.`;
   }
   if (nonPositiveParts.length > 0) {
     return `[MultiRunSpread] HIGH VARIANCE WARNING: non-positive sample(s): ${nonPositiveParts.join(', ')} — cross-build attribution requires interleaved A/B re-test.`;
@@ -1116,7 +1124,21 @@ export function formatComparableHighVarianceWarning(
       );
     }
   }
-  return `[MultiRunSpread] HIGH VARIANCE WARNING: flagged metric(s) ${flaggedMetrics.join(', ')} (highVarianceWarning=true; threshold=${thresholdPct}) — cross-build attribution requires interleaved A/B re-test.`;
+  const thresholdSummary = `p50:${formatThresholdPct(thresholds.p50)}/p95:${formatThresholdPct(thresholds.p95)}/p99:${formatThresholdPct(thresholds.p99)}`;
+  if (flaggedMetrics.length === 0 && topTailWarning) {
+    return `[MultiRunSpread] HIGH VARIANCE WARNING: tail variance flagged (tailHighVarianceWarning=true; thresholds=${thresholdSummary}) — cross-build attribution requires interleaved A/B re-test.`;
+  }
+  const activeFlags: string[] = [];
+  if (spread !== null && readOwnRecordProp(spread, 'highVarianceWarning') === true) {
+    activeFlags.push('highVarianceWarning=true');
+  }
+  if (topTailWarning) {
+    activeFlags.push('tailHighVarianceWarning=true');
+  }
+  if (activeFlags.length === 0) {
+    activeFlags.push('metricHighVarianceWarning=true');
+  }
+  return `[MultiRunSpread] HIGH VARIANCE WARNING: flagged metric(s) ${flaggedMetrics.join(', ')} (${activeFlags.join(', ')}; thresholds=${thresholdSummary}) — cross-build attribution requires interleaved A/B re-test.`;
 }
 
 export function formatComparableMultiRunSpreadSummary(
@@ -1150,6 +1172,18 @@ export function formatComparableMultiRunSpreadSummary(
     spread !== null
       ? safeScalarString(readOwnRecordProp(spread, 'highVarianceWarning') ?? 'n/a')
       : 'n/a';
+  const rawTailHighVar = readOwnRecordProp(result, 'tailHighVarianceWarning');
+  const derivedTailHighVar =
+    (tailP95 !== null && readOwnRecordProp(tailP95, 'highVarianceWarning') === true) ||
+    (tailP99 !== null && readOwnRecordProp(tailP99, 'highVarianceWarning') === true) ||
+    (simTailP95 !== null && readOwnRecordProp(simTailP95, 'highVarianceWarning') === true) ||
+    (simTailP99 !== null && readOwnRecordProp(simTailP99, 'highVarianceWarning') === true);
+  const tailHighVarLabel =
+    rawTailHighVar === undefined
+      ? String(derivedTailHighVar)
+      : typeof rawTailHighVar === 'boolean'
+        ? String(rawTailHighVar)
+        : safeScalarString(rawTailHighVar);
   const simActiveNote = hasValidSpreadSamples(simActiveSpread)
     ? ` simActiveSpreadRatio=${formatSpreadRatioPct(readOwnRecordProp(simActiveSpread, 'spreadRatio'))}`
     : '';
@@ -1165,7 +1199,7 @@ export function formatComparableMultiRunSpreadSummary(
   const simTailP99Note = hasValidSpreadSamples(simTailP99)
     ? ` simActiveP99SpreadRatio=${formatSpreadRatioPct(readOwnRecordProp(simTailP99, 'spreadRatio'))}`
     : '';
-  return `[MultiRunSpread] comparable=${safeScalarString(readOwnRecordProp(result, 'comparable'))} count=${countLabel} metric=combatFrameWorkMs.p50 min=${minLabel}ms median=${medianLabel}ms max=${maxLabel}ms spreadRatio=${spreadPct} highVarianceWarning=${highVarLabel} issues=${issuesCount}${simActiveNote}${tailP95Note}${tailP99Note}${simTailP95Note}${simTailP99Note}`;
+  return `[MultiRunSpread] comparable=${safeScalarString(readOwnRecordProp(result, 'comparable'))} count=${countLabel} metric=combatFrameWorkMs.p50 min=${minLabel}ms median=${medianLabel}ms max=${maxLabel}ms spreadRatio=${spreadPct} highVarianceWarning=${highVarLabel} tailHighVarianceWarning=${tailHighVarLabel} issues=${issuesCount}${simActiveNote}${tailP95Note}${tailP99Note}${simTailP95Note}${simTailP99Note}`;
 }
 
 function writeJsonReport(outPath: string, data: PlaytestRunReport | DeterminismVerificationReport): void {
