@@ -19002,6 +19002,7 @@ export class AshtideScene extends Phaser.Scene {
             ev.toForm,
             this.accessibility,
             ev.kind,
+            ev.targetId,
           );
           this.showBanner(
             `${ev.name} · 形态${formCn}：${ev.phaseName}`,
