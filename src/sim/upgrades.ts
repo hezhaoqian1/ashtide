@@ -627,6 +627,12 @@ export function recordOfferedRuleCards(
   const hasExpansion = poolHasExpansionCards(pool);
   const onboardingDraftActive = isOnboardingT3DraftActive(state) && state.tide < 3;
   if (!hasExpansion && !onboardingDraftActive) {
+    if (
+      state.expansionMods !== undefined &&
+      state.expansionMods.lastOfferedRuleCardIds.length > 0
+    ) {
+      state.expansionMods.lastOfferedRuleCardIds = [];
+    }
     return;
   }
   const em = getOrCreateExpansionMods(state);

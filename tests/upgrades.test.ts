@@ -5628,4 +5628,134 @@ describe('R2-B: Onboarding Tide-3 build-synergy teaching draft (enableOnboarding
       expect(customChoices.some((c) => c.id === 'custom-unregistered-shield-card')).toBe(true);
     }
   });
+
+  it('[Audit 8d3aefa7 P2-4] hashes semantically equivalent onboarding T1/T3 flag combinations identically while distinguishing all 4 runtime modes', () => {
+    const ashrainOpts = turretDefToCreateSimOptions(TURRET_BY_ID.ashrain);
+    const makeState = (flags: {
+      enableOnboardingT1Draft?: boolean;
+      enableOnboardingT3Draft?: boolean;
+    }): SimState =>
+      createSimState(77, {
+        ...ashrainOpts,
+        upgradeCards: starterPool,
+        ...flags,
+      });
+
+    // Mode 0: T1 off, T3 off (baseline zero-delta equivalence across undefined/false)
+    const offUndefUndef = makeState({});
+    const offFalseUndef = makeState({ enableOnboardingT1Draft: false });
+    const offUndefFalse = makeState({ enableOnboardingT3Draft: false });
+    const offFalseFalse = makeState({
+      enableOnboardingT1Draft: false,
+      enableOnboardingT3Draft: false,
+    });
+    const hOff = hashSimState(offUndefUndef);
+    expect(hashSimState(offFalseUndef)).toBe(hOff);
+    expect(hashSimState(offUndefFalse)).toBe(hOff);
+    expect(hashSimState(offFalseFalse)).toBe(hOff);
+
+    // Mode 1: T1 on + T3 on — { T1: true } (T3 undefined) and { T1: true, T3: true } have identical runtime semantics and hash
+    const t1ImplicitT3 = makeState({ enableOnboardingT1Draft: true });
+    const t1ExplicitT3 = makeState({
+      enableOnboardingT1Draft: true,
+      enableOnboardingT3Draft: true,
+    });
+    const hBothOn = hashSimState(t1ImplicitT3);
+    expect(hashSimState(t1ExplicitT3)).toBe(hBothOn);
+    // Verify identical runtime behavior at Tide 1 and Tide 3
+    const t1ChoicesA = rollUpgradeChoices(t1ImplicitT3, 3);
+    const t1ChoicesB = rollUpgradeChoices(t1ExplicitT3, 3);
+    expect(t1ChoicesA).toEqual(t1ChoicesB);
+    expect(applyUpgradeCard(t1ImplicitT3, t1ChoicesA[0]!.id)).toBe(true);
+    expect(applyUpgradeCard(t1ExplicitT3, t1ChoicesB[0]!.id)).toBe(true);
+    t1ImplicitT3.tide = 3;
+    t1ExplicitT3.tide = 3;
+    expect(rollUpgradeChoices(t1ImplicitT3, 3)).toEqual(rollUpgradeChoices(t1ExplicitT3, 3));
+
+    // Mode 2: Standalone T3-only (T1 off/undefined, T3 true)
+    const t3OnlyUndef = makeState({ enableOnboardingT3Draft: true });
+    const t3OnlyFalse = makeState({
+      enableOnboardingT1Draft: false,
+      enableOnboardingT3Draft: true,
+    });
+    const hT3Only = hashSimState(t3OnlyUndef);
+    expect(hashSimState(t3OnlyFalse)).toBe(hT3Only);
+
+    // Mode 3: T1-only with explicit T3-off override
+    const t1OnlyT3Off = makeState({
+      enableOnboardingT1Draft: true,
+      enableOnboardingT3Draft: false,
+    });
+    const hT1Only = hashSimState(t1OnlyT3Off);
+
+    // All 4 semantic runtime modes produce pairwise-distinct state digests
+    expect(new Set([hOff, hBothOn, hT3Only, hT1Only]).size).toBe(4);
+  });
+
+  it('[Audit 8d3aefa7 P2-5] recordOfferedRuleCards on base-only IMPLEMENTED_UPGRADE_CARDS records Tide-1 IDs and clears them to [] at Tide 3 without allocating expansionMods when off', () => {
+    const ashrainOpts = turretDefToCreateSimOptions(TURRET_BY_ID.ashrain);
+
+    // Onboarding T1+T3 active on base-only pool: Tide 1 records, Tide 3 clears stale Tide-1 IDs
+    const simOn = createSimState(108, {
+      ...ashrainOpts,
+      upgradeCards: IMPLEMENTED_UPGRADE_CARDS,
+      enableOnboardingT1Draft: true,
+    });
+    const t1Choices = rollUpgradeChoices(simOn, 3, IMPLEMENTED_UPGRADE_CARDS);
+    expect(t1Choices.length).toBe(3);
+    recordOfferedRuleCards(simOn, t1Choices, IMPLEMENTED_UPGRADE_CARDS);
+    expect(simOn.expansionMods?.lastOfferedRuleCardIds).toEqual(t1Choices.map((c) => c.id));
+    expect(simOn.expansionMods?.consecutiveNoExpansionDrafts).toBe(0);
+
+    expect(applyUpgradeCard(simOn, t1Choices[0]!.id)).toBe(true);
+    simOn.tide = 3;
+    const t3Choices = rollUpgradeChoices(simOn, 3, IMPLEMENTED_UPGRADE_CARDS);
+    expect(t3Choices.length).toBe(3);
+    recordOfferedRuleCards(simOn, t3Choices, IMPLEMENTED_UPGRADE_CARDS);
+    expect(simOn.expansionMods?.lastOfferedRuleCardIds).toEqual([]);
+
+    // Tide 5 remains clean ([])
+    simOn.tide = 5;
+    const t5Choices = rollUpgradeChoices(simOn, 3, IMPLEMENTED_UPGRADE_CARDS);
+    recordOfferedRuleCards(simOn, t5Choices, IMPLEMENTED_UPGRADE_CARDS);
+    expect(simOn.expansionMods?.lastOfferedRuleCardIds).toEqual([]);
+
+    // Standalone T3 active on base-only pool also clears Tide-1 IDs at Tide 3
+    const simT3Only = createSimState(108, {
+      ...ashrainOpts,
+      upgradeCards: IMPLEMENTED_UPGRADE_CARDS,
+      enableOnboardingT3Draft: true,
+    });
+    const t1Standalone = rollUpgradeChoices(simT3Only, 3, IMPLEMENTED_UPGRADE_CARDS);
+    recordOfferedRuleCards(simT3Only, t1Standalone, IMPLEMENTED_UPGRADE_CARDS);
+    expect(simT3Only.expansionMods?.lastOfferedRuleCardIds).toEqual(t1Standalone.map((c) => c.id));
+    simT3Only.tide = 3;
+    const t3Standalone = rollUpgradeChoices(simT3Only, 3, IMPLEMENTED_UPGRADE_CARDS);
+    recordOfferedRuleCards(simT3Only, t3Standalone, IMPLEMENTED_UPGRADE_CARDS);
+    expect(simT3Only.expansionMods?.lastOfferedRuleCardIds).toEqual([]);
+
+    // Baseline OFF (and explicit T3-off override): NEVER allocates expansionMods at Tide 1 or Tide 3 (zero hash delta)
+    for (const offOpts of [
+      {},
+      { enableOnboardingT1Draft: true, enableOnboardingT3Draft: false },
+    ] as const) {
+      const simOff = createSimState(108, {
+        ...ashrainOpts,
+        upgradeCards: IMPLEMENTED_UPGRADE_CARDS,
+        ...offOpts,
+      });
+      const offT1Choices = rollUpgradeChoices(simOff, 3, IMPLEMENTED_UPGRADE_CARDS);
+      const hashBeforeT1Record = hashSimState(simOff);
+      recordOfferedRuleCards(simOff, offT1Choices, IMPLEMENTED_UPGRADE_CARDS);
+      expect(simOff.expansionMods).toBeUndefined();
+      expect(hashSimState(simOff)).toBe(hashBeforeT1Record);
+
+      simOff.tide = 3;
+      const offT3Choices = rollUpgradeChoices(simOff, 3, IMPLEMENTED_UPGRADE_CARDS);
+      const hashBeforeT3Record = hashSimState(simOff);
+      recordOfferedRuleCards(simOff, offT3Choices, IMPLEMENTED_UPGRADE_CARDS);
+      expect(simOff.expansionMods).toBeUndefined();
+      expect(hashSimState(simOff)).toBe(hashBeforeT3Record);
+    }
+  });
 });
