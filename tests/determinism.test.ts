@@ -248,6 +248,18 @@ describe('simulation determinism and state hashing', () => {
       Number.isFinite(hugeRatio) && hugeRatio < 1e-30,
       '[R13-AUD-4] huge finite overlapping circles (1e200 radius, 1e160 offset) must stay finite ~5e-41 instead of Infinity',
     ).toBe(true);
+
+    // [R15-AUD-4] finite radii whose sum overflows to +Infinity (1e308 + 1e308) must NOT be skipped as +Infinity clear
+    const maxValAsher = makeSampleAsher(3, 0, 0, 1e308);
+    expect(
+      computeSpawnSlotMinRatio([maxValAsher], 0, 0, 1e308),
+      '[R15-AUD-4] concentric 1e308 circles must return ratio 0 (not +Infinity)',
+    ).toBe(0);
+    const oppAsher = makeSampleAsher(4, -1e308, 0, 1e308);
+    expect(
+      computeSpawnSlotMinRatio([oppAsher], 1e308, 0, 1e308),
+      '[R15-AUD-4] tangent 1e308 circles at -1e308 and +1e308 must return ratio 1',
+    ).toBeCloseTo(1, 6);
   });
 
   it('[R14-AUD-2] hashSimState distinguishes NaN / +Infinity / -Infinity from 0 across integer counters & optional guarded fields', () => {

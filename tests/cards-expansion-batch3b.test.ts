@@ -1416,12 +1416,15 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
       '[R13-AUD-3] NaN/+Infinity BurnZones must be pruned (zero immortal zones)',
     ).toBe(true);
 
-    // 2) stepExpansionTickTimers sanitizes +Infinity on entity/status/lane/shackle/capacitor counters to finite values
+    // 2) [R13-AUD-3 / R15-AUD-3] stepExpansionTickTimers fails CLOSED to 0 on +Infinity/NaN timers, clears #44/#38 non-finite state, and prunes corrupted lanes/shackles
     const tSim = makeSim(360702, { heatPerShot: 0 }, 5, 5000);
     expect(applyUpgradeCard(tSim, 'ballistics-capacitor-strike')).toBe(true);
     expect(applyUpgradeCard(tSim, 'ballistics-pain-shackle')).toBe(true);
-    tSim.expansionMods!.capacitorChargeCount = 2;
+    expect(applyUpgradeCard(tSim, 'ballistics-resonance-crater')).toBe(true);
+    tSim.expansionMods!.capacitorChargeCount = Number.POSITIVE_INFINITY;
     tSim.expansionMods!.capacitorDecayTicks = Number.POSITIVE_INFINITY;
+    tSim.expansionMods!.resonanceAnchorStacks = 2;
+    tSim.expansionMods!.resonanceAnchorExpireTick = Number.NaN;
     const statusTargetA = makeAsher({
       id: 7711,
       x: TURRET_X,
@@ -1432,35 +1435,105 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
       vy: 0,
       stunTicksLeft: Number.POSITIVE_INFINITY,
       arcAnchorTicksLeft: Number.POSITIVE_INFINITY,
-      ruptureMarkTicksLeft: Number.POSITIVE_INFINITY,
+      ruptureMarkTicksLeft: Number.NaN,
+      ruptureBonusRatio: 0.25,
       quenchSlowTicksLeft: Number.POSITIVE_INFINITY,
+      quenchSlowSpeedMult: 0.62,
       slagBleedSlowTicksLeft: Number.POSITIVE_INFINITY,
+      slagBleedSlowSpeedMult: 0.85,
       shredResonanceTicksLeft: Number.POSITIVE_INFINITY,
+      shredResonanceReduction: 0.25,
       emberChargeCount: 1,
       emberChargeTicksLeft: Number.POSITIVE_INFINITY,
     });
-    const statusTargetB = makeAsher({ id: 7712, x: TURRET_X + 30, y: 450, hp: 500, maxHp: 500, speed: 0, vy: 0 });
+    const statusTargetB = makeAsher({
+      id: 7712,
+      x: TURRET_X + 30,
+      y: 450,
+      hp: 500,
+      maxHp: 500,
+      speed: 0,
+      vy: 0,
+      stunTicksLeft: Number.NaN,
+    });
     tSim.ashers = [statusTargetA, statusTargetB];
     tSim.vacuumLanes = [
       { id: 1, x0: TURRET_X, y0: 300, x1: TURRET_X, y1: 600, halfWidthPx: 40, remainingTicks: Number.POSITIVE_INFINITY, maxTicks: 60, createdAtTick: 0 },
     ];
     tSim.painShackles = [
       { id: 1, aId: 7711, bId: 7712, remainingTicks: Number.POSITIVE_INFINITY, maxTicks: 60, cooldownTicksLeft: Number.POSITIVE_INFINITY },
+      { id: 2, aId: 7711, bId: 7712, remainingTicks: 10, maxTicks: 60, cooldownTicksLeft: Number.NaN },
     ];
     stepExpansionTickTimers(tSim);
-    expect(Number.isFinite(tSim.expansionMods!.capacitorDecayTicks), '[R13-AUD-3] capacitorDecayTicks must be finite').toBe(true);
-    expect(Number.isFinite(statusTargetA.stunTicksLeft), '[R13-AUD-3] stunTicksLeft must be finite').toBe(true);
-    expect(Number.isFinite(statusTargetA.arcAnchorTicksLeft), '[R13-AUD-3] arcAnchorTicksLeft must be finite').toBe(true);
-    expect(Number.isFinite(statusTargetA.ruptureMarkTicksLeft), '[R13-AUD-3] ruptureMarkTicksLeft must be finite').toBe(true);
-    expect(Number.isFinite(statusTargetA.quenchSlowTicksLeft), '[R13-AUD-3] quenchSlowTicksLeft must be finite').toBe(true);
-    expect(Number.isFinite(statusTargetA.slagBleedSlowTicksLeft), '[R13-AUD-3] slagBleedSlowTicksLeft must be finite').toBe(true);
-    expect(Number.isFinite(statusTargetA.shredResonanceTicksLeft), '[R13-AUD-3] shredResonanceTicksLeft must be finite').toBe(true);
-    expect(Number.isFinite(statusTargetA.emberChargeTicksLeft), '[R13-AUD-3] emberChargeTicksLeft must be finite').toBe(true);
-    expect(tSim.vacuumLanes.every((l) => Number.isFinite(l.remainingTicks)), '[R13-AUD-3] vacuumLane remainingTicks must be finite').toBe(true);
-    expect(
-      tSim.painShackles.every((l) => Number.isFinite(l.remainingTicks) && Number.isFinite(l.cooldownTicksLeft ?? 0)),
-      '[R13-AUD-3] painShackle timers must be finite',
-    ).toBe(true);
+    expect(tSim.expansionMods!.capacitorChargeCount, '[R15-AUD-3] +Infinity capacitorChargeCount must fail closed to 0').toBe(0);
+    expect(tSim.expansionMods!.capacitorDecayTicks, '[R15-AUD-3] +Infinity capacitorDecayTicks must clear to 0').toBe(0);
+    expect(tSim.expansionMods!.resonanceAnchorStacks, '[R15-AUD-3] NaN resonanceAnchorExpireTick must expire anchor stacks to 0').toBe(0);
+    expect(tSim.expansionMods!.resonanceAnchorExpireTick, '[R15-AUD-3] NaN resonanceAnchorExpireTick must reset to -1').toBe(-1);
+    expect(statusTargetA.stunTicksLeft, '[R15-AUD-3] +Infinity stunTicksLeft must fail closed to 0 (not 3599)').toBe(0);
+    expect(statusTargetB.stunTicksLeft, '[R15-AUD-3] NaN stunTicksLeft must clear to 0').toBe(0);
+    expect(statusTargetA.arcAnchorTicksLeft, '[R15-AUD-3] +Infinity arcAnchorTicksLeft must fail closed to 0').toBe(0);
+    expect(statusTargetA.ruptureMarkTicksLeft, '[R15-AUD-3] NaN ruptureMarkTicksLeft must clear to 0').toBe(0);
+    expect(statusTargetA.ruptureBonusRatio, '[R15-AUD-3] cleared NaN rupture must reset ruptureBonusRatio to 0').toBe(0);
+    expect(statusTargetA.quenchSlowTicksLeft, '[R15-AUD-3] +Infinity quenchSlowTicksLeft must fail closed to 0').toBe(0);
+    expect(statusTargetA.quenchSlowSpeedMult, '[R15-AUD-3] cleared +Infinity quenchSlow must reset speedMult to 1').toBe(1);
+    expect(statusTargetA.slagBleedSlowTicksLeft, '[R15-AUD-3] +Infinity slagBleedSlowTicksLeft must fail closed to 0').toBe(0);
+    expect(statusTargetA.slagBleedSlowSpeedMult).toBe(1);
+    expect(statusTargetA.shredResonanceTicksLeft, '[R15-AUD-3] +Infinity shredResonanceTicksLeft must fail closed to 0').toBe(0);
+    expect(statusTargetA.shredResonanceReduction).toBe(0);
+    expect(statusTargetA.emberChargeTicksLeft, '[R15-AUD-3] +Infinity emberChargeTicksLeft must fail closed to 0').toBe(0);
+    expect(statusTargetA.emberChargeCount).toBe(0);
+    expect(tSim.vacuumLanes.length, '[R15-AUD-3] +Infinity vacuumLane must be pruned (fail closed)').toBe(0);
+    expect(tSim.painShackles.length, '[R15-AUD-3] +Infinity painShackle must be pruned; valid shackle #2 survives').toBe(1);
+    expect(tSim.painShackles[0]!.id).toBe(2);
+    expect(tSim.painShackles[0]!.cooldownTicksLeft, '[R15-AUD-3] NaN painShackle cooldownTicksLeft must clear to 0').toBe(0);
+
+    // P2-1: finite capacitorChargeCount=2 with +Infinity capacitorDecayTicks, and 0-charge with NaN decayTicks
+    tSim.expansionMods!.capacitorChargeCount = 2;
+    tSim.expansionMods!.capacitorDecayTicks = Number.POSITIVE_INFINITY;
+    stepExpansionTickTimers(tSim);
+    expect(tSim.expansionMods!.capacitorChargeCount).toBe(2);
+    expect(tSim.expansionMods!.capacitorDecayTicks, '[R15-AUD-3/P2-1] finite charge + +Infinity decay must reset decayTicks to 0').toBe(0);
+    tSim.expansionMods!.capacitorChargeCount = 0;
+    tSim.expansionMods!.capacitorDecayTicks = Number.NaN;
+    stepExpansionTickTimers(tSim);
+    expect(tSim.expansionMods!.capacitorDecayTicks, '[R15-AUD-3/P2-1] 0 charge + NaN decay must reset decayTicks to 0').toBe(0);
+
+    // P1-1: stepAsherScorchBurnsExpansion clears NaN / offscreen +Infinity scorchBurnTicksLeft and resets dps/shred to 0
+    const sbSim = makeSim(360704, { heatPerShot: 0 }, 5, 5000);
+    expect(applyUpgradeCard(sbSim, 'ballistics-slag-contagion')).toBe(true);
+    const nanBurnAsher = makeAsher({
+      id: 7721,
+      x: TURRET_X,
+      y: 450,
+      hp: 500,
+      maxHp: 500,
+      speed: 0,
+      vy: 0,
+      scorchBurnTicksLeft: Number.NaN,
+      scorchBurnDps: 24,
+      scorchBurnArmorShred: 0.35,
+    });
+    const offscreenInfBurnAsher = makeAsher({
+      id: 7722,
+      x: TURRET_X,
+      y: 20,
+      radius: 14,
+      hp: 500,
+      maxHp: 500,
+      speed: 0,
+      vy: 0,
+      scorchBurnTicksLeft: Number.POSITIVE_INFINITY,
+      scorchBurnDps: 24,
+      scorchBurnArmorShred: 0.35,
+    });
+    sbSim.ashers = [nanBurnAsher, offscreenInfBurnAsher];
+    stepSim(sbSim, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(nanBurnAsher.scorchBurnTicksLeft, '[R15-AUD-3/P1-1] NaN scorchBurnTicksLeft must clear to 0').toBe(0);
+    expect(nanBurnAsher.scorchBurnDps).toBe(0);
+    expect(nanBurnAsher.scorchBurnArmorShred).toBe(0);
+    expect(offscreenInfBurnAsher.scorchBurnTicksLeft, '[R15-AUD-3/P1-1] offscreen +Infinity scorchBurnTicksLeft must clear to 0').toBe(0);
+    expect(offscreenInfBurnAsher.scorchBurnDps).toBe(0);
+    expect(offscreenInfBurnAsher.scorchBurnArmorShred).toBe(0);
 
     // 3) returning_blade hover -> return transition with bladeMaxPierce=undefined & spec.pierce=NaN must sanitize pierceLeft to finite 0
     const bladeSim = makeSim(360703, { delivery: 'returning_blade', pierce: Number.NaN, heatPerShot: 0 }, 5, 5000);
@@ -1528,6 +1601,11 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
       return 500 - victim.hp;
     };
 
+    // Positive control: onscreen live emitter (y=380, r=20, hp=200) MUST project 32% bulwark DR -> 68 dmg
+    expect(
+      runShotWithEmitter({ y: 380, radius: 20, hp: 200 }),
+      '[R14-AUD-3] positive control: valid onscreen emitter must project 32% bulwark DR',
+    ).toBeCloseTo(68, 4);
     // Baseline offscreen control (y=50, r=20 -> 70 <= TOP_ENGAGE_Y=74): zero DR -> full 100 dmg
     expect(runShotWithEmitter({ y: 50, radius: 20 })).toBeCloseTo(100, 4);
     // Offscreen emitter with radius=NaN MUST NOT bypass TOP_ENGAGE_Y check to project 32% DR (would deal 68)
@@ -1540,5 +1618,158 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
       runShotWithEmitter({ y: 380, radius: 20, hp: Number.NaN }),
       '[R14-AUD-3] dead emitter with hp=NaN must not project bulwark DR',
     ).toBeCloseTo(100, 4);
+  });
+
+  it('[R15-AUD-2] returning_blade hover->return sanitizes NaN / +Infinity / negative proj.bladeMaxPierce instead of breaking return hits or granting infinite pierce', () => {
+    const runBlade = (bladeMaxPierce: number): { pierceLeft: number; targetHp: number } => {
+      const s = makeSim(
+        360901,
+        { delivery: 'returning_blade', pierce: 3, damage: 40, heatPerShot: 0, critChance: 0, projectileSpeed: 880 },
+        5,
+        5000,
+      );
+      const target = makeAsher({ id: 8901, x: TURRET_X, y: 550, hp: 100, maxHp: 100, speed: 0, vy: 0, armor: 0, hardness: 0 });
+      s.ashers = [target];
+      s.projectiles.push({
+        id: 8902,
+        weaponId: 'tidereel',
+        x: TURRET_X,
+        y: 400,
+        prevX: TURRET_X,
+        prevY: 400,
+        vx: 0,
+        vy: 0,
+        radius: 16,
+        damage: 40,
+        baseDamage: 40,
+        isCrit: false,
+        pierceLeft: 0,
+        piercedCount: 0,
+        bouncesLeft: 0,
+        bouncedCount: 0,
+        armorShredBonus: 0,
+        knockback: 0,
+        hitIds: [],
+        lifeTicks: 10,
+        delivery: 'returning_blade',
+        bladePhase: 'hover',
+        hoverTicksLeft: 1,
+        returnDamageMult: 1.4,
+        bladeMaxPierce,
+      });
+      stepSim(s, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const pierceLeft = s.projectiles[0]!.pierceLeft;
+      for (let t = 0; t < 40; t += 1) {
+        stepSim(s, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      }
+      return { pierceLeft, targetHp: target.hp };
+    };
+
+    const nanRes = runBlade(Number.NaN);
+    expect(nanRes.pierceLeft, '[R15-AUD-2] bladeMaxPierce=NaN must fall back to spec.pierce (3)').toBe(3);
+    expect(nanRes.targetHp, '[R15-AUD-2] bladeMaxPierce=NaN must still hit targets on return sweep').toBeLessThan(100);
+
+    const infRes = runBlade(Number.POSITIVE_INFINITY);
+    expect(
+      Number.isFinite(infRes.pierceLeft) && infRes.pierceLeft <= 100,
+      '[R15-AUD-2] bladeMaxPierce=+Infinity must fall back to finite spec.pierce (<= 100)',
+    ).toBe(true);
+
+    const negRes = runBlade(-5);
+    expect(negRes.pierceLeft, '[R15-AUD-2] negative bladeMaxPierce must clamp to 0').toBe(0);
+    expect(negRes.targetHp, '[R15-AUD-2] clamped pierceLeft=0 must still land its 1 return hit').toBeLessThan(100);
+  });
+
+  it('[R15-AUD-5] #45 handleSlagContagionOnKill sanitizes NaN/+Infinity source & target status durations on BurnZone kills', () => {
+    const s = makeSim(360902, { heatPerShot: 0 }, 5, 5000);
+    expect(applyUpgradeCard(s, 'ballistics-slag-contagion')).toBe(true);
+    const deadCand = makeAsher({
+      id: 8911,
+      x: TURRET_X,
+      y: 400,
+      hp: 0.2,
+      maxHp: 100,
+      speed: 0,
+      vy: 0,
+      scorchBurnTicksLeft: Number.NaN,
+      snareTicksLeft: Number.POSITIVE_INFINITY,
+      snareSpeedMult: 0.7,
+    });
+    const neighbor = makeAsher({
+      id: 8912,
+      x: TURRET_X + 30,
+      y: 400,
+      hp: 500,
+      maxHp: 500,
+      speed: 0,
+      vy: 0,
+      scorchBurnTicksLeft: Number.NaN,
+    });
+    s.ashers = [deadCand, neighbor];
+    s.burnZones = [
+      { id: 1, x: TURRET_X, y: 400, radius: 60, dps: 24, remainingTicks: 60, maxTicks: 60, armorShred: 0.35 },
+    ];
+    stepSim(s, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(neighbor.hp, '[R15-AUD-5] contagion blight damage must still trigger on neighbor').toBeLessThan(500);
+    expect(
+      Number.isFinite(neighbor.scorchBurnTicksLeft) && (neighbor.scorchBurnTicksLeft ?? 0) >= 119,
+      '[R15-AUD-5] BurnZone kill with NaN scorchBurnTicksLeft must propagate finite 120t burn (not NaN)',
+    ).toBe(true);
+    expect(
+      Number.isFinite(neighbor.snareTicksLeft) && (neighbor.snareTicksLeft ?? 0) <= 60 * 60,
+      '[R15-AUD-5] +Infinity snareTicksLeft must not propagate +Infinity to healthy neighbors',
+    ).toBe(true);
+
+    // P1-2: applyContagionArcAnchor & applyContagionEmberCharge sanitize corrupted NaN/+Infinity target fields
+    const s2 = makeSim(360903, { heatPerShot: 0 }, 5, 5000);
+    expect(applyUpgradeCard(s2, 'ballistics-slag-contagion')).toBe(true);
+    expect(applyUpgradeCard(s2, 'ballistics-arc-conductor')).toBe(true);
+    expect(applyUpgradeCard(s2, 'ballistics-ember-detonator')).toBe(true);
+    s2.expansionMods!.globalEmberChargeCount = Number.NaN;
+    const deadArcEmber = makeAsher({
+      id: 8921,
+      x: TURRET_X,
+      y: 400,
+      hp: 0.2,
+      maxHp: 100,
+      speed: 0,
+      vy: 0,
+      arcAnchorTicksLeft: 180,
+      emberChargeCount: 1,
+      emberChargeTicksLeft: 180,
+    });
+    const corruptedNeighbor = makeAsher({
+      id: 8922,
+      x: TURRET_X + 30,
+      y: 400,
+      hp: 500,
+      maxHp: 500,
+      speed: 0,
+      vy: 0,
+      arcAnchorTicksLeft: Number.NaN,
+      emberChargeCount: Number.NaN,
+      emberChargeTicksLeft: Number.NaN,
+    });
+    s2.ashers = [deadArcEmber, corruptedNeighbor];
+    s2.burnZones = [
+      { id: 1, x: TURRET_X, y: 400, radius: 60, dps: 24, remainingTicks: 60, maxTicks: 60, armorShred: 0.35 },
+    ];
+    stepSim(s2, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(
+      Number.isFinite(corruptedNeighbor.arcAnchorTicksLeft) && (corruptedNeighbor.arcAnchorTicksLeft ?? 0) > 0,
+      '[R15-AUD-5/P1-2] contagion arc anchor must sanitize target NaN arcAnchorTicksLeft',
+    ).toBe(true);
+    expect(
+      corruptedNeighbor.emberChargeCount,
+      '[R15-AUD-5/P1-2] contagion ember charge must sanitize target NaN emberChargeCount to 1',
+    ).toBe(1);
+    expect(
+      Number.isFinite(corruptedNeighbor.emberChargeTicksLeft) && (corruptedNeighbor.emberChargeTicksLeft ?? 0) > 0,
+      '[R15-AUD-5/P1-2] contagion ember charge must sanitize target NaN emberChargeTicksLeft',
+    ).toBe(true);
+    expect(
+      Number.isFinite(s2.expansionMods!.globalEmberChargeCount),
+      '[R15-AUD-5/P1-2] globalEmberChargeCount must recover from NaN',
+    ).toBe(true);
   });
 });

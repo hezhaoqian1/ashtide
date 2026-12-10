@@ -18826,31 +18826,33 @@ describe('Playtest Harness Regression Suite', () => {
       expect(liveConsts.cardExcludedTurrets).toEqual(expectedExcluded);
       expect(defaultBot.CARD_CONSTANTS.cardExcludedTurrets).toEqual(expectedExcluded);
 
-      // [R14-AUD-1] Batch 3B conflict & turret-exclusion enforcement in liveBot + defaultBot
-      expect(
-        liveBot.selectUpgradeChoiceIndex(
-          'tactical',
-          'ashrain',
-          [
-            { id: 'chassis-slag-bleed-cooler', name: '沥渣导热管', kind: 'rule_card' },
-            { id: 'ballistics-sniper-horizon', name: '远界惯性', kind: 'rule_card' },
-          ],
-          { hp: 100, maxHp: 100, tide: 6, appliedCardIds: ['chassis-overheat-blast'] },
-        ),
-        '[R14-AUD-1] #25 slag-bleed-cooler must be rejected when #04 overheat-blast is owned',
-      ).toBe(1);
-      expect(
-        liveBot.selectUpgradeChoiceIndex(
-          'tactical',
-          'ridgebreaker',
-          [
-            { id: 'chassis-choke-bore-sabot', name: '缩膛收束套', kind: 'rule_card' },
-            { id: 'ballistics-sniper-horizon', name: '远界惯性', kind: 'rule_card' },
-          ],
-          { hp: 100, maxHp: 100, tide: 6, appliedCardIds: [] },
-        ),
-        '[R14-AUD-1] #32 choke-bore-sabot must be rejected on excluded turret ridgebreaker',
-      ).toBe(1);
+      // [R14-AUD-1 / P2] Batch 3B conflict & turret-exclusion enforcement in liveBot + defaultBot against 10-pt sentinel
+      for (const bot of [liveBot, defaultBot] as const) {
+        expect(
+          bot.selectUpgradeChoiceIndex(
+            'tactical',
+            'ashrain',
+            [
+              { id: 'chassis-slag-bleed-cooler', name: '沥渣导热管', kind: 'rule_card' },
+              { id: 'survival-recoil-bulwark', name: '静默自修', kind: 'rule_card' },
+            ],
+            { hp: 100, maxHp: 100, tide: 6, appliedCardIds: ['chassis-overheat-blast'] },
+          ),
+          '[R14-AUD-1] #25 slag-bleed-cooler must lose to 10-pt sentinel when #04 overheat-blast is owned',
+        ).toBe(1);
+        expect(
+          bot.selectUpgradeChoiceIndex(
+            'tactical',
+            'ridgebreaker',
+            [
+              { id: 'chassis-choke-bore-sabot', name: '缩膛收束套', kind: 'rule_card' },
+              { id: 'survival-recoil-bulwark', name: '静默自修', kind: 'rule_card' },
+            ],
+            { hp: 100, maxHp: 100, tide: 6, appliedCardIds: [] },
+          ),
+          '[R14-AUD-1] #32 choke-bore-sabot must lose to 10-pt sentinel on excluded turret ridgebreaker',
+        ).toBe(1);
+      }
 
       // Blank-VM key-set parity without hardcoded length
       const vmFactory = new Script(`(${createBotPolicyRuntime.toString()})`).runInContext(

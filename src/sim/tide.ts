@@ -123,22 +123,36 @@ export function computeSpawnSlotMinRatio(
       continue;
     }
     const sumR = radius + other.radius;
-    if (!Number.isFinite(sumR) || !(sumR > 0)) {
+    if (!(sumR > 0)) {
       continue;
     }
     const maxAxis = sumR * 1.05;
     const dy = candY - other.y;
-    const absDy = dy < 0 ? -dy : dy;
-    if (absDy >= maxAxis) {
-      continue;
-    }
     const dx = candX - other.x;
-    const absDx = dx < 0 ? -dx : dx;
-    if (absDx >= maxAxis) {
-      continue;
+    let nx: number;
+    let ny: number;
+    if (Number.isFinite(maxAxis) && Number.isFinite(dx) && Number.isFinite(dy)) {
+      const absDy = dy < 0 ? -dy : dy;
+      if (absDy >= maxAxis) {
+        continue;
+      }
+      const absDx = dx < 0 ? -dx : dx;
+      if (absDx >= maxAxis) {
+        continue;
+      }
+      nx = dx / sumR;
+      ny = dy / sumR;
+    } else {
+      const maxR = radius > other.radius ? radius : other.radius;
+      const sumNorm = radius / maxR + other.radius / maxR;
+      nx = (candX / maxR - other.x / maxR) / sumNorm;
+      ny = (candY / maxR - other.y / maxR) / sumNorm;
+      const absNx = nx < 0 ? -nx : nx;
+      const absNy = ny < 0 ? -ny : ny;
+      if (absNx >= 1.05 || absNy >= 1.05) {
+        continue;
+      }
     }
-    const nx = dx / sumR;
-    const ny = dy / sumR;
     const ratioSq = nx * nx + ny * ny;
     if (ratioSq < minRatioSq) {
       minRatioSq = ratioSq;

@@ -3945,4 +3945,52 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     ).toBe(false);
     expect(nanCardModIn.throttleTier).toBe(0);
   });
+
+  it('[R15-AUD-1] #22/#23 NaN redlineGovForcedOverheatRatio / quenchMaxVentHeat / quenchMinVentHeat fall back cleanly instead of paralyzing bot at 0% heat', () => {
+    // 1) #22 NaN redlineGovForcedOverheatRatio at 0% heat must NOT paralyze holdFire=false, tier=0
+    const govNanZero = makeBotTestState('ashlance', ['chassis-redline-governor']);
+    govNanZero.tick = 100;
+    govNanZero.turret.heat = 0;
+    govNanZero.turret.throttleTier = 2;
+    govNanZero.expansionMods!.redlineGovForcedOverheatRatio = Number.NaN;
+    govNanZero.ashers = [makeAsher({ id: 9971, x: TURRET_X, y: 400, vy: 0 })];
+    const govNanZeroIn = chooseExpansionBotInput(govNanZero, 'ashlance', createExpansionBotState());
+    expect(
+      govNanZeroIn.holdFire,
+      '[R15-AUD-1] #22 NaN redlineGovForcedOverheatRatio at 0% heat must fall back to 0.90 and keep firing',
+    ).toBe(true);
+    expect(govNanZeroIn.throttleTier).toBeGreaterThan(0);
+
+    // 2) #22 NaN redlineGovForcedOverheatRatio inside Redline must still apply 0.88x heat discount (1670)
+    const govNanRedline = makeBotTestState('ashlance', ['chassis-redline-governor']);
+    govNanRedline.tick = 100;
+    govNanRedline.turret.spec = { ...govNanRedline.turret.spec, maxHeat: 100, heatPerShot: 10 };
+    govNanRedline.turret.heat = 79;
+    govNanRedline.turret.throttleTier = 1;
+    govNanRedline.expansionMods!.redlineGovForcedOverheatRatio = Number.NaN;
+    govNanRedline.ashers = [makeAsher({ id: 9972, x: TURRET_X, y: 700, vy: 0 })];
+    const govNanRedlineIn = chooseExpansionBotInput(govNanRedline, 'ashlance', createExpansionBotState());
+    expect(
+      govNanRedlineIn.holdFire && (govNanRedlineIn.throttleTier ?? 0) >= 1,
+      '[R15-AUD-1] #22 NaN redlineGovForcedOverheatRatio at heat=79 must preserve 0.88x Redline heat discount (79+8.8 < 88.5)',
+    ).toBe(true);
+
+    // 3) #23 + #22 NaN quenchMaxVentHeat / quenchMinVentHeat must fall back cleanly instead of poisoning expectedQuenchVent -> NaN
+    const quenchNan = makeBotTestState('ashlance', ['chassis-quench-discharge', 'chassis-redline-governor']);
+    quenchNan.tick = 100;
+    quenchNan.turret.heat = 75;
+    quenchNan.turret.throttleTier = 1;
+    quenchNan.expansionMods!.quenchMaxVentHeat = Number.NaN;
+    quenchNan.expansionMods!.quenchMinVentHeat = Number.NaN;
+    quenchNan.ashers = [
+      makeAsher({ id: 9973, x: TURRET_X - 20, y: 740, vy: 0 }),
+      makeAsher({ id: 9974, x: TURRET_X, y: 740, vy: 0 }),
+      makeAsher({ id: 9975, x: TURRET_X + 20, y: 740, vy: 0 }),
+    ];
+    const quenchNanIn = chooseExpansionBotInput(quenchNan, 'ashlance', createExpansionBotState());
+    expect(
+      quenchNanIn.holdFire,
+      '[R15-AUD-1] #23 NaN quenchMaxVentHeat/quenchMinVentHeat must fall back cleanly and keep firing on quench',
+    ).toBe(true);
+  });
 });

@@ -46,9 +46,11 @@ function isKnownCanonicalCardId(id: string): boolean {
 }
 
 const NON_META_CANONICAL_CARD_COUNT = [
-  ...Object.keys(ALL_CARD_BY_ID),
-  ...Object.keys(BATCH3A_CARD_BY_ID),
-  ...Object.keys(BATCH3B_CARD_BY_ID),
+  ...new Set([
+    ...Object.keys(ALL_CARD_BY_ID),
+    ...Object.keys(BATCH3A_CARD_BY_ID),
+    ...Object.keys(BATCH3B_CARD_BY_ID),
+  ]),
 ].filter((id) => !Object.prototype.hasOwnProperty.call(META_CARD_UNLOCK_BY_ID, id)).length;
 
 const RECOGNIZED_SAVE_DATA_KEYS: ReadonlySet<string> = new Set([

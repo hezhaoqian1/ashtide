@@ -2403,11 +2403,19 @@ export function hasActivePainShackle(state: SimState): boolean {
   return false;
 }
 
-function decrementExpansionTickCounter(raw: number | undefined, maxTicks = 60 * TICK_RATE): number {
+function decrementExpansionCooldownCounter(raw: number | undefined, maxTicks = 60 * TICK_RATE): number {
   if (raw === undefined || raw === 0 || Number.isNaN(raw) || raw <= 0) {
     return 0;
   }
   const clamped = raw === Number.POSITIVE_INFINITY || raw > maxTicks ? maxTicks : Math.trunc(raw);
+  return Math.max(0, clamped - 1);
+}
+
+function decrementExpansionEffectTimer(raw: number | undefined, maxTicks = 60 * TICK_RATE): number {
+  if (raw === undefined || !Number.isFinite(raw) || raw <= 0) {
+    return 0;
+  }
+  const clamped = raw > maxTicks ? maxTicks : Math.trunc(raw);
   return Math.max(0, clamped - 1);
 }
 
@@ -2430,14 +2438,14 @@ export function stepExpansionTickTimers(state: SimState): void {
     em.fuelAirDetonationsThisTick = 0;
   }
   if (em.hasGearshiftSurge === true && em.gearshiftCooldownTicks !== undefined && em.gearshiftCooldownTicks !== 0) {
-    em.gearshiftCooldownTicks = decrementExpansionTickCounter(em.gearshiftCooldownTicks);
+    em.gearshiftCooldownTicks = decrementExpansionCooldownCounter(em.gearshiftCooldownTicks);
   }
   if (em.hasQuenchDischarge === true && em.quenchCooldownTicks !== undefined && em.quenchCooldownTicks !== 0) {
-    em.quenchCooldownTicks = decrementExpansionTickCounter(em.quenchCooldownTicks);
+    em.quenchCooldownTicks = decrementExpansionCooldownCounter(em.quenchCooldownTicks);
   }
   if (em.hasQuenchDischarge === true && em.quenchRecoveryTicks !== undefined && em.quenchRecoveryTicks !== 0) {
     const wasActive = em.quenchRecoveryTicks > 0;
-    const nextRecovery = decrementExpansionTickCounter(em.quenchRecoveryTicks);
+    const nextRecovery = decrementExpansionCooldownCounter(em.quenchRecoveryTicks);
     em.quenchRecoveryTicks = nextRecovery;
     if (wasActive && nextRecovery === 0 && !state.turret.overheated && state.turret.fireCooldown > 0) {
       const curTier = clampThrottleTier(state.turret.throttleTier);
@@ -2453,33 +2461,33 @@ export function stepExpansionTickTimers(state: SimState): void {
     }
   }
   if (em.hasBulwarkSlam === true && em.bulwarkCooldownTicks !== undefined && em.bulwarkCooldownTicks !== 0) {
-    em.bulwarkCooldownTicks = decrementExpansionTickCounter(em.bulwarkCooldownTicks);
+    em.bulwarkCooldownTicks = decrementExpansionCooldownCounter(em.bulwarkCooldownTicks);
   }
   if (em.hasArcConductor === true && em.arcDischargeCooldownTicks !== undefined && em.arcDischargeCooldownTicks !== 0) {
-    em.arcDischargeCooldownTicks = decrementExpansionTickCounter(em.arcDischargeCooldownTicks);
+    em.arcDischargeCooldownTicks = decrementExpansionCooldownCounter(em.arcDischargeCooldownTicks);
   }
   if (em.hasAegisDischarge === true && em.aegisDischargeCooldownTicks !== undefined && em.aegisDischargeCooldownTicks !== 0) {
-    em.aegisDischargeCooldownTicks = decrementExpansionTickCounter(em.aegisDischargeCooldownTicks);
+    em.aegisDischargeCooldownTicks = decrementExpansionCooldownCounter(em.aegisDischargeCooldownTicks);
   }
   if (em.hasAegisDischarge === true && em.aegisForgeCooldownTicks !== undefined && em.aegisForgeCooldownTicks !== 0) {
-    em.aegisForgeCooldownTicks = decrementExpansionTickCounter(em.aegisForgeCooldownTicks);
+    em.aegisForgeCooldownTicks = decrementExpansionCooldownCounter(em.aegisForgeCooldownTicks);
   }
   if (em.hasAegisDischarge === true && em.aegisEmpoweredRemainingTicks !== undefined && em.aegisEmpoweredRemainingTicks !== 0) {
-    const nextEmpRem = decrementExpansionTickCounter(em.aegisEmpoweredRemainingTicks);
+    const nextEmpRem = decrementExpansionEffectTimer(em.aegisEmpoweredRemainingTicks);
     em.aegisEmpoweredRemainingTicks = nextEmpRem;
     if (nextEmpRem <= 0) {
       em.aegisEmpoweredShotsLeft = 0;
     }
   }
   if (em.hasArcPylon === true && em.pylonGlobalRelayCooldownTicks !== undefined && em.pylonGlobalRelayCooldownTicks !== 0) {
-    em.pylonGlobalRelayCooldownTicks = decrementExpansionTickCounter(em.pylonGlobalRelayCooldownTicks);
+    em.pylonGlobalRelayCooldownTicks = decrementExpansionCooldownCounter(em.pylonGlobalRelayCooldownTicks);
   }
-  if (em.hasResonanceCrater === true && em.resonanceCooldownTicks !== undefined && em.resonanceCooldownTicks !== 0) em.resonanceCooldownTicks = decrementExpansionTickCounter(em.resonanceCooldownTicks);
-  if (em.hasCapacitorStrike === true && em.capacitorCooldownTicks !== undefined && em.capacitorCooldownTicks !== 0) em.capacitorCooldownTicks = decrementExpansionTickCounter(em.capacitorCooldownTicks);
-  if (em.hasClusterCinderlets === true && em.cinderletCooldownTicks !== undefined && em.cinderletCooldownTicks !== 0) em.cinderletCooldownTicks = decrementExpansionTickCounter(em.cinderletCooldownTicks);
-  if (em.hasTrenchBaffle === true && em.trenchSpikeCooldownTicks !== undefined && em.trenchSpikeCooldownTicks !== 0) em.trenchSpikeCooldownTicks = decrementExpansionTickCounter(em.trenchSpikeCooldownTicks);
+  if (em.hasResonanceCrater === true && em.resonanceCooldownTicks !== undefined && em.resonanceCooldownTicks !== 0) em.resonanceCooldownTicks = decrementExpansionCooldownCounter(em.resonanceCooldownTicks);
+  if (em.hasCapacitorStrike === true && em.capacitorCooldownTicks !== undefined && em.capacitorCooldownTicks !== 0) em.capacitorCooldownTicks = decrementExpansionCooldownCounter(em.capacitorCooldownTicks);
+  if (em.hasClusterCinderlets === true && em.cinderletCooldownTicks !== undefined && em.cinderletCooldownTicks !== 0) em.cinderletCooldownTicks = decrementExpansionCooldownCounter(em.cinderletCooldownTicks);
+  if (em.hasTrenchBaffle === true && em.trenchSpikeCooldownTicks !== undefined && em.trenchSpikeCooldownTicks !== 0) em.trenchSpikeCooldownTicks = decrementExpansionCooldownCounter(em.trenchSpikeCooldownTicks);
   if (em.hasSlagContagion === true && (em.slagContagionTriggersThisTick ?? 0) !== 0) em.slagContagionTriggersThisTick = 0;
-  if (em.hasShredResonance === true && em.shredResonanceCooldownTicks !== undefined && em.shredResonanceCooldownTicks !== 0) em.shredResonanceCooldownTicks = decrementExpansionTickCounter(em.shredResonanceCooldownTicks);
+  if (em.hasShredResonance === true && em.shredResonanceCooldownTicks !== undefined && em.shredResonanceCooldownTicks !== 0) em.shredResonanceCooldownTicks = decrementExpansionCooldownCounter(em.shredResonanceCooldownTicks);
 
   if (
     em.hasEmergencyBulkhead === true &&
@@ -2494,7 +2502,7 @@ export function stepExpansionTickTimers(state: SimState): void {
   }
 
   if (em.hasEmergencyBulkhead === true && em.bulkheadInvulnTicksLeft !== undefined && em.bulkheadInvulnTicksLeft !== 0) {
-    em.bulkheadInvulnTicksLeft = decrementExpansionTickCounter(em.bulkheadInvulnTicksLeft);
+    em.bulkheadInvulnTicksLeft = decrementExpansionEffectTimer(em.bulkheadInvulnTicksLeft);
   }
 
   if (em.hasResonanceCrater === true) {
@@ -2519,22 +2527,42 @@ export function stepExpansionTickTimers(state: SimState): void {
         commitPendingResonanceAnchor(state, em);
       }
     }
-    if (((em.resonanceAnchorStacks ?? 0) > 0 || (em.resonanceAnchorExpireTick ?? -1) >= 0) && state.tick > (em.resonanceAnchorExpireTick ?? -1)) {
+    const rawAnchorStacks = em.resonanceAnchorStacks ?? 0;
+    const rawAnchorExpire = em.resonanceAnchorExpireTick ?? -1;
+    if (
+      !Number.isFinite(rawAnchorStacks) ||
+      !Number.isFinite(rawAnchorExpire) ||
+      ((rawAnchorStacks !== 0 || rawAnchorExpire >= 0) && state.tick > rawAnchorExpire)
+    ) {
       em.resonanceAnchorStacks = 0; em.resonanceAnchorExpireTick = -1;
     }
   }
-  if (em.hasCapacitorStrike === true && (em.capacitorChargeCount ?? 0) > 0) {
-    const rawDecay = em.capacitorDecayTicks ?? 0;
-    const curDecay = Number.isFinite(rawDecay) ? Math.min(Math.trunc(rawDecay), 60 * TICK_RATE) : 0;
-    if (curDecay <= 0) {
-      em.capacitorDecayTicks = CAPACITOR_DECAY_INITIAL_TICKS - 1;
-    } else if (curDecay <= 1) {
-      const nextCharge = Math.max(0, Math.trunc(em.capacitorChargeCount) - 1);
-      em.capacitorChargeCount = nextCharge;
-      em.capacitorDecayTicks = nextCharge > 0 ? CAPACITOR_DECAY_STEP_TICKS : 0;
-      if (nextCharge === 0) em.capacitorLastTargetId = 0;
-    } else {
-      em.capacitorDecayTicks = curDecay - 1;
+  if (em.hasCapacitorStrike === true) {
+    if (em.capacitorChargeCount !== undefined && em.capacitorChargeCount !== 0) {
+      if (!Number.isFinite(em.capacitorChargeCount) || em.capacitorChargeCount <= 0) {
+        em.capacitorChargeCount = 0;
+        em.capacitorDecayTicks = 0;
+        em.capacitorLastTargetId = 0;
+      } else {
+        const rawDecay = em.capacitorDecayTicks ?? 0;
+        if (!Number.isFinite(rawDecay)) {
+          em.capacitorDecayTicks = 0;
+        } else {
+          const curDecay = Math.min(Math.trunc(rawDecay), 60 * TICK_RATE);
+          if (curDecay <= 0) {
+            em.capacitorDecayTicks = CAPACITOR_DECAY_INITIAL_TICKS - 1;
+          } else if (curDecay <= 1) {
+            const nextCharge = Math.max(0, Math.min(100, Math.trunc(em.capacitorChargeCount)) - 1);
+            em.capacitorChargeCount = nextCharge;
+            em.capacitorDecayTicks = nextCharge > 0 ? CAPACITOR_DECAY_STEP_TICKS : 0;
+            if (nextCharge === 0) em.capacitorLastTargetId = 0;
+          } else {
+            em.capacitorDecayTicks = curDecay - 1;
+          }
+        }
+      }
+    } else if (em.capacitorDecayTicks !== undefined && !Number.isFinite(em.capacitorDecayTicks)) {
+      em.capacitorDecayTicks = 0;
     }
   }
   const vacuumLanes = state.vacuumLanes;
@@ -2542,7 +2570,7 @@ export function stepExpansionTickTimers(state: SimState): void {
     let laneWrite = 0;
     for (let i = 0; i < vacuumLanes.length; i += 1) {
       const lane = vacuumLanes[i]!;
-      lane.remainingTicks = decrementExpansionTickCounter(lane.remainingTicks);
+      lane.remainingTicks = decrementExpansionEffectTimer(lane.remainingTicks);
       if (lane.remainingTicks > 0) { vacuumLanes[laneWrite] = lane; laneWrite += 1; }
     }
     vacuumLanes.length = laneWrite;
@@ -2554,47 +2582,52 @@ export function stepExpansionTickTimers(state: SimState): void {
     if (!(a.hp > 0)) {
       continue;
     }
-    if ((a.ruptureMarkTicksLeft ?? 0) > 0) {
-      const nextRupture = decrementExpansionTickCounter(a.ruptureMarkTicksLeft);
+    if (a.ruptureMarkTicksLeft !== undefined && a.ruptureMarkTicksLeft !== 0) {
+      const nextRupture = decrementExpansionEffectTimer(a.ruptureMarkTicksLeft);
       a.ruptureMarkTicksLeft = nextRupture;
       if (nextRupture <= 0) {
         a.ruptureBonusRatio = 0;
       }
     }
-    if ((a.quenchSlowTicksLeft ?? 0) > 0) {
-      const nextQuenchSlow = decrementExpansionTickCounter(a.quenchSlowTicksLeft);
+    if (a.quenchSlowTicksLeft !== undefined && a.quenchSlowTicksLeft !== 0) {
+      const nextQuenchSlow = decrementExpansionEffectTimer(a.quenchSlowTicksLeft);
       a.quenchSlowTicksLeft = nextQuenchSlow;
       if (nextQuenchSlow <= 0) {
         a.quenchSlowSpeedMult = 1;
       }
     }
-    if ((a.slagBleedSlowTicksLeft ?? 0) > 0) {
-      const nextSlagSlow = decrementExpansionTickCounter(a.slagBleedSlowTicksLeft);
+    if (a.slagBleedSlowTicksLeft !== undefined && a.slagBleedSlowTicksLeft !== 0) {
+      const nextSlagSlow = decrementExpansionEffectTimer(a.slagBleedSlowTicksLeft);
       a.slagBleedSlowTicksLeft = nextSlagSlow;
       if (nextSlagSlow <= 0) a.slagBleedSlowSpeedMult = 1;
     }
-    if ((a.shredResonanceTicksLeft ?? 0) > 0) {
-      const nextShredDebuff = decrementExpansionTickCounter(a.shredResonanceTicksLeft);
+    if (a.shredResonanceTicksLeft !== undefined && a.shredResonanceTicksLeft !== 0) {
+      const nextShredDebuff = decrementExpansionEffectTimer(a.shredResonanceTicksLeft);
       a.shredResonanceTicksLeft = nextShredDebuff;
       if (nextShredDebuff <= 0) a.shredResonanceReduction = 0;
     }
-    if ((a.stunTicksLeft ?? 0) > 0) {
-      a.stunTicksLeft = decrementExpansionTickCounter(a.stunTicksLeft);
+    if (a.stunTicksLeft !== undefined && a.stunTicksLeft !== 0) {
+      a.stunTicksLeft = decrementExpansionEffectTimer(a.stunTicksLeft);
     }
-    if ((a.arcAnchorTicksLeft ?? 0) > 0) {
-      a.arcAnchorTicksLeft = decrementExpansionTickCounter(a.arcAnchorTicksLeft);
+    if (a.arcAnchorTicksLeft !== undefined && a.arcAnchorTicksLeft !== 0) {
+      a.arcAnchorTicksLeft = decrementExpansionEffectTimer(a.arcAnchorTicksLeft);
     }
-    if ((a.emberChargeCount ?? 0) > 0) {
-      const nextTicks = decrementExpansionTickCounter(a.emberChargeTicksLeft);
-      a.emberChargeTicksLeft = nextTicks;
-      if (nextTicks <= 0) {
-        const expiredCharges = Math.max(0, Math.trunc(a.emberChargeCount!));
+    if (a.emberChargeCount !== undefined && a.emberChargeCount !== 0) {
+      if (!Number.isFinite(a.emberChargeCount) || a.emberChargeCount <= 0) {
         a.emberChargeCount = 0;
-        if (expiredCharges > 0 && em.hasEmberDetonator === true) {
-          em.globalEmberChargeCount = Math.max(
-            0,
-            Math.trunc(em.globalEmberChargeCount ?? 0) - expiredCharges,
-          );
+        a.emberChargeTicksLeft = 0;
+      } else {
+        const nextTicks = decrementExpansionEffectTimer(a.emberChargeTicksLeft);
+        a.emberChargeTicksLeft = nextTicks;
+        if (nextTicks <= 0) {
+          const expiredCharges = Math.max(0, Math.trunc(a.emberChargeCount));
+          a.emberChargeCount = 0;
+          if (expiredCharges > 0 && em.hasEmberDetonator === true) {
+            em.globalEmberChargeCount = Math.max(
+              0,
+              Math.trunc(sanitizeFinite(em.globalEmberChargeCount ?? 0, 0, 0, 10_000)) - expiredCharges,
+            );
+          }
         }
       }
     }
@@ -2609,13 +2642,13 @@ export function stepExpansionTickTimers(state: SimState): void {
     let write = 0;
     for (let i = 0; i < shackles.length; i += 1) {
       const link = shackles[i]!;
-      const nextRem = decrementExpansionTickCounter(link.remainingTicks);
+      const nextRem = decrementExpansionEffectTimer(link.remainingTicks);
       link.remainingTicks = nextRem;
       if (nextRem <= 0) {
         continue;
       }
-      if ((link.cooldownTicksLeft ?? 0) > 0) {
-        link.cooldownTicksLeft = decrementExpansionTickCounter(link.cooldownTicksLeft);
+      if (link.cooldownTicksLeft !== undefined && link.cooldownTicksLeft !== 0) {
+        link.cooldownTicksLeft = decrementExpansionCooldownCounter(link.cooldownTicksLeft);
       }
       const a = findLiveAsherById(state, link.aId);
       const b = findLiveAsherById(state, link.bId);
@@ -4667,7 +4700,16 @@ function triggerFuelAirForCircleOverlap(
   const zones = state.burnZones;
   for (let i = 0; i < zones.length; i += 1) {
     const z = zones[i]!;
-    if (z.remainingTicks <= 0 || z.radius <= 0 || z.dps <= 0) {
+    if (
+      !Number.isFinite(z.remainingTicks) ||
+      z.remainingTicks <= 0 ||
+      !Number.isFinite(z.radius) ||
+      z.radius <= 0 ||
+      !Number.isFinite(z.dps) ||
+      z.dps <= 0 ||
+      !Number.isFinite(z.x) ||
+      !Number.isFinite(z.y)
+    ) {
       continue;
     }
     const age = state.tick - (z.createdAtTick ?? 0);
@@ -7944,12 +7986,30 @@ export function stepAsherScorchBurnsExpansion(
   try {
     for (let i = 0; i < state.ashers.length; i += 1) {
       const a = state.ashers[i]!;
-      if ((a.scorchBurnTicksLeft ?? 0) > 0 && isAsherEngageable(a, state.tick)) scorchBurnTargetsScratch.push(a);
+      if (a.scorchBurnTicksLeft === undefined || a.scorchBurnTicksLeft === 0) continue;
+      if (!(a.hp > 0)) continue;
+      if (!Number.isFinite(a.scorchBurnTicksLeft) || a.scorchBurnTicksLeft <= 0) {
+        a.scorchBurnTicksLeft = 0;
+        a.scorchBurnDps = 0;
+        a.scorchBurnArmorShred = 0;
+        continue;
+      }
+      if (isAsherEngageable(a, state.tick)) scorchBurnTargetsScratch.push(a);
     }
     if (scorchBurnTargetsScratch.length > 1) scorchBurnTargetsScratch.sort(compareAshersById);
     for (let i = 0; i < scorchBurnTargetsScratch.length; i += 1) {
       const a = scorchBurnTargetsScratch[i]!;
-      if (!isAsherEngageable(a, state.tick) || (a.scorchBurnTicksLeft ?? 0) <= 0) continue;
+      if (
+        a.scorchBurnTicksLeft === undefined ||
+        !Number.isFinite(a.scorchBurnTicksLeft) ||
+        a.scorchBurnTicksLeft <= 0
+      ) {
+        a.scorchBurnTicksLeft = 0;
+        a.scorchBurnDps = 0;
+        a.scorchBurnArmorShred = 0;
+        continue;
+      }
+      if (!isAsherEngageable(a, state.tick)) continue;
       const dps = sanitizeFinite(a.scorchBurnDps ?? 0, 0, 0, 1_000_000);
       const inZone = queryBestActiveBurnZoneAtAsher(state, a);
       const effectiveDps = Math.max(0, dps - (inZone ? burnZoneQueryDpsScratch : 0));
@@ -7957,9 +8017,9 @@ export function stepAsherScorchBurnsExpansion(
       if (a.hp <= 0) { anyKilled = true; callbacks.markAsherKilled?.(); }
       else if (deferDecay) {
         deferredScorchDecayAshersScratch.push(a);
-        deferredScorchDecayPriorTicksScratch.push(a.scorchBurnTicksLeft!);
+        deferredScorchDecayPriorTicksScratch.push(a.scorchBurnTicksLeft);
       } else {
-        const nextTicks = decrementExpansionTickCounter(a.scorchBurnTicksLeft!);
+        const nextTicks = decrementExpansionEffectTimer(a.scorchBurnTicksLeft);
         a.scorchBurnTicksLeft = nextTicks;
         if (nextTicks <= 0) { a.scorchBurnDps = 0; a.scorchBurnArmorShred = 0; }
       }
@@ -7976,8 +8036,8 @@ export function flushDeferredAsherScorchBurnDecayExpansion(): void {
       const priorTicks = deferredScorchDecayPriorTicksScratch[i]!;
       const curTicks = a.scorchBurnTicksLeft ?? 0;
       // Preserve contagion refresh applied during same-tick stepBurnZones (e.g. 1 -> 120 ticks)
-      if (curTicks > priorTicks) continue;
-      const nextTicks = decrementExpansionTickCounter(curTicks);
+      if (Number.isFinite(curTicks) && curTicks > priorTicks) continue;
+      const nextTicks = decrementExpansionEffectTimer(curTicks);
       a.scorchBurnTicksLeft = nextTicks;
       if (nextTicks <= 0) { a.scorchBurnDps = 0; a.scorchBurnArmorShred = 0; }
     }
@@ -7987,10 +8047,28 @@ export function flushDeferredAsherScorchBurnDecayExpansion(): void {
   }
 }
 
+const MAX_CONTAGION_STATUS_TICKS = 60 * TICK_RATE;
+
+function sanitizeContagionTicks(v: number | undefined): number {
+  return Math.trunc(sanitizeFinite(v ?? 0, 0, 0, MAX_CONTAGION_STATUS_TICKS));
+}
+
 function applyContagionArcAnchor(state: SimState, target: Asher, durationTicks: number): void {
   const em = state.expansionMods; const ashers = state.ashers;
-  target.arcAnchorTicksLeft = Math.max(target.arcAnchorTicksLeft ?? 0, durationTicks); target.arcAnchorAttachedTick = state.tick;
-  const maxAnchors = Math.max(1, Math.trunc(em?.arcMaxGlobalAnchors && em.arcMaxGlobalAnchors > 0 ? em.arcMaxGlobalAnchors : 8));
+  const safeDur = sanitizeContagionTicks(durationTicks);
+  target.arcAnchorTicksLeft = Math.max(sanitizeContagionTicks(target.arcAnchorTicksLeft), safeDur);
+  target.arcAnchorAttachedTick = state.tick;
+  const maxAnchors = Math.max(
+    1,
+    Math.trunc(
+      sanitizeFinite(
+        em?.arcMaxGlobalAnchors && em.arcMaxGlobalAnchors > 0 ? em.arcMaxGlobalAnchors : 8,
+        8,
+        1,
+        1_000,
+      ),
+    ),
+  );
   let count = 0;
   for (let i = 0; i < ashers.length; i += 1) if (ashers[i]!.hp > 0 && (ashers[i]!.arcAnchorTicksLeft ?? 0) > 0) count += 1;
   while (count > maxAnchors) {
@@ -8008,16 +8086,39 @@ function applyContagionArcAnchor(state: SimState, target: Asher, durationTicks: 
 
 function applyContagionEmberCharge(state: SimState, target: Asher, durationTicks: number): void {
   const em = state.expansionMods;
-  const maxPerTarget = Math.max(2, Math.trunc(em?.emberMaxChargesPerTarget && em.emberMaxChargesPerTarget > 0 ? em.emberMaxChargesPerTarget : 4));
-  const cur = Math.max(0, Math.trunc(target.emberChargeCount ?? 0));
-  if (cur >= maxPerTarget - 1) { target.emberChargeTicksLeft = Math.max(target.emberChargeTicksLeft ?? 0, durationTicks); return; }
+  const safeDur = sanitizeContagionTicks(durationTicks);
+  const maxPerTarget = Math.max(
+    2,
+    Math.trunc(
+      sanitizeFinite(
+        em?.emberMaxChargesPerTarget && em.emberMaxChargesPerTarget > 0 ? em.emberMaxChargesPerTarget : 4,
+        4,
+        2,
+        100,
+      ),
+    ),
+  );
+  const cur = Math.max(0, Math.trunc(sanitizeFinite(target.emberChargeCount ?? 0, 0, 0, 100)));
+  const prevTicks = sanitizeContagionTicks(target.emberChargeTicksLeft);
+  if (cur >= maxPerTarget - 1) {
+    target.emberChargeCount = cur;
+    target.emberChargeTicksLeft = Math.max(prevTicks, safeDur);
+    return;
+  }
   if (em?.hasEmberDetonator === true) {
-    const maxGlobal = Math.max(1, Math.trunc(em.emberMaxGlobalCharges ?? 40));
-    const globalCount = Math.max(0, Math.trunc(em.globalEmberChargeCount ?? 0));
-    if (globalCount >= maxGlobal) { if (cur > 0) target.emberChargeTicksLeft = Math.max(target.emberChargeTicksLeft ?? 0, durationTicks); return; }
+    const maxGlobal = Math.max(1, Math.trunc(sanitizeFinite(em.emberMaxGlobalCharges ?? 40, 40, 1, 10_000)));
+    const globalCount = Math.max(0, Math.trunc(sanitizeFinite(em.globalEmberChargeCount ?? 0, 0, 0, 10_000)));
+    if (globalCount >= maxGlobal) {
+      em.globalEmberChargeCount = globalCount;
+      target.emberChargeCount = cur;
+      if (cur > 0) target.emberChargeTicksLeft = Math.max(prevTicks, safeDur);
+      return;
+    }
     em.globalEmberChargeCount = globalCount + 1;
   }
-  target.emberChargeCount = cur + 1; target.emberChargeTicksLeft = Math.max(target.emberChargeTicksLeft ?? 0, durationTicks); target.emberLastAttachTick = state.tick;
+  target.emberChargeCount = cur + 1;
+  target.emberChargeTicksLeft = Math.max(prevTicks, safeDur);
+  target.emberLastAttachTick = state.tick;
 }
 
 function handleSlagContagionOnKill(
@@ -8041,20 +8142,60 @@ function handleSlagContagionOnKill(
   const radiusPx = sanitizeFinite(em.slagContagionRadiusRoadUnits ?? CONTAGION_CFG.radiusRoadUnits, CONTAGION_CFG.radiusRoadUnits, 1, 10_000) * ROAD_TO_WORLD_SCALE;
   const maxTargets = Math.max(1, Math.min(3, Math.trunc(sanitizeFinite(em.slagContagionMaxTargets ?? CONTAGION_CFG.maxTargets, CONTAGION_CFG.maxTargets, 1, 3))));
   const cm = state.cardMods;
-  const snareDur = hasSnare ? Math.max(Math.trunc(deadAsher.snareTicksLeft ?? 0), cm.snareDurationSec > 0 ? Math.round(cm.snareDurationSec * TICK_RATE) : 120) : 0;
+  const safeDeadArcTicks = sanitizeContagionTicks(deadArcTicks);
+  const snareDur = hasSnare
+    ? Math.max(
+        sanitizeContagionTicks(deadAsher.snareTicksLeft),
+        Number.isFinite(cm.snareDurationSec) && cm.snareDurationSec > 0
+          ? Math.min(MAX_CONTAGION_STATUS_TICKS, Math.round(cm.snareDurationSec * TICK_RATE))
+          : 120,
+      )
+    : 0;
   const snareMult = hasSnare ? clamp(sanitizeFinite(deadAsher.snareSpeedMult ?? cm.snareSlowSpeedMult, 0.7, 0.05, 1), 0.05, 1) : 1;
-  const quenchDur = hasQuench ? Math.max(Math.trunc(deadAsher.quenchSlowTicksLeft ?? 0), em.quenchSlowDurationTicks > 0 ? Math.trunc(em.quenchSlowDurationTicks) : 96) : 0;
+  const quenchDur = hasQuench
+    ? Math.max(
+        sanitizeContagionTicks(deadAsher.quenchSlowTicksLeft),
+        Number.isFinite(em.quenchSlowDurationTicks) && em.quenchSlowDurationTicks > 0
+          ? Math.min(MAX_CONTAGION_STATUS_TICKS, Math.trunc(em.quenchSlowDurationTicks))
+          : 96,
+      )
+    : 0;
   const quenchMult = hasQuench ? clamp(sanitizeFinite(deadAsher.quenchSlowSpeedMult ?? em.quenchSlowSpeedMult, 0.62, 0.05, 1), 0.05, 1) : 1;
-  const slagSlowDur = hasSlagSlow ? Math.max(Math.trunc(deadAsher.slagBleedSlowTicksLeft ?? 0), 90) : 0;
+  const slagSlowDur = hasSlagSlow ? Math.max(sanitizeContagionTicks(deadAsher.slagBleedSlowTicksLeft), 90) : 0;
   const slagSlowMult = hasSlagSlow ? clamp(sanitizeFinite(deadAsher.slagBleedSlowSpeedMult ?? em.slagBleedSlowSpeedMult ?? 0.85, 0.85, 0.1, 1), 0.1, 1) : 1;
-  const ruptureDur = hasRupture ? Math.max(Math.trunc(deadAsher.ruptureMarkTicksLeft ?? 0), em.skewerRuptureDurationTicks > 0 ? Math.trunc(em.skewerRuptureDurationTicks) : 240) : 0;
+  const ruptureDur = hasRupture
+    ? Math.max(
+        sanitizeContagionTicks(deadAsher.ruptureMarkTicksLeft),
+        Number.isFinite(em.skewerRuptureDurationTicks) && em.skewerRuptureDurationTicks > 0
+          ? Math.min(MAX_CONTAGION_STATUS_TICKS, Math.trunc(em.skewerRuptureDurationTicks))
+          : 240,
+      )
+    : 0;
   const ruptureBonus = hasRupture ? clamp(sanitizeFinite(deadAsher.ruptureBonusRatio ?? em.skewerRuptureIncomingBonus, 0.18, 0, 10), 0, 10) : 0;
-  const burnDur = hasBurn ? Math.max(Math.trunc(deadAsher.scorchBurnTicksLeft ?? 0), 120) : 0;
+  const burnDur = hasBurn ? Math.max(sanitizeContagionTicks(deadAsher.scorchBurnTicksLeft), 120) : 0;
   const burnDps = hasBurn ? Math.max(sanitizeFinite(deadAsher.scorchBurnDps ?? 0, 0, 0, 1_000_000), inBurnZone ? burnZoneQueryDpsScratch : 0) : 0;
   const burnShred = hasBurn ? Math.max(clamp(sanitizeFinite(deadAsher.scorchBurnArmorShred ?? 0, 0, 0, 1), 0, 1), inBurnZone ? burnZoneQueryShredScratch : 0.35) : 0.35;
-  const arcDur = hasArc ? Math.max(deadArcTicks, em.arcAnchorDurationTicks > 0 ? Math.trunc(em.arcAnchorDurationTicks) : 270) : 0;
-  const emberDur = hasEmber ? (em.emberChargeDurationTicks > 0 ? Math.trunc(em.emberChargeDurationTicks) : 360) : 0;
-  const shredDebuffDur = hasShredDebuff ? Math.max(Math.trunc(deadAsher.shredResonanceTicksLeft ?? 0), (em.shredResonanceDebuffTicks ?? 0) > 0 ? Math.trunc(em.shredResonanceDebuffTicks!) : 180) : 0;
+  const arcDur = hasArc
+    ? Math.max(
+        safeDeadArcTicks,
+        Number.isFinite(em.arcAnchorDurationTicks) && em.arcAnchorDurationTicks > 0
+          ? Math.min(MAX_CONTAGION_STATUS_TICKS, Math.trunc(em.arcAnchorDurationTicks))
+          : 270,
+      )
+    : 0;
+  const emberDur = hasEmber
+    ? Number.isFinite(em.emberChargeDurationTicks) && em.emberChargeDurationTicks > 0
+      ? Math.min(MAX_CONTAGION_STATUS_TICKS, Math.trunc(em.emberChargeDurationTicks))
+      : 360
+    : 0;
+  const shredDebuffDur = hasShredDebuff
+    ? Math.max(
+        sanitizeContagionTicks(deadAsher.shredResonanceTicksLeft),
+        Number.isFinite(em.shredResonanceDebuffTicks ?? 0) && (em.shredResonanceDebuffTicks ?? 0) > 0
+          ? Math.min(MAX_CONTAGION_STATUS_TICKS, Math.trunc(em.shredResonanceDebuffTicks!))
+          : 180,
+      )
+    : 0;
   const shredDebuffRed = hasShredDebuff ? clamp(sanitizeFinite(deadAsher.shredResonanceReduction ?? em.shredResonanceMitigationReduction ?? 0.25, 0.25, 0, 1), 0, 1) : 0;
 
   try {
@@ -8076,14 +8217,14 @@ function handleSlagContagionOnKill(
         const target = targets[i]!;
         if (!isAsherEngageable(target, state.tick)) continue;
         txBuf[appliedCount] = target.x; tyBuf[appliedCount] = target.y; appliedCount += 1;
-        if (hasSnare) { target.snareTicksLeft = Math.max(target.snareTicksLeft ?? 0, snareDur); target.snareSpeedMult = Math.min(target.snareSpeedMult ?? 1, snareMult); }
-        if (hasQuench) { target.quenchSlowTicksLeft = Math.max(target.quenchSlowTicksLeft ?? 0, quenchDur); target.quenchSlowSpeedMult = Math.min(target.quenchSlowSpeedMult ?? 1, quenchMult); }
-        if (hasSlagSlow) { target.slagBleedSlowTicksLeft = Math.max(target.slagBleedSlowTicksLeft ?? 0, slagSlowDur); target.slagBleedSlowSpeedMult = Math.min(target.slagBleedSlowSpeedMult ?? 1, slagSlowMult); }
-        if (hasRupture) { target.ruptureMarkTicksLeft = Math.max(target.ruptureMarkTicksLeft ?? 0, ruptureDur); target.ruptureBonusRatio = Math.max(target.ruptureBonusRatio ?? 0, ruptureBonus); }
-        if (hasBurn && burnDps > 0) { target.scorchBurnTicksLeft = Math.max(target.scorchBurnTicksLeft ?? 0, burnDur); target.scorchBurnDps = Math.max(target.scorchBurnDps ?? 0, burnDps); target.scorchBurnArmorShred = Math.max(target.scorchBurnArmorShred ?? 0, burnShred); }
+        if (hasSnare) { target.snareTicksLeft = Math.max(sanitizeContagionTicks(target.snareTicksLeft), snareDur); target.snareSpeedMult = Math.min(clamp(sanitizeFinite(target.snareSpeedMult ?? 1, 1, 0.05, 1), 0.05, 1), snareMult); }
+        if (hasQuench) { target.quenchSlowTicksLeft = Math.max(sanitizeContagionTicks(target.quenchSlowTicksLeft), quenchDur); target.quenchSlowSpeedMult = Math.min(clamp(sanitizeFinite(target.quenchSlowSpeedMult ?? 1, 1, 0.05, 1), 0.05, 1), quenchMult); }
+        if (hasSlagSlow) { target.slagBleedSlowTicksLeft = Math.max(sanitizeContagionTicks(target.slagBleedSlowTicksLeft), slagSlowDur); target.slagBleedSlowSpeedMult = Math.min(clamp(sanitizeFinite(target.slagBleedSlowSpeedMult ?? 1, 1, 0.1, 1), 0.1, 1), slagSlowMult); }
+        if (hasRupture) { target.ruptureMarkTicksLeft = Math.max(sanitizeContagionTicks(target.ruptureMarkTicksLeft), ruptureDur); target.ruptureBonusRatio = Math.max(clamp(sanitizeFinite(target.ruptureBonusRatio ?? 0, 0, 0, 10), 0, 10), ruptureBonus); }
+        if (hasBurn && burnDps > 0) { target.scorchBurnTicksLeft = Math.max(sanitizeContagionTicks(target.scorchBurnTicksLeft), burnDur); target.scorchBurnDps = Math.max(sanitizeFinite(target.scorchBurnDps ?? 0, 0, 0, 1_000_000), burnDps); target.scorchBurnArmorShred = Math.max(clamp(sanitizeFinite(target.scorchBurnArmorShred ?? 0, 0, 0, 1), 0, 1), burnShred); }
         if (hasArc) applyContagionArcAnchor(state, target, arcDur);
         if (hasEmber) applyContagionEmberCharge(state, target, emberDur);
-        if (hasShredDebuff) { target.shredResonanceTicksLeft = Math.max(target.shredResonanceTicksLeft ?? 0, shredDebuffDur); target.shredResonanceReduction = Math.max(target.shredResonanceReduction ?? 0, shredDebuffRed); }
+        if (hasShredDebuff) { target.shredResonanceTicksLeft = Math.max(sanitizeContagionTicks(target.shredResonanceTicksLeft), shredDebuffDur); target.shredResonanceReduction = Math.max(clamp(sanitizeFinite(target.shredResonanceReduction ?? 0, 0, 0, 1), 0, 1), shredDebuffRed); }
         if (blightDmg > 0) {
           const dx = target.x - deadAsher.x; const dy = target.y - deadAsher.y;
           invokeExpansionApplyDamage(callbacks, state, target, blightDmg, blightShred, target.x, target.y, dx * dx + dy * dy > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2, 'slag_contagion', events, 2);

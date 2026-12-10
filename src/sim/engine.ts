@@ -9453,9 +9453,14 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           proj.damage *= retMult;
           proj.baseDamage *= retMult;
           proj.piercedCount = 0;
-          proj.pierceLeft =
-            proj.bladeMaxPierce ??
-            Math.max(0, Math.trunc(sanitizeFinite(state.turret.spec.pierce, 0, 0, 100)));
+          const fallbackPierce = Math.max(
+            0,
+            Math.trunc(sanitizeFinite(state.turret.spec.pierce, 0, 0, 100)),
+          );
+          proj.pierceLeft = Math.max(
+            0,
+            Math.trunc(sanitizeFinite(proj.bladeMaxPierce ?? fallbackPierce, fallbackPierce, 0, 100)),
+          );
           proj.returnStartX = proj.x;
           proj.returnStartY = proj.y;
           proj.returnProgress = 0;

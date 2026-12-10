@@ -1665,15 +1665,23 @@ function predictNextShotHeat(
   if (
     em !== undefined &&
     em.hasRedlineGovernor === true &&
-    !turret.overheated &&
-    heatRatio >= turret.redlineMinRatio - 1e-9 &&
-    heatRatio < (em.redlineGovForcedOverheatRatio ?? 0.9) - 1e-9
+    !turret.overheated
   ) {
-    const govMult =
-      typeof em.redlineGovHeatMult === 'number' && Number.isFinite(em.redlineGovHeatMult)
-        ? clamp(em.redlineGovHeatMult, 0, 10)
-        : EXPANSION_BOT_FALLBACK_DEFAULTS.redlineGovHeatMult;
-    expansionHeatMult *= govMult;
+    const safeRedlineGovCap =
+      typeof em.redlineGovForcedOverheatRatio === 'number' &&
+      Number.isFinite(em.redlineGovForcedOverheatRatio)
+        ? clamp(em.redlineGovForcedOverheatRatio, 0.1, 1)
+        : 0.9;
+    if (
+      heatRatio >= turret.redlineMinRatio - 1e-9 &&
+      heatRatio < safeRedlineGovCap - 1e-9
+    ) {
+      const govMult =
+        typeof em.redlineGovHeatMult === 'number' && Number.isFinite(em.redlineGovHeatMult)
+          ? clamp(em.redlineGovHeatMult, 0, 10)
+          : EXPANSION_BOT_FALLBACK_DEFAULTS.redlineGovHeatMult;
+      expansionHeatMult *= govMult;
+    }
   }
 
   if (Number.isNaN(expansionHeatMult) || expansionHeatMult < EXPANSION_HEAT_MULT_FLOOR) {
@@ -2245,14 +2253,33 @@ export function chooseExpansionBotInput(
   // Single-shot overheat guard (strict 86%/90% guard for #22; proactive non-overheat guard for #55; bypassed when pushing #24)
   let holdFire = true;
   if (!furnacePushOverheat && maxHeat > 0 && turret.spec.heatPerShot > 0 && !turret.overheated) {
+    const safeGovCap =
+      typeof em?.redlineGovForcedOverheatRatio === 'number' &&
+      Number.isFinite(em.redlineGovForcedOverheatRatio)
+        ? clamp(em.redlineGovForcedOverheatRatio, 0.1, 1)
+        : 0.9;
     const hardLimitRatio = hasRedlineGov
-      ? Math.min(0.885, (em?.redlineGovForcedOverheatRatio ?? 0.9) - 0.015)
+      ? Math.min(0.885, safeGovCap - 0.015)
       : hasShoulder
         ? 0.92
         : 0.96;
     const hardLimitHeat = maxHeat * hardLimitRatio;
+    const safeQuenchMax =
+      typeof em?.quenchMaxVentHeat === 'number' && Number.isFinite(em.quenchMaxVentHeat)
+        ? Math.max(0, em.quenchMaxVentHeat)
+        : QUENCH_DEFAULT_MAX_VENT_HEAT;
+    const safeQuenchMin =
+      typeof em?.quenchMinVentHeat === 'number' && Number.isFinite(em.quenchMinVentHeat)
+        ? Math.max(0, em.quenchMinVentHeat)
+        : 10;
     const expectedQuenchVent = willTriggerQuench
-      ? Math.min(heat, Math.min(em?.quenchMaxVentHeat ?? QUENCH_DEFAULT_MAX_VENT_HEAT, Math.max(em?.quenchMinVentHeat ?? 10, Math.max(0, heat - maxHeat * 0.45) * 0.72)))
+      ? Math.min(
+          heat,
+          Math.min(
+            safeQuenchMax,
+            Math.max(safeQuenchMin, Math.max(0, heat - maxHeat * 0.45) * 0.72),
+          ),
+        )
       : 0;
     const effectiveHeat = Math.max(0, heat - expectedQuenchVent);
 
