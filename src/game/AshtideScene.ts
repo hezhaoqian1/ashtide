@@ -2713,14 +2713,13 @@ export function drawPrecomputedArcFast(
       cy + boundR > maxY;
   }
   if (typeof g.fillTriangle === 'function') {
-    if (!skipFillStyle) {
-      g.fillStyle(color, alpha);
-    }
     let prevInX = cx + table[0]! * innerR;
     let prevInY = cy + table[1]! * innerR;
     let prevOutX = cx + table[0]! * outerR;
     let prevOutY = cy + table[1]! * outerR;
     if (useClip) {
+      let styled = skipFillStyle;
+      let drewAny = false;
       for (let i = 1; i < pts; i += 1) {
         const ux = table[i * 2]!;
         const uy = table[i * 2 + 1]!;
@@ -2728,14 +2727,28 @@ export function drawPrecomputedArcFast(
         const inY = cy + uy * innerR;
         const outX = cx + ux * outerR;
         const outY = cy + uy * outerR;
-        fillClippedTriangle(g, prevInX, prevInY, prevOutX, prevOutY, outX, outY, minX, maxX, minY, maxY);
-        fillClippedTriangle(g, prevInX, prevInY, outX, outY, inX, inY, minX, maxX, minY, maxY);
+        const qMinX = Math.min(prevInX, prevOutX, outX, inX);
+        const qMaxX = Math.max(prevInX, prevOutX, outX, inX);
+        const qMinY = Math.min(prevInY, prevOutY, outY, inY);
+        const qMaxY = Math.max(prevInY, prevOutY, outY, inY);
+        if (qMaxX > minX && qMinX < maxX && qMaxY > minY && qMinY < maxY) {
+          if (!styled) {
+            g.fillStyle(color, alpha);
+            styled = true;
+          }
+          fillClippedTriangle(g, prevInX, prevInY, prevOutX, prevOutY, outX, outY, minX, maxX, minY, maxY);
+          fillClippedTriangle(g, prevInX, prevInY, outX, outY, inX, inY, minX, maxX, minY, maxY);
+          drewAny = true;
+        }
         prevInX = inX;
         prevInY = inY;
         prevOutX = outX;
         prevOutY = outY;
       }
-      return true;
+      return drewAny;
+    }
+    if (!skipFillStyle) {
+      g.fillStyle(color, alpha);
     }
     for (let i = 1; i < pts; i += 1) {
       const ux = table[i * 2]!;
@@ -8982,11 +8995,15 @@ export class AshtideScene extends Phaser.Scene {
       }
       if (isCombat && !pounceSfxPlayedThisTick && isFlareSkitterPounceActive(a)) {
         const preSnap = this.preStepAsherById.get(a.id);
-        if (
+        const crossedRedZone =
           preSnap !== undefined &&
           Number.isFinite(preSnap.y) &&
-          preSnap.y < FLARE_SKITTER_POUNCE_MIN_Y
-        ) {
+          preSnap.y < FLARE_SKITTER_POUNCE_MIN_Y;
+        const bossSummonedIntoRedZone =
+          preSnap === undefined &&
+          a.summonerBossId !== undefined &&
+          this.preStepAsherById.has(a.summonerBossId);
+        if (crossedRedZone || bossSummonedIntoRedZone) {
           this.soundEngine.playFlareSkitterPounce();
           pounceSfxPlayedThisTick = true;
         }
@@ -30102,8 +30119,17 @@ export class AshtideScene extends Phaser.Scene {
                 : isScorchHexerLod
                   ? 0x160d0b
                   : lodStyle.spineColor;
-      g.fillStyle(lodSpineColor, 0.92);
-      fillClippedRectFast(g, cx - spineW * 0.5, cy - r * 0.54, spineW, spineH, bodyClip);
+      const spineX = cx - spineW * 0.5;
+      const spineY = cy - r * 0.54;
+      if (
+        spineX + spineW > bodyClip.minX &&
+        spineX < bodyClip.maxX &&
+        spineY + spineH > bodyClip.minY &&
+        spineY < bodyClip.maxY
+      ) {
+        g.fillStyle(lodSpineColor, 0.92);
+        fillClippedRectFast(g, spineX, spineY, spineW, spineH, bodyClip);
+      }
       if (
         isKilnRamLod ||
         lodStyle.isSpitter ||
@@ -30241,11 +30267,12 @@ export class AshtideScene extends Phaser.Scene {
             bodyClip,
           );
         } else if (isFlareSkitterLod && lodStyle.isVolatile) {
+          const reducedMotion = this.isReducedMotionActive();
           const vTone = fillVolatileCoreVisualTone(
             this.volatileToneScratch,
             flashVisible,
             asherFlashIntensity,
-            this.visualTimeMs,
+            reducedMotion ? 0 : this.visualTimeMs,
           );
           const sacOuterColor =
             asherFlashIntensity > 0
@@ -30256,35 +30283,54 @@ export class AshtideScene extends Phaser.Scene {
           const sacCy = cy - r * 0.1;
           const outerR = Math.max(3.4, r * 0.34) * vTone.pulseScale;
           const innerR = outerR * 0.56;
-          g.fillStyle(sacOuterColor, sacOuterAlpha);
-          fillQuadFast(
-            g,
-            cx,
-            sacCy - outerR,
-            cx + outerR,
-            sacCy,
-            cx,
-            sacCy + outerR,
-            cx - outerR,
-            sacCy,
-            bodyClip,
-          );
-          g.fillStyle(vTone.coreColor, sacCoreAlpha);
-          fillQuadFast(
-            g,
-            cx,
-            sacCy - innerR,
-            cx + innerR,
-            sacCy,
-            cx,
-            sacCy + innerR,
-            cx - innerR,
-            sacCy,
-            bodyClip,
-          );
-          if (isFlareSkitterPounceActive(asher)) {
+          if (
+            cx + outerR > bodyClip.minX &&
+            cx - outerR < bodyClip.maxX &&
+            sacCy + outerR > bodyClip.minY &&
+            sacCy - outerR < bodyClip.maxY
+          ) {
+            g.fillStyle(sacOuterColor, sacOuterAlpha);
+            fillQuadFast(
+              g,
+              cx,
+              sacCy - outerR,
+              cx + outerR,
+              sacCy,
+              cx,
+              sacCy + outerR,
+              cx - outerR,
+              sacCy,
+              bodyClip,
+            );
+          }
+          if (
+            cx + innerR > bodyClip.minX &&
+            cx - innerR < bodyClip.maxX &&
+            sacCy + innerR > bodyClip.minY &&
+            sacCy - innerR < bodyClip.maxY
+          ) {
+            g.fillStyle(vTone.coreColor, sacCoreAlpha);
+            fillQuadFast(
+              g,
+              cx,
+              sacCy - innerR,
+              cx + innerR,
+              sacCy,
+              cx,
+              sacCy + innerR,
+              cx - innerR,
+              sacCy,
+              bodyClip,
+            );
+          }
+          if (
+            isFlareSkitterPounceActive(asher) &&
+            cy - rb * 0.82 < bodyClip.maxY &&
+            cy + rb * 1.14 > bodyClip.minY &&
+            bodyClip.maxY - bodyClip.minY >= 4.0
+          ) {
             const pouncePulse01 =
-              asherFlashIntensity > 0
+              asherFlashIntensity > 0 && !reducedMotion
                 ? 0.5 +
                   0.5 *
                     Math.sin(
@@ -30300,7 +30346,7 @@ export class AshtideScene extends Phaser.Scene {
               0.97,
             );
             const barW = Math.max(8, r * 1.1);
-            const barY = cy + rb * 1.14 + 2.4;
+            const barY = clamp(cy + rb * 1.14 + 2.4, bodyClip.minY + 1.2, bodyClip.maxY - 2.8);
             const backX = cx - barW * 0.5 - 1.2;
             const backY = barY - 1.2;
             const backW = barW + 2.4;
@@ -30544,24 +30590,44 @@ export class AshtideScene extends Phaser.Scene {
                         )
                       : KILN_RAM_EYE_CALM_STEADY_HEX
                   : lodStyle.eyeColor;
-      g.fillStyle(lodEyeColor, 1);
-      fillClippedRectFast(g, cx - lodEyeSpan - lodEyeSize * 0.5, cy + r * 0.2, lodEyeSize, lodEyeSize, bodyClip);
-      fillClippedRectFast(g, cx + lodEyeSpan - lodEyeSize * 0.5, cy + r * 0.2, lodEyeSize, lodEyeSize, bodyClip);
+      const lodEyeY = cy + r * 0.2;
+      const lodLeftEyeX = cx - lodEyeSpan - lodEyeSize * 0.5;
+      const lodRightEyeX = cx + lodEyeSpan - lodEyeSize * 0.5;
+      const lodEyesVisible =
+        lodEyeY + lodEyeSize > bodyClip.minY &&
+        lodEyeY < bodyClip.maxY &&
+        lodRightEyeX + lodEyeSize > bodyClip.minX &&
+        lodLeftEyeX < bodyClip.maxX;
+      if (lodEyesVisible) {
+        g.fillStyle(lodEyeColor, 1);
+        fillClippedRectFast(g, lodLeftEyeX, lodEyeY, lodEyeSize, lodEyeSize, bodyClip);
+        fillClippedRectFast(g, lodRightEyeX, lodEyeY, lodEyeSize, lodEyeSize, bodyClip);
+      }
       if (isMite) {
         const markR = Math.max(2.2, r * 0.24);
         const markCy = cy - r * 0.22;
-        fillQuadFast(
-          g,
-          cx,
-          markCy - markR,
-          cx + markR,
-          markCy,
-          cx,
-          markCy + markR,
-          cx - markR,
-          markCy,
-          bodyClip,
-        );
+        if (
+          cx + markR > bodyClip.minX &&
+          cx - markR < bodyClip.maxX &&
+          markCy + markR > bodyClip.minY &&
+          markCy - markR < bodyClip.maxY
+        ) {
+          if (!lodEyesVisible) {
+            g.fillStyle(lodEyeColor, 1);
+          }
+          fillQuadFast(
+            g,
+            cx,
+            markCy - markR,
+            cx + markR,
+            markCy,
+            cx,
+            markCy + markR,
+            cx - markR,
+            markCy,
+            bodyClip,
+          );
+        }
       }
       if (
         !isWarden &&
@@ -31309,18 +31375,23 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     // Ground shadow: rounded oval-disk under colossal Bosses, compact 1-rect shadow for grunts (highway & Boss-HUD clipped)
-    g.fillStyle(0x080a0e, 0.46);
     if (isWarden) {
+      g.fillStyle(0x080a0e, 0.46);
       fillPolyDisk(g, cx + 2, cy + 7, r * 0.94, 12, bodyClip);
     } else {
-      fillClippedRectFast(
-        g,
-        cx - r * 0.78 + 2,
-        cy - r * 0.72 + 5,
-        r * 1.56,
-        r * 1.48,
-        bodyClip,
-      );
+      const shX = cx - r * 0.78 + 2;
+      const shY = cy - r * 0.72 + 5;
+      const shW = r * 1.56;
+      const shH = r * 1.48;
+      if (
+        shX + shW > bodyClip.minX &&
+        shX < bodyClip.maxX &&
+        shY + shH > bodyClip.minY &&
+        shY < bodyClip.maxY
+      ) {
+        g.fillStyle(0x080a0e, 0.46);
+        fillClippedRectFast(g, shX, shY, shW, shH, bodyClip);
+      }
     }
 
     // Resolve Bulwark / Law-2 top-crown occupancy once so generic elite top-prow chevron yields cleanly without dead-center collision
@@ -33234,6 +33305,8 @@ export class AshtideScene extends Phaser.Scene {
         bodyClip,
         hasTopProtectionCrown,
         isFlareSkitterPounceActive(asher),
+        asher.shield > 0,
+        this.isReducedMotionActive(),
       );
     } else if (isSprinter) {
       // Swept inner fuselage diamond (2 triangles, zero earcut)
