@@ -1634,7 +1634,7 @@ describe('R68 Scene Strobe, Contrast Backing & Curb Bar Clearance Audit', () => 
       };
 
       for (const mode of [
-        { key: 'off' as const, flashEnabled: false, flashIntensity: 0, expectFg: 0x9fd4a3 },
+        { key: 'off' as const, flashEnabled: false, flashIntensity: 0, expectFg: 0x9cd900 },
         { key: 'on' as const, flashEnabled: true, flashIntensity: 1.0, expectFg: 0xa3e635 },
       ]) {
         s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: mode.flashEnabled, flashIntensity: mode.flashIntensity };

@@ -1373,6 +1373,9 @@ function createAdapterRenderEventPool(): AdapterRenderEventPool {
   };
 }
 
+const ADAPTER_EVENT_POOL_HIGH_FREQ_CAP = 32;
+const ADAPTER_EVENT_POOL_LOW_FREQ_CAP = 8;
+
 function resetAdapterRenderEventPoolCursors(pool: AdapterRenderEventPool): void {
   pool.firePlainCount = 0;
   pool.fireRedlineCount = 0;
@@ -1391,6 +1394,105 @@ function resetAdapterRenderEventPoolCursors(pool: AdapterRenderEventPool): void 
   pool.bossAbilityBackfireCount = 0;
   pool.bossAbilityCounterplayCount = 0;
   pool.bossAbilityBothCount = 0;
+}
+
+function resetAndTrimAdapterRenderEventPool(pool: AdapterRenderEventPool): void {
+  resetAdapterRenderEventPoolCursors(pool);
+  pool.out.length = 0;
+
+  if (pool.firePlain.length > ADAPTER_EVENT_POOL_HIGH_FREQ_CAP) {
+    pool.firePlain.length = ADAPTER_EVENT_POOL_HIGH_FREQ_CAP;
+  }
+  if (pool.fireRedline.length > ADAPTER_EVENT_POOL_HIGH_FREQ_CAP) {
+    pool.fireRedline.length = ADAPTER_EVENT_POOL_HIGH_FREQ_CAP;
+  }
+  if (pool.hitPlain.length > ADAPTER_EVENT_POOL_HIGH_FREQ_CAP) {
+    pool.hitPlain.length = ADAPTER_EVENT_POOL_HIGH_FREQ_CAP;
+  }
+  for (let i = 0; i < pool.hitPlain.length; i += 1) {
+    pool.hitPlain[i]!.targetId = '';
+  }
+  if (pool.hitAnchored.length > ADAPTER_EVENT_POOL_HIGH_FREQ_CAP) {
+    pool.hitAnchored.length = ADAPTER_EVENT_POOL_HIGH_FREQ_CAP;
+  }
+  for (let i = 0; i < pool.hitAnchored.length; i += 1) {
+    pool.hitAnchored[i]!.targetId = '';
+  }
+  if (pool.kill.length > ADAPTER_EVENT_POOL_HIGH_FREQ_CAP) {
+    pool.kill.length = ADAPTER_EVENT_POOL_HIGH_FREQ_CAP;
+  }
+  for (let i = 0; i < pool.kill.length; i += 1) {
+    pool.kill[i]!.targetId = '';
+  }
+  if (pool.overheat.length > ADAPTER_EVENT_POOL_LOW_FREQ_CAP) {
+    pool.overheat.length = ADAPTER_EVENT_POOL_LOW_FREQ_CAP;
+  }
+  if (pool.throttleChange.length > ADAPTER_EVENT_POOL_LOW_FREQ_CAP) {
+    pool.throttleChange.length = ADAPTER_EVENT_POOL_LOW_FREQ_CAP;
+  }
+  if (pool.turretHit.length > ADAPTER_EVENT_POOL_LOW_FREQ_CAP) {
+    pool.turretHit.length = ADAPTER_EVENT_POOL_LOW_FREQ_CAP;
+  }
+  if (pool.tideStart.length > ADAPTER_EVENT_POOL_LOW_FREQ_CAP) {
+    pool.tideStart.length = ADAPTER_EVENT_POOL_LOW_FREQ_CAP;
+  }
+  if (pool.tideClear.length > ADAPTER_EVENT_POOL_LOW_FREQ_CAP) {
+    pool.tideClear.length = ADAPTER_EVENT_POOL_LOW_FREQ_CAP;
+  }
+  if (pool.bossWarning.length > ADAPTER_EVENT_POOL_LOW_FREQ_CAP) {
+    pool.bossWarning.length = ADAPTER_EVENT_POOL_LOW_FREQ_CAP;
+  }
+  for (let i = 0; i < pool.bossWarning.length; i += 1) {
+    pool.bossWarning[i]!.name = '';
+  }
+  if (pool.bossSpawn.length > ADAPTER_EVENT_POOL_LOW_FREQ_CAP) {
+    pool.bossSpawn.length = ADAPTER_EVENT_POOL_LOW_FREQ_CAP;
+  }
+  for (let i = 0; i < pool.bossSpawn.length; i += 1) {
+    pool.bossSpawn[i]!.targetId = '';
+  }
+  if (pool.bossPhaseChange.length > ADAPTER_EVENT_POOL_LOW_FREQ_CAP) {
+    pool.bossPhaseChange.length = ADAPTER_EVENT_POOL_LOW_FREQ_CAP;
+  }
+  for (let i = 0; i < pool.bossPhaseChange.length; i += 1) {
+    const slot = pool.bossPhaseChange[i]!;
+    slot.targetId = '';
+    slot.kind = '';
+    slot.name = '';
+    slot.phaseName = '';
+  }
+  if (pool.bossAbilityPlain.length > ADAPTER_EVENT_POOL_LOW_FREQ_CAP) {
+    pool.bossAbilityPlain.length = ADAPTER_EVENT_POOL_LOW_FREQ_CAP;
+  }
+  for (let i = 0; i < pool.bossAbilityPlain.length; i += 1) {
+    const slot = pool.bossAbilityPlain[i]!;
+    slot.targetId = '';
+    slot.kind = '';
+  }
+  if (pool.bossAbilityBackfire.length > ADAPTER_EVENT_POOL_LOW_FREQ_CAP) {
+    pool.bossAbilityBackfire.length = ADAPTER_EVENT_POOL_LOW_FREQ_CAP;
+  }
+  for (let i = 0; i < pool.bossAbilityBackfire.length; i += 1) {
+    const slot = pool.bossAbilityBackfire[i]!;
+    slot.targetId = '';
+    slot.kind = '';
+  }
+  if (pool.bossAbilityCounterplay.length > ADAPTER_EVENT_POOL_LOW_FREQ_CAP) {
+    pool.bossAbilityCounterplay.length = ADAPTER_EVENT_POOL_LOW_FREQ_CAP;
+  }
+  for (let i = 0; i < pool.bossAbilityCounterplay.length; i += 1) {
+    const slot = pool.bossAbilityCounterplay[i]!;
+    slot.targetId = '';
+    slot.kind = '';
+  }
+  if (pool.bossAbilityBoth.length > ADAPTER_EVENT_POOL_LOW_FREQ_CAP) {
+    pool.bossAbilityBoth.length = ADAPTER_EVENT_POOL_LOW_FREQ_CAP;
+  }
+  for (let i = 0; i < pool.bossAbilityBoth.length; i += 1) {
+    const slot = pool.bossAbilityBoth[i]!;
+    slot.targetId = '';
+    slot.kind = '';
+  }
 }
 
 function acquireFirePlainSlot(pool: AdapterRenderEventPool): MutableRenderFirePlainEvent {
@@ -1698,6 +1800,9 @@ function adaptSimEventsCore(
   eventPool?: AdapterRenderEventPool,
 ): RenderSimEvent[] {
   if (events.length === 0) {
+    if (eventPool !== undefined) {
+      eventPool.out.length = 0;
+    }
     return shareEmpty ? EMPTY_RENDER_EVENTS : [];
   }
 
@@ -1748,6 +1853,9 @@ function adaptSimEventsCore(
   }
 
   if (!hasRenderableEvent) {
+    if (eventPool !== undefined) {
+      eventPool.out.length = 0;
+    }
     return shareEmpty ? EMPTY_RENDER_EVENTS : [];
   }
 
@@ -2456,8 +2564,7 @@ export function createSimPresentationAdapter(): SimPresentationAdapter<SimState,
   return {
     reset(): void {
       resetContextSlots();
-      eventPool.out.length = 0;
-      resetAdapterRenderEventPoolCursors(eventPool);
+      resetAndTrimAdapterRenderEventPool(eventPool);
     },
     toRenderSnapshot(simState: SimState): RenderWorldSnapshot {
       pushSnapshotSlot(simState);
@@ -2465,6 +2572,7 @@ export function createSimPresentationAdapter(): SimPresentationAdapter<SimState,
     },
     toRenderEvents(simEvents: readonly SimEvent[], simSnapshot?: SimState): RenderSimEvent[] {
       if (simEvents.length === 0) {
+        eventPool.out.length = 0;
         if (simSnapshot && simSnapshot.tick !== lastContextTick) {
           pushSnapshotSlot(simSnapshot);
         }

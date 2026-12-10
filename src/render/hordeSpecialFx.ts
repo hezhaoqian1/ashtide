@@ -29,7 +29,7 @@ export const ENRAGE_IGNITION_LIFE_MS = 340;
 export const HORDE_BRIGHT_COOLDOWN_MS = 340;
 
 export const ACID_SPIT_FLASH_BOLT_COLOR = 0xa3e635;
-export const ACID_SPIT_NON_FLASH_BOLT_COLOR = 0x9fd4a3;
+export const ACID_SPIT_NON_FLASH_BOLT_COLOR = 0x9cd900;
 export const ACID_SPIT_FLASH_CORE_COLOR = 0xecfccb;
 export const ACID_SPIT_NON_FLASH_CORE_COLOR = 0x84cc16;
 
@@ -46,7 +46,7 @@ export const SPLIT_POD_NON_FLASH_FILAMENT_COLOR = 0xccb2e6;
 export const VOLATILE_DETONATE_FLASH_RING_COLOR = 0xfdba74;
 export const VOLATILE_DETONATE_NON_FLASH_RING_COLOR = 0xe8aa48;
 export const VOLATILE_DETONATE_FLASH_HEAT_RING_COLOR = 0xfde047;
-export const VOLATILE_DETONATE_NON_FLASH_HEAT_RING_COLOR = 0xe8c04a;
+export const VOLATILE_DETONATE_NON_FLASH_HEAT_RING_COLOR = 0xe8c010;
 
 export const ENRAGE_IGNITION_FLASH_RING_COLOR = 0xfca5a5;
 export const ENRAGE_IGNITION_NON_FLASH_RING_COLOR = 0xf28c8c;
@@ -718,9 +718,8 @@ function lerpColorHex(a: number, b: number, t: number): number {
  * - When green decreases (e.g. split pod `0xccb2e6 -> 0xf0abfc`, G `178 -> 171`), quantizes the
  *   trajectory into `g1 - g2` synchronized macro-steps so every `-1` green drop is paired with its
  *   full proportional share of `+R` and `+B` (zero raw & float luminance inversions at 1% steps).
- * - When R or B decreases while G increases (e.g. acid bolt B `163 -> 53`, volatile heat B `74 -> 71`),
- *   locks decreasing channels to integer steps of increasing green so raw & blended float luminance
- *   never dip at 1% steps.
+ * - When R or B decreases while G increases, locks decreasing channels to integer steps of
+ *   increasing green so raw & blended float luminance never dip at 1% steps.
  */
 function lerpColorHexMonotonic(a: number, b: number, t: number): number {
   const k = clamp01(t);
@@ -773,6 +772,57 @@ function lerpColorHexMonotonic(a: number, b: number, t: number): number {
  */
 function smoothFlashRamp(effFlash: number): number {
   return effFlash + 0.05 * effFlash * (1 - effFlash);
+}
+
+const ACID_SPIT_RAMP_STEPS = 24;
+
+/**
+ * Synchronized monotonic 24-step flash ramp for acid spit bolts (`0 -> 0`, `1 -> 1`):
+ * pairs `ACID_SPIT_NON_FLASH_BOLT_COLOR` (`0x9cd900`) -> `ACID_SPIT_FLASH_BOLT_COLOR` (`0xa3e635`)
+ * (`dr=+7, dg=+13, db=+53`) with convex alpha curve `u * (0.65 + 0.35 * u)` so
+ * `(fgB - bgB) * a_base` is strictly non-decreasing for all `bgB <= 136` (covering `#181c23..#4e5460`
+ * and 2x Bulwark peaks on `#333845`/`#4e5460`). All 3 blended channels `(R, G, B)` are simultaneously
+ * non-decreasing for every `env in (0, 1]` (zero float & 8-bit inversions at all `elapsedMs`),
+ * while preserving exact 0%/25%/50%/75%/100% step boundaries, strict `0% < 5% < 25% < 50% < 100%`,
+ * `|ΔL(0%->1%)| = 0`, and `|ΔL(99%->100%)| < 0.024`.
+ */
+function syncAcidFlashRamp(effFlash: number): number {
+  const k = clamp01(effFlash);
+  if (k <= 0) {
+    return 0;
+  }
+  if (k >= 1) {
+    return 1;
+  }
+  return (
+    Math.min(ACID_SPIT_RAMP_STEPS - 1, Math.floor(k * ACID_SPIT_RAMP_STEPS + 1e-12)) /
+    ACID_SPIT_RAMP_STEPS
+  );
+}
+
+const VOLATILE_RAMP_STEPS = 25;
+
+/**
+ * Synchronized monotonic 25-step flash ramp for volatile detonations (`0 -> 0`, `1 -> 1`):
+ * pairs `VOLATILE_DETONATE_NON_FLASH_HEAT_RING_COLOR` (`0xe8c010`) -> `0xfde047`
+ * (`dr=+21, dg=+32, db=+55`) and `VOLATILE_DETONATE_NON_FLASH_RING_COLOR` (`0xe8aa48`) -> `0xfdba74`
+ * (`dr=+21, dg=+16, db=+44`) with convex alpha curve `u * (0.8 + 0.2 * u)` so `(fgB - bgB) * a_base`
+ * is strictly non-decreasing for all `bgB <= 136`. Guarantees zero float & 8-bit inversions across
+ * all `elapsedMs = 0..319ms`, all volatile layers (ring, heatRing, shard), and all surfaces while
+ * keeping exact 0%/100% endpoints, `|ΔL(0%->1%)| = 0`, and `|ΔL(99%->100%)| < 0.027`.
+ */
+function syncVolatileFlashRamp(effFlash: number): number {
+  const k = clamp01(effFlash);
+  if (k <= 0) {
+    return 0;
+  }
+  if (k >= 1) {
+    return 1;
+  }
+  return (
+    Math.min(VOLATILE_RAMP_STEPS - 1, Math.floor(k * VOLATILE_RAMP_STEPS + 1e-12)) /
+    VOLATILE_RAMP_STEPS
+  );
 }
 
 const SPLIT_POD_GREEN_STEPS =
@@ -1748,9 +1798,11 @@ export class HordeSpecialFxController {
     }
 
     const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
+    const colorRamp = isHeat ? effFlash : syncAcidFlashRamp(effFlash);
+    const alphaRamp = isHeat ? effFlash : colorRamp * (0.65 + 0.35 * colorRamp);
     slot.boltColor = isHeat
       ? lerpColorHexMonotonic(HEAT_SPIT_NON_FLASH_BOLT_COLOR, HEAT_SPIT_FLASH_BOLT_COLOR, effFlash)
-      : lerpColorHexMonotonic(ACID_SPIT_NON_FLASH_BOLT_COLOR, ACID_SPIT_FLASH_BOLT_COLOR, effFlash);
+      : lerpColorHexMonotonic(ACID_SPIT_NON_FLASH_BOLT_COLOR, ACID_SPIT_FLASH_BOLT_COLOR, colorRamp);
     slot.coreColor = isHeat
       ? lerpColorHex(HEAT_SPIT_NON_FLASH_CORE_COLOR, HEAT_SPIT_FLASH_CORE_COLOR, effFlash)
       : lerpColorHex(ACID_SPIT_NON_FLASH_CORE_COLOR, ACID_SPIT_FLASH_CORE_COLOR, effFlash);
@@ -1758,7 +1810,7 @@ export class HordeSpecialFxController {
       ? HEAT_SPIT_NON_FLASH_TRAIL_PEAK
       : ACID_SPIT_NON_FLASH_TRAIL_PEAK;
     slot.trailAlpha = clamp(
-      lerp(nonFlashTrailPeak, ACID_SPIT_FLASH_TRAIL_MAX, effFlash) * trailEnvelope,
+      lerp(nonFlashTrailPeak, ACID_SPIT_FLASH_TRAIL_MAX, alphaRamp) * trailEnvelope,
       0,
       ACID_SPIT_FLASH_TRAIL_MAX,
     );
@@ -1770,7 +1822,7 @@ export class HordeSpecialFxController {
       ? HEAT_SPIT_NON_FLASH_MUZZLE_PEAK
       : ACID_SPIT_NON_FLASH_MUZZLE_PEAK;
     slot.muzzleAlpha = clamp(
-      lerp(nonFlashMuzzlePeak, ACID_SPIT_FLASH_MUZZLE_MAX, effFlash) * muzzleEnvelope,
+      lerp(nonFlashMuzzlePeak, ACID_SPIT_FLASH_MUZZLE_MAX, alphaRamp) * muzzleEnvelope,
       0,
       ACID_SPIT_FLASH_MUZZLE_MAX,
     );
@@ -1779,7 +1831,7 @@ export class HordeSpecialFxController {
         ? HEAT_SPIT_NON_FLASH_IMPACT_PEAK
         : ACID_SPIT_NON_FLASH_IMPACT_PEAK;
       slot.impactAlpha = clamp(
-        lerp(nonFlashImpactPeak, ACID_SPIT_FLASH_IMPACT_MAX, effFlash) * impactEnvelope,
+        lerp(nonFlashImpactPeak, ACID_SPIT_FLASH_IMPACT_MAX, alphaRamp) * impactEnvelope,
         0,
         ACID_SPIT_FLASH_IMPACT_MAX,
       );
@@ -1881,23 +1933,24 @@ export class HordeSpecialFxController {
     }
 
     const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
-    const rampFlash = smoothFlashRamp(effFlash);
+    const colorRamp = syncVolatileFlashRamp(effFlash);
+    const alphaRamp = colorRamp * (0.8 + 0.2 * colorRamp);
     slot.ringColor = lerpColorHexMonotonic(
       VOLATILE_DETONATE_NON_FLASH_RING_COLOR,
       VOLATILE_DETONATE_FLASH_RING_COLOR,
-      rampFlash,
+      colorRamp,
     );
     slot.heatRingColor = lerpColorHexMonotonic(
       VOLATILE_DETONATE_NON_FLASH_HEAT_RING_COLOR,
       VOLATILE_DETONATE_FLASH_HEAT_RING_COLOR,
-      rampFlash,
+      colorRamp,
     );
     const peakAlpha = lerp(
       VOLATILE_DETONATE_NON_FLASH_ALPHA_PEAK,
       VOLATILE_DETONATE_FLASH_ALPHA_MAX,
-      rampFlash,
+      alphaRamp,
     );
-    const decayExp = lerp(1.15, 1.1, rampFlash);
+    const decayExp = lerp(1.15, 1.1, alphaRamp);
     slot.alpha = clamp(peakAlpha * Math.pow(1 - progress, decayExp), 0, 1);
     slot.coreAlpha =
       effFlash > 0
@@ -1911,7 +1964,7 @@ export class HordeSpecialFxController {
       const peakHeatAlpha = lerp(
         VOLATILE_DETONATE_NON_FLASH_HEAT_ALPHA_PEAK,
         VOLATILE_DETONATE_FLASH_HEAT_ALPHA_MAX,
-        rampFlash,
+        alphaRamp,
       );
       slot.heatAlpha = clamp(peakHeatAlpha * Math.pow(1 - progress, 1.15), 0, 1);
     } else {

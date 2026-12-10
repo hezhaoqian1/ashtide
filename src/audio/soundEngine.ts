@@ -1238,7 +1238,8 @@ export class ProceduralSoundEngine {
             event.phase !== 'telegraph' &&
             'counterplayBreak' in event &&
             event.counterplayBreak === true &&
-            !(typeof event.value === 'number' && event.value > 0)
+            (event.value === undefined ||
+              (typeof event.value === 'number' && Number.isFinite(event.value) && event.value === 0))
           ) {
             hasCounterplayHeatFlareVent = true;
             break;

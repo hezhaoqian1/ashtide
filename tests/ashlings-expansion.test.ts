@@ -18042,7 +18042,7 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
             };
             if (effFlash <= 0) {
               expect(det.ringColor).toBe(0xe8aa48);
-              expect(det.heatRingColor).toBe(0xe8c04a);
+              expect(det.heatRingColor).toBe(0xe8c010);
             } else if (effFlash >= 1) {
               expect(det.ringColor).toBe(0xfdba74);
               expect(det.heatRingColor).toBe(0xfde047);
@@ -21156,7 +21156,7 @@ describe('30. Post-Commit-17 Audit (212b4707): P1-1..P1-5 & P2-1/P2-2 Closure', 
           };
           if (effFlash <= 0) {
             expect(det.ringColor).toBe(0xe8aa48);
-            expect(det.heatRingColor).toBe(0xe8c04a);
+            expect(det.heatRingColor).toBe(0xe8c010);
           } else if (effFlash >= 1) {
             expect(det.ringColor).toBe(0xfdba74);
             expect(det.heatRingColor).toBe(0xfde047);
