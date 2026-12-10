@@ -4494,10 +4494,10 @@ export function drawAshWarderBulwarkField(
 
   // 4. Six vertex diamonds at HEX_UNIT_6 * auraR (12 tris, CR >= 3.71:1 over #bc8025)
   const diamondColor =
-    effFlash > 0
-      ? lerpColorHex(ASH_WARDER_STEADY_CREST_HEX, ASH_WARDER_FLASH_CREST_HEX, effFlash)
+    qWarderFlash > 0
+      ? lerpColorHex(ASH_WARDER_STEADY_CREST_HEX, ASH_WARDER_FLASH_CREST_HEX, qWarderFlash)
       : ASH_WARDER_STEADY_CREST_HEX;
-  const diamondAlpha = clamp(0.74 + (0.1 + 0.08 * pulse01) * effFlash, 0, 0.96);
+  const diamondAlpha = clamp(0.74 + (0.1 + 0.08 * pulse01) * qWarderFlash, 0, 0.96);
   const activeTealStyled = hexRingStyled || outerRingStyled;
   const activeTealAlpha = hexRingStyled ? hexAlpha : ringAlpha;
   if (!activeTealStyled || diamondColor !== ringColor || diamondAlpha !== activeTealAlpha) {
@@ -5737,6 +5737,7 @@ export function drawCinderBroodDetailOverlay(
   const hasShield = Number.isFinite(asher.shield) && asher.shield > 0;
   const resolvedPodCount = Number.isFinite(podCount) && Math.trunc(podCount) >= 3 ? 3 : 2;
   const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
+  const qBroodFlash = quantizeAshWarderFlash(effFlash);
   const timeSec = Number.isFinite(visualTimeMs) ? visualTimeMs * 0.001 : 0;
   const pulse01 =
     effFlash > 0 ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * CINDER_BROOD_PULSE_HZ) : 0;
@@ -5762,23 +5763,25 @@ export function drawCinderBroodDetailOverlay(
   fillClippedRectFast(g, cx - ridgeW * 0.5, cy - r * 0.72, ridgeW, r * 1.18, clipBounds);
 
   // 2. 2 (or 3 for tide-split-harvest) amber-gold diamond brood pods
+  //    Synchronized 20-step macro-quantized ramp preserves exact 0/5/25/50/75/100% endpoints
+  //    while eliminating 1-LSB raw/8-bit inversions (e.g., 0xd99226 -> 0xfbbf24 dB = -2 at 75%->76%).
   const podOuterColor = hasShield
-    ? effFlash > 0
-      ? lerpColorHex(CINDER_BROOD_POD_STEADY_HEX, CINDER_BROOD_POD_SHIELDED_FLASH_HEX, effFlash)
+    ? qBroodFlash > 0
+      ? lerpColorHex(CINDER_BROOD_POD_STEADY_HEX, CINDER_BROOD_POD_SHIELDED_FLASH_HEX, qBroodFlash)
       : CINDER_BROOD_POD_STEADY_HEX
-    : effFlash > 0
-      ? lerpColorHex(CINDER_BROOD_POD_BROKEN_STEADY_HEX, CINDER_BROOD_POD_BROKEN_FLASH_HEX, effFlash)
+    : qBroodFlash > 0
+      ? lerpColorHex(CINDER_BROOD_POD_BROKEN_STEADY_HEX, CINDER_BROOD_POD_BROKEN_FLASH_HEX, qBroodFlash)
       : CINDER_BROOD_POD_BROKEN_STEADY_HEX;
   const podOuterAlpha = hasShield
-    ? clamp(0.88 + (0.06 + 0.04 * pulse01) * effFlash, 0.88, 0.98)
-    : clamp(0.9 + (0.06 + 0.03 * pulse01) * effFlash, 0.9, 0.99);
+    ? clamp(0.88 + (0.06 + 0.04 * pulse01) * qBroodFlash, 0.88, 0.98)
+    : clamp(0.9 + (0.06 + 0.03 * pulse01) * qBroodFlash, 0.9, 0.99);
   const podCoreColor =
-    effFlash > 0
-      ? lerpColorHex(CINDER_BROOD_POD_CORE_STEADY_HEX, CINDER_BROOD_POD_CORE_FLASH_HEX, effFlash)
+    qBroodFlash > 0
+      ? lerpColorHex(CINDER_BROOD_POD_CORE_STEADY_HEX, CINDER_BROOD_POD_CORE_FLASH_HEX, qBroodFlash)
       : CINDER_BROOD_POD_CORE_STEADY_HEX;
   const podCoreAlpha = hasShield
-    ? clamp(0.9 + (0.05 + 0.03 * pulse01) * effFlash, 0.9, 0.98)
-    : clamp(0.92 + (0.05 + 0.03 * pulse01) * effFlash, 0.92, 1);
+    ? clamp(0.9 + (0.05 + 0.03 * pulse01) * qBroodFlash, 0.9, 0.98)
+    : clamp(0.92 + (0.05 + 0.03 * pulse01) * qBroodFlash, 0.92, 1);
   const podScale = hasShield
     ? 1 + (0.03 + 0.06 * pulse01) * effFlash
     : 1.14 + (0.06 + 0.14 * pulse01) * effFlash;
@@ -5885,10 +5888,10 @@ export function drawCinderBroodDetailOverlay(
   let lastFillKnown = true;
   if (hasShield) {
     const shieldRimColor =
-      effFlash > 0
-        ? lerpColorHex(CINDER_BROOD_SHIELD_STEADY_HEX, CINDER_BROOD_SHIELD_FLASH_HEX, effFlash)
+      qBroodFlash > 0
+        ? lerpColorHex(CINDER_BROOD_SHIELD_STEADY_HEX, CINDER_BROOD_SHIELD_FLASH_HEX, qBroodFlash)
         : CINDER_BROOD_SHIELD_STEADY_HEX;
-    const shieldRimAlpha = clamp(0.9 + 0.08 * effFlash, 0.9, 0.98);
+    const shieldRimAlpha = clamp(0.9 + 0.08 * qBroodFlash, 0.9, 0.98);
     drawBarricadeStripFast(
       g,
       cx,
@@ -5918,7 +5921,7 @@ export function drawCinderBroodDetailOverlay(
     lastFillKnown = false;
   } else {
     // [AUD4-C3-02] Batch both prow fracture cracks onto a single fillStyle call (skipFillStyle on 2nd crack).
-    const crackAlpha = clamp(0.9 + 0.08 * effFlash, 0.9, 0.98);
+    const crackAlpha = clamp(0.9 + 0.08 * qBroodFlash, 0.9, 0.98);
     const crackUsesFill = isFastTriangleGraphics(g) || clipBounds !== undefined;
     const leftCrackSkip = crackUsesFill && podOuterColor === podCoreColor && crackAlpha === podCoreAlpha;
     const leftCrackStyled = fillThickLineFast(
@@ -5953,10 +5956,10 @@ export function drawCinderBroodDetailOverlay(
 
   // 4. Fierce amber-gold twin eyes (clipped rects, 0 tris)
   const eyeColor =
-    effFlash > 0
-      ? lerpColorHex(CINDER_BROOD_EYE_STEADY_HEX, CINDER_BROOD_EYE_FLASH_HEX, effFlash)
+    qBroodFlash > 0
+      ? lerpColorHex(CINDER_BROOD_EYE_STEADY_HEX, CINDER_BROOD_EYE_FLASH_HEX, qBroodFlash)
       : CINDER_BROOD_EYE_STEADY_HEX;
-  const eyeAlpha = clamp(0.9 + 0.1 * effFlash, 0.9, 1);
+  const eyeAlpha = clamp(0.9 + 0.1 * qBroodFlash, 0.9, 1);
   const eyeW = Math.max(3.2, r * 0.22);
   const eyeH = Math.max(2.6, r * 0.17);
   if (!lastFillKnown || eyeColor !== lastFillColor || eyeAlpha !== lastFillAlpha) {
