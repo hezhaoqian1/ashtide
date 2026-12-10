@@ -1201,13 +1201,25 @@ export class ProceduralSoundEngine {
     const targetCtx = this.ctx;
     if (targetCtx === null || targetCtx.state === 'closed') {
       this.isUnlocked = false;
+      this.resumeInFlightToken = 0;
+      this.clearPendingMixPreviewCue();
       return;
     }
 
+    const prevToken = this.unlockAttemptToken;
+    const carryPending =
+      this.pendingPreviewKind !== null &&
+      this.resumeInFlightToken !== 0 &&
+      this.resumeInFlightToken === prevToken &&
+      this.pendingPreviewToken === prevToken;
     const attemptToken = (this.unlockAttemptToken += 1);
     if (targetCtx.state === 'running') {
       this.isUnlocked = true;
       this.resumeInFlightToken = 0;
+      if (carryPending) {
+        this.pendingPreviewToken = attemptToken;
+        this.flushPendingMixPreviewCue(attemptToken);
+      }
       return;
     }
 
@@ -1216,25 +1228,38 @@ export class ProceduralSoundEngine {
     this.resumeInFlightToken = 0;
     if (targetCtx.state === 'suspended' || targetCtx.state === 'interrupted') {
       this.resumeInFlightToken = attemptToken;
+      if (carryPending) {
+        this.pendingPreviewToken = attemptToken;
+      }
       try {
         const resumeResult = targetCtx.resume();
         if ((targetCtx.state as string) === 'running') {
           this.isUnlocked = true;
           this.resumeInFlightToken = 0;
+          if (carryPending) {
+            this.flushPendingMixPreviewCue(attemptToken);
+          }
         }
         void Promise.resolve(resumeResult)
           .then(() => {
             if (
               !this.disposed &&
               this.ctx === targetCtx &&
-              this.unlockAttemptToken === attemptToken &&
-              targetCtx.state === 'running'
+              this.unlockAttemptToken === attemptToken
             ) {
-              this.isUnlocked = true;
-              if (this.resumeInFlightToken === attemptToken) {
-                this.resumeInFlightToken = 0;
+              if (targetCtx.state === 'running') {
+                this.isUnlocked = true;
+                if (this.resumeInFlightToken === attemptToken) {
+                  this.resumeInFlightToken = 0;
+                }
+                this.flushPendingMixPreviewCue(attemptToken);
+              } else {
+                this.isUnlocked = false;
+                if (this.resumeInFlightToken === attemptToken) {
+                  this.resumeInFlightToken = 0;
+                }
+                this.clearPendingMixPreviewCue();
               }
-              this.flushPendingMixPreviewCue(attemptToken);
             }
           })
           .catch(() => {
@@ -1259,6 +1284,8 @@ export class ProceduralSoundEngine {
         }
         this.clearPendingMixPreviewCue();
       }
+    } else {
+      this.clearPendingMixPreviewCue();
     }
   }
 

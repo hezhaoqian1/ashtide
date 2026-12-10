@@ -186,11 +186,13 @@ const { MockSceneBase } = vi.hoisted(() => {
     };
     public readonly keysByCode = new Map<number, StubKey>();
     public readonly addedKeyOrder: number[] = [];
+    public readonly addedKeyCapture = new Map<number, boolean | undefined>();
     public readonly input = Object.assign(new Emitter(), {
       mouse: { disableContextMenu: () => {} },
       keyboard: {
-        addKey: (code: number) => {
+        addKey: (code: number, enableCapture?: boolean) => {
           this.addedKeyOrder.push(code);
+          this.addedKeyCapture.set(code, enableCapture);
           let key = this.keysByCode.get(code);
           if (!key) {
             key = new StubKey();
@@ -237,6 +239,7 @@ vi.mock('phaser', () => ({
           ESC: 27,
           ENTER: 13,
           OPEN_BRACKET: 219,
+          BACK_SLASH: 220,
           CLOSED_BRACKET: 221,
           ONE: 49,
           TWO: 50,
@@ -270,6 +273,7 @@ interface SceneInternals {
     isMusicEnabled(): boolean;
     getMusicVolume(): number;
     isSpatialPanEnabled(): boolean;
+    setSpatialPanEnabled(enabled: boolean): void;
     playMixPreviewCue(kind: string, level?: number): boolean;
     unlock(): void;
   };
@@ -1183,6 +1187,421 @@ describe('M5.2-B AshtideScene Independent BGM Controls & Persistence', () => {
       expect(createdOscFreqs[0]).toBeCloseTo(440, 2);
       expect(createdOscFreqs[1]).toBeCloseTo(659.25, 2);
       expect(liveEngine.getTelemetry().playedCount).toBe(1);
+
+      s.events.emit('shutdown');
+      activeScene = null;
+      browser.cleanup();
+      env = null;
+    })();
+  });
+
+  it('[M5.5] [\\] hotkey toggles spatialPanEnabled with persistence, toast, directional A/B preview chime, mute/modifier guards, Q/E tail order & clean teardown', () => {
+    // 1. Default unmuted toggle OFF -> ON: ordering, persistence, toast, directional cues, Q/E tail order & enableCapture=false
+    {
+      const { s, env: browser } = createScene();
+      const sExt = s as unknown as {
+        addedKeyOrder: number[];
+        addedKeyCapture: Map<number, boolean | undefined>;
+      };
+
+      expect(s.keysByCode.has(220)).toBe(true);
+      expect(sExt.addedKeyCapture.get(220)).toBe(false);
+      // Q (81) and E (69) MUST remain the final two registered keys in bindInput()
+      expect(sExt.addedKeyOrder.slice(-2)).toEqual([81, 69]);
+      expect(sExt.addedKeyOrder.indexOf(220)).toBeGreaterThan(-1);
+      expect(sExt.addedKeyOrder.indexOf(220)).toBeLessThan(sExt.addedKeyOrder.indexOf(81));
+
+      const callOrder: string[] = [];
+      const setSpatialSpy = vi
+        .spyOn(s.soundEngine, 'setSpatialPanEnabled')
+        .mockImplementation((enabled: boolean) => {
+          callOrder.push(`setSpatial:${String(enabled)}`);
+        });
+      const unlockSpy = vi.spyOn(s.soundEngine, 'unlock').mockImplementation(() => {
+        callOrder.push('unlock');
+      });
+      const previewSpy = vi
+        .spyOn(s.soundEngine, 'playMixPreviewCue')
+        .mockImplementation((kind) => {
+          callOrder.push(`preview:${kind}`);
+          return true;
+        });
+
+      // Press [\] -> spatialPanEnabled: true -> false
+      s.keysByCode.get(220)!.emit('down');
+      expect(setSpatialSpy).toHaveBeenLastCalledWith(false);
+      expect(unlockSpy).toHaveBeenCalledTimes(1);
+      expect(previewSpy).toHaveBeenLastCalledWith('spatial_left');
+      expect(callOrder).toEqual(['setSpatial:false', 'unlock', 'preview:spatial_left']);
+      expect(s.a11yToastLabel.text).toBe('空间声像 关闭');
+      expect(JSON.parse(browser.entries.get(AUDIO_PREFS_STORAGE_KEY)!)).toMatchObject({
+        version: AUDIO_PREFS_SCHEMA_VERSION,
+        spatialPanEnabled: false,
+      });
+
+      callOrder.length = 0;
+
+      // Press [\] again -> spatialPanEnabled: false -> true
+      s.keysByCode.get(220)!.emit('down');
+      expect(setSpatialSpy).toHaveBeenLastCalledWith(true);
+      expect(unlockSpy).toHaveBeenCalledTimes(2);
+      expect(previewSpy).toHaveBeenLastCalledWith('spatial_right');
+      expect(callOrder).toEqual(['setSpatial:true', 'unlock', 'preview:spatial_right']);
+      expect(s.a11yToastLabel.text).toBe('空间声像 开启');
+      expect(JSON.parse(browser.entries.get(AUDIO_PREFS_STORAGE_KEY)!)).toMatchObject({
+        version: AUDIO_PREFS_SCHEMA_VERSION,
+        spatialPanEnabled: true,
+      });
+
+      // Repeat, modifier chords, and Shift punctuation ('|', '{', '}') MUST be ignored completely
+      s.keysByCode.get(220)!.emit('down', undefined, { repeat: true });
+      s.keysByCode.get(220)!.emit('down', undefined, { ctrlKey: true });
+      s.keysByCode.get(220)!.emit('down', undefined, { metaKey: true });
+      s.keysByCode.get(220)!.emit('down', undefined, { altKey: true });
+      s.keysByCode.get(220)!.emit('down', undefined, { shiftKey: true });
+      s.keysByCode.get(219)!.emit('down', undefined, { shiftKey: true });
+      s.keysByCode.get(221)!.emit('down', undefined, { shiftKey: true });
+      expect(setSpatialSpy).toHaveBeenCalledTimes(2);
+      expect(previewSpy).toHaveBeenCalledTimes(2);
+
+      // window keydown handleAudioUnlock MUST ignore Backslash, '\', IntlBackslash, and shifted '|', '{', '}' individually
+      browser.emitWindowEvent('keydown', { code: 'Backslash' });
+      browser.emitWindowEvent('keydown', { key: '\\' });
+      browser.emitWindowEvent('keydown', { code: 'IntlBackslash' });
+      browser.emitWindowEvent('keydown', { key: '|' });
+      browser.emitWindowEvent('keydown', { key: '{' });
+      browser.emitWindowEvent('keydown', { key: '}' });
+      expect(unlockSpy).toHaveBeenCalledTimes(2);
+
+      // Re-entrant create() MUST keep exactly 1 listener on key 220 (no duplicate registration)
+      (s as unknown as { create(): void }).create();
+      expect(s.keysByCode.get(220)!.listenerCount('down')).toBe(1);
+
+      // Clean listener teardown on SHUTDOWN and DESTROY
+      s.events.emit('shutdown');
+      expect(s.keysByCode.get(220)!.listenerCount('down')).toBe(0);
+      s.keysByCode.get(220)!.emit('down');
+      expect(setSpatialSpy).toHaveBeenCalledTimes(2);
+
+      // Verify DESTROY also cleanly detaches key 220 listener
+      (s as unknown as { create(): void }).create();
+      expect(s.keysByCode.get(220)!.listenerCount('down')).toBe(1);
+      s.events.emit('destroy');
+      expect(s.keysByCode.get(220)!.listenerCount('down')).toBe(0);
+
+      activeScene = null;
+      browser.cleanup();
+      env = null;
+    }
+
+    // 2. Master-muted: [\] still flips spatialPanEnabled + persists + shows toast, but NEVER calls unlock() or playMixPreviewCue()
+    {
+      const { s, env: browser } = createScene({
+        [AUDIO_PREFS_STORAGE_KEY]: JSON.stringify({
+          version: AUDIO_PREFS_SCHEMA_VERSION,
+          muted: true,
+          musicEnabled: true,
+          musicVolume: 0.56,
+          spatialPanEnabled: true,
+        }),
+      });
+      const setSpatialSpy = vi.spyOn(s.soundEngine, 'setSpatialPanEnabled');
+      const unlockSpy = vi.spyOn(s.soundEngine, 'unlock');
+      const previewSpy = vi.spyOn(s.soundEngine, 'playMixPreviewCue');
+
+      s.keysByCode.get(220)!.emit('down');
+      expect(setSpatialSpy).toHaveBeenCalledWith(false);
+      expect(unlockSpy).not.toHaveBeenCalled();
+      expect(previewSpy).not.toHaveBeenCalled();
+      expect(s.a11yToastLabel.text).toBe('空间声像 关闭');
+      expect(JSON.parse(browser.entries.get(AUDIO_PREFS_STORAGE_KEY)!).spatialPanEnabled).toBe(
+        false,
+      );
+
+      s.events.emit('shutdown');
+      activeScene = null;
+      browser.cleanup();
+      env = null;
+    }
+
+    // 3. BGM-muted but master-unmuted + real ProceduralSoundEngine:
+    //    [\] OFF creates 0 StereoPannerNode (mono center); [\] ON creates 1 StereoPannerNode with pan > +0.5!
+    {
+      let ctxTime = 1.0;
+      const pannerValues: number[] = [];
+      const makeParam = (init: number) => ({
+        value: init,
+        setValueAtTime(v: number) {
+          this.value = v;
+        },
+        linearRampToValueAtTime(v: number) {
+          this.value = v;
+        },
+        exponentialRampToValueAtTime(v: number) {
+          this.value = v;
+        },
+        cancelScheduledValues() {},
+      });
+      const mockCtx: AudioContextLike = {
+        state: 'running',
+        get currentTime() {
+          return ctxTime;
+        },
+        sampleRate: 48000,
+        destination: { connect: (d) => d, disconnect: () => {} },
+        resume: async () => {},
+        close: async () => {},
+        createOscillator: () => ({
+          type: 'sine' as OscillatorType,
+          frequency: makeParam(440),
+          onended: null,
+          connect: (d) => d,
+          disconnect: () => {},
+          start: () => {},
+          stop: () => {},
+        }),
+        createGain: () => ({ gain: makeParam(1), connect: (d) => d, disconnect: () => {} }),
+        createBiquadFilter: () => ({
+          type: 'lowpass' as BiquadFilterType,
+          frequency: makeParam(350),
+          Q: makeParam(1),
+          connect: (d) => d,
+          disconnect: () => {},
+        }),
+        createStereoPanner: () => {
+          const panParam = makeParam(0);
+          return {
+            pan: panParam,
+            connect: (d) => {
+              pannerValues.push(panParam.value);
+              return d;
+            },
+            disconnect: () => {},
+          };
+        },
+        createBuffer: (_c, len, sr) => ({
+          length: len,
+          sampleRate: sr,
+          duration: len / sr,
+          getChannelData: () => new Float32Array(len),
+        }),
+        createBufferSource: () => ({
+          buffer: null,
+          loop: false,
+          onended: null,
+          connect: (d) => d,
+          disconnect: () => {},
+          start: () => {},
+          stop: () => {},
+        }),
+        createDynamicsCompressor: () => ({
+          threshold: makeParam(-24),
+          knee: makeParam(30),
+          ratio: makeParam(12),
+          attack: makeParam(0.003),
+          release: makeParam(0.25),
+          connect: (d) => d,
+          disconnect: () => {},
+        }),
+      };
+
+      const { s, env: browser } = createScene({
+        [AUDIO_PREFS_STORAGE_KEY]: JSON.stringify({
+          version: AUDIO_PREFS_SCHEMA_VERSION,
+          muted: false,
+          musicEnabled: false,
+          musicVolume: 0.36,
+          spatialPanEnabled: true,
+        }),
+      });
+      const liveEngine = new ProceduralSoundEngine({ contextFactory: () => mockCtx });
+      liveEngine.setMusicEnabled(false);
+      liveEngine.setSpatialPanEnabled(true);
+      liveEngine.unlock();
+      (s as unknown as { soundEngine: ProceduralSoundEngine }).soundEngine = liveEngine;
+
+      // Press [\] OFF: mono center audition -> 0 StereoPannerNode allocated, playedCount = 1
+      s.keysByCode.get(220)!.emit('down');
+      expect(liveEngine.isSpatialPanEnabled()).toBe(false);
+      expect(liveEngine.getTelemetry().playedCount).toBe(1);
+      expect(pannerValues.length).toBe(0);
+
+      // Advance past 80ms preview throttle and press [\] ON: right-panned audition (+0.55)
+      ctxTime += 0.15;
+      s.keysByCode.get(220)!.emit('down');
+      expect(liveEngine.isSpatialPanEnabled()).toBe(true);
+      expect(liveEngine.getTelemetry().playedCount).toBe(2);
+      expect(pannerValues.length).toBe(1);
+      expect(pannerValues[0]).toBeCloseTo(0.55, 2);
+
+      // Cross-tab storage sync sets spatialPanEnabled=false; next [\] press MUST flip false -> true (not stale!)
+      browser.entries.set(
+        AUDIO_PREFS_STORAGE_KEY,
+        JSON.stringify({
+          version: AUDIO_PREFS_SCHEMA_VERSION,
+          muted: false,
+          musicEnabled: false,
+          musicVolume: 0.36,
+          spatialPanEnabled: false,
+        }),
+      );
+      browser.emitWindowEvent('storage', {
+        key: AUDIO_PREFS_STORAGE_KEY,
+        storageArea: browser.storage,
+      });
+      expect(liveEngine.isSpatialPanEnabled()).toBe(false);
+
+      ctxTime += 0.15;
+      s.keysByCode.get(220)!.emit('down');
+      expect(liveEngine.isSpatialPanEnabled()).toBe(true);
+      expect(pannerValues.length).toBe(2);
+      expect(pannerValues[1]).toBeCloseTo(0.55, 2);
+
+      s.events.emit('shutdown');
+      activeScene = null;
+      browser.cleanup();
+      env = null;
+    }
+
+    // 4. [R5.7 Audit P2-2] In-session spatialPanEnabled survives SHUTDOWN -> create() under SecurityError/QuotaExceededError
+    {
+      const { s, env: browser } = createScene();
+      Object.defineProperty(browser.winObj, 'localStorage', {
+        configurable: true,
+        get() {
+          const err = new Error('Storage blocked');
+          err.name = 'SecurityError';
+          throw err;
+        },
+      });
+      s.keysByCode.get(220)!.emit('down'); // spatialPanEnabled: true -> false
+      expect(s.soundEngine.isSpatialPanEnabled()).toBe(false);
+
+      s.events.emit('shutdown');
+      (s as unknown as { create(): void }).create();
+      expect(s.soundEngine.isSpatialPanEnabled()).toBe(false);
+
+      s.events.emit('shutdown');
+      activeScene = null;
+      browser.cleanup();
+      env = null;
+    }
+
+    // 5. [R5.7 Audit P2-2] Cold-start [\] on suspended async-resuming AudioContext (even with overlapping canvas unlock) plays deferred spatial preview once
+    return (async () => {
+      const resolvers: Array<() => void> = [];
+      const pannerValues: number[] = [];
+      let oscStarts = 0;
+      const makeParam = (init: number) => ({
+        value: init,
+        setValueAtTime(v: number) {
+          this.value = v;
+        },
+        linearRampToValueAtTime(v: number) {
+          this.value = v;
+        },
+        exponentialRampToValueAtTime(v: number) {
+          this.value = v;
+        },
+        cancelScheduledValues() {},
+      });
+      const asyncCtx: AudioContextLike = {
+        state: 'suspended',
+        currentTime: 1.0,
+        sampleRate: 48000,
+        destination: { connect: (d) => d, disconnect: () => {} },
+        resume: () =>
+          new Promise<void>((res) => {
+            resolvers.push(res);
+          }),
+        close: async () => {
+          (asyncCtx as { state: string }).state = 'closed';
+        },
+        createOscillator: () => ({
+          type: 'sine' as OscillatorType,
+          frequency: makeParam(440),
+          onended: null,
+          connect: (d) => d,
+          disconnect: () => {},
+          start: () => {
+            oscStarts += 1;
+          },
+          stop: () => {},
+        }),
+        createGain: () => ({ gain: makeParam(1), connect: (d) => d, disconnect: () => {} }),
+        createBiquadFilter: () => ({
+          type: 'lowpass' as BiquadFilterType,
+          frequency: makeParam(350),
+          Q: makeParam(1),
+          connect: (d) => d,
+          disconnect: () => {},
+        }),
+        createStereoPanner: () => {
+          const panParam = makeParam(0);
+          return {
+            pan: panParam,
+            connect: (d) => {
+              pannerValues.push(panParam.value);
+              return d;
+            },
+            disconnect: () => {},
+          };
+        },
+        createBuffer: (_c, len, sr) => ({
+          length: len,
+          sampleRate: sr,
+          duration: len / sr,
+          getChannelData: () => new Float32Array(len),
+        }),
+        createBufferSource: () => ({
+          buffer: null,
+          loop: false,
+          onended: null,
+          connect: (d) => d,
+          disconnect: () => {},
+          start: () => {},
+          stop: () => {},
+        }),
+        createDynamicsCompressor: () => ({
+          threshold: makeParam(-24),
+          knee: makeParam(30),
+          ratio: makeParam(12),
+          attack: makeParam(0.003),
+          release: makeParam(0.25),
+          connect: (d) => d,
+          disconnect: () => {},
+        }),
+      };
+
+      const { s, env: browser } = createScene({
+        [AUDIO_PREFS_STORAGE_KEY]: JSON.stringify({
+          version: AUDIO_PREFS_SCHEMA_VERSION,
+          muted: false,
+          musicEnabled: true,
+          musicVolume: 0.36,
+          spatialPanEnabled: false,
+        }),
+      });
+      const liveEngine = new ProceduralSoundEngine({ contextFactory: () => asyncCtx });
+      liveEngine.setSpatialPanEnabled(false);
+      (s as unknown as { soundEngine: ProceduralSoundEngine }).soundEngine = liveEngine;
+
+      // Press [\] to turn spatial ON while AudioContext is still suspended
+      s.keysByCode.get(220)!.emit('down');
+      // Overlapping gameplay keydown unlocks again before async resume resolves
+      browser.emitWindowEvent('keydown', { code: 'KeyW', key: 'w' });
+      expect(oscStarts).toBe(0);
+
+      (asyncCtx as { state: string }).state = 'running';
+      for (const r of resolvers) {
+        r();
+      }
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(oscStarts).toBe(2);
+      expect(pannerValues.length).toBe(1);
+      expect(pannerValues[0]).toBeCloseTo(0.55, 2);
 
       s.events.emit('shutdown');
       activeScene = null;

@@ -7174,6 +7174,21 @@ export class AshtideScene extends Phaser.Scene {
     this.showA11yToast(formatAudioPrefsToast('music_volume', snapshot));
   }
 
+  private toggleSpatialPan(): void {
+    this.windowBlurred = false;
+    this.spatialPanEnabled = !this.spatialPanEnabled;
+    this.soundEngine.setSpatialPanEnabled?.(this.spatialPanEnabled);
+    if (!this.audioMuted) {
+      this.soundEngine.unlock();
+      this.soundEngine.playMixPreviewCue?.(
+        this.spatialPanEnabled ? 'spatial_right' : 'spatial_left',
+      );
+    }
+    const snapshot = this.getAudioPreferencesSnapshot();
+    saveAudioPreferences(snapshot);
+    this.showA11yToast(formatAudioPrefsToast('spatial_pan', snapshot));
+  }
+
   private cycleShakeAccessibility(): void {
     if (this.accessibility.shakeEnabled && this.accessibility.shakeIntensity >= 0.75) {
       this.accessibility = { ...this.accessibility, shakeEnabled: true, shakeIntensity: 0.5 };
@@ -7676,10 +7691,11 @@ export class AshtideScene extends Phaser.Scene {
         });
       }
 
-      // Independent BGM controls ([N] mute toggle, '[' / ']' 6-step volume; registered before Q/E so E remains last key in bindInput)
+      // Independent BGM & spatial controls ([N] mute toggle, '[' / ']' 6-step volume, '\' spatial pan toggle; registered before Q/E so E remains last key in bindInput)
       const musicMuteKey = keyboard.addKey(keyCodes.N ?? 78, false);
       const musicVolDownKey = keyboard.addKey(keyCodes.OPEN_BRACKET ?? 219, false);
       const musicVolUpKey = keyboard.addKey(keyCodes.CLOSED_BRACKET ?? 221, false);
+      const spatialPanKey = keyboard.addKey(keyCodes.BACK_SLASH ?? 220, false);
       const isIgnoredMixKeyEvent = (event?: {
         readonly repeat?: boolean;
         readonly ctrlKey?: boolean;
@@ -7711,9 +7727,10 @@ export class AshtideScene extends Phaser.Scene {
           readonly ctrlKey?: boolean;
           readonly metaKey?: boolean;
           readonly altKey?: boolean;
+          readonly shiftKey?: boolean;
         },
       ): void => {
-        if (isIgnoredMixKeyEvent(event)) {
+        if (isIgnoredMixKeyEvent(event) || event?.shiftKey === true) {
           return;
         }
         this.adjustMusicVolume(-1);
@@ -7725,20 +7742,38 @@ export class AshtideScene extends Phaser.Scene {
           readonly ctrlKey?: boolean;
           readonly metaKey?: boolean;
           readonly altKey?: boolean;
+          readonly shiftKey?: boolean;
         },
       ): void => {
-        if (isIgnoredMixKeyEvent(event)) {
+        if (isIgnoredMixKeyEvent(event) || event?.shiftKey === true) {
           return;
         }
         this.adjustMusicVolume(1);
       };
+      const onSpatialPanDown = (
+        _key?: unknown,
+        event?: {
+          readonly repeat?: boolean;
+          readonly ctrlKey?: boolean;
+          readonly metaKey?: boolean;
+          readonly altKey?: boolean;
+          readonly shiftKey?: boolean;
+        },
+      ): void => {
+        if (isIgnoredMixKeyEvent(event) || event?.shiftKey === true) {
+          return;
+        }
+        this.toggleSpatialPan();
+      };
       musicMuteKey.on('down', onMusicMuteDown);
       musicVolDownKey.on('down', onMusicVolDown);
       musicVolUpKey.on('down', onMusicVolUp);
+      spatialPanKey.on('down', onSpatialPanDown);
       keyDownCleanups.push(() => {
         musicMuteKey.off('down', onMusicMuteDown);
         musicVolDownKey.off('down', onMusicVolDown);
         musicVolUpKey.off('down', onMusicVolUp);
+        spatialPanKey.off('down', onSpatialPanDown);
       });
 
       // PC Q (-1) / E (+1) manual fire-rate throttle tier bindings
@@ -9468,10 +9503,16 @@ export class AshtideScene extends Phaser.Scene {
         code === 'KeyN' ||
         code === 'BracketLeft' ||
         code === 'BracketRight' ||
+        code === 'Backslash' ||
+        code === 'IntlBackslash' ||
         keyLower === 'm' ||
         keyLower === 'n' ||
         keyLower === '[' ||
-        keyLower === ']'
+        keyLower === ']' ||
+        keyLower === '\\' ||
+        keyLower === '|' ||
+        keyLower === '{' ||
+        keyLower === '}'
       ) {
         return;
       }

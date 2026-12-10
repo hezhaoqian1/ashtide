@@ -1037,6 +1037,155 @@ describe('M5.4-A Zero-GC Audible Mix Preview Cue (playMixPreviewCue)', () => {
     }
   });
 
+  it('[R5.7 Audit P1-1 & P2-2] carries latched preview across overlapping unlock() calls, clears stale latch on non-running/rejected/throwing resume(), and honors all pre-settle cancellations', async () => {
+    // 1. Overlapping unlock() while still suspended carries latched preview to latest attempt and fires exactly once
+    {
+      const resolvers: Array<() => void> = [];
+      const ctx = new PreviewMockAudioContext(48000);
+      ctx.state = 'suspended';
+      ctx.resume = () =>
+        new Promise<void>((res) => {
+          resolvers.push(res);
+        });
+      const engine = new ProceduralSoundEngine({ contextFactory: () => ctx });
+
+      engine.unlock(); // P1
+      expect(engine.playMixPreviewCue('spatial_right')).toBe(false);
+      engine.unlock(); // P2 overlaps (e.g., canvas click / keypress within 5-30ms)
+      expect(resolvers.length).toBe(2);
+
+      // P1 settles first while still suspended, then P2 settles with running state
+      resolvers[0]!();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(ctx.oscs.length).toBe(0);
+
+      ctx.state = 'running';
+      resolvers[1]!();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(ctx.oscs.length).toBe(2);
+      expect(ctx.panners.length).toBe(1);
+      expect(ctx.panners[0]!.pan.value).toBeCloseTo(0.55, 2);
+      expect(ctx.violations).toEqual([]);
+      engine.dispose();
+    }
+
+    // 2. Overlapping unlock() right after ctx.state flips 'running' before P1 microtask flushes synchronously once (no double fire)
+    {
+      let resolveP1!: () => void;
+      const ctx = new PreviewMockAudioContext(48000);
+      ctx.state = 'suspended';
+      ctx.resume = () =>
+        new Promise<void>((res) => {
+          resolveP1 = res;
+        });
+      const engine = new ProceduralSoundEngine({ contextFactory: () => ctx });
+
+      engine.unlock(); // P1
+      expect(engine.playMixPreviewCue('master')).toBe(false);
+      ctx.state = 'running';
+      engine.unlock(); // Sees running synchronously before P1.then()
+      expect(ctx.oscs.length).toBe(2);
+
+      resolveP1();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(ctx.oscs.length).toBe(2);
+      expect(ctx.violations).toEqual([]);
+      engine.dispose();
+    }
+
+    // 3. resume() resolving while ctx.state remains 'suspended' clears in-flight token & pending latch
+    {
+      let resolveStuck!: () => void;
+      const ctx = new PreviewMockAudioContext(48000);
+      ctx.state = 'suspended';
+      ctx.resume = () =>
+        new Promise<void>((res) => {
+          resolveStuck = res;
+        });
+      const engine = new ProceduralSoundEngine({ contextFactory: () => ctx });
+
+      engine.unlock();
+      expect(engine.playMixPreviewCue('music', 0.56)).toBe(false);
+      // Resolves WITHOUT flipping ctx.state to 'running'
+      resolveStuck();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(ctx.oscs.length).toBe(0);
+
+      // Subsequent playMixPreviewCue while suspended (with no active resume) MUST NOT falsely latch
+      expect(engine.playMixPreviewCue('master')).toBe(false);
+      ctx.state = 'running';
+      engine.unlock();
+      expect(ctx.oscs.length).toBe(0);
+      engine.dispose();
+    }
+
+    // 4. resume() rejecting or throwing synchronously clears latch cleanly without throwing
+    {
+      const ctxReject = new PreviewMockAudioContext(48000);
+      ctxReject.state = 'suspended';
+      ctxReject.resume = () => Promise.reject(new Error('NotAllowedError'));
+      const engReject = new ProceduralSoundEngine({ contextFactory: () => ctxReject });
+      engReject.unlock();
+      expect(engReject.playMixPreviewCue('master')).toBe(false);
+      await Promise.resolve();
+      await Promise.resolve();
+      ctxReject.state = 'running';
+      engReject.unlock();
+      expect(ctxReject.oscs.length).toBe(0);
+      engReject.dispose();
+
+      const ctxThrow = new PreviewMockAudioContext(48000);
+      ctxThrow.state = 'suspended';
+      ctxThrow.resume = () => {
+        throw new Error('SyncAutoplayBlocked');
+      };
+      const engThrow = new ProceduralSoundEngine({ contextFactory: () => ctxThrow });
+      expect(() => engThrow.unlock()).not.toThrow();
+      expect(engThrow.playMixPreviewCue('master')).toBe(false);
+      ctxThrow.state = 'running';
+      engThrow.unlock();
+      expect(ctxThrow.oscs.length).toBe(0);
+      engThrow.dispose();
+    }
+
+    // 5. setMuted(true), setMasterVolume(0), setMusicVolume(0), and dispose() cancel latched preview before resume() settles
+    for (const cancelKind of ['mute', 'masterVol0', 'musicVol0', 'dispose'] as const) {
+      let resolveResume!: () => void;
+      const ctx = new PreviewMockAudioContext(48000);
+      ctx.state = 'suspended';
+      ctx.resume = () =>
+        new Promise<void>((res) => {
+          resolveResume = () => {
+            ctx.state = 'running';
+            res();
+          };
+        });
+      const engine = new ProceduralSoundEngine({ contextFactory: () => ctx });
+      engine.unlock();
+      expect(engine.playMixPreviewCue('music', 0.56)).toBe(false);
+      if (cancelKind === 'mute') {
+        engine.setMuted(true);
+      } else if (cancelKind === 'masterVol0') {
+        engine.setMasterVolume(0);
+      } else if (cancelKind === 'musicVol0') {
+        engine.setMusicVolume(0);
+      } else {
+        engine.dispose();
+      }
+      resolveResume();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(ctx.oscs.length, `cancelKind=${cancelKind}`).toBe(0);
+      if (cancelKind !== 'dispose') {
+        engine.dispose();
+      }
+    }
+  });
+
   it('enforces static placement ordering, zero-GC synthesis structure, and hard hygiene invariants across src/audio/', () => {
     const soundSrc = readFileSync(resolve(process.cwd(), 'src/audio/soundEngine.ts'), 'utf8');
     const typesSrc = readFileSync(resolve(process.cwd(), 'src/audio/types.ts'), 'utf8');
