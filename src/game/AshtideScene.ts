@@ -93,6 +93,7 @@ import {
   type TurretShowcaseRenderScratch,
   type TurretShowcaseRenderState,
 } from './turretShowcase.ts';
+import type { GraphicsLike } from '../render/turretVisuals.ts';
 import {
   ASHLING_DEBUT_CLEAR_Y,
   AshlingAuraCollapsePool,
@@ -3288,6 +3289,34 @@ export class AshtideScene extends Phaser.Scene {
   private readonly funnelOfferCardIdsScratch: string[] = [];
   private readonly onboardingViewScratch: MutableOnboardingViewState =
     createOnboardingViewScratch();
+  private canvas2dTriTarget: Phaser.GameObjects.Graphics | null = null;
+  private readonly canvas2dTriGraphicsAdapter: GraphicsLike = {
+    fillStyle: (color: number, alpha?: number) => this.canvas2dTriTarget?.fillStyle(color, alpha),
+    lineStyle: (lineWidth: number, color: number, alpha?: number) =>
+      this.canvas2dTriTarget?.lineStyle(lineWidth, color, alpha),
+    fillRect: (x: number, y: number, width: number, height: number) =>
+      this.canvas2dTriTarget?.fillRect(x, y, width, height),
+    fillTriangle: (x0: number, y0: number, x1: number, y1: number, x2: number, y2: number) => {
+      const target = this.canvas2dTriTarget;
+      if (
+        target === null ||
+        typeof target.beginPath !== 'function' ||
+        typeof target.fillPath !== 'function'
+      ) {
+        return undefined;
+      }
+      target.beginPath();
+      target.moveTo(x0, y0);
+      target.lineTo(x1, y1);
+      target.lineTo(x2, y2);
+      target.closePath();
+      return target.fillPath();
+    },
+    beginPath: () => this.canvas2dTriTarget?.beginPath(),
+    moveTo: (x: number, y: number) => this.canvas2dTriTarget?.moveTo(x, y),
+    lineTo: (x: number, y: number) => this.canvas2dTriTarget?.lineTo(x, y),
+    strokePath: () => this.canvas2dTriTarget?.strokePath(),
+  };
   private readonly onboardingViewInputScratch: {
     phase: SimPhase;
     isTouchMode: boolean;
@@ -6506,6 +6535,14 @@ export class AshtideScene extends Phaser.Scene {
     }
   }
 
+  private resolveGraphicsLike(g: Phaser.GameObjects.Graphics): GraphicsLike {
+    if (typeof g.fillTriangle === 'function') {
+      return g;
+    }
+    this.canvas2dTriTarget = g;
+    return this.canvas2dTriGraphicsAdapter;
+  }
+
   private resetHudThrottleCache(): void {
     this.lastHeatSpecName = '';
     this.lastHeatMode = '';
@@ -7042,15 +7079,20 @@ export class AshtideScene extends Phaser.Scene {
         }
         handleConfirmKeyDown(true, event);
       };
+      const onSpaceKeyUp = (): void => {
+        this.resetManualCoolHoldIfReleased();
+      };
       armoryToggleKey.on('down', onArmoryToggleDown);
       armoryEscKey.on('down', onArmoryEscDown);
       armoryEnterKey.on('down', onEnterKeyDown);
       this.spaceKey.on('down', onSpaceKeyDown);
+      this.spaceKey.on('up', onSpaceKeyUp);
       keyDownCleanups.push(() => {
         armoryToggleKey.off('down', onArmoryToggleDown);
         armoryEscKey.off('down', onArmoryEscDown);
         armoryEnterKey.off('down', onEnterKeyDown);
         this.spaceKey?.off('down', onSpaceKeyDown);
+        this.spaceKey?.off('up', onSpaceKeyUp);
       });
 
       // PC Q (-1) / E (+1) manual fire-rate throttle tier bindings
@@ -7111,6 +7153,7 @@ export class AshtideScene extends Phaser.Scene {
       ) {
         this.pillPointerCaptured = false;
       }
+      this.resetManualCoolHoldIfReleased();
     };
 
     const handlePointerMove = (pointer: Phaser.Input.Pointer): void => {
@@ -7421,6 +7464,7 @@ export class AshtideScene extends Phaser.Scene {
         if (!this.touchTracker.isAimPointerActive() && !isDown) {
           this.pillPointerCaptured = false;
         }
+        this.resetManualCoolHoldIfReleased();
         return;
       }
 
@@ -7456,6 +7500,7 @@ export class AshtideScene extends Phaser.Scene {
         this.pointerDownLeft =
           this.touchTracker.isAimPointerActive() && !this.suppressLeftFireUntilRelease;
       }
+      this.resetManualCoolHoldIfReleased();
     };
 
     const handlePointerDown = (pointer: Phaser.Input.Pointer): void => {
@@ -7916,6 +7961,7 @@ export class AshtideScene extends Phaser.Scene {
         }
         this.suppressLeftFireUntilRelease = false;
         this.pointerDownLeft = true;
+        this.resetManualCoolHoldIfReleased();
         const manualCoolPause = this.pointerDownRight || this.touchTracker.isCoolPadHeld();
         const inActiveCombat = this.sim?.phase === 'combat';
         if (!inActiveCombat || manualCoolPause) {
@@ -8944,6 +8990,7 @@ export class AshtideScene extends Phaser.Scene {
       this.resetUpgradeOverlayCache();
       this.resetArmoryOverlayCache();
       this.resetPausedBackdropCache();
+      this.canvas2dTriTarget = null;
       this.lastOverlayHadGraphics = false;
       this.overheatMisfireCooldownMs = 0;
       this.overheatMisfireTwitchMs = 0;
@@ -14870,18 +14917,24 @@ export class AshtideScene extends Phaser.Scene {
       this.resetHeatTrendTracker();
     }
     const redlineState = this.sampleThrottleRedlineState();
-    if (redlineState.hasSimThrottle) {
+    const rawSimThrottleTier = this.sim.turret.throttleTier;
+    const rawSimThrottleValid =
+      typeof rawSimThrottleTier === 'number' &&
+      Number.isInteger(rawSimThrottleTier) &&
+      rawSimThrottleTier >= 0 &&
+      rawSimThrottleTier <= 3;
+    if (redlineState.hasSimThrottle && rawSimThrottleValid) {
       if (this.lastKnownThrottleTier === null) {
         // Seed initial tier silently so starting at tier 0/2/3 does not trigger a spurious frame-1 click
         this.lastKnownThrottleTier = redlineState.tier;
       } else if (redlineState.tier !== this.lastKnownThrottleTier) {
         const prevTier = this.lastKnownThrottleTier;
         this.lastKnownThrottleTier = redlineState.tier;
-        this.throttleSwitchFlashMs = 0;
-        this.soundEngine.playThrottleChange(redlineState.tier, prevTier);
         const isLiveThrottlePhase =
           this.sim.phase === 'combat' || this.sim.phase === 'intermission';
         if (isLiveThrottlePhase) {
+          this.throttleSwitchFlashMs = 0;
+          this.soundEngine.playThrottleChange(redlineState.tier, prevTier);
           this.onboardingFunnel.recordThrottleShift(
             this.sessionFunnelElapsedMs,
             redlineState.tier < prevTier,
@@ -23691,8 +23744,7 @@ export class AshtideScene extends Phaser.Scene {
     // never pierces the Boss HP bar or Live Law Badge and stays aligned with renderWorld's reticleX
     if (
       !this.armoryOpen &&
-      (this.sim.phase === 'combat' || this.sim.phase === 'intermission') &&
-      hudFastPath
+      (this.sim.phase === 'combat' || this.sim.phase === 'intermission')
     ) {
       const aimFinger = this.touchTracker.getActiveAimFinger(this.touchFingerScratch);
       if (aimFinger !== null) {
@@ -23758,11 +23810,12 @@ export class AshtideScene extends Phaser.Scene {
           }
         }
         drawTouchAimTether(
-          g,
+          this.resolveGraphicsLike(g),
           this.touchFingerScratch,
           this.accessibility.flashEnabled,
           this.accessibility.flashIntensity,
         );
+        this.canvas2dTriTarget = null;
       }
     }
 
@@ -23919,7 +23972,7 @@ export class AshtideScene extends Phaser.Scene {
     }
     this.drawAshlingDebutBanner(g);
     this.drawBannerPlate(g);
-    this.renderOnboardingHud(g, hudFastPath);
+    this.renderOnboardingHud(g);
   }
 
   private hideOnboardingCueLabels(): void {
@@ -23955,7 +24008,7 @@ export class AshtideScene extends Phaser.Scene {
     return view.bannerVisible || showingConfirm;
   }
 
-  private renderOnboardingHud(g: Phaser.GameObjects.Graphics, hudFastPath: boolean): void {
+  private renderOnboardingHud(g: Phaser.GameObjects.Graphics): void {
     if (
       this.armoryOpen ||
       this.sim.phase === 'victory' ||
@@ -23988,7 +24041,7 @@ export class AshtideScene extends Phaser.Scene {
       shouldDeferOnboardingBanner(this.bannerTimerMs) || this.isAshlingDebutBlockingTopSlot();
     // During upgrade phase, renderUpgradeOverlay() owns drawing the onboarding cue above the dark veil
     // on overlayGfx so we skip duplicate 60Hz hudGfx geometry while still syncing depth-66 text labels.
-    if (hudFastPath && this.sim.phase !== 'upgrade') {
+    if (this.sim.phase !== 'upgrade') {
       const cueIn = this.onboardingCueRenderScratch;
       cueIn.view = view;
       cueIn.bossBarActive = bossBarActive;
@@ -24001,7 +24054,8 @@ export class AshtideScene extends Phaser.Scene {
           : DEFAULT_THROTTLE_HIGHLIGHT_RECT;
       cueIn.upgradeHighlightRect = undefined;
       cueIn.deferBanner = deferBanner;
-      drawOnboardingCue(g, cueIn);
+      drawOnboardingCue(this.resolveGraphicsLike(g), cueIn);
+      this.canvas2dTriTarget = null;
     }
 
     if (!deferBanner && (view.bannerVisible || showingConfirm)) {
@@ -27663,8 +27717,7 @@ export class AshtideScene extends Phaser.Scene {
     if (
       !this.isMetaPersistenceDisabled() &&
       !this.onboardingFlow.isDisabled() &&
-      !shouldDeferOnboardingBanner(this.bannerTimerMs) &&
-      typeof g.fillTriangle === 'function'
+      !shouldDeferOnboardingBanner(this.bannerTimerMs)
     ) {
       const viewIn = this.onboardingViewInputScratch;
       viewIn.phase = 'upgrade';
@@ -27694,7 +27747,8 @@ export class AshtideScene extends Phaser.Scene {
         } else {
           cueIn.upgradeHighlightRect = undefined;
         }
-        drawOnboardingCue(g, cueIn);
+        drawOnboardingCue(this.resolveGraphicsLike(g), cueIn);
+        this.canvas2dTriTarget = null;
       }
     }
   }

@@ -10009,4 +10009,300 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       win.location.search = prevSearch;
     }
   });
+
+  it('56. [Audit 9f3b8fc7 P1-1/P1-2/P1-5] polling throttle fallback validates raw [0..3] integer tier & gates flash/SFX on live phases, 4 single-frame cool-hold interruption paths reset manualCoolHoldMs, and Canvas2D renders onboarding cues & touch tether cleanly', () => {
+    const win = globalThis.window as unknown as {
+      localStorage: { removeItem(k: string): void };
+    };
+    const readFunnel = () => window.__ashtideTelemetry?.()?.onboardingFunnel;
+
+    // --- Part A [P1-1]: updateVisualEffects throttle polling fallback guards ---
+    win.localStorage.removeItem(META_SAVE_KEY);
+    win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+    const pollScene = new AshtideScene();
+    pollScene.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: true, shiftedThrottle: false, pickedCard: false },
+    });
+    pollScene.create();
+    const ps = pollScene as unknown as SceneTestAccess & {
+      lastKnownThrottleTier: number | null;
+      throttleSwitchFlashMs: number;
+      soundEngine: { playThrottleChange(next: number, prev: number): void };
+    };
+    const sfxSpy = vi.spyOn(ps.soundEngine, 'playThrottleChange');
+
+    // Seed lastKnownThrottleTier = 1 cleanly
+    ps.sim.phase = 'combat';
+    ps.sim.turret.throttleTier = 1;
+    pollScene.update(50, 50);
+    expect(ps.lastKnownThrottleTier).toBe(1);
+    expect(sfxSpy).not.toHaveBeenCalled();
+
+    // 1. Non-live phases ('upgrade' & 'defeat') MUST NOT reset throttleSwitchFlashMs or play throttle SFX
+    ps.throttleSwitchFlashMs = 180;
+    ps.sim.phase = 'upgrade';
+    ps.sim.turret.throttleTier = 3;
+    pollScene.update(100, 50);
+    expect(ps.throttleSwitchFlashMs).toBe(180);
+    expect(sfxSpy).not.toHaveBeenCalled();
+    expect(ps.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(false);
+
+    ps.sim.phase = 'defeat';
+    ps.sim.turret.throttleTier = 0;
+    pollScene.update(150, 50);
+    expect(ps.throttleSwitchFlashMs).toBe(180);
+    expect(sfxSpy).not.toHaveBeenCalled();
+    expect(ps.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(false);
+
+    // 2. Out-of-range / non-integer raw throttleTier in live combat (4, -1, 1.6, NaN) MUST NOT coerce via toThrottleTier,
+    // poison lastKnownThrottleTier, reset flash, play SFX, advance Step 2, or record funnel shift
+    ps.sim.phase = 'combat';
+    ps.lastKnownThrottleTier = 1;
+    ps.throttleSwitchFlashMs = 180;
+    for (const badTier of [4, -1, 1.6, Number.NaN] as const) {
+      (ps.sim.turret as { throttleTier: number }).throttleTier = badTier;
+      pollScene.update(200, 50);
+      expect(ps.lastKnownThrottleTier, `badTier=${String(badTier)} must not poison lastKnownThrottleTier`).toBe(1);
+      expect(ps.throttleSwitchFlashMs, `badTier=${String(badTier)} must not reset flash`).toBe(180);
+      expect(sfxSpy, `badTier=${String(badTier)} must not play throttle SFX`).not.toHaveBeenCalled();
+      expect(ps.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(false);
+      expect(readFunnel()?.firstThrottleShiftMs).toBeNull();
+    }
+
+    // 3. Valid live combat polling shift (1 -> 2) DOES reset flash, play SFX, advance Step 2 & record funnel
+    ps.sim.turret.throttleTier = 2;
+    pollScene.update(250, 50);
+    expect(ps.lastKnownThrottleTier).toBe(2);
+    expect(ps.throttleSwitchFlashMs).toBe(0);
+    expect(sfxSpy).toHaveBeenCalledWith(2, 1);
+    expect(ps.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(true);
+    expect(readFunnel()?.firstThrottleShiftMs).not.toBeNull();
+    ps.events.emit('shutdown');
+
+    // --- Part B [P1-2]: 4 single-frame cool-hold interruption paths reset partial manualCoolHoldMs ---
+    const coolX = TOUCH_COOL_PAD_RECT.x + TOUCH_COOL_PAD_RECT.w * 0.5;
+    const coolY = TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h * 0.5;
+    const makeRightMouse = (id: number, isDown: boolean): PointerStub => ({
+      id,
+      x: 270,
+      y: 420,
+      button: 2,
+      wasTouch: false,
+      wasCanceled: false,
+      pointerType: 'mouse',
+      isDown,
+      leftButtonDown: () => false,
+      rightButtonDown: () => isDown,
+    });
+    type KeyStubAccess = { isDown: boolean; emit(ev: string, ...args: unknown[]): void; listenerCount(ev: string): number };
+
+    const interruptCases: ReadonlyArray<{
+      readonly label: string;
+      readonly isTouch: boolean;
+      readonly press: (s: SceneTestAccess, space: KeyStubAccess) => void;
+      readonly interruptThenResume: (s: SceneTestAccess, space: KeyStubAccess) => void;
+      readonly finalRelease: (s: SceneTestAccess, space: KeyStubAccess) => void;
+    }> = [
+      {
+        label: 'Space up + same-frame re-press',
+        isTouch: false,
+        press: (_s, space) => {
+          space.isDown = true;
+          space.emit('down');
+        },
+        interruptThenResume: (_s, space) => {
+          space.isDown = false;
+          space.emit('up');
+          space.isDown = true;
+          space.emit('down');
+        },
+        finalRelease: (_s, space) => {
+          space.isDown = false;
+          space.emit('up');
+        },
+      },
+      {
+        label: 'Space held + same-frame LMB override press & release',
+        isTouch: false,
+        press: (_s, space) => {
+          space.isDown = true;
+          space.emit('down');
+        },
+        interruptThenResume: (s) => {
+          s.input.emit('pointerdown', makePointer(61, 270, 420, false, true));
+          s.input.emit('pointerup', makePointer(61, 270, 420, false, false));
+          // Simulate LMB shot consumed immediately (clearing leftClickBuffered) so manualPause resumes on the exact same frame
+          (s as unknown as { leftClickBuffered: boolean }).leftClickBuffered = false;
+        },
+        finalRelease: (_s, space) => {
+          space.isDown = false;
+          space.emit('up');
+        },
+      },
+      {
+        label: 'Desktop RMB dropped pointerup via pointermove (!rightButtonDown)',
+        isTouch: false,
+        press: (s) => s.input.emit('pointerdown', makeRightMouse(71, true)),
+        interruptThenResume: (s) => {
+          s.input.emit('pointermove', makeRightMouse(71, false));
+          s.input.emit('pointerdown', makeRightMouse(72, true));
+        },
+        finalRelease: (s) => s.input.emit('pointerup', makeRightMouse(72, false)),
+      },
+      {
+        label: 'Touch Cool Pad dropped pointerup via pointermove (!isDown)',
+        isTouch: true,
+        press: (s) => s.input.emit('pointerdown', makePointer(81, coolX, coolY, true, true)),
+        interruptThenResume: (s) => {
+          s.input.emit('pointermove', makePointer(81, coolX + 2, coolY, true, false));
+          s.input.emit('pointerdown', makePointer(82, coolX, coolY, true, true));
+        },
+        finalRelease: (s) => s.input.emit('pointerup', makePointer(82, coolX, coolY, true, false)),
+      },
+    ];
+
+    for (const c of interruptCases) {
+      win.localStorage.removeItem(META_SAVE_KEY);
+      win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+      });
+      scene.create();
+      const s = scene as unknown as SceneTestAccess;
+      const space = s.keysByCode.get(32) as unknown as KeyStubAccess;
+      expect(space.listenerCount('up'), `${c.label}: spaceKey up listener bound`).toBe(1);
+
+      s.bannerTimerMs = 0;
+      s.sim.ashers.length = 0;
+      s.sim.tide = 2;
+      s.sim.phase = 'combat';
+      s.sim.turret.throttleTier = 2;
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.92;
+      s.sim.turret.overheated = false;
+      scene.update(50, 50);
+      expect(s.onboardingFlow.isThermalRescueActive(), `${c.label}: rescue active`).toBe(true);
+
+      c.press(s, space);
+      let t = 100;
+      for (const dt of [50, 50, 50, 30]) {
+        s.sim.ashers.length = 0;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+        s.sim.turret.overheated = false;
+        scene.update(t, dt);
+        t += dt;
+      }
+      expect(s.onboardingFlow.isThermalRescueActive(), `${c.label}: still active at 180ms`).toBe(true);
+
+      c.interruptThenResume(s, space);
+      for (const dt of [50, 50]) {
+        s.sim.ashers.length = 0;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+        s.sim.turret.overheated = false;
+        scene.update(t, dt);
+        t += dt;
+      }
+      expect(
+        s.onboardingFlow.isThermalRescueActive(),
+        `${c.label}: 100ms post-interrupt must NOT falsely resolve rescue`,
+      ).toBe(true);
+
+      for (const dt of [50, 50, 50]) {
+        s.sim.ashers.length = 0;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+        s.sim.turret.overheated = false;
+        scene.update(t, dt);
+        t += dt;
+      }
+      c.finalRelease(s, space);
+      expect(s.onboardingFlow.isThermalRescueActive(), `${c.label}: 250ms post-resume resolves`).toBe(false);
+      s.events.emit('shutdown');
+      expect(space.listenerCount('up'), `${c.label}: spaceKey up listener cleaned up on shutdown`).toBe(0);
+    }
+
+    // --- Part C [P1-5]: Canvas2D (no fillTriangle) still renders onboarding banner, amber badge, chevrons, throttle bracket, touch tether & Step-3 focus rim ---
+    win.localStorage.removeItem(META_SAVE_KEY);
+    win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+    const c2dScene = new AshtideScene();
+    c2dScene.create();
+    const cs = c2dScene as unknown as SceneTestAccess & {
+      renderHud(): void;
+      renderOverlays(): void;
+      hudGfx: StubGfxView & { fillTriangle?: unknown; fillPathCalls: number; clear(): void };
+      overlayGfx: StubGfxView & { fillTriangle?: unknown; fillPathCalls: number; clear(): void };
+      onboardingStepTagLabel: { visible: boolean; text: string };
+      onboardingFlow: SceneTestAccess['onboardingFlow'] & {
+        recordAimMove(x: number, y: number): void;
+        recordHit(): void;
+        recordThrottleChange(): void;
+      };
+    };
+    // Simulate Canvas2D Graphics context lacking fillTriangle (shadow prototype method cleanly)
+    cs.hudGfx.fillTriangle = undefined;
+    cs.overlayGfx.fillTriangle = undefined;
+    cs.bannerTimerMs = 0;
+    cs.sim.phase = 'combat';
+
+    // Step 1 (road_aim): banner plate + amber step badge fillRects AND 2 chevron fillPath triangles
+    cs.hudGfx.clear();
+    cs.hudGfx.fillPathCalls = 0;
+    cs.renderHud();
+    expect(cs.onboardingStepTagLabel.visible).toBe(true);
+    expect(
+      cs.hudGfx.fillRects.some((r) => r.color === 0xf59e0b && r.w === 34 && r.h === 20),
+      'Canvas2D Step 1 MUST paint amber step badge pill behind dark #0b0e14 text',
+    ).toBe(true);
+    expect(
+      cs.hudGfx.fillPathCalls,
+      'Canvas2D Step 1 MUST paint both road_aim chevron triangles via fillPath fallback',
+    ).toBeGreaterThanOrEqual(2);
+
+    // Touch aim tether on Canvas2D: 4 diamond fillPath triangles + guide ticks
+    cs.input.emit('pointerdown', makePointer(91, 270, 500, true, true));
+    cs.hudGfx.clear();
+    cs.hudGfx.fillPathCalls = 0;
+    cs.renderHud();
+    expect(
+      cs.hudGfx.fillPathCalls,
+      'Canvas2D touch aim tether MUST paint contact diamond triangles via fillPath fallback',
+    ).toBeGreaterThanOrEqual(4);
+    cs.input.emit('pointerup', makePointer(91, 270, 500, true, false));
+
+    // Step 2 (throttle_bar): complete Step 1 (sweep aim + hit) -> amber badge + throttle highlight bracket + downward triangle fillPath
+    cs.onboardingFlow.recordAimMove(180, 420);
+    cs.onboardingFlow.recordAimMove(340, 420);
+    cs.onboardingFlow.recordHit();
+    cs.onboardingFlow.step(1500, 'combat', false);
+    expect(cs.onboardingFlow.getStep()).toBe('throttle_redline');
+    cs.hudGfx.clear();
+    cs.hudGfx.fillPathCalls = 0;
+    cs.renderHud();
+    expect(
+      cs.hudGfx.fillRects.some((r) => r.color === 0xf59e0b && r.w === 34 && r.h === 20),
+      'Canvas2D Step 2 MUST paint amber step badge pill',
+    ).toBe(true);
+    expect(cs.hudGfx.fillPathCalls, 'Canvas2D Step 2 MUST paint throttle downward indicator triangle').toBeGreaterThanOrEqual(1);
+
+    // Step 3 (upgrade_cards): overlayGfx MUST paint Step-3 banner + badge + card focus rim without fillTriangle
+    cs.onboardingFlow.recordThrottleChange();
+    cs.onboardingFlow.step(1500, 'combat', false);
+    expect(cs.onboardingFlow.getStep()).toBe('pick_card');
+    cs.sim.phase = 'upgrade';
+    (cs.sim as unknown as { upgradeChoices: unknown[] }).upgradeChoices = rollUpgradeChoices(
+      cs.sim as unknown as Parameters<typeof rollUpgradeChoices>[0],
+      3,
+    );
+    cs.enterUpgradePhase();
+    cs.overlayGfx.clear();
+    cs.renderOverlays();
+    expect(
+      cs.overlayGfx.fillRects.some((r) => r.color === 0xf59e0b && r.w === 34 && r.h === 20),
+      'Canvas2D Step 3 overlay MUST paint amber step badge pill behind 3/3 text',
+    ).toBe(true);
+    expect(
+      cs.overlayGfx.fillRects.some((r) => r.w === 452 && r.h === 2),
+      'Canvas2D Step 3 overlay MUST paint upgrade card focus rim (UPGRADE_CARD_W + 8 = 452)',
+    ).toBe(true);
+    cs.events.emit('shutdown');
+  });
 });
