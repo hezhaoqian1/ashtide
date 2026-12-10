@@ -109,12 +109,12 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     }
   });
 
-  it('#25 chassis-slag-bleed-cooler pauses cooling while firing & first 0.25s, blocks 0-heat AFK & overheat, caps band <= 36 DPS, and slows inside 190u band', () => {
+  it('#25 chassis-slag-bleed-cooler reduces cooling while firing & first 0.15s, blocks 0-heat AFK & overheat, caps band <= 64 DPS, and slows inside 280u band', () => {
     const s = makeSim(350101, { coolRate: 24, heatPerShot: 10, fireRate: 2 });
     expect(applyUpgradeCard(s, 'chassis-slag-bleed-cooler')).toBe(true);
     const inside = makeAsher({ id: 101, y: DEFENSE_LINE_Y - 100, hp: 500, maxHp: 500, speed: 60, vy: 60, armor: 0 });
     const heavy = makeAsher({ id: 102, x: TURRET_X + 40, y: DEFENSE_LINE_Y - 100, hp: 500, maxHp: 500, speed: 60, vy: 60, armor: 100, kbResist: 0.6, hardness: 0.7 });
-    const outside = makeAsher({ id: 103, y: DEFENSE_LINE_Y - 220, hp: 500, maxHp: 500, speed: 60, vy: 60 });
+    const outside = makeAsher({ id: 103, y: DEFENSE_LINE_Y - 260, hp: 500, maxHp: 500, speed: 60, vy: 60 });
     s.ashers.push(inside, heavy, outside);
 
     // 1. AFK 0-heat guard: 0 heat + cease-fire 30 ticks -> ZERO burn & ZERO slow
@@ -122,41 +122,41 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     for (let t = 0; t < 30; t += 1) stepSim(s, { aimX: TURRET_X, aimY: 100, holdFire: false });
     expect(inside.hp).toBe(500); expect(s.expansionMods?.slagBleedActive).toBe(false); expect(inside.y - yBeforeAfk).toBeCloseTo(30, 1);
 
-    // 2. Active firing & first 14 ticks (0..13) of post-recovery cease-fire reduce passive cooling to 0.45x
-    inside.y = DEFENSE_LINE_Y - 100; heavy.y = DEFENSE_LINE_Y - 100; outside.y = DEFENSE_LINE_Y - 220;
+    // 2. Active firing & first 8 ticks (0..7) of post-recovery cease-fire reduce passive cooling to 0.85x
+    inside.y = DEFENSE_LINE_Y - 100; heavy.y = DEFENSE_LINE_Y - 100; outside.y = DEFENSE_LINE_Y - 260;
     s.turret.heat = 40; s.turret.fireCooldown = 10;
     stepSim(s, { aimX: TURRET_X, aimY: 100, holdFire: true });
-    expect(s.turret.heat).toBeCloseTo(40 - 24 * 0.45 / 60, 4); expect(s.expansionMods?.slagBleedCeaseTicks).toBe(0);
+    expect(s.turret.heat).toBeCloseTo(40 - 24 * 0.85 / 60, 4); expect(s.expansionMods?.slagBleedCeaseTicks).toBe(0);
     s.turret.fireCooldown = 0; s.turret.heat = 40;
-    for (let t = 0; t < 14; t += 1) { inside.y = DEFENSE_LINE_Y - 100; stepSim(s, { aimX: TURRET_X, aimY: 100, holdFire: false }); }
-    expect(s.turret.heat).toBeCloseTo(40 - (24 * 0.45 / 60) * 14, 3); expect(s.expansionMods?.slagBleedActive).toBe(false); expect(inside.hp).toBe(500);
+    for (let t = 0; t < 8; t += 1) { inside.y = DEFENSE_LINE_Y - 100; stepSim(s, { aimX: TURRET_X, aimY: 100, holdFire: false }); }
+    expect(s.turret.heat).toBeCloseTo(40 - (24 * 0.85 / 60) * 8, 3); expect(s.expansionMods?.slagBleedActive).toBe(false); expect(inside.hp).toBe(500);
 
-    // 3. Tick 15 (>= 0.25s) boosts cooling to 1.25x, deploys band, damages & slows inside (heavy resists part), skips outside
-    const insideY0 = DEFENSE_LINE_Y - 100; const heavyY0 = DEFENSE_LINE_Y - 100; const outsideY0 = DEFENSE_LINE_Y - 220;
+    // 3. Tick 9 (>= 0.15s) boosts cooling to 1.85x, deploys band, damages & slows inside (heavy resists part), skips outside
+    const insideY0 = DEFENSE_LINE_Y - 100; const heavyY0 = DEFENSE_LINE_Y - 100; const outsideY0 = DEFENSE_LINE_Y - 260;
     inside.y = insideY0; heavy.y = heavyY0; outside.y = outsideY0;
     const heatBeforeBand = s.turret.heat;
     stepSim(s, { aimX: TURRET_X, aimY: 100, holdFire: false });
-    expect(heatBeforeBand - s.turret.heat).toBeCloseTo(24 * 1.25 / 60, 4); expect(s.expansionMods?.slagBleedActive).toBe(true);
-    expect(s.expansionMods?.slagBleedHeatRatio).toBeGreaterThan(0); expect(s.expansionMods?.slagBleedCurrentDps).toBeCloseTo(24 * 1.25 * 1.5, 2);
+    expect(heatBeforeBand - s.turret.heat).toBeCloseTo(24 * 1.85 / 60, 4); expect(s.expansionMods?.slagBleedActive).toBe(true);
+    expect(s.expansionMods?.slagBleedHeatRatio).toBeGreaterThan(0); expect(s.expansionMods?.slagBleedCurrentDps).toBeCloseTo(64, 2);
     expect(inside.hp).toBeLessThan(500); expect(outside.hp).toBe(500);
     const softStep = inside.y - insideY0; const heavyStep = heavy.y - heavyY0; const outStep = outside.y - outsideY0;
-    expect(softStep).toBeCloseTo(60 * 0.72 / 60, 3); expect(heavyStep).toBeGreaterThan(softStep); expect(heavyStep).toBeLessThan(outStep);
+    expect(softStep).toBeCloseTo(60 * 0.68 / 60, 3); expect(heavyStep).toBeGreaterThan(softStep); expect(heavyStep).toBeLessThan(outStep);
 
     // 4. Overheated guard: no heat band while overheated
     const hpPreOh = inside.hp; s.turret.overheated = true; s.turret.heat = 80;
     for (let t = 0; t < 20; t += 1) { inside.y = DEFENSE_LINE_Y - 100; stepSim(s, { aimX: TURRET_X, aimY: 100, holdFire: false }); }
     expect(s.expansionMods?.slagBleedActive).toBe(false); expect(inside.hp).toBe(hpPreOh);
 
-    // 5. Hard cap <= 52 DPS (0 tuningDamageBonus) even with 5x tuning-cooling-fins and extreme coolRate
+    // 5. Hard cap <= 64 DPS (0 tuningDamageBonus) even with 5x tuning-cooling-fins and extreme coolRate
     const capped = makeSim(350102, { coolRate: 120, maxHeat: 500 });
     expect(applyUpgradeCard(capped, 'chassis-slag-bleed-cooler')).toBe(true);
     for (let k = 0; k < 5; k += 1) applyFieldTuning(capped, 'tuning-cooling-fins');
     const dummy = makeAsher({ id: 110, y: DEFENSE_LINE_Y - 80, hp: 5000, maxHp: 5000 });
     capped.ashers.push(dummy); capped.turret.heat = 400;
-    for (let t = 0; t < 14; t += 1) stepSim(capped, { aimX: TURRET_X, aimY: 100, holdFire: false });
+    for (let t = 0; t < 8; t += 1) stepSim(capped, { aimX: TURRET_X, aimY: 100, holdFire: false });
     const hpStart = dummy.hp;
     for (let t = 0; t < 60; t += 1) stepSim(capped, { aimX: TURRET_X, aimY: 100, holdFire: false });
-    expect(capped.expansionMods?.slagBleedCurrentDps).toBe(52); expect(hpStart - dummy.hp).toBeCloseTo(52, 1);
+    expect(capped.expansionMods?.slagBleedCurrentDps).toBe(64); expect(hpStart - dummy.hp).toBeCloseTo(64, 1);
   });
 
   it('#32 chassis-choke-bore-sabot converges spread/heatSpread to 0.15x, boosts speed 1.4x & pierce +2, extends mawbore range to 345px (460u), with 0.86x rate & 1.24x heat', () => {
@@ -535,12 +535,12 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     s.ashers.push(inside);
     s.turret.heat = 30; s.turret.fireCooldown = 0;
     stepSim(s, { aimX: TURRET_X, aimY: 100, holdFire: true });
-    expect(s.turret.heat).toBeCloseTo(45 - 24 * 0.45 / 60, 4);
+    expect(s.turret.heat).toBeCloseTo(45 - 24 * 0.85 / 60, 4);
     for (let t = 0; t < 45; t += 1) stepSim(s, { aimX: TURRET_X, aimY: 100, holdFire: false });
     expect(s.turret.fireCooldown).toBeGreaterThan(0.1);
     expect(s.expansionMods?.slagBleedCeaseTicks).toBe(0);
     expect(s.expansionMods?.slagBleedActive).toBe(false);
-    expect(s.turret.heat).toBeCloseTo(45 - (24 * 0.45 / 60) * 46, 3);
+    expect(s.turret.heat).toBeCloseTo(45 - (24 * 0.85 / 60) * 46, 3);
     expect(inside.hp).toBe(500);
     for (let t = 0; t < 30; t += 1) stepSim(s, { aimX: TURRET_X, aimY: 100, holdFire: false });
     expect(s.expansionMods?.slagBleedActive).toBe(true);
@@ -604,7 +604,7 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
       'chassis-redline-governor', 'chassis-cold-bore-chamber',
     ]);
     const eff25 = BATCH3B_CARD_BY_ID['chassis-slag-bleed-cooler']!.ruleHook.effects[0]!;
-    expect(eff25.kind === 'slag_bleed_heat_band' && eff25.maxBandDps).toBe(52);
+    expect(eff25.kind === 'slag_bleed_heat_band' && eff25.maxBandDps).toBe(64);
 
     // [R76-D5] #25 slow lingers (12 ticks) across next tick into projectile clean-target bonus & burn-kill contagion
     const lingerSim = makeSim(360114, { damage: 100, coolRate: 24, heatPerShot: 0, projectileSpeed: 3000 }, 5);
@@ -1102,15 +1102,15 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     expect(secondNb.snareTicksLeft ?? 0).toBeLessThanOrEqual(120);
   });
 
-  it('[Q10A · D2] #25 rescues cooling/band (0.45x firing/delay cool, 1.25x band cool, 1.50x up to 52*tuningMult 点/秒, 240u depth, 0.72x slow)', () => {
+  it('[Q10A · D2] #25 rescues cooling/band (0.85x firing/delay cool, 1.85x band cool, 1.50x up to 64*tuningMult 点/秒, 280u depth, 0.68x slow)', () => {
     const card25 = BATCH3B_CARD_BY_ID['chassis-slag-bleed-cooler']!;
     const eff25 = card25.ruleHook.effects[0]!;
     expect(eff25.kind).toBe('slag_bleed_heat_band');
     if (eff25.kind === 'slag_bleed_heat_band') {
       expect(eff25.dpsPerCoolRate).toBe(1.5);
-      expect(eff25.maxBandDps).toBe(52);
-      expect(eff25.bandDepthRoadUnits).toBe(240);
-      expect(eff25.slowSpeedMultiplier).toBe(0.72);
+      expect(eff25.maxBandDps).toBe(64);
+      expect(eff25.bandDepthRoadUnits).toBe(280);
+      expect(eff25.slowSpeedMultiplier).toBe(0.68);
     }
     const meta25 = getCardVisualMeta(card25.id)!;
     expect(meta25.detailSummary).toContain('点/秒');
@@ -1122,29 +1122,29 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     const tuningMult = 1 + s.cardMods.tuningDamageBonus;
     expect(tuningMult).toBeGreaterThan(1);
 
-    // At 170px from defense line (inside 240u=180px, outside old 190u=142.5px)
+    // At 170px from defense line (inside 280u=210px, outside old 190u=142.5px)
     const deepIn = makeAsher({ id: 12501, x: TURRET_X, y: DEFENSE_LINE_Y - 170, hp: 500, maxHp: 500, speed: 60, vy: 60 });
     s.ashers.push(deepIn);
 
-    // While firing/rechambering/delay, passive cooling runs at 0.45x (NOT 0x)
+    // While firing/rechambering/delay, passive cooling runs at 0.85x (NOT 0x)
     s.turret.heat = 40; s.turret.fireCooldown = 10;
     stepSim(s, { aimX: TURRET_X, aimY: 100, holdFire: true });
-    expect(40 - s.turret.heat).toBeCloseTo(20 * 0.45 / 60, 4);
+    expect(40 - s.turret.heat).toBeCloseTo(20 * 0.85 / 60, 4);
 
-    // After 14 delay ticks (ceaseTicks=14), still 0.45x cooling & inactive band; tick 15 activates band at 1.25x cooling
+    // After 8 delay ticks (ceaseTicks=8), still 0.85x cooling & inactive band; tick 9 activates band at 1.85x cooling
     s.turret.fireCooldown = 0; s.turret.heat = 40;
-    for (let t = 0; t < 14; t += 1) { deepIn.y = DEFENSE_LINE_Y - 170; stepSim(s, { aimX: TURRET_X, aimY: 100, holdFire: false }); }
+    for (let t = 0; t < 8; t += 1) { deepIn.y = DEFENSE_LINE_Y - 170; stepSim(s, { aimX: TURRET_X, aimY: 100, holdFire: false }); }
     expect(s.expansionMods?.slagBleedActive).toBe(false);
-    expect(40 - s.turret.heat).toBeCloseTo((20 * 0.45 / 60) * 14, 3);
+    expect(40 - s.turret.heat).toBeCloseTo((20 * 0.85 / 60) * 8, 3);
 
-    const heatBefore15 = s.turret.heat;
+    const heatBefore9 = s.turret.heat;
     deepIn.y = DEFENSE_LINE_Y - 170;
     stepSim(s, { aimX: TURRET_X, aimY: 100, holdFire: false });
     expect(s.expansionMods?.slagBleedActive).toBe(true);
-    expect(heatBefore15 - s.turret.heat).toBeCloseTo(20 * 1.25 / 60, 4);
-    expect(s.expansionMods?.slagBleedCurrentDps).toBeCloseTo(20 * 1.25 * 1.5 * tuningMult, 2);
+    expect(heatBefore9 - s.turret.heat).toBeCloseTo(20 * 1.85 / 60, 4);
+    expect(s.expansionMods?.slagBleedCurrentDps).toBeCloseTo(20 * 1.85 * 1.5 * tuningMult, 2);
     expect(deepIn.hp).toBeLessThan(500);
-    expect(deepIn.y - (DEFENSE_LINE_Y - 170)).toBeCloseTo(60 * 0.72 / 60, 3);
+    expect(deepIn.y - (DEFENSE_LINE_Y - 170)).toBeCloseTo(60 * 0.68 / 60, 3);
 
     // Cap scales by tuningDamageBonus (maxBandDps * tuningMult)
     const capS = makeSim(102502, { coolRate: 120, maxHeat: 500 }, 5);
@@ -1152,8 +1152,8 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     applyFieldTuning(capS, 'tuning-barrel-rifling');
     const capMult = 1 + capS.cardMods.tuningDamageBonus;
     capS.turret.heat = 400;
-    for (let t = 0; t < 15; t += 1) stepSim(capS, { aimX: TURRET_X, aimY: 100, holdFire: false });
-    expect(capS.expansionMods?.slagBleedCurrentDps).toBeCloseTo(52 * capMult, 2);
+    for (let t = 0; t < 9; t += 1) stepSim(capS, { aimX: TURRET_X, aimY: 100, holdFire: false });
+    expect(capS.expansionMods?.slagBleedCurrentDps).toBeCloseTo(64 * capMult, 2);
   });
 
   it('[Q10A · D4] #16 + #53 voluntary overheat self-burn saves to 1 HP without clearing overheat/heat or granting invuln/fire-rate boost', () => {
@@ -1386,5 +1386,85 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     expect(getCardVisualMeta(card36.id)!.detailSummary).toContain('10 点/秒');
     expect(card57.ruleHook.ruleChangeSummary).toContain('18 点/秒');
     expect(getCardVisualMeta(card57.id)!.detailSummary).toContain('18 点/秒');
+  });
+
+  it('[Q10C · R88-D4] buildSimDraftContext resolves staged BATCH3A/BATCH3B owned cards into ctx.catalog on partial pools', () => {
+    // 1. Owning staged #25 (Batch 3B) blocks conflicting base #04 chassis-overheat-blast even when pool ONLY contains #04
+    const only04: readonly AnyUpgradeCardDef[] = [CARD_BY_ID['chassis-overheat-blast']!];
+    const s25 = makeRealTurret(108801, 'ridgebreaker', 5, 5000);
+    expect(applyUpgradeCard(s25, 'chassis-slag-bleed-cooler', FULL_POOL_WITH_3B)).toBe(true);
+    expect(countEligibleUpgrades(s25, only04)).toBe(0);
+    expect(rollUpgradeChoices(s25, 3, only04)).toEqual([]);
+    expect(applyUpgradeCard(s25, 'chassis-overheat-blast', only04)).toBe(false);
+
+    // 2. Owning staged #26 (Batch 3A) blocks conflicting base #07 chassis-cold-bore-chamber even when pool ONLY contains #07
+    const only07: readonly AnyUpgradeCardDef[] = [CARD_BY_ID['chassis-cold-bore-chamber']!];
+    const s26 = makeRealTurret(108802, 'ridgebreaker', 5, 5000);
+    const poolWith3A: readonly AnyUpgradeCardDef[] = [...ALL_UPGRADE_CARDS, ...BATCH3A_EXPANSION_CARDS];
+    expect(applyUpgradeCard(s26, 'chassis-cryo-inversion-core', poolWith3A)).toBe(true);
+    expect(countEligibleUpgrades(s26, only07)).toBe(0);
+    expect(rollUpgradeChoices(s26, 3, only07)).toEqual([]);
+    expect(applyUpgradeCard(s26, 'chassis-cold-bore-chamber', only07)).toBe(false);
+
+    // 3. Owning staged #32 (Batch 3B) blocks conflicting base #08 chassis-charge-capacitor on partial pool [card08]
+    const only08: readonly AnyUpgradeCardDef[] = [CARD_BY_ID['chassis-charge-capacitor']!];
+    const s32 = makeRealTurret(108803, 'mawbore', 5, 5000);
+    expect(applyUpgradeCard(s32, 'chassis-choke-bore-sabot', FULL_POOL_WITH_3B)).toBe(true);
+    expect(countEligibleUpgrades(s32, only08)).toBe(0);
+    expect(rollUpgradeChoices(s32, 3, only08)).toEqual([]);
+    expect(applyUpgradeCard(s32, 'chassis-charge-capacitor', only08)).toBe(false);
+  });
+
+  it('[Q10C · #25 Final Rescue] raises #25 cooling to 0.85x/1.85x, syncs #45 slag-slow fallback to 0.68, and enforces #25 copy bounds', () => {
+    const s = makeSim(109901, { coolRate: 20, heatPerShot: 0, fireRate: 2 }, 5);
+    expect(applyUpgradeCard(s, 'chassis-slag-bleed-cooler')).toBe(true);
+    s.turret.heat = 40; s.turret.fireCooldown = 10;
+    stepSim(s, { aimX: TURRET_X, aimY: 100, holdFire: true });
+    expect(40 - s.turret.heat).toBeCloseTo(20 * 0.85 / 60, 4);
+
+    s.turret.fireCooldown = 0; s.turret.heat = 40;
+    for (let t = 0; t < 8; t += 1) stepSim(s, { aimX: TURRET_X, aimY: 100, holdFire: false });
+    expect(40 - s.turret.heat).toBeCloseTo((20 * 0.85 / 60) * 8, 3);
+    expect(s.expansionMods?.slagBleedActive).toBe(false);
+
+    const heatPreBand = s.turret.heat;
+    stepSim(s, { aimX: TURRET_X, aimY: 100, holdFire: false });
+    expect(heatPreBand - s.turret.heat).toBeCloseTo(20 * 1.85 / 60, 4);
+    expect(s.expansionMods?.slagBleedActive).toBe(true);
+    expect(s.expansionMods?.slagBleedCurrentDps).toBeCloseTo(20 * 1.85 * 1.5, 2);
+
+    // #45 contagion fallback when dead carrier lacks explicit slagBleedSlowSpeedMult uses SLAG_BLEED_CFG.slowSpeedMultiplier (0.68)
+    const cSim = makeSim(109902, { damage: 100, pierce: 0, projectileSpeed: 12_000 }, 3);
+    expect(applyUpgradeCard(cSim, 'ballistics-gravity-tether')).toBe(true);
+    expect(applyUpgradeCard(cSim, 'ballistics-slag-contagion')).toBe(true);
+    const deadCarrier = makeAsher({ id: 9901, x: TURRET_X, y: 740, hp: 20, maxHp: 100, slagBleedSlowTicksLeft: 16 });
+    const neighbor = makeAsher({ id: 9902, x: TURRET_X + 34, y: 740, hp: 500, maxHp: 500 });
+    cSim.ashers.push(deadCarrier, neighbor);
+    stepSim(cSim, { aimX: TURRET_X, aimY: 740, holdFire: true });
+    expect(neighbor.slagBleedSlowTicksLeft ?? 0).toBeGreaterThanOrEqual(12);
+    expect(neighbor.slagBleedSlowSpeedMult).toBeCloseTo(0.68, 4);
+
+    // #25 copy invariants + docs/CARDS.md sync
+    const card25 = BATCH3B_CARD_BY_ID['chassis-slag-bleed-cooler']!;
+    const meta25 = getCardVisualMeta(card25.id)!;
+    const devCopyRe = /\b(?:Batch\s*\d|Commit|Q\d|R\d+|DPS|tick|ticks|px|u\b|cooldown|multiplier|ratio|heatRatio)\b/i;
+    expect(card25.oneLiner.length).toBeLessThanOrEqual(28);
+    expect(card25.ruleHook.ruleChangeSummary.length).toBeLessThanOrEqual(192);
+    expect(meta25.detailSummary.length).toBeLessThanOrEqual(165);
+    expect(card25.oneLiner).toContain('85%');
+    expect(card25.ruleHook.ruleChangeSummary).toContain('85%');
+    expect(card25.ruleHook.ruleChangeSummary).toContain('185%');
+    expect(meta25.detailSummary).toContain('85%');
+    expect(meta25.detailSummary).toContain('185%');
+    expect(devCopyRe.test(card25.oneLiner)).toBe(false);
+    expect(devCopyRe.test(card25.ruleHook.ruleChangeSummary)).toBe(false);
+    expect(devCopyRe.test(meta25.detailSummary)).toBe(false);
+    const doc = readFileSync(resolve(process.cwd(), 'docs/CARDS.md'), 'utf8');
+    const sec25 = doc.slice(doc.indexOf('#### #25 `chassis-slag-bleed-cooler`'), doc.indexOf('#### #26'));
+    expect(sec25).toContain('85%');
+    expect(sec25).toContain('185%');
+    expect(/(?<!\d)45%/.test(sec25)).toBe(true); // 45% armorShred
+    expect(sec25).not.toContain('125%');
+    expect(sec25).not.toContain('145%');
   });
 });
