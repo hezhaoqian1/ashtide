@@ -1,5 +1,5 @@
 import { CARD_BY_ID } from '../data/cards.ts';
-import { BATCH3A_CARD_BY_ID, BATCH3B_CARD_BY_ID, EXPANSION_CARD_BY_ID, type ExpansionCardEffect } from '../data/cardsExpansion.ts';
+import { BATCH3A_CARD_BY_ID, BATCH3B_CARD_BY_ID, BATCH4B2_CARD_BY_ID, EXPANSION_CARD_BY_ID, type AllExpansionCardEffect, type ExpansionCardEffect, type StagedBatch4B2CardEffect } from '../data/cardsExpansion.ts';
 import { TIDEBRINGER_BY_ID } from '../data/tidebringers.ts';
 import {
   BLADE_MAX_FLANK_ARC,
@@ -356,7 +356,9 @@ export const EXPANSION_IMPLEMENTED_EFFECT_KIND_LIST = [
   'slag_contagion_spread',
   'shred_resonance_arc',
   'emergency_bulkhead_last_stand',
-] as const satisfies readonly ExpansionCardEffect['kind'][];
+  'thermal_sink_tower_deploy',
+  'gravity_barricade_rig',
+] as const satisfies readonly AllExpansionCardEffect['kind'][];
 
 const EXPANSION_IMPLEMENTED_EFFECT_KINDS: ReadonlySet<string> = new Set(
   EXPANSION_IMPLEMENTED_EFFECT_KIND_LIST,
@@ -364,7 +366,7 @@ const EXPANSION_IMPLEMENTED_EFFECT_KINDS: ReadonlySet<string> = new Set(
 
 export function isImplementedExpansionEffect(
   effect: { readonly kind: string },
-): effect is ExpansionCardEffect {
+): effect is AllExpansionCardEffect {
   return EXPANSION_IMPLEMENTED_EFFECT_KINDS.has(effect.kind);
 }
 
@@ -391,7 +393,9 @@ export type ExpansionDamageSource =
   | 'trench_spike'
   | 'slag_bleed'
   | 'slag_contagion'
-  | 'shred_resonance';
+  | 'shred_resonance'
+  | 'thermal_sink_aura'
+  | 'gravity_barricade_blast';
 
 export interface ExpansionDamageParams {
   readonly rawDamage: number;
@@ -551,6 +555,25 @@ const CHOKE_BORE_CFG = readBatch3BEffect('chassis-choke-bore-sabot', 'choke_bore
 const CONTAGION_CFG = readBatch3BEffect('ballistics-slag-contagion', 'slag_contagion_spread');
 const SHRED_RES_CFG = readBatch3BEffect('ballistics-shred-resonance', 'shred_resonance_arc');
 const BULKHEAD_CFG = readBatch3BEffect('survival-emergency-bulkhead', 'emergency_bulkhead_last_stand');
+function readBatch4B2Effect<K extends StagedBatch4B2CardEffect['kind']>(cardId: string, kind: K): Extract<StagedBatch4B2CardEffect, { readonly kind: K }> {
+  const eff = BATCH4B2_CARD_BY_ID[cardId]?.ruleHook.effects[0];
+  if (eff === undefined || eff.kind !== kind) throw new Error(`Missing Batch 4B-2 config ${cardId}/${kind}`);
+  return eff as Extract<StagedBatch4B2CardEffect, { readonly kind: K }>;
+}
+const THERMAL_SINK_CFG = readBatch4B2Effect('chassis-thermal-sink-tower', 'thermal_sink_tower_deploy');
+const GRAVITY_BARRICADE_CFG = readBatch4B2Effect('tide-gravity-barricade-rig', 'gravity_barricade_rig');
+const THERMAL_SINK_RADIUS_PX = 16;
+const THERMAL_SINK_PULSE_INTERVAL_TICKS = 15;
+const THERMAL_SINK_MIN_Y = 180;
+const THERMAL_SINK_MAX_Y = 740;
+const THERMAL_SINK_EDGE_INSET_PX = 34;
+const GRAVITY_BARRICADE_LEFT_X = 185;
+const GRAVITY_BARRICADE_RIGHT_X = 355;
+const GRAVITY_BARRICADE_Y = 480;
+const GRAVITY_BARRICADE_PERSIST_TICKS = 999_999;
+const GRAVITY_BARRICADE_CHEW_INTERVAL_TICKS = 30;
+const GRAVITY_BARRICADE_CHEW_PAD_PX = 4;
+const thermalSinkTargetsScratch: Asher[] = [];
 const slagBleedTargetsScratch: Asher[] = [];
 const scorchBurnTargetsScratch: Asher[] = [];
 const shredArcTargetsScratch: Asher[] = [];
@@ -1147,6 +1170,7 @@ function testSegmentCircle(
 function evictOldestNonPermanentDeployable(
   deployables: DeployableEntity[],
   kindFilter?: DeployableKind,
+  excludeKind?: DeployableKind,
 ): boolean {
   let bestIdx = -1;
   let bestTick = Number.POSITIVE_INFINITY;
@@ -1157,6 +1181,9 @@ function evictOldestNonPermanentDeployable(
       continue;
     }
     if (kindFilter !== undefined && d.kind !== kindFilter) {
+      continue;
+    }
+    if (excludeKind !== undefined && d.kind === excludeKind) {
       continue;
     }
     if (
@@ -1249,7 +1276,7 @@ export function ensureShoulderAutocannons(
 
 export function applyExpansionCardEffect(
   state: SimState,
-  effect: ExpansionCardEffect,
+  effect: AllExpansionCardEffect,
 ): void {
   const cm = state.cardMods;
   const em = getOrCreateExpansionMods(state);
@@ -2128,6 +2155,49 @@ export function applyExpansionCardEffect(
       break;
     }
 
+    case 'thermal_sink_tower_deploy': {
+      em.hasThermalSinkTower = true;
+      em.thermalSinkHeatThresholdRatio = round4(clamp(sanitizeFinite(effect.heatThresholdRatio, THERMAL_SINK_CFG.heatThresholdRatio, 0.1, 1), 0.1, 1));
+      em.thermalSinkCooldownResetTicks = Math.max(1, Math.round(sanitizeFinite(effect.cooldownSec, THERMAL_SINK_CFG.cooldownSec, 0.1, 120) * TICK_RATE));
+      em.thermalSinkCooldownTicks = 0;
+      em.thermalSinkDeployDistanceRoadUnits = round2(sanitizeFinite(effect.deployDistanceRoadUnits, THERMAL_SINK_CFG.deployDistanceRoadUnits, 10, 5_000));
+      em.thermalSinkLifetimeTicks = Math.max(1, Math.round(sanitizeFinite(effect.lifetimeSec, THERMAL_SINK_CFG.lifetimeSec, 0.5, 300) * TICK_RATE));
+      em.thermalSinkMaxActiveTowers = Math.max(1, Math.min(MAX_DEPLOYABLES, Math.trunc(sanitizeFinite(effect.maxActiveTowers, THERMAL_SINK_CFG.maxActiveTowers, 1, MAX_DEPLOYABLES))));
+      em.thermalSinkBonusCoolPerSecPerTower = round4(sanitizeFinite(effect.bonusCoolPerSecPerTower, THERMAL_SINK_CFG.bonusCoolPerSecPerTower, 0, 1_000));
+      em.thermalSinkAuraRadiusRoadUnits = round2(sanitizeFinite(effect.auraRadiusRoadUnits, THERMAL_SINK_CFG.auraRadiusRoadUnits, 1, 10_000));
+      em.thermalSinkAuraDps = round2(sanitizeFinite(effect.auraDps, THERMAL_SINK_CFG.auraDps, 0, 1_000_000));
+      em.thermalSinkAuraArmorShred = round4(clamp(sanitizeFinite(effect.auraArmorShred, THERMAL_SINK_CFG.auraArmorShred, 0, 1), 0, 1));
+      const spec = state.turret.spec;
+      const prevMaxHeat = sanitizeFinite(spec.maxHeat, DEFAULT_TURRET_SPEC.maxHeat, 1, 1_000_000);
+      const maxHeatMult = round4(clamp(sanitizeFinite(effect.maxHeatMultiplier, THERMAL_SINK_CFG.maxHeatMultiplier, 0.1, 10), 0.1, 10));
+      const nextMaxHeat = Math.max(1, round4(prevMaxHeat * maxHeatMult));
+      state.turret.spec = { ...spec, maxHeat: nextMaxHeat };
+      if (state.turret.heat > nextMaxHeat) {
+        state.turret.heat = nextMaxHeat;
+      }
+      break;
+    }
+
+    case 'gravity_barricade_rig': {
+      em.hasGravityBarricadeRig = true;
+      em.gravityBarricadeEnemyVitalityMult = round4(clamp(sanitizeFinite(effect.enemyVitalityMultiplier, GRAVITY_BARRICADE_CFG.enemyVitalityMultiplier, 0.1, 10), 0.1, 10));
+      em.gravityBarricadeMaxHp = round2(sanitizeFinite(effect.barricadeHp, GRAVITY_BARRICADE_CFG.barricadeHp, 1, 1_000_000));
+      em.gravityBarricadeRadiusPx = round2(sanitizeFinite(effect.barricadeRadiusPx, GRAVITY_BARRICADE_CFG.barricadeRadiusPx, 4, 200));
+      em.gravityBarricadeSlowRadiusRoadUnits = round2(sanitizeFinite(effect.slowRadiusRoadUnits, GRAVITY_BARRICADE_CFG.slowRadiusRoadUnits, 1, 10_000));
+      em.gravityBarricadeSlowSpeedMult = round4(clamp(sanitizeFinite(effect.slowSpeedMultiplier, GRAVITY_BARRICADE_CFG.slowSpeedMultiplier, 0.05, 1), 0.05, 1));
+      em.gravityBarricadePullSpeedPxPerSec = round2(sanitizeFinite(effect.pullSpeedPxPerSec, GRAVITY_BARRICADE_CFG.pullSpeedPxPerSec, 0, 2_000));
+      em.gravityBarricadeBlastRadiusRoadUnits = round2(sanitizeFinite(effect.blastRadiusRoadUnits, GRAVITY_BARRICADE_CFG.blastRadiusRoadUnits, 1, 10_000));
+      em.gravityBarricadeBlastDamage = round2(sanitizeFinite(effect.blastDamage, GRAVITY_BARRICADE_CFG.blastDamage, 0, 1_000_000));
+      em.gravityBarricadeBlastArmorShred = round4(clamp(sanitizeFinite(effect.blastArmorShred, GRAVITY_BARRICADE_CFG.blastArmorShred, 0, 1), 0, 1));
+      em.gravityBarricadeRebuildTicks = Math.max(1, Math.round(sanitizeFinite(effect.rebuildSec, GRAVITY_BARRICADE_CFG.rebuildSec, 0.5, 300) * TICK_RATE));
+      em.gravityBarricadeLeftRebuildTicks = 0;
+      em.gravityBarricadeRightRebuildTicks = 0;
+      if (state.phase === 'combat') {
+        ensureGravityBarricades(state);
+      }
+      break;
+    }
+
     default: {
       const _exhaustive: never = effect;
       void _exhaustive;
@@ -2249,6 +2319,7 @@ export function onBeginTideExpansion(state: SimState, events: SimEvent[]): void 
   resetBatch2BCombatState(em, true);
   resetBatch3ACombatState(state, em, true, events);
   resetBatch3BCombatState(em, true);
+  resetBatch4B2CombatState(state, em, true, events);
 }
 
 export function onLeaveCombatExpansion(state: SimState): void {
@@ -2331,6 +2402,7 @@ export function onLeaveCombatExpansion(state: SimState): void {
   resetBatch2BCombatState(em, false);
   resetBatch3ACombatState(state, em, false);
   resetBatch3BCombatState(em, false);
+  resetBatch4B2CombatState(state, em, false);
 }
 
 export function onEnterOverheatExpansion(state: SimState): void {
@@ -2502,6 +2574,9 @@ export function stepExpansionTickTimers(state: SimState): void {
     }
   }
   if (em.hasShredResonance === true && (em.shredResonanceCooldownTicks ?? 0) > 0) em.shredResonanceCooldownTicks = Math.max(0, Math.trunc(em.shredResonanceCooldownTicks!) - 1);
+  if (em.hasThermalSinkTower === true && (em.thermalSinkCooldownTicks ?? 0) > 0) {
+    em.thermalSinkCooldownTicks = Math.max(0, Math.trunc(em.thermalSinkCooldownTicks!) - 1);
+  }
 
   if (state.phase !== 'combat') {
     return;
@@ -2585,6 +2660,11 @@ export function stepExpansionTickTimers(state: SimState): void {
       const nextSlagSlow = Math.max(0, Math.trunc(a.slagBleedSlowTicksLeft!) - 1);
       a.slagBleedSlowTicksLeft = nextSlagSlow;
       if (nextSlagSlow <= 0) a.slagBleedSlowSpeedMult = 1;
+    }
+    if ((a.barricadeSlowTicksLeft ?? 0) > 0) {
+      const nextBarSlow = Math.max(0, Math.trunc(a.barricadeSlowTicksLeft!) - 1);
+      a.barricadeSlowTicksLeft = nextBarSlow;
+      if (nextBarSlow <= 0) a.barricadeSlowSpeedMult = 1;
     }
     if ((a.shredResonanceTicksLeft ?? 0) > 0) {
       const nextShredDebuff = Math.max(0, Math.trunc(a.shredResonanceTicksLeft!) - 1);
@@ -3367,6 +3447,13 @@ export function onMainTurretPostFireExpansion(
   if (em.hasSlagMineStake === true) em.slagMineLastFireTick = state.tick;
   // #59 焊修机蜂坞: track latest main-turret fire tick for active-combat engagement guard
   if (em.hasWeldDroneBay === true) em.weldLastFireTick = state.tick;
+  // #58 散热导炉桩: deploy thermal_sink_tower immediately when non-overheated shot reaches >= 80% heat
+  if (em.hasThermalSinkTower === true && state.phase === 'combat') {
+    const maxHeat = sanitizeFinite(state.turret.spec.maxHeat, DEFAULT_TURRET_SPEC.maxHeat, 0, 1_000_000);
+    if (!state.turret.overheated && maxHeat > 0 && !shouldTriggerOverheatExpansion(state, maxHeat)) {
+      tryTriggerThermalSinkTower(state, em, state.turret.heat, maxHeat, events);
+    }
+  }
 }
 
 function spawnArcPylon(
@@ -3787,6 +3874,20 @@ export function stepTurretPostFireExpansion(
       events,
       callbacks,
     );
+  }
+
+  // #58 散热导炉桩: catch non-overheated heat >= 80% crossing (e.g., cooldown ready at high heat or enemy heat-on-hit)
+  if (
+    em.hasThermalSinkTower === true &&
+    state.phase === 'combat' &&
+    !turret.overheated &&
+    !overheatedBeforeThrottle &&
+    (em.thermalSinkCooldownTicks ?? 0) <= 0
+  ) {
+    const maxHeat = sanitizeFinite(turret.spec.maxHeat, DEFAULT_TURRET_SPEC.maxHeat, 0, 1_000_000);
+    if (maxHeat > 0) {
+      tryTriggerThermalSinkTower(state, em, heatBeforePassiveCool, maxHeat, events);
+    }
   }
 }
 
@@ -6183,6 +6284,9 @@ export function stepDeployablesExpansion(
   if (Array.isArray(state.cinderlets) && state.cinderlets.length > 0) {
     stepCinderletsExpansion(state, events, callbacks);
   }
+  if (em !== undefined && em.hasGravityBarricadeRig === true) {
+    stepGravityBarricadeRebuilds(state, em, events);
+  }
 
   const deployables = state.deployables;
   if (!Array.isArray(deployables) || deployables.length === 0) {
@@ -6385,6 +6489,64 @@ export function stepDeployablesExpansion(
         }
       }
       deployables[write] = d; write += 1;
+      continue;
+    }
+
+    if (d.kind === 'thermal_sink_tower') {
+      if (d.createdAtTick === state.tick) {
+        deployables[write] = d;
+        write += 1;
+        continue;
+      }
+      if (d.remainingTicks <= 0) {
+        continue;
+      }
+      d.remainingTicks = Math.max(0, Math.trunc(d.remainingTicks) - 1);
+      if (d.actionCooldownTicks > 0) {
+        d.actionCooldownTicks = Math.max(0, Math.trunc(d.actionCooldownTicks) - 1);
+      }
+      if (d.actionCooldownTicks <= 0) {
+        if (pulseThermalSinkTowerAura(state, em, d, events, callbacks)) {
+          anyAsherKilled = true;
+        }
+        d.actionCooldownTicks = THERMAL_SINK_PULSE_INTERVAL_TICKS;
+      }
+      if (d.remainingTicks <= 0) {
+        continue;
+      }
+      deployables[write] = d;
+      write += 1;
+      continue;
+    }
+
+    if (d.kind === 'gravity_barricade') {
+      if (d.hp <= 0) {
+        if (detonateGravityBarricade(state, em, d, events, callbacks)) {
+          anyAsherKilled = true;
+        }
+        continue;
+      }
+      if (d.createdAtTick !== state.tick) {
+        if (d.actionCooldownTicks > 0) {
+          d.actionCooldownTicks = Math.max(0, Math.trunc(d.actionCooldownTicks) - 1);
+        }
+        if (d.actionCooldownTicks <= 0) {
+          const chewDmg = computeGravityBarricadeChewDamage(state, d);
+          if (chewDmg > 0) {
+            d.hp = Math.max(0, round2(d.hp - chewDmg));
+            d.actionCooldownTicks = GRAVITY_BARRICADE_CHEW_INTERVAL_TICKS;
+            if (d.hp <= 0) {
+              if (detonateGravityBarricade(state, em, d, events, callbacks)) {
+                anyAsherKilled = true;
+              }
+              continue;
+            }
+          }
+        }
+      }
+      applyGravityBarricadeFieldSlow(state, em, d);
+      deployables[write] = d;
+      write += 1;
       continue;
     }
 
@@ -8406,4 +8568,605 @@ export function tryTriggerEmergencyBulkheadExpansion(state: SimState, events: Si
   }
   events.push({ type: 'emergency_bulkhead', tick: state.tick, invulnTicks: appliedInvulnTicks, remainingHp: state.hp });
   return true;
+}
+
+// ---------------------------------------------------------------------------
+// Batch 4B-2 Staged Runtime Helpers (#58 散热导炉桩, #60 磁阻路障桩)
+// ---------------------------------------------------------------------------
+
+function resetBatch4B2CombatState(
+  state: SimState,
+  em: ExpansionCardModifiers,
+  isBeginTide: boolean,
+  events?: SimEvent[],
+): void {
+  if (em.hasThermalSinkTower === true) {
+    em.thermalSinkCooldownTicks = 0;
+  }
+  if (em.hasGravityBarricadeRig === true) {
+    em.gravityBarricadeLeftRebuildTicks = 0;
+    em.gravityBarricadeRightRebuildTicks = 0;
+    if (isBeginTide) {
+      ensureGravityBarricades(state, events);
+    }
+  }
+}
+
+function tryTriggerThermalSinkTower(
+  state: SimState,
+  em: ExpansionCardModifiers,
+  currentHeat: number,
+  maxHeat: number,
+  events: SimEvent[],
+): boolean {
+  if ((em.thermalSinkCooldownTicks ?? 0) > 0 || !(maxHeat > 0)) {
+    return false;
+  }
+  const threshold = clamp(
+    sanitizeFinite(
+      em.thermalSinkHeatThresholdRatio ?? THERMAL_SINK_CFG.heatThresholdRatio,
+      THERMAL_SINK_CFG.heatThresholdRatio,
+      0.1,
+      1,
+    ),
+    0.1,
+    1,
+  );
+  if (currentHeat / maxHeat < threshold - 1e-9) {
+    return false;
+  }
+  const deployDistPx =
+    sanitizeFinite(
+      em.thermalSinkDeployDistanceRoadUnits ?? THERMAL_SINK_CFG.deployDistanceRoadUnits,
+      THERMAL_SINK_CFG.deployDistanceRoadUnits,
+      10,
+      5_000,
+    ) * ROAD_TO_WORLD_SCALE;
+  const turret = state.turret;
+  const world = state.world;
+  const rawX = turret.x + Math.cos(turret.aimAngle) * deployDistPx;
+  const rawY = turret.y + Math.sin(turret.aimAngle) * deployDistPx;
+  const minX = world.roadLeft + THERMAL_SINK_EDGE_INSET_PX;
+  const maxX = world.roadRight - THERMAL_SINK_EDGE_INSET_PX;
+  const tx = minX <= maxX ? clamp(rawX, minX, maxX) : (world.roadLeft + world.roadRight) * 0.5;
+  const ty = clamp(rawY, THERMAL_SINK_MIN_Y, THERMAL_SINK_MAX_Y);
+  const maxActive = Math.max(
+    1,
+    Math.min(
+      MAX_DEPLOYABLES,
+      Math.trunc(em.thermalSinkMaxActiveTowers ?? THERMAL_SINK_CFG.maxActiveTowers),
+    ),
+  );
+  const lifetimeTicks = Math.max(
+    1,
+    Math.trunc(em.thermalSinkLifetimeTicks ?? Math.round(THERMAL_SINK_CFG.lifetimeSec * TICK_RATE)),
+  );
+  const deployables = getOrInitDeployables(state);
+  let activeTowers = 0;
+  for (let i = 0; i < deployables.length; i += 1) {
+    if (deployables[i]!.kind === 'thermal_sink_tower') {
+      activeTowers += 1;
+    }
+  }
+  while (activeTowers >= maxActive) {
+    if (!evictOldestNonPermanentDeployable(deployables, 'thermal_sink_tower')) {
+      break;
+    }
+    activeTowers -= 1;
+  }
+  while (countNonWeldDeployables(deployables) >= MAX_DEPLOYABLES) {
+    if (
+      !evictOldestNonPermanentDeployable(deployables, 'thermal_sink_tower') &&
+      !evictOldestNonPermanentDeployable(deployables, undefined, 'gravity_barricade') &&
+      !evictOldestNonPermanentDeployable(deployables)
+    ) {
+      return false;
+    }
+  }
+  const id = state.nextEntityId;
+  state.nextEntityId += 1;
+  deployables.push({
+    id,
+    kind: 'thermal_sink_tower',
+    x: round2(tx),
+    y: round2(ty),
+    radius: THERMAL_SINK_RADIUS_PX,
+    permanent: false,
+    remainingTicks: lifetimeTicks,
+    maxTicks: lifetimeTicks,
+    actionCooldownTicks: THERMAL_SINK_PULSE_INTERVAL_TICKS,
+    relayCooldownTicks: 0,
+    hp: 0,
+    maxHp: 0,
+    createdAtTick: state.tick,
+    side: 0,
+  });
+  em.thermalSinkCooldownTicks = Math.max(
+    1,
+    Math.trunc(em.thermalSinkCooldownResetTicks ?? Math.round(THERMAL_SINK_CFG.cooldownSec * TICK_RATE)),
+  );
+  events.push({
+    type: 'deployable_spawn',
+    tick: state.tick,
+    deployableId: id,
+    kind: 'thermal_sink_tower',
+    x: round2(tx),
+    y: round2(ty),
+  });
+  return true;
+}
+
+export function getThermalSinkBonusCoolRateExpansion(state: SimState): number {
+  const em = state.expansionMods;
+  if (
+    em === undefined ||
+    em.hasThermalSinkTower !== true ||
+    state.phase !== 'combat' ||
+    state.turret.overheated
+  ) {
+    return 0;
+  }
+  const deployables = state.deployables;
+  if (!Array.isArray(deployables) || deployables.length === 0) {
+    return 0;
+  }
+  const perTower = sanitizeFinite(
+    em.thermalSinkBonusCoolPerSecPerTower ?? THERMAL_SINK_CFG.bonusCoolPerSecPerTower,
+    THERMAL_SINK_CFG.bonusCoolPerSecPerTower,
+    0,
+    1_000,
+  );
+  if (!(perTower > 0)) {
+    return 0;
+  }
+  const maxTowers = Math.max(
+    1,
+    Math.min(
+      MAX_DEPLOYABLES,
+      Math.trunc(em.thermalSinkMaxActiveTowers ?? THERMAL_SINK_CFG.maxActiveTowers),
+    ),
+  );
+  let activeCount = 0;
+  for (let i = 0; i < deployables.length; i += 1) {
+    const d = deployables[i]!;
+    if (d.kind === 'thermal_sink_tower' && d.remainingTicks > 0) {
+      activeCount += 1;
+    }
+  }
+  return activeCount > 0 ? Math.min(activeCount, maxTowers) * perTower : 0;
+}
+
+function pulseThermalSinkTowerAura(
+  state: SimState,
+  em: ExpansionCardModifiers | undefined,
+  tower: DeployableEntity,
+  events: SimEvent[],
+  callbacks: ExpansionDamageCallbacks,
+): boolean {
+  const auraRadiusPx =
+    sanitizeFinite(
+      em?.thermalSinkAuraRadiusRoadUnits ?? THERMAL_SINK_CFG.auraRadiusRoadUnits,
+      THERMAL_SINK_CFG.auraRadiusRoadUnits,
+      1,
+      10_000,
+    ) * ROAD_TO_WORLD_SCALE;
+  const baseDps = sanitizeFinite(
+    em?.thermalSinkAuraDps ?? THERMAL_SINK_CFG.auraDps,
+    THERMAL_SINK_CFG.auraDps,
+    0,
+    1_000_000,
+  );
+  const shred = clamp(
+    sanitizeFinite(
+      em?.thermalSinkAuraArmorShred ?? THERMAL_SINK_CFG.auraArmorShred,
+      THERMAL_SINK_CFG.auraArmorShred,
+      0,
+      1,
+    ),
+    0,
+    1,
+  );
+  const tuningMult = 1 + Math.max(0, sanitizeFinite(state.cardMods.tuningDamageBonus, 0, 0, 100));
+  const pulseDmg = round2(baseDps * (THERMAL_SINK_PULSE_INTERVAL_TICKS * FIXED_DT) * tuningMult);
+  if (!(pulseDmg > 0) || state.ashers.length === 0) {
+    return false;
+  }
+  thermalSinkTargetsScratch.length = 0;
+  let anyKilled = false;
+  try {
+    const ashers = state.ashers;
+    for (let i = 0; i < ashers.length; i += 1) {
+      const a = ashers[i]!;
+      if (!isAsherEngageable(a, state.tick)) {
+        continue;
+      }
+      const dx = a.x - tower.x;
+      const dy = a.y - tower.y;
+      const reach = auraRadiusPx + a.radius;
+      if (dx * dx + dy * dy <= reach * reach + 1e-9) {
+        thermalSinkTargetsScratch.push(a);
+      }
+    }
+    if (thermalSinkTargetsScratch.length > 1) {
+      thermalSinkTargetsScratch.sort(compareAshersById);
+    }
+    for (let i = 0; i < thermalSinkTargetsScratch.length; i += 1) {
+      const target = thermalSinkTargetsScratch[i]!;
+      if (!isAsherEngageable(target, state.tick)) {
+        continue;
+      }
+      const dx = target.x - tower.x;
+      const dy = target.y - tower.y;
+      const angle = dx * dx + dy * dy > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2;
+      invokeExpansionApplyDamage(
+        callbacks,
+        state,
+        target,
+        pulseDmg,
+        shred,
+        target.x,
+        target.y,
+        angle,
+        'thermal_sink_aura',
+        events,
+        2,
+      );
+      if (target.hp <= 0) {
+        anyKilled = true;
+        callbacks.markAsherKilled?.();
+      }
+      callbacks.syncGridAdditions?.();
+    }
+  } finally {
+    thermalSinkTargetsScratch.length = 0;
+  }
+  return anyKilled;
+}
+
+export function getExpansionEnemyVitalityMult(state: SimState): number {
+  const em = state.expansionMods;
+  if (em === undefined || em.hasGravityBarricadeRig !== true) {
+    return 1;
+  }
+  return clamp(
+    sanitizeFinite(
+      em.gravityBarricadeEnemyVitalityMult ?? GRAVITY_BARRICADE_CFG.enemyVitalityMultiplier,
+      GRAVITY_BARRICADE_CFG.enemyVitalityMultiplier,
+      0.1,
+      10,
+    ),
+    0.1,
+    10,
+  );
+}
+
+function spawnGravityBarricadeSlot(
+  state: SimState,
+  side: -1 | 1,
+  events?: SimEvent[],
+): boolean {
+  const em = state.expansionMods;
+  if (em === undefined || em.hasGravityBarricadeRig !== true) {
+    return false;
+  }
+  const deployables = getOrInitDeployables(state);
+  for (let i = 0; i < deployables.length; i += 1) {
+    const d = deployables[i]!;
+    if (d.kind === 'gravity_barricade' && d.side === side && d.hp > 0) {
+      return true;
+    }
+  }
+  while (countNonWeldDeployables(deployables) >= MAX_DEPLOYABLES) {
+    if (!evictOldestNonPermanentDeployable(deployables, undefined, 'gravity_barricade')) {
+      return false;
+    }
+  }
+  const maxHp = round2(
+    sanitizeFinite(
+      em.gravityBarricadeMaxHp ?? GRAVITY_BARRICADE_CFG.barricadeHp,
+      GRAVITY_BARRICADE_CFG.barricadeHp,
+      1,
+      1_000_000,
+    ),
+  );
+  const radius = round2(
+    sanitizeFinite(
+      em.gravityBarricadeRadiusPx ?? GRAVITY_BARRICADE_CFG.barricadeRadiusPx,
+      GRAVITY_BARRICADE_CFG.barricadeRadiusPx,
+      4,
+      200,
+    ),
+  );
+  const x = side === -1 ? GRAVITY_BARRICADE_LEFT_X : GRAVITY_BARRICADE_RIGHT_X;
+  const y = GRAVITY_BARRICADE_Y;
+  const id = state.nextEntityId;
+  state.nextEntityId += 1;
+  deployables.push({
+    id,
+    kind: 'gravity_barricade',
+    x,
+    y,
+    radius,
+    permanent: false,
+    remainingTicks: GRAVITY_BARRICADE_PERSIST_TICKS,
+    maxTicks: GRAVITY_BARRICADE_PERSIST_TICKS,
+    actionCooldownTicks: 0,
+    relayCooldownTicks: 0,
+    hp: maxHp,
+    maxHp,
+    createdAtTick: state.tick,
+    side,
+  });
+  if (events !== undefined) {
+    events.push({
+      type: 'deployable_spawn',
+      tick: state.tick,
+      deployableId: id,
+      kind: 'gravity_barricade',
+      x,
+      y,
+    });
+  }
+  return true;
+}
+
+export function ensureGravityBarricades(state: SimState, events?: SimEvent[]): void {
+  const em = state.expansionMods;
+  if (em === undefined || em.hasGravityBarricadeRig !== true) {
+    return;
+  }
+  spawnGravityBarricadeSlot(state, -1, events);
+  spawnGravityBarricadeSlot(state, 1, events);
+}
+
+function stepGravityBarricadeRebuilds(
+  state: SimState,
+  em: ExpansionCardModifiers,
+  events: SimEvent[],
+): void {
+  const leftCd = Math.max(0, Math.trunc(em.gravityBarricadeLeftRebuildTicks ?? 0));
+  if (leftCd > 0) {
+    const nextLeft = leftCd - 1;
+    if (nextLeft <= 0) {
+      em.gravityBarricadeLeftRebuildTicks = spawnGravityBarricadeSlot(state, -1, events) ? 0 : 1;
+    } else {
+      em.gravityBarricadeLeftRebuildTicks = nextLeft;
+    }
+  }
+  const rightCd = Math.max(0, Math.trunc(em.gravityBarricadeRightRebuildTicks ?? 0));
+  if (rightCd > 0) {
+    const nextRight = rightCd - 1;
+    if (nextRight <= 0) {
+      em.gravityBarricadeRightRebuildTicks = spawnGravityBarricadeSlot(state, 1, events) ? 0 : 1;
+    } else {
+      em.gravityBarricadeRightRebuildTicks = nextRight;
+    }
+  }
+}
+
+function applyGravityBarricadeFieldSlow(
+  state: SimState,
+  em: ExpansionCardModifiers | undefined,
+  barricade: DeployableEntity,
+): void {
+  const slowRadiusPx =
+    sanitizeFinite(
+      em?.gravityBarricadeSlowRadiusRoadUnits ?? GRAVITY_BARRICADE_CFG.slowRadiusRoadUnits,
+      GRAVITY_BARRICADE_CFG.slowRadiusRoadUnits,
+      1,
+      10_000,
+    ) * ROAD_TO_WORLD_SCALE;
+  const slowMult = clamp(
+    sanitizeFinite(
+      em?.gravityBarricadeSlowSpeedMult ?? GRAVITY_BARRICADE_CFG.slowSpeedMultiplier,
+      GRAVITY_BARRICADE_CFG.slowSpeedMultiplier,
+      0.05,
+      1,
+    ),
+    0.05,
+    1,
+  );
+  const ashers = state.ashers;
+  for (let i = 0; i < ashers.length; i += 1) {
+    const a = ashers[i]!;
+    if (!isAsherEngageable(a, state.tick)) {
+      continue;
+    }
+    const dx = a.x - barricade.x;
+    const dy = a.y - barricade.y;
+    const reach = slowRadiusPx + a.radius;
+    if (dx * dx + dy * dy <= reach * reach + 1e-9) {
+      const prevTicks = a.barricadeSlowTicksLeft ?? 0;
+      a.barricadeSlowTicksLeft = Math.max(prevTicks, 1);
+      a.barricadeSlowSpeedMult =
+        prevTicks > 0 && Number.isFinite(a.barricadeSlowSpeedMult)
+          ? Math.min(a.barricadeSlowSpeedMult!, slowMult)
+          : slowMult;
+    }
+  }
+}
+
+function computeGravityBarricadeChewDamage(
+  state: SimState,
+  barricade: DeployableEntity,
+): number {
+  let totalChew = 0;
+  const ashers = state.ashers;
+  for (let i = 0; i < ashers.length; i += 1) {
+    const a = ashers[i]!;
+    if (!isAsherEngageable(a, state.tick)) {
+      continue;
+    }
+    if (!a.isBoss && (a.stunTicksLeft ?? 0) > 0) {
+      continue;
+    }
+    if (a.archetype === 'spitter' && (a.rangedAttackIntervalTicks ?? 0) > 0) {
+      continue;
+    }
+    const dx = a.x - barricade.x;
+    const dy = a.y - barricade.y;
+    const reach = barricade.radius + a.radius + GRAVITY_BARRICADE_CHEW_PAD_PX;
+    if (dx * dx + dy * dy <= reach * reach + 1e-9) {
+      const contact = sanitizeFinite(a.contactDamage, 0, 0, 1_000_000);
+      totalChew += Math.max(8, contact * 0.5);
+    }
+  }
+  return round2(totalChew);
+}
+
+function detonateGravityBarricade(
+  state: SimState,
+  em: ExpansionCardModifiers | undefined,
+  barricade: DeployableEntity,
+  events: SimEvent[],
+  callbacks: ExpansionDamageCallbacks,
+): boolean {
+  const blastRadiusPx =
+    sanitizeFinite(
+      em?.gravityBarricadeBlastRadiusRoadUnits ?? GRAVITY_BARRICADE_CFG.blastRadiusRoadUnits,
+      GRAVITY_BARRICADE_CFG.blastRadiusRoadUnits,
+      1,
+      10_000,
+    ) * ROAD_TO_WORLD_SCALE;
+  const baseDmg = sanitizeFinite(
+    em?.gravityBarricadeBlastDamage ?? GRAVITY_BARRICADE_CFG.blastDamage,
+    GRAVITY_BARRICADE_CFG.blastDamage,
+    0,
+    1_000_000,
+  );
+  const shred = clamp(
+    sanitizeFinite(
+      em?.gravityBarricadeBlastArmorShred ?? GRAVITY_BARRICADE_CFG.blastArmorShred,
+      GRAVITY_BARRICADE_CFG.blastArmorShred,
+      0,
+      1,
+    ),
+    0,
+    1,
+  );
+  const tuningMult = 1 + Math.max(0, sanitizeFinite(state.cardMods.tuningDamageBonus, 0, 0, 100));
+  const blastDmg = round2(baseDmg * tuningMult);
+  const eventsStart = events.length;
+  const res = applyCircularExpansionBlast(
+    state,
+    barricade.x,
+    barricade.y,
+    blastRadiusPx,
+    blastDmg,
+    shred,
+    0,
+    'gravity_barricade_blast',
+    events,
+    callbacks,
+  );
+  const slotSide: -1 | 1 = barricade.side === -1 ? -1 : 1;
+  events.push({
+    type: 'gravity_barricade_blast',
+    tick: state.tick,
+    deployableId: barricade.id,
+    side: slotSide,
+    x: barricade.x,
+    y: barricade.y,
+    radiusPx: blastRadiusPx,
+    damage: blastDmg,
+    hitCount: res.hitCount,
+    eventSpan: events.length - eventsStart,
+  });
+  if (em !== undefined && em.hasGravityBarricadeRig === true) {
+    const rebuildTicks = Math.max(
+      1,
+      Math.trunc(em.gravityBarricadeRebuildTicks ?? Math.round(GRAVITY_BARRICADE_CFG.rebuildSec * TICK_RATE)),
+    );
+    if (slotSide === -1) {
+      em.gravityBarricadeLeftRebuildTicks = rebuildTicks;
+    } else {
+      em.gravityBarricadeRightRebuildTicks = rebuildTicks;
+    }
+  }
+  return res.anyKilled;
+}
+
+export function stepGravityBarricadePullExpansion(state: SimState): void {
+  const em = state.expansionMods;
+  const deployables = state.deployables;
+  if (
+    state.phase !== 'combat' ||
+    em === undefined ||
+    em.hasGravityBarricadeRig !== true ||
+    !Array.isArray(deployables) ||
+    deployables.length === 0
+  ) {
+    return;
+  }
+  let hasActiveBarricade = false;
+  for (let i = 0; i < deployables.length; i += 1) {
+    const d = deployables[i]!;
+    if (d.kind === 'gravity_barricade' && d.hp > 0) {
+      hasActiveBarricade = true;
+      break;
+    }
+  }
+  if (!hasActiveBarricade) {
+    return;
+  }
+  const slowRadiusPx =
+    sanitizeFinite(
+      em.gravityBarricadeSlowRadiusRoadUnits ?? GRAVITY_BARRICADE_CFG.slowRadiusRoadUnits,
+      GRAVITY_BARRICADE_CFG.slowRadiusRoadUnits,
+      1,
+      10_000,
+    ) * ROAD_TO_WORLD_SCALE;
+  const pullPxPerSec = sanitizeFinite(
+    em.gravityBarricadePullSpeedPxPerSec ?? GRAVITY_BARRICADE_CFG.pullSpeedPxPerSec,
+    GRAVITY_BARRICADE_CFG.pullSpeedPxPerSec,
+    0,
+    2_000,
+  );
+  const maxStep = pullPxPerSec * FIXED_DT;
+  if (!(maxStep > 0)) {
+    return;
+  }
+  const { ashers, world } = state;
+  const centerX = (world.roadLeft + world.roadRight) * 0.5;
+  for (let i = 0; i < ashers.length; i += 1) {
+    const a = ashers[i]!;
+    if (
+      a.isBoss ||
+      a.tidebringerId !== undefined ||
+      !isAsherEngageable(a, state.tick) ||
+      (a.stunTicksLeft ?? 0) > 0
+    ) {
+      continue;
+    }
+    let inField = false;
+    for (let j = 0; j < deployables.length; j += 1) {
+      const d = deployables[j]!;
+      if (d.kind !== 'gravity_barricade' || d.hp <= 0) {
+        continue;
+      }
+      const dx = a.x - d.x;
+      const dy = a.y - d.y;
+      const reach = slowRadiusPx + a.radius;
+      if (dx * dx + dy * dy <= reach * reach + 1e-9) {
+        inField = true;
+        break;
+      }
+    }
+    if (!inField) {
+      continue;
+    }
+    const deltaToCenter = centerX - a.x;
+    if (Math.abs(deltaToCenter) <= 1e-6) {
+      continue;
+    }
+    const stepX =
+      Math.abs(deltaToCenter) <= maxStep
+        ? deltaToCenter
+        : deltaToCenter > 0
+          ? maxStep
+          : -maxStep;
+    const minX = world.roadLeft + a.radius;
+    const maxX = world.roadRight - a.radius;
+    a.x = minX > maxX ? centerX : clamp(a.x + stepX, minX, maxX);
+  }
 }

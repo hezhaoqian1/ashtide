@@ -28,7 +28,7 @@ import type {
   TidebringerPhaseDef,
   TidebringerSummonDef,
 } from '../data/types.ts';
-import { onBeginTideExpansion } from './cardsExpansion.ts';
+import { getExpansionEnemyVitalityMult, onBeginTideExpansion } from './cardsExpansion.ts';
 import {
   ARMOR_HARDNESS_SCALE,
   BASE_HIT_FLASH_MS,
@@ -1367,7 +1367,9 @@ export function spawnAsherFromSpec(
   const radius = sanitizeFinite(spec.radius, DEFAULT_ASHER_SPEC.radius, 1, 200);
   const baseMaxHp = sanitizeFinite(spec.maxHp, DEFAULT_ASHER_SPEC.maxHp, 1, 1_000_000_000);
   const baseMaxShield = sanitizeFinite(spec.maxShield, 0, 0, 1_000_000_000);
-  const hpMult = sanitizeFinite(state.cardMods.enemyHpMultiplier, 1, 0.01, 100);
+  const baseHpMult = sanitizeFinite(state.cardMods.enemyHpMultiplier, 1, 0.01, 100);
+  const expVitMult = getExpansionEnemyVitalityMult(state);
+  const hpMult = expVitMult === 1 ? baseHpMult : Math.round(baseHpMult * expVitMult * 10_000) / 10_000;
   const maxHp =
     hpMult === 1 ? baseMaxHp : Math.max(1, Math.round(baseMaxHp * hpMult));
   const maxShield =

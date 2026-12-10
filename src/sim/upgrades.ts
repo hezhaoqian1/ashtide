@@ -3,6 +3,7 @@ import {
   ALL_CARD_BY_ID,
   BATCH3A_CARD_BY_ID,
   BATCH3B_CARD_BY_ID,
+  BATCH4B2_CARD_BY_ID,
   EXPANSION_CARD_BY_ID,
   EXPANSION_UPGRADE_CARDS,
   getCardVisualMeta,
@@ -334,6 +335,9 @@ export function resolveRegisteredCardPool(
           : undefined) ??
         (Object.prototype.hasOwnProperty.call(BATCH3B_CARD_BY_ID, id)
           ? BATCH3B_CARD_BY_ID[id]
+          : undefined) ??
+        (Object.prototype.hasOwnProperty.call(BATCH4B2_CARD_BY_ID, id)
+          ? BATCH4B2_CARD_BY_ID[id]
           : undefined);
       if (def !== undefined) {
         seen.add(id);
@@ -483,6 +487,9 @@ function buildSimDraftContext(
           : undefined) ??
         (Object.prototype.hasOwnProperty.call(BATCH3B_CARD_BY_ID, appliedId)
           ? BATCH3B_CARD_BY_ID[appliedId]
+          : undefined) ??
+        (Object.prototype.hasOwnProperty.call(BATCH4B2_CARD_BY_ID, appliedId)
+          ? BATCH4B2_CARD_BY_ID[appliedId]
           : undefined);
       if (def !== undefined) {
         if (extraDefs === null) {
@@ -599,7 +606,8 @@ function isExpansionCardId(cardId: string): boolean {
   return (
     Object.prototype.hasOwnProperty.call(EXPANSION_CARD_BY_ID, cardId) ||
     Object.prototype.hasOwnProperty.call(BATCH3A_CARD_BY_ID, cardId) ||
-    Object.prototype.hasOwnProperty.call(BATCH3B_CARD_BY_ID, cardId)
+    Object.prototype.hasOwnProperty.call(BATCH3B_CARD_BY_ID, cardId) ||
+    Object.prototype.hasOwnProperty.call(BATCH4B2_CARD_BY_ID, cardId)
   );
 }
 

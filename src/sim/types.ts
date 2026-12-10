@@ -321,6 +321,8 @@ export interface Asher {
   shredResonanceReduction?: number;
   barrageCoreExposureHardnessDelta?: number;
   barrageCoreExposureShieldDrDelta?: number;
+  barricadeSlowTicksLeft?: number;
+  barricadeSlowSpeedMult?: number;
 }
 
 export interface Projectile {
@@ -432,6 +434,7 @@ export type DeployableKind =
   | 'arc_pylon'
   | 'slag_mine_stake'
   | 'thermal_sink'
+  | 'thermal_sink_tower'
   | 'weld_drone'
   | 'gravity_barricade';
 
@@ -867,6 +870,19 @@ export interface ExpansionCardModifiers {
   hasEmergencyBulkhead?: boolean; bulkheadInvulnDurationTicks?: number; bulkheadFireRateBoostMult?: number;
   bulkheadPostTriggerCoolMult?: number; bulkheadUsedThisTide?: boolean; bulkheadInvulnTicksLeft?: number;
   bulkheadCoolPenaltyActive?: boolean;
+  // Batch 4B-2 staged optional fields (all undefined when unowned -> zero impact on baseline/Batch 1-3 hashes)
+  hasThermalSinkTower?: boolean; thermalSinkHeatThresholdRatio?: number;
+  thermalSinkCooldownResetTicks?: number; thermalSinkCooldownTicks?: number;
+  thermalSinkDeployDistanceRoadUnits?: number; thermalSinkLifetimeTicks?: number;
+  thermalSinkMaxActiveTowers?: number; thermalSinkBonusCoolPerSecPerTower?: number;
+  thermalSinkAuraRadiusRoadUnits?: number; thermalSinkAuraDps?: number; thermalSinkAuraArmorShred?: number;
+  hasGravityBarricadeRig?: boolean; gravityBarricadeEnemyVitalityMult?: number;
+  gravityBarricadeMaxHp?: number; gravityBarricadeRadiusPx?: number;
+  gravityBarricadeSlowRadiusRoadUnits?: number; gravityBarricadeSlowSpeedMult?: number;
+  gravityBarricadePullSpeedPxPerSec?: number; gravityBarricadeBlastRadiusRoadUnits?: number;
+  gravityBarricadeBlastDamage?: number; gravityBarricadeBlastArmorShred?: number;
+  gravityBarricadeRebuildTicks?: number; gravityBarricadeLeftRebuildTicks?: number;
+  gravityBarricadeRightRebuildTicks?: number;
   lastOfferedRuleCardIds: string[];
   consecutiveNoExpansionDrafts: number;
   poolCardIds: string[];
@@ -1227,6 +1243,12 @@ export interface EmergencyBulkheadEvent {
   readonly remainingHp: number;
 }
 
+export interface GravityBarricadeBlastEvent {
+  readonly type: 'gravity_barricade_blast'; readonly tick: number; readonly deployableId: number;
+  readonly side: -1 | 1; readonly x: number; readonly y: number; readonly radiusPx: number;
+  readonly damage: number; readonly hitCount: number; readonly eventSpan?: number;
+}
+
 export type SimEvent =
   | FireEvent
   | HitEvent
@@ -1262,7 +1284,8 @@ export type SimEvent =
   | CinderletDetonateEvent
   | TrenchSpikeEvent
   | SlagContagionEvent
-  | EmergencyBulkheadEvent;
+  | EmergencyBulkheadEvent
+  | GravityBarricadeBlastEvent;
 
 export interface SimState {
   seed: number;

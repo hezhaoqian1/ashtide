@@ -196,7 +196,7 @@ function getDynamicBaseDetailSummary(cardId: string): string {
  * Dynamically derives player-readable hover/long-press exact numeric detail
  * for any expansion card from its live effect parameters (zero coordinates or dev formulas).
  */
-export function buildExpansionCardDetailSummary(card: ExpansionUpgradeCardDef): string {
+export function buildExpansionCardDetailSummary(card: AnyExpansionUpgradeCardDef): string {
   const eff = card.ruleHook.effects[0];
   if (eff === undefined) {
     return card.oneLiner;
@@ -271,6 +271,10 @@ export function buildExpansionCardDetailSummary(card: ExpansionUpgradeCardDef): 
       return `非跳弹命中带盾或硬度≥${formatOneLinerPct(eff.minTargetHardness)}目标，每 ${formatOneLinerPct(eff.shredPerArc)} 破甲拉 1 弧（最多 ${formatOneLinerNumber(eff.maxArcs)} 道、冷 ${formatOneLinerNumber(eff.cooldownSec)} 秒）继承当前破甲造成 ${formatOneLinerPct(eff.arcDamageRatio)} 折算伤（封顶 ${formatOneLinerNumber(eff.maxBaseDamageCapMult)}x 基伤吃整备）并按乘法削 ${formatOneLinerPct(eff.shieldMitigationReduction)} 护盾减伤（${formatOneLinerNumber(eff.debuffDurationSec)} 秒）· 击非执潮者无盾软壳伤 ${formatOneLinerPct(eff.softTargetDamageMultiplier)}`;
     case 'emergency_bulkhead_last_stand':
       return `最大耐久永久降至 ${formatOneLinerPct(eff.maxHpMultiplier)} · 每潮 1 次致命伤锁 1 耐久（本潮承伤计≥10%上限）；敌击致命清热解过热并获 ${formatOneLinerNumber(eff.invulnDurationSec)} 秒无敌与 ${formatOneLinerPct(eff.fireRateBoostMultiplier)} 射速（濒死与逆温叠速合封 2.5x，自灼仅锁血不解热无敌）· 触发后本潮剩余时间被动散热降至 ${formatOneLinerPct(eff.postTriggerCoolMultiplier)} 且焊修蜂速率减半`;
+    case 'thermal_sink_tower_deploy':
+      return `最大热容永久降至 ${formatOneLinerPct(eff.maxHeatMultiplier)}（红线仍按比例映射）· 非过热热量达 ${formatOneLinerPct(eff.heatThresholdRatio)} 时（冷却 ${formatOneLinerNumber(eff.cooldownSec)} 秒）沿瞄准前方投落 1 座 ${formatOneLinerNumber(eff.lifetimeSec)} 秒导炉桩（上限 ${formatOneLinerNumber(eff.maxActiveTowers)} 座）：每座提供 +${formatOneLinerNumber(eff.bonusCoolPerSecPerTower)}/秒被动散热，并以 ${formatOneLinerNumber(eff.auraDps)} 点/秒（吃整备、${formatOneLinerPct(eff.auraArmorShred)} 破甲）灼烧周边灰者`;
+    case 'gravity_barricade_rig':
+      return `每潮在公路中段左右部署 2 座 ${formatOneLinerNumber(eff.barricadeHp)} 耐久磁阻路障（占 2 席）：周边灰者移速降至 ${formatOneLinerPct(eff.slowSpeedMultiplier)} 并持续向中轴挤拢（执潮者缓速减半且免拉）；被啃毁炸出 ${formatOneLinerNumber(eff.blastDamage)} 伤（吃整备、${formatOneLinerPct(eff.blastArmorShred)} 破甲）解体震爆并在 ${formatOneLinerNumber(eff.rebuildSec)} 秒后再生 · 全潮灰者生命与护盾提至 ${formatOneLinerPct(eff.enemyVitalityMultiplier)} · 不拦远吐酸弹`;
     default: {
       const _exhaustive: never = eff;
       void _exhaustive;
@@ -748,6 +752,26 @@ export type ExpansionCardEffect =
       readonly fireRateBoostMultiplier: number; readonly postTriggerCoolMultiplier: number;
     };
 
+export type StagedBatch4B2CardEffect =
+  | {
+      readonly kind: 'thermal_sink_tower_deploy';
+      readonly maxHeatMultiplier: number; readonly heatThresholdRatio: number;
+      readonly cooldownSec: number; readonly deployDistanceRoadUnits: number;
+      readonly lifetimeSec: number; readonly maxActiveTowers: number;
+      readonly bonusCoolPerSecPerTower: number; readonly auraRadiusRoadUnits: number;
+      readonly auraDps: number; readonly auraArmorShred: number;
+    }
+  | {
+      readonly kind: 'gravity_barricade_rig';
+      readonly enemyVitalityMultiplier: number; readonly barricadeHp: number;
+      readonly barricadeRadiusPx: number; readonly slowRadiusRoadUnits: number;
+      readonly slowSpeedMultiplier: number; readonly pullSpeedPxPerSec: number;
+      readonly blastRadiusRoadUnits: number; readonly blastDamage: number;
+      readonly blastArmorShred: number; readonly rebuildSec: number;
+    };
+
+export type AllExpansionCardEffect = ExpansionCardEffect | StagedBatch4B2CardEffect;
+
 export interface ExpansionRuleHook extends Omit<RuleHook, 'effects'> {
   readonly effects: readonly ExpansionCardEffect[];
 }
@@ -768,9 +792,20 @@ export interface ExpansionUpgradeCardDef
   readonly draftPolicy: ExpansionDraftPolicy;
 }
 
+export interface StagedBatch4B2RuleHook extends Omit<RuleHook, 'effects'> {
+  readonly effects: readonly StagedBatch4B2CardEffect[];
+}
+
+export interface StagedBatch4B2UpgradeCardDef
+  extends Omit<ExpansionUpgradeCardDef, 'ruleHook'> {
+  readonly ruleHook: StagedBatch4B2RuleHook;
+}
+
+export type AnyExpansionUpgradeCardDef = ExpansionUpgradeCardDef | StagedBatch4B2UpgradeCardDef;
+
 export type ExpansionCardDef = ExpansionUpgradeCardDef;
 
-export type AnyUpgradeCardDef = UpgradeCardDef | ExpansionUpgradeCardDef;
+export type AnyUpgradeCardDef = UpgradeCardDef | AnyExpansionUpgradeCardDef;
 
 export interface CardVisualMeta {
   readonly archetype: CardArchetype;
@@ -1740,6 +1775,57 @@ export const BATCH3B_CARD_BY_ID: Readonly<Record<string, ExpansionUpgradeCardDef
   BATCH3B_EXPANSION_CARDS.map((card) => [card.id, card]),
 );
 
+// ---------------------------------------------------------------------------
+// Batch 4B-2 (Staged): 2 Summon/Deployable Rule-Rewriting Cards (#58, #60)
+// Staged ONLY — NOT promoted into EXPANSION_UPGRADE_CARDS / ALL_UPGRADE_CARDS yet.
+// ---------------------------------------------------------------------------
+
+const THERMAL_SINK_TOWER: StagedBatch4B2UpgradeCardDef = {
+  id: 'chassis-thermal-sink-tower', name: '散热导炉桩', category: 'chassis', archetype: 'summon', rarity: 'common',
+  oneLiner: '热量过80%立导炉桩替炮散热并灼烧周边，热容-12%',
+  tags: ['thermal_sink', 'passive_cooling', 'burn_aura'],
+  ruleHook: {
+    targetRule: 'heat_cycle', trigger: 'passive_threshold',
+    ruleChangeSummary: '主炮最大热容永久降至 88%（红线按比例映射）。非过热热量达到 80% 时（内置冷却 9.0 秒），沿瞄准方向前方投下 1 座存活 12.0 秒的导热炉桩（同类上限 2 座，计入全屏 6 上限）：每座炉桩存在期间提供 +3.8 点/秒被动散热，并以 24 点/秒（随整备增伤缩放、25% 破甲）持续灼烧周边灰者。',
+    playstyleShift: '把高热压力甩锅给公路上的外置炉芯——周期性踩过高温线立起两座炉桩，一边把战线烤成火炉一边获取额外被动散热。',
+    tradeoffSummary: '热容上限缩水 12% 令单轮爆发余地变窄，一旦在 9 秒冷却空窗内贪枪极易直接过热锁死。',
+    effects: [{
+      kind: 'thermal_sink_tower_deploy',
+      maxHeatMultiplier: 0.88, heatThresholdRatio: 0.80, cooldownSec: 9.0,
+      deployDistanceRoadUnits: 320, lifetimeSec: 12.0, maxActiveTowers: 2,
+      bonusCoolPerSecPerTower: 3.8, auraRadiusRoadUnits: 95, auraDps: 24, auraArmorShred: 0.25,
+    }],
+  },
+  draftPolicy: { minTide: 3, maxStacks: 1, powerBudget: 5, excludedTurrets: [] },
+};
+
+const GRAVITY_BARRICADE_RIG: StagedBatch4B2UpgradeCardDef = {
+  id: 'tide-gravity-barricade-rig', name: '磁阻路障桩', category: 'tide', archetype: 'summon', rarity: 'relic',
+  oneLiner: '路中立2座磁阻路障逼灰者挤向中线，但全潮血盾+10%',
+  tags: ['gravity_barricade', 'funnel_slow', 'shatter_blast'],
+  ruleHook: {
+    targetRule: 'tide_economy', trigger: 'on_tide_start',
+    ruleChangeSummary: '每潮开局在公路中段左右部署 2 座 95 耐久磁阻路障桩（占 2 席）：周边灰者移速降至 52% 并被持续推向中轴形成漏斗（执潮者缓速减半且免侧推）；被啃毁时炸出 85 伤（随整备增伤缩放、40% 破甲）解体震爆并于 16.0 秒后自动重铸再生；但全潮灰者生命与护盾提升至 110%，且无法拦截远吐酸弹。',
+    playstyleShift: '在宽阔公路中段亲手筑起人工漏斗防线，强行把散落大潮挤成笔直一线，喂给深穿炮与爆破流集中清剿。',
+    tradeoffSummary: '全潮血盾膨胀 10% 拉长击杀周期，一旦重甲拆掉路障进入 16 秒空窗，更厚实的灰潮将蜂拥直冲防线。',
+    effects: [{
+      kind: 'gravity_barricade_rig',
+      enemyVitalityMultiplier: 1.10, barricadeHp: 95, barricadeRadiusPx: 18,
+      slowRadiusRoadUnits: 75, slowSpeedMultiplier: 0.52, pullSpeedPxPerSec: 65,
+      blastRadiusRoadUnits: 110, blastDamage: 85, blastArmorShred: 0.40, rebuildSec: 16.0,
+    }],
+  },
+  draftPolicy: { minTide: 3, maxStacks: 1, powerBudget: 7, excludedTurrets: [] },
+};
+
+export const BATCH4B2_EXPANSION_CARDS: readonly StagedBatch4B2UpgradeCardDef[] = [
+  THERMAL_SINK_TOWER, GRAVITY_BARRICADE_RIG,
+];
+
+export const BATCH4B2_CARD_BY_ID: Readonly<Record<string, StagedBatch4B2UpgradeCardDef>> = Object.fromEntries(
+  BATCH4B2_EXPANSION_CARDS.map((card) => [card.id, card]),
+);
+
 export const EXPANSION_UPGRADE_CARDS: readonly ExpansionUpgradeCardDef[] = [
   GEARSHIFT_SURGE,
   REDLINE_GOVERNOR,
@@ -2036,6 +2122,19 @@ export const BATCH3B_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta>>
   },
 };
 
+export const BATCH4B2_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta>> = {
+  [THERMAL_SINK_TOWER.id]: {
+    archetype: THERMAL_SINK_TOWER.archetype, rarity: THERMAL_SINK_TOWER.rarity, oneLiner: THERMAL_SINK_TOWER.oneLiner,
+    cardSummary: '高热自动投落导炉桩协助散热并灼烤周边，热容缩水。', detailSummary: buildExpansionCardDetailSummary(THERMAL_SINK_TOWER),
+    synergyPartnerIds: ['chassis-redline-governor', 'chassis-gearshift-surge', 'ballistics-gravity-tether'],
+  },
+  [GRAVITY_BARRICADE_RIG.id]: {
+    archetype: GRAVITY_BARRICADE_RIG.archetype, rarity: GRAVITY_BARRICADE_RIG.rarity, oneLiner: GRAVITY_BARRICADE_RIG.oneLiner,
+    cardSummary: '路中立双磁阻路障减速挤拢并碎裂震爆，全潮更厚。', detailSummary: buildExpansionCardDetailSummary(GRAVITY_BARRICADE_RIG),
+    synergyPartnerIds: ['ballistics-skewer-rupture', 'ballistics-overkill-concussion', 'ballistics-slag-mine-stake'],
+  },
+};
+
 const EXPANSION_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta>> = {
   [GEARSHIFT_SURGE.id]: {
     archetype: GEARSHIFT_SURGE.archetype,
@@ -2237,7 +2336,7 @@ export const CARD_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta>> = 
 };
 
 export function getCardVisualMeta(cardId: string): CardVisualMeta | undefined {
-  return CARD_VISUAL_META_BY_ID[cardId] ?? BATCH3A_VISUAL_META_BY_ID[cardId] ?? BATCH3B_VISUAL_META_BY_ID[cardId];
+  return CARD_VISUAL_META_BY_ID[cardId] ?? BATCH3A_VISUAL_META_BY_ID[cardId] ?? BATCH3B_VISUAL_META_BY_ID[cardId] ?? BATCH4B2_VISUAL_META_BY_ID[cardId];
 }
 
 export function getActiveSynergyPartners(

@@ -28,6 +28,7 @@ import {
   getCrossTideBarrierRetentionCap,
   getGlobalKnockbackMultExpansion,
   getOverheatCoolRateMultExpansion,
+  getThermalSinkBonusCoolRateExpansion,
   getTrenchBaffleIncomingMultExpansion,
   getUnshieldedIncomingDamageMultExpansion,
   hasActiveNegativeStatusExpansion,
@@ -47,6 +48,7 @@ import {
   stepAsherScorchBurnsExpansion,
   stepDeployablesExpansion,
   stepExpansionTickTimers,
+  stepGravityBarricadePullExpansion,
   stepTurretPostFireExpansion,
   stepVacuumSlipstreamPullExpansion,
   triggerTrenchBaffleSpikesExpansion,
@@ -7552,7 +7554,9 @@ function stepTurret(
         ? clamp(sanitizeFinite(coolLaw.coolRateMultiplier, 1, 0.05, 1), 0.05, 1)
         : 1;
     const expCoolMult = computeExpansionPassiveCoolMult(state);
-    effectivePassiveCoolRate = coolRate * tuningCoolMult * coolMult * lawCoolMult * expCoolMult;
+    const thermalSinkFlatCool = getThermalSinkBonusCoolRateExpansion(state);
+    effectivePassiveCoolRate =
+      coolRate * tuningCoolMult * coolMult * lawCoolMult * expCoolMult + thermalSinkFlatCool;
     turret.heat = Math.max(0, currentHeat - effectivePassiveCoolRate * FIXED_DT);
   }
 
@@ -7719,6 +7723,9 @@ function computeEffectiveSnareMult(
     | 'quenchSlowSpeedMult'
     | 'slagBleedSlowTicksLeft'
     | 'slagBleedSlowSpeedMult'
+    | 'barricadeSlowTicksLeft'
+    | 'barricadeSlowSpeedMult'
+    | 'isBoss'
     | 'kbResist'
     | 'hardness'
   >,
@@ -7757,6 +7764,19 @@ function computeEffectiveSnareMult(
     const rawSlagMult = clamp(sanitizeFinite(asher.slagBleedSlowSpeedMult ?? 1, 1, 0.01, 1), 0.01, 1);
     const heavyResist = Math.max(kbResist, clamp(sanitizeFinite(asher.hardness ?? 0, 0, 0, 1), 0, 1) * 0.5);
     mult = Math.min(mult, 1 - (1 - rawSlagMult) * (1 - 0.5 * heavyResist));
+  }
+  const barricadeTicks = Math.max(
+    0,
+    Math.trunc(sanitizeFinite(asher.barricadeSlowTicksLeft ?? 0, 0, 0, 1_000_000)),
+  );
+  if (barricadeTicks > 0) {
+    const rawBarMult = clamp(
+      sanitizeFinite(asher.barricadeSlowSpeedMult ?? 1, 1, 0.01, 1),
+      0.01,
+      1,
+    );
+    const effBarMult = asher.isBoss === true ? 1 - (1 - rawBarMult) * 0.5 : rawBarMult;
+    mult = Math.min(mult, effBarMult);
   }
   return mult;
 }
@@ -19823,6 +19843,9 @@ function stepAshersAndBreaches(
           stepVacuumSlipstreamPullExpansion(state);
           dampClosingVacuumPullOverlap(state, preMoveXScratch);
         }
+        if (state.expansionMods?.hasGravityBarricadeRig === true) {
+          stepGravityBarricadePullExpansion(state);
+        }
         steerAshersOutOfBossCorridor(state);
         separateMovingAshers(state, preMoveXScratch, preMoveYScratch);
         if (counterSalvoKbCount > 0) {
@@ -20484,6 +20507,7 @@ export function stepSim(
         state.phase === 'combat' &&
         (state.expansionMods?.hasSlagMineStake === true ||
           state.expansionMods?.hasWeldDroneBay === true ||
+          state.expansionMods?.hasGravityBarricadeRig === true ||
           (state.cinderlets !== undefined && state.cinderlets.length > 0) ||
           (state.deployables !== undefined && state.deployables.length > 0));
       if (hasDeployableWork) {

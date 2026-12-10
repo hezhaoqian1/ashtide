@@ -308,6 +308,8 @@ export function hashSimState(state: SimState): string {
     h = hashTaggedFloat(h, 0x3b87, a.shredResonanceReduction ?? 0);
     h = hashTaggedFloat(h, 0x42434531, a.barrageCoreExposureHardnessDelta ?? 0);
     h = hashTaggedFloat(h, 0x42434532, a.barrageCoreExposureShieldDrDelta ?? 0);
+    h = hashTaggedInt(h, 0x4b81, a.barricadeSlowTicksLeft ?? 0);
+    h = hashTaggedFloat(h, 0x4b82, a.barricadeSlowSpeedMult ?? 1, 1);
   }
 
   h = hashInt32(h, state.projectiles.length);
@@ -978,6 +980,35 @@ export function hashSimState(state: SimState): string {
     h = hashTaggedBool(h, 0x3b24, em.hasEmergencyBulkhead === true); h = hashOptInt(h, 0x3b25, em.bulkheadInvulnDurationTicks); h = hashOptFloat(h, 0x3b26, em.bulkheadFireRateBoostMult);
     h = hashOptFloat(h, 0x3b27, em.bulkheadPostTriggerCoolMult); h = hashTaggedBool(h, 0x3b28, em.bulkheadUsedThisTide === true); h = hashTaggedInt(h, 0x3b29, em.bulkheadInvulnTicksLeft ?? 0);
     h = hashTaggedBool(h, 0x3b2a, em.bulkheadCoolPenaltyActive === true);
+    // Batch 4B-2 staged modifiers (strictly guarded on card ownership -> zero impact on baseline & Batch 1-3 hashes)
+    if (em.hasThermalSinkTower === true) {
+      h = hashTaggedBool(h, 0x4b01, true);
+      h = hashOptFloat(h, 0x4b02, em.thermalSinkHeatThresholdRatio);
+      h = hashOptInt(h, 0x4b03, em.thermalSinkCooldownResetTicks);
+      h = hashTaggedInt(h, 0x4b04, em.thermalSinkCooldownTicks ?? 0);
+      h = hashOptFloat(h, 0x4b05, em.thermalSinkDeployDistanceRoadUnits);
+      h = hashOptInt(h, 0x4b06, em.thermalSinkLifetimeTicks);
+      h = hashOptInt(h, 0x4b07, em.thermalSinkMaxActiveTowers);
+      h = hashOptFloat(h, 0x4b08, em.thermalSinkBonusCoolPerSecPerTower);
+      h = hashOptFloat(h, 0x4b09, em.thermalSinkAuraRadiusRoadUnits);
+      h = hashOptFloat(h, 0x4b0a, em.thermalSinkAuraDps);
+      h = hashOptFloat(h, 0x4b0b, em.thermalSinkAuraArmorShred);
+    }
+    if (em.hasGravityBarricadeRig === true) {
+      h = hashTaggedBool(h, 0x4b11, true);
+      h = hashOptFloat(h, 0x4b12, em.gravityBarricadeEnemyVitalityMult);
+      h = hashOptFloat(h, 0x4b13, em.gravityBarricadeMaxHp);
+      h = hashOptFloat(h, 0x4b14, em.gravityBarricadeRadiusPx);
+      h = hashOptFloat(h, 0x4b15, em.gravityBarricadeSlowRadiusRoadUnits);
+      h = hashOptFloat(h, 0x4b16, em.gravityBarricadeSlowSpeedMult);
+      h = hashOptFloat(h, 0x4b17, em.gravityBarricadePullSpeedPxPerSec);
+      h = hashOptFloat(h, 0x4b18, em.gravityBarricadeBlastRadiusRoadUnits);
+      h = hashOptFloat(h, 0x4b19, em.gravityBarricadeBlastDamage);
+      h = hashOptFloat(h, 0x4b1a, em.gravityBarricadeBlastArmorShred);
+      h = hashOptInt(h, 0x4b1b, em.gravityBarricadeRebuildTicks);
+      h = hashTaggedInt(h, 0x4b1c, em.gravityBarricadeLeftRebuildTicks ?? 0);
+      h = hashTaggedInt(h, 0x4b1d, em.gravityBarricadeRightRebuildTicks ?? 0);
+    }
   }
   const lastOfferedRuleCardIds = em?.lastOfferedRuleCardIds;
   h = hashInt32(h, Array.isArray(lastOfferedRuleCardIds) ? lastOfferedRuleCardIds.length : 0);
