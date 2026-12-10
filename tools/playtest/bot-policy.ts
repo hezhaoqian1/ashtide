@@ -452,6 +452,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
   function isEngageableAsher(a: TelemetryAsherSnapshot | null | undefined): boolean {
     if (
       a == null ||
+      !Number.isFinite(a.hp) ||
       !(a.hp > 0) ||
       !Number.isFinite(a.simX) ||
       !Number.isFinite(a.simY)
@@ -464,7 +465,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     if (a.isBoss && a.simY < resolveBossEngageY(a)) {
       return false;
     }
-    const radius = typeof a.radius === 'number' && Number.isFinite(a.radius) ? a.radius : 0;
+    const radius =
+      typeof a.radius === 'number' && Number.isFinite(a.radius) && a.radius > 0 ? a.radius : 0;
     return a.simY + radius > TOP_ENGAGE_Y;
   }
 
@@ -489,9 +491,11 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       if (
         a &&
         a.isBoss &&
+        Number.isFinite(a.hp) &&
         a.hp > 0 &&
         isAshencrownSnapshot(a) &&
-        (a.simY >= resolveBossEngageY(a) || (Number.isFinite(a.formIndex) && a.formIndex >= 2))
+        ((Number.isFinite(a.simY) && a.simY >= resolveBossEngageY(a)) ||
+          (Number.isFinite(a.formIndex) && a.formIndex >= 2))
       ) {
         return Number.isFinite(a.formIndex) && a.formIndex >= 1 ? Math.trunc(a.formIndex) : 1;
       }
@@ -1530,13 +1534,14 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     appliedCardIds: readonly string[],
   ): BotThrottleDecision {
     const turret = snapshot.turret;
-    if (!turret || !(turret.maxHeat > 0)) {
+    if (!turret || !Number.isFinite(turret.maxHeat) || !(turret.maxHeat > 0)) {
       return { action: 'none', holdFire: false, safeCeiling: 0.89 };
     }
 
     const currentTier = clampTier(turret.throttleTier);
-    const maxHeatSafe = turret.maxHeat > 0 && Number.isFinite(turret.maxHeat) ? turret.maxHeat : 100;
-    const safeHeat = Number.isFinite(turret.heat) ? turret.heat : maxHeatSafe;
+    const maxHeatSafe = turret.maxHeat;
+    const heatIsFinite = Number.isFinite(turret.heat);
+    const safeHeat = heatIsFinite ? turret.heat : maxHeatSafe;
     const heatRatio = clamp(safeHeat / maxHeatSafe, 0, 1.5);
     const tick = Number.isFinite(snapshot.tick) ? snapshot.tick : 0;
     const currentTide =
@@ -1564,10 +1569,10 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     if (Array.isArray(snapshot.ashers)) {
       for (let i = 0; i < snapshot.ashers.length; i += 1) {
         const a = snapshot.ashers[i];
-        if (!a || !(a.hp > 0)) {
+        if (!a || !Number.isFinite(a.hp) || !(a.hp > 0)) {
           continue;
         }
-        if (a.simY > maxAsherSimY) {
+        if (Number.isFinite(a.simY) && a.simY > maxAsherSimY) {
           maxAsherSimY = a.simY;
         }
         // [R34-1B / R35-3] True directional +-12 deg cryo-cone check for #23 quench-discharge
@@ -1638,10 +1643,12 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         }
         // [R31-1] Account for non-telegraphed heat-on-hit ashers (#8 scorch-hexer +9 at stopY=415,
         // flare-skitter +10 on imminent breach) so tactical-v2 never gets surprise-overheated.
-        if (a.kind === 'scorch-hexer' && a.simY >= 340) {
-          asherHeatThreat += 9 / maxHeatSafe;
-        } else if (a.kind === 'flare-skitter' && a.simY >= 620) {
-          asherHeatThreat += 10 / maxHeatSafe;
+        if (Number.isFinite(a.simY)) {
+          if (a.kind === 'scorch-hexer' && a.simY >= 340) {
+            asherHeatThreat += 9 / maxHeatSafe;
+          } else if (a.kind === 'flare-skitter' && a.simY >= 620) {
+            asherHeatThreat += 10 / maxHeatSafe;
+          }
         }
       }
     }
@@ -1870,6 +1877,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     const minBarrelDelta = Math.max(0.001, nextShotMinForDetect * 0.68 - 0.006);
     const maxBarrelDelta = nextShotCurrentForDetect * 1.25 + 0.008;
     const detectedBarrelShot =
+      heatIsFinite &&
       prevHeatRatio >= 0 &&
       !prevHoldFire &&
       !prevHadHeatFlare &&
@@ -1921,7 +1929,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     } else if (controller.cooldownHighTier >= 0 && currentTier > controller.cooldownHighTier) {
       controller.cooldownHighTier = currentTier;
     }
-    controller.lastHeatRatio = heatRatio;
+    controller.lastHeatRatio = heatIsFinite ? heatRatio : -1;
     controller.lastObservedTier = currentTier;
     controller.hadHeatFlarePrevTick = hasHeatFlareTelegraph;
 

@@ -5199,13 +5199,14 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
       expect(victim.y).toBeLessThanOrEqual(startY);
     }
 
-    // Settled unit with -Infinity / +Infinity / NaN / 999 radius in buildKnockbackSpatialGrid never corrupts neighbor knockback placement
+    // [Audit R3 P1-1 / P1-2] Settled unit with -Infinity / +Infinity / NaN / -50 radius in the SAME
+    // knockback grid row (y=200 vs healthy y=240 -> targetY=222, both row 5) must behave as sanitized
+    // radius=0 and NEVER block or corrupt neighbor knockback placement (no exemptions).
     for (const settledBadRadius of [
       Number.NEGATIVE_INFINITY,
       Number.POSITIVE_INFINITY,
       Number.NaN,
       -50,
-      999,
     ]) {
       const gridState = createSimState(9395, {
         maxHp: 500,
@@ -5215,7 +5216,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
           ...DEFAULT_TURRET_SPEC,
           damage: 10,
           critChance: 0,
-          knockback: 180,
+          knockback: 18,
           range: 0,
         },
       });
@@ -5234,7 +5235,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
         { ...DEFAULT_ASHER_SPEC, maxHp: 500, speed: 0, kbResist: 0 },
         TURRET_X,
         [],
-        350,
+        240,
       );
       spawnAsherFromSpec(
         gridState,
@@ -5249,10 +5250,123 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
       expect(Number.isFinite(healthyTarget.x)).toBe(true);
       expect(Number.isFinite(healthyTarget.y)).toBe(true);
       expect(healthyTarget.y).toBeGreaterThanOrEqual(TOP_ENGAGE_Y + healthyTarget.radius);
-      expect(healthyTarget.y).toBeLessThanOrEqual(350);
-      if (settledBadRadius !== Number.POSITIVE_INFINITY && settledBadRadius !== 999) {
-        expect(healthyTarget.y).toBeLessThan(350);
-      }
+      expect(healthyTarget.y).toBeLessThan(240);
+      expect(healthyTarget.y).toBeCloseTo(222, 3);
+    }
+
+    // [Audit R3 P1-1 / P1-2] Settled unit with radius=999 clamps to 200 across grid queries,
+    // so a healthy target at y=460 pushed to targetY=420 (dy=220 > (14+200)*0.96=205.44, while
+    // still querying row 5 containing badSettled at y=200) is NOT falsely blocked by raw 999.
+    {
+      const clampedState = createSimState(9396, {
+        maxHp: 500,
+        enableUpgrades: false,
+        tideProvider: makeEmptyHoldProvider(),
+        turretSpec: {
+          ...DEFAULT_TURRET_SPEC,
+          damage: 10,
+          critChance: 0,
+          knockback: 40,
+          range: 0,
+        },
+      });
+      clampedState.cardMods.counterSalvoShots = 1;
+      clampedState.cardMods.counterSalvoDamageMult = 1;
+      const giantSettled = spawnAsherFromSpec(
+        clampedState,
+        { ...DEFAULT_ASHER_SPEC, maxHp: 500, speed: 0, kbResist: 1 },
+        TURRET_X,
+        [],
+        200,
+      );
+      giantSettled.radius = 999;
+      const healthyTarget = spawnAsherFromSpec(
+        clampedState,
+        { ...DEFAULT_ASHER_SPEC, maxHp: 500, speed: 0, kbResist: 0 },
+        TURRET_X,
+        [],
+        460,
+      );
+      spawnAsherFromSpec(
+        clampedState,
+        { ...DEFAULT_ASHER_SPEC, maxHp: 50, speed: 60, contactDamage: 1 },
+        TURRET_X,
+        [],
+        DEFENSE_LINE_Y - 0.1,
+      );
+
+      const evs = stepSim(clampedState, IDLE_INPUT);
+      expect(evs.some((e) => e.type === 'hit' && e.targetId === healthyTarget.id)).toBe(true);
+      expect(Number.isFinite(healthyTarget.x)).toBe(true);
+      expect(Number.isFinite(healthyTarget.y)).toBe(true);
+      expect(healthyTarget.y).toBeCloseTo(420, 3);
+    }
+
+    // [Audit R3 P1-1] Boss charge_interrupt pushback clearance with live escorts must stay finite
+    // and valid even if Boss or escort radius is corrupted (+Infinity / NaN / -50).
+    for (const [bossBadRadius, escortBadRadius] of [
+      [Number.POSITIVE_INFINITY, 14],
+      [Number.NaN, 14],
+      [44, Number.POSITIVE_INFINITY],
+      [44, Number.NaN],
+    ] as const) {
+      const ciState = createSimState(9397, {
+        maxHp: 500,
+        enableUpgrades: false,
+        tideProvider: makeEmptyHoldProvider(),
+        turretSpec: {
+          ...DEFAULT_TURRET_SPEC,
+          damage: 180,
+          critChance: 0,
+          knockback: 0,
+          range: 0,
+        },
+      });
+      const boss = spawnAsherFromSpec(
+        ciState,
+        { ...makeWardenSpec(5), maxHp: 1000, speed: 0 },
+        TURRET_X,
+        [],
+        320,
+      );
+      boss.entranceComplete = true;
+      boss.phase1SummonTriggered = true;
+      boss.shield = 0;
+      boss.hardness = 0;
+      boss.telegraphKind = 'lunge_surge';
+      boss.telegraphTicksLeft = 30;
+      boss.telegraphTotalTicks = 60;
+      boss.telegraphDamageTaken = 0;
+      boss.chargeInterruptPushbackPx = 20;
+      boss.radius = bossBadRadius;
+      const escort = spawnAsherFromSpec(
+        ciState,
+        { ...DEFAULT_ASHER_SPEC, maxHp: 300, speed: 0, kbResist: 1 },
+        TURRET_X,
+        [],
+        304,
+      );
+      escort.radius = escortBadRadius;
+      ciState.cardMods.counterSalvoShots = 1;
+      ciState.cardMods.counterSalvoDamageMult = 1;
+      spawnAsherFromSpec(
+        ciState,
+        { ...DEFAULT_ASHER_SPEC, maxHp: 50, speed: 60, contactDamage: 1 },
+        TURRET_X,
+        [],
+        DEFENSE_LINE_Y - 0.1,
+      );
+
+      const ciEvs = stepSim(ciState, IDLE_INPUT);
+      expect(
+        ciEvs.some((e) => e.type === 'boss_ability' && e.abilityKind === 'charge_interrupt'),
+      ).toBe(true);
+      expect(Number.isFinite(boss.x)).toBe(true);
+      expect(Number.isFinite(boss.y)).toBe(true);
+      expect(Number.isFinite(escort.x)).toBe(true);
+      expect(Number.isFinite(escort.y)).toBe(true);
+      expect(escort.y).toBeGreaterThanOrEqual(TOP_ENGAGE_Y);
+      expect(escort.y).toBeLessThanOrEqual(DEFENSE_LINE_Y);
     }
   });
 });

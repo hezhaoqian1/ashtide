@@ -1802,7 +1802,15 @@ export function writeExpansionAshlingHullVerts(
   stride: number,
   out: Float64Array,
 ): number {
-  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 0) {
+  if (
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(r) ||
+    r <= 0 ||
+    Math.abs(cx) > 1e6 ||
+    Math.abs(cy) > 1e6 ||
+    r > 1e4
+  ) {
     return 0;
   }
   const safeStride = Number.isFinite(stride) ? stride : 0;
@@ -1862,12 +1870,13 @@ export function writeExpansionAshlingHullVerts(
       return 0;
     }
     // Scorch-Hexer: narrow elongated triple-prong tuning-fork silhouette (1.44r x 2.16r, 11 star-CW verts)
+    const sway = clamp(safeStride * 0.3, -r * 0.35, r * 0.35);
     out[0] = cx - r * 0.5;
     out[1] = cy - r * 0.96;
     out[2] = cx + r * 0.5;
     out[3] = cy - r * 0.96;
     out[4] = cx + r * 0.72;
-    out[5] = cy - r * 0.26 + safeStride * 0.3;
+    out[5] = cy - r * 0.26 + sway;
     out[6] = cx + r * 0.68;
     out[7] = cy + r * 0.42;
     out[8] = cx + r * 0.56;
@@ -1883,7 +1892,7 @@ export function writeExpansionAshlingHullVerts(
     out[18] = cx - r * 0.68;
     out[19] = cy + r * 0.42;
     out[20] = cx - r * 0.72;
-    out[21] = cy - r * 0.26 - safeStride * 0.3;
+    out[21] = cy - r * 0.26 - sway;
     return 11;
   }
 
@@ -1896,18 +1905,19 @@ export function writeExpansionAshlingHullVerts(
       return 0;
     }
     // Shielded Slag-Aegis: broad flat-prow hexagonal bastion chassis (width = 2.40r, 6 strictly convex clockwise verts)
+    const sway = clamp(safeStride * 0.18, -r * 0.25, r * 0.25);
     out[0] = cx - r * 0.92;
     out[1] = cy - r * 0.86;
     out[2] = cx + r * 0.92;
     out[3] = cy - r * 0.86;
     out[4] = cx + r * 1.2;
-    out[5] = cy - r * 0.16 + safeStride * 0.18;
+    out[5] = cy - r * 0.16 + sway;
     out[6] = cx + r * 0.96;
     out[7] = cy + r * 0.82;
     out[8] = cx - r * 0.96;
     out[9] = cy + r * 0.82;
     out[10] = cx - r * 1.2;
-    out[11] = cy - r * 0.16 - safeStride * 0.18;
+    out[11] = cy - r * 0.16 - sway;
     return 6;
   }
 
@@ -1915,20 +1925,22 @@ export function writeExpansionAshlingHullVerts(
   if (out.length < 16) {
     return 0;
   }
+  const swayA = clamp(safeStride * 0.3, -r * 0.35, r * 0.35);
+  const swayB = clamp(safeStride * 0.2, -r * 0.25, r * 0.25);
   out[0] = cx;
   out[1] = cy - r * 0.84;
   out[2] = cx + r * 0.48;
   out[3] = cy - r * 0.68;
   out[4] = cx + r * 0.72;
-  out[5] = cy - r * 0.16 + safeStride * 0.3;
+  out[5] = cy - r * 0.16 + swayA;
   out[6] = cx + r * 0.58;
-  out[7] = cy + r * 0.42 + safeStride * 0.2;
+  out[7] = cy + r * 0.42 + swayB;
   out[8] = cx;
   out[9] = cy + r * 0.92;
   out[10] = cx - r * 0.58;
-  out[11] = cy + r * 0.42 - safeStride * 0.2;
+  out[11] = cy + r * 0.42 - swayB;
   out[12] = cx - r * 0.72;
-  out[13] = cy - r * 0.16 - safeStride * 0.3;
+  out[13] = cy - r * 0.16 - swayA;
   out[14] = cx - r * 0.48;
   out[15] = cy - r * 0.68;
   return 8;

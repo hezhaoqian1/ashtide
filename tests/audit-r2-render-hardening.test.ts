@@ -73,6 +73,48 @@ describe('Audit R2 Render Hardening (P1-2, P1-4, P2-2)', () => {
     expect(internal.lastBrightFlashMs.size).toBe(0);
   });
 
+  it('[Audit R3 P2-1a] HitFlashController preserves single-target and global 8-slot 340ms strobe gates across clockMs >= 1e9 rebase', () => {
+    const ctrl = new HitFlashController();
+    // Advance clockMs to 999_999_990 (10ms before the 1e9 rebase threshold)
+    for (let i = 0; i < 16_666; i += 1) {
+      ctrl.update(60_000);
+    }
+    ctrl.update(39_990);
+    const internal = ctrl as unknown as { clockMs: number };
+    expect(internal.clockMs).toBe(999_999_990);
+
+    // Fill single-target ('e-rebase') + 7 peers = all 8 global bright slots right before rebase
+    ctrl.trigger('e-rebase', 0.2, false);
+    expect(ctrl.getFlashState('e-rebase', DEFAULT_ACCESSIBILITY).alpha).toBeGreaterThan(0.5);
+    for (let i = 0; i < 7; i += 1) {
+      ctrl.trigger(`g-${i}`, 0.2, false);
+      expect(ctrl.getFlashState(`g-${i}`, DEFAULT_ACCESSIBILITY).alpha).toBeGreaterThan(0.5);
+    }
+
+    // Crossing 1e9 rebases clockMs -> 0 and shifts lastTriggerMs / lastBrightFlashMs / globalBrightTimes to -16
+    ctrl.update(16);
+    expect(internal.clockMs).toBe(0);
+
+    // 16ms < 340ms: single-target repeat MUST stay suppressed
+    ctrl.trigger('e-rebase', 0.2, false);
+    const repeatAfterRebase = ctrl.getFlashState('e-rebase', DEFAULT_ACCESSIBILITY);
+    expect(repeatAfterRebase.active).toBe(true);
+    expect(repeatAfterRebase.alpha).toBeLessThan(0.45);
+    expect(repeatAfterRebase.nonFlashCueAlpha).toBeGreaterThan(0);
+
+    // 16ms < 340ms: 9th distinct target MUST still hit global 8-slot strobe saturation
+    ctrl.trigger('g-overflow', 0.2, false);
+    const globalAfterRebase = ctrl.getFlashState('g-overflow', DEFAULT_ACCESSIBILITY);
+    expect(globalAfterRebase.active).toBe(true);
+    expect(globalAfterRebase.alpha).toBeLessThan(0.45);
+    expect(globalAfterRebase.nonFlashCueAlpha).toBeGreaterThan(0);
+
+    // After 340ms post-rebase (356ms total), bright flash is re-enabled cleanly
+    ctrl.update(340);
+    ctrl.trigger('e-rebase', 0.2, false);
+    expect(ctrl.getFlashState('e-rebase', DEFAULT_ACCESSIBILITY).alpha).toBeGreaterThan(0.5);
+  });
+
   it('[R2-P1-2c] DamageNumberPool preserves target combo stacking and purges stale combo entries after double Number.MAX_VALUE dtMs', () => {
     const pool = new DamageNumberPool();
     pool.spawn({ x: 200, y: 300, damage: 45, isCrit: false, armorMitigated: false, targetId: 'old-target' });
@@ -96,6 +138,31 @@ describe('Audit R2 Render Hardening (P1-2, P1-4, P2-2)', () => {
       expect(Number.isFinite(active.y)).toBe(true);
       expect(Number.isFinite(active.alpha)).toBe(true);
     }
+  });
+
+  it('[Audit R3 P2-1b] DamageNumberPool preserves targetComboMap stacking across clockMs >= 1e9 rebase and purges after window', () => {
+    const pool = new DamageNumberPool();
+    for (let i = 0; i < 16_666; i += 1) {
+      pool.update(60_000);
+    }
+    pool.update(39_990);
+    const internal = pool as unknown as {
+      clockMs: number;
+      targetComboMap: Map<string, { count: number; lastSpawnTimeMs: number }>;
+    };
+    expect(internal.clockMs).toBe(999_999_990);
+
+    pool.spawn({ x: 240, y: 340, damage: 50, isCrit: false, armorMitigated: false, targetId: 'boss-rebase' });
+    pool.update(16);
+    expect(internal.clockMs).toBe(0);
+    expect(internal.targetComboMap.get('boss-rebase')?.lastSpawnTimeMs).toBe(-16);
+
+    pool.spawn({ x: 240, y: 340, damage: 55, isCrit: false, armorMitigated: false, targetId: 'boss-rebase' });
+    expect(internal.targetComboMap.get('boss-rebase')?.count).toBe(2);
+
+    // After > 520ms combo window, rebased entry prunes cleanly
+    pool.update(600);
+    expect(internal.targetComboMap.size).toBe(0);
   });
 
   it('[R2-P1-4] writeExpansionAshlingHullVerts guards non-finite coords/radius and undersized output buffers across all expansion kinds', () => {
@@ -146,7 +213,7 @@ describe('Audit R2 Render Hardening (P1-2, P1-4, P2-2)', () => {
       ),
     ).toBe(0);
 
-    // Non-finite cx/cy/r and r <= 0 rejections
+    // Non-finite cx/cy/r, r <= 0, and overflow-prone huge finite cx/cy/r rejections
     const kinds = [
       { kind: 'flare-skitter', shield: 0, maxShield: 0 },
       { kind: 'ash-warder', shield: 0, maxShield: 0 },
@@ -159,6 +226,23 @@ describe('Audit R2 Render Hardening (P1-2, P1-4, P2-2)', () => {
       expect(writeExpansionAshlingHullVerts(asher, 200, Number.POSITIVE_INFINITY, 16, 0, bigBuf)).toBe(0);
       expect(writeExpansionAshlingHullVerts(asher, 200, 300, 0, 0, bigBuf)).toBe(0);
       expect(writeExpansionAshlingHullVerts(asher, 200, 300, -5, 0, bigBuf)).toBe(0);
+      // [Audit R3 P2-2] Huge finite r/cx/cy must NOT overflow vertices to ±Infinity
+      expect(writeExpansionAshlingHullVerts(asher, 200, 300, 1e308, 0, bigBuf)).toBe(0);
+      expect(writeExpansionAshlingHullVerts(asher, 1e308, 300, 16, 0, bigBuf)).toBe(0);
+      expect(writeExpansionAshlingHullVerts(asher, 200, -1e308, 16, 0, bigBuf)).toBe(0);
+    }
+
+    // [Audit R3 P2-2] Huge finite stride on scorch-hexer & slag-aegis must clamp proportionally (no ±Infinity or hull explosion)
+    for (const asher of kinds) {
+      bigBuf.fill(Number.NaN);
+      const count = writeExpansionAshlingHullVerts(asher, 200, 300, 16, 1e308, bigBuf);
+      expect(count).toBeGreaterThan(0);
+      for (let i = 0; i < count * 2; i += 2) {
+        expect(Number.isFinite(bigBuf[i])).toBe(true);
+        expect(Number.isFinite(bigBuf[i + 1])).toBe(true);
+        expect(Math.abs(bigBuf[i]! - 200)).toBeLessThanOrEqual(40);
+        expect(Math.abs(bigBuf[i + 1]! - 300)).toBeLessThanOrEqual(40);
+      }
     }
 
     // Valid calls still return exact vertex counts with all finite outputs

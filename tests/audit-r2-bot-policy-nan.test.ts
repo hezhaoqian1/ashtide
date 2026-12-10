@@ -73,4 +73,235 @@ describe('Audit R2-P1-6: bot-policy NaN telemetry hardening', () => {
     // Conservative fail-safe (treats NaN heat as max heat -> must NOT stay blind/no-op at tier 3)
     expect(decision.action !== 'none' || decision.holdFire).toBe(true);
   });
+
+  it('[Audit R3 P1-3] multi-frame NaN turret.heat never forges detectedBarrelShot or corrupts stateful card counters', () => {
+    const bot = createBotPolicyRuntime();
+    const controller: BotControllerState = bot.createControllerState();
+    const cards = [
+      'survival-emergency-purge-shield',
+      'chassis-gearshift-surge',
+      'survival-aegis-discharge',
+    ];
+    const ashers = [makeAsher({ id: 10, simX: 270, simY: 360 })];
+
+    // Activate gearshift surge window (0.65x heat -> cinderlob T1 nextShot = 0.14625)
+    // Tick 100: normal cinderlob T1 cruise at 82% heat (holdFire=false, prevHeatRatio=0.82)
+    // Tick 101: NaN -> safeHeat=100 -> heatDelta=+0.18 falls squarely inside T1 surge barrel delta [0.093, 0.191],
+    // which previously forged detectedBarrelShot=true, lastShotTick=101, ventBarrierArmed=true & gearshiftSurgeShotsUsed=1!
+    controller.gearshiftTide = 5;
+    controller.gearshiftSurgeEndTick = 140;
+    const t100Dec = bot.decideThrottleAction(
+      'tactical',
+      'cinderlob',
+      {
+        tick: 100,
+        tide: 5,
+        hitstopMs: 0,
+        hp: 100,
+        maxHp: 114,
+        hasEngageable: true,
+        turret: {
+          heat: 82,
+          maxHeat: 100,
+          overheated: false,
+          throttleTier: 1,
+          inRedlineZone: true,
+        },
+        ashers,
+      },
+      controller,
+      cards,
+    );
+    expect(t100Dec.holdFire).toBe(false);
+    expect(controller.lastShotTick).toBe(-1000);
+    expect(controller.ventBarrierArmed).toBe(false);
+    expect(controller.gearshiftSurgeShotsUsed).toBe(0);
+    expect(controller.aegisForgedShots).toBe(0);
+
+    // Tick 101: NaN heat glitch
+    const nanDecision = bot.decideThrottleAction(
+      'tactical',
+      'cinderlob',
+      {
+        tick: 101,
+        tide: 5,
+        hitstopMs: 0,
+        hp: 100,
+        maxHp: 114,
+        hasEngageable: true,
+        turret: {
+          heat: Number.NaN,
+          maxHeat: 100,
+          overheated: false,
+          throttleTier: 1,
+          inRedlineZone: true,
+        },
+        ashers,
+      },
+      controller,
+      cards,
+    );
+    expect(nanDecision.action !== 'none' || nanDecision.holdFire).toBe(true);
+    expect(controller.lastShotTick).toBe(-1000);
+    expect(controller.ventBarrierArmed).toBe(false);
+    expect(controller.gearshiftSurgeShotsUsed).toBe(0);
+    expect(controller.aegisForgedShots).toBe(0);
+    expect(controller.lastHeatRatio).toBe(-1);
+
+    // Tick 102: recovery frame with valid heat must NOT forge a shot from poisoned baseline
+    bot.decideThrottleAction(
+      'tactical',
+      'cinderlob',
+      {
+        tick: 102,
+        tide: 5,
+        hitstopMs: 0,
+        hp: 100,
+        maxHp: 114,
+        hasEngageable: true,
+        turret: {
+          heat: 70,
+          maxHeat: 100,
+          overheated: false,
+          throttleTier: 1,
+          inRedlineZone: true,
+        },
+        ashers,
+      },
+      controller,
+      cards,
+    );
+    expect(controller.lastShotTick).toBe(-1000);
+    expect(controller.ventBarrierArmed).toBe(false);
+  });
+
+  it('[Audit R3 P1-3] +Infinity simY never aborts #16 ventBarrierCycleActive or falsely triggers Ashencrown/scorch-hexer threat', () => {
+    const bot = createBotPolicyRuntime();
+    const cards = ['survival-emergency-purge-shield'];
+
+    // Case A: +Infinity simY must NOT abort an active manual vent barrier cycle
+    const ventCtrl = bot.createControllerState();
+    ventCtrl.lastVentTide = 5;
+    ventCtrl.ventBarrierArmed = true;
+    ventCtrl.ventBarrierCycleActive = true;
+    const ventDec = bot.decideThrottleAction(
+      'tactical',
+      'ridgebreaker',
+      {
+        tick: 200,
+        tide: 5,
+        hitstopMs: 0,
+        hp: 90,
+        maxHp: 114,
+        hasEngageable: true,
+        turret: {
+          heat: 65,
+          maxHeat: 100,
+          overheated: false,
+          throttleTier: 1,
+          inRedlineZone: false,
+        },
+        ashers: [
+          makeAsher({ id: 1, simX: 270, simY: 260 }),
+          makeAsher({ id: 2, simX: 270, simY: Number.POSITIVE_INFINITY }),
+        ],
+      },
+      ventCtrl,
+      cards,
+    );
+    expect(ventCtrl.ventBarrierCycleActive).toBe(true);
+    expect(ventDec.holdFire).toBe(true);
+
+    // Case B: Ashencrown form 1 with +Infinity simY must NOT falsely activate Ashencrown Law tax
+    const baseCtrl = bot.createControllerState();
+    const baseDec = bot.decideThrottleAction(
+      'tactical',
+      'ridgebreaker',
+      {
+        tick: 210,
+        tide: 15,
+        hitstopMs: 0,
+        hp: 100,
+        maxHp: 114,
+        hasEngageable: false,
+        turret: {
+          heat: 50,
+          maxHeat: 100,
+          overheated: false,
+          throttleTier: 2,
+          inRedlineZone: false,
+        },
+        ashers: [],
+      },
+      baseCtrl,
+      [],
+    );
+    const corruptBossCtrl = bot.createControllerState();
+    const corruptBossDec = bot.decideThrottleAction(
+      'tactical',
+      'ridgebreaker',
+      {
+        tick: 210,
+        tide: 15,
+        hitstopMs: 0,
+        hp: 100,
+        maxHp: 114,
+        hasEngageable: false,
+        turret: {
+          heat: 50,
+          maxHeat: 100,
+          overheated: false,
+          throttleTier: 2,
+          inRedlineZone: false,
+        },
+        ashers: [
+          makeAsher({
+            id: 99,
+            kind: 'tidebringer-ashencrown',
+            name: '终烬潮主',
+            isBoss: true,
+            formIndex: 0,
+            simY: Number.POSITIVE_INFINITY,
+            hp: 1000,
+            maxHp: 1000,
+          }),
+          makeAsher({
+            id: 100,
+            kind: 'scorch-hexer',
+            simY: Number.POSITIVE_INFINITY,
+            hp: 100,
+            maxHp: 100,
+          }),
+        ],
+      },
+      corruptBossCtrl,
+      [],
+    );
+    expect(corruptBossDec.safeCeiling).toBeCloseTo(baseDec.safeCeiling, 6);
+  });
+
+  it('[Audit R3 P2-3] decidePiercingRayAim and isEngageableAsher safely reject non-finite hp/simX/simY/radius', () => {
+    const bot = createBotPolicyRuntime();
+    const corrupt = [
+      makeAsher({ id: 1, simX: Number.NaN, simY: 360 }),
+      makeAsher({ id: 2, simX: 270, simY: Number.POSITIVE_INFINITY }),
+      makeAsher({ id: 3, simX: 270, simY: 360, hp: Number.POSITIVE_INFINITY }),
+      makeAsher({ id: 4, simX: 270, simY: 360, hp: Number.NaN }),
+    ];
+    for (const a of corrupt) {
+      expect(bot.isEngageableAsher(a)).toBe(false);
+    }
+
+    const mixedWithBadRadius = [
+      ...corrupt,
+      makeAsher({ id: 5, simX: 300, simY: 400, radius: Number.NaN }),
+      makeAsher({ id: 6, simX: 240, simY: 440, radius: Number.POSITIVE_INFINITY }),
+    ];
+    for (const turretId of ['ridgebreaker', 'ashlance'] as const) {
+      const aim = bot.decideAim('tactical', turretId, mixedWithBadRadius, []);
+      expect(Number.isFinite(aim.aimX)).toBe(true);
+      expect(Number.isFinite(aim.aimY)).toBe(true);
+      expect(aim.hasEngageable).toBe(true);
+    }
+  });
 });

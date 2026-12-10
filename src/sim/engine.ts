@@ -642,16 +642,20 @@ function ensureKbPrePosCapacity(needed: number): void {
   kbPreYScratch = new Float64Array(cap);
 }
 
+function sanitizeAsherRadius(r: number): number {
+  return sanitizeFinite(r, 0, 0, 200);
+}
+
 function compareKnockbackCandidates(a: KnockbackCandidate, b: KnockbackCandidate): number {
   const capA = a.asher.isBoss
     ? kbSortDefenseLineY
     : kbSortClampBehindWallEdge
-      ? kbSortDefenseLineY - a.asher.radius
+      ? kbSortDefenseLineY - sanitizeAsherRadius(a.asher.radius)
       : kbSortDefenseLineY - 0.5;
   const capB = b.asher.isBoss
     ? kbSortDefenseLineY
     : kbSortClampBehindWallEdge
-      ? kbSortDefenseLineY - b.asher.radius
+      ? kbSortDefenseLineY - sanitizeAsherRadius(b.asher.radius)
       : kbSortDefenseLineY - 0.5;
   // Use live asher.y so mid-tick displacements (Boss charge_interrupt & [P0-1] clearance)
   // are respected symmetrically.
@@ -2791,7 +2795,7 @@ function minClearanceToAshers(
   let minMargin = Number.POSITIVE_INFINITY;
   for (let i = 0; i < others.length; i += 1) {
     const other = others[i]!;
-    const minDist = (radius + other.radius) * KNOCKBACK_OVERLAP_RATIO;
+    const minDist = (radius + sanitizeAsherRadius(other.radius)) * KNOCKBACK_OVERLAP_RATIO;
     const margin = Math.hypot(x - other.x, y - other.y) - minDist;
     if (margin < minMargin) {
       minMargin = margin;
@@ -2971,7 +2975,7 @@ function hasOverlapWithGrid(
       let idx = kbGridHead[rowOffset + cx]!;
       while (idx !== -1) {
         const other = settled[idx]!;
-        const minDist = (radius + other.radius) * KNOCKBACK_OVERLAP_RATIO;
+        const minDist = (radius + sanitizeAsherRadius(other.radius)) * KNOCKBACK_OVERLAP_RATIO;
         const dx = x - other.x;
         const dy = y - other.y;
         if (dx * dx + dy * dy < minDist * minDist - 1e-6) {
@@ -3009,7 +3013,7 @@ function minClearanceToGridBounded(
       let idx = kbGridHead[rowOffset + cx]!;
       while (idx !== -1) {
         const other = settled[idx]!;
-        const minDist = (radius + other.radius) * KNOCKBACK_OVERLAP_RATIO;
+        const minDist = (radius + sanitizeAsherRadius(other.radius)) * KNOCKBACK_OVERLAP_RATIO;
         const dx = x - other.x;
         const dy = y - other.y;
         const distSq = dx * dx + dy * dy;
@@ -3052,7 +3056,7 @@ function minClearanceToGridBounded(
       let idx = kbGridHead[rowOffset + cx]!;
       while (idx !== -1) {
         const other = settled[idx]!;
-        const minDist = (radius + other.radius) * KNOCKBACK_OVERLAP_RATIO;
+        const minDist = (radius + sanitizeAsherRadius(other.radius)) * KNOCKBACK_OVERLAP_RATIO;
         const dx = x - other.x;
         const dy = y - other.y;
         const distSq = dx * dx + dy * dy;
@@ -3138,7 +3142,7 @@ function findBestLateralXGrid(
         let idx = kbGridHead[rowOffset + cx]!;
         while (idx !== -1) {
           const other = settled[idx]!;
-          const minDist = (radius + other.radius) * KNOCKBACK_OVERLAP_RATIO;
+          const minDist = (radius + sanitizeAsherRadius(other.radius)) * KNOCKBACK_OVERLAP_RATIO;
           kbRowXScratch[count] = other.x;
           kbRowYScratch[count] = other.y;
           kbRowMinDistSqScratch[count] = minDist * minDist;
@@ -3743,6 +3747,7 @@ function resolveChargeInterruptPushbackClearance(state: SimState, boss: Asher): 
     return;
   }
 
+  const bossR = sanitizeAsherRadius(boss.radius);
   chargeClearOverlappedScratch.length = 0;
   chargeClearSettledScratch.length = 0;
 
@@ -3753,7 +3758,8 @@ function resolveChargeInterruptPushbackClearance(state: SimState, boss: Asher): 
         continue;
       }
       if (!a.isBoss && a.id !== boss.id) {
-        const minClear = (boss.radius + a.radius) * CHARGE_INTERRUPT_CLEARANCE_TRIGGER_RATIO;
+        const minClear =
+          (bossR + sanitizeAsherRadius(a.radius)) * CHARGE_INTERRUPT_CLEARANCE_TRIGGER_RATIO;
         const dx = a.x - boss.x;
         const dy = a.y - boss.y;
         if (dx * dx + dy * dy < minClear * minClear - 1e-6) {
@@ -3783,7 +3789,7 @@ function resolveChargeInterruptPushbackClearance(state: SimState, boss: Asher): 
 
     for (let i = 0; i < chargeClearOverlappedScratch.length; i += 1) {
       const other = chargeClearOverlappedScratch[i]!;
-      const r = other.radius;
+      const r = sanitizeAsherRadius(other.radius);
       const minX = roadLeft + r;
       const maxX = roadRight - r;
       const minY = Math.max(TOP_ENGAGE_Y, hudBottom) + r + 2;
@@ -3800,8 +3806,8 @@ function resolveChargeInterruptPushbackClearance(state: SimState, boss: Asher): 
       const origX = other.x;
       const origY = other.y;
       const baseY = clamp(other.y, minY, maxY);
-      const bossClearDist = (boss.radius + r) * CHARGE_INTERRUPT_CLEARANCE_TRIGGER_RATIO;
-      const bossClearY = boss.radius + r + 4;
+      const bossClearDist = (bossR + r) * CHARGE_INTERRUPT_CLEARANCE_TRIGGER_RATIO;
+      const bossClearY = bossR + r + 4;
       const belowY = clamp(boss.y + bossClearY, minY, maxY);
       const aboveY = clamp(boss.y - bossClearY, minY, maxY);
       const preferBelow = (!isHeatRanged && hasStopRange) || other.y >= boss.y;
@@ -10899,7 +10905,7 @@ function selectBestClusterGapInto(
     } else if ((candPassable && bestPassable) || similarClearance) {
       const distDiff = Math.abs(candDist - bestGapDist);
       const halfSafe = (distDiff - 2e-6) * 0.49;
-      if (halfSafe < minMargin) {
+      if (!(halfSafe >= minMargin)) {
         minMargin = halfSafe;
       }
       prefer =
