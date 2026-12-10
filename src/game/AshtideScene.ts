@@ -9246,6 +9246,9 @@ export class AshtideScene extends Phaser.Scene {
     this.prePierceBlockShieldCount = 0;
     this.preStepNonBossCount = 0;
     this.clearMidTickDisplaced();
+    this.preStepEnteringBossRef = null;
+    this.preStepEnteringBossCount = 0;
+    this.preStepHadLivingBoss = false;
     this.syncDamageNumberTopBound(false, 0);
     this.breachFlashCooldownMs = preserveStrobeCooldown(this.breachFlashCooldownMs, 550);
     this.redlineEnterFlashMs = REDLINE_ENTER_FLASH_MS;
@@ -15127,6 +15130,9 @@ export class AshtideScene extends Phaser.Scene {
     this.prePierceBlockShieldCount = 0;
     this.preStepNonBossCount = 0;
     this.clearMidTickDisplaced();
+    this.preStepEnteringBossRef = null;
+    this.preStepEnteringBossCount = 0;
+    this.preStepHadLivingBoss = false;
     this.syncDamageNumberTopBound(false, 0, false);
     this.hideBossHudLabels();
     this.sweepCalloutTimerMs = 0;
@@ -22927,6 +22933,22 @@ export class AshtideScene extends Phaser.Scene {
     if (phaseDef?.ruleOverride !== undefined) {
       if (pressureKind === 'ranged_barrage') {
         return '灰潮提速15%｜齐射蓄力打断反噬30%护盾';
+      }
+      if (
+        phaseDef.ruleOverride.kind === 'redline_brinkmanship' &&
+        this.sim?.expansionMods?.hasCryoInversion === true
+      ) {
+        const rawCryoMax = this.sim.turret?.redlineMaxRatio;
+        const cryoMaxPct = Math.round(
+          (typeof rawCryoMax === 'number' && Number.isFinite(rawCryoMax)
+            ? clamp(rawCryoMax, 0, 1)
+            : 0.35) * 100,
+        );
+        const heatAddPct = Math.round((phaseDef.ruleOverride.heatPerShotMultiplier - 1) * 100);
+        const dmgAddPct = Math.round(phaseDef.ruleOverride.hotDamageBonusRatio * 100);
+        return pressureKind === 'lunge_surge'
+          ? `产热+${heatAddPct}%·≤${cryoMaxPct}%伤+${dmgAddPct}%｜可断冲锋`
+          : `单发产热 +${heatAddPct}%，热量≤${cryoMaxPct}% 伤害 +${dmgAddPct}%`;
       }
       if (pressureKind === 'lunge_surge') {
         return '产热+18%·≥50%伤+50%｜可断冲锋';
@@ -43074,7 +43096,7 @@ export class AshtideScene extends Phaser.Scene {
         }
 
         if (this.bossLawBadgeLabel) {
-          // Integer dirty key (zero 60Hz string allocation): bits [imminentReason(0..2) | imminentLaw(0..3) | kind(1..3) | law3State(0..2) | flashVisible(0..1)]
+          // Integer dirty key (zero 60Hz string allocation): bits [cryoMaxPct(0..100) | cryoInv(0..1) | imminentReason(0..2) | imminentLaw(0..3) | kind(1..3) | law3State(0..2) | flashVisible(0..1)]
           const lawKindCode =
             activeLaw.kind === 'thermal_suppression'
               ? 1
@@ -43089,6 +43111,16 @@ export class AshtideScene extends Phaser.Scene {
                   ? 1
                   : 0
               : 0;
+          const cryoInv =
+            activeLaw.kind === 'redline_brinkmanship' &&
+            this.sim.expansionMods?.hasCryoInversion === true;
+          const cryoMaxPct = cryoInv
+            ? Math.round(
+                (Number.isFinite(turret.redlineMaxRatio)
+                  ? clamp(turret.redlineMaxRatio, 0, 1)
+                  : 0.35) * 100,
+              )
+            : 0;
           const imminentLawCode = lawTelegraph.active ? (lawTelegraph.imminentLawIndex ?? 0) : 0;
           const imminentReasonCode = !lawTelegraph.active
             ? 0
@@ -43096,6 +43128,8 @@ export class AshtideScene extends Phaser.Scene {
               ? 2
               : 1;
           const lawKey =
+            (cryoMaxPct << 12) |
+            ((cryoInv ? 1 : 0) << 11) |
             (imminentReasonCode << 9) |
             (imminentLawCode << 7) |
             (lawKindCode << 4) |
@@ -43103,9 +43137,13 @@ export class AshtideScene extends Phaser.Scene {
             (flashVisible ? 1 : 0);
           if (lawKey !== this.lastBossLawBadgeKey) {
             this.lastBossLawBadgeKey = lawKey;
+            const lawSummary =
+              activeLaw.kind === 'redline_brinkmanship' && cryoInv
+                ? `单发产热 +${Math.round((activeLaw.heatPerShotMultiplier - 1) * 100)}%，热量≤${cryoMaxPct}% 伤害 +${Math.round(activeLaw.hotDamageBonusRatio * 100)}%`
+                : activeLaw.summary;
             const baseBadgeText =
               activeLaw.kind === 'redline_brinkmanship'
-                ? `【${activeLaw.label}】${activeLaw.summary} ${turret.overheated ? '[过热]' : law3HotActive ? `[+${Math.round(activeLaw.hotDamageBonusRatio * 100)}% 生效]` : '[未触发]'}`
+                ? `【${activeLaw.label}】${lawSummary} ${turret.overheated ? '[过热]' : law3HotActive ? `[+${Math.round(activeLaw.hotDamageBonusRatio * 100)}% 生效]` : '[未触发]'}`
                 : `【${activeLaw.label}】${activeLaw.summary}`;
             const badgeText =
               lawTelegraph.active && lawTelegraph.badgeTagText.length > 0
