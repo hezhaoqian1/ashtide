@@ -1645,7 +1645,9 @@ export const CARD_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta>> = 
 };
 
 export function getCardVisualMeta(cardId: string): CardVisualMeta | undefined {
-  return CARD_VISUAL_META_BY_ID[cardId];
+  return Object.prototype.hasOwnProperty.call(CARD_VISUAL_META_BY_ID, cardId)
+    ? CARD_VISUAL_META_BY_ID[cardId]
+    : undefined;
 }
 
 export function getActiveSynergyPartners(

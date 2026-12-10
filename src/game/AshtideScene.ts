@@ -472,14 +472,30 @@ function hasActiveSynergyPartner(cardId: string, appliedUpgrades: readonly strin
     return false;
   }
   const meta = getCardVisualMeta(cardId);
-  if (!meta) {
-    return false;
+  if (meta !== undefined && Array.isArray(meta.synergyPartnerIds)) {
+    const partners = meta.synergyPartnerIds;
+    for (let i = 0; i < partners.length; i += 1) {
+      const partnerId = partners[i]!;
+      for (let j = 0; j < appliedUpgrades.length; j += 1) {
+        const ownedId = appliedUpgrades[j]!;
+        if (ownedId !== cardId && ownedId === partnerId) {
+          return true;
+        }
+      }
+    }
   }
-  const partners = meta.synergyPartnerIds;
-  for (let i = 0; i < partners.length; i += 1) {
-    const partnerId = partners[i]!;
-    for (let j = 0; j < appliedUpgrades.length; j += 1) {
-      if (appliedUpgrades[j] === partnerId) {
+  for (let j = 0; j < appliedUpgrades.length; j += 1) {
+    const ownedId = appliedUpgrades[j]!;
+    if (ownedId === cardId) {
+      continue;
+    }
+    const ownedMeta = getCardVisualMeta(ownedId);
+    if (ownedMeta === undefined || !Array.isArray(ownedMeta.synergyPartnerIds)) {
+      continue;
+    }
+    const ownedPartners = ownedMeta.synergyPartnerIds;
+    for (let k = 0; k < ownedPartners.length; k += 1) {
+      if (ownedPartners[k] === cardId) {
         return true;
       }
     }

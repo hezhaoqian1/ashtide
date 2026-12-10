@@ -8,7 +8,7 @@ import {
   type ExpansionUpgradeCardDef,
 } from '../data/cardsExpansion.ts';
 import { generateFieldTuningOffer, getTideDraftKind } from '../data/draft.ts';
-import { FIELD_TUNINGS } from '../data/tunings.ts';
+import { FIELD_TUNINGS, FIELD_TUNING_BY_ID } from '../data/tunings.ts';
 import type {
   CardCategory,
   CardEffect,
@@ -542,6 +542,47 @@ function poolHasExpansionCards(pool: readonly AnyUpgradeCardDef[]): boolean {
   return false;
 }
 
+function getSingleAppliedRuleCardId(state: SimState): string | null {
+  let found: string | null = null;
+  for (let i = 0; i < state.appliedUpgrades.length; i += 1) {
+    const id = state.appliedUpgrades[i]!;
+    if (
+      Object.prototype.hasOwnProperty.call(FIELD_TUNING_BY_ID, id) ||
+      Object.prototype.hasOwnProperty.call(state.ownedTuningCounts, id)
+    ) {
+      continue;
+    }
+    if (found !== null) {
+      return null;
+    }
+    found = id;
+  }
+  return found;
+}
+
+function hasBidirectionalSynergy(cardAId: string, cardBId: string): boolean {
+  if (cardAId === cardBId) {
+    return false;
+  }
+  const metaA = getCardVisualMeta(cardAId);
+  if (
+    metaA !== undefined &&
+    Array.isArray(metaA.synergyPartnerIds) &&
+    metaA.synergyPartnerIds.includes(cardBId)
+  ) {
+    return true;
+  }
+  const metaB = getCardVisualMeta(cardBId);
+  if (
+    metaB !== undefined &&
+    Array.isArray(metaB.synergyPartnerIds) &&
+    metaB.synergyPartnerIds.includes(cardAId)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function shuffleDeterministic(state: SimState, items: AnyUpgradeCardDef[]): void {
   for (let i = items.length - 1; i > 0; i -= 1) {
     const j = Math.floor(nextFloat(state) * (i + 1));
@@ -610,6 +651,13 @@ export function rollUpgradeChoices(
 
   const take = Math.min(targetCount, eligible.length);
   let ordered: AnyUpgradeCardDef[];
+  const singleT3RuleCardId =
+    state.enableOnboardingT1Draft === true &&
+    state.tide === 3 &&
+    targetCount === 3 &&
+    eligible.length >= 3
+      ? getSingleAppliedRuleCardId(state)
+      : null;
 
   if (
     state.enableOnboardingT1Draft === true &&
@@ -664,6 +712,177 @@ export function rollUpgradeChoices(
         }
       }
     }
+    shuffleDeterministic(state, picked);
+    ordered = picked;
+  } else if (singleT3RuleCardId !== null) {
+    const firstCardId = singleT3RuleCardId;
+    const firstMeta = getCardVisualMeta(firstCardId);
+    const em = state.expansionMods;
+    const recentIds =
+      em !== undefined && Array.isArray(em.lastOfferedRuleCardIds)
+        ? em.lastOfferedRuleCardIds
+        : [];
+    const picked: AnyUpgradeCardDef[] = [];
+    const pickedIds = new Set<string>();
+    const pickedArchetypes = new Set<string>();
+
+    // Slot 1 (Build Synergy Anchor): safeSynergy -> safeSameArch -> anySynergy
+    const safeSynergy: AnyUpgradeCardDef[] = [];
+    const safeSameArch: AnyUpgradeCardDef[] = [];
+    const anySynergy: AnyUpgradeCardDef[] = [];
+    for (let i = 0; i < eligible.length; i += 1) {
+      const card = eligible[i]!;
+      const isTrap = ONBOARDING_T1_TRAP_CARD_ID_SET.has(card.id);
+      const isSynergy = hasBidirectionalSynergy(card.id, firstCardId);
+      if (isSynergy) {
+        anySynergy.push(card);
+        if (!isTrap) {
+          safeSynergy.push(card);
+        }
+      }
+      if (
+        !isTrap &&
+        firstMeta !== undefined &&
+        getCardVisualMeta(card.id)?.archetype === firstMeta.archetype
+      ) {
+        safeSameArch.push(card);
+      }
+    }
+
+    const rawAnchorPool =
+      safeSynergy.length > 0
+        ? safeSynergy
+        : safeSameArch.length > 0
+          ? safeSameArch
+          : anySynergy;
+    if (rawAnchorPool.length > 0) {
+      const freshAnchors: AnyUpgradeCardDef[] = [];
+      for (let i = 0; i < rawAnchorPool.length; i += 1) {
+        const card = rawAnchorPool[i]!;
+        if (!recentIds.includes(card.id)) {
+          freshAnchors.push(card);
+        }
+      }
+      const anchorPool = freshAnchors.length > 0 ? freshAnchors : rawAnchorPool;
+      const chosenAnchor = anchorPool[Math.floor(nextFloat(state) * anchorPool.length)]!;
+      picked.push(chosenAnchor);
+      pickedIds.add(chosenAnchor.id);
+      const anchorArch = getCardVisualMeta(chosenAnchor.id)?.archetype;
+      if (anchorArch !== undefined) {
+        pickedArchetypes.add(anchorArch);
+      }
+    }
+
+    // Slots 2 & 3 (Safe Pivot / Complement Choices): distinct archetypes & fresh before recent, traps last
+    const safeDiffArchFresh: AnyUpgradeCardDef[] = [];
+    const safeDiffArchRecent: AnyUpgradeCardDef[] = [];
+    const safeOtherFresh: AnyUpgradeCardDef[] = [];
+    const safeOtherRecent: AnyUpgradeCardDef[] = [];
+    const trapFresh: AnyUpgradeCardDef[] = [];
+    const trapRecent: AnyUpgradeCardDef[] = [];
+
+    for (let i = 0; i < eligible.length; i += 1) {
+      const card = eligible[i]!;
+      if (pickedIds.has(card.id)) {
+        continue;
+      }
+      const isRecent = recentIds.includes(card.id);
+      if (ONBOARDING_T1_TRAP_CARD_ID_SET.has(card.id)) {
+        if (isRecent) {
+          trapRecent.push(card);
+        } else {
+          trapFresh.push(card);
+        }
+      } else {
+        const arch = getCardVisualMeta(card.id)?.archetype;
+        if (arch !== undefined && !pickedArchetypes.has(arch)) {
+          if (isRecent) {
+            safeDiffArchRecent.push(card);
+          } else {
+            safeDiffArchFresh.push(card);
+          }
+        } else if (isRecent) {
+          safeOtherRecent.push(card);
+        } else {
+          safeOtherFresh.push(card);
+        }
+      }
+    }
+
+    shuffleDeterministic(state, safeDiffArchFresh);
+    const deferredDiffFresh: AnyUpgradeCardDef[] = [];
+    for (let i = 0; i < safeDiffArchFresh.length && picked.length < take; i += 1) {
+      const card = safeDiffArchFresh[i]!;
+      const arch = getCardVisualMeta(card.id)?.archetype;
+      if (arch !== undefined && !pickedArchetypes.has(arch)) {
+        picked.push(card);
+        pickedIds.add(card.id);
+        pickedArchetypes.add(arch);
+      } else {
+        deferredDiffFresh.push(card);
+      }
+    }
+
+    if (picked.length < take) {
+      for (let i = 0; i < deferredDiffFresh.length && picked.length < take; i += 1) {
+        const card = deferredDiffFresh[i]!;
+        picked.push(card);
+        pickedIds.add(card.id);
+      }
+    }
+    if (picked.length < take && safeOtherFresh.length > 0) {
+      shuffleDeterministic(state, safeOtherFresh);
+      for (let i = 0; i < safeOtherFresh.length && picked.length < take; i += 1) {
+        const card = safeOtherFresh[i]!;
+        picked.push(card);
+        pickedIds.add(card.id);
+      }
+    }
+    if (picked.length < take && safeDiffArchRecent.length > 0) {
+      shuffleDeterministic(state, safeDiffArchRecent);
+      const deferredDiffRecent: AnyUpgradeCardDef[] = [];
+      for (let i = 0; i < safeDiffArchRecent.length && picked.length < take; i += 1) {
+        const card = safeDiffArchRecent[i]!;
+        const arch = getCardVisualMeta(card.id)?.archetype;
+        if (arch !== undefined && !pickedArchetypes.has(arch)) {
+          picked.push(card);
+          pickedIds.add(card.id);
+          pickedArchetypes.add(arch);
+        } else {
+          deferredDiffRecent.push(card);
+        }
+      }
+      for (let i = 0; i < deferredDiffRecent.length && picked.length < take; i += 1) {
+        const card = deferredDiffRecent[i]!;
+        picked.push(card);
+        pickedIds.add(card.id);
+      }
+    }
+    if (picked.length < take && safeOtherRecent.length > 0) {
+      shuffleDeterministic(state, safeOtherRecent);
+      for (let i = 0; i < safeOtherRecent.length && picked.length < take; i += 1) {
+        const card = safeOtherRecent[i]!;
+        picked.push(card);
+        pickedIds.add(card.id);
+      }
+    }
+    if (picked.length < take && trapFresh.length > 0) {
+      shuffleDeterministic(state, trapFresh);
+      for (let i = 0; i < trapFresh.length && picked.length < take; i += 1) {
+        const card = trapFresh[i]!;
+        picked.push(card);
+        pickedIds.add(card.id);
+      }
+    }
+    if (picked.length < take && trapRecent.length > 0) {
+      shuffleDeterministic(state, trapRecent);
+      for (let i = 0; i < trapRecent.length && picked.length < take; i += 1) {
+        const card = trapRecent[i]!;
+        picked.push(card);
+        pickedIds.add(card.id);
+      }
+    }
+
     shuffleDeterministic(state, picked);
     ordered = picked;
   } else if (take < eligible.length && poolHasExpansionCards(pool)) {

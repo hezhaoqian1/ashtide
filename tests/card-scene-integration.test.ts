@@ -1543,6 +1543,96 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       expect(slot2.synergyText.visible).toBe(true); // chassis-kill-vent synergizes with chassis-gearshift-surge
     });
 
+    it('[R2-B] recognizes bidirectional 协同 synergy partners (reverse + forward) without false positives or prototype-key crashes', () => {
+      const scene = mountScene('?cards=all');
+      const s = asInternals(scene);
+      s.sim.phase = 'upgrade';
+      s.sim.activeDraftKind = 'rule_card';
+
+      // 1. Reverse synergy: owning ballistics-ricochet-edge lights up 协同 on offered tide-narrow-choke
+      s.sim.appliedUpgrades = ['ballistics-ricochet-edge'];
+      s.sim.upgradeChoices = [
+        makeChoiceViewFromCardId('tide-narrow-choke'),
+        makeChoiceViewFromCardId('ballistics-trifurcate-prism'),
+        makeChoiceViewFromCardId('chassis-charge-capacitor'),
+      ];
+      s.renderOverlays();
+      expect(s.upgradeCardSlots[0]!.synergyText.visible).toBe(true);
+      expect(s.upgradeCardSlots[0]!.synergyText.text).toBe('协同');
+      expect(s.upgradeCardSlots[1]!.synergyText.visible).toBe(false);
+      expect(s.upgradeCardSlots[2]!.synergyText.visible).toBe(false);
+
+      // 2. Reverse synergy: owning chassis-shoulder-autocannon lights up 协同 on offered ballistics-skewer-rupture
+      s.sim.appliedUpgrades = ['chassis-shoulder-autocannon'];
+      s.sim.upgradeChoices = [
+        makeChoiceViewFromCardId('ballistics-skewer-rupture'),
+        makeChoiceViewFromCardId('survival-ablative-plates'),
+        makeChoiceViewFromCardId('ballistics-gravity-tether'),
+      ];
+      s.renderOverlays();
+      expect(s.upgradeCardSlots[0]!.synergyText.visible).toBe(true);
+      expect(s.upgradeCardSlots[0]!.synergyText.text).toBe('协同');
+      expect(s.upgradeCardSlots[1]!.synergyText.visible).toBe(false);
+      expect(s.upgradeCardSlots[2]!.synergyText.visible).toBe(false);
+
+      // 3. Reverse synergy: owning chassis-kill-vent lights up 协同 on offered chassis-gearshift-surge
+      s.sim.appliedUpgrades = ['chassis-kill-vent'];
+      s.sim.upgradeChoices = [
+        makeChoiceViewFromCardId('chassis-gearshift-surge'),
+        makeChoiceViewFromCardId('ballistics-ricochet-edge'),
+        makeChoiceViewFromCardId('survival-ablative-plates'),
+      ];
+      s.renderOverlays();
+      expect(s.upgradeCardSlots[0]!.synergyText.visible).toBe(true);
+      expect(s.upgradeCardSlots[0]!.synergyText.text).toBe('协同');
+      expect(s.upgradeCardSlots[1]!.synergyText.visible).toBe(false);
+      expect(s.upgradeCardSlots[2]!.synergyText.visible).toBe(false);
+
+      // 4. Forward synergy still works & Tide-2 field tuning in appliedUpgrades does not interfere
+      s.sim.appliedUpgrades = ['tide-narrow-choke', 'tuning-bulkhead-brace'];
+      s.sim.upgradeChoices = [
+        makeChoiceViewFromCardId('ballistics-ricochet-edge'),
+        makeChoiceViewFromCardId('survival-ablative-plates'),
+        makeChoiceViewFromCardId('chassis-kill-vent'),
+      ];
+      s.renderOverlays();
+      expect(s.upgradeCardSlots[0]!.synergyText.visible).toBe(true);
+      expect(s.upgradeCardSlots[0]!.synergyText.text).toBe('协同');
+      expect(s.upgradeCardSlots[1]!.synergyText.visible).toBe(false);
+      expect(s.upgradeCardSlots[2]!.synergyText.visible).toBe(false);
+
+      // 5. Prototype keys in appliedUpgrades or offered choice IDs never throw and never light up 协同
+      s.sim.appliedUpgrades = ['constructor', 'toString', '__proto__'];
+      s.sim.upgradeChoices = [
+        {
+          id: 'constructor',
+          name: '原型测试卡',
+          category: '炮体改造',
+          summary: '测试原型键安全性',
+          kind: 'rule_card',
+        },
+        makeChoiceViewFromCardId('tide-narrow-choke'),
+        makeChoiceViewFromCardId('chassis-kill-vent'),
+      ];
+      expect(() => s.renderOverlays()).not.toThrow();
+      expect(s.upgradeCardSlots[0]!.synergyText.visible).toBe(false);
+      expect(s.upgradeCardSlots[1]!.synergyText.visible).toBe(false);
+      expect(s.upgradeCardSlots[2]!.synergyText.visible).toBe(false);
+
+      // 6. Real Tide-3 state (T1 card + T2 tuning in appliedUpgrades) lights up reverse 协同 cleanly, and self-ID never false-positives
+      s.sim.appliedUpgrades = ['ballistics-ricochet-edge', 'tuning-bulkhead-brace'];
+      s.sim.upgradeChoices = [
+        makeChoiceViewFromCardId('tide-narrow-choke'),
+        makeChoiceViewFromCardId('ballistics-ricochet-edge'),
+        makeChoiceViewFromCardId('survival-ablative-plates'),
+      ];
+      s.renderOverlays();
+      expect(s.upgradeCardSlots[0]!.synergyText.visible).toBe(true);
+      expect(s.upgradeCardSlots[0]!.synergyText.text).toBe('协同');
+      expect(s.upgradeCardSlots[1]!.synergyText.visible).toBe(false);
+      expect(s.upgradeCardSlots[2]!.synergyText.visible).toBe(false);
+    });
+
     it('fits ALL 35 cards (base 20 + Batch 1 10 + Batch 2A 5, including 305-char #56) cleanly in 3-choice & 4-choice layouts at 1.32x CJK line height with >= 2px title/oneLiner gap, frozen layout constants, real-Canvas step-down, and Field Tuning', () => {
       const scene = mountScene('?cards=all');
       const s = asInternals(scene);
