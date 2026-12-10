@@ -3331,6 +3331,60 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
               `${cardContext}[throttle_gearshift_surge]: time-weighted continuous-fire cycle heat (${cycleHeat.toFixed(3)}x) is < 1.0x (stale gap ${staleSpan.toFixed(2)}s too narrow vs surge discount)`,
             );
           }
+          // [R35-SYS-1] Discrete shot-window packing check: fast-cadence turrets pack floor(windowSec * fr) + 1 shots into surgeHeatMultiplier,
+          // pushing Tier-1 continuous-fire overheat past the <=38s sustain ceiling even at 0 tunings (and worse under pooled cooling_capacity).
+          if (isFiniteNum(effect.maxShots) && effect.maxShots >= 1) {
+            const pooledCoolMult = 1 + maxCoolTuningBonus;
+            const pooledHeatCap = HEAT_MAX + maxCoolHeatCapBonus;
+            const slowTurrets: string[] = [];
+            for (const t of bundle.turrets) {
+              if (
+                excludedSet.has(t.id) ||
+                !isFiniteNum(t.stats.fireRate) ||
+                t.stats.fireRate <= 0 ||
+                !isFiniteNum(t.stats.heatPerShot) ||
+                !isFiniteNum(t.stats.coolPerSec)
+              ) {
+                continue;
+              }
+              const shotsPerCycle = Math.max(1, effect.triggerCooldownSec * t.stats.fireRate);
+              const surgeShots = Math.min(
+                shotsPerCycle,
+                effect.maxShots,
+                Math.floor(effect.windowSec * t.stats.fireRate) + 1,
+              );
+              const staleShots = Math.min(
+                Math.max(0, shotsPerCycle - surgeShots),
+                staleSpan * t.stats.fireRate,
+              );
+              const normalShots = Math.max(0, shotsPerCycle - surgeShots - staleShots);
+              const discreteCycleHeat =
+                (surgeShots * effect.surgeHeatMultiplier +
+                  normalShots +
+                  staleShots * effect.staleTierHeatMultiplier) /
+                shotsPerCycle;
+              if (discreteCycleHeat < 0.7 - 1e-9) {
+                errors.push(
+                  `${cardContext}[throttle_gearshift_surge]: turret[${t.id}] discrete-shot cycle heat (${discreteCycleHeat.toFixed(3)}x) < 0.70x extreme cooling runaway`,
+                );
+                continue;
+              }
+              const grossT1 = t.stats.fireRate * t.stats.heatPerShot * discreteCycleHeat * minGrossHeatFactor;
+              const netBase = grossT1 - t.stats.coolPerSec;
+              const netPooled = grossT1 - t.stats.coolPerSec * pooledCoolMult;
+              const ohBase = netBase <= 1e-6 ? Number.POSITIVE_INFINITY : HEAT_MAX / netBase;
+              const ohPooled = netPooled <= 1e-6 ? Number.POSITIVE_INFINITY : pooledHeatCap / netPooled;
+              if (ohBase > 38 + 1e-9 || ohPooled > 38 + 1e-9) {
+                const fmtSec = (v: number): string => (Number.isFinite(v) ? `${v.toFixed(1)}s` : 'Inf');
+                slowTurrets.push(`${t.id}(base=${fmtSec(ohBase)},pooled=${fmtSec(ohPooled)})`);
+              }
+            }
+            if (slowTurrets.length > 0) {
+              warnings.push(
+                `${cardContext}[throttle_gearshift_surge]: discrete shot-window packing pushes Tier-1 overheat > 38s on [${slowTurrets.join(', ')}]`,
+              );
+            }
+          }
         }
         return { hasDownside };
       }
@@ -3968,14 +4022,32 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         }
         if (validMaxVent && validRec && validCoolTierFr) {
           const recLossSec = effect.recoveryDurationSec * (1 - effect.coolTierFireRateMultiplier);
+          const paybackTurrets: string[] = [];
+          let maxPaybackRatio = 0;
+          let worstTurretId = '';
+          let worstPaybackSec = 0;
           for (const t of bundle.turrets) {
             if (excludedSet.has(t.id) || !isFiniteNum(t.stats.coolPerSec) || t.stats.coolPerSec <= 0) continue;
             const ventPaybackSec = effect.maxVentHeat / t.stats.coolPerSec;
             if (ventPaybackSec > recLossSec + 1e-9) {
-              warnings.push(
-                `${cardContext}[quench_discharge_cone]: turret[${t.id}] vent cooling payback (${ventPaybackSec.toFixed(2)}s) exceeds recovery firing loss (${recLossSec.toFixed(2)}s)`,
+              const ratio = recLossSec > 1e-9 ? ventPaybackSec / recLossSec : Number.POSITIVE_INFINITY;
+              paybackTurrets.push(`${t.id}(${ventPaybackSec.toFixed(2)}s=${ratio.toFixed(2)}x)`);
+              if (ratio > maxPaybackRatio) {
+                maxPaybackRatio = ratio;
+                worstTurretId = t.id;
+                worstPaybackSec = ventPaybackSec;
+              }
+            }
+          }
+          if (paybackTurrets.length > 0) {
+            if (maxPaybackRatio > 4.0 + 1e-9) {
+              errors.push(
+                `${cardContext}[quench_discharge_cone]: turret[${worstTurretId}] vent cooling payback (${worstPaybackSec.toFixed(2)}s / ${recLossSec.toFixed(2)}s = ${maxPaybackRatio.toFixed(2)}x) exceeds 4.0x hard cap`,
               );
-              break;
+            } else {
+              warnings.push(
+                `${cardContext}[quench_discharge_cone]: vent cooling payback exceeds recovery firing loss (${recLossSec.toFixed(2)}s) on ${paybackTurrets.length} turrets [${paybackTurrets.join(', ')}]`,
+              );
             }
           }
         }
@@ -5394,6 +5466,55 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         if (!validSoftTax) {
           errors.push(`${cardContext}[shred_resonance_arc]: softTargetDamageMultiplier must be in [0.70, 0.95]`);
         }
+        // [R35-SYS-3B] Per-turret break-even hard-target share guard: multi-pellet (mawbore) or ultra-high-RoF (ashrain) turrets
+        // hit the shared cooldownSec with only 1 pellet/partial shots while paying full softTargetDamageMultiplier penalty.
+        if (
+          validSoftTax &&
+          isFiniteNum(effect.shredPerArc) &&
+          effect.shredPerArc > 0 &&
+          isFiniteNum(effect.maxArcs) &&
+          effect.maxArcs >= 1 &&
+          isFiniteNum(effect.arcDamageRatio) &&
+          effect.arcDamageRatio > 0 &&
+          isFiniteNum(effect.cooldownSec) &&
+          effect.cooldownSec > 0
+        ) {
+          const softLoss = 1 - effect.softTargetDamageMultiplier;
+          const trapTurrets: string[] = [];
+          for (const t of bundle.turrets) {
+            if (
+              excludedSet.has(t.id) ||
+              !isFiniteNum(t.stats.fireRate) ||
+              t.stats.fireRate <= 0 ||
+              !isFiniteNum(t.stats.armorShred) ||
+              !isFiniteNum(t.stats.projectileCount) ||
+              t.stats.projectileCount <= 0
+            ) {
+              continue;
+            }
+            const arcs = Math.min(effect.maxArcs, Math.floor((t.stats.armorShred + 1e-9) / effect.shredPerArc));
+            const shotPeriodT2 = 1 / (t.stats.fireRate * 1.2);
+            const procRateT2 = Math.min(1, shotPeriodT2 / effect.cooldownSec);
+            const effArcRatio = isFiniteNum(effect.maxBaseDamageCapMult)
+              ? Math.min(effect.arcDamageRatio, effect.maxBaseDamageCapMult)
+              : effect.arcDamageRatio;
+            const effArcBonus = (arcs * effArcRatio * procRateT2) / t.stats.projectileCount;
+            const breakEvenHardShare =
+              softLoss + effArcBonus > 1e-9 ? softLoss / (softLoss + effArcBonus) : 1;
+            if (breakEvenHardShare > 0.65 + 1e-9) {
+              errors.push(
+                `${cardContext}[shred_resonance_arc]: turret[${t.id}] break-even hard-target share (${(breakEvenHardShare * 100).toFixed(1)}%) exceeds 65% hard trap ceiling (add to excludedTurrets)`,
+              );
+            } else if (breakEvenHardShare > 0.3 + 1e-9) {
+              trapTurrets.push(`${t.id}(${(breakEvenHardShare * 100).toFixed(1)}%)`);
+            }
+          }
+          if (trapTurrets.length > 0) {
+            warnings.push(
+              `${cardContext}[shred_resonance_arc]: break-even hard-target share exceeds 30% (vs ~23.5% T5-T20 hard HP) on [${trapTurrets.join(', ')}]`,
+            );
+          }
+        }
         return { hasDownside: validSoftTax };
       }
 
@@ -6458,12 +6579,34 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         readonly partners: string[];
         readonly cap: number;
         readonly startPlusPurge: number;
+        readonly perTideBudget: number;
       }[] = [];
+      const purgeMaxGrants =
+        isFiniteNum(purgeEff.maxGrantsPerTide) && purgeEff.maxGrantsPerTide > 0 ? purgeEff.maxGrantsPerTide : 1;
+      const purgePerTide = purgeEff.barrierGrant * purgeMaxGrants;
+      const aegisForgeCap =
+        aegisEff?.kind === 'aegis_shield_discharge' &&
+        isFiniteNum(aegisEff.maxShieldForgedPerTide) &&
+        aegisEff.maxShieldForgedPerTide > 0
+          ? aegisEff.maxShieldForgedPerTide
+          : 0;
+      const bulwarkRebuildCap =
+        bulwarkEff?.kind === 'kinetic_bulwark_slam'
+          ? isFiniteNum((bulwarkEff as unknown as Record<string, unknown>).maxNearKillShieldPerTide)
+            ? Math.max(0, Number((bulwarkEff as unknown as Record<string, unknown>).maxNearKillShieldPerTide))
+            : 8
+          : 0;
       if (threeWayCo && aegisEff?.kind === 'aegis_shield_discharge' && bulwarkEff?.kind === 'kinetic_bulwark_slam') {
         combos.push({
           partners: [aegisExpCard.id, bulwarkExpCard.id],
           cap: Math.max(purgeEff.maxBarrier, aegisEff.minMaxBarrier, bulwarkEff.minMaxBarrier),
           startPlusPurge: aegisEff.tideStartShield + bulwarkEff.tideStartShield + purgeEff.barrierGrant,
+          perTideBudget:
+            aegisEff.tideStartShield +
+            aegisForgeCap +
+            bulwarkEff.tideStartShield +
+            bulwarkRebuildCap +
+            purgePerTide,
         });
       } else {
         if (aegisCo && aegisExpCard !== undefined && aegisEff?.kind === 'aegis_shield_discharge') {
@@ -6471,6 +6614,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             partners: [aegisExpCard.id],
             cap: Math.max(purgeEff.maxBarrier, aegisEff.minMaxBarrier),
             startPlusPurge: aegisEff.tideStartShield + purgeEff.barrierGrant,
+            perTideBudget: aegisEff.tideStartShield + aegisForgeCap + purgePerTide,
           });
         }
         if (bulwarkCo && bulwarkExpCard !== undefined && bulwarkEff?.kind === 'kinetic_bulwark_slam') {
@@ -6478,6 +6622,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             partners: [bulwarkExpCard.id],
             cap: Math.max(purgeEff.maxBarrier, bulwarkEff.minMaxBarrier),
             startPlusPurge: bulwarkEff.tideStartShield + purgeEff.barrierGrant,
+            perTideBudget: bulwarkEff.tideStartShield + bulwarkRebuildCap + purgePerTide,
           });
         }
       }
@@ -6488,6 +6633,101 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         if (reasons.length > 0) {
           errors.push(
             `cross-card barrier stacking: ${purgeBaseCard.id} + ${combo.partners.join(' + ')} share no exclusiveGroup/conflict (${reasons.join(', ')})`,
+          );
+        }
+        // [R35-SYS-2] Track full per-tide barrier budget including #49 forge budget & #50 near-kill rebuild
+        if (combo.perTideBudget > 36 + 1e-9) {
+          warnings.push(
+            `cross-card barrier stacking (per-tide budget): ${purgeBaseCard.id} + ${combo.partners.join(' + ')} generates ${combo.perTideBudget} > 36 barrier/tide`,
+          );
+        }
+      }
+    }
+  }
+  // [R35-SYS-1] Cross-card #21 throttle_gearshift_surge + #22 redline_governor_valve Tier-1 Redline hover guard
+  {
+    const gearCards: ExpansionUpgradeCardDef[] = [];
+    const govCards: ExpansionUpgradeCardDef[] = [];
+    for (const ec of expansionCardMap.values()) {
+      if (ec.ruleHook.effects.some((e) => e !== null && typeof e === 'object' && e.kind === 'throttle_gearshift_surge')) {
+        gearCards.push(ec);
+      }
+      if (ec.ruleHook.effects.some((e) => e !== null && typeof e === 'object' && e.kind === 'redline_governor_valve')) {
+        govCards.push(ec);
+      }
+    }
+    for (const gearCard of gearCards) {
+      const gearEff = gearCard.ruleHook.effects.find((e) => e.kind === 'throttle_gearshift_surge');
+      if (gearEff === undefined || gearEff.kind !== 'throttle_gearshift_surge') continue;
+      if (
+        !isFiniteNum(gearEff.triggerCooldownSec) ||
+        gearEff.triggerCooldownSec <= 0 ||
+        !isFiniteNum(gearEff.windowSec) ||
+        !isFiniteNum(gearEff.staleTierThresholdSec) ||
+        !isFiniteNum(gearEff.maxShots) ||
+        !isFiniteNum(gearEff.surgeHeatMultiplier) ||
+        !isFiniteNum(gearEff.staleTierHeatMultiplier)
+      ) {
+        continue;
+      }
+      const gearExcl = new Set<string>(gearCard.draftPolicy.excludedTurrets ?? []);
+      const staleSpan = Math.max(0, gearEff.triggerCooldownSec - gearEff.staleTierThresholdSec);
+      for (const govCard of govCards) {
+        if (!canCoDraft(gearCard, govCard)) continue;
+        const govEff = govCard.ruleHook.effects.find((e) => e.kind === 'redline_governor_valve');
+        if (
+          govEff === undefined ||
+          govEff.kind !== 'redline_governor_valve' ||
+          !isFiniteNum(govEff.redlineHeatMultiplier) ||
+          !isFiniteNum(govEff.forcedOverheatRatio)
+        ) {
+          continue;
+        }
+        const bandHeatPooled =
+          (HEAT_MAX + maxCoolHeatCapBonus) * Math.max(0.01, govEff.forcedOverheatRatio - 0.7);
+        const surgeRedlineHeatMult = Math.max(
+          0.65,
+          gearEff.surgeHeatMultiplier * govEff.redlineHeatMultiplier,
+        );
+        const govExcl = new Set<string>(govCard.draftPolicy.excludedTurrets ?? []);
+        const hoverTurrets: string[] = [];
+        for (const t of bundle.turrets) {
+          if (
+            gearExcl.has(t.id) ||
+            govExcl.has(t.id) ||
+            !isFiniteNum(t.stats.fireRate) ||
+            t.stats.fireRate <= 0 ||
+            !isFiniteNum(t.stats.heatPerShot) ||
+            !isFiniteNum(t.stats.coolPerSec)
+          ) {
+            continue;
+          }
+          const shotsPerCycle = Math.max(1, gearEff.triggerCooldownSec * t.stats.fireRate);
+          const surgeShots = Math.min(
+            shotsPerCycle,
+            gearEff.maxShots,
+            Math.floor(gearEff.windowSec * t.stats.fireRate) + 1,
+          );
+          const staleShots = Math.min(
+            Math.max(0, shotsPerCycle - surgeShots),
+            staleSpan * t.stats.fireRate,
+          );
+          const normalShots = Math.max(0, shotsPerCycle - surgeShots - staleShots);
+          const redlineCycleHeat =
+            (surgeShots * surgeRedlineHeatMult +
+              normalShots * govEff.redlineHeatMultiplier +
+              staleShots * govEff.redlineHeatMultiplier * gearEff.staleTierHeatMultiplier) /
+            shotsPerCycle;
+          const grossRed = t.stats.fireRate * t.stats.heatPerShot * redlineCycleHeat * minGrossHeatFactor;
+          const netRed0 = grossRed - t.stats.coolPerSec;
+          const hoverSec = netRed0 <= 1e-6 ? Number.POSITIVE_INFINITY : bandHeatPooled / netRed0;
+          if (hoverSec > 38 + 1e-9) {
+            hoverTurrets.push(`${t.id}(${Number.isFinite(hoverSec) ? `${hoverSec.toFixed(1)}s` : 'Inf'})`);
+          }
+        }
+        if (hoverTurrets.length > 0) {
+          warnings.push(
+            `cross-card redline hover: ${gearCard.id} + ${govCard.id} sustains Tier-1 Redline > 38s (pooled heat-cap, #22-neutralized cool rate) on [${hoverTurrets.join(', ')}]`,
           );
         }
       }
@@ -6588,7 +6828,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
       const reasons: string[] = [];
       if (bestSubset.cap > 36 + 1e-9) reasons.push(`combined cap=${bestSubset.cap} > 36`);
       if (bestSubset.perTide > 36 + 1e-9) reasons.push(`per-tide barrier=${bestSubset.perTide} > 36`);
-      warnings.push(
+      errors.push(
         `cross-card barrier stacking: ${weldCard.id} + ${bestSubset.partners.join(' + ')} share no exclusiveGroup/conflict (${reasons.join(', ')})`,
       );
     }

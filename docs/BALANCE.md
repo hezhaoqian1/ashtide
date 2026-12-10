@@ -1205,8 +1205,8 @@ node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=ace
 ## 26. Commit 5R：`R34-SYS-1` 2D 路距换算对齐 + `R34-SYS-4` 停火泄压真机保真 + `5Q-P2` `#24` 池化整备收口
 
 > 范围：零改动 `src/data/`（对跨组金标零扰动），严格先红后绿（`DV_5R_RED_EXIT=1`、`SIM_5R_RED_EXIT=1` → 全绿）闭环 `R34` 剩余模拟器保真缺陷与 `Commit 5Q` 非阻塞 P2 细节：
-> 1. **`[R34-SYS-1]` `tools/balance/sim.ts` 精确 2D 路距几何换算**：移除过时的 `TURRET_SETBACK_ROAD` 近似常量，在 `#12 ballistics-sniper-horizon` 选靶（`L1794`）与命中距离判定（`L3690`）统一改用 `roadToWorldDistPx(x, y) / ROAD_TO_WORLD_SCALE`，并将 `#14 hit_triggered_counter_salvo` 攻击者阵亡回退最近目标搜索（`L3993`）由未缩放 `x² + y²` 修正为精确 2D 世界距离 `roadToWorldDistPx(candidate.x, candidate.y)`（严格对齐 `src/sim/engine.ts` `ROAD_TO_WORLD_SCALE = 0.75` 与 `LANE_Y_SCALE = 2.0`）；
-> 2. **`[R34-SYS-4]` `tools/balance/sim.ts` 战中停火泄压与执潮者热涌真机对齐**：`#15 manual_vent_barrier` 战中护盾结算（`L5881`）与执潮者 `heat_flare` 停火偏转计时（`L5929`）由 `isHoldingFire || !hasTargetInRange` 收紧为严格 `isHoldingFire`（1:1 对齐实机 `src/sim/engine.ts:7549, 7676` 的 `!wantsFire`，阻止 `novice` 死按开火在战中无目标空窗期白嫖护盾与热涌偏转）；同步在 `tactical`/`ace` 空窗分支明确释放开火（`isHoldingFire = true`，`novice` 仍保持死按，`field_repair` 仍显式要求 `hasTargetInRange`），既保证高玩无靶松手自然收盾/消解满盾残留武装（`peakSave` 与 `[R10-Audit]` 原样全绿），又杜绝 `novice` 空窗白嫖；
+> 1. **`[R34-SYS-1]` `tools/balance/sim.ts` 精确 2D 路距几何换算**：移除过时的 `TURRET_SETBACK_ROAD` 近似常量，在 `#12 ballistics-sniper-horizon` 选靶（`L1795`）与命中距离判定（`L3691`）统一改用 `roadToWorldDistPx(x, y) / ROAD_TO_WORLD_SCALE`，并将 `#14 hit_triggered_counter_salvo` 攻击者阵亡回退最近目标搜索（`L3992`）由未缩放 `x² + y²` 修正为精确 2D 世界距离 `roadToWorldDistPx(candidate.x, candidate.y)`（严格对齐 `src/sim/engine.ts` `ROAD_TO_WORLD_SCALE = 0.75` 与 `WORLD_LATERAL_SCALE = 2.0`）；
+> 2. **`[R34-SYS-4]` `tools/balance/sim.ts` 战中停火泄压与执潮者热涌真机对齐**：`#15 manual_vent_barrier` 战中护盾结算（`L5879`）与执潮者 `heat_flare` 停火偏转计时（`L5927`）由 `isHoldingFire || !hasTargetInRange` 收紧为严格 `isHoldingFire`（1:1 对齐实机 `src/sim/engine.ts:7549, 7676` 的 `!wantsFire`，阻止 `novice` 死按开火在战中无目标空窗期白嫖护盾与热涌偏转）；同步在 `tactical`/`ace` 空窗分支明确释放开火（`isHoldingFire = true`，`novice` 仍保持死按，`field_repair` 仍显式要求 `hasTargetInRange`），既保证高玩无靶松手自然收盾/消解满盾残留武装（`peakSave` 与 `[R10-Audit]` 原样全绿），又杜绝 `novice` 空窗白嫖；
 > 3. **`[5Q-P2]` `tools/balance/validate.ts` `#24 furnace_overpressure_chamber` 池化膛线求和**：将 `L4595` 遗留的单项 `.find((tn) => tn.effect.kind === 'barrel_damage')` 升级为池化求和 `maxBarrelDamageBonus`，与 `Commit 5Q` Batch 3B 池化整备架构彻底统一。
 
 ### 26.1 Commit 5R 360 局全 6 炮三档基准（`runs=360, baseSeed=20261129`，60 runs/炮）
@@ -1221,3 +1221,14 @@ node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=ace
 | `tidereel` **折潮** | `15.60T` / `15.0%` | `19.33T` / `55.0%` | `20.00T` / `86.7%` |
 
 > 360 局三档总体胜率：**`novice 16.7%`（均潮 `15.92T`，`[H4]` 10–22% 居中，指纹 `7ee3dffa`） `< tactical 48.9%`（均潮 `19.16T`，较 5P **`+0.6pp`**，指纹 `40202f09`） `< ace 71.4%`（均潮 `19.89T`，较 5P **`+0.8pp`**，指纹 `0ba38bb0`）**；三档全局单卡最高抓率全部 `<= 74%`（`novice 67.0%` / `tactical 73.0%` / `ace 73.6%`），全 6 炮严格单调。
+
+---
+
+## 27. Commit 5S：`R35-SYS-1..4` 50 卡活池深层校验器与发牌诊断闭环 + `5R-P2` 收口
+
+> 范围：零改动 `src/data/`（对跨组金标零扰动），严格先红后绿（`DV_5S_RED_EXIT=1` → 全绿）闭环独立 60Hz 只读深审 `R35` 全部 4 项系统组真问题及 `Commit 5R` 非阻塞 P2 细节：
+> 1. **`[R35-SYS-1]` `tools/balance/validate.ts` `#21` 离散射窗与 `#21 + #22` 红线悬停守卫**：补齐 `#21 throttle_gearshift_surge` 离散切档射窗打包的 1 档 `<= 38s` 校验（识别 `tidereel` 0 整备 `> 38s` 与 5 鳍 `> 80s`，并在 `< 0.70×` 极端失控时硬报错），并新增 `#21 + #22` 跨卡 0 整备红线悬停守卫（直接捕捉 `tidereel` 无限红线悬停 `Inf > 38s`）；
+> 2. **`[R35-SYS-2]` `tools/balance/validate.ts` 跨卡全单潮造盾守卫与 `#59` 硬报错升格**：`#16 + #49/#50` 补算 `#49` `36/潮` 锻盾与 `#50` `8/潮` 重铸预算（暴露 `#16+#49 = 70 > 36` 与 `#16+#50 = 38 > 36`），并将已全绿清零的 `#59 weld_drone_bay` 跨卡堆盾越线正式由 `[WARN]` 升格为硬 **`[ERR]`**；
+> 3. **`[R35-SYS-3]` `tools/balance/validate.ts` `#23` 全 6 炮回报与 `#46` 单炮负收益陷阱守卫**：移除 `#23` 首炮提前 `break` 改为一次汇报全部 6 门越线炮型及倍率，并新增 `> 4.0×` 硬报错上限；新增 `#46 shred_resonance_arc` 单炮弹片/冷却回本占比守卫（`> 30%` 告警精确暴露 `mawbore 48.4%` 与 `ashrain 37.5%`，`> 65%` 硬报错）；
+> 4. **`[R35-SYS-4]` `docs/CODEX.md` 实机对齐与 `tools/balance/draft-audit.ts` 冲突压制诊断**：补齐 `CODEX.md` 对 `#26` 翻转 T20 三律（`<= 35%`）及 `#53` 无敌窗豁免 `#16` 过热自灼的说明；在不改动任何随机数与既有指纹（`3bff820e` / `b747dea6` / `8ebfc052` 零漂移）前提下，新增池化 `peerStarvedCards` 诊断（统计双向冲突与互斥组伙伴数），自动暴露多冲突卡 `#59` 低于全池同策略均值 `< 0.75×`（`0.651×` / `0.631×`）的发牌压制，且 20 卡基线零误报；
+> 5. **`[5R-P2]` 文档与描述校准**：修正 `§26` 常量名 `WORLD_LATERAL_SCALE` 与精确行号，并收紧 `tests/balance-sim.test.ts` `[Commit 5R]` 分组标题与实际断言 1:1 对齐。
