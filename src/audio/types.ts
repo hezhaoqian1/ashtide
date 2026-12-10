@@ -104,6 +104,10 @@ export interface DynamicsCompressorNodeLike extends AudioNodeLike {
   readonly release: AudioParamLike;
 }
 
+export interface StereoPannerNodeLike extends AudioNodeLike {
+  readonly pan: AudioParamLike;
+}
+
 export interface AudioContextLike {
   readonly state: AudioContextStateLike;
   readonly currentTime: number;
@@ -121,7 +125,13 @@ export interface AudioContextLike {
   ): AudioBufferLike;
   createBufferSource(): AudioBufferSourceNodeLike;
   createDynamicsCompressor(): DynamicsCompressorNodeLike;
+  createStereoPanner?(): StereoPannerNodeLike;
 }
+
+export const DEFAULT_SPATIAL_ROAD_LEFT = 50;
+export const DEFAULT_SPATIAL_ROAD_RIGHT = 490;
+export const MAX_SPATIAL_PAN = 0.65;
+export const SPATIAL_PAN_DEADZONE = 0.02;
 
 export type HitImpactTier = 'light' | 'medium' | 'heavy';
 
@@ -400,4 +410,43 @@ export function resolveBossAudioProfile(bossHint?: string | number): BossAudioPr
     }
   }
   return 'ironspine_horn';
+}
+
+export function computeSpatialPan(
+  x: number,
+  roadLeft = DEFAULT_SPATIAL_ROAD_LEFT,
+  roadRight = DEFAULT_SPATIAL_ROAD_RIGHT,
+  maxPan = MAX_SPATIAL_PAN,
+): number {
+  if (
+    !Number.isFinite(x) ||
+    !Number.isFinite(roadLeft) ||
+    !Number.isFinite(roadRight) ||
+    !Number.isFinite(maxPan) ||
+    roadRight <= roadLeft ||
+    maxPan <= 0
+  ) {
+    return 0;
+  }
+  const clampedMaxPan = maxPan >= 1 ? 1 : maxPan;
+  let clampedNorm: number;
+  if (x <= roadLeft) {
+    clampedNorm = -1;
+  } else if (x >= roadRight) {
+    clampedNorm = 1;
+  } else {
+    const span = roadRight - roadLeft;
+    const rawNorm = Number.isFinite(span)
+      ? ((x - roadLeft) / span) * 2 - 1
+      : ((x * 0.5 - roadLeft * 0.5) / (roadRight * 0.5 - roadLeft * 0.5)) * 2 - 1;
+    if (!Number.isFinite(rawNorm)) {
+      return 0;
+    }
+    clampedNorm = rawNorm <= -1 ? -1 : rawNorm >= 1 ? 1 : rawNorm;
+  }
+  const pan = clampedNorm * clampedMaxPan;
+  if (!Number.isFinite(pan) || Math.abs(pan) < SPATIAL_PAN_DEADZONE) {
+    return 0;
+  }
+  return pan;
 }

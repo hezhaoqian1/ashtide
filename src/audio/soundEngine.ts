@@ -1,7 +1,12 @@
 import type { BossAbilityKind, BossAbilityPhase, DeployableKind, SimEvent } from '../sim/types.ts';
 import {
   DEFAULT_AUDIO_SETTINGS,
+  DEFAULT_SPATIAL_ROAD_LEFT,
+  DEFAULT_SPATIAL_ROAD_RIGHT,
   MAX_AUDIO_VOICES,
+  MAX_SPATIAL_PAN,
+  SPATIAL_PAN_DEADZONE,
+  computeSpatialPan,
   isTurretDelivery,
   normalizeAudioSettings,
   resolveAudioWeaponKind,
@@ -59,6 +64,7 @@ const DEFAULT_AUDIO_SEED = 0x41534854;
 const NOISE_BUFFER_SEED_SALT = 0x9e3779b9;
 const MIN_EXP_VALUE = 0.0001;
 const MIN_FREQ_HZ = 20;
+const GUARDRAIL_BOUNCE_PAN = 0.62;
 
 interface BossWarningAudioRecipe {
   readonly durationSec: number;
@@ -483,6 +489,7 @@ interface MutablePreparedVoiceSlot {
   nowSec: number;
   nowMs: number;
   preemptCandidate: ActiveVoiceHandle | null;
+  pan: number;
 }
 
 interface PreparedVoiceSlot {
@@ -492,6 +499,7 @@ interface PreparedVoiceSlot {
   readonly nowSec: number;
   readonly nowMs: number;
   readonly preemptCandidate: ActiveVoiceHandle | null;
+  readonly pan?: number | undefined;
 }
 
 interface MutablePlayHitSoundOptions {
@@ -646,6 +654,22 @@ function coalesceMaxFinite(hasPrev: boolean, prev: number, next: number): number
     return next;
   }
   return prev;
+}
+
+function shouldPromoteCoalescedX(
+  hasPrev: boolean,
+  prevMetric: number,
+  nextMetric: number,
+  prevX: number,
+  nextX: number,
+): boolean {
+  if (!hasPrev) {
+    return true;
+  }
+  if (Number.isFinite(nextMetric) && (!Number.isFinite(prevMetric) || nextMetric > prevMetric)) {
+    return true;
+  }
+  return !Number.isFinite(prevX) && Number.isFinite(nextX);
 }
 
 function sanitizeThrottleTier(value: number, fallback: 0 | 1 | 2 | 3 = 0): 0 | 1 | 2 | 3 {
@@ -867,6 +891,10 @@ export class ProceduralSoundEngine {
   private musicSuspendedByHost = false;
   private musicHeavyDuckUntilSec = 0;
   private musicHeavyDuckRawUntilSec = 0;
+  private spatialPanEnabled = true;
+  private spatialRoadLeft = DEFAULT_SPATIAL_ROAD_LEFT;
+  private spatialRoadRight = DEFAULT_SPATIAL_ROAD_RIGHT;
+  private nextVoicePan = 0;
 
   private isUnlocked = false;
   private unlockAttemptToken = 0;
@@ -895,6 +923,7 @@ export class ProceduralSoundEngine {
     nowSec: 0,
     nowMs: 0,
     preemptCandidate: null,
+    pan: 0,
   };
   private readonly hitOptsScratch: MutablePlayHitSoundOptions = {
     isCrit: false,
@@ -1208,6 +1237,7 @@ export class ProceduralSoundEngine {
   }
 
   setSettings(partial: Partial<AudioSettings>): AudioSettings {
+    this.nextVoicePan = 0;
     const prevEffective = this.effectiveMasterGain();
     this.currentSettings = normalizeAudioSettings(partial, this.currentSettings);
     const nextEffective = this.effectiveMasterGain();
@@ -1433,6 +1463,57 @@ export class ProceduralSoundEngine {
     };
   }
 
+  setSpatialPanEnabled(enabled: boolean): void {
+    this.spatialPanEnabled = Boolean(enabled);
+    if (!this.spatialPanEnabled) {
+      this.nextVoicePan = 0;
+    }
+  }
+
+  isSpatialPanEnabled(): boolean {
+    return this.spatialPanEnabled;
+  }
+
+  setSpatialBounds(roadLeft: number, roadRight: number): void {
+    if (Number.isFinite(roadLeft) && Number.isFinite(roadRight) && roadRight > roadLeft) {
+      this.spatialRoadLeft = roadLeft;
+      this.spatialRoadRight = roadRight;
+    }
+  }
+
+  setNextVoicePan(pan: number): void {
+    if (this.disposed || !this.spatialPanEnabled || !Number.isFinite(pan)) {
+      this.nextVoicePan = 0;
+      return;
+    }
+    const clamped =
+      pan <= -MAX_SPATIAL_PAN ? -MAX_SPATIAL_PAN : pan >= MAX_SPATIAL_PAN ? MAX_SPATIAL_PAN : pan;
+    this.nextVoicePan = Math.abs(clamped) < SPATIAL_PAN_DEADZONE ? 0 : clamped;
+  }
+
+  setNextVoicePanFromX(x: number, maxPan = MAX_SPATIAL_PAN): void {
+    if (this.disposed || !this.spatialPanEnabled) {
+      this.nextVoicePan = 0;
+      return;
+    }
+    const clampedMax =
+      Number.isFinite(maxPan) && maxPan > 0
+        ? maxPan > MAX_SPATIAL_PAN
+          ? MAX_SPATIAL_PAN
+          : maxPan
+        : 0;
+    this.nextVoicePan = computeSpatialPan(
+      x,
+      this.spatialRoadLeft,
+      this.spatialRoadRight,
+      clampedMax,
+    );
+  }
+
+  clearNextVoicePan(): void {
+    this.nextVoicePan = 0;
+  }
+
   consumeSimEvents(events: readonly SoundEngineEvent[]): void {
     if (
       events === null ||
@@ -1442,338 +1523,498 @@ export class ProceduralSoundEngine {
       events.length <= 0 ||
       !this.canSynthesize()
     ) {
+      this.nextVoicePan = 0;
       return;
     }
 
     let tideChimedInBatch = false;
     let hasGuardrailBounce = false;
     let guardrailSide: 'left' | 'right' | undefined = undefined;
+    let guardrailX = Number.NaN;
     let hasOverkillBlast = false;
     let maxOverkillRadius = 0;
+    let overkillX = Number.NaN;
     let hasEmberDetonate = false;
     let maxEmberCharges = 0;
+    let emberX = Number.NaN;
     let hasArcChain = false;
     let arcChainViaPylon = false;
+    let arcChainXSum = 0;
+    let arcChainXCount = 0;
     let hasPainShackle = false;
+    let painShackleXSum = 0;
+    let painShackleXCount = 0;
     let hasShieldDischarge = false;
     let maxShieldSpent = 0;
     let hasDeployableSpawn = false;
     let deployableSpawnKind: DeployableKind | undefined = undefined;
+    let deployableSpawnX = Number.NaN;
     let hasDeployableFire = false;
     let deployableFireKind: DeployableKind | undefined = undefined;
+    let deployableFireX = Number.NaN;
     let hasQuenchCone = false;
     let maxQuenchVentedHeat = 0;
+    let quenchX = Number.NaN;
     let hasFuelAirBlast = false;
     let maxFuelAirRadius = 0;
+    let fuelAirX = Number.NaN;
     let hasBulwarkSlam = false;
     let maxBulwarkSlamRadius = 0;
+    let bulwarkSlamX = Number.NaN;
     let piercedHitCount = 0;
+    let piercedHitXSum = 0;
+    let piercedHitXCount = 0;
     let maxPiercedCount = 0;
     let maxPiercedHardness: number | undefined = undefined;
     let maxPiercedDamage: number | undefined = undefined;
     let maxPiercedDamageAtMaxCount: number | undefined = undefined;
     let normalKillCount = 0;
+    let normalKillXSum = 0;
+    let normalKillXCount = 0;
     let firstNormalKillKind: string | undefined = undefined;
     let hasCritNormalKill = false;
     let hasWarderKill = false;
 
-    for (let i = 0; i < events.length; i += 1) {
-      const event = events[i];
-      if (event === undefined || event === null || typeof event !== 'object') {
-        continue;
-      }
-      switch (event.type) {
-        case 'fire': {
-          const eventDelivery =
-            'delivery' in event && isTurretDelivery((event as { readonly delivery?: unknown }).delivery)
-              ? (event as { readonly delivery: TurretDelivery }).delivery
-              : undefined;
-          this.playFire(event.weaponId, event.heatRatio, event.inRedline, eventDelivery);
-          break;
+    try {
+      for (let i = 0; i < events.length; i += 1) {
+        const event = events[i];
+        if (event === undefined || event === null || typeof event !== 'object') {
+          continue;
         }
-        case 'mortar_detonate': {
-          const detIntensity =
-            'intensity' in event && typeof event.intensity === 'number'
-              ? event.intensity
-              : event.radius;
-          this.playMortarDetonate(detIntensity);
-          break;
-        }
-        case 'blade_phase':
-          this.playBladeHoverOrReturn(event.phase ?? 'return');
-          break;
-        case 'blade_return':
-          this.playBladeHoverOrReturn('return');
-          break;
-        case 'hit': {
-          const isArmored = event.armorMitigated > 0;
-          const isShieldBypass = event.bypassedShield === true;
-          const hasShieldAbsorb = isPureShieldAbsorbHit(
-            event.shieldDamage,
-            event.hpDamage,
-            event.damage,
-          );
-          if (!event.isCrit && !isArmored && !isShieldBypass && !hasShieldAbsorb) {
-            const pc = sanitizePiercedCount(event.piercedCount);
-            if (pc >= 1) {
-              if (piercedHitCount === 0 || pc > maxPiercedCount) {
-                maxPiercedCount = pc;
-                maxPiercedHardness = event.hardness;
-                maxPiercedDamageAtMaxCount = Number.isFinite(event.damage)
-                  ? event.damage
-                  : undefined;
-              } else if (
-                pc === maxPiercedCount &&
-                Number.isFinite(event.damage) &&
-                (maxPiercedDamageAtMaxCount === undefined ||
-                  event.damage > maxPiercedDamageAtMaxCount)
-              ) {
-                maxPiercedHardness = event.hardness;
-                maxPiercedDamageAtMaxCount = event.damage;
+        switch (event.type) {
+          case 'fire': {
+            this.nextVoicePan = 0;
+            const eventDelivery =
+              'delivery' in event && isTurretDelivery((event as { readonly delivery?: unknown }).delivery)
+                ? (event as { readonly delivery: TurretDelivery }).delivery
+                : undefined;
+            this.playFire(event.weaponId, event.heatRatio, event.inRedline, eventDelivery);
+            break;
+          }
+          case 'mortar_detonate': {
+            const mortarX =
+              'x' in event && typeof (event as { readonly x?: unknown }).x === 'number'
+                ? (event as { readonly x: number }).x
+                : Number.NaN;
+            this.setNextVoicePanFromX(mortarX);
+            const detIntensity =
+              'intensity' in event && typeof event.intensity === 'number'
+                ? event.intensity
+                : event.radius;
+            this.playMortarDetonate(detIntensity);
+            break;
+          }
+          case 'blade_phase':
+            this.nextVoicePan = 0;
+            this.playBladeHoverOrReturn(event.phase ?? 'return');
+            break;
+          case 'blade_return':
+            this.nextVoicePan = 0;
+            this.playBladeHoverOrReturn('return');
+            break;
+          case 'hit': {
+            const isArmored = event.armorMitigated > 0;
+            const isShieldBypass = event.bypassedShield === true;
+            const hasShieldAbsorb = isPureShieldAbsorbHit(
+              event.shieldDamage,
+              event.hpDamage,
+              event.damage,
+            );
+            if (!event.isCrit && !isArmored && !isShieldBypass && !hasShieldAbsorb) {
+              const pc = sanitizePiercedCount(event.piercedCount);
+              if (pc >= 1) {
+                if (Number.isFinite(event.x)) {
+                  piercedHitXSum += event.x;
+                  piercedHitXCount += 1;
+                }
+                if (piercedHitCount === 0 || pc > maxPiercedCount) {
+                  maxPiercedCount = pc;
+                  maxPiercedHardness = event.hardness;
+                  maxPiercedDamageAtMaxCount = Number.isFinite(event.damage)
+                    ? event.damage
+                    : undefined;
+                } else if (
+                  pc === maxPiercedCount &&
+                  Number.isFinite(event.damage) &&
+                  (maxPiercedDamageAtMaxCount === undefined ||
+                    event.damage > maxPiercedDamageAtMaxCount)
+                ) {
+                  maxPiercedHardness = event.hardness;
+                  maxPiercedDamageAtMaxCount = event.damage;
+                }
+                if (
+                  Number.isFinite(event.damage) &&
+                  (maxPiercedDamage === undefined ||
+                    !Number.isFinite(maxPiercedDamage) ||
+                    event.damage > maxPiercedDamage)
+                ) {
+                  maxPiercedDamage = event.damage;
+                }
+                piercedHitCount += 1;
+                break;
               }
-              if (
-                Number.isFinite(event.damage) &&
-                (maxPiercedDamage === undefined ||
-                  !Number.isFinite(maxPiercedDamage) ||
-                  event.damage > maxPiercedDamage)
-              ) {
-                maxPiercedDamage = event.damage;
+            }
+            this.setNextVoicePanFromX(event.x);
+            const hitOpts = this.hitOptsScratch;
+            hitOpts.isCrit = event.isCrit;
+            hitOpts.armorMitigated = isArmored;
+            hitOpts.hardness = event.hardness;
+            hitOpts.piercedCount = event.piercedCount;
+            hitOpts.damage = event.damage;
+            hitOpts.shieldDamage = event.shieldDamage;
+            hitOpts.hpDamage = event.hpDamage;
+            hitOpts.bypassedShield = isShieldBypass;
+            hitOpts.impactTier = undefined;
+            this.playHit(hitOpts);
+            break;
+          }
+          case 'kill':
+            if (event.isBoss) {
+              this.setNextVoicePanFromX(event.x);
+              this.playKill(true, event.kind);
+            } else {
+              normalKillCount += 1;
+              if (Number.isFinite(event.x)) {
+                normalKillXSum += event.x;
+                normalKillXCount += 1;
               }
-              piercedHitCount += 1;
-              break;
+              if (normalKillCount === 1) {
+                firstNormalKillKind = event.kind;
+              }
+              if (event.isCrit) {
+                hasCritNormalKill = true;
+              }
+              if (event.kind === 'ash-warder') {
+                hasWarderKill = true;
+              }
             }
+            break;
+          case 'overheat':
+            this.nextVoicePan = 0;
+            this.playOverheat(event.entered);
+            break;
+          case 'overheat_blast':
+            this.nextVoicePan = 0;
+            this.playOverheatBlast();
+            break;
+          case 'turret_hit': {
+            const hitVariant: TurretHitAudioVariant | undefined =
+              event.isSelfBurn === true || event.targetId <= 0
+                ? 'self_burn'
+                : event.attackKind === 'melee'
+                  ? 'boss_melee'
+                  : event.attackKind === 'barrage'
+                    ? 'boss_barrage'
+                    : undefined;
+            if (hitVariant === 'self_burn') {
+              this.nextVoicePan = 0;
+            } else {
+              this.setNextVoicePanFromX(event.sourceX);
+            }
+            this.playTurretHit(hitVariant);
+            break;
           }
-          const hitOpts = this.hitOptsScratch;
-          hitOpts.isCrit = event.isCrit;
-          hitOpts.armorMitigated = isArmored;
-          hitOpts.hardness = event.hardness;
-          hitOpts.piercedCount = event.piercedCount;
-          hitOpts.damage = event.damage;
-          hitOpts.shieldDamage = event.shieldDamage;
-          hitOpts.hpDamage = event.hpDamage;
-          hitOpts.bypassedShield = isShieldBypass;
-          hitOpts.impactTier = undefined;
-          this.playHit(hitOpts);
-          break;
+          case 'boss_warning': {
+            this.nextVoicePan = 0;
+            const primaryName =
+              typeof event.name === 'string' && event.name.trim().length > 0
+                ? event.name
+                : undefined;
+            const fallbackName =
+              primaryName === undefined &&
+              'bossName' in event &&
+              typeof event.bossName === 'string' &&
+              event.bossName.trim().length > 0
+                ? event.bossName
+                : undefined;
+            this.playBossWarningHorn(primaryName ?? fallbackName ?? event.tide);
+            break;
+          }
+          case 'boss_spawn':
+            this.setNextVoicePanFromX(event.x);
+            this.playBossSpawn(event.name);
+            break;
+          case 'boss_phase_change':
+            this.nextVoicePan = 0;
+            this.playBossPhaseChange(event.toForm, event.kind);
+            break;
+          case 'boss_ability':
+            this.setNextVoicePanFromX(event.x);
+            this.playBossAbility(event.abilityKind, event.phase, event.value);
+            break;
+          case 'tide_start':
+          case 'tide_clear':
+            if (!tideChimedInBatch) {
+              tideChimedInBatch = true;
+              this.nextVoicePan = 0;
+              this.playTideChime();
+            }
+            break;
+          case 'upgrade_picked':
+            this.nextVoicePan = 0;
+            this.playUpgradeSelect();
+            break;
+          case 'throttle_change':
+            this.nextVoicePan = 0;
+            this.playThrottleChange(event.tier, event.prevTier);
+            break;
+          case 'guardrail_bounce':
+            if (!hasGuardrailBounce) {
+              hasGuardrailBounce = true;
+              guardrailSide = event.side;
+              guardrailX = event.x;
+            } else if (guardrailSide === undefined && event.side !== undefined) {
+              guardrailSide = event.side;
+              guardrailX = event.x;
+            }
+            break;
+          case 'overkill_blast': {
+            const prevMax = maxOverkillRadius;
+            if (
+              shouldPromoteCoalescedX(
+                hasOverkillBlast,
+                prevMax,
+                event.radiusPx,
+                overkillX,
+                event.x,
+              )
+            ) {
+              overkillX = event.x;
+            }
+            maxOverkillRadius = coalesceMaxFinite(hasOverkillBlast, prevMax, event.radiusPx);
+            hasOverkillBlast = true;
+            break;
+          }
+          case 'ember_detonate': {
+            const prevMax = maxEmberCharges;
+            if (
+              shouldPromoteCoalescedX(
+                hasEmberDetonate,
+                prevMax,
+                event.charges,
+                emberX,
+                event.x,
+              )
+            ) {
+              emberX = event.x;
+            }
+            maxEmberCharges = coalesceMaxFinite(hasEmberDetonate, prevMax, event.charges);
+            hasEmberDetonate = true;
+            break;
+          }
+          case 'arc_chain': {
+            const midX =
+              Number.isFinite(event.fromX) && Number.isFinite(event.toX)
+                ? (event.fromX + event.toX) * 0.5
+                : Number.isFinite(event.toX)
+                  ? event.toX
+                  : event.fromX;
+            if (event.arcSource === 'shackle') {
+              hasPainShackle = true;
+              if (Number.isFinite(midX)) {
+                painShackleXSum += midX;
+                painShackleXCount += 1;
+              }
+            } else {
+              hasArcChain = true;
+              if (Number.isFinite(midX)) {
+                arcChainXSum += midX;
+                arcChainXCount += 1;
+              }
+              if (event.viaPylon || event.arcSource === 'pylon') {
+                arcChainViaPylon = true;
+              }
+            }
+            break;
+          }
+          case 'shield_discharge':
+            maxShieldSpent = coalesceMaxFinite(hasShieldDischarge, maxShieldSpent, event.shieldSpent);
+            hasShieldDischarge = true;
+            break;
+          case 'deployable_spawn':
+            if (!hasDeployableSpawn) {
+              hasDeployableSpawn = true;
+              deployableSpawnKind = event.kind;
+              deployableSpawnX = event.x;
+            } else if (
+              event.kind === 'arc_pylon' ||
+              (deployableSpawnKind === undefined && event.kind !== undefined)
+            ) {
+              deployableSpawnKind = event.kind;
+              deployableSpawnX = event.x;
+            }
+            break;
+          case 'deployable_fire':
+            if (!hasDeployableFire) {
+              hasDeployableFire = true;
+              deployableFireKind = event.kind;
+              deployableFireX = event.x;
+            } else if (
+              event.kind === 'arc_pylon' ||
+              (deployableFireKind === undefined && event.kind !== undefined)
+            ) {
+              deployableFireKind = event.kind;
+              deployableFireX = event.x;
+            }
+            break;
+          case 'quench_cone': {
+            const prevMax = maxQuenchVentedHeat;
+            if (
+              shouldPromoteCoalescedX(
+                hasQuenchCone,
+                prevMax,
+                event.ventedHeat,
+                quenchX,
+                event.x,
+              )
+            ) {
+              quenchX = event.x;
+            }
+            maxQuenchVentedHeat = coalesceMaxFinite(hasQuenchCone, prevMax, event.ventedHeat);
+            hasQuenchCone = true;
+            break;
+          }
+          case 'fuel_air_blast': {
+            const prevMax = maxFuelAirRadius;
+            if (
+              shouldPromoteCoalescedX(
+                hasFuelAirBlast,
+                prevMax,
+                event.radiusPx,
+                fuelAirX,
+                event.x,
+              )
+            ) {
+              fuelAirX = event.x;
+            }
+            maxFuelAirRadius = coalesceMaxFinite(hasFuelAirBlast, prevMax, event.radiusPx);
+            hasFuelAirBlast = true;
+            break;
+          }
+          case 'bulwark_slam': {
+            const prevMax = maxBulwarkSlamRadius;
+            if (
+              shouldPromoteCoalescedX(
+                hasBulwarkSlam,
+                prevMax,
+                event.radiusPx,
+                bulwarkSlamX,
+                event.x,
+              )
+            ) {
+              bulwarkSlamX = event.x;
+            }
+            maxBulwarkSlamRadius = coalesceMaxFinite(hasBulwarkSlam, prevMax, event.radiusPx);
+            hasBulwarkSlam = true;
+            break;
+          }
+          case 'upgrade_offered':
+          case 'run_end':
+            break;
         }
-        case 'kill':
-          if (event.isBoss) {
-            this.playKill(true, event.kind);
-          } else {
-            normalKillCount += 1;
-            if (normalKillCount === 1) {
-              firstNormalKillKind = event.kind;
-            }
-            if (event.isCrit) {
-              hasCritNormalKill = true;
-            }
-            if (event.kind === 'ash-warder') {
-              hasWarderKill = true;
-            }
-          }
-          break;
-        case 'overheat':
-          this.playOverheat(event.entered);
-          break;
-        case 'overheat_blast':
-          this.playOverheatBlast();
-          break;
-        case 'turret_hit': {
-          const hitVariant: TurretHitAudioVariant | undefined =
-            event.isSelfBurn === true || event.targetId <= 0
-              ? 'self_burn'
-              : event.attackKind === 'melee'
-                ? 'boss_melee'
-                : event.attackKind === 'barrage'
-                  ? 'boss_barrage'
-                  : undefined;
-          this.playTurretHit(hitVariant);
-          break;
-        }
-        case 'boss_warning': {
-          const primaryName =
-            typeof event.name === 'string' && event.name.trim().length > 0
-              ? event.name
-              : undefined;
-          const fallbackName =
-            primaryName === undefined &&
-            'bossName' in event &&
-            typeof event.bossName === 'string' &&
-            event.bossName.trim().length > 0
-              ? event.bossName
-              : undefined;
-          this.playBossWarningHorn(primaryName ?? fallbackName ?? event.tide);
-          break;
-        }
-        case 'boss_spawn':
-          this.playBossSpawn(event.name);
-          break;
-        case 'boss_phase_change':
-          this.playBossPhaseChange(event.toForm, event.kind);
-          break;
-        case 'boss_ability':
-          this.playBossAbility(event.abilityKind, event.phase, event.value);
-          break;
-        case 'tide_start':
-        case 'tide_clear':
-          if (!tideChimedInBatch) {
-            tideChimedInBatch = true;
-            this.playTideChime();
-          }
-          break;
-        case 'upgrade_picked':
-          this.playUpgradeSelect();
-          break;
-        case 'throttle_change':
-          this.playThrottleChange(event.tier, event.prevTier);
-          break;
-        case 'guardrail_bounce':
-          if (!hasGuardrailBounce) {
-            hasGuardrailBounce = true;
-            guardrailSide = event.side;
-          } else if (guardrailSide === undefined && event.side !== undefined) {
-            guardrailSide = event.side;
-          }
-          break;
-        case 'overkill_blast':
-          maxOverkillRadius = coalesceMaxFinite(hasOverkillBlast, maxOverkillRadius, event.radiusPx);
-          hasOverkillBlast = true;
-          break;
-        case 'ember_detonate':
-          maxEmberCharges = coalesceMaxFinite(hasEmberDetonate, maxEmberCharges, event.charges);
-          hasEmberDetonate = true;
-          break;
-        case 'arc_chain':
-          if (event.arcSource === 'shackle') {
-            hasPainShackle = true;
-          } else {
-            hasArcChain = true;
-            if (event.viaPylon || event.arcSource === 'pylon') {
-              arcChainViaPylon = true;
-            }
-          }
-          break;
-        case 'shield_discharge':
-          maxShieldSpent = coalesceMaxFinite(hasShieldDischarge, maxShieldSpent, event.shieldSpent);
-          hasShieldDischarge = true;
-          break;
-        case 'deployable_spawn':
-          if (!hasDeployableSpawn) {
-            hasDeployableSpawn = true;
-            deployableSpawnKind = event.kind;
-          } else if (
-            event.kind === 'arc_pylon' ||
-            (deployableSpawnKind === undefined && event.kind !== undefined)
-          ) {
-            deployableSpawnKind = event.kind;
-          }
-          break;
-        case 'deployable_fire':
-          if (!hasDeployableFire) {
-            hasDeployableFire = true;
-            deployableFireKind = event.kind;
-          } else if (
-            event.kind === 'arc_pylon' ||
-            (deployableFireKind === undefined && event.kind !== undefined)
-          ) {
-            deployableFireKind = event.kind;
-          }
-          break;
-        case 'quench_cone':
-          maxQuenchVentedHeat = coalesceMaxFinite(
-            hasQuenchCone,
-            maxQuenchVentedHeat,
-            event.ventedHeat,
-          );
-          hasQuenchCone = true;
-          break;
-        case 'fuel_air_blast':
-          maxFuelAirRadius = coalesceMaxFinite(hasFuelAirBlast, maxFuelAirRadius, event.radiusPx);
-          hasFuelAirBlast = true;
-          break;
-        case 'bulwark_slam':
-          maxBulwarkSlamRadius = coalesceMaxFinite(
-            hasBulwarkSlam,
-            maxBulwarkSlamRadius,
-            event.radiusPx,
-          );
-          hasBulwarkSlam = true;
-          break;
-        case 'upgrade_offered':
-        case 'run_end':
-          break;
       }
-    }
 
-    if (hasQuenchCone) {
-      this.playQuenchCone(maxQuenchVentedHeat);
-    }
-    if (hasFuelAirBlast) {
-      this.playFuelAirBlast(maxFuelAirRadius);
-    }
-    if (hasBulwarkSlam) {
-      this.playBulwarkSlam(maxBulwarkSlamRadius);
-    }
-    if (hasShieldDischarge) {
-      this.playShieldDischarge(maxShieldSpent);
-    }
-    if (hasDeployableSpawn) {
-      this.playDeployableSpawn(deployableSpawnKind);
-    }
-    if (hasEmberDetonate) {
-      this.playEmberDetonate(maxEmberCharges);
-    }
-    if (normalKillCount > 0 && this.canSynthesize()) {
-      if (normalKillCount >= 3) {
-        const playedSweep = this.playMultiKillSweep(
-          normalKillCount,
-          hasCritNormalKill,
-          hasWarderKill,
-        );
-        if (!playedSweep && hasWarderKill) {
+      if (hasQuenchCone) {
+        this.setNextVoicePanFromX(quenchX);
+        this.playQuenchCone(maxQuenchVentedHeat);
+      }
+      if (hasFuelAirBlast) {
+        this.setNextVoicePanFromX(fuelAirX);
+        this.playFuelAirBlast(maxFuelAirRadius);
+      }
+      if (hasBulwarkSlam) {
+        this.setNextVoicePanFromX(bulwarkSlamX);
+        this.playBulwarkSlam(maxBulwarkSlamRadius);
+      }
+      if (hasShieldDischarge) {
+        this.nextVoicePan = 0;
+        this.playShieldDischarge(maxShieldSpent);
+      }
+      if (hasDeployableSpawn) {
+        this.setNextVoicePanFromX(deployableSpawnX);
+        this.playDeployableSpawn(deployableSpawnKind);
+      }
+      if (hasEmberDetonate) {
+        this.setNextVoicePanFromX(emberX);
+        this.playEmberDetonate(maxEmberCharges);
+      }
+      if (normalKillCount > 0 && this.canSynthesize()) {
+        const killAvgX = normalKillXCount > 0 ? normalKillXSum / normalKillXCount : Number.NaN;
+        if (normalKillCount >= 3) {
+          this.setNextVoicePanFromX(killAvgX);
+          const playedSweep = this.playMultiKillSweep(
+            normalKillCount,
+            hasCritNormalKill,
+            hasWarderKill,
+          );
+          if (!playedSweep && hasWarderKill) {
+            this.setNextVoicePanFromX(killAvgX);
+            this.playWarderBarrierCollapse();
+          }
+        } else if (hasWarderKill) {
+          this.setNextVoicePanFromX(killAvgX);
           this.playWarderBarrierCollapse();
+        } else {
+          this.setNextVoicePanFromX(killAvgX);
+          this.playKill(false, firstNormalKillKind);
         }
-      } else if (hasWarderKill) {
-        this.playWarderBarrierCollapse();
-      } else {
-        this.playKill(false, firstNormalKillKind);
       }
-    }
-    if (hasOverkillBlast) {
-      this.playOverkillBlast(maxOverkillRadius);
-    }
-    if (hasArcChain) {
-      this.playArcChain(arcChainViaPylon);
-    }
-    if (hasPainShackle) {
-      this.playPainShackleLink();
-    }
-    if (hasGuardrailBounce) {
-      this.playGuardrailBounce(guardrailSide);
-    }
-    if (hasDeployableFire) {
-      this.playDeployableFire(deployableFireKind);
-    }
-    if (piercedHitCount > 0 && this.canSynthesize()) {
-      const hitOpts = this.hitOptsScratch;
-      hitOpts.isCrit = false;
-      hitOpts.armorMitigated = false;
-      hitOpts.hardness = maxPiercedHardness;
-      hitOpts.piercedCount = maxPiercedCount;
-      hitOpts.damage = maxPiercedDamage;
-      hitOpts.shieldDamage = undefined;
-      hitOpts.hpDamage = undefined;
-      hitOpts.bypassedShield = false;
-      hitOpts.impactTier = undefined;
-      const beforePlayed = this.playedCount;
-      const beforeThrottled = this.throttledCount;
-      this.playHit(hitOpts);
-      if (
-        piercedHitCount > 1 &&
-        (this.playedCount !== beforePlayed || this.throttledCount !== beforeThrottled)
-      ) {
-        this.throttledCount += piercedHitCount - 1;
+      if (hasOverkillBlast) {
+        this.setNextVoicePanFromX(overkillX);
+        this.playOverkillBlast(maxOverkillRadius);
       }
+      if (hasArcChain) {
+        this.setNextVoicePanFromX(
+          arcChainXCount > 0 ? arcChainXSum / arcChainXCount : Number.NaN,
+        );
+        this.playArcChain(arcChainViaPylon);
+      }
+      if (hasPainShackle) {
+        this.setNextVoicePanFromX(
+          painShackleXCount > 0 ? painShackleXSum / painShackleXCount : Number.NaN,
+        );
+        this.playPainShackleLink();
+      }
+      if (hasGuardrailBounce) {
+        if (guardrailSide === 'left') {
+          this.setNextVoicePan(-GUARDRAIL_BOUNCE_PAN);
+        } else if (guardrailSide === 'right') {
+          this.setNextVoicePan(GUARDRAIL_BOUNCE_PAN);
+        } else {
+          this.setNextVoicePanFromX(guardrailX);
+        }
+        this.playGuardrailBounce(guardrailSide);
+      }
+      if (hasDeployableFire) {
+        this.setNextVoicePanFromX(deployableFireX);
+        this.playDeployableFire(deployableFireKind);
+      }
+      if (piercedHitCount > 0 && this.canSynthesize()) {
+        this.setNextVoicePanFromX(
+          piercedHitXCount > 0 ? piercedHitXSum / piercedHitXCount : Number.NaN,
+        );
+        const hitOpts = this.hitOptsScratch;
+        hitOpts.isCrit = false;
+        hitOpts.armorMitigated = false;
+        hitOpts.hardness = maxPiercedHardness;
+        hitOpts.piercedCount = maxPiercedCount;
+        hitOpts.damage = maxPiercedDamage;
+        hitOpts.shieldDamage = undefined;
+        hitOpts.hpDamage = undefined;
+        hitOpts.bypassedShield = false;
+        hitOpts.impactTier = undefined;
+        const beforePlayed = this.playedCount;
+        const beforeThrottled = this.throttledCount;
+        this.playHit(hitOpts);
+        if (
+          piercedHitCount > 1 &&
+          (this.playedCount !== beforePlayed || this.throttledCount !== beforeThrottled)
+        ) {
+          this.throttledCount += piercedHitCount - 1;
+        }
+      }
+    } finally {
+      this.nextVoicePan = 0;
     }
   }
 
@@ -2338,6 +2579,7 @@ export class ProceduralSoundEngine {
       return false;
     }
     if (opts === null || typeof opts !== 'object') {
+      this.nextVoicePan = 0;
       return false;
     }
 
@@ -2646,11 +2888,13 @@ export class ProceduralSoundEngine {
 
   playMultiKillSweep(killCount: number, hasCrit = false, hasWarder = false): boolean {
     if (!this.canSynthesize() || !Number.isFinite(killCount)) {
+      this.nextVoicePan = 0;
       return false;
     }
 
     const count = Math.floor(killCount);
     if (count < 3) {
+      this.nextVoicePan = 0;
       return false;
     }
 
@@ -2918,6 +3162,7 @@ export class ProceduralSoundEngine {
    * resolving into a resonant +580ms industrial brass victory triad chord (D3/A3/D4/F#4).
    */
   playBossClimaxDeath(): boolean {
+    this.nextVoicePan = 0;
     if (!this.canSynthesize()) {
       return false;
     }
@@ -2990,6 +3235,7 @@ export class ProceduralSoundEngine {
   }
 
   playOverheat(entered: boolean): boolean {
+    this.nextVoicePan = 0;
     if (!this.canSynthesize()) {
       return false;
     }
@@ -3016,6 +3262,7 @@ export class ProceduralSoundEngine {
   }
 
   playOverheatBlast(): boolean {
+    this.nextVoicePan = 0;
     if (!this.canSynthesize()) {
       return false;
     }
@@ -3032,6 +3279,9 @@ export class ProceduralSoundEngine {
   }
 
   playTurretHit(variant?: TurretHitAudioVariant): boolean {
+    if (variant === 'self_burn') {
+      this.nextVoicePan = 0;
+    }
     if (!this.canSynthesize()) {
       return false;
     }
@@ -3134,6 +3384,7 @@ export class ProceduralSoundEngine {
   }
 
   playBossWarningHorn(bossHint?: string | number): boolean {
+    this.nextVoicePan = 0;
     if (!this.canSynthesize()) {
       return false;
     }
@@ -3268,6 +3519,22 @@ export class ProceduralSoundEngine {
     let pendingSource: AudioNodeLike | null = null;
 
     try {
+      const voicePan = slot.pan ?? 0;
+      let voiceOutput: AudioNodeLike = voiceBus;
+      if (
+        this.spatialPanEnabled &&
+        Number.isFinite(voicePan) &&
+        voicePan !== 0 &&
+        typeof ctx.createStereoPanner === 'function'
+      ) {
+        const panner = ctx.createStereoPanner();
+        nodes.push(panner);
+        panner.pan.value = voicePan;
+        panner.pan.setValueAtTime(voicePan, now);
+        panner.connect(voiceBus);
+        voiceOutput = panner;
+      }
+
       const hornFilter = ctx.createBiquadFilter();
       nodes.push(hornFilter);
       this.configureFilter(hornFilter, recipe.hornFilter, now, durationSec);
@@ -3285,7 +3552,7 @@ export class ProceduralSoundEngine {
         hornGain,
       );
       hornFilter.connect(hornGain);
-      hornGain.connect(voiceBus);
+      hornGain.connect(voiceOutput);
 
       for (let i = 0; i < recipe.freqs.length; i += 1) {
         const hz = recipe.freqs[i]!;
@@ -3323,7 +3590,7 @@ export class ProceduralSoundEngine {
       noiseSource.loop = true;
       noiseSource.connect(noiseFilter);
       noiseFilter.connect(noiseGain);
-      noiseGain.connect(voiceBus);
+      noiseGain.connect(voiceOutput);
 
       this.appendScheduledSource(
         handle,
@@ -3345,6 +3612,7 @@ export class ProceduralSoundEngine {
   }
 
   playBossPhaseChange(toForm = 2, bossKind?: string): boolean {
+    this.nextVoicePan = 0;
     if (!this.canSynthesize()) {
       return false;
     }
@@ -3441,6 +3709,7 @@ export class ProceduralSoundEngine {
       !Object.prototype.hasOwnProperty.call(BOSS_ABILITY_COOLDOWN_MS, abilityKind) ||
       (phase !== 'telegraph' && phase !== 'trigger')
     ) {
+      this.nextVoicePan = 0;
       return false;
     }
 
@@ -3716,6 +3985,7 @@ export class ProceduralSoundEngine {
   }
 
   playTideChime(): boolean {
+    this.nextVoicePan = 0;
     if (!this.canSynthesize()) {
       return false;
     }
@@ -3732,6 +4002,7 @@ export class ProceduralSoundEngine {
   }
 
   playUpgradeSelect(opts?: PlayUpgradeSelectOptions): boolean {
+    this.nextVoicePan = 0;
     if (!this.canSynthesize()) {
       return false;
     }
@@ -3970,6 +4241,7 @@ export class ProceduralSoundEngine {
   }
 
   playCardDeal(opts?: PlayCardDealOptions): boolean {
+    this.nextVoicePan = 0;
     if (!this.canSynthesize()) {
       return false;
     }
@@ -4113,6 +4385,7 @@ export class ProceduralSoundEngine {
   }
 
   playCardHover(index?: number, rarity?: CardAudioRarity): boolean {
+    this.nextVoicePan = 0;
     if (!this.canSynthesize()) {
       return false;
     }
@@ -4168,6 +4441,7 @@ export class ProceduralSoundEngine {
   }
 
   playArmoryAction(action: ArmoryAudioAction): boolean {
+    this.nextVoicePan = 0;
     if (!this.canSynthesize()) {
       return false;
     }
@@ -4387,6 +4661,7 @@ export class ProceduralSoundEngine {
   }
 
   playRunEnd(outcome: RunEndAudioOutcome): boolean {
+    this.nextVoicePan = 0;
     if (!this.canSynthesize()) {
       return false;
     }
@@ -4490,6 +4765,7 @@ export class ProceduralSoundEngine {
   }
 
   playThrottleChange(tier: number, prevTier?: number): boolean {
+    this.nextVoicePan = 0;
     if (!this.canSynthesize()) {
       return false;
     }
@@ -4529,6 +4805,7 @@ export class ProceduralSoundEngine {
   }
 
   playRedlineEnter(): boolean {
+    this.nextVoicePan = 0;
     if (!this.canSynthesize()) {
       return false;
     }
@@ -4547,6 +4824,7 @@ export class ProceduralSoundEngine {
   }
 
   playRedlineWarnPulse(heatRatio?: number): boolean {
+    this.nextVoicePan = 0;
     if (!this.canSynthesize()) {
       return false;
     }
@@ -4583,6 +4861,7 @@ export class ProceduralSoundEngine {
   }
 
   playHeatVent(isKillVent = false): boolean {
+    this.nextVoicePan = 0;
     if (!this.canSynthesize()) {
       return false;
     }
@@ -4608,6 +4887,7 @@ export class ProceduralSoundEngine {
   }
 
   playOverheatLockedClick(): boolean {
+    this.nextVoicePan = 0;
     if (!this.canSynthesize()) {
       return false;
     }
@@ -4630,6 +4910,7 @@ export class ProceduralSoundEngine {
   }
 
   playOverheatMisfireClick(): boolean {
+    this.nextVoicePan = 0;
     if (!this.canSynthesize()) {
       return false;
     }
@@ -5053,6 +5334,9 @@ export class ProceduralSoundEngine {
     if (!this.canSynthesize()) {
       return false;
     }
+    if (this.nextVoicePan === 0 && (side === 'left' || side === 'right')) {
+      this.setNextVoicePan(side === 'left' ? -GUARDRAIL_BOUNCE_PAN : GUARDRAIL_BOUNCE_PAN);
+    }
 
     const slot = this.prepareVoiceSlot(
       'card:guardrail_bounce',
@@ -5250,6 +5534,7 @@ export class ProceduralSoundEngine {
   }
 
   playShieldDischarge(shieldSpent?: number): boolean {
+    this.nextVoicePan = 0;
     if (!this.canSynthesize()) {
       return false;
     }
@@ -5694,6 +5979,7 @@ export class ProceduralSoundEngine {
     this.musicSuspendedByHost = false;
     this.musicHeavyDuckUntilSec = 0;
     this.musicHeavyDuckRawUntilSec = 0;
+    this.nextVoicePan = 0;
     safeDisconnect(this.voiceBus);
     safeDisconnect(this.compressor);
     safeDisconnect(this.masterGain);
@@ -5779,6 +6065,7 @@ export class ProceduralSoundEngine {
     this.musicSuspendedByHost = false;
     this.musicHeavyDuckUntilSec = 0;
     this.musicHeavyDuckRawUntilSec = 0;
+    this.nextVoicePan = 0;
     this.ctx = null;
     this.voiceBus = null;
     this.compressor = null;
@@ -5881,7 +6168,7 @@ export class ProceduralSoundEngine {
   }
 
   private canSynthesize(): boolean {
-    return (
+    const ready =
       !this.disposed &&
       this.isUnlocked &&
       this.ctx !== null &&
@@ -5889,8 +6176,17 @@ export class ProceduralSoundEngine {
       this.masterGain !== null &&
       this.ctx.state === 'running' &&
       !this.currentSettings.muted &&
-      this.currentSettings.masterVolume > 0
-    );
+      this.currentSettings.masterVolume > 0;
+    if (!ready) {
+      this.nextVoicePan = 0;
+    }
+    return ready;
+  }
+
+  private consumeNextVoicePan(): number {
+    const pan = this.spatialPanEnabled ? this.nextVoicePan : 0;
+    this.nextVoicePan = 0;
+    return Number.isFinite(pan) ? pan : 0;
   }
 
   private getSafeCurrentTime(): number {
@@ -6173,6 +6469,7 @@ export class ProceduralSoundEngine {
     priority: VoicePriority,
     singleVoice = false,
   ): PreparedVoiceSlot | null {
+    const voicePan = this.consumeNextVoicePan();
     const nowSec = this.getSafeCurrentTime();
     this.syncAudioClock(nowSec);
     const nowMs = nowSec * 1000;
@@ -6213,6 +6510,7 @@ export class ProceduralSoundEngine {
     slot.nowSec = nowSec;
     slot.nowMs = nowMs;
     slot.preemptCandidate = preemptCandidate;
+    slot.pan = voicePan;
     return slot;
   }
 
@@ -6736,6 +7034,22 @@ export class ProceduralSoundEngine {
     let pendingSource: AudioNodeLike | null = null;
 
     try {
+      const voicePan = slot.pan ?? 0;
+      let voiceOutput: AudioNodeLike = voiceBus;
+      if (
+        this.spatialPanEnabled &&
+        Number.isFinite(voicePan) &&
+        voicePan !== 0 &&
+        typeof ctx.createStereoPanner === 'function'
+      ) {
+        const panner = ctx.createStereoPanner();
+        nodes.push(panner);
+        panner.pan.value = voicePan;
+        panner.pan.setValueAtTime(voicePan, baseTime);
+        panner.connect(voiceBus);
+        voiceOutput = panner;
+      }
+
       for (let i = 0; i < tones.length; i += 1) {
         const tone = tones[i]!;
         const offset =
@@ -6771,7 +7085,7 @@ export class ProceduralSoundEngine {
           osc.connect(gainNode);
         }
 
-        gainNode.connect(voiceBus);
+        gainNode.connect(voiceOutput);
         this.appendScheduledSource(
           handle,
           'oscillator',
@@ -6818,7 +7132,7 @@ export class ProceduralSoundEngine {
 
         source.connect(filter);
         filter.connect(gainNode);
-        gainNode.connect(voiceBus);
+        gainNode.connect(voiceOutput);
 
         this.appendScheduledSource(
           handle,
