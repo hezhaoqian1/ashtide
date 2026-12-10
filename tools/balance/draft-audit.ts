@@ -59,6 +59,8 @@ export interface PeerStarvedCard {
   readonly cardId: string;
   readonly name: string;
   readonly offerCount: number;
+  readonly eligibleOffers: number;
+  readonly offerRate: number;
   readonly peerMeanOffers: number;
   readonly ratio: number;
   readonly conflictCount: number;
@@ -112,9 +114,11 @@ export function runDraftAudit(options: DraftAuditOptions): DraftAuditReport {
   const rng = createRng(Math.trunc(baseSeed));
 
   const cardOfferCounts = new Map<string, number>();
+  const cardEligibleOffers = new Map<string, number>();
   const cardById = new Map<string, DraftableCardDef>();
   for (const card of auditCards) {
     cardOfferCounts.set(card.id, 0);
+    cardEligibleOffers.set(card.id, 0);
     cardById.set(card.id, card);
   }
 
@@ -184,6 +188,14 @@ export function runDraftAudit(options: DraftAuditOptions): DraftAuditReport {
       });
 
       totalOffers += 1;
+      for (const card of auditCards) {
+        if (
+          tideNumber >= card.draftPolicy.minTide &&
+          card.draftPolicy.excludedTurrets?.includes(turret.id) !== true
+        ) {
+          cardEligibleOffers.set(card.id, (cardEligibleOffers.get(card.id) ?? 0) + 1);
+        }
+      }
       const buildHasBurn = hasBuildBurnSource(turret.id, ownedStacks, auditCards);
       const buildHasStatus = hasBuildStatusSource(turret.id, ownedStacks, auditCards);
       let offerHasDeadBurn = false;
@@ -287,24 +299,29 @@ export function runDraftAudit(options: DraftAuditOptions): DraftAuditReport {
     });
   }
 
+  // [Commit 5U / R37-SYS-2] Eligible-slot normalized peer starvation diagnostic across all non-prerequisite cards (zero RNG perturbation)
   if (totalOffers >= 60) {
-    const universalPeers = auditCards.filter(
+    const eligiblePeers = auditCards.filter(
       (c) =>
-        c.draftPolicy.minTide <= 1 &&
-        (c.draftPolicy.excludedTurrets?.length ?? 0) === 0 &&
         c.draftPolicy.requiresBurnSource !== true &&
-        c.draftPolicy.requiresStatusSource !== true,
+        c.draftPolicy.requiresStatusSource !== true &&
+        (cardEligibleOffers.get(c.id) ?? 0) > 0,
     );
-    if (universalPeers.length >= 2) {
-      let peerOfferSum = 0;
-      for (const p of universalPeers) {
-        peerOfferSum += cardOfferCounts.get(p.id) ?? 0;
+    if (eligiblePeers.length >= 2) {
+      let peerRateSum = 0;
+      for (const p of eligiblePeers) {
+        const elig = cardEligibleOffers.get(p.id) ?? 0;
+        peerRateSum += elig > 0 ? (cardOfferCounts.get(p.id) ?? 0) / elig : 0;
       }
-      const peerMean = peerOfferSum / universalPeers.length;
-      if (peerMean >= 20) {
-        for (const p of universalPeers) {
+      const peerMeanRate = peerRateSum / eligiblePeers.length;
+      if (peerMeanRate > 0) {
+        for (const p of eligiblePeers) {
           const cnt = cardOfferCounts.get(p.id) ?? 0;
-          const ratio = cnt / peerMean;
+          const elig = cardEligibleOffers.get(p.id) ?? 0;
+          const expectedOffers = peerMeanRate * elig;
+          if (expectedOffers < 20) continue;
+          const offerRate = cnt / elig;
+          const ratio = offerRate / peerMeanRate;
           if (ratio < 0.75 - 1e-9) {
             const conflictPartners = new Set<string>();
             for (const cid of p.draftPolicy.conflictsWithCardIds ?? []) {
@@ -324,7 +341,9 @@ export function runDraftAudit(options: DraftAuditOptions): DraftAuditReport {
               cardId: p.id,
               name: p.name,
               offerCount: cnt,
-              peerMeanOffers: peerMean,
+              eligibleOffers: elig,
+              offerRate,
+              peerMeanOffers: expectedOffers,
               ratio,
               conflictCount: conflictPartners.size,
             });
@@ -463,8 +482,20 @@ export function formatDraftAuditMarkdown(report: DraftAuditReport, elapsedMs?: n
     `- **Offer Diversity**: distinctCategories >= 2: **${fmtPct(report.distinctCategoriesGe2Rate)}** | distinctRuleTargets >= 2: **${fmtPct(report.distinctRuleTargetsGe2Rate)}** (target >= 95.0%)`,
   );
   lines.push(
-    `- **Card Fairness**: min offers = **${report.minCardOffers}**, max offers = **${report.maxCardOffers}** (ratio **${report.maxToMinOfferRatio.toFixed(2)}x**), category skew = **${report.categorySkewRatio.toFixed(2)}x**, slot skew = **${report.maxSlotCategorySkewRatio.toFixed(2)}x**, dead burn leaks = **${report.deadBurnSourceOffers}**, dead status leaks = **${report.deadStatusSourceOffers}**, conflict leaks = **${report.conflictOffers}**, zero-offer cards = **${report.zeroOfferCardIds.length}**`,
+    `- **Card Fairness**: min offers = **${report.minCardOffers}**, max offers = **${report.maxCardOffers}** (ratio **${report.maxToMinOfferRatio.toFixed(2)}x**), category skew = **${report.categorySkewRatio.toFixed(2)}x**, slot skew = **${report.maxSlotCategorySkewRatio.toFixed(2)}x**, dead burn leaks = **${report.deadBurnSourceOffers}**, dead status leaks = **${report.deadStatusSourceOffers}**, conflict leaks = **${report.conflictOffers}**, zero-offer cards = **${report.zeroOfferCardIds.length}**, peer-starved cards = **${report.peerStarvedCards.length}**`,
   );
+  if (report.peerStarvedCards.length > 0) {
+    lines.push('');
+    lines.push('### Conflict-Starved Cards (< 0.75x Eligible-Slot Peer Mean)');
+    lines.push('');
+    lines.push('| Card ID | Name | Offers / Eligible | Offer Rate | Peer Ratio | Conflicts |');
+    lines.push('| --- | --- | ---: | ---: | ---: | ---: |');
+    for (const s of report.peerStarvedCards) {
+      lines.push(
+        `| \`${s.cardId}\` | ${s.name} | ${s.offerCount}/${s.eligibleOffers} | ${fmtPct(s.offerRate)} | ${s.ratio.toFixed(3)}x | ${s.conflictCount} |`,
+      );
+    }
+  }
   lines.push('');
   lines.push('### Per-Turret Draft Quality');
   lines.push('');
