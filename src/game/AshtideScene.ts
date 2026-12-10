@@ -35383,12 +35383,18 @@ export class AshtideScene extends Phaser.Scene {
           bossHudClip.maxY = DEFENSE_LINE_Y;
           const interruptRatio = this.resolveBossTelegraphInterruptRatio(asher);
           const arcR = interruptArcR;
-          const arcStart = Math.PI * 0.14;
-          const arcEnd = Math.PI * 0.86;
-          const arcSpan = arcEnd - arcStart;
           const isHeavyThreshold = effectiveInterruptThreshold >= 0.07 || wardenForm >= 3;
           const troughW = isHeavyThreshold ? 8.5 : 6.5;
           const fillW = isHeavyThreshold ? 5.6 : 4.2;
+          // [Commit #81B / R41-F3(c)] Widen 0x0b0e14@0.90 trough (+5.4px radial, ±1.1px angular) to enclose both outer (1.6px) & inner (1.2px) rims with >= 1.1px dark margin
+          const troughBackW = troughW + 5.4;
+          // [Commit #89E] Flip semicircular prow arc upward when downward extent clips DEFENSE_LINE_Y (wall-pinned / near-wall Boss) and upward arc clears Top Boss HUD
+          const arcOuterExtent = arcR + Math.max(troughBackW * 0.5, troughW * 0.85 + 1.1);
+          const flipArcUpward =
+            cy + arcOuterExtent > bossHudClip.maxY && cy - arcOuterExtent >= bossHudClip.minY;
+          const arcStart = flipArcUpward ? Math.PI * 1.14 : Math.PI * 0.14;
+          const arcEnd = flipArcUpward ? Math.PI * 1.86 : Math.PI * 0.86;
+          const arcSpan = arcEnd - arcStart;
           const arcSegs = 16;
 
           // Dark backing trough (0x0b0e14 @ 0.90) + high-contrast outer/inner rim (shield-backfire cyan on meaningful shielded ranged_barrage, steel 0x94a3b8 otherwise; CR >= 4.5:1)
@@ -35399,8 +35405,6 @@ export class AshtideScene extends Phaser.Scene {
               ? 0x7dd3fc
               : 0x5cc2e2
             : 0x94a3b8;
-          // [Commit #81B / R41-F3(c)] Widen 0x0b0e14@0.90 trough (+5.4px radial, ±1.1px angular) to enclose both outer (1.6px) & inner (1.2px) rims with >= 1.1px dark margin
-          const troughBackW = troughW + 5.4;
           const troughAnglePad = 1.1 / Math.max(1, arcR);
           drawPolyArcFast(
             g,
