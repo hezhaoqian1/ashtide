@@ -366,18 +366,17 @@ import {
   WORLD_HEIGHT,
   WORLD_WIDTH,
   clampThrottleTier,
+  computeCombinedCardFireRateMultExpansion,
   computeExpansionPassiveCoolMult,
   computeExpansionThrottleFireRateMult,
   computeHeatFlareVentCoolAmount,
   computeScorchHexerChargeRatio,
   computeShieldTetherReduction,
-  computeSurvivalFireRateMultExpansion,
   createSimState,
   createStressSimState,
   getActiveTidebringerRuleOverride,
   getActiveTidebringerRuleOverrideFromAshers,
   getCardVisualMeta,
-  getCryoHotFireRateMultExpansion,
   getEffectiveTurretBlastRadius,
   getThrottleTierSpec,
   hasActivePainShackle,
@@ -8182,18 +8181,11 @@ export class AshtideScene extends Phaser.Scene {
           const shotsBeforeTick = this.sim.turret.shotsFired;
           const inRedlineBeforeTick = this.sim.turret.inRedlineZone && !overheatedBeforeTick;
           const preRuleOverride = this.resolveActiveRuleOverrideCached();
+          const preHeatRatio = heatBeforeTick / Math.max(1, this.sim.turret.spec.maxHeat);
           const law3HotBeforeTick =
             preRuleOverride?.kind === 'redline_brinkmanship' &&
             !overheatedBeforeTick &&
-            heatBeforeTick / Math.max(1, this.sim.turret.spec.maxHeat) >=
-              clamp(
-                Number.isFinite(preRuleOverride.heatThresholdRatio)
-                  ? preRuleOverride.heatThresholdRatio
-                  : 0.5,
-                0,
-                1,
-              ) -
-                1e-9;
+            this.isLaw3RedlineBrinkmanshipHot(preHeatRatio, preRuleOverride.heatThresholdRatio);
           this.hasPreStepLaw3Hot = true;
           this.preStepLaw3HotBeforeTick = law3HotBeforeTick;
           const phaseBeforeTick = this.sim.phase;
@@ -17680,15 +17672,10 @@ export class AshtideScene extends Phaser.Scene {
               (this.hasPreStepLaw3Hot
                 ? this.preStepLaw3HotBeforeTick
                 : !turretForFire.overheated &&
-                  ev0.heatRatio >=
-                    clamp(
-                      Number.isFinite(activeRuleOverride.heatThresholdRatio)
-                        ? activeRuleOverride.heatThresholdRatio
-                        : 0.5,
-                      0,
-                      1,
-                    ) -
-                      1e-9);
+                  this.isLaw3RedlineBrinkmanshipHot(
+                    ev0.heatRatio,
+                    activeRuleOverride.heatThresholdRatio,
+                  ));
         if (ray === undefined) {
           ray = {
             x: ev0.muzzleX,
@@ -18828,8 +18815,10 @@ export class AshtideScene extends Phaser.Scene {
                     ? false
                     : !this.sim.turret.overheated &&
                       (isRedlineHit ||
-                        this.sim.turret.heat / Math.max(1, this.sim.turret.spec.maxHeat) >=
-                          0.5 - 1e-9));
+                        this.isLaw3RedlineBrinkmanshipHot(
+                          this.sim.turret.heat / Math.max(1, this.sim.turret.spec.maxHeat),
+                          0.5,
+                        )));
               this.emitHitSparks(
                 ev.x,
                 ev.y,
@@ -39079,6 +39068,17 @@ export class AshtideScene extends Phaser.Scene {
     this.wasActivelyCooling = !isHoldingFire && phaseNow === 'combat' && deltaPerSec < -4;
   }
 
+  private isLaw3RedlineBrinkmanshipHot(heatRatio: number, thresholdRatio: number): boolean {
+    if (this.sim.expansionMods?.hasCryoInversion === true) {
+      const cryoMax = Number.isFinite(this.sim.turret.redlineMaxRatio)
+        ? clamp(this.sim.turret.redlineMaxRatio, 0, 1)
+        : 0.35;
+      return heatRatio <= cryoMax + 1e-9;
+    }
+    const safeThresh = clamp(Number.isFinite(thresholdRatio) ? thresholdRatio : 0.5, 0, 1);
+    return heatRatio >= safeThresh - 1e-9;
+  }
+
   private computeEffectiveNetHeatPerSec(): number {
     // Mirrors src/sim/engine.ts (fireTurretVolley + stepTurret passive cooling) including live cardMods
     const turret = this.sim.turret;
@@ -39113,17 +39113,15 @@ export class AshtideScene extends Phaser.Scene {
       turret.throttleTier,
       tierSpec.fireRateMult,
     );
-    const rawCryoFireRateMult = getCryoHotFireRateMultExpansion(this.sim);
-    const cryoFireRateMult = Number.isFinite(rawCryoFireRateMult)
-      ? clamp(rawCryoFireRateMult, 0.01, 10)
+    const rawCombinedCardFrMult = computeCombinedCardFireRateMultExpansion(this.sim, missingTenPct);
+    const combinedCardFrMult = Number.isFinite(rawCombinedCardFrMult)
+      ? clamp(rawCombinedCardFrMult, 0.01, 10)
       : 1;
-    const survivalFireRateMult = computeSurvivalFireRateMultExpansion(this.sim, missingTenPct);
     const effectiveFireRate = clamp(
       baseFireRate *
         tierFireRateMult *
         tuningFireRateMult *
-        survivalFireRateMult *
-        cryoFireRateMult,
+        combinedCardFrMult,
       0.01,
       1_000,
     );
@@ -39351,17 +39349,15 @@ export class AshtideScene extends Phaser.Scene {
         turret.throttleTier,
         tierSpec.fireRateMult,
       );
-      const rawCryoFireRateMult = getCryoHotFireRateMultExpansion(this.sim);
-      const cryoFireRateMult = Number.isFinite(rawCryoFireRateMult)
-        ? clamp(rawCryoFireRateMult, 0.01, 10)
+      const rawCombinedCardFrMult = computeCombinedCardFireRateMultExpansion(this.sim, missingTenPct);
+      const combinedCardFrMult = Number.isFinite(rawCombinedCardFrMult)
+        ? clamp(rawCombinedCardFrMult, 0.01, 10)
         : 1;
-      const survivalFireRateMult = computeSurvivalFireRateMultExpansion(this.sim, missingTenPct);
       effectiveFireRate = clamp(
         baseFireRate *
           tierFireRateMult *
           tuningFireRateMult *
-          survivalFireRateMult *
-          cryoFireRateMult,
+          combinedCardFrMult,
         0.01,
         1_000,
       );
@@ -41695,7 +41691,7 @@ export class AshtideScene extends Phaser.Scene {
         const law3HotActive =
           activeLaw.kind === 'redline_brinkmanship' &&
           !turret.overheated &&
-          heatRatio >= activeLaw.heatThresholdRatio - 1e-9;
+          this.isLaw3RedlineBrinkmanshipHot(heatRatio, activeLaw.heatThresholdRatio);
 
         const lawTrimHex =
           activeLaw.kind === 'thermal_suppression'
@@ -43714,15 +43710,11 @@ export class AshtideScene extends Phaser.Scene {
     }
   }
 
-  private armArmoryUnlockPulse(
-    rect: Rect,
-    deferredForUnlockShowcase = false,
-    fromShowcaseModal = false,
-  ): void {
+  private armArmoryUnlockPulse(rect: Rect, deferredForUnlockShowcase = false): void {
     this.clearArmoryLockedPulse();
-    if (fromShowcaseModal) {
-      // Unlocking inside Showcase emits zero Armory pixels until closeTurretShowcase();
-      // preserve any active Showcase refractory cooldown and enforce it at reveal time.
+    if (deferredForUnlockShowcase) {
+      // Entering Unlock Showcase (from Armory pointer click or inside Showcase) emits zero Armory
+      // pixels until closeTurretShowcase(); preserve any active refractory cooldown and enforce it at reveal time.
       this.armoryUnlockPulseRect = rect;
       this.armoryUnlockPulseMs = ARMORY_UNLOCK_PULSE_DURATION_MS;
       this.armoryUnlockPulseDeferredInShowcase = true;
@@ -43733,8 +43725,6 @@ export class AshtideScene extends Phaser.Scene {
       this.armoryUnlockPulseMs = ARMORY_UNLOCK_PULSE_DURATION_MS;
       this.armoryUnlockPulseDeferredInShowcase = false;
       this.armArmoryShowcasePulseCooldown();
-    } else if (deferredForUnlockShowcase) {
-      this.clearArmoryUnlockPulse();
     }
   }
 
@@ -44258,7 +44248,7 @@ export class AshtideScene extends Phaser.Scene {
           this.soundEngine.playTideChime();
           const slotIndex = META_TURRET_UNLOCKS.findIndex((entry) => entry.id === turretId);
           if (slotIndex >= 0 && slotIndex < ARMORY_TURRET_SLOTS) {
-            this.armArmoryUnlockPulse(this.getArmoryTurretSlotRect(slotIndex), true, true);
+            this.armArmoryUnlockPulse(this.getArmoryTurretSlotRect(slotIndex), true);
           }
           this.armoryNotice = isMidRun
             ? `已解锁并装配 ${def.name}（-${res.costSpent} 灰烬）· 新装备/改装将于下局生效`
@@ -44308,7 +44298,7 @@ export class AshtideScene extends Phaser.Scene {
       this.armoryUnlockPulseRect !== null
     ) {
       if (this.armoryUnlockPulseDeferredInShowcase && !this.canTriggerArmoryShowcasePulse()) {
-        // Showcase-side unlock closed within < 340ms of a recent Showcase visual pulse:
+        // Deferred Unlock Showcase closed within < 340ms of a recent Armory/Showcase visual pulse:
         // suppress the deferred Armory glow so closing Showcase never strobes > 3 Hz.
         this.clearArmoryUnlockPulse();
       } else {
