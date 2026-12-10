@@ -10816,6 +10816,121 @@ describe('R4-A: First-defeat Ash floor compensation (>= 20 Ash) & Settlement bre
     expect(freshSett.firstDefeatSupplyAsh).toBe(16);
     expect(freshSett.totalAshEarned).toBe(20);
   });
+
+  it('[Audit 4dc33ccc P2-3] recoverFromReadError marks un-salvageable corruption as repaired_corrupt under readOnly/write-failure, and equal-state supply strip still notifies subscribers', () => {
+    // 1a. readOnly store booting on SecurityError then recovering into un-salvageable corruption -> loadStatus MUST be 'repaired_corrupt'
+    let blockReadOnly = true;
+    const corruptBackingRO = new Map<string, string>([
+      [META_SAVE_KEY, '{unrecoverable-primary'],
+      [META_SAVE_BACKUP_KEY, '{unrecoverable-backup'],
+    ]);
+    const roStorage: StorageLike = {
+      getItem: (k) => {
+        if (blockReadOnly) {
+          throw new DOMException('Blocked read', 'SecurityError');
+        }
+        return corruptBackingRO.get(k) ?? null;
+      },
+      setItem: () => {
+        throw new Error('readOnly must not write');
+      },
+      removeItem: () => {
+        throw new Error('readOnly must not remove');
+      },
+    };
+    const roStore = new MetaProgressionStore(roStorage, { readOnly: true });
+    expect(roStore.getLoadStatus()).toBe('fresh');
+    blockReadOnly = false;
+    roStore.syncFromStorage();
+    expect(roStore.getLoadStatus()).toBe('repaired_corrupt');
+    expect(roStore.wasRepairedFromCorruption()).toBe(true);
+
+    // 1b. Writable store booting on SecurityError then recovering into un-salvageable corruption while QuotaExceededError blocks heal write -> loadStatus MUST be 'repaired_corrupt'
+    let blockReadW = true;
+    const corruptBackingW = new Map<string, string>([
+      [META_SAVE_KEY, '{corrupt-primary'],
+      [META_SAVE_BACKUP_KEY, '{corrupt-backup'],
+    ]);
+    const quotaCorruptStorage: StorageLike = {
+      getItem: (k) => {
+        if (blockReadW) {
+          throw new DOMException('Blocked read', 'SecurityError');
+        }
+        return corruptBackingW.get(k) ?? null;
+      },
+      setItem: () => {
+        throw new DOMException('QuotaExceededError', 'QuotaExceededError');
+      },
+      removeItem: (k) => {
+        corruptBackingW.delete(k);
+      },
+    };
+    const wStore = new MetaProgressionStore(quotaCorruptStorage);
+    expect(wStore.getLoadStatus()).toBe('fresh');
+    blockReadW = false;
+    wStore.syncFromStorage();
+    expect(wStore.getLoadStatus()).toBe('repaired_corrupt');
+    expect(wStore.wasRepairedFromCorruption()).toBe(true);
+    const blockedSupplySett = wStore.settleRun(
+      { outcome: 'defeat', finalTide: 1, kills: 5 },
+      { enableFirstDefeatSupply: true },
+    );
+    expect(blockedSupplySett.firstDefeatSupplyAsh).toBeUndefined();
+    expect(blockedSupplySett.totalAshEarned).toBe(4);
+
+    // 2. Equal-state supply strip notification:
+    // Tab A settles offline (base 4 + supply 16 -> ash=20, totalAshEarned=20, runsCompleted=1, bestTide=1, totalKills=5).
+    // External storage holds a non-fresh save with ash=16, totalAshEarned=16, runsCompleted=0 (not clean fresh).
+    // Replaying Tab A's pending settle_run strips 16 supply and adds only base 4 -> resulting MetaSaveData is field-for-field EQUAL to Tab A's pre-sync state,
+    // yet syncFromStorage() MUST still return true, bump revision, increment strip count, and notify subscribers!
+    const equalBacking = createMemoryStorage();
+    let failWriteEq = true;
+    const eqStorageA: StorageLike = {
+      getItem: (k) => equalBacking.getItem(k),
+      setItem: (k, v) => {
+        if (failWriteEq) {
+          throw new DOMException('QuotaExceededError', 'QuotaExceededError');
+        }
+        equalBacking.setItem(k, v);
+      },
+      removeItem: (k) => equalBacking.removeItem(k),
+    };
+    const eqTabA = new MetaProgressionStore(eqStorageA);
+    const offlineSett = eqTabA.settleRun(
+      { outcome: 'defeat', finalTide: 1, kills: 5 },
+      { enableFirstDefeatSupply: true },
+    );
+    expect(offlineSett.firstDefeatSupplyAsh).toBe(16);
+    expect(offlineSett.totalAshEarned).toBe(20);
+    expect(eqTabA.getState().ash).toBe(20);
+
+    // Persist external non-fresh save whose replay result equals eqTabA's current state exactly
+    saveMetaSave(
+      equalBacking,
+      migrateAndSanitizeMetaSave({
+        ash: 16,
+        totalAshEarned: 16,
+        stats: { runsCompleted: 0, victories: 0, bestTide: 0, totalKills: 0 },
+      }),
+    );
+
+    const revBefore = eqTabA.getRevision();
+    const stripBefore = eqTabA.getFirstDefeatSupplyStripCount();
+    let notifiedCount = 0;
+    const unsub = eqTabA.subscribe(() => {
+      notifiedCount += 1;
+    });
+    failWriteEq = false;
+    const synced = eqTabA.syncFromStorage();
+    unsub();
+
+    expect(synced).toBe(true);
+    expect(eqTabA.getFirstDefeatSupplyStripCount()).toBe(stripBefore + 1);
+    expect(eqTabA.getRevision()).toBeGreaterThan(revBefore);
+    expect(notifiedCount).toBe(1);
+    expect(eqTabA.getState().ash).toBe(20);
+    expect(eqTabA.getState().stats.runsCompleted).toBe(1);
+  });
 });
 
 // Compile-time check that every MetaBonusId exists in META_BONUS_BY_ID

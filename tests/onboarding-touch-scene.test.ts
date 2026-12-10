@@ -9607,4 +9607,219 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(readFunnel()?.thermalRescueResolvedCount).toBe(1);
     ts.events.emit('shutdown');
   });
+
+  it('54. [Audit 4dc33ccc P2-1 & P2-2] throttle_change enforces strict [0..3] integer tiers, ignores invalid prevTier without poisoning state/flash, and pointer release/cancel/GAME_OUT resets partial manualCoolHoldMs', () => {
+    const win = globalThis.window as unknown as {
+      localStorage: { removeItem(k: string): void };
+    };
+    const readFunnel = () => window.__ashtideTelemetry?.()?.onboardingFunnel;
+
+    // --- Part A [P2-1]: Strict [0..3] integer tier guard, explicit invalid prevTier guard, & throttleSwitchFlashMs gate ---
+    win.localStorage.removeItem(META_SAVE_KEY);
+    win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+    const guardScene = new AshtideScene();
+    guardScene.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: true, shiftedThrottle: false, pickedCard: false },
+    });
+    guardScene.create();
+    const gs = guardScene as unknown as SceneTestAccess & {
+      lastKnownThrottleTier: number | null;
+      throttleSwitchFlashMs: number;
+    };
+    gs.sim.phase = 'combat';
+    gs.lastKnownThrottleTier = null;
+    gs.throttleSwitchFlashMs = 180;
+
+    // 1. Out-of-range / non-integer tier values MUST NOT poison lastKnownThrottleTier, advance Step 2, record funnel, or reset flash
+    gs.consumeSimEvents([
+      { type: 'throttle_change', tick: 1, prevTier: 1, tier: 4 },
+      { type: 'throttle_change', tick: 2, prevTier: 1, tier: -1 },
+      { type: 'throttle_change', tick: 3, prevTier: 1, tier: 1.5 },
+    ]);
+    expect(gs.lastKnownThrottleTier).toBeNull();
+    expect(gs.throttleSwitchFlashMs).toBe(180);
+    expect(gs.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(false);
+    expect(readFunnel()?.firstThrottleShiftMs).toBeNull();
+
+    // 2. Double malformed prevTier: NaN sequence AND out-of-range prevTier MUST NOT poison lastKnownThrottleTier or fake a shift
+    gs.consumeSimEvents([
+      { type: 'throttle_change', tick: 4, prevTier: Number.NaN, tier: 1 },
+      { type: 'throttle_change', tick: 5, prevTier: Number.NaN, tier: 2 },
+      { type: 'throttle_change', tick: 6, prevTier: 4, tier: 2 },
+      { type: 'throttle_change', tick: 7, prevTier: -1, tier: 0 },
+      { type: 'throttle_change', tick: 8, prevTier: 1.5, tier: 2 },
+    ]);
+    expect(gs.lastKnownThrottleTier).toBeNull();
+    expect(gs.throttleSwitchFlashMs).toBe(180);
+    expect(gs.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(false);
+    expect(readFunnel()?.firstThrottleShiftMs).toBeNull();
+
+    // 3. Omitted prevTier (undefined) seeds lastKnownThrottleTier cleanly without resetting flash or advancing Step 2
+    gs.consumeSimEvents([{ type: 'throttle_change', tick: 9, tier: 1 }]);
+    expect(gs.lastKnownThrottleTier).toBe(1);
+    expect(gs.throttleSwitchFlashMs).toBe(180);
+    expect(gs.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(false);
+
+    // 4. Same-tier no-op and non-live phase ('upgrade') MUST NOT reset throttleSwitchFlashMs or advance Step 2
+    gs.consumeSimEvents([{ type: 'throttle_change', tick: 10, prevTier: 1, tier: 1 }]);
+    expect(gs.throttleSwitchFlashMs).toBe(180);
+    gs.sim.phase = 'upgrade';
+    gs.consumeSimEvents([{ type: 'throttle_change', tick: 11, prevTier: 1, tier: 2 }]);
+    expect(gs.lastKnownThrottleTier).toBe(2);
+    expect(gs.throttleSwitchFlashMs).toBe(180);
+    expect(gs.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(false);
+
+    // 5. Real live shift in combat DOES update lastKnownThrottleTier, reset flash to 0, advance Step 2 & record funnel
+    gs.sim.phase = 'combat';
+    guardScene.update(50, 50);
+    gs.throttleSwitchFlashMs = 180;
+    gs.consumeSimEvents([{ type: 'throttle_change', tick: 12, prevTier: 2, tier: 1 }]);
+    expect(gs.lastKnownThrottleTier).toBe(1);
+    expect(gs.throttleSwitchFlashMs).toBe(0);
+    expect(gs.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(true);
+    expect(readFunnel()?.firstThrottleShiftMs).toBe(50);
+    gs.events.emit('shutdown');
+
+    // --- Part B [P2-2]: Pointer release / cancel / window.touchcancel / window.pointercancel / GAME_OUT reset partial manualCoolHoldMs ---
+    const coolX = TOUCH_COOL_PAD_RECT.x + TOUCH_COOL_PAD_RECT.w * 0.5;
+    const coolY = TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h * 0.5;
+    const makeRightMouse = (id: number, isDown: boolean): PointerStub => ({
+      id,
+      x: 270,
+      y: 420,
+      button: 2,
+      wasTouch: false,
+      wasCanceled: false,
+      pointerType: 'mouse',
+      isDown,
+      leftButtonDown: () => false,
+      rightButtonDown: () => isDown,
+    });
+
+    const cases: ReadonlyArray<{
+      readonly label: string;
+      readonly isTouch: boolean;
+      readonly press: (s: SceneTestAccess) => void;
+      readonly releaseThenRepress: (s: SceneTestAccess) => void;
+      readonly finalRelease: (s: SceneTestAccess) => void;
+    }> = [
+      {
+        label: 'touch pointerup',
+        isTouch: true,
+        press: (s) => s.input.emit('pointerdown', makePointer(11, coolX, coolY, true, true)),
+        releaseThenRepress: (s) => {
+          s.input.emit('pointerup', makePointer(11, coolX, coolY, true, false));
+          s.input.emit('pointerdown', makePointer(12, coolX, coolY, true, true));
+        },
+        finalRelease: (s) => s.input.emit('pointerup', makePointer(12, coolX, coolY, true, false)),
+      },
+      {
+        label: 'touch pointercancel',
+        isTouch: true,
+        press: (s) => s.input.emit('pointerdown', makePointer(21, coolX, coolY, true, true)),
+        releaseThenRepress: (s) => {
+          s.input.emit('pointercancel', makePointer(21, coolX, coolY, true, false, undefined, true));
+          s.input.emit('pointerdown', makePointer(22, coolX, coolY, true, true));
+        },
+        finalRelease: (s) => s.input.emit('pointerup', makePointer(22, coolX, coolY, true, false)),
+      },
+      {
+        label: 'window touchcancel (matched identifier)',
+        isTouch: true,
+        press: (s) => s.input.emit('pointerdown', makePointer(31, coolX, coolY, true, true, 31, false, 77)),
+        releaseThenRepress: (s) => {
+          emitWindowEvent('touchcancel', { changedTouches: [{ identifier: 77 }] });
+          s.input.emit('pointerdown', makePointer(32, coolX, coolY, true, true, 32, false, 78));
+        },
+        finalRelease: (s) => s.input.emit('pointerup', makePointer(32, coolX, coolY, true, false, 32, false, 78)),
+      },
+      {
+        label: 'window pointercancel (matched pointerId)',
+        isTouch: true,
+        press: (s) => s.input.emit('pointerdown', makePointer(41, coolX, coolY, true, true, 88)),
+        releaseThenRepress: (s) => {
+          emitWindowEvent('pointercancel', { pointerId: 88 });
+          s.input.emit('pointerdown', makePointer(42, coolX, coolY, true, true, 89));
+        },
+        finalRelease: (s) => s.input.emit('pointerup', makePointer(42, coolX, coolY, true, false, 89)),
+      },
+      {
+        label: 'desktop RMB GAME_OUT',
+        isTouch: false,
+        press: (s) => s.input.emit('pointerdown', makeRightMouse(51, true)),
+        releaseThenRepress: (s) => {
+          s.input.emit('gameout', 2000, { type: 'mouseout' });
+          s.input.emit('pointerdown', makeRightMouse(52, true));
+        },
+        finalRelease: (s) => s.input.emit('pointerup', makeRightMouse(52, false)),
+      },
+    ];
+
+    for (const c of cases) {
+      win.localStorage.removeItem(META_SAVE_KEY);
+      win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+      });
+      scene.create();
+      const s = scene as unknown as SceneTestAccess;
+      s.bannerTimerMs = 0;
+      s.sim.ashers.length = 0;
+      s.sim.tide = 2;
+      s.sim.phase = 'combat';
+      s.sim.turret.throttleTier = 2;
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.92;
+      s.sim.turret.overheated = false;
+      scene.update(50, 50);
+      expect(s.onboardingFlow.isThermalRescueActive(), `${c.label}: rescue active`).toBe(true);
+
+      // Hold for 180ms (< 220ms threshold)
+      c.press(s);
+      let t = 100;
+      for (const dt of [50, 50, 50, 30]) {
+        s.sim.ashers.length = 0;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+        s.sim.turret.overheated = false;
+        scene.update(t, dt);
+        t += dt;
+      }
+      expect(s.onboardingFlow.isThermalRescueActive(), `${c.label}: still active at 180ms`).toBe(true);
+
+      // Release/cancel and immediately re-press in the same frame -> MUST reset manualCoolHoldMs to 0!
+      c.releaseThenRepress(s);
+      for (const dt of [50, 50]) {
+        s.sim.ashers.length = 0;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+        s.sim.turret.overheated = false;
+        scene.update(t, dt);
+        t += dt;
+      }
+      expect(
+        s.onboardingFlow.isThermalRescueActive(),
+        `${c.label}: 100ms after same-frame release+repress must NOT falsely resolve rescue`,
+      ).toBe(true);
+
+      // Holding another 150ms (250ms total since re-press) DOES resolve cleanly
+      for (const dt of [50, 50, 50]) {
+        s.sim.ashers.length = 0;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+        s.sim.turret.overheated = false;
+        scene.update(t, dt);
+        t += dt;
+      }
+      c.finalRelease(s);
+      expect(s.onboardingFlow.isThermalRescueActive(), `${c.label}: 250ms post-repress resolves`).toBe(false);
+      expect(
+        s.onboardingFlow.getViewState({
+          phase: 'combat',
+          isTouchMode: c.isTouch,
+          visualTimeMs: t,
+          flashEnabled: true,
+          flashIntensity: 1,
+        }).confirmText,
+      ).toBe('控温生效 · 停火可快冷');
+      s.events.emit('shutdown');
+    }
+  });
 });

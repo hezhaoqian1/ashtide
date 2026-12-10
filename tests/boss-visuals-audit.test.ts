@@ -10572,6 +10572,59 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       expect(s.worldGfx.pathYs.length).toBeGreaterThan(0);
       assertCanvas2DClipped('Breachfang F3 lunging at DEFENSE_LINE_Y');
 
+      // 4F-2. [Audit 4dc33ccc P2-4] Breachfang concave fang root MUST split along internal diagonal (bx1,by1)-(bx2,by2)
+      // on BOTH WebGL and Canvas2D (no convex fill across concave bay P0=(bx0,by0) <-> P2=(tx,ty)!)
+      const sWebGL = attachSceneMocks(new AshtideScene(), true);
+      sWebGL.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+      sWebGL.bossPresentation.update(
+        { tide: 15, tideTick: 300, pendingSpawns: [], activeBoss: breachF2 },
+        16,
+        sWebGL.accessibility,
+      );
+      sWebGL.worldGfx.clear();
+      sWebGL.drawAsher(sWebGL.worldGfx, breachF2, 270, 340, 1, 'elite');
+      const fangRootBandMinY = 340 + rBreach * 0.35;
+      const webglFangRootTris = sWebGL.worldGfx.ops.filter(
+        (op) =>
+          op.op === 'tri' &&
+          op.color === 0x2e120e &&
+          Math.abs(op.alpha - 1) < 1e-4 &&
+          Math.min(op.y!, op.y1!, op.y2!) >= fangRootBandMinY,
+      );
+      expect(
+        webglFangRootTris.length,
+        'WebGL Breachfang F2 fang root emits 4 triangles (2 per side along internal diagonal bx1-bx2)',
+      ).toBe(4);
+      for (const tri of webglFangRootTris) {
+        const minY = Math.min(tri.y!, tri.y1!, tri.y2!);
+        const maxY = Math.max(tri.y!, tri.y1!, tri.y2!);
+        // Old concave fillQuadFast split along external diagonal P0-P2 (y=340+0.38r to y=340+1.30r -> span 0.92r)!
+        // Internal diagonal split yields (P0,P1,P3) spanning 0.48r and (P1,P2,P3) spanning 0.74r — NEVER containing both P0 and P2!
+        expect(
+          maxY - minY,
+          'WebGL concave fang root triangle must not span external diagonal P0->P2 (0.92*r)',
+        ).toBeLessThan(rBreach * 0.8);
+      }
+
+      // Canvas2D emits matching 4 clipped 3-vertex triangles (2 per side) for Breachfang F2 fang root
+      s.worldGfx.clear();
+      s.drawAsher(s.worldGfx, breachF2, 270, 340, 1, 'elite');
+      assertCanvas2DClipped('Breachfang F2 interior concave fang root');
+      const c2dFangRootPaths = s.worldGfx.fillPaths.filter(
+        (fp) =>
+          fp.color === 0x2e120e &&
+          Math.abs(fp.alpha - 1) < 1e-4 &&
+          fp.minY >= fangRootBandMinY,
+      );
+      expect(
+        c2dFangRootPaths.length,
+        'Canvas2D Breachfang F2 fang root emits 4 clipped triangles matching WebGL internal diagonal split',
+      ).toBe(4);
+      for (const fp of c2dFangRootPaths) {
+        expect(fp.vertCount, 'Each unclipped Canvas2D fang root half is a 3-vertex triangle').toBe(3);
+        expect(fp.maxY - fp.minY).toBeLessThan(rBreach * 0.8);
+      }
+
       // 4G. [bc5cb97 P1-2c] Ironspine Form 3 top-edge dorsal crown spikes (cy = TOP_ENGAGE_Y + r*1.15 -> spTipY < TOP_ENGAGE_Y):
       // Strictly clipped including stroke half-widths, and Sutherland-Hodgman clips spikes into 4-vertex trapezoids (no clamped triangle distortion)
       const ironF3Top = makeIronspineAsher({
@@ -10613,7 +10666,10 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       assertCanvas2DClipped('drawBossGroundLayer escort bulwark aura ticks near right guardrail');
       expect(s.worldGfx.strokePathCount, 'Canvas2D drawBossGroundLayer right-edge emits zero strokePath').toBe(0);
       const rightTickRects = s.worldGfx.ops.filter((op) => op.op === 'rect' && op.color === 0xa5f3fc);
-      expect(rightTickRects.length, 'Canvas2D drawBossGroundLayer right-edge emits clipped tick rects').toBeGreaterThanOrEqual(3);
+      expect(rightTickRects.length, 'Canvas2D drawBossGroundLayer right-edge emits all 4 cardinal ticks including clipped right tick').toBe(4);
+      const clippedRightTick = rightTickRects.find((r) => Math.abs(r.x! + r.w! - ROAD_RIGHT) < 1e-3);
+      expect(clippedRightTick, 'Right cardinal tick must be clipped flush to ROAD_RIGHT').toBeDefined();
+      expect(clippedRightTick!.w!).toBeLessThan(2.2);
 
       // Top edge: top tick sits 0.4px inside TOP_ENGAGE_Y (old 2.2px stroke bled 0.7px above TOP_ENGAGE_Y!)
       const ryAuraTop = TOP_ENGAGE_Y + auraR + 0.4;
@@ -10622,7 +10678,10 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       assertCanvas2DClipped('drawBossGroundLayer escort bulwark aura ticks near top edge');
       expect(s.worldGfx.strokePathCount, 'Canvas2D drawBossGroundLayer top-edge emits zero strokePath').toBe(0);
       const topTickRects = s.worldGfx.ops.filter((op) => op.op === 'rect' && op.color === 0xa5f3fc);
-      expect(topTickRects.length, 'Canvas2D drawBossGroundLayer top-edge emits clipped tick rects').toBeGreaterThanOrEqual(3);
+      expect(topTickRects.length, 'Canvas2D drawBossGroundLayer top-edge emits all 4 cardinal ticks including clipped top tick').toBe(4);
+      const clippedTopTick = topTickRects.find((r) => Math.abs(r.y! - TOP_ENGAGE_Y) < 1e-3);
+      expect(clippedTopTick, 'Top cardinal tick must be clipped flush to TOP_ENGAGE_Y').toBeDefined();
+      expect(clippedTopTick!.h!).toBeLessThan(2.2);
     });
   });
 });

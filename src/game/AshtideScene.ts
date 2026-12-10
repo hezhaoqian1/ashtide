@@ -6497,6 +6497,15 @@ export class AshtideScene extends Phaser.Scene {
     this.input.keyboard?.resetKeys();
   }
 
+  private resetManualCoolHoldIfReleased(): void {
+    const manualCoolHold = this.touchTracker.isCoolPadHeld() || this.pointerDownRight;
+    const leftHeld = this.pointerDownLeft || this.leftClickBuffered;
+    const manualPause = manualCoolHold || ((this.spaceKey?.isDown ?? false) && !leftHeld);
+    if (!manualPause) {
+      this.onboardingFlow?.resetManualCoolHold();
+    }
+  }
+
   private resetHudThrottleCache(): void {
     this.lastHeatSpecName = '';
     this.lastHeatMode = '';
@@ -8207,6 +8216,7 @@ export class AshtideScene extends Phaser.Scene {
           this.pointerDownLeft = false;
         }
       }
+      this.resetManualCoolHoldIfReleased();
     };
 
     const handlePointerUp = (pointer: Phaser.Input.Pointer): void => {
@@ -8273,6 +8283,7 @@ export class AshtideScene extends Phaser.Scene {
         this.leftClickBuffered = false;
         this.suppressLeftFireUntilRelease = false;
       }
+      this.resetManualCoolHoldIfReleased();
     };
     const clearPointerButtons = (): void => {
       this.pillPointerCaptured = false;
@@ -8286,6 +8297,7 @@ export class AshtideScene extends Phaser.Scene {
       this.pendingWindowCancelDedupeCount = 0;
       this.lastPhaserCancelMs = Number.NEGATIVE_INFINITY;
       this.touchTracker.resetAllPointers();
+      this.resetManualCoolHoldIfReleased();
     };
     const handleGameOut = (_timeStamp?: number, event?: Event): void => {
       const pType = (event as { readonly pointerType?: string } | undefined)?.pointerType;
@@ -8321,6 +8333,7 @@ export class AshtideScene extends Phaser.Scene {
         this.pillPointerCaptured = false;
         this.suppressLeftFireUntilRelease = false;
       }
+      this.resetManualCoolHoldIfReleased();
     };
     const handleWindowTouchCancel = (event?: Event): void => {
       const nowMs = this.getMonotonicNowMs();
@@ -8393,6 +8406,7 @@ export class AshtideScene extends Phaser.Scene {
             this.aimX = pt.x;
             this.aimY = pt.y;
             this.pointerDownLeft = !this.suppressLeftFireUntilRelease;
+            this.resetManualCoolHoldIfReleased();
             return;
           }
           this.pillPointerCaptured = false;
@@ -8400,6 +8414,7 @@ export class AshtideScene extends Phaser.Scene {
           this.pointerDownRight = false;
           this.leftClickBuffered = false;
           this.suppressLeftFireUntilRelease = false;
+          this.resetManualCoolHoldIfReleased();
           return;
         }
 
@@ -8554,6 +8569,7 @@ export class AshtideScene extends Phaser.Scene {
             this.aimX = pt.x;
             this.aimY = pt.y;
             this.pointerDownLeft = !this.suppressLeftFireUntilRelease;
+            this.resetManualCoolHoldIfReleased();
             return;
           }
           this.pillPointerCaptured = false;
@@ -8561,6 +8577,7 @@ export class AshtideScene extends Phaser.Scene {
           this.pointerDownRight = false;
           this.leftClickBuffered = false;
           this.suppressLeftFireUntilRelease = false;
+          this.resetManualCoolHoldIfReleased();
           return;
         }
 
@@ -12154,28 +12171,33 @@ export class AshtideScene extends Phaser.Scene {
           break;
         }
         case 'throttle_change': {
-          const prevTier = Number.isFinite(ev.prevTier) ? ev.prevTier : this.lastKnownThrottleTier;
-          const nextTierFinite = Number.isFinite(ev.tier);
-          const isRealShift = prevTier !== null && nextTierFinite && ev.tier !== prevTier;
+          const nextTierValid = Number.isInteger(ev.tier) && ev.tier >= 0 && ev.tier <= 3;
+          const rawPrevTier = ev.prevTier;
+          const prevTierValid =
+            rawPrevTier === undefined ||
+            (Number.isInteger(rawPrevTier) && rawPrevTier >= 0 && rawPrevTier <= 3);
+          if (!nextTierValid || !prevTierValid) {
+            break;
+          }
+          const prevTier = rawPrevTier !== undefined ? rawPrevTier : this.lastKnownThrottleTier;
+          const isRealShift = prevTier !== null && ev.tier !== prevTier;
           const effectivePhase = phaseBeforeTick ?? this.sim.phase;
           const isLiveThrottlePhase =
             effectivePhase === 'combat' || effectivePhase === 'intermission';
-          if (nextTierFinite) {
-            this.lastKnownThrottleTier = ev.tier;
-            if (isRealShift && isLiveThrottlePhase) {
-              this.onboardingFunnel.recordThrottleShift(
-                this.sessionFunnelElapsedMs,
-                ev.tier < prevTier,
-              );
-            }
+          this.lastKnownThrottleTier = ev.tier;
+          if (isRealShift && isLiveThrottlePhase) {
+            this.throttleSwitchFlashMs = 0;
+            this.onboardingFunnel.recordThrottleShift(
+              this.sessionFunnelElapsedMs,
+              ev.tier < prevTier,
+            );
           }
-          this.throttleSwitchFlashMs = 0;
           if (!this.onboardingFlow.isDisabled()) {
             if (!this.onboardingFlow.isCompleted() && isRealShift && isLiveThrottlePhase) {
               this.onboardingFlow.recordThrottleChange();
               this.flushOnboardingPersistPatch();
             }
-            if (prevTier !== null && nextTierFinite && ev.tier < prevTier) {
+            if (prevTier !== null && ev.tier < prevTier) {
               const maxHeat = this.sim.turret.spec.maxHeat;
               const heatRatio =
                 Number.isFinite(maxHeat) && maxHeat > 0 ? this.sim.turret.heat / maxHeat : 0;
@@ -20407,68 +20429,28 @@ export class AshtideScene extends Phaser.Scene {
           const ty = fangTipY;
           const bx2 = cx + side * r * (fangTipSpread + 0.14);
           const by2 = cy + r * 0.86;
-          // Dark forged iron fang root + incandescent molten blade edge (highway-clipped)
-          g.fillStyle(plateFill, 1);
-          fillQuadFast(g, bx0, by0, bx1, by1, tx, ty, bx2, by2, WORLD_HIGHWAY_CLIP_BOUNDS);
-          g.fillStyle(fangOuterColor, 0.94);
+          // Dark forged iron fang root (concave at bx2,by2 -> split strictly along internal diagonal bx1-bx2 for WebGL/Canvas2D parity)
+          const minX = WORLD_HIGHWAY_CLIP_BOUNDS.minX;
+          const maxX = WORLD_HIGHWAY_CLIP_BOUNDS.maxX;
+          const minY = WORLD_HIGHWAY_CLIP_BOUNDS.minY;
+          const maxY = WORLD_HIGHWAY_CLIP_BOUNDS.maxY;
           const fangMidX = cx + side * r * ((fangFlare + fangTipSpread) * 0.5);
           const fangMidY = cy + r * 0.72;
+          g.fillStyle(plateFill, 1);
           if (hasFastTri) {
-            fillClippedTriangle(
-              g,
-              bx1,
-              by1,
-              tx,
-              ty,
-              bx2,
-              by2,
-              WORLD_HIGHWAY_CLIP_BOUNDS.minX,
-              WORLD_HIGHWAY_CLIP_BOUNDS.maxX,
-              WORLD_HIGHWAY_CLIP_BOUNDS.minY,
-              WORLD_HIGHWAY_CLIP_BOUNDS.maxY,
-            );
+            fillClippedTriangle(g, bx0, by0, bx1, by1, bx2, by2, minX, maxX, minY, maxY);
+            fillClippedTriangle(g, bx1, by1, tx, ty, bx2, by2, minX, maxX, minY, maxY);
+            g.fillStyle(fangOuterColor, 0.94);
+            fillClippedTriangle(g, bx1, by1, tx, ty, bx2, by2, minX, maxX, minY, maxY);
             g.fillStyle(fangInnerColor, 0.88);
-            fillClippedTriangle(
-              g,
-              fangMidX,
-              fangMidY,
-              tx,
-              ty,
-              bx2,
-              by2,
-              WORLD_HIGHWAY_CLIP_BOUNDS.minX,
-              WORLD_HIGHWAY_CLIP_BOUNDS.maxX,
-              WORLD_HIGHWAY_CLIP_BOUNDS.minY,
-              WORLD_HIGHWAY_CLIP_BOUNDS.maxY,
-            );
+            fillClippedTriangle(g, fangMidX, fangMidY, tx, ty, bx2, by2, minX, maxX, minY, maxY);
           } else {
-            fillClippedTriangleCanvas2D(
-              g,
-              bx1,
-              by1,
-              tx,
-              ty,
-              bx2,
-              by2,
-              WORLD_HIGHWAY_CLIP_BOUNDS.minX,
-              WORLD_HIGHWAY_CLIP_BOUNDS.maxX,
-              WORLD_HIGHWAY_CLIP_BOUNDS.minY,
-              WORLD_HIGHWAY_CLIP_BOUNDS.maxY,
-            );
+            fillClippedTriangleCanvas2D(g, bx0, by0, bx1, by1, bx2, by2, minX, maxX, minY, maxY);
+            fillClippedTriangleCanvas2D(g, bx1, by1, tx, ty, bx2, by2, minX, maxX, minY, maxY);
+            g.fillStyle(fangOuterColor, 0.94);
+            fillClippedTriangleCanvas2D(g, bx1, by1, tx, ty, bx2, by2, minX, maxX, minY, maxY);
             g.fillStyle(fangInnerColor, 0.88);
-            fillClippedTriangleCanvas2D(
-              g,
-              fangMidX,
-              fangMidY,
-              tx,
-              ty,
-              bx2,
-              by2,
-              WORLD_HIGHWAY_CLIP_BOUNDS.minX,
-              WORLD_HIGHWAY_CLIP_BOUNDS.maxX,
-              WORLD_HIGHWAY_CLIP_BOUNDS.minY,
-              WORLD_HIGHWAY_CLIP_BOUNDS.maxY,
-            );
+            fillClippedTriangleCanvas2D(g, fangMidX, fangMidY, tx, ty, bx2, by2, minX, maxX, minY, maxY);
           }
           fillThickLineFast(g, bx1, by1, tx, ty, 2.0, rimColor, 0.94, WORLD_HIGHWAY_CLIP_BOUNDS);
         }

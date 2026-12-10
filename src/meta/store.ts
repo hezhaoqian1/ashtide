@@ -1119,11 +1119,11 @@ export class MetaProgressionStore {
       externalData = inspected.data;
     } else if (inspected.status === 'corrupted') {
       this.repairedFromCorruption = true;
+      if (this.loadStatus === 'fresh') {
+        this.loadStatus = 'repaired_corrupt';
+      }
       const salvaged = salvageCorruptedMetaSavePair(rawPrimary, rawBackup);
       if (salvaged.salvagedAnyField) {
-        if (this.loadStatus === 'fresh') {
-          this.loadStatus = 'repaired_corrupt';
-        }
         externalData = salvaged.data;
       }
     }
