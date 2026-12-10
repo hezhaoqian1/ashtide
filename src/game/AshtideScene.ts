@@ -5526,6 +5526,8 @@ export class AshtideScene extends Phaser.Scene {
     this.hitFlashController.reset();
     this.resetTransientWorldFxPools();
     this.resetExpansionFxPools();
+    // Reap expired combat WebAudio nodes/AudioParams between tides without cutting active tide chimes
+    this.soundEngine.pruneExpired?.();
     this.touchTracker.beginModalSession(this.getMonotonicNowMs());
     this.clearPendingTouchModalTaps();
     this.bossDeathFx.reset();
@@ -7311,15 +7313,33 @@ export class AshtideScene extends Phaser.Scene {
     // Only unbind any prior input listeners here — never wipe newly constructed pools
     this.cleanupInputListeners?.();
     this.cleanupInputListeners = null;
+    if (this.cleanupSceneLifecycle !== null) {
+      this.events.off(Phaser.Scenes.Events.SHUTDOWN, this.cleanupSceneLifecycle);
+      this.events.off(Phaser.Scenes.Events.DESTROY, this.cleanupSceneLifecycle);
+      this.cleanupSceneLifecycle = null;
+    }
 
-    this.spaceKey = this.input.keyboard!.addKey(Phaser.Input.Keyboard.KeyCodes.SPACE);
-    this.restartKey = this.input.keyboard!.addKey(Phaser.Input.Keyboard.KeyCodes.R);
-    this.muteToggleKey = this.input.keyboard!.addKey(Phaser.Input.Keyboard.KeyCodes.M);
-    this.shakeToggleKey = this.input.keyboard!.addKey(Phaser.Input.Keyboard.KeyCodes.V);
-    this.flashToggleKey = this.input.keyboard!.addKey(Phaser.Input.Keyboard.KeyCodes.B);
+    const keyboard = this.input.keyboard;
+    const registeredKeys: Array<Phaser.Input.Keyboard.Key> = [];
+    const registeredKeyCodes: number[] = [];
+    const registerKey = (code: number): Phaser.Input.Keyboard.Key => {
+      const key = keyboard!.addKey(code);
+      if (registeredKeyCodes.indexOf(code) < 0) {
+        registeredKeyCodes.push(code);
+      }
+      if (key && registeredKeys.indexOf(key) < 0) {
+        registeredKeys.push(key);
+      }
+      return key;
+    };
+
+    this.spaceKey = registerKey(Phaser.Input.Keyboard.KeyCodes.SPACE);
+    this.restartKey = registerKey(Phaser.Input.Keyboard.KeyCodes.R);
+    this.muteToggleKey = registerKey(Phaser.Input.Keyboard.KeyCodes.M);
+    this.shakeToggleKey = registerKey(Phaser.Input.Keyboard.KeyCodes.V);
+    this.flashToggleKey = registerKey(Phaser.Input.Keyboard.KeyCodes.B);
 
     const keyDownCleanups: Array<() => void> = [];
-    const keyboard = this.input.keyboard;
     if (keyboard !== null) {
       const cardKeyBindings: ReadonlyArray<{ readonly code: number; readonly index: number }> = [
         { code: Phaser.Input.Keyboard.KeyCodes.ONE, index: 0 },
@@ -7333,7 +7353,7 @@ export class AshtideScene extends Phaser.Scene {
       ];
       for (let i = 0; i < cardKeyBindings.length; i += 1) {
         const binding = cardKeyBindings[i]!;
-        const key = keyboard.addKey(binding.code);
+        const key = registerKey(binding.code);
         const onCardKeyDown = (_key?: unknown, event?: { readonly repeat?: boolean }): void => {
           this.soundEngine.unlock();
           if (this.armoryOpen) {
@@ -7363,7 +7383,7 @@ export class AshtideScene extends Phaser.Scene {
       ];
       for (let i = 0; i < armoryExtraTurretBindings.length; i += 1) {
         const binding = armoryExtraTurretBindings[i]!;
-        const key = keyboard.addKey(binding.code);
+        const key = registerKey(binding.code);
         const onArmoryNumDown = (_key?: unknown, event?: { readonly repeat?: boolean }): void => {
           this.soundEngine.unlock();
           if (this.armoryOpen) {
@@ -7379,9 +7399,9 @@ export class AshtideScene extends Phaser.Scene {
         });
       }
 
-      const armoryToggleKey = keyboard.addKey(keyCodes.H ?? 72);
-      const armoryEscKey = keyboard.addKey(keyCodes.ESC ?? 27);
-      const armoryEnterKey = keyboard.addKey(keyCodes.ENTER ?? 13);
+      const armoryToggleKey = registerKey(keyCodes.H ?? 72);
+      const armoryEscKey = registerKey(keyCodes.ESC ?? 27);
+      const armoryEnterKey = registerKey(keyCodes.ENTER ?? 13);
       const onArmoryToggleDown = (_key?: unknown, event?: { readonly repeat?: boolean }): void => {
         if (event?.repeat === true || (this.armoryOpen && this.armoryInputLockMs > 0)) {
           return;
@@ -7480,8 +7500,8 @@ export class AshtideScene extends Phaser.Scene {
       });
 
       // PC Q (-1) / E (+1) manual fire-rate throttle tier bindings
-      const throttleDownKey = keyboard.addKey(keyCodes.Q ?? 81);
-      const throttleUpKey = keyboard.addKey(keyCodes.E ?? 69);
+      const throttleDownKey = registerKey(keyCodes.Q ?? 81);
+      const throttleUpKey = registerKey(keyCodes.E ?? 69);
       const onThrottleDown = (_key?: unknown, event?: { readonly repeat?: boolean }): void => {
         if (event?.repeat === true) {
           return;
@@ -9106,6 +9126,7 @@ export class AshtideScene extends Phaser.Scene {
     const handleVisibilityChange = (): void => {
       if (document.hidden) {
         this.resetHeldInputs();
+        this.soundEngine.pruneExpired?.();
         return;
       }
       this.getMetaStore().syncFromStorage();
@@ -9186,6 +9207,38 @@ export class AshtideScene extends Phaser.Scene {
         keyDownCleanups[i]!();
       }
       keyDownCleanups.length = 0;
+      // Always reset held key state (including on minimal test mocks without removeKey)
+      for (let i = 0; i < registeredKeys.length; i += 1) {
+        const key = registeredKeys[i]!;
+        if (typeof key.reset === 'function') {
+          key.reset();
+        }
+      }
+      // Release all 22 Phaser Keyboard Key objects & global captures across scene restarts.
+      // On real Phaser 3.90 SHUTDOWN, KeyboardPlugin.shutdown() runs before scene SHUTDOWN listeners
+      // and clears keys[] with removeCapture=false, causing removeKey(key, true, true) alone to skip
+      // removeCapture(). Guard manager != null because KeyboardPlugin.destroy() nulls manager on DESTROY.
+      if (keyboard !== null && keyboard !== undefined) {
+        const kbWithManager = keyboard as unknown as {
+          readonly manager?: unknown;
+          readonly removeCapture?: (keycodes: number | number[]) => unknown;
+        };
+        const managerDestroyed = kbWithManager.manager === null;
+        if (typeof keyboard.removeKey === 'function') {
+          for (let i = 0; i < registeredKeys.length; i += 1) {
+            keyboard.removeKey(registeredKeys[i]!, true, !managerDestroyed);
+          }
+        }
+        if (
+          kbWithManager.manager != null &&
+          typeof kbWithManager.removeCapture === 'function' &&
+          registeredKeyCodes.length > 0
+        ) {
+          kbWithManager.removeCapture(registeredKeyCodes);
+        }
+      }
+      registeredKeys.length = 0;
+      registeredKeyCodes.length = 0;
     };
 
     const handleSceneCleanup = (): void => {
@@ -9606,6 +9659,8 @@ export class AshtideScene extends Phaser.Scene {
     this.armoryUnlockPulseMs = 0;
     this.armoryUnlockPulseRect = null;
     this.turretShowcase.close();
+    // Stop lingering combat voices and clear run-scoped throttle/scratch state across run restarts
+    this.soundEngine.resetRun?.();
     this.getMetaStore().syncFromStorage();
     this.cachedLoadoutSignature = '';
     this.cachedLoadoutSignatureRevision = -1;
@@ -13282,6 +13337,7 @@ export class AshtideScene extends Phaser.Scene {
         }
         case 'run_end': {
           hasRunEnd = true;
+          this.soundEngine.pruneExpired?.();
           this.touchTracker.beginModalSession(this.getMonotonicNowMs());
           this.clearPendingTouchModalTaps();
           this.armoryPillLabel?.setVisible(false);
