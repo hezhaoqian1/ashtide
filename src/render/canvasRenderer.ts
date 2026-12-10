@@ -89,6 +89,8 @@ const MUTED_BROOD_VIOLET = '#D482EC';
 const BRIGHT_BROOD_VIOLET = '#F5C2FF';
 const MUTED_BROOD_POD_BROKEN = '#E5A432';
 const BRIGHT_BROOD_POD_BROKEN = '#FDE047';
+const MUTED_BROOD_RUPTURE_CRACK = '#F59E0B';
+const BRIGHT_BROOD_RUPTURE_CRACK = '#FEF08A';
 const MUTED_KILN_STEEL = '#94A3B8';
 const BRIGHT_KILN_STEEL = '#CBD5E1';
 const MUTED_KILN_ENRAGED = '#E5A432';
@@ -209,6 +211,19 @@ function lerpHexRgb(
   );
 }
 
+const BROOD_RUPTURE_CRACK_FLASH_STEPS = 20;
+const BROOD_RUPTURE_CRACK_TABLE: string[] = new Array<string>(
+  BROOD_RUPTURE_CRACK_FLASH_STEPS + 1,
+);
+for (let i = 0; i <= BROOD_RUPTURE_CRACK_FLASH_STEPS; i += 1) {
+  BROOD_RUPTURE_CRACK_TABLE[i] =
+    i === 0
+      ? MUTED_BROOD_RUPTURE_CRACK
+      : i === BROOD_RUPTURE_CRACK_FLASH_STEPS
+        ? BRIGHT_BROOD_RUPTURE_CRACK
+        : lerpHexRgb(245, 158, 11, 254, 240, 138, i / BROOD_RUPTURE_CRACK_FLASH_STEPS);
+}
+
 function lerpCustomHexFromRgb(
   r0: number,
   g0: number,
@@ -249,6 +264,7 @@ interface FlashPaletteCache {
   warderCrest: string;
   broodViolet: string;
   broodPodBroken: string;
+  broodRuptureCrack: string;
   kilnCalmSteel: string;
   kilnEnraged: string;
   kilnEnragedOuter: string;
@@ -283,6 +299,7 @@ const FLASH_PALETTE_CACHE: FlashPaletteCache = {
   warderCrest: BRIGHT_WARDER_CREST,
   broodViolet: BRIGHT_BROOD_VIOLET,
   broodPodBroken: BRIGHT_BROOD_POD_BROKEN,
+  broodRuptureCrack: BRIGHT_BROOD_RUPTURE_CRACK,
   kilnCalmSteel: BRIGHT_KILN_STEEL,
   kilnEnraged: BRIGHT_KILN_ENRAGED,
   kilnEnragedOuter: BRIGHT_KILN_ENRAGED_OUTER,
@@ -321,6 +338,7 @@ function syncFlashPaletteCache(flashIntensity: number): FlashPaletteCache {
     FLASH_PALETTE_CACHE.warderCrest = MUTED_WARDER_CREST;
     FLASH_PALETTE_CACHE.broodViolet = MUTED_BROOD_VIOLET;
     FLASH_PALETTE_CACHE.broodPodBroken = MUTED_BROOD_POD_BROKEN;
+    FLASH_PALETTE_CACHE.broodRuptureCrack = MUTED_BROOD_RUPTURE_CRACK;
     FLASH_PALETTE_CACHE.kilnCalmSteel = MUTED_KILN_STEEL;
     FLASH_PALETTE_CACHE.kilnEnraged = MUTED_KILN_ENRAGED;
     FLASH_PALETTE_CACHE.kilnEnragedOuter = MUTED_KILN_ENRAGED_OUTER;
@@ -352,6 +370,7 @@ function syncFlashPaletteCache(flashIntensity: number): FlashPaletteCache {
     FLASH_PALETTE_CACHE.warderCrest = BRIGHT_WARDER_CREST;
     FLASH_PALETTE_CACHE.broodViolet = BRIGHT_BROOD_VIOLET;
     FLASH_PALETTE_CACHE.broodPodBroken = BRIGHT_BROOD_POD_BROKEN;
+    FLASH_PALETTE_CACHE.broodRuptureCrack = BRIGHT_BROOD_RUPTURE_CRACK;
     FLASH_PALETTE_CACHE.kilnCalmSteel = BRIGHT_KILN_STEEL;
     FLASH_PALETTE_CACHE.kilnEnraged = BRIGHT_KILN_ENRAGED;
     FLASH_PALETTE_CACHE.kilnEnragedOuter = BRIGHT_KILN_ENRAGED_OUTER;
@@ -389,6 +408,8 @@ function syncFlashPaletteCache(flashIntensity: number): FlashPaletteCache {
     FLASH_PALETTE_CACHE.warderCrest = lerpHexRgb(116, 207, 196, 204, 251, 241, flashIntensity);
     FLASH_PALETTE_CACHE.broodViolet = lerpHexRgb(212, 130, 236, 245, 194, 255, flashIntensity);
     FLASH_PALETTE_CACHE.broodPodBroken = lerpHexRgb(229, 164, 50, 253, 224, 71, flashIntensity);
+    FLASH_PALETTE_CACHE.broodRuptureCrack =
+      BROOD_RUPTURE_CRACK_TABLE[Math.round(flashIntensity * BROOD_RUPTURE_CRACK_FLASH_STEPS)]!;
     FLASH_PALETTE_CACHE.kilnCalmSteel = lerpHexRgb(148, 163, 184, 203, 213, 225, flashIntensity);
     FLASH_PALETTE_CACHE.kilnEnraged = lerpHexRgb(229, 164, 50, 253, 230, 138, flashIntensity);
     FLASH_PALETTE_CACHE.kilnEnragedOuter = lerpHexRgb(229, 164, 50, 251, 168, 60, flashIntensity);
@@ -1881,6 +1902,10 @@ function drawExpansionSpeciesDetails(
       enemy.isBoss !== true &&
       Number.isFinite(enemy.hp) &&
       enemy.hp > 0;
+    const maxHpSafe = Number.isFinite(enemy.maxHp) && enemy.maxHp > 0 ? enemy.maxHp : 0;
+    const hpRatio = maxHpSafe > 0 && Number.isFinite(enemy.hp) ? clamp01(enemy.hp / maxHpSafe) : 1;
+    const imminentRupture =
+      !hasShield && maxHpSafe > 0 && Number.isFinite(enemy.hp) && enemy.hp > 0 && hpRatio <= 0.45;
 
     // Dark obsidian-violet dorsal incubator cradle + spine ridge
     ctx.fillStyle = SPECIES_INTERIOR_BROOD;
@@ -1900,7 +1925,7 @@ function drawExpansionSpeciesDetails(
     const centerPodX = r * 0.28;
 
     // Pass 1: All #0E1116 dark backings strictly BEFORE bright foregrounds
-    // (shoulder/fission spore pods + front prow carapace shield or exposed rupture cracks)
+    // (shoulder/fission spore pods + front prow carapace shield or exposed rupture cracks + dorsal imminent-rupture fissures)
     ctx.globalAlpha = 0.94;
     ctx.fillStyle = PALETTE.damageNumber.stroke;
     ctx.beginPath();
@@ -1934,10 +1959,33 @@ function drawExpansionSpeciesDetails(
       ctx.moveTo(r * 0.42, r * 0.74);
       ctx.lineTo(r * 0.84, r * 0.2);
       ctx.stroke();
+
+      if (imminentRupture) {
+        // Broken-shield low-HP (<= 45% HP) dorsal fissure dark backing strictly inside [-0.58r, +0.46r] x [-0.56r, +0.56r]
+        ctx.lineWidth = Math.max(2.8, r * 0.255);
+        ctx.beginPath();
+        ctx.moveTo(-r * 0.24, -r * 0.4);
+        ctx.lineTo(r * 0.22, 0);
+        ctx.moveTo(-r * 0.24, r * 0.4);
+        ctx.lineTo(r * 0.22, 0);
+        ctx.stroke();
+      }
     }
 
-    // Pass 2: All bright pod/core/prow foregrounds strictly AFTER Pass-1 dark backings
+    // Pass 2: All bright dorsal-rupture/pod/core/prow foregrounds strictly AFTER Pass-1 dark backings
     ctx.globalAlpha = brightAlpha;
+    if (imminentRupture) {
+      // Molten-gold imminent-rupture dorsal fissures connecting rear pods to central dorsal cleft
+      ctx.strokeStyle = colors.broodRuptureCrack;
+      ctx.lineWidth = Math.max(1.4, r * 0.115);
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.24, -r * 0.4);
+      ctx.lineTo(r * 0.22, 0);
+      ctx.moveTo(-r * 0.24, r * 0.4);
+      ctx.lineTo(r * 0.22, 0);
+      ctx.stroke();
+    }
+
     ctx.fillStyle = podColor;
     ctx.beginPath();
     ctx.arc(podX, -podY, podR, 0, Math.PI * 2);
@@ -1951,13 +1999,14 @@ function drawExpansionSpeciesDetails(
       ctx.fill();
     }
 
+    const podCoreScale = imminentRupture ? 0.7 : 0.56;
     ctx.fillStyle = colors.amberCore;
-    drawDiamond(ctx, podX, -podY, podR * 0.56);
+    drawDiamond(ctx, podX, -podY, podR * podCoreScale);
     ctx.fill();
-    drawDiamond(ctx, podX, podY, podR * 0.56);
+    drawDiamond(ctx, podX, podY, podR * podCoreScale);
     ctx.fill();
     if (isFission) {
-      drawDiamond(ctx, centerPodX, 0, podR * 0.56);
+      drawDiamond(ctx, centerPodX, 0, podR * podCoreScale);
       ctx.fill();
     }
 
