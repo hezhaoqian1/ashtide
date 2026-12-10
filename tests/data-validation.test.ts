@@ -8228,14 +8228,15 @@ describe('Ashtide game data validation', () => {
       expansionCards: legacy300FurnaceCards,
     });
     expect(
-      riflingWarnRes.warnings.some(
-        (w) => w.includes('furnace_overpressure_chamber') && w.includes('ashlance') && w.includes('rifling'),
+      riflingWarnRes.errors.some(
+        (e) => e.includes('furnace_overpressure_chamber') && e.includes('ashlance') && e.includes('rifling'),
       ),
-      '[R27-P1-1] must warn when 5x barrel-rifling pushes 60/300 #24 5-stack AoE DPS above 72 on ashlance',
+      '[R27-P1-1 / Commit 5T R36-SYS-2] must hard-error when 5x barrel-rifling pushes 60/300 #24 5-stack AoE DPS above 72 on ashlance',
     ).toBe(true);
     expect(
-      liveWith3ARes.warnings.some((w) => w.includes('furnace_overpressure_chamber') && w.includes('rifling')),
-      '[Q5 / R27-P1-1] live #24 (56/280) clears 5x barrel-rifling 60Hz AoE DPS warning across all eligible turrets',
+      liveWith3ARes.errors.some((e) => e.includes('furnace_overpressure_chamber') && e.includes('rifling')) ||
+        liveWith3ARes.warnings.some((w) => w.includes('furnace_overpressure_chamber') && w.includes('rifling')),
+      '[Q5 / R27-P1-1 / Commit 5T] live #24 (56/280) clears 5x barrel-rifling + 4x feed-servo 60Hz AoE DPS guard across all eligible turrets',
     ).toBe(false);
 
     // 3. [R26-D5 / R31A-1] #31 eliteVariants TTK collapse (post-Q7 non-tower synthetic bastion), independent #16+#50 barrier warning, and #59 full partner per-tide caps
@@ -10155,7 +10156,7 @@ describe('Ashtide game data validation', () => {
     expect(codex).toContain('40 → 50');
   });
 
-  it('[Commit 5R] pools barrel_damage across split tunings for #24 furnace_overpressure_chamber rifling warning', () => {
+  it('[Commit 5R / Commit 5T] pools barrel_damage across split tunings for #24 furnace_overpressure_chamber rifling hard error', () => {
     const splitRifling24 = validateGameData({
       ...cloneBundle(),
       tunings: [
@@ -10175,10 +10176,10 @@ describe('Ashtide game data validation', () => {
       expansionCards: EXPANSION_UPGRADE_CARDS,
     });
     expect(
-      splitRifling24.warnings.some(
-        (w) => w.includes('furnace_overpressure_chamber') && w.includes('rifling'),
+      splitRifling24.errors.some(
+        (e) => e.includes('furnace_overpressure_chamber') && e.includes('rifling'),
       ),
-      '[Commit 5R] #24 furnace_overpressure_chamber rifling monitor must pool split barrel_damage tunings (+12% total)',
+      '[Commit 5R / Commit 5T R36-SYS-2] #24 furnace_overpressure_chamber rifling guard must pool split barrel_damage tunings (+12% total) as hard ERROR',
     ).toBe(true);
   });
 
@@ -10372,5 +10373,206 @@ describe('Ashtide game data validation', () => {
       audit20.peerStarvedCards.length,
       '[Commit 5S R2 P2-5] pooled peerStarvedCards must have 0 false positives on the balanced 20-card base pool',
     ).toBe(0);
+  });
+
+  it('[Commit 5T / R36-SYS-1 & R36-SYS-2] enforces #32/#26 explicit field bounds + fail-closed refund guard, and promotes #24 rifling + achievable fire_cadence to hard ERR', () => {
+    const baseFull = (): GameDataBundle => ({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: EXPANSION_UPGRADE_CARDS,
+      expansionAshlings: EXPANSION_ASHLINGS,
+      expansionTideReplacements: EXPANSION_TIDE_REPLACEMENTS,
+      ashlingDebutByTide: ASHLING_DEBUT_BY_TIDE,
+      eliteAffixes: ASHLING_ELITE_AFFIXES,
+      eliteVariants: EXPANSION_ELITE_VARIANTS,
+      eliteSchedule: EXPANSION_ELITE_SCHEDULE,
+    });
+
+    // 0. Live 50-card pool must continue passing with 0 errors (including #24 ashlance 71.79 <= 72 under 5x rifling + 4x feed-servo)
+    const liveRes = validateGameData(baseFull());
+    expect(liveRes.errors).toEqual([]);
+
+    const mutateExpEffect = (
+      cardId: string,
+      patch: Record<string, unknown>,
+      deleteKeys: readonly string[] = [],
+      tuningsOverride?: typeof FIELD_TUNINGS,
+    ) =>
+      validateGameData({
+        ...baseFull(),
+        ...(tuningsOverride !== undefined ? { tunings: tuningsOverride } : {}),
+        expansionCards: EXPANSION_UPGRADE_CARDS.map((c) =>
+          c.id === cardId
+            ? {
+                ...c,
+                ruleHook: {
+                  ...c.ruleHook,
+                  effects: c.ruleHook.effects.map((e, idx) => {
+                    if (idx !== 0) return e;
+                    const copy: Record<string, unknown> = { ...(e as unknown as Record<string, unknown>), ...patch };
+                    for (const k of deleteKeys) {
+                      delete copy[k];
+                    }
+                    return copy as unknown as typeof e;
+                  }),
+                },
+              }
+            : c,
+        ),
+      });
+
+    // 1. [R36-SYS-1] #32 choke_bore_sabot explicit range guards & fail-closed cross-card refund guard
+    for (const badVal of [-0.01, 0.26, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const res = mutateExpEffect('chassis-choke-bore-sabot', { pierceDamageBonusPerStack: badVal });
+      expect(
+        res.errors.some((e) => e.includes('choke_bore_sabot') && e.includes('pierceDamageBonusPerStack')),
+        `[R36-SYS-1] #32 must reject pierceDamageBonusPerStack=${String(badVal)}`,
+      ).toBe(true);
+    }
+    for (const badVal of [-1, 1.5, 5, Number.NaN]) {
+      const res = mutateExpEffect('chassis-choke-bore-sabot', { pierceDamageMaxStacks: badVal });
+      expect(
+        res.errors.some((e) => e.includes('choke_bore_sabot') && e.includes('pierceDamageMaxStacks')),
+        `[R36-SYS-1] #32 must reject pierceDamageMaxStacks=${String(badVal)}`,
+      ).toBe(true);
+    }
+    for (const badVal of [-0.05, 0.21, 1.0, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const res = mutateExpEffect('chassis-choke-bore-sabot', { firstPierceHeatRefundRatio: badVal });
+      expect(
+        res.errors.some((e) => e.includes('choke_bore_sabot') && e.includes('firstPierceHeatRefundRatio')),
+        `[R36-SYS-1] #32 must reject firstPierceHeatRefundRatio=${String(badVal)}`,
+      ).toBe(true);
+    }
+    // Specifically prove firstPierceHeatRefundRatio: 1.0 fails closed in cross-card check (never silently falls back to 0.14)
+    const refundOneRes = mutateExpEffect('chassis-choke-bore-sabot', { firstPierceHeatRefundRatio: 1.0 });
+    expect(refundOneRes.ok, '[R36-SYS-1] firstPierceHeatRefundRatio=1.0 must NEVER pass with 0 errors').toBe(false);
+    expect(
+      refundOneRes.errors.some(
+        (e) => e.includes('choke_bore_sabot') && e.includes('firstPierceHeatRefundRatio') && e.includes('[0, 1)'),
+      ),
+      '[R36-SYS-1] #32 cross-card check must explicitly emit hard [ERR] for out-of-range firstPierceHeatRefundRatio=1.0 instead of substituting 0.14',
+    ).toBe(true);
+
+    // 2. [R36-SYS-1] #26 cryo_inversion_redline explicit range guards (coldFireRateMultiplier, cryoRedlineFireRateMultiplier, cryoRedlineArmorShredBonus)
+    for (const frKey of ['coldFireRateMultiplier', 'cryoRedlineFireRateMultiplier'] as const) {
+      const otherKey = frKey === 'coldFireRateMultiplier' ? 'cryoRedlineFireRateMultiplier' : 'coldFireRateMultiplier';
+      for (const badFr of [0, -0.5, 0.95, 1.26, Number.NaN, Number.POSITIVE_INFINITY]) {
+        const res = mutateExpEffect('chassis-cryo-inversion-core', { [frKey]: badFr }, [otherKey]);
+        expect(
+          res.errors.some((e) => e.includes('cryo_inversion_redline') && e.includes(frKey)),
+          `[R36-SYS-1] #26 must reject ${frKey}=${String(badFr)}`,
+        ).toBe(true);
+      }
+      const okRes = mutateExpEffect('chassis-cryo-inversion-core', { [frKey]: 1.1 }, [otherKey]);
+      expect(
+        okRes.errors.some((e) => e.includes('cryo_inversion_redline')),
+        `[R36-SYS-1] #26 must accept valid ${frKey}=1.1`,
+      ).toBe(false);
+    }
+    for (const badShred of [-0.01, 0.21, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const res = mutateExpEffect('chassis-cryo-inversion-core', { cryoRedlineArmorShredBonus: badShred });
+      expect(
+        res.errors.some((e) => e.includes('cryo_inversion_redline') && e.includes('cryoRedlineArmorShredBonus')),
+        `[R36-SYS-1] #26 must reject cryoRedlineArmorShredBonus=${String(badShred)}`,
+      ).toBe(true);
+    }
+    // [Commit 5T R2 P1-2] Reject mismatched duplicate coldFireRateMultiplier vs cryoRedlineFireRateMultiplier keys & never let alias=1.0 bypass >1.03x sustained Cryo Redline DPS guard
+    const mismatchCryoRes = mutateExpEffect('chassis-cryo-inversion-core', {
+      coldFireRateMultiplier: 1.25,
+      cryoRedlineFireRateMultiplier: 1.0,
+    });
+    expect(
+      mismatchCryoRes.errors.some(
+        (e) =>
+          e.includes('cryo_inversion_redline') &&
+          e.includes('coldFireRateMultiplier') &&
+          e.includes('cryoRedlineFireRateMultiplier'),
+      ),
+      '[Commit 5T R2 P1-2] #26 must hard-error when coldFireRateMultiplier and cryoRedlineFireRateMultiplier disagree',
+    ).toBe(true);
+    expect(
+      mismatchCryoRes.errors.some(
+        (e) => e.includes('4-tier sustained Cryo Redline DPS') && e.includes('1.03x'),
+      ),
+      '[Commit 5T R2 P1-2] cross-card sustained Cryo Redline DPS guard must resolve live coldFireRateMultiplier=1.25 first and reject >1.03x bypass',
+    ).toBe(true);
+    // Matching duplicate keys within valid range must remain accepted
+    const matchingCryoRes = mutateExpEffect('chassis-cryo-inversion-core', {
+      coldFireRateMultiplier: 1.1,
+      cryoRedlineFireRateMultiplier: 1.1,
+    });
+    expect(
+      matchingCryoRes.errors.some((e) => e.includes('cryo_inversion_redline')),
+      '[Commit 5T R2 P1-2] #26 must accept matching coldFireRateMultiplier === cryoRedlineFireRateMultiplier === 1.1',
+    ).toBe(false);
+
+    // 3. [R36-SYS-2] #24 furnace_overpressure_chamber pooled rifling promoted to hard [ERR] + achievable fire_cadence stacks (9 - 5 = 4x feed-servo)
+    const furnace290Res = mutateExpEffect('chassis-furnace-overpressure', {
+      blastDamagePerStack: 58,
+      blastDamageCap: 290,
+    });
+    expect(
+      furnace290Res.errors.some(
+        (e) => e.includes('furnace_overpressure_chamber') && e.includes('ashlance') && e.includes('rifling'),
+      ),
+      '[R36-SYS-2] raising #24 blastDamageCap 280->290 (58/stack) must trigger hard [ERR] on ashlance under pooled rifling + feed-servo',
+    ).toBe(true);
+
+    // Surgical feed-servo proof: blast=282 (57/stack) is 71.45 <= 72 with 5x rifling alone (0x feed-servo),
+    // but jumps to 72.30 > 72 when remaining 4x tuning-feed-servo slots are factored into the 60Hz reheat loop!
+    const tuningsWithoutFeed = FIELD_TUNINGS.filter((t) => t.effect.kind !== 'fire_cadence');
+    const furnace282NoFeed = mutateExpEffect(
+      'chassis-furnace-overpressure',
+      { blastDamagePerStack: 57, blastDamageCap: 282 },
+      [],
+      tuningsWithoutFeed,
+    );
+    expect(
+      furnace282NoFeed.errors.some(
+        (e) => e.includes('furnace_overpressure_chamber') && e.includes('ashlance'),
+      ),
+      '[R36-SYS-2] control: #24 blast=282 without fire_cadence tunings stays 71.45 <= 72 on ashlance',
+    ).toBe(false);
+    const furnace282WithFeed = mutateExpEffect('chassis-furnace-overpressure', {
+      blastDamagePerStack: 57,
+      blastDamageCap: 282,
+    });
+    expect(
+      furnace282WithFeed.errors.some(
+        (e) =>
+          e.includes('furnace_overpressure_chamber') &&
+          e.includes('ashlance') &&
+          e.includes('tuning-feed-servo'),
+      ),
+      '[R36-SYS-2] #24 blast=282 WITH 4x achievable tuning-feed-servo (9 - 5 rifling slots) jumps to 72.30 > 72 and must hard-error',
+    ).toBe(true);
+    // [Commit 5T R2 P2-1] Sub-unity gross-heat fire_cadence tuning ((1.013)*(0.987)=0.99983<=1) still cuts 60Hz reheat ticks 76->73 on ashlance and must be caught!
+    const subUnityFeedTunings = FIELD_TUNINGS.map((t) =>
+      t.effect.kind === 'fire_cadence'
+        ? {
+            ...t,
+            effect: {
+              ...t.effect,
+              fireRateBonusRatio: 0.013,
+              heatPerShotMultiplier: 0.987,
+            },
+          }
+        : t,
+    );
+    const furnace282SubUnityFeed = mutateExpEffect(
+      'chassis-furnace-overpressure',
+      { blastDamagePerStack: 57, blastDamageCap: 282 },
+      [],
+      subUnityFeedTunings,
+    );
+    expect(
+      furnace282SubUnityFeed.errors.some(
+        (e) =>
+          e.includes('furnace_overpressure_chamber') &&
+          e.includes('ashlance') &&
+          e.includes('tuning-feed-servo'),
+      ),
+      '[Commit 5T R2 P2-1] #24 blast=282 with sub-unity gross-heat fire_cadence (r=0.013, m=0.987, (1+r)*m<=1) must still hard-error via rate-sorted 60Hz reheat check',
+    ).toBe(true);
   });
 });
