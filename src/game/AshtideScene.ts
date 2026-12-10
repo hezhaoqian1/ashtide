@@ -6090,17 +6090,25 @@ export class AshtideScene extends Phaser.Scene {
   private lastSettlementViewRef: RunSettlementViewState | null = null;
   private lastSettlementStatsViewRef: RunSettlementViewState | null = null;
   private lastSettlementStatsText = '';
+  private readonly climaxFlashA11yScratch = {
+    flashEnabled: false,
+    flashIntensity: 0,
+  };
   private readonly climaxCrestInputScratch: {
     centerX: number;
     centerY: number;
     alpha: number;
     visualTimeMs: number;
+    flashEnabled: boolean;
+    flashIntensity: number;
     accessibility: AccessibilitySettings;
   } = {
     centerX: WORLD_WIDTH / 2,
     centerY: CLIMAX_OUTRO_CREST_BOUNDS.centerY,
     alpha: 0,
     visualTimeMs: 0,
+    flashEnabled: false,
+    flashIntensity: 0,
     accessibility: DEFAULT_ACCESSIBILITY,
   };
   private readonly settlementMilestoneScratch = {
@@ -6451,6 +6459,7 @@ export class AshtideScene extends Phaser.Scene {
   private lastPausedBackdropMuted = false;
   private lastPausedBackdropFlash = -1;
   private lastPausedBackdropShake = -1;
+  private lastPausedBackdropA11yPillsKey = -1;
   private lastPausedBackdropMetaRevision = -1;
   private lastOverlayHadGraphics = false;
   private frameHitstopFrozen = false;
@@ -7519,16 +7528,28 @@ export class AshtideScene extends Phaser.Scene {
                 ? event.matches
                 : reducedMotionQuery.matches === true;
           };
-          if (typeof reducedMotionQuery.addEventListener === 'function') {
-            reducedMotionQuery.addEventListener('change', handleReducedMotionChange);
-            this.cleanupReducedMotionListener = () => {
-              reducedMotionQuery.removeEventListener?.('change', handleReducedMotionChange);
-            };
-          } else if (typeof reducedMotionQuery.addListener === 'function') {
-            reducedMotionQuery.addListener(handleReducedMotionChange);
-            this.cleanupReducedMotionListener = () => {
-              reducedMotionQuery.removeListener?.(handleReducedMotionChange);
-            };
+          try {
+            if (typeof reducedMotionQuery.addEventListener === 'function') {
+              reducedMotionQuery.addEventListener('change', handleReducedMotionChange);
+              this.cleanupReducedMotionListener = () => {
+                try {
+                  reducedMotionQuery.removeEventListener?.('change', handleReducedMotionChange);
+                } catch {
+                  // Ignore restricted WebView / mock removal errors so scene teardown always completes.
+                }
+              };
+            } else if (typeof reducedMotionQuery.addListener === 'function') {
+              reducedMotionQuery.addListener(handleReducedMotionChange);
+              this.cleanupReducedMotionListener = () => {
+                try {
+                  reducedMotionQuery.removeListener?.(handleReducedMotionChange);
+                } catch {
+                  // Ignore restricted WebView / mock removal errors so scene teardown always completes.
+                }
+              };
+            }
+          } catch {
+            this.cleanupReducedMotionListener = null;
           }
         }
       } catch {
@@ -7946,18 +7967,21 @@ export class AshtideScene extends Phaser.Scene {
           }
         }
       }
-      const backdropFlash = this.accessibility.flashEnabled
-        ? this.accessibility.flashIntensity
-        : 0;
-      const backdropShake = this.accessibility.shakeEnabled
-        ? this.accessibility.shakeIntensity
-        : 0;
+      const backdropFlash = this.getEffectiveUiFlashIntensity();
+      const backdropShake =
+        this.accessibility.shakeEnabled &&
+        !this.isReducedMotionActive() &&
+        Number.isFinite(this.accessibility.shakeIntensity)
+          ? clamp(this.accessibility.shakeIntensity, 0, 1)
+          : 0;
+      const backdropA11yPillsKey = this.computeAccessibilityPillsKey();
       if (
         this.lastPausedBackdropMode !== 1 ||
         this.lastPausedBackdropPhase !== this.sim.phase ||
         this.lastPausedBackdropMuted !== this.audioMuted ||
         this.lastPausedBackdropFlash !== backdropFlash ||
         this.lastPausedBackdropShake !== backdropShake ||
+        this.lastPausedBackdropA11yPillsKey !== backdropA11yPillsKey ||
         this.lastPausedBackdropMetaRevision !== this.metaStoreRevision
       ) {
         this.lastPausedBackdropMode = 1;
@@ -7967,6 +7991,7 @@ export class AshtideScene extends Phaser.Scene {
         this.lastPausedBackdropMuted = this.audioMuted;
         this.lastPausedBackdropFlash = backdropFlash;
         this.lastPausedBackdropShake = backdropShake;
+        this.lastPausedBackdropA11yPillsKey = backdropA11yPillsKey;
         this.lastPausedBackdropMetaRevision = this.metaStoreRevision;
         this.renderWorld(1);
         this.renderHud();
@@ -8569,12 +8594,14 @@ export class AshtideScene extends Phaser.Scene {
       this.a11yToastMs <= 0 &&
       !this.bossDeathFx.isActive();
     if (isSteadyPostRollSettlement) {
-      const backdropFlash = this.accessibility.flashEnabled
-        ? this.accessibility.flashIntensity
-        : 0;
-      const backdropShake = this.accessibility.shakeEnabled
-        ? this.accessibility.shakeIntensity
-        : 0;
+      const backdropFlash = this.getEffectiveUiFlashIntensity();
+      const backdropShake =
+        this.accessibility.shakeEnabled &&
+        !this.isReducedMotionActive() &&
+        Number.isFinite(this.accessibility.shakeIntensity)
+          ? clamp(this.accessibility.shakeIntensity, 0, 1)
+          : 0;
+      const backdropA11yPillsKey = this.computeAccessibilityPillsKey();
       if (
         this.lastPausedBackdropMode !== 2 ||
         this.lastPausedBackdropPhase !== phaseNow ||
@@ -8582,7 +8609,8 @@ export class AshtideScene extends Phaser.Scene {
         this.lastPausedBackdropKills !== this.sim.kills ||
         this.lastPausedBackdropMuted !== this.audioMuted ||
         this.lastPausedBackdropFlash !== backdropFlash ||
-        this.lastPausedBackdropShake !== backdropShake
+        this.lastPausedBackdropShake !== backdropShake ||
+        this.lastPausedBackdropA11yPillsKey !== backdropA11yPillsKey
       ) {
         this.lastPausedBackdropMode = 2;
         this.lastPausedBackdropPhase = phaseNow;
@@ -8591,6 +8619,7 @@ export class AshtideScene extends Phaser.Scene {
         this.lastPausedBackdropMuted = this.audioMuted;
         this.lastPausedBackdropFlash = backdropFlash;
         this.lastPausedBackdropShake = backdropShake;
+        this.lastPausedBackdropA11yPillsKey = backdropA11yPillsKey;
         this.renderWorld(this.currentRenderAlpha);
         this.renderHud();
       } else {
@@ -13971,7 +14000,7 @@ export class AshtideScene extends Phaser.Scene {
     );
   }
 
-  private getEffectiveArmoryFlashIntensity(): number {
+  private getEffectiveUiFlashIntensity(): number {
     if (
       this.isReducedMotionActive() ||
       !this.accessibility.flashEnabled ||
@@ -13980,6 +14009,10 @@ export class AshtideScene extends Phaser.Scene {
       return 0;
     }
     return clamp(this.accessibility.flashIntensity, 0, 1);
+  }
+
+  private getEffectiveArmoryFlashIntensity(): number {
+    return this.getEffectiveUiFlashIntensity();
   }
 
   private armReticleThrottleShiftCue(dir: -1 | 1): void {
@@ -37649,12 +37682,14 @@ export class AshtideScene extends Phaser.Scene {
       return;
     }
 
+    const uiFlashIntensity = this.getEffectiveUiFlashIntensity();
+    const uiFlashEnabled = uiFlashIntensity > 0;
     const viewIn = this.onboardingViewInputScratch;
     viewIn.phase = this.sim.phase;
     viewIn.isTouchMode = this.touchTracker.isTouchModeActive();
     viewIn.visualTimeMs = this.visualTimeMs;
-    viewIn.flashEnabled = this.accessibility.flashEnabled;
-    viewIn.flashIntensity = this.accessibility.flashIntensity;
+    viewIn.flashEnabled = uiFlashEnabled;
+    viewIn.flashIntensity = uiFlashIntensity;
     const view = this.onboardingFlow.getViewState(viewIn, this.onboardingViewScratch);
 
     const confirmAlpha = clamp(Number.isFinite(view.confirmAlpha) ? view.confirmAlpha : 0, 0, 1);
@@ -37684,8 +37719,8 @@ export class AshtideScene extends Phaser.Scene {
       cueIn.view = view;
       cueIn.bossBarActive = bossBarActive;
       cueIn.bossLawBadgeActive = bossLawBadgeActive;
-      cueIn.flashEnabled = this.accessibility.flashEnabled;
-      cueIn.flashIntensity = this.accessibility.flashIntensity;
+      cueIn.flashEnabled = uiFlashEnabled;
+      cueIn.flashIntensity = uiFlashIntensity;
       cueIn.throttleHighlightRect =
         this.sim.expansionMods?.hasGearshiftSurge === true
           ? GEARSHIFT_SURGE_THROTTLE_HIGHLIGHT_RECT
@@ -41881,7 +41916,7 @@ export class AshtideScene extends Phaser.Scene {
     return intensity >= 0.75 ? 2 : 1;
   }
 
-  private syncAccessibilityIconPills(): void {
+  private computeAccessibilityPillsKey(): number {
     const audioMuted = this.audioMuted ? 1 : 0;
     const shakeTier = this.resolveAccessibilityTier(
       this.accessibility.shakeEnabled,
@@ -41891,7 +41926,11 @@ export class AshtideScene extends Phaser.Scene {
       this.accessibility.flashEnabled,
       this.accessibility.flashIntensity,
     );
-    const key = (audioMuted << 4) | (shakeTier << 2) | flashTier;
+    return (audioMuted << 4) | (shakeTier << 2) | flashTier;
+  }
+
+  private syncAccessibilityIconPills(): void {
+    const key = this.computeAccessibilityPillsKey();
     if (this.lastA11yPillsKey === key || !this.a11yPillsGfx) {
       return;
     }
@@ -42346,6 +42385,7 @@ export class AshtideScene extends Phaser.Scene {
     this.lastPausedBackdropMuted = false;
     this.lastPausedBackdropFlash = -1;
     this.lastPausedBackdropShake = -1;
+    this.lastPausedBackdropA11yPillsKey = -1;
     this.lastPausedBackdropMetaRevision = -1;
   }
 
@@ -42444,6 +42484,10 @@ export class AshtideScene extends Phaser.Scene {
       const displayCount = Math.min(UPGRADE_CARD_COUNT, choices.length);
       const hovered = isTouchMode ? -1 : this.hitTestUpgradeCard(this.aimX, this.aimY);
       const locked = this.upgradeInputLockMs > 0 ? 1 : 0;
+      const uiFlashIntensity = this.getEffectiveUiFlashIntensity();
+      const uiFlashEnabled = uiFlashIntensity > 0;
+      const flashVisible = uiFlashEnabled;
+      const flashKey = uiFlashEnabled ? Math.max(1, Math.round(uiFlashIntensity * 100)) : 0;
       const isOnboardingDisabled = this.isMetaPersistenceDisabled();
       let obBannerVisible = false;
       let obShowingConfirm = false;
@@ -42459,8 +42503,8 @@ export class AshtideScene extends Phaser.Scene {
         viewIn.phase = 'upgrade';
         viewIn.isTouchMode = isTouchMode;
         viewIn.visualTimeMs = this.visualTimeMs;
-        viewIn.flashEnabled = this.accessibility.flashEnabled;
-        viewIn.flashIntensity = this.accessibility.flashIntensity;
+        viewIn.flashEnabled = uiFlashEnabled;
+        viewIn.flashIntensity = uiFlashIntensity;
         const view = this.onboardingFlow.getViewState(viewIn, this.onboardingViewScratch);
         const confirmAlpha = clamp(
           Number.isFinite(view.confirmAlpha) ? view.confirmAlpha : 0,
@@ -42469,9 +42513,7 @@ export class AshtideScene extends Phaser.Scene {
         );
         const showingConfirm = confirmAlpha > 0.01 && view.confirmText.length > 0;
         if (view.bannerVisible || showingConfirm) {
-          const obFlash = this.accessibility.flashEnabled
-            ? Math.round(this.accessibility.flashIntensity * 100)
-            : 0;
+          const obFlash = flashKey;
           obBannerVisible = view.bannerVisible;
           obShowingConfirm = showingConfirm;
           obConfirmQ = Math.round(confirmAlpha * 20);
@@ -42482,11 +42524,6 @@ export class AshtideScene extends Phaser.Scene {
               : 0;
         }
       }
-      const flashVisible =
-        this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
-      const flashKey = flashVisible
-        ? Math.round(this.accessibility.flashIntensity * 100)
-        : 0;
       const isFieldTuningDraft =
         this.sim.activeDraftKind === 'field_tuning' || choices[0]?.kind === 'field_tuning';
       const detailIdx = this.resolveUpgradeDetailIndex(
@@ -42605,9 +42642,11 @@ export class AshtideScene extends Phaser.Scene {
         if (outroSnap.act === 'tide_recede') {
           this.lastOverlayHadGraphics = true;
           g.clear();
-          drawClimaxTideRecede(g, outroSnap, this.accessibility);
-          const flashVisible =
-            this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
+          const uiFlashIntensity = this.getEffectiveUiFlashIntensity();
+          const flashVisible = uiFlashIntensity > 0;
+          this.climaxFlashA11yScratch.flashEnabled = flashVisible;
+          this.climaxFlashA11yScratch.flashIntensity = uiFlashIntensity;
+          drawClimaxTideRecede(g, outroSnap, this.climaxFlashA11yScratch);
           if (outroSnap.banner.visible && outroSnap.banner.alpha > 0.01) {
             if (this.climaxBannerTitleLabel) {
               this.setTextIfChanged(this.climaxBannerTitleLabel, outroSnap.banner.title);
@@ -42654,9 +42693,9 @@ export class AshtideScene extends Phaser.Scene {
       const scrap = summary?.scrap ?? this.sim.scrap;
       const score = summary?.score ?? this.sim.score;
       const elapsedTenths = Math.round(((summary?.elapsedMs ?? this.sim.elapsedMs) / 1000) * 10);
-      const flashKey = this.accessibility.flashEnabled
-        ? Math.round(this.accessibility.flashIntensity * 100)
-        : 0;
+      const uiFlashIntensity = this.getEffectiveUiFlashIntensity();
+      const flashKey =
+        uiFlashIntensity > 0 ? Math.max(1, Math.round(uiFlashIntensity * 100)) : 0;
       const settlement = isMetaDisabled ? null : this.lastRunSettlement;
       const saveFailed = !isMetaDisabled && this.isMetaSaveFailed();
       const isClimaxVictory =
@@ -42859,11 +42898,8 @@ export class AshtideScene extends Phaser.Scene {
       isFieldTuning,
     );
 
-    const flashEnabled = this.accessibility.flashEnabled;
-    const flashIntensity =
-      flashEnabled && this.accessibility.flashIntensity > 0
-        ? clamp(this.accessibility.flashIntensity, 0, 1)
-        : 0;
+    const flashIntensity = this.getEffectiveUiFlashIntensity();
+    const flashEnabled = flashIntensity > 0;
     const summaryTiers = layout.compact
       ? UPGRADE_SUMMARY_COMPACT_TIERS
       : UPGRADE_SUMMARY_STANDARD_TIERS;
@@ -43181,8 +43217,8 @@ export class AshtideScene extends Phaser.Scene {
       viewIn.phase = 'upgrade';
       viewIn.isTouchMode = isTouchMode;
       viewIn.visualTimeMs = this.visualTimeMs;
-      viewIn.flashEnabled = this.accessibility.flashEnabled;
-      viewIn.flashIntensity = this.accessibility.flashIntensity;
+      viewIn.flashEnabled = flashEnabled;
+      viewIn.flashIntensity = flashIntensity;
       const view = this.onboardingFlow.getViewState(viewIn, this.onboardingViewScratch);
       const confirmAlpha = clamp(Number.isFinite(view.confirmAlpha) ? view.confirmAlpha : 0, 0, 1);
       const showingConfirm = confirmAlpha > 0.01 && view.confirmText.length > 0;
@@ -43191,8 +43227,8 @@ export class AshtideScene extends Phaser.Scene {
         cueIn.view = view;
         cueIn.bossBarActive = false;
         cueIn.bossLawBadgeActive = false;
-        cueIn.flashEnabled = this.accessibility.flashEnabled;
-        cueIn.flashIntensity = this.accessibility.flashIntensity;
+        cueIn.flashEnabled = flashEnabled;
+        cueIn.flashIntensity = flashIntensity;
         cueIn.throttleHighlightRect = undefined;
         cueIn.deferBanner = false;
         cueIn.showRoadHint = false;
@@ -43241,16 +43277,17 @@ export class AshtideScene extends Phaser.Scene {
       showClimaxSettlementVisuals && outroSnap.active && outroSnap.isClimax
         ? clamp(outroSnap.settlementBackdropAlpha, 0, 1)
         : 1;
-    const flashVisible =
-      this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
-    const flashIntensity = flashVisible ? clamp(this.accessibility.flashIntensity, 0, 1) : 0;
+    const flashIntensity = this.getEffectiveUiFlashIntensity();
+    const flashVisible = flashIntensity > 0;
+    this.climaxFlashA11yScratch.flashEnabled = flashVisible;
+    this.climaxFlashA11yScratch.flashIntensity = flashIntensity;
 
     // Pure zero-earcut fillRect + drawRectTrimFast Settlement veil, optional Climax dawn glow + crest, card, milestone extras, and CTA buttons
     g.fillStyle(0x07090d, 0.78 * fadeAlpha);
     g.fillRect(0, 0, WORLD_WIDTH, BOTTOM_BAR_TOP_Y);
 
     if (showClimaxSettlementVisuals && outroSnap.active && outroSnap.isClimax) {
-      drawClimaxTideRecede(g, outroSnap, this.accessibility);
+      drawClimaxTideRecede(g, outroSnap, this.climaxFlashA11yScratch);
     }
 
     if (showClimaxSettlementVisuals) {
@@ -43262,6 +43299,8 @@ export class AshtideScene extends Phaser.Scene {
         crestIn.centerY = CLIMAX_OUTRO_CREST_BOUNDS.centerY;
         crestIn.alpha = crestAlpha;
         crestIn.visualTimeMs = this.visualTimeMs;
+        crestIn.flashEnabled = flashVisible;
+        crestIn.flashIntensity = flashIntensity;
         crestIn.accessibility = this.accessibility;
         drawClimaxVictoryCrest(g, crestIn);
       }
@@ -43316,8 +43355,8 @@ export class AshtideScene extends Phaser.Scene {
         !isMetaDisabled && view.hasAffordableUnlock && view.unlockProgressRatio >= 1;
       msIn.unlockProgressRatio = !isMetaDisabled ? view.unlockProgressRatio : 0;
       msIn.showMilestoneBar = !isMetaDisabled && view.unlockTeaserText.length > 0;
-      msIn.flashEnabled = this.accessibility.flashEnabled;
-      msIn.flashIntensity = this.accessibility.flashIntensity;
+      msIn.flashEnabled = flashVisible;
+      msIn.flashIntensity = flashIntensity;
       msIn.visualTimeMs = roll.complete ? 0 : this.settlementRollMs;
       msIn.fadeAlpha = fadeAlpha;
       drawSettlementMilestoneExtras(g, msIn);
@@ -45288,13 +45327,8 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     const isTouchMode = this.touchTracker.isTouchModeActive();
-    const reducedMotion = this.isReducedMotionActive();
-    const rawFlashIntensity = Number.isFinite(this.accessibility.flashIntensity)
-      ? clamp(this.accessibility.flashIntensity, 0, 1)
-      : 0;
-    const effFlash =
-      !reducedMotion && this.accessibility.flashEnabled ? rawFlashIntensity : 0;
-    const showcaseFlashEnabled = !reducedMotion && this.accessibility.flashEnabled && effFlash > 0;
+    const effFlash = this.getEffectiveUiFlashIntensity();
+    const showcaseFlashEnabled = effFlash > 0;
     const switchPulseActive =
       this.showcaseSwitchPulseMs > 0 && this.showcaseSwitchPulseDir !== 0 && effFlash > 0;
     this.showcaseRenderOptsScratch.flashEnabled = showcaseFlashEnabled;
