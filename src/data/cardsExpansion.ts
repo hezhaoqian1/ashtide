@@ -217,7 +217,7 @@ export function buildExpansionCardDetailSummary(card: ExpansionUpgradeCardDef): 
     case 'arc_conductor_web':
       return `命中挂 ${formatOneLinerNumber(eff.anchorDurationSec)} 秒磁锚（上限 ${formatOneLinerNumber(eff.maxGlobalAnchors)} 个）· 再击带锚目标（冷却 ${formatOneLinerNumber(eff.dischargeCooldownSec)} 秒）向最多 ${formatOneLinerNumber(eff.maxHops)} 个带锚近邻/导电塔拉出 ${formatOneLinerPct(eff.arcDamageRatio)} 伤（${formatOneLinerPct(eff.armorShred)} 破甲）电弧 · 直伤 ${formatOneLinerPct(eff.directDamageMultiplier)}`;
     case 'aegis_shield_discharge':
-      return `开潮保底 ${formatOneLinerNumber(eff.tideStartShield)} 护罩并跨潮保留（单持限 24，搭泄压罩限 36，池上限 ${formatOneLinerNumber(eff.minMaxBarrier)}，过热清罩，与破罩反震壁互斥）· 0 档每 ${formatOneLinerNumber(eff.hitsPerShieldRefill)} 击蓄 ${formatOneLinerNumber(eff.shieldRefillAmount)} 盾（${formatOneLinerNumber(eff.forgeCooldownSec)} 秒冷却、单潮铸盾上限 ${formatOneLinerNumber(eff.maxShieldForgedPerTide)}）· 2/3 档耗 ${formatOneLinerNumber(eff.shieldCostPerTrigger)} 盾启 ${formatOneLinerNumber(eff.empoweredWindowSec)} 秒重轰（1–${formatOneLinerNumber(eff.empoweredMaxShots)} 发，${formatOneLinerPct(eff.empoweredDamageMultiplier)} 伤、+${formatOneLinerPct(eff.empoweredArmorShredBonus)} 破甲、强击退）· 未强化直伤 ${formatOneLinerPct(eff.unempoweredDirectDamageMultiplier)} · 无盾受击 ${formatOneLinerPct(eff.unshieldedIncomingDamageMultiplier)}`;
+      return `开潮保底${formatOneLinerNumber(eff.tideStartShield)}盾跨潮留（单持限 24，搭泄压罩限 36，池上限 ${formatOneLinerNumber(eff.minMaxBarrier)}，过热清罩，护盾计入濒死有效生命，互斥破罩反震壁）· 0档每${formatOneLinerNumber(eff.hitsPerShieldRefill)}击蓄${formatOneLinerNumber(eff.shieldRefillAmount)}盾（${formatOneLinerNumber(eff.forgeCooldownSec)} 秒冷却、单潮铸盾上限 ${formatOneLinerNumber(eff.maxShieldForgedPerTide)}）· 2/3档耗${formatOneLinerNumber(eff.shieldCostPerTrigger)}盾启${formatOneLinerNumber(eff.empoweredWindowSec)}秒重轰（1–${formatOneLinerNumber(eff.empoweredMaxShots)} 发，${formatOneLinerPct(eff.empoweredDamageMultiplier)}伤、+${formatOneLinerPct(eff.empoweredArmorShredBonus)}破甲、强击退）· 未强化直伤 ${formatOneLinerPct(eff.unempoweredDirectDamageMultiplier)} · 无盾受击${formatOneLinerPct(eff.unshieldedIncomingDamageMultiplier)}`;
     case 'shoulder_autocannon_pair':
       return `仅 1–3 档开火每产 ${formatOneLinerNumber(eff.heatPerCharge)} 热蓄 1 发（上限 ${formatOneLinerNumber(eff.maxAmmoCharges)} 发，开潮带 ${formatOneLinerNumber(eff.tideStartAmmoCharges)} 发）· 非过热停火/0 档双哨自动近防（每发 ${formatOneLinerNumber(eff.turretDamage)} 伤、${formatOneLinerPct(eff.turretArmorShred)} 破甲，随整备/潮汐增伤缩放）· 主炮射速 ${formatOneLinerPct(eff.mainTurretFireRateMultiplier)}、产热 ${formatOneLinerPct(eff.mainTurretHeatMultiplier)}`;
     case 'arc_pylon_beacon_deploy':
@@ -234,7 +234,7 @@ export function buildExpansionCardDetailSummary(card: ExpansionUpgradeCardDef): 
     case 'pain_shackle_link':
       return `${formatOneLinerNumber(eff.linkTimeoutSec)} 秒内连击两怪拴 ${formatOneLinerNumber(eff.linkDurationSec)} 秒痛链（每怪限 1 条，全屏上限 ${formatOneLinerNumber(eff.maxActiveLinks)} 条）：传导 ${formatOneLinerPct(eff.transferRatio)} 直伤（执潮者 ${formatOneLinerPct(eff.bossTransferRatio)}，${formatOneLinerPct(eff.armorShred ?? 0.65)} 破甲，0.07 秒冷却）· 常规直伤 ${formatOneLinerPct(eff.directDamageMultiplier ?? 0.98)} · 挂链期间产热 ${formatOneLinerPct(eff.activeHeatMultiplier)}`;
     case 'kinetic_bulwark_slam':
-      return `开潮保底 ${formatOneLinerNumber(eff.tideStartShield)} 盾跨潮保留（单限 24/搭泄压罩 36，过热清罩，互斥蓄盾重轰）· 近防 160 距非反震击杀补 2 盾（单潮上限 8）· 吸伤满 ${formatOneLinerNumber(eff.absorbTriggerThreshold)} 或碎裂（≥${formatOneLinerNumber(eff.minShatterAbsorb)}，冷 ${formatOneLinerNumber(eff.cooldownSec)} 秒，未震保留蓄伤）放半圆反震（基础 ${formatOneLinerNumber(eff.baseDamage)} + ${formatOneLinerNumber(eff.damagePerAbsorbed)}×吸伤限 ${formatOneLinerNumber(eff.maxCycleAbsorbCap)}，按比例折算、${formatOneLinerPct(eff.armorShred)} 破甲）并震退 · 直伤 ${formatOneLinerPct(eff.directDamageMultiplier)}、普攻击退 ${formatOneLinerPct(eff.normalKnockbackMultiplier)}`;
+      return `开潮保底 ${formatOneLinerNumber(eff.tideStartShield)} 盾跨潮留（单限24/泄压罩36，过热清罩，护盾计入濒死有效生命，互斥蓄盾）· 近防160距非反震杀补 2 盾（单潮上限 8）· 吸满${formatOneLinerNumber(eff.absorbTriggerThreshold)}或碎（≥${formatOneLinerNumber(eff.minShatterAbsorb)}，冷${formatOneLinerNumber(eff.cooldownSec)}秒，未震留蓄）放半圆反震（基础 ${formatOneLinerNumber(eff.baseDamage)} + ${formatOneLinerNumber(eff.damagePerAbsorbed)}×吸伤限${formatOneLinerNumber(eff.maxCycleAbsorbCap)}，按比折算、${formatOneLinerPct(eff.armorShred)}破甲）震退 · 直伤${formatOneLinerPct(eff.directDamageMultiplier)}、击退${formatOneLinerPct(eff.normalKnockbackMultiplier)}`;
     case 'furnace_overpressure_chamber':
       return `3 档每耗 ${formatOneLinerNumber(eff.heatPerStack)} 热叠 1 层（限 ${formatOneLinerNumber(eff.maxStacks)}，离 3 档或停火 ${formatOneLinerNumber(eff.idleResetSec)} 秒清零，过热保留且 2/3–4/5 层锁 -20/25/30%）· 解锁首弹零热免散清层（不吃红线）：直伤 +${formatOneLinerPct(eff.directDamageBonusPerStack)}/层、首击命中炸熔渣（${formatOneLinerNumber(eff.blastDamagePerStack)}/层限 ${formatOneLinerNumber(eff.blastDamageCap)} 吃整备、${formatOneLinerPct(eff.blastArmorShred)} 破甲并击退）· 3 档失红线散 +${formatOneLinerNumber(eff.tier3SpreadAddDeg)}° · 与熔芯泄爆/紧急泄压罩/红线稳压阀互斥`;
     case 'vacuum_slipstream_lane':
@@ -251,10 +251,10 @@ export function buildExpansionCardDetailSummary(card: ExpansionUpgradeCardDef): 
         1 - (1 - eff.hotFireRatePenaltyStartRatio) * 10 * eff.hotFireRatePenaltyPer10Pct,
       );
       const cryoFrBonus = Math.max(0, eff.coldFireRateMultiplier - 1);
-      return `红线移至 ${formatOneLinerPct(eff.lowRedlineMinRatio)}–${formatOneLinerPct(eff.lowRedlineMaxRatio)} 且冷区内 +${formatOneLinerPct(cryoFrBonus)} 射速（叠速合封 2.5x）、+${formatOneLinerPct(eff.cryoRedlineArmorShredBonus)} 破甲 · 过热锁死 -${formatOneLinerPct(eff.overheatLockReductionRatio)} · 热量超 ${formatOneLinerPct(eff.hotFireRatePenaltyStartRatio)} 每 +10% 射速 -${formatOneLinerPct(eff.hotFireRatePenaltyPer10Pct)}（最低 ${formatOneLinerPct(minRate)}）· 被动散热 ${formatOneLinerPct(eff.passiveCoolMultiplier)} · 排除余烬 · 与冷膛/熔芯/窑压/稳压阀/沥渣导热管/紧急泄压罩/骤冷卸压弹互斥`;
+      return `红线移至${formatOneLinerPct(eff.lowRedlineMinRatio)}–${formatOneLinerPct(eff.lowRedlineMaxRatio)}（终烬三律≤35%），冷区 +${formatOneLinerPct(cryoFrBonus)} 射速（与濒死/绝境合封2.5x）、+${formatOneLinerPct(eff.cryoRedlineArmorShredBonus)} 破甲·过热锁-${formatOneLinerPct(eff.overheatLockReductionRatio)}·超${formatOneLinerPct(eff.hotFireRatePenaltyStartRatio)}每+10%射速-${formatOneLinerPct(eff.hotFireRatePenaltyPer10Pct)}（底${formatOneLinerPct(minRate)}）·散热${formatOneLinerPct(eff.passiveCoolMultiplier)}·排余烬·互斥冷膛/熔芯/窑压/稳压阀/沥渣导热管/紧急泄压罩/骤冷卸压弹`;
     }
     case 'terminal_pierce_execution':
-      return `主炮初始贯穿 ${formatOneLinerNumber(eff.initialPierceDelta)}（最低 1 击）· 非末段贯穿命中与反击齐射暴击率减半（保留 50%）· 末段贯穿命中伤害 ${formatOneLinerPct(eff.terminalDamageMultiplier)} 且必暴 · 末段击杀立即返还 +${formatOneLinerNumber(eff.killPierceRefund)} 贯穿继续推进（每弹至多 ${formatOneLinerNumber(eff.maxRefundsPerProjectile)} 次）`;
+      return `主炮初始贯穿 ${formatOneLinerNumber(eff.initialPierceDelta)}（最低 1 击）· 非末段贯穿命中与反击齐射暴击率减半（保留 50%）· 末段贯穿命中伤害 ${formatOneLinerPct(eff.terminalDamageMultiplier)} 且必暴 · 末段击杀立即返还 +${formatOneLinerNumber(eff.killPierceRefund)} 贯穿继续推进（每弹至多 ${formatOneLinerNumber(eff.maxRefundsPerProjectile)} 次；正面阻穿塔盾或回程未破塔盾击杀不返穿）`;
     case 'cluster_cinderlets_on_crit':
       return `主炮暴击（冷 ${formatOneLinerNumber(eff.triggerCooldownSec)} 秒）散 ${formatOneLinerNumber(eff.cinderletCount)} 枚子雷（限 ${formatOneLinerNumber(eff.maxGlobalCinderlets)}）：${formatOneLinerNumber(eff.fuseSec)} 秒后炸 ${formatOneLinerNumber(eff.flatDamage)}+${formatOneLinerPct(eff.baseDamageScale)} 基伤（限 ${formatOneLinerNumber(eff.damageCap)}，随整备/霰炮衰减，叠炸 100/50/25%，${formatOneLinerPct(eff.armorShred)} 破甲）· 暴伤封顶 ${formatOneLinerPct(eff.maxCritMultiplierCap)}`;
     case 'trench_baffle_thorns':
@@ -270,7 +270,7 @@ export function buildExpansionCardDetailSummary(card: ExpansionUpgradeCardDef): 
     case 'shred_resonance_arc':
       return `非跳弹命中带盾或硬度≥${formatOneLinerPct(eff.minTargetHardness)}目标，每 ${formatOneLinerPct(eff.shredPerArc)} 破甲拉 1 弧（最多 ${formatOneLinerNumber(eff.maxArcs)} 道、冷 ${formatOneLinerNumber(eff.cooldownSec)} 秒）继承当前破甲造成 ${formatOneLinerPct(eff.arcDamageRatio)} 折算伤（封顶 ${formatOneLinerNumber(eff.maxBaseDamageCapMult)}x 基伤吃整备）并按乘法削 ${formatOneLinerPct(eff.shieldMitigationReduction)} 护盾减伤（${formatOneLinerNumber(eff.debuffDurationSec)} 秒）· 击非执潮者无盾软壳伤 ${formatOneLinerPct(eff.softTargetDamageMultiplier)}`;
     case 'emergency_bulkhead_last_stand':
-      return `最大耐久永久降至 ${formatOneLinerPct(eff.maxHpMultiplier)} · 每潮 1 次致命伤锁 1 耐久；敌击致命清热解过热并获 ${formatOneLinerNumber(eff.invulnDurationSec)} 秒无敌与 ${formatOneLinerPct(eff.fireRateBoostMultiplier)} 射速（濒死与逆温叠速合封 2.5x，自灼仅锁血不解热无敌）· 触发后本潮剩余时间被动散热降至 ${formatOneLinerPct(eff.postTriggerCoolMultiplier)} 且焊修蜂速率减半`;
+      return `最大耐久永久降至 ${formatOneLinerPct(eff.maxHpMultiplier)} · 每潮 1 次致命伤锁 1 耐久（本潮承伤计≥10%上限）；敌击致命清热解过热并获 ${formatOneLinerNumber(eff.invulnDurationSec)} 秒无敌与 ${formatOneLinerPct(eff.fireRateBoostMultiplier)} 射速（濒死与逆温叠速合封 2.5x，自灼仅锁血不解热无敌）· 触发后本潮剩余时间被动散热降至 ${formatOneLinerPct(eff.postTriggerCoolMultiplier)} 且焊修蜂速率减半`;
     default: {
       const _exhaustive: never = eff;
       void _exhaustive;
@@ -1072,7 +1072,7 @@ const AEGIS_DISCHARGE: ExpansionUpgradeCardDef = {
     targetRule: 'defense_response',
     trigger: 'on_fire',
     ruleChangeSummary:
-      '选卡叠铸 14 盾、每潮保底补至 14 并跨潮保留（单持限 24，搭泄压罩限 36，池上限 ≥ 36，过热清罩，与破罩反震壁互斥）。0 档每 2 击补 4 盾（0.45 秒冷却、单潮铸盾上限 36）；2/3 档耗 4 盾启 0.40 秒重轰（1–4 发，132% 伤、+18% 破甲、强击退）。未强化直伤 95%，无盾受击 116%。',
+      '选卡叠铸 14 盾、每潮保底补至 14 并跨潮保留（单限 24，搭泄压罩限 36，池上限 ≥ 36，过热清罩，护盾计入濒死有效生命，互斥破罩反震壁）。0 档每 2 击补 4 盾（0.45 秒冷却、单潮铸盾上限 36）；2/3 档耗 4 盾启 0.40 秒重轰（1–4 发，132% 伤、+18% 破甲、强击退）。未强化直伤 95%，无盾受击 116%。',
     playstyleShift:
       '把节流阀四档改造成「0 档蓄盾、1 档过渡、2/3 档烧盾」的攻防节奏——开潮 14 盾可供 3 轮重轰，0 省热档每 2 击补 4 盾即续一轮，遇重甲波峰或执潮者破防窗切 2/3 档倾泻 132% 破甲重轰。',
     tradeoffSummary:
@@ -1371,7 +1371,7 @@ const KINETIC_BULWARK_SLAM: ExpansionUpgradeCardDef = {
     targetRule: 'defense_response',
     trigger: 'on_player_hit',
     ruleChangeSummary:
-      '选卡叠铸 10 盾、每潮保底补至 10 并跨潮保留（单持限 24，搭泄压罩限 36，池上限 ≥ 36，过热清罩，与蓄盾重轰互斥）；近防 160 距非反震击杀补 2 盾（单潮上限 8）。吸伤 ≥ 14 或 ≥ 10 碎裂（2.80 秒冷却，未触震碎裂保留蓄伤）放半圆反震（40+1.2×吸伤，吸伤封顶 36，未满按比例折算、45% 破甲）并震退；直伤 92%、普攻击退减半。',
+      '选卡叠铸 10 盾、每潮保底补至 10 并跨潮留（单限 24/搭泄压罩 36，池≥36，过热清罩，护盾计入濒死有效生命，互斥蓄盾重轰）；近防 160 距非反震杀补 2 盾（单潮上限 8）。吸伤 ≥14 或 ≥10 碎裂（冷 2.8 秒，未震留蓄伤）放半圆反震（40+1.2×吸伤限 36，按比折算、45% 破甲）并震退；直伤 92%、普攻击退半。',
     playstyleShift:
       '从「寸步不让死防贴脸」变成「近防击杀续盾并刻意用护罩吃满 14 伤引爆半圆大反震把前排掀回中场」的自循环盾反流。',
     tradeoffSummary:
@@ -1510,7 +1510,7 @@ const CRYO_INVERSION_CORE: ExpansionUpgradeCardDef = {
   tags: ['cryo_redline', 'low_heat_window', 'lock_reduction'],
   ruleHook: {
     targetRule: 'heat_cycle', trigger: 'passive_threshold',
-    ruleChangeSummary: '红线增伤区间由 70%–90% 逆移至 10%–35% 低温段，冷区内额外 +10% 射速（与濒死叠速合封 2.5x）与 +12% 破甲，过热锁死缩短 25%；但热量超 45% 每升 10% 射速降 6%（满热 67%），且被动散热降至 90%（排除余烬，与冷膛首弹、熔芯泄爆、窑压蓄爆膛、红线稳压阀、沥渣导热管、紧急泄压罩、骤冷卸压弹互斥）。',
+    ruleChangeSummary: '红线由 70%–90% 移至 10%–35%（终烬三律≤35%），冷区内 +10% 射速（与濒死/绝境叠速合封 2.5x）与 +12% 破甲，过热锁缩短 25%；热量超 45% 每升 10% 射速降 6%（满热 67%），散热降至 90%（排除余烬，与冷膛首弹、熔芯泄爆、窑压蓄爆膛、红线稳压阀、沥渣导热管、紧急泄压罩、骤冷卸压弹互斥）。',
     playstyleShift: '彻底颠倒控热方向——先轻点几发将炮膛微温推入 10%–35% 淬冷红线，借冷区超导 +10% 射速与 +12% 破甲靠低档点射悬停压制，严防高温失速。',
     tradeoffSummary: '热量超过 45% 即失去全部冷区增益并逐步丢失至多 33% 射速，且被动散热下降 10%，连续高档倾泻火力会逐渐失速（排除余烬迫炮）。',
     effects: [{
@@ -1533,7 +1533,7 @@ const TERMINAL_EXECUTION: ExpansionUpgradeCardDef = {
   tags: ['terminal_pierce', 'guaranteed_crit', 'pierce_refund'],
   ruleHook: {
     targetRule: 'damage_scaling_condition', trigger: 'on_hit',
-    ruleChangeSummary: '主炮初始贯穿 -1（最低保底命中 1 名），非末段贯穿命中与反击齐射暴击率减半（保留 50%）；弹体最后 1 层贯穿命中（非跳弹）伤害提至 135% 且必定暴击，若该末段命中击杀目标则立即返还 +2 贯穿继续推进（每发弹体至多返还 2 次；排除余烬、骤雨、裂口，与蓄荷五击雷、焊修机蜂坞互斥）。',
+    ruleChangeSummary: '主炮初始贯穿 -1（最低保底命中 1 名），非末段贯穿命中与反击齐射暴击率减半（保留 50%）；弹体最后 1 层贯穿命中（非跳弹）伤害提至 135% 且必定暴击，若该末段命中击杀目标则立即返还 +2 贯穿继续推进（每发弹体至多返还 2 次；正面遇阻穿塔盾或回程未破塔盾击杀不返穿；排除余烬、骤雨、裂口，与蓄荷五击雷、焊修机蜂坞互斥）。',
     playstyleShift: '精算纵列排布人数——让前排杂兵恰好耗尽前段贯穿，把 135% 必暴末穿精准落到残血节点上触发连环返穿再斩后排。',
     tradeoffSummary: '初始少 1 层贯穿且所有非末段命中暴击率减半，若末段命中未能击杀目标便立即耗尽弹体失去返穿滚雪球。',
     effects: [{

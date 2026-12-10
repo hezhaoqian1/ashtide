@@ -29396,11 +29396,12 @@ export class AshtideScene extends Phaser.Scene {
           0,
           1,
         );
-        // WCAG 2.1 SC 2.3.1: keep red overheat pulse strictly below 2.0 Hz (1.83 Hz) and scale amplitude by flashIntensity
-        const pulse = flashVisible
-          ? (0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS)) *
-            flashIntensity
-          : 0;
+        // WCAG 2.1 SC 2.3.1: keep red overheat pulse strictly below 2.0 Hz (1.83 Hz), scale amplitude by flashIntensity, and freeze under reducedMotion
+        const pulse =
+          flashVisible && !this.isReducedMotionActive()
+            ? (0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS)) *
+              flashIntensity
+            : 0;
 
         // Dark outer ring backing (radius 18px) & real-time shrinking bright red cooldown arc
         // Inner lock cross warning inside reticle with 4.0px dark backing (0x090b10 @ 0.92 -> >= 4.5:1 over bare + 1x/2x Bulwark aura)
@@ -33055,11 +33056,14 @@ export class AshtideScene extends Phaser.Scene {
 
     // Archetype-specific downward-facing armor plates, eyes, and weapons
     if (isWarden) {
-      // WCAG 2.1 SC 2.3.1: keep core pulse strictly < 2.0 Hz and monotonic 0% <= 50% <= 100%
+      // WCAG 2.1 SC 2.3.1: keep core pulse strictly < 2.0 Hz, monotonic 0% <= 50% <= 100%, and frozen under reducedMotion
+      const wardenReducedMotion = this.isReducedMotionActive();
       const corePulse =
         0.35 +
         0.65 *
-          (0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS + asher.id)) *
+          (wardenReducedMotion
+            ? 0
+            : 0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS + asher.id)) *
           (flashVisible ? this.accessibility.flashIntensity : 0);
 
       if (isVeilcaster) {
@@ -33497,7 +33501,7 @@ export class AshtideScene extends Phaser.Scene {
         const rimColor = hullStroke;
 
         // 1. Rotating 3-Law Astral Rings encircling the sovereign hull ([R70-F3 #1] 0x0d1015@0.92 dark backing guarantees WCAG >= 3.24:1 over #bc8025 & #FFFDF7 across all 8 Flash tiers, strictly highway & Boss-HUD clipped)
-        const rotPhase = this.visualTimeMs * 0.0014;
+        const rotPhase = wardenReducedMotion ? 0 : this.visualTimeMs * 0.0014;
         const ringAlphaBase = flashVisible ? 0.84 + 0.12 * asherFlashIntensity : 0.82;
         const outerRingR = r + 10;
         for (let seg = 0; seg < 3; seg += 1) {
@@ -34040,7 +34044,9 @@ export class AshtideScene extends Phaser.Scene {
         (asher.chargeInterruptStaggerTicks ?? 0) <= 0
       ) {
         const teleProgress = clamp(1 - (asher.telegraphTicksLeft ?? 0) / teleTotal, 0, 1);
-        const telePhase = 0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS);
+        const telePhase = wardenReducedMotion
+          ? 0
+          : 0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS);
         const teleFlashIntensity = flashVisible ? clamp(this.accessibility.flashIntensity, 0, 1) : 0;
         const telePulse = teleFlashIntensity > 0 ? telePhase * teleFlashIntensity : 0;
         // Breachfang interrupt progress arc clears Form 1/3 molten pincer fang tips (polar dist <= 1.461*r) & chevrons clear outer rim
@@ -35974,9 +35980,10 @@ export class AshtideScene extends Phaser.Scene {
     const recoilOffset = renderRecoil * 7.5;
     const flashVisible =
       this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
-    // WCAG 2.1 SC 2.3.1: cap saturated red overheat pulse strictly below 2.0 Hz (1.83 Hz) and scale amplitude by flashIntensity
+    const reducedMotion = this.isReducedMotionActive();
+    // WCAG 2.1 SC 2.3.1: cap saturated red overheat pulse strictly below 2.0 Hz (1.83 Hz), scale amplitude by flashIntensity, and freeze under reducedMotion
     const hotPulse =
-      turret.overheated && flashVisible
+      turret.overheated && flashVisible && !reducedMotion
         ? (0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS)) *
           this.accessibility.flashIntensity
         : 0;
@@ -36183,9 +36190,10 @@ export class AshtideScene extends Phaser.Scene {
         if (ventCool > 0 && this.resolveDisplayedHeatFlareVentReady(flareBoss, turret, flareHeatAdd)) {
           const cooledRatio = clamp((turret.heat - ventCool) / maxHeat, 0, heatRatio);
           if (heatRatio > cooledRatio + 0.001) {
-            const surgePulse = flashVisible
-              ? 0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS)
-              : 0;
+            const surgePulse =
+              flashVisible && !reducedMotion
+                ? 0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS)
+                : 0;
             const ventColor = flashVisible
               ? lerpColor(0x5ea3cc, 0x7dd3fc, turretFlashScale)
               : 0x5ea3cc;
@@ -36222,9 +36230,10 @@ export class AshtideScene extends Phaser.Scene {
         } else if (heatRatio < 0.999) {
           const projRatio = clamp((turret.heat + flareHeatAdd) / maxHeat, heatRatio, 1);
           if (projRatio > heatRatio + 0.005) {
-            const surgePulse = flashVisible
-              ? 0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS)
-              : 0;
+            const surgePulse =
+              flashVisible && !reducedMotion
+                ? 0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS)
+                : 0;
             const surgeColor = flashVisible
               ? lerpColor(0xf59e0b, 0xfbbf24, turretFlashScale)
               : 0xf59e0b;
@@ -37005,6 +37014,7 @@ export class AshtideScene extends Phaser.Scene {
     g.clear();
 
     const hudFastPath = typeof g.fillTriangle === 'function';
+    const hudReducedMotion = this.isReducedMotionActive();
 
     // Top bar backdrop (denser charcoal for crisp HUD contrast during active combat & card draft; zero strokePath on WebGL)
     g.fillStyle(0x0d1015, 1);
@@ -37099,7 +37109,9 @@ export class AshtideScene extends Phaser.Scene {
           : 0;
       const bossWarnOwnsPerimeter = this.bossPresentation.getState().warning.warningActive;
       if (flashScale > 0) {
-        const pulse = 0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS);
+        const pulse = hudReducedMotion
+          ? 0
+          : 0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS);
         const outerAlpha = (0.18 + 0.14 * pulse) * flashScale;
         const softAlpha = (0.08 + 0.06 * pulse) * flashScale;
         const innerAlpha = 0.74 + 0.21 * flashScale * (0.5 + 0.5 * pulse);
@@ -37473,9 +37485,10 @@ export class AshtideScene extends Phaser.Scene {
             const hudFlashVis =
               this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
             const hudFi = hudFlashVis ? clamp(this.accessibility.flashIntensity, 0, 1) : 0;
-            const surgePulse = hudFlashVis
-              ? 0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS)
-              : 0;
+            const surgePulse =
+              hudFlashVis && !hudReducedMotion
+                ? 0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS)
+                : 0;
             const ventColor = hudFlashVis ? lerpColor(0x5ea3cc, 0x7dd3fc, hudFi) : 0x5ea3cc;
             const ventAlpha = 0.86 + 0.12 * hudFi * (0.4 + 0.6 * surgePulse);
             const ventEndX = heatBarX + heatBarW * heatRatio;
@@ -37500,9 +37513,10 @@ export class AshtideScene extends Phaser.Scene {
             const hudFlashVis =
               this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
             const hudFi = hudFlashVis ? clamp(this.accessibility.flashIntensity, 0, 1) : 0;
-            const surgePulse = hudFlashVis
-              ? 0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS)
-              : 0;
+            const surgePulse =
+              hudFlashVis && !hudReducedMotion
+                ? 0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS)
+                : 0;
             const surgeColor = hudFlashVis ? lerpColor(0xf59e0b, 0xfbbf24, hudFi) : 0xf59e0b;
             const surgeAlpha = 0.86 + 0.12 * hudFi * (0.4 + 0.6 * surgePulse);
             const surgeX = heatBarX + heatBarW * heatRatio;
@@ -37897,10 +37911,11 @@ export class AshtideScene extends Phaser.Scene {
             0,
             1,
           );
-          const pulse = hudFlashVisible
-            ? (0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS)) *
-              hudFlashIntensity
-            : 0;
+          const pulse =
+            hudFlashVisible && !hudReducedMotion
+              ? (0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS)) *
+                hudFlashIntensity
+              : 0;
           const lockCrossColor = hudFlashVisible
             ? lerpColor(0xe66a6a, 0xff7a7a, hudFlashIntensity)
             : 0xe66a6a;
@@ -42000,13 +42015,15 @@ export class AshtideScene extends Phaser.Scene {
           g.fillRect(bx, by + bh - 4, bw, 4);
           g.fillStyle(0x06080c, a);
           g.fillRect(bx, by + bh - 4, bw, 1);
-          const hudStaggerColor = flashVisible ? 0xfbbf24 : 0xd99226;
-          const hudStaggerAlpha = (flashVisible ? 0.86 + 0.12 * flashIntensity : 0.84) * a;
+          const barFi = flashVisible ? flashIntensity : 0;
+          const hudStaggerAlphaT = resolveMonotonicAlphaT(0xd99226, 0xfbbf24, barFi);
+          const hudStaggerColor = lerpColorMonotonic(0xd99226, 0xfbbf24, barFi);
+          const hudStaggerAlpha = (0.84 + 0.14 * hudStaggerAlphaT) * a;
           g.fillStyle(hudStaggerColor, hudStaggerAlpha);
           g.fillRect(bx, by + bh - 3, Math.max(2, bw * hudStaggerRatio), 3);
         }
       } else if (telegraphTagCode > 0 && activeBoss !== null) {
-        // Live 4px counterplay telegraph cast + 2px interrupt-break sub-track (WCAG >= 4.5:1 & monotonic 8-tier Flash on 0x0b0e14, rendered BEFORE carved phase notches)
+        // Live 4px counterplay telegraph cast + 2px interrupt-break sub-track (WCAG >= 4.5:1 & monotonic 101-step Flash on 0x0b0e14, rendered BEFORE carved phase notches)
         const rawTeleLeft = activeBoss.telegraphTicksLeft ?? 0;
         const teleLeft = Number.isFinite(rawTeleLeft) ? rawTeleLeft : 0;
         const rawTeleTotal = activeBoss.telegraphTotalTicks;
@@ -42020,27 +42037,26 @@ export class AshtideScene extends Phaser.Scene {
         g.fillRect(bx, by + bh - 4, bw, 4);
         g.fillStyle(0x06080c, a);
         g.fillRect(bx, by + bh - 4, bw, 1);
-        const teleFillColor =
+        const barFi = flashVisible ? flashIntensity : 0;
+        const teleBaseColor =
           telegraphTagCode === 1
-            ? flashVisible
-              ? lerpColor(0xf97316, 0xfb923c, flashIntensity)
-              : 0xd97706
-            : telegraphTagCode === 6
-              ? flashVisible
-                ? lerpColor(0xe8677a, 0xfb7185, flashIntensity)
-                : 0xe8677a
-              : telegraphTagCode === 2 || telegraphTagCode === 7 || telegraphTagCode === 9
-                ? flashVisible
-                  ? lerpColor(0x38bdf8, 0x7dd3fc, flashIntensity)
-                  : 0x3b9ec7
-                : telegraphTagCode === 3 || telegraphTagCode === 8
-                  ? flashVisible
-                    ? lerpColor(0xfbbf24, 0xfde047, flashIntensity)
-                    : 0xd99226
-                  : flashVisible
-                    ? lerpColor(0xe8677a, 0xfb7185, flashIntensity)
-                    : 0xe8677a;
-        const teleFillAlpha = (flashVisible ? 0.86 + 0.12 * flashIntensity : 0.84) * a;
+            ? 0xd97706
+            : telegraphTagCode === 2 || telegraphTagCode === 7 || telegraphTagCode === 9
+              ? 0x3b9ec7
+              : telegraphTagCode === 3 || telegraphTagCode === 8
+                ? 0xd99226
+                : 0xe8677a;
+        const teleBrightColor =
+          telegraphTagCode === 1
+            ? 0xfb923c
+            : telegraphTagCode === 2 || telegraphTagCode === 7 || telegraphTagCode === 9
+              ? 0x7dd3fc
+              : telegraphTagCode === 3 || telegraphTagCode === 8
+                ? 0xfde047
+                : 0xfb7185;
+        const teleAlphaT = resolveMonotonicAlphaT(teleBaseColor, teleBrightColor, barFi);
+        const teleFillColor = lerpColorMonotonic(teleBaseColor, teleBrightColor, barFi);
+        const teleFillAlpha = (0.84 + 0.14 * teleAlphaT) * a;
         g.fillStyle(teleFillColor, teleFillAlpha);
         g.fillRect(bx, by + bh - 3, Math.max(2, bw * teleProgress), 3);
         if (
@@ -42053,15 +42069,13 @@ export class AshtideScene extends Phaser.Scene {
         ) {
           const hudInterruptRatio = this.resolveBossTelegraphInterruptRatio(activeBoss);
           if (hudInterruptRatio > 0.01) {
-            const hudInterruptColor =
-              telegraphTagCode === 2 || telegraphTagCode === 7
-                ? flashVisible
-                  ? lerpColor(0xbae6fd, 0xe0f2fe, flashIntensity)
-                  : 0x8ec5df
-                : flashVisible
-                  ? lerpColor(0xfde047, 0xfef08a, flashIntensity)
-                  : 0xdec85e;
-            const hudInterruptAlpha = (flashVisible ? 0.92 + 0.08 * flashIntensity : 0.9) * a;
+            const intBaseColor =
+              telegraphTagCode === 2 || telegraphTagCode === 7 ? 0x8ec5df : 0xdec85e;
+            const intBrightColor =
+              telegraphTagCode === 2 || telegraphTagCode === 7 ? 0xe0f2fe : 0xfef08a;
+            const intAlphaT = resolveMonotonicAlphaT(intBaseColor, intBrightColor, barFi);
+            const hudInterruptColor = lerpColorMonotonic(intBaseColor, intBrightColor, barFi);
+            const hudInterruptAlpha = (0.9 + 0.1 * intAlphaT) * a;
             g.fillStyle(hudInterruptColor, hudInterruptAlpha);
             g.fillRect(bx, by + bh - 3, Math.max(2, bw * hudInterruptRatio), 2);
           }

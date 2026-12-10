@@ -110,6 +110,8 @@ export interface BotCardConstants {
   readonly weldDroneBarrierCap?: number;
   readonly slagBleedCeaseFireDelaySec?: number;
   readonly slagBleedBandDepthRoadUnits?: number;
+  readonly slagBleedFiringCoolMult?: number;
+  readonly slagBleedVentingCoolMult?: number;
   readonly chokeBoreFireRateMult?: number;
   readonly chokeBoreHeatPerShotMult?: number;
   readonly chokeBoreOptimalRangeMinRoadUnits?: number;
@@ -610,6 +612,16 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     Number.isFinite(cardConstants.slagBleedBandDepthRoadUnits)
       ? Math.min(10_000, Math.max(1, cardConstants.slagBleedBandDepthRoadUnits))
       : 280;
+  const SLAG_BLEED_FIRING_COOL_MULT =
+    typeof cardConstants?.slagBleedFiringCoolMult === 'number' &&
+    Number.isFinite(cardConstants.slagBleedFiringCoolMult)
+      ? Math.min(10, Math.max(0.05, cardConstants.slagBleedFiringCoolMult))
+      : 0.85;
+  const SLAG_BLEED_VENTING_COOL_MULT =
+    typeof cardConstants?.slagBleedVentingCoolMult === 'number' &&
+    Number.isFinite(cardConstants.slagBleedVentingCoolMult)
+      ? Math.min(10, Math.max(0.05, cardConstants.slagBleedVentingCoolMult))
+      : 1.85;
   const CHOKE_BORE_FR_MULT =
     typeof cardConstants?.chokeBoreFireRateMult === 'number' &&
     Number.isFinite(cardConstants.chokeBoreFireRateMult)
@@ -2259,6 +2271,31 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     };
   }
 
+  function computePiercingRayCap(
+    turretId: string,
+    appliedCardIds: readonly string[],
+    inRedline: boolean,
+  ): number {
+    const hasChokeBore = hasCard(appliedCardIds, 'chassis-choke-bore-sabot');
+    const hasChargeCapacitor = hasCard(appliedCardIds, 'chassis-charge-capacitor');
+    const hasTrifurcate = hasCard(appliedCardIds, 'ballistics-trifurcate-prism');
+    const hasTerminalExecution = hasCard(appliedCardIds, 'ballistics-terminal-execution');
+    const hasRedlineGov = hasCard(appliedCardIds, 'chassis-redline-governor');
+    // [R30-4 / R49-3 / R59-1] Dynamic effective pierce cap:
+    // base 6 (ridgebreaker/ashlance) or ashrain base 2 + #32/#08 (+2 => 4) - #01 (-1) - #33 (-1) + #22 in Redline (+1)
+    const basePierce =
+      turretId === 'ashrain'
+        ? 2 + (hasChokeBore ? 2 : 0) + (hasChargeCapacitor ? 2 : 0)
+        : 6;
+    return Math.max(
+      1,
+      basePierce -
+        (hasTrifurcate ? 1 : 0) -
+        (hasTerminalExecution ? 1 : 0) +
+        (hasRedlineGov && inRedline ? 1 : 0),
+    );
+  }
+
   function decidePiercingRayAim(
     turretId: string,
     engageable: readonly TelemetryAsherSnapshot[],
@@ -2266,20 +2303,14 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     inRedline = false,
   ): BotAimDecision {
     const isLance = turretId === 'ashlance';
+    const hasChokeBore = hasCard(appliedCardIds, 'chassis-choke-bore-sabot');
     const hasTrifurcate = hasCard(appliedCardIds, 'ballistics-trifurcate-prism');
     const hasTerminalExecution = hasCard(appliedCardIds, 'ballistics-terminal-execution');
     const hasRedlineGov = hasCard(appliedCardIds, 'chassis-redline-governor');
     const hasTrenchBaffle = hasCard(appliedCardIds, 'survival-trench-baffle');
     const hasSlagContagion = hasCard(appliedCardIds, 'ballistics-slag-contagion');
     const hasShredResonance = hasCard(appliedCardIds, 'ballistics-shred-resonance');
-    // [R30-4 / R49-3] Dynamic effective pierce cap: base 6 (ridgebreaker/ashlance) - #01 (-1) - #33 (-1) + #22 in Redline (+1)
-    const maxHitsPerRay = Math.max(
-      1,
-      6 -
-        (hasTrifurcate ? 1 : 0) -
-        (hasTerminalExecution ? 1 : 0) +
-        (hasRedlineGov && inRedline ? 1 : 0),
-    );
+    const maxHitsPerRay = computePiercingRayCap(turretId, appliedCardIds, inRedline);
     const fanHalfAngleRad = (11.5 * Math.PI) / 180;
     const fanCos = Math.cos(fanHalfAngleRad);
     const fanSin = Math.sin(fanHalfAngleRad);
@@ -2306,7 +2337,11 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       const maxHits = Math.min(maxHitsPerRay, aligned.length);
       for (let k = 0; k < maxHits; k += 1) {
         const b = aligned[k]!.asher;
-        const rampMult = isLance ? 1 + 0.21 * k : 1;
+        const rampMult = isLance
+          ? 1 + 0.21 * k
+          : hasChokeBore
+            ? 1 + 0.15 * Math.min(2, k)
+            : 1;
         let w = 1.0 * rampMult;
         // [R41-A2 / R42-2 / R48-A1 / R49-3 / R50-3 / R50-5 / R54-2] Give flank #10 flare-skitter at simY >= 480 (+160px lead
         // before 35U R2 y=600 0.60 KB floor & fuse sprint), enraged #12 kiln-ram at simY >= 560 (+80px lead),
@@ -2634,6 +2669,78 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     return clampAimResult(target.simX, target.simY, true, false);
   }
 
+  function shouldUseAshrainPiercingRayAim(
+    engageable: readonly TelemetryAsherSnapshot[],
+    appliedCardIds: readonly string[],
+    inRedline: boolean,
+  ): boolean {
+    const hasChokeBore = hasCard(appliedCardIds, 'chassis-choke-bore-sabot');
+    const hasChargeCapacitor = hasCard(appliedCardIds, 'chassis-charge-capacitor');
+    if ((!hasChokeBore && !hasChargeCapacitor) || engageable.length < 2) {
+      return false;
+    }
+    const hasRedlineGov = hasCard(appliedCardIds, 'chassis-redline-governor');
+    const scorchUrgentY = SCORCH_WAKE_NEAR_DEATH_MIN_Y - 20;
+    for (let i = 0; i < engageable.length; i += 1) {
+      const a = engageable[i]!;
+      if (
+        a.simY >= 640 ||
+        (a.kind === 'flare-skitter' && a.simY >= 480) ||
+        (isKilnRamEnraged(a) && a.simY >= 540) ||
+        (isScorchWakeEliteAsher(a) && a.simY >= scorchUrgentY) ||
+        (a.kind === 'scorch-hexer' && (a.simY >= 560 || (hasRedlineGov && a.simY >= 360)))
+      ) {
+        return false;
+      }
+    }
+    const maxHitsPerRay = computePiercingRayCap('ashrain', appliedCardIds, inRedline);
+    if (maxHitsPerRay < 2) {
+      return false;
+    }
+    for (let i = 0; i < engageable.length; i += 1) {
+      const a = engageable[i]!;
+      const rx = a.simX - TURRET_X;
+      const ry = a.simY - TURRET_Y;
+      const len = Math.hypot(rx, ry);
+      if (len <= 1e-6) {
+        continue;
+      }
+      const dx = rx / len;
+      const dy = ry / len;
+      const aligned: Array<{ readonly asher: TelemetryAsherSnapshot; readonly along: number }> = [];
+      for (let j = 0; j < engageable.length; j += 1) {
+        const b = engageable[j]!;
+        const vx = b.simX - TURRET_X;
+        const vy = b.simY - TURRET_Y;
+        const along = vx * dx + vy * dy;
+        if (along <= 0) {
+          continue;
+        }
+        const perp = Math.abs(vx * dy - vy * dx);
+        const hitCorridor = (Number.isFinite(b.radius) ? b.radius : 16) + 12;
+        if (perp <= hitCorridor) {
+          aligned.push({ asher: b, along });
+        }
+      }
+      if (aligned.length < 2) {
+        continue;
+      }
+      aligned.sort((x, y) => x.along - y.along);
+      let pierceHits = 0;
+      const hitCap = Math.min(maxHitsPerRay, aligned.length);
+      for (let k = 0; k < hitCap; k += 1) {
+        pierceHits += 1;
+        if (blocksLinePierce(aligned[k]!.asher)) {
+          break;
+        }
+      }
+      if (pierceHits >= 2) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   function decideAim(
     policy: BotPolicyName,
     turretId: string,
@@ -2762,6 +2869,10 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       case 'ashlance':
         return decidePiercingRayAim(turretId, engageable, appliedCardIds, Boolean(inRedline));
       case 'ashrain':
+        if (shouldUseAshrainPiercingRayAim(engageable, appliedCardIds, Boolean(inRedline))) {
+          return decidePiercingRayAim(turretId, engageable, appliedCardIds, Boolean(inRedline));
+        }
+        return decideAshrainAim(engageable, appliedCardIds);
       default:
         return decideAshrainAim(engageable, appliedCardIds);
     }
@@ -3386,12 +3497,14 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       1,
       Math.ceil(60 / (effRateForDetect * effectiveTierRateMult(currentTier))),
     );
-    // [Commit Q10C] #25 slag-bleed cools at 0.85x during fire/reload + 9t cease-fire delay, then 1.85x while heat band is active.
+    // [Commit Q10C / R58-4] #25 slag-bleed cools at SLAG_BLEED_FIRING_COOL_MULT (0.85x) during fire/reload + 9t cease-fire delay,
+    // then SLAG_BLEED_VENTING_COOL_MULT (1.85x) while heat band is active.
     const slagDelayedPreFlareTicks = Math.min(52, preFlareReloadTicks + SLAG_BLEED_DELAY_TICKS);
     const slagActivePreFlareTicks = Math.max(0, 52 - slagDelayedPreFlareTicks);
     const preFlareCoolTicks =
       hasSlagBleedCooler && !canPreFlareVentDeflect
-        ? slagDelayedPreFlareTicks * 0.85 + slagActivePreFlareTicks * 1.85
+        ? slagDelayedPreFlareTicks * SLAG_BLEED_FIRING_COOL_MULT +
+          slagActivePreFlareTicks * SLAG_BLEED_VENTING_COOL_MULT
         : 52;
     const preFlareDeficit =
       hasActiveHeavyHeatFlareBoss &&
@@ -3528,8 +3641,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       const slagBleedCoolMultForDetect = hasSlagBleedCooler
         ? controller.slagBleedCoolCycleActive &&
           tick - controller.slagBleedCoolStartTick >= SLAG_BLEED_DELAY_TICKS
-          ? 1.85
-          : 0.85
+          ? SLAG_BLEED_VENTING_COOL_MULT
+          : SLAG_BLEED_FIRING_COOL_MULT
         : 1;
       const coolPerTickForDetect =
         (effCoolPerSec * lawCoolMultForDetect * slagBleedCoolMultForDetect) / (60 * maxHeatSafe);
@@ -3916,12 +4029,53 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       !hasCard(appliedCardIds, 'chassis-quench-discharge') &&
       estRemCdTicks >= minBarrelLockMargin;
 
+    // [R51-A R6 / R58-4] Under #22 redline-governor, if passive cooling over (effectiveTpf + 1) lag ticks
+    // can dip heatRatio below 0.70 before the next shot fires, the shot loses #22's 0.88x Redline
+    // heat discount (jumping to 1.00x); guard imminentOverheatAtT0, holdFireDuringHitstop,
+    // shouldHoldFireOnDownshift, imminentOverheatWithMargin, holdTier1UnderSingleHexerGov, and #25 slag-bleed.
+    const nearRedlineGovSubCliff =
+      hasRedlineGov &&
+      heatRatio >= 0.7 &&
+      heatRatio - (effCoolPerSec * (effectiveTpf + 1)) / (60 * maxHeatSafe) < 0.7;
+    const nextShot0CliffGuard = nearRedlineGovSubCliff
+      ? Math.max(
+          nextShot0,
+          computeNextShotHeatRatio(
+            turretId,
+            0,
+            turret.maxHeat,
+            appliedCardIds,
+            snapshot.hp,
+            snapshot.maxHp,
+            ashencrownForm,
+            0.69,
+            activeGearshiftMult,
+          ),
+        )
+      : nextShot0;
+    const nextShotCurrentCliffGuard = nearRedlineGovSubCliff
+      ? Math.max(
+          nextShotCurrent,
+          computeNextShotHeatRatio(
+            turretId,
+            currentTier,
+            turret.maxHeat,
+            appliedCardIds,
+            snapshot.hp,
+            snapshot.maxHp,
+            ashencrownForm,
+            0.69,
+            activeGearshiftMult,
+          ),
+        )
+      : nextShotCurrent;
+
     const t0OverheatBuf = singleHexerOnlyUnderGov ? 0.01 : 0.025;
     const imminentOverheatAtT0 =
       !turret.overheated &&
       !barrelLockedInReload &&
       currentTier === 0 &&
-      heatRatio + nextShot0 + flareMargin >= overheatLimit - t0OverheatBuf;
+      heatRatio + nextShot0CliffGuard + flareMargin >= overheatLimit - t0OverheatBuf;
     // [R26-1.1 / R30-2 / R31-1 / R42-1 / R51-3] Decouple overheat protection (flareMargin guarded strictly against
     // overheatLimit in imminentOverheatAtT0) from optional Tier-0 Redline-ceiling feathering (t0UpperBound).
     // Never tap-hold for Redline-ceiling alone during Boss interrupt telegraphs, urgent defense-line threats, or guaranteed early flare vent.
@@ -3944,7 +4098,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     const holdFireDuringHitstop =
       !turret.overheated &&
       (holdFireAtT0 ||
-        (currentTier > 0 && heatRatio + nextShotCurrent + flareMargin >= overheatLimit - 0.025) ||
+        (currentTier > 0 &&
+          heatRatio + nextShotCurrentCliffGuard + flareMargin >= overheatLimit - 0.025) ||
         (controller.ventBarrierCycleActive && !hasBossInterruptTelegraph) ||
         (controller.slagBleedCoolCycleActive &&
           !hasBossInterruptTelegraph &&
@@ -4081,12 +4236,28 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         heatRatio,
         activeGearshiftMult,
       );
-      // [R35-1 / R47-B3] Hold fire when EITHER the post-downshift shot OR a 1-tick-delayed current-tier shot
-      // plus imminent external heat (imminentFlareMargin) would cross overheatLimit — do NOT pause fire for
-      // non-imminent approaching #8/#10 units that cannot hit on this tick.
+      const nextShotAfterDownCliffGuard = nearRedlineGovSubCliff
+        ? Math.max(
+            nextShotAfterDown,
+            computeNextShotHeatRatio(
+              turretId,
+              currentTier - 1,
+              turret.maxHeat,
+              appliedCardIds,
+              snapshot.hp,
+              snapshot.maxHp,
+              ashencrownForm,
+              0.69,
+              activeGearshiftMult,
+            ),
+          )
+        : nextShotAfterDown;
+      // [R35-1 / R47-B3 / R58-4] Hold fire when EITHER the post-downshift shot OR a 1-tick-delayed current-tier shot
+      // (both guarded against #22's 0.88x->1.00x sub-0.70 cliff) plus imminent external heat (effectiveImminentFloor)
+      // would cross overheatLimit — do NOT pause fire for non-imminent approaching #8/#10 units that cannot hit on this tick.
       return (
-        heatRatio + nextShotAfterDown + effectiveImminentFloor >= overheatLimit - 0.025 ||
-        heatRatio + nextShotCurrent + effectiveImminentFloor >= overheatLimit - 0.015
+        heatRatio + nextShotAfterDownCliffGuard + effectiveImminentFloor >= overheatLimit - 0.025 ||
+        heatRatio + nextShotCurrentCliffGuard + effectiveImminentFloor >= overheatLimit - 0.015
       );
     };
 
@@ -4635,29 +4806,6 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
 
     const overheatBuffer = hasRedlineGov && heatRatio >= 0.7 ? 0.008 : hasRedlineGov ? 0.015 : 0.035;
     const gearshiftStripSafetyBuf = hasRedlineGov ? 0.012 : 0.03;
-    // [R51-A R6] Under #22 redline-governor, if passive cooling over (effectiveTpf + 1) lag ticks
-    // can dip heatRatio below 0.70 before the next shot fires, the shot loses #22's 0.88x Redline
-    // heat discount (jumping to 1.00x); guard imminentOverheatWithMargin & holdTier1UnderSingleHexerGov.
-    const nearRedlineGovSubCliff =
-      hasRedlineGov &&
-      heatRatio >= 0.7 &&
-      heatRatio - (effCoolPerSec * (effectiveTpf + 1)) / (60 * maxHeatSafe) < 0.7;
-    const nextShotCurrentCliffGuard = nearRedlineGovSubCliff
-      ? Math.max(
-          nextShotCurrent,
-          computeNextShotHeatRatio(
-            turretId,
-            currentTier,
-            turret.maxHeat,
-            appliedCardIds,
-            snapshot.hp,
-            snapshot.maxHp,
-            ashencrownForm,
-            0.69,
-            activeGearshiftMult,
-          ),
-        )
-      : nextShotCurrent;
     const imminentOverheatAtCurrent =
       heatRatio + nextShotCurrentCliffGuard + imminentExternalHeat >=
       overheatLimit - gearshiftStripSafetyBuf;
@@ -4665,13 +4813,13 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       currentTier > 0 &&
       heatRatio + nextShotCurrentCliffGuard + flareMargin >= overheatLimit - overheatBuffer;
 
-    // [R51-1 / R52-2c / Commit Q10C] Batch 3B #25 chassis-slag-bleed-cooler: 0.85x passive cooling during fire/reload AND first
-    // SLAG_BLEED_DELAY_TICKS (9t) of cease-fire, then 1.85x passive cooling + heat band. Execute an intentional cool-vent burst cycle
+    // [R51-1 / R52-2c / Commit Q10C / R58-4] Batch 3B #25 chassis-slag-bleed-cooler: SLAG_BLEED_FIRING_COOL_MULT (0.85x) passive cooling during fire/reload
+    // AND first SLAG_BLEED_DELAY_TICKS (9t) of cease-fire, then SLAG_BLEED_VENTING_COOL_MULT (1.85x) + heat band. Execute an intentional cool-vent burst cycle
     // in current tier (avoiding T0 cooldown-stretching & 4t RMB micro-holds that yield 0 slag-band uptime).
     if (hasSlagBleedCooler) {
       const slagBleedVentTrigger = Math.min(
         safeCeiling,
-        overheatLimit - nextShotCurrent - flareMargin - (hasRedlineGov ? 0.015 : 0.03),
+        overheatLimit - nextShotCurrentCliffGuard - flareMargin - (hasRedlineGov ? 0.015 : 0.03),
       );
       const slagBleedMinFloor = hasRedlineGov ? 0.64 : 0.34;
       const slagBleedResumeHeat = clamp(
@@ -4686,7 +4834,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         (hasBossInterruptTelegraph || maxNonBossSimY >= 740 || guaranteedEarlyFlareVent) &&
         !imminentOverheatAtT0 &&
         !imminentOverheatWithMargin &&
-        heatRatio + nextShotCurrent + flareMargin < overheatLimit - 0.03;
+        heatRatio + nextShotCurrentCliffGuard + flareMargin < overheatLimit - 0.03;
       if (
         !controller.slagBleedCoolCycleActive &&
         !slagEmergencyAbort &&
@@ -4812,7 +4960,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
             return finish('none', false);
           }
           const bareShotImminent =
-            heatRatio + nextShotCurrent >= overheatLimit - gearshiftStripSafetyBuf;
+            heatRatio + nextShotCurrentCliffGuard >= overheatLimit - gearshiftStripSafetyBuf;
           const passiveExternalImminent =
             heatRatio + imminentExternalHeat >= overheatLimit - gearshiftStripSafetyBuf;
           if (!bareShotImminent && !passiveExternalImminent) {
@@ -4832,7 +4980,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
           !barrelLockedInReload &&
             (imminentOverheatWithMargin ||
               imminentOverheatAtCurrent ||
-              heatRatio + nextShotCurrent + flareMargin >=
+              heatRatio + nextShotCurrentCliffGuard + flareMargin >=
                 overheatLimit - (hasRedlineGov ? 0.01 : 0.02)),
         );
       }
@@ -5738,6 +5886,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       weldDroneBarrierCap: WELD_DRONE_BARRIER_CAP,
       slagBleedCeaseFireDelaySec: SLAG_BLEED_CEASE_FIRE_DELAY_SEC,
       slagBleedBandDepthRoadUnits: SLAG_BLEED_BAND_DEPTH_ROAD_UNITS,
+      slagBleedFiringCoolMult: SLAG_BLEED_FIRING_COOL_MULT,
+      slagBleedVentingCoolMult: SLAG_BLEED_VENTING_COOL_MULT,
       chokeBoreFireRateMult: CHOKE_BORE_FR_MULT,
       chokeBoreHeatPerShotMult: CHOKE_BORE_HEAT_MULT,
       chokeBoreOptimalRangeMinRoadUnits: CHOKE_BORE_OPT_RANGE_ROAD_UNITS,
