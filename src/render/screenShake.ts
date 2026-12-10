@@ -167,7 +167,12 @@ export class ScreenShakeController {
     out?: MutableShakeSample,
   ): ShakeSample {
     const intensity = clamp01(accessibility.shakeIntensity);
-    if (!accessibility.shakeEnabled || intensity <= 0 || this.currentTrauma <= 0) {
+    if (
+      !accessibility.shakeEnabled ||
+      accessibility.reducedMotion === true ||
+      intensity <= 0 ||
+      this.currentTrauma <= 0
+    ) {
       if (out !== undefined) {
         out.offsetX = 0;
         out.offsetY = 0;

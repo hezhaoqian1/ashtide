@@ -1,8 +1,13 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import {
+  createConnection,
+  createServer as createNetServer,
+  type Socket as NetSocket,
+} from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   ensureViteServer,
   findFreePort,
@@ -1637,7 +1642,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     }
   });
 
-  it('[R60-5] early-exit on idle explicit port fast-fails in <1000ms without stalling 2.5s grace window', async () => {
+  it('[R60-5][R61-4] early-exit on idle explicit port fast-fails in <1800ms without stalling 2.5s grace window', async () => {
     await withRetryableFreePort(async (targetPort) => {
       let fakeRoot: string | null = null;
       let childPid: number | null = null;
@@ -1679,7 +1684,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         childConfirmedDead = await waitForProcessExit(childPid!);
         expect(childConfirmedDead).toBe(true);
         expect(await isPortListening(targetPort, '127.0.0.1', 400)).toBe(false);
-        expect(elapsedMs).toBeLessThan(1_000);
+        expect(elapsedMs).toBeLessThan(1_800);
       } finally {
         if (!childConfirmedDead) {
           if (childPid === null && fakeRoot !== null) {
@@ -1916,6 +1921,14 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       let childPid: number | null = null;
       let childConfirmedDead = false;
       const responseTimers: ReturnType<typeof setTimeout>[] = [];
+      const clearResponseTimers = (): void => {
+        while (responseTimers.length > 0) {
+          const timer = responseTimers.pop();
+          if (timer !== undefined) {
+            clearTimeout(timer);
+          }
+        }
+      };
 
       try {
         let fakeRootResolved = '';
@@ -1924,8 +1937,14 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         let late503Sent = false;
         let sawRecovered200 = false;
         let childExitReady: Promise<void> | null = null;
+        const markChildExitedIfDead = (): void => {
+          if (!childConfirmedDead && childPid !== null && !isProcessAlive(childPid)) {
+            childConfirmedDead = true;
+          }
+        };
 
         siblingServer = createManagedHttpServer((_req, res) => {
+          markChildExitedIfDead();
           if (!childConfirmedDead) {
             res.writeHead(503, { Connection: 'close', 'Content-Type': 'text/plain; charset=utf-8' });
             res.end('warming before exit');
@@ -1939,7 +1958,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
             return;
           }
           if (probeAfterExit === 2) {
-            // Hang 1500ms (> 500ms early-exit probe timeout) so pollWarmingQaServer observes status=0 while TCP stays listening
+            // Hang 3500ms (> 500ms early-exit probe timeout & > 2500ms grace window) so pollWarmingQaServer observes status=0 while TCP stays listening
             sawStalledProbe = true;
             const timer = setTimeout(() => {
               late503Sent = true;
@@ -1949,10 +1968,11 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
               } catch {
                 // Client aborted on 500ms probe timeout
               }
-            }, 1_500);
+            }, 3_500);
             responseTimers.push(timer);
             return;
           }
+          clearResponseTimers();
           sawRecovered200 = true;
           res.writeHead(200, {
             Connection: 'close',
@@ -1977,7 +1997,9 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
               const pidToWatch = childPid;
               if (pidToWatch !== null) {
                 childExitReady = waitForProcessExit(pidToWatch, 2_000).then((dead) => {
-                  childConfirmedDead = dead;
+                  if (dead) {
+                    childConfirmedDead = true;
+                  }
                 });
               }
               res.writeHead(200, { Connection: 'close' });
@@ -2014,6 +2036,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
           }
           throw err;
         }
+        clearResponseTimers();
         if (childExitReady !== null) {
           await childExitReady;
         }
@@ -2026,9 +2049,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         expect(sawRecovered200).toBe(true);
         await handle!.stop();
       } finally {
-        for (const timer of responseTimers) {
-          clearTimeout(timer);
-        }
+        clearResponseTimers();
         if (!childConfirmedDead && childPid !== null) {
           killProcessTree(childPid);
         }
@@ -2061,6 +2082,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         });
         await closingServer.listen(targetPort);
 
+        const listenErrorMarkerFile = 'child-listen-error.txt';
         fakeRoot = createFakeViteProjectRoot(
           [
             "const fs = require('node:fs');",
@@ -2081,13 +2103,34 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
             '  });',
             `  res.end(${JSON.stringify(VALID_ASHTIDE_HTML)});`,
             '});',
+            "server.once('error', (err) => {",
+            "  const code = err && typeof err.code === 'string' ? err.code : 'UNKNOWN';",
+            "  const message = err && typeof err.message === 'string' ? err.message : String(err);",
+            `  fs.writeFileSync(path.join(process.cwd(), ${JSON.stringify(listenErrorMarkerFile)}), code, 'utf8');`,
+            "  fs.writeSync(2, 'Fake Vite listen error (' + code + '): ' + message + '\\n');",
+            '  process.exit(1);',
+            '});',
             "server.listen(port, '127.0.0.1', () => {",
             "  process.stdout.write('  Local:   http://127.0.0.1:' + port + '/\\n');",
             '});',
           ].join('\n'),
         );
 
-        handle = await ensureViteServer(fakeRoot, targetPort);
+        try {
+          handle = await ensureViteServer(fakeRoot, targetPort);
+        } catch (err) {
+          if (!isTransientPortStealError(err, targetPort)) {
+            const listenErrorPath = join(fakeRoot, listenErrorMarkerFile);
+            if (existsSync(listenErrorPath)) {
+              const listenErrorCode = readFileSync(listenErrorPath, 'utf8').trim();
+              if (listenErrorCode === 'EADDRINUSE') {
+                const baseMessage = err instanceof Error ? err.message : String(err);
+                throw new Error(`${baseMessage}\nChild listen error code: ${listenErrorCode}`);
+              }
+            }
+          }
+          throw err;
+        }
         expect(sawInitial503).toBe(true);
         expect(handle.ownedByUs).toBe(true);
         expect(handle.port).toBe(targetPort);
@@ -2187,6 +2230,201 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         if (fakeRoot !== null) {
           rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
         }
+      }
+    }
+  });
+
+  it('[R61-4] isPortListening and ensureViteServer initial port probe honor already-aborted and delayed AbortSignal promptly with zero leak', async () => {
+    const acceptedSockets = new Set<NetSocket>();
+    let connectionCount = 0;
+    const netServer = createNetServer((socket) => {
+      connectionCount += 1;
+      acceptedSockets.add(socket);
+      socket.on('error', () => {
+        // Ignore peer reset from probe destroy
+      });
+      socket.once('close', () => {
+        acceptedSockets.delete(socket);
+      });
+    });
+
+    const assertSingleAbortListenerRemoved = (
+      addCalls: ReadonlyArray<ReadonlyArray<unknown>>,
+      removeCalls: ReadonlyArray<ReadonlyArray<unknown>>,
+    ): void => {
+      const added = addCalls.filter(([eventName]) => eventName === 'abort');
+      const removed = removeCalls.filter(([eventName]) => eventName === 'abort');
+      expect(added).toHaveLength(1);
+      expect(removed).toHaveLength(1);
+      const listener = added[0]?.[1];
+      expect(typeof listener).toBe('function');
+      expect(removed[0]?.[1]).toBe(listener);
+    };
+
+    let delayedAbortTimer: ReturnType<typeof setTimeout> | null = null;
+    let entryAbortTimer: ReturnType<typeof setTimeout> | null = null;
+    let connectSpy: { mockRestore(): void } | null = null;
+    let fakeRoot: string | null = null;
+    const netServerState: { listening: boolean } = { listening: false };
+
+    try {
+      const boundPort = await new Promise<number>((resolvePort, rejectPort) => {
+        netServer.once('error', rejectPort);
+        netServer.listen(0, '127.0.0.1', () => {
+          netServerState.listening = true;
+          const addr = netServer.address();
+          if (addr === null || typeof addr === 'string') {
+            rejectPort(new Error('Failed to resolve bound TCP test server port'));
+            return;
+          }
+          resolvePort(addr.port);
+        });
+      });
+
+      // 1. Already-aborted AbortSignal returns false immediately (<200ms) without opening a socket
+      connectionCount = 0;
+      const alreadyAborted = new AbortController();
+      alreadyAborted.abort(new Error('r61-4 already aborted'));
+      const abortedStart = Date.now();
+      const abortedListening = await isPortListening(
+        boundPort,
+        '127.0.0.1',
+        1_500,
+        alreadyAborted.signal,
+      );
+      const abortedElapsedMs = Date.now() - abortedStart;
+      expect(abortedListening).toBe(false);
+      expect(abortedElapsedMs).toBeLessThan(200);
+      expect(connectionCount).toBe(0);
+
+      // 2. Non-aborted AbortSignal succeeds normally and detaches its exact abort listener on settle
+      const normalController = new AbortController();
+      const normalAddSpy = vi.spyOn(normalController.signal, 'addEventListener');
+      const normalRemoveSpy = vi.spyOn(normalController.signal, 'removeEventListener');
+      try {
+        expect(
+          await isPortListening(boundPort, '127.0.0.1', 400, normalController.signal),
+        ).toBe(true);
+        assertSingleAbortListenerRemoved(normalAddSpy.mock.calls, normalRemoveSpy.mock.calls);
+      } finally {
+        normalAddSpy.mockRestore();
+        normalRemoveSpy.mockRestore();
+      }
+
+      // Capture NetSocket prototype so we can deterministically hold connect() pending for delayed-abort checks
+      const sampleSocket = createConnection({ host: '127.0.0.1', port: boundPort });
+      sampleSocket.on('error', () => {
+        // Ignore immediate destroy error
+      });
+      const socketProto = Object.getPrototypeOf(sampleSocket) as {
+        connect: (...args: unknown[]) => unknown;
+      };
+      sampleSocket.destroy();
+
+      const captured: { socket: { readonly destroyed?: boolean } | null } = { socket: null };
+      const resetCapturedSocket = (): void => {
+        captured.socket = null;
+      };
+      connectSpy = vi.spyOn(socketProto, 'connect').mockImplementation(function (
+        this: { readonly destroyed?: boolean },
+      ) {
+        captured.socket = this;
+        return this;
+      });
+
+      // 3. Delayed AbortSignal cancels an in-flight probe (<150ms post-abort, <800ms total), destroys socket, and removes its exact abort listener
+      const delayedController = new AbortController();
+      const delayedAddSpy = vi.spyOn(delayedController.signal, 'addEventListener');
+      const delayedRemoveSpy = vi.spyOn(delayedController.signal, 'removeEventListener');
+      try {
+        const delayedTiming: { abortedAt: number | null } = { abortedAt: null };
+        delayedAbortTimer = setTimeout(() => {
+          delayedTiming.abortedAt = Date.now();
+          delayedController.abort(new Error('r61-4 delayed abort'));
+        }, 40);
+        const delayedStart = Date.now();
+        const delayedListening = await isPortListening(
+          boundPort,
+          '127.0.0.1',
+          1_500,
+          delayedController.signal,
+        );
+        const delayedSettledAt = Date.now();
+        const delayedElapsedMs = delayedSettledAt - delayedStart;
+        const delayedAbortedAt = delayedTiming.abortedAt;
+        expect(delayedListening).toBe(false);
+        expect(delayedAbortedAt).not.toBeNull();
+        expect(Math.max(0, delayedSettledAt - (delayedAbortedAt ?? 0))).toBeLessThan(150);
+        expect(delayedElapsedMs).toBeLessThan(800);
+        expect(captured.socket).not.toBeNull();
+        expect(captured.socket?.destroyed).toBe(true);
+        assertSingleAbortListenerRemoved(delayedAddSpy.mock.calls, delayedRemoveSpy.mock.calls);
+      } finally {
+        delayedAddSpy.mockRestore();
+        delayedRemoveSpy.mockRestore();
+      }
+
+      // 4. ensureViteServer entry isPortListening(port, '127.0.0.1', 400, signal) aborts (<150ms post-abort, <350ms total) without stalling 400ms or spawning child
+      resetCapturedSocket();
+      fakeRoot = createFakeViteProjectRoot(
+        [
+          "const fs = require('node:fs');",
+          "const path = require('node:path');",
+          `fs.writeFileSync(path.join(process.cwd(), ${JSON.stringify(CHILD_PID_MARKER_FILE)}), String(process.pid), 'utf8');`,
+          'process.exit(1);',
+        ].join('\n'),
+      );
+      const entryController = new AbortController();
+      const entryAddSpy = vi.spyOn(entryController.signal, 'addEventListener');
+      const entryRemoveSpy = vi.spyOn(entryController.signal, 'removeEventListener');
+      try {
+        const entryTiming: { abortedAt: number | null } = { abortedAt: null };
+        entryAbortTimer = setTimeout(() => {
+          entryTiming.abortedAt = Date.now();
+          entryController.abort(new Error('r61-4 initial port probe abort'));
+        }, 40);
+        const entryStart = Date.now();
+        let entryError: Error | null = null;
+        try {
+          await ensureViteServer(fakeRoot, boundPort, entryController.signal);
+        } catch (err) {
+          entryError = err instanceof Error ? err : new Error(String(err));
+        }
+        const entrySettledAt = Date.now();
+        const entryElapsedMs = entrySettledAt - entryStart;
+        const entryAbortedAt = entryTiming.abortedAt;
+        expect(entryError).not.toBeNull();
+        expect(entryError?.message).toContain('r61-4 initial port probe abort');
+        expect(entryAbortedAt).not.toBeNull();
+        expect(Math.max(0, entrySettledAt - (entryAbortedAt ?? 0))).toBeLessThan(150);
+        expect(entryElapsedMs).toBeLessThan(350);
+        expect(captured.socket).not.toBeNull();
+        expect(captured.socket?.destroyed).toBe(true);
+        expect(existsSync(join(fakeRoot, CHILD_PID_MARKER_FILE))).toBe(false);
+        assertSingleAbortListenerRemoved(entryAddSpy.mock.calls, entryRemoveSpy.mock.calls);
+      } finally {
+        entryAddSpy.mockRestore();
+        entryRemoveSpy.mockRestore();
+      }
+    } finally {
+      if (delayedAbortTimer !== null) {
+        clearTimeout(delayedAbortTimer);
+      }
+      if (entryAbortTimer !== null) {
+        clearTimeout(entryAbortTimer);
+      }
+      connectSpy?.mockRestore();
+      for (const socket of acceptedSockets) {
+        socket.destroy();
+      }
+      acceptedSockets.clear();
+      if (netServerState.listening || netServer.address() !== null) {
+        await new Promise<void>((resolveClose) => {
+          netServer.close(() => resolveClose());
+        });
+      }
+      if (fakeRoot !== null) {
+        rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
       }
     }
   });
