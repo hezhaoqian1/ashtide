@@ -18508,6 +18508,324 @@ describe('Wave-15 P1-1 & Wave-12 P1-1/P1-2/P1-3: store readError recovery dedup,
   });
 });
 
+describe('Wave-18 P1-2 & future-archive guard: corrupted unpersisted boot heal preservation & future v3 .bak archive safety', () => {
+  const makeFutureRaw = (
+    version: number,
+    ash: number,
+    extras?: Record<string, unknown>,
+  ): string => {
+    const payload = {
+      ...migrateAndSanitizeMetaSave({ ash, totalAshEarned: Math.max(ash, 500) }),
+      schemaVersion: version,
+      ...(extras ?? {}),
+    };
+    return JSON.stringify({
+      v: version,
+      checksum: computeMetaChecksum(payload),
+      payload,
+    });
+  };
+
+  it('Wave-18 P1-1 [safety negative]: boot v2 primary + future v3 .bak under future.bak QuotaExceededError (canReusePrimary === true) NEVER enables backupMirrorHealOnly to clobber unarchived v3 .bak, and archives v3 before mirroring v2 once quota recovers', () => {
+    const v2PrimaryRaw = JSON.stringify(
+      createMetaSaveEnvelope(migrateAndSanitizeMetaSave({ ash: 150, totalAshEarned: 200 })),
+    );
+    const v3StandardRaw = makeFutureRaw(3, 420, { futureRelics: ['void-prism'] });
+    const v2WrapV3Payload = {
+      ...migrateAndSanitizeMetaSave({ ash: 420, totalAshEarned: 900 }),
+      schemaVersion: 3,
+      futureRelics: ['void-prism'],
+    };
+    const v2WrapV3Raw = JSON.stringify({
+      v: 2,
+      checksum: computeMetaChecksum(v2WrapV3Payload),
+      payload: v2WrapV3Payload,
+    });
+
+    for (const futureBakCase of [
+      { label: 'v3_envelope', raw: v3StandardRaw },
+      { label: 'v2_wrap_v3_envelope', raw: v2WrapV3Raw },
+    ] as const) {
+      const backing = createMemoryStorage({
+        [META_SAVE_KEY]: v2PrimaryRaw,
+        [META_SAVE_BACKUP_KEY]: futureBakCase.raw,
+      });
+      let blockFutureArchiveWrite = true;
+      let primarySetAttempts = 0;
+      let backupSetAttempts = 0;
+      let futureSetAttempts = 0;
+      const storage: StorageLike = {
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (k === META_SAVE_KEY) {
+            primarySetAttempts += 1;
+          } else if (k === META_SAVE_BACKUP_KEY) {
+            backupSetAttempts += 1;
+          } else if (k === META_SAVE_FUTURE_BACKUP_KEY) {
+            futureSetAttempts += 1;
+          }
+          if (blockFutureArchiveWrite && k === META_SAVE_FUTURE_BACKUP_KEY) {
+            throw new DOMException('Future archive quota exceeded', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      };
+
+      const store = new MetaProgressionStore(storage);
+      expect(store.getLoadStatus(), futureBakCase.label).toBe('ok');
+      expect(store.getState().ash, futureBakCase.label).toBe(150);
+      expect(store.getLastSaveResult().ok, futureBakCase.label).toBe(false);
+      expect(store.getLastSaveResult().primarySaved, futureBakCase.label).toBe(true);
+      expect(store.getLastSaveResult().backupSaved, futureBakCase.label).toBe(false);
+      expect(backing.getItem(META_SAVE_BACKUP_KEY), futureBakCase.label).toBe(futureBakCase.raw);
+      expect(backing.getItem(META_SAVE_FUTURE_BACKUP_KEY), futureBakCase.label).toBeNull();
+
+      // Retry #1 & #2 while ONLY future.bak is quota-blocked (.bak itself is writable!):
+      // canReusePrimary === true must NEVER latch backupMirrorHealOnly or overwrite unarchived v3 .bak!
+      for (let retry = 1; retry <= 2; retry += 1) {
+        primarySetAttempts = 0;
+        backupSetAttempts = 0;
+        futureSetAttempts = 0;
+        expect(store.syncFromStorage(), `${futureBakCase.label} retry ${retry}`).toBe(false);
+        expect(futureSetAttempts, `${futureBakCase.label} retry ${retry} attempts archive`).toBe(1);
+        expect(primarySetAttempts, `${futureBakCase.label} retry ${retry} skips primary`).toBe(0);
+        expect(backupSetAttempts, `${futureBakCase.label} retry ${retry} never overwrites .bak`).toBe(0);
+        expect(store.getLastSaveResult().ok, `${futureBakCase.label} retry ${retry} stays failed`).toBe(false);
+        expect(store.getLastSaveResult().primarySaved, `${futureBakCase.label} retry ${retry} primary intact`).toBe(true);
+        expect(store.getLastSaveResult().backupSaved, `${futureBakCase.label} retry ${retry} backup unsaved`).toBe(false);
+        expect(backing.getItem(META_SAVE_BACKUP_KEY), `${futureBakCase.label} retry ${retry} preserves v3 .bak`).toBe(
+          futureBakCase.raw,
+        );
+        expect(backing.getItem(META_SAVE_BACKUP_KEY), `${futureBakCase.label} retry ${retry} keeps futureRelics`).toContain(
+          'void-prism',
+        );
+        expect(backing.getItem(META_SAVE_FUTURE_BACKUP_KEY), `${futureBakCase.label} retry ${retry} archive still null`).toBeNull();
+      }
+
+      // Lift future.bak quota -> archives v3 verbatim to future.bak AND mirrors v2 to .bak without primary rewrite
+      blockFutureArchiveWrite = false;
+      primarySetAttempts = 0;
+      backupSetAttempts = 0;
+      futureSetAttempts = 0;
+      let notifs = 0;
+      store.subscribe(() => {
+        notifs += 1;
+      });
+      const revBeforeHeal = store.getRevision();
+
+      expect(store.syncFromStorage(), `${futureBakCase.label} heal sync`).toBe(false);
+      expect(futureSetAttempts, `${futureBakCase.label} archives v3`).toBe(1);
+      expect(primarySetAttempts, `${futureBakCase.label} reuses v2 primary`).toBe(0);
+      expect(backupSetAttempts, `${futureBakCase.label} mirrors v2 to .bak`).toBe(1);
+      expect(backing.getItem(META_SAVE_FUTURE_BACKUP_KEY), `${futureBakCase.label} future.bak verbatim`).toBe(
+        futureBakCase.raw,
+      );
+      expect(backing.getItem(META_SAVE_FUTURE_BACKUP_KEY), `${futureBakCase.label} future.bak keeps futureRelics`).toContain(
+        'void-prism',
+      );
+      expect(backing.getItem(META_SAVE_BACKUP_KEY), `${futureBakCase.label} .bak mirrored to v2`).toBe(
+        v2PrimaryRaw,
+      );
+      expect(backing.getItem(META_SAVE_KEY), `${futureBakCase.label} primary intact`).toBe(v2PrimaryRaw);
+      expect(store.getLastSaveResult(), `${futureBakCase.label} ok:true`).toEqual({
+        ok: true,
+        primarySaved: true,
+        backupSaved: true,
+      });
+      expect(store.getRevision(), `${futureBakCase.label} rev +1`).toBe(revBeforeHeal + 1);
+      expect(notifs, `${futureBakCase.label} notifies once`).toBe(1);
+
+      // Idempotent steady state after archive + mirror heal
+      primarySetAttempts = 0;
+      backupSetAttempts = 0;
+      futureSetAttempts = 0;
+      expect(store.syncFromStorage(), `${futureBakCase.label} post-heal steady`).toBe(false);
+      expect(primarySetAttempts).toBe(0);
+      expect(backupSetAttempts).toBe(0);
+      expect(futureSetAttempts).toBe(0);
+      expect(store.getRevision()).toBe(revBeforeHeal + 1);
+      expect(notifs).toBe(1);
+    }
+  });
+
+  it('Wave-18 P1-2: syncExternalStorage case corrupted preserves pendingStorageHeal and error state after double-slot boot QuotaExceededError (v1 migration, backup recovery & repaired_corrupt), flushing in-memory progress once quota recovers while leaving case empty unchanged', () => {
+    const v1Payload = {
+      schemaVersion: 1,
+      ash: 200,
+      totalAshEarned: 280,
+      selectedTurretId: 'ridgebreaker',
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      unlockedCardIds: [...STARTER_CARD_IDS],
+      bonusLevels: { hull_reinforce: 0, barrel_calibration: 0, cooling_manifold: 0, ash_salvage: 0 },
+      stats: { runsCompleted: 3, victories: 1, bestTide: 9, totalKills: 180 },
+    };
+    const v1Raw = JSON.stringify({
+      v: 1,
+      checksum: computeMetaChecksum(v1Payload),
+      payload: v1Payload,
+    });
+    const validV2Raw = JSON.stringify(
+      createMetaSaveEnvelope(
+        migrateAndSanitizeMetaSave({
+          ash: 200,
+          totalAshEarned: 280,
+          selectedTurretId: 'ridgebreaker',
+          unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+          stats: { runsCompleted: 3, victories: 1, bestTide: 9, totalKills: 180 },
+        }),
+      ),
+    );
+    const salvageCorruptRaw = JSON.stringify({
+      v: 2,
+      checksum: 'deadbeef',
+      payload: {
+        schemaVersion: 2,
+        ash: 200,
+        totalAshEarned: 280,
+        selectedTurretId: 'ridgebreaker',
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        stats: { runsCompleted: 3, victories: 1, bestTide: 9, totalKills: 180 },
+      },
+    });
+
+    const bootDoubleFailCases: ReadonlyArray<{
+      readonly label: string;
+      readonly expectedBootStatus: 'migrated' | 'recovered_from_backup' | 'repaired_corrupt';
+      readonly initialEntries: Record<string, string>;
+    }> = [
+      {
+        label: 'boot_v1_migration',
+        expectedBootStatus: 'migrated',
+        initialEntries: { [META_SAVE_KEY]: v1Raw },
+      },
+      {
+        label: 'boot_recovered_from_backup',
+        expectedBootStatus: 'recovered_from_backup',
+        initialEntries: {
+          [META_SAVE_KEY]: '{corrupt-boot-primary',
+          [META_SAVE_BACKUP_KEY]: validV2Raw,
+        },
+      },
+      {
+        label: 'boot_repaired_corrupt',
+        expectedBootStatus: 'repaired_corrupt',
+        initialEntries: {
+          [META_SAVE_KEY]: salvageCorruptRaw,
+          [META_SAVE_BACKUP_KEY]: '{corrupt-boot-bak',
+        },
+      },
+    ];
+
+    for (const c of bootDoubleFailCases) {
+      const backing = createMemoryStorage(c.initialEntries);
+      let blockAllWrites = true;
+      let writeSuccesses = 0;
+      const storage: StorageLike = {
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockAllWrites) {
+            throw new DOMException('Disk full', 'QuotaExceededError');
+          }
+          writeSuccesses += 1;
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      };
+
+      const store = new MetaProgressionStore(storage);
+      expect(store.getLoadStatus(), c.label).toBe(c.expectedBootStatus);
+      expect(store.getState().ash, c.label).toBe(200);
+      expect(store.getState().selectedTurretId, c.label).toBe('ridgebreaker');
+      expect(store.getState().unlockedTurretIds, c.label).toContain('ridgebreaker');
+      expect(store.getLastSaveResult().ok, c.label).toBe(false);
+      expect(store.getLastSaveResult().primarySaved, c.label).toBe(false);
+      expect(store.getLastSaveResult().backupSaved, c.label).toBe(false);
+      expect(store.getLastSaveResult().error, c.label).toContain('QuotaExceededError');
+
+      // External tab corrupts BOTH slots while quota is STILL full -> MUST NOT falsely report { ok: true }
+      backing.setItem(META_SAVE_KEY, '{corrupt-ext-primary');
+      backing.setItem(META_SAVE_BACKUP_KEY, '{corrupt-ext-backup');
+      expect(store.syncFromStorage(), `${c.label} corrupted sync while quota full`).toBe(false);
+      expect(store.getLastSaveResult().ok, `${c.label} never false-green`).toBe(false);
+      expect(store.getLastSaveResult().primarySaved, `${c.label} primary still unsaved`).toBe(false);
+      expect(store.getLastSaveResult().backupSaved, `${c.label} backup still unsaved`).toBe(false);
+      expect(store.getLastSaveResult().error, `${c.label} keeps quota error`).toContain('QuotaExceededError');
+      expect(store.getState().ash, `${c.label} preserves in-memory ash`).toBe(200);
+      expect(store.getState().selectedTurretId, `${c.label} preserves in-memory turret`).toBe('ridgebreaker');
+
+      // Lift quota -> next syncFromStorage() writes in-memory progress (ash: 200, ridgebreaker) to primary & .bak!
+      blockAllWrites = false;
+      writeSuccesses = 0;
+      let notifs = 0;
+      store.subscribe(() => {
+        notifs += 1;
+      });
+      const revBeforeHeal = store.getRevision();
+
+      expect(store.syncFromStorage(), `${c.label} post-quota heal sync`).toBe(false);
+      expect(store.getLastSaveResult(), `${c.label} healed ok:true`).toEqual({
+        ok: true,
+        primarySaved: true,
+        backupSaved: true,
+      });
+      expect(store.getLoadStatus(), `${c.label} transitions loadStatus to ok`).toBe('ok');
+      expect(writeSuccesses, `${c.label} writes primary + .bak`).toBe(2);
+      expect(store.getRevision(), `${c.label} bumps revision once`).toBe(revBeforeHeal + 1);
+      expect(notifs, `${c.label} notifies once`).toBe(1);
+      expect(backing.getItem(META_SAVE_KEY), `${c.label} primary non-null`).not.toBeNull();
+      expect(backing.getItem(META_SAVE_BACKUP_KEY), `${c.label} .bak matches primary`).toBe(
+        backing.getItem(META_SAVE_KEY),
+      );
+
+      const reloaded = loadMetaSave(backing, { readOnly: true });
+      expect(reloaded.status, `${c.label} reloaded ok`).toBe('ok');
+      expect(reloaded.data.ash, `${c.label} reloaded ash`).toBe(200);
+      expect(reloaded.data.selectedTurretId, `${c.label} reloaded ridgebreaker`).toBe('ridgebreaker');
+      expect(reloaded.data.unlockedTurretIds, `${c.label} reloaded unlock`).toContain('ridgebreaker');
+      expect(reloaded.data.stats.runsCompleted, `${c.label} reloaded runs`).toBe(3);
+
+      // Post-heal steady state is strictly O(1) with 0 writes and 0 notifications
+      writeSuccesses = 0;
+      expect(store.syncFromStorage(), `${c.label} steady state`).toBe(false);
+      expect(writeSuccesses).toBe(0);
+      expect(store.getRevision()).toBe(revBeforeHeal + 1);
+      expect(notifs).toBe(1);
+    }
+
+    // Negative guard: case 'empty' (intentional storage wipe) keeps original semantics (clears error, 0 writes)
+    {
+      const backing = createMemoryStorage({ [META_SAVE_KEY]: v1Raw });
+      let blockAllWrites = true;
+      let writes = 0;
+      const storage: StorageLike = {
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockAllWrites) {
+            throw new DOMException('Disk full', 'QuotaExceededError');
+          }
+          writes += 1;
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      };
+      const store = new MetaProgressionStore(storage);
+      expect(store.getLastSaveResult().ok).toBe(false);
+      expect(store.getLastSaveResult().primarySaved).toBe(false);
+      expect(store.getLastSaveResult().backupSaved).toBe(false);
+
+      backing.removeItem(META_SAVE_KEY);
+      backing.removeItem(META_SAVE_BACKUP_KEY);
+      blockAllWrites = false;
+      expect(store.syncFromStorage()).toBe(false);
+      expect(store.getLastSaveResult()).toEqual({ ok: true });
+      expect(writes).toBe(0);
+      expect(backing.getItem(META_SAVE_KEY)).toBeNull();
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBeNull();
+    }
+  });
+});
+
 // Compile-time check that every MetaBonusId exists in META_BONUS_BY_ID
 const _bonusCoverageCheck: readonly MetaBonusId[] = [
   'hull_reinforce',

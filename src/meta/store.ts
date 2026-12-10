@@ -1839,9 +1839,13 @@ export class MetaProgressionStore {
         this.lastSyncedRaw = rawPrimary;
         this.lastSyncedBackupRaw = rawBackup;
         const hadPendingFutureMirror = this.pendingFutureSlotMirror !== null;
-        const wasPendingStorageHeal = this.pendingStorageHeal;
+        const preserveUnpersistedHeal =
+          this.pendingStorageHeal &&
+          !this.lastSaveResult.ok &&
+          this.lastSaveResult.primarySaved === false &&
+          this.lastSaveResult.backupSaved === false;
         this.pendingFutureSlotMirror = null;
-        this.pendingStorageHeal = false;
+        this.pendingStorageHeal = preserveUnpersistedHeal;
         this.backupMirrorHealOnly = false;
         this.primaryRawMatchesState = false;
         if (rawBackup !== this.staleBackupRaw) {
@@ -1858,7 +1862,6 @@ export class MetaProgressionStore {
           this.pendingMutations.length === 0 &&
           (clearedFutureConflict ||
             hadPendingFutureMirror ||
-            (wasPendingStorageHeal && !this.lastSaveResult.ok) ||
             (!this.lastSaveResult.ok &&
               ((this.lastSaveResult.primarySaved === true &&
                 this.lastSaveResult.backupSaved === false) ||
