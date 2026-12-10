@@ -166,6 +166,10 @@ import {
   fillClippedStyledQuadCanvas2D,
   fillClippedTriangleCanvas2D,
   fillThickLineFast as fillAshlingThickLineFast,
+  SCORCH_HEXER_APPROACH_MIN_RATIO,
+  SCORCH_HEXER_APPROACH_PULSE_HZ,
+  SCORCH_HEXER_APPROACH_STOP_TOLERANCE_PX,
+  SCORCH_HEXER_APPROACH_WINDOW_PX,
   SCORCH_HEXER_SIGHTLINE_BACKING_HEX,
   SCORCH_HEXER_SIGHTLINE_BACKING_PAD_PX,
   SCORCH_HEXER_SIGHTLINE_FLASH_HEX,
@@ -173,6 +177,7 @@ import {
   SCORCH_HEXER_SIGHTLINE_LOCK_THRESHOLD,
   SCORCH_HEXER_SIGHTLINE_PULSE_HZ,
   SCORCH_HEXER_SIGHTLINE_STEADY_HEX,
+  computeScorchHexerApproachRatio,
   drawScorchHexerThermalSightline,
   drawScorchWakeNearDeathCorePulse,
 } from '../src/render/ashlingVisuals.ts';
@@ -71088,6 +71093,687 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         s.resetAegisDeflectedBolts();
         s.events.emit('shutdown');
       }
+    });
+  });
+
+  describe('96. [Commit 35AR] #8 scorch-hexer approaching-to-brace thermal pre-heat cue & calibration sight-pip', () => {
+    type Rgb3_96 = readonly [number, number, number];
+    type Tri96 = {
+      readonly order: number;
+      readonly color: number;
+      readonly alpha: number;
+      readonly x0: number;
+      readonly y0: number;
+      readonly x1: number;
+      readonly y1: number;
+      readonly x2: number;
+      readonly y2: number;
+    };
+    type Rect96 = {
+      readonly order: number;
+      readonly color: number;
+      readonly alpha: number;
+      readonly x: number;
+      readonly y: number;
+      readonly w: number;
+      readonly h: number;
+    };
+    type Poly96 = {
+      readonly order: number;
+      readonly color: number;
+      readonly alpha: number;
+      readonly pts: ReadonlyArray<readonly [number, number]>;
+    };
+    type FillStyle96 = { readonly color: number; readonly alpha: number };
+
+    class OrderWebGL96 implements AshlingVisualGraphicsLike {
+      public color = 0;
+      public alpha = 1;
+      public seq = 0;
+      public strokePathCount = 0;
+      public readonly fillStyles: FillStyle96[] = [];
+      public readonly triangles: Tri96[] = [];
+      public readonly rects: Rect96[] = [];
+
+      public fillStyle(color: number, alpha = 1): this {
+        this.color = color;
+        this.alpha = alpha;
+        this.fillStyles.push({ color, alpha });
+        return this;
+      }
+      public lineStyle(): this {
+        return this;
+      }
+      public fillTriangle(
+        x0: number,
+        y0: number,
+        x1: number,
+        y1: number,
+        x2: number,
+        y2: number,
+      ): this {
+        this.triangles.push({
+          order: this.seq++,
+          color: this.color,
+          alpha: this.alpha,
+          x0,
+          y0,
+          x1,
+          y1,
+          x2,
+          y2,
+        });
+        return this;
+      }
+      public fillRect(x: number, y: number, w: number, h: number): this {
+        this.rects.push({
+          order: this.seq++,
+          color: this.color,
+          alpha: this.alpha,
+          x,
+          y,
+          w,
+          h,
+        });
+        return this;
+      }
+      public beginPath(): this {
+        return this;
+      }
+      public moveTo(): this {
+        return this;
+      }
+      public lineTo(): this {
+        return this;
+      }
+      public closePath(): this {
+        return this;
+      }
+      public fillPath(): this {
+        return this;
+      }
+      public strokePath(): this {
+        this.strokePathCount += 1;
+        return this;
+      }
+      public clear(): void {
+        this.color = 0;
+        this.alpha = 1;
+        this.seq = 0;
+        this.strokePathCount = 0;
+        this.fillStyles.length = 0;
+        this.triangles.length = 0;
+        this.rects.length = 0;
+      }
+    }
+
+    class OrderCanvas2D96 implements AshlingVisualGraphicsLike {
+      public color = 0;
+      public alpha = 1;
+      public seq = 0;
+      public strokePathCount = 0;
+      public readonly fillStyles: FillStyle96[] = [];
+      public readonly polys: Poly96[] = [];
+      public readonly rects: Rect96[] = [];
+      private currentPath: Array<readonly [number, number]> = [];
+
+      public fillStyle(color: number, alpha = 1): this {
+        this.color = color;
+        this.alpha = alpha;
+        this.fillStyles.push({ color, alpha });
+        return this;
+      }
+      public lineStyle(): this {
+        return this;
+      }
+      public fillRect(x: number, y: number, w: number, h: number): this {
+        this.rects.push({
+          order: this.seq++,
+          color: this.color,
+          alpha: this.alpha,
+          x,
+          y,
+          w,
+          h,
+        });
+        return this;
+      }
+      public beginPath(): this {
+        this.currentPath = [];
+        return this;
+      }
+      public moveTo(x: number, y: number): this {
+        this.currentPath.push([x, y]);
+        return this;
+      }
+      public lineTo(x: number, y: number): this {
+        this.currentPath.push([x, y]);
+        return this;
+      }
+      public closePath(): this {
+        return this;
+      }
+      public fillPath(): this {
+        if (this.currentPath.length >= 3) {
+          this.polys.push({
+            order: this.seq++,
+            color: this.color,
+            alpha: this.alpha,
+            pts: this.currentPath.slice(),
+          });
+        }
+        return this;
+      }
+      public strokePath(): this {
+        this.strokePathCount += 1;
+        return this;
+      }
+      public clear(): void {
+        this.color = 0;
+        this.alpha = 1;
+        this.seq = 0;
+        this.strokePathCount = 0;
+        this.fillStyles.length = 0;
+        this.polys.length = 0;
+        this.rects.length = 0;
+        this.currentPath = [];
+      }
+    }
+
+    const findConsecutiveDupFillStyles96 = (styles: readonly FillStyle96[]): number[] => {
+      const dups: number[] = [];
+      for (let i = 1; i < styles.length; i += 1) {
+        const prev = styles[i - 1]!;
+        const curr = styles[i]!;
+        if (prev.color === curr.color && Math.abs(prev.alpha - curr.alpha) < 1e-9) {
+          dups.push(i);
+        }
+      }
+      return dups;
+    };
+
+    const ROAD_CLIP_96 = {
+      minX: ROAD_LEFT,
+      maxX: ROAD_RIGHT,
+      minY: TOP_ENGAGE_Y,
+      maxY: DEFENSE_LINE_Y,
+    } as const;
+
+    const hexToRgb96 = (hex: number): Rgb3_96 => [(hex >>> 16) & 0xff, (hex >>> 8) & 0xff, hex & 0xff];
+    const srgbLin96 = (c: number): number => {
+      const x = c / 255;
+      return x <= 0.04045 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4);
+    };
+    const lumRgb96 = (rgb: Rgb3_96): number =>
+      0.2126 * srgbLin96(rgb[0]) + 0.7152 * srgbLin96(rgb[1]) + 0.0722 * srgbLin96(rgb[2]);
+    const blendFloat96 = (fgHex: number, alpha: number, bg: Rgb3_96): Rgb3_96 => {
+      const fg = hexToRgb96(fgHex);
+      const a = Math.max(0, Math.min(1, alpha));
+      return [
+        fg[0] * a + bg[0] * (1 - a),
+        fg[1] * a + bg[1] * (1 - a),
+        fg[2] * a + bg[2] * (1 - a),
+      ];
+    };
+    const blend8Bit96 = (fgHex: number, alpha: number, bg: Rgb3_96): Rgb3_96 => {
+      const f = blendFloat96(fgHex, alpha, bg);
+      return [Math.round(f[0]), Math.round(f[1]), Math.round(f[2])];
+    };
+    const crRgb96 = (a: Rgb3_96, b: Rgb3_96): number => {
+      const l1 = lumRgb96(a);
+      const l2 = lumRgb96(b);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+
+    const TEN_COMBAT_SURFACES_96: ReadonlyArray<readonly [string, Rgb3_96]> = [
+      ['#181c23(verge)', hexToRgb96(0x181c23)],
+      ['#1b1a1d(oil-slick)', hexToRgb96(0x1b1a1d)],
+      ['#25282f(asphalt)', hexToRgb96(0x25282f)],
+      ['#333845(road-seam)', hexToRgb96(0x333845)],
+      ['#464b56(plate)', hexToRgb96(0x464b56)],
+      ['#4e5460(steel)', hexToRgb96(0x4e5460)],
+      ['#b98939@0.45(lane-stripe)', blendFloat96(0xb98939, 0.45, hexToRgb96(0x25282f))],
+      [
+        '#4e5460+2xWarderON',
+        blendFloat96(
+          ASH_WARDER_FLASH_TEAL_HEX,
+          ASH_WARDER_AURA_MAX_FILL_ALPHA,
+          blendFloat96(ASH_WARDER_FLASH_TEAL_HEX, ASH_WARDER_AURA_MAX_FILL_ALPHA, hexToRgb96(0x4e5460)),
+        ),
+      ],
+      ['#bc8025(hazard-stripe)', hexToRgb96(0xbc8025)],
+      ['#f97316(fire-flame)', hexToRgb96(0xf97316)],
+    ];
+
+    it('96.1: computeScorchHexerApproachRatio exact ramp, constants (< 2.0 Hz), and guard rejections (charge/stun/vy/hp/missing/non-hexer/NaN -> 0)', () => {
+      expect(SCORCH_HEXER_APPROACH_WINDOW_PX).toBe(195);
+      expect(SCORCH_HEXER_APPROACH_MIN_RATIO).toBe(0.05);
+      expect(SCORCH_HEXER_APPROACH_STOP_TOLERANCE_PX).toBe(1);
+      expect(SCORCH_HEXER_APPROACH_PULSE_HZ).toBe(1.6);
+      expect(SCORCH_HEXER_APPROACH_PULSE_HZ).toBeLessThan(2.0);
+
+      const base = {
+        kind: 'scorch-hexer',
+        shield: 0,
+        maxShield: 0,
+        hp: 42,
+        maxHp: 42,
+        vy: 68,
+        stopRange: 405,
+      } as const;
+
+      // Default defenseLineY = 820 => stopY = 415, startY = 220, brace tolerance = 414
+      expect(computeScorchHexerApproachRatio({ ...base, y: 120 })).toBe(0);
+      expect(computeScorchHexerApproachRatio({ ...base, y: 220 })).toBe(0);
+      expect(computeScorchHexerApproachRatio({ ...base, y: 229.75 })).toBeCloseTo(0.05, 9);
+      expect(computeScorchHexerApproachRatio({ ...base, y: 317.5 })).toBeCloseTo(0.5, 9);
+      expect(computeScorchHexerApproachRatio({ ...base, y: 413 })).toBeCloseTo(193 / 195, 9);
+      expect(computeScorchHexerApproachRatio({ ...base, y: 413 })).toBeGreaterThan(0.985);
+      expect(computeScorchHexerApproachRatio({ ...base, y: 413 })).toBeLessThan(1);
+      expect(computeScorchHexerApproachRatio({ ...base, y: 414 })).toBe(0);
+      expect(computeScorchHexerApproachRatio({ ...base, y: 415 })).toBe(0);
+      expect(computeScorchHexerApproachRatio({ ...base, y: 500 })).toBe(0);
+
+      // Custom defenseLineY = 900, stopRange = 400 => stopY = 500, startY = 305
+      expect(computeScorchHexerApproachRatio({ ...base, stopRange: 400, y: 402.5 }, 0, 900)).toBeCloseTo(0.5, 9);
+      expect(computeScorchHexerApproachRatio({ ...base, stopRange: 400, y: 499 }, 0, 900)).toBe(0);
+
+      // chargeRatio boundary: <= 0.01 allowed, > 0.01 returns 0
+      expect(computeScorchHexerApproachRatio({ ...base, y: 317.5 }, 0.01)).toBeCloseTo(0.5, 9);
+      expect(computeScorchHexerApproachRatio({ ...base, y: 317.5 }, 0.011)).toBe(0);
+      expect(computeScorchHexerApproachRatio({ ...base, y: 317.5 }, 0.5)).toBe(0);
+      expect(computeScorchHexerApproachRatio({ ...base, y: 317.5 }, Number.NaN)).toBe(0);
+
+      // Stun guard
+      expect(computeScorchHexerApproachRatio({ ...base, y: 317.5, stunTicksLeft: 0 })).toBeCloseTo(0.5, 9);
+      expect(computeScorchHexerApproachRatio({ ...base, y: 317.5, stunTicksLeft: 1 })).toBe(0);
+      expect(computeScorchHexerApproachRatio({ ...base, y: 317.5, stunTicksLeft: 30 })).toBe(0);
+
+      // Velocity guard (vy omitted allowed; vy <= 0 or non-finite returns 0)
+      expect(
+        computeScorchHexerApproachRatio({
+          kind: 'scorch-hexer',
+          shield: 0,
+          maxShield: 0,
+          y: 317.5,
+          stopRange: 405,
+        }),
+      ).toBeCloseTo(0.5, 9);
+      expect(computeScorchHexerApproachRatio({ ...base, y: 317.5, vy: 0 })).toBe(0);
+      expect(computeScorchHexerApproachRatio({ ...base, y: 317.5, vy: -10 })).toBe(0);
+      expect(computeScorchHexerApproachRatio({ ...base, y: 317.5, vy: Number.NaN })).toBe(0);
+      expect(computeScorchHexerApproachRatio({ ...base, y: 317.5, vy: Number.POSITIVE_INFINITY })).toBe(0);
+
+      // HP guard (hp omitted allowed; hp <= 0 or non-finite returns 0)
+      expect(computeScorchHexerApproachRatio({ ...base, y: 317.5, hp: 0 })).toBe(0);
+      expect(computeScorchHexerApproachRatio({ ...base, y: 317.5, hp: -1 })).toBe(0);
+      expect(computeScorchHexerApproachRatio({ ...base, y: 317.5, hp: Number.NaN })).toBe(0);
+
+      // Missing y / stopRange / non-positive stopRange / bare backward-compat snapshot
+      expect(computeScorchHexerApproachRatio({ kind: 'scorch-hexer', shield: 0, maxShield: 0 })).toBe(0);
+      expect(computeScorchHexerApproachRatio({ kind: 'scorch-hexer', shield: 0, maxShield: 0, stopRange: 405 })).toBe(0);
+      expect(computeScorchHexerApproachRatio({ kind: 'scorch-hexer', shield: 0, maxShield: 0, y: 317.5 })).toBe(0);
+      expect(computeScorchHexerApproachRatio({ ...base, y: 317.5, stopRange: 0 })).toBe(0);
+      expect(computeScorchHexerApproachRatio({ ...base, y: 317.5, stopRange: -40 })).toBe(0);
+
+      // Non-hexer kinds always 0
+      for (const kind of ['ember-spitter', 'ash-dragger', 'slag-aegis', 'ash-warder', 'cinder-brood', 'kiln-ram'] as const) {
+        expect(computeScorchHexerApproachRatio({ ...base, kind, y: 317.5 })).toBe(0);
+      }
+
+      // NaN / Infinity safety on y, stopRange, defenseLineY
+      expect(computeScorchHexerApproachRatio({ ...base, y: Number.NaN })).toBe(0);
+      expect(computeScorchHexerApproachRatio({ ...base, y: Number.POSITIVE_INFINITY })).toBe(0);
+      expect(computeScorchHexerApproachRatio({ ...base, y: 317.5, stopRange: Number.NaN })).toBe(0);
+      expect(computeScorchHexerApproachRatio({ ...base, y: 317.5 }, 0, Number.NaN)).toBe(0);
+      expect(computeScorchHexerApproachRatio({ ...base, y: 317.5 }, 0, Number.POSITIVE_INFINITY)).toBe(0);
+    });
+
+    it('96.2: drawScorchHexerDetailOverlay preserves exact 27/51 backward-compat, emits 31-tri (23<=34 colored, 8 backing) 2-Pass approach cue on WebGL & Canvas2D with 0 dup fillStyle, 0 strokePath, converging pipY, 0Hz reducedMotion/Flash-OFF freeze & strict clipBounds', () => {
+      const bareSnap = { kind: 'scorch-hexer', shield: 0, maxShield: 0 } as const;
+      const wgl = new OrderWebGL96();
+      const c2d = new OrderCanvas2D96();
+
+      // A. Backward-compat exact 27 idle / 51 charging tris & bit-identical non-approaching states
+      drawScorchHexerDetailOverlay(wgl, bareSnap, 270, 360, 14, 0, 0, true, 1, 200, ROAD_CLIP_96);
+      expect(wgl.strokePathCount).toBe(0);
+      expect(wgl.triangles).toHaveLength(27);
+      expect(wgl.triangles.filter((t) => t.color !== 0x0d1015)).toHaveLength(21);
+      expect(findConsecutiveDupFillStyles96(wgl.fillStyles)).toEqual([]);
+      const idleRefTris = wgl.triangles.slice();
+      const idleRefRects = wgl.rects.slice();
+
+      for (const inertSnap of [
+        { kind: 'scorch-hexer', shield: 0, maxShield: 0, hp: 42, y: 220, vy: 68, stopRange: 405 },
+        { kind: 'scorch-hexer', shield: 0, maxShield: 0, hp: 42, y: 229.75, vy: 68, stopRange: 405 }, // exact 0.05 threshold
+        { kind: 'scorch-hexer', shield: 0, maxShield: 0, hp: 42, y: 414, vy: 68, stopRange: 405 }, // at brace line
+        { kind: 'scorch-hexer', shield: 0, maxShield: 0, hp: 42, y: 317.5, vy: 0, stopRange: 405 }, // halted
+        { kind: 'scorch-hexer', shield: 0, maxShield: 0, hp: 42, y: 317.5, vy: 68, stopRange: 405, stunTicksLeft: 12 }, // stunned
+        { kind: 'scorch-hexer', shield: 0, maxShield: 0, hp: 0, y: 317.5, vy: 68, stopRange: 405 }, // dead
+      ] as const) {
+        wgl.clear();
+        drawScorchHexerDetailOverlay(wgl, inertSnap, 270, 360, 14, 0, 0, true, 1, 200, ROAD_CLIP_96);
+        expect(wgl.triangles).toEqual(idleRefTris);
+        expect(wgl.rects).toEqual(idleRefRects);
+      }
+
+      // Charging state bit-identical even if snapshot has approaching y/vy/stopRange
+      wgl.clear();
+      drawScorchHexerDetailOverlay(wgl, bareSnap, 270, 360, 14, 0, 0.5, true, 1, 200, ROAD_CLIP_96);
+      expect(wgl.triangles).toHaveLength(51);
+      expect(wgl.triangles.filter((t) => t.color !== 0x0d1015)).toHaveLength(33);
+      expect(findConsecutiveDupFillStyles96(wgl.fillStyles)).toEqual([]);
+      const chargeRefTris = wgl.triangles.slice();
+      const chargeRefRects = wgl.rects.slice();
+      wgl.clear();
+      drawScorchHexerDetailOverlay(
+        wgl,
+        { kind: 'scorch-hexer', shield: 0, maxShield: 0, hp: 42, y: 317.5, vy: 68, stopRange: 405 },
+        270,
+        360,
+        14,
+        0,
+        0.5,
+        true,
+        1,
+        200,
+        ROAD_CLIP_96,
+      );
+      expect(wgl.triangles).toEqual(chargeRefTris);
+      expect(wgl.rects).toEqual(chargeRefRects);
+
+      // B. Approaching mode: exact 31 tris (8 backing + 23 <= 34 colored), Pass-0 strictly before all fg on WebGL & Canvas2D, 0 dup fillStyle
+      const approachYs = [259, 317.5, 413] as const; // approach = 0.2, 0.5, ~0.99
+      const pipCentersY: number[] = [];
+      const pipWidths: number[] = [];
+      const pipHeights: number[] = [];
+      const ventHeights: number[] = [];
+      const sacHeights: number[] = [];
+
+      for (const yPos of approachYs) {
+        const snap = { kind: 'scorch-hexer', shield: 0, maxShield: 0, hp: 42, y: yPos, vy: 68, stopRange: 405 } as const;
+        for (const [fOn, fInt] of [
+          [false, 0],
+          [true, 0.5],
+          [true, 1.0],
+        ] as const) {
+          wgl.clear();
+          drawScorchHexerDetailOverlay(wgl, snap, 270, 360, 14, 0, 0, fOn, fInt, 0, ROAD_CLIP_96, false);
+          expect(wgl.strokePathCount).toBe(0);
+          expect(wgl.triangles).toHaveLength(31);
+          const darkTris = wgl.triangles.filter((t) => t.color === 0x0d1015);
+          const coloredTris = wgl.triangles.filter((t) => t.color !== 0x0d1015);
+          expect(darkTris).toHaveLength(8);
+          expect(coloredTris).toHaveLength(23);
+          expect(coloredTris.length).toBeLessThanOrEqual(34);
+          expect(darkTris.every((t) => Math.abs(t.alpha - 0.84) < 1e-6)).toBe(true);
+          expect(findConsecutiveDupFillStyles96(wgl.fillStyles)).toEqual([]);
+
+          const fgTris = wgl.triangles.filter((t) => t.color !== 0x3b231e && t.color !== 0x0d1015);
+          expect(fgTris).toHaveLength(20);
+          expect(
+            Math.max(...darkTris.map((t) => t.order)),
+            `y=${yPos} f=${fOn ? fInt : 0}: Pass-0 0x0d1015 backing precedes all fg`,
+          ).toBeLessThan(Math.min(...fgTris.map((t) => t.order)));
+
+          // Pass-0 backing diamond (last 2 dark tris) strictly encloses Pass-1 fg diamond (final 2 tris) by +1.6px on all 4 sides
+          const bkDiamond = darkTris.slice(-2);
+          const fgDiamond = wgl.triangles.slice(-2);
+          const boundsOf = (tris: readonly Tri96[]) => ({
+            minX: Math.min(...tris.flatMap((t) => [t.x0, t.x1, t.x2])),
+            maxX: Math.max(...tris.flatMap((t) => [t.x0, t.x1, t.x2])),
+            minY: Math.min(...tris.flatMap((t) => [t.y0, t.y1, t.y2])),
+            maxY: Math.max(...tris.flatMap((t) => [t.y0, t.y1, t.y2])),
+          });
+          const bkBox = boundsOf(bkDiamond);
+          const fgBox = boundsOf(fgDiamond);
+          expect(fgBox.minX - bkBox.minX).toBeCloseTo(1.6, 5);
+          expect(bkBox.maxX - fgBox.maxX).toBeCloseTo(1.6, 5);
+          expect(fgBox.minY - bkBox.minY).toBeCloseTo(1.6, 5);
+          expect(bkBox.maxY - fgBox.maxY).toBeCloseTo(1.6, 5);
+
+          if (!fOn && fInt === 0) {
+            pipCentersY.push((fgBox.minY + fgBox.maxY) * 0.5);
+            pipWidths.push(fgBox.maxX - fgBox.minX);
+            pipHeights.push(fgBox.maxY - fgBox.minY);
+            // Vent lip rect is index 4 & 5 (after 2 casings + 2 stack bodies)
+            ventHeights.push(wgl.rects[4]!.h);
+            // Outer dorsal sac is 6 tris starting right after the 6 pass-1 prong tris (3 backplate + 8 dark + 6 prongs = idx 17..22)
+            const sacBox = boundsOf(wgl.triangles.slice(17, 23));
+            sacHeights.push(sacBox.maxY - sacBox.minY);
+          }
+
+          // Canvas2D clipped parity
+          c2d.clear();
+          drawScorchHexerDetailOverlay(c2d, snap, 270, 360, 14, 0, 0, fOn, fInt, 0, ROAD_CLIP_96, false);
+          expect(c2d.strokePathCount).toBe(0);
+          expect(findConsecutiveDupFillStyles96(c2d.fillStyles)).toEqual([]);
+          const c2dDark = c2d.polys.filter((p) => p.color === 0x0d1015);
+          const c2dFg = c2d.polys.filter((p) => p.color !== 0x3b231e && p.color !== 0x0d1015);
+          expect(c2dDark).toHaveLength(4); // 3 prongs + 1 backing diamond
+          expect(c2dDark.every((p) => Math.abs(p.alpha - 0.84) < 1e-6)).toBe(true);
+          expect(c2dFg).toHaveLength(6); // 3 prongs + 2 sac disks + 1 fg diamond
+          expect(Math.max(...c2dDark.map((p) => p.order))).toBeLessThan(Math.min(...c2dFg.map((p) => p.order)));
+
+          // Canvas2D unclipped parity (Pass-0 backing diamond still receives 0x0d1015@0.84 & 0 dup fillStyle)
+          c2d.clear();
+          drawScorchHexerDetailOverlay(c2d, snap, 270, 360, 14, 0, 0, fOn, fInt, 0, undefined, false);
+          expect(findConsecutiveDupFillStyles96(c2d.fillStyles)).toEqual([]);
+          const unclippedDark = c2d.polys.filter((p) => p.color === 0x0d1015);
+          const unclippedFg = c2d.polys.filter((p) => p.color !== 0x3b231e && p.color !== 0x0d1015);
+          expect(unclippedDark).toHaveLength(1);
+          expect(unclippedDark[0]!.alpha).toBeCloseTo(0.84, 6);
+          expect(unclippedDark[0]!.order).toBeLessThan(Math.min(...unclippedFg.map((p) => p.order)));
+        }
+      }
+
+      // Pip Y converges upward toward muzzle as approach rises (0.2 -> 0.5 -> ~0.99); size, ventLift & sacScale grow monotonically
+      expect(pipCentersY[0]!).toBeGreaterThan(pipCentersY[1]!);
+      expect(pipCentersY[1]!).toBeGreaterThan(pipCentersY[2]!);
+      expect(pipWidths[2]!).toBeGreaterThan(pipWidths[1]!);
+      expect(pipWidths[1]!).toBeGreaterThan(pipWidths[0]!);
+      expect(pipHeights[2]!).toBeGreaterThan(pipHeights[1]!);
+      expect(pipHeights[1]!).toBeGreaterThan(pipHeights[0]!);
+      expect(ventHeights[2]!).toBeGreaterThan(ventHeights[1]!);
+      expect(ventHeights[1]!).toBeGreaterThan(ventHeights[0]!);
+      expect(sacHeights[2]!).toBeGreaterThan(sacHeights[1]!);
+      expect(sacHeights[1]!).toBeGreaterThan(sacHeights[0]!);
+
+      // C. reducedMotion=true & Flash-OFF strictly frozen (0 Hz); Flash-ON reducedMotion=false breathes ±6% at 1.6 Hz
+      const midSnap = { kind: 'scorch-hexer', shield: 0, maxShield: 0, hp: 42, y: 317.5, vy: 68, stopRange: 405 } as const;
+      const peakMs = 1000 / (4 * SCORCH_HEXER_APPROACH_PULSE_HZ); // 156.25ms (sin=+1)
+      const troughMs = (3 * 1000) / (4 * SCORCH_HEXER_APPROACH_PULSE_HZ); // 468.75ms (sin=-1)
+
+      wgl.clear();
+      drawScorchHexerDetailOverlay(wgl, midSnap, 270, 360, 14, 0, 0, true, 1, 0, ROAD_CLIP_96, true);
+      const rmRefTris = wgl.triangles.slice();
+      const rmRefRects = wgl.rects.slice();
+      for (const tMs of [peakMs, 312.5, troughMs, 987] as const) {
+        wgl.clear();
+        drawScorchHexerDetailOverlay(wgl, midSnap, 270, 360, 14, 0, 0, true, 1, tMs, ROAD_CLIP_96, true);
+        expect(wgl.triangles, `reducedMotion=true bit-identical @ t=${tMs}`).toEqual(rmRefTris);
+        expect(wgl.rects, `reducedMotion=true rects @ t=${tMs}`).toEqual(rmRefRects);
+      }
+
+      wgl.clear();
+      drawScorchHexerDetailOverlay(wgl, midSnap, 270, 360, 14, 0, 0, false, 0, 0, ROAD_CLIP_96, false);
+      const offRefTris = wgl.triangles.slice();
+      const offRefRects = wgl.rects.slice();
+      for (const tMs of [peakMs, troughMs, 987] as const) {
+        wgl.clear();
+        drawScorchHexerDetailOverlay(wgl, midSnap, 270, 360, 14, 0, 0, false, 0, tMs, ROAD_CLIP_96, false);
+        expect(wgl.triangles, `Flash-OFF steady 0 Hz @ t=${tMs}`).toEqual(offRefTris);
+        expect(wgl.rects, `Flash-OFF rects @ t=${tMs}`).toEqual(offRefRects);
+      }
+
+      const pipWidthAt = (tMs: number): number => {
+        wgl.clear();
+        drawScorchHexerDetailOverlay(wgl, midSnap, 270, 360, 14, 0, 0, true, 1, tMs, ROAD_CLIP_96, false);
+        const fg = wgl.triangles.slice(-2);
+        return Math.max(...fg.flatMap((t) => [t.x0, t.x1, t.x2])) - Math.min(...fg.flatMap((t) => [t.x0, t.x1, t.x2]));
+      };
+      expect(pipWidthAt(peakMs) / pipWidthAt(troughMs)).toBeCloseTo(1.06 / 0.94, 5);
+
+      // D. Strict clipBounds containment on all 4 edges (WebGL & Canvas2D), top-edge prongless pip, offscreen 0-draw, NaN/inverted clip safety
+      for (const [cx, cy] of [
+        [ROAD_CLIP_96.minX + 1, 360],
+        [ROAD_CLIP_96.maxX - 1, 360],
+        [270, ROAD_CLIP_96.minY - 18], // prongs clipped out above minY, sight-pip enters minY
+        [270, ROAD_CLIP_96.maxY - 18], // sight-pip straddles maxY
+      ] as const) {
+        wgl.clear();
+        drawScorchHexerDetailOverlay(wgl, midSnap, cx, cy, 14, 0, 0, true, 1, peakMs, ROAD_CLIP_96, false);
+        expect(wgl.strokePathCount).toBe(0);
+        for (const tri of wgl.triangles) {
+          for (const x of [tri.x0, tri.x1, tri.x2]) {
+            expect(x).toBeGreaterThanOrEqual(ROAD_CLIP_96.minX - 1e-6);
+            expect(x).toBeLessThanOrEqual(ROAD_CLIP_96.maxX + 1e-6);
+          }
+          for (const y of [tri.y0, tri.y1, tri.y2]) {
+            expect(y).toBeGreaterThanOrEqual(ROAD_CLIP_96.minY - 1e-6);
+            expect(y).toBeLessThanOrEqual(ROAD_CLIP_96.maxY + 1e-6);
+          }
+        }
+        for (const rc of wgl.rects) {
+          expect(rc.x).toBeGreaterThanOrEqual(ROAD_CLIP_96.minX - 1e-6);
+          expect(rc.x + rc.w).toBeLessThanOrEqual(ROAD_CLIP_96.maxX + 1e-6);
+          expect(rc.y).toBeGreaterThanOrEqual(ROAD_CLIP_96.minY - 1e-6);
+          expect(rc.y + rc.h).toBeLessThanOrEqual(ROAD_CLIP_96.maxY + 1e-6);
+        }
+
+        c2d.clear();
+        drawScorchHexerDetailOverlay(c2d, midSnap, cx, cy, 14, 0, 0, true, 1, peakMs, ROAD_CLIP_96, false);
+        expect(c2d.strokePathCount).toBe(0);
+        expect(findConsecutiveDupFillStyles96(c2d.fillStyles)).toEqual([]);
+        for (const poly of c2d.polys) {
+          for (const [px, py] of poly.pts) {
+            expect(px).toBeGreaterThanOrEqual(ROAD_CLIP_96.minX - 1e-6);
+            expect(px).toBeLessThanOrEqual(ROAD_CLIP_96.maxX + 1e-6);
+            expect(py).toBeGreaterThanOrEqual(ROAD_CLIP_96.minY - 1e-6);
+            expect(py).toBeLessThanOrEqual(ROAD_CLIP_96.maxY + 1e-6);
+          }
+        }
+      }
+
+      // Offscreen => 0 draws
+      for (const [ox, oy] of [
+        [-100, 360],
+        [700, 360],
+        [270, -100],
+        [270, 960],
+      ] as const) {
+        wgl.clear();
+        drawScorchHexerDetailOverlay(wgl, midSnap, ox, oy, 14, 0, 0, true, 1, peakMs, ROAD_CLIP_96, false);
+        expect(wgl.triangles).toHaveLength(0);
+        expect(wgl.rects).toHaveLength(0);
+      }
+
+      // NaN / inverted clipBounds => 0 draws
+      for (const badClip of [
+        { minX: 400, maxX: 100, minY: 74, maxY: 820 },
+        { minX: 48, maxX: 492, minY: 820, maxY: 74 },
+        { minX: Number.NaN, maxX: 492, minY: 74, maxY: 820 },
+      ] as const) {
+        wgl.clear();
+        drawScorchHexerDetailOverlay(wgl, midSnap, 270, 360, 14, 0, 0, true, 1, peakMs, badClip, false);
+        expect(wgl.triangles).toHaveLength(0);
+        expect(wgl.rects).toHaveLength(0);
+      }
+    });
+
+    it('96.3: 101-step flashIntensity [0..1] strictly monotonic luminance (0 inversions across all 10 surfaces, flash-invariant 0.84 backing) & WCAG >= 3.05:1 backed contrast on Flash-OFF across all 10 surfaces', () => {
+      const snap = { kind: 'scorch-hexer', shield: 0, maxShield: 0, hp: 42, y: 360, vy: 68, stopRange: 405 } as const;
+      const wgl = new OrderWebGL96();
+
+      let prevRaw = -1;
+      let lum0 = -1;
+      let lum100 = -1;
+      const prevBackedF = TEN_COMBAT_SURFACES_96.map(() => -1);
+      const prevBacked8 = TEN_COMBAT_SURFACES_96.map(() => -1);
+      const prevUnbackedF = TEN_COMBAT_SURFACES_96.map(() => -1);
+      const prevUnbacked8 = TEN_COMBAT_SURFACES_96.map(() => -1);
+
+      for (let pct = 0; pct <= 100; pct += 1) {
+        wgl.clear();
+        drawScorchHexerDetailOverlay(
+          wgl,
+          snap,
+          270,
+          360,
+          14,
+          0,
+          0,
+          pct > 0,
+          pct / 100,
+          156.25,
+          ROAD_CLIP_96,
+          false,
+        );
+        expect(wgl.triangles).toHaveLength(31);
+        expect(findConsecutiveDupFillStyles96(wgl.fillStyles)).toEqual([]);
+
+        const darkTris = wgl.triangles.filter((t) => t.color === 0x0d1015);
+        expect(darkTris).toHaveLength(8);
+        const bkTri = darkTris[darkTris.length - 1]!;
+        // Pass-0 backing alpha 0.84 is strictly flash-invariant across all 101 steps
+        expect(bkTri.color).toBe(0x0d1015);
+        expect(bkTri.alpha).toBeCloseTo(0.84, 9);
+
+        const fgTri = wgl.triangles[wgl.triangles.length - 1]!;
+        if (pct === 0) {
+          expect(fgTri.color).toBe(SCORCH_HEXER_STEADY_HEX);
+        }
+        if (pct === 100) {
+          expect(fgTri.color).toBe(SCORCH_HEXER_FLASH_CORE_HEX);
+        }
+
+        const rawL = lumRgb96(hexToRgb96(fgTri.color));
+        if (pct === 0) lum0 = rawL;
+        if (pct === 100) lum100 = rawL;
+        if (pct > 0) {
+          expect(rawL, `raw luminance inversion at ${pct - 1}%->${pct}%`).toBeGreaterThanOrEqual(prevRaw - 1e-12);
+        }
+        prevRaw = rawL;
+
+        for (let si = 0; si < TEN_COMBAT_SURFACES_96.length; si += 1) {
+          const [sName, bgRgb] = TEN_COMBAT_SURFACES_96[si]!;
+          const bkF = blendFloat96(bkTri.color, bkTri.alpha, bgRgb);
+          const bk8 = blend8Bit96(bkTri.color, bkTri.alpha, bgRgb);
+          const fgBkF = blendFloat96(fgTri.color, fgTri.alpha, bkF);
+          const fgBk8 = blend8Bit96(fgTri.color, fgTri.alpha, bk8);
+          const fgUF = blendFloat96(fgTri.color, fgTri.alpha, bgRgb);
+          const fgU8 = blend8Bit96(fgTri.color, fgTri.alpha, bgRgb);
+
+          const lBF = lumRgb96(fgBkF);
+          const lB8 = lumRgb96(fgBk8);
+          const lUF = lumRgb96(fgUF);
+          const lU8 = lumRgb96(fgU8);
+
+          if (pct > 0) {
+            expect(lBF, `backed float inversion on ${sName} at ${pct - 1}%->${pct}%`).toBeGreaterThanOrEqual(
+              prevBackedF[si]! - 1e-12,
+            );
+            expect(lB8, `backed 8-bit inversion on ${sName} at ${pct - 1}%->${pct}%`).toBeGreaterThanOrEqual(
+              prevBacked8[si]! - 1e-12,
+            );
+            expect(lUF, `unbacked float inversion on ${sName} at ${pct - 1}%->${pct}%`).toBeGreaterThanOrEqual(
+              prevUnbackedF[si]! - 1e-12,
+            );
+            expect(lU8, `unbacked 8-bit inversion on ${sName} at ${pct - 1}%->${pct}%`).toBeGreaterThanOrEqual(
+              prevUnbacked8[si]! - 1e-12,
+            );
+          }
+          prevBackedF[si] = lBF;
+          prevBacked8[si] = lB8;
+          prevUnbackedF[si] = lUF;
+          prevUnbacked8[si] = lU8;
+
+          // WCAG >= 3.05:1 backed contrast across all 10 surfaces (including Flash-OFF 0% and all 101 steps)
+          expect(crRgb96(fgBkF, bkF), `backed float WCAG CR on ${sName} @ ${pct}%`).toBeGreaterThanOrEqual(3.05);
+          expect(crRgb96(fgBk8, bk8), `backed 8-bit WCAG CR on ${sName} @ ${pct}%`).toBeGreaterThanOrEqual(3.05);
+        }
+      }
+      expect(lum100).toBeGreaterThan(lum0);
     });
   });
 });
