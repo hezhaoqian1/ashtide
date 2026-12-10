@@ -292,7 +292,20 @@ export class MetaProgressionStore {
         return true;
       }
       if (isFutureMetaSaveRaw(targetRaw)) {
-        return !canRetryMirrorOverFutureBackup(targetRaw, rawBackup);
+        if (canRetryMirrorOverFutureBackup(targetRaw, rawBackup)) {
+          return false;
+        }
+        if (
+          !isValidChecksummedEnvelopeRaw(targetRaw) ||
+          !isValidChecksummedEnvelopeRaw(rawBackup)
+        ) {
+          return true;
+        }
+        const futureRead = readMetaSaveFutureBackupRaw(this.storage);
+        return (
+          !futureRead.ok ||
+          !canRetryMirrorOverFutureBackup(targetRaw, rawBackup, futureRead.value)
+        );
       }
       if (!isValidChecksummedEnvelopeRaw(targetRaw)) {
         return true;
