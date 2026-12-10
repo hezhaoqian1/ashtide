@@ -3240,11 +3240,22 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
           // Arc span uses 0.14*PI..0.86*PI (sin(0.14*PI) ~ 0.4258)
           expect(arcMinY - cy).toBeGreaterThan(arcInnerMinDist * 0.4);
 
-          // Collect Breachfang lunge_surge chevron triangles (rendered below the arc in chargeColor)
+          // Collect Breachfang lunge_surge chevron triangles (rendered below the arc in chargeColor + 0x0d1015 dark backing)
           // Note: lunge_surge ring sits at r + 10; chevrons sit outside the progress arc
+          const chevBackTris = s.worldGfx.ops.filter((o) => {
+            if (o.op !== 'tri' || o.x === undefined || o.y === undefined || o.color !== 0x0d1015) return false;
+            return Math.min(o.y, o.y1!, o.y2!) > fangTipY + 2;
+          });
+          expect(chevBackTris.length, `Breachfang r=${r} form=${formIndex} chevron dark backing tris`).toBe(12);
           const chevTris = s.worldGfx.ops.filter((o) => {
             if (o.op !== 'tri' || o.x === undefined || o.y === undefined) return false;
-            if (o.color === 0x0b0e14 || o.color === 0x94a3b8 || o.color === 0xfde047 || o.color === 0xd99226) {
+            if (
+              o.color === 0x0b0e14 ||
+              o.color === 0x0d1015 ||
+              o.color === 0x94a3b8 ||
+              o.color === 0xfde047 ||
+              o.color === 0xd99226
+            ) {
               return false;
             }
             // Exclude boss body / telegraph ring (radius <= r + 15) and fangs (y <= fangTipY + 2)
@@ -3255,7 +3266,10 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
           for (const tri of chevTris) {
             chev0MinY = Math.min(chev0MinY, tri.y!, tri.y1!, tri.y2!);
           }
-          // Chevron 0 MUST sit strictly below the progress arc's outer rim (zero chevron overlap)
+          for (const tri of chevBackTris) {
+            chev0MinY = Math.min(chev0MinY, tri.y!, tri.y1!, tri.y2!);
+          }
+          // Chevron 0 (including its 5.0px dark backing) MUST sit strictly below the progress arc's outer rim (zero chevron overlap)
           expect(
             chev0MinY,
             `Breachfang r=${r} form=${formIndex} chev0MinY > arcOuterMaxY`,

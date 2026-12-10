@@ -5,6 +5,7 @@ import {
   DEFAULT_ACCESSIBILITY,
   DEFAULT_DEFENSE_LINE_Y,
   PALETTE,
+  computeBossVisualRadius,
   createBulwarkAuraToneScratch,
   fillBulwarkAuraVisualTone,
   getEliteVisualMarker,
@@ -1307,6 +1308,810 @@ describe('R40-A: R43 Cat 5 WCAG 1.4.11 Contrast Backing Verification', () => {
     expect(fbSightBack, 'Canvas2D sightline emits 3.2px 0x0d1015@0.85 backing stroke').toBeDefined();
     expect(fbSightFg, 'Canvas2D sightline emits 1.5px 0x60a5fa@0.72 foreground stroke').toBeDefined();
     expect(fbSightBack!.order).toBeLessThan(fbSightFg!.order);
+
+    s.events.emit('shutdown');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// P1-3: Boss Telegraph Visual Grammar & Dark-Backed Readability Unification
+// ---------------------------------------------------------------------------
+
+const SURFACE_BULWARK_2X = 0x416674;
+const TELEGRAPH_BACKING_HEX = 0x0d1015;
+const TELEGRAPH_SURFACES = [
+  { label: '#685434-centerline', hex: SURFACE_CENTER_STRIPE },
+  { label: '#bc8025-hazard', hex: SURFACE_HAZARD_STRIPE },
+  { label: '#416674-2x-bulwark', hex: SURFACE_BULWARK_2X },
+  { label: '#25282f-asphalt', hex: 0x25282f },
+] as const;
+
+const SEVEN_FLASH_TIERS = [
+  { label: '0%', flashEnabled: false, flashIntensity: 0 },
+  { label: '1%', flashEnabled: true, flashIntensity: 0.01 },
+  { label: '5%', flashEnabled: true, flashIntensity: 0.05 },
+  { label: '25%', flashEnabled: true, flashIntensity: 0.25 },
+  { label: '50%', flashEnabled: true, flashIntensity: 0.5 },
+  { label: '75%', flashEnabled: true, flashIntensity: 0.75 },
+  { label: '100%', flashEnabled: true, flashIntensity: 1.0 },
+] as const;
+
+function lerpHexRef(c1: number, c2: number, t: number): number {
+  const k = Math.max(0, Math.min(1, t));
+  const r1 = (c1 >> 16) & 0xff;
+  const g1 = (c1 >> 8) & 0xff;
+  const b1 = c1 & 0xff;
+  const r2 = (c2 >> 16) & 0xff;
+  const g2 = (c2 >> 8) & 0xff;
+  const b2 = c2 & 0xff;
+  return (
+    (Math.round(r1 + (r2 - r1) * k) << 16) |
+    (Math.round(g1 + (g2 - g1) * k) << 8) |
+    Math.round(b1 + (b2 - b1) * k)
+  );
+}
+
+function makeBossAsherForTelegraph(overrides: Partial<Asher>): Asher {
+  return {
+    id: 5101,
+    kind: 'tidebringer-ironspine',
+    name: '铁脊执潮者',
+    archetype: 'warden',
+    x: 270,
+    y: 260,
+    vx: 0,
+    vy: 28,
+    radius: 38,
+    hp: 900,
+    maxHp: 900,
+    shield: 0,
+    maxShield: 0,
+    armor: 14,
+    hardness: 0.85,
+    speed: 28,
+    contactDamage: 34,
+    reward: 90,
+    isBoss: true,
+    entranceComplete: true,
+    formIndex: 3,
+    hitFlashMs: 0,
+    tidebringerId: 'tidebringer-ironspine',
+    escortAuraRadius: 0,
+    ...overrides,
+  };
+}
+
+describe('P1-3: Boss Telegraph Visual Grammar & Dark-Backed Readability Unification', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    const storage = new Map<string, string>();
+    vi.stubGlobal('window', {
+      devicePixelRatio: 1,
+      location: { search: '?tide=5&seed=5103' },
+      localStorage: {
+        getItem: (k: string) => storage.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          storage.set(k, v);
+        },
+        removeItem: (k: string) => {
+          storage.delete(k);
+        },
+      },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    });
+    vi.stubGlobal('document', {
+      hidden: false,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('[P1-3.1] backs all 3 lunge_surge downward chevrons with 5.0px 0x0d1015@0.86 (WebGL 0 strokePath & miter-free inset Canvas2D), smooths chargeColor by teleFlashIntensity, achieves >= 4.0:1 over #685434/#bc8025/#416674 & strict 7-tier float/8-bit monotonicity', () => {
+    const auraPhases = buildAuraPhases();
+    const { s } = createSceneHarness();
+
+    // 1. WebGL fast path across teleProgress = 0, 0.5, 1.0 and all 7 Flash tiers
+    for (const [ticksLeft, totalTicks] of [
+      [50, 50],
+      [25, 50],
+      [0, 50],
+    ] as const) {
+      const teleProgress = 1 - ticksLeft / totalTicks;
+      const expectedFlashColor = lerpHexRef(0xfb923c, 0xf87171, 0.35 + teleProgress * 0.65);
+      const prevLumByChevronSurface = new Map<string, { f: number; b8: number }>();
+
+      let color0 = 0;
+      let color1 = 0;
+      let color100 = 0;
+
+      for (const tier of SEVEN_FLASH_TIERS) {
+        s.accessibility = {
+          ...DEFAULT_ACCESSIBILITY,
+          flashEnabled: tier.flashEnabled,
+          flashIntensity: tier.flashIntensity,
+        };
+        s.visualTimeMs = 180;
+        const boss = makeBossAsherForTelegraph({
+          x: 270,
+          y: 260,
+          radius: 38,
+          formIndex: 3,
+          telegraphKind: 'lunge_surge',
+          telegraphTicksLeft: ticksLeft,
+          telegraphTotalTicks: totalTicks,
+        });
+        const r = computeBossVisualRadius(boss.radius);
+        const interruptArcR = r + 24;
+
+        const webglGfx = new RecordingGraphics();
+        s.drawAsher(webglGfx, boss, boss.x, boss.y, 1, 'elite', true);
+        expect(webglGfx.strokePathCalls, `lunge_surge prog=${teleProgress} ${tier.label}: 0 WebGL strokePath`).toBe(0);
+
+        const expectedColor =
+          tier.flashIntensity > 0 ? lerpHexRef(0xe87a3e, expectedFlashColor, tier.flashIntensity) : 0xe87a3e;
+        if (tier.flashIntensity === 0) color0 = expectedColor;
+        if (tier.flashIntensity === 0.01) color1 = expectedColor;
+        if (tier.flashIntensity === 1.0) color100 = expectedColor;
+
+        const allSegs = reconstructSegmentsFromTriangles(webglGfx.triangles);
+        const chevFgSegs = allSegs.filter(
+          (seg) =>
+            seg.color === expectedColor &&
+            Math.abs(seg.width - 2.8) < 0.15 &&
+            seg.midY >= boss.y + interruptArcR + 8,
+        );
+        expect(
+          chevFgSegs.length,
+          `lunge_surge prog=${teleProgress} ${tier.label}: 3 chevrons x 2 arms = 6 foreground segments`,
+        ).toBe(6);
+
+        // Verify paired 5.0px 0x0d1015@0.86 backing painted strictly BEFORE both foreground arms of every chevron
+        for (let c = 0; c < 3; c += 1) {
+          const cyChev = boss.y + interruptArcR + 18 + c * 18;
+          const armFgs = chevFgSegs.filter((seg) => Math.abs(seg.midY - (cyChev - 2)) < 2.0);
+          expect(armFgs.length, `prog=${teleProgress} ${tier.label} chevron ${c}: 2 fg arms`).toBe(2);
+          const armBks = armFgs.map((fg) => findMatchingBackingSegment(allSegs, fg, TELEGRAPH_BACKING_HEX, 2.2));
+          for (const bk of armBks) {
+            expect(bk, `prog=${teleProgress} ${tier.label} chevron ${c}: missing 5.0px 0x0d1015 backing`).not.toBeNull();
+            expect(bk!.width).toBeCloseTo(5.0, 2);
+            expect(bk!.alpha).toBeCloseTo(0.86, 4);
+          }
+          // Both backing arms must paint before BOTH foreground arms (zero apex self-occlusion)
+          const maxBackOrder = Math.max(armBks[0]!.lastOrder, armBks[1]!.lastOrder);
+          const minFgOrder = Math.min(armFgs[0]!.firstOrder, armFgs[1]!.firstOrder);
+          expect(maxBackOrder, `chevron ${c}: both backing arms precede both fg arms`).toBeLessThan(minFgOrder);
+
+          const fg = armFgs[0]!;
+          const bk = armBks[0]!;
+
+          // WCAG CR >= 4.0:1 (float & 8-bit) over #685434, #bc8025, #416674, #25282f + 7-tier monotonicity
+          for (const surf of TELEGRAPH_SURFACES) {
+            const m = computeBackedMetricsOverSurface(fg.color, fg.alpha, bk.color, bk.alpha, surf.hex);
+            expect(
+              m.fgVsBackFloat,
+              `lunge c=${c} prog=${teleProgress} ${tier.label} ${surf.label} float CR=${m.fgVsBackFloat.toFixed(3)} >= 4.0`,
+            ).toBeGreaterThanOrEqual(4.0);
+            expect(
+              m.fgVsBack8Bit,
+              `lunge c=${c} prog=${teleProgress} ${tier.label} ${surf.label} 8-bit CR=${m.fgVsBack8Bit.toFixed(3)} >= 4.0`,
+            ).toBeGreaterThanOrEqual(4.0);
+            if (surf.hex === SURFACE_HAZARD_STRIPE) {
+              expect(m.backVsBgFloat).toBeGreaterThanOrEqual(4.5);
+              expect(m.backVsBg8Bit).toBeGreaterThanOrEqual(4.5);
+            }
+            const key = `${c}:${surf.label}`;
+            const prev = prevLumByChevronSurface.get(key);
+            if (prev !== undefined) {
+              expect(
+                m.fgLumFloat,
+                `lunge c=${c} prog=${teleProgress} ${surf.label} float lum monotonic at ${tier.label}`,
+              ).toBeGreaterThanOrEqual(prev.f - 1e-9);
+              expect(
+                m.fgLum8Bit,
+                `lunge c=${c} prog=${teleProgress} ${surf.label} 8-bit lum monotonic at ${tier.label}`,
+              ).toBeGreaterThanOrEqual(prev.b8 - 1e-9);
+            }
+            prevLumByChevronSurface.set(key, { f: m.fgLumFloat, b8: m.fgLum8Bit });
+          }
+
+          // Bare + 1x/2x Bulwark aura matrix check
+          const auraRes = computeStrokeCrOverAuraMatrix(
+            fg.color,
+            fg.alpha,
+            { color: bk.color, alpha: bk.alpha },
+            auraPhases,
+          );
+          expect(auraRes.minFloat).toBeGreaterThanOrEqual(4.0);
+          expect(auraRes.min8Bit).toBeGreaterThanOrEqual(4.0);
+        }
+      }
+
+      // Smooth interpolation check: 1% color sits strictly near 0% (0xe87a3e), NOT jumping to 100% flash color
+      expect(color0).toBe(0xe87a3e);
+      expect(color100).toBe(expectedFlashColor);
+      const rDiff01 = Math.abs(((color1 >> 16) & 0xff) - ((color0 >> 16) & 0xff));
+      const gDiff01 = Math.abs(((color1 >> 8) & 0xff) - ((color0 >> 8) & 0xff));
+      const bDiff01 = Math.abs((color1 & 0xff) - (color0 & 0xff));
+      expect(rDiff01).toBeLessThanOrEqual(2);
+      expect(gDiff01).toBeLessThanOrEqual(2);
+      expect(bDiff01).toBeLessThanOrEqual(2);
+    }
+
+    // 2. Flash-OFF strictly time-invariant across visualTimeMs
+    s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: false, flashIntensity: 0 };
+    const offSnapshots: Array<{ color: number; alpha: number }> = [];
+    for (const tMs of [0, 140, 273, 546]) {
+      s.visualTimeMs = tMs;
+      const g = new RecordingGraphics();
+      const b = makeBossAsherForTelegraph({
+        telegraphKind: 'lunge_surge',
+        telegraphTicksLeft: 25,
+        telegraphTotalTicks: 50,
+      });
+      s.drawAsher(g, b, b.x, b.y, 1, 'elite', true);
+      const seg = reconstructSegmentsFromTriangles(g.triangles).find(
+        (segItem) => segItem.color === 0xe87a3e && Math.abs(segItem.width - 2.8) < 0.15,
+      );
+      expect(seg).toBeDefined();
+      offSnapshots.push({ color: seg!.color, alpha: seg!.alpha });
+    }
+    for (let i = 1; i < offSnapshots.length; i += 1) {
+      expect(offSnapshots[i]!.color).toBe(offSnapshots[0]!.color);
+      expect(offSnapshots[i]!.alpha).toBe(offSnapshots[0]!.alpha);
+    }
+
+    // 3. Canvas2D fallback: separate 2-point miter-free segments, backing before foreground, inset clip by 2.5px, zero overhang
+    s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1.0 };
+    const c2dMid = createCanvas2DFallbackGraphics();
+    const midBoss = makeBossAsherForTelegraph({
+      x: 270,
+      y: 260,
+      telegraphKind: 'lunge_surge',
+      telegraphTicksLeft: 25,
+      telegraphTotalTicks: 50,
+    });
+    s.drawAsher(c2dMid, midBoss, 270, 260, 1, 'elite', true);
+    const midBackStrokes = c2dMid.strokes.filter(
+      (st) => st.color === TELEGRAPH_BACKING_HEX && Math.abs(st.width - 5.0) < 0.05 && Math.abs(st.alpha - 0.86) < 1e-4,
+    );
+    const midFgStrokes = c2dMid.strokes.filter(
+      (st) => Math.abs(st.width - 2.8) < 0.05 && st.color !== TELEGRAPH_BACKING_HEX,
+    );
+    expect(midBackStrokes.length, 'Canvas2D mid-road emits 6 miter-free 5.0px backing arms').toBe(6);
+    expect(midFgStrokes.length, 'Canvas2D mid-road emits 6 miter-free 2.8px foreground arms').toBe(6);
+    for (const st of [...midBackStrokes, ...midFgStrokes]) {
+      expect(st.points.length, 'Canvas2D chevron arm must be a 2-point miter-free segment').toBe(2);
+    }
+    for (let c = 0; c < 3; c += 1) {
+      const b0 = midBackStrokes[c * 2]!;
+      const b1 = midBackStrokes[c * 2 + 1]!;
+      const f0 = midFgStrokes[c * 2]!;
+      const f1 = midFgStrokes[c * 2 + 1]!;
+      expect(Math.max(b0.order, b1.order), `Canvas2D chevron ${c}: both backing arms precede both fg arms`).toBeLessThan(
+        Math.min(f0.order, f1.order),
+      );
+    }
+
+    // Wall-hugging & defense-line stress: strict inset clip [ROAD_LEFT+2.5, ROAD_RIGHT-2.5] x [TOP_ENGAGE_Y+2.5, DEFENSE_LINE_Y-2.5]
+    // Note: y=720 places chevron c=1 at topY=810..tipY=822, directly exercising Liang-Barsky bottom-edge clipping at DEFENSE_LINE_Y-2.5=817.5
+    for (const pos of [
+      { label: 'left-wall', x: ROAD_LEFT + 12, y: 260 },
+      { label: 'right-wall', x: ROAD_RIGHT - 12, y: 260 },
+      { label: 'near-defense-line', x: 270, y: 720 },
+    ] as const) {
+      const c2dClip = createCanvas2DFallbackGraphics();
+      const wallBoss = makeBossAsherForTelegraph({
+        x: pos.x,
+        y: pos.y,
+        telegraphKind: 'lunge_surge',
+        telegraphTicksLeft: 25,
+        telegraphTotalTicks: 50,
+      });
+      s.drawAsher(c2dClip, wallBoss, pos.x, pos.y, 1, 'elite', true);
+      const bkArms = c2dClip.strokes.filter(
+        (st) => st.color === TELEGRAPH_BACKING_HEX && Math.abs(st.width - 5.0) < 0.05 && Math.abs(st.alpha - 0.86) < 1e-4,
+      );
+      const fgArms = c2dClip.strokes.filter(
+        (st) => Math.abs(st.width - 2.8) < 0.05 && st.color !== TELEGRAPH_BACKING_HEX,
+      );
+      expect(bkArms.length, `Canvas2D ${pos.label}: clipped backing arms > 0`).toBeGreaterThan(0);
+      expect(fgArms.length, `Canvas2D ${pos.label}: foreground arm count matches backing (zero unbacked overhang)`).toBe(
+        bkArms.length,
+      );
+      for (let i = 0; i < fgArms.length; i += 1) {
+        const bk = bkArms[i]!;
+        const fg = fgArms[i]!;
+        expect(bk.points.length).toBe(2);
+        expect(fg.points.length).toBe(2);
+        expect(bk.order).toBeLessThan(fg.order);
+        for (let p = 0; p < 2; p += 1) {
+          // Exact endpoint parity between backing & foreground (zero unbacked overhang)
+          expect(fg.points[p]![0]).toBeCloseTo(bk.points[p]![0], 5);
+          expect(fg.points[p]![1]).toBeCloseTo(bk.points[p]![1], 5);
+          // Inset by backingHalfW = 2.5 so even the 5.0px backing stroke never exits WORLD_HIGHWAY_CLIP_BOUNDS
+          expect(bk.points[p]![0]).toBeGreaterThanOrEqual(ROAD_LEFT + 2.5 - 1e-4);
+          expect(bk.points[p]![0]).toBeLessThanOrEqual(ROAD_RIGHT - 2.5 + 1e-4);
+          expect(bk.points[p]![1]).toBeGreaterThanOrEqual(TOP_ENGAGE_Y + 2.5 - 1e-4);
+          expect(bk.points[p]![1]).toBeLessThanOrEqual(DEFENSE_LINE_Y - 2.5 + 1e-4);
+        }
+      }
+      if (pos.label === 'near-defense-line') {
+        const maxClampedY = Math.max(...bkArms.flatMap((arm) => arm.points.map((pt) => pt[1])));
+        expect(maxClampedY, 'Canvas2D near-defense-line must directly hit bottom Liang-Barsky clip at DEFENSE_LINE_Y - 2.5').toBeCloseTo(
+          DEFENSE_LINE_Y - 2.5,
+          3,
+        );
+      }
+    }
+
+    // Non-finite lungeDefY boundary guard in Canvas2D Liang-Barsky clip (must skip cleanly instead of emitting NaN strokes)
+    const mutableWorld = s.sim.world as { defenseLineY: number };
+    const origDefenseLineY = mutableWorld.defenseLineY;
+    const c2dNan = createCanvas2DFallbackGraphics();
+    try {
+      mutableWorld.defenseLineY = Number.NaN;
+      s.drawAsher(c2dNan, midBoss, 270, 260, 1, 'elite', true);
+    } finally {
+      mutableWorld.defenseLineY = origDefenseLineY;
+    }
+    const nanChevArms = c2dNan.strokes.filter(
+      (st) => (Math.abs(st.width - 5.0) < 0.05 && st.color === TELEGRAPH_BACKING_HEX) || Math.abs(st.width - 2.8) < 0.05,
+    );
+    expect(nanChevArms.length, 'Non-finite defenseLineY must not emit Canvas2D chevron strokes').toBe(0);
+
+    s.events.emit('shutdown');
+  });
+
+  it('[P1-3.2] backs ranged_barrage defense-line lock-on crossbars with +2.2px 0x0d1015@0.86 before both H & V segments (WebGL 0 strokePath & Canvas2D clipped <= y=820), CR >= 4.0:1 over #bc8025/#685434/#416674 & strict 7-tier monotonicity', () => {
+    const auraPhases = buildAuraPhases();
+    const { s } = createSceneHarness();
+
+    const pulseTimesMs = [
+      (Math.PI * 1.5) / 0.0115, // trough (phase=0)
+      (Math.PI * 0.5) / 0.0115, // peak (phase=1)
+    ] as const;
+
+    for (const [ticksLeft, totalTicks] of [
+      [50, 50],
+      [25, 50],
+      [0, 50],
+    ] as const) {
+      for (const visualTimeMs of pulseTimesMs) {
+        const prevLumBySurface = new Map<string, { f: number; b8: number }>();
+
+        for (const tier of SEVEN_FLASH_TIERS) {
+          s.accessibility = {
+            ...DEFAULT_ACCESSIBILITY,
+            flashEnabled: tier.flashEnabled,
+            flashIntensity: tier.flashIntensity,
+          };
+          s.visualTimeMs = visualTimeMs;
+
+          const veil = makeBossAsherForTelegraph({
+            id: 5201,
+            kind: 'tidebringer-veilcaster',
+            name: '灰幕铸潮者',
+            tidebringerId: 'tidebringer-veilcaster',
+            formIndex: 2,
+            x: 270,
+            y: 260,
+            radius: 40,
+            telegraphKind: 'ranged_barrage',
+            telegraphTicksLeft: ticksLeft,
+            telegraphTotalTicks: totalTicks,
+          });
+
+          const webglGfx = new RecordingGraphics();
+          s.drawAsher(webglGfx, veil, 270, 260, 1, 'elite', true);
+          expect(webglGfx.strokePathCalls, `ranged_barrage ${tier.label}: 0 WebGL strokePath`).toBe(0);
+
+          const allSegs = reconstructSegmentsFromTriangles(webglGfx.triangles);
+          const horizFgs = allSegs.filter(
+            (seg) =>
+              seg.color !== TELEGRAPH_BACKING_HEX &&
+              seg.color !== 0x0b0e14 &&
+              Math.abs(seg.width - 2.6) < 0.15 &&
+              Math.abs(seg.midY - (DEFENSE_LINE_Y - 2.4)) < 0.5,
+          );
+          const vertFgs = allSegs.filter(
+            (seg) =>
+              seg.color !== TELEGRAPH_BACKING_HEX &&
+              seg.color !== 0x0b0e14 &&
+              Math.abs(seg.width - 2.2) < 0.15 &&
+              Math.abs(seg.midY - (DEFENSE_LINE_Y - 6)) < 0.5,
+          );
+          expect(horizFgs.length, `ranged_barrage ${tier.label}: 3 horizontal lock-on bars`).toBe(3);
+          expect(vertFgs.length, `ranged_barrage ${tier.label}: 3 vertical lock-on bars`).toBe(3);
+
+          // Every crossbar H & V foreground bar has matching +2.2px 0x0d1015@0.86 backing painted before BOTH foreground bars
+          for (let i = 0; i < 3; i += 1) {
+            const hFg = horizFgs[i]!;
+            const vFg = vertFgs[i]!;
+            const hBk = findMatchingBackingSegment(allSegs, hFg, TELEGRAPH_BACKING_HEX, 2.2);
+            const vBk = findMatchingBackingSegment(allSegs, vFg, TELEGRAPH_BACKING_HEX, 2.2);
+            expect(hBk, `barrage ${i} horizontal 4.8px backing`).not.toBeNull();
+            expect(vBk, `barrage ${i} vertical 4.4px backing`).not.toBeNull();
+            expect(hBk!.alpha).toBeCloseTo(0.86, 4);
+            expect(vBk!.alpha).toBeCloseTo(0.86, 4);
+            expect(Math.max(hBk!.lastOrder, vBk!.lastOrder)).toBeLessThan(Math.min(hFg.firstOrder, vFg.firstOrder));
+          }
+
+          // Strict highway clip: zero bleed past DEFENSE_LINE_Y = 820 on all backing & foreground crossbar tris
+          const crossbarTris = webglGfx.triangles.filter(
+            (t) => Math.max(t.y0, t.y1, t.y2) >= DEFENSE_LINE_Y - 13,
+          );
+          expect(crossbarTris.length).toBeGreaterThanOrEqual(24);
+          for (const tri of crossbarTris) {
+            for (const vy of [tri.y0, tri.y1, tri.y2]) {
+              expect(vy).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
+              expect(vy).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+            }
+            for (const vx of [tri.x0, tri.x1, tri.x2]) {
+              expect(vx).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+              expect(vx).toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+            }
+          }
+
+          // WCAG CR >= 4.0:1 (float & 8-bit) over #bc8025, #685434, #416674, #25282f + 7-tier monotonicity
+          const fgSample = horizFgs[0]!;
+          for (const surf of TELEGRAPH_SURFACES) {
+            const m = computeBackedMetricsOverSurface(
+              fgSample.color,
+              fgSample.alpha,
+              TELEGRAPH_BACKING_HEX,
+              0.86,
+              surf.hex,
+            );
+            expect(
+              m.fgVsBackFloat,
+              `barrage ${tier.label} ${surf.label} float CR=${m.fgVsBackFloat.toFixed(3)} >= 4.0`,
+            ).toBeGreaterThanOrEqual(4.0);
+            expect(
+              m.fgVsBack8Bit,
+              `barrage ${tier.label} ${surf.label} 8-bit CR=${m.fgVsBack8Bit.toFixed(3)} >= 4.0`,
+            ).toBeGreaterThanOrEqual(4.0);
+            if (surf.hex === SURFACE_HAZARD_STRIPE) {
+              expect(m.backVsBgFloat).toBeGreaterThanOrEqual(4.5);
+              expect(m.backVsBg8Bit).toBeGreaterThanOrEqual(4.5);
+            }
+            const prev = prevLumBySurface.get(surf.label);
+            if (prev !== undefined) {
+              expect(m.fgLumFloat).toBeGreaterThanOrEqual(prev.f - 1e-9);
+              expect(m.fgLum8Bit).toBeGreaterThanOrEqual(prev.b8 - 1e-9);
+            }
+            prevLumBySurface.set(surf.label, { f: m.fgLumFloat, b8: m.fgLum8Bit });
+          }
+
+          const auraRes = computeStrokeCrOverAuraMatrix(
+            fgSample.color,
+            fgSample.alpha,
+            { color: TELEGRAPH_BACKING_HEX, alpha: 0.86 },
+            auraPhases,
+          );
+          expect(auraRes.minFloat).toBeGreaterThanOrEqual(4.0);
+          expect(auraRes.min8Bit).toBeGreaterThanOrEqual(4.0);
+        }
+      }
+    }
+
+    // Flash-OFF strictly time-invariant
+    s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: false, flashIntensity: 0 };
+    const offBarrageSamples: Array<{ color: number; alpha: number }> = [];
+    for (const tMs of [0, 150, 320]) {
+      s.visualTimeMs = tMs;
+      const g = new RecordingGraphics();
+      const veil = makeBossAsherForTelegraph({
+        kind: 'tidebringer-veilcaster',
+        tidebringerId: 'tidebringer-veilcaster',
+        formIndex: 2,
+        telegraphKind: 'ranged_barrage',
+        telegraphTicksLeft: 25,
+        telegraphTotalTicks: 50,
+      });
+      s.drawAsher(g, veil, 270, 260, 1, 'elite', true);
+      const seg = reconstructSegmentsFromTriangles(g.triangles).find(
+        (segItem) => segItem.color === 0xd99226 && Math.abs(segItem.width - 2.6) < 0.15,
+      );
+      expect(seg).toBeDefined();
+      offBarrageSamples.push({ color: seg!.color, alpha: seg!.alpha });
+    }
+    for (let i = 1; i < offBarrageSamples.length; i += 1) {
+      expect(offBarrageSamples[i]!.color).toBe(offBarrageSamples[0]!.color);
+      expect(offBarrageSamples[i]!.alpha).toBe(offBarrageSamples[0]!.alpha);
+    }
+
+    // Canvas2D fallback parity: clipped backing quads strictly before foreground quads, zero bleed past y=820
+    s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: false, flashIntensity: 0 };
+    const c2dGfx = createCanvas2DFallbackGraphics();
+    const veilC2d = makeBossAsherForTelegraph({
+      kind: 'tidebringer-veilcaster',
+      tidebringerId: 'tidebringer-veilcaster',
+      formIndex: 2,
+      telegraphKind: 'ranged_barrage',
+      telegraphTicksLeft: 25,
+      telegraphTotalTicks: 50,
+    });
+    s.drawAsher(c2dGfx, veilC2d, 270, 260, 1, 'elite', true);
+    const crossbarFills = c2dGfx.fills.filter((f) =>
+      f.points.every((pt) => pt[1] >= DEFENSE_LINE_Y - 13 && pt[1] <= DEFENSE_LINE_Y + 1e-4),
+    );
+    const c2dBk = crossbarFills.filter(
+      (f) => f.color === TELEGRAPH_BACKING_HEX && Math.abs(f.alpha - 0.86) < 1e-4,
+    );
+    const c2dFg = crossbarFills.filter((f) => f.color === 0xd99226);
+    expect(c2dBk.length, 'Canvas2D emits 6 clipped dark backing crossbar quads (3 H + 3 V)').toBe(6);
+    expect(c2dFg.length, 'Canvas2D emits 6 clipped amber foreground crossbar quads (3 H + 3 V)').toBe(6);
+    for (let i = 0; i < 3; i += 1) {
+      expect(Math.max(c2dBk[i * 2]!.order, c2dBk[i * 2 + 1]!.order)).toBeLessThan(
+        Math.min(c2dFg[i * 2]!.order, c2dFg[i * 2 + 1]!.order),
+      );
+    }
+    for (const fill of [...c2dBk, ...c2dFg]) {
+      for (const pt of fill.points) {
+        expect(pt[0]).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+        expect(pt[0]).toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+        expect(pt[1]).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
+        expect(pt[1]).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+      }
+    }
+
+    s.events.emit('shutdown');
+  });
+
+  it('[P1-3.3] backs heat_flare shrinking convergence ring with 4.8px 0x0d1015@0.86 before 2.5px warnColor ring (WebGL 0 strokePath & Canvas2D highway-clipped), CR >= 4.0:1 over #685434/#bc8025/#416674 & strict 7-tier float/8-bit monotonicity', () => {
+    const auraPhases = buildAuraPhases();
+    const { s } = createSceneHarness();
+    s.sim.turret.heat = 0; // Keep overheat danger ring quiet so we isolate the shrinking convergence ring
+
+    const pulseTimesMs = [
+      (Math.PI * 1.5) / 0.0115, // trough (phase=0)
+      0, // midpoint (phase=0.5)
+      (Math.PI * 0.5) / 0.0115, // peak (phase=1)
+    ] as const;
+
+    for (const [ticksLeft, totalTicks] of [
+      [54, 54],
+      [27, 54],
+      [0, 54],
+    ] as const) {
+      const teleProgress = 1 - ticksLeft / totalTicks;
+      for (const visualTimeMs of pulseTimesMs) {
+        const prevLumBySurface = new Map<string, { f: number; b8: number }>();
+
+        for (const tier of SEVEN_FLASH_TIERS) {
+          s.accessibility = {
+            ...DEFAULT_ACCESSIBILITY,
+            flashEnabled: tier.flashEnabled,
+            flashIntensity: tier.flashIntensity,
+          };
+          s.visualTimeMs = visualTimeMs;
+
+          const boss = makeBossAsherForTelegraph({
+            id: 5301,
+            formIndex: 2,
+            x: 270,
+            y: 340,
+            radius: 38,
+            telegraphKind: 'heat_flare',
+            telegraphTicksLeft: ticksLeft,
+            telegraphTotalTicks: totalTicks,
+          });
+          const r = computeBossVisualRadius(boss.radius);
+          const expectedRingR = r + 12 + (1 - teleProgress) * 18;
+
+          const webglGfx = new RecordingGraphics();
+          s.drawAsher(webglGfx, boss, boss.x, boss.y, 1, 'elite', true);
+          expect(webglGfx.strokePathCalls, `heat_flare prog=${teleProgress} ${tier.label}: 0 WebGL strokePath`).toBe(0);
+
+          const expectedPhase = 0.5 + 0.5 * Math.sin(visualTimeMs * 0.0115);
+          const expectedPulse = tier.flashIntensity > 0 ? expectedPhase * tier.flashIntensity : 0;
+          const expectedWarnColor = lerpHexRef(
+            0xf5a224,
+            0xfde047,
+            Math.max(0, Math.min(1, teleProgress * 0.3 + expectedPulse * 0.65)),
+          );
+          const expectedRingAlpha = Math.max(
+            0.7,
+            Math.min(0.96, 0.7 + teleProgress * 0.16 + tier.flashIntensity * (0.05 + 0.05 * expectedPhase)),
+          );
+
+          // Isolate shrinking ring backing (0x0d1015 @ 0.86, 40 tris at ringR) and compute exact stride-shifted ring center
+          const ringBackTris = webglGfx.triangles.filter((t) => {
+            if (t.color !== TELEGRAPH_BACKING_HEX || Math.abs(t.alpha - 0.86) > 1e-4) return false;
+            const d = Math.hypot((t.x0 + t.x1 + t.x2) / 3 - boss.x, (t.y0 + t.y1 + t.y2) / 3 - boss.y);
+            return Math.abs(d - expectedRingR) <= 4.0;
+          });
+          expect(ringBackTris.length, `heat_flare prog=${teleProgress} ${tier.label}: 40 backing ring tris`).toBe(40);
+
+          let ringSumX = 0;
+          let ringSumY = 0;
+          for (const t of ringBackTris) {
+            ringSumX += t.x0 + t.x1 + t.x2;
+            ringSumY += t.y0 + t.y1 + t.y2;
+          }
+          const ringCx = ringSumX / (ringBackTris.length * 3);
+          const ringCy = ringSumY / (ringBackTris.length * 3);
+
+          const ringFgTris = webglGfx.triangles.filter((t) => {
+            if (t.color !== expectedWarnColor || Math.abs(t.alpha - expectedRingAlpha) > 1e-4) return false;
+            const d = Math.hypot((t.x0 + t.x1 + t.x2) / 3 - ringCx, (t.y0 + t.y1 + t.y2) / 3 - ringCy);
+            return Math.abs(d - expectedRingR) <= 1.6;
+          });
+          expect(ringFgTris.length, `heat_flare prog=${teleProgress} ${tier.label}: 40 foreground ring tris`).toBe(40);
+
+          // Exact radial thickness check: 4.8px backing vs 2.5px foreground around rendered ring center
+          const measureRingWidth = (tris: readonly RecordedTri[]): number => {
+            let minR = Number.POSITIVE_INFINITY;
+            let maxR = Number.NEGATIVE_INFINITY;
+            for (const t of tris) {
+              for (const [vx, vy] of [
+                [t.x0, t.y0],
+                [t.x1, t.y1],
+                [t.x2, t.y2],
+              ] as const) {
+                const d = Math.hypot(vx - ringCx, vy - ringCy);
+                if (d < minR) minR = d;
+                if (d > maxR) maxR = d;
+              }
+            }
+            return maxR - minR;
+          };
+          expect(measureRingWidth(ringBackTris)).toBeCloseTo(4.8, 2);
+          expect(measureRingWidth(ringFgTris)).toBeCloseTo(2.5, 2);
+
+          // Strict draw order: ALL 40 backing ring tris paint strictly BEFORE ALL 40 foreground ring tris
+          const maxBackOrder = Math.max(...ringBackTris.map((t) => t.order));
+          const minFgOrder = Math.min(...ringFgTris.map((t) => t.order));
+          expect(maxBackOrder, 'heat_flare ring backing painted strictly before foreground ring').toBeLessThan(minFgOrder);
+
+          const fgSample = ringFgTris[0]!;
+          const bkSample = ringBackTris[0]!;
+          for (const surf of TELEGRAPH_SURFACES) {
+            const m = computeBackedMetricsOverSurface(
+              fgSample.color,
+              fgSample.alpha,
+              bkSample.color,
+              bkSample.alpha,
+              surf.hex,
+            );
+            expect(
+              m.fgVsBackFloat,
+              `heat_flare prog=${teleProgress} ${tier.label} ${surf.label} float CR=${m.fgVsBackFloat.toFixed(3)} >= 4.0`,
+            ).toBeGreaterThanOrEqual(4.0);
+            expect(
+              m.fgVsBack8Bit,
+              `heat_flare prog=${teleProgress} ${tier.label} ${surf.label} 8-bit CR=${m.fgVsBack8Bit.toFixed(3)} >= 4.0`,
+            ).toBeGreaterThanOrEqual(4.0);
+            if (surf.hex === SURFACE_HAZARD_STRIPE) {
+              expect(m.backVsBgFloat).toBeGreaterThanOrEqual(4.5);
+              expect(m.backVsBg8Bit).toBeGreaterThanOrEqual(4.5);
+            }
+            const prev = prevLumBySurface.get(surf.label);
+            if (prev !== undefined) {
+              expect(
+                m.fgLumFloat,
+                `heat_flare prog=${teleProgress} ${surf.label} float lum monotonic at ${tier.label}`,
+              ).toBeGreaterThanOrEqual(prev.f - 1e-9);
+              expect(
+                m.fgLum8Bit,
+                `heat_flare prog=${teleProgress} ${surf.label} 8-bit lum monotonic at ${tier.label}`,
+              ).toBeGreaterThanOrEqual(prev.b8 - 1e-9);
+            }
+            prevLumBySurface.set(surf.label, { f: m.fgLumFloat, b8: m.fgLum8Bit });
+          }
+
+          const auraRes = computeStrokeCrOverAuraMatrix(
+            fgSample.color,
+            fgSample.alpha,
+            { color: bkSample.color, alpha: bkSample.alpha },
+            auraPhases,
+          );
+          expect(auraRes.minFloat).toBeGreaterThanOrEqual(4.0);
+          expect(auraRes.min8Bit).toBeGreaterThanOrEqual(4.0);
+        }
+      }
+    }
+
+    // Flash-OFF strictly time-invariant across trough / mid / peak
+    s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: false, flashIntensity: 0 };
+    const offRingSamples: Array<{ color: number; alpha: number }> = [];
+    for (const tMs of pulseTimesMs) {
+      s.visualTimeMs = tMs;
+      const g = new RecordingGraphics();
+      const b = makeBossAsherForTelegraph({
+        formIndex: 2,
+        x: 270,
+        y: 340,
+        telegraphKind: 'heat_flare',
+        telegraphTicksLeft: 54,
+        telegraphTotalTicks: 54,
+      });
+      const r = computeBossVisualRadius(b.radius);
+      const ringR = r + 30;
+      s.drawAsher(g, b, 270, 340, 1, 'elite', true);
+      const fgTri = g.triangles.find((t) => {
+        if (t.color === TELEGRAPH_BACKING_HEX) return false;
+        const d = Math.hypot((t.x0 + t.x1 + t.x2) / 3 - 270, (t.y0 + t.y1 + t.y2) / 3 - 340);
+        return Math.abs(d - ringR) <= 2.5;
+      });
+      expect(fgTri).toBeDefined();
+      offRingSamples.push({ color: fgTri!.color, alpha: fgTri!.alpha });
+    }
+    for (let i = 1; i < offRingSamples.length; i += 1) {
+      expect(offRingSamples[i]!.color).toBe(offRingSamples[0]!.color);
+      expect(offRingSamples[i]!.alpha).toBe(offRingSamples[0]!.alpha);
+    }
+
+    // Highway clip verification (WebGL & Canvas2D) near defense line (y=780) and mid-road Canvas2D unclipped draw order
+    s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: false, flashIntensity: 0 };
+    const nearWallBoss = makeBossAsherForTelegraph({
+      formIndex: 2,
+      x: 270,
+      y: 780,
+      telegraphKind: 'heat_flare',
+      telegraphTicksLeft: 48,
+      telegraphTotalTicks: 54,
+    });
+    const wgClip = new RecordingGraphics();
+    s.drawAsher(wgClip, nearWallBoss, 270, 780, 1, 'elite', true);
+    expect(wgClip.strokePathCalls).toBe(0);
+    const wgClipBacks = wgClip.triangles.filter(
+      (t) => t.color === TELEGRAPH_BACKING_HEX && Math.abs(t.alpha - 0.86) < 1e-4,
+    );
+    expect(wgClipBacks.length).toBeGreaterThan(10);
+    for (const t of wgClipBacks) {
+      for (const vx of [t.x0, t.x1, t.x2]) {
+        expect(vx).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+        expect(vx).toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+      }
+      for (const vy of [t.y0, t.y1, t.y2]) {
+        expect(vy).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
+        expect(vy).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+      }
+    }
+
+    // Canvas2D clipped (near wall y=780)
+    const c2dClip = createCanvas2DFallbackGraphics();
+    s.drawAsher(c2dClip, nearWallBoss, 270, 780, 1, 'elite', true);
+    const c2dClipBacks = c2dClip.fills.filter(
+      (f) => f.color === TELEGRAPH_BACKING_HEX && Math.abs(f.alpha - 0.86) < 1e-4,
+    );
+    expect(c2dClipBacks.length).toBeGreaterThan(6);
+    for (const f of c2dClipBacks) {
+      for (const pt of f.points) {
+        expect(pt[0]).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+        expect(pt[0]).toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+        expect(pt[1]).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
+        expect(pt[1]).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+      }
+    }
+
+    // Canvas2D unclipped (mid-road y=340): 4.8px 0x0d1015@0.86 stroke precedes 2.5px warnColor stroke
+    const c2dMid = createCanvas2DFallbackGraphics();
+    const midFlareBoss = makeBossAsherForTelegraph({
+      formIndex: 2,
+      x: 270,
+      y: 340,
+      telegraphKind: 'heat_flare',
+      telegraphTicksLeft: 48,
+      telegraphTotalTicks: 54,
+    });
+    s.drawAsher(c2dMid, midFlareBoss, 270, 340, 1, 'elite', true);
+    const midExpectedWarn = lerpHexRef(0xf5a224, 0xfde047, (1 - 48 / 54) * 0.3);
+    const c2dRingBack = c2dMid.strokes.find(
+      (st) => st.color === TELEGRAPH_BACKING_HEX && Math.abs(st.width - 4.8) < 0.05 && Math.abs(st.alpha - 0.86) < 1e-4,
+    );
+    const c2dRingFg = c2dMid.strokes.find(
+      (st) => st.color === midExpectedWarn && Math.abs(st.width - 2.5) < 0.05,
+    );
+    expect(c2dRingBack, 'Canvas2D unclipped heat_flare ring emits 4.8px 0x0d1015@0.86 backing stroke').toBeDefined();
+    expect(c2dRingFg, 'Canvas2D unclipped heat_flare ring emits 2.5px foreground stroke').toBeDefined();
+    expect(c2dRingBack!.order).toBeLessThan(c2dRingFg!.order);
 
     s.events.emit('shutdown');
   });

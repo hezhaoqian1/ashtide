@@ -22010,22 +22010,35 @@ export class AshtideScene extends Phaser.Scene {
         // Breachfang interrupt progress arc clears Form 1/3 molten pincer fang tips (polar dist <= 1.461*r) & chevrons clear outer rim
         const interruptArcR = isBreachfang ? Math.max(r + 24, Math.ceil(r * 1.48 + 7)) : r + 24;
         if (teleKind === 'heat_flare') {
-          // Lerp amber toward brighter warm gold (#fde047) so lum(0%) <= lum(50%) <= lum(100%) and CR >= 3.39:1 across all phases & angles
+          // Lerp warm golden-amber (#f5a224, B>=bk8.B on all highway surfaces) toward bright gold (#fde047)
+          // with 4.8px 0x0d1015@0.86 dark backing so backed CR >= 4.50:1 over #685434/#bc8025/#416674 and strict 7-tier float & 8-bit monotonicity
           const warnColor = lerpColor(
-            0xf59e0b,
+            0xf5a224,
             0xfde047,
             clamp(teleProgress * 0.3 + telePulse * 0.65, 0, 1),
           );
           const ringR = r + 12 + (1 - teleProgress) * 18;
           const ringAlpha = clamp(
-            0.6 + teleProgress * 0.24 + teleFlashIntensity * (0.06 + 0.06 * telePhase),
-            0.6,
+            0.7 + teleProgress * 0.16 + teleFlashIntensity * (0.05 + 0.05 * telePhase),
+            0.7,
             0.96,
           );
+          const ringBackAlpha = 0.86;
           const arcAlpha = clamp(
             0.84 + teleFlashIntensity * (0.06 + 0.06 * telePhase),
             0.84,
             0.98,
+          );
+          drawPrecomputedRingFast(
+            g,
+            cx,
+            cy,
+            ringR,
+            20,
+            4.8,
+            0x0d1015,
+            ringBackAlpha,
+            WORLD_HIGHWAY_CLIP_BOUNDS,
           );
           drawPrecomputedRingFast(g, cx, cy, ringR, 20, 2.5, warnColor, ringAlpha, WORLD_HIGHWAY_CLIP_BOUNDS);
           drawPolyArcFast(
@@ -22165,12 +22178,15 @@ export class AshtideScene extends Phaser.Scene {
             }
           }
         } else if (teleKind === 'lunge_surge') {
-          // Bright ember-coral palette & >= 0.68 alpha keeps all 3 chevrons >= 3.79:1 vs #25282f from onset;
-          // Flash-OFF settles to steady muted copper-orange 0xe87a3e with monotonic 0% <= 50% <= 100% luminance.
-          const chargeColor = flashVisible
-            ? lerpColor(0xfb923c, 0xf87171, 0.35 + teleProgress * 0.65)
-            : 0xe87a3e;
-          const ringAlpha = flashVisible ? 0.84 + 0.12 * teleFlashIntensity : 0.78;
+          // Smoothly interpolate steady copper-orange 0xe87a3e (Flash-OFF) -> ember-coral (Flash-100%) by teleFlashIntensity
+          // with 5.0px 0x0d1015@0.86 dark backing behind 2.8px chevrons so backed CR >= 4.07:1 (float & 8-bit) over #685434/#bc8025/#416674
+          // and strict 7-tier Flash luminance monotonicity (0% <= 1% <= 5% <= 25% <= 50% <= 75% <= 100%).
+          const chargeFlashColor = lerpColor(0xfb923c, 0xf87171, 0.35 + teleProgress * 0.65);
+          const chargeColor =
+            teleFlashIntensity > 0
+              ? lerpColor(0xe87a3e, chargeFlashColor, teleFlashIntensity)
+              : 0xe87a3e;
+          const ringAlpha = clamp(0.78 + 0.18 * teleFlashIntensity, 0.78, 0.96);
           // Telegraph ring around bracing boss (clipped strictly to highway bounds)
           drawPolyArcFast(
             g,
@@ -22186,24 +22202,54 @@ export class AshtideScene extends Phaser.Scene {
             WORLD_HIGHWAY_CLIP_BOUNDS,
           );
           // Forward downward charge chevrons showing impending rush path (clipped strictly inside highway / defenseLineY)
-          // Breachfang shifts chevrons cleanly outside the semicircular interrupt arc and uses WebGL zero-strokePath thick lines;
           // Shift lunge_surge chevrons cleanly below the universal Charge-Interrupt Progress Arc for ALL Bosses ([R9-1])
           const lungeDefY = this.sim.world.defenseLineY;
+          const chevHalfX = r * 0.58;
+          const chevBackAlpha = 0.86;
           for (let c = 0; c < 3; c += 1) {
             const cyChev = cy + interruptArcR + 18 + c * 18;
             if (cyChev - 8 >= lungeDefY) {
               continue;
             }
-            const chevAlpha = flashVisible
-              ? clamp(0.82 - c * 0.06 + teleProgress * 0.12 + 0.06 * teleFlashIntensity, 0.72, 0.96)
-              : clamp(0.76 - c * 0.04 + teleProgress * 0.1, 0.68, 0.88);
+            const chevAlpha = clamp(
+              0.84 - c * 0.02 + teleProgress * 0.08 + 0.04 * teleFlashIntensity,
+              0.8,
+              0.96,
+            );
+            const leftX = cx - chevHalfX;
+            const rightX = cx + chevHalfX;
+            const topY = cyChev - 8;
+            const tipY = cyChev + 4;
             if (hasFastTri) {
+              // Paint both 5.0px dark backing arms strictly before both 2.8px foreground arms (zero apex self-occlusion, 0 strokePath)
               fillThickLineFast(
                 g,
-                cx - r * 0.58,
-                cyChev - 8,
+                leftX,
+                topY,
                 cx,
-                cyChev + 4,
+                tipY,
+                5.0,
+                0x0d1015,
+                chevBackAlpha,
+                WORLD_HIGHWAY_CLIP_BOUNDS,
+              );
+              fillThickLineFast(
+                g,
+                cx,
+                tipY,
+                rightX,
+                topY,
+                5.0,
+                0x0d1015,
+                chevBackAlpha,
+                WORLD_HIGHWAY_CLIP_BOUNDS,
+              );
+              fillThickLineFast(
+                g,
+                leftX,
+                topY,
+                cx,
+                tipY,
                 2.8,
                 chargeColor,
                 chevAlpha,
@@ -22212,33 +22258,86 @@ export class AshtideScene extends Phaser.Scene {
               fillThickLineFast(
                 g,
                 cx,
-                cyChev + 4,
-                cx + r * 0.58,
-                cyChev - 8,
+                tipY,
+                rightX,
+                topY,
                 2.8,
                 chargeColor,
                 chevAlpha,
                 WORLD_HIGHWAY_CLIP_BOUNDS,
               );
             } else {
-              const clipMinX = WORLD_HIGHWAY_CLIP_BOUNDS.minX;
-              const clipMaxX = WORLD_HIGHWAY_CLIP_BOUNDS.maxX;
-              const clipMinY = WORLD_HIGHWAY_CLIP_BOUNDS.minY;
-              const clipMaxY = Math.min(WORLD_HIGHWAY_CLIP_BOUNDS.maxY, lungeDefY);
-              if (cyChev + 4 > clipMaxY || cyChev - 8 < clipMinY) {
+              // Canvas2D fallback: inset clip bounds by backingHalfW = 2.5 for BOTH passes and emit two separate 2-point miter-free segments
+              const backingHalfW = 2.5;
+              const clipMinX = WORLD_HIGHWAY_CLIP_BOUNDS.minX + backingHalfW;
+              const clipMaxX = WORLD_HIGHWAY_CLIP_BOUNDS.maxX - backingHalfW;
+              const clipMinY = WORLD_HIGHWAY_CLIP_BOUNDS.minY + backingHalfW;
+              const clipMaxY = Math.min(WORLD_HIGHWAY_CLIP_BOUNDS.maxY, lungeDefY) - backingHalfW;
+              if (
+                !(clipMinX < clipMaxX) ||
+                !(clipMinY < clipMaxY) ||
+                !Number.isFinite(cx) ||
+                !Number.isFinite(cy) ||
+                !Number.isFinite(r)
+              ) {
                 continue;
               }
-              const lx = clamp(cx - r * 0.58, clipMinX, clipMaxX);
-              const mx = clamp(cx, clipMinX, clipMaxX);
-              const rx = clamp(cx + r * 0.58, clipMinX, clipMaxX);
-              const topY = clamp(cyChev - 8, clipMinY, clipMaxY);
-              const tipY = clamp(cyChev + 4, clipMinY, clipMaxY);
-              g.lineStyle(2.8, chargeColor, chevAlpha);
-              g.beginPath();
-              g.moveTo(lx, topY);
-              g.lineTo(mx, tipY);
-              g.lineTo(rx, topY);
-              g.strokePath();
+              for (let pass = 0; pass < 2; pass += 1) {
+                const segWidth = pass === 0 ? 5.0 : 2.8;
+                const segColor = pass === 0 ? 0x0d1015 : chargeColor;
+                const segAlpha = pass === 0 ? chevBackAlpha : chevAlpha;
+                for (let arm = 0; arm < 2; arm += 1) {
+                  const ax0 = arm === 0 ? leftX : cx;
+                  const ay0 = arm === 0 ? topY : tipY;
+                  const ax1 = arm === 0 ? cx : rightX;
+                  const ay1 = arm === 0 ? tipY : topY;
+                  const dx = ax1 - ax0;
+                  const dy = ay1 - ay0;
+                  let t0 = 0;
+                  let t1 = 1;
+                  let visible = true;
+                  for (let edge = 0; edge < 4; edge += 1) {
+                    const p = edge === 0 ? -dx : edge === 1 ? dx : edge === 2 ? -dy : dy;
+                    const q =
+                      edge === 0
+                        ? ax0 - clipMinX
+                        : edge === 1
+                          ? clipMaxX - ax0
+                          : edge === 2
+                            ? ay0 - clipMinY
+                            : clipMaxY - ay0;
+                    if (p === 0) {
+                      if (q < 0) {
+                        visible = false;
+                        break;
+                      }
+                    } else {
+                      const rT = q / p;
+                      if (p < 0) {
+                        if (rT > t1) {
+                          visible = false;
+                          break;
+                        }
+                        if (rT > t0) t0 = rT;
+                      } else {
+                        if (rT < t0) {
+                          visible = false;
+                          break;
+                        }
+                        if (rT < t1) t1 = rT;
+                      }
+                    }
+                  }
+                  if (!visible || t1 <= t0) {
+                    continue;
+                  }
+                  g.lineStyle(segWidth, segColor, segAlpha);
+                  g.beginPath();
+                  g.moveTo(ax0 + t0 * dx, ay0 + t0 * dy);
+                  g.lineTo(ax0 + t1 * dx, ay0 + t1 * dy);
+                  g.strokePath();
+                }
+              }
             }
           }
         } else if (teleKind === 'ranged_barrage') {
@@ -22271,6 +22370,8 @@ export class AshtideScene extends Phaser.Scene {
           const beamWidth = 1.8 + teleProgress * 1.8;
           const barrageCount = this.resolveBossBarrageCount(asher);
           const spreadSpanX = barrageCount > 3 ? 52 : 36;
+          const crossbarBackAlpha = 0.86;
+          const crossHorizY = defY - 2.4;
           for (let idx = 0; idx < barrageCount; idx += 1) {
             const b = barrageCount === 1 ? 0 : (idx / (barrageCount - 1)) * 2 - 1;
             const startX = cx + b * r * 0.58;
@@ -22278,9 +22379,11 @@ export class AshtideScene extends Phaser.Scene {
             const targetX = clamp(cx + b * spreadSpanX, roadMinX, roadMaxX);
             fillThickLineFast(g, startX, startY, targetX, defY - 1.5, beamWidth + 1.8, 0x0b0e14, beamAlpha * 0.55, WORLD_HIGHWAY_CLIP_BOUNDS);
             fillThickLineFast(g, startX, startY, targetX, defY - 1.5, beamWidth, barrageColor, beamAlpha, WORLD_HIGHWAY_CLIP_BOUNDS);
-            // Glowing lock-on crossbar sitting flush above defenseLineY (strictly highway-clipped, zero bleed past y=820)
+            // Dark-backed lock-on crossbar sitting flush inside defenseLineY (4.8px/4.4px 0x0d1015@0.86 backing before 2.6px/2.2px amber; CR >= 4.34:1 over #bc8025, zero bleed past y=820)
             const crossHalf = 8 + teleProgress * 5;
-            fillThickLineFast(g, targetX - crossHalf, defY - 1.3, targetX + crossHalf, defY - 1.3, 2.6, barrageColor, arcAlpha, WORLD_HIGHWAY_CLIP_BOUNDS);
+            fillThickLineFast(g, targetX - crossHalf, crossHorizY, targetX + crossHalf, crossHorizY, 4.8, 0x0d1015, crossbarBackAlpha, WORLD_HIGHWAY_CLIP_BOUNDS);
+            fillThickLineFast(g, targetX, defY - 12, targetX, defY, 4.4, 0x0d1015, crossbarBackAlpha, WORLD_HIGHWAY_CLIP_BOUNDS);
+            fillThickLineFast(g, targetX - crossHalf, crossHorizY, targetX + crossHalf, crossHorizY, 2.6, barrageColor, arcAlpha, WORLD_HIGHWAY_CLIP_BOUNDS);
             fillThickLineFast(g, targetX, defY - 12, targetX, defY, 2.2, barrageColor, arcAlpha, WORLD_HIGHWAY_CLIP_BOUNDS);
           }
         }
