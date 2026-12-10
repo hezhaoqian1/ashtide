@@ -156,25 +156,48 @@ export function findFreePort(): Promise<number> {
   });
 }
 
-export function isPortListening(port: number, host = '127.0.0.1', timeoutMs = 400): Promise<boolean> {
-  return new Promise<boolean>((resolveListening) => {
+type TcpPortProbeState = 'listening' | 'closed' | 'timeout';
+
+function probeTcpPortState(
+  port: number,
+  host = '127.0.0.1',
+  timeoutMs = 400,
+  signal?: AbortSignal,
+): Promise<TcpPortProbeState> {
+  if (signal?.aborted) {
+    return Promise.resolve('timeout');
+  }
+  const safeTimeoutMs = Number.isFinite(timeoutMs)
+    ? Math.min(2_147_483_647, Math.max(1, Math.trunc(timeoutMs)))
+    : 400;
+  return new Promise<TcpPortProbeState>((resolveState) => {
     const socket = createConnection({ host, port });
     let settled = false;
 
-    const finish = (result: boolean): void => {
+    const finish = (state: TcpPortProbeState): void => {
       if (settled) {
         return;
       }
       settled = true;
+      signal?.removeEventListener('abort', onAbort);
       socket.destroy();
-      resolveListening(result);
+      resolveState(state);
     };
 
-    socket.setTimeout(timeoutMs);
-    socket.once('connect', () => finish(true));
-    socket.once('timeout', () => finish(false));
-    socket.once('error', () => finish(false));
+    const onAbort = (): void => {
+      finish('timeout');
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+
+    socket.setTimeout(safeTimeoutMs);
+    socket.once('connect', () => finish('listening'));
+    socket.once('timeout', () => finish('timeout'));
+    socket.once('error', () => finish('closed'));
   });
+}
+
+export function isPortListening(port: number, host = '127.0.0.1', timeoutMs = 400): Promise<boolean> {
+  return probeTcpPortState(port, host, timeoutMs).then((state) => state === 'listening');
 }
 
 export function killProcessTree(pid: number | undefined): void {
@@ -296,6 +319,124 @@ export async function probeAshtideHttp(
   }
 }
 
+const WARMING_GRACE_WINDOW_MS = 2_500;
+const WARMING_PROBE_TIMEOUT_MS = 500;
+const WARMING_POLL_INTERVAL_MS = 90;
+const WARMING_PORT_CHECK_TIMEOUT_MS = 150;
+
+function isMatchingQaServerProbe(
+  probe: AshtideHttpProbeResult,
+  excludeInstanceId?: string,
+): boolean {
+  return (
+    probe.ok &&
+    probe.isAshtide &&
+    probe.hasCrossOriginIsolation &&
+    probe.matchesQaRoot &&
+    (excludeInstanceId === undefined || probe.instanceId !== excludeInstanceId)
+  );
+}
+
+type WarmingPollResult =
+  | { readonly outcome: 'matched'; readonly probe: AshtideHttpProbeResult }
+  | { readonly outcome: 'incompatible'; readonly probe: AshtideHttpProbeResult }
+  | { readonly outcome: 'port-closed'; readonly probe: AshtideHttpProbeResult }
+  | { readonly outcome: 'timed-out'; readonly probe: AshtideHttpProbeResult | null };
+
+async function pollWarmingQaServer(options: {
+  readonly port: number;
+  readonly baseUrl: string;
+  readonly expectedQaRoot: string;
+  readonly graceDeadline: number;
+  readonly excludeInstanceId?: string;
+  readonly initialDelayMs?: number;
+  readonly initialProbe?: AshtideHttpProbeResult;
+  readonly signal?: AbortSignal;
+}): Promise<WarmingPollResult> {
+  const {
+    port,
+    baseUrl,
+    expectedQaRoot,
+    graceDeadline,
+    excludeInstanceId,
+    initialDelayMs = 0,
+    signal,
+  } = options;
+  let lastProbe: AshtideHttpProbeResult | null = options.initialProbe ?? null;
+
+  if (initialDelayMs > 0) {
+    if (signal?.aborted) {
+      throw createAbortError(signal);
+    }
+    const remainingBeforeFirst = graceDeadline - Date.now();
+    if (remainingBeforeFirst <= initialDelayMs) {
+      return { outcome: 'timed-out', probe: lastProbe };
+    }
+    await sleep(initialDelayMs, signal);
+    if (signal?.aborted) {
+      throw createAbortError(signal);
+    }
+  }
+
+  while (true) {
+    if (signal?.aborted) {
+      throw createAbortError(signal);
+    }
+    const probeBudgetMs = graceDeadline - Date.now();
+    if (probeBudgetMs <= 0) {
+      return { outcome: 'timed-out', probe: lastProbe };
+    }
+    const probe = await probeAshtideHttp(
+      baseUrl,
+      Math.max(1, Math.min(WARMING_PROBE_TIMEOUT_MS, probeBudgetMs)),
+      expectedQaRoot,
+      signal,
+    );
+    if (signal?.aborted) {
+      throw createAbortError(signal);
+    }
+    if (lastProbe === null || probe.ok || probe.status !== 0) {
+      lastProbe = probe;
+    }
+
+    if (isMatchingQaServerProbe(probe, excludeInstanceId)) {
+      return { outcome: 'matched', probe };
+    }
+    if (probe.ok || (probe.status !== 0 && probe.status !== 503)) {
+      return { outcome: 'incompatible', probe };
+    }
+    if (probe.status === 0) {
+      const listenBudgetMs = graceDeadline - Date.now();
+      if (listenBudgetMs <= 0) {
+        return { outcome: 'timed-out', probe: lastProbe };
+      }
+      const tcpState = await probeTcpPortState(
+        port,
+        '127.0.0.1',
+        Math.max(1, Math.min(WARMING_PORT_CHECK_TIMEOUT_MS, listenBudgetMs)),
+        signal,
+      );
+      if (signal?.aborted) {
+        throw createAbortError(signal);
+      }
+      // Only treat explicit socket error (e.g. ECONNREFUSED) as port-closed; a short TCP timeout
+      // under residual budget or parallel load must never misclassify a still-listening server.
+      if (tcpState === 'closed') {
+        return { outcome: 'port-closed', probe };
+      }
+    }
+
+    const remainingMs = graceDeadline - Date.now();
+    if (remainingMs <= WARMING_POLL_INTERVAL_MS) {
+      return { outcome: 'timed-out', probe: lastProbe };
+    }
+    await sleep(WARMING_POLL_INTERVAL_MS, signal);
+    if (signal?.aborted) {
+      throw createAbortError(signal);
+    }
+  }
+}
+
 /**
  * Ensures Vite is serving Ashtide on `127.0.0.1:${port}` (or an ephemeral port when `port === 0`).
  * Launches Vite with `tools/playtest/vite-qa.config.ts` so COOP/COEP headers enable high-res timers
@@ -318,30 +459,51 @@ export async function ensureViteServer(
       throw createAbortError(signal);
     }
     if (alreadyListening) {
-      const probe = await probeAshtideHttp(baseUrl, 2_000, normalizedProjectRoot, signal);
+      const preexistingStart = Date.now();
+      let probe = await probeAshtideHttp(baseUrl, 2_000, normalizedProjectRoot, signal);
       if (signal?.aborted) {
         throw createAbortError(signal);
       }
-      if (probe.ok && probe.isAshtide && probe.hasCrossOriginIsolation && probe.matchesQaRoot) {
-        return {
+      let portClosedDuringWarmup = false;
+      if (!probe.ok && probe.status === 503) {
+        // [R60-5] Allow a bounded grace window symmetric with early-exit when a preexisting
+        // same-root sibling has just bound the port and is still warming up (HTTP 503).
+        const pollResult = await pollWarmingQaServer({
           port,
           baseUrl,
-          ownedByUs: false,
-          pid: null,
-          reusePath: 'preexisting',
-          stop: async () => {
-            // Do not terminate an externally started matching QA Vite server
-          },
-        };
+          expectedQaRoot: normalizedProjectRoot,
+          graceDeadline: preexistingStart + WARMING_GRACE_WINDOW_MS,
+          initialDelayMs: WARMING_POLL_INTERVAL_MS,
+          initialProbe: probe,
+          signal,
+        });
+        if (pollResult.probe !== null) {
+          probe = pollResult.probe;
+        }
+        portClosedDuringWarmup = pollResult.outcome === 'port-closed';
       }
-      if (probe.ok && probe.isAshtide) {
+      if (!portClosedDuringWarmup) {
+        if (isMatchingQaServerProbe(probe)) {
+          return {
+            port,
+            baseUrl,
+            ownedByUs: false,
+            pid: null,
+            reusePath: 'preexisting',
+            stop: async () => {
+              // Do not terminate an externally started matching QA Vite server
+            },
+          };
+        }
+        if (probe.ok && probe.isAshtide) {
+          throw new Error(
+            `Port ${port} is occupied by an incompatible Ashtide server (COOP/COEP=${String(probe.hasCrossOriginIsolation)}, X-Ashtide-Qa-Root=${String(probe.qaRoot)}, expected=${normalizedProjectRoot}). Stop it or use a different --port.`,
+          );
+        }
         throw new Error(
-          `Port ${port} is occupied by an incompatible Ashtide server (COOP/COEP=${String(probe.hasCrossOriginIsolation)}, X-Ashtide-Qa-Root=${String(probe.qaRoot)}, expected=${normalizedProjectRoot}). Stop it or use a different --port.`,
+          `Port ${port} is already occupied by a process that is not serving Ashtide (HTTP status ${probe.status}).`,
         );
       }
-      throw new Error(
-        `Port ${port} is already occupied by a process that is not serving Ashtide (HTTP status ${probe.status}).`,
-      );
     }
   }
 
@@ -459,46 +621,22 @@ export async function ensureViteServer(
         throw spawnError;
       }
       if (exited) {
-        // [R57-8] If our duplicate child exited early (e.g. EADDRINUSE) because a sibling or
-        // external same-root QA server won the port race, allow a bounded grace window while the
-        // winner finishes middleware startup, while failing fast on foreign/incompatible servers.
+        // [R57-8][R60-5] If our duplicate child exited early (e.g. EADDRINUSE) because a sibling
+        // or external same-root QA server won the port race, allow a bounded grace window while
+        // the winner finishes middleware startup, while failing fast on idle ports or
+        // foreign/incompatible servers.
         if (resolvedPort > 0) {
           const siblingBaseUrl = `http://127.0.0.1:${resolvedPort}`;
-          const graceDeadline = Math.min(deadline, Date.now() + 2_500);
-          while (true) {
-            if (signal?.aborted) {
-              throw createAbortError(signal);
-            }
-            const probeBudgetMs = graceDeadline - Date.now();
-            if (probeBudgetMs <= 0) {
-              break;
-            }
-            const siblingProbe = await probeAshtideHttp(
-              siblingBaseUrl,
-              Math.max(1, Math.min(500, probeBudgetMs)),
-              normalizedProjectRoot,
-              signal,
-            );
-            if (signal?.aborted) {
-              throw createAbortError(signal);
-            }
-            if (
-              siblingProbe.ok &&
-              siblingProbe.isAshtide &&
-              siblingProbe.hasCrossOriginIsolation &&
-              siblingProbe.matchesQaRoot &&
-              siblingProbe.instanceId !== instanceId
-            ) {
-              return await reuseSiblingServer(resolvedPort, siblingBaseUrl, 'early-exit');
-            }
-            if (siblingProbe.ok || (siblingProbe.status !== 0 && siblingProbe.status !== 503)) {
-              break;
-            }
-            const remainingMs = graceDeadline - Date.now();
-            if (remainingMs <= 0) {
-              break;
-            }
-            await sleep(Math.min(90, remainingMs), signal);
+          const pollResult = await pollWarmingQaServer({
+            port: resolvedPort,
+            baseUrl: siblingBaseUrl,
+            expectedQaRoot: normalizedProjectRoot,
+            graceDeadline: Math.min(deadline, Date.now() + WARMING_GRACE_WINDOW_MS),
+            excludeInstanceId: instanceId,
+            signal,
+          });
+          if (pollResult.outcome === 'matched') {
+            return await reuseSiblingServer(resolvedPort, siblingBaseUrl, 'early-exit');
           }
         }
         throw new Error(
@@ -513,8 +651,7 @@ export async function ensureViteServer(
           normalizedProjectRoot,
           signal,
         );
-        const matchesQaServer =
-          probe.ok && probe.isAshtide && probe.hasCrossOriginIsolation && probe.matchesQaRoot;
+        const matchesQaServer = isMatchingQaServerProbe(probe);
         if (signal?.aborted) {
           if (matchesQaServer) {
             if (probe.instanceId === instanceId) {
