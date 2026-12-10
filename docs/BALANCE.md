@@ -1248,3 +1248,16 @@ node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=ace
 >    - 新增 `BARRAGE_TELEGRAPH_HOLD_X`（`2 / ROAD_TO_WORLD_SCALE + 1e-4`）与 `getEffectiveEnemyStopRange`，令 `stopRange === 0` 执潮者（T10 灰幕 P3）在活跃 `ranged_barrage` 前摇期间于近壁顿足、完整打出齐射后再恢复近战贴壁；
 >    - 修复 `Commit 5P` 遗留的 `pierce_slug` `#01` 2D 扇面束宽过放（此前 `11.7 × 2.0 = 23.4px` 较实机 `src/sim/turretAdapter.ts:34-37` `6.0px + 11.4px = 17.4px` 偏宽 `+34%`，在 `#89A` 上线后把 `[C3]` 断脊 `#01+#10` 2 卡胜率推高至 `86.7%`；对齐至 `PIERCE_SLUG_WORLD_PX_HIT_RADIUS = 17.4` 后不松任何阈值原样恢复 `[C3]` 与 `[R7-C2]` 全绿）；
 > 5. **`[R37-SYS-4]` 文档实机校准**：同步 `docs/CODEX.md:243, 253` 至首领 `#192 (#89A)`（灰幕 P3 显式 `chargeInterrupt` 与近壁顿足、终烬 P2 残盾 `!meaningfulShieldBreak`）与 `#200 (#87A)`（终烬 P2 保留玩家破甲层数），并修正 `§27` 紧急泄压罩编号 `#16 → #15`。
+
+---
+
+## 29. Commit 5U：`R37-SYS-1..3` + `R38-SYS-1..4` + `5T-R2-P2` 深度质量严审全面闭环
+
+> 范围：零改动 `src/data/` 与 `sim.ts`（对跨组金标与模拟轨迹零扰动），严格先红后绿（`RED_5U_EXIT=1` → `63/63 PASS`）一次性闭环连续两轮独立只读四类严审（`R37` 与 `R38`）全部 7 项系统组真问题及 `Commit 5T R2` 诊断 P2：
+> 1. **`[R38-SYS-1]` `#25 slag_bleed_heat_band` 零代价纯数值绕过与别名分歧封堵**（`tools/balance/validate.ts`）：在 `case 'slag_bleed_heat_band'` 强制要求显式有限 `firingCoolMultiplier ∈ [0.50, 0.92]` 作为真实冷却税（拦截缺省/`0`/`1.0` 零代价纯增伤），并在跨卡守卫拒绝 `ventingCoolMultiplier` 与 `ceasefireCoolMultiplier` 不一致；
+> 2. **`[R37-SYS-1A/B/C]` `#23` 单卡续航、`#22+#23` 60Hz 红线悬停与无锚点 `#49+#50` 堆盾硬报错**（`tools/balance/validate.ts`）：新增 `#23` 单卡 0 整备 1 档持续续航监测（全 6 炮超 38s，`cinderlob/mawbore/tidereel = Inf`，`ventRate > 10/s` 硬报错）、`#22+#23` 60Hz 1 档红线悬停守卫（`ashrain/ashlance/tidereel = Inf`），以及不依赖 `#15` 锚点的全扩编造盾卡（`#49/#50/#59`）两两无互斥堆盾硬报错（拦截 `#49+#50 = 68 > 36`）；
+> 3. **`[R38-SYS-2]` `#32+#21` 与 `#26+#21` 跨卡越线守卫**（`tools/balance/validate.ts`）：新增 `#32+#21` 离散射窗 1 档续航监测（捕获 `mawbore 88.8s / 286.8s`，`discHeat < 0.70` 或 0 穿 `> 120s` 硬报错）与 `#26+#21` 四档持续低温红线监测（捕获 4/5 炮 `1.054×–1.061× > 1.03×`，`> 1.10×` 硬报错）；
+> 4. **`[R38-SYS-3 & 5T-R2-P2]` `#24` 热/冷税伙伴 60Hz 过热周期守卫与零收益供弹归因收口**（`tools/balance/validate.ts`）：扫描 `#24` 与可共抽增热/降冷卡（`#30/#02/#53` 等）在 5 层膛线下的 60Hz 周期 AoE DPS（捕获 `ashlance 75.40 > 72` 告警，`> 80` 硬报错），并将单卡 `#24` `winningFeed` 改为严格 `> scaledAoeDps + 1e-9`；
+> 5. **`[R37-SYS-3]` `#46 shred_resonance_arc` 精确 60Hz 离散冷却步进**（`tools/balance/validate.ts`）：替换连续近似公式为 `cdTicks = round(cooldownSec × 60)` 600-tick T2/T3 离散步进，如实揭露 `ashrain` `42.6%`（T2）/ `51.4%`（T3）与 `mawbore 48.4%` 陷阱；
+> 6. **`[R37-SYS-2]` `tools/balance/draft-audit.ts` 合法发牌槽归一化冲突压制诊断与 Markdown 输出**：零 RNG 扰动（`3bff820e` / `b747dea6` / `8ebfc052` 逐位不变）按每卡实际合法发牌槽归一化 `peerStarvedCards`，20 卡基线 `0` 误报（最低 `0.809×`），50 卡精准孤立 `#26 (0.640×)` 与 `#59 (0.670×)` 并渲染至 `formatDraftAuditMarkdown`；
+> 7. **`[R38-SYS-4]` `docs/CODEX.md` 符号锚定防行号漂移**：将 `#15`/`#26` 对 `src/sim/engine.ts` 的硬编码行号升级为符号锚定（`isBulkheadInvulnerableExpansion` / `tryTriggerEmergencyBulkheadExpansion` / `hasCryoInversion`）并加入回归检验。
