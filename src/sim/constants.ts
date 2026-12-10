@@ -190,3 +190,38 @@ export const DEFAULT_ASHER_SPEC: AsherSpec = {
   contactDamage: 12,
   reward: 10,
 };
+
+const pendingBossArrivalIdsScratch: number[] = [];
+let pendingBossArrivalCount = 0;
+
+export function isBossPendingPhase1ArrivalSync(
+  asher: { readonly isBoss: boolean; readonly id?: number },
+): boolean {
+  if (!asher.isBoss || pendingBossArrivalCount === 0 || asher.id === undefined) {
+    return false;
+  }
+  for (let i = 0; i < pendingBossArrivalCount; i += 1) {
+    if (pendingBossArrivalIdsScratch[i] === asher.id) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function recordPendingBossArrivalId(id: number): void {
+  for (let i = 0; i < pendingBossArrivalCount; i += 1) {
+    if (pendingBossArrivalIdsScratch[i] === id) {
+      return;
+    }
+  }
+  pendingBossArrivalIdsScratch[pendingBossArrivalCount] = id;
+  pendingBossArrivalCount += 1;
+}
+
+export function hasPendingBossArrivalIds(): boolean {
+  return pendingBossArrivalCount > 0;
+}
+
+export function clearPendingBossArrivalIds(): void {
+  pendingBossArrivalCount = 0;
+}
