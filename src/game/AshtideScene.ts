@@ -1,6 +1,6 @@
 import Phaser from 'phaser';
 import { ProceduralSoundEngine, type AudioTelemetrySnapshot } from '../audio/index.ts';
-import { ASHLING_ELITE_AFFIX_BY_ID } from '../data/ashlingsExpansion.ts';
+import { ASHLING_ELITE_AFFIX_BY_ID, type AshlingEliteAffixId } from '../data/ashlingsExpansion.ts';
 import { EXPANSION_CARD_BY_ID } from '../data/cardsExpansion.ts';
 import { TIDEBRINGER_BY_ID } from '../data/tidebringers.ts';
 import { TURRET_BY_ID } from '../data/turrets.ts';
@@ -895,6 +895,9 @@ interface AshtideTelemetryAsher {
   readonly maxHp: number;
   readonly shield: number;
   readonly telegraphKind: 'heat_flare' | 'lunge_surge' | 'ranged_barrage' | null;
+  readonly telegraphTicksLeft: number;
+  readonly eliteAffix: AshlingEliteAffixId | null;
+  readonly snareTicksLeft: number;
   readonly flashing: boolean;
   readonly invulnerable: boolean;
   readonly summonerBossId: number | null;
@@ -965,6 +968,7 @@ interface AshtidePresentationTelemetry {
   };
   readonly turret: {
     readonly id: string;
+    readonly shotsFired: number;
     readonly heat: number;
     readonly maxHeat: number;
     readonly overheated: boolean;
@@ -8647,7 +8651,7 @@ export class AshtideScene extends Phaser.Scene {
     this.heldDesktopAimPointerId = null;
     this.hordeSpecialFx.reset(true);
     this.pruneInactiveSplitBurstMeta();
-    this.hitFlashController.reset();
+    this.hitFlashController.reset(true);
     this.damageAggregator.clear();
     this.killClusterer.reset();
     this.ashlingShatterPool.reset(true);
@@ -8936,7 +8940,7 @@ export class AshtideScene extends Phaser.Scene {
     this.hadRedlineProjectileInFlight = false;
     this.hordeSpecialFx.reset(true);
     this.pruneInactiveSplitBurstMeta();
-    this.hitFlashController.reset();
+    this.hitFlashController.reset(true);
     this.resetTransientWorldFxPools(true);
     this.resetExpansionFxPools(true);
     this.touchTracker.beginModalSession(this.getMonotonicNowMs());
@@ -8961,6 +8965,7 @@ export class AshtideScene extends Phaser.Scene {
     this.coolPadLabel?.setVisible(false);
     this.leftClickBuffered = false;
     this.pointerDownLeft = false;
+    this.pointerDownRight = false;
     this.heldDesktopAimPointerId = null;
   }
 
@@ -10945,6 +10950,9 @@ export class AshtideScene extends Phaser.Scene {
           maxHp: a.maxHp,
           shield: a.shield,
           telegraphKind: a.telegraphKind ?? null,
+          telegraphTicksLeft: a.telegraphTicksLeft ?? 0,
+          eliteAffix: a.eliteAffix ?? null,
+          snareTicksLeft: a.snareTicksLeft ?? 0,
           flashing: flashState.active,
           invulnerable: (a.phaseTransitionTicks ?? 0) > 0 || isBossEntering(a),
           summonerBossId: a.summonerBossId ?? null,
@@ -11015,6 +11023,7 @@ export class AshtideScene extends Phaser.Scene {
         },
         turret: {
           id: this.sim.turret.spec.id,
+          shotsFired: this.sim.turret.shotsFired,
           heat: this.sim.turret.heat,
           maxHeat: this.sim.turret.spec.maxHeat,
           overheated: this.sim.turret.overheated,
@@ -13656,6 +13665,8 @@ export class AshtideScene extends Phaser.Scene {
       this.barrageBoltCursor = 0;
       this.bossFlankCuePool.length = 0;
       this.bossFlankCueCursor = 0;
+      this.bossEscortAuraPool.length = 0;
+      this.suppressedTetherBreakAudioEventsScratch.length = 0;
       this.bossInterruptRecoilTrails.length = 0;
       this.bossInterruptRecoilCursor = 0;
       this.bossFlankCueBrightCooldownMs = 0;
@@ -14385,7 +14396,7 @@ export class AshtideScene extends Phaser.Scene {
       killMs: Math.min(60, Math.max(56, turretHitstopBaseMs)),
     });
     this.hitstopController.reset();
-    this.hitFlashController.reset();
+    this.hitFlashController.reset(true);
     this.cameraShake.reset();
     this.breachFlashMs = 0;
     this.breachFlashTotalMs = 260;
@@ -15613,6 +15624,9 @@ export class AshtideScene extends Phaser.Scene {
       boss !== null &&
       boss.isBoss &&
       boss.hp > 0 &&
+      !isBossEntering(boss) &&
+      (boss.phaseTransitionTicks ?? 0) <= 0 &&
+      (boss.chargeInterruptStaggerTicks ?? 0) <= 0 &&
       boss.telegraphKind === 'heat_flare' &&
       (boss.telegraphTicksLeft ?? 0) > 0
     ) {
@@ -15674,6 +15688,9 @@ export class AshtideScene extends Phaser.Scene {
       boss === null ||
       !boss.isBoss ||
       boss.hp <= 0 ||
+      isBossEntering(boss) ||
+      (boss.phaseTransitionTicks ?? 0) > 0 ||
+      (boss.chargeInterruptStaggerTicks ?? 0) > 0 ||
       boss.telegraphKind !== 'heat_flare' ||
       (boss.telegraphTicksLeft ?? 0) <= 0 ||
       turret === undefined ||
@@ -20184,7 +20201,7 @@ export class AshtideScene extends Phaser.Scene {
           }
           const holdingClimaxOutro = this.climaxVictoryOutro.isHoldingSettlement();
           this.hordeSpecialFx.reset(true);
-          this.hitFlashController.reset();
+          this.hitFlashController.reset(true);
           this.damageAggregator.clear();
           this.killClusterer.reset();
           this.ashlingShatterPool.reset(true);
@@ -23291,7 +23308,12 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     if (effDtMs > 0) {
-      this.hitFlashController.update(controllerStrobeDtMs);
+      const hitFlashStepDtMs = isNonCombatPhase
+        ? Math.min(effDtMs, nonCombatStrobeDecayMs)
+        : controllerStrobeDtMs;
+      if (hitFlashStepDtMs > 0) {
+        this.hitFlashController.update(hitFlashStepDtMs);
+      }
 
       const defenseRatioNow =
         this.sim.maxHp > 0 ? clamp(this.sim.hp / this.sim.maxHp, 0, 1) : 0;
@@ -23818,6 +23840,16 @@ export class AshtideScene extends Phaser.Scene {
       (this.sim.phase === 'victory' && !this.climaxVictoryOutro.isHoldingSettlement())
     ) {
       this.clearDamageNumberNonBossFlippedBars();
+    }
+
+    if (
+      effDtMs <= 0 &&
+      nonCombatStrobeDecayMs > 0 &&
+      this.hitFlashController.activeCount === 0 &&
+      (this.hitFlashController.globalBrightCooldownRemainingMs > 0 ||
+        this.hitFlashController.ownBrightCooldownRemainingMs > 0)
+    ) {
+      this.hitFlashController.update(nonCombatStrobeDecayMs);
     }
 
     // Keep active hordeSpecialFx synced with [B] flash toggles even during hitstop freeze (effDtMs === 0)
@@ -28853,7 +28885,7 @@ export class AshtideScene extends Phaser.Scene {
             this.lastReticleLocked = false;
             this.lastReticleLockSec = '';
             this.lastReticlePct = steppedPct;
-            this.setTextIfChanged(this.overheatReticleLabel, `过热 ${steppedPct}%`);
+            this.setTextIfChanged(this.overheatReticleLabel, `待冷 ${steppedPct}%`);
           }
         }
         this.overheatReticleLabel.setPosition(labelX, labelY);
