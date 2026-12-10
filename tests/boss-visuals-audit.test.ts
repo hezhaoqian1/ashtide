@@ -130,6 +130,7 @@ import {
   computeBossLungeTerminusY,
   computeBossRingBackingAlpha,
   isBossBarrageCoreExposed,
+  lerpColorMonotonic,
 } from '../src/game/AshtideScene';
 
 const ROAD_BOUNDS: BossDeathRoadBounds = {
@@ -3644,25 +3645,23 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         s.drawBossGroundLayer(s.worldGfx, auraBoss, 270, 260, fi > 0);
         expect(s.worldGfx.strokePathCount).toBe(0);
 
+        const expectedAuraRingColor = lerpColorMonotonic(0x5cc2e2, 0x7dd3fc, fi);
+        const expectedAuraTickColor = lerpColorMonotonic(0x5cc2e2, 0xa5f3fc, fi);
         const fillTris = s.worldGfx.ops.filter((o) => o.op === 'tri' && o.color === 0x38bdf8);
         const ringTris = s.worldGfx.ops.filter(
-          (o) => o.op === 'tri' && (o.color === 0x5cc2e2 || o.color === 0x7dd3fc),
+          (o) => o.op === 'tri' && o.color === expectedAuraRingColor,
         );
         const tickRects = s.worldGfx.ops.filter((o) => o.op === 'rect');
         expect(fillTris.length).toBe(22); // 24-gon convex fan = N - 2 tris
         expect(ringTris.length).toBe(48); // 24 segments * 2 tris
         expect(tickRects.length).toBe(4);
+        expect(fillTris[0]!.alpha).toBeCloseTo(0.04 + 0.02 * fi, 6);
+        expect(ringTris[0]!.color).toBe(expectedAuraRingColor);
+        expect(ringTris[0]!.alpha).toBeCloseTo(0.86 + 0.12 * fi, 6);
+        expect(tickRects[0]!.color).toBe(expectedAuraTickColor);
+        expect(tickRects[0]!.alpha).toBeCloseTo(0.9 + 0.05 * fi, 6);
         if (fi === 0) {
-          expect(fillTris[0]!.alpha).toBeCloseTo(0.04, 6);
-          expect(ringTris[0]!.color).toBe(0x5cc2e2);
-          expect(ringTris[0]!.alpha).toBeCloseTo(0.86, 6);
-          expect(tickRects[0]!.color).toBe(0x5cc2e2);
-          expect(tickRects[0]!.alpha).toBeCloseTo(0.9, 6);
           expect(s.worldGfx.ops.some((o) => o.color === 0x7dd3fc || o.color === 0xa5f3fc)).toBe(false);
-        } else {
-          expect(fillTris[0]!.alpha).toBeCloseTo(0.06, 6);
-          expect(ringTris[0]!.color).toBe(0x7dd3fc);
-          expect(tickRects[0]!.color).toBe(0xa5f3fc);
         }
         expect(blendedContrastRatio(ringTris[0]!.color, ringTris[0]!.alpha, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
         expect(blendedContrastRatio(tickRects[0]!.color, tickRects[0]!.alpha, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
@@ -3824,15 +3823,16 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
             );
             expect(crownTris.length, `${tc.label} fi=${fi} crownStroke`).toBe(18);
             expect(blendedContrastRatio(expectedRim, 0.85, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
-            const expectedShieldAlpha = fi > 0 ? 0.96 : 0.92;
+            const expectedShieldColor = lerpColorMonotonic(0x5ea3cc, 0x7dd3fc, fi);
+            const expectedShieldAlpha = 0.92 + 0.04 * fi;
             const shieldRimTris = s.worldGfx.ops.filter(
-              (o) => o.op === 'tri' && o.color === expectedRim && Math.abs(o.alpha - expectedShieldAlpha) < 1e-4,
+              (o) => o.op === 'tri' && o.color === expectedShieldColor && Math.abs(o.alpha - expectedShieldAlpha) < 1e-4,
             );
             expect(shieldRimTris.length, `${tc.label} fi=${fi} Boss shield rim`).toBe(20); // 10-seg arc * 2 tris
-            expect(blendedContrastRatio(expectedRim, expectedShieldAlpha, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
-            shieldRimLums.push(relativeLuminance(blendOverBg(expectedRim, expectedShieldAlpha, BOSS_ASPHALT_HEX)));
+            expect(blendedContrastRatio(expectedShieldColor, expectedShieldAlpha, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+            shieldRimLums.push(relativeLuminance(blendOverBg(expectedShieldColor, expectedShieldAlpha, BOSS_ASPHALT_HEX)));
             const shieldGlowTris = s.worldGfx.ops.filter(
-              (o) => o.op === 'tri' && o.color === 0x38bdf8 && Math.abs(o.alpha - (fi > 0 ? 0.3 : 0.22)) < 1e-4,
+              (o) => o.op === 'tri' && o.color === 0x38bdf8 && Math.abs(o.alpha - (0.22 + 0.08 * fi)) < 1e-4,
             );
             expect(shieldGlowTris.length, `${tc.label} fi=${fi} Boss shield glow`).toBe(20);
           }
@@ -21251,9 +21251,9 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
           sGl.drawAsher(sGl.worldGfx, tc.boss, 270, 320, 1, 'elite');
           expect(sGl.worldGfx.strokePathCount).toBe(0);
 
-          const expectedRim = fi > 0 ? 0x7dd3fc : 0x5ea3cc;
-          const expectedRimA = fi > 0 ? 0.96 : 0.92;
-          const expectedGlowA = fi > 0 ? 0.3 : 0.22;
+          const expectedRim = lerpColorMonotonic(0x5ea3cc, 0x7dd3fc, fi);
+          const expectedRimA = 0.92 + 0.04 * fi;
+          const expectedGlowA = 0.22 + 0.08 * fi;
 
           let rimEnd = -1;
           for (let i = sGl.worldGfx.ops.length - 1; i >= 0; i -= 1) {
@@ -21524,7 +21524,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
           ),
           `tether halo fi=${fi}: 32 dark 0x0d1015@0.88 backing tris first (R67-F5 parity)`,
         ).toBe(true);
-        const expectedColor = fi > 0 ? 0x7dd3fc : 0x5ea3cc;
+        const expectedColor = lerpColorMonotonic(0x5ea3cc, 0x7dd3fc, fi);
         expect(fgTris.every((o) => o.op === 'tri' && o.color === expectedColor)).toBe(true);
         assertBackedWcag(`tether halo fi=${fi}`, fgTris[0]!.color, fgTris[0]!.alpha, backTris[0]!.color, backTris[0]!.alpha);
 
@@ -22742,7 +22742,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         expect(s.worldGfx.strokePathCount, `fi=${fi}: WebGL 0 strokePath`).toBe(0);
 
         const railTris = s.worldGfx.ops.filter((o) => o.op === 'tri' && o.color === 0x0b1622);
-        const expectedFg = fi > 0 ? 0x7dd3fc : 0x5ea3cc;
+        const expectedFg = lerpColorMonotonic(0x5ea3cc, 0x7dd3fc, fi);
         const beamTri = s.worldGfx.ops.find((o) => o.op === 'tri' && o.color === expectedFg);
         expect(railTris.length, `fi=${fi}: 2 backing rail tris (0x0b1622)`).toBe(2);
         expect(beamTri, `fi=${fi}: foreground tether beam drawn`).toBeDefined();
