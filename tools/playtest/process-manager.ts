@@ -241,7 +241,10 @@ export async function probeAshtideHttp(
   signal?: AbortSignal,
 ): Promise<AshtideHttpProbeResult> {
   try {
-    const timeoutSignal = AbortSignal.timeout(Math.max(1, Math.trunc(timeoutMs)));
+    const safeTimeoutMs = Number.isFinite(timeoutMs)
+      ? Math.min(2_147_483_647, Math.max(1, Math.trunc(timeoutMs)))
+      : 2_000;
+    const timeoutSignal = AbortSignal.timeout(safeTimeoutMs);
     const requestSignal =
       signal !== undefined ? AbortSignal.any([timeoutSignal, signal]) : timeoutSignal;
     const res = await fetch(`${baseUrl}/`, { signal: requestSignal });
@@ -311,8 +314,14 @@ export async function ensureViteServer(
   if (port > 0) {
     const baseUrl = `http://127.0.0.1:${port}`;
     const alreadyListening = await isPortListening(port);
+    if (signal?.aborted) {
+      throw createAbortError(signal);
+    }
     if (alreadyListening) {
-      const probe = await probeAshtideHttp(baseUrl, 2_000, normalizedProjectRoot);
+      const probe = await probeAshtideHttp(baseUrl, 2_000, normalizedProjectRoot, signal);
+      if (signal?.aborted) {
+        throw createAbortError(signal);
+      }
       if (probe.ok && probe.isAshtide && probe.hasCrossOriginIsolation && probe.matchesQaRoot) {
         return {
           port,
@@ -498,13 +507,27 @@ export async function ensureViteServer(
       }
       if (resolvedPort > 0) {
         const candidateBaseUrl = `http://127.0.0.1:${resolvedPort}`;
-        const probe = await probeAshtideHttp(candidateBaseUrl, 1_500, normalizedProjectRoot);
-        if (probe.ok && probe.isAshtide && probe.hasCrossOriginIsolation && probe.matchesQaRoot) {
+        const probe = await probeAshtideHttp(
+          candidateBaseUrl,
+          1_500,
+          normalizedProjectRoot,
+          signal,
+        );
+        const matchesQaServer =
+          probe.ok && probe.isAshtide && probe.hasCrossOriginIsolation && probe.matchesQaRoot;
+        if (signal?.aborted) {
+          if (matchesQaServer) {
+            if (probe.instanceId === instanceId) {
+              boundByUs = true;
+            } else {
+              siblingConfirmed = true;
+            }
+          }
+          throw createAbortError(signal);
+        }
+        if (matchesQaServer) {
           if (probe.instanceId === instanceId) {
             boundByUs = true;
-            if (signal?.aborted) {
-              throw createAbortError(signal);
-            }
             return {
               port: resolvedPort,
               baseUrl: candidateBaseUrl,
@@ -513,13 +536,7 @@ export async function ensureViteServer(
               stop,
             };
           }
-          if (probe.instanceId !== instanceId) {
-            if (signal?.aborted) {
-              siblingConfirmed = true;
-              throw createAbortError(signal);
-            }
-            return await reuseSiblingServer(resolvedPort, candidateBaseUrl, 'live-poll');
-          }
+          return await reuseSiblingServer(resolvedPort, candidateBaseUrl, 'live-poll');
         }
       }
       await sleep(150, signal);
