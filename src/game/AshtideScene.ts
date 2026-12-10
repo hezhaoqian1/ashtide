@@ -3330,6 +3330,7 @@ export class AshtideScene extends Phaser.Scene {
   private latchedBootSaveStatus: MetaLoadStatus | null = null;
   private bootRecoveryToastShown = false;
   private bootRecoveryStatusAcknowledged = false;
+  private bootRecoveryBadgeVisibleInArmorySession = false;
   private activeRunLoadoutSignature = '';
   private armoryOpen = false;
   private armoryInputLockMs = 0;
@@ -4326,6 +4327,7 @@ export class AshtideScene extends Phaser.Scene {
       this.latchedBootSaveStatus = null;
       this.bootRecoveryToastShown = false;
       this.bootRecoveryStatusAcknowledged = false;
+      this.bootRecoveryBadgeVisibleInArmorySession = false;
       this.a11yToastMs = 0;
     }
     const store = this.getMetaStore();
@@ -4419,6 +4421,7 @@ export class AshtideScene extends Phaser.Scene {
       }
     });
     this.armoryOpen = false;
+    this.bootRecoveryBadgeVisibleInArmorySession = false;
     this.armoryInputLockMs = 0;
     this.armoryLoadoutChanged = false;
     this.armoryMidRunRestartArmed = false;
@@ -8847,6 +8850,7 @@ export class AshtideScene extends Phaser.Scene {
       this.latchedBootSaveStatus = null;
       this.bootRecoveryToastShown = false;
       this.bootRecoveryStatusAcknowledged = false;
+      this.bootRecoveryBadgeVisibleInArmorySession = false;
       this.a11yToastMs = 0;
       this.activeRunLoadoutSignature = '';
       this.armoryOpen = false;
@@ -9205,6 +9209,7 @@ export class AshtideScene extends Phaser.Scene {
     this.settlementRollChimePlayed = false;
     this.resetSettlementOverlayCache();
     this.armoryOpen = false;
+    this.bootRecoveryBadgeVisibleInArmorySession = false;
     this.armoryInputLockMs = 0;
     this.armoryLoadoutChanged = false;
     this.armoryMidRunRestartArmed = false;
@@ -28200,6 +28205,7 @@ export class AshtideScene extends Phaser.Scene {
     this.resetPausedBackdropCache();
     this.breachFlashMs = 0;
     this.armoryOpen = true;
+    this.bootRecoveryBadgeVisibleInArmorySession = false;
     this.armoryInputLockMs = inputLockMs;
     this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
     this.armoryMidRunRestartArmed = false;
@@ -28218,7 +28224,10 @@ export class AshtideScene extends Phaser.Scene {
     this.cameras.main.setScroll(0, 0);
   }
 
-  private closeArmoryResumeRun(fromPointerClick = false): void {
+  private closeArmoryResumeRun(
+    fromPointerClick = false,
+    allowAcknowledgeBootRecovery = true,
+  ): void {
     this.touchArmoryDownPointerId = null;
     this.touchArmoryDownTargetId = null;
     this.touchArmoryPressedTargetId = null;
@@ -28228,6 +28237,8 @@ export class AshtideScene extends Phaser.Scene {
     this.turretShowcase.close();
     if (
       this.armoryOpen &&
+      allowAcknowledgeBootRecovery &&
+      this.bootRecoveryBadgeVisibleInArmorySession &&
       this.latchedBootSaveStatus !== null &&
       !this.isMetaFutureVersionConflict() &&
       !this.isMetaSaveFailed()
@@ -28235,6 +28246,7 @@ export class AshtideScene extends Phaser.Scene {
       this.latchedBootSaveStatus = null;
       this.bootRecoveryStatusAcknowledged = true;
     }
+    this.bootRecoveryBadgeVisibleInArmorySession = false;
     this.armoryOpen = false;
     this.armoryInputLockMs = 0;
     this.armoryLoadoutChanged = false;
@@ -28258,7 +28270,10 @@ export class AshtideScene extends Phaser.Scene {
     }
   }
 
-  private requestArmoryLaunch(fromPointerClick = false): void {
+  private requestArmoryLaunch(
+    fromPointerClick = false,
+    allowAcknowledgeBootRecovery = true,
+  ): void {
     if (this.isActiveMidRunProgress() && !this.armoryMidRunRestartArmed) {
       this.touchArmoryDownPointerId = null;
       this.touchArmoryDownTargetId = null;
@@ -28271,7 +28286,7 @@ export class AshtideScene extends Phaser.Scene {
       this.resetArmoryOverlayCache();
       return;
     }
-    this.closeArmoryAndLaunch(fromPointerClick);
+    this.closeArmoryAndLaunch(fromPointerClick, allowAcknowledgeBootRecovery);
   }
 
   private toggleArmory(): void {
@@ -28301,7 +28316,10 @@ export class AshtideScene extends Phaser.Scene {
     this.closeArmoryAndLaunch();
   }
 
-  private closeArmoryAndLaunch(fromPointerClick = false): void {
+  private closeArmoryAndLaunch(
+    fromPointerClick = false,
+    allowAcknowledgeBootRecovery = true,
+  ): void {
     this.touchArmoryDownPointerId = null;
     this.touchArmoryDownTargetId = null;
     this.touchArmoryPressedTargetId = null;
@@ -28309,6 +28327,8 @@ export class AshtideScene extends Phaser.Scene {
     this.turretShowcase.close();
     if (
       this.armoryOpen &&
+      allowAcknowledgeBootRecovery &&
+      this.bootRecoveryBadgeVisibleInArmorySession &&
       this.latchedBootSaveStatus !== null &&
       !this.isMetaFutureVersionConflict() &&
       !this.isMetaSaveFailed()
@@ -28316,6 +28336,7 @@ export class AshtideScene extends Phaser.Scene {
       this.latchedBootSaveStatus = null;
       this.bootRecoveryStatusAcknowledged = true;
     }
+    this.bootRecoveryBadgeVisibleInArmorySession = false;
     this.armoryOpen = false;
     this.armoryInputLockMs = 0;
     this.armoryLoadoutChanged = false;
@@ -28626,10 +28647,14 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private handleArmoryClick(px: number, py: number, isTouch = false): void {
+    const wasRecoveryBadgeOccludedBeforeSync =
+      this.isMetaFutureVersionConflict() || this.isMetaSaveFailed();
     this.getMetaStore().syncFromStorage();
+    const allowAcknowledgeBootRecovery =
+      !wasRecoveryBadgeOccludedBeforeSync && this.bootRecoveryBadgeVisibleInArmorySession;
     if (this.turretShowcase.isOpen()) {
       if (this.isPointInRect(px, py, SHOWCASE_LAUNCH_BTN)) {
-        this.requestArmoryLaunch(true);
+        this.requestArmoryLaunch(true, allowAcknowledgeBootRecovery);
         return;
       }
       if (this.isPointInRect(px, py, SHOWCASE_CLOSE_BTN)) {
@@ -28655,13 +28680,13 @@ export class AshtideScene extends Phaser.Scene {
 
     const canResumeMidRun = this.canResumeMidRunFromArmory();
     if (canResumeMidRun && this.isPointInRect(px, py, ARMORY_RESUME_BTN)) {
-      this.closeArmoryResumeRun(true);
+      this.closeArmoryResumeRun(true, allowAcknowledgeBootRecovery);
       return;
     }
 
     const launchRect = canResumeMidRun ? ARMORY_MIDRUN_LAUNCH_BTN : ARMORY_LAUNCH_BTN;
     if (this.isPointInRect(px, py, launchRect)) {
-      this.requestArmoryLaunch(true);
+      this.requestArmoryLaunch(true, allowAcknowledgeBootRecovery);
       return;
     }
 
@@ -29040,6 +29065,14 @@ export class AshtideScene extends Phaser.Scene {
     this.setTextIfChanged(this.armoryHeaderAsh, `灰烬 ${snapshot.ash} · ${headerStatus.label}`);
     this.setColorIfChanged(this.armoryHeaderAsh, headerStatus.color);
     this.armoryHeaderAsh.setVisible(true);
+    if (
+      this.latchedBootSaveStatus !== null &&
+      !futureVersionConflict &&
+      !saveFailed &&
+      !this.turretShowcase.isOpen()
+    ) {
+      this.bootRecoveryBadgeVisibleInArmorySession = true;
+    }
 
     const isFromEndScreen =
       this.sim?.phase === 'victory' || this.sim?.phase === 'defeat';
