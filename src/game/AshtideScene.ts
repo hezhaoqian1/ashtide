@@ -264,6 +264,10 @@ import {
   type VolatileCoreTone,
 } from '../render/index.ts';
 import {
+  computeFlareSkitterPounceArcOuterRadius,
+  fillClippedStyledTriangleWebGL,
+} from '../render/ashlingVisuals.ts';
+import {
   DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS,
   PhaserDamageNumberRenderer,
 } from '../render/phaserDamageNumbers.ts';
@@ -1542,27 +1546,34 @@ function computeAsherBelowBarOffset(
 }
 
 function computeAsherShieldOuterOffsetPx(asher: Asher, r: number): number {
-  if (!(asher.shield > 0) || !Number.isFinite(r) || r <= 0) {
+  if (!Number.isFinite(r) || r <= 0) {
     return 0;
   }
+  const hasShield = asher.shield > 0;
+  const pounceOuterOffset = isFlareSkitterPounceActive(asher)
+    ? computeFlareSkitterPounceArcOuterRadius(r, hasShield)
+    : 0;
+  if (!hasShield) {
+    return pounceOuterOffset;
+  }
+  let shieldOuterOffset: number;
   if (asher.kind === 'slag-aegis') {
     // BARRICADE_PROW_POS_7 outermost wing vertex (-1.36r, 0.58r) + 6.8px outward miter backing (-0.781, 0.625)
-    return Math.hypot(r * 1.36 + 5.32, r * 0.58 + 4.26);
-  }
-  if (asher.kind === 'cinder-brood') {
+    shieldOuterOffset = Math.hypot(r * 1.36 + 5.32, r * 0.58 + 4.26);
+  } else if (asher.kind === 'cinder-brood') {
     // CINDER_BROOD_PROW_POS_5 outermost wing vertex (-1.08r, 0.44r) + 5.8px outward miter backing (-0.753, 0.659)
-    return Math.hypot(r * 1.08 + 4.37, r * 0.44 + 3.82);
-  }
-  if (asher.isBoss || asher.archetype === 'warden') {
+    shieldOuterOffset = Math.hypot(r * 1.08 + 4.37, r * 0.44 + 3.82);
+  } else if (asher.isBoss || asher.archetype === 'warden') {
     // Boss shield outer glow arc: shieldCy (0.08r) + (r + 7.5) + 2.6 half-width
-    return r * 1.08 + 10.1;
-  }
-  if (asher.maxShield > 0 && asher.maxShield >= asher.maxHp * 3) {
+    shieldOuterOffset = r * 1.08 + 10.1;
+  } else if (asher.maxShield > 0 && asher.maxShield >= asher.maxHp * 3) {
     // Heavy front tower-shield slab: slabCy (0.10r) + (r + 5.5) + 2.7 bevel + 1.2 half-width
-    return r * 1.1 + 9.4;
+    shieldOuterOffset = r * 1.1 + 9.4;
+  } else {
+    // Non-boss front shield arc (E6 scorch-hexer-bastion, #3 slag-carapace, #9 ash-warder, #12 kiln-ram, etc.)
+    shieldOuterOffset = r * 0.08 + computeNonBossShieldArcRadius(asher.kind, r) + 2.3;
   }
-  // Non-boss front shield arc (E6 scorch-hexer-bastion, #3 slag-carapace, #9 ash-warder, #12 kiln-ram, etc.)
-  return r * 0.08 + computeNonBossShieldArcRadius(asher.kind, r) + 2.3;
+  return Math.max(shieldOuterOffset, pounceOuterOffset);
 }
 
 function lerpColor(c1: number, c2: number, t: number): number {
@@ -2961,17 +2972,46 @@ export function drawPrecomputedArcFast(
         const inY = cy + uy * innerR;
         const outX = cx + ux * outerR;
         const outY = cy + uy * outerR;
-        const qMinX = Math.min(prevInX, prevOutX, outX, inX);
-        const qMaxX = Math.max(prevInX, prevOutX, outX, inX);
-        const qMinY = Math.min(prevInY, prevOutY, outY, inY);
-        const qMaxY = Math.max(prevInY, prevOutY, outY, inY);
-        if (qMaxX > minX && qMinX < maxX && qMaxY > minY && qMinY < maxY) {
-          if (!styled) {
-            g.fillStyle(color, alpha);
-            styled = true;
-          }
-          fillClippedTriangle(g, prevInX, prevInY, prevOutX, prevOutY, outX, outY, minX, maxX, minY, maxY);
-          fillClippedTriangle(g, prevInX, prevInY, outX, outY, inX, inY, minX, maxX, minY, maxY);
+        if (
+          fillClippedStyledTriangleWebGL(
+            g,
+            prevInX,
+            prevInY,
+            prevOutX,
+            prevOutY,
+            outX,
+            outY,
+            minX,
+            maxX,
+            minY,
+            maxY,
+            color,
+            alpha,
+            styled,
+          )
+        ) {
+          styled = true;
+          drewAny = true;
+        }
+        if (
+          fillClippedStyledTriangleWebGL(
+            g,
+            prevInX,
+            prevInY,
+            outX,
+            outY,
+            inX,
+            inY,
+            minX,
+            maxX,
+            minY,
+            maxY,
+            color,
+            alpha,
+            styled,
+          )
+        ) {
+          styled = true;
           drewAny = true;
         }
         prevInX = inX;
@@ -3006,6 +3046,7 @@ export function drawPrecomputedArcFast(
     let prevOutX = cx + table[0]! * outerR;
     let prevOutY = cy + table[1]! * outerR;
     let styled = skipFillStyle;
+    let drewAny = false;
     for (let i = 1; i < pts; i += 1) {
       const ux = table[i * 2]!;
       const uy = table[i * 2 + 1]!;
@@ -3034,13 +3075,14 @@ export function drawPrecomputedArcFast(
         )
       ) {
         styled = true;
+        drewAny = true;
       }
       prevInX = inX;
       prevInY = inY;
       prevOutX = outX;
       prevOutY = outY;
     }
-    return styled;
+    return drewAny;
   }
   g.lineStyle(width, color, alpha);
   g.beginPath();
@@ -30867,7 +30909,28 @@ export class AshtideScene extends Phaser.Scene {
               0.97,
             );
             const barW = Math.max(8, r * 1.1);
-            const barY = clamp(cy + rb * 1.14 + 2.4, bodyClip.minY + 1.2, bodyClip.maxY - 2.8);
+            const belowBarY = cy + rb * 1.14 + 2.4;
+            let rawBarY = belowBarY;
+            if (belowBarY > bodyClip.maxY - 2.8) {
+              // [Commit 35AE / 4e913f8c #5] Flip pounce bar cleanly above hull near defenseLineY
+              // so it clears hull, eyes, dorsal powder sac, HP/shield bars & any Bulwark/Law-2 top crown.
+              const hullTopY = cy - rb * 0.82;
+              const hasTopCrown =
+                this.classifyBulwarkProtectionSource(asher) !== 0 ||
+                (asher.bulwarkAura === undefined && this.activeLaw2TempoSurge);
+              if (hasTopCrown) {
+                const swarmHasShield = !isWarden && asher.maxShield > 0 && asher.shield > 0;
+                const aboveObstacleTopY = Math.min(
+                  swarmHasShield ? cy - r - 22.5 : cy - r - 16.5,
+                  hullTopY - 8.8,
+                );
+                rawBarY = aboveObstacleTopY - 4.8;
+              } else {
+                const hpRimBottomY = cy - r - 9.5;
+                rawBarY = (hpRimBottomY + hullTopY) * 0.5 - 0.8;
+              }
+            }
+            const barY = clamp(rawBarY, bodyClip.minY + 1.2, bodyClip.maxY - 2.8);
             const backX = cx - barW * 0.5 - 1.2;
             const backY = barY - 1.2;
             const backW = barW + 2.4;

@@ -1338,7 +1338,7 @@ function fillConvexPolyFast(
   g.fillPath?.();
 }
 
-function fillClippedStyledTriangleWebGL(
+export function fillClippedStyledTriangleWebGL(
   g: AshlingVisualGraphicsLike & {
     fillTriangle(
       x0: number,
@@ -2340,7 +2340,7 @@ function drawBarricadeStripFast(
   g.strokePath();
 }
 
-function drawRingFast(
+export function drawRingFast(
   g: AshlingVisualGraphicsLike,
   cx: number,
   cy: number,
@@ -2543,6 +2543,7 @@ function drawRingFast(
     const firstOutX = prevOutX;
     const firstOutY = prevOutY;
     let styled = skipFillStyle;
+    let drewAny = false;
     for (let i = 1; i < count; i += 1) {
       const ux = table[i * 2]!;
       const uy = table[i * 2 + 1]!;
@@ -2571,6 +2572,7 @@ function drawRingFast(
         )
       ) {
         styled = true;
+        drewAny = true;
       }
       prevInX = inX;
       prevInY = inY;
@@ -2598,8 +2600,9 @@ function drawRingFast(
       )
     ) {
       styled = true;
+      drewAny = true;
     }
-    return styled;
+    return drewAny;
   }
   const halfW = width * 0.5;
   const innerR = Math.max(0.5, r - halfW);
@@ -5124,6 +5127,18 @@ export class AshlingAuraCollapsePool {
     const baseHalf = clamp(slot.auraRadius * 0.06, 3.6, 6.2);
     slot.shardHalfSize = Math.max(1.6, baseHalf * (1 - 0.55 * lifeT));
   }
+}
+
+/**
+ * Computes the maximum outer radial extent (from unit center `(cx, cy)`) of `#10 flare-skitter`'s
+ * near-detonation pounce warning arc (including max 1.8 Hz pulse +0.45 px and dark backing half-width +1.9 px).
+ */
+export function computeFlareSkitterPounceArcOuterRadius(r: number, hasShield: boolean): number {
+  if (!Number.isFinite(r) || r <= 0) {
+    return 0;
+  }
+  const pounceArcBaseR = hasShield ? Math.max(r * 1.46 + 4.0, r * 1.12 + 10.6) : r * 1.46 + 4.0;
+  return pounceArcBaseR + 0.45 + 1.9;
 }
 
 /**
