@@ -113,6 +113,7 @@ interface MutablePendingIncomingShift {
   fromForm: BossFormIndex;
   toForm: BossFormIndex;
   tidebringerId: string | undefined;
+  seq: number;
 }
 
 export type BossFormIndex = 1 | 2 | 3;
@@ -1198,7 +1199,7 @@ export class BossPresentationController {
   private explicitShiftLatch = false;
   private awaitingSnapshotPhaseForm: BossFormIndex | null = null;
   private readonly pendingIncomingShifts: readonly MutablePendingIncomingShift[];
-  private pendingIncomingShiftCursor = 0;
+  private pendingIncomingShiftSeq = 0;
 
   private lastFlashEnabled = true;
   private lastFlashIntensity = 1;
@@ -1216,6 +1217,7 @@ export class BossPresentationController {
         fromForm: 1,
         toForm: 1,
         tidebringerId: undefined,
+        seq: 0,
       });
     }
     this.pendingIncomingShifts = pendingIncomingShifts;
@@ -1375,19 +1377,8 @@ export class BossPresentationController {
             ? 1
             : clamp01((1 - this.walkInState.entryProgress) / 0.35)
           : 1;
-      if (!flashVisible) {
-        warning.edgeIsSteady = true;
-        warning.edgeColor = WARNING_EDGE_STEADY_COLOR;
-        warning.edgePulseAlpha = WARNING_STEADY_ALPHA * walkInTaper;
-        warning.corridorColor = WARNING_CORRIDOR_STEADY_COLOR;
-      } else {
-        warning.edgeIsSteady = false;
-        warning.edgeColor = WARNING_EDGE_FLASH_COLOR;
-        const pulseTimeSec = (this.lastVisualTimeMs ?? this.warningTimeMs) * 0.001;
-        const pulse01 = 0.5 + 0.5 * Math.sin(TWO_PI * WARNING_PULSE_HZ * pulseTimeSec);
-        warning.edgePulseAlpha = (0.18 + 0.52 * pulse01) * flashIntensity * walkInTaper;
-        warning.corridorColor = WARNING_CORRIDOR_FLASH_COLOR;
-      }
+      const pulseTimeSec = (this.lastVisualTimeMs ?? this.warningTimeMs) * 0.001;
+      this.applyWarningFlashOutputs(walkInTaper, flashVisible, flashIntensity, pulseTimeSec);
     }
 
     const bar = this.barState;
@@ -1415,8 +1406,9 @@ export class BossPresentationController {
       slot.fromForm = 1;
       slot.toForm = 1;
       slot.tidebringerId = undefined;
+      slot.seq = 0;
     }
-    this.pendingIncomingShiftCursor = 0;
+    this.pendingIncomingShiftSeq = 0;
   }
 
   /**
@@ -1439,10 +1431,11 @@ export class BossPresentationController {
     const scopedBossId = typeof bossId === 'number' && Number.isFinite(bossId) ? bossId : null;
     const isDistinctIncomingBoss = scopedBossId !== null && scopedBossId !== this.trackedBossId;
     if (isDistinctIncomingBoss) {
-      // [R45-P1-3 / R47-C2-1] Stage distinct incoming Boss shifts in a fixed 4-slot zero-GC pool
-      // without mutating live tracked-Boss bar/VFX or kill-drain state, and without same-tick overwrites.
+      // [R45-P1-3 / R47-C2-1 / R90-D1] Stage distinct incoming Boss shifts in a fixed 4-slot zero-GC pool
+      // with monotonic oldest-first eviction (surviving arbitrary per-slot consumption without cursor drift).
       let matchedSlot: MutablePendingIncomingShift | null = null;
       let freeSlot: MutablePendingIncomingShift | null = null;
+      let oldestSlot: MutablePendingIncomingShift | null = null;
       for (let i = 0; i < MAX_PENDING_INCOMING_SHIFTS; i += 1) {
         const slot = this.pendingIncomingShifts[i];
         if (slot === undefined) {
@@ -1455,6 +1448,9 @@ export class BossPresentationController {
         if (freeSlot === null && slot.bossId === null) {
           freeSlot = slot;
         }
+        if (slot.bossId !== null && (oldestSlot === null || slot.seq < oldestSlot.seq)) {
+          oldestSlot = slot;
+        }
       }
 
       if (matchedSlot !== null) {
@@ -1465,20 +1461,19 @@ export class BossPresentationController {
         if (tidebringerId !== undefined) {
           matchedSlot.tidebringerId = tidebringerId;
         }
+        this.pendingIncomingShiftSeq += 1;
+        matchedSlot.seq = this.pendingIncomingShiftSeq;
         return this.barState;
       }
 
-      let targetSlot = freeSlot;
-      if (targetSlot === null) {
-        targetSlot = this.pendingIncomingShifts[this.pendingIncomingShiftCursor] ?? null;
-        this.pendingIncomingShiftCursor =
-          (this.pendingIncomingShiftCursor + 1) % MAX_PENDING_INCOMING_SHIFTS;
-      }
+      const targetSlot = freeSlot ?? oldestSlot;
       if (targetSlot !== null) {
+        this.pendingIncomingShiftSeq += 1;
         targetSlot.bossId = scopedBossId;
         targetSlot.fromForm = normalizedFrom;
         targetSlot.toForm = normalizedTo;
         targetSlot.tidebringerId = tidebringerId;
+        targetSlot.seq = this.pendingIncomingShiftSeq;
       }
       return this.barState;
     }
@@ -1700,40 +1695,22 @@ export class BossPresentationController {
       const bannerAlpha = easeOutCubic(fadeInT) * bannerWalkInTaper;
       const bannerSlideOffsetY = -WARNING_BANNER_SLIDE_PX * (1 - easeOutCubic(fadeInT));
 
-      // Red pulsing edge vignette at 1.65 Hz (< 2.0 Hz WCAG 2.1 SC 2.3.1), or steady 0.55 amber-crimson when flash off.
+      // Red pulsing edge vignette at 1.65 Hz (< 2.0 Hz WCAG 2.1 SC 2.3.1), ramping continuously from
+      // steady 0.55 amber-crimson (0%) to full pulsing red (100%) with zero 0% -> 1% cliff.
       const pulseTimeSec = hasVisualTime
         ? (input.visualTimeMs as number) * 0.001
         : this.warningTimeMs * 0.001;
-      let edgePulseAlpha: number;
-      let edgeColor: number;
-      let edgeIsSteady: boolean;
-
-      if (!flashVisible) {
-        edgeIsSteady = true;
-        edgeColor = WARNING_EDGE_STEADY_COLOR;
-        edgePulseAlpha = WARNING_STEADY_ALPHA * walkInTaper;
-      } else {
-        edgeIsSteady = false;
-        edgeColor = WARNING_EDGE_FLASH_COLOR;
-        const pulse01 = 0.5 + 0.5 * Math.sin(TWO_PI * WARNING_PULSE_HZ * pulseTimeSec);
-        edgePulseAlpha = (0.18 + 0.52 * pulse01) * flashIntensity * walkInTaper;
-      }
 
       warning.warningActive = true;
       warning.warningProgress = warningProgress;
       warning.warningIntensity = warningIntensity;
-      warning.edgePulseAlpha = edgePulseAlpha;
-      warning.edgeColor = edgeColor;
-      warning.edgeIsSteady = edgeIsSteady;
+      this.applyWarningFlashOutputs(walkInTaper, flashVisible, flashIntensity, pulseTimeSec);
       warning.bannerTitle = this.cachedDisplayName;
       warning.bannerSubtitle = this.cachedSubtitle;
       warning.bannerAlpha = bannerAlpha;
       warning.bannerSlideOffsetY = bannerSlideOffsetY;
       warning.corridorLaneX = corridorLaneX;
       warning.corridorAlpha = corridorAlpha;
-      warning.corridorColor = flashVisible
-        ? WARNING_CORRIDOR_FLASH_COLOR
-        : WARNING_CORRIDOR_STEADY_COLOR;
       warning.chevronPhase = fract(
         (hasVisualTime ? (input.visualTimeMs as number) : this.elapsedMs) *
           0.001 *
@@ -1762,6 +1739,40 @@ export class BossPresentationController {
     );
 
     return this.state;
+  }
+
+  private applyWarningFlashOutputs(
+    walkInTaper: number,
+    flashVisible: boolean,
+    flashIntensity: number,
+    pulseTimeSec: number,
+  ): void {
+    const warning = this.warningState;
+    if (!flashVisible) {
+      warning.edgeIsSteady = true;
+      warning.edgeColor = WARNING_EDGE_STEADY_COLOR;
+      warning.edgePulseAlpha = WARNING_STEADY_ALPHA * walkInTaper;
+      warning.corridorColor = WARNING_CORRIDOR_STEADY_COLOR;
+      return;
+    }
+
+    const fi = clamp01(flashIntensity);
+    const pulse01 = 0.5 + 0.5 * Math.sin(TWO_PI * WARNING_PULSE_HZ * pulseTimeSec);
+    const fullPulseAlpha = 0.18 + 0.52 * pulse01;
+    const baseAlpha =
+      fi >= 1
+        ? fullPulseAlpha
+        : WARNING_STEADY_ALPHA + (fullPulseAlpha - WARNING_STEADY_ALPHA) * fi;
+    warning.edgeIsSteady = false;
+    warning.edgePulseAlpha = baseAlpha * walkInTaper;
+    warning.edgeColor =
+      fi >= 1
+        ? WARNING_EDGE_FLASH_COLOR
+        : lerpHexRgb(WARNING_EDGE_STEADY_COLOR, WARNING_EDGE_FLASH_COLOR, fi);
+    warning.corridorColor =
+      fi >= 1
+        ? WARNING_CORRIDOR_FLASH_COLOR
+        : lerpHexRgb(WARNING_CORRIDOR_STEADY_COLOR, WARNING_CORRIDOR_FLASH_COLOR, fi);
   }
 
   private updateCachedIdentity(rawName: string, tidebringerId?: string): void {
@@ -1889,10 +1900,15 @@ export class BossPresentationController {
             pendingFrom = slot.fromForm;
             pendingTo = slot.toForm;
             pendingTbId = slot.tidebringerId;
+            // [R90-D1] Consume ONLY the matched slot so concurrent Boss #3's staged shift survives
+            slot.bossId = null;
+            slot.fromForm = 1;
+            slot.toForm = 1;
+            slot.tidebringerId = undefined;
+            slot.seq = 0;
             break;
           }
         }
-        this.clearPendingIncomingShift();
 
         this.trackedBossId = activeBoss.id;
         this.hadAliveBoss = true;
@@ -1929,7 +1945,7 @@ export class BossPresentationController {
           this.shatteredNotchRemainingMs = 0;
         }
       } else {
-        this.clearPendingIncomingShift();
+        // [R90-D1] Keep pendingIncomingShifts intact while tracked Boss A stays alive so concurrent Boss B's staged shift survives until takeover
         consumeExplicitShift = this.explicitShiftLatch;
         this.explicitShiftLatch = false;
         bar.justShiftedPhase = consumeExplicitShift;

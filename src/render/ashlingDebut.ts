@@ -331,7 +331,7 @@ export class AshlingDebutBannerController {
     if (t < ASHLING_DEBUT_FADE_IN_MS) {
       const k = easeOutQuad(t / ASHLING_DEBUT_FADE_IN_MS);
       alpha = clamp(0.15 + 0.85 * k, 0, 1);
-      slideOffsetY = this.reducedMotion ? 0 : 6 * (1 - k);
+      slideOffsetY = this.reducedMotion ? 0 : -6 * (1 - k);
     } else if (t > holdEndMs) {
       const outT = clamp01((t - holdEndMs) / ASHLING_DEBUT_FADE_OUT_MS);
       alpha = 1 - outT;
@@ -347,7 +347,7 @@ export class AshlingDebutBannerController {
 }
 
 /**
- * Draws the industrial Ashling debut banner plate cleanly below the top HUD (y in [74, 120]).
+ * Draws the industrial Ashling debut banner plate cleanly below the top HUD (y in [68, 120], settling at [74, 120]).
  * Strictly zero strokePath (pure fillRect), WCAG >= 3.0:1 vs #25282f, 1%-step monotonic 0..100%.
  */
 export function drawAshlingDebutBannerPlate(

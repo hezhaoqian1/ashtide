@@ -47,6 +47,7 @@ import {
   ROAD_LEFT,
   ROAD_RIGHT,
   TOP_ENGAGE_Y,
+  TURRET_X,
   WORLD_WIDTH,
 } from '../src/sim/constants.ts';
 import { getOrCreateExpansionMods } from '../src/sim/cardsExpansion.ts';
@@ -11651,6 +11652,200 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       expect(s.onboardingStepTagLabel.text).not.toContain('✓');
     } finally {
       s.events.emit('shutdown');
+    }
+  });
+
+  it('67. [Wave-30A] Freezes Onboarding mid-highway aim-guide oscillation and holds banner/throttle rims steady under boot and live OS prefers-reduced-motion: reduce', () => {
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+      matchMedia?: (query: string) => unknown;
+    };
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+    const prevMatchMedia = win.matchMedia;
+
+    type RmOnboardingScene = SceneTestAccess & {
+      prefersReducedMotion: boolean;
+      visualTimeMs: number;
+    };
+
+    const getAimChevronTriangles = (s: RmOnboardingScene) =>
+      s.hudGfx.fillTriangles.filter(
+        (t) =>
+          Math.abs(t.y0 - ONBOARDING_ROAD_GUIDE_Y) < 0.01 &&
+          Math.abs(t.y1 - (ONBOARDING_ROAD_GUIDE_Y - 8)) < 0.01 &&
+          Math.abs(t.y2 - (ONBOARDING_ROAD_GUIDE_Y + 8)) < 0.01,
+      );
+
+    const getBannerTopBorder = (s: RmOnboardingScene) =>
+      s.hudGfx.fillRects.find(
+        (r) =>
+          r.x === ONBOARDING_BANNER_RECT.x &&
+          r.y === ONBOARDING_BANNER_RECT.y &&
+          r.w === ONBOARDING_BANNER_RECT.w &&
+          r.h === 1.5,
+      );
+
+    const getThrottleTopBorder = (s: RmOnboardingScene) =>
+      s.hudGfx.fillRects.find(
+        (r) =>
+          r.x === DEFAULT_THROTTLE_HIGHLIGHT_RECT.x &&
+          r.y === DEFAULT_THROTTLE_HIGHLIGHT_RECT.y &&
+          r.w === DEFAULT_THROTTLE_HIGHLIGHT_RECT.w &&
+          r.h === 2,
+      );
+
+    try {
+      win.location.search = '';
+      win.localStorage = createMemoryStorage();
+
+      // 1. Boot with OS prefers-reduced-motion: reduce === true -> aim-guide chevrons pinned at TURRET_X & steady colors
+      win.matchMedia = (query: string) =>
+        query === '(prefers-reduced-motion: reduce)' ? { matches: true } : { matches: false };
+
+      const bootScene = new AshtideScene();
+      bootScene.getMetaStore().resetForTesting({
+        onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+      });
+      bootScene.create();
+      const sb = bootScene as unknown as RmOnboardingScene;
+      try {
+        expect(sb.prefersReducedMotion).toBe(true);
+        sb.accessibility.flashEnabled = true;
+        sb.accessibility.flashIntensity = 1;
+        sb.bannerTimerMs = 0;
+        sb.sim.phase = 'combat';
+
+        for (const t of [294, 882]) {
+          sb.visualTimeMs = t;
+          sb.renderHud();
+          const chevrons = getAimChevronTriangles(sb);
+          expect(chevrons).toHaveLength(2);
+          const leftTip = Math.min(chevrons[0]!.x0, chevrons[1]!.x0);
+          const rightTip = Math.max(chevrons[0]!.x0, chevrons[1]!.x0);
+          expect((leftTip + rightTip) * 0.5).toBeCloseTo(TURRET_X, 6);
+          expect(chevrons[0]!.color).toBe(ONBOARDING_TOUCH_COLORS.aimChevronSteady);
+          expect(chevrons[0]!.alpha).toBeCloseTo(0.84, 6);
+
+          const bannerBorder = getBannerTopBorder(sb);
+          expect(bannerBorder).toBeDefined();
+          expect(bannerBorder!.color).toBe(ONBOARDING_TOUCH_COLORS.bannerBorderAmberSteady);
+          expect(bannerBorder!.alpha).toBeCloseTo(0.88, 6);
+        }
+      } finally {
+        sb.events.emit('shutdown');
+      }
+
+      // 2. Live OS matchMedia toggle (false -> true -> false) across Step 1 (road_aim) & Step 2 (throttle_bar)
+      const mqlListeners = new Set<(event?: { readonly matches?: boolean }) => void>();
+      const fakeMql = {
+        matches: false,
+        addEventListener: (type: string, fn: (event?: { readonly matches?: boolean }) => void) => {
+          if (type === 'change') {
+            mqlListeners.add(fn);
+          }
+        },
+        removeEventListener: (
+          type: string,
+          fn: (event?: { readonly matches?: boolean }) => void,
+        ) => {
+          if (type === 'change') {
+            mqlListeners.delete(fn);
+          }
+        },
+      };
+      const emitReducedMotionChange = (matches: boolean): void => {
+        fakeMql.matches = matches;
+        for (const fn of [...mqlListeners]) {
+          fn({ matches });
+        }
+      };
+
+      win.matchMedia = (query: string) =>
+        query === '(prefers-reduced-motion: reduce)' ? fakeMql : { matches: false };
+
+      const liveScene = new AshtideScene();
+      liveScene.getMetaStore().resetForTesting({
+        onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+      });
+      liveScene.create();
+      const sl = liveScene as unknown as RmOnboardingScene;
+      try {
+        sl.accessibility.flashEnabled = true;
+        sl.accessibility.flashIntensity = 1;
+        sl.bannerTimerMs = 0;
+        sl.sim.phase = 'combat';
+
+        // With OS reducedMotion OFF at 0.75Hz aim-guide sine peak (t=294ms), chevrons oscillate off-center and banner pulses
+        sl.visualTimeMs = 294;
+        sl.renderHud();
+        const movingChevrons = getAimChevronTriangles(sl);
+        expect(movingChevrons).toHaveLength(2);
+        const movingCenter =
+          (Math.min(movingChevrons[0]!.x0, movingChevrons[1]!.x0) +
+            Math.max(movingChevrons[0]!.x0, movingChevrons[1]!.x0)) *
+          0.5;
+        expect(Math.abs(movingCenter - TURRET_X)).toBeGreaterThan(40);
+        const pulsingBanner = getBannerTopBorder(sl);
+        expect(pulsingBanner).toBeDefined();
+        expect(pulsingBanner!.color).not.toBe(ONBOARDING_TOUCH_COLORS.bannerBorderAmberSteady);
+
+        // Toggle OS reducedMotion ON live -> chevrons immediately snap to TURRET_X & stay frozen across phases
+        emitReducedMotionChange(true);
+        for (const t of [294, 882]) {
+          sl.visualTimeMs = t;
+          sl.renderHud();
+          const frozenChevrons = getAimChevronTriangles(sl);
+          expect(frozenChevrons).toHaveLength(2);
+          const frozenCenter =
+            (Math.min(frozenChevrons[0]!.x0, frozenChevrons[1]!.x0) +
+              Math.max(frozenChevrons[0]!.x0, frozenChevrons[1]!.x0)) *
+            0.5;
+          expect(frozenCenter).toBeCloseTo(TURRET_X, 6);
+          expect(frozenChevrons[0]!.color).toBe(ONBOARDING_TOUCH_COLORS.aimChevronSteady);
+          const steadyBanner = getBannerTopBorder(sl);
+          expect(steadyBanner).toBeDefined();
+          expect(steadyBanner!.color).toBe(ONBOARDING_TOUCH_COLORS.bannerBorderAmberSteady);
+          expect(steadyBanner!.alpha).toBeCloseTo(0.88, 6);
+        }
+
+        // Advance to Step 2 (throttle_redline): throttle rim & banner stay steady under reducedMotion,
+        // and immediately resume pulsing when OS reducedMotion toggles back OFF
+        sl.onboardingFlow.recordAimMove(180, 320);
+        sl.onboardingFlow.recordAimMove(340, 320);
+        sl.onboardingFlow.recordHit(1);
+        sl.onboardingFlow.step(2000, 'combat', false); // clear Step 1 confirm toast so Step 2 banner + throttle rim draw
+        expect(sl.onboardingFlow.getStep()).toBe('throttle_redline');
+
+        for (const t of [166, 500]) {
+          sl.visualTimeMs = t;
+          sl.renderHud();
+          const throttleSteady = getThrottleTopBorder(sl);
+          expect(throttleSteady).toBeDefined();
+          expect(throttleSteady!.color).toBe(ONBOARDING_TOUCH_COLORS.throttleBracketSteady);
+          expect(throttleSteady!.alpha).toBeCloseTo(0.88, 6);
+          const bannerSteady = getBannerTopBorder(sl);
+          expect(bannerSteady).toBeDefined();
+          expect(bannerSteady!.color).toBe(ONBOARDING_TOUCH_COLORS.bannerBorderAmberSteady);
+          expect(bannerSteady!.alpha).toBeCloseTo(0.88, 6);
+        }
+
+        emitReducedMotionChange(false);
+        sl.visualTimeMs = 166;
+        sl.renderHud();
+        const throttleFlash = getThrottleTopBorder(sl);
+        expect(throttleFlash).toBeDefined();
+        expect(throttleFlash!.color).not.toBe(ONBOARDING_TOUCH_COLORS.throttleBracketSteady);
+        expect(throttleFlash!.alpha).toBeGreaterThan(0.89);
+      } finally {
+        sl.events.emit('shutdown');
+      }
+      expect(mqlListeners.size).toBe(0);
+    } finally {
+      win.matchMedia = prevMatchMedia;
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
     }
   });
 });
