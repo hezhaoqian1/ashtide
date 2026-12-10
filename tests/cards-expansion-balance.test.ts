@@ -1415,7 +1415,7 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
 
   it('executes Batch 2A 60Hz tactical bot heuristics, draft scoring, and exact telemetry for #23/#31/#37/#43/#50', () => {
     // 1) #23 Quench Discharge: respects rangePx + a.radius cone reach (255 + 15 = 270px),
-    // enters 42-tick quenchRecoveryTicks (0.65x lock) without T0->T3 flicker exploit,
+    // enters 87-tick quenchRecoveryTicks (0.45x lock) without T0->T3 flicker exploit,
     // preserves #16 ventBarrierArmed when passive cool is imminent, and exits T0 once recovery completes.
     const quenchState = makeBotTestState('ashrain', ['chassis-quench-discharge']);
     quenchState.turret.throttleTier = 2;
@@ -1460,13 +1460,14 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     expect(quenchConeEv).toBeDefined();
     if (quenchConeEv?.type === 'quench_cone') {
       expect(quenchConeEv.hitCount).toBe(1);
+      expect(quenchConeEv.ventedHeat).toBeCloseTo(16, 4);
     }
     expect(quenchCounts.get('chassis-quench-discharge')).toBe(1);
     expect(quenchState.turret.heat).toBeLessThan(55);
     expect(quenchState.expansionMods!.quenchCooldownTicks).toBeGreaterThan(0);
-    expect(quenchState.expansionMods!.quenchRecoveryTicks).toBe(126);
+    expect(quenchState.expansionMods!.quenchRecoveryTicks).toBe(87);
 
-    // While quenchRecoveryTicks > 0 (all tiers locked to 0.65x fire rate), bot stays in Tier 0
+    // While quenchRecoveryTicks > 0 (all tiers locked to 0.45x fire rate), bot stays in Tier 0
     // (0.45x heat) instead of flickering up to Tier 3 (1.9x heat)
     const duringRecoveryInput = chooseExpansionBotInput(quenchState, 'ashrain', quenchBot);
     expect(duringRecoveryInput.throttleTier).toBe(0);

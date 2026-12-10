@@ -4688,7 +4688,7 @@ describe('Ashtide game data validation', () => {
     expect(Date.now() - t0, '[R41-D1] extreme fireRate=1e15 must terminate in < 1000ms').toBeLessThan(1000);
     expect(extremeRes.ok).toBe(false);
 
-    // 2. [R41-D3] quench_discharge_cone.minVentHeat validation (rejects NaN, <0, >maxVentHeat) & eliminates false constant-fold warning on live 10..28 curve
+    // 2. [R41-D3] quench_discharge_cone.minVentHeat validation (rejects NaN, <0, >maxVentHeat) & eliminates false constant-fold warning on live 10..16 curve
     for (const badMinVent of [Number.NaN, -5, 40]) {
       const badRes = validateGameData(
         withMutatedExpansion('chassis-quench-discharge', (c) => ({
@@ -4722,9 +4722,16 @@ describe('Ashtide game data validation', () => {
     });
     expect(liveFullRes.errors).toEqual([]);
     expect(
-      liveFullRes.warnings.some((w) => w.includes('chassis-quench-discharge') && w.includes('constant-folds')),
-      '[R41-D3] live 10..28 dynamic quench curve must NOT false-positive constant-fold warning',
+      liveFullRes.warnings.some((w) => w.includes('chassis-quench-discharge')),
+      '[R41-D3 / B-2] live 10..16 / 0.45x / 1.45s quench curve must emit 0 validator warnings',
     ).toBe(false);
+    const liveQuenchEff = EXPANSION_UPGRADE_CARDS.find((c) => c.id === 'chassis-quench-discharge')!.ruleHook.effects[0]!;
+    expect(liveQuenchEff).toMatchObject({
+      kind: 'quench_discharge_cone',
+      maxVentHeat: 16,
+      coolTierFireRateMultiplier: 0.45,
+      recoveryDurationSec: 1.45,
+    });
 
     // 3. [C4-2] #02 kill-vent copy synced to main@0beb904 decoupled 50% overheat lock-cut (no longer falsely claiming shared 10.0/s budget)
     const liveKillVent = UPGRADE_CARDS.find((c) => c.id === 'chassis-kill-vent')!;

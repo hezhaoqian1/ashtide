@@ -518,7 +518,7 @@ export type ExpansionCardEffect =
       readonly cooldownSec: number;
       /** 触发骤冷卸压时单次保底排出的最低热量值，默认 10 */
       readonly minVentHeat: number;
-      /** 触发骤冷卸压时单次排出的最大热量值，默认 19 */
+      /** 触发骤冷卸压时单次排出的最大热量值，默认 16 */
       readonly maxVentHeat: number;
       /** 急冻汽锥长度（路距单位，sim 内乘 ROAD_TO_WORLD_SCALE = 255px），默认 340 */
       readonly rangeRoadUnits: number;
@@ -534,9 +534,9 @@ export type ExpansionCardEffect =
       readonly slowSpeedMultiplier: number;
       /** 急冻减速持续时长（秒，96 ticks），默认 1.60 */
       readonly slowDurationSec: number;
-      /** 触发骤冷卸压后全档位回冷期内的射击射速倍率（0 档同为 0.55x），默认 0.55 */
+      /** 触发骤冷卸压后全档位回冷期内的射击射速倍率（0 档同为 0.45x），默认 0.45 */
       readonly coolTierFireRateMultiplier: number;
-      /** 触发骤冷卸压后全档位保持低射速的回冷时长（秒，126 ticks），默认 2.10 */
+      /** 触发骤冷卸压后全档位保持低射速的回冷时长（秒，87 ticks），默认 1.45 */
       readonly recoveryDurationSec: number;
     }
   | {
@@ -1194,24 +1194,24 @@ const QUENCH_DISCHARGE: ExpansionUpgradeCardDef = {
   category: 'chassis',
   archetype: 'thermal',
   rarity: 'common',
-  oneLiner: '高热切0档按余热喷急冻锥，0档与回冷射速55%',
+  oneLiner: '高热切0档按余热喷急冻锥，0档与回冷射速45%',
   tags: ['quench_cone', 'throttle_active', 'cryo_slow'],
   ruleHook: {
     targetRule: 'heat_cycle',
     trigger: 'passive_threshold',
     ruleChangeSummary:
-      '非过热且热量 ≥ 60% 时，主动切入 0 省热档（冷却 4.80 秒）按超出 45% 的余热比例泄热 10–19 点，并沿瞄准线喷出 24° 急冻汽锥，造成 18 + 实排热量 × 2.35 伤（约 42–63，35% 破甲）及 1.60 秒 62% 移速减速（重甲抗性减半抵消）；本次瞬时排热解除被动泄压护罩武装；0 省热档及卸压后 2.10 秒回冷期内全档位射速降为 55%。',
+      '非过热且热量 ≥ 60% 时，主动切入 0 省热档（冷却 4.80 秒）按超出 45% 的余热比例泄热 10–16 点，并沿瞄准线喷出 24° 急冻汽锥，造成 18 + 实排热量 × 2.35 伤（约 42–56，35% 破甲）及 1.60 秒 62% 移速减速（重甲抗性减半抵消）；本次瞬时排热解除被动泄压护罩武装；0 省热档及卸压后 1.45 秒回冷期内全档位射速降为 45%。',
     playstyleShift:
-      '把 0 档省热改造成按压热深度缩放的战术主动技——敢把热量顶到 72%–95% 再一键切 0 档泄压，就能换出满额 19 点排热与急冻锥控场，熬过 2.10 秒回冷后立刻重开猛火。',
+      '把 0 档省热改造成按压热深度缩放的战术主动技——敢把热量顶到 68%–95% 再一键切 0 档泄压，就能换出满额 16 点排热与急冻锥控场，熬过 1.45 秒回冷后立刻重开猛火。',
     tradeoffSummary:
-      '0 省热档与卸压后 2.10 秒回冷期内射速锁定为 55%（秒切回高档无法跳过回冷），60% 浅热急放仅泄热约 10–11 点并造成约 42–43 锥伤，冷却达 4.80 秒且瞬时排热会解除被动泄压护罩武装。',
+      '0 省热档与卸压后 1.45 秒回冷期内射速锁定为 45%（秒切回高档无法跳过回冷），60% 浅热急放仅泄热约 10–11 点并造成约 42–43 锥伤，冷却达 4.80 秒且瞬时排热会解除被动泄压护罩武装。',
     effects: [
       {
         kind: 'quench_discharge_cone',
         minHeatRatio: 0.6,
         cooldownSec: 4.8,
         minVentHeat: 10,
-        maxVentHeat: 19,
+        maxVentHeat: 16,
         rangeRoadUnits: 340,
         coneHalfAngleDeg: 12,
         baseDamage: 18,
@@ -1219,8 +1219,8 @@ const QUENCH_DISCHARGE: ExpansionUpgradeCardDef = {
         armorShred: 0.35,
         slowSpeedMultiplier: 0.62,
         slowDurationSec: 1.6,
-        coolTierFireRateMultiplier: 0.55,
-        recoveryDurationSec: 2.1,
+        coolTierFireRateMultiplier: 0.45,
+        recoveryDurationSec: 1.45,
       },
     ],
   },

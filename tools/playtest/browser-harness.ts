@@ -88,11 +88,11 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
         ? sniper.farThreshold * ROAD_TO_WORLD_SCALE
         : 650 * ROAD_TO_WORLD_SCALE,
     quenchCoolFireRateMult:
-      quench?.kind === 'quench_discharge_cone' ? quench.coolTierFireRateMultiplier : 0.55,
+      quench?.kind === 'quench_discharge_cone' ? quench.coolTierFireRateMultiplier : 0.45,
     quenchCooldownTicks:
       quench?.kind === 'quench_discharge_cone' ? Math.round(quench.cooldownSec * 60) : 288,
     quenchRecoveryTicks:
-      quench?.kind === 'quench_discharge_cone' ? Math.round(quench.recoveryDurationSec * 60) : 126,
+      quench?.kind === 'quench_discharge_cone' ? Math.round(quench.recoveryDurationSec * 60) : 87,
     fuelAirHeatMult:
       fuelAir?.kind === 'scorch_fuel_air_blast' ? fuelAir.heatPerShotMultiplier : 1.08,
     fuelAirBlastRadiusMult:

@@ -4037,7 +4037,7 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
         s.sim.ashers = [crown];
         s.sim.projectiles = [];
         s.sim.turret.throttleTier = 2;
-        s.sim.turret.heat = 98.5; // vents 28 -> 70.5, minus 0.34 passive cool -> 70.16 >= 70 REDLINE_MIN_RATIO (tests BOTH Law 3 AND Redline!)
+        s.sim.turret.heat = 98.5; // vents 16 -> 82.5, minus 0.34 passive cool -> 82.16 >= 70 REDLINE_MIN_RATIO (tests BOTH Law 3 AND Redline!)
         s.sim.turret.fireCooldown = 10;
         s.sim.turret.overheated = false;
         s.aimX = 270;
@@ -4063,7 +4063,7 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
         ).toBe(true);
         expect(
           s.sim.turret.inRedlineZone,
-          'Sub-case C precondition: turret remains in Redline zone (>= 70%) after 28-heat quench vent + passive cooling',
+          'Sub-case C precondition: turret remains in Redline zone (>= 70%) after 16-heat quench vent + passive cooling',
         ).toBe(true);
         expect(crown.hp, 'Sub-case C precondition: quench_cone damaged Ashencrown').toBeLessThan(2000);
         expect(

@@ -517,6 +517,7 @@ function readBatch2BEffect<K extends ExpansionCardEffect['kind']>(cardId: string
 }
 const FURNACE_CFG = readBatch2BEffect('chassis-furnace-overpressure', 'furnace_overpressure_chamber');
 const VACUUM_CFG = readBatch2BEffect('ballistics-vacuum-slipstream', 'vacuum_slipstream_lane');
+const QUENCH_CFG = readBatch2BEffect('chassis-quench-discharge', 'quench_discharge_cone');
 const RESONANCE_CFG = readBatch2BEffect('ballistics-resonance-crater', 'resonance_crater_anchor');
 const CAPACITOR_CFG = readBatch2BEffect('ballistics-capacitor-strike', 'capacitor_five_hit_strike');
 const SLAG_MINE_CFG = readBatch2BEffect('ballistics-slag-mine-stake', 'slag_mine_stake_deploy');
@@ -755,7 +756,12 @@ export function computeExpansionThrottleFireRateMult(
       ? overrideQuenchRecoveryActive
       : (em?.quenchRecoveryTicks ?? 0) > 0;
   if (em !== undefined && em.hasQuenchDischarge === true && (tier === 0 || recoveryActive)) {
-    return sanitizeFinite(em.quenchCoolTierFireRateMult ?? 0.55, 0.55, 0.05, 10);
+    return sanitizeFinite(
+      em.quenchCoolTierFireRateMult ?? QUENCH_CFG.coolTierFireRateMultiplier,
+      QUENCH_CFG.coolTierFireRateMultiplier,
+      0.05,
+      10,
+    );
   }
   return baseTierFireRateMult;
 }
@@ -1653,41 +1659,41 @@ export function applyExpansionCardEffect(
     case 'quench_discharge_cone': {
       em.hasQuenchDischarge = true;
       em.quenchMinHeatRatio = round4(
-        clamp(sanitizeFinite(effect.minHeatRatio, 0.6, 0, 1), 0, 1),
+        clamp(sanitizeFinite(effect.minHeatRatio, QUENCH_CFG.minHeatRatio, 0, 1), 0, 1),
       );
       em.quenchCooldownResetTicks = Math.max(
         1,
-        Math.round(sanitizeFinite(effect.cooldownSec, 4.8, 0.05, 120) * TICK_RATE),
+        Math.round(sanitizeFinite(effect.cooldownSec, QUENCH_CFG.cooldownSec, 0.05, 120) * TICK_RATE),
       );
       em.quenchCooldownTicks = 0;
-      em.quenchMaxVentHeat = round2(sanitizeFinite(effect.maxVentHeat, 19, 0, 1_000_000));
-      em.quenchMinVentHeat = round2(clamp(sanitizeFinite(effect.minVentHeat, 10, 0, em.quenchMaxVentHeat), 0, em.quenchMaxVentHeat));
+      em.quenchMaxVentHeat = round2(sanitizeFinite(effect.maxVentHeat, QUENCH_CFG.maxVentHeat, 0, 1_000_000));
+      em.quenchMinVentHeat = round2(clamp(sanitizeFinite(effect.minVentHeat, QUENCH_CFG.minVentHeat, 0, em.quenchMaxVentHeat), 0, em.quenchMaxVentHeat));
       em.quenchRangeRoadUnits = round2(
-        sanitizeFinite(effect.rangeRoadUnits, 340, 1, 10_000),
+        sanitizeFinite(effect.rangeRoadUnits, QUENCH_CFG.rangeRoadUnits, 1, 10_000),
       );
       em.quenchConeHalfAngleDeg = round2(
-        clamp(sanitizeFinite(effect.coneHalfAngleDeg, 12, 1, 180), 1, 180),
+        clamp(sanitizeFinite(effect.coneHalfAngleDeg, QUENCH_CFG.coneHalfAngleDeg, 1, 180), 1, 180),
       );
-      em.quenchBaseDamage = round2(sanitizeFinite(effect.baseDamage, 18, 0, 1_000_000));
+      em.quenchBaseDamage = round2(sanitizeFinite(effect.baseDamage, QUENCH_CFG.baseDamage, 0, 1_000_000));
       em.quenchDamagePerVentedHeat = round4(
-        sanitizeFinite(effect.damagePerVentedHeat, 2.35, 0, 100),
+        sanitizeFinite(effect.damagePerVentedHeat, QUENCH_CFG.damagePerVentedHeat, 0, 100),
       );
       em.quenchArmorShred = round4(
-        clamp(sanitizeFinite(effect.armorShred, 0.35, 0, 1), 0, 1),
+        clamp(sanitizeFinite(effect.armorShred, QUENCH_CFG.armorShred, 0, 1), 0, 1),
       );
       em.quenchSlowSpeedMult = round4(
-        clamp(sanitizeFinite(effect.slowSpeedMultiplier, 0.62, 0.05, 1), 0.05, 1),
+        clamp(sanitizeFinite(effect.slowSpeedMultiplier, QUENCH_CFG.slowSpeedMultiplier, 0.05, 1), 0.05, 1),
       );
       em.quenchSlowDurationTicks = Math.max(
         1,
-        Math.round(sanitizeFinite(effect.slowDurationSec, 1.6, 0.05, 120) * TICK_RATE),
+        Math.round(sanitizeFinite(effect.slowDurationSec, QUENCH_CFG.slowDurationSec, 0.05, 120) * TICK_RATE),
       );
       em.quenchCoolTierFireRateMult = round4(
-        sanitizeFinite(effect.coolTierFireRateMultiplier, 0.55, 0.05, 10),
+        sanitizeFinite(effect.coolTierFireRateMultiplier, QUENCH_CFG.coolTierFireRateMultiplier, 0.05, 10),
       );
       em.quenchRecoveryDurationTicks = Math.max(
         1,
-        Math.round(sanitizeFinite(effect.recoveryDurationSec, 2.1, 0.05, 60) * TICK_RATE),
+        Math.round(sanitizeFinite(effect.recoveryDurationSec, QUENCH_CFG.recoveryDurationSec, 0.05, 60) * TICK_RATE),
       );
       em.quenchRecoveryTicks = 0;
       break;
@@ -2722,7 +2728,7 @@ export function onThrottleChangeExpansion(
     em.furnaceStacks = 0; em.furnaceHeatAccum = 0; em.furnaceIdleTicks = 0;
   }
 
-  // #23 骤冷卸压弹: high heat (>=60%) active shift into Tier 0 from Tier >= 1 vents 10–19 heat by excess above 45% and fires 340u/24deg cryo cone
+  // #23 骤冷卸压弹: high heat (>=60%) active shift into Tier 0 from Tier >= 1 vents 10–16 heat by excess above 45% and fires 340u/24deg cryo cone
   if (
     em.hasQuenchDischarge === true &&
     nextTier === 0 &&
@@ -2740,27 +2746,29 @@ export function onThrottleChangeExpansion(
     );
     const curHeat = sanitizeFinite(turret.heat, 0, 0, 1_000_000);
     const heatRatio = maxHeat > 0 ? clamp(curHeat / maxHeat, 0, 1) : 0;
-    const minHeatRatio = clamp(sanitizeFinite(em.quenchMinHeatRatio ?? 0.6, 0.6, 0, 1), 0, 1);
+    const minHeatRatio = clamp(sanitizeFinite(em.quenchMinHeatRatio ?? QUENCH_CFG.minHeatRatio, QUENCH_CFG.minHeatRatio, 0, 1), 0, 1);
 
     if (heatRatio >= minHeatRatio - 1e-9) {
-      em.quenchCooldownTicks = Math.max(1, Math.trunc(em.quenchCooldownResetTicks ?? 288));
+      em.quenchCooldownTicks = Math.max(1, Math.trunc(em.quenchCooldownResetTicks ?? Math.round(QUENCH_CFG.cooldownSec * TICK_RATE)));
       em.quenchRecoveryTicks = Math.max(
         1,
         Math.trunc(
-          em.quenchRecoveryDurationTicks > 0 ? em.quenchRecoveryDurationTicks : 126,
+          em.quenchRecoveryDurationTicks > 0
+            ? em.quenchRecoveryDurationTicks
+            : Math.round(QUENCH_CFG.recoveryDurationSec * TICK_RATE),
         ),
       );
       // Disarm #16 passive vent barrier so instant quench dump cannot complete passive +62 shield loop
       state.cardMods.ventBarrierArmed = false;
-      const maxVent = sanitizeFinite(em.quenchMaxVentHeat ?? 19, 19, 0, 1_000_000);
-      const minVent = clamp(sanitizeFinite(em.quenchMinVentHeat ?? 10, 10, 0, maxVent), 0, maxVent);
+      const maxVent = sanitizeFinite(em.quenchMaxVentHeat ?? QUENCH_CFG.maxVentHeat, QUENCH_CFG.maxVentHeat, 0, 1_000_000);
+      const minVent = clamp(sanitizeFinite(em.quenchMinVentHeat ?? QUENCH_CFG.minVentHeat, QUENCH_CFG.minVentHeat, 0, maxVent), 0, maxVent);
       const ventedHeat = round4(Math.min(curHeat, Math.min(maxVent, Math.max(minVent, Math.max(0, curHeat - maxHeat * 0.45) * 0.72))));
       turret.heat = Math.max(0, round4(curHeat - ventedHeat));
 
       const rangePx =
-        sanitizeFinite(em.quenchRangeRoadUnits ?? 340, 340, 1, 10_000) * ROAD_TO_WORLD_SCALE;
+        sanitizeFinite(em.quenchRangeRoadUnits ?? QUENCH_CFG.rangeRoadUnits, QUENCH_CFG.rangeRoadUnits, 1, 10_000) * ROAD_TO_WORLD_SCALE;
       const halfAngleDeg = clamp(
-        sanitizeFinite(em.quenchConeHalfAngleDeg ?? 12, 12, 1, 180),
+        sanitizeFinite(em.quenchConeHalfAngleDeg ?? QUENCH_CFG.coneHalfAngleDeg, QUENCH_CFG.coneHalfAngleDeg, 1, 180),
         1,
         180,
       );
@@ -2768,16 +2776,16 @@ export function onThrottleChangeExpansion(
       const coneAngle = turret.aimAngle;
       const coneUx = Math.cos(coneAngle);
       const coneUy = Math.sin(coneAngle);
-      const baseDmg = sanitizeFinite(em.quenchBaseDamage ?? 18, 18, 0, 1_000_000);
-      const dmgPerVented = sanitizeFinite(em.quenchDamagePerVentedHeat ?? 2.35, 2.35, 0, 100);
+      const baseDmg = sanitizeFinite(em.quenchBaseDamage ?? QUENCH_CFG.baseDamage, QUENCH_CFG.baseDamage, 0, 1_000_000);
+      const dmgPerVented = sanitizeFinite(em.quenchDamagePerVentedHeat ?? QUENCH_CFG.damagePerVentedHeat, QUENCH_CFG.damagePerVentedHeat, 0, 100);
       const coneDamage = baseDmg + ventedHeat * dmgPerVented;
-      const armorShred = clamp(sanitizeFinite(em.quenchArmorShred ?? 0.35, 0.35, 0, 1), 0, 1);
+      const armorShred = clamp(sanitizeFinite(em.quenchArmorShred ?? QUENCH_CFG.armorShred, QUENCH_CFG.armorShred, 0, 1), 0, 1);
       const slowMult = clamp(
-        sanitizeFinite(em.quenchSlowSpeedMult ?? 0.62, 0.62, 0.05, 1),
+        sanitizeFinite(em.quenchSlowSpeedMult ?? QUENCH_CFG.slowSpeedMultiplier, QUENCH_CFG.slowSpeedMultiplier, 0.05, 1),
         0.05,
         1,
       );
-      const slowTicks = Math.max(1, Math.trunc(em.quenchSlowDurationTicks ?? 96));
+      const slowTicks = Math.max(1, Math.trunc(em.quenchSlowDurationTicks ?? Math.round(QUENCH_CFG.slowDurationSec * TICK_RATE)));
 
       quenchTargetsScratch.length = 0;
       let anyKilled = false;

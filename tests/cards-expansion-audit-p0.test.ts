@@ -370,7 +370,7 @@ describe('Audit (bfc2f9e8) P0/P1/P2 Red-to-Green Fix Suite', () => {
     sim.turret.fireCooldown = 1.29;
     stepSim(sim, { aimX: TURRET_X, aimY: 450, holdFire: false, throttleTier: 2 });
     expect(sim.expansionMods!.quenchRecoveryTicks).toBe(0);
-    expect(sim.turret.fireCooldown).toBeCloseTo(1.29 * (0.55 / getThrottleTierSpec(2).fireRateMult) - 1 / 60, 4);
+    expect(sim.turret.fireCooldown).toBeCloseTo(1.29 * (0.45 / getThrottleTierSpec(2).fireRateMult) - 1 / 60, 4);
 
     sim.turret.throttleTier = 0;
     sim.expansionMods!.quenchRecoveryTicks = 1;
@@ -1630,28 +1630,41 @@ describe('6-Category Quality Audit (2e6f587) Red-to-Green Fix Suite', () => {
     expect(noAuraBlast.damage).toBeCloseTo((90 - 17) * 0.55, 2);
   });
 
-  it('[6Cat-6 | P2] #23 quench-discharge differentiates vs #11 (0.62/1.6s, 22 heat, 4.8s CD), breaks #23+#02 infinite Tier-1 redline, and #49 knockback respects #50 (0.5x) & #11 (0x)', () => {
+  it('[6Cat-6 | P2] #23 quench-discharge differentiates vs #11 (0.62/1.6s, 16 heat, 4.8s CD, 1.45s/0.45x recovery), breaks #23+#02 infinite Tier-1 redline, and #49 knockback respects #50 (0.5x) & #11 (0x)', () => {
     const card23 = EXPANSION_CARD_BY_ID['chassis-quench-discharge']!;
     const eff23 = card23.ruleHook.effects[0]!;
     expect(eff23.kind).toBe('quench_discharge_cone');
     if (eff23.kind === 'quench_discharge_cone') {
       expect(eff23.slowSpeedMultiplier).toBeCloseTo(0.62, 6);
       expect(eff23.slowDurationSec).toBeCloseTo(1.6, 6);
-      expect(eff23.maxVentHeat).toBe(19);
+      expect(eff23.maxVentHeat).toBe(16);
       expect(eff23.cooldownSec).toBeCloseTo(4.8, 6);
-      expect(eff23.recoveryDurationSec).toBeCloseTo(2.1, 6);
-      // Pinned playtest-harness invariants untouched
-      expect(eff23.coolTierFireRateMultiplier).toBeCloseTo(0.55, 6);
+      expect(eff23.recoveryDurationSec).toBeCloseTo(1.45, 6);
+      // Pinned playtest-harness invariants synced 1:1 with Player-Feel B-2
+      expect(eff23.coolTierFireRateMultiplier).toBeCloseTo(0.45, 6);
       expect(eff23.minHeatRatio).toBeCloseTo(0.6, 6);
     }
     const meta23 = getCardVisualMeta('chassis-quench-discharge')!;
-    expect(meta23.detailSummary).toContain('10–19');
-    expect(meta23.detailSummary).toContain('42–63');
+    expect(meta23.oneLiner).toBe('高热切0档按余热喷急冻锥，0档与回冷射速45%');
+    expect(meta23.detailSummary).toContain('10–16');
+    expect(meta23.detailSummary).toContain('42–56');
+    expect(meta23.detailSummary).toContain('1.45 秒射速降为 45%');
     expect(meta23.detailSummary).toContain('62%');
     expect(meta23.detailSummary).toContain('1.6 秒');
     expect(meta23.detailSummary).toContain('4.8 秒');
     expect(meta23.detailSummary).toContain('紧急泄压罩');
     expect(meta23.detailSummary).toContain('抗性');
+    const doc23 = readFileSync(resolve(process.cwd(), 'docs/CARDS.md'), 'utf8');
+    const sec23 = doc23.slice(
+      doc23.indexOf('#### #23 `chassis-quench-discharge`'),
+      doc23.indexOf('#### #24 `chassis-furnace-overpressure`'),
+    );
+    expect(sec23).toContain(card23.oneLiner);
+    expect(sec23).toContain('10–16');
+    expect(sec23).toContain('≥ 68% 封顶 16 点');
+    expect(sec23).toContain('约 42–56');
+    expect(sec23).toContain('1.45 秒`（87 ticks）');
+    expect(sec23).toContain('0.45x');
 
     // #23 + #02 net Tier-1 heat check across all 6 turrets (no kills / 1 kill/sec realistic cadence + quench on CD -> MUST overheat within 30s!)
     for (const tDef of TURRETS) {

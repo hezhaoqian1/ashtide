@@ -77,7 +77,7 @@ const MAX_TICKS_PER_TIDE = 180 * TICK_RATE;
 const QUENCH_DEFAULT_MIN_HEAT_RATIO = 0.6;
 const QUENCH_DEFAULT_RANGE_ROAD_UNITS = 340;
 const QUENCH_DEFAULT_HALF_ANGLE_DEG = 12;
-const QUENCH_DEFAULT_MAX_VENT_HEAT = 19;
+const QUENCH_DEFAULT_MAX_VENT_HEAT = 16;
 const FUEL_AIR_DEFAULT_ARMING_GRACE_TICKS = 15;
 const SHACKLE_DEFAULT_LINK_TIMEOUT_TICKS = 150;
 const SHACKLE_DEFAULT_LINK_MAX_DIST_ROAD_UNITS = 240;
@@ -2197,7 +2197,7 @@ export function chooseExpansionBotInput(
   }
 
   // #21 Gearshift Surge: actively shift tier only when surge cooldown is ready, surge is inactive,
-  // and not locked inside #23's 0.55x quench recovery span
+  // and not locked inside #23's 0.45x quench recovery span
   // (predictNextShotHeat already accounts for gearshiftStaleHeatMult)
   let willTriggerGearshiftSurge = false;
   if (hasGearshift && !turret.overheated && !quenchInRecovery && !furnacePushOverheat && em !== undefined) {

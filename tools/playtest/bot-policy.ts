@@ -453,7 +453,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     typeof cardConstants?.quenchCoolFireRateMult === 'number' &&
     Number.isFinite(cardConstants.quenchCoolFireRateMult)
       ? cardConstants.quenchCoolFireRateMult
-      : 0.55;
+      : 0.45;
   const QUENCH_COOLDOWN_TICKS =
     typeof cardConstants?.quenchCooldownTicks === 'number' &&
     Number.isFinite(cardConstants.quenchCooldownTicks)
@@ -463,7 +463,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     typeof cardConstants?.quenchRecoveryTicks === 'number' &&
     Number.isFinite(cardConstants.quenchRecoveryTicks)
       ? Math.max(1, Math.round(cardConstants.quenchRecoveryTicks))
-      : 126;
+      : 87;
   const FUEL_AIR_HEAT_MULT =
     typeof cardConstants?.fuelAirHeatMult === 'number' &&
     Number.isFinite(cardConstants.fuelAirHeatMult)
@@ -2766,7 +2766,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     }
 
     // [R33-2 / R34-1B / R36-5 / R41-1 / R41-A1] Track #23 chassis-quench-discharge cooldown (live SSOT QUENCH_COOLDOWN_TICKS = 288t / 4.8s)
-    // & 2.10s (126t) 0.55x fire-rate recovery; cardsExpansion.ts skips quench when overheated, clears ventBarrierArmed, and ignores cross-tide resets.
+    // & 1.45s (87t) 0.45x fire-rate recovery; cardsExpansion.ts skips quench when overheated, clears ventBarrierArmed, and ignores cross-tide resets.
     let quenchTriggeredThisTick = false;
     if (hasQuenchDischarge) {
       const isCrossTideQuench =
@@ -4076,7 +4076,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     }
 
     // [R33-2 / R34-1B / R35-3 / R36-5] Under #23 chassis-quench-discharge, shifting 1->0 at >=60% heat off cooldown
-    // dumps dynamic 10-19 heat out of Redline and locks all tiers to 0.55x fire rate for 2.10s (126t). Unless an
+    // dumps dynamic 10-16 heat out of Redline and locks all tiers to 0.45x fire rate for 1.45s (87t). Unless an
     // engageable enemy lies inside the directional +-12 deg 255px cryo cone or a flare/heat threat requires emergency
     // vent, stay in Tier 1 & feather RMB.
     const avoidBlindQuenchDump =
@@ -4768,7 +4768,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         return 68 - directTaxPenalty;
       // Batch 2A expansion cards (546bbb8 / B2A-1 / R33-2 / R33-3 / R34-1D / R34-1E / R36-5 / R42-3 / R44-2 / R44-3 / R47-D)
       case 'chassis-quench-discharge': {
-        // Quench instant vent dumps dynamic 10-28 heat out of Redline (anti-synergy with #22) and disarms #16;
+        // Quench instant vent dumps dynamic 10-16 heat out of Redline (anti-synergy with #22) and disarms #16;
         // also useless under #26 cryo-inversion ([10%, 30%] never reaches >=60% trigger).
         if (ownsRedlineGov || ownsCryoInversion) return 12;
         if (turretId === 'ashlance' || turretId === 'ashrain' || turretId === 'tidereel') {

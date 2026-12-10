@@ -9497,7 +9497,7 @@ describe('Playtest Harness Regression Suite', () => {
       ).toBe(0);
     });
 
-    it('[R33-2 / R36-5] #23 chassis-quench-discharge avoids blind Redline dump, tracks 0.55x Tier-0 reload, clears #16 ventBarrierArmed on quench, and avoids #22<->#23 pairing', () => {
+    it('[R33-2 / R36-5] #23 chassis-quench-discharge avoids blind Redline dump, tracks 0.45x Tier-0 reload, clears #16 ventBarrierArmed on quench, and avoids #22<->#23 pairing', () => {
       // (a) [R46-7] Drafting anti-synergy on #22-eligible ashlance (non-tautological): avoid pairing #23 with #22 in either order
       const baseCtx = { hp: 120, maxHp: 120, tide: 8, appliedCardIds: [] as string[] };
       expect(
@@ -10626,7 +10626,7 @@ describe('Playtest Harness Regression Suite', () => {
       }
     });
 
-    it('[R36-4 / R37-4 / R39-6 / R41-A1 / R43-2 / R47-A / R47-D] verifies all 24 BotCardConstants live SSOT parity & fallback invariants plus non-vacuous #37 66.5px (0.95x) cluster, #23 288t cooldown / 42t recovery, #57 mortarFuseAddSec / #30 1.12x heat, #07 cold-bore / #49 aegisShieldCost / dynamic cardConflicts & cardExcludedTurrets, feed-servo 0.992x heat, and two-sided sniper straddle', () => {
+    it('[R36-4 / R37-4 / R39-6 / R41-A1 / R43-2 / R47-A / R47-D] verifies all 24 BotCardConstants live SSOT parity & fallback invariants plus non-vacuous #37 66.5px (0.95x) cluster, #23 288t cooldown / 87t recovery (0.45x), #57 mortarFuseAddSec / #30 1.12x heat, #07 cold-bore / #49 aegisShieldCost / dynamic cardConflicts & cardExcludedTurrets, feed-servo 0.992x heat, and two-sided sniper straddle', () => {
       const defaultBot = createBotPolicyRuntime();
       const liveConsts = readLiveBotCardConstants();
       const liveBot = createBotPolicyRuntime(liveConsts);
@@ -10694,7 +10694,11 @@ describe('Playtest Harness Regression Suite', () => {
         defaultBot.decideAim('tactical', 'ashrain', [aboveTarget, nearTarget], ['ballistics-sniper-horizon']).aimY,
       ).toBe(aboveY);
 
-      // (d) #23 quench recovery duration matches live 42t (0.70s), not stale 60t (1.0s)
+      // (d) #23 quench recovery duration matches live 87t (1.45s) & 0.45x fire-rate lock
+      expect(liveConsts.quenchCoolFireRateMult).toBeCloseTo(0.45, 6);
+      expect(liveConsts.quenchRecoveryTicks).toBe(87);
+      expect(defaultBot.CARD_CONSTANTS.quenchCoolFireRateMult).toBeCloseTo(0.45, 6);
+      expect(defaultBot.CARD_CONSTANTS.quenchRecoveryTicks).toBe(87);
       const qCtrl = defaultBot.createControllerState();
       qCtrl.lastObservedTier = 1;
       qCtrl.lastHeatRatio = 0.82;
@@ -10715,6 +10719,7 @@ describe('Playtest Harness Regression Suite', () => {
         ['chassis-quench-discharge'],
       );
       expect(qCtrl.quenchCooldownUntilTick).toBe(200 + liveConsts.quenchCooldownTicks);
+      expect(qCtrl.quenchRecoveryEndTick).toBe(200 + 87);
       expect(qCtrl.quenchRecoveryEndTick).toBe(200 + liveConsts.quenchRecoveryTicks);
     });
   });
@@ -12987,6 +12992,7 @@ describe('Playtest Harness Regression Suite', () => {
         ['chassis-quench-discharge'],
       );
       expect(ctrl.quenchCooldownUntilTick).toBe(200 + expectedCooldownTicks);
+      expect(ctrl.quenchRecoveryEndTick).toBe(200 + 87);
 
       // At tick = 200 + 245 (445, inside [240, 287]), real 288t CD is still active!
       // With no enemy in cryo cone and heat above safeCeiling in Tier 1, bot MUST downshift cleanly

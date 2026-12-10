@@ -277,16 +277,17 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     expect(forbiddenTerm.test(simExpSrc)).toBe(false);
   });
 
-  it('#23 chassis-quench-discharge: high-heat shift into Tier 0 dynamically vents 10–19 heat, scales cryo cone (~42–63) with slow & 35% shred, enforces 4.80s cooldown, and sets Tier 0 & 2.10s recovery to 0.55x', () => {
+  it('#23 chassis-quench-discharge: high-heat shift into Tier 0 dynamically vents 10–16 heat, scales cryo cone (~42–56) with slow & 35% shred, enforces 4.80s cooldown, and sets Tier 0 & 1.45s recovery to 0.45x', () => {
     const eff = getExpansionEffect('chassis-quench-discharge', 'quench_discharge_cone');
     expect(eff).toMatchObject({
-      minHeatRatio: 0.6, minVentHeat: 10, maxVentHeat: 19, baseDamage: 18,
+      minHeatRatio: 0.6, minVentHeat: 10, maxVentHeat: 16, baseDamage: 18,
       damagePerVentedHeat: 2.35, slowSpeedMultiplier: 0.62, slowDurationSec: 1.6,
-      cooldownSec: 4.8, coolTierFireRateMultiplier: 0.55, recoveryDurationSec: 2.1,
+      cooldownSec: 4.8, coolTierFireRateMultiplier: 0.45, recoveryDurationSec: 1.45,
     });
     const meta23 = getCardVisualMeta('chassis-quench-discharge')!;
-    expect(meta23.detailSummary).toContain('0 档与卸压后 2.1 秒射速降为 55%');
-    expect(meta23.detailSummary).toContain('泄热 10–19 点并按泄热量造成约 42–63 锥形伤害');
+    expect(meta23.oneLiner).toBe('高热切0档按余热喷急冻锥，0档与回冷射速45%');
+    expect(meta23.detailSummary).toContain('0 档与卸压后 1.45 秒射速降为 45%');
+    expect(meta23.detailSummary).toContain('泄热 10–16 点并按泄热量造成约 42–56 锥形伤害');
     expect(/\d/.test(meta23.cardSummary)).toBe(false);
 
     const baseSpec = {
@@ -406,14 +407,15 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     expect(coneEv.y).toBe(TURRET_Y);
     expect(coneEv.rangePx).toBeCloseTo(340 * ROAD_TO_WORLD_SCALE, 4); // 255
     expect(coneEv.halfAngleRad).toBeCloseTo((12 * Math.PI) / 180, 6);
-    expect(coneEv.ventedHeat).toBeCloseTo(19, 4); // min(19, (75 - 45) * 0.72 = 21.6) = 19
+    expect(coneEv.ventedHeat).toBeCloseTo(16, 4); // min(16, (75 - 45) * 0.72 = 21.6) = 16
     expect(coneEv.hitCount).toBe(3); // inConeArmor, inConeResist, stationarySpitter
-    expect(sim.turret.heat).toBeCloseTo(56, 4); // 75 - 19
+    expect(sim.turret.heat).toBeCloseTo(59, 4); // 75 - 16
     expect(sim.expansionMods!.quenchCooldownTicks).toBe(Math.round(eff.cooldownSec * TICK_RATE)); // 288
-    expect(sim.expansionMods!.quenchRecoveryTicks).toBe(Math.round(eff.recoveryDurationSec * TICK_RATE)); // 126 (2.1s)
+    expect(sim.expansionMods!.quenchRecoveryTicks).toBe(87);
+    expect(sim.expansionMods!.quenchRecoveryTicks).toBe(Math.round(eff.recoveryDurationSec * TICK_RATE)); // 87 (1.45s)
 
-    // Verify exact damage = 18 + 19 * 2.35 = 62.65 with 35% armor shred
-    const expectedRaw = 18 + 19 * 2.35; // 62.65
+    // Verify exact damage = 18 + 16 * 2.35 = 55.6 with 35% armor shred
+    const expectedRaw = 18 + 16 * 2.35; // 55.6
     const effArmor = 100 * (1 - 0.35); // 65
     const expectedArmoredDmg = expectedRaw * (ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + effArmor));
     expect(500 - inConeArmor.hp).toBeCloseTo(expectedArmoredDmg, 2);
@@ -467,7 +469,7 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
 
     // Verify onBeginTideExpansion & onLeaveCombatExpansion reset quenchCooldownTicks and quenchRecoveryTicks
     expect(sim.expansionMods!.quenchCooldownTicks).toBe(288);
-    expect(sim.expansionMods!.quenchRecoveryTicks).toBe(126);
+    expect(sim.expansionMods!.quenchRecoveryTicks).toBe(87);
     onBeginTideExpansion(sim, []);
     expect(sim.expansionMods!.quenchCooldownTicks).toBe(0);
     expect(sim.expansionMods!.quenchRecoveryTicks).toBe(0);
@@ -475,7 +477,7 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     onLeaveCombatExpansion(sim);
     expect(sim.expansionMods!.quenchRecoveryTicks).toBe(0);
 
-    // 4b. Dynamic brinkmanship scaling: 85%/70% heat vents MORE heat & deals higher cone damage than 60%
+    // 4b. Dynamic brinkmanship scaling: 65% vents more than 60%, and >= 68% reaches full 16-heat cap (55.6 dmg)
     const runQuenchAtHeat = (h: number) => {
       sim.expansionMods!.quenchCooldownTicks = 0;
       sim.turret.throttleTier = 2;
@@ -485,13 +487,26 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
       const ev = stepSim(sim, { aimX: TURRET_X, aimY: 600, holdFire: false, throttleTier: 0 }).find((e): e is QuenchConeEvent => e.type === 'quench_cone')!;
       return { vented: ev.ventedHeat, dmg: 500 - t.hp, endHeat: sim.turret.heat };
     };
-    const [q60, q70, q85] = [runQuenchAtHeat(60), runQuenchAtHeat(70), runQuenchAtHeat(85)] as const;
+    const [q60, q65, q68, q85] = [
+      runQuenchAtHeat(60),
+      runQuenchAtHeat(65),
+      runQuenchAtHeat(68),
+      runQuenchAtHeat(85),
+    ] as const;
     expect(q60).toEqual({ vented: 10.8, dmg: expect.closeTo(43.38, 2), endHeat: 49.2 });
-    expect(q70).toEqual({ vented: 18, dmg: expect.closeTo(60.3, 2), endHeat: 52 });
-    expect(q85).toEqual({ vented: 19, dmg: expect.closeTo(62.65, 2), endHeat: 66 });
-    expect(q85.vented > q70.vented && q70.vented > q60.vented && q85.dmg > q60.dmg).toBe(true);
+    expect(q65).toEqual({ vented: 14.4, dmg: expect.closeTo(51.84, 2), endHeat: 50.6 });
+    expect(q68).toEqual({ vented: 16, dmg: expect.closeTo(55.6, 2), endHeat: 52 });
+    expect(q85).toEqual({ vented: 16, dmg: expect.closeTo(55.6, 2), endHeat: 69 });
+    expect(
+      q85.vented === 16 &&
+        q68.vented === 16 &&
+        q68.vented > q65.vented &&
+        q65.vented > q60.vented &&
+        q85.dmg > q65.dmg &&
+        q65.dmg > q60.dmg,
+    ).toBe(true);
 
-    // 5. Balanced Tier 0 fire-rate tradeoff: Tier 0 drops from baseline 0.65x to 0.55x (11 shots vs 13 in 2.0s), while Tier 1/2/3 stay untouched outside recovery!
+    // 5. Balanced Tier 0 fire-rate tradeoff: Tier 0 drops from baseline 0.65x to 0.45x (9 shots vs 13 in 2.0s), while Tier 1/2/3 stay untouched outside recovery!
     const rateBaseline = createSimState(2302, {
       turretSpec: { ...baseSpec, fireRate: 10, maxHeat: 10_000, heatPerShot: 0 },
       enableUpgrades: false,
@@ -508,10 +523,10 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     keepCombatOpen(rateQuench);
     applyUpgradeCard(rateQuench, 'chassis-quench-discharge');
 
-    // Run 120 ticks (2.0s) in Tier 0: baseline fires 10*0.65*2 = 13 shots; quench fires 10*0.55*2 = 11 shots
+    // Run 120 ticks (2.0s) in Tier 0: baseline fires 10*0.65*2 = 13 shots; quench fires 10*0.45*2 = 9 shots
     stepAndCollect(rateBaseline, 120, { aimX: TURRET_X, aimY: 400, holdFire: true, throttleTier: 0 });
     stepAndCollect(rateQuench, 120, { aimX: TURRET_X, aimY: 400, holdFire: true, throttleTier: 0 });
-    expect(rateQuench.turret.shotsFired).toBe(11);
+    expect(rateQuench.turret.shotsFired).toBe(9);
     expect(rateBaseline.turret.shotsFired).toBe(13);
 
     // Tier 1, 2, 3 remain 100% untouched
@@ -525,7 +540,7 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
       expect(rateQuench.turret.shotsFired).toBe(rateBaseline.turret.shotsFired);
     }
 
-    // 6. [P0-2] Anti-exploit: 1-tick T0 flicker STILL enforces 0.55x fire rate for full 2.10s (126-tick) recovery even after shifting right back to Tier 2, then resumes normal 1.28x Tier 2 rate!
+    // 6. [P0-2] Anti-exploit: 1-tick T0 flicker STILL enforces 0.45x fire rate for full 1.45s (87-tick) recovery even after shifting right back to Tier 2, then resumes normal 1.28x Tier 2 rate!
     const flickerSim = createSimState(2304, {
       turretSpec: { ...baseSpec, fireRate: 10, maxHeat: 100, heatPerShot: 0, coolRate: 0 },
       enableUpgrades: false,
@@ -536,15 +551,15 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     applyUpgradeCard(flickerSim, 'chassis-quench-discharge');
     flickerSim.turret.throttleTier = 2;
     flickerSim.turret.heat = 75;
-    // Tick 0: shift 2 -> 0 (fires quench_cone, arms 126-tick cryo-purge recovery); Tick 1..126: immediately flick back to Tier 2!
+    // Tick 0: shift 2 -> 0 (fires quench_cone, arms 87-tick cryo-purge recovery); Tick 1..87: immediately flick back to Tier 2!
     const flickTrigger = stepSim(flickerSim, { aimX: TURRET_X, aimY: 400, holdFire: false, throttleTier: 0 });
     expect(flickTrigger.some((e) => e.type === 'quench_cone')).toBe(true);
-    expect(flickerSim.expansionMods!.quenchRecoveryTicks).toBe(126);
+    expect(flickerSim.expansionMods!.quenchRecoveryTicks).toBe(87);
     flickerSim.turret.shotsFired = 0;
     flickerSim.turret.fireCooldown = 0;
-    stepAndCollect(flickerSim, 126, { aimX: TURRET_X, aimY: 400, holdFire: true, throttleTier: 2 });
-    // Even in Tier 2, fire rate was held to 0.55x (12 shots in 2.10s, vs normal Tier 2 ~27 shots)!
-    expect(flickerSim.turret.shotsFired).toBe(12);
+    stepAndCollect(flickerSim, 87, { aimX: TURRET_X, aimY: 400, holdFire: true, throttleTier: 2 });
+    // Even in Tier 2, fire rate was held to 0.45x (7 shots in 1.45s, vs normal Tier 2 ~19 shots)!
+    expect(flickerSim.turret.shotsFired).toBe(7);
     expect(flickerSim.expansionMods!.quenchRecoveryTicks).toBe(0);
     // After recovery ends, Tier 2 immediately resumes full 1.28x fire rate (~13 shots in 1.0s)!
     flickerSim.turret.shotsFired = 0;
@@ -1615,8 +1630,8 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     const evs2321 = stepSim(syn2321, { aimX: TURRET_X, aimY: 680, holdFire: true, throttleTier: 0 });
     expect(evs2321.some((e) => e.type === 'quench_cone')).toBe(true);
     expect(syn2321.expansionMods!.gearshiftCooldownTicks).toBeGreaterThan(0);
-    // Heat vented 75 -> 56 (min(19, (75-45)*0.72) = 19), then 1 Tier-0 surge shot added 10 * 0.45 * 0.65 = 2.925 -> 58.925
-    expect(syn2321.turret.heat).toBeCloseTo(75 - 19 + 10 * 0.45 * 0.65, 2);
+    // Heat vented 75 -> 59 (min(16, (75-45)*0.72) = 16), then 1 Tier-0 surge shot added 10 * 0.45 * 0.65 = 2.925 -> 61.925
+    expect(syn2321.turret.heat).toBeCloseTo(75 - 16 + 10 * 0.45 * 0.65, 2);
 
     // Synergy 2: #37 + #36 -> ember detonation spawns burn zone -> wait 15 ticks -> direct hit triggers fuel_air_blast!
     const syn3736 = createSimState(6002, {
