@@ -7164,6 +7164,7 @@ describe('Ashtide game data validation', () => {
                 hotFireRatePenaltyPer10Pct: 0.09,
                 overheatLockReductionRatio: 0.15,
                 passiveCoolMultiplier: 0.9,
+                coldFireRateMultiplier: 1.1,
               },
             ],
           },
@@ -7633,6 +7634,7 @@ describe('Ashtide game data validation', () => {
                 hotFireRatePenaltyPer10Pct: 0.09,
                 overheatLockReductionRatio: 0.15,
                 passiveCoolMultiplier: 0.9,
+                coldFireRateMultiplier: 1.1,
               },
             ],
           },
@@ -9639,11 +9641,11 @@ describe('Ashtide game data validation', () => {
       '[R32-SYS-1a] #32 finite >38s sustain under 5x cooling-fins must be rejected as hard error (not only net<=0)',
     ).toBe(true);
 
-    // 2. [R32-SYS-1b / Q10D] Live Q10D #32 (1.28x heat, 8% refund) CLEARS the >38s first-pierce warning,
-    // while regressed Q10B #32 (1.24x heat, 14% refund -> 38.89s / 60.13s w/ 5x fins) MUST surface [WARN]
+    // 2. [R32-SYS-1b / Q10D / Commit 5Q] Live Q10D #32 (1.28x heat, 8% refund) CLEARS the >38s first-pierce guard,
+    // while regressed Q10B #32 (1.24x heat, 14% refund -> 38.89s / 60.13s w/ 5x fins) MUST now hard-error
     expect(
-      fullLive50.warnings.some((w) => w.includes('chassis-choke-bore-sabot') && w.includes('first-pierce')),
-      '[R32-SYS-1b / Q10D] live Q10D #32 (1.28x heat, 8% refund) must clear first-pierce >38s warning',
+      fullLive50.errors.some((e) => e.includes('chassis-choke-bore-sabot') && e.includes('first-pierce')),
+      '[R32-SYS-1b / Q10D / Commit 5Q] live Q10D #32 (1.28x heat, 8% refund) must clear first-pierce >38s error',
     ).toBe(false);
     const regressed32Refund = validateGameData({
       ...cloneBundle(),
@@ -9665,15 +9667,15 @@ describe('Ashtide game data validation', () => {
       ),
     });
     expect(
-      regressed32Refund.warnings.some((w) => w.includes('chassis-choke-bore-sabot') && w.includes('first-pierce')),
-      '[R32-SYS-1b] regressed Q10B #32 (1.24x heat, 14% refund) must surface >38s sustain warning on mawbore',
+      regressed32Refund.errors.some((e) => e.includes('chassis-choke-bore-sabot') && e.includes('first-pierce')),
+      '[R32-SYS-1b / Commit 5Q] regressed Q10B #32 (1.24x heat, 14% refund) must hard-error (>38s sustain on mawbore)',
     ).toBe(true);
 
-    // 3. [R32-SYS-2 / Q10D] Live Q10D #26 (1.10x cold RoF <= 1.03x sustained) CLEARS the Redline dominance warning,
-    // while regressed Q10B #26 (1.35x cold RoF -> 1.167x) MUST surface [WARN]
+    // 3. [R32-SYS-2 / Q10D / Commit 5Q] Live Q10D #26 (1.10x cold RoF <= 1.03x sustained) CLEARS the Redline dominance guard,
+    // while regressed Q10B #26 (1.35x cold RoF -> 1.163x) MUST now hard-error
     expect(
-      fullLive50.warnings.some((w) => w.includes('chassis-cryo-inversion-core') && w.includes('Redline')),
-      '[R32-SYS-2 / Q10D] live Q10D #26 (1.10x cold RoF) must clear 4-tier sustained Redline dominance warning',
+      fullLive50.errors.some((e) => e.includes('chassis-cryo-inversion-core') && e.includes('Redline')),
+      '[R32-SYS-2 / Q10D / Commit 5Q] live Q10D #26 (1.10x cold RoF) must clear 4-tier sustained Redline dominance error',
     ).toBe(false);
     const regressed26Cryo = validateGameData({
       ...cloneBundle(),
@@ -9695,8 +9697,8 @@ describe('Ashtide game data validation', () => {
       ),
     });
     expect(
-      regressed26Cryo.warnings.some((w) => w.includes('chassis-cryo-inversion-core') && w.includes('Redline')),
-      '[R32-SYS-2] regressed Q10B #26 (1.35x cold RoF) must surface 4-tier sustained Redline dominance warning',
+      regressed26Cryo.errors.some((e) => e.includes('chassis-cryo-inversion-core') && e.includes('Redline')),
+      '[R32-SYS-2 / Commit 5Q] regressed Q10B #26 (1.35x cold RoF) must hard-error on 4-tier sustained Redline dominance',
     ).toBe(true);
 
     // 4. [R32-SYS-3] #25 slag_bleed_heat_band must enforce maxBandDps * dmgRiflingMult (1.07x) <= 72 as hard ERROR
@@ -9768,12 +9770,13 @@ describe('Ashtide game data validation', () => {
         ),
       });
       expect(
-        q10d26.warnings.some((w) => w.includes('chassis-cryo-inversion-core')),
-        `[R33-SYS-1a] #26 ${fieldName}=1.10 (Q10D R2) must clear Cryo Redline dominance & cap-bypass warnings instead of falling back to 1.35x`,
+        q10d26.errors.some((e) => e.includes('chassis-cryo-inversion-core')) ||
+          q10d26.warnings.some((w) => w.includes('chassis-cryo-inversion-core')),
+        `[R33-SYS-1a / Commit 5Q] #26 ${fieldName}=1.10 (Q10D R2) must clear Cryo Redline dominance & cap-bypass errors/warnings instead of falling back to 1.35x`,
       ).toBe(false);
     }
 
-    // 2. [R33-SYS-1b] Even if passiveCoolMultiplier is lowered to mask 4-tier sustained dominance (breachCount=0), uncapped #03+#53+#26 > 2.50x MUST still warn
+    // 2. [R33-SYS-1b / Commit 5Q] Even if passiveCoolMultiplier is lowered to mask 4-tier sustained dominance (breachCount=0), uncapped #03+#53+#26 > 2.50x MUST hard-error
     const maskedCapBypass26 = validateGameData({
       ...cloneBundle(),
       tunings: FIELD_TUNINGS,
@@ -9794,10 +9797,10 @@ describe('Ashtide game data validation', () => {
       ),
     });
     expect(
-      maskedCapBypass26.warnings.some(
-        (w) => w.includes('chassis-cryo-inversion-core') && w.includes('2.50x'),
+      maskedCapBypass26.errors.some(
+        (e) => e.includes('chassis-cryo-inversion-core') && e.includes('2.50x'),
       ),
-      '[R33-SYS-1b] uncapped #03+#53+#26 > 2.50x cap bypass must still warn even when passiveCoolMultiplier masks 4-tier sustained dominance',
+      '[R33-SYS-1b / Commit 5Q] uncapped #03+#53+#26 > 2.50x cap bypass must hard-error even when passiveCoolMultiplier masks 4-tier sustained dominance',
     ).toBe(true);
 
     // 3. [R33-SYS-2a] #32 + #22 0-pierce Redline hover must include 5x cooling-fins pooledHeatCap (+10 -> bandHeat=22, not 20)
@@ -9880,13 +9883,13 @@ describe('Ashtide game data validation', () => {
       ),
     });
     expect(
-      warn32GovPierce.warnings.some(
-        (w) =>
-          w.includes('chassis-choke-bore-sabot') &&
-          w.includes('chassis-redline-governor') &&
-          w.includes('redline-hover'),
+      warn32GovPierce.errors.some(
+        (e) =>
+          e.includes('chassis-choke-bore-sabot') &&
+          e.includes('chassis-redline-governor') &&
+          e.includes('redline-hover'),
       ),
-      '[R33-SYS-2b] #32 21.5% first-pierce refund + #22 on ashrain (64.7s > 38s) must surface Redline hover warning',
+      '[R33-SYS-2b / Commit 5Q] #32 21.5% first-pierce refund + #22 on ashrain (64.7s > 38s) must now hard-error as Redline hover breach',
     ).toBe(true);
 
     // 5. [R33-SYS-3] #25 slag_bleed_heat_band default firingCoolMultiplier must align with live Q10C/Q10D 0.85x (not stale Q10A 0.45x) and validate explicit bounds
@@ -9979,5 +9982,167 @@ describe('Ashtide game data validation', () => {
     const balance = readFileSync(resolve(process.cwd(), 'docs/BALANCE.md'), 'utf8');
     expect(balance).not.toContain('持有/同槽');
     expect(balance).toContain('持有-待选');
+  });
+
+  it('[Commit 5Q / R34-SYS-3 + Q10D Hard-Error Promotion] closes standalone #22 <=38s, pooled Batch 3B tunings, Tier-1 minGrossHeatFactor, and promotes #26/#32 Q10D monitors to hard errors', () => {
+    const allExpansion30 = EXPANSION_UPGRADE_CARDS;
+    expect(allExpansion30.length).toBe(30);
+    const fullLive50 = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: allExpansion30,
+      expansionAshlings: EXPANSION_ASHLINGS,
+      expansionTideReplacements: EXPANSION_TIDE_REPLACEMENTS,
+      ashlingDebutByTide: ASHLING_DEBUT_BY_TIDE,
+      eliteAffixes: ASHLING_ELITE_AFFIXES,
+      eliteVariants: EXPANSION_ELITE_VARIANTS,
+      eliteSchedule: EXPANSION_ELITE_SCHEDULE,
+    });
+    expect(fullLive50.errors).toEqual([]);
+    expect(fullLive50.warnings.length).toBeLessThanOrEqual(3);
+
+    // 1. [R34-SYS-3A] Standalone #22 redline_governor_valve at 0.86 stretches tidereel Tier-1 Redline hover to 69.6s (>38s) -> MUST hard-error
+    const slowGov22 = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: allExpansion30.map((c) =>
+        c.id === 'chassis-redline-governor'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'redline_governor_valve' ? { ...e, redlineHeatMultiplier: 0.86 } : e,
+                ),
+              },
+            }
+          : c,
+      ),
+    });
+    expect(
+      slowGov22.errors.some(
+        (e) => e.includes('redline_governor_valve') && e.includes('tidereel') && e.includes('38s'),
+      ),
+      '[R34-SYS-3A] standalone #22 redlineHeatMultiplier=0.86 (tidereel 69.6s > 38s Redline hover) must hard-error',
+    ).toBe(true);
+
+    // 2. [R34-SYS-3B] Split-tuning smuggling across 2 barrel_damage tunings (>72 #25 DPS) and 2 cooling_capacity tunings (>38s #32 sustain) MUST hard-error
+    const splitDmgSmuggle = validateGameData({
+      ...cloneBundle(),
+      tunings: [
+        ...FIELD_TUNINGS,
+        {
+          id: 'tuning-barrel-rifling-split',
+          name: '副膛精校',
+          summary: '基础伤害 +1.4%',
+          maxStacks: 5,
+          effect: { kind: 'barrel_damage', damageBonusRatio: 0.014 },
+        },
+      ],
+      expansionCards: allExpansion30,
+    });
+    expect(
+      splitDmgSmuggle.errors.some(
+        (e) => e.includes('chassis-slag-bleed-cooler') && e.includes('maxBandDps'),
+      ),
+      '[R34-SYS-3B] pooled barrel_damage across 2 tunings (1.14x * 64 = 72.96 > 72) must hard-error on #25',
+    ).toBe(true);
+
+    const splitCoolSmuggle = validateGameData({
+      ...cloneBundle(),
+      tunings: [
+        ...FIELD_TUNINGS.map((t) =>
+          t.id === 'tuning-cooling-fins'
+            ? { ...t, maxStacks: 2, effect: { kind: 'cooling_capacity' as const, coolRateBonusRatio: 0.01, heatCapacityBonus: 2 } }
+            : t,
+        ),
+        {
+          id: 'tuning-cooling-fins-b',
+          name: '副散热鳍片',
+          summary: '散热效率 +2%，热容 +2',
+          maxStacks: 5,
+          effect: { kind: 'cooling_capacity' as const, coolRateBonusRatio: 0.02, heatCapacityBonus: 2 },
+        },
+      ],
+      expansionCards: allExpansion30,
+    });
+    expect(
+      splitCoolSmuggle.errors.some(
+        (e) => e.includes('chassis-choke-bore-sabot') && e.includes('mawbore') && e.includes('38s'),
+      ),
+      '[R34-SYS-3B] pooled cooling_capacity across 2 tunings (+12% cool / +14 cap) must hard-error on #32 mawbore (>38s)',
+    ).toBe(true);
+
+    // 3. [R34-SYS-3C] fire_cadence net heat-discount smuggling (minGrossHeatFactor=0.9508 -> tidereel 61.9s > 38s) MUST hard-error
+    const feedDiscountSmuggle = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS.map((t) =>
+        t.id === 'tuning-feed-servo'
+          ? {
+              ...t,
+              maxStacks: 5,
+              effect: { kind: 'fire_cadence' as const, fireRateBonusRatio: 0.002, heatPerShotMultiplier: 0.988 },
+            }
+          : t,
+      ),
+      expansionCards: allExpansion30,
+    });
+    expect(
+      feedDiscountSmuggle.errors.some(
+        (e) => e.includes('cooling_capacity') && e.includes('tidereel') && e.includes('38s'),
+      ),
+      '[R34-SYS-3C] Tier-1 <=38s guard must apply minGrossHeatFactor (tidereel 61.9s > 38s under net heat-discount feed tuning)',
+    ).toBe(true);
+
+    // 4. [Commit 5Q · Q10D Hard-Error Promotion] Regressed #26 (1.35x or uncapped >2.50x) and #32 (14% pierce refund or 21.5% #32+#22 hover) MUST now be hard ERRORS
+    const reg26Dom = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: allExpansion30.map((c) =>
+        c.id === 'chassis-cryo-inversion-core'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'cryo_inversion_redline' ? { ...e, coldFireRateMultiplier: 1.35 } : e,
+                ),
+              },
+            }
+          : c,
+      ),
+    });
+    expect(
+      reg26Dom.errors.some((e) => e.includes('chassis-cryo-inversion-core') && e.includes('Redline')),
+      '[Commit 5Q] post-Q10D regressed #26 (1.35x cold RoF) must now be a hard ERROR',
+    ).toBe(true);
+
+    const reg32Refund = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: allExpansion30.map((c) =>
+        c.id === 'chassis-choke-bore-sabot'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'choke_bore_sabot'
+                    ? { ...e, heatPerShotMultiplier: 1.24, firstPierceHeatRefundRatio: 0.14 }
+                    : e,
+                ),
+              },
+            }
+          : c,
+      ),
+    });
+    expect(
+      reg32Refund.errors.some((e) => e.includes('chassis-choke-bore-sabot') && e.includes('first-pierce')),
+      '[Commit 5Q] post-Q10D regressed #32 (1.24x heat, 14% refund) must now be a hard ERROR',
+    ).toBe(true);
+
+    const codex = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    expect(codex).toContain('Commit 5Q');
+    expect(codex).toContain('40 → 50');
   });
 });
