@@ -1037,6 +1037,39 @@ export function getEffectiveEmberAttachCooldownTicks(state: SimState): number {
   return Math.max(1, Math.round(effectiveAttachCdSec * TICK_RATE));
 }
 
+const pendingBossArrivalIdsScratch: number[] = [];
+let pendingBossArrivalCount = 0;
+
+export function isBossPendingPhase1ArrivalSync(asher: Asher): boolean {
+  if (!asher.isBoss || pendingBossArrivalCount === 0) {
+    return false;
+  }
+  for (let i = 0; i < pendingBossArrivalCount; i += 1) {
+    if (pendingBossArrivalIdsScratch[i] === asher.id) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function recordPendingBossArrivalId(id: number): void {
+  for (let i = 0; i < pendingBossArrivalCount; i += 1) {
+    if (pendingBossArrivalIdsScratch[i] === id) {
+      return;
+    }
+  }
+  pendingBossArrivalIdsScratch[pendingBossArrivalCount] = id;
+  pendingBossArrivalCount += 1;
+}
+
+export function hasPendingBossArrivalIds(): boolean {
+  return pendingBossArrivalCount > 0;
+}
+
+export function clearPendingBossArrivalIds(): void {
+  pendingBossArrivalCount = 0;
+}
+
 function isAsherInvulnerable(asher: Asher): boolean {
   let engageY = BOSS_ENGAGE_Y;
   if (asher.isBoss) {
@@ -1052,7 +1085,11 @@ function isAsherInvulnerable(asher: Asher): boolean {
     engageY = Math.max(BOSS_ENGAGE_Y, (hasRuleOverride ? 130 : 108) + safeRadius);
   }
   const entering = asher.isBoss && asher.entranceComplete !== true && asher.y < engageY;
-  return (asher.phaseTransitionTicks ?? 0) > 0 || entering;
+  return (
+    (asher.phaseTransitionTicks ?? 0) > 0 ||
+    entering ||
+    isBossPendingPhase1ArrivalSync(asher)
+  );
 }
 
 export function isAsherEngageable(asher: Asher, currentTick?: number): boolean {
