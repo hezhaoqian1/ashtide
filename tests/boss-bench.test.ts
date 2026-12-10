@@ -1234,6 +1234,70 @@ describe('boss-bench: CLI argument parsing and option validation', () => {
     expect(input2.aimX).toBeCloseTo(TURRET_X + 40, 4);
     expect(input2.aimY).toBeCloseTo(440, 4);
 
+    // [R9-AUD-3] Also exercise NaN/negative fuseSec fallback (0.5s), finite-velocity overflow (1e308 -> Infinity),
+    // and non-finite target.x/target.y fallback to TURRET_X / IDLE_AIM_Y
+    for (const badFuse of [Number.NaN, -1]) {
+      const fuseState = makeManualState('cinderlob');
+      fuseState.turret.spec = { ...fuseState.turret.spec, fuseSec: badFuse };
+      fuseState.ashers = [
+        makeAsher({
+          id: 7403,
+          x: TURRET_X + 20,
+          y: 400,
+          vx: 20,
+          vy: 40,
+          hp: 200,
+          maxHp: 200,
+        }),
+      ];
+      const fuseInput = chooseBotInput(fuseState);
+      expect(Number.isFinite(fuseInput.aimX), `fuseSec=${String(badFuse)} aimX must be finite`).toBe(true);
+      expect(Number.isFinite(fuseInput.aimY), `fuseSec=${String(badFuse)} aimY must be finite`).toBe(true);
+      // Fallback fuseSec = 0.5s -> leadX = x + 10, leadY = y + 20
+      expect(fuseInput.aimX).toBeCloseTo(TURRET_X + 30, 4);
+      expect(fuseInput.aimY).toBeCloseTo(420, 4);
+    }
+
+    const overflowState = makeManualState('cinderlob');
+    overflowState.turret.spec = { ...overflowState.turret.spec, fuseSec: 2 };
+    overflowState.ashers = [
+      makeAsher({
+        id: 7404,
+        x: TURRET_X + 25,
+        y: 410,
+        vx: 1e308,
+        vy: 1e308,
+        hp: 200,
+        maxHp: 200,
+      }),
+    ];
+    const overflowInput = chooseBotInput(overflowState);
+    expect(Number.isFinite(overflowInput.aimX), 'overflowing leadX must remain finite').toBe(true);
+    expect(Number.isFinite(overflowInput.aimY), 'overflowing leadY must remain finite').toBe(true);
+    expect(overflowInput.aimX).toBeCloseTo(TURRET_X + 25, 4);
+    expect(overflowInput.aimY).toBeCloseTo(410, 4);
+
+    const nanCoordState = makeManualState('cinderlob');
+    nanCoordState.turret.spec = { ...nanCoordState.turret.spec, range: 0, fuseSec: 0 };
+    nanCoordState.ashers = [
+      makeAsher({
+        id: 7405,
+        x: Number.NaN,
+        y: Number.POSITIVE_INFINITY,
+        vx: 0,
+        vy: 0,
+        hp: 200,
+        maxHp: 200,
+      }),
+    ];
+    expect(selectBotTarget(nanCoordState)?.id, 'nanCoordState must actually select target 7405 (not fall back to target===null idle branch)').toBe(7405);
+    const nanCoordInput = chooseBotInput(nanCoordState);
+    expect(nanCoordInput.holdFire, 'nanCoordState must engage target 7405 with holdFire=true').toBe(true);
+    expect(Number.isFinite(nanCoordInput.aimX), 'NaN target.x must fall back to finite TURRET_X').toBe(true);
+    expect(Number.isFinite(nanCoordInput.aimY), 'Infinity target.y must fall back to finite IDLE_AIM_Y').toBe(true);
+    expect(nanCoordInput.aimX).toBeCloseTo(TURRET_X, 4);
+    expect(nanCoordInput.aimY).toBeCloseTo(250, 4);
+
     // 2. chooseBotInput must evaluate thermal state ONCE per tick (not twice via throttle + holdFire)
     const scanState = makeManualState('ashrain');
     scanState.ashers = [makeAsher({ id: 7402, x: TURRET_X, y: 420, hp: 300, maxHp: 300 })];

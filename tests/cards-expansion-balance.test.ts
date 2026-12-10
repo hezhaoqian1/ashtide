@@ -3441,4 +3441,148 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     expect(g102.aimX, '#22+#57 tick 102 must snap back to crawler').toBe(210);
     expect(g102.aimY).toBe(400);
   });
+
+  it('[R9-AUD-2] preserves 5-tick target cache when enemy stays in y in [600, 670) or Boss holds shield tethers while still catching rising-edge Boss telegraphs', () => {
+    // 1) Enemy in y in [600, 670): must recalc ONLY on ticks 100 and 105 (2/10), never all 10/10 ticks!
+    const midBandState = makeBotTestState('ashlance', ['ballistics-arc-pylon-beacon']);
+    const midCrawler = makeAsher({ id: 9801, x: TURRET_X - 40, y: 620, vy: 0 });
+    midBandState.ashers = [midCrawler];
+    const midBot = createExpansionBotState();
+    let midRecalcCount = 0;
+    for (let tick = 100; tick < 110; tick += 1) {
+      midBandState.tick = tick;
+      chooseExpansionBotInput(midBandState, 'ashlance', midBot);
+      if (midBot.lastRecalcTick === tick) {
+        midRecalcCount += 1;
+      }
+    }
+    expect(
+      midRecalcCount,
+      '[R9-AUD-2] sustained enemy in y=[600,670) must keep 5-tick cache cadence (2 recalcs over 10 ticks, not 10)',
+    ).toBe(2);
+
+    // 2) Boss with active shield tether + escort at y=430: must recalc ONLY on ticks 100 and 105 (2/10)
+    const tetherState = makeBotTestState('ashlance', ['ballistics-resonance-crater']);
+    const tetheredBoss = makeAsher({
+      id: 9802,
+      kind: 'tidebringer-ashmaw',
+      isBoss: true,
+      entranceComplete: true,
+      activeTetherCount: 1,
+      x: TURRET_X + 30,
+      y: 320,
+      vy: 0,
+      radius: 28,
+      hp: 2000,
+      maxHp: 2000,
+      telegraphKind: null,
+    });
+    const escort = makeAsher({
+      id: 9803,
+      summonerBossId: tetheredBoss.id,
+      x: TURRET_X - 90,
+      y: 430,
+      vy: 0,
+    });
+    tetherState.ashers = [tetheredBoss, escort];
+    const tetherBot = createExpansionBotState();
+    let tetherRecalcCount = 0;
+    for (let tick = 100; tick < 110; tick += 1) {
+      tetherState.tick = tick;
+      chooseExpansionBotInput(tetherState, 'ashlance', tetherBot);
+      if (tetherBot.lastRecalcTick === tick) {
+        tetherRecalcCount += 1;
+      }
+    }
+    expect(
+      tetherRecalcCount,
+      '[R9-AUD-2] sustained Boss activeTetherCount > 0 must keep 5-tick cache cadence (2 recalcs over 10 ticks)',
+    ).toBe(2);
+
+    // 3) Rising-edge preservation: enemy stays at y=620 on ticks 100-101 (cache hit on 101),
+    //    then Boss begins lunge_surge on tick 102 -> MUST immediately invalidate cache on tick 102 and switch to Boss,
+    //    then retain cache on tick 103!
+    const edgeState = makeBotTestState('ashlance', ['ballistics-resonance-crater']);
+    const edgeSpitter = makeAsher({ id: 9811, archetype: 'spitter', x: TURRET_X - 80, y: 620, vy: 0 });
+    const edgeBoss = makeAsher({
+      id: 9812,
+      kind: 'tidebringer-ashmaw',
+      isBoss: true,
+      entranceComplete: true,
+      x: TURRET_X + 45,
+      y: 340,
+      vy: 0,
+      radius: 28,
+      hp: 2000,
+      maxHp: 2000,
+      telegraphKind: null,
+    });
+    edgeState.ashers = [edgeSpitter, edgeBoss];
+    const edgeBot = createExpansionBotState();
+
+    edgeState.tick = 100;
+    const e100 = chooseExpansionBotInput(edgeState, 'ashlance', edgeBot);
+    expect(e100.aimX).toBe(edgeSpitter.x);
+    expect(edgeBot.lastRecalcTick).toBe(100);
+
+    edgeState.tick = 101;
+    chooseExpansionBotInput(edgeState, 'ashlance', edgeBot);
+    expect(edgeBot.lastRecalcTick, 'tick 101 with unchanged y=620 must be a cache hit').toBe(100);
+
+    edgeState.tick = 102;
+    edgeBoss.telegraphKind = 'lunge_surge';
+    const e102 = chooseExpansionBotInput(edgeState, 'ashlance', edgeBot);
+    expect(edgeBot.lastRecalcTick, 'rising-edge lunge_surge while enemy is in [600,670) must immediately invalidate cache').toBe(102);
+    expect(e102.aimX).toBe(edgeBoss.x);
+    expect(e102.aimY).toBe(edgeBoss.y);
+
+    edgeState.tick = 103;
+    chooseExpansionBotInput(edgeState, 'ashlance', edgeBot);
+    expect(edgeBot.lastRecalcTick, 'tick 103 with unchanged lunge_surge must stay cached').toBe(102);
+
+    // 4) Bit-8 rising edge (y >= 670 URGENT_NEAR_LINE_Y while bit-1 y >= 600 is already active):
+    //    tick 100 caches spitter at y=620 -> tick 101 crawler crosses to y=675 -> immediate recalc & aim switch!
+    const urgentState = makeBotTestState('ashlance', ['ballistics-resonance-crater']);
+    const urgentSpitter = makeAsher({ id: 9821, archetype: 'spitter', x: TURRET_X - 75, y: 620, vy: 0 });
+    const urgentCrawler = makeAsher({ id: 9822, archetype: 'crawler', x: TURRET_X + 75, y: 615, vy: 0 });
+    urgentState.ashers = [urgentSpitter, urgentCrawler];
+    const urgentBot = createExpansionBotState();
+
+    urgentState.tick = 100;
+    const u100 = chooseExpansionBotInput(urgentState, 'ashlance', urgentBot);
+    expect(u100.aimX).toBe(urgentSpitter.x);
+    expect(urgentBot.lastRecalcTick).toBe(100);
+
+    urgentState.tick = 101;
+    urgentCrawler.y = 675;
+    const u101 = chooseExpansionBotInput(urgentState, 'ashlance', urgentBot);
+    expect(urgentBot.lastRecalcTick, 'bit-8 rising edge (y>=670) must immediately invalidate cache').toBe(101);
+    expect(u101.aimX).toBe(urgentCrawler.x);
+    expect(u101.aimY).toBe(675);
+
+    // 5) Cache-hit bit clearing (cachedAlertMask &= alertMask):
+    //    tick 100 enemy at y=620 (mask=1) -> tick 101 pushed back to y=550 (cache hit clears bit 1 to 0)
+    //    -> tick 102 re-enters y=620 -> immediate rising-edge invalidation (not delayed until tick 105)!
+    const clearState = makeBotTestState('ashlance', ['ballistics-arc-pylon-beacon']);
+    const clearCrawler = makeAsher({ id: 9831, x: TURRET_X - 50, y: 620, vy: 0 });
+    clearState.ashers = [clearCrawler];
+    const clearBot = createExpansionBotState();
+
+    clearState.tick = 100;
+    chooseExpansionBotInput(clearState, 'ashlance', clearBot);
+    expect(clearBot.lastRecalcTick).toBe(100);
+    expect(clearBot.cachedAlertMask).toBe(1);
+
+    clearState.tick = 101;
+    clearCrawler.y = 550;
+    chooseExpansionBotInput(clearState, 'ashlance', clearBot);
+    expect(clearBot.lastRecalcTick, 'tick 101 retreat to y=550 stays a cache hit').toBe(100);
+    expect(clearBot.cachedAlertMask, 'cache-hit tick must clear resolved bit 1 from cachedAlertMask').toBe(0);
+
+    clearState.tick = 102;
+    clearCrawler.y = 620;
+    chooseExpansionBotInput(clearState, 'ashlance', clearBot);
+    expect(clearBot.lastRecalcTick, 'tick 102 re-entry into y=620 must trigger immediate rising-edge recalc').toBe(102);
+    expect(clearBot.cachedAlertMask).toBe(1);
+  });
 });

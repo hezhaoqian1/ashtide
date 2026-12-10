@@ -186,6 +186,7 @@ export interface ExpansionBotState {
   cachedAimY: number;
   cachedHasTarget: boolean;
   cachedHasUrgent: boolean;
+  cachedAlertMask: number;
   cachedTargetProtected: boolean;
   emberDetonateHoldTicksLeft: number;
   ventBarrierHoldActive: boolean;
@@ -409,6 +410,7 @@ export function createExpansionBotState(): ExpansionBotState {
     cachedAimY: IDLE_AIM_Y,
     cachedHasTarget: false,
     cachedHasUrgent: false,
+    cachedAlertMask: 0,
     cachedTargetProtected: false,
     emberDetonateHoldTicksLeft: 0,
     ventBarrierHoldActive: false,
@@ -1633,6 +1635,7 @@ export function chooseExpansionBotInput(
       botState.shoulderPauseTicks = 0;
       botState.cachedHasTarget = false;
       botState.cachedHasUrgent = false;
+      botState.cachedAlertMask = 0;
       botState.cachedTargetProtected = false;
       botState.deployableAimShotsFired = -1;
     }
@@ -1701,16 +1704,23 @@ export function chooseExpansionBotInput(
     }
   }
 
+  // 4-bit rising-edge danger mask so sustained y in [600, 670) or Boss shield tethers keep the 5-tick cache
+  // while newly-appearing threats (danger depth, urgent line, boss interrupt telegraph, or boss tether) invalidate immediately
+  const alertMask =
+    (maxEnemyY >= PYLON_AIM_DANGER_Y ? 1 : 0) |
+    (bossUrgentTelegraph ? 2 : 0) |
+    (bossHasActiveTether ? 4 : 0) |
+    (maxEnemyY >= URGENT_NEAR_LINE_Y ? 8 : 0);
+
   // Target acquisition (recalculated every 5 ticks, on empty/populated transition,
-  // immediately on urgent threat emergence, or immediately once a queued #56/#57 deployable shot actually fires)
+  // immediately on rising-edge threat emergence, or immediately once a queued #56/#57 deployable shot actually fires)
   const shouldRecalc =
     botState === null ||
     state.tick - botState.lastRecalcTick >= BOT_RECALC_INTERVAL_TICKS ||
     state.tick < botState.lastRecalcTick ||
     (botState.cachedHasTarget && state.ashers.length === 0) ||
     (!botState.cachedHasTarget && state.ashers.length > 0) ||
-    (!botState.cachedHasUrgent &&
-      (maxEnemyY >= PYLON_AIM_DANGER_Y || bossUrgentTelegraph || bossHasActiveTether)) ||
+    (alertMask & ~botState.cachedAlertMask) !== 0 ||
     (botState.deployableAimShotsFired >= 0 &&
       (turret.shotsFired > botState.deployableAimShotsFired || state.deployables.length === 0));
 
@@ -1800,6 +1810,7 @@ export function chooseExpansionBotInput(
       botState.cachedAimY = aimY;
       botState.cachedHasTarget = hasTarget;
       botState.cachedHasUrgent = hasUrgent;
+      botState.cachedAlertMask = alertMask;
       botState.cachedTargetProtected = targetProtected;
       botState.deployableAimShotsFired = -1;
       // Do not lock 5-tick cache onto a #56/#57 deployable unless holdFire stays true at exit;
@@ -1808,6 +1819,8 @@ export function chooseExpansionBotInput(
         ? state.tick - BOT_RECALC_INTERVAL_TICKS
         : state.tick;
     }
+  } else if (botState !== null) {
+    botState.cachedAlertMask &= alertMask;
   }
 
   if (!hasTarget) {

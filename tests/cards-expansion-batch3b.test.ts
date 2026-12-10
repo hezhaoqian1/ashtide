@@ -9,7 +9,10 @@ import {
 } from '../src/data/cardsExpansion.ts';
 import { TURRETS, TURRET_BY_ID } from '../src/data/turrets.ts';
 import {
+  getEmergencyBulkheadFireRateMultExpansion,
+  isBulkheadInvulnerableExpansion,
   stepAsherScorchBurnsExpansion,
+  stepExpansionTickTimers,
   type ExpansionDamageCallbacks,
 } from '../src/sim/cardsExpansion.ts';
 import {
@@ -1196,5 +1199,42 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     } as unknown as SimState;
     expect(() => computeSurvivalFireRateMult(stubState, 5)).not.toThrow();
     expect(computeSurvivalFireRateMult(stubState, 5)).toBe(1);
+  });
+
+  it('[R9-AUD-1] fails closed (1x fire rate) on NaN bulkheadInvulnTicksLeft directly and sanitizes NaN in intermission', () => {
+    const s = makeSim(360501, { heatPerShot: 0 }, 5, 5000);
+    expect(applyUpgradeCard(s, 'survival-emergency-bulkhead')).toBe(true);
+    s.expansionMods!.bulkheadInvulnTicksLeft = Number.NaN;
+
+    // Directly before stepping: must fail closed (1x) in parity with isBulkheadInvulnerableExpansion === false
+    expect(isBulkheadInvulnerableExpansion(s)).toBe(false);
+    expect(
+      getEmergencyBulkheadFireRateMultExpansion(s),
+      '[R9-AUD-1] NaN bulkheadInvulnTicksLeft must fail closed to 1x fire rate, never 1.25x',
+    ).toBe(1);
+    expect(computeSurvivalFireRateMult(s, 0)).toBe(1);
+
+    // Directly test stepExpansionTickTimers during intermission (not masked by onLeaveCombatExpansion in stepSim):
+    // non-finite values sanitize to 0 while finite positive values remain untouched (combat-only countdown semantics)
+    s.phase = 'intermission';
+    s.tideState.intermissionTicksLeft = 60;
+    s.expansionMods!.bulkheadInvulnTicksLeft = Number.NaN;
+    stepExpansionTickTimers(s);
+    expect(s.expansionMods!.bulkheadInvulnTicksLeft).toBe(0);
+
+    s.expansionMods!.bulkheadInvulnTicksLeft = Number.POSITIVE_INFINITY;
+    stepExpansionTickTimers(s);
+    expect(s.expansionMods!.bulkheadInvulnTicksLeft).toBe(0);
+
+    s.expansionMods!.bulkheadInvulnTicksLeft = 30;
+    stepExpansionTickTimers(s);
+    expect(s.expansionMods!.bulkheadInvulnTicksLeft).toBe(30);
+
+    // End-to-end intermission stepSim check
+    s.expansionMods!.bulkheadInvulnTicksLeft = Number.NaN;
+    stepSim(s, { aimX: TURRET_X, aimY: 100, holdFire: false });
+    expect(s.expansionMods!.bulkheadInvulnTicksLeft).toBe(0);
+    expect(getEmergencyBulkheadFireRateMultExpansion(s)).toBe(1);
+    expect(computeSurvivalFireRateMult(s, 0)).toBe(1);
   });
 });

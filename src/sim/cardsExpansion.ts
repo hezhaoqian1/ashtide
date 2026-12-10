@@ -2482,6 +2482,13 @@ export function stepExpansionTickTimers(state: SimState): void {
   if (em.hasShredResonance === true && em.shredResonanceCooldownTicks !== undefined && em.shredResonanceCooldownTicks !== 0) em.shredResonanceCooldownTicks = decrementExpansionTickCounter(em.shredResonanceCooldownTicks);
 
   if (state.phase !== 'combat') {
+    if (
+      em.hasEmergencyBulkhead === true &&
+      em.bulkheadInvulnTicksLeft !== undefined &&
+      !Number.isFinite(em.bulkheadInvulnTicksLeft)
+    ) {
+      em.bulkheadInvulnTicksLeft = 0;
+    }
     return;
   }
 
@@ -8139,7 +8146,7 @@ export function isBulkheadInvulnerableExpansion(state: SimState): boolean {
 
 export function getEmergencyBulkheadFireRateMultExpansion(state: SimState): number {
   const em = state.expansionMods;
-  if (em === undefined || em.hasEmergencyBulkhead !== true || (em.bulkheadInvulnTicksLeft ?? 0) <= 0) return 1;
+  if (em === undefined || !isBulkheadInvulnerableExpansion(state)) return 1;
   return sanitizeFinite(em.bulkheadFireRateBoostMult ?? BULKHEAD_CFG.fireRateBoostMultiplier, BULKHEAD_CFG.fireRateBoostMultiplier, 0.1, 10);
 }
 
