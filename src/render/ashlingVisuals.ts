@@ -7219,6 +7219,7 @@ export function drawAshlingEliteAffixSigil(
   flashIntensity: number,
   timeMs: number,
   clipBounds?: TurretClipBounds,
+  reducedMotion = false,
 ): void {
   if (
     !Number.isFinite(cx) ||
@@ -7251,7 +7252,7 @@ export function drawAshlingEliteAffixSigil(
   const effFlash = resolveEffectiveFlash(flashEnabled, flashIntensity);
   const safeTimeMs = Number.isFinite(timeMs) ? timeMs : 0;
   const pulse01 =
-    effFlash > 0
+    effFlash > 0 && !reducedMotion
       ? 0.5 + 0.5 * Math.sin(safeTimeMs * 0.001 * TWO_PI * ASHLING_ELITE_AFFIX_PULSE_HZ)
       : 0;
   const steadyHex = affix.sigilSteadyAccentHex ?? affix.steadyAccentHex;
