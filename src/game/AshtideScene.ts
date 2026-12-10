@@ -2103,6 +2103,40 @@ function drawArmorySectionSpotlight(g: Phaser.GameObjects.Graphics, rect: Rect):
   g.fillRect(rect.x, rect.y, 3, rect.h);
 }
 
+function computeArmoryNextTargetFillWidth(w: number, ratio: number): number {
+  if (!Number.isFinite(w) || w <= 0) {
+    return 0;
+  }
+  const r = clamp(Number.isFinite(ratio) ? ratio : 0, 0, 1);
+  if (r <= 0) {
+    return 0;
+  }
+  if (r >= 1) {
+    return w;
+  }
+  const maxPartialW = w <= 4 ? Math.min(w, Math.max(1, w - 1)) : Math.max(2, Math.floor(w) - 2);
+  return Math.min(maxPartialW, Math.max(2, Math.round(w * r)));
+}
+
+function drawArmoryNextTargetBar(
+  g: Phaser.GameObjects.Graphics,
+  x: number,
+  y: number,
+  w: number,
+  ratio: number,
+): void {
+  if (w <= 0) {
+    return;
+  }
+  g.fillStyle(0x557085, 1);
+  g.fillRect(x, y, w, 3);
+  const fillW = computeArmoryNextTargetFillWidth(w, ratio);
+  if (fillW > 0) {
+    g.fillStyle(0xbae6fd, 1);
+    g.fillRect(x, y, fillW, 3);
+  }
+}
+
 function drawAshencrownSpire(
   g: Phaser.GameObjects.Graphics,
   hasFastTri: boolean,
@@ -46503,6 +46537,20 @@ export class AshtideScene extends Phaser.Scene {
       hasLockedTurret: snapshot.milestones.nextLockedTurret !== null,
     });
 
+    const showNextTargetProgress =
+      !devCardsReadOnly &&
+      !saveFailed &&
+      !midRunChanged &&
+      !guidance.hasActionableGuidance &&
+      guidance.affordableTotal === 0 &&
+      snapshot.ash > 0 &&
+      snapshot.milestones.nextCheapestUnlock !== null &&
+      snapshot.milestones.nextCheapestUnlock.cost > 0 &&
+      snapshot.milestones.nextCheapestUnlock.missingAsh > 0;
+    const nextTarget = showNextTargetProgress ? snapshot.milestones.nextCheapestUnlock : null;
+    const nextTargetRatio =
+      nextTarget !== null ? clamp(snapshot.ash / nextTarget.cost, 0, 1) : 0;
+
     this.setTextIfChanged(
       this.armoryNoticeLabel,
       this.armoryNotice.length > 0 ? this.armoryNotice : guidance.defaultNotice,
@@ -46526,7 +46574,11 @@ export class AshtideScene extends Phaser.Scene {
           ? '#6ee7b7'
           : this.armoryNotice.length === 0 && guidance.noticeIsHighlighted
             ? '#fbbf24'
-            : '#cbd5e1',
+            : this.armoryNotice.length === 0 &&
+                showNextTargetProgress &&
+                guidance.defaultNotice.startsWith('距「')
+              ? '#7dd3fc'
+              : '#cbd5e1',
     );
     this.armoryNoticeLabel.setVisible(true);
 
@@ -46557,6 +46609,12 @@ export class AshtideScene extends Phaser.Scene {
       const rect = this.getArmoryTurretSlotRect(i);
       const isSelected = entry.id === selectedTurretId;
       const isAffordableLocked = !devCardsReadOnly && !entry.unlocked && entry.canAfford;
+      const isNextTarget =
+        nextTarget !== null &&
+        nextTarget.kind === 'turret' &&
+        nextTarget.id === entry.id &&
+        !entry.unlocked &&
+        !isSelected;
 
       const bgColor = isSelected
         ? 0x1d293a
@@ -46564,14 +46622,18 @@ export class AshtideScene extends Phaser.Scene {
           ? 0x171c26
           : isAffordableLocked
             ? 0x221b11
-            : 0x12161f;
+            : isNextTarget
+              ? 0x13202b
+              : 0x12161f;
       const borderColor = isSelected
         ? 0xfbbf24
         : entry.unlocked
           ? 0x8194ad
           : isAffordableLocked
             ? 0xf59e0b
-            : 0x64748b;
+            : isNextTarget
+              ? 0x38bdf8
+              : 0x64748b;
       g.fillStyle(bgColor, 0.98);
       g.fillRect(rect.x, rect.y, rect.w, rect.h);
       drawRectTrimFast(
@@ -46580,13 +46642,17 @@ export class AshtideScene extends Phaser.Scene {
         rect.y,
         rect.w,
         rect.h,
-        isSelected || isAffordableLocked ? 2 : 1,
+        isSelected || isAffordableLocked ? 2 : isNextTarget ? 1.5 : 1,
         borderColor,
         1,
       );
       if (isAffordableLocked) {
         g.fillStyle(0xfbbf24, 1);
         g.fillRect(rect.x + 2, rect.y + 2, 3, rect.h - 4);
+      } else if (isNextTarget) {
+        g.fillStyle(0x38bdf8, 1);
+        g.fillRect(rect.x + 1.5, rect.y + 1.5, 2, rect.h - 3);
+        drawArmoryNextTargetBar(g, rect.x + 10, rect.y + rect.h - 7, rect.w - 20, nextTargetRatio);
       }
 
       this.setTextIfChanged(
@@ -46603,7 +46669,9 @@ export class AshtideScene extends Phaser.Scene {
             ? '#f1f5f9'
             : isAffordableLocked
               ? '#fef3c7'
-              : '#94a3b8',
+              : isNextTarget
+                ? '#e0f2fe'
+                : '#94a3b8',
       );
       slot.titleText.setVisible(true);
 
@@ -46629,7 +46697,9 @@ export class AshtideScene extends Phaser.Scene {
             ? '#93c5fd'
             : isAffordableLocked
               ? '#fbbf24'
-              : '#94a3b8',
+              : isNextTarget
+                ? '#7dd3fc'
+                : '#94a3b8',
       );
       slot.subText.setVisible(true);
     }
@@ -46651,9 +46721,20 @@ export class AshtideScene extends Phaser.Scene {
       }
       const rect = this.getArmoryCardSlotRect(i);
       const isAffordableLocked = !devCardsReadOnly && !entry.unlocked && entry.canAfford;
+      const isNextTarget =
+        nextTarget !== null &&
+        nextTarget.kind === 'card' &&
+        nextTarget.id === entry.id &&
+        !entry.unlocked;
 
       g.fillStyle(
-        entry.unlocked ? 0x17212a : isAffordableLocked ? 0x221b11 : 0x131720,
+        entry.unlocked
+          ? 0x17212a
+          : isAffordableLocked
+            ? 0x221b11
+            : isNextTarget
+              ? 0x13202b
+              : 0x131720,
         0.98,
       );
       g.fillRect(rect.x, rect.y, rect.w, rect.h);
@@ -46663,19 +46744,35 @@ export class AshtideScene extends Phaser.Scene {
         rect.y,
         rect.w,
         rect.h,
-        isAffordableLocked ? 2 : 1,
-        entry.unlocked ? 0x4ade80 : isAffordableLocked ? 0xf59e0b : 0x64748b,
+        isAffordableLocked ? 2 : isNextTarget ? 1.5 : 1,
+        entry.unlocked
+          ? 0x4ade80
+          : isAffordableLocked
+            ? 0xf59e0b
+            : isNextTarget
+              ? 0x38bdf8
+              : 0x64748b,
         1,
       );
       if (isAffordableLocked) {
         g.fillStyle(0xfbbf24, 1);
         g.fillRect(rect.x + 2, rect.y + 2, 3, rect.h - 4);
+      } else if (isNextTarget) {
+        g.fillStyle(0x38bdf8, 1);
+        g.fillRect(rect.x + 1.5, rect.y + 1.5, 2, rect.h - 3);
+        drawArmoryNextTargetBar(g, rect.x + 10, rect.y + rect.h - 6, rect.w - 20, nextTargetRatio);
       }
 
       this.setTextIfChanged(slot.titleText, entry.name);
       this.setColorIfChanged(
         slot.titleText,
-        entry.unlocked ? '#e2f8ec' : isAffordableLocked ? '#fef3c7' : '#94a3b8',
+        entry.unlocked
+          ? '#e2f8ec'
+          : isAffordableLocked
+            ? '#fef3c7'
+            : isNextTarget
+              ? '#e0f2fe'
+              : '#94a3b8',
       );
       slot.titleText.setVisible(true);
 
@@ -46696,7 +46793,9 @@ export class AshtideScene extends Phaser.Scene {
           : '#4ade80'
         : isAffordableLocked
           ? '#fbbf24'
-          : '#94a3b8';
+          : isNextTarget
+            ? '#7dd3fc'
+            : '#94a3b8';
       this.setTextIfChanged(slot.subText, subTextStr);
       this.setColorIfChanged(slot.subText, subColor);
       slot.subText.setVisible(true);
@@ -46720,9 +46819,15 @@ export class AshtideScene extends Phaser.Scene {
       const rect = this.getArmoryBonusSlotRect(i);
       const isAffordable = !devCardsReadOnly && !entry.isMaxed && entry.canAfford;
       const hasLevels = !entry.isMaxed && entry.level > 0;
+      const isNextTarget =
+        nextTarget !== null &&
+        nextTarget.kind === 'bonus' &&
+        nextTarget.id === entry.id &&
+        !entry.isMaxed;
+      const isBonusCyan = hasLevels || isNextTarget;
 
       g.fillStyle(
-        entry.isMaxed ? 0x18241d : isAffordable ? 0x221b11 : hasLevels ? 0x14222b : 0x141922,
+        entry.isMaxed ? 0x18241d : isAffordable ? 0x221b11 : isBonusCyan ? 0x14222b : 0x141922,
         0.98,
       );
       g.fillRect(rect.x, rect.y, rect.w, rect.h);
@@ -46732,14 +46837,14 @@ export class AshtideScene extends Phaser.Scene {
         rect.y,
         rect.w,
         rect.h,
-        isAffordable ? 2 : hasLevels || entry.isMaxed ? 1.5 : 1,
-        entry.isMaxed ? 0x4ade80 : isAffordable ? 0xf59e0b : hasLevels ? 0x38bdf8 : 0x64748b,
+        isAffordable ? 2 : isBonusCyan || entry.isMaxed ? 1.5 : 1,
+        entry.isMaxed ? 0x4ade80 : isAffordable ? 0xf59e0b : isBonusCyan ? 0x38bdf8 : 0x64748b,
         1,
       );
       if (isAffordable) {
         g.fillStyle(0xfbbf24, 1);
         g.fillRect(rect.x + 2, rect.y + 2, 3, rect.h - 4);
-      } else if (hasLevels) {
+      } else if (isBonusCyan) {
         g.fillStyle(0x38bdf8, 1);
         g.fillRect(rect.x + 1.5, rect.y + 1.5, 2, rect.h - 3);
       }
@@ -46752,17 +46857,33 @@ export class AshtideScene extends Phaser.Scene {
       if (pipW > 0) {
         const pipY = rect.y + rect.h - 9;
         const pipFilledColor = entry.isMaxed ? 0x4ade80 : isAffordable ? 0xfbbf24 : 0x7dd3fc;
-        const pipEmptyColor = isAffordable ? 0x796950 : hasLevels ? 0x557085 : 0x64748b;
+        const pipEmptyColor = isAffordable ? 0x796950 : isBonusCyan ? 0x557085 : 0x64748b;
         for (let seg = 0; seg < segCount; seg += 1) {
+          const pipX = rect.x + 10 + seg * (pipW + pipGap);
           g.fillStyle(seg < entry.level ? pipFilledColor : pipEmptyColor, 1);
-          g.fillRect(rect.x + 10 + seg * (pipW + pipGap), pipY, pipW, 3);
+          g.fillRect(pipX, pipY, pipW, 3);
+          if (isNextTarget && seg === entry.level) {
+            const fillW = computeArmoryNextTargetFillWidth(pipW, nextTargetRatio);
+            if (fillW > 0) {
+              g.fillStyle(0xbae6fd, 1);
+              g.fillRect(pipX, pipY, fillW, 3);
+            }
+          }
         }
       }
 
       this.setTextIfChanged(slot.titleText, `${entry.name}  Lv.${entry.level}/${entry.maxLevel}`);
       this.setColorIfChanged(
         slot.titleText,
-        entry.isMaxed ? '#86efac' : isAffordable ? '#fef3c7' : hasLevels ? '#e2e8f0' : '#94a3b8',
+        entry.isMaxed
+          ? '#86efac'
+          : isAffordable
+            ? '#fef3c7'
+            : isNextTarget
+              ? '#e0f2fe'
+              : hasLevels
+                ? '#e2e8f0'
+                : '#94a3b8',
       );
       slot.titleText.setVisible(true);
 
@@ -46775,7 +46896,7 @@ export class AshtideScene extends Phaser.Scene {
       this.setTextIfChanged(slot.subText, subStr);
       this.setColorIfChanged(
         slot.subText,
-        entry.isMaxed ? '#86efac' : isAffordable ? '#fbbf24' : hasLevels ? '#7dd3fc' : '#94a3b8',
+        entry.isMaxed ? '#86efac' : isAffordable ? '#fbbf24' : isBonusCyan ? '#7dd3fc' : '#94a3b8',
       );
       slot.subText.setVisible(true);
     }
