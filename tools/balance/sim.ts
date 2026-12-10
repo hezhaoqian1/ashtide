@@ -1558,7 +1558,7 @@ function scoreCardForAi(
         switch (turret.delivery) {
           case 'escalating_lance':
           case 'pierce_slug':
-            score += profile === 'ace' ? 0.01 : 0.03;
+            score += profile === 'ace' ? -0.02 : 0.03;
             break;
           case 'returning_blade':
             score += profile === 'ace' ? -0.18 : -0.24;
@@ -1567,7 +1567,7 @@ function scoreCardForAi(
             score -= 0.05;
             break;
           case 'rapid_stream':
-            score += profile === 'ace' ? 0.01 : 0.03;
+            score += profile === 'ace' ? -0.02 : 0.03;
             break;
           case 'delayed_mortar':
             score += profile === 'ace' ? -0.08 : -0.06;
@@ -1896,10 +1896,30 @@ function selectTargetForTurret(
 
   if (profile === 'tactical') {
     let bestScore = -Infinity;
+    let tacticalHasImminentMelee = false;
+    if (turret.delivery === 'escalating_lance' && mods.hasSplitProjectile) {
+      for (let i = 0; i < enemies.length; i++) {
+        const e = enemies[i];
+        if (e === undefined || !e.alive || e.tbStaggerTimer > 0 || !isWithinTurretRange(e, range)) {
+          continue;
+        }
+        const closeThreshold = getLiveEnemySpeed(e) >= 100 ? 180 : 110;
+        if (isEnemyImminentMelee(e, closeThreshold)) {
+          tacticalHasImminentMelee = true;
+          break;
+        }
+      }
+    }
     for (let i = 0; i < enemies.length; i++) {
       const e = enemies[i];
       if (e === undefined || !e.alive || e.tbStaggerTimer > 0 || !isWithinTurretRange(e, range)) {
         continue;
+      }
+      if (tacticalHasImminentMelee) {
+        const closeThreshold = getLiveEnemySpeed(e) >= 100 ? 180 : 110;
+        if (!isEnemyImminentMelee(e, closeThreshold)) {
+          continue;
+        }
       }
       let score = enemyThreatScore(e, profile, mods, nextShotIsOdd, activeTetherBossId);
       switch (turret.delivery) {
@@ -1937,14 +1957,16 @@ function selectTargetForTurret(
         case 'escalating_lance':
         case 'pierce_slug': {
           const isLance = turret.delivery === 'escalating_lance';
-          if (isLance && mods.hasSplitProjectile) {
-            // [R26-D4] Mirror 3-beam fan scoring for tactical ashlance + #01 trifurcate (previously only scored center ray)
-            const len = Math.hypot(e.x, e.y);
-            const baseAngle = len <= 1e-6 ? 0 : Math.atan2(e.y, e.x);
+          if (isLance && mods.hasSplitProjectile && !tacticalHasImminentMelee) {
+            // [R26-D4 / Commit 5P] Mirror 3-beam fan scoring in 2D world-px (matching live src/sim/engine.ts) while preserving imminent-melee defense
+            const aimXPx = TURRET_SETBACK_PX + e.x * ROAD_TO_WORLD_SCALE;
+            const aimYPx = e.y * WORLD_LATERAL_SCALE;
+            const baseAngle = Math.hypot(aimXPx, aimYPx) <= 1e-6 ? 0 : Math.atan2(aimYPx, aimXPx);
             const beamCount = Math.max(1, Math.round(turret.stats.projectileCount * mods.projectileCountMult));
             const fanSpanRad =
               (mods.spreadAddDeg > 0 ? mods.spreadAddDeg : turret.stats.spreadDeg) * DEG_TO_RAD;
             const ramp = turret.stats.pierceDamageRamp;
+            const lanceHitRPx = LANCE_HIT_RADIUS * WORLD_LATERAL_SCALE;
             let fanScore = 0;
             for (let b = 0; b < beamCount; b++) {
               const offsetRad = beamCount > 1 ? (b / (beamCount - 1) - 0.5) * fanSpanRad : 0;
@@ -1962,16 +1984,18 @@ function selectTargetForTurret(
                 ) {
                   continue;
                 }
-                const proj = other.x * cosA + other.y * sinA;
-                if (proj < 0) {
+                const oxPx = TURRET_SETBACK_PX + other.x * ROAD_TO_WORLD_SCALE;
+                const oyPx = other.y * WORLD_LATERAL_SCALE;
+                const projPx = oxPx * cosA + oyPx * sinA;
+                if (projPx < 0) {
                   continue;
                 }
-                const perp = Math.abs(-other.x * sinA + other.y * cosA);
-                const otherHitR =
+                const perpPx = Math.abs(-oxPx * sinA + oyPx * cosA);
+                const otherHitRPx =
                   other.tidebringer !== undefined
-                    ? Math.max(LANCE_HIT_RADIUS, other.tidebringer.bodyRadius * 0.72)
-                    : LANCE_HIT_RADIUS;
-                if (perp <= otherHitR) {
+                    ? Math.max(lanceHitRPx, other.tidebringer.bodyRadius * 1.26)
+                    : lanceHitRPx;
+                if (perpPx <= otherHitRPx) {
                   lineScratch.push(other);
                 }
               }
@@ -2077,8 +2101,12 @@ function selectTargetForTurret(
               continue;
             }
           }
-          const len = Math.hypot(cand.x, cand.y);
-          const baseAngle = len <= 1e-6 ? 0 : Math.atan2(cand.y, cand.x);
+          const useWorldPxFan = beamCount > 1 && mods.hasSplitProjectile;
+          const candAimX = useWorldPxFan ? TURRET_SETBACK_PX + cand.x * ROAD_TO_WORLD_SCALE : cand.x;
+          const candAimY = useWorldPxFan ? cand.y * WORLD_LATERAL_SCALE : cand.y;
+          const len = Math.hypot(candAimX, candAimY);
+          const baseAngle = len <= 1e-6 ? 0 : Math.atan2(candAimY, candAimX);
+          const slugHitR = useWorldPxFan ? PIERCE_SLUG_HIT_RADIUS * WORLD_LATERAL_SCALE : PIERCE_SLUG_HIT_RADIUS;
           let lineScore = 0;
           for (let b = 0; b < beamCount; b++) {
             const offsetRad = beamCount > 1 ? (b / (beamCount - 1) - 0.5) * fanSpanRad : 0;
@@ -2091,12 +2119,23 @@ function selectTargetForTurret(
               if (other === undefined || !other.alive || other.tbStaggerTimer > 0 || !isWithinTurretRange(other, range)) {
                 continue;
               }
-              const proj = other.x * cosA + other.y * sinA;
+              const ox = useWorldPxFan ? TURRET_SETBACK_PX + other.x * ROAD_TO_WORLD_SCALE : other.x;
+              const oy = useWorldPxFan ? other.y * WORLD_LATERAL_SCALE : other.y;
+              const proj = ox * cosA + oy * sinA;
               if (proj < 0) {
                 continue;
               }
-              const perp = Math.abs(-other.x * sinA + other.y * cosA);
-              if (perp <= PIERCE_SLUG_HIT_RADIUS) {
+              const perp = Math.abs(-ox * sinA + oy * cosA);
+              const otherHitR =
+                other.tidebringer !== undefined
+                  ? Math.max(
+                      slugHitR,
+                      useWorldPxFan
+                        ? other.tidebringer.bodyRadius * 1.295
+                        : other.tidebringer.bodyRadius,
+                    )
+                  : slugHitR;
+              if (perp <= otherHitR) {
                 lineScratch.push(other);
               }
             }
@@ -2199,12 +2238,16 @@ function selectTargetForTurret(
             continue;
           }
         }
-        const len = Math.hypot(cand.x, cand.y);
-        const baseAngle = len <= 1e-6 ? 0 : Math.atan2(cand.y, cand.x);
         const beamCount = mods.hasSplitProjectile
           ? Math.max(1, Math.round(turret.stats.projectileCount * mods.projectileCountMult))
           : 1;
+        const useWorldPxFan = beamCount > 1 && mods.hasSplitProjectile;
+        const candAimX = useWorldPxFan ? TURRET_SETBACK_PX + cand.x * ROAD_TO_WORLD_SCALE : cand.x;
+        const candAimY = useWorldPxFan ? cand.y * WORLD_LATERAL_SCALE : cand.y;
+        const len = Math.hypot(candAimX, candAimY);
+        const baseAngle = len <= 1e-6 ? 0 : Math.atan2(candAimY, candAimX);
         const fanSpanRad = (mods.spreadAddDeg > 0 ? mods.spreadAddDeg : turret.stats.spreadDeg) * DEG_TO_RAD;
+        const lanceHitR = useWorldPxFan ? LANCE_HIT_RADIUS * WORLD_LATERAL_SCALE : LANCE_HIT_RADIUS;
         let lineScore = 0;
         for (let b = 0; b < beamCount; b++) {
           const offsetRad = beamCount > 1 ? (b / (beamCount - 1) - 0.5) * fanSpanRad : 0;
@@ -2217,15 +2260,22 @@ function selectTargetForTurret(
             if (other === undefined || !other.alive || other.tbStaggerTimer > 0 || !isWithinTurretRange(other, range)) {
               continue;
             }
-            const proj = other.x * cosA + other.y * sinA;
+            const ox = useWorldPxFan ? TURRET_SETBACK_PX + other.x * ROAD_TO_WORLD_SCALE : other.x;
+            const oy = useWorldPxFan ? other.y * WORLD_LATERAL_SCALE : other.y;
+            const proj = ox * cosA + oy * sinA;
             if (proj < 0) {
               continue;
             }
-            const perp = Math.abs(-other.x * sinA + other.y * cosA);
+            const perp = Math.abs(-ox * sinA + oy * cosA);
             const otherHitR =
               other.tidebringer !== undefined
-                ? Math.max(LANCE_HIT_RADIUS, other.tidebringer.bodyRadius * 0.72)
-                : LANCE_HIT_RADIUS;
+                ? Math.max(
+                    lanceHitR,
+                    useWorldPxFan
+                      ? other.tidebringer.bodyRadius * 1.26
+                      : other.tidebringer.bodyRadius * 0.72,
+                  )
+                : lanceHitR;
             if (perp <= otherHitR) {
               lineScratch.push(other);
             }
@@ -5121,11 +5171,17 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                 desiredTier = throttleTier > 1 ? 1 : throttleTier;
                 isHoldingFire = true;
               } else if (
+                tierNextBuf[0]! < heatPct - 1e-6 &&
+                !(nearestX <= 120 && tierPeakBuf[1]! < effectiveColdCap)
+              ) {
+                // [Commit 5P] Drop to Tier 0 (net-cooling) until back <= coldThreshold instead of oscillating forever in 28-44% neutral dead-zone (1.00x dmg / 0 shred)
+                desiredTier = 0;
+              } else if (
                 (spitterInRange || hasRangedBossThreat || nearestX <= 280 || livingCount >= 5) &&
                 heatPct < mods.coldBoreHotThreshold - 4 &&
                 tierPeakBuf[1]! < effectiveColdCap
               ) {
-                // [R31B-1A] Under active pressure in neutral band (<hotThreshold): sustain Tier 1 instead of starving at Tier 0 (0.65x FR)
+                // [R31B-1A] Under active pressure when Tier 0 cannot cool or enemy is at wall (<=120u): sustain Tier 1 instead of starving
                 desiredTier = 1;
               } else {
                 // Near hotThreshold or low-pressure cool-back: drop to Tier 0 (0.45x heat) to keep firing while net-cooling back < coldThreshold
@@ -5669,8 +5725,17 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
               case 'pierce_slug':
               case 'rapid_stream':
               case 'escalating_lance': {
+                // [Commit 5P] When split_projectile (#01) fires a multi-beam fan, evaluate beam angles & hits in exact 2D world pixels
+                // (40px setback + 0.75x road-Y + 2.0x lateral-X), matching live src/sim/engine.ts:6972-6986 instead of 2.67x-distorted road coords
+                const useWorldPxFan = projCount > 1 && mods.hasSplitProjectile;
+                const aimOriginX = useWorldPxFan
+                  ? TURRET_SETBACK_PX + targetInfo.aimX * ROAD_TO_WORLD_SCALE
+                  : targetInfo.aimX;
+                const aimOriginY = useWorldPxFan
+                  ? targetInfo.aimY * WORLD_LATERAL_SCALE
+                  : targetInfo.aimY;
                 const baseAimAngle =
-                  Math.atan2(targetInfo.aimY, targetInfo.aimX) +
+                  Math.atan2(aimOriginY, aimOriginX) +
                   rng.range(-aimJitterDeg, aimJitterDeg) * DEG_TO_RAD;
                 const fanSpanDeg =
                   projCount > 1
@@ -5695,26 +5760,33 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                       : turret.delivery === 'pierce_slug'
                         ? PIERCE_SLUG_HIT_RADIUS
                         : RAY_HIT_RADIUS;
+                  const effBaseRayR = useWorldPxFan ? baseRayR * WORLD_LATERAL_SCALE : baseRayR;
                   rayHitsScratch.length = 0;
                   for (let j = 0; j < enemies.length; j++) {
                     const e = enemies[j];
                     if (e === undefined || !e.alive || e.tbStaggerTimer > 0 || !isWithinTurretRange(e, turret.stats.range)) {
                       continue;
                     }
-                    const proj = e.x * cosA + e.y * sinA;
+                    const ex = useWorldPxFan ? TURRET_SETBACK_PX + e.x * ROAD_TO_WORLD_SCALE : e.x;
+                    const ey = useWorldPxFan ? e.y * WORLD_LATERAL_SCALE : e.y;
+                    const proj = ex * cosA + ey * sinA;
                     if (proj < 0) {
                       continue;
                     }
-                    const perp = Math.abs(-e.x * sinA + e.y * cosA);
+                    const perp = Math.abs(-ex * sinA + ey * cosA);
                     const targetHitR =
                       e.tidebringer !== undefined
                         ? Math.max(
-                            baseRayR,
-                            turret.delivery === 'escalating_lance'
-                              ? e.tidebringer.bodyRadius * 0.72
-                              : e.tidebringer.bodyRadius,
+                            effBaseRayR,
+                            useWorldPxFan
+                              ? turret.delivery === 'escalating_lance'
+                                ? e.tidebringer.bodyRadius * 1.26
+                                : e.tidebringer.bodyRadius * 1.295
+                              : turret.delivery === 'escalating_lance'
+                                ? e.tidebringer.bodyRadius * 0.72
+                                : e.tidebringer.bodyRadius,
                           )
-                        : baseRayR;
+                        : effBaseRayR;
                     if (perp <= targetHitR) {
                       rayHitsScratch.push(e);
                     }
