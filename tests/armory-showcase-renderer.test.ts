@@ -30,7 +30,12 @@ import {
   TurretShowcaseController,
   type TurretShowcaseRenderState,
 } from '../src/game/turretShowcase.ts';
-import { TURRET_VISUALS_ASPHALT_HEX, type GraphicsLike } from '../src/render/turretVisuals.ts';
+import {
+  TURRET_VISUALS_ASPHALT_HEX,
+  type BurnZoneSnapshot,
+  type DeliveryProjectileSnapshot,
+  type GraphicsLike,
+} from '../src/render/turretVisuals.ts';
 
 // ---------------------------------------------------------------------------
 // WCAG 1.4.11 / 1.4.3 Relative Luminance & Contrast Helpers
@@ -1554,5 +1559,401 @@ describe('Robustness edge cases and pure module isolation', () => {
     expect(source).not.toMatch(/@ts-ignore|@ts-expect-error|eslint-disable/);
     expect(source).not.toMatch(/(?:^|[^a-z])waves?(?:[^a-z]|$)|\bzombies?\b|僵尸/i);
     expect(source).not.toMatch(/\.\s*(strokePath|strokeRect|fillCircle|strokeCircle|arc|fillRoundedRect|strokeRoundedRect|fillPath)\s*\(/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 6. Wave-7 Finding 4: Strict SHOWCASE_LANE_RECT Clipping for Projectiles & BurnZones
+// ---------------------------------------------------------------------------
+
+describe('Wave-7 Finding 4: Showcase lane edge zero-bleed clipping', () => {
+  const LANE_EPS = 1e-6;
+  const lLeft = SHOWCASE_LANE_RECT.x;
+  const lRight = lLeft + SHOWCASE_LANE_RECT.w;
+  const lTop = SHOWCASE_LANE_RECT.y;
+  const lBottom = lTop + SHOWCASE_LANE_RECT.h;
+
+  function assertLaneLayerStrictlyContained(
+    rec: ReturnType<typeof createStrictRecorder>,
+    hasStatBars: boolean,
+    label: string,
+  ): void {
+    expect(rec.getNonFiniteArgs(), `${label}: non-finite args`).toBe(0);
+    expect(rec.getInvalidStyleArgs(), `${label}: invalid style args`).toBe(0);
+    expect(rec.getForbiddenTotal(), `${label}: forbidden earcut/strokePath calls`).toBe(0);
+    expect(rec.forbiddenCalls.strokePath, `${label}: strokePath`).toBe(0);
+
+    for (const tri of rec.tris) {
+      expect(Math.min(tri.x0, tri.x1, tri.x2), `${label}: tri minX`).toBeGreaterThanOrEqual(lLeft - LANE_EPS);
+      expect(Math.max(tri.x0, tri.x1, tri.x2), `${label}: tri maxX`).toBeLessThanOrEqual(lRight + LANE_EPS);
+      expect(Math.min(tri.y0, tri.y1, tri.y2), `${label}: tri minY`).toBeGreaterThanOrEqual(lTop - LANE_EPS);
+      expect(Math.max(tri.y0, tri.y1, tri.y2), `${label}: tri maxY`).toBeLessThanOrEqual(lBottom + LANE_EPS);
+    }
+
+    const laneAsphaltRect = rec.rects.find(
+      (r) =>
+        r.x === lLeft &&
+        r.y === lTop &&
+        r.w === SHOWCASE_LANE_RECT.w &&
+        r.h === SHOWCASE_LANE_RECT.h &&
+        r.color === ARMORY_SHOWCASE_COLORS.laneAsphalt,
+    );
+    const stat0 = getShowcaseStatBarRect(0);
+    const postLaneRect = hasStatBars
+      ? rec.rects.find(
+          (r) =>
+            r.x === stat0.x &&
+            r.y === stat0.y &&
+            r.w === stat0.w &&
+            r.h === stat0.h &&
+            r.color === ARMORY_SHOWCASE_COLORS.statCellBg,
+        )
+      : rec.rects.find(
+          (r) =>
+            r.x === SHOWCASE_LAUNCH_BTN.x &&
+            r.y === SHOWCASE_LAUNCH_BTN.y &&
+            r.w === SHOWCASE_LAUNCH_BTN.w &&
+            r.h === SHOWCASE_LAUNCH_BTN.h &&
+            r.color === ARMORY_SHOWCASE_COLORS.launchFill,
+        );
+
+    expect(laneAsphaltRect, `${label}: lane asphalt rect`).toBeDefined();
+    expect(postLaneRect, `${label}: post-lane boundary rect`).toBeDefined();
+
+    const laneRects = rec.rects.filter(
+      (r) => r.order >= laneAsphaltRect!.order && r.order < postLaneRect!.order,
+    );
+    expect(laneRects.length, `${label}: lane rect count`).toBeGreaterThan(0);
+    for (const r of laneRects) {
+      expect(r.x, `${label}: lane rect left`).toBeGreaterThanOrEqual(lLeft - LANE_EPS);
+      expect(r.x + r.w, `${label}: lane rect right`).toBeLessThanOrEqual(lRight + LANE_EPS);
+      expect(r.y, `${label}: lane rect top`).toBeGreaterThanOrEqual(lTop - LANE_EPS);
+      expect(r.y + r.h, `${label}: lane rect bottom`).toBeLessThanOrEqual(lBottom + LANE_EPS);
+    }
+  }
+
+  it('clips edge-hugging projectiles across all 6 deliveries and burnZones strictly within SHOWCASE_LANE_RECT without silently dropping them', () => {
+    const emptyLaneState: TurretShowcaseRenderState = {
+      open: true,
+      mode: 'preview',
+      turretDef: TURRET_BY_ID.ashrain,
+      aimAngle: -Math.PI * 0.5,
+      recoilPx: 0,
+      heatRatio: 0.4,
+      muzzleFlashAlpha: 0,
+      elapsedMs: 420,
+      dummies: [],
+      projectiles: [],
+      burnZones: [],
+      rings: [],
+      sparks: [],
+      hitPopups: [],
+      statBars: [],
+      deliveryBadgeText: '',
+    };
+
+    const recBase = createStrictRecorder();
+    drawTurretShowcaseModal(recBase.g, emptyLaneState, {
+      flashEnabled: true,
+      flashIntensity: 1,
+      visualTimeMs: 420,
+    });
+    assertLaneLayerStrictlyContained(recBase, false, 'empty-lane-baseline');
+    const baselineTriCount = recBase.tris.length;
+
+    const edgeProjectiles: ReadonlyArray<readonly [string, DeliveryProjectileSnapshot]> = [
+      [
+        'pierce_slug bottom muzzle launch (redline crit wake)',
+        {
+          x: SHOWCASE_TURRET_X,
+          y: SHOWCASE_TURRET_Y,
+          vx: 0,
+          vy: -900,
+          radius: 6.5,
+          delivery: 'pierce_slug',
+          inRedline: true,
+          isCrit: true,
+        },
+      ],
+      [
+        'pierce_slug bottom muzzle launch (standard wake)',
+        {
+          x: SHOWCASE_TURRET_X,
+          y: SHOWCASE_TURRET_Y,
+          vx: 0,
+          vy: -900,
+          radius: 6.5,
+          delivery: 'pierce_slug',
+        },
+      ],
+      [
+        'pierce_slug top lane exit (nosecone)',
+        {
+          x: SHOWCASE_TURRET_X,
+          y: lTop + 4,
+          vx: 0,
+          vy: -900,
+          radius: 6.5,
+          delivery: 'pierce_slug',
+        },
+      ],
+      [
+        'escalating_lance top lane exit (spearhead at y=220)',
+        {
+          x: SHOWCASE_TURRET_X,
+          y: 220,
+          vx: 0,
+          vy: -900,
+          radius: 5,
+          delivery: 'escalating_lance',
+          piercedCount: 3,
+          inRedline: true,
+        },
+      ],
+      [
+        'escalating_lance bottom muzzle launch (long spear tail)',
+        {
+          x: SHOWCASE_TURRET_X,
+          y: SHOWCASE_TURRET_Y,
+          vx: 0,
+          vy: -1100,
+          radius: 5,
+          delivery: 'escalating_lance',
+          piercedCount: 5,
+          inRedline: true,
+        },
+      ],
+      [
+        'rapid_stream bottom edge tail',
+        {
+          x: SHOWCASE_TURRET_X,
+          y: lBottom - 8,
+          vx: 0,
+          vy: -680,
+          radius: 4.5,
+          delivery: 'rapid_stream',
+          inRedline: true,
+          isCrit: true,
+        },
+      ],
+      [
+        'rapid_stream top edge tip',
+        {
+          x: SHOWCASE_TURRET_X,
+          y: lTop + 2,
+          vx: 0,
+          vy: -680,
+          radius: 4.5,
+          delivery: 'rapid_stream',
+          inRedline: true,
+        },
+      ],
+      [
+        'delayed_mortar near bottom-left shell + top-left corner reticle',
+        {
+          x: lLeft + 4,
+          y: lBottom - 4,
+          vx: 120,
+          vy: -300,
+          radius: 7,
+          delivery: 'delayed_mortar',
+          fuseProgress: 0.5,
+          targetX: lLeft + 64,
+          targetY: lTop + 64,
+          blastRadius: 60,
+        },
+      ],
+      [
+        'delayed_mortar near top-right shell + top-right corner reticle',
+        {
+          x: lRight - 4,
+          y: lTop + 4,
+          vx: -120,
+          vy: -260,
+          radius: 7,
+          delivery: 'delayed_mortar',
+          fuseProgress: 0.5,
+          targetX: lRight - 64,
+          targetY: lTop + 64,
+          blastRadius: 60,
+        },
+      ],
+      [
+        'returning_blade left-wall hover outer teeth',
+        {
+          x: lLeft + 4,
+          y: 340,
+          vx: -180,
+          vy: -120,
+          radius: 14,
+          delivery: 'returning_blade',
+          bladePhase: 'hover',
+        },
+      ],
+      [
+        'returning_blade right-wall return outer teeth',
+        {
+          x: lRight - 4,
+          y: 340,
+          vx: 180,
+          vy: 120,
+          radius: 14,
+          delivery: 'returning_blade',
+          bladePhase: 'return',
+        },
+      ],
+      [
+        'breach_scatter top-left edge shards',
+        {
+          x: lLeft + 3,
+          y: lTop + 3,
+          vx: -420,
+          vy: -480,
+          radius: 5.5,
+          delivery: 'breach_scatter',
+        },
+      ],
+      [
+        'breach_scatter bottom-right edge shards',
+        {
+          x: lRight - 3,
+          y: lBottom - 3,
+          vx: 420,
+          vy: -480,
+          radius: 5.5,
+          delivery: 'breach_scatter',
+        },
+      ],
+    ];
+
+    for (const [label, proj] of edgeProjectiles) {
+      const rec = createStrictRecorder();
+      drawTurretShowcaseModal(
+        rec.g,
+        { ...emptyLaneState, projectiles: [proj] },
+        { flashEnabled: true, flashIntensity: 1, visualTimeMs: 420 },
+      );
+      expect(rec.tris.length, `${label}: must emit visible clipped triangles`).toBeGreaterThan(
+        baselineTriCount,
+      );
+      assertLaneLayerStrictlyContained(rec, false, label);
+    }
+
+    const edgeBurnZones: ReadonlyArray<readonly [string, BurnZoneSnapshot]> = [
+      [
+        'burnZone top-left edge (clamped + clipped)',
+        { x: lLeft + 14, y: lTop + 14, radius: 60, remainingTicks: 90, maxTicks: 144 },
+      ],
+      [
+        'burnZone bottom-right edge (clamped + clipped)',
+        { x: lRight - 16, y: lBottom - 16, radius: 60, remainingTicks: 90, maxTicks: 144 },
+      ],
+      [
+        'burnZone top-left corner exact-fit (clipped)',
+        { x: lLeft + 64, y: lTop + 64, radius: 60, remainingTicks: 144, maxTicks: 144 },
+      ],
+    ];
+
+    for (const [label, zone] of edgeBurnZones) {
+      const rec = createStrictRecorder();
+      drawTurretShowcaseModal(
+        rec.g,
+        { ...emptyLaneState, burnZones: [zone] },
+        { flashEnabled: true, flashIntensity: 1, visualTimeMs: 420 },
+      );
+      expect(rec.tris.length, `${label}: must emit visible clipped triangles`).toBeGreaterThan(
+        baselineTriCount,
+      );
+      assertLaneLayerStrictlyContained(rec, false, label);
+    }
+
+    // Combined stress frame with all edge projectiles & burnZones together across Flash-OFF and Flash-ON
+    for (const [flashEnabled, flashIntensity] of [
+      [false, 0],
+      [true, 1],
+    ] as const) {
+      const recAll = createStrictRecorder();
+      drawTurretShowcaseModal(
+        recAll.g,
+        {
+          ...emptyLaneState,
+          projectiles: edgeProjectiles.map(([, p]) => p),
+          burnZones: edgeBurnZones.map(([, z]) => z),
+        },
+        { flashEnabled, flashIntensity, visualTimeMs: 420 },
+      );
+      expect(recAll.tris.length).toBeGreaterThan(baselineTriCount);
+      assertLaneLayerStrictlyContained(recAll, false, `combined-edge-flash-${flashEnabled}`);
+    }
+  });
+
+  it('keeps all projectile, burnZone, dummy, turret, ring, and spark geometry strictly inside SHOWCASE_LANE_RECT across multi-frame TurretShowcaseController playback for all 6 turrets', () => {
+    const dt = 1000 / 60;
+    const cornerTargets: ReadonlyArray<readonly [number, number]> = [
+      [lLeft, lTop],
+      [lRight, lTop],
+      [lLeft, SHOWCASE_TURRET_Y - 40],
+      [lRight, SHOWCASE_TURRET_Y - 40],
+    ];
+
+    for (const def of TURRETS) {
+      // 1. Auto-aim multi-frame playback (2.6s @ 60Hz)
+      const ctrlAuto = new TurretShowcaseController();
+      ctrlAuto.open(def.id, 'preview');
+      let sawProjectiles = false;
+      let sawBurnZones = false;
+
+      for (let tick = 0; tick < 156; tick += 1) {
+        ctrlAuto.step(dt);
+        const state = ctrlAuto.getRenderState();
+        if (state.projectiles.length > 0) sawProjectiles = true;
+        if (state.burnZones.length > 0) sawBurnZones = true;
+
+        const rec = createStrictRecorder();
+        drawTurretShowcaseModal(rec.g, state, {
+          flashEnabled: tick % 2 === 0,
+          flashIntensity: tick % 2 === 0 ? 1 : 0,
+          visualTimeMs: state.elapsedMs,
+        });
+        assertLaneLayerStrictlyContained(
+          rec,
+          state.statBars.length > 0,
+          `${def.id} auto tick=${tick}`,
+        );
+      }
+
+      expect(sawProjectiles, `${def.id}: fired projectiles during auto playback`).toBe(true);
+      if (def.id === 'cinderlob') {
+        expect(sawBurnZones, 'cinderlob: spawned burnZones during auto playback').toBe(true);
+      }
+
+      // 2. Extreme corner manual-aim playback to stress oblique muzzle launches and side/top wall exits
+      for (const [tx, ty] of cornerTargets) {
+        const ctrlCorner = new TurretShowcaseController();
+        ctrlCorner.open(def.id, 'unlock');
+        let sawCornerProj = false;
+
+        for (let tick = 0; tick < 40; tick += 1) {
+          ctrlCorner.setManualAim(tx, ty);
+          ctrlCorner.step(dt);
+          const state = ctrlCorner.getRenderState();
+          if (state.projectiles.length > 0) sawCornerProj = true;
+
+          const rec = createStrictRecorder();
+          drawTurretShowcaseModal(rec.g, state, {
+            flashEnabled: true,
+            flashIntensity: 1,
+            visualTimeMs: state.elapsedMs,
+          });
+          assertLaneLayerStrictlyContained(
+            rec,
+            state.statBars.length > 0,
+            `${def.id} corner(${tx},${ty}) tick=${tick}`,
+          );
+        }
+
+        expect(sawCornerProj, `${def.id}: fired projectiles at corner (${tx},${ty})`).toBe(true);
+      }
+    }
   });
 });

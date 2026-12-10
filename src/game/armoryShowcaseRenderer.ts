@@ -55,6 +55,12 @@ const LANE_LEFT = SHOWCASE_LANE_RECT.x;
 const LANE_RIGHT = LANE_LEFT + SHOWCASE_LANE_RECT.w;
 const LANE_TOP = SHOWCASE_LANE_RECT.y;
 const LANE_BOTTOM = LANE_TOP + SHOWCASE_LANE_RECT.h;
+const SHOWCASE_LANE_CLIP_BOUNDS = Object.freeze({
+  minX: LANE_LEFT,
+  maxX: LANE_RIGHT,
+  minY: LANE_TOP,
+  maxY: LANE_BOTTOM,
+});
 
 function buildUnitCircleTable(segments: number): Float32Array {
   const count = Math.max(3, Math.trunc(segments));
@@ -483,9 +489,9 @@ export function drawTurretShowcaseModal(
       clampedBurnZoneScratch.radius = maxR;
       clampedBurnZoneScratch.remainingTicks = zone.remainingTicks;
       clampedBurnZoneScratch.maxTicks = zone.maxTicks;
-      drawBurnZone(g, clampedBurnZoneScratch, flashVisible, effFlash, elapsedMs);
+      drawBurnZone(g, clampedBurnZoneScratch, flashVisible, effFlash, elapsedMs, SHOWCASE_LANE_CLIP_BOUNDS);
     } else {
-      drawBurnZone(g, zone, flashVisible, effFlash, elapsedMs);
+      drawBurnZone(g, zone, flashVisible, effFlash, elapsedMs, SHOWCASE_LANE_CLIP_BOUNDS);
     }
   }
   drawShowcaseDummies(g, state, effFlash);
@@ -512,7 +518,15 @@ export function drawTurretShowcaseModal(
       const reach = Math.max(12, proj.blastRadius ?? Math.max(proj.radius * 3, 52)) + 4;
       if (tx - reach < LANE_LEFT || tx + reach > LANE_RIGHT || ty - reach < LANE_TOP || ty + reach > LANE_BOTTOM) continue;
     }
-    drawDeliveryProjectile(g, proj, flashVisible, effFlash, elapsedMs);
+    drawDeliveryProjectile(
+      g,
+      proj,
+      flashVisible,
+      effFlash,
+      elapsedMs,
+      SHOWCASE_LANE_CLIP_BOUNDS,
+      SHOWCASE_LANE_CLIP_BOUNDS,
+    );
   }
 
   // 8. Impact/blast rings (12-gon triangle-strip ring) & sparks (fillRect chips)
