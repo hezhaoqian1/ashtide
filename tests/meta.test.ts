@@ -2441,7 +2441,10 @@ describe('Corruption-proof & version-migrating save persistence', () => {
     );
     expect(saveUnenvOverEnv.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v99EnvStr);
 
-    // 4. Un-enveloped v99 primary + stale un-enveloped v99 .bak self-heals .bak; checksummed v3 .bak beats un-enveloped v99 primary while checksummed v99 primary heals lower v3 .bak
+    // 4. R93-1: Equal-version un-enveloped v99 primary preserves equal-version un-enveloped v99 .bak
+    //    (strict > 0 precedence for un-enveloped future primaries), while higher un-enveloped v99 primary
+    //    still heals a strictly lower un-enveloped v3 .bak; checksummed v3 .bak beats un-enveloped v99 primary
+    //    and checksummed v99 primary heals lower v3 .bak.
     const staleRawV99 = JSON.stringify({ ...v99Payload, ash: 10 });
     const newerRawV99 = JSON.stringify(v99Payload);
     const healStaleUnenv = createMemoryStorage({
@@ -2449,7 +2452,15 @@ describe('Corruption-proof & version-migrating save persistence', () => {
       [META_SAVE_BACKUP_KEY]: staleRawV99,
     });
     expect(loadMetaSave(healStaleUnenv).status).toBe('ok');
-    expect(healStaleUnenv.getItem(META_SAVE_BACKUP_KEY)).toBe(newerRawV99);
+    expect(healStaleUnenv.getItem(META_SAVE_BACKUP_KEY)).toBe(staleRawV99);
+
+    const lowerRawV3 = JSON.stringify({ ...v3Payload, ash: 10 });
+    const healLowerUnenvV3 = createMemoryStorage({
+      [META_SAVE_KEY]: newerRawV99,
+      [META_SAVE_BACKUP_KEY]: lowerRawV3,
+    });
+    expect(loadMetaSave(healLowerUnenvV3).status).toBe('ok');
+    expect(healLowerUnenvV3.getItem(META_SAVE_BACKUP_KEY)).toBe(newerRawV99);
 
     const unenvVsChecksummedV3 = createMemoryStorage({
       [META_SAVE_KEY]: newerRawV99,
@@ -13706,7 +13717,7 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
     const v3Payload = {
       ...migrateAndSanitizeMetaSave({ ash: 333, totalAshEarned: 333 }),
       schemaVersion: 3,
-      v3Relic: 'old-v3-relic',
+      v3Relics: ['old-v3-relic'],
     };
     const v3EnvRaw = JSON.stringify({
       v: 3,
@@ -13716,7 +13727,7 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
     const v3NewerPayload = {
       ...migrateAndSanitizeMetaSave({ ash: 388, totalAshEarned: 388 }),
       schemaVersion: 3,
-      v3Relic: 'newer-v3-relic',
+      v3Relics: ['old-v3-relic', 'newer-v3-relic'],
     };
     const v3NewerEnvRaw = JSON.stringify({
       v: 3,
@@ -18732,7 +18743,9 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
       ).toBe(275);
     }
 
-    // Case 2: Richer/newer .bak (runsCompleted: 10, totalAshEarned: 2000) vs older equal-version future.bak (runsCompleted: 2, totalAshEarned: 300)
+    // Case 2: Richer/newer .bak (runsCompleted: 10, totalAshEarned: 2000) strictly subsuming older
+    // equal-version future.bak (runsCompleted: 2, totalAshEarned: 300) -> Wave-30E R93-2 Part A
+    // symmetrically promotes v3RicherBak into future.bak and heals .bak to v2 cleanly
     {
       const v3RicherBak = makeEnv(3, {
         ...v3Base,
@@ -18756,14 +18769,9 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
       });
       const loaded = loadMetaSave(loadStore);
       expect(loaded.status).toBe('ok');
-      expect(loaded.persistResult).toEqual({
-        ok: false,
-        error: 'future_archive_conflict',
-        primarySaved: true,
-        backupSaved: false,
-      });
-      expect(loadStore.getItem(META_SAVE_BACKUP_KEY)).toBe(v3RicherBak);
-      expect(loadStore.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v3OlderArchive);
+      expect(loaded.persistResult).toBeUndefined();
+      expect(loadStore.getItem(META_SAVE_BACKUP_KEY)).toBe(v2PrimaryStr);
+      expect(loadStore.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v3RicherBak);
 
       const saveStore = createMemoryStorage({
         [META_SAVE_KEY]: v2PrimaryStr,
@@ -18773,13 +18781,12 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
       expect(
         saveMetaSave(saveStore, migrateAndSanitizeMetaSave({ ash: 330, totalAshEarned: 330 })),
       ).toEqual({
-        ok: false,
-        error: 'future_archive_conflict',
+        ok: true,
         primarySaved: true,
-        backupSaved: false,
+        backupSaved: true,
       });
-      expect(saveStore.getItem(META_SAVE_BACKUP_KEY)).toBe(v3RicherBak);
-      expect(saveStore.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v3OlderArchive);
+      expect(saveStore.getItem(META_SAVE_BACKUP_KEY)).toBe(saveStore.getItem(META_SAVE_KEY));
+      expect(saveStore.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v3RicherBak);
     }
 
     // Case 3 & 4: Unknown scalar/nested/missing key, equal monotonic stats with different Ash,
@@ -19037,21 +19044,31 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
         { label: 'primary v3A + divergent bak v3B + empty future.bak', bak: v3EnvB },
         { label: 'primary v3A + richer bak v3Richer + empty future.bak', bak: v3RicherBak },
       ]) {
-        const st = createMemoryStorage({
+        const backing = createMemoryStorage({
           [META_SAVE_KEY]: v3EnvA,
           [META_SAVE_BACKUP_KEY]: scenario.bak,
         });
+        let writes = 0;
+        const st: StorageLike = {
+          getItem: (k) => backing.getItem(k),
+          setItem: (k, v) => {
+            writes += 1;
+            backing.setItem(k, v);
+          },
+          removeItem: (k) => backing.removeItem(k),
+        };
         const res = saveMetaSaveWithRaw(st, migrateAndSanitizeMetaSave({ ash: 420, totalAshEarned: 420 }));
         expect(res.result, scenario.label).toEqual({
           ok: false,
           error: 'future_archive_conflict',
-          primarySaved: true,
+          primarySaved: false,
           backupSaved: false,
         });
+        expect(writes, scenario.label).toBe(0);
         expect(res.backupRaw, scenario.label).toBe(scenario.bak);
-        expect(st.getItem(META_SAVE_KEY), scenario.label).toBe(res.encoded);
-        expect(st.getItem(META_SAVE_FUTURE_BACKUP_KEY), scenario.label).toBe(v3EnvA);
-        expect(st.getItem(META_SAVE_BACKUP_KEY), scenario.label).toBe(scenario.bak);
+        expect(backing.getItem(META_SAVE_KEY), scenario.label).toBe(v3EnvA);
+        expect(backing.getItem(META_SAVE_FUTURE_BACKUP_KEY), scenario.label).toBeNull();
+        expect(backing.getItem(META_SAVE_BACKUP_KEY), scenario.label).toBe(scenario.bak);
       }
 
       // [R3 P1 #1] 3-way divergent (primary v3A + bak v3B + future.bak v3C) and 2-way divergent
@@ -19319,6 +19336,452 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
       });
       expect(saveDup.getItem(META_SAVE_BACKUP_KEY)).toBe(saveDup.getItem(META_SAVE_KEY));
       expect(saveDup.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(compactEnv);
+    }
+  });
+
+  it('Wave-30E R93-1/R93-2: protects divergent equal-precedence future .bak during future-primary mirror, symmetrically promotes subsuming .bak to future.bak, and prevents future-primary split-brain writes', () => {
+    const v2PrimaryStr = JSON.stringify(
+      createMetaSaveEnvelope(migrateAndSanitizeMetaSave({ ash: 215, totalAshEarned: 215 })),
+    );
+    const makeEnv = (version: number, payload: Record<string, unknown>): string =>
+      JSON.stringify({
+        v: version,
+        checksum: computeMetaChecksum(payload),
+        payload,
+      });
+
+    const v3Base = {
+      ...migrateAndSanitizeMetaSave({
+        ash: 100,
+        totalAshEarned: 200,
+        stats: { runsCompleted: 2, victories: 0, bestTide: 6, totalKills: 120 },
+      }),
+      schemaVersion: 3,
+    };
+    const v3EnvA = makeEnv(3, {
+      ...v3Base,
+      ash: 100,
+      totalAshEarned: 200,
+      v3Relics: ['relic-a'],
+    });
+    const v3EnvB = makeEnv(3, {
+      ...v3Base,
+      ash: 9000,
+      totalAshEarned: 9000,
+      stats: { runsCompleted: 14, victories: 6, bestTide: 20, totalKills: 4200 },
+      v3Relics: ['relic-b'],
+    });
+    const v3EnvBPlus = makeEnv(3, {
+      ...v3Base,
+      ash: 9500,
+      totalAshEarned: 9800,
+      stats: { runsCompleted: 16, victories: 7, bestTide: 20, totalKills: 5000 },
+      v3Relics: ['relic-b', 'crown-b'],
+    });
+    const v3EnvRicherOverA = makeEnv(3, {
+      ...v3Base,
+      ash: 9000,
+      totalAshEarned: 9000,
+      stats: { runsCompleted: 14, victories: 6, bestTide: 20, totalKills: 4200 },
+      v3Relics: ['relic-a', 'apex-core'],
+    });
+    const v3EnvOlderC = makeEnv(3, {
+      ...v3Base,
+      ash: 100,
+      totalAshEarned: 200,
+      stats: { runsCompleted: 2, victories: 0, bestTide: 6, totalKills: 120 },
+      v3Relics: ['old-relic'],
+    });
+    const v3EnvRicherB = makeEnv(3, {
+      ...v3Base,
+      ash: 1400,
+      totalAshEarned: 2800,
+      stats: { runsCompleted: 11, victories: 4, bestTide: 19, totalKills: 2200 },
+      v3Relics: ['old-relic', 'apex-core'],
+    });
+
+    // 1. [R93-1] Enveloped future primary v3A + divergent or strictly richer enveloped future .bak
+    //    (future.bak = null) -> 0 writes, future_archive_conflict, .bak preserved in loadMetaSaveWithRaw,
+    //    MetaProgressionStore boot, retryBackupMirror(), and canRetryMirrorOverFutureBackup()
+    for (const scenario of [
+      { label: 'divergent v3B .bak', bak: v3EnvB },
+      { label: 'strictly richer v3RicherOverA .bak', bak: v3EnvRicherOverA },
+    ]) {
+      const backing = createMemoryStorage({
+        [META_SAVE_KEY]: v3EnvA,
+        [META_SAVE_BACKUP_KEY]: scenario.bak,
+      });
+      let writeCount = 0;
+      const tracked: StorageLike = {
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          writeCount += 1;
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      };
+
+      const loaded = loadMetaSaveWithRaw(tracked);
+      expect(loaded.loadResult.status, scenario.label).toBe('ok');
+      expect(loaded.loadResult.sourceVersion, scenario.label).toBe(3);
+      expect(loaded.loadResult.data.ash, scenario.label).toBe(100);
+      expect(loaded.loadResult.persistResult, scenario.label).toEqual({
+        ok: false,
+        error: 'future_archive_conflict',
+        primarySaved: true,
+        backupSaved: false,
+      });
+      expect(loaded.primaryRaw, scenario.label).toBe(v3EnvA);
+      expect(loaded.backupRaw, scenario.label).toBe(scenario.bak);
+      expect(writeCount, scenario.label).toBe(0);
+      expect(backing.getItem(META_SAVE_BACKUP_KEY), scenario.label).toBe(scenario.bak);
+      expect(backing.getItem(META_SAVE_FUTURE_BACKUP_KEY), scenario.label).toBeNull();
+
+      const store = new MetaProgressionStore(tracked);
+      expect(writeCount, scenario.label).toBe(0);
+      expect(store.getLastSaveResult(), scenario.label).toEqual({
+        ok: false,
+        error: 'future_archive_conflict',
+        primarySaved: true,
+        backupSaved: false,
+      });
+      expect(store.retryBackupMirror(), scenario.label).toBe(false);
+      expect(writeCount, scenario.label).toBe(0);
+      expect(backing.getItem(META_SAVE_BACKUP_KEY), scenario.label).toBe(scenario.bak);
+      expect(store.getLastSaveResult(), scenario.label).toEqual({
+        ok: false,
+        error: 'future_archive_conflict',
+        primarySaved: true,
+        backupSaved: false,
+      });
+
+      expect(canRetryMirrorOverFutureBackup(v3EnvA, scenario.bak), scenario.label).toBe(false);
+      expect(canRetryMirrorOverFutureBackup(v3EnvA, scenario.bak, null), scenario.label).toBe(false);
+    }
+
+    // 1b. [R93-1 positive controls]
+    //     (i) Strictly subsumed .bak (v3EnvOlderC) still mirrors to v3EnvRicherB cleanly
+    {
+      const loadBacking = createMemoryStorage({
+        [META_SAVE_KEY]: v3EnvRicherB,
+        [META_SAVE_BACKUP_KEY]: v3EnvOlderC,
+      });
+      const loaded = loadMetaSaveWithRaw(loadBacking);
+      expect(loaded.loadResult.status).toBe('ok');
+      expect(loaded.loadResult.persistResult).toBeUndefined();
+      expect(loaded.backupRaw).toBe(v3EnvRicherB);
+      expect(loadBacking.getItem(META_SAVE_BACKUP_KEY)).toBe(v3EnvRicherB);
+
+      const quotaBacking = createMemoryStorage({
+        [META_SAVE_KEY]: v3EnvRicherB,
+        [META_SAVE_BACKUP_KEY]: v3EnvOlderC,
+      });
+      let blockBak = true;
+      let futureReads = 0;
+      const store = new MetaProgressionStore({
+        getItem: (k) => {
+          if (k === META_SAVE_FUTURE_BACKUP_KEY) {
+            futureReads += 1;
+          }
+          return quotaBacking.getItem(k);
+        },
+        setItem: (k, v) => {
+          if (blockBak && k === META_SAVE_BACKUP_KEY) {
+            throw new DOMException('Quota exceeded', 'QuotaExceededError');
+          }
+          quotaBacking.setItem(k, v);
+        },
+        removeItem: (k) => quotaBacking.removeItem(k),
+      });
+      expect(store.getLastSaveResult().ok).toBe(false);
+      expect(store.getLastSaveResult().primarySaved).toBe(true);
+      expect(store.getLastSaveResult().backupSaved).toBe(false);
+
+      blockBak = false;
+      futureReads = 0;
+      expect(store.retryBackupMirror()).toBe(true);
+      expect(store.getLastSaveResult()).toEqual({ ok: true });
+      expect(quotaBacking.getItem(META_SAVE_BACKUP_KEY)).toBe(v3EnvRicherB);
+      expect(futureReads).toBe(0);
+      expect(canRetryMirrorOverFutureBackup(v3EnvRicherB, v3EnvOlderC)).toBe(true);
+    }
+
+    //     (ii) Divergent .bak v3EnvB already archived (verbatim or subsumed) in future.bak mirrors v3EnvA cleanly
+    for (const archiveCase of [
+      { label: 'verbatim in future.bak', archive: v3EnvB },
+      { label: 'strictly subsumed by future.bak', archive: v3EnvBPlus },
+    ]) {
+      const loadBacking = createMemoryStorage({
+        [META_SAVE_KEY]: v3EnvA,
+        [META_SAVE_BACKUP_KEY]: v3EnvB,
+        [META_SAVE_FUTURE_BACKUP_KEY]: archiveCase.archive,
+      });
+      const loaded = loadMetaSaveWithRaw(loadBacking);
+      expect(loaded.loadResult.status, archiveCase.label).toBe('ok');
+      expect(loaded.loadResult.persistResult, archiveCase.label).toBeUndefined();
+      expect(loaded.backupRaw, archiveCase.label).toBe(v3EnvA);
+      expect(loadBacking.getItem(META_SAVE_BACKUP_KEY), archiveCase.label).toBe(v3EnvA);
+      expect(loadBacking.getItem(META_SAVE_FUTURE_BACKUP_KEY), archiveCase.label).toBe(
+        archiveCase.archive,
+      );
+      expect(
+        canRetryMirrorOverFutureBackup(v3EnvA, v3EnvB, archiveCase.archive),
+        archiveCase.label,
+      ).toBe(true);
+
+      // Boot with conflict (no archive), then external tab archives v3EnvB -> retryBackupMirror() unblocks
+      const retryBacking = createMemoryStorage({
+        [META_SAVE_KEY]: v3EnvA,
+        [META_SAVE_BACKUP_KEY]: v3EnvB,
+      });
+      const store = new MetaProgressionStore(retryBacking);
+      expect(store.getLastSaveResult().error, archiveCase.label).toBe('future_archive_conflict');
+      retryBacking.setItem(META_SAVE_FUTURE_BACKUP_KEY, archiveCase.archive);
+      expect(store.retryBackupMirror(), archiveCase.label).toBe(true);
+      expect(store.getLastSaveResult(), archiveCase.label).toEqual({ ok: true });
+      expect(retryBacking.getItem(META_SAVE_BACKUP_KEY), archiveCase.label).toBe(v3EnvA);
+    }
+
+    // 1c. [R93-1 un-enveloped future primary] Strict compareFuturePrecedence > 0 only
+    {
+      const v3RawA = JSON.stringify({
+        schemaVersion: 3,
+        ash: 120,
+        totalAshEarned: 120,
+        unlockedTurretIds: ['ashrain'],
+        selectedTurretId: 'ashrain',
+        rawTag: 'v3-a',
+      });
+      const v3RawB = JSON.stringify({
+        schemaVersion: 3,
+        ash: 9000,
+        totalAshEarned: 9000,
+        unlockedTurretIds: ['ashrain'],
+        selectedTurretId: 'ashrain',
+        rawTag: 'v3-b',
+      });
+      const v4Raw = JSON.stringify({
+        schemaVersion: 4,
+        ash: 400,
+        totalAshEarned: 400,
+        unlockedTurretIds: ['ashrain'],
+        selectedTurretId: 'ashrain',
+        rawTag: 'v4-primary',
+      });
+
+      const equalUnenvBacking = createMemoryStorage({
+        [META_SAVE_KEY]: v3RawA,
+        [META_SAVE_BACKUP_KEY]: v3RawB,
+      });
+      let equalUnenvWrites = 0;
+      const equalLoaded = loadMetaSaveWithRaw({
+        getItem: (k) => equalUnenvBacking.getItem(k),
+        setItem: (k, v) => {
+          equalUnenvWrites += 1;
+          equalUnenvBacking.setItem(k, v);
+        },
+        removeItem: (k) => equalUnenvBacking.removeItem(k),
+      });
+      expect(equalLoaded.loadResult.status).toBe('ok');
+      expect(equalLoaded.loadResult.sourceVersion).toBe(3);
+      expect(equalUnenvWrites).toBe(0);
+      expect(equalUnenvBacking.getItem(META_SAVE_BACKUP_KEY)).toBe(v3RawB);
+      expect(canRetryMirrorOverFutureBackup(v3RawA, v3RawB)).toBe(false);
+      expect(canRetryMirrorOverFutureBackup(v3RawA, v3RawB, v3RawB)).toBe(false);
+
+      // Positive control: v4 un-enveloped primary over v3 un-enveloped .bak still mirrors cleanly
+      const higherUnenvBacking = createMemoryStorage({
+        [META_SAVE_KEY]: v4Raw,
+        [META_SAVE_BACKUP_KEY]: v3RawB,
+      });
+      const higherLoaded = loadMetaSaveWithRaw(higherUnenvBacking);
+      expect(higherLoaded.loadResult.status).toBe('ok');
+      expect(higherLoaded.loadResult.sourceVersion).toBe(4);
+      expect(higherUnenvBacking.getItem(META_SAVE_BACKUP_KEY)).toBe(v4Raw);
+      expect(canRetryMirrorOverFutureBackup(v4Raw, v3RawB)).toBe(true);
+    }
+
+    // 2. [R93-2 Part A] Richer v3 .bak B strictly subsuming older v3 future.bak C (with v2 primary)
+    //    promotes B into future.bak and heals .bak to v2 cleanly in BOTH loadMetaSaveWithRaw and saveMetaSaveWithRaw
+    {
+      const loadBacking = createMemoryStorage({
+        [META_SAVE_KEY]: v2PrimaryStr,
+        [META_SAVE_BACKUP_KEY]: v3EnvRicherB,
+        [META_SAVE_FUTURE_BACKUP_KEY]: v3EnvOlderC,
+      });
+      const loaded = loadMetaSaveWithRaw(loadBacking);
+      expect(loaded.loadResult.status).toBe('ok');
+      expect(loaded.loadResult.persistResult).toBeUndefined();
+      expect(loaded.backupRaw).toBe(v2PrimaryStr);
+      expect(loadBacking.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v3EnvRicherB);
+      expect(loadBacking.getItem(META_SAVE_BACKUP_KEY)).toBe(v2PrimaryStr);
+
+      const saveBacking = createMemoryStorage({
+        [META_SAVE_KEY]: v2PrimaryStr,
+        [META_SAVE_BACKUP_KEY]: v3EnvRicherB,
+        [META_SAVE_FUTURE_BACKUP_KEY]: v3EnvOlderC,
+      });
+      const saved = saveMetaSaveWithRaw(
+        saveBacking,
+        migrateAndSanitizeMetaSave({ ash: 345, totalAshEarned: 345 }),
+      );
+      expect(saved.result).toEqual({
+        ok: true,
+        primarySaved: true,
+        backupSaved: true,
+      });
+      expect(saved.backupRaw).toBe(saved.encoded);
+      expect(saveBacking.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v3EnvRicherB);
+      expect(saveBacking.getItem(META_SAVE_KEY)).toBe(saved.encoded);
+      expect(saveBacking.getItem(META_SAVE_BACKUP_KEY)).toBe(saved.encoded);
+
+      // Quota failure writing future.bak during promotion MUST preserve .bak intact and recover on retry
+      const quotaLoadBacking = createMemoryStorage({
+        [META_SAVE_KEY]: v2PrimaryStr,
+        [META_SAVE_BACKUP_KEY]: v3EnvRicherB,
+        [META_SAVE_FUTURE_BACKUP_KEY]: v3EnvOlderC,
+      });
+      let blockFutureArchive = true;
+      const quotaStorage: StorageLike = {
+        getItem: (k) => quotaLoadBacking.getItem(k),
+        setItem: (k, v) => {
+          if (blockFutureArchive && k === META_SAVE_FUTURE_BACKUP_KEY) {
+            throw new DOMException('Future archive quota full', 'QuotaExceededError');
+          }
+          quotaLoadBacking.setItem(k, v);
+        },
+        removeItem: (k) => quotaLoadBacking.removeItem(k),
+      };
+      const quotaStore = new MetaProgressionStore(quotaStorage);
+      expect(quotaStore.getLastSaveResult().ok).toBe(false);
+      expect(quotaStore.getLastSaveResult().primarySaved).toBe(true);
+      expect(quotaStore.getLastSaveResult().backupSaved).toBe(false);
+      expect(quotaLoadBacking.getItem(META_SAVE_BACKUP_KEY)).toBe(v3EnvRicherB);
+      expect(quotaLoadBacking.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v3EnvOlderC);
+
+      blockFutureArchive = false;
+      expect(quotaStore.retryBackupMirror()).toBe(true);
+      expect(quotaStore.getLastSaveResult()).toEqual({ ok: true });
+      expect(quotaLoadBacking.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v3EnvRicherB);
+      expect(quotaLoadBacking.getItem(META_SAVE_BACKUP_KEY)).toBe(v2PrimaryStr);
+
+      const quotaSaveBacking = createMemoryStorage({
+        [META_SAVE_KEY]: v2PrimaryStr,
+        [META_SAVE_BACKUP_KEY]: v3EnvRicherB,
+        [META_SAVE_FUTURE_BACKUP_KEY]: v3EnvOlderC,
+      });
+      const quotaSaveRes = saveMetaSaveWithRaw(
+        {
+          getItem: (k) => quotaSaveBacking.getItem(k),
+          setItem: (k, v) => {
+            if (k === META_SAVE_FUTURE_BACKUP_KEY) {
+              throw new DOMException('Future archive quota full', 'QuotaExceededError');
+            }
+            quotaSaveBacking.setItem(k, v);
+          },
+          removeItem: (k) => quotaSaveBacking.removeItem(k),
+        },
+        migrateAndSanitizeMetaSave({ ash: 350, totalAshEarned: 350 }),
+      );
+      expect(quotaSaveRes.result.ok).toBe(false);
+      expect(quotaSaveRes.result.primarySaved).toBe(false);
+      expect(quotaSaveRes.result.backupSaved).toBe(false);
+      expect(quotaSaveBacking.getItem(META_SAVE_KEY)).toBe(v2PrimaryStr);
+      expect(quotaSaveBacking.getItem(META_SAVE_BACKUP_KEY)).toBe(v3EnvRicherB);
+      expect(quotaSaveBacking.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v3EnvOlderC);
+
+      // Truly divergent .bak vs future.bak STILL returns future_archive_conflict
+      const divLoad = createMemoryStorage({
+        [META_SAVE_KEY]: v2PrimaryStr,
+        [META_SAVE_BACKUP_KEY]: v3EnvA,
+        [META_SAVE_FUTURE_BACKUP_KEY]: v3EnvB,
+      });
+      expect(loadMetaSaveWithRaw(divLoad).loadResult.persistResult).toEqual({
+        ok: false,
+        error: 'future_archive_conflict',
+        primarySaved: true,
+        backupSaved: false,
+      });
+      expect(divLoad.getItem(META_SAVE_BACKUP_KEY)).toBe(v3EnvA);
+      expect(divLoad.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v3EnvB);
+    }
+
+    // 3. [R93-2 Part B] Enveloped future primary v3A + divergent/richer enveloped future .bak
+    //    aborts with 0 writes in saveMetaSaveWithRaw() (no 3-way split-brain!), while v2 primary
+    //    + divergent future .bak/future.bak STILL saves v2 primary so live Ash is never lost
+    {
+      for (const scenario of [
+        {
+          label: 'primary v3A + divergent bak v3B + empty future.bak',
+          primary: v3EnvA,
+          bak: v3EnvB,
+          archive: null as string | null,
+        },
+        {
+          label: 'primary v3A + richer bak v3RicherOverA + empty future.bak',
+          primary: v3EnvA,
+          bak: v3EnvRicherOverA,
+          archive: null as string | null,
+        },
+        {
+          label: 'primary v3RicherB (subsumes future.bak v3OlderC) + divergent bak v3EnvB',
+          primary: v3EnvRicherB,
+          bak: v3EnvB,
+          archive: v3EnvOlderC,
+        },
+      ]) {
+        const initial: Record<string, string> = {
+          [META_SAVE_KEY]: scenario.primary,
+          [META_SAVE_BACKUP_KEY]: scenario.bak,
+        };
+        if (scenario.archive !== null) {
+          initial[META_SAVE_FUTURE_BACKUP_KEY] = scenario.archive;
+        }
+        const backing = createMemoryStorage(initial);
+        let writeCount = 0;
+        const res = saveMetaSaveWithRaw(
+          {
+            getItem: (k) => backing.getItem(k),
+            setItem: (k, v) => {
+              writeCount += 1;
+              backing.setItem(k, v);
+            },
+            removeItem: (k) => backing.removeItem(k),
+          },
+          migrateAndSanitizeMetaSave({ ash: 495, totalAshEarned: 495 }),
+        );
+        expect(res.result, scenario.label).toEqual({
+          ok: false,
+          error: 'future_archive_conflict',
+          primarySaved: false,
+          backupSaved: false,
+        });
+        expect(writeCount, scenario.label).toBe(0);
+        expect(res.backupRaw, scenario.label).toBe(scenario.bak);
+        expect(backing.getItem(META_SAVE_KEY), scenario.label).toBe(scenario.primary);
+        expect(backing.getItem(META_SAVE_BACKUP_KEY), scenario.label).toBe(scenario.bak);
+        expect(backing.getItem(META_SAVE_FUTURE_BACKUP_KEY), scenario.label).toBe(scenario.archive);
+      }
+
+      // Contrast: v2 primary + divergent v3A .bak + v3B future.bak STILL saves v2 primary (live Ash preserved!)
+      const v2PrimaryBacking = createMemoryStorage({
+        [META_SAVE_KEY]: v2PrimaryStr,
+        [META_SAVE_BACKUP_KEY]: v3EnvA,
+        [META_SAVE_FUTURE_BACKUP_KEY]: v3EnvB,
+      });
+      const v2Res = saveMetaSaveWithRaw(
+        v2PrimaryBacking,
+        migrateAndSanitizeMetaSave({ ash: 515, totalAshEarned: 515 }),
+      );
+      expect(v2Res.result).toEqual({
+        ok: false,
+        error: 'future_archive_conflict',
+        primarySaved: true,
+        backupSaved: false,
+      });
+      expect(v2PrimaryBacking.getItem(META_SAVE_KEY)).toBe(v2Res.encoded);
+      expect(v2PrimaryBacking.getItem(META_SAVE_BACKUP_KEY)).toBe(v3EnvA);
+      expect(v2PrimaryBacking.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v3EnvB);
     }
   });
 });
