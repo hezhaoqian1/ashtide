@@ -7333,12 +7333,14 @@ describe('Ashtide game data validation', () => {
         },
       ] as unknown as readonly ExpansionUpgradeCardDef[];
 
-    // 1. Canonical Batch 3A cards pass validateGameData cleanly alongside live 40-card catalog
+    // 1. Canonical Batch 3A cards pass validateGameData cleanly alongside live catalog
     const batch3aCards = mkBatch3ACards();
+    const batch3aIds = new Set(batch3aCards.map((c) => c.id));
+    const non3AExpansion = EXPANSION_UPGRADE_CARDS.filter((c) => !batch3aIds.has(c.id));
     const okRes = validateGameData({
       ...cloneBundle(),
       tunings: FIELD_TUNINGS,
-      expansionCards: [...EXPANSION_UPGRADE_CARDS, ...batch3aCards],
+      expansionCards: [...non3AExpansion, ...batch3aCards],
     });
     expect(okRes.ok, `[Commit 5E] canonical Batch 3A 5 cards must pass validateGameData: ${okRes.errors.join('; ')}`).toBe(
       true,
@@ -7398,7 +7400,7 @@ describe('Ashtide game data validation', () => {
     const badRes = validateGameData({
       ...cloneBundle(),
       tunings: FIELD_TUNINGS,
-      expansionCards: [...EXPANSION_UPGRADE_CARDS, ...badBatch3ACards],
+      expansionCards: [...non3AExpansion, ...badBatch3ACards],
     });
     expect(badRes.ok).toBe(false);
     expect(
@@ -7752,10 +7754,25 @@ describe('Ashtide game data validation', () => {
         },
       ] as unknown as readonly ExpansionUpgradeCardDef[];
 
+    const badCross3ACards = mkBadCross3A();
+    const badCross3AIds = new Set(badCross3ACards.map((c) => c.id));
     const badCross3ARes = validateGameData({
       ...cloneBundle(),
       tunings: FIELD_TUNINGS,
-      expansionCards: [...EXPANSION_UPGRADE_CARDS, ...mkBadCross3A()],
+      expansionCards: [
+        ...EXPANSION_UPGRADE_CARDS.filter((c) => !badCross3AIds.has(c.id)).map((c) =>
+          c.draftPolicy.conflictsWithCardIds?.some((id) => badCross3AIds.has(id))
+            ? {
+                ...c,
+                draftPolicy: {
+                  ...c.draftPolicy,
+                  conflictsWithCardIds: c.draftPolicy.conflictsWithCardIds.filter((id) => !badCross3AIds.has(id)),
+                },
+              }
+            : c,
+        ),
+        ...badCross3ACards,
+      ],
     });
     expect(
       badCross3ARes.errors.some((e) => e.includes('cryo_inversion_redline') && e.includes('chassis-redline-governor')),
@@ -7794,7 +7811,7 @@ describe('Ashtide game data validation', () => {
       ...cloneBundle(),
       tunings: FIELD_TUNINGS,
       expansionCards: [
-        ...EXPANSION_UPGRADE_CARDS.map((c) => {
+        ...EXPANSION_UPGRADE_CARDS.filter((c) => c.id !== 'survival-weld-drone-bay').map((c) => {
           if (c.id === 'survival-aegis-discharge') {
             return {
               ...c,
@@ -8019,11 +8036,27 @@ describe('Ashtide game data validation', () => {
       },
     } as unknown as ExpansionUpgradeCardDef;
 
+    const r25OverrideIds = new Set([
+      cryoBypassCard.id,
+      cinderNoCapConflict.id,
+      termNoCapConflict.id,
+      weldRoundingCard.id,
+    ]);
     const r25BatchRes = validateGameData({
       ...cloneBundle(),
       tunings: FIELD_TUNINGS,
       expansionCards: [
-        ...EXPANSION_UPGRADE_CARDS,
+        ...EXPANSION_UPGRADE_CARDS.filter((c) => !r25OverrideIds.has(c.id)).map((c) =>
+          c.draftPolicy.conflictsWithCardIds?.some((id) => r25OverrideIds.has(id))
+            ? {
+                ...c,
+                draftPolicy: {
+                  ...c.draftPolicy,
+                  conflictsWithCardIds: c.draftPolicy.conflictsWithCardIds.filter((id) => !r25OverrideIds.has(id)),
+                },
+              }
+            : c,
+        ),
         cryoBypassCard,
         cinderNoCapConflict,
         termNoCapConflict,
@@ -8079,12 +8112,12 @@ describe('Ashtide game data validation', () => {
   });
 
   it('[Commit 5H / R26-D1/D3/D5 & R27-P1-1/4/5] syncs #24 3-tier Q2 lock cut + rifling monitor, #22 Q1 Redline neutralization, #31 elite TTK, #16+#50 & #59 full per-tide budgets, and live Batch 3A checks', () => {
-    // 1. Live bundle including staged BATCH3A_EXPANSION_CARDS must validate with 0 errors and accurate warnings
+    // 1. Live bundle including promoted Batch 3A/3B cards must validate with 0 errors and accurate warnings
     const liveWith3ARes = validateGameData({
       ...cloneBundle(),
       tunings: FIELD_TUNINGS,
-      expansionCards: [...EXPANSION_UPGRADE_CARDS, ...BATCH3A_EXPANSION_CARDS],
-      cardVisualMeta: { ...CARD_VISUAL_META_BY_ID, ...BATCH3A_VISUAL_META_BY_ID },
+      expansionCards: EXPANSION_UPGRADE_CARDS,
+      cardVisualMeta: CARD_VISUAL_META_BY_ID,
       expansionAshlings: EXPANSION_ASHLINGS,
       ashlingDebutByTide: ASHLING_DEBUT_BY_TIDE,
       expansionTideReplacements: EXPANSION_TIDE_REPLACEMENTS,
@@ -8204,7 +8237,7 @@ describe('Ashtide game data validation', () => {
     const nonTowerEliteBypassRes = validateGameData({
       ...cloneBundle(),
       tunings: FIELD_TUNINGS,
-      expansionCards: [...EXPANSION_UPGRADE_CARDS, ...BATCH3A_EXPANSION_CARDS],
+      expansionCards: EXPANSION_UPGRADE_CARDS,
       expansionAshlings: EXPANSION_ASHLINGS.map((a) =>
         a.id === 'slag-aegis' ? { ...a, shieldBlocksPierce: false } : a,
       ),
@@ -8260,7 +8293,7 @@ describe('Ashtide game data validation', () => {
       ...cloneBundle(),
       tunings: FIELD_TUNINGS,
       expansionCards: [
-        ...EXPANSION_UPGRADE_CARDS.map((c) =>
+        ...EXPANSION_UPGRADE_CARDS.filter((c) => c.id !== 'survival-weld-drone-bay').map((c) =>
           c.id === 'survival-aegis-discharge'
             ? {
                 ...c,
@@ -8324,34 +8357,42 @@ describe('Ashtide game data validation', () => {
     const legacy3AMonitorRes = validateGameData({
       ...cloneBundle(),
       tunings: FIELD_TUNINGS,
-      expansionCards: [
-        ...EXPANSION_UPGRADE_CARDS,
-        ...BATCH3A_EXPANSION_CARDS.map((c) => {
-          if (c.id === 'survival-weld-drone-bay') {
-            return {
-              ...c,
-              draftPolicy: {
-                ...c.draftPolicy,
-                conflictsWithCardIds: (c.draftPolicy.conflictsWithCardIds ?? []).filter(
-                  (id) => id !== 'ballistics-sniper-horizon' && id !== 'chassis-gearshift-surge',
-                ),
-              },
-            };
-          }
-          if (c.id === 'survival-trench-baffle') {
-            return {
-              ...c,
-              ruleHook: {
-                ...c.ruleHook,
-                effects: c.ruleHook.effects.map((e) =>
-                  e.kind === 'trench_baffle_thorns' ? { ...e, spikeRadiusRoadUnits: 120 } : e,
-                ),
-              },
-            };
-          }
-          return c;
-        }),
-      ],
+      expansionCards: EXPANSION_UPGRADE_CARDS.map((c) => {
+        if (c.id === 'survival-weld-drone-bay') {
+          return {
+            ...c,
+            draftPolicy: {
+              ...c.draftPolicy,
+              conflictsWithCardIds: (c.draftPolicy.conflictsWithCardIds ?? []).filter(
+                (id) => id !== 'ballistics-sniper-horizon' && id !== 'chassis-gearshift-surge',
+              ),
+            },
+          };
+        }
+        if (c.id === 'chassis-gearshift-surge') {
+          return {
+            ...c,
+            draftPolicy: {
+              ...c.draftPolicy,
+              conflictsWithCardIds: (c.draftPolicy.conflictsWithCardIds ?? []).filter(
+                (id) => id !== 'survival-weld-drone-bay',
+              ),
+            },
+          };
+        }
+        if (c.id === 'survival-trench-baffle') {
+          return {
+            ...c,
+            ruleHook: {
+              ...c.ruleHook,
+              effects: c.ruleHook.effects.map((e) =>
+                e.kind === 'trench_baffle_thorns' ? { ...e, spikeRadiusRoadUnits: 120 } : e,
+              ),
+            },
+          };
+        }
+        return c;
+      }),
     });
     expect(
       legacy3AMonitorRes.warnings.some(
@@ -8380,7 +8421,7 @@ describe('Ashtide game data validation', () => {
         t.id === 'ridgebreaker' ? { ...t, stats: { ...t.stats, critChance: 0.5, critMultiplier: 2.0 } } : t,
       ),
       tunings: FIELD_TUNINGS,
-      expansionCards: [...EXPANSION_UPGRADE_CARDS, ...BATCH3A_EXPANSION_CARDS],
+      expansionCards: EXPANSION_UPGRADE_CARDS,
     });
     expect(
       highCrit33Res.warnings.some(
@@ -8499,6 +8540,15 @@ describe('Ashtide game data validation', () => {
               effects: c.ruleHook.effects.map((e) =>
                 e.kind === 'slag_bleed_heat_band' ? { ...e, firingCoolMultiplier: 0 } : e,
               ),
+            },
+          };
+        }
+        if (c.draftPolicy.conflictsWithCardIds?.includes('chassis-slag-bleed-cooler')) {
+          return {
+            ...c,
+            draftPolicy: {
+              ...c.draftPolicy,
+              conflictsWithCardIds: c.draftPolicy.conflictsWithCardIds.filter((id) => id !== 'chassis-slag-bleed-cooler'),
             },
           };
         }
@@ -8640,10 +8690,11 @@ describe('Ashtide game data validation', () => {
       }
       return card;
     });
+    const bad3BIds = new Set(bad3B.map((c) => c.id));
     const bad3BRes = validateGameData({
       ...cloneBundle(),
       tunings: FIELD_TUNINGS,
-      expansionCards: [...EXPANSION_UPGRADE_CARDS, ...bad3B],
+      expansionCards: [...EXPANSION_UPGRADE_CARDS.filter((c) => !bad3BIds.has(c.id)), ...bad3B],
     });
     expect(bad3BRes.errors.some((e) => e.includes('slag_bleed_heat_band') && e.includes('maxBandDps'))).toBe(true);
     expect(bad3BRes.errors.some((e) => e.includes('slag_bleed_heat_band') && e.includes('ceaseFireDelaySec'))).toBe(true);
@@ -8660,19 +8711,16 @@ describe('Ashtide game data validation', () => {
     const clamped45Res = validateGameData({
       ...cloneBundle(),
       tunings: FIELD_TUNINGS,
-      expansionCards: [
-        ...EXPANSION_UPGRADE_CARDS,
-        ...BATCH3B_EXPANSION_CARDS.map((c) => {
-          const e = c.ruleHook.effects[0]!;
-          if (e.kind === 'slag_contagion_spread') {
-            return { ...c, ruleHook: { ...c.ruleHook, effects: [{ ...e, maxTargets: 4, maxChainDepth: 3 }] } };
-          }
-          if (e.kind === 'shred_resonance_arc') {
-            return { ...c, draftPolicy: { ...c.draftPolicy, minTide: 4 } };
-          }
-          return c;
-        }),
-      ],
+      expansionCards: EXPANSION_UPGRADE_CARDS.map((c) => {
+        const e = c.ruleHook.effects[0]!;
+        if (e.kind === 'slag_contagion_spread') {
+          return { ...c, ruleHook: { ...c.ruleHook, effects: [{ ...e, maxTargets: 4, maxChainDepth: 3 }] } };
+        }
+        if (e.kind === 'shred_resonance_arc') {
+          return { ...c, draftPolicy: { ...c.draftPolicy, minTide: 4 } };
+        }
+        return c;
+      }),
     });
     expect(clamped45Res.errors.some((e) => e.includes('slag_contagion_spread') && e.includes('maxTargets'))).toBe(true);
     expect(clamped45Res.errors.some((e) => e.includes('slag_contagion_spread') && e.includes('maxChainDepth'))).toBe(true);
@@ -8683,13 +8731,9 @@ describe('Ashtide game data validation', () => {
     const clean46Min5 = validateGameData({
       ...cloneBundle(),
       tunings: FIELD_TUNINGS,
-      expansionCards: [
-        ...EXPANSION_UPGRADE_CARDS,
-        ...BATCH3B_EXPANSION_CARDS.filter((c) => c.id === 'ballistics-shred-resonance').map((c) => ({
-          ...c,
-          draftPolicy: { ...c.draftPolicy, minTide: 5 },
-        })),
-      ],
+      expansionCards: EXPANSION_UPGRADE_CARDS.map((c) =>
+        c.id === 'ballistics-shred-resonance' ? { ...c, draftPolicy: { ...c.draftPolicy, minTide: 5 } } : c,
+      ),
     });
     expect(
       clean46Min5.errors.some((e) => e.includes('ballistics-shred-resonance') && e.includes('earliest heavy tide')),
@@ -8713,16 +8757,17 @@ describe('Ashtide game data validation', () => {
             : c,
       ),
       tunings: FIELD_TUNINGS,
-      expansionCards: [
-        ...EXPANSION_UPGRADE_CARDS,
-        ...BATCH3B_EXPANSION_CARDS.filter((c) => c.id === 'survival-emergency-bulkhead').map((c) => ({
-          ...c,
-          draftPolicy: {
-            ...c.draftPolicy,
-            excludedTurrets: ['ridgebreaker', 'cinderlob', 'ashlance', 'tidereel'] as const,
-          },
-        })),
-      ],
+      expansionCards: EXPANSION_UPGRADE_CARDS.map((c) =>
+        c.id === 'survival-emergency-bulkhead'
+          ? {
+              ...c,
+              draftPolicy: {
+                ...c.draftPolicy,
+                excludedTurrets: ['ridgebreaker', 'cinderlob', 'ashlance', 'tidereel'] as const,
+              },
+            }
+          : c,
+      ),
     });
     expect(
       disjoint53Res.warnings.some((w) => w.includes('survival-emergency-bulkhead') && w.includes('survival-redline-adrenaline')),
@@ -8738,40 +8783,40 @@ describe('Ashtide game data validation', () => {
       validateGameData({
         ...cloneBundle(),
         tunings: FIELD_TUNINGS,
-        expansionCards: [
-          ...EXPANSION_UPGRADE_CARDS.map((c) => {
-            if (c.id === 'survival-kinetic-bulwark-slam') {
-              return {
-                ...c,
-                ruleHook: {
-                  ...c.ruleHook,
-                  effects: c.ruleHook.effects.map((e) =>
-                    e.kind === 'kinetic_bulwark_slam' ? { ...e, minMaxBarrier: 36, tideStartShield: 10 } : e,
-                  ),
-                },
-              };
-            }
-            return c;
-          }),
-          ...BATCH3A_EXPANSION_CARDS.filter((c) => c.id === 'survival-weld-drone-bay').map((c) => ({
-            ...c,
-            ruleHook: {
-              ...c.ruleHook,
-              effects: c.ruleHook.effects.map((e) =>
-                e.kind === 'weld_drone_bay' ? { ...e, maxBarrierPerTide: weldPerTide } : e,
-              ),
-            },
-            draftPolicy: {
-              ...c.draftPolicy,
-              exclusiveGroup: undefined,
-              conflictsWithCardIds: [
-                ...(c.draftPolicy.conflictsWithCardIds ?? []),
-                'survival-emergency-purge-shield',
-                'survival-aegis-discharge',
-              ],
-            },
-          })),
-        ],
+        expansionCards: EXPANSION_UPGRADE_CARDS.map((c) => {
+          if (c.id === 'survival-kinetic-bulwark-slam') {
+            return {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'kinetic_bulwark_slam' ? { ...e, minMaxBarrier: 36, tideStartShield: 10 } : e,
+                ),
+              },
+            };
+          }
+          if (c.id === 'survival-weld-drone-bay') {
+            return {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'weld_drone_bay' ? { ...e, maxBarrierPerTide: weldPerTide } : e,
+                ),
+              },
+              draftPolicy: {
+                ...c.draftPolicy,
+                exclusiveGroup: undefined,
+                conflictsWithCardIds: [
+                  ...(c.draftPolicy.conflictsWithCardIds ?? []),
+                  'survival-emergency-purge-shield',
+                  'survival-aegis-discharge',
+                ],
+              },
+            };
+          }
+          return c;
+        }),
       });
     // 18 + (10 + 8) = 36 <= 36 -> clean; 19 + (10 + 8) = 37 > 36 -> warn!
     expect(
@@ -8955,6 +9000,15 @@ describe('Ashtide game data validation', () => {
               effects: c.ruleHook.effects.map((e) =>
                 e.kind === 'slag_bleed_heat_band' ? { ...e, firingCoolMultiplier: 0 } : e,
               ),
+            },
+          };
+        }
+        if (c.draftPolicy.conflictsWithCardIds?.includes('chassis-slag-bleed-cooler')) {
+          return {
+            ...c,
+            draftPolicy: {
+              ...c.draftPolicy,
+              conflictsWithCardIds: c.draftPolicy.conflictsWithCardIds.filter((id) => id !== 'chassis-slag-bleed-cooler'),
             },
           };
         }
@@ -9160,11 +9214,7 @@ describe('Ashtide game data validation', () => {
   });
 
   it('[Commit 5M / R31A-1..5 & R31B] aligns validate.ts with Q7 #31/#33/#29/#32/#25/#53, rescues #07/#20 inside anti-stat-stick bounds, and syncs CODEX.md (35U/35V/35X)', () => {
-    const allExpansion30: readonly ExpansionUpgradeCardDef[] = [
-      ...EXPANSION_UPGRADE_CARDS,
-      ...BATCH3A_EXPANSION_CARDS,
-      ...BATCH3B_EXPANSION_CARDS,
-    ];
+    const allExpansion30: readonly ExpansionUpgradeCardDef[] = EXPANSION_UPGRADE_CARDS;
     const fullLive50 = validateGameData({
       ...cloneBundle(),
       tunings: FIELD_TUNINGS,
@@ -9382,11 +9432,7 @@ describe('Ashtide game data validation', () => {
   });
 
   it('[Commit 5N] promotes Q8/Q9-closed #16+#49/#50 cap=36 & #45 requiresStatusSource to hard errors, guards #26<->#16/#23 & #59 barrierCap<=maxBarrierPerTide, and locks 50-card warnings <= 3', () => {
-    const allExpansion30: readonly ExpansionUpgradeCardDef[] = [
-      ...EXPANSION_UPGRADE_CARDS,
-      ...BATCH3A_EXPANSION_CARDS,
-      ...BATCH3B_EXPANSION_CARDS,
-    ];
+    const allExpansion30: readonly ExpansionUpgradeCardDef[] = EXPANSION_UPGRADE_CARDS;
     const fullLive50 = validateGameData({
       ...cloneBundle(),
       tunings: FIELD_TUNINGS,
@@ -9460,7 +9506,17 @@ describe('Ashtide game data validation', () => {
                   conflictsWithCardIds: (c.draftPolicy.conflictsWithCardIds ?? []).filter((id) => id !== conflictId),
                 },
               }
-            : c,
+            : c.id === conflictId
+              ? {
+                  ...c,
+                  draftPolicy: {
+                    ...c.draftPolicy,
+                    conflictsWithCardIds: (c.draftPolicy.conflictsWithCardIds ?? []).filter(
+                      (id) => id !== 'chassis-cryo-inversion-core',
+                    ),
+                  },
+                }
+              : c,
         ),
       });
       expect(
@@ -9544,11 +9600,7 @@ describe('Ashtide game data validation', () => {
   });
 
   it('[Commit 5O / R32-SYS-1..5] closes Q10A/Q10B validator drift (#32 pierce refund & <=38s fins, #26 4-tier sustained DPS, #25 0.45x cool & rifling cap) and CODEX parity', () => {
-    const allExpansion30 = [
-      ...EXPANSION_UPGRADE_CARDS,
-      ...BATCH3A_EXPANSION_CARDS,
-      ...BATCH3B_EXPANSION_CARDS,
-    ];
+    const allExpansion30 = EXPANSION_UPGRADE_CARDS;
     const fullLive50 = validateGameData({
       ...cloneBundle(),
       tunings: FIELD_TUNINGS,

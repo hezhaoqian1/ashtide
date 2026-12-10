@@ -1182,19 +1182,42 @@ describe('AshtideScene URL query parsing, dev jump wiring, HUD tag, and Meta Ash
       (sim.turret.spec.burnDurationSec ?? 0) > 0 ||
       sim.expansionMods?.hasEmberDetonator === true ||
       sim.expansionMods?.hasSlagMineStake === true;
+    const cardRequiresStatus = (c: (typeof ALL_IMPLEMENTED_UPGRADE_CARDS)[number]): boolean =>
+      'requiresStatusSource' in c.draftPolicy && c.draftPolicy.requiresStatusSource === true;
+    const simHasStatusSource = (sim: SimState): boolean =>
+      simHasBurnSource(sim) ||
+      sim.cardMods.snareDurationSec > 0 ||
+      sim.expansionMods?.hasQuenchDischarge === true ||
+      sim.expansionMods?.hasSlagBleedCooler === true ||
+      sim.expansionMods?.hasSkewerRupture === true ||
+      sim.expansionMods?.hasArcConductor === true ||
+      sim.expansionMods?.hasShredResonance === true;
     const devHasBurn = simHasBurnSource(devInternals.sim);
+    const devHasStatus = simHasStatusSource(devInternals.sim);
     const expectedFullTidereelCards = ALL_IMPLEMENTED_UPGRADE_CARDS.filter(
       (c) =>
         !(c.draftPolicy.excludedTurrets ?? []).includes('tidereel') &&
         (!cardRequiresBurn(c) || devHasBurn || devEligibleUnion.has(c.id)) &&
+        (!cardRequiresStatus(c) || devHasStatus || devEligibleUnion.has(c.id)) &&
         (devEligibleUnion.has(c.id) ||
           ((!c.draftPolicy.exclusiveGroup || !appliedExclusiveGroups.has(c.draftPolicy.exclusiveGroup)) &&
             !conflictsWithApplied(c))),
     );
 
     expect(devEligibleUnion.size).toBe(expectedFullTidereelCards.length);
+    const devPoolCardIds = new Set(devInternals.sim.expansionMods?.poolCardIds ?? []);
     for (const lockedId of lockedMetaCardIds) {
-      expect(devEligibleUnion.has(lockedId), `dev ?tide=10 should include ${lockedId}`).toBe(true);
+      expect(devPoolCardIds.has(lockedId), `dev ?tide=10 pool must include ${lockedId}`).toBe(true);
+      const lockedDef = ALL_IMPLEMENTED_UPGRADE_CARDS.find((c) => c.id === lockedId)!;
+      const blockedByApplied =
+        !appliedDevIds.has(lockedId) &&
+        ((lockedDef.draftPolicy.exclusiveGroup !== undefined &&
+          appliedExclusiveGroups.has(lockedDef.draftPolicy.exclusiveGroup)) ||
+          conflictsWithApplied(lockedDef));
+      expect(
+        devEligibleUnion.has(lockedId),
+        `dev ?tide=10 should include ${lockedId} unless blocked by fast-forward conflict`,
+      ).toBe(!blockedByApplied);
     }
     expect(devStorage.size).toBe(0);
     devScene.events.emit('shutdown');
@@ -1224,17 +1247,20 @@ describe('AshtideScene URL query parsing, dev jump wiring, HUD tag, and Meta Ash
       ),
     ];
     const normalHasBurn = simHasBurnSource(normalInternals.sim);
+    const normalHasStatus = simHasStatusSource(normalInternals.sim);
     expect(countEligibleUpgrades(normalInternals.sim)).toBe(
       expectedNormalCards.filter(
         (c) =>
           !(c.draftPolicy.excludedTurrets ?? []).includes('ashrain') &&
-          (!cardRequiresBurn(c) || normalHasBurn),
+          (!cardRequiresBurn(c) || normalHasBurn) &&
+          (!cardRequiresStatus(c) || normalHasStatus),
       ).length,
     );
     const eligibleExpansionForAshrain = EXPANSION_IMPLEMENTED_CARDS.filter(
       (c) =>
         !(c.draftPolicy.excludedTurrets ?? []).includes('ashrain') &&
-        (!cardRequiresBurn(c) || normalHasBurn),
+        (!cardRequiresBurn(c) || normalHasBurn) &&
+        (!cardRequiresStatus(c) || normalHasStatus),
     );
     for (const expCard of eligibleExpansionForAshrain) {
       expect(normalPoolIds.has(expCard.id), `normal run should include ${expCard.id}`).toBe(true);
