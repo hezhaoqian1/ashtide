@@ -7065,14 +7065,25 @@ export class AshtideScene extends Phaser.Scene {
     };
   }
 
+  private unlockAudioIfUnmuted(): void {
+    if (!this.audioMuted) {
+      this.soundEngine.unlock();
+    }
+  }
+
   private applyAudioPreferences(prefs: AudioPreferences, syncHudColors: boolean): void {
     this.audioMuted = prefs.muted;
     this.musicEnabled = prefs.musicEnabled;
     this.musicVolume = prefs.musicVolume;
     this.spatialPanEnabled = prefs.spatialPanEnabled;
     this.soundEngine.setMuted(this.audioMuted);
-    this.soundEngine.setMusicVolume?.(this.musicVolume);
-    this.soundEngine.setMusicEnabled?.(this.musicEnabled);
+    if (!this.musicEnabled) {
+      this.soundEngine.setMusicEnabled?.(false);
+      this.soundEngine.setMusicVolume?.(this.musicVolume);
+    } else {
+      this.soundEngine.setMusicVolume?.(this.musicVolume);
+      this.soundEngine.setMusicEnabled?.(true);
+    }
     this.soundEngine.setSpatialPanEnabled?.(this.spatialPanEnabled);
     if (syncHudColors && this.audioKeyLabel) {
       this.syncAccessibilityKeyColors();
@@ -7094,8 +7105,12 @@ export class AshtideScene extends Phaser.Scene {
       this.applyAudioPreferences(DEFAULT_AUDIO_PREFERENCES, true);
       return;
     }
+    const singleReadStorage = {
+      getItem: (key: string): string | null => (key === AUDIO_PREFS_STORAGE_KEY ? raw : null),
+      setItem: (): void => undefined,
+    };
     this.applyAudioPreferences(
-      loadAudioPreferences(storage, this.getAudioPreferencesSnapshot()),
+      loadAudioPreferences(singleReadStorage, this.getAudioPreferencesSnapshot()),
       true,
     );
   }
@@ -7457,7 +7472,7 @@ export class AshtideScene extends Phaser.Scene {
         const binding = cardKeyBindings[i]!;
         const key = keyboard.addKey(binding.code);
         const onCardKeyDown = (_key?: unknown, event?: { readonly repeat?: boolean }): void => {
-          this.soundEngine.unlock();
+          this.unlockAudioIfUnmuted();
           if (this.armoryOpen) {
             if (event?.repeat === true || this.armoryInputLockMs > 0 || this.turretShowcase.isOpen()) {
               return;
@@ -7487,7 +7502,7 @@ export class AshtideScene extends Phaser.Scene {
         const binding = armoryExtraTurretBindings[i]!;
         const key = keyboard.addKey(binding.code);
         const onArmoryNumDown = (_key?: unknown, event?: { readonly repeat?: boolean }): void => {
-          this.soundEngine.unlock();
+          this.unlockAudioIfUnmuted();
           if (this.armoryOpen) {
             if (event?.repeat === true || this.armoryInputLockMs > 0 || this.turretShowcase.isOpen()) {
               return;
@@ -7508,7 +7523,7 @@ export class AshtideScene extends Phaser.Scene {
         if (event?.repeat === true || (this.armoryOpen && this.armoryInputLockMs > 0)) {
           return;
         }
-        this.soundEngine.unlock();
+        this.unlockAudioIfUnmuted();
         if (this.armoryOpen && this.turretShowcase.isOpen()) {
           this.closeTurretShowcase();
           return;
@@ -7528,7 +7543,7 @@ export class AshtideScene extends Phaser.Scene {
         if (event?.repeat === true || !this.armoryOpen || this.armoryInputLockMs > 0) {
           return;
         }
-        this.soundEngine.unlock();
+        this.unlockAudioIfUnmuted();
         if (this.turretShowcase.isOpen()) {
           this.closeTurretShowcase();
           return;
@@ -7553,7 +7568,7 @@ export class AshtideScene extends Phaser.Scene {
           } else if (isSpace && this.isActiveMidRunProgress()) {
             return;
           }
-          this.soundEngine.unlock();
+          this.unlockAudioIfUnmuted();
           this.requestArmoryLaunch(false);
           return;
         }
@@ -7561,7 +7576,7 @@ export class AshtideScene extends Phaser.Scene {
           this.sim?.phase === 'upgrade' &&
           this.keyboardFocusedUpgradeIndex >= 0
         ) {
-          this.soundEngine.unlock();
+          this.unlockAudioIfUnmuted();
           this.tryQueueUpgradeCard(this.keyboardFocusedUpgradeIndex);
           return;
         }
@@ -7570,7 +7585,7 @@ export class AshtideScene extends Phaser.Scene {
           this.climaxVictoryOutro.isHoldingSettlement()
         ) {
           if (this.endCooldownMs <= 0) {
-            this.soundEngine.unlock();
+            this.unlockAudioIfUnmuted();
             this.skipClimaxOutroToSettlement();
           }
           return;
@@ -7580,7 +7595,7 @@ export class AshtideScene extends Phaser.Scene {
           this.endCooldownMs <= 0 &&
           (this.sim?.phase === 'victory' || this.sim?.phase === 'defeat')
         ) {
-          this.soundEngine.unlock();
+          this.unlockAudioIfUnmuted();
           this.openArmoryFromSettlement();
         }
       };
@@ -7644,7 +7659,7 @@ export class AshtideScene extends Phaser.Scene {
           if (nav.preventDefaultInUpgrade) {
             event?.preventDefault?.();
           }
-          this.soundEngine.unlock();
+          this.unlockAudioIfUnmuted();
           const step: -1 | 1 = nav.isTab && event?.shiftKey === true ? -1 : nav.delta;
           this.moveUpgradeKeyboardFocus(step);
         };
@@ -7726,14 +7741,14 @@ export class AshtideScene extends Phaser.Scene {
         if (event?.repeat === true) {
           return;
         }
-        this.soundEngine.unlock();
+        this.unlockAudioIfUnmuted();
         this.queueThrottleDelta(-1);
       };
       const onThrottleUp = (_key?: unknown, event?: { readonly repeat?: boolean }): void => {
         if (event?.repeat === true) {
           return;
         }
-        this.soundEngine.unlock();
+        this.unlockAudioIfUnmuted();
         this.queueThrottleDelta(1);
       };
       throttleDownKey.on('down', onThrottleDown);
@@ -8226,7 +8241,6 @@ export class AshtideScene extends Phaser.Scene {
       this.pendingWindowCancelDedupeCount = 0;
       const useTouchHit = wasTouch || this.touchTracker.isTouchModeActive();
       this.windowBlurred = false;
-      this.soundEngine.unlock();
       const isRightClick = !wasTouch && (pointer.rightButtonDown() || pointer.button === 2);
       const isLeftClick = !isRightClick && (pointer.button === 0 || wasTouch);
 
@@ -8235,6 +8249,9 @@ export class AshtideScene extends Phaser.Scene {
       if (isLeftClick) {
         const a11yPillIdx = this.hitTestAccessibilityPillIndex(lx, ly, useTouchHit);
         if (a11yPillIdx !== -1) {
+          if (a11yPillIdx !== 0) {
+            this.unlockAudioIfUnmuted();
+          }
           this.touchTracker.onPointerDown({ pointerId, x: lx, y: ly, wasTouch, role: 'ui', nowMs });
           if (useTouchHit) {
             if (
@@ -8257,6 +8274,7 @@ export class AshtideScene extends Phaser.Scene {
           return;
         }
       }
+      this.unlockAudioIfUnmuted();
 
       // Armory overlay captures pointer interaction exclusively while open
       if (this.armoryOpen) {
@@ -9319,12 +9337,12 @@ export class AshtideScene extends Phaser.Scene {
         return;
       }
       if (this.sim?.phase === 'victory' && this.climaxVictoryOutro.isHoldingSettlement()) {
-        this.soundEngine.unlock();
+        this.unlockAudioIfUnmuted();
         this.skipClimaxOutroToSettlement();
         return;
       }
       if (this.sim?.phase === 'victory' || this.sim?.phase === 'defeat') {
-        this.soundEngine.unlock();
+        this.unlockAudioIfUnmuted();
         this.runSeed += 1;
         this.startNewRun(this.runSeed);
       }
@@ -9349,11 +9367,11 @@ export class AshtideScene extends Phaser.Scene {
       this.toggleAudioMute();
     };
     const handleShakeToggleDown = (): void => {
-      this.soundEngine.unlock();
+      this.unlockAudioIfUnmuted();
       this.cycleShakeAccessibility();
     };
     const handleFlashToggleDown = (): void => {
-      this.soundEngine.unlock();
+      this.unlockAudioIfUnmuted();
       this.cycleFlashAccessibility();
     };
 
@@ -9377,7 +9395,17 @@ export class AshtideScene extends Phaser.Scene {
       this.windowBlurred = false;
     };
     const handleWindowStorage = (event?: Event): void => {
-      const key = (event as { readonly key?: string | null } | undefined)?.key;
+      const storageEvent = event as
+        | { readonly key?: string | null; readonly storageArea?: unknown }
+        | undefined;
+      const storageArea = storageEvent?.storageArea;
+      if (storageArea !== undefined && storageArea !== null) {
+        const local = getBrowserAudioStorage();
+        if (local !== null && storageArea !== local) {
+          return;
+        }
+      }
+      const key = storageEvent?.key;
       if (key === AUDIO_PREFS_STORAGE_KEY) {
         this.syncAudioPreferencesFromStorage();
         return;
@@ -9459,7 +9487,7 @@ export class AshtideScene extends Phaser.Scene {
       }
       wheelEvent.preventDefault();
       this.windowBlurred = false;
-      this.soundEngine.unlock();
+      this.unlockAudioIfUnmuted();
       // Normalize line/page wheel units so notched mice fire immediately while fine trackpads accumulate cleanly
       const scale = wheelEvent.deltaMode === 1 ? 36 : wheelEvent.deltaMode === 2 ? 120 : 1;
       const normDelta = wheelEvent.deltaY * scale;

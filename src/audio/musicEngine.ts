@@ -708,7 +708,42 @@ export class ProceduralMusicEngine {
   }
 
   setSpatialPanEnabled(enabled: boolean): void {
-    this.spatialPanEnabled = Boolean(enabled);
+    const next = Boolean(enabled);
+    this.spatialPanEnabled = next;
+    if (!next && this.isGraphInitialized() && this.ctx !== null && this.ctx.state !== 'closed') {
+      const now = this.resolveNowSec();
+      const running = this.ctx.state === 'running';
+      this.recenterVoiceListPanners(this.activeVoices, now, running);
+      this.recenterVoiceListPanners(this.fadingVoices, now, running);
+    }
+  }
+
+  private recenterVoiceListPanners(
+    voices: readonly ActiveMusicVoice[],
+    nowSec: number,
+    running: boolean,
+  ): void {
+    for (let i = 0; i < voices.length; i += 1) {
+      const voice = voices[i];
+      const panner = voice?.panner;
+      if (voice === undefined || panner === null || panner === undefined) {
+        continue;
+      }
+      try {
+        const param = panner.pan;
+        param.cancelScheduledValues(nowSec);
+        if (running && voice.startedAtSec <= nowSec) {
+          const currentPan = Number.isFinite(param.value) ? param.value : 0;
+          param.setValueAtTime(currentPan, nowSec);
+          param.linearRampToValueAtTime(0, nowSec + 0.015);
+        } else {
+          param.setValueAtTime(0, nowSec);
+          param.value = 0;
+        }
+      } catch {
+        // Ignore closed or invalid context state.
+      }
+    }
   }
 
   isSpatialPanEnabled(): boolean {
@@ -2239,10 +2274,10 @@ export class ProceduralMusicEngine {
   }
 
   private scheduleDawnPadStep(step: number, _bar: number, time: number, stepDur: number): void {
-    // Warm D-major dawn resolution harmonic pad: D3 146.83 / A3 220 / D4 293.66 / F#4 369.99 Hz
+    // Warm D-major dawn resolution harmonic pad: D3 146.83 (mono center) / A3 220 / D4 293.66 / F#4 369.99 Hz
     if (step === 0) {
-      this.spawnToneVoice('sine', DAWN_D3_HZ, undefined, time, stepDur * 13.5, 0.18, 0.55, 0.078, 4, DAWN_CHORD_PANS[0]);
-      this.spawnToneVoice('triangle', DAWN_A3_HZ, undefined, time, stepDur * 13.0, 0.22, 0.5, 0.062, 3, DAWN_CHORD_PANS[1]);
+      this.spawnToneVoice('sine', DAWN_D3_HZ, undefined, time, stepDur * 13.5, 0.18, 0.55, 0.078, 4);
+      this.spawnToneVoice('triangle', DAWN_A3_HZ, undefined, time, stepDur * 13.0, 0.22, 0.5, 0.062, 3, -0.24);
     } else if (step === 4) {
       this.spawnToneVoice('triangle', DAWN_D4_HZ, undefined, time, stepDur * 10.5, 0.16, 0.35, 0.058, 3, DAWN_CHORD_PANS[2]);
     } else if (step === 8) {
@@ -2274,8 +2309,7 @@ export class ProceduralMusicEngine {
       const dur = DEFEAT_PAD_DURS[i] ?? 1.8;
       const gain = DEFEAT_PAD_GAINS[i] ?? 0.068;
       const shape: AudioToneShape = i < 2 ? 'triangle' : 'sine';
-      const pan = i === 0 ? -0.28 : i === 1 ? 0.28 : 0;
-      this.spawnToneVoice(shape, hz, undefined, baseTime + offset, dur, 0.14, 0.25, gain, 4, pan);
+      this.spawnToneVoice(shape, hz, undefined, baseTime + offset, dur, 0.14, 0.25, gain, 4);
     }
   }
 
@@ -2370,7 +2404,11 @@ export class ProceduralMusicEngine {
       );
 
       osc.connect(gainNode);
-      panner = this.connectVoiceWithOptionalPan(ctx, gainNode, dest, safeStart, pan);
+      const effectivePan =
+        startHz >= STEREO_MIN_OSC_HZ && (endHz === undefined || endHz >= STEREO_MIN_OSC_HZ)
+          ? pan
+          : 0;
+      panner = this.connectVoiceWithOptionalPan(ctx, gainNode, dest, safeStart, effectivePan);
 
       const stopTime = endTime + STOP_PAD_SEC;
       osc.start(safeStart);
@@ -2453,7 +2491,11 @@ export class ProceduralMusicEngine {
 
       osc.connect(filter);
       filter.connect(gainNode);
-      panner = this.connectVoiceWithOptionalPan(ctx, gainNode, dest, safeStart, pan);
+      const effectivePan =
+        startHz >= STEREO_MIN_OSC_HZ && (endHz === undefined || endHz >= STEREO_MIN_OSC_HZ)
+          ? pan
+          : 0;
+      panner = this.connectVoiceWithOptionalPan(ctx, gainNode, dest, safeStart, effectivePan);
 
       const stopTime = endTime + STOP_PAD_SEC;
       osc.start(safeStart);

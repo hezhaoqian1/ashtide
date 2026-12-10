@@ -689,7 +689,7 @@ describe('M5.2-A Audio Mix Preferences Persistence & Volume Stepping', () => {
       );
       expect(
         formatAudioPrefsToast('music_volume', { ...base, musicEnabled: false, musicVolume: 0.56 }),
-      ).toBe('音乐音量 56%');
+      ).toBe('音乐音量 56%（静音）');
 
       expect(formatAudioPrefsToast('spatial_pan', { ...base, spatialPanEnabled: true })).toBe(
         '空间声像 开启',

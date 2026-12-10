@@ -1167,9 +1167,16 @@ describe('M5.1 Zero-GC Battlefield Stereo Spatial Panning', () => {
     const pannersWhenEnabled = ctx.panners.length;
     expect(pannersWhenEnabled).toBeGreaterThan(0);
 
-    // 3. Disabling spatial pan mid-session stops new music panners immediately
+    // 3. Disabling spatial pan mid-session stops new music panners AND recenters in-flight/lookahead panners
     engine.setSpatialPanEnabled(false);
     expect(engine.getMusicTelemetry().spatialPanEnabled).toBe(false);
+    const activeBeforeDisablePanners = ctx.panners.slice(0, pannersWhenEnabled);
+    expect(
+      activeBeforeDisablePanners.some((p) => {
+        const last = p.pan.ops[p.pan.ops.length - 1];
+        return last !== undefined && last.value === 0;
+      }),
+    ).toBe(true);
     for (let i = 0; i < 10; i += 1) {
       ctx.advanceTime(0.05);
       engine.updateMusic({

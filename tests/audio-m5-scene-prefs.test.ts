@@ -678,10 +678,11 @@ describe('M5.2-B AshtideScene Independent BGM Controls & Persistence', () => {
     const keyVolDown = s.keysByCode.get(219)!;
     const keyVolUp = s.keysByCode.get(221)!;
 
-    // Pressing '[' while muted MUST step volume 0.78 -> 0.56 while keeping BGM muted!
+    // Pressing '[' while muted MUST step volume 0.78 -> 0.56 while keeping BGM muted and showing muted toast!
     keyVolDown.emit('down');
     expect(s.soundEngine.getMusicVolume()).toBeCloseTo(0.56, 5);
     expect(s.soundEngine.isMusicEnabled()).toBe(false);
+    expect(s.a11yToastLabel.text).toBe('音乐音量 56%（静音）');
     expect(JSON.parse(browser.entries.get(AUDIO_PREFS_STORAGE_KEY)!)).toEqual({
       version: AUDIO_PREFS_SCHEMA_VERSION,
       muted: false,
@@ -852,5 +853,103 @@ describe('M5.2-B AshtideScene Independent BGM Controls & Persistence', () => {
     browser.emitWindowEvent('storage', { key: AUDIO_PREFS_STORAGE_KEY });
     expect(s.audioMuted).toBe(true);
     expect(s.soundEngine.getSettings().muted).toBe(true);
+  });
+
+  it('[R5.5 Audit P1-1 & P2-1] blocks unlock() across Phaser keys/wheel/pointer while persisted-muted, never unlocks on AUDIO_PILL mute click, and ignores non-localStorage storageArea events', () => {
+    // 1. Persisted master-muted scene: Phaser keys, pointerdown, and canvas wheel MUST NOT call unlock()
+    {
+      const { s, env: browser } = createScene({
+        [AUDIO_PREFS_STORAGE_KEY]: JSON.stringify({
+          version: AUDIO_PREFS_SCHEMA_VERSION,
+          muted: true,
+          musicEnabled: true,
+          musicVolume: 0.36,
+          spatialPanEnabled: true,
+        }),
+      });
+      const unlockSpy = vi.spyOn(s.soundEngine, 'unlock');
+
+      s.keysByCode.get(81)!.emit('down'); // Q
+      s.keysByCode.get(69)!.emit('down'); // E
+      s.keysByCode.get(86)!.emit('down'); // V
+      s.keysByCode.get(66)!.emit('down'); // B
+      s.keysByCode.get(72)!.emit('down'); // H
+      (
+        s as unknown as {
+          input: { emit(ev: string, ...args: unknown[]): void };
+        }
+      ).input.emit('pointerdown', {
+        id: 1,
+        x: 270,
+        y: 360,
+        button: 0,
+        wasTouch: false,
+        rightButtonDown: () => false,
+        leftButtonDown: () => true,
+      });
+      expect(unlockSpy).not.toHaveBeenCalled();
+
+      // Clean up first sub-case
+      s.events.emit('shutdown');
+      activeScene = null;
+      browser.cleanup();
+      env = null;
+    }
+
+    // 2. Fresh unmuted scene: clicking AUDIO_PILL (x=400, y=930) to MUTE must NOT call unlock() before muting
+    {
+      const { s, env: browser } = createScene();
+      const unlockSpy = vi.spyOn(s.soundEngine, 'unlock');
+
+      (
+        s as unknown as {
+          input: { emit(ev: string, ...args: unknown[]): void };
+        }
+      ).input.emit('pointerdown', {
+        id: 2,
+        x: 400,
+        y: 930,
+        button: 0,
+        wasTouch: false,
+        rightButtonDown: () => false,
+        leftButtonDown: () => true,
+      });
+      expect(s.audioMuted).toBe(true);
+      expect(unlockSpy).not.toHaveBeenCalled();
+
+      // Clicking AUDIO_PILL again to UNMUTE DOES call unlock() once
+      (
+        s as unknown as {
+          input: { emit(ev: string, ...args: unknown[]): void };
+        }
+      ).input.emit('pointerdown', {
+        id: 3,
+        x: 400,
+        y: 930,
+        button: 0,
+        wasTouch: false,
+        rightButtonDown: () => false,
+        leftButtonDown: () => true,
+      });
+      expect(s.audioMuted).toBe(false);
+      expect(unlockSpy).toHaveBeenCalledTimes(1);
+
+      // 3. [R5.5 P2-1] QuotaExceededError muted session + sessionStorage.clear() (key=null, foreign storageArea) MUST NOT unmute
+      const keyM = s.keysByCode.get(77)!;
+      browser.winObj.localStorage = {
+        getItem: () => null,
+        setItem() {
+          const err = new Error('Quota exceeded');
+          err.name = 'QuotaExceededError';
+          throw err;
+        },
+      };
+      keyM.emit('down'); // mute in-session (write fails)
+      expect(s.audioMuted).toBe(true);
+      const foreignSessionStorage = { getItem: () => null, setItem: () => undefined };
+      browser.emitWindowEvent('storage', { key: null, storageArea: foreignSessionStorage });
+      expect(s.audioMuted).toBe(true);
+      expect(s.soundEngine.getSettings().muted).toBe(true);
+    }
   });
 });

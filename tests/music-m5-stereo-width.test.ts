@@ -633,9 +633,19 @@ describe('M5.3-A: Zero-Leak Stereo Width for High-Frequency Music Layers', () =>
       const pannersBeforeDisable = ctx.panners.length;
       expect(pannersBeforeDisable).toBeGreaterThan(0);
 
+      const liveBeforeDisable = ctx.panners.filter((p) => p.disconnectCount === 0);
+      expect(liveBeforeDisable.length).toBeGreaterThan(0);
+
       engine.setSpatialPanEnabled(false);
       expect(engine.isSpatialPanEnabled()).toBe(false);
       expect(engine.getTelemetry().spatialPanEnabled).toBe(false);
+
+      // [R5.5 Audit P1-2] All live (active & future-scheduled) panners MUST be recentered immediately upon disable
+      for (const panner of liveBeforeDisable) {
+        const lastOp = panner.pan.ops[panner.pan.ops.length - 1];
+        expect(lastOp).toBeDefined();
+        expect(lastOp!.value).toBe(0);
+      }
 
       t = stepSimulation(
         engine,
@@ -653,6 +663,10 @@ describe('M5.3-A: Zero-Leak Stereo Width for High-Frequency Music Layers', () =>
         2.0,
       );
       expect(ctx.panners.length).toBe(pannersBeforeDisable);
+      // Pre-disable panners MUST disconnect cleanly before engine.dispose() as voices expire
+      for (const panner of ctx.panners) {
+        expect(panner.disconnectCount).toBeGreaterThanOrEqual(1);
+      }
 
       // Re-enabling resumes stereo panner creation on high layers
       engine.setSpatialPanEnabled(true);
@@ -1084,8 +1098,8 @@ describe('M5.3-A: Zero-Leak Stereo Width for High-Frequency Music Layers', () =>
       engine.dispose();
     });
 
-    it('spreads Tide Recede dawn chord across (-0.28, -0.09, +0.09, +0.28) and spreads Victory/Defeat upper harmonics while centering low fundamentals', () => {
-      // Tide Recede dawn chord
+    it('spreads Tide Recede upper dawn chord (>= 180Hz) while strictly keeping all < 180Hz fundamentals mono center across Tide Recede, Victory, and Defeat', () => {
+      // Tide Recede dawn chord: D3 (146.83 Hz < 180Hz) centered mono; A3/D4/F#4 spread across stereo
       {
         const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
         const engine = new ProceduralMusicEngine({ musicVolume: 0.5 });
@@ -1100,14 +1114,24 @@ describe('M5.3-A: Zero-Leak Stereo Width for High-Frequency Music Layers', () =>
           3.2,
         );
 
-        const firstBarPans = ctx.oscillators
-          .slice(0, 4)
-          .map((osc) => getVoicePanner(osc)?.pan.value ?? 0);
-        expect(firstBarPans.length).toBe(4);
-        expect(firstBarPans[0]).toBeCloseTo(-0.28, 5);
-        expect(firstBarPans[1]).toBeCloseTo(-0.09, 5);
-        expect(firstBarPans[2]).toBeCloseTo(0.09, 5);
-        expect(firstBarPans[3]).toBeCloseTo(0.28, 5);
+        const firstBarOscs = ctx.oscillators.slice(0, 4);
+        expect(firstBarOscs.length).toBe(4);
+        expect(getOscStartHz(firstBarOscs[0]!)).toBeLessThan(180);
+        expect(getVoicePanner(firstBarOscs[0]!)).toBeNull();
+        expect(getVoicePanner(firstBarOscs[1]!)?.pan.value).toBeCloseTo(-0.24, 5);
+        expect(getVoicePanner(firstBarOscs[2]!)?.pan.value).toBeCloseTo(0.09, 5);
+        expect(getVoicePanner(firstBarOscs[3]!)?.pan.value).toBeCloseTo(0.28, 5);
+
+        // [R5.5 Audit P1-2] Disabling spatial pan mid-chord centers sustained & lookahead panners immediately
+        const liveChordPanners = ctx.panners.filter((p) => p.disconnectCount === 0);
+        expect(liveChordPanners.length).toBeGreaterThan(0);
+        engine.setSpatialPanEnabled(false);
+        for (const panner of liveChordPanners) {
+          const lastOp = panner.pan.ops[panner.pan.ops.length - 1];
+          expect(lastOp).toBeDefined();
+          expect(lastOp!.value).toBe(0);
+        }
+
         expect(ctx.violations).toEqual([]);
         engine.dispose();
       }
@@ -1139,7 +1163,7 @@ describe('M5.3-A: Zero-Leak Stereo Width for High-Frequency Music Layers', () =>
         engine.dispose();
       }
 
-      // Defeat decay pad: upper triangle harmonics spread L/R, lower sine fundamentals centered
+      // Defeat decay pad: all 5 voices are sub-180Hz fundamentals (174.61..73.42 Hz) -> strictly mono center (0 panners)
       {
         const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
         const engine = new ProceduralMusicEngine({ musicVolume: 0.5 });
@@ -1155,11 +1179,11 @@ describe('M5.3-A: Zero-Leak Stereo Width for High-Frequency Music Layers', () =>
         );
 
         expect(ctx.oscillators.length).toBe(5);
-        expect(getVoicePanner(ctx.oscillators[0]!)?.pan.value).toBeCloseTo(-0.28, 5);
-        expect(getVoicePanner(ctx.oscillators[1]!)?.pan.value).toBeCloseTo(0.28, 5);
-        expect(getVoicePanner(ctx.oscillators[2]!)).toBeNull();
-        expect(getVoicePanner(ctx.oscillators[3]!)).toBeNull();
-        expect(getVoicePanner(ctx.oscillators[4]!)).toBeNull();
+        for (const osc of ctx.oscillators) {
+          expect(getOscStartHz(osc)).toBeLessThan(180);
+          expect(getVoicePanner(osc)).toBeNull();
+        }
+        expect(ctx.panners.length).toBe(0);
         expect(ctx.violations).toEqual([]);
         engine.dispose();
       }
@@ -1566,6 +1590,12 @@ describe('M5.3-A: Zero-Leak Stereo Width for High-Frequency Music Layers', () =>
 
       expect(ctx.panners.length).toBeGreaterThan(20);
       expect(ctx.createBufferCalls).toBe(0);
+      // [R5.5 Audit P1-3] Global mono-bass invariant across EVERY mode: zero < 180Hz oscillator may ever allocate a panner
+      for (const osc of ctx.oscillators) {
+        if (getOscStartHz(osc) < 180) {
+          expect(getVoicePanner(osc)).toBeNull();
+        }
+      }
       expect(ctx.violations).toEqual([]);
       engine.dispose();
       for (const panner of ctx.panners) {

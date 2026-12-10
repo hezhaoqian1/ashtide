@@ -259,9 +259,12 @@ export function formatAudioPrefsToast(
         ? '音乐 静音'
         : `音乐 开启 · ${volumePercent}%`;
     case 'music_volume':
-      return normalized.musicVolume <= 0
-        ? '音乐音量 0%（静音）'
-        : `音乐音量 ${volumePercent}%`;
+      if (normalized.musicVolume <= 0) {
+        return '音乐音量 0%（静音）';
+      }
+      return normalized.musicEnabled
+        ? `音乐音量 ${volumePercent}%`
+        : `音乐音量 ${volumePercent}%（静音）`;
     case 'spatial_pan':
       return normalized.spatialPanEnabled ? '空间声像 开启' : '空间声像 关闭';
     default:
