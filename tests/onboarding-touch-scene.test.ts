@@ -3736,6 +3736,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     const scene = new AshtideScene();
     scene.getMetaStore().resetForTesting({
       ash: 0,
+      stats: { runsCompleted: 1, victories: 0, bestTide: 1, totalKills: 10 },
       onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
     });
     scene.create();
@@ -4595,6 +4596,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     const sceneSlate = new AshtideScene();
     sceneSlate.getMetaStore().resetForTesting({
       ash: 0,
+      stats: { runsCompleted: 1, victories: 0, bestTide: 1, totalKills: 10 },
       onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
     });
     sceneSlate.create();

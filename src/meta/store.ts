@@ -9,9 +9,11 @@ import {
   META_BONUS_BY_ID,
   META_CARD_UNLOCKS,
   META_CARD_UNLOCK_BY_ID,
+  META_GATED_CARD_IDS,
   META_TURRET_UNLOCKS,
   META_TURRET_UNLOCK_BY_ID,
   STARTER_TURRET_ID,
+  STARTER_TURRET_IDS,
   calculateRunAshSettlement,
   computeMetaMilestones,
   getMetaBonusNextCost,
@@ -116,6 +118,34 @@ function clampMetaInt(value: number, max = MAX_SAFE_META_INT): number {
   return truncated > max ? max : truncated;
 }
 
+/**
+ * Returns true strictly for a clean zero-progress account (excluding onboarding flags,
+ * because a brand-new player may complete Steps 1-3 on Tide 1 before dying on Tide 2-3).
+ */
+function isCleanFreshAccount(state: MetaSaveData): boolean {
+  if (
+    state.ash !== 0 ||
+    state.totalAshEarned !== 0 ||
+    state.stats.runsCompleted !== 0 ||
+    state.stats.victories !== 0 ||
+    state.stats.bestTide !== 0 ||
+    state.stats.totalKills !== 0 ||
+    state.bonusLevels.hull_reinforce !== 0 ||
+    state.bonusLevels.barrel_calibration !== 0 ||
+    state.bonusLevels.cooling_manifold !== 0 ||
+    state.bonusLevels.ash_salvage !== 0 ||
+    state.unlockedTurretIds.length !== STARTER_TURRET_IDS.length
+  ) {
+    return false;
+  }
+  for (let i = 0; i < state.unlockedCardIds.length; i += 1) {
+    if (META_GATED_CARD_IDS.has(state.unlockedCardIds[i]!)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 interface ExternalSyncOutcome {
   readonly synced: boolean;
   readonly saveStatusChanged?: boolean;
@@ -138,6 +168,7 @@ type PendingMetaMutation =
   | {
       readonly kind: 'settle_run';
       readonly ashEarned: number;
+      readonly firstDefeatSupplyAsh?: number;
       readonly runs: number;
       readonly victories: number;
       readonly maxBestTide: number;
@@ -146,6 +177,15 @@ type PendingMetaMutation =
 
 export interface MetaProgressionStoreOptions {
   readonly readOnly?: boolean;
+}
+
+export interface SettleRunOptions {
+  /**
+   * Opt-in for live gameplay Run-1 early-defeat compensation: guarantees >= 20 Ash
+   * strictly once on a clean fresh account (runsCompleted === 0, totalAshEarned === 0,
+   * ash === 0, bestTide === 0, and no storage readError).
+   */
+  readonly enableFirstDefeatSupply?: boolean;
 }
 
 export class MetaProgressionStore {
@@ -529,13 +569,21 @@ export class MetaProgressionStore {
 
   public settleRun(
     summary: Pick<RunSummary, 'outcome' | 'finalTide' | 'kills'>,
+    options?: SettleRunOptions,
   ): RunAshSettlement {
     const sync = this.syncExternalStorage();
+    const allowFirstDefeatSupply =
+      options?.enableFirstDefeatSupply === true &&
+      this.readError === null &&
+      sync.storageError === undefined &&
+      this.externalFutureVersion === null &&
+      isCleanFreshAccount(this.state);
     const settlement = calculateRunAshSettlement(
       summary,
       this.state.bonusLevels.ash_salvage,
       this.state.stats.bestTide,
       this.state.ash,
+      allowFirstDefeatSupply ? { enableFirstDefeatSupply: true } : undefined,
     );
 
     const nextAsh = clampMetaInt(settlement.newAshBalance, MAX_SAFE_META_INT);
@@ -571,6 +619,9 @@ export class MetaProgressionStore {
     this.persistAndNotify(sync.storageError, {
       kind: 'settle_run',
       ashEarned: settlement.totalAshEarned,
+      ...(settlement.firstDefeatSupplyAsh !== undefined && settlement.firstDefeatSupplyAsh > 0
+        ? { firstDefeatSupplyAsh: settlement.firstDefeatSupplyAsh }
+        : {}),
       runs: 1,
       victories: settlement.outcome === 'victory' ? 1 : 0,
       maxBestTide: nextBestTide,
@@ -698,9 +749,14 @@ export class MetaProgressionStore {
     for (let i = list.length - 1; i >= 0; i -= 1) {
       const entry = list[i]!;
       if (entry.kind === 'settle_run') {
+        const mergedSupply = clampMetaInt(
+          (entry.firstDefeatSupplyAsh ?? 0) + (op.firstDefeatSupplyAsh ?? 0),
+          MAX_SAFE_META_INT,
+        );
         list[i] = {
           kind: 'settle_run',
           ashEarned: clampMetaInt(entry.ashEarned + op.ashEarned, MAX_SAFE_META_INT),
+          ...(mergedSupply > 0 ? { firstDefeatSupplyAsh: mergedSupply } : {}),
           runs: clampMetaInt(entry.runs + op.runs, MAX_SAFE_META_INT),
           victories: clampMetaInt(entry.victories + op.victories, MAX_SAFE_META_INT),
           maxBestTide: Math.max(entry.maxBestTide, op.maxBestTide),
@@ -798,10 +854,15 @@ export class MetaProgressionStore {
       const op = this.pendingMutations[i]!;
       switch (op.kind) {
         case 'settle_run': {
-          const nextAsh = clampMetaInt(current.ash + op.ashEarned, MAX_SAFE_META_INT);
+          const supplyAsh = clampMetaInt(op.firstDefeatSupplyAsh ?? 0, op.ashEarned);
+          const stripSupply = supplyAsh > 0 && !isCleanFreshAccount(current);
+          const effectiveAshEarned = stripSupply
+            ? clampMetaInt(op.ashEarned - supplyAsh, MAX_SAFE_META_INT)
+            : op.ashEarned;
+          const nextAsh = clampMetaInt(current.ash + effectiveAshEarned, MAX_SAFE_META_INT);
           const nextTotalAshEarned = Math.max(
             nextAsh,
-            clampMetaInt(current.totalAshEarned + op.ashEarned, MAX_SAFE_META_INT),
+            clampMetaInt(current.totalAshEarned + effectiveAshEarned, MAX_SAFE_META_INT),
           );
           const nextVictories = clampMetaInt(
             current.stats.victories + op.victories,
@@ -830,7 +891,17 @@ export class MetaProgressionStore {
               totalKills: nextTotalKills,
             },
           };
-          this.appendCoalescedSettleRun(remaining, op);
+          const replayedOp = stripSupply
+            ? {
+                kind: 'settle_run' as const,
+                ashEarned: effectiveAshEarned,
+                runs: op.runs,
+                victories: op.victories,
+                maxBestTide: op.maxBestTide,
+                kills: op.kills,
+              }
+            : op;
+          this.appendCoalescedSettleRun(remaining, replayedOp);
           break;
         }
         case 'purchase_turret': {

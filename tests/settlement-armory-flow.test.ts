@@ -3939,9 +3939,12 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
   });
 
   it('20. [Settlement 1-Tap Quick Restart + Defect #1 Visual Hierarchy] Primary amber follows hasAffordableUnlock (Run-1 amber Quick Restart + slate Armory CTA; affordable amber Armory CTA + slate Quick Restart; WCAG >= 3.0:1 / >= 4.5:1, 0 earcut, 0 post-roll redraws), enforces endCooldownMs, restarts cleanly on desktop click, and hides in stress/dev-jump modes', () => {
-    // 20a. Early Run-1 defeat (+17 Ash -> 17 < 20 cheapest -> affordableCount === 0): amber Quick Restart primary + calm slate Armory CTA + extended 430px card + overlayHint y=688
+    // 20a. Unaffordable defeat (+17 Ash -> 17 < 20 cheapest -> affordableCount === 0): amber Quick Restart primary + calm slate Armory CTA + extended 430px card + overlayHint y=688
     const scene = new AshtideScene();
-    scene.getMetaStore().resetForTesting({ ash: 0 });
+    scene.getMetaStore().resetForTesting({
+      ash: 0,
+      stats: { runsCompleted: 1, victories: 0, bestTide: 1, totalKills: 10 },
+    });
     scene.create();
     const s = scene as unknown as SceneTestAccess;
 
@@ -4653,7 +4656,10 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     // --- 29a. Unaffordable run (0 -> 17 vs cheapest 20 壁垒补强) ---
     {
       const scene = new AshtideScene();
-      scene.getMetaStore().resetForTesting({ ash: 0 });
+      scene.getMetaStore().resetForTesting({
+        ash: 0,
+        stats: { runsCompleted: 1, victories: 0, bestTide: 1, totalKills: 10 },
+      });
       scene.create();
       const s = scene as unknown as SceneTestAccess;
 
@@ -6308,6 +6314,80 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     } finally {
       delete mutableMetaMap[syntheticId];
     }
+
+    s.events.emit('shutdown');
+  });
+
+  it('40. [R4-A First-Defeat Supply] AshtideScene Run-1 early defeat tops up Ash to >= 20 with highlighted "首次探索补给" breakdown, immediately unlocks 2 Armory Lv.1 bonuses, and never repeats on Run 2+', () => {
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({ ash: 0 });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    // 1. Fresh account Run-1 early Tide-2 defeat (25 kills -> base 9 Ash -> +11 first-defeat supply = 20 Ash)
+    s.sim.phase = 'defeat';
+    s.sim.tide = 2;
+    s.sim.kills = 25;
+    s.sim.summary = {
+      outcome: 'defeat',
+      finalTide: 2,
+      kills: 25,
+      scrap: 38,
+      score: 260,
+      elapsedMs: 28_000,
+    };
+    s.consumeSimEvents([
+      { type: 'run_end', tick: 1680, outcome: 'defeat', finalTide: 2, kills: 25, score: 260 },
+    ]);
+
+    const run1View = scene.getRunSettlementViewState();
+    expect(run1View).not.toBeNull();
+    expect(run1View!.settlement?.firstDefeatSupplyAsh).toBe(11);
+    expect(run1View!.settlement?.totalAshEarned).toBe(20);
+    expect(run1View!.settlement?.newAshBalance).toBe(20);
+    expect(scene.getMetaStore().getState().ash).toBe(20);
+
+    // Advance settlement roll to completion and render overlay
+    s.settlementRollMs = SETTLEMENT_ROLL_DURATION_MS;
+    s.renderOverlays();
+    expect(s.settlementBreakdownLabel.visible).toBe(true);
+    expect(s.settlementBreakdownLabel.text).toBe('潮次 +8 · 击杀 +1 · 首次探索补给 +11');
+    expect(s.settlementBreakdownLabel.style.color).toBe('#fde68a');
+    expect(s.settlementMilestoneLabel.visible).toBe(true);
+    expect(s.settlementMilestoneLabel.text).toBe('军械库有 2 项新武装可解锁！');
+
+    // Open Armory from Settlement and immediately buy cooling_manifold Lv.1 (20 Ash)
+    const buyRes = scene.getMetaStore().purchaseBonus('cooling_manifold');
+    expect(buyRes.ok).toBe(true);
+    expect(buyRes.newAshBalance).toBe(0);
+
+    // 2. Start Run 2 and suffer an early Tide-1 defeat -> MUST NOT grant first-defeat supply again
+    (scene as unknown as { startNewRun(seed: number): void }).startNewRun(20261212);
+    s.sim.phase = 'defeat';
+    s.sim.tide = 1;
+    s.sim.kills = 5;
+    s.sim.summary = {
+      outcome: 'defeat',
+      finalTide: 1,
+      kills: 5,
+      scrap: 10,
+      score: 50,
+      elapsedMs: 10_000,
+    };
+    s.consumeSimEvents([
+      { type: 'run_end', tick: 600, outcome: 'defeat', finalTide: 1, kills: 5, score: 50 },
+    ]);
+
+    const run2View = scene.getRunSettlementViewState();
+    expect(run2View).not.toBeNull();
+    expect(run2View!.settlement?.firstDefeatSupplyAsh).toBeUndefined();
+    expect(run2View!.settlement?.totalAshEarned).toBe(4);
+    expect(run2View!.settlement?.newAshBalance).toBe(4);
+
+    s.settlementRollMs = SETTLEMENT_ROLL_DURATION_MS;
+    s.renderOverlays();
+    expect(s.settlementBreakdownLabel.text).toBe('潮次 +4 · 击杀 +0');
+    expect(s.settlementBreakdownLabel.style.color).toBe('#cbd5e1');
 
     s.events.emit('shutdown');
   });

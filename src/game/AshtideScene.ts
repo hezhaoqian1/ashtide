@@ -27043,8 +27043,14 @@ export class AshtideScene extends Phaser.Scene {
       });
       const roll = view.roll;
       const hasNewBest = !isMetaDisabled && view.newBestBadgeText.length > 0 ? 1 : 0;
+      const rawFirstSupply = view.settlement?.firstDefeatSupplyAsh;
+      const hasFirstDefeatSupply =
+        !isMetaDisabled &&
+        rawFirstSupply !== undefined &&
+        Number.isFinite(rawFirstSupply) &&
+        Math.round(rawFirstSupply) > 0;
       const progressPct = Math.round(view.unlockProgressRatio * 100);
-      const endKey = `${this.sim.phase}|${isMetaDisabled ? 1 : 0}|${view.isClimaxVictory ? 1 : 0}|${roll.tideReached}|${roll.kills}|${roll.ashEarned}|${roll.ashBalance}|${roll.complete ? 1 : 0}|${scrap}|${score}|${elapsedTenths}|${hasNewBest}|${view.ashBreakdownText}|${view.unlockTeaserText}|${view.hasAffordableUnlock ? 1 : 0}|${progressPct}|${flashKey}|${saveFailed ? 1 : 0}|${isTouchMode ? 1 : 0}|${pressedSettlementTargetId ?? ''}`;
+      const endKey = `${this.sim.phase}|${isMetaDisabled ? 1 : 0}|${view.isClimaxVictory ? 1 : 0}|${roll.tideReached}|${roll.kills}|${roll.ashEarned}|${roll.ashBalance}|${roll.complete ? 1 : 0}|${scrap}|${score}|${elapsedTenths}|${hasNewBest}|${hasFirstDefeatSupply ? 1 : 0}|${view.ashBreakdownText}|${view.unlockTeaserText}|${view.hasAffordableUnlock ? 1 : 0}|${progressPct}|${flashKey}|${saveFailed ? 1 : 0}|${isTouchMode ? 1 : 0}|${pressedSettlementTargetId ?? ''}`;
       if (!isClimaxAct3Active && this.lastOverlayHadGraphics && endKey === this.lastEndOverlayKey) {
         this.syncSettlementOverlayCache(
           isMetaDisabled,
@@ -27754,7 +27760,15 @@ export class AshtideScene extends Phaser.Scene {
       this.settlementBreakdownLabel.setAlpha(fadeAlpha).setVisible(true);
     } else if (!isMetaDisabled && view.ashBreakdownText.length > 0) {
       this.setTextIfChanged(this.settlementBreakdownLabel, view.ashBreakdownText);
-      this.setColorIfChanged(this.settlementBreakdownLabel, '#cbd5e1');
+      const rawFirstSupply = view.settlement?.firstDefeatSupplyAsh;
+      const hasFirstDefeatSupply =
+        rawFirstSupply !== undefined &&
+        Number.isFinite(rawFirstSupply) &&
+        Math.round(rawFirstSupply) > 0;
+      this.setColorIfChanged(
+        this.settlementBreakdownLabel,
+        hasFirstDefeatSupply ? '#fde68a' : '#cbd5e1',
+      );
       this.settlementBreakdownLabel.setAlpha(fadeAlpha).setVisible(true);
     } else {
       this.settlementBreakdownLabel.setVisible(false);
@@ -27848,7 +27862,9 @@ export class AshtideScene extends Phaser.Scene {
     this.hasSettledCurrentRun = true;
     this.settlementRollTickMs = 0;
     this.settlementRollChimePlayed = false;
-    this.lastRunSettlement = this.getMetaStore().settleRun(summary);
+    this.lastRunSettlement = this.getMetaStore().settleRun(summary, {
+      enableFirstDefeatSupply: true,
+    });
     return this.lastRunSettlement;
   }
 

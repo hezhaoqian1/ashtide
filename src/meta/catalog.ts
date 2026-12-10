@@ -18,6 +18,22 @@ import {
 
 export const STARTER_TURRET_ID: TurretId = 'ashrain';
 
+/**
+ * Guaranteed Ash floor for a brand-new player's very first defeat (Run 1),
+ * matching the cheapest Lv.1 Armory permanent bonus (20 Ash: 壁垒补强 / 散热歧管)
+ * so first death always leads to an immediately actionable Armory upgrade.
+ */
+export const FIRST_DEFEAT_ASH_FLOOR = 20;
+
+export interface CalculateRunAshSettlementOptions {
+  /**
+   * When true on a valid defeat (finalTide >= 1 && kills > 0), tops up total Ash earned to at least
+   * `FIRST_DEFEAT_ASH_FLOOR` (20) and records the top-up in `firstDefeatSupplyAsh`.
+   * Defaults to false to preserve base settlement formula & all legacy unit tests.
+   */
+  readonly enableFirstDefeatSupply?: boolean;
+}
+
 export const META_TURRET_UNLOCKS: readonly MetaTurretUnlockDef[] = [
   { id: 'ashrain', cost: 0, starter: true, order: 0 },
   { id: 'ridgebreaker', cost: 80, starter: false, order: 1 },
@@ -172,6 +188,7 @@ export function calculateRunAshSettlement(
   salvageLevel: number,
   prevBestTide: number,
   previousAsh = 0,
+  options?: CalculateRunAshSettlementOptions,
 ): RunAshSettlement {
   const outcome: 'victory' | 'defeat' = summary.outcome === 'victory' ? 'victory' : 'defeat';
   const finalTide = clampInt(summary.finalTide, 0, MAX_BEST_TIDE);
@@ -196,8 +213,21 @@ export function calculateRunAshSettlement(
   const salvageMultiplier = Number(
     (1 + clampedSalvageLevel * META_BONUS_BY_ID.ash_salvage.perLevelValue).toFixed(4),
   );
-  const totalAshEarned = clampInt(
+  const baseTotalAshEarned = clampInt(
     Math.round((tideAsh + killAsh + victoryBonusAsh) * salvageMultiplier),
+    0,
+    MAX_SAFE_META_INT,
+  );
+  const firstDefeatSupplyAsh =
+    options?.enableFirstDefeatSupply === true &&
+    outcome === 'defeat' &&
+    finalTide >= 1 &&
+    kills > 0 &&
+    baseTotalAshEarned < FIRST_DEFEAT_ASH_FLOOR
+      ? FIRST_DEFEAT_ASH_FLOOR - baseTotalAshEarned
+      : 0;
+  const totalAshEarned = clampInt(
+    baseTotalAshEarned + firstDefeatSupplyAsh,
     0,
     MAX_SAFE_META_INT,
   );
@@ -212,6 +242,7 @@ export function calculateRunAshSettlement(
     tideAsh,
     killAsh,
     victoryBonusAsh,
+    ...(firstDefeatSupplyAsh > 0 ? { firstDefeatSupplyAsh } : {}),
     salvageLevel: clampedSalvageLevel,
     salvageMultiplier,
     totalAshEarned,

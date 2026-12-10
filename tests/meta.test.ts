@@ -3,6 +3,7 @@ import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CARD_BY_ID, HEAT_MAX, TURRETS, TURRET_BY_ID, type TurretId, type UpgradeCardDef } from '../src/data/index.ts';
 import {
+  FIRST_DEFEAT_ASH_FLOOR,
   MAX_BEST_TIDE,
   MAX_SAFE_META_INT,
   MAX_UNLOCKED_CARDS,
@@ -45,6 +46,7 @@ import {
   ARMORY_CARD_TILE_MAX_WIDTH_PX,
   buildRunSettlementViewState,
   estimateCjk11PxWidth,
+  estimateCjk12PxWidth,
   formatArmoryCardExclusionTag,
   formatArmoryCardTileSubtext,
   formatAshBreakdownText,
@@ -10376,6 +10378,337 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
     pfStore.syncFromStorage(); // quota freed -> flushes queued purchase cleanly!
     expect(pfStore.getLastSaveResult().ok).toBe(true);
     expect(loadMetaSave(primaryFailBacking, { readOnly: true }).data.bonusLevels.hull_reinforce).toBe(1);
+  });
+});
+
+describe('R4-A: First-defeat Ash floor compensation (>= 20 Ash) & Settlement breakdown', () => {
+  it('tops up Run-1 T1-T3 defeats to FIRST_DEFEAT_ASH_FLOOR (20) matching cheapest Lv.1 Armory bonus, while leaving T4+, victory, invalid tide, and opt-out untouched', () => {
+    const cheapestBonusCost = Math.min(...META_BONUSES.map((b) => b.costs[0]!));
+    expect(FIRST_DEFEAT_ASH_FLOOR).toBe(20);
+    expect(FIRST_DEFEAT_ASH_FLOOR).toBeGreaterThanOrEqual(cheapestBonusCost);
+
+    // 1. T1 0-kill defeat even with opt-in -> 0 Ash (preserves kills > 0 participation guard)
+    const t1Zero = calculateRunAshSettlement(
+      { outcome: 'defeat', finalTide: 1, kills: 0 },
+      0,
+      0,
+      0,
+      { enableFirstDefeatSupply: true },
+    );
+    expect(t1Zero.tideAsh).toBe(0);
+    expect(t1Zero.killAsh).toBe(0);
+    expect(t1Zero.firstDefeatSupplyAsh).toBeUndefined();
+    expect(t1Zero.totalAshEarned).toBe(0);
+    expect(t1Zero.newAshBalance).toBe(0);
+    expect(formatAshBreakdownText(t1Zero)).toBe('潮次 +0 · 击杀 +0');
+
+    // 2. T1 1-kill defeat (base 4) -> +16 supply -> 20 Ash
+    const t1One = calculateRunAshSettlement(
+      { outcome: 'defeat', finalTide: 1, kills: 1 },
+      0,
+      0,
+      0,
+      { enableFirstDefeatSupply: true },
+    );
+    expect(t1One.tideAsh).toBe(4);
+    expect(t1One.killAsh).toBe(0);
+    expect(t1One.firstDefeatSupplyAsh).toBe(16);
+    expect(t1One.totalAshEarned).toBe(20);
+    expect(formatAshBreakdownText(t1One)).toBe('潮次 +4 · 击杀 +0 · 首次探索补给 +16');
+
+    // 3. T2 25-kill defeat (base 8+1=9) -> +11 supply -> 20 Ash
+    const t2Defeat = calculateRunAshSettlement(
+      { outcome: 'defeat', finalTide: 2, kills: 25 },
+      0,
+      0,
+      0,
+      { enableFirstDefeatSupply: true },
+    );
+    expect(t2Defeat.tideAsh).toBe(8);
+    expect(t2Defeat.killAsh).toBe(1);
+    expect(t2Defeat.firstDefeatSupplyAsh).toBe(11);
+    expect(t2Defeat.totalAshEarned).toBe(20);
+    expect(formatAshBreakdownText(t2Defeat)).toBe('潮次 +8 · 击杀 +1 · 首次探索补给 +11');
+
+    // 4. T3 60-kill defeat (base 12+2=14) -> +6 supply -> 20 Ash, fits well within 412px panel width
+    const t3Defeat = calculateRunAshSettlement(
+      { outcome: 'defeat', finalTide: 3, kills: 60 },
+      0,
+      0,
+      0,
+      { enableFirstDefeatSupply: true },
+    );
+    expect(t3Defeat.tideAsh).toBe(12);
+    expect(t3Defeat.killAsh).toBe(2);
+    expect(t3Defeat.firstDefeatSupplyAsh).toBe(6);
+    expect(t3Defeat.totalAshEarned).toBe(20);
+    const t3Breakdown = formatAshBreakdownText(t3Defeat);
+    expect(t3Breakdown).toBe('潮次 +12 · 击杀 +2 · 首次探索补给 +6');
+    expect(estimateCjk12PxWidth(t3Breakdown)).toBeLessThan(340);
+
+    // 5. T4 150-kill defeat (base 22 >= 20) -> no supply field, untouched 22 Ash
+    const t4Defeat = calculateRunAshSettlement(
+      { outcome: 'defeat', finalTide: 4, kills: 150 },
+      0,
+      0,
+      0,
+      { enableFirstDefeatSupply: true },
+    );
+    expect(t4Defeat.firstDefeatSupplyAsh).toBeUndefined();
+    expect('firstDefeatSupplyAsh' in t4Defeat).toBe(false);
+    expect(t4Defeat.totalAshEarned).toBe(22);
+    expect(formatAshBreakdownText(t4Defeat)).toBe('潮次 +16 · 击杀 +6');
+
+    // 6. Victory & invalid/zero tide & opt-out -> never grant first-defeat supply
+    const victoryRun = calculateRunAshSettlement(
+      { outcome: 'victory', finalTide: 1, kills: 5 },
+      0,
+      0,
+      0,
+      { enableFirstDefeatSupply: true },
+    );
+    expect(victoryRun.firstDefeatSupplyAsh).toBeUndefined();
+    expect(victoryRun.totalAshEarned).toBe(80);
+
+    const invalidTide = calculateRunAshSettlement(
+      { outcome: 'defeat', finalTide: 0, kills: 0 },
+      0,
+      0,
+      0,
+      { enableFirstDefeatSupply: true },
+    );
+    expect(invalidTide.firstDefeatSupplyAsh).toBeUndefined();
+    expect(invalidTide.totalAshEarned).toBe(0);
+
+    const optOut = calculateRunAshSettlement(
+      { outcome: 'defeat', finalTide: 2, kills: 25 },
+      0,
+      0,
+      0,
+      { enableFirstDefeatSupply: false },
+    );
+    expect(optOut.firstDefeatSupplyAsh).toBeUndefined();
+    expect(optOut.totalAshEarned).toBe(9);
+  });
+
+  it('MetaProgressionStore grants first-defeat supply strictly once on clean Run-1 defeat, unlocks Armory bonuses immediately, and blocks Run 2+, cross-tab veteran, and unreadable storage', () => {
+    // 1. Fresh account Run-1 T2 defeat -> 20 Ash -> Settlement shows supply & 2 affordable Armory bonuses -> buy succeeds
+    const storage = createMemoryStorage();
+    const store = new MetaProgressionStore(storage);
+    const run1 = store.settleRun(
+      { outcome: 'defeat', finalTide: 2, kills: 25 },
+      { enableFirstDefeatSupply: true },
+    );
+    expect(run1.firstDefeatSupplyAsh).toBe(11);
+    expect(run1.totalAshEarned).toBe(20);
+    expect(run1.newAshBalance).toBe(20);
+
+    const milestones = computeMetaMilestones(store.getState(), run1.previousAsh);
+    expect(milestones.affordableCount).toBe(2);
+    expect(milestones.newlyAffordableCount).toBe(2);
+
+    const view = buildRunSettlementViewState({
+      active: true,
+      isStressMode: false,
+      outcome: 'defeat',
+      tideReached: 2,
+      kills: 25,
+      scrap: 40,
+      score: 260,
+      runDurationMs: 28_000,
+      settlement: run1,
+      milestones,
+      elapsedMs: 900,
+    });
+    expect(view.ashBreakdownText).toBe('潮次 +8 · 击杀 +1 · 首次探索补给 +11');
+    expect(view.hasAffordableUnlock).toBe(true);
+    expect(view.unlockTeaserText).toBe('军械库有 2 项新武装可解锁！');
+    expect(view.unlockProgressRatio).toBe(1);
+
+    // Spend all 20 Ash on cooling_manifold Lv.1 -> balance returns to 0
+    const buy = store.purchaseBonus('cooling_manifold');
+    expect(buy.ok).toBe(true);
+    expect(buy.newAshBalance).toBe(0);
+
+    // 2. Run 2 early defeat with ash === 0 STILL must NOT trigger supply a second time!
+    const run2 = store.settleRun(
+      { outcome: 'defeat', finalTide: 1, kills: 5 },
+      { enableFirstDefeatSupply: true },
+    );
+    expect(run2.firstDefeatSupplyAsh).toBeUndefined();
+    expect(run2.totalAshEarned).toBe(4);
+    expect(run2.newAshBalance).toBe(4);
+
+    // 3. Cross-tab sync: Tab B completes a run first -> Tab A (opened fresh) syncs before settling -> NO supply
+    const sharedStorage = createMemoryStorage();
+    const tabA = new MetaProgressionStore(sharedStorage);
+    const tabB = new MetaProgressionStore(sharedStorage);
+    tabB.settleRun({ outcome: 'defeat', finalTide: 4, kills: 150 });
+    const tabARun = tabA.settleRun(
+      { outcome: 'defeat', finalTide: 1, kills: 1 },
+      { enableFirstDefeatSupply: true },
+    );
+    expect(tabARun.firstDefeatSupplyAsh).toBeUndefined();
+    expect(tabARun.totalAshEarned).toBe(4);
+
+    // 4. Unreadable storage (SecurityError on boot) -> readError !== null -> NO supply
+    const blockedStorage: StorageLike = {
+      getItem: () => {
+        throw new DOMException('Blocked storage read', 'SecurityError');
+      },
+      setItem: () => {
+        throw new DOMException('Blocked storage write', 'SecurityError');
+      },
+      removeItem: () => {
+        throw new DOMException('Blocked storage remove', 'SecurityError');
+      },
+    };
+    const blockedStore = new MetaProgressionStore(blockedStorage);
+    const blockedSettle = blockedStore.settleRun(
+      { outcome: 'defeat', finalTide: 1, kills: 1 },
+      { enableFirstDefeatSupply: true },
+    );
+    expect(blockedSettle.firstDefeatSupplyAsh).toBeUndefined();
+    expect(blockedSettle.totalAshEarned).toBe(4);
+
+    // 5. [R4-A R1 P1-1] Healthy boot -> transient SecurityError on settleRun read -> NO supply & replay adds only base 4 Ash
+    const transientBacking = createMemoryStorage();
+    let failGetItem = false;
+    const transientStorage: StorageLike = {
+      getItem: (k) => {
+        if (failGetItem) {
+          throw new DOMException('Transient read error', 'SecurityError');
+        }
+        return transientBacking.getItem(k);
+      },
+      setItem: (k, v) => {
+        if (failGetItem) {
+          throw new DOMException('Transient write error', 'SecurityError');
+        }
+        transientBacking.setItem(k, v);
+      },
+      removeItem: (k) => transientBacking.removeItem(k),
+    };
+    const transientTabA = new MetaProgressionStore(transientStorage);
+    const transientTabB = new MetaProgressionStore(transientBacking);
+    transientTabB.settleRun({ outcome: 'defeat', finalTide: 4, kills: 150 }); // persists 22 Ash veteran save
+    failGetItem = true;
+    const transientSett = transientTabA.settleRun(
+      { outcome: 'defeat', finalTide: 1, kills: 1 },
+      { enableFirstDefeatSupply: true },
+    );
+    expect(transientSett.firstDefeatSupplyAsh).toBeUndefined();
+    expect(transientSett.totalAshEarned).toBe(4);
+    failGetItem = false;
+    transientTabA.syncFromStorage();
+    expect(transientTabA.getState().ash).toBe(26); // 22 + base 4, ZERO supply leaked to veteran!
+
+    // 6. [R4-A R1 P1-2] Cross-tab future-schema v3 save -> externalFutureVersion !== null -> NO supply
+    const futureBacking = createMemoryStorage();
+    const futureTabA = new MetaProgressionStore(futureBacking);
+    const v3Payload = {
+      ...createDefaultMetaSaveData(),
+      schemaVersion: 3,
+      ash: 45,
+      totalAshEarned: 120,
+      stats: { runsCompleted: 3, victories: 0, bestTide: 7, totalKills: 300 },
+    };
+    const v3Raw = JSON.stringify({
+      v: 3,
+      checksum: computeMetaChecksum(v3Payload),
+      payload: v3Payload,
+    });
+    futureBacking.setItem(META_SAVE_KEY, v3Raw);
+    futureBacking.setItem(META_SAVE_BACKUP_KEY, v3Raw);
+    const futureSett = futureTabA.settleRun(
+      { outcome: 'defeat', finalTide: 1, kills: 1 },
+      { enableFirstDefeatSupply: true },
+    );
+    expect(futureSett.firstDefeatSupplyAsh).toBeUndefined();
+    expect(futureSett.totalAshEarned).toBe(4);
+
+    // 7. [R4-A R1 P1-3] QuotaExceededError offline queue replay strips duplicate first-defeat supply when another tab already persisted Run 1
+    const quotaBacking = createMemoryStorage();
+    let blockWritesA = true;
+    const quotaStorageA: StorageLike = {
+      getItem: (k) => quotaBacking.getItem(k),
+      setItem: (k, v) => {
+        if (blockWritesA) {
+          throw new DOMException('QuotaExceededError', 'QuotaExceededError');
+        }
+        quotaBacking.setItem(k, v);
+      },
+      removeItem: (k) => quotaBacking.removeItem(k),
+    };
+    const quotaTabA = new MetaProgressionStore(quotaStorageA);
+    const quotaTabB = new MetaProgressionStore(quotaBacking);
+
+    // Tab A settles Run-1 defeat offline (base 4 + supply 16 = 20 Ash queued in pendingMutations)
+    const offlineSettA = quotaTabA.settleRun(
+      { outcome: 'defeat', finalTide: 1, kills: 1 },
+      { enableFirstDefeatSupply: true },
+    );
+    expect(offlineSettA.firstDefeatSupplyAsh).toBe(16);
+    expect(offlineSettA.totalAshEarned).toBe(20);
+    expect(quotaTabA.getLastSaveResult().ok).toBe(false);
+
+    // Tab B settles Run-1 defeat and persists cleanly (base 4 + supply 16 = 20 Ash on disk)
+    const onlineSettB = quotaTabB.settleRun(
+      { outcome: 'defeat', finalTide: 1, kills: 1 },
+      { enableFirstDefeatSupply: true },
+    );
+    expect(onlineSettB.firstDefeatSupplyAsh).toBe(16);
+    expect(onlineSettB.totalAshEarned).toBe(20);
+
+    // Quota frees up -> Tab A syncs & replays queued settle_run -> MUST strip duplicate 16 supply (20 + 4 = 24, NOT 40!)
+    blockWritesA = false;
+    expect(quotaTabA.syncFromStorage()).toBe(true);
+    expect(quotaTabA.getState().ash).toBe(24);
+    expect(quotaTabA.getState().totalAshEarned).toBe(24);
+    expect(quotaTabA.getState().stats.runsCompleted).toBe(2);
+
+    // Single-tab QuotaExceededError recovery (disk still empty) preserves full 20 Ash
+    const singleQuotaBacking = createMemoryStorage();
+    let blockSingle = true;
+    const singleQuotaStorage: StorageLike = {
+      getItem: (k) => singleQuotaBacking.getItem(k),
+      setItem: (k, v) => {
+        if (blockSingle) {
+          throw new DOMException('QuotaExceededError', 'QuotaExceededError');
+        }
+        singleQuotaBacking.setItem(k, v);
+      },
+      removeItem: (k) => singleQuotaBacking.removeItem(k),
+    };
+    const singleTab = new MetaProgressionStore(singleQuotaStorage);
+    const singleSett = singleTab.settleRun(
+      { outcome: 'defeat', finalTide: 1, kills: 1 },
+      { enableFirstDefeatSupply: true },
+    );
+    expect(singleSett.totalAshEarned).toBe(20);
+    blockSingle = false;
+    singleTab.syncFromStorage();
+    expect(singleTab.getState().ash).toBe(20);
+    expect(loadMetaSave(singleQuotaBacking, { readOnly: true }).data.ash).toBe(20);
+
+    // 8. [R4-A R1 P2-1] Partially salvaged save with bonusLevels / unlocked turret / gated card (but stats=0, ash=0) is NOT treated as clean fresh account
+    const partialSalvageStorage = createMemoryStorage();
+    saveMetaSave(
+      partialSalvageStorage,
+      migrateAndSanitizeMetaSave({
+        ash: 0,
+        totalAshEarned: 0,
+        bonusLevels: { hull_reinforce: 0, barrel_calibration: 0, cooling_manifold: 0, ash_salvage: 1 },
+        stats: { runsCompleted: 0, victories: 0, bestTide: 0, totalKills: 0 },
+      }),
+    );
+    const partialSalvageStore = new MetaProgressionStore(partialSalvageStorage);
+    const partialSett = partialSalvageStore.settleRun(
+      { outcome: 'defeat', finalTide: 1, kills: 1 },
+      { enableFirstDefeatSupply: true },
+    );
+    expect(partialSett.firstDefeatSupplyAsh).toBeUndefined();
+    expect(partialSett.totalAshEarned).toBe(4);
   });
 });
 

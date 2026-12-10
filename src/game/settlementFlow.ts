@@ -425,11 +425,15 @@ export function formatAshBreakdownText(settlement: RunAshSettlement | null): str
   const tideAsh = sanitizeNonNegInt(settlement.tideAsh);
   const killAsh = sanitizeNonNegInt(settlement.killAsh);
   const victoryBonusAsh = sanitizeNonNegInt(settlement.victoryBonusAsh);
+  const firstDefeatSupplyAsh = sanitizeNonNegInt(settlement.firstDefeatSupplyAsh ?? 0);
   const salvageLevel = sanitizeNonNegInt(settlement.salvageLevel);
 
   const parts: string[] = [`潮次 +${tideAsh}`, `击杀 +${killAsh}`];
   if (victoryBonusAsh > 0) {
     parts.push(`通关 +${victoryBonusAsh}`);
+  }
+  if (firstDefeatSupplyAsh > 0) {
+    parts.push(`首次探索补给 +${firstDefeatSupplyAsh}`);
   }
   if (salvageLevel > 0) {
     const rawMultiplier =
