@@ -216,7 +216,7 @@ export function drawOnboardingCue(g: GraphicsLike, input: OnboardingCueRenderInp
     if (rect === undefined || !isValidRect(rect)) return;
     const cx = clamp(rect.x, 0, WORLD_WIDTH), cy = clamp(rect.y, 0, WORLD_HEIGHT);
     const cw = clamp(rect.x + rect.w, 0, WORLD_WIDTH) - cx, ch = clamp(rect.y + rect.h, 0, WORLD_HEIGHT) - cy;
-    if (!(cw > 0) || !(ch > 0)) return;
+    if (!(cw * 0.5 > 0) || !(ch * 0.5 > 0)) return;
     const col = lerpColorHex(isThrottle ? c.throttleBracketSteady : c.upgradeRimSteady, isThrottle ? c.throttleBracketFlash : c.upgradeRimFlash, accentMix);
     const alpha = clamp(0.88 + 0.12 * accentMix, 0.88, 1);
     drawRectBorder(g, cx, cy, cw, ch, 2, col, alpha);

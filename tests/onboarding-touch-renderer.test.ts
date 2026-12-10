@@ -1710,6 +1710,30 @@ describe('Layout non-overlap and zero-GC geometry invariants', () => {
     assertCleanRecorder(recPart3);
     assertInsideViewport(recPart3);
     expect(recPart3.rects.length).toBeGreaterThan(0);
+
+    // Wave-15 P2-2: subnormal clipped widths/heights (e.g., Number.MIN_VALUE where cw * 0.5 or ch * 0.5 underflows to 0)
+    // must draw 0 border rects, 0 orphan Step 2 arrows, and 0 stray fillStyle calls, aligned with drawRectBorder's guard.
+    const subnormalRects: ReadonlyArray<TouchRect> = [
+      { x: 0, y: 200, w: Number.MIN_VALUE, h: 40 },
+      { x: -Number.MIN_VALUE, y: 200, w: Number.MIN_VALUE * 2, h: 40 },
+      { x: 100, y: 0, w: 80, h: Number.MIN_VALUE },
+      { x: 100, y: -Number.MIN_VALUE, w: 80, h: Number.MIN_VALUE * 2 },
+    ];
+    for (const tinyRect of subnormalRects) {
+      const recTiny2 = createStrictRecorder();
+      drawOnboardingCue(recTiny2.g, {
+        view: step2View,
+        bossBarActive: false,
+        flashEnabled: true,
+        flashIntensity: 1,
+        throttleHighlightRect: tinyRect,
+        deferBanner: true,
+      });
+      assertCleanRecorder(recTiny2);
+      expect(recTiny2.rects).toHaveLength(0);
+      expect(recTiny2.tris).toHaveLength(0);
+      expect(recTiny2.getTotalCalls()).toBe(0);
+    }
   });
 });
 
