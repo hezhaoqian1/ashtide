@@ -2507,8 +2507,10 @@ function drawEnemyScorchWakeNearDeathCorePulse(
  * outer high-contrast lower-prow warning arc in unrotated screen-aligned enemy-centered space:
  * Pass-1 dark contour backing (`#0D1015 @ 0.84`, `lineWidth = 3.4`, `[+5°, +175°]`) +
  * Pass-2 amber-gold foreground (`colors.amberAccent @ pounceRingAlpha`, `lineWidth = 1.6`, `[+8°, +172°]`)
- * at `pounceArcR = r * 1.46 + 4.0 + 0.45 * pouncePulse01 * safeFlash`.
- * Steady (`pouncePulse01 = 0`, constant `pounceArcR = r * 1.46 + 4.0`) when Flash-OFF or `reducedMotion === true`.
+ * at `pounceArcR = basePounceR + 0.45 * pouncePulse01 * safeFlash`, where `basePounceR = r * 1.46 + 4.0`
+ * (lifted to `Math.max(r * 1.46 + 4.0, r + 10.6)` when `hasShield === true` so its 3.4px dark backing clears
+ * the `r + 6` Bastion shield carapace outer backing `r + 8.75`).
+ * Steady (`pouncePulse01 = 0`, constant `pounceArcR = basePounceR`) when Flash-OFF or `reducedMotion === true`.
  */
 function drawEnemyFlareSkitterNearDetonationArc(
   ctx: CanvasRenderingContext2D,
@@ -2517,6 +2519,7 @@ function drawEnemyFlareSkitterNearDetonationArc(
   elapsedMs: number,
   colors: FlashPaletteCache,
   reducedMotion = false,
+  hasShield = false,
 ): void {
   if (!Number.isFinite(r) || r <= 0) {
     return;
@@ -2526,7 +2529,8 @@ function drawEnemyFlareSkitterNearDetonationArc(
     !reducedMotion && safeFlash > 0
       ? 0.5 + 0.5 * Math.sin(safeElapsedMs * 0.001 * TWO_PI * FLARE_SKITTER_POUNCE_PULSE_HZ)
       : 0;
-  const pounceArcR = r * 1.46 + 4.0 + 0.45 * pouncePulse01 * safeFlash;
+  const basePounceR = hasShield ? Math.max(r * 1.46 + 4.0, r + 10.6) : r * 1.46 + 4.0;
+  const pounceArcR = basePounceR + 0.45 * pouncePulse01 * safeFlash;
   const pounceRingAlpha = clamp(0.9 + (0.04 + 0.03 * pouncePulse01) * safeFlash, 0.9, 0.97);
 
   ctx.save();
@@ -2677,7 +2681,16 @@ function drawEnemy(
     Number.isFinite(enemy.y) &&
     enemy.y >= FLARE_SKITTER_POUNCE_MIN_Y
   ) {
-    drawEnemyFlareSkitterNearDetonationArc(ctx, r, safeFlash, elapsedMs, colors, reducedMotion);
+    const hasShield = Number.isFinite(enemy.shield) && enemy.shield > 0;
+    drawEnemyFlareSkitterNearDetonationArc(
+      ctx,
+      r,
+      safeFlash,
+      elapsedMs,
+      colors,
+      reducedMotion,
+      hasShield,
+    );
   }
 
   // Shared T10+ Elite Affix bilateral shoulder-wing sigil & scorch-wake y >= 560 near-death core pulse
@@ -2838,8 +2851,6 @@ function drawTurretBarrel(
       ctx.fillStyle = PALETTE.turret.base;
       ctx.fillRect(6, -7, 40, 4);
       ctx.fillRect(6, 3, 40, 4);
-      ctx.fillStyle = PALETTE.projectile.overPen;
-      ctx.fillRect(10, -1.5, 34, 3);
       ctx.fillStyle = PALETTE.turret.steel;
       ctx.fillRect(6, -7, 36, 1.5);
       break;
@@ -2859,10 +2870,6 @@ function drawTurretBarrel(
       ctx.fillRect(4, -10, 26, 20);
       ctx.fillStyle = PALETTE.turret.trim;
       ctx.fillRect(25, -11, 6, 22);
-      ctx.fillStyle = TURRET_HEAT_BEZEL_COLOR;
-      ctx.fillRect(8.5, -7.5, 13, 15);
-      ctx.fillStyle = heatColor;
-      ctx.fillRect(10, -6, 10, 12);
       break;
     }
     case 'heavy_cannon': {
@@ -2882,10 +2889,23 @@ function drawTurretBarrel(
     }
   }
 
-  // Heat vent indicator strip along breech (+1.5px dark recessed bezel for WCAG >= 5.13:1 across all heat tiers)
+  // Pass 1: Recessed dark bezels strictly BEFORE all glowing thermal/rail foregrounds
+  // (+1.5px dark recessed bezel for WCAG >= 5.13:1 across all heat tiers; zero slicing across mortar chamber or rail core)
   ctx.fillStyle = TURRET_HEAT_BEZEL_COLOR;
+  if (weaponId === 'incendiary_mortar') {
+    ctx.fillRect(8.5, -7.5, 13, 15);
+  }
   ctx.fillRect(6.5, -3, 17, 6);
+
+  // Pass 2: Glowing rail & thermal foregrounds strictly AFTER all dark bezels
+  if (weaponId === 'pierce_lance') {
+    ctx.fillStyle = PALETTE.projectile.overPen;
+    ctx.fillRect(24, -1.5, 20, 3);
+  }
   ctx.fillStyle = heatColor;
+  if (weaponId === 'incendiary_mortar') {
+    ctx.fillRect(10, -6, 10, 12);
+  }
   ctx.fillRect(8, -1.5, 14, 3);
   ctx.restore();
 }

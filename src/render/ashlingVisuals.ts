@@ -69,6 +69,8 @@ export const ASH_WARDER_AURA_PULSE_HZ = 1.35;
 export const ASH_WARDER_AURA_MAX_FILL_ALPHA = 0.14;
 export const ASH_WARDER_STEADY_TEAL_HEX = 0x38a89d;
 export const ASH_WARDER_FLASH_TEAL_HEX = 0x2dd4bf;
+export const ASH_WARDER_FLASH_MACRO_STEPS = 20;
+const ASH_WARDER_LOW_ALPHA_FLASH_MACRO_STEPS = 4;
 export const ASH_WARDER_STEADY_CREST_HEX = 0x74cfc4;
 export const ASH_WARDER_FLASH_CREST_HEX = 0xccfbf1;
 export const MAX_AURA_COLLAPSE_BURSTS = 6;
@@ -361,6 +363,29 @@ function resolveEffectiveFlash(flashVisible: boolean, flashIntensity: number): n
     return 0;
   }
   return clamp01(flashIntensity);
+}
+
+function quantizeAshWarderFlash(effFlash: number): number {
+  if (effFlash <= 0) {
+    return 0;
+  }
+  if (effFlash >= 1) {
+    return 1;
+  }
+  return Math.round(effFlash * ASH_WARDER_FLASH_MACRO_STEPS) / ASH_WARDER_FLASH_MACRO_STEPS;
+}
+
+function quantizeAshWarderLowAlphaFlash(effFlash: number): number {
+  if (effFlash <= 0) {
+    return 0;
+  }
+  if (effFlash >= 1) {
+    return 1;
+  }
+  return (
+    Math.round(effFlash * ASH_WARDER_LOW_ALPHA_FLASH_MACRO_STEPS) /
+    ASH_WARDER_LOW_ALPHA_FLASH_MACRO_STEPS
+  );
 }
 
 function easeOutQuad(t: number): number {
@@ -3632,18 +3657,37 @@ export function drawScorchHexerDetailOverlay(
       clipBounds,
       prongBackStyled,
     ) || prongBackStyled;
-  fillThickLineFast(
-    g,
-    cx,
-    cy + r * 0.42 - 0.8,
-    cx,
-    cy + r * 1.16 + 1.0,
-    centerProngW + 2.2,
-    0x0d1015,
-    0.84,
-    clipBounds,
-    prongBackStyled,
-  );
+  prongBackStyled =
+    fillThickLineFast(
+      g,
+      cx,
+      cy + r * 0.42 - 0.8,
+      cx,
+      cy + r * 1.16 + 1.0,
+      centerProngW + 2.2,
+      0x0d1015,
+      0.84,
+      clipBounds,
+      prongBackStyled,
+    ) || prongBackStyled;
+  // [R84-F5] Emit charging convergence ring's Pass-0 0x0d1015 @ 0.84 dark contour strictly before
+  // foreground prongs & dorsal sac (reusing active 0x0d1015@0.84 fillStyle; unchanged 33 <= 34 colored tri budget)
+  const chargeRingR = charge > 0.01 ? r * (0.52 - 0.2 * charge) : 0;
+  const chargeRingW = charge > 0.01 ? 1.6 + 1.0 * charge : 0;
+  if (charge > 0.01) {
+    drawRingFast(
+      g,
+      cx,
+      cy + r * 0.88,
+      chargeRingR,
+      HEX_UNIT_6,
+      chargeRingW + 2.0,
+      0x0d1015,
+      0.84,
+      clipBounds,
+      (hexerFastTri || clipBounds !== undefined) && prongBackStyled,
+    );
+  }
   let sideProngStyled = hexerFastTri;
   if (sideProngStyled) {
     g.fillStyle(outerColor, sideProngAlpha);
@@ -3695,29 +3739,20 @@ export function drawScorchHexerDetailOverlay(
   const sacR = Math.max(3.8, r * 0.34) * sacScale;
   g.fillStyle(outerColor, 0.88 + 0.1 * effFlash);
   fillDiskFast(g, cx, cy - r * 0.16, sacR, HEX_UNIT_6, clipBounds);
-  g.fillStyle(coreColor, 0.92 + 0.06 * effFlash);
+  const sacCoreAlpha = 0.92 + 0.06 * effFlash;
+  g.fillStyle(coreColor, sacCoreAlpha);
   fillDiskFast(g, cx, cy - r * 0.18, sacR * (0.48 + 0.12 * charge), HEX_UNIT_6, clipBounds);
 
-  // 5. Charging convergence ring around muzzle (ONLY while charging => +12 backing + 12 colored tris;
-  //    Pass-1 0x0d1015 @ 0.84 dark contour lifts WCAG >= 5.35:1 over #464b56, 2xWarder ON & #bc8025)
+  // 5. Charging convergence ring foreground around muzzle (ONLY while charging => +12 colored tris;
+  //    Pass-0 0x0d1015 @ 0.84 dark contour was emitted above before foreground prongs & dorsal sac)
   if (charge > 0.01) {
     const chargeRingColor =
       effFlash > 0
         ? lerpColorHex(SCORCH_HEXER_STEADY_HEX, FLARE_SKITTER_FLASH_OUTER_HEX, effFlash)
         : SCORCH_HEXER_STEADY_HEX;
-    const chargeRingR = r * (0.52 - 0.2 * charge);
-    const chargeRingW = 1.6 + 1.0 * charge;
-    drawRingFast(
-      g,
-      cx,
-      cy + r * 0.88,
-      chargeRingR,
-      HEX_UNIT_6,
-      chargeRingW + 2.0,
-      0x0d1015,
-      0.84,
-      clipBounds,
-    );
+    const chargeRingAlpha = 0.92 + 0.08 * effFlash;
+    const skipChargeRingStyle =
+      chargeRingColor === coreColor && chargeRingAlpha === sacCoreAlpha;
     drawRingFast(
       g,
       cx,
@@ -3726,8 +3761,9 @@ export function drawScorchHexerDetailOverlay(
       HEX_UNIT_6,
       chargeRingW,
       chargeRingColor,
-      0.92 + 0.08 * effFlash,
+      chargeRingAlpha,
       clipBounds,
+      skipChargeRingStyle,
     );
   }
 
@@ -4215,6 +4251,8 @@ export class AshlingShieldShatterPool {
       return;
     }
     const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
+    const qWarderFlash = quantizeAshWarderFlash(effFlash);
+    const qWarderLowAlphaFlash = quantizeAshWarderLowAlphaFlash(effFlash);
     const aegisEdgeColor =
       effFlash > 0
         ? lerpColorHex(SHIELD_SHATTER_STEADY_EDGE_COLOR, SHIELD_SHATTER_FLASH_EDGE_COLOR, effFlash)
@@ -4224,8 +4262,12 @@ export class AshlingShieldShatterPool {
         ? lerpColorHex(CINDER_BROOD_SHIELD_STEADY_HEX, CINDER_BROOD_SHIELD_FLASH_HEX, effFlash)
         : CINDER_BROOD_SHIELD_STEADY_HEX;
     const warderEdgeColor =
-      effFlash > 0
-        ? lerpColorHex(ASH_WARDER_STEADY_TEAL_HEX, ASH_WARDER_FLASH_TEAL_HEX, effFlash)
+      qWarderFlash > 0
+        ? lerpColorHex(ASH_WARDER_STEADY_TEAL_HEX, ASH_WARDER_FLASH_TEAL_HEX, qWarderFlash)
+        : ASH_WARDER_STEADY_TEAL_HEX;
+    const warderThrottledColor =
+      qWarderLowAlphaFlash > 0
+        ? lerpColorHex(ASH_WARDER_STEADY_TEAL_HEX, ASH_WARDER_FLASH_TEAL_HEX, qWarderLowAlphaFlash)
         : ASH_WARDER_STEADY_TEAL_HEX;
     const broodThrottledColor =
       effFlash > 0
@@ -4237,6 +4279,8 @@ export class AshlingShieldShatterPool {
         : SHIELD_SHATTER_THROTTLED_BROOD_STEADY_HEX;
     const ringPeakAlpha = 0.88 + 0.1 * effFlash;
     const edgePeakAlpha = 0.88 + 0.08 * effFlash;
+    const warderRingPeakAlpha = 0.88 + 0.1 * qWarderFlash;
+    const warderEdgePeakAlpha = 0.88 + 0.08 * qWarderFlash;
 
     // Count active throttled slots so overlapping rapid shatters share the <= 0.085 |ΔL| WCAG 2.3.1 budget.
     let activeThrottledCount = 0;
@@ -4253,6 +4297,8 @@ export class AshlingShieldShatterPool {
     const throttledInvCount = activeThrottledCount > 1 ? 1 / activeThrottledCount : 1;
     const throttledRingPeakAlpha = (0.1 + 0.03 * effFlash) * throttledInvCount;
     const throttledEdgePeakAlpha = (0.07 + 0.02 * effFlash) * throttledInvCount;
+    const warderThrottledRingPeakAlpha = (0.1 + 0.03 * qWarderLowAlphaFlash) * throttledInvCount;
+    const warderThrottledEdgePeakAlpha = (0.07 + 0.02 * qWarderLowAlphaFlash) * throttledInvCount;
 
     for (let i = 0; i < MAX_SHIELD_SHATTER_BURSTS; i += 1) {
       const slot = this.slots[i]!;
@@ -4270,12 +4316,18 @@ export class AshlingShieldShatterPool {
         const softColor = isBrood
           ? broodThrottledColor
           : isWarder
-            ? warderEdgeColor
+            ? warderThrottledColor
             : aegisEdgeColor;
+        const slotThrottledRingPeak = isWarder
+          ? warderThrottledRingPeakAlpha
+          : throttledRingPeakAlpha;
+        const slotThrottledEdgePeak = isWarder
+          ? warderThrottledEdgePeakAlpha
+          : throttledEdgePeakAlpha;
         if (slot.elapsedMs < SHIELD_SHATTER_RING_LIFE_MS) {
           const ringT = clamp01(slot.elapsedMs / SHIELD_SHATTER_RING_LIFE_MS);
           const ringFade = Math.pow(1 - ringT, 1.15);
-          const ringAlpha = throttledRingPeakAlpha * ringFade;
+          const ringAlpha = slotThrottledRingPeak * ringFade;
           if (ringAlpha > 0.004) {
             drawRingFast(
               g,
@@ -4293,7 +4345,7 @@ export class AshlingShieldShatterPool {
         if (shardFade <= 0.02) {
           continue;
         }
-        const softEdgeAlpha = throttledEdgePeakAlpha * shardFade;
+        const softEdgeAlpha = slotThrottledEdgePeak * shardFade;
         if (softEdgeAlpha <= 0.004) {
           continue;
         }
@@ -4329,6 +4381,8 @@ export class AshlingShieldShatterPool {
       }
 
       const edgeColor = isBrood ? broodEdgeColor : isWarder ? warderEdgeColor : aegisEdgeColor;
+      const slotRingPeakAlpha = isWarder ? warderRingPeakAlpha : ringPeakAlpha;
+      const slotEdgePeakAlpha = isWarder ? warderEdgePeakAlpha : edgePeakAlpha;
       const darkPlateColor = isBrood
         ? CINDER_BROOD_SHIELD_BACK_HEX
         : isWarder
@@ -4340,14 +4394,19 @@ export class AshlingShieldShatterPool {
           ? SHIELD_SHATTER_WARDER_MID_PLATE_HEX
           : SHIELD_SHATTER_MID_STEEL_COLOR;
 
-      // 1. Crisp shield-shatter impact ring (<= 240ms) with bright-only Pass-1 0x0d1015 dark contour backing
+      // 1a. [R84-F5] Pass-0 (bright-only): 0x0d1015 dark contour backing behind shield-shatter impact ring (<= 240ms)
+      let ringAlpha = 0;
+      let ringWidth = 0;
+      let ringBackAlpha = 0;
+      let ringBackStyled = false;
       if (slot.elapsedMs < SHIELD_SHATTER_RING_LIFE_MS) {
         const ringT = clamp01(slot.elapsedMs / SHIELD_SHATTER_RING_LIFE_MS);
         const ringFade = Math.pow(1 - ringT, 1.15);
-        const ringAlpha = ringPeakAlpha * ringFade;
+        ringAlpha = slotRingPeakAlpha * ringFade;
         if (ringAlpha > 0.02) {
-          const ringWidth = 2.6 - 0.8 * ringT;
-          drawRingFast(
+          ringWidth = 2.6 - 0.8 * ringT;
+          ringBackAlpha = 0.86 * ringFade;
+          ringBackStyled = drawRingFast(
             g,
             slot.x,
             slot.y + slot.radius * 0.1,
@@ -4355,62 +4414,74 @@ export class AshlingShieldShatterPool {
             SHATTER_RING_UNIT_16,
             ringWidth + 2.2,
             0x0d1015,
-            0.86 * ringFade,
-            clipBounds,
-          );
-          drawRingFast(
-            g,
-            slot.x,
-            slot.y + slot.radius * 0.1,
-            slot.ringRadius,
-            SHATTER_RING_UNIT_16,
-            ringWidth,
-            edgeColor,
-            ringAlpha,
+            ringBackAlpha,
             clipBounds,
           );
         }
       }
 
-      // 2. Four flying carapace/barricade plate fragments, batched by color pass
-      //    (4 fillStyle switches per burst instead of 16, preserving exact painter's order:
-      //     Pass-0 0x0d1015 dark contour covering +1.9px outer bevel -> Pass-1 dark plate -> Pass-2 mid plate -> Pass-3 bright bevel)
-      if (shardFade <= 0.02) {
-        continue;
-      }
-      const steelAlpha = 0.92 * shardFade;
-      const edgeAlpha = edgePeakAlpha * shardFade;
-      const shardBackAlpha = clamp01(Math.min(0.86, edgeAlpha * 1.15));
+      // 1b. [R84-F5] Pass-0 (bright-only): 4 flying shards' trig cache & 0x0d1015 dark contour backing quads,
+      //     emitted strictly BEFORE foreground shatter ring & shard plates (aligned with AshlingAuraCollapsePool.draw)
+      const shardsVisible = shardFade > 0.02;
+      let steelAlpha = 0;
+      let edgeAlpha = 0;
+      if (shardsVisible) {
+        steelAlpha = 0.92 * shardFade;
+        edgeAlpha = slotEdgePeakAlpha * shardFade;
+        const shardBackAlpha = clamp01(Math.min(0.86, edgeAlpha * 1.15));
 
-      for (let s = 0; s < SHIELD_SHATTER_SHARD_COUNT; s += 1) {
-        const shard = slot.shards[s]!;
-        SHARD_TRIG_SCRATCH[s * 2] = Math.cos(shard.angle);
-        SHARD_TRIG_SCRATCH[s * 2 + 1] = Math.sin(shard.angle);
+        for (let s = 0; s < SHIELD_SHATTER_SHARD_COUNT; s += 1) {
+          const shard = slot.shards[s]!;
+          SHARD_TRIG_SCRATCH[s * 2] = Math.cos(shard.angle);
+          SHARD_TRIG_SCRATCH[s * 2 + 1] = Math.sin(shard.angle);
+        }
+
+        if (!ringBackStyled || Math.abs(ringBackAlpha - shardBackAlpha) > 1e-9) {
+          g.fillStyle(0x0d1015, shardBackAlpha);
+        }
+        for (let s = 0; s < SHIELD_SHATTER_SHARD_COUNT; s += 1) {
+          const shard = slot.shards[s]!;
+          const cos = SHARD_TRIG_SCRATCH[s * 2]!;
+          const sin = SHARD_TRIG_SCRATCH[s * 2 + 1]!;
+          const tx = -sin;
+          const ty = cos;
+          const bhl = shard.halfLen + 1.2;
+          const bInner = -(shard.halfThick + 1.0);
+          const bOuter = shard.halfThick + 3.1;
+          fillQuadFast(
+            g,
+            shard.x - tx * bhl + cos * bInner,
+            shard.y - ty * bhl + sin * bInner,
+            shard.x + tx * bhl + cos * bInner,
+            shard.y + ty * bhl + sin * bInner,
+            shard.x + tx * bhl + cos * bOuter,
+            shard.y + ty * bhl + sin * bOuter,
+            shard.x - tx * bhl + cos * bOuter,
+            shard.y - ty * bhl + sin * bOuter,
+            clipBounds,
+          );
+        }
       }
 
-      // Pass 0 (bright-only): all 4 dark 0x0d1015 contour backing quads covering both plate & +1.9px outer bevel strip
-      g.fillStyle(0x0d1015, shardBackAlpha);
-      for (let s = 0; s < SHIELD_SHATTER_SHARD_COUNT; s += 1) {
-        const shard = slot.shards[s]!;
-        const cos = SHARD_TRIG_SCRATCH[s * 2]!;
-        const sin = SHARD_TRIG_SCRATCH[s * 2 + 1]!;
-        const tx = -sin;
-        const ty = cos;
-        const bhl = shard.halfLen + 1.2;
-        const bInner = -(shard.halfThick + 1.0);
-        const bOuter = shard.halfThick + 3.1;
-        fillQuadFast(
+      // 2. Pass-1 foreground: crisp shield-shatter impact ring (drawn strictly AFTER all 0x0d1015 dark backings)
+      if (ringAlpha > 0.02) {
+        drawRingFast(
           g,
-          shard.x - tx * bhl + cos * bInner,
-          shard.y - ty * bhl + sin * bInner,
-          shard.x + tx * bhl + cos * bInner,
-          shard.y + ty * bhl + sin * bInner,
-          shard.x + tx * bhl + cos * bOuter,
-          shard.y + ty * bhl + sin * bOuter,
-          shard.x - tx * bhl + cos * bOuter,
-          shard.y - ty * bhl + sin * bOuter,
+          slot.x,
+          slot.y + slot.radius * 0.1,
+          slot.ringRadius,
+          SHATTER_RING_UNIT_16,
+          ringWidth,
+          edgeColor,
+          ringAlpha,
           clipBounds,
         );
+      }
+
+      // 3. Four flying carapace/barricade plate fragments, batched by color pass
+      //    (Pass-1 dark plate -> Pass-2 mid plate -> Pass-3 bright bevel; Pass-0 dark contour emitted in 1b above)
+      if (!shardsVisible) {
+        continue;
       }
 
       // Pass 1: all 4 dark outer backing plates
@@ -4614,6 +4685,8 @@ export function drawAshWarderBulwarkField(
   }
 
   const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
+  const qWarderFlash = quantizeAshWarderFlash(effFlash);
+  const qDiscFlash = quantizeAshWarderLowAlphaFlash(effFlash);
   const timeSec = Number.isFinite(visualTimeMs) ? visualTimeMs * 0.001 : 0;
   const pulse01 =
     effFlash > 0 ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * ASH_WARDER_AURA_PULSE_HZ) : 0;
@@ -4653,11 +4726,11 @@ export function drawAshWarderBulwarkField(
     );
   }
 
-  // 1b. 24-seg soft teal ground disc (strictly capped <= 0.14)
+  // 1b. 24-seg soft teal ground disc (strictly capped <= 0.14; 4-step macro-quantized for 0 float/8-bit inversions)
   const discColor =
-    effFlash > 0 ? lerpColorHex(0x2ea89a, ASH_WARDER_FLASH_TEAL_HEX, effFlash) : 0x2ea89a;
+    qDiscFlash > 0 ? lerpColorHex(0x2ea89a, ASH_WARDER_FLASH_TEAL_HEX, qDiscFlash) : 0x2ea89a;
   const discAlpha = clamp(
-    0.06 + (0.04 + 0.04 * pulse01) * effFlash,
+    0.06 + (0.04 + 0.04 * pulse01) * qDiscFlash,
     0,
     ASH_WARDER_AURA_MAX_FILL_ALPHA,
   );
@@ -4671,10 +4744,10 @@ export function drawAshWarderBulwarkField(
 
   // 2. Thin 1.5px 16-seg outer containment ring (steady alpha >= 0.94 => CR >= 3.24:1 float & 8-bit over #bc8025, 32 tris)
   const ringColor =
-    effFlash > 0
-      ? lerpColorHex(ASH_WARDER_STEADY_TEAL_HEX, ASH_WARDER_FLASH_TEAL_HEX, effFlash)
+    qWarderFlash > 0
+      ? lerpColorHex(ASH_WARDER_STEADY_TEAL_HEX, ASH_WARDER_FLASH_TEAL_HEX, qWarderFlash)
       : ASH_WARDER_STEADY_TEAL_HEX;
-  const ringAlpha = clamp(0.94 + (0.03 + 0.03 * pulse01) * effFlash, 0, 1);
+  const ringAlpha = clamp(0.94 + (0.03 + 0.03 * pulse01) * qWarderFlash, 0, 1);
   const outerRingStyled = drawRingFast(
     g,
     cx,
@@ -4688,7 +4761,7 @@ export function drawAshWarderBulwarkField(
   );
 
   // 3. Bold 2.4px 6-sided inscribed hex lattice (12 tris, steady alpha >= 0.95 => CR >= 3.28:1 over #bc8025)
-  const hexAlpha = clamp(0.95 + (0.025 + 0.025 * pulse01) * effFlash, 0, 1);
+  const hexAlpha = clamp(0.95 + (0.025 + 0.025 * pulse01) * qWarderFlash, 0, 1);
   const hexSkipStyle = outerRingStyled && hexAlpha === ringAlpha;
   const hexRingStyled = drawRingFast(
     g,
@@ -4778,15 +4851,16 @@ export function drawAshWarderDetailOverlay(
   const safeStride = Number.isFinite(stride) ? stride : 0;
   const wingSway = clamp(safeStride * 0.14, -r * 0.08, r * 0.08);
   const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
+  const qWarderFlash = quantizeAshWarderFlash(effFlash);
   const timeSec = Number.isFinite(visualTimeMs) ? visualTimeMs * 0.001 : 0;
   const pulse01 =
     effFlash > 0 ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * ASH_WARDER_AURA_PULSE_HZ) : 0;
 
   const wingTealColor =
-    effFlash > 0
-      ? lerpColorHex(ASH_WARDER_STEADY_TEAL_HEX, ASH_WARDER_FLASH_TEAL_HEX, effFlash)
+    qWarderFlash > 0
+      ? lerpColorHex(ASH_WARDER_STEADY_TEAL_HEX, ASH_WARDER_FLASH_TEAL_HEX, qWarderFlash)
       : ASH_WARDER_STEADY_TEAL_HEX;
-  const wingTealAlpha = clamp(0.94 + 0.06 * effFlash, 0, 1);
+  const wingTealAlpha = clamp(0.94 + 0.06 * qWarderFlash, 0, 1);
   const crystalColor =
     effFlash > 0
       ? lerpColorHex(ASH_WARDER_STEADY_CREST_HEX, ASH_WARDER_FLASH_CREST_HEX, effFlash)
@@ -5020,8 +5094,9 @@ export function drawAshWarderDetailOverlay(
   );
 
   // 5. Clipped twin teal ocular visors (4 clipped rects / 0 tris; WCAG >= 3.0:1 vs hull & asphalt)
-  const visorOuterColor = effFlash > 0 ? lerpColorHex(0x67ccc0, 0x5eead4, effFlash) : 0x67ccc0;
-  const visorOuterAlpha = clamp(0.9 + 0.1 * effFlash, 0, 1);
+  const visorOuterColor =
+    qWarderFlash > 0 ? lerpColorHex(0x67ccc0, 0x5eead4, qWarderFlash) : 0x67ccc0;
+  const visorOuterAlpha = clamp(0.9 + 0.1 * qWarderFlash, 0, 1);
   const visorInnerColor =
     effFlash > 0 ? lerpColorHex(0x9be3da, ASH_WARDER_FLASH_CREST_HEX, effFlash) : 0x9be3da;
   const visorInnerAlpha = clamp(0.92 + 0.08 * effFlash, 0, 1);
@@ -5195,15 +5270,16 @@ export class AshlingAuraCollapsePool {
     }
 
     const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
+    const qWarderFlash = quantizeAshWarderFlash(effFlash);
     const brightRingColor =
-      effFlash > 0
-        ? lerpColorHex(ASH_WARDER_STEADY_TEAL_HEX, ASH_WARDER_FLASH_TEAL_HEX, effFlash)
+      qWarderFlash > 0
+        ? lerpColorHex(ASH_WARDER_STEADY_TEAL_HEX, ASH_WARDER_FLASH_TEAL_HEX, qWarderFlash)
         : ASH_WARDER_STEADY_TEAL_HEX;
     const brightShardColor =
       effFlash > 0
         ? lerpColorHex(ASH_WARDER_STEADY_CREST_HEX, ASH_WARDER_FLASH_CREST_HEX, effFlash)
         : ASH_WARDER_STEADY_CREST_HEX;
-    const brightRingPeakAlpha = 0.88 + 0.08 * effFlash;
+    const brightRingPeakAlpha = 0.88 + 0.08 * qWarderFlash;
     const brightShardPeakAlpha = 0.8 + 0.16 * effFlash;
 
     const throttledRingColor =
