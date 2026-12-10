@@ -37193,7 +37193,7 @@ export class AshtideScene extends Phaser.Scene {
       ) {
         this.onboardingStepTagLabel.setPosition(badgeCenterX, bannerCenterY);
       }
-      this.setTextIfChanged(this.onboardingStepTagLabel, showingConfirm ? '✓' : view.stepTag);
+      this.setTextIfChanged(this.onboardingStepTagLabel, showingConfirm ? '完成' : view.stepTag);
       this.onboardingStepTagLabel.setAlpha(bannerOpacity);
       this.onboardingStepTagLabel.setVisible(true);
 
