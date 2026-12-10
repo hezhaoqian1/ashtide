@@ -2401,6 +2401,14 @@ export function hasActivePainShackle(state: SimState): boolean {
   return false;
 }
 
+function decrementExpansionTickCounter(raw: number | undefined, maxTicks = 60 * TICK_RATE): number {
+  if (raw === undefined || raw === 0 || Number.isNaN(raw) || raw <= 0) {
+    return 0;
+  }
+  const clamped = raw === Number.POSITIVE_INFINITY || raw > maxTicks ? maxTicks : Math.trunc(raw);
+  return Math.max(0, clamped - 1);
+}
+
 /**
  * Unconditionally ticks expansion cooldowns and asher debuff timers at start of tick.
  * Ensures #21 gearshiftCooldownTicks, #23 quenchCooldownTicks, and #50 bulwarkCooldownTicks
@@ -2419,16 +2427,17 @@ export function stepExpansionTickTimers(state: SimState): void {
   if (em.hasScorchFuelAir === true && (em.fuelAirDetonationsThisTick ?? 0) !== 0) {
     em.fuelAirDetonationsThisTick = 0;
   }
-  if (em.hasGearshiftSurge === true && (em.gearshiftCooldownTicks ?? 0) > 0) {
-    em.gearshiftCooldownTicks = Math.max(0, Math.trunc(em.gearshiftCooldownTicks) - 1);
+  if (em.hasGearshiftSurge === true && em.gearshiftCooldownTicks !== undefined && em.gearshiftCooldownTicks !== 0) {
+    em.gearshiftCooldownTicks = decrementExpansionTickCounter(em.gearshiftCooldownTicks);
   }
-  if (em.hasQuenchDischarge === true && (em.quenchCooldownTicks ?? 0) > 0) {
-    em.quenchCooldownTicks = Math.max(0, Math.trunc(em.quenchCooldownTicks) - 1);
+  if (em.hasQuenchDischarge === true && em.quenchCooldownTicks !== undefined && em.quenchCooldownTicks !== 0) {
+    em.quenchCooldownTicks = decrementExpansionTickCounter(em.quenchCooldownTicks);
   }
-  if (em.hasQuenchDischarge === true && (em.quenchRecoveryTicks ?? 0) > 0) {
-    const nextRecovery = Math.max(0, Math.trunc(em.quenchRecoveryTicks) - 1);
+  if (em.hasQuenchDischarge === true && em.quenchRecoveryTicks !== undefined && em.quenchRecoveryTicks !== 0) {
+    const wasActive = em.quenchRecoveryTicks > 0;
+    const nextRecovery = decrementExpansionTickCounter(em.quenchRecoveryTicks);
     em.quenchRecoveryTicks = nextRecovery;
-    if (nextRecovery === 0 && !state.turret.overheated && state.turret.fireCooldown > 0) {
+    if (wasActive && nextRecovery === 0 && !state.turret.overheated && state.turret.fireCooldown > 0) {
       const curTier = clampThrottleTier(state.turret.throttleTier);
       const baseTierMult = getThrottleTierSpec(curTier).fireRateMult;
       const prevMult = computeExpansionThrottleFireRateMult(state, curTier, baseTierMult, true);
@@ -2441,50 +2450,41 @@ export function stepExpansionTickTimers(state: SimState): void {
       }
     }
   }
-  if (em.hasBulwarkSlam === true && (em.bulwarkCooldownTicks ?? 0) > 0) {
-    em.bulwarkCooldownTicks = Math.max(0, Math.trunc(em.bulwarkCooldownTicks) - 1);
+  if (em.hasBulwarkSlam === true && em.bulwarkCooldownTicks !== undefined && em.bulwarkCooldownTicks !== 0) {
+    em.bulwarkCooldownTicks = decrementExpansionTickCounter(em.bulwarkCooldownTicks);
   }
-  if (em.hasArcConductor === true && (em.arcDischargeCooldownTicks ?? 0) > 0) {
-    em.arcDischargeCooldownTicks = Math.max(0, Math.trunc(em.arcDischargeCooldownTicks) - 1);
+  if (em.hasArcConductor === true && em.arcDischargeCooldownTicks !== undefined && em.arcDischargeCooldownTicks !== 0) {
+    em.arcDischargeCooldownTicks = decrementExpansionTickCounter(em.arcDischargeCooldownTicks);
   }
-  if (em.hasAegisDischarge === true && (em.aegisDischargeCooldownTicks ?? 0) > 0) {
-    em.aegisDischargeCooldownTicks = Math.max(
-      0,
-      Math.trunc(em.aegisDischargeCooldownTicks) - 1,
-    );
+  if (em.hasAegisDischarge === true && em.aegisDischargeCooldownTicks !== undefined && em.aegisDischargeCooldownTicks !== 0) {
+    em.aegisDischargeCooldownTicks = decrementExpansionTickCounter(em.aegisDischargeCooldownTicks);
   }
-  if (em.hasAegisDischarge === true && (em.aegisForgeCooldownTicks ?? 0) > 0) {
-    em.aegisForgeCooldownTicks = Math.max(
-      0,
-      Math.trunc(em.aegisForgeCooldownTicks) - 1,
-    );
+  if (em.hasAegisDischarge === true && em.aegisForgeCooldownTicks !== undefined && em.aegisForgeCooldownTicks !== 0) {
+    em.aegisForgeCooldownTicks = decrementExpansionTickCounter(em.aegisForgeCooldownTicks);
   }
-  if (em.hasAegisDischarge === true && (em.aegisEmpoweredRemainingTicks ?? 0) > 0) {
-    const nextEmpRem = Math.max(0, Math.trunc(em.aegisEmpoweredRemainingTicks) - 1);
+  if (em.hasAegisDischarge === true && em.aegisEmpoweredRemainingTicks !== undefined && em.aegisEmpoweredRemainingTicks !== 0) {
+    const nextEmpRem = decrementExpansionTickCounter(em.aegisEmpoweredRemainingTicks);
     em.aegisEmpoweredRemainingTicks = nextEmpRem;
     if (nextEmpRem <= 0) {
       em.aegisEmpoweredShotsLeft = 0;
     }
   }
-  if (em.hasArcPylon === true && (em.pylonGlobalRelayCooldownTicks ?? 0) > 0) {
-    em.pylonGlobalRelayCooldownTicks = Math.max(
-      0,
-      Math.trunc(em.pylonGlobalRelayCooldownTicks) - 1,
-    );
+  if (em.hasArcPylon === true && em.pylonGlobalRelayCooldownTicks !== undefined && em.pylonGlobalRelayCooldownTicks !== 0) {
+    em.pylonGlobalRelayCooldownTicks = decrementExpansionTickCounter(em.pylonGlobalRelayCooldownTicks);
   }
-  if (em.hasResonanceCrater === true && (em.resonanceCooldownTicks ?? 0) > 0) em.resonanceCooldownTicks = Math.max(0, Math.trunc(em.resonanceCooldownTicks) - 1);
-  if (em.hasCapacitorStrike === true && (em.capacitorCooldownTicks ?? 0) > 0) em.capacitorCooldownTicks = Math.max(0, Math.trunc(em.capacitorCooldownTicks) - 1);
-  if (em.hasClusterCinderlets === true && (em.cinderletCooldownTicks ?? 0) > 0) em.cinderletCooldownTicks = Math.max(0, Math.trunc(em.cinderletCooldownTicks!) - 1);
-  if (em.hasTrenchBaffle === true && (em.trenchSpikeCooldownTicks ?? 0) > 0) em.trenchSpikeCooldownTicks = Math.max(0, Math.trunc(em.trenchSpikeCooldownTicks!) - 1);
+  if (em.hasResonanceCrater === true && em.resonanceCooldownTicks !== undefined && em.resonanceCooldownTicks !== 0) em.resonanceCooldownTicks = decrementExpansionTickCounter(em.resonanceCooldownTicks);
+  if (em.hasCapacitorStrike === true && em.capacitorCooldownTicks !== undefined && em.capacitorCooldownTicks !== 0) em.capacitorCooldownTicks = decrementExpansionTickCounter(em.capacitorCooldownTicks);
+  if (em.hasClusterCinderlets === true && em.cinderletCooldownTicks !== undefined && em.cinderletCooldownTicks !== 0) em.cinderletCooldownTicks = decrementExpansionTickCounter(em.cinderletCooldownTicks);
+  if (em.hasTrenchBaffle === true && em.trenchSpikeCooldownTicks !== undefined && em.trenchSpikeCooldownTicks !== 0) em.trenchSpikeCooldownTicks = decrementExpansionTickCounter(em.trenchSpikeCooldownTicks);
   if (em.hasSlagContagion === true && (em.slagContagionTriggersThisTick ?? 0) !== 0) em.slagContagionTriggersThisTick = 0;
-  if (em.hasShredResonance === true && (em.shredResonanceCooldownTicks ?? 0) > 0) em.shredResonanceCooldownTicks = Math.max(0, Math.trunc(em.shredResonanceCooldownTicks!) - 1);
+  if (em.hasShredResonance === true && em.shredResonanceCooldownTicks !== undefined && em.shredResonanceCooldownTicks !== 0) em.shredResonanceCooldownTicks = decrementExpansionTickCounter(em.shredResonanceCooldownTicks);
 
   if (state.phase !== 'combat') {
     return;
   }
 
-  if (em.hasEmergencyBulkhead === true && (em.bulkheadInvulnTicksLeft ?? 0) > 0) {
-    em.bulkheadInvulnTicksLeft = Math.max(0, Math.trunc(em.bulkheadInvulnTicksLeft!) - 1);
+  if (em.hasEmergencyBulkhead === true && em.bulkheadInvulnTicksLeft !== undefined && em.bulkheadInvulnTicksLeft !== 0) {
+    em.bulkheadInvulnTicksLeft = decrementExpansionTickCounter(em.bulkheadInvulnTicksLeft);
   }
 
   if (em.hasResonanceCrater === true) {
@@ -7628,16 +7628,18 @@ export function tryRefundTerminalPierceExpansion(state: SimState, proj: Projecti
 function spawnClusterCinderlets(state: SimState, originX: number, originY: number, falloffMult = 1): void {
   const em = state.expansionMods;
   if (em === undefined || em.hasClusterCinderlets !== true) return;
-  const count = Math.max(1, Math.trunc(em.cinderletCount ?? CINDERLET_CFG.cinderletCount));
-  em.cinderletCooldownTicks = Math.max(1, Math.trunc(em.cinderletCooldownResetTicks ?? Math.round(CINDERLET_CFG.triggerCooldownSec * TICK_RATE)));
+  const count = Math.max(1, Math.trunc(sanitizeFinite(em.cinderletCount ?? CINDERLET_CFG.cinderletCount, CINDERLET_CFG.cinderletCount, 1, 20)));
+  const defaultCdTicks = Math.max(1, Math.round(CINDERLET_CFG.triggerCooldownSec * TICK_RATE));
+  em.cinderletCooldownTicks = Math.max(1, Math.trunc(sanitizeFinite(em.cinderletCooldownResetTicks ?? defaultCdTicks, defaultCdTicks, 1, 60 * TICK_RATE)));
   const scatterR = sanitizeFinite(em.cinderletScatterRadiusRoadUnits ?? CINDERLET_CFG.scatterRadiusRoadUnits, CINDERLET_CFG.scatterRadiusRoadUnits, 1, 10_000) * ROAD_TO_WORLD_SCALE;
   const blastR = sanitizeFinite(em.cinderletBlastRadiusRoadUnits ?? CINDERLET_CFG.blastRadiusRoadUnits, CINDERLET_CFG.blastRadiusRoadUnits, 1, 10_000) * ROAD_TO_WORLD_SCALE;
-  const fuseTicks = Math.max(1, Math.trunc(em.cinderletFuseTicks ?? Math.round(CINDERLET_CFG.fuseSec * TICK_RATE)));
+  const defaultFuseTicks = Math.max(1, Math.round(CINDERLET_CFG.fuseSec * TICK_RATE));
+  const fuseTicks = Math.max(1, Math.trunc(sanitizeFinite(em.cinderletFuseTicks ?? defaultFuseTicks, defaultFuseTicks, 1, 60 * TICK_RATE)));
   const flatDmg = sanitizeFinite(em.cinderletFlatDamage ?? CINDERLET_CFG.flatDamage, CINDERLET_CFG.flatDamage, 0, 1_000_000);
   const scale = sanitizeFinite(em.cinderletBaseDamageScale ?? CINDERLET_CFG.baseDamageScale, CINDERLET_CFG.baseDamageScale, 0, 100);
   const dmgCap = sanitizeFinite(em.cinderletDamageCap ?? CINDERLET_CFG.damageCap, CINDERLET_CFG.damageCap, 1, 1_000_000);
   const shred = clamp(sanitizeFinite(em.cinderletArmorShred ?? CINDERLET_CFG.armorShred, CINDERLET_CFG.armorShred, 0, 1), 0, 1);
-  const maxGlobal = Math.max(1, Math.trunc(em.cinderletMaxGlobal ?? CINDERLET_CFG.maxGlobalCinderlets));
+  const maxGlobal = Math.max(1, Math.trunc(sanitizeFinite(em.cinderletMaxGlobal ?? CINDERLET_CFG.maxGlobalCinderlets, CINDERLET_CFG.maxGlobalCinderlets, 1, 100)));
   const tuningMult = 1 + Math.max(0, sanitizeFinite(state.cardMods.tuningDamageBonus, 0, 0, 100));
   const safeFalloff = clamp(sanitizeFinite(falloffMult, 1, 0.05, 1), 0.05, 1);
   const mineDmg = round2(Math.min(dmgCap, flatDmg + getUninflatedVolleyBaseDamage(state) * scale) * safeFalloff * tuningMult);
@@ -7831,7 +7833,10 @@ export function updateSlagBleedCeaseStateExpansion(state: SimState, firedThisTic
   if (em === undefined || em.hasSlagBleedCooler !== true) return;
   if (state.turret.overheated || overheatedBeforeThrottle || firedThisTick || wantsFire || state.turret.fireCooldown > 1e-6) {
     em.slagBleedCeaseTicks = 0; em.slagBleedActive = false; em.slagBleedHeatRatio = 0; em.slagBleedCurrentDps = 0;
-  } else em.slagBleedCeaseTicks = Math.min(60_000, Math.trunc(em.slagBleedCeaseTicks ?? 0) + 1);
+  } else {
+    const prevCease = Math.max(0, Math.trunc(sanitizeFinite(em.slagBleedCeaseTicks ?? 0, 0, 0, 60_000)));
+    em.slagBleedCeaseTicks = Math.min(60_000, prevCease + 1);
+  }
 }
 
 function stepSlagBleedHeatBand(
@@ -8058,13 +8063,15 @@ function handleShredResonanceHit(
   if (!(shieldBefore > 0 || hardnessBefore >= minHardness - 1e-9)) return;
   const effShred = clamp(sanitizeFinite(hitOutcome?.effectiveArmorShred ?? (sanitizeFinite(state.cardMods.baseArmorShred, 0, 0, 1) + sanitizeFinite(state.cardMods.activeTideArmorShredBonus, 0, 0, 1)), 0, 0, 1), 0, 1);
   const shredPerArc = clamp(sanitizeFinite(em.shredResonanceShredPerArc ?? SHRED_RES_CFG.shredPerArc, SHRED_RES_CFG.shredPerArc, 0.01, 1), 0.01, 1);
-  const arcCount = Math.min(Math.max(1, Math.trunc(em.shredResonanceMaxArcs ?? SHRED_RES_CFG.maxArcs)), Math.floor((effShred + 1e-9) / shredPerArc));
+  const maxArcs = Math.max(1, Math.trunc(sanitizeFinite(em.shredResonanceMaxArcs ?? SHRED_RES_CFG.maxArcs, SHRED_RES_CFG.maxArcs, 1, 10)));
+  const arcCount = Math.min(maxArcs, Math.floor((effShred + 1e-9) / shredPerArc));
   if (arcCount <= 0) return;
   const radiusPx = sanitizeFinite(em.shredResonanceRadiusRoadUnits ?? SHRED_RES_CFG.arcRadiusRoadUnits, SHRED_RES_CFG.arcRadiusRoadUnits, 1, 10_000) * ROAD_TO_WORLD_SCALE;
   try {
     collectNearestAshersInRadius(state, originX, originY, radiusPx, arcCount, shredArcTargetsScratch, shredArcDistSqScratch, struckAsher.id);
     if (shredArcTargetsScratch.length === 0) return;
-    const cdTicks = Math.max(1, Math.trunc(em.shredResonanceCooldownResetTicks ?? Math.round(SHRED_RES_CFG.cooldownSec * TICK_RATE)));
+    const defaultCdTicks = Math.max(1, Math.round(SHRED_RES_CFG.cooldownSec * TICK_RATE));
+    const cdTicks = Math.max(1, Math.trunc(sanitizeFinite(em.shredResonanceCooldownResetTicks ?? defaultCdTicks, defaultCdTicks, 1, 60 * TICK_RATE)));
     em.shredResonanceCooldownTicks = cdTicks;
     const rawPreCrit = isCrit ? rawHitDamage / getEffectiveCritMultiplier(state) : rawHitDamage;
     const specDmg = getUninflatedTurretBaseDamage(state); const volleySpecDmg = getUninflatedVolleyBaseDamage(state);
@@ -8075,7 +8082,8 @@ function handleShredResonanceHit(
     const capMult = sanitizeFinite(em.shredResonanceMaxBaseCapMult ?? SHRED_RES_CFG.maxBaseDamageCapMult, SHRED_RES_CFG.maxBaseDamageCapMult, 0.1, 100);
     const tuningMult = 1 + Math.max(0, sanitizeFinite(state.cardMods.tuningDamageBonus, 0, 0, 100));
     const arcDmg = round2(Math.min(normalizedHit * arcRatio, volleySpecDmg > 0 ? volleySpecDmg * capMult * tuningMult : normalizedHit * arcRatio));
-    const debuffTicks = Math.max(1, Math.trunc(em.shredResonanceDebuffTicks ?? Math.round(SHRED_RES_CFG.debuffDurationSec * TICK_RATE)));
+    const defaultDebuffTicks = Math.max(1, Math.round(SHRED_RES_CFG.debuffDurationSec * TICK_RATE));
+    const debuffTicks = Math.max(1, Math.trunc(sanitizeFinite(em.shredResonanceDebuffTicks ?? defaultDebuffTicks, defaultDebuffTicks, 1, 120 * TICK_RATE)));
     const debuffRed = clamp(sanitizeFinite(em.shredResonanceMitigationReduction ?? SHRED_RES_CFG.shieldMitigationReduction, SHRED_RES_CFG.shieldMitigationReduction, 0, 1), 0, 1);
     for (let i = 0; i < shredArcTargetsScratch.length; i += 1) {
       const target = shredArcTargetsScratch[i]!;

@@ -183,6 +183,9 @@ export interface BossBenchmarkReport {
 }
 
 function clamp(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) {
+    return value === Number.POSITIVE_INFINITY ? max : min;
+  }
   if (value < min) {
     return min;
   }
@@ -932,8 +935,7 @@ function evaluateBotThermalState(state: SimState): BotThermalEval {
  * Applies a single-shot overheat guard so high heat-per-shot weapons land inside Redline
  * instead of jumping over 100% on a single trigger pull.
  */
-export function chooseBotThrottleTier(state: SimState): ThrottleTier {
-  const thermal = evaluateBotThermalState(state);
+function chooseBotThrottleTierFromThermal(thermal: BotThermalEval): ThrottleTier {
   const {
     maxHeat,
     heat,
@@ -989,17 +991,19 @@ export function chooseBotThrottleTier(state: SimState): ThrottleTier {
   return tier;
 }
 
-/**
- * Decides whether the bot should hold fire (`true`) or release the trigger (`false`)
- * to prevent self-overheat lockouts (R26-S2) and to cash in armed Manual Vent Barrier
- * shields from `survival-emergency-purge-shield` (R26-S3).
- */
-export function shouldBotHoldFire(state: SimState, tier: ThrottleTier): boolean {
+export function chooseBotThrottleTier(state: SimState): ThrottleTier {
+  return chooseBotThrottleTierFromThermal(evaluateBotThermalState(state));
+}
+
+function shouldBotHoldFireFromThermal(
+  state: SimState,
+  tier: ThrottleTier,
+  thermal: BotThermalEval,
+): boolean {
   if (state.turret.overheated) {
     return false;
   }
 
-  const thermal = evaluateBotThermalState(state);
   const {
     maxHeat,
     heat,
@@ -1065,6 +1069,18 @@ export function shouldBotHoldFire(state: SimState, tier: ThrottleTier): boolean 
   return true;
 }
 
+/**
+ * Decides whether the bot should hold fire (`true`) or release the trigger (`false`)
+ * to prevent self-overheat lockouts (R26-S2) and to cash in armed Manual Vent Barrier
+ * shields from `survival-emergency-purge-shield` (R26-S3).
+ */
+export function shouldBotHoldFire(state: SimState, tier: ThrottleTier): boolean {
+  if (state.turret.overheated) {
+    return false;
+  }
+  return shouldBotHoldFireFromThermal(state, tier, evaluateBotThermalState(state));
+}
+
 export function chooseBotInput(state: SimState): SimInput {
   const target = selectBotTarget(state);
 
@@ -1077,16 +1093,22 @@ export function chooseBotInput(state: SimState): SimInput {
     };
   }
 
-  const throttleTier = chooseBotThrottleTier(state);
-  const holdFire = shouldBotHoldFire(state, throttleTier);
+  const thermal = evaluateBotThermalState(state);
+  const throttleTier = chooseBotThrottleTierFromThermal(thermal);
+  const holdFire = shouldBotHoldFireFromThermal(state, throttleTier, thermal);
 
-  let aimX = target.x;
-  let aimY = target.y;
+  let aimX = Number.isFinite(target.x) ? target.x : TURRET_X;
+  let aimY = Number.isFinite(target.y) ? target.y : IDLE_AIM_Y;
   if (state.turret.spec.delivery === 'delayed_mortar') {
-    const fuseSec = state.turret.spec.fuseSec ?? 0.5;
+    const rawFuse = state.turret.spec.fuseSec;
+    const fuseSec = rawFuse !== undefined && Number.isFinite(rawFuse) && rawFuse >= 0 ? rawFuse : 0.5;
     const maxMortarY = Math.max(TOP_ENGAGE_Y, state.world.defenseLineY - MORTAR_WALL_MARGIN);
-    aimX = clamp(target.x + target.vx * fuseSec, state.world.roadLeft, state.world.roadRight);
-    aimY = clamp(target.y + target.vy * fuseSec, TOP_ENGAGE_Y, maxMortarY);
+    const vx = Number.isFinite(target.vx) ? target.vx : 0;
+    const vy = Number.isFinite(target.vy) ? target.vy : 0;
+    const leadX = aimX + vx * fuseSec;
+    const leadY = aimY + vy * fuseSec;
+    aimX = clamp(Number.isFinite(leadX) ? leadX : aimX, state.world.roadLeft, state.world.roadRight);
+    aimY = clamp(Number.isFinite(leadY) ? leadY : aimY, TOP_ENGAGE_Y, maxMortarY);
   }
 
   return {

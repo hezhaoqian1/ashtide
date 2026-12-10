@@ -6908,6 +6908,34 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
       ) {
         errors.push(`${ctx}: steadyAccentHex must be an integer in [0, 0xffffff]`);
       }
+      if (
+        affix.hpFloorAtBaseScale !== undefined &&
+        (!isFiniteNum(affix.hpFloorAtBaseScale) ||
+          affix.hpFloorAtBaseScale <= 0 ||
+          affix.hpFloorAtBaseScale > 500)
+      ) {
+        errors.push(
+          `${ctx}: hpFloorAtBaseScale (${String(affix.hpFloorAtBaseScale)}) must be in (0, 500]`,
+        );
+      }
+      if (
+        affix.sigilAccentHex !== undefined &&
+        (!isFiniteNum(affix.sigilAccentHex) ||
+          !Number.isInteger(affix.sigilAccentHex) ||
+          affix.sigilAccentHex < 0 ||
+          affix.sigilAccentHex > 0xffffff)
+      ) {
+        errors.push(`${ctx}: sigilAccentHex must be an integer in [0, 0xffffff]`);
+      }
+      if (
+        affix.sigilSteadyAccentHex !== undefined &&
+        (!isFiniteNum(affix.sigilSteadyAccentHex) ||
+          !Number.isInteger(affix.sigilSteadyAccentHex) ||
+          affix.sigilSteadyAccentHex < 0 ||
+          affix.sigilSteadyAccentHex > 0xffffff)
+      ) {
+        errors.push(`${ctx}: sigilSteadyAccentHex must be an integer in [0, 0xffffff]`);
+      }
     }
   }
 

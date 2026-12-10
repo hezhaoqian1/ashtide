@@ -742,4 +742,58 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     expect(infSpikeSim.expansionMods!.trenchSpikeCooldownTicks).toBeGreaterThanOrEqual(1);
     expect(infSpikeSim.expansionMods!.trenchSpikeCooldownTicks).toBeLessThanOrEqual(3600);
   });
+
+  it('[NEW-AUD-3] sanitizes #39 cinderlet params (NaN/Infinity cooldown, count, fuse, maxGlobal) and stepExpansionTickTimers active counters', () => {
+    // 1. #39 cinderletCooldownResetTicks = NaN (plus NaN fuse/maxGlobal) must fall back to canonical finite defaults
+    const nanCindSim = makeSim(39021, { damage: 40, critChance: 1.0, critMultiplier: 1.8, knockback: 0 }, 5);
+    expect(applyUpgradeCard(nanCindSim, 'ballistics-cluster-cinderlets')).toBe(true);
+    nanCindSim.expansionMods!.cinderletCooldownResetTicks = Number.NaN;
+    nanCindSim.expansionMods!.cinderletFuseTicks = Number.NaN;
+    nanCindSim.expansionMods!.cinderletMaxGlobal = Number.NaN;
+    nanCindSim.ashers.push(makeAsher({ id: 921, x: TURRET_X, y: 760, hp: 5000, maxHp: 5000 }));
+    fireOnce(nanCindSim, TURRET_X, 760, 4);
+    expect(nanCindSim.cinderlets?.length).toBe(3);
+    expect(Number.isFinite(nanCindSim.expansionMods!.cinderletCooldownTicks)).toBe(true);
+    expect(nanCindSim.expansionMods!.cinderletCooldownTicks).toBeGreaterThanOrEqual(1);
+    expect(nanCindSim.expansionMods!.cinderletCooldownTicks).toBeLessThanOrEqual(24);
+    for (const c of nanCindSim.cinderlets!) {
+      expect(Number.isFinite(c.fuseTicksLeft)).toBe(true);
+      expect(c.fuseTicksLeft).toBeGreaterThanOrEqual(1);
+      expect(c.fuseTicksLeft).toBeLessThanOrEqual(33);
+    }
+
+    // 2. #39 cinderletCount = Infinity + Infinity cooldown/fuse/maxGlobal must NEVER hang/OOM or permanently lock out
+    const infCindSim = makeSim(39022, { damage: 40, critChance: 1.0, critMultiplier: 1.8, knockback: 0 }, 5);
+    expect(applyUpgradeCard(infCindSim, 'ballistics-cluster-cinderlets')).toBe(true);
+    infCindSim.expansionMods!.cinderletCount = Number.POSITIVE_INFINITY;
+    infCindSim.expansionMods!.cinderletCooldownResetTicks = Number.POSITIVE_INFINITY;
+    infCindSim.expansionMods!.cinderletFuseTicks = Number.POSITIVE_INFINITY;
+    infCindSim.expansionMods!.cinderletMaxGlobal = Number.POSITIVE_INFINITY;
+    infCindSim.ashers.push(makeAsher({ id: 922, x: TURRET_X, y: 760, hp: 5000, maxHp: 5000 }));
+    fireOnce(infCindSim, TURRET_X, 760, 4);
+    expect(infCindSim.cinderlets?.length).toBe(3);
+    expect(Number.isFinite(infCindSim.expansionMods!.cinderletCooldownTicks)).toBe(true);
+    expect(infCindSim.expansionMods!.cinderletCooldownTicks).toBeGreaterThanOrEqual(1);
+    expect(infCindSim.expansionMods!.cinderletCooldownTicks).toBeLessThanOrEqual(3600);
+    for (const c of infCindSim.cinderlets!) {
+      expect(Number.isFinite(c.fuseTicksLeft)).toBe(true);
+      expect(c.fuseTicksLeft).toBeGreaterThanOrEqual(1);
+      expect(c.fuseTicksLeft).toBeLessThanOrEqual(3600);
+    }
+
+    // 3. stepExpansionTickTimers sanitizes NaN -> 0 and clamps Infinity -> finite countdown on active #39/#52 cooldown counters
+    const timerSim = makeSim(39023, { damage: 10 }, 5);
+    expect(applyUpgradeCard(timerSim, 'ballistics-cluster-cinderlets')).toBe(true);
+    expect(applyUpgradeCard(timerSim, 'survival-trench-baffle')).toBe(true);
+    timerSim.expansionMods!.cinderletCooldownTicks = Number.NaN;
+    timerSim.expansionMods!.trenchSpikeCooldownTicks = Number.POSITIVE_INFINITY;
+    stepSim(timerSim, { aimX: TURRET_X, aimY: 300, holdFire: false, throttleTier: 1 });
+    expect(timerSim.expansionMods!.cinderletCooldownTicks).toBe(0);
+    const spikeAfter1 = timerSim.expansionMods!.trenchSpikeCooldownTicks!;
+    expect(Number.isFinite(spikeAfter1)).toBe(true);
+    expect(spikeAfter1).toBeGreaterThanOrEqual(1);
+    expect(spikeAfter1).toBeLessThan(3600);
+    stepSim(timerSim, { aimX: TURRET_X, aimY: 300, holdFire: false, throttleTier: 1 });
+    expect(timerSim.expansionMods!.trenchSpikeCooldownTicks).toBe(spikeAfter1 - 1);
+  });
 });

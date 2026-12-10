@@ -361,6 +361,7 @@ import {
   computeHeatFlareVentCoolAmount,
   computeScorchHexerChargeRatio,
   computeShieldTetherReduction,
+  computeSurvivalFireRateMult,
   createSimState,
   createStressSimState,
   getActiveTidebringerRuleOverride,
@@ -37134,9 +37135,6 @@ export class AshtideScene extends Phaser.Scene {
       safeMaxHp > 0 ? clamp(((safeMaxHp - safeHp) / safeMaxHp) * 10, 0, 10) : 0;
     const tuningFireRateMult =
       1 + (Number.isFinite(cm.tuningFireRateBonus) ? clamp(cm.tuningFireRateBonus, 0, 100) : 0);
-    const missingFrBonus = Number.isFinite(cm.missingHpFireRatePer10Pct)
-      ? clamp(cm.missingHpFireRatePer10Pct, 0, 100)
-      : 0;
     const missingHeatBonus = Number.isFinite(cm.missingHpHeatPer10Pct)
       ? clamp(cm.missingHpHeatPer10Pct, 0, 100)
       : 0;
@@ -37158,7 +37156,7 @@ export class AshtideScene extends Phaser.Scene {
       baseFireRate *
         tierFireRateMult *
         tuningFireRateMult *
-        (1 + missingTenPct * missingFrBonus) *
+        computeSurvivalFireRateMult(this.sim, missingTenPct) *
         cryoFireRateMult,
       0.01,
       1_000,
@@ -37382,10 +37380,6 @@ export class AshtideScene extends Phaser.Scene {
         (cm && Number.isFinite(cm.tuningFireRateBonus)
           ? clamp(cm.tuningFireRateBonus, 0, 100)
           : 0);
-      const missingFrBonus =
-        cm && Number.isFinite(cm.missingHpFireRatePer10Pct)
-          ? clamp(cm.missingHpFireRatePer10Pct, 0, 100)
-          : 0;
       const tierFireRateMult = computeExpansionThrottleFireRateMult(
         this.sim,
         turret.throttleTier,
@@ -37399,7 +37393,7 @@ export class AshtideScene extends Phaser.Scene {
         baseFireRate *
           tierFireRateMult *
           tuningFireRateMult *
-          (1 + missingTenPct * missingFrBonus) *
+          computeSurvivalFireRateMult(this.sim, missingTenPct) *
           cryoFireRateMult,
         0.01,
         1_000,

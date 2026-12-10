@@ -1024,4 +1024,69 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     expect(nanAsher.hp).toBe(500);
     expect(finiteAsher.hp).toBeLessThan(500);
   });
+
+  it('[NEW-AUD-2 + NEW-AUD-3] recovers #25 slagBleedCeaseTicks from NaN, sanitizes #46 shred resonance params, and bounds #53/#46 active tick timers', () => {
+    // 1. [NEW-AUD-2] #25 slagBleedCeaseTicks = NaN must recover finitely and resume passive cooling (never permanent cooling lockout)
+    const bleedSim = makeSim(360301, { coolRate: 24, heatPerShot: 10, fireRate: 2 }, 5);
+    expect(applyUpgradeCard(bleedSim, 'chassis-slag-bleed-cooler')).toBe(true);
+    bleedSim.expansionMods!.slagBleedCeaseTicks = Number.NaN;
+    bleedSim.turret.heat = 40;
+    bleedSim.turret.fireCooldown = 0;
+    for (let t = 0; t < 20; t += 1) {
+      stepSim(bleedSim, { aimX: TURRET_X, aimY: 100, holdFire: false });
+    }
+    expect(Number.isFinite(bleedSim.expansionMods!.slagBleedCeaseTicks)).toBe(true);
+    expect(bleedSim.expansionMods!.slagBleedCeaseTicks).toBe(20);
+    expect(bleedSim.turret.heat, '#25 turret must recover from NaN slagBleedCeaseTicks and cool below 40').toBeLessThan(40);
+
+    // 2. [NEW-AUD-3] #46 shredResonanceCooldownResetTicks = NaN (plus NaN maxArcs/debuffTicks) must fall back to canonical finite values
+    const shredNan = makeSim(360302, { damage: 40, heatPerShot: 0, fireRate: 5 }, 5, 5000, 0.6);
+    expect(applyUpgradeCard(shredNan, 'ballistics-shred-resonance')).toBe(true);
+    shredNan.expansionMods!.shredResonanceCooldownResetTicks = Number.NaN;
+    shredNan.expansionMods!.shredResonanceMaxArcs = Number.NaN;
+    shredNan.expansionMods!.shredResonanceDebuffTicks = Number.NaN;
+    const primaryArmored = makeAsher({ id: 790, x: TURRET_X, y: 740, hp: 500, maxHp: 500, hardness: 0.6 });
+    const neighbor1 = makeAsher({ id: 791, x: TURRET_X + 35, y: 740, hp: 500, maxHp: 500, shield: 100, maxShield: 100 });
+    const neighbor2 = makeAsher({ id: 792, x: TURRET_X - 35, y: 740, hp: 500, maxHp: 500, shield: 100, maxShield: 100 });
+    shredNan.ashers.push(primaryArmored, neighbor1, neighbor2);
+    shredNan.turret.fireCooldown = 0;
+    const shredArcs: ArcChainEvent[] = [];
+    for (let t = 0; t < 20; t += 1) {
+      const evs = stepSim(shredNan, { aimX: TURRET_X, aimY: 740, holdFire: t === 0, throttleTier: 1 });
+      for (const e of evs) {
+        if (e.type === 'arc_chain' && e.arcSource === 'shred_resonance') shredArcs.push(e);
+      }
+      if (shredArcs.length > 0) break;
+    }
+    expect(shredArcs.length).toBe(2);
+    expect(Number.isFinite(shredArcs[0]!.damage)).toBe(true);
+    expect(shredArcs[0]!.damage).toBeGreaterThan(0);
+    expect(shredNan.expansionMods!.shredResonanceCooldownTicks).toBe(9);
+    expect(neighbor1.shredResonanceTicksLeft).toBe(180);
+
+    // 3. [NEW-AUD-3] #53 bulkheadInvulnTicksLeft = Infinity & #46 shredResonanceCooldownTicks = NaN/Infinity in stepExpansionTickTimers
+    const bhTimerSim = makeSim(360303, { heatPerShot: 0 }, 5, 200);
+    expect(applyUpgradeCard(bhTimerSim, 'survival-emergency-bulkhead')).toBe(true);
+    expect(applyUpgradeCard(bhTimerSim, 'ballistics-shred-resonance')).toBe(true);
+    bhTimerSim.expansionMods!.bulkheadInvulnTicksLeft = Number.POSITIVE_INFINITY;
+    bhTimerSim.expansionMods!.shredResonanceCooldownTicks = Number.NaN;
+    stepSim(bhTimerSim, { aimX: TURRET_X, aimY: 100, holdFire: false });
+    const bhAfter1 = bhTimerSim.expansionMods!.bulkheadInvulnTicksLeft!;
+    expect(Number.isFinite(bhAfter1), '#53 Infinity bulkheadInvulnTicksLeft must clamp to finite upper bound (never god-mode)').toBe(true);
+    expect(bhAfter1).toBeGreaterThanOrEqual(1);
+    expect(bhAfter1).toBeLessThan(3600);
+    expect(bhTimerSim.expansionMods!.shredResonanceCooldownTicks).toBe(0);
+    stepSim(bhTimerSim, { aimX: TURRET_X, aimY: 100, holdFire: false });
+    expect(bhTimerSim.expansionMods!.bulkheadInvulnTicksLeft).toBe(bhAfter1 - 1);
+
+    // Also verify NaN bulkheadInvulnTicksLeft -> 0 and Infinity shredResonanceCooldownTicks -> finite countdown
+    bhTimerSim.expansionMods!.bulkheadInvulnTicksLeft = Number.NaN;
+    bhTimerSim.expansionMods!.shredResonanceCooldownTicks = Number.POSITIVE_INFINITY;
+    stepSim(bhTimerSim, { aimX: TURRET_X, aimY: 100, holdFire: false });
+    expect(bhTimerSim.expansionMods!.bulkheadInvulnTicksLeft).toBe(0);
+    const shredAfter1 = bhTimerSim.expansionMods!.shredResonanceCooldownTicks!;
+    expect(Number.isFinite(shredAfter1)).toBe(true);
+    expect(shredAfter1).toBeGreaterThanOrEqual(1);
+    expect(shredAfter1).toBeLessThan(3600);
+  });
 });

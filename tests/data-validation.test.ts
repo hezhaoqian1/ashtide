@@ -8877,4 +8877,49 @@ describe('Ashtide game data validation', () => {
       'BATCH3B_EXPANSION_CARDS',
     );
   });
+
+  it('[R7-AUD-3] rejects NaN/Infinity/out-of-range optional eliteAffix hpFloorAtBaseScale, sigilAccentHex, and sigilSteadyAccentHex', () => {
+    for (const badVal of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const badFloor = validateGameData({
+        ...cloneBundle(),
+        eliteAffixes: ASHLING_ELITE_AFFIXES.map((a) =>
+          a.id === 'scorch-wake' ? { ...a, hpFloorAtBaseScale: badVal } : a,
+        ),
+      });
+      expect(badFloor.ok, `hpFloorAtBaseScale=${String(badVal)}`).toBe(false);
+      expect(badFloor.errors.some((e) => e.includes('hpFloorAtBaseScale'))).toBe(true);
+
+      const badSigil = validateGameData({
+        ...cloneBundle(),
+        eliteAffixes: ASHLING_ELITE_AFFIXES.map((a) =>
+          a.id === 'scorch-wake' ? { ...a, sigilAccentHex: badVal } : a,
+        ),
+      });
+      expect(badSigil.ok, `sigilAccentHex=${String(badVal)}`).toBe(false);
+      expect(badSigil.errors.some((e) => e.includes('sigilAccentHex'))).toBe(true);
+
+      const badSteadySigil = validateGameData({
+        ...cloneBundle(),
+        eliteAffixes: ASHLING_ELITE_AFFIXES.map((a) =>
+          a.id === 'scorch-wake' ? { ...a, sigilSteadyAccentHex: badVal } : a,
+        ),
+      });
+      expect(badSteadySigil.ok, `sigilSteadyAccentHex=${String(badVal)}`).toBe(false);
+      expect(badSteadySigil.errors.some((e) => e.includes('sigilSteadyAccentHex'))).toBe(true);
+    }
+
+    // Boundary & non-integer checks
+    const badBounds = validateGameData({
+      ...cloneBundle(),
+      eliteAffixes: ASHLING_ELITE_AFFIXES.map((a) =>
+        a.id === 'scorch-wake'
+          ? { ...a, hpFloorAtBaseScale: 0, sigilAccentHex: 0x1000000, sigilSteadyAccentHex: 12.5 }
+          : a,
+      ),
+    });
+    expect(badBounds.ok).toBe(false);
+    expect(badBounds.errors.some((e) => e.includes('hpFloorAtBaseScale'))).toBe(true);
+    expect(badBounds.errors.some((e) => e.includes('sigilAccentHex'))).toBe(true);
+    expect(badBounds.errors.some((e) => e.includes('sigilSteadyAccentHex'))).toBe(true);
+  });
 });

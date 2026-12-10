@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   ALL_UPGRADE_CARDS,
   BATCH3A_EXPANSION_CARDS,
+  BATCH3B_EXPANSION_CARDS,
   type AnyUpgradeCardDef,
 } from '../src/data/cardsExpansion.ts';
 import { TURRET_BY_ID } from '../src/data/turrets.ts';
@@ -17,6 +18,8 @@ import {
   DEFENSE_LINE_Y,
   TURRET_X,
   applyUpgradeCard,
+  computeExpansionPassiveCoolMult,
+  computeSurvivalFireRateMult,
   createSimState,
   getCryoHotFireRateMultExpansion,
   getThrottleTierSpec,
@@ -244,6 +247,7 @@ import { AshtideScene } from '../src/game/AshtideScene.ts';
 const FULL_POOL_WITH_3A: readonly AnyUpgradeCardDef[] = [
   ...ALL_UPGRADE_CARDS,
   ...BATCH3A_EXPANSION_CARDS,
+  ...BATCH3B_EXPANSION_CARDS,
 ];
 
 const emptyTideProvider = (tide: number): TideConfig => ({
@@ -1090,6 +1094,74 @@ describe('R72 Audit Fixes (Strict RED -> GREEN)', () => {
         expect(probe.hitSecondaryFlagsScratch[2]).toBe(1);
       } finally {
         scene.events.emit('shutdown');
+      }
+    });
+  });
+
+  describe('[NEW-AUD-1] AshtideScene mirrors computeSurvivalFireRateMult (#53 invuln fire-rate boost & 2.5x survival cap) in chamber metrics & net heat/sec', () => {
+    it('reflects #53 Emergency Bulkhead invuln fire-rate boost and enforces the 2.5x survival fire-rate cap in reticle chamber metrics & HUD net heat/sec', () => {
+      // Scenario A: #53 Emergency Bulkhead invuln window active at full HP -> boost must apply in both reticle chamber & HUD net heat/sec
+      const simA = makeEmptySim(72061, 'ashlance');
+      expect(applyUpgradeCard(simA, 'survival-emergency-bulkhead')).toBe(true);
+      simA.turret.throttleTier = 1;
+      simA.hp = simA.maxHp; // missingTenPct = 0, so only bulkhead invuln mult applies
+      simA.expansionMods!.bulkheadInvulnTicksLeft = 90;
+      simA.expansionMods!.bulkheadCoolPenaltyActive = true;
+
+      const tierSpecA = getThrottleTierSpec(1);
+      const expectedSurvMultA = computeSurvivalFireRateMult(simA, 0);
+      expect(expectedSurvMultA).toBeGreaterThan(1.2);
+      const expectedFireRateA = simA.turret.spec.fireRate * tierSpecA.fireRateMult * expectedSurvMultA;
+      const expectedShotIntervalA = 1 / expectedFireRateA;
+
+      const { scene: sceneA, probe: probeA } = createSceneProbe(simA);
+      try {
+        // Fire one shot in sim to verify reticle matches real sim reload cadence
+        stepSim(simA, { aimX: TURRET_X, aimY: 400, holdFire: true, throttleTier: 1 });
+        expect(simA.turret.fireCooldown).toBeCloseTo(expectedShotIntervalA, 2);
+
+        const metricsA = probeA.sampleReticleChamberMetrics();
+        expect(metricsA.valid).toBe(true);
+        expect(metricsA.effectiveFireRate).toBeCloseTo(expectedFireRateA, 3);
+        expect(metricsA.shotIntervalSec).toBeCloseTo(expectedShotIntervalA, 3);
+
+        const expectedNetHeatA =
+          expectedFireRateA * (simA.turret.spec.heatPerShot * tierSpecA.heatPerShotMult) -
+          simA.turret.spec.coolRate * computeExpansionPassiveCoolMult(simA);
+        expect(probeA.computeEffectiveNetHeatPerSec()).toBeCloseTo(expectedNetHeatA, 2);
+      } finally {
+        sceneA.events.emit('shutdown');
+      }
+
+      // Scenario B: #14 Adrenaline + #53 Emergency Bulkhead at 1 HP -> uncapped product exceeds 2.5x, must clamp to 2.5x cap!
+      const simB = makeEmptySim(72062, 'ridgebreaker');
+      expect(applyUpgradeCard(simB, 'survival-redline-adrenaline')).toBe(true);
+      expect(applyUpgradeCard(simB, 'survival-emergency-bulkhead')).toBe(true);
+      simB.cardMods.missingHpFireRatePer10Pct = 0.25; // at ~9.98 missingTenPct -> 1 + 2.495 = 3.495 uncapped, x1.25 = 4.37 -> capped at 2.5
+      simB.hp = 1;
+      simB.turret.throttleTier = 1;
+      simB.expansionMods!.bulkheadInvulnTicksLeft = 90;
+      simB.expansionMods!.bulkheadCoolPenaltyActive = true;
+
+      const missingTenPctB = ((simB.maxHp - simB.hp) / simB.maxHp) * 10;
+      expect(computeSurvivalFireRateMult(simB, missingTenPctB)).toBeCloseTo(2.5, 6);
+      const tierSpecB = getThrottleTierSpec(1);
+      const expectedFireRateB = simB.turret.spec.fireRate * tierSpecB.fireRateMult * 2.5;
+      const missingHeatBonusB = simB.cardMods.missingHpHeatPer10Pct;
+      const expectedHeatPerShotB =
+        simB.turret.spec.heatPerShot * tierSpecB.heatPerShotMult * (1 + missingTenPctB * missingHeatBonusB);
+      const expectedNetHeatB =
+        expectedFireRateB * expectedHeatPerShotB -
+        simB.turret.spec.coolRate * computeExpansionPassiveCoolMult(simB);
+
+      const { scene: sceneB, probe: probeB } = createSceneProbe(simB);
+      try {
+        const metricsB = probeB.sampleReticleChamberMetrics();
+        expect(metricsB.valid).toBe(true);
+        expect(metricsB.effectiveFireRate).toBeCloseTo(expectedFireRateB, 3);
+        expect(probeB.computeEffectiveNetHeatPerSec()).toBeCloseTo(expectedNetHeatB, 2);
+      } finally {
+        sceneB.events.emit('shutdown');
       }
     });
   });

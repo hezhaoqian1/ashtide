@@ -1203,4 +1203,57 @@ describe('boss-bench: CLI argument parsing and option validation', () => {
       '[Commit #68] explicit chargeInterrupt Ashencrown P3 lunge_surge DOES preempt to Priority 1',
     ).toBe(ashenP3.id);
   });
+
+  it('[R7-AUD-4] guards mortar lead clamp against non-finite target velocity and evaluates thermal state once per chooseBotInput tick', () => {
+    // 1. Delayed mortar target with NaN / Infinity velocity (or NaN fuseSec) must never output NaN aimX/aimY
+    const mortarState = makeManualState('cinderlob');
+    mortarState.ashers = [
+      makeAsher({
+        id: 7401,
+        x: TURRET_X + 40,
+        y: 440,
+        vx: Number.NaN,
+        vy: Number.POSITIVE_INFINITY,
+        hp: 200,
+        maxHp: 200,
+      }),
+    ];
+    const input1 = chooseBotInput(mortarState);
+    expect(Number.isFinite(input1.aimX), 'aimX must be finite for NaN target.vx').toBe(true);
+    expect(Number.isFinite(input1.aimY), 'aimY must be finite for Infinity target.vy').toBe(true);
+    expect(input1.aimX).toBeCloseTo(TURRET_X + 40, 4);
+    expect(input1.aimY).toBeCloseTo(440, 4);
+
+    mortarState.ashers[0]!.vx = Number.NEGATIVE_INFINITY;
+    mortarState.ashers[0]!.vy = Number.NaN;
+    const input2 = chooseBotInput(mortarState);
+    expect(Number.isFinite(input2.aimX), 'aimX must be finite for -Infinity target.vx').toBe(true);
+    expect(Number.isFinite(input2.aimY), 'aimY must be finite for NaN target.vy').toBe(true);
+    expect(input2.aimX).toBeCloseTo(TURRET_X + 40, 4);
+    expect(input2.aimY).toBeCloseTo(440, 4);
+
+    // 2. chooseBotInput must evaluate thermal state ONCE per tick (not twice via throttle + holdFire)
+    const scanState = makeManualState('ashrain');
+    scanState.ashers = [makeAsher({ id: 7402, x: TURRET_X, y: 420, hp: 300, maxHp: 300 })];
+    scanState.turret.heat = scanState.turret.spec.maxHeat * 0.75;
+    let coolRateReads = 0;
+    const baseCoolBonus = scanState.cardMods.tuningCoolRateBonus;
+    Object.defineProperty(scanState.cardMods, 'tuningCoolRateBonus', {
+      configurable: true,
+      enumerable: true,
+      get() {
+        coolRateReads += 1;
+        return baseCoolBonus;
+      },
+    });
+    const scanInput = chooseBotInput(scanState);
+    // evaluateBotThermalState reads tuningCoolRateBonus twice (Number.isFinite + clamp) -> 2 reads for 1 scan vs 4 reads for 2 scans
+    expect(coolRateReads, 'chooseBotInput should perform a single evaluateBotThermalState scan per tick').toBeLessThanOrEqual(2);
+    expect(scanInput.throttleTier).toBe(chooseBotThrottleTier(scanState));
+
+    // 3. Deterministic benchmark output remains stable across identical seeds
+    const detA = runBossBenchmark({ tides: [5], runs: 1, seed: 20261129, turret: 'ashrain', mode: 'scaled', maxTicks: 120 });
+    const detB = runBossBenchmark({ tides: [5], runs: 1, seed: 20261129, turret: 'ashrain', mode: 'scaled', maxTicks: 120 });
+    expect(detA.fingerprintHash).toBe(detB.fingerprintHash);
+  });
 });
