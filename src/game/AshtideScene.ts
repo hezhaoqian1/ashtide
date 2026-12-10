@@ -26559,16 +26559,17 @@ export class AshtideScene extends Phaser.Scene {
           'swarm_tempo_surge';
 
       if (emitterCount > 0 || bossEscortAuraCount > 0) {
+        const bulwarkReducedMotion = this.isReducedMotionActive();
         fillBulwarkAuraVisualTone(
           this.bulwarkToneScratch,
           flashVisible,
           worldFlashIntensity,
-          this.isReducedMotionActive() ? 0 : this.visualTimeMs,
+          bulwarkReducedMotion ? 0 : this.visualTimeMs,
         );
         if (emitterCount > 0) {
           const ashlingHudClip = this.resolveAshlingHudClip();
-          for (let i = 0; i < emitterCount; i += 1) {
-            const em = this.bulwarkEmitterPool[i]!;
+          if (emitterCount === 1) {
+            const em = this.bulwarkEmitterPool[0]!;
             drawAshWarderBulwarkField(
               g,
               em.drawX,
@@ -26578,8 +26579,43 @@ export class AshtideScene extends Phaser.Scene {
               worldFlashIntensity,
               this.visualTimeMs,
               ashlingHudClip,
-              this.isReducedMotionActive(),
+              bulwarkReducedMotion,
+              'both',
             );
+          } else {
+            // [Commit 35AN / Audit 0b21e97d #1] Global 2-Pass across overlapping #9 ash-warder emitters:
+            // emit all Pass-1 ground discs & 0x0d1015@0.78 dark backings (outer ring, 6 diamonds, inscribed hex)
+            // strictly before any Pass-2 glowing teal ring/hex/diamond foregrounds.
+            for (let i = 0; i < emitterCount; i += 1) {
+              const em = this.bulwarkEmitterPool[i]!;
+              drawAshWarderBulwarkField(
+                g,
+                em.drawX,
+                em.drawY,
+                em.radius,
+                flashVisible,
+                worldFlashIntensity,
+                this.visualTimeMs,
+                ashlingHudClip,
+                bulwarkReducedMotion,
+                'backing',
+              );
+            }
+            for (let i = 0; i < emitterCount; i += 1) {
+              const em = this.bulwarkEmitterPool[i]!;
+              drawAshWarderBulwarkField(
+                g,
+                em.drawX,
+                em.drawY,
+                em.radius,
+                flashVisible,
+                worldFlashIntensity,
+                this.visualTimeMs,
+                ashlingHudClip,
+                bulwarkReducedMotion,
+                'core',
+              );
+            }
           }
         }
       }
@@ -28282,24 +28318,58 @@ export class AshtideScene extends Phaser.Scene {
       hasPriorWorldFxOverlay = true;
       this.drawAegisDeflectedBolts(fx, flashVisible);
     }
-    if (this.ashlingShatterPool.isActive() || this.ashlingAuraCollapsePool.isActive()) {
+    const shatterPoolActive = this.ashlingShatterPool.isActive();
+    const collapsePoolActive = this.ashlingAuraCollapsePool.isActive();
+    if (shatterPoolActive || collapsePoolActive) {
       hasPriorWorldFxOverlay = true;
       const ashlingFxHudClip = this.resolveAshlingHudClip();
       const ashlingFxFlash = flashVisible ? clamp(this.accessibility.flashIntensity, 0, 1) : 0;
-      if (this.ashlingShatterPool.isActive()) {
+      if (shatterPoolActive && collapsePoolActive) {
+        // [Commit 35AN / Audit 0b21e97d #2] Strict cross-pool 2-Pass: emit ALL 0x0d1015 dark backings across
+        // both ashlingShatterPool and ashlingAuraCollapsePool strictly before ANY foreground rings/shards.
         this.ashlingShatterPool.draw(
           fx,
           flashVisible,
           ashlingFxFlash,
           ashlingFxHudClip,
+          'backing',
         );
-      }
-      if (this.ashlingAuraCollapsePool.isActive()) {
         this.ashlingAuraCollapsePool.draw(
           fx,
           flashVisible,
           ashlingFxFlash,
           ashlingFxHudClip,
+          'backing',
+        );
+        this.ashlingShatterPool.draw(
+          fx,
+          flashVisible,
+          ashlingFxFlash,
+          ashlingFxHudClip,
+          'core',
+        );
+        this.ashlingAuraCollapsePool.draw(
+          fx,
+          flashVisible,
+          ashlingFxFlash,
+          ashlingFxHudClip,
+          'core',
+        );
+      } else if (shatterPoolActive) {
+        this.ashlingShatterPool.draw(
+          fx,
+          flashVisible,
+          ashlingFxFlash,
+          ashlingFxHudClip,
+          'both',
+        );
+      } else {
+        this.ashlingAuraCollapsePool.draw(
+          fx,
+          flashVisible,
+          ashlingFxFlash,
+          ashlingFxHudClip,
+          'both',
         );
       }
     }
