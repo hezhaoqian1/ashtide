@@ -58,6 +58,8 @@ const STROBE_SURFACES = [
   { label: '#25282f', hex: 0x25282f },
   { label: '#333845', hex: 0x333845 },
   { label: '#685434', hex: 0x685434 },
+  { label: '#bc8025', hex: 0xbc8025 },
+  { label: '#416674', hex: 0x416674 },
 ] as const;
 
 const SEVEN_FLASH_TIERS = [
@@ -886,25 +888,79 @@ describe('P1-3 Part 2: Non-Boss Hostile FX & Telegraph Dark-Backed Readability U
         expect(headAura.min8Bit).toBeGreaterThanOrEqual(4.0);
       }
 
-      // Throttled (!bright) rapid acid bolt stays calm (ΔL < 0.09)
+      // A-1: Throttled (!bright) rapid repeats across ALL 4 channels MUST stay strictly WCAG SC 2.3.1 calm (ΔL < 0.09)
+      // across #25282f/#333845/#685434/#bc8025/#416674 — omitting dark backing so bare/2x dark halos never drop #bc8025 by >= 0.13!
       const fullA11y: AccessibilitySettings = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1.0 };
       s.accessibility = fullA11y;
+      const assertThrottledChannelCalm = (label: string, triggerTwice: () => void, updateMs: number, filterXMin: number): void => {
+        s.hordeSpecialFx.reset();
+        triggerTwice();
+        if (updateMs > 0) {
+          s.hordeSpecialFx.update(updateMs, fullA11y);
+        }
+        const gThrot = new RecordingGraphics();
+        s.drawHordeSpecialFx(gThrot, true);
+        const throtTris = gThrot.triangles.filter((t) => (t.x0 + t.x1 + t.x2) / 3 > filterXMin);
+        const throtFgTris = throtTris.filter((t) => t.color !== BACKING_HEX);
+        const throtBkTris = throtTris.filter((t) => t.color === BACKING_HEX);
+        expect(throtFgTris.length, `${label}: throttled slot emits foreground geometry`).toBeGreaterThan(0);
+        for (const fgTri of throtFgTris) {
+          expect(fgTri.alpha, `${label}: throttled fg alpha <= 0.25`).toBeLessThanOrEqual(0.25);
+        }
+        // Check bare 1x backing, 2x self-intersecting backing, and fg-over-backing (or bare fg if backing omitted)
+        const maxBkAlpha = throtBkTris.reduce((m, t) => Math.max(m, t.alpha), 0);
+        for (const surf of STROBE_SURFACES) {
+          const bg = unpackHex(surf.hex);
+          const lBg = rgbLum(bg);
+          if (maxBkAlpha > 0) {
+            const bk1 = blendFloat(unpackHex(BACKING_HEX), maxBkAlpha, bg);
+            const bk2 = blendFloat(unpackHex(BACKING_HEX), maxBkAlpha, bk1);
+            expect(Math.abs(rgbLum(bk1) - lBg), `${label}: 1x throttled dark backing ΔL < 0.09 over ${surf.label}`).toBeLessThan(0.09);
+            expect(Math.abs(rgbLum(bk2) - lBg), `${label}: 2x throttled dark backing ΔL < 0.09 over ${surf.label}`).toBeLessThan(0.09);
+          }
+          for (const fgTri of throtFgTris) {
+            const base = maxBkAlpha > 0 ? blendFloat(unpackHex(BACKING_HEX), maxBkAlpha, bg) : bg;
+            const comp = blendFloat(unpackHex(fgTri.color), fgTri.alpha, base);
+            expect(Math.abs(rgbLum(comp) - lBg), `${label}: throttled fg ΔL < 0.09 over ${surf.label}`).toBeLessThan(0.09);
+          }
+        }
+      };
+      assertThrottledChannelCalm('throttled-acid', () => {
+        s.hordeSpecialFx.triggerSpitterAttack(120, 260, 120, 500, fullA11y, 'acid');
+        s.hordeSpecialFx.triggerSpitterAttack(380, 260, 380, 500, fullA11y, 'acid');
+      }, 90, 340);
+      assertThrottledChannelCalm('throttled-heat-impact', () => {
+        s.hordeSpecialFx.triggerSpitterAttack(120, 260, 120, 500, fullA11y, 'heat');
+        s.hordeSpecialFx.triggerSpitterAttack(380, 260, 380, 500, fullA11y, 'heat');
+      }, 175, 340);
+      assertThrottledChannelCalm('throttled-splitter', () => {
+        s.hordeSpecialFx.triggerSplitterRupture(120, 360, 16, fullA11y, 3);
+        s.hordeSpecialFx.triggerSplitterRupture(380, 360, 16, fullA11y, 3);
+      }, 0, 320);
+      assertThrottledChannelCalm('throttled-volatile', () => {
+        s.hordeSpecialFx.triggerVolatileDetonation(120, 360, 16, fullA11y, 12);
+        s.hordeSpecialFx.triggerVolatileDetonation(380, 360, 16, fullA11y, 12);
+      }, 0, 320);
+      assertThrottledChannelCalm('throttled-enrage', () => {
+        s.hordeSpecialFx.triggerEnrageIgnition(120, 360, 18, fullA11y);
+        s.hordeSpecialFx.triggerEnrageIgnition(380, 360, 18, fullA11y);
+      }, 0, 320);
+
+      // A-3 (Painter's-Order): Early-flight spit bolt (dt=16ms) MUST paint ALL dark backing (muzzle + trail + head)
+      // strictly BEFORE ANY foreground (muzzle + trail + head) so trail/head backing never notches the muzzle ring!
       s.hordeSpecialFx.reset();
-      s.hordeSpecialFx.triggerSpitterAttack(120, 260, 120, 500, fullA11y, 'acid');
-      s.hordeSpecialFx.triggerSpitterAttack(380, 260, 380, 500, fullA11y, 'acid');
-      s.hordeSpecialFx.update(90, fullA11y);
-      const gThrot = new RecordingGraphics();
-      s.drawHordeSpecialFx(gThrot, true);
-      const throtHeadFg = gThrot.triangles.find((t) => (t.x0 + t.x1 + t.x2) / 3 > 340 && t.color !== BACKING_HEX)!;
-      const throtHeadBk = gThrot.triangles.find((t) => (t.x0 + t.x1 + t.x2) / 3 > 340 && t.color === BACKING_HEX)!;
-      expect(throtHeadFg.alpha).toBeLessThanOrEqual(0.25);
-      for (const surf of STROBE_SURFACES) {
-        const bg = unpackHex(surf.hex);
-        const lBg = rgbLum(bg);
-        const bk = blendFloat(unpackHex(BACKING_HEX), throtHeadBk.alpha, bg);
-        const fg = blendFloat(unpackHex(throtHeadFg.color), throtHeadFg.alpha, bk);
-        expect(Math.abs(rgbLum(fg) - lBg), `throttled acid backed ΔL < 0.09 over ${surf.label}`).toBeLessThan(0.09);
-      }
+      s.hordeSpecialFx.triggerSpitterAttack(270, 360, 270, 760, fullA11y, 'acid');
+      s.hordeSpecialFx.update(16, fullA11y);
+      const gEarly = new RecordingGraphics();
+      s.drawHordeSpecialFx(gEarly, true);
+      const earlyDark = gEarly.triangles.filter((t) => t.color === BACKING_HEX);
+      const earlyFg = gEarly.triangles.filter((t) => t.color !== BACKING_HEX);
+      expect(earlyDark.length).toBeGreaterThan(0);
+      expect(earlyFg.length).toBeGreaterThan(0);
+      expect(
+        Math.max(...earlyDark.map((t) => t.order)),
+        'A-3: ALL early-flight dark backing (muzzle+trail+head) must precede ALL foreground (no muzzle notching)',
+      ).toBeLessThan(Math.min(...earlyFg.map((t) => t.order)));
 
       // Canvas2D fallback: mid-road draw order for acid muzzle + head
       s.hordeSpecialFx.reset();
@@ -1387,6 +1443,33 @@ describe('P1-3 Part 2: Non-Boss Hostile FX & Telegraph Dark-Backed Readability U
       expect(() => s.drawHordeSpecialFx(c2dBadInner, true)).not.toThrow();
       assertZeroDraws(c2dBadInner, 'R1 P1-2: Canvas2D finite-alpha corrupted/negative radii & coords');
       expect(c2dBadInner.nonFiniteStyleCalls).toBe(0);
+
+      // 3c (A-3 Non-Finite Color Guard): valid finite geometry/alpha with NaN colors MUST emit 0 non-finite styles or NaN triangles
+      s.hordeSpecialFx.reset();
+      s.hordeSpecialFx.triggerSpitterAttack(270, 300, 270, 600, fullA11y, 'heat');
+      s.hordeSpecialFx.triggerSplitterRupture(270, 400, 16, fullA11y, 3);
+      s.hordeSpecialFx.triggerVolatileDetonation(270, 420, 16, fullA11y, 12);
+      s.hordeSpecialFx.triggerEnrageIgnition(270, 440, 18, fullA11y);
+      s.hordeSpecialFx.update(90, fullA11y);
+      const badColSpit = s.hordeSpecialFx.getActiveSpitsView()[0] as unknown as Record<string, number>;
+      badColSpit.boltColor = Number.NaN;
+      badColSpit.coreColor = Number.NaN;
+      const badColSplit = s.hordeSpecialFx.getActiveSplitsView()[0] as unknown as Record<string, number>;
+      badColSplit.ringColor = Number.NaN;
+      badColSplit.filamentColor = Number.NaN;
+      const badColVol = s.hordeSpecialFx.getActiveVolatileDetonationsView()[0] as unknown as Record<string, number>;
+      badColVol.ringColor = Number.NaN;
+      badColVol.heatRingColor = Number.NaN;
+      const badColEnr = s.hordeSpecialFx.getActiveEnrageIgnitionsView()[0] as unknown as Record<string, number>;
+      badColEnr.ringColor = Number.NaN;
+      badColEnr.sparkColor = Number.NaN;
+      const wgBadCol = new RecordingGraphics();
+      expect(() => s.drawHordeSpecialFx(wgBadCol, true)).not.toThrow();
+      expect(wgBadCol.nonFiniteStyleCalls, 'A-3: WebGL NaN slot colors must emit 0 non-finite styles').toBe(0);
+      expect(wgBadCol.triangles.filter((t) => !Number.isFinite(t.color)).length).toBe(0);
+      const c2dBadCol = createCanvas2DFallbackGraphics();
+      expect(() => s.drawHordeSpecialFx(c2dBadCol, true)).not.toThrow();
+      expect(c2dBadCol.nonFiniteStyleCalls, 'A-3: Canvas2D NaN slot colors must emit 0 non-finite styles').toBe(0);
 
       // 4 (R1 P1-1): Channel 3 Volatile Detonation MUST paint ALL 0x0d1015 dark backing (outer ring + heat ring + 6 shards)
       // strictly BEFORE ANY foreground ring or shard at both t=0ms and t=160ms (zero ring notching or radial overwrite)

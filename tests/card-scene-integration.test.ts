@@ -2554,8 +2554,10 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
         }),
         makeTestAsher({ id: 205, x: 200, y: 102, radius: 17 }),
       ];
+      s.fxGfx.resetStats();
       s.worldGfx.resetStats();
       s.renderWorld(1);
+      const unmarkedBossBarFxTris = s.fxGfx.triangles.slice();
       const unmarkedBossBarWorldTris = s.worldGfx.triangles.slice();
 
       s.sim.ashers = [
@@ -2591,7 +2593,9 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       expect(s.fxGfx.nanCount).toBe(0);
       expect(s.worldGfx.nanCount).toBe(0);
       expect(s.fxGfx.fillPathCalls).toBe(0);
-      expect(s.fxGfx.triangles.length).toBeGreaterThan(baseFxTris);
+      const bossBarBossMarkerTris = extractAddedWorldTris(unmarkedBossBarFxTris, s.fxGfx.triangles);
+      expect(bossBarBossMarkerTris.length).toBeGreaterThan(0);
+      assertTrisClipped(bossBarBossMarkerTris, 114, 'bossBar active bottom Boss markers (fxGfx)');
       const bossBarGruntMarkerTris = extractAddedWorldTris(unmarkedBossBarWorldTris, s.worldGfx.triangles);
       expect(bossBarGruntMarkerTris.length).toBeGreaterThan(0);
       assertTrisClipped(bossBarGruntMarkerTris, 114, 'bossBar active grunt markers (worldGfx)');

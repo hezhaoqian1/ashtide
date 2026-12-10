@@ -2463,7 +2463,12 @@ function drawSegmentQuadFast(
   let ex = x2;
   let ey = y2;
   if (hasClip) {
-    if (!clipSegmentToRect(sx, sy, ex, ey, loX, hiX, loY, hiY)) {
+    const halfW = width * 0.5;
+    const cLoX = loX + halfW;
+    const cHiX = hiX - halfW;
+    const cLoY = loY + halfW;
+    const cHiY = hiY - halfW;
+    if (!(cLoX < cHiX) || !(cLoY < cHiY) || !clipSegmentToRect(sx, sy, ex, ey, cLoX, cHiX, cLoY, cHiY)) {
       return;
     }
     sx = CLIP_SEG_SCRATCH[0]!;
@@ -2540,6 +2545,14 @@ function drawPolylineFast(
     return;
   }
 
+  const halfW = width * 0.5;
+  const cLoX = loX + halfW;
+  const cHiX = hiX - halfW;
+  const cLoY = loY + halfW;
+  const cHiY = hiY - halfW;
+  if (!(cLoX < cHiX) || !(cLoY < cHiY)) {
+    return;
+  }
   let drew = false;
   for (let i = 0; i + 1 < vertexCount; i += 1) {
     if (
@@ -2548,10 +2561,10 @@ function drawPolylineFast(
         coords[i * 2 + 1]!,
         coords[(i + 1) * 2]!,
         coords[(i + 1) * 2 + 1]!,
-        loX,
-        hiX,
-        loY,
-        hiY,
+        cLoX,
+        cHiX,
+        cLoY,
+        cHiY,
       )
     ) {
       const cx0 = CLIP_SEG_SCRATCH[0]!;
@@ -2783,6 +2796,14 @@ function drawRingOutlineFromTableFast(
     return;
   }
 
+  const halfW = width * 0.5;
+  const cLoX = loX + halfW;
+  const cHiX = hiX - halfW;
+  const cLoY = loY + halfW;
+  const cHiY = hiY - halfW;
+  if (!(cLoX < cHiX) || !(cLoY < cHiY)) {
+    return;
+  }
   let drew = false;
   for (let i = 0; i < count; i += 1) {
     const next = i + 1 < count ? i + 1 : 0;
@@ -2790,7 +2811,7 @@ function drawRingOutlineFromTableFast(
     const y0 = cy + table[i * 2 + 1]! * r;
     const x1 = cx + table[next * 2]! * r;
     const y1 = cy + table[next * 2 + 1]! * r;
-    if (clipSegmentToRect(x0, y0, x1, y1, loX, hiX, loY, hiY)) {
+    if (clipSegmentToRect(x0, y0, x1, y1, cLoX, cHiX, cLoY, cHiY)) {
       const cx0 = CLIP_SEG_SCRATCH[0]!;
       const cy0 = CLIP_SEG_SCRATCH[1]!;
       const cx1 = CLIP_SEG_SCRATCH[2]!;
@@ -3649,10 +3670,14 @@ function strokeClippedPolyArc(
     strokePolyArc(g, cx, cy, r, startAngle, endAngle, count);
     return;
   }
-  const loX = Math.min(bounds.minX, bounds.maxX);
-  const hiX = Math.max(bounds.minX, bounds.maxX);
-  const loY = Math.min(bounds.minY, bounds.maxY);
-  const hiY = Math.max(bounds.minY, bounds.maxY);
+  const halfW = hasLazyStyle ? lineWidth * 0.5 : 0;
+  const loX = Math.min(bounds.minX, bounds.maxX) + halfW;
+  const hiX = Math.max(bounds.minX, bounds.maxX) - halfW;
+  const loY = Math.min(bounds.minY, bounds.maxY) + halfW;
+  const hiY = Math.max(bounds.minY, bounds.maxY) - halfW;
+  if (!(loX < hiX) || !(loY < hiY)) {
+    return;
+  }
 
   const step = span / count;
   const closeLoop = Math.abs(Math.abs(span) - TWO_PI) < 1e-9;
@@ -4186,6 +4211,39 @@ function strokeScratchSegs(
         hiY,
         styleSet,
       );
+    }
+    return;
+  }
+  if (hasValidBounds(bounds)) {
+    const halfW = lineWidth * 0.5;
+    const cLoX = Math.min(bounds.minX, bounds.maxX) + halfW;
+    const cHiX = Math.max(bounds.minX, bounds.maxX) - halfW;
+    const cLoY = Math.min(bounds.minY, bounds.maxY) + halfW;
+    const cHiY = Math.max(bounds.minY, bounds.maxY) - halfW;
+    if (!(cLoX < cHiX) || !(cLoY < cHiY)) {
+      return;
+    }
+    let drew = false;
+    for (let i = 0; i < segCount; i += 1) {
+      const base = i * 4;
+      if (clipSegmentToRect(buf[base]!, buf[base + 1]!, buf[base + 2]!, buf[base + 3]!, cLoX, cHiX, cLoY, cHiY)) {
+        const cx0 = CLIP_SEG_SCRATCH[0]!;
+        const cy0 = CLIP_SEG_SCRATCH[1]!;
+        const cx1 = CLIP_SEG_SCRATCH[2]!;
+        const cy1 = CLIP_SEG_SCRATCH[3]!;
+        if (Math.hypot(cx1 - cx0, cy1 - cy0) > 1e-6) {
+          if (!drew) {
+            g.lineStyle(lineWidth, color, alpha);
+            g.beginPath();
+            drew = true;
+          }
+          g.moveTo(cx0, cy0);
+          g.lineTo(cx1, cy1);
+        }
+      }
+    }
+    if (drew) {
+      g.strokePath();
     }
     return;
   }

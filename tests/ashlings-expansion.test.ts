@@ -12099,7 +12099,8 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
             );
           }
 
-          // 3. Impact onset (dt = 172ms, right at 171ms onset peak): exact draw order is dark backing ring (-64..-40) -> 4-edge diamond dark backing (-40..-32) -> colored ring (-32..-8) -> 4-edge inner thermal diamond (-8..)
+          // 3. Impact onset (dt = 172ms, right at 171ms onset peak): strict two-pass draw order paints ALL dark backing
+          // (trail/head backing + impact backing ring + 4-edge diamond backing) strictly BEFORE ALL foreground (trail/head + colored ring + 4-edge inner thermal diamond)
           s.hordeSpecialFx.reset();
           s.hordeSpecialFx.triggerSpitterAttack(270, 415, 270, 760, a11y, 'heat');
           s.hordeSpecialFx.update(172, a11y);
@@ -12110,8 +12111,16 @@ describe('Slice 1: 6->12 Ashlings Expansion Base + #7 slag-aegis + Debut Banner'
           s.drawHordeSpecialFx(s.fxGfx, flashVisible);
           expect(s.fxGfx.strokePathCount).toBe(0);
           expect(s.fxGfx.triangles.length).toBeGreaterThanOrEqual(64);
-          const impactBacking = s.fxGfx.triangles.slice(-64, -40);
-          const impactDiamondBacking = s.fxGfx.triangles.slice(-40, -32);
+          const allBackingIdxs = s.fxGfx.triangles
+            .map((tri, idx) => (tri.color === 0x0d1015 ? idx : -1))
+            .filter((idx) => idx >= 0);
+          const allFgIdxs = s.fxGfx.triangles
+            .map((tri, idx) => (tri.color !== 0x0d1015 ? idx : -1))
+            .filter((idx) => idx >= 0);
+          expect(Math.max(...allBackingIdxs)).toBeLessThan(Math.min(...allFgIdxs));
+          const allBackingTris = s.fxGfx.triangles.filter((t) => t.color === 0x0d1015);
+          const impactBacking = allBackingTris.slice(-32, -8);
+          const impactDiamondBacking = allBackingTris.slice(-8);
           const impactColored = s.fxGfx.triangles.slice(-32, -8);
           const impactDiamond = s.fxGfx.triangles.slice(-8);
           expect(impactBacking.length, `heat impact ring dark backing @ fOn=${fOn},fInt=${fInt}`).toBe(24);

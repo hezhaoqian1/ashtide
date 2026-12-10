@@ -613,6 +613,7 @@ interface SceneInternals {
   freezeEndPhaseVisuals: (endPhase: 'victory' | 'defeat') => void;
   startNewRun: (seed: number) => void;
   events: { emit: (event: string, ...args: unknown[]) => void };
+  update: (time: number, delta: number) => void;
 }
 
 function createSceneHarness(useCanvas2D = false) {
@@ -1102,10 +1103,11 @@ describe('P0-2 Unified Multi-Pool Transient VFX Congestion & Density Budget', ()
           expect(Number.isFinite(op.minX) && Number.isFinite(op.maxX), `${label}: finite X`).toBe(true);
           expect(Number.isFinite(op.minY) && Number.isFinite(op.maxY), `${label}: finite Y`).toBe(true);
           expect(Number.isFinite(op.lineWidth) && Number.isFinite(op.alpha), `${label}: finite style`).toBe(true);
-          expect(op.minX, `${label}: minX >= ROAD_LEFT`).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-3);
-          expect(op.maxX, `${label}: maxX <= ROAD_RIGHT`).toBeLessThanOrEqual(ROAD_RIGHT + 1e-3);
-          expect(op.minY, `${label}: minY >= TOP_ENGAGE_Y`).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-3);
-          expect(op.maxY, `${label}: maxY <= DEFENSE_LINE_Y`).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-3);
+          const pad = op.kind === 'strokePath' ? op.lineWidth * 0.5 : 0;
+          expect(op.minX - pad, `${label}: minX - halfW >= ROAD_LEFT`).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-3);
+          expect(op.maxX + pad, `${label}: maxX + halfW <= ROAD_RIGHT`).toBeLessThanOrEqual(ROAD_RIGHT + 1e-3);
+          expect(op.minY - pad, `${label}: minY - halfW >= TOP_ENGAGE_Y`).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-3);
+          expect(op.maxY + pad, `${label}: maxY + halfW <= DEFENSE_LINE_Y`).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-3);
         }
       };
       const c2dBoxArea = (ops: readonly RecordedCanvasOp[]): number =>
@@ -1934,6 +1936,143 @@ describe('P0-2 Unified Multi-Pool Transient VFX Congestion & Density Budget', ()
           `R1 P2-4: routineRingCap=${String(zeroCap)} must draw strictly 0 routine rings`,
         ).toBe(0);
       }
+
+      // A-5: routineRingCap = NaN MUST fail-safe to TRANSIENT_FX_MIN_ROUTINE_RING_CAP (12), matching fillTransientFxCongestionProfile(NaN)
+      clearAllPools(s);
+      for (let i = 0; i < 20; i += 1) {
+        const r = s.impactRings[i]!;
+        r.active = true;
+        r.x = 120 + (i % 4) * 90;
+        r.y = 180 + Math.floor(i / 4) * 70;
+        r.startRadius = 16;
+        r.endRadius = 32;
+        r.color = 0xfbbf24;
+        r.alpha = 0.85;
+        r.bright = true;
+        r.highPriority = false;
+        r.elapsedMs = i * 5;
+        r.lifeMs = 200;
+      }
+      glFx.clear();
+      s.drawImpactRingLayer(glFx, true, 1, false, 0.68, Number.NaN);
+      expect(
+        glFx.triangles.length,
+        'A-5: drawImpactRingLayer(routineRingCap=NaN) must fail-safe to 12 rings (12 * 28 = 336 tris)',
+      ).toBe(TRANSIENT_FX_MIN_ROUTINE_RING_CAP * 28);
+
+      // A-2: Corrupted/zero-draw slots across ALL 6 pools MUST NOT inflate countActiveTransientFx(),
+      // MUST NOT evict valid routine impact rings from top-K, MUST NOT emit NaN styles in chainSweeps,
+      // and MUST expire on s.update(16, 16) instead of wedging permanently active!
+      clearAllPools(s);
+      // 1 valid routine impactRing
+      const goodRing = s.impactRings[0]!;
+      goodRing.active = true;
+      goodRing.x = 270;
+      goodRing.y = 300;
+      goodRing.startRadius = 18;
+      goodRing.endRadius = 36;
+      goodRing.color = 0xfbbf24;
+      goodRing.alpha = 0.85;
+      goodRing.bright = true;
+      goodRing.highPriority = false;
+      goodRing.elapsedMs = 40;
+      goodRing.lifeMs = 200;
+      // Zero-draw & expired routine impactRings (must not count or evict goodRing)
+      const zeroRadRing = s.impactRings[1]!;
+      zeroRadRing.active = true;
+      zeroRadRing.x = 200;
+      zeroRadRing.y = 300;
+      zeroRadRing.startRadius = 0;
+      zeroRadRing.endRadius = 0;
+      zeroRadRing.color = 0xfbbf24;
+      zeroRadRing.alpha = 0.85;
+      zeroRadRing.bright = true;
+      zeroRadRing.highPriority = false;
+      zeroRadRing.elapsedMs = 0;
+      zeroRadRing.lifeMs = 200;
+      const expiredRing = s.impactRings[2]!;
+      expiredRing.active = true;
+      expiredRing.x = 340;
+      expiredRing.y = 300;
+      expiredRing.startRadius = 16;
+      expiredRing.endRadius = 32;
+      expiredRing.color = 0xfbbf24;
+      expiredRing.alpha = 0.85;
+      expiredRing.bright = true;
+      expiredRing.highPriority = false;
+      expiredRing.elapsedMs = 200;
+      expiredRing.lifeMs = 200;
+      // Corrupted chainSweep with NaN elapsedMs
+      const badSweep = s.chainSweeps[0]!;
+      badSweep.active = true;
+      badSweep.tier = 'sweep';
+      badSweep.x = 270;
+      badSweep.y = 360;
+      badSweep.spanRadius = 30;
+      badSweep.ringAlpha = 0.9;
+      badSweep.pointCount = 2;
+      badSweep.xs[0] = 240;
+      badSweep.ys[0] = 360;
+      badSweep.xs[1] = 300;
+      badSweep.ys[1] = 360;
+      badSweep.elapsedMs = Number.NaN;
+      badSweep.lifeMs = 200;
+      // Corrupted slots across arcChain / overkillRing / emberBurst / fuelAir
+      for (let i = 0; i < 6; i += 1) {
+        const a = s.arcChainFxPool[i]!;
+        a.active = true;
+        a.fromX = i % 2 === 0 ? Number.NaN : 200;
+        a.fromY = 300;
+        a.toX = 200;
+        a.toY = 300; // zero length when finite
+        a.remainingMs = i % 2 === 0 ? 120 : Number.NaN;
+        a.lifeMs = 150;
+      }
+      for (let i = 0; i < 6; i += 1) {
+        const o = s.overkillRingFxPool[i]!;
+        o.active = true;
+        o.x = 270;
+        o.y = 320;
+        o.radius = i % 2 === 0 ? -10 : 24;
+        o.remainingMs = i % 2 === 0 ? 120 : Number.NaN;
+        o.lifeMs = 200;
+      }
+      for (let i = 0; i < 6; i += 1) {
+        const e = s.emberBurstFxPool[i]!;
+        e.active = true;
+        e.x = 270;
+        e.y = 340;
+        e.radius = i % 2 === 0 ? 0 : 24;
+        e.charges = 2;
+        e.remainingMs = i % 2 === 0 ? 120 : Number.NaN;
+        e.lifeMs = 200;
+      }
+      for (let i = 0; i < 6; i += 1) {
+        const f = s.fuelAirFxPool[i]!;
+        f.active = true;
+        f.x = 270;
+        f.y = 380;
+        f.radiusPx = i % 2 === 0 ? -5 : 40;
+        f.remainingMs = i % 2 === 0 ? 120 : Number.NaN;
+        f.lifeMs = 200;
+      }
+
+      expect(s.countActiveTransientFx(), 'A-2: only the 1 valid routine ring should be counted').toBe(1);
+      glFx.clear();
+      s.renderWorld(1);
+      expect(glFx.nanCount, 'A-2: corrupted NaN chainSweep must emit 0 NaN styles/coords').toBe(0);
+      expect(s.transientFxCongestionScratch.strokeWidthScale).toBe(1);
+      // Cap=1 top-K must select goodRing (not evicted by zeroRadRing at elapsedMs=0)
+      glFx.clear();
+      s.drawImpactRingLayer(glFx, true, 1, false, 1, 1);
+      expect(glFx.triangles.length, 'A-2: zero-draw ring at elapsedMs=0 must not evict valid ring from cap=1').toBe(28);
+      // update() must expire NaN-timer slots across all 5 pools instead of leaving them permanently wedged
+      s.update(16, 16);
+      expect(badSweep.active, 'A-2: NaN chainSweep expires on update()').toBe(false);
+      expect(s.arcChainFxPool[1]!.active, 'A-2: NaN arcChain expires on update()').toBe(false);
+      expect(s.overkillRingFxPool[1]!.active, 'A-2: NaN overkillRing expires on update()').toBe(false);
+      expect(s.emberBurstFxPool[1]!.active, 'A-2: NaN emberBurst expires on update()').toBe(false);
+      expect(s.fuelAirFxPool[1]!.active, 'A-2: NaN fuelAir expires on update()').toBe(false);
       } finally {
         s.events.emit('shutdown');
       }
