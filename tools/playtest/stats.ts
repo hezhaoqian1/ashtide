@@ -476,51 +476,73 @@ export function validateFrameWorkStats(
   },
 ): string[] {
   const issues: string[] = [];
-  if (stats === null || stats === undefined || typeof stats !== 'object') {
+  if (!isPlainObject(stats)) {
     issues.push(`${label} is missing`);
     return issues;
   }
 
-  const validCount = isValidNonNegativeInt(stats.count);
+  const readOwnStat = (key: string): unknown =>
+    Object.prototype.hasOwnProperty.call(stats, key)
+      ? (stats as Readonly<Record<string, unknown>>)[key]
+      : undefined;
+  const rawCount = readOwnStat('count');
+  const rawMin = readOwnStat('min');
+  const rawAvg = readOwnStat('avg');
+  const rawP50 = readOwnStat('p50');
+  const rawP95 = readOwnStat('p95');
+  const rawP99 = readOwnStat('p99');
+  const rawMax = readOwnStat('max');
+
+  const validCount = isValidNonNegativeInt(rawCount);
   if (!validCount) {
-    issues.push(`${label}.count=${formatSafeValue(stats.count)} (must be finite non-negative integer)`);
-  } else if (options?.requirePositiveCount === true && stats.count <= 0) {
-    issues.push(`${label}.count=${stats.count} (must be > 0)`);
-  } else if (options?.expectedCount !== undefined && stats.count !== options.expectedCount) {
-    issues.push(`${label}.count=${stats.count} (expected ${options.expectedCount})`);
+    issues.push(`${label}.count=${formatSafeValue(rawCount)} (must be finite non-negative integer)`);
+  } else if (options?.requirePositiveCount === true && rawCount <= 0) {
+    issues.push(`${label}.count=${rawCount} (must be > 0)`);
+  } else if (options?.expectedCount !== undefined && rawCount !== options.expectedCount) {
+    issues.push(`${label}.count=${rawCount} (expected ${options.expectedCount})`);
   }
 
-  const statValues = [stats.min, stats.avg, stats.p50, stats.p95, stats.p99, stats.max];
-  const allFinite = statValues.every((v) => typeof v === 'number' && Number.isFinite(v));
+  const rawStatValues = [rawMin, rawAvg, rawP50, rawP95, rawP99, rawMax];
+  const allFinite = rawStatValues.every(
+    (v): v is number => typeof v === 'number' && Number.isFinite(v),
+  );
   if (!allFinite) {
     issues.push(
-      `${label} stats must all be finite (min=${formatSafeValue(stats.min)}, avg=${formatSafeValue(stats.avg)}, p50=${formatSafeValue(stats.p50)}, p95=${formatSafeValue(stats.p95)}, p99=${formatSafeValue(stats.p99)}, max=${formatSafeValue(stats.max)})`,
+      `${label} stats must all be finite (min=${formatSafeValue(rawMin)}, avg=${formatSafeValue(rawAvg)}, p50=${formatSafeValue(rawP50)}, p95=${formatSafeValue(rawP95)}, p99=${formatSafeValue(rawP99)}, max=${formatSafeValue(rawMax)})`,
     );
     return issues;
   }
 
-  const count = validCount ? stats.count : -1;
+  const statMin = rawMin as number;
+  const statAvg = rawAvg as number;
+  const statP50 = rawP50 as number;
+  const statP95 = rawP95 as number;
+  const statP99 = rawP99 as number;
+  const statMax = rawMax as number;
+  const statValues = [statMin, statAvg, statP50, statP95, statP99, statMax];
+
+  const count = validCount ? rawCount : -1;
   if (count > 0) {
     if (statValues.some((v) => v <= 0)) {
       issues.push(
-        `${label} stats must all be > 0 when count=${count} (min=${stats.min}, avg=${stats.avg}, p50=${stats.p50}, p95=${stats.p95}, p99=${stats.p99}, max=${stats.max})`,
+        `${label} stats must all be > 0 when count=${count} (min=${statMin}, avg=${statAvg}, p50=${statP50}, p95=${statP95}, p99=${statP99}, max=${statMax})`,
       );
     } else if (
       !(
-        stats.min <= stats.p50 &&
-        stats.p50 <= stats.p95 &&
-        stats.p95 <= stats.p99 &&
-        stats.p99 <= stats.max &&
-        stats.min <= stats.avg &&
-        stats.avg <= stats.max
+        statMin <= statP50 &&
+        statP50 <= statP95 &&
+        statP95 <= statP99 &&
+        statP99 <= statMax &&
+        statMin <= statAvg &&
+        statAvg <= statMax
       )
     ) {
       issues.push(
-        `${label} must satisfy min <= p50 <= p95 <= p99 <= max and min <= avg <= max (min=${stats.min}, avg=${stats.avg}, p50=${stats.p50}, p95=${stats.p95}, p99=${stats.p99}, max=${stats.max})`,
+        `${label} must satisfy min <= p50 <= p95 <= p99 <= max and min <= avg <= max (min=${statMin}, avg=${statAvg}, p50=${statP50}, p95=${statP95}, p99=${statP99}, max=${statMax})`,
       );
-    } else if (count === 1 && !(stats.max - stats.min <= 1e-6)) {
+    } else if (count === 1 && !(statMax - statMin <= 1e-6)) {
       issues.push(
-        `${label} stats must all be equal within 1e-6 when count=1 (min=${stats.min}, avg=${stats.avg}, p50=${stats.p50}, p95=${stats.p95}, p99=${stats.p99}, max=${stats.max})`,
+        `${label} stats must all be equal within 1e-6 when count=1 (min=${statMin}, avg=${statAvg}, p50=${statP50}, p95=${statP95}, p99=${statP99}, max=${statMax})`,
       );
     }
   } else if (count === 0) {
@@ -529,7 +551,7 @@ export function validateFrameWorkStats(
     }
   } else if (statValues.some((v) => v < 0)) {
     issues.push(
-      `${label} stats must not be negative (min=${stats.min}, avg=${stats.avg}, p50=${stats.p50}, p95=${stats.p95}, p99=${stats.p99}, max=${stats.max})`,
+      `${label} stats must not be negative (min=${statMin}, avg=${statAvg}, p50=${statP50}, p95=${statP95}, p99=${statP99}, max=${statMax})`,
     );
   }
 
@@ -1102,22 +1124,26 @@ export function validateCoreSingleRunProvenance(
       `${label}: performance.combatWallDurationMs=${p.combatWallDurationMs} exceeds wallDurationMs=${p.wallDurationMs} (+ 1ms tolerance)`,
     );
   }
+  const validPerfMeasuredFrames = isValidNonNegativeInt(p.measuredFrames);
+  const validCombatFrames = isValidNonNegativeInt(g.combatFrames);
+  const requirePositiveEffectiveFps = validPerfMeasuredFrames && p.measuredFrames > 0;
   if (
     typeof p.effectiveFps !== 'number' ||
     !Number.isFinite(p.effectiveFps) ||
-    p.effectiveFps < 0
+    (requirePositiveEffectiveFps ? p.effectiveFps <= 0 : p.effectiveFps < 0)
   ) {
     issues.push(
-      `${label}: performance.effectiveFps=${formatSafeValue(p.effectiveFps)} (must be finite >= 0)`,
+      `${label}: performance.effectiveFps=${formatSafeValue(p.effectiveFps)} (must be finite ${requirePositiveEffectiveFps ? '> 0 when measuredFrames > 0' : '>= 0'})`,
     );
   }
+  const requirePositiveCombatFps = validCombatFrames && g.combatFrames > 0;
   if (
     typeof p.combatEffectiveFps !== 'number' ||
     !Number.isFinite(p.combatEffectiveFps) ||
-    p.combatEffectiveFps < 0
+    (requirePositiveCombatFps ? p.combatEffectiveFps <= 0 : p.combatEffectiveFps < 0)
   ) {
     issues.push(
-      `${label}: performance.combatEffectiveFps=${formatSafeValue(p.combatEffectiveFps)} (must be finite >= 0)`,
+      `${label}: performance.combatEffectiveFps=${formatSafeValue(p.combatEffectiveFps)} (must be finite ${requirePositiveCombatFps ? '> 0 when combatFrames > 0' : '>= 0'})`,
     );
   }
   if (!isValidNonNegativeInt(p.combatLongTaskCount)) {
@@ -1125,7 +1151,6 @@ export function validateCoreSingleRunProvenance(
       `${label}: performance.combatLongTaskCount=${formatSafeValue(p.combatLongTaskCount)} (must be finite non-negative integer)`,
     );
   }
-  const validPerfMeasuredFrames = isValidNonNegativeInt(p.measuredFrames);
   if (!validPerfMeasuredFrames) {
     issues.push(
       `${label}: performance.measuredFrames=${formatSafeValue(p.measuredFrames)} (must be finite non-negative integer)`,
@@ -1138,7 +1163,135 @@ export function validateCoreSingleRunProvenance(
     }),
   );
 
+  // [R55-4] Validate rafDtMs and combatRafDtMs while respecting legitimate real-browser interval drops
+  // (measured frame 1 baseline, mid-run screenshot pauses, and combat segment entry transitions).
+  // [R55-4 R2/R3] Count only corroborated active tides & dense plain-object entries so zero-frame
+  // perfByTide padding, sparse screenshots/tideTimeline arrays, or inflated upgradesPickedCount
+  // cannot neutralize rafDtMs / combatRafDtMs validation even on short or Tide-1 runs.
   const rawPerfByTide: unknown = p.perfByTide;
+  let activePerfTideCount = 0;
+  if (isPlainObject(rawPerfByTide)) {
+    const perfKeys = Object.keys(rawPerfByTide);
+    for (let i = 0; i < perfKeys.length && activePerfTideCount < 50; i += 1) {
+      const tideKey = perfKeys[i]!;
+      if (!/^[1-9]\d*$/.test(tideKey)) {
+        continue;
+      }
+      const slice: unknown = rawPerfByTide[tideKey];
+      if (!isPlainObject(slice)) {
+        continue;
+      }
+      const sliceCf = Object.prototype.hasOwnProperty.call(slice, 'combatFrames')
+        ? slice['combatFrames']
+        : undefined;
+      if (isValidNonNegativeInt(sliceCf) && sliceCf > 0) {
+        activePerfTideCount += 1;
+      }
+    }
+  }
+
+  let shotCount = 0;
+  if (envScreenshotsEnabled === true && Array.isArray(r.screenshots)) {
+    const maxShotScan = Math.min(r.screenshots.length, 16);
+    for (let i = 0; i < maxShotScan; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(r.screenshots, i) || !isPlainObject(r.screenshots[i])) {
+        break;
+      }
+      shotCount += 1;
+    }
+  }
+  const maxRafPauseDrops = envScreenshotsEnabled === true ? shotCount + 2 : 0;
+
+  const rafDtStats = p.rafDtMs;
+  issues.push(
+    ...validateFrameWorkStats(rafDtStats, `${label}: performance.rafDtMs`, {
+      requirePositiveCount: validPerfMeasuredFrames && p.measuredFrames > 1 + shotCount,
+      ...(validPerfMeasuredFrames && p.measuredFrames === 0 ? { expectedCount: 0 } : {}),
+    }),
+  );
+  const rafDtOwnCount =
+    isPlainObject(rafDtStats) && Object.prototype.hasOwnProperty.call(rafDtStats, 'count')
+      ? (rafDtStats as Readonly<Record<string, unknown>>)['count']
+      : undefined;
+  if (validPerfMeasuredFrames && p.measuredFrames > 0 && isValidNonNegativeInt(rafDtOwnCount)) {
+    if (rafDtOwnCount > p.measuredFrames) {
+      issues.push(
+        `${label}: performance.rafDtMs.count=${rafDtOwnCount} exceeds performance.measuredFrames=${p.measuredFrames}`,
+      );
+    } else if (rafDtOwnCount > 0) {
+      const minExpectedRafDtCount = Math.max(0, p.measuredFrames - 1 - maxRafPauseDrops);
+      if (rafDtOwnCount < minExpectedRafDtCount) {
+        issues.push(
+          `${label}: performance.rafDtMs.count=${rafDtOwnCount} is below minimum expected ${minExpectedRafDtCount} for measuredFrames=${p.measuredFrames}`,
+        );
+      }
+    }
+  }
+
+  let activeTimelineTides = 0;
+  if (Array.isArray(g.tideTimeline)) {
+    const maxTimelineScan = Math.min(g.tideTimeline.length, 50);
+    for (let i = 0; i < maxTimelineScan; i += 1) {
+      if (
+        !Object.prototype.hasOwnProperty.call(g.tideTimeline, i) ||
+        !isPlainObject(g.tideTimeline[i])
+      ) {
+        break;
+      }
+      const entry = g.tideTimeline[i] as Readonly<Record<string, unknown>>;
+      const entryCf = Object.prototype.hasOwnProperty.call(entry, 'combatFrames')
+        ? entry['combatFrames']
+        : undefined;
+      if (isValidNonNegativeInt(entryCf) && entryCf > 0) {
+        activeTimelineTides += 1;
+      }
+    }
+  }
+  const observedActiveTides = Math.max(activeTimelineTides, activePerfTideCount);
+  const cappedFinalTide =
+    isValidNonNegativeInt(g.finalTide) && g.finalTide >= 1 ? Math.min(g.finalTide, 25) : null;
+  const maxTidesUpper =
+    observedActiveTides > 0
+      ? cappedFinalTide !== null
+        ? Math.min(observedActiveTides, cappedFinalTide)
+        : observedActiveTides
+      : (cappedFinalTide ?? 1);
+  const boundedUpgradeDrops = isValidNonNegativeInt(g.upgradesPickedCount)
+    ? Math.min(g.upgradesPickedCount, Math.max(1, maxTidesUpper) * 2, 40)
+    : 0;
+  const combatSegmentMinBound =
+    r.mode === 'stress' ? 1 : maxTidesUpper + boundedUpgradeDrops;
+  const combatRafDtStats = p.combatRafDtMs;
+  issues.push(
+    ...validateFrameWorkStats(combatRafDtStats, `${label}: performance.combatRafDtMs`, {
+      requirePositiveCount:
+        validCombatFrames && g.combatFrames > combatSegmentMinBound + shotCount,
+      ...(validCombatFrames && g.combatFrames === 0 ? { expectedCount: 0 } : {}),
+    }),
+  );
+  const combatRafDtOwnCount =
+    isPlainObject(combatRafDtStats) && Object.prototype.hasOwnProperty.call(combatRafDtStats, 'count')
+      ? (combatRafDtStats as Readonly<Record<string, unknown>>)['count']
+      : undefined;
+  if (validCombatFrames && g.combatFrames > 0 && isValidNonNegativeInt(combatRafDtOwnCount)) {
+    if (combatRafDtOwnCount > g.combatFrames) {
+      issues.push(
+        `${label}: performance.combatRafDtMs.count=${combatRafDtOwnCount} exceeds gameplay.combatFrames=${g.combatFrames}`,
+      );
+    } else if (combatRafDtOwnCount > 0) {
+      const maxCombatRafDrops =
+        r.mode === 'stress'
+          ? 1 + maxRafPauseDrops
+          : 3 * maxTidesUpper + boundedUpgradeDrops + maxRafPauseDrops;
+      const minExpectedCombatRafDtCount = Math.max(0, g.combatFrames - maxCombatRafDrops);
+      if (combatRafDtOwnCount < minExpectedCombatRafDtCount) {
+        issues.push(
+          `${label}: performance.combatRafDtMs.count=${combatRafDtOwnCount} is below minimum expected ${minExpectedCombatRafDtCount} for combatFrames=${g.combatFrames}`,
+        );
+      }
+    }
+  }
+
   if (!isPlainObject(rawPerfByTide)) {
     issues.push(
       `${label}: performance.perfByTide must be a plain object (got ${formatSafeValue(rawPerfByTide)})`,
@@ -1146,7 +1299,9 @@ export function validateCoreSingleRunProvenance(
   } else {
     const tideKeys = Object.keys(rawPerfByTide);
     let sumCombatFrames = 0;
+    let sumSimActiveCombatFrames = 0;
     let allSliceCountsValid = true;
+    let allSimActiveCountsValid = true;
     for (let ti = 0; ti < tideKeys.length; ti += 1) {
       const tideKey = tideKeys[ti]!;
       if (!/^[1-9]\d*$/.test(tideKey)) {
@@ -1160,6 +1315,7 @@ export function validateCoreSingleRunProvenance(
           `${label}: performance.perfByTide[${tideKey}] must be a plain object (got ${formatSafeValue(slice)})`,
         );
         allSliceCountsValid = false;
+        allSimActiveCountsValid = false;
         continue;
       }
       const readSliceOwn = (key: string): unknown =>
@@ -1174,16 +1330,16 @@ export function validateCoreSingleRunProvenance(
       } else {
         sumCombatFrames += sliceCombatFrames;
       }
-      issues.push(
-        ...validateFrameWorkStats(
-          readSliceOwn('frameWorkMs') as PercentileStats | null | undefined,
-          `${label}: performance.perfByTide[${tideKey}].frameWorkMs`,
-          {
-            requirePositiveCount: validSliceCombatFrames && sliceCombatFrames > 0,
-            ...(validSliceCombatFrames ? { expectedCount: sliceCombatFrames } : {}),
-          },
-        ),
+      const rawSliceFw = readSliceOwn('frameWorkMs') as PercentileStats | null | undefined;
+      const sliceFwIssues = validateFrameWorkStats(
+        rawSliceFw,
+        `${label}: performance.perfByTide[${tideKey}].frameWorkMs`,
+        {
+          requirePositiveCount: validSliceCombatFrames && sliceCombatFrames > 0,
+          ...(validSliceCombatFrames ? { expectedCount: sliceCombatFrames } : {}),
+        },
       );
+      issues.push(...sliceFwIssues);
       const slicePeakConcurrent = readSliceOwn('peakConcurrent');
       if (!isValidNonNegativeInt(slicePeakConcurrent)) {
         issues.push(
@@ -1196,32 +1352,115 @@ export function validateCoreSingleRunProvenance(
         issues.push(
           `${label}: performance.perfByTide[${tideKey}].simActiveCombatFrames=${formatSafeValue(sliceSimActiveFrames)} (must be finite non-negative integer)`,
         );
-      } else if (validSliceCombatFrames && sliceSimActiveFrames > sliceCombatFrames) {
-        issues.push(
-          `${label}: performance.perfByTide[${tideKey}].simActiveCombatFrames=${sliceSimActiveFrames} exceeds combatFrames=${sliceCombatFrames}`,
-        );
+        allSimActiveCountsValid = false;
+      } else {
+        sumSimActiveCombatFrames += sliceSimActiveFrames;
+        if (validSliceCombatFrames && sliceSimActiveFrames > sliceCombatFrames) {
+          issues.push(
+            `${label}: performance.perfByTide[${tideKey}].simActiveCombatFrames=${sliceSimActiveFrames} exceeds combatFrames=${sliceCombatFrames}`,
+          );
+        }
       }
-      issues.push(
-        ...validateFrameWorkStats(
-          readSliceOwn('simActiveFrameWorkMs') as PercentileStats | null | undefined,
-          `${label}: performance.perfByTide[${tideKey}].simActiveFrameWorkMs`,
-          {
-            requirePositiveCount: validSliceSimActiveFrames && sliceSimActiveFrames > 0,
-            ...(validSliceSimActiveFrames ? { expectedCount: sliceSimActiveFrames } : {}),
-          },
-        ),
+      const rawSliceSimActiveFw = readSliceOwn('simActiveFrameWorkMs') as
+        | PercentileStats
+        | null
+        | undefined;
+      const sliceSimActiveFwIssues = validateFrameWorkStats(
+        rawSliceSimActiveFw,
+        `${label}: performance.perfByTide[${tideKey}].simActiveFrameWorkMs`,
+        {
+          requirePositiveCount: validSliceSimActiveFrames && sliceSimActiveFrames > 0,
+          ...(validSliceSimActiveFrames ? { expectedCount: sliceSimActiveFrames } : {}),
+        },
       );
+      issues.push(...sliceSimActiveFwIssues);
+      if (
+        validSliceCombatFrames &&
+        validSliceSimActiveFrames &&
+        sliceSimActiveFrames === sliceCombatFrames &&
+        sliceCombatFrames > 0 &&
+        sliceFwIssues.length === 0 &&
+        sliceSimActiveFwIssues.length === 0 &&
+        rawSliceFw !== null &&
+        rawSliceFw !== undefined &&
+        rawSliceSimActiveFw !== null &&
+        rawSliceSimActiveFw !== undefined
+      ) {
+        const SLICE_PARITY_EPS = 1e-9;
+        const mismatched: string[] = [];
+        if (rawSliceSimActiveFw.count !== rawSliceFw.count) {
+          mismatched.push(`count(${rawSliceSimActiveFw.count} vs ${rawSliceFw.count})`);
+        }
+        const parityFields: readonly (Exclude<keyof PercentileStats, 'count'>)[] = [
+          'min',
+          'avg',
+          'p50',
+          'p95',
+          'p99',
+          'max',
+        ];
+        for (let fi = 0; fi < parityFields.length; fi += 1) {
+          const k = parityFields[fi]!;
+          if (Math.abs(rawSliceSimActiveFw[k] - rawSliceFw[k]) > SLICE_PARITY_EPS) {
+            mismatched.push(`${k}(${rawSliceSimActiveFw[k]} vs ${rawSliceFw[k]})`);
+          }
+        }
+        if (mismatched.length > 0) {
+          issues.push(
+            `${label}: performance.perfByTide[${tideKey}].simActiveFrameWorkMs must equal frameWorkMs when simActiveCombatFrames===combatFrames (${mismatched.join(', ')})`,
+          );
+        }
+      } else if (
+        validSliceCombatFrames &&
+        validSliceSimActiveFrames &&
+        sliceSimActiveFrames > 0 &&
+        sliceSimActiveFrames < sliceCombatFrames &&
+        sliceFwIssues.length === 0 &&
+        sliceSimActiveFwIssues.length === 0 &&
+        rawSliceFw !== null &&
+        rawSliceFw !== undefined &&
+        rawSliceSimActiveFw !== null &&
+        rawSliceSimActiveFw !== undefined
+      ) {
+        const SLICE_SUBSET_EPS = 1e-6;
+        if (rawSliceSimActiveFw.min < rawSliceFw.min - SLICE_SUBSET_EPS) {
+          issues.push(
+            `${label}: performance.perfByTide[${tideKey}].simActiveFrameWorkMs.min=${rawSliceSimActiveFw.min} is below frameWorkMs.min=${rawSliceFw.min}`,
+          );
+        }
+        if (rawSliceSimActiveFw.max > rawSliceFw.max + SLICE_SUBSET_EPS) {
+          issues.push(
+            `${label}: performance.perfByTide[${tideKey}].simActiveFrameWorkMs.max=${rawSliceSimActiveFw.max} exceeds frameWorkMs.max=${rawSliceFw.max}`,
+          );
+        }
+      }
     }
-    if (
-      options?.enforcePerfByTideSum !== false &&
-      tideKeys.length > 0 &&
-      allSliceCountsValid &&
-      isValidNonNegativeInt(g.combatFrames)
-    ) {
-      if (!Number.isFinite(sumCombatFrames) || Math.abs(sumCombatFrames - g.combatFrames) > 2) {
-        issues.push(
-          `${label}: performance.perfByTide combatFrames sum=${sumCombatFrames} mismatches gameplay.combatFrames=${g.combatFrames} (|diff| > 2)`,
-        );
+    if (options?.enforcePerfByTideSum !== false && validCombatFrames) {
+      if (tideKeys.length === 0) {
+        if (g.combatFrames > 0) {
+          issues.push(
+            `${label}: performance.perfByTide is empty while gameplay.combatFrames=${g.combatFrames}`,
+          );
+        }
+      } else {
+        if (allSliceCountsValid) {
+          if (!Number.isFinite(sumCombatFrames) || Math.abs(sumCombatFrames - g.combatFrames) > 2) {
+            issues.push(
+              `${label}: performance.perfByTide combatFrames sum=${sumCombatFrames} mismatches gameplay.combatFrames=${g.combatFrames} (|diff| > 2)`,
+            );
+          }
+        }
+        if (allSimActiveCountsValid && isValidNonNegativeInt(p.hitstopFrozenFrames)) {
+          const expectedSimActiveFrames = Math.max(0, g.combatFrames - p.hitstopFrozenFrames);
+          if (
+            !Number.isFinite(sumSimActiveCombatFrames) ||
+            Math.abs(sumSimActiveCombatFrames - expectedSimActiveFrames) > 2
+          ) {
+            issues.push(
+              `${label}: performance.perfByTide simActiveCombatFrames sum=${sumSimActiveCombatFrames} mismatches expected combatFrames - hitstopFrozenFrames=${expectedSimActiveFrames} (${g.combatFrames} - ${p.hitstopFrozenFrames}, |diff| > 2)`,
+            );
+          }
+        }
       }
     }
   }
