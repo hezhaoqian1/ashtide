@@ -90,3 +90,20 @@ export type {
   MusicTelemetrySnapshot,
   ProceduralMusicEngineOptions,
 } from './musicEngine.ts';
+export {
+  AUDIO_PREFS_SCHEMA_VERSION,
+  AUDIO_PREFS_STORAGE_KEY,
+  DEFAULT_AUDIO_PREFERENCES,
+  MUSIC_VOLUME_PRESET_STEPS,
+  formatAudioPrefsToast,
+  getBrowserAudioStorage,
+  loadAudioPreferences,
+  normalizeAudioPreferences,
+  saveAudioPreferences,
+  stepMusicVolume,
+} from './audioPrefs.ts';
+export type {
+  AudioPreferences,
+  AudioPrefsToastKind,
+  AudioStorageLike,
+} from './audioPrefs.ts';
