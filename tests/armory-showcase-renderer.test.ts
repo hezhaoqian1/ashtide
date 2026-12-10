@@ -9,6 +9,7 @@ import {
   SETTLEMENT_BREAKDOWN_Y,
   SETTLEMENT_MILESTONE_BAR,
   SETTLEMENT_NEW_BEST_BADGE,
+  SETTLEMENT_RECAP_PANEL,
   SHOWCASE_NEXT_BTN,
   SHOWCASE_PREV_BTN,
   SHOWCASE_ROSTER_STRIP_RECT,
@@ -19,6 +20,7 @@ import {
   drawArmoryUnlockPulse,
   drawRectBorderFast,
   drawSettlementMilestoneExtras,
+  drawSettlementRecapPanel,
   drawTurretShowcaseModal,
   getShowcaseStatBarRect,
   type Rect,
@@ -2330,6 +2332,143 @@ describe('Robustness edge cases and pure module isolation', () => {
     expect(recProto.getInvalidStyleArgs()).toBe(0);
     expect(recProto.getForbiddenTotal()).toBe(0);
     expect(recProto.tris.length).toBeGreaterThan(0);
+  });
+
+  it('Wave-32B: draws SETTLEMENT_RECAP_PANEL cleanly beneath Settlement card (8px gap, 118px above bottom bar) with 0 earcut, WCAG >= 3.0:1 / >= 4.5:1, and proportional fadeAlpha', () => {
+    // 1. Exact panel geometry and vertical clearances against locked Settlement card (y=288..718) and BOTTOM_BAR_TOP_Y (910)
+    const SETTLEMENT_CARD_RECT: Rect = { x: 46, y: 288, w: 448, h: 430 };
+    const BOTTOM_BAR_TOP_Y = 910;
+    expect(SETTLEMENT_RECAP_PANEL).toEqual({ x: 46, y: 726, w: 448, h: 66 });
+    expect(Object.isFrozen(SETTLEMENT_RECAP_PANEL)).toBe(true);
+    expect(SETTLEMENT_RECAP_PANEL.x).toBe(SETTLEMENT_CARD_RECT.x);
+    expect(SETTLEMENT_RECAP_PANEL.w).toBe(SETTLEMENT_CARD_RECT.w);
+    expect(SETTLEMENT_RECAP_PANEL.y - (SETTLEMENT_CARD_RECT.y + SETTLEMENT_CARD_RECT.h)).toBe(8);
+    expect(BOTTOM_BAR_TOP_Y - (SETTLEMENT_RECAP_PANEL.y + SETTLEMENT_RECAP_PANEL.h)).toBe(118);
+    expect(rectsOverlap(SETTLEMENT_CARD_RECT, SETTLEMENT_RECAP_PANEL)).toBe(false);
+    // Recap text centers (y=748, y=772) sit comfortably inside y=726..792
+    expect(748 - SETTLEMENT_RECAP_PANEL.y).toBeGreaterThanOrEqual(16);
+    expect(SETTLEMENT_RECAP_PANEL.y + SETTLEMENT_RECAP_PANEL.h - 772).toBeGreaterThanOrEqual(16);
+
+    const VEIL_BG = 0x07090d;
+    const PANEL_BG = 0x141822;
+    const toneCases = [
+      { tone: 'boss_close' as const, accent: 0xf59e0b, headlineHex: 0xfde68a },
+      { tone: 'defeat_cause' as const, accent: 0xf87171, headlineHex: 0xfecaca },
+      { tone: 'loadout' as const, accent: 0x64748b, headlineHex: 0xe2e8f0 },
+    ];
+
+    for (const tc of toneCases) {
+      const recDefault = createStrictRecorder();
+      drawSettlementRecapPanel(recDefault.g, tc.tone);
+
+      // 0 earcut, 0 strokePath, 0 triangles, 0 non-finite/invalid style args
+      expect(recDefault.getForbiddenTotal(), tc.tone).toBe(0);
+      expect(recDefault.forbiddenCalls.strokePath, tc.tone).toBe(0);
+      expect(recDefault.forbiddenCalls.fillRoundedRect, tc.tone).toBe(0);
+      expect(recDefault.forbiddenCalls.strokeRoundedRect, tc.tone).toBe(0);
+      expect(recDefault.forbiddenCalls.fillCircle, tc.tone).toBe(0);
+      expect(recDefault.forbiddenCalls.arc, tc.tone).toBe(0);
+      expect(recDefault.tris.length, tc.tone).toBe(0);
+      expect(recDefault.getNonFiniteArgs(), tc.tone).toBe(0);
+      expect(recDefault.getInvalidStyleArgs(), tc.tone).toBe(0);
+
+      // Exact primitives: bg fill + 4-rect border + 3px left accent rail = 6 fillRects, all strictly inside panel
+      expect(recDefault.rects.length, tc.tone).toBe(6);
+      for (const r of recDefault.rects) {
+        expect(rectContains(SETTLEMENT_RECAP_PANEL, r), tc.tone).toBe(true);
+      }
+
+      const bgRect = recDefault.rects.find(
+        (r) =>
+          r.x === SETTLEMENT_RECAP_PANEL.x &&
+          r.y === SETTLEMENT_RECAP_PANEL.y &&
+          r.w === SETTLEMENT_RECAP_PANEL.w &&
+          r.h === SETTLEMENT_RECAP_PANEL.h,
+      );
+      const topBorder = recDefault.rects.find(
+        (r) =>
+          r.x === SETTLEMENT_RECAP_PANEL.x &&
+          r.y === SETTLEMENT_RECAP_PANEL.y &&
+          r.w === SETTLEMENT_RECAP_PANEL.w &&
+          r.h < 4,
+      );
+      const leftRail = recDefault.rects.find(
+        (r) =>
+          r.x === SETTLEMENT_RECAP_PANEL.x &&
+          r.y === SETTLEMENT_RECAP_PANEL.y &&
+          r.w === 3 &&
+          r.h === SETTLEMENT_RECAP_PANEL.h,
+      );
+
+      expect(bgRect, `${tc.tone} bg`).toBeDefined();
+      expect(topBorder, `${tc.tone} border`).toBeDefined();
+      expect(leftRail, `${tc.tone} left rail`).toBeDefined();
+      expect(bgRect!.color).toBe(PANEL_BG);
+      expect(bgRect!.alpha).toBeCloseTo(0.95, 6);
+      expect(topBorder!.color).toBe(tc.accent);
+      expect(leftRail!.color).toBe(tc.accent);
+      // Painter's order: bg first, accent rail after bg
+      expect(bgRect!.order).toBeLessThan(topBorder!.order);
+      expect(bgRect!.order).toBeLessThan(leftRail!.order);
+
+      // WCAG 1.4.11 (>= 3.0:1) for border & left accent rail against panel fill and veil
+      const blendedPanelBg = blendOverBg(bgRect!.color, bgRect!.alpha, VEIL_BG);
+      expect(
+        blendedContrast(topBorder!.color, topBorder!.alpha, blendedPanelBg),
+        `${tc.tone} border vs panel bg`,
+      ).toBeGreaterThanOrEqual(3.0);
+      expect(
+        blendedContrast(topBorder!.color, topBorder!.alpha, VEIL_BG),
+        `${tc.tone} border vs veil`,
+      ).toBeGreaterThanOrEqual(3.0);
+      expect(
+        blendedContrast(leftRail!.color, leftRail!.alpha, blendedPanelBg),
+        `${tc.tone} rail vs panel bg`,
+      ).toBeGreaterThanOrEqual(3.0);
+
+      // WCAG 1.4.3 (>= 4.5:1) for headline and build line (#cbd5e1) over blended panel bg
+      expect(
+        wcagContrast(tc.headlineHex, blendedPanelBg),
+        `${tc.tone} headline text contrast`,
+      ).toBeGreaterThanOrEqual(4.5);
+      expect(
+        wcagContrast(0xcbd5e1, blendedPanelBg),
+        `${tc.tone} build line text contrast`,
+      ).toBeGreaterThanOrEqual(4.5);
+
+      // fadeAlpha=1 matches omitted default
+      const recOne = createStrictRecorder();
+      drawSettlementRecapPanel(recOne.g, tc.tone, 1);
+      expect(recOne.rects).toEqual(recDefault.rects);
+
+      // fadeAlpha <= 0.001 or negative emits 0 draw calls
+      for (const silentAlpha of [0, -0, -0.5, 0.0005, 0.001]) {
+        const recSilent = createStrictRecorder();
+        drawSettlementRecapPanel(recSilent.g, tc.tone, silentAlpha);
+        expect(recSilent.getTotalCalls(), `${tc.tone} fadeAlpha=${silentAlpha}`).toBe(0);
+      }
+
+      // Non-finite or > 1 fadeAlpha clamps safely to 1
+      for (const clampAlpha of [Number.NaN, Number.POSITIVE_INFINITY, 2.5]) {
+        const recClamp = createStrictRecorder();
+        drawSettlementRecapPanel(recClamp.g, tc.tone, clampAlpha);
+        expect(recClamp.rects).toEqual(recDefault.rects);
+        expect(recClamp.getNonFiniteArgs()).toBe(0);
+        expect(recClamp.getInvalidStyleArgs()).toBe(0);
+      }
+
+      // Partial fadeAlpha scales EVERY rect alpha proportionally
+      for (const fadeAlpha of [0.2, 0.35]) {
+        const recFade = createStrictRecorder();
+        drawSettlementRecapPanel(recFade.g, tc.tone, fadeAlpha);
+        expect(recFade.getForbiddenTotal()).toBe(0);
+        expect(recFade.rects.length).toBe(recDefault.rects.length);
+        for (let i = 0; i < recDefault.rects.length; i += 1) {
+          expect(recFade.rects[i]!.color).toBe(recDefault.rects[i]!.color);
+          expect(recFade.rects[i]!.alpha).toBeCloseTo(recDefault.rects[i]!.alpha * fadeAlpha, 6);
+        }
+      }
+    }
   });
 
   it('keeps src/game/armoryShowcaseRenderer.ts 100% pure without Phaser, DOM, any, ts-ignore, forbidden terminology, or earcut calls', () => {
