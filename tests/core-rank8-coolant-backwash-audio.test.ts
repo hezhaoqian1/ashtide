@@ -998,7 +998,17 @@ describe('Core Tactile Feel Rank #8 — #82A Coolant-Backwash Cryo-Snap & #80B B
     expect(staggerBareCore.noises[1]!.color).toBe('pink');
     expect(staggerBareCore.noises[1]!.filter?.type).toBe('lowpass');
 
-    // Combined scene-wiring headroom check: playHeatVent(true) + playCoolantBackwashSnap(30) on same tick stays < 0.85
+    // Combined scene-wiring headroom check: playBossHeatFlareDeflect() + playCoolantBackwashSnap(30)
+    // AND playHeatVent(true) + playCoolantBackwashSnap(30) on same tick stay < 0.85
+    const combinedDeflect = createHarness({ seed });
+    expect(combinedDeflect.engine.playBossHeatFlareDeflect()).toBe(true);
+    expect(combinedDeflect.engine.playCoolantBackwashSnap(30)).toBe(true);
+    expect(combinedDeflect.engine.getTelemetry().playedCount).toBe(2);
+    expect(combinedDeflect.engine.getTelemetry().throttledCount).toBe(0);
+    const combinedDeflectEnv = measureEnvelopePeak(captureSnapshot(combinedDeflect.ctx));
+    expect(combinedDeflectEnv.peak).toBeLessThan(0.85);
+    combinedDeflect.engine.dispose();
+
     const combined = createHarness({ seed });
     expect(combined.engine.playHeatVent(true)).toBe(true);
     expect(combined.engine.playCoolantBackwashSnap(30)).toBe(true);
@@ -1183,10 +1193,11 @@ describe('Core Tactile Feel Rank #8 — #82A Coolant-Backwash Cryo-Snap & #80B B
       }
     }
 
-    // 2g. Backward compatibility: heat_flare counterplayBreak === true still routes bit-identically to playHeatVent(true)
+    // 2g. [R52-C5-1] heat_flare counterplayBreak === true routes bit-identically to dedicated playBossHeatFlareDeflect()
     {
-      const refVent = captureIsolated((e) => e.playHeatVent(true), seed);
+      const refDeflect = captureIsolated((e) => e.playBossHeatFlareDeflect(), seed);
       const hHf = createHarness({ seed });
+      const deflectSpy = vi.spyOn(hHf.engine, 'playBossHeatFlareDeflect');
       const ventSpy = vi.spyOn(hHf.engine, 'playHeatVent');
       const backwashSpy = vi.spyOn(hHf.engine, 'playCoolantBackwashSnap');
       hHf.engine.consumeSimEvents([
@@ -1203,10 +1214,11 @@ describe('Core Tactile Feel Rank #8 — #82A Coolant-Backwash Cryo-Snap & #80B B
           counterplayBreak: true,
         },
       ]);
-      expect(ventSpy).toHaveBeenCalledTimes(1);
-      expect(ventSpy).toHaveBeenCalledWith(true);
+      expect(deflectSpy).toHaveBeenCalledTimes(1);
+      expect(deflectSpy).toHaveBeenCalledWith();
+      expect(ventSpy).not.toHaveBeenCalled();
       expect(backwashSpy).not.toHaveBeenCalled();
-      expect(captureSnapshot(hHf.ctx)).toEqual(refVent);
+      expect(captureSnapshot(hHf.ctx)).toEqual(refDeflect);
       hHf.engine.dispose();
     }
   });
