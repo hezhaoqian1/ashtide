@@ -2113,8 +2113,136 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
       });
       stepSim(tr, { aimX: TURRET_X, aimY: 400, holdFire: false });
       const trChild = tr.projectiles.find((p) => p.isRicochetShot === true);
-      expect(trChild).toBeDefined();
-      expect(trChild!.gearshiftBonusCrit).toBeCloseTo(0.14, 6);
+    expect(trChild).toBeDefined();
+    expect(trChild!.gearshiftBonusCrit).toBeCloseTo(0.14, 6);
+  }
+  });
+
+  it('[Q10J · 1408f5d3 #3 P3] keeps docs/CARDS.md #45 BurnZone <=2.0s cap & depth-1 ember contagion synced with runtime', () => {
+    const doc = readFileSync(resolve(process.cwd(), 'docs/CARDS.md'), 'utf8');
+    expect(doc).toMatch(/#### #45 `ballistics-slag-contagion`[\s\S]{0,900}留地焦区传染上限均为 \*\*2\.0 秒 = 120 ticks\*\*[\s\S]{0,200}仅 \*\*1 层传染\*\*/);
+  });
+
+  it('[Q10J · 1408f5d3 #2 P2] pauses #59 weld-drone-bay while #14 field-repair is actively healing during cease-fire (blocks tap-fire dual uptime) without harming continuous cinderlob Tier-0 welding', () => {
+    // 1. Tap-fire exploit check: ridgebreaker + #59 + #14, fire 1 shot then cease-fire 90 ticks
+    const s = makeRealTurret(110011, 'ridgebreaker', 4);
+    s.hp = 60;
+    s.maxHp = 100;
+    expect(applyUpgradeCard(s, 'survival-weld-drone-bay', ALL_UPGRADE_CARDS)).toBe(true);
+    expect(applyUpgradeCard(s, 'survival-recoil-bulwark', ALL_UPGRADE_CARDS)).toBe(true);
+    s.ashers.push(makeAsher({ id: 9951, x: TURRET_X, y: 300, hp: 5000, maxHp: 5000, speed: 0, vy: 0 }));
+    s.turret.throttleTier = 0;
+    // Fire 1 tick so weldLastFireTick is stamped
+    stepSim(s, { aimX: TURRET_X, aimY: 300, holdFire: true });
+    // Cease fire for 35 ticks so #14 holdDelay (30 ticks) activates
+    for (let t = 0; t < 35; t += 1) {
+      stepSim(s, { aimX: TURRET_X, aimY: 300, holdFire: false });
     }
+    const timerWhenRepairStarts = s.expansionMods!.weldTimerTicks ?? 0;
+    const hpWhenRepairStarts = s.hp;
+    // Continue cease-fire 50 more ticks while STILL within activeFireSpanSec (2.8s=168t):
+    // #14 MUST heal, and #59 weldTimerTicks MUST stay frozen!
+    for (let t = 0; t < 50; t += 1) {
+      stepSim(s, { aimX: TURRET_X, aimY: 300, holdFire: false });
+    }
+    expect(s.hp).toBeGreaterThan(hpWhenRepairStarts);
+    expect(s.expansionMods!.weldTimerTicks ?? 0).toBeCloseTo(timerWhenRepairStarts, 4);
+
+    // 2. Legit continuous Tier-0 fire on slowest turret (cinderlob) + #59 + #14 MUST weld at full 1.5x speed!
+    const cin = makeRealTurret(110012, 'cinderlob', 4);
+    expect(applyUpgradeCard(cin, 'survival-weld-drone-bay', ALL_UPGRADE_CARDS)).toBe(true);
+    expect(applyUpgradeCard(cin, 'survival-recoil-bulwark', ALL_UPGRADE_CARDS)).toBe(true);
+    cin.ashers.push(makeAsher({ id: 9952, x: TURRET_X, y: 300, hp: 5000, maxHp: 5000, speed: 0, vy: 0 }));
+    cin.turret.throttleTier = 0;
+    for (let t = 0; t < 180; t += 1) {
+      stepSim(cin, { aimX: TURRET_X, aimY: 300, holdFire: true });
+    }
+    expect(cin.cardMods.ventBarrierHp).toBeGreaterThan(0);
+  });
+
+  it('[Q10J · 41d8bbd0 #1 P1] enforces #10 flare-skitter red-zone 0.60 kbResist floor on #30 vacuum pull and #44 capacitor stun without double-scaling #50 bulwark slam', () => {
+    const makeRedZoneSkitter = (id: number, x: number, y: number) =>
+      makeAsher({
+        id,
+        x,
+        y,
+        hp: 2000,
+        maxHp: 2000,
+        speed: 100,
+        vy: 100,
+        kbResist: 0.1,
+        selfDestructOnAttack: true,
+        isBoss: false,
+      });
+
+    // 1. #30 Vacuum Slipstream lateral pull: at y=630, effective kbResist=0.60 -> 1.085 px/tick (was 1.4725)
+    const s30 = makeRealTurret(110021, 'ashlance', 4);
+    expect(applyUpgradeCard(s30, 'ballistics-vacuum-slipstream', ALL_UPGRADE_CARDS)).toBe(true);
+    const sk30 = makeRedZoneSkitter(9961, TURRET_X + 35, 630);
+    s30.ashers.push(sk30);
+    s30.vacuumLanes = [
+      { id: 1, x0: TURRET_X, y0: 400, x1: TURRET_X, y1: 720, halfWidthPx: 60, remainingTicks: 60, maxTicks: 60, createdAtTick: 0 },
+    ];
+    const preX30 = sk30.x;
+    stepSim(s30, { aimX: TURRET_X, aimY: 400, holdFire: false });
+    const pullDelta = Math.abs(preX30 - sk30.x);
+    expect(pullDelta).toBeGreaterThan(0.5);
+    expect(pullDelta).toBeLessThanOrEqual(1.15);
+
+    // 2. #44 Capacitor Strike stun: baseStun=21t -> round(21*(1-0.6*0.6)) = 13t (was 20t)
+    const s44 = makeRealTurret(110022, 'ridgebreaker', 4);
+    expect(applyUpgradeCard(s44, 'ballistics-capacitor-strike', ALL_UPGRADE_CARDS)).toBe(true);
+    const sk44 = makeRedZoneSkitter(9962, TURRET_X, 630);
+    s44.ashers.push(sk44);
+    s44.expansionMods!.capacitorChargeCount = 4;
+    s44.expansionMods!.capacitorCooldownTicks = 0;
+    s44.projectiles.push({
+      id: 99602,
+      weaponId: 'ridgebreaker',
+      x: TURRET_X,
+      y: 642,
+      prevX: TURRET_X,
+      prevY: 660,
+      vx: 0,
+      vy: -25,
+      radius: 4,
+      damage: 20,
+      baseDamage: 20,
+      isCrit: false,
+      pierceLeft: 0,
+      piercedCount: 0,
+      bouncesLeft: 0,
+      bouncedCount: 0,
+      hitIds: [],
+      lifeTicks: 0,
+    });
+    stepSim(s44, { aimX: TURRET_X, aimY: 400, holdFire: false });
+    expect(sk44.stunTicksLeft ?? 0).toBeGreaterThanOrEqual(11);
+    expect(sk44.stunTicksLeft ?? 0).toBeLessThanOrEqual(13);
+
+    // 3. #50 Bulwark Slam stays exact ~48.3px (engine.ts applyImmediateCustomKnockback already applies 0.60 floor once)
+    const s50 = makeRealTurret(110023, 'ridgebreaker', 4);
+    expect(applyUpgradeCard(s50, 'survival-kinetic-bulwark-slam', ALL_UPGRADE_CARDS)).toBe(true);
+    s50.cardMods.ventBarrierHp = 30;
+    s50.expansionMods!.bulwarkAbsorbedAccum = 0;
+    s50.expansionMods!.bulwarkCooldownTicks = 0;
+    const sk50 = makeRedZoneSkitter(9963, TURRET_X, 710);
+    sk50.speed = 0;
+    sk50.vy = 0;
+    const sk50Attacker = makeAsher({
+      id: 9964,
+      x: TURRET_X + 60,
+      y: DEFENSE_LINE_Y,
+      hp: 500,
+      maxHp: 500,
+      contactDamage: 16,
+      speed: 0,
+      vy: 0,
+    });
+    s50.ashers.push(sk50, sk50Attacker);
+    const preY50 = sk50.y;
+    stepSim(s50, { aimX: TURRET_X, aimY: 400, holdFire: false });
+    const kbDelta50 = preY50 - sk50.y;
+    expect(kbDelta50).toBeCloseTo(48.3, 1);
   });
 });

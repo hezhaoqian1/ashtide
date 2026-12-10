@@ -12,6 +12,7 @@ import {
   isBossPendingPhase1ArrivalSync,
   isInRedlineZone,
   REDLINE_MIN_RATIO,
+  resolveEffectiveKnockbackResist,
   ROAD_TO_WORLD_SCALE,
   TICK_RATE,
   TOP_ENGAGE_Y,
@@ -3792,7 +3793,7 @@ export function stepTurretPostFireExpansion(
 /**
  * Computes combined damage multiplier for #28 Skewer Rupture (merged additively with
  * projectile native pierceDamageRamp and hard-capped at totalPierceRampHardCap = 2.75x)
- * and #29 Guardrail Bankshot (unbanked 0.76x / banked 1.01x).
+ * and #29 Guardrail Bankshot (unbanked 0.72x / banked 1.01x).
  */
 export function computePierceAndBankshotMult(
   state: SimState,
@@ -5986,20 +5987,24 @@ function collectNearestAshersInRadius(
 }
 
 function computeAsherSnareSpeedMult(asher: Asher): number {
-  const kbResist = clamp(sanitizeFinite(asher.kbResist ?? 0, 0, 0, 1), 0, 1);
-  let mult = 1;
   const snareTicks = Math.max(
     0,
     Math.trunc(sanitizeFinite(asher.snareTicksLeft ?? 0, 0, 0, 1_000_000)),
   );
-  if (snareTicks > 0) {
-    const rawSnareMult = clamp(sanitizeFinite(asher.snareSpeedMult ?? 1, 1, 0.01, 1), 0.01, 1);
-    mult = Math.min(mult, 1 - (1 - rawSnareMult) * (1 - 0.5 * kbResist));
-  }
   const quenchTicks = Math.max(
     0,
     Math.trunc(sanitizeFinite(asher.quenchSlowTicksLeft ?? 0, 0, 0, 1_000_000)),
   );
+  const hasSlagSlow = (asher.slagBleedSlowTicksLeft ?? 0) > 0;
+  if (snareTicks <= 0 && quenchTicks <= 0 && !hasSlagSlow) {
+    return 1;
+  }
+  const kbResist = resolveEffectiveKnockbackResist(asher);
+  let mult = 1;
+  if (snareTicks > 0) {
+    const rawSnareMult = clamp(sanitizeFinite(asher.snareSpeedMult ?? 1, 1, 0.01, 1), 0.01, 1);
+    mult = Math.min(mult, 1 - (1 - rawSnareMult) * (1 - 0.5 * kbResist));
+  }
   if (quenchTicks > 0) {
     const rawQuenchMult = clamp(
       sanitizeFinite(asher.quenchSlowSpeedMult ?? 1, 1, 0.01, 1),
@@ -6008,7 +6013,7 @@ function computeAsherSnareSpeedMult(asher: Asher): number {
     );
     mult = Math.min(mult, 1 - (1 - rawQuenchMult) * (1 - 0.5 * kbResist));
   }
-  if ((asher.slagBleedSlowTicksLeft ?? 0) > 0) {
+  if (hasSlagSlow) {
     const rawSlagMult = clamp(sanitizeFinite(asher.slagBleedSlowSpeedMult ?? 1, 1, 0.01, 1), 0.01, 1);
     const heavyResist = Math.max(kbResist, clamp(sanitizeFinite(asher.hardness ?? 0, 0, 0, 1), 0, 1) * 0.5);
     mult = Math.min(mult, 1 - (1 - rawSlagMult) * (1 - 0.5 * heavyResist));
@@ -6159,7 +6164,7 @@ export function stepDeployablesExpansion(
   }
 
   const em = state.expansionMods;
-  // #57 震雷地桩: plant shootable stake every 4.50s ONLY while actively firing (fired within last 2.0s)
+  // #57 震雷地桩: plant shootable stake every 3.50s ONLY while actively firing (fired within last 2.0s)
   if (em !== undefined && em.hasSlagMineStake === true) {
     const activeSpan = Math.max(1, Math.trunc(em.slagMineActiveFireSpanTicks ?? Math.round(SLAG_MINE_CFG.activeFireSpanSec * TICK_RATE)));
     const lastFire = Math.trunc(em.slagMineLastFireTick ?? -1);
@@ -7061,7 +7066,7 @@ export function stepVacuumSlipstreamPullExpansion(state: SimState): void {
       }
     }
     if (!matched || Math.abs(bestDx) <= 1e-6) continue;
-    const maxPullPx = basePullPxPerTick * (1 - 0.5 * clamp(sanitizeFinite(a.kbResist ?? 0, 0, 0, 1), 0, 1));
+    const maxPullPx = basePullPxPerTick * (1 - 0.5 * resolveEffectiveKnockbackResist(a));
     if (!(maxPullPx > 0)) continue;
     const stepX = Math.abs(bestDx) <= maxPullPx ? bestDx : bestDx > 0 ? maxPullPx : -maxPullPx;
     const minX = world.roadLeft + a.radius; const maxX = world.roadRight - a.radius;
@@ -7556,7 +7561,7 @@ function handleCapacitorStrikeHit(
       hopCount += 1;
       if (target.hp <= 0) callbacks.markAsherKilled?.();
       else if (!target.isBoss && ((target.lastStunAppliedTick ?? -1) < 0 || state.tick - target.lastStunAppliedTick! >= stunImmunityTicks)) {
-        const effStun = Math.max(1, Math.round(baseStunTicks * (1 - 0.6 * clamp(sanitizeFinite(target.kbResist ?? 0, 0, 0, 1), 0, 1))));
+        const effStun = Math.max(1, Math.round(baseStunTicks * (1 - 0.6 * resolveEffectiveKnockbackResist(target))));
         target.stunTicksLeft = Math.max(target.stunTicksLeft ?? 0, effStun); target.lastStunAppliedTick = state.tick; stunnedCount += 1;
       }
       events.push({ type: 'arc_chain', tick: state.tick, fromX, fromY, toX: hitTargetX, toY: hitTargetY, damage: strikeDmg, viaPylon: false, arcSource: 'capacitor' });
@@ -7891,7 +7896,14 @@ function stepWeldDroneBay(state: SimState, events: SimEvent[]): void {
   const intervalTicks = Math.max(1, Math.trunc(em.weldIntervalTicks ?? Math.round(WELD_CFG.intervalSec * TICK_RATE)));
   const activeSpan = Math.max(1, Math.trunc(em.weldActiveFireSpanTicks ?? Math.round(WELD_CFG.activeFireSpanSec * TICK_RATE)));
   const lastFire = Math.trunc(em.weldLastFireTick ?? -1);
-  if (lastFire >= 0 && state.tick - lastFire <= activeSpan && !state.turret.overheated) {
+  const cm = state.cardMods;
+  const fieldRepairDelayTicks = Math.round(
+    sanitizeFinite(cm.fieldRepairHoldDelaySec, 1, 0, 1_000) * TICK_RATE,
+  );
+  const fieldRepairActive =
+    sanitizeFinite(cm.fieldRepairPerSec, 0, 0, 1_000_000) > 0 &&
+    Math.trunc(sanitizeFinite(cm.fieldRepairHoldTicks, 0, 0, 1_000_000_000)) > fieldRepairDelayTicks;
+  if (lastFire >= 0 && state.tick - lastFire <= activeSpan && !state.turret.overheated && !fieldRepairActive) {
     const tierStep = state.turret.throttleTier === 0 ? sanitizeFinite(em.weldTier0SpeedMult ?? WELD_CFG.tier0SpeedMultiplier, WELD_CFG.tier0SpeedMultiplier, 0.1, 10) : 1;
     const step = em.bulkheadCoolPenaltyActive === true ? tierStep * 0.5 : tierStep;
     let timer = round4(sanitizeFinite(em.weldTimerTicks ?? 0, 0, 0, 1_000_000) + step);
@@ -7900,7 +7912,7 @@ function stepWeldDroneBay(state: SimState, events: SimEvent[]): void {
     const maxBarPerTide = sanitizeFinite(em.weldMaxBarrierPerTide ?? WELD_CFG.maxBarrierPerTide, WELD_CFG.maxBarrierPerTide, 0, 1_000_000);
     const hullAmt = sanitizeFinite(em.weldHullRepairAmount ?? WELD_CFG.hullRepairAmount, WELD_CFG.hullRepairAmount, 0, 1_000_000);
     const maxHullPerTide = sanitizeFinite(em.weldMaxHullRepairPerTide ?? WELD_CFG.maxHullRepairPerTide, WELD_CFG.maxHullRepairPerTide, 0, 1_000_000);
-    const cm = state.cardMods; const safeMaxHp = sanitizeFinite(state.maxHp, DEFAULT_MAX_HP, 1, 1_000_000_000);
+    const safeMaxHp = sanitizeFinite(state.maxHp, DEFAULT_MAX_HP, 1, 1_000_000_000);
     while (timer >= intervalTicks - 1e-9) {
       timer = Math.max(0, round4(timer - intervalTicks));
       cm.ventBarrierMax = Math.max(sanitizeFinite(cm.ventBarrierMax, 0, 0, 1_000_000), barrierCap);

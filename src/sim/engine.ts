@@ -71,6 +71,10 @@ import {
   DEFAULT_WORLD_BOUNDS,
   FIXED_DT,
   FIXED_DT_MS,
+  FLARE_SKITTER_POUNCE_BASE_SPEED_MULT,
+  FLARE_SKITTER_POUNCE_KB_RESIST_FLOOR,
+  FLARE_SKITTER_POUNCE_MIN_Y,
+  FLARE_SKITTER_POUNCE_SPEED_MULT,
   INTERMISSION_COOL_MULTIPLIER,
   MAX_AIM_ANGLE,
   MIN_AIM_ANGLE,
@@ -92,8 +96,10 @@ import {
   getThrottleTierSpec,
   hasPendingBossArrivalIds,
   isBossPendingPhase1ArrivalSync,
+  isFlareSkitterPounceActive,
   isInRedlineZone,
   recordPendingBossArrivalId,
+  resolveEffectiveKnockbackResist,
 } from './constants.ts';
 import { ASHLING_ELITE_AFFIX_BY_ID } from '../data/ashlingsExpansion.ts';
 import {
@@ -168,26 +174,14 @@ import type {
 } from './types.ts';
 
 export const MAX_BURN_ZONES = 16;
-export const FLARE_SKITTER_POUNCE_MIN_Y = 600;
-export const FLARE_SKITTER_POUNCE_KB_RESIST_FLOOR = 0.6;
-export const FLARE_SKITTER_POUNCE_BASE_SPEED_MULT = 1.05;
-export const FLARE_SKITTER_POUNCE_SPEED_MULT = 1.35;
-
-/**
- * Pure stateless predicate for `#10 flare-skitter` (and E3 `flare-skitter-surge`) red-zone pounce:
- * active strictly for non-Boss self-destruct units once `y >= FLARE_SKITTER_POUNCE_MIN_Y` (600).
- * Zero persisted fields, zero base-stat or marginal-EHP change.
- */
-export function isFlareSkitterPounceActive(
-  asher: Pick<Asher, 'isBoss' | 'selfDestructOnAttack' | 'y'>,
-): boolean {
-  return (
-    !asher.isBoss &&
-    asher.selfDestructOnAttack === true &&
-    Number.isFinite(asher.y) &&
-    asher.y >= FLARE_SKITTER_POUNCE_MIN_Y
-  );
-}
+export {
+  FLARE_SKITTER_POUNCE_BASE_SPEED_MULT,
+  FLARE_SKITTER_POUNCE_KB_RESIST_FLOOR,
+  FLARE_SKITTER_POUNCE_MIN_Y,
+  FLARE_SKITTER_POUNCE_SPEED_MULT,
+  isFlareSkitterPounceActive,
+  resolveEffectiveKnockbackResist,
+};
 
 /**
  * Progressive red-zone fuse-ignition sprint multiplier for `#10 flare-skitter` (and E3 surge):
@@ -206,15 +200,6 @@ export function computeFlareSkitterPounceSpeedMult(
     FLARE_SKITTER_POUNCE_BASE_SPEED_MULT +
     (FLARE_SKITTER_POUNCE_SPEED_MULT - FLARE_SKITTER_POUNCE_BASE_SPEED_MULT) * progress
   );
-}
-
-export function resolveEffectiveKnockbackResist(
-  asher: Pick<Asher, 'kbResist' | 'isBoss' | 'selfDestructOnAttack' | 'y'>,
-): number {
-  const baseResist = clamp(sanitizeFinite(asher.kbResist ?? 0, 0, 0, 1), 0, 1);
-  return isFlareSkitterPounceActive(asher)
-    ? Math.max(baseResist, FLARE_SKITTER_POUNCE_KB_RESIST_FLOOR)
-    : baseResist;
 }
 
 const FIRE_COOLDOWN_EPS = 1e-9;
