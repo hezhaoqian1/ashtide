@@ -19103,6 +19103,7 @@ export class AshtideScene extends Phaser.Scene {
           const dealtHullDamage = Number.isFinite(ev.damage) && ev.damage > 0;
           let handledTurretHitAudio = false;
           let spawnedAegisDeflectedBolt = false;
+          let nonBossRangedImpactX: number | undefined;
           // WCAG 2.1 SC 2.3.1: enforce 550ms anti-strobe cooldown (< 1.82 Hz) on breach flashes;
           // do not re-bump breachFlashMs during active cooldown so rapid repeat hits never strobe > 3 Hz,
           // and keep ranged spitter/barrage shots & overheat self-burn at a lighter flash peak (<= 0.45) than full physical breaches.
@@ -19281,13 +19282,16 @@ export class AshtideScene extends Phaser.Scene {
           } else {
             // Living non-boss ranged attacker (ember-spitter / scorch-hexer): light defensive jolt + single-authority traveling bolt
             const blockedByAegis = ev.blockedByAegis === true;
-            const hitX = clamp(ev.sourceX, this.sim.world.roadLeft + 24, this.sim.world.roadRight - 24);
-            const hitY = this.sim.world.defenseLineY;
             const isHeatHex =
               (livingAttacker?.turretHeatOnHit ?? 0) > 0 ||
               livingAttacker?.kind === 'scorch-hexer' ||
               (preSnap?.turretHeatOnHit ?? 0) > 0 ||
               preSnap?.kind === 'scorch-hexer';
+            const hitX = isHeatHex
+              ? TURRET_X
+              : clamp(ev.sourceX, this.sim.world.roadLeft + 24, this.sim.world.roadRight - 24);
+            const hitY = this.sim.world.defenseLineY;
+            nonBossRangedImpactX = hitX;
             if (blockedByAegis) {
               // #14 Aegis deflected #8 scorch-hexer spit: traveling bolt + sky-cyan deflection ring, zero shake/heat audio
               spawnedAegisDeflectedBolt = this.spawnAegisDeflectedBolt(
@@ -19297,7 +19301,10 @@ export class AshtideScene extends Phaser.Scene {
                 hitY,
               );
             } else {
-              this.considerCustomShake(2.1, breachAngle, 130);
+              const rangedShakeAngle = isHeatHex
+                ? Math.atan2(hitY - ev.sourceY, hitX - ev.sourceX)
+                : breachAngle;
+              this.considerCustomShake(2.1, rangedShakeAngle, 130);
               this.hordeSpecialFx.triggerSpitterAttack(
                 ev.sourceX,
                 ev.sourceY,
@@ -19367,11 +19374,13 @@ export class AshtideScene extends Phaser.Scene {
           if (!dealtHullDamage && !isSelfBurn) {
             const barrierDeflectBurstCap = this.canEmitBrightSpark(ev.tick) ? 4 : 2;
             if (!spawnedAegisDeflectedBolt && barrierDeflectBurstsThisTick < barrierDeflectBurstCap) {
-              const deflectX = clamp(
-                ev.sourceX,
-                this.sim.world.roadLeft + 24,
-                this.sim.world.roadRight - 24,
-              );
+              const deflectX =
+                nonBossRangedImpactX ??
+                clamp(
+                  ev.sourceX,
+                  this.sim.world.roadLeft + 24,
+                  this.sim.world.roadRight - 24,
+                );
               this.emitBarrierDeflectFeedback(
                 deflectX,
                 this.sim.world.defenseLineY,
@@ -26320,8 +26329,8 @@ export class AshtideScene extends Phaser.Scene {
         const sightlineHudClip = this.resolveAshlingHudClip();
         const sightlineReducedMotion = this.isReducedMotionActive();
         const sightlineTargetY = this.sim.world.defenseLineY - 4;
-        for (let i = 0; i < sightlineCount; i += 1) {
-          const sl = this.scorchHexerSightlinePool[i]!;
+        if (sightlineCount === 1) {
+          const sl = this.scorchHexerSightlinePool[0]!;
           drawScorchHexerThermalSightline(
             g,
             sl.drawX,
@@ -26335,7 +26344,68 @@ export class AshtideScene extends Phaser.Scene {
             this.visualTimeMs,
             sightlineReducedMotion,
             sightlineHudClip,
+            'both',
           );
+        } else {
+          // Zero-GC in-place stable insertion sort: ascending chargeRatio (tie-break: ascending drawX)
+          // so highest-danger imminent-fire sightline always renders on top with zero backing-over-core.
+          for (let i = 1; i < sightlineCount; i += 1) {
+            const cur = this.scorchHexerSightlinePool[i]!;
+            const curCharge = cur.chargeRatio;
+            const curX = cur.drawX;
+            let j = i - 1;
+            while (j >= 0) {
+              const prev = this.scorchHexerSightlinePool[j]!;
+              if (
+                prev.chargeRatio > curCharge ||
+                (prev.chargeRatio === curCharge && prev.drawX > curX)
+              ) {
+                this.scorchHexerSightlinePool[j + 1] = prev;
+                j -= 1;
+              } else {
+                break;
+              }
+            }
+            this.scorchHexerSightlinePool[j + 1] = cur;
+          }
+          // Global Pass 1: all dark backings before any luminous core filament
+          for (let i = 0; i < sightlineCount; i += 1) {
+            const sl = this.scorchHexerSightlinePool[i]!;
+            drawScorchHexerThermalSightline(
+              g,
+              sl.drawX,
+              sl.drawY,
+              sl.radius,
+              TURRET_X,
+              sightlineTargetY,
+              sl.chargeRatio,
+              this.accessibility.flashEnabled,
+              worldFlashIntensity,
+              this.visualTimeMs,
+              sightlineReducedMotion,
+              sightlineHudClip,
+              'backing',
+            );
+          }
+          // Global Pass 2: all luminous cores in ascending chargeRatio order (highest danger on top)
+          for (let i = 0; i < sightlineCount; i += 1) {
+            const sl = this.scorchHexerSightlinePool[i]!;
+            drawScorchHexerThermalSightline(
+              g,
+              sl.drawX,
+              sl.drawY,
+              sl.radius,
+              TURRET_X,
+              sightlineTargetY,
+              sl.chargeRatio,
+              this.accessibility.flashEnabled,
+              worldFlashIntensity,
+              this.visualTimeMs,
+              sightlineReducedMotion,
+              sightlineHudClip,
+              'core',
+            );
+          }
         }
       }
 

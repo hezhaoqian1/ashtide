@@ -57,13 +57,16 @@ export const SCORCH_HEXER_STEADY_HEX = 0xd99226;
 export const SCORCH_HEXER_FLASH_OUTER_HEX = 0xfba83c;
 export const SCORCH_HEXER_FLASH_CORE_HEX = 0xfef08a;
 export const SCORCH_HEXER_SIGHTLINE_BACKING_HEX = 0x0d1015;
-export const SCORCH_HEXER_SIGHTLINE_STEADY_HEX = SCORCH_HEXER_STEADY_HEX;
-export const SCORCH_HEXER_SIGHTLINE_FLASH_HEX = 0xfb923c;
-export const SCORCH_HEXER_SIGHTLINE_LOCK_FLASH_HEX = 0xfde68a;
+export const SCORCH_HEXER_SIGHTLINE_STEADY_HEX = 0xe66e4c;
+export const SCORCH_HEXER_SIGHTLINE_FLASH_HEX = 0xff7a59;
+export const SCORCH_HEXER_SIGHTLINE_LOCK_FLASH_HEX = 0xffb4a2;
 export const SCORCH_HEXER_SIGHTLINE_PULSE_HZ = 1.8;
 export const SCORCH_HEXER_SIGHTLINE_LOCK_THRESHOLD = 0.65;
 export const SCORCH_HEXER_SIGHTLINE_BACKING_PAD_PX = 1.25;
 export const SCORCH_HEXER_SIGHTLINE_MIN_LEN_PX = 4;
+export const SCORCH_HEXER_SIGHTLINE_DASH_COUNT = 5;
+export const SCORCH_HEXER_SIGHTLINE_DASH_DUTY = 0.66;
+export type ScorchHexerSightlinePassMode = 'both' | 'backing' | 'core';
 
 export const ASH_WARDER_AURA_PULSE_HZ = 1.35;
 export const ASH_WARDER_AURA_MAX_FILL_ALPHA = 0.14;
@@ -3785,19 +3788,22 @@ export function drawScorchHexerDetailOverlay(
 }
 
 /**
- * Draws a 2-pass zero-GC, zero-`strokePath` Thermal Lock-On Sightline telegraph from a
+ * Draws a 2-pass zero-GC, zero-`strokePath` segmented Thermal Lock-On Sightline telegraph from a
  * charging `#8 scorch-hexer` (or `E6 scorch-hexer-bastion`) muzzle `(cx, cy + r * 0.95)`
- * straight to `(targetX, targetY)` during its `0.65s` pre-fire charge window (`chargeRatio > 0`).
- * Drawn in the ground/pre-hull layer strictly BEFORE enemy hulls, shields, bars, and crowns.
+ * to `(targetX, targetY)` during its `0.65s` pre-fire charge window (`chargeRatio > 0`).
+ * Drawn in the ground/pre-hull layer strictly BEFORE enemy hulls, shields, bars, and crowns,
+ * and visually separated from Boss `ranged_barrage` solid gold lasers via both segmented
+ * 5-dash geometry + terminal twin-wing V-chevron and a molten coral-vermilion thermal spectrum.
  *
- * - Pass 1 (Dark Backing): `0x0d1015` @ `0.72 -> 0.86`, padded `1.25px` on all sides & caps
- *   (`>= 1.1px` exact perpendicular margin even at 4px min length) so WCAG `>= 3.05:1` (float & 8-bit)
- *   holds across all 5 surfaces (`#25282f`, `#333845`, `#464b56`, `#2d5c5c`, `#bc8025`) x 8 Flash tiers.
- * - Pass 2 (Thermal Filament): steady `#D99226` (`rawL <= 0.55`) when Flash-OFF (time-invariant),
- *   monotonically interpolating toward `#FB923C` / `#FDE68A` across all 8 Flash tiers with a subtle
- *   `<= 1.8 Hz` (`|ΔL| <= 0.04`) tightening pulse that freezes bit-identically when `reducedMotion === true`.
- * - Focus Chevron (`chargeRatio >= 0.65` & `len >= 22`): batched into the SAME 2 lazy `fillStyle`
- *   passes (4 tris early / 12 tris lock-on, 0 wasted `fillStyle` calls on edge or offscreen clipping).
+ * - Pass 1 (Dark Backing): `0x0d1015` @ `0.80 -> 0.90`, padded `1.25px` on all sides & caps
+ *   (`>= 1.1px` exact margin per dash) so WCAG `>= 3.05:1` (float & 8-bit) holds across all
+ *   5 surfaces (`#25282f`, `#333845`, `#464b56`, `#2d5c5c`, `#bc8025`) x 8 Flash tiers.
+ * - Pass 2 (Molten Coral-Vermilion Dashes + Terminal V-Chevron): steady `#E66E4C` (`rawL <= 0.55`)
+ *   when Flash-OFF (time-invariant), monotonically interpolating toward `#FF7A59` / `#FFB4A2`
+ *   across all 8 Flash tiers with a subtle `<= 1.8 Hz` (`|ΔL| <= 0.04`) pulse that freezes
+ *   bit-identically when `reducedMotion === true`.
+ * - `passMode` (`'both' | 'backing' | 'core'`, default `'both'`) allows callers with multiple
+ *   concurrent `#8` chargers to draw all dark backings globally before all luminous cores.
  */
 export function drawScorchHexerThermalSightline(
   g: AshlingVisualGraphicsLike,
@@ -3812,6 +3818,7 @@ export function drawScorchHexerThermalSightline(
   visualTimeMs: number,
   reducedMotion = false,
   clipBounds?: TurretClipBounds,
+  passMode: ScorchHexerSightlinePassMode = 'both',
 ): void {
   if (
     !Number.isFinite(cx) ||
@@ -3854,9 +3861,11 @@ export function drawScorchHexerThermalSightline(
   const bkStartHalf = fgStartHalf + pad;
   const bkEndHalf = fgEndHalf + pad;
   const hasChevron = charge >= SCORCH_HEXER_SIGHTLINE_LOCK_THRESHOLD && len >= 22;
+  const drawBacking = passMode !== 'core';
+  const drawCore = passMode !== 'backing';
 
   if (clipBounds !== undefined) {
-    const envPad = bkStartHalf + pad + (hasChevron ? 9.5 : 0);
+    const envPad = (drawBacking ? bkStartHalf + pad : fgStartHalf) + (hasChevron ? 10.5 : 0);
     const bMinX = (startX < targetX ? startX : targetX) - envPad;
     const bMaxX = (startX > targetX ? startX : targetX) + envPad;
     const bMinY = (startY < targetY ? startY : targetY) - envPad;
@@ -3877,26 +3886,13 @@ export function drawScorchHexerThermalSightline(
   const nx = -uy;
   const ny = ux;
 
-  const backAlpha = 0.72 + 0.14 * charge;
-  const flashPeakHex = lerpColorHex(
-    SCORCH_HEXER_SIGHTLINE_FLASH_HEX,
-    SCORCH_HEXER_SIGHTLINE_LOCK_FLASH_HEX,
-    charge * 0.6,
-  );
-  const fgColor =
-    effFlash > 0
-      ? lerpColorHex(SCORCH_HEXER_SIGHTLINE_STEADY_HEX, flashPeakHex, effFlash)
-      : SCORCH_HEXER_SIGHTLINE_STEADY_HEX;
-  const fgAlpha = clamp(
-    0.75 + 0.13 * charge + (0.035 + 0.025 * pulse01) * effFlash,
-    0.75,
-    0.96,
-  );
-
-  const bkSx = startX - ux * pad;
-  const bkSy = startY - uy * pad;
-  const bkEx = targetX + ux * pad;
-  const bkEy = targetY + uy * pad;
+  const dashCount =
+    len >= 48 ? SCORCH_HEXER_SIGHTLINE_DASH_COUNT : len >= 22 ? 3 : 1;
+  const segFrac =
+    dashCount === 1 ? 1 : SCORCH_HEXER_SIGHTLINE_DASH_DUTY / dashCount;
+  const gapFrac =
+    dashCount === 1 ? 0 : (1 - SCORCH_HEXER_SIGHTLINE_DASH_DUTY) / (dashCount - 1);
+  const stepFrac = segFrac + gapFrac;
 
   let lTipX = 0;
   let lTipY = 0;
@@ -3919,13 +3915,13 @@ export function drawScorchHexerThermalSightline(
       (charge - SCORCH_HEXER_SIGHTLINE_LOCK_THRESHOLD) /
         (1 - SCORCH_HEXER_SIGHTLINE_LOCK_THRESHOLD),
     );
-    const maxChevronDist = len * 0.42;
-    const desiredDist = Math.max(22, r * 1.9) + (1 - lockT) * 10;
-    const chevronDist = desiredDist < maxChevronDist ? desiredDist : maxChevronDist;
-    const backSpan = 7.0 - 1.5 * lockT;
-    const wingSpread = 7.5 - 2.0 * lockT;
-    lTipX = startX + ux * chevronDist;
-    lTipY = startY + uy * chevronDist;
+    const maxPullBack = len * 0.14;
+    const pullBack = (1 - lockT) * (12 < maxPullBack ? 12 : maxPullBack);
+    const tipDist = len - pullBack;
+    const backSpan = 8.0 - 1.5 * lockT;
+    const wingSpread = 8.0 - 2.0 * lockT;
+    lTipX = startX + ux * tipDist;
+    lTipY = startY + uy * tipDist;
     lEndX = lTipX - ux * backSpan - nx * wingSpread;
     lEndY = lTipY - uy * backSpan - ny * wingSpread;
     rEndX = lTipX - ux * backSpan + nx * wingSpread;
@@ -3948,112 +3944,155 @@ export function drawScorchHexerThermalSightline(
     bkWingHalf = fgWingHalf + pad;
   }
 
-  // Pass 1: Dark Contour Backing (<= 1 lazy fillStyle call, 0 if completely clipped)
-  let backStyled = fillStyledQuadFast(
-    g,
-    bkSx + nx * bkStartHalf,
-    bkSy + ny * bkStartHalf,
-    bkEx + nx * bkEndHalf,
-    bkEy + ny * bkEndHalf,
-    bkEx - nx * bkEndHalf,
-    bkEy - ny * bkEndHalf,
-    bkSx - nx * bkStartHalf,
-    bkSy - ny * bkStartHalf,
-    SCORCH_HEXER_SIGHTLINE_BACKING_HEX,
-    backAlpha,
-    clipBounds,
-    false,
-  );
-  if (hasChevron) {
-    const lbSx = lEndX - lUx * pad;
-    const lbSy = lEndY - lUy * pad;
-    const lbEx = lTipX + lUx * pad;
-    const lbEy = lTipY + lUy * pad;
-    backStyled =
+  // Pass 1: Dark Contour Backing across all dashes + terminal V-chevron (<= 1 lazy fillStyle call)
+  if (drawBacking) {
+    const backAlpha = 0.8 + 0.1 * charge;
+    let backStyled = false;
+    for (let d = 0; d < dashCount; d += 1) {
+      const t0 = d * stepFrac;
+      const t1 = d === dashCount - 1 ? 1 : t0 + segFrac;
+      const segSx = startX + dx * t0 - ux * pad;
+      const segSy = startY + dy * t0 - uy * pad;
+      const segEx = startX + dx * t1 + ux * pad;
+      const segEy = startY + dy * t1 + uy * pad;
+      const segHalf0 = bkStartHalf + (bkEndHalf - bkStartHalf) * t0;
+      const segHalf1 = bkStartHalf + (bkEndHalf - bkStartHalf) * t1;
+      backStyled =
+        fillStyledQuadFast(
+          g,
+          segSx + nx * segHalf0,
+          segSy + ny * segHalf0,
+          segEx + nx * segHalf1,
+          segEy + ny * segHalf1,
+          segEx - nx * segHalf1,
+          segEy - ny * segHalf1,
+          segSx - nx * segHalf0,
+          segSy - ny * segHalf0,
+          SCORCH_HEXER_SIGHTLINE_BACKING_HEX,
+          backAlpha,
+          clipBounds,
+          backStyled,
+        ) || backStyled;
+    }
+    if (hasChevron) {
+      const lbSx = lEndX - lUx * pad;
+      const lbSy = lEndY - lUy * pad;
+      const lbEx = lTipX + lUx * pad;
+      const lbEy = lTipY + lUy * pad;
+      backStyled =
+        fillStyledQuadFast(
+          g,
+          lbSx + lNx * bkWingHalf,
+          lbSy + lNy * bkWingHalf,
+          lbEx + lNx * bkWingHalf,
+          lbEy + lNy * bkWingHalf,
+          lbEx - lNx * bkWingHalf,
+          lbEy - lNy * bkWingHalf,
+          lbSx - lNx * bkWingHalf,
+          lbSy - lNy * bkWingHalf,
+          SCORCH_HEXER_SIGHTLINE_BACKING_HEX,
+          backAlpha,
+          clipBounds,
+          backStyled,
+        ) || backStyled;
+      const rbSx = rEndX - rUx * pad;
+      const rbSy = rEndY - rUy * pad;
+      const rbEx = lTipX + rUx * pad;
+      const rbEy = lTipY + rUy * pad;
       fillStyledQuadFast(
         g,
-        lbSx + lNx * bkWingHalf,
-        lbSy + lNy * bkWingHalf,
-        lbEx + lNx * bkWingHalf,
-        lbEy + lNy * bkWingHalf,
-        lbEx - lNx * bkWingHalf,
-        lbEy - lNy * bkWingHalf,
-        lbSx - lNx * bkWingHalf,
-        lbSy - lNy * bkWingHalf,
+        rbSx + rNx * bkWingHalf,
+        rbSy + rNy * bkWingHalf,
+        rbEx + rNx * bkWingHalf,
+        rbEy + rNy * bkWingHalf,
+        rbEx - rNx * bkWingHalf,
+        rbEy - rNy * bkWingHalf,
+        rbSx - rNx * bkWingHalf,
+        rbSy - rNy * bkWingHalf,
         SCORCH_HEXER_SIGHTLINE_BACKING_HEX,
         backAlpha,
         clipBounds,
         backStyled,
-      ) || backStyled;
-    const rbSx = rEndX - rUx * pad;
-    const rbSy = rEndY - rUy * pad;
-    const rbEx = lTipX + rUx * pad;
-    const rbEy = lTipY + rUy * pad;
-    fillStyledQuadFast(
-      g,
-      rbSx + rNx * bkWingHalf,
-      rbSy + rNy * bkWingHalf,
-      rbEx + rNx * bkWingHalf,
-      rbEy + rNy * bkWingHalf,
-      rbEx - rNx * bkWingHalf,
-      rbEy - rNy * bkWingHalf,
-      rbSx - rNx * bkWingHalf,
-      rbSy - rNy * bkWingHalf,
-      SCORCH_HEXER_SIGHTLINE_BACKING_HEX,
-      backAlpha,
-      clipBounds,
-      backStyled,
-    );
+      );
+    }
   }
 
-  // Pass 2: Tapered Thermal Lock-On Filament (<= 1 lazy fillStyle call, 0 if completely clipped)
-  let fgStyled = fillStyledQuadFast(
-    g,
-    startX + nx * fgStartHalf,
-    startY + ny * fgStartHalf,
-    targetX + nx * fgEndHalf,
-    targetY + ny * fgEndHalf,
-    targetX - nx * fgEndHalf,
-    targetY - ny * fgEndHalf,
-    startX - nx * fgStartHalf,
-    startY - ny * fgStartHalf,
-    fgColor,
-    fgAlpha,
-    clipBounds,
-    false,
-  );
-  if (hasChevron) {
-    fgStyled =
+  // Pass 2: Segmented Molten Coral-Vermilion Dashes + Terminal V-Chevron (<= 1 lazy fillStyle call)
+  if (drawCore) {
+    const flashPeakHex = lerpColorHex(
+      SCORCH_HEXER_SIGHTLINE_FLASH_HEX,
+      SCORCH_HEXER_SIGHTLINE_LOCK_FLASH_HEX,
+      charge * 0.6,
+    );
+    const fgColor =
+      effFlash > 0
+        ? lerpColorHex(SCORCH_HEXER_SIGHTLINE_STEADY_HEX, flashPeakHex, effFlash)
+        : SCORCH_HEXER_SIGHTLINE_STEADY_HEX;
+    const fgAlpha = clamp(
+      0.78 + 0.12 * charge + (0.035 + 0.025 * pulse01) * effFlash,
+      0.78,
+      0.96,
+    );
+    let fgStyled = false;
+    for (let d = 0; d < dashCount; d += 1) {
+      const t0 = d * stepFrac;
+      const t1 = d === dashCount - 1 ? 1 : t0 + segFrac;
+      const segSx = startX + dx * t0;
+      const segSy = startY + dy * t0;
+      const segEx = startX + dx * t1;
+      const segEy = startY + dy * t1;
+      const segHalf0 = fgStartHalf + (fgEndHalf - fgStartHalf) * t0;
+      const segHalf1 = fgStartHalf + (fgEndHalf - fgStartHalf) * t1;
+      fgStyled =
+        fillStyledQuadFast(
+          g,
+          segSx + nx * segHalf0,
+          segSy + ny * segHalf0,
+          segEx + nx * segHalf1,
+          segEy + ny * segHalf1,
+          segEx - nx * segHalf1,
+          segEy - ny * segHalf1,
+          segSx - nx * segHalf0,
+          segSy - ny * segHalf0,
+          fgColor,
+          fgAlpha,
+          clipBounds,
+          fgStyled,
+        ) || fgStyled;
+    }
+    if (hasChevron) {
+      fgStyled =
+        fillStyledQuadFast(
+          g,
+          lEndX + lNx * fgWingHalf,
+          lEndY + lNy * fgWingHalf,
+          lTipX + lNx * fgWingHalf,
+          lTipY + lNy * fgWingHalf,
+          lTipX - lNx * fgWingHalf,
+          lTipY - lNy * fgWingHalf,
+          lEndX - lNx * fgWingHalf,
+          lEndY - lNy * fgWingHalf,
+          fgColor,
+          fgAlpha,
+          clipBounds,
+          fgStyled,
+        ) || fgStyled;
       fillStyledQuadFast(
         g,
-        lEndX + lNx * fgWingHalf,
-        lEndY + lNy * fgWingHalf,
-        lTipX + lNx * fgWingHalf,
-        lTipY + lNy * fgWingHalf,
-        lTipX - lNx * fgWingHalf,
-        lTipY - lNy * fgWingHalf,
-        lEndX - lNx * fgWingHalf,
-        lEndY - lNy * fgWingHalf,
+        rEndX + rNx * fgWingHalf,
+        rEndY + rNy * fgWingHalf,
+        lTipX + rNx * fgWingHalf,
+        lTipY + rNy * fgWingHalf,
+        lTipX - rNx * fgWingHalf,
+        lTipY - rNy * fgWingHalf,
+        rEndX - rNx * fgWingHalf,
+        rEndY - rNy * fgWingHalf,
         fgColor,
         fgAlpha,
         clipBounds,
         fgStyled,
-      ) || fgStyled;
-    fillStyledQuadFast(
-      g,
-      rEndX + rNx * fgWingHalf,
-      rEndY + rNy * fgWingHalf,
-      lTipX + rNx * fgWingHalf,
-      lTipY + rNy * fgWingHalf,
-      lTipX - rNx * fgWingHalf,
-      lTipY - rNy * fgWingHalf,
-      rEndX - rNx * fgWingHalf,
-      rEndY - rNy * fgWingHalf,
-      fgColor,
-      fgAlpha,
-      clipBounds,
-      fgStyled,
-    );
+      );
+    }
   }
 }
 
