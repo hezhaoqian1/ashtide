@@ -8549,7 +8549,18 @@ describe('Ashtide game data validation', () => {
     ).toBe(false);
     expect(
       live50Res.warnings.some((w) => w.includes('ballistics-slag-contagion') && w.includes('status-source')),
-      '[R28-D4 / R30-A6] static monitor warns on #45 until cardsExpansion.ts sets declarative requiresStatusSource=true',
+      '[Q9 / R28-D4 / R30-A6] live #45 declares requiresStatusSource=true, clearing the static status-source warning',
+    ).toBe(false);
+    expect(
+      validateGameData({
+        ...cloneBundle(),
+        expansionCards: allExpansion30.map((c) =>
+          c.id === 'ballistics-slag-contagion'
+            ? { ...c, draftPolicy: { ...c.draftPolicy, requiresStatusSource: false } }
+            : c,
+        ),
+      }).warnings.some((w) => w.includes('ballistics-slag-contagion') && w.includes('status-source')),
+      '[R28-D4 / R30-A6] static monitor still warns if #45 omits requiresStatusSource=true',
     ).toBe(true);
     expect(
       legacy3BMonitorRes.errors.some((e) => e.includes('ballistics-shred-resonance') && e.includes('T4') && e.includes('T5')),

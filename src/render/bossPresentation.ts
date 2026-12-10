@@ -1188,6 +1188,10 @@ export class BossPresentationController {
   private shatteredNotchRatio: number | null = null;
   private shatteredNotchRemainingMs = 0;
   private explicitShiftLatch = false;
+  private pendingIncomingShiftBossId: number | null = null;
+  private pendingIncomingShiftFromForm: BossFormIndex = 1;
+  private pendingIncomingShiftToForm: BossFormIndex = 1;
+  private pendingIncomingShiftTidebringerId: string | undefined = undefined;
 
   private lastFlashEnabled = true;
   private lastFlashIntensity = 1;
@@ -1312,6 +1316,7 @@ export class BossPresentationController {
     this.shatteredNotchRatio = null;
     this.shatteredNotchRemainingMs = 0;
     this.explicitShiftLatch = false;
+    this.clearPendingIncomingShift();
 
     this.cachedRawBossName = '';
     this.cachedTidebringerId = undefined;
@@ -1381,6 +1386,13 @@ export class BossPresentationController {
     return this.state;
   }
 
+  private clearPendingIncomingShift(): void {
+    this.pendingIncomingShiftBossId = null;
+    this.pendingIncomingShiftFromForm = 1;
+    this.pendingIncomingShiftToForm = 1;
+    this.pendingIncomingShiftTidebringerId = undefined;
+  }
+
   /**
    * Explicitly notifies the controller of a Boss phase transition (e.g. from `boss_phase_change` SimEvent).
    * Safe to call alongside `update()` — duplicate transitions to the same `toForm` are automatically deduplicated.
@@ -1390,15 +1402,41 @@ export class BossPresentationController {
     toForm: number,
     accessibility?: BossFlashAccessibility,
     tidebringerId?: string,
+    bossId?: number,
   ): BossBarState {
     const normalizedFrom = normalizeBossFormIndex(fromForm);
     const normalizedTo = normalizeBossFormIndex(toForm);
+    if (normalizedTo <= normalizedFrom) {
+      return this.barState;
+    }
+
+    const scopedBossId = typeof bossId === 'number' && Number.isFinite(bossId) ? bossId : null;
+    const isDistinctIncomingBoss = scopedBossId !== null && scopedBossId !== this.trackedBossId;
+    if (isDistinctIncomingBoss) {
+      // [R45-P1-3] Stage distinct incoming Boss shifts without mutating live tracked-Boss bar/VFX or kill-drain state
+      if (
+        this.pendingIncomingShiftBossId === scopedBossId &&
+        normalizedTo <= this.pendingIncomingShiftToForm
+      ) {
+        return this.barState;
+      }
+      const isEscalatingSamePending = this.pendingIncomingShiftBossId === scopedBossId;
+      this.pendingIncomingShiftBossId = scopedBossId;
+      this.pendingIncomingShiftFromForm = isEscalatingSamePending
+        ? this.pendingIncomingShiftFromForm
+        : normalizedFrom;
+      this.pendingIncomingShiftToForm = normalizedTo;
+      this.pendingIncomingShiftTidebringerId =
+        tidebringerId !== undefined
+          ? tidebringerId
+          : isEscalatingSamePending
+            ? this.pendingIncomingShiftTidebringerId
+            : undefined;
+      return this.barState;
+    }
+
     // [R26-R4] Deduplicate repeat phase transitions, block regressions, and ignore phase events during kill-drain
-    if (
-      normalizedTo <= normalizedFrom ||
-      normalizedTo <= this.lastTriggeredPhaseForm ||
-      this.killDrainMsLeft > 0
-    ) {
+    if (normalizedTo <= this.lastTriggeredPhaseForm || this.killDrainMsLeft > 0) {
       return this.barState;
     }
     if (tidebringerId !== undefined) {
@@ -1791,6 +1829,12 @@ export class BossPresentationController {
       let shiftedThisTick = false;
 
       if (isNewBoss) {
+        const matchedPendingIncoming = this.pendingIncomingShiftBossId === activeBoss.id;
+        const pendingFrom = this.pendingIncomingShiftFromForm;
+        const pendingTo = this.pendingIncomingShiftToForm;
+        const pendingTbId = this.pendingIncomingShiftTidebringerId;
+        this.clearPendingIncomingShift();
+
         this.trackedBossId = activeBoss.id;
         this.hadAliveBoss = true;
         this.killDrainMsLeft = 0;
@@ -1799,17 +1843,32 @@ export class BossPresentationController {
         this.prevHpRatio = hpRatio;
         this.hpTrailRatio = hpRatio;
         this.hpTrailHoldMs = 0;
-
-        // [R29-R3] Unconditionally clear stale/late phase-switch latch & VFX whenever a new Boss binds (even after kill-drain trackedBossId === null)
         this.explicitShiftLatch = false;
-        bar.justShiftedPhase = false;
-        this.lastTriggeredPhaseForm = formIndex;
-        this.phaseFlashRemainingMs = 0;
-        this.phaseCalloutRemainingMs = 0;
-        this.phaseCalloutTextCache = '';
-        this.shatteredNotchRatio = null;
-        this.shatteredNotchRemainingMs = 0;
+
+        if (matchedPendingIncoming) {
+          // [R45-P1-3] Fire staged incoming Boss phase reaction on frame-0 bind using authoritative Boss identity & form
+          const effectiveToForm: BossFormIndex = formIndex > pendingTo ? formIndex : pendingTo;
+          const effectiveTbId = tbId ?? pendingTbId;
+          this.triggerPhaseReaction(
+            pendingFrom,
+            effectiveToForm,
+            effectiveTbId,
+            flashEnabled,
+            flashIntensity,
+          );
+          shiftedThisTick = true;
+        } else {
+          // [R29-R3] Unconditionally clear stale/late phase-switch latch & VFX whenever a new Boss binds (even after kill-drain trackedBossId === null)
+          bar.justShiftedPhase = false;
+          this.lastTriggeredPhaseForm = formIndex;
+          this.phaseFlashRemainingMs = 0;
+          this.phaseCalloutRemainingMs = 0;
+          this.phaseCalloutTextCache = '';
+          this.shatteredNotchRatio = null;
+          this.shatteredNotchRemainingMs = 0;
+        }
       } else {
+        this.clearPendingIncomingShift();
         consumeExplicitShift = this.explicitShiftLatch;
         this.explicitShiftLatch = false;
         bar.justShiftedPhase = consumeExplicitShift;
@@ -1848,7 +1907,7 @@ export class BossPresentationController {
         }
         this.prevHpRatio = hpRatio;
 
-        if (formIndex > this.lastBossFormIndex) {
+        if (formIndex > this.lastBossFormIndex && formIndex > this.lastTriggeredPhaseForm) {
           this.triggerPhaseReaction(
             this.lastBossFormIndex,
             formIndex,
@@ -1902,6 +1961,7 @@ export class BossPresentationController {
 
     // Boss defeated or absent: perform brief 350ms drain-out if a Boss was just killed.
     this.explicitShiftLatch = false;
+    this.clearPendingIncomingShift();
     bar.justShiftedPhase = false;
     if (this.hadAliveBoss) {
       this.hadAliveBoss = false;
@@ -1976,6 +2036,7 @@ export class BossPresentationController {
       this.lastBossFormIndex = 1;
       this.lastTriggeredPhaseForm = 1;
       this.explicitShiftLatch = false;
+      this.clearPendingIncomingShift();
       this.lastBossTidebringerId = undefined;
       this.shatteredNotchRatio = null;
       this.shatteredNotchRemainingMs = 0;
@@ -2024,6 +2085,7 @@ export class BossPresentationController {
     this.shatteredNotchRatio = null;
     this.shatteredNotchRemainingMs = 0;
     this.explicitShiftLatch = false;
+    this.clearPendingIncomingShift();
 
     this.cachedRawBossName = '';
     this.cachedTidebringerId = undefined;

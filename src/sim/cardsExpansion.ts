@@ -7777,6 +7777,7 @@ function stepWeldDroneBay(state: SimState, events: SimEvent[]): void {
 // Batch 3B Runtime Helpers (#25, #32, #45, #46, #53)
 let burnZoneQueryDpsScratch = 0;
 let burnZoneQueryShredScratch = 0;
+let burnZoneQueryTicksLeftScratch = 0;
 
 function resetBatch3BCombatState(em: ExpansionCardModifiers, isBeginTide: boolean): void {
   if (em.hasSlagBleedCooler === true) { em.slagBleedCeaseTicks = 0; em.slagBleedActive = false; em.slagBleedHeatRatio = 0; em.slagBleedCurrentDps = 0; }
@@ -7838,7 +7839,7 @@ function stepSlagBleedHeatBand(
 }
 
 function queryBestActiveBurnZoneAtAsher(state: SimState, asher: Asher): boolean {
-  burnZoneQueryDpsScratch = 0; burnZoneQueryShredScratch = 0;
+  burnZoneQueryDpsScratch = 0; burnZoneQueryShredScratch = 0; burnZoneQueryTicksLeftScratch = 0;
   const zones = state.burnZones;
   if (!Array.isArray(zones) || zones.length === 0) return false;
   let found = false;
@@ -7849,8 +7850,14 @@ function queryBestActiveBurnZoneAtAsher(state: SimState, asher: Asher): boolean 
     if (dx * dx + dy * dy <= reach * reach + 1e-9) {
       found = true;
       const zShred = clamp(sanitizeFinite(z.armorShred ?? 0.35, 0.35, 0, 1), 0, 1);
-      if (z.dps > burnZoneQueryDpsScratch || (z.dps === burnZoneQueryDpsScratch && zShred > burnZoneQueryShredScratch)) {
-        burnZoneQueryDpsScratch = z.dps; burnZoneQueryShredScratch = zShred;
+      const zTicks = Math.max(0, Math.trunc(sanitizeFinite(z.remainingTicks, 0, 0, 1_000_000)));
+      if (
+        z.dps > burnZoneQueryDpsScratch ||
+        (z.dps === burnZoneQueryDpsScratch &&
+          (zShred > burnZoneQueryShredScratch ||
+            (zShred === burnZoneQueryShredScratch && zTicks > burnZoneQueryTicksLeftScratch)))
+      ) {
+        burnZoneQueryDpsScratch = z.dps; burnZoneQueryShredScratch = zShred; burnZoneQueryTicksLeftScratch = zTicks;
       }
     }
   }
@@ -7953,11 +7960,16 @@ function handleSlagContagionOnKill(
   const snareMult = hasSnare ? clamp(sanitizeFinite(rawDeadSnareMult, 0.7, 0.05, 1), 0.05, 1) : 1;
   const quenchDur = hasQuench ? Math.max(Math.trunc(deadAsher.quenchSlowTicksLeft ?? 0), em.quenchSlowDurationTicks > 0 ? Math.trunc(em.quenchSlowDurationTicks) : 96) : 0;
   const quenchMult = hasQuench ? clamp(sanitizeFinite(deadAsher.quenchSlowSpeedMult ?? em.quenchSlowSpeedMult, 0.62, 0.05, 1), 0.05, 1) : 1;
-  const slagSlowDur = hasSlagSlow ? Math.max(Math.trunc(deadAsher.slagBleedSlowTicksLeft ?? 0), 90) : 0;
+  const slagSlowDur = hasSlagSlow ? Math.max(12, Math.trunc(deadAsher.slagBleedSlowTicksLeft ?? 0)) : 0;
   const slagSlowMult = hasSlagSlow ? clamp(sanitizeFinite(deadAsher.slagBleedSlowSpeedMult ?? em.slagBleedSlowSpeedMult ?? 0.85, 0.85, 0.1, 1), 0.1, 1) : 1;
   const ruptureDur = hasRupture ? Math.max(Math.trunc(deadAsher.ruptureMarkTicksLeft ?? 0), em.skewerRuptureDurationTicks > 0 ? Math.trunc(em.skewerRuptureDurationTicks) : 240) : 0;
   const ruptureBonus = hasRupture ? clamp(sanitizeFinite(deadAsher.ruptureBonusRatio ?? em.skewerRuptureIncomingBonus, 0.18, 0, 10), 0, 10) : 0;
-  const burnDur = hasBurn ? Math.max(Math.trunc(deadAsher.scorchBurnTicksLeft ?? 0), 120) : 0;
+  const burnDur = hasBurn
+    ? Math.max(
+        Math.trunc(deadAsher.scorchBurnTicksLeft ?? 0),
+        inBurnZone ? (burnZoneQueryTicksLeftScratch > 0 ? Math.min(120, Math.trunc(burnZoneQueryTicksLeftScratch)) : 120) : 0,
+      )
+    : 0;
   const burnDps = hasBurn ? Math.max(sanitizeFinite(deadAsher.scorchBurnDps ?? 0, 0, 0, 1_000_000), inBurnZone ? burnZoneQueryDpsScratch : 0) : 0;
   const burnShred = hasBurn ? Math.max(clamp(sanitizeFinite(deadAsher.scorchBurnArmorShred ?? 0, 0, 0, 1), 0, 1), inBurnZone ? burnZoneQueryShredScratch : 0.35) : 0.35;
   const arcDur = hasArc ? Math.max(deadArcTicks, em.arcAnchorDurationTicks > 0 ? Math.trunc(em.arcAnchorDurationTicks) : 270) : 0;
@@ -8011,7 +8023,7 @@ function handleSlagContagionOnKill(
           target.scorchBurnArmorShred = curTicks > 0 && Number.isFinite(target.scorchBurnArmorShred) && target.scorchBurnArmorShred! >= 0 ? Math.max(target.scorchBurnArmorShred!, burnShred) : burnShred;
         }
         if (hasArc) applyContagionArcAnchor(state, target, arcDur);
-        if (hasEmber) applyContagionEmberCharge(state, target, emberDur);
+        if (hasEmber && curChainDepth === 1) applyContagionEmberCharge(state, target, emberDur);
         if (hasShredDebuff) {
           const curTicks = Number.isFinite(target.shredResonanceTicksLeft) && target.shredResonanceTicksLeft! > 0 ? target.shredResonanceTicksLeft! : 0;
           target.shredResonanceTicksLeft = Math.max(curTicks, shredDebuffDur);
