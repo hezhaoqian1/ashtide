@@ -303,7 +303,11 @@
           }
         }
 
-        function onBootError() {
+        function onBootError(ev) {
+          if (canvasMounted || dismissed || errored) return;
+          if (ev && ev.target && ev.target !== window && ev.target.tagName !== 'SCRIPT') {
+            return;
+          }
           showError('渲染引擎启动异常，请刷新页面重试。');
         }
 
@@ -345,6 +349,8 @@
         function scheduleDismiss() {
           if (dismissed || errored || rafScheduled) return;
           canvasMounted = true;
+          window.removeEventListener('error', onBootError, true);
+          window.removeEventListener('unhandledrejection', onBootError);
           if (observer) {
             observer.disconnect();
             observer = null;

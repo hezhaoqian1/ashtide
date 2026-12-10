@@ -15,7 +15,9 @@
 | --- | --- | --- |
 | `npm run release` | `node tools/release/cli.ts` | **标准交付入口**：串联 `typecheck` → 核心/发布单测 → 2× 干净构建可复现比对 → 确定性试玩包目录 + `.zip` + `CHECKSUMS.sha256` + 往返自检 |
 | `npm run release -- --smoke` | `node tools/release/cli.ts --smoke` | **完整交付 + 浏览器冒烟**：在 `npm run release` 基础上，自动解压 `.zip` 并在 `127.0.0.1:16819` 启动 Headless Chrome 验收根路径 `/` 与子路径 `/ashtide-playtest/` |
-| `npm run release:verify` | `node tools/release/verify.ts` | **独立验收试玩包**：自动定位 `release/` 下最新的 `*-playable.zip`（或指定 `--zip`/`--dir`），校验 `.zip.sha256`、`CHECKSUMS.sha256`、`build-info.json`、HTML 审计与真实 Chrome 双路径启动 |
+| `npm run release:verify` | `node tools/release/verify.ts` | **独立验收试玩包**：自动定位 `release/` 下最新的 `*-playable.zip`（或指定 `--zip`/`--dir`），校验 `.zip.sha256`、`CHECKSUMS.sha256`、`build-info.json`、HTML 审计、真实 Chrome 双路径启动与 `#boot-loader` 卸载 |
+| `npm run release:bench` | `node tools/release/bench-load.ts` | **真实浏览器首屏与弱网基准**：同机多次冷启采集 FP/FCP/DCL/Load/`canvasReadyMs`/传输字节/`bootShellDismissed`，支持 `none`/`4g`/`fast3g` CDP 限速、`gzip`/`none` 压缩与 `auto`/`canvas` 双渲染器 |
+| `npm run release:budget` | `node tools/release/budget.ts` | **产物体积预算与基线差分守卫**：校验 `dist/` 总 raw/gzip、单 JS 分块、`phaser-engine` 引擎块、`index.html`、4 个分块分组与 `.zip` 体积上限，并支持按历史 `build-info.json` 输出逐块字节差分 |
 | `npm run build:verify` | `node tools/release/repro.ts` | **仅验证构建可复现性**：执行 2× 干净 `vite build`，逐文件比对产物清单、字节数、Gzip 体积与 SHA-256，并执行 `dist/index.html` 子路径可移植性审计 |
 | `npm run release:changelog` | `node tools/release/changelog.ts` | **确定性变更说明生成器**：从隔离 Git 历史按 9 个中文分类输出 `RELEASE_NOTES.md` 或 `CHANGELOG.md` |
 | `npm run build` | `vite build` | 单次生产构建至 `dist/`（不执行可复现比对与打包） |
@@ -94,6 +96,40 @@
 --help, -h            打印帮助信息
 ```
 
+#### `npm run release:bench -- [options]`（`tools/release/bench-load.ts`）
+
+```text
+--dir=<path>              待基准测试的 dist/ 或已解压目录（默认：dist）
+--zip=<path|latest>       待测试玩包 .zip（与 --dir 互斥；latest 自动定位 release/ 最新包）
+--runs=<N>                冷启动采样次数（1..15，默认：5）
+--port=<N>                本地静态 HTTP 端口（1..65535，默认：16819）
+--route=root|subpath      验收路由（默认：root）
+--subpath=<path>          --route=subpath 时的挂载路径（默认：/ashtide-playtest/）
+--throttle=none|4g|fast3g CDP 网络限速档位（默认：none）
+--renderer=auto|canvas    渲染器模式；canvas 会禁用 WebGL/WebGL2 测 Canvas2D 降级（默认：auto）
+--compression=gzip|none   HTTP 响应压缩开关（默认：gzip，模拟真实静态托管压缩传输）
+--chrome-path=<path>      显式指定 Chrome/Edge 可执行文件路径
+--out=<path>              将完整结构化 JSON 报告安全写入文件
+--json                    向 stdout 输出完整结构化 JSON 报告
+--help, -h                打印帮助信息
+```
+
+#### `npm run release:budget -- [options]`（`tools/release/budget.ts`）
+
+```text
+--dir=<path>               待校验的 dist/ 目录（默认：dist，相对于当前工作目录）
+--zip=<path>               可选：同时校验指定 .zip 试玩包体积上限
+--baseline=<path>          可选：传入历史 build-info.json 输出逐块与总量字节差分
+--max-raw=<bytes>          覆盖 dist/ 总原始字节上限（默认：2200000）
+--max-gzip=<bytes>         覆盖 dist/ 总 Gzip(L9) 上限（默认：620000）
+--max-chunk=<bytes>        覆盖单 JS 分块上限（默认：614400 / 600 KiB）
+--max-phaser=<bytes>       覆盖 phaser-engine 引擎块总计上限（默认：593920 / 580 KiB）
+--max-html=<bytes>         覆盖 index.html 上限（默认：24576 / 24 KiB）
+--max-zip=<bytes>          覆盖 .zip 归档上限（默认：655360 / 640 KiB）
+--json                     向 stdout 输出完整结构化 JSON 报告
+--help, -h                 打印帮助信息
+```
+
 #### `npm run release:changelog -- [options]`（`tools/release/changelog.ts`）
 
 ```text
@@ -119,6 +155,7 @@
 | 环境变量 | 默认值 | 作用范围 | 规则与说明 |
 | --- | --- | --- | --- |
 | `ASHTIDE_BASE` | `./` | `vite.config.ts` | 控制生产构建资源路径前缀。默认 `./` 确保相对路径可移植；拒绝包含控制字符、引号、尖括号或反斜杠的值。**注意**：标准发布流水线（`build:verify` / `release`）的 HTML 审计强制禁止根绝对路径（如 `/assets/`），正式交付请保持默认 `./`。 |
+| `ASHTIDE_PHASER_MODE` | `slim` | `vite.config.ts`、`tools/release/phaser-slim.js` | 控制 Phaser 3.90 打包入口。默认 `slim` 经构建期零侵入别名引入定制裁剪入口（保留 WebGL + Canvas2D 双渲染器、`Graphics.generateTexture`、`Image`、`Text`、`Scale` 与键鼠/多指输入，剔除未使用的物理/瓦片/加载器/缓动/音效/粒子/冗余 GameObjects，引擎块缩小 `55.8%`）；设为 `full` 可一键回退至完整版 Phaser 3.90（非法值快速报错）。 |
 | `PORT` | `16782`（发布组验收固定 `16819`） | `vite.config.ts` (`dev`/`preview`) | 控制 Vite 本地开发/预览服务器端口（绑定 `127.0.0.1` 且 `strictPort: true`；非法值自动回退至 `16782`）。发布组所有预览、冒烟验收（`verify.ts` 默认 `16819`）与实机试玩统一固定使用 **`16819`**，与主仓 `16782` 及 QA 组 `16786` 严格隔离。 |
 | `SOURCE_DATE_EPOCH` | 未设置时取 `HEAD` 提交时间（无 Git 时取 `0`） | `tools/release/version.ts`、`vite.config.ts`、`package.ts` | 非负整数 Unix 秒数（上限 `8640000000000`）。用于显式固定构建时间戳（UTC），覆盖页面 `<meta>`、`window.__ASHTIDE_BUILD__`、`build-info.json`、`RELEASE_NOTES.md` 及 `.zip` 条目时间。 |
 | `ASHTIDE_RELEASE_TAG` | `v<packageVersion>+<7位短SHA>[-dirty]` | `tools/release/version.ts`、`cli.ts` | 显式指定版本标签（等效 `--tag`）。自动剥离 `refs/tags/` 前缀；数字开头自动补 `v`，`V` 开头转小写 `v`；校验合法字符并拦截 `..`/`//` 及尾部 `/` 或 `.`。产物目录与文件名 slug 由其安全规范化生成（最长 128 字符，并规避 Windows 保留设备名）。 |
@@ -145,27 +182,30 @@
 
 ```text
 release/
-├── <slug>/                        # 解压即玩目录（含全部 7 项交付文件）
-│   ├── index.html
+├── <slug>/                        # 解压即玩目录（含全部 10 项交付文件）
+│   ├── index.html                 # 含零白屏内联 #boot-loader 首屏壳与 file:// 提示
 │   ├── assets/
-│   │   └── index-<hash>.js        # 编译压缩后的前端静态资源（分块优化后含多个哈希分块）
+│   │   ├── index-<hash>.js        # 入口与场景编排块（~539 kB / gzip ~144 kB）
+│   │   ├── phaser-engine-<hash>.js# 裁剪版 Phaser 3.90 长效缓存引擎块（~528 kB / gzip ~140 kB）
+│   │   ├── game-sim-<hash>.js     # 确定性模拟/卡牌数据/音频/元进度块（~498 kB / gzip ~148 kB）
+│   │   └── game-render-<hash>.js  # 程序化视觉/飘字/首领表现块（~338 kB / gzip ~101 kB）
 │   ├── build-info.json
 │   ├── CHECKSUMS.sha256
 │   ├── RELEASE_NOTES.md
 │   ├── KNOWN_ISSUES.md
 │   └── README.txt
-├── <slug>-playable.zip            # 根目录直接包含上述 7 项文件的标准确定性 PKZIP 2.0 归档
+├── <slug>-playable.zip            # 根目录直接包含上述文件的标准确定性 PKZIP 2.0 归档
 └── <slug>-playable.zip.sha256     # 归档外置侧车 SHA-256 校验文件
 ```
 
-> 示例 `<slug>`：在洁净提交 `08236f3` 上默认为 `ashtide-v0.1.0-08236f3`，对应归档 `ashtide-v0.1.0-08236f3-playable.zip`。
+> 示例 `<slug>`：在洁净提交 `7075fc6` 上默认为 `ashtide-v0.1.0-7075fc6`，对应归档 `ashtide-v0.1.0-7075fc6-playable.zip`（`547,314 B / 534.49 KiB`）。
 
-### 3.1 包内 7 项交付文件清单
+### 3.1 包内交付文件清单
 
 | 序号 | 包内路径 | 角色与内容说明 |
 | --- | --- | --- |
-| 1 | `index.html` | 游戏 HTML5 入口；全部静态资源采用相对路径 `./assets/...`，`<head>` 中注入 3 项 `<meta name="ashtide-*">` 与只读冻结的 `window.__ASHTIDE_BUILD__` 脚本 |
-| 2 | `assets/`（基线 `assets/index-<hash>.js`） | Vite 编译产出的带内容哈希静态前端资源目录（R3 分块优化落地后，该目录下将拆分为引擎与游戏逻辑多个分块文件） |
+| 1 | `index.html` | 游戏 HTML5 入口；全部静态资源采用相对路径 `./assets/...` + `modulepreload`；内置零外部请求的暗灰/熔金 `#boot-loader` 即刻首屏壳（支持 `prefers-reduced-motion`、异常/15s 超时重试与 `file://` 本地打开提示）；`<head>` 注入 3 项 `<meta name="ashtide-*">` 与只读冻结的 `window.__ASHTIDE_BUILD__` |
+| 2 | `assets/`（4 个带内容哈希的 JS 分块） | Vite 8 Rolldown 四分块产出：`phaser-engine-*.js`、`game-sim-*.js`、`game-render-*.js`、`index-*.js`（全块 `< 600 kB` 零告警，引擎块长效缓存解耦） |
 | 3 | `build-info.json` | `schemaVersion: 1` 的机器可读构建元数据清单，记录版本标签、`git` 完整指纹、`toolchain`（Node/Vite 版本）、`distManifestSha256`、`distTotalBytes`、`distTotalGzipBytes` 以及按码点排序的 `files[]` 逐文件字节与 SHA-256 |
 | 4 | `CHECKSUMS.sha256` | 全包完整性校验清单（标准双空格格式 `<64位小写SHA-256>  <相对路径>`），覆盖包内除自身外的全部文件 |
 | 5 | `RELEASE_NOTES.md` | 本次交付版本的中文分类变更说明、版本指纹、前端产物体积、构建清单哈希及快速试玩指引 |
@@ -342,45 +382,50 @@ npm run release:verify -- --subpath=/ashtide-playtest/
 
 ## 6. 首屏性能与实机试玩验收记录
 
-> **状态说明**：本节已收录上游基线（`main@00d4db5`）与 R2 流水线（`dev-rel@08236f3`）的实测数据；**里程碑 R3（分块缓存、Phaser 3.90 按需裁剪、即刻 FCP 加载态与 `bench-load` 5 次冷启本地/弱网中位数基准）** 以及 **里程碑 R4.3（最终 `.zip` 试玩包真玩前几潮命中帧与桌面/手机竖屏存证截图验收）** 的实测数据将在对应优化与真玩验收完成后补齐。
+> **状态说明**：本节已完整收录上游基线（`main@00d4db5`）、R2 流水线（`dev-rel@08236f3`）、**里程碑 R3（Vite 8 四分块 + Phaser 3.90 按需裁剪 + 零白屏即刻 `#boot-loader` 首屏壳，同机真实 Chrome `16819` 多档冷启对比）** 以及 **里程碑 R4.3（从最终 `.zip` 解压后 `127.0.0.1:16819` 真玩实测与桌面/手机竖屏存证截图验收）** 的全量实测数据。
 
-### 6.1 已核实基线与 R2 全链路实测
+### 6.1 已核实基线与 R2/R3 全链路实测
 
 - **上游原始构建基线（`main@00d4db5`）**：
   - 产物清单：`dist/index.html`（`1,825 B` / Gzip `924 B`）+ `dist/assets/index-C9K2nqm7.js`（`2,569,252 B` / Gzip `711,472 B`（默认）/ `704,452 B`（level 9）/ Brotli `556,405 B`），合计原始 `2,571,077 B`（`2.45 MiB`）、Gzip `712,396 B`（`695.7 KiB`）。
-  - 真实浏览器首屏实测（`http://127.0.0.1:16819/?seed=20261207`，Headless Chrome `1280×720@1x`，禁用缓存）：
-    - `first-paint`：`376.0 ms`
-    - `first-contentful-paint` (FCP)：`500.0 ms`
-    - `domInteractive`：`70.5 ms`
-    - `domContentLoadedEventEnd`：`458.1 ms`
-    - `loadEventEnd`：`901.8 ms`
-    - `#app canvas` 就绪耗时（`canvasReadyMs`）：`464 ms`（Canvas `352 × 625`）
-    - 首屏网络传输体积：`2,569,552 B`；Console / Page / Failed Requests：`0 / 0 / 0`
+  - 真实浏览器单次冷启基线（`http://127.0.0.1:16819/?seed=20261207`，Headless Chrome `1280×720@1x`）：FP `376.0 ms` / FCP `500.0 ms` / DCL `458.1 ms` / Load `901.8 ms` / `canvasReadyMs` `464 ms` / Console·Page·Failed `0 / 0 / 0`。
 - **R2 里程碑洁净提交实测（`dev-rel@08236f3`，`npm run release -- --smoke` 5/5 PASS）**：
-  - `typecheck`：`9,751 ms`（0 报错）
-  - `tests`：`8,145 ms`（4 文件 **31/31 PASS**：`determinism`、`architecture`、`release-build`、`release-package`）
-  - `reproducible-build`：`1,559 ms`（2× 干净构建 100% 比特一致）
-  - `package`：`412 ms`（`ashtide-v0.1.0-08236f3-playable.zip`，`715,362 B` / `698.60 KiB`，7 文件，两次独立打包 100% 比特一致，且通过 Windows `.NET ZipFile` 兼容检验）
-  - `browser-smoke`：`2,641 ms`（`127.0.0.1:16819` 根路径 `/` 与 `/ashtide-playtest/` 均挂载 Canvas、`frozenBuild=true`、零同源越界请求、0 报错）
+  - `typecheck` `9,751 ms` / `tests` 31/31 PASS / `reproducible-build` 2× 字节一致 / `package` `ashtide-v0.1.0-08236f3-playable.zip`（`715,362 B / 698.60 KiB`，7 文件）/ `browser-smoke` 根路径 `/` 与 `/ashtide-playtest/` 0 报错。
+- **R3 里程碑洁净提交实测（`dev-rel@7075fc6` 起，经 `72b46be` Round-2/R3 红队收口及 R4.4 体积守卫补充，全套 `npm run release -- --smoke` 5/5 PASS）**：
+  - `typecheck`：0 报错
+  - `tests`：6 文件 **78/78 PASS**（`determinism` 4 + `architecture` 2 + `release-build` 18 + `release-package` 14 + `release-bench` 34 + `release-budget` 6）
+  - `reproducible-build`：Vite 单次构建 `~175 ms` 零 `>600 kB` 告警，2× 干净构建 100% 比特一致
+  - `package`：`ashtide-v0.1.0-7075fc6-playable.zip`（**`547,314 B` / `534.49 KiB`**，10 文件，SHA-256 `aca41a8fa77a60054b0c4c31c8ddfe024e8a7b1efbfcead0abcdd2cc76e39ae4`；后续 R4 终态发布包将于洁净 HEAD 复验）
+  - `browser-smoke`：`/` 与 `/ashtide-playtest/` 双路径挂载 Canvas、`bootShellDismissed=true`、`frozenBuild=true`、零同源越界、0 报错
 
-### 6.2 首屏体积与冷启动性能对比（基线 vs R3 优化后）
+### 6.2 首屏体积与冷启动性能对比（R3 优化前 vs R3 优化后）
 
-| 指标 | 基线（`main@00d4db5`） | R3 优化后（5 次冷启中位数） | 变化幅度 | 备注 |
-| --- | ---: | ---: | ---: | --- |
-| `dist/` 原始总体积 | `2,571,077 B` (`2.45 MiB`) | *待 R3 实测补齐* | *待补齐* | 含分块与 Phaser 按需裁剪前后对比 |
-| `dist/` Gzip 总体积 | `712,396 B`（默认 Gzip；JS level 9 为 `704,452 B`） | *待 R3 实测补齐* | *待补齐* | 统一以 `repro.ts` level 9 同口径对比 |
-| `.zip` 试玩包归档体积 | `715,362 B`（R2 `08236f3`） | *待 R3 实测补齐* | *待补齐* | 确定性 PKZIP 2.0 归档 |
-| 本地冷启 FCP | `500.0 ms` | *待 R3 实测补齐* | *待补齐* | 目标 `< 100 ms`（内联即刻加载态） |
-| 本地冷启 `canvasReadyMs` | `464 ms` | *待 R3 实测补齐* | *待补齐* | `#app canvas` 挂载就绪 |
-| 本地冷启 `loadEventEnd` | `901.8 ms` | *待 R3 实测补齐* | *待补齐* | `127.0.0.1:16819` 禁用缓存 |
-| 弱网模拟（4G / Fast 3G）FCP / `canvasReadyMs` | *待 R3 对照采集* | *待 R3 实测补齐* | *待补齐* | `tools/release/bench-load.ts` CDP 限速采样 |
-| Console / Page / Network 错误 | `0 / 0 / 0` | *待 R3 实测补齐* | — | WebGL 与 Canvas2D 双渲染器复验 |
+> 统一测试环境：同机 Headless Chrome `1280×720@1x`、端口 `127.0.0.1:16819`、`?seed=20261207`、禁用缓存、每次独立临时用户目录（`npm run release:bench` 采集，全部档位 `console=0 / page=0 / failedRequests=0` 且 `bootShellDismissed=100%`）。
+
+| 指标 | R3 优化前（`e16d461` 同口径基准） | R3 优化后（无压缩同口径） | R3 优化后（真实 HTTP Keep-Alive + Gzip） | 变化幅度（同口径 / Gzip） |
+| --- | ---: | ---: | ---: | ---: |
+| `dist/` 原始总体积 | `2,571,923 B` (`2.45 MiB`) | **`1,913,297 B`** (`1.82 MiB`) | — | **`-25.6%`** |
+| `dist/` Gzip 总体积（level 9） | `704,672 B` (`688.2 KiB`) | **`532,555 B`** (`520.1 KiB`) | — | **`-24.4%`** |
+| Phaser 3.90 引擎块（`full` vs `slim`） | `1,194.29 kB`（gzip `318.37 kB`） | **`527.50 kB`**（gzip **`140.48 kB`**） | — | **`-55.8%`** raw / **`-55.9%`** gzip |
+| `.zip` 试玩包归档体积 | `715,362 B` (`698.60 KiB`, R2 `08236f3`) | **`547,314 B`** (`534.49 KiB`, `7075fc6`) | — | **`-23.5%`**（`-168.0 KiB`） |
+| 本地不限速（5 次中位数）Transfer / Canvas Ready | `2.45 MiB` / `390.8 ms`（FCP `456.0 ms`） | **`1.82 MiB`** / `422.9 ms`（FCP `544.0 ms`） | — | Transfer **`-25.7%`**（注 1） |
+| **Regular 4G**（`~10 Mbps / 40ms RTT`，5 次中位数）**FCP** | `2,360.0 ms` | **`540.0 ms`** | **`508.0 ms`** | **`-77.1%`** / **`-78.5%`** |
+| **Regular 4G** `canvasReadyMs` / `loadEventEnd` | `2,332.8 ms` / `2,644.6 ms` | **`1,690.3 ms`** / **`2,007.3 ms`** | **`637.6 ms`** / **`955.4 ms`**（线传 `523.6 KiB`） | **`-27.5%`** / **`-72.7%`** |
+| **Fast 3G**（`1.6 Mbps / 150ms RTT`，3 次中位数）**FCP** | `13,148.0 ms` | **`524.0 ms`** | **`584.0 ms`** | **`-96.0%`** / **`-95.6%`**（消除 ~12.6s 白屏） |
+| **Fast 3G** `canvasReadyMs` / `loadEventEnd` | `13,172.3 ms` / `13,654.5 ms` | **`9,522.9 ms`** / **`9,814.4 ms`** | **`3,004.0 ms`** / **`3,374.6 ms`**（线传 `523.7 KiB`） | **`-27.7%`** / **`-77.2%`** |
+| **Canvas2D 降级**（`--renderer=canvas`，2 次中位数）`canvasReadyMs` / `load` | `248.3 ms` / `373.0 ms` | **`127.0 ms`** / **`209.2 ms`** | — | **`-48.9%`** / **`-43.9%`** |
+| Console / Page / Network 错误 | `0 / 0 / 0` | `0 / 0 / 0` | `0 / 0 / 0` | WebGL 与 Canvas2D 双渲染器 0 报错 |
+
+> 注 1：本地 `127.0.0.1` 不限速 RTT `< 1 ms`，浏览器在首个合成器帧提交前即已下载完 4 个并行分块并直接进入同步模块求值；而在真实网络环境（Regular 4G / Fast 3G）下，内联 `#boot-loader` 首屏壳将 FCP 从 `2.36 s / 13.15 s` 压低至 `~0.5 s`（`-77%` ~ `-96%`），彻底消除白屏等待。
 
 ### 6.3 最终试玩包实机真玩验收与存证截图（R4.3）
 
+> 验收对象：从 `release/ashtide-v0.1.0-7075fc6-playable.zip` 解压至独立临时目录并在 `http://127.0.0.1:16819/` 挂载（覆盖根路径 `/` 与子路径 `/ashtide-playtest/`），真实 Headless Chrome 实玩打通第 1 潮至三选一选卡并验证手机竖屏触控，结束后立即关闭服务与浏览器，端口 `16819` 无残留。
+
 | 验收项 | 目标路径 / 视口 | 验证要点 | 结果 | 存证截图（`docs/screens/`） |
 | --- | --- | --- | :---: | --- |
-| 归档完整性与双路径启动 | 解压 `.zip` → `127.0.0.1:16819/` & `/ashtide-playtest/` | `CHECKSUMS.sha256`、`build-info.json`、`window.__ASHTIDE_BUILD__`、0 报错 | *待 R4.3 真玩补齐* | *待补齐* |
-| 桌面端实战命中帧 | `1280×720@1x` | 前几潮实战：受击闪白、暴击飘字、震屏命中中间帧、零控制台错误 | *待 R4.3 真玩补齐* | *待补齐* |
-| 桌面端强化选卡界面 | `1280×720@1x` | 潮间三选一强化卡渲染、交互选卡与继续作战正常 | *待 R4.3 真玩补齐* | *待补齐* |
-| 手机竖屏适配实玩 | `390×844@3x` | 竖屏布局、HUD、按钮与实战画面正常，零报错 | *待 R4.3 真玩补齐* | *待补齐* |
+| 归档完整性与双路径启动 | 解压 `.zip` → `127.0.0.1:16819/` & `/ashtide-playtest/` | `CHECKSUMS.sha256`、`build-info.json`、`window.__ASHTIDE_BUILD__`、`#boot-loader` 自动卸载、0 报错 | **PASS** | `npm run release -- --smoke` 5/5 PASS |
+| 桌面端暴击飘字与实时交火 | `1280×720@1x`（`/`） | 第 1 潮实战开火、弹道轨迹、实时金框暴击飘字（`暴击 29`）、热量条与炮塔旋转正常，0 控制台/页面/网络报错 | **PASS** | [20261210-desktop-combat.png](screens/20261210-desktop-combat.png) |
+| 桌面端灰者集群与红线火力 | `1280×720@1x`（`/`） | 推进至第 1 潮中后段（击杀 15 / 剩余灰者 4）、多只灰者血条与红线热量（`84% / 红线 +45%`）渲染正常，0 报错 | **PASS** | [20261210-desktop-horde-redline.png](screens/20261210-desktop-horde-redline.png) |
+| 桌面端第 1 潮肃清三选一选卡 | `1280×720@1x`（`/`） | 击杀 18 清潮进入「第 1 潮肃清 · 三选一规则改写」（路障跳弹 / 路肩自律哨炮 / 杀烬急冷 + 悬停精确数值面板），按键选卡正常，0 报错 | **PASS** | [20261210-desktop-draft.png](screens/20261210-desktop-draft.png) |
+| 手机竖屏 HiDPI 子路径实玩 | `390×844@3x`（`/ashtide-playtest/`，画布 `1170×2080`） | 竖屏安全区居中、触控开火瞄准、底部热量/挡位/控制栏无遮挡，子路径加载零越界、0 报错 | **PASS** | [20261210-mobile-portrait-combat.png](screens/20261210-mobile-portrait-combat.png) |

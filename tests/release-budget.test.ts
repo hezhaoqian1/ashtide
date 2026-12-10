@@ -1,0 +1,548 @@
+import { spawnSync } from 'node:child_process';
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  DEFAULT_BUNDLE_BUDGET_LIMITS,
+  evaluateBundleBudget,
+  formatBundleBudgetReport,
+  normalizeArtifactGroupKey,
+  parseBudgetCliArgs,
+  resolveBundleBudgetLimits,
+  runBudgetCli,
+  type BundleBudgetReport,
+} from '../tools/release/budget.ts';
+import type { ArtifactEntry } from '../tools/release/repro.ts';
+import { CONFIG_ROOT } from '../vite.config.ts';
+
+function withTempDir<T>(prefix: string, fn: (dir: string) => T): T {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  try {
+    return fn(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
+  }
+}
+
+function makeHealthyInventory(): ArtifactEntry[] {
+  return [
+    {
+      relativePath: 'assets/game-render-BzfBbRI9.js',
+      bytes: 337_898,
+      gzipBytes: 100_432,
+      sha256: '1'.repeat(64),
+    },
+    {
+      relativePath: 'assets/game-sim-DDOwuo0m.js',
+      bytes: 497_646,
+      gzipBytes: 146_862,
+      sha256: '2'.repeat(64),
+    },
+    {
+      relativePath: 'assets/index-j35WBsMY.js',
+      bytes: 538_530,
+      gzipBytes: 142_549,
+      sha256: '3'.repeat(64),
+    },
+    {
+      relativePath: 'assets/phaser-engine-CzPOGjZb.js',
+      bytes: 527_506,
+      gzipBytes: 138_970,
+      sha256: '4'.repeat(64),
+    },
+    {
+      relativePath: 'index.html',
+      bytes: 12_200,
+      gzipBytes: 3_830,
+      sha256: '5'.repeat(64),
+    },
+  ];
+}
+
+function writeHealthyDiskDist(distDir: string): void {
+  mkdirSync(join(distDir, 'assets'), { recursive: true });
+  writeFileSync(join(distDir, 'index.html'), '<!doctype html><html></html>', 'utf8');
+  writeFileSync(join(distDir, 'assets', 'index-Ab12Cd34.js'), 'export const a = 1;\n', 'utf8');
+  writeFileSync(join(distDir, 'assets', 'phaser-engine-Ef56Gh78.js'), 'export const b = 2;\n', 'utf8');
+  writeFileSync(join(distDir, 'assets', 'game-sim-Ij90Kl12.js'), 'export const c = 3;\n', 'utf8');
+  writeFileSync(join(distDir, 'assets', 'game-render-Mn34Op56.js'), 'export const d = 4;\n', 'utf8');
+}
+
+describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4)', () => {
+  it('normalizes 8-char Vite/Rolldown hashes (including base64url "-") without corrupting unhashed hyphenated filenames', () => {
+    expect(normalizeArtifactGroupKey('assets/phaser-engine-CzPOGjZb.js')).toBe(
+      'assets/phaser-engine-*.js',
+    );
+    expect(normalizeArtifactGroupKey('assets\\game-sim-DDOwuo0m.js')).toBe(
+      'assets/game-sim-*.js',
+    );
+    expect(normalizeArtifactGroupKey('assets/style-Ab12Cd34.css')).toBe('assets/style-*.css');
+    expect(normalizeArtifactGroupKey('assets/index-12345678.JS')).toBe('assets/index-*.js');
+    // Finding #4: base64url "-" inside the 8-char hash must NOT be mis-split
+    expect(normalizeArtifactGroupKey('assets/index-A-7xK9mP.js')).toBe('assets/index-*.js');
+    expect(normalizeArtifactGroupKey('assets/phaser-engine--7xK9mPq.js')).toBe(
+      'assets/phaser-engine-*.js',
+    );
+    // Unhashed hyphenated filenames and 8-letter lowercase English words must remain untouched
+    expect(normalizeArtifactGroupKey('assets/phaser-engine.js')).toBe('assets/phaser-engine.js');
+    expect(normalizeArtifactGroupKey('assets/game-render.js')).toBe('assets/game-render.js');
+    expect(normalizeArtifactGroupKey('assets/foo-renderer.js')).toBe('assets/foo-renderer.js');
+    expect(normalizeArtifactGroupKey('index.html')).toBe('index.html');
+    expect(normalizeArtifactGroupKey('assets/unhashed.js')).toBe('assets/unhashed.js');
+  });
+
+  it('validates budget limit overrides strictly with exact default preservation', () => {
+    expect(resolveBundleBudgetLimits()).toEqual(DEFAULT_BUNDLE_BUDGET_LIMITS);
+    expect(
+      resolveBundleBudgetLimits({ maxTotalRawBytes: 2_000_000, maxZipBytes: 600_000 }),
+    ).toEqual({
+      ...DEFAULT_BUNDLE_BUDGET_LIMITS,
+      maxTotalRawBytes: 2_000_000,
+      maxZipBytes: 600_000,
+    });
+    expect(() => resolveBundleBudgetLimits({ maxTotalRawBytes: 0 })).toThrow(/Invalid budget limit/);
+    expect(() => resolveBundleBudgetLimits({ maxTotalGzipBytes: -1 })).toThrow(/Invalid budget limit/);
+    expect(() => resolveBundleBudgetLimits({ maxSingleJsChunkBytes: 12.5 })).toThrow(/Invalid budget limit/);
+    expect(() =>
+      resolveBundleBudgetLimits({ maxZipBytes: Number.MAX_SAFE_INTEGER + 1 }),
+    ).toThrow(/Invalid budget limit/);
+    expect(() => resolveBundleBudgetLimits({ requiredChunkPrefixes: [''] })).toThrow(
+      /requiredChunkPrefixes/,
+    );
+  });
+
+  it('passes healthy Milestone R3 4-chunk inventory + ZIP with accurate non-contradictory PASS details', () => {
+    withTempDir('ashtide-budget-pass-', (rootDir) => {
+      const report = evaluateBundleBudget({
+        distDir: join(rootDir, 'dist'),
+        inventory: makeHealthyInventory(),
+        zipBytes: 547_314,
+      });
+
+      expect(report.ok).toBe(true);
+      expect(report.violations).toEqual([]);
+      expect(report.totalFiles).toBe(5);
+      expect(report.totalRawBytes).toBe(1_913_780);
+      expect(report.totalGzipBytes).toBe(532_643);
+      expect(report.zipBytes).toBe(547_314);
+      expect(report.largestJsChunk?.path).toBe('assets/index-j35WBsMY.js');
+      expect(report.phaserChunk).toEqual({
+        path: 'assets/phaser-engine-CzPOGjZb.js',
+        bytes: 527_506,
+        gzipBytes: 138_970,
+        chunkCount: 1,
+      });
+      expect(report.indexHtmlBytes).toBe(12_200);
+
+      // Finding #5: every passing check MUST have positive headroom detail (never "exceeds", "Missing", or "+-")
+      expect(report.checks.length).toBe(7);
+      for (const check of report.checks) {
+        expect(check.ok).toBe(true);
+        expect(check.detail).not.toMatch(/exceeds|Missing|\+-/);
+      }
+
+      const formatted = formatBundleBudgetReport(report);
+      expect(formatted).toContain('[Ashtide Bundle Budget] PASS');
+      expect(formatted).not.toContain('Violations');
+    });
+  });
+
+  it('catches full Phaser regression, non-JS decoys, split Phaser chunks, nested oversized JS chunks, and oversized ZIP', () => {
+    withTempDir('ashtide-budget-fail-', (rootDir) => {
+      // 1. Stock full Phaser regression + missing game-render + bloated HTML + oversized ZIP
+      const regressedInventory: ArtifactEntry[] = [
+        {
+          relativePath: 'assets/phaser-engine-FULL1234.js',
+          bytes: 1_194_290,
+          gzipBytes: 318_370,
+          sha256: 'a'.repeat(64),
+        },
+        {
+          relativePath: 'assets/game-sim-DDOwuo0m.js',
+          bytes: 497_646,
+          gzipBytes: 146_862,
+          sha256: 'b'.repeat(64),
+        },
+        {
+          relativePath: 'assets/index-j35WBsMY.js',
+          bytes: 876_428,
+          gzipBytes: 243_990,
+          sha256: 'c'.repeat(64),
+        },
+        {
+          relativePath: 'index.html',
+          bytes: 30_000,
+          gzipBytes: 9_000,
+          sha256: 'd'.repeat(64),
+        },
+      ];
+
+      const report = evaluateBundleBudget({
+        distDir: join(rootDir, 'dist'),
+        inventory: regressedInventory,
+        zipBytes: 715_362,
+      });
+
+      expect(report.ok).toBe(false);
+      expect(report.violations.some((v) => v.includes('total raw size'))).toBe(true);
+      expect(report.violations.some((v) => v.includes('total gzip size'))).toBe(true);
+      expect(report.violations.some((v) => v.includes('Largest JS chunk'))).toBe(true);
+      expect(report.violations.some((v) => v.includes('Phaser engine chunk'))).toBe(true);
+      expect(report.violations.some((v) => v.includes('index.html'))).toBe(true);
+      expect(report.violations.some((v) => v.includes('assets/game-render-'))).toBe(true);
+      expect(report.violations.some((v) => v.includes('Playable ZIP archive'))).toBe(true);
+
+      const formatted = formatBundleBudgetReport(report);
+      expect(formatted).toContain('[Ashtide Bundle Budget] FAIL');
+      expect(formatted).toContain('Violations (7)');
+
+      // 2. [Finding #2a] Non-JS decoy (.js.map / subdir txt) MUST NOT satisfy required-chunks or silently omit phaser-engine-chunk
+      const decoyInventory = makeHealthyInventory().filter(
+        (e) => !e.relativePath.startsWith('assets/phaser-engine-'),
+      );
+      decoyInventory.push({
+        relativePath: 'assets/phaser-engine-Ab12Cd34.js.map',
+        bytes: 1_000,
+        gzipBytes: 500,
+        sha256: '9'.repeat(64),
+      });
+      const decoyReport = evaluateBundleBudget({
+        distDir: join(rootDir, 'dist'),
+        inventory: decoyInventory,
+      });
+      expect(decoyReport.ok).toBe(false);
+      expect(decoyReport.violations.some((v) => v.includes('Missing required phaser-engine JS chunk'))).toBe(true);
+      expect(decoyReport.violations.some((v) => v.includes('assets/phaser-engine-'))).toBe(true);
+
+      // 3. [Finding #2b] Split/duplicate phaser-engine chunks MUST be summed against maxPhaserChunkBytes
+      const splitPhaserInventory = makeHealthyInventory().filter(
+        (e) => !e.relativePath.startsWith('assets/phaser-engine-'),
+      );
+      splitPhaserInventory.push(
+        {
+          relativePath: 'assets/phaser-engine-Aa11Bb22.js',
+          bytes: 400 * 1024,
+          gzipBytes: 100_000,
+          sha256: '7'.repeat(64),
+        },
+        {
+          relativePath: 'assets/phaser-engine-Cc33Dd44.js',
+          bytes: 400 * 1024,
+          gzipBytes: 100_000,
+          sha256: '8'.repeat(64),
+        },
+      );
+      const splitReport = evaluateBundleBudget({
+        distDir: join(rootDir, 'dist'),
+        inventory: splitPhaserInventory,
+      });
+      expect(splitReport.ok).toBe(false);
+      expect(splitReport.phaserChunk?.chunkCount).toBe(2);
+      expect(splitReport.phaserChunk?.bytes).toBe(800 * 1024);
+      expect(splitReport.violations.some((v) => v.includes('across 2 file(s)'))).toBe(true);
+
+      // 4. [Finding #2c] Nested JS chunk under assets/chunks/ exceeding 600 KiB MUST fail largest-js-chunk
+      const nestedOversizedInventory = [
+        ...makeHealthyInventory().map((e) => ({ ...e, bytes: 10_000, gzipBytes: 2_000 })),
+        {
+          relativePath: 'assets/chunks/vendor-Ab12Cd34.js',
+          bytes: 700 * 1024,
+          gzipBytes: 150_000,
+          sha256: '6'.repeat(64),
+        },
+      ];
+      const nestedReport = evaluateBundleBudget({
+        distDir: join(rootDir, 'dist'),
+        inventory: nestedOversizedInventory,
+      });
+      expect(nestedReport.ok).toBe(false);
+      expect(nestedReport.largestJsChunk?.path).toBe('assets/chunks/vendor-Ab12Cd34.js');
+      expect(nestedReport.violations.some((v) => v.includes('assets/chunks/vendor-Ab12Cd34.js'))).toBe(true);
+    });
+  });
+
+  it('rejects symlinks inside distDir, symlinked distDir, malformed inventory, and invalid/contradictory baselines', () => {
+    withTempDir('ashtide-budget-hardening-', (rootDir) => {
+      // [Finding #3] Symlink/junction inside distDir MUST fail (never silently count 0 B)
+      const distWithLink = join(rootDir, 'dist-with-link');
+      writeHealthyDiskDist(distWithLink);
+      const externalDir = join(rootDir, 'external-dir');
+      mkdirSync(externalDir, { recursive: true });
+      writeFileSync(join(externalDir, 'huge.js'), 'x'.repeat(1024), 'utf8');
+      symlinkSync(
+        externalDir,
+        join(distWithLink, 'assets', 'linked-sub'),
+        process.platform === 'win32' ? 'junction' : 'dir',
+      );
+      expect(() => evaluateBundleBudget({ distDir: distWithLink })).toThrow(/symlink|special/i);
+
+      // Symlink/junction as distDir itself MUST also be rejected
+      const realDist = join(rootDir, 'real-dist');
+      writeHealthyDiskDist(realDist);
+      const linkedDist = join(rootDir, 'linked-dist');
+      symlinkSync(realDist, linkedDist, process.platform === 'win32' ? 'junction' : 'dir');
+      expect(() => evaluateBundleBudget({ distDir: linkedDist })).toThrow(/must be a real directory/i);
+
+      // [Finding #7] Malformed programmatic inventory & whitespace baselinePath MUST throw
+      expect(() =>
+        evaluateBundleBudget({
+          distDir: realDist,
+          inventory: [
+            { relativePath: 'index.html', bytes: -100, gzipBytes: 10, sha256: '0'.repeat(64) },
+          ],
+        }),
+      ).toThrow(/non-negative safe integers/);
+      expect(() =>
+        evaluateBundleBudget({
+          distDir: realDist,
+          inventory: [
+            { relativePath: 'index.html', bytes: Number.NaN, gzipBytes: 10, sha256: '0'.repeat(64) },
+          ],
+        }),
+      ).toThrow(/non-negative safe integers/);
+      expect(() =>
+        evaluateBundleBudget({
+          distDir: realDist,
+          inventory: makeHealthyInventory(),
+          baselinePath: '   ',
+        }),
+      ).toThrow(/Invalid baselinePath/);
+
+      // Contradictory distTotalBytes, negative distTotalBytes, duplicate path, and whitespace path in baseline JSON
+      const writeJson = (name: string, obj: unknown): string => {
+        const p = join(rootDir, name);
+        writeFileSync(p, JSON.stringify(obj), 'utf8');
+        return p;
+      };
+      const contradictoryBase = writeJson('contradict.json', {
+        distTotalBytes: 100,
+        distTotalGzipBytes: 50,
+        files: [{ path: 'index.html', bytes: 2_000, gzipBytes: 50 }],
+      });
+      expect(() =>
+        evaluateBundleBudget({
+          distDir: realDist,
+          inventory: makeHealthyInventory(),
+          baselinePath: contradictoryBase,
+        }),
+      ).toThrow(/does not match sum of files/);
+
+      const negTotalBase = writeJson('neg-total.json', {
+        distTotalBytes: -5,
+        files: [{ path: 'index.html', bytes: 10, gzipBytes: 5 }],
+      });
+      expect(() =>
+        evaluateBundleBudget({
+          distDir: realDist,
+          inventory: makeHealthyInventory(),
+          baselinePath: negTotalBase,
+        }),
+      ).toThrow(/malformed distTotalBytes/);
+
+      const dupPathBase = writeJson('dup-path.json', {
+        files: [
+          { path: 'index.html', bytes: 10, gzipBytes: 5 },
+          { path: 'index.html', bytes: 10, gzipBytes: 5 },
+        ],
+      });
+      expect(() =>
+        evaluateBundleBudget({
+          distDir: realDist,
+          inventory: makeHealthyInventory(),
+          baselinePath: dupPathBase,
+        }),
+      ).toThrow(/duplicate file entry/);
+
+      const blankPathBase = writeJson('blank-path.json', {
+        files: [{ path: '   ', bytes: 10, gzipBytes: 5 }],
+      });
+      expect(() =>
+        evaluateBundleBudget({
+          distDir: realDist,
+          inventory: makeHealthyInventory(),
+          baselinePath: blankPathBase,
+        }),
+      ).toThrow(/malformed file entry/);
+
+      // Disk zipPath checks: real file PASS/FAIL, missing ZIP, directory/symlink ZIP
+      const smallZip = join(rootDir, 'small.zip');
+      writeFileSync(smallZip, new Uint8Array(128));
+      const zipPass = evaluateBundleBudget({ distDir: realDist, zipPath: smallZip });
+      expect(zipPass.ok).toBe(true);
+      expect(zipPass.zipBytes).toBe(128);
+
+      const zipFail = evaluateBundleBudget({
+        distDir: realDist,
+        zipPath: smallZip,
+        limits: { maxZipBytes: 64 },
+      });
+      expect(zipFail.ok).toBe(false);
+      expect(zipFail.violations.some((v) => v.includes('Playable ZIP archive'))).toBe(true);
+
+      expect(() =>
+        evaluateBundleBudget({ distDir: realDist, zipPath: join(rootDir, 'missing.zip') }),
+      ).toThrow(/ZIP archive not found/);
+      expect(() => evaluateBundleBudget({ distDir: realDist, zipPath: linkedDist })).toThrow(
+        /must be a regular file/,
+      );
+
+      // File symlink baseline check (where OS grants symlink creation without elevation)
+      const validBase = writeJson('valid-base.json', {
+        versionTag: 'v0.1.0+08236f3',
+        distTotalBytes: 2_571_923,
+        distTotalGzipBytes: 704_672,
+        files: [
+          { path: 'assets/index-C9K2nqm7.js', bytes: 2_569_252, gzipBytes: 703_600 },
+          { path: 'index.html', bytes: 2_671, gzipBytes: 1_072 },
+        ],
+      });
+      const baseReport = evaluateBundleBudget({
+        distDir: realDist,
+        inventory: makeHealthyInventory(),
+        baselinePath: validBase,
+      });
+      expect(baseReport.ok).toBe(true);
+      expect(baseReport.baseline?.deltaTotalRawPct).toBeCloseTo(-25.6, 1);
+      expect(baseReport.baseline?.deltaTotalGzipPct).toBeCloseTo(-24.4, 1);
+
+      const fileLinkBase = join(rootDir, 'base-file-link.json');
+      let fileSymlinkCreated = false;
+      try {
+        symlinkSync(validBase, fileLinkBase, 'file');
+        fileSymlinkCreated = true;
+      } catch {
+        // Unprivileged Windows without Developer Mode may return EPERM for file symlinks
+      }
+      if (fileSymlinkCreated) {
+        expect(() =>
+          evaluateBundleBudget({
+            distDir: realDist,
+            inventory: makeHealthyInventory(),
+            baselinePath: fileLinkBase,
+          }),
+        ).toThrow(/must be a regular file/);
+      }
+    });
+  });
+
+  it('parses CLI flags strictly, exercises text/--help/--json/--zip CLI modes, and enforces direct subprocess execution (incl. Windows case-insensitivity)', () => {
+    expect(parseBudgetCliArgs([])).toEqual({
+      help: false,
+      json: false,
+      distDir: 'dist',
+    });
+    expect(
+      parseBudgetCliArgs([
+        '--dir=out-dist',
+        '--zip',
+        'release/a.zip',
+        '--baseline=prev/build-info.json',
+        '--max-raw=2500000',
+        '--max-gzip=700000',
+        '--max-chunk=650000',
+        '--max-phaser=600000',
+        '--max-html=32768',
+        '--max-zip=700000',
+        '--json',
+      ]),
+    ).toEqual({
+      help: false,
+      json: true,
+      distDir: 'out-dist',
+      zipPath: 'release/a.zip',
+      baselinePath: 'prev/build-info.json',
+      maxTotalRawBytes: 2_500_000,
+      maxTotalGzipBytes: 700_000,
+      maxSingleJsChunkBytes: 650_000,
+      maxPhaserChunkBytes: 600_000,
+      maxIndexHtmlBytes: 32_768,
+      maxZipBytes: 700_000,
+    });
+    expect(() => parseBudgetCliArgs(['--max-raw=0'])).toThrow(/Invalid --max-raw/);
+    expect(() => parseBudgetCliArgs(['--max-gzip=abc'])).toThrow(/Invalid --max-gzip/);
+    expect(() => parseBudgetCliArgs(['--unknown'])).toThrow(/Unknown CLI argument/);
+
+    withTempDir('ashtide-budget-cli-', (rootDir) => {
+      const distDir = join(rootDir, 'dist');
+      writeHealthyDiskDist(distDir);
+      const zipFile = join(rootDir, 'pkg.zip');
+      writeFileSync(zipFile, new Uint8Array(256));
+
+      const logs: string[] = [];
+      const errs: string[] = [];
+      const logSpy = vi.spyOn(console, 'log').mockImplementation((...a) => logs.push(a.join(' ')));
+      const errSpy = vi.spyOn(console, 'error').mockImplementation((...a) => errs.push(a.join(' ')));
+      try {
+        // --help text path
+        expect(runBudgetCli(['--help'], rootDir)).toBe(0);
+        expect(logs.join('\n')).toContain('Usage:');
+        expect(errs).toHaveLength(0);
+
+        // Text PASS path with --zip
+        logs.length = 0;
+        expect(runBudgetCli(['--dir=dist', '--zip=pkg.zip'], rootDir)).toBe(0);
+        expect(logs.join('\n')).toContain('[Ashtide Bundle Budget] PASS');
+        expect(logs.join('\n')).toContain('256 B');
+        expect(errs).toHaveLength(0);
+
+        // Text FAIL path writes to stderr
+        logs.length = 0;
+        expect(runBudgetCli(['--dir=dist', '--max-raw=10'], rootDir)).toBe(1);
+        expect(errs.join('\n')).toContain('[Ashtide Bundle Budget] FAIL');
+
+        // Text error path writes to stderr
+        errs.length = 0;
+        expect(runBudgetCli(['--dir=does-not-exist'], rootDir)).toBe(1);
+        expect(errs.join('\n')).toContain('Built dist directory not found');
+
+        // JSON PASS & FAIL & error paths
+        logs.length = 0;
+        errs.length = 0;
+        expect(runBudgetCli(['--dir=dist', '--zip=pkg.zip', '--json'], rootDir)).toBe(0);
+        expect(errs).toHaveLength(0);
+        const parsed = JSON.parse(logs[0]!) as BundleBudgetReport;
+        expect(parsed.ok).toBe(true);
+        expect(parsed.distDir).toBe(resolve(rootDir, 'dist'));
+        expect(parsed.zipBytes).toBe(256);
+
+        logs.length = 0;
+        expect(runBudgetCli(['--dir=does-not-exist', '--json'], rootDir)).toBe(1);
+        const missingParsed = JSON.parse(logs[0]!) as { ok: boolean; violations: string[] };
+        expect(missingParsed.ok).toBe(false);
+        expect(missingParsed.violations[0]).toContain('Built dist directory not found');
+      } finally {
+        logSpy.mockRestore();
+        errSpy.mockRestore();
+      }
+
+      // [Finding #1 & #9] Direct subprocess execution with cwd=rootDir (and mixed-case script path on Windows) MUST execute CLI and return exit 1 on violation
+      const scriptPath =
+        process.platform === 'win32'
+          ? resolve(CONFIG_ROOT, 'tools/RELEASE/budget.ts')
+          : resolve(CONFIG_ROOT, 'tools/release/budget.ts');
+      const subRes = spawnSync(
+        process.execPath,
+        [scriptPath, '--dir=dist', '--max-raw=1', '--json'],
+        {
+          cwd: rootDir,
+          encoding: 'utf8',
+          stdio: 'pipe',
+          windowsHide: true,
+          timeout: 15_000,
+        },
+      );
+      expect(subRes.error).toBeUndefined();
+      expect(subRes.status).toBe(1);
+      const subParsed = JSON.parse(String(subRes.stdout ?? '')) as BundleBudgetReport;
+      expect(subParsed.ok).toBe(false);
+      expect(subParsed.distDir).toBe(resolve(rootDir, 'dist'));
+    });
+  });
+});

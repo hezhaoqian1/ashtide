@@ -860,6 +860,28 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(zeroRectWatchdog.classes.has('is-dismissed')).toBe(true);
     expect(zeroRectWatchdog.loader.isConnected).toBe(false);
     expect(zeroRectWatchdog.activeWindowListenerCount()).toBe(0);
+
+    // 8. [Audit #6] Post-canvas non-fatal error/unhandledrejection in background tab or pre-rAF foreground, plus non-<script> capture errors, MUST NOT lock .is-error over a mounted game
+    const bgPostMountErr = createHarness({ hidden: true, reducedMotion: true });
+    bgPostMountErr.mountCanvas(540, 960);
+    bgPostMountErr.emitWindow('unhandledrejection', { reason: new Error('AudioContext resume blocked') });
+    bgPostMountErr.emitWindow('error', { message: 'extension error' });
+    expect(bgPostMountErr.classes.has('is-error')).toBe(false);
+    bgPostMountErr.setHidden(false);
+    bgPostMountErr.flushRafs();
+    bgPostMountErr.flushRafs();
+    expect(bgPostMountErr.classes.has('is-dismissed')).toBe(true);
+    expect(bgPostMountErr.loader.isConnected).toBe(false);
+
+    const fgPreRafErr = createHarness({ reducedMotion: true });
+    fgPreRafErr.emitWindow('error', { target: { tagName: 'IMG' } });
+    expect(fgPreRafErr.classes.has('is-error')).toBe(false);
+    fgPreRafErr.mountCanvas(540, 960);
+    fgPreRafErr.emitWindow('error', { message: 'late benign error' });
+    fgPreRafErr.flushRafs();
+    fgPreRafErr.flushRafs();
+    expect(fgPreRafErr.classes.has('is-error')).toBe(false);
+    expect(fgPreRafErr.classes.has('is-dismissed')).toBe(true);
   });
 });
 
