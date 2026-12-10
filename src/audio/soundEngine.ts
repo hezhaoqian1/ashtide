@@ -1604,14 +1604,20 @@ export class ProceduralSoundEngine {
             this.playMortarDetonate(detIntensity);
             break;
           }
-          case 'blade_phase':
-            this.nextVoicePan = 0;
+          case 'blade_phase': {
+            const rawBladeX = (event as { readonly x?: unknown }).x;
+            const bladeX = typeof rawBladeX === 'number' ? rawBladeX : Number.NaN;
+            this.setNextVoicePanFromX(bladeX);
             this.playBladeHoverOrReturn(event.phase ?? 'return');
             break;
-          case 'blade_return':
-            this.nextVoicePan = 0;
+          }
+          case 'blade_return': {
+            const rawBladeReturnX = (event as { readonly x?: unknown }).x;
+            const bladeReturnX = typeof rawBladeReturnX === 'number' ? rawBladeReturnX : Number.NaN;
+            this.setNextVoicePanFromX(bladeReturnX);
             this.playBladeHoverOrReturn('return');
             break;
+          }
           case 'hit': {
             const isArmored = event.armorMitigated > 0;
             const isShieldBypass = event.bypassedShield === true;
@@ -1765,6 +1771,10 @@ export class ProceduralSoundEngine {
               guardrailX = event.x;
             } else if (guardrailSide === undefined && event.side !== undefined) {
               guardrailSide = event.side;
+              if (Number.isFinite(event.x) || !Number.isFinite(guardrailX)) {
+                guardrailX = event.x;
+              }
+            } else if (!Number.isFinite(guardrailX) && Number.isFinite(event.x)) {
               guardrailX = event.x;
             }
             break;
@@ -1841,6 +1851,10 @@ export class ProceduralSoundEngine {
               (deployableSpawnKind === undefined && event.kind !== undefined)
             ) {
               deployableSpawnKind = event.kind;
+              if (Number.isFinite(event.x) || !Number.isFinite(deployableSpawnX)) {
+                deployableSpawnX = event.x;
+              }
+            } else if (!Number.isFinite(deployableSpawnX) && Number.isFinite(event.x)) {
               deployableSpawnX = event.x;
             }
             break;
@@ -1854,6 +1868,10 @@ export class ProceduralSoundEngine {
               (deployableFireKind === undefined && event.kind !== undefined)
             ) {
               deployableFireKind = event.kind;
+              if (Number.isFinite(event.x) || !Number.isFinite(deployableFireX)) {
+                deployableFireX = event.x;
+              }
+            } else if (!Number.isFinite(deployableFireX) && Number.isFinite(event.x)) {
               deployableFireX = event.x;
             }
             break;

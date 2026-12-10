@@ -600,7 +600,11 @@ export class ProceduralMusicEngine {
         if (!this.suspended) {
           this.rampBusGain(0, 0.025, now, false);
         }
-        this.stopAllVoicesWithFade(now);
+        if (this.ctx !== null && this.ctx.state === 'running') {
+          this.stopAllVoicesWithFade(now);
+        } else {
+          this.stopAllVoicesImmediate();
+        }
       } else {
         this.stopAllVoicesImmediate();
       }
@@ -636,7 +640,11 @@ export class ProceduralMusicEngine {
         if (!this.suspended) {
           this.rampBusGain(0, 0.025, now, false);
         }
-        this.stopAllVoicesWithFade(now);
+        if (this.ctx !== null && this.ctx.state === 'running') {
+          this.stopAllVoicesWithFade(now);
+        } else {
+          this.stopAllVoicesImmediate();
+        }
       } else {
         this.stopAllVoicesImmediate();
       }
@@ -669,7 +677,11 @@ export class ProceduralMusicEngine {
           ? Math.min(safeNow, ctx.currentTime)
           : safeNow;
       this.pruneExpiredVoices(pruneNow);
-      this.stopAllVoicesWithFade(safeNow);
+      if (ctx !== null && ctx.state === 'running') {
+        this.stopAllVoicesWithFade(safeNow);
+      } else {
+        this.stopAllVoicesImmediate();
+      }
       this.rampBusGain(0, 0.025, safeNow, !alreadySuspended);
     } else {
       this.stopAllVoicesImmediate();
@@ -693,8 +705,17 @@ export class ProceduralMusicEngine {
       this.highWaterCtxTime,
     );
     const clockRegressed = resetNow < timelineHighWater - BACKWARDS_CLOCK_THRESHOLD_SEC;
+    const maxHz = this.ctx !== null ? getContextMaxFreqHz(this.ctx) : MAX_AUDIO_FREQ_HZ;
     const liveBusGain = clockRegressed ? 0 : this.sampleBusGain(resetNow);
     const liveDuckGain = clockRegressed ? 1.0 : this.sampleDuckGain(resetNow);
+    const liveFilterHz = clockRegressed
+      ? safeFreqHz(this.filterLastTargetHz, maxHz)
+      : this.sampleFilterHz(resetNow, maxHz);
+    const liveFilterQ = clockRegressed
+      ? clampFinite(this.qLastTargetVal, 0.5, 8, 1.0)
+      : this.sampleFilterQ(resetNow);
+    const filterSweeping =
+      !clockRegressed && (this.filterRampEndTime > resetNow || this.qRampEndTime > resetNow);
     const canFadeLiveGraph =
       !clockRegressed &&
       this.isGraphInitialized() &&
@@ -764,23 +785,37 @@ export class ProceduralMusicEngine {
 
     if (preserveActiveSuspendFade) {
       this.filterRampStartTime = resetNow;
-      this.filterRampStartHz = this.filterLastTargetHz;
+      this.filterRampStartHz = liveFilterHz;
       this.filterRampEndTime = resetNow;
-      this.filterRampEndHz = this.filterLastTargetHz;
+      this.filterRampEndHz = liveFilterHz;
+      this.filterLastTargetHz = liveFilterHz;
       this.qRampStartTime = resetNow;
-      this.qRampStartVal = this.qLastTargetVal;
+      this.qRampStartVal = liveFilterQ;
       this.qRampEndTime = resetNow;
-      this.qRampEndVal = this.qLastTargetVal;
+      this.qRampEndVal = liveFilterQ;
+      this.qLastTargetVal = liveFilterQ;
     } else {
       this.resetRampTrackers(
         resetNow,
         shouldRampBusToZero ? liveBusGain : 0,
-        this.filterLastTargetHz,
-        this.qLastTargetVal,
+        liveFilterHz,
+        liveFilterQ,
       );
     }
 
     if (graphActive) {
+      if (this.musicFilter !== null && (clockRegressed || filterSweeping)) {
+        try {
+          this.musicFilter.frequency.cancelScheduledValues(resetNow);
+          this.musicFilter.frequency.setValueAtTime(liveFilterHz, resetNow);
+          this.musicFilter.frequency.value = liveFilterHz;
+          this.musicFilter.Q.cancelScheduledValues(resetNow);
+          this.musicFilter.Q.setValueAtTime(liveFilterQ, resetNow);
+          this.musicFilter.Q.value = liveFilterQ;
+        } catch {
+          // Ignore closed or invalid context state.
+        }
+      }
       try {
         if (this.musicDuckGain !== null) {
           this.musicDuckGain.gain.cancelScheduledValues(resetNow);

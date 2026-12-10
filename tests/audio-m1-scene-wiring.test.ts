@@ -13,6 +13,7 @@ import type {
   DynamicsCompressorNodeLike,
   GainNodeLike,
   OscillatorNodeLike,
+  StereoPannerNodeLike,
   TurretHitAudioVariant,
 } from '../src/audio/index.ts';
 import type { Asher, Projectile, SimEvent, SimState } from '../src/sim/index.ts';
@@ -491,6 +492,10 @@ class CaptureBufferSourceNode
   }
 }
 
+class CaptureStereoPannerNode extends CaptureAudioNode implements StereoPannerNodeLike {
+  readonly pan = new CaptureAudioParam(0);
+}
+
 class CaptureAudioContext implements AudioContextLike {
   state: AudioContextStateLike = 'running';
   currentTime = 1.0;
@@ -498,6 +503,7 @@ class CaptureAudioContext implements AudioContextLike {
   readonly destination = new CaptureAudioNode();
   readonly oscs: CaptureOscillatorNode[] = [];
   readonly bufs: CaptureBufferSourceNode[] = [];
+  readonly panners: CaptureStereoPannerNode[] = [];
   readonly createdBuffers: CaptureAudioBuffer[] = [];
   readonly allSources: TriggerableCaptureSource[] = [];
   readonly allVoiceNodes: CaptureAudioNode[] = [];
@@ -563,6 +569,13 @@ class CaptureAudioContext implements AudioContextLike {
 
   createDynamicsCompressor(): CaptureCompressorNode {
     return new CaptureCompressorNode();
+  }
+
+  createStereoPanner(): CaptureStereoPannerNode {
+    const n = new CaptureStereoPannerNode();
+    this.panners.push(n);
+    this.allVoiceNodes.push(n);
+    return n;
   }
 }
 
@@ -2640,6 +2653,271 @@ describe('M1.1 Combat Audio Wiring, Enemy/Boss Shield-Break Wiring & Turret-Hit 
         },
       ]);
       expect(shieldBreakSpy).not.toHaveBeenCalled();
+    } finally {
+      wired.s.events.emit('shutdown');
+    }
+  });
+
+  it('[M5.1-B] AshtideScene syncs spatial road bounds on startNewRun() and pans direct battlefield combat cues (shield break, splitter, skitter pounce/detonate, spitter/heat-hex, boss melee/interrupt, barrier deflect) without panning self_burn', () => {
+    const wired = createWiredScene(0x51b01);
+    const boundsSpy = vi.spyOn(wired.engine, 'setSpatialBounds');
+    const panXSpy = vi.spyOn(wired.engine, 'setNextVoicePanFromX');
+    const shieldBreakSpy = vi.spyOn(wired.engine, 'playEnemyShieldBreak');
+    const broodSpy = vi.spyOn(wired.engine, 'playCinderBroodSplit');
+    const pounceSpy = vi.spyOn(wired.engine, 'playFlareSkitterPounce');
+    const skitterDetSpy = vi.spyOn(wired.engine, 'playFlareSkitterDetonate');
+    const spitterSpy = vi.spyOn(wired.engine, 'playSpitterAcidSpit');
+    const deflectSpy = vi.spyOn(wired.engine, 'playBarrierDeflect');
+    const turretHitSpy = vi.spyOn(wired.engine, 'playTurretHit');
+    const bossAbilitySpy = vi.spyOn(wired.engine, 'playBossAbility');
+
+    try {
+      // 1. startNewRun() syncs exact sim.world road bounds into soundEngine
+      wired.s.startNewRun(0x51b02);
+      expect(boundsSpy).toHaveBeenCalledWith(
+        wired.s.sim.world.roadLeft,
+        wired.s.sim.world.roadRight,
+      );
+
+      // 2. Left-flank cinder-brood kill + shield break -> BOTH voices create StereoPannerNodes panning left (x = 72) in strict call order
+      panXSpy.mockClear();
+      shieldBreakSpy.mockClear();
+      broodSpy.mockClear();
+      wired.audioCtx.currentTime += 0.3;
+      const pStart2 = wired.audioCtx.panners.length;
+      wired.s.sim.ashers = [
+        makeAsher(501, 'cinder-brood', {
+          archetype: 'splitter',
+          splitIntoId: 'ash-mite',
+          splitCount: 2,
+          x: 72,
+          y: 340,
+          shield: 40,
+          maxShield: 40,
+        }),
+      ];
+      wired.s.capturePreStepAsherSnapshots();
+      wired.s.sim.ashers = [];
+      wired.s.consumeSimEvents([
+        {
+          type: 'kill',
+          tick: 10,
+          targetId: 501,
+          kind: 'cinder-brood',
+          x: 72,
+          y: 340,
+          radius: 19,
+          angle: -Math.PI / 2,
+          overkillDamage: 5,
+          isCrit: false,
+          isBoss: false,
+          isSplit: true,
+          reward: 18,
+        },
+      ]);
+      expect(shieldBreakSpy).toHaveBeenCalledTimes(1);
+      expect(broodSpy).toHaveBeenCalledTimes(1);
+      expect(panXSpy).toHaveBeenCalledWith(72);
+      expect(panXSpy.mock.invocationCallOrder[0]!).toBeLessThan(
+        shieldBreakSpy.mock.invocationCallOrder[0]!,
+      );
+      expect(panXSpy.mock.invocationCallOrder[1]!).toBeLessThan(
+        broodSpy.mock.invocationCallOrder[0]!,
+      );
+      const pBatch2 = wired.audioCtx.panners.slice(pStart2);
+      expect(pBatch2.length).toBeGreaterThanOrEqual(2);
+      for (const p of pBatch2) {
+        expect(p.pan.value).toBeLessThan(-0.5);
+      }
+
+      // 3. Right-flank flare-skitter pounce -> pan set BEFORE playFlareSkitterPounce, actual panner > +0.5
+      panXSpy.mockClear();
+      pounceSpy.mockClear();
+      wired.audioCtx.currentTime += 0.3;
+      const pStart3 = wired.audioCtx.panners.length;
+      wired.s.sim.ashers = [
+        makeAsher(502, 'flare-skitter', {
+          x: 468,
+          y: DEFENSE_LINE_Y - 120,
+          selfDestructOnAttack: true,
+          turretHeatOnHit: 18,
+        }),
+      ];
+      wired.s.detectFlareSkitterPounces();
+      expect(pounceSpy).toHaveBeenCalledTimes(1);
+      expect(panXSpy).toHaveBeenCalledWith(468);
+      expect(panXSpy.mock.invocationCallOrder[0]!).toBeLessThan(
+        pounceSpy.mock.invocationCallOrder[0]!,
+      );
+      const pBatch3 = wired.audioCtx.panners.slice(pStart3);
+      expect(pBatch3.length).toBe(1);
+      expect(pBatch3[0]!.pan.value).toBeGreaterThan(0.5);
+
+      // 4. Right-flank flare-skitter breach detonate + barrier deflect -> BOTH create right panners (> +0.5) in strict order
+      panXSpy.mockClear();
+      skitterDetSpy.mockClear();
+      deflectSpy.mockClear();
+      wired.audioCtx.currentTime += 0.3;
+      const pStart4 = wired.audioCtx.panners.length;
+      wired.s.capturePreStepAsherSnapshots();
+      wired.s.sim.ashers = [];
+      wired.s.consumeSimEvents([
+        {
+          type: 'turret_hit',
+          tick: 12,
+          targetId: 502,
+          damage: 0,
+          remainingHp: 100,
+          sourceX: 468,
+          sourceY: DEFENSE_LINE_Y,
+          blockedByAegis: true,
+        },
+      ]);
+      expect(skitterDetSpy).toHaveBeenCalledTimes(1);
+      expect(deflectSpy).toHaveBeenCalledTimes(1);
+      expect(panXSpy.mock.invocationCallOrder[0]!).toBeLessThan(
+        skitterDetSpy.mock.invocationCallOrder[0]!,
+      );
+      expect(panXSpy.mock.invocationCallOrder[1]!).toBeLessThan(
+        deflectSpy.mock.invocationCallOrder[0]!,
+      );
+      const pBatch4 = wired.audioCtx.panners.slice(pStart4);
+      expect(pBatch4.length).toBe(2);
+      expect(pBatch4[0]!.pan.value).toBeGreaterThan(0.5);
+      expect(pBatch4[1]!.pan.value).toBeGreaterThan(0.5);
+
+      // 5. Left-flank spitter acid spit -> pan set BEFORE playSpitterAcidSpit, actual panner < -0.5
+      panXSpy.mockClear();
+      spitterSpy.mockClear();
+      wired.audioCtx.currentTime += 0.3;
+      const pStart5 = wired.audioCtx.panners.length;
+      wired.s.sim.ashers = [
+        makeAsher(503, 'ember-spitter', {
+          archetype: 'spitter',
+          x: 84,
+          y: 360,
+        }),
+      ];
+      wired.s.capturePreStepAsherSnapshots();
+      wired.s.consumeSimEvents([
+        {
+          type: 'turret_hit',
+          tick: 14,
+          targetId: 503,
+          damage: 6,
+          remainingHp: 94,
+          sourceX: 84,
+          sourceY: 360,
+          attackKind: 'spit',
+        },
+      ]);
+      expect(spitterSpy).toHaveBeenCalledTimes(1);
+      expect(panXSpy.mock.invocationCallOrder[0]!).toBeLessThan(
+        spitterSpy.mock.invocationCallOrder[0]!,
+      );
+      const pBatch5 = wired.audioCtx.panners.slice(pStart5);
+      expect(pBatch5.length).toBe(1);
+      expect(pBatch5[0]!.pan.value).toBeLessThan(-0.5);
+
+      // 6. Boss melee strike on right (x = 450) -> actual panner > +0.5; self_burn stays centered (0 panners!)
+      panXSpy.mockClear();
+      turretHitSpy.mockClear();
+      wired.audioCtx.currentTime += 0.3;
+      const pStart6 = wired.audioCtx.panners.length;
+      wired.s.sim.ashers = [
+        makeAsher(504, 'tidebringer-ironspine', {
+          isBoss: true,
+          tidebringerId: 'tidebringer-ironspine',
+          x: 450,
+          y: DEFENSE_LINE_Y - 20,
+        }),
+      ];
+      wired.s.capturePreStepAsherSnapshots();
+      wired.s.consumeSimEvents([
+        {
+          type: 'turret_hit',
+          tick: 16,
+          targetId: 504,
+          damage: 14,
+          remainingHp: 80,
+          sourceX: 450,
+          sourceY: DEFENSE_LINE_Y,
+          attackKind: 'melee',
+        },
+      ]);
+      expect(turretHitSpy).toHaveBeenCalledWith('boss_melee');
+      expect(panXSpy.mock.invocationCallOrder[0]!).toBeLessThan(
+        turretHitSpy.mock.invocationCallOrder[0]!,
+      );
+      const pBatch6 = wired.audioCtx.panners.slice(pStart6);
+      expect(pBatch6.length).toBe(1);
+      expect(pBatch6[0]!.pan.value).toBeGreaterThan(0.5);
+
+      panXSpy.mockClear();
+      wired.audioCtx.currentTime += 0.3;
+      const pStartSelfBurn = wired.audioCtx.panners.length;
+      wired.s.consumeSimEvents([
+        {
+          type: 'turret_hit',
+          tick: 17,
+          targetId: -1,
+          damage: 4,
+          remainingHp: 76,
+          sourceX: 60,
+          sourceY: DEFENSE_LINE_Y,
+          isSelfBurn: true,
+        },
+      ]);
+      expect(turretHitSpy).toHaveBeenCalledWith('self_burn');
+      expect(panXSpy).not.toHaveBeenCalled();
+      expect(wired.audioCtx.panners.length).toBe(pStartSelfBurn);
+
+      // 7. Boss charge_interrupt on left (x = 92) -> actual panner < -0.5 in strict order
+      panXSpy.mockClear();
+      bossAbilitySpy.mockClear();
+      wired.audioCtx.currentTime += 0.3;
+      const pStart7 = wired.audioCtx.panners.length;
+      wired.s.consumeSimEvents([
+        {
+          type: 'boss_ability',
+          tick: 18,
+          targetId: 504,
+          kind: 'tidebringer-ironspine',
+          abilityKind: 'charge_interrupt',
+          phase: 'trigger',
+          x: 92,
+          y: 260,
+          value: 1,
+        },
+      ]);
+      expect(bossAbilitySpy).toHaveBeenCalledWith('charge_interrupt', 'trigger');
+      expect(panXSpy.mock.invocationCallOrder[0]!).toBeLessThan(
+        bossAbilitySpy.mock.invocationCallOrder[0]!,
+      );
+      const pBatch7 = wired.audioCtx.panners.slice(pStart7);
+      expect(pBatch7.length).toBe(1);
+      expect(pBatch7[0]!.pan.value).toBeLessThan(-0.5);
+
+      // 8. Custom spatial bounds shift measured panner.pan.value directly
+      wired.engine.setSpatialBounds(0, 200);
+      wired.audioCtx.currentTime += 0.3;
+      const pStart8 = wired.audioCtx.panners.length;
+      wired.s.consumeSimEvents([
+        {
+          type: 'boss_ability',
+          tick: 19,
+          targetId: 504,
+          kind: 'tidebringer-ironspine',
+          abilityKind: 'charge_interrupt',
+          phase: 'trigger',
+          x: 190,
+          y: 260,
+          value: 1,
+        },
+      ]);
+      const pBatch8 = wired.audioCtx.panners.slice(pStart8);
+      expect(pBatch8.length).toBe(1);
+      expect(pBatch8[0]!.pan.value).toBeGreaterThan(0.5);
     } finally {
       wired.s.events.emit('shutdown');
     }

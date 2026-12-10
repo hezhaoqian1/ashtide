@@ -5913,6 +5913,10 @@ export class AshtideScene extends Phaser.Scene {
     this.preStepAsherCount = poolIdx;
   }
 
+  private setSpatialPanAtX(x: number): void {
+    this.soundEngine?.setNextVoicePanFromX?.(x);
+  }
+
   private detectAsherEnrageTransitions(): void {
     if (this.sim.phase === 'victory' || this.sim.phase === 'defeat') {
       return;
@@ -5926,6 +5930,7 @@ export class AshtideScene extends Phaser.Scene {
       const preSnap = this.preStepAsherById.get(a.id);
       if (preSnap !== undefined && !preSnap.enraged) {
         this.hordeSpecialFx.triggerEnrageIgnition(a.x, a.y, a.radius, this.accessibility);
+        this.setSpatialPanAtX(a.x);
         this.soundEngine.playAsherEnrage();
       }
     }
@@ -5997,6 +6002,7 @@ export class AshtideScene extends Phaser.Scene {
       }
       if (a.y >= pounceThresholdY && !this.hasPouncedSkitterId(a.id)) {
         this.recordPouncedSkitterId(a.id);
+        this.setSpatialPanAtX(a.x);
         this.soundEngine.playFlareSkitterPounce();
       }
     }
@@ -6521,6 +6527,7 @@ export class AshtideScene extends Phaser.Scene {
       if (this.preShieldedEntityCount > 0 && (!a.isBoss || !this.hasBossPhaseChangedId(a.id))) {
         const brokeKind = this.consumePreShieldedEntity(a.id);
         if (brokeKind !== 0) {
+          this.setSpatialPanAtX(a.x);
           this.soundEngine.playEnemyShieldBreak(brokeKind === 2);
         }
       }
@@ -9824,6 +9831,8 @@ export class AshtideScene extends Phaser.Scene {
     this.bossPresentation.reset();
     this.bossDeathFx.reset();
     this.resetClimaxVictoryOutroState();
+    this.soundEngine?.setSpatialBounds?.(this.sim.world.roadLeft, this.sim.world.roadRight);
+    this.soundEngine?.clearNextVoicePan?.();
     this.soundEngine?.resetMusic?.();
     if (
       this.windowBlurred ||
@@ -10932,6 +10941,7 @@ export class AshtideScene extends Phaser.Scene {
             prevPhase !== undefined &&
             (proj.bladePhase === 'hover' || proj.bladePhase === 'return')
           ) {
+            this.setSpatialPanAtX(proj.x);
             this.soundEngine.playBladeHoverOrReturn(proj.bladePhase);
           }
         }
@@ -12405,6 +12415,7 @@ export class AshtideScene extends Phaser.Scene {
               if (shieldBroken) {
                 const isBossShield = this.preShieldedEntityIsBoss[shieldIdx] === 1;
                 this.removePreShieldedEntityAt(shieldIdx);
+                this.setSpatialPanAtX(entityX);
                 this.soundEngine.playEnemyShieldBreak(isBossShield);
               }
             }
@@ -12557,6 +12568,7 @@ export class AshtideScene extends Phaser.Scene {
             sparkBurstsThisTick += 1;
           }
           if (isPierceBlockedHit) {
+            this.setSpatialPanAtX(ev.x);
             this.soundEngine.playShieldBlockClang();
             this.handledHitAudioEventsScratch.push(ev);
           }
@@ -12579,6 +12591,7 @@ export class AshtideScene extends Phaser.Scene {
               const hadBypassHit = this.preShieldedEntityBypassHit[shieldIdx] === 1;
               this.removePreShieldedEntityAt(shieldIdx);
               if (!hadBypassHit) {
+                this.setSpatialPanAtX(ev.x);
                 this.soundEngine.playEnemyShieldBreak(isBossShield);
               }
             }
@@ -12677,8 +12690,10 @@ export class AshtideScene extends Phaser.Scene {
                 splitCount,
               );
               if (ev.kind === 'cinder-brood') {
+                this.setSpatialPanAtX(ev.x);
                 this.soundEngine.playCinderBroodSplit();
               } else {
+                this.setSpatialPanAtX(ev.x);
                 this.soundEngine.playSplitterRupture();
               }
             }
@@ -12839,8 +12854,10 @@ export class AshtideScene extends Phaser.Scene {
               );
               if (preSnap.kind === 'flare-skitter') {
                 const hasHeatSpike = ev.blockedByAegis !== true && preSnap.turretHeatOnHit > 0;
+                this.setSpatialPanAtX(ev.sourceX);
                 this.soundEngine.playFlareSkitterDetonate(hasHeatSpike);
               } else {
+                this.setSpatialPanAtX(ev.sourceX);
                 this.soundEngine.playVolatileDetonate();
               }
               this.handledTurretHitAudioEventsScratch.push(ev);
@@ -12855,6 +12872,7 @@ export class AshtideScene extends Phaser.Scene {
               // Boss heavy melee strike at defense wall
               if (dealtHullDamage) {
                 this.considerShake('turret_hit', breachAngle);
+                this.setSpatialPanAtX(ev.sourceX);
                 this.soundEngine.playTurretHit('boss_melee');
                 this.handledTurretHitAudioEventsScratch.push(ev);
                 handledTurretHitAudio = true;
@@ -12888,6 +12906,7 @@ export class AshtideScene extends Phaser.Scene {
               // Boss ranged_barrage impact along defenseLineY (never triggers spitter acid FX/SFX)
               if (dealtHullDamage) {
                 this.considerCustomShake(2.8, breachAngle, 150);
+                this.setSpatialPanAtX(ev.sourceX);
                 this.soundEngine.playTurretHit('boss_barrage');
                 this.handledTurretHitAudioEventsScratch.push(ev);
                 handledTurretHitAudio = true;
@@ -12957,8 +12976,10 @@ export class AshtideScene extends Phaser.Scene {
               isHeatHex ? 'heat' : 'acid',
             );
             if (isHeatHex) {
+              this.setSpatialPanAtX(ev.sourceX);
               this.soundEngine.playHeatHexBolt();
             } else {
+              this.setSpatialPanAtX(ev.sourceX);
               this.soundEngine.playSpitterAcidSpit();
             }
             this.handledTurretHitAudioEventsScratch.push(ev);
@@ -12996,6 +13017,7 @@ export class AshtideScene extends Phaser.Scene {
               );
               barrierDeflectBurstsThisTick += 1;
             }
+            this.setSpatialPanAtX(ev.sourceX);
             this.soundEngine.playBarrierDeflect();
             if (!handledTurretHitAudio) {
               this.handledTurretHitAudioEventsScratch.push(ev);
@@ -13285,6 +13307,7 @@ export class AshtideScene extends Phaser.Scene {
             } else if (ev.abilityKind === 'charge_interrupt') {
               // Stagger interrupt shock burst: expanding cyan/amber shock rings + WCAG-safe monotonic sparks + pushback drag streaks + callout + hydraulic slam clang SFX
               this.considerCustomShake(3.2, Math.PI / 2, 160);
+              this.setSpatialPanAtX(ev.x);
               this.soundEngine.playBossAbility('charge_interrupt', 'trigger');
               hasHandledChargeInterruptAudio = true;
               this.spawnImpactRing(
@@ -13348,6 +13371,7 @@ export class AshtideScene extends Phaser.Scene {
                 ev.backfireShieldDamage > 0;
               if (shieldBackfired) {
                 // Ranged-barrage 30% shield backfire payoff: shield-shatter outer ring + 8 radial cyan-gold shards + metallic clang SFX
+                this.setSpatialPanAtX(ev.x);
                 this.soundEngine.playShieldBlockClang();
                 const bossVisR = computeBossVisualRadius(
                   livingBoss?.radius ?? preStep?.radius ?? 46,
@@ -13834,6 +13858,7 @@ export class AshtideScene extends Phaser.Scene {
         }
       }
       if (snappedCount > 0 && nextCount > 0) {
+        this.setSpatialPanAtX(lastSnapX);
         this.soundEngine.playShieldBlockClang();
         this.considerCustomShake(1.6, Math.PI / 2, 90);
         const interruptHolding =

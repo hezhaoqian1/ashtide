@@ -814,6 +814,122 @@ describe('M5.1 Zero-GC Battlefield Stereo Spatial Panning', () => {
     engine.dispose();
   });
 
+  it('[R5.2 Audit P2-1] preserves finite pan X across coalesced deployable/guardrail NaN batches and extracts optional x on blade_phase/blade_return in consumeSimEvents()', () => {
+    const { ctx, engine } = createSpatialHarness();
+
+    // 1. deployable_fire: valid arc_pylon at x=60 followed by NaN arc_pylon MUST NOT clobber x=60
+    const pStart1 = ctx.panners.length;
+    engine.consumeSimEvents([
+      {
+        type: 'deployable_fire',
+        tick: 1,
+        deployableId: 1,
+        kind: 'arc_pylon',
+        x: 60,
+        y: 320,
+        targetX: 80,
+        targetY: 220,
+      },
+      {
+        type: 'deployable_fire',
+        tick: 1,
+        deployableId: 2,
+        kind: 'arc_pylon',
+        x: Number.NaN,
+        y: 320,
+        targetX: 80,
+        targetY: 220,
+      },
+    ]);
+    expect(ctx.panners.length).toBe(pStart1 + 1);
+    expect(ctx.panners[pStart1]!.pan.value).toBeLessThan(-0.5);
+
+    // 2. deployable_fire: initial NaN shoulder_autocannon followed by valid x=480 MUST promote x=480
+    ctx.advanceTime(0.3);
+    const pStart2 = ctx.panners.length;
+    engine.consumeSimEvents([
+      {
+        type: 'deployable_fire',
+        tick: 2,
+        deployableId: 3,
+        kind: 'shoulder_autocannon',
+        x: Number.NaN,
+        y: 320,
+        targetX: 460,
+        targetY: 220,
+      },
+      {
+        type: 'deployable_fire',
+        tick: 2,
+        deployableId: 4,
+        kind: 'shoulder_autocannon',
+        x: 480,
+        y: 320,
+        targetX: 460,
+        targetY: 220,
+      },
+    ]);
+    expect(ctx.panners.length).toBe(pStart2 + 1);
+    expect(ctx.panners[pStart2]!.pan.value).toBeGreaterThan(0.5);
+
+    // 3. deployable_spawn: valid arc_pylon at x=65 followed by NaN arc_pylon preserves x=65
+    ctx.advanceTime(0.3);
+    const pStart3 = ctx.panners.length;
+    engine.consumeSimEvents([
+      { type: 'deployable_spawn', tick: 3, deployableId: 5, kind: 'arc_pylon', x: 65, y: 340 },
+      { type: 'deployable_spawn', tick: 3, deployableId: 6, kind: 'arc_pylon', x: Number.NaN, y: 340 },
+    ]);
+    expect(ctx.panners.length).toBe(pStart3 + 1);
+    expect(ctx.panners[pStart3]!.pan.value).toBeLessThan(-0.5);
+
+    // 4. guardrail_bounce with missing side: initial x=NaN followed by finite x=480 promotes x=480
+    ctx.advanceTime(0.3);
+    const pStart4 = ctx.panners.length;
+    engine.consumeSimEvents([
+      {
+        type: 'guardrail_bounce',
+        tick: 4,
+        x: Number.NaN,
+        y: 300,
+        side: undefined as unknown as 'left',
+      },
+      {
+        type: 'guardrail_bounce',
+        tick: 4,
+        x: 480,
+        y: 300,
+        side: undefined as unknown as 'right',
+      },
+    ]);
+    expect(ctx.panners.length).toBe(pStart4 + 1);
+    expect(ctx.panners[pStart4]!.pan.value).toBeGreaterThan(0.5);
+
+    // 5. blade_phase & blade_return with optional x pan spatially (and stay centered when x is omitted)
+    ctx.advanceTime(0.3);
+    const pStart5 = ctx.panners.length;
+    engine.consumeSimEvents([
+      { type: 'blade_phase', phase: 'hover', x: 60 } as unknown as SoundEngineEvent,
+    ]);
+    expect(ctx.panners.length).toBe(pStart5 + 1);
+    expect(ctx.panners[pStart5]!.pan.value).toBeLessThan(-0.5);
+
+    ctx.advanceTime(0.3);
+    const pStart6 = ctx.panners.length;
+    engine.consumeSimEvents([
+      { type: 'blade_return', tick: 6, x: 480 } as unknown as SoundEngineEvent,
+    ]);
+    expect(ctx.panners.length).toBe(pStart6 + 1);
+    expect(ctx.panners[pStart6]!.pan.value).toBeGreaterThan(0.5);
+
+    ctx.advanceTime(0.3);
+    const pStart7 = ctx.panners.length;
+    engine.consumeSimEvents([{ type: 'blade_phase', phase: 'return' }]);
+    expect(ctx.panners.length).toBe(pStart7);
+
+    expect(ctx.violations).toEqual([]);
+    engine.dispose();
+  });
+
   it('preserves project hard hygiene invariants across src/audio/types.ts, index.ts & soundEngine.ts', () => {
     for (const relPath of [
       'src/audio/types.ts',

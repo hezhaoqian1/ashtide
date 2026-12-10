@@ -3521,6 +3521,174 @@ describe('ProceduralMusicEngine', () => {
       assertAllVoiceEnvelopesValid(ctx);
       engine.dispose();
     });
+
+    it('[R5.2 Audit P1-1] suspend(), setEnabled(false), and setVolume(0) on a suspended/interrupted AudioContext immediately stop & disconnect voices with zero lingering fadingVoices', () => {
+      const scenarios: ReadonlyArray<{
+        readonly label: string;
+        readonly state: 'suspended' | 'interrupted';
+        readonly trigger: (eng: ProceduralMusicEngine) => void;
+      }> = [
+        {
+          label: 'suspend() on suspended ctx',
+          state: 'suspended',
+          trigger: (eng) => eng.suspend(10.0),
+        },
+        {
+          label: 'setEnabled(false) on suspended ctx',
+          state: 'suspended',
+          trigger: (eng) => eng.setEnabled(false),
+        },
+        {
+          label: 'setVolume(0) on interrupted ctx',
+          state: 'interrupted',
+          trigger: (eng) => eng.setVolume(0),
+        },
+      ];
+
+      for (let i = 0; i < scenarios.length; i += 1) {
+        const sc = scenarios[i]!;
+        const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+        const engine = new ProceduralMusicEngine({ musicVolume: 0.5 });
+
+        ctx.currentTime = 10.0;
+        stepSimulation(
+          engine,
+          ctx,
+          masterGain,
+          whiteBuf,
+          pinkBuf,
+          makeState({ phase: 'combat', tide: 5, combatIntensity: 0.85 }),
+          9.6,
+          0.4,
+        );
+        expect(engine.getTelemetry().activeMusicVoices, sc.label).toBeGreaterThan(0);
+
+        // OS/browser suspends or interrupts the AudioContext while clock freezes at 10.0
+        ctx.state = sc.state;
+        sc.trigger(engine);
+
+        const internal = engine as unknown as { fadingVoices: unknown[] };
+        expect(engine.getTelemetry().activeMusicVoices, sc.label).toBe(0);
+        expect(internal.fadingVoices.length, `${sc.label}: zero lingering fadingVoices`).toBe(0);
+        for (const osc of ctx.oscillators) {
+          expect(osc.disconnectCount, `${sc.label}: osc disconnected`).toBeGreaterThanOrEqual(1);
+        }
+
+        assertAllVoiceEnvelopesValid(ctx);
+        engine.dispose();
+      }
+    });
+
+    it('[R5.2 Audit P1-2] reset() anchors musicFilter frequency & Q at live mid-sweep values (no +2300Hz snap) and cancels stale future filter ramps on backwards clock regression', () => {
+      // Case A: Mid-sweep reset(false) during 420Hz -> 3200Hz armory->boss transition
+      {
+        const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+        const engine = new ProceduralMusicEngine({ musicVolume: 0.5 });
+
+        ctx.currentTime = 10.0;
+        engine.update(
+          ctx,
+          masterGain,
+          whiteBuf,
+          pinkBuf,
+          makeState({ phase: 'combat', tide: 1, armoryOpen: true }),
+          10.0,
+        );
+        const musicFilter = ctx.filters[0]!;
+
+        // At t = 10.02, transition armory (420Hz, Q=1.1) -> Boss Form 3 (Ashencrown, ~3200Hz, Q~2.2) over 220ms
+        ctx.currentTime = 10.02;
+        engine.update(
+          ctx,
+          masterGain,
+          whiteBuf,
+          pinkBuf,
+          makeState({
+            phase: 'combat',
+            tide: 20,
+            armoryOpen: false,
+            activeBossId: 'tidebringer-ashencrown',
+            activeBossForm: 3,
+            activeBossHpRatio: 0.2,
+            combatIntensity: 1.0,
+          }),
+          10.02,
+        );
+
+        // At t = 10.04 (20ms into 220ms ramp, live cutoff is ~670Hz, NOT 3200Hz), reset(false) runs
+        ctx.currentTime = 10.04;
+        engine.reset(false);
+
+        // Next frame (t = 10.056) starts new run Tide 1 combat -> filter anchor MUST stay < 1100Hz (not snap to 3200Hz!)
+        ctx.currentTime = 10.056;
+        const opsBeforeNewRun = musicFilter.frequency.ops.length;
+        engine.update(
+          ctx,
+          masterGain,
+          whiteBuf,
+          pinkBuf,
+          makeState({ phase: 'combat', tide: 1, combatIntensity: 0.2 }),
+          10.056,
+        );
+        const newRunFreqOps = musicFilter.frequency.ops.slice(opsBeforeNewRun);
+        const anchorOp = newRunFreqOps.find((op) => op.op === 'setValueAtTime');
+        if (anchorOp !== undefined) {
+          expect(anchorOp.value).toBeLessThan(1100);
+        }
+        // Also verify no op after reset(false) jumped near 3200Hz
+        for (const op of newRunFreqOps) {
+          if (op.op === 'setValueAtTime' || op.op === 'linearRampToValueAtTime') {
+            expect(op.value).toBeLessThan(1200);
+          }
+        }
+
+        assertAllVoiceEnvelopesValid(ctx);
+        engine.dispose();
+      }
+
+      // Case B: Backwards clock regression on reset() MUST cancel future scheduled filter frequency & Q ops
+      {
+        const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+        const engine = new ProceduralMusicEngine({ musicVolume: 0.5 });
+
+        ctx.currentTime = 50.0;
+        engine.update(
+          ctx,
+          masterGain,
+          whiteBuf,
+          pinkBuf,
+          makeState({ phase: 'combat', tide: 1, armoryOpen: true }),
+          50.0,
+        );
+        ctx.currentTime = 50.02;
+        engine.update(
+          ctx,
+          masterGain,
+          whiteBuf,
+          pinkBuf,
+          makeState({ phase: 'combat', tide: 15, combatIntensity: 0.9 }),
+          50.02,
+        );
+        const musicFilter = ctx.filters[0]!;
+        const freqOpsBefore = musicFilter.frequency.ops.length;
+        const qOpsBefore = musicFilter.Q.ops.length;
+
+        ctx.currentTime = 0.25;
+        engine.reset(false);
+
+        const freqResetOps = musicFilter.frequency.ops.slice(freqOpsBefore);
+        const qResetOps = musicFilter.Q.ops.slice(qOpsBefore);
+        expect(freqResetOps.some((op) => op.op === 'cancelScheduledValues' && op.time <= 0.25)).toBe(
+          true,
+        );
+        expect(qResetOps.some((op) => op.op === 'cancelScheduledValues' && op.time <= 0.25)).toBe(
+          true,
+        );
+
+        assertAllVoiceEnvelopesValid(ctx);
+        engine.dispose();
+      }
+    });
   });
 
   describe('static hygiene invariants on src/audio/musicEngine.ts', () => {
