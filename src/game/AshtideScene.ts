@@ -89,6 +89,7 @@ import {
 } from './turretShowcase.ts';
 import {
   ASHLING_DEBUT_CLEAR_Y,
+  ArmorDeflectFxPool,
   AshlingAuraCollapsePool,
   AshlingDebutBannerController,
   AshlingShieldShatterPool,
@@ -173,6 +174,7 @@ import {
   shouldDrawEntityHealthBar,
   writeExpansionAshlingHullVerts,
   type AccessibilitySettings,
+  type ArmorDeflectTriggerInput,
   type BossDeathStepFeedback,
   type BossPresentationInput,
   type BulwarkAuraTone,
@@ -3932,6 +3934,21 @@ export class AshtideScene extends Phaser.Scene {
   };
   private readonly ashlingShatterPool = new AshlingShieldShatterPool();
   private readonly ashlingAuraCollapsePool = new AshlingAuraCollapsePool();
+  private readonly armorDeflectFxPool = new ArmorDeflectFxPool();
+  private readonly armorDeflectInputScratch: {
+    -readonly [K in keyof ArmorDeflectTriggerInput]-?: Exclude<
+      ArmorDeflectTriggerInput[K],
+      undefined
+    >;
+  } = {
+    x: 0,
+    y: 0,
+    impactAngle: 0,
+    hardness: 0.5,
+    isCrit: false,
+    isRedline: false,
+    armorMitigatedRatio: 0.5,
+  };
   private readonly knockbackAfterimages = new KnockbackAfterimagePool();
   private readonly hitRecoilController = new HitRecoilController();
   private readonly hitRecoilScratch: MutableHitRecoilOffset = createHitRecoilOffsetScratch();
@@ -4344,6 +4361,17 @@ export class AshtideScene extends Phaser.Scene {
     maxY: DEFENSE_LINE_Y,
   };
   private readonly lungeChevClipScratch: {
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+  } = {
+    minX: ROAD_LEFT,
+    maxX: ROAD_RIGHT,
+    minY: TOP_ENGAGE_Y,
+    maxY: DEFENSE_LINE_Y,
+  };
+  private readonly armorDeflectClipScratch: {
     minX: number;
     maxX: number;
     minY: number;
@@ -4960,6 +4988,7 @@ export class AshtideScene extends Phaser.Scene {
                 this.midTickDisplacedCount = 0;
                 this.ashlingShatterPool.reset();
                 this.ashlingAuraCollapsePool.reset();
+                this.armorDeflectFxPool.clear();
                 this.resetKnockbackFeedbackState();
                 this.ashlingDebutBanner.dismiss();
                 this.pendingDebutFallbackKind = '';
@@ -5415,6 +5444,7 @@ export class AshtideScene extends Phaser.Scene {
     this.killClusterer.reset();
     this.ashlingShatterPool.reset();
     this.ashlingAuraCollapsePool.reset();
+    this.armorDeflectFxPool.clear();
     this.ashlingDebutBanner.dismiss();
     this.pendingDebutFallbackKind = '';
     this.bannerSuppressedByDebut = false;
@@ -5557,6 +5587,7 @@ export class AshtideScene extends Phaser.Scene {
     this.hideBossHudLabels();
     this.ashlingShatterPool.reset();
     this.ashlingAuraCollapsePool.reset();
+    this.armorDeflectFxPool.clear();
     this.ashlingDebutBanner.dismiss();
     this.pendingDebutFallbackKind = '';
     this.bannerSuppressedByDebut = false;
@@ -9295,6 +9326,7 @@ export class AshtideScene extends Phaser.Scene {
       this.hordeSpecialFx.reset();
       this.ashlingShatterPool.reset();
       this.ashlingAuraCollapsePool.reset();
+      this.armorDeflectFxPool.clear();
       this.resetKnockbackFeedbackState();
       this.ashlingDebutBanner.reset();
       this.pendingDebutFallbackKind = '';
@@ -9763,6 +9795,7 @@ export class AshtideScene extends Phaser.Scene {
     this.turretTagLabel?.setVisible(false);
     this.ashlingShatterPool.reset();
     this.ashlingAuraCollapsePool.reset();
+    this.armorDeflectFxPool.clear();
     this.ashlingDebutBanner.reset();
     this.pendingDebutFallbackKind = '';
     this.bannerSuppressedByDebut = false;
@@ -12395,6 +12428,25 @@ export class AshtideScene extends Phaser.Scene {
                 isLaw3BossCounterHit,
                 activeRecoilTier,
               );
+              if (
+                Number.isFinite(ev.armorMitigated) &&
+                ev.armorMitigated > 0 &&
+                ev.armorMitigated <= 1e6
+              ) {
+                const safeDamage =
+                  Number.isFinite(ev.damage) && ev.damage >= 0 && ev.damage <= 1e6 ? ev.damage : 0;
+                const armorHitTotal = safeDamage + ev.armorMitigated;
+                const deflectIn = this.armorDeflectInputScratch;
+                deflectIn.x = ev.x;
+                deflectIn.y = ev.y;
+                deflectIn.impactAngle = ev.angle;
+                deflectIn.hardness = ev.hardness;
+                deflectIn.isCrit = ev.isCrit;
+                deflectIn.isRedline = isRedlineHit;
+                deflectIn.armorMitigatedRatio =
+                  armorHitTotal > 0 ? ev.armorMitigated / armorHitTotal : 0.5;
+                this.armorDeflectFxPool.trigger(deflectIn);
+              }
               if (sparkBurstsThisTick < 5 && (isLaw3BossCounterHit || isRedlineHit)) {
                 const critRadiusBonus =
                   activeRecoilTier === 'heavy' ? 4 : activeRecoilTier === 'medium' ? 2 : 0;
@@ -13388,6 +13440,7 @@ export class AshtideScene extends Phaser.Scene {
           this.killClusterer.reset();
           this.ashlingShatterPool.reset();
           this.ashlingAuraCollapsePool.reset();
+          this.armorDeflectFxPool.clear();
           this.resetKnockbackFeedbackState();
           this.ashlingDebutBanner.dismiss();
           this.hideAshlingDebutLabels();
@@ -15216,6 +15269,7 @@ export class AshtideScene extends Phaser.Scene {
     this.hordeSpecialFx.tickBrightCooldowns(rawDtMs);
     this.ashlingShatterPool.tickBrightCooldown(rawDtMs);
     this.ashlingAuraCollapsePool.tickBrightCooldown(rawDtMs);
+    this.armorDeflectFxPool.tickBrightCooldown(rawDtMs);
     if (this.overheatMisfireCooldownMs > 0 && effDtMs > 0) {
       this.overheatMisfireCooldownMs = Math.max(0, this.overheatMisfireCooldownMs - effDtMs);
     }
@@ -15775,6 +15829,9 @@ export class AshtideScene extends Phaser.Scene {
     if (this.ashlingAuraCollapsePool.isActive() && effDtMs > 0) {
       this.ashlingAuraCollapsePool.update(effDtMs, false);
     }
+    if (this.armorDeflectFxPool.isActive() && effDtMs > 0) {
+      this.armorDeflectFxPool.update(effDtMs, false);
+    }
     if (this.knockbackAfterimages.activeCount > 0 && effDtMs > 0) {
       this.knockbackAfterimages.update(effDtMs, false);
     }
@@ -15796,19 +15853,19 @@ export class AshtideScene extends Phaser.Scene {
   };
 
   private resolveSafeShakeIntensity(): number {
-    if (!this.accessibility.shakeEnabled) {
+    if (!this.accessibility || !this.accessibility.shakeEnabled) {
       return 0;
     }
     const raw = this.accessibility.shakeIntensity;
-    return Number.isFinite(raw) && raw > 0 ? clamp(raw, 0, 1) : 0;
+    return Number.isFinite(raw) && raw > 0 && raw <= 1e6 ? clamp(raw, 0, 1) : 0;
   }
 
   private resolveSafeFlashIntensity(): number {
-    if (!this.accessibility.flashEnabled) {
+    if (!this.accessibility || !this.accessibility.flashEnabled) {
       return 0;
     }
     const raw = this.accessibility.flashIntensity;
-    return Number.isFinite(raw) && raw > 0 ? clamp(raw, 0, 1) : 0;
+    return Number.isFinite(raw) && raw > 0 && raw <= 1e6 ? clamp(raw, 0, 1) : 0;
   }
 
   private getSafeAccessibility(): AccessibilitySettings {
@@ -17655,7 +17712,7 @@ export class AshtideScene extends Phaser.Scene {
         !turret.overheated &&
         (!holdFire || (turret.throttleTier ?? 1) === 0);
       const shoulderCanFire = shoulderActive && (em?.shoulderAmmoCharges ?? 0) > 0;
-      this.deployableOptScratch.flashEnabled = this.accessibility.flashEnabled;
+      this.deployableOptScratch.flashEnabled = flashVisible;
       this.deployableOptScratch.flashIntensity = worldFlashIntensity;
       this.deployableOptScratch.visualTimeMs = this.visualTimeMs;
       const depScratch = this.deployableDrawScratch;
@@ -17706,7 +17763,7 @@ export class AshtideScene extends Phaser.Scene {
         ? Math.max(TOP_ENGAGE_Y, 131)
         : TOP_ENGAGE_Y;
     this.asherMarkerClipScratch.maxY = this.sim.world.defenseLineY;
-    this.asherMarkerOptScratch.flashEnabled = this.accessibility.flashEnabled;
+    this.asherMarkerOptScratch.flashEnabled = flashVisible;
     this.asherMarkerOptScratch.flashIntensity = worldFlashIntensity;
     this.asherMarkerOptScratch.clipBounds = this.asherMarkerClipScratch;
 
@@ -17943,7 +18000,7 @@ export class AshtideScene extends Phaser.Scene {
           this.asherMarkerScratch.ruptureActive = ruptureActive;
           this.asherMarkerScratch.emberCharges = emberCharges;
           this.asherMarkerScratch.arcAnchorActive = arcAnchorActive;
-          this.asherMarkerOptScratch.flashEnabled = this.accessibility.flashEnabled;
+          this.asherMarkerOptScratch.flashEnabled = flashVisible;
           this.asherMarkerOptScratch.flashIntensity = worldFlashIntensity;
           drawAsherExpansionMarkers(
             g,
@@ -18046,7 +18103,7 @@ export class AshtideScene extends Phaser.Scene {
           this.asherMarkerScratch.ruptureActive = ruptureActive;
           this.asherMarkerScratch.emberCharges = emberCharges;
           this.asherMarkerScratch.arcAnchorActive = arcAnchorActive;
-          this.asherMarkerOptScratch.flashEnabled = this.accessibility.flashEnabled;
+          this.asherMarkerOptScratch.flashEnabled = flashVisible;
           this.asherMarkerOptScratch.flashIntensity = worldFlashIntensity;
           drawAsherExpansionMarkers(
             fx,
@@ -18067,7 +18124,7 @@ export class AshtideScene extends Phaser.Scene {
     if (Array.isArray(painShackles) && painShackles.length > 0 && activeCount > 0) {
       this.ensureAsherByIdIndex();
       const shackleTimeSec = this.visualTimeMs * 0.001;
-      this.shackleOptScratch.flashEnabled = this.accessibility.flashEnabled;
+      this.shackleOptScratch.flashEnabled = flashVisible;
       this.shackleOptScratch.flashIntensity = worldFlashIntensity;
       this.shackleOptScratch.clipBounds = WORLD_HIGHWAY_CLIP_BOUNDS;
       for (let i = 0; i < painShackles.length; i += 1) {
@@ -18634,7 +18691,7 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     // Batch 2A expansion transient FX pools (#50 bulwark slam, #37 fuel-air blast, #23 quench cryo cone)
-    this.bulwarkOptScratch.flashEnabled = this.accessibility.flashEnabled;
+    this.bulwarkOptScratch.flashEnabled = flashVisible;
     this.bulwarkOptScratch.flashIntensity = flashIntensity;
     this.bulwarkOptScratch.clipBounds = WORLD_HIGHWAY_CLIP_BOUNDS;
     for (let i = 0; i < this.bulwarkSlamFxPool.length; i += 1) {
@@ -18674,7 +18731,7 @@ export class AshtideScene extends Phaser.Scene {
       );
     }
 
-    this.quenchOptScratch.flashEnabled = this.accessibility.flashEnabled;
+    this.quenchOptScratch.flashEnabled = flashVisible;
     this.quenchOptScratch.flashIntensity = flashIntensity;
     this.quenchOptScratch.clipBounds = WORLD_HIGHWAY_CLIP_BOUNDS;
     for (let i = 0; i < this.quenchConeFxPool.length; i += 1) {
@@ -18716,6 +18773,20 @@ export class AshtideScene extends Phaser.Scene {
         worldFlashIntensity,
         WORLD_HIGHWAY_CLIP_BOUNDS,
       );
+    }
+    if (this.armorDeflectFxPool.isActive()) {
+      const armorDeflectClip = this.armorDeflectClipScratch;
+      const deflectBossBarVisible = this.bossBarBoundsApplied || bossBarActive;
+      const hudMinY = deflectBossBarVisible
+        ? Math.max(TOP_ENGAGE_Y, this.bossLawBadgeVisible ? 134 : 114)
+        : this.bossLawBadgeVisible
+          ? Math.max(TOP_ENGAGE_Y, 131)
+          : TOP_ENGAGE_Y;
+      armorDeflectClip.minX = WORLD_HIGHWAY_CLIP_BOUNDS.minX;
+      armorDeflectClip.maxX = WORLD_HIGHWAY_CLIP_BOUNDS.maxX;
+      armorDeflectClip.minY = Math.max(WORLD_HIGHWAY_CLIP_BOUNDS.minY, hudMinY);
+      armorDeflectClip.maxY = WORLD_HIGHWAY_CLIP_BOUNDS.maxY;
+      this.armorDeflectFxPool.render(fx, armorDeflectClip, this.getSafeAccessibility());
     }
 
     // Draw particles (sparks, shards, and overheat venting steam — zero-earcut / zero-batchLine)

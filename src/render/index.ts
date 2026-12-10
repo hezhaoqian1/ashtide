@@ -26,3 +26,4 @@ export * from './victoryOutro';
 export * from './knockbackFeedback';
 export * from './rangedTelegraph';
 export * from './volatileTelegraph';
+export * from './armorDeflectFx';
