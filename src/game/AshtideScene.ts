@@ -7018,10 +7018,12 @@ export class AshtideScene extends Phaser.Scene {
     flashEnabled: boolean;
     flashIntensity: number;
     visualTimeMs: number;
+    reducedMotion: boolean;
   } = {
     flashEnabled: true,
     flashIntensity: 1,
     visualTimeMs: 0,
+    reducedMotion: false,
   };
   private readonly asherMarkerScratch: {
     ruptureActive: boolean;
@@ -7246,11 +7248,11 @@ export class AshtideScene extends Phaser.Scene {
   private readonly vacuumLaneOptScratch: {
     x0: number; y0: number; x1: number; y1: number; halfWidthPx: number;
     remainingRatio: number; timeSec: number; flashEnabled: boolean; flashIntensity: number;
-    alphaScale: number; bounds: ClipBoundsRect;
+    alphaScale: number; bounds: ClipBoundsRect; reducedMotion: boolean;
   } = {
     x0: 0, y0: 0, x1: 0, y1: 0, halfWidthPx: 42 * ROAD_TO_WORLD_SCALE,
     remainingRatio: 1, timeSec: 0, flashEnabled: true, flashIntensity: 1,
-    alphaScale: 1, bounds: WORLD_HIGHWAY_CLIP_BOUNDS,
+    alphaScale: 1, bounds: WORLD_HIGHWAY_CLIP_BOUNDS, reducedMotion: false,
   };
   private readonly resonanceOptScratch: {
     x: number; y: number; radiusPx: number; mode: ResonanceCraterMode; stacks: number; progress: number;
@@ -7268,10 +7270,12 @@ export class AshtideScene extends Phaser.Scene {
   };
   private readonly slagMineOptScratch: {
     x: number; y: number; stakeRadiusPx: number; triggerRadiusPx: number; armedRatio: number;
-    triggeredFlash: number; flashEnabled: boolean; flashIntensity: number; timeSec: number; bounds: ClipBoundsRect;
+    triggeredFlash: number; flashEnabled: boolean; flashIntensity: number; timeSec: number;
+    bounds: ClipBoundsRect; reducedMotion: boolean;
   } = {
     x: 0, y: 0, stakeRadiusPx: 14, triggerRadiusPx: SLAG_MINE_TRIGGER_RADIUS_PX, armedRatio: 1,
-    triggeredFlash: 0, flashEnabled: true, flashIntensity: 1, timeSec: 0, bounds: WORLD_HIGHWAY_CLIP_BOUNDS,
+    triggeredFlash: 0, flashEnabled: true, flashIntensity: 1, timeSec: 0,
+    bounds: WORLD_HIGHWAY_CLIP_BOUNDS, reducedMotion: false,
   };
   private readonly cryoInversionOptScratch: {
     x: number; y: number; radiusPx: number; activeRatio: number; timeSec: number;
@@ -26139,15 +26143,27 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     // Batch 2B ground overlays (#30 vacuum slipstream lanes & #38 live resonance anchor reticle)
+    const worldReducedMotion = this.isReducedMotionActive();
+    const resEm = this.sim.expansionMods;
+    let hasActiveBulkheadPoolFx = false;
+    for (let i = 0; i < this.emergencyBulkheadFxPool.length; i += 1) {
+      if (this.emergencyBulkheadFxPool[i]!.active) { hasActiveBulkheadPoolFx = true; break; }
+    }
+    const steadyBulkheadActive =
+      !hasActiveBulkheadPoolFx && this.sim.phase === 'combat' && !this.armoryOpen &&
+      resEm?.hasEmergencyBulkhead === true && Number.isFinite(resEm.bulkheadInvulnTicksLeft) && resEm.bulkheadInvulnTicksLeft! > 0;
+    const steadyBulkheadThrottled =
+      steadyBulkheadActive && !this.emergencyBulkheadSteadyBright ? 1 : 0;
     const vacuumLanes = this.sim.vacuumLanes;
     const activeThrottledVacuumLanes = this.syncVacuumLaneBrightStates(vacuumLanes);
     const totalThrottledExpansionFx =
-      activeThrottledVacuumLanes + this.countThrottledExpansionPoolFx();
+      activeThrottledVacuumLanes + this.countThrottledExpansionPoolFx() + steadyBulkheadThrottled;
     const expansionThrottledInv =
       totalThrottledExpansionFx > 1 ? 1 / totalThrottledExpansionFx : 1;
     if (this.sim.phase === 'combat' && Array.isArray(vacuumLanes) && vacuumLanes.length > 0) {
       this.vacuumLaneOptScratch.timeSec = this.visualTimeMs * 0.001;
       this.vacuumLaneOptScratch.bounds = WORLD_HIGHWAY_CLIP_BOUNDS;
+      this.vacuumLaneOptScratch.reducedMotion = worldReducedMotion;
       for (let i = 0; i < vacuumLanes.length; i += 1) {
         const lane = vacuumLanes[i]!;
         if (lane.remainingTicks <= 0 || lane.halfWidthPx <= 0) continue;
@@ -26166,7 +26182,6 @@ export class AshtideScene extends Phaser.Scene {
         drawVacuumSlipstreamLane(g, this.vacuumLaneOptScratch as VacuumSlipstreamLaneOptions);
       }
     }
-    const resEm = this.sim.expansionMods;
     if (
       this.sim.phase === 'combat' &&
       resEm !== undefined &&
@@ -26198,7 +26213,7 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     // Batch 3B ground overlays (#25 slag bleed defense-line heat band & #53 steady active emergency bulkhead shutter)
-    const b3bReducedMotion = this.isReducedMotionActive();
+    const b3bReducedMotion = worldReducedMotion;
     const b3bSteadyFlash = flashVisible && !b3bReducedMotion;
     const b3bDefenseY = Number.isFinite(this.sim.world.defenseLineY) ? this.sim.world.defenseLineY : DEFENSE_LINE_Y;
     if (
@@ -26223,23 +26238,17 @@ export class AshtideScene extends Phaser.Scene {
         drawSlagBleedHeatBand(g, b as SlagBleedHeatBandOptions);
       }
     }
-    let hasActiveBulkheadPoolFx = false;
-    for (let i = 0; i < this.emergencyBulkheadFxPool.length; i += 1) {
-      if (this.emergencyBulkheadFxPool[i]!.active) { hasActiveBulkheadPoolFx = true; break; }
-    }
-    if (
-      !hasActiveBulkheadPoolFx && this.sim.phase === 'combat' && !this.armoryOpen &&
-      resEm?.hasEmergencyBulkhead === true && Number.isFinite(resEm.bulkheadInvulnTicksLeft) && resEm.bulkheadInvulnTicksLeft! > 0
-    ) {
-      const durTicks = Math.max(1, Math.trunc(Number.isFinite(resEm.bulkheadInvulnDurationTicks) && resEm.bulkheadInvulnDurationTicks! > 0 ? resEm.bulkheadInvulnDurationTicks! : EMERGENCY_BULKHEAD_DEFAULT_INVULN_TICKS));
+    if (steadyBulkheadActive) {
+      const durTicks = Math.max(1, Math.trunc(Number.isFinite(resEm!.bulkheadInvulnDurationTicks) && resEm!.bulkheadInvulnDurationTicks! > 0 ? resEm!.bulkheadInvulnDurationTicks! : EMERGENCY_BULKHEAD_DEFAULT_INVULN_TICKS));
       const eb = this.emergencyBulkheadOptScratch;
       eb.leftX = WORLD_HIGHWAY_CLIP_BOUNDS.minX; eb.rightX = WORLD_HIGHWAY_CLIP_BOUNDS.maxX; eb.y = b3bDefenseY;
       eb.heightPx = EMERGENCY_BULKHEAD_HEIGHT_PX; eb.active = true;
-      eb.remainingRatio = clamp(resEm.bulkheadInvulnTicksLeft! / durTicks, 0, 1);
+      eb.remainingRatio = clamp(resEm!.bulkheadInvulnTicksLeft! / durTicks, 0, 1);
       eb.timeSec = b3bReducedMotion ? 0 : this.visualTimeMs * 0.001;
       const steadyAllowBright = b3bSteadyFlash && this.emergencyBulkheadSteadyBright;
       eb.flashEnabled = steadyAllowBright; eb.flashIntensity = steadyAllowBright ? worldFlashIntensity : 0;
-      eb.bounds = WORLD_HIGHWAY_CLIP_BOUNDS; eb.alphaScale = this.emergencyBulkheadSteadyBright ? 1 : BATCH3B_THROTTLED_ALPHA_SCALE;
+      eb.bounds = WORLD_HIGHWAY_CLIP_BOUNDS;
+      eb.alphaScale = this.emergencyBulkheadSteadyBright ? 1 : BATCH3B_THROTTLED_ALPHA_SCALE * expansionThrottledInv;
       drawEmergencyBulkheadShutter(g, eb as EmergencyBulkheadShutterOptions);
     }
 
@@ -26261,6 +26270,7 @@ export class AshtideScene extends Phaser.Scene {
       this.deployableOptScratch.flashEnabled = this.accessibility.flashEnabled;
       this.deployableOptScratch.flashIntensity = worldFlashIntensity;
       this.deployableOptScratch.visualTimeMs = this.visualTimeMs;
+      this.deployableOptScratch.reducedMotion = worldReducedMotion;
       const depScratch = this.deployableDrawScratch;
       for (let i = 0; i < deployables.length; i += 1) {
         const dep = deployables[i]!;
@@ -26290,6 +26300,7 @@ export class AshtideScene extends Phaser.Scene {
           this.slagMineOptScratch.flashIntensity = worldFlashIntensity;
           this.slagMineOptScratch.timeSec = this.visualTimeMs * 0.001;
           this.slagMineOptScratch.bounds = WORLD_HIGHWAY_CLIP_BOUNDS;
+          this.slagMineOptScratch.reducedMotion = worldReducedMotion;
           drawSlagMineStake(g, this.slagMineOptScratch as SlagMineStakeOptions);
           continue;
         }
@@ -28000,7 +28011,7 @@ export class AshtideScene extends Phaser.Scene {
           12,
           2.0 * (0.55 + 0.45 * fade),
           0xf2863a,
-          0.14 * fade * expansionThrottledInv,
+          0.04 * fade * expansionThrottledInv,
           WORLD_HIGHWAY_CLIP_BOUNDS,
         );
         continue;
@@ -28043,7 +28054,7 @@ export class AshtideScene extends Phaser.Scene {
           12,
           2.0 * (0.55 + 0.45 * fade),
           0xf89094,
-          0.14 * fade * expansionThrottledInv,
+          0.04 * fade * expansionThrottledInv,
           WORLD_HIGHWAY_CLIP_BOUNDS,
         );
         continue;
@@ -28085,7 +28096,7 @@ export class AshtideScene extends Phaser.Scene {
           12,
           1.8 * (0.55 + 0.45 * fade),
           0x76c2e6,
-          0.14 * fade * expansionThrottledInv,
+          0.04 * fade * expansionThrottledInv,
           WORLD_HIGHWAY_CLIP_BOUNDS,
         );
         continue;
@@ -28120,7 +28131,7 @@ export class AshtideScene extends Phaser.Scene {
           12,
           (entry.empowered ? 2.0 : 1.6) * (0.55 + 0.45 * fade),
           0xe89c44,
-          0.14 * fade * expansionThrottledInv,
+          0.04 * fade * expansionThrottledInv,
           WORLD_HIGHWAY_CLIP_BOUNDS,
         );
         continue;
@@ -40734,27 +40745,31 @@ export class AshtideScene extends Phaser.Scene {
     const halfW = 54;
     const topY = 74;
     const botY = 580;
-    // Translucent dark-crimson corridor carpet + WCAG 1.4.11 (>= 3.0:1) flanking hazard rails
+    // Translucent dark-crimson corridor carpet + WCAG 1.4.11 (>= 3.20:1) flanking hazard rails & chevrons (strict 2-Pass backing -> foreground)
     // Smoothly tapers below onset (0.35 -> 0) during walk-in exit without popping out
     const reducedMotion = this.isReducedMotionActive();
     const corridorColor = reducedMotion ? 0xd97706 : color;
     const exitTaper = clamp(alpha / 0.35, 0, 1);
-    const railAlpha = clamp(0.74 + alpha * 0.22, 0.74, 0.96) * exitTaper;
+    const backAlpha = 0.9 * exitTaper;
+    const railAlpha = clamp(0.86 + alpha * 0.14, 0.86, 0.96) * exitTaper;
     g.fillStyle(corridorColor, alpha * 0.14);
     g.fillRect(laneX - halfW, topY, halfW * 2, botY - topY);
-    fillThickLineFast(g, laneX - halfW, topY, laneX - halfW, botY, 4.0, 0x0d1015, railAlpha * 0.7);
-    fillThickLineFast(g, laneX + halfW, topY, laneX + halfW, botY, 4.0, 0x0d1015, railAlpha * 0.7);
-    fillThickLineFast(g, laneX - halfW, topY, laneX - halfW, botY, 2.2, corridorColor, railAlpha);
-    fillThickLineFast(g, laneX + halfW, topY, laneX + halfW, botY, 2.2, corridorColor, railAlpha);
 
-    // Scrolling downward hazard chevrons signaling "clear center lane" (>= 3.0:1 across full corridor)
     const spacing = 64;
     const scrollPx = reducedMotion ? 0 : (chevronPhase % 1) * spacing;
+    // Pass 1: ALL 0x0d1015 dark backings (rails + chevrons) strictly beneath Pass 2 foreground strokes
+    fillThickLineFast(g, laneX - halfW, topY, laneX - halfW, botY, 4.0, 0x0d1015, backAlpha);
+    fillThickLineFast(g, laneX + halfW, topY, laneX + halfW, botY, 4.0, 0x0d1015, backAlpha);
+    for (let cy = topY + 24 + scrollPx; cy < botY - 20; cy += spacing) {
+      fillThickLineFast(g, laneX - 30, cy - 10, laneX, cy + 8, 4.6, 0x0d1015, backAlpha);
+      fillThickLineFast(g, laneX, cy + 8, laneX + 30, cy - 10, 4.6, 0x0d1015, backAlpha);
+    }
+    // Pass 2: ALL foreground rails & scrolling downward hazard chevrons (>= 3.20:1 across full corridor)
+    fillThickLineFast(g, laneX - halfW, topY, laneX - halfW, botY, 2.2, corridorColor, railAlpha);
+    fillThickLineFast(g, laneX + halfW, topY, laneX + halfW, botY, 2.2, corridorColor, railAlpha);
     for (let cy = topY + 24 + scrollPx; cy < botY - 20; cy += spacing) {
       const fadeY = 1 - clamp((cy - topY) / (botY - topY), 0, 1) * 0.22;
-      const a = clamp(0.72 * fadeY + alpha * 0.24, 0.72, 0.96) * exitTaper;
-      fillThickLineFast(g, laneX - 30, cy - 10, laneX, cy + 8, 4.6, 0x0d1015, a * 0.72);
-      fillThickLineFast(g, laneX, cy + 8, laneX + 30, cy - 10, 4.6, 0x0d1015, a * 0.72);
+      const a = clamp(0.86 * fadeY + alpha * 0.24, 0.86, 0.96) * exitTaper;
       fillThickLineFast(g, laneX - 30, cy - 10, laneX, cy + 8, 2.8, corridorColor, a);
       fillThickLineFast(g, laneX, cy + 8, laneX + 30, cy - 10, 2.8, corridorColor, a);
     }
@@ -41410,11 +41425,14 @@ export class AshtideScene extends Phaser.Scene {
       const boxY = 216 + slideY;
       const boxW = WORLD_WIDTH - 112;
       const boxH = 68;
-      // Armored obsidian-crimson warning plate with WCAG >= 3.0:1 monotonic hazard rails & frame (zero Flash-OFF 0xfde047 leak)
-      const railColor = flashVisible ? lerpColor(0xf97316, 0xfb923c, flashIntensity) : 0xd97706;
-      const railAlpha = (flashVisible ? 0.85 + 0.1 * flashIntensity : 0.78) * ba;
-      const frameColor = flashVisible ? lerpColor(0xfbbf24, 0xfde047, flashIntensity) : 0xd99226;
-      const frameAlpha = (flashVisible ? 0.72 + 0.18 * flashIntensity : 0.65) * ba;
+      // Armored obsidian-crimson warning plate with WCAG >= 3.0:1 monotonic hazard rails & frame (reducedMotion steady freeze & zero 0%->1% cliff)
+      const bannerFlashFi = flashVisible && !reducedMotion ? flashIntensity : 0;
+      const railAlphaT = resolveMonotonicAlphaT(0xd97706, 0xfb923c, bannerFlashFi);
+      const railColor = lerpColorMonotonic(0xd97706, 0xfb923c, bannerFlashFi);
+      const railAlpha = (0.78 + 0.17 * railAlphaT) * ba;
+      const frameAlphaT = resolveMonotonicAlphaT(0xd99226, 0xfde047, bannerFlashFi);
+      const frameColor = lerpColorMonotonic(0xd99226, 0xfde047, bannerFlashFi);
+      const frameAlpha = (0.65 + 0.25 * frameAlphaT) * ba;
       g.fillStyle(0x11070a, 0.92 * ba);
       g.fillRect(boxX, boxY, boxW, boxH);
       g.fillStyle(railColor, railAlpha);
