@@ -3,9 +3,7 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   BATCH3A_CARD_BY_ID,
-  BATCH3A_EXPANSION_CARDS,
   BATCH3B_CARD_BY_ID,
-  BATCH3B_EXPANSION_CARDS,
 } from '../src/data/cardsExpansion.ts';
 import { TURRET_BY_ID } from '../src/data/index.ts';
 import {
@@ -141,7 +139,7 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     const expectedIds = EXPANSION_IMPLEMENTED_CARDS.map((c) => c.id);
     expect(draft.cards.map((c) => c.cardId)).toEqual(expectedIds);
     expect(draft.cards.length).toBe(EXPANSION_IMPLEMENTED_CARDS.length);
-    expect(draft.cards.length).toBe(20);
+    expect(draft.cards.length).toBe(30);
 
     for (const card of draft.cards) {
       expect(Number.isFinite(card.eligibleRuns)).toBe(true);
@@ -257,9 +255,9 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
 
     const synergy = synA.synergy!;
     expect(synergy.fingerprintHash).toMatch(/^[0-9a-f]{8}$/);
-    expect(EXPANSION_SYNERGY_PRESETS.length).toBe(8);
+    expect(EXPANSION_SYNERGY_PRESETS.length).toBe(12);
     expect(BATCH1_SYNERGY_PRESETS).toEqual(EXPANSION_SYNERGY_PRESETS);
-    expect(synergy.presets.length).toBe(8);
+    expect(synergy.presets.length).toBe(12);
     expect(synergy.presets.map((p) => p.id)).toEqual(
       EXPANSION_SYNERGY_PRESETS.map((p) => p.id),
     );
@@ -935,7 +933,7 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     // and pickRateWhenOffered divides by timesOffered (never inflated by runsOffered deduplication)
     const multiTideDraft = runExpansionBalanceEval({
       mode: 'draft',
-      runs: 3,
+      runs: 6,
       maxTides: 12,
       turret: 'cinderlob',
       seed: 20261201,
@@ -1311,7 +1309,7 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     const skewerPresets = BATCH1_SYNERGY_PRESETS.filter((p) =>
       p.cardIds.includes('ballistics-skewer-rupture'),
     );
-    expect(skewerPresets.length).toBe(3);
+    expect(skewerPresets.length).toBe(4);
     for (const preset of skewerPresets) {
       expect(preset.turrets).not.toContain('mawbore');
       expect(preset.turrets).toContain('ashlance');
@@ -2312,7 +2310,7 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     expect(allSoloA.fingerprintHash).toMatch(/^[0-9a-f]{8}$/);
     expect(allSoloA.fingerprintHash).toBe(allSoloB.fingerprintHash);
     expect(allSoloA).toEqual(allSoloB);
-    expect(allSoloA.solo!.cards.length).toBe(20);
+    expect(allSoloA.solo!.cards.length).toBe(30);
     expect(allSoloA.solo!.cards.map((c) => c.cardId)).toEqual(
       EXPANSION_IMPLEMENTED_CARDS.map((c) => c.id),
     );
@@ -2527,11 +2525,7 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
   }, 15_000);
 
   it('validates Batch 3 (#25/#26/#32/#33/#39/#45/#46/#52/#53/#59) draft affinities, BATCH3_SYNERGY_PRESETS, 60Hz bot behaviors, and event telemetry', () => {
-    const ALL_WITH_BATCH3 = [
-      ...ALL_IMPLEMENTED_UPGRADE_CARDS,
-      ...BATCH3A_EXPANSION_CARDS,
-      ...BATCH3B_EXPANSION_CARDS,
-    ];
+    const ALL_WITH_BATCH3 = ALL_IMPLEMENTED_UPGRADE_CARDS;
     const BATCH3_BY_ID = { ...BATCH3A_CARD_BY_ID, ...BATCH3B_CARD_BY_ID };
     const makeB3State = (
       turretId: keyof typeof TURRET_BY_ID,
@@ -2556,8 +2550,8 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
       return state;
     };
 
-    // 1) BATCH3_SYNERGY_PRESETS: 4 presets, conflict-free, turret-legal, covering all 10 Batch 3 cards
-    expect(EXPANSION_SYNERGY_PRESETS.length).toBe(8);
+    // 1) BATCH3_SYNERGY_PRESETS: 4 presets, conflict-free, turret-legal, covering all 10 Batch 3 cards (promoted into 12 official presets)
+    expect(EXPANSION_SYNERGY_PRESETS.length).toBe(12);
     expect(BATCH3_SYNERGY_PRESETS.length).toBe(4);
     const coveredB3Ids = new Set<string>();
     for (const preset of BATCH3_SYNERGY_PRESETS) {
@@ -2626,7 +2620,7 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     );
 
     // 3) Real 60Hz chooseExpansionBotInput behavioral assertions for Batch 3 cards
-    // #26 Cryo Inversion Core: climbs below 10%, hovers T0 in [10%, 30%], cools down > 33%
+    // #26 Cryo Inversion Core: climbs below 10%, alternates T1/T0 in [10%, 35%] (T1 at 20%, T0 at 32%), cools down > 35%
     const cryoState = makeB3State('ashrain', ['chassis-cryo-inversion-core']);
     cryoState.ashers = [makeAsher({ id: 260, x: TURRET_X, y: 420 })];
     cryoState.turret.heat = 4;
@@ -2634,10 +2628,14 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     expect(cryoCold.holdFire).toBe(true);
     expect(cryoCold.throttleTier).toBeGreaterThanOrEqual(1);
     cryoState.turret.heat = 20;
-    const cryoHover = chooseExpansionBotInput(cryoState, 'ashrain', createExpansionBotState());
-    expect(cryoHover.holdFire).toBe(true);
-    expect(cryoHover.throttleTier).toBe(0);
-    cryoState.turret.heat = 42;
+    const cryoMidBand = chooseExpansionBotInput(cryoState, 'ashrain', createExpansionBotState());
+    expect(cryoMidBand.holdFire).toBe(true);
+    expect(cryoMidBand.throttleTier).toBe(1);
+    cryoState.turret.heat = 32;
+    const cryoTopBand = chooseExpansionBotInput(cryoState, 'ashrain', createExpansionBotState());
+    expect(cryoTopBand.holdFire).toBe(true);
+    expect(cryoTopBand.throttleTier).toBe(0);
+    cryoState.turret.heat = 44;
     const cryoCool = chooseExpansionBotInput(cryoState, 'ashrain', createExpansionBotState());
     expect(cryoCool.holdFire).toBe(false);
     expect(cryoCool.throttleTier).toBe(0);
@@ -2806,11 +2804,7 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     expect(telCounts.get('chassis-slag-bleed-cooler') ?? 0).toBeGreaterThan(0);
   });
 
-  const ALL_WITH_BATCH3_R2 = [
-    ...ALL_IMPLEMENTED_UPGRADE_CARDS,
-    ...BATCH3A_EXPANSION_CARDS,
-    ...BATCH3B_EXPANSION_CARDS,
-  ];
+  const ALL_WITH_BATCH3_R2 = ALL_IMPLEMENTED_UPGRADE_CARDS;
   const BATCH3_BY_ID_R2 = { ...BATCH3A_CARD_BY_ID, ...BATCH3B_CARD_BY_ID };
   const makeB3R2State = (
     turretId: keyof typeof TURRET_BY_ID,

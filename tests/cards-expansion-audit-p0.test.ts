@@ -1059,12 +1059,12 @@ describe('Post-4G Audit (da8e6dfe) 5-Fix Red-to-Green Suite', () => {
       includeExpansionCards: true,
     });
     sim17First.tide = 5;
-    expect(rollUpgradeChoices(sim17First, 40).some((c) => c.id === 'ballistics-casing-bypass')).toBe(true);
+    expect(rollUpgradeChoices(sim17First, ALL_UPGRADE_CARDS.length).some((c) => c.id === 'ballistics-casing-bypass')).toBe(true);
     const eligibleBefore17 = countEligibleUpgrades(sim17First);
     expect(applyUpgradeCard(sim17First, 'tide-armor-salvage-bounty')).toBe(true);
     // Applying #17 removes BOTH #17 and conflicting #31 from eligible pool
     expect(countEligibleUpgrades(sim17First)).toBe(eligibleBefore17 - 2);
-    expect(rollUpgradeChoices(sim17First, 40).some((c) => c.id === 'ballistics-casing-bypass')).toBe(false);
+    expect(rollUpgradeChoices(sim17First, ALL_UPGRADE_CARDS.length).some((c) => c.id === 'ballistics-casing-bypass')).toBe(false);
     expect(applyUpgradeCard(sim17First, 'ballistics-casing-bypass')).toBe(false);
 
     // Direction B: owning #31 blocks #17 from draft pool, eligible count, and applyUpgradeCard
@@ -1074,11 +1074,11 @@ describe('Post-4G Audit (da8e6dfe) 5-Fix Red-to-Green Suite', () => {
       includeExpansionCards: true,
     });
     sim31First.tide = 5;
-    expect(rollUpgradeChoices(sim31First, 40).some((c) => c.id === 'tide-armor-salvage-bounty')).toBe(true);
+    expect(rollUpgradeChoices(sim31First, ALL_UPGRADE_CARDS.length).some((c) => c.id === 'tide-armor-salvage-bounty')).toBe(true);
     const eligibleBefore31 = countEligibleUpgrades(sim31First);
     expect(applyUpgradeCard(sim31First, 'ballistics-casing-bypass')).toBe(true);
     expect(countEligibleUpgrades(sim31First)).toBe(eligibleBefore31 - 2);
-    expect(rollUpgradeChoices(sim31First, 40).some((c) => c.id === 'tide-armor-salvage-bounty')).toBe(false);
+    expect(rollUpgradeChoices(sim31First, ALL_UPGRADE_CARDS.length).some((c) => c.id === 'tide-armor-salvage-bounty')).toBe(false);
     expect(applyUpgradeCard(sim31First, 'tide-armor-salvage-bounty')).toBe(false);
 
     // Copy & docs check (<= 192 chars)
@@ -1974,7 +1974,7 @@ describe('R48-D2 / R48-D3 / QA-06:30 Red-to-Green Fix Suite', () => {
     const forbiddenTerms = /(?:^|[^a-z])waves?(?:[^a-z]|$)|\bnextWave\b|\bzombies?\b|僵尸|丧尸|波次/i;
     const forbiddenDevCopy = /\(\s*\d+\s*,\s*\d+\s*\)|x\s*[∈=]|y\s*[∈=]|单位|路宽|路距|max\(|min\(|√|\bO\(/i;
     expect(Object.keys(BASE_CARD_VISUAL_META_BY_ID)).toHaveLength(20);
-    expect(ALL_UPGRADE_CARDS).toHaveLength(40);
+    expect(ALL_UPGRADE_CARDS).toHaveLength(50);
 
     for (const card of ALL_UPGRADE_CARDS) {
       const meta = getCardVisualMeta(card.id)!;
@@ -6402,10 +6402,11 @@ describe('Audit (6eb7ff97) Q3 Sim, Balance, Copy & Bot-Loop Regression Suite', (
     expect(getCardVisualMeta('ballistics-guardrail-bankshot')!.detailSummary).toContain('裂口');
     expect(getCardVisualMeta('ballistics-guardrail-bankshot')!.detailSummary.length).toBeLessThanOrEqual(160);
 
-    // 3. #22 live conflict mirror with #24 (and zero staged 3A/3B IDs on live #22)
+    // 3. #22 live conflict mirrors with #24, #26, and #25 (all 30 expansion cards live in 50-card pool)
     const card22 = EXPANSION_CARD_BY_ID['chassis-redline-governor']!;
     expect(card22.draftPolicy.conflictsWithCardIds).toContain('chassis-furnace-overpressure');
-    expect(card22.draftPolicy.conflictsWithCardIds).not.toContain('chassis-cryo-inversion-core');
+    expect(card22.draftPolicy.conflictsWithCardIds).toContain('chassis-cryo-inversion-core');
+    expect(card22.draftPolicy.conflictsWithCardIds).toContain('chassis-slag-bleed-cooler');
 
     // 4. docs/CARDS.md sync & #06 typo fix
     const doc = readDoc();
@@ -6471,7 +6472,7 @@ describe('Audit (6eb7ff97) Q3 Sim, Balance, Copy & Bot-Loop Regression Suite', (
     // 4. [Item 3] docs/CARDS.md sync: #22 conflictsWithCardIds includes chassis-furnace-overpressure & #25 header says (25字)
     const doc = readDoc();
     const doc22 = doc.slice(doc.indexOf('#### #22 `chassis-redline-governor`'), doc.indexOf('#### #23'));
-    expect(doc22).toContain("conflictsWithCardIds: ['chassis-cold-bore-chamber', 'chassis-furnace-overpressure']");
+    expect(doc22).toContain("conflictsWithCardIds: ['chassis-cold-bore-chamber', 'chassis-furnace-overpressure', 'chassis-cryo-inversion-core', 'chassis-slag-bleed-cooler']");
     const doc25 = doc.slice(doc.indexOf('#### #25 `chassis-slag-bleed-cooler`'), doc.indexOf('#### #26'));
     expect(doc25).toContain('它改变什么（25字）');
   });

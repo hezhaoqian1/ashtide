@@ -1568,8 +1568,9 @@ describe('bossPresentation: Tide 5 Tidebringer presentation controller & pure he
       expect(bindDirectB.bar.phaseCalloutText).toBe('形态三 · 灼核碾线');
       expect(bindDirectB.bar.shatteredNotchRatio).toBe(0.3);
 
-      // After Boss B bound, Boss C's old staged shift was cleared and cannot leak onto a later bind
-      const bindLateC = ctrlDirect.update(
+      // [R90-D1] After Boss B binds and consumes ONLY its own slot, Boss C's staged shift survives
+      // for immediate takeover (and is cleared only on idle / kill-drain completion / reset()).
+      const bindTakeoverC = ctrlDirect.update(
         makeInput({
           tide: 15,
           tideTick: 302,
@@ -1585,11 +1586,35 @@ describe('bossPresentation: Tide 5 Tidebringer presentation controller & pure he
         BOSS_FIXED_DT_MS,
         fullA11y,
       );
-      expect(bindLateC.bar.justShiftedPhase).toBe(false);
-      expect(bindLateC.bar.formIndex).toBe(1);
-      expect(bindLateC.bar.phaseFlashAlpha).toBe(0);
-      expect(bindLateC.bar.phaseCalloutAlpha).toBe(0);
-      expect(bindLateC.bar.shatteredNotchRatio).toBeNull();
+      expect(bindTakeoverC.bar.justShiftedPhase).toBe(true);
+      expect(bindTakeoverC.bar.formIndex).toBe(2);
+      expect(bindTakeoverC.bar.phaseFlashAlpha).toBeCloseTo(PHASE_FLASH_MAX_ALPHA, 6);
+      expect(bindTakeoverC.bar.shatteredNotchRatio).toBe(0.66);
+
+      // Staging an unconsumed Boss (401) and calling reset() clears all pending slots with zero stale leak
+      ctrlDirect.onPhaseChange(1, 2, fullA11y, 'tidebringer-ashencrown', 401);
+      ctrlDirect.reset();
+      const bindAfterReset = ctrlDirect.update(
+        makeInput({
+          tide: 15,
+          tideTick: 303,
+          activeBoss: makeIronspineBoss({
+            id: 401,
+            name: '终烬执潮者',
+            tidebringerId: 'tidebringer-ashencrown',
+            hp: 1500,
+            maxHp: 1600,
+            formIndex: 1,
+          }),
+        }),
+        BOSS_FIXED_DT_MS,
+        fullA11y,
+      );
+      expect(bindAfterReset.bar.justShiftedPhase).toBe(false);
+      expect(bindAfterReset.bar.formIndex).toBe(1);
+      expect(bindAfterReset.bar.phaseFlashAlpha).toBe(0);
+      expect(bindAfterReset.bar.phaseCalloutAlpha).toBe(0);
+      expect(bindAfterReset.bar.shatteredNotchRatio).toBeNull();
     });
 
     it('[R47-C2-1] E2: keeps bar formIndex, formLabel, profile, lawTelegraph, and syncAccessibility consistent under lagging snapshots', () => {
@@ -1762,12 +1787,26 @@ describe('bossPresentation: Tide 5 Tidebringer presentation controller & pure he
         expect(bound.bar.formIndex).toBe(2);
         expect(bound.bar.phaseFlashAlpha).toBeCloseTo(PHASE_FLASH_MAX_ALPHA, 6);
 
-        // Pool array & all 4 slot references are reused in-place and cleared to null with zero leak
+        // [R90-D1] Pool array & all 4 slot references are reused in-place; ONLY the matched slot clears all fields
+        // while the remaining concurrent incoming Boss slots survive for subsequent takeover.
         expect(internals.pendingIncomingShifts).toBe(poolArrayRef);
         for (let i = 0; i < 4; i += 1) {
           expect(internals.pendingIncomingShifts[i]).toBe(slotRefs[i]);
-          expect(internals.pendingIncomingShifts[i]?.bossId).toBeNull();
+          if (i === slotIndex) {
+            expect(internals.pendingIncomingShifts[i]?.bossId).toBeNull();
+            expect(internals.pendingIncomingShifts[i]?.fromForm).toBe(1);
+            expect(internals.pendingIncomingShifts[i]?.toForm).toBe(1);
+            expect(internals.pendingIncomingShifts[i]?.tidebringerId).toBeUndefined();
+          } else {
+            expect(internals.pendingIncomingShifts[i]?.bossId).toBe(baseId + i);
+          }
         }
+        ctrl.reset();
+        ctrl.update(
+          makeInput({ tide: 10, tideTick: 100, activeBoss: makeIronspineBoss({ id: 1, formIndex: 1 }) }),
+          BOSS_FIXED_DT_MS,
+          fullA11y,
+        );
       }
 
       // Extreme 5-Boss concurrent staging: slots 0..3 filled by 201..204, 5th Boss (205) wraps cursor to overwrite slot 0
@@ -1921,6 +1960,154 @@ describe('bossPresentation: Tide 5 Tidebringer presentation controller & pure he
       );
       expect(lateBind.bar.justShiftedPhase).toBe(false);
       expect(lateBind.bar.phaseFlashAlpha).toBe(0);
+    });
+
+    it('[R90-D1 · E5] preserves concurrent Boss B & C staged incoming shifts while Boss A stays alive and consumes ONLY the bound slot on takeover', () => {
+      const fullA11y = { flashEnabled: true, flashIntensity: 1 } as const;
+      const ctrl = new BossPresentationController();
+      const bossA = makeIronspineBoss({ id: 101, hp: 700, maxHp: 780, formIndex: 1 });
+      const bossB = makeIronspineBoss({
+        id: 102,
+        name: '灰幕铸潮者',
+        tidebringerId: 'tidebringer-veilcaster',
+        hp: 700,
+        maxHp: 1140,
+        formIndex: 2,
+      });
+      const bossC = makeIronspineBoss({
+        id: 103,
+        name: '蚀壁冲潮者',
+        tidebringerId: 'tidebringer-breachfang',
+        hp: 800,
+        maxHp: 1500,
+        formIndex: 3,
+      });
+
+      // Frame 1: bind Boss A
+      ctrl.update(makeInput({ tide: 15, tideTick: 300, activeBoss: bossA }), BOSS_FIXED_DT_MS, fullA11y);
+
+      // Concurrent Boss B & Boss C both stage incoming phase shifts while Boss A is alive
+      ctrl.onPhaseChange(1, 2, fullA11y, 'tidebringer-veilcaster', bossB.id);
+      ctrl.onPhaseChange(2, 3, fullA11y, 'tidebringer-breachfang', bossC.id);
+
+      // Frames 2..4: Boss A stays alive (isNewBoss === false) — MUST NOT wipe Boss B or Boss C staged slots
+      for (let t = 301; t <= 303; t += 1) {
+        const aliveA = ctrl.update(
+          makeInput({
+            tide: 15,
+            tideTick: t,
+            activeBoss: makeIronspineBoss({ id: 101, hp: 650 - (t - 301) * 40, maxHp: 780, formIndex: 1 }),
+          }),
+          BOSS_FIXED_DT_MS,
+          fullA11y,
+        );
+        expect(aliveA.bar.formIndex).toBe(1);
+        expect(aliveA.bar.justShiftedPhase).toBe(false);
+        expect(aliveA.bar.phaseFlashAlpha).toBe(0);
+      }
+
+      // Frame 5: Boss A exits and Boss B takes over (isNewBoss === true) -> Boss B fires its staged Form 2 reaction
+      const bindB = ctrl.update(
+        makeInput({ tide: 15, tideTick: 304, activeBoss: bossB }),
+        BOSS_FIXED_DT_MS,
+        fullA11y,
+      );
+      expect(bindB.bar.justShiftedPhase).toBe(true);
+      expect(bindB.bar.formIndex).toBe(2);
+      expect(bindB.bar.phaseCalloutText).toBe('形态二 · 交叉火力');
+      expect(bindB.bar.phaseFlashAlpha).toBeCloseTo(PHASE_FLASH_MAX_ALPHA, 6);
+
+      // Frame 6: Boss B stays alive one more tick -> MUST NOT wipe Boss C's staged slot
+      ctrl.update(makeInput({ tide: 15, tideTick: 305, activeBoss: bossB }), BOSS_FIXED_DT_MS, fullA11y);
+
+      // Frame 7: Boss B exits and Boss C takes over -> Boss C STILL fires its staged Form 3 reaction
+      const bindC = ctrl.update(
+        makeInput({ tide: 15, tideTick: 306, activeBoss: bossC }),
+        BOSS_FIXED_DT_MS,
+        fullA11y,
+      );
+      expect(bindC.bar.justShiftedPhase).toBe(true);
+      expect(bindC.bar.formIndex).toBe(3);
+      expect(bindC.bar.phaseCalloutText).toBe('形态三 · 终段碾壁');
+      expect(bindC.bar.phaseFlashAlpha).toBeCloseTo(PHASE_FLASH_MAX_ALPHA, 6);
+
+      // Oldest-first eviction after per-slot consumption:
+      // Stage [202, 203, 204, 205] -> consume 202 (slot 0) -> stage 206 (fills slot 0) -> stage 207 (pool full):
+      // MUST evict oldest (203), NEVER the freshly staged 206!
+      const ctrlEvict = new BossPresentationController();
+      ctrlEvict.update(
+        makeInput({ tide: 15, tideTick: 400, activeBoss: makeIronspineBoss({ id: 201, formIndex: 1 }) }),
+        BOSS_FIXED_DT_MS,
+        fullA11y,
+      );
+      ctrlEvict.onPhaseChange(1, 2, fullA11y, 'tidebringer-ironspine', 202);
+      ctrlEvict.onPhaseChange(1, 2, fullA11y, 'tidebringer-veilcaster', 203);
+      ctrlEvict.onPhaseChange(1, 2, fullA11y, 'tidebringer-breachfang', 204);
+      ctrlEvict.onPhaseChange(1, 2, fullA11y, 'tidebringer-ashencrown', 205);
+
+      // Consume slot 0 (Boss 202)
+      const bind202 = ctrlEvict.update(
+        makeInput({ tide: 15, tideTick: 401, activeBoss: makeIronspineBoss({ id: 202, formIndex: 2 }) }),
+        BOSS_FIXED_DT_MS,
+        fullA11y,
+      );
+      expect(bind202.bar.justShiftedPhase).toBe(true);
+
+      // Stage Boss 206 (refills freed slot 0), then stage Boss 207 (triggers overflow eviction)
+      ctrlEvict.onPhaseChange(1, 2, fullA11y, 'tidebringer-veilcaster', 206);
+      ctrlEvict.onPhaseChange(2, 3, fullA11y, 'tidebringer-breachfang', 207);
+
+      // Both 206 (freshly staged) and 207 (overflow) MUST survive while oldest 203 was evicted
+      const bind206 = ctrlEvict.update(
+        makeInput({
+          tide: 15,
+          tideTick: 402,
+          activeBoss: makeIronspineBoss({
+            id: 206,
+            name: '灰幕铸潮者',
+            tidebringerId: 'tidebringer-veilcaster',
+            formIndex: 2,
+          }),
+        }),
+        BOSS_FIXED_DT_MS,
+        fullA11y,
+      );
+      expect(bind206.bar.justShiftedPhase).toBe(true);
+      expect(bind206.bar.phaseCalloutText).toBe('形态二 · 交叉火力');
+
+      const bind207 = ctrlEvict.update(
+        makeInput({
+          tide: 15,
+          tideTick: 403,
+          activeBoss: makeIronspineBoss({
+            id: 207,
+            name: '蚀壁冲潮者',
+            tidebringerId: 'tidebringer-breachfang',
+            formIndex: 3,
+          }),
+        }),
+        BOSS_FIXED_DT_MS,
+        fullA11y,
+      );
+      expect(bind207.bar.justShiftedPhase).toBe(true);
+      expect(bind207.bar.phaseCalloutText).toBe('形态三 · 终段碾壁');
+
+      // Evicted oldest Boss 203 does not fire a stale shift
+      const bind203 = ctrlEvict.update(
+        makeInput({
+          tide: 15,
+          tideTick: 404,
+          activeBoss: makeIronspineBoss({
+            id: 203,
+            name: '灰幕铸潮者',
+            tidebringerId: 'tidebringer-veilcaster',
+            formIndex: 2,
+          }),
+        }),
+        BOSS_FIXED_DT_MS,
+        fullA11y,
+      );
+      expect(bind203.bar.justShiftedPhase).toBe(false);
     });
   });
 

@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   ALL_UPGRADE_CARDS,
-  BATCH3A_EXPANSION_CARDS,
   type AnyUpgradeCardDef,
 } from '../src/data/cardsExpansion.ts';
 import { TURRET_BY_ID } from '../src/data/turrets.ts';
@@ -241,10 +240,7 @@ vi.mock('phaser', () => ({
 
 import { AshtideScene } from '../src/game/AshtideScene.ts';
 
-const FULL_POOL_WITH_3A: readonly AnyUpgradeCardDef[] = [
-  ...ALL_UPGRADE_CARDS,
-  ...BATCH3A_EXPANSION_CARDS,
-];
+const FULL_POOL_WITH_3A: readonly AnyUpgradeCardDef[] = ALL_UPGRADE_CARDS;
 
 const emptyTideProvider = (tide: number): TideConfig => ({
   tide,

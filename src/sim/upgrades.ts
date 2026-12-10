@@ -325,10 +325,16 @@ export function resolveRegisteredCardPool(
       if (typeof id !== 'string' || id.length === 0 || seen.has(id)) {
         continue;
       }
-      if (!Object.prototype.hasOwnProperty.call(ALL_CARD_BY_ID, id)) {
-        continue;
-      }
-      const def = ALL_CARD_BY_ID[id];
+      const def =
+        (Object.prototype.hasOwnProperty.call(ALL_CARD_BY_ID, id)
+          ? ALL_CARD_BY_ID[id]
+          : undefined) ??
+        (Object.prototype.hasOwnProperty.call(BATCH3A_CARD_BY_ID, id)
+          ? BATCH3A_CARD_BY_ID[id]
+          : undefined) ??
+        (Object.prototype.hasOwnProperty.call(BATCH3B_CARD_BY_ID, id)
+          ? BATCH3B_CARD_BY_ID[id]
+          : undefined);
       if (def !== undefined) {
         seen.add(id);
         reconstructed.push(def);
@@ -590,7 +596,11 @@ export function countEligibleUpgrades(
 }
 
 function isExpansionCardId(cardId: string): boolean {
-  return Object.prototype.hasOwnProperty.call(EXPANSION_CARD_BY_ID, cardId);
+  return (
+    Object.prototype.hasOwnProperty.call(EXPANSION_CARD_BY_ID, cardId) ||
+    Object.prototype.hasOwnProperty.call(BATCH3A_CARD_BY_ID, cardId) ||
+    Object.prototype.hasOwnProperty.call(BATCH3B_CARD_BY_ID, cardId)
+  );
 }
 
 function poolHasExpansionCards(pool: readonly AnyUpgradeCardDef[]): boolean {

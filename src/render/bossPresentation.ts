@@ -113,6 +113,7 @@ interface MutablePendingIncomingShift {
   fromForm: BossFormIndex;
   toForm: BossFormIndex;
   tidebringerId: string | undefined;
+  seq: number;
 }
 
 export type BossFormIndex = 1 | 2 | 3;
@@ -1198,7 +1199,7 @@ export class BossPresentationController {
   private explicitShiftLatch = false;
   private awaitingSnapshotPhaseForm: BossFormIndex | null = null;
   private readonly pendingIncomingShifts: readonly MutablePendingIncomingShift[];
-  private pendingIncomingShiftCursor = 0;
+  private pendingIncomingShiftSeq = 0;
 
   private lastFlashEnabled = true;
   private lastFlashIntensity = 1;
@@ -1216,6 +1217,7 @@ export class BossPresentationController {
         fromForm: 1,
         toForm: 1,
         tidebringerId: undefined,
+        seq: 0,
       });
     }
     this.pendingIncomingShifts = pendingIncomingShifts;
@@ -1404,8 +1406,9 @@ export class BossPresentationController {
       slot.fromForm = 1;
       slot.toForm = 1;
       slot.tidebringerId = undefined;
+      slot.seq = 0;
     }
-    this.pendingIncomingShiftCursor = 0;
+    this.pendingIncomingShiftSeq = 0;
   }
 
   /**
@@ -1428,10 +1431,11 @@ export class BossPresentationController {
     const scopedBossId = typeof bossId === 'number' && Number.isFinite(bossId) ? bossId : null;
     const isDistinctIncomingBoss = scopedBossId !== null && scopedBossId !== this.trackedBossId;
     if (isDistinctIncomingBoss) {
-      // [R45-P1-3 / R47-C2-1] Stage distinct incoming Boss shifts in a fixed 4-slot zero-GC pool
-      // without mutating live tracked-Boss bar/VFX or kill-drain state, and without same-tick overwrites.
+      // [R45-P1-3 / R47-C2-1 / R90-D1] Stage distinct incoming Boss shifts in a fixed 4-slot zero-GC pool
+      // with monotonic oldest-first eviction (surviving arbitrary per-slot consumption without cursor drift).
       let matchedSlot: MutablePendingIncomingShift | null = null;
       let freeSlot: MutablePendingIncomingShift | null = null;
+      let oldestSlot: MutablePendingIncomingShift | null = null;
       for (let i = 0; i < MAX_PENDING_INCOMING_SHIFTS; i += 1) {
         const slot = this.pendingIncomingShifts[i];
         if (slot === undefined) {
@@ -1444,6 +1448,9 @@ export class BossPresentationController {
         if (freeSlot === null && slot.bossId === null) {
           freeSlot = slot;
         }
+        if (slot.bossId !== null && (oldestSlot === null || slot.seq < oldestSlot.seq)) {
+          oldestSlot = slot;
+        }
       }
 
       if (matchedSlot !== null) {
@@ -1454,20 +1461,19 @@ export class BossPresentationController {
         if (tidebringerId !== undefined) {
           matchedSlot.tidebringerId = tidebringerId;
         }
+        this.pendingIncomingShiftSeq += 1;
+        matchedSlot.seq = this.pendingIncomingShiftSeq;
         return this.barState;
       }
 
-      let targetSlot = freeSlot;
-      if (targetSlot === null) {
-        targetSlot = this.pendingIncomingShifts[this.pendingIncomingShiftCursor] ?? null;
-        this.pendingIncomingShiftCursor =
-          (this.pendingIncomingShiftCursor + 1) % MAX_PENDING_INCOMING_SHIFTS;
-      }
+      const targetSlot = freeSlot ?? oldestSlot;
       if (targetSlot !== null) {
+        this.pendingIncomingShiftSeq += 1;
         targetSlot.bossId = scopedBossId;
         targetSlot.fromForm = normalizedFrom;
         targetSlot.toForm = normalizedTo;
         targetSlot.tidebringerId = tidebringerId;
+        targetSlot.seq = this.pendingIncomingShiftSeq;
       }
       return this.barState;
     }
@@ -1894,10 +1900,15 @@ export class BossPresentationController {
             pendingFrom = slot.fromForm;
             pendingTo = slot.toForm;
             pendingTbId = slot.tidebringerId;
+            // [R90-D1] Consume ONLY the matched slot so concurrent Boss #3's staged shift survives
+            slot.bossId = null;
+            slot.fromForm = 1;
+            slot.toForm = 1;
+            slot.tidebringerId = undefined;
+            slot.seq = 0;
             break;
           }
         }
-        this.clearPendingIncomingShift();
 
         this.trackedBossId = activeBoss.id;
         this.hadAliveBoss = true;
@@ -1934,7 +1945,7 @@ export class BossPresentationController {
           this.shatteredNotchRemainingMs = 0;
         }
       } else {
-        this.clearPendingIncomingShift();
+        // [R90-D1] Keep pendingIncomingShifts intact while tracked Boss A stays alive so concurrent Boss B's staged shift survives until takeover
         consumeExplicitShift = this.explicitShiftLatch;
         this.explicitShiftLatch = false;
         bar.justShiftedPhase = consumeExplicitShift;

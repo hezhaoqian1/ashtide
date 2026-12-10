@@ -604,6 +604,9 @@ interface SceneInternals {
   ) => void;
   managedTexts: RecTextInstance[];
   hpLabel: RecTextInstance;
+  bossLawBadgeLabel: RecTextInstance;
+  updateVisualEffects: (dtMs: number, rawDtMs: number, simTicksRan: number) => void;
+  drawBossHudAndWarning: (g: RecGfxInstance) => void;
   onboardingHintLabel: RecTextInstance;
   armoryOpen: boolean;
   pointerDownLeft: boolean;
@@ -1053,13 +1056,24 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
         (sim.turret.spec.burnDurationSec ?? 0) > 0 ||
         sim.expansionMods?.hasEmberDetonator === true ||
         sim.expansionMods?.hasSlagMineStake === true;
+      const cardRequiresStatus = (c: (typeof ALL_IMPLEMENTED_UPGRADE_CARDS)[number]): boolean =>
+        'requiresStatusSource' in c.draftPolicy && c.draftPolicy.requiresStatusSource === true;
+      const simHasStatusSource = (sim: SimState): boolean =>
+        simHasBurnSource(sim) ||
+        sim.cardMods.snareDurationSec > 0 ||
+        sim.expansionMods?.hasQuenchDischarge === true ||
+        sim.expansionMods?.hasSlagBleedCooler === true ||
+        sim.expansionMods?.hasSkewerRupture === true ||
+        sim.expansionMods?.hasArcConductor === true ||
+        sim.expansionMods?.hasShredResonance === true;
 
       allInt.sim.tide = DEFAULT_MAX_TIDES - 1;
       const allRolled = rollUpgradeChoices(allInt.sim, ALL_IMPLEMENTED_UPGRADE_CARDS.length + 5);
       const expectedAllForAshrain = ALL_IMPLEMENTED_UPGRADE_CARDS.filter(
         (c) =>
           !(c.draftPolicy.excludedTurrets ?? []).includes('ashrain') &&
-          (!cardRequiresBurn(c) || simHasBurnSource(allInt.sim)),
+          (!cardRequiresBurn(c) || simHasBurnSource(allInt.sim)) &&
+          (!cardRequiresStatus(c) || simHasStatusSource(allInt.sim)),
       );
       expect(allRolled.length).toBe(expectedAllForAshrain.length);
       const allRolledIds = new Set(allRolled.map((c) => c.id));
@@ -1095,13 +1109,14 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
         (c) =>
           !(c.draftPolicy.excludedTurrets ?? []).includes('ashlance') &&
           (!cardRequiresBurn(c) || simHasBurnSource(expInt.sim) || expPoolIds.has(c.id)) &&
+          (!cardRequiresStatus(c) || simHasStatusSource(expInt.sim) || expPoolIds.has(c.id)) &&
           (appliedExpSet.has(c.id) ||
             ((c.draftPolicy.exclusiveGroup === undefined ||
               !appliedExclusiveGroups.has(c.draftPolicy.exclusiveGroup)) &&
               !appliedConflictIds.has(c.id) &&
               !(c.draftPolicy.conflictsWithCardIds ?? []).some((cid) => appliedExpSet.has(cid)))),
       );
-      expect(EXPANSION_UPGRADE_CARDS.length).toBe(20);
+      expect(EXPANSION_UPGRADE_CARDS.length).toBe(30);
       expect(Object.keys(TURRET_BY_ID).length).toBeGreaterThanOrEqual(6);
       expect(expPoolIds.size).toBe(expectedExpForAshlance.length);
       for (const id of expPoolIds) {
@@ -1125,7 +1140,8 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
         expectedNormalPool.filter(
           (c) =>
             !(c.draftPolicy.excludedTurrets ?? []).includes('ashrain') &&
-            (!cardRequiresBurn(c) || simHasBurnSource(normalInt.sim)),
+            (!cardRequiresBurn(c) || simHasBurnSource(normalInt.sim)) &&
+            (!cardRequiresStatus(c) || simHasStatusSource(normalInt.sim)),
         ).length,
       );
       const normalRolled = rollUpgradeChoices(normalInt.sim, ALL_IMPLEMENTED_UPGRADE_CARDS.length);
@@ -1133,7 +1149,8 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       for (const expCard of EXPANSION_IMPLEMENTED_CARDS) {
         const excludedOnAshrain =
           (expCard.draftPolicy.excludedTurrets ?? []).includes('ashrain') ||
-          (cardRequiresBurn(expCard) && !simHasBurnSource(normalInt.sim));
+          (cardRequiresBurn(expCard) && !simHasBurnSource(normalInt.sim)) ||
+          (cardRequiresStatus(expCard) && !simHasStatusSource(normalInt.sim));
         expect(normalRolledIds.has(expCard.id)).toBe(!excludedOnAshrain);
       }
       // Applying #36 unlocks #37 on ashrain immediately!
@@ -1183,6 +1200,7 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
         (c) =>
           !(c.draftPolicy.excludedTurrets ?? []).includes('tidereel') &&
           (!cardRequiresBurn(c) || simHasBurnSource(bareDevInt.sim) || bareDevUnion.has(c.id)) &&
+          (!cardRequiresStatus(c) || simHasStatusSource(bareDevInt.sim) || bareDevUnion.has(c.id)) &&
           (bareDevUnion.has(c.id) ||
             ((!c.draftPolicy.exclusiveGroup || !appliedExclGroups.has(c.draftPolicy.exclusiveGroup)) &&
               !conflictsWithApplied(c))),
@@ -1674,7 +1692,7 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       // every card face renders <= 2 lines at crisp 14px (3-choice) / 13px (4-choice) with ZERO coordinates or internal formulas
       const forbiddenDevCopyRe =
         /\(\s*\d+\s*,\s*\d+\s*\)|x\s*[∈=]|y\s*[∈=]|单位|路宽|路距|距内|距近邻|距击退|距震爆|max\(|min\(|√|1\/0\.5\/0\.25|\bO\(/i;
-      expect(ALL_IMPLEMENTED_UPGRADE_CARDS.length).toBe(40);
+      expect(ALL_IMPLEMENTED_UPGRADE_CARDS.length).toBe(50);
       for (const card of ALL_IMPLEMENTED_UPGRADE_CARDS) {
         const meta = getCardVisualMeta(card.id);
         expect(meta, `${card.id} must have CardVisualMeta`).toBeDefined();
@@ -5921,6 +5939,75 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       s.worldGfx.resetStats(); s.renderWorld(1); expectZeroSlowPath(s.worldGfx);
       expect(s.cinderletMineOptScratch.flashEnabled).toBe(true);
       expect(s.cinderletMineOptScratch.flashIntensity).toBeGreaterThan(0);
+      scene.events.emit('shutdown');
+    });
+
+    it('[Q10D-R2 · P1/P2] mirrors #26 cryo-inverted T20 Law 3 HUD badge (<=35% active, 60% inactive) & caps scene fire-rate HUD/reticle <=2.5x under #26+#03+#53', () => {
+      const scene = mountScene('?cards=expansion&turret=ashlance');
+      const s = asInternals(scene);
+      const fullPool50 = [
+        ...ALL_IMPLEMENTED_UPGRADE_CARDS,
+        ...Object.values(BATCH3A_CARD_BY_ID),
+        ...Object.values(BATCH3B_CARD_BY_ID),
+      ];
+      s.sim.tide = 20;
+      s.sim.phase = 'combat';
+      s.sim.tideState.totalToSpawn = 999;
+      s.sim.tideState.pendingSpawns = keepAliveSpawn();
+      expect(applyUpgradeCard(s.sim, 'chassis-cryo-inversion-core', fullPool50)).toBe(true);
+      expect(applyUpgradeCard(s.sim, 'survival-redline-adrenaline', fullPool50)).toBe(true);
+      expect(applyUpgradeCard(s.sim, 'survival-emergency-bulkhead', fullPool50)).toBe(true);
+
+      // 1. T20 Ashencrown P3 Law 3 HUD badge under #26: active at <=35% (25%), inactive at 60%
+      s.sim.ashers = [
+        makeTestAsher({
+          id: 9920,
+          kind: 'tidebringer-ashencrown',
+          name: '终烬执潮者',
+          tidebringerId: 'tidebringer-ashencrown',
+          isBoss: true,
+          entranceComplete: true,
+          formIndex: 3,
+          x: 270,
+          y: 360,
+          radius: 44,
+          hp: 3000,
+          maxHp: 5000,
+        }),
+      ];
+      s.sim.turret.overheated = false;
+      s.sim.turret.heat = 25;
+      s.updateVisualEffects(16, 16, 0);
+      s.hudGfx.clear();
+      s.drawBossHudAndWarning(s.hudGfx);
+      expect(s.bossLawBadgeLabel.visible).toBe(true);
+      expect(s.bossLawBadgeLabel.text).toContain('[+50% 生效]');
+
+      s.sim.turret.heat = 60;
+      s.updateVisualEffects(16, 16, 0);
+      s.hudGfx.clear();
+      s.drawBossHudAndWarning(s.hudGfx);
+      expect(s.bossLawBadgeLabel.text).toContain('[未触发]');
+
+      // 2. Scene fire-rate parity under #26 + #03 + #53 at 1 HP + invuln + heat=20: MUST cap <= 2.5x (not 2.75x)
+      s.sim.hp = 1;
+      s.sim.expansionMods!.bulkheadInvulnTicksLeft = 120;
+      s.sim.turret.heat = 20;
+      s.sim.turret.throttleTier = 1;
+      const baseFr = TURRET_BY_ID.ashlance.stats.fireRate;
+      const expectedCappedInterval = 1 / (baseFr * 2.5);
+      const reticle = s.sampleReticleChamberMetrics();
+      expect(reticle.shotIntervalSec).toBeCloseTo(expectedCappedInterval, 5);
+      // computeEffectiveNetHeatPerSec must use capped 2.5x fire rate (not uncapped 2.75x)
+      const netHeat = s.computeEffectiveNetHeatPerSec();
+      const expectedShotRate = baseFr * 2.5;
+      const missingTenPct = ((s.sim.maxHp - 1) / s.sim.maxHp) * 10;
+      const expectedHeatPerShot =
+        s.sim.turret.spec.heatPerShot * (1 + missingTenPct * s.sim.cardMods.missingHpHeatPer10Pct);
+      const expectedNet = expectedShotRate * expectedHeatPerShot - s.sim.turret.spec.coolRate;
+      const uncapped275Net = baseFr * 2.75 * expectedHeatPerShot - s.sim.turret.spec.coolRate;
+      expect(netHeat).toBeCloseTo(expectedNet, 2);
+      expect(netHeat).toBeLessThan(uncapped275Net - 10);
       scene.events.emit('shutdown');
     });
   });
