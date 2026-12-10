@@ -10830,6 +10830,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       );
       assertSingleLineDeficitNotice(s, 'card slot 0 冷膛首弹 at 20 Ash');
 
+      advanceMs(scene, 340, 50); // clear 340ms anti-strobe refractory while card0 locked rim is still active
       const card3Rect = s.getArmoryCardSlotRect(3);
       emitTouchTap(s, 103, card3Rect.x + card3Rect.w * 0.5, card3Rect.y + card3Rect.h * 0.5);
       expect(lockedClickSpy).toHaveBeenCalledTimes(3);
@@ -10847,6 +10848,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
 
       // --- Part 3: Clean lifecycle clears (unlock, openTurretShowcase, openArmory, closeArmory, startNewRun, shutdown) ---
       // 3a. Successful bonus unlock clears armoryLockedPulse cleanly and triggers armoryUnlockPulse
+      advanceMs(scene, 340, 50); // clear 340ms refractory while card3 locked rim is still active (20ms left)
       const bonus0Rect = s.getArmoryBonusSlotRect(0); // 壁垒补强 cost 20 -> affordable!
       emitTouchTap(s, 104, bonus0Rect.x + bonus0Rect.w * 0.5, bonus0Rect.y + bonus0Rect.h * 0.5);
       expect(scene.getMetaStore().getState().bonusLevels.hull_reinforce).toBe(1);
@@ -10855,6 +10857,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       expect(s.armoryUnlockPulseMs).toBe(420);
 
       // 3b. At 0 Ash (affordableCount === 0), unaffordable Bonus omits '可先强化'
+      advanceMs(scene, 340, 50);
       emitTouchTap(s, 105, bonus1Rect.x + bonus1Rect.w * 0.5, bonus1Rect.y + bonus1Rect.h * 0.5);
       expect(lockedClickSpy).toHaveBeenCalledTimes(4);
       expect(s.armoryLockedPulseMs).toBe(360);
@@ -10873,7 +10876,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       expect(s.armoryLockedPulseMs).toBe(0);
       expect(s.armoryLockedPulseRect).toBeNull();
       s.closeTurretShowcase();
-      advanceMs(scene, 200, 50);
+      advanceMs(scene, 350, 50);
 
       // 3d. openArmory clears armoryLockedPulse
       emitTouchTap(s, 106, bonus1Rect.x + bonus1Rect.w * 0.5, bonus1Rect.y + bonus1Rect.h * 0.5);
@@ -10883,6 +10886,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       expect(s.armoryLockedPulseRect).toBeNull();
 
       // 3e. closeArmoryResumeRun clears armoryLockedPulse
+      advanceMs(scene, 350, 50);
       emitTouchTap(s, 107, bonus1Rect.x + bonus1Rect.w * 0.5, bonus1Rect.y + bonus1Rect.h * 0.5);
       expect(s.armoryLockedPulseMs).toBe(360);
       s.closeArmoryResumeRun(false);
@@ -10890,6 +10894,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       expect(s.armoryLockedPulseRect).toBeNull();
 
       // 3f. closeArmoryAndLaunch clears armoryLockedPulse
+      advanceMs(scene, 350, 50);
       s.openArmory(0);
       emitTouchTap(s, 108, bonus1Rect.x + bonus1Rect.w * 0.5, bonus1Rect.y + bonus1Rect.h * 0.5);
       expect(s.armoryLockedPulseMs).toBe(360);
@@ -10898,6 +10903,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       expect(s.armoryLockedPulseRect).toBeNull();
 
       // 3g. startNewRun clears armoryLockedPulse
+      advanceMs(scene, 350, 50);
       s.openArmory(0);
       emitTouchTap(s, 109, bonus1Rect.x + bonus1Rect.w * 0.5, bonus1Rect.y + bonus1Rect.h * 0.5);
       expect(s.armoryLockedPulseMs).toBe(360);
@@ -10914,6 +10920,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       s.openArmory(0);
       const expectedCardCosts = [65, 75, 85, 95] as const;
       for (let i = 0; i < 4; i += 1) {
+        advanceMs(scene, 350, 50);
         const r = s.getArmoryCardSlotRect(i);
         emitTouchTap(s, 110 + i, r.x + r.w * 0.5, r.y + r.h * 0.5);
         s.renderOverlays();
@@ -10962,6 +10969,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
         onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
       });
       for (let i = 0; i < 4; i += 1) {
+        advanceMs(scene, 350, 50);
         const r = s.getArmoryBonusSlotRect(i);
         emitTouchTap(s, 130 + i, r.x + r.w * 0.5, r.y + r.h * 0.5);
         s.renderOverlays();
@@ -11002,6 +11010,7 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
         expect(ds.armoryNoticeLabel.text).toBe(
           '灰烬不足（还差 2 / 需 22）：升级 膛线定标 · 可先强化 2 项金框',
         );
+        advanceMs(deskScene, 340, 50);
         const dc3 = ds.getArmoryCardSlotRect(3);
         leftClick(ds, dc3.x + dc3.w * 0.5, dc3.y + dc3.h * 0.5);
         ds.renderOverlays();
@@ -12232,7 +12241,8 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       s.handleArmoryClick(launchCx, launchCy, false);
       expect(s.showcaseLockedPulseMs).toBe(360);
 
-      // Touch swipe left (dx < 0) -> +1 next turret & right chevron + NEXT button cyan highlight
+      // Touch swipe left (dx < 0) after 340ms cross-channel refractory (locked pulse still active at 20ms) -> clears locked pulse & arms +1 cyan highlight
+      advanceMs(scene, 340, 50);
       fakeNowMs += 50;
       s.input.emit('pointerdown', {
         id: 71, x: 380, y: swipeBandY, button: 0, wasTouch: true, isDown: true,
@@ -13156,6 +13166,1495 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       perfSpy.mockRestore();
       win.location.search = prevSearch;
       win.localStorage = prevStorage;
+    }
+  });
+
+  it('65. [Wave-29B R16-B-1] openTurretShowcase preview clears active Armory unlock pulse so Showcase never freezes & replays a stale glow on close, while unlock mode preserves the D8a celebration pulse', () => {
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+    };
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+
+    type R16PulseSceneAccess = SceneTestAccess & {
+      getArmoryBonusSlotRect: (index: number) => {
+        readonly x: number;
+        readonly y: number;
+        readonly w: number;
+        readonly h: number;
+      };
+      getArmoryTurretSlotRect: (index: number) => {
+        readonly x: number;
+        readonly y: number;
+        readonly w: number;
+        readonly h: number;
+      };
+      closeTurretShowcase: () => void;
+      renderOverlays: () => void;
+      lastArmoryOverlayPulseFrame: number;
+      lastArmoryOverlayPulseRect: {
+        readonly x: number;
+        readonly y: number;
+        readonly w: number;
+        readonly h: number;
+      } | null;
+    };
+
+    try {
+      win.location.search = '';
+      win.localStorage = createMemoryStorage();
+
+      const scene = new AshtideScene();
+      // 250 Ash covers bonus0 lv1 (20), ridgebreaker (80), and mawbore (120)
+      scene.getMetaStore().resetForTesting({
+        ash: 250,
+        totalAshEarned: 250,
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      scene.create();
+      const s = scene as unknown as R16PulseSceneAccess;
+
+      try {
+        // 1. Armory bonus upgrade arms 420ms unlock pulse -> entering Preview Showcase via ARMORY_PREVIEW_BTN MUST clear it
+        s.openArmory(0);
+        const bonus0Rect = s.getArmoryBonusSlotRect(0);
+        s.handleArmoryClick(
+          bonus0Rect.x + bonus0Rect.w * 0.5,
+          bonus0Rect.y + bonus0Rect.h * 0.5,
+          true,
+        );
+        expect(s.armoryUnlockPulseMs).toBe(420);
+        expect(s.armoryUnlockPulseRect).not.toBeNull();
+
+        // Advance 100ms in Armory so pulse is actively mid-flight (320ms remaining)
+        advanceMs(scene, 100, 50);
+        expect(s.armoryUnlockPulseMs).toBe(320);
+        expect(s.armoryUnlockPulseRect).not.toBeNull();
+
+        // Click ARMORY_PREVIEW_BTN -> openTurretShowcase(..., 'preview') MUST clear armoryUnlockPulseMs & Rect immediately
+        s.handleArmoryClick(
+          ARMORY_PREVIEW_BTN.x + ARMORY_PREVIEW_BTN.w * 0.5,
+          ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h * 0.5,
+          true,
+        );
+        expect(scene.getTurretShowcaseState().open).toBe(true);
+        expect(scene.getTurretShowcaseState().mode).toBe('preview');
+        expect(s.armoryUnlockPulseMs).toBe(0);
+        expect(s.armoryUnlockPulseRect).toBeNull();
+
+        // Spend 600ms inside Preview Showcase & close back to Armory -> zero stale glow replay, 0 idle redraws, 0 earcut/strokePath
+        advanceMs(scene, 600, 50);
+        s.closeTurretShowcase();
+        expect(scene.getTurretShowcaseState().open).toBe(false);
+        expect(s.armoryOpen).toBe(true);
+        expect(s.armoryUnlockPulseMs).toBe(0);
+        expect(s.armoryUnlockPulseRect).toBeNull();
+        s.renderOverlays();
+        expect(s.lastArmoryOverlayPulseFrame).toBe(0);
+        expect(s.lastArmoryOverlayPulseRect).toBeNull();
+        const idleClears = s.overlayGfx.clearCalls;
+        advanceMs(scene, 340, 50);
+        expect(s.overlayGfx.clearCalls).toBe(idleClears);
+        expect(s.overlayGfx.fillRoundedRectCalls).toBe(0);
+        expect(s.overlayGfx.fillPathCalls).toBe(0);
+        expect(s.overlayGfx.strokePathCalls).toBe(0);
+
+        // 2. Unaffordable locked turret click enters Preview Showcase -> also clears active Armory unlock pulse
+        scene.getMetaStore().resetForTesting({
+          ash: 30,
+          totalAshEarned: 30,
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        s.handleArmoryClick(
+          bonus0Rect.x + bonus0Rect.w * 0.5,
+          bonus0Rect.y + bonus0Rect.h * 0.5,
+          true,
+        );
+        expect(s.armoryUnlockPulseMs).toBe(420);
+        expect(s.armoryUnlockPulseRect).not.toBeNull();
+
+        const turret1Rect = s.getArmoryTurretSlotRect(1); // ridgebreaker cost 80 > remaining 10 Ash
+        s.handleArmoryClick(
+          turret1Rect.x + turret1Rect.w * 0.5,
+          turret1Rect.y + turret1Rect.h * 0.5,
+          true,
+        );
+        expect(scene.getTurretShowcaseState().open).toBe(true);
+        expect(scene.getTurretShowcaseState().mode).toBe('preview');
+        expect(s.armoryUnlockPulseMs).toBe(0);
+        expect(s.armoryUnlockPulseRect).toBeNull();
+        s.closeTurretShowcase();
+        advanceMs(scene, 340, 50); // clear close input lock & 340ms unlock pulse refractory window
+
+        // 3. Regression guard: Unlock Showcase ('unlock' mode) MUST preserve the freshly armed 420ms D8a unlock pulse
+        //    both from Armory pointer unlock AND from Showcase-side unlock, while stepping Next ('preview') clears it.
+        scene.getMetaStore().resetForTesting({
+          ash: 250,
+          totalAshEarned: 250,
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        s.handleArmoryClick(
+          turret1Rect.x + turret1Rect.w * 0.5,
+          turret1Rect.y + turret1Rect.h * 0.5,
+          true,
+        );
+        expect(scene.getTurretShowcaseState().open).toBe(true);
+        expect(scene.getTurretShowcaseState().mode).toBe('unlock');
+        expect(s.armoryUnlockPulseMs).toBe(420);
+        expect(s.armoryUnlockPulseRect).not.toBeNull();
+
+        // Stepping Next switches from 'unlock' celebration into 'preview' browsing -> clears frozen pulse so it won't replay stale on close
+        advanceMs(scene, 340, 50); // clear Unlock Showcase entry lock & 340ms refractory window (pulse stays frozen at 420)
+        expect(s.armoryUnlockPulseMs).toBe(420);
+        s.handleArmoryClick(
+          SHOWCASE_NEXT_BTN.x + SHOWCASE_NEXT_BTN.w * 0.5,
+          SHOWCASE_NEXT_BTN.y + SHOWCASE_NEXT_BTN.h * 0.5,
+          true,
+        );
+        expect(scene.getTurretShowcaseState().open).toBe(true);
+        expect(scene.getTurretShowcaseState().mode).toBe('preview');
+        expect(s.armoryUnlockPulseMs).toBe(0);
+        expect(s.armoryUnlockPulseRect).toBeNull();
+
+        // Showcase-side unlock (affordable locked turret -> click SHOWCASE_LAUNCH_BTN) preserves its fresh 420ms 'unlock' pulse
+        const nextTurretId = scene.getTurretShowcaseState().turretDef?.id;
+        expect(nextTurretId).toBe(META_TURRET_UNLOCKS[2]?.id);
+        s.handleArmoryClick(
+          SHOWCASE_LAUNCH_BTN.x + SHOWCASE_LAUNCH_BTN.w * 0.5,
+          SHOWCASE_LAUNCH_BTN.y + SHOWCASE_LAUNCH_BTN.h * 0.5,
+          true,
+        );
+        expect(scene.getTurretShowcaseState().open).toBe(true);
+        expect(scene.getTurretShowcaseState().mode).toBe('unlock');
+        expect(s.armoryUnlockPulseMs).toBe(420);
+        expect(s.armoryUnlockPulseRect).not.toBeNull();
+      } finally {
+        s.events.emit('shutdown');
+      }
+    } finally {
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
+    }
+  });
+
+  it('66. [Wave-29B R81-D6] Armory overlay folds reducedMotion into cache key & flash rendering (|ΔL| < 0.10 under Flash-OFF/reducedMotion, 0% < 50% < 100% monotonicity) and enforces 340ms (<= 2.94 Hz) wallSafeDt refractory cooldown on armoryUnlockPulse including D8a Showcase return', () => {
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+      addEventListener: (type: string, fn: (event?: Event) => void) => void;
+      removeEventListener: (type: string, fn: (event?: Event) => void) => void;
+    };
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+    const prevWinAdd = win.addEventListener;
+    const prevWinRemove = win.removeEventListener;
+
+    const winListeners = new Map<string, Set<(event?: Event) => void>>();
+    win.addEventListener = (type: string, fn: (event?: Event) => void) => {
+      let bucket = winListeners.get(type);
+      if (!bucket) {
+        bucket = new Set();
+        winListeners.set(type, bucket);
+      }
+      bucket.add(fn);
+    };
+    win.removeEventListener = (type: string, fn: (event?: Event) => void) => {
+      winListeners.get(type)?.delete(fn);
+    };
+    const emitWinEvent = (type: string): number => {
+      const bucket = winListeners.get(type);
+      if (!bucket) return 0;
+      const snapshot = [...bucket];
+      for (const fn of snapshot) {
+        fn();
+      }
+      return snapshot.length;
+    };
+
+    const srgbToLinear = (c8: number): number => {
+      const c = c8 / 255;
+      return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    };
+    const relativeLuminance = (hex: number): number =>
+      0.2126 * srgbToLinear((hex >>> 16) & 0xff) +
+      0.7152 * srgbToLinear((hex >>> 8) & 0xff) +
+      0.0722 * srgbToLinear(hex & 0xff);
+    const blendedDeltaL = (fgHex: number, alpha: number, bgHex: number): number => {
+      const a = Math.max(0, Math.min(1, alpha));
+      const r = ((fgHex >>> 16) & 0xff) * a + ((bgHex >>> 16) & 0xff) * (1 - a);
+      const g = ((fgHex >>> 8) & 0xff) * a + ((bgHex >>> 8) & 0xff) * (1 - a);
+      const b = (fgHex & 0xff) * a + (bgHex & 0xff) * (1 - a);
+      const blendLum =
+        0.2126 * srgbToLinear(r) + 0.7152 * srgbToLinear(g) + 0.0722 * srgbToLinear(b);
+      return Math.abs(blendLum - relativeLuminance(bgHex));
+    };
+
+    type SlotRect = {
+      readonly x: number;
+      readonly y: number;
+      readonly w: number;
+      readonly h: number;
+    };
+    type R81D6SceneAccess = SceneTestAccess & {
+      prefersReducedMotion: boolean;
+      accessibility: {
+        flashEnabled: boolean;
+        flashIntensity: number;
+        shakeEnabled: boolean;
+        shakeIntensity: number;
+        reducedMotion?: boolean;
+      };
+      soundEngine: {
+        playUpgradeSelect: () => void;
+        playTideChime: () => void;
+        playOverheatLockedClick: () => void;
+      };
+      armoryNotice: string;
+      armoryLockedPulseMs: number;
+      armoryLockedPulseRect: SlotRect | null;
+      armoryShowcasePulseCooldownMs: number;
+      lastArmoryOverlayFlashKey: number;
+      getArmoryTurretSlotRect: (index: number) => SlotRect;
+      getArmoryCardSlotRect: (index: number) => SlotRect;
+      getArmoryBonusSlotRect: (index: number) => SlotRect;
+      openTurretShowcase: (turretId: string, mode: 'unlock' | 'preview', applyLock?: boolean) => void;
+      closeTurretShowcase: () => void;
+      closeArmoryResumeRun: (fromPointerClick?: boolean) => void;
+      renderOverlays: () => void;
+    };
+
+    const armoryBgsAndBorders = [
+      0x07090d,
+      0x11151d,
+      0x12161f,
+      0x131720,
+      0x141922,
+      0x14222b,
+      0x171c26,
+      0x17212a,
+      0x18241d,
+      0x1d293a,
+      0x221b11,
+      0x64748b,
+      0x8194ad,
+      0x38bdf8,
+      0xf59e0b,
+      0xfbbf24,
+      0x4ade80,
+    ] as const;
+
+    const getPreviewSheenRects = (s: R81D6SceneAccess) =>
+      s.overlayGfx.fillRects.filter(
+        (r) =>
+          r.color === 0xbae6fd &&
+          r.x === ARMORY_PREVIEW_BTN.x + 2 &&
+          r.y === ARMORY_PREVIEW_BTN.y + 2 &&
+          r.h === 3,
+      );
+
+    const getUnlockPulseTopRects = (s: R81D6SceneAccess, rect: SlotRect) =>
+      s.overlayGfx.fillRects.filter(
+        (r) =>
+          r.x === rect.x &&
+          r.y === rect.y &&
+          r.w === rect.w &&
+          r.h >= 1.9 &&
+          r.h <= 3.5 &&
+          (r.color === 0xf59e0b || r.color === 0xfde047 || r.color === 0xf9bf29),
+      );
+
+    const getUnlockPulseHaloRects = (s: R81D6SceneAccess, rect: SlotRect) =>
+      s.overlayGfx.fillRects.filter(
+        (r) =>
+          r.x < rect.x - 0.5 &&
+          r.x >= rect.x - 10 &&
+          r.w > rect.w + 1 &&
+          r.h === 1.5,
+      );
+
+    const getLockedRimRects = (s: R81D6SceneAccess, rect: SlotRect) =>
+      s.overlayGfx.fillRects.filter(
+        (r) =>
+          r.color === 0xfbbf24 &&
+          r.x >= rect.x &&
+          r.y >= rect.y &&
+          r.x + r.w <= rect.x + rect.w &&
+          r.y + r.h <= rect.y + rect.h &&
+          (r.h === 2 || r.w === 2) &&
+          r.alpha < 0.99,
+      );
+
+    try {
+      win.location.search = '';
+      win.localStorage = createMemoryStorage();
+
+      const scene = new AshtideScene();
+      // 2000 Ash covers all test bonuses, cards, and turrets across the whole scenario
+      scene.getMetaStore().resetForTesting({
+        ash: 20,
+        totalAshEarned: 20,
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      scene.create();
+      const s = scene as unknown as R81D6SceneAccess;
+      const upgradeSpy = vi.spyOn(s.soundEngine, 'playUpgradeSelect');
+      const chimeSpy = vi.spyOn(s.soundEngine, 'playTideChime');
+
+      try {
+        s.openArmory(0);
+
+        // --- Part 1: Armory overlay cache key + reducedMotion + Flash-OFF |ΔL| < 0.10 ---
+        s.accessibility.flashEnabled = true;
+        s.accessibility.flashIntensity = 1;
+        s.prefersReducedMotion = false;
+        s.renderOverlays();
+        expect(s.lastArmoryOverlayFlashKey).toBe(100);
+        expect(getPreviewSheenRects(s)).toHaveLength(1);
+
+        // Toggling prefersReducedMotion MUST immediately miss Armory overlay cache and redraw in Flash-OFF parity
+        const clearsBeforeRm = s.overlayGfx.clearCalls;
+        s.prefersReducedMotion = true;
+        s.renderOverlays();
+        expect(s.overlayGfx.clearCalls).toBe(clearsBeforeRm + 1);
+        expect(s.lastArmoryOverlayFlashKey).toBe(0);
+        expect(getPreviewSheenRects(s)).toHaveLength(0);
+        const rmIdleRects = [...s.overlayGfx.fillRects];
+
+        // Matches flashEnabled=false pixel-for-pixel
+        s.prefersReducedMotion = false;
+        s.accessibility.flashEnabled = false;
+        s.renderOverlays();
+        expect(s.lastArmoryOverlayFlashKey).toBe(0);
+        expect(s.overlayGfx.fillRects).toEqual(rmIdleRects);
+
+        // accessibility.reducedMotion=true also folds cleanly into cache key & Flash-OFF parity
+        s.accessibility.flashEnabled = true;
+        s.accessibility.flashIntensity = 1;
+        s.renderOverlays();
+        expect(s.lastArmoryOverlayFlashKey).toBe(100);
+        const clearsBeforeAccRm = s.overlayGfx.clearCalls;
+        s.accessibility.reducedMotion = true;
+        s.renderOverlays();
+        expect(s.overlayGfx.clearCalls).toBe(clearsBeforeAccRm + 1);
+        expect(s.lastArmoryOverlayFlashKey).toBe(0);
+        expect(s.overlayGfx.fillRects).toEqual(rmIdleRects);
+        s.accessibility.reducedMotion = false;
+
+        // Non-finite flashIntensity folds cleanly to 0 without crashing cache or renderer
+        s.accessibility.flashEnabled = true;
+        s.accessibility.flashIntensity = Number.NaN;
+        s.renderOverlays();
+        expect(s.lastArmoryOverlayFlashKey).toBe(0);
+        expect(getPreviewSheenRects(s)).toHaveLength(0);
+
+        // Restoring flashIntensity=1 invalidates cache & restores preview sheen
+        const clearsBeforeRestore = s.overlayGfx.clearCalls;
+        s.accessibility.flashIntensity = 1;
+        s.renderOverlays();
+        expect(s.overlayGfx.clearCalls).toBe(clearsBeforeRestore + 1);
+        expect(s.lastArmoryOverlayFlashKey).toBe(100);
+        expect(getPreviewSheenRects(s)).toHaveLength(1);
+
+        // 1b. armoryLockedPulse: Flash-OFF / reducedMotion => 0 amber rim rects (|ΔL| === 0 < 0.10), 0% < 50% < 100% monotonic
+        const bonus1Rect = s.getArmoryBonusSlotRect(1); // cost 22 > 20 Ash -> unaffordable
+        s.handleArmoryClick(
+          bonus1Rect.x + bonus1Rect.w * 0.5,
+          bonus1Rect.y + bonus1Rect.h * 0.5,
+          true,
+        );
+        expect(s.armoryLockedPulseMs).toBe(360);
+        expect(s.armoryLockedPulseRect).toEqual(bonus1Rect);
+
+        for (const mode of [
+          { label: 'flashDisabled', flashEnabled: false, flashIntensity: 1, reducedMotion: false },
+          { label: 'flashZero', flashEnabled: true, flashIntensity: 0, reducedMotion: false },
+          { label: 'reducedMotion', flashEnabled: true, flashIntensity: 1, reducedMotion: true },
+        ]) {
+          s.accessibility.flashEnabled = mode.flashEnabled;
+          s.accessibility.flashIntensity = mode.flashIntensity;
+          s.prefersReducedMotion = mode.reducedMotion;
+          s.renderOverlays();
+          const rim = getLockedRimRects(s, bonus1Rect);
+          expect(rim, mode.label).toHaveLength(0);
+          for (const bg of armoryBgsAndBorders) {
+            expect(blendedDeltaL(0xfbbf24, 0, bg), `${mode.label}:0x${bg.toString(16)}`).toBeLessThan(0.1);
+          }
+        }
+
+        s.prefersReducedMotion = false;
+        s.accessibility.flashEnabled = true;
+        s.accessibility.flashIntensity = 0.5;
+        s.renderOverlays();
+        const locked50 = getLockedRimRects(s, bonus1Rect);
+        expect(locked50).toHaveLength(4);
+        expect(locked50[0]!.alpha).toBeCloseTo(0.425, 6);
+
+        s.accessibility.flashIntensity = 1;
+        s.renderOverlays();
+        const locked100 = getLockedRimRects(s, bonus1Rect);
+        expect(locked100).toHaveLength(4);
+        expect(locked100[0]!.alpha).toBeCloseTo(0.85, 6);
+        expect(0).toBeLessThan(locked50[0]!.alpha);
+        expect(locked50[0]!.alpha).toBeLessThan(locked100[0]!.alpha);
+
+        // 1c. armoryUnlockPulse: Flash-OFF / reducedMotion => 4 steady rects with alpha 0.22 (|ΔL| < 0.10 on all Armory colors), 0% < 50% < 100% monotonic
+        advanceMs(scene, 340, 50); // clear 340ms cross-channel refractory while bonus1 locked rim is still active (20ms left)
+        const bonus0Rect = s.getArmoryBonusSlotRect(0); // cost 20 -> affordable!
+        s.handleArmoryClick(
+          bonus0Rect.x + bonus0Rect.w * 0.5,
+          bonus0Rect.y + bonus0Rect.h * 0.5,
+          true,
+        );
+        expect(s.armoryLockedPulseMs).toBe(0);
+        expect(s.armoryUnlockPulseMs).toBe(420);
+        expect(s.armoryUnlockPulseRect).toEqual(bonus0Rect);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(340);
+
+        let unlockAlpha0 = -1;
+        for (const mode of [
+          { label: 'flashDisabled', flashEnabled: false, flashIntensity: 1, reducedMotion: false },
+          { label: 'flashZero', flashEnabled: true, flashIntensity: 0, reducedMotion: false },
+          { label: 'reducedMotion', flashEnabled: true, flashIntensity: 1, reducedMotion: true },
+        ]) {
+          s.accessibility.flashEnabled = mode.flashEnabled;
+          s.accessibility.flashIntensity = mode.flashIntensity;
+          s.prefersReducedMotion = mode.reducedMotion;
+          s.renderOverlays();
+          const topRects = getUnlockPulseTopRects(s, bonus0Rect);
+          const haloRects = getUnlockPulseHaloRects(s, bonus0Rect);
+          expect(topRects, mode.label).toHaveLength(1);
+          expect(haloRects, mode.label).toHaveLength(0);
+          expect(topRects[0]!.color, mode.label).toBe(0xf59e0b);
+          expect(topRects[0]!.alpha, mode.label).toBeCloseTo(0.22, 6);
+          unlockAlpha0 = topRects[0]!.alpha;
+          for (const bg of armoryBgsAndBorders) {
+            expect(
+              blendedDeltaL(topRects[0]!.color, topRects[0]!.alpha, bg),
+              `${mode.label}:0x${bg.toString(16)}`,
+            ).toBeLessThan(0.1);
+          }
+        }
+
+        s.prefersReducedMotion = false;
+        s.accessibility.flashEnabled = true;
+        s.accessibility.flashIntensity = 0.5;
+        s.renderOverlays();
+        const unlockTop50 = getUnlockPulseTopRects(s, bonus0Rect);
+        expect(unlockTop50).toHaveLength(1);
+        expect(unlockTop50[0]!.alpha).toBeCloseTo(0.61, 6);
+        expect(getUnlockPulseHaloRects(s, bonus0Rect).length).toBeGreaterThan(0);
+
+        s.accessibility.flashIntensity = 1;
+        s.renderOverlays();
+        const unlockTop100 = getUnlockPulseTopRects(s, bonus0Rect);
+        expect(unlockTop100).toHaveLength(1);
+        expect(unlockTop100[0]!.alpha).toBeCloseTo(1.0, 6);
+        expect(getUnlockPulseHaloRects(s, bonus0Rect).length).toBeGreaterThan(0);
+        expect(unlockAlpha0).toBeLessThan(unlockTop50[0]!.alpha);
+        expect(unlockTop50[0]!.alpha).toBeLessThan(unlockTop100[0]!.alpha);
+        expect(s.overlayGfx.fillRoundedRectCalls).toBe(0);
+        expect(s.overlayGfx.fillPathCalls).toBe(0);
+        expect(s.overlayGfx.strokePathCalls).toBe(0);
+
+        // --- Part 2: 340ms (<= 2.94 Hz) wallSafeDt refractory cooldown on armoryUnlockPulse ---
+        // Grant abundant Ash for rapid multi-purchase verification without resetting cooldown
+        scene.getMetaStore().resetForTesting({
+          ash: 2000,
+          totalAshEarned: 2000,
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        upgradeSpy.mockClear();
+        chimeSpy.mockClear();
+
+        // Advance 100ms via monotonic wall clock -> pulse 320ms, cooldown 240ms
+        advanceMs(scene, 100, 50);
+        expect(s.armoryUnlockPulseMs).toBe(320);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(240);
+
+        // Rapidly buy bonus1 & card0 within < 340ms -> purchases, Ash, audio & notice ALL succeed, pulse NOT re-armed
+        const ashBeforeRapid = scene.getMetaStore().getState().ash;
+        s.handleArmoryClick(
+          bonus1Rect.x + bonus1Rect.w * 0.5,
+          bonus1Rect.y + bonus1Rect.h * 0.5,
+          true,
+        );
+        expect(scene.getMetaStore().getState().ash).toBeLessThan(ashBeforeRapid);
+        expect(upgradeSpy).toHaveBeenCalledTimes(1);
+        expect(s.armoryNotice).toContain('已强化 ');
+        expect(s.armoryUnlockPulseMs).toBe(320);
+        expect(s.armoryUnlockPulseRect).toEqual(bonus0Rect);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(240);
+
+        const card0Rect = s.getArmoryCardSlotRect(0);
+        s.handleArmoryClick(
+          card0Rect.x + card0Rect.w * 0.5,
+          card0Rect.y + card0Rect.h * 0.5,
+          true,
+        );
+        expect(upgradeSpy).toHaveBeenCalledTimes(2);
+        expect(s.armoryNotice).toContain('已解锁规则卡');
+        expect(s.armoryUnlockPulseMs).toBe(320);
+        expect(s.armoryUnlockPulseRect).toEqual(bonus0Rect);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(240);
+
+        // Non-finite, negative & backwards timestamps fail closed (do NOT decay refractory cooldown)
+        scene.update(Number.NaN, 50);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(240);
+        scene.update(-100, 50);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(240);
+        scene.update(50, 50); // backwards vs current high-water clock
+        expect(s.armoryShowcasePulseCooldownMs).toBe(240);
+
+        // Bypass defenses: window blur, preview Showcase open/close, and Armory close/reopen NEVER reset cooldown!
+        expect(emitWinEvent('blur')).toBeGreaterThanOrEqual(1);
+        expect(s.armoryUnlockPulseMs).toBe(0);
+        expect(s.armoryUnlockPulseRect).toBeNull();
+        expect(s.armoryShowcasePulseCooldownMs).toBe(240);
+
+        s.openTurretShowcase('ashrain', 'preview', false);
+        s.closeTurretShowcase();
+        expect(s.armoryShowcasePulseCooldownMs).toBe(240);
+
+        s.closeArmoryResumeRun(false);
+        s.openArmory(0);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(240);
+
+        // Buying card1 right after blur/close-reopen while cooldown > 0 still succeeds, pulse stays 0!
+        const card1Rect = s.getArmoryCardSlotRect(1);
+        s.handleArmoryClick(
+          card1Rect.x + card1Rect.w * 0.5,
+          card1Rect.y + card1Rect.h * 0.5,
+          true,
+        );
+        expect(upgradeSpy).toHaveBeenCalledTimes(3);
+        expect(s.armoryUnlockPulseMs).toBe(0);
+        expect(s.armoryUnlockPulseRect).toBeNull();
+        expect(s.armoryShowcasePulseCooldownMs).toBe(240);
+
+        // Advance 230ms (still 10ms remaining) -> still gated; then +10ms (>= 340ms total) -> cleanly re-arms!
+        advanceMs(scene, 230, 50);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(10);
+        const bonus2Rect = s.getArmoryBonusSlotRect(2);
+        s.handleArmoryClick(
+          bonus2Rect.x + bonus2Rect.w * 0.5,
+          bonus2Rect.y + bonus2Rect.h * 0.5,
+          true,
+        );
+        expect(s.armoryUnlockPulseMs).toBe(0);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(10);
+
+        advanceMs(scene, 10, 10);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(0);
+        s.handleArmoryClick(
+          bonus2Rect.x + bonus2Rect.w * 0.5,
+          bonus2Rect.y + bonus2Rect.h * 0.5,
+          true,
+        );
+        expect(s.armoryUnlockPulseMs).toBe(420);
+        expect(s.armoryUnlockPulseRect).toEqual(bonus2Rect);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(340);
+
+        // --- Part 3: D8a Unlock Showcase return refreshes 340ms cooldown & prevents rapid back-to-back Armory flashes ---
+        // Case 3a: Long stay (>= 340ms, Test 19 scenario) inside Unlock Showcase -> closeTurretShowcase refreshes cooldown to 340ms
+        advanceMs(scene, 340, 50);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(0);
+        const turret1Rect = s.getArmoryTurretSlotRect(1); // ridgebreaker
+        s.handleArmoryClick(
+          turret1Rect.x + turret1Rect.w * 0.5,
+          turret1Rect.y + turret1Rect.h * 0.5,
+          true,
+        );
+        expect(scene.getTurretShowcaseState().open).toBe(true);
+        expect(scene.getTurretShowcaseState().mode).toBe('unlock');
+        expect(s.armoryUnlockPulseMs).toBe(420);
+        expect(s.armoryUnlockPulseRect).toEqual(turret1Rect);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(340);
+
+        advanceMs(scene, 750, 50); // Test 19 stay: pulse frozen at 420, cooldown decays to 0
+        expect(s.armoryUnlockPulseMs).toBe(420);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(0);
+
+        s.closeTurretShowcase();
+        expect(s.armoryUnlockPulseMs).toBe(420);
+        expect(s.armoryUnlockPulseRect).toEqual(turret1Rect);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(340);
+
+        // Advance 200ms (clears 180ms close lock, pulse at 220, cooldown at 140) -> buying card2 does NOT re-arm flash
+        advanceMs(scene, 200, 50);
+        expect(s.armoryUnlockPulseMs).toBe(220);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(140);
+        const card2Rect = s.getArmoryCardSlotRect(2);
+        s.handleArmoryClick(
+          card2Rect.x + card2Rect.w * 0.5,
+          card2Rect.y + card2Rect.h * 0.5,
+          true,
+        );
+        expect(s.armoryNotice).toContain('已解锁规则卡');
+        expect(s.armoryUnlockPulseMs).toBe(220);
+        expect(s.armoryUnlockPulseRect).toEqual(turret1Rect);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(140);
+
+        // Case 3b: Short stay (200ms < 340ms) inside Unlock Showcase -> closeTurretShowcase still refreshes cooldown to 340ms
+        advanceMs(scene, 140, 50);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(0);
+        const turret2Rect = s.getArmoryTurretSlotRect(2); // mawbore
+        s.handleArmoryClick(
+          turret2Rect.x + turret2Rect.w * 0.5,
+          turret2Rect.y + turret2Rect.h * 0.5,
+          true,
+        );
+        expect(scene.getTurretShowcaseState().mode).toBe('unlock');
+        expect(s.armoryUnlockPulseMs).toBe(420);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(340);
+
+        advanceMs(scene, 200, 50); // cooldown decays to 140 while pulse stays frozen at 420
+        expect(s.armoryUnlockPulseMs).toBe(420);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(140);
+        s.closeTurretShowcase();
+        expect(s.armoryUnlockPulseMs).toBe(420);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(340);
+
+        // 200ms after closing Showcase (400ms since unlock, only 200ms since visible play!) -> still refractory-gated (140ms left)
+        advanceMs(scene, 200, 50);
+        expect(s.armoryUnlockPulseMs).toBe(220);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(140);
+        const card3Rect = s.getArmoryCardSlotRect(3);
+        s.handleArmoryClick(
+          card3Rect.x + card3Rect.w * 0.5,
+          card3Rect.y + card3Rect.h * 0.5,
+          true,
+        );
+        expect(s.armoryNotice).toContain('已解锁规则卡');
+        expect(s.armoryUnlockPulseMs).toBe(220);
+        expect(s.armoryUnlockPulseRect).toEqual(turret2Rect);
+
+        // Case 3c: Buying bonus then immediately (< 340ms) unlocking a turret into 'unlock' Showcase must NOT freeze stale bonus pulse
+        advanceMs(scene, 140, 50);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(0);
+        const bonus3Rect = s.getArmoryBonusSlotRect(3);
+        s.handleArmoryClick(
+          bonus3Rect.x + bonus3Rect.w * 0.5,
+          bonus3Rect.y + bonus3Rect.h * 0.5,
+          true,
+        );
+        expect(s.armoryUnlockPulseMs).toBe(420);
+        expect(s.armoryUnlockPulseRect).toEqual(bonus3Rect);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(340);
+
+        advanceMs(scene, 100, 50);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(240);
+        const turret3Rect = s.getArmoryTurretSlotRect(3);
+        s.handleArmoryClick(
+          turret3Rect.x + turret3Rect.w * 0.5,
+          turret3Rect.y + turret3Rect.h * 0.5,
+          true,
+        );
+        expect(scene.getTurretShowcaseState().open).toBe(true);
+        expect(scene.getTurretShowcaseState().mode).toBe('unlock');
+        expect(s.armoryUnlockPulseMs).toBe(0);
+        expect(s.armoryUnlockPulseRect).toBeNull();
+        expect(s.armoryShowcasePulseCooldownMs).toBe(240);
+        s.closeTurretShowcase();
+
+        // Case 3d: Keyboard turret unlock stays in Armory and obeys 340ms refractory gate
+        advanceMs(scene, 340, 50);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(0);
+        chimeSpy.mockClear();
+        s.keysByCode.get(53)?.emit('down', {}, { repeat: false }); // [5] -> turret index 4
+        expect(chimeSpy).toHaveBeenCalledTimes(1);
+        expect(scene.getTurretShowcaseState().open).toBe(false);
+        expect(s.armoryUnlockPulseMs).toBe(420);
+        expect(s.armoryUnlockPulseRect).toEqual(s.getArmoryTurretSlotRect(4));
+        expect(s.armoryShowcasePulseCooldownMs).toBe(340);
+
+        advanceMs(scene, 100, 50);
+        s.keysByCode.get(54)?.emit('down', {}, { repeat: false }); // [6] -> turret index 5 within < 340ms
+        expect(chimeSpy).toHaveBeenCalledTimes(2);
+        expect(s.armoryUnlockPulseMs).toBe(320);
+        expect(s.armoryUnlockPulseRect).toEqual(s.getArmoryTurretSlotRect(4));
+        expect(s.armoryShowcasePulseCooldownMs).toBe(240);
+      } finally {
+        s.events.emit('shutdown');
+      }
+
+      // Shutdown resets armoryShowcasePulseCooldownMs cleanly
+      expect(s.armoryShowcasePulseCooldownMs).toBe(0);
+    } finally {
+      win.addEventListener = prevWinAdd;
+      win.removeEventListener = prevWinRemove;
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
+    }
+  });
+
+  it('67. [Wave-29B Hardening] Closes tiny flashIntensity cache desync, zero-redraw Flash-OFF/reducedMotion locked pulse decay, live matchMedia reduced-motion listener lifecycle, idempotent closeTurretShowcase cooldown guard, and visibilitychange/launch/cross-tab cooldown invariants', () => {
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+      matchMedia?: (query: string) => unknown;
+    };
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+    const prevMatchMedia = win.matchMedia;
+    const prevDoc = (globalThis as Record<string, unknown>).document;
+
+    const mqlListeners = new Set<(event?: { readonly matches?: boolean }) => void>();
+    const fakeMql = {
+      matches: false,
+      addEventListener: (type: string, fn: (event?: { readonly matches?: boolean }) => void) => {
+        if (type === 'change') {
+          mqlListeners.add(fn);
+        }
+      },
+      removeEventListener: (type: string, fn: (event?: { readonly matches?: boolean }) => void) => {
+        if (type === 'change') {
+          mqlListeners.delete(fn);
+        }
+      },
+    };
+    const emitReducedMotionChange = (matches: boolean): void => {
+      fakeMql.matches = matches;
+      for (const fn of [...mqlListeners]) {
+        fn({ matches });
+      }
+    };
+
+    const docListeners = new Map<string, Set<() => void>>();
+    const mockDoc = {
+      hidden: false,
+      addEventListener: (type: string, fn: () => void) => {
+        let bucket = docListeners.get(type);
+        if (!bucket) {
+          bucket = new Set();
+          docListeners.set(type, bucket);
+        }
+        bucket.add(fn);
+      },
+      removeEventListener: (type: string, fn: () => void) => {
+        docListeners.get(type)?.delete(fn);
+      },
+    };
+    const emitDocEvent = (type: string): number => {
+      const bucket = docListeners.get(type);
+      if (!bucket) return 0;
+      const snapshot = [...bucket];
+      for (const fn of snapshot) {
+        fn();
+      }
+      return snapshot.length;
+    };
+
+    type SlotRect = {
+      readonly x: number;
+      readonly y: number;
+      readonly w: number;
+      readonly h: number;
+    };
+    type HardeningSceneAccess = SceneTestAccess & {
+      prefersReducedMotion: boolean;
+      accessibility: {
+        flashEnabled: boolean;
+        flashIntensity: number;
+        shakeEnabled: boolean;
+        shakeIntensity: number;
+        reducedMotion?: boolean;
+      };
+      armoryLockedPulseMs: number;
+      armoryLockedPulseRect: SlotRect | null;
+      armoryShowcasePulseCooldownMs: number;
+      lastArmoryOverlayFlashKey: number;
+      lastArmoryOverlayLockedPulseFrame: number;
+      getArmoryBonusSlotRect: (index: number) => SlotRect;
+      getArmoryCardSlotRect: (index: number) => SlotRect;
+      getArmoryTurretSlotRect: (index: number) => SlotRect;
+      openTurretShowcase: (turretId: string, mode: 'unlock' | 'preview', applyLock?: boolean) => void;
+      closeTurretShowcase: () => void;
+      closeArmoryAndLaunch: (fromPointerClick?: boolean) => void;
+      startNewRun: (seed: number) => void;
+      renderOverlays: () => void;
+    };
+
+    const getPreviewSheenRects = (s: HardeningSceneAccess) =>
+      s.overlayGfx.fillRects.filter(
+        (r) =>
+          r.color === 0xbae6fd &&
+          r.x === ARMORY_PREVIEW_BTN.x + 2 &&
+          r.y === ARMORY_PREVIEW_BTN.y + 2 &&
+          r.h === 3,
+      );
+
+    const getLockedRimRects = (s: HardeningSceneAccess, rect: SlotRect) =>
+      s.overlayGfx.fillRects.filter(
+        (r) =>
+          r.color === 0xfbbf24 &&
+          r.x >= rect.x &&
+          r.y >= rect.y &&
+          r.x + r.w <= rect.x + rect.w &&
+          r.y + r.h <= rect.y + rect.h &&
+          (r.h === 2 || r.w === 2) &&
+          r.alpha < 0.99,
+      );
+
+    try {
+      (globalThis as Record<string, unknown>).document = mockDoc;
+      win.location.search = '';
+      win.localStorage = createMemoryStorage();
+      win.matchMedia = (query: string) =>
+        query === '(prefers-reduced-motion: reduce)' ? fakeMql : { matches: false };
+
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        ash: 20,
+        totalAshEarned: 20,
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      scene.create();
+      const s = scene as unknown as HardeningSceneAccess;
+
+      try {
+        s.openArmory(0);
+
+        // 1. Live OS matchMedia('prefers-reduced-motion: reduce') change listener updates prefersReducedMotion & invalidates cache
+        expect(mqlListeners.size).toBe(1);
+        s.accessibility.flashEnabled = true;
+        s.accessibility.flashIntensity = 1;
+        s.renderOverlays();
+        expect(s.lastArmoryOverlayFlashKey).toBe(100);
+        expect(getPreviewSheenRects(s)).toHaveLength(1);
+
+        const clearsBeforeOsRm = s.overlayGfx.clearCalls;
+        emitReducedMotionChange(true);
+        expect(s.prefersReducedMotion).toBe(true);
+        s.renderOverlays();
+        expect(s.overlayGfx.clearCalls).toBe(clearsBeforeOsRm + 1);
+        expect(s.lastArmoryOverlayFlashKey).toBe(0);
+        expect(getPreviewSheenRects(s)).toHaveLength(0);
+
+        const clearsBeforeOsRestore = s.overlayGfx.clearCalls;
+        emitReducedMotionChange(false);
+        expect(s.prefersReducedMotion).toBe(false);
+        s.renderOverlays();
+        expect(s.overlayGfx.clearCalls).toBe(clearsBeforeOsRestore + 1);
+        expect(s.lastArmoryOverlayFlashKey).toBe(100);
+        expect(getPreviewSheenRects(s)).toHaveLength(1);
+
+        // 2. Tiny positive flashIntensity (0.004 < 0.005) MUST NOT collide with flashKey === 0 and cause stale cache hits
+        const bonus1Rect = s.getArmoryBonusSlotRect(1); // cost 22 > 20 Ash -> unaffordable
+        s.handleArmoryClick(
+          bonus1Rect.x + bonus1Rect.w * 0.5,
+          bonus1Rect.y + bonus1Rect.h * 0.5,
+          true,
+        );
+        expect(s.armoryLockedPulseMs).toBe(360);
+        s.accessibility.flashEnabled = true;
+        s.accessibility.flashIntensity = 0.004;
+        s.prefersReducedMotion = false;
+        s.renderOverlays();
+        expect(s.lastArmoryOverlayFlashKey).toBeGreaterThan(0);
+        expect(getPreviewSheenRects(s)).toHaveLength(1);
+        expect(getLockedRimRects(s, bonus1Rect)).toHaveLength(4);
+
+        const clearsBeforeTinyOff = s.overlayGfx.clearCalls;
+        s.prefersReducedMotion = true;
+        s.renderOverlays();
+        expect(s.overlayGfx.clearCalls).toBe(clearsBeforeTinyOff + 1);
+        expect(s.lastArmoryOverlayFlashKey).toBe(0);
+        expect(getPreviewSheenRects(s)).toHaveLength(0);
+        expect(getLockedRimRects(s, bonus1Rect)).toHaveLength(0);
+
+        // 3. Under Flash-OFF / reducedMotion, decaying armoryLockedPulseMs produces 0 wasted 60Hz overlay redraws & 0 snapshot allocs,
+        //    yet flipping reducedMotion back OFF mid-pulse immediately misses cache and draws the amber rim
+        advanceMs(scene, 350, 50);
+        s.accessibility.flashIntensity = 1;
+        s.prefersReducedMotion = true;
+        s.handleArmoryClick(
+          bonus1Rect.x + bonus1Rect.w * 0.5,
+          bonus1Rect.y + bonus1Rect.h * 0.5,
+          true,
+        );
+        expect(s.armoryLockedPulseMs).toBe(360);
+        s.renderOverlays();
+        expect(s.lastArmoryOverlayLockedPulseFrame).toBe(0);
+        expect(getLockedRimRects(s, bonus1Rect)).toHaveLength(0);
+
+        const snapshotSpy = vi.spyOn(scene.getMetaStore(), 'getCatalogSnapshot');
+        const clearsDuringRmLocked = s.overlayGfx.clearCalls;
+        advanceMs(scene, 150, 16);
+        expect(s.armoryLockedPulseMs).toBeGreaterThan(0);
+        expect(s.overlayGfx.clearCalls).toBe(clearsDuringRmLocked);
+        expect(snapshotSpy).toHaveBeenCalledTimes(0);
+
+        // Turning reducedMotion OFF mid-pulse immediately redraws the active amber rim
+        s.prefersReducedMotion = false;
+        s.renderOverlays();
+        expect(s.overlayGfx.clearCalls).toBe(clearsDuringRmLocked + 1);
+        expect(getLockedRimRects(s, bonus1Rect)).toHaveLength(4);
+        snapshotSpy.mockRestore();
+
+        // 4. Idempotent closeTurretShowcase() while Showcase is already closed MUST NOT re-extend armoryShowcasePulseCooldownMs
+        advanceMs(scene, 200, 50); // clear remaining 190ms refractory from locked tap above
+        scene.getMetaStore().resetForTesting({
+          ash: 2000,
+          totalAshEarned: 2000,
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        const bonus0Rect = s.getArmoryBonusSlotRect(0);
+        s.handleArmoryClick(
+          bonus0Rect.x + bonus0Rect.w * 0.5,
+          bonus0Rect.y + bonus0Rect.h * 0.5,
+          true,
+        );
+        expect(s.armoryUnlockPulseMs).toBe(420);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(340);
+        advanceMs(scene, 350, 50); // pulse still active (70ms), cooldown expired (0ms), Showcase is CLOSED
+        expect(scene.getTurretShowcaseState().open).toBe(false);
+        expect(s.armoryUnlockPulseMs).toBe(70);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(0);
+        s.closeTurretShowcase();
+        expect(s.armoryShowcasePulseCooldownMs).toBe(0);
+
+        // 5. visibilitychange(hidden), closeArmoryAndLaunch(), and startNewRun() NEVER bypass armoryShowcasePulseCooldownMs
+        s.handleArmoryClick(
+          bonus0Rect.x + bonus0Rect.w * 0.5,
+          bonus0Rect.y + bonus0Rect.h * 0.5,
+          true,
+        );
+        expect(s.armoryUnlockPulseMs).toBe(420);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(340);
+        advanceMs(scene, 100, 50);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(240);
+
+        mockDoc.hidden = true;
+        expect(emitDocEvent('visibilitychange')).toBeGreaterThanOrEqual(1);
+        mockDoc.hidden = false;
+        expect(s.armoryUnlockPulseMs).toBe(0);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(240);
+
+        s.closeArmoryAndLaunch(false);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(240);
+        s.startNewRun(99911);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(240);
+
+        // 6. Cross-tab already_unlocked path in Showcase never spuriously arms unlock pulse or resets cooldown
+        s.openArmory(0);
+        s.openTurretShowcase('ridgebreaker', 'preview', false);
+        s.armoryInputLockMs = 0;
+        // Cache 'unlock' action while locked, then another tab unlocks ridgebreaker in storage
+        s.renderOverlays();
+        const remoteSave = {
+          ...scene.getMetaStore().getState(),
+          unlockedTurretIds: [...scene.getMetaStore().getState().unlockedTurretIds, 'ridgebreaker' as const],
+        };
+        saveMetaSave(win.localStorage, remoteSave);
+        s.handleArmoryClick(
+          SHOWCASE_LAUNCH_BTN.x + SHOWCASE_LAUNCH_BTN.w * 0.5,
+          SHOWCASE_LAUNCH_BTN.y + SHOWCASE_LAUNCH_BTN.h * 0.5,
+          true,
+        );
+        expect(s.armoryUnlockPulseMs).toBe(0);
+        expect(s.armoryUnlockPulseRect).toBeNull();
+        expect(s.armoryShowcasePulseCooldownMs).toBe(240);
+      } finally {
+        s.events.emit('shutdown');
+      }
+
+      // Shutdown cleanly unsubscribes matchMedia listener (0 leaks)
+      expect(mqlListeners.size).toBe(0);
+
+      // 7. Throwing window.matchMedia must not crash scene.create()
+      win.matchMedia = () => {
+        throw new Error('matchMedia unsupported');
+      };
+      const fallbackScene = new AshtideScene();
+      fallbackScene.create();
+      const fs = fallbackScene as unknown as HardeningSceneAccess;
+      expect(fs.prefersReducedMotion).toBe(false);
+      fs.events.emit('shutdown');
+    } finally {
+      win.matchMedia = prevMatchMedia;
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
+      if (prevDoc === undefined) {
+        delete (globalThis as Record<string, unknown>).document;
+      } else {
+        (globalThis as Record<string, unknown>).document = prevDoc;
+      }
+    }
+  });
+
+  it('68. [R84-D1 + Armory Locked Refractory] Enforces unified 340ms (<= 2.94 Hz) cross-channel refractory interlock across Showcase switch, Showcase locked CTA, Armory unlock, and Armory locked pulses', () => {
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+      addEventListener: (type: string, fn: (event?: Event) => void) => void;
+      removeEventListener: (type: string, fn: (event?: Event) => void) => void;
+    };
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+    const prevWinAdd = win.addEventListener;
+    const prevWinRemove = win.removeEventListener;
+    const prevDoc = (globalThis as Record<string, unknown>).document;
+
+    const winListeners = new Map<string, Set<(event?: Event) => void>>();
+    win.addEventListener = (type: string, fn: (event?: Event) => void) => {
+      let bucket = winListeners.get(type);
+      if (!bucket) {
+        bucket = new Set();
+        winListeners.set(type, bucket);
+      }
+      bucket.add(fn);
+    };
+    win.removeEventListener = (type: string, fn: (event?: Event) => void) => {
+      winListeners.get(type)?.delete(fn);
+    };
+    const emitWinEvent = (type: string): number => {
+      const bucket = winListeners.get(type);
+      if (!bucket) return 0;
+      const snapshot = [...bucket];
+      for (const fn of snapshot) {
+        fn();
+      }
+      return snapshot.length;
+    };
+
+    const docListeners = new Map<string, Set<() => void>>();
+    const mockDoc = {
+      hidden: false,
+      addEventListener: (type: string, fn: () => void) => {
+        let bucket = docListeners.get(type);
+        if (!bucket) {
+          bucket = new Set();
+          docListeners.set(type, bucket);
+        }
+        bucket.add(fn);
+      },
+      removeEventListener: (type: string, fn: () => void) => {
+        docListeners.get(type)?.delete(fn);
+      },
+    };
+    const emitDocEvent = (type: string): number => {
+      const bucket = docListeners.get(type);
+      if (!bucket) return 0;
+      const snapshot = [...bucket];
+      for (const fn of snapshot) {
+        fn();
+      }
+      return snapshot.length;
+    };
+
+    type SlotRect = {
+      readonly x: number;
+      readonly y: number;
+      readonly w: number;
+      readonly h: number;
+    };
+    type R84D1SceneAccess = SceneTestAccess & {
+      armoryInputLockMs: number;
+      armoryNotice: string;
+      armoryLockedPulseMs: number;
+      armoryLockedPulseRect: SlotRect | null;
+      armoryShowcasePulseCooldownMs: number;
+      showcaseLockedPulseMs: number;
+      showcaseLockedPulseCooldownMs: number;
+      showcaseSwitchPulseMs: number;
+      showcaseSwitchPulseCooldownMs: number;
+      showcaseSwitchPulseDir: -1 | 0 | 1;
+      showcaseInsufficientHintMs: number;
+      showcaseInsufficientHintText: string;
+      soundEngine: {
+        playOverheatLockedClick: () => void;
+        playUpgradeSelect: () => void;
+        playTideChime: () => void;
+      };
+      getArmoryTurretSlotRect: (index: number) => SlotRect;
+      getArmoryCardSlotRect: (index: number) => SlotRect;
+      getArmoryBonusSlotRect: (index: number) => SlotRect;
+      openTurretShowcase: (turretId: string, mode: 'unlock' | 'preview', applyLock?: boolean) => void;
+      closeTurretShowcase: () => void;
+      stepTurretShowcase: (delta: -1 | 1) => void;
+      closeArmoryResumeRun: (fromPointerClick?: boolean) => void;
+      renderOverlays: () => void;
+    };
+
+    const getLaunchAmberRim = (s: R84D1SceneAccess) =>
+      s.overlayGfx.fillRects.filter(
+        (r) =>
+          r.color === 0xfbbf24 &&
+          r.x >= SHOWCASE_LAUNCH_BTN.x &&
+          r.y >= SHOWCASE_LAUNCH_BTN.y &&
+          r.x + r.w <= SHOWCASE_LAUNCH_BTN.x + SHOWCASE_LAUNCH_BTN.w &&
+          r.y + r.h <= SHOWCASE_LAUNCH_BTN.y + SHOWCASE_LAUNCH_BTN.h &&
+          (r.h === 2 || r.w === 2),
+      );
+
+    const getCyanSwitcherTop = (
+      s: R84D1SceneAccess,
+      btn: { readonly x: number; readonly y: number; readonly w: number; readonly h: number },
+    ) =>
+      s.overlayGfx.fillRects.filter(
+        (r) => r.x === btn.x && r.y === btn.y && r.w === btn.w && r.h === 2 && r.color === 0x38bdf8,
+      );
+
+    const launchCx = SHOWCASE_LAUNCH_BTN.x + SHOWCASE_LAUNCH_BTN.w * 0.5;
+    const launchCy = SHOWCASE_LAUNCH_BTN.y + SHOWCASE_LAUNCH_BTN.h * 0.5;
+
+    try {
+      (globalThis as Record<string, unknown>).document = mockDoc;
+      win.location.search = '';
+      win.localStorage = createMemoryStorage();
+
+      const scene = new AshtideScene();
+      // 20 Ash: all locked turrets (cost >= 80), all cards (cost >= 65), and bonus1 (cost 22) are unaffordable; bonus0 (cost 20) is affordable
+      scene.getMetaStore().resetForTesting({
+        ash: 20,
+        totalAshEarned: 20,
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      scene.create();
+      const s = scene as unknown as R84D1SceneAccess;
+      const lockedClickSpy = vi.spyOn(s.soundEngine, 'playOverheatLockedClick');
+      const upgradeSpy = vi.spyOn(s.soundEngine, 'playUpgradeSelect');
+
+      try {
+        s.openArmory(0);
+
+        // --- Part 1A [R84-D1]: Showcase switch -> locked Launch CTA interlock at 170ms / 339ms / 340ms ---
+        s.openTurretShowcase('ashrain', 'preview', false);
+        s.armoryInputLockMs = 0;
+
+        // ArrowRight switches ashrain -> ridgebreaker (locked, cost 80) and arms cyan switch pulse + unified 340ms cooldown
+        s.keysByCode.get(39)?.emit('down', undefined, { repeat: false });
+        expect(scene.getTurretShowcaseState().turretDef?.id).toBe('ridgebreaker');
+        expect(s.showcaseSwitchPulseMs).toBe(220);
+        expect(s.showcaseSwitchPulseDir).toBe(1);
+        expect(s.showcaseSwitchPulseCooldownMs).toBe(340);
+
+        // At 170ms (< 340ms): clicking locked Launch CTA MUST suppress amber rim while still firing SFX & hint text/timer
+        advanceMs(scene, 170, 50);
+        s.handleArmoryClick(launchCx, launchCy, false);
+        expect(lockedClickSpy).toHaveBeenCalledTimes(1);
+        expect(s.showcaseInsufficientHintMs).toBe(2200);
+        expect(s.showcaseInsufficientHintText).toContain('还差 60 灰烬');
+        expect(s.showcaseLockedPulseMs).toBe(0);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(170);
+        expect(s.showcaseSwitchPulseCooldownMs).toBe(170);
+        expect(s.showcaseLockedPulseCooldownMs).toBe(170);
+        s.renderOverlays();
+        expect(getLaunchAmberRim(s)).toHaveLength(0);
+
+        // At 339ms total (1ms remaining): STILL suppressed
+        advanceMs(scene, 169, 50);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(1);
+        s.handleArmoryClick(launchCx, launchCy, false);
+        expect(lockedClickSpy).toHaveBeenCalledTimes(2);
+        expect(s.showcaseInsufficientHintMs).toBe(2200);
+        expect(s.showcaseLockedPulseMs).toBe(0);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(1);
+
+        // At 340ms total (cooldown === 0): cleanly arms 360ms amber rim + refreshes 340ms unified cooldown
+        advanceMs(scene, 1, 1);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(0);
+        s.handleArmoryClick(launchCx, launchCy, false);
+        expect(lockedClickSpy).toHaveBeenCalledTimes(3);
+        expect(s.showcaseLockedPulseMs).toBe(360);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(340);
+        s.renderOverlays();
+        expect(getLaunchAmberRim(s)).toHaveLength(4);
+
+        // --- Part 1B [R84-D1]: Showcase locked Launch CTA -> switch interlock at 170ms / 339ms / 340ms ---
+        // At 170ms (< 340ms): ArrowRight MUST switch turret & clear locked pulse, MUST NOT fire cyan switch pulse
+        advanceMs(scene, 170, 50);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(170);
+        const beforeSwitchId = scene.getTurretShowcaseState().turretDef?.id;
+        s.keysByCode.get(39)?.emit('down', undefined, { repeat: false });
+        expect(scene.getTurretShowcaseState().turretDef?.id).not.toBe(beforeSwitchId);
+        expect(s.showcaseLockedPulseMs).toBe(0);
+        expect(s.showcaseSwitchPulseMs).toBe(0);
+        expect(s.showcaseSwitchPulseDir).toBe(0);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(170);
+        s.renderOverlays();
+        expect(getCyanSwitcherTop(s, SHOWCASE_NEXT_BTN)).toHaveLength(0);
+        expect(getCyanSwitcherTop(s, SHOWCASE_PREV_BTN)).toHaveLength(0);
+
+        // At 339ms total (1ms remaining): ArrowLeft STILL switches turret & suppresses cyan pulse
+        advanceMs(scene, 169, 50);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(1);
+        s.keysByCode.get(37)?.emit('down', undefined, { repeat: false });
+        expect(scene.getTurretShowcaseState().turretDef?.id).toBe(beforeSwitchId);
+        expect(s.showcaseSwitchPulseMs).toBe(0);
+        expect(s.showcaseSwitchPulseDir).toBe(0);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(1);
+
+        // At 340ms total (cooldown === 0): ArrowRight cleanly arms 220ms cyan switch pulse
+        advanceMs(scene, 1, 1);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(0);
+        s.keysByCode.get(39)?.emit('down', undefined, { repeat: false });
+        expect(s.showcaseSwitchPulseMs).toBe(220);
+        expect(s.showcaseSwitchPulseDir).toBe(1);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(340);
+
+        // --- Part 1C [R84-D1]: Sustained 5.88 Hz (170ms) alternating switch <-> locked CTA stays strictly <= 2.94 Hz (< 3 Hz) ---
+        advanceMs(scene, 340, 50);
+        // Stay on locked turret slots by stepping +1 from ridgebreaker -> mawbore -> cinderlob -> ...
+        s.openTurretShowcase('ridgebreaker', 'preview', false);
+        s.armoryInputLockMs = 0;
+        const onsetTimesMs: number[] = [];
+        let simElapsedMs = 0;
+        for (let step = 0; step < 10; step += 1) {
+          if (step > 0) {
+            advanceMs(scene, 170, 50);
+            simElapsedMs += 170;
+          }
+          if (step % 2 === 0) {
+            // Switch between locked turrets (index 1 <-> 2) so Launch CTA is always locked
+            const curId = scene.getTurretShowcaseState().turretDef?.id;
+            const dir: -1 | 1 = curId === 'ridgebreaker' ? 1 : -1;
+            s.stepTurretShowcase(dir);
+            if (s.showcaseSwitchPulseMs === 220) {
+              onsetTimesMs.push(simElapsedMs);
+            }
+          } else {
+            const prevLockedMs = s.showcaseLockedPulseMs;
+            s.handleArmoryClick(launchCx, launchCy, false);
+            if (s.showcaseLockedPulseMs === 360 && prevLockedMs !== 360) {
+              onsetTimesMs.push(simElapsedMs);
+            }
+          }
+        }
+        // Over 9 * 170 = 1530ms, every consecutive visual pulse onset MUST be >= 340ms apart (<= 2.94 Hz)
+        expect(onsetTimesMs.length).toBeLessThanOrEqual(5);
+        for (let i = 1; i < onsetTimesMs.length; i += 1) {
+          expect(onsetTimesMs[i]! - onsetTimesMs[i - 1]!).toBeGreaterThanOrEqual(340);
+        }
+
+        // --- Part 2: Armory armoryLockedPulse 340ms refractory (rapid card/bonus taps + bypass resistance) ---
+        s.closeTurretShowcase();
+        advanceMs(scene, 340, 50);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(0);
+        lockedClickSpy.mockClear();
+
+        const card0Rect = s.getArmoryCardSlotRect(0); // cost 65 > 20 Ash
+        const card3Rect = s.getArmoryCardSlotRect(3); // cost 95 > 20 Ash
+        const bonus0Rect = s.getArmoryBonusSlotRect(0); // cost 20 === 20 Ash (affordable)
+        const bonus1Rect = s.getArmoryBonusSlotRect(1); // cost 22 > 20 Ash
+
+        // First unaffordable card tap arms 360ms amber rim & unified 340ms cooldown
+        s.handleArmoryClick(card0Rect.x + card0Rect.w * 0.5, card0Rect.y + card0Rect.h * 0.5, true);
+        expect(lockedClickSpy).toHaveBeenCalledTimes(1);
+        expect(s.armoryLockedPulseMs).toBe(360);
+        expect(s.armoryLockedPulseRect).toEqual(card0Rect);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(340);
+        expect(s.armoryNotice).toContain('冷膛首弹');
+
+        // 170ms later: tapping unaffordable bonus1 fires SFX & updates deficit notice, does NOT re-arm or jump amber rim
+        advanceMs(scene, 170, 50);
+        expect(s.armoryLockedPulseMs).toBe(190);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(170);
+        s.handleArmoryClick(bonus1Rect.x + bonus1Rect.w * 0.5, bonus1Rect.y + bonus1Rect.h * 0.5, true);
+        expect(lockedClickSpy).toHaveBeenCalledTimes(2);
+        expect(s.armoryNotice).toContain('膛线定标');
+        expect(s.armoryLockedPulseMs).toBe(190);
+        expect(s.armoryLockedPulseRect).toEqual(card0Rect);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(170);
+
+        // 339ms total (1ms remaining): tapping unaffordable card3 STILL suppressed
+        advanceMs(scene, 169, 50);
+        expect(s.armoryLockedPulseMs).toBe(21);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(1);
+        s.handleArmoryClick(card3Rect.x + card3Rect.w * 0.5, card3Rect.y + card3Rect.h * 0.5, true);
+        expect(lockedClickSpy).toHaveBeenCalledTimes(3);
+        expect(s.armoryNotice).toContain('薄壳死斗');
+        expect(s.armoryLockedPulseMs).toBe(21);
+        expect(s.armoryLockedPulseRect).toEqual(card0Rect);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(1);
+
+        // Bypass defenses: blur, visibilitychange, openArmory, closeArmoryResumeRun + reopen NEVER reset unified cooldown
+        expect(emitWinEvent('blur')).toBeGreaterThanOrEqual(1);
+        expect(s.armoryLockedPulseMs).toBe(0);
+        expect(s.armoryLockedPulseRect).toBeNull();
+        expect(s.armoryShowcasePulseCooldownMs).toBe(1);
+
+        mockDoc.hidden = true;
+        expect(emitDocEvent('visibilitychange')).toBeGreaterThanOrEqual(1);
+        mockDoc.hidden = false;
+        expect(s.armoryShowcasePulseCooldownMs).toBe(1);
+
+        s.openArmory(0);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(1);
+        s.closeArmoryResumeRun(false);
+        s.openArmory(0);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(1);
+
+        // Tapping locked bonus1 right after bypass attempts while 1ms remains STILL keeps visual pulse 0 while SFX/notice work
+        s.handleArmoryClick(bonus1Rect.x + bonus1Rect.w * 0.5, bonus1Rect.y + bonus1Rect.h * 0.5, true);
+        expect(lockedClickSpy).toHaveBeenCalledTimes(4);
+        expect(s.armoryNotice).toContain('膛线定标');
+        expect(s.armoryLockedPulseMs).toBe(0);
+        expect(s.armoryLockedPulseRect).toBeNull();
+        expect(s.armoryShowcasePulseCooldownMs).toBe(1);
+
+        // At 340ms total (cooldown === 0): tapping locked bonus1 cleanly re-arms 360ms amber rim & 340ms cooldown
+        advanceMs(scene, 1, 1);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(0);
+        s.handleArmoryClick(bonus1Rect.x + bonus1Rect.w * 0.5, bonus1Rect.y + bonus1Rect.h * 0.5, true);
+        expect(lockedClickSpy).toHaveBeenCalledTimes(5);
+        expect(s.armoryLockedPulseMs).toBe(360);
+        expect(s.armoryLockedPulseRect).toEqual(bonus1Rect);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(340);
+
+        // --- Part 3: Cross-channel interlock (Armory locked <-> Armory unlock, D8a return -> locked, Armory locked -> Showcase switch) ---
+        // 3A. Armory locked tap -> 170ms -> affordable bonus0 purchase: clears locked rim, completes purchase/audio/notice, suppresses unlock pulse
+        advanceMs(scene, 170, 50);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(170);
+        upgradeSpy.mockClear();
+        s.handleArmoryClick(bonus0Rect.x + bonus0Rect.w * 0.5, bonus0Rect.y + bonus0Rect.h * 0.5, true);
+        expect(scene.getMetaStore().getState().bonusLevels.hull_reinforce).toBe(1);
+        expect(upgradeSpy).toHaveBeenCalledTimes(1);
+        expect(s.armoryNotice).toContain('已强化 ');
+        expect(s.armoryLockedPulseMs).toBe(0);
+        expect(s.armoryLockedPulseRect).toBeNull();
+        expect(s.armoryUnlockPulseMs).toBe(0);
+        expect(s.armoryUnlockPulseRect).toBeNull();
+        expect(s.armoryShowcasePulseCooldownMs).toBe(170);
+
+        // 3B. Wait remaining 170ms -> purchase affordable card0 (grant 80 Ash so card0 cost 65 is affordable, leaving 15 Ash < bonus1 cost 22)
+        advanceMs(scene, 170, 50);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(0);
+        scene.getMetaStore().resetForTesting({
+          ash: 80,
+          totalAshEarned: 80,
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        s.handleArmoryClick(card0Rect.x + card0Rect.w * 0.5, card0Rect.y + card0Rect.h * 0.5, true);
+        expect(s.armoryUnlockPulseMs).toBe(420);
+        expect(s.armoryUnlockPulseRect).toEqual(card0Rect);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(340);
+
+        // 170ms later: tapping unaffordable bonus1 (cost 22 > remaining 15 Ash) MUST suppress armoryLockedPulse while unlock pulse decays monotonically
+        advanceMs(scene, 170, 50);
+        expect(s.armoryUnlockPulseMs).toBe(250);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(170);
+        lockedClickSpy.mockClear();
+        s.handleArmoryClick(bonus1Rect.x + bonus1Rect.w * 0.5, bonus1Rect.y + bonus1Rect.h * 0.5, true);
+        expect(lockedClickSpy).toHaveBeenCalledTimes(1);
+        expect(s.armoryNotice).toContain('灰烬不足');
+        expect(s.armoryLockedPulseMs).toBe(0);
+        expect(s.armoryLockedPulseRect).toBeNull();
+        expect(s.armoryUnlockPulseMs).toBe(250);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(170);
+
+        // 3C. D8a Unlock Showcase return -> Armory locked tap within < 340ms is interlocked
+        advanceMs(scene, 170, 50);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(0);
+        scene.getMetaStore().resetForTesting({
+          ash: 90, // ridgebreaker costs 80 -> leaves 10 Ash (< bonus1 cost 22)
+          totalAshEarned: 90,
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        const turret1Rect = s.getArmoryTurretSlotRect(1);
+        s.handleArmoryClick(turret1Rect.x + turret1Rect.w * 0.5, turret1Rect.y + turret1Rect.h * 0.5, true);
+        expect(scene.getTurretShowcaseState().open).toBe(true);
+        expect(scene.getTurretShowcaseState().mode).toBe('unlock');
+        expect(s.armoryUnlockPulseMs).toBe(420);
+        advanceMs(scene, 500, 50); // pulse frozen at 420, cooldown decays to 0
+        expect(s.armoryShowcasePulseCooldownMs).toBe(0);
+        s.closeTurretShowcase(); // reveals D8a pulse & refreshes unified cooldown to 340ms
+        expect(s.armoryUnlockPulseMs).toBe(420);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(340);
+
+        advanceMs(scene, 200, 50); // clears 180ms close input lock; 140ms refractory remains
+        expect(s.armoryShowcasePulseCooldownMs).toBe(140);
+        lockedClickSpy.mockClear();
+        s.handleArmoryClick(bonus1Rect.x + bonus1Rect.w * 0.5, bonus1Rect.y + bonus1Rect.h * 0.5, true);
+        expect(lockedClickSpy).toHaveBeenCalledTimes(1);
+        expect(s.armoryNotice).toContain('灰烬不足');
+        expect(s.armoryLockedPulseMs).toBe(0);
+        expect(s.armoryLockedPulseRect).toBeNull();
+        expect(s.armoryShowcasePulseCooldownMs).toBe(140);
+
+        // 3D. Armory locked tap -> Preview Showcase switch within < 340ms is interlocked
+        advanceMs(scene, 140, 50);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(0);
+        s.handleArmoryClick(bonus1Rect.x + bonus1Rect.w * 0.5, bonus1Rect.y + bonus1Rect.h * 0.5, true);
+        expect(s.armoryLockedPulseMs).toBe(360);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(340);
+        advanceMs(scene, 100, 50);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(240);
+        s.openTurretShowcase('ridgebreaker', 'preview', false);
+        s.stepTurretShowcase(1);
+        expect(s.showcaseSwitchPulseMs).toBe(0);
+        expect(s.showcaseSwitchPulseDir).toBe(0);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(240);
+
+        // 3E. Non-finite cooldown fails closed on pulse emission and sanitizes to 0 on next update
+        s.closeTurretShowcase();
+        advanceMs(scene, 200, 50); // clear close input lock
+        s.armoryShowcasePulseCooldownMs = Number.NaN;
+        lockedClickSpy.mockClear();
+        s.handleArmoryClick(bonus1Rect.x + bonus1Rect.w * 0.5, bonus1Rect.y + bonus1Rect.h * 0.5, true);
+        expect(lockedClickSpy).toHaveBeenCalledTimes(1);
+        expect(s.armoryLockedPulseMs).toBe(0);
+        advanceMs(scene, 16, 16);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(0);
+
+        // 3F. Showcase-side unlock deferred D8a pulse: closing < 340ms after a switch pulse suppresses Armory glow,
+        //     while closing >= 340ms after a switch pulse reveals the 420ms D8a glow and refreshes cooldown to 340ms
+        scene.getMetaStore().resetForTesting({
+          ash: 500,
+          totalAshEarned: 500,
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        s.openTurretShowcase('ashrain', 'preview', false);
+        s.armoryInputLockMs = 0;
+        s.stepTurretShowcase(1); // ridgebreaker (locked, cost 80) + cyan switch pulse (cd = 340)
+        expect(s.showcaseSwitchPulseMs).toBe(220);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(340);
+        s.handleArmoryClick(launchCx, launchCy, false); // Showcase-side unlock -> queues deferred D8a pulse
+        expect(scene.getTurretShowcaseState().mode).toBe('unlock');
+        expect(s.armoryUnlockPulseMs).toBe(420);
+        advanceMs(scene, 200, 50); // still 140ms left on switch pulse refractory
+        expect(s.armoryShowcasePulseCooldownMs).toBe(140);
+        s.closeTurretShowcase(); // < 340ms since switch pulse -> suppresses deferred Armory glow!
+        expect(s.armoryUnlockPulseMs).toBe(0);
+        expect(s.armoryUnlockPulseRect).toBeNull();
+        expect(s.armoryShowcasePulseCooldownMs).toBe(140);
+
+        // Now wait out refractory, switch to mawbore, unlock in Showcase, wait >= 340ms, then close -> reveals D8a glow & sets cd=340
+        advanceMs(scene, 200, 50);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(0);
+        s.openTurretShowcase('ridgebreaker', 'preview', false);
+        s.armoryInputLockMs = 0;
+        s.stepTurretShowcase(1); // mawbore (locked, cost 120) + cyan switch pulse (cd = 340)
+        expect(s.showcaseSwitchPulseMs).toBe(220);
+        expect(s.armoryShowcasePulseCooldownMs).toBe(340);
+        s.handleArmoryClick(launchCx, launchCy, false); // Showcase-side unlock -> queues deferred D8a pulse
+        expect(scene.getTurretShowcaseState().mode).toBe('unlock');
+        expect(s.armoryUnlockPulseMs).toBe(420);
+        advanceMs(scene, 340, 50); // switch pulse refractory fully expired while D8a pulse stayed frozen
+        expect(s.armoryShowcasePulseCooldownMs).toBe(0);
+        s.closeTurretShowcase(); // >= 340ms -> reveals 420ms D8a glow & refreshes cooldown to 340ms
+        expect(s.armoryUnlockPulseMs).toBe(420);
+        expect(s.armoryUnlockPulseRect).toEqual(s.getArmoryTurretSlotRect(2));
+        expect(s.armoryShowcasePulseCooldownMs).toBe(340);
+      } finally {
+        s.events.emit('shutdown');
+      }
+
+      // Shutdown cleanly resets unified cooldown and compatibility views to 0
+      expect(s.armoryShowcasePulseCooldownMs).toBe(0);
+      expect(s.showcaseLockedPulseCooldownMs).toBe(0);
+      expect(s.showcaseSwitchPulseCooldownMs).toBe(0);
+    } finally {
+      win.addEventListener = prevWinAdd;
+      win.removeEventListener = prevWinRemove;
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
+      if (prevDoc === undefined) {
+        delete (globalThis as Record<string, unknown>).document;
+      } else {
+        (globalThis as Record<string, unknown>).document = prevDoc;
+      }
     }
   });
 });

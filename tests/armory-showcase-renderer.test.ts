@@ -759,6 +759,87 @@ describe('Accessibility flash monotonicity (0% <= 50% <= 100%)', () => {
     expect(rZeroRect.getTotalCalls()).toBe(0);
   });
 
+  it('[Wave-29B R81-D6] drawArmoryUnlockPulse keeps sRGB |ΔL| < 0.10 across all Armory backgrounds & borders at Flash-OFF (effFlash=0) while preserving 4-rect steady rim & 0% < 50% < 100% monotonicity', () => {
+    const slot: Rect = { x: 30, y: 174, w: 234, h: 68 };
+    const armoryBgsAndBorders = [
+      0x07090d,
+      0x11151d,
+      0x12161f,
+      0x131720,
+      0x141922,
+      0x14222b,
+      0x171c26,
+      0x17212a,
+      0x18241d,
+      0x1d293a,
+      0x221b11,
+      0x64748b,
+      0x8194ad,
+      0x38bdf8,
+      0xf59e0b,
+      0xfbbf24,
+      0x4ade80,
+    ] as const;
+
+    const exactBlendedDeltaL = (fgHex: number, alpha: number, bgHex: number): number => {
+      const a = Math.max(0, Math.min(1, alpha));
+      const r = ((fgHex >>> 16) & 0xff) * a + ((bgHex >>> 16) & 0xff) * (1 - a);
+      const g = ((fgHex >>> 8) & 0xff) * a + ((bgHex >>> 8) & 0xff) * (1 - a);
+      const b = (fgHex & 0xff) * a + (bgHex & 0xff) * (1 - a);
+      const blendLum =
+        0.2126 * srgbToLinear(r) + 0.7152 * srgbToLinear(g) + 0.0722 * srgbToLinear(b);
+      return Math.abs(blendLum - relativeLuminance(bgHex));
+    };
+
+    for (const progress01 of [0, 0.25, 0.5, 0.75]) {
+      const fade = 1 - progress01;
+      const rOff = createStrictRecorder();
+      const rZero = createStrictRecorder();
+      const rHalf = createStrictRecorder();
+      const rFull = createStrictRecorder();
+
+      drawArmoryUnlockPulse(rOff.g, slot, progress01, false, 1);
+      drawArmoryUnlockPulse(rZero.g, slot, progress01, true, 0);
+      drawArmoryUnlockPulse(rHalf.g, slot, progress01, true, 0.5);
+      drawArmoryUnlockPulse(rFull.g, slot, progress01, true, 1);
+
+      expect(rOff.getForbiddenTotal() + rZero.getForbiddenTotal() + rHalf.getForbiddenTotal() + rFull.getForbiddenTotal()).toBe(0);
+      expect(rOff.getNonFiniteArgs() + rZero.getNonFiniteArgs() + rHalf.getNonFiniteArgs() + rFull.getNonFiniteArgs()).toBe(0);
+
+      // Flash-OFF / 0% emits exactly 4 steady primary rim rects (no outer halo) and matches identically
+      expect(rOff.rects).toHaveLength(4);
+      expect(rZero.rects).toHaveLength(4);
+      expect(rOff.rects).toEqual(rZero.rects);
+      expect(rHalf.rects).toHaveLength(8);
+      expect(rFull.rects).toHaveLength(8);
+
+      const alpha0 = rOff.rects[0]!.alpha;
+      const alpha50 = rHalf.rects[0]!.alpha;
+      const alpha100 = rFull.rects[0]!.alpha;
+      expect(alpha0).toBeCloseTo(0.22 * fade, 6);
+      expect(alpha50).toBeCloseTo(0.61 * fade, 6);
+      expect(alpha100).toBeCloseTo(1.0 * fade, 6);
+      expect(alpha0).toBeLessThan(alpha50);
+      expect(alpha50).toBeLessThan(alpha100);
+
+      for (const rect of rOff.rects) {
+        for (const bg of armoryBgsAndBorders) {
+          expect(
+            exactBlendedDeltaL(rect.color, rect.alpha, bg),
+            `progress=${progress01} bg=0x${bg.toString(16)}`,
+          ).toBeLessThan(0.1);
+        }
+      }
+
+      const bg = ARMORY_SHOWCASE_COLORS.armoryPanelBg;
+      const lum0 = maxRectLuminance(rOff.rects, bg);
+      const lum50 = maxRectLuminance(rHalf.rects, bg);
+      const lum100 = maxRectLuminance(rFull.rects, bg);
+      expect(lum0).toBeLessThan(lum50);
+      expect(lum50).toBeLessThan(lum100);
+    }
+  });
+
   it('R26-6(3): drawArmoryPreviewButton honors flashIntensity=0 identically to flashEnabled=false and preserves 0% <= 50% <= 100% WCAG monotonicity', () => {
     const panelBg = ARMORY_SHOWCASE_COLORS.armoryPanelBg;
     const fillBg = ARMORY_SHOWCASE_COLORS.armoryPreviewFill;
