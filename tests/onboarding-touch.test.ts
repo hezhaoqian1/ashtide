@@ -3072,6 +3072,76 @@ describe('Mobile viewport & pure-module contracts', () => {
     expect(cssHeight).toBeGreaterThanOrEqual(38.5);
   });
 
+  it('exits touchMode immediately when a mouse pointerId with a lost Cool Pad pointerup is freshly pressed after the quiet window (Wave-10 P2-1)', () => {
+    // (a) Stale mouse Cool Pad pointerId reused as aim after quiet window must exit touchMode immediately
+    for (const nextRole of ['aim', 'ui'] as const) {
+      const tracker = new TouchInputTracker();
+      tracker.onPointerDown({ pointerId: 10, x: 260, y: 500, wasTouch: true, role: 'aim', nowMs: 1000 });
+      tracker.onPointerUp(10, 1050);
+      expect(tracker.isTouchModeActive()).toBe(true);
+
+      // Mouse clicks Cool Pad inside 500ms quiet window, then pointerup is lost (e.g., dragged off-canvas)
+      tracker.onPointerDown({ pointerId: 1, x: 470, y: 870, wasTouch: false, role: 'cool', nowMs: 1200 });
+      expect(tracker.isTouchModeActive()).toBe(true);
+      expect(tracker.isCoolPadHeld()).toBe(true);
+
+      // After >500ms quiet window, same mouse pointerId clicks playfield/UI -> must clear stale cool role & exit touchMode
+      tracker.onPointerDown({ pointerId: 1, x: 260, y: 400, wasTouch: false, role: nextRole, nowMs: 2200 });
+      expect(tracker.isCoolPadHeld()).toBe(false);
+      expect(tracker.isTouchModeActive()).toBe(false);
+      if (nextRole === 'aim') {
+        expect(tracker.getAimPointerId()).toBe(1);
+      } else {
+        expect(tracker.isUiPointerCaptured(1)).toBe(true);
+      }
+    }
+
+    // (b) Negative guard: another active Cool Pad pointer must keep touchMode active
+    {
+      const tracker = new TouchInputTracker();
+      tracker.onPointerDown({ pointerId: 10, x: 260, y: 500, wasTouch: true, role: 'aim', nowMs: 1000 });
+      tracker.onPointerUp(10, 1050);
+      tracker.onPointerDown({ pointerId: 1, x: 470, y: 870, wasTouch: false, role: 'cool', nowMs: 1200 });
+      tracker.onPointerDown({ pointerId: 2, x: 470, y: 870, wasTouch: false, role: 'cool', nowMs: 1250 });
+
+      tracker.onPointerDown({ pointerId: 1, x: 260, y: 400, wasTouch: false, role: 'aim', nowMs: 2200 });
+      expect(tracker.isCoolPadHeld()).toBe(true);
+      expect(tracker.isTouchModeActive()).toBe(true);
+    }
+
+    // (c) Audit DEFECT-6 guard: reused pointerId that was an active touch finger still refreshes quiet window
+    {
+      const tracker = new TouchInputTracker();
+      tracker.onPointerDown({ pointerId: 10, x: 470, y: 870, wasTouch: true, role: 'cool', nowMs: 1000 });
+      // Lost touch pointerup; same ID arrives as mouse at t=2200 -> refreshes lastTouchActivityMs=2200, stays in touchMode
+      tracker.onPointerDown({ pointerId: 10, x: 260, y: 400, wasTouch: false, role: 'aim', nowMs: 2200 });
+      expect(tracker.isCoolPadHeld()).toBe(false);
+      expect(tracker.isTouchModeActive()).toBe(true);
+      expect(tracker.exitTouchModeOnMouse(2699)).toBe(false);
+      expect(tracker.exitTouchModeOnMouse(2700)).toBe(true);
+      expect(tracker.isTouchModeActive()).toBe(false);
+    }
+
+    // (d) Cool Pad guard: mouse pressing/re-pressing role:'cool' must never produce isCoolPadHeld() && !isTouchModeActive()
+    {
+      const tracker = new TouchInputTracker();
+      tracker.onPointerDown({ pointerId: 1, x: 470, y: 870, wasTouch: true, role: 'cool', nowMs: 1000 });
+      tracker.onPointerDown({ pointerId: 1, x: 470, y: 870, wasTouch: false, role: 'cool', nowMs: 2000 });
+      tracker.onPointerDown({ pointerId: 1, x: 470, y: 870, wasTouch: false, role: 'cool', nowMs: 2600 });
+      expect(tracker.isCoolPadHeld()).toBe(true);
+      expect(tracker.isTouchModeActive()).toBe(true);
+    }
+    {
+      const tracker = new TouchInputTracker();
+      tracker.onPointerDown({ pointerId: 10, x: 260, y: 500, wasTouch: true, role: 'aim', nowMs: 1000 });
+      tracker.onPointerUp(10, 1050);
+      tracker.onPointerDown({ pointerId: 1, x: 470, y: 870, wasTouch: false, role: 'cool', nowMs: 1200 });
+      tracker.onPointerDown({ pointerId: 1, x: 470, y: 870, wasTouch: false, role: 'cool', nowMs: 2200 });
+      expect(tracker.isCoolPadHeld()).toBe(true);
+      expect(tracker.isTouchModeActive()).toBe(true);
+    }
+  });
+
   it('keeps onboardingFlow.ts and touchControls.ts pure with zero Phaser/DOM/meta coupling', () => {
     const onboardingSrc = readFileSync(
       resolve(process.cwd(), 'src/game/onboardingFlow.ts'),

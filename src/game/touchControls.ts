@@ -737,9 +737,6 @@ export class TouchInputTracker {
           this.touchSeenWithoutTimestamp = true;
         }
       }
-      if (this.touchMode && isValidTimestampMs(ev.nowMs)) {
-        this.exitTouchModeOnMouse(ev.nowMs);
-      }
     }
 
     // A fresh pointerdown for an ID means it was lifted and newly pressed.
@@ -758,6 +755,10 @@ export class TouchInputTracker {
     this.removeSecondaryAim(pointerId);
     this.coolPointerIds.delete(pointerId);
     this.uiCapturedPointerIds.delete(pointerId);
+
+    if (!ev.wasTouch && ev.role !== 'cool' && this.touchMode && isValidTimestampMs(ev.nowMs)) {
+      this.exitTouchModeOnMouse(ev.nowMs);
+    }
 
     if (ev.role === 'ui') {
       this.uiCapturedPointerIds.add(pointerId);
