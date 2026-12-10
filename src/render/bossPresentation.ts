@@ -374,6 +374,16 @@ function sanitizeFinite(value: number | undefined, fallback: number): number {
   return value !== undefined && Number.isFinite(value) ? value : fallback;
 }
 
+function resolveSafeFlashIntensity(
+  value: number | undefined,
+  defaultWhenUndefined: number,
+): number {
+  if (value === undefined) {
+    return clamp01(defaultWhenUndefined);
+  }
+  return Number.isFinite(value) && value > 0 ? clamp01(value) : 0;
+}
+
 function fract(value: number): number {
   return value - Math.floor(value);
 }
@@ -883,7 +893,9 @@ export class BossPresentationController {
    */
   syncAccessibility(accessibility: BossFlashAccessibility): BossPresentationState {
     const flashEnabled = accessibility.flashEnabled;
-    const flashIntensity = clamp01(sanitizeFinite(accessibility.flashIntensity, 1));
+    const flashIntensity = flashEnabled
+      ? resolveSafeFlashIntensity(accessibility.flashIntensity, 1)
+      : 0;
     const flashVisible = flashEnabled && flashIntensity > 0;
     this.lastFlashEnabled = flashEnabled;
     this.lastFlashIntensity = flashIntensity;
@@ -946,9 +958,9 @@ export class BossPresentationController {
     }
 
     const flashEnabled = accessibility?.flashEnabled ?? this.lastFlashEnabled;
-    const flashIntensity = clamp01(
-      sanitizeFinite(accessibility?.flashIntensity, this.lastFlashIntensity),
-    );
+    const flashIntensity = flashEnabled
+      ? resolveSafeFlashIntensity(accessibility?.flashIntensity, this.lastFlashIntensity)
+      : 0;
     this.lastFlashEnabled = flashEnabled;
     this.lastFlashIntensity = flashIntensity;
 
@@ -1007,9 +1019,13 @@ export class BossPresentationController {
     this.elapsedMs += effectiveDtMs;
 
     const flashEnabled = accessibility?.flashEnabled ?? input.flashEnabled ?? true;
-    const flashIntensity = clamp01(
-      sanitizeFinite(accessibility?.flashIntensity ?? input.flashIntensity, 1),
-    );
+    const rawFlashIntensity =
+      accessibility?.flashIntensity !== undefined
+        ? accessibility.flashIntensity
+        : input.flashIntensity;
+    const flashIntensity = flashEnabled
+      ? resolveSafeFlashIntensity(rawFlashIntensity, 1)
+      : 0;
     const flashVisible = flashEnabled && flashIntensity > 0;
     this.lastFlashEnabled = flashEnabled;
     this.lastFlashIntensity = flashIntensity;

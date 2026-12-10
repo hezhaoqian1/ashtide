@@ -511,7 +511,13 @@ export function resolveThrottleRedlineState(
     zone = 'cool';
   }
 
-  const flashIntensity = clamp01(sanitizeFinite(accessibility.flashIntensity, 1));
+  const rawFlashIntensity = accessibility.flashIntensity;
+  const flashIntensity =
+    rawFlashIntensity === undefined
+      ? 1
+      : Number.isFinite(rawFlashIntensity) && rawFlashIntensity > 0
+        ? clamp01(rawFlashIntensity)
+        : 0;
   const flashVisible = Boolean(accessibility.flashEnabled) && flashIntensity > 0;
   const timeSec = sanitizeFinite(input.visualTimeMs, 0) * 0.001;
 
@@ -670,7 +676,13 @@ export function resolveThrottleRedlineState(
   }
 
   const shakeEnabled = input.shakeEnabled !== undefined ? Boolean(input.shakeEnabled) : true;
-  const shakeIntensity = clamp01(sanitizeFinite(input.shakeIntensity, 1));
+  const rawShakeIntensity = input.shakeIntensity;
+  const shakeIntensity =
+    rawShakeIntensity === undefined
+      ? 1
+      : Number.isFinite(rawShakeIntensity) && rawShakeIntensity > 0
+        ? clamp01(rawShakeIntensity)
+        : 0;
   let turretJitterX = 0;
   let turretJitterY = 0;
   if (inDangerZone && !overheated && shakeEnabled && shakeIntensity > 0) {

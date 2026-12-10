@@ -381,10 +381,10 @@ function finiteOr(value: number | undefined, fallback: number): number {
 }
 
 function effectiveFlash(flashVisible: boolean, flashIntensity: number): number {
-  if (!flashVisible) {
+  if (!flashVisible || !Number.isFinite(flashIntensity) || flashIntensity <= 0) {
     return 0;
   }
-  return clamp01(finiteOr(flashIntensity, 1));
+  return clamp01(flashIntensity);
 }
 
 function lerpColorHex(a: number, b: number, t: number): number {
@@ -633,6 +633,29 @@ function clipPolyMaxY(
   return outCount;
 }
 
+const MAX_SAFE_TURRET_CLIP_COORD = 1e6;
+const MAX_SAFE_TURRET_RADIUS = 1e4;
+
+function isInvalidTurretClipBounds(
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+): boolean {
+  return (
+    !Number.isFinite(minX) ||
+    !Number.isFinite(maxX) ||
+    !Number.isFinite(minY) ||
+    !Number.isFinite(maxY) ||
+    Math.abs(minX) > MAX_SAFE_TURRET_CLIP_COORD ||
+    Math.abs(maxX) > MAX_SAFE_TURRET_CLIP_COORD ||
+    Math.abs(minY) > MAX_SAFE_TURRET_CLIP_COORD ||
+    Math.abs(maxY) > MAX_SAFE_TURRET_CLIP_COORD ||
+    minX >= maxX ||
+    minY >= maxY
+  );
+}
+
 export function fillClippedTriangle(
   g: GraphicsLike,
   x0: number,
@@ -646,6 +669,23 @@ export function fillClippedTriangle(
   minY: number,
   maxY: number,
 ): void {
+  if (
+    !Number.isFinite(x0) ||
+    !Number.isFinite(y0) ||
+    !Number.isFinite(x1) ||
+    !Number.isFinite(y1) ||
+    !Number.isFinite(x2) ||
+    !Number.isFinite(y2) ||
+    Math.abs(x0) > MAX_SAFE_TURRET_CLIP_COORD ||
+    Math.abs(y0) > MAX_SAFE_TURRET_CLIP_COORD ||
+    Math.abs(x1) > MAX_SAFE_TURRET_CLIP_COORD ||
+    Math.abs(y1) > MAX_SAFE_TURRET_CLIP_COORD ||
+    Math.abs(x2) > MAX_SAFE_TURRET_CLIP_COORD ||
+    Math.abs(y2) > MAX_SAFE_TURRET_CLIP_COORD ||
+    isInvalidTurretClipBounds(minX, maxX, minY, maxY)
+  ) {
+    return;
+  }
   const tMinX = x0 < x1 ? (x0 < x2 ? x0 : x2) : x1 < x2 ? x1 : x2;
   const tMaxX = x0 > x1 ? (x0 > x2 ? x0 : x2) : x1 > x2 ? x1 : x2;
   const tMinY = y0 < y1 ? (y0 < y2 ? y0 : y2) : y1 < y2 ? y1 : y2;
@@ -1134,8 +1174,16 @@ export function drawTurretBarrelProfile(
   flashIntensity: number,
   overheated = false,
 ): void {
-  const safeCx = finiteOr(cx, 0);
-  const safeCy = finiteOr(cy, 0);
+  if (
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    Math.abs(cx) > MAX_SAFE_TURRET_CLIP_COORD ||
+    Math.abs(cy) > MAX_SAFE_TURRET_CLIP_COORD
+  ) {
+    return;
+  }
+  const safeCx = cx;
+  const safeCy = cy;
   const safeAngle = finiteOr(angle, -Math.PI * 0.5);
   const safeRecoil = clamp(finiteOr(recoilPx, 0), -4, 18);
   const safeHeat = clamp01(finiteOr(heatRatio, 0));
@@ -1389,6 +1437,24 @@ export function drawDeliveryProjectile(
   clipBounds?: TurretClipBounds,
   reticleClipBounds?: TurretClipBounds,
 ): void {
+  if (
+    !Number.isFinite(proj.x) ||
+    !Number.isFinite(proj.y) ||
+    Math.abs(proj.x) > MAX_SAFE_TURRET_CLIP_COORD ||
+    Math.abs(proj.y) > MAX_SAFE_TURRET_CLIP_COORD ||
+    (proj.radius !== undefined &&
+      (!Number.isFinite(proj.radius) || proj.radius < 0 || proj.radius > MAX_SAFE_TURRET_RADIUS)) ||
+    (proj.targetX !== undefined &&
+      (!Number.isFinite(proj.targetX) || Math.abs(proj.targetX) > MAX_SAFE_TURRET_CLIP_COORD)) ||
+    (proj.targetY !== undefined &&
+      (!Number.isFinite(proj.targetY) || Math.abs(proj.targetY) > MAX_SAFE_TURRET_CLIP_COORD)) ||
+    (proj.blastRadius !== undefined &&
+      (!Number.isFinite(proj.blastRadius) ||
+        proj.blastRadius < 0 ||
+        proj.blastRadius > MAX_SAFE_TURRET_RADIUS))
+  ) {
+    return;
+  }
   const prevClipEnabled = activeClipEnabled;
   const prevClipMinX = activeClipMinX;
   const prevClipMaxX = activeClipMaxX;
@@ -1399,14 +1465,7 @@ export function drawDeliveryProjectile(
     const cMaxX = clipBounds.maxX;
     const cMinY = clipBounds.minY;
     const cMaxY = clipBounds.maxY;
-    if (
-      Number.isNaN(cMinX) ||
-      Number.isNaN(cMaxX) ||
-      Number.isNaN(cMinY) ||
-      Number.isNaN(cMaxY) ||
-      cMinX >= cMaxX ||
-      cMinY >= cMaxY
-    ) {
+    if (isInvalidTurretClipBounds(cMinX, cMaxX, cMinY, cMaxY)) {
       return;
     }
     activeClipEnabled = true;
@@ -1698,14 +1757,7 @@ export function drawDeliveryProjectile(
           const rMaxX = reticleClipBounds.maxX;
           const rMinY = reticleClipBounds.minY;
           const rMaxY = reticleClipBounds.maxY;
-          if (
-            Number.isNaN(rMinX) ||
-            Number.isNaN(rMaxX) ||
-            Number.isNaN(rMinY) ||
-            Number.isNaN(rMaxY) ||
-            rMinX >= rMaxX ||
-            rMinY >= rMaxY
-          ) {
+          if (isInvalidTurretClipBounds(rMinX, rMaxX, rMinY, rMaxY)) {
             drawReticle = false;
           } else {
             activeClipEnabled = true;
@@ -1854,12 +1906,20 @@ export function drawBurnZone(
   timeMs: number,
   clipBounds?: TurretClipBounds,
 ): void {
-  const x = finiteOr(zone.x, 0);
-  const y = finiteOr(zone.y, 0);
-  const radius = finiteOr(zone.radius, 0);
-  if (!(radius > 0)) {
+  if (
+    !Number.isFinite(zone.x) ||
+    !Number.isFinite(zone.y) ||
+    !Number.isFinite(zone.radius) ||
+    Math.abs(zone.x) > MAX_SAFE_TURRET_CLIP_COORD ||
+    Math.abs(zone.y) > MAX_SAFE_TURRET_CLIP_COORD ||
+    zone.radius <= 0 ||
+    zone.radius > MAX_SAFE_TURRET_RADIUS
+  ) {
     return;
   }
+  const x = zone.x;
+  const y = zone.y;
+  const radius = zone.radius;
 
   const prevClipEnabled = activeClipEnabled;
   const prevClipMinX = activeClipMinX;
@@ -1872,12 +1932,7 @@ export function drawBurnZone(
     const cMinY = clipBounds.minY;
     const cMaxY = clipBounds.maxY;
     if (
-      Number.isNaN(cMinX) ||
-      Number.isNaN(cMaxX) ||
-      Number.isNaN(cMinY) ||
-      Number.isNaN(cMaxY) ||
-      cMinX >= cMaxX ||
-      cMinY >= cMaxY ||
+      isInvalidTurretClipBounds(cMinX, cMaxX, cMinY, cMaxY) ||
       x + radius <= cMinX ||
       x - radius >= cMaxX ||
       y + radius <= cMinY ||

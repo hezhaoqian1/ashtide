@@ -7,7 +7,7 @@ import {
 } from './config';
 import type { HitstopConfig } from './config';
 
-export type HitstopKind = 'normal' | 'armored' | 'crit' | 'kill' | 'boss_kill';
+export type HitstopKind = 'normal' | 'armored' | 'crit' | 'kill' | 'boss_milestone' | 'boss_kill';
 
 export interface HitstopStepResult {
   readonly frozen: boolean;
@@ -24,6 +24,8 @@ function priorityFor(kind: HitstopKind): number {
       return 2;
     case 'kill':
       return 3;
+    case 'boss_milestone':
+      return 3.5;
     case 'boss_kill':
       return 4;
   }
@@ -146,6 +148,12 @@ export class HitstopController {
         break;
       case 'kill':
         rawMs = this.config.killMs;
+        break;
+      case 'boss_milestone':
+        rawMs =
+          durationOverrideMs !== undefined && Number.isFinite(durationOverrideMs) && durationOverrideMs > 0
+            ? durationOverrideMs
+            : Math.max(this.config.critMs, this.config.killMs);
         break;
       case 'boss_kill':
         rawMs =

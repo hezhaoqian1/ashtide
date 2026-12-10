@@ -112,15 +112,6 @@ function clamp01(value: number): number {
 }
 
 function sanitizeIntensity01(value: number): number {
-  if (Number.isNaN(value)) {
-    return 1;
-  }
-  if (value === Number.POSITIVE_INFINITY) {
-    return 1;
-  }
-  if (value === Number.NEGATIVE_INFINITY) {
-    return 0;
-  }
   return clamp01(value);
 }
 

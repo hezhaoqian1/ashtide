@@ -277,6 +277,10 @@ function isValidClipBounds(bounds: TurretClipBounds): boolean {
     Number.isFinite(bounds.maxX) &&
     Number.isFinite(bounds.minY) &&
     Number.isFinite(bounds.maxY) &&
+    Math.abs(bounds.minX) <= MAX_SAFE_KNOCKBACK_COORD_ABS &&
+    Math.abs(bounds.maxX) <= MAX_SAFE_KNOCKBACK_COORD_ABS &&
+    Math.abs(bounds.minY) <= MAX_SAFE_KNOCKBACK_COORD_ABS &&
+    Math.abs(bounds.maxY) <= MAX_SAFE_KNOCKBACK_COORD_ABS &&
     bounds.minX < bounds.maxX &&
     bounds.minY < bounds.maxY
   );

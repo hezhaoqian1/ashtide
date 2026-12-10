@@ -665,6 +665,17 @@ function createEmptyEnrageSlot(): MutableEnrageIgnitionPulse {
   };
 }
 
+const MAX_SAFE_HORDE_COORD_ABS = 1e6;
+const MAX_SAFE_HORDE_RADIUS = 1e4;
+
+function isSafeHordeCoord(v: number): boolean {
+  return Number.isFinite(v) && Math.abs(v) <= MAX_SAFE_HORDE_COORD_ABS;
+}
+
+function isSafeHordeRadius(v: number): boolean {
+  return Number.isFinite(v) && Math.abs(v) <= MAX_SAFE_HORDE_RADIUS;
+}
+
 function resolveFlashIntensity(accessibility: AccessibilitySettings): number {
   if (!accessibility.flashEnabled) {
     return 0;
@@ -934,10 +945,10 @@ export class HordeSpecialFxController {
     variant: SpitBoltVariant = 'acid',
   ): void {
     if (
-      !Number.isFinite(sourceX) ||
-      !Number.isFinite(sourceY) ||
-      !Number.isFinite(targetX) ||
-      !Number.isFinite(targetY)
+      !isSafeHordeCoord(sourceX) ||
+      !isSafeHordeCoord(sourceY) ||
+      !isSafeHordeCoord(targetX) ||
+      !isSafeHordeCoord(targetY)
     ) {
       return;
     }
@@ -980,7 +991,7 @@ export class HordeSpecialFxController {
     accessibility: AccessibilitySettings = DEFAULT_ACCESSIBILITY,
     splitCount = 3,
   ): void {
-    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(radius)) {
+    if (!isSafeHordeCoord(x) || !isSafeHordeCoord(y) || !isSafeHordeRadius(radius)) {
       return;
     }
 
@@ -1023,7 +1034,7 @@ export class HordeSpecialFxController {
     accessibility: AccessibilitySettings = DEFAULT_ACCESSIBILITY,
     heatAdded = 0,
   ): void {
-    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(radius)) {
+    if (!isSafeHordeCoord(x) || !isSafeHordeCoord(y) || !isSafeHordeRadius(radius)) {
       return;
     }
 
@@ -1066,7 +1077,7 @@ export class HordeSpecialFxController {
     radius: number,
     accessibility: AccessibilitySettings = DEFAULT_ACCESSIBILITY,
   ): void {
-    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(radius)) {
+    if (!isSafeHordeCoord(x) || !isSafeHordeCoord(y) || !isSafeHordeRadius(radius)) {
       return;
     }
 

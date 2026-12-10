@@ -88,9 +88,7 @@ const clamp = (v: number, min: number, max: number): number => {
 const clamp01 = (v: number): number => clamp(v, 0, 1);
 
 function effectiveFlash(flashEnabled: boolean, flashIntensity: number): number {
-  if (!flashEnabled) return 0;
-  if (Number.isNaN(flashIntensity) || flashIntensity === Number.POSITIVE_INFINITY) return 1;
-  if (flashIntensity === Number.NEGATIVE_INFINITY) return 0;
+  if (!flashEnabled || !Number.isFinite(flashIntensity) || flashIntensity <= 0) return 0;
   return clamp01(flashIntensity);
 }
 

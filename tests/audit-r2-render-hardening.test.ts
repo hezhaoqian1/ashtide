@@ -1,14 +1,40 @@
 import { describe, expect, it } from 'vitest';
 import {
+  AshlingAuraCollapsePool,
+  AshlingShieldShatterPool,
+  BossPresentationController,
   DEFAULT_ACCESSIBILITY,
   DamageNumberPool,
   HitFlashController,
   HordeSpecialFxController,
+  KnockbackAfterimagePool,
   ScreenShakeController,
+  computeHorizonHordeState,
+  drawAshWarderBulwarkField,
+  drawAshWarderDetailOverlay,
+  drawBurnZone,
+  drawDeliveryProjectile,
+  drawFlareSkitterDetailOverlay,
   drawScorchHexerDetailOverlay,
   drawSlagAegisDetailOverlay,
+  drawSlagAegisShieldHitFlash,
+  drawSlagAegisShieldNonFlashCue,
+  drawTurretBarrelProfile,
+  fillClippedConvexPolyCanvas2D,
+  fillClippedQuadCanvas2D,
+  fillClippedStyledQuadCanvas2D,
+  fillClippedTriangle,
+  fillClippedTriangleCanvas2D,
+  fillStarPolyFast,
+  fillThickLineFast,
   writeExpansionAshlingHullVerts,
 } from '../src/render/index';
+import { OnboardingFlowController } from '../src/game/onboardingFlow';
+import {
+  drawOnboardingCue,
+  drawTouchAimTether,
+  drawTouchCoolPad,
+} from '../src/game/onboardingTouchRenderer';
 
 describe('Audit R2 Render Hardening (P1-2, P1-4, P2-2)', () => {
   it('[R2-P1-2a] ScreenShakeController stays strictly finite after Number.MAX_VALUE and 1e18 dtMs updates', () => {
@@ -357,5 +383,468 @@ describe('Audit R2 Render Hardening (P1-2, P1-4, P2-2)', () => {
         expect(Math.abs(t[i + 1]! - 300)).toBeLessThanOrEqual(60);
       }
     }
+  });
+
+  it('[Audit R4 P1-3] guards huge finite coords/radii (1e308) and ±Infinity clipBounds across all ashlingVisuals draw exports and turretVisuals clippers', () => {
+    let drawCalls = 0;
+    let nonFiniteCount = 0;
+    const check = (...vals: number[]): void => {
+      for (let i = 0; i < vals.length; i += 1) {
+        if (!Number.isFinite(vals[i])) {
+          nonFiniteCount += 1;
+        }
+      }
+    };
+    const mockG = {
+      fillStyle: (c: number, a = 1) => check(c, a),
+      lineStyle: (w: number, c: number, a = 1) => check(w, c, a),
+      beginPath: () => {},
+      moveTo: (x: number, y: number) => check(x, y),
+      lineTo: (x: number, y: number) => check(x, y),
+      closePath: () => {},
+      fillPath: () => {
+        drawCalls += 1;
+      },
+      strokePath: () => {
+        drawCalls += 1;
+      },
+      fillRect: (x: number, y: number, w: number, h: number) => {
+        drawCalls += 1;
+        check(x, y, w, h);
+      },
+      fillTriangle: (x0: number, y0: number, x1: number, y1: number, x2: number, y2: number) => {
+        drawCalls += 1;
+        check(x0, y0, x1, y1, x2, y2);
+      },
+      fillCircle: (x: number, y: number, r: number) => {
+        drawCalls += 1;
+        check(x, y, r);
+      },
+    };
+    const clip = { minX: 50, maxX: 490, minY: 74, maxY: 820 };
+
+    // 1. All 5 ashlingVisuals draw exports with huge finite cx/cy/r (1e308)
+    for (const [cx, cy, r] of [
+      [1e308, 300, 16],
+      [200, -1e308, 16],
+      [200, 300, 1e308],
+    ] as const) {
+      for (const c of [undefined, clip] as const) {
+        drawSlagAegisDetailOverlay(mockG, { kind: 'slag-aegis', shield: 80, maxShield: 100 }, cx, cy, r, 0, true, 1, 100, c);
+        drawScorchHexerDetailOverlay(mockG, { kind: 'scorch-hexer', shield: 0, maxShield: 0 }, cx, cy, r, 0, 0.5, true, 1, 100, c);
+        drawAshWarderBulwarkField(mockG, cx, cy, r, true, 1, 100, c);
+        drawAshWarderDetailOverlay(mockG, { kind: 'ash-warder', shield: 0, maxShield: 0 }, cx, cy, r, 0, true, 1, 100, c);
+        drawFlareSkitterDetailOverlay(mockG, cx, cy, r, true, 1, 100, c);
+      }
+    }
+    expect(drawCalls, 'ashlingVisuals huge finite coords/radii emits 0 draws').toBe(0);
+    expect(nonFiniteCount, 'ashlingVisuals huge finite coords/radii emits 0 non-finite').toBe(0);
+
+    // 2. turretVisuals fillClippedTriangle, drawDeliveryProjectile & drawBurnZone with ±Infinity / 1e308 clipBounds or vertices
+    const infClip = { minX: Number.NEGATIVE_INFINITY, maxX: Number.POSITIVE_INFINITY, minY: 74, maxY: 820 };
+    const hugeClip = { minX: -1e308, maxX: 1e308, minY: 74, maxY: 820 };
+    fillClippedTriangle(mockG, 100, 100, 200, 100, 150, 200, infClip.minX, infClip.maxX, infClip.minY, infClip.maxY);
+    fillClippedTriangle(mockG, 1e308, 100, 200, 100, 150, 200, clip.minX, clip.maxX, clip.minY, clip.maxY);
+    fillClippedTriangle(mockG, Number.NaN, 100, 200, 100, 150, 200, clip.minX, clip.maxX, clip.minY, clip.maxY);
+
+    for (const badClip of [infClip, hugeClip]) {
+      drawDeliveryProjectile(
+        mockG,
+        {
+          delivery: 'pierce_slug',
+          x: 270,
+          y: 400,
+          vx: 0,
+          vy: -1200,
+          radius: 5,
+          isCrit: false,
+          piercedCount: 0,
+          bouncedCount: 0,
+        },
+        true,
+        1,
+        100,
+        badClip,
+      );
+      drawBurnZone(
+        mockG,
+        { x: 270, y: 400, radius: 60, remainingTicks: 60, maxTicks: 120 },
+        true,
+        1,
+        100,
+        badClip,
+      );
+    }
+    expect(drawCalls, 'turretVisuals invalid/huge clipBounds emits 0 draws').toBe(0);
+    expect(nonFiniteCount, 'turretVisuals invalid/huge clipBounds emits 0 non-finite').toBe(0);
+
+    // 3. [Audit R4 R2 P1-2] Entity-input 1e308 overflow guards (with & without clipBounds) + Canvas2D clippers + shield flash drawers
+    for (const c of [undefined, clip] as const) {
+      drawDeliveryProjectile(
+        mockG,
+        {
+          delivery: 'pierce_slug',
+          x: 1e308,
+          y: 400,
+          vx: 0,
+          vy: -1200,
+          radius: 1e308,
+          isCrit: false,
+          piercedCount: 0,
+          bouncedCount: 0,
+        },
+        true,
+        1,
+        100,
+        c,
+      );
+      drawBurnZone(
+        mockG,
+        { x: 270, y: 400, radius: 1.5e308, remainingTicks: 60, maxTicks: 120 },
+        true,
+        1,
+        100,
+        c,
+      );
+      drawSlagAegisShieldHitFlash(mockG, 1e308, 300, 16, 0.8, c);
+      drawSlagAegisShieldHitFlash(mockG, 200, 300, 1e308, 0.8, c);
+      drawSlagAegisShieldNonFlashCue(mockG, 1e308, 300, 16, 0.8, c);
+      drawSlagAegisShieldNonFlashCue(mockG, 200, 300, 1e308, 0.8, c);
+    }
+    drawTurretBarrelProfile(mockG, 1e308, 400, -Math.PI / 2, 0, 'pierce_slug', 0.5, false, true, 1);
+
+    const hugePoly = new Float64Array([-1e308, -1e308, 1e308, 1e308, 200, 200]);
+    expect(fillClippedTriangleCanvas2D(mockG, -1e308, -1e308, 1e308, 1e308, 200, 200, 50, 490, 74, 820)).toBe(false);
+    expect(fillClippedQuadCanvas2D(mockG, -1e308, -1e308, 1e308, -1e308, 1e308, 1e308, 200, 200, 50, 490, 74, 820)).toBe(false);
+    expect(fillClippedStyledQuadCanvas2D(mockG, -1e308, -1e308, 1e308, -1e308, 1e308, 1e308, 200, 200, 50, 490, 74, 820, 0xffffff, 0.8, false)).toBe(false);
+    expect(fillClippedConvexPolyCanvas2D(mockG, hugePoly, 3, clip)).toBe(false);
+
+    expect(drawCalls, 'Audit R4 R2 P1-2 huge entity/vertex inputs emit 0 draws').toBe(0);
+    expect(nonFiniteCount, 'Audit R4 R2 P1-2 huge entity/vertex inputs emit 0 non-finite').toBe(0);
+
+    // 4. [Audit R4 R2 Scope-2 P1] HitFlashController & ScreenShakeController fail closed to 0 on +Infinity intensity
+    const hf = new HitFlashController();
+    hf.trigger('inf-target', 0.5, false);
+    const hfState = hf.getFlashState('inf-target', {
+      ...DEFAULT_ACCESSIBILITY,
+      flashEnabled: true,
+      flashIntensity: Number.POSITIVE_INFINITY,
+    });
+    expect(hfState.alpha, 'HitFlashController +Infinity flashIntensity fails closed to 0').toBe(0);
+
+    const ss = new ScreenShakeController();
+    ss.addTrauma(0.8, 0, 1, false);
+    const ssSample = ss.sample({
+      ...DEFAULT_ACCESSIBILITY,
+      shakeEnabled: true,
+      shakeIntensity: Number.POSITIVE_INFINITY,
+    });
+    expect(ssSample.offsetX, 'ScreenShakeController +Infinity shakeIntensity fails closed X').toBe(0);
+    expect(ssSample.offsetY, 'ScreenShakeController +Infinity shakeIntensity fails closed Y').toBe(0);
+  });
+
+  it('[Audit R4 R3] fails closed on NaN/±Infinity flashIntensity in onboarding/hordeVisuals/bossPresentation/turretVisuals and guards ±1e308 coords/clipBounds in ashlingVisuals/hordeSpecialFx/knockbackFeedback', () => {
+    const makeStyleRecorder = () => {
+      const styles: Array<{ color: number; alpha: number }> = [];
+      let fillStyleCalls = 0;
+      let drawCalls = 0;
+      let nonFiniteCount = 0;
+      const check = (...vals: number[]) => {
+        for (const v of vals) {
+          if (!Number.isFinite(v)) nonFiniteCount += 1;
+        }
+      };
+      const g = {
+        fillStyle(color: number, alpha = 1) {
+          check(color, alpha);
+          fillStyleCalls += 1;
+          styles.push({ color, alpha });
+          return g;
+        },
+        lineStyle(w: number, color: number, alpha = 1) {
+          check(w, color, alpha);
+          return g;
+        },
+        fillRect(x: number, y: number, w: number, h: number) {
+          check(x, y, w, h);
+          drawCalls += 1;
+          return g;
+        },
+        fillCircle(x: number, y: number, r: number) {
+          check(x, y, r);
+          drawCalls += 1;
+          return g;
+        },
+        fillTriangle(x0: number, y0: number, x1: number, y1: number, x2: number, y2: number) {
+          check(x0, y0, x1, y1, x2, y2);
+          drawCalls += 1;
+          return g;
+        },
+        beginPath() {
+          return g;
+        },
+        moveTo(x: number, y: number) {
+          check(x, y);
+          return g;
+        },
+        lineTo(x: number, y: number) {
+          check(x, y);
+          return g;
+        },
+        closePath() {
+          return g;
+        },
+        fillPath() {
+          drawCalls += 1;
+          return g;
+        },
+        strokePath() {
+          drawCalls += 1;
+          return g;
+        },
+      };
+      return {
+        g,
+        styles,
+        getFillStyleCalls: () => fillStyleCalls,
+        getDrawCalls: () => drawCalls,
+        getNonFiniteCount: () => nonFiniteCount,
+      };
+    };
+
+    // 1. Scope1-P1-2: onboardingFlow + onboardingTouchRenderer fail closed on NaN / +Infinity (matching Flash-OFF)
+    const flow = new OnboardingFlowController({
+      initialProgress: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+    });
+    const viewOff = flow.getViewState({
+      phase: 'combat',
+      isTouchMode: true,
+      visualTimeMs: 333,
+      flashEnabled: false,
+      flashIntensity: 0,
+    });
+    for (const badFlash of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const viewBad = flow.getViewState({
+        phase: 'combat',
+        isTouchMode: true,
+        visualTimeMs: 333,
+        flashEnabled: true,
+        flashIntensity: badFlash,
+      });
+      expect(viewBad.pulseAlpha, `onboardingFlow pulseAlpha bad=${String(badFlash)}`).toBe(
+        viewOff.pulseAlpha,
+      );
+      expect(viewBad.aimGuideOffset, `onboardingFlow aimGuideOffset bad=${String(badFlash)}`).toBe(
+        viewOff.aimGuideOffset,
+      );
+
+      const coolOff = makeStyleRecorder();
+      drawTouchCoolPad(coolOff.g, {
+        active: true,
+        overheated: true,
+        heatRatio: 0.9,
+        flashEnabled: false,
+        flashIntensity: 0,
+      });
+      const coolBad = makeStyleRecorder();
+      drawTouchCoolPad(coolBad.g, {
+        active: true,
+        overheated: true,
+        heatRatio: 0.9,
+        flashEnabled: true,
+        flashIntensity: badFlash,
+      });
+      expect(coolBad.styles, `drawTouchCoolPad bad=${String(badFlash)} matches Flash-OFF`).toEqual(
+        coolOff.styles,
+      );
+
+      const cueOff = makeStyleRecorder();
+      drawOnboardingCue(cueOff.g, {
+        view: viewOff,
+        bossBarActive: false,
+        flashEnabled: false,
+        flashIntensity: 0,
+      });
+      const cueBad = makeStyleRecorder();
+      drawOnboardingCue(cueBad.g, {
+        view: viewOff,
+        bossBarActive: false,
+        flashEnabled: true,
+        flashIntensity: badFlash,
+      });
+      expect(cueBad.styles, `drawOnboardingCue bad=${String(badFlash)} matches Flash-OFF`).toEqual(
+        cueOff.styles,
+      );
+
+      const tetherOff = makeStyleRecorder();
+      drawTouchAimTether(tetherOff.g, { x: 240, y: 600, aimX: 240, aimY: 540 }, false, 0);
+      const tetherBad = makeStyleRecorder();
+      drawTouchAimTether(tetherBad.g, { x: 240, y: 600, aimX: 240, aimY: 540 }, true, badFlash);
+      expect(
+        tetherBad.styles,
+        `drawTouchAimTether bad=${String(badFlash)} matches Flash-OFF`,
+      ).toEqual(tetherOff.styles);
+    }
+
+    // 2. Scope1-P1-3: computeHorizonHordeState fails closed on NaN / ±Infinity
+    const horizonOff = computeHorizonHordeState({
+      remainingReserve: 40,
+      farFieldActiveCount: 18,
+      visualTimeMs: 400,
+      roadLeft: 50,
+      roadRight: 490,
+      horizonY: 66,
+      flashEnabled: false,
+      flashIntensity: 0,
+    });
+    const offEyeAlphas = horizonOff.silhouettes
+      .slice(0, horizonOff.silhouetteCount)
+      .map((s) => s.eyeGlowAlpha);
+    expect(horizonOff.silhouetteCount).toBeGreaterThan(0);
+    for (const badFlash of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const horizonBad = computeHorizonHordeState({
+        remainingReserve: 40,
+        farFieldActiveCount: 18,
+        visualTimeMs: 400,
+        roadLeft: 50,
+        roadRight: 490,
+        horizonY: 66,
+        flashEnabled: true,
+        flashIntensity: badFlash,
+      });
+      const badEyeAlphas = horizonBad.silhouettes
+        .slice(0, horizonBad.silhouetteCount)
+        .map((s) => s.eyeGlowAlpha);
+      expect(badEyeAlphas, `computeHorizonHordeState eyeGlowAlpha bad=${String(badFlash)}`).toEqual(
+        offEyeAlphas,
+      );
+    }
+
+    // 3. Scope1-P1-4: BossPresentationController fails closed on NaN / ±Infinity across update / syncAccessibility / onPhaseChange
+    const bossWarnInput = {
+      tide: 5,
+      tideTick: 60,
+      pendingSpawns: [
+        {
+          spawnAtTick: 120,
+          laneX: 270,
+          spec: { isBoss: true, name: '铁脊重械', tidebringerId: 'ironspine-warden' },
+        },
+      ],
+      activeBoss: null,
+      roadLeft: 50,
+      roadRight: 490,
+      visualTimeMs: 1000,
+    };
+    const bossActiveInput = {
+      ...bossWarnInput,
+      tideTick: 125,
+      pendingSpawns: [],
+      activeBoss: {
+        id: 1,
+        name: '铁脊重械',
+        x: 270,
+        y: 220,
+        radius: 28.5,
+        hp: 600,
+        maxHp: 1000,
+        shield: 0,
+        maxShield: 0,
+        formIndex: 1,
+        tidebringerId: 'ironspine-warden',
+      },
+    };
+    for (const badFlash of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const bp = new BossPresentationController();
+      const badA11y = { flashEnabled: true, flashIntensity: badFlash };
+      const stUpdate = bp.update(bossWarnInput, 16.67, badA11y);
+      expect(stUpdate.warning.warningActive).toBe(true);
+      expect(stUpdate.warning.edgeIsSteady, `bp.update steady bad=${String(badFlash)}`).toBe(true);
+
+      const stSync = bp.syncAccessibility(badA11y);
+      expect(stSync.warning.edgeIsSteady, `bp.syncAccessibility steady bad=${String(badFlash)}`).toBe(
+        true,
+      );
+
+      bp.update(bossActiveInput, 16.67, badA11y);
+      const barShift = bp.onPhaseChange(1, 2, badA11y, 'ironspine-warden');
+      expect(barShift.phaseFlashIsSteady, `bp.onPhaseChange steady bad=${String(badFlash)}`).toBe(
+        true,
+      );
+    }
+    // Omitted flashIntensity still defaults cleanly to Flash-ON 1.0 when flashEnabled is undefined/true
+    const bpDefault = new BossPresentationController();
+    const stDefault = bpDefault.update(bossWarnInput, 16.67);
+    expect(stDefault.warning.warningActive).toBe(true);
+    expect(stDefault.warning.edgeIsSteady).toBe(false);
+
+    // 4. Scope1-P2: turretVisuals effectiveFlash fails closed on NaN / +Infinity
+    const clip = { minX: 50, maxX: 490, minY: 74, maxY: 820 };
+    for (const badFlash of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const barrelOff = makeStyleRecorder();
+      drawTurretBarrelProfile(barrelOff.g, 270, 810, -Math.PI / 2, 0, 'pierce_slug', 0.9, false, false, 0);
+      const barrelBad = makeStyleRecorder();
+      drawTurretBarrelProfile(barrelBad.g, 270, 810, -Math.PI / 2, 0, 'pierce_slug', 0.9, false, true, badFlash);
+      expect(barrelBad.styles, `drawTurretBarrelProfile bad=${String(badFlash)}`).toEqual(
+        barrelOff.styles,
+      );
+
+      const burnOff = makeStyleRecorder();
+      drawBurnZone(burnOff.g, { x: 270, y: 400, radius: 36, remainingTicks: 60, maxTicks: 120 }, false, 0, 200, clip);
+      const burnBad = makeStyleRecorder();
+      drawBurnZone(burnBad.g, { x: 270, y: 400, radius: 36, remainingTicks: 60, maxTicks: 120 }, true, badFlash, 200, clip);
+      expect(burnBad.styles, `drawBurnZone bad=${String(badFlash)}`).toEqual(burnOff.styles);
+    }
+
+    // 5. Scope1-P2: ashlingVisuals fillStarPolyFast / fillThickLineFast / pools reject ±1e308 inputs cleanly
+    const ashRec = makeStyleRecorder();
+    const hugeStarVerts = new Float64Array([-1e308, 0, 1e308, 0, 270, 400]);
+    fillStarPolyFast(ashRec.g, 270, 400, hugeStarVerts, 3, clip);
+    fillStarPolyFast(ashRec.g, 1e308, 400, new Float64Array([200, 300, 300, 300, 250, 400]), 3, clip);
+    fillThickLineFast(ashRec.g, -1e308, 0, 1e308, 0, 4, 0xffffff, 0.8, clip);
+    fillThickLineFast(ashRec.g, 200, 300, 250, 300, 1e308, 0xffffff, 0.8, clip);
+    expect(ashRec.getDrawCalls(), 'ashlingVisuals ±1e308 fillStarPolyFast/fillThickLineFast 0 draws').toBe(0);
+    expect(ashRec.getNonFiniteCount(), 'ashlingVisuals ±1e308 0 non-finite').toBe(0);
+
+    const shatterPool = new AshlingShieldShatterPool();
+    shatterPool.triggerShieldShatter(1e308, 300, 20);
+    shatterPool.triggerShieldShatter(200, -1e308, 20);
+    shatterPool.triggerShieldShatter(200, 300, 1e308);
+    expect(shatterPool.isActive(), 'AshlingShieldShatterPool rejects ±1e308').toBe(false);
+
+    const collapsePool = new AshlingAuraCollapsePool();
+    collapsePool.triggerAuraCollapse(1e308, 300, 80);
+    collapsePool.triggerAuraCollapse(200, -1e308, 80);
+    collapsePool.triggerAuraCollapse(200, 300, 1e308);
+    expect(collapsePool.isActive(), 'AshlingAuraCollapsePool rejects ±1e308').toBe(false);
+
+    // 6. Scope2-5: HordeSpecialFxController rejects ±1e308 coordinates/radii cleanly (prevents NaN lerp)
+    const hfx = new HordeSpecialFxController();
+    hfx.triggerSpitterAttack(-1e308, 0, 1e308, 0, DEFAULT_ACCESSIBILITY);
+    hfx.triggerSplitterRupture(1e308, 300, 20, DEFAULT_ACCESSIBILITY);
+    hfx.triggerSplitterRupture(200, 300, 1e308, DEFAULT_ACCESSIBILITY);
+    hfx.triggerVolatileDetonation(-1e308, 300, 20, DEFAULT_ACCESSIBILITY, 10);
+    hfx.triggerVolatileDetonation(200, 300, 1e308, DEFAULT_ACCESSIBILITY, 10);
+    hfx.triggerEnrageIgnition(1e308, 300, 20, DEFAULT_ACCESSIBILITY);
+    hfx.triggerEnrageIgnition(200, 300, 1e308, DEFAULT_ACCESSIBILITY);
+    expect(hfx.isActive(), 'HordeSpecialFxController rejects ±1e308 coords/radii').toBe(false);
+
+    // 7. Scope2-6: KnockbackAfterimagePool.render emits 0 fillStyle calls on ±1e308 clipBounds
+    const kbPool = new KnockbackAfterimagePool();
+    kbPool.recordKnockback({
+      fromX: 250,
+      fromY: 420,
+      toX: 250,
+      toY: 380,
+      radius: 16,
+      isBoss: false,
+      isCrit: true,
+      isRedline: true,
+    });
+    expect(kbPool.activeCount).toBe(1);
+    const kbRec = makeStyleRecorder();
+    kbPool.render(kbRec.g, { minX: -1e308, maxX: 1e308, minY: -1e308, maxY: 1e308 }, DEFAULT_ACCESSIBILITY);
+    expect(kbRec.getFillStyleCalls(), 'KnockbackAfterimagePool huge clipBounds emits 0 fillStyle calls').toBe(0);
+    expect(kbRec.getDrawCalls(), 'KnockbackAfterimagePool huge clipBounds emits 0 draws').toBe(0);
   });
 });

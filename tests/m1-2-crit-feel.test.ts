@@ -85,7 +85,9 @@ const { MockSceneBase, RecordingGraphics } = vi.hoisted(() => {
     public strokePathCalls = 0;
     public fillPathCalls = 0;
     public nanCount = 0;
+    public maxFillAlpha = 0;
     public triangles: RecordedTriangle[] = [];
+    public fillStyles: Array<{ color: number; alpha: number }> = [];
     private curFillColor = 0xffffff;
     private curFillAlpha = 1;
 
@@ -105,12 +107,17 @@ const { MockSceneBase, RecordingGraphics } = vi.hoisted(() => {
     }
     public clear(): this {
       this.triangles.length = 0;
+      this.fillStyles.length = 0;
       return this;
     }
     public fillStyle(color: number, alpha = 1): this {
       this.checkFinite(color, alpha);
+      if (Number.isFinite(alpha) && alpha > this.maxFillAlpha) {
+        this.maxFillAlpha = alpha;
+      }
       this.curFillColor = color;
       this.curFillAlpha = alpha;
+      this.fillStyles.push({ color, alpha });
       return this;
     }
     public lineStyle(lineWidth: number, color: number, alpha = 1): this {
@@ -417,6 +424,7 @@ interface SceneAccess {
   devTurretOverride: TurretId | null;
   worldGfx: RecGfxInstance;
   fxGfx: RecGfxInstance;
+  hudGfx: RecGfxInstance;
   cameras: { main: { scrollX: number; scrollY: number } };
   accessibility: {
     flashEnabled: boolean;
@@ -433,16 +441,58 @@ interface SceneAccess {
   hitImpactRingBrightCooldownMs: number;
   hitImpactRingBrightBurstTick: number;
   hitImpactRingBrightBurstState: boolean;
+  arcChainBrightCooldownMs: number;
+  arcChainBrightBurstTick: number;
+  arcChainBrightBurstState: boolean;
+  breachFlashMs: number;
+  breachFlashTotalMs: number;
+  overheatMisfireTwitchMs: number;
+  muzzleFlash: {
+    x: number;
+    y: number;
+    angle: number;
+    remainingMs: number;
+    totalMs: number;
+    inRedline: boolean;
+    bright: boolean;
+  };
+  blastBands: Array<{
+    active: boolean;
+    leftX: number;
+    rightX: number;
+    startY: number;
+    endY: number;
+    elapsedMs: number;
+    lifeMs: number;
+  }>;
   preStepProjectileCount: number;
   hadRedlineProjectileInFlight: boolean;
   throttleCacheTier: number | undefined;
+  bossPhaseSubLabel?: { style: { color: string } };
+  ashlingDebutBanner: {
+    onSpeciesEngaged: (tide: number, kind: string, isStress: boolean) => boolean;
+    reset: () => void;
+  };
+  bossPresentation: {
+    getState: () => { warning: { warningActive: boolean; edgeIsSteady: boolean } };
+  };
   events: { emit: (ev: string, ...args: unknown[]) => void };
   startNewRun: (seed?: number) => void;
+  showBanner: (title: string, durationMs?: number, subtitle?: string) => void;
+  update: (time: number, delta: number) => void;
   resetHeatTrendTracker: () => void;
+  acquireHitImpactRingBright: (tick: number) => boolean;
+  resolveArcChainBright: (tick: number) => boolean;
   consumeSimEvents: (events: readonly SimEvent[]) => boolean;
   updateVisualEffects: (rawDtMs: number, effDtMs: number, frozenDtMs: number) => void;
   applyCameraShake: (dtMs: number, suspended: boolean) => void;
   renderWorld: (alpha: number) => void;
+  renderHud: () => void;
+  sampleThrottleRedlineState: () => {
+    redlineGlowAlpha: number;
+    turretJitterX: number;
+    turretJitterY: number;
+  };
   ensureAsherByIdIndex: () => void;
 }
 
@@ -1395,6 +1445,333 @@ describe('M1-2: Crit Impact Punch & Turret-Calibrated Hitstop', () => {
       expect(s.particles.length).toBe(particleRefsBefore.length);
       for (let i = 0; i < particleRefsBefore.length; i += 1) {
         expect(s.particles[i]).toBe(particleRefsBefore[i]);
+      }
+
+      s.events.emit('shutdown');
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // 5. Audit R4 P1-1, P1-2 & P1-4 Regressions
+  // -------------------------------------------------------------------------
+  describe('Audit R4 P1 regressions (boss milestone hitstop, bright-burst cooldown & intensity guards)', () => {
+    it('[Audit R4 P1-1] escalates Boss milestone hitstop (boss_phase_change & charge_interrupt) over same-tick fodder kill and 3-hit mortar_detonate', () => {
+      const { s } = createSceneHarness();
+      // Use ashrain (killMs=42 < 48) so fodder kill would swallow a rank-2 crit override
+      s.sim.turret.spec = turretDefToSimSpec(TURRET_BY_ID.ashrain);
+
+      // Case A: fodder kill followed by same-tick boss_phase_change -> MUST escalate non-additively to 48ms
+      s.hitstopController.reset();
+      s.consumeSimEvents([
+        makeKillEvent({ tick: 400, targetId: 501, isBoss: false }),
+        {
+          type: 'boss_phase_change',
+          tick: 400,
+          targetId: 900,
+          kind: 'tidebringer-ironspine',
+          name: '铁脊潮主',
+          fromForm: 1,
+          toForm: 2,
+          phaseName: '炽裂',
+          shieldGranted: 0,
+        },
+      ]);
+      expect(s.hitstopController.remainingMs, 'fodder kill + boss_phase_change escalates to 48ms').toBeCloseTo(
+        48,
+        5,
+      );
+
+      // Case B: 3-hit mortar_detonate followed by same-tick charge_interrupt -> MUST escalate to 48ms
+      s.hitstopController.reset();
+      s.consumeSimEvents([
+        {
+          type: 'mortar_detonate',
+          tick: 401,
+          x: 270,
+          y: 340,
+          radius: 75,
+          hitCount: 3,
+          damage: 45,
+          burnDurationTicks: 120,
+        },
+        {
+          type: 'boss_ability',
+          tick: 401,
+          targetId: 900,
+          kind: 'tidebringer-ironspine',
+          abilityKind: 'charge_interrupt',
+          phase: 'trigger',
+          x: 270,
+          y: 280,
+          value: 90,
+        },
+      ]);
+      expect(
+        s.hitstopController.remainingMs,
+        '3-hit mortar_detonate + charge_interrupt escalates to 48ms',
+      ).toBeCloseTo(48, 5);
+
+      // Case C: boss_kill (rank 4) still strictly outranks boss_milestone
+      s.consumeSimEvents([
+        makeKillEvent({ tick: 401, targetId: 900, isBoss: true, reward: 200 }),
+      ]);
+      expect(s.hitstopController.remainingMs, 'boss_kill still escalates over boss_milestone').toBeGreaterThan(
+        48,
+      );
+
+      s.events.emit('shutdown');
+    });
+
+    it('[Audit R4 P1-2] re-arms 340ms cooldown and clears stale burst state after wall-clock drain on unchanged sim.tick (impact ring & arc chain)', () => {
+      const { s } = createSceneHarness();
+
+      // Part A: acquireHitImpactRingBright
+      s.hitImpactRingBrightCooldownMs = 0;
+      s.hitImpactRingBrightBurstTick = -1;
+      s.hitImpactRingBrightBurstState = false;
+      expect(s.acquireHitImpactRingBright(100)).toBe(true);
+      expect(s.hitImpactRingBrightCooldownMs).toBe(340);
+
+      // Wall-clock pause/hitstop drains cooldown to 0 while sim.tick stays 100
+      s.updateVisualEffects(350, 0, 0);
+      expect(s.hitImpactRingBrightCooldownMs).toBe(0);
+
+      // Reuse on tick 100 MUST re-arm 340ms cooldown so tick 101 (16ms later) is suppressed!
+      expect(s.acquireHitImpactRingBright(100)).toBe(true);
+      expect(s.hitImpactRingBrightCooldownMs).toBe(340);
+      s.updateVisualEffects(16, 16, 0);
+      expect(s.acquireHitImpactRingBright(101)).toBe(false);
+
+      // Stale BurstState=false on tick 101 must ALSO recover to true after 350ms wall-clock drain
+      s.updateVisualEffects(350, 0, 0);
+      expect(s.acquireHitImpactRingBright(101)).toBe(true);
+      expect(s.hitImpactRingBrightCooldownMs).toBe(340);
+
+      // Part B: resolveArcChainBright
+      s.arcChainBrightCooldownMs = 0;
+      s.arcChainBrightBurstTick = -1;
+      s.arcChainBrightBurstState = false;
+      expect(s.resolveArcChainBright(200)).toBe(true);
+      expect(s.arcChainBrightCooldownMs).toBe(340);
+
+      s.updateVisualEffects(350, 0, 0);
+      expect(s.arcChainBrightCooldownMs).toBe(0);
+
+      expect(s.resolveArcChainBright(200)).toBe(true);
+      expect(s.arcChainBrightCooldownMs).toBe(340);
+      s.updateVisualEffects(16, 16, 0);
+      expect(s.resolveArcChainBright(201)).toBe(false);
+
+      s.updateVisualEffects(350, 0, 0);
+      expect(s.resolveArcChainBright(201)).toBe(true);
+      expect(s.arcChainBrightCooldownMs).toBe(340);
+
+      s.events.emit('shutdown');
+    });
+
+    it('[Audit R4 P1-4] fails closed on NaN/±Infinity and clamps >1 shakeIntensity & flashIntensity without poisoning camera scroll or render alpha', () => {
+      const { s } = createSceneHarness();
+
+      // Part A: applyCameraShake with NaN / ±Infinity -> strict {0, 0}; >1 -> clamped to 1.0x
+      s.sim.turret.spec = turretDefToSimSpec(TURRET_BY_ID.ridgebreaker);
+      for (const badShake of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -2]) {
+        s.accessibility = { ...DEFAULT_ACCESSIBILITY, shakeEnabled: true, shakeIntensity: badShake };
+        s.cameraShake.reset();
+        s.consumeSimEvents([makeHitEvent({ tick: 500, isCrit: true, angle: -Math.PI / 2 })]);
+        s.applyCameraShake(16.67, false);
+        expect(Number.isFinite(s.cameras.main.scrollX), `shake=${String(badShake)} finite X`).toBe(true);
+        expect(Number.isFinite(s.cameras.main.scrollY), `shake=${String(badShake)} finite Y`).toBe(true);
+        expect(s.cameras.main.scrollX, `shake=${String(badShake)} scrollX===0`).toBe(0);
+        expect(s.cameras.main.scrollY, `shake=${String(badShake)} scrollY===0`).toBe(0);
+      }
+
+      // shakeIntensity = 5 must clamp to 1.0x (never amplify 5x beyond MAX_SHAKE_PX!)
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, shakeEnabled: true, shakeIntensity: 5 };
+      s.cameraShake.reset();
+      s.consumeSimEvents([makeHitEvent({ tick: 501, isCrit: true, angle: -Math.PI / 2 })]);
+      s.applyCameraShake(16.67, false);
+      expect(Math.hypot(s.cameras.main.scrollX, s.cameras.main.scrollY)).toBeCloseTo(2.85, 2);
+
+      // Part B: renderWorld + renderHud + muzzleFlash + overheatMisfireTwitchMs + throttleRedline with +Infinity / NaN / 5
+      s.breachFlashMs = 150;
+      s.breachFlashTotalMs = 200;
+      s.overheatMisfireTwitchMs = 50;
+      s.muzzleFlash.x = 270;
+      s.muzzleFlash.y = 800;
+      s.muzzleFlash.angle = -Math.PI / 2;
+      s.muzzleFlash.remainingMs = 45;
+      s.muzzleFlash.totalMs = 55;
+      s.muzzleFlash.inRedline = true;
+      s.muzzleFlash.bright = true;
+      s.sim.turret.overheated = true;
+      if (s.blastBands[0]) {
+        s.blastBands[0].active = true;
+        s.blastBands[0].leftX = 50;
+        s.blastBands[0].rightX = 490;
+        s.blastBands[0].startY = 800;
+        s.blastBands[0].endY = 300;
+        s.blastBands[0].elapsedMs = 80;
+        s.blastBands[0].lifeMs = 300;
+      }
+      for (const badVal of [Number.POSITIVE_INFINITY, Number.NaN, 5]) {
+        s.accessibility = {
+          shakeEnabled: true,
+          shakeIntensity: badVal,
+          flashEnabled: true,
+          flashIntensity: badVal,
+        };
+        s.worldGfx.nanCount = 0;
+        s.worldGfx.maxFillAlpha = 0;
+        s.fxGfx.nanCount = 0;
+        s.fxGfx.maxFillAlpha = 0;
+        s.hudGfx.nanCount = 0;
+        s.hudGfx.maxFillAlpha = 0;
+        s.renderWorld(1);
+        s.renderHud();
+        expect(s.worldGfx.nanCount, `val=${String(badVal)} worldGfx nanCount`).toBe(0);
+        expect(s.fxGfx.nanCount, `val=${String(badVal)} fxGfx nanCount`).toBe(0);
+        expect(s.hudGfx.nanCount, `val=${String(badVal)} hudGfx nanCount`).toBe(0);
+        expect(s.worldGfx.maxFillAlpha, `val=${String(badVal)} worldGfx alpha <= 1`).toBeLessThanOrEqual(
+          1 + 1e-6,
+        );
+        expect(s.fxGfx.maxFillAlpha, `val=${String(badVal)} fxGfx alpha <= 1`).toBeLessThanOrEqual(
+          1 + 1e-6,
+        );
+        expect(s.hudGfx.maxFillAlpha, `val=${String(badVal)} hudGfx alpha <= 1`).toBeLessThanOrEqual(
+          1 + 1e-6,
+        );
+      }
+
+      // Non-finite intensity in sampleThrottleRedlineState fails closed to 0 (no fail-open flash/jitter)
+      s.sim.turret.overheated = false;
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.96;
+      s.sim.turret.inRedlineZone = true;
+      for (const badVal of [Number.NaN, Number.POSITIVE_INFINITY]) {
+        s.accessibility = {
+          shakeEnabled: true,
+          shakeIntensity: badVal,
+          flashEnabled: true,
+          flashIntensity: badVal,
+        };
+        const rl = s.sampleThrottleRedlineState();
+        expect(rl.redlineGlowAlpha, `throttleRedline flash=${String(badVal)}`).toBe(0);
+        expect(rl.turretJitterX, `throttleRedline shakeX=${String(badVal)}`).toBe(0);
+        expect(rl.turretJitterY, `throttleRedline shakeY=${String(badVal)}`).toBe(0);
+      }
+
+      s.events.emit('shutdown');
+    });
+
+    it('[Audit R4 R3] renderHud / bannerPlate / debutBanner / horizonHorde / bossPresentation / onboarding fail closed on +Infinity and NaN flashIntensity (matching Flash-OFF)', () => {
+      const { s } = createSceneHarness();
+
+      // Prepare live state activating ventBarrierHp HUD overlay, banner subtitle, debut banner, horizon horde & boss presentation
+      s.sim.cardMods.ventBarrierHp = 18;
+      s.sim.cardMods.ventBarrierMax = 30;
+      s.showBanner('铁脊重械 · 形态二：高压碾进', 2000, '护甲强化 · 优先集火');
+      s.ashlingDebutBanner.onSpeciesEngaged(3, 'ember-spitter', false);
+      s.sim.tide = 5;
+      s.sim.tideState.tideTick = 60;
+      s.sim.tideState.pendingSpawns = [
+        {
+          spawnAtTick: 120,
+          laneX: 270,
+          spec: {
+            id: 'tidebringer-ironspine',
+            name: '铁脊重械',
+            archetype: 'warden',
+            isBoss: true,
+            tidebringerId: 'tidebringer-ironspine',
+            radius: 28.5,
+            maxHp: 1000,
+            maxShield: 0,
+            speed: 24,
+            armor: 12,
+            contactDamage: 25,
+            reward: 100,
+          },
+        },
+      ];
+
+      // 1. Capture exact Flash-OFF baseline for HUD + world horizon
+      s.accessibility = {
+        shakeEnabled: false,
+        shakeIntensity: 0,
+        flashEnabled: false,
+        flashIntensity: 0,
+      };
+      s.renderWorld(1);
+      s.renderHud();
+      const offHudStyles = s.hudGfx.fillStyles.map((x: { color: number; alpha: number }) => ({
+        color: x.color,
+        alpha: x.alpha,
+      }));
+      const offWorldStyles = s.worldGfx.fillStyles.map((x: { color: number; alpha: number }) => ({
+        color: x.color,
+        alpha: x.alpha,
+      }));
+
+      // 2. Compare +Infinity and NaN flashIntensity with flashEnabled=true against Flash-OFF baseline
+      for (const badFlash of [Number.POSITIVE_INFINITY, Number.NaN, Number.NEGATIVE_INFINITY]) {
+        s.accessibility = {
+          shakeEnabled: true,
+          shakeIntensity: badFlash,
+          flashEnabled: true,
+          flashIntensity: badFlash,
+        };
+        s.renderWorld(1);
+        s.renderHud();
+        expect(s.hudGfx.nanCount, `hud nan bad=${String(badFlash)}`).toBe(0);
+        expect(s.worldGfx.nanCount, `world nan bad=${String(badFlash)}`).toBe(0);
+        expect(
+          s.hudGfx.fillStyles,
+          `renderHud fillStyles (ventBarrierHp/debut/onboarding) match Flash-OFF bad=${String(badFlash)}`,
+        ).toEqual(offHudStyles);
+        expect(
+          s.worldGfx.fillStyles,
+          `renderWorld fillStyles (horizonHorde) match Flash-OFF bad=${String(badFlash)}`,
+        ).toEqual(offWorldStyles);
+      }
+
+      // 3. Verify active banner plate subtitle directly when debut banner is dismissed
+      s.ashlingDebutBanner.reset();
+      s.showBanner('铁脊重械 · 形态二：高压碾进', 2000, '护甲强化 · 优先集火');
+      s.accessibility = {
+        shakeEnabled: false,
+        shakeIntensity: 0,
+        flashEnabled: false,
+        flashIntensity: 0,
+      };
+      s.renderHud();
+      const offBannerSub = s.bossPhaseSubLabel?.style.color;
+      expect(offBannerSub).toBe('#e5c87b');
+      for (const badFlash of [Number.POSITIVE_INFINITY, Number.NaN]) {
+        s.accessibility = {
+          shakeEnabled: true,
+          shakeIntensity: 0,
+          flashEnabled: true,
+          flashIntensity: badFlash,
+        };
+        s.renderHud();
+        expect(
+          s.bossPhaseSubLabel?.style.color,
+          `active banner plate subtitle fails closed bad=${String(badFlash)}`,
+        ).toBe(offBannerSub);
+      }
+
+      // 4. Verify live scene update() -> bossPresentation.update fails closed on +Infinity / NaN
+      for (const badFlash of [Number.POSITIVE_INFINITY, Number.NaN]) {
+        s.accessibility = {
+          shakeEnabled: true,
+          shakeIntensity: badFlash,
+          flashEnabled: true,
+          flashIntensity: badFlash,
+        };
+        s.update(1000, 16.67);
+        expect(
+          s.bossPresentation.getState().warning.edgeIsSteady,
+          `scene update() keeps boss warning steady bad=${String(badFlash)}`,
+        ).toBe(true);
       }
 
       s.events.emit('shutdown');
