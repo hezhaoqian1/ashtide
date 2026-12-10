@@ -459,7 +459,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
   }
 
   function isEngageableAsher(a: TelemetryAsherSnapshot | null | undefined): boolean {
-    if (a == null || !(a.hp > 0)) {
+    if (a == null || !(a.hp > 0) || !Number.isFinite(a.simY)) {
       return false;
     }
     if (a.invulnerable === true) {
@@ -1587,7 +1587,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         if (!a || !(a.hp > 0)) {
           continue;
         }
-        if (a.simY > maxAsherSimY) {
+        if (Number.isFinite(a.simY) && a.simY > maxAsherSimY) {
           maxAsherSimY = a.simY;
           maxAsherSimX = Number.isFinite(a.simX) ? a.simX : TURRET_X;
         }
@@ -2728,7 +2728,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     // cinderlob uses a fixed 30-tick (0.50s) mortar fuse (engine.ts:4356-4383); direct/blade turrets
     // travel along the Euclidean ray to the aimed/engageable target.
     const useExplicitForgeAim =
-      hasExplicitAim && (snapshot.aimY! < TURRET_Y || maxEngageableDistPx < 0);
+      hasExplicitAim &&
+      (snapshot.aimY! < TURRET_Y || (maxEngageableDistPx < 0 && maxAsherSimY <= 0));
     const aegisForgeTargetX = useExplicitForgeAim
       ? snapshot.aimX!
       : maxEngageableDistPx >= 0

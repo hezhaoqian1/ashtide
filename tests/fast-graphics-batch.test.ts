@@ -3759,4 +3759,77 @@ describe('fastGraphicsBatch', () => {
       ]);
     }
   });
+
+  it('30. [Audit-753a55d · P1] coalesces SEG_LEGACY -> SEG_ZERO_RECT -> SEG_LEGACY without inflating nonZeroSegCount or splitting mixed WebGL origRenderWebGL', () => {
+    const pipe = createMockPipeline(256);
+    const renderer = createMockRenderer(pipe);
+    const cam = createMockCamera();
+    let origWebGLCalls = 0;
+    const legacyWebGLSnaps: Array<ReadonlyArray<number | boolean>> = [];
+    const canvasCmds: Array<ReadonlyArray<number | boolean>> = [];
+    const gfx = createFakePhaserGraphics({
+      pipeline: pipe,
+      onOrigRenderWebGL(_r, src) {
+        origWebGLCalls += 1;
+        legacyWebGLSnaps.push(src.commandBuffer.slice());
+      },
+      onOrigRenderCanvas(_r, src) {
+        canvasCmds.push(src.commandBuffer.slice());
+      },
+    });
+    installFastWebGLGraphicsBatch(gfx);
+
+    // 6 SEG_LEGACY strokeTriangles interleaved with 5 zero-area fillRects (SEG_ZERO_RECT), followed by
+    // 10 non-zero FAST fillRects (20 tris >= SMALL_MIXED_MIN_TRIS=12).
+    // On WebGL, SEG_ZERO_RECT is a no-op so all 6 SEG_LEGACY segments are contiguous -> nonZeroSegCount
+    // must be 2 (1 LEGACY run + 1 FAST run, NOT 7 which would fold all 20 tris back to origRenderWebGL!),
+    // and mixed WebGL must dispatch ONLY ONE coalesced origRenderWebGL call for all 6 strokeTriangles!
+    gfx.clear();
+    gfx.lineStyle(2, 0xffaa00, 1);
+    gfx.fillStyle(0x22cc88, 1);
+    for (let i = 0; i < 6; i += 1) {
+      gfx.strokeTriangle(i * 12, 0, i * 12 + 8, 0, i * 12 + 4, 8);
+      if (i < 5) {
+        gfx.fillRect(i * 12, 16, 0, 4); // SEG_ZERO_RECT between LEGACY commands
+      }
+    }
+    for (let i = 0; i < 10; i += 1) {
+      gfx.fillRect(i * 20, 40, 16, 4); // 20 FAST tris
+    }
+
+    gfx.renderWebGL(renderer, gfx, cam);
+    expect(
+      origWebGLCalls,
+      'contiguous SEG_LEGACY segments separated only by SEG_ZERO_RECT must coalesce into 1 origRenderWebGL call',
+    ).toBe(1);
+    expect(
+      countCommandOpcodes(legacyWebGLSnaps[0]!, CMD_STROKE_TRIANGLE),
+      'coalesced legacy buffer must contain all 6 strokeTriangles',
+    ).toBe(6);
+    expect(
+      countCommandOpcodes(legacyWebGLSnaps[0]!, CMD_FILL_RECT),
+      'FAST rects must stay on GPU fast path (not folded into legacy origRenderWebGL)',
+    ).toBe(0);
+    expect(pipe.vertexCount, '10 non-zero FAST rects = 60 GPU vertices').toBe(60);
+
+    // Canvas2D allowClip=true must still preserve exact interleaved Z-order of all 6 triangles + 5 zero-area rects + 10 non-zero rects
+    gfx.renderCanvas({}, gfx, cam, null, { tag: 'mask' }, true);
+    expect(canvasCmds).toHaveLength(1);
+    const cmds = canvasCmds[0]!;
+    expect(countCommandOpcodes(cmds, CMD_STROKE_TRIANGLE)).toBe(6);
+    expect(countCommandOpcodes(cmds, CMD_FILL_RECT)).toBe(15);
+    const seq: string[] = [];
+    for (let i = 0; i < cmds.length; i += 1) {
+      const op = cmds[i];
+      if (op === CMD_STROKE_TRIANGLE) {
+        seq.push('T');
+        i += 6;
+      } else if (op === CMD_FILL_RECT) {
+        const w = cmds[i + 3] as number;
+        seq.push(w === 0 ? 'Z' : 'F');
+        i += 4;
+      }
+    }
+    expect(seq).toEqual(['T', 'Z', 'T', 'Z', 'T', 'Z', 'T', 'Z', 'T', 'Z', 'T', 'F', 'F', 'F', 'F', 'F', 'F', 'F', 'F', 'F', 'F']);
+  });
 });

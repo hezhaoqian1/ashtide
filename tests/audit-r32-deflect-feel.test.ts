@@ -8691,6 +8691,128 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
         ).toBeLessThan(400);
       }
 
+      // Sub-case A3 [Audit-4eab85a · P2]: When a top-edge carrier was engageable at pre-hit (hitY=64, r=14 -> 78 > TOP_ENGAGE_Y=74)
+      // and synchronous knockback pushed it above TOP_ENGAGE_Y (y=50, r=14 -> 64 <= 74), BOTH charge attachment AND 4-stack
+      // overload detonation MUST still apply to the carrier (while truly off-screen targets with pre-hit detY+r <= 74 remain rejected).
+      {
+        const { s } = createSceneHarness('ridgebreaker');
+        expect(applyUpgradeCard(s.sim, 'ballistics-ember-detonator', ALL_UPGRADE_CARDS)).toBe(true);
+        s.sim.tick = 50;
+        s.sim.tide = 5;
+        s.sim.phase = 'combat';
+
+        // (i) 3-stack carrier hit at engageable pre-hit y=64 (64+14=78 > 74), knocked back to y=50 (50+14=64 <= 74) -> 4th stack triggers overload & hits carrier
+        const topEdgeCarrier: Asher = {
+          ...makeSlagAegis(3220, 270, 50, 0, 400),
+          radius: 14,
+          speed: 0,
+          vy: 0,
+          armor: 0,
+          emberChargeCount: 3,
+          emberChargeTicksLeft: 300,
+          emberLastAttachTick: -100,
+        };
+        s.sim.ashers = [topEdgeCarrier];
+        s.sim.expansionMods!.globalEmberChargeCount = 3;
+
+        const evsOverload: SimEvent[] = [];
+        onMainHitAsherExpansion(
+          s.sim,
+          topEdgeCarrier,
+          false,
+          40,
+          0,
+          true,
+          evsOverload,
+          {
+            applyDamage: (_state, target, params) => {
+              target.hp = Math.max(0, target.hp - params.rawDamage);
+            },
+          },
+          0,
+          false,
+          false,
+          false,
+          false,
+          undefined,
+          270,
+          64,
+        );
+        const emberEvs = evsOverload.filter(
+          (e): e is Extract<SimEvent, { type: 'ember_detonate' }> => e.type === 'ember_detonate',
+        );
+        expect(emberEvs, 'Sub-case A3(i): top-edge pushed-back carrier must still trigger 4-stack overload').toHaveLength(1);
+        expect(emberEvs[0]!.hitCount, 'Sub-case A3(i): overload must hit its own top-edge pushed-back carrier').toBeGreaterThanOrEqual(1);
+        expect(topEdgeCarrier.hp, 'Sub-case A3(i): top-edge pushed-back carrier must take overload blast damage').toBeLessThan(400);
+
+        // (ii) 0-stack carrier hit at engageable pre-hit y=64, knocked back to y=50 -> 1st ember charge still attaches
+        const topEdgeFresh: Asher = {
+          ...makeSlagAegis(3221, 270, 50, 0, 400),
+          radius: 14,
+          speed: 0,
+          vy: 0,
+          armor: 0,
+          emberChargeCount: 0,
+          emberChargeTicksLeft: 0,
+          emberLastAttachTick: -100,
+        };
+        s.sim.ashers = [topEdgeFresh];
+        s.sim.expansionMods!.globalEmberChargeCount = 0;
+        const evsAttach: SimEvent[] = [];
+        onMainHitAsherExpansion(
+          s.sim,
+          topEdgeFresh,
+          false,
+          40,
+          0,
+          true,
+          evsAttach,
+          { applyDamage: () => {} },
+          0,
+          false,
+          false,
+          false,
+          false,
+          undefined,
+          270,
+          64,
+        );
+        expect(topEdgeFresh.emberChargeCount, 'Sub-case A3(ii): pre-hit engageable target knocked above TOP_ENGAGE_Y must receive charge').toBe(1);
+
+        // (iii) Truly unengageable off-screen target (pre-hit detY=60, r=14 -> 74 <= TOP_ENGAGE_Y=74) must NOT receive charge
+        const offScreenTarget: Asher = {
+          ...makeSlagAegis(3222, 270, 50, 0, 400),
+          radius: 14,
+          speed: 0,
+          vy: 0,
+          armor: 0,
+          emberChargeCount: 0,
+          emberChargeTicksLeft: 0,
+          emberLastAttachTick: -100,
+        };
+        s.sim.ashers = [offScreenTarget];
+        const evsOffScreen: SimEvent[] = [];
+        onMainHitAsherExpansion(
+          s.sim,
+          offScreenTarget,
+          false,
+          40,
+          0,
+          true,
+          evsOffScreen,
+          { applyDamage: () => {} },
+          0,
+          false,
+          false,
+          false,
+          false,
+          undefined,
+          270,
+          60,
+        );
+        expect(offScreenTarget.emberChargeCount, 'Sub-case A3(iii): off-screen pre-hit target at exact TOP_ENGAGE_Y boundary must remain rejected').toBe(0);
+      }
+
       // Sub-case B: Lethal-hit ember transfer (findEmberTransferTarget) selects nearest neighbor
       // using pre-hit coords (270, 500) rather than displaced deadAsher coords (270, 432.5),
       // and when that transfer triggers 4-stack overload on transferTarget, detonation occurs at

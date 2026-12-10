@@ -12861,6 +12861,68 @@ describe('Playtest Harness Regression Suite', () => {
         negInfReady.action,
         '[Audit-2a09c19 · P2-6] non-finite simY=-Infinity must NOT lock aegisForgeFlightTicks to 48t',
       ).toBe('up');
+
+      // (7) [Audit-4eab85a · P1] Non-finite simY=+Infinity must NOT pass isEngageableAsher or poison maxAsherSimY
+      // (which would collapse aegisForgeFlightTicks to 6t), and downward aimY>=TURRET_Y when only non-engageable
+      // targets exist (maxEngageableDistPx<0 && maxAsherSimY>0) must fall back to maxAsherSimY instead of collapsing to 6t!
+      const posInfTarget = makeAsher({ id: 9508, kind: 'slag-carapace', simX: 270, simY: Number.POSITIVE_INFINITY });
+      const enteringBoss = makeAsher({
+        id: 9509,
+        kind: 'boss_ashencrown',
+        isBoss: true,
+        radius: 44,
+        simX: 270,
+        simY: 110, // below boss engage Y -> non-engageable, but maxAsherSimY=110 (dy=750 -> 48t flight!)
+      });
+      const posInfEarly = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 110, // +10t: must still hold (enteringBoss is 750px away -> 48t), NOT collapse to 6t via +Infinity!
+          tide: 10,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [posInfTarget, enteringBoss],
+          turret: { heat: 72, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
+        },
+        makeForgeCtrl(),
+        ['survival-aegis-discharge'],
+      );
+      expect(
+        posInfEarly.action,
+        '[Audit-4eab85a · P1] simY=+Infinity must NOT poison maxAsherSimY / collapse aegisForgeFlightTicks to 6t',
+      ).not.toBe('up');
+
+      const downwardAimNonEngageableOnly = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 110, // +10t: downward aimY=910 with enteringBoss (maxAsherSimY=110) must fall back to 48t, NOT 6t!
+          tide: 10,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          aimX: 270,
+          aimY: 910,
+          hasEngageable: true,
+          ashers: [enteringBoss],
+          turret: { heat: 72, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
+        },
+        makeForgeCtrl(),
+        ['survival-aegis-discharge'],
+      );
+      expect(
+        downwardAimNonEngageableOnly.action,
+        '[Audit-4eab85a · P1] downward aimY>=TURRET_Y when only non-engageable enemies exist must fall back to maxAsherSimY',
+      ).not.toBe('up');
+
+      // Also prove isEngageableAsher rejects simY=+Infinity directly
+      expect(
+        bot.isEngageableAsher(posInfTarget),
+        '[Audit-4eab85a · P1] isEngageableAsher must reject simY=+Infinity',
+      ).toBe(false);
     });
   });
 });

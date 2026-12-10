@@ -670,8 +670,10 @@ function ensureLegacySegmentOnly(state: FastBatchState): boolean {
   state.segStart[segCount] = cmdStart;
   state.segEnd[segCount] = cmdStart;
   state.segCount = segCount + 1;
-  state.nonZeroSegCount += 1;
-  state.lastWebGLSegKind = SEG_LEGACY;
+  if (state.lastWebGLSegKind !== SEG_LEGACY) {
+    state.nonZeroSegCount += 1;
+    state.lastWebGLSegKind = SEG_LEGACY;
+  }
   state.hasLegacySeg = true;
   return true;
 }
@@ -692,8 +694,10 @@ function beginLegacyCommand(state: FastBatchState): boolean {
     state.segStart[segCount] = cmdStart;
     state.segEnd[segCount] = cmdStart;
     state.segCount = segCount + 1;
-    state.nonZeroSegCount += 1;
-    state.lastWebGLSegKind = SEG_LEGACY;
+    if (state.lastWebGLSegKind !== SEG_LEGACY) {
+      state.nonZeroSegCount += 1;
+      state.lastWebGLSegKind = SEG_LEGACY;
+    }
     state.hasLegacySeg = true;
     needLine = state.lineStyleKind !== STYLE_NONE;
     needFill = state.fillStyleKind !== STYLE_NONE;
@@ -2526,9 +2530,23 @@ export function installFastWebGLGraphicsBatch(gfx: unknown): boolean {
           );
         } else {
           scratch.length = 0;
-          for (let i = start; i < end; i += 1) {
-            scratch.push(legacyCmds[i]!);
+          let lastLegacySeg = s;
+          for (let k = s; k < segCount; k += 1) {
+            const kk = segKind[k]!;
+            if (kk === SEG_ZERO_RECT) {
+              continue;
+            }
+            if (kk !== SEG_LEGACY) {
+              break;
+            }
+            const kStart = segStart[k]!;
+            const kEnd = segEnd[k]!;
+            for (let i = kStart; i < kEnd; i += 1) {
+              scratch.push(legacyCmds[i]!);
+            }
+            lastLegacySeg = k;
           }
+          s = lastLegacySeg;
           gfx.commandBuffer = scratch;
           legacyCamProxy.alpha = camLike.alpha;
           legacyCamProxy.scrollX = camLike.scrollX;

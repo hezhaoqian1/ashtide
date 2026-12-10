@@ -653,7 +653,7 @@ function isAsherInvulnerable(asher: Asher): boolean {
   return (asher.phaseTransitionTicks ?? 0) > 0 || entering;
 }
 
-export function isAsherEngageable(asher: Asher, currentTick?: number): boolean {
+function isAsherAliveAndTargetableIgnoringTopEdge(asher: Asher, currentTick?: number): boolean {
   if (
     asher.isOffspring === true &&
     currentTick !== undefined &&
@@ -661,9 +661,12 @@ export function isAsherEngageable(asher: Asher, currentTick?: number): boolean {
   ) {
     return false;
   }
+  return asher.hp > 0 && !isAsherInvulnerable(asher);
+}
+
+export function isAsherEngageable(asher: Asher, currentTick?: number): boolean {
   return (
-    asher.hp > 0 &&
-    !isAsherInvulnerable(asher) &&
+    isAsherAliveAndTargetableIgnoringTopEdge(asher, currentTick) &&
     asher.y + asher.radius > TOP_ENGAGE_Y
   );
 }
@@ -2452,13 +2455,19 @@ function detonateEmberAtPosition(
     const ashers = state.ashers;
     for (let i = 0; i < ashers.length; i += 1) {
       const other = ashers[i]!;
-      if (!isAsherEngageable(other, state.tick)) {
+      const isGuaranteedCarrier =
+        guaranteedCarrierId !== undefined && other.id === guaranteedCarrierId;
+      if (
+        isGuaranteedCarrier
+          ? !isAsherAliveAndTargetableIgnoringTopEdge(other, state.tick)
+          : !isAsherEngageable(other, state.tick)
+      ) {
         continue;
       }
       const dx = other.x - detX;
       const dy = other.y - detY;
       const reach = radiusPx + other.radius;
-      if (other.id === guaranteedCarrierId || dx * dx + dy * dy <= reach * reach) {
+      if (isGuaranteedCarrier || dx * dx + dy * dy <= reach * reach) {
         emberBlastTargetsScratch.push(other);
       }
     }
@@ -2468,7 +2477,13 @@ function detonateEmberAtPosition(
 
     for (let i = 0; i < emberBlastTargetsScratch.length; i += 1) {
       const target = emberBlastTargetsScratch[i]!;
-      if (!isAsherEngageable(target, state.tick)) {
+      const isGuaranteedCarrier =
+        guaranteedCarrierId !== undefined && target.id === guaranteedCarrierId;
+      if (
+        isGuaranteedCarrier
+          ? !isAsherAliveAndTargetableIgnoringTopEdge(target, state.tick)
+          : !isAsherEngageable(target, state.tick)
+      ) {
         continue;
       }
       let overlapMult = 1;
@@ -3287,11 +3302,13 @@ function attachEmberChargeToTarget(
   detY?: number,
 ): boolean {
   const em = state.expansionMods;
-  if (
-    em === undefined ||
-    em.hasEmberDetonator !== true ||
-    !isAsherEngageable(target, state.tick)
-  ) {
+  const engageableAtHit =
+    isAsherEngageable(target, state.tick) ||
+    (detY !== undefined &&
+      Number.isFinite(detY) &&
+      detY + target.radius > TOP_ENGAGE_Y &&
+      isAsherAliveAndTargetableIgnoringTopEdge(target, state.tick));
+  if (em === undefined || em.hasEmberDetonator !== true || !engageableAtHit) {
     return false;
   }
   const attachCd = getEffectiveEmberAttachCooldownTicks(state);

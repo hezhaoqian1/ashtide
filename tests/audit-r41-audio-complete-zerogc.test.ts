@@ -3373,4 +3373,94 @@ describe('R38-A Complete Audio Zero-GC & Pierce Coalescing ([R41-J1] & [R41-J2])
     verifyMidSynthAbort('suspend', (eng) => eng.playBossSpawn(1), 0x2a0903);
     verifyMidSynthAbort('mute', (eng) => eng.playVolatileDetonate(), 0x2a0904);
   });
+
+  it('[Audit-4eab85a · P2] mid-layer suspend/mute inside createBiquadFilter or createGain aborts immediately without allocating trailing nodes in playBossWarningHorn, playBossSpawn, and renderVoice', () => {
+    const verifyMidLayerAbort = (
+      label: string,
+      hookKind: 'filter' | 'gain',
+      failOnCallIndex: number,
+      mode: 'suspend' | 'mute',
+      trigger: (eng: ProceduralSoundEngine) => boolean,
+      seed: number,
+      expectedMaxGains: number,
+      expectedMaxOscs: number,
+      expectedMaxBufs: number,
+    ): void => {
+      const ctx = new CaptureAudioContext(44100);
+      const engine = new ProceduralSoundEngine({
+        contextFactory: () => ctx,
+        maxVoices: 6,
+        seed,
+      });
+      engine.unlock();
+      ctx.markGraphInitialized();
+      ctx.currentTime = 60.0;
+
+      let filterCalls = 0;
+      let gainCalls = 0;
+      let oscCalls = 0;
+      let bufCalls = 0;
+      const origCreateFilter = ctx.createBiquadFilter.bind(ctx);
+      const origCreateGain = ctx.createGain.bind(ctx);
+      const origCreateOsc = ctx.createOscillator.bind(ctx);
+      const origCreateBuf = ctx.createBufferSource.bind(ctx);
+
+      const triggerDisable = () => {
+        if (mode === 'suspend') {
+          ctx.state = 'suspended';
+        } else {
+          engine.setMuted(true);
+        }
+      };
+
+      ctx.createBiquadFilter = () => {
+        filterCalls += 1;
+        const f = origCreateFilter();
+        if (hookKind === 'filter' && filterCalls === failOnCallIndex) {
+          triggerDisable();
+        }
+        return f;
+      };
+      ctx.createGain = () => {
+        gainCalls += 1;
+        const g = origCreateGain();
+        if (hookKind === 'gain' && gainCalls === failOnCallIndex) {
+          triggerDisable();
+        }
+        return g;
+      };
+      ctx.createOscillator = () => {
+        oscCalls += 1;
+        return origCreateOsc();
+      };
+      ctx.createBufferSource = () => {
+        bufCalls += 1;
+        return origCreateBuf();
+      };
+
+      const nodesBefore = ctx.allVoiceNodes.length;
+      expect(trigger(engine), `${label} must return false`).toBe(false);
+      expect(gainCalls, `${label}: trailing createGain calls`).toBeLessThanOrEqual(expectedMaxGains);
+      expect(oscCalls, `${label}: trailing createOscillator calls`).toBeLessThanOrEqual(expectedMaxOscs);
+      expect(bufCalls, `${label}: trailing createBufferSource calls`).toBeLessThanOrEqual(expectedMaxBufs);
+      expect(engine.getTelemetry().activeVoices).toBe(0);
+      for (let i = nodesBefore; i < ctx.allVoiceNodes.length; i += 1) {
+        expect(ctx.allVoiceNodes[i]!.disconnectCount).toBeGreaterThanOrEqual(1);
+      }
+      engine.dispose();
+    };
+
+    // 1. playBossWarningHorn: suspend inside hornFilter (1st filter) -> 0 gains, 0 oscs, 0 bufs
+    verifyMidLayerAbort('horn-filter1', 'filter', 1, 'suspend', (e) => e.playBossWarningHorn(1), 0x4eab01, 0, 0, 0);
+    // 2. playBossWarningHorn: mute inside airFilter (2nd filter) -> only 1 hornGain (no airGain), 0 bufs
+    verifyMidLayerAbort('horn-filter2', 'filter', 2, 'mute', (e) => e.playBossWarningHorn(1), 0x4eab02, 1, 99, 0);
+    // 3. playBossSpawn: suspend inside hornFilter (1st filter) -> 0 gains, 0 oscs, 0 bufs
+    verifyMidLayerAbort('spawn-filter1', 'filter', 1, 'suspend', (e) => e.playBossSpawn(1), 0x4eab03, 0, 0, 0);
+    // 4. playBossSpawn: mute inside noiseGain (2nd gain) -> 2 gains, 0 bufs
+    verifyMidLayerAbort('spawn-gain2', 'gain', 2, 'mute', (e) => e.playBossSpawn(1), 0x4eab04, 2, 99, 0);
+    // 5. renderVoice tone: suspend inside tone createGain (1st gain) -> 1 gain, 0 oscs, 0 bufs
+    verifyMidLayerAbort('render-tone-gain1', 'gain', 1, 'suspend', (e) => e.playTurretHit(), 0x4eab05, 1, 0, 0);
+    // 6. renderVoice noise: mute inside noise createBiquadFilter (1st filter of playVolatileDetonate noise layer after tones) -> 0 bufs
+    verifyMidLayerAbort('render-noise-filter', 'filter', 1, 'mute', (e) => e.playVolatileDetonate(), 0x4eab06, 99, 99, 0);
+  });
 });
