@@ -1342,6 +1342,7 @@ export class BossPresentationController {
   private hadAliveBoss = false;
   private lastBossFormIndex: BossFormIndex = 1;
   private lastTriggeredPhaseForm: BossFormIndex = 1;
+  private initialBoundFormWithoutReaction: BossFormIndex | null = null;
   private lastBossTidebringerId: string | undefined = undefined;
   private prevHpRatio = 1;
   private hpTrailRatio = 0;
@@ -1485,6 +1486,7 @@ export class BossPresentationController {
     this.hadAliveBoss = false;
     this.lastBossFormIndex = 1;
     this.lastTriggeredPhaseForm = 1;
+    this.initialBoundFormWithoutReaction = null;
     this.lastBossTidebringerId = undefined;
     this.prevHpRatio = 1;
     this.hpTrailRatio = 0;
@@ -1689,8 +1691,15 @@ export class BossPresentationController {
       return this.barState;
     }
 
-    // [R26-R4] Deduplicate repeat phase transitions, block regressions, and ignore phase events during kill-drain
-    if (normalizedTo <= this.lastTriggeredPhaseForm || this.killDrainMsLeft > 0) {
+    // [R26-R4 / R11-3] Deduplicate repeat phase transitions, block regressions, and ignore phase events during kill-drain,
+    // while allowing exactly one explicit onPhaseChange() when a Boss was first bound mid-form (formIndex > 1) without prior reaction.
+    const isUnfiredInitialBoundForm =
+      this.initialBoundFormWithoutReaction !== null &&
+      normalizedTo === this.initialBoundFormWithoutReaction;
+    if (
+      (normalizedTo <= this.lastTriggeredPhaseForm && !isUnfiredInitialBoundForm) ||
+      this.killDrainMsLeft > 0
+    ) {
       return this.barState;
     }
     if (tidebringerId !== undefined) {
@@ -2124,6 +2133,7 @@ export class BossPresentationController {
     const flashVisible = flashEnabled && flashIntensity > 0 && !this.lastReducedMotion;
     this.lastBossFormIndex = toForm;
     this.lastTriggeredPhaseForm = toForm;
+    this.initialBoundFormWithoutReaction = null;
     this.phaseFlashRemainingMs = PHASE_FLASH_DURATION_MS;
     this.phaseCalloutRemainingMs = PHASE_CALLOUT_DURATION_MS;
     this.phaseCalloutTextCache = getBossPhaseCallout(toForm, tidebringerId);
@@ -2271,6 +2281,7 @@ export class BossPresentationController {
           // [R29-R3] Unconditionally clear stale/late phase-switch latch & VFX whenever a new Boss binds (even after kill-drain trackedBossId === null)
           bar.justShiftedPhase = false;
           this.lastTriggeredPhaseForm = formIndex;
+          this.initialBoundFormWithoutReaction = formIndex > 1 ? formIndex : null;
           this.awaitingSnapshotPhaseForm = null;
           this.phaseFlashRemainingMs = 0;
           this.phaseCalloutRemainingMs = 0;
@@ -2385,6 +2396,7 @@ export class BossPresentationController {
     // binding mid-drain still triggers its frame-0 phase reaction; clear once kill-drain completes or when idle.
     this.explicitShiftLatch = false;
     this.awaitingSnapshotPhaseForm = null;
+    this.initialBoundFormWithoutReaction = null;
     bar.justShiftedPhase = false;
     if (this.hadAliveBoss) {
       this.hadAliveBoss = false;
@@ -2458,6 +2470,7 @@ export class BossPresentationController {
       this.walkInCompletedBossId = null;
       this.lastBossFormIndex = 1;
       this.lastTriggeredPhaseForm = 1;
+      this.initialBoundFormWithoutReaction = null;
       this.explicitShiftLatch = false;
       this.awaitingSnapshotPhaseForm = null;
       this.clearPendingIncomingShift();
@@ -2501,6 +2514,7 @@ export class BossPresentationController {
     this.hadAliveBoss = false;
     this.lastBossFormIndex = 1;
     this.lastTriggeredPhaseForm = 1;
+    this.initialBoundFormWithoutReaction = null;
     this.lastBossTidebringerId = undefined;
     this.prevHpRatio = 1;
     this.hpTrailRatio = 0;
