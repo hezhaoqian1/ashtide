@@ -1867,15 +1867,24 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         ? tuning.maxStacks
         : uncappedTuningStacks;
   let maxCoolTuningBonus = 0;
+  let maxCoolHeatCapBonus = 0;
+  let maxBarrelDamageBonus = 0;
   const heatReducingFeeds: Array<{ rateBonus: number; heatMult: number; stacks: number }> = [];
   for (const tuning of bundle.tunings ?? []) {
     const stacks = resolveTuningStacks(tuning);
-    if (
-      tuning.effect.kind === 'cooling_capacity' &&
-      isFiniteNum(tuning.effect.coolRateBonusRatio) &&
-      tuning.effect.coolRateBonusRatio > 0
+    if (tuning.effect.kind === 'cooling_capacity') {
+      if (isFiniteNum(tuning.effect.coolRateBonusRatio) && tuning.effect.coolRateBonusRatio > 0) {
+        maxCoolTuningBonus += tuning.effect.coolRateBonusRatio * stacks;
+      }
+      if (isFiniteNum(tuning.effect.heatCapacityBonus) && tuning.effect.heatCapacityBonus > 0) {
+        maxCoolHeatCapBonus += tuning.effect.heatCapacityBonus * stacks;
+      }
+    } else if (
+      tuning.effect.kind === 'barrel_damage' &&
+      isFiniteNum(tuning.effect.damageBonusRatio) &&
+      tuning.effect.damageBonusRatio > 0
     ) {
-      maxCoolTuningBonus += tuning.effect.coolRateBonusRatio * stacks;
+      maxBarrelDamageBonus += tuning.effect.damageBonusRatio * stacks;
     } else if (
       tuning.effect.kind === 'fire_cadence' &&
       tuning.effect.heatPerShotMultiplier !== undefined &&
@@ -3421,7 +3430,10 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
               }
             }
           }
-          // [R26-D3] Mirror Commit Q1 src/sim/cardsExpansion.ts:2851-2895: #22 neutralizes tuningCoolRateBonus inside Redline [redlineMinRatio, forcedOverheatRatio), so base coolPerSec governs Tier-1 Redline net heat; reject genuine 0-tuning infinite sustain (netHeat <= 0).
+          // [R26-D3 / R34-SYS-3A] Mirror Commit Q1 src/sim/cardsExpansion.ts:2851-2895: #22 neutralizes tuningCoolRateBonus inside Redline [redlineMinRatio, forcedOverheatRatio),
+          // while 5x cooling-fins still expands Redline band by +maxCoolHeatCapBonus; reject both infinite sustain (netHeat <= 0) AND >38s Tier-1 Redline hover!
+          const bandHeat22 =
+            (HEAT_MAX + maxCoolHeatCapBonus) * Math.max(0.01, effect.forcedOverheatRatio - 0.7);
           for (const t of bundle.turrets) {
             if (
               excludedSet.has(t.id) ||
@@ -3431,12 +3443,20 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             ) {
               continue;
             }
-            const t1RedlineGross = t.stats.fireRate * t.stats.heatPerShot * effect.redlineHeatMultiplier;
+            const t1RedlineGross =
+              t.stats.fireRate * t.stats.heatPerShot * minGrossHeatFactor * effect.redlineHeatMultiplier;
             const netHeat = t1RedlineGross - t.stats.coolPerSec;
             if (netHeat <= 0) {
               errors.push(
                 `${cardContext}[redline_governor_valve]: turret[${t.id}] base Tier-1 Redline net heat (${netHeat.toFixed(2)}/s) <= 0 (infinite Tier-1 Redline sustain without tunings)`,
               );
+            } else {
+              const hoverSec = bandHeat22 / netHeat;
+              if (hoverSec > 38 + 1e-9) {
+                errors.push(
+                  `${cardContext}[redline_governor_valve]: turret[${t.id}] Tier-1 Redline hover stretches to ${hoverSec.toFixed(1)}s (> 38s, bandHeat=${bandHeat22.toFixed(1)}, netHeat=${netHeat.toFixed(3)}/s)`,
+                );
+              }
             }
           }
         }
@@ -5895,16 +5915,17 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           cryoEff['countsTowardFireRateCap'] !== true &&
           (cryoEff['uncappedFireRate'] === true || !hasDeclarativeCryoFr);
         const uncappedCombined = 2.5 * cryoFrMult;
+        // [Commit 5Q] Promoted from [WARN] to hard [ERR] post-Q10D (#165/#169) anti-regression shield
         if (breachCount > 0) {
           const capNote =
             hasCoDraftRunawayTriple && isUncappedCryoRoF && uncappedCombined > 2.5 + 1e-9
               ? `; #03+#53+#26 reaches ${uncappedCombined.toFixed(3)}x > 2.50x cap`
               : '';
-          warnings.push(
+          errors.push(
             `expansionCard[${expCard.id}][cryo_inversion_redline]: 4-tier sustained Cryo Redline DPS (${cryoFrMult.toFixed(2)}x RoF) strictly dominates baseline Redline on ${breachCount}/${eligibleCount} eligible turrets (worst turret[${worstTurretId}] ${worstRatio.toFixed(3)}x > 1.03x${capNote})`,
           );
         } else if (hasCoDraftRunawayTriple && isUncappedCryoRoF && uncappedCombined > 2.5 + 1e-9) {
-          warnings.push(
+          errors.push(
             `expansionCard[${expCard.id}][cryo_inversion_redline]: uncapped Cryo RoF (${cryoFrMult.toFixed(2)}x) co-drafted with #03+#53 reaches ${uncappedCombined.toFixed(3)}x > 2.50x fire-rate cap`,
           );
         }
@@ -5976,13 +5997,9 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
     }
   }
 
-  // [Commit 5J / R28-D2/D3/D4/D5] Non-blocking cross-card & sustain monitors for Batch 3B (#25/#32/#45/#46/#53)
+  // [Commit 5J / R28-D2/D3/D4/D5 / R34-SYS-3B] Cross-card & sustain guards for Batch 3B (#25/#32/#45/#46/#53) using pooled tuning aggregates (anti-split-tuning smuggling)
   const coolingTuning = (bundle.tunings ?? []).find((t) => t.effect.kind === 'cooling_capacity');
-  const dmgTuningRef = (bundle.tunings ?? []).find((t) => t.effect.kind === 'barrel_damage');
-  const dmgRiflingMult =
-    dmgTuningRef !== undefined && dmgTuningRef.effect.kind === 'barrel_damage'
-      ? 1 + dmgTuningRef.effect.damageBonusRatio * (isFiniteNum(dmgTuningRef.maxStacks) && dmgTuningRef.maxStacks > 0 ? dmgTuningRef.maxStacks : 5)
-      : 1;
+  const dmgRiflingMult = 1 + maxBarrelDamageBonus;
   const heavyAshlingPool = new Map<string, { readonly shield: number; readonly armorHardness: number }>();
   for (const a of bundle.ashlings) {
     if (a !== undefined) heavyAshlingPool.set(a.id, a);
@@ -6179,9 +6196,11 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         const rawPierceRefund = Number((eff as unknown as Record<string, unknown>).firstPierceHeatRefundRatio);
         const pierceRefund = isFiniteNum(rawPierceRefund) && rawPierceRefund >= 0 && rawPierceRefund < 1 ? rawPierceRefund : 0.14;
         const pierceSustainBreaches: string[] = [];
+        const hasPooledCooling = maxCoolTuningBonus > 0 || maxCoolHeatCapBonus > 0;
+        const coolingLabel = coolingTuning?.id ?? 'cooling_capacity';
         for (const t of bundle.turrets) {
           if (expExcl.has(t.id) || !isFiniteNum(t.stats.fireRate) || !isFiniteNum(t.stats.heatPerShot) || !isFiniteNum(t.stats.coolPerSec)) continue;
-          const grossT1 = t.stats.fireRate * t.stats.heatPerShot * heatRateMult;
+          const grossT1 = t.stats.fireRate * t.stats.heatPerShot * minGrossHeatFactor * heatRateMult;
           const net0 = grossT1 - t.stats.coolPerSec;
           const sec0 = net0 <= 1e-6 ? Number.POSITIVE_INFINITY : HEAT_MAX / net0;
           if (sec0 > 38 + 1e-9) {
@@ -6189,6 +6208,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
               `expansionCard[${expCard.id}]: turret[${t.id}] 0-tuning Tier-1 continuous fire overheat=${Number.isFinite(sec0) ? sec0.toFixed(1) + 's' : 'Inf'} (> 38s, heatRateMult=${heatRateMult.toFixed(4)}x)`,
             );
           }
+          let reportedCoolingBreach = false;
           if (coolingTuning !== undefined && coolingTuning.effect.kind === 'cooling_capacity') {
             const rawMaxSt = coolingTuning.maxStacks;
             const maxSt = isFiniteNum(rawMaxSt) && rawMaxSt > 0 ? Math.min(50, Math.floor(rawMaxSt)) : 5;
@@ -6211,24 +6231,37 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
               errors.push(
                 `expansionCard[${expCard.id}]: turret[${t.id}] with ${firstInfinite.st}x ${coolingTuning.id} reaches infinite Tier-1 sustain (netHeat=${firstInfinite.net.toFixed(3)}/s <= 0)`,
               );
+              reportedCoolingBreach = true;
             } else if (firstOver38 !== undefined) {
               errors.push(
                 `expansionCard[${expCard.id}]: turret[${t.id}] with ${firstOver38.st}x ${coolingTuning.id} pushes 0-pierce Tier-1 overheat to ${firstOver38.sec.toFixed(1)}s (> 38s, netHeat=${firstOver38.net.toFixed(3)}/s)`,
               );
+              reportedCoolingBreach = true;
             }
           }
-          // [R32-SYS-1b] Live Q10B first-pierce heat refund monitor (src/sim/cardsExpansion.ts:5428-5439)
+          // [R34-SYS-3B] Pooled cooling_capacity backstop: catches split-tuning smuggling across 2+ cooling_capacity entries
+          if (!reportedCoolingBreach && hasPooledCooling) {
+            const netPooled = grossT1 - t.stats.coolPerSec * (1 + maxCoolTuningBonus);
+            const secPooled = netPooled <= 1e-6 ? Number.POSITIVE_INFINITY : (HEAT_MAX + maxCoolHeatCapBonus) / netPooled;
+            if (netPooled <= 0) {
+              errors.push(
+                `expansionCard[${expCard.id}]: turret[${t.id}] with pooled ${coolingLabel} reaches infinite Tier-1 sustain (netHeat=${netPooled.toFixed(3)}/s <= 0)`,
+              );
+            } else if (secPooled > 38 + 1e-9) {
+              errors.push(
+                `expansionCard[${expCard.id}]: turret[${t.id}] with pooled ${coolingLabel} pushes 0-pierce Tier-1 overheat to ${secPooled.toFixed(1)}s (> 38s, netHeat=${netPooled.toFixed(3)}/s)`,
+              );
+            }
+          }
+          // [R32-SYS-1b / Commit 5Q] First-pierce heat refund guard (promoted to hard [ERR] post-Q10D)
           if (pierceRefund > 1e-9) {
             const grossPierce = grossT1 * (1 - pierceRefund);
             const netP0 = grossPierce - t.stats.coolPerSec;
             const secP0 = netP0 <= 1e-6 ? Number.POSITIVE_INFINITY : HEAT_MAX / netP0;
             let secPMax = secP0;
-            if (coolingTuning !== undefined && coolingTuning.effect.kind === 'cooling_capacity') {
-              const rawMaxSt = coolingTuning.maxStacks;
-              const maxSt = isFiniteNum(rawMaxSt) && rawMaxSt > 0 ? Math.min(50, Math.floor(rawMaxSt)) : 5;
-              const heatCapBonus = isFiniteNum(coolingTuning.effect.heatCapacityBonus) ? coolingTuning.effect.heatCapacityBonus : 0;
-              const netPMax = grossPierce - t.stats.coolPerSec * (1 + coolingTuning.effect.coolRateBonusRatio * maxSt);
-              secPMax = netPMax <= 1e-6 ? Number.POSITIVE_INFINITY : (HEAT_MAX + heatCapBonus * maxSt) / netPMax;
+            if (hasPooledCooling) {
+              const netPMax = grossPierce - t.stats.coolPerSec * (1 + maxCoolTuningBonus);
+              secPMax = netPMax <= 1e-6 ? Number.POSITIVE_INFINITY : (HEAT_MAX + maxCoolHeatCapBonus) / netPMax;
             }
             if (secP0 > 38 + 1e-9 || secPMax > 38 + 1e-9) {
               pierceSustainBreaches.push(
@@ -6237,26 +6270,18 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             }
           }
         }
-        const pooledHeatCap =
-          coolingTuning !== undefined && coolingTuning.effect.kind === 'cooling_capacity'
-            ? (isFiniteNum(coolingTuning.maxStacks) && coolingTuning.maxStacks > 0
-                ? Math.min(50, Math.floor(coolingTuning.maxStacks))
-                : 5) *
-              (isFiniteNum(coolingTuning.effect.heatCapacityBonus)
-                ? Math.max(0, coolingTuning.effect.heatCapacityBonus)
-                : 0)
-            : 0;
+        const pooledHeatCap = maxCoolHeatCapBonus;
         for (const govCard of expansionCardMap.values()) {
           if (govCard.id === expCard.id || !canCoDraft(expCard, govCard)) continue;
           const govEff = govCard.ruleHook.effects.find((e) => e !== null && typeof e === 'object' && e.kind === 'redline_governor_valve');
           if (govEff === undefined || govEff.kind !== 'redline_governor_valve') continue;
           const govExcl = new Set<string>(govCard.draftPolicy.excludedTurrets ?? []);
-          // [R33-SYS-2] #22 locks passive cooling rate inside Redline, NOT heat capacity: 5x cooling-fins still expands Redline band by +pooledHeatCap
+          // [R33-SYS-2 / R34-SYS-3B] #22 locks passive cooling rate inside Redline, NOT heat capacity: pooled cooling-fins expands Redline band by +pooledHeatCap
           const bandHeat = (HEAT_MAX + pooledHeatCap) * Math.max(0.01, govEff.forcedOverheatRatio - 0.7);
           for (const t of bundle.turrets) {
             if (expExcl.has(t.id) || govExcl.has(t.id)) continue;
             if (!isFiniteNum(t.stats.fireRate) || !isFiniteNum(t.stats.heatPerShot) || !isFiniteNum(t.stats.coolPerSec)) continue;
-            const grossRed = t.stats.fireRate * t.stats.heatPerShot * heatRateMult * govEff.redlineHeatMultiplier;
+            const grossRed = t.stats.fireRate * t.stats.heatPerShot * minGrossHeatFactor * heatRateMult * govEff.redlineHeatMultiplier;
             const netRed = grossRed - t.stats.coolPerSec;
             const hoverSec = netRed <= 1e-6 ? Number.POSITIVE_INFINITY : bandHeat / netRed;
             if (hoverSec > 38 + 1e-9) {
@@ -6282,7 +6307,8 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           }
         }
         if (pierceSustainBreaches.length > 0) {
-          warnings.push(
+          // [Commit 5Q] Promoted from [WARN] to hard [ERR] post-Q10D (#165/#169) anti-regression shield
+          errors.push(
             `expansionCard[${expCard.id}][choke_bore_sabot]: ${(pierceRefund * 100).toFixed(0)}% first-pierce heat refund breaches 38s Tier-1 sustain (${pierceSustainBreaches.join('; ')})`,
           );
         }
@@ -6394,31 +6420,19 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
     }
   }
 
-  // [R30-A4 / Commit 5N] Hard cross-system guards: Tier-1 pooled cooling_capacity max-stack overheat time (<= 38s) & cross-card barrier stacking (> 36)
-  let t1PooledCoolRate = 0;
-  let t1PooledHeatCap = 0;
-  for (const tuning of bundle.tunings ?? []) {
-    if (tuning.effect.kind !== 'cooling_capacity') continue;
-    const st = resolveTuningStacks(tuning);
-    if (isFiniteNum(tuning.effect.coolRateBonusRatio) && tuning.effect.coolRateBonusRatio > 0) {
-      t1PooledCoolRate += tuning.effect.coolRateBonusRatio * st;
-    }
-    if (isFiniteNum(tuning.effect.heatCapacityBonus) && tuning.effect.heatCapacityBonus > 0) {
-      t1PooledHeatCap += tuning.effect.heatCapacityBonus * st;
-    }
-  }
-  if (t1PooledCoolRate > 0 || t1PooledHeatCap > 0) {
-    const coolMult = 1 + t1PooledCoolRate;
-    const maxHeat = HEAT_MAX + t1PooledHeatCap;
+  // [R30-A4 / Commit 5N / R34-SYS-3C] Hard cross-system guards: Tier-1 pooled cooling_capacity max-stack overheat time (<= 38s, incl. minGrossHeatFactor) & cross-card barrier stacking (> 36)
+  if (maxCoolTuningBonus > 0 || maxCoolHeatCapBonus > 0) {
+    const coolMult = 1 + maxCoolTuningBonus;
+    const maxHeat = HEAT_MAX + maxCoolHeatCapBonus;
     const coolingIdLabel = coolingTuning?.id ?? 'cooling_capacity';
     for (const t of bundle.turrets) {
       if (!isFiniteNum(t.stats.fireRate) || !isFiniteNum(t.stats.heatPerShot) || !isFiniteNum(t.stats.coolPerSec)) continue;
-      const grossT1 = t.stats.fireRate * t.stats.heatPerShot;
+      const grossT1 = t.stats.fireRate * t.stats.heatPerShot * minGrossHeatFactor;
       const netT1 = grossT1 - t.stats.coolPerSec * coolMult;
       const t1OverheatSec = netT1 <= 1e-6 ? Number.POSITIVE_INFINITY : maxHeat / netT1;
       if (t1OverheatSec > 38 + 1e-9) {
         errors.push(
-          `tuning[${coolingIdLabel}]: pooled max-stack cooling_capacity (+${(t1PooledCoolRate * 100).toFixed(1)}% / +${t1PooledHeatCap}) pushes turret[${t.id}] Tier-1 continuous fire overheat to ${Number.isFinite(t1OverheatSec) ? t1OverheatSec.toFixed(1) + 's' : 'Inf'} (> 38s, risks trivial Tier-1 LMB-hold sustain)`,
+          `tuning[${coolingIdLabel}]: pooled max-stack cooling_capacity (+${(maxCoolTuningBonus * 100).toFixed(1)}% / +${maxCoolHeatCapBonus}) pushes turret[${t.id}] Tier-1 continuous fire overheat to ${Number.isFinite(t1OverheatSec) ? t1OverheatSec.toFixed(1) + 's' : 'Inf'} (> 38s, risks trivial Tier-1 LMB-hold sustain)`,
         );
       }
     }
