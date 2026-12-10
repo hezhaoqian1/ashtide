@@ -312,11 +312,36 @@ export function isValidUpgradeCardEntry(card: unknown): card is AnyUpgradeCardDe
     if (typeof candidate.id !== 'string') {
       return false;
     }
+    if (typeof candidate.name !== 'string') {
+      return false;
+    }
+    const category = candidate.category;
+    if (
+      category !== 'chassis' &&
+      category !== 'ballistics' &&
+      category !== 'survival' &&
+      category !== 'tide'
+    ) {
+      return false;
+    }
+    const rarity = (candidate as { rarity?: unknown }).rarity;
+    if (rarity !== undefined && typeof rarity !== 'string') {
+      return false;
+    }
+    const archetype = (candidate as { archetype?: unknown }).archetype;
+    if (archetype !== undefined && typeof archetype !== 'string') {
+      return false;
+    }
+    const oneLiner = (candidate as { oneLiner?: unknown }).oneLiner;
+    if (oneLiner !== undefined && typeof oneLiner !== 'string') {
+      return false;
+    }
     const ruleHook = candidate.ruleHook;
     if (
       ruleHook === null ||
       ruleHook === undefined ||
       typeof ruleHook !== 'object' ||
+      typeof (ruleHook as { ruleChangeSummary?: unknown }).ruleChangeSummary !== 'string' ||
       !Array.isArray(ruleHook.effects)
     ) {
       return false;

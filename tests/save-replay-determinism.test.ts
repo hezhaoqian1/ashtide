@@ -1827,29 +1827,48 @@ describe('End-to-End Save -> Boot -> Replay Determinism Suite (R4.1/R4.2)', () =
   it('19c. [Wave-6 Defect #3] Throwing getters on id / ruleHook / draftPolicy / effects / excludedTurrets / conflictsWithCardIds do not throw uncaught', () => {
     const SEED = 20261903;
     const validCard = UPGRADE_CARDS[0]!;
+    const getterHits = {
+      id: 0,
+      ruleHook: 0,
+      draftPolicy: 0,
+      effects: 0,
+      excludedTurrets: 0,
+      conflictsWithCardIds: 0,
+    };
 
     const throwingIdCard = {
       get id() {
+        getterHits.id += 1;
         throw new Error('boom:id');
       },
     } as unknown as UpgradeCardDef;
     const throwingRuleHookCard = {
       id: 'x',
+      name: 'x',
+      category: 'chassis',
       get ruleHook() {
+        getterHits.ruleHook += 1;
         throw new Error('boom:ruleHook');
       },
     } as unknown as UpgradeCardDef;
     const throwingDraftPolicyCard = {
       id: 'y',
-      ruleHook: { effects: [] },
+      name: 'y',
+      category: 'chassis',
+      ruleHook: { ruleChangeSummary: 'ok', effects: [] },
       get draftPolicy() {
+        getterHits.draftPolicy += 1;
         throw new Error('boom:draftPolicy');
       },
     } as unknown as UpgradeCardDef;
     const throwingEffectsCard = {
       id: 'e',
+      name: 'e',
+      category: 'chassis',
       ruleHook: {
+        ruleChangeSummary: 'ok',
         get effects() {
+          getterHits.effects += 1;
           throw new Error('boom:effects');
         },
       },
@@ -1857,22 +1876,28 @@ describe('End-to-End Save -> Boot -> Replay Determinism Suite (R4.1/R4.2)', () =
     } as unknown as UpgradeCardDef;
     const throwingExcludedTurretsCard = {
       id: 'z',
-      ruleHook: { effects: [] },
+      name: 'z',
+      category: 'chassis',
+      ruleHook: { ruleChangeSummary: 'ok', effects: [] },
       draftPolicy: {
         minTide: 1,
         maxStacks: 1,
         get excludedTurrets() {
+          getterHits.excludedTurrets += 1;
           throw new Error('boom:excludedTurrets');
         },
       },
     } as unknown as UpgradeCardDef;
     const throwingConflictsCard = {
       id: 'c',
-      ruleHook: { effects: [] },
+      name: 'c',
+      category: 'chassis',
+      ruleHook: { ruleChangeSummary: 'ok', effects: [] },
       draftPolicy: {
         minTide: 1,
         maxStacks: 1,
         get conflictsWithCardIds() {
+          getterHits.conflictsWithCardIds += 1;
           throw new Error('boom:conflictsWithCardIds');
         },
       },
@@ -1894,6 +1919,12 @@ describe('End-to-End Save -> Boot -> Replay Determinism Suite (R4.1/R4.2)', () =
     }).not.toThrow();
     expect(resolveRegisteredCardPool(throwingSim).map((c) => c.id)).toEqual([validCard.id]);
     expect(countEligibleUpgrades(throwingSim)).toBe(1);
+    expect(getterHits.id).toBeGreaterThan(0);
+    expect(getterHits.ruleHook).toBeGreaterThan(0);
+    expect(getterHits.draftPolicy).toBeGreaterThan(0);
+    expect(getterHits.effects).toBeGreaterThan(0);
+    expect(getterHits.excludedTurrets).toBeGreaterThan(0);
+    expect(getterHits.conflictsWithCardIds).toBeGreaterThan(0);
 
     let throwingMergeSim!: SimState;
     expect(() => {
@@ -2029,6 +2060,16 @@ describe('End-to-End Save -> Boot -> Replay Determinism Suite (R4.1/R4.2)', () =
 
     const sparseEffects = new Array(1);
     const inheritedIdCard = Object.create(UPGRADE_CARDS[0]!);
+    const validPrefix = { name: 'a', category: 'chassis' } as const;
+    const validHookPrefix = { ruleChangeSummary: 'ok' } as const;
+    const invalidGetterHits = {
+      id: 0,
+      ruleHook: 0,
+      kind: 0,
+      draftPolicy: 0,
+      excludedTurrets: 0,
+      conflictsWithCardIds: 0,
+    };
     const invalidCases: readonly unknown[] = [
       null,
       undefined,
@@ -2036,35 +2077,41 @@ describe('End-to-End Save -> Boot -> Replay Determinism Suite (R4.1/R4.2)', () =
       'card',
       {},
       inheritedIdCard,
-      { id: 123, ruleHook: { effects: [] }, draftPolicy: {} },
-      { id: 'a', ruleHook: null, draftPolicy: {} },
-      { id: 'a', ruleHook: { effects: 'not-array' }, draftPolicy: {} },
-      { id: 'a', ruleHook: { effects: [null] }, draftPolicy: {} },
-      { id: 'a', ruleHook: { effects: [{}] }, draftPolicy: {} },
-      { id: 'a', ruleHook: { effects: [{ kind: 42 }] }, draftPolicy: {} },
-      { id: 'a', ruleHook: { effects: sparseEffects }, draftPolicy: {} },
-      { id: 'a', ruleHook: { effects: [] }, draftPolicy: null },
-      { id: 'a', ruleHook: { effects: [] }, draftPolicy: { excludedTurrets: null } },
-      { id: 'a', ruleHook: { effects: [] }, draftPolicy: { excludedTurrets: 'ashrain' } },
-      { id: 'a', ruleHook: { effects: [] }, draftPolicy: { conflictsWithCardIds: null } },
-      { id: 'a', ruleHook: { effects: [] }, draftPolicy: { conflictsWithCardIds: 'id-1' } },
+      { id: 123, ...validPrefix, ruleHook: { ...validHookPrefix, effects: [] }, draftPolicy: {} },
+      { id: 'a', ...validPrefix, ruleHook: null, draftPolicy: {} },
+      { id: 'a', ...validPrefix, ruleHook: { ...validHookPrefix, effects: 'not-array' }, draftPolicy: {} },
+      { id: 'a', ...validPrefix, ruleHook: { ...validHookPrefix, effects: [null] }, draftPolicy: {} },
+      { id: 'a', ...validPrefix, ruleHook: { ...validHookPrefix, effects: [{}] }, draftPolicy: {} },
+      { id: 'a', ...validPrefix, ruleHook: { ...validHookPrefix, effects: [{ kind: 42 }] }, draftPolicy: {} },
+      { id: 'a', ...validPrefix, ruleHook: { ...validHookPrefix, effects: sparseEffects }, draftPolicy: {} },
+      { id: 'a', ...validPrefix, ruleHook: { ...validHookPrefix, effects: [] }, draftPolicy: null },
+      { id: 'a', ...validPrefix, ruleHook: { ...validHookPrefix, effects: [] }, draftPolicy: { excludedTurrets: null } },
+      { id: 'a', ...validPrefix, ruleHook: { ...validHookPrefix, effects: [] }, draftPolicy: { excludedTurrets: 'ashrain' } },
+      { id: 'a', ...validPrefix, ruleHook: { ...validHookPrefix, effects: [] }, draftPolicy: { conflictsWithCardIds: null } },
+      { id: 'a', ...validPrefix, ruleHook: { ...validHookPrefix, effects: [] }, draftPolicy: { conflictsWithCardIds: 'id-1' } },
       {
         get id() {
+          invalidGetterHits.id += 1;
           throw new Error('boom');
         },
       },
       {
         id: 'x',
+        ...validPrefix,
         get ruleHook() {
+          invalidGetterHits.ruleHook += 1;
           throw new Error('boom');
         },
       },
       {
         id: 'x',
+        ...validPrefix,
         ruleHook: {
+          ...validHookPrefix,
           effects: [
             {
               get kind() {
+                invalidGetterHits.kind += 1;
                 throw new Error('boom');
               },
             },
@@ -2074,25 +2121,31 @@ describe('End-to-End Save -> Boot -> Replay Determinism Suite (R4.1/R4.2)', () =
       },
       {
         id: 'x',
-        ruleHook: { effects: [] },
+        ...validPrefix,
+        ruleHook: { ...validHookPrefix, effects: [] },
         get draftPolicy() {
+          invalidGetterHits.draftPolicy += 1;
           throw new Error('boom');
         },
       },
       {
         id: 'x',
-        ruleHook: { effects: [] },
+        ...validPrefix,
+        ruleHook: { ...validHookPrefix, effects: [] },
         draftPolicy: {
           get excludedTurrets() {
+            invalidGetterHits.excludedTurrets += 1;
             throw new Error('boom');
           },
         },
       },
       {
         id: 'x',
-        ruleHook: { effects: [] },
+        ...validPrefix,
+        ruleHook: { ...validHookPrefix, effects: [] },
         draftPolicy: {
           get conflictsWithCardIds() {
+            invalidGetterHits.conflictsWithCardIds += 1;
             throw new Error('boom');
           },
         },
@@ -2103,6 +2156,14 @@ describe('End-to-End Save -> Boot -> Replay Determinism Suite (R4.1/R4.2)', () =
       expect(() => isValidUpgradeCardEntry(candidate)).not.toThrow();
       expect(isValidUpgradeCardEntry(candidate)).toBe(false);
     }
+    expect(invalidGetterHits).toEqual({
+      id: 2,
+      ruleHook: 2,
+      kind: 2,
+      draftPolicy: 2,
+      excludedTurrets: 2,
+      conflictsWithCardIds: 2,
+    });
 
     // isCardImplemented also safely returns false on null-effect & throwing entries
     expect(
@@ -2111,5 +2172,480 @@ describe('End-to-End Save -> Boot -> Replay Determinism Suite (R4.1/R4.2)', () =
         ruleHook: { ...UPGRADE_CARDS[0]!.ruleHook, effects: [null] },
       } as unknown as UpgradeCardDef),
     ).toBe(false);
+  });
+
+  it('20a. [Wave-7 Finding 1] Rejects cards with missing/non-string name, invalid/missing category, missing/non-string ruleChangeSummary, or non-string rarity/archetype/oneLiner across full sim & hash pipeline', () => {
+    const SEED = 20262001;
+    const validCard = UPGRADE_CARDS[0]!;
+    const validExpCard = EXPANSION_IMPLEMENTED_CARDS[0]!;
+
+    const omitField = <T extends object>(obj: T, key: string): Record<string, unknown> => {
+      const copy: Record<string, unknown> = { ...(obj as Record<string, unknown>) };
+      delete copy[key];
+      return copy;
+    };
+
+    const customValidMinimal = omitField(
+      {
+        ...validCard,
+        id: 'custom-valid-minimal-w7',
+        name: '自定义合法卡',
+        category: 'ballistics' as const,
+        ruleHook: {
+          ...validCard.ruleHook,
+          ruleChangeSummary: '合法规则摘要',
+        },
+        draftPolicy: { ...validCard.draftPolicy, minTide: 1, maxStacks: 1 },
+      },
+      'rarity',
+    ) as unknown as UpgradeCardDef;
+
+    const customValidWithOptionals = {
+      ...validExpCard,
+      id: 'custom-valid-optionals-w7',
+      name: '自定义带可选字段卡',
+      category: 'tide' as const,
+      rarity: 'relic' as const,
+      archetype: 'thermal' as const,
+      oneLiner: '可选字符串字段合法',
+      ruleHook: {
+        ...validExpCard.ruleHook,
+        ruleChangeSummary: '带可选字段规则摘要',
+      },
+      draftPolicy: { ...validExpCard.draftPolicy, minTide: 1, maxStacks: 1 },
+    } as unknown as UpgradeCardDef;
+
+    expect(isValidUpgradeCardEntry(customValidMinimal)).toBe(true);
+    expect(isValidUpgradeCardEntry(customValidWithOptionals)).toBe(true);
+    for (const cat of ['chassis', 'ballistics', 'survival', 'tide'] as const) {
+      expect(
+        isValidUpgradeCardEntry({
+          ...validCard,
+          id: `custom-valid-cat-${cat}`,
+          category: cat,
+        }),
+      ).toBe(true);
+    }
+
+    const dirtyCards: readonly { readonly label: string; readonly card: UpgradeCardDef }[] = [
+      {
+        label: 'missing name (deleted)',
+        card: omitField(
+          { ...validCard, id: 'bad-missing-name' },
+          'name',
+        ) as unknown as UpgradeCardDef,
+      },
+      {
+        label: 'undefined name',
+        card: { ...validCard, id: 'bad-undef-name', name: undefined } as unknown as UpgradeCardDef,
+      },
+      {
+        label: 'numeric name',
+        card: { ...validCard, id: 'bad-num-name', name: 123 } as unknown as UpgradeCardDef,
+      },
+      {
+        label: 'null name',
+        card: { ...validCard, id: 'bad-null-name', name: null } as unknown as UpgradeCardDef,
+      },
+      {
+        label: 'missing category (deleted)',
+        card: omitField(
+          { ...validCard, id: 'bad-missing-cat' },
+          'category',
+        ) as unknown as UpgradeCardDef,
+      },
+      {
+        label: 'invalid enum category',
+        card: {
+          ...validCard,
+          id: 'bad-enum-cat',
+          category: 'invalid_category',
+        } as unknown as UpgradeCardDef,
+      },
+      {
+        label: 'localized display category instead of enum',
+        card: {
+          ...validCard,
+          id: 'bad-display-cat',
+          category: '炮体改造',
+        } as unknown as UpgradeCardDef,
+      },
+      {
+        label: 'empty string category',
+        card: { ...validCard, id: 'bad-empty-cat', category: '' } as unknown as UpgradeCardDef,
+      },
+      {
+        label: 'numeric category',
+        card: { ...validCard, id: 'bad-num-cat', category: 1 } as unknown as UpgradeCardDef,
+      },
+      {
+        label: 'missing ruleChangeSummary (deleted)',
+        card: {
+          ...validCard,
+          id: 'bad-missing-summary',
+          ruleHook: omitField(validCard.ruleHook, 'ruleChangeSummary'),
+        } as unknown as UpgradeCardDef,
+      },
+      {
+        label: 'undefined ruleChangeSummary',
+        card: {
+          ...validCard,
+          id: 'bad-undef-summary',
+          ruleHook: { ...validCard.ruleHook, ruleChangeSummary: undefined },
+        } as unknown as UpgradeCardDef,
+      },
+      {
+        label: 'numeric ruleChangeSummary',
+        card: {
+          ...validCard,
+          id: 'bad-num-summary',
+          ruleHook: { ...validCard.ruleHook, ruleChangeSummary: 404 },
+        } as unknown as UpgradeCardDef,
+      },
+      {
+        label: 'null ruleChangeSummary',
+        card: {
+          ...validCard,
+          id: 'bad-null-summary',
+          ruleHook: { ...validCard.ruleHook, ruleChangeSummary: null },
+        } as unknown as UpgradeCardDef,
+      },
+      {
+        label: 'numeric rarity',
+        card: { ...validCard, id: 'bad-num-rarity', rarity: 99 } as unknown as UpgradeCardDef,
+      },
+      {
+        label: 'null rarity',
+        card: { ...validCard, id: 'bad-null-rarity', rarity: null } as unknown as UpgradeCardDef,
+      },
+      {
+        label: 'object rarity',
+        card: {
+          ...validCard,
+          id: 'bad-obj-rarity',
+          rarity: { length: 5 },
+        } as unknown as UpgradeCardDef,
+      },
+      {
+        label: 'numeric archetype',
+        card: {
+          ...validExpCard,
+          id: 'bad-num-archetype',
+          archetype: 77,
+        } as unknown as UpgradeCardDef,
+      },
+      {
+        label: 'null archetype',
+        card: {
+          ...validExpCard,
+          id: 'bad-null-archetype',
+          archetype: null,
+        } as unknown as UpgradeCardDef,
+      },
+      {
+        label: 'numeric oneLiner',
+        card: {
+          ...validExpCard,
+          id: 'bad-num-oneliner',
+          oneLiner: 88,
+        } as unknown as UpgradeCardDef,
+      },
+      {
+        label: 'null oneLiner',
+        card: {
+          ...validExpCard,
+          id: 'bad-null-oneliner',
+          oneLiner: null,
+        } as unknown as UpgradeCardDef,
+      },
+      {
+        label: 'boolean oneLiner',
+        card: {
+          ...validExpCard,
+          id: 'bad-bool-oneliner',
+          oneLiner: true,
+        } as unknown as UpgradeCardDef,
+      },
+    ];
+
+    for (const { label, card } of dirtyCards) {
+      expect(() => isValidUpgradeCardEntry(card), `isValidUpgradeCardEntry(${label})`).not.toThrow();
+      expect(isValidUpgradeCardEntry(card), `reject ${label}`).toBe(false);
+      expect(isCardImplemented(card), `isCardImplemented reject ${label}`).toBe(false);
+    }
+
+    const dirtyList = dirtyCards.map((entry) => entry.card);
+
+    // 1. All-dirty pool in createSimState -> empty pool, zero choices, hashSimState never throws
+    const allDirtySim = createSimState(SEED, { upgradeCards: dirtyList });
+    expect(resolveRegisteredCardPool(allDirtySim)).toEqual([]);
+    expect(countEligibleUpgrades(allDirtySim)).toBe(0);
+    expect(rollUpgradeChoices(allDirtySim, 3)).toEqual([]);
+    expect(() => hashSimState(allDirtySim)).not.toThrow();
+
+    // 2. Mixed dirty + valid custom cards in createSimState -> dirty filtered, valid kept, choices & hashSimState safe
+    const mixedSim = createSimState(SEED + 1, {
+      upgradeCards: [...dirtyList, customValidMinimal, customValidWithOptionals],
+    });
+    expect(resolveRegisteredCardPool(mixedSim).map((c) => c.id)).toEqual([
+      'custom-valid-minimal-w7',
+      'custom-valid-optionals-w7',
+    ]);
+    expect(countEligibleUpgrades(mixedSim)).toBe(2);
+    const rolledMixed = rollUpgradeChoices(mixedSim, 3);
+    expect(rolledMixed.map((c) => c.id).sort()).toEqual([
+      'custom-valid-minimal-w7',
+      'custom-valid-optionals-w7',
+    ]);
+    for (const choice of rolledMixed) {
+      expect(typeof choice.name).toBe('string');
+      expect(typeof choice.category).toBe('string');
+      expect(typeof choice.summary).toBe('string');
+      if (choice.rarity !== undefined) expect(typeof choice.rarity).toBe('string');
+      if (choice.archetype !== undefined) expect(typeof choice.archetype).toBe('string');
+      if (choice.oneLiner !== undefined) expect(typeof choice.oneLiner).toBe('string');
+    }
+    mixedSim.upgradeChoices = rolledMixed;
+    let mixedHash = '';
+    expect(() => {
+      mixedHash = hashSimState(mixedSim);
+    }).not.toThrow();
+    expect(mixedHash).toBe(hashSimState(structuredClone(mixedSim)));
+    expect(mixedHash).toBe(hashSimState(JSON.parse(JSON.stringify(mixedSim)) as SimState));
+
+    // 3. registerUpgradeCards with dirty card sharing validCard.id placed BEFORE validCard must not shadow validCard
+    const shadowDirtyValid = omitField(validCard, 'name') as unknown as UpgradeCardDef;
+    const regSim = createSimState(SEED + 2);
+    expect(() =>
+      registerUpgradeCards(regSim, [shadowDirtyValid, ...dirtyList, validCard]),
+    ).not.toThrow();
+    expect(resolveRegisteredCardPool(regSim).map((c) => c.id)).toEqual([validCard.id]);
+    expect(resolveRegisteredCardPool(regSim)[0]).toBe(validCard);
+    expect(countEligibleUpgrades(regSim)).toBe(1);
+    const regChoices = rollUpgradeChoices(regSim, 3);
+    expect(regChoices.map((c) => c.id)).toEqual([validCard.id]);
+    regSim.upgradeChoices = regChoices;
+    expect(() => hashSimState(regSim)).not.toThrow();
+
+    // 4. Direct cardPool override in countEligibleUpgrades & rollUpgradeChoices (including dirty same-id card before valid card)
+    const overrideSim = createSimState(SEED + 3);
+    const shadowDirtyMinimal = {
+      ...customValidMinimal,
+      category: 'not-a-category',
+    } as unknown as UpgradeCardDef;
+    const directOverridePool = [shadowDirtyMinimal, ...dirtyList, customValidMinimal];
+    expect(countEligibleUpgrades(overrideSim, directOverridePool)).toBe(1);
+    const directChoices = rollUpgradeChoices(overrideSim, 3, directOverridePool);
+    expect(directChoices.map((c) => c.id)).toEqual(['custom-valid-minimal-w7']);
+    expect(directChoices[0]!.name).toBe('自定义合法卡');
+    expect(directChoices[0]!.category).toBe('弹道附加');
+    expect(directChoices[0]!.summary).toBe('合法规则摘要');
+    overrideSim.upgradeChoices = directChoices;
+    expect(() => hashSimState(overrideSim)).not.toThrow();
+  });
+
+  it('20b. [Wave-7 Finding 1] Throwing getters on name/category/ruleChangeSummary/rarity/archetype/oneLiner never throw and dirty cards sharing expansion IDs do not poison seenIds during includeExpansionCards merge', () => {
+    const SEED = 20262002;
+    const validCard = UPGRADE_CARDS[0]!;
+
+    const w7GetterHits = {
+      name: 0,
+      category: 0,
+      ruleChangeSummary: 0,
+      rarity: 0,
+      archetype: 0,
+      oneLiner: 0,
+    };
+
+    // Every throwing-getter fixture keeps all OTHER fields valid so each getter is guaranteed to be hit
+    const throwingNameCard = Object.defineProperty(
+      { ...validCard, id: 'throw-name-w7' },
+      'name',
+      {
+        enumerable: true,
+        get() {
+          w7GetterHits.name += 1;
+          throw new Error('boom:name');
+        },
+      },
+    ) as unknown as UpgradeCardDef;
+
+    const throwingCategoryCard = Object.defineProperty(
+      { ...validCard, id: 'throw-category-w7' },
+      'category',
+      {
+        enumerable: true,
+        get() {
+          w7GetterHits.category += 1;
+          throw new Error('boom:category');
+        },
+      },
+    ) as unknown as UpgradeCardDef;
+
+    const throwingRuleChangeSummaryCard = {
+      ...validCard,
+      id: 'throw-summary-w7',
+      ruleHook: Object.defineProperty({ ...validCard.ruleHook }, 'ruleChangeSummary', {
+        enumerable: true,
+        get() {
+          w7GetterHits.ruleChangeSummary += 1;
+          throw new Error('boom:ruleChangeSummary');
+        },
+      }),
+    } as unknown as UpgradeCardDef;
+
+    const throwingRarityCard = Object.defineProperty(
+      { ...validCard, id: 'throw-rarity-w7' },
+      'rarity',
+      {
+        enumerable: true,
+        get() {
+          w7GetterHits.rarity += 1;
+          throw new Error('boom:rarity');
+        },
+      },
+    ) as unknown as UpgradeCardDef;
+
+    const throwingArchetypeCard = Object.defineProperty(
+      { ...validCard, id: 'throw-archetype-w7' },
+      'archetype',
+      {
+        enumerable: true,
+        get() {
+          w7GetterHits.archetype += 1;
+          throw new Error('boom:archetype');
+        },
+      },
+    ) as unknown as UpgradeCardDef;
+
+    const throwingOneLinerCard = Object.defineProperty(
+      { ...validCard, id: 'throw-oneliner-w7' },
+      'oneLiner',
+      {
+        enumerable: true,
+        get() {
+          w7GetterHits.oneLiner += 1;
+          throw new Error('boom:oneLiner');
+        },
+      },
+    ) as unknown as UpgradeCardDef;
+
+    const throwingCards: readonly UpgradeCardDef[] = [
+      throwingNameCard,
+      throwingCategoryCard,
+      throwingRuleChangeSummaryCard,
+      throwingRarityCard,
+      throwingArchetypeCard,
+      throwingOneLinerCard,
+    ];
+
+    for (const card of throwingCards) {
+      expect(() => isValidUpgradeCardEntry(card)).not.toThrow();
+      expect(isValidUpgradeCardEntry(card)).toBe(false);
+    }
+    expect(w7GetterHits).toEqual({
+      name: 2,
+      category: 2,
+      ruleChangeSummary: 2,
+      rarity: 2,
+      archetype: 2,
+      oneLiner: 2,
+    });
+
+    // Full pipeline with throwing getters: createSimState, registerUpgradeCards, countEligibleUpgrades, rollUpgradeChoices, hashSimState
+    let throwingSim!: SimState;
+    expect(() => {
+      throwingSim = createSimState(SEED, {
+        upgradeCards: [...throwingCards, validCard],
+      });
+    }).not.toThrow();
+    expect(resolveRegisteredCardPool(throwingSim).map((c) => c.id)).toEqual([validCard.id]);
+    expect(countEligibleUpgrades(throwingSim)).toBe(1);
+    const throwingRolled = rollUpgradeChoices(throwingSim, 3);
+    expect(throwingRolled.map((c) => c.id)).toEqual([validCard.id]);
+    throwingSim.upgradeChoices = throwingRolled;
+    expect(() => hashSimState(throwingSim)).not.toThrow();
+
+    // Re-registering via registerUpgradeCards & direct cardPool override
+    expect(() => registerUpgradeCards(throwingSim, [...throwingCards, validCard])).not.toThrow();
+    expect(resolveRegisteredCardPool(throwingSim).map((c) => c.id)).toEqual([validCard.id]);
+    expect(countEligibleUpgrades(throwingSim, [...throwingCards, validCard])).toBe(1);
+    expect(rollUpgradeChoices(throwingSim, 3, [...throwingCards, validCard]).map((c) => c.id)).toEqual(
+      [validCard.id],
+    );
+
+    // includeExpansionCards: true merge must NOT let dirty/throwing cards sharing real expansion IDs poison seenIds
+    expect(EXPANSION_IMPLEMENTED_CARDS.length).toBeGreaterThanOrEqual(6);
+    const exp0 = EXPANSION_IMPLEMENTED_CARDS[0]!;
+    const exp1 = EXPANSION_IMPLEMENTED_CARDS[1]!;
+    const exp2 = EXPANSION_IMPLEMENTED_CARDS[2]!;
+    const exp3 = EXPANSION_IMPLEMENTED_CARDS[3]!;
+    const exp4 = EXPANSION_IMPLEMENTED_CARDS[4]!;
+    const exp5 = EXPANSION_IMPLEMENTED_CARDS[5]!;
+
+    const poisonedExp0MissingName = { ...exp0, name: undefined } as unknown as UpgradeCardDef;
+    const poisonedExp1BadCategory = { ...exp1, category: 'bogus' } as unknown as UpgradeCardDef;
+    const poisonedExp2BadSummary = {
+      ...exp2,
+      ruleHook: { ...exp2.ruleHook, ruleChangeSummary: 123 },
+    } as unknown as UpgradeCardDef;
+    const poisonedExp3BadRarity = { ...exp3, rarity: 42 } as unknown as UpgradeCardDef;
+    const poisonedExp4BadOptionals = {
+      ...exp4,
+      archetype: 99,
+      oneLiner: 100,
+    } as unknown as UpgradeCardDef;
+    const poisonedExp5ThrowingName = Object.defineProperty({ ...exp5 }, 'name', {
+      enumerable: true,
+      get() {
+        throw new Error('boom:exp5-name');
+      },
+    }) as unknown as UpgradeCardDef;
+
+    const poisonedExpCards = [
+      poisonedExp0MissingName,
+      poisonedExp1BadCategory,
+      poisonedExp2BadSummary,
+      poisonedExp3BadRarity,
+      poisonedExp4BadOptionals,
+      poisonedExp5ThrowingName,
+    ];
+
+    let mergedSim!: SimState;
+    expect(() => {
+      mergedSim = createSimState(SEED + 1, {
+        includeExpansionCards: true,
+        startTide: 2,
+        totalTides: 3,
+        upgradeCards: [...poisonedExpCards, validCard],
+      });
+    }).not.toThrow();
+
+    const expectedMergedIds = [validCard.id, ...EXPANSION_IMPLEMENTED_CARDS.map((c) => c.id)];
+    const mergedPool = resolveRegisteredCardPool(mergedSim);
+    expect(mergedPool.map((c) => c.id)).toEqual(expectedMergedIds);
+
+    for (const realExp of [exp0, exp1, exp2, exp3, exp4, exp5]) {
+      const resolved = mergedPool.find((c) => c.id === realExp.id);
+      expect(resolved, `real expansion card ${realExp.id} must not be shadowed`).toBe(realExp);
+    }
+
+    const mergedClone = structuredClone(mergedSim);
+    expect(resolveRegisteredCardPool(mergedClone).map((c) => c.id)).toEqual(expectedMergedIds);
+    expect(countEligibleUpgrades(mergedSim)).toBe(countEligibleUpgrades(mergedClone));
+    expect(countEligibleUpgrades(mergedSim)).toBeGreaterThan(1);
+
+    const rolledMerged = rollUpgradeChoices(mergedSim, ALL_IMPLEMENTED_UPGRADE_CARDS.length);
+    expect(rolledMerged.length).toBeGreaterThan(1);
+    mergedSim.upgradeChoices = rolledMerged;
+    mergedClone.upgradeChoices = rollUpgradeChoices(
+      mergedClone,
+      ALL_IMPLEMENTED_UPGRADE_CARDS.length,
+    );
+    let mergedHash = '';
+    expect(() => {
+      mergedHash = hashSimState(mergedSim);
+    }).not.toThrow();
+    expect(mergedHash).toBe(hashSimState(mergedClone));
   });
 });
