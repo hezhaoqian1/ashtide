@@ -274,11 +274,13 @@ import {
   type VolatileCoreTone,
 } from '../render/index.ts';
 import {
+  KILN_RAM_PRE_ENRAGE_PULSE_HZ,
   SCORCH_HEXER_APPROACH_MIN_RATIO,
   SCORCH_HEXER_APPROACH_PULSE_HZ,
   SCORCH_HEXER_FLASH_CORE_HEX,
   SCORCH_HEXER_STEADY_HEX,
   computeFlareSkitterPounceArcOuterRadius,
+  computeKilnRamPreEnrageRatio,
   computeScorchHexerApproachRatio,
   fillClippedStyledTriangleWebGL,
   fillStyledConvexPolyFast,
@@ -32111,6 +32113,51 @@ export class AshtideScene extends Phaser.Scene {
               coreH,
               bodyClip,
             );
+          } else {
+            const ramPreEnrage = computeKilnRamPreEnrageRatio(asher);
+            if (ramPreEnrage > 0.01) {
+              const prePulse01 =
+                asherFlashIntensity > 0 && !this.isReducedMotionActive()
+                  ? 0.5 +
+                    0.5 *
+                      Math.sin(
+                        (Number.isFinite(this.visualTimeMs) ? this.visualTimeMs : 0) *
+                          0.001 *
+                          Math.PI *
+                          2 *
+                          KILN_RAM_PRE_ENRAGE_PULSE_HZ,
+                      )
+                  : 0;
+              const preCoreW =
+                grateW *
+                (0.36 + 0.22 * ramPreEnrage) *
+                (1 + 0.04 * prePulse01 * asherFlashIntensity);
+              const preCoreH = Math.max(1.1, grateH * (0.38 + 0.08 * ramPreEnrage));
+              const preCoreX = cx - preCoreW * 0.5;
+              const preCoreY = cy - r * 0.12 + (grateH - preCoreH) * 0.5;
+              if (
+                preCoreX + preCoreW > bodyClip.minX &&
+                preCoreX < bodyClip.maxX &&
+                preCoreY + preCoreH > bodyClip.minY &&
+                preCoreY < bodyClip.maxY
+              ) {
+                const preCoreColor =
+                  asherFlashIntensity > 0
+                    ? lerpColor(
+                        KILN_RAM_GRATE_ENRAGED_CORE_STEADY_HEX,
+                        KILN_RAM_GRATE_ENRAGED_CORE_FLASH_HEX,
+                        asherFlashIntensity,
+                      )
+                    : KILN_RAM_GRATE_ENRAGED_CORE_STEADY_HEX;
+                const preCoreAlpha = clamp(
+                  0.88 + (0.06 + 0.04 * prePulse01) * asherFlashIntensity,
+                  0.88,
+                  0.98,
+                );
+                g.fillStyle(preCoreColor, preCoreAlpha);
+                fillClippedRectFast(g, preCoreX, preCoreY, preCoreW, preCoreH, bodyClip);
+              }
+            }
           }
         } else if (isAshWarderLod && lodStyle.isBulwark) {
           const emitColor =
