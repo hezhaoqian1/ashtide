@@ -52,10 +52,6 @@ import {
   triggerTrenchBaffleSpikesExpansion,
   tryRefundTerminalPierceExpansion,
   tryTriggerEmergencyBulkheadExpansion,
-  clearPendingBossArrivalIds,
-  hasPendingBossArrivalIds,
-  isBossPendingPhase1ArrivalSync,
-  recordPendingBossArrivalId,
   updateSlagBleedCeaseStateExpansion,
   type ExpansionDamageCallbacks,
   type ExpansionDamageSource,
@@ -92,8 +88,12 @@ import {
   TURRET_X,
   TURRET_Y,
   clampThrottleTier,
+  clearPendingBossArrivalIds,
   getThrottleTierSpec,
+  hasPendingBossArrivalIds,
+  isBossPendingPhase1ArrivalSync,
   isInRedlineZone,
+  recordPendingBossArrivalId,
 } from './constants.ts';
 import { ASHLING_ELITE_AFFIX_BY_ID } from '../data/ashlingsExpansion.ts';
 import {
@@ -2520,7 +2520,7 @@ function notifyAsherDiedForSplitGrid(
 function isPotentialAuraEmitter(asher: Asher): boolean {
   if (
     asher.hp <= 0 ||
-    (asher.isBoss && isBossEntering(asher)) ||
+    (asher.isBoss && (isBossEntering(asher) || isBossPendingPhase1ArrivalSync(asher))) ||
     asher.y + asher.radius <= TOP_ENGAGE_Y
   ) {
     return false;
@@ -2661,7 +2661,7 @@ function computeEscortBulwarkReduction(state: SimState, target: Asher): number {
     if (
       other.id === target.id ||
       other.hp <= 0 ||
-      (other.isBoss && isBossEntering(other)) ||
+      (other.isBoss && (isBossEntering(other) || isBossPendingPhase1ArrivalSync(other))) ||
       other.y + other.radius <= TOP_ENGAGE_Y
     ) {
       continue;
@@ -13816,6 +13816,13 @@ function shuntStunnedStationaryForMovingBosses(
       }
     }
 
+    // [R46-C1-1 / R96-3] Clamp clampedTbY to bossFloorY BEFORE evaluating lateral-nudge neighbor clearance
+    // so nudgeStep never tests neighbor overlap at an unreachable Y < bossFloorY.
+    const bossFloorY = getBossEngageY(tb);
+    if (tb.y >= bossFloorY && clampedTbY < bossFloorY) {
+      clampedTbY = bossFloorY;
+    }
+
     // Smooth open-road lateral nudge when tb is vertically braked by a wall-pinned / blocked stunned unit
     if (clampedTbY < tb.y && (nudgeDir === 1 || nudgeDir === -1) && nudgeNeed > 1e-6) {
       let nudgeStep = nudgeNeed < 2.0 ? nudgeNeed : 2.0;
@@ -13955,8 +13962,7 @@ function shuntStunnedStationaryForMovingBosses(
       }
     }
 
-    // [R46-C1-1] Never roll a reached Boss back behind its engage floor (HUD / Live Law Badge clearance).
-    const bossFloorY = getBossEngageY(tb);
+    // [R46-C1-1 / R96-3] Re-enforce engage floor after post-nudge Y recomputation.
     if (tb.y >= bossFloorY && clampedTbY < bossFloorY) {
       clampedTbY = bossFloorY;
     }

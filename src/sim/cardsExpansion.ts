@@ -9,6 +9,7 @@ import {
   DEFAULT_TURRET_SPEC,
   FIXED_DT,
   getThrottleTierSpec,
+  isBossPendingPhase1ArrivalSync,
   isInRedlineZone,
   REDLINE_MIN_RATIO,
   ROAD_TO_WORLD_SCALE,
@@ -1035,39 +1036,6 @@ export function getEffectiveEmberAttachCooldownTicks(state: SimState): number {
   );
   const effectiveAttachCdSec = Math.max(floorSec, 0.9 / fireRate);
   return Math.max(1, Math.round(effectiveAttachCdSec * TICK_RATE));
-}
-
-const pendingBossArrivalIdsScratch: number[] = [];
-let pendingBossArrivalCount = 0;
-
-export function isBossPendingPhase1ArrivalSync(asher: Asher): boolean {
-  if (!asher.isBoss || pendingBossArrivalCount === 0) {
-    return false;
-  }
-  for (let i = 0; i < pendingBossArrivalCount; i += 1) {
-    if (pendingBossArrivalIdsScratch[i] === asher.id) {
-      return true;
-    }
-  }
-  return false;
-}
-
-export function recordPendingBossArrivalId(id: number): void {
-  for (let i = 0; i < pendingBossArrivalCount; i += 1) {
-    if (pendingBossArrivalIdsScratch[i] === id) {
-      return;
-    }
-  }
-  pendingBossArrivalIdsScratch[pendingBossArrivalCount] = id;
-  pendingBossArrivalCount += 1;
-}
-
-export function hasPendingBossArrivalIds(): boolean {
-  return pendingBossArrivalCount > 0;
-}
-
-export function clearPendingBossArrivalIds(): void {
-  pendingBossArrivalCount = 0;
 }
 
 function isAsherInvulnerable(asher: Asher): boolean {

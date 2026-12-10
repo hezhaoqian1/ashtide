@@ -19,6 +19,7 @@ import {
   TICK_RATE,
   TOP_ENGAGE_Y,
   clampThrottleTier,
+  isBossPendingPhase1ArrivalSync,
   isInRedlineZone,
 } from './constants.ts';
 import {
@@ -410,7 +411,8 @@ export function getActiveTidebringerRuleOverrideFromAshers(
       !a.isBoss ||
       a.hp <= 0 ||
       a.tidebringerId === undefined ||
-      isBossEntering(a)
+      isBossEntering(a) ||
+      isBossPendingPhase1ArrivalSync(a)
     ) {
       continue;
     }
@@ -477,7 +479,12 @@ export function computeShieldTetherReduction(
   > &
     Partial<Pick<Asher, 'tidebringerId' | 'formIndex' | 'radius'>>,
 ): number {
-  if (!boss.isBoss || isBossEntering(boss) || (boss.phaseTransitionTicks ?? 0) > 0) {
+  if (
+    !boss.isBoss ||
+    isBossEntering(boss) ||
+    isBossPendingPhase1ArrivalSync(boss) ||
+    (boss.phaseTransitionTicks ?? 0) > 0
+  ) {
     return 0;
   }
   const tetherDr = clamp(
@@ -551,6 +558,7 @@ export function notifySummonedEscortKilled(
     const isPlayerTetherCounterplay =
       tetherDr > 0 &&
       !isBossEntering(boss) &&
+      !isBossPendingPhase1ArrivalSync(boss) &&
       (boss.phaseTransitionTicks ?? 0) <= 0 &&
       wasEscortKilledByPlayerThisTick(events, state.tick, deadEscort.id);
 
@@ -1582,6 +1590,7 @@ export function maybeTriggerTidebringerChargeInterrupt(
       asher.tidebringerId === 'tidebringer-ironspine' &&
       asher.formIndex === 1 &&
       !isBossEntering(asher) &&
+      !isBossPendingPhase1ArrivalSync(asher) &&
       (asher.phaseTransitionTicks ?? 0) <= 0 &&
       Number.isFinite(asher.maxShield) &&
       asher.maxShield > 0 &&
