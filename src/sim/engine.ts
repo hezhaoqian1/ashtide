@@ -1915,7 +1915,7 @@ function enterTurretOverheat(state: SimState, events: SimEvent[]): void {
         const hpBefore = sanitizeFinite(state.hp, 0, 0, 1_000_000_000);
         const preClampSelfDmg = selfDmg;
         const candidateHp = normalizeHp(hpBefore - selfDmg, state.maxHp);
-        const savedByBulkhead = candidateHp <= 0 && tryTriggerEmergencyBulkheadExpansion(state, events, true);
+        const savedByBulkhead = candidateHp <= 0 && tryTriggerEmergencyBulkheadExpansion(state, events, true, true);
         if (savedByBulkhead) {
           selfDmg = Math.max(0, round2(hpBefore - state.hp));
         } else {
@@ -3788,7 +3788,7 @@ function applyDamageToAsher(
     outOutcome.clampedOrBlocked = pendingTransition !== null;
     outOutcome.effectiveArmorShred = armorShred;
     outOutcome.shieldBeforeHit = prevShield;
-    outOutcome.hardnessAtHit = Math.max(hardnessAtHit, sanitizeFinite(asher.hardness, 0, 0, 1));
+    outOutcome.hardnessAtHit = hardnessAtHit;
   }
   const armorMitigated = Math.max(0, rawDamage - (shieldDamage + hpDamage));
 
@@ -8272,7 +8272,7 @@ function resolveProjectileImpact(
       em.hasShredResonance === true &&
       !asher.isBoss &&
       asher.shield <= 0 &&
-      Math.max(computeEffectiveHardness(asher), sanitizeFinite(asher.hardness, 0, 0, 1)) < clamp(sanitizeFinite(em.shredResonanceMinHardness ?? 0.4, 0.4, 0, 1), 0, 1) - 1e-9
+      computeEffectiveHardness(asher) < clamp(sanitizeFinite(em.shredResonanceMinHardness ?? 0.4, 0.4, 0, 1), 0, 1) - 1e-9
     ) {
       dmg *= sanitizeFinite(em.shredResonanceSoftTargetMult ?? 0.88, 0.88, 0.05, 10);
     }
@@ -18844,9 +18844,9 @@ function resolveEnemyAttackOnTurret(
   const isMeleeAttack = attackKind === 'melee' || attackKind === 'breach' || (attackKind === undefined && isMeleeBreach);
   const isRangedAttack = attackKind === 'spit' || attackKind === 'barrage';
   let safeRawDamage = sanitizeFinite(rawDamage, 0, 0, 1_000_000_000);
-  if (safeRawDamage > 0) {
-    const trenchMult = getTrenchBaffleIncomingMultExpansion(state, isMeleeAttack, isRangedAttack);
-    if (trenchMult !== 1) safeRawDamage = round2(safeRawDamage * trenchMult);
+  if (safeRawDamage > 0 && isRangedAttack) {
+    const trenchRangedMult = getTrenchBaffleIncomingMultExpansion(state, false, true);
+    if (trenchRangedMult !== 1) safeRawDamage = round2(safeRawDamage * trenchRangedMult);
   }
 
   if (safeRawDamage > 0 && aegisTicks > 0 && cm.aegisReady) {
@@ -18897,6 +18897,12 @@ function resolveEnemyAttackOnTurret(
     const unshieldedMult = getUnshieldedIncomingDamageMultExpansion(state);
     if (unshieldedMult !== 1) {
       remainingDmg = round2(remainingDmg * unshieldedMult);
+    }
+  }
+  if (remainingDmg > 0 && isMeleeAttack) {
+    const trenchMeleeMult = getTrenchBaffleIncomingMultExpansion(state, true, false);
+    if (trenchMeleeMult !== 1) {
+      remainingDmg = round2(remainingDmg * trenchMeleeMult);
     }
   }
 

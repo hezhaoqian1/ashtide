@@ -6,7 +6,6 @@ import { TURRET_BY_ID } from '../src/data/turrets.ts';
 import type { TurretId } from '../src/data/types.ts';
 import { DEFAULT_ACCESSIBILITY, type AccessibilitySettings } from '../src/render/config.ts';
 import {
-  ACID_SPIT_NON_FLASH_BOLT_COLOR,
   type AcidSpitBolt,
   type HordeSpecialFxController,
 } from '../src/render/hordeSpecialFx.ts';
@@ -730,8 +729,8 @@ describe('R74 Closure: Strobe (R74-D1, R73 P2-5, R74-D2) & ActiveBosses (AUD4-C3
               `${variant} ${flash.label} t=682ms: no dark impact ring (+24) or diamond (+8) backing`,
             ).toBeLessThanOrEqual(10);
             if (variant === 'acid') {
-              // R75-R2: muted acid !impactBright stays steady non-flash (0x9fd4a3) across all flash tiers, aligned with 6b243df smooth bolt.boltColor
-              expect(ringColor).toBe(ACID_SPIT_NON_FLASH_BOLT_COLOR);
+              // R75-R2: muted acid !impactBright stays steady non-flash (0x9fd4a3) across all flash tiers in AshtideScene
+              expect(ringColor).toBe(0x9fd4a3);
             }
             expect(ringAlpha).toBeGreaterThan(0.01);
             expect(ringAlpha).toBeLessThanOrEqual(variant === 'heat' ? 0.112 : 0.14);

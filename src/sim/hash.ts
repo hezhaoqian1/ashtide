@@ -958,6 +958,7 @@ export function hashSimState(state: SimState): string {
     h = hashOptFloat(h, 0x3b11, em.slagContagionBlightDamage); h = hashOptFloat(h, 0x3b12, em.slagContagionArmorShred); h = hashOptFloat(h, 0x3b13, em.slagContagionMaxBaseCapMult);
     h = hashOptInt(h, 0x3b14, em.slagContagionMaxChainDepth); h = hashOptInt(h, 0x3b15, em.slagContagionMaxTriggersPerTick); h = hashOptFloat(h, 0x3b16, em.slagContagionCleanTargetMult);
     h = hashTaggedInt(h, 0x3b17, em.slagContagionTriggersThisTick ?? 0);
+    h = hashTaggedInt(h, 0x3b2b, em.slagContagionCooldownTicksLeft ?? 0);
     h = hashTaggedBool(h, 0x3b18, em.hasShredResonance === true); h = hashOptFloat(h, 0x3b19, em.shredResonanceMinHardness); h = hashOptFloat(h, 0x3b1a, em.shredResonanceShredPerArc);
     h = hashOptInt(h, 0x3b1b, em.shredResonanceMaxArcs); h = hashOptFloat(h, 0x3b1c, em.shredResonanceRadiusRoadUnits); h = hashOptFloat(h, 0x3b1d, em.shredResonanceArcDamageRatio);
     h = hashOptFloat(h, 0x3b1e, em.shredResonanceMaxBaseCapMult); h = hashOptInt(h, 0x3b1f, em.shredResonanceCooldownResetTicks); h = hashTaggedInt(h, 0x3b20, em.shredResonanceCooldownTicks ?? 0);

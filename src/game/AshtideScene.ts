@@ -643,11 +643,11 @@ const MAX_TRENCH_SPIKE_FX = 6, TRENCH_SPIKE_FX_LIFE_MS = 340, TRENCH_SPIKE_DEFAU
 const CRYO_INVERSION_HALO_RADIUS_PX = 42, CRYO_INVERSION_HALO_SMOOTH_MS = 180;
 const WELD_DRONE_PULSE_MS = 420, WELD_DRONE_DEFAULT_LEFT_X = 96, WELD_DRONE_DEFAULT_RIGHT_X = 444, WELD_DRONE_DEFAULT_Y = 826, WELD_DRONE_DEFAULT_RADIUS_PX = 12;
 const BATCH3A_BRIGHT_COOLDOWN_MS = 340, BATCH3A_THROTTLED_ALPHA_SCALE = 0.24;
-const MAX_SLAG_CONTAGION_FX = 10, SLAG_CONTAGION_FX_LIFE_MS = 320, SLAG_CONTAGION_DEFAULT_RADIUS_PX = 145 * ROAD_TO_WORLD_SCALE;
+const MAX_SLAG_CONTAGION_FX = 10, SLAG_CONTAGION_FX_LIFE_MS = 320, SLAG_CONTAGION_DEFAULT_RADIUS_PX = 110 * ROAD_TO_WORLD_SCALE;
 const MAX_SHRED_RESONANCE_FX = 12, SHRED_RESONANCE_FX_LIFE_MS = 280, SHRED_RESONANCE_IMPACT_RADIUS_PX = 16;
 const MAX_EMERGENCY_BULKHEAD_FX = 4, EMERGENCY_BULKHEAD_FX_LIFE_MS = 480, EMERGENCY_BULKHEAD_HEIGHT_PX = 24;
 const SLAG_BLEED_BAND_SMOOTH_MS = 180, SLAG_BLEED_DEFAULT_DELAY_TICKS = Math.max(1, Math.round(0.25 * TICK_RATE));
-const SLAG_BLEED_DEFAULT_DEPTH_PX = 190 * ROAD_TO_WORLD_SCALE, EMERGENCY_BULKHEAD_DEFAULT_INVULN_TICKS = Math.max(1, Math.round(2.2 * TICK_RATE));
+const SLAG_BLEED_DEFAULT_DEPTH_PX = 240 * ROAD_TO_WORLD_SCALE, EMERGENCY_BULKHEAD_DEFAULT_INVULN_TICKS = Math.max(1, Math.round(2.2 * TICK_RATE));
 const BATCH3B_BRIGHT_COOLDOWN_MS = 340, BATCH3B_THROTTLED_ALPHA_SCALE = 0.24;
 const DEFAULT_PAIN_SHACKLE_BREAK_DIST_ROAD_UNITS = 300;
 const AEGIS_DISCHARGE_FLASH_MS = 220;
@@ -5877,6 +5877,7 @@ export class AshtideScene extends Phaser.Scene {
   private flashToggleKey!: Phaser.Input.Keyboard.Key;
   private cleanupInputListeners: (() => void) | null = null;
   private cleanupViewportListeners: (() => void) | null = null;
+  private cleanupReducedMotionListener: (() => void) | null = null;
   private cleanupSceneLifecycle: (() => void) | null = null;
   private cleanupTelemetry: (() => void) | null = null;
 
@@ -5953,6 +5954,8 @@ export class AshtideScene extends Phaser.Scene {
   private armoryNotice = '';
   private armoryUnlockPulseMs = 0;
   private armoryUnlockPulseRect: Rect | null = null;
+  private armoryUnlockPulseDeferredInShowcase = false;
+  private armoryShowcasePulseCooldownMs = 0;
   private armoryLockedPulseMs = 0;
   private armoryLockedPulseRect: TouchRect | null = null;
   private readonly turretShowcase = new TurretShowcaseController();
@@ -5996,9 +5999,7 @@ export class AshtideScene extends Phaser.Scene {
   private showcaseInsufficientHintText = '';
   private showcaseInsufficientHintMs = 0;
   private showcaseLockedPulseMs = 0;
-  private showcaseLockedPulseCooldownMs = 0;
   private showcaseSwitchPulseMs = 0;
-  private showcaseSwitchPulseCooldownMs = 0;
   private showcaseSwitchPulseDir: -1 | 0 | 1 = 0;
   private cleanupShowcaseKeyboardListeners: (() => void) | null = null;
   private cachedShowcaseActionState: ShowcaseActionState | null = null;
@@ -7441,10 +7442,36 @@ export class AshtideScene extends Phaser.Scene {
       }
     });
     this.armoryOpen = false;
-    this.prefersReducedMotion =
-      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-        ? window.matchMedia('(prefers-reduced-motion: reduce)')?.matches === true
-        : false;
+    this.cleanupReducedMotionListener?.();
+    this.cleanupReducedMotionListener = null;
+    this.prefersReducedMotion = false;
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      try {
+        const reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+        if (reducedMotionQuery) {
+          this.prefersReducedMotion = reducedMotionQuery.matches === true;
+          const handleReducedMotionChange = (event?: { readonly matches?: boolean }): void => {
+            this.prefersReducedMotion =
+              typeof event?.matches === 'boolean'
+                ? event.matches
+                : reducedMotionQuery.matches === true;
+          };
+          if (typeof reducedMotionQuery.addEventListener === 'function') {
+            reducedMotionQuery.addEventListener('change', handleReducedMotionChange);
+            this.cleanupReducedMotionListener = () => {
+              reducedMotionQuery.removeEventListener?.('change', handleReducedMotionChange);
+            };
+          } else if (typeof reducedMotionQuery.addListener === 'function') {
+            reducedMotionQuery.addListener(handleReducedMotionChange);
+            this.cleanupReducedMotionListener = () => {
+              reducedMotionQuery.removeListener?.(handleReducedMotionChange);
+            };
+          }
+        }
+      } catch {
+        this.prefersReducedMotion = false;
+      }
+    }
     this.fireInputBufferMs = 0;
     this.reticleThrottleShiftMs = 0;
     this.reticleThrottleShiftDir = 0;
@@ -7459,16 +7486,14 @@ export class AshtideScene extends Phaser.Scene {
     this.armoryNotice = '';
     this.activeRunTurretId = 'ashrain';
     this.pendingRunStartLoadoutChanges = [];
-    this.armoryUnlockPulseMs = 0;
-    this.armoryUnlockPulseRect = null;
+    this.clearArmoryUnlockPulse();
     this.clearArmoryLockedPulse();
     this.turretShowcase.close();
     this.showcaseCuesScratch.length = 0;
     this.lastShowcaseTitleTurretId = null;
     this.clearShowcaseInsufficientFeedback();
     this.clearShowcaseSwitchPulse();
-    this.showcaseLockedPulseCooldownMs = 0;
-    this.showcaseSwitchPulseCooldownMs = 0;
+    this.armoryShowcasePulseCooldownMs = 0;
     this.resetShowcaseActionCache();
     this.hasSettledCurrentRun = false;
     this.lastRunSettlement = null;
@@ -7690,25 +7715,15 @@ export class AshtideScene extends Phaser.Scene {
     const safeShowcaseCooldownDecayMs =
       Number.isFinite(wallSafeDt) && wallSafeDt > 0 ? wallSafeDt : 0;
     if (
-      !Number.isFinite(this.showcaseLockedPulseCooldownMs) ||
-      this.showcaseLockedPulseCooldownMs < 0
+      !Number.isFinite(this.armoryShowcasePulseCooldownMs) ||
+      this.armoryShowcasePulseCooldownMs < 0
     ) {
-      this.showcaseLockedPulseCooldownMs = 0;
-    } else if (this.showcaseLockedPulseCooldownMs > 0) {
-      this.showcaseLockedPulseCooldownMs = Math.max(
+      this.armoryShowcasePulseCooldownMs = 0;
+    } else if (this.armoryShowcasePulseCooldownMs > 0) {
+      this.armoryShowcasePulseCooldownMs = Math.max(
         0,
-        this.showcaseLockedPulseCooldownMs - safeShowcaseCooldownDecayMs,
-      );
-    }
-    if (
-      !Number.isFinite(this.showcaseSwitchPulseCooldownMs) ||
-      this.showcaseSwitchPulseCooldownMs < 0
-    ) {
-      this.showcaseSwitchPulseCooldownMs = 0;
-    } else if (this.showcaseSwitchPulseCooldownMs > 0) {
-      this.showcaseSwitchPulseCooldownMs = Math.max(
-        0,
-        this.showcaseSwitchPulseCooldownMs - safeShowcaseCooldownDecayMs,
+        Math.min(SHOWCASE_PULSE_REFRACTORY_MS, this.armoryShowcasePulseCooldownMs) -
+          safeShowcaseCooldownDecayMs,
       );
     }
 
@@ -7858,6 +7873,7 @@ export class AshtideScene extends Phaser.Scene {
           this.armoryUnlockPulseMs = Math.max(0, this.armoryUnlockPulseMs - wallSafeDt);
           if (this.armoryUnlockPulseMs <= 0) {
             this.armoryUnlockPulseRect = null;
+            this.armoryUnlockPulseDeferredInShowcase = false;
           }
         }
         if (this.armoryLockedPulseMs > 0) {
@@ -13558,6 +13574,8 @@ export class AshtideScene extends Phaser.Scene {
       this.cleanupShowcaseKeyboardListeners = null;
       this.cleanupViewportListeners?.();
       this.cleanupViewportListeners = null;
+      this.cleanupReducedMotionListener?.();
+      this.cleanupReducedMotionListener = null;
       this.cleanupTelemetry?.();
       this.cleanupTelemetry = null;
       this.unsubscribeMetaStore?.();
@@ -13567,8 +13585,7 @@ export class AshtideScene extends Phaser.Scene {
       this.lastShowcaseTitleTurretId = null;
       this.clearShowcaseInsufficientFeedback();
       this.clearShowcaseSwitchPulse();
-      this.showcaseLockedPulseCooldownMs = 0;
-      this.showcaseSwitchPulseCooldownMs = 0;
+      this.armoryShowcasePulseCooldownMs = 0;
       this.resetShowcaseActionCache();
       this.damageNumberRenderer?.destroy();
       this.hideAshlingDebutLabels();
@@ -13621,8 +13638,7 @@ export class AshtideScene extends Phaser.Scene {
       this.armoryLoadoutChanged = false;
       this.armoryMidRunRestartArmed = false;
       this.armoryNotice = '';
-      this.armoryUnlockPulseMs = 0;
-      this.armoryUnlockPulseRect = null;
+      this.clearArmoryUnlockPulse();
       this.clearArmoryLockedPulse();
       this.hasSettledCurrentRun = false;
       this.lastRunSettlement = null;
@@ -13854,6 +13870,17 @@ export class AshtideScene extends Phaser.Scene {
       this.prefersReducedMotion ||
       (this.accessibility as { readonly reducedMotion?: boolean }).reducedMotion === true
     );
+  }
+
+  private getEffectiveArmoryFlashIntensity(): number {
+    if (
+      this.isReducedMotionActive() ||
+      !this.accessibility.flashEnabled ||
+      !Number.isFinite(this.accessibility.flashIntensity)
+    ) {
+      return 0;
+    }
+    return clamp(this.accessibility.flashIntensity, 0, 1);
   }
 
   private armReticleThrottleShiftCue(dir: -1 | 1): void {
@@ -14268,8 +14295,7 @@ export class AshtideScene extends Phaser.Scene {
     this.armoryLoadoutChanged = false;
     this.armoryMidRunRestartArmed = false;
     this.armoryNotice = '';
-    this.armoryUnlockPulseMs = 0;
-    this.armoryUnlockPulseRect = null;
+    this.clearArmoryUnlockPulse();
     this.clearArmoryLockedPulse();
     this.clearShowcaseInsufficientFeedback();
     this.clearShowcaseSwitchPulse();
@@ -25919,7 +25945,7 @@ export class AshtideScene extends Phaser.Scene {
     if (this.sim.phase === 'combat' && !this.armoryOpen && Array.isArray(cinderlets) && cinderlets.length > 0) {
       const m = this.cinderletMineOptScratch;
       m.mode = 'armed'; m.radiusPx = CINDERLET_ARMED_RADIUS_PX; m.progress = 0;
-      m.flashEnabled = flashVisible; m.flashIntensity = worldFlashIntensity; m.bounds = WORLD_HIGHWAY_CLIP_BOUNDS; m.alphaScale = 1;
+      m.flashEnabled = b3bSteadyFlash; m.flashIntensity = b3bSteadyFlash ? worldFlashIntensity : 0; m.bounds = WORLD_HIGHWAY_CLIP_BOUNDS; m.alphaScale = 1;
       for (let i = 0; i < cinderlets.length; i += 1) {
         const mine = cinderlets[i]!;
         if (!Number.isFinite(mine.fuseTicksLeft) || mine.fuseTicksLeft <= 0 || !Number.isFinite(mine.x) || !Number.isFinite(mine.y)) continue;
@@ -41728,13 +41754,18 @@ export class AshtideScene extends Phaser.Scene {
       this.invalidateSettlementOverlayCacheIfDirty();
       const showcaseOpen = this.turretShowcase.isOpen();
       if (!showcaseOpen) {
-        const flashKey = this.accessibility.flashEnabled
-          ? Math.round(this.accessibility.flashIntensity * 100)
-          : 0;
+        const armoryFlashIntensity = this.getEffectiveArmoryFlashIntensity();
+        const flashKey =
+          armoryFlashIntensity > 0 ? Math.max(1, Math.round(armoryFlashIntensity * 100)) : 0;
         const pulseFrame =
-          this.armoryUnlockPulseMs > 0 ? Math.ceil(this.armoryUnlockPulseMs / 16) : 0;
+          this.armoryUnlockPulseMs > 0 && this.armoryUnlockPulseRect !== null
+            ? Math.ceil(this.armoryUnlockPulseMs / 16)
+            : 0;
         const lockedPulseFrame =
-          this.armoryLockedPulseMs > 0 ? Math.ceil(this.armoryLockedPulseMs / 16) : 0;
+          flashKey > 0 && this.armoryLockedPulseMs > 0 && this.armoryLockedPulseRect !== null
+            ? Math.ceil(this.armoryLockedPulseMs / 16)
+            : 0;
+        const lockedPulseRect = flashKey > 0 ? this.armoryLockedPulseRect : null;
         const midRunChanged = this.hasMidRunLoadoutChanged();
         const activeMidRunProgress = this.isActiveMidRunProgress();
         const saveFailed = this.isMetaSaveFailed();
@@ -41750,7 +41781,7 @@ export class AshtideScene extends Phaser.Scene {
           this.lastArmoryOverlayPulseFrame === pulseFrame &&
           this.lastArmoryOverlayPulseRect === this.armoryUnlockPulseRect &&
           this.lastArmoryOverlayLockedPulseFrame === lockedPulseFrame &&
-          this.lastArmoryOverlayLockedPulseRect === this.armoryLockedPulseRect &&
+          this.lastArmoryOverlayLockedPulseRect === lockedPulseRect &&
           this.lastArmoryOverlayMidRunChanged === midRunChanged &&
           this.lastArmoryOverlayActiveMidRun === activeMidRunProgress &&
           this.lastArmoryOverlayRestartArmed === this.armoryMidRunRestartArmed &&
@@ -41769,7 +41800,7 @@ export class AshtideScene extends Phaser.Scene {
         this.lastArmoryOverlayPulseFrame = pulseFrame;
         this.lastArmoryOverlayPulseRect = this.armoryUnlockPulseRect;
         this.lastArmoryOverlayLockedPulseFrame = lockedPulseFrame;
-        this.lastArmoryOverlayLockedPulseRect = this.armoryLockedPulseRect;
+        this.lastArmoryOverlayLockedPulseRect = lockedPulseRect;
         this.lastArmoryOverlayMidRunChanged = midRunChanged;
         this.lastArmoryOverlayActiveMidRun = activeMidRunProgress;
         this.lastArmoryOverlayRestartArmed = this.armoryMidRunRestartArmed;
@@ -42996,9 +43027,72 @@ export class AshtideScene extends Phaser.Scene {
     }
   }
 
+  private get showcaseLockedPulseCooldownMs(): number {
+    return this.armoryShowcasePulseCooldownMs;
+  }
+
+  private get showcaseSwitchPulseCooldownMs(): number {
+    return this.armoryShowcasePulseCooldownMs;
+  }
+
+  private getArmoryShowcasePulseCooldownMs(): number {
+    return Number.isFinite(this.armoryShowcasePulseCooldownMs) &&
+      this.armoryShowcasePulseCooldownMs > 0
+      ? Math.min(SHOWCASE_PULSE_REFRACTORY_MS, this.armoryShowcasePulseCooldownMs)
+      : 0;
+  }
+
+  private canTriggerArmoryShowcasePulse(
+    cooldownMs = this.armoryShowcasePulseCooldownMs,
+  ): boolean {
+    return Number.isFinite(cooldownMs) && cooldownMs <= 0;
+  }
+
+  private armArmoryShowcasePulseCooldown(): void {
+    this.armoryShowcasePulseCooldownMs = SHOWCASE_PULSE_REFRACTORY_MS;
+  }
+
+  private clearArmoryUnlockPulse(): void {
+    this.armoryUnlockPulseMs = 0;
+    this.armoryUnlockPulseRect = null;
+    this.armoryUnlockPulseDeferredInShowcase = false;
+  }
+
   private clearArmoryLockedPulse(): void {
     this.armoryLockedPulseMs = 0;
     this.armoryLockedPulseRect = null;
+  }
+
+  private armArmoryLockedPulse(rect: TouchRect): void {
+    if (this.canTriggerArmoryShowcasePulse()) {
+      this.armoryLockedPulseRect = rect;
+      this.armoryLockedPulseMs = ARMORY_LOCKED_PULSE_DURATION_MS;
+      this.armArmoryShowcasePulseCooldown();
+    }
+  }
+
+  private armArmoryUnlockPulse(
+    rect: Rect,
+    deferredForUnlockShowcase = false,
+    fromShowcaseModal = false,
+  ): void {
+    this.clearArmoryLockedPulse();
+    if (fromShowcaseModal) {
+      // Unlocking inside Showcase emits zero Armory pixels until closeTurretShowcase();
+      // preserve any active Showcase refractory cooldown and enforce it at reveal time.
+      this.armoryUnlockPulseRect = rect;
+      this.armoryUnlockPulseMs = ARMORY_UNLOCK_PULSE_DURATION_MS;
+      this.armoryUnlockPulseDeferredInShowcase = true;
+      return;
+    }
+    if (this.canTriggerArmoryShowcasePulse()) {
+      this.armoryUnlockPulseRect = rect;
+      this.armoryUnlockPulseMs = ARMORY_UNLOCK_PULSE_DURATION_MS;
+      this.armoryUnlockPulseDeferredInShowcase = false;
+      this.armArmoryShowcasePulseCooldown();
+    } else if (deferredForUnlockShowcase) {
+      this.clearArmoryUnlockPulse();
+    }
   }
 
   private clearShowcaseInsufficientFeedback(): void {
@@ -43015,8 +43109,7 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private clearTransientArmoryShowcasePulses(): void {
-    this.armoryUnlockPulseMs = 0;
-    this.armoryUnlockPulseRect = null;
+    this.clearArmoryUnlockPulse();
     this.clearArmoryLockedPulse();
     this.showcaseLockedPulseMs = 0;
     this.clearShowcaseSwitchPulse();
@@ -43032,9 +43125,9 @@ export class AshtideScene extends Phaser.Scene {
     const missingAsh = Math.max(1, cost - metaState.ash);
     const affordableCount = computeMetaMilestones(metaState).affordableCount;
     this.showcaseInsufficientHintMs = SHOWCASE_INSUFFICIENT_HINT_DURATION_MS;
-    if (this.showcaseLockedPulseCooldownMs <= 0) {
+    if (this.canTriggerArmoryShowcasePulse(this.showcaseLockedPulseCooldownMs)) {
       this.showcaseLockedPulseMs = ARMORY_LOCKED_PULSE_DURATION_MS;
-      this.showcaseLockedPulseCooldownMs = SHOWCASE_PULSE_REFRACTORY_MS;
+      this.armArmoryShowcasePulseCooldown();
     }
     this.showcaseInsufficientHintText =
       affordableCount > 0
@@ -43308,6 +43401,9 @@ export class AshtideScene extends Phaser.Scene {
     this.clearShowcaseInsufficientFeedback();
     this.clearShowcaseSwitchPulse();
     this.clearArmoryLockedPulse();
+    if (mode !== 'unlock') {
+      this.clearArmoryUnlockPulse();
+    }
     this.resetManualCoolFeelState(true);
     this.resetReticleCounterplayBreakState(true);
     this.clearArmoryRestartConfirm();
@@ -43339,10 +43435,14 @@ export class AshtideScene extends Phaser.Scene {
     const nextEntry = META_TURRET_UNLOCKS[(baseIdx + delta + len) % len]!;
     this.clearArmoryRestartConfirm();
     this.openTurretShowcase(nextEntry.id, 'preview', false);
-    if (len > 1 && this.turretShowcase.isOpen() && this.showcaseSwitchPulseCooldownMs <= 0) {
+    if (
+      len > 1 &&
+      this.turretShowcase.isOpen() &&
+      this.canTriggerArmoryShowcasePulse(this.showcaseSwitchPulseCooldownMs)
+    ) {
       this.showcaseSwitchPulseDir = delta;
       this.showcaseSwitchPulseMs = SHOWCASE_SWITCH_PULSE_DURATION_MS;
-      this.showcaseSwitchPulseCooldownMs = SHOWCASE_PULSE_REFRACTORY_MS;
+      this.armArmoryShowcasePulseCooldown();
     }
   }
 
@@ -43515,9 +43615,7 @@ export class AshtideScene extends Phaser.Scene {
           this.soundEngine.playTideChime();
           const slotIndex = META_TURRET_UNLOCKS.findIndex((entry) => entry.id === turretId);
           if (slotIndex >= 0 && slotIndex < ARMORY_TURRET_SLOTS) {
-            this.clearArmoryLockedPulse();
-            this.armoryUnlockPulseRect = this.getArmoryTurretSlotRect(slotIndex);
-            this.armoryUnlockPulseMs = ARMORY_UNLOCK_PULSE_DURATION_MS;
+            this.armArmoryUnlockPulse(this.getArmoryTurretSlotRect(slotIndex), true, true);
           }
           this.armoryNotice = isMidRun
             ? `已解锁并装配 ${def.name}（-${res.costSpent} 灰烬）· 新装备/改装将于下局生效`
@@ -43561,6 +43659,23 @@ export class AshtideScene extends Phaser.Scene {
     this.clearShowcaseInsufficientFeedback();
     this.clearShowcaseSwitchPulse();
     this.clearArmoryRestartConfirm();
+    if (
+      this.turretShowcase.isOpen() &&
+      this.armoryUnlockPulseMs > 0 &&
+      this.armoryUnlockPulseRect !== null
+    ) {
+      if (this.armoryUnlockPulseDeferredInShowcase && !this.canTriggerArmoryShowcasePulse()) {
+        // Showcase-side unlock closed within < 340ms of a recent Showcase visual pulse:
+        // suppress the deferred Armory glow so closing Showcase never strobes > 3 Hz.
+        this.clearArmoryUnlockPulse();
+      } else {
+        this.armoryUnlockPulseDeferredInShowcase = false;
+        this.armoryShowcasePulseCooldownMs = Math.max(
+          this.getArmoryShowcasePulseCooldownMs(),
+          SHOWCASE_PULSE_REFRACTORY_MS,
+        );
+      }
+    }
     this.armoryInputLockMs = Math.max(this.armoryInputLockMs, ARMORY_POINTER_INPUT_LOCK_MS);
     this.touchTracker.beginModalSession(this.getMonotonicNowMs());
     this.turretShowcase.close();
@@ -43650,8 +43765,7 @@ export class AshtideScene extends Phaser.Scene {
     this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
     this.armoryMidRunRestartArmed = false;
     this.armoryNotice = '';
-    this.armoryUnlockPulseMs = 0;
-    this.armoryUnlockPulseRect = null;
+    this.clearArmoryUnlockPulse();
     this.clearArmoryLockedPulse();
     this.syncA11yToastPosition();
     this.accumulatorMs = 0;
@@ -43698,8 +43812,7 @@ export class AshtideScene extends Phaser.Scene {
     this.armoryInputLockMs = 0;
     this.armoryLoadoutChanged = false;
     this.armoryMidRunRestartArmed = false;
-    this.armoryUnlockPulseMs = 0;
-    this.armoryUnlockPulseRect = null;
+    this.clearArmoryUnlockPulse();
     this.clearArmoryLockedPulse();
     this.armoryNotice = '';
     this.resetShowcaseActionCache();
@@ -43778,8 +43891,7 @@ export class AshtideScene extends Phaser.Scene {
     this.armoryInputLockMs = 0;
     this.armoryLoadoutChanged = false;
     this.armoryMidRunRestartArmed = false;
-    this.armoryUnlockPulseMs = 0;
-    this.armoryUnlockPulseRect = null;
+    this.clearArmoryUnlockPulse();
     this.clearArmoryLockedPulse();
     this.armoryNotice = '';
     this.resetShowcaseActionCache();
@@ -44000,9 +44112,7 @@ export class AshtideScene extends Phaser.Scene {
       });
       this.resetPausedBackdropCache();
       this.soundEngine.playTideChime();
-      this.clearArmoryLockedPulse();
-      this.armoryUnlockPulseRect = this.getArmoryTurretSlotRect(index);
-      this.armoryUnlockPulseMs = ARMORY_UNLOCK_PULSE_DURATION_MS;
+      this.armArmoryUnlockPulse(this.getArmoryTurretSlotRect(index), fromPointer);
       if (fromPointer) {
         this.armoryNotice = isMidRun
           ? `已解锁并装配 ${entry.name}（-${res.costSpent} 灰烬）· 新装备/改装将于下局生效`
@@ -44122,9 +44232,7 @@ export class AshtideScene extends Phaser.Scene {
         shortLabel: entry.name,
       });
       this.soundEngine.playUpgradeSelect();
-      this.clearArmoryLockedPulse();
-      this.armoryUnlockPulseRect = this.getArmoryCardSlotRect(slotIndex);
-      this.armoryUnlockPulseMs = ARMORY_UNLOCK_PULSE_DURATION_MS;
+      this.armArmoryUnlockPulse(this.getArmoryCardSlotRect(slotIndex));
       this.armoryNotice = isMidRun
         ? `已解锁规则卡「${entry.name}」（-${res.costSpent} 灰烬）${exclusionSuffix} · 下局生效`
         : this.formatPostSettlementPurchaseNotice(
@@ -44138,8 +44246,7 @@ export class AshtideScene extends Phaser.Scene {
       this.armoryNotice = `${entry.name} 已解锁并加入抽卡池`;
     } else if (res.reason === 'insufficient_ash') {
       this.soundEngine.playOverheatLockedClick();
-      this.armoryLockedPulseRect = this.getArmoryCardSlotRect(slotIndex);
-      this.armoryLockedPulseMs = ARMORY_LOCKED_PULSE_DURATION_MS;
+      this.armArmoryLockedPulse(this.getArmoryCardSlotRect(slotIndex));
       this.resetArmoryOverlayCache();
       const missingAsh = Math.max(1, entry.cost - res.state.ash);
       const baseNotice = `灰烬不足（还差 ${missingAsh} / 需 ${entry.cost}）：「${entry.name}」${exclusionSuffix}`;
@@ -44234,9 +44341,7 @@ export class AshtideScene extends Phaser.Scene {
         shortLabel: `${entry.name} Lv.${nextLevel}`,
       });
       this.soundEngine.playUpgradeSelect();
-      this.clearArmoryLockedPulse();
-      this.armoryUnlockPulseRect = this.getArmoryBonusSlotRect(slotIndex);
-      this.armoryUnlockPulseMs = ARMORY_UNLOCK_PULSE_DURATION_MS;
+      this.armArmoryUnlockPulse(this.getArmoryBonusSlotRect(slotIndex));
       if (isMidRun && entry.id === 'ash_salvage') {
         this.armoryNotice = `已强化 ${entry.name} 至 Lv.${nextLevel}（-${res.costSpent} 灰烬，本局结算生效）`;
       } else if (isMidRun) {
@@ -44259,8 +44364,7 @@ export class AshtideScene extends Phaser.Scene {
         this.armoryNotice = `${entry.name} 已达最高等级`;
       } else {
         this.soundEngine.playOverheatLockedClick();
-        this.armoryLockedPulseRect = this.getArmoryBonusSlotRect(slotIndex);
-        this.armoryLockedPulseMs = ARMORY_LOCKED_PULSE_DURATION_MS;
+        this.armArmoryLockedPulse(this.getArmoryBonusSlotRect(slotIndex));
         const missingAsh = Math.max(1, liveCost - res.state.ash);
         const affordableCount = computeMetaMilestones(res.state).affordableCount;
         const baseNotice = `灰烬不足（还差 ${missingAsh} / 需 ${liveCost}）：升级 ${entry.name}`;
@@ -44958,14 +45062,12 @@ export class AshtideScene extends Phaser.Scene {
     g.fillStyle(0x2a3140, 1);
     g.fillRect(ARMORY_PANEL.x + 12, 138, ARMORY_PANEL.w - 24, 1);
 
+    const armoryFlashIntensity = this.getEffectiveArmoryFlashIntensity();
+    const armoryFlashEnabled = armoryFlashIntensity > 0;
     this.setTextIfChanged(this.armorySectionTurrets, guidance.turretsHeaderText);
     this.setColorIfChanged(this.armorySectionTurrets, guidance.turretsHeaderColor);
     this.armorySectionTurrets.setVisible(true);
-    drawArmoryPreviewButton(
-      g,
-      this.accessibility.flashEnabled,
-      this.accessibility.flashIntensity,
-    );
+    drawArmoryPreviewButton(g, armoryFlashEnabled, armoryFlashIntensity);
     this.armoryPreviewBtnLabel.setVisible(true);
 
     const selectedTurretId = this.getSelectedArmoryTurretId();
@@ -45203,16 +45305,23 @@ export class AshtideScene extends Phaser.Scene {
         g,
         this.armoryUnlockPulseRect,
         progress01,
-        this.accessibility.flashEnabled,
-        this.accessibility.flashIntensity,
+        armoryFlashEnabled,
+        armoryFlashIntensity,
       );
     }
 
     // Calm monotonic 360ms amber feedback rim around tapped unaffordable card/bonus slot (0 earcut, 0 strobe, 0 alloc)
-    if (this.armoryLockedPulseMs > 0 && this.armoryLockedPulseRect !== null) {
+    if (
+      this.armoryLockedPulseMs > 0 &&
+      this.armoryLockedPulseRect !== null &&
+      armoryFlashIntensity > 0
+    ) {
       const ratio01 = clamp(this.armoryLockedPulseMs / ARMORY_LOCKED_PULSE_DURATION_MS, 0, 1);
-      const r = this.armoryLockedPulseRect;
-      drawRectTrimFast(g, r.x, r.y, r.w, r.h, 2, 0xfbbf24, 0.85 * ratio01);
+      const lockedPulseAlpha = 0.85 * armoryFlashIntensity * ratio01;
+      if (lockedPulseAlpha > 0) {
+        const r = this.armoryLockedPulseRect;
+        drawRectTrimFast(g, r.x, r.y, r.w, r.h, 2, 0xfbbf24, lockedPulseAlpha);
+      }
     }
 
     // Bottom CTA row: mid-run ALWAYS shows [返回战斗] + [放弃重开/出击] (20px gap); end-screen shows full-width [出击]

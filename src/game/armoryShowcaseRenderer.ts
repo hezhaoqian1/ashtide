@@ -301,7 +301,7 @@ export function drawArmoryUnlockPulse(
   const fade = 1 - progress01;
   drawRectBorderFast(
     g, rect.x, rect.y, rect.w, rect.h, 2 + effFlash * 1.2,
-    lerpColorHex(c.unlockPulseSteady, c.unlockPulseFlash, effFlash), clamp((0.85 + 0.15 * effFlash) * fade, 0, 1),
+    lerpColorHex(c.unlockPulseSteady, c.unlockPulseFlash, effFlash), clamp((0.22 + 0.78 * effFlash) * fade, 0, 1),
   );
   if (effFlash > 0) {
     const pad = 1.5 + progress01 * 5;

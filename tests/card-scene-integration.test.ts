@@ -4760,14 +4760,14 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       s.hudGfx.resetStats(); s.renderHud();
       expect(s.hudGfx.rects.some((r) => r.color === 0x5ec6f2 || r.color === 0x1b4258 || r.color === 0x152c3b || r.color === 0x9be6ff)).toBe(false);
 
-      // #26 Cryo Inversion Core: real card effect sets [0.10, 0.30] redline bounds
+      // #26 Cryo Inversion Core: real card effect sets [0.10, 0.35] redline bounds
       const maxHeat = s.sim.turret.spec.maxHeat;
       applyB3A(s.sim, 'chassis-cryo-inversion-core');
-      expect([s.sim.turret.redlineMinRatio, s.sim.turret.redlineMaxRatio]).toEqual([0.1, 0.3]);
+      expect([s.sim.turret.redlineMinRatio, s.sim.turret.redlineMaxRatio]).toEqual([0.1, 0.35]);
       const reticleMetrics = s.sampleReticleThermalMetrics();
       expect(reticleMetrics.valid).toBe(true);
       expect(reticleMetrics.redlineMin).toBeCloseTo(maxHeat * 0.1, 4);
-      expect(reticleMetrics.redlineMax).toBeCloseTo(maxHeat * 0.3, 4);
+      expect(reticleMetrics.redlineMax).toBeCloseTo(maxHeat * 0.35, 4);
 
       // Outside [10%, 30%] -> halo stays off
       s.sim.turret.heat = maxHeat * 0.02; s.sim.turret.inRedlineZone = false;
@@ -5893,6 +5893,29 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       s.fxGfx.resetStats(); s.worldGfx.resetStats(); s.renderWorld(1);
       expectZeroSlowPath(s.fxGfx); expectZeroSlowPath(s.worldGfx);
       expect(s.asherMarkerScratch.shieldOuterBottomOffsetPx ?? 0).toBe(0);
+      scene.events.emit('shutdown');
+    });
+
+    it('[Q10A · D7] #39 armed ground mine respects prefersReducedMotion (flashEnabled=false, flashIntensity=0)', () => {
+      const scene = mountScene('?cards=expansion&turret=ridgebreaker');
+      const s = asInternals(scene);
+      s.sim.ashers = []; s.sim.projectiles = []; s.sim.deployables = []; s.sim.burnZones = [];
+      s.sim.tideState.totalToSpawn = 999; s.sim.tideState.pendingSpawns = keepAliveSpawn();
+      s.sim.phase = 'combat'; s.sim.tick = 740;
+      s.resetExpansionFxPools();
+      s.sim.cinderlets = [
+        { id: 9801, x: 270, y: 400, fuseTicksLeft: 20, maxFuseTicks: 33, blastRadiusPx: 48, damage: 30, armorShred: 0.25, createdAtTick: 730 },
+      ];
+
+      s.prefersReducedMotion = true; s.accessibility.flashEnabled = true; s.accessibility.flashIntensity = 1;
+      s.worldGfx.resetStats(); s.renderWorld(1); expectZeroSlowPath(s.worldGfx);
+      expect(s.cinderletMineOptScratch.flashEnabled).toBe(false);
+      expect(s.cinderletMineOptScratch.flashIntensity).toBe(0);
+
+      s.prefersReducedMotion = false;
+      s.worldGfx.resetStats(); s.renderWorld(1); expectZeroSlowPath(s.worldGfx);
+      expect(s.cinderletMineOptScratch.flashEnabled).toBe(true);
+      expect(s.cinderletMineOptScratch.flashIntensity).toBeGreaterThan(0);
       scene.events.emit('shutdown');
     });
   });

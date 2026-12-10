@@ -3492,7 +3492,12 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           errors.push(`${cardContext}[guardrail_bankshot_ricochet]: bankedRangeMultiplier must be in [1, 2.0]`);
         }
         for (const t of bundle.turrets) {
-          if ((t.delivery === 'delayed_mortar' || t.delivery === 'returning_blade') && !excludedSet.has(t.id)) {
+          if (
+            (t.delivery === 'delayed_mortar' ||
+              t.delivery === 'returning_blade' ||
+              t.delivery === 'breach_scatter') &&
+            !excludedSet.has(t.id)
+          ) {
             errors.push(`${cardContext}[guardrail_bankshot_ricochet]: incompatible delivery turret[${t.id}] (${t.delivery}) must be excluded`);
           }
         }
@@ -4020,17 +4025,25 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             );
           }
         }
-        // Tower-shield TTK collapse warning across base + expansion + resolved eliteVariants shielded ashlings [R26-D5]
+        // Tower-shield TTK collapse warning across base + expansion + resolved eliteVariants shielded ashlings [R26-D5 / R31A-1]
+        // Mirrors post-Q7 src/sim/engine.ts:3654-3663, 3701-3731: tower-shield (shieldBlocksPierce===true) halves bypassRatio & applies (1 - effDr), plus heavyArmorShredBonus
         const eligibleTurrets = bundle.turrets.filter((t) => !excludedSet.has(t.id));
         if (validBypass && eligibleTurrets.length > 0) {
           const minShred = Math.min(...eligibleTurrets.map((t) => (isFiniteNum(t.stats.armorShred) ? t.stats.armorShred : 0)));
-          const baseAndExpAshlings: readonly AshlingDef[] = [
+          const heavyBonus = isFiniteNum(effect.heavyArmorShredBonus) ? effect.heavyArmorShredBonus : 0;
+          const baseAndExpAshlings: readonly (AshlingDef & { readonly shieldBlocksPierce?: boolean })[] = [
             ...bundle.ashlings,
             ...(bundle.expansionAshlings ?? []),
           ];
           const baseAshlingById = new Map(baseAndExpAshlings.map((a) => [a.id, a]));
           const affixById = new Map((bundle.eliteAffixes ?? []).map((a) => [a.id, a]));
-          const resolvedElites: { readonly id: string; readonly hp: number; readonly shield: number; readonly shieldDamageReduction: number }[] = [];
+          const resolvedElites: {
+            readonly id: string;
+            readonly hp: number;
+            readonly shield: number;
+            readonly shieldDamageReduction: number;
+            readonly shieldBlocksPierce?: boolean;
+          }[] = [];
           for (const variant of bundle.eliteVariants ?? []) {
             if (variant === undefined || variant === null) continue;
             const baseUnit = baseAshlingById.get(variant.baseAshlingId);
@@ -4053,20 +4066,41 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
                     isFiniteNum(affix.shieldDamageReductionFloor) ? affix.shieldDamageReductionFloor : 0,
                   )
                 : 0;
-            resolvedElites.push({ id: variant.id, hp, shield, shieldDamageReduction });
+            resolvedElites.push({
+              id: variant.id,
+              hp,
+              shield,
+              shieldDamageReduction,
+              shieldBlocksPierce: baseUnit.shieldBlocksPierce,
+            });
           }
-          const shieldedUnits: ReadonlyArray<{ readonly id: string; readonly hp: number; readonly shield: number; readonly shieldDamageReduction: number }> = [
-            ...baseAndExpAshlings,
-            ...resolvedElites,
-          ];
+          const shieldedUnits: ReadonlyArray<{
+            readonly id: string;
+            readonly hp: number;
+            readonly shield: number;
+            readonly shieldDamageReduction: number;
+            readonly shieldBlocksPierce?: boolean;
+          }> = [...baseAndExpAshlings, ...resolvedElites];
           for (const unit of shieldedUnits) {
             if (!isFiniteNum(unit.shield) || unit.shield <= 0 || !isFiniteNum(unit.hp) || unit.hp <= 0) continue;
             const dr = isFiniteNum(unit.shieldDamageReduction) ? unit.shieldDamageReduction : 0;
-            const baseEhp = unit.shield / Math.max(0.05, 1 - dr * (1 - minShred)) + unit.hp;
-            const bypassRaw = unit.hp / effect.shieldBypassRatio;
-            if (bypassRaw > 0 && baseEhp / bypassRaw > 2.5 + 1e-9) {
+            const baseDr = Math.min(0.95, Math.max(0, dr * (1 - minShred)));
+            const baseEhp = unit.shield / Math.max(0.05, 1 - baseDr) + unit.hp;
+            const effShred = Math.min(1, Math.max(0, minShred + heavyBonus));
+            const effDr = Math.min(0.95, Math.max(0, dr * (1 - effShred)));
+            const isTower = unit.shieldBlocksPierce === true;
+            const bypassRatio = isTower ? effect.shieldBypassRatio * 0.5 : effect.shieldBypassRatio;
+            const hpPerRaw = isTower ? bypassRatio * Math.max(0.05, 1 - effDr) : bypassRatio;
+            const shieldPerRaw = (1 - bypassRatio) * Math.max(0.05, 1 - effDr);
+            const rawViaBypass = hpPerRaw > 0 ? unit.hp / hpPerRaw : Number.POSITIVE_INFINITY;
+            const rawBreak = shieldPerRaw > 0 ? unit.shield / shieldPerRaw : Number.POSITIVE_INFINITY;
+            const cardEhp =
+              rawViaBypass <= rawBreak
+                ? rawViaBypass
+                : rawBreak + Math.max(0, unit.hp - rawBreak * hpPerRaw);
+            if (cardEhp > 0 && baseEhp / cardEhp > 2.5 + 1e-9) {
               warnings.push(
-                `${cardContext}[casing_bypass_core]: ${(baseEhp / bypassRaw).toFixed(2)}x TTK collapse vs shielded unit "${unit.id}" (shieldBypassRatio=${effect.shieldBypassRatio})`,
+                `${cardContext}[casing_bypass_core]: ${(baseEhp / cardEhp).toFixed(2)}x TTK collapse vs shielded unit "${unit.id}" (shieldBypassRatio=${effect.shieldBypassRatio})`,
               );
             }
           }
@@ -4925,9 +4959,10 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
               isFiniteNum(t.stats.critChance) &&
               isFiniteNum(t.stats.critMultiplier)
             ) {
-              // [R27-P1-5] Non-blocking monitor: flag severe single-target / non-terminal EV collapse (< 0.90x vs baseline crit EV)
+              // [R27-P1-5 / R31A-2] Non-blocking monitor aligned to post-Q7 src/sim/engine.ts:6841-6842, 8278-8283 (50% non-terminal crit retention)
               const baseCritEv = 1 + t.stats.critChance * Math.max(0, t.stats.critMultiplier - 1);
-              const singleTargetEv = baseCritEv > 0 ? 1 / baseCritEv : 1;
+              const nonTerminalCritEv = 1 + 0.5 * t.stats.critChance * Math.max(0, t.stats.critMultiplier - 1);
+              const singleTargetEv = baseCritEv > 0 ? nonTerminalCritEv / baseCritEv : 1;
               if (singleTargetEv < 0.9 - 1e-9) {
                 warnings.push(
                   `${cardContext}[terminal_pierce_execution]: turret[${t.id}] single-target / non-terminal EV (${singleTargetEv.toFixed(3)}x vs baseline crit EV ${baseCritEv.toFixed(3)}x) < 0.90x (negative-EV trap on sparse/Tidebringer tides)`,
@@ -5838,8 +5873,32 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
     const expExcl = new Set<string>(expCard.draftPolicy.excludedTurrets ?? []);
     for (const eff of expCard.ruleHook.effects) {
       if (eff === null || typeof eff !== 'object') continue;
-      // [R28-D2] #25 slag_bleed_heat_band pauses passive cooling while firing (src/sim/cardsExpansion.ts:2856-2858)
+      // [R28-D2 / R31A-4] #25 slag_bleed_heat_band pauses passive cooling while firing (src/sim/cardsExpansion.ts:2856-2858)
       if (eff.kind === 'slag_bleed_heat_band') {
+        // [R31A-4] Post-Q7 mutual exclusion guards against thermal rule overrides (#07 cold_bore_burst, #22 redline_governor_valve, #26 cryo_inversion_redline)
+        for (const baseCard of bundle.cards) {
+          if (!canCoDraft(expCard, baseCard)) continue;
+          if (baseCard.ruleHook.effects.some((e) => e !== null && typeof e === 'object' && e.kind === 'cold_bore_burst')) {
+            errors.push(
+              `expansionCard[${expCard.id}]: slag_bleed_heat_band (zero-cooling while firing) must be mutually exclusive with ${baseCard.id}`,
+            );
+          }
+        }
+        for (const otherExp of expansionCardMap.values()) {
+          if (otherExp.id === expCard.id || !canCoDraft(expCard, otherExp)) continue;
+          if (
+            otherExp.ruleHook.effects.some(
+              (e) =>
+                e !== null &&
+                typeof e === 'object' &&
+                (e.kind === 'cryo_inversion_redline' || e.kind === 'redline_governor_valve'),
+            )
+          ) {
+            errors.push(
+              `expansionCard[${expCard.id}]: slag_bleed_heat_band (zero-cooling while firing) must be mutually exclusive with ${otherExp.id}`,
+            );
+          }
+        }
         const dt = 1 / 60;
         for (const baseCard of bundle.cards) {
           if (!canCoDraft(expCard, baseCard)) continue;
@@ -5934,8 +5993,32 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         }
       }
 
-      // [R28-D3] #32 choke_bore_sabot (fireRate * heatPerShot < 1.0) Tier-1 sustain, cooling-fins infinite sustain & #22 Redline hover
+      // [R31A-4] Post-Q7 mutual exclusion guard: #22 redline_governor_valve (90% forced overheat) <-> #24 furnace_overpressure_chamber
+      if (eff.kind === 'redline_governor_valve') {
+        for (const otherExp of expansionCardMap.values()) {
+          if (otherExp.id === expCard.id || !canCoDraft(expCard, otherExp)) continue;
+          if (
+            otherExp.ruleHook.effects.some(
+              (e) => e !== null && typeof e === 'object' && e.kind === 'furnace_overpressure_chamber',
+            )
+          ) {
+            errors.push(
+              `expansionCard[${expCard.id}]: redline_governor_valve must be mutually exclusive with ${otherExp.id}`,
+            );
+          }
+        }
+      }
+
+      // [R28-D3 / R31A-4] #32 choke_bore_sabot (fireRate * heatPerShot < 1.0) Tier-1 sustain, cooling-fins infinite sustain, #22 Redline hover & #08 mutex
       if (eff.kind === 'choke_bore_sabot' && isFiniteNum(eff.fireRateMultiplier) && isFiniteNum(eff.heatPerShotMultiplier)) {
+        for (const baseCard of bundle.cards) {
+          if (!canCoDraft(expCard, baseCard)) continue;
+          if (baseCard.ruleHook.effects.some((e) => e !== null && typeof e === 'object' && e.kind === 'charge_release_cadence')) {
+            errors.push(
+              `expansionCard[${expCard.id}]: choke_bore_sabot must be mutually exclusive with ${baseCard.id} (blocks stacked 0.46x RoF / 2.32x heat / +4 pierce tight shotgun)`,
+            );
+          }
+        }
         const heatRateMult = eff.fireRateMultiplier * eff.heatPerShotMultiplier;
         for (const t of bundle.turrets) {
           if (expExcl.has(t.id) || !isFiniteNum(t.stats.fireRate) || !isFiniteNum(t.stats.heatPerShot) || !isFiniteNum(t.stats.coolPerSec)) continue;
@@ -6060,10 +6143,13 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           if (!hasSharedTurret) continue;
           const adrEff = baseCard.ruleHook.effects.find((e) => e !== null && typeof e === 'object' && e.kind === 'missing_hp_overdrive');
           if (adrEff !== undefined && adrEff.kind === 'missing_hp_overdrive') {
+            // [R31A-3] Live runtime hard-caps combined survival fire-rate multiplier at 2.50x (src/sim/cardsExpansion.ts:8060-8075);
+            // keep uncapped >= 3.0x hard error as anti-data-inflation ceiling while tracking live 2.50x cap parity.
             const maxT1Mult = (1 + 9.9 * adrEff.fireRatePer10PctMissing) * eff.fireRateBoostMultiplier;
+            const cappedT1Mult = Math.min(2.5, maxT1Mult);
             if (maxT1Mult >= 3.0 - 1e-9) {
               errors.push(
-                `expansionCard[${expCard.id}]: per-tide 1-HP lock co-drafts with ${baseCard.id} for up to ${maxT1Mult.toFixed(2)}x T1 (${(maxT1Mult * 1.55).toFixed(2)}x T3) fire rate during ${eff.invulnDurationSec}s invulnerability`,
+                `expansionCard[${expCard.id}]: per-tide 1-HP lock co-drafts with ${baseCard.id} for uncapped ${maxT1Mult.toFixed(2)}x T1 (runtime-capped ${cappedT1Mult.toFixed(2)}x T1 / ${(cappedT1Mult * 1.55).toFixed(2)}x T3) fire rate during ${eff.invulnDurationSec}s invulnerability`,
               );
             }
           }

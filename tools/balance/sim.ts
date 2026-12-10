@@ -1050,7 +1050,7 @@ function scoreCardForAi(
             score += 0.02;
             break;
           case 'returning_blade':
-            score += profile === 'ace' ? -0.3 : -0.1;
+            score += profile === 'ace' ? -0.18 : -0.1;
             break;
           case 'pierce_slug':
             score -= 0.02;
@@ -1063,8 +1063,9 @@ function scoreCardForAi(
             void _exhaustive;
           }
         }
-        if (turret.delivery === 'delayed_mortar' && ownedKinds.has('cold_bore_burst')) {
-          score -= 0.08;
+        if (ownedKinds.has('cold_bore_burst')) {
+          // [R31B-1A] Symmetric anti-synergy with #07 cold_bore_burst (0.66 * 0.92 = 0.607x passive cool)
+          clashPenalty -= profile === 'ace' ? 0.16 : 0.12;
         }
         break;
       case 'missing_hp_overdrive':
@@ -1085,7 +1086,7 @@ function scoreCardForAi(
             score += profile === 'ace' ? -0.06 : 0.01;
             break;
           case 'returning_blade':
-            score += profile === 'ace' ? -0.14 : 0.03;
+            score += profile === 'ace' ? -0.2 : 0.03;
             break;
           default: {
             const _exhaustive: never = turret.delivery;
@@ -1175,7 +1176,7 @@ function scoreCardForAi(
             score += profile === 'ace' ? 0.05 : 0.06;
             break;
           case 'returning_blade':
-            score += profile === 'ace' ? 0.1 : 0.06;
+            score += profile === 'ace' ? -0.02 : 0.04;
             break;
           case 'breach_scatter':
             score += profile === 'ace' ? -0.05 : 0.02;
@@ -1191,8 +1192,12 @@ function scoreCardForAi(
             void _exhaustive;
           }
         }
-        if (ownedKinds.has('manual_vent_barrier') || ownedKinds.has('kill_heat_vent')) {
+        if (ownedKinds.has('manual_vent_barrier')) {
           score += 0.02;
+        }
+        if (ownedKinds.has('kill_heat_vent')) {
+          // [R31B-1A] Passive cool stacks multiplicatively (0.92 * 0.66 = 0.607x), colliding with cold-bore cycling
+          clashPenalty -= profile === 'ace' ? 0.16 : 0.12;
         }
         if (ownedKinds.has('overheat_blast')) {
           clashPenalty -= profile === 'ace' ? 0.34 : 0.24;
@@ -1242,13 +1247,13 @@ function scoreCardForAi(
             score += profile === 'ace' ? 0.0 : -0.1;
             break;
           case 'returning_blade':
-            score += profile === 'ace' ? -0.14 : 0.0;
+            score += profile === 'ace' ? -0.18 : 0.0;
             break;
           case 'pierce_slug':
             score += 0.14;
             break;
           case 'delayed_mortar':
-            score += profile === 'ace' ? -0.16 : -0.11;
+            score += profile === 'ace' ? -0.36 : -0.11;
             break;
           default: {
             const _exhaustive: never = turret.delivery;
@@ -1297,7 +1302,7 @@ function scoreCardForAi(
             score += 0.03;
             break;
           case 'returning_blade':
-            score += profile === 'ace' ? -0.16 : -0.06;
+            score += profile === 'ace' ? -0.2 : -0.06;
             break;
           case 'rapid_stream':
             score += profile === 'ace' ? -0.05 : 0.0;
@@ -1345,16 +1350,16 @@ function scoreCardForAi(
         if (ownedKinds.has('impact_snare_anchor')) {
           score += 0.05;
         }
-        if (turret.delivery === 'delayed_mortar' && ownedKinds.has('split_projectile')) {
-          score -= 0.15;
+        if (ownedKinds.has('split_projectile')) {
+          score -= 0.14;
         }
         break;
       case 'regenerating_aegis_plate':
-        score += profile === 'ace' ? -0.05 : 0.04;
+        score += profile === 'ace' ? -0.07 : 0.04;
         if (turret.delivery === 'escalating_lance') {
           score += 0.02;
         } else if (turret.delivery === 'returning_blade') {
-          score += profile === 'ace' ? -0.18 : -0.16;
+          score += profile === 'ace' ? -0.22 : -0.16;
         }
         if (ownedKinds.has('tide_rush_wager') || ownedKinds.has('mutual_fragility_pact')) {
           score += 0.05;
@@ -1369,13 +1374,13 @@ function scoreCardForAi(
             score += profile === 'ace' ? 0.06 : 0.1;
             break;
           case 'delayed_mortar':
-            score += profile === 'ace' ? -0.06 : 0.09;
+            score += profile === 'ace' ? -0.14 : 0.09;
             break;
           case 'escalating_lance':
             score += profile === 'ace' ? 0.06 : 0.1;
             break;
           case 'returning_blade':
-            score += profile === 'ace' ? -0.1 : -0.02;
+            score += profile === 'ace' ? -0.19 : -0.02;
             break;
           case 'rapid_stream':
             score += profile === 'ace' ? 0.06 : 0.1;
@@ -1465,10 +1470,10 @@ function scoreCardForAi(
             score += profile === 'ace' ? 0.05 : 0.14;
             break;
           case 'returning_blade':
-            score += profile === 'ace' ? -0.1 : -0.02;
+            score += profile === 'ace' ? 0.0 : -0.02;
             break;
           case 'delayed_mortar':
-            score += profile === 'ace' ? -0.22 : 0.05;
+            score += profile === 'ace' ? -0.12 : 0.05;
             break;
           case 'rapid_stream':
             score += profile === 'ace' ? 0.11 : 0.07;
@@ -1491,7 +1496,7 @@ function scoreCardForAi(
             score += profile === 'ace' ? 0.1 : 0.15;
             break;
           case 'delayed_mortar':
-            score += profile === 'ace' ? -0.04 : 0.01;
+            score += profile === 'ace' ? -0.1 : 0.01;
             break;
           case 'returning_blade':
             score += 0.17;
@@ -1532,7 +1537,7 @@ function scoreCardForAi(
             score += 0.1;
             break;
           case 'returning_blade':
-            score += profile === 'ace' ? -0.2 : -0.09;
+            score += profile === 'ace' ? -0.14 : -0.09;
             break;
           case 'escalating_lance':
             score += profile === 'ace' ? -0.04 : 0.1;
@@ -1556,7 +1561,7 @@ function scoreCardForAi(
             score += 0.03;
             break;
           case 'returning_blade':
-            score += profile === 'ace' ? -0.32 : -0.24;
+            score += profile === 'ace' ? -0.18 : -0.24;
             break;
           case 'breach_scatter':
             score -= 0.05;
@@ -1565,7 +1570,7 @@ function scoreCardForAi(
             score += 0.03;
             break;
           case 'delayed_mortar':
-            score += 0.02;
+            score += profile === 'ace' ? -0.08 : -0.06;
             break;
           default: {
             const _exhaustive: never = turret.delivery;
@@ -1791,7 +1796,7 @@ function enemyThreatScore(
     if (mods.hasLongRangeAccel && !urgentCloseThreat) {
       const dist = Math.hypot(enemy.x + TURRET_SETBACK_ROAD, enemy.y);
       if (dist > mods.longRangeFarThreshold) {
-        score += profile === 'ace' ? 0.45 : 0.3;
+        score += profile === 'ace' ? 1.05 : 0.65;
       } else if (dist < mods.longRangeNearThreshold) {
         score -= 0.25;
       }
@@ -2034,7 +2039,7 @@ function selectTargetForTurret(
       return undefined;
     }
     if (turret.delivery === 'delayed_mortar') {
-      const leadX = predictEnemyX(bestEnemy, mods.enemySpeedMult, turret.stats.fuseSec * 0.45);
+      const leadX = predictEnemyX(bestEnemy, mods.enemySpeedMult, turret.stats.fuseSec * 0.88);
       return { target: bestEnemy, aimX: leadX, aimY: bestEnemy.y };
     }
     return { target: bestEnemy, aimX: bestEnemy.x, aimY: bestEnemy.y };
@@ -3712,12 +3717,13 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
 
       let curX = originX;
       let curY = originY;
-      const searchR = mods.ricochetSearchRadius * (RICOCHET_SEARCH_SCALE / ROAD_TO_WORLD_SCALE);
+      // [Commit 5M] Exact 2D world-pixel ricochet distance (mirrors src/sim/engine.ts 68 * 1.15 = 78.2px across BOTH road-Y and 440px highway-X)
+      const searchRPx = mods.ricochetSearchRadius * RICOCHET_SEARCH_SCALE;
       let bounced = false;
 
       for (let hop = 0; hop < mods.ricochetBounces; hop++) {
         let nearest: ActiveEnemy | undefined;
-        let nearestDist = searchR;
+        let nearestDistPx = searchRPx;
 
         for (let i = 0; i < enemies.length; i++) {
           const cand = enemies[i];
@@ -3727,9 +3733,12 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
           if (ricochetAttemptExcludedScratch.includes(cand.id)) {
             continue;
           }
-          const dist = Math.hypot(cand.x - curX, cand.y - curY);
-          if (dist <= nearestDist) {
-            nearestDist = dist;
+          const distPx = Math.hypot(
+            (cand.x - curX) * ROAD_TO_WORLD_SCALE,
+            (cand.y - curY) * WORLD_LATERAL_SCALE,
+          );
+          if (distPx <= nearestDistPx + 1e-9) {
+            nearestDistPx = distPx;
             nearest = cand;
           }
         }
@@ -5003,7 +5012,8 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                 (wouldOverheatMinTier ||
                   (!spitterInRange &&
                     !hasRangedBossThreat &&
-                    nearestX > 300 &&
+                    nearestX > 360 &&
+                    livingCount <= 6 &&
                     ((heatPct >= effectiveColdCap && tierNextBuf[0]! >= heatPct) ||
                       (tierNextBuf[0]! > effectiveColdCap && tierPeakBuf[0]! > effectiveColdCap))))
               ) {
@@ -5013,7 +5023,8 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                 (heatPct <= coldHotResume + 1e-6 ||
                   spitterInRange ||
                   hasRangedBossThreat ||
-                  nearestX <= 300)
+                  nearestX <= 320 ||
+                  livingCount > 6)
               ) {
                 isHeatVenting = false;
               }
@@ -5060,11 +5071,18 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                 heatPct - mods.coldBoreColdThreshold <=
                   (passiveCoolPerSec * 0.35 / effectiveHeatMax) * HEAT_MAX
               ) {
-                // Just above coldThreshold (25-35%) with safe distance (>280u): briefly hold fire (<=0.35s) to snap < coldThreshold for 1.44x + shred instead of 1.00x Tier-0 dead-zone fire
+                // Just above coldThreshold with safe distance (>280u): briefly hold fire (<=0.35s) to snap < coldThreshold for 1.49x + shred instead of 1.00x neutral fire
                 desiredTier = throttleTier > 1 ? 1 : throttleTier;
                 isHoldingFire = true;
+              } else if (
+                (spitterInRange || hasRangedBossThreat || nearestX <= 280 || livingCount >= 5) &&
+                heatPct < mods.coldBoreHotThreshold - 4 &&
+                tierPeakBuf[1]! < effectiveColdCap
+              ) {
+                // [R31B-1A] Under active pressure in neutral band (<hotThreshold): sustain Tier 1 instead of starving at Tier 0 (0.65x FR)
+                desiredTier = 1;
               } else {
-                // Under spitter/boss/wall pressure or higher heat: drop to Tier 0 (0.45x heat) to keep firing while net-cooling back < coldThreshold
+                // Near hotThreshold or low-pressure cool-back: drop to Tier 0 (0.45x heat) to keep firing while net-cooling back < coldThreshold
                 desiredTier = 0;
               }
             } else {

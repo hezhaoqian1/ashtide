@@ -66,7 +66,11 @@ const MUTED_PROJ_OVERPEN = '#8AB8CE';
 const MUTED_BOOMERANG_FILL = '#AAB2BE';
 const MUTED_OVERPEN_TRAIL = '#8FA8BE';
 const MUTED_HIT_SPARK = '#D99226';
+const MUTED_HIT_SPARK_ARMORED = '#8BA0B3';
 const MUTED_ASH_RING_OUTER = '#B5A692';
+const MUTED_ASH_RING_INNER = '#A9A090';
+const BRIGHT_ASH_RING_INNER = '#C4B9A6';
+const TURRET_HEAT_BEZEL_COLOR = '#11151D';
 
 // Expansion Ashlings (#7..#12) & #9 Bulwark Aura palette endpoints (steady Flash-OFF -> Flash-ON)
 const MUTED_AEGIS_CYAN = '#5EA3CC';
@@ -75,9 +79,9 @@ const MUTED_AMBER_ACCENT = '#D99226';
 const BRIGHT_AMBER_ACCENT = '#FBA83C';
 const MUTED_AMBER_CORE = '#EAB34C';
 const BRIGHT_AMBER_CORE = '#FEF08A';
-const MUTED_WARDER_DISC = '#2EA89A';
+const MUTED_WARDER_DISC = '#2DA89A';
 const BRIGHT_WARDER_DISC = '#2DD4BF';
-const MUTED_WARDER_TEAL = '#38A89D';
+const MUTED_WARDER_TEAL = '#2DA89D';
 const BRIGHT_WARDER_TEAL = '#2DD4BF';
 const MUTED_WARDER_CREST = '#74CFC4';
 const BRIGHT_WARDER_CREST = '#CCFBF1';
@@ -107,6 +111,13 @@ const MUTED_SCORCH_NEAR_CORE = '#D99226';
 const BRIGHT_SCORCH_NEAR_CORE = '#FEF08A';
 const SCORCH_WAKE_NEAR_DEATH_MIN_Y = 560;
 const SCORCH_WAKE_NEAR_ZONE_BACKING_ALPHA = 0.86;
+const FLARE_SKITTER_POUNCE_MIN_Y = 600;
+const FLARE_SKITTER_POUNCE_PULSE_HZ = 1.8;
+const FLARE_SKITTER_POUNCE_BACKING_ALPHA = 0.84;
+const FLARE_SKITTER_POUNCE_BACK_START_RAD = (5 * Math.PI) / 180;
+const FLARE_SKITTER_POUNCE_BACK_END_RAD = (175 * Math.PI) / 180;
+const FLARE_SKITTER_POUNCE_FG_START_RAD = (8 * Math.PI) / 180;
+const FLARE_SKITTER_POUNCE_FG_END_RAD = (172 * Math.PI) / 180;
 const ELITE_AFFIX_BACKING_ALPHA = 0.84;
 const ELITE_AFFIX_PULSE_HZ = 1.5;
 const TWO_PI = Math.PI * 2;
@@ -212,6 +223,7 @@ interface FlashPaletteCache {
   sparkEmber: string;
   sparkArmored: string;
   ashRingOuter: string;
+  ashRingInner: string;
   aegisCyan: string;
   amberAccent: string;
   amberCore: string;
@@ -243,6 +255,7 @@ const FLASH_PALETTE_CACHE: FlashPaletteCache = {
   sparkEmber: PALETTE.projectile.ember,
   sparkArmored: PALETTE.damageNumber.armored,
   ashRingOuter: PALETTE.feedback.ashRingOuter,
+  ashRingInner: BRIGHT_ASH_RING_INNER,
   aegisCyan: BRIGHT_AEGIS_CYAN,
   amberAccent: BRIGHT_AMBER_ACCENT,
   amberCore: BRIGHT_AMBER_CORE,
@@ -276,8 +289,9 @@ function syncFlashPaletteCache(flashIntensity: number): FlashPaletteCache {
     FLASH_PALETTE_CACHE.sparkNormal = MUTED_HIT_SPARK;
     FLASH_PALETTE_CACHE.sparkCrit = MUTED_HIT_SPARK;
     FLASH_PALETTE_CACHE.sparkEmber = MUTED_HIT_SPARK;
-    FLASH_PALETTE_CACHE.sparkArmored = MUTED_HIT_SPARK;
+    FLASH_PALETTE_CACHE.sparkArmored = MUTED_HIT_SPARK_ARMORED;
     FLASH_PALETTE_CACHE.ashRingOuter = MUTED_ASH_RING_OUTER;
+    FLASH_PALETTE_CACHE.ashRingInner = MUTED_ASH_RING_INNER;
     FLASH_PALETTE_CACHE.aegisCyan = MUTED_AEGIS_CYAN;
     FLASH_PALETTE_CACHE.amberAccent = MUTED_AMBER_ACCENT;
     FLASH_PALETTE_CACHE.amberCore = MUTED_AMBER_CORE;
@@ -306,6 +320,7 @@ function syncFlashPaletteCache(flashIntensity: number): FlashPaletteCache {
     FLASH_PALETTE_CACHE.sparkEmber = PALETTE.projectile.ember;
     FLASH_PALETTE_CACHE.sparkArmored = PALETTE.damageNumber.armored;
     FLASH_PALETTE_CACHE.ashRingOuter = PALETTE.feedback.ashRingOuter;
+    FLASH_PALETTE_CACHE.ashRingInner = BRIGHT_ASH_RING_INNER;
     FLASH_PALETTE_CACHE.aegisCyan = BRIGHT_AEGIS_CYAN;
     FLASH_PALETTE_CACHE.amberAccent = BRIGHT_AMBER_ACCENT;
     FLASH_PALETTE_CACHE.amberCore = BRIGHT_AMBER_CORE;
@@ -332,13 +347,14 @@ function syncFlashPaletteCache(flashIntensity: number): FlashPaletteCache {
     FLASH_PALETTE_CACHE.sparkNormal = lerpHexRgb(217, 146, 38, 255, 247, 230, flashIntensity);
     FLASH_PALETTE_CACHE.sparkCrit = lerpHexRgb(217, 146, 38, 255, 245, 192, flashIntensity);
     FLASH_PALETTE_CACHE.sparkEmber = lerpHexRgb(217, 146, 38, 242, 166, 73, flashIntensity);
-    FLASH_PALETTE_CACHE.sparkArmored = lerpHexRgb(217, 146, 38, 159, 176, 194, flashIntensity);
+    FLASH_PALETTE_CACHE.sparkArmored = lerpHexRgb(139, 160, 179, 159, 176, 194, flashIntensity);
     FLASH_PALETTE_CACHE.ashRingOuter = lerpHexRgb(181, 166, 146, 217, 203, 181, flashIntensity);
+    FLASH_PALETTE_CACHE.ashRingInner = lerpHexRgb(169, 160, 144, 196, 185, 166, flashIntensity);
     FLASH_PALETTE_CACHE.aegisCyan = lerpHexRgb(94, 163, 204, 103, 232, 249, flashIntensity);
     FLASH_PALETTE_CACHE.amberAccent = lerpHexRgb(217, 146, 38, 251, 168, 60, flashIntensity);
     FLASH_PALETTE_CACHE.amberCore = lerpHexRgb(234, 179, 76, 254, 240, 138, flashIntensity);
-    FLASH_PALETTE_CACHE.warderAuraDisc = lerpHexRgb(46, 168, 154, 45, 212, 191, flashIntensity);
-    FLASH_PALETTE_CACHE.warderTeal = lerpHexRgb(56, 168, 157, 45, 212, 191, flashIntensity);
+    FLASH_PALETTE_CACHE.warderAuraDisc = lerpHexRgb(45, 168, 154, 45, 212, 191, flashIntensity);
+    FLASH_PALETTE_CACHE.warderTeal = lerpHexRgb(45, 168, 157, 45, 212, 191, flashIntensity);
     FLASH_PALETTE_CACHE.warderCrest = lerpHexRgb(116, 207, 196, 204, 251, 241, flashIntensity);
     FLASH_PALETTE_CACHE.broodViolet = lerpHexRgb(212, 130, 236, 245, 194, 255, flashIntensity);
     FLASH_PALETTE_CACHE.broodPodBroken = lerpHexRgb(229, 164, 50, 253, 224, 71, flashIntensity);
@@ -386,7 +402,7 @@ function resolveHitSparkColor(
   colors: FlashPaletteCache,
 ): string {
   if (flashIntensity <= 0) {
-    return MUTED_HIT_SPARK;
+    return rawColor === PALETTE.damageNumber.armored ? MUTED_HIT_SPARK_ARMORED : MUTED_HIT_SPARK;
   }
   if (flashIntensity >= 1) {
     return rawColor;
@@ -417,8 +433,7 @@ const THROTTLED_PARTICLE_CORE_ALPHA = 0.06;
 const THROTTLED_SHELL_SHARD_ALPHA = 0.04;
 const THROTTLED_SHELL_SHARD_FRAME_BUDGET = 0.1;
 const THROTTLED_ASH_RING_INNER_ALPHA = 0.05;
-const THROTTLED_SUPPRESSED_CUE_CAP_ON = 0.055;
-const THROTTLED_SUPPRESSED_CUE_CAP_OFF = 0.1;
+const THROTTLED_SUPPRESSED_CUE_CAP = 0.055;
 const MAX_THROTTLED_HIT_SPARK_STROKES_PER_FRAME = 8;
 const CRIT_BACKING_ALPHA = 0.88;
 const CRIT_PLATE_BACKING_ALPHA = 0.9;
@@ -470,6 +485,7 @@ export interface RenderCanvasOptions {
   readonly showEnemyBars?: boolean | undefined;
   readonly shakeOverride?: ShakeSample | undefined;
   readonly dtMs?: number | undefined;
+  readonly reducedMotion?: boolean | undefined;
 }
 
 const EMPTY_RENDER_OPTIONS: RenderCanvasOptions = {};
@@ -2233,6 +2249,7 @@ function drawEnemyEliteAffixSigil(
   safeFlash: number,
   elapsedMs: number,
   colors: FlashPaletteCache,
+  reducedMotion = false,
 ): void {
   if (
     affixId !== 'surge' &&
@@ -2248,7 +2265,7 @@ function drawEnemyEliteAffixSigil(
 
   const safeElapsedMs = Number.isFinite(elapsedMs) ? elapsedMs : 0;
   const pulse01 =
-    safeFlash > 0
+    !reducedMotion && safeFlash > 0
       ? 0.5 + 0.5 * Math.sin(safeElapsedMs * 0.001 * TWO_PI * ELITE_AFFIX_PULSE_HZ)
       : 0;
   const sigilAlpha = clamp(0.92 + (0.05 + 0.03 * pulse01) * safeFlash, 0.92, 1);
@@ -2448,13 +2465,14 @@ function drawEnemyScorchWakeNearDeathCorePulse(
   safeFlash: number,
   elapsedMs: number,
   colors: FlashPaletteCache,
+  reducedMotion = false,
 ): void {
   if (!Number.isFinite(r) || r <= 0) {
     return;
   }
   const safeElapsedMs = Number.isFinite(elapsedMs) ? elapsedMs : 0;
   const pulse01 =
-    safeFlash > 0
+    !reducedMotion && safeFlash > 0
       ? 0.5 + 0.5 * Math.sin(safeElapsedMs * 0.001 * TWO_PI * ELITE_AFFIX_PULSE_HZ)
       : 0;
   const pulseScale = 1 + 0.08 * pulse01 * safeFlash;
@@ -2484,6 +2502,55 @@ function drawEnemyScorchWakeNearDeathCorePulse(
   ctx.restore();
 }
 
+/**
+ * Zero-GC Canvas2D mirror of Commit 35U `drawFlareSkitterDetailOverlay` near-detonation (`y >= 600`)
+ * outer high-contrast lower-prow warning arc in unrotated screen-aligned enemy-centered space:
+ * Pass-1 dark contour backing (`#0D1015 @ 0.84`, `lineWidth = 3.4`, `[+5°, +175°]`) +
+ * Pass-2 amber-gold foreground (`colors.amberAccent @ pounceRingAlpha`, `lineWidth = 1.6`, `[+8°, +172°]`)
+ * at `pounceArcR = r * 1.46 + 4.0 + 0.45 * pouncePulse01 * safeFlash`.
+ * Steady (`pouncePulse01 = 0`, constant `pounceArcR = r * 1.46 + 4.0`) when Flash-OFF or `reducedMotion === true`.
+ */
+function drawEnemyFlareSkitterNearDetonationArc(
+  ctx: CanvasRenderingContext2D,
+  r: number,
+  safeFlash: number,
+  elapsedMs: number,
+  colors: FlashPaletteCache,
+  reducedMotion = false,
+): void {
+  if (!Number.isFinite(r) || r <= 0) {
+    return;
+  }
+  const safeElapsedMs = Number.isFinite(elapsedMs) ? elapsedMs : 0;
+  const pouncePulse01 =
+    !reducedMotion && safeFlash > 0
+      ? 0.5 + 0.5 * Math.sin(safeElapsedMs * 0.001 * TWO_PI * FLARE_SKITTER_POUNCE_PULSE_HZ)
+      : 0;
+  const pounceArcR = r * 1.46 + 4.0 + 0.45 * pouncePulse01 * safeFlash;
+  const pounceRingAlpha = clamp(0.9 + (0.04 + 0.03 * pouncePulse01) * safeFlash, 0.9, 0.97);
+
+  ctx.save();
+  ctx.lineCap = 'butt';
+
+  // Pass 1: dark contour backing (#0D1015 @ 0.84, lineWidth = 3.4, [+5°, +175°])
+  ctx.globalAlpha = FLARE_SKITTER_POUNCE_BACKING_ALPHA;
+  ctx.strokeStyle = CANVAS_DARK_BACKING_COLOR;
+  ctx.lineWidth = 3.4;
+  ctx.beginPath();
+  ctx.arc(0, 0, pounceArcR, FLARE_SKITTER_POUNCE_BACK_START_RAD, FLARE_SKITTER_POUNCE_BACK_END_RAD);
+  ctx.stroke();
+
+  // Pass 2: amber-gold foreground (colors.amberAccent @ pounceRingAlpha, lineWidth = 1.6, [+8°, +172°])
+  ctx.globalAlpha = pounceRingAlpha;
+  ctx.strokeStyle = colors.amberAccent;
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.arc(0, 0, pounceArcR, FLARE_SKITTER_POUNCE_FG_START_RAD, FLARE_SKITTER_POUNCE_FG_END_RAD);
+  ctx.stroke();
+
+  ctx.restore();
+}
+
 function drawEnemy(
   ctx: CanvasRenderingContext2D,
   enemy: RenderEnemySnapshot,
@@ -2493,6 +2560,7 @@ function drawEnemy(
   flashIntensity = 1,
   elapsedMs = 0,
   strobeGate?: CanvasStrobeGate,
+  reducedMotion = false,
 ): void {
   const ex = finiteOr(enemy.x, 0);
   const ey = finiteOr(enemy.y, 0);
@@ -2599,6 +2667,19 @@ function drawEnemy(
 
   const safeHp = finiteOr(enemy.hp, 0);
 
+  // #10 flare-skitter red-zone (y >= 600) near-detonation outer lower-prow warning arc
+  // (alive non-Boss only, unrotated screen-aligned enemy-centered space, below bilateral upper-shoulder affixes & HP bar)
+  if (
+    !isBoss &&
+    safeHp > 0 &&
+    species === 'flare-skitter' &&
+    enemy.selfDestructOnAttack !== false &&
+    Number.isFinite(enemy.y) &&
+    enemy.y >= FLARE_SKITTER_POUNCE_MIN_Y
+  ) {
+    drawEnemyFlareSkitterNearDetonationArc(ctx, r, safeFlash, elapsedMs, colors, reducedMotion);
+  }
+
   // Shared T10+ Elite Affix bilateral shoulder-wing sigil & scorch-wake y >= 560 near-death core pulse
   // (alive non-Boss only, unrotated screen-aligned enemy-centered space, dark-backed)
   if (!isBoss && safeHp > 0 && enemy.eliteAffix !== undefined) {
@@ -2607,20 +2688,16 @@ function drawEnemy(
       Number.isFinite(enemy.y) &&
       enemy.y >= SCORCH_WAKE_NEAR_DEATH_MIN_Y
     ) {
-      drawEnemyScorchWakeNearDeathCorePulse(ctx, r, safeFlash, elapsedMs, colors);
+      drawEnemyScorchWakeNearDeathCorePulse(ctx, r, safeFlash, elapsedMs, colors, reducedMotion);
     }
-    drawEnemyEliteAffixSigil(ctx, enemy.eliteAffix, r, safeFlash, elapsedMs, colors);
+    drawEnemyEliteAffixSigil(ctx, enemy.eliteAffix, r, safeFlash, elapsedMs, colors, reducedMotion);
   }
 
   const suppressed = flash.suppressedStrobe === true;
   const suppressedWhiteScale =
     strobeGate !== undefined ? strobeGate.throttledSuppressedWhiteScale : 1;
   const suppressedCueCap =
-    strobeGate !== undefined
-      ? strobeGate.throttledSuppressedCueCap
-      : safeFlash > 0
-        ? THROTTLED_SUPPRESSED_CUE_CAP_ON
-        : THROTTLED_SUPPRESSED_CUE_CAP_OFF;
+    strobeGate !== undefined ? strobeGate.throttledSuppressedCueCap : THROTTLED_SUPPRESSED_CUE_CAP;
 
   // Hit flash layer: pure clean #FFFDF7 silhouette flash (large/boss targets capped at 0.65 to avoid glare)
   if (flash.active && (suppressed ? flash.alpha > 0.01 : flash.alpha > 0)) {
@@ -2782,6 +2859,8 @@ function drawTurretBarrel(
       ctx.fillRect(4, -10, 26, 20);
       ctx.fillStyle = PALETTE.turret.trim;
       ctx.fillRect(25, -11, 6, 22);
+      ctx.fillStyle = TURRET_HEAT_BEZEL_COLOR;
+      ctx.fillRect(8.5, -7.5, 13, 15);
       ctx.fillStyle = heatColor;
       ctx.fillRect(10, -6, 10, 12);
       break;
@@ -2803,7 +2882,9 @@ function drawTurretBarrel(
     }
   }
 
-  // Heat vent indicator strip along breech
+  // Heat vent indicator strip along breech (+1.5px dark recessed bezel for WCAG >= 5.13:1 across all heat tiers)
+  ctx.fillStyle = TURRET_HEAT_BEZEL_COLOR;
+  ctx.fillRect(6.5, -3, 17, 6);
   ctx.fillStyle = heatColor;
   ctx.fillRect(8, -1.5, 14, 3);
   ctx.restore();
@@ -2887,7 +2968,12 @@ function drawTurret(
   ctx.strokeStyle = PALETTE.turret.steel;
   ctx.stroke();
 
-  // Center sightline core node
+  // Center sightline core node (+1.5px dark recessed bezel for WCAG >= 5.13:1 when overheated)
+  ctx.fillStyle = TURRET_HEAT_BEZEL_COLOR;
+  ctx.beginPath();
+  ctx.arc(2, 0, 5.5, 0, Math.PI * 2);
+  ctx.fill();
+
   ctx.fillStyle = turret.overheated ? PALETTE.heat.overheat : PALETTE.turret.sight;
   ctx.beginPath();
   ctx.arc(2, 0, 4, 0, Math.PI * 2);
@@ -3127,7 +3213,7 @@ function drawBackParticles(
   const overPenCoreAlphaScale = 0.72 + 0.28 * safeFlashIntensity;
   const overPenCoreWidthScale = 1.1 - 0.25 * safeFlashIntensity;
   const ashRingOuterAlphaScale = 0.65 + 0.25 * safeFlashIntensity;
-  const ashRingInnerAlphaScale = 0.35 + 0.2 * safeFlashIntensity;
+  const ashRingInnerAlphaScale = 0.68 + 0.18 * safeFlashIntensity;
   const scratch = particleBrightScratch;
   const scratchCap = scratch.length;
   const throttledOverPenAlpha = strobeGate.throttledOverPenAlpha;
@@ -3175,6 +3261,20 @@ function drawBackParticles(
       if (bkInnerR > 0.25) {
         ctx.moveTo(p.x + bkInnerR, p.y);
         ctx.arc(p.x, p.y, bkInnerR, TWO_PI, 0, true);
+      }
+      ctx.closePath();
+      ctx.fill();
+
+      const innerR = Math.max(1, p.size * 0.72);
+      const innerW = Math.max(1, 2 * p.alpha);
+      const innerBkHalfW = (innerW + CANVAS_DARK_BACKING_WIDTH_PAD_PX) * 0.5;
+      const innerBkOuterR = innerR + innerBkHalfW;
+      const innerBkInnerR = innerR - innerBkHalfW;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, innerBkOuterR, 0, TWO_PI, false);
+      if (innerBkInnerR > 0.25) {
+        ctx.moveTo(p.x + innerBkInnerR, p.y);
+        ctx.arc(p.x, p.y, innerBkInnerR, TWO_PI, 0, true);
       }
       ctx.closePath();
       ctx.fill();
@@ -3226,7 +3326,7 @@ function drawBackParticles(
       ctx.stroke();
 
       ctx.globalAlpha = fade * (isBright ? ashRingInnerAlphaScale : throttledAshRingInnerAlpha);
-      ctx.strokeStyle = p.strokeColor;
+      ctx.strokeStyle = isBright ? colors.ashRingInner : p.strokeColor;
       ctx.lineWidth = Math.max(1, 2 * p.alpha);
       ctx.beginPath();
       ctx.arc(p.x, p.y, Math.max(1, p.size * 0.72), 0, Math.PI * 2);
@@ -4096,7 +4196,7 @@ export class CanvasRenderer implements CanvasStrobeGate {
   private _throttledCritSlashAlpha = THROTTLED_CRIT_SLASH_ALPHA;
   private _throttledNormalBaselineAlpha = THROTTLED_NORMAL_BASELINE_ALPHA;
   private _throttledSuppressedWhiteScale = 1;
-  private _throttledSuppressedCueCap = THROTTLED_SUPPRESSED_CUE_CAP_OFF;
+  private _throttledSuppressedCueCap = THROTTLED_SUPPRESSED_CUE_CAP;
 
   private readonly slashDecisionIds = new Int32Array(DECISION_RING_CAPACITY).fill(-1);
   private readonly slashDecisionBright = new Uint8Array(DECISION_RING_CAPACITY);
@@ -4224,7 +4324,7 @@ export class CanvasRenderer implements CanvasStrobeGate {
     this._throttledCritSlashAlpha = THROTTLED_CRIT_SLASH_ALPHA;
     this._throttledNormalBaselineAlpha = THROTTLED_NORMAL_BASELINE_ALPHA;
     this._throttledSuppressedWhiteScale = 1;
-    this._throttledSuppressedCueCap = THROTTLED_SUPPRESSED_CUE_CAP_OFF;
+    this._throttledSuppressedCueCap = THROTTLED_SUPPRESSED_CUE_CAP;
     this.slashDecisionCount = 0;
     this.slashDecisionCursor = 0;
     this.slashDecisionIds.fill(-1);
@@ -4780,13 +4880,12 @@ export class CanvasRenderer implements CanvasStrobeGate {
     const itemScratchCap = ITEM_BRIGHT_SCRATCH.length;
     for (let idx = 0; idx < items.length; idx += 1) {
       const item = items[idx]!;
-      if (
-        item.tier === 'normal' &&
-        Number.isFinite(item.ageMs) &&
-        item.ageMs >= 0 &&
-        item.ageMs < 100
-      ) {
-        const baseAlpha = clamp01(1 - item.ageMs / 100) * clamp01(finiteOr(item.alpha, 1));
+      if (item.tier === 'normal') {
+        const withinBaselineWindow =
+          Number.isFinite(item.ageMs) && item.ageMs >= 0 && item.ageMs < 100;
+        const baseAlpha = withinBaselineWindow
+          ? clamp01(1 - item.ageMs / 100) * clamp01(finiteOr(item.alpha, 1))
+          : 0;
         if (baseAlpha > 0.01) {
           const isBright = this.resolveNormalBaselineBright(item.id);
           if (idx < itemScratchCap) {
@@ -4794,6 +4893,16 @@ export class CanvasRenderer implements CanvasStrobeGate {
           }
           if (!isBright) {
             this._throttledNormalBaselineCount += 1;
+          }
+        } else {
+          this.markDecisionSeen(
+            this.baselineDecisionIds,
+            this.baselineDecisionSeenGen,
+            this.baselineDecisionCount,
+            item.id,
+          );
+          if (idx < itemScratchCap) {
+            ITEM_BRIGHT_SCRATCH[idx] = 0;
           }
         }
       } else if (item.tier === 'crit') {
@@ -4807,7 +4916,19 @@ export class CanvasRenderer implements CanvasStrobeGate {
           if (!isBright) {
             this._throttledCritSlashCount += 1;
           }
+        } else {
+          this.markDecisionSeen(
+            this.slashDecisionIds,
+            this.slashDecisionSeenGen,
+            this.slashDecisionCount,
+            item.id,
+          );
+          if (idx < itemScratchCap) {
+            ITEM_BRIGHT_SCRATCH[idx] = 0;
+          }
         }
+      } else if (idx < itemScratchCap) {
+        ITEM_BRIGHT_SCRATCH[idx] = 0;
       }
     }
 
@@ -4843,11 +4964,9 @@ export class CanvasRenderer implements CanvasStrobeGate {
       (THROTTLED_CRIT_SLASH_ALPHA / Math.max(1, this._throttledCritSlashCount)) * inv;
     this._throttledNormalBaselineAlpha =
       (THROTTLED_NORMAL_BASELINE_ALPHA / Math.max(1, this._throttledNormalBaselineCount)) * inv;
-    const suppressedCueBaseCap =
-      safeFlash > 0 ? THROTTLED_SUPPRESSED_CUE_CAP_ON : THROTTLED_SUPPRESSED_CUE_CAP_OFF;
     this._throttledSuppressedWhiteScale = inv;
     this._throttledSuppressedCueCap =
-      (suppressedCueBaseCap / Math.max(1, this._throttledSuppressedFlashCount)) * inv;
+      (THROTTLED_SUPPRESSED_CUE_CAP / Math.max(1, this._throttledSuppressedFlashCount)) * inv;
   }
 
   render(
@@ -4862,6 +4981,7 @@ export class CanvasRenderer implements CanvasStrobeGate {
     const showAimReticle = options.showAimReticle !== false;
     const showEnemyBars = options.showEnemyBars !== false;
     const showMinimalHud = options.showMinimalHud === true;
+    const reducedMotion = options.reducedMotion === true;
 
     const activeParticles = pipeline.particles.getActiveView();
     const activeDamageNumbers = pipeline.damageNumbers.getActiveView();
@@ -4966,6 +5086,7 @@ export class CanvasRenderer implements CanvasStrobeGate {
         effectiveFlashIntensity,
         safeElapsedMs,
         this,
+        reducedMotion,
       );
     }
 

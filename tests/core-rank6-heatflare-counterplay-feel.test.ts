@@ -1390,8 +1390,8 @@ describe('Core Tactile Feel Rank #6 — Boss heat_flare Cease-Fire Reticle Wing-
   });
 
   it('6. direct soundEngine.consumeSimEvents() routes heat_flare counterplayBreak === true to playHeatVent(true) (bit-exact vent audio, batch dedup, zero-GC scratch reuse) while preserving punitive scorch & telegraph SFX', () => {
-    // 6a. Direct counterplayBreak === true across value = -12, -8, 0, undefined -> playHeatVent(true), 0 playBossAbility
-    for (const val of [-12, -8, 0, undefined] as const) {
+    // 6a. Direct counterplayBreak === true across valid value = 0, -0, undefined -> playHeatVent(true), 0 playBossAbility
+    for (const val of [0, -0, undefined] as const) {
       const ref = createAudioHarness(0x6a0660);
       const direct = createAudioHarness(0x6a0660);
       try {
@@ -1437,7 +1437,7 @@ describe('Core Tactile Feel Rank #6 — Boss heat_flare Cease-Fire Reticle Wing-
         const bossSpy = vi.spyOn(h.engine, 'playBossAbility');
         h.engine.consumeSimEvents([
           makeBossAbilityEv('heat_flare', 'trigger', { targetId: 1, value: 0, counterplayBreak: true }),
-          makeBossAbilityEv('heat_flare', 'trigger', { targetId: 2, value: -12, counterplayBreak: true }),
+          makeBossAbilityEv('heat_flare', 'trigger', { targetId: 2, value: 0, counterplayBreak: true }),
         ]);
         expect(ventSpy, 'batch dedup calls playHeatVent(true) once').toHaveBeenCalledTimes(1);
         expect(ventSpy).toHaveBeenCalledWith(true);
