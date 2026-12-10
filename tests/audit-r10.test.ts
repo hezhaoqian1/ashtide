@@ -484,17 +484,30 @@ describe('R10 5-category audit regressions (R10-1 through R10-6)', () => {
         reward: 10,
       }));
 
+    // Helper: clear non-ring FX (particles/chainSweeps) before renderWorld so R10-4 strictly isolates the kill impactRing!
+    const clearNonRingFx = (sc: unknown) => {
+      const fxPools = sc as {
+        particles?: Array<{ active: boolean }>;
+        chainSweeps?: Array<{ active: boolean }>;
+      };
+      if (fxPools.particles) {
+        for (const p of fxPools.particles) p.active = false;
+      }
+      if (fxPools.chainSweeps) {
+        for (const c of fxPools.chainSweeps) c.active = false;
+      }
+    };
+
     // 100% flash (Canvas2D drawPrecomputedRingFast emits filled ribbon quads via fillStyle/fillPath)
     s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
     s.consumeSimEvents(makeKills(100));
     s.updateVisualEffects(65, 65, 0);
+    clearNonRingFx(s);
     fxGfx.clear();
     s.renderWorld(1);
-    const alpha100 =
-      (
-        fxGfx.fillCalls.find((f) => (f.color === 0xf59e0b || f.color === 0xfbbf24) && f.alpha > 0) ??
-        fxGfx.lineCalls.find((l) => (l.color === 0xf59e0b || l.color === 0xfbbf24) && l.width >= 3.5)
-      )?.alpha ?? 0;
+    const ring100 = fxGfx.fillCalls.find((f) => f.color === 0xfbbf24 && f.alpha > 0);
+    expect(ring100).toBeDefined();
+    const alpha100 = ring100!.alpha;
 
     // 50% flash (must be ~half of 100%, NOT quarter!)
     const scene50 = new AshtideScene();
@@ -503,13 +516,12 @@ describe('R10 5-category audit regressions (R10-1 through R10-6)', () => {
     s50.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 0.5 };
     s50.consumeSimEvents(makeKills(200));
     s50.updateVisualEffects(65, 65, 0);
+    clearNonRingFx(s50);
     fx50.clear();
     s50.renderWorld(1);
-    const alpha50 =
-      (
-        fx50.fillCalls.find((f) => (f.color === 0xf59e0b || f.color === 0xfbbf24) && f.alpha > 0) ??
-        fx50.lineCalls.find((l) => (l.color === 0xf59e0b || l.color === 0xfbbf24) && l.width >= 3.5)
-      )?.alpha ?? 0;
+    const ring50 = fx50.fillCalls.find((f) => f.color === 0xfbbf24 && f.alpha > 0);
+    expect(ring50).toBeDefined();
+    const alpha50 = ring50!.alpha;
 
     // 0% flash (must NOT exceed 100% peak alpha, yet stay >= 3.0:1 WCAG!)
     const scene0 = new AshtideScene();
@@ -518,11 +530,10 @@ describe('R10 5-category audit regressions (R10-1 through R10-6)', () => {
     s0.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: false, flashIntensity: 0 };
     s0.consumeSimEvents(makeKills(300));
     s0.updateVisualEffects(65, 65, 0);
+    clearNonRingFx(s0);
     fx0.clear();
     s0.renderWorld(1);
-    const ring0 =
-      fx0.fillCalls.find((f) => f.color === 0xd4a56a && f.alpha > 0) ??
-      fx0.lineCalls.find((l) => l.color === 0xd4a56a && l.width >= 3.5);
+    const ring0 = fx0.fillCalls.find((f) => f.color === 0xd4a56a && f.alpha > 0);
     expect(ring0).toBeDefined();
     expect(alpha100).toBeGreaterThan(0.5);
     expect(alpha50).toBeGreaterThan(alpha100 * 0.42);
@@ -562,12 +573,28 @@ describe('R10 5-category audit regressions (R10-1 through R10-6)', () => {
       escortAuraRadius: 105,
     };
 
-    // Form 1 aura ring contrast >= 3.0:1 (Canvas2D zero-strokePath filled ribbon quads)
+    // Form 1 aura ring contrast >= 3.0:1 (Audit R12 P2-1: prefix-divergence diff vs escortAuraRadius=0
+    // isolates ONLY the aura fill so Boss Form 1 eyes 0x7dd3fc@1.0 can NEVER false-green!)
+    worldGfx.clear();
+    s.drawAsher(worldGfx, { ...baseBoss, escortAuraRadius: 0 }, 270, 260, 1, 'elite');
+    const noAuraFills = worldGfx.fillCalls.slice();
+
     worldGfx.clear();
     s.drawAsher(worldGfx, baseBoss, 270, 260, 1, 'elite');
-    const auraLine =
-      worldGfx.fillCalls.find((f) => f.color === 0x7dd3fc && f.alpha > 0) ??
-      worldGfx.lineCalls.find((l) => l.color === 0x7dd3fc && Math.abs(l.width - 1.8) < 0.05);
+    const withAuraFills = worldGfx.fillCalls;
+    const auraDelta = withAuraFills.length - noAuraFills.length;
+    expect(auraDelta, 'R12 P2-1: escortAuraRadius=105 inserts aura fills beyond Boss body/eyes').toBeGreaterThanOrEqual(1);
+    let divergeIdx = 0;
+    while (
+      divergeIdx < noAuraFills.length &&
+      divergeIdx < withAuraFills.length &&
+      noAuraFills[divergeIdx]!.color === withAuraFills[divergeIdx]!.color &&
+      Math.abs(noAuraFills[divergeIdx]!.alpha - withAuraFills[divergeIdx]!.alpha) < 1e-9
+    ) {
+      divergeIdx += 1;
+    }
+    const insertedAuraFills = withAuraFills.slice(divergeIdx, divergeIdx + auraDelta);
+    const auraLine = insertedAuraFills.find((f) => f.color === 0x7dd3fc && f.alpha > 0 && f.alpha < 0.995);
     expect(auraLine).toBeDefined();
     expect(contrastRatioHex(auraLine!.color, auraLine!.alpha, asphalt)).toBeGreaterThanOrEqual(3.0);
 

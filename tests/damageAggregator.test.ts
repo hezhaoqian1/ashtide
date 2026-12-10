@@ -666,4 +666,57 @@ describe('DenseDamageAggregator', () => {
     expect(Number.isFinite(hugeDmgOut[0]!.x)).toBe(true);
     expect(Number.isFinite(hugeDmgOut[0]!.y)).toBe(true);
   });
+
+  it('[Audit R12 P1-3 & P2-4] genuinely saturates MAX_BUCKETS=32 across distinct safe-range coords, guards enqueue(null), and caps entityRadius/revealDelayMs', () => {
+    // 1. P1-3: 32 distinct normal hits spaced 50,000px apart inside [-9e5, 9e5] genuinely fill all 32 buckets,
+    //    forcing compactClosestSameTierPair on the 33rd crit hit with 100% damage & crit conservation.
+    const agg = new DenseDamageAggregator({
+      burstThreshold: 1,
+      clusterRadiusPx: 72,
+      maxEmitPerFlush: 4,
+    });
+    const hits: DamageNumberSpawnParams[] = [];
+    let expectedTotal = 0;
+    for (let i = 0; i < MAX_BUCKETS; i += 1) {
+      hits.push(
+        makeHit({
+          x: -900_000 + i * 50_000,
+          y: 200 + (i % 4) * 500,
+          damage: 15,
+        }),
+      );
+      expectedTotal += 15;
+    }
+    hits.push(makeHit({ x: 240, y: 310, damage: 88, isCrit: true }));
+    expectedTotal += 88;
+    const out = agg.aggregateBatch(hits, 0);
+    const critSlots = out.filter((item) => item.isCrit);
+    expect(critSlots.length).toBeGreaterThanOrEqual(1);
+    expect(critSlots.reduce((sum, item) => sum + item.damage, 0)).toBe(88);
+    expect(out.reduce((sum, item) => sum + item.damage, 0)).toBe(expectedTotal);
+    expect(out.reduce((sum, item) => sum + item.hitCount, 0)).toBe(MAX_BUCKETS + 1);
+
+    // 2. P2-4a: enqueue(null) / enqueue(undefined) must return false without throwing
+    expect(() => agg.enqueue(null as unknown as DamageNumberSpawnParams)).not.toThrow();
+    expect(agg.enqueue(null as unknown as DamageNumberSpawnParams)).toBe(false);
+    expect(agg.enqueue(undefined as unknown as DamageNumberSpawnParams)).toBe(false);
+
+    // 3. P2-4b: optional entityRadius & revealDelayMs are capped safely (<= 1e4 / <= 60_000)
+    const capAgg = new DenseDamageAggregator({ burstThreshold: 4, denseActiveThreshold: 10 });
+    const capOut = capAgg.aggregateBatch(
+      [
+        makeHit({
+          x: 200,
+          y: 300,
+          damage: 42,
+          entityRadius: 1e308,
+          revealDelayMs: 1e308,
+        }),
+      ],
+      0,
+    );
+    expect(capOut).toHaveLength(1);
+    expect(capOut[0]!.entityRadius).toBeLessThanOrEqual(1e4);
+    expect(capOut[0]!.revealDelayMs).toBeLessThanOrEqual(60_000);
+  });
 });

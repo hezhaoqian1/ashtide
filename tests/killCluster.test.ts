@@ -436,4 +436,22 @@ describe('KillClusterer', () => {
     expect(Number.isFinite(outOv[0]!.x), 'P0-4c: centroid x stays finite').toBe(true);
     expect(Number.isFinite(outOv[0]!.y), 'P0-4c: centroid y stays finite').toBe(true);
   });
+
+  it('[Audit R12 P1-3] genuinely triggers Pass-2 horde compression (8 distinct safe-range clusters -> <= 4) with 100% kill conservation', () => {
+    const cHorde = new KillClusterer({ maxClusters: 8, clusterRadiusPx: 96 });
+    // 8 distinct coordinates inside [-9e5, 9e5] spaced 250,000px apart (> 96px) genuinely allocate 8 clusters,
+    // forcing Pass-2 hordeTarget compression down to <= 4 clusters across 20 total kills.
+    const kills = Array.from({ length: 20 }, (_, i) =>
+      makeKill({ x: -900_000 + (i % 8) * 250_000, y: 200 + (i % 3) * 10, angle: Math.PI / 2 }),
+    );
+    const out = cHorde.clusterBatch(kills);
+    expect(out.length).toBeLessThanOrEqual(4);
+    expect(out.length).toBeGreaterThanOrEqual(1);
+    expect(out.reduce((sum, c) => sum + c.count, 0)).toBe(20);
+    for (const c of out) {
+      expect(Number.isFinite(c.x)).toBe(true);
+      expect(Number.isFinite(c.y)).toBe(true);
+      expect(Math.abs(c.x)).toBeLessThanOrEqual(1e6);
+    }
+  });
 });

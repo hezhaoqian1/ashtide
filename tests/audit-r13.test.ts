@@ -1226,6 +1226,17 @@ describe('R13 Retroactive Strict 5-Category Quality Audit Regressions', () => {
           const acc = sc as unknown as R13SceneAccess;
           acc.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled, flashIntensity };
           acc.visualTimeMs = visualTimeMs;
+          const baseBoss = makeBoss({
+            formIndex: 2,
+            escortAuraRadius: 0,
+            telegraphKind: undefined,
+            telegraphTicksLeft: 0,
+            telegraphTotalTicks: 0,
+          });
+          worldGfx.clear();
+          acc.drawAsher(worldGfx, baseBoss, baseBoss.x, baseBoss.y, 1, 'elite');
+          const baseFills = worldGfx.fillCalls.slice();
+
           const boss = makeBoss({
             formIndex: 2,
             escortAuraRadius: 0,
@@ -1235,21 +1246,30 @@ describe('R13 Retroactive Strict 5-Category Quality Audit Regressions', () => {
           });
           worldGfx.clear();
           acc.drawAsher(worldGfx, boss, boss.x, boss.y, 1, 'elite');
-          // Canvas2D drawPrecomputedRingFast + drawPolyArcFast emit zero-strokePath filled ribbon quads (amber #f59e0b..#fde047)
-          const warnFills = worldGfx.fillCalls.filter((f) => {
-            const rCh = (f.color >> 16) & 0xff;
-            const gCh = (f.color >> 8) & 0xff;
-            const bCh = f.color & 0xff;
-            return rCh >= 0xf4 && gCh >= 0x9c && gCh <= 0xe2 && bCh >= 0x0a && bCh <= 0x48 && f.alpha >= 0.58;
-          });
-          const teleRing =
-            warnFills.length >= 2
-              ? warnFills[warnFills.length - 2]
-              : worldGfx.lineCalls.filter((l) => Math.abs(l.width - 2.5) < 0.05).at(-1);
-          const teleArc =
-            warnFills.length >= 2
-              ? warnFills[warnFills.length - 1]
-              : worldGfx.lineCalls.find((l) => Math.abs(l.width - 3.5) < 0.05);
+          const withTeleFills = worldGfx.fillCalls;
+          // [Audit R12 P1-2] Prefix-divergence slice isolates ONLY the exact fills inserted by heat_flare
+          // (can NEVER match Form 2 backplate cracks, eyes, or trailing HP bar fills!)
+          const deltaCount = withTeleFills.length - baseFills.length;
+          expect(
+            deltaCount,
+            `ticksLeft=${ticksLeft} flash=${flashIntensity}: heat_flare inserts >= 2 fills (ring + arc)`,
+          ).toBeGreaterThanOrEqual(2);
+          let divergeIdx = 0;
+          while (
+            divergeIdx < baseFills.length &&
+            divergeIdx < withTeleFills.length &&
+            baseFills[divergeIdx]!.color === withTeleFills[divergeIdx]!.color &&
+            Math.abs(baseFills[divergeIdx]!.alpha - withTeleFills[divergeIdx]!.alpha) < 1e-9
+          ) {
+            divergeIdx += 1;
+          }
+          const warnFills = withTeleFills.slice(divergeIdx, divergeIdx + deltaCount);
+          expect(
+            warnFills.length,
+            `ticksLeft=${ticksLeft} flash=${flashIntensity}: heat_flare emits both ring and progress arc fills`,
+          ).toBeGreaterThanOrEqual(2);
+          const teleRing = warnFills[0];
+          const teleArc = warnFills[1];
           expect(teleRing).toBeDefined();
           expect(teleArc).toBeDefined();
           return {

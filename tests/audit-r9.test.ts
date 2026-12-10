@@ -602,8 +602,10 @@ describe('R9 5-category audit regressions (R9-1 through R9-9)', () => {
     s.renderWorld(1);
 
     // All three flash-disabled telegraphs on fxGfx at peak (t=0) must pass >= 3.0:1 against #25282f asphalt
-    // (chainSweeps & impactRings route Canvas2D through highway-clipped zero-strokePath fillStyle/fillPath)
-    const blastLine = s.fxGfx.lines.find((l) => l.width === 2.2);
+    // (blastBands, chainSweeps & impactRings route Canvas2D through highway-clipped zero-strokePath fillRect/fillPath)
+    const blastLine =
+      s.fxGfx.fills.find((f) => f.color === 0xfbbf24 && f.alpha > 0 && Math.abs(f.alpha - 0.76) < 0.02) ??
+      s.fxGfx.lines.find((l) => l.width === 2.2);
     const ringLine =
       s.fxGfx.fills.find((f) => f.color === 0xd4a56a && f.alpha > 0) ??
       s.fxGfx.lines.find((l) => l.width >= 4.0 && l.color !== 0x090b10);

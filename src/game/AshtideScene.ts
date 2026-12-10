@@ -928,7 +928,7 @@ export interface MutableAsherBarLayout {
 }
 
 function clamp(value: number, min: number, max: number): number {
-  if (!Number.isFinite(value) || value < min) {
+  if (Number.isNaN(value) || value < min) {
     return min;
   }
   if (value > max) {
@@ -2019,6 +2019,34 @@ export function drawPrecomputedRingFast(
     let prevInY = firstInY;
     let prevOutX = firstOutX;
     let prevOutY = firstOutY;
+    if (!useClip) {
+      g.fillStyle(color, alpha);
+      g.beginPath();
+      for (let i = 1; i < count; i += 1) {
+        const ux = table[i * 2]!;
+        const uy = table[i * 2 + 1]!;
+        const inX = cx + ux * innerR;
+        const inY = cy + uy * innerR;
+        const outX = cx + ux * outerR;
+        const outY = cy + uy * outerR;
+        g.moveTo(prevInX, prevInY);
+        g.lineTo(prevOutX, prevOutY);
+        g.lineTo(outX, outY);
+        g.lineTo(inX, inY);
+        g.closePath();
+        prevInX = inX;
+        prevInY = inY;
+        prevOutX = outX;
+        prevOutY = outY;
+      }
+      g.moveTo(prevInX, prevInY);
+      g.lineTo(prevOutX, prevOutY);
+      g.lineTo(firstOutX, firstOutY);
+      g.lineTo(firstInX, firstInY);
+      g.closePath();
+      g.fillPath();
+      return;
+    }
     let styled = false;
     for (let i = 1; i < count; i += 1) {
       const ux = table[i * 2]!;
@@ -2228,6 +2256,38 @@ export function strokeClosedPolyFast(
     return;
   }
   if (clipBounds !== undefined) {
+    if (!useClip) {
+      let started = false;
+      for (let i = 0; i < vCount; i += 1) {
+        const next = i + 1 < vCount ? i + 1 : 0;
+        const x0 = verts[i * 2]!;
+        const y0 = verts[i * 2 + 1]!;
+        const x1 = verts[next * 2]!;
+        const y1 = verts[next * 2 + 1]!;
+        const dx = x1 - x0;
+        const dy = y1 - y0;
+        const len = Math.hypot(dx, dy);
+        if (!(len > 1e-4)) {
+          continue;
+        }
+        if (!started) {
+          g.fillStyle(color, alpha);
+          g.beginPath();
+          started = true;
+        }
+        const nx = (-dy / len) * halfW;
+        const ny = (dx / len) * halfW;
+        g.moveTo(x0 + nx, y0 + ny);
+        g.lineTo(x1 + nx, y1 + ny);
+        g.lineTo(x1 - nx, y1 - ny);
+        g.lineTo(x0 - nx, y0 - ny);
+        g.closePath();
+      }
+      if (started) {
+        g.fillPath();
+      }
+      return;
+    }
     let styled = false;
     for (let i = 0; i < vCount; i += 1) {
       const next = i + 1 < vCount ? i + 1 : 0;
@@ -2572,6 +2632,30 @@ function drawPolyArcFast(
     let iy0 = cy + sin0 * innerR;
     let ox0 = cx + cos0 * outerR;
     let oy0 = cy + sin0 * outerR;
+    if (!useClip) {
+      g.fillStyle(color, alpha);
+      g.beginPath();
+      for (let i = 1; i <= count; i += 1) {
+        const a = startA + i * step;
+        const cos = Math.cos(a);
+        const sin = Math.sin(a);
+        const ix1 = cx + cos * innerR;
+        const iy1 = cy + sin * innerR;
+        const ox1 = cx + cos * outerR;
+        const oy1 = cy + sin * outerR;
+        g.moveTo(ix0, iy0);
+        g.lineTo(ox0, oy0);
+        g.lineTo(ox1, oy1);
+        g.lineTo(ix1, iy1);
+        g.closePath();
+        ix0 = ix1;
+        iy0 = iy1;
+        ox0 = ox1;
+        oy0 = oy1;
+      }
+      g.fillPath();
+      return;
+    }
     let styled = false;
     for (let i = 1; i <= count; i += 1) {
       const a = startA + i * step;
@@ -3884,6 +3968,7 @@ export class AshtideScene extends Phaser.Scene {
   private readonly bulwarkEmitterPool: ActiveBulwarkEmitter[] = [];
   private activeBulwarkEmitterCount = 0;
   private activeLaw2TempoSurge = false;
+  private activeLaw2SpeedMult = 1;
   private readonly bossEscortAuraPool: Array<{
     id: number;
     simX: number;
@@ -10072,8 +10157,14 @@ export class AshtideScene extends Phaser.Scene {
     flashVisible: boolean,
     flashIntensity: number,
   ): void {
-    const fi = flashVisible ? clamp(flashIntensity, 0, 1) : 0;
-    const boltColor = flashVisible ? lerpColor(0xd99226, 0xfbbf24, fi) : 0xd99226;
+    const fi =
+      flashVisible &&
+      Number.isFinite(flashIntensity) &&
+      flashIntensity > 0 &&
+      flashIntensity <= 1e6
+        ? clamp(flashIntensity, 0, 1)
+        : 0;
+    const boltColor = fi > 0 ? lerpColor(0xd99226, 0xfbbf24, fi) : 0xd99226;
     const boltBaseAlpha = 0.84 + 0.14 * fi;
     for (let i = 0; i < this.barrageBoltPool.length; i += 1) {
       const b = this.barrageBoltPool[i]!;
@@ -17721,8 +17812,13 @@ export class AshtideScene extends Phaser.Scene {
     }
     this.activeBulwarkEmitterCount = emitterCount;
     this.activeBossEscortAuraCount = bossEscortAuraCount;
-    this.activeLaw2TempoSurge =
-      getActiveTidebringerRuleOverride(this.sim)?.kind === 'swarm_tempo_surge';
+    const worldRuleOverride = getActiveTidebringerRuleOverride(this.sim);
+    this.activeLaw2TempoSurge = worldRuleOverride?.kind === 'swarm_tempo_surge';
+    this.activeLaw2SpeedMult =
+      worldRuleOverride?.kind === 'swarm_tempo_surge' &&
+      Number.isFinite(worldRuleOverride.enemySpeedMultiplier)
+        ? clamp(worldRuleOverride.enemySpeedMultiplier, 1, 2.5)
+        : 1;
 
     if (emitterCount > 0 || bossEscortAuraCount > 0) {
       fillBulwarkAuraVisualTone(
@@ -18286,23 +18382,8 @@ export class AshtideScene extends Phaser.Scene {
         fx.fillStyle(0xfef08a, (0.52 + 0.4 * flashIntensity) * fade);
         fillClippedRectFast(fx, band.leftX, frontY - 2, bandW, 5, WORLD_HIGHWAY_CLIP_BOUNDS);
         const frontAlpha = (0.34 + 0.58 * flashIntensity) * fade;
-        if (typeof fx.fillTriangle === 'function') {
-          fx.fillStyle(0xfff7ed, frontAlpha);
-          fillClippedRectFast(fx, band.leftX, frontY - 1.25, bandW, 2.5, WORLD_HIGHWAY_CLIP_BOUNDS);
-        } else if (
-          frontY >= WORLD_HIGHWAY_CLIP_BOUNDS.minY &&
-          frontY <= WORLD_HIGHWAY_CLIP_BOUNDS.maxY
-        ) {
-          const lineX0 = Math.max(band.leftX, WORLD_HIGHWAY_CLIP_BOUNDS.minX);
-          const lineX1 = Math.min(band.rightX, WORLD_HIGHWAY_CLIP_BOUNDS.maxX);
-          if (lineX1 > lineX0) {
-            fx.lineStyle(2.5, 0xfff7ed, frontAlpha);
-            fx.beginPath();
-            fx.moveTo(lineX0, frontY);
-            fx.lineTo(lineX1, frontY);
-            fx.strokePath();
-          }
-        }
+        fx.fillStyle(0xfff7ed, frontAlpha);
+        fillClippedRectFast(fx, band.leftX, frontY - 1.25, bandW, 2.5, WORLD_HIGHWAY_CLIP_BOUNDS);
 
         // Road-edge containment ticks highlighting full 5-lane width (strictly >= 0% steady luminance)
         const edgeTickH = Math.min(trailSpan + 6, 28);
@@ -18312,23 +18393,8 @@ export class AshtideScene extends Phaser.Scene {
         fillClippedRectFast(fx, band.rightX - 4, edgeTickY, 4, edgeTickH, WORLD_HIGHWAY_CLIP_BOUNDS);
       } else {
         // Non-flashing WCAG 1.4.11 (>= 3.95:1 over Boss aura & 2x Bulwark OFF, strictly < Flash-ON front lum)
-        if (typeof fx.fillTriangle === 'function') {
-          fx.fillStyle(0xfbbf24, 0.76 * fade);
-          fillClippedRectFast(fx, band.leftX, frontY - 1.1, bandW, 2.2, WORLD_HIGHWAY_CLIP_BOUNDS);
-        } else if (
-          frontY >= WORLD_HIGHWAY_CLIP_BOUNDS.minY &&
-          frontY <= WORLD_HIGHWAY_CLIP_BOUNDS.maxY
-        ) {
-          const lineX0 = Math.max(band.leftX, WORLD_HIGHWAY_CLIP_BOUNDS.minX);
-          const lineX1 = Math.min(band.rightX, WORLD_HIGHWAY_CLIP_BOUNDS.maxX);
-          if (lineX1 > lineX0) {
-            fx.lineStyle(2.2, 0xfbbf24, 0.76 * fade);
-            fx.beginPath();
-            fx.moveTo(lineX0, frontY);
-            fx.lineTo(lineX1, frontY);
-            fx.strokePath();
-          }
-        }
+        fx.fillStyle(0xfbbf24, 0.76 * fade);
+        fillClippedRectFast(fx, band.leftX, frontY - 1.1, bandW, 2.2, WORLD_HIGHWAY_CLIP_BOUNDS);
         const edgeTickH = Math.min(trailSpan + 6, 24);
         const edgeTickY = isDownward ? frontY - edgeTickH + 2 : frontY - 2;
         fx.fillStyle(0xfbbf24, 0.78 * fade);
@@ -22224,6 +22290,7 @@ export class AshtideScene extends Phaser.Scene {
         defY,
         this.volatileTelegraphScratch,
         TOP_ENGAGE_Y,
+        this.activeLaw2SpeedMult,
       );
       if (volatileTelegraph.active) {
         const telegraphClip = this.rangedTelegraphClipScratch;

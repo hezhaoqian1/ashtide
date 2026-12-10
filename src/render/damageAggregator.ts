@@ -8,6 +8,8 @@ const MAX_RAW_STAGING = 32;
 const BADGE_CACHE_LIMIT = 64;
 const MAX_SAFE_COORD = 1e6;
 const MAX_SAFE_DAMAGE = 1e12;
+const MAX_SAFE_ENTITY_RADIUS = 1e4;
+const MAX_SAFE_REVEAL_DELAY_MS = 60_000;
 // Sustained-horde saturation backpressure: keeps <= ~16 popups & <= ~6 crit plates on screen
 // so the 200-entity horde behind them stays clearly readable with zero overlaps & 100% damage conservation.
 const SATURATED_ACTIVE_THRESHOLD = 19;
@@ -199,11 +201,15 @@ function sanitizeOptionalCoord(value: number | undefined): number | undefined {
 }
 
 function sanitizeOptionalRadius(value: number | undefined): number | undefined {
-  return value !== undefined && Number.isFinite(value) ? Math.max(0, value) : undefined;
+  return value !== undefined && Number.isFinite(value)
+    ? clamp(value, 0, MAX_SAFE_ENTITY_RADIUS)
+    : undefined;
 }
 
 function sanitizeOptionalDelay(value: number | undefined): number | undefined {
-  return value !== undefined && Number.isFinite(value) ? Math.max(0, value) : undefined;
+  return value !== undefined && Number.isFinite(value)
+    ? clamp(value, 0, MAX_SAFE_REVEAL_DELAY_MS)
+    : undefined;
 }
 
 function createEmptyOutputItem(): MutableAggregatedDamageSpawn {
@@ -742,7 +748,7 @@ export class DenseDamageAggregator {
   }
 
   enqueue(hit: DamageNumberSpawnParams): boolean {
-    if (!Number.isFinite(hit.damage) || hit.damage <= 0) {
+    if (!hit || !Number.isFinite(hit.damage) || hit.damage <= 0) {
       return false;
     }
 

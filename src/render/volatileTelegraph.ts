@@ -78,8 +78,13 @@ export interface VolatileTelegraphAsherLike {
   readonly y: number;
   readonly radius: number;
   readonly speed?: number | undefined;
+  readonly snareTicksLeft?: number | undefined;
   readonly snareSpeedMult?: number | undefined;
+  readonly quenchSlowTicksLeft?: number | undefined;
+  readonly quenchSlowSpeedMult?: number | undefined;
+  readonly kbResist?: number | undefined;
   readonly phaseTransitionTicks?: number | undefined;
+  readonly chargeInterruptStaggerTicks?: number | undefined;
 }
 
 export interface VolatileBreachTelegraphState {
@@ -104,6 +109,7 @@ const MAX_SAFE_RADIUS = 1e4;
 const MAX_SAFE_TICKS = 1e6;
 const MAX_SAFE_HP = 1e12;
 const MAX_SAFE_TIME_MS = 1e12;
+const MAX_LAW_SPEED_MULT = 2.5;
 
 // Precomputed 4 diagonal corner directions (NE, SE, SW, NW) — strictly zero-GC
 const BRACKET_DIR_COS = new Float64Array([
@@ -190,6 +196,7 @@ export function computeVolatileBreachTelegraph(
   defenseLineY: number,
   out: MutableVolatileBreachTelegraphState,
   topEngageY = VOLATILE_TELEGRAPH_TOP_ENGAGE_Y,
+  lawNonBossSpeedMult = 1,
 ): VolatileBreachTelegraphState {
   if (
     asher === null ||
@@ -207,14 +214,24 @@ export function computeVolatileBreachTelegraph(
     !Number.isFinite(defenseLineY) ||
     Math.abs(defenseLineY) > MAX_SAFE_COORD_ABS ||
     !Number.isFinite(topEngageY) ||
-    Math.abs(topEngageY) > MAX_SAFE_COORD_ABS
+    Math.abs(topEngageY) > MAX_SAFE_COORD_ABS ||
+    !Number.isFinite(lawNonBossSpeedMult) ||
+    lawNonBossSpeedMult <= 0 ||
+    lawNonBossSpeedMult > MAX_SAFE_COORD_ABS
   ) {
     return resetVolatileTelegraphOut(out);
   }
 
   if (
     asher.speed !== undefined &&
-    (!Number.isFinite(asher.speed) || Math.abs(asher.speed) > MAX_SAFE_COORD_ABS)
+    (!Number.isFinite(asher.speed) || Math.abs(asher.speed) > MAX_SAFE_COORD_ABS || asher.speed <= 0)
+  ) {
+    return resetVolatileTelegraphOut(out);
+  }
+
+  if (
+    asher.snareTicksLeft !== undefined &&
+    (!Number.isFinite(asher.snareTicksLeft) || Math.abs(asher.snareTicksLeft) > MAX_SAFE_TICKS)
   ) {
     return resetVolatileTelegraphOut(out);
   }
@@ -228,10 +245,42 @@ export function computeVolatileBreachTelegraph(
   }
 
   if (
+    asher.quenchSlowTicksLeft !== undefined &&
+    (!Number.isFinite(asher.quenchSlowTicksLeft) ||
+      Math.abs(asher.quenchSlowTicksLeft) > MAX_SAFE_TICKS)
+  ) {
+    return resetVolatileTelegraphOut(out);
+  }
+
+  if (
+    asher.quenchSlowSpeedMult !== undefined &&
+    (!Number.isFinite(asher.quenchSlowSpeedMult) ||
+      Math.abs(asher.quenchSlowSpeedMult) > MAX_SAFE_COORD_ABS)
+  ) {
+    return resetVolatileTelegraphOut(out);
+  }
+
+  if (
+    asher.kbResist !== undefined &&
+    (!Number.isFinite(asher.kbResist) || Math.abs(asher.kbResist) > MAX_SAFE_COORD_ABS)
+  ) {
+    return resetVolatileTelegraphOut(out);
+  }
+
+  if (
     asher.phaseTransitionTicks !== undefined &&
     (!Number.isFinite(asher.phaseTransitionTicks) ||
       Math.abs(asher.phaseTransitionTicks) > MAX_SAFE_TICKS ||
       asher.phaseTransitionTicks > 0)
+  ) {
+    return resetVolatileTelegraphOut(out);
+  }
+
+  if (
+    asher.chargeInterruptStaggerTicks !== undefined &&
+    (!Number.isFinite(asher.chargeInterruptStaggerTicks) ||
+      Math.abs(asher.chargeInterruptStaggerTicks) > MAX_SAFE_TICKS ||
+      asher.chargeInterruptStaggerTicks > 0)
   ) {
     return resetVolatileTelegraphOut(out);
   }
@@ -242,19 +291,39 @@ export function computeVolatileBreachTelegraph(
   }
 
   const baseSpeed =
-    asher.speed !== undefined && Number.isFinite(asher.speed) && asher.speed > 0
+    asher.speed !== undefined
       ? clamp(asher.speed, VOLATILE_SPEED_MIN_PX_S, VOLATILE_SPEED_MAX_PX_S)
       : VOLATILE_DEFAULT_SPEED_PX_S;
-  const snare =
-    asher.snareSpeedMult !== undefined && Number.isFinite(asher.snareSpeedMult)
-      ? clamp(asher.snareSpeedMult, VOLATILE_SNARE_MIN, VOLATILE_SNARE_MAX)
-      : 1;
-  const effSpeed = Math.max(VOLATILE_EFF_SPEED_MIN_PX_S, baseSpeed * snare);
 
+  // Align 1:1 with sim/engine.ts:computeEffectiveSnareMult (snare + #23 quench slow + kbResist mitigation)
+  const kbResist = asher.kbResist !== undefined ? clamp(asher.kbResist, 0, 1) : 0;
+  let slowMult = 1;
+  const snareActive =
+    asher.snareTicksLeft !== undefined
+      ? Math.trunc(asher.snareTicksLeft) > 0
+      : asher.snareSpeedMult !== undefined && asher.snareSpeedMult < 1;
+  if (snareActive && asher.snareSpeedMult !== undefined) {
+    const rawSnare = clamp(asher.snareSpeedMult, VOLATILE_SNARE_MIN, VOLATILE_SNARE_MAX);
+    slowMult = Math.min(slowMult, 1 - (1 - rawSnare) * (1 - 0.5 * kbResist));
+  }
+  const quenchActive =
+    asher.quenchSlowTicksLeft !== undefined
+      ? Math.trunc(asher.quenchSlowTicksLeft) > 0
+      : asher.quenchSlowSpeedMult !== undefined && asher.quenchSlowSpeedMult < 1;
+  if (quenchActive && asher.quenchSlowSpeedMult !== undefined) {
+    const rawQuench = clamp(asher.quenchSlowSpeedMult, VOLATILE_SNARE_MIN, VOLATILE_SNARE_MAX);
+    slowMult = Math.min(slowMult, 1 - (1 - rawQuench) * (1 - 0.5 * kbResist));
+  }
+
+  const safeLawMult = clamp(lawNonBossSpeedMult, 1, MAX_LAW_SPEED_MULT);
+  const effSpeed = Math.max(VOLATILE_EFF_SPEED_MIN_PX_S, baseSpeed * slowMult * safeLawMult);
+
+  const corridorSpanPx = Math.max(VOLATILE_WINDOW_MAX_PX, defenseLineY - topEngageY);
+  const maxWindowPx = Math.min(corridorSpanPx, VOLATILE_WINDOW_MAX_PX * safeLawMult);
   const windowPx = clamp(
     effSpeed * VOLATILE_LEAD_TIME_SEC,
     VOLATILE_WINDOW_MIN_PX,
-    VOLATILE_WINDOW_MAX_PX,
+    maxWindowPx,
   );
   const distToDefensePx = defenseLineY - asher.y;
   if (!(distToDefensePx > 0) || distToDefensePx > windowPx) {

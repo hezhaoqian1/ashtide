@@ -397,13 +397,14 @@ describe('M2-3 volatileTelegraph pure computation & rendering', () => {
       expect(omitted.active).toBe(true);
       expect(omitted.etaSec).toBeCloseTo(1.0, 6);
 
+      // Explicit speed === 0 (stationary / frozen unit) MUST fail closed (never reaches defense line)
       const zeroSpeed = computeVolatileBreachTelegraph(
         makeVolatileAsher({ speed: 0, y: DEFENSE_LINE_Y - 112 }),
         DEFENSE_LINE_Y,
         scratch,
       );
-      expect(zeroSpeed.active).toBe(true);
-      expect(zeroSpeed.etaSec).toBeCloseTo(1.0, 6);
+      expect(zeroSpeed.active).toBe(false);
+      expect(zeroSpeed.etaSec).toBe(0);
 
       // Snare 0.5x cuts effSpeed from 112 -> 56, shrinks windowPx to floor 180, doubles ETA
       const unsnaredAt200 = computeVolatileBreachTelegraph(
@@ -1410,6 +1411,122 @@ describe('M2-3 volatileTelegraph pure computation & rendering', () => {
           null as unknown as AccessibilitySettings,
         );
         expect(gfx.shapes, `${mode} null accessibility matches Flash-OFF`).toEqual(flashOffRef.shapes);
+      }
+    });
+
+    it('[Audit R12 P1-1] aligns effective move speed & freeze gates with sim/engine.ts (quenchSlow, snareTicksLeft+kbResist, chargeInterruptStaggerTicks, lawNonBossSpeedMult, speed===0)', () => {
+      const scratch = createVolatileBreachTelegraphScratch();
+
+      // 1. #23 Quench frost slow (quenchSlowTicksLeft > 0, quenchSlowSpeedMult = 0.55):
+      //    effSpeed = 112 * 0.55 = 61.6 px/s -> windowPx = clamp(61.6 * 2.2 = 135.52, 180, 260) = 180px.
+      //    At y = 580 (dist = 240px > 180px), ETA = 3.90s -> MUST stay inactive!
+      const quenchedFar = computeVolatileBreachTelegraph(
+        makeVolatileAsher({
+          y: DEFENSE_LINE_Y - 240,
+          speed: 112,
+          snareTicksLeft: 0,
+          snareSpeedMult: 1,
+          quenchSlowTicksLeft: 120,
+          quenchSlowSpeedMult: 0.55,
+          kbResist: 0,
+        }),
+        DEFENSE_LINE_Y,
+        scratch,
+      );
+      expect(quenchedFar.active, 'R12 P1-1(1): quench-slowed skitter at dist=240px must be inactive').toBe(false);
+
+      const quenchedNear = computeVolatileBreachTelegraph(
+        makeVolatileAsher({
+          y: DEFENSE_LINE_Y - 123.2,
+          speed: 112,
+          snareTicksLeft: 0,
+          snareSpeedMult: 1,
+          quenchSlowTicksLeft: 60,
+          quenchSlowSpeedMult: 0.55,
+          kbResist: 0,
+        }),
+        DEFENSE_LINE_Y,
+        scratch,
+      );
+      expect(quenchedNear.active).toBe(true);
+      expect(quenchedNear.etaSec, 'R12 P1-1(1): quench-slowed ETA = 123.2 / 61.6 = 2.0s').toBeCloseTo(2.0, 4);
+
+      // 2. Expired snare (snareTicksLeft === 0 with stale snareSpeedMult = 0.5) MUST be ignored;
+      //    active snare with kbResist = 0.6 mitigates slow: 1 - (1 - 0.5) * (1 - 0.3) = 0.65 -> effSpeed = 72.8
+      const expiredSnare = computeVolatileBreachTelegraph(
+        makeVolatileAsher({
+          y: DEFENSE_LINE_Y - 224,
+          speed: 112,
+          snareTicksLeft: 0,
+          snareSpeedMult: 0.5,
+        }),
+        DEFENSE_LINE_Y,
+        scratch,
+      );
+      expect(expiredSnare.active, 'R12 P1-1(2a): snareTicksLeft=0 ignores stale snareSpeedMult=0.5').toBe(true);
+      expect(expiredSnare.etaSec).toBeCloseTo(2.0, 4);
+
+      const kbResistedSnare = computeVolatileBreachTelegraph(
+        makeVolatileAsher({
+          y: DEFENSE_LINE_Y - 145.6,
+          speed: 112,
+          snareTicksLeft: 90,
+          snareSpeedMult: 0.5,
+          kbResist: 0.6,
+        }),
+        DEFENSE_LINE_Y,
+        scratch,
+      );
+      expect(kbResistedSnare.active).toBe(true);
+      expect(kbResistedSnare.etaSec, 'R12 P1-1(2b): kbResist=0.6 mitigates 0.5x snare to 0.65x').toBeCloseTo(
+        145.6 / (112 * 0.65),
+        4,
+      );
+
+      // 3. chargeInterruptStaggerTicks > 0 freezes movement -> MUST stay inactive!
+      const staggered = computeVolatileBreachTelegraph(
+        makeVolatileAsher({
+          y: DEFENSE_LINE_Y - 60,
+          speed: 112,
+          chargeInterruptStaggerTicks: 18,
+        }),
+        DEFENSE_LINE_Y,
+        scratch,
+      );
+      expect(staggered.active, 'R12 P1-1(3): chargeInterruptStaggerTicks > 0 freezes telegraph').toBe(false);
+
+      // 4. Law 2 swarm_tempo_surge (lawNonBossSpeedMult = 2.0 & 2.5) expands window so full 2.2s lead time holds!
+      const law2At380 = computeVolatileBreachTelegraph(
+        makeVolatileAsher({ y: DEFENSE_LINE_Y - 380, speed: 112 }),
+        DEFENSE_LINE_Y,
+        scratch,
+        TOP_ENGAGE_Y,
+        2.0,
+      );
+      expect(law2At380.active, 'R12 P1-1(4): Law 2 2.0x surge activates at dist=380px (window=492.8px)').toBe(true);
+      expect(law2At380.etaSec).toBeCloseTo(380 / 224, 4);
+
+      const law25At560 = computeVolatileBreachTelegraph(
+        makeVolatileAsher({ y: DEFENSE_LINE_Y - 560, speed: 112 }),
+        DEFENSE_LINE_Y,
+        scratch,
+        TOP_ENGAGE_Y,
+        2.5,
+      );
+      expect(law25At560.active, 'R12 P1-1(4): Law 2 2.5x surge activates at dist=560px (ETA=2.0s)').toBe(true);
+      expect(law25At560.etaSec).toBeCloseTo(2.0, 4);
+
+      // Extreme / non-finite law speed mult & stagger ticks fail closed
+      for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, -1, 0, 1e308]) {
+        expect(
+          computeVolatileBreachTelegraph(
+            makeVolatileAsher({ y: DEFENSE_LINE_Y - 100 }),
+            DEFENSE_LINE_Y,
+            scratch,
+            TOP_ENGAGE_Y,
+            bad,
+          ).active,
+        ).toBe(false);
       }
     });
   });

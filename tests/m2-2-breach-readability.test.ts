@@ -1599,4 +1599,196 @@ describe('[M2-2] Canvas2D Breach-Strip strokePath === 0 Parity & Telegraph Reada
 
     s.events.emit('shutdown');
   });
+
+  it('9. [Audit R12 P1-1, P2-2 & P2-3] wires Law-2 speed mult into M2-3 scene telegraph, batches unclipped Canvas2D rings into 1 fillPath, eliminates heatWaveBands Canvas2D strokePath, and preserves clamp(+Infinity) === max', () => {
+    const { s, c2dWorld, c2dFx } = createHarness();
+    const sAny = s as unknown as {
+      sim: {
+        phase: string;
+        ashers: Asher[];
+        world: { defenseLineY: number; roadLeft: number; roadRight: number };
+      };
+      blastBands: Array<{
+        active: boolean;
+        leftX: number;
+        rightX: number;
+        startY: number;
+        endY: number;
+        elapsedMs: number;
+        lifeMs: number;
+      }>;
+      impactRings: Array<{
+        active: boolean;
+        x: number;
+        y: number;
+        startRadius: number;
+        endRadius: number;
+        color: number;
+        alpha: number;
+        bright: boolean;
+        elapsedMs: number;
+        lifeMs: number;
+      }>;
+    };
+
+    // 1. P1-1 scene wiring: real Ashencrown Form 2 Law-2 swarm_tempo_surge (1.15x -> window=283.36px)
+    //    activates M2-3 telegraph at dist=270px (outside normal 246.4px window!)
+    const skitterFar: Asher = {
+      id: 9501,
+      kind: 'flare-skitter',
+      archetype: 'sprinter',
+      name: '燃爆疾虫',
+      x: 270,
+      y: DEFENSE_LINE_Y - 270,
+      vx: 0,
+      vy: 112,
+      speed: 112,
+      radius: 12,
+      hp: 26,
+      maxHp: 26,
+      armor: 0,
+      shield: 0,
+      maxShield: 0,
+      hardness: 0.1,
+      contactDamage: 12,
+      reward: 11,
+      isBoss: false,
+      formIndex: 1,
+      hitFlashMs: 0,
+      selfDestructOnAttack: true,
+    };
+    const law2Boss: Asher = {
+      id: 9502,
+      kind: 'tidebringer-ashencrown',
+      archetype: 'warden',
+      name: '终烬执潮者',
+      x: 270,
+      y: 220,
+      vx: 0,
+      vy: 0,
+      speed: 24,
+      radius: 32,
+      hp: 500,
+      maxHp: 1000,
+      armor: 20,
+      shield: 0,
+      maxShield: 0,
+      hardness: 0.9,
+      contactDamage: 40,
+      reward: 200,
+      isBoss: true,
+      formIndex: 2,
+      hitFlashMs: 0,
+      tidebringerId: 'tidebringer-ashencrown',
+    };
+
+    sAny.sim.phase = 'combat';
+    sAny.sim.ashers = [skitterFar];
+    s.renderInterp.snap(s.sim);
+    s.worldGfx = c2dWorld;
+    s.fxGfx = c2dFx;
+    c2dWorld.clear();
+    s.renderWorld(1);
+    const baseDrawCount = c2dWorld.fillPolys.length;
+
+    sAny.sim.ashers = [law2Boss, skitterFar];
+    s.renderInterp.snap(s.sim);
+    s.renderWorld(1);
+    c2dWorld.clear();
+    s.drawAsher(c2dWorld, skitterFar, skitterFar.x, skitterFar.y, 1, 'standard');
+    const law2SkitterPolys = c2dWorld.fillPolys.length;
+
+    sAny.sim.ashers = [skitterFar];
+    s.renderWorld(1);
+    c2dWorld.clear();
+    s.drawAsher(c2dWorld, skitterFar, skitterFar.x, skitterFar.y, 1, 'standard');
+    const normalSkitterPolys = c2dWorld.fillPolys.length;
+
+    expect(baseDrawCount).toBeGreaterThan(0);
+    expect(
+      law2SkitterPolys,
+      'R12 P1-1: real Ashencrown Law-2 1.15x surge emits M2-3 countdown telegraph at dist=270px beyond normal beetle',
+    ).toBeGreaterThan(normalSkitterPolys + 8);
+
+    // 2. P2-3a: blastBands on Canvas2D MUST emit 0 delta strokePath calls (and >= 3 fillRects) in both Flash-ON and Flash-OFF
+    for (const [flashEnabled, flashIntensity] of [
+      [true, 1],
+      [false, 0],
+    ] as const) {
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled, flashIntensity };
+      sAny.sim.ashers = [];
+      const band = sAny.blastBands[0]!;
+      band.active = false;
+      c2dFx.clear();
+      s.renderWorld(1);
+      const baseStrokePaths = c2dFx.strokePathCalls;
+      const baseFillRects = c2dFx.fillRects.length;
+
+      band.active = true;
+      band.leftX = ROAD_LEFT;
+      band.rightX = ROAD_RIGHT;
+      band.startY = DEFENSE_LINE_Y;
+      band.endY = 260;
+      band.elapsedMs = 100;
+      band.lifeMs = 340;
+      c2dFx.clear();
+      s.renderWorld(1);
+      band.active = false;
+      expect(
+        c2dFx.strokePathCalls - baseStrokePaths,
+        `R12 P2-3a: blastBands Canvas2D delta strokePath === 0 (flash=${flashEnabled})`,
+      ).toBe(0);
+      expect(
+        c2dFx.fillRects.length - baseFillRects,
+        `R12 P2-3a: blastBands Canvas2D emits clipped fillRects (flash=${flashEnabled})`,
+      ).toBeGreaterThanOrEqual(3);
+      expect(c2dFx.nonFiniteArgs).toBe(0);
+    }
+
+    // 3. P2-3b: unclipped Canvas2D impactRing batches all ring segments into exactly 1 fillPath (not 18+ separate paths)
+    s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+    const ring = sAny.impactRings[0]!;
+    ring.active = false;
+    c2dFx.clear();
+    s.renderWorld(1);
+    const ringBaseStrokes = c2dFx.strokePathCalls;
+    const ringBasePolys = c2dFx.fillPolys.filter((p) => p.color === 0xfbbf24).length;
+
+    ring.active = true;
+    ring.x = 270;
+    ring.y = 420;
+    ring.startRadius = 10;
+    ring.endRadius = 40;
+    ring.color = 0xf59e0b; // maps to 0xfbbf24 when flashVisible === true
+    ring.alpha = 0.8;
+    ring.bright = true;
+    ring.elapsedMs = 50;
+    ring.lifeMs = 200;
+    c2dFx.clear();
+    s.renderWorld(1);
+    expect(
+      c2dFx.strokePathCalls - ringBaseStrokes,
+      'R12 P2-3b: unclipped ring Canvas2D delta strokePath === 0',
+    ).toBe(0);
+    const ringPolysDelta = c2dFx.fillPolys.filter((p) => p.color === 0xfbbf24).length - ringBasePolys;
+    expect(
+      ringPolysDelta,
+      'R12 P2-3b: unclipped ring draws and batches all ring segments into exactly 1 fillPath call (not 18+)',
+    ).toBe(1);
+
+    // 4. P2-2: clamp(+Infinity, 0, 1) === 1 (saturates progress, never wraps back to 0 peak alpha)
+    ring.elapsedMs = Number.MAX_VALUE;
+    ring.lifeMs = Number.MIN_VALUE;
+    c2dFx.clear();
+    s.renderWorld(1);
+    ring.active = false;
+    const expiredRingPolysDelta =
+      c2dFx.fillPolys.filter((p) => p.color === 0xfbbf24).length - ringBasePolys;
+    expect(
+      expiredRingPolysDelta,
+      'R12 P2-2: +Infinity ring progress clamps to 1 (fade=0, not drawn) instead of wrapping to 0',
+    ).toBe(0);
+
+    s.events.emit('shutdown');
+  });
 });
