@@ -461,8 +461,8 @@ const DECISION_RING_CAPACITY = 128;
 const PARTICLE_DECISION_RING_CAPACITY = 256;
 
 let particleBrightScratch = new Uint8Array(PARTICLE_DECISION_RING_CAPACITY);
-const PENDING_SLASH_BRIGHT_SCRATCH = new Uint8Array(DECISION_RING_CAPACITY);
-const ITEM_BRIGHT_SCRATCH = new Uint8Array(DECISION_RING_CAPACITY);
+let PENDING_SLASH_BRIGHT_SCRATCH = new Uint8Array(DECISION_RING_CAPACITY);
+let ITEM_BRIGHT_SCRATCH = new Uint8Array(DECISION_RING_CAPACITY);
 
 function ensureParticleBrightScratch(minLength: number): Uint8Array {
   if (minLength <= particleBrightScratch.length) {
@@ -474,6 +474,28 @@ function ensureParticleBrightScratch(minLength: number): Uint8Array {
   }
   particleBrightScratch = new Uint8Array(nextCap);
   return particleBrightScratch;
+}
+
+function ensurePendingSlashBrightScratch(minLength: number): void {
+  if (minLength <= PENDING_SLASH_BRIGHT_SCRATCH.length) {
+    return;
+  }
+  let nextCap = PENDING_SLASH_BRIGHT_SCRATCH.length;
+  while (nextCap < minLength) {
+    nextCap *= 2;
+  }
+  PENDING_SLASH_BRIGHT_SCRATCH = new Uint8Array(nextCap);
+}
+
+function ensureItemBrightScratch(minLength: number): void {
+  if (minLength <= ITEM_BRIGHT_SCRATCH.length) {
+    return;
+  }
+  let nextCap = ITEM_BRIGHT_SCRATCH.length;
+  while (nextCap < minLength) {
+    nextCap *= 2;
+  }
+  ITEM_BRIGHT_SCRATCH = new Uint8Array(nextCap);
 }
 
 interface CanvasStrobeGate {
@@ -2095,6 +2117,65 @@ function drawEnemyDetails(
   ctx.arc(-r * 0.08, 0, r * 0.48, 0, Math.PI * 2);
   ctx.fill();
 
+  // Generic non-boss & shield state overlays when trait flags appear on base archetypes (strict 2-Pass across entire drawEnemyDetails)
+  const hasCharge =
+    enemy.chargeRatio !== undefined &&
+    Number.isFinite(enemy.chargeRatio) &&
+    enemy.chargeRatio > 0.01;
+  const isNonBoss = enemy.isBoss !== true && enemy.kind !== 'boss';
+  const hasSelfDestruct = isNonBoss && enemy.selfDestructOnAttack === true;
+  const hasEnraged = isNonBoss && enemy.enraged === true;
+  const hasShield = Number.isFinite(enemy.shield) && enemy.shield > 0;
+  const hasStateOverlay = hasCharge || hasSelfDestruct || hasEnraged || hasShield;
+
+  const chargeR = hasCharge ? Math.max(3.5, r * (0.56 - 0.22 * clamp01(enemy.chargeRatio!))) : 0;
+  const coreR = hasSelfDestruct ? Math.max(3.6, r * 0.34) : 0;
+  const shieldRatio =
+    hasShield && Number.isFinite(enemy.maxShield) && enemy.maxShield > 0
+      ? clamp01(enemy.shield / enemy.maxShield)
+      : 1;
+  const shieldR = r + 5;
+  const shieldFgWidth = 3 + shieldRatio * 1.5;
+  const shieldBkWidth = shieldFgWidth + CANVAS_DARK_BACKING_WIDTH_PAD_PX;
+
+  // Pass 1: All state overlay dark backings strictly BEFORE switch(enemy.kind) bright archetype details
+  if (hasStateOverlay) {
+    ctx.save();
+    if (hasCharge) {
+      ctx.globalAlpha = SPECIES_BACKING_ALPHA;
+      ctx.strokeStyle = PALETTE.damageNumber.stroke;
+      ctx.lineWidth = 4.0;
+      ctx.beginPath();
+      ctx.arc(r * 0.9, 0, chargeR, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    if (hasSelfDestruct) {
+      ctx.globalAlpha = 0.94;
+      ctx.fillStyle = PALETTE.damageNumber.stroke;
+      ctx.beginPath();
+      ctx.arc(-r * 0.06, 0, coreR + 2.0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    if (hasEnraged) {
+      ctx.globalAlpha = SPECIES_BACKING_ALPHA;
+      ctx.fillStyle = PALETTE.damageNumber.stroke;
+      ctx.fillRect(-r * 0.72, -r * 0.54, r * 0.28, r * 0.24);
+      ctx.fillRect(-r * 0.72, r * 0.3, r * 0.28, r * 0.24);
+    }
+
+    if (hasShield) {
+      ctx.globalAlpha = CANVAS_DARK_BACKING_ALPHA;
+      ctx.strokeStyle = CANVAS_DARK_BACKING_COLOR;
+      ctx.lineWidth = shieldBkWidth;
+      ctx.beginPath();
+      ctx.arc(0, 0, shieldR, -Math.PI * 0.62, Math.PI * 0.62);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
   switch (enemy.kind) {
     case 'crawler': {
       // Jagged sulfur dorsal fissures (wider below 50% HP)
@@ -2201,66 +2282,14 @@ function drawEnemyDetails(
     }
   }
 
-  // Generic non-boss & shield state overlays when trait flags appear on base archetypes (strict 2-Pass)
-  const hasCharge =
-    enemy.chargeRatio !== undefined &&
-    Number.isFinite(enemy.chargeRatio) &&
-    enemy.chargeRatio > 0.01;
-  const isNonBoss = enemy.isBoss !== true && enemy.kind !== 'boss';
-  const hasSelfDestruct = isNonBoss && enemy.selfDestructOnAttack === true;
-  const hasEnraged = isNonBoss && enemy.enraged === true;
-  const hasShield = Number.isFinite(enemy.shield) && enemy.shield > 0;
-  if (!hasCharge && !hasSelfDestruct && !hasEnraged && !hasShield) {
+  if (!hasStateOverlay) {
     return;
   }
 
   const accentAlpha = clamp(0.88 + 0.12 * safeFlash, 0, 1);
-  const chargeR = hasCharge ? Math.max(3.5, r * (0.56 - 0.22 * clamp01(enemy.chargeRatio!))) : 0;
-  const coreR = hasSelfDestruct ? Math.max(3.6, r * 0.34) : 0;
-  const shieldRatio =
-    hasShield && Number.isFinite(enemy.maxShield) && enemy.maxShield > 0
-      ? clamp01(enemy.shield / enemy.maxShield)
-      : 1;
-  const shieldR = r + 5;
-  const shieldFgWidth = 3 + shieldRatio * 1.5;
-  const shieldBkWidth = shieldFgWidth + CANVAS_DARK_BACKING_WIDTH_PAD_PX;
 
   ctx.save();
-  // Pass 1: All dark backings strictly BEFORE bright overlay foregrounds
-  if (hasCharge) {
-    ctx.globalAlpha = SPECIES_BACKING_ALPHA;
-    ctx.strokeStyle = PALETTE.damageNumber.stroke;
-    ctx.lineWidth = 4.0;
-    ctx.beginPath();
-    ctx.arc(r * 0.9, 0, chargeR, 0, Math.PI * 2);
-    ctx.stroke();
-  }
-
-  if (hasSelfDestruct) {
-    ctx.globalAlpha = 0.94;
-    ctx.fillStyle = PALETTE.damageNumber.stroke;
-    ctx.beginPath();
-    ctx.arc(-r * 0.06, 0, coreR + 2.0, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  if (hasEnraged) {
-    ctx.globalAlpha = SPECIES_BACKING_ALPHA;
-    ctx.fillStyle = PALETTE.damageNumber.stroke;
-    ctx.fillRect(-r * 0.72, -r * 0.54, r * 0.28, r * 0.24);
-    ctx.fillRect(-r * 0.72, r * 0.3, r * 0.28, r * 0.24);
-  }
-
-  if (hasShield) {
-    ctx.globalAlpha = CANVAS_DARK_BACKING_ALPHA;
-    ctx.strokeStyle = CANVAS_DARK_BACKING_COLOR;
-    ctx.lineWidth = shieldBkWidth;
-    ctx.beginPath();
-    ctx.arc(0, 0, shieldR, -Math.PI * 0.62, Math.PI * 0.62);
-    ctx.stroke();
-  }
-
-  // Pass 2: All bright state overlay foregrounds strictly AFTER Pass-1 dark backings
+  // Pass 2: All bright state overlay foregrounds strictly AFTER Pass-1 dark backings & base details
   if (hasCharge) {
     ctx.globalAlpha = accentAlpha;
     ctx.strokeStyle = colors.amberAccent;
@@ -3822,7 +3851,56 @@ function traceCritChamferPlate(
   ctx.closePath();
 }
 
-function drawCanvasCritImpactSlash(
+const CRIT_SLASH_ARM1_DX = Math.cos(-0.58) * 13;
+const CRIT_SLASH_ARM1_DY = Math.sin(-0.58) * 13;
+const CRIT_SLASH_ARM2_DX = Math.cos(0.92) * 10;
+const CRIT_SLASH_ARM2_DY = Math.sin(0.92) * 10;
+
+function drawCanvasCritImpactSlashBacking(
+  ctx: CanvasRenderingContext2D,
+  ox: number,
+  oy: number,
+  drawX: number,
+  drawY: number,
+  slashAlpha: number,
+): void {
+  if (slashAlpha <= 0.01) {
+    return;
+  }
+  const gdx = drawX - ox;
+  const gdy = drawY - oy;
+  const gDist = Math.hypot(gdx, gdy);
+  const backAlpha = slashAlpha * CRIT_BACKING_ALPHA;
+
+  ctx.save();
+  ctx.globalAlpha = backAlpha;
+  ctx.strokeStyle = PALETTE.damageNumber.stroke;
+  if (gDist > 6) {
+    const leadLen = Math.min(10, gDist * 0.36);
+    const ux = gdx / gDist;
+    const uy = gdy / gDist;
+    ctx.lineWidth = 1.8 + CRIT_BACKING_WIDTH_PAD_PX;
+    ctx.beginPath();
+    ctx.moveTo(ox + ux * 3, oy + uy * 3);
+    ctx.lineTo(ox + ux * (3 + leadLen), oy + uy * (3 + leadLen));
+    ctx.stroke();
+  }
+
+  ctx.lineWidth = 2.8 + CRIT_BACKING_WIDTH_PAD_PX;
+  ctx.beginPath();
+  ctx.moveTo(ox - CRIT_SLASH_ARM1_DX, oy - CRIT_SLASH_ARM1_DY);
+  ctx.lineTo(ox + CRIT_SLASH_ARM1_DX, oy + CRIT_SLASH_ARM1_DY);
+  ctx.stroke();
+
+  ctx.lineWidth = 2.2 + CRIT_BACKING_WIDTH_PAD_PX;
+  ctx.beginPath();
+  ctx.moveTo(ox - CRIT_SLASH_ARM2_DX, oy - CRIT_SLASH_ARM2_DY);
+  ctx.lineTo(ox + CRIT_SLASH_ARM2_DX, oy + CRIT_SLASH_ARM2_DY);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawCanvasCritImpactSlashForeground(
   ctx: CanvasRenderingContext2D,
   ox: number,
   oy: number,
@@ -3839,10 +3917,6 @@ function drawCanvasCritImpactSlash(
   const gdx = drawX - ox;
   const gdy = drawY - oy;
   const gDist = Math.hypot(gdx, gdy);
-  const c1 = Math.cos(-0.58) * 13;
-  const s1 = Math.sin(-0.58) * 13;
-  const c2 = Math.cos(0.92) * 10;
-  const s2 = Math.sin(0.92) * 10;
 
   ctx.save();
   if (!isBright) {
@@ -3864,68 +3938,31 @@ function drawCanvasCritImpactSlash(
     ctx.strokeStyle = PALETTE.damageNumber.critGold;
     ctx.lineWidth = 2.8;
     ctx.beginPath();
-    ctx.moveTo(ox - c1, oy - s1);
-    ctx.lineTo(ox + c1, oy + s1);
+    ctx.moveTo(ox - CRIT_SLASH_ARM1_DX, oy - CRIT_SLASH_ARM1_DY);
+    ctx.lineTo(ox + CRIT_SLASH_ARM1_DX, oy + CRIT_SLASH_ARM1_DY);
     ctx.stroke();
 
     ctx.globalAlpha = slashAlpha * throttledAlpha;
     ctx.strokeStyle = PALETTE.damageNumber.critAccent;
     ctx.lineWidth = 2.2;
     ctx.beginPath();
-    ctx.moveTo(ox - c2, oy - s2);
-    ctx.lineTo(ox + c2, oy + s2);
+    ctx.moveTo(ox - CRIT_SLASH_ARM2_DX, oy - CRIT_SLASH_ARM2_DY);
+    ctx.lineTo(ox + CRIT_SLASH_ARM2_DX, oy + CRIT_SLASH_ARM2_DY);
     ctx.stroke();
     ctx.restore();
     return;
   }
 
-  const backAlpha = slashAlpha * CRIT_BACKING_ALPHA;
-  const hasLead = gDist > 6;
-  let gx0 = 0;
-  let gy0 = 0;
-  let gx1 = 0;
-  let gy1 = 0;
-  if (hasLead) {
+  if (gDist > 6) {
     const leadLen = Math.min(10, gDist * 0.36);
     const ux = gdx / gDist;
     const uy = gdy / gDist;
-    gx0 = ox + ux * 3;
-    gy0 = oy + uy * 3;
-    gx1 = ox + ux * (3 + leadLen);
-    gy1 = oy + uy * (3 + leadLen);
-  }
-
-  // Pass 1: Paint ALL #0E1116 dark backings (lead-in + both X-slash arms = 3 strokes when hasLead) strictly before ANY colored foreground
-  ctx.globalAlpha = backAlpha;
-  ctx.strokeStyle = PALETTE.damageNumber.stroke;
-  if (hasLead) {
-    ctx.lineWidth = 1.8 + CRIT_BACKING_WIDTH_PAD_PX;
-    ctx.beginPath();
-    ctx.moveTo(gx0, gy0);
-    ctx.lineTo(gx1, gy1);
-    ctx.stroke();
-  }
-
-  ctx.lineWidth = 2.8 + CRIT_BACKING_WIDTH_PAD_PX;
-  ctx.beginPath();
-  ctx.moveTo(ox - c1, oy - s1);
-  ctx.lineTo(ox + c1, oy + s1);
-  ctx.stroke();
-
-  ctx.lineWidth = 2.2 + CRIT_BACKING_WIDTH_PAD_PX;
-  ctx.beginPath();
-  ctx.moveTo(ox - c2, oy - s2);
-  ctx.lineTo(ox + c2, oy + s2);
-  ctx.stroke();
-
-  // Pass 2: Paint ALL foreground strokes (lead-in + gold arm 1 + accent arm 2 + optional flash core)
-  if (hasLead) {
     ctx.globalAlpha = slashAlpha * 0.78;
     ctx.strokeStyle = PALETTE.damageNumber.critAccent;
     ctx.lineWidth = 1.8;
     ctx.beginPath();
-    ctx.moveTo(gx0, gy0);
-    ctx.lineTo(gx1, gy1);
+    ctx.moveTo(ox + ux * 3, oy + uy * 3);
+    ctx.lineTo(ox + ux * (3 + leadLen), oy + uy * (3 + leadLen));
     ctx.stroke();
   }
 
@@ -3933,16 +3970,16 @@ function drawCanvasCritImpactSlash(
   ctx.strokeStyle = PALETTE.damageNumber.critGold;
   ctx.lineWidth = 2.8;
   ctx.beginPath();
-  ctx.moveTo(ox - c1, oy - s1);
-  ctx.lineTo(ox + c1, oy + s1);
+  ctx.moveTo(ox - CRIT_SLASH_ARM1_DX, oy - CRIT_SLASH_ARM1_DY);
+  ctx.lineTo(ox + CRIT_SLASH_ARM1_DX, oy + CRIT_SLASH_ARM1_DY);
   ctx.stroke();
 
   ctx.globalAlpha = slashAlpha * 0.8;
   ctx.strokeStyle = PALETTE.damageNumber.critAccent;
   ctx.lineWidth = 2.2;
   ctx.beginPath();
-  ctx.moveTo(ox - c2, oy - s2);
-  ctx.lineTo(ox + c2, oy + s2);
+  ctx.moveTo(ox - CRIT_SLASH_ARM2_DX, oy - CRIT_SLASH_ARM2_DY);
+  ctx.lineTo(ox + CRIT_SLASH_ARM2_DX, oy + CRIT_SLASH_ARM2_DY);
   ctx.stroke();
 
   if (flashIntensity > 0) {
@@ -3950,10 +3987,10 @@ function drawCanvasCritImpactSlash(
     ctx.strokeStyle = PALETTE.damageNumber.crit;
     ctx.lineWidth = 1.3;
     ctx.beginPath();
-    ctx.moveTo(ox - c1 * 0.82, oy - s1 * 0.82);
-    ctx.lineTo(ox + c1 * 0.82, oy + s1 * 0.82);
-    ctx.moveTo(ox - c2 * 0.82, oy - s2 * 0.82);
-    ctx.lineTo(ox + c2 * 0.82, oy + s2 * 0.82);
+    ctx.moveTo(ox - CRIT_SLASH_ARM1_DX * 0.82, oy - CRIT_SLASH_ARM1_DY * 0.82);
+    ctx.lineTo(ox + CRIT_SLASH_ARM1_DX * 0.82, oy + CRIT_SLASH_ARM1_DY * 0.82);
+    ctx.moveTo(ox - CRIT_SLASH_ARM2_DX * 0.82, oy - CRIT_SLASH_ARM2_DY * 0.82);
+    ctx.lineTo(ox + CRIT_SLASH_ARM2_DX * 0.82, oy + CRIT_SLASH_ARM2_DY * 0.82);
     ctx.stroke();
   }
   ctx.restore();
@@ -4022,6 +4059,7 @@ function drawDamageNumbers(
   ctx.lineCap = 'round';
   let lastAppliedFont = '';
 
+  // Pool-wide crit impact X-slash Pass 1: paint ALL bright #0E1116 dark backings across BOTH pendingSlashes AND active crit items strictly BEFORE ANY slash foreground
   for (let s = 0; s < pendingSlashes.length; s += 1) {
     const slash = pendingSlashes[s]!;
     const slashAlpha = clamp01(finiteOr(slash.alpha, 1));
@@ -4034,7 +4072,59 @@ function drawDamageNumbers(
         : s < pendingScratchCap
           ? PENDING_SLASH_BRIGHT_SCRATCH[s] === 1
           : strobeGate.resolveCritSlashBright(slash.id);
-    drawCanvasCritImpactSlash(
+    if (!isBright) {
+      continue;
+    }
+    drawCanvasCritImpactSlashBacking(
+      ctx,
+      finiteOr(slash.originX, roadMidX),
+      finiteOr(slash.originY, roadMidY),
+      finiteOr(slash.targetX, roadMidX),
+      finiteOr(slash.targetY, roadMidY),
+      slashAlpha,
+    );
+  }
+
+  for (let idx = 0; idx < items.length; idx += 1) {
+    const item = items[idx]!;
+    if (item.tier !== 'crit') {
+      continue;
+    }
+    const drawAlpha = clamp01(finiteOr(item.alpha, 1));
+    const slashAlpha = clamp01(finiteOr(item.slashAlpha, 0)) * drawAlpha;
+    if (slashAlpha <= 0.01) {
+      continue;
+    }
+    const isBright =
+      strobeGate === undefined
+        ? true
+        : idx < itemScratchCap
+          ? ITEM_BRIGHT_SCRATCH[idx] === 1
+          : strobeGate.resolveCritSlashBright(item.id);
+    if (!isBright) {
+      continue;
+    }
+    const drawX = clampDamageNumberX(item, road, roadMidX);
+    const drawY = clampDamageNumberY(item, road, roadHeight, roadMidY);
+    const ox = finiteOr(item.originX, drawX);
+    const oy = finiteOr(item.originY, drawY);
+    drawCanvasCritImpactSlashBacking(ctx, ox, oy, drawX, drawY, slashAlpha);
+  }
+
+  // Pool-wide crit impact X-slash Pass 2: paint ALL foreground strokes (bright & unbacked throttled) strictly AFTER all backings and BEFORE DAMAGE_TIER_PASS_ORDER
+  for (let s = 0; s < pendingSlashes.length; s += 1) {
+    const slash = pendingSlashes[s]!;
+    const slashAlpha = clamp01(finiteOr(slash.alpha, 1));
+    if (slashAlpha <= 0.01) {
+      continue;
+    }
+    const isBright =
+      strobeGate === undefined
+        ? true
+        : s < pendingScratchCap
+          ? PENDING_SLASH_BRIGHT_SCRATCH[s] === 1
+          : strobeGate.resolveCritSlashBright(slash.id);
+    drawCanvasCritImpactSlashForeground(
       ctx,
       finiteOr(slash.originX, roadMidX),
       finiteOr(slash.originY, roadMidY),
@@ -4047,7 +4137,6 @@ function drawDamageNumbers(
     );
   }
 
-  // Hoist active crit impact X-slashes strictly BEFORE DAMAGE_TIER_PASS_ORDER so later crit slashes never overpaint earlier cards/numbers
   for (let idx = 0; idx < items.length; idx += 1) {
     const item = items[idx]!;
     if (item.tier !== 'crit') {
@@ -4068,7 +4157,7 @@ function drawDamageNumbers(
         : idx < itemScratchCap
           ? ITEM_BRIGHT_SCRATCH[idx] === 1
           : strobeGate.resolveCritSlashBright(item.id);
-    drawCanvasCritImpactSlash(
+    drawCanvasCritImpactSlashForeground(
       ctx,
       ox,
       oy,
@@ -5191,6 +5280,7 @@ export class CanvasRenderer implements CanvasStrobeGate {
       }
     }
 
+    ensurePendingSlashBrightScratch(pendingSlashes.length);
     const pendingScratchCap = PENDING_SLASH_BRIGHT_SCRATCH.length;
     for (let s = 0; s < pendingSlashes.length; s += 1) {
       const slash = pendingSlashes[s]!;
@@ -5216,6 +5306,7 @@ export class CanvasRenderer implements CanvasStrobeGate {
       }
     }
 
+    ensureItemBrightScratch(items.length);
     const itemScratchCap = ITEM_BRIGHT_SCRATCH.length;
     for (let idx = 0; idx < items.length; idx += 1) {
       const item = items[idx]!;
