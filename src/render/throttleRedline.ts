@@ -480,9 +480,16 @@ export function createThrottleRedlineScratch(): MutableThrottleRedlineState {
   };
 }
 
+export type ThrottleRedlineAccessibility = Pick<
+  AccessibilitySettings,
+  'flashEnabled' | 'flashIntensity'
+> & {
+  readonly reducedMotion?: boolean;
+};
+
 export function resolveThrottleRedlineState(
   input: ThrottleRedlineInput,
-  accessibility: Pick<AccessibilitySettings, 'flashEnabled' | 'flashIntensity'>,
+  accessibility: ThrottleRedlineAccessibility,
   out?: MutableThrottleRedlineState,
 ): ThrottleRedlineState {
   const state = out ?? createThrottleRedlineScratch();
@@ -535,6 +542,7 @@ export function resolveThrottleRedlineState(
   const flashIntensity = clamp01(sanitizeFinite(accessibility.flashIntensity, 1));
   const flashVisible = Boolean(accessibility.flashEnabled) && flashIntensity > 0;
   const effFlash = flashVisible ? flashIntensity : 0;
+  const reducedMotion = accessibility.reducedMotion === true;
   const timeSec = sanitizeFinite(input.visualTimeMs, 0) * 0.001;
 
   const barFillColor = resolveBarFillColor(zone);
@@ -557,7 +565,7 @@ export function resolveThrottleRedlineState(
   }
 
   const redlinePulse =
-    flashVisible && (inRedlineZone || inDangerZone || overheated)
+    !reducedMotion && flashVisible && (inRedlineZone || inDangerZone || overheated)
       ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * REDLINE_PULSE_HZ)
       : 0;
 
@@ -570,9 +578,9 @@ export function resolveThrottleRedlineState(
     );
   }
 
-  const redlineSteadyBorderAlpha = inRedlineZone
-    ? REDLINE_STEADY_BORDER_ALPHA * (1 - effFlash)
-    : 0;
+  // Steady baseline border stays active across 0%..100% while redlineGlowAlpha layers on top as a
+  // monotonic flash increment so combined coverage 1 - (1 - steady)*(1 - glow) never inverts 0% > 100%.
+  const redlineSteadyBorderAlpha = inRedlineZone ? REDLINE_STEADY_BORDER_ALPHA : 0;
 
   let redlineBadgeText = '';
   let redlineBadgeColorCss = BADGE_COLOR_INACTIVE_CSS;
@@ -588,7 +596,9 @@ export function resolveThrottleRedlineState(
 
   let overdriveShimmerAlpha = 0;
   if (hasSimThrottle && tier === 3 && !overheated && flashVisible) {
-    const shimmerPulse = 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * OVERDRIVE_SHIMMER_HZ);
+    const shimmerPulse = reducedMotion
+      ? 0
+      : 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * OVERDRIVE_SHIMMER_HZ);
     overdriveShimmerAlpha = clamp(
       (OVERDRIVE_SHIMMER_BASE_ALPHA + OVERDRIVE_SHIMMER_SWING_ALPHA * shimmerPulse) *
         flashIntensity,
@@ -614,7 +624,7 @@ export function resolveThrottleRedlineState(
         SWITCH_FLASH_MAX_ALPHA,
       );
     }
-    switchSteadyRimAlpha = SWITCH_STEADY_RIM_ALPHA * (1 - effFlash);
+    switchSteadyRimAlpha = SWITCH_STEADY_RIM_ALPHA;
   }
 
   let redlineEnterFlashAlpha = 0;
@@ -639,7 +649,7 @@ export function resolveThrottleRedlineState(
         REDLINE_ENTER_FLASH_MAX_ALPHA,
       );
     }
-    redlineEnterSteadyRingAlpha = REDLINE_ENTER_STEADY_RING_ALPHA * (1 - effFlash);
+    redlineEnterSteadyRingAlpha = REDLINE_ENTER_STEADY_RING_ALPHA;
   }
 
   const projectileRedlineBoost = inRedlineZone && !overheated;
@@ -650,7 +660,7 @@ export function resolveThrottleRedlineState(
       : 0;
 
   const dangerUrgentPulse =
-    flashVisible && inDangerZone && !overheated
+    !reducedMotion && flashVisible && inDangerZone && !overheated
       ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * DANGER_URGENT_PULSE_HZ)
       : 0;
 
@@ -698,7 +708,7 @@ export function resolveThrottleRedlineState(
   const shakeIntensity = clamp01(sanitizeFinite(input.shakeIntensity, 1));
   let turretJitterX = 0;
   let turretJitterY = 0;
-  if (inDangerZone && !overheated && shakeEnabled && shakeIntensity > 0) {
+  if (!reducedMotion && inDangerZone && !overheated && shakeEnabled && shakeIntensity > 0) {
     const jitterAmp = Math.min(
       TURRET_DANGER_MAX_JITTER_PX,
       (TURRET_JITTER_BASE_AMP_PX + TURRET_JITTER_URGENCY_SPAN_PX * dangerUrgency) * shakeIntensity,

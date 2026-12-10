@@ -516,7 +516,16 @@ describe('throttleRedline: 4-tier throttle, 70%-90% redline presentation, and de
       expect(start.switchFlashAlpha).toBeCloseTo(0.65, 6);
       expect(mid.switchFlashAlpha).toBeCloseTo(0.325, 6);
       expect(end.switchFlashAlpha).toBe(0);
-      expect(start.switchSteadyRimAlpha).toBe(0);
+      // [R84-F7] Steady baseline rim stays active across 0%..100% while switchFlashAlpha layers on top monotonically
+      expect(start.switchSteadyRimAlpha).toBe(0.85);
+      expect(mid.switchSteadyRimAlpha).toBe(0.85);
+      expect(end.switchSteadyRimAlpha).toBe(0);
+      const cov0 = 1 - (1 - zero.switchSteadyRimAlpha) * (1 - zero.switchFlashAlpha);
+      const cov50 = 1 - (1 - half.switchSteadyRimAlpha) * (1 - half.switchFlashAlpha);
+      const cov100 = 1 - (1 - full.switchSteadyRimAlpha) * (1 - full.switchFlashAlpha);
+      expect(cov0).toBeLessThanOrEqual(cov50);
+      expect(cov50).toBeLessThanOrEqual(cov100);
+      expect(cov100).toBeGreaterThan(cov0);
     });
   });
 
@@ -1628,11 +1637,20 @@ describe('throttleRedline: 4-tier throttle, 70%-90% redline presentation, and de
       expect(startOff.redlineEnterFlashAlpha).toBe(0);
       expect(startZero.redlineEnterFlashAlpha).toBe(0);
 
-      expect(start100.redlineEnterSteadyRingAlpha).toBe(0);
-      // [R76-F4] Smooth (1 - effFlash) cross-fade eliminates the old 0.78 -> 0 cliff at 0% -> 1%
-      expect(start50.redlineEnterSteadyRingAlpha).toBeCloseTo(0.39, 6);
+      // [R84-F7] Steady baseline ring stays active across 0%..100% while redlineEnterFlashAlpha layers on top monotonically
+      expect(start100.redlineEnterSteadyRingAlpha).toBe(0.78);
+      expect(start50.redlineEnterSteadyRingAlpha).toBe(0.78);
       expect(startOff.redlineEnterSteadyRingAlpha).toBe(0.78);
       expect(startZero.redlineEnterSteadyRingAlpha).toBe(0.78);
+      const enterCov0 =
+        1 - (1 - startZero.redlineEnterSteadyRingAlpha) * (1 - startZero.redlineEnterFlashAlpha);
+      const enterCov50 =
+        1 - (1 - start50.redlineEnterSteadyRingAlpha) * (1 - start50.redlineEnterFlashAlpha);
+      const enterCov100 =
+        1 - (1 - start100.redlineEnterSteadyRingAlpha) * (1 - start100.redlineEnterFlashAlpha);
+      expect(enterCov0).toBeLessThanOrEqual(enterCov50);
+      expect(enterCov50).toBeLessThanOrEqual(enterCov100);
+      expect(enterCov100).toBeGreaterThan(enterCov0);
 
       expect(start100.redlineEnterRingScale).toBeCloseTo(1.0, 6);
       expect(startOff.redlineEnterRingScale).toBeCloseTo(1.0, 6);
