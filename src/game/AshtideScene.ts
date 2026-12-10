@@ -269,7 +269,12 @@ import {
   type VolatileCoreTone,
 } from '../render/index.ts';
 import {
+  SCORCH_HEXER_APPROACH_MIN_RATIO,
+  SCORCH_HEXER_APPROACH_PULSE_HZ,
+  SCORCH_HEXER_FLASH_CORE_HEX,
+  SCORCH_HEXER_STEADY_HEX,
   computeFlareSkitterPounceArcOuterRadius,
+  computeScorchHexerApproachRatio,
   fillClippedStyledTriangleWebGL,
 } from '../render/ashlingVisuals.ts';
 import {
@@ -32050,11 +32055,21 @@ export class AshtideScene extends Phaser.Scene {
             asher,
             this.sim.world.defenseLineY,
           );
+          const rawHexerApproachLod =
+            hexerChargeLod <= 0.01
+              ? computeScorchHexerApproachRatio(
+                  asher,
+                  hexerChargeLod,
+                  this.sim.world.defenseLineY,
+                )
+              : 0;
+          const hexerApproachLod =
+            rawHexerApproachLod > SCORCH_HEXER_APPROACH_MIN_RATIO ? rawHexerApproachLod : 0;
           const sacSize = Math.max(3, r * 0.34);
           const lodAccentColor =
             asherFlashIntensity > 0
-              ? lerpColor(0xd99226, 0xfb923c, asherFlashIntensity)
-              : 0xd99226;
+              ? lerpColor(SCORCH_HEXER_STEADY_HEX, 0xfb923c, asherFlashIntensity)
+              : SCORCH_HEXER_STEADY_HEX;
           if (hexerChargeLod > 0.01) {
             const chargePulse =
               asherFlashIntensity > 0 && !this.isReducedMotionActive()
@@ -32075,7 +32090,7 @@ export class AshtideScene extends Phaser.Scene {
             const innerR = outerR * (0.46 + 0.14 * hexerChargeLod);
             const coreColor =
               asherFlashIntensity > 0
-                ? lerpColor(0xeab34c, 0xfef08a, asherFlashIntensity)
+                ? lerpColor(0xeab34c, SCORCH_HEXER_FLASH_CORE_HEX, asherFlashIntensity)
                 : 0xeab34c;
             g.fillStyle(lodAccentColor, clamp(0.92 + 0.07 * asherFlashIntensity, 0.92, 0.99));
             fillQuadFast(
@@ -32106,6 +32121,102 @@ export class AshtideScene extends Phaser.Scene {
               chargeCy,
               bodyClip,
             );
+          } else if (hexerApproachLod > 0) {
+            // [Commit 35AU] Approaching-to-brace swarm_lod parity with Commit 35AR:
+            // Strict 2-Pass (Pass-1 0x0d1015@0.84 calibration sight-pip backing strictly before Pass-2 expanded dorsal sac & foreground pip),
+            // reducedMotion/Flash-OFF 0 Hz freeze, zero strokePath, zero GC, strict bodyClip.
+            const approachPulseLod =
+              asherFlashIntensity > 0 && !this.isReducedMotionActive()
+                ? Math.sin(
+                    (Number.isFinite(this.visualTimeMs) ? this.visualTimeMs : 0) *
+                      0.001 *
+                      Math.PI *
+                      2 *
+                      SCORCH_HEXER_APPROACH_PULSE_HZ,
+                  )
+                : 0;
+            const pipScaleLod = 1 + 0.06 * approachPulseLod * asherFlashIntensity;
+            const pipY = cy + r * (1.28 + 0.12 * (1 - hexerApproachLod));
+            const pipRx = Math.max(2.0, r * (0.14 + 0.08 * hexerApproachLod)) * pipScaleLod;
+            const pipRy = Math.max(2.6, r * (0.19 + 0.09 * hexerApproachLod)) * pipScaleLod;
+            const bkRx = pipRx + 1.6;
+            const bkRy = pipRy + 1.6;
+
+            // Pass 1: flash-invariant 0x0d1015 @ 0.84 dark contour backing strictly BEFORE all Pass-2 foregrounds
+            if (
+              cx + bkRx > bodyClip.minX &&
+              cx - bkRx < bodyClip.maxX &&
+              pipY + bkRy > bodyClip.minY &&
+              pipY - bkRy < bodyClip.maxY
+            ) {
+              fillStyledQuadFast(
+                g,
+                cx,
+                pipY - bkRy,
+                cx + bkRx,
+                pipY,
+                cx,
+                pipY + bkRy,
+                cx - bkRx,
+                pipY,
+                0x0d1015,
+                0.84,
+                bodyClip,
+                false,
+              );
+            }
+
+            // Pass 2: subtly expanded dorsal sac (+16% * approach, centered on idle sac) + foreground calibration sight-pip diamond
+            const approachSacSize = sacSize * (1 + 0.16 * hexerApproachLod);
+            const approachSacX = cx - approachSacSize * 0.5;
+            const approachSacY = cy - r * 0.32 - (approachSacSize - sacSize) * 0.5;
+            if (
+              approachSacX + approachSacSize > bodyClip.minX &&
+              approachSacX < bodyClip.maxX &&
+              approachSacY + approachSacSize > bodyClip.minY &&
+              approachSacY < bodyClip.maxY
+            ) {
+              g.fillStyle(lodAccentColor, 0.95);
+              fillClippedRectFast(
+                g,
+                approachSacX,
+                approachSacY,
+                approachSacSize,
+                approachSacSize,
+                bodyClip,
+              );
+            }
+            if (
+              cx + pipRx > bodyClip.minX &&
+              cx - pipRx < bodyClip.maxX &&
+              pipY + pipRy > bodyClip.minY &&
+              pipY - pipRy < bodyClip.maxY
+            ) {
+              const hexerCoreColor =
+                asherFlashIntensity > 0
+                  ? lerpColor(
+                      SCORCH_HEXER_STEADY_HEX,
+                      SCORCH_HEXER_FLASH_CORE_HEX,
+                      asherFlashIntensity,
+                    )
+                  : SCORCH_HEXER_STEADY_HEX;
+              const hexerCoreAlpha = clamp(0.92 + 0.06 * asherFlashIntensity, 0.92, 0.98);
+              fillStyledQuadFast(
+                g,
+                cx,
+                pipY - pipRy,
+                cx + pipRx,
+                pipY,
+                cx,
+                pipY + pipRy,
+                cx - pipRx,
+                pipY,
+                hexerCoreColor,
+                hexerCoreAlpha,
+                bodyClip,
+                false,
+              );
+            }
           } else {
             g.fillStyle(lodAccentColor, 0.95);
             fillClippedRectFast(g, cx - sacSize * 0.5, cy - r * 0.32, sacSize, sacSize, bodyClip);
