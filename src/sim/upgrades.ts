@@ -490,7 +490,9 @@ function isCardEligible(
       if (inPool) {
         continue;
       }
-      const def = ALL_CARD_BY_ID[appliedId];
+      const def = Object.prototype.hasOwnProperty.call(ALL_CARD_BY_ID, appliedId)
+        ? ALL_CARD_BY_ID[appliedId]
+        : undefined;
       if (
         def !== undefined &&
         'conflictsWithCardIds' in def.draftPolicy &&

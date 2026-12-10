@@ -4807,4 +4807,190 @@ describe('R2-A: Onboarding Tide-1 teaching draft curve (enableOnboardingT1Draft)
     expect(forcedIds).toContain('ballistics-gravity-tether');
     expect(forcedIds.filter((id) => trapSet.has(id)).length).toBe(1);
   });
+
+  it('runs end-to-end Tide 1 clear -> intermission -> teaching rule_card draft -> Tide 2 -> Tide 3 normal-pool fallback with identical dual-run hashes', () => {
+    const seed = 20261210;
+    const allTeachingIds = new Set<string>(ONBOARDING_T1_TEACHING_BUCKETS.flat());
+
+    const simA = createSimState(seed, {
+      upgradeCards: starterPool,
+      enableOnboardingT1Draft: true,
+    });
+    const simB = createSimState(seed, {
+      upgradeCards: starterPool,
+      enableOnboardingT1Draft: true,
+    });
+    expect(hashSimState(simA)).toBe(hashSimState(simB));
+
+    const buildCombatInput = (state: SimState): SimInput => {
+      const engageable = state.ashers
+        .filter((a) => a.hp > 0 && a.y + a.radius > TOP_ENGAGE_Y)
+        .sort((a, b) => b.y + b.radius - (a.y + a.radius) || a.id - b.id);
+      const target = engageable[0];
+      return {
+        aimX: target ? target.x : TURRET_X,
+        aimY: target ? target.y : 120,
+        holdFire:
+          target !== undefined &&
+          !state.turret.overheated &&
+          state.turret.heat < state.turret.spec.maxHeat * 0.88,
+      };
+    };
+
+    const stepBoth = (input: SimInput): readonly SimEvent[] => {
+      const evsA = stepSim(simA, input);
+      const evsB = stepSim(simB, input);
+      expect(evsA).toEqual(evsB);
+      expect(hashSimState(simA)).toBe(hashSimState(simB));
+      return evsA;
+    };
+
+    // 1. Fight through real Tide 1 -> intermission pause -> Tide 1 rule_card upgrade offer
+    let sawTide1Intermission = false;
+    let t1Offered: UpgradeOfferedEvent | undefined;
+    for (let t = 0; t < 6000 && simA.phase !== 'upgrade'; t += 1) {
+      expect(simA.phase).not.toBe('defeat');
+      const evs = stepBoth(buildCombatInput(simA));
+      if (
+        simA.phase === 'intermission' &&
+        simA.tide === 1 &&
+        simA.tideState.pendingUpgradeAfterClear
+      ) {
+        sawTide1Intermission = true;
+      }
+      const offered = evs.find((e): e is UpgradeOfferedEvent => e.type === 'upgrade_offered');
+      if (offered !== undefined) {
+        t1Offered = offered;
+      }
+    }
+
+    expect(sawTide1Intermission).toBe(true);
+    expect(simA.phase).toBe('upgrade');
+    expect(simA.tide).toBe(1);
+    expect(simA.activeDraftKind).toBe('rule_card');
+    expect(t1Offered).toBeDefined();
+    expect(t1Offered!.tide).toBe(1);
+    expect(t1Offered!.draftKind).toBe('rule_card');
+    expect(simA.upgradeChoices.length).toBe(3);
+    expect(t1Offered!.choices).toEqual(simA.upgradeChoices);
+
+    const assertTeachingBuckets = (choices: SimState['upgradeChoices']): void => {
+      expect(choices.length).toBe(3);
+      expect(new Set(choices.map((c) => c.id)).size).toBe(3);
+      const bucketIndices: number[] = [];
+      for (const choice of choices) {
+        expect(trapSet.has(choice.id)).toBe(false);
+        const bucketIdx = ONBOARDING_T1_TEACHING_BUCKETS.findIndex((b) => b.includes(choice.id));
+        expect(bucketIdx).toBeGreaterThanOrEqual(0);
+        bucketIndices.push(bucketIdx);
+      }
+      expect([...bucketIndices].sort((a, b) => a - b)).toEqual([0, 1, 2]);
+    };
+    assertTeachingBuckets(simA.upgradeChoices);
+    assertTeachingBuckets(t1Offered!.choices);
+
+    // 2. Pick slot 0 via stepSim(selectedCardIndex: 0) and advance into Tide 2
+    const pickedT1CardId = simA.upgradeChoices[0]!.id;
+    const t1PickEvents = stepBoth({ aimX: TURRET_X, aimY: 120, selectedCardIndex: 0 });
+    const t1Picked = t1PickEvents.find(
+      (e): e is UpgradePickedEvent => e.type === 'upgrade_picked',
+    );
+    expect(t1Picked).toBeDefined();
+    expect(t1Picked!.tide).toBe(1);
+    expect(t1Picked!.draftKind).toBe('rule_card');
+    expect(t1Picked!.cardId).toBe(pickedT1CardId);
+    expect(t1Picked!.choiceIndex).toBe(0);
+    expect(simA.phase).toBe('combat');
+    expect(simA.tide).toBe(2);
+    expect(simA.appliedUpgrades).toEqual([pickedT1CardId]);
+
+    // 3. Clear Tide 2 -> field_tuning upgrade -> pick slot 0 -> advance into Tide 3
+    for (let t = 0; t < 8000 && simA.phase !== 'upgrade'; t += 1) {
+      expect(simA.phase).not.toBe('defeat');
+      stepBoth(buildCombatInput(simA));
+    }
+    expect(simA.phase).toBe('upgrade');
+    expect(simA.tide).toBe(2);
+    expect(simA.activeDraftKind).toBe('field_tuning');
+    stepBoth({ aimX: TURRET_X, aimY: 120, selectedCardIndex: 0 });
+    expect(simA.phase).toBe('combat');
+    expect(simA.tide).toBe(3);
+
+    // 4. Clear Tide 3 -> reach final intermission tick before Tide 3 rule_card draft
+    for (
+      let t = 0;
+      t < 10000 &&
+      !(
+        simA.phase === 'intermission' &&
+        simA.tide === 3 &&
+        simA.tideState.pendingUpgradeAfterClear &&
+        simA.tideState.intermissionTicksLeft === 1
+      );
+      t += 1
+    ) {
+      expect(simA.phase).not.toBe('defeat');
+      stepBoth(buildCombatInput(simA));
+    }
+    expect(simA.phase).toBe('intermission');
+    expect(simA.tide).toBe(3);
+    expect(simA.tideState.pendingUpgradeAfterClear).toBe(true);
+    expect(simA.tideState.intermissionTicksLeft).toBe(1);
+
+    // Clone right before Tide 3 offer with enableOnboardingT1Draft removed -> must match normal pool identically
+    const normalBaseline = structuredClone(simA);
+    delete (normalBaseline as { enableOnboardingT1Draft?: boolean }).enableOnboardingT1Draft;
+    const t3OfferInput = buildCombatInput(simA);
+    const t3OfferEvents = stepBoth(t3OfferInput);
+    const baselineT3Events = stepSim(normalBaseline, t3OfferInput, undefined, starterPool);
+
+    expect(simA.phase).toBe('upgrade');
+    expect(simA.tide).toBe(3);
+    expect(simA.activeDraftKind).toBe('rule_card');
+    expect(normalBaseline.phase).toBe('upgrade');
+    expect(normalBaseline.tide).toBe(3);
+    expect(normalBaseline.activeDraftKind).toBe('rule_card');
+
+    const t3Offered = t3OfferEvents.find(
+      (e): e is UpgradeOfferedEvent => e.type === 'upgrade_offered',
+    );
+    const baselineT3Offered = baselineT3Events.find(
+      (e): e is UpgradeOfferedEvent => e.type === 'upgrade_offered',
+    );
+    expect(t3Offered).toBeDefined();
+    expect(baselineT3Offered).toBeDefined();
+    expect(simA.upgradeChoices).toEqual(normalBaseline.upgradeChoices);
+    expect(t3Offered!.choices).toEqual(baselineT3Offered!.choices);
+    expect(simA.upgradeChoices.length).toBe(3);
+    expect(simA.upgradeChoices.some((c) => c.id === pickedT1CardId)).toBe(false);
+    expect(simA.upgradeChoices.some((c) => !allTeachingIds.has(c.id))).toBe(true);
+  });
+
+  it('isCardEligible ignores prototype keys (toString / constructor) in appliedUpgrades without throwing', () => {
+    const cleanSim = createSimState(20261211, {
+      upgradeCards: starterPool,
+    });
+    const dirtySim = createSimState(20261211, {
+      upgradeCards: starterPool,
+      enableOnboardingT1Draft: true,
+    });
+    dirtySim.appliedUpgrades.push('toString', 'constructor');
+
+    const expectedEligible = countEligibleUpgrades(cleanSim);
+    expect(expectedEligible).toBeGreaterThanOrEqual(3);
+    expect(() => countEligibleUpgrades(dirtySim)).not.toThrow();
+    expect(countEligibleUpgrades(dirtySim)).toBe(expectedEligible);
+
+    let dirtyChoices: ReturnType<typeof rollUpgradeChoices> = [];
+    expect(() => {
+      dirtyChoices = rollUpgradeChoices(dirtySim, 3);
+    }).not.toThrow();
+    const expectedChoices = rollUpgradeChoices(cleanSim, 3);
+    expect(dirtyChoices.length).toBe(3);
+    expect(new Set(dirtyChoices.map((c) => c.id)).size).toBe(3);
+    for (const choice of dirtyChoices) {
+      expect(Object.prototype.hasOwnProperty.call(ALL_CARD_BY_ID, choice.id)).toBe(true);
+      expect(choice.kind).toBe('rule_card');
+    }
+    expect(dirtyChoices).toEqual(expectedChoices);
+  });
 });

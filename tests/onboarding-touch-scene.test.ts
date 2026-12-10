@@ -8090,12 +8090,18 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect('enableOnboardingT1Draft' in completed.sim).toBe(false);
     completed.events.emit('shutdown');
 
-    // 4. Dev / Stress query modes (?cards=all, ?tide=5, ?stress=100) MUST disable even on a fresh save
+    // 4. Dev / Stress query modes (?cards=all, ?cards=expansion, ?tide=5, ?turret=ridgebreaker, ?stress=100) MUST disable even on a fresh save
     win.localStorage.removeItem(META_SAVE_KEY);
     win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
     const prevSearch = win.location.search;
     try {
-      for (const query of ['?cards=all', '?tide=5', '?stress=100'] as const) {
+      for (const query of [
+        '?cards=all',
+        '?cards=expansion',
+        '?tide=5',
+        '?turret=ridgebreaker',
+        '?stress=100',
+      ] as const) {
         win.location.search = query;
         const devScene = new AshtideScene();
         devScene.create();
