@@ -174,6 +174,7 @@ import {
   SCORCH_HEXER_APPROACH_PULSE_HZ,
   SCORCH_HEXER_APPROACH_STOP_TOLERANCE_PX,
   SCORCH_HEXER_APPROACH_WINDOW_PX,
+  SCORCH_HEXER_CHARGE_WINDOW_TICKS,
   SCORCH_HEXER_SIGHTLINE_BACKING_HEX,
   SCORCH_HEXER_SIGHTLINE_BACKING_PAD_PX,
   SCORCH_HEXER_SIGHTLINE_FLASH_HEX,
@@ -184,6 +185,7 @@ import {
   computeScorchHexerApproachRatio,
   drawScorchHexerThermalSightline,
   drawScorchWakeNearDeathCorePulse,
+  quantizeAshWarderFlash,
 } from '../src/render/ashlingVisuals.ts';
 import {
   BULWARK_AURA_PULSE_HZ,
@@ -43591,12 +43593,12 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         expect(wakeProbe.triangles.slice(8, 16).every((t) => t.color !== 0x0d1015)).toBe(true);
         expect(wakeFillStyleCalls, '#12 enraged wake chevrons must batch to 2 fillStyle calls (was 8)').toBe(2);
 
-        // 2. #12 bright enrage ignition pulse:
-        //    - effFlash=0 (no core disk): exact 4 fillStyle calls (1 ring back + 1 batched 4-vent back + 1 ring fg + 1 batched 4-vent fg, down from 10!)
-        //    - effFlash=1 (with core disk): exact 5 fillStyle calls (down from 11!)
+        // 2. #12 bright enrage ignition pulse ([Commit 35AV / 6bce84e5 #4] eliminates redundant 4P1 0x0d1015 fillStyle):
+        //    - effFlash=0 (no core disk): exact 3 fillStyle calls (1 shared ring+4-vent back + 1 ring fg + 1 batched 4-vent fg, down from 10 -> 4 -> 3!)
+        //    - effFlash=1 (with core disk): exact 4 fillStyle calls (down from 11 -> 5 -> 4!)
         for (const [fOn, fInt, expectedFillStyles, expectedTris] of [
-          [false, 0, 4, 80], // 32 ring back + 8 vent back + 32 ring fg + 8 vent fg = 80 tris
-          [true, 1.0, 5, 86], // +6 core disk tris = 86 tris
+          [false, 0, 3, 80], // 32 ring back + 8 vent back + 32 ring fg + 8 vent fg = 80 tris
+          [true, 1.0, 4, 86], // +6 core disk tris = 86 tris
         ] as const) {
           const a11y: AccessibilitySettings = { ...s.accessibility, flashEnabled: fOn, flashIntensity: fInt };
           s.accessibility = a11y;
@@ -55328,7 +55330,9 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         expect(miteMinY).toBeCloseTo(300 - ro * 0.82, 4);
 
         // 2. #8 scorch-hexer lightweight 0.65s charge pulse in swarm_lod (stopY = DEFENSE_LINE_Y - 405 = 415)
-        const hexerIdle = makeUnit63(63603, 'scorch-hexer', 'spitter', 14, 270, 420, {
+        //    Use unbraced above-window idle (y=200 <= startY=220) as 9-tri baseline now that braced y>=414 with cd>39
+        //    legitimately holds 13-tri pre-charge thermal readiness ([Commit 35AV]).
+        const hexerIdle = makeUnit63(63603, 'scorch-hexer', 'spitter', 14, 270, 200, {
           turretHeatOnHit: 9,
           stopRange: 405,
           rangedCooldownTicks: 120,
@@ -55342,8 +55346,9 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         expect(computeScorchHexerChargeRatio(hexerCharging, DEFENSE_LINE_Y)).toBeGreaterThan(0.7);
 
         s.worldGfx.clear();
-        s.drawAsher(s.worldGfx, hexerIdle, 270, 420, 120, 'swarm_lod');
+        s.drawAsher(s.worldGfx, hexerIdle, 270, 200, 120, 'swarm_lod');
         const idleTriCount = s.worldGfx.triangles.length;
+        expect(idleTriCount).toBe(9);
 
         s.worldGfx.clear();
         s.drawAsher(s.worldGfx, hexerCharging, 270, 420, 120, 'swarm_lod');
@@ -73194,7 +73199,11 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         s.prefersReducedMotion = false;
         s.visualTimeMs = 0;
 
-        // A. Non-approaching states (y=150, y=220, y=229.75, y=414, y=415, vy=0, vy=-15, stunTicksLeft>0, missing stopRange, hp=0, charge>0.01) stay 100% bit-identical to baseline
+        // A. Non-approaching states (y=150, y=220, y=229.75, vy=0 above stopY, vy=-15/-20 knocked back,
+        //    stunTicksLeft>0 above & at stopY, bare rangedCooldownTicks: undefined at y=414/415,
+        //    missing/zero stopRange, hp=0) stay 100% bit-identical to 9-tri baseline;
+        //    braced pre-charge hold at y=415 with vy=0 & rangedCooldownTicks > 39 (80, 40) legitimately holds
+        //    full 13-tri 2-Pass readiness (+16% sac + pip) seamlessly until rangedCooldownTicks=39 hands off to charging!
         const baseSacSize = Math.max(3, 14 * 0.34);
         for (const [fOn, fInt] of [
           [false, 0],
@@ -73219,12 +73228,15 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
           const nonApproachingCases: ReadonlyArray<readonly [string, Partial<Asher>]> = [
             ['y=220 (startY)', { y: 220 }],
             ['y=229.75 (exact 0.05 threshold)', { y: 229.75 }],
-            ['y=414 (brace tolerance)', { y: 414 }],
-            ['y=415 (at stopY, cooldown unready)', { y: 415, rangedCooldownTicks: 120 }],
-            ['vy=0 (stationary)', { y: 320, vy: 0 }],
-            ['vy=-15 (knocked back)', { y: 320, vy: -15 }],
-            ['stunTicksLeft=12 (stunned)', { y: 320, stunTicksLeft: 12 }],
+            ['y=414 (brace tolerance, bare cooldown)', { y: 414, rangedCooldownTicks: undefined }],
+            ['y=415 (at stopY, bare cooldown)', { y: 415, rangedCooldownTicks: undefined }],
+            ['vy=0 (stationary above stopY)', { y: 320, vy: 0 }],
+            ['vy=-15 (knocked back above stopY)', { y: 320, vy: -15 }],
+            ['vy=-20 (knocked back at y=415)', { y: 415, vy: -20, rangedCooldownTicks: 80 }],
+            ['stunTicksLeft=12 (stunned above stopY)', { y: 320, stunTicksLeft: 12 }],
+            ['stunTicksLeft=10 (stunned at y=415)', { y: 415, vy: 0, stunTicksLeft: 10, rangedCooldownTicks: 80 }],
             ['missing stopRange', { y: 320, stopRange: undefined }],
+            ['stopRange=0', { y: 415, vy: 0, stopRange: 0, rangedCooldownTicks: 80 }],
           ];
           for (const [label, patch] of nonApproachingCases) {
             wgl.clear();
@@ -73234,37 +73246,79 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
             expect(wgl.fillStyles, `flash=${fInt} ${label} fillStyles bit-identical`).toEqual(refStyles);
           }
 
-          // Dead (hp=0) also stays bit-identical on body/dorsal geometry (no approaching pip or sac inflation)
-          wgl.clear();
-          s.drawAsher(wgl as unknown as RecordingWebGLGraphics, makeHexer99({ y: 320, hp: 0 }), 270, 360, 150, 'swarm_lod');
-          expect(wgl.triangles, `flash=${fInt} hp=0 tris bit-identical`).toEqual(refTris);
-          expect(wgl.rects.filter((rc) => rc.y >= 360 - 14)).toEqual(refRects.filter((rc) => rc.y >= 360 - 14));
+          // Dead (hp=0) above & at stopY also stays bit-identical on body/dorsal geometry (no approaching pip or sac inflation)
+          for (const deadY of [320, 415] as const) {
+            wgl.clear();
+            s.drawAsher(
+              wgl as unknown as RecordingWebGLGraphics,
+              makeHexer99({ y: deadY, vy: 0, hp: 0, rangedCooldownTicks: 80 }),
+              270,
+              360,
+              150,
+              'swarm_lod',
+            );
+            expect(wgl.triangles, `flash=${fInt} hp=0 y=${deadY} tris bit-identical`).toEqual(refTris);
+            expect(wgl.rects.filter((rc) => rc.y >= 360 - 14)).toEqual(refRects.filter((rc) => rc.y >= 360 - 14));
+          }
 
-          // Charging (charge > 0.01): stays exact 13 tris (9 hull + 4 dorsal charge diamonds), bit-identical regardless of vy
-          wgl.clear();
-          s.drawAsher(
-            wgl as unknown as RecordingWebGLGraphics,
-            makeHexer99({ y: 415, vy: 0, rangedCooldownTicks: 8 }),
-            270,
-            415,
-            150,
-            'swarm_lod',
-          );
-          const chargeRefTris = wgl.triangles.slice();
-          const chargeRefRects = wgl.rects.slice();
-          expect(chargeRefTris).toHaveLength(13);
-          expect(chargeRefTris.slice(9).every((t) => t.color !== 0x0d1015)).toBe(true);
-          wgl.clear();
-          s.drawAsher(
-            wgl as unknown as RecordingWebGLGraphics,
-            makeHexer99({ y: 415, vy: 50, rangedCooldownTicks: 8 }),
-            270,
-            415,
-            150,
-            'swarm_lod',
-          );
-          expect(wgl.triangles, `flash=${fInt} charging bit-identical`).toEqual(chargeRefTris);
-          expect(wgl.rects, `flash=${fInt} charging rects bit-identical`).toEqual(chargeRefRects);
+          // [Commit 35AV] Braced pre-charge readiness hold at stopY (y=415, vy=0, cd=80 & cd=40):
+          // holds full approach === 1 (13 tris: 9 hull + 2 Pass-1 0x0d1015@0.84 backing + 2 Pass-2 fg pip,
+          // +16% expanded dorsal sac, Pass-1 strictly before Pass-2) seamlessly until cd=39 hands off to charging!
+          for (const holdCd of [80, 40] as const) {
+            const bracedUnit = makeHexer99({ y: 415, vy: 0, rangedCooldownTicks: holdCd });
+            expect(computeScorchHexerChargeRatio(bracedUnit, DEFENSE_LINE_Y)).toBe(0);
+            expect(computeScorchHexerApproachRatio(bracedUnit, 0, DEFENSE_LINE_Y)).toBe(1);
+            wgl.clear();
+            s.drawAsher(wgl as unknown as RecordingWebGLGraphics, bracedUnit, 270, 415, 150, 'swarm_lod');
+            expect(wgl.strokePathCount).toBe(0);
+            expect(findConsecutiveDupFillStyles99(wgl.fillStyles)).toEqual([]);
+            expect(wgl.triangles, `flash=${fInt} braced hold cd=${holdCd}: 13 tris`).toHaveLength(13);
+            const holdBack = wgl.triangles.slice(9, 11);
+            const holdFgPip = wgl.triangles.slice(11, 13);
+            expect(holdBack.every((t) => t.color === 0x0d1015 && Math.abs(t.alpha - 0.84) < 1e-6)).toBe(true);
+            expect(holdFgPip.every((t) => t.color !== 0x0d1015)).toBe(true);
+            const holdSac = wgl.rects.find((rc) => rc.y < 415 && rc.color !== 0x160d0b);
+            expect(holdSac, `flash=${fInt} braced hold cd=${holdCd}: +16% dorsal sac`).toBeDefined();
+            expect(holdSac!.w).toBeCloseTo(baseSacSize * 1.16, 5);
+            expect(holdSac!.h).toBeCloseTo(baseSacSize * 1.16, 5);
+            expect(Math.max(...holdBack.map((t) => t.order))).toBeLessThan(
+              Math.min(holdSac!.order, ...holdFgPip.map((t) => t.order)),
+            );
+          }
+
+          // Charging handoff (cd=39 & cd=8, charge > 0.01): stays exact 13 tris (9 hull + 4 dorsal charge diamonds,
+          // zero 0x0d1015 sight-pip backing), bit-identical regardless of vy
+          for (const chargeCd of [39, 8] as const) {
+            const chargeUnit0 = makeHexer99({ y: 415, vy: 0, rangedCooldownTicks: chargeCd });
+            expect(computeScorchHexerChargeRatio(chargeUnit0, DEFENSE_LINE_Y)).toBeGreaterThan(0.01);
+            expect(
+              computeScorchHexerApproachRatio(
+                chargeUnit0,
+                computeScorchHexerChargeRatio(chargeUnit0, DEFENSE_LINE_Y),
+                DEFENSE_LINE_Y,
+              ),
+            ).toBe(0);
+            wgl.clear();
+            s.drawAsher(wgl as unknown as RecordingWebGLGraphics, chargeUnit0, 270, 415, 150, 'swarm_lod');
+            const chargeRefTris = wgl.triangles.slice();
+            const chargeRefRects = wgl.rects.slice();
+            expect(chargeRefTris, `flash=${fInt} charging cd=${chargeCd}: 13 tris`).toHaveLength(13);
+            expect(
+              chargeRefTris.slice(9).every((t) => t.color !== 0x0d1015),
+              `flash=${fInt} charging cd=${chargeCd}: no sight-pip backing`,
+            ).toBe(true);
+            wgl.clear();
+            s.drawAsher(
+              wgl as unknown as RecordingWebGLGraphics,
+              makeHexer99({ y: 415, vy: 50, rangedCooldownTicks: chargeCd }),
+              270,
+              415,
+              150,
+              'swarm_lod',
+            );
+            expect(wgl.triangles, `flash=${fInt} charging cd=${chargeCd} bit-identical`).toEqual(chargeRefTris);
+            expect(wgl.rects, `flash=${fInt} charging cd=${chargeCd} rects bit-identical`).toEqual(chargeRefRects);
+          }
         }
 
         // B. Approaching (y=320, vy=50, stopRange=405, charge=0): strict 2-Pass ordering (Pass-1 0x0d1015@0.84 dark backing
@@ -73675,6 +73729,725 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         s.bossLawBadgeVisible = false;
         s.activeLaw2TempoSurge = false;
         s.prefersReducedMotion = false;
+        s.events.emit('shutdown');
+      }
+    });
+  });
+
+  describe('100. [Commit 35AV] 6bce84e5 #1 swarm_lod #11 0->1% cliff, #3/#2.3 #8 braced pre-charge hold & defenseLineY, #4 zero orphan/dup fillStyle', () => {
+    const ROAD_CLIP_100 = {
+      minX: ROAD_LEFT,
+      maxX: ROAD_RIGHT,
+      minY: TOP_ENGAGE_Y,
+      maxY: DEFENSE_LINE_Y,
+    } as const;
+
+    interface RecordedStyleEvent100 {
+      readonly color: number;
+      readonly alpha: number;
+      drawCount: number;
+    }
+
+    class StyleTracingWebGL100 implements AshlingVisualGraphicsLike {
+      public readonly styles: RecordedStyleEvent100[] = [];
+      public readonly triangles: RecordedTri[] = [];
+      public readonly rects: RecordedRect[] = [];
+      public strokePathCount = 0;
+      private color = 0xffffff;
+      private alpha = 1;
+      private currentStyle: RecordedStyleEvent100 | null = null;
+
+      public clear(): this {
+        this.styles.length = 0;
+        this.triangles.length = 0;
+        this.rects.length = 0;
+        this.strokePathCount = 0;
+        this.color = 0xffffff;
+        this.alpha = 1;
+        this.currentStyle = null;
+        return this;
+      }
+
+      public fillStyle(color: number, alpha = 1): this {
+        this.color = color >>> 0;
+        this.alpha = alpha;
+        const ev: RecordedStyleEvent100 = { color: this.color, alpha, drawCount: 0 };
+        this.styles.push(ev);
+        this.currentStyle = ev;
+        return this;
+      }
+
+      public lineStyle(): this {
+        return this;
+      }
+
+      public fillRect(x: number, y: number, w: number, h: number): this {
+        if (this.currentStyle) {
+          this.currentStyle.drawCount += 1;
+        }
+        this.rects.push({ x, y, w, h, color: this.color, alpha: this.alpha });
+        return this;
+      }
+
+      public fillTriangle(
+        x0: number,
+        y0: number,
+        x1: number,
+        y1: number,
+        x2: number,
+        y2: number,
+      ): this {
+        if (this.currentStyle) {
+          this.currentStyle.drawCount += 1;
+        }
+        this.triangles.push({
+          x0,
+          y0,
+          x1,
+          y1,
+          x2,
+          y2,
+          color: this.color,
+          alpha: this.alpha,
+        });
+        return this;
+      }
+
+      public beginPath(): this {
+        return this;
+      }
+      public moveTo(): this {
+        return this;
+      }
+      public lineTo(): this {
+        return this;
+      }
+      public closePath(): this {
+        return this;
+      }
+      public fillPath(): this {
+        return this;
+      }
+      public strokePath(): this {
+        this.strokePathCount += 1;
+        return this;
+      }
+      public strokeRect(): this {
+        return this;
+      }
+    }
+
+    class StyleTracingCanvas2D100 implements AshlingVisualGraphicsLike {
+      public readonly styles: RecordedStyleEvent100[] = [];
+      public polyDrawCount = 0;
+      public rectDrawCount = 0;
+      public strokePathCount = 0;
+      private currentStyle: RecordedStyleEvent100 | null = null;
+      private pathVerts = 0;
+
+      public clear(): this {
+        this.styles.length = 0;
+        this.polyDrawCount = 0;
+        this.rectDrawCount = 0;
+        this.strokePathCount = 0;
+        this.currentStyle = null;
+        this.pathVerts = 0;
+        return this;
+      }
+
+      public fillStyle(color: number, alpha = 1): this {
+        const ev: RecordedStyleEvent100 = { color: color >>> 0, alpha, drawCount: 0 };
+        this.styles.push(ev);
+        this.currentStyle = ev;
+        return this;
+      }
+
+      public lineStyle(): this {
+        return this;
+      }
+
+      public fillRect(): this {
+        this.rectDrawCount += 1;
+        if (this.currentStyle) {
+          this.currentStyle.drawCount += 1;
+        }
+        return this;
+      }
+
+      public beginPath(): this {
+        this.pathVerts = 0;
+        return this;
+      }
+
+      public moveTo(): this {
+        this.pathVerts = 1;
+        return this;
+      }
+
+      public lineTo(): this {
+        this.pathVerts += 1;
+        return this;
+      }
+
+      public closePath(): this {
+        return this;
+      }
+
+      public fillPath(): this {
+        if (this.pathVerts >= 3) {
+          this.polyDrawCount += 1;
+          if (this.currentStyle) {
+            this.currentStyle.drawCount += 1;
+          }
+        }
+        return this;
+      }
+
+      public strokePath(): this {
+        this.strokePathCount += 1;
+        return this;
+      }
+      public strokeRect(): this {
+        return this;
+      }
+    }
+
+    const findConsecutiveDupStyles100 = (styles: readonly RecordedStyleEvent100[]): number[] => {
+      const dups: number[] = [];
+      for (let i = 1; i < styles.length; i += 1) {
+        const prev = styles[i - 1]!;
+        const curr = styles[i]!;
+        if (prev.color === curr.color && Math.abs(prev.alpha - curr.alpha) < 1e-9) {
+          dups.push(i);
+        }
+      }
+      return dups;
+    };
+
+    const findOrphanStyles100 = (styles: readonly RecordedStyleEvent100[]): number[] => {
+      const orphans: number[] = [];
+      for (let i = 0; i < styles.length; i += 1) {
+        if (styles[i]!.drawCount === 0) {
+          orphans.push(i);
+        }
+      }
+      return orphans;
+    };
+
+    it('100.1 [6bce84e5 #1 · P1] AshtideScene swarm_lod broken-shield low-HP #11 scales innerR pulse smoothly by qBroodLodFlash (0->1% zero cliff, monotonic across {0,0.01,0.05,0.25,0.5,0.75,1.0}, full Flash 1.0 == 0.78*outerR)', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe & {
+        bossBarBoundsApplied: boolean;
+        bossLawBadgeVisible: boolean;
+        prefersReducedMotion: boolean;
+      };
+
+      try {
+        s.worldGfx = new RecordingWebGLGraphics();
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        s.prefersReducedMotion = false;
+        s.visualTimeMs = 156.25; // exact peak: sin(2 * PI * 1.6 * 0.15625) === 1.0 => broodLodPulse === 1.0
+
+        const brokenLowHp: Asher = {
+          id: 100101,
+          kind: 'cinder-brood',
+          name: '灰巢重母',
+          archetype: 'splitter',
+          x: 270,
+          y: 360,
+          vx: 0,
+          vy: 0,
+          speed: 54,
+          radius: 16,
+          hp: 20,
+          maxHp: 68,
+          armor: 0,
+          shield: 0,
+          maxShield: 60,
+          hardness: 0.72,
+          contactDamage: 12,
+          reward: 24,
+          isBoss: false,
+          formIndex: 0,
+          hitFlashMs: 0,
+        };
+
+        const outerR = Math.max(3.6, 16 * 0.34);
+        const measureInnerR = (flashEnabled: boolean, flashIntensity: number): number => {
+          s.accessibility = { ...s.accessibility, flashEnabled, flashIntensity };
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, brokenLowHp, 270, 360, 150, 'swarm_lod');
+          expect(s.worldGfx.strokePathCount).toBe(0);
+          expect(s.worldGfx.triangles.length).toBe(23);
+          const t0 = s.worldGfx.triangles[17]!;
+          const t1 = s.worldGfx.triangles[18]!;
+          const spanY =
+            Math.max(t0.y0, t0.y1, t0.y2, t1.y0, t1.y1, t1.y2) -
+            Math.min(t0.y0, t0.y1, t0.y2, t1.y0, t1.y1, t1.y2);
+          return spanY * 0.5;
+        };
+
+        const r0 = measureInnerR(false, 0);
+        const r01 = measureInnerR(true, 0.01);
+        expect(r0, 'flash=0.00 innerR == 0.72 * outerR').toBeCloseTo(outerR * 0.72, 6);
+        expect(r01, 'flash=0.01 innerR == flash=0.00 == 0.72 * outerR (ZERO 0->1% cliff)').toBeCloseTo(
+          r0,
+          6,
+        );
+        expect(r01).toBeCloseTo(outerR * 0.72, 6);
+
+        const sampleFlashes = [0, 0.01, 0.05, 0.25, 0.5, 0.75, 1.0] as const;
+        const measured: number[] = [];
+        for (const f of sampleFlashes) {
+          const rVal = measureInnerR(f > 0, f);
+          const q = quantizeAshWarderFlash(f);
+          expect(rVal, `flash=${f} exact outerR * (0.72 + 0.06 * q)`).toBeCloseTo(
+            outerR * (0.72 + 0.06 * q),
+            6,
+          );
+          if (measured.length > 0) {
+            expect(rVal, `monotonic at flash=${f}`).toBeGreaterThanOrEqual(
+              measured[measured.length - 1]! - 1e-9,
+            );
+          }
+          measured.push(rVal);
+        }
+        // Strict monotonic progression across macro steps (0.01 -> 0.05 -> 0.25 -> 0.5 -> 0.75 -> 1.0)
+        for (let i = 2; i < measured.length; i += 1) {
+          expect(measured[i]!, `strictly larger at flash=${sampleFlashes[i]}`).toBeGreaterThan(
+            measured[i - 1]!,
+          );
+        }
+        expect(measured[measured.length - 1]!, 'full Flash 1.0 == exact 0.78 * outerR').toBeCloseTo(
+          outerR * 0.78,
+          6,
+        );
+
+        // Full 101-step sweep: zero step-jump cliff (max delta <= 0.0031 * outerR) and monotonic non-decreasing
+        let prevR = -1;
+        for (let pct = 0; pct <= 100; pct += 1) {
+          const rStep = measureInnerR(pct > 0, pct / 100);
+          if (pct > 0) {
+            expect(rStep, `101-step monotonic ${pct - 1}%->${pct}%`).toBeGreaterThanOrEqual(prevR - 1e-9);
+            expect(
+              rStep - prevR,
+              `101-step max delta <= 1 macro step (0.003*outerR) at ${pct - 1}%->${pct}%`,
+            ).toBeLessThanOrEqual(outerR * 0.0031);
+          }
+          prevR = rStep;
+        }
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('100.2 [6bce84e5 #3 · P1 + #2.3] #8 scorch-hexer holds approach=1.0 seamlessly across all 41 braced pre-charge ticks (cd=80..40 -> charge at cd=39, 0 deflation), respects stun/vy<0/hp<=0/compat guards, and forwards custom defenseLineY=760 in overlay & AshtideScene', () => {
+      expect(SCORCH_HEXER_CHARGE_WINDOW_TICKS).toBe(SCORCH_HEXER_CHARGE_TICKS);
+
+      const spec = makeDataAsherSpec('scorch-hexer');
+      const attackIntervalTicks = Math.round((spec.attackCooldownSec ?? 0) * 60);
+      expect(spec.stopRange).toBe(405);
+      expect(attackIntervalTicks).toBe(159);
+      expect(Math.ceil(attackIntervalTicks * 0.5)).toBe(80);
+
+      const makeLiveHexer = (overrides: Partial<Asher> = {}): Asher => ({
+        id: 100201,
+        kind: 'scorch-hexer',
+        name: spec.name,
+        archetype: spec.archetype,
+        x: 270,
+        y: 415,
+        vx: 0,
+        vy: 0,
+        speed: spec.speed,
+        radius: spec.radius,
+        hp: spec.maxHp,
+        maxHp: spec.maxHp,
+        armor: spec.armor,
+        shield: spec.maxShield,
+        maxShield: spec.maxShield,
+        hardness: spec.hardness ?? 0,
+        contactDamage: spec.contactDamage,
+        reward: spec.reward,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+        stopRange: spec.stopRange,
+        rangedAttackIntervalTicks: attackIntervalTicks,
+        rangedCooldownTicks: 80,
+        turretHeatOnHit: spec.turretHeatOnHit,
+        ...overrides,
+      });
+
+      const g = new StyleTracingWebGL100();
+      const boundsOf = (tris: readonly RecordedTri[]) => ({
+        minY: Math.min(...tris.flatMap((t) => [t.y0, t.y1, t.y2])),
+        maxY: Math.max(...tris.flatMap((t) => [t.y0, t.y1, t.y2])),
+      });
+
+      // A. Approaching final pixel before brace (y=413, vy=115, cd=80) -> braced hold (y=415, vy=0, cd=80..40) -> charge handoff (cd=39)
+      const preBrace = makeLiveHexer({ y: 413, vy: 115, rangedCooldownTicks: 80 });
+      const preBraceCharge = computeScorchHexerChargeRatio(preBrace, DEFENSE_LINE_Y);
+      const preBraceApproach = computeScorchHexerApproachRatio(preBrace, preBraceCharge, DEFENSE_LINE_Y);
+      expect(preBraceCharge).toBe(0);
+      expect(preBraceApproach).toBeCloseTo(193 / 195, 9);
+
+      g.clear();
+      drawScorchHexerDetailOverlay(g, preBrace, 270, 413, 14, 0, preBraceCharge, true, 1, 0, ROAD_CLIP_100, false);
+      expect(g.triangles).toHaveLength(31);
+      expect(g.strokePathCount).toBe(0);
+      expect(findConsecutiveDupStyles100(g.styles)).toEqual([]);
+
+      // Every single tick of the 41-tick braced pre-charge wait (cd = 80 down to 40) maintains approach === 1.0 & 31 tris (zero deflation!)
+      let bracedSacH = 0;
+      let bracedVentH = 0;
+      for (let cd = 80; cd >= 40; cd -= 1) {
+        const braced = makeLiveHexer({ y: 415, vy: 0, rangedCooldownTicks: cd });
+        const charge = computeScorchHexerChargeRatio(braced, DEFENSE_LINE_Y);
+        const approach = computeScorchHexerApproachRatio(braced, charge, DEFENSE_LINE_Y);
+        expect(charge, `cd=${cd}: chargeRatio is 0 before cd=39`).toBe(0);
+        expect(approach, `cd=${cd}: braced pre-charge hold stays 1.0`).toBe(1);
+
+        if (cd === 80 || cd === 60 || cd === 40) {
+          g.clear();
+          drawScorchHexerDetailOverlay(g, braced, 270, 415, 14, 0, charge, false, 0, 0, ROAD_CLIP_100, false);
+          expect(g.triangles, `cd=${cd}: exact 31 braced tris (no deflation back to 27)`).toHaveLength(31);
+          expect(g.triangles.filter((t) => t.color === 0x0d1015)).toHaveLength(8);
+          expect(g.strokePathCount).toBe(0);
+          expect(findConsecutiveDupStyles100(g.styles)).toEqual([]);
+          const pipBox = boundsOf(g.triangles.slice(-2));
+          expect((pipBox.minY + pipBox.maxY) * 0.5, `cd=${cd}: sight-pip locked at muzzle cy + 1.28*r`).toBeCloseTo(
+            415 + 14 * 1.28,
+            5,
+          );
+          const sacBox = boundsOf(g.triangles.slice(17, 23));
+          bracedSacH = sacBox.maxY - sacBox.minY;
+          bracedVentH = g.rects[4]!.h;
+          // At approach=1, Flash-OFF: sacScale = 1.16, ventLift = 1.15 => ventLipH = 2.4 + 1.15 = 3.55
+          expect(bracedVentH).toBeCloseTo(3.55, 5);
+          expect(bracedSacH).toBeCloseTo(2 * Math.max(3.8, 14 * 0.34) * 1.16 * Math.sin(Math.PI / 3), 4);
+        }
+      }
+
+      // Also holds at exact brace tolerance y=414, forward vy>0, and omitted vy
+      expect(computeScorchHexerApproachRatio(makeLiveHexer({ y: 414, vy: 0, rangedCooldownTicks: 60 }))).toBe(1);
+      expect(computeScorchHexerApproachRatio(makeLiveHexer({ y: 415, vy: 115, rangedCooldownTicks: 60 }))).toBe(1);
+      expect(
+        computeScorchHexerApproachRatio({
+          kind: 'scorch-hexer',
+          shield: 0,
+          maxShield: 0,
+          hp: 42,
+          y: 415,
+          stopRange: 405,
+          rangedCooldownTicks: 60,
+        }),
+      ).toBe(1);
+
+      // Direct seamless handoff at cd = 39: charge > 0.01 takes over (51 tris) and approach drops cleanly to 0
+      const charging = makeLiveHexer({ y: 415, vy: 0, rangedCooldownTicks: 39 });
+      const charge39 = computeScorchHexerChargeRatio(charging, DEFENSE_LINE_Y);
+      expect(charge39).toBeCloseTo(1 / 39, 9);
+      expect(charge39).toBeGreaterThan(0.01);
+      expect(computeScorchHexerApproachRatio(charging, charge39, DEFENSE_LINE_Y)).toBe(0);
+      expect(computeScorchHexerApproachRatio(charging, 0, DEFENSE_LINE_Y)).toBe(0);
+      g.clear();
+      drawScorchHexerDetailOverlay(g, charging, 270, 415, 14, 0, charge39, false, 0, 0, ROAD_CLIP_100, false);
+      expect(g.triangles).toHaveLength(51);
+
+      // B. Braced guards: stunTicksLeft > 0, knockback vy < 0, non-finite vy, hp <= 0, missing/invalid rangedCooldownTicks all return 0 (27 idle tris)
+      for (const [label, snap] of [
+        ['stunned at brace', makeLiveHexer({ y: 415, vy: 0, rangedCooldownTicks: 60, stunTicksLeft: 6 })],
+        ['knocked back vy < 0 at brace', makeLiveHexer({ y: 415, vy: -30, rangedCooldownTicks: 60 })],
+        ['non-finite vy at brace', makeLiveHexer({ y: 415, vy: Number.NaN, rangedCooldownTicks: 60 })],
+        ['dead hp=0 at brace', makeLiveHexer({ y: 415, vy: 0, rangedCooldownTicks: 60, hp: 0 })],
+        ['cd=0 at brace', makeLiveHexer({ y: 415, vy: 0, rangedCooldownTicks: 0 })],
+        ['cd=NaN at brace', makeLiveHexer({ y: 415, vy: 0, rangedCooldownTicks: Number.NaN })],
+        [
+          'synthetic snapshot without rangedCooldownTicks',
+          { kind: 'scorch-hexer', shield: 0, maxShield: 0, hp: 42, y: 415, vy: 0, stopRange: 405 },
+        ],
+      ] as const) {
+        expect(computeScorchHexerApproachRatio(snap, 0, DEFENSE_LINE_Y), label).toBe(0);
+        g.clear();
+        drawScorchHexerDetailOverlay(g, snap, 270, 415, 14, 0, 0, false, 0, 0, ROAD_CLIP_100, false);
+        expect(g.triangles, `${label}: exact 27 idle tris`).toHaveLength(27);
+      }
+
+      // C. [6bce84e5 #2 part 3] Custom defenseLineY = 760 (stopY = 355, startY = 160) in overlay AND live AshtideScene
+      const customDefY = 760;
+      const bracedAt760 = makeLiveHexer({ y: 355, vy: 0, rangedCooldownTicks: 60 });
+      expect(computeScorchHexerChargeRatio(bracedAt760, customDefY)).toBe(0);
+      expect(computeScorchHexerApproachRatio(bracedAt760, 0, DEFENSE_LINE_Y)).toBe(0);
+      expect(computeScorchHexerApproachRatio(bracedAt760, 0, customDefY)).toBe(1);
+
+      g.clear();
+      drawScorchHexerDetailOverlay(
+        g,
+        bracedAt760,
+        270,
+        355,
+        14,
+        0,
+        0,
+        true,
+        1,
+        0,
+        ROAD_CLIP_100,
+        false,
+        customDefY,
+      );
+      expect(g.triangles, 'overlay with custom defenseLineY=760 emits 31 braced tris').toHaveLength(31);
+      expect(findConsecutiveDupStyles100(g.styles)).toEqual([]);
+
+      // Also verify live AshtideScene.drawAsher forwards this.sim.world.defenseLineY (760)
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe & {
+        sim: { world: { defenseLineY: number } };
+        bossBarBoundsApplied: boolean;
+        bossLawBadgeVisible: boolean;
+      };
+      const origDefY = s.sim.world.defenseLineY;
+      try {
+        s.worldGfx = new RecordingWebGLGraphics();
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1 };
+
+        // Baseline: draw same unit with defenseLineY = 820 (idle: y=355, vy=0 => no approach pip)
+        s.sim.world.defenseLineY = DEFENSE_LINE_Y;
+        s.worldGfx.clear();
+        s.drawAsher(s.worldGfx, bracedAt760, 270, 355, 150, 'standard');
+        const trisAt820 = s.worldGfx.triangles.length;
+
+        // Custom defenseLineY = 760: braced at stopY=355 => emits +4 approach sight-pip tris (2 backing + 2 fg)
+        s.sim.world.defenseLineY = customDefY;
+        s.worldGfx.clear();
+        s.drawAsher(s.worldGfx, bracedAt760, 270, 355, 150, 'standard');
+        const trisAt760 = s.worldGfx.triangles.length;
+        expect(
+          trisAt760 - trisAt820,
+          'AshtideScene forwards this.sim.world.defenseLineY=760 into drawScorchHexerDetailOverlay (+4 sight-pip tris)',
+        ).toBe(4);
+      } finally {
+        s.sim.world.defenseLineY = origDefY;
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('100.3 [6bce84e5 #4 · P2] Clipped ShieldShatterPool, AuraCollapsePool & drawAshWarderBulwarkField emit 0 orphan fillStyle (WebGL & Canvas2D), and drawHordeSpecialFx #12 enrage emits 0 consecutive duplicate fillStyle when visible & 0 orphan fillStyle when clipped', () => {
+      const makeBackends = () =>
+        [
+          ['WebGL', new StyleTracingWebGL100()],
+          ['Canvas2D', new StyleTracingCanvas2D100()],
+        ] as const;
+
+      // A. AshlingShieldShatterPool: clipped offscreen (bright & throttled, all 3 variants, all passModes) -> 0 fillStyle, 0 draws
+      for (const variant of ['aegis', 'warder', 'brood'] as const) {
+        for (const [fOn, fInt] of [
+          [false, 0],
+          [true, 1],
+        ] as const) {
+          for (const passMode of ['backing', 'core', 'both'] as const) {
+            for (const [bLabel, gfx] of makeBackends()) {
+              // Bright burst fully outside ROAD_CLIP_100
+              const brightPool = new AshlingShieldShatterPool();
+              brightPool.triggerShieldShatter(-140, 360, 16, variant);
+              brightPool.update(40);
+              gfx.clear();
+              brightPool.draw(gfx, fOn, fInt, ROAD_CLIP_100, passMode);
+              expect(
+                gfx.styles,
+                `ShieldShatter bright clipped ${variant} ${passMode} f=${fInt} ${bLabel}: 0 orphan fillStyle`,
+              ).toHaveLength(0);
+              expect(gfx.strokePathCount).toBe(0);
+
+              // Throttled (!bright) burst fully outside ROAD_CLIP_100
+              const throttledPool = new AshlingShieldShatterPool();
+              throttledPool.triggerShieldShatter(-140, 360, 16, variant); // bright
+              throttledPool.triggerShieldShatter(-140, 420, 16, variant); // throttled (< 340ms cooldown)
+              throttledPool.update(40);
+              gfx.clear();
+              throttledPool.draw(gfx, fOn, fInt, ROAD_CLIP_100, passMode);
+              expect(
+                gfx.styles,
+                `ShieldShatter bright+throttled clipped ${variant} ${passMode} f=${fInt} ${bLabel}: 0 orphan fillStyle`,
+              ).toHaveLength(0);
+              expect(gfx.strokePathCount).toBe(0);
+
+              // Unclipped visible burst: 0 orphan fillStyle, 0 consecutive duplicate fillStyle
+              const visPool = new AshlingShieldShatterPool();
+              visPool.triggerShieldShatter(270, 360, 16, variant);
+              visPool.triggerShieldShatter(270, 440, 16, variant);
+              visPool.update(40);
+              gfx.clear();
+              visPool.draw(gfx, fOn, fInt, ROAD_CLIP_100, passMode);
+              expect(findOrphanStyles100(gfx.styles), `ShieldShatter visible ${variant} ${passMode} ${bLabel}: 0 orphans`).toEqual([]);
+              expect(findConsecutiveDupStyles100(gfx.styles), `ShieldShatter visible ${variant} ${passMode} ${bLabel}: 0 dups`).toEqual([]);
+            }
+          }
+        }
+      }
+
+      // B. AshlingAuraCollapsePool: clipped offscreen (bright & throttled, all passModes) -> 0 fillStyle, 0 draws
+      for (const [fOn, fInt] of [
+        [false, 0],
+        [true, 1],
+      ] as const) {
+        for (const passMode of ['backing', 'core', 'both'] as const) {
+          for (const [bLabel, gfx] of makeBackends()) {
+            const pool = new AshlingAuraCollapsePool();
+            pool.triggerAuraCollapse(-240, 360, 110); // bright
+            pool.triggerAuraCollapse(-240, 420, 110); // throttled
+            pool.update(40);
+            gfx.clear();
+            pool.draw(gfx, fOn, fInt, ROAD_CLIP_100, passMode);
+            expect(
+              gfx.styles,
+              `AuraCollapse clipped ${passMode} f=${fInt} ${bLabel}: 0 orphan fillStyle`,
+            ).toHaveLength(0);
+            expect(gfx.strokePathCount).toBe(0);
+
+            const visPool = new AshlingAuraCollapsePool();
+            visPool.triggerAuraCollapse(270, 360, 110);
+            visPool.triggerAuraCollapse(270, 460, 110);
+            visPool.update(40);
+            gfx.clear();
+            visPool.draw(gfx, fOn, fInt, ROAD_CLIP_100, passMode);
+            expect(findOrphanStyles100(gfx.styles), `AuraCollapse visible ${passMode} ${bLabel}: 0 orphans`).toEqual([]);
+            expect(findConsecutiveDupStyles100(gfx.styles), `AuraCollapse visible ${passMode} ${bLabel}: 0 dups`).toEqual([]);
+          }
+        }
+      }
+
+      // C. drawAshWarderBulwarkField: far outside, diagonal corner (AABB overlaps clip, geometry outside),
+      //    near-edge (ring/disc inside, all 6 hex diamonds outside), and unclipped -> 0 orphan & 0 consecutive dup fillStyle
+      const auraR = 110;
+      for (const [fOn, fInt] of [
+        [false, 0],
+        [true, 1],
+      ] as const) {
+        for (const passMode of ['backing', 'core', 'both'] as const) {
+          for (const [bLabel, gfx] of makeBackends()) {
+            // Far outside & diagonal corner where AABB passes outer early-out yet all geometry is strictly outside ROAD_CLIP_100
+            for (const [posLabel, bx, by] of [
+              ['far offscreen', -240, 360],
+              ['diagonal corner outside', ROAD_LEFT - auraR * 0.85, TOP_ENGAGE_Y - auraR * 0.85],
+            ] as const) {
+              gfx.clear();
+              drawAshWarderBulwarkField(gfx, bx, by, auraR, fOn, fInt, 156, ROAD_CLIP_100, false, passMode);
+              expect(
+                gfx.styles,
+                `BulwarkField ${posLabel} ${passMode} f=${fInt} ${bLabel}: 0 orphan fillStyle`,
+              ).toHaveLength(0);
+              expect(gfx.strokePathCount).toBe(0);
+            }
+
+            // Near top edge (cy = TOP_ENGAGE_Y - auraR * 0.92): ring & disc clip into ROAD_CLIP_100 while all 6 hex vertices stay strictly above TOP_ENGAGE_Y
+            gfx.clear();
+            drawAshWarderBulwarkField(
+              gfx,
+              270,
+              TOP_ENGAGE_Y - auraR * 0.92,
+              auraR,
+              fOn,
+              fInt,
+              156,
+              ROAD_CLIP_100,
+              false,
+              passMode,
+            );
+            expect(
+              findOrphanStyles100(gfx.styles),
+              `BulwarkField near-top-edge ${passMode} f=${fInt} ${bLabel}: 0 orphan fillStyle`,
+            ).toEqual([]);
+            expect(
+              findConsecutiveDupStyles100(gfx.styles),
+              `BulwarkField near-top-edge ${passMode} f=${fInt} ${bLabel}: 0 consecutive dup fillStyle`,
+            ).toEqual([]);
+
+            // Fully visible inside ROAD_CLIP_100
+            gfx.clear();
+            drawAshWarderBulwarkField(gfx, 270, 360, auraR, fOn, fInt, 156, ROAD_CLIP_100, false, passMode);
+            expect(gfx.styles.length).toBeGreaterThan(0);
+            expect(
+              findOrphanStyles100(gfx.styles),
+              `BulwarkField visible ${passMode} f=${fInt} ${bLabel}: 0 orphan fillStyle`,
+            ).toEqual([]);
+            expect(
+              findConsecutiveDupStyles100(gfx.styles),
+              `BulwarkField visible ${passMode} f=${fInt} ${bLabel}: 0 consecutive dup fillStyle`,
+            ).toEqual([]);
+          }
+        }
+      }
+
+      // D. AshtideScene.drawHordeSpecialFx #12 kiln-ram enrage pulse (4P1 & 4P2):
+      //    visible -> 0 consecutive duplicate fillStyle & 0 orphans; clipped -> 0 orphan fillStyle
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe & {
+        bossBarBoundsApplied: boolean;
+        bossLawBadgeVisible: boolean;
+      };
+
+      try {
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+
+        for (const [fLabel, flashEnabled, flashIntensity] of [
+          ['Flash-ON 100%', true, 1.0],
+          ['Flash-OFF 0%', false, 0],
+        ] as const) {
+          const a11y: AccessibilitySettings = { ...s.accessibility, flashEnabled, flashIntensity };
+          s.accessibility = a11y;
+          const flashVisible = flashEnabled && flashIntensity > 0;
+
+          for (const [bLabel, gfx] of makeBackends()) {
+            // Visible inside pulseClip
+            s.hordeSpecialFx.reset();
+            s.hordeSpecialFx.triggerEnrageIgnition(270, 360, 18, a11y);
+            s.hordeSpecialFx.update(32, a11y);
+            gfx.clear();
+            s.drawHordeSpecialFx(gfx as unknown as RecordingWebGLGraphics, flashVisible);
+            expect(gfx.strokePathCount, `enrage visible ${fLabel} ${bLabel}: 0 strokePath`).toBe(0);
+            expect(gfx.styles.length, `enrage visible ${fLabel} ${bLabel}: emits styles`).toBeGreaterThan(0);
+            expect(
+              findConsecutiveDupStyles100(gfx.styles),
+              `enrage visible ${fLabel} ${bLabel}: 0 consecutive duplicate fillStyle`,
+            ).toEqual([]);
+            expect(
+              findOrphanStyles100(gfx.styles),
+              `enrage visible ${fLabel} ${bLabel}: 0 orphan fillStyle`,
+            ).toEqual([]);
+
+            // Fully outside pulseClip (far offscreen & diagonal corner outside)
+            for (const [posLabel, ex, ey] of [
+              ['far offscreen', -180, 360],
+              ['diagonal corner outside', ROAD_LEFT - 80, TOP_ENGAGE_Y - 80],
+            ] as const) {
+              s.hordeSpecialFx.reset();
+              s.hordeSpecialFx.triggerEnrageIgnition(ex, ey, 18, a11y);
+              s.hordeSpecialFx.update(32, a11y);
+              gfx.clear();
+              s.drawHordeSpecialFx(gfx as unknown as RecordingWebGLGraphics, flashVisible);
+              expect(gfx.strokePathCount).toBe(0);
+              expect(
+                gfx.styles,
+                `enrage clipped (${posLabel}) ${fLabel} ${bLabel}: 0 orphan fillStyle`,
+              ).toHaveLength(0);
+            }
+          }
+        }
+      } finally {
+        s.hordeSpecialFx.reset();
         s.events.emit('shutdown');
       }
     });
