@@ -40980,7 +40980,8 @@ export class AshtideScene extends Phaser.Scene {
     if (warning.warningActive && (warning.warningIntensity > 0.01 || warning.edgePulseAlpha > 0.01)) {
       const ea = warning.edgePulseAlpha;
       const ec = warning.edgeColor;
-      const bandW = warning.edgeIsSteady || !flashVisible ? 8 : 16;
+      const fi = flashVisible ? clamp(flashIntensity, 0, 1) : 0;
+      const bandW = warning.edgeIsSteady || !flashVisible ? 8 : 8 + 8 * fi;
       if (warning.edgeIsSteady || !flashVisible) {
         const steadyStrokeAlpha = clamp(ea * 1.32, 0, 0.72);
         g.fillStyle(0x11070a, steadyStrokeAlpha * 0.35);
@@ -40993,20 +40994,55 @@ export class AshtideScene extends Phaser.Scene {
           g.strokeRect(2, 68, WORLD_WIDTH - 4, BOTTOM_BAR_TOP_Y - 70);
         }
       } else {
-        // Gate fade on walk-in taper only (warningProgress >= 1) so pre-arrival onset, 50% troughs,
-        // and walk-in tail stay >= 0% steady luminance & >= 3.0:1 without premature cutoff inversion
-        const walkInTaper = warning.warningProgress >= 1 ? warning.warningIntensity : 1;
+        // Gate fade on walk-in taper only (warningProgress >= 1) so pre-arrival onset, walk-in taper,
+        // 50% troughs, and tail stay >= 0% steady luminance & >= 3.0:1 with zero 0% -> 1% cliff ([R89-D2])
+        const walkInTaper =
+          warning.warningProgress >= 1
+            ? Number.isFinite(warning.warningIntensity)
+              ? clamp(warning.warningIntensity, 0, 1)
+              : 0
+            : 1;
         const fadeGate = clamp(walkInTaper / 0.25, 0, 1);
-        const flashStrokeAlpha = clamp((0.68 + ea * 0.35) * fadeGate, 0, 0.96);
-        g.fillStyle(ec, ea * 0.42);
-        g.fillRect(0, 66, bandW, BOTTOM_BAR_TOP_Y - 66);
-        g.fillRect(WORLD_WIDTH - bandW, 66, bandW, BOTTOM_BAR_TOP_Y - 66);
-        g.fillRect(bandW, 66, WORLD_WIDTH - bandW * 2, bandW * 0.75);
-        g.fillRect(bandW, BOTTOM_BAR_TOP_Y - bandW * 0.75, WORLD_WIDTH - bandW * 2, bandW * 0.75);
+        const steadyStrokeRef = clamp(0.55 * walkInTaper * 1.32, 0, 0.72);
+        const fullMidStroke = (0.7025 + 0.1375 * walkInTaper) * fadeGate;
+        const flashStrokeAlpha = clamp(
+          steadyStrokeRef +
+            (fullMidStroke - steadyStrokeRef) * fi +
+            (ea - 0.55 * walkInTaper) * 0.25 * fadeGate,
+          0,
+          0.96,
+        );
+        const flashStrokeColor = fi >= 1 ? 0xf87171 : lerpColorMonotonic(0xd97706, 0xf87171, fi);
+        const flashStrokeWidth = 3 + fi;
+        if (fi < 1) {
+          const steadyBandAlpha = clamp(ea * 1.32, 0, 0.72) * 0.35 * (1 - fi);
+          if (steadyBandAlpha > 0.001) {
+            g.fillStyle(0x11070a, steadyBandAlpha);
+            g.fillRect(0, 66, 8, BOTTOM_BAR_TOP_Y - 66);
+            g.fillRect(WORLD_WIDTH - 8, 66, 8, BOTTOM_BAR_TOP_Y - 66);
+          }
+        }
+        const vignetteAlpha = ea * 0.42 * fi;
+        if (vignetteAlpha > 0.001) {
+          g.fillStyle(ec, vignetteAlpha);
+          g.fillRect(0, 66, bandW, BOTTOM_BAR_TOP_Y - 66);
+          g.fillRect(WORLD_WIDTH - bandW, 66, bandW, BOTTOM_BAR_TOP_Y - 66);
+          g.fillRect(bandW, 66, WORLD_WIDTH - bandW * 2, bandW * 0.75);
+          g.fillRect(bandW, BOTTOM_BAR_TOP_Y - bandW * 0.75, WORLD_WIDTH - bandW * 2, bandW * 0.75);
+        }
         if (hudFastPath) {
-          drawRectTrimFast(g, 2, 68, WORLD_WIDTH - 4, BOTTOM_BAR_TOP_Y - 70, 4, 0xf87171, flashStrokeAlpha);
+          drawRectTrimFast(
+            g,
+            2,
+            68,
+            WORLD_WIDTH - 4,
+            BOTTOM_BAR_TOP_Y - 70,
+            flashStrokeWidth,
+            flashStrokeColor,
+            flashStrokeAlpha,
+          );
         } else {
-          g.lineStyle(4, 0xf87171, flashStrokeAlpha);
+          g.lineStyle(flashStrokeWidth, flashStrokeColor, flashStrokeAlpha);
           g.strokeRect(2, 68, WORLD_WIDTH - 4, BOTTOM_BAR_TOP_Y - 70);
         }
       }
