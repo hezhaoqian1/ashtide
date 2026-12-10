@@ -1786,4 +1786,96 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     expect(b102).toContain('chassis-cryo-inversion-core');
     expect(b102).not.toContain('<55%');
   });
+
+  it('[Q10G · 2a587bf2 #1/#2 P1] caps non-blade crit nukes <=8.0x across all turrets AND preserves #08 charge-release neutral per-shot damage below 4.0x', () => {
+    // 1. [2a587bf2 #1 P1] Non-blade turret (ashlance / ridgebreaker, safeBladeMult === 1) guaranteed-crit stack (#33 + #28 + #19 + #07 + #12) MUST cap <= 8.0x
+    const lance = makeRealTurret(109801, 'ashlance', 6);
+    lance.turret.spec = { ...lance.turret.spec, critChance: 0, critMultiplier: 1.75, coolRate: 0, spreadRad: 0, heatSpreadRad: 0, knockback: 0 };
+    expect(applyUpgradeCard(lance, 'ballistics-terminal-execution', ALL_UPGRADE_CARDS)).toBe(true);
+    expect(applyUpgradeCard(lance, 'ballistics-skewer-rupture', ALL_UPGRADE_CARDS)).toBe(true);
+    const lanceBase = TURRET_BY_ID.ashlance.stats.damage;
+    const ruptured = makeAsher({ id: 9801, x: TURRET_X, y: 400, hp: 9000, maxHp: 9000, ruptureMarkTicksLeft: 120, ruptureBonusRatio: 0.18 });
+    lance.ashers.push(ruptured);
+    // Extreme non-blade guaranteed-crit hit: non-crit condMult = 8.03x * crit 2.65x = 21.28x raw -> MUST cap <= 8.0x!
+    const rawNuke = lanceBase * 8.03 * 2.65;
+    const cappedNuke = applyExpansionConditionalDamageSoftCap(lance, ruptured, rawNuke, true, 2.65, 1);
+    expect(cappedNuke * 1.18).toBeLessThanOrEqual(lanceBase * 8.0 + 1e-4);
+    expect(cappedNuke * 1.18).toBeGreaterThan(lanceBase * 6.5);
+
+    // 2. [2a587bf2 #2 P1] #08 charge-release (1.61x dmg / 0.62x FR neutral trade) MUST NOT prematurely trigger the 4.0x soft cap on true 3.22x conditional hits
+    const rain = makeRealTurret(109802, 'ashrain', 6);
+    expect(applyUpgradeCard(rain, 'chassis-charge-capacitor', ALL_UPGRADE_CARDS)).toBe(true);
+    expect(applyUpgradeCard(rain, 'chassis-gearshift-surge', ALL_UPGRADE_CARDS)).toBe(true);
+    const cleanTarget = makeAsher({ id: 9802, x: TURRET_X, y: 500, hp: 5000, maxHp: 5000 });
+    rain.ashers.push(cleanTarget);
+    const chargedSpecDmg = rain.turret.spec.damage; // base * 1.61
+    const trueCond322 = chargedSpecDmg * 3.22; // strictly < 4.0x of real per-shot spec.damage!
+    const out = applyExpansionConditionalDamageSoftCap(rain, cleanTarget, trueCond322, false, 1, 1);
+    expect(out).toBeCloseTo(trueCond322, 4);
+  });
+
+  it('[Q10G · 2a587bf2 #4 P1] syncs #45 in-game copy to Q10F remaining-ticks/all-slow Boss half/#36 & BurnZone caps', () => {
+    // [2a587bf2 #4 P1 & R2] #45 in-game detailSummary (<=165) & ruleChangeSummary (<=192) match Q10F sim
+    const c45 = BATCH3B_CARD_BY_ID['ballistics-slag-contagion']!;
+    const m45 = getCardVisualMeta('ballistics-slag-contagion')!;
+    expect(c45.ruleHook.ruleChangeSummary.length).toBeLessThanOrEqual(192);
+    expect(c45.ruleHook.ruleChangeSummary).toContain('剩余时长');
+    expect(c45.ruleHook.ruleChangeSummary).toContain('焦区≤2 秒');
+    expect(c45.ruleHook.ruleChangeSummary).toMatch(/全.*缓速.*执潮者减半|缓速.*执潮者减半/);
+    expect(c45.ruleHook.ruleChangeSummary).toContain('灰雷');
+    expect(m45.detailSummary.length).toBeLessThanOrEqual(165);
+    expect(m45.detailSummary).toContain('剩余时长');
+    expect(m45.detailSummary).toContain('焦区≤2秒');
+    expect(m45.detailSummary).toContain('封顶');
+    expect(m45.detailSummary).toContain('灰雷');
+  });
+
+  it('[Q10G · 2a587bf2 #7a/#7b P2] blocks #39 cinderlet spawns on 0-damage Boss phase-gate invuln hits & includes #21 gearshiftBonusCrit in #33+#12 far-crit math', () => {
+    // 1. [2a587bf2 #7a P2] Phase-gate invulnerable Boss taking 0 damage MUST NOT spawn #39 cinderlets
+    const s39 = makeRealTurret(109804, 'ridgebreaker', 6);
+    s39.turret.spec = { ...s39.turret.spec, critChance: 1, spreadRad: 0, heatSpreadRad: 0, knockback: 0, pierce: 0 };
+    expect(applyUpgradeCard(s39, 'ballistics-cluster-cinderlets', ALL_UPGRADE_CARDS)).toBe(true);
+    const invulnBoss = makeAsher({
+      id: 9820, kind: 'tidebringer-ironspine', tidebringerId: 'tidebringer-ironspine',
+      isBoss: true, entranceComplete: true, formIndex: 1,
+      x: TURRET_X, y: 500, radius: 32, hp: 560, maxHp: 858,
+      phaseTransitionTicks: 30,
+    });
+    s39.ashers.push(invulnBoss);
+    // Simulate a projectile hitting a Boss already at exact phase-gate floor (0 clamped applied damage)
+    invulnBoss.phaseTransitionTicks = 0;
+    invulnBoss.hp = Math.ceil(invulnBoss.maxHp * 0.65); // exact phase 2 gate floor -> clamped damage = 0!
+    fireOnce(s39, TURRET_X, 500, 35);
+    expect(s39.cinderlets?.length ?? 0).toBe(0);
+
+    // 2. [2a587bf2 #7b P2 & Q10G R2] #33 + #12 + #21: fire REAL #21 surge projectiles via stepSim (not synthetic!),
+    // verify real spawned projectile stamps gearshiftBonusCrit === 0.14 AND when baseCrit (0.86) + gearshiftBonusCrit (0.14) === 1.0,
+    // missed initial 50% rolls NEVER spill into extra far-crit above the 50% cap!
+    let realNonCritShotsChecked = 0;
+    let farCritSpillCount = 0;
+    for (let seed = 109810; seed < 109870; seed += 1) {
+      const s = makeRealTurret(seed, 'ridgebreaker', 6);
+      s.turret.spec = { ...s.turret.spec, critChance: 0.86, critMultiplier: 2.0, pierce: 5, spreadRad: 0, heatSpreadRad: 0, knockback: 0, projectileSpeed: 1500 };
+      expect(applyUpgradeCard(s, 'ballistics-terminal-execution', ALL_UPGRADE_CARDS)).toBe(true);
+      expect(applyUpgradeCard(s, 'ballistics-sniper-horizon', ALL_UPGRADE_CARDS)).toBe(true);
+      expect(applyUpgradeCard(s, 'chassis-gearshift-surge', ALL_UPGRADE_CARDS)).toBe(true);
+      // Far target (> 650 road units from turret y=860 -> distPx > 487.5 -> y = 300 gives distPx = 560 -> 746.7u)
+      const farMob = makeAsher({ id: 9830, x: TURRET_X, y: 300, hp: 5000, maxHp: 5000 });
+      s.ashers.push(farMob);
+      // Shift Tier 1 -> Tier 2 on tick 0 to arm REAL #21 gearshift surge (+14% crit) and fire 1 real projectile
+      stepSim(s, { aimX: TURRET_X, aimY: 300, holdFire: true, throttleTier: 2 });
+      expect(s.projectiles.length).toBe(1);
+      const realProj = s.projectiles[0]!;
+      expect(realProj.gearshiftBonusCrit).toBeCloseTo(0.14, 6);
+      if (realProj.isCrit) continue; // only inspect the 50% missed-initial-crit branch
+      realNonCritShotsChecked += 1;
+      const evs: SimEvent[] = [];
+      for (let t = 0; t < 35; t += 1) evs.push(...stepSim(s, { aimX: TURRET_X, aimY: 300, holdFire: false, throttleTier: 2 }));
+      const h = evs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === 9830);
+      expect(h).toBeDefined();
+      if (h?.isCrit) farCritSpillCount += 1;
+    }
+    expect(realNonCritShotsChecked).toBeGreaterThanOrEqual(15);
+    expect(farCritSpillCount).toBe(0);
+  });
 });

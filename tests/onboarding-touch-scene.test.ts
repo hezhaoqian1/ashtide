@@ -137,6 +137,7 @@ const { MockSceneBase, stepSimHookRef } = vi.hoisted(() => {
       color: number;
       alpha: number;
     }> = [];
+    public pathPoints: Array<{ x: number; y: number }> = [];
     public clearCalls = 0;
     public totalFillRectCalls = 0;
     public fillTriangleCalls = 0;
@@ -160,6 +161,7 @@ const { MockSceneBase, stepSimHookRef } = vi.hoisted(() => {
       this.clearCalls += 1;
       this.fillRects.length = 0;
       this.fillTriangles.length = 0;
+      this.pathPoints.length = 0;
       this.fillTriangleCalls = 0;
       this.fillPathCalls = 0;
       this.strokePathCalls = 0;
@@ -236,10 +238,12 @@ const { MockSceneBase, stepSimHookRef } = vi.hoisted(() => {
     public beginPath(): this {
       return this;
     }
-    public moveTo(): this {
+    public moveTo(x = 0, y = 0): this {
+      this.pathPoints.push({ x, y });
       return this;
     }
-    public lineTo(): this {
+    public lineTo(x = 0, y = 0): this {
+      this.pathPoints.push({ x, y });
       return this;
     }
     public closePath(): this {
@@ -551,6 +555,7 @@ interface StubGfxView {
     color: number;
     alpha: number;
   }>;
+  pathPoints: Array<{ x: number; y: number }>;
   fillPathCalls: number;
   strokePathCalls: number;
   fillRoundedRectCalls: number;
@@ -679,6 +684,9 @@ interface SceneTestAccess {
   onboardingRoadHintLabel?: StubTextView;
   onboardingHintLabel: StubTextView;
   a11yToastLabel: StubTextView;
+  audioKeyLabel: StubTextView;
+  shakeKeyLabel: StubTextView;
+  flashKeyLabel: StubTextView;
   sweepCalloutLabel: StubTextView;
   heatStatusLabel: StubTextView;
   armoryPillLabel: StubTextView;
@@ -710,7 +718,16 @@ interface SceneTestAccess {
   overlayStats: StubTextView;
   overlayHint: StubTextView;
   hudGfx: StubGfxView;
+  a11yPillsGfx: StubGfxView;
   overlayGfx: StubGfxView;
+  lastA11yPillsKey: number;
+  lastPausedBackdropMode: number;
+  lastPausedBackdropA11yPillsKey: number;
+  computeAccessibilityPillsKey(): number;
+  toggleAudioMute(): void;
+  cycleShakeAccessibility(): void;
+  cycleFlashAccessibility(): void;
+  closeArmoryResumeRun(preserve?: boolean): void;
   computeHoldFire(): boolean;
   consumeSimEvents(events: readonly unknown[]): boolean;
   enterUpgradePhase(): void;
@@ -11846,6 +11863,460 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
         sl.events.emit('shutdown');
       }
       expect(mqlListeners.size).toBe(0);
+    } finally {
+      win.matchMedia = prevMatchMedia;
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
+    }
+  });
+
+  it('68. [Wave-31E] Hides desktop keycaps on Touch Upgrade Draft cards ([1]..[4]) & Bottom-Bar a11y pills (M/V/B) with centered touch icons, live Desktop<->Touch cache invalidation, and zero idle redraws', () => {
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+      matchMedia?: (query: string) => unknown;
+    };
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+    const prevMatchMedia = win.matchMedia;
+
+    const AUDIO_PILL = { x: 390, y: 917, w: 42, h: 32 };
+    const SHAKE_PILL = { x: 439, y: 917, w: 42, h: 32 };
+    const FLASH_PILL = { x: 488, y: 917, w: 42, h: 32 };
+
+    const assertA11yPillIcons = (
+      gfx: StubGfxView,
+      mode: 'desktop' | 'touch',
+      audioMuted: boolean,
+    ): void => {
+      // Zero earcut primitives
+      expect(gfx.fillRoundedRectCalls).toBe(0);
+      expect(gfx.strokeRoundedRectCalls).toBe(0);
+      expect(gfx.fillCircleCalls).toBe(0);
+      expect(gfx.arcCalls).toBe(0);
+
+      // 0. Audio speaker body rect: fillRect(acx - 7, ay + 13, 4, 6)
+      const expectedAcx =
+        mode === 'touch' ? AUDIO_PILL.x + AUDIO_PILL.w * 0.5 - 1.5 : AUDIO_PILL.x + 12.5;
+      const speakerBody = gfx.fillRects.find(
+        (r) =>
+          r.x >= AUDIO_PILL.x &&
+          r.x + r.w <= AUDIO_PILL.x + AUDIO_PILL.w &&
+          r.w === 4 &&
+          r.h === 6 &&
+          r.y === AUDIO_PILL.y + 13,
+      );
+      expect(speakerBody).toBeDefined();
+      expect(speakerBody!.x).toBeCloseTo(expectedAcx - 7, 5);
+      if (mode === 'touch') {
+        // Icon span [acx - 7 .. acx + 9.7] -> [402.5 .. 419.2] symmetrically centered inside [390 .. 432]
+        const leftPad = speakerBody!.x - AUDIO_PILL.x;
+        const rightPad = AUDIO_PILL.x + AUDIO_PILL.w - (expectedAcx + 9.7);
+        expect(Math.abs(leftPad - rightPad)).toBeLessThanOrEqual(0.5);
+      }
+      if (audioMuted) {
+        const slashStart = gfx.pathPoints.find(
+          (p) =>
+            Math.abs(p.x - (expectedAcx - 8)) < 0.01 &&
+            Math.abs(p.y - (AUDIO_PILL.y + 16 + 7)) < 0.01,
+        );
+        const slashEnd = gfx.pathPoints.find(
+          (p) =>
+            Math.abs(p.x - (expectedAcx + 9)) < 0.01 &&
+            Math.abs(p.y - (AUDIO_PILL.y + 16 - 7)) < 0.01,
+        );
+        expect(slashStart).toBeDefined();
+        expect(slashEnd).toBeDefined();
+        if (mode === 'touch') {
+          const slashMid = (slashStart!.x + slashEnd!.x) * 0.5;
+          expect(Math.abs(slashMid - (AUDIO_PILL.x + AUDIO_PILL.w * 0.5))).toBeLessThanOrEqual(1.1);
+        }
+      }
+
+      // 1. Shake diamond + 2 intensity pips: fillRect(scx - 5 + p * 6, sy + 24, 4, 2.2)
+      const expectedScx = mode === 'touch' ? SHAKE_PILL.x + SHAKE_PILL.w * 0.5 : SHAKE_PILL.x + 15;
+      const shakePips = gfx.fillRects.filter(
+        (r) =>
+          r.x >= SHAKE_PILL.x &&
+          r.x + r.w <= SHAKE_PILL.x + SHAKE_PILL.w &&
+          r.y === SHAKE_PILL.y + 24 &&
+          r.w === 4 &&
+          Math.abs(r.h - 2.2) < 0.01,
+      );
+      expect(shakePips).toHaveLength(2);
+      expect(shakePips[0]!.x).toBeCloseTo(expectedScx - 5, 5);
+      expect(shakePips[1]!.x).toBeCloseTo(expectedScx + 1, 5);
+      const diamondTop = gfx.pathPoints.find(
+        (p) =>
+          Math.abs(p.x - expectedScx) < 0.01 &&
+          Math.abs(p.y - (SHAKE_PILL.y + 13 - 4.5)) < 0.01,
+      );
+      expect(diamondTop).toBeDefined();
+
+      // 2. Flash 8-vertex starburst + 2 intensity pips: fillRect(fcx - 5 + p * 6, fy + 24, 4, 2.2)
+      const expectedFcx = mode === 'touch' ? FLASH_PILL.x + FLASH_PILL.w * 0.5 : FLASH_PILL.x + 15;
+      const flashPips = gfx.fillRects.filter(
+        (r) =>
+          r.x >= FLASH_PILL.x &&
+          r.x + r.w <= FLASH_PILL.x + FLASH_PILL.w &&
+          r.y === FLASH_PILL.y + 24 &&
+          r.w === 4 &&
+          Math.abs(r.h - 2.2) < 0.01,
+      );
+      expect(flashPips).toHaveLength(2);
+      expect(flashPips[0]!.x).toBeCloseTo(expectedFcx - 5, 5);
+      expect(flashPips[1]!.x).toBeCloseTo(expectedFcx + 1, 5);
+      const starburstRight = gfx.pathPoints.find(
+        (p) =>
+          Math.abs(p.x - (expectedFcx + 7)) < 0.01 &&
+          Math.abs(p.y - (FLASH_PILL.y + 13)) < 0.01,
+      );
+      const starburstLeft = gfx.pathPoints.find(
+        (p) =>
+          Math.abs(p.x - (expectedFcx - 7)) < 0.01 &&
+          Math.abs(p.y - (FLASH_PILL.y + 13)) < 0.01,
+      );
+      expect(starburstRight).toBeDefined();
+      expect(starburstLeft).toBeDefined();
+    };
+
+    try {
+      win.location.search = '';
+      win.localStorage = createMemoryStorage();
+
+      // =========================================================================
+      // Part A: Cold Boot in Touch Mode (coarse pointer, no fine pointer)
+      // =========================================================================
+      win.matchMedia = (query: string) =>
+        query === '(pointer: coarse)' ? { matches: true } : { matches: false };
+
+      const touchBootScene = new AshtideScene();
+      touchBootScene.getMetaStore().resetForTesting({
+        ash: 100,
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      touchBootScene.create();
+      const st = touchBootScene as unknown as SceneTestAccess;
+      try {
+        expect(st.touchTracker.isTouchModeActive()).toBe(true);
+
+        // Immediately hidden on Frame 0 right after create() (before any toggle or pointer input!)
+        expect(st.audioKeyLabel.visible).toBe(false);
+        expect(st.shakeKeyLabel.visible).toBe(false);
+        expect(st.flashKeyLabel.visible).toBe(false);
+        expect(st.computeAccessibilityPillsKey()).toBe((1 << 5) | 10);
+
+        // Frame 0 renderHud draws centered touch icons inside [AUDIO_PILL, SHAKE_PILL, FLASH_PILL]
+        st.renderHud();
+        expect(st.audioKeyLabel.visible).toBe(false);
+        expect(st.shakeKeyLabel.visible).toBe(false);
+        expect(st.flashKeyLabel.visible).toBe(false);
+        assertA11yPillIcons(st.a11yPillsGfx, 'touch', false);
+
+        // Repeated steady frames do ZERO idle redraws on a11yPillsGfx
+        const touchSteadyClears = st.a11yPillsGfx.clearCalls;
+        for (let f = 0; f < 6; f += 1) {
+          st.renderHud();
+        }
+        expect(st.a11yPillsGfx.clearCalls).toBe(touchSteadyClears);
+
+        // Toggling Audio / Shake / Flash in Touch Mode keeps M/V/B hidden & redraws centered muted slash cleanly
+        st.toggleAudioMute();
+        expect(st.audioKeyLabel.visible).toBe(false);
+        expect(st.shakeKeyLabel.visible).toBe(false);
+        expect(st.flashKeyLabel.visible).toBe(false);
+        st.renderHud();
+        expect(st.a11yPillsGfx.clearCalls).toBe(touchSteadyClears + 1);
+        assertA11yPillIcons(st.a11yPillsGfx, 'touch', true);
+
+        st.cycleShakeAccessibility();
+        st.cycleFlashAccessibility();
+        expect(st.audioKeyLabel.visible).toBe(false);
+        expect(st.shakeKeyLabel.visible).toBe(false);
+        expect(st.flashKeyLabel.visible).toBe(false);
+        st.renderHud();
+        expect(st.audioKeyLabel.visible).toBe(false);
+        expect(st.shakeKeyLabel.visible).toBe(false);
+        expect(st.flashKeyLabel.visible).toBe(false);
+        assertA11yPillIcons(st.a11yPillsGfx, 'touch', true);
+
+        // --- Upgrade Draft in Touch Mode: 3-card standard & 4-card 催潮赌注 + live Touch <-> Desktop switch ---
+        const threeChoices = [
+          {
+            id: 'chassis-kill-vent',
+            name: '杀烬急冷',
+            category: '炮体改造',
+            summary: '击杀排热',
+            kind: 'rule_card' as const,
+          },
+          {
+            id: 'ballistics-prism-split',
+            name: '三棱折裂',
+            category: '弹道附加',
+            summary: '分裂折射',
+            kind: 'rule_card' as const,
+          },
+          {
+            id: 'survival-reactive-counterbarrage',
+            name: '反制齐射',
+            category: '生存',
+            summary: '受击反制',
+            kind: 'rule_card' as const,
+            rarity: 'relic' as const,
+          },
+        ];
+        const fourChoices = [
+          ...threeChoices,
+          {
+            id: 'tide-surge-gambit',
+            name: '催潮赌注',
+            category: '潮汐规则',
+            summary: '高风险回报',
+            kind: 'rule_card' as const,
+          },
+        ];
+
+        for (const batch of [threeChoices, fourChoices]) {
+          const isFourCard = batch.length === 4;
+          const expectedBadgeX = isFourCard ? 48 + 46 : 48 + 48; // 94 (4-card) / 96 (3-card)
+          const minIconRightEdge = isFourCard ? 84.8 : 88.1;
+
+          // Ensure Touch Mode active before opening batch
+          nowClockMs += 40;
+          st.input.emit('pointerdown', makePointer(1, 270, 480, true, true));
+          st.input.emit('pointerup', makePointer(1, 270, 480, true, false));
+          expect(st.touchTracker.isTouchModeActive()).toBe(true);
+
+          st.sim.phase = 'upgrade';
+          st.sim.activeDraftKind = 'rule_card';
+          st.sim.upgradeChoices = batch;
+          st.enterUpgradePhase();
+          st.renderOverlays();
+
+          const touchCatXs: number[] = [];
+          for (let i = 0; i < batch.length; i += 1) {
+            const slot = st.upgradeCardSlots[i]!;
+            expect(slot.badgeText.visible).toBe(false);
+            expect(slot.categoryText.visible).toBe(true);
+            expect(slot.categoryText.x).toBe(expectedBadgeX);
+            expect(slot.categoryText.x).toBeGreaterThan(minIconRightEdge);
+            touchCatXs.push(slot.categoryText.x);
+          }
+
+          // Steady frames in Touch Upgrade Draft do 0 overlayGfx redraws
+          const touchUpgradeClears = st.overlayGfx.clearCalls;
+          st.renderOverlays();
+          st.renderOverlays();
+          expect(st.overlayGfx.clearCalls).toBe(touchUpgradeClears);
+
+          // Live switch Touch -> Desktop while Upgrade Draft stays open
+          nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 60;
+          st.input.emit('pointermove', makePointer(0, 270, 120, false, false));
+          expect(st.touchTracker.isTouchModeActive()).toBe(false);
+          st.renderOverlays();
+          expect(st.overlayGfx.clearCalls).toBe(touchUpgradeClears + 1);
+
+          for (let i = 0; i < batch.length; i += 1) {
+            const slot = st.upgradeCardSlots[i]!;
+            expect(slot.badgeText.visible).toBe(true);
+            expect(slot.badgeText.text).toBe(`[${i + 1}]`);
+            expect(slot.categoryText.visible).toBe(true);
+            expect(slot.categoryText.x - touchCatXs[i]!).toBeGreaterThanOrEqual(28);
+          }
+
+          // Live switch Desktop -> Touch while Upgrade Draft stays open
+          const desktopUpgradeClears = st.overlayGfx.clearCalls;
+          nowClockMs += 40;
+          st.input.emit('pointerdown', makePointer(2, 20, 120, true, true));
+          st.input.emit('pointerup', makePointer(2, 20, 120, true, false));
+          expect(st.touchTracker.isTouchModeActive()).toBe(true);
+          st.renderOverlays();
+          expect(st.overlayGfx.clearCalls).toBe(desktopUpgradeClears + 1);
+
+          for (let i = 0; i < batch.length; i += 1) {
+            const slot = st.upgradeCardSlots[i]!;
+            expect(slot.badgeText.visible).toBe(false);
+            expect(slot.categoryText.visible).toBe(true);
+            expect(slot.categoryText.x).toBe(touchCatXs[i]!);
+          }
+        }
+      } finally {
+        st.events.emit('shutdown');
+      }
+
+      // =========================================================================
+      // Part B: Cold Boot in Desktop Mode + Live Desktop <-> Touch across Combat,
+      //         Paused Armory (mode=1), and Steady Settlement (mode=2) backdrops
+      // =========================================================================
+      win.matchMedia = (query: string) =>
+        query === '(pointer: fine)' ? { matches: true } : { matches: false };
+
+      const desktopScene = new AshtideScene();
+      desktopScene.getMetaStore().resetForTesting({
+        ash: 100,
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      desktopScene.create();
+      const sd = desktopScene as unknown as SceneTestAccess;
+      try {
+        expect(sd.touchTracker.isTouchModeActive()).toBe(false);
+        expect(sd.audioKeyLabel.visible).toBe(true);
+        expect(sd.shakeKeyLabel.visible).toBe(true);
+        expect(sd.flashKeyLabel.visible).toBe(true);
+        expect(sd.computeAccessibilityPillsKey()).toBe(10);
+
+        // Frame 0 desktop HUD renders exact desktop icon offsets
+        sd.bannerTimerMs = 0;
+        sd.renderHud();
+        expect(sd.lastA11yPillsKey).toBe(10);
+        assertA11yPillIcons(sd.a11yPillsGfx, 'desktop', false);
+
+        // Toggling Audio / Shake / Flash in Desktop Mode preserves label visibility === true
+        sd.toggleAudioMute();
+        sd.cycleShakeAccessibility();
+        sd.cycleFlashAccessibility();
+        expect(sd.audioKeyLabel.visible).toBe(true);
+        expect(sd.shakeKeyLabel.visible).toBe(true);
+        expect(sd.flashKeyLabel.visible).toBe(true);
+        sd.renderHud();
+        assertA11yPillIcons(sd.a11yPillsGfx, 'desktop', true);
+        // Restore defaults (unmuted, shake 100%, flash 100% -> key === 10)
+        sd.toggleAudioMute();
+        sd.cycleShakeAccessibility();
+        sd.cycleShakeAccessibility();
+        sd.cycleFlashAccessibility();
+        sd.cycleFlashAccessibility();
+        sd.renderHud();
+        expect(sd.computeAccessibilityPillsKey()).toBe(10);
+        expect(sd.lastA11yPillsKey).toBe(10);
+
+        // 1. Live Desktop -> Touch -> Desktop in Combat
+        nowClockMs += 40;
+        sd.input.emit('pointerdown', makePointer(1, 270, 480, true, true));
+        sd.input.emit('pointerup', makePointer(1, 270, 480, true, false));
+        expect(sd.touchTracker.isTouchModeActive()).toBe(true);
+        expect(sd.computeAccessibilityPillsKey()).toBe(42);
+        desktopScene.update(1016, 16);
+        expect(sd.lastA11yPillsKey).toBe(42);
+        expect(sd.audioKeyLabel.visible).toBe(false);
+        expect(sd.shakeKeyLabel.visible).toBe(false);
+        expect(sd.flashKeyLabel.visible).toBe(false);
+        assertA11yPillIcons(sd.a11yPillsGfx, 'touch', false);
+
+        nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 60;
+        sd.input.emit('pointermove', makePointer(0, 270, 480, false, false));
+        expect(sd.touchTracker.isTouchModeActive()).toBe(false);
+        expect(sd.computeAccessibilityPillsKey()).toBe(10);
+        desktopScene.update(1032, 16);
+        expect(sd.lastA11yPillsKey).toBe(10);
+        expect(sd.audioKeyLabel.visible).toBe(true);
+        expect(sd.shakeKeyLabel.visible).toBe(true);
+        expect(sd.flashKeyLabel.visible).toBe(true);
+        assertA11yPillIcons(sd.a11yPillsGfx, 'desktop', false);
+
+        // 2. Live Desktop -> Touch -> Desktop in Paused Armory (lastPausedBackdropMode === 1)
+        sd.openArmory(0);
+        desktopScene.update(1048, 16);
+        expect(sd.lastPausedBackdropMode).toBe(1);
+        expect(sd.lastPausedBackdropA11yPillsKey).toBe(10);
+        const armorySteadyA11yClears = sd.a11yPillsGfx.clearCalls;
+        const armorySteadyHudClears = sd.hudGfx.clearCalls;
+        desktopScene.update(1064, 16);
+        expect(sd.hudGfx.clearCalls).toBe(armorySteadyHudClears);
+        expect(sd.a11yPillsGfx.clearCalls).toBe(armorySteadyA11yClears);
+
+        // Switch Desktop -> Touch while Armory is paused: invalidates backdrop cache cleanly!
+        nowClockMs += 40;
+        sd.input.emit('pointerdown', makePointer(2, 20, 120, true, true));
+        sd.input.emit('pointerup', makePointer(2, 20, 120, true, false));
+        expect(sd.touchTracker.isTouchModeActive()).toBe(true);
+        desktopScene.update(1080, 16);
+        expect(sd.lastPausedBackdropA11yPillsKey).toBe(42);
+        expect(sd.lastA11yPillsKey).toBe(42);
+        expect(sd.a11yPillsGfx.clearCalls).toBe(armorySteadyA11yClears + 1);
+        expect(sd.audioKeyLabel.visible).toBe(false);
+        expect(sd.shakeKeyLabel.visible).toBe(false);
+        expect(sd.flashKeyLabel.visible).toBe(false);
+        assertA11yPillIcons(sd.a11yPillsGfx, 'touch', false);
+
+        // Steady Armory touch frames stay at 0 redraws
+        const armoryTouchHudClears = sd.hudGfx.clearCalls;
+        desktopScene.update(1096, 16);
+        expect(sd.hudGfx.clearCalls).toBe(armoryTouchHudClears);
+        expect(sd.a11yPillsGfx.clearCalls).toBe(armorySteadyA11yClears + 1);
+
+        // Switch Touch -> Desktop while Armory is paused: restores M/V/B & desktop offsets cleanly!
+        nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 60;
+        sd.input.emit('pointermove', makePointer(0, 20, 120, false, false));
+        expect(sd.touchTracker.isTouchModeActive()).toBe(false);
+        desktopScene.update(1112, 16);
+        expect(sd.lastPausedBackdropA11yPillsKey).toBe(10);
+        expect(sd.lastA11yPillsKey).toBe(10);
+        expect(sd.a11yPillsGfx.clearCalls).toBe(armorySteadyA11yClears + 2);
+        expect(sd.audioKeyLabel.visible).toBe(true);
+        expect(sd.shakeKeyLabel.visible).toBe(true);
+        expect(sd.flashKeyLabel.visible).toBe(true);
+        assertA11yPillIcons(sd.a11yPillsGfx, 'desktop', false);
+
+        // 3. Live Desktop -> Touch -> Desktop in Steady Post-Roll Settlement (lastPausedBackdropMode === 2)
+        sd.closeArmoryResumeRun(false);
+        sd.sim.phase = 'defeat';
+        sd.consumeSimEvents([
+          { type: 'run_end', tick: 200, outcome: 'defeat', finalTide: 3, kills: 15, score: 300 },
+        ]);
+        sd.settlementRollMs = 2000;
+        sd.endCooldownMs = 0;
+        sd.bannerTimerMs = 0;
+        desktopScene.update(1128, 16);
+        // Clear any remaining a11y toast so steady post-roll Settlement activates
+        if (sd.lastPausedBackdropMode !== 2) {
+          advanceMs(desktopScene, 2200, 100);
+        }
+        expect(sd.lastPausedBackdropMode).toBe(2);
+        expect(sd.lastPausedBackdropA11yPillsKey).toBe(10);
+        const settlementSteadyHudClears = sd.hudGfx.clearCalls;
+        const settlementSteadyA11yClears = sd.a11yPillsGfx.clearCalls;
+        desktopScene.update(3400, 16);
+        expect(sd.hudGfx.clearCalls).toBe(settlementSteadyHudClears);
+        expect(sd.a11yPillsGfx.clearCalls).toBe(settlementSteadyA11yClears);
+
+        // Switch Desktop -> Touch on steady Settlement
+        nowClockMs += 40;
+        sd.input.emit('pointerdown', makePointer(3, 20, 120, true, true));
+        sd.input.emit('pointerup', makePointer(3, 20, 120, true, false));
+        expect(sd.touchTracker.isTouchModeActive()).toBe(true);
+        desktopScene.update(3416, 16);
+        expect(sd.lastPausedBackdropMode).toBe(2);
+        expect(sd.lastPausedBackdropA11yPillsKey).toBe(42);
+        expect(sd.lastA11yPillsKey).toBe(42);
+        expect(sd.a11yPillsGfx.clearCalls).toBe(settlementSteadyA11yClears + 1);
+        expect(sd.audioKeyLabel.visible).toBe(false);
+        expect(sd.shakeKeyLabel.visible).toBe(false);
+        expect(sd.flashKeyLabel.visible).toBe(false);
+        assertA11yPillIcons(sd.a11yPillsGfx, 'touch', false);
+
+        // Steady Settlement touch frames stay at 0 redraws
+        const settlementTouchHudClears = sd.hudGfx.clearCalls;
+        desktopScene.update(3432, 16);
+        expect(sd.hudGfx.clearCalls).toBe(settlementTouchHudClears);
+        expect(sd.a11yPillsGfx.clearCalls).toBe(settlementSteadyA11yClears + 1);
+
+        // Switch Touch -> Desktop on steady Settlement
+        nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 60;
+        sd.input.emit('pointermove', makePointer(0, 20, 120, false, false));
+        expect(sd.touchTracker.isTouchModeActive()).toBe(false);
+        desktopScene.update(3448, 16);
+        expect(sd.lastPausedBackdropMode).toBe(2);
+        expect(sd.lastPausedBackdropA11yPillsKey).toBe(10);
+        expect(sd.lastA11yPillsKey).toBe(10);
+        expect(sd.a11yPillsGfx.clearCalls).toBe(settlementSteadyA11yClears + 2);
+        expect(sd.audioKeyLabel.visible).toBe(true);
+        expect(sd.shakeKeyLabel.visible).toBe(true);
+        expect(sd.flashKeyLabel.visible).toBe(true);
+        assertA11yPillIcons(sd.a11yPillsGfx, 'desktop', false);
+      } finally {
+        sd.events.emit('shutdown');
+      }
     } finally {
       win.matchMedia = prevMatchMedia;
       win.location.search = prevSearch;

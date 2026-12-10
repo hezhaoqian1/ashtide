@@ -1071,23 +1071,49 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         let coordServer: ManagedHttpServer | null = null;
         let fakeRoot: string | null = null;
         let serverBindError: unknown = null;
+        let childPid: number | null = null;
+        let childConfirmedDead = false;
         let childReleasedAt = 0;
+        let totalProbes = 0;
         let probesAfterRelease = 0;
+        let childExitReady: Promise<void> | null = null;
 
         try {
           const otherRoot = resolve(join(tmpdir(), `ashtide-other-root-${scenario.label}`));
+          const markChildExitedIfDead = (): void => {
+            if (!childConfirmedDead && childPid !== null && !isProcessAlive(childPid)) {
+              childConfirmedDead = true;
+              childReleasedAt = Date.now();
+            }
+          };
+
           occupierServer = createManagedHttpServer((_req, res) => {
+            totalProbes += 1;
+            markChildExitedIfDead();
             if (childReleasedAt > 0) {
               probesAfterRelease += 1;
             }
             scenario.respond(res, otherRoot);
           });
 
-          coordServer = createManagedHttpServer((_req, res) => {
+          coordServer = createManagedHttpServer((req, res) => {
+            const parsed = new URL(req.url ?? '/', 'http://127.0.0.1');
+            const parsedPid = Number(parsed.searchParams.get('pid') ?? '0');
+            if (Number.isInteger(parsedPid) && parsedPid > 0) {
+              childPid = parsedPid;
+            }
             void occupierServer!
               .listen(targetPort)
               .then(() => {
-                childReleasedAt = Date.now();
+                const pidToWatch = childPid;
+                if (pidToWatch !== null) {
+                  childExitReady = waitForProcessExit(pidToWatch, 2_000).then((dead) => {
+                    if (dead && !childConfirmedDead) {
+                      childConfirmedDead = true;
+                      childReleasedAt = Date.now();
+                    }
+                  });
+                }
                 res.writeHead(200, { Connection: 'close' });
                 res.end('bound');
               })
@@ -1102,7 +1128,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
           fakeRoot = createFakeViteProjectRoot(
             [
               "const http = require('node:http');",
-              `http.get('http://127.0.0.1:${coordPort}/bind', (res) => {`,
+              `http.get('http://127.0.0.1:${coordPort}/bind?pid=' + process.pid, (res) => {`,
               '  res.resume();',
               "  res.on('end', () => {",
               "    process.stderr.write('Error: Port already in use\\n');",
@@ -1127,18 +1153,26 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
             }
             caughtError = err instanceof Error ? err : new Error(String(err));
           }
+          if (childExitReady !== null) {
+            await childExitReady;
+          }
           const elapsedMs = rejectedAt - startedAt;
           const postExitRejectMs = Math.max(0, rejectedAt - childReleasedAt);
 
           expect(caughtError).not.toBeNull();
           expect(caughtError!.message).toContain('Vite exited early with code 1');
+          expect(childPid).not.toBeNull();
+          expect(childConfirmedDead).toBe(true);
           expect(childReleasedAt).toBeGreaterThan(0);
           expect(postExitRejectMs).toBeLessThan(1_000);
-          expect(probesAfterRelease).toBeGreaterThanOrEqual(1);
+          expect(totalProbes).toBeGreaterThanOrEqual(1);
           expect(probesAfterRelease).toBeLessThanOrEqual(3);
           expect(elapsedMs).toBeLessThan(4_000);
           expect(await isPortListening(targetPort, '127.0.0.1', 400)).toBe(true);
         } finally {
+          if (!childConfirmedDead && childPid !== null) {
+            killProcessTree(childPid);
+          }
           await occupierServer?.close();
           await coordServer?.close();
           if (fakeRoot !== null) {
@@ -1334,6 +1368,242 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       await handle.stop();
     } finally {
       await existingServer?.close();
+      if (fakeRoot !== null) {
+        rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+      }
+    }
+  });
+
+  it('[R59-4] preexisting slow QA server honors AbortSignal in <500ms after abort and never resolves reusePath="preexisting"', async () => {
+    let existingServer: ManagedHttpServer | null = null;
+    let fakeRoot: string | null = null;
+    const responseTimers: ReturnType<typeof setTimeout>[] = [];
+    let abortTimer: ReturnType<typeof setTimeout> | null = null;
+
+    try {
+      let fakeRootResolved = '';
+      let probeRequests = 0;
+      let abortedAt = 0;
+      const abortController = new AbortController();
+
+      existingServer = createManagedHttpServer((_req, res) => {
+        probeRequests += 1;
+        if (probeRequests === 1 && abortTimer === null) {
+          abortTimer = setTimeout(() => {
+            abortedAt = Date.now();
+            abortController.abort(new Error('r59-4 preexisting abort'));
+          }, 50);
+        }
+        const timer = setTimeout(() => {
+          try {
+            res.writeHead(200, {
+              Connection: 'close',
+              'Content-Type': 'text/html; charset=utf-8',
+              'Cross-Origin-Opener-Policy': 'same-origin',
+              'Cross-Origin-Embedder-Policy': 'require-corp',
+              'X-Ashtide-Qa-Root': fakeRootResolved,
+              'X-Ashtide-Qa-Instance': 'qa-slow-preexisting',
+            });
+            res.end(VALID_ASHTIDE_HTML);
+          } catch {
+            // Client already closed connection on abort
+          }
+          // Delay 1200ms (< preexisting 2000ms timeout, > 1000ms assertion) so dropping `signal` from probeAshtideHttp fails both timing bounds
+        }, 1_200);
+        responseTimers.push(timer);
+      });
+
+      const boundPort = await existingServer.listen(0);
+      fakeRoot = createFakeViteProjectRoot(
+        [
+          "const fs = require('node:fs');",
+          "const path = require('node:path');",
+          `fs.writeFileSync(path.join(process.cwd(), ${JSON.stringify(CHILD_PID_MARKER_FILE)}), String(process.pid), 'utf8');`,
+          'process.exit(1);',
+        ].join('\n'),
+      );
+      fakeRootResolved = resolve(fakeRoot);
+
+      const startedAt = Date.now();
+      let resolvedHandle: Awaited<ReturnType<typeof ensureViteServer>> | null = null;
+      let caughtError: Error | null = null;
+      let settledAt = 0;
+      try {
+        resolvedHandle = await ensureViteServer(fakeRoot, boundPort, abortController.signal);
+        settledAt = Date.now();
+      } catch (err) {
+        settledAt = Date.now();
+        caughtError = err instanceof Error ? err : new Error(String(err));
+      }
+
+      if (resolvedHandle !== null) {
+        await resolvedHandle.stop();
+      }
+      expect(resolvedHandle).toBeNull();
+      expect(caughtError).not.toBeNull();
+      expect(caughtError!.message).toContain('r59-4 preexisting abort');
+      expect(probeRequests).toBe(1);
+      expect(abortedAt).toBeGreaterThan(0);
+      expect(settledAt - startedAt).toBeLessThan(1_000);
+      expect(Math.max(0, settledAt - abortedAt)).toBeLessThan(500);
+      expect(existsSync(join(fakeRoot, CHILD_PID_MARKER_FILE))).toBe(false);
+    } finally {
+      if (abortTimer !== null) {
+        clearTimeout(abortTimer);
+      }
+      for (const timer of responseTimers) {
+        clearTimeout(timer);
+      }
+      await existingServer?.close();
+      if (fakeRoot !== null) {
+        rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+      }
+    }
+  });
+
+  it('[R59-4] live-poll slow candidate server honors AbortSignal in <1000ms without blocking 1500ms (and probeAshtideHttp guards non-finite & overflowing timeoutMs)', async () => {
+    let slowCandidateServer: ManagedHttpServer | null = null;
+    let fakeRoot: string | null = null;
+    let childPid: number | null = null;
+    let childConfirmedDead = false;
+    const responseTimers: ReturnType<typeof setTimeout>[] = [];
+    let abortTimer: ReturnType<typeof setTimeout> | null = null;
+
+    try {
+      let fakeRootResolved = '';
+      let probeRequests = 0;
+      let ownershipProbeRequests = 0;
+      let abortedAt = 0;
+      const abortController = new AbortController();
+
+      const respondSibling200 = (res: ServerResponse): void => {
+        try {
+          res.writeHead(200, {
+            Connection: 'close',
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cross-Origin-Opener-Policy': 'same-origin',
+            'Cross-Origin-Embedder-Policy': 'require-corp',
+            'X-Ashtide-Qa-Root': fakeRootResolved,
+            'X-Ashtide-Qa-Instance': 'qa-slow-live-sibling',
+          });
+          res.end(VALID_ASHTIDE_HTML);
+        } catch {
+          // Client already closed connection on abort
+        }
+      };
+
+      slowCandidateServer = createManagedHttpServer((_req, res) => {
+        probeRequests += 1;
+        if (probeRequests === 1) {
+          if (abortTimer === null) {
+            abortTimer = setTimeout(() => {
+              abortedAt = Date.now();
+              abortController.abort(new Error('r59-4 live-poll abort'));
+            }, 50);
+          }
+          // Delay longer than live-poll's 1500ms probe timeout so unpropagated AbortSignal stalls ~1500ms
+          const timer = setTimeout(() => respondSibling200(res), 2_000);
+          responseTimers.push(timer);
+          return;
+        }
+        // Subsequent probe from stop()'s ownershipProbe (without aborted signal) or verification probe
+        if (probeRequests === 2) {
+          ownershipProbeRequests += 1;
+        }
+        // Delay 30ms on probeRequests >= 5 so unclamped >2^31-1 timeoutMs collapsing to 1ms reliably fails
+        if (probeRequests >= 5) {
+          const timer = setTimeout(() => respondSibling200(res), 30);
+          responseTimers.push(timer);
+          return;
+        }
+        respondSibling200(res);
+      });
+
+      const candidatePort = await slowCandidateServer.listen(0);
+      fakeRoot = createFakeViteProjectRoot(
+        [
+          "const fs = require('node:fs');",
+          "const path = require('node:path');",
+          `fs.writeFileSync(path.join(process.cwd(), ${JSON.stringify(CHILD_PID_MARKER_FILE)}), String(process.pid), 'utf8');`,
+          `process.stdout.write('  Local:   http://127.0.0.1:${candidatePort}/\\n');`,
+          'setTimeout(() => {}, 30000);',
+        ].join('\n'),
+      );
+      fakeRootResolved = resolve(fakeRoot);
+
+      const startedAt = Date.now();
+      let resolvedHandle: Awaited<ReturnType<typeof ensureViteServer>> | null = null;
+      let caughtError: Error | null = null;
+      let rejectedAt = 0;
+      try {
+        resolvedHandle = await ensureViteServer(fakeRoot, 0, abortController.signal);
+        rejectedAt = Date.now();
+      } catch (err) {
+        rejectedAt = Date.now();
+        caughtError = err instanceof Error ? err : new Error(String(err));
+      }
+
+      if (resolvedHandle !== null) {
+        await resolvedHandle.stop();
+      }
+      expect(resolvedHandle).toBeNull();
+      expect(caughtError).not.toBeNull();
+      expect(caughtError!.message).toContain('r59-4 live-poll abort');
+      expect(abortedAt).toBeGreaterThan(0);
+      expect(Math.max(0, rejectedAt - abortedAt)).toBeLessThan(1_000);
+      expect(rejectedAt - startedAt).toBeLessThan(4_000);
+      expect(ownershipProbeRequests).toBe(1);
+
+      childPid = readChildPidMarker(fakeRoot);
+      expect(childPid).not.toBeNull();
+      childConfirmedDead = await waitForProcessExit(childPid!);
+      expect(childConfirmedDead).toBe(true);
+
+      // Verify probeAshtideHttp sanitizes non-finite (NaN / Infinity) and 32-bit-overflowing timeoutMs
+      const nanProbe = await probeAshtideHttp(
+        `http://127.0.0.1:${candidatePort}`,
+        Number.NaN,
+        fakeRootResolved,
+      );
+      expect(nanProbe.ok).toBe(true);
+      expect(nanProbe.instanceId).toBe('qa-slow-live-sibling');
+      const infProbe = await probeAshtideHttp(
+        `http://127.0.0.1:${candidatePort}`,
+        Number.POSITIVE_INFINITY,
+        fakeRootResolved,
+      );
+      expect(infProbe.ok).toBe(true);
+      expect(infProbe.instanceId).toBe('qa-slow-live-sibling');
+      const maxValueProbe = await probeAshtideHttp(
+        `http://127.0.0.1:${candidatePort}`,
+        Number.MAX_VALUE,
+        fakeRootResolved,
+      );
+      expect(maxValueProbe.ok).toBe(true);
+      expect(maxValueProbe.instanceId).toBe('qa-slow-live-sibling');
+      const overflow32BitProbe = await probeAshtideHttp(
+        `http://127.0.0.1:${candidatePort}`,
+        2_147_483_648,
+        fakeRootResolved,
+      );
+      expect(overflow32BitProbe.ok).toBe(true);
+      expect(overflow32BitProbe.instanceId).toBe('qa-slow-live-sibling');
+    } finally {
+      if (abortTimer !== null) {
+        clearTimeout(abortTimer);
+      }
+      for (const timer of responseTimers) {
+        clearTimeout(timer);
+      }
+      if (!childConfirmedDead) {
+        if (childPid === null && fakeRoot !== null) {
+          childPid = readChildPidMarker(fakeRoot);
+        }
+        if (childPid !== null) {
+          killProcessTree(childPid);
+        }
+      }
+      await slowCandidateServer?.close();
       if (fakeRoot !== null) {
         rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
       }

@@ -1304,24 +1304,38 @@ function ensurePackedMoverOnlyCache(): void {
     const slotA1 = slotA0 | 1;
     let leftA = packedMoverOnlySlotVal[slotA0]!;
     let rightA = packedMoverOnlySlotVal[slotA1]!;
-    for (let b = a + 1; b < n; b += 1) {
-      const oi = nonBossMovingIdxScratch[b]!;
-      const rB = mRScratch[oi]!;
-      const sumR = rA + rB;
-      if (sumR <= 0) {
-        continue;
-      }
-      const dy = mYScratch[oi]! - yA;
-      if (dy >= sumR || dy <= -sumR) {
-        continue;
-      }
-      const dx = mXScratch[oi]! - xA;
-      if (dx > 1e-6) {
-        rightA += mW72Scratch[oi]!;
-        packedMoverOnlySlotVal[oi << 1] = packedMoverOnlySlotVal[oi << 1]! + wA;
-      } else if (dx < -1e-6) {
-        leftA += mW72Scratch[oi]!;
-        packedMoverOnlySlotVal[(oi << 1) | 1] = packedMoverOnlySlotVal[(oi << 1) | 1]! + wA;
+    // [R54-C4-1] Query existing movingYBandHead/Next in ascending oi order (100% bit-identical to O(N^2) scan).
+    const maxSumR = rA + movingNonBossMaxR;
+    if (maxSumR > 0) {
+      const oCount = collectSortedYBands(
+        movingYBandHead,
+        movingYBandNext,
+        yBandIdx(yA - maxSumR),
+        yBandIdx(yA + maxSumR),
+        movingBandInnerScratch,
+      );
+      for (let obi = 0; obi < oCount; obi += 1) {
+        const oi = movingBandInnerScratch[obi]!;
+        if (oi <= mi) {
+          continue;
+        }
+        const rB = mRScratch[oi]!;
+        const sumR = rA + rB;
+        if (sumR <= 0) {
+          continue;
+        }
+        const dy = mYScratch[oi]! - yA;
+        if (dy >= sumR || dy <= -sumR) {
+          continue;
+        }
+        const dx = mXScratch[oi]! - xA;
+        if (dx > 1e-6) {
+          rightA += mW72Scratch[oi]!;
+          packedMoverOnlySlotVal[oi << 1] = packedMoverOnlySlotVal[oi << 1]! + wA;
+        } else if (dx < -1e-6) {
+          leftA += mW72Scratch[oi]!;
+          packedMoverOnlySlotVal[(oi << 1) | 1] = packedMoverOnlySlotVal[(oi << 1) | 1]! + wA;
+        }
       }
     }
     packedMoverOnlySlotVal[slotA0] = leftA;
@@ -1356,48 +1370,62 @@ function ensureOuterStopMoverCache(roadLeft: number, roadRight: number): void {
     let effRightA = outerStopMoverSlotEffX[slotA1]!;
     let widthLeftA = outerStopMoverSlotWidth[slotA0]!;
     let widthRightA = outerStopMoverSlotWidth[slotA1]!;
-    for (let b = a + 1; b < n; b += 1) {
-      const oi = nonBossMovingIdxScratch[b]!;
-      const rB = mRScratch[oi]!;
-      const sumR = rA + rB;
-      if (sumR <= 0) {
-        continue;
-      }
-      const oReq = sumR * 0.72;
-      const dy = mYScratch[oi]! - yA;
-      if (dy >= oReq || dy <= -oReq) {
-        continue;
-      }
-      const xB = mXScratch[oi]!;
-      const dx = xB - xA;
-      if (dx > 1e-6) {
-        const oClearX = Math.sqrt(Math.max(0, oReq * oReq - dy * dy));
-        const ratio = oClearX / oReq;
-        const stopA = xB - oClearX;
-        if (stopA < effRightA) {
-          effRightA = stopA;
+    // [R54-C4-1] Query existing movingYBandHead/Next in ascending oi order (100% bit-identical to O(N^2) scan).
+    const maxOReq = (rA + movingNonBossMaxR) * 0.72;
+    if (maxOReq > 0) {
+      const oCount = collectSortedYBands(
+        movingYBandHead,
+        movingYBandNext,
+        yBandIdx(yA - maxOReq),
+        yBandIdx(yA + maxOReq),
+        movingBandInnerScratch,
+      );
+      for (let obi = 0; obi < oCount; obi += 1) {
+        const oi = movingBandInnerScratch[obi]!;
+        if (oi <= mi) {
+          continue;
         }
-        widthRightA += mW72Scratch[oi]! * ratio;
-        const slotB0 = oi << 1;
-        const stopB = xA + oClearX;
-        if (stopB > outerStopMoverSlotEffX[slotB0]!) {
-          outerStopMoverSlotEffX[slotB0] = stopB;
+        const rB = mRScratch[oi]!;
+        const sumR = rA + rB;
+        if (sumR <= 0) {
+          continue;
         }
-        outerStopMoverSlotWidth[slotB0] = outerStopMoverSlotWidth[slotB0]! + wA * ratio;
-      } else if (dx < -1e-6) {
-        const oClearX = Math.sqrt(Math.max(0, oReq * oReq - dy * dy));
-        const ratio = oClearX / oReq;
-        const stopA = xB + oClearX;
-        if (stopA > effLeftA) {
-          effLeftA = stopA;
+        const oReq = sumR * 0.72;
+        const dy = mYScratch[oi]! - yA;
+        if (dy >= oReq || dy <= -oReq) {
+          continue;
         }
-        widthLeftA += mW72Scratch[oi]! * ratio;
-        const slotB1 = (oi << 1) | 1;
-        const stopB = xA - oClearX;
-        if (stopB < outerStopMoverSlotEffX[slotB1]!) {
-          outerStopMoverSlotEffX[slotB1] = stopB;
+        const xB = mXScratch[oi]!;
+        const dx = xB - xA;
+        if (dx > 1e-6) {
+          const oClearX = Math.sqrt(Math.max(0, oReq * oReq - dy * dy));
+          const ratio = oClearX / oReq;
+          const stopA = xB - oClearX;
+          if (stopA < effRightA) {
+            effRightA = stopA;
+          }
+          widthRightA += mW72Scratch[oi]! * ratio;
+          const slotB0 = oi << 1;
+          const stopB = xA + oClearX;
+          if (stopB > outerStopMoverSlotEffX[slotB0]!) {
+            outerStopMoverSlotEffX[slotB0] = stopB;
+          }
+          outerStopMoverSlotWidth[slotB0] = outerStopMoverSlotWidth[slotB0]! + wA * ratio;
+        } else if (dx < -1e-6) {
+          const oClearX = Math.sqrt(Math.max(0, oReq * oReq - dy * dy));
+          const ratio = oClearX / oReq;
+          const stopA = xB + oClearX;
+          if (stopA > effLeftA) {
+            effLeftA = stopA;
+          }
+          widthLeftA += mW72Scratch[oi]! * ratio;
+          const slotB1 = (oi << 1) | 1;
+          const stopB = xA - oClearX;
+          if (stopB < outerStopMoverSlotEffX[slotB1]!) {
+            outerStopMoverSlotEffX[slotB1] = stopB;
+          }
+          outerStopMoverSlotWidth[slotB1] = outerStopMoverSlotWidth[slotB1]! + wA * ratio;
         }
-        outerStopMoverSlotWidth[slotB1] = outerStopMoverSlotWidth[slotB1]! + wA * ratio;
       }
     }
     outerStopMoverSlotEffX[slotA0] = effLeftA;
@@ -6984,7 +7012,8 @@ function fireTurretVolley(
       ? Math.max(1, Math.trunc(turret.shotsFired) + 1)
       : 0;
   const stampedGearshiftCrit =
-    state.expansionMods?.hasCapacitorStrike === true && expansionShotModsScratch.bonusCritChance > 0
+    (state.expansionMods?.hasCapacitorStrike === true || state.cardMods.longRangeFarCritBonus > 0) &&
+    expansionShotModsScratch.bonusCritChance > 0
       ? expansionShotModsScratch.bonusCritChance
       : 0;
 
@@ -8333,6 +8362,7 @@ function resolveProjectileImpact(
   volleyId = 0,
   isReturningBladeReturn = false,
   isTerminalHit = false,
+  gearshiftBonusCrit = 0,
 ): void {
   let dmg = baseRawDamage;
   let crit = baseIsCrit;
@@ -8411,7 +8441,8 @@ function resolveProjectileImpact(
         !(em?.hasWeldDroneBay === true && (em.weldCritChanceOverride ?? 0) <= 0)
       ) {
         fillEffectiveCritStats(state);
-        const baseCrit = critStatsScratch.critChance;
+        const projGearshiftCrit = clamp(sanitizeFinite(gearshiftBonusCrit, 0, 0, 1), 0, 1);
+        const baseCrit = clamp(critStatsScratch.critChance + projGearshiftCrit, 0, 1);
         let farCritCondChance: number;
         if (em?.hasTerminalExecution === true) {
           const effBaseCrit = baseCrit * 0.5;
@@ -9140,6 +9171,9 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
           tx,
           ty,
           proj.volleyId ?? 0,
+          false,
+          false,
+          proj.gearshiftBonusCrit ?? 0,
         );
         const blastAngle = distSq > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2;
         const wasAnchoredBeforeHit = (asher.arcAnchorTicksLeft ?? 0) > 0;
@@ -9435,6 +9469,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 proj.volleyId ?? 0,
                 proj.bladePhase === 'return',
                 isBladeOutTerminal,
+                proj.gearshiftBonusCrit ?? 0,
               );
               const shieldBeforeHit = asher.shield;
               const preHitX = asher.x;
@@ -9686,6 +9721,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
               proj.volleyId ?? 0,
               proj.bladePhase === 'return',
               isHoverTerminal,
+              proj.gearshiftBonusCrit ?? 0,
             );
             const sliceAngle = dx * dx + dy * dy > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2;
             const shieldBeforeHit = asher.shield;
@@ -9906,6 +9942,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
                 proj.volleyId ?? 0,
                 proj.bladePhase === 'return',
                 isBladeRetTerminal,
+                proj.gearshiftBonusCrit ?? 0,
               );
               const preHitX = asher.x;
               const preHitY = asher.y;
@@ -10225,6 +10262,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             proj.volleyId ?? 0,
             false,
             isLinearTerminal,
+            proj.gearshiftBonusCrit ?? 0,
           );
           const rampShred =
             piercedSoFar > 0 &&
@@ -15107,27 +15145,7 @@ function precomputeStationaryClusters(
     return;
   }
 
-  // Sort stationary indices once by ascending x (tie-break ascending id)
-  for (let sIdx = 0; sIdx < stationaryLen; sIdx += 1) {
-    statSortedByXScratch[sIdx] = sIdx;
-  }
-  for (let i = 1; i < stationaryLen; i += 1) {
-    const keyIdx = statSortedByXScratch[i]!;
-    const keyU = stationaryScratch[keyIdx]!;
-    let k = i - 1;
-    while (k >= 0) {
-      const prevIdx = statSortedByXScratch[k]!;
-      const prevU = stationaryScratch[prevIdx]!;
-      if (prevU.x > keyU.x || (prevU.x === keyU.x && prevU.id > keyU.id)) {
-        statSortedByXScratch[k + 1] = prevIdx;
-        k -= 1;
-      } else {
-        break;
-      }
-    }
-    statSortedByXScratch[k + 1] = keyIdx;
-  }
-
+  // [R54-C4-2] statSortedByXScratch is already sorted by ascending (x, id) immediately before this call.
   let clusterCount = 0;
   let memberCursor = 0;
   let gapCursor = 0;
@@ -15163,7 +15181,23 @@ function precomputeStationaryClusters(
         const u = stationaryScratch[statClusterScratch[head]!]!;
         head += 1;
         const uMinDist = (r + u.radius) * ASHER_SEPARATION_RATIO;
-        for (let vIdx = 0; vIdx < stationaryLen; vIdx += 1) {
+        // [R54-C4-2] Query stationary Y-band index in strictly ascending vIdx order (100% bit-identical BFS).
+        const maxCandidateDy = Math.max(
+          0,
+          Math.min(
+            STATIONARY_CLUSTER_MAX_BAND_Y,
+            Math.max(uMinDist, (r + statMaxR) * ASHER_SEPARATION_RATIO),
+          ),
+        );
+        const candCount = collectSortedYBands(
+          statYBandHead,
+          statYBandNext,
+          yBandIdx(u.y - maxCandidateDy),
+          yBandIdx(u.y + maxCandidateDy),
+          statBandScratch,
+        );
+        for (let ci = 0; ci < candCount; ci += 1) {
+          const vIdx = statBandScratch[ci]!;
           if (statVisitedScratch[vIdx] !== 0) {
             continue;
           }
@@ -17983,23 +18017,30 @@ function separateMovingAshers(
       if (sy > statMaxY) statMaxY = sy;
       if (sr > statMaxR) statMaxR = sr;
     }
-    // Sort stationary units ONCE by ascending x into contiguous SoA arrays + 16px direct X-bucket LUT
-    for (let i = 1; i < stationaryLen; i += 1) {
-      const keyIdx = statSortedByXScratch[i]!;
-      const keyX = statXScratch[keyIdx]!;
-      const keyId = statIdScratch[keyIdx]!;
-      let k = i - 1;
-      while (k >= 0) {
-        const prevIdx = statSortedByXScratch[k]!;
-        const prevX = statXScratch[prevIdx]!;
-        if (prevX > keyX || (prevX === keyX && statIdScratch[prevIdx]! > keyId)) {
-          statSortedByXScratch[k + 1] = prevIdx;
-          k -= 1;
-        } else {
-          break;
-        }
+    // [R54-C4-2] Sort stationary units ONCE by ascending x (strict total order on (x, id)) via zero-GC Ciura Shell sort
+    const statStartGapIdx = stationaryLen <= 32 ? 5 : 0;
+    for (let gi = statStartGapIdx; gi < BRAKE_SWEEP_SHELL_GAPS.length; gi += 1) {
+      const gap = BRAKE_SWEEP_SHELL_GAPS[gi]!;
+      if (gap >= stationaryLen) {
+        continue;
       }
-      statSortedByXScratch[k + 1] = keyIdx;
+      for (let i = gap; i < stationaryLen; i += 1) {
+        const keyIdx = statSortedByXScratch[i]!;
+        const keyX = statXScratch[keyIdx]!;
+        const keyId = statIdScratch[keyIdx]!;
+        let k = i - gap;
+        while (k >= 0) {
+          const prevIdx = statSortedByXScratch[k]!;
+          const prevX = statXScratch[prevIdx]!;
+          if (prevX > keyX || (prevX === keyX && statIdScratch[prevIdx]! > keyId)) {
+            statSortedByXScratch[k + gap] = prevIdx;
+            k -= gap;
+          } else {
+            break;
+          }
+        }
+        statSortedByXScratch[k + gap] = keyIdx;
+      }
     }
     for (let k = 0; k < stationaryLen; k += 1) {
       const sIdx = statSortedByXScratch[k]!;
@@ -18138,27 +18179,35 @@ function separateMovingAshers(
   // Sort moving indices front-to-back (descending y, tie-break ascending id) ONCE before Step 1
   // so Step 1 gap allocation agrees with Step 2 aWins priority (preventing trailer-steals-gap
   // ordering inversions in 52.5px doorways like T5 s=1750).
+  // [R54-C4-2] Zero-GC Ciura Shell sort for dense crowds (>32 movers), falling straight to gap=1
+  // insertion sort for small crowds; preserves exact strict total order (bit-identical permutation).
   if (stationaryLen > 0 && movingLen > 0) {
-
     for (let i = 0; i < movingLen; i += 1) {
       movingOrderScratch[i] = i;
     }
-    for (let oi = 1; oi < movingLen; oi += 1) {
-      const keyIdx = movingOrderScratch[oi]!;
-      const keyY = mYScratch[keyIdx]!;
-      const keyId = mIdScratch[keyIdx]!;
-      let k = oi - 1;
-      while (k >= 0) {
-        const prevIdx = movingOrderScratch[k]!;
-        const prevY = mYScratch[prevIdx]!;
-        if (prevY < keyY || (prevY === keyY && mIdScratch[prevIdx]! > keyId)) {
-          movingOrderScratch[k + 1] = prevIdx;
-          k -= 1;
-        } else {
-          break;
-        }
+    const movStartGapIdx = movingLen <= 32 ? 5 : 0;
+    for (let gi = movStartGapIdx; gi < BRAKE_SWEEP_SHELL_GAPS.length; gi += 1) {
+      const gap = BRAKE_SWEEP_SHELL_GAPS[gi]!;
+      if (gap >= movingLen) {
+        continue;
       }
-      movingOrderScratch[k + 1] = keyIdx;
+      for (let oi = gap; oi < movingLen; oi += 1) {
+        const keyIdx = movingOrderScratch[oi]!;
+        const keyY = mYScratch[keyIdx]!;
+        const keyId = mIdScratch[keyIdx]!;
+        let k = oi - gap;
+        while (k >= 0) {
+          const prevIdx = movingOrderScratch[k]!;
+          const prevY = mYScratch[prevIdx]!;
+          if (prevY < keyY || (prevY === keyY && mIdScratch[prevIdx]! > keyId)) {
+            movingOrderScratch[k + gap] = prevIdx;
+            k -= gap;
+          } else {
+            break;
+          }
+        }
+        movingOrderScratch[k + gap] = keyIdx;
+      }
     }
   }
 

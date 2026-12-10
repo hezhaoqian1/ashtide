@@ -5998,12 +5998,14 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       const expectedCappedInterval = 1 / (baseFr * 2.5);
       const reticle = s.sampleReticleChamberMetrics();
       expect(reticle.shotIntervalSec).toBeCloseTo(expectedCappedInterval, 5);
-      // computeEffectiveNetHeatPerSec must use capped 2.5x fire rate (not uncapped 2.75x)
+      // computeEffectiveNetHeatPerSec must use capped 2.5x fire rate (not uncapped 2.75x) AND active T20 P3 Law 3 heatPerShotMultiplier (1.18x)
       const netHeat = s.computeEffectiveNetHeatPerSec();
       const expectedShotRate = baseFr * 2.5;
       const missingTenPct = ((s.sim.maxHp - 1) / s.sim.maxHp) * 10;
       const expectedHeatPerShot =
-        s.sim.turret.spec.heatPerShot * (1 + missingTenPct * s.sim.cardMods.missingHpHeatPer10Pct);
+        s.sim.turret.spec.heatPerShot *
+        1.18 *
+        (1 + missingTenPct * s.sim.cardMods.missingHpHeatPer10Pct);
       const expectedNet = expectedShotRate * expectedHeatPerShot - s.sim.turret.spec.coolRate;
       const uncapped275Net = baseFr * 2.75 * expectedHeatPerShot - s.sim.turret.spec.coolRate;
       expect(netHeat).toBeCloseTo(expectedNet, 2);
@@ -6026,6 +6028,89 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       expect(s59.computeEffectiveNetHeatPerSec()).toBeCloseTo(baseNet59, 2);
       scene59.events.emit('shutdown');
       scene.events.emit('shutdown');
+    });
+
+    it('[Q10G · 2a587bf2 #3/#7c & @tide-qa 21:07] keeps #25 HUD net-heat in firing cool (0.85x), adds Boss law thermal mults, fixes #26 fallback 0.35 & preserves ice-cyan HUD bracket/淬冷 label', () => {
+      // 1. [2a587bf2 #3 P1] #25 slag-bleed while paused MUST NOT inject 1.85x venting cool into continuous-fire net heat
+      const scene25 = mountScene('?cards=expansion&turret=ridgebreaker');
+      const s25 = asInternals(scene25);
+      s25.sim.tide = 5;
+      s25.sim.phase = 'combat';
+      s25.sim.tideState.totalToSpawn = 999;
+      s25.sim.tideState.pendingSpawns = keepAliveSpawn();
+      expect(applyUpgradeCard(s25.sim, 'chassis-slag-bleed-cooler', ALL_IMPLEMENTED_UPGRADE_CARDS)).toBe(true);
+      s25.sim.turret.throttleTier = 1;
+      s25.sim.turret.heat = 50;
+      s25.sim.expansionMods!.slagBleedCeaseTicks = 15; // paused >= 0.15s (venting band active!)
+      s25.sim.expansionMods!.slagBleedActive = true;
+      const expectedFiringNet25 =
+        s25.sim.turret.spec.fireRate * s25.sim.turret.spec.heatPerShot -
+        s25.sim.turret.spec.coolRate * 0.85;
+      expect(s25.computeEffectiveNetHeatPerSec()).toBeGreaterThan(10); // +11.74/s, NEVER fake -8.77/s cooling!
+      expect(s25.computeEffectiveNetHeatPerSec()).toBeCloseTo(expectedFiringNet25, 2);
+
+      // 1b. Active Tidebringer Law 1 (thermal_suppression) & Law 3 (redline_brinkmanship) thermal mults in computeEffectiveNetHeatPerSec()
+      s25.sim.ashers = [
+        makeTestAsher({
+          id: 9931, kind: 'tidebringer-ashencrown', name: '终烬执潮者',
+          tidebringerId: 'tidebringer-ashencrown', isBoss: true, entranceComplete: true,
+          formIndex: 1, x: 270, y: 360, radius: 44, hp: 4500, maxHp: 5000,
+        }),
+      ];
+      const netLaw1 = s25.computeEffectiveNetHeatPerSec();
+      // Law 1 thermal_suppression slows passive cooling (0.72x) -> net heat strictly higher than without boss!
+      expect(netLaw1).toBeGreaterThan(expectedFiringNet25 + 2);
+      s25.sim.ashers[0]!.formIndex = 3;
+      const netLaw3 = s25.computeEffectiveNetHeatPerSec();
+      // Law 3 redline_brinkmanship boosts heatPerShot (1.18x) -> net heat strictly higher than without boss!
+      expect(netLaw3).toBeGreaterThan(expectedFiringNet25 + 4);
+      scene25.events.emit('shutdown');
+
+      // 2. [2a587bf2 #7c & @tide-qa 21:07] #26 cryo fallback 0.35 + ice-cyan bracket (never amber overwrite) + 淬冷 label
+      const scene26 = mountScene('?cards=expansion&turret=ashlance');
+      const s26 = asInternals(scene26);
+      s26.sim.tide = 6;
+      s26.sim.phase = 'combat';
+      s26.sim.tideState.totalToSpawn = 999;
+      s26.sim.tideState.pendingSpawns = keepAliveSpawn();
+      expect(applyUpgradeCard(s26.sim, 'chassis-cryo-inversion-core', ALL_IMPLEMENTED_UPGRADE_CARDS)).toBe(true);
+      // 2a. Stale fallback 0.3 -> 0.35 check
+      s26.sim.turret.heat = 33;
+      const savedMaxRatio = s26.sim.turret.redlineMaxRatio;
+      s26.sim.turret.redlineMaxRatio = Number.NaN;
+      expect((s26 as unknown as { isTurretInCryoInversionBand: () => boolean }).isTurretInCryoInversionBand()).toBe(true);
+      s26.sim.turret.redlineMaxRatio = savedMaxRatio;
+
+      // 2b. Live HUD at heat=28% inside [10%, 35%]: ice-cyan bracket (ZERO amber overwrite on heatBarY=939) & 淬冷 +45% in #7dd3fc!
+      s26.sim.turret.heat = 28;
+      s26.sim.turret.inRedlineZone = true;
+      s26.sim.turret.overheated = false;
+      s26.hudGfx.clear();
+      (s26 as unknown as { renderHud: () => void }).renderHud();
+      const redlineBadge = (s26 as unknown as { redlineBadgeLabel: { text: string; style: { color: string }; visible: boolean } }).redlineBadgeLabel;
+      expect(redlineBadge.visible).toBe(true);
+      expect(redlineBadge.text).toContain('淬冷');
+      expect(redlineBadge.text).not.toContain('红线');
+      expect(redlineBadge.style.color.toLowerCase()).toBe('#7dd3fc');
+      // Inspect the LAST fillRects drawn around the [10%, 35%] bracket (y = 937, h = 9): MUST be ice-cyan, NOT amber!
+      const bracketRects = s26.hudGfx.rects.filter(
+        (r) => Math.abs(r.y - 937) < 0.1 && Math.abs(r.h - 9) < 0.1 && r.w <= 2,
+      );
+      expect(bracketRects.length).toBeGreaterThanOrEqual(2);
+      const lastTwoBrackets = bracketRects.slice(-2);
+      for (const br of lastTwoBrackets) {
+        expect([0x9be6ff, 0x7dd3fc, 0x5ec6f2]).toContain(br.color);
+      }
+      // 2c. [Q10G R2] At critical >= 90% heat (inRedlineZone === false), #26 MUST preserve critical danger color on '临界' (NOT calm ice-cyan #7dd3fc!)
+      s26.sim.turret.heat = 95;
+      s26.sim.turret.inRedlineZone = false;
+      s26.sim.turret.overheated = false;
+      s26.hudGfx.clear();
+      (s26 as unknown as { renderHud: () => void }).renderHud();
+      expect(redlineBadge.visible).toBe(true);
+      expect(redlineBadge.text).toBe('临界');
+      expect(redlineBadge.style.color.toLowerCase()).not.toBe('#7dd3fc');
+      scene26.events.emit('shutdown');
     });
   });
 });

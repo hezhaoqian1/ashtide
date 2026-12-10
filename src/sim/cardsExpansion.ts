@@ -2907,7 +2907,7 @@ export function shouldTriggerOverheatExpansion(
  * redlineHeatMultiplier = 0.88, 0x-tuning bot parity, and full cooling-fins value below Redline.
  * Pure baseline runs return 1.
  */
-export function computeExpansionPassiveCoolMult(state: SimState): number {
+export function computeExpansionPassiveCoolMult(state: SimState, forContinuousFire = false): number {
   const em = state.expansionMods;
   if (em === undefined || state.turret.overheated) {
     return 1;
@@ -2918,7 +2918,7 @@ export function computeExpansionPassiveCoolMult(state: SimState): number {
       1,
       Math.trunc(em.slagBleedDelayTicks ?? Math.round(SLAG_BLEED_CFG.ceaseFireDelaySec * TICK_RATE)),
     );
-    if ((em.slagBleedCeaseTicks ?? 0) < delayTicks) {
+    if (forContinuousFire || (em.slagBleedCeaseTicks ?? 0) < delayTicks) {
       slagBleedMult = clamp(
         sanitizeFinite(em.slagBleedFiringCoolMult ?? SLAG_BLEED_CFG.firingCoolMultiplier, SLAG_BLEED_CFG.firingCoolMultiplier, 0, 10),
         0,
@@ -3938,7 +3938,12 @@ export function applyExpansionConditionalDamageSoftCap(
     return rawDamage;
   }
 
-  const specDmg = getUninflatedTurretBaseDamage(state);
+  const specDmg = sanitizeFinite(
+    state.turret.spec.damage,
+    DEFAULT_TURRET_SPEC.damage,
+    0,
+    1_000_000_000,
+  );
   const tuningMult = 1 + sanitizeFinite(state.cardMods.tuningDamageBonus, 0, 0, 100);
   const safeBladeMult = sanitizeFinite(bladeReturnMult, 1, 0.1, 10);
   const critMult = isCrit ? Math.max(1, sanitizeFinite(effectiveCritMult, 1, 1, 100)) : 1;
@@ -3957,8 +3962,8 @@ export function applyExpansionConditionalDamageSoftCap(
       EXPANSION_COND_MULT_SOFT_START + headroom * (excess / (excess + headroom));
     outDmg = (cappedCondMult * refUnit) / ruptureMult;
   }
-  // Combined return-blade + guaranteed-crit anti-nuke guardrail (6.5x -> <= 8.0x of specDmg*tuningMult)
-  if (hasExpansionBoost && safeBladeMult > 1 && critMult > 1) {
+  // Universal crit-inclusive anti-nuke guardrail (6.5x -> <= 8.0x of specDmg*tuningMult across all turrets)
+  if (hasExpansionBoost && critMult > 1) {
     const baseUnit = specDmg * tuningMult;
     if (baseUnit > 0) {
       const totalMult = (outDmg * ruptureMult) / baseUnit;
@@ -5674,8 +5679,14 @@ export function onMainHitAsherExpansion(
       if (em.hasResonanceCrater === true) handleResonanceCraterHit(state, asher, sourceProjectile, impactX, impactY, volleyId, events, callbacks);
       if (em.hasCapacitorStrike === true) handleCapacitorStrikeHit(state, asher, sourceProjectile, impactX, impactY, volleyId, piercedBeforeHit, events, callbacks);
     }
-    // #39 集束裂渣子雷: non-ricochet main-gun crit spawns delayed cinderlet mines (cooldown 0.40s; breach_scatter applies distance falloff)
-    if (em.hasClusterCinderlets === true && isCrit === true && state.phase === 'combat' && (em.cinderletCooldownTicks ?? 0) <= 0) {
+    // #39 集束裂渣子雷: non-ricochet main-gun crit spawns delayed cinderlet mines (cooldown 0.40s; breach_scatter applies distance falloff; skipped on 0-damage Boss phase-gate invuln hits)
+    if (
+      em.hasClusterCinderlets === true &&
+      isCrit === true &&
+      state.phase === 'combat' &&
+      (em.cinderletCooldownTicks ?? 0) <= 0 &&
+      (clampedAppliedDamage === undefined || clampedAppliedDamage > 0)
+    ) {
       const cinderletFalloff =
         sourceProjectile !== undefined &&
         (sourceProjectile.delivery ?? state.turret.spec.delivery) === 'breach_scatter'
