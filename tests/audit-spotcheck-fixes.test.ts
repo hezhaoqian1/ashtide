@@ -83,6 +83,16 @@ interface RecordedFillPoly {
   readonly alpha: number;
 }
 
+interface RecordedRect {
+  readonly order: number;
+  readonly x: number;
+  readonly y: number;
+  readonly w: number;
+  readonly h: number;
+  readonly color: number;
+  readonly alpha: number;
+}
+
 class SpotCheckGraphics {
   public fillColor = 0xffffff;
   public fillAlpha = 1;
@@ -91,6 +101,7 @@ class SpotCheckGraphics {
   public lineAlpha = 1;
   public opSeq = 0;
   public triangles: RecordedTri[] = [];
+  public rects: RecordedRect[] = [];
   public strokeSegments: RecordedStrokeSegment[] = [];
   public fillPolys: RecordedFillPoly[] = [];
   public strokePathCalls = 0;
@@ -102,6 +113,7 @@ class SpotCheckGraphics {
   public clear(): this {
     this.opSeq = 0;
     this.triangles.length = 0;
+    this.rects.length = 0;
     this.strokeSegments.length = 0;
     this.fillPolys.length = 0;
     this.strokePathCalls = 0;
@@ -122,7 +134,18 @@ class SpotCheckGraphics {
     this.lineAlpha = alpha;
     return this;
   }
-  public fillRect(): this { return this; }
+  public fillRect(x = 0, y = 0, w = 0, h = 0): this {
+    this.rects.push({
+      order: this.opSeq++,
+      x,
+      y,
+      w,
+      h,
+      color: this.fillColor,
+      alpha: this.fillAlpha,
+    });
+    return this;
+  }
   public strokeRect(): this { return this; }
   public fillCircle(): this { return this; }
   public strokeCircle(): this { return this; }
@@ -442,7 +465,11 @@ interface SceneProbe {
   };
   input: { emit(ev: string, ...args: unknown[]): void };
   events: { emit(ev: string, ...args: unknown[]): void };
+  hudGfx: SpotCheckGraphics;
   drawBossDeathExplosions(fx: SpotCheckGraphics, flashVisible: boolean): void;
+  drawTurret(g: SpotCheckGraphics, fx: SpotCheckGraphics, renderAngle: number, renderRecoil: number): void;
+  renderHud(): void;
+  getActiveBossHeatFlareAdd(): number;
   drawAsher(
     g: SpotCheckGraphics,
     asher: Asher,
@@ -1212,6 +1239,202 @@ describe('Spot-Check Recent Stack Audit Fixes (#3, #4, #5, #6)', () => {
           `${ironCase.label} on Tide 15 must resolve to ironspine_horn`,
         ).toBe('ironspine_horn');
       }
+
+      s.events.emit('shutdown');
+    });
+
+    it('[Post-Merge P2-1] honors incomingSpec.id and activeBoss.kind when tidebringerId is omitted and name is custom', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      const hornSpy = vi.spyOn(s.soundEngine, 'playBossWarningHorn').mockReturnValue(true);
+
+      // 1. pendingSpawns incomingSpec.id = 'tidebringer-breachfang' on non-canonical Tide 5 with custom name
+      s.bossPresentation.reset();
+      s.sim.phase = 'combat';
+      s.sim.tide = 5;
+      s.sim.ashers = [];
+      s.sim.tideState.tideTick = 100;
+      s.sim.tideState.bossWarningEmitted = false;
+      s.sim.tideState.pendingSpawns = [
+        {
+          spawnAtTick: 160,
+          laneX: 270,
+          spec: {
+            id: 'tidebringer-breachfang',
+            name: '自定义裂牙巨兽',
+            archetype: 'warden',
+            maxHp: 3000,
+            maxShield: 0,
+            armor: 20,
+            speed: 24,
+            radius: 44,
+            contactDamage: 30,
+            reward: 200,
+            isBoss: true,
+          },
+        },
+      ];
+      s.updateVisualEffects(16, 16, 0);
+      expect(hornSpy).toHaveBeenCalledTimes(1);
+      expect(hornSpy.mock.calls[0]![0]).toBe('tidebringer-breachfang');
+      expect(resolveBossAudioProfile(hornSpy.mock.calls[0]![0])).toBe('abyss_drone');
+
+      // 2. activeBoss walk-in branch: activeBoss.kind = 'tidebringer-veilcaster' on Tide 5 without tidebringerId
+      hornSpy.mockClear();
+      s.bossPresentation.reset();
+      s.sim.phase = 'combat';
+      s.sim.tide = 5;
+      s.sim.tideState.tideTick = 200;
+      s.sim.tideState.bossWarningEmitted = false;
+      s.sim.tideState.pendingSpawns = [];
+      s.sim.ashers = [
+        makeBreachfangBoss({
+          kind: 'tidebringer-veilcaster',
+          name: '自定义帷幕巨兽',
+          tidebringerId: undefined,
+          entranceComplete: false,
+          y: 120,
+        }),
+      ];
+      s.updateVisualEffects(16, 16, 0);
+      expect(hornSpy).toHaveBeenCalledTimes(1);
+      expect(hornSpy.mock.calls[0]![0]).toBe('tidebringer-veilcaster');
+      expect(resolveBossAudioProfile(hornSpy.mock.calls[0]![0])).toBe('molten_siren');
+
+      s.events.emit('shutdown');
+    });
+  });
+
+  describe('[Post-Merge Audit Follow-Up P1-1 & P1-2]', () => {
+    it('[P1-1] combat/HUD/drag-off dropped touches clean activePointerIds without ghosting releaseDroppedTouchPointer or clobbering multi-touch pillPointerCaptured', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      s.sim.phase = 'combat';
+
+      // Scenario A: Touch down on FLASH_PILL (509, 933), drag off > 28px while down, then browser drops pointerup
+      s.input.emit('pointerdown', makePointer(41, 509, 933, true, true, 801));
+      expect(s.activePointerIds.has(41)).toBe(true);
+      s.input.emit('pointermove', makePointer(41, 430, 860, true, true, 801));
+      expect(s.touchA11yPillDownPointerId).toBeNull();
+      s.input.emit('pointermove', makePointer(41, 430, 860, true, false, 801));
+      expect(s.activePointerIds.has(41), 'drag-off dropped touch must be removed from activePointerIds').toBe(false);
+      expect(s.touchIdentifierToPointerId.has(801), 'drag-off dropped touch must clear touchId mapping').toBe(false);
+      expect(s.pillPointerCaptured).toBe(false);
+
+      // Opening Armory afterward and dropping pointerup must STILL clear suppressLeftFireUntilRelease cleanly
+      s.openArmory(0);
+      s.input.emit('pointerdown', makePointer(42, 270, 420, true, true, 802));
+      expect(s.suppressLeftFireUntilRelease).toBe(true);
+      s.input.emit('pointermove', makePointer(42, 270, 420, true, false, 802));
+      expect(s.suppressLeftFireUntilRelease, 'no ghost activePointerIds should block Armory dropped-touch recovery').toBe(false);
+      s.closeArmoryResumeRun(false);
+
+      // Scenario B: Multi-touch — Finger #1 holds Top HUD (200, 30), Finger #2 drags off FLASH_PILL and drops pointerup
+      s.input.emit('pointerdown', makePointer(43, 200, 30, true, true, 803));
+      s.input.emit('pointerdown', makePointer(44, 509, 933, true, true, 804));
+      s.input.emit('pointermove', makePointer(44, 430, 860, true, true, 804));
+      s.input.emit('pointermove', makePointer(44, 430, 860, true, false, 804));
+      expect(s.activePointerIds.has(44)).toBe(false);
+      expect(s.activePointerIds.has(43)).toBe(true);
+      expect(
+        s.pillPointerCaptured,
+        'Finger #2 drag-off dropped touch must NOT clobber pillPointerCaptured while Finger #1 holds Top HUD',
+      ).toBe(true);
+      s.input.emit('pointermove', makePointer(43, 200, 30, true, false, 803));
+      expect(s.activePointerIds.has(43)).toBe(false);
+      expect(s.pillPointerCaptured).toBe(false);
+
+      s.events.emit('shutdown');
+    });
+
+    it('[P1-2] renderHud and drawTurret heat_flare previews share #22 Redline Governor 0.90 default, maxHeat<=0/NaN guards, and safe getActiveBossHeatFlareAdd lookup', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      const hudSpy = new SpotCheckGraphics();
+      s.hudGfx = hudSpy;
+      const bfP2 = makeBreachfangBoss({ x: 270, y: 380 });
+      s.sim.phase = 'combat';
+      s.sim.ashers = [bfP2];
+      s.sim.turret.overheated = false;
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: false, flashIntensity: 0 };
+
+      // (a) #22 Redline Governor with undefined / NaN forced ratio defaults to 0.90 -> 76 + 16 = 92% draws coral cap marker in renderHud
+      s.sim.turret.spec = { ...s.sim.turret.spec, maxHeat: 100 };
+      s.sim.turret.heat = 76;
+      for (const ratioVal of [undefined, Number.NaN]) {
+        const em = getOrCreateExpansionMods(s.sim);
+        em.hasRedlineGovernor = true;
+        (em as { redlineGovForcedOverheatRatio?: number }).redlineGovForcedOverheatRatio = ratioVal;
+
+        s.hudGfx.clear();
+        s.renderHud();
+        const capRects = s.hudGfx.rects.filter(
+          (r) => r.color === 0xf4685e && Math.abs(r.w - 2.4) < 0.01,
+        );
+        expect(
+          capRects.length,
+          `renderHud with redlineGovForcedOverheatRatio=${String(ratioVal)} must draw coral overheat cap marker at 92%`,
+        ).toBeGreaterThanOrEqual(1);
+      }
+
+      // (b) maxHeat <= 0 or heat = NaN must draw 0 amber heat_flare surge & 0 coral cap in BOTH renderHud and drawTurret
+      const emReset = getOrCreateExpansionMods(s.sim);
+      emReset.hasRedlineGovernor = false;
+      for (const bad of [
+        { maxHeat: 0, heat: 0 },
+        { maxHeat: -10, heat: 0 },
+        { maxHeat: 100, heat: Number.NaN },
+      ]) {
+        s.sim.turret.spec = { ...s.sim.turret.spec, maxHeat: bad.maxHeat };
+        s.sim.turret.heat = bad.heat;
+
+        s.hudGfx.clear();
+        s.renderHud();
+        const hudSurge = s.hudGfx.rects.filter(
+          (r) => r.y >= 934 && r.y <= 944 && (r.color === 0xf59e0b || r.color === 0xf4685e),
+        );
+        expect(hudSurge.length, `renderHud bad=(${bad.maxHeat},${bad.heat}) must draw 0 surge/cap`).toBe(0);
+
+        const gT = new SpotCheckGraphics();
+        const fxT = new SpotCheckGraphics();
+        s.drawTurret(gT, fxT, -Math.PI / 2, 0);
+        const turretSurge = gT.triangles.filter((t) => t.color === 0xf59e0b || t.color === 0xf4685e);
+        expect(turretSurge.length, `drawTurret bad=(${bad.maxHeat},${bad.heat}) must draw 0 surge/cap`).toBe(0);
+      }
+
+      // (c) maxHeat = NaN falls back to 100 so heat=88 + flare=16 -> 104% draws amber surge + coral cap in BOTH renderHud and drawTurret
+      s.sim.turret.spec = { ...s.sim.turret.spec, maxHeat: Number.NaN };
+      s.sim.turret.heat = 88;
+      s.hudGfx.clear();
+      s.renderHud();
+      expect(
+        s.hudGfx.rects.some((r) => r.y >= 934 && r.y <= 944 && r.color === 0xf59e0b),
+        'renderHud maxHeat=NaN fallback surge',
+      ).toBe(true);
+      expect(
+        s.hudGfx.rects.some(
+          (r) => r.y >= 934 && r.y <= 944 && r.color === 0xf4685e && Math.abs(r.w - 2.4) < 0.01,
+        ),
+        'renderHud maxHeat=NaN fallback cap',
+      ).toBe(true);
+
+      const gNan = new SpotCheckGraphics();
+      const fxNan = new SpotCheckGraphics();
+      s.drawTurret(gNan, fxNan, -Math.PI / 2, 0);
+      expect(gNan.triangles.some((t) => t.color === 0xf59e0b), 'drawTurret maxHeat=NaN fallback surge').toBe(true);
+      expect(gNan.triangles.some((t) => t.color === 0xf4685e), 'drawTurret maxHeat=NaN fallback cap').toBe(true);
+
+      // (d) getActiveBossHeatFlareAdd guards inherited prototype key & NaN formIndex cleanly
+      s.sim.ashers = [
+        makeBreachfangBoss({
+          tidebringerId: 'toString' as unknown as Asher['tidebringerId'],
+          formIndex: Number.NaN,
+        }),
+      ];
+      expect(s.getActiveBossHeatFlareAdd()).toBe(18);
 
       s.events.emit('shutdown');
     });

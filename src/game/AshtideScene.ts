@@ -7436,14 +7436,42 @@ export class AshtideScene extends Phaser.Scene {
         this.touchTracker.isUiPointerCaptured(pointerId) ||
         this.touchTracker.isPointerSuppressed(pointerId)
       ) {
-        if (!this.touchTracker.isAimPointerActive() && !isDown) {
+        if (wasTouch && !isDown) {
+          releaseDroppedTouchPointer(pointer, pointerId, nowMs);
+        } else if (
+          !isDown &&
+          this.activePointerIds.size === 0 &&
+          !this.touchTracker.isAimPointerActive() &&
+          !this.touchTracker.hasActiveTouchPointer()
+        ) {
           this.pillPointerCaptured = false;
         }
         return;
       }
 
-      if (!this.touchTracker.isAimPointerActive() && !isDown) {
-        this.pillPointerCaptured = false;
+      if (wasTouch && !isDown) {
+        releaseDroppedTouchPointer(pointer, pointerId, nowMs);
+      } else if (!wasTouch && !isDown && !pointer.leftButtonDown() && !pointer.rightButtonDown()) {
+        const wasKnownActive = this.activePointerIds.delete(pointerId);
+        if (wasKnownActive) {
+          const domPid = (pointer.event as { readonly pointerId?: number } | undefined)?.pointerId;
+          if (typeof domPid === 'number' && Number.isFinite(domPid)) {
+            this.acceptedNonTouchDomPointerIds.delete(domPid);
+            if (this.fallbackMouseDomPointerId === domPid) {
+              this.fallbackMouseDomPointerId = null;
+            }
+          } else {
+            this.pendingCanvasDomPointerId = null;
+            this.fallbackMouseDomPointerId = null;
+          }
+        }
+        if (
+          this.activePointerIds.size === 0 &&
+          !this.touchTracker.isAimPointerActive() &&
+          !this.touchTracker.hasActiveTouchPointer()
+        ) {
+          this.pillPointerCaptured = false;
+        }
       }
 
       if (
@@ -9964,8 +9992,15 @@ export class AshtideScene extends Phaser.Scene {
         (a.telegraphTicksLeft ?? 0) > 0
       ) {
         const def =
-          a.tidebringerId !== undefined ? TIDEBRINGER_BY_ID[a.tidebringerId] : undefined;
-        const phaseDef = def?.phases[Math.max(0, (a.formIndex ?? 1) - 1)];
+          a.tidebringerId !== undefined &&
+          Object.prototype.hasOwnProperty.call(TIDEBRINGER_BY_ID, a.tidebringerId)
+            ? TIDEBRINGER_BY_ID[a.tidebringerId]
+            : undefined;
+        const safeFormIndex =
+          typeof a.formIndex === 'number' && Number.isFinite(a.formIndex)
+            ? Math.floor(a.formIndex)
+            : 1;
+        const phaseDef = def?.phases[Math.max(0, safeFormIndex - 1)];
         const pressure = phaseDef?.pressure;
         if (pressure && pressure.kind === 'heat_flare' && Number.isFinite(pressure.turretHeatAdd)) {
           return Math.max(0, pressure.turretHeatAdd);
@@ -16168,10 +16203,14 @@ export class AshtideScene extends Phaser.Scene {
             typeof incomingSpec.tidebringerId === 'string'
               ? incomingSpec.tidebringerId.trim()
               : '';
+          const specId =
+            typeof incomingSpec.id === 'string' ? incomingSpec.id.trim() : '';
           const rawName =
             typeof incomingSpec.name === 'string' ? incomingSpec.name.trim() : '';
           if (isExplicitBossAudioHint(tbId)) {
             bossHornHint = tbId;
+          } else if (isExplicitBossAudioHint(specId)) {
+            bossHornHint = specId;
           } else if (isExplicitBossAudioHint(rawName)) {
             bossHornHint = rawName;
           }
@@ -16180,10 +16219,14 @@ export class AshtideScene extends Phaser.Scene {
             typeof activeBoss.tidebringerId === 'string'
               ? activeBoss.tidebringerId.trim()
               : '';
+          const bossKind =
+            typeof activeBoss.kind === 'string' ? activeBoss.kind.trim() : '';
           const rawName =
             typeof activeBoss.name === 'string' ? activeBoss.name.trim() : '';
           if (isExplicitBossAudioHint(tbId)) {
             bossHornHint = tbId;
+          } else if (isExplicitBossAudioHint(bossKind)) {
+            bossHornHint = bossKind;
           } else if (isExplicitBossAudioHint(rawName)) {
             bossHornHint = rawName;
           }
@@ -23387,10 +23430,21 @@ export class AshtideScene extends Phaser.Scene {
     // Boss heat_flare projected heat surge preview on turret arc ([R11-6], WCAG monotonic, 0 strokePath on WebGL)
     if (!turret.overheated && this.sim.phase === 'combat') {
       const flareHeatAdd = this.getActiveBossHeatFlareAdd();
-      const maxHeat = Math.max(1, turret.spec.maxHeat);
-      if (flareHeatAdd > 0 && heatRatio < 0.999) {
-        const projRatio = clamp((turret.heat + flareHeatAdd) / maxHeat, heatRatio, 1);
-        if (projRatio > heatRatio + 0.005) {
+      const maxHeat = Number.isFinite(turret.spec.maxHeat) ? turret.spec.maxHeat : 100;
+      const safeHeatRatio = Number.isFinite(heatRatio) ? clamp(heatRatio, 0, 1) : 0;
+      if (
+        maxHeat > 0 &&
+        Number.isFinite(turret.heat) &&
+        flareHeatAdd > 0 &&
+        safeHeatRatio < 0.999
+      ) {
+        const startRatio = Math.max(safeHeatRatio, clamp(Math.max(0, turret.heat) / maxHeat, 0, 1));
+        const projRatio = clamp(
+          (Math.max(0, turret.heat) + flareHeatAdd) / maxHeat,
+          startRatio,
+          1,
+        );
+        if (projRatio > startRatio + 0.005) {
           const surgePulse = flashVisible
             ? 0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS)
             : 0;
@@ -23398,7 +23452,7 @@ export class AshtideScene extends Phaser.Scene {
             ? lerpColor(0xf59e0b, 0xfbbf24, turretFlashScale)
             : 0xf59e0b;
           const surgeAlpha = 0.86 + 0.12 * turretFlashScale * (0.4 + 0.6 * surgePulse);
-          const surgeA0 = arcStart + arcSpan * heatRatio;
+          const surgeA0 = arcStart + arcSpan * startRatio;
           const surgeA1 = arcStart + arcSpan * projRatio;
           if (turretFastPath) {
             drawPolyArcFast(g, turret.x, turret.y, arcRadius, surgeA0, surgeA1, 8, 5.0, surgeColor, surgeAlpha);
@@ -24429,10 +24483,26 @@ export class AshtideScene extends Phaser.Scene {
     // Boss heat_flare projected surge preview on bottom heat bar ([R11-6], WCAG >= 3.9:1, 6-level monotonic)
     if (!this.sim.turret.overheated && this.sim.phase === 'combat') {
       const flareHeatAdd = this.getActiveBossHeatFlareAdd();
-      const maxHeat = Math.max(1, this.sim.turret.spec.maxHeat);
-      if (flareHeatAdd > 0 && heatRatio < 0.999) {
-        const projRatio = clamp((this.sim.turret.heat + flareHeatAdd) / maxHeat, heatRatio, 1);
-        if (projRatio > heatRatio + 0.005) {
+      const maxHeat = Number.isFinite(this.sim.turret.spec.maxHeat)
+        ? this.sim.turret.spec.maxHeat
+        : 100;
+      const safeHeatRatio = Number.isFinite(heatRatio) ? clamp(heatRatio, 0, 1) : 0;
+      if (
+        maxHeat > 0 &&
+        Number.isFinite(this.sim.turret.heat) &&
+        flareHeatAdd > 0 &&
+        safeHeatRatio < 0.999
+      ) {
+        const startRatio = Math.max(
+          safeHeatRatio,
+          clamp(Math.max(0, this.sim.turret.heat) / maxHeat, 0, 1),
+        );
+        const projRatio = clamp(
+          (Math.max(0, this.sim.turret.heat) + flareHeatAdd) / maxHeat,
+          startRatio,
+          1,
+        );
+        if (projRatio > startRatio + 0.005) {
           const hudFlashVis =
             this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
           const hudFi = hudFlashVis ? clamp(this.accessibility.flashIntensity, 0, 1) : 0;
@@ -24441,14 +24511,16 @@ export class AshtideScene extends Phaser.Scene {
             : 0;
           const surgeColor = hudFlashVis ? lerpColor(0xf59e0b, 0xfbbf24, hudFi) : 0xf59e0b;
           const surgeAlpha = 0.86 + 0.12 * hudFi * (0.4 + 0.6 * surgePulse);
-          const surgeX = heatBarX + heatBarW * heatRatio;
-          const surgeW = Math.max(2, heatBarW * (projRatio - heatRatio));
+          const surgeX = heatBarX + heatBarW * startRatio;
+          const surgeW = Math.max(2, heatBarW * (projRatio - startRatio));
           g.fillStyle(surgeColor, surgeAlpha);
           g.fillRect(surgeX, heatBarY, surgeW, heatBarH);
           const emGov = this.sim.expansionMods;
           const hudOverheatCap =
-            emGov?.hasRedlineGovernor === true && Number.isFinite(emGov.redlineGovForcedOverheatRatio)
-              ? clamp(emGov.redlineGovForcedOverheatRatio, 0.1, 1)
+            emGov?.hasRedlineGovernor === true
+              ? Number.isFinite(emGov.redlineGovForcedOverheatRatio)
+                ? clamp(emGov.redlineGovForcedOverheatRatio, 0.1, 1)
+                : 0.9
               : 1;
           if (projRatio >= hudOverheatCap - 1e-4) {
             const capX = heatBarX + heatBarW * Math.min(projRatio, hudOverheatCap);
