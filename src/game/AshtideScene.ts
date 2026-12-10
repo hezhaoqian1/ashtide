@@ -31441,7 +31441,7 @@ export class AshtideScene extends Phaser.Scene {
               : 0xd99226;
           if (hexerChargeLod > 0.01) {
             const chargePulse =
-              asherFlashIntensity > 0
+              asherFlashIntensity > 0 && !this.isReducedMotionActive()
                 ? 0.5 +
                   0.5 *
                     Math.sin(
@@ -31851,6 +31851,7 @@ export class AshtideScene extends Phaser.Scene {
           asherFlashIntensity,
           this.visualTimeMs,
           affixClip,
+          this.isReducedMotionActive(),
         );
       }
 
@@ -35155,6 +35156,7 @@ export class AshtideScene extends Phaser.Scene {
         asherFlashIntensity,
         this.visualTimeMs,
         affixClip,
+        this.isReducedMotionActive(),
       );
     }
 
