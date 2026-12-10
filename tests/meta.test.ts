@@ -14703,6 +14703,672 @@ describe('Wave4-Meta-Fix: masked future_version_conflict recovery on syncFromSto
   });
 });
 
+describe('Wave6-Meta-Fix: external future-version conflict exposure, unwedging masked clears & mid-session readError settlement recalc', () => {
+  const makeFutureRaw = (version: number, ash: number): string => {
+    const payload = {
+      ...migrateAndSanitizeMetaSave({ ash, totalAshEarned: ash }),
+      schemaVersion: version,
+    };
+    return JSON.stringify({
+      v: version,
+      checksum: computeMetaChecksum(payload),
+      payload,
+    });
+  };
+
+  it('(a) hasExternalFutureVersionConflict() stays true even while lastSaveResult.error is masked by SecurityError, and is false in readOnly mode or after v3 clears', () => {
+    const v3Raw = makeFutureRaw(3, 600);
+    const backing = createMemoryStorage();
+    saveMetaSave(backing, migrateAndSanitizeMetaSave({ ash: 400, totalAshEarned: 400 }));
+
+    let throwReadError = false;
+    const storage: StorageLike = {
+      getItem: (key) => {
+        if (throwReadError) {
+          throw new DOMException('Blocked', 'SecurityError');
+        }
+        return backing.getItem(key);
+      },
+      setItem: (key, value) => backing.setItem(key, value),
+      removeItem: (key) => backing.removeItem(key),
+    };
+
+    const store = new MetaProgressionStore(storage);
+    const roStore = new MetaProgressionStore(storage, { readOnly: true });
+    expect(store.hasExternalFutureVersionConflict()).toBe(false);
+    expect(roStore.hasExternalFutureVersionConflict()).toBe(false);
+
+    // Tab B writes v3Raw -> writable store enters external future-version conflict; readOnly stays false
+    backing.setItem(META_SAVE_KEY, v3Raw);
+    backing.setItem(META_SAVE_BACKUP_KEY, v3Raw);
+    expect(store.syncFromStorage()).toBe(false);
+    expect(roStore.syncFromStorage()).toBe(false);
+    expect(store.hasExternalFutureVersionConflict()).toBe(true);
+    expect(store.getLastSaveResult().error).toContain('future_version_conflict');
+    expect(roStore.hasExternalFutureVersionConflict()).toBe(false);
+    expect(roStore.getLastSaveResult()).toEqual({ ok: true });
+
+    // Transient SecurityError on getItem masks lastSaveResult.error, but conflict flag MUST stay true
+    throwReadError = true;
+    const purchaseRes = store.purchaseBonus('hull_reinforce');
+    expect(purchaseRes.ok).toBe(true);
+    expect(store.getLastSaveResult()).toEqual({
+      ok: false,
+      error: 'SecurityError: Blocked',
+      primarySaved: false,
+      backupSaved: false,
+    });
+    expect(store.hasExternalFutureVersionConflict()).toBe(true);
+
+    // Lift SecurityError and clear v3Raw back to valid v2 -> conflict flag clears to false
+    throwReadError = false;
+    saveMetaSave(
+      backing,
+      migrateAndSanitizeMetaSave({
+        ash: 385,
+        totalAshEarned: 400,
+        bonusLevels: {
+          hull_reinforce: 1,
+          barrel_calibration: 0,
+          cooling_manifold: 0,
+          ash_salvage: 0,
+        },
+      }),
+    );
+    expect(store.syncFromStorage()).toBe(false);
+    expect(store.hasExternalFutureVersionConflict()).toBe(false);
+    expect(store.getLastSaveResult().ok).toBe(true);
+    expect(roStore.syncFromStorage()).toBe(true);
+    expect(roStore.hasExternalFutureVersionConflict()).toBe(false);
+  });
+
+  it('(b) unwedges masked SecurityError when external v3 switches to primary-only valid v2 (empty .bak), and clears cleanly on empty & corrupted transitions', () => {
+    const v3Raw = makeFutureRaw(3, 600);
+
+    // 1. Primary-only valid v2 with hull_reinforce: 1 (empty .bak so rawPrimary !== rawBackup)
+    {
+      const backing = createMemoryStorage();
+      saveMetaSave(backing, migrateAndSanitizeMetaSave({ ash: 400, totalAshEarned: 400 }));
+
+      let throwReadError = false;
+      let writesAfterV3 = 0;
+      let trackingWrites = false;
+      const storage: StorageLike = {
+        getItem: (key) => {
+          if (throwReadError) {
+            throw new DOMException('Blocked', 'SecurityError');
+          }
+          return backing.getItem(key);
+        },
+        setItem: (key, value) => {
+          if (trackingWrites) {
+            writesAfterV3 += 1;
+          }
+          backing.setItem(key, value);
+        },
+        removeItem: (key) => backing.removeItem(key),
+      };
+
+      const store = new MetaProgressionStore(storage);
+      backing.setItem(META_SAVE_KEY, v3Raw);
+      backing.setItem(META_SAVE_BACKUP_KEY, v3Raw);
+      trackingWrites = true;
+      expect(store.syncFromStorage()).toBe(false);
+      expect(store.getLastSaveResult().error).toContain('future_version_conflict');
+
+      // Mask lastSaveResult.error to SecurityError via purchaseBonus('hull_reinforce')
+      throwReadError = true;
+      expect(store.purchaseBonus('hull_reinforce').ok).toBe(true);
+      expect(store.getLastSaveResult()).toEqual({
+        ok: false,
+        error: 'SecurityError: Blocked',
+        primarySaved: false,
+        backupSaved: false,
+      });
+
+      // Lift SecurityError; write valid v2 with hull_reinforce: 1 to META_SAVE_KEY ONLY (empty .bak)
+      throwReadError = false;
+      const v2PrimaryOnly = JSON.stringify(
+        createMetaSaveEnvelope(
+          migrateAndSanitizeMetaSave({
+            ash: 385,
+            totalAshEarned: 400,
+            bonusLevels: {
+              hull_reinforce: 1,
+              barrel_calibration: 0,
+              cooling_manifold: 0,
+              ash_salvage: 0,
+            },
+          }),
+        ),
+      );
+      backing.setItem(META_SAVE_KEY, v2PrimaryOnly);
+      backing.removeItem(META_SAVE_BACKUP_KEY);
+
+      const observedOk: boolean[] = [];
+      store.subscribe(() => {
+        observedOk.push(store.getLastSaveResult().ok);
+      });
+      const revBefore = store.getRevision();
+
+      expect(store.syncFromStorage()).toBe(false);
+      expect(store.getLastSaveResult()).toEqual({ ok: true });
+      expect(store.hasExternalFutureVersionConflict()).toBe(false);
+      expect(store.getRevision()).toBe(revBefore + 1);
+      expect(observedOk).toEqual([true]);
+      expect(writesAfterV3).toBe(0);
+    }
+
+    // 2. case 'empty' and case 'corrupted' with pendingMutations.length === 0 clear cleanly with 0 writes
+    for (const mode of ['empty', 'corrupted'] as const) {
+      const backing = createMemoryStorage();
+      saveMetaSave(backing, migrateAndSanitizeMetaSave({ ash: 400, totalAshEarned: 400 }));
+
+      let writes = 0;
+      const storage: StorageLike = {
+        getItem: (key) => backing.getItem(key),
+        setItem: (key, value) => {
+          writes += 1;
+          backing.setItem(key, value);
+        },
+        removeItem: (key) => backing.removeItem(key),
+      };
+
+      const store = new MetaProgressionStore(storage);
+      backing.setItem(META_SAVE_KEY, v3Raw);
+      backing.setItem(META_SAVE_BACKUP_KEY, v3Raw);
+      writes = 0;
+      expect(store.syncFromStorage()).toBe(false);
+      expect(store.hasExternalFutureVersionConflict()).toBe(true);
+      expect(store.getLastSaveResult().ok).toBe(false);
+
+      if (mode === 'empty') {
+        backing.removeItem(META_SAVE_KEY);
+        backing.removeItem(META_SAVE_BACKUP_KEY);
+      } else {
+        backing.setItem(META_SAVE_KEY, '{corrupt-primary');
+        backing.setItem(META_SAVE_BACKUP_KEY, '{corrupt-bak');
+      }
+
+      const revBefore = store.getRevision();
+      expect(store.syncFromStorage()).toBe(false);
+      expect(writes).toBe(0);
+      expect(store.getLastSaveResult()).toEqual({ ok: true });
+      expect(store.hasExternalFutureVersionConflict()).toBe(false);
+      expect(store.getRevision()).toBe(revBefore + 1);
+    }
+
+    // 3. case 'empty' and case 'corrupted' after masked SecurityError (with queued pendingMutation)
+    //    unmask/clear externalFutureVersion and flush queued mutation cleanly
+    for (const mode of ['empty', 'corrupted'] as const) {
+      const backing = createMemoryStorage();
+      saveMetaSave(backing, migrateAndSanitizeMetaSave({ ash: 400, totalAshEarned: 400 }));
+
+      let throwReadError = false;
+      const storage: StorageLike = {
+        getItem: (key) => {
+          if (throwReadError) {
+            throw new DOMException('Blocked', 'SecurityError');
+          }
+          return backing.getItem(key);
+        },
+        setItem: (key, value) => backing.setItem(key, value),
+        removeItem: (key) => backing.removeItem(key),
+      };
+
+      const store = new MetaProgressionStore(storage);
+      backing.setItem(META_SAVE_KEY, v3Raw);
+      backing.setItem(META_SAVE_BACKUP_KEY, v3Raw);
+      expect(store.syncFromStorage()).toBe(false);
+      expect(store.hasExternalFutureVersionConflict()).toBe(true);
+
+      throwReadError = true;
+      expect(store.purchaseBonus('hull_reinforce').ok).toBe(true);
+      expect(store.getLastSaveResult().error).toBe('SecurityError: Blocked');
+      expect(store.hasExternalFutureVersionConflict()).toBe(true);
+
+      throwReadError = false;
+      if (mode === 'empty') {
+        backing.removeItem(META_SAVE_KEY);
+        backing.removeItem(META_SAVE_BACKUP_KEY);
+      } else {
+        backing.setItem(META_SAVE_KEY, '{corrupt-primary');
+        backing.setItem(META_SAVE_BACKUP_KEY, '{corrupt-bak');
+      }
+
+      expect(store.syncFromStorage()).toBe(false);
+      expect(store.hasExternalFutureVersionConflict()).toBe(false);
+      expect(store.getLastSaveResult()).toEqual({
+        ok: true,
+        primarySaved: true,
+        backupSaved: true,
+      });
+      const reloaded = loadMetaSave(backing, { readOnly: true });
+      expect(reloaded.status).toBe('ok');
+      expect(reloaded.data.bonusLevels.hull_reinforce).toBe(1);
+      expect(reloaded.data.ash).toBe(385);
+    }
+  });
+
+  it('(c) defers run-settlement recalculation on mid-session getItem SecurityError, clears cleanly on unchanged disk, and does NOT defer on pure setItem QuotaExceededError', () => {
+    const summary = { outcome: 'defeat' as const, finalTide: 4, kills: 100 };
+
+    // 1. Clean boot -> Tab B upgrades ash_salvage: 5 & bestTide: 8 -> Tab A hits getItem SecurityError on settleRun
+    {
+      const backing = createMemoryStorage();
+      let throwReadError = false;
+      const tabAStorage: StorageLike = {
+        getItem: (key) => {
+          if (throwReadError) {
+            throw new DOMException('Blocked', 'SecurityError');
+          }
+          return backing.getItem(key);
+        },
+        setItem: (key, value) => backing.setItem(key, value),
+        removeItem: (key) => backing.removeItem(key),
+      };
+
+      const tabA = new MetaProgressionStore(tabAStorage);
+      expect(tabA.getLoadStatus()).toBe('fresh');
+      expect(tabA.getLastSaveResult().ok).toBe(true);
+      expect(tabA.getState().ash).toBe(0);
+      expect(tabA.getState().bonusLevels.ash_salvage).toBe(0);
+      expect(tabA.getState().stats.bestTide).toBe(0);
+
+      // Tab B writes valid v2 with ash: 200, ash_salvage: 5, bestTide: 8
+      saveMetaSave(
+        backing,
+        migrateAndSanitizeMetaSave({
+          ash: 200,
+          totalAshEarned: 200,
+          bonusLevels: {
+            hull_reinforce: 0,
+            barrel_calibration: 0,
+            cooling_manifold: 0,
+            ash_salvage: 5,
+          },
+          stats: {
+            runsCompleted: 4,
+            victories: 0,
+            bestTide: 8,
+            totalKills: 500,
+          },
+        }),
+      );
+
+      // Tab A hits transient getItem SecurityError during settleRun
+      throwReadError = true;
+      const provisional = tabA.settleRun(summary);
+      expect(provisional.isNewBestTide).toBe(true);
+      expect(tabA.getLastSaveResult().ok).toBe(false);
+      expect(tabA.getLastSaveResult().error).toBe('SecurityError: Blocked');
+      expect(tabA.hasPendingRunSettlementReconciliation()).toBe(true);
+
+      // Lift SecurityError and sync -> reconciles against Tab B's ash_salvage (clamped to maxLevel 4) & bestTide: 8
+      throwReadError = false;
+      const expectedSettlement = calculateRunAshSettlement(summary, 5, 8, 200);
+      expect(expectedSettlement.totalAshEarned).toBeGreaterThan(provisional.totalAshEarned);
+      expect(tabA.syncFromStorage()).toBe(true);
+      expect(tabA.getLastSaveResult().ok).toBe(true);
+      expect(tabA.getState().ash).toBe(200 + expectedSettlement.totalAshEarned);
+      expect(tabA.getState().totalAshEarned).toBe(200 + expectedSettlement.totalAshEarned);
+      expect(tabA.getState().bonusLevels.ash_salvage).toBe(META_BONUS_BY_ID.ash_salvage.maxLevel);
+      expect(tabA.getState().stats.bestTide).toBe(8);
+      expect(tabA.getLastRunSettlement()).toEqual(expectedSettlement);
+      expect(tabA.getLastRunSettlement()!.isNewBestTide).toBe(false);
+      expect(tabA.hasPendingRunSettlementReconciliation()).toBe(false);
+
+      // Verify reconciled state persisted cleanly to disk
+      const reloaded = loadMetaSave(backing, { readOnly: true });
+      expect(reloaded.status).toBe('ok');
+      expect(reloaded.data.ash).toBe(200 + expectedSettlement.totalAshEarned);
+    }
+
+    // 2. Unchanged disk when getItem recovers -> flushes pending settlement and clears reconciliation flag
+    {
+      const backing = createMemoryStorage();
+      let throwReadError = false;
+      const storage: StorageLike = {
+        getItem: (key) => {
+          if (throwReadError) {
+            throw new DOMException('Blocked', 'SecurityError');
+          }
+          return backing.getItem(key);
+        },
+        setItem: (key, value) => backing.setItem(key, value),
+        removeItem: (key) => backing.removeItem(key),
+      };
+
+      const store = new MetaProgressionStore(storage);
+      throwReadError = true;
+      const settled = store.settleRun(summary);
+      expect(store.hasPendingRunSettlementReconciliation()).toBe(true);
+
+      // Recover with disk completely unchanged -> flushPendingOrHealedState() persists & clears pendingMutations
+      throwReadError = false;
+      expect(store.syncFromStorage()).toBe(false);
+      expect(store.getLastSaveResult().ok).toBe(true);
+      expect(store.hasPendingRunSettlementReconciliation()).toBe(false);
+      expect(store.getState().ash).toBe(settled.totalAshEarned);
+      const reloaded = loadMetaSave(backing, { readOnly: true });
+      expect(reloaded.status).toBe('ok');
+      expect(reloaded.data.ash).toBe(settled.totalAshEarned);
+    }
+
+    // 3. Pure setItem QuotaExceededError (disk read cleanly) MUST keep hasPendingRunSettlementReconciliation() === false
+    {
+      const backing = createMemoryStorage();
+      let throwQuota = false;
+      const storage: StorageLike = {
+        getItem: (key) => backing.getItem(key),
+        setItem: (key, value) => {
+          if (throwQuota) {
+            throw new DOMException('Quota exceeded', 'QuotaExceededError');
+          }
+          backing.setItem(key, value);
+        },
+        removeItem: (key) => backing.removeItem(key),
+      };
+
+      const store = new MetaProgressionStore(storage);
+      throwQuota = true;
+      const settled = store.settleRun(summary);
+      expect(store.getLastSaveResult().ok).toBe(false);
+      expect(store.getLastSaveResult().error).toContain('QuotaExceededError');
+      expect(store.hasPendingRunSettlementReconciliation()).toBe(false);
+
+      // Even if Tab B writes a richer save before quota recovers, this run was computed on a verified disk read
+      saveMetaSave(
+        backing,
+        migrateAndSanitizeMetaSave({
+          ash: 200,
+          totalAshEarned: 200,
+          bonusLevels: {
+            hull_reinforce: 0,
+            barrel_calibration: 0,
+            cooling_manifold: 0,
+            ash_salvage: 5,
+          },
+          stats: {
+            runsCompleted: 4,
+            victories: 0,
+            bestTide: 8,
+            totalKills: 500,
+          },
+        }),
+      );
+      throwQuota = false;
+      expect(store.syncFromStorage()).toBe(true);
+      expect(store.getLastSaveResult().ok).toBe(true);
+      expect(store.getState().ash).toBe(200 + settled.totalAshEarned);
+      expect(store.getLastRunSettlement()!.isNewBestTide).toBe(true);
+      expect(store.hasPendingRunSettlementReconciliation()).toBe(false);
+    }
+  });
+
+  it('(d) bumps revision and notifies subscribers when masked future conflict clears while write-blocked flush fails with identical SecurityError across empty, corrupted & v2 transitions', () => {
+    const v3Raw = makeFutureRaw(3, 600);
+    const initialV2 = migrateAndSanitizeMetaSave({ ash: 400, totalAshEarned: 400 });
+
+    for (const mode of ['empty', 'corrupted', 'v2'] as const) {
+      const backing = createMemoryStorage();
+      saveMetaSave(backing, initialV2);
+
+      let throwReadError = false;
+      let throwWriteError = false;
+      const storage: StorageLike = {
+        getItem: (key) => {
+          if (throwReadError) {
+            throw new DOMException('Blocked', 'SecurityError');
+          }
+          return backing.getItem(key);
+        },
+        setItem: (key, value) => {
+          if (throwWriteError) {
+            throw new DOMException('Blocked', 'SecurityError');
+          }
+          backing.setItem(key, value);
+        },
+        removeItem: (key) => backing.removeItem(key),
+      };
+
+      const store = new MetaProgressionStore(storage);
+      backing.setItem(META_SAVE_KEY, v3Raw);
+      backing.setItem(META_SAVE_BACKUP_KEY, v3Raw);
+      expect(store.syncFromStorage()).toBe(false);
+      expect(store.hasExternalFutureVersionConflict()).toBe(true);
+      expect(store.getLastSaveResult().error).toContain('future_version_conflict');
+
+      // Both reads and writes fail with SecurityError; purchaseBonus queues pendingMutation & masks error
+      throwReadError = true;
+      throwWriteError = true;
+      expect(store.purchaseBonus('hull_reinforce').ok).toBe(true);
+      expect(store.hasExternalFutureVersionConflict()).toBe(true);
+      expect(store.getLastSaveResult()).toEqual({
+        ok: false,
+        error: 'SecurityError: Blocked',
+        primarySaved: false,
+        backupSaved: false,
+      });
+
+      // Reads recover with v3 cleared (empty / corrupted / v2 identical to pre-purchase baseline),
+      // while setItem STILL throws identical 'SecurityError: Blocked' during pending flush
+      throwReadError = false;
+      if (mode === 'empty') {
+        backing.removeItem(META_SAVE_KEY);
+        backing.removeItem(META_SAVE_BACKUP_KEY);
+      } else if (mode === 'corrupted') {
+        backing.setItem(META_SAVE_KEY, '{corrupt-primary');
+        backing.setItem(META_SAVE_BACKUP_KEY, '{corrupt-bak');
+      } else {
+        saveMetaSave(backing, initialV2);
+      }
+
+      const observed: Array<{ readonly conflict: boolean; readonly error?: string }> = [];
+      store.subscribe(() => {
+        observed.push({
+          conflict: store.hasExternalFutureVersionConflict(),
+          error: store.getLastSaveResult().error,
+        });
+      });
+      const revBefore = store.getRevision();
+
+      expect(store.syncFromStorage()).toBe(false);
+      expect(store.hasExternalFutureVersionConflict()).toBe(false);
+      expect(store.getLastSaveResult()).toEqual({
+        ok: false,
+        error: 'SecurityError: Blocked',
+        primarySaved: false,
+        backupSaved: false,
+      });
+      expect(store.getRevision()).toBe(revBefore + 1);
+      expect(observed).toEqual([{ conflict: false, error: 'SecurityError: Blocked' }]);
+
+      // Repeat sync while storage & error unchanged MUST remain a 0-bump, 0-notify no-op
+      expect(store.syncFromStorage()).toBe(false);
+      expect(store.getRevision()).toBe(revBefore + 1);
+      expect(observed).toHaveLength(1);
+    }
+
+    // readOnly store MUST still keep 0 bumps & 0 notifications when clearing external v3
+    for (const mode of ['empty', 'corrupted', 'v2'] as const) {
+      const backing = createMemoryStorage();
+      saveMetaSave(backing, initialV2);
+      const roStore = new MetaProgressionStore(backing, { readOnly: true });
+      let roNotifs = 0;
+      roStore.subscribe(() => {
+        roNotifs += 1;
+      });
+      backing.setItem(META_SAVE_KEY, v3Raw);
+      backing.setItem(META_SAVE_BACKUP_KEY, v3Raw);
+      expect(roStore.syncFromStorage()).toBe(false);
+      const rev0 = roStore.getRevision();
+
+      if (mode === 'empty') {
+        backing.removeItem(META_SAVE_KEY);
+        backing.removeItem(META_SAVE_BACKUP_KEY);
+      } else if (mode === 'corrupted') {
+        backing.setItem(META_SAVE_KEY, '{corrupt-primary');
+        backing.setItem(META_SAVE_BACKUP_KEY, '{corrupt-bak');
+      } else {
+        saveMetaSave(backing, initialV2);
+      }
+
+      expect(roStore.syncFromStorage()).toBe(false);
+      expect(roStore.hasExternalFutureVersionConflict()).toBe(false);
+      expect(roStore.getRevision()).toBe(rev0);
+      expect(roNotifs).toBe(0);
+    }
+  });
+
+  it('(e) finalizes deferred mid-session settlement on verified unchanged, empty & corrupted reads even when setItem fails, preventing future Tab B retroactive recalc', () => {
+    const summary = { outcome: 'defeat' as const, finalTide: 4, kills: 100 };
+    const initialV2 = migrateAndSanitizeMetaSave({ ash: 50, totalAshEarned: 50 });
+    const laterTabBV2 = migrateAndSanitizeMetaSave({
+      ash: 200,
+      totalAshEarned: 200,
+      bonusLevels: {
+        hull_reinforce: 0,
+        barrel_calibration: 0,
+        cooling_manifold: 0,
+        ash_salvage: 5,
+      },
+      stats: {
+        runsCompleted: 4,
+        victories: 0,
+        bestTide: 8,
+        totalKills: 500,
+      },
+    });
+
+    for (const diskMode of ['unchanged', 'empty', 'corrupted'] as const) {
+      for (const writeErrMode of ['quota', 'same_security'] as const) {
+        const backing = createMemoryStorage();
+        saveMetaSave(backing, initialV2);
+
+        let throwReadError = false;
+        let throwWriteError = false;
+        const storage: StorageLike = {
+          getItem: (key) => {
+            if (throwReadError) {
+              throw new DOMException('Blocked', 'SecurityError');
+            }
+            return backing.getItem(key);
+          },
+          setItem: (key, value) => {
+            if (throwWriteError) {
+              if (writeErrMode === 'quota') {
+                throw new DOMException('Quota exceeded', 'QuotaExceededError');
+              }
+              throw new DOMException('Blocked', 'SecurityError');
+            }
+            backing.setItem(key, value);
+          },
+          removeItem: (key) => backing.removeItem(key),
+        };
+
+        const store = new MetaProgressionStore(storage);
+        expect(store.getLoadStatus()).toBe('ok');
+        expect(store.getState().ash).toBe(50);
+
+        // Mid-session getItem SecurityError during settleRun -> deferred settlement queued
+        throwReadError = true;
+        throwWriteError = true;
+        const provisional = store.settleRun(summary);
+        expect(provisional.totalAshEarned).toBe(20);
+        expect(provisional.isNewBestTide).toBe(true);
+        expect(store.getLastSaveResult().error).toBe('SecurityError: Blocked');
+        expect(store.hasPendingRunSettlementReconciliation()).toBe(true);
+
+        // Reads recover on unchanged / empty / corrupted disk while setItem STILL fails
+        throwReadError = false;
+        if (diskMode === 'empty') {
+          backing.removeItem(META_SAVE_KEY);
+          backing.removeItem(META_SAVE_BACKUP_KEY);
+        } else if (diskMode === 'corrupted') {
+          backing.setItem(META_SAVE_KEY, '{corrupt-primary');
+          backing.setItem(META_SAVE_BACKUP_KEY, '{corrupt-bak');
+        }
+
+        const observed: Array<{ readonly pendingReconcile: boolean; readonly ok: boolean }> = [];
+        store.subscribe(() => {
+          observed.push({
+            pendingReconcile: store.hasPendingRunSettlementReconciliation(),
+            ok: store.getLastSaveResult().ok,
+          });
+        });
+        const revBefore = store.getRevision();
+
+        expect(store.syncFromStorage()).toBe(false);
+        expect(store.hasPendingRunSettlementReconciliation()).toBe(false);
+        expect(store.getLastSaveResult().ok).toBe(false);
+        expect(store.getRevision()).toBe(revBefore + 1);
+        expect(observed).toEqual([{ pendingReconcile: false, ok: false }]);
+
+        // Repeat syncFromStorage() with unchanged disk & identical write error MUST be 0-bump / 0-notify
+        expect(store.syncFromStorage()).toBe(false);
+        expect(store.getRevision()).toBe(revBefore + 1);
+        expect(observed).toHaveLength(1);
+
+        // A *subsequent* Tab B write with ash_salvage: 5 & bestTide: 8 MUST NOT retroactively alter this run
+        saveMetaSave(backing, laterTabBV2);
+        throwWriteError = false;
+        expect(store.syncFromStorage()).toBe(true);
+        expect(store.getLastSaveResult().ok).toBe(true);
+        expect(store.hasPendingRunSettlementReconciliation()).toBe(false);
+        expect(store.getState().ash).toBe(200 + provisional.totalAshEarned);
+        expect(store.getState().totalAshEarned).toBe(200 + provisional.totalAshEarned);
+        expect(store.getLastRunSettlement()!.totalAshEarned).toBe(provisional.totalAshEarned);
+        expect(store.getLastRunSettlement()!.isNewBestTide).toBe(true);
+      }
+    }
+
+    // While externalFutureVersion !== null (disk still holds v3Raw), deferred settlement MUST NOT finalize prematurely
+    {
+      const v3Raw = makeFutureRaw(3, 600);
+      const backing = createMemoryStorage();
+      saveMetaSave(backing, initialV2);
+      let throwReadError = false;
+      const storage: StorageLike = {
+        getItem: (key) => {
+          if (throwReadError) {
+            throw new DOMException('Blocked', 'SecurityError');
+          }
+          return backing.getItem(key);
+        },
+        setItem: (key, value) => backing.setItem(key, value),
+        removeItem: (key) => backing.removeItem(key),
+      };
+
+      const store = new MetaProgressionStore(storage);
+      backing.setItem(META_SAVE_KEY, v3Raw);
+      backing.setItem(META_SAVE_BACKUP_KEY, v3Raw);
+      expect(store.syncFromStorage()).toBe(false);
+      expect(store.hasExternalFutureVersionConflict()).toBe(true);
+
+      throwReadError = true;
+      store.settleRun(summary);
+      expect(store.hasPendingRunSettlementReconciliation()).toBe(true);
+
+      // Lift getItem error while v3Raw is still on disk -> conflict unmasks, deferred settlement stays pending
+      throwReadError = false;
+      expect(store.syncFromStorage()).toBe(false);
+      expect(store.hasExternalFutureVersionConflict()).toBe(true);
+      expect(store.hasPendingRunSettlementReconciliation()).toBe(true);
+
+      // Once disk switches to valid v2 (laterTabBV2), deferred settlement reconciles cleanly
+      saveMetaSave(backing, laterTabBV2);
+      const expected = calculateRunAshSettlement(summary, 5, 8, 200);
+      expect(store.syncFromStorage()).toBe(true);
+      expect(store.hasExternalFutureVersionConflict()).toBe(false);
+      expect(store.hasPendingRunSettlementReconciliation()).toBe(false);
+      expect(store.getState().ash).toBe(200 + expected.totalAshEarned);
+      expect(store.getLastRunSettlement()).toEqual(expected);
+      expect(store.getLastRunSettlement()!.isNewBestTide).toBe(false);
+    }
+  });
+});
+
 // Compile-time check that every MetaBonusId exists in META_BONUS_BY_ID
 const _bonusCoverageCheck: readonly MetaBonusId[] = [
   'hull_reinforce',
