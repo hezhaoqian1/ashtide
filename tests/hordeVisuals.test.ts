@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ASPHALT_BASE_HEX,
   DEFAULT_DEFENSE_LINE_Y,
@@ -16,18 +18,208 @@ import {
   MAX_HORIZON_SILHOUETTES,
   MAX_HORIZON_SILHOUETTE_FILL_ALPHA,
   MAX_HORIZON_SILHOUETTE_RIM_ALPHA,
+  NEAR_BREACH_DETAIL_OFFSET_Y,
   STANDARD_FULL_HP_BAR_MAX_ACTIVE,
+  SWARM_LOD_CRAWLER_FAR_STROKE_HEX,
+  SWARM_LOD_CRAWLER_NEAR_STROKE_HEX,
+  SWARM_LOD_DEFAULT_RIM_EXPAND_PX,
+  SWARM_LOD_ROUTINE_RIM_EXPAND_PX,
+  SWARM_LOD_SPRINTER_FAR_STROKE_HEX,
+  SWARM_LOD_SPRINTER_NEAR_STROKE_HEX,
   TOP_HUD_EMERGENCE_SHADOW_BANDS,
   TOP_HUD_EMERGENCE_SHADOW_COLOR,
   classifyHordeEntityLod,
   computeHorizonHordeState,
   createHorizonHordeScratch,
+  createSwarmLodHullOutlineScratch,
   getEliteVisualMarker,
+  resolveSwarmLodHullOutline,
   shouldDrawEntityHealthBar,
+  type EntityLodTier,
   type HordeArchetype,
   type HordeEntitySnapshot,
   type HorizonHordeInput,
+  type SwarmLodHullOutlineEntity,
 } from '../src/render/hordeVisuals';
+import {
+  createBulwarkAuraToneScratch,
+  createSwarmLodHullOutlineScratch as createSwarmLodHullOutlineScratchFromIndex,
+  fillBulwarkAuraVisualTone,
+  resolveSwarmLodHullOutline as resolveSwarmLodHullOutlineFromIndex,
+  type GraphicsLike,
+} from '../src/render/index';
+import type { Asher, SimState } from '../src/sim/index';
+
+const { MockSceneBaseForOutline } = vi.hoisted(() => {
+  type Listener = (...args: unknown[]) => void;
+
+  class Emitter {
+    private readonly map = new Map<string, Set<Listener>>();
+    public on(event: string, fn: Listener): this {
+      let set = this.map.get(event);
+      if (!set) {
+        set = new Set();
+        this.map.set(event, set);
+      }
+      set.add(fn);
+      return this;
+    }
+    public once(event: string, fn: Listener): this {
+      const wrapped: Listener = (...args: unknown[]) => {
+        this.off(event, wrapped);
+        fn(...args);
+      };
+      return this.on(event, wrapped);
+    }
+    public off(event: string, fn: Listener): this {
+      this.map.get(event)?.delete(fn);
+      return this;
+    }
+    public emit(event: string, ...args: unknown[]): void {
+      const set = this.map.get(event);
+      if (!set) return;
+      for (const fn of [...set]) {
+        fn(...args);
+      }
+    }
+  }
+
+  class StubKey extends Emitter {
+    public isDown = false;
+  }
+
+  class StubText {
+    public text: string;
+    public visible = true;
+    public depth = 0;
+    public width = 60;
+    public height = 16;
+    public x: number;
+    public y: number;
+    public style: Record<string, unknown>;
+    public constructor(x: number, y: number, text: string, style: Record<string, unknown> = {}) {
+      this.x = x;
+      this.y = y;
+      this.text = text;
+      this.style = { ...style };
+    }
+    public setOrigin(): this { return this; }
+    public setDepth(d: number): this { this.depth = d; return this; }
+    public setScrollFactor(): this { return this; }
+    public setVisible(v: boolean): this { this.visible = v; return this; }
+    public setPosition(x: number, y: number): this { this.x = x; this.y = y; return this; }
+    public setText(t: string): this { this.text = t; return this; }
+    public setColor(): this { return this; }
+    public setAlpha(): this { return this; }
+    public setScale(): this { return this; }
+    public setRotation(): this { return this; }
+    public setResolution(): this { return this; }
+    public setStyle(s: Record<string, unknown>): this { this.style = { ...this.style, ...s }; return this; }
+    public setWordWrapWidth(): this { return this; }
+    public setLineSpacing(): this { return this; }
+    public setFontSize(): this { return this; }
+    public destroy(): void {}
+  }
+
+  class StubImage {
+    public setOrigin(): this { return this; }
+    public setDepth(): this { return this; }
+    public setScrollFactor(): this { return this; }
+    public setVisible(): this { return this; }
+    public setPosition(): this { return this; }
+    public setAlpha(): this { return this; }
+    public setScale(): this { return this; }
+    public setTexture(): this { return this; }
+    public setDisplaySize(): this { return this; }
+    public destroy(): void {}
+  }
+
+  class StubGraphics {
+    public setDepth(): this { return this; }
+    public setScrollFactor(): this { return this; }
+    public clear(): this { return this; }
+    public fillStyle(): this { return this; }
+    public lineStyle(): this { return this; }
+    public fillRect(): this { return this; }
+    public strokeRect(): this { return this; }
+    public fillTriangle(): this { return this; }
+    public beginPath(): this { return this; }
+    public moveTo(): this { return this; }
+    public lineTo(): this { return this; }
+    public closePath(): this { return this; }
+    public strokePath(): this { return this; }
+    public fillPath(): this { return this; }
+    public generateTexture(): this { return this; }
+    public destroy(): void {}
+  }
+
+  class MockSceneBaseForOutline {
+    public readonly events = new Emitter();
+    public readonly keysByCode = new Map<number, StubKey>();
+    public readonly scale = { width: 540, height: 960, on: () => {}, off: () => {} };
+    public readonly cameras = {
+      main: {
+        scrollX: 0,
+        scrollY: 0,
+        setBackgroundColor: () => {},
+        setViewport: () => {},
+        setOrigin: () => {},
+        setZoom: () => {},
+        setScroll: function (x: number, y: number) {
+          this.scrollX = x;
+          this.scrollY = y;
+        },
+        setRotation: () => {},
+      },
+    };
+    public readonly textures = { exists: () => false, addCanvas: () => null, remove: () => {} };
+    public readonly add = {
+      graphics: () => new StubGraphics(),
+      text: (x: number, y: number, text: string, style?: Record<string, unknown>) =>
+        new StubText(x, y, text, style),
+      image: () => new StubImage(),
+    };
+    public readonly input = {
+      activePointer: { x: 270, y: 400, leftButtonDown: () => false, rightButtonDown: () => false },
+      mouse: { disableContextMenu: () => {} },
+      on: () => {},
+      off: () => {},
+      keyboard: {
+        addKey: (code: number) => {
+          let k = this.keysByCode.get(code);
+          if (!k) {
+            k = new StubKey();
+            this.keysByCode.set(code, k);
+          }
+          return k;
+        },
+      },
+    };
+  }
+
+  return { MockSceneBaseForOutline };
+});
+
+vi.mock('phaser', () => ({
+  default: {
+    Scene: MockSceneBaseForOutline,
+    Input: {
+      Events: { GAME_OUT: 'gameout' },
+      Keyboard: {
+        KeyCodes: {
+          ONE: 49, TWO: 50, THREE: 51, FOUR: 52, FIVE: 53, SIX: 54,
+          NUMPAD_ONE: 97, NUMPAD_TWO: 98, NUMPAD_THREE: 99, NUMPAD_FOUR: 100,
+          R: 82, M: 77, V: 86, B: 66, SPACE: 32, Q: 81, E: 69, H: 72,
+          ESC: 27, ENTER: 13,
+        },
+      },
+    },
+    Scale: { Events: { RESIZE: 'resize' } },
+    Scenes: { Events: { SHUTDOWN: 'shutdown', DESTROY: 'destroy' } },
+  },
+}));
+
+import { AshtideScene } from '../src/game/AshtideScene';
 
 function srgbChannelToLinear(channel8Bit: number): number {
   const s = channel8Bit / 255;
@@ -817,6 +1009,783 @@ describe('hordeVisuals: horizon presence, elite clarity, and 200-entity LOD', ()
           expect(band.alpha).toBeLessThan(prev.alpha);
         }
       }
+    });
+  });
+
+  describe('8. P2-5 Dense-horde far-back routine swarm_lod outline declutter', () => {
+    type RgbTuple = readonly [number, number, number];
+
+    const unpackRgb = (hex: number): RgbTuple => [
+      (hex >>> 16) & 0xff,
+      (hex >>> 8) & 0xff,
+      hex & 0xff,
+    ];
+    const rgbLum = (rgb: RgbTuple): number =>
+      0.2126 * srgbChannelToLinear(rgb[0]) +
+      0.7152 * srgbChannelToLinear(rgb[1]) +
+      0.0722 * srgbChannelToLinear(rgb[2]);
+    const blendFloat = (fg: RgbTuple, alpha: number, bg: RgbTuple): RgbTuple => [
+      fg[0] * alpha + bg[0] * (1 - alpha),
+      fg[1] * alpha + bg[1] * (1 - alpha),
+      fg[2] * alpha + bg[2] * (1 - alpha),
+    ];
+    const blend8Bit = (fg: RgbTuple, alpha: number, bg: RgbTuple): RgbTuple => [
+      Math.round(fg[0] * alpha + bg[0] * (1 - alpha)),
+      Math.round(fg[1] * alpha + bg[1] * (1 - alpha)),
+      Math.round(fg[2] * alpha + bg[2] * (1 - alpha)),
+    ];
+    const crFromRgb = (fg: RgbTuple, bg: RgbTuple): number => {
+      const l1 = rgbLum(fg);
+      const l2 = rgbLum(bg);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+
+    interface RecordedTri {
+      readonly x0: number;
+      readonly y0: number;
+      readonly x1: number;
+      readonly y1: number;
+      readonly x2: number;
+      readonly y2: number;
+      readonly color: number;
+      readonly alpha: number;
+    }
+
+    interface RecordedPoly {
+      readonly color: number;
+      readonly alpha: number;
+      readonly xs: readonly number[];
+      readonly ys: readonly number[];
+    }
+
+    class OutlineRecordingWebGLGfx implements GraphicsLike {
+      public triangles: RecordedTri[] = [];
+      public strokePathCount = 0;
+      private fillColor = 0xffffff;
+      private fillAlpha = 1;
+      public clear(): this {
+        this.triangles.length = 0;
+        this.strokePathCount = 0;
+        return this;
+      }
+      public fillStyle(color: number, alpha = 1): this {
+        this.fillColor = color;
+        this.fillAlpha = alpha;
+        return this;
+      }
+      public lineStyle(): this { return this; }
+      public fillRect(): this { return this; }
+      public strokeRect(): this { return this; }
+      public fillTriangle(
+        x0: number,
+        y0: number,
+        x1: number,
+        y1: number,
+        x2: number,
+        y2: number,
+      ): this {
+        this.triangles.push({
+          x0,
+          y0,
+          x1,
+          y1,
+          x2,
+          y2,
+          color: this.fillColor,
+          alpha: this.fillAlpha,
+        });
+        return this;
+      }
+      public beginPath(): this { return this; }
+      public moveTo(): this { return this; }
+      public lineTo(): this { return this; }
+      public closePath(): this { return this; }
+      public fillPath(): this { return this; }
+      public strokePath(): this {
+        this.strokePathCount += 1;
+        return this;
+      }
+      public setDepth(): this { return this; }
+      public setScrollFactor(): this { return this; }
+      public destroy(): void {}
+    }
+
+    class OutlineRecordingCanvas2DGfx {
+      public polys: RecordedPoly[] = [];
+      public strokePathCount = 0;
+      private fillColor = 0xffffff;
+      private fillAlpha = 1;
+      private curXs: number[] = [];
+      private curYs: number[] = [];
+      public clear(): this {
+        this.polys.length = 0;
+        this.strokePathCount = 0;
+        return this;
+      }
+      public fillStyle(color: number, alpha = 1): this {
+        this.fillColor = color;
+        this.fillAlpha = alpha;
+        return this;
+      }
+      public lineStyle(): this { return this; }
+      public fillRect(): this { return this; }
+      public strokeRect(): this { return this; }
+      public beginPath(): this {
+        this.curXs = [];
+        this.curYs = [];
+        return this;
+      }
+      public moveTo(x: number, y: number): this {
+        this.curXs.push(x);
+        this.curYs.push(y);
+        return this;
+      }
+      public lineTo(x: number, y: number): this {
+        this.curXs.push(x);
+        this.curYs.push(y);
+        return this;
+      }
+      public closePath(): this { return this; }
+      public fillPath(): this {
+        this.polys.push({
+          color: this.fillColor,
+          alpha: this.fillAlpha,
+          xs: this.curXs.slice(),
+          ys: this.curYs.slice(),
+        });
+        return this;
+      }
+      public strokePath(): this {
+        this.strokePathCount += 1;
+        return this;
+      }
+      public setDepth(): this { return this; }
+      public setScrollFactor(): this { return this; }
+      public destroy(): void {}
+    }
+
+    interface SceneProbe {
+      sim: SimState;
+      worldGfx: unknown;
+      swarmLodOutlineScratch: object;
+      drawAsher: (
+        g: unknown,
+        asher: Asher,
+        renderX?: number,
+        renderY?: number,
+        activeCount?: number,
+        lodTier?: EntityLodTier,
+      ) => void;
+      renderWorld: (alpha: number) => void;
+      events: { emit: (ev: string, ...args: unknown[]) => void };
+    }
+
+    function makeLiveAsher(id: number, overrides: Partial<Asher> = {}): Asher {
+      return {
+        id,
+        kind: 'ash-dragger',
+        name: '痂灰蠕者',
+        archetype: 'crawler',
+        x: 270,
+        y: 220,
+        vx: 0,
+        vy: 30,
+        radius: 17,
+        hp: 60,
+        maxHp: 60,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0.2,
+        speed: 30,
+        contactDamage: 5,
+        reward: 8,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+        ...overrides,
+      };
+    }
+
+    beforeEach(() => {
+      (globalThis as Record<string, unknown>).window = {
+        devicePixelRatio: 1,
+        location: { search: '' },
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      };
+      (globalThis as Record<string, unknown>).document = {
+        hidden: false,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      };
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it('8.1 slims routine distant swarm_lod crawler & sprinter rims to r + 1.15 (< r + 1.8) with strictly calmer monotonic depth-ramped luminance < standard/elite rims', () => {
+      expect(resolveSwarmLodHullOutlineFromIndex).toBe(resolveSwarmLodHullOutline);
+      expect(createSwarmLodHullOutlineScratchFromIndex).toBe(createSwarmLodHullOutlineScratch);
+      expect(SWARM_LOD_ROUTINE_RIM_EXPAND_PX).toBe(1.15);
+      expect(SWARM_LOD_DEFAULT_RIM_EXPAND_PX).toBe(1.8);
+      expect(SWARM_LOD_ROUTINE_RIM_EXPAND_PX).toBeLessThan(SWARM_LOD_DEFAULT_RIM_EXPAND_PX);
+
+      const standardCrawlerStroke = 0xa9aeb5;
+      const standardSprinterStroke = 0xf59e0b;
+      const eliteArmoredRim = getEliteVisualMarker('armored', false, 400)!.rimColor; // 0xb8c4d4
+      const eliteSplitterRim = getEliteVisualMarker('splitter', false, 400)!.rimColor; // 0xfbbf24
+
+      const standardCrawlerLum = relativeLuminance(standardCrawlerStroke);
+      const standardSprinterLum = relativeLuminance(standardSprinterStroke);
+      const eliteArmoredLum = relativeLuminance(eliteArmoredRim);
+      const eliteSplitterLum = relativeLuminance(eliteSplitterRim);
+
+      const crawlerRoutine: SwarmLodHullOutlineEntity = makeEntity({
+        archetype: 'crawler',
+        kind: 'ash-dragger',
+        radius: 17,
+        y: 120,
+      });
+      const sprinterRoutine: SwarmLodHullOutlineEntity = makeEntity({
+        archetype: 'sprinter',
+        kind: 'cinder-dart',
+        radius: 14,
+        y: 120,
+      });
+      const miteRoutine: SwarmLodHullOutlineEntity = makeEntity({
+        archetype: 'sprinter',
+        kind: 'ash-mite',
+        radius: 8,
+        y: 160,
+      });
+
+      const scratch = createSwarmLodHullOutlineScratch();
+      let prevCrawlerLum = -1;
+      let prevSprinterLum = -1;
+      const nearLimitY = DEFAULT_DEFENSE_LINE_Y - NEAR_BREACH_DETAIL_OFFSET_Y;
+
+      for (const y of [DEFAULT_HORIZON_Y, 150, 260, 380, 500, nearLimitY - 1]) {
+        const cOut = resolveSwarmLodHullOutline(
+          crawlerRoutine,
+          'swarm_lod',
+          standardCrawlerStroke,
+          crawlerRoutine.radius,
+          y,
+          DEFAULT_DEFENSE_LINE_Y,
+          scratch,
+        );
+        expect(cOut).toBe(scratch);
+        expect(cOut.isDecluttered).toBe(true);
+        expect(cOut.rimExpandPx).toBe(1.15);
+        expect(cOut.outerRadius).toBeCloseTo(17 + 1.15, 6);
+        expect(cOut.outerRadius).toBeLessThan(17 + 1.8);
+        expect(cOut.strokeAlpha).toBe(1);
+        const cLum = relativeLuminance(cOut.strokeColor);
+        expect(cLum).toBeLessThan(standardCrawlerLum);
+        expect(cLum).toBeLessThan(eliteArmoredLum);
+        expect(cLum).toBeGreaterThanOrEqual(prevCrawlerLum - 1e-12);
+        prevCrawlerLum = cLum;
+
+        const sOut = resolveSwarmLodHullOutline(
+          sprinterRoutine,
+          'swarm_lod',
+          standardSprinterStroke,
+          sprinterRoutine.radius,
+          y,
+          DEFAULT_DEFENSE_LINE_Y,
+          scratch,
+        );
+        expect(sOut).toBe(scratch);
+        expect(sOut.isDecluttered).toBe(true);
+        expect(sOut.rimExpandPx).toBe(1.15);
+        expect(sOut.outerRadius).toBeCloseTo(14 + 1.15, 6);
+        expect(sOut.outerRadius).toBeLessThan(14 + 1.8);
+        expect(sOut.strokeAlpha).toBe(1);
+        const sLum = relativeLuminance(sOut.strokeColor);
+        expect(sLum).toBeLessThan(standardSprinterLum);
+        expect(sLum).toBeLessThan(eliteSplitterLum);
+        expect(sLum).toBeGreaterThanOrEqual(prevSprinterLum - 1e-12);
+        prevSprinterLum = sLum;
+      }
+
+      // Far endpoints match exported constants exactly and are strictly calmer than near endpoints
+      expect(relativeLuminance(SWARM_LOD_CRAWLER_FAR_STROKE_HEX)).toBeLessThan(
+        relativeLuminance(SWARM_LOD_CRAWLER_NEAR_STROKE_HEX),
+      );
+      expect(relativeLuminance(SWARM_LOD_CRAWLER_NEAR_STROKE_HEX)).toBeLessThan(standardCrawlerLum);
+      expect(relativeLuminance(SWARM_LOD_SPRINTER_FAR_STROKE_HEX)).toBeLessThan(
+        relativeLuminance(SWARM_LOD_SPRINTER_NEAR_STROKE_HEX),
+      );
+      expect(relativeLuminance(SWARM_LOD_SPRINTER_NEAR_STROKE_HEX)).toBeLessThan(standardSprinterLum);
+
+      // Routine ash-mite also declutters cleanly to r + 1.15 in swarm_lod
+      const mOut = resolveSwarmLodHullOutline(
+        miteRoutine,
+        'swarm_lod',
+        standardSprinterStroke,
+        miteRoutine.radius,
+        160,
+        DEFAULT_DEFENSE_LINE_Y,
+      );
+      expect(mOut.isDecluttered).toBe(true);
+      expect(mOut.outerRadius).toBeCloseTo(8 + 1.15, 6);
+      expect(relativeLuminance(mOut.strokeColor)).toBeLessThan(standardSprinterLum);
+    });
+
+    it('8.2 strictly preserves WCAG 1.4.11 CR >= 3.05:1 (float & 8-bit) over #25282f, #333845, #33485a, and 1x/2x Bulwark auras across the entire depth ramp', () => {
+      const MIN_WCAG_CR = 3.05;
+      const auraOffTone = fillBulwarkAuraVisualTone(createBulwarkAuraToneScratch(), false, 0, 0);
+      const auraPeakTone = fillBulwarkAuraVisualTone(
+        createBulwarkAuraToneScratch(),
+        true,
+        1.0,
+        (1000 / 1.35) * 0.25,
+      );
+
+      // Background test matrix: bare road surfaces + #685434 centerline + inner hullFill + #33485a + 1x/2x Boss & Ash-Warder Bulwark auras
+      const centerlineRgb = unpackRgb(0xb98939);
+      const asphaltRgb = unpackRgb(ASPHALT_BASE_HEX);
+      const bgMatrix: Array<{ readonly label: string; readonly bgF: RgbTuple; readonly bg8: RgbTuple }> = [
+        { label: '#181c23 void', bgF: unpackRgb(0x181c23), bg8: unpackRgb(0x181c23) },
+        { label: '#25282f asphalt', bgF: asphaltRgb, bg8: asphaltRgb },
+        { label: '#2f343e bunker', bgF: unpackRgb(0x2f343e), bg8: unpackRgb(0x2f343e) },
+        { label: '#333845 lane-dash', bgF: unpackRgb(0x333845), bg8: unpackRgb(0x333845) },
+        {
+          label: '#685434 centerline (0xb98939@0.45/#25282f)',
+          bgF: blendFloat(centerlineRgb, 0.45, asphaltRgb),
+          bg8: blend8Bit(centerlineRgb, 0.45, asphaltRgb),
+        },
+        { label: '#685434 centerline (exact hex)', bgF: unpackRgb(0x685434), bg8: unpackRgb(0x685434) },
+        { label: '#4e5460 crawler hullFill', bgF: unpackRgb(0x4e5460), bg8: unpackRgb(0x4e5460) },
+        { label: '#2c313c sprinter hullFill', bgF: unpackRgb(0x2c313c), bg8: unpackRgb(0x2c313c) },
+        { label: '#33485a ref-bulwark', bgF: unpackRgb(0x33485a), bg8: unpackRgb(0x33485a) },
+      ];
+
+      // 1x & 2x Flash-OFF Boss & Ash-Warder Bulwark auras over #25282f asphalt and #333845 lane-dash
+      const offAuras: ReadonlyArray<{ readonly name: string; readonly color: number; readonly alpha: number }> = [
+        { name: 'BossAura-OFF', color: auraOffTone.fillColor, alpha: auraOffTone.fillAlpha },
+        { name: 'WarderAura-OFF', color: 0x2ea89a, alpha: 0.06 },
+      ];
+      for (const baseHex of [ASPHALT_BASE_HEX, 0x333845] as const) {
+        const baseRgb = unpackRgb(baseHex);
+        for (const aura of offAuras) {
+          const aRgb = unpackRgb(aura.color);
+          const bg1F = blendFloat(aRgb, aura.alpha, baseRgb);
+          const bg2F = blendFloat(aRgb, aura.alpha, bg1F);
+          const bg1Q = blend8Bit(aRgb, aura.alpha, baseRgb);
+          const bg2Q = blend8Bit(aRgb, aura.alpha, bg1Q);
+          bgMatrix.push({ label: `1x ${aura.name} / #${baseHex.toString(16)}`, bgF: bg1F, bg8: bg1Q });
+          bgMatrix.push({ label: `2x ${aura.name} / #${baseHex.toString(16)}`, bgF: bg2F, bg8: bg2Q });
+        }
+      }
+
+      // 1x Flash-100% peak Boss & Ash-Warder Bulwark auras over #25282f & #333845,
+      // PLUS 2x Flash-100% peak Boss & Ash-Warder Bulwark auras over #25282f asphalt
+      const peakAuras: ReadonlyArray<{ readonly name: string; readonly color: number; readonly alpha: number }> = [
+        { name: 'BossAura-PEAK', color: auraPeakTone.fillColor, alpha: auraPeakTone.fillAlpha },
+        { name: 'WarderAura-PEAK', color: 0x40ecd8, alpha: 0.14 },
+      ];
+      for (const aura of peakAuras) {
+        const aRgb = unpackRgb(aura.color);
+        for (const baseHex of [ASPHALT_BASE_HEX, 0x333845] as const) {
+          const baseRgb = unpackRgb(baseHex);
+          bgMatrix.push({
+            label: `1x ${aura.name} / #${baseHex.toString(16)}`,
+            bgF: blendFloat(aRgb, aura.alpha, baseRgb),
+            bg8: blend8Bit(aRgb, aura.alpha, baseRgb),
+          });
+        }
+        const asphRgb = unpackRgb(ASPHALT_BASE_HEX);
+        const asph1F = blendFloat(aRgb, aura.alpha, asphRgb);
+        const asph2F = blendFloat(aRgb, aura.alpha, asph1F);
+        const asph1Q = blend8Bit(aRgb, aura.alpha, asphRgb);
+        const asph2Q = blend8Bit(aRgb, aura.alpha, asph1Q);
+        bgMatrix.push({ label: `2x ${aura.name} / #25282f`, bgF: asph2F, bg8: asph2Q });
+      }
+
+      const scratch = createSwarmLodHullOutlineScratch();
+      const nearLimitY = DEFAULT_DEFENSE_LINE_Y - NEAR_BREACH_DETAIL_OFFSET_Y;
+      const sampleYs = [DEFAULT_HORIZON_Y, 150, 260, 380, 490, nearLimitY - 1];
+
+      for (const archetype of ['crawler', 'sprinter'] as const) {
+        const entity = makeEntity({ archetype, radius: archetype === 'crawler' ? 17 : 14 });
+        const baseStroke = archetype === 'crawler' ? 0xa9aeb5 : 0xf59e0b;
+
+        for (const y of sampleYs) {
+          const outline = resolveSwarmLodHullOutline(
+            entity,
+            'swarm_lod',
+            baseStroke,
+            entity.radius,
+            y,
+            DEFAULT_DEFENSE_LINE_Y,
+            scratch,
+          );
+          expect(outline.isDecluttered).toBe(true);
+          expect(outline.strokeAlpha).toBe(1);
+          const fgRgb = unpackRgb(outline.strokeColor);
+
+          for (const bg of bgMatrix) {
+            const outF = blendFloat(fgRgb, outline.strokeAlpha, bg.bgF);
+            const out8 = blend8Bit(fgRgb, outline.strokeAlpha, bg.bg8);
+            const crF = crFromRgb(outF, bg.bgF);
+            const cr8 = crFromRgb(out8, bg.bg8);
+            expect(
+              crF,
+              `${archetype}@y=${y} 0x${outline.strokeColor.toString(16)} over ${bg.label}: float CR=${crF.toFixed(4)} < ${MIN_WCAG_CR}`,
+            ).toBeGreaterThanOrEqual(MIN_WCAG_CR);
+            expect(
+              cr8,
+              `${archetype}@y=${y} 0x${outline.strokeColor.toString(16)} over ${bg.label}: 8-bit CR=${cr8.toFixed(4)} < ${MIN_WCAG_CR}`,
+            ).toBeGreaterThanOrEqual(MIN_WCAG_CR);
+          }
+        }
+      }
+    });
+
+    it('8.3 leaves ALL elites, Bosses, near-line standard grunts, capability-flagged units, and #7..#12 expansion species 100% untouched', () => {
+      const untouchedCases: ReadonlyArray<{
+        readonly label: string;
+        readonly entity: SwarmLodHullOutlineEntity;
+        readonly lodTier: EntityLodTier;
+        readonly baseStroke: number;
+      }> = [
+        // Near-line standard, sparse standard & R1 P1-2 near-breach overflow grunts demoted to swarm_lod (y >= defenseLineY - 220)
+        { label: 'standard crawler', entity: makeEntity({ archetype: 'crawler', kind: 'ash-dragger', y: 650 }), lodTier: 'standard', baseStroke: 0xa9aeb5 },
+        { label: 'standard sprinter', entity: makeEntity({ archetype: 'sprinter', kind: 'cinder-dart', y: 650, radius: 14 }), lodTier: 'standard', baseStroke: 0xf59e0b },
+        { label: 'near-breach boundary crawler demoted to swarm_lod (y=600)', entity: makeEntity({ archetype: 'crawler', kind: 'ash-dragger', y: DEFAULT_DEFENSE_LINE_Y - NEAR_BREACH_DETAIL_OFFSET_Y }), lodTier: 'swarm_lod', baseStroke: 0xa9aeb5 },
+        { label: 'near-breach wall ash-mite demoted to swarm_lod (y=780)', entity: makeEntity({ archetype: 'sprinter', kind: 'ash-mite', radius: 8, y: 780 }), lodTier: 'swarm_lod', baseStroke: 0xf59e0b },
+        { label: 'elite tier crawler', entity: makeEntity({ archetype: 'crawler', kind: 'ash-dragger', y: 200 }), lodTier: 'elite', baseStroke: 0xa9aeb5 },
+        // Bosses
+        { label: 'boss warden', entity: makeEntity({ archetype: 'warden', kind: 'tidebringer-ironspine', isBoss: true, radius: 44, y: 200 }), lodTier: 'swarm_lod', baseStroke: 0xe6e8ec },
+        { label: 'boss crawler flag', entity: makeEntity({ archetype: 'crawler', isBoss: true, radius: 40, y: 200 }), lodTier: 'swarm_lod', baseStroke: 0xe6e8ec },
+        { label: 'tidebringer kind override', entity: makeEntity({ archetype: 'crawler', kind: 'tidebringer-veilcaster', isBoss: false, radius: 40, y: 200 }), lodTier: 'swarm_lod', baseStroke: 0x7dd3fc },
+        // Non-routine archetypes
+        { label: 'armored', entity: makeEntity({ archetype: 'armored', kind: 'slag-carapace', radius: 20, y: 200 }), lodTier: 'swarm_lod', baseStroke: 0x8b95a3 },
+        { label: 'splitter', entity: makeEntity({ archetype: 'splitter', kind: 'fissure-husk', radius: 16, y: 200 }), lodTier: 'swarm_lod', baseStroke: 0xa9aeb5 },
+        { label: 'spitter', entity: makeEntity({ archetype: 'spitter', kind: 'ember-spitter', radius: 15, y: 200 }), lodTier: 'swarm_lod', baseStroke: 0x8b95a3 },
+        { label: 'warden', entity: makeEntity({ archetype: 'warden', radius: 30, y: 200 }), lodTier: 'swarm_lod', baseStroke: 0xe6e8ec },
+        // All #7..#12 expansion species (even if explicitly routed into swarm_lod or given crawler/sprinter archetype)
+        { label: 'ash-warder (#9)', entity: makeEntity({ archetype: 'armored', kind: 'ash-warder', radius: 20, y: 200 }), lodTier: 'swarm_lod', baseStroke: 0x3ed8c6 },
+        { label: 'ash-warder kind override', entity: makeEntity({ archetype: 'crawler', kind: 'ash-warder', radius: 20, y: 200 }), lodTier: 'swarm_lod', baseStroke: 0x3ed8c6 },
+        { label: 'slag-aegis (#7)', entity: makeEntity({ archetype: 'armored', kind: 'slag-aegis', radius: 20, shield: 155, maxShield: 155, y: 200 }), lodTier: 'swarm_lod', baseStroke: 0x94a3b8 },
+        { label: 'slag-aegis unshielded', entity: makeEntity({ archetype: 'crawler', kind: 'slag-aegis', radius: 20, shield: 0, maxShield: 0, y: 200 }), lodTier: 'swarm_lod', baseStroke: 0x94a3b8 },
+        { label: 'scorch-hexer (#8)', entity: makeEntity({ archetype: 'spitter', kind: 'scorch-hexer', radius: 14, y: 200 }), lodTier: 'swarm_lod', baseStroke: 0xfb923c },
+        { label: 'scorch-hexer kind override', entity: makeEntity({ archetype: 'crawler', kind: 'scorch-hexer', radius: 14, y: 200 }), lodTier: 'swarm_lod', baseStroke: 0xfb923c },
+        { label: 'flare-skitter (#10)', entity: makeEntity({ archetype: 'sprinter', kind: 'flare-skitter', selfDestructOnAttack: true, radius: 11, y: 200 }), lodTier: 'swarm_lod', baseStroke: 0xfba83c },
+        { label: 'flare-skitter kind override', entity: makeEntity({ archetype: 'sprinter', kind: 'flare-skitter', radius: 11, y: 200 }), lodTier: 'swarm_lod', baseStroke: 0xd99226 },
+        { label: 'cinder-brood (#11)', entity: makeEntity({ archetype: 'splitter', kind: 'cinder-brood', radius: 18, y: 200 }), lodTier: 'swarm_lod', baseStroke: 0xa9aeb5 },
+        { label: 'kiln-ram (#12) pre-enrage', entity: makeEntity({ archetype: 'crawler', kind: 'kiln-ram', enrage: { hpThresholdRatio: 0.5, speedMultiplier: 2.2 }, enraged: false, radius: 19, y: 200 }), lodTier: 'swarm_lod', baseStroke: 0xa9aeb5 },
+        { label: 'kiln-ram (#12) enraged', entity: makeEntity({ archetype: 'crawler', kind: 'kiln-ram', enraged: true, radius: 19, y: 200 }), lodTier: 'swarm_lod', baseStroke: 0xa9aeb5 },
+        // Generic capability flags on crawler/sprinter archetypes
+        { label: 'custom bulwark emitter', entity: { ...makeEntity({ archetype: 'crawler', y: 200 }), bulwarkAura: { radius: 90, damageReduction: 0.3 } }, lodTier: 'swarm_lod', baseStroke: 0x3ed8c6 },
+        { label: 'enraged crawler', entity: makeEntity({ archetype: 'crawler', enraged: true, y: 200 }), lodTier: 'swarm_lod', baseStroke: 0xa9aeb5 },
+        { label: 'enrage-capable crawler', entity: makeEntity({ archetype: 'crawler', enrage: { hpThresholdRatio: 0.5, speedMultiplier: 2.0 }, y: 200 }), lodTier: 'swarm_lod', baseStroke: 0xa9aeb5 },
+        { label: 'volatile sprinter', entity: makeEntity({ archetype: 'sprinter', selfDestructOnAttack: true, y: 200, radius: 14 }), lodTier: 'swarm_lod', baseStroke: 0xf59e0b },
+        { label: 'heat-attack crawler', entity: { ...makeEntity({ archetype: 'crawler', y: 200 }), turretHeatOnHit: 9 }, lodTier: 'swarm_lod', baseStroke: 0xfb923c },
+        { label: 'active-shield crawler', entity: makeEntity({ archetype: 'crawler', shield: 20, maxShield: 20, y: 200 }), lodTier: 'swarm_lod', baseStroke: 0xa9aeb5 },
+        { label: 'broken-maxShield sprinter', entity: makeEntity({ archetype: 'sprinter', shield: 0, maxShield: 30, y: 200, radius: 14 }), lodTier: 'swarm_lod', baseStroke: 0xf59e0b },
+        { label: 'heavy-armor crawler', entity: makeEntity({ archetype: 'crawler', armor: 12, y: 200 }), lodTier: 'swarm_lod', baseStroke: 0xa9aeb5 },
+        { label: 'custom splitter crawler', entity: { ...makeEntity({ archetype: 'crawler', y: 200 }), splitIntoId: 'ash-mite' }, lodTier: 'swarm_lod', baseStroke: 0xa9aeb5 },
+      ];
+
+      const scratch = createSwarmLodHullOutlineScratch();
+      for (const tc of untouchedCases) {
+        const res = resolveSwarmLodHullOutline(
+          tc.entity,
+          tc.lodTier,
+          tc.baseStroke,
+          tc.entity.radius,
+          tc.entity.y,
+          DEFAULT_DEFENSE_LINE_Y,
+          scratch,
+        );
+        expect(res, tc.label).toBe(scratch);
+        expect(res.isDecluttered, `${tc.label} must NOT declutter`).toBe(false);
+        expect(res.rimExpandPx, `${tc.label} rimExpandPx`).toBe(SWARM_LOD_DEFAULT_RIM_EXPAND_PX);
+        expect(res.outerRadius, `${tc.label} outerRadius`).toBeCloseTo(
+          tc.entity.radius + SWARM_LOD_DEFAULT_RIM_EXPAND_PX,
+          6,
+        );
+        expect(res.strokeColor, `${tc.label} strokeColor untouched`).toBe(tc.baseStroke);
+        expect(res.strokeAlpha, `${tc.label} strokeAlpha`).toBe(1);
+      }
+    });
+
+    it('8.4 guarantees zero-GC scratch reuse, NaN/Infinity/negative radius boundary safety, and hygiene compliance', () => {
+      const scratch = createSwarmLodHullOutlineScratch();
+      const routine = makeEntity({ archetype: 'crawler', kind: 'ash-dragger', radius: 17, y: 200 });
+
+      // Zero-GC scratch identity across 200 calls
+      for (let i = 0; i < 200; i += 1) {
+        const out = resolveSwarmLodHullOutline(
+          routine,
+          i % 3 === 0 ? 'standard' : 'swarm_lod',
+          0xa9aeb5,
+          17,
+          80 + (i % 50) * 10,
+          DEFAULT_DEFENSE_LINE_Y,
+          scratch,
+        );
+        expect(out).toBe(scratch);
+      }
+
+      // Boundary safety: NaN, Infinity, -Infinity, negative, and zero radius never produce NaN or negative outputs
+      for (const badRadius of [
+        Number.NaN,
+        Number.POSITIVE_INFINITY,
+        Number.NEGATIVE_INFINITY,
+        -12,
+        -0.001,
+        0,
+      ]) {
+        for (const lodTier of ['swarm_lod', 'standard'] as const) {
+          const out = resolveSwarmLodHullOutline(
+            routine,
+            lodTier,
+            0xa9aeb5,
+            badRadius,
+            200,
+            DEFAULT_DEFENSE_LINE_Y,
+            scratch,
+          );
+          expect(Number.isFinite(out.outerRadius)).toBe(true);
+          expect(Number.isFinite(out.rimExpandPx)).toBe(true);
+          expect(out.outerRadius).toBe(0);
+          expect(out.rimExpandPx).toBe(0);
+          expect(out.strokeAlpha).toBe(1);
+        }
+      }
+
+      // Non-finite y, defenseLineY, and baseStrokeColor fail-safe cleanly without NaN
+      for (const badY of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+        const out = resolveSwarmLodHullOutline(
+          routine,
+          'swarm_lod',
+          0xa9aeb5,
+          17,
+          badY,
+          Number.NaN,
+          scratch,
+        );
+        expect(out.isDecluttered).toBe(true);
+        expect(out.outerRadius).toBeCloseTo(17 + 1.15, 6);
+        expect(out.strokeColor).toBe(SWARM_LOD_CRAWLER_FAR_STROKE_HEX);
+      }
+
+      const badBaseOut = resolveSwarmLodHullOutline(
+        routine,
+        'standard',
+        Number.NaN,
+        17,
+        650,
+        DEFAULT_DEFENSE_LINE_Y,
+        scratch,
+      );
+      expect(badBaseOut.isDecluttered).toBe(false);
+      expect(badBaseOut.strokeColor).toBe(0xa9aeb5);
+
+      // Hygiene redlines in src/render/hordeVisuals.ts
+      const src = readFileSync(resolve(process.cwd(), 'src/render/hordeVisuals.ts'), 'utf8');
+      expect(src.match(/\b[Ww]ave\b|zombie|僵尸|丧尸/g)).toBeNull();
+      expect(src.match(/@ts-ignore|eslint-disable|console\.log|Math\.random/g)).toBeNull();
+      expect(src.match(/:\s*any\b|\bas\s+any\b/g)).toBeNull();
+    });
+
+    it('8.5 live AshtideScene.drawAsher renders exact r + 1.15 outer hull spread & calmed stroke for swarm_lod routine grunts vs r + 1.8 for specials & full rims for near-line standard (WebGL + Canvas2D parity, 0 strokePath)', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe;
+      const webglGfx = new OutlineRecordingWebGLGfx();
+      const canvas2dGfx = new OutlineRecordingCanvas2DGfx();
+      s.worldGfx = webglGfx;
+      const initialScratchRef = s.swarmLodOutlineScratch;
+
+      const measureTriSpread = (tris: readonly RecordedTri[], cx: number, cy: number) => {
+        let minX = Number.POSITIVE_INFINITY;
+        let maxX = Number.NEGATIVE_INFINITY;
+        let minY = Number.POSITIVE_INFINITY;
+        let maxY = Number.NEGATIVE_INFINITY;
+        for (const t of tris) {
+          for (const x of [t.x0, t.x1, t.x2]) {
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+          }
+          for (const y of [t.y0, t.y1, t.y2]) {
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+          }
+        }
+        return {
+          halfW: Math.max(cx - minX, maxX - cx),
+          topOffset: cy - minY,
+          bottomOffset: maxY - cy,
+        };
+      };
+
+      // A. Routine distant swarm_lod crawler (ash-dragger) & sprinter (cinder-dart): WebGL + Canvas2D exact r + 1.15 spread
+      const routineCrawler = makeLiveAsher(9001, {
+        kind: 'ash-dragger',
+        archetype: 'crawler',
+        x: 270,
+        y: 200,
+        radius: 17,
+      });
+      const expectedCrawlerOutline = resolveSwarmLodHullOutline(
+        routineCrawler,
+        'swarm_lod',
+        0xa9aeb5,
+        17,
+        200,
+        DEFAULT_DEFENSE_LINE_Y,
+      );
+      webglGfx.clear();
+      s.drawAsher(webglGfx, routineCrawler, 270, 200, 120, 'swarm_lod');
+      expect(webglGfx.strokePathCount).toBe(0);
+      const crawlerOuterTris = webglGfx.triangles.filter(
+        (t) => t.color === expectedCrawlerOutline.strokeColor && t.alpha === 1,
+      );
+      expect(crawlerOuterTris.length).toBe(3); // 5-vert convex hull fan = 3 triangles
+      const cSpread = measureTriSpread(crawlerOuterTris, 270, 200);
+      const expectedCrawlerRo = 17 + 1.15;
+      expect(cSpread.halfW).toBeCloseTo(expectedCrawlerRo * 0.96, 4);
+      expect(cSpread.topOffset).toBeCloseTo(expectedCrawlerRo * 0.82, 4);
+      expect(cSpread.bottomOffset).toBeCloseTo(expectedCrawlerRo * 1.14, 4);
+      // Confirm full 0xa9aeb5 was NOT used for far routine crawler
+      expect(webglGfx.triangles.filter((t) => t.color === 0xa9aeb5).length).toBe(0);
+
+      // Canvas2D fallback parity for routine crawler
+      canvas2dGfx.clear();
+      s.drawAsher(canvas2dGfx, routineCrawler, 270, 200, 120, 'swarm_lod');
+      expect(canvas2dGfx.strokePathCount).toBe(0);
+      const c2dOuter = canvas2dGfx.polys.find(
+        (p) => p.color === expectedCrawlerOutline.strokeColor && p.alpha === 1,
+      );
+      expect(c2dOuter).toBeDefined();
+      const c2dHalfW = Math.max(...c2dOuter!.xs.map((x) => Math.abs(x - 270)));
+      expect(c2dHalfW).toBeCloseTo(expectedCrawlerRo * 0.96, 4);
+
+      const routineSprinter = makeLiveAsher(9002, {
+        kind: 'cinder-dart',
+        archetype: 'sprinter',
+        x: 270,
+        y: 200,
+        radius: 14,
+      });
+      const expectedSprinterOutline = resolveSwarmLodHullOutline(
+        routineSprinter,
+        'swarm_lod',
+        0xf59e0b,
+        14,
+        200,
+        DEFAULT_DEFENSE_LINE_Y,
+      );
+      webglGfx.clear();
+      s.drawAsher(webglGfx, routineSprinter, 270, 200, 120, 'swarm_lod');
+      expect(webglGfx.strokePathCount).toBe(0);
+      const sprinterOuterTris = webglGfx.triangles.filter(
+        (t) => t.color === expectedSprinterOutline.strokeColor && t.alpha === 1,
+      );
+      expect(sprinterOuterTris.length).toBe(3);
+      const sSpread = measureTriSpread(sprinterOuterTris, 270, 200);
+      const expectedSprinterRo = 14 + 1.15;
+      expect(sSpread.halfW).toBeCloseTo(expectedSprinterRo * 0.96, 4);
+      expect(sSpread.topOffset).toBeCloseTo(expectedSprinterRo * 0.82, 4);
+      expect(sSpread.bottomOffset).toBeCloseTo(expectedSprinterRo * 1.14, 4);
+      expect(webglGfx.triangles.filter((t) => t.color === 0xf59e0b).length).toBe(0);
+
+      // B. Special / priority entities in swarm_lod keep exact r + 1.8 spread & untouched stroke colors
+      const specialSwarmCases: ReadonlyArray<{ readonly asher: Asher; readonly expectedColor: number }> = [
+        {
+          asher: makeLiveAsher(9010, { kind: 'slag-aegis', archetype: 'armored', radius: 20, shield: 155, maxShield: 155 }),
+          expectedColor: 0x94a3b8,
+        },
+        {
+          asher: makeLiveAsher(9011, { kind: 'kiln-ram', archetype: 'crawler', radius: 19, enrage: { hpThresholdRatio: 0.5, speedMultiplier: 2.2 }, enraged: true }),
+          expectedColor: 0xa9aeb5,
+        },
+        {
+          asher: makeLiveAsher(9012, { kind: 'custom-volatile', archetype: 'sprinter', radius: 14, selfDestructOnAttack: true }),
+          expectedColor: 0xf59e0b,
+        },
+      ];
+      for (const sc of specialSwarmCases) {
+        webglGfx.clear();
+        s.drawAsher(webglGfx, sc.asher, sc.asher.x, sc.asher.y, 120, 'swarm_lod');
+        expect(webglGfx.strokePathCount).toBe(0);
+        const outerTris = webglGfx.triangles.slice(0, 3);
+        expect(outerTris.length).toBe(3);
+        expect(outerTris[0]!.color).toBe(sc.expectedColor);
+        const spread = measureTriSpread(outerTris, sc.asher.x, sc.asher.y);
+        const expectedRo = sc.asher.radius + 1.8;
+        expect(spread.halfW).toBeCloseTo(expectedRo * 0.96, 4);
+        expect(spread.topOffset).toBeCloseTo(expectedRo * 0.82, 4);
+        expect(spread.bottomOffset).toBeCloseTo(expectedRo * 1.14, 4);
+      }
+
+      // C. Near-line standard crawler & sprinter keep full untouched standard stroke (0xa9aeb5 / 0xf59e0b)
+      const nearCrawler = makeLiveAsher(9020, { kind: 'ash-dragger', archetype: 'crawler', x: 270, y: 680, radius: 17 });
+      webglGfx.clear();
+      s.drawAsher(webglGfx, nearCrawler, 270, 680, 120, 'standard');
+      expect(webglGfx.strokePathCount).toBe(0);
+      expect(webglGfx.triangles.filter((t) => t.color === 0xa9aeb5).length).toBeGreaterThan(0);
+
+      const nearSprinter = makeLiveAsher(9021, { kind: 'cinder-dart', archetype: 'sprinter', x: 270, y: 680, radius: 14 });
+      webglGfx.clear();
+      s.drawAsher(webglGfx, nearSprinter, 270, 680, 120, 'standard');
+      expect(webglGfx.strokePathCount).toBe(0);
+      expect(webglGfx.triangles.filter((t) => t.color === 0xf59e0b).length).toBeGreaterThan(0);
+
+      // C2 (R1 P1-2): Near-breach overflow grunts demoted to swarm_lod when activeCount > 60 & > 24 near-line grunts
+      // MUST retain untouched r + 1.8 and standard stroke color (never slimmed/dimmed at the defense wall!)
+      const overflowNearMite = makeLiveAsher(9022, { kind: 'ash-mite', archetype: 'sprinter', x: 270, y: 780, radius: 8 });
+      webglGfx.clear();
+      s.drawAsher(webglGfx, overflowNearMite, 270, 780, 120, 'swarm_lod');
+      expect(webglGfx.strokePathCount).toBe(0);
+      const overflowOuterTris = webglGfx.triangles.slice(0, 3);
+      expect(overflowOuterTris.length).toBe(3);
+      expect(overflowOuterTris[0]!.color, 'R1 P1-2: near-breach demoted swarm_lod mite keeps full 0xf59e0b stroke').toBe(0xf59e0b);
+      const overflowSpread = measureTriSpread(overflowOuterTris, 270, 780);
+      expect(overflowSpread.halfW, 'R1 P1-2: near-breach demoted swarm_lod mite keeps full r+1.8').toBeCloseTo((8 + 1.8) * 0.96, 4);
+
+      // D. Full renderWorld pass on dense horde (> 60 active with > 24 near-breach grunts so nearStandardGruntBudget demotes overflow):
+      // zero strokePath & zero reallocation of swarmLodOutlineScratch
+      const horde: Asher[] = [];
+      for (let i = 0; i < 42; i += 1) {
+        horde.push(
+          makeLiveAsher(9100 + i, {
+            kind: i % 2 === 0 ? 'ash-dragger' : 'cinder-dart',
+            archetype: i % 2 === 0 ? 'crawler' : 'sprinter',
+            x: 90 + (i % 9) * 44,
+            y: 110 + Math.floor(i / 9) * 60,
+            radius: i % 2 === 0 ? 17 : 14,
+          }),
+        );
+      }
+      for (let i = 0; i < 28; i += 1) {
+        horde.push(
+          makeLiveAsher(9200 + i, {
+            kind: i % 2 === 0 ? 'ash-dragger' : 'ash-mite',
+            archetype: i % 2 === 0 ? 'crawler' : 'sprinter',
+            x: 90 + (i % 10) * 38,
+            y: 640 + Math.floor(i / 10) * 55,
+            radius: i % 2 === 0 ? 17 : 8,
+          }),
+        );
+      }
+      horde.push(
+        makeLiveAsher(9300, { kind: 'slag-aegis', archetype: 'armored', x: 220, y: 260, radius: 20, shield: 155, maxShield: 155 }),
+        makeLiveAsher(9301, { kind: 'ash-warder', archetype: 'armored', x: 320, y: 260, radius: 20, shield: 48, maxShield: 48, bulwarkAura: { radius: 135, damageReduction: 0.32 } }),
+      );
+      s.sim.ashers = horde;
+      webglGfx.clear();
+      s.renderWorld(1);
+      expect(webglGfx.strokePathCount).toBe(0);
+      expect(s.swarmLodOutlineScratch).toBe(initialScratchRef);
+
+      s.events.emit('shutdown');
     });
   });
 });

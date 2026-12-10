@@ -136,6 +136,7 @@ import {
   createDefenseLineThreatScratch,
   createEnragedVisualToneScratch,
   createHorizonHordeScratch,
+  createSwarmLodHullOutlineScratch,
   createThrottleRedlineScratch,
   createVolatileCoreToneScratch,
   drawAshWarderBulwarkField,
@@ -172,6 +173,7 @@ import {
   resolveHordeKillHitstopKind,
   resolveKillShardCount,
   resolveMultiHitSparkCount,
+  resolveSwarmLodHullOutline,
   resolveSwarmLodStyle,
   resolveThrottleRedlineState,
   selectCombatParticleSlot,
@@ -196,6 +198,7 @@ import {
   type MutableEliteMarkerSpec,
   type MutableHitFlashState,
   type MutableOptionalSimThrottleFields,
+  type MutableSwarmLodHullOutline,
   type MutableThrottleRedlineState,
   type SwarmLodVisualFlags,
   type ThrottleRedlineState,
@@ -3855,6 +3858,8 @@ export class AshtideScene extends Phaser.Scene {
     hasHeatAttack: false,
     isVolatile: false,
   };
+  private readonly swarmLodOutlineScratch: MutableSwarmLodHullOutline =
+    createSwarmLodHullOutlineScratch();
   private readonly sameTickFireRays: Array<{
     x: number;
     y: number;
@@ -20507,7 +20512,16 @@ export class AshtideScene extends Phaser.Scene {
     if (lodTier === 'swarm_lod') {
       const cx = renderX;
       const cy = renderY;
-      const ro = r + 1.8;
+      const lodOutline = resolveSwarmLodHullOutline(
+        asher,
+        lodTier,
+        hullStroke,
+        r,
+        cy,
+        this.sim.world.defenseLineY,
+        this.swarmLodOutlineScratch,
+      );
+      const ro = lodOutline.outerRadius;
       HULL_VERTS_SCRATCH[0] = cx - ro * 0.72;
       HULL_VERTS_SCRATCH[1] = cy - ro * 0.82;
       HULL_VERTS_SCRATCH[2] = cx + ro * 0.72;
@@ -20518,7 +20532,7 @@ export class AshtideScene extends Phaser.Scene {
       HULL_VERTS_SCRATCH[7] = cy + ro * 1.14;
       HULL_VERTS_SCRATCH[8] = cx - ro * 0.96;
       HULL_VERTS_SCRATCH[9] = cy + ro * 0.14;
-      g.fillStyle(hullStroke, 1);
+      g.fillStyle(lodOutline.strokeColor, lodOutline.strokeAlpha);
       fillConvexPolyFan(g, HULL_VERTS_SCRATCH, 5, WORLD_HIGHWAY_CLIP_BOUNDS);
 
       HULL_VERTS_SCRATCH[0] = cx - r * 0.72;
@@ -20689,7 +20703,7 @@ export class AshtideScene extends Phaser.Scene {
         const bTone = this.bulwarkToneScratch;
         const isWarderSource = lodBulwarkSource === 2;
         const chevW = r * 0.58;
-        const chevY = cy - (r + 1.8) * 0.82 - 5.5;
+        const chevY = cy - ro * 0.82 - 5.5;
         const chevColor = isWarderSource
           ? asherFlashIntensity > 0
             ? lerpColor(ASH_WARDER_STEADY_TEAL_HEX, ASH_WARDER_FLASH_TEAL_HEX, asherFlashIntensity)
@@ -20723,7 +20737,7 @@ export class AshtideScene extends Phaser.Scene {
           : 0xd99226;
         const lawAlpha = 0.82 + 0.14 * asherFlashIntensity;
         const chevW = r * 0.56;
-        const chevY = cy - (r + 1.8) * 0.82 - 5.5;
+        const chevY = cy - ro * 0.82 - 5.5;
         fillThickLineFast(g, cx - chevW, chevY + 3, cx, chevY - 3, 1.8, lawColor, lawAlpha, overlayClip);
         fillThickLineFast(g, cx, chevY - 3, cx + chevW, chevY + 3, 1.8, lawColor, lawAlpha, overlayClip);
       }
