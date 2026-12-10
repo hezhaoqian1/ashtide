@@ -581,9 +581,12 @@ export interface CdpHeapCommandClient {
   ): Promise<TResult>;
 }
 
-async function readCdpHeapMetricsMb(
-  cdp: CdpHeapCommandClient,
-): Promise<{ readonly usedMb: number | null; readonly totalMb: number | null }> {
+export interface CdpHeapMetricsMb {
+  readonly usedMb: number | null;
+  readonly totalMb: number | null;
+}
+
+async function readCdpHeapMetricsMb(cdp: CdpHeapCommandClient): Promise<CdpHeapMetricsMb> {
   try {
     const res = await cdp.send<{ readonly metrics?: readonly CdpMetricEntry[] }>(
       'Performance.getMetrics',
@@ -683,6 +686,27 @@ export function createEndPhaseHeapTracker(): EndPhaseHeapTracker {
       }
     },
   };
+}
+
+/**
+ * [R54-10] Resolves the final pre-GC end-of-run CDP heap metrics.
+ * Fails closed when `endPhaseHeap.hasAttempted()` is true (end-phase GC already ran or was
+ * attempted): never invokes `readFallbackHeapMetricsMb` after GC, preventing post-GC heap
+ * readings from silently contaminating the pre-GC `cdpJsHeapUsedMb` / `cdpJsHeapTotalMb` fields.
+ */
+export async function resolveFinalPreGcCdpHeapMb(
+  endPhaseHeap: EndPhaseHeapTracker,
+  readFallbackHeapMetricsMb: () => Promise<CdpHeapMetricsMb>,
+): Promise<CdpHeapMetricsMb> {
+  const preGcUsedMb = endPhaseHeap.getPreGcUsedMb();
+  const preGcTotalMb = endPhaseHeap.getPreGcTotalMb();
+  if (preGcUsedMb !== null) {
+    return { usedMb: preGcUsedMb, totalMb: preGcTotalMb };
+  }
+  if (endPhaseHeap.hasAttempted() || !endPhaseHeap.shouldRunPostGetResultFallback()) {
+    return { usedMb: null, totalMb: null };
+  }
+  return await readFallbackHeapMetricsMb();
 }
 
 export function buildPerfByTide(
@@ -1405,15 +1429,13 @@ async function executeIsolatedChromeRun(
     if (!rawResult || typeof rawResult !== 'object') {
       throw new Error('Browser harness did not return a valid result payload');
     }
-    const cdpPreGcEndUsedMb = endPhaseHeap.getPreGcUsedMb();
-    const cdpPreGcEndTotalMb = endPhaseHeap.getPreGcTotalMb();
-    const cdpHeap =
-      cdpPreGcEndUsedMb !== null
-        ? { usedMb: cdpPreGcEndUsedMb, totalMb: cdpPreGcEndTotalMb }
-        : await readCdpHeapMetricsMb(cdp);
-    // [R53-6] `finalizeEndHeapBeforeGetResult` unconditionally captures & records an end-phase
-    // attempt before `window.__playtestGetResult()` whenever no earlier hook did, so
-    // `endPhaseHeap.hasAttempted()` is always true here and no post-result GC fallback runs.
+    const cdpHeap = await resolveFinalPreGcCdpHeapMb(endPhaseHeap, () =>
+      readCdpHeapMetricsMb(cdp),
+    );
+    // [R53-6 / R54-10] `finalizeEndHeapBeforeGetResult` unconditionally captures & records an
+    // end-phase attempt before `window.__playtestGetResult()` whenever no earlier hook did, so
+    // `endPhaseHeap.hasAttempted()` is always true here and neither post-result GC fallback nor
+    // post-GC pre-GC-field fallback runs.
     const cdpPostGcEndMb = endPhaseHeap.getPostGcEndMb();
     const cdpPostGcEndFrame = endPhaseHeap.getPostGcEndFrame();
     const cdpRetainedDeltaMb =
@@ -1603,8 +1625,8 @@ async function executeIsolatedChromeRun(
         heapSamplesMb: rawResult.heapSamplesMb,
         heapTimeline,
         heapPeakMb,
-        cdpJsHeapUsedMb: cdpPreGcEndUsedMb ?? cdpHeap.usedMb,
-        cdpJsHeapTotalMb: cdpPreGcEndTotalMb ?? cdpHeap.totalMb,
+        cdpJsHeapUsedMb: cdpHeap.usedMb,
+        cdpJsHeapTotalMb: cdpHeap.totalMb,
         cdpPostGcStartMb,
         cdpPostGcStartFrame,
         cdpPostGcEndMb,

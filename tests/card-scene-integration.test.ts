@@ -655,9 +655,10 @@ interface SceneInternals {
   terminalExecutionBrightCooldownMs: number;
   cinderletDetonateBrightCooldownMs: number;
   trenchSpikeBrightCooldownMs: number;
-  terminalExecutionOptScratch: { alphaScale: number };
-  cinderletMineOptScratch: { alphaScale: number };
-  trenchSpikeOptScratch: { alphaScale: number };
+  terminalExecutionOptScratch: { alphaScale: number; flashEnabled: boolean; flashIntensity: number };
+  cinderletMineOptScratch: { alphaScale: number; flashEnabled: boolean; flashIntensity: number };
+  trenchSpikeOptScratch: { alphaScale: number; flashEnabled: boolean; flashIntensity: number };
+  asherMarkerScratch: { ruptureActive: boolean; emberCharges: number; arcAnchorActive: boolean; shieldOuterBottomOffsetPx?: number };
   cryoInversionHaloRatio: number;
   weldDroneLeftPulseMs: number;
   weldDroneRightPulseMs: number;
@@ -5831,6 +5832,67 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       s.worldGfx.resetStats(); s.renderWorld(1);
       expect(s.emergencyBulkheadOptScratch.flashEnabled).toBe(true);
       expect(s.emergencyBulkheadOptScratch.alphaScale).toBeCloseTo(1, 6);
+      scene.events.emit('shutdown');
+    });
+
+    it('[Q9 · B3-3A] gates Batch 3A transient FX pools on !reducedMotion (flashEnabled=false, flashIntensity=0)', () => {
+      const scene = mountScene('?cards=expansion&turret=ridgebreaker');
+      const s = asInternals(scene);
+      s.sim.ashers = []; s.sim.projectiles = []; s.sim.deployables = []; s.sim.burnZones = []; s.sim.cinderlets = [];
+      s.sim.tideState.totalToSpawn = 999; s.sim.tideState.pendingSpawns = keepAliveSpawn();
+      s.sim.phase = 'combat'; s.sim.tick = 700; s.sim.turret.overheated = false; s.sim.turret.heat = 0; s.sim.turret.fireCooldown = 999;
+      s.resetExpansionFxPools();
+
+      // Seed bright entries directly into all 3 Batch 3A transient FX pools
+      s.terminalExecutionFxPool[0]!.active = true;
+      s.terminalExecutionFxPool[0]!.remainingMs = 120;
+      s.terminalExecutionFxPool[0]!.bright = true;
+      s.terminalExecutionFxPool[0]!.x = 260; s.terminalExecutionFxPool[0]!.y = 360;
+      s.cinderletDetonateFxPool[0]!.active = true;
+      s.cinderletDetonateFxPool[0]!.remainingMs = 120;
+      s.cinderletDetonateFxPool[0]!.bright = true;
+      s.cinderletDetonateFxPool[0]!.x = 290; s.cinderletDetonateFxPool[0]!.y = 400;
+      s.trenchSpikeFxPool[0]!.active = true;
+      s.trenchSpikeFxPool[0]!.remainingMs = 120;
+      s.trenchSpikeFxPool[0]!.bright = true;
+      s.trenchSpikeFxPool[0]!.x = 270; s.trenchSpikeFxPool[0]!.y = 820; s.trenchSpikeFxPool[0]!.radiusPx = 128;
+
+      s.prefersReducedMotion = true; s.accessibility.flashEnabled = true; s.accessibility.flashIntensity = 1;
+      s.fxGfx.resetStats(); s.renderWorld(1); expectZeroSlowPath(s.fxGfx);
+      expect(s.terminalExecutionOptScratch.flashEnabled).toBe(false);
+      expect(s.terminalExecutionOptScratch.flashIntensity).toBe(0);
+      expect(s.cinderletMineOptScratch.flashEnabled).toBe(false);
+      expect(s.cinderletMineOptScratch.flashIntensity).toBe(0);
+      expect(s.trenchSpikeOptScratch.flashEnabled).toBe(false);
+      expect(s.trenchSpikeOptScratch.flashIntensity).toBe(0);
+      s.prefersReducedMotion = false;
+      scene.events.emit('shutdown');
+    });
+
+    it('[Q9 · AUD8-04] passes exact shieldOuterBottomOffsetPx on shielded #7/E2/E6/#3 ashers and 0 on unshielded ashers', () => {
+      const scene = mountScene('?cards=expansion&turret=ridgebreaker');
+      const s = asInternals(scene);
+      s.sim.projectiles = []; s.sim.deployables = []; s.sim.burnZones = []; s.sim.cinderlets = [];
+      s.sim.tideState.totalToSpawn = 999; s.sim.tideState.pendingSpawns = keepAliveSpawn();
+      s.sim.phase = 'combat'; s.sim.tick = 720;
+
+      // 1. Shielded #7 slag-aegis (r=20)
+      s.sim.ashers = [makeTestAsher({ id: 9701, kind: 'slag-aegis', archetype: 'armored', x: 270, y: 400, radius: 20, hp: 42, maxHp: 42, shield: 155, maxShield: 155, emberChargeCount: 4 })];
+      s.fxGfx.resetStats(); s.worldGfx.resetStats(); s.renderWorld(1);
+      expectZeroSlowPath(s.fxGfx); expectZeroSlowPath(s.worldGfx);
+      expect(s.asherMarkerScratch.shieldOuterBottomOffsetPx ?? 0).toBeGreaterThan(35);
+
+      // 2. Shielded E6 scorch-hexer-bastion (r=14)
+      s.sim.ashers = [makeTestAsher({ id: 9702, kind: 'scorch-hexer', archetype: 'spitter', eliteAffix: 'bastion', x: 270, y: 400, radius: 14, hp: 60, maxHp: 60, shield: 50, maxShield: 50, emberChargeCount: 4 })];
+      s.fxGfx.resetStats(); s.worldGfx.resetStats(); s.renderWorld(1);
+      expectZeroSlowPath(s.fxGfx); expectZeroSlowPath(s.worldGfx);
+      expect(s.asherMarkerScratch.shieldOuterBottomOffsetPx ?? 0).toBeGreaterThan(25);
+
+      // 3. Unshielded #7 slag-aegis (shield=0) must pass 0 (unchanged unshielded orbit)
+      s.sim.ashers = [makeTestAsher({ id: 9703, kind: 'slag-aegis', archetype: 'armored', x: 270, y: 400, radius: 20, hp: 42, maxHp: 42, shield: 0, maxShield: 155, emberChargeCount: 4 })];
+      s.fxGfx.resetStats(); s.worldGfx.resetStats(); s.renderWorld(1);
+      expectZeroSlowPath(s.fxGfx); expectZeroSlowPath(s.worldGfx);
+      expect(s.asherMarkerScratch.shieldOuterBottomOffsetPx ?? 0).toBe(0);
       scene.events.emit('shutdown');
     });
   });

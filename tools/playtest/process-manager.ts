@@ -383,12 +383,26 @@ export async function ensureViteServer(
 
   const pid = child.pid ?? null;
   let boundByUs = false;
+  let siblingConfirmed = false;
   let stopped = false;
   const stop = async (): Promise<void> => {
     if (stopped) {
       return;
     }
     stopped = true;
+    // [R84-D2] If aborted/failed after our child bound resolvedPort but before the readiness poll
+    // confirmed ownership, run a quick probe before killing pid so waitForPortClosed runs only
+    // when our own instance owns the port (preserving zero 5s stall on sibling/foreign servers).
+    if (!boundByUs && !siblingConfirmed && resolvedPort > 0 && pid !== null && !exited) {
+      const ownershipProbe = await probeAshtideHttp(
+        `http://127.0.0.1:${resolvedPort}`,
+        500,
+        normalizedProjectRoot,
+      );
+      if (ownershipProbe.ok && ownershipProbe.instanceId === instanceId) {
+        boundByUs = true;
+      }
+    }
     if (pid !== null && !exited) {
       killProcessTree(pid);
     }
@@ -403,6 +417,7 @@ export async function ensureViteServer(
   ): Promise<ViteServerHandle> => {
     // [R53-3] Terminate our duplicate child; boundByUs stays false so stop() never stalls 5s
     // waiting for the sibling QA server's port to close.
+    siblingConfirmed = true;
     await stop();
     return {
       port: siblingPort,
@@ -425,8 +440,8 @@ export async function ensureViteServer(
         throw spawnError;
       }
       if (exited) {
-        // If our duplicate child exited early (e.g. EADDRINUSE) because a sibling QA server
-        // won the port race, cleanly reuse that verified sibling instead of failing.
+        // If our duplicate child exited early (e.g. EADDRINUSE) because a sibling or external
+        // same-root QA server won the port race, cleanly reuse it instead of failing.
         if (resolvedPort > 0) {
           const siblingBaseUrl = `http://127.0.0.1:${resolvedPort}`;
           const siblingProbe = await probeAshtideHttp(siblingBaseUrl, 1_000, normalizedProjectRoot);
@@ -438,7 +453,6 @@ export async function ensureViteServer(
             siblingProbe.isAshtide &&
             siblingProbe.hasCrossOriginIsolation &&
             siblingProbe.matchesQaRoot &&
-            siblingProbe.instanceId !== null &&
             siblingProbe.instanceId !== instanceId
           ) {
             return await reuseSiblingServer(resolvedPort, siblingBaseUrl);
@@ -465,8 +479,9 @@ export async function ensureViteServer(
               stop,
             };
           }
-          if (probe.instanceId !== null && probe.instanceId !== instanceId) {
+          if (probe.instanceId !== instanceId) {
             if (signal?.aborted) {
+              siblingConfirmed = true;
               throw createAbortError(signal);
             }
             return await reuseSiblingServer(resolvedPort, candidateBaseUrl);

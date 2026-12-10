@@ -1538,6 +1538,30 @@ function computeAsherBelowBarOffset(
   return kind === 'kiln-ram' ? 10 : 8;
 }
 
+function computeAsherShieldOuterOffsetPx(asher: Asher, r: number): number {
+  if (!(asher.shield > 0) || !Number.isFinite(r) || r <= 0) {
+    return 0;
+  }
+  if (asher.kind === 'slag-aegis') {
+    // BARRICADE_PROW_POS_7 outermost wing vertex (-1.36r, 0.58r) + 6.8px outward miter backing (-0.781, 0.625)
+    return Math.hypot(r * 1.36 + 5.32, r * 0.58 + 4.26);
+  }
+  if (asher.kind === 'cinder-brood') {
+    // CINDER_BROOD_PROW_POS_5 outermost wing vertex (-1.08r, 0.44r) + 5.8px outward miter backing (-0.753, 0.659)
+    return Math.hypot(r * 1.08 + 4.37, r * 0.44 + 3.82);
+  }
+  if (asher.isBoss || asher.archetype === 'warden') {
+    // Boss shield outer glow arc: shieldCy (0.08r) + (r + 7.5) + 2.6 half-width
+    return r * 1.08 + 10.1;
+  }
+  if (asher.maxShield > 0 && asher.maxShield >= asher.maxHp * 3) {
+    // Heavy front tower-shield slab: slabCy (0.10r) + (r + 5.5) + 2.7 bevel + 1.2 half-width
+    return r * 1.1 + 9.4;
+  }
+  // Non-boss front shield arc (E6 scorch-hexer-bastion, #3 slag-carapace, #9 ash-warder, #12 kiln-ram, etc.)
+  return r * 0.08 + computeNonBossShieldArcRadius(asher.kind, r) + 2.3;
+}
+
 function lerpColor(c1: number, c2: number, t: number): number {
   const k = clamp(t, 0, 1);
   const r1 = (c1 >> 16) & 0xff;
@@ -6590,10 +6614,12 @@ export class AshtideScene extends Phaser.Scene {
     ruptureActive: boolean;
     emberCharges: number;
     arcAnchorActive: boolean;
+    shieldOuterBottomOffsetPx: number;
   } = {
     ruptureActive: false,
     emberCharges: 0,
     arcAnchorActive: false,
+    shieldOuterBottomOffsetPx: 0,
   };
   private readonly asherMarkerClipScratch: {
     minX: number;
@@ -25775,6 +25801,10 @@ export class AshtideScene extends Phaser.Scene {
             this.asherMarkerScratch.ruptureActive = ruptureActive;
             this.asherMarkerScratch.emberCharges = emberCharges;
             this.asherMarkerScratch.arcAnchorActive = arcAnchorActive;
+            this.asherMarkerScratch.shieldOuterBottomOffsetPx = computeAsherShieldOuterOffsetPx(
+              asher,
+              asher.radius,
+            );
             this.asherMarkerOptScratch.flashEnabled = this.accessibility.flashEnabled;
             this.asherMarkerOptScratch.flashIntensity = worldFlashIntensity;
             const markerGfx = hasActiveBossInWorld || this.bossLawBadgeVisible ? g : fx;
@@ -25888,9 +25918,14 @@ export class AshtideScene extends Phaser.Scene {
           const ruptureActive = (asher.ruptureMarkTicksLeft ?? 0) > 0;
           const arcAnchorActive = (asher.arcAnchorTicksLeft ?? 0) > 0;
           if (emberCharges > 0 || ruptureActive || arcAnchorActive) {
+            const bossVisualRadius = computeBossVisualRadius(asher.radius);
             this.asherMarkerScratch.ruptureActive = ruptureActive;
             this.asherMarkerScratch.emberCharges = emberCharges;
             this.asherMarkerScratch.arcAnchorActive = arcAnchorActive;
+            this.asherMarkerScratch.shieldOuterBottomOffsetPx = computeAsherShieldOuterOffsetPx(
+              asher,
+              bossVisualRadius,
+            );
             this.asherMarkerOptScratch.flashEnabled = this.accessibility.flashEnabled;
             this.asherMarkerOptScratch.flashIntensity = worldFlashIntensity;
             hasPriorWorldFxOverlay = true;
@@ -25898,7 +25933,7 @@ export class AshtideScene extends Phaser.Scene {
               fx,
               pos.x,
               walkIn.renderY,
-              computeBossVisualRadius(asher.radius),
+              bossVisualRadius,
               this.asherMarkerScratch as AsherExpansionMarkersInput,
               this.asherMarkerOptScratch as AsherMarkerDrawOptions,
             );
@@ -27061,7 +27096,7 @@ export class AshtideScene extends Phaser.Scene {
       const s = this.terminalExecutionOptScratch; s.bounds = WORLD_HIGHWAY_CLIP_BOUNDS;
       for (let i = 0; i < this.terminalExecutionFxPool.length; i += 1) {
         const e = this.terminalExecutionFxPool[i]!; if (!e.active) continue;
-        const allowBright = e.bright && flashVisible;
+        const allowBright = e.bright && b3bSteadyFlash;
         s.x = e.x; s.y = e.y; s.radiusPx = e.radiusPx; s.angleRad = e.angleRad; s.refunded = e.refunded; s.seed = e.seed;
         s.progress = clamp(1 - e.remainingMs / Math.max(1, e.lifeMs), 0, 1);
         s.flashEnabled = allowBright; s.flashIntensity = allowBright ? flashIntensity : 0;
@@ -27071,7 +27106,7 @@ export class AshtideScene extends Phaser.Scene {
       const d = this.cinderletMineOptScratch; d.mode = 'detonate'; d.fuseRatio = 0; d.bounds = WORLD_HIGHWAY_CLIP_BOUNDS;
       for (let i = 0; i < this.cinderletDetonateFxPool.length; i += 1) {
         const e = this.cinderletDetonateFxPool[i]!; if (!e.active) continue;
-        const allowBright = e.bright && flashVisible;
+        const allowBright = e.bright && b3bSteadyFlash;
         d.x = e.x; d.y = e.y; d.radiusPx = e.radiusPx; d.seed = e.seed;
         d.progress = clamp(1 - e.remainingMs / Math.max(1, e.lifeMs), 0, 1);
         d.flashEnabled = allowBright; d.flashIntensity = allowBright ? flashIntensity : 0;
@@ -27081,7 +27116,7 @@ export class AshtideScene extends Phaser.Scene {
       const k = this.trenchSpikeOptScratch; k.bounds = WORLD_HIGHWAY_CLIP_BOUNDS;
       for (let i = 0; i < this.trenchSpikeFxPool.length; i += 1) {
         const e = this.trenchSpikeFxPool[i]!; if (!e.active) continue;
-        const allowBright = e.bright && flashVisible;
+        const allowBright = e.bright && b3bSteadyFlash;
         k.x = e.x; k.y = e.y; k.radiusPx = e.radiusPx;
         k.progress = clamp(1 - e.remainingMs / Math.max(1, e.lifeMs), 0, 1);
         k.flashEnabled = allowBright; k.flashIntensity = allowBright ? flashIntensity : 0;

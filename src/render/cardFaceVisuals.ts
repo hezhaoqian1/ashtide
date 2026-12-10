@@ -118,6 +118,7 @@ export interface AsherExpansionMarkersInput {
   readonly ruptureActive: boolean;
   readonly emberCharges: number;
   readonly arcAnchorActive: boolean;
+  readonly shieldOuterBottomOffsetPx?: number | undefined;
 }
 
 export interface AsherMarkerDrawOptions {
@@ -3589,10 +3590,9 @@ export function drawAsherExpansionMarkers(
     }
   }
 
-  // 2. #36 延时灰雷: 1–4 crimson ignition diamond pips along outer bottom perimeter arc (radius + 15.5, clear of front shield slabs, strictly clipped)
+  // 2. #36 延时灰雷: 1–4 crimson ignition diamond pips along outer bottom perimeter arc (clears front shield slabs/arcs with >= 1.5px SAT margin, strictly clipped)
   if (emberCount > 0) {
     const angles = EMBER_SPREAD_TABLES[emberCount - 1]!;
-    const orbitR = radius + 15.5;
     const isFullStack = emberCount >= 4;
     const pipColor = isFullStack
       ? lerpColorHex(0xe66860, 0xffb8ae, effFlash)
@@ -3600,6 +3600,14 @@ export function drawAsherExpansionMarkers(
     const pipAlpha = lerp(0.88, 0.99, effFlash);
     const outerR = isFullStack ? 4.0 : 3.5;
     const innerR = isFullStack ? 3.0 : 2.5;
+    const baseOrbitR = radius + 15.5;
+    const minShieldOrbitR =
+      markers.shieldOuterBottomOffsetPx !== undefined &&
+      Number.isFinite(markers.shieldOuterBottomOffsetPx) &&
+      markers.shieldOuterBottomOffsetPx > 0
+        ? markers.shieldOuterBottomOffsetPx + outerR + 1.5
+        : 0;
+    const orbitR = Math.max(baseOrbitR, minShieldOrbitR);
 
     for (let i = 0; i < emberCount; i += 1) {
       const a = Math.PI * 0.5 + angles[i]!;

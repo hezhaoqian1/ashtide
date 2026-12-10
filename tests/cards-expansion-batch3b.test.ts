@@ -970,4 +970,71 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     const warmCinder = makeRealTurret(810207, 'cinderlob', 3, 5000);
     expect(applyUpgradeCard(warmCinder, 'ballistics-slag-contagion')).toBe(true);
   });
+
+  it('[Q9 · B1-extra] #45 spreads #25 slow at exact 12t (not 90t), matches burn-zone remaining ticks (<=40t), and blocks depth-2 #36 ember fission', () => {
+    // 1. #45 spreading #25 slag-bleed slow (12t) yields <= 12t (exact 12t refresh before tick decay, never 90t!)
+    const sSlow = makeSim(914501, { damage: 100, pierce: 0, projectileSpeed: 12_000 }, 3);
+    expect(applyUpgradeCard(sSlow, 'chassis-slag-bleed-cooler')).toBe(true);
+    expect(applyUpgradeCard(sSlow, 'ballistics-slag-contagion')).toBe(true);
+    const slowCarrier = makeAsher({ id: 9101, x: TURRET_X, y: 740, hp: 20, maxHp: 100, slagBleedSlowTicksLeft: 12, slagBleedSlowSpeedMult: 0.85 });
+    const slowNb = makeAsher({ id: 9102, x: TURRET_X + 34, y: 740, hp: 500, maxHp: 500 });
+    sSlow.ashers.push(slowCarrier, slowNb);
+    const slowEvs = stepSim(sSlow, { aimX: TURRET_X, aimY: 740, holdFire: true }).filter((e): e is SlagContagionEvent => e.type === 'slag_contagion');
+    expect(slowEvs.length).toBe(1);
+    expect(slowNb.slagBleedSlowTicksLeft ?? 0).toBeGreaterThanOrEqual(11);
+    expect(slowNb.slagBleedSlowTicksLeft ?? 0).toBeLessThanOrEqual(12);
+
+    // 2. #45 spreading burn from a burn zone with 40 ticks remaining yields <= 40t (never inflated to 120t!)
+    const sBurn = makeSim(914502, { damage: 100, pierce: 0, projectileSpeed: 12_000 }, 3);
+    expect(applyUpgradeCard(sBurn, 'chassis-quench-discharge')).toBe(true);
+    expect(applyUpgradeCard(sBurn, 'ballistics-slag-contagion')).toBe(true);
+    const burnCarrier = makeAsher({ id: 9111, x: TURRET_X, y: 740, hp: 20, maxHp: 100 });
+    const burnNb = makeAsher({ id: 9112, x: TURRET_X + 45, y: 740, hp: 500, maxHp: 500 });
+    sBurn.ashers.push(burnCarrier, burnNb);
+    sBurn.burnZones.push({ id: 9910, x: TURRET_X, y: 740, radius: 22, dps: 18, armorShred: 0.35, remainingTicks: 40, maxTicks: 120 });
+    const burnEvs = stepSim(sBurn, { aimX: TURRET_X, aimY: 740, holdFire: true }).filter((e): e is SlagContagionEvent => e.type === 'slag_contagion');
+    expect(burnEvs.length).toBe(1);
+    expect(burnNb.scorchBurnTicksLeft ?? 0).toBeGreaterThan(0);
+    expect(burnNb.scorchBurnTicksLeft ?? 0).toBeLessThanOrEqual(40);
+
+    // 3. Depth-2 #45 chain kill does NOT plant extra #36 ember charges on depth-2 neighbors
+    const sEmber = makeSim(914503, { damage: 100, pierce: 0, projectileSpeed: 12_000 }, 3);
+    expect(applyUpgradeCard(sEmber, 'ballistics-ember-detonator')).toBe(true);
+    expect(applyUpgradeCard(sEmber, 'ballistics-slag-contagion')).toBe(true);
+    const primary = makeAsher({ id: 9121, x: TURRET_X - 70, y: 740, hp: 20, maxHp: 100, emberChargeCount: 1, emberChargeTicksLeft: 180 });
+    const depth1Weak = makeAsher({ id: 9122, x: TURRET_X, y: 740, hp: 10, maxHp: 100 }); // 70px <= 96px from primary, dies to 26 blight dmg
+    const depth2Nb = makeAsher({ id: 9123, x: TURRET_X + 70, y: 740, hp: 500, maxHp: 500 }); // 140px > 96px from primary, 70px <= 96px from depth1Weak
+    sEmber.expansionMods!.globalEmberChargeCount = 1;
+    sEmber.ashers.push(primary, depth1Weak, depth2Nb);
+    const emberEvs = stepSim(sEmber, { aimX: primary.x, aimY: primary.y, holdFire: true }).filter((e): e is SlagContagionEvent => e.type === 'slag_contagion');
+    expect(emberEvs.length).toBe(2);
+    expect(emberEvs.some((e) => e.chainDepth === 2)).toBe(true);
+    expect(depth2Nb.hp).toBeLessThan(500);
+    expect(depth2Nb.emberChargeCount ?? 0).toBe(0);
+  });
+
+  it('[Q9 · P3] #53 + #52 fires trench_spike melee thorns when lethal melee hit triggers #53 at hp === 1', () => {
+    const FULL_POOL_50: readonly AnyUpgradeCardDef[] = [...ALL_UPGRADE_CARDS, ...BATCH3A_EXPANSION_CARDS, ...BATCH3B_EXPANSION_CARDS];
+    const s = initSim(
+      createSimState(915352, {
+        turretSpec: { ...DEFAULT_TURRET_SPEC, damage: 100, heatPerShot: 0 },
+        maxHp: 100, clearHealAmount: 0, enableUpgrades: false, upgradeCards: FULL_POOL_50, tideProvider: emptyTideProvider,
+      }),
+      5,
+    );
+    expect(applyUpgradeCard(s, 'survival-emergency-bulkhead', FULL_POOL_50)).toBe(true);
+    expect(applyUpgradeCard(s, 'survival-trench-baffle', FULL_POOL_50)).toBe(true);
+    s.hp = 1;
+    s.cardMods.ventBarrierHp = 0;
+    s.expansionMods!.bulkheadUsedThisTide = false;
+    s.expansionMods!.bulkheadInvulnTicksLeft = 0;
+    const breacher = makeAsher({ id: 9201, x: TURRET_X, y: DEFENSE_LINE_Y - 1, hp: 200, maxHp: 200, speed: 120, vy: 120, contactDamage: 25 });
+    const nearby = makeAsher({ id: 9202, x: TURRET_X + 36, y: DEFENSE_LINE_Y - 45, hp: 200, maxHp: 200 });
+    s.ashers.push(breacher, nearby);
+    const evs = stepSim(s, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(evs.some((e) => e.type === 'emergency_bulkhead')).toBe(true);
+    expect(s.hp).toBe(1);
+    expect(evs.some((e) => e.type === 'trench_spike')).toBe(true);
+    expect(nearby.hp).toBeLessThan(200);
+  });
 });
