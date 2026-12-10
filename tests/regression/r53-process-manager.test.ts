@@ -67,12 +67,38 @@ function createManagedHttpServer(
   };
 }
 
+const CHILD_PID_MARKER_FILE = 'child-pid.txt';
+
 function createFakeViteProjectRoot(viteScriptSource: string): string {
   const fakeRoot = mkdtempSync(join(tmpdir(), 'ashtide-r53-pm-'));
   const viteBinDir = join(fakeRoot, 'node_modules', 'vite', 'bin');
   mkdirSync(viteBinDir, { recursive: true });
   writeFileSync(join(viteBinDir, 'vite.js'), viteScriptSource, 'utf8');
   return fakeRoot;
+}
+
+function readChildPidMarker(fakeRoot: string): number | null {
+  const pidPath = join(fakeRoot, CHILD_PID_MARKER_FILE);
+  if (!existsSync(pidPath)) {
+    return null;
+  }
+  const parsed = Number(readFileSync(pidPath, 'utf8').trim());
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+async function waitForProcessExit(pid: number, timeoutMs = 1_500): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      process.kill(pid, 0);
+    } catch {
+      return true;
+    }
+    if (Date.now() >= deadline) {
+      return false;
+    }
+    await new Promise<void>((r) => setTimeout(r, 25));
+  }
 }
 
 function getErrorCode(err: unknown): string | null {
@@ -200,12 +226,13 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     }
   });
 
-  it('[R53-3][R54-5] ensureViteServer never claims ownedByUs=true when a sibling QA server wins the race and reuses it in <4000ms', async () => {
+  it('[R53-3][R54-5][R55-5] ensureViteServer never claims ownedByUs=true when a sibling QA server wins the race and reuses it in <4000ms', async () => {
     const siblingInstanceId = 'qa-sibling-winner-live';
 
     let siblingServer: ManagedHttpServer | null = null;
     let fakeRoot: string | null = null;
-    let spawnedPid: number | null = null;
+    let childPid: number | null = null;
+    let childConfirmedDead = false;
 
     try {
       let fakeRootResolved = '';
@@ -227,6 +254,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         [
           "const fs = require('node:fs');",
           "const path = require('node:path');",
+          `fs.writeFileSync(path.join(process.cwd(), ${JSON.stringify(CHILD_PID_MARKER_FILE)}), String(process.pid), 'utf8');`,
           `fs.writeFileSync(path.join(process.cwd(), ${JSON.stringify(markerFileName)}), process.env.ASHTIDE_QA_INSTANCE || '', 'utf8');`,
           `process.stdout.write('  Local:   http://127.0.0.1:${siblingPort}/\\n');`,
           'setTimeout(() => {}, 30000);',
@@ -236,7 +264,6 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
 
       const startedAt = Date.now();
       const handle = await ensureViteServer(fakeRoot, 0);
-      spawnedPid = handle.pid;
       const elapsedMs = Date.now() - startedAt;
 
       expect(handle.ownedByUs).toBe(false);
@@ -244,6 +271,12 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       expect(handle.port).toBe(siblingPort);
       expect(handle.baseUrl).toBe(`http://127.0.0.1:${siblingPort}`);
       expect(elapsedMs).toBeLessThan(4_000);
+
+      childPid = readChildPidMarker(fakeRoot);
+      expect(childPid).not.toBeNull();
+      expect(childPid!).toBeGreaterThan(0);
+      childConfirmedDead = await waitForProcessExit(childPid!);
+      expect(childConfirmedDead).toBe(true);
 
       const markerPath = join(fakeRoot, markerFileName);
       expect(existsSync(markerPath)).toBe(true);
@@ -260,8 +293,13 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       expect(afterStopProbe.ok).toBe(true);
       expect(afterStopProbe.instanceId).toBe(siblingInstanceId);
     } finally {
-      if (spawnedPid !== null) {
-        killProcessTree(spawnedPid);
+      if (!childConfirmedDead) {
+        if (childPid === null && fakeRoot !== null) {
+          childPid = readChildPidMarker(fakeRoot);
+        }
+        if (childPid !== null) {
+          killProcessTree(childPid);
+        }
       }
       await siblingServer?.close();
       if (fakeRoot !== null) {
@@ -468,9 +506,11 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     });
   });
 
-  it('[R53-3][R54-5] aborting startup while a foreign non-Ashtide server holds the port rejects in <4000ms (never stalls 5s in waitForPortClosed)', async () => {
+  it('[R53-3][R54-5][R55-5] aborting startup while a foreign non-Ashtide server holds the port rejects in <4000ms (never stalls 5s in waitForPortClosed)', async () => {
     let foreignServer: ManagedHttpServer | null = null;
     let fakeRoot: string | null = null;
+    let childPid: number | null = null;
+    let childConfirmedDead = false;
 
     try {
       const abortController = new AbortController();
@@ -485,6 +525,9 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       const foreignPort = await foreignServer.listen(0);
       fakeRoot = createFakeViteProjectRoot(
         [
+          "const fs = require('node:fs');",
+          "const path = require('node:path');",
+          `fs.writeFileSync(path.join(process.cwd(), ${JSON.stringify(CHILD_PID_MARKER_FILE)}), String(process.pid), 'utf8');`,
           `process.stdout.write('  Local:   http://127.0.0.1:${foreignPort}/\\n');`,
           'setTimeout(() => {}, 30000);',
         ].join('\n'),
@@ -503,7 +546,21 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       expect(caughtError!.message).toContain('r53 foreign port abort');
       expect(elapsedMs).toBeLessThan(4_000);
       expect(await isPortListening(foreignPort, '127.0.0.1', 400)).toBe(true);
+
+      childPid = readChildPidMarker(fakeRoot);
+      expect(childPid).not.toBeNull();
+      expect(childPid!).toBeGreaterThan(0);
+      childConfirmedDead = await waitForProcessExit(childPid!);
+      expect(childConfirmedDead).toBe(true);
     } finally {
+      if (!childConfirmedDead) {
+        if (childPid === null && fakeRoot !== null) {
+          childPid = readChildPidMarker(fakeRoot);
+        }
+        if (childPid !== null) {
+          killProcessTree(childPid);
+        }
+      }
       await foreignServer?.close();
       if (fakeRoot !== null) {
         rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
@@ -511,12 +568,13 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     }
   });
 
-  it('[R84-D2] ensureViteServer reuses an external matching QA Vite server without X-Ashtide-Qa-Instance header across live poll and early-exit races', async () => {
+  it('[R84-D2][R55-5] ensureViteServer reuses an external matching QA Vite server without X-Ashtide-Qa-Instance header across live poll and early-exit races', async () => {
     // 1. Live readiness poll path: external same-root COOP/COEP server omits X-Ashtide-Qa-Instance (instanceId === null)
     {
       let externalServer: ManagedHttpServer | null = null;
       let fakeRoot: string | null = null;
-      let spawnedPid: number | null = null;
+      let childPid: number | null = null;
+      let childConfirmedDead = false;
 
       try {
         let fakeRootResolved = '';
@@ -534,6 +592,9 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         const externalPort = await externalServer.listen(0);
         fakeRoot = createFakeViteProjectRoot(
           [
+            "const fs = require('node:fs');",
+            "const path = require('node:path');",
+            `fs.writeFileSync(path.join(process.cwd(), ${JSON.stringify(CHILD_PID_MARKER_FILE)}), String(process.pid), 'utf8');`,
             `process.stdout.write('  Local:   http://127.0.0.1:${externalPort}/\\n');`,
             'setTimeout(() => {}, 30000);',
           ].join('\n'),
@@ -542,7 +603,6 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
 
         const startedAt = Date.now();
         const handle = await ensureViteServer(fakeRoot, 0, AbortSignal.timeout(4_500));
-        spawnedPid = handle.pid;
         const elapsedMs = Date.now() - startedAt;
 
         expect(handle.ownedByUs).toBe(false);
@@ -551,13 +611,24 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         expect(handle.baseUrl).toBe(`http://127.0.0.1:${externalPort}`);
         expect(elapsedMs).toBeLessThan(4_000);
 
+        childPid = readChildPidMarker(fakeRoot);
+        expect(childPid).not.toBeNull();
+        expect(childPid!).toBeGreaterThan(0);
+        childConfirmedDead = await waitForProcessExit(childPid!);
+        expect(childConfirmedDead).toBe(true);
+
         await handle.stop();
         const afterStopProbe = await probeAshtideHttp(handle.baseUrl, 1_500, fakeRootResolved);
         expect(afterStopProbe.ok).toBe(true);
         expect(afterStopProbe.instanceId).toBeNull();
       } finally {
-        if (spawnedPid !== null) {
-          killProcessTree(spawnedPid);
+        if (!childConfirmedDead) {
+          if (childPid === null && fakeRoot !== null) {
+            childPid = readChildPidMarker(fakeRoot);
+          }
+          if (childPid !== null) {
+            killProcessTree(childPid);
+          }
         }
         await externalServer?.close();
         if (fakeRoot !== null) {
@@ -646,6 +717,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     let closeTimer: ReturnType<typeof setTimeout> | null = null;
     let portClosedByTimer = false;
     let childPid: number | null = null;
+    let childConfirmedDead = false;
 
     try {
       let fakeRootResolved = '';
@@ -731,18 +803,13 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       expect(elapsedMs).toBeLessThan(4_000);
 
       expect(childPid).not.toBeNull();
-      let childStillAlive = true;
-      try {
-        process.kill(childPid!, 0);
-      } catch {
-        childStillAlive = false;
-      }
-      expect(childStillAlive).toBe(false);
+      childConfirmedDead = await waitForProcessExit(childPid!);
+      expect(childConfirmedDead).toBe(true);
     } finally {
       if (closeTimer !== null) {
         clearTimeout(closeTimer);
       }
-      if (childPid !== null) {
+      if (!childConfirmedDead && childPid !== null) {
         killProcessTree(childPid);
       }
       await fakeOwnServer?.close();

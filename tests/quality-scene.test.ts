@@ -1067,7 +1067,7 @@ describe('Defect #1: Integrated DamageNumberPool + PhaserDamageNumberRenderer, t
     s.sim.turret.heat = 70.0;
     s.renderWorld();
     const reticleCallsAt60 = s.overheatReticleLabel.setTextCalls;
-    expect(s.overheatReticleLabel.text).toBe('过热 60%');
+    expect(s.overheatReticleLabel.text).toBe('待冷 60%');
     // heat = 70.8 -> coolProgress = 61.07% -> still in 60% bucket -> 0 extra setText
     s.sim.turret.heat = 70.8;
     s.renderWorld();
@@ -1076,7 +1076,7 @@ describe('Defect #1: Integrated DamageNumberPool + PhaserDamageNumberRenderer, t
     s.sim.turret.heat = 72.0;
     s.renderWorld();
     expect(s.overheatReticleLabel.setTextCalls).toBe(reticleCallsAt60 + 1);
-    expect(s.overheatReticleLabel.text).toBe('过热 62%');
+    expect(s.overheatReticleLabel.text).toBe('待冷 62%');
   });
 });
 

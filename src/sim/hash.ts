@@ -405,6 +405,12 @@ export function hashSimState(state: SimState): string {
       }
     }
     h = hashOptInt(h, 0x3a93, p.fissionExemptUntilTick);
+    if (Array.isArray(p.fissionExemptUntilTicks) && p.fissionExemptUntilTicks.length > 0) {
+      h = hashInt32(hashInt32(h, 0x3a94), p.fissionExemptUntilTicks.length);
+      for (let j = 0; j < p.fissionExemptUntilTicks.length; j += 1) {
+        h = hashInt32(h, p.fissionExemptUntilTicks[j]!);
+      }
+    }
     h = hashInt32(h, p.hitIds.length);
     for (let j = 0; j < p.hitIds.length; j += 1) {
       h = hashInt32(h, p.hitIds[j]!);

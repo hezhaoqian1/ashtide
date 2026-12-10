@@ -1260,6 +1260,440 @@ describe('bossPresentation: Tide 5 Tidebringer presentation controller & pure he
       expect(jumpF0.bar.phaseCalloutText).toBe('形态三 · 灼核碾线');
       expect(jumpF0.bar.shatteredNotchRatio).toBe(0.3);
     });
+
+    it('[R47-C2-1] E1: preserves Boss B staged shift when Boss A dies and Boss B & Boss C shift on the same tick', () => {
+      const fullA11y = { flashEnabled: true, flashIntensity: 1 };
+
+      // Scenario 1: Boss A (id=100, Form 3) enters kill-drain, then Boss B (id=200) and Boss C (id=300)
+      // fire onPhaseChange(1 -> 2) on the same tick before update() binds Boss B.
+      const ctrl = new BossPresentationController();
+      const bossA = makeIronspineBoss({ id: 100, hp: 200, maxHp: 780, formIndex: 3 });
+      ctrl.update(makeInput({ tide: 15, tideTick: 200, activeBoss: bossA }), BOSS_FIXED_DT_MS, fullA11y);
+      const killDrain = ctrl.update(
+        makeInput({ tide: 15, tideTick: 201, activeBoss: null }),
+        BOSS_FIXED_DT_MS,
+        fullA11y,
+      );
+      expect(killDrain.bar.visible).toBe(true);
+
+      // Boss B stages 1 -> 2, then Boss C stages 1 -> 2 on the same frame (Boss C MUST NOT overwrite Boss B!)
+      ctrl.onPhaseChange(1, 2, fullA11y, 'tidebringer-veilcaster', 200);
+      const afterBossC = ctrl.onPhaseChange(1, 2, fullA11y, 'tidebringer-ashencrown', 300);
+      // Dead Boss A's draining bar stays intact until Boss B binds
+      expect(afterBossC.formIndex).toBe(3);
+      expect(afterBossC.phaseFlashAlpha).toBe(0);
+
+      const bossB = makeIronspineBoss({
+        id: 200,
+        name: '灰幕铸潮者',
+        tidebringerId: 'tidebringer-veilcaster',
+        hp: 700,
+        maxHp: 1140,
+        shield: 114,
+        maxShield: 285,
+        formIndex: 2,
+      });
+      const bindB = ctrl.update(
+        makeInput({ tide: 15, tideTick: 202, activeBoss: bossB }),
+        BOSS_FIXED_DT_MS,
+        fullA11y,
+      );
+      expect(bindB.bar.visible).toBe(true);
+      expect(bindB.bar.alpha).toBe(1);
+      expect(bindB.bar.justShiftedPhase).toBe(true);
+      expect(bindB.bar.formIndex).toBe(2);
+      expect(bindB.bar.formLabel).toBe('Ⅱ 交叉火力');
+      expect(bindB.bar.phaseFlashAlpha).toBeCloseTo(PHASE_FLASH_MAX_ALPHA, 6);
+      expect(bindB.bar.phaseBarFlashT).toBeCloseTo(1, 6);
+      expect(bindB.bar.phaseCalloutText).toBe('形态二 · 交叉火力');
+      expect(bindB.bar.phaseCalloutAlpha).toBeGreaterThan(0);
+      expect(bindB.bar.shatteredNotchRatio).toBe(0.65);
+      expect(bindB.bar.shatteredNotchAlpha).toBeCloseTo(1, 6);
+
+      // Scenario 2: Direct same-tick takeover (Boss A replaced immediately by Boss B without kill-drain frame),
+      // while Boss B escalates 1 -> 2 -> 3 across interleaved Boss C shift, then binds Boss B cleanly.
+      const ctrlDirect = new BossPresentationController();
+      ctrlDirect.update(
+        makeInput({ tide: 15, tideTick: 300, activeBoss: makeIronspineBoss({ id: 101, formIndex: 1 }) }),
+        BOSS_FIXED_DT_MS,
+        fullA11y,
+      );
+      ctrlDirect.onPhaseChange(1, 2, fullA11y, 'tidebringer-ironspine', 201);
+      ctrlDirect.onPhaseChange(1, 2, fullA11y, 'tidebringer-ashencrown', 301);
+      // Duplicate / lower shift for Boss B is ignored; escalation 2 -> 3 updates Boss B's slot in-place
+      ctrlDirect.onPhaseChange(1, 2, fullA11y, 'tidebringer-ironspine', 201);
+      ctrlDirect.onPhaseChange(2, 3, fullA11y, 'tidebringer-ironspine', 201);
+
+      const bindDirectB = ctrlDirect.update(
+        makeInput({
+          tide: 15,
+          tideTick: 301,
+          activeBoss: makeIronspineBoss({ id: 201, hp: 220, maxHp: 780, formIndex: 3 }),
+        }),
+        BOSS_FIXED_DT_MS,
+        fullA11y,
+      );
+      expect(bindDirectB.bar.justShiftedPhase).toBe(true);
+      expect(bindDirectB.bar.formIndex).toBe(3);
+      expect(bindDirectB.bar.formLabel).toBe('Ⅲ 灼核碾线');
+      expect(bindDirectB.bar.phaseFlashAlpha).toBeCloseTo(PHASE_FLASH_MAX_ALPHA, 6);
+      expect(bindDirectB.bar.phaseCalloutText).toBe('形态三 · 灼核碾线');
+      expect(bindDirectB.bar.shatteredNotchRatio).toBe(0.3);
+
+      // After Boss B bound, Boss C's old staged shift was cleared and cannot leak onto a later bind
+      const bindLateC = ctrlDirect.update(
+        makeInput({
+          tide: 15,
+          tideTick: 302,
+          activeBoss: makeIronspineBoss({
+            id: 301,
+            name: '终烬执潮者',
+            tidebringerId: 'tidebringer-ashencrown',
+            hp: 1500,
+            maxHp: 1600,
+            formIndex: 1,
+          }),
+        }),
+        BOSS_FIXED_DT_MS,
+        fullA11y,
+      );
+      expect(bindLateC.bar.justShiftedPhase).toBe(false);
+      expect(bindLateC.bar.formIndex).toBe(1);
+      expect(bindLateC.bar.phaseFlashAlpha).toBe(0);
+      expect(bindLateC.bar.phaseCalloutAlpha).toBe(0);
+      expect(bindLateC.bar.shatteredNotchRatio).toBeNull();
+    });
+
+    it('[R47-C2-1] E2: keeps bar formIndex, formLabel, profile, lawTelegraph, and syncAccessibility consistent under lagging snapshots', () => {
+      const fullA11y = { flashEnabled: true, flashIntensity: 1 };
+      const steadyA11y = { flashEnabled: false, flashIntensity: 0 };
+
+      // 1. Ironspine D4(b) extended consistency check
+      const ctrl = new BossPresentationController();
+      ctrl.onPhaseChange(1, 2, fullA11y, 'tidebringer-ironspine', 42);
+
+      // lagF0: activeBoss snapshot still reports formIndex=1 while staged pendingTo=2
+      const lagF0 = ctrl.update(
+        makeInput({ tide: 5, tideTick: 200, activeBoss: makeIronspineBoss({ id: 42, hp: 500, formIndex: 1 }) }),
+        BOSS_FIXED_DT_MS,
+        fullA11y,
+      );
+      expect(lagF0.bar.justShiftedPhase).toBe(true);
+      expect(lagF0.bar.formIndex).toBe(2);
+      expect(lagF0.bar.formLabel).toBe('Ⅱ 裂脊召潮');
+      expect(lagF0.bar.profile).toBe(getBossFormVisualProfile(2, true, 'tidebringer-ironspine'));
+      expect(lagF0.bar.phaseCalloutText).toBe('形态二 · 裂脊召潮');
+      expect(lagF0.bar.phaseFlashAlpha).toBeCloseTo(PHASE_FLASH_MAX_ALPHA, 6);
+      expect(lagF0.bar.shatteredNotchRatio).toBe(0.65);
+
+      const syncAtLagF0 = ctrl.syncAccessibility(steadyA11y);
+      expect(syncAtLagF0.bar.formIndex).toBe(2);
+      expect(syncAtLagF0.bar.formLabel).toBe('Ⅱ 裂脊召潮');
+      expect(syncAtLagF0.bar.profile).toBe(getBossFormVisualProfile(2, false, 'tidebringer-ironspine'));
+      expect(syncAtLagF0.bar.phaseFlashIsSteady).toBe(true);
+
+      // lagF1: snapshot STILL lagging at formIndex=1 -> HUD remains locked to Form 2 (no regression, no double flash)
+      const lagF1 = ctrl.update(
+        makeInput({ tide: 5, tideTick: 206, activeBoss: makeIronspineBoss({ id: 42, hp: 495, formIndex: 1 }) }),
+        100,
+        fullA11y,
+      );
+      const lagF1FlashAlpha = lagF1.bar.phaseFlashAlpha;
+      expect(lagF1.bar.justShiftedPhase).toBe(false);
+      expect(lagF1.bar.formIndex).toBe(2);
+      expect(lagF1.bar.formLabel).toBe('Ⅱ 裂脊召潮');
+      expect(lagF1.bar.profile).toBe(getBossFormVisualProfile(2, true, 'tidebringer-ironspine'));
+      expect(lagF1FlashAlpha).toBeLessThan(PHASE_FLASH_MAX_ALPHA);
+      expect(lagF1FlashAlpha).toBeGreaterThan(0);
+
+      const syncAtLagF1 = ctrl.syncAccessibility(steadyA11y);
+      expect(syncAtLagF1.bar.formIndex).toBe(2);
+      expect(syncAtLagF1.bar.formLabel).toBe('Ⅱ 裂脊召潮');
+      expect(syncAtLagF1.bar.profile).toBe(getBossFormVisualProfile(2, false, 'tidebringer-ironspine'));
+
+      // lagF2: snapshot catches up to formIndex=2 -> zero double-flash, steady Form 2
+      const lagF2 = ctrl.update(
+        makeInput({ tide: 5, tideTick: 212, activeBoss: makeIronspineBoss({ id: 42, hp: 490, formIndex: 2 }) }),
+        100,
+        fullA11y,
+      );
+      expect(lagF2.bar.justShiftedPhase).toBe(false);
+      expect(lagF2.bar.formIndex).toBe(2);
+      expect(lagF2.bar.formLabel).toBe('Ⅱ 裂脊召潮');
+      expect(lagF2.bar.profile).toBe(getBossFormVisualProfile(2, true, 'tidebringer-ironspine'));
+      expect(lagF2.bar.phaseFlashAlpha).toBeLessThan(lagF1FlashAlpha);
+
+      // Subsequent escalation to formIndex=3 fires Form 3 reaction cleanly
+      const shift3 = ctrl.update(
+        makeInput({ tide: 5, tideTick: 220, activeBoss: makeIronspineBoss({ id: 42, hp: 200, formIndex: 3 }) }),
+        BOSS_FIXED_DT_MS,
+        fullA11y,
+      );
+      expect(shift3.bar.justShiftedPhase).toBe(true);
+      expect(shift3.bar.formIndex).toBe(3);
+      expect(shift3.bar.formLabel).toBe('Ⅲ 灼核碾线');
+      expect(shift3.bar.profile).toBe(getBossFormVisualProfile(3, true, 'tidebringer-ironspine'));
+      expect(shift3.bar.phaseCalloutText).toBe('形态三 · 灼核碾线');
+      expect(shift3.bar.phaseFlashAlpha).toBeCloseTo(PHASE_FLASH_MAX_ALPHA, 6);
+      expect(shift3.bar.shatteredNotchRatio).toBe(0.3);
+
+      // 2. Ashencrown lawTelegraph also aligns to effectiveFormIndex=2 when snapshot lags at formIndex=1
+      const ctrlAshen = new BossPresentationController();
+      ctrlAshen.onPhaseChange(1, 2, fullA11y, 'tidebringer-ashencrown', 88);
+      const ashenLag = ctrlAshen.update(
+        makeInput({
+          tide: 20,
+          tideTick: 200,
+          topHudBottomY: 130,
+          activeBoss: makeIronspineBoss({
+            id: 88,
+            name: '终烬执潮者',
+            tidebringerId: 'tidebringer-ashencrown',
+            hp: 560, // 0.35 ratio -> inside 6% margin above Form 2->3 threshold 0.33 (inactive if evaluated as Form 1)
+            maxHp: 1600,
+            formIndex: 1,
+            y: 220,
+            entranceComplete: true,
+          }),
+        }),
+        BOSS_FIXED_DT_MS,
+        fullA11y,
+      );
+      expect(ashenLag.bar.formIndex).toBe(2);
+      expect(ashenLag.bar.lawTelegraph.active).toBe(true);
+      expect(ashenLag.bar.lawTelegraph.imminentLawIndex).toBe(3);
+      expect(ashenLag.bar.lawTelegraph.imminentLawKind).toBe('redline_brinkmanship');
+    });
+
+    it('[R47-C2-1] E3: reuses the fixed 4-slot pendingIncomingShifts pool with zero GC and handles 5-Boss round-robin overflow safely', () => {
+      const fullA11y = { flashEnabled: true, flashIntensity: 1 };
+      const ctrl = new BossPresentationController();
+
+      type PendingShiftSlotInspect = {
+        bossId: number | null;
+        fromForm: BossFormIndex;
+        toForm: BossFormIndex;
+        tidebringerId: string | undefined;
+      };
+      const internals = ctrl as unknown as {
+        pendingIncomingShifts: readonly PendingShiftSlotInspect[];
+      };
+
+      expect(Array.isArray(internals.pendingIncomingShifts)).toBe(true);
+      expect(internals.pendingIncomingShifts.length).toBe(4);
+      const poolArrayRef = internals.pendingIncomingShifts;
+      const slotRefs = [
+        poolArrayRef[0],
+        poolArrayRef[1],
+        poolArrayRef[2],
+        poolArrayRef[3],
+      ] as const;
+
+      const firstState = ctrl.update(
+        makeInput({ tide: 10, tideTick: 100, activeBoss: makeIronspineBoss({ id: 1, formIndex: 1 }) }),
+        BOSS_FIXED_DT_MS,
+        fullA11y,
+      );
+      const stateRef = firstState;
+      const barRef = firstState.bar;
+
+      // Round 1..4: stage 4 distinct incoming Bosses per round and verify each slot position (0..3) matches cleanly
+      for (let slotIndex = 0; slotIndex < 4; slotIndex += 1) {
+        const baseId = 100 + slotIndex * 10;
+        ctrl.onPhaseChange(1, 2, fullA11y, 'tidebringer-ironspine', baseId + 0);
+        ctrl.onPhaseChange(1, 2, fullA11y, 'tidebringer-veilcaster', baseId + 1);
+        ctrl.onPhaseChange(1, 2, fullA11y, 'tidebringer-breachfang', baseId + 2);
+        ctrl.onPhaseChange(1, 2, fullA11y, 'tidebringer-ashencrown', baseId + 3);
+
+        const targetId = baseId + slotIndex;
+        const targetTbIds = [
+          'tidebringer-ironspine',
+          'tidebringer-veilcaster',
+          'tidebringer-breachfang',
+          'tidebringer-ashencrown',
+        ] as const;
+        const targetTbId = targetTbIds[slotIndex]!;
+        const bound = ctrl.update(
+          makeInput({
+            tide: 10,
+            tideTick: 101 + slotIndex,
+            activeBoss: makeIronspineBoss({
+              id: targetId,
+              tidebringerId: targetTbId,
+              hp: 500,
+              maxHp: 1000,
+              formIndex: 2,
+            }),
+          }),
+          BOSS_FIXED_DT_MS,
+          fullA11y,
+        );
+        expect(bound).toBe(stateRef);
+        expect(bound.bar).toBe(barRef);
+        expect(bound.bar.justShiftedPhase).toBe(true);
+        expect(bound.bar.formIndex).toBe(2);
+        expect(bound.bar.phaseFlashAlpha).toBeCloseTo(PHASE_FLASH_MAX_ALPHA, 6);
+
+        // Pool array & all 4 slot references are reused in-place and cleared to null with zero leak
+        expect(internals.pendingIncomingShifts).toBe(poolArrayRef);
+        for (let i = 0; i < 4; i += 1) {
+          expect(internals.pendingIncomingShifts[i]).toBe(slotRefs[i]);
+          expect(internals.pendingIncomingShifts[i]?.bossId).toBeNull();
+        }
+      }
+
+      // Extreme 5-Boss concurrent staging: slots 0..3 filled by 201..204, 5th Boss (205) wraps cursor to overwrite slot 0
+      ctrl.onPhaseChange(1, 2, fullA11y, 'tidebringer-ironspine', 201);
+      ctrl.onPhaseChange(1, 2, fullA11y, 'tidebringer-veilcaster', 202);
+      ctrl.onPhaseChange(1, 2, fullA11y, 'tidebringer-breachfang', 203);
+      ctrl.onPhaseChange(1, 2, fullA11y, 'tidebringer-ashencrown', 204);
+      ctrl.onPhaseChange(1, 2, fullA11y, 'tidebringer-ironspine', 205);
+
+      const bindFifth = ctrl.update(
+        makeInput({
+          tide: 10,
+          tideTick: 120,
+          activeBoss: makeIronspineBoss({ id: 205, hp: 500, maxHp: 780, formIndex: 2 }),
+        }),
+        BOSS_FIXED_DT_MS,
+        fullA11y,
+      );
+      expect(bindFifth.bar.justShiftedPhase).toBe(true);
+      expect(bindFifth.bar.formIndex).toBe(2);
+      expect(bindFifth.bar.phaseCalloutText).toBe('形态二 · 裂脊召潮');
+      expect(bindFifth.bar.shatteredNotchRatio).toBe(0.65);
+
+      // Second 5-Boss burst: verify non-evicted slot 1 (id=302) survives 5th Boss (id=305) overwriting slot 0
+      ctrl.onPhaseChange(1, 2, fullA11y, 'tidebringer-ironspine', 301);
+      ctrl.onPhaseChange(1, 2, fullA11y, 'tidebringer-veilcaster', 302);
+      ctrl.onPhaseChange(1, 2, fullA11y, 'tidebringer-breachfang', 303);
+      ctrl.onPhaseChange(1, 2, fullA11y, 'tidebringer-ashencrown', 304);
+      ctrl.onPhaseChange(1, 2, fullA11y, 'tidebringer-ironspine', 305);
+
+      const bindSurvivor = ctrl.update(
+        makeInput({
+          tide: 10,
+          tideTick: 121,
+          activeBoss: makeIronspineBoss({
+            id: 302,
+            name: '灰幕铸潮者',
+            tidebringerId: 'tidebringer-veilcaster',
+            hp: 700,
+            maxHp: 1140,
+            formIndex: 2,
+          }),
+        }),
+        BOSS_FIXED_DT_MS,
+        fullA11y,
+      );
+      expect(bindSurvivor.bar.justShiftedPhase).toBe(true);
+      expect(bindSurvivor.bar.phaseCalloutText).toBe('形态二 · 交叉火力');
+
+      // Third 6-Boss burst + reset(): verify cursor wrap across multiple evictions and clean reset without leaks
+      for (let id = 401; id <= 406; id += 1) {
+        ctrl.onPhaseChange(1, 2, fullA11y, 'tidebringer-ironspine', id);
+      }
+      ctrl.reset();
+      expect(internals.pendingIncomingShifts).toBe(poolArrayRef);
+      for (let i = 0; i < 4; i += 1) {
+        expect(internals.pendingIncomingShifts[i]).toBe(slotRefs[i]);
+        expect(internals.pendingIncomingShifts[i]?.bossId).toBeNull();
+        expect(internals.pendingIncomingShifts[i]?.fromForm).toBe(1);
+        expect(internals.pendingIncomingShifts[i]?.toForm).toBe(1);
+        expect(internals.pendingIncomingShifts[i]?.tidebringerId).toBeUndefined();
+      }
+
+      // Post-reset bind of previously staged id=406 must NOT fire stale shift
+      const postReset = ctrl.update(
+        makeInput({
+          tide: 10,
+          tideTick: 100,
+          activeBoss: makeIronspineBoss({ id: 406, hp: 500, maxHp: 780, formIndex: 2 }),
+        }),
+        BOSS_FIXED_DT_MS,
+        fullA11y,
+      );
+      expect(postReset.bar.justShiftedPhase).toBe(false);
+      expect(postReset.bar.phaseFlashAlpha).toBe(0);
+    });
+
+    it('[R84-F6 · E4] preserves staged incoming-Boss shift across active kill-drain null frames and clears once kill-drain completes', () => {
+      const fullA11y = { flashEnabled: true, flashIntensity: 1 } as const;
+      // Part 1: Boss #10 dies -> enters 350ms kill-drain -> Boss #20 stages shift -> null frame mid-drain -> Boss #20 binds before drain expires
+      const ctrlMidDrain = new BossPresentationController();
+      const ironP3 = makeIronspineBoss({ id: 10, hp: 200, maxHp: 780, formIndex: 3 });
+      ctrlMidDrain.update(makeInput({ tide: 10, tideTick: 200, activeBoss: ironP3 }), BOSS_FIXED_DT_MS, fullA11y);
+      ctrlMidDrain.update(makeInput({ tide: 10, tideTick: 201, activeBoss: null }), BOSS_FIXED_DT_MS, fullA11y);
+
+      const stagedReturn = ctrlMidDrain.onPhaseChange(1, 2, fullA11y, 'tidebringer-veilcaster', 20);
+      expect(stagedReturn.formIndex).toBe(3);
+      expect(stagedReturn.phaseFlashAlpha).toBe(0);
+
+      // Mid-drain null frame (100ms < 350ms): dead Boss #10 bar stays uncorrupted AND Boss #20 shift stays staged
+      const midDrainNull = ctrlMidDrain.update(
+        makeInput({ tide: 10, tideTick: 207, activeBoss: null }),
+        100,
+        fullA11y,
+      );
+      expect(midDrainNull.bar.visible).toBe(true);
+      expect(midDrainNull.bar.formIndex).toBe(3);
+      expect(midDrainNull.bar.phaseFlashAlpha).toBe(0);
+      expect(midDrainNull.bar.shatteredNotchRatio).toBeNull();
+
+      // Boss #20 binds mid-drain: must fire its staged Form 2 reaction at full peak!
+      const midDrainBind = ctrlMidDrain.update(
+        makeInput({
+          tide: 10,
+          tideTick: 208,
+          activeBoss: makeIronspineBoss({
+            id: 20,
+            name: '灰幕铸潮者',
+            tidebringerId: 'tidebringer-veilcaster',
+            hp: 700,
+            maxHp: 1140,
+            formIndex: 2,
+          }),
+        }),
+        BOSS_FIXED_DT_MS,
+        fullA11y,
+      );
+      expect(midDrainBind.bar.justShiftedPhase).toBe(true);
+      expect(midDrainBind.bar.formIndex).toBe(2);
+      expect(midDrainBind.bar.phaseCalloutText).toBe('形态二 · 交叉火力');
+      expect(midDrainBind.bar.phaseFlashAlpha).toBeCloseTo(PHASE_FLASH_MAX_ALPHA, 6);
+      expect(midDrainBind.bar.shatteredNotchRatio).toBe(0.65);
+
+      // Part 2: Once the full 350ms kill-drain completes without Boss #20 binding, staged shifts are cleared (no stale leak)
+      const ctrlDrainDone = new BossPresentationController();
+      ctrlDrainDone.update(makeInput({ tide: 10, tideTick: 200, activeBoss: ironP3 }), BOSS_FIXED_DT_MS, fullA11y);
+      ctrlDrainDone.update(makeInput({ tide: 10, tideTick: 201, activeBoss: null }), BOSS_FIXED_DT_MS, fullA11y);
+      ctrlDrainDone.onPhaseChange(1, 2, fullA11y, 'tidebringer-veilcaster', 20);
+      const drainCompleted = ctrlDrainDone.update(
+        makeInput({ tide: 10, tideTick: 225, activeBoss: null }),
+        400,
+        fullA11y,
+      );
+      expect(drainCompleted.bar.visible).toBe(false);
+
+      const lateBind = ctrlDrainDone.update(
+        makeInput({
+          tide: 10,
+          tideTick: 226,
+          activeBoss: makeIronspineBoss({
+            id: 20,
+            name: '灰幕铸潮者',
+            tidebringerId: 'tidebringer-veilcaster',
+            hp: 700,
+            maxHp: 1140,
+            formIndex: 2,
+          }),
+        }),
+        BOSS_FIXED_DT_MS,
+        fullA11y,
+      );
+      expect(lateBind.bar.justShiftedPhase).toBe(false);
+      expect(lateBind.bar.phaseFlashAlpha).toBe(0);
+    });
   });
 
   describe('6. WCAG 1.4.11 >= 3.0:1 visual contrast across all Boss forms & warning cues', () => {
