@@ -486,6 +486,8 @@ const CJK_WRAP_TOKEN_RE = /[A-Za-z0-9+\-.%°]+| |./gu;
 const CJK_WRAP_CACHE_MAX_ENTRIES = 256;
 const TEXT_FONT_METRICS_CACHE_MAX_ENTRIES = 64;
 const TEXT_FONT_SIZE_CSS_RE = /^(\d+(?:\.\d+)?)(?:px|pt)$/i;
+const HUD_FONT_FAMILY =
+  'system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif';
 
 interface CjkWrapTextHost {
   fontSizePx?: number;
@@ -3387,15 +3389,55 @@ export class AshtideScene extends Phaser.Scene {
   private settlementCtaLabel!: Phaser.GameObjects.Text;
   private settlementQuickRestartLabel!: Phaser.GameObjects.Text;
   private overlayHint!: Phaser.GameObjects.Text;
-  private upgradeHeader!: Phaser.GameObjects.Text;
-  private upgradeSubHint!: Phaser.GameObjects.Text;
-  private upgradeDetailTitle!: Phaser.GameObjects.Text;
-  private upgradeDetailBody!: Phaser.GameObjects.Text;
+  private _upgradeHeader: Phaser.GameObjects.Text | undefined;
+  private _upgradeSubHint: Phaser.GameObjects.Text | undefined;
+  private _upgradeDetailTitle: Phaser.GameObjects.Text | undefined;
+  private _upgradeDetailBody: Phaser.GameObjects.Text | undefined;
   private upgradeDetailAppliedText = '';
   private upgradeDetailAppliedCompact: boolean | null = null;
   private readonly cjkWrapCache = new Map<string, string>();
   private readonly textFontMetricsCache = new Map<string, Phaser.Types.GameObjects.Text.TextMetrics>();
-  private upgradeCardSlots: UpgradeCardSlot[] = [];
+  private _upgradeCardSlots: UpgradeCardSlot[] = [];
+  private hudActive = false;
+  private upgradeOverlayHudCreated = false;
+  private armoryOverlayHudCreated = false;
+  private showcaseOverlayHudCreated = false;
+
+  private get upgradeHeader(): Phaser.GameObjects.Text {
+    if (!this.upgradeOverlayHudCreated && this.hudActive) this.ensureUpgradeOverlayHud();
+    return this._upgradeHeader!;
+  }
+  private set upgradeHeader(v: Phaser.GameObjects.Text) {
+    this._upgradeHeader = v;
+  }
+  private get upgradeSubHint(): Phaser.GameObjects.Text {
+    if (!this.upgradeOverlayHudCreated && this.hudActive) this.ensureUpgradeOverlayHud();
+    return this._upgradeSubHint!;
+  }
+  private set upgradeSubHint(v: Phaser.GameObjects.Text) {
+    this._upgradeSubHint = v;
+  }
+  private get upgradeDetailTitle(): Phaser.GameObjects.Text {
+    if (!this.upgradeOverlayHudCreated && this.hudActive) this.ensureUpgradeOverlayHud();
+    return this._upgradeDetailTitle!;
+  }
+  private set upgradeDetailTitle(v: Phaser.GameObjects.Text) {
+    this._upgradeDetailTitle = v;
+  }
+  private get upgradeDetailBody(): Phaser.GameObjects.Text {
+    if (!this.upgradeOverlayHudCreated && this.hudActive) this.ensureUpgradeOverlayHud();
+    return this._upgradeDetailBody!;
+  }
+  private set upgradeDetailBody(v: Phaser.GameObjects.Text) {
+    this._upgradeDetailBody = v;
+  }
+  private get upgradeCardSlots(): UpgradeCardSlot[] {
+    if (!this.upgradeOverlayHudCreated && this.hudActive) this.ensureUpgradeOverlayHud();
+    return this._upgradeCardSlots;
+  }
+  private set upgradeCardSlots(v: UpgradeCardSlot[]) {
+    this._upgradeCardSlots = v;
+  }
   private metaStore: MetaProgressionStore | null = null;
   private metaStoreRevision = 0;
   private unsubscribeMetaStore: (() => void) | null = null;
@@ -3476,29 +3518,191 @@ export class AshtideScene extends Phaser.Scene {
     fadeAlpha: 1,
   };
   private armoryPillLabel!: Phaser.GameObjects.Text;
-  private armoryHeaderTitle!: Phaser.GameObjects.Text;
-  private armoryHeaderAsh!: Phaser.GameObjects.Text;
-  private armoryNoticeLabel!: Phaser.GameObjects.Text;
-  private armorySectionTurrets!: Phaser.GameObjects.Text;
-  private armorySectionCards!: Phaser.GameObjects.Text;
-  private armorySectionBonuses!: Phaser.GameObjects.Text;
-  private armoryPreviewBtnLabel!: Phaser.GameObjects.Text;
-  private armoryResumeLabel!: Phaser.GameObjects.Text;
-  private armoryLaunchLabel!: Phaser.GameObjects.Text;
-  private armoryProgressLabel!: Phaser.GameObjects.Text;
-  private armoryStatsFooter!: Phaser.GameObjects.Text;
-  private armoryTurretSlots: ArmorySlotTexts[] = [];
-  private armoryCardSlots: ArmorySlotTexts[] = [];
-  private armoryBonusSlots: ArmorySlotTexts[] = [];
-  private showcaseBadgeLabel!: Phaser.GameObjects.Text;
-  private showcaseTitleLabel!: Phaser.GameObjects.Text;
-  private showcaseDeliveryLabel!: Phaser.GameObjects.Text;
-  private showcaseHintLabel!: Phaser.GameObjects.Text;
-  private showcasePersonalityLabel!: Phaser.GameObjects.Text;
-  private showcaseStatLabels: ShowcaseStatLabelPair[] = [];
-  private showcaseHitPopupLabels: Phaser.GameObjects.Text[] = [];
-  private showcaseLaunchLabel!: Phaser.GameObjects.Text;
-  private showcaseCloseLabel!: Phaser.GameObjects.Text;
+  private _armoryHeaderTitle: Phaser.GameObjects.Text | undefined;
+  private _armoryHeaderAsh: Phaser.GameObjects.Text | undefined;
+  private _armoryNoticeLabel: Phaser.GameObjects.Text | undefined;
+  private _armorySectionTurrets: Phaser.GameObjects.Text | undefined;
+  private _armorySectionCards: Phaser.GameObjects.Text | undefined;
+  private _armorySectionBonuses: Phaser.GameObjects.Text | undefined;
+  private _armoryPreviewBtnLabel: Phaser.GameObjects.Text | undefined;
+  private _armoryResumeLabel: Phaser.GameObjects.Text | undefined;
+  private _armoryLaunchLabel: Phaser.GameObjects.Text | undefined;
+  private _armoryProgressLabel: Phaser.GameObjects.Text | undefined;
+  private _armoryStatsFooter: Phaser.GameObjects.Text | undefined;
+  private _armoryTurretSlots: ArmorySlotTexts[] = [];
+  private _armoryCardSlots: ArmorySlotTexts[] = [];
+  private _armoryBonusSlots: ArmorySlotTexts[] = [];
+  private _showcaseBadgeLabel: Phaser.GameObjects.Text | undefined;
+  private _showcaseTitleLabel: Phaser.GameObjects.Text | undefined;
+  private _showcaseDeliveryLabel: Phaser.GameObjects.Text | undefined;
+  private _showcaseHintLabel: Phaser.GameObjects.Text | undefined;
+  private _showcasePersonalityLabel: Phaser.GameObjects.Text | undefined;
+  private _showcaseStatLabels: ShowcaseStatLabelPair[] = [];
+  private _showcaseHitPopupLabels: Phaser.GameObjects.Text[] = [];
+  private _showcaseLaunchLabel: Phaser.GameObjects.Text | undefined;
+  private _showcaseCloseLabel: Phaser.GameObjects.Text | undefined;
+
+  private get armoryHeaderTitle(): Phaser.GameObjects.Text {
+    if (!this.armoryOverlayHudCreated && this.hudActive) this.ensureArmoryOverlayHud();
+    return this._armoryHeaderTitle!;
+  }
+  private set armoryHeaderTitle(v: Phaser.GameObjects.Text) {
+    this._armoryHeaderTitle = v;
+  }
+  private get armoryHeaderAsh(): Phaser.GameObjects.Text {
+    if (!this.armoryOverlayHudCreated && this.hudActive) this.ensureArmoryOverlayHud();
+    return this._armoryHeaderAsh!;
+  }
+  private set armoryHeaderAsh(v: Phaser.GameObjects.Text) {
+    this._armoryHeaderAsh = v;
+  }
+  private get armoryNoticeLabel(): Phaser.GameObjects.Text {
+    if (!this.armoryOverlayHudCreated && this.hudActive) this.ensureArmoryOverlayHud();
+    return this._armoryNoticeLabel!;
+  }
+  private set armoryNoticeLabel(v: Phaser.GameObjects.Text) {
+    this._armoryNoticeLabel = v;
+  }
+  private get armorySectionTurrets(): Phaser.GameObjects.Text {
+    if (!this.armoryOverlayHudCreated && this.hudActive) this.ensureArmoryOverlayHud();
+    return this._armorySectionTurrets!;
+  }
+  private set armorySectionTurrets(v: Phaser.GameObjects.Text) {
+    this._armorySectionTurrets = v;
+  }
+  private get armorySectionCards(): Phaser.GameObjects.Text {
+    if (!this.armoryOverlayHudCreated && this.hudActive) this.ensureArmoryOverlayHud();
+    return this._armorySectionCards!;
+  }
+  private set armorySectionCards(v: Phaser.GameObjects.Text) {
+    this._armorySectionCards = v;
+  }
+  private get armorySectionBonuses(): Phaser.GameObjects.Text {
+    if (!this.armoryOverlayHudCreated && this.hudActive) this.ensureArmoryOverlayHud();
+    return this._armorySectionBonuses!;
+  }
+  private set armorySectionBonuses(v: Phaser.GameObjects.Text) {
+    this._armorySectionBonuses = v;
+  }
+  private get armoryPreviewBtnLabel(): Phaser.GameObjects.Text {
+    if (!this.armoryOverlayHudCreated && this.hudActive) this.ensureArmoryOverlayHud();
+    return this._armoryPreviewBtnLabel!;
+  }
+  private set armoryPreviewBtnLabel(v: Phaser.GameObjects.Text) {
+    this._armoryPreviewBtnLabel = v;
+  }
+  private get armoryResumeLabel(): Phaser.GameObjects.Text {
+    if (!this.armoryOverlayHudCreated && this.hudActive) this.ensureArmoryOverlayHud();
+    return this._armoryResumeLabel!;
+  }
+  private set armoryResumeLabel(v: Phaser.GameObjects.Text) {
+    this._armoryResumeLabel = v;
+  }
+  private get armoryLaunchLabel(): Phaser.GameObjects.Text {
+    if (!this.armoryOverlayHudCreated && this.hudActive) this.ensureArmoryOverlayHud();
+    return this._armoryLaunchLabel!;
+  }
+  private set armoryLaunchLabel(v: Phaser.GameObjects.Text) {
+    this._armoryLaunchLabel = v;
+  }
+  private get armoryProgressLabel(): Phaser.GameObjects.Text {
+    if (!this.armoryOverlayHudCreated && this.hudActive) this.ensureArmoryOverlayHud();
+    return this._armoryProgressLabel!;
+  }
+  private set armoryProgressLabel(v: Phaser.GameObjects.Text) {
+    this._armoryProgressLabel = v;
+  }
+  private get armoryStatsFooter(): Phaser.GameObjects.Text {
+    if (!this.armoryOverlayHudCreated && this.hudActive) this.ensureArmoryOverlayHud();
+    return this._armoryStatsFooter!;
+  }
+  private set armoryStatsFooter(v: Phaser.GameObjects.Text) {
+    this._armoryStatsFooter = v;
+  }
+  private get armoryTurretSlots(): ArmorySlotTexts[] {
+    if (!this.armoryOverlayHudCreated && this.hudActive) this.ensureArmoryOverlayHud();
+    return this._armoryTurretSlots;
+  }
+  private set armoryTurretSlots(v: ArmorySlotTexts[]) {
+    this._armoryTurretSlots = v;
+  }
+  private get armoryCardSlots(): ArmorySlotTexts[] {
+    if (!this.armoryOverlayHudCreated && this.hudActive) this.ensureArmoryOverlayHud();
+    return this._armoryCardSlots;
+  }
+  private set armoryCardSlots(v: ArmorySlotTexts[]) {
+    this._armoryCardSlots = v;
+  }
+  private get armoryBonusSlots(): ArmorySlotTexts[] {
+    if (!this.armoryOverlayHudCreated && this.hudActive) this.ensureArmoryOverlayHud();
+    return this._armoryBonusSlots;
+  }
+  private set armoryBonusSlots(v: ArmorySlotTexts[]) {
+    this._armoryBonusSlots = v;
+  }
+  private get showcaseBadgeLabel(): Phaser.GameObjects.Text {
+    if (!this.showcaseOverlayHudCreated && this.hudActive) this.ensureShowcaseOverlayHud();
+    return this._showcaseBadgeLabel!;
+  }
+  private set showcaseBadgeLabel(v: Phaser.GameObjects.Text) {
+    this._showcaseBadgeLabel = v;
+  }
+  private get showcaseTitleLabel(): Phaser.GameObjects.Text {
+    if (!this.showcaseOverlayHudCreated && this.hudActive) this.ensureShowcaseOverlayHud();
+    return this._showcaseTitleLabel!;
+  }
+  private set showcaseTitleLabel(v: Phaser.GameObjects.Text) {
+    this._showcaseTitleLabel = v;
+  }
+  private get showcaseDeliveryLabel(): Phaser.GameObjects.Text {
+    if (!this.showcaseOverlayHudCreated && this.hudActive) this.ensureShowcaseOverlayHud();
+    return this._showcaseDeliveryLabel!;
+  }
+  private set showcaseDeliveryLabel(v: Phaser.GameObjects.Text) {
+    this._showcaseDeliveryLabel = v;
+  }
+  private get showcaseHintLabel(): Phaser.GameObjects.Text {
+    if (!this.showcaseOverlayHudCreated && this.hudActive) this.ensureShowcaseOverlayHud();
+    return this._showcaseHintLabel!;
+  }
+  private set showcaseHintLabel(v: Phaser.GameObjects.Text) {
+    this._showcaseHintLabel = v;
+  }
+  private get showcasePersonalityLabel(): Phaser.GameObjects.Text {
+    if (!this.showcaseOverlayHudCreated && this.hudActive) this.ensureShowcaseOverlayHud();
+    return this._showcasePersonalityLabel!;
+  }
+  private set showcasePersonalityLabel(v: Phaser.GameObjects.Text) {
+    this._showcasePersonalityLabel = v;
+  }
+  private get showcaseStatLabels(): ShowcaseStatLabelPair[] {
+    if (!this.showcaseOverlayHudCreated && this.hudActive) this.ensureShowcaseOverlayHud();
+    return this._showcaseStatLabels;
+  }
+  private set showcaseStatLabels(v: ShowcaseStatLabelPair[]) {
+    this._showcaseStatLabels = v;
+  }
+  private get showcaseHitPopupLabels(): Phaser.GameObjects.Text[] {
+    if (!this.showcaseOverlayHudCreated && this.hudActive) this.ensureShowcaseOverlayHud();
+    return this._showcaseHitPopupLabels;
+  }
+  private set showcaseHitPopupLabels(v: Phaser.GameObjects.Text[]) {
+    this._showcaseHitPopupLabels = v;
+  }
+  private get showcaseLaunchLabel(): Phaser.GameObjects.Text {
+    if (!this.showcaseOverlayHudCreated && this.hudActive) this.ensureShowcaseOverlayHud();
+    return this._showcaseLaunchLabel!;
+  }
+  private set showcaseLaunchLabel(v: Phaser.GameObjects.Text) {
+    this._showcaseLaunchLabel = v;
+  }
+  private get showcaseCloseLabel(): Phaser.GameObjects.Text {
+    if (!this.showcaseOverlayHudCreated && this.hudActive) this.ensureShowcaseOverlayHud();
+    return this._showcaseCloseLabel!;
+  }
+  private set showcaseCloseLabel(v: Phaser.GameObjects.Text) {
+    this._showcaseCloseLabel = v;
+  }
 
   private bannerTimerMs = 0;
   private sweepCalloutTimerMs = 0;
@@ -9305,12 +9509,8 @@ export class AshtideScene extends Phaser.Scene {
       this.renderInterp.clear();
       this.damageNumberPool?.clear();
       this.managedTexts.length = 0;
-      this.upgradeCardSlots.length = 0;
-      this.armoryTurretSlots.length = 0;
-      this.armoryCardSlots.length = 0;
-      this.armoryBonusSlots.length = 0;
-      this.showcaseStatLabels.length = 0;
-      this.showcaseHitPopupLabels.length = 0;
+      this.hudActive = false;
+      this.clearLazyOverlayHudRefs();
       this.cachedLoadoutSignature = '';
       this.cachedLoadoutSignatureRevision = -1;
       this.cachedMetaSaveFailed = false;
@@ -15963,8 +16163,9 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private createHud(): void {
-    const fontFamily =
-      'system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif';
+    const fontFamily = HUD_FONT_FAMILY;
+    this.hudActive = false;
+    this.clearLazyOverlayHudRefs();
 
     this.tideLabel = this.createManagedText(16, 10, '', {
       fontFamily,
@@ -16544,188 +16745,9 @@ export class AshtideScene extends Phaser.Scene {
       .setScrollFactor(0)
       .setVisible(false);
 
-    this.upgradeHeader = this.createManagedText(WORLD_WIDTH / 2, 148, '', {
-      fontFamily,
-      fontSize: '28px',
-      fontStyle: 'bold',
-      color: '#fef3c7',
-      stroke: '#090b0f',
-      strokeThickness: 6,
-    })
-      .setOrigin(0.5, 0.5)
-      .setDepth(65)
-      .setScrollFactor(0)
-      .setVisible(false);
-
-    this.upgradeSubHint = this.createManagedText(
-      WORLD_WIDTH / 2,
-      186,
-      '点击卡片或按数字键 1 / 2 / 3 装配强化',
-      {
-        fontFamily,
-        fontSize: '15px',
-        color: '#cbd5e1',
-      },
-    )
-      .setOrigin(0.5, 0.5)
-      .setDepth(65)
-      .setScrollFactor(0)
-      .setVisible(false);
-
-    this.upgradeCardSlots = [];
-    for (let i = 0; i < UPGRADE_CARD_COUNT; i += 1) {
-      const cardY = UPGRADE_CARD_START_Y + i * (UPGRADE_CARD_H + UPGRADE_CARD_GAP);
-      const badgeText = this.createManagedText(UPGRADE_CARD_X + 48, cardY + 17.5, `[${i + 1}]`, {
-        fontFamily,
-        fontSize: '16px',
-        fontStyle: 'bold',
-        color: '#e89b3c',
-      })
-        .setOrigin(0, 0.5)
-        .setDepth(65)
-        .setScrollFactor(0)
-        .setVisible(false);
-
-      const categoryText = this.createManagedText(UPGRADE_CARD_X + 84, cardY + 17.5, '', {
-        fontFamily,
-        fontSize: '13px',
-        fontStyle: 'bold',
-        color: '#90cbeb',
-      })
-        .setOrigin(0, 0.5)
-        .setDepth(65)
-        .setScrollFactor(0)
-        .setVisible(false);
-
-      const rarityText = this.createManagedText(
-        UPGRADE_CARD_X + UPGRADE_CARD_W - 65,
-        cardY + 17.5,
-        '',
-        {
-          fontFamily,
-          fontSize: '11px',
-          fontStyle: 'bold',
-          color: '#d8dfe8',
-        },
-      )
-        .setOrigin(0.5, 0.5)
-        .setDepth(65)
-        .setScrollFactor(0)
-        .setVisible(false);
-
-      const synergyText = this.createManagedText(
-        UPGRADE_CARD_X + UPGRADE_CARD_W - 140,
-        cardY + 17.5,
-        '协同',
-        {
-          fontFamily,
-          fontSize: '11px',
-          fontStyle: 'bold',
-          color: '#90cbeb',
-        },
-      )
-        .setOrigin(0.5, 0.5)
-        .setDepth(65)
-        .setScrollFactor(0)
-        .setVisible(false);
-
-      const titleText = this.createManagedText(
-        UPGRADE_CARD_X + UPGRADE_SUMMARY_TEXT_OFFSET_X,
-        cardY + UPGRADE_CARD_LAYOUT_STANDARD.titleOffsetYWithOneLiner,
-        '',
-        {
-          fontFamily,
-          fontSize: `${UPGRADE_CARD_LAYOUT_STANDARD.titleFontSizeWithOneLiner}px`,
-          fontStyle: 'bold',
-          color: '#f4efe6',
-        },
-      )
-        .setOrigin(0, 0.5)
-        .setDepth(65)
-        .setScrollFactor(0)
-        .setVisible(false);
-
-      const oneLinerText = this.createManagedText(
-        UPGRADE_CARD_X + UPGRADE_SUMMARY_TEXT_OFFSET_X,
-        cardY + UPGRADE_CARD_LAYOUT_STANDARD.oneLinerOffsetY,
-        '',
-        {
-          fontFamily,
-          fontSize: `${UPGRADE_CARD_LAYOUT_STANDARD.oneLinerFontSize}px`,
-          fontStyle: 'bold',
-          color: '#90cbeb',
-        },
-      )
-        .setOrigin(0, 0.5)
-        .setDepth(65)
-        .setScrollFactor(0)
-        .setVisible(false);
-
-      const summaryText = this.createManagedText(
-        UPGRADE_CARD_X + UPGRADE_SUMMARY_TEXT_OFFSET_X,
-        cardY + UPGRADE_CARD_LAYOUT_STANDARD.summaryOffsetYWithOneLiner,
-        '',
-        {
-          fontFamily,
-          fontSize: '14px',
-          color: '#e2e8f0',
-          lineSpacing: 5,
-          wordWrap: {
-            width: UPGRADE_SUMMARY_WRAP_W,
-            callback: (text: string, textObj: Phaser.GameObjects.Text) =>
-              this.wrapCardSummaryText(text, textObj),
-          },
-        },
-      )
-        .setOrigin(0, 0)
-        .setDepth(65)
-        .setScrollFactor(0)
-        .setVisible(false);
-
-      this.upgradeCardSlots.push({
-        badgeText,
-        categoryText,
-        rarityText,
-        synergyText,
-        titleText,
-        oneLinerText,
-        summaryText,
-        styledCompact: false,
-        titleFontSizeApplied: UPGRADE_CARD_LAYOUT_STANDARD.titleFontSizeWithOneLiner,
-        summaryFontSizeApplied: 14,
-        summaryLineSpacingApplied: 5,
-        summaryAppliedText: '',
-        summaryAppliedCompact: null,
-      });
-    }
-
-    this.upgradeDetailTitle = this.createManagedText(UPGRADE_CARD_X + 16, 772, '', {
-      fontFamily,
-      fontSize: '12.5px',
-      fontStyle: 'bold',
-      color: '#90cbeb',
-    })
-      .setOrigin(0, 0.5)
-      .setDepth(66)
-      .setScrollFactor(0)
-      .setVisible(false);
-
-    this.upgradeDetailBody = this.createManagedText(UPGRADE_CARD_X + 16, 790, '', {
-      fontFamily,
-      fontSize: '12.5px',
-      color: '#e2e8f0',
-      lineSpacing: 3,
-      wordWrap: {
-        width: UPGRADE_DETAIL_WRAP_W,
-        callback: (text: string, textObj: Phaser.GameObjects.Text) =>
-          this.wrapCjkText(text, textObj, UPGRADE_DETAIL_WRAP_W),
-      },
-    })
-      .setOrigin(0, 0)
-      .setDepth(66)
-      .setScrollFactor(0)
-      .setVisible(false);
-
+    // Combat-visible Armory shortcut pill stays eager; Upgrade (32), Armory (39), and Showcase (27)
+    // modal labels (98 total) are lazily created on first overlay render (or first property access)
+    // to eliminate ~196 hidden Canvas/WebGL texture create/delete/upload ops at cold boot.
     this.armoryPillLabel = this.createManagedText(
       ARMORY_PILL.x + ARMORY_PILL.w * 0.5,
       ARMORY_PILL.y + ARMORY_PILL.h * 0.5,
@@ -16742,396 +16764,743 @@ export class AshtideScene extends Phaser.Scene {
       .setScrollFactor(0)
       .setVisible(false);
 
-    this.armoryHeaderTitle = this.createManagedText(32, 96, '军械库 · 永久武装', {
-      fontFamily,
-      fontSize: '20px',
-      fontStyle: 'bold',
-      color: '#fef3c7',
-    })
-      .setOrigin(0, 0.5)
-      .setDepth(65)
-      .setScrollFactor(0)
-      .setVisible(false);
+    this.hudActive = true;
+  }
 
-    this.armoryHeaderAsh = this.createManagedText(508, 96, '', {
-      fontFamily,
-      fontSize: '14px',
-      fontStyle: 'bold',
-      color: '#fbbf24',
-    })
-      .setOrigin(1, 0.5)
-      .setDepth(65)
-      .setScrollFactor(0)
-      .setVisible(false);
+  private clearUpgradeOverlayHudRefs(): void {
+    this.upgradeOverlayHudCreated = false;
+    this._upgradeHeader = undefined;
+    this._upgradeSubHint = undefined;
+    this._upgradeDetailTitle = undefined;
+    this._upgradeDetailBody = undefined;
+    this._upgradeCardSlots.length = 0;
+  }
 
-    this.armoryNoticeLabel = this.createManagedText(32, 124, '', {
-      fontFamily,
-      fontSize: '12px',
-      color: '#cbd5e1',
-      wordWrap: {
-        width: 472,
-        callback: (text: string, textObj: Phaser.GameObjects.Text) =>
-          this.wrapCjkText(text, textObj, 472),
-      },
-    })
-      .setOrigin(0, 0.5)
-      .setDepth(65)
-      .setScrollFactor(0)
-      .setVisible(false);
+  private clearArmoryOverlayHudRefs(): void {
+    this.armoryOverlayHudCreated = false;
+    this._armoryHeaderTitle = undefined;
+    this._armoryHeaderAsh = undefined;
+    this._armoryNoticeLabel = undefined;
+    this._armorySectionTurrets = undefined;
+    this._armoryPreviewBtnLabel = undefined;
+    this._armorySectionCards = undefined;
+    this._armorySectionBonuses = undefined;
+    this._armoryResumeLabel = undefined;
+    this._armoryLaunchLabel = undefined;
+    this._armoryProgressLabel = undefined;
+    this._armoryStatsFooter = undefined;
+    this._armoryTurretSlots.length = 0;
+    this._armoryCardSlots.length = 0;
+    this._armoryBonusSlots.length = 0;
+  }
 
-    this.armorySectionTurrets = this.createManagedText(
-      32,
-      159,
-      this.touchTracker.isTouchModeActive()
-        ? '炮型装配 / 解锁（轻点切换或解锁）'
-        : '炮型装配 / 解锁（数字键 1-6 或点击）',
-      {
-        fontFamily,
-        fontSize: '13px',
-        fontStyle: 'bold',
-        color: '#93c5fd',
-      },
-    )
-      .setOrigin(0, 0.5)
-      .setDepth(65)
-      .setScrollFactor(0)
-      .setVisible(false);
+  private clearShowcaseOverlayHudRefs(): void {
+    this.showcaseOverlayHudCreated = false;
+    this._showcaseBadgeLabel = undefined;
+    this._showcaseTitleLabel = undefined;
+    this._showcaseDeliveryLabel = undefined;
+    this._showcaseHintLabel = undefined;
+    this._showcasePersonalityLabel = undefined;
+    this._showcaseLaunchLabel = undefined;
+    this._showcaseCloseLabel = undefined;
+    this._showcaseStatLabels.length = 0;
+    this._showcaseHitPopupLabels.length = 0;
+  }
 
-    this.armoryPreviewBtnLabel = this.createManagedText(
-      ARMORY_PREVIEW_BTN.x + ARMORY_PREVIEW_BTN.w * 0.5,
-      ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h * 0.5,
-      '试射当前炮',
-      {
-        fontFamily,
-        fontSize: '12px',
-        fontStyle: 'bold',
-        color: '#bae6fd',
-      },
-    )
-      .setOrigin(0.5, 0.5)
-      .setDepth(65)
-      .setScrollFactor(0)
-      .setVisible(false);
+  private clearLazyOverlayHudRefs(): void {
+    this.clearUpgradeOverlayHudRefs();
+    this.clearArmoryOverlayHudRefs();
+    this.clearShowcaseOverlayHudRefs();
+    this.resetUpgradeOverlayCache();
+    this.resetArmoryOverlayCache();
+  }
 
-    this.armorySectionCards = this.createManagedText(
-      32,
-      424,
-      '进阶规则卡（解锁后加入局内三选一卡池）',
-      {
-        fontFamily,
-        fontSize: '13px',
-        fontStyle: 'bold',
-        color: '#7cc7e8',
-      },
-    )
-      .setOrigin(0, 0.5)
-      .setDepth(65)
-      .setScrollFactor(0)
-      .setVisible(false);
-
-    this.armorySectionBonuses = this.createManagedText(32, 584, '永久改装（等级上限封顶）', {
-      fontFamily,
-      fontSize: '13px',
-      fontStyle: 'bold',
-      color: '#8fb88a',
-    })
-      .setOrigin(0, 0.5)
-      .setDepth(65)
-      .setScrollFactor(0)
-      .setVisible(false);
-
-    this.armoryTurretSlots = [];
-    for (let i = 0; i < ARMORY_TURRET_SLOTS; i += 1) {
-      const col = i % 2;
-      const row = Math.floor(i / 2);
-      const sx = ARMORY_TURRET_GRID.x + col * (ARMORY_TURRET_GRID.colW + ARMORY_TURRET_GRID.colGap);
-      const sy = ARMORY_TURRET_GRID.y + row * (ARMORY_TURRET_GRID.rowH + ARMORY_TURRET_GRID.rowGap);
-      const titleText = this.createManagedText(sx + 10, sy + 20, '', {
-        fontFamily,
-        fontSize: '14px',
-        fontStyle: 'bold',
-        color: '#f8fafc',
-      })
-        .setOrigin(0, 0.5)
-        .setDepth(65)
-        .setScrollFactor(0)
-        .setVisible(false);
-      const subText = this.createManagedText(sx + 10, sy + 46, '', {
-        fontFamily,
-        fontSize: '12px',
-        color: '#cbd5e1',
-      })
-        .setOrigin(0, 0.5)
-        .setDepth(65)
-        .setScrollFactor(0)
-        .setVisible(false);
-      this.armoryTurretSlots.push({ titleText, subText });
+  private rollbackManagedTexts(startLen: number): void {
+    for (let i = this.managedTexts.length - 1; i >= startLen; i -= 1) {
+      const txt = this.managedTexts[i];
+      try {
+        txt?.destroy();
+      } catch {
+        // Ignore partial destroy failure during rollback
+      }
     }
+    this.managedTexts.length = startLen;
+  }
 
-    this.armoryCardSlots = [];
-    for (let i = 0; i < ARMORY_CARD_SLOTS; i += 1) {
-      const col = i % 2;
-      const row = Math.floor(i / 2);
-      const sx = ARMORY_CARD_GRID.x + col * (ARMORY_CARD_GRID.colW + ARMORY_CARD_GRID.colGap);
-      const sy = ARMORY_CARD_GRID.y + row * (ARMORY_CARD_GRID.rowH + ARMORY_CARD_GRID.rowGap);
-      const titleText = this.createManagedText(sx + 10, sy + 19, '', {
-        fontFamily,
-        fontSize: '14px',
-        fontStyle: 'bold',
-        color: '#f8fafc',
-      })
-        .setOrigin(0, 0.5)
-        .setDepth(65)
-        .setScrollFactor(0)
-        .setVisible(false);
-      const subText = this.createManagedText(sx + 10, sy + 42, '', {
-        fontFamily,
-        fontSize: '11px',
-        color: '#cbd5e1',
-      })
-        .setOrigin(0, 0.5)
-        .setDepth(65)
-        .setScrollFactor(0)
-        .setVisible(false);
-      this.armoryCardSlots.push({ titleText, subText });
+  private ensureUpgradeOverlayHud(): boolean {
+    if (this.upgradeOverlayHudCreated) {
+      return true;
     }
-
-    this.armoryBonusSlots = [];
-    for (let i = 0; i < ARMORY_BONUS_SLOTS; i += 1) {
-      const col = i % 2;
-      const row = Math.floor(i / 2);
-      const sx = ARMORY_BONUS_GRID.x + col * (ARMORY_BONUS_GRID.colW + ARMORY_BONUS_GRID.colGap);
-      const sy = ARMORY_BONUS_GRID.y + row * (ARMORY_BONUS_GRID.rowH + ARMORY_BONUS_GRID.rowGap);
-      const titleText = this.createManagedText(sx + 10, sy + 20, '', {
-        fontFamily,
-        fontSize: '14px',
-        fontStyle: 'bold',
-        color: '#f8fafc',
-      })
-        .setOrigin(0, 0.5)
-        .setDepth(65)
-        .setScrollFactor(0)
-        .setVisible(false);
-      const subText = this.createManagedText(sx + 10, sy + 46, '', {
-        fontFamily,
-        fontSize: '11px',
-        color: '#cbd5e1',
-      })
-        .setOrigin(0, 0.5)
-        .setDepth(65)
-        .setScrollFactor(0)
-        .setVisible(false);
-      this.armoryBonusSlots.push({ titleText, subText });
+    if (
+      this._upgradeHeader != null &&
+      this._upgradeSubHint != null &&
+      this._upgradeDetailTitle != null &&
+      this._upgradeDetailBody != null &&
+      this._upgradeCardSlots.length >= UPGRADE_CARD_COUNT
+    ) {
+      this.upgradeOverlayHudCreated = true;
+      return true;
     }
+    if (!this.hudActive || !this.add || typeof this.add.text !== 'function') {
+      return false;
+    }
+    const fontFamily = HUD_FONT_FAMILY;
+    const managedStartLen = this.managedTexts.length;
 
-    this.armoryResumeLabel = this.createManagedText(
-      ARMORY_RESUME_BTN.x + ARMORY_RESUME_BTN.w * 0.5,
-      ARMORY_RESUME_BTN.y + ARMORY_RESUME_BTN.h * 0.5,
-      '返回战斗',
-      {
+    try {
+      this._upgradeHeader = this.createManagedText(WORLD_WIDTH / 2, 148, '', {
         fontFamily,
-        fontSize: '15px',
+        fontSize: '28px',
         fontStyle: 'bold',
-        color: '#f1f5f9',
-      },
-    )
-      .setOrigin(0.5, 0.5)
-      .setDepth(65)
-      .setScrollFactor(0)
-      .setVisible(false);
+        color: '#fef3c7',
+        stroke: '#090b0f',
+        strokeThickness: 6,
+      })
+        .setOrigin(0.5, 0.5)
+        .setDepth(65)
+        .setScrollFactor(0)
+        .setVisible(false);
 
-    this.armoryLaunchLabel = this.createManagedText(
-      ARMORY_LAUNCH_BTN.x + ARMORY_LAUNCH_BTN.w * 0.5,
-      ARMORY_LAUNCH_BTN.y + ARMORY_LAUNCH_BTN.h * 0.5,
-      '出击',
-      {
+      this._upgradeSubHint = this.createManagedText(
+        WORLD_WIDTH / 2,
+        186,
+        '点击卡片或按数字键 1 / 2 / 3 装配强化',
+        {
+          fontFamily,
+          fontSize: '15px',
+          color: '#cbd5e1',
+        },
+      )
+        .setOrigin(0.5, 0.5)
+        .setDepth(65)
+        .setScrollFactor(0)
+        .setVisible(false);
+
+      this._upgradeCardSlots = [];
+      for (let i = 0; i < UPGRADE_CARD_COUNT; i += 1) {
+        const cardY = UPGRADE_CARD_START_Y + i * (UPGRADE_CARD_H + UPGRADE_CARD_GAP);
+        const badgeText = this.createManagedText(UPGRADE_CARD_X + 48, cardY + 17.5, `[${i + 1}]`, {
+          fontFamily,
+          fontSize: '16px',
+          fontStyle: 'bold',
+          color: '#e89b3c',
+        })
+          .setOrigin(0, 0.5)
+          .setDepth(65)
+          .setScrollFactor(0)
+          .setVisible(false);
+
+        const categoryText = this.createManagedText(UPGRADE_CARD_X + 84, cardY + 17.5, '', {
+          fontFamily,
+          fontSize: '13px',
+          fontStyle: 'bold',
+          color: '#90cbeb',
+        })
+          .setOrigin(0, 0.5)
+          .setDepth(65)
+          .setScrollFactor(0)
+          .setVisible(false);
+
+        const rarityText = this.createManagedText(
+          UPGRADE_CARD_X + UPGRADE_CARD_W - 65,
+          cardY + 17.5,
+          '',
+          {
+            fontFamily,
+            fontSize: '11px',
+            fontStyle: 'bold',
+            color: '#d8dfe8',
+          },
+        )
+          .setOrigin(0.5, 0.5)
+          .setDepth(65)
+          .setScrollFactor(0)
+          .setVisible(false);
+
+        const synergyText = this.createManagedText(
+          UPGRADE_CARD_X + UPGRADE_CARD_W - 140,
+          cardY + 17.5,
+          '协同',
+          {
+            fontFamily,
+            fontSize: '11px',
+            fontStyle: 'bold',
+            color: '#90cbeb',
+          },
+        )
+          .setOrigin(0.5, 0.5)
+          .setDepth(65)
+          .setScrollFactor(0)
+          .setVisible(false);
+
+        const titleText = this.createManagedText(
+          UPGRADE_CARD_X + UPGRADE_SUMMARY_TEXT_OFFSET_X,
+          cardY + UPGRADE_CARD_LAYOUT_STANDARD.titleOffsetYWithOneLiner,
+          '',
+          {
+            fontFamily,
+            fontSize: `${UPGRADE_CARD_LAYOUT_STANDARD.titleFontSizeWithOneLiner}px`,
+            fontStyle: 'bold',
+            color: '#f4efe6',
+          },
+        )
+          .setOrigin(0, 0.5)
+          .setDepth(65)
+          .setScrollFactor(0)
+          .setVisible(false);
+
+        const oneLinerText = this.createManagedText(
+          UPGRADE_CARD_X + UPGRADE_SUMMARY_TEXT_OFFSET_X,
+          cardY + UPGRADE_CARD_LAYOUT_STANDARD.oneLinerOffsetY,
+          '',
+          {
+            fontFamily,
+            fontSize: `${UPGRADE_CARD_LAYOUT_STANDARD.oneLinerFontSize}px`,
+            fontStyle: 'bold',
+            color: '#90cbeb',
+          },
+        )
+          .setOrigin(0, 0.5)
+          .setDepth(65)
+          .setScrollFactor(0)
+          .setVisible(false);
+
+        const summaryText = this.createManagedText(
+          UPGRADE_CARD_X + UPGRADE_SUMMARY_TEXT_OFFSET_X,
+          cardY + UPGRADE_CARD_LAYOUT_STANDARD.summaryOffsetYWithOneLiner,
+          '',
+          {
+            fontFamily,
+            fontSize: '14px',
+            color: '#e2e8f0',
+            lineSpacing: 5,
+            wordWrap: {
+              width: UPGRADE_SUMMARY_WRAP_W,
+              callback: (text: string, textObj: Phaser.GameObjects.Text) =>
+                this.wrapCardSummaryText(text, textObj),
+            },
+          },
+        )
+          .setOrigin(0, 0)
+          .setDepth(65)
+          .setScrollFactor(0)
+          .setVisible(false);
+
+        this._upgradeCardSlots.push({
+          badgeText,
+          categoryText,
+          rarityText,
+          synergyText,
+          titleText,
+          oneLinerText,
+          summaryText,
+          styledCompact: false,
+          titleFontSizeApplied: UPGRADE_CARD_LAYOUT_STANDARD.titleFontSizeWithOneLiner,
+          summaryFontSizeApplied: 14,
+          summaryLineSpacingApplied: 5,
+          summaryAppliedText: '',
+          summaryAppliedCompact: null,
+        });
+      }
+
+      this._upgradeDetailTitle = this.createManagedText(UPGRADE_CARD_X + 16, 772, '', {
         fontFamily,
-        fontSize: '18px',
+        fontSize: '12.5px',
         fontStyle: 'bold',
-        color: '#0b0e14',
-      },
-    )
-      .setOrigin(0.5, 0.5)
-      .setDepth(65)
-      .setScrollFactor(0)
-      .setVisible(false);
+        color: '#90cbeb',
+      })
+        .setOrigin(0, 0.5)
+        .setDepth(66)
+        .setScrollFactor(0)
+        .setVisible(false);
 
-    this.armoryProgressLabel = this.createManagedText(WORLD_WIDTH * 0.5, 766, '', {
-      fontFamily,
-      fontSize: '12px',
-      fontStyle: 'bold',
-      color: '#94a3b8',
-    })
-      .setOrigin(0.5, 0.5)
-      .setDepth(65)
-      .setScrollFactor(0)
-      .setVisible(false);
-
-    this.armoryStatsFooter = this.createManagedText(WORLD_WIDTH * 0.5, 856, '', {
-      fontFamily,
-      fontSize: '12px',
-      color: '#cbd5e1',
-    })
-      .setOrigin(0.5, 0.5)
-      .setDepth(65)
-      .setScrollFactor(0)
-      .setVisible(false);
-
-    // Live 6-Turret Test-Fire Showcase Modal labels (depth 67 above Armory depth 65)
-    this.showcaseBadgeLabel = this.createManagedText(
-      SHOWCASE_MODAL_RECT.x + 20,
-      SHOWCASE_MODAL_RECT.y + 20,
-      '',
-      {
+      this._upgradeDetailBody = this.createManagedText(UPGRADE_CARD_X + 16, 790, '', {
         fontFamily,
-        fontSize: '12px',
-        fontStyle: 'bold',
-        color: '#fde047',
-      },
-    )
-      .setOrigin(0, 0.5)
-      .setDepth(67)
-      .setScrollFactor(0)
-      .setVisible(false);
+        fontSize: '12.5px',
+        color: '#e2e8f0',
+        lineSpacing: 3,
+        wordWrap: {
+          width: UPGRADE_DETAIL_WRAP_W,
+          callback: (text: string, textObj: Phaser.GameObjects.Text) =>
+            this.wrapCjkText(text, textObj, UPGRADE_DETAIL_WRAP_W),
+        },
+      })
+        .setOrigin(0, 0)
+        .setDepth(66)
+        .setScrollFactor(0)
+        .setVisible(false);
 
-    this.showcaseTitleLabel = this.createManagedText(
-      SHOWCASE_MODAL_RECT.x + 20,
-      SHOWCASE_MODAL_RECT.y + 46,
-      '',
-      {
+      this.upgradeOverlayHudCreated = true;
+      return true;
+    } catch (err) {
+      this.rollbackManagedTexts(managedStartLen);
+      this.clearUpgradeOverlayHudRefs();
+      throw err;
+    }
+  }
+
+  private ensureArmoryOverlayHud(): boolean {
+    if (this.armoryOverlayHudCreated) {
+      return true;
+    }
+    if (
+      this._armoryHeaderTitle != null &&
+      this._armoryHeaderAsh != null &&
+      this._armoryNoticeLabel != null &&
+      this._armorySectionTurrets != null &&
+      this._armoryPreviewBtnLabel != null &&
+      this._armorySectionCards != null &&
+      this._armorySectionBonuses != null &&
+      this._armoryResumeLabel != null &&
+      this._armoryLaunchLabel != null &&
+      this._armoryProgressLabel != null &&
+      this._armoryStatsFooter != null &&
+      this._armoryTurretSlots.length >= ARMORY_TURRET_SLOTS &&
+      this._armoryCardSlots.length >= ARMORY_CARD_SLOTS &&
+      this._armoryBonusSlots.length >= ARMORY_BONUS_SLOTS
+    ) {
+      this.armoryOverlayHudCreated = true;
+      return true;
+    }
+    if (!this.hudActive || !this.add || typeof this.add.text !== 'function') {
+      return false;
+    }
+    const fontFamily = HUD_FONT_FAMILY;
+    const managedStartLen = this.managedTexts.length;
+
+    try {
+      this._armoryHeaderTitle = this.createManagedText(32, 96, '军械库 · 永久武装', {
         fontFamily,
         fontSize: '20px',
         fontStyle: 'bold',
-        color: '#f8fafc',
-      },
-    )
-      .setOrigin(0, 0.5)
-      .setDepth(67)
-      .setScrollFactor(0)
-      .setVisible(false);
+        color: '#fef3c7',
+      })
+        .setOrigin(0, 0.5)
+        .setDepth(65)
+        .setScrollFactor(0)
+        .setVisible(false);
 
-    this.showcaseDeliveryLabel = this.createManagedText(
-      SHOWCASE_MODAL_RECT.x + SHOWCASE_MODAL_RECT.w - 20,
-      SHOWCASE_MODAL_RECT.y + 46,
-      '',
-      {
+      this._armoryHeaderAsh = this.createManagedText(508, 96, '', {
+        fontFamily,
+        fontSize: '14px',
+        fontStyle: 'bold',
+        color: '#fbbf24',
+      })
+        .setOrigin(1, 0.5)
+        .setDepth(65)
+        .setScrollFactor(0)
+        .setVisible(false);
+
+      this._armoryNoticeLabel = this.createManagedText(32, 124, '', {
         fontFamily,
         fontSize: '12px',
-        fontStyle: 'bold',
-        color: '#7cc7e8',
-      },
-    )
-      .setOrigin(1, 0.5)
-      .setDepth(67)
-      .setScrollFactor(0)
-      .setVisible(false);
-
-    this.showcaseHintLabel = this.createManagedText(
-      WORLD_WIDTH / 2,
-      SHOWCASE_MODAL_RECT.y + 74,
-      '拖动或点击靶道实弹瞄准 · 观察弹道与控温表现',
-      {
-        fontFamily,
-        fontSize: '11px',
         color: '#cbd5e1',
-      },
-    )
-      .setOrigin(0.5, 0.5)
-      .setDepth(67)
-      .setScrollFactor(0)
-      .setVisible(false);
+        wordWrap: {
+          width: 472,
+          callback: (text: string, textObj: Phaser.GameObjects.Text) =>
+            this.wrapCjkText(text, textObj, 472),
+        },
+      })
+        .setOrigin(0, 0.5)
+        .setDepth(65)
+        .setScrollFactor(0)
+        .setVisible(false);
 
-    this.showcasePersonalityLabel = this.createManagedText(WORLD_WIDTH / 2, 586, '', {
-      fontFamily,
-      fontSize: '12px',
-      color: '#e2e8f0',
-      wordWrap: {
-        width: 428,
-        callback: (text: string, textObj: Phaser.GameObjects.Text) =>
-          this.wrapCjkText(text, textObj, 428),
-      },
-      align: 'center',
-      lineSpacing: 3,
-    })
-      .setOrigin(0.5, 0.5)
-      .setDepth(67)
-      .setScrollFactor(0)
-      .setVisible(false);
+      this._armorySectionTurrets = this.createManagedText(
+        32,
+        159,
+        this.touchTracker.isTouchModeActive()
+          ? '炮型装配 / 解锁（轻点切换或解锁）'
+          : '炮型装配 / 解锁（数字键 1-6 或点击）',
+        {
+          fontFamily,
+          fontSize: '13px',
+          fontStyle: 'bold',
+          color: '#93c5fd',
+        },
+      )
+        .setOrigin(0, 0.5)
+        .setDepth(65)
+        .setScrollFactor(0)
+        .setVisible(false);
 
-    this.showcaseStatLabels = [];
-    for (let i = 0; i < 4; i += 1) {
-      const cell = getShowcaseStatBarRect(i);
-      const nameText = this.createManagedText(cell.x + 10, cell.y + 15, '', {
+      this._armoryPreviewBtnLabel = this.createManagedText(
+        ARMORY_PREVIEW_BTN.x + ARMORY_PREVIEW_BTN.w * 0.5,
+        ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h * 0.5,
+        '试射当前炮',
+        {
+          fontFamily,
+          fontSize: '12px',
+          fontStyle: 'bold',
+          color: '#bae6fd',
+        },
+      )
+        .setOrigin(0.5, 0.5)
+        .setDepth(65)
+        .setScrollFactor(0)
+        .setVisible(false);
+
+      this._armorySectionCards = this.createManagedText(
+        32,
+        424,
+        '进阶规则卡（解锁后加入局内三选一卡池）',
+        {
+          fontFamily,
+          fontSize: '13px',
+          fontStyle: 'bold',
+          color: '#7cc7e8',
+        },
+      )
+        .setOrigin(0, 0.5)
+        .setDepth(65)
+        .setScrollFactor(0)
+        .setVisible(false);
+
+      this._armorySectionBonuses = this.createManagedText(32, 584, '永久改装（等级上限封顶）', {
+        fontFamily,
+        fontSize: '13px',
+        fontStyle: 'bold',
+        color: '#8fb88a',
+      })
+        .setOrigin(0, 0.5)
+        .setDepth(65)
+        .setScrollFactor(0)
+        .setVisible(false);
+
+      this._armoryTurretSlots = [];
+      for (let i = 0; i < ARMORY_TURRET_SLOTS; i += 1) {
+        const col = i % 2;
+        const row = Math.floor(i / 2);
+        const sx = ARMORY_TURRET_GRID.x + col * (ARMORY_TURRET_GRID.colW + ARMORY_TURRET_GRID.colGap);
+        const sy = ARMORY_TURRET_GRID.y + row * (ARMORY_TURRET_GRID.rowH + ARMORY_TURRET_GRID.rowGap);
+        const titleText = this.createManagedText(sx + 10, sy + 20, '', {
+          fontFamily,
+          fontSize: '14px',
+          fontStyle: 'bold',
+          color: '#f8fafc',
+        })
+          .setOrigin(0, 0.5)
+          .setDepth(65)
+          .setScrollFactor(0)
+          .setVisible(false);
+        const subText = this.createManagedText(sx + 10, sy + 46, '', {
+          fontFamily,
+          fontSize: '12px',
+          color: '#cbd5e1',
+        })
+          .setOrigin(0, 0.5)
+          .setDepth(65)
+          .setScrollFactor(0)
+          .setVisible(false);
+        this._armoryTurretSlots.push({ titleText, subText });
+      }
+
+      this._armoryCardSlots = [];
+      for (let i = 0; i < ARMORY_CARD_SLOTS; i += 1) {
+        const col = i % 2;
+        const row = Math.floor(i / 2);
+        const sx = ARMORY_CARD_GRID.x + col * (ARMORY_CARD_GRID.colW + ARMORY_CARD_GRID.colGap);
+        const sy = ARMORY_CARD_GRID.y + row * (ARMORY_CARD_GRID.rowH + ARMORY_CARD_GRID.rowGap);
+        const titleText = this.createManagedText(sx + 10, sy + 19, '', {
+          fontFamily,
+          fontSize: '14px',
+          fontStyle: 'bold',
+          color: '#f8fafc',
+        })
+          .setOrigin(0, 0.5)
+          .setDepth(65)
+          .setScrollFactor(0)
+          .setVisible(false);
+        const subText = this.createManagedText(sx + 10, sy + 42, '', {
+          fontFamily,
+          fontSize: '11px',
+          color: '#cbd5e1',
+        })
+          .setOrigin(0, 0.5)
+          .setDepth(65)
+          .setScrollFactor(0)
+          .setVisible(false);
+        this._armoryCardSlots.push({ titleText, subText });
+      }
+
+      this._armoryBonusSlots = [];
+      for (let i = 0; i < ARMORY_BONUS_SLOTS; i += 1) {
+        const col = i % 2;
+        const row = Math.floor(i / 2);
+        const sx = ARMORY_BONUS_GRID.x + col * (ARMORY_BONUS_GRID.colW + ARMORY_BONUS_GRID.colGap);
+        const sy = ARMORY_BONUS_GRID.y + row * (ARMORY_BONUS_GRID.rowH + ARMORY_BONUS_GRID.rowGap);
+        const titleText = this.createManagedText(sx + 10, sy + 20, '', {
+          fontFamily,
+          fontSize: '14px',
+          fontStyle: 'bold',
+          color: '#f8fafc',
+        })
+          .setOrigin(0, 0.5)
+          .setDepth(65)
+          .setScrollFactor(0)
+          .setVisible(false);
+        const subText = this.createManagedText(sx + 10, sy + 46, '', {
+          fontFamily,
+          fontSize: '11px',
+          color: '#cbd5e1',
+        })
+          .setOrigin(0, 0.5)
+          .setDepth(65)
+          .setScrollFactor(0)
+          .setVisible(false);
+        this._armoryBonusSlots.push({ titleText, subText });
+      }
+
+      this._armoryResumeLabel = this.createManagedText(
+        ARMORY_RESUME_BTN.x + ARMORY_RESUME_BTN.w * 0.5,
+        ARMORY_RESUME_BTN.y + ARMORY_RESUME_BTN.h * 0.5,
+        '返回战斗',
+        {
+          fontFamily,
+          fontSize: '15px',
+          fontStyle: 'bold',
+          color: '#f1f5f9',
+        },
+      )
+        .setOrigin(0.5, 0.5)
+        .setDepth(65)
+        .setScrollFactor(0)
+        .setVisible(false);
+
+      this._armoryLaunchLabel = this.createManagedText(
+        ARMORY_LAUNCH_BTN.x + ARMORY_LAUNCH_BTN.w * 0.5,
+        ARMORY_LAUNCH_BTN.y + ARMORY_LAUNCH_BTN.h * 0.5,
+        '出击',
+        {
+          fontFamily,
+          fontSize: '18px',
+          fontStyle: 'bold',
+          color: '#0b0e14',
+        },
+      )
+        .setOrigin(0.5, 0.5)
+        .setDepth(65)
+        .setScrollFactor(0)
+        .setVisible(false);
+
+      this._armoryProgressLabel = this.createManagedText(WORLD_WIDTH * 0.5, 766, '', {
         fontFamily,
         fontSize: '12px',
         fontStyle: 'bold',
+        color: '#94a3b8',
+      })
+        .setOrigin(0.5, 0.5)
+        .setDepth(65)
+        .setScrollFactor(0)
+        .setVisible(false);
+
+      this._armoryStatsFooter = this.createManagedText(WORLD_WIDTH * 0.5, 856, '', {
+        fontFamily,
+        fontSize: '12px',
         color: '#cbd5e1',
       })
+        .setOrigin(0.5, 0.5)
+        .setDepth(65)
+        .setScrollFactor(0)
+        .setVisible(false);
+
+      this.armoryOverlayHudCreated = true;
+      return true;
+    } catch (err) {
+      this.rollbackManagedTexts(managedStartLen);
+      this.clearArmoryOverlayHudRefs();
+      throw err;
+    }
+  }
+
+  private ensureShowcaseOverlayHud(): boolean {
+    if (this.showcaseOverlayHudCreated) {
+      return true;
+    }
+    if (
+      this._showcaseBadgeLabel != null &&
+      this._showcaseTitleLabel != null &&
+      this._showcaseDeliveryLabel != null &&
+      this._showcaseHintLabel != null &&
+      this._showcasePersonalityLabel != null &&
+      this._showcaseLaunchLabel != null &&
+      this._showcaseCloseLabel != null &&
+      this._showcaseStatLabels.length >= 4 &&
+      this._showcaseHitPopupLabels.length >= SHOWCASE_MAX_HIT_POPUPS
+    ) {
+      this.showcaseOverlayHudCreated = true;
+      return true;
+    }
+    if (!this.hudActive || !this.add || typeof this.add.text !== 'function') {
+      return false;
+    }
+    const fontFamily = HUD_FONT_FAMILY;
+    const managedStartLen = this.managedTexts.length;
+
+    try {
+      // Live 6-Turret Test-Fire Showcase Modal labels (depth 67 above Armory depth 65)
+      this._showcaseBadgeLabel = this.createManagedText(
+        SHOWCASE_MODAL_RECT.x + 20,
+        SHOWCASE_MODAL_RECT.y + 20,
+        '',
+        {
+          fontFamily,
+          fontSize: '12px',
+          fontStyle: 'bold',
+          color: '#fde047',
+        },
+      )
         .setOrigin(0, 0.5)
         .setDepth(67)
         .setScrollFactor(0)
         .setVisible(false);
-      const valueText = this.createManagedText(cell.x + cell.w - 10, cell.y + 15, '', {
-        fontFamily,
-        fontSize: '12px',
-        fontStyle: 'bold',
-        color: '#fef3c7',
-      })
+
+      this._showcaseTitleLabel = this.createManagedText(
+        SHOWCASE_MODAL_RECT.x + 20,
+        SHOWCASE_MODAL_RECT.y + 46,
+        '',
+        {
+          fontFamily,
+          fontSize: '20px',
+          fontStyle: 'bold',
+          color: '#f8fafc',
+        },
+      )
+        .setOrigin(0, 0.5)
+        .setDepth(67)
+        .setScrollFactor(0)
+        .setVisible(false);
+
+      this._showcaseDeliveryLabel = this.createManagedText(
+        SHOWCASE_MODAL_RECT.x + SHOWCASE_MODAL_RECT.w - 20,
+        SHOWCASE_MODAL_RECT.y + 46,
+        '',
+        {
+          fontFamily,
+          fontSize: '12px',
+          fontStyle: 'bold',
+          color: '#7cc7e8',
+        },
+      )
         .setOrigin(1, 0.5)
         .setDepth(67)
         .setScrollFactor(0)
         .setVisible(false);
-      this.showcaseStatLabels.push({ nameText, valueText });
-    }
 
-    this.showcaseHitPopupLabels = [];
-    for (let i = 0; i < SHOWCASE_MAX_HIT_POPUPS; i += 1) {
-      const popupText = this.createManagedText(0, 0, '', {
+      this._showcaseHintLabel = this.createManagedText(
+        WORLD_WIDTH / 2,
+        SHOWCASE_MODAL_RECT.y + 74,
+        '拖动或点击靶道实弹瞄准 · 观察弹道与控温表现',
+        {
+          fontFamily,
+          fontSize: '11px',
+          color: '#cbd5e1',
+        },
+      )
+        .setOrigin(0.5, 0.5)
+        .setDepth(67)
+        .setScrollFactor(0)
+        .setVisible(false);
+
+      this._showcasePersonalityLabel = this.createManagedText(WORLD_WIDTH / 2, 586, '', {
         fontFamily,
-        fontSize: '13px',
-        fontStyle: 'bold',
-        color: '#f8fafc',
-        stroke: '#090c12',
-        strokeThickness: 3,
+        fontSize: '12px',
+        color: '#e2e8f0',
+        wordWrap: {
+          width: 428,
+          callback: (text: string, textObj: Phaser.GameObjects.Text) =>
+            this.wrapCjkText(text, textObj, 428),
+        },
+        align: 'center',
+        lineSpacing: 3,
       })
         .setOrigin(0.5, 0.5)
         .setDepth(67)
         .setScrollFactor(0)
         .setVisible(false);
-      this.showcaseHitPopupLabels.push(popupText);
+
+      this._showcaseStatLabels = [];
+      for (let i = 0; i < 4; i += 1) {
+        const cell = getShowcaseStatBarRect(i);
+        const nameText = this.createManagedText(cell.x + 10, cell.y + 15, '', {
+          fontFamily,
+          fontSize: '12px',
+          fontStyle: 'bold',
+          color: '#cbd5e1',
+        })
+          .setOrigin(0, 0.5)
+          .setDepth(67)
+          .setScrollFactor(0)
+          .setVisible(false);
+        const valueText = this.createManagedText(cell.x + cell.w - 10, cell.y + 15, '', {
+          fontFamily,
+          fontSize: '12px',
+          fontStyle: 'bold',
+          color: '#fef3c7',
+        })
+          .setOrigin(1, 0.5)
+          .setDepth(67)
+          .setScrollFactor(0)
+          .setVisible(false);
+        this._showcaseStatLabels.push({ nameText, valueText });
+      }
+
+      this._showcaseHitPopupLabels = [];
+      for (let i = 0; i < SHOWCASE_MAX_HIT_POPUPS; i += 1) {
+        const popupText = this.createManagedText(0, 0, '', {
+          fontFamily,
+          fontSize: '13px',
+          fontStyle: 'bold',
+          color: '#f8fafc',
+          stroke: '#090c12',
+          strokeThickness: 3,
+        })
+          .setOrigin(0.5, 0.5)
+          .setDepth(67)
+          .setScrollFactor(0)
+          .setVisible(false);
+        this._showcaseHitPopupLabels.push(popupText);
+      }
+
+      this._showcaseLaunchLabel = this.createManagedText(
+        SHOWCASE_LAUNCH_BTN.x + SHOWCASE_LAUNCH_BTN.w * 0.5,
+        SHOWCASE_LAUNCH_BTN.y + SHOWCASE_LAUNCH_BTN.h * 0.5,
+        '立即出击',
+        {
+          fontFamily,
+          fontSize: '16px',
+          fontStyle: 'bold',
+          color: '#0b0e14',
+        },
+      )
+        .setOrigin(0.5, 0.5)
+        .setDepth(67)
+        .setScrollFactor(0)
+        .setVisible(false);
+
+      this._showcaseCloseLabel = this.createManagedText(
+        SHOWCASE_CLOSE_BTN.x + SHOWCASE_CLOSE_BTN.w * 0.5,
+        SHOWCASE_CLOSE_BTN.y + SHOWCASE_CLOSE_BTN.h * 0.5,
+        '返回军械库',
+        {
+          fontFamily,
+          fontSize: '15px',
+          fontStyle: 'bold',
+          color: '#f1f5f9',
+        },
+      )
+        .setOrigin(0.5, 0.5)
+        .setDepth(67)
+        .setScrollFactor(0)
+        .setVisible(false);
+
+      this.showcaseOverlayHudCreated = true;
+      return true;
+    } catch (err) {
+      this.rollbackManagedTexts(managedStartLen);
+      this.clearShowcaseOverlayHudRefs();
+      throw err;
     }
-
-    this.showcaseLaunchLabel = this.createManagedText(
-      SHOWCASE_LAUNCH_BTN.x + SHOWCASE_LAUNCH_BTN.w * 0.5,
-      SHOWCASE_LAUNCH_BTN.y + SHOWCASE_LAUNCH_BTN.h * 0.5,
-      '立即出击',
-      {
-        fontFamily,
-        fontSize: '16px',
-        fontStyle: 'bold',
-        color: '#0b0e14',
-      },
-    )
-      .setOrigin(0.5, 0.5)
-      .setDepth(67)
-      .setScrollFactor(0)
-      .setVisible(false);
-
-    this.showcaseCloseLabel = this.createManagedText(
-      SHOWCASE_CLOSE_BTN.x + SHOWCASE_CLOSE_BTN.w * 0.5,
-      SHOWCASE_CLOSE_BTN.y + SHOWCASE_CLOSE_BTN.h * 0.5,
-      '返回军械库',
-      {
-        fontFamily,
-        fontSize: '15px',
-        fontStyle: 'bold',
-        color: '#f1f5f9',
-      },
-    )
-      .setOrigin(0.5, 0.5)
-      .setDepth(67)
-      .setScrollFactor(0)
-      .setVisible(false);
   }
 
   private renderWorld(renderAlpha = this.currentRenderAlpha): void {
@@ -26966,12 +27335,12 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private hideUpgradeOverlayTexts(): void {
-    this.upgradeHeader.setVisible(false);
-    this.upgradeSubHint.setVisible(false);
-    this.upgradeDetailTitle?.setVisible(false);
-    this.upgradeDetailBody?.setVisible(false);
-    for (let i = 0; i < this.upgradeCardSlots.length; i += 1) {
-      const slot = this.upgradeCardSlots[i]!;
+    this._upgradeHeader?.setVisible(false);
+    this._upgradeSubHint?.setVisible(false);
+    this._upgradeDetailTitle?.setVisible(false);
+    this._upgradeDetailBody?.setVisible(false);
+    for (let i = 0; i < this._upgradeCardSlots.length; i += 1) {
+      const slot = this._upgradeCardSlots[i]!;
       slot.badgeText.setVisible(false);
       slot.categoryText.setVisible(false);
       slot.rarityText.setVisible(false);
@@ -27066,8 +27435,8 @@ export class AshtideScene extends Phaser.Scene {
     this.touchUpgradeDetailIndex = -1;
     this.upgradeDetailAppliedText = '';
     this.upgradeDetailAppliedCompact = null;
-    for (let i = 0; i < this.upgradeCardSlots.length; i += 1) {
-      const slot = this.upgradeCardSlots[i]!;
+    for (let i = 0; i < this._upgradeCardSlots.length; i += 1) {
+      const slot = this._upgradeCardSlots[i]!;
       slot.summaryAppliedText = '';
       slot.summaryAppliedCompact = null;
     }
@@ -27176,6 +27545,27 @@ export class AshtideScene extends Phaser.Scene {
         ) {
           return;
         }
+        if (!this.ensureArmoryOverlayHud()) {
+          this.resetArmoryOverlayCache();
+          if (this.lastOverlayHadGraphics) {
+            g.clear();
+            this.lastOverlayHadGraphics = false;
+          }
+          this.hideUpgradeOverlayTexts();
+          this.hideEndOverlayTexts();
+          this.hideClimaxBannerLabels();
+          this.hideShowcaseOverlayTexts();
+          this.armoryPillLabel?.setVisible(false);
+          return;
+        }
+        g.clear();
+        this.hideUpgradeOverlayTexts();
+        this.hideEndOverlayTexts();
+        this.hideClimaxBannerLabels();
+        this.armoryPillLabel?.setVisible(false);
+        this.hideShowcaseOverlayTexts();
+        this.renderArmoryOverlay(g);
+        this.lastOverlayHadGraphics = true;
         this.lastArmoryOverlayValid = true;
         this.lastArmoryOverlayMetaRevision = this.metaStoreRevision;
         this.lastArmoryOverlayPhase = this.sim.phase;
@@ -27190,22 +27580,25 @@ export class AshtideScene extends Phaser.Scene {
         this.lastArmoryOverlayTouchMode = isTouchMode;
         this.lastArmoryOverlayPressedTargetId = pressedTargetId;
         this.lastArmoryOverlayReadOnly = devCardsReadOnly;
-      } else {
-        this.resetArmoryOverlayCache();
+        return;
       }
-      this.lastOverlayHadGraphics = true;
-      g.clear();
+      this.resetArmoryOverlayCache();
       this.hideUpgradeOverlayTexts();
       this.hideEndOverlayTexts();
       this.hideClimaxBannerLabels();
       this.armoryPillLabel?.setVisible(false);
-      if (showcaseOpen) {
-        this.hideArmoryOverlayTexts();
-        this.renderTurretShowcaseOverlay(g);
-      } else {
+      this.hideArmoryOverlayTexts();
+      if (!this.ensureShowcaseOverlayHud()) {
+        if (this.lastOverlayHadGraphics) {
+          g.clear();
+          this.lastOverlayHadGraphics = false;
+        }
         this.hideShowcaseOverlayTexts();
-        this.renderArmoryOverlay(g);
+        return;
       }
+      g.clear();
+      this.renderTurretShowcaseOverlay(g);
+      this.lastOverlayHadGraphics = true;
       return;
     }
 
@@ -27337,6 +27730,17 @@ export class AshtideScene extends Phaser.Scene {
         return;
       }
 
+      if (!this.ensureUpgradeOverlayHud()) {
+        this.resetUpgradeOverlayCache();
+        if (this.lastOverlayHadGraphics) {
+          g.clear();
+          this.lastOverlayHadGraphics = false;
+        }
+        return;
+      }
+      g.clear();
+      this.renderUpgradeOverlay(g);
+      this.lastOverlayHadGraphics = true;
       this.lastUpgradeOverlayValid = true;
       this.lastUpgradeOverlayTide = this.sim.tide;
       this.lastUpgradeOverlayDraftKind = this.sim.activeDraftKind;
@@ -27363,9 +27767,6 @@ export class AshtideScene extends Phaser.Scene {
         this.lastUpgradeChoiceRarities[i] = c?.rarity ?? '';
         this.lastUpgradeChoiceArchetypes[i] = c?.archetype ?? '';
       }
-      this.lastOverlayHadGraphics = true;
-      g.clear();
-      this.renderUpgradeOverlay(g);
       return;
     }
 
@@ -27586,6 +27987,9 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private renderUpgradeOverlay(g: Phaser.GameObjects.Graphics): void {
+    if (!this.ensureUpgradeOverlayHud()) {
+      return;
+    }
     // Translucent dark backdrop starts below top HUD (y=66) so defense durability & tide stay readable
     g.fillStyle(0x07090d, 0.8);
     g.fillRect(0, 66, WORLD_WIDTH, BOTTOM_BAR_TOP_Y - 66);
@@ -29183,45 +29587,45 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private hideArmoryOverlayTexts(): void {
-    this.armoryHeaderTitle?.setVisible(false);
-    this.armoryHeaderAsh?.setVisible(false);
-    this.armoryNoticeLabel?.setVisible(false);
-    this.armorySectionTurrets?.setVisible(false);
-    this.armoryPreviewBtnLabel?.setVisible(false);
-    this.armorySectionCards?.setVisible(false);
-    this.armorySectionBonuses?.setVisible(false);
-    this.armoryResumeLabel?.setVisible(false);
-    this.armoryLaunchLabel?.setVisible(false);
-    this.armoryProgressLabel?.setVisible(false);
-    this.armoryStatsFooter?.setVisible(false);
-    for (let i = 0; i < this.armoryTurretSlots.length; i += 1) {
-      this.armoryTurretSlots[i]!.titleText.setVisible(false);
-      this.armoryTurretSlots[i]!.subText.setVisible(false);
+    this._armoryHeaderTitle?.setVisible(false);
+    this._armoryHeaderAsh?.setVisible(false);
+    this._armoryNoticeLabel?.setVisible(false);
+    this._armorySectionTurrets?.setVisible(false);
+    this._armoryPreviewBtnLabel?.setVisible(false);
+    this._armorySectionCards?.setVisible(false);
+    this._armorySectionBonuses?.setVisible(false);
+    this._armoryResumeLabel?.setVisible(false);
+    this._armoryLaunchLabel?.setVisible(false);
+    this._armoryProgressLabel?.setVisible(false);
+    this._armoryStatsFooter?.setVisible(false);
+    for (let i = 0; i < this._armoryTurretSlots.length; i += 1) {
+      this._armoryTurretSlots[i]!.titleText.setVisible(false);
+      this._armoryTurretSlots[i]!.subText.setVisible(false);
     }
-    for (let i = 0; i < this.armoryCardSlots.length; i += 1) {
-      this.armoryCardSlots[i]!.titleText.setVisible(false);
-      this.armoryCardSlots[i]!.subText.setVisible(false);
+    for (let i = 0; i < this._armoryCardSlots.length; i += 1) {
+      this._armoryCardSlots[i]!.titleText.setVisible(false);
+      this._armoryCardSlots[i]!.subText.setVisible(false);
     }
-    for (let i = 0; i < this.armoryBonusSlots.length; i += 1) {
-      this.armoryBonusSlots[i]!.titleText.setVisible(false);
-      this.armoryBonusSlots[i]!.subText.setVisible(false);
+    for (let i = 0; i < this._armoryBonusSlots.length; i += 1) {
+      this._armoryBonusSlots[i]!.titleText.setVisible(false);
+      this._armoryBonusSlots[i]!.subText.setVisible(false);
     }
   }
 
   private hideShowcaseOverlayTexts(): void {
-    this.showcaseBadgeLabel?.setVisible(false);
-    this.showcaseTitleLabel?.setVisible(false);
-    this.showcaseDeliveryLabel?.setVisible(false);
-    this.showcaseHintLabel?.setVisible(false);
-    this.showcasePersonalityLabel?.setVisible(false);
-    this.showcaseLaunchLabel?.setVisible(false);
-    this.showcaseCloseLabel?.setVisible(false);
-    for (let i = 0; i < this.showcaseStatLabels.length; i += 1) {
-      this.showcaseStatLabels[i]!.nameText.setVisible(false);
-      this.showcaseStatLabels[i]!.valueText.setVisible(false);
+    this._showcaseBadgeLabel?.setVisible(false);
+    this._showcaseTitleLabel?.setVisible(false);
+    this._showcaseDeliveryLabel?.setVisible(false);
+    this._showcaseHintLabel?.setVisible(false);
+    this._showcasePersonalityLabel?.setVisible(false);
+    this._showcaseLaunchLabel?.setVisible(false);
+    this._showcaseCloseLabel?.setVisible(false);
+    for (let i = 0; i < this._showcaseStatLabels.length; i += 1) {
+      this._showcaseStatLabels[i]!.nameText.setVisible(false);
+      this._showcaseStatLabels[i]!.valueText.setVisible(false);
     }
-    for (let i = 0; i < this.showcaseHitPopupLabels.length; i += 1) {
-      this.showcaseHitPopupLabels[i]!.setVisible(false);
+    for (let i = 0; i < this._showcaseHitPopupLabels.length; i += 1) {
+      this._showcaseHitPopupLabels[i]!.setVisible(false);
     }
   }
 
@@ -29229,6 +29633,9 @@ export class AshtideScene extends Phaser.Scene {
     const state = this.turretShowcase.fillRenderState(this.showcaseRenderScratch);
     if (!state.open || state.turretDef === null) {
       this.hideShowcaseOverlayTexts();
+      return;
+    }
+    if (!this.ensureShowcaseOverlayHud()) {
       return;
     }
 
@@ -29481,6 +29888,9 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private renderArmoryOverlay(g: Phaser.GameObjects.Graphics): void {
+    if (!this.ensureArmoryOverlayHud()) {
+      return;
+    }
     // Pure zero-earcut fillRect + drawRectTrimFast industrial Armory panel
     g.fillStyle(0x07090d, 0.88);
     g.fillRect(0, 66, WORLD_WIDTH, BOTTOM_BAR_TOP_Y - 66);
