@@ -353,7 +353,7 @@ vi.mock('phaser', () => ({
   },
 }));
 
-import { AshtideScene } from '../src/game/AshtideScene.ts';
+import { AshtideScene, resolveMonotonicAlphaT } from '../src/game/AshtideScene.ts';
 
 type RecordingGfx = InstanceType<typeof RecordingGraphics>;
 
@@ -912,7 +912,10 @@ describe('R75 Scene Strobe & 0%->1% Smoothness Closure', () => {
             expect(backAlpha).toBeCloseTo(0.88, 5);
             expect(coreTris).toHaveLength(0);
           } else if (tier.flashIntensity === 0.01) {
-            expect(backAlpha).toBeCloseTo(0.88 + 0.02 * 0.01, 5);
+            const expectedBackT = inRedline
+              ? 0.01
+              : resolveMonotonicAlphaT(0xd99226, 0xf59e0b, 0.01);
+            expect(backAlpha).toBeCloseTo(0.88 + 0.02 * expectedBackT, 5);
             expect(coreAlpha).toBeLessThanOrEqual(0.02);
           } else if (tier.flashIntensity === 1.0) {
             expect(backAlpha).toBeCloseTo(0.9, 5);

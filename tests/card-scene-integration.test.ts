@@ -629,6 +629,8 @@ interface SceneInternals {
       walkIn: { active: boolean };
     };
   };
+  particles: Array<{ active: boolean }>;
+  impactRings: Array<{ active: boolean }>;
   arcChainFxPool: Array<{ active: boolean; remainingMs: number }>;
   bankshotSparkFxPool: Array<{ active: boolean; remainingMs: number }>;
   overkillRingFxPool: Array<{ active: boolean; remainingMs: number; radius: number; angle: number }>;
@@ -4949,7 +4951,10 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       expect(s.trenchSpikeBrightCooldownMs).toBe(340);
 
       // Isolate the single throttled slot -> alphaScale must equal 0.24 exactly with 0 dark-backing tris & <= 0.118 alpha
+      // Also clear residual bright hit sparks/rings spawned by secHit so their [R83-F2] lifted dark backing does not pollute isolation
       s.trenchSpikeFxPool[0]!.active = false;
+      for (const p of s.particles) p.active = false;
+      for (const r of s.impactRings) r.active = false;
       s.accessibility.flashEnabled = true; s.accessibility.flashIntensity = 1;
       s.fxGfx.resetStats(); s.renderWorld(1); expectZeroSlowPath(s.fxGfx);
       expect(s.trenchSpikeOptScratch.alphaScale).toBeCloseTo(0.24, 6);

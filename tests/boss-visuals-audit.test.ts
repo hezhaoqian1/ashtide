@@ -1493,14 +1493,18 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
           fresh.accessibility = renderA11y;
           fresh.fxGfx.clear();
           fresh.renderWorld(1);
-          const fxTris = fresh.fxGfx.ops.filter(
+          const allFxTris = fresh.fxGfx.ops.filter(
             (o) =>
               o.op === 'tri' &&
               o.y !== undefined &&
               Math.abs(o.y - fresh.sim.world.defenseLineY) <= 40,
           );
+          // [R83-F2 / R88-D2] Breach flash sits on fxGfx, so ring + spark 0x0d1015 dark backings elevate onto fxGfx strictly before foreground strokes
+          const fxBackTris = allFxTris.filter((o) => o.color === 0x0d1015);
+          const fxTris = allFxTris.filter((o) => o.color !== 0x0d1015);
           const expectedTriCount = hitKind === 'melee' ? 48 : 108;
-          expect(fxTris.length, `${hitKind} exact rendered ring+spark tris`).toBe(expectedTriCount);
+          expect(fxTris.length, `${hitKind} exact rendered ring+spark fg tris`).toBe(expectedTriCount);
+          expect(fxBackTris.length, `${hitKind} exact elevated ring+spark dark backing tris on fxGfx`).toBe(expectedTriCount);
           let minCr = Number.POSITIVE_INFINITY;
           let minLum = Number.POSITIVE_INFINITY;
           let maxLum = 0;
@@ -1889,13 +1893,16 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       ]);
       sBarrageAtWall.fxGfx.clear();
       sBarrageAtWall.renderWorld(1);
-      const barrageTris = sBarrageAtWall.fxGfx.ops.filter(
+      const barrageAllTris = sBarrageAtWall.fxGfx.ops.filter(
         (o) =>
           o.op === 'tri' &&
           o.y !== undefined &&
           Math.abs(o.y - sBarrageAtWall.sim.world.defenseLineY) <= 40,
       );
+      const barrageTris = barrageAllTris.filter((o) => o.color !== 0x0d1015);
+      const barrageBackTris = barrageAllTris.filter((o) => o.color === 0x0d1015);
       expect(barrageTris.length).toBe(108);
+      expect(barrageBackTris.length).toBe(108);
       expect(spitterFxSpy).not.toHaveBeenCalled();
       expect(spitterSfxSpy).not.toHaveBeenCalled();
 
@@ -1921,13 +1928,16 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       ]);
       sMeleeKnockedBack.fxGfx.clear();
       sMeleeKnockedBack.renderWorld(1);
-      const meleeTris = sMeleeKnockedBack.fxGfx.ops.filter(
+      const meleeAllTris = sMeleeKnockedBack.fxGfx.ops.filter(
         (o) =>
           o.op === 'tri' &&
           o.y !== undefined &&
           Math.abs(o.y - sMeleeKnockedBack.sim.world.defenseLineY) <= 40,
       );
+      const meleeTris = meleeAllTris.filter((o) => o.color !== 0x0d1015);
+      const meleeBackTris = meleeAllTris.filter((o) => o.color === 0x0d1015);
       expect(meleeTris.length).toBe(48);
+      expect(meleeBackTris.length).toBe(48);
 
       // 2b. Explicit attackKind: 'spit' respects explicit kind even if livingAttacker is a Boss AND cleans up dead self-destruct spitters
       const sSpit = attachSceneMocks(new AshtideScene(), true);
@@ -2040,11 +2050,15 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         fresh.fxGfx.clear();
         fresh.renderWorld(1);
         expect(fresh.fxGfx.strokePathCount).toBe(0);
-        const fxTris = fresh.fxGfx.ops.filter(
+        const allFxTris = fresh.fxGfx.ops.filter(
           (o) => o.op === 'tri' && o.y !== undefined && Math.abs(o.y - 420) <= 60,
         );
-        // Exact triangle count: 2 shock rings (28 + 28) + 10 radial sparks (20) = 76 tris
+        const fxBackTris = allFxTris.filter((o) => o.color === 0x0d1015);
+        const fxTris = allFxTris.filter((o) => o.color !== 0x0d1015);
+        // Exact fg triangle count: 2 shock rings (28 + 28) + 10 radial sparks (20) = 76 fg tris,
+        // plus 20 elevated 0x0d1015 spark dark backing tris on fxGfx (above the 2 prior shock rings)
         expect(fxTris.length).toBe(76);
+        expect(fxBackTris.length).toBe(20);
         let minCr = Number.POSITIVE_INFINITY;
         let minLum = Number.POSITIVE_INFINITY;
         let maxLum = 0;
@@ -2598,14 +2612,17 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
           fresh.accessibility = renderA11y;
           fresh.fxGfx.clear();
           fresh.renderWorld(1);
-          const tris = fresh.fxGfx.ops.filter(
+          const allTris = fresh.fxGfx.ops.filter(
             (o) =>
               o.op === 'tri' &&
               o.y !== undefined &&
               Math.abs(o.y - fresh.sim.world.defenseLineY) <= 40,
           );
+          const backTris = allTris.filter((o) => o.color === 0x0d1015);
+          const tris = allTris.filter((o) => o.color !== 0x0d1015);
           const expectedMin = isolateSparksOnly ? (hitKind === 'melee' ? 20 : 24) : hitKind === 'melee' ? 48 : 108;
-          expect(tris.length, `${hitKind} (sparksOnly=${isolateSparksOnly}) tri count`).toBe(expectedMin);
+          expect(tris.length, `${hitKind} (sparksOnly=${isolateSparksOnly}) fg tri count`).toBe(expectedMin);
+          expect(backTris.length, `${hitKind} (sparksOnly=${isolateSparksOnly}) elevated dark backing tri count`).toBe(expectedMin);
           let minCr = Number.POSITIVE_INFINITY;
           let minLum = Number.POSITIVE_INFINITY;
           let maxLum = 0;
@@ -2938,11 +2955,17 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         fresh.accessibility = renderA11y;
         fresh.fxGfx.clear();
         fresh.renderWorld(1);
-        const tris = fresh.fxGfx.ops.filter(
+        const allTris = fresh.fxGfx.ops.filter(
           (o) => o.op === 'tri' && o.y !== undefined && Math.abs(o.y - 500) <= 60,
         );
-        expect(tris.length, `charge_interrupt tri count (particlesOnly=${isolateParticlesOnly})`).toBe(
+        const backTris = allTris.filter((o) => o.color === 0x0d1015);
+        const tris = allTris.filter((o) => o.color !== 0x0d1015);
+        expect(tris.length, `charge_interrupt fg tri count (particlesOnly=${isolateParticlesOnly})`).toBe(
           isolateParticlesOnly ? 20 : 76,
+        );
+        // When impactRings precede sparks on fxGfx (particlesOnly=false), all 10 bright sparks elevate 20 dark backing tris onto fxGfx
+        expect(backTris.length, `charge_interrupt elevated spark backing count (particlesOnly=${isolateParticlesOnly})`).toBe(
+          isolateParticlesOnly ? 0 : 20,
         );
         let minCr = Number.POSITIVE_INFINITY;
         let minLum = Number.POSITIVE_INFINITY;
