@@ -126,6 +126,7 @@ import {
   computeTextResolution,
   countDamageNumberOverlaps,
   createBulwarkAuraToneScratch,
+  createEmberSpitterTelegraphScratch,
   createEnragedVisualToneScratch,
   createHitRecoilOffsetScratch,
   createHorizonHordeScratch,
@@ -138,6 +139,7 @@ import {
   drawClimaxTideRecede,
   drawClimaxVictoryCrest,
   drawDeliveryProjectile,
+  drawEmberSpitterTelegraph,
   drawFlareSkitterDetailOverlay,
   drawScorchHexerDetailOverlay,
   drawSlagAegisDetailOverlay,
@@ -164,6 +166,7 @@ import {
   resolveSwarmLodStyle,
   resolveThrottleRedlineState,
   resolveTurretHitstopTimings,
+  sampleEmberSpitterTelegraphInto,
   shouldDrawEntityHealthBar,
   writeExpansionAshlingHullVerts,
   type AccessibilitySettings,
@@ -181,6 +184,7 @@ import {
   type KillSample,
   type MutableBossWalkInLayout,
   type MutableEliteMarkerSpec,
+  type MutableEmberSpitterTelegraphState,
   type MutableHitFlashState,
   type MutableHitRecoilOffset,
   type MutableOptionalSimThrottleFields,
@@ -4106,6 +4110,19 @@ export class AshtideScene extends Phaser.Scene {
     maxY: DEFENSE_LINE_Y,
   };
   private readonly asherOverlayClipScratch: {
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+  } = {
+    minX: ROAD_LEFT,
+    maxX: ROAD_RIGHT,
+    minY: TOP_ENGAGE_Y,
+    maxY: DEFENSE_LINE_Y,
+  };
+  private readonly emberSpitterTelegraphScratch: MutableEmberSpitterTelegraphState =
+    createEmberSpitterTelegraphScratch();
+  private readonly rangedTelegraphClipScratch: {
     minX: number;
     maxX: number;
     minY: number;
@@ -21846,6 +21863,59 @@ export class AshtideScene extends Phaser.Scene {
       g.fillStyle(isHeatHexer ? 0xffedd5 : 0xecfccb, 1);
       fillClippedRectFast(g, cx - r * 0.34 - 1, cy + r * 0.34 - 1, 2, 2, WORLD_HIGHWAY_CLIP_BOUNDS);
       fillClippedRectFast(g, cx + r * 0.34 - 1, cy + r * 0.34 - 1, 2, 2, WORLD_HIGHWAY_CLIP_BOUNDS);
+
+      // M2-1: Read-only 0.55s (33 ticks) pre-spit acid telegraph for `ember-spitter` (zero-GC, zero strokePath, HUD/highway clipped)
+      if (!isHeatHexer && asher.kind === 'ember-spitter') {
+        const spitterTelegraph = sampleEmberSpitterTelegraphInto(
+          asher,
+          this.sim.world.defenseLineY,
+          this.emberSpitterTelegraphScratch,
+          TOP_ENGAGE_Y,
+        );
+        if (spitterTelegraph.active) {
+          const telegraphClip = this.rangedTelegraphClipScratch;
+          const hudMinY = this.bossBarBoundsApplied
+            ? Math.max(TOP_ENGAGE_Y, this.bossLawBadgeVisible ? 134 : 114)
+            : this.bossLawBadgeVisible
+              ? Math.max(TOP_ENGAGE_Y, 131)
+              : TOP_ENGAGE_Y;
+          telegraphClip.minX = Math.max(
+            WORLD_HIGHWAY_CLIP_BOUNDS.minX,
+            Number.isFinite(this.asherMarkerClipScratch.minX)
+              ? this.asherMarkerClipScratch.minX
+              : WORLD_HIGHWAY_CLIP_BOUNDS.minX,
+          );
+          telegraphClip.maxX = Math.min(
+            WORLD_HIGHWAY_CLIP_BOUNDS.maxX,
+            Number.isFinite(this.asherMarkerClipScratch.maxX)
+              ? this.asherMarkerClipScratch.maxX
+              : WORLD_HIGHWAY_CLIP_BOUNDS.maxX,
+          );
+          telegraphClip.minY = Math.max(
+            WORLD_HIGHWAY_CLIP_BOUNDS.minY,
+            hudMinY,
+            Number.isFinite(this.asherMarkerClipScratch.minY)
+              ? this.asherMarkerClipScratch.minY
+              : WORLD_HIGHWAY_CLIP_BOUNDS.minY,
+          );
+          telegraphClip.maxY = Math.min(
+            WORLD_HIGHWAY_CLIP_BOUNDS.maxY,
+            Number.isFinite(this.asherMarkerClipScratch.maxY)
+              ? this.asherMarkerClipScratch.maxY
+              : WORLD_HIGHWAY_CLIP_BOUNDS.maxY,
+          );
+          drawEmberSpitterTelegraph(
+            g,
+            cx,
+            cy,
+            r,
+            spitterTelegraph,
+            this.visualTimeMs,
+            telegraphClip,
+            this.accessibility,
+          );
+        }
+      }
     } else if (asher.archetype === 'splitter' || asher.kind === 'fissure-husk') {
       // Fissure-husk (3-way) / cinder-brood (2-way): cracked obsidian-violet carapace + pod blisters
       CARAPACE_VERTS_SCRATCH[0] = cx - r * 0.56;
