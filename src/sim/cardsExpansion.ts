@@ -1,5 +1,5 @@
 import { CARD_BY_ID } from '../data/cards.ts';
-import { BATCH3A_CARD_BY_ID, BATCH3B_CARD_BY_ID, BATCH4B2_CARD_BY_ID, EXPANSION_CARD_BY_ID, type AllExpansionCardEffect, type ExpansionCardEffect, type StagedBatch4B2CardEffect } from '../data/cardsExpansion.ts';
+import { BATCH3A_CARD_BY_ID, BATCH3B_CARD_BY_ID, BATCH4B1_CARD_BY_ID, BATCH4B2_CARD_BY_ID, EXPANSION_CARD_BY_ID, type AllExpansionCardEffect, type ExpansionCardEffect, type StagedBatch4B1CardEffect, type StagedBatch4B2CardEffect } from '../data/cardsExpansion.ts';
 import { TIDEBRINGER_BY_ID } from '../data/tidebringers.ts';
 import {
   BLADE_MAX_FLANK_ARC,
@@ -11,6 +11,7 @@ import {
   getThrottleTierSpec,
   isBossPendingPhase1ArrivalSync,
   isInRedlineZone,
+  MIN_MOVING_ASHER_SPEED,
   REDLINE_MIN_RATIO,
   resolveEffectiveKnockbackResist,
   ROAD_TO_WORLD_SCALE,
@@ -356,6 +357,9 @@ export const EXPANSION_IMPLEMENTED_EFFECT_KIND_LIST = [
   'slag_contagion_spread',
   'shred_resonance_arc',
   'emergency_bulkhead_last_stand',
+  'volatile_ashfall_tide',
+  'storm_pylon_surge_tide',
+  'thermal_shield_capacitor',
   'thermal_sink_tower_deploy',
   'gravity_barricade_rig',
 ] as const satisfies readonly AllExpansionCardEffect['kind'][];
@@ -395,7 +399,9 @@ export type ExpansionDamageSource =
   | 'slag_contagion'
   | 'shred_resonance'
   | 'thermal_sink_aura'
-  | 'gravity_barricade_blast';
+  | 'gravity_barricade_blast'
+  | 'volatile_ashfall_blast'
+  | 'storm_pylon_chain';
 
 export interface ExpansionDamageParams {
   readonly rawDamage: number;
@@ -439,6 +445,12 @@ export interface ExpansionDamageCallbacks {
   ) => void;
   readonly markAsherKilled?: () => void;
   readonly syncGridAdditions?: () => void;
+  readonly applyExternalTurretDamage?: (
+    state: SimState,
+    source: Asher,
+    rawDamage: number,
+    events: SimEvent[],
+  ) => void;
 }
 
 export interface ExpansionShotMods {
@@ -555,6 +567,29 @@ const CHOKE_BORE_CFG = readBatch3BEffect('chassis-choke-bore-sabot', 'choke_bore
 const CONTAGION_CFG = readBatch3BEffect('ballistics-slag-contagion', 'slag_contagion_spread');
 const SHRED_RES_CFG = readBatch3BEffect('ballistics-shred-resonance', 'shred_resonance_arc');
 const BULKHEAD_CFG = readBatch3BEffect('survival-emergency-bulkhead', 'emergency_bulkhead_last_stand');
+function readBatch4B1Effect<K extends StagedBatch4B1CardEffect['kind']>(cardId: string, kind: K): Extract<StagedBatch4B1CardEffect, { readonly kind: K }> {
+  const eff = BATCH4B1_CARD_BY_ID[cardId]?.ruleHook.effects[0];
+  if (eff === undefined || eff.kind !== kind) throw new Error(`Missing Batch 4B-1 config ${cardId}/${kind}`);
+  return eff as Extract<StagedBatch4B1CardEffect, { readonly kind: K }>;
+}
+const VOLATILE_ASHFALL_CFG = readBatch4B1Effect('tide-volatile-ashfall', 'volatile_ashfall_tide');
+const STORM_PYLON_CFG = readBatch4B1Effect('tide-storm-pylon-surge', 'storm_pylon_surge_tide');
+const THERMAL_SHIELD_CFG = readBatch4B1Effect('survival-thermal-shield-capacitor', 'thermal_shield_capacitor');
+const MAX_VOLATILE_DETONATIONS_PER_TRIGGER = 32;
+const volatileQueueScratch: Asher[] = [];
+const volatileProcessedIdsScratch: number[] = [];
+const volatileTargetsScratch: Asher[] = [];
+let volatileDetonationLoopActive = false;
+const stormChainVisitedIdsScratch: number[] = [];
+let stormChainLoopActive = false;
+const thermalShieldBuyoutScratch = {
+  active: false,
+  consumed: 0,
+  cancelled: false,
+  cutTicks: 0,
+  cutSec: 0,
+  resetHeat: 0,
+};
 function readBatch4B2Effect<K extends StagedBatch4B2CardEffect['kind']>(cardId: string, kind: K): Extract<StagedBatch4B2CardEffect, { readonly kind: K }> {
   const eff = BATCH4B2_CARD_BY_ID[cardId]?.ruleHook.effects[0];
   if (eff === undefined || eff.kind !== kind) throw new Error(`Missing Batch 4B-2 config ${cardId}/${kind}`);
@@ -2155,6 +2190,64 @@ export function applyExpansionCardEffect(
       break;
     }
 
+    case 'volatile_ashfall_tide': {
+      em.hasVolatileAshfall = true;
+      em.volatileAshfallEveryNth = Math.max(1, Math.trunc(sanitizeFinite(effect.everyNthSpawn, VOLATILE_ASHFALL_CFG.everyNthSpawn, 1, 100)));
+      em.volatileAshfallHpMult = round4(sanitizeFinite(effect.hpMultiplier, VOLATILE_ASHFALL_CFG.hpMultiplier, 0.1, 10));
+      em.volatileAshfallSpeedMult = round4(sanitizeFinite(effect.speedMultiplier, VOLATILE_ASHFALL_CFG.speedMultiplier, 0.1, 10));
+      em.volatileAshfallSafeDistRoadUnits = round2(sanitizeFinite(effect.safeDistanceRoadUnits, VOLATILE_ASHFALL_CFG.safeDistanceRoadUnits, 0, 10_000));
+      em.volatileAshfallBlastRadiusRoadUnits = round2(sanitizeFinite(effect.blastRadiusRoadUnits, VOLATILE_ASHFALL_CFG.blastRadiusRoadUnits, 1, 10_000));
+      em.volatileAshfallBlastDamage = round2(sanitizeFinite(effect.blastDamage, VOLATILE_ASHFALL_CFG.blastDamage, 0, 1_000_000));
+      em.volatileAshfallBlastArmorShred = round4(clamp(sanitizeFinite(effect.blastArmorShred, VOLATILE_ASHFALL_CFG.blastArmorShred, 0, 1), 0, 1));
+      em.volatileAshfallNearTurretDamage = round2(sanitizeFinite(effect.nearBlastTurretDamage, VOLATILE_ASHFALL_CFG.nearBlastTurretDamage, 0, 1_000_000));
+      em.volatileAshfallSpawnCounter = 0;
+      break;
+    }
+
+    case 'storm_pylon_surge_tide': {
+      em.hasStormPylonSurge = true;
+      em.stormPylonExtraSpittersPerTide = Math.max(0, Math.trunc(sanitizeFinite(effect.extraSpittersPerTide, STORM_PYLON_CFG.extraSpittersPerTide, 0, 50)));
+      em.stormPylonMinExtraTide = Math.max(1, Math.trunc(sanitizeFinite(effect.minExtraTide, STORM_PYLON_CFG.minExtraTide, 1, 100)));
+      em.stormPylonSpitterRangeBonusRoadUnits = round2(sanitizeFinite(effect.spitterRangeBonusRoadUnits, STORM_PYLON_CFG.spitterRangeBonusRoadUnits, 0, 2_000));
+      em.stormPylonChainMaxHops = Math.max(1, Math.trunc(sanitizeFinite(effect.chainMaxHops, STORM_PYLON_CFG.chainMaxHops, 1, 50)));
+      em.stormPylonChainDamage = round2(sanitizeFinite(effect.chainDamage, STORM_PYLON_CFG.chainDamage, 0, 1_000_000));
+      em.stormPylonChainArmorShred = round4(clamp(sanitizeFinite(effect.chainArmorShred, STORM_PYLON_CFG.chainArmorShred, 0, 1), 0, 1));
+      em.stormPylonHeatVentOnKill = round2(sanitizeFinite(effect.heatVentOnKill, STORM_PYLON_CFG.heatVentOnKill, 0, 1_000));
+      for (let i = 0; i < state.ashers.length; i += 1) {
+        const a = state.ashers[i]!;
+        if (!a.isBoss && a.hp > 0 && a.archetype === 'spitter' && (a.stopRange ?? 0) > 0) {
+          a.stopRange = computeStormPylonSpitterStopRangeExpansion(state, a.stopRange!, a.radius);
+        }
+      }
+      break;
+    }
+
+    case 'thermal_shield_capacitor': {
+      em.hasThermalShieldCapacitor = true;
+      const tideStart = round2(sanitizeFinite(effect.tideStartShield, THERMAL_SHIELD_CFG.tideStartShield, 0, 1_000_000));
+      const shieldCap = round2(sanitizeFinite(effect.shieldCap, THERMAL_SHIELD_CFG.shieldCap, 1, 1_000_000));
+      em.thermalShieldTideStart = tideStart;
+      em.thermalShieldIntervalTicks = Math.max(1, Math.round(sanitizeFinite(effect.periodicIntervalSec, THERMAL_SHIELD_CFG.periodicIntervalSec, 0.1, 600) * TICK_RATE));
+      em.thermalShieldPeriodicGrant = round2(sanitizeFinite(effect.periodicShieldGrant, THERMAL_SHIELD_CFG.periodicShieldGrant, 0, 1_000_000));
+      em.thermalShieldCap = shieldCap;
+      em.thermalShieldLockCutPerShieldSec = round4(sanitizeFinite(effect.lockReductionSecPerShield, THERMAL_SHIELD_CFG.lockReductionSecPerShield, 0, 10));
+      em.thermalShieldCancelThreshold = round2(sanitizeFinite(effect.cancelOverheatThreshold, THERMAL_SHIELD_CFG.cancelOverheatThreshold, 0, 1_000_000));
+      em.thermalShieldCancelHeatRatio = round4(clamp(sanitizeFinite(effect.cancelHeatResetRatio, THERMAL_SHIELD_CFG.cancelHeatResetRatio, 0, 1), 0, 1));
+      const coolMult = round4(clamp(sanitizeFinite(effect.passiveCoolMultiplier, THERMAL_SHIELD_CFG.passiveCoolMultiplier, 0.05, 10), 0.05, 10));
+      em.thermalShieldPassiveCoolMult = coolMult;
+      em.thermalShieldTimerTicks = 0;
+      const spec = state.turret.spec;
+      const prevCool = sanitizeFinite(spec.coolRate, DEFAULT_TURRET_SPEC.coolRate, 0, 1_000_000);
+      state.turret.spec = { ...spec, coolRate: Math.max(0, round4(prevCool * coolMult)) };
+      cm.ventBarrierMax = Math.max(sanitizeFinite(cm.ventBarrierMax, 0, 0, 1_000_000), shieldCap);
+      const curBar = sanitizeFinite(cm.ventBarrierHp, 0, 0, cm.ventBarrierMax);
+      const floorGrant = Math.min(cm.ventBarrierMax, shieldCap, tideStart);
+      if (curBar < floorGrant) {
+        cm.ventBarrierHp = floorGrant;
+      }
+      break;
+    }
+
     case 'thermal_sink_tower_deploy': {
       em.hasThermalSinkTower = true;
       em.thermalSinkHeatThresholdRatio = round4(clamp(sanitizeFinite(effect.heatThresholdRatio, THERMAL_SINK_CFG.heatThresholdRatio, 0.1, 1), 0.1, 1));
@@ -2319,6 +2412,7 @@ export function onBeginTideExpansion(state: SimState, events: SimEvent[]): void 
   resetBatch2BCombatState(em, true);
   resetBatch3ACombatState(state, em, true, events);
   resetBatch3BCombatState(em, true);
+  resetBatch4B1CombatState(state, em, true);
   resetBatch4B2CombatState(state, em, true, events);
 }
 
@@ -2402,6 +2496,7 @@ export function onLeaveCombatExpansion(state: SimState): void {
   resetBatch2BCombatState(em, false);
   resetBatch3ACombatState(state, em, false);
   resetBatch3BCombatState(em, false);
+  resetBatch4B1CombatState(state, em, false);
   resetBatch4B2CombatState(state, em, false);
 }
 
@@ -2584,6 +2679,9 @@ export function stepExpansionTickTimers(state: SimState): void {
 
   if (em.hasEmergencyBulkhead === true && (em.bulkheadInvulnTicksLeft ?? 0) > 0) {
     em.bulkheadInvulnTicksLeft = Math.max(0, Math.trunc(em.bulkheadInvulnTicksLeft!) - 1);
+  }
+  if (em.hasThermalShieldCapacitor === true && state.hp > 0 && !state.turret.overheated) {
+    stepThermalShieldCapacitorRecharge(state, em);
   }
 
   if (em.hasResonanceCrater === true) {
@@ -5825,6 +5923,16 @@ export function onAsherKilledExpansion(
     handleSlagContagionOnKill(state, deadAsher, deadEmberCount, deadEmberTicks, deadArcTicks, events, callbacks);
   }
 
+  // #41 硝灰爆燃潮: volatile asher far-kill AoE (>150u) or near-line turret blast (<=150u)
+  if (em.hasVolatileAshfall === true && deadAsher.isVolatileAshfall === true && state.phase === 'combat') {
+    handleVolatileAshfallOnKill(state, deadAsher, events, callbacks);
+  }
+
+  // #48 雷暴压境潮: spitter or boss-escort kill triggers 6-hop highway storm chain + 12 heat vent
+  if (em.hasStormPylonSurge === true && state.phase === 'combat') {
+    handleStormPylonSurgeOnKill(state, deadAsher, damageSource, events, callbacks);
+  }
+
   // #50 破罩反震壁: close-defense kill (excluding #50's own bulwark_slam) within 160 road units (120px) of defenseLineY rebuilds +2 barrier (capped at 8/tide)
   if (
     em.hasBulwarkSlam === true &&
@@ -8568,6 +8676,596 @@ export function tryTriggerEmergencyBulkheadExpansion(state: SimState, events: Si
   }
   events.push({ type: 'emergency_bulkhead', tick: state.tick, invulnTicks: appliedInvulnTicks, remainingHp: state.hp });
   return true;
+}
+
+// ---------------------------------------------------------------------------
+// Batch 4B-1 Staged Runtime Helpers (#41 硝灰爆燃潮, #48 雷暴压境潮, #54 吸热稳盾槽)
+// ---------------------------------------------------------------------------
+
+function resetBatch4B1CombatState(
+  state: SimState,
+  em: ExpansionCardModifiers,
+  isBeginTide: boolean,
+): void {
+  if (em.hasVolatileAshfall === true && isBeginTide) {
+    em.volatileAshfallSpawnCounter = 0;
+  }
+  if (em.hasThermalShieldCapacitor === true) {
+    em.thermalShieldTimerTicks = 0;
+    if (isBeginTide) {
+      const cm = state.cardMods;
+      const cap = sanitizeFinite(
+        em.thermalShieldCap ?? THERMAL_SHIELD_CFG.shieldCap,
+        THERMAL_SHIELD_CFG.shieldCap,
+        1,
+        1_000_000,
+      );
+      const tideStart = sanitizeFinite(
+        em.thermalShieldTideStart ?? THERMAL_SHIELD_CFG.tideStartShield,
+        THERMAL_SHIELD_CFG.tideStartShield,
+        0,
+        1_000_000,
+      );
+      cm.ventBarrierMax = Math.max(sanitizeFinite(cm.ventBarrierMax, 0, 0, 1_000_000), cap);
+      const curBar = sanitizeFinite(cm.ventBarrierHp, 0, 0, cm.ventBarrierMax);
+      const floorGrant = Math.min(cm.ventBarrierMax, cap, round2(tideStart));
+      if (curBar < floorGrant) {
+        cm.ventBarrierHp = floorGrant;
+      }
+    }
+  }
+}
+
+export function applyVolatileAshfallOnSpawnExpansion(
+  state: SimState,
+  asher: Asher,
+  isOffspringSpawn = false,
+): void {
+  const em = state.expansionMods;
+  if (
+    em === undefined ||
+    em.hasVolatileAshfall !== true ||
+    asher.isBoss ||
+    asher.tidebringerId !== undefined ||
+    asher.kind === 'ash-mite' ||
+    isOffspringSpawn
+  ) {
+    return;
+  }
+  const everyNth = Math.max(
+    1,
+    Math.trunc(em.volatileAshfallEveryNth ?? VOLATILE_ASHFALL_CFG.everyNthSpawn),
+  );
+  const nextCount = Math.max(0, Math.trunc(em.volatileAshfallSpawnCounter ?? 0)) + 1;
+  em.volatileAshfallSpawnCounter = nextCount;
+  if (nextCount % everyNth !== 0) {
+    return;
+  }
+  const hpMult = sanitizeFinite(
+    em.volatileAshfallHpMult ?? VOLATILE_ASHFALL_CFG.hpMultiplier,
+    VOLATILE_ASHFALL_CFG.hpMultiplier,
+    0.1,
+    10,
+  );
+  const speedMult = sanitizeFinite(
+    em.volatileAshfallSpeedMult ?? VOLATILE_ASHFALL_CFG.speedMultiplier,
+    VOLATILE_ASHFALL_CFG.speedMultiplier,
+    0.1,
+    10,
+  );
+  asher.isVolatileAshfall = true;
+  const nextMaxHp = Math.max(1, Math.round(asher.maxHp * hpMult));
+  asher.maxHp = nextMaxHp;
+  asher.hp = nextMaxHp;
+  if (asher.speed > 0) {
+    const nextSpeed = Math.max(MIN_MOVING_ASHER_SPEED, round4(asher.speed * speedMult));
+    asher.speed = nextSpeed;
+    asher.vy = nextSpeed;
+  }
+}
+
+export function getVolatileAshfallNearTurretDamageExpansion(
+  state: SimState,
+  asher: Asher,
+): number {
+  const em = state.expansionMods;
+  if (em === undefined || em.hasVolatileAshfall !== true || asher.isVolatileAshfall !== true) {
+    return 0;
+  }
+  return sanitizeFinite(
+    em.volatileAshfallNearTurretDamage ?? VOLATILE_ASHFALL_CFG.nearBlastTurretDamage,
+    VOLATILE_ASHFALL_CFG.nearBlastTurretDamage,
+    0,
+    1_000_000,
+  );
+}
+
+export function getVolatileAshfallBlastRadiusPxExpansion(state: SimState): number {
+  const em = state.expansionMods;
+  const radiusRoad = sanitizeFinite(
+    em?.volatileAshfallBlastRadiusRoadUnits ?? VOLATILE_ASHFALL_CFG.blastRadiusRoadUnits,
+    VOLATILE_ASHFALL_CFG.blastRadiusRoadUnits,
+    1,
+    10_000,
+  );
+  return round2(radiusRoad * ROAD_TO_WORLD_SCALE);
+}
+
+function handleVolatileAshfallOnKill(
+  state: SimState,
+  deadAsher: Asher,
+  events: SimEvent[],
+  callbacks: ExpansionDamageCallbacks,
+): void {
+  const em = state.expansionMods;
+  if (em === undefined || em.hasVolatileAshfall !== true || deadAsher.isVolatileAshfall !== true) {
+    return;
+  }
+  if (hasId(volatileProcessedIdsScratch, deadAsher.id)) {
+    return;
+  }
+  if (volatileDetonationLoopActive) {
+    if (volatileQueueScratch.length < MAX_VOLATILE_DETONATIONS_PER_TRIGGER) {
+      volatileQueueScratch.push(deadAsher);
+    }
+    return;
+  }
+
+  volatileDetonationLoopActive = true;
+  volatileQueueScratch.length = 0;
+  volatileProcessedIdsScratch.length = 0;
+  volatileQueueScratch.push(deadAsher);
+  try {
+    const safeDistPx =
+      sanitizeFinite(
+        em.volatileAshfallSafeDistRoadUnits ?? VOLATILE_ASHFALL_CFG.safeDistanceRoadUnits,
+        VOLATILE_ASHFALL_CFG.safeDistanceRoadUnits,
+        0,
+        10_000,
+      ) * ROAD_TO_WORLD_SCALE;
+    const blastRadiusPx = getVolatileAshfallBlastRadiusPxExpansion(state);
+    const baseBlastDmg = sanitizeFinite(
+      em.volatileAshfallBlastDamage ?? VOLATILE_ASHFALL_CFG.blastDamage,
+      VOLATILE_ASHFALL_CFG.blastDamage,
+      0,
+      1_000_000,
+    );
+    const shred = clamp(
+      sanitizeFinite(
+        em.volatileAshfallBlastArmorShred ?? VOLATILE_ASHFALL_CFG.blastArmorShred,
+        VOLATILE_ASHFALL_CFG.blastArmorShred,
+        0,
+        1,
+      ),
+      0,
+      1,
+    );
+    const nearTurretDmg = sanitizeFinite(
+      em.volatileAshfallNearTurretDamage ?? VOLATILE_ASHFALL_CFG.nearBlastTurretDamage,
+      VOLATILE_ASHFALL_CFG.nearBlastTurretDamage,
+      0,
+      1_000_000,
+    );
+    const tuningMult = 1 + Math.max(0, sanitizeFinite(state.cardMods.tuningDamageBonus, 0, 0, 100));
+    const blastDmg = round2(baseBlastDmg * tuningMult);
+
+    let qIdx = 0;
+    let processedCount = 0;
+    while (qIdx < volatileQueueScratch.length && processedCount < MAX_VOLATILE_DETONATIONS_PER_TRIGGER) {
+      const current = volatileQueueScratch[qIdx]!;
+      qIdx += 1;
+      if (hasId(volatileProcessedIdsScratch, current.id)) {
+        continue;
+      }
+      volatileProcessedIdsScratch.push(current.id);
+      processedCount += 1;
+
+      const distFromDefensePx = state.world.defenseLineY - current.y;
+      if (distFromDefensePx > safeDistPx + 1e-9) {
+        volatileTargetsScratch.length = 0;
+        const ashers = state.ashers;
+        for (let i = 0; i < ashers.length; i += 1) {
+          const other = ashers[i]!;
+          if (other.id === current.id || !isAsherEngageable(other, state.tick)) {
+            continue;
+          }
+          const dx = other.x - current.x;
+          const dy = other.y - current.y;
+          const reach = blastRadiusPx + other.radius;
+          if (dx * dx + dy * dy <= reach * reach + 1e-9) {
+            volatileTargetsScratch.push(other);
+          }
+        }
+        if (volatileTargetsScratch.length > 1) {
+          volatileTargetsScratch.sort(compareAshersById);
+        }
+        const eventsStart = events.length;
+        let hitCount = 0;
+        for (let i = 0; i < volatileTargetsScratch.length; i += 1) {
+          const target = volatileTargetsScratch[i]!;
+          if (!isAsherEngageable(target, state.tick)) {
+            continue;
+          }
+          const dx = target.x - current.x;
+          const dy = target.y - current.y;
+          const angle = dx * dx + dy * dy > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2;
+          invokeExpansionApplyDamage(
+            callbacks,
+            state,
+            target,
+            blastDmg,
+            shred,
+            target.x,
+            target.y,
+            angle,
+            'volatile_ashfall_blast',
+            events,
+            2,
+          );
+          hitCount += 1;
+          if (target.hp <= 0) {
+            callbacks.markAsherKilled?.();
+          }
+          callbacks.syncGridAdditions?.();
+        }
+        volatileTargetsScratch.length = 0;
+        events.push({
+          type: 'volatile_ashfall_blast',
+          tick: state.tick,
+          targetId: current.id,
+          x: current.x,
+          y: current.y,
+          radiusPx: blastRadiusPx,
+          damage: blastDmg,
+          hitCount,
+          hitTurret: false,
+          eventSpan: events.length - eventsStart,
+        });
+      } else if (nearTurretDmg > 0 && state.hp > 0) {
+        const eventsStart = events.length;
+        callbacks.applyExternalTurretDamage?.(state, current, nearTurretDmg, events);
+        events.push({
+          type: 'volatile_ashfall_blast',
+          tick: state.tick,
+          targetId: current.id,
+          x: current.x,
+          y: current.y,
+          radiusPx: blastRadiusPx,
+          damage: nearTurretDmg,
+          hitCount: 0,
+          hitTurret: true,
+          eventSpan: events.length - eventsStart,
+        });
+      }
+    }
+  } finally {
+    volatileTargetsScratch.length = 0;
+    volatileQueueScratch.length = 0;
+    volatileProcessedIdsScratch.length = 0;
+    volatileDetonationLoopActive = false;
+  }
+}
+
+export function getExpansionExtraSpittersForTide(state: SimState): number {
+  const em = state.expansionMods;
+  if (em === undefined || em.hasStormPylonSurge !== true) {
+    return 0;
+  }
+  const minTide = Math.max(
+    1,
+    Math.trunc(em.stormPylonMinExtraTide ?? STORM_PYLON_CFG.minExtraTide),
+  );
+  if (state.tide < minTide) {
+    return 0;
+  }
+  return Math.max(
+    0,
+    Math.trunc(em.stormPylonExtraSpittersPerTide ?? STORM_PYLON_CFG.extraSpittersPerTide),
+  );
+}
+
+export function computeStormPylonSpitterStopRangeExpansion(
+  state: SimState,
+  baseStopRangePx: number,
+  radiusPx = 14,
+): number {
+  const em = state.expansionMods;
+  if (em === undefined || em.hasStormPylonSurge !== true || !(baseStopRangePx > 0)) {
+    return baseStopRangePx;
+  }
+  void radiusPx;
+  const bonusPx =
+    sanitizeFinite(
+      em.stormPylonSpitterRangeBonusRoadUnits ?? STORM_PYLON_CFG.spitterRangeBonusRoadUnits,
+      STORM_PYLON_CFG.spitterRangeBonusRoadUnits,
+      0,
+      2_000,
+    ) * ROAD_TO_WORLD_SCALE;
+  if (!(bonusPx > 0)) {
+    return baseStopRangePx;
+  }
+  const topEngageCap = Math.max(
+    baseStopRangePx,
+    state.world.defenseLineY - TOP_ENGAGE_Y - 12,
+  );
+  const turretRange = sanitizeFinite(state.turret.spec.range ?? 0, 0, 0, 100_000);
+  let maxAllowed = topEngageCap;
+  if (turretRange > 0) {
+    const turretBehindLine = Math.max(
+      0,
+      sanitizeFinite(state.turret.y - state.world.defenseLineY, 40, 0, 10_000),
+    );
+    const turretReachCap = Math.max(0, turretRange - turretBehindLine - 12);
+    maxAllowed = Math.min(maxAllowed, turretReachCap);
+  }
+  return round4(Math.max(baseStopRangePx, Math.min(baseStopRangePx + bonusPx, maxAllowed)));
+}
+
+function handleStormPylonSurgeOnKill(
+  state: SimState,
+  deadAsher: Asher,
+  damageSource: ExpansionDamageSource | undefined,
+  events: SimEvent[],
+  callbacks: ExpansionDamageCallbacks,
+): void {
+  const em = state.expansionMods;
+  if (
+    em === undefined ||
+    em.hasStormPylonSurge !== true ||
+    damageSource === 'storm_pylon_chain' ||
+    stormChainLoopActive ||
+    deadAsher.isBoss
+  ) {
+    return;
+  }
+  const isSpitter = deadAsher.archetype === 'spitter';
+  const isBossEscort =
+    deadAsher.summonerBossId !== undefined &&
+    Number.isFinite(deadAsher.summonerBossId) &&
+    deadAsher.summonerBossId > 0;
+  if (!isSpitter && !isBossEscort) {
+    return;
+  }
+
+  const heatVent = sanitizeFinite(
+    em.stormPylonHeatVentOnKill ?? STORM_PYLON_CFG.heatVentOnKill,
+    STORM_PYLON_CFG.heatVentOnKill,
+    0,
+    1_000,
+  );
+  if (heatVent > 0) {
+    const curHeat = sanitizeFinite(state.turret.heat, 0, 0, 1_000_000);
+    if (curHeat > 0) {
+      state.turret.heat = Math.max(0, round4(curHeat - heatVent));
+      const maxHeat = sanitizeFinite(
+        state.turret.spec.maxHeat,
+        DEFAULT_TURRET_SPEC.maxHeat,
+        0,
+        1_000_000,
+      );
+      const rMin = clamp(sanitizeFinite(state.turret.redlineMinRatio, REDLINE_MIN_RATIO, 0, 1), 0, 1);
+      const rMax = clamp(sanitizeFinite(state.turret.redlineMaxRatio, 0.9, rMin, 1), rMin, 1);
+      const suppressRedline =
+        em.hasFurnaceOverpressure === true &&
+        (state.turret.throttleTier === 3 ||
+          (em.furnaceOverpressureArmed === true && (em.furnaceStacks ?? 0) > 0));
+      state.turret.inRedlineZone =
+        !suppressRedline &&
+        isInRedlineZone(state.turret.heat, maxHeat, state.turret.overheated, rMin, rMax);
+    }
+  }
+
+  const maxHops = Math.max(
+    1,
+    Math.trunc(em.stormPylonChainMaxHops ?? STORM_PYLON_CFG.chainMaxHops),
+  );
+  const baseDmg = sanitizeFinite(
+    em.stormPylonChainDamage ?? STORM_PYLON_CFG.chainDamage,
+    STORM_PYLON_CFG.chainDamage,
+    0,
+    1_000_000,
+  );
+  const shred = clamp(
+    sanitizeFinite(
+      em.stormPylonChainArmorShred ?? STORM_PYLON_CFG.chainArmorShred,
+      STORM_PYLON_CFG.chainArmorShred,
+      0,
+      1,
+    ),
+    0,
+    1,
+  );
+  const tuningMult = 1 + Math.max(0, sanitizeFinite(state.cardMods.tuningDamageBonus, 0, 0, 100));
+  const chainDmg = round2(baseDmg * tuningMult);
+  if (!(chainDmg > 0)) {
+    return;
+  }
+
+  stormChainLoopActive = true;
+  stormChainVisitedIdsScratch.length = 0;
+  stormChainVisitedIdsScratch.push(deadAsher.id);
+  let curX = deadAsher.x;
+  let curY = deadAsher.y;
+  try {
+    for (let hop = 0; hop < maxHops; hop += 1) {
+      let best: Asher | null = null;
+      let bestDistSq = Number.POSITIVE_INFINITY;
+      const ashers = state.ashers;
+      for (let i = 0; i < ashers.length; i += 1) {
+        const cand = ashers[i]!;
+        if (!isAsherEngageable(cand, state.tick) || hasId(stormChainVisitedIdsScratch, cand.id)) {
+          continue;
+        }
+        const dx = cand.x - curX;
+        const dy = cand.y - curY;
+        const distSq = dx * dx + dy * dy;
+        if (
+          distSq < bestDistSq ||
+          (distSq === bestDistSq && best !== null && cand.id < best.id)
+        ) {
+          bestDistSq = distSq;
+          best = cand;
+        }
+      }
+      if (best === null) {
+        break;
+      }
+      stormChainVisitedIdsScratch.push(best.id);
+      const tx = best.x;
+      const ty = best.y;
+      const dx = tx - curX;
+      const dy = ty - curY;
+      const angle = dx * dx + dy * dy > 1e-9 ? Math.atan2(dy, dx) : -Math.PI / 2;
+      invokeExpansionApplyDamage(
+        callbacks,
+        state,
+        best,
+        chainDmg,
+        shred,
+        tx,
+        ty,
+        angle,
+        'storm_pylon_chain',
+        events,
+        2,
+      );
+      if (best.hp <= 0) {
+        callbacks.markAsherKilled?.();
+      }
+      events.push({
+        type: 'arc_chain',
+        tick: state.tick,
+        fromX: curX,
+        fromY: curY,
+        toX: tx,
+        toY: ty,
+        damage: chainDmg,
+        viaPylon: false,
+        arcSource: 'storm_pylon',
+        shredRatio: shred,
+      });
+      callbacks.syncGridAdditions?.();
+      curX = tx;
+      curY = ty;
+    }
+  } finally {
+    stormChainVisitedIdsScratch.length = 0;
+    stormChainLoopActive = false;
+  }
+}
+
+function stepThermalShieldCapacitorRecharge(
+  state: SimState,
+  em: ExpansionCardModifiers,
+): void {
+  const intervalTicks = Math.max(
+    1,
+    Math.trunc(
+      em.thermalShieldIntervalTicks ?? Math.round(THERMAL_SHIELD_CFG.periodicIntervalSec * TICK_RATE),
+    ),
+  );
+  const nextTimer = Math.max(0, Math.trunc(em.thermalShieldTimerTicks ?? 0)) + 1;
+  if (nextTimer < intervalTicks) {
+    em.thermalShieldTimerTicks = nextTimer;
+    return;
+  }
+  em.thermalShieldTimerTicks = 0;
+  const grant = sanitizeFinite(
+    em.thermalShieldPeriodicGrant ?? THERMAL_SHIELD_CFG.periodicShieldGrant,
+    THERMAL_SHIELD_CFG.periodicShieldGrant,
+    0,
+    1_000_000,
+  );
+  const cap = sanitizeFinite(
+    em.thermalShieldCap ?? THERMAL_SHIELD_CFG.shieldCap,
+    THERMAL_SHIELD_CFG.shieldCap,
+    1,
+    1_000_000,
+  );
+  if (!(grant > 0)) {
+    return;
+  }
+  const cm = state.cardMods;
+  cm.ventBarrierMax = Math.max(sanitizeFinite(cm.ventBarrierMax, 0, 0, 1_000_000), cap);
+  const cardCap = Math.min(cm.ventBarrierMax, cap);
+  const curBar = sanitizeFinite(cm.ventBarrierHp, 0, 0, cm.ventBarrierMax);
+  if (curBar < cardCap) {
+    cm.ventBarrierHp = Math.min(cardCap, round2(curBar + grant));
+  }
+}
+
+export function resolveThermalShieldOverheatBuyoutExpansion(state: SimState): {
+  readonly active: boolean;
+  readonly consumed: number;
+  readonly cancelled: boolean;
+  readonly cutTicks: number;
+  readonly cutSec: number;
+  readonly resetHeat: number;
+} {
+  const out = thermalShieldBuyoutScratch;
+  const em = state.expansionMods;
+  if (em === undefined || em.hasThermalShieldCapacitor !== true) {
+    out.active = false;
+    out.consumed = 0;
+    out.cancelled = false;
+    out.cutTicks = 0;
+    out.cutSec = 0;
+    out.resetHeat = 0;
+    return out;
+  }
+  const cm = state.cardMods;
+  const consumed = round2(sanitizeFinite(cm.ventBarrierHp, 0, 0, 1_000_000));
+  cm.ventBarrierHp = 0;
+  out.active = true;
+  out.consumed = consumed;
+  if (!(consumed > 0)) {
+    out.cancelled = false;
+    out.cutTicks = 0;
+    out.cutSec = 0;
+    out.resetHeat = 0;
+    return out;
+  }
+  const threshold = sanitizeFinite(
+    em.thermalShieldCancelThreshold ?? THERMAL_SHIELD_CFG.cancelOverheatThreshold,
+    THERMAL_SHIELD_CFG.cancelOverheatThreshold,
+    0,
+    1_000_000,
+  );
+  if (consumed >= threshold - 1e-9) {
+    const maxHeat = sanitizeFinite(
+      state.turret.spec.maxHeat,
+      DEFAULT_TURRET_SPEC.maxHeat,
+      0,
+      1_000_000,
+    );
+    const resetRatio = clamp(
+      sanitizeFinite(
+        em.thermalShieldCancelHeatRatio ?? THERMAL_SHIELD_CFG.cancelHeatResetRatio,
+        THERMAL_SHIELD_CFG.cancelHeatResetRatio,
+        0,
+        1,
+      ),
+      0,
+      1,
+    );
+    out.cancelled = true;
+    out.cutTicks = 0;
+    out.cutSec = 0;
+    out.resetHeat = round4(maxHeat * resetRatio);
+    return out;
+  }
+  const secPerShield = sanitizeFinite(
+    em.thermalShieldLockCutPerShieldSec ?? THERMAL_SHIELD_CFG.lockReductionSecPerShield,
+    THERMAL_SHIELD_CFG.lockReductionSecPerShield,
+    0,
+    10,
+  );
+  const cutTicks = Math.max(0, Math.round(consumed * secPerShield * TICK_RATE));
+  out.cancelled = false;
+  out.cutTicks = cutTicks;
+  out.cutSec = round4(cutTicks / TICK_RATE);
+  out.resetHeat = 0;
+  return out;
 }
 
 // ---------------------------------------------------------------------------

@@ -28,7 +28,13 @@ import type {
   TidebringerPhaseDef,
   TidebringerSummonDef,
 } from '../data/types.ts';
-import { getExpansionEnemyVitalityMult, onBeginTideExpansion } from './cardsExpansion.ts';
+import {
+  applyVolatileAshfallOnSpawnExpansion,
+  computeStormPylonSpitterStopRangeExpansion,
+  getExpansionEnemyVitalityMult,
+  getExpansionExtraSpittersForTide,
+  onBeginTideExpansion,
+} from './cardsExpansion.ts';
 import {
   ARMOR_HARDNESS_SCALE,
   BASE_HIT_FLASH_MS,
@@ -1363,6 +1369,7 @@ export function spawnAsherFromSpec(
   useEntryGridFallback = false,
   forceTimeoutSpread = false,
   avoidCorridorOverride?: boolean,
+  isOffspringSpawn = false,
 ): Asher {
   const radius = sanitizeFinite(spec.radius, DEFAULT_ASHER_SPEC.radius, 1, 200);
   const baseMaxHp = sanitizeFinite(spec.maxHp, DEFAULT_ASHER_SPEC.maxHp, 1, 1_000_000_000);
@@ -1781,7 +1788,11 @@ export function spawnAsherFromSpec(
       asher.shieldBlocksPierce = true;
     }
     if (spec.stopRange !== undefined && spec.stopRange > 0) {
-      asher.stopRange = sanitizeFinite(spec.stopRange, 0, 0, 10_000);
+      const baseStopRange = sanitizeFinite(spec.stopRange, 0, 0, 10_000);
+      asher.stopRange =
+        asher.archetype === 'spitter'
+          ? computeStormPylonSpitterStopRangeExpansion(state, baseStopRange, radius)
+          : baseStopRange;
     }
     if (spec.shieldDamageReduction !== undefined && spec.shieldDamageReduction > 0) {
       asher.shieldDamageReduction = clamp(
@@ -1877,6 +1888,7 @@ export function spawnAsherFromSpec(
     }
   }
 
+  applyVolatileAshfallOnSpawnExpansion(state, asher, isOffspringSpawn);
   state.ashers.push(asher);
 
   if (isBoss) {
@@ -1939,9 +1951,11 @@ export function beginTide(
   const armoredMinTide = Math.trunc(sanitizeFinite(cm.salvageMinExtraTide, 0, 0, 1_000));
   const extraSplitters = Math.trunc(sanitizeFinite(cm.splitterExtraPerTide, 0, 0, 100));
   const splitterMinTide = Math.trunc(sanitizeFinite(cm.splitterMinExtraTide, 0, 0, 1_000));
+  const extraSpitters = getExpansionExtraSpittersForTide(state);
   const addArmored = extraArmored > 0 && armoredMinTide > 0 && state.tide >= armoredMinTide;
   const addSplitters = extraSplitters > 0 && splitterMinTide > 0 && state.tide >= splitterMinTide;
-  if (addArmored || addSplitters) {
+  const addSpitters = extraSpitters > 0;
+  if (addArmored || addSplitters || addSpitters) {
     const hpScale = getTideHpScale(state.tide);
     const combined: Array<{
       readonly spawnAtTick: number;
@@ -1979,6 +1993,18 @@ export function beginTide(
           spawnAtTick: Math.max(0, Math.round((2.0 + m * 5.5) * TICK_RATE)),
           order,
           spec: splitterSpec,
+          laneX: null,
+        });
+        order += 1;
+      }
+    }
+    if (addSpitters) {
+      const spitterSpec = makeDataAsherSpec('ember-spitter', hpScale);
+      for (let m = 0; m < extraSpitters; m += 1) {
+        combined.push({
+          spawnAtTick: Math.max(0, Math.round((2.5 + m * 6.0) * TICK_RATE)),
+          order,
+          spec: spitterSpec,
           laneX: null,
         });
         order += 1;

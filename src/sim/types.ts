@@ -323,6 +323,7 @@ export interface Asher {
   barrageCoreExposureShieldDrDelta?: number;
   barricadeSlowTicksLeft?: number;
   barricadeSlowSpeedMult?: number;
+  isVolatileAshfall?: boolean;
 }
 
 export interface Projectile {
@@ -870,6 +871,21 @@ export interface ExpansionCardModifiers {
   hasEmergencyBulkhead?: boolean; bulkheadInvulnDurationTicks?: number; bulkheadFireRateBoostMult?: number;
   bulkheadPostTriggerCoolMult?: number; bulkheadUsedThisTide?: boolean; bulkheadInvulnTicksLeft?: number;
   bulkheadCoolPenaltyActive?: boolean;
+  // Batch 4B-1 staged optional fields (all undefined when unowned -> zero impact on baseline/Batch 1-3 hashes)
+  hasVolatileAshfall?: boolean; volatileAshfallEveryNth?: number;
+  volatileAshfallHpMult?: number; volatileAshfallSpeedMult?: number;
+  volatileAshfallSafeDistRoadUnits?: number; volatileAshfallBlastRadiusRoadUnits?: number;
+  volatileAshfallBlastDamage?: number; volatileAshfallBlastArmorShred?: number;
+  volatileAshfallNearTurretDamage?: number; volatileAshfallSpawnCounter?: number;
+  hasStormPylonSurge?: boolean; stormPylonExtraSpittersPerTide?: number;
+  stormPylonMinExtraTide?: number; stormPylonSpitterRangeBonusRoadUnits?: number;
+  stormPylonChainMaxHops?: number; stormPylonChainDamage?: number;
+  stormPylonChainArmorShred?: number; stormPylonHeatVentOnKill?: number;
+  hasThermalShieldCapacitor?: boolean; thermalShieldTideStart?: number;
+  thermalShieldIntervalTicks?: number; thermalShieldPeriodicGrant?: number;
+  thermalShieldCap?: number; thermalShieldLockCutPerShieldSec?: number;
+  thermalShieldCancelThreshold?: number; thermalShieldCancelHeatRatio?: number;
+  thermalShieldPassiveCoolMult?: number; thermalShieldTimerTicks?: number;
   // Batch 4B-2 staged optional fields (all undefined when unowned -> zero impact on baseline/Batch 1-3 hashes)
   hasThermalSinkTower?: boolean; thermalSinkHeatThresholdRatio?: number;
   thermalSinkCooldownResetTicks?: number; thermalSinkCooldownTicks?: number;
@@ -1134,7 +1150,7 @@ export interface ArcChainEvent {
   readonly toY: number;
   readonly damage: number;
   readonly viaPylon: boolean;
-  readonly arcSource?: 'conductor' | 'shackle' | 'pylon' | 'capacitor' | 'shred_resonance';
+  readonly arcSource?: 'conductor' | 'shackle' | 'pylon' | 'capacitor' | 'shred_resonance' | 'storm_pylon';
   readonly shredRatio?: number;
 }
 
@@ -1249,6 +1265,19 @@ export interface GravityBarricadeBlastEvent {
   readonly damage: number; readonly hitCount: number; readonly eventSpan?: number;
 }
 
+export interface VolatileAshfallBlastEvent {
+  readonly type: 'volatile_ashfall_blast'; readonly tick: number; readonly targetId: number;
+  readonly x: number; readonly y: number; readonly radiusPx: number;
+  readonly damage: number; readonly hitCount: number; readonly hitTurret: boolean;
+  readonly eventSpan?: number;
+}
+
+export interface ThermalShieldCapacitorEvent {
+  readonly type: 'thermal_shield_capacitor'; readonly tick: number;
+  readonly barrierConsumed: number; readonly cancelledOverheat: boolean;
+  readonly lockCutSec: number; readonly resultingHeat: number;
+}
+
 export type SimEvent =
   | FireEvent
   | HitEvent
@@ -1285,7 +1314,9 @@ export type SimEvent =
   | TrenchSpikeEvent
   | SlagContagionEvent
   | EmergencyBulkheadEvent
-  | GravityBarricadeBlastEvent;
+  | GravityBarricadeBlastEvent
+  | VolatileAshfallBlastEvent
+  | ThermalShieldCapacitorEvent;
 
 export interface SimState {
   seed: number;

@@ -310,6 +310,7 @@ export function hashSimState(state: SimState): string {
     h = hashTaggedFloat(h, 0x42434532, a.barrageCoreExposureShieldDrDelta ?? 0);
     h = hashTaggedInt(h, 0x4b81, a.barricadeSlowTicksLeft ?? 0);
     h = hashTaggedFloat(h, 0x4b82, a.barricadeSlowSpeedMult ?? 1, 1);
+    h = hashTaggedBool(h, 0x4b41, a.isVolatileAshfall === true);
   }
 
   h = hashInt32(h, state.projectiles.length);
@@ -980,6 +981,41 @@ export function hashSimState(state: SimState): string {
     h = hashTaggedBool(h, 0x3b24, em.hasEmergencyBulkhead === true); h = hashOptInt(h, 0x3b25, em.bulkheadInvulnDurationTicks); h = hashOptFloat(h, 0x3b26, em.bulkheadFireRateBoostMult);
     h = hashOptFloat(h, 0x3b27, em.bulkheadPostTriggerCoolMult); h = hashTaggedBool(h, 0x3b28, em.bulkheadUsedThisTide === true); h = hashTaggedInt(h, 0x3b29, em.bulkheadInvulnTicksLeft ?? 0);
     h = hashTaggedBool(h, 0x3b2a, em.bulkheadCoolPenaltyActive === true);
+    // Batch 4B-1 staged modifiers (strictly guarded on card ownership -> zero impact on baseline & Batch 1-3/4B-2 hashes)
+    if (em.hasVolatileAshfall === true) {
+      h = hashTaggedBool(h, 0x4b21, true);
+      h = hashOptInt(h, 0x4b22, em.volatileAshfallEveryNth);
+      h = hashOptFloat(h, 0x4b23, em.volatileAshfallHpMult);
+      h = hashOptFloat(h, 0x4b24, em.volatileAshfallSpeedMult);
+      h = hashOptFloat(h, 0x4b25, em.volatileAshfallSafeDistRoadUnits);
+      h = hashOptFloat(h, 0x4b26, em.volatileAshfallBlastRadiusRoadUnits);
+      h = hashOptFloat(h, 0x4b27, em.volatileAshfallBlastDamage);
+      h = hashOptFloat(h, 0x4b28, em.volatileAshfallBlastArmorShred);
+      h = hashOptFloat(h, 0x4b29, em.volatileAshfallNearTurretDamage);
+      h = hashTaggedInt(h, 0x4b2a, em.volatileAshfallSpawnCounter ?? 0);
+    }
+    if (em.hasStormPylonSurge === true) {
+      h = hashTaggedBool(h, 0x4b31, true);
+      h = hashOptInt(h, 0x4b32, em.stormPylonExtraSpittersPerTide);
+      h = hashOptInt(h, 0x4b33, em.stormPylonMinExtraTide);
+      h = hashOptFloat(h, 0x4b34, em.stormPylonSpitterRangeBonusRoadUnits);
+      h = hashOptInt(h, 0x4b35, em.stormPylonChainMaxHops);
+      h = hashOptFloat(h, 0x4b36, em.stormPylonChainDamage);
+      h = hashOptFloat(h, 0x4b37, em.stormPylonChainArmorShred);
+      h = hashOptFloat(h, 0x4b38, em.stormPylonHeatVentOnKill);
+    }
+    if (em.hasThermalShieldCapacitor === true) {
+      h = hashTaggedBool(h, 0x4b42, true);
+      h = hashOptFloat(h, 0x4b43, em.thermalShieldTideStart);
+      h = hashOptInt(h, 0x4b44, em.thermalShieldIntervalTicks);
+      h = hashOptFloat(h, 0x4b45, em.thermalShieldPeriodicGrant);
+      h = hashOptFloat(h, 0x4b46, em.thermalShieldCap);
+      h = hashOptFloat(h, 0x4b47, em.thermalShieldLockCutPerShieldSec);
+      h = hashOptFloat(h, 0x4b48, em.thermalShieldCancelThreshold);
+      h = hashOptFloat(h, 0x4b49, em.thermalShieldCancelHeatRatio);
+      h = hashOptFloat(h, 0x4b4a, em.thermalShieldPassiveCoolMult);
+      h = hashTaggedInt(h, 0x4b4b, em.thermalShieldTimerTicks ?? 0);
+    }
     // Batch 4B-2 staged modifiers (strictly guarded on card ownership -> zero impact on baseline & Batch 1-3 hashes)
     if (em.hasThermalSinkTower === true) {
       h = hashTaggedBool(h, 0x4b01, true);

@@ -31,6 +31,8 @@ import {
   getThermalSinkBonusCoolRateExpansion,
   getTrenchBaffleIncomingMultExpansion,
   getUnshieldedIncomingDamageMultExpansion,
+  getVolatileAshfallBlastRadiusPxExpansion,
+  getVolatileAshfallNearTurretDamageExpansion,
   hasActiveNegativeStatusExpansion,
   isBulkheadInvulnerableExpansion,
   isShieldBreakSuppressedExpansion,
@@ -44,6 +46,7 @@ import {
   prepareGuardrailWallContact,
   pruneDeadPainShackles,
   releaseAsherEmberCharges,
+  resolveThermalShieldOverheatBuyoutExpansion,
   shouldTriggerOverheatExpansion,
   stepAsherScorchBurnsExpansion,
   stepDeployablesExpansion,
@@ -1964,6 +1967,25 @@ function enterTurretOverheat(state: SimState, events: SimEvent[]): void {
   const extraLockTicks = Math.round(extraLockSec * TICK_RATE);
 
   const cm = state.cardMods;
+  const thermalCap = resolveThermalShieldOverheatBuyoutExpansion(state);
+  if (thermalCap.cancelled) {
+    turret.heat = thermalCap.resetHeat;
+    turret.overheated = false;
+    turret.overheatExtraLockTicks = 0;
+    turret.overheatCycleInitialLockSec = 0;
+    turret.overheatCycleLockCutUsedSec = 0;
+    syncTurretThrottleDerived(turret, state);
+    events.push({
+      type: 'thermal_shield_capacitor',
+      tick: state.tick,
+      barrierConsumed: thermalCap.consumed,
+      cancelledOverheat: true,
+      lockCutSec: 0,
+      resultingHeat: turret.heat,
+    });
+    return;
+  }
+
   turret.heat = maxHeat;
   turret.overheated = true;
   turret.ceaseFireTicks = undefined;
@@ -2040,6 +2062,52 @@ function enterTurretOverheat(state: SimState, events: SimEvent[]): void {
   }
 
   triggerOverheatBlast(state, events);
+
+  if (thermalCap.active && thermalCap.consumed > 0 && thermalCap.cutTicks > 0 && turret.overheated) {
+    let remTicks = thermalCap.cutTicks;
+    let curExtra = Math.max(
+      0,
+      Math.trunc(sanitizeFinite(turret.overheatExtraLockTicks, 0, 0, 1_000_000)),
+    );
+    if (curExtra > 0) {
+      const shaved = Math.min(curExtra, remTicks);
+      curExtra -= shaved;
+      remTicks -= shaved;
+      turret.overheatExtraLockTicks = curExtra;
+    }
+    const unlockThreshold = maxHeat * unlockRatio;
+    if (remTicks > 0 && overheatCoolRate > 0) {
+      const heatCut = overheatCoolRate * (remTicks * FIXED_DT);
+      turret.heat = Math.max(unlockThreshold, turret.heat - heatCut);
+    }
+    turret.overheatCycleInitialLockSec = Math.max(
+      0,
+      sanitizeFinite(turret.overheatCycleInitialLockSec ?? 0, 0, 0, 1_000_000_000) -
+        thermalCap.cutSec,
+    );
+    if (turret.overheatExtraLockTicks <= 0 && turret.heat <= unlockThreshold + 1e-9) {
+      turret.overheatExtraLockTicks = 0;
+      turret.overheated = false;
+      turret.overheatCycleInitialLockSec = 0;
+      turret.overheatCycleLockCutUsedSec = 0;
+      turret.fireCooldown = 0;
+      turret.fireCooldownTier = clampThrottleTier(turret.throttleTier);
+      events.push({
+        type: 'overheat',
+        tick: state.tick,
+        entered: false,
+      });
+    }
+    syncTurretThrottleDerived(turret, state);
+    events.push({
+      type: 'thermal_shield_capacitor',
+      tick: state.tick,
+      barrierConsumed: thermalCap.consumed,
+      cancelledOverheat: false,
+      lockCutSec: thermalCap.cutSec,
+      resultingHeat: turret.heat,
+    });
+  }
 }
 
 function applyKillHeatVent(
@@ -2329,12 +2397,34 @@ function applyImmediateCustomExpansionKnockback(
   }
 }
 
+function applyExpansionExternalTurretDamage(
+  state: SimState,
+  source: Asher,
+  rawDamage: number,
+  events: SimEvent[],
+): void {
+  if (state.hp <= 0 || state.phase === 'defeat') {
+    return;
+  }
+  const safeBase = sanitizeFinite(rawDamage, 0, 0, 1_000_000);
+  if (safeBase <= 0) {
+    return;
+  }
+  const incomingMult = sanitizeFinite(state.cardMods.incomingDamageMultiplier, 1, 0, 100);
+  const effectiveDmg = incomingMult === 1 ? safeBase : round2(safeBase * incomingMult);
+  resolveEnemyAttackOnTurret(state, source, effectiveDmg, false, events, undefined);
+  if (state.hp <= 0 && !isSimDefeated(state)) {
+    triggerDefeat(state, events);
+  }
+}
+
 const DEFAULT_EXPANSION_CALLBACKS: ExpansionDamageCallbacks = {
   applyDamage(state, asher, params, events, outcomeOut): void {
     applyDamageToAsher(state, asher, params, events, outcomeOut);
   },
   applyImmediateKnockback: applyImmediateExpansionKnockback,
   applyImmediateCustomKnockback: applyImmediateCustomExpansionKnockback,
+  applyExternalTurretDamage: applyExpansionExternalTurretDamage,
 };
 
 let projExpStateScratch: SimState | null = null;
@@ -2355,6 +2445,7 @@ const PROJ_EXPANSION_CALLBACKS: ExpansionDamageCallbacks = {
   },
   applyImmediateKnockback: applyImmediateExpansionKnockback,
   applyImmediateCustomKnockback: applyImmediateCustomExpansionKnockback,
+  applyExternalTurretDamage: applyExpansionExternalTurretDamage,
   markAsherKilled(): void {
     projExpAnyAsherKilled = true;
   },
@@ -2991,7 +3082,7 @@ function spawnOffspringUnits(
           }
         }
 
-        const spawned = spawnAsherFromSpec(state, childSpec, spawnX, events, spawnY);
+        const spawned = spawnAsherFromSpec(state, childSpec, spawnX, events, spawnY, false, false, undefined, true);
         spawned.isOffspring = true;
         spawned.offspringSpawnTick = state.tick;
         recordSameTickOffspringId(spawned.id);
@@ -3118,7 +3209,7 @@ function spawnOffspringUnits(
           }
         }
 
-        const spawned = spawnAsherFromSpec(state, childSpec, spawnX, events, spawnY);
+        const spawned = spawnAsherFromSpec(state, childSpec, spawnX, events, spawnY, false, false, undefined, true);
         spawned.isOffspring = true;
         spawned.offspringSpawnTick = state.tick;
         recordSameTickOffspringId(spawned.id);
@@ -19041,6 +19132,7 @@ function resolveEnemyAttackOnTurret(
     // and scorch-wake elite breaches (matching #14 Aegis feedback while preserving zero-event baseline).
     if (
       attacker.selfDestructOnAttack === true ||
+      attacker.isVolatileAshfall === true ||
       (attackKind === 'spit' && attacker.kind === 'scorch-hexer') ||
       (isMeleeBreach && !attacker.isBoss && attacker.eliteAffix === 'scorch-wake')
     ) {
@@ -19082,6 +19174,7 @@ function resolveEnemyAttackOnTurret(
     // (preserving the ember-spitter zero-event invariant in rule-cards-batch2.test.ts).
     if (
       attacker.selfDestructOnAttack === true ||
+      attacker.isVolatileAshfall === true ||
       (attackKind === 'spit' && attacker.kind === 'scorch-hexer') ||
       (isMeleeBreach && !attacker.isBoss && attacker.eliteAffix === 'scorch-wake')
     ) {
@@ -19727,6 +19820,17 @@ function stepAshersAndBreaches(
               effectiveBreachMult === 1
                 ? asher.contactDamage
                 : round2(asher.contactDamage * effectiveBreachMult);
+            const rawVolatileDmg = !isBoss
+              ? getVolatileAshfallNearTurretDamageExpansion(state, asher)
+              : 0;
+            const scaledVolatileDmg =
+              rawVolatileDmg > 0
+                ? incomingMult === 1
+                  ? rawVolatileDmg
+                  : round2(rawVolatileDmg * incomingMult)
+                : 0;
+            const totalBreachDamage =
+              scaledVolatileDmg > 0 ? round2(breachDamage + scaledVolatileDmg) : breachDamage;
             const affixBreachHeatBonus =
               !isBoss && asher.eliteAffix === 'scorch-wake'
                 ? sanitizeFinite(
@@ -19744,12 +19848,26 @@ function stepAshersAndBreaches(
             const attackResult = resolveEnemyAttackOnTurret(
               state,
               asher,
-              breachDamage,
+              totalBreachDamage,
               true,
               events,
               isBoss ? 'melee' : 'breach',
               cardPoolOverride,
             );
+            if (scaledVolatileDmg > 0) {
+              events.push({
+                type: 'volatile_ashfall_blast',
+                tick: state.tick,
+                targetId: asher.id,
+                x: asher.x,
+                y: asher.y,
+                radiusPx: getVolatileAshfallBlastRadiusPxExpansion(state),
+                damage: rawVolatileDmg,
+                hitCount: 0,
+                hitTurret: true,
+                eventSpan: events.length - evLenBeforeAttack,
+              });
+            }
             let refreshedEarlier = false;
             for (let eIdx = evLenBeforeAttack; eIdx < events.length; eIdx += 1) {
               const ev = events[eIdx]!;

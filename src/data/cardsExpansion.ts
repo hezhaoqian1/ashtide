@@ -275,6 +275,12 @@ export function buildExpansionCardDetailSummary(card: AnyExpansionUpgradeCardDef
       return `最大热容永久降至 ${formatOneLinerPct(eff.maxHeatMultiplier)}（红线仍按比例映射）· 非过热热量达 ${formatOneLinerPct(eff.heatThresholdRatio)} 时（冷却 ${formatOneLinerNumber(eff.cooldownSec)} 秒）沿瞄准前方投落 1 座 ${formatOneLinerNumber(eff.lifetimeSec)} 秒导炉桩（上限 ${formatOneLinerNumber(eff.maxActiveTowers)} 座）：每座提供 +${formatOneLinerNumber(eff.bonusCoolPerSecPerTower)}/秒被动散热，并以 ${formatOneLinerNumber(eff.auraDps)} 点/秒（吃整备、${formatOneLinerPct(eff.auraArmorShred)} 破甲）灼烧周边灰者`;
     case 'gravity_barricade_rig':
       return `每潮在公路中段左右部署 2 座 ${formatOneLinerNumber(eff.barricadeHp)} 耐久磁阻路障（占 2 席）：周边灰者移速降至 ${formatOneLinerPct(eff.slowSpeedMultiplier)} 并持续向中轴挤拢（执潮者缓速减半且免拉）；被啃毁炸出 ${formatOneLinerNumber(eff.blastDamage)} 伤（吃整备、${formatOneLinerPct(eff.blastArmorShred)} 破甲）解体震爆并在 ${formatOneLinerNumber(eff.rebuildSec)} 秒后再生 · 全潮灰者生命与护盾提至 ${formatOneLinerPct(eff.enemyVitalityMultiplier)} · 不拦远吐酸弹`;
+    case 'volatile_ashfall_tide':
+      return `每第 ${formatOneLinerNumber(eff.everyNthSpawn)} 名非幼体、非执潮者灰者化为携硝灰者（生命 ${formatOneLinerPct(eff.hpMultiplier)}、移速 ${formatOneLinerPct(eff.speedMultiplier)}）：防线远端击杀炸 ${formatOneLinerNumber(eff.blastDamage)} 伤（吃整备、${formatOneLinerPct(eff.blastArmorShred)} 破甲）大范围硝爆；冲入防线近端阵亡或触线向炮台轰 ${formatOneLinerNumber(eff.nearBlastTurretDamage)} 点外来爆伤（正常经护罩与护板结算）· 排除裂口`;
+    case 'storm_pylon_surge_tide':
+      return `第 ${formatOneLinerNumber(eff.minExtraTide)} 潮起每潮增派 ${formatOneLinerNumber(eff.extraSpittersPerTide)} 名烬喉远吐，且全体远吐射程延远（严格钳制于主炮射程内）· 击杀任意远吐或执潮者护卫向全公路最近 ${formatOneLinerNumber(eff.chainMaxHops)} 名存活灰者连弹高压雷暴链，每跳 ${formatOneLinerNumber(eff.chainDamage)} 伤（吃整备、${formatOneLinerPct(eff.chainArmorShred)} 破甲、不递归）并立排主炮 ${formatOneLinerNumber(eff.heatVentOnKill)} 热 · 排除裂口`;
+    case 'thermal_shield_capacitor':
+      return `选卡与开潮保底 ${formatOneLinerNumber(eff.tideStartShield)} 临时护罩，交战非过热每 ${formatOneLinerNumber(eff.periodicIntervalSec)} 秒补铸 ${formatOneLinerNumber(eff.periodicShieldGrant)} 盾（上限 ${formatOneLinerNumber(eff.shieldCap)}）· 触发过热优先耗尽全部护罩：每点削 ${formatOneLinerNumber(eff.lockReductionSecPerShield)} 秒锁死，耗满 ${formatOneLinerNumber(eff.cancelOverheatThreshold)} 盾直接取消过热锁死并拉热至 ${formatOneLinerPct(eff.cancelHeatResetRatio)} · 被动散热永久降至 ${formatOneLinerPct(eff.passiveCoolMultiplier)} · 与熔芯泄爆/紧急泄压罩/窑压蓄爆膛互斥`;
     default: {
       const _exhaustive: never = eff;
       void _exhaustive;
@@ -752,6 +758,29 @@ export type ExpansionCardEffect =
       readonly fireRateBoostMultiplier: number; readonly postTriggerCoolMultiplier: number;
     };
 
+export type StagedBatch4B1CardEffect =
+  | {
+      readonly kind: 'volatile_ashfall_tide';
+      readonly everyNthSpawn: number; readonly hpMultiplier: number; readonly speedMultiplier: number;
+      readonly safeDistanceRoadUnits: number; readonly blastRadiusRoadUnits: number;
+      readonly blastDamage: number; readonly blastArmorShred: number;
+      readonly nearBlastTurretDamage: number;
+    }
+  | {
+      readonly kind: 'storm_pylon_surge_tide';
+      readonly extraSpittersPerTide: number; readonly minExtraTide: number;
+      readonly spitterRangeBonusRoadUnits: number; readonly chainMaxHops: number;
+      readonly chainDamage: number; readonly chainArmorShred: number;
+      readonly heatVentOnKill: number;
+    }
+  | {
+      readonly kind: 'thermal_shield_capacitor';
+      readonly tideStartShield: number; readonly periodicIntervalSec: number;
+      readonly periodicShieldGrant: number; readonly shieldCap: number;
+      readonly lockReductionSecPerShield: number; readonly cancelOverheatThreshold: number;
+      readonly cancelHeatResetRatio: number; readonly passiveCoolMultiplier: number;
+    };
+
 export type StagedBatch4B2CardEffect =
   | {
       readonly kind: 'thermal_sink_tower_deploy';
@@ -770,7 +799,10 @@ export type StagedBatch4B2CardEffect =
       readonly blastArmorShred: number; readonly rebuildSec: number;
     };
 
-export type AllExpansionCardEffect = ExpansionCardEffect | StagedBatch4B2CardEffect;
+export type AllExpansionCardEffect =
+  | ExpansionCardEffect
+  | StagedBatch4B1CardEffect
+  | StagedBatch4B2CardEffect;
 
 export interface ExpansionRuleHook extends Omit<RuleHook, 'effects'> {
   readonly effects: readonly ExpansionCardEffect[];
@@ -792,6 +824,15 @@ export interface ExpansionUpgradeCardDef
   readonly draftPolicy: ExpansionDraftPolicy;
 }
 
+export interface StagedBatch4B1RuleHook extends Omit<RuleHook, 'effects'> {
+  readonly effects: readonly StagedBatch4B1CardEffect[];
+}
+
+export interface StagedBatch4B1UpgradeCardDef
+  extends Omit<ExpansionUpgradeCardDef, 'ruleHook'> {
+  readonly ruleHook: StagedBatch4B1RuleHook;
+}
+
 export interface StagedBatch4B2RuleHook extends Omit<RuleHook, 'effects'> {
   readonly effects: readonly StagedBatch4B2CardEffect[];
 }
@@ -801,7 +842,10 @@ export interface StagedBatch4B2UpgradeCardDef
   readonly ruleHook: StagedBatch4B2RuleHook;
 }
 
-export type AnyExpansionUpgradeCardDef = ExpansionUpgradeCardDef | StagedBatch4B2UpgradeCardDef;
+export type AnyExpansionUpgradeCardDef =
+  | ExpansionUpgradeCardDef
+  | StagedBatch4B1UpgradeCardDef
+  | StagedBatch4B2UpgradeCardDef;
 
 export type ExpansionCardDef = ExpansionUpgradeCardDef;
 
@@ -1776,6 +1820,75 @@ export const BATCH3B_CARD_BY_ID: Readonly<Record<string, ExpansionUpgradeCardDef
 );
 
 // ---------------------------------------------------------------------------
+// Batch 4B-1 (Staged): 3 Tide/Shield Rule-Rewriting Cards (#41, #48, #54)
+// Staged ONLY — NOT promoted into EXPANSION_UPGRADE_CARDS / ALL_UPGRADE_CARDS yet.
+// ---------------------------------------------------------------------------
+
+const VOLATILE_ASHFALL: StagedBatch4B1UpgradeCardDef = {
+  id: 'tide-volatile-ashfall', name: '硝灰爆燃潮', category: 'tide', archetype: 'blast', rarity: 'relic',
+  oneLiner: '每5只灰者含1只携硝自爆灰，远杀清群、近线自爆重创炮体',
+  tags: ['volatile_ashfall', 'remote_detonation', 'close_hazard'],
+  ruleHook: {
+    targetRule: 'tide_economy', trigger: 'on_kill',
+    ruleChangeSummary: '每刷出第 5 名非幼体、非执潮者灰者强化为携硝灰者（生命 115%、移速 +8%）：在防线远端被击杀时引发大范围 140 伤（吃整备、55% 破甲）猛烈硝爆清场；但若被其冲入防线近端阵亡或触线引爆，立刻向炮台轰出 22 点外来爆破伤害（正常经护罩、护板与绝境铁闸结算；排除裂口）。',
+    playstyleShift: '把常规大潮升级为移动火药桶点名局——紧盯携硝怪，等它钻进重甲密集区在防线远端精准引爆清场，绝不放任跨入近线。',
+    tradeoffSummary: '漏掉任意一只携硝灰者冲入防线近端便会白吃 22 点爆破剧痛，高压期极度考验转火优先级判断。',
+    effects: [{
+      kind: 'volatile_ashfall_tide',
+      everyNthSpawn: 5, hpMultiplier: 1.15, speedMultiplier: 1.08,
+      safeDistanceRoadUnits: 150, blastRadiusRoadUnits: 125,
+      blastDamage: 140, blastArmorShred: 0.55, nearBlastTurretDamage: 22,
+    }],
+  },
+  draftPolicy: { minTide: 3, maxStacks: 1, powerBudget: 7, excludedTurrets: ['mawbore'] },
+};
+
+const STORM_PYLON_SURGE: StagedBatch4B1UpgradeCardDef = {
+  id: 'tide-storm-pylon-surge', name: '雷暴压境潮', category: 'tide', archetype: 'chain', rarity: 'rare',
+  oneLiner: '每潮增派2名加距远吐，但击杀任意远吐触发全场6跳雷暴链',
+  tags: ['storm_chain', 'spitter_bounty', 'kill_vent'],
+  ruleHook: {
+    targetRule: 'tide_economy', trigger: 'on_kill',
+    ruleChangeSummary: '自第 3 潮起每潮额外增派 2 名烬喉远吐，且全体远吐射程延远（严格钳制在主炮最大射程内防死锁）；但每击杀 1 名远吐或执潮者护卫，立刻以其死位为起点向全公路最近 6 名存活灰者连续弹射高压雷暴链，每跳造成 72 伤（吃整备、55% 破甲、不递归）并立刻排出主炮 12 点热量（排除裂口）。',
+    playstyleShift: '把最恼人的后排远程消耗手变成全屏清场核雷与散热包，鼓励顶着前排压力优先精准猎杀后排远吐与执潮者护卫。',
+    tradeoffSummary: '每潮多出 2 只射程更长的后排远吐持续点射防线，若转火慢半拍或被前排重甲挡线，炮体耐久会被迅速点空。',
+    effects: [{
+      kind: 'storm_pylon_surge_tide',
+      extraSpittersPerTide: 2, minExtraTide: 3, spitterRangeBonusRoadUnits: 40,
+      chainMaxHops: 6, chainDamage: 72, chainArmorShred: 0.55, heatVentOnKill: 12,
+    }],
+  },
+  draftPolicy: { minTide: 3, maxStacks: 1, powerBudget: 6, excludedTurrets: ['mawbore'] },
+};
+
+const THERMAL_SHIELD_CAPACITOR: StagedBatch4B1UpgradeCardDef = {
+  id: 'survival-thermal-shield-capacitor', name: '吸热稳盾槽', category: 'survival', archetype: 'shield', rarity: 'common',
+  oneLiner: '过热瞬间按剩余护罩值折抵锁死时长，满40盾直接免锁降热',
+  tags: ['shield_buyout', 'overheat_cancel', 'periodic_barrier'],
+  ruleHook: {
+    targetRule: 'defense_response', trigger: 'on_overheat',
+    ruleChangeSummary: '选卡与每潮开局附赠 30 点临时护罩，交战非过热期间每 10.0 秒自动补铸 10 点（本卡上限 60，共享护罩池同步扩至 60）。触发过热时优先消耗全部当前护罩：每 1 点削减 0.035 秒过热锁死；消耗满 40 点时直接取消本轮过热锁死并将热量拉回 55%。但常规被动散热永久降至 82%（与熔芯泄爆、紧急泄压罩、窑压蓄爆膛互斥）。',
+    playstyleShift: '把临时护罩改造成过热买断券——关键时刻敢顶着超频强冲过热线，用攒满的护罩直接买断哑火期实现无缝倾泻。',
+    tradeoffSummary: '被动散热永久损失 18% 令日常温升加快，且每次用护罩买断过热后都会瞬间裸血无盾直面敌潮。',
+    effects: [{
+      kind: 'thermal_shield_capacitor',
+      tideStartShield: 30, periodicIntervalSec: 10.0, periodicShieldGrant: 10, shieldCap: 60,
+      lockReductionSecPerShield: 0.035, cancelOverheatThreshold: 40,
+      cancelHeatResetRatio: 0.55, passiveCoolMultiplier: 0.82,
+    }],
+  },
+  draftPolicy: { minTide: 1, maxStacks: 1, powerBudget: 5, excludedTurrets: [], exclusiveGroup: 'overheat_stance' },
+};
+
+export const BATCH4B1_EXPANSION_CARDS: readonly StagedBatch4B1UpgradeCardDef[] = [
+  VOLATILE_ASHFALL, STORM_PYLON_SURGE, THERMAL_SHIELD_CAPACITOR,
+];
+
+export const BATCH4B1_CARD_BY_ID: Readonly<Record<string, StagedBatch4B1UpgradeCardDef>> = Object.fromEntries(
+  BATCH4B1_EXPANSION_CARDS.map((card) => [card.id, card]),
+);
+
+// ---------------------------------------------------------------------------
 // Batch 4B-2 (Staged): 2 Summon/Deployable Rule-Rewriting Cards (#58, #60)
 // Staged ONLY — NOT promoted into EXPANSION_UPGRADE_CARDS / ALL_UPGRADE_CARDS yet.
 // ---------------------------------------------------------------------------
@@ -2122,6 +2235,24 @@ export const BATCH3B_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta>>
   },
 };
 
+export const BATCH4B1_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta>> = {
+  [VOLATILE_ASHFALL.id]: {
+    archetype: VOLATILE_ASHFALL.archetype, rarity: VOLATILE_ASHFALL.rarity, oneLiner: VOLATILE_ASHFALL.oneLiner,
+    cardSummary: '每逢数只刷出高血快携硝怪，远杀大爆清群近线重创。', detailSummary: buildExpansionCardDetailSummary(VOLATILE_ASHFALL),
+    synergyPartnerIds: ['ballistics-sniper-horizon', 'survival-ablative-plates', 'ballistics-overkill-concussion'],
+  },
+  [STORM_PYLON_SURGE.id]: {
+    archetype: STORM_PYLON_SURGE.archetype, rarity: STORM_PYLON_SURGE.rarity, oneLiner: STORM_PYLON_SURGE.oneLiner,
+    cardSummary: '每潮增派加距远吐，击杀远吐或护卫全场连雷并排热。', detailSummary: buildExpansionCardDetailSummary(STORM_PYLON_SURGE),
+    synergyPartnerIds: ['ballistics-arc-conductor', 'ballistics-sniper-horizon', 'chassis-kill-vent'],
+  },
+  [THERMAL_SHIELD_CAPACITOR.id]: {
+    archetype: THERMAL_SHIELD_CAPACITOR.archetype, rarity: THERMAL_SHIELD_CAPACITOR.rarity, oneLiner: THERMAL_SHIELD_CAPACITOR.oneLiner,
+    cardSummary: '开潮获盾且非过热周期蓄盾，过热耗全盾缩锁或免锁。', detailSummary: buildExpansionCardDetailSummary(THERMAL_SHIELD_CAPACITOR),
+    synergyPartnerIds: ['survival-aegis-discharge', 'survival-kinetic-bulwark-slam', 'chassis-gearshift-surge'],
+  },
+};
+
 export const BATCH4B2_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta>> = {
   [THERMAL_SINK_TOWER.id]: {
     archetype: THERMAL_SINK_TOWER.archetype, rarity: THERMAL_SINK_TOWER.rarity, oneLiner: THERMAL_SINK_TOWER.oneLiner,
@@ -2336,7 +2467,7 @@ export const CARD_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta>> = 
 };
 
 export function getCardVisualMeta(cardId: string): CardVisualMeta | undefined {
-  return CARD_VISUAL_META_BY_ID[cardId] ?? BATCH3A_VISUAL_META_BY_ID[cardId] ?? BATCH3B_VISUAL_META_BY_ID[cardId] ?? BATCH4B2_VISUAL_META_BY_ID[cardId];
+  return CARD_VISUAL_META_BY_ID[cardId] ?? BATCH3A_VISUAL_META_BY_ID[cardId] ?? BATCH3B_VISUAL_META_BY_ID[cardId] ?? BATCH4B1_VISUAL_META_BY_ID[cardId] ?? BATCH4B2_VISUAL_META_BY_ID[cardId];
 }
 
 export function getActiveSynergyPartners(
