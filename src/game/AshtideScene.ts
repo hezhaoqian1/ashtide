@@ -3328,9 +3328,19 @@ export class AshtideScene extends Phaser.Scene {
   private cachedMetaFutureVersionConflict = false;
   private cachedMetaFutureVersionConflictRevision = -1;
   private latchedBootSaveStatus: MetaLoadStatus | null = null;
-  private bootRecoveryToastShown = false;
-  private bootRecoveryStatusAcknowledged = false;
+  private latchedBootSaveStatusSeq = 0;
+  private lastAcknowledgedRecoverySeq = 0;
+  private lastToastedRecoverySeq = 0;
   private bootRecoveryBadgeVisibleInArmorySession = false;
+
+  /** Derived read-only view of whether the latest latched recovery event has been acknowledged. */
+  protected get bootRecoveryStatusAcknowledged(): boolean {
+    return (
+      this.lastAcknowledgedRecoverySeq > 0 &&
+      this.latchedBootSaveStatus === null &&
+      this.lastAcknowledgedRecoverySeq >= this.latchedBootSaveStatusSeq
+    );
+  }
   private activeRunLoadoutSignature = '';
   private armoryOpen = false;
   private armoryInputLockMs = 0;
@@ -4194,6 +4204,13 @@ export class AshtideScene extends Phaser.Scene {
     return this.getMetaStore().getState().selectedTurretId;
   }
 
+  private getStoreRecoverySeq(store: MetaProgressionStore, candidate: MetaLoadStatus): number {
+    if (typeof store.getLastRecoveredLoadStatusSeq === 'function') {
+      return store.getLastRecoveredLoadStatusSeq();
+    }
+    return formatBootSaveRecoveryNotice(candidate) !== null ? 1 : 0;
+  }
+
   public getMetaStore(): MetaProgressionStore {
     if (this.metaStore === null) {
       if (!this.stressQueryConfigRead) {
@@ -4204,12 +4221,18 @@ export class AshtideScene extends Phaser.Scene {
         undefined,
         this.isMetaPersistenceDisabled() ? { readOnly: true } : undefined,
       );
-      this.bootRecoveryStatusAcknowledged = false;
+      this.latchedBootSaveStatus = null;
+      this.latchedBootSaveStatusSeq = 0;
+      this.lastAcknowledgedRecoverySeq = 0;
+      this.lastToastedRecoverySeq = 0;
+      this.bootRecoveryBadgeVisibleInArmorySession = false;
       if (!this.isMetaPersistenceDisabled()) {
         const candidate =
           this.metaStore.getLastRecoveredLoadStatus() ?? this.metaStore.getLoadStatus();
-        if (formatBootSaveRecoveryNotice(candidate) !== null) {
+        const recoverySeq = this.getStoreRecoverySeq(this.metaStore, candidate);
+        if (recoverySeq > 0 && formatBootSaveRecoveryNotice(candidate) !== null) {
           this.latchedBootSaveStatus = candidate;
+          this.latchedBootSaveStatusSeq = recoverySeq;
         }
       }
     }
@@ -4325,8 +4348,9 @@ export class AshtideScene extends Phaser.Scene {
       this.unsubscribeMetaStore = null;
       this.metaStore = null;
       this.latchedBootSaveStatus = null;
-      this.bootRecoveryToastShown = false;
-      this.bootRecoveryStatusAcknowledged = false;
+      this.latchedBootSaveStatusSeq = 0;
+      this.lastAcknowledgedRecoverySeq = 0;
+      this.lastToastedRecoverySeq = 0;
       this.bootRecoveryBadgeVisibleInArmorySession = false;
       this.a11yToastMs = 0;
     }
@@ -4334,17 +4358,21 @@ export class AshtideScene extends Phaser.Scene {
     if (!this.isMetaPersistenceDisabled()) {
       const recoveredStatus = store.getLastRecoveredLoadStatus();
       const liveStatus = store.getLoadStatus();
-      if (recoveredStatus === null && formatBootSaveRecoveryNotice(liveStatus) === null) {
+      const candidate = recoveredStatus ?? liveStatus;
+      const recoverySeq = this.getStoreRecoverySeq(store, candidate);
+      if (recoverySeq === 0 && formatBootSaveRecoveryNotice(candidate) === null) {
         this.latchedBootSaveStatus = null;
+        this.latchedBootSaveStatusSeq = 0;
+        this.lastAcknowledgedRecoverySeq = 0;
+        this.lastToastedRecoverySeq = 0;
       } else if (
-        !this.bootRecoveryStatusAcknowledged &&
-        this.latchedBootSaveStatus === null &&
-        !this.bootRecoveryToastShown
+        recoverySeq > this.lastAcknowledgedRecoverySeq &&
+        (recoverySeq > this.latchedBootSaveStatusSeq ||
+          this.latchedBootSaveStatus !== candidate) &&
+        formatBootSaveRecoveryNotice(candidate) !== null
       ) {
-        const candidate = recoveredStatus ?? liveStatus;
-        if (formatBootSaveRecoveryNotice(candidate) !== null) {
-          this.latchedBootSaveStatus = candidate;
-        }
+        this.latchedBootSaveStatus = candidate;
+        this.latchedBootSaveStatusSeq = recoverySeq;
       }
     }
     this.unsubscribeMetaStore?.();
@@ -4361,14 +4389,33 @@ export class AshtideScene extends Phaser.Scene {
       this.metaStoreRevision += 1;
       const prevAsh = this.lastObservedMetaAsh;
       this.lastObservedMetaAsh = nextState.ash;
-      if (
-        !this.isMetaPersistenceDisabled() &&
-        !this.bootRecoveryStatusAcknowledged &&
-        this.latchedBootSaveStatus === null
-      ) {
+      if (!this.isMetaPersistenceDisabled()) {
         const candidate = store.getLastRecoveredLoadStatus() ?? store.getLoadStatus();
-        if (formatBootSaveRecoveryNotice(candidate) !== null) {
+        const recoverySeq = this.getStoreRecoverySeq(store, candidate);
+        if (recoverySeq === 0 && formatBootSaveRecoveryNotice(candidate) === null) {
+          if (
+            this.latchedBootSaveStatus !== null ||
+            this.latchedBootSaveStatusSeq !== 0 ||
+            this.lastAcknowledgedRecoverySeq !== 0 ||
+            this.lastToastedRecoverySeq !== 0
+          ) {
+            this.latchedBootSaveStatus = null;
+            this.latchedBootSaveStatusSeq = 0;
+            this.lastAcknowledgedRecoverySeq = 0;
+            this.lastToastedRecoverySeq = 0;
+            this.bootRecoveryBadgeVisibleInArmorySession = false;
+            this.resetArmoryOverlayCache();
+          }
+        } else if (
+          recoverySeq > this.lastAcknowledgedRecoverySeq &&
+          recoverySeq > this.latchedBootSaveStatusSeq &&
+          formatBootSaveRecoveryNotice(candidate) !== null
+        ) {
           this.latchedBootSaveStatus = candidate;
+          this.latchedBootSaveStatusSeq = recoverySeq;
+          if (this.armoryOpen) {
+            this.bootRecoveryBadgeVisibleInArmorySession = false;
+          }
           this.resetArmoryOverlayCache();
           this.maybeShowBootSaveRecoveryToast();
         }
@@ -6532,8 +6579,9 @@ export class AshtideScene extends Phaser.Scene {
 
   private maybeShowBootSaveRecoveryToast(): void {
     if (
-      this.bootRecoveryToastShown ||
       this.latchedBootSaveStatus === null ||
+      this.latchedBootSaveStatusSeq <= 0 ||
+      this.lastToastedRecoverySeq >= this.latchedBootSaveStatusSeq ||
       this.isMetaPersistenceDisabled() ||
       !this.a11yToastLabel
     ) {
@@ -6543,7 +6591,7 @@ export class AshtideScene extends Phaser.Scene {
     if (notice === null) {
       return;
     }
-    this.bootRecoveryToastShown = true;
+    this.lastToastedRecoverySeq = this.latchedBootSaveStatusSeq;
     this.showA11yToast(notice, BOOT_SAVE_RECOVERY_TOAST_MS);
   }
 
@@ -8848,8 +8896,9 @@ export class AshtideScene extends Phaser.Scene {
       this.cachedMetaFutureVersionConflict = false;
       this.cachedMetaFutureVersionConflictRevision = -1;
       this.latchedBootSaveStatus = null;
-      this.bootRecoveryToastShown = false;
-      this.bootRecoveryStatusAcknowledged = false;
+      this.latchedBootSaveStatusSeq = 0;
+      this.lastAcknowledgedRecoverySeq = 0;
+      this.lastToastedRecoverySeq = 0;
       this.bootRecoveryBadgeVisibleInArmorySession = false;
       this.a11yToastMs = 0;
       this.activeRunLoadoutSignature = '';
@@ -28245,8 +28294,11 @@ export class AshtideScene extends Phaser.Scene {
       !this.isMetaFutureVersionConflict() &&
       !this.isMetaSaveFailed()
     ) {
+      this.lastAcknowledgedRecoverySeq = Math.max(
+        this.lastAcknowledgedRecoverySeq,
+        this.latchedBootSaveStatusSeq,
+      );
       this.latchedBootSaveStatus = null;
-      this.bootRecoveryStatusAcknowledged = true;
     }
     this.bootRecoveryBadgeVisibleInArmorySession = false;
     this.armoryOpen = false;
@@ -28335,8 +28387,11 @@ export class AshtideScene extends Phaser.Scene {
       !this.isMetaFutureVersionConflict() &&
       !this.isMetaSaveFailed()
     ) {
+      this.lastAcknowledgedRecoverySeq = Math.max(
+        this.lastAcknowledgedRecoverySeq,
+        this.latchedBootSaveStatusSeq,
+      );
       this.latchedBootSaveStatus = null;
-      this.bootRecoveryStatusAcknowledged = true;
     }
     this.bootRecoveryBadgeVisibleInArmorySession = false;
     this.armoryOpen = false;
@@ -29067,14 +29122,11 @@ export class AshtideScene extends Phaser.Scene {
     this.setTextIfChanged(this.armoryHeaderAsh, `灰烬 ${snapshot.ash} · ${headerStatus.label}`);
     this.setColorIfChanged(this.armoryHeaderAsh, headerStatus.color);
     this.armoryHeaderAsh.setVisible(true);
-    if (
+    this.bootRecoveryBadgeVisibleInArmorySession =
       this.latchedBootSaveStatus !== null &&
       !futureVersionConflict &&
       !saveFailed &&
-      !this.turretShowcase.isOpen()
-    ) {
-      this.bootRecoveryBadgeVisibleInArmorySession = true;
-    }
+      !this.turretShowcase.isOpen();
 
     const isFromEndScreen =
       this.sim?.phase === 'victory' || this.sim?.phase === 'defeat';

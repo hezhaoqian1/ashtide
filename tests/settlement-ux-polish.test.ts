@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TURRETS } from '../src/data/turrets.ts';
 import {
   META_SAVE_BACKUP_KEY,
+  META_SAVE_FUTURE_BACKUP_KEY,
   META_SAVE_KEY,
   computeMetaChecksum,
   createDefaultMetaSaveData,
@@ -20,7 +21,7 @@ import {
   type RunAshSettlement,
 } from '../src/meta/types.ts';
 import { ARMORY_PREVIEW_BTN } from '../src/game/armoryShowcaseRenderer.ts';
-import { SHOWCASE_LAUNCH_BTN } from '../src/game/turretShowcase.ts';
+import { SHOWCASE_CLOSE_BTN, SHOWCASE_LAUNCH_BTN } from '../src/game/turretShowcase.ts';
 import { COMBAT_A11Y_TOAST_Y } from '../src/game/onboardingTouchRenderer.ts';
 import {
   ARMORY_FUTURE_VERSION_READONLY_NOTICE,
@@ -3063,6 +3064,456 @@ describe('U1b Scene UX Integration (src/game/AshtideScene.ts)', () => {
     expect(backing.getItem(META_SAVE_KEY)).toBe(v99Raw);
     expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(v99Raw);
 
+    s.events.emit('shutdown');
+  });
+
+  it('18. [Wave9-F2] Re-fires recovery Toast and Armory badge on repeat mid-session corruption/backup recovery after prior acknowledgement, and avoids prematurely acknowledging a new recovery while Armory is open', () => {
+    type Wave9SceneAccess = U1bSceneAccess & {
+      bootRecoveryBadgeVisibleInArmorySession: boolean;
+    };
+    const ARMORY_RESUME_CENTER = { x: 30 + 70, y: 788 + 24 };
+
+    // 18a. Boot recovery (seq 1) -> Toast + Armory badge -> acknowledge -> repeat same-type mid-session
+    //      recovery (seq 2) -> Toast + Armory badge again -> acknowledge -> cross-type migrated (seq 3) -> Toast + badge
+    {
+      const backing = createMemoryStorage();
+      const bootData = migrateAndSanitizeMetaSave({
+        ash: 140,
+        totalAshEarned: 140,
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        selectedTurretId: 'ashrain',
+      });
+      backing.setItem(META_SAVE_KEY, '{corrupt_primary_boot');
+      backing.setItem(META_SAVE_BACKUP_KEY, JSON.stringify(createMetaSaveEnvelope(bootData)));
+      mockWin.localStorage = backing;
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as Wave9SceneAccess;
+
+      // Seq 1: initial boot recovery toast + latched Armory badge
+      expect(scene.getMetaStore().getLastRecoveredLoadStatusSeq()).toBe(1);
+      expect(s.a11yToastLabel.visible).toBe(true);
+      expect(s.a11yToastLabel.text).toContain('已从备份自动恢复进度');
+      expect(s.a11yToastMs).toBeGreaterThan(0);
+      expect(s.latchedBootSaveStatus).toBe('recovered_from_backup');
+      expect(s.bootRecoveryStatusAcknowledged).toBe(false);
+
+      // Open Armory -> see badge -> close Armory to acknowledge seq 1
+      s.sim.phase = 'combat';
+      s.openArmory(0);
+      s.renderOverlays();
+      expect(s.armoryHeaderAsh.text).toContain('已从备份恢复');
+      expect(s.armoryHeaderAsh.style.color).toBe('#fbbf24');
+      expect(s.bootRecoveryBadgeVisibleInArmorySession).toBe(true);
+
+      s.closeArmoryResumeRun(false);
+      expect(s.armoryOpen).toBe(false);
+      expect(s.latchedBootSaveStatus).toBeNull();
+      expect(s.bootRecoveryStatusAcknowledged).toBe(true);
+
+      // Dismiss first toast; healthy external sync MUST NOT re-toast or re-latch
+      s.a11yToastMs = 0;
+      s.a11yToastLabel.setVisible(false);
+      const healthyUpdated = migrateAndSanitizeMetaSave({
+        ...bootData,
+        ash: 180,
+        totalAshEarned: 180,
+      });
+      saveMetaSave(backing, healthyUpdated);
+      scene.getMetaStore().syncFromStorage();
+      expect(scene.getMetaStore().getLastRecoveredLoadStatusSeq()).toBe(1);
+      expect(s.a11yToastLabel.visible).toBe(false);
+      expect(s.a11yToastMs).toBe(0);
+      expect(s.latchedBootSaveStatus).toBeNull();
+      expect(s.bootRecoveryStatusAcknowledged).toBe(true);
+
+      // Seq 2: mid-session primary corruption again with identical-data valid .bak (same status 'recovered_from_backup')
+      backing.setItem(META_SAVE_KEY, '{corrupt_primary_mid_session_2');
+      scene.getMetaStore().syncFromStorage();
+      expect(scene.getMetaStore().getLastRecoveredLoadStatus()).toBe('recovered_from_backup');
+      expect(scene.getMetaStore().getLastRecoveredLoadStatusSeq()).toBe(2);
+
+      // MUST re-fire Toast and re-latch Armory badge (no lifelong boolean lockout)
+      expect(s.a11yToastLabel.visible).toBe(true);
+      expect(s.a11yToastLabel.text).toContain('已从备份自动恢复进度');
+      expect(s.a11yToastMs).toBeGreaterThan(0);
+      expect(s.latchedBootSaveStatus).toBe('recovered_from_backup');
+      expect(s.bootRecoveryStatusAcknowledged).toBe(false);
+
+      // Re-open Armory -> header AGAIN shows '已从备份恢复' -> close acknowledges seq 2
+      s.openArmory(0);
+      s.renderOverlays();
+      expect(s.armoryHeaderAsh.text).toContain('已从备份恢复');
+      expect(s.armoryHeaderAsh.style.color).toBe('#fbbf24');
+      expect(s.bootRecoveryBadgeVisibleInArmorySession).toBe(true);
+
+      s.closeArmoryResumeRun(false);
+      expect(s.latchedBootSaveStatus).toBeNull();
+      expect(s.bootRecoveryStatusAcknowledged).toBe(true);
+
+      s.openArmory(0);
+      s.renderOverlays();
+      expect(s.armoryHeaderAsh.text).toContain('存档已载入');
+      expect(s.armoryHeaderAsh.text).not.toContain('已从备份恢复');
+      s.closeArmoryResumeRun(false);
+
+      // Seq 3: cross-type legacy v1 migration mid-session also fires migration Toast & badge
+      s.a11yToastMs = 0;
+      s.a11yToastLabel.setVisible(false);
+      backing.setItem(
+        META_SAVE_KEY,
+        JSON.stringify({ ash: 220, totalAshEarned: 220, selectedTurretId: 'ashrain' }),
+      );
+      backing.removeItem(META_SAVE_BACKUP_KEY);
+      scene.getMetaStore().syncFromStorage();
+      expect(scene.getMetaStore().getLastRecoveredLoadStatus()).toBe('migrated');
+      expect(scene.getMetaStore().getLastRecoveredLoadStatusSeq()).toBe(3);
+      expect(s.a11yToastLabel.visible).toBe(true);
+      expect(s.a11yToastLabel.text).toContain('升级旧版存档');
+      expect(s.latchedBootSaveStatus).toBe('migrated');
+      expect(s.bootRecoveryStatusAcknowledged).toBe(false);
+
+      s.openArmory(0);
+      s.renderOverlays();
+      expect(s.armoryHeaderAsh.text).toContain('存档已升级');
+      s.closeArmoryResumeRun(false);
+      expect(s.latchedBootSaveStatus).toBeNull();
+      expect(s.bootRecoveryStatusAcknowledged).toBe(true);
+
+      s.events.emit('shutdown');
+    }
+
+    // 18b. If recovery #2 triggers right inside handleArmoryClick's pre-close syncFromStorage()
+    //      while Armory was already showing recovery #1, bootRecoveryBadgeVisibleInArmorySession
+    //      MUST reset to false so seq 2 is NOT acknowledged before its badge is rendered!
+    {
+      const backing = createMemoryStorage();
+      const bootData = migrateAndSanitizeMetaSave({
+        ash: 150,
+        totalAshEarned: 150,
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        selectedTurretId: 'ashrain',
+      });
+      backing.setItem(META_SAVE_KEY, '{corrupt_primary_1');
+      backing.setItem(META_SAVE_BACKUP_KEY, JSON.stringify(createMetaSaveEnvelope(bootData)));
+      mockWin.localStorage = backing;
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as Wave9SceneAccess;
+      expect(scene.getMetaStore().getLastRecoveredLoadStatusSeq()).toBe(1);
+
+      s.sim.phase = 'combat';
+      s.openArmory(0);
+      s.renderOverlays();
+      expect(s.armoryHeaderAsh.text).toContain('已从备份恢复');
+      expect(s.bootRecoveryBadgeVisibleInArmorySession).toBe(true);
+
+      // Dismiss seq 1 toast, then corrupt primary again while Armory is still open
+      s.a11yToastMs = 0;
+      s.a11yToastLabel.setVisible(false);
+      backing.setItem(META_SAVE_KEY, '{corrupt_primary_2_while_armory_open');
+
+      // Clicking ARMORY_RESUME_BTN runs syncFromStorage() -> latches seq 2 & resets badge visible flag
+      s.handleArmoryClick(ARMORY_RESUME_CENTER.x, ARMORY_RESUME_CENTER.y, false);
+      expect(s.armoryOpen).toBe(false);
+      expect(scene.getMetaStore().getLastRecoveredLoadStatusSeq()).toBe(2);
+      expect(s.a11yToastLabel.visible).toBe(true);
+      expect(s.latchedBootSaveStatus).toBe('recovered_from_backup');
+      expect(s.bootRecoveryStatusAcknowledged).toBe(false);
+
+      // Re-open Armory -> render seq 2 badge -> close now acknowledges seq 2
+      s.openArmory(0);
+      s.renderOverlays();
+      expect(s.armoryHeaderAsh.text).toContain('已从备份恢复');
+      expect(s.bootRecoveryBadgeVisibleInArmorySession).toBe(true);
+
+      s.handleArmoryClick(ARMORY_RESUME_CENTER.x, ARMORY_RESUME_CENTER.y, false);
+      expect(s.armoryOpen).toBe(false);
+      expect(s.latchedBootSaveStatus).toBeNull();
+      expect(s.bootRecoveryStatusAcknowledged).toBe(true);
+
+      s.events.emit('shutdown');
+    }
+  });
+
+  it('19. [Wave9-F2] Resets bootRecoveryBadgeVisibleInArmorySession when Armory header becomes occluded mid-session (saveFailed / future_version_conflict) and preserves unacknowledged badge until re-rendered visible', () => {
+    type Wave9SceneAccess = U1bSceneAccess & {
+      bootRecoveryBadgeVisibleInArmorySession: boolean;
+      overlayGfx: unknown;
+      renderArmoryOverlay: (g: unknown) => void;
+    };
+    const ARMORY_PREVIEW_CENTER = {
+      x: ARMORY_PREVIEW_BTN.x + ARMORY_PREVIEW_BTN.w * 0.5,
+      y: ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h * 0.5,
+    };
+    const SHOWCASE_CLOSE_CENTER = {
+      x: SHOWCASE_CLOSE_BTN.x + SHOWCASE_CLOSE_BTN.w * 0.5,
+      y: SHOWCASE_CLOSE_BTN.y + SHOWCASE_CLOSE_BTN.h * 0.5,
+    };
+
+    // 19a. Mid-session QuotaExceededError ('保存失败') occlusion inside same Armory session resets flag
+    {
+      const backing = createMemoryStorage();
+      const bootData = migrateAndSanitizeMetaSave({
+        ash: 200,
+        totalAshEarned: 200,
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        selectedTurretId: 'ashrain',
+      });
+      backing.setItem(META_SAVE_KEY, '{corrupt_primary_json');
+      backing.setItem(META_SAVE_BACKUP_KEY, JSON.stringify(createMetaSaveEnvelope(bootData)));
+
+      let blockWrites = false;
+      mockWin.localStorage = {
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockWrites) {
+            throw new DOMException('Quota full', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      };
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as Wave9SceneAccess;
+
+      // Early in this Armory session, recovery badge IS rendered visible
+      s.sim.phase = 'combat';
+      s.openArmory(0);
+      s.renderOverlays();
+      expect(s.armoryHeaderAsh.text).toContain('已从备份恢复');
+      expect(s.bootRecoveryBadgeVisibleInArmorySession).toBe(true);
+
+      // Later in the SAME Armory session, save fails -> header redraws as '保存失败'
+      // bootRecoveryBadgeVisibleInArmorySession MUST reset to false!
+      blockWrites = true;
+      scene.getMetaStore().purchaseBonus('hull_reinforce');
+      expect(scene.getMetaStore().getLastSaveResult().ok).toBe(false);
+      s.renderOverlays();
+      expect(s.armoryHeaderAsh.text).toContain('保存失败');
+      expect(s.armoryHeaderAsh.text).not.toContain('已从备份恢复');
+      expect(s.bootRecoveryBadgeVisibleInArmorySession).toBe(false);
+
+      // Quota heals & syncFromStorage() clears saveFailed BEFORE another renderOverlays()
+      // Closing Armory via [Esc] MUST NOT falsely acknowledge because last rendered frame was occluded!
+      blockWrites = false;
+      scene.getMetaStore().syncFromStorage();
+      expect(scene.getMetaStore().getLastSaveResult().ok).toBe(true);
+      s.keysByCode.get(27)?.emit('down', {}, { repeat: false });
+      expect(s.armoryOpen).toBe(false);
+      expect(s.latchedBootSaveStatus).toBe('recovered_from_backup');
+      expect(s.bootRecoveryStatusAcknowledged).toBe(false);
+
+      // Next Armory open renders unoccluded '已从备份恢复' -> closing now acknowledges cleanly
+      s.openArmory(0);
+      s.renderOverlays();
+      expect(s.armoryHeaderAsh.text).toContain('已从备份恢复');
+      expect(s.bootRecoveryBadgeVisibleInArmorySession).toBe(true);
+
+      s.keysByCode.get(27)?.emit('down', {}, { repeat: false });
+      expect(s.armoryOpen).toBe(false);
+      expect(s.latchedBootSaveStatus).toBeNull();
+      expect(s.bootRecoveryStatusAcknowledged).toBe(true);
+      s.events.emit('shutdown');
+    }
+
+    // 19b. Mid-session v99 future_version_conflict ('高版本只读') occlusion inside same Armory session resets flag
+    {
+      const backing = createMemoryStorage();
+      const bootData = migrateAndSanitizeMetaSave({
+        ash: 160,
+        totalAshEarned: 160,
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        selectedTurretId: 'ashrain',
+      });
+      backing.setItem(META_SAVE_KEY, '{corrupt_primary_json');
+      backing.setItem(META_SAVE_BACKUP_KEY, JSON.stringify(createMetaSaveEnvelope(bootData)));
+      mockWin.localStorage = backing;
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as Wave9SceneAccess;
+
+      s.sim.phase = 'combat';
+      s.openArmory(0);
+      s.renderOverlays();
+      expect(s.armoryHeaderAsh.text).toContain('已从备份恢复');
+      expect(s.bootRecoveryBadgeVisibleInArmorySession).toBe(true);
+
+      // Cross-tab v99 conflict arrives in same Armory session and redraws header as '高版本只读'
+      const v99Raw = makeV99Raw(999);
+      backing.setItem(META_SAVE_KEY, v99Raw);
+      backing.setItem(META_SAVE_BACKUP_KEY, v99Raw);
+      scene.getMetaStore().syncFromStorage();
+      s.renderOverlays();
+      expect(s.armoryHeaderAsh.text).toContain('高版本只读');
+      expect(s.bootRecoveryBadgeVisibleInArmorySession).toBe(false);
+
+      // Conflict clears & syncs before next renderOverlays() -> closing via [H] preserves latch
+      saveMetaSave(backing, bootData);
+      scene.getMetaStore().syncFromStorage();
+      expect(scene.getMetaStore().getLastSaveResult().ok).toBe(true);
+      s.keysByCode.get(72)?.emit('down', {}, { repeat: false });
+      expect(s.armoryOpen).toBe(false);
+      expect(s.latchedBootSaveStatus).toBe('recovered_from_backup');
+      expect(s.bootRecoveryStatusAcknowledged).toBe(false);
+
+      // Re-open, render unoccluded, open Showcase -> close Showcase -> re-render Armory -> close Armory acknowledges
+      s.openArmory(0);
+      s.renderOverlays();
+      expect(s.armoryHeaderAsh.text).toContain('已从备份恢复');
+      expect(s.bootRecoveryBadgeVisibleInArmorySession).toBe(true);
+
+      s.handleArmoryClick(ARMORY_PREVIEW_CENTER.x, ARMORY_PREVIEW_CENTER.y, false);
+      expect(s.turretShowcase.isOpen()).toBe(true);
+      // Direct renderArmoryOverlay while TurretShowcase is open resets visibility flag to false
+      s.renderArmoryOverlay(s.overlayGfx);
+      expect(s.bootRecoveryBadgeVisibleInArmorySession).toBe(false);
+
+      // Closing Showcase invalidates cache -> next renderOverlays() restores visibility flag & closing acknowledges
+      s.handleArmoryClick(SHOWCASE_CLOSE_CENTER.x, SHOWCASE_CLOSE_CENTER.y, false);
+      expect(s.turretShowcase.isOpen()).toBe(false);
+      s.renderOverlays();
+      expect(s.armoryHeaderAsh.text).toContain('已从备份恢复');
+      expect(s.bootRecoveryBadgeVisibleInArmorySession).toBe(true);
+
+      s.closeArmoryResumeRun(false);
+      expect(s.latchedBootSaveStatus).toBeNull();
+      expect(s.bootRecoveryStatusAcknowledged).toBe(true);
+      s.events.emit('shutdown');
+    }
+  });
+
+  it('20a. [Wave9-F2-R2 P1] Prevents duplicate Toast or Armory badge visibility reset on unchanged-disk future.bak readError recovery', () => {
+    type Wave9SceneAccess = U1bSceneAccess & {
+      bootRecoveryBadgeVisibleInArmorySession: boolean;
+    };
+
+    const backing = createMemoryStorage();
+    const bootData = migrateAndSanitizeMetaSave({
+      ash: 145,
+      totalAshEarned: 145,
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      selectedTurretId: 'ashrain',
+    });
+    backing.setItem(META_SAVE_KEY, '{corrupt_primary_future_err');
+    backing.setItem(META_SAVE_BACKUP_KEY, JSON.stringify(createMetaSaveEnvelope(bootData)));
+
+    let blockFutureRead = true;
+    mockWin.localStorage = {
+      getItem: (k) => {
+        if (blockFutureRead && k === META_SAVE_FUTURE_BACKUP_KEY) {
+          throw new DOMException('Blocked future.bak read', 'SecurityError');
+        }
+        return backing.getItem(k);
+      },
+      setItem: (k, v) => backing.setItem(k, v),
+      removeItem: (k) => backing.removeItem(k),
+    };
+
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as Wave9SceneAccess;
+
+    // Toast #1 fired at boot (seq=1)
+    expect(scene.getMetaStore().getLastRecoveredLoadStatus()).toBe('recovered_from_backup');
+    expect(scene.getMetaStore().getLastRecoveredLoadStatusSeq()).toBe(1);
+    expect(scene.getMetaStore().getLastSaveResult().ok).toBe(false);
+    expect(s.a11yToastLabel.visible).toBe(true);
+    expect(s.a11yToastLabel.text).toBe(formatBootSaveRecoveryNotice('recovered_from_backup'));
+    expect(s.a11yToastMs).toBeGreaterThan(0);
+
+    // Dismiss Toast #1, open Armory, and verify unchanged-disk recoverFromReadError() neither
+    // re-toasts nor falsely resets bootRecoveryBadgeVisibleInArmorySession
+    s.a11yToastMs = 0;
+    s.a11yToastLabel.setVisible(false);
+    s.sim.phase = 'combat';
+    s.openArmory(0);
+    s.bootRecoveryBadgeVisibleInArmorySession = true;
+
+    blockFutureRead = false;
+    scene.getMetaStore().syncFromStorage();
+    expect(scene.getMetaStore().getLastRecoveredLoadStatus()).toBe('recovered_from_backup');
+    expect(scene.getMetaStore().getLastRecoveredLoadStatusSeq()).toBe(1);
+    expect(scene.getMetaStore().getLastSaveResult().ok).toBe(true);
+    expect(s.a11yToastLabel.visible).toBe(false);
+    expect(s.a11yToastMs).toBe(0);
+    expect(s.bootRecoveryBadgeVisibleInArmorySession).toBe(true);
+
+    // Rendering the open Armory now shows unoccluded '已从备份恢复' and keeps flag true across steady sync
+    s.renderOverlays();
+    expect(s.armoryHeaderAsh.text).toContain('已从备份恢复');
+    expect(s.bootRecoveryBadgeVisibleInArmorySession).toBe(true);
+    scene.getMetaStore().syncFromStorage();
+    expect(scene.getMetaStore().getLastRecoveredLoadStatusSeq()).toBe(1);
+    expect(s.a11yToastLabel.visible).toBe(false);
+    expect(s.bootRecoveryBadgeVisibleInArmorySession).toBe(true);
+
+    // Closing Armory acknowledges seq=1; a genuine later primary corruption bumps seq=2 & re-toasts
+    s.closeArmoryResumeRun(false);
+    expect(s.latchedBootSaveStatus).toBeNull();
+    expect(s.bootRecoveryStatusAcknowledged).toBe(true);
+
+    backing.setItem(META_SAVE_KEY, '{corrupt_primary_genuine_second');
+    scene.getMetaStore().syncFromStorage();
+    expect(scene.getMetaStore().getLastRecoveredLoadStatusSeq()).toBe(2);
+    expect(s.a11yToastLabel.visible).toBe(true);
+    expect(s.a11yToastLabel.text).toBe(formatBootSaveRecoveryNotice('recovered_from_backup'));
+    s.events.emit('shutdown');
+  });
+
+  it('20b. [Wave9-F2-R2 P2-1] Refreshes pre-create latchedBootSaveStatus when resetForTesting() switches to v1 migrated with same seq=1', () => {
+    type Wave9SceneAccess = U1bSceneAccess & {
+      bootRecoveryBadgeVisibleInArmorySession: boolean;
+    };
+
+    const backing = createMemoryStorage();
+    const bootData = migrateAndSanitizeMetaSave({
+      ash: 130,
+      totalAshEarned: 130,
+      selectedTurretId: 'ashrain',
+    });
+    backing.setItem(META_SAVE_KEY, '{corrupt_primary_pre_create');
+    backing.setItem(META_SAVE_BACKUP_KEY, JSON.stringify(createMetaSaveEnvelope(bootData)));
+    mockWin.localStorage = backing;
+
+    const scene = new AshtideScene();
+    const s = scene as unknown as Wave9SceneAccess;
+    const store = scene.getMetaStore();
+    expect(store.getLastRecoveredLoadStatus()).toBe('recovered_from_backup');
+    expect(store.getLastRecoveredLoadStatusSeq()).toBe(1);
+    expect(s.latchedBootSaveStatus).toBe('recovered_from_backup');
+
+    // Reset store before scene.create() and sync a v1 legacy save (same seq=1, different status 'migrated')
+    store.resetForTesting();
+    expect(store.getLastRecoveredLoadStatus()).toBeNull();
+    expect(store.getLastRecoveredLoadStatusSeq()).toBe(0);
+
+    backing.setItem(META_SAVE_KEY, makeV1Raw(175));
+    backing.removeItem(META_SAVE_BACKUP_KEY);
+    expect(store.syncFromStorage()).toBe(true);
+    expect(store.getLastRecoveredLoadStatus()).toBe('migrated');
+    expect(store.getLastRecoveredLoadStatusSeq()).toBe(1);
+
+    // create() MUST refresh latchedBootSaveStatus -> 'migrated' and surface migration Toast & badge
+    scene.create();
+    expect(s.latchedBootSaveStatus).toBe('migrated');
+    expect(s.a11yToastLabel.visible).toBe(true);
+    expect(s.a11yToastLabel.text).toBe(formatBootSaveRecoveryNotice('migrated'));
+
+    s.sim.phase = 'combat';
+    s.openArmory(0);
+    s.renderOverlays();
+    expect(s.armoryHeaderAsh.text).toContain('存档已升级');
+    expect(s.armoryHeaderAsh.text).not.toContain('已从备份恢复');
+
+    s.closeArmoryResumeRun(false);
+    expect(s.latchedBootSaveStatus).toBeNull();
+    expect(s.bootRecoveryStatusAcknowledged).toBe(true);
     s.events.emit('shutdown');
   });
 });

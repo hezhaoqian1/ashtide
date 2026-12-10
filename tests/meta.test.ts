@@ -17306,6 +17306,556 @@ describe('Wave-7 Meta-Store-Fix: Finding 2 Path B/C, Finding 3 Path A/B & Wave-8
   });
 });
 
+describe('Wave9-F2: MetaProgressionStore.getLastRecoveredLoadStatusSeq() monotonic recovery event counter', () => {
+  it('starts at 0 on fresh/ok boot, 1 on boot recovery/migration/repair, ignores steady-state & isOwnStaleBackup, monotonically increments across repeat same-type and cross-type recoveries, and resets on resetForTesting()', () => {
+    // 1. Fresh & ok boots start at seq 0; steady-state syncFromStorage() and healthy external writes never increment
+    {
+      const freshStore = new MetaProgressionStore(createMemoryStorage());
+      expect(freshStore.getLoadStatus()).toBe('fresh');
+      expect(freshStore.getLastRecoveredLoadStatus()).toBeNull();
+      expect(freshStore.getLastRecoveredLoadStatusSeq()).toBe(0);
+      expect(freshStore.syncFromStorage()).toBe(false);
+      expect(freshStore.getLastRecoveredLoadStatusSeq()).toBe(0);
+
+      const okStorage = createMemoryStorage();
+      saveMetaSave(
+        okStorage,
+        migrateAndSanitizeMetaSave({ ash: 50, totalAshEarned: 50, selectedTurretId: 'ashrain' }),
+      );
+      const okStore = new MetaProgressionStore(okStorage);
+      expect(okStore.getLoadStatus()).toBe('ok');
+      expect(okStore.getLastRecoveredLoadStatus()).toBeNull();
+      expect(okStore.getLastRecoveredLoadStatusSeq()).toBe(0);
+
+      // Healthy external update does not bump recovery seq
+      saveMetaSave(
+        okStorage,
+        migrateAndSanitizeMetaSave({ ash: 80, totalAshEarned: 80, selectedTurretId: 'ashrain' }),
+      );
+      expect(okStore.syncFromStorage()).toBe(true);
+      expect(okStore.getLastRecoveredLoadStatus()).toBeNull();
+      expect(okStore.getLastRecoveredLoadStatusSeq()).toBe(0);
+    }
+
+    // 2. Boot statuses: migrated & repaired_corrupt start at seq 1 and reset to 0 via resetForTesting()
+    {
+      const migratedStorage = createMemoryStorage();
+      migratedStorage.setItem(
+        META_SAVE_KEY,
+        JSON.stringify({ ash: 30, totalAshEarned: 30, selectedTurretId: 'ashrain' }),
+      );
+      const migratedStore = new MetaProgressionStore(migratedStorage);
+      expect(migratedStore.getLastRecoveredLoadStatus()).toBe('migrated');
+      expect(migratedStore.getLastRecoveredLoadStatusSeq()).toBe(1);
+      expect(migratedStore.syncFromStorage()).toBe(false);
+      expect(migratedStore.getLastRecoveredLoadStatusSeq()).toBe(1);
+      migratedStore.resetForTesting();
+      expect(migratedStore.getLastRecoveredLoadStatus()).toBeNull();
+      expect(migratedStore.getLastRecoveredLoadStatusSeq()).toBe(0);
+
+      const corruptStorage = createMemoryStorage();
+      corruptStorage.setItem(
+        META_SAVE_KEY,
+        JSON.stringify({ v: 2, checksum: 'bad', payload: { ash: 42, totalAshEarned: 42 } }),
+      );
+      corruptStorage.setItem(META_SAVE_BACKUP_KEY, '{corrupt-bak');
+      const corruptStore = new MetaProgressionStore(corruptStorage);
+      expect(corruptStore.getLastRecoveredLoadStatus()).toBe('repaired_corrupt');
+      expect(corruptStore.getLastRecoveredLoadStatusSeq()).toBe(1);
+      corruptStore.resetForTesting();
+      expect(corruptStore.getLastRecoveredLoadStatus()).toBeNull();
+      expect(corruptStore.getLastRecoveredLoadStatusSeq()).toBe(0);
+    }
+
+    // 3. Boot recovered_from_backup (seq 1) -> steady-state sync stays 1 -> same-type repeat recovered_from_backup
+    //    with identical backup data bumps seq to 2 & notifies subscribers -> cross-type migrated bumps seq to 3 -> resetForTesting() resets to 0
+    {
+      const storage = createMemoryStorage();
+      const baseData = migrateAndSanitizeMetaSave({
+        ash: 100,
+        totalAshEarned: 100,
+        selectedTurretId: 'ashrain',
+      });
+      storage.setItem(META_SAVE_KEY, '{corrupt-primary-boot');
+      storage.setItem(META_SAVE_BACKUP_KEY, JSON.stringify(createMetaSaveEnvelope(baseData)));
+
+      const store = new MetaProgressionStore(storage);
+      expect(store.getLastRecoveredLoadStatus()).toBe('recovered_from_backup');
+      expect(store.getLastRecoveredLoadStatusSeq()).toBe(1);
+
+      const observedEvents: Array<{
+        revision: number;
+        status: string | null;
+        seq: number;
+        ash: number;
+      }> = [];
+      store.subscribe((state) => {
+        observedEvents.push({
+          revision: store.getRevision(),
+          status: store.getLastRecoveredLoadStatus(),
+          seq: store.getLastRecoveredLoadStatusSeq(),
+          ash: state.ash,
+        });
+      });
+
+      // Steady-state sync: no change, no bump, no notify
+      expect(store.syncFromStorage()).toBe(false);
+      expect(store.getLastRecoveredLoadStatusSeq()).toBe(1);
+      expect(observedEvents).toHaveLength(0);
+
+      // Same-type second recovery ('recovered_from_backup' -> 'recovered_from_backup') with identical backup data
+      storage.setItem(META_SAVE_KEY, '{corrupt-primary-second');
+      const revBeforeSecond = store.getRevision();
+      expect(store.syncFromStorage()).toBe(false);
+      expect(store.getLastRecoveredLoadStatus()).toBe('recovered_from_backup');
+      expect(store.getLastRecoveredLoadStatusSeq()).toBe(2);
+      expect(store.getRevision()).toBe(revBeforeSecond + 1);
+      expect(observedEvents).toEqual([
+        {
+          revision: revBeforeSecond + 1,
+          status: 'recovered_from_backup',
+          seq: 2,
+          ash: 100,
+        },
+      ]);
+
+      // Repeating syncFromStorage() while storage is unchanged MUST NOT re-increment
+      expect(store.syncFromStorage()).toBe(false);
+      expect(store.getLastRecoveredLoadStatusSeq()).toBe(2);
+      expect(observedEvents).toHaveLength(1);
+
+      // Cross-type third recovery ('migrated') -> seq 3
+      storage.setItem(
+        META_SAVE_KEY,
+        JSON.stringify({ ash: 120, totalAshEarned: 120, selectedTurretId: 'ashrain' }),
+      );
+      storage.removeItem(META_SAVE_BACKUP_KEY);
+      expect(store.syncFromStorage()).toBe(true);
+      expect(store.getLastRecoveredLoadStatus()).toBe('migrated');
+      expect(store.getLastRecoveredLoadStatusSeq()).toBe(3);
+      expect(observedEvents).toHaveLength(2);
+      expect(observedEvents[1]).toMatchObject({
+        status: 'migrated',
+        seq: 3,
+        ash: 120,
+      });
+
+      // resetForTesting() zeroes seq
+      store.resetForTesting();
+      expect(store.getLastRecoveredLoadStatus()).toBeNull();
+      expect(store.getLastRecoveredLoadStatusSeq()).toBe(0);
+    }
+
+    // 4. isOwnStaleBackup MUST NOT increment seq (from 0 or after a real recovery seq 1)
+    {
+      const backing = createMemoryStorage();
+      saveMetaSave(
+        backing,
+        migrateAndSanitizeMetaSave({
+          ash: 60,
+          totalAshEarned: 60,
+          onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+        }),
+      );
+      backing.setItem(META_SAVE_KEY, '{corrupt-boot');
+
+      let failBackupWrite = false;
+      const storage: StorageLike = {
+        getItem: (key) => backing.getItem(key),
+        setItem: (key, value) => {
+          if (failBackupWrite && key === META_SAVE_BACKUP_KEY) {
+            throw new DOMException('Quota exceeded on backup', 'QuotaExceededError');
+          }
+          backing.setItem(key, value);
+        },
+        removeItem: (key) => backing.removeItem(key),
+      };
+
+      const store = new MetaProgressionStore(storage);
+      expect(store.getLastRecoveredLoadStatus()).toBe('recovered_from_backup');
+      expect(store.getLastRecoveredLoadStatusSeq()).toBe(1);
+
+      // Primary writes succeed (ash 60 -> 45), .bak write fails -> staleBackupRaw tracks old .bak (ash 60)
+      failBackupWrite = true;
+      expect(store.purchaseBonus('hull_reinforce').ok).toBe(true);
+      expect(store.getState().ash).toBe(45);
+      expect(store.getLastSaveResult().primarySaved).toBe(true);
+      expect(store.getLastSaveResult().backupSaved).toBe(false);
+
+      // Primary corrupted while old .bak remains (isOwnStaleBackup === true) -> seq MUST stay 1!
+      failBackupWrite = false;
+      backing.setItem(META_SAVE_KEY, '{corrupt-own-stale');
+      store.syncFromStorage();
+      expect(store.getState().ash).toBe(45);
+      expect(store.getLastSaveResult().ok).toBe(true);
+      expect(store.getLastRecoveredLoadStatusSeq()).toBe(1);
+    }
+
+    // 5. recoverFromReadError() increments seq on recovered_from_backup and repaired_corrupt (including repeat)
+    {
+      const backing = createMemoryStorage();
+      const baseData = migrateAndSanitizeMetaSave({ ash: 75, totalAshEarned: 75 });
+      saveMetaSave(backing, baseData);
+      backing.setItem(META_SAVE_KEY, '{corrupt-primary-boot-err');
+
+      let blockRead = true;
+      const storage: StorageLike = {
+        getItem: (key) => {
+          if (blockRead) {
+            throw new DOMException('Blocked storage read', 'SecurityError');
+          }
+          return backing.getItem(key);
+        },
+        setItem: (key, value) => backing.setItem(key, value),
+        removeItem: (key) => backing.removeItem(key),
+      };
+
+      const store = new MetaProgressionStore(storage);
+      expect(store.getLastRecoveredLoadStatus()).toBeNull();
+      expect(store.getLastRecoveredLoadStatusSeq()).toBe(0);
+
+      blockRead = false;
+      expect(store.syncFromStorage()).toBe(true);
+      expect(store.getLastRecoveredLoadStatus()).toBe('recovered_from_backup');
+      expect(store.getLastRecoveredLoadStatusSeq()).toBe(1);
+
+      // Re-corrupt both primary and backup under transient future.bak SecurityError on a fresh store
+      const backing2 = createMemoryStorage();
+      saveMetaSave(backing2, baseData);
+      let blockFutureRead = true;
+      const storage2: StorageLike = {
+        getItem: (key) => {
+          if (blockFutureRead && key === META_SAVE_FUTURE_BACKUP_KEY) {
+            throw new DOMException('Blocked future.bak read', 'SecurityError');
+          }
+          return backing2.getItem(key);
+        },
+        setItem: (key, value) => backing2.setItem(key, value),
+        removeItem: (key) => backing2.removeItem(key),
+      };
+      const store2 = new MetaProgressionStore(storage2);
+      expect(store2.getLastRecoveredLoadStatusSeq()).toBe(0);
+      backing2.setItem(META_SAVE_KEY, '{corrupt-primary');
+      backing2.setItem(META_SAVE_BACKUP_KEY, '{corrupt-backup');
+      blockFutureRead = false;
+      store2.syncFromStorage();
+      expect(store2.getLastRecoveredLoadStatus()).toBe('repaired_corrupt');
+      expect(store2.getLastRecoveredLoadStatusSeq()).toBe(1);
+    }
+  });
+
+  it('avoids double-incrementing seq when recoverFromReadError() clears a boot future.bak SecurityError on unchanged recovered_from_backup / migrated / repaired_corrupt disk pairs, and increments to 2 on subsequent corruption', () => {
+    const validV2Raw = JSON.stringify(
+      createMetaSaveEnvelope(
+        migrateAndSanitizeMetaSave({
+          ash: 110,
+          totalAshEarned: 110,
+          selectedTurretId: 'ashrain',
+        }),
+      ),
+    );
+    const legacyV1Payload = {
+      schemaVersion: 1,
+      ash: 95,
+      totalAshEarned: 95,
+      selectedTurretId: 'ashrain',
+      unlockedTurretIds: ['ashrain'],
+      unlockedCardIds: [...STARTER_CARD_IDS],
+      bonusLevels: { hull_reinforce: 0, barrel_calibration: 0, cooling_manifold: 0, ash_salvage: 0 },
+      stats: { runsCompleted: 1, victories: 0, bestTide: 4, totalKills: 40 },
+    };
+    const legacyV1Raw = JSON.stringify({
+      v: 1,
+      checksum: computeMetaChecksum(legacyV1Payload),
+      payload: legacyV1Payload,
+    });
+    const corruptPrimaryRaw = JSON.stringify({
+      v: 2,
+      checksum: 'bad-checksum',
+      payload: { ash: 65, totalAshEarned: 65 },
+    });
+
+    const cases: ReadonlyArray<{
+      readonly expectedStatus: 'recovered_from_backup' | 'migrated' | 'repaired_corrupt';
+      readonly primary: string;
+      readonly backup: string | null;
+    }> = [
+      {
+        expectedStatus: 'recovered_from_backup',
+        primary: '{corrupt-primary-boot-future-err',
+        backup: validV2Raw,
+      },
+      {
+        expectedStatus: 'migrated',
+        primary: legacyV1Raw,
+        backup: null,
+      },
+      {
+        expectedStatus: 'repaired_corrupt',
+        primary: corruptPrimaryRaw,
+        backup: '{corrupt-backup-boot-future-err',
+      },
+    ];
+
+    for (const c of cases) {
+      const backing = createMemoryStorage({
+        [META_SAVE_KEY]: c.primary,
+        ...(c.backup !== null ? { [META_SAVE_BACKUP_KEY]: c.backup } : {}),
+      });
+      let blockFutureRead = true;
+      const storage: StorageLike = {
+        getItem: (key) => {
+          if (blockFutureRead && key === META_SAVE_FUTURE_BACKUP_KEY) {
+            throw new DOMException('Blocked future.bak read', 'SecurityError');
+          }
+          return backing.getItem(key);
+        },
+        setItem: (key, value) => backing.setItem(key, value),
+        removeItem: (key) => backing.removeItem(key),
+      };
+
+      const store = new MetaProgressionStore(storage);
+      expect(store.getLastRecoveredLoadStatus()).toBe(c.expectedStatus);
+      expect(store.getLastRecoveredLoadStatusSeq()).toBe(1);
+      expect(store.getLastSaveResult().ok).toBe(false);
+
+      // Clear future.bak SecurityError without changing primary/backup on disk -> seq MUST stay 1
+      blockFutureRead = false;
+      expect(store.syncFromStorage()).toBe(false);
+      expect(store.getLastRecoveredLoadStatus()).toBe(c.expectedStatus);
+      expect(store.getLastRecoveredLoadStatusSeq()).toBe(1);
+      expect(store.getLastSaveResult().ok).toBe(true);
+      expect(store.getLoadStatus()).toBe('ok');
+
+      // Subsequent genuine external corruption on primary MUST increment seq 1 -> 2
+      backing.setItem(META_SAVE_KEY, `{corrupt-post-heal-${c.expectedStatus}`);
+      expect(store.syncFromStorage()).toBe(false);
+      expect(store.getLastRecoveredLoadStatus()).toBe('recovered_from_backup');
+      expect(store.getLastRecoveredLoadStatusSeq()).toBe(2);
+
+      // Steady-state sync after heal MUST stay 2
+      expect(store.syncFromStorage()).toBe(false);
+      expect(store.getLastRecoveredLoadStatusSeq()).toBe(2);
+    }
+  });
+
+  it('increments seq 0 -> 1 -> 2 on the same store instance across recoverFromReadError() followed by a runtime recovery', () => {
+    // A. recovered_from_backup via recoverFromReadError() (0 -> 1), then runtime corruption (1 -> 2)
+    {
+      const backing = createMemoryStorage();
+      const baseData = migrateAndSanitizeMetaSave({
+        ash: 85,
+        totalAshEarned: 85,
+        selectedTurretId: 'ashrain',
+      });
+      saveMetaSave(backing, baseData);
+      backing.setItem(META_SAVE_KEY, '{corrupt-primary-during-boot-block');
+
+      let blockAllReads = true;
+      const storage: StorageLike = {
+        getItem: (key) => {
+          if (blockAllReads) {
+            throw new DOMException('Blocked storage read', 'SecurityError');
+          }
+          return backing.getItem(key);
+        },
+        setItem: (key, value) => backing.setItem(key, value),
+        removeItem: (key) => backing.removeItem(key),
+      };
+
+      const store = new MetaProgressionStore(storage);
+      expect(store.getLastRecoveredLoadStatus()).toBeNull();
+      expect(store.getLastRecoveredLoadStatusSeq()).toBe(0);
+
+      const observedSeqs: number[] = [];
+      store.subscribe(() => {
+        observedSeqs.push(store.getLastRecoveredLoadStatusSeq());
+      });
+
+      blockAllReads = false;
+      expect(store.syncFromStorage()).toBe(true);
+      expect(store.getLastRecoveredLoadStatus()).toBe('recovered_from_backup');
+      expect(store.getLastRecoveredLoadStatusSeq()).toBe(1);
+      expect(store.getLastSaveResult().ok).toBe(true);
+
+      // Trigger second recovery on the SAME store instance
+      backing.setItem(META_SAVE_KEY, '{corrupt-primary-runtime-second');
+      expect(store.syncFromStorage()).toBe(false);
+      expect(store.getLastRecoveredLoadStatus()).toBe('recovered_from_backup');
+      expect(store.getLastRecoveredLoadStatusSeq()).toBe(2);
+      expect(observedSeqs).toEqual([1, 2]);
+
+      expect(store.syncFromStorage()).toBe(false);
+      expect(store.getLastRecoveredLoadStatusSeq()).toBe(2);
+    }
+
+    // B. repaired_corrupt via recoverFromReadError() (0 -> 1), then runtime recovery (1 -> 2)
+    {
+      const backing = createMemoryStorage();
+      saveMetaSave(
+        backing,
+        migrateAndSanitizeMetaSave({ ash: 70, totalAshEarned: 70, selectedTurretId: 'ashrain' }),
+      );
+      let blockFutureRead = true;
+      const storage: StorageLike = {
+        getItem: (key) => {
+          if (blockFutureRead && key === META_SAVE_FUTURE_BACKUP_KEY) {
+            throw new DOMException('Blocked future.bak read', 'SecurityError');
+          }
+          return backing.getItem(key);
+        },
+        setItem: (key, value) => backing.setItem(key, value),
+        removeItem: (key) => backing.removeItem(key),
+      };
+
+      const store = new MetaProgressionStore(storage);
+      expect(store.getLastRecoveredLoadStatus()).toBeNull();
+      expect(store.getLastRecoveredLoadStatusSeq()).toBe(0);
+
+      backing.setItem(META_SAVE_KEY, '{corrupt-primary-1');
+      backing.setItem(META_SAVE_BACKUP_KEY, '{corrupt-backup-1');
+      blockFutureRead = false;
+      store.syncFromStorage();
+      expect(store.getLastRecoveredLoadStatus()).toBe('repaired_corrupt');
+      expect(store.getLastRecoveredLoadStatusSeq()).toBe(1);
+      expect(store.getLastSaveResult().ok).toBe(true);
+
+      backing.setItem(META_SAVE_KEY, '{corrupt-primary-2');
+      store.syncFromStorage();
+      expect(store.getLastRecoveredLoadStatus()).toBe('recovered_from_backup');
+      expect(store.getLastRecoveredLoadStatusSeq()).toBe(2);
+    }
+  });
+
+  it('preserves steady-state seq without spurious increments or notifications in { readOnly: true } across sync, in-memory mutations, resetForTesting(), and unchanged-disk partial boot readError recovery', () => {
+    const validV2Raw = JSON.stringify(
+      createMetaSaveEnvelope(
+        migrateAndSanitizeMetaSave({
+          ash: 120,
+          totalAshEarned: 120,
+          selectedTurretId: 'ashrain',
+        }),
+      ),
+    );
+    const legacyV1Raw = JSON.stringify({
+      ash: 90,
+      totalAshEarned: 90,
+      selectedTurretId: 'ashrain',
+    });
+    const corruptRaw = JSON.stringify({
+      v: 2,
+      checksum: 'bad-checksum',
+      payload: { ash: 55, totalAshEarned: 55 },
+    });
+
+    // 1. Steady-state sync, in-memory mutations, and post-resetForTesting() sync in readOnly mode
+    {
+      const backing = createMemoryStorage({
+        [META_SAVE_KEY]: '{corrupt-primary-readonly',
+        [META_SAVE_BACKUP_KEY]: validV2Raw,
+      });
+      const roStore = new MetaProgressionStore(backing, { readOnly: true });
+      expect(roStore.isReadOnly()).toBe(true);
+      expect(roStore.getLastRecoveredLoadStatus()).toBe('recovered_from_backup');
+      expect(roStore.getLastRecoveredLoadStatusSeq()).toBe(1);
+
+      let notifyCount = 0;
+      roStore.subscribe(() => {
+        notifyCount += 1;
+      });
+      const rev0 = roStore.getRevision();
+
+      // Steady-state sync: zero bump, zero notify
+      expect(roStore.syncFromStorage()).toBe(false);
+      expect(roStore.getLastRecoveredLoadStatusSeq()).toBe(1);
+      expect(roStore.getRevision()).toBe(rev0);
+      expect(notifyCount).toBe(0);
+
+      // In-memory mutations in readOnly mode MUST NOT increment recovery seq
+      roStore.settleRun({ outcome: 'defeat', finalTide: 3, kills: 25 });
+      expect(roStore.purchaseBonus('hull_reinforce').ok).toBe(true);
+      roStore.markOnboardingProgress({ aimed: true });
+      expect(roStore.getLastRecoveredLoadStatus()).toBe('recovered_from_backup');
+      expect(roStore.getLastRecoveredLoadStatusSeq()).toBe(1);
+
+      const notifyAfterMutations = notifyCount;
+      const revAfterMutations = roStore.getRevision();
+      expect(roStore.syncFromStorage()).toBe(false);
+      expect(roStore.getLastRecoveredLoadStatusSeq()).toBe(1);
+      expect(roStore.getRevision()).toBe(revAfterMutations);
+      expect(notifyCount).toBe(notifyAfterMutations);
+
+      // resetForTesting() zeroes seq; subsequent syncFromStorage() on unchanged disk stays 0 with zero extra notify
+      roStore.resetForTesting();
+      expect(roStore.getLastRecoveredLoadStatus()).toBeNull();
+      expect(roStore.getLastRecoveredLoadStatusSeq()).toBe(0);
+
+      const notifyAfterReset = notifyCount;
+      const revAfterReset = roStore.getRevision();
+      expect(roStore.syncFromStorage()).toBe(false);
+      expect(roStore.getLastRecoveredLoadStatus()).toBeNull();
+      expect(roStore.getLastRecoveredLoadStatusSeq()).toBe(0);
+      expect(roStore.getRevision()).toBe(revAfterReset);
+      expect(notifyCount).toBe(notifyAfterReset);
+    }
+
+    // 2. Partial boot readError recovery in readOnly mode on unchanged raw pair -> zero seq bump & zero notify
+    const partialBootCases: ReadonlyArray<{
+      readonly expectedStatus: 'recovered_from_backup' | 'migrated' | 'repaired_corrupt';
+      readonly blockedKey: string;
+      readonly initialEntries: Record<string, string>;
+    }> = [
+      {
+        expectedStatus: 'recovered_from_backup',
+        blockedKey: META_SAVE_KEY,
+        initialEntries: { [META_SAVE_BACKUP_KEY]: validV2Raw },
+      },
+      {
+        expectedStatus: 'migrated',
+        blockedKey: META_SAVE_BACKUP_KEY,
+        initialEntries: { [META_SAVE_KEY]: legacyV1Raw },
+      },
+      {
+        expectedStatus: 'repaired_corrupt',
+        blockedKey: META_SAVE_BACKUP_KEY,
+        initialEntries: { [META_SAVE_KEY]: corruptRaw },
+      },
+    ];
+
+    for (const c of partialBootCases) {
+      const backing = createMemoryStorage(c.initialEntries);
+      let blockSlot = true;
+      const storage: StorageLike = {
+        getItem: (key) => {
+          if (blockSlot && key === c.blockedKey) {
+            throw new DOMException('Blocked slot read', 'SecurityError');
+          }
+          return backing.getItem(key);
+        },
+        setItem: (key, value) => backing.setItem(key, value),
+        removeItem: (key) => backing.removeItem(key),
+      };
+
+      const roStore = new MetaProgressionStore(storage, { readOnly: true });
+      expect(roStore.getLastRecoveredLoadStatus()).toBe(c.expectedStatus);
+      expect(roStore.getLastRecoveredLoadStatusSeq()).toBe(1);
+
+      let notifyCount = 0;
+      roStore.subscribe(() => {
+        notifyCount += 1;
+      });
+      const revBefore = roStore.getRevision();
+
+      blockSlot = false;
+      expect(roStore.syncFromStorage()).toBe(false);
+      expect(roStore.getLastRecoveredLoadStatus()).toBe(c.expectedStatus);
+      expect(roStore.getLastRecoveredLoadStatusSeq()).toBe(1);
+      expect(roStore.getRevision()).toBe(revBefore);
+      expect(notifyCount).toBe(0);
+    }
+  });
+});
+
 // Compile-time check that every MetaBonusId exists in META_BONUS_BY_ID
 const _bonusCoverageCheck: readonly MetaBonusId[] = [
   'hull_reinforce',
