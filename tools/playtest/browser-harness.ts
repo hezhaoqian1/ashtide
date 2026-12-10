@@ -4,6 +4,8 @@ import {
   ALL_UPGRADE_CARDS,
   BATCH3A_CARD_BY_ID,
   BATCH3A_EXPANSION_CARDS,
+  BATCH3B_CARD_BY_ID,
+  BATCH3B_EXPANSION_CARDS,
   EXPANSION_CARD_BY_ID,
 } from '../../src/data/cardsExpansion.ts';
 import { FIELD_TUNINGS } from '../../src/data/tunings.ts';
@@ -64,9 +66,30 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
   const cryo = BATCH3A_CARD_BY_ID['chassis-cryo-inversion-core']?.ruleHook.effects.find(
     (e) => e.kind === 'cryo_inversion_redline',
   );
+  const weldDrone = BATCH3A_CARD_BY_ID['survival-weld-drone-bay']?.ruleHook.effects.find(
+    (e) => e.kind === 'weld_drone_bay',
+  );
+  const slagBleed = BATCH3B_CARD_BY_ID['chassis-slag-bleed-cooler']?.ruleHook.effects.find(
+    (e) => e.kind === 'slag_bleed_heat_band',
+  );
+  const chokeBore = BATCH3B_CARD_BY_ID['chassis-choke-bore-sabot']?.ruleHook.effects.find(
+    (e) => e.kind === 'choke_bore_sabot',
+  );
+  const bulkhead = BATCH3B_CARD_BY_ID['survival-emergency-bulkhead']?.ruleHook.effects.find(
+    (e) => e.kind === 'emergency_bulkhead_last_stand',
+  );
+  const casingBypass = EXPANSION_CARD_BY_ID['ballistics-casing-bypass']?.ruleHook.effects.find(
+    (e) => e.kind === 'casing_bypass_core',
+  );
   const scorchWakeAffix = ASHLING_ELITE_AFFIX_BY_ID['scorch-wake'];
   const surgeAffix = ASHLING_ELITE_AFFIX_BY_ID.surge;
-  const fullCardCatalog = [...ALL_UPGRADE_CARDS, ...BATCH3A_EXPANSION_CARDS];
+  const fullCardCatalog = Array.from(
+    new Map(
+      [...ALL_UPGRADE_CARDS, ...BATCH3A_EXPANSION_CARDS, ...BATCH3B_EXPANSION_CARDS].map(
+        (card) => [card.id, card] as const,
+      ),
+    ).values(),
+  );
   return {
     adrenalineFireRatePer10PctMissing:
       adr?.kind === 'missing_hp_overdrive' ? adr.fireRatePer10PctMissing : 0.13,
@@ -101,7 +124,7 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
     killVentPassiveCoolMult:
       killVent?.kind === 'kill_heat_vent' ? killVent.passiveCoolMultiplier : 0.66,
     coolingFinsCoolRateBonus:
-      coolingFins?.kind === 'cooling_capacity' ? coolingFins.coolRateBonusRatio : 0.017,
+      coolingFins?.kind === 'cooling_capacity' ? coolingFins.coolRateBonusRatio : 0.007,
     trifurcateDamageMult:
       trifurcate?.kind === 'split_projectile' ? trifurcate.damageMultiplier : 0.42,
     slagMineMortarFuseAddSec:
@@ -109,24 +132,50 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
     vacuumSlipstreamHeatMult:
       vacuumSlip?.kind === 'vacuum_slipstream_lane' ? vacuumSlip.heatPerShotMultiplier : 1.12,
     coldBoreColdThreshold:
-      coldBore?.kind === 'cold_bore_burst' ? coldBore.coldThreshold : 25,
+      coldBore?.kind === 'cold_bore_burst' ? coldBore.coldThreshold : 28,
     coldBoreHotThreshold:
-      coldBore?.kind === 'cold_bore_burst' ? coldBore.hotThreshold : 50,
+      coldBore?.kind === 'cold_bore_burst' ? coldBore.hotThreshold : 48,
     coldBorePassiveCoolMult:
-      coldBore?.kind === 'cold_bore_burst' ? coldBore.passiveCoolMultiplier : 0.9,
+      coldBore?.kind === 'cold_bore_burst' ? coldBore.passiveCoolMultiplier : 0.92,
     aegisShieldCost:
       aegis?.kind === 'aegis_shield_discharge' ? aegis.shieldCostPerTrigger : 4,
+    aegisMinMaxBarrier:
+      aegis?.kind === 'aegis_shield_discharge' ? aegis.minMaxBarrier : 36,
     cryoLowRedlineMinRatio:
       cryo?.kind === 'cryo_inversion_redline' ? cryo.lowRedlineMinRatio : 0.1,
     cryoLowRedlineMaxRatio:
-      cryo?.kind === 'cryo_inversion_redline' ? cryo.lowRedlineMaxRatio : 0.3,
+      cryo?.kind === 'cryo_inversion_redline' ? cryo.lowRedlineMaxRatio : 0.35,
+    cryoColdFireRateMult:
+      cryo?.kind === 'cryo_inversion_redline' ? cryo.coldFireRateMultiplier : 1.1,
     cryoHotPenaltyStartRatio:
-      cryo?.kind === 'cryo_inversion_redline' ? cryo.hotFireRatePenaltyStartRatio : 0.35,
+      cryo?.kind === 'cryo_inversion_redline' ? cryo.hotFireRatePenaltyStartRatio : 0.45,
     cryoHotPenaltyPer10Pct:
-      cryo?.kind === 'cryo_inversion_redline' ? cryo.hotFireRatePenaltyPer10Pct : 0.09,
-    cryoHotFireRateFloor: 0.46,
+      cryo?.kind === 'cryo_inversion_redline' ? cryo.hotFireRatePenaltyPer10Pct : 0.06,
+    cryoHotFireRateFloor: 0.55,
     cryoPassiveCoolMult:
       cryo?.kind === 'cryo_inversion_redline' ? cryo.passiveCoolMultiplier : 0.9,
+    weldDroneBarrierCap:
+      weldDrone?.kind === 'weld_drone_bay' ? weldDrone.barrierCap : 24,
+    slagBleedCeaseFireDelaySec:
+      slagBleed?.kind === 'slag_bleed_heat_band' ? slagBleed.ceaseFireDelaySec : 0.15,
+    slagBleedBandDepthRoadUnits:
+      slagBleed?.kind === 'slag_bleed_heat_band' ? slagBleed.bandDepthRoadUnits : 280,
+    chokeBoreFireRateMult:
+      chokeBore?.kind === 'choke_bore_sabot' ? chokeBore.fireRateMultiplier : 0.86,
+    chokeBoreHeatPerShotMult:
+      chokeBore?.kind === 'choke_bore_sabot' ? chokeBore.heatPerShotMultiplier : 1.28,
+    chokeBoreOptimalRangeMinRoadUnits:
+      chokeBore?.kind === 'choke_bore_sabot' ? chokeBore.optimalRangeMinRoadUnits : 460,
+    emergencyBulkheadPostTriggerCoolMult:
+      bulkhead?.kind === 'emergency_bulkhead_last_stand'
+        ? bulkhead.postTriggerCoolMultiplier
+        : 0.65,
+    emergencyBulkheadFireRateBoostMult:
+      bulkhead?.kind === 'emergency_bulkhead_last_stand'
+        ? bulkhead.fireRateBoostMultiplier
+        : 1.25,
+    casingBypassShieldRatio:
+      casingBypass?.kind === 'casing_bypass_core' ? casingBypass.shieldBypassRatio : 0.48,
     scorchWakeSpeedMult:
       typeof scorchWakeAffix.speedMultiplier === 'number' ? scorchWakeAffix.speedMultiplier : 1.12,
     scorchWakeBreachHeat:
@@ -865,12 +914,19 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       return;
     }
 
+    const idleTicksSinceShot =
+      botController.lastShotTick >= 0 && t.tick >= botController.lastShotTick
+        ? t.tick - botController.lastShotTick
+        : typeof t.tick === 'number' && Number.isFinite(t.tick) && t.tick >= 0
+          ? t.tick
+          : 0;
     const aimDecision = botPolicy.decideAim(
       cfg.policy,
       cfg.turretId,
       Array.isArray(t.ashers) ? t.ashers : [],
       appliedCardIds,
       Boolean(t.turret && t.turret.inRedlineZone && !t.turret.overheated),
+      idleTicksSinceShot,
     );
 
     const throttleDecision = botPolicy.decideThrottleAction(
@@ -879,6 +935,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       {
         tick: t.tick,
         tide: t.tide,
+        ticksPerFrame: SAFE_TICKS_PER_FRAME,
         hitstopMs: typeof t.hitstopMs === 'number' ? t.hitstopMs : 0,
         hp: typeof t.hp === 'number' ? t.hp : null,
         maxHp: typeof t.maxHp === 'number' ? t.maxHp : null,

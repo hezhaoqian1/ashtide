@@ -35,6 +35,7 @@ export interface PlaytestRunOptions {
   readonly viewportWidth: number;
   readonly viewportHeight: number;
   readonly dpr: number;
+  readonly mobile: boolean;
   readonly screenshotDir?: string;
   readonly port: number;
   readonly chromePath?: string;
@@ -276,6 +277,7 @@ export interface PlaytestEnvironmentInfo {
     readonly width: number;
     readonly height: number;
     readonly dpr: number;
+    readonly mobile?: boolean;
     readonly backingWidth: number | null;
     readonly backingHeight: number | null;
     readonly textResolution: number | null;
@@ -298,7 +300,7 @@ export interface PlaytestConsoleError {
 export interface PlaytestGameplayMetrics {
   readonly outcome: PlaytestOutcome;
   readonly turretId: TurretId;
-  readonly simTurretId: string;
+  readonly simTurretId: string | null;
   readonly stressTargetCount?: number | null;
   readonly policy: BotPolicyName;
   readonly requestedSeed: number;

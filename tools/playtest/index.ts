@@ -71,14 +71,17 @@ export {
   DEFAULT_NORMAL_WARMUP_FRAMES,
   DEFAULT_STRESS_MAX_FRAMES,
   DEFAULT_STRESS_WARMUP_FRAMES,
+  buildDeviceEmulationCommands,
   buildPlaytestUrl,
   computeCombatEffectiveFps,
   computeHitstopFrozenFrameRatio,
   getProjectRoot,
   normalizeRunOptions,
   readGitMetadata,
+  resolveLiveSimTurretId,
   runDeterminismVerification,
   runPlaytest,
+  type DeviceEmulationCommand,
   type GitProvenanceMetadata,
 } from './runner.ts';
 export {

@@ -369,6 +369,7 @@ import {
   WORLD_WIDTH,
   clampThrottleTier,
   computeCombinedCardFireRateMultExpansion,
+  computeEffectiveMissingTenPctForAdrenaline,
   computeExpansionPassiveCoolMult,
   computeExpansionThrottleFireRateMult,
   computeHeatFlareVentCoolAmount,
@@ -26492,7 +26493,7 @@ export class AshtideScene extends Phaser.Scene {
           this.bulwarkToneScratch,
           flashVisible,
           worldFlashIntensity,
-          this.visualTimeMs,
+          this.isReducedMotionActive() ? 0 : this.visualTimeMs,
         );
         if (emitterCount > 0) {
           const ashlingHudClip = this.resolveAshlingHudClip();
@@ -32132,7 +32133,11 @@ export class AshtideScene extends Phaser.Scene {
       return;
     }
 
-    const stride = Math.sin(this.visualTimeMs * 0.011 + asher.id * 1.7) * 1.8;
+    const stride =
+      this.isReducedMotionActive() ||
+      (!isWarden && (asher.vy === 0 || (asher.stunTicksLeft ?? 0) > 0))
+        ? 0
+        : Math.sin(this.visualTimeMs * 0.011 + asher.id * 1.7) * 1.8;
     const cx = renderX + stride * 0.38;
     const cy = renderY;
 
@@ -34763,7 +34768,7 @@ export class AshtideScene extends Phaser.Scene {
         this.volatileToneScratch,
         flashVisible,
         asherFlashIntensity,
-        this.visualTimeMs,
+        this.isReducedMotionActive() ? 0 : this.visualTimeMs,
       );
       const coreBaseR = Math.max(3.6, r * 0.36) * vTone.pulseScale;
       g.fillStyle(0x1b1412, 0.94);
@@ -39334,10 +39339,14 @@ export class AshtideScene extends Phaser.Scene {
         expansionHeatMult *= shackleHeatMult;
       }
     }
+    const effectiveMissingTenPct = computeEffectiveMissingTenPctForAdrenaline(
+      this.sim,
+      missingTenPct,
+    );
     const effectiveHeatPerShot = clamp(
       baseHeatPerShot *
         tierSpec.heatPerShotMult *
-        (1 + missingTenPct * missingHeatBonus) *
+        (1 + effectiveMissingTenPct * missingHeatBonus) *
         expansionHeatMult,
       0,
       1_000_000,

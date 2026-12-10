@@ -219,6 +219,37 @@ function hasValidViewportBacking(
   );
 }
 
+function readOwnField(obj: unknown, key: string): unknown {
+  return isPlainObject(obj) && Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+}
+
+export function readOwnExactNonBlankString(obj: unknown, key: string): string | null {
+  if (!isPlainObject(obj) || !Object.prototype.hasOwnProperty.call(obj, key)) {
+    return null;
+  }
+  const val = obj[key];
+  return typeof val === 'string' && val.trim().length > 0 && val === val.trim() ? val : null;
+}
+
+function readOwnViewportMobile(
+  viewport: PlaytestRunReport['environment']['viewport'] | null | undefined,
+): { readonly valid: boolean; readonly value: boolean; readonly raw: unknown } {
+  if (!isPlainObject(viewport)) {
+    return { valid: false, value: false, raw: undefined };
+  }
+  if (!Object.prototype.hasOwnProperty.call(viewport, 'mobile')) {
+    return { valid: true, value: false, raw: undefined };
+  }
+  const raw = viewport['mobile'];
+  if (raw === undefined) {
+    return { valid: true, value: false, raw: undefined };
+  }
+  if (typeof raw === 'boolean') {
+    return { valid: true, value: raw, raw };
+  }
+  return { valid: false, value: false, raw };
+}
+
 /**
  * Normalizes Chrome launch flags for cross-run comparability checks:
  * - Preserves all rendering, VSync, window, and pacing flags verbatim (via JSON array serialization to avoid whitespace ambiguity)
@@ -1006,7 +1037,36 @@ export function validateCoreSingleRunProvenance(
     );
   }
 
+  const ownTurretId = readOwnExactNonBlankString(g, 'turretId');
+  if (ownTurretId === null) {
+    issues.push(
+      `${label}: gameplay.turretId=${formatSafeValue(readOwnField(g, 'turretId'))} (must be non-empty trimmed string)`,
+    );
+  }
   if (validMode) {
+    const expectedSimTurret = r.mode === 'stress' ? 'autocannon' : ownTurretId;
+    const actualSimTurret = readOwnExactNonBlankString(g, 'simTurretId');
+    if (
+      expectedSimTurret === null ||
+      actualSimTurret === null ||
+      actualSimTurret !== expectedSimTurret
+    ) {
+      issues.push(
+        `${label}: gameplay.simTurretId=${formatSafeValue(readOwnField(g, 'simTurretId'))} (must equal ${formatSafeValue(expectedSimTurret)} for mode=${r.mode})`,
+      );
+    }
+    if (r.mode === 'normal') {
+      const ownSelectedTurret = readOwnExactNonBlankString(g, 'selectedTurretConfirmed');
+      if (
+        ownTurretId === null ||
+        ownSelectedTurret === null ||
+        ownSelectedTurret !== ownTurretId
+      ) {
+        issues.push(
+          `${label}: gameplay.selectedTurretConfirmed=${formatSafeValue(readOwnField(g, 'selectedTurretConfirmed'))} (must equal turretId=${formatSafeValue(ownTurretId ?? readOwnField(g, 'turretId'))})`,
+        );
+      }
+    }
     if (r.mode === 'stress' && g.stressTargetCount !== 200) {
       issues.push(
         `${label}: gameplay.stressTargetCount=${formatSafeValue(g.stressTargetCount)} (must equal 200 for mode=stress)`,
@@ -1099,6 +1159,14 @@ export function validateCoreSingleRunProvenance(
     issues.push(
       `${label}: environment.viewport backing/textResolution must be finite positive numbers (${formatSafeValue(vp?.['backingWidth'])}x${formatSafeValue(vp?.['backingHeight'])}@t${formatSafeValue(vp?.['textResolution'])})`,
     );
+  }
+  if (isPlainObject(env.viewport)) {
+    const mobileMeta = readOwnViewportMobile(env.viewport);
+    if (!mobileMeta.valid) {
+      issues.push(
+        `${label}: environment.viewport.mobile=${formatSafeValue(mobileMeta.raw)} (must be boolean when present)`,
+      );
+    }
   }
 
   // [R52-4c] Core perf stats & perfByTide validation
@@ -1580,7 +1648,6 @@ function validateRunProvenanceInternal(
     return [invalidReportMsg];
   }
   const issues: string[] = [];
-  const validMode = r.mode === 'normal' || r.mode === 'stress';
   issues.push(
     ...validateCoreSingleRunProvenance(r, label, {
       allowDirty: false,
@@ -1619,20 +1686,6 @@ function validateRunProvenanceInternal(
     issues.push(
       `${label}: gameplay.metaLoadStatus=${formatSafeValue(r.gameplay.metaLoadStatus)} (must be ok)`,
     );
-  }
-
-  if (r.mode === 'normal' && r.gameplay.selectedTurretConfirmed !== r.gameplay.turretId) {
-    issues.push(
-      `${label}: gameplay.selectedTurretConfirmed=${formatSafeValue(r.gameplay.selectedTurretConfirmed)} (must equal turretId=${formatSafeValue(r.gameplay.turretId)})`,
-    );
-  }
-  if (validMode) {
-    const expectedSimTurret = r.mode === 'stress' ? 'autocannon' : r.gameplay.turretId;
-    if (r.gameplay.simTurretId !== expectedSimTurret) {
-      issues.push(
-        `${label}: gameplay.simTurretId=${formatSafeValue(r.gameplay.simTurretId)} (must equal ${formatSafeValue(expectedSimTurret)} for mode=${r.mode})`,
-      );
-    }
   }
 
   const envStartTide = r.environment.startTide ?? null;
@@ -1965,7 +2018,11 @@ export function evaluateComparableMultiRunSpread(
     if (!isPlainObject(vp)) {
       return '<invalid>';
     }
-    return `${formatSafeValue(vp['width'])}x${formatSafeValue(vp['height'])}@${formatSafeValue(vp['dpr'])}x(${formatSafeValue(vp['backingWidth'])}x${formatSafeValue(vp['backingHeight'])}@t${formatSafeValue(vp['textResolution'])})`;
+    const mobileMeta = readOwnViewportMobile(vp);
+    const mobileLabel = mobileMeta.valid
+      ? String(mobileMeta.value)
+      : formatSafeValue(mobileMeta.raw);
+    return `${formatSafeValue(vp['width'])}x${formatSafeValue(vp['height'])}@${formatSafeValue(vp['dpr'])}x[mobile=${mobileLabel}](${formatSafeValue(vp['backingWidth'])}x${formatSafeValue(vp['backingHeight'])}@t${formatSafeValue(vp['textResolution'])})`;
   };
 
   let baseIdx = -1;
@@ -1992,8 +2049,16 @@ export function evaluateComparableMultiRunSpread(
       checkField('noHitstop', base.noHitstop, cur.noHitstop);
       checkField('ticksPerFrame', base.ticksPerFrame, cur.ticksPerFrame);
       checkField('gameplay.outcome', base.gameplay.outcome, cur.gameplay.outcome);
-      checkField('gameplay.turretId', base.gameplay.turretId, cur.gameplay.turretId);
-      checkField('gameplay.simTurretId', base.gameplay.simTurretId ?? null, cur.gameplay.simTurretId ?? null);
+      checkField(
+        'gameplay.turretId',
+        readOwnExactNonBlankString(base.gameplay, 'turretId'),
+        readOwnExactNonBlankString(cur.gameplay, 'turretId'),
+      );
+      checkField(
+        'gameplay.simTurretId',
+        readOwnExactNonBlankString(base.gameplay, 'simTurretId'),
+        readOwnExactNonBlankString(cur.gameplay, 'simTurretId'),
+      );
       checkField(
         'gameplay.stressTargetCount',
         base.gameplay.stressTargetCount ?? null,
@@ -3156,8 +3221,12 @@ export function evaluatePolicyPairGate(
       `tacticalReport.victoryHp=(${formatSafeValue(t.finalHp)}/${formatSafeValue(t.maxHp)})`,
     );
   }
-  if (d.turretId !== t.turretId) {
-    provenanceIssues.push(`turret=(${formatSafeValue(d.turretId)}, ${formatSafeValue(t.turretId)})`);
+  const dumbTurretId = readOwnExactNonBlankString(d, 'turretId');
+  const tactTurretId = readOwnExactNonBlankString(t, 'turretId');
+  if (dumbTurretId === null || tactTurretId === null || dumbTurretId !== tactTurretId) {
+    provenanceIssues.push(
+      `turret=(${formatSafeValue(readOwnField(d, 'turretId'))}, ${formatSafeValue(readOwnField(t, 'turretId'))})`,
+    );
   }
   if (d.seed !== t.seed || d.requestedSeed !== t.requestedSeed) {
     provenanceIssues.push(
@@ -3182,9 +3251,11 @@ export function evaluatePolicyPairGate(
       `startTide=(${formatSafeValue(dumbReportedStart)}/${formatSafeValue(dumbRequestedStart)}, ${formatSafeValue(tactReportedStart)}/${formatSafeValue(tactRequestedStart)})`,
     );
   }
-  if ((d.simTurretId ?? null) !== (t.simTurretId ?? null)) {
+  const dumbSimTurretId = readOwnExactNonBlankString(d, 'simTurretId');
+  const tactSimTurretId = readOwnExactNonBlankString(t, 'simTurretId');
+  if (dumbSimTurretId === null || tactSimTurretId === null || dumbSimTurretId !== tactSimTurretId) {
     provenanceIssues.push(
-      `simTurretId=(${formatSafeValue(d.simTurretId ?? null)}, ${formatSafeValue(t.simTurretId ?? null)})`,
+      `simTurretId=(${formatSafeValue(readOwnField(d, 'simTurretId') ?? null)}, ${formatSafeValue(readOwnField(t, 'simTurretId') ?? null)})`,
     );
   }
   if (dumbReport.ticksPerFrame !== tacticalReport.ticksPerFrame) {
@@ -3243,12 +3314,17 @@ export function evaluatePolicyPairGate(
       `warmupFrames=(${formatSafeValue(d.warmupFrames)}, ${formatSafeValue(t.warmupFrames)})`,
     );
   }
+  const dumbViewportMobile = readOwnViewportMobile(dumbReport.environment.viewport);
+  const tactViewportMobile = readOwnViewportMobile(tacticalReport.environment.viewport);
   if (
     hasValidViewportBacking(dumbReport.environment.viewport) &&
     hasValidViewportBacking(tacticalReport.environment.viewport) &&
+    dumbViewportMobile.valid &&
+    tactViewportMobile.valid &&
     (dumbReport.environment.viewport.width !== tacticalReport.environment.viewport.width ||
       dumbReport.environment.viewport.height !== tacticalReport.environment.viewport.height ||
       dumbReport.environment.viewport.dpr !== tacticalReport.environment.viewport.dpr ||
+      dumbViewportMobile.value !== tactViewportMobile.value ||
       dumbReport.environment.viewport.backingWidth !== tacticalReport.environment.viewport.backingWidth ||
       dumbReport.environment.viewport.backingHeight !== tacticalReport.environment.viewport.backingHeight ||
       dumbReport.environment.viewport.textResolution !== tacticalReport.environment.viewport.textResolution)
@@ -3256,7 +3332,7 @@ export function evaluatePolicyPairGate(
     const dv = dumbReport.environment.viewport;
     const tv = tacticalReport.environment.viewport;
     provenanceIssues.push(
-      `viewport=(${formatSafeValue(dv?.width)}x${formatSafeValue(dv?.height)}@${formatSafeValue(dv?.dpr)}x[${formatSafeValue(dv?.backingWidth)}x${formatSafeValue(dv?.backingHeight)}@t${formatSafeValue(dv?.textResolution)}], ${formatSafeValue(tv?.width)}x${formatSafeValue(tv?.height)}@${formatSafeValue(tv?.dpr)}x[${formatSafeValue(tv?.backingWidth)}x${formatSafeValue(tv?.backingHeight)}@t${formatSafeValue(tv?.textResolution)}])`,
+      `viewport=(${formatSafeValue(dv?.width)}x${formatSafeValue(dv?.height)}@${formatSafeValue(dv?.dpr)}x[mobile=${String(dumbViewportMobile.value)},${formatSafeValue(dv?.backingWidth)}x${formatSafeValue(dv?.backingHeight)}@t${formatSafeValue(dv?.textResolution)}], ${formatSafeValue(tv?.width)}x${formatSafeValue(tv?.height)}@${formatSafeValue(tv?.dpr)}x[mobile=${String(tactViewportMobile.value)},${formatSafeValue(tv?.backingWidth)}x${formatSafeValue(tv?.backingHeight)}@t${formatSafeValue(tv?.textResolution)}])`,
     );
   }
   if (dumbReport.environment.pace !== tacticalReport.environment.pace) {
@@ -3455,6 +3531,7 @@ export interface PlaytestDocHonestyOptions {
   readonly exactCardTotal?: number;
   readonly docDir?: string;
   readonly expectedMainCommit?: string;
+  readonly enforceMethodologyConsistency?: boolean;
 }
 
 const PNG_MAGIC_AND_IHDR_HEADER = [
@@ -4034,6 +4111,26 @@ export function validatePlaytestDocHonesty(
   const sentenceDelimPattern = /(?:[。；;！？!?\n|]|(?<!(?:^|\n)\s*\d+)\.(?=\s|$))/g;
   const historicalRefPattern =
     /(?:历史|旧版|早期|更早|此前|上[一]?版|\bhistorical\b|\bprevious\b|\bprior\b|\blegacy\b|\bold\s+(?:build|version)\b)/i;
+  const crossVersionComparePattern =
+    /(?:(?<!比)较(?!小|大|低|高|稳|好|差|少|多|长|短|快|慢|轻|重|为)|相比|对比|比起|对照|相较|(?<!可|占|配|噪|宽|高|长|价|百分)比(?!例|率|值|如|分|性|特|较(?:小|大|低|高|稳|好|差|少|多|长|短|快|慢|轻|重|为))|相对(?!较?[小大低高稳好差少多长短快慢轻重])|优于|高于|低于|领先|超越|与\s*(?:(?=[0-9]*[a-f])(?=[a-f]*[0-9])[0-9a-f]{7,40}\b|上[一]?版|旧版|历史|基线)|\bvs\.?\b|\bversus\b|\bagainst\b|\brelative\s+to\b|\bcompared\s+(?:to|with)\b|\b(?:over|from)\s+(?:(?=[0-9]*[a-f])(?=[a-f]*[0-9])[0-9a-f]{7,40}\b|baseline\b|previous\b|legacy\b|old\b))/i;
+  const commitHashRefPattern =
+    /(?<![A-Za-z0-9_.])(?=[0-9]*[a-f])(?=[a-f]*[0-9])[0-9a-f]{7,40}(?![A-Za-z0-9_])/i;
+  const crossVersionScopePattern =
+    /(?:跨版本|两版|上一版|上版|旧版|历史版|基线|相对(?!较?[小大低高稳好差少多长短快慢轻重])|(?<!比)较(?!小|大|低|高|稳|好|差|少|多|长|短|快|慢|轻|重|为)|相比|对比|比起|对照|相较|(?<!可|占|配|噪|宽|高|长|价|百分)比(?!例|率|值|如|分|性|特|较(?:小|大|低|高|稳|好|差|少|多|长|短|快|慢|轻|重|为))|与\s*(?:(?=[0-9]*[a-f])(?=[a-f]*[0-9])[0-9a-f]{7,40}\b|上[一]?版|旧版|历史|基线)|\bvs\.?\b|\bversus\b|\bagainst\b|\brelative\s+to\b|\bprior\b|\bprevious\b|\blegacy\b|\bbaseline\b|\bcompared\s+(?:to|with)\b|\b(?:over|from)\s+(?:(?=[0-9]*[a-f])(?=[a-f]*[0-9])[0-9a-f]{7,40}\b|baseline\b|previous\b|legacy\b|old\b)|\bbetween\s+(?:builds|versions|commits)\b)/i;
+  const sameMethodologyClaimPattern =
+    /(?:(?<!(?:非|并非|不是|不属(?:于)?|不算|不构成|不|未|无|脱离)\s*(?:(?:严格|完全|同机)\s*(?:的\s*)?)?)(?<!相)(?:(?:严格|完全)\s*(?:的\s*)?)?(?:同样(?:的)?|同一|相同(?:的)?|同)口径|\b(?<!\b(?:not|non|no|different)(?:\s+(?:the|a|an|strictly|truly|fully|exact|exactly)){0,2}[-\s]+)(?<!\/\s*)(?:same|identical|comparable)(?:\s*\/\s*(?:same|identical|comparable))?(?:[-\s]+harness)?[-\s]+methodology\b)/i;
+  const qaHarnessDiffPattern =
+    /(?:(?<!(?:无|没有|未|不存在|零|并无|并非)\s*)(?<!\b(?:no|without|zero)\s+)(?:qaHarnessTreeHash|\bharness\b)\s*(?:(?:hash|版本)\s*)?(?:(?:存在|有)\s*差异|发生\s*(?:变更|变化)|未对齐|(?:并)?(?:不同|不一致|不相同)|变更|有变|变化|相异|差异|!=|≠|!==|differs?\b|mismatch(?:es|ed)?\b|diverges?\b|(?:does|did)(?:\s+not|n't)\s+match\b|(?:(?:is|are|was|were|has|have|had)\s+)?(?:different|divergent|diverged|changed|mismatched|not\s+(?:the\s+same|equal|identical))\b)|(?<!(?:无|没有|未|不存在|零|并无|并非)\s*)(?<!\b(?:no|without|zero)\s+)(?:不同|不一致|不相同|未对齐|变更|变化|相异|\bmismatched|\bdifferent|\bchanged|\bdivergent)\s*(?:的\s*)?(?:qaHarnessTreeHash|\bharness\b))/i;
+  let enforceMethodologyConsistency = true;
+  if (validOptions?.enforceMethodologyConsistency !== undefined) {
+    if (typeof validOptions.enforceMethodologyConsistency !== 'boolean') {
+      errors.push(
+        `Invalid enforceMethodologyConsistency option (${formatSafeValue(validOptions.enforceMethodologyConsistency)}): expected boolean`,
+      );
+    } else {
+      enforceMethodologyConsistency = validOptions.enforceMethodologyConsistency;
+    }
+  }
   let maxCitedSpreadPct: number | null = null;
   let spreadCitationCount = 0;
 
@@ -4044,8 +4141,62 @@ export function validatePlaytestDocHonesty(
     readonly pct: number;
   }
 
+  interface SentenceSegment {
+    readonly start: number;
+    readonly end: number;
+    readonly text: string;
+    readonly endDelim: string;
+  }
+
   for (let p = 0; p < scopeUnits.length; p += 1) {
     const plainPara = stripInlineMarkdownFormatting(scopeUnits[p]!).replace(/\r\n/g, '\n');
+    const hasPipe = plainPara.includes('|');
+    const segments: SentenceSegment[] = [];
+    let segStart = 0;
+    for (const dm of plainPara.matchAll(sentenceDelimPattern)) {
+      const delimIdx = dm.index ?? 0;
+      segments.push({
+        start: segStart,
+        end: delimIdx,
+        text: plainPara.slice(segStart, delimIdx),
+        endDelim: dm[0],
+      });
+      segStart = delimIdx + dm[0].length;
+    }
+    if (segStart <= plainPara.length) {
+      segments.push({
+        start: segStart,
+        end: plainPara.length,
+        text: plainPara.slice(segStart),
+        endDelim: '',
+      });
+    }
+
+    if (enforceMethodologyConsistency && qaHarnessDiffPattern.test(plainPara)) {
+      const hasSameRowTableContradiction =
+        hasPipe &&
+        plainPara
+          .split('\n')
+          .some(
+            (line) =>
+              /^\s*\|/.test(line) &&
+              sameMethodologyClaimPattern.test(line) &&
+              qaHarnessDiffPattern.test(line),
+          );
+      const hasContradictorySameMethodology =
+        hasSameRowTableContradiction ||
+        segments.some(
+          (seg) =>
+            sameMethodologyClaimPattern.test(seg.text) &&
+            (qaHarnessDiffPattern.test(seg.text) || crossVersionScopePattern.test(seg.text)),
+        );
+      if (hasContradictorySameMethodology) {
+        errors.push(
+          'Contradictory methodology claim: paragraph asserts 同口径 (same methodology) while acknowledging differing qaHarnessTreeHash',
+        );
+      }
+    }
+
     const paraCitations: ParsedSpreadCitation[] = [];
     for (const match of plainPara.matchAll(spreadPattern)) {
       const rawVal = Number(match[1]);
@@ -4103,35 +4254,8 @@ export function validatePlaytestDocHonesty(
       }
     }
 
-    const hasPipe = plainPara.includes('|');
     const hasMultipleCitations = paraCitations.length > 1;
     const hasMixedLowAndHigh = paraCitations.some((c) => c.pct <= 15);
-    interface SentenceSegment {
-      readonly start: number;
-      readonly end: number;
-      readonly text: string;
-      readonly endDelim: string;
-    }
-    const segments: SentenceSegment[] = [];
-    let segStart = 0;
-    for (const dm of plainPara.matchAll(sentenceDelimPattern)) {
-      const delimIdx = dm.index ?? 0;
-      segments.push({
-        start: segStart,
-        end: delimIdx,
-        text: plainPara.slice(segStart, delimIdx),
-        endDelim: dm[0],
-      });
-      segStart = delimIdx + dm[0].length;
-    }
-    if (segStart <= plainPara.length) {
-      segments.push({
-        start: segStart,
-        end: plainPara.length,
-        text: plainPara.slice(segStart),
-        endDelim: '',
-      });
-    }
 
     for (let idx = 0; idx < paraCitations.length; idx += 1) {
       const c = paraCitations[idx]!;
@@ -4225,7 +4349,11 @@ export function validatePlaytestDocHonesty(
           const hasOwnLowCitation = paraCitations.some(
             (other) => other.pct <= 15 && seg.end > other.start && seg.start < other.end,
           );
-          if (containsCurCitation || !hasOwnLowCitation) {
+          const hasCrossVersionCompare =
+            crossVersionComparePattern.test(seg.text) ||
+            historicalRefPattern.test(seg.text) ||
+            commitHashRefPattern.test(seg.text);
+          if (containsCurCitation || !hasOwnLowCitation || hasCrossVersionCompare) {
             includedTexts.push(seg.text);
           }
         }

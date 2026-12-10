@@ -6008,6 +6008,23 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       const uncapped275Net = baseFr * 2.75 * expectedHeatPerShot - s.sim.turret.spec.coolRate;
       expect(netHeat).toBeCloseTo(expectedNet, 2);
       expect(netHeat).toBeLessThan(uncapped275Net - 10);
+
+      // 3. [Q10F · 5536fd84 #1 P1] #59 + #03 HUD computeEffectiveNetHeatPerSec uses effective vitality (hp + barrier) for BOTH fire-rate AND heatPerShot
+      const scene59 = mountScene('?cards=expansion&turret=ashrain');
+      const s59 = asInternals(scene59);
+      s59.sim.tide = 5;
+      s59.sim.phase = 'combat';
+      s59.sim.tideState.totalToSpawn = 999;
+      s59.sim.tideState.pendingSpawns = keepAliveSpawn();
+      expect(applyUpgradeCard(s59.sim, 'survival-weld-drone-bay', ALL_IMPLEMENTED_UPGRADE_CARDS)).toBe(true);
+      expect(applyUpgradeCard(s59.sim, 'survival-redline-adrenaline', ALL_IMPLEMENTED_UPGRADE_CARDS)).toBe(true);
+      s59.sim.hp = s59.sim.maxHp - 24;
+      s59.sim.cardMods.ventBarrierHp = 24;
+      s59.sim.turret.throttleTier = 1;
+      const baseNet59 =
+        s59.sim.turret.spec.fireRate * s59.sim.turret.spec.heatPerShot - s59.sim.turret.spec.coolRate;
+      expect(s59.computeEffectiveNetHeatPerSec()).toBeCloseTo(baseNet59, 2);
+      scene59.events.emit('shutdown');
       scene.events.emit('shutdown');
     });
   });

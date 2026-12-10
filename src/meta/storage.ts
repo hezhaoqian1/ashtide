@@ -1064,8 +1064,7 @@ function shouldMirrorFutureToBackup(
   if (
     rawBackup !== null &&
     rawFutureArchive !== null &&
-    (rawFutureArchive === rawBackup ||
-      isEqualPrecedenceFutureBackupSubsumedByArchive(rawBackup, rawFutureArchive))
+    isFutureBackupAlreadyArchivedOrSuperseded(rawBackup, rawFutureArchive)
   ) {
     return true;
   }
@@ -1713,12 +1712,14 @@ export function canRetryMirrorOverFutureBackup(
 
 /**
  * Pure precedence check verifying whether a future-schema `.bak` payload (`rawBackup`)
- * is already safely archived verbatim in `META_SAVE_FUTURE_BACKUP_KEY` (`rawFutureArchive`)
- * or strictly superseded by a higher-precedence future archive.
+ * is already safely archived verbatim in `META_SAVE_FUTURE_BACKUP_KEY` (`rawFutureArchive`),
+ * strictly superseded by a higher-precedence future archive, or strictly subsumed by an
+ * equal-precedence checksummed future-schema envelope archive.
  *
- * Returns `false` when `rawFutureArchive === null`, when either side is not a recognized
- * future save, or when `rawFutureArchive` has equal-or-lower precedence (so equal-precedence
- * divergent saves remain protected against silent data loss).
+ * Preserves zero-parse fast paths (`rawFutureArchive === null` -> `false`,
+ * `rawFutureArchive === rawBackup` -> `true`) and fails closed (`false`) when either side
+ * is not a recognized future save, when `rawFutureArchive` has lower precedence, or when
+ * equal-precedence saves are mutually divergent or un-enveloped.
  */
 export function isFutureBackupAlreadyArchivedOrSuperseded(
   rawBackup: string,
@@ -1735,7 +1736,16 @@ export function isFutureBackupAlreadyArchivedOrSuperseded(
   if (!backupFuture.isFuture || !archivedFuture.isFuture) {
     return false;
   }
-  return compareFuturePrecedence(backupFuture, archivedFuture) < 0;
+  const precedence = compareFuturePrecedence(backupFuture, archivedFuture);
+  if (precedence < 0) {
+    return true;
+  }
+  return (
+    precedence === 0 &&
+    backupFuture.enveloped &&
+    archivedFuture.enveloped &&
+    isEqualPrecedenceFutureBackupSubsumedByArchive(rawBackup, rawFutureArchive)
+  );
 }
 
 export interface FutureArchiveAttemptResult {
