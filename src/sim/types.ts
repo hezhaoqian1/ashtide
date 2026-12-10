@@ -411,6 +411,12 @@ export interface Projectile {
    * clears cleanly once state.tick > fissionExemptUntilTick.
    */
   fissionExemptUntilTick?: number;
+  /**
+   * Per-ID inclusive expiry ticks aligned 1:1 with `fissionExemptIds` on returning_blade
+   * projectiles so an older outbound/early-hover fission child is pruned on hover->return
+   * even when a later final-hover kill appends a fresh child (4e913f8c #1).
+   */
+  fissionExemptUntilTicks?: number[];
   /** Transient intra-tick flag stamped immediately when stepProjectilesAndDamageBody retires a projectile before end-of-loop compaction. */
   consumed?: boolean;
 }

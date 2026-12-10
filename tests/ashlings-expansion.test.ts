@@ -66429,4 +66429,300 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
       }
     });
   });
+
+  describe('84. Commit 35AD-Audit9SimClosure — Close 4e913f8c Sim/Audio Defects #1/#2/#3', () => {
+    const getFissionSpec84 = (kind: 'ember-spitter' | 'ash-mite'): AsherSpec =>
+      getDefaultTideConfig(11).groups.find(
+        (g) => g.spec.id === kind && g.spec.eliteAffix === 'fission',
+      )!.spec;
+
+    it('84.1 [4e913f8c #1 · P1] tidereel multi-kill tracks per-ID fissionExemptUntilTicks so expired outbound child1 is hit on return while fresh hoverTicksLeft===1 child2 keeps dt=1..5 protection, with hashSimState round-trip parity', () => {
+      const td = turretDefToCreateSimOptions(TURRET_BY_ID.tidereel);
+      const e10Spec = getFissionSpec84('ember-spitter');
+      const e12Spec = getFissionSpec84('ash-mite');
+      const sim = createSimState(84101, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 500,
+        turretSpec: {
+          ...td.turretSpec,
+          damage: 250,
+          fireRate: 0.4,
+          critChance: 0,
+          spreadRad: 0,
+          pierce: 4,
+          heatPerShot: 0,
+          coolRate: 60,
+        },
+        tideProvider: makeSoloTide([], 11),
+      });
+      sim.phase = 'combat';
+      sim.tide = 11;
+      sim.tideState.pendingSpawns = [];
+      sim.ashers = [];
+      sim.tideState.totalToSpawn = 3;
+      sim.tideState.spawnedCount = 0;
+
+      // Far-corner anchor keeps tide alive during outbound->hover->return
+      const anchor = spawnAsherFromSpec(
+        sim,
+        { ...makeDataAsherSpec('ash-dragger', 11), speed: 0, maxHp: 50_000 },
+        ROAD_RIGHT - 18,
+        [],
+        120,
+      );
+      anchor.vy = 0;
+
+      // Parent 1 killed on outbound at (270, 560)
+      const p1 = spawnAsherFromSpec(sim, { ...e10Spec, speed: 0 }, TURRET_X, [], 560);
+      p1.vy = 0;
+      p1.shield = 0;
+      p1.hp = 10;
+
+      // Fire single tidereel blade straight up through p1 to hover at (270, 340)
+      let fired = false;
+      let child1: Asher | undefined;
+      let p1KillTick = -1;
+      for (let t = 1; t <= 120; t += 1) {
+        const evs = stepSim(sim, { aimX: TURRET_X, aimY: 340, holdFire: !fired });
+        if (evs.some((e) => e.type === 'fire')) fired = true;
+        if (p1KillTick < 0 && evs.some((e) => e.type === 'kill' && e.targetId === p1.id)) {
+          p1KillTick = sim.tick;
+          child1 = sim.ashers.find((a) => a.kind === 'cinder-dart' && a.hp > 0);
+        }
+        const b = sim.projectiles.find((p) => p.delivery === 'returning_blade');
+        if (b && b.bladePhase === 'hover' && b.hoverTicksLeft === 1) {
+          break;
+        }
+      }
+      expect(p1KillTick, 'p1 must be killed during outbound').toBeGreaterThan(0);
+      expect(child1, 'p1 must spawn child1').toBeDefined();
+      const blade = sim.projectiles.find((p) => p.delivery === 'returning_blade')!;
+      expect(blade.bladePhase).toBe('hover');
+      expect(blade.hoverTicksLeft).toBe(1);
+
+      // Place Parent 2 inside hover radius so blade kills p2 on final hover tick (hoverTicksLeft === 1)
+      const p2 = spawnAsherFromSpec(sim, { ...e12Spec, speed: 0 }, blade.x, [], blade.y);
+      p2.vy = 0;
+      p2.shield = 0;
+      p2.hp = 5;
+
+      // Move old child1 onto the blade's return path right below blade (so returning blade crosses it after hover->return)
+      child1!.x = blade.x;
+      child1!.y = blade.y + 85;
+      child1!.speed = 0;
+      child1!.vy = 0;
+
+      const evsFinalHover = stepSim(sim, { aimX: TURRET_X, aimY: 340, holdFire: false });
+      expect(evsFinalHover.some((e) => e.type === 'kill' && e.targetId === p2.id)).toBe(true);
+      expect(blade.bladePhase).toBe('return');
+      const child2 = sim.ashers.find((a) => a.kind === 'cinder-dart' && a.id !== child1!.id && a.hp > 0);
+      expect(child2, 'p2 must spawn fresh child2').toBeDefined();
+
+      // Expired child1 MUST have been pruned on hover->return while fresh child2 remains protected!
+      expect(blade.fissionExemptIds, 'only fresh child2 must remain in fissionExemptIds').toEqual([child2!.id]);
+
+      // Verify hashSimState sensitivity & JSON round-trip with populated fissionExemptUntilTicks
+      const hBefore = hashSimState(sim);
+      const cloned = JSON.parse(JSON.stringify(sim)) as SimState;
+      expect(hashSimState(cloned)).toBe(hBefore);
+      const tampered = JSON.parse(JSON.stringify(sim)) as SimState;
+      const tb = tampered.projectiles.find((p) => p.delivery === 'returning_blade')!;
+      expect(tb.fissionExemptUntilTicks, 'blade must retain per-ID fissionExemptUntilTicks').toHaveLength(1);
+      tb.fissionExemptUntilTicks![0] = tb.fissionExemptUntilTicks![0]! + 1;
+      expect(hashSimState(tampered), 'hashSimState must cover fissionExemptUntilTicks').not.toBe(hBefore);
+
+      // Step return sweep: old child1 MUST be hit/killed on return while fresh child2 stays unhit during dt=1..5!
+      let child1Hit = false;
+      let child2HitEarly = false;
+      for (let dt = 1; dt <= 18; dt += 1) {
+        // Keep child1 aligned to blade return X so return arc passes directly through child1
+        if (child1!.hp > 0 && blade.y < child1!.y) {
+          child1!.x = blade.x;
+        }
+        const evs = stepSim(sim, { aimX: TURRET_X, aimY: 340, holdFire: false });
+        if (evs.some((e) => (e.type === 'hit' || e.type === 'kill') && e.targetId === child1!.id)) {
+          child1Hit = true;
+        }
+        if (dt <= 5 && evs.some((e) => (e.type === 'hit' || e.type === 'kill') && e.targetId === child2!.id)) {
+          child2HitEarly = true;
+        }
+      }
+      expect(child1Hit, 'expired outbound child1 MUST be hit on return sweep').toBe(true);
+      expect(child2HitEarly, 'fresh hoverTicksLeft===1 child2 must NOT be hit during dt=1..5').toBe(false);
+    });
+
+    it('84.2 [4e913f8c #2 · P1] PROJ_EXPANSION_CALLBACKS.applyDamage forwards killingProjectile so #46 shred-resonance lone-fission kills register fissionExemptIds and avoid dt=1..2 free-kills', () => {
+      const e10Spec = getFissionSpec84('ember-spitter');
+      const draggerSpec = makeDataAsherSpec('ash-dragger', getTideHpScale(11));
+      const fullPool84 = [...ALL_UPGRADE_CARDS, ...BATCH3B_EXPANSION_CARDS];
+
+      // #46 ballistics-shred-resonance arc triggered by ashlance piercing shot kills nearby lone-fission E10
+      const lance = turretDefToCreateSimOptions(TURRET_BY_ID.ashlance);
+      const sim46 = createSimState(84201, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 500,
+        baseArmorShred: 0.3,
+        upgradeCards: fullPool84,
+        turretSpec: {
+          ...lance.turretSpec,
+          damage: 30,
+          fireRate: 0.4,
+          critChance: 0,
+          spreadRad: 0,
+          pierce: 4,
+          projectileSpeed: 900,
+          heatPerShot: 0,
+          coolRate: 60,
+        },
+        tideProvider: makeSoloTide([], 11),
+      });
+      sim46.tide = 11;
+      expect(applyUpgradeCard(sim46, 'ballistics-shred-resonance', fullPool84)).toBe(true);
+      sim46.phase = 'combat';
+      sim46.tideState.pendingSpawns = [];
+      sim46.ashers = [];
+      sim46.tideState.totalToSpawn = 3;
+      sim46.tideState.spawnedCount = 0;
+
+      // Front shielded target A at (270, 520) triggers #46 arc onto nearby E10 B ahead at (270, 445)
+      // on the exact tick frontA is struck (while projectile is still at y~520, 75px away from rearB!)
+      const frontA = spawnAsherFromSpec(
+        sim46,
+        { ...draggerSpec, speed: 0, maxHp: 5000, maxShield: 500, shieldDamageReduction: 0.2 },
+        TURRET_X,
+        [],
+        520,
+      );
+      frontA.vy = 0;
+      const rearB = spawnAsherFromSpec(sim46, { ...e10Spec, speed: 0 }, TURRET_X, [], 445);
+      rearB.vy = 0;
+      rearB.shield = 0;
+      rearB.hp = 1; // Dies immediately from #46 shred-resonance arc!
+
+      let fired46 = false;
+      let bKilledByArc = false;
+      let childBId = -1;
+      let childBHitBySameShot = false;
+      for (let t = 1; t <= 40; t += 1) {
+        const evs = stepSim(sim46, { aimX: TURRET_X, aimY: 200, holdFire: !fired46 });
+        if (evs.some((e) => e.type === 'fire')) fired46 = true;
+        if (!bKilledByArc && evs.some((e) => e.type === 'kill' && e.targetId === rearB.id)) {
+          expect(
+            evs.some((e) => e.type === 'hit' && e.targetId === frontA.id),
+            'rearB must die on exact same tick frontA is struck (proving #46 arc killed rearB before projectile arrived)',
+          ).toBe(true);
+          bKilledByArc = true;
+          const child = sim46.ashers.find((a) => a.kind === 'cinder-dart' && a.hp > 0);
+          expect(child, '#46 arc kill on E10 must spawn cinder-dart').toBeDefined();
+          childBId = child!.id;
+          // Move child right onto the projectile trajectory to verify fissionExemptIds blocks same-shot free-kill
+          const liveProj = sim46.projectiles[0];
+          expect(liveProj, 'piercing ashlance shot must still be in flight').toBeDefined();
+          expect(
+            liveProj!.fissionExemptIds?.includes(childBId),
+            '#46 arc lone-fission kill MUST register child.id in active projectile fissionExemptIds',
+          ).toBe(true);
+          child!.x = liveProj!.x;
+          child!.y = liveProj!.y - 20;
+          child!.speed = 0;
+          child!.vy = 0;
+        } else if (childBId > 0) {
+          if (evs.some((e) => (e.type === 'hit' || e.type === 'kill') && e.targetId === childBId)) {
+            childBHitBySameShot = true;
+          }
+        }
+      }
+      expect(bKilledByArc, 'rearB must be killed by #46 shred-resonance arc').toBe(true);
+      expect(childBHitBySameShot, 'same piercing ashlance shot must NOT free-kill #46 arc fission child').toBe(false);
+    });
+
+    it('84.3 [4e913f8c #3 · P2] AshtideScene still fires playFlareSkitterPounce() once when a Boss summons #10 into red zone and transitions phase or dies later on the SAME tick (wiping summonerBossId)', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe & {
+        soundEngine: SceneProbe['soundEngine'] & {
+          playFlareSkitterPounce: () => boolean;
+        };
+        capturePreStepAsherSnapshots: () => void;
+        detectBossEntranceCompletions: () => void;
+        detectAsherEnrageTransitions: () => void;
+      };
+      try {
+        s.worldGfx = new RecordingWebGLGraphics();
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        const pounceSpy = vi.spyOn(s.soundEngine, 'playFlareSkitterPounce');
+
+        s.sim = createSimState(84301, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 500,
+          turretSpec: makePrecisionTurret(),
+          tideProvider: makeSoloTide([], 15),
+        });
+        s.sim.phase = 'combat';
+        s.sim.tide = 15;
+        s.sim.tideState.pendingSpawns = [];
+        s.sim.ashers = [];
+
+        const bossSpec: AsherSpec = {
+          ...makeDataAsherSpec('slag-carapace', getTideHpScale(15)),
+          maxHp: 50_000,
+          speed: 0,
+        };
+        const boss = spawnAsherFromSpec(s.sim, bossSpec, TURRET_X, [], 630);
+        boss.isBoss = true;
+        boss.tidebringerId = 'tidebringer-breachfang';
+        boss.formIndex = 1;
+        boss.entranceComplete = true;
+
+        // Spawn a 2nd Boss still entering (y=-20 < getBossEngageY, entranceComplete = false) so detectBossEntranceCompletions()
+        // runs its non-empty branch BEFORE detectAsherEnrageTransitions() (just like the real step loop!)
+        const enteringBoss = spawnAsherFromSpec(s.sim, bossSpec, TURRET_X + 60, [], -20);
+        enteringBoss.isBoss = true;
+        enteringBoss.tidebringerId = 'tidebringer-ashencrown';
+        enteringBoss.formIndex = 1;
+        enteringBoss.entranceComplete = false;
+
+        // Pre-step snapshot captures both the living Boss and the entering 2nd Boss
+        s.capturePreStepAsherSnapshots();
+
+        // Mid-tick: Boss summons #10 into red zone (y=749.9), THEN Boss phase-changes/dies on the SAME tick,
+        // wiping summoned.summonerBossId = undefined!
+        const skitterSpec = makeDataAsherSpec('flare-skitter', getTideHpScale(15));
+        const summoned = spawnAsherFromSpec(s.sim, skitterSpec, TURRET_X - 40, [], 749.9);
+        summoned.summonerBossId = undefined;
+        boss.hp = 0;
+
+        // Real step order: detectBossEntranceCompletions() MUST NOT clobber preStepHadLivingBoss before detectAsherEnrageTransitions()!
+        s.detectBossEntranceCompletions();
+        s.detectAsherEnrageTransitions();
+        expect(
+          pounceSpy,
+          'Boss-summoned red-zone #10 whose Boss phased/died on same tick (summonerBossId=undefined) must still fire playFlareSkitterPounce once even with a 2nd entering Boss',
+        ).toHaveBeenCalledTimes(1);
+
+        // Next tick: already in preStepAsherById -> silent
+        s.capturePreStepAsherSnapshots();
+        summoned.y = 752;
+        s.detectBossEntranceCompletions();
+        s.detectAsherEnrageTransitions();
+        expect(pounceSpy, 'subsequent tick must stay silent').toHaveBeenCalledTimes(1);
+
+        // Save-load guard: pre-existing red-zone #10 with a Boss present stays silent
+        pounceSpy.mockClear();
+        boss.hp = 10_000;
+        const reloaded = JSON.parse(JSON.stringify(s.sim)) as SimState;
+        s.sim = reloaded;
+        s.capturePreStepAsherSnapshots();
+        s.detectBossEntranceCompletions();
+        s.detectAsherEnrageTransitions();
+        expect(pounceSpy, 'save-loaded red-zone #10 with living Boss must stay silent').toHaveBeenCalledTimes(0);
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
+  });
 });
