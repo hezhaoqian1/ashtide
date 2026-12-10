@@ -3516,4 +3516,695 @@ describe('U1b Scene UX Integration (src/game/AshtideScene.ts)', () => {
     expect(s.bootRecoveryStatusAcknowledged).toBe(true);
     s.events.emit('shutdown');
   });
+
+  it('21. [Wave13 P1-1] Syncs storage and enforces pre-sync occlusion guard on Armory keyboard close/launch ([H], [Esc], [Enter], [Space])', () => {
+    type Wave13SceneAccess = U1bSceneAccess & {
+      bootRecoveryBadgeVisibleInArmorySession: boolean;
+      lastAcknowledgedRecoverySeq: number;
+      armoryInputLockMs: number;
+    };
+
+    // 21a. [Esc] mid-run resume with pre-sync saveFailed occlusion + external heal & ash update:
+    //      MUST sync external state & clear saveFailed WITHOUT acknowledging occluded recovery badge
+    {
+      const backing = createMemoryStorage();
+      const bootData = migrateAndSanitizeMetaSave({
+        ash: 200,
+        totalAshEarned: 200,
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        selectedTurretId: 'ashrain',
+      });
+      backing.setItem(META_SAVE_KEY, '{corrupt_primary_esc_occluded');
+      backing.setItem(META_SAVE_BACKUP_KEY, JSON.stringify(createMetaSaveEnvelope(bootData)));
+
+      let blockWrites = false;
+      mockWin.localStorage = {
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockWrites) {
+            throw new DOMException('Quota full', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      };
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as Wave13SceneAccess;
+
+      s.sim.phase = 'combat';
+      s.openArmory(0);
+      s.renderOverlays();
+      expect(s.armoryHeaderAsh.text).toContain('已从备份恢复');
+      expect(s.bootRecoveryBadgeVisibleInArmorySession).toBe(true);
+
+      // Save fails mid-session without intervening renderOverlays -> badge flag still true, saveFailed true
+      blockWrites = true;
+      scene.getMetaStore().purchaseBonus('hull_reinforce');
+      expect(scene.getMetaStore().getLastSaveResult().ok).toBe(false);
+      expect(s.bootRecoveryBadgeVisibleInArmorySession).toBe(true);
+
+      // Quota heals & Tab B writes updated healthy save (ash: 420)
+      blockWrites = false;
+      saveMetaSave(backing, { ...bootData, ash: 420, totalAshEarned: 420 });
+
+      // Press [Esc] -> MUST sync Tab B ash=420 (reconciled with pending -15 bonus -> 405) & clear saveFailed,
+      // yet NOT falsely acknowledge recovery badge
+      s.keysByCode.get(27)?.emit('down', {}, { repeat: false });
+      expect(s.armoryOpen).toBe(false);
+      expect(scene.getMetaStore().getState().ash).toBe(405);
+      expect(scene.getMetaStore().getState().bonusLevels.hull_reinforce).toBe(1);
+      expect(scene.getMetaStore().getLastSaveResult().ok).toBe(true);
+      expect(s.latchedBootSaveStatus).toBe('recovered_from_backup');
+      expect(s.bootRecoveryStatusAcknowledged).toBe(false);
+      s.events.emit('shutdown');
+    }
+
+    // 21b. [H] mid-run resume with pre-sync future_version_conflict occlusion + external heal,
+    //      plus mid-session seq 2 corruption & Showcase-open guard (no redundant sync when closing Showcase only)
+    {
+      const backing = createMemoryStorage();
+      const bootData = migrateAndSanitizeMetaSave({
+        ash: 180,
+        totalAshEarned: 180,
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        selectedTurretId: 'ashrain',
+      });
+      backing.setItem(META_SAVE_KEY, '{corrupt_primary_h_occluded');
+      backing.setItem(META_SAVE_BACKUP_KEY, JSON.stringify(createMetaSaveEnvelope(bootData)));
+      mockWin.localStorage = backing;
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as Wave13SceneAccess;
+
+      s.sim.phase = 'combat';
+      s.openArmory(0);
+      s.renderOverlays();
+      expect(s.bootRecoveryBadgeVisibleInArmorySession).toBe(true);
+
+      // Cross-tab v99 conflict arrives without re-rendering Armory
+      const v99Raw = makeV99Raw(999);
+      backing.setItem(META_SAVE_KEY, v99Raw);
+      backing.setItem(META_SAVE_BACKUP_KEY, v99Raw);
+      scene.getMetaStore().syncFromStorage();
+      expect(scene.getMetaStore().hasExternalFutureVersionConflict()).toBe(true);
+      expect(s.bootRecoveryBadgeVisibleInArmorySession).toBe(true);
+
+      // Tab B restores healthy v2 save (ash: 480)
+      saveMetaSave(backing, { ...bootData, ash: 480, totalAshEarned: 480 });
+
+      // Press [H] -> MUST sync ash=480 & clear conflict, yet NOT acknowledge recovery badge
+      s.keysByCode.get(72)?.emit('down', {}, { repeat: false });
+      expect(s.armoryOpen).toBe(false);
+      expect(scene.getMetaStore().getState().ash).toBe(480);
+      expect(scene.getMetaStore().hasExternalFutureVersionConflict()).toBe(false);
+      expect(s.latchedBootSaveStatus).toBe('recovered_from_backup');
+      expect(s.bootRecoveryStatusAcknowledged).toBe(false);
+
+      // Re-open Armory -> render unoccluded seq 1 -> corrupt primary on disk (seq 2) while open -> press [H]
+      // MUST sync seq 2, fire recovery Toast, and preserve unacknowledged seq 2 latch!
+      s.openArmory(0);
+      s.renderOverlays();
+      expect(s.bootRecoveryBadgeVisibleInArmorySession).toBe(true);
+      s.a11yToastMs = 0;
+      s.a11yToastLabel.setVisible(false);
+      backing.setItem(META_SAVE_KEY, '{corrupt_primary_h_seq2');
+
+      s.keysByCode.get(72)?.emit('down', {}, { repeat: false });
+      expect(s.armoryOpen).toBe(false);
+      expect(scene.getMetaStore().getLastRecoveredLoadStatusSeq()).toBe(2);
+      expect(s.a11yToastLabel.visible).toBe(true);
+      expect(s.latchedBootSaveStatus).toBe('recovered_from_backup');
+      expect(s.bootRecoveryStatusAcknowledged).toBe(false);
+      expect(s.lastAcknowledgedRecoverySeq).toBe(0);
+
+      // When TurretShowcase is open, both [Esc] and [H] only close Showcase without extra syncFromStorage() side effects
+      s.openArmory(0);
+      const previewCenter = {
+        x: ARMORY_PREVIEW_BTN.x + ARMORY_PREVIEW_BTN.w * 0.5,
+        y: ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h * 0.5,
+      };
+      for (const closeKeyCode of [27, 72] as const) {
+        s.armoryInputLockMs = 0;
+        s.handleArmoryClick(previewCenter.x, previewCenter.y, false);
+        expect(s.turretShowcase.isOpen()).toBe(true);
+        s.armoryInputLockMs = 0;
+        const syncSpy = vi.spyOn(scene.getMetaStore(), 'syncFromStorage');
+        s.keysByCode.get(closeKeyCode)?.emit('down', {}, { repeat: false });
+        expect(s.turretShowcase.isOpen()).toBe(false);
+        expect(s.armoryOpen).toBe(true);
+        expect(syncSpy).not.toHaveBeenCalled();
+        syncSpy.mockRestore();
+      }
+
+      s.events.emit('shutdown');
+    }
+
+    // 21c. [Enter] mid-run arming + Wave13 R1 P2-1 non-closing occlusion reset (immediate 2nd [Enter] & real-frame Showcase two-click launch)
+    {
+      const backing = createMemoryStorage();
+      const bootData = migrateAndSanitizeMetaSave({
+        ash: 160,
+        totalAshEarned: 160,
+        unlockedTurretIds: ['ashrain'],
+        selectedTurretId: 'ashrain',
+      });
+      backing.setItem(META_SAVE_KEY, '{corrupt_primary_enter_seq1');
+      backing.setItem(META_SAVE_BACKUP_KEY, JSON.stringify(createMetaSaveEnvelope(bootData)));
+
+      let blockWrites = false;
+      mockWin.localStorage = {
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockWrites) {
+            throw new DOMException('Quota full', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      };
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as Wave13SceneAccess;
+
+      // 1) Mid-run active progress: 1st [Enter] arms restart confirm, syncs Tab B update (ash: 510 -> 495),
+      //    heals saveFailed, AND clears bootRecoveryBadgeVisibleInArmorySession so a 2nd [Enter] before
+      //    re-rendering the main Armory panel cannot falsely acknowledge seq 1.
+      s.sim.phase = 'combat';
+      s.sim.tide = 2;
+      s.sim.kills = 8;
+      s.openArmory(0);
+      s.renderOverlays();
+      expect(s.bootRecoveryBadgeVisibleInArmorySession).toBe(true);
+      blockWrites = true;
+      scene.getMetaStore().purchaseBonus('hull_reinforce');
+      expect(scene.getMetaStore().getLastSaveResult().ok).toBe(false);
+
+      blockWrites = false;
+      saveMetaSave(backing, { ...bootData, ash: 510, totalAshEarned: 510 });
+      s.keysByCode.get(13)?.emit('down', {}, { repeat: false });
+      expect(s.armoryOpen).toBe(true);
+      expect(s.armoryMidRunRestartArmed).toBe(true);
+      expect(scene.getMetaStore().getState().ash).toBe(495);
+      expect(scene.getMetaStore().getState().bonusLevels.hull_reinforce).toBe(1);
+      expect(scene.getMetaStore().getLastSaveResult().ok).toBe(true);
+      expect(s.bootRecoveryBadgeVisibleInArmorySession).toBe(false);
+
+      // Immediate 2nd [Enter] without re-rendering Armory main panel MUST preserve latchedBootSaveStatus
+      s.armoryInputLockMs = 0;
+      s.keysByCode.get(13)?.emit('down', {}, { repeat: false });
+      expect(s.armoryOpen).toBe(false);
+      expect(s.latchedBootSaveStatus).toBe('recovered_from_backup');
+      expect(s.bootRecoveryStatusAcknowledged).toBe(false);
+      expect(s.lastAcknowledgedRecoverySeq).toBe(0);
+
+      // 2) Real 60fps frame-loop Showcase path: mid-run open Armory -> render 1 frame -> Preview Showcase
+      //    -> external v99 conflict synced -> disk heals v2 -> 1st SHOWCASE_LAUNCH_BTN click arms confirm
+      //    & clears v99 -> scene.update() drains 180ms lock while Showcase remains open -> 2nd click MUST NOT acknowledge
+      s.sim.phase = 'combat';
+      s.sim.tide = 2;
+      s.sim.kills = 8;
+      s.openArmory(0);
+      s.renderOverlays();
+      expect(s.bootRecoveryBadgeVisibleInArmorySession).toBe(true);
+      s.handleArmoryClick(
+        ARMORY_PREVIEW_BTN.x + ARMORY_PREVIEW_BTN.w * 0.5,
+        ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h * 0.5,
+        false,
+      );
+      expect(s.turretShowcase.isOpen()).toBe(true);
+      const healthyV2Raw = backing.getItem(META_SAVE_KEY)!;
+      const v99Payload = { ...scene.getMetaStore().getState(), ash: 999, totalAshEarned: 999 };
+      const v99Raw = JSON.stringify({
+        v: 99,
+        checksum: computeMetaChecksum(v99Payload),
+        payload: v99Payload,
+      });
+      backing.setItem(META_SAVE_KEY, v99Raw);
+      backing.setItem(META_SAVE_BACKUP_KEY, v99Raw);
+      scene.getMetaStore().syncFromStorage();
+      expect(scene.getMetaStore().hasExternalFutureVersionConflict()).toBe(true);
+
+      // Disk heals back to healthy v2 while Showcase is still open
+      backing.setItem(META_SAVE_KEY, healthyV2Raw);
+      backing.setItem(META_SAVE_BACKUP_KEY, healthyV2Raw);
+      const launchCenter = {
+        x: SHOWCASE_LAUNCH_BTN.x + SHOWCASE_LAUNCH_BTN.w * 0.5,
+        y: SHOWCASE_LAUNCH_BTN.y + SHOWCASE_LAUNCH_BTN.h * 0.5,
+      };
+      s.handleArmoryClick(launchCenter.x, launchCenter.y, false);
+      expect(s.armoryOpen).toBe(true);
+      expect(s.turretShowcase.isOpen()).toBe(true);
+      expect(s.armoryMidRunRestartArmed).toBe(true);
+      expect(scene.getMetaStore().hasExternalFutureVersionConflict()).toBe(false);
+      expect(s.bootRecoveryBadgeVisibleInArmorySession).toBe(false);
+
+      // Advance real update() frames to drain the 180ms input lock while Showcase renders (never rendering main Armory header)
+      for (let f = 1; f <= 15; f += 1) {
+        scene.update(f * 16, 16);
+      }
+      expect(s.armoryInputLockMs).toBe(0);
+      expect(s.turretShowcase.isOpen()).toBe(true);
+      expect(s.bootRecoveryBadgeVisibleInArmorySession).toBe(false);
+
+      // 2nd SHOWCASE_LAUNCH_BTN click launches new run WITHOUT falsely acknowledging seq 1
+      s.handleArmoryClick(launchCenter.x, launchCenter.y, false);
+      expect(s.armoryOpen).toBe(false);
+      expect(s.latchedBootSaveStatus).toBe('recovered_from_backup');
+      expect(s.bootRecoveryStatusAcknowledged).toBe(false);
+      expect(s.lastAcknowledgedRecoverySeq).toBe(0);
+
+      // Finally, re-opening Armory and rendering an unoccluded main panel frame DOES allow clean acknowledgement
+      s.openArmory(0);
+      s.renderOverlays();
+      expect(s.bootRecoveryBadgeVisibleInArmorySession).toBe(true);
+      s.keysByCode.get(13)?.emit('down', {}, { repeat: false });
+      expect(s.armoryOpen).toBe(false);
+      expect(s.latchedBootSaveStatus).toBeNull();
+      expect(s.bootRecoveryStatusAcknowledged).toBe(true);
+      expect(s.lastAcknowledgedRecoverySeq).toBe(1);
+
+      s.events.emit('shutdown');
+    }
+
+    // 21d. Post-settlement [Enter] & [Space] in Armory (handleConfirmKeyDown):
+    //      1) Pre-sync saveFailed occlusion healed externally -> [Enter] launches, syncs, & preserves recovery latch
+    //      2) Mid-session seq 2 / seq 3 primary corruption while Armory open -> [Enter] & [Space] sync BEFORE
+    //         closeArmoryAndLaunch so lastAcknowledgedRecoverySeq stays 0 (exact handleArmoryClick parity)
+    {
+      const backing = createMemoryStorage();
+      const bootData = migrateAndSanitizeMetaSave({
+        ash: 160,
+        totalAshEarned: 160,
+        unlockedTurretIds: ['ashrain'],
+        selectedTurretId: 'ashrain',
+      });
+      backing.setItem(META_SAVE_KEY, '{corrupt_primary_enter_seq1');
+      backing.setItem(META_SAVE_BACKUP_KEY, JSON.stringify(createMetaSaveEnvelope(bootData)));
+
+      let blockWrites = false;
+      mockWin.localStorage = {
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockWrites) {
+            throw new DOMException('Quota full', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      };
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as Wave13SceneAccess;
+
+      // 1) Pre-sync saveFailed occlusion healed externally before [Enter] launch from settlement
+      s.sim.phase = 'defeat';
+      s.openArmory(0);
+      s.renderOverlays();
+      expect(s.bootRecoveryBadgeVisibleInArmorySession).toBe(true);
+      expect(s.lastAcknowledgedRecoverySeq).toBe(0);
+      blockWrites = true;
+      scene.getMetaStore().purchaseBonus('hull_reinforce');
+      expect(scene.getMetaStore().getLastSaveResult().ok).toBe(false);
+      blockWrites = false;
+      saveMetaSave(backing, { ...bootData, ash: 320, totalAshEarned: 320 });
+
+      s.keysByCode.get(13)?.emit('down', {}, { repeat: false });
+      expect(s.armoryOpen).toBe(false);
+      expect(scene.getMetaStore().getState().ash).toBe(305);
+      expect(scene.getMetaStore().getLastSaveResult().ok).toBe(true);
+      expect(s.lastAcknowledgedRecoverySeq).toBe(0);
+      expect(s.latchedBootSaveStatus).toBe('recovered_from_backup');
+      expect(s.bootRecoveryStatusAcknowledged).toBe(false);
+
+      // 2) Settlement Armory launch via [Enter]: seq 2 primary corruption while Armory open
+      s.sim.phase = 'defeat';
+      s.openArmory(0);
+      s.renderOverlays();
+      expect(s.bootRecoveryBadgeVisibleInArmorySession).toBe(true);
+      expect(s.lastAcknowledgedRecoverySeq).toBe(0);
+      s.a11yToastMs = 0;
+      s.a11yToastLabel.setVisible(false);
+      backing.setItem(META_SAVE_KEY, '{corrupt_primary_enter_seq2');
+
+      s.keysByCode.get(13)?.emit('down', {}, { repeat: false });
+      expect(s.armoryOpen).toBe(false);
+      expect(scene.getMetaStore().getLastRecoveredLoadStatusSeq()).toBe(2);
+      expect(s.lastAcknowledgedRecoverySeq).toBe(0);
+      expect(s.latchedBootSaveStatus).toBe('recovered_from_backup');
+      expect(s.bootRecoveryStatusAcknowledged).toBe(false);
+      expect(s.a11yToastLabel.visible).toBe(true);
+
+      // 3) Settlement Armory launch via [Space]: same pre-launch sync & occlusion parity (seq 3)
+      s.sim.phase = 'defeat';
+      s.openArmory(0);
+      s.renderOverlays();
+      expect(s.bootRecoveryBadgeVisibleInArmorySession).toBe(true);
+      backing.setItem(META_SAVE_KEY, '{corrupt_primary_space_seq3');
+
+      s.keysByCode.get(32)?.emit('down', {}, { repeat: false });
+      expect(s.armoryOpen).toBe(false);
+      expect(scene.getMetaStore().getLastRecoveredLoadStatusSeq()).toBe(3);
+      expect(s.lastAcknowledgedRecoverySeq).toBe(0);
+      expect(s.latchedBootSaveStatus).toBe('recovered_from_backup');
+      expect(s.bootRecoveryStatusAcknowledged).toBe(false);
+      s.events.emit('shutdown');
+    }
+
+    // 21e. [Wave13 R2 P2-1] PC turret keys [1]-[6] & background window.storage sync while Armory/Showcase is open
+    //      MUST route through occlusion reset so curing saveFailed/v99 cannot leave bootRecoveryBadgeVisibleInArmorySession=true
+    {
+      const backing = createMemoryStorage();
+      const bootData = migrateAndSanitizeMetaSave({
+        ash: 200,
+        totalAshEarned: 200,
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        selectedTurretId: 'ashrain',
+      });
+      backing.setItem(META_SAVE_KEY, '{corrupt_primary_r2_p21_seq1');
+      backing.setItem(META_SAVE_BACKUP_KEY, JSON.stringify(createMetaSaveEnvelope(bootData)));
+
+      let blockWrites = false;
+      mockWin.localStorage = {
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockWrites) {
+            throw new DOMException('Quota full', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      };
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as Wave13SceneAccess;
+
+      // Path A: Armory rendered unoccluded -> saveFailed occlusion -> disk heals -> press [1] (code 49)
+      //         MUST clear bootRecoveryBadgeVisibleInArmorySession so immediate [Esc] does NOT acknowledge seq 1
+      s.sim.phase = 'combat';
+      s.sim.tide = 2;
+      s.sim.kills = 4;
+      s.openArmory(0);
+      s.renderOverlays();
+      expect(s.bootRecoveryBadgeVisibleInArmorySession).toBe(true);
+      blockWrites = true;
+      scene.getMetaStore().purchaseBonus('hull_reinforce');
+      expect(scene.getMetaStore().getLastSaveResult().ok).toBe(false);
+
+      blockWrites = false;
+      saveMetaSave(backing, { ...bootData, ash: 320, totalAshEarned: 320 });
+      s.keysByCode.get(49)?.emit('down', {}, { repeat: false });
+      expect(scene.getMetaStore().getLastSaveResult().ok).toBe(true);
+      expect(s.bootRecoveryBadgeVisibleInArmorySession).toBe(false);
+
+      // Immediate [Esc] before re-render MUST preserve latchedBootSaveStatus
+      s.keysByCode.get(27)?.emit('down', {}, { repeat: false });
+      expect(s.armoryOpen).toBe(false);
+      expect(s.latchedBootSaveStatus).toBe('recovered_from_backup');
+      expect(s.bootRecoveryStatusAcknowledged).toBe(false);
+      expect(s.lastAcknowledgedRecoverySeq).toBe(0);
+
+      // Path B: Armory open -> render 1 frame -> Preview Showcase -> window 'storage' syncs v99 then heals v2
+      //         -> clicking SHOWCASE_LAUNCH_BTN MUST NOT falsely acknowledge seq 1
+      s.sim.phase = 'defeat';
+      s.openArmory(0);
+      s.renderOverlays();
+      expect(s.bootRecoveryBadgeVisibleInArmorySession).toBe(true);
+      s.handleArmoryClick(
+        ARMORY_PREVIEW_BTN.x + ARMORY_PREVIEW_BTN.w * 0.5,
+        ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h * 0.5,
+        false,
+      );
+      expect(s.turretShowcase.isOpen()).toBe(true);
+
+      const healthyV2Raw = backing.getItem(META_SAVE_KEY)!;
+      const v99Payload = { ...scene.getMetaStore().getState(), ash: 888, totalAshEarned: 888 };
+      const v99Raw = JSON.stringify({
+        v: 99,
+        checksum: computeMetaChecksum(v99Payload),
+        payload: v99Payload,
+      });
+      backing.setItem(META_SAVE_KEY, v99Raw);
+      backing.setItem(META_SAVE_BACKUP_KEY, v99Raw);
+      expect(winListeners.get('storage')?.size ?? 0).toBe(1);
+      for (const fn of winListeners.get('storage') ?? []) {
+        fn({ key: META_SAVE_KEY });
+      }
+      expect(scene.getMetaStore().hasExternalFutureVersionConflict()).toBe(true);
+
+      backing.setItem(META_SAVE_KEY, healthyV2Raw);
+      backing.setItem(META_SAVE_BACKUP_KEY, healthyV2Raw);
+      for (const fn of winListeners.get('storage') ?? []) {
+        fn({ key: META_SAVE_KEY });
+      }
+      expect(scene.getMetaStore().hasExternalFutureVersionConflict()).toBe(false);
+      expect(s.bootRecoveryBadgeVisibleInArmorySession).toBe(false);
+
+      s.armoryInputLockMs = 0;
+      s.handleArmoryClick(
+        SHOWCASE_LAUNCH_BTN.x + SHOWCASE_LAUNCH_BTN.w * 0.5,
+        SHOWCASE_LAUNCH_BTN.y + SHOWCASE_LAUNCH_BTN.h * 0.5,
+        false,
+      );
+      expect(s.armoryOpen).toBe(false);
+      expect(s.latchedBootSaveStatus).toBe('recovered_from_backup');
+      expect(s.bootRecoveryStatusAcknowledged).toBe(false);
+      expect(s.lastAcknowledgedRecoverySeq).toBe(0);
+
+      s.events.emit('shutdown');
+    }
+  });
+
+  it('22. [Wave13 P2-1] Re-reads live catalog entries after syncFromStorage() in handleArmoryCardAction and handleArmoryBonusAction', () => {
+    // 22a. handleArmoryCardAction uses liveEntry after syncFromStorage()
+    {
+      const backing = createMemoryStorage();
+      const base = createDefaultMetaSaveData();
+      saveMetaSave(backing, { ...base, ash: 100, totalAshEarned: 100 });
+
+      let blockWrites = false;
+      mockWin.localStorage = {
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockWrites) {
+            throw new DOMException('Quota full', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      };
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as U1bSceneAccess;
+      const store = scene.getMetaStore();
+      const unlockableCard = store.getCatalogSnapshot().cards.find((c) => !c.starter)!;
+      expect(unlockableCard).toBeDefined();
+
+      // Case 1 (Real pending-mutation rollback): Tab A optimistically buys card offline (QuotaExceededError),
+      // capturing staleUnlockedEntry.unlocked=true; Tab B spends all ash on disk; quota heals -> handleArmoryCardAction
+      // syncs & rolls back card to locked (ash=0), so it MUST see live unlocked=false & report insufficient ash!
+      s.openArmory(0);
+      blockWrites = true;
+      expect(store.purchaseCard(unlockableCard.id).ok).toBe(true);
+      const staleUnlockedEntry = store
+        .getCatalogSnapshot()
+        .cards.find((c) => c.id === unlockableCard.id)!;
+      expect(staleUnlockedEntry.unlocked).toBe(true);
+
+      blockWrites = false;
+      saveMetaSave(backing, {
+        ...base,
+        ash: 0,
+        totalAshEarned: 100,
+        unlockedCardIds: [],
+        bonusLevels: { ...base.bonusLevels, hull_reinforce: 2 },
+      });
+      s.handleArmoryCardAction(staleUnlockedEntry, 0);
+      expect(store.getState().unlockedCardIds).not.toContain(unlockableCard.id);
+      expect(s.armoryNotice).toContain(`灰烬不足（需 ${unlockableCard.cost}）`);
+      expect(s.armoryNotice).not.toContain('已入池');
+
+      // Case 2: Live card is locked with 300 Ash while stale snapshot claims unlocked=true -> MUST purchase!
+      saveMetaSave(backing, {
+        ...base,
+        ash: 300,
+        totalAshEarned: 400,
+        unlockedCardIds: [],
+      });
+      s.handleArmoryCardAction(staleUnlockedEntry, 0);
+      expect(store.getState().unlockedCardIds).toContain(unlockableCard.id);
+      expect(store.getState().ash).toBe(300 - unlockableCard.cost);
+      expect(s.armoryNotice).toContain(`已解锁规则卡「${unlockableCard.name}」`);
+
+      // Case 3 (Real cross-tab unlock): Stale entry says unlocked=false, Tab B unlocked a 2nd card on disk ->
+      // MUST take liveEntry.unlocked branch directly WITHOUT calling store.purchaseCard() and surface already-unlocked notice!
+      const secondCard = store
+        .getCatalogSnapshot()
+        .cards.find((c) => !c.starter && c.id !== unlockableCard.id)!;
+      expect(secondCard.unlocked).toBe(false);
+      saveMetaSave(backing, {
+        ...store.getState(),
+        unlockedCardIds: [...store.getState().unlockedCardIds, secondCard.id],
+      });
+      const purchaseCardSpy = vi.spyOn(store, 'purchaseCard');
+      s.handleArmoryCardAction(secondCard, 1);
+      expect(purchaseCardSpy).not.toHaveBeenCalled();
+      expect(s.armoryNotice).toBe(`${secondCard.name} 已解锁并加入抽卡池`);
+      // Clicking again with live unlocked=true snapshot shows the pool summary copy
+      const liveSecondCard = store
+        .getCatalogSnapshot()
+        .cards.find((c) => c.id === secondCard.id)!;
+      expect(liveSecondCard.unlocked).toBe(true);
+      s.handleArmoryCardAction(liveSecondCard, 1);
+      expect(purchaseCardSpy).not.toHaveBeenCalled();
+      expect(s.armoryNotice).toContain(`「${secondCard.name}」已入池`);
+      purchaseCardSpy.mockRestore();
+
+      // Case 4: Stale entry carries outdated cost=999 while live card is locked and player has 0 Ash
+      const thirdCard = store
+        .getCatalogSnapshot()
+        .cards.find((c) => !c.starter && !c.unlocked)!;
+      expect(thirdCard).toBeDefined();
+      store.resetForTesting({ ...base, ash: 0, totalAshEarned: 0, unlockedCardIds: [] });
+      const staleWrongCostEntry: MetaCardCatalogEntry = {
+        ...thirdCard,
+        unlocked: false,
+        cost: 999,
+      };
+      s.handleArmoryCardAction(staleWrongCostEntry, 2);
+      expect(s.armoryNotice).toContain(`灰烬不足（需 ${thirdCard.cost}）`);
+      expect(s.armoryNotice).not.toContain('999');
+
+      s.events.emit('shutdown');
+    }
+
+    // 22b. handleArmoryBonusAction uses liveEntry after syncFromStorage()
+    {
+      const backing = createMemoryStorage();
+      const base = createDefaultMetaSaveData();
+      saveMetaSave(backing, {
+        ...base,
+        ash: 300,
+        totalAshEarned: 300,
+        bonusLevels: { ...base.bonusLevels, hull_reinforce: 4 },
+      });
+
+      let blockWrites = false;
+      mockWin.localStorage = {
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockWrites) {
+            throw new DOMException('Quota full', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      };
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as U1bSceneAccess;
+      const store = scene.getMetaStore();
+      const lv4Cost = store
+        .getCatalogSnapshot()
+        .bonuses.find((b) => b.id === 'hull_reinforce')!.nextCost!;
+      expect(lv4Cost).toBe(260);
+
+      // Case 1 (Real pending-mutation rollback of max level): Tab A optimistically maxes hull_reinforce (Lv.4 -> Lv.5)
+      // offline (QuotaExceededError), capturing staleMaxedBonus (isMaxed=true, nextCost=null).
+      // Tab B spends all ash on disk -> quota heals -> handleArmoryBonusAction syncs & rolls back to Lv.4:
+      // MUST report insufficient ash for live Lv.4 -> Lv.5 cost instead of stale '已达最高等级'!
+      s.openArmory(0);
+      blockWrites = true;
+      expect(store.purchaseBonus('hull_reinforce').ok).toBe(true);
+      const staleMaxedBonus = store
+        .getCatalogSnapshot()
+        .bonuses.find((b) => b.id === 'hull_reinforce')!;
+      expect(staleMaxedBonus.isMaxed).toBe(true);
+      expect(staleMaxedBonus.nextCost).toBeNull();
+
+      blockWrites = false;
+      saveMetaSave(backing, {
+        ...base,
+        ash: 0,
+        totalAshEarned: 300,
+        bonusLevels: { ...base.bonusLevels, hull_reinforce: 4, cooling_manifold: 2 },
+      });
+      s.handleArmoryBonusAction(staleMaxedBonus, 0);
+      expect(store.getState().bonusLevels.hull_reinforce).toBe(4);
+      expect(s.armoryNotice).toBe(`灰烬不足：升级 ${staleMaxedBonus.name} 需要 ${lv4Cost} 灰烬`);
+
+      // Case 2: Stale entry says isMaxed=true while live bonus is Lv.4 with sufficient Ash -> MUST upgrade to Lv.5!
+      saveMetaSave(backing, {
+        ...base,
+        ash: 300,
+        totalAshEarned: 600,
+        bonusLevels: { ...base.bonusLevels, hull_reinforce: 4 },
+      });
+      s.handleArmoryBonusAction(staleMaxedBonus, 0);
+      expect(store.getState().bonusLevels.hull_reinforce).toBe(5);
+      expect(store.getState().ash).toBe(300 - lv4Cost);
+      expect(s.armoryNotice).toContain(`已强化 ${staleMaxedBonus.name} 至 Lv.5`);
+
+      // Case 3 (Real cross-tab max): Stale entry says barrel_calibration is Lv.0 (isMaxed=false),
+      // while Tab B already maxed barrel_calibration to Lv.5 on disk ->
+      // MUST take liveEntry.isMaxed branch directly WITHOUT calling store.purchaseBonus()!
+      const staleBarrelBonus = store
+        .getCatalogSnapshot()
+        .bonuses.find((b) => b.id === 'barrel_calibration')!;
+      expect(staleBarrelBonus.isMaxed).toBe(false);
+      saveMetaSave(backing, {
+        ...store.getState(),
+        bonusLevels: { ...store.getState().bonusLevels, barrel_calibration: 5 },
+      });
+      const purchaseBonusSpy = vi.spyOn(store, 'purchaseBonus');
+      s.handleArmoryBonusAction(staleBarrelBonus, 1);
+      expect(purchaseBonusSpy).not.toHaveBeenCalled();
+      expect(s.armoryNotice).toBe(`${staleBarrelBonus.name} 已达最高等级`);
+      purchaseBonusSpy.mockRestore();
+
+      s.events.emit('shutdown');
+    }
+
+    // 22c. ?cards=all read-only mode still refreshes liveEntry when cross-tab syncFromStorage() bumps revision
+    {
+      const prevSearch = mockWin.location.search;
+      mockWin.location.search = '?cards=all';
+      try {
+        const backing = createMemoryStorage();
+        const base = createDefaultMetaSaveData();
+        saveMetaSave(backing, { ...base, ash: 100, totalAshEarned: 100, unlockedCardIds: [] });
+        mockWin.localStorage = backing;
+
+        const scene = new AshtideScene();
+        scene.create();
+        const s = scene as unknown as U1bSceneAccess;
+        const store = scene.getMetaStore();
+        const targetCard = store.getCatalogSnapshot().cards.find((c) => !c.starter && !c.unlocked)!;
+        expect(targetCard).toBeDefined();
+
+        // Open Armory while targetCard is locked, then Tab B unlocks targetCard on disk;
+        // calling handleArmoryCardAction with stale locked entry in ?cards=all MUST detect
+        // the revision bump from syncFromStorage() and show unlocked notice instead of dev read-only notice
+        s.openArmory(0);
+        saveMetaSave(backing, {
+          ...base,
+          ash: 100,
+          totalAshEarned: 100,
+          unlockedCardIds: [targetCard.id],
+        });
+        s.handleArmoryCardAction(targetCard, 0);
+        expect(s.armoryNotice).toBe(`${targetCard.name} 已解锁并加入抽卡池`);
+        s.events.emit('shutdown');
+      } finally {
+        mockWin.location.search = prevSearch;
+      }
+    }
+  });
 });

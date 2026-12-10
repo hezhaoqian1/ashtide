@@ -7667,4 +7667,118 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       winLoc.search = prevSearch;
     }
   });
+
+  it('43. [Wave13 P1-2] Suppresses redundant Upgrade overlay redraws while confirmAlpha fades with bannerVisible=true, while preserving >0.01 threshold and standalone fade redraws', () => {
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      ash: 100,
+      onboarding: { completed: false, aimed: true, shiftedThrottle: false, pickedCard: false },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    // Complete Step 2 (throttle_redline) so confirm toast is active while entering Upgrade (Step 3 pick_card bannerVisible=true)
+    s.onboardingFlow.recordRedlineEntered();
+    s.sim.phase = 'upgrade';
+    s.sim.activeDraftKind = 'rule_card';
+    s.sim.upgradeChoices = [
+      { id: 'chassis-kill-vent', name: '杀烬急冷', category: '炮体改造', summary: '击杀排热', kind: 'rule_card' },
+      { id: 'ballistics-ricochet-edge', name: '跳弹刃', category: '弹道附加', summary: '护栏跳弹', kind: 'rule_card' },
+      { id: 'survival-redline-adrenaline', name: '红线肾上腺', category: '生存', summary: '红线增伤', kind: 'rule_card' },
+    ];
+    s.enterUpgradePhase();
+    s.upgradeInputLockMs = 0;
+    s.bannerTimerMs = 0;
+    s.accessibility.flashEnabled = false;
+
+    // Advance to the start of the fade-out tail (1100ms * 0.65 = 715ms -> confirmRemainingMs=385ms, confirmAlpha=1.0)
+    s.onboardingFlow.step(715, 'upgrade', false);
+    s.renderOverlays();
+    const viewAtFadeStart = s.onboardingFlow.getViewState({
+      phase: 'upgrade',
+      isTouchMode: false,
+      visualTimeMs: 0,
+      flashEnabled: false,
+      flashIntensity: 0,
+    });
+    expect(viewAtFadeStart.confirmAlpha).toBe(1);
+    const clearsAtFadeStart = s.overlayGfx.clearCalls;
+
+    // Decay confirmAlpha smoothly from 1.0 down to ~0.044 (> 0.01) across 23 frames (368ms) with bannerVisible=true:
+    // MUST trigger ZERO redundant full-overlay redraws!
+    for (let frame = 0; frame < 23; frame += 1) {
+      s.onboardingFlow.step(16, 'upgrade', false);
+      s.renderOverlays();
+    }
+    const viewNearTailEnd = s.onboardingFlow.getViewState({
+      phase: 'upgrade',
+      isTouchMode: false,
+      visualTimeMs: 0,
+      flashEnabled: false,
+      flashIntensity: 0,
+    });
+    expect(viewNearTailEnd.confirmAlpha).toBeGreaterThan(0.01);
+    expect(viewNearTailEnd.confirmAlpha).toBeLessThan(0.08);
+    expect(s.overlayGfx.clearCalls).toBe(clearsAtFadeStart);
+
+    // Step past fade completion (confirmAlpha drops to 0 <= 0.01) -> MUST redraw exactly ONCE to show Step 3/3 prompt
+    s.onboardingFlow.step(50, 'upgrade', false);
+    s.renderOverlays();
+    s.renderHud();
+    expect(s.overlayGfx.clearCalls).toBe(clearsAtFadeStart + 1);
+    expect(s.onboardingStepTagLabel.text).toBe('3/3');
+    expect(s.onboardingPromptLabel.visible).toBe(true);
+
+    // Edge case: bannerVisible=true with empty confirmText='' (so AshtideScene showingConfirm is false,
+    // while onboardingTouchRenderer.ts:158 still checks confirmAlpha > 0.01)
+    let mockedBannerVisible = true;
+    let mockedConfirmText = '';
+    let mockedConfirmAlpha = 0.5;
+    const flowWithMutableView = s.onboardingFlow as unknown as {
+      getViewState: (
+        input: unknown,
+        out?: Record<string, unknown>,
+      ) => Record<string, unknown>;
+    };
+    const viewSpy = vi.spyOn(flowWithMutableView, 'getViewState').mockImplementation((_input, out) => {
+      const target = out ?? {};
+      target.active = true;
+      target.bannerVisible = mockedBannerVisible;
+      target.step = 'pick_card';
+      target.cueTarget = mockedBannerVisible ? 'upgrade_cards' : 'none';
+      target.promptText = mockedBannerVisible ? '选一张强化卡继续' : '';
+      target.stepTag = mockedBannerVisible ? '3/3' : '';
+      target.confirmText = mockedConfirmText;
+      target.confirmAlpha = mockedConfirmAlpha;
+      target.pulseAlpha = 0;
+      target.aimGuideOffset = 0;
+      return target;
+    });
+
+    s.renderOverlays();
+    const clearsEdgeStart = s.overlayGfx.clearCalls;
+    mockedConfirmAlpha = 0.05; // still > 0.01 with bannerVisible=true -> 0 redraws
+    s.renderOverlays();
+    expect(s.overlayGfx.clearCalls).toBe(clearsEdgeStart);
+
+    mockedConfirmAlpha = 0.005; // crosses <= 0.01 -> MUST redraw exactly 1 time for renderer parity!
+    s.renderOverlays();
+    expect(s.overlayGfx.clearCalls).toBe(clearsEdgeStart + 1);
+
+    // Standalone confirmation toast (bannerVisible=false, confirmText non-empty) STILL animates fade-out redraws
+    mockedBannerVisible = false;
+    mockedConfirmText = '✓ 新手引导完成';
+    mockedConfirmAlpha = 1.0;
+    s.renderOverlays();
+    const clearsStandaloneStart = s.overlayGfx.clearCalls;
+    mockedConfirmAlpha = 0.5;
+    s.renderOverlays();
+    expect(s.overlayGfx.clearCalls).toBe(clearsStandaloneStart + 1);
+    mockedConfirmAlpha = 0.1;
+    s.renderOverlays();
+    expect(s.overlayGfx.clearCalls).toBe(clearsStandaloneStart + 2);
+
+    viewSpy.mockRestore();
+    s.events.emit('shutdown');
+  });
 });
