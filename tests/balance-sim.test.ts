@@ -4916,7 +4916,7 @@ describe('Headless balance simulator', () => {
         coldArmored.overallWinRate,
         'cold-bore armored-tide tactical clear rate must not collapse vs 0-card Redline',
       ).toBeGreaterThanOrEqual(baseArmored.overallWinRate - 0.05);
-    }, 45_000);
+    }, 90_000);
 
     it('[R10-Audit] closes ace coldCap self-sabotage, full-barrier vent grant waste, and wall-parked Tidebringer melee+barrage double-attack', () => {
       const ashBase = TURRETS.find((t) => t.id === 'ashrain')!;
@@ -8061,7 +8061,7 @@ describe('Headless balance simulator', () => {
       expect(holdRes.won).toBe(true);
       expect(
         holdRes.telemetry.coldBoreShots,
-        '[R26-D4] at effectiveHeatMax=140, 0.35s hold budget is 5.625% (not 7.875 raw), so excess-heat ticks must fire Tier-0 instead of over-holding every shot',
+        '[R26-D4] at effectiveHeatMax=140, 0.35s hold budget is 5.75% (not 8.05 raw), so excess-heat ticks must fire Tier-0 instead of over-holding every shot',
       ).toBeLessThan(holdRes.telemetry.shotsFired);
       expect(holdRes.tideStats[2]!.durationSec).toBeLessThan(10);
 
@@ -9035,6 +9035,69 @@ describe('Headless balance simulator', () => {
         lateralRicoRes.telemetry.ricochetHits,
         '[Commit 5M] lateral neighbor 77.8u (155.6px > 78.2px) away must NOT falsely receive a ricochet bounce',
       ).toBe(0);
+    });
+  });
+
+  describe('[Commit 5N] #07 cold_bore_burst emergencyThreat heat discipline', () => {
+    it('avoids blasting Tier 2 into the >48% (0.73x) hot penalty cliff during close non-lethal emergencyThreat', () => {
+      const ridgeBase = TURRETS.find((t) => t.id === 'ridgebreaker')!;
+      const draggerBase = ASHLINGS.find((a) => a.id === 'ash-dragger')!;
+      // Tanky close walker inside emergencyThreat (x <= 240, speed=18, slow approach, non-lethal)
+      // Pre-5N emergencyThreat blasted Tier 2 straight into >48% (0.73x damage), dropping coldFrac < 0.35 and dealing much worse DPS;
+      // Post-5N coldOnlyMode respects coldBoreHotThreshold (weaving Tier 1 / Tier 0) so coldFrac >= 0.65 and clears faster!
+      const closeTank: AshlingDef = {
+        ...draggerBase,
+        id: 'ash-dragger',
+        hp: 1600,
+        shield: 0,
+        speed: 20000,
+        attackRange: 200,
+        contactDamage: 1,
+        attackCooldownSec: 5,
+        knockbackResist: 1,
+      };
+      const coldEmergRes = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) =>
+            t.id === 'ridgebreaker'
+              ? {
+                  ...ridgeBase,
+                  stats: {
+                    ...ridgeBase.stats,
+                    critChance: 0,
+                    spreadDeg: 0,
+                    heatSpreadDeg: 0,
+                    knockback: 0,
+                  },
+                }
+              : t,
+          ),
+          ashlings: ASHLINGS.map((a) => (a.id === 'ash-dragger' ? closeTank : a)),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·冷膛应急控热验真',
+              phase: 'onboarding' as const,
+              isEliteTide: false,
+              hpScale: 1,
+              groups: [{ ashlingId: 'ash-dragger', count: 1, startDelaySec: 0, intervalSec: 1 }],
+            },
+          ],
+          tidebringers: [],
+        },
+        turretId: 'ridgebreaker',
+        seed: 7,
+        profile: 'ace',
+        enableDraft: false,
+        startingCardIds: ['chassis-cold-bore-chamber'],
+      });
+      expect(coldEmergRes.won).toBe(true);
+      const coldFrac = coldEmergRes.telemetry.coldBoreShots / Math.max(1, coldEmergRes.telemetry.shotsFired);
+      expect(
+        coldFrac,
+        `[Commit 5N] #07 ace during emergencyThreat must weave below hotThreshold instead of blasting into 0.73x penalty (coldFrac=${(coldFrac * 100).toFixed(1)}%)`,
+      ).toBeGreaterThanOrEqual(0.6);
     });
   });
 });

@@ -1090,3 +1090,16 @@ node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=ace
 | `tidereel` **折潮** | `15.60T` / `15.0%` | `19.73T` / `55.0%` | `20.00T` / `81.7%` | `81.7%` (`#06`) |
 
 > 360 局三档总体胜率：**`novice 15.6%`（`[H4]` 10–22% 居中，指纹 `6d3f2aeb`） `< tactical 44.7%`（指纹 `489aecf7`） `< ace 67.2%`（指纹 `e4abbd4d`）**；三档全局单卡最高抓率全部 `<= 74%`（`novice 67.86%` / `tactical 71.26%` / `ace 73.90%`）；全 6 炮严格单调且单炮最高抓率 `75.4%–81.7% <= 82%`。
+
+---
+
+## 22. Commit 5N：Q8/Q9 闭环防回退硬报错升格（50 卡告警压至 `3` 条）+ `#07 冷膛首弹` 应急控热机制修复
+
+> 范围：合并最新 `github/main@e5797e0`（含卡牌组 `Q8 / Q9 / Q8B / Q10A / Q10B`、系统组 `Commit 5M`、灰者组 `35Z / 35AA / 35AB`、首领组 `#84 / #85A`、成长组 `Wave-29B/29C` 与表现组 `R77-F1 / R82-F2,F3 / #35-#36`）后，严格先红后绿（`DV_5N_RED=1`、`SIM_5N_RED=1 [coldFrac=20.0%]` → 全绿）落地两项核心硬化与体验修复：
+> 1. **`tools/balance/validate.ts` 防回退硬报错升格（50 卡告警 `10 → 6 → 3`，系统组自有 `0` 告警，Batch 3A/3B `0` 告警）**：
+>    - 将 `Q8` 已闭环的 `#16 + #49/#50` 跨卡护罩叠加上限（`combined cap > 36` 或 `tide-start+purge > 36`）与 `Q9` 已闭环的 `#45 ballistics-slag-contagion` 声明式 `requiresStatusSource: true` 全部由 `[WARN]` 升格为硬 **`[ERR]`**；
+>    - 补齐 `Q9` 反回退守卫：强制 `#26 cryo_inversion_redline` 与 `#16 manual_vent_barrier`/`#23 quench_discharge_cone` 互斥硬报错，强制 `#59 weld_drone_bay` `barrierCap <= maxBarrierPerTide`（锁死单潮满罩焊修可达性）；
+>    - 同步更新 `docs/CODEX.md` 至 50 卡 3 告警与 `#45 requiresStatusSource: true` 实装态，修正 `tests/balance-sim.test.ts:8064` 报错文案至 `5.75% / 8.05 raw`，并响应核心组 `[11:06]` FYI 将 `[R7-C2/H1/H3]`（945 局单用例）超时由 `45_000ms` 放宽至 `90_000ms`。
+> 2. **`tools/balance/sim.ts` 修复 `#07 冷膛首弹` 应急控热自残（`coldOnlyMode` `emergencyThreat` 分支）**：
+>    - 此前近身非致死 `emergencyThreat` 忽略 `coldOnlyMode` 盲打 2 档冲破 `>48%`（`0.73×` 惩罚断崖，冷膛占比骤降至 `20%`），现改为在非打断/非低血贴脸应急时严守 `hotThreshold` 上沿（1 档/0 档交替吃满 `<=28%` 的 `1.49× + 35% 破甲`）；
+>    - 同 15 种子 CRN 复测：`#07` `tactical Eq10` 均值 `-25.33pp → -18.67pp (+6.66pp)`（`ashrain` `-60.0pp → -26.7pp [+33.3pp]`），`ace` 贯灰 Solo `-1.13T → 0.00T (+1.13T)` / Eq10 `-20.0pp → -13.3pp`、折潮 Eq10 `-13.3pp → -6.7pp`、骤雨 Eq10 `0.0pp`、全 5 炮冷膛率拉升至 `81.5%–97.4%`（骤雨外）；360 局三档基准同步更新为 **`novice 15.6% [6d3f2aeb] < tactical 44.2% [6104ae90] < ace 68.6% [e8bd0b71]`**（全局抓率 `<= 73.90% <= 74%`，单炮最高抓率 `75.44%–81.67% <= 82%`）。

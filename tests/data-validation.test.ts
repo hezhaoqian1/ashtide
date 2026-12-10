@@ -6493,12 +6493,12 @@ describe('Ashtide game data validation', () => {
       ),
     });
     expect(
-      legacy48BarrierRes.warnings.some((w) => w.includes('barrier') && w.includes('survival-aegis-discharge')),
-      '[R19-A1] must surface non-blocking warning for ungrouped cross-card barrier stacking (cap=48 > 36)',
+      legacy48BarrierRes.errors.some((e) => e.includes('barrier') && e.includes('survival-aegis-discharge')),
+      '[R19-A1 / Commit 5N] must hard-error ungrouped cross-card barrier stacking (cap=48 > 36)',
     ).toBe(true);
     expect(
-      liveWithOverrides.warnings.some((w) => w.includes('barrier') && w.includes('survival-aegis-discharge')),
-      '[Q8 / R30-B1] live #49 (minMaxBarrier=36) clears cross-card barrier stacking warning',
+      liveWithOverrides.errors.some((e) => e.includes('barrier') && e.includes('survival-aegis-discharge')),
+      '[Q8 / R30-B1 / Commit 5N] live #49 (minMaxBarrier=36) clears cross-card barrier stacking error',
     ).toBe(false);
 
     // 8. [A4/A5] #13 ablative-plates tide-start reset copy & CODEX §4 / §5.3 parity
@@ -7175,6 +7175,8 @@ describe('Ashtide game data validation', () => {
               'chassis-cold-bore-chamber',
               'chassis-overheat-blast',
               'chassis-furnace-overpressure',
+              'survival-emergency-purge-shield',
+              'chassis-quench-discharge',
             ],
           },
         },
@@ -7307,7 +7309,7 @@ describe('Ashtide game data validation', () => {
                 tier0SpeedMultiplier: 1.5,
                 activeFireSpanSec: 2.8,
                 barrierGrant: 4,
-                barrierCap: 32,
+                barrierCap: 24,
                 maxBarrierPerTide: 24,
                 hullRepairAmount: 2,
                 maxHullRepairPerTide: 10,
@@ -7731,7 +7733,7 @@ describe('Ashtide game data validation', () => {
                 tier0SpeedMultiplier: 1.5,
                 activeFireSpanSec: 2.8,
                 barrierGrant: 4,
-                barrierCap: 32,
+                barrierCap: 24,
                 maxBarrierPerTide: 24,
                 hullRepairAmount: 2,
                 maxHullRepairPerTide: 10,
@@ -8235,22 +8237,22 @@ describe('Ashtide game data validation', () => {
       ),
     });
     expect(
-      legacy48BulwarkRes.warnings.some(
-        (w) =>
-          w.includes('cross-card barrier stacking') &&
-          w.includes('survival-emergency-purge-shield') &&
-          w.includes('survival-kinetic-bulwark-slam'),
+      legacy48BulwarkRes.errors.some(
+        (e) =>
+          e.includes('cross-card barrier stacking') &&
+          e.includes('survival-emergency-purge-shield') &&
+          e.includes('survival-kinetic-bulwark-slam'),
       ),
-      '[R26-D5] #16 + #50 barrier stacking (cap=48 > 36) must be warned independently of #49 mutual exclusion',
+      '[R26-D5 / Commit 5N] #16 + #50 barrier stacking (cap=48 > 36) must hard-error independently of #49 mutual exclusion',
     ).toBe(true);
     expect(
-      liveWith3ARes.warnings.some(
-        (w) =>
-          w.includes('cross-card barrier stacking') &&
-          w.includes('survival-emergency-purge-shield') &&
-          w.includes('survival-kinetic-bulwark-slam'),
+      liveWith3ARes.errors.some(
+        (e) =>
+          e.includes('cross-card barrier stacking') &&
+          e.includes('survival-emergency-purge-shield') &&
+          e.includes('survival-kinetic-bulwark-slam'),
       ),
-      '[Q8 / R30-B1] live #50 (minMaxBarrier=36) clears cross-card barrier stacking warning',
+      '[Q8 / R30-B1 / Commit 5N] live #50 (minMaxBarrier=36) clears cross-card barrier stacking error',
     ).toBe(false);
 
     const weldAegisFullBudgetRes = validateGameData({
@@ -8573,8 +8575,8 @@ describe('Ashtide game data validation', () => {
       '[Q6 / R28-D3 / R30-A3] live #32 (1.40x heat) clears all 3 Tier-1 sustain & Redline hover errors',
     ).toBe(false);
     expect(
-      live50Res.warnings.some((w) => w.includes('ballistics-slag-contagion') && w.includes('status-source')),
-      '[Q9 / R28-D4 / R30-A6] live #45 declares requiresStatusSource=true, clearing the static status-source warning',
+      live50Res.errors.some((e) => e.includes('ballistics-slag-contagion') && e.includes('status-source')),
+      '[Q9 / R28-D4 / R30-A6 / Commit 5N] live #45 declares requiresStatusSource=true, clearing the status-source hard error',
     ).toBe(false);
     expect(
       validateGameData({
@@ -8584,8 +8586,8 @@ describe('Ashtide game data validation', () => {
             ? { ...c, draftPolicy: { ...c.draftPolicy, requiresStatusSource: false } }
             : c,
         ),
-      }).warnings.some((w) => w.includes('ballistics-slag-contagion') && w.includes('status-source')),
-      '[R28-D4 / R30-A6] static monitor still warns if #45 omits requiresStatusSource=true',
+      }).errors.some((e) => e.includes('ballistics-slag-contagion') && e.includes('status-source')),
+      '[R28-D4 / R30-A6 / Commit 5N] hard-errors if #45 omits requiresStatusSource=true',
     ).toBe(true);
     expect(
       legacy3BMonitorRes.errors.some((e) => e.includes('ballistics-shred-resonance') && e.includes('T4') && e.includes('T5')),
@@ -9358,5 +9360,119 @@ describe('Ashtide game data validation', () => {
     expect(codex).toContain('1.49x');
     expect(codex).toContain('92%');
     expect(codex).toContain('78%');
+  });
+
+  it('[Commit 5N] promotes Q8/Q9-closed #16+#49/#50 cap=36 & #45 requiresStatusSource to hard errors, guards #26<->#16/#23 & #59 barrierCap<=maxBarrierPerTide, and locks 50-card warnings <= 3', () => {
+    const allExpansion30: readonly ExpansionUpgradeCardDef[] = [
+      ...EXPANSION_UPGRADE_CARDS,
+      ...BATCH3A_EXPANSION_CARDS,
+      ...BATCH3B_EXPANSION_CARDS,
+    ];
+    const fullLive50 = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: allExpansion30,
+      expansionAshlings: EXPANSION_ASHLINGS,
+      expansionTideReplacements: EXPANSION_TIDE_REPLACEMENTS,
+      ashlingDebutByTide: ASHLING_DEBUT_BY_TIDE,
+      eliteAffixes: ASHLING_ELITE_AFFIXES,
+      eliteVariants: EXPANSION_ELITE_VARIANTS,
+      eliteSchedule: EXPANSION_ELITE_SCHEDULE,
+    });
+    expect(fullLive50.errors).toEqual([]);
+    expect(fullLive50.warnings.length).toBeLessThanOrEqual(3);
+
+    // 1. [Q9] Stripping requiresStatusSource from #45 must now be a hard ERROR (promoted from [WARN])
+    const noGate45 = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: allExpansion30.map((c) =>
+        c.id === 'ballistics-slag-contagion'
+          ? { ...c, draftPolicy: { ...c.draftPolicy, requiresStatusSource: false } }
+          : c,
+      ),
+    });
+    expect(
+      noGate45.errors.some((e) => e.includes('ballistics-slag-contagion') && e.includes('status-source')),
+      '[Commit 5N] #45 without status-source draft prerequisite must now be a hard error',
+    ).toBe(true);
+
+    // 2. [Q8] Raising #49 or #50 minMaxBarrier back to 48 alongside #16 must now be a hard ERROR (promoted from [WARN])
+    for (const partnerId of ['survival-aegis-discharge', 'survival-kinetic-bulwark-slam'] as const) {
+      const cap48Res = validateGameData({
+        ...cloneBundle(),
+        tunings: FIELD_TUNINGS,
+        expansionCards: allExpansion30.map((c) =>
+          c.id === partnerId
+            ? {
+                ...c,
+                ruleHook: {
+                  ...c.ruleHook,
+                  effects: c.ruleHook.effects.map((e) =>
+                    e.kind === 'aegis_shield_discharge' || e.kind === 'kinetic_bulwark_slam'
+                      ? { ...e, minMaxBarrier: 48 }
+                      : e,
+                  ),
+                },
+              }
+            : c,
+        ),
+      });
+      expect(
+        cap48Res.errors.some((e) => e.includes('cross-card barrier stacking') && e.includes(partnerId)),
+        `[Commit 5N] #16 + ${partnerId} combined barrier cap=48 > 36 must now be a hard error`,
+      ).toBe(true);
+    }
+
+    // 3. [Q9] #26 cryo_inversion_redline must enforce mutual exclusion with #16 manual_vent_barrier & #23 quench_discharge_cone
+    for (const conflictId of ['survival-emergency-purge-shield', 'chassis-quench-discharge'] as const) {
+      const unconflicted26 = validateGameData({
+        ...cloneBundle(),
+        tunings: FIELD_TUNINGS,
+        expansionCards: allExpansion30.map((c) =>
+          c.id === 'chassis-cryo-inversion-core'
+            ? {
+                ...c,
+                draftPolicy: {
+                  ...c.draftPolicy,
+                  conflictsWithCardIds: (c.draftPolicy.conflictsWithCardIds ?? []).filter((id) => id !== conflictId),
+                },
+              }
+            : c,
+        ),
+      });
+      expect(
+        unconflicted26.errors.some((e) => e.includes('chassis-cryo-inversion-core') && e.includes(conflictId)),
+        `[Commit 5N] #26 cryo_inversion_redline must enforce mutual exclusion with ${conflictId}`,
+      ).toBe(true);
+    }
+
+    // 4. [Q9] #59 weld_drone_bay must enforce barrierCap <= maxBarrierPerTide so full-barrier hull weld is reachable in 1 tide
+    const unreachableWeld59 = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: allExpansion30.map((c) =>
+        c.id === 'survival-weld-drone-bay'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'weld_drone_bay' ? { ...e, barrierCap: 32, maxBarrierPerTide: 24 } : e,
+                ),
+              },
+            }
+          : c,
+      ),
+    });
+    expect(
+      unreachableWeld59.errors.some((e) => e.includes('weld_drone_bay') && e.includes('barrierCap')),
+      '[Commit 5N] #59 weld_drone_bay must reject barrierCap > maxBarrierPerTide (unreachable single-tide hull repair)',
+    ).toBe(true);
+
+    // 5. CODEX.md syncs live #45 requiresStatusSource & 3-warning 50-card milestone
+    const codex = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    expect(codex).toContain('3 条');
+    expect(codex).toContain('Commit 5N');
   });
 });
