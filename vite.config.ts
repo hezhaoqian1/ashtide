@@ -9,9 +9,8 @@ const port =
     : 16782;
 
 const rootDir = fileURLToPath(new URL('.', import.meta.url));
-const phaserSlimEntry = resolve(rootDir, 'src/phaser-slim.ts');
 
-const phaserFeatureDefines: Record<string, string> = {
+export const PHASER_FEATURE_DEFINES: Readonly<Record<string, string>> = Object.freeze({
   'typeof CANVAS_RENDERER': JSON.stringify(true),
   'typeof WEBGL_RENDERER': JSON.stringify(true),
   'typeof WEBGL_DEBUG': JSON.stringify(false),
@@ -20,32 +19,51 @@ const phaserFeatureDefines: Record<string, string> = {
   'typeof PLUGIN_CAMERA3D': JSON.stringify(false),
   'typeof PLUGIN_FBINSTANT': JSON.stringify(false),
   'typeof FEATURE_SOUND': JSON.stringify(false),
-};
+});
+
+export interface PhaserSlimViteOptions {
+  readonly define: Record<string, string>;
+  readonly resolve: {
+    readonly alias: Array<{
+      readonly find: RegExp;
+      readonly replacement: string;
+    }>;
+  };
+  readonly optimizeDeps: {
+    readonly rolldownOptions: {
+      readonly transform: {
+        readonly define: Record<string, string>;
+      };
+    };
+  };
+}
+
+export function createPhaserSlimViteOptions(projectRoot: string = rootDir): PhaserSlimViteOptions {
+  return {
+    define: { ...PHASER_FEATURE_DEFINES },
+    resolve: {
+      alias: [
+        {
+          find: /^phaser$/,
+          replacement: resolve(projectRoot, 'src/phaser-slim.ts'),
+        },
+      ],
+    },
+    optimizeDeps: {
+      rolldownOptions: {
+        transform: {
+          define: { ...PHASER_FEATURE_DEFINES },
+        },
+      },
+    },
+  };
+}
 
 export default defineConfig(({ mode }) => {
   const isVitest = Boolean(process.env.VITEST) || mode === 'test';
 
   return {
-    ...(isVitest
-      ? {}
-      : {
-          define: phaserFeatureDefines,
-          resolve: {
-            alias: [
-              {
-                find: /^phaser$/,
-                replacement: phaserSlimEntry,
-              },
-            ],
-          },
-          optimizeDeps: {
-            rolldownOptions: {
-              transform: {
-                define: phaserFeatureDefines,
-              },
-            },
-          },
-        }),
+    ...(isVitest ? {} : createPhaserSlimViteOptions(rootDir)),
     build: {
       rolldownOptions: {
         output: {

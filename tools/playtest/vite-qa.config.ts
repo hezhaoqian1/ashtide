@@ -1,5 +1,9 @@
 /// <reference path="./node-env.d.ts" />
 import { resolve } from 'node:path';
+import {
+  createPhaserSlimViteOptions,
+  type PhaserSlimViteOptions,
+} from '../../vite.config.ts';
 
 export interface ViteQaServerOptions {
   readonly host: string;
@@ -8,7 +12,7 @@ export interface ViteQaServerOptions {
   readonly headers: Readonly<Record<string, string>>;
 }
 
-export interface ViteQaConfig {
+export interface ViteQaConfig extends PhaserSlimViteOptions {
   readonly server: ViteQaServerOptions;
   readonly preview: ViteQaServerOptions;
 }
@@ -40,6 +44,7 @@ export function createViteQaConfig(
   };
 
   return {
+    ...createPhaserSlimViteOptions(qaRoot),
     server: {
       host: '127.0.0.1',
       port,
