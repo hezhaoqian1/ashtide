@@ -142,6 +142,9 @@ export function isValidMetaCardId(id: unknown): id is string {
 }
 
 export function getMetaBonusNextCost(id: MetaBonusId, level: number): number | null {
+  if (typeof id !== 'string' || !Object.prototype.hasOwnProperty.call(META_BONUS_BY_ID, id)) {
+    return null;
+  }
   const def = META_BONUS_BY_ID[id];
   const clamped = clampInt(level, 0, def.maxLevel);
   if (clamped >= def.maxLevel) {

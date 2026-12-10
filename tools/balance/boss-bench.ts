@@ -541,7 +541,10 @@ function hasInterruptibleBossTelegraph(boss: Asher): boolean {
   ) {
     return true;
   }
-  if (boss.tidebringerId !== undefined) {
+  if (
+    typeof boss.tidebringerId === 'string' &&
+    Object.prototype.hasOwnProperty.call(TIDEBRINGER_BY_ID, boss.tidebringerId)
+  ) {
     const def = TIDEBRINGER_BY_ID[boss.tidebringerId];
     const phase = def?.phases[Math.max(0, (boss.formIndex ?? 1) - 1)];
     if (phase !== undefined && phase.pressure?.kind === boss.telegraphKind) {
@@ -828,7 +831,10 @@ function evaluateBotThermalState(state: SimState): BotThermalEval {
       if (a.telegraphKind === 'heat_flare') {
         bossTelegraphingHeatFlare = true;
         let flareAdd = 16;
-        if (a.tidebringerId !== undefined) {
+        if (
+          typeof a.tidebringerId === 'string' &&
+          Object.prototype.hasOwnProperty.call(TIDEBRINGER_BY_ID, a.tidebringerId)
+        ) {
           const def = TIDEBRINGER_BY_ID[a.tidebringerId];
           const phase = def?.phases[Math.max(0, (a.formIndex ?? 1) - 1)];
           if (phase?.pressure?.kind === 'heat_flare' && Number.isFinite(phase.pressure.turretHeatAdd)) {
@@ -838,7 +844,7 @@ function evaluateBotThermalState(state: SimState): BotThermalEval {
         if (flareAdd > bossFlareHeatAdd) {
           bossFlareHeatAdd = flareAdd;
         }
-      } else if (hasInterruptibleBossTelegraph(a)) {
+      } else if (Number.isFinite(a.x) && Number.isFinite(a.y) && hasInterruptibleBossTelegraph(a)) {
         bossTelegraphingChargeInterrupt = true;
       }
     } else if (

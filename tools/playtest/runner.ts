@@ -694,18 +694,25 @@ export function buildPerfByTide(
   ).sort((a, b) => Number(a) - Number(b));
   for (let i = 0; i < tideKeys.length; i += 1) {
     const key = tideKeys[i]!;
-    const samples = combatFrameWorkByTide?.[key] ?? [];
+    const samples =
+      combatFrameWorkByTide && Object.prototype.hasOwnProperty.call(combatFrameWorkByTide, key)
+        ? (combatFrameWorkByTide[key] ?? [])
+        : [];
     const activeSamples = simActiveCombatFrameWorkByTide
       ? (Object.prototype.hasOwnProperty.call(simActiveCombatFrameWorkByTide, key)
           ? (simActiveCombatFrameWorkByTide[key] ?? [])
           : [])
       : samples;
+    const peakConcurrent =
+      peakConcurrentByTide && Object.prototype.hasOwnProperty.call(peakConcurrentByTide, key)
+        ? (peakConcurrentByTide[key] ?? 0)
+        : 0;
     perfByTide[key] = {
       combatFrames: samples.length,
       frameWorkMs: computePercentiles(samples),
       simActiveCombatFrames: activeSamples.length,
       simActiveFrameWorkMs: computePercentiles(activeSamples),
-      peakConcurrent: peakConcurrentByTide?.[key] ?? 0,
+      peakConcurrent,
     };
   }
   return perfByTide;

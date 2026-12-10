@@ -184,6 +184,26 @@ function finiteOr(value: number | undefined, fallback: number): number {
   return value !== undefined && Number.isFinite(value) ? value : fallback;
 }
 
+function blendFiniteConvex(a: number, b: number, rawRatio: number): number {
+  if (a === b) {
+    return a;
+  }
+  const r = rawRatio <= 0 ? 0 : rawRatio >= 1 ? 1 : rawRatio;
+  if (r === 0) {
+    return a;
+  }
+  if (r === 1) {
+    return b;
+  }
+  const lo = a < b ? a : b;
+  const hi = a < b ? b : a;
+  const blended = a * (1 - r) + b * r;
+  if (!Number.isFinite(blended)) {
+    return blended > 0 ? hi : blended < 0 ? lo : a * 0.5 + b * 0.5;
+  }
+  return blended < lo ? lo : blended > hi ? hi : blended;
+}
+
 function sanitizeColorHex(colorHex: number | undefined): number {
   if (colorHex === undefined || !Number.isFinite(colorHex)) {
     return DEFAULT_ASH_COLOR_HEX;
@@ -611,13 +631,13 @@ export class KillClusterer {
     cluster.sumY += y;
     const cx = cluster.sumX / nextCount;
     const cy = cluster.sumY / nextCount;
-    const invNext = 1 / nextCount;
+    const sampleRatio = 1 / nextCount;
     cluster.centroidX = Number.isFinite(cx)
       ? cx
-      : cluster.centroidX * ((nextCount - 1) * invNext) + x * invNext;
+      : blendFiniteConvex(cluster.centroidX, x, sampleRatio);
     cluster.centroidY = Number.isFinite(cy)
       ? cy
-      : cluster.centroidY * ((nextCount - 1) * invNext) + y * invNext;
+      : blendFiniteConvex(cluster.centroidY, y, sampleRatio);
 
     if (x < cluster.minX) {
       cluster.minX = x;
@@ -766,13 +786,13 @@ export class KillClusterer {
     a.sumY += b.sumY;
     const cx = a.sumX / totalCount;
     const cy = a.sumY / totalCount;
-    const invTotal = 1 / totalCount;
+    const ratioB = b.count / totalCount;
     a.centroidX = Number.isFinite(cx)
       ? cx
-      : a.centroidX * (prevCountA * invTotal) + b.centroidX * (b.count * invTotal);
+      : blendFiniteConvex(a.centroidX, b.centroidX, ratioB);
     a.centroidY = Number.isFinite(cy)
       ? cy
-      : a.centroidY * (prevCountA * invTotal) + b.centroidY * (b.count * invTotal);
+      : blendFiniteConvex(a.centroidY, b.centroidY, ratioB);
 
     if (b.minX < a.minX) {
       a.minX = b.minX;

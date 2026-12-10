@@ -9129,4 +9129,39 @@ describe('Ashtide game data validation', () => {
     validBundle.ashlings[armoredIdx] = { ...armored, shieldDamageReduction: 0.95 };
     expect(validateGameData(validBundle).ok).toBe(true);
   });
+
+  it('[R19-AUD-1] guards Object.prototype keys in hasBuildBurnSource and plain-object ownedTuningCounts', () => {
+    expect(() =>
+      hasBuildBurnSource('toString' as unknown as (typeof TURRET_IDS)[number], new Map()),
+    ).not.toThrow();
+    expect(
+      hasBuildBurnSource('toString' as unknown as (typeof TURRET_IDS)[number], new Map()),
+    ).toBe(false);
+    expect(
+      hasBuildBurnSource('constructor' as unknown as (typeof TURRET_IDS)[number], new Map()),
+    ).toBe(false);
+
+    const protoTuning = {
+      ...FIELD_TUNINGS[0]!,
+      id: 'toString',
+      maxStacks: 3,
+    };
+    const fromMap = generateFieldTuningOffer({
+      tideNumber: 2,
+      tunings: [protoTuning],
+      ownedTuningCounts: new Map(),
+      rng: { next: () => 0 },
+      offerCount: 1,
+    });
+    const fromPlainObj = generateFieldTuningOffer({
+      tideNumber: 2,
+      tunings: [protoTuning],
+      ownedTuningCounts: {},
+      rng: { next: () => 0 },
+      offerCount: 1,
+    });
+    expect(fromMap).toHaveLength(1);
+    expect(fromPlainObj).toHaveLength(1);
+    expect(fromPlainObj[0]?.id).toBe('toString');
+  });
 });

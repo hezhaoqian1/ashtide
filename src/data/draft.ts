@@ -421,7 +421,10 @@ export function hasBuildBurnSource(
   catalog?: readonly DraftableCardDef[],
   ownedCardIds?: ReadonlySet<string>,
 ): boolean {
-  const turret = TURRET_BY_ID[turretId];
+  const turret =
+    typeof turretId === 'string' && Object.prototype.hasOwnProperty.call(TURRET_BY_ID, turretId)
+      ? TURRET_BY_ID[turretId]
+      : undefined;
   if (
     turret !== undefined &&
     Number.isFinite(turret.stats.burnDurationSec) &&
@@ -1027,7 +1030,12 @@ export function generateFieldTuningOffer(
     if (counts === undefined) {
       return 0;
     }
-    const raw = counts instanceof Map ? counts.get(id) : (counts as Readonly<Record<string, number>>)[id];
+    const raw =
+      counts instanceof Map
+        ? counts.get(id)
+        : Object.prototype.hasOwnProperty.call(counts, id)
+          ? (counts as Readonly<Record<string, number>>)[id]
+          : undefined;
     if (raw === undefined) {
       return 0;
     }

@@ -610,9 +610,15 @@ export interface SimAshlingDef extends AshlingDef {
  */
 export function makeAsherSpecFromDef(def: SimAshlingDef, hpScale = 1): AsherSpec {
   const safeScale = sanitizeFinite(hpScale, 1, 0.1, 100);
-  const maxHp = Math.max(1, Math.round(def.hp * safeScale));
-  const maxShield = def.shield > 0 ? Math.round(def.shield * safeScale) : 0;
-  const speed = Number((def.speed * ROAD_TO_WORLD_SCALE).toFixed(2));
+  const safeHp = sanitizeFinite(def.hp, 1, 1, 1_000_000_000);
+  const maxHp = Math.max(1, Math.round(safeHp * safeScale));
+  const safeShield =
+    Number.isFinite(def.shield) && def.shield > 0
+      ? sanitizeFinite(def.shield, 0, 0, 1_000_000_000)
+      : 0;
+  const maxShield = safeShield > 0 ? Math.round(safeShield * safeScale) : 0;
+  const safeSpeed = sanitizeFinite(def.speed, 0, 0, 10_000);
+  const speed = Number((safeSpeed * ROAD_TO_WORLD_SCALE).toFixed(2));
   const radius =
     def.visualRadius !== undefined && Number.isFinite(def.visualRadius) && def.visualRadius > 0
       ? Math.round(sanitizeFinite(def.visualRadius, 12, 4, 80))
@@ -639,16 +645,27 @@ export function makeAsherSpecFromDef(def: SimAshlingDef, hpScale = 1): AsherSpec
                           : def.archetype === 'sprinter'
                             ? 11
                             : 12;
-  const reward = Math.max(3, Math.round(def.threatWeight * 12));
+  const safeThreatWeight = sanitizeFinite(def.threatWeight, 0, 0, 10_000);
+  const reward = Math.max(3, Math.round(safeThreatWeight * 12));
+  const safeAttackRange =
+    Number.isFinite(def.attackRange) && def.attackRange > 0
+      ? sanitizeFinite(def.attackRange, 0, 0, 10_000)
+      : 0;
   const stopRange =
-    def.attackRange > 0 ? Number((def.attackRange * ROAD_TO_WORLD_SCALE).toFixed(4)) : 0;
+    safeAttackRange > 0 ? Number((safeAttackRange * ROAD_TO_WORLD_SCALE).toFixed(4)) : 0;
+  const contactDamage = sanitizeFinite(def.contactDamage, 0, 0, 1_000_000_000);
+  const hardness = sanitizeFinite(def.armorHardness, 0, 0, 1);
+  const shieldDamageReduction = sanitizeFinite(def.shieldDamageReduction, 0, 0, 1);
+  const kbResist = sanitizeFinite(def.knockbackResist, 0, 0, 1);
   const turretHeatOnHit =
     def.turretHeatOnHit !== undefined && Number.isFinite(def.turretHeatOnHit) && def.turretHeatOnHit > 0
       ? sanitizeFinite(def.turretHeatOnHit, 0, 0, 1_000_000)
       : 0;
   const bulwarkAura =
     def.bulwarkAura !== undefined &&
+    Number.isFinite(def.bulwarkAura.radius) &&
     def.bulwarkAura.radius > 0 &&
+    Number.isFinite(def.bulwarkAura.damageReduction) &&
     def.bulwarkAura.damageReduction > 0
       ? {
           radius: Number(
@@ -663,7 +680,9 @@ export function makeAsherSpecFromDef(def: SimAshlingDef, hpScale = 1): AsherSpec
       : undefined;
   const enrage =
     def.enrage !== undefined &&
+    Number.isFinite(def.enrage.hpThresholdRatio) &&
     def.enrage.hpThresholdRatio > 0 &&
+    Number.isFinite(def.enrage.speedMultiplier) &&
     def.enrage.speedMultiplier > 0
       ? {
           hpThresholdRatio: clamp(
@@ -687,19 +706,22 @@ export function makeAsherSpecFromDef(def: SimAshlingDef, hpScale = 1): AsherSpec
     armor: 0,
     speed,
     radius,
-    contactDamage: def.contactDamage,
+    contactDamage,
     reward,
-    hardness: def.armorHardness,
+    hardness,
     ...(unshieldedHardness !== undefined ? { unshieldedHardness } : {}),
     ...(shieldBlocksPierce ? { shieldBlocksPierce: true } : {}),
-    shieldDamageReduction: def.shieldDamageReduction,
-    kbResist: def.knockbackResist,
+    shieldDamageReduction,
+    kbResist,
     stopRange,
-    ...(def.splitIntoId !== undefined && def.splitCount !== undefined && def.splitCount > 0
-      ? { splitIntoId: def.splitIntoId, splitCount: def.splitCount }
+    ...(def.splitIntoId !== undefined &&
+    def.splitCount !== undefined &&
+    Number.isFinite(def.splitCount) &&
+    def.splitCount > 0
+      ? { splitIntoId: def.splitIntoId, splitCount: Math.max(1, Math.trunc(sanitizeFinite(def.splitCount, 1, 1, 100))) }
       : {}),
-    ...(stopRange > 0 && def.attackCooldownSec > 0
-      ? { attackCooldownSec: def.attackCooldownSec }
+    ...(stopRange > 0 && Number.isFinite(def.attackCooldownSec) && def.attackCooldownSec > 0
+      ? { attackCooldownSec: sanitizeFinite(def.attackCooldownSec, 1, 1e-6, 600) }
       : {}),
     ...(turretHeatOnHit > 0 ? { turretHeatOnHit } : {}),
     ...(def.selfDestructOnAttack === true ? { selfDestructOnAttack: true } : {}),

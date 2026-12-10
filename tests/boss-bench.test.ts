@@ -1482,5 +1482,89 @@ describe('boss-bench: CLI argument parsing and option validation', () => {
         `[d42e07fd-GAP-1] range=${String(unlimitedRange)} must select valid finite enemy 20100 over corrupted 20999`,
       ).toBe(20100);
     }
+
+    // 4. [Commit 26 RedTeam P1] Prototype tidebringerId ('toString') must not throw on heat_flare or lunge_surge,
+    //    and non-finite boss coordinates must NOT arm bossTelegraphingChargeInterrupt.
+    const protoBossHeat = makeAsher({
+      id: 26001,
+      kind: 'tidebringer-breachfang',
+      tidebringerId: 'toString' as unknown as Asher['tidebringerId'],
+      archetype: 'warden',
+      x: TURRET_X,
+      y: 360,
+      radius: 49,
+      hp: 1500,
+      maxHp: 3520,
+      isBoss: true,
+      formIndex: 2,
+      entranceComplete: true,
+      telegraphKind: 'heat_flare',
+      telegraphTicksLeft: 30,
+    });
+    const protoHeatState = makeManualState('ashrain');
+    protoHeatState.ashers = [protoBossHeat];
+    expect(() => chooseBotInput(protoHeatState)).not.toThrow();
+    expect(selectBotTarget(protoHeatState)?.id).toBe(26001);
+
+    const protoBossLunge = makeAsher({
+      ...protoBossHeat,
+      id: 26002,
+      telegraphKind: 'lunge_surge',
+      chargeInterruptThresholdRatio: undefined,
+    });
+    const protoLungeState = makeManualState('ashrain');
+    protoLungeState.ashers = [protoBossLunge];
+    expect(() => chooseBotInput(protoLungeState)).not.toThrow();
+    expect(selectBotTarget(protoLungeState)?.id).toBe(26002);
+
+    // Non-finite boss coordinates with lunge_surge must NOT set bossTelegraphingChargeInterrupt = true:
+    // with skitter reserving 12 heat (safeHeatCeiling = 85), at heat=87 corrupted NaN/Inf boss holds fire off (false),
+    // whereas a valid finite-coord lunge_surge boss drops imminentHeatReserve and keeps firing (true).
+    const reserveSkitter = makeAsher({
+      id: 26003,
+      kind: 'flare-skitter',
+      archetype: 'sprinter',
+      x: TURRET_X + 40,
+      y: 600,
+      radius: 14,
+      hp: 80,
+      maxHp: 80,
+      selfDestructOnAttack: true,
+      turretHeatOnHit: 12,
+    });
+    const validLungeBoss = makeAsher({
+      id: 26004,
+      kind: 'tidebringer-ironspine',
+      tidebringerId: 'tidebringer-ironspine',
+      archetype: 'warden',
+      x: TURRET_X,
+      y: 360,
+      radius: 49,
+      hp: 1500,
+      maxHp: 3520,
+      isBoss: true,
+      formIndex: 2,
+      entranceComplete: true,
+      telegraphKind: 'lunge_surge',
+      telegraphTicksLeft: 30,
+      chargeInterruptThresholdRatio: 0.12,
+    });
+    const finiteBossState = makeManualState('ashrain');
+    finiteBossState.ashers = [validLungeBoss, reserveSkitter];
+    finiteBossState.turret.heat = 87;
+    expect(
+      shouldBotHoldFire(finiteBossState, 0),
+      '[Commit 26] finite-coord lunge_surge boss arms charge-interrupt override at heat=87',
+    ).toBe(true);
+
+    for (const badPatch of [{ x: Number.NaN }, { y: Number.POSITIVE_INFINITY }] as const) {
+      const nanBossState = makeManualState('ashrain');
+      nanBossState.ashers = [{ ...validLungeBoss, id: 26005, ...badPatch }, reserveSkitter];
+      nanBossState.turret.heat = 87;
+      expect(
+        shouldBotHoldFire(nanBossState, 0),
+        `[Commit 26] non-finite boss coords (${JSON.stringify(badPatch)}) must NOT arm charge-interrupt override`,
+      ).toBe(false);
+    }
   });
 });

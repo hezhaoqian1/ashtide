@@ -804,4 +804,54 @@ describe('Mainline 1: 6->12 Ashling core sim mechanics', () => {
       isHeatRangedChargingBraced({ ...chargingHexer, hp: Number.POSITIVE_INFINITY }, DEFENSE_LINE_Y),
     ).toBe(false);
   });
+
+  it('[R19-AUD-4] makeAsherSpecFromDef sanitizes non-finite core stats and drops non-finite bulwarkAura/enrage', () => {
+    const corruptedDef: SimAshlingDef = {
+      id: 'corrupted-ashling',
+      name: 'Corrupted',
+      archetype: 'crawler',
+      hp: Number.NaN,
+      shield: Number.POSITIVE_INFINITY,
+      speed: Number.NaN,
+      threatWeight: Number.NaN,
+      attackRange: Number.POSITIVE_INFINITY,
+      attackCooldownSec: Number.POSITIVE_INFINITY,
+      contactDamage: Number.NaN,
+      armorHardness: Number.NaN,
+      shieldDamageReduction: Number.POSITIVE_INFINITY,
+      knockbackResist: Number.NaN,
+      splitIntoId: 'ash-mite',
+      splitCount: Number.POSITIVE_INFINITY,
+      bulwarkAura: { radius: Number.POSITIVE_INFINITY, damageReduction: 0.4 },
+      enrage: { hpThresholdRatio: Number.POSITIVE_INFINITY, speedMultiplier: 1.5 },
+    };
+    const spec = makeAsherSpecFromDef(corruptedDef);
+    expect(Number.isFinite(spec.maxHp) && spec.maxHp >= 1).toBe(true);
+    expect(Number.isFinite(spec.maxShield) && spec.maxShield >= 0).toBe(true);
+    expect(Number.isFinite(spec.speed) && spec.speed >= 0).toBe(true);
+    expect(Number.isFinite(spec.reward) && spec.reward >= 3).toBe(true);
+    expect(Number.isFinite(spec.stopRange) && (spec.stopRange ?? 0) >= 0).toBe(true);
+    expect(Number.isFinite(spec.contactDamage) && spec.contactDamage >= 0).toBe(true);
+    expect(typeof spec.hardness === 'number' && Number.isFinite(spec.hardness) && spec.hardness >= 0 && spec.hardness <= 1).toBe(true);
+    expect(
+      typeof spec.shieldDamageReduction === 'number' &&
+        Number.isFinite(spec.shieldDamageReduction) &&
+        spec.shieldDamageReduction >= 0 &&
+        spec.shieldDamageReduction <= 1,
+    ).toBe(true);
+    expect(typeof spec.kbResist === 'number' && Number.isFinite(spec.kbResist) && spec.kbResist >= 0 && spec.kbResist <= 1).toBe(true);
+    expect(spec.attackCooldownSec).toBeUndefined();
+    expect(spec.splitCount).toBeUndefined();
+    expect(spec.bulwarkAura).toBeUndefined();
+    expect(spec.enrage).toBeUndefined();
+
+    // Ensure finite positive attackRange still rejects non-finite attackCooldownSec (not shadowed by stopRange === 0)
+    const rangedBadCd = makeAsherSpecFromDef({
+      ...corruptedDef,
+      attackRange: 540,
+      attackCooldownSec: Number.POSITIVE_INFINITY,
+    });
+    expect(rangedBadCd.stopRange).toBeGreaterThan(0);
+    expect(rangedBadCd.attackCooldownSec).toBeUndefined();
+  });
 });

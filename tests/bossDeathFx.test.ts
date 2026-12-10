@@ -709,5 +709,17 @@ describe('BossDeathFxController: multi-stage spectacle, bouncing scrap field, an
     expect(performance.now() - tInf).toBeLessThan(25);
     expect(fx.isActive()).toBe(false);
     expect(fx.getActiveScrapView()).toHaveLength(0);
+
+    // [Commit 24 P2] Overflow-free midpoint (left * 0.5 + right * 0.5) on huge finite roadBounds
+    fx.triggerBossDeath(
+      Number.NaN,
+      Number.NaN,
+      44,
+      { left: 1e308, right: 1.5e308, top: 1e308, bottom: 1.5e308 },
+      44,
+    );
+    const fb = fx.update(16, makeA11y({ flashEnabled: true, flashIntensity: 1 }));
+    expect(Number.isFinite(fb.originCueX)).toBe(true);
+    expect(Number.isFinite(fb.originCueY)).toBe(true);
   });
 });

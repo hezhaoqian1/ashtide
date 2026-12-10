@@ -26,6 +26,7 @@ import {
   computeMetaMilestones,
   createDefaultMetaSaveData,
   createMetaSaveEnvelope,
+  getMetaBonusNextCost,
   inspectExternalMetaSave,
   isFutureBackupAlreadyArchivedOrSuperseded,
   isValidMetaCardId,
@@ -16585,6 +16586,14 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
     ).toBe(true);
     expect(salvageOnly3AB.data.unlockedCardIds).toContain('chassis-cryo-inversion-core');
     expect(salvageOnly3AB.data.unlockedCardIds).toContain('survival-emergency-bulkhead');
+  });
+
+  it('[R19-AUD-3] getMetaBonusNextCost returns null cleanly for unknown or Object.prototype bonus IDs', () => {
+    expect(getMetaBonusNextCost(META_BONUSES[0]!.id, 0)).toBe(META_BONUSES[0]!.costs[0]);
+    for (const badId of ['bogus', 'toString', 'constructor', '__proto__']) {
+      expect(() => getMetaBonusNextCost(badId as unknown as MetaBonusId, 0)).not.toThrow();
+      expect(getMetaBonusNextCost(badId as unknown as MetaBonusId, 0)).toBeNull();
+    }
   });
 });
 

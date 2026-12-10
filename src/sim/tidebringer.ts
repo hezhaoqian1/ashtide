@@ -266,6 +266,14 @@ function applyBarrageCoreExposure(asher: Asher, phase: TidebringerPhaseDef): voi
   asher.shieldDamageReduction = Math.min(baseShieldDr, BARRAGE_CORE_EXPOSED_SHIELD_DR);
 }
 
+function resolveTidebringerDef(id: Asher['tidebringerId']): TidebringerDef | undefined {
+  return id !== undefined &&
+    typeof id === 'string' &&
+    Object.prototype.hasOwnProperty.call(TIDEBRINGER_BY_ID, id)
+    ? TIDEBRINGER_BY_ID[id]
+    : undefined;
+}
+
 function restoreTidebringerPhaseDefenseStats(
   asher: Asher,
   phase?: TidebringerPhaseDef,
@@ -274,7 +282,7 @@ function restoreTidebringerPhaseDefenseStats(
     return;
   }
   const resolvedPhase =
-    phase ?? TIDEBRINGER_BY_ID[asher.tidebringerId]?.phases[Math.max(0, asher.formIndex - 1)];
+    phase ?? resolveTidebringerDef(asher.tidebringerId)?.phases[Math.max(0, asher.formIndex - 1)];
   if (resolvedPhase === undefined) {
     return;
   }
@@ -390,7 +398,7 @@ export function isClimaxTidebringer(asher: Pick<Asher, 'isBoss' | 'tidebringerId
   if (!asher.isBoss || asher.tidebringerId === undefined) {
     return false;
   }
-  return TIDEBRINGER_BY_ID[asher.tidebringerId]?.deathTier === 'climax';
+  return resolveTidebringerDef(asher.tidebringerId)?.deathTier === 'climax';
 }
 
 /**
@@ -411,7 +419,7 @@ export function getActiveTidebringerRuleOverrideFromAshers(
     ) {
       continue;
     }
-    const def = TIDEBRINGER_BY_ID[a.tidebringerId];
+    const def = resolveTidebringerDef(a.tidebringerId);
     const phase = def?.phases[a.formIndex - 1];
     if (phase?.ruleOverride !== undefined) {
       return phase.ruleOverride;
@@ -625,8 +633,7 @@ export function notifySummonedEscortKilled(
         if (wasActiveTelegraphOrSurge) {
           boss.vx = 0;
           boss.vy = 0;
-          const bossDef =
-            boss.tidebringerId !== undefined ? TIDEBRINGER_BY_ID[boss.tidebringerId] : undefined;
+          const bossDef = resolveTidebringerDef(boss.tidebringerId);
           const bossPhase = bossDef?.phases[Math.max(0, (boss.formIndex ?? 1) - 1)];
           if (bossPhase !== undefined) {
             boss.kbResist = clamp(sanitizeFinite(bossPhase.knockbackResist, 0, 0, 1), 0, 1);
@@ -1040,7 +1047,7 @@ export function resolveTidebringerPhaseGate(
   nextHp: number,
 ): TidebringerPhaseTransitionPending | null {
   if (asher.tidebringerId !== undefined) {
-    const def = TIDEBRINGER_BY_ID[asher.tidebringerId];
+    const def = resolveTidebringerDef(asher.tidebringerId);
     if (def !== undefined && asher.formIndex >= 1 && asher.formIndex < def.phases.length) {
       const nextPhase = def.phases[asher.formIndex];
       if (nextPhase !== undefined) {
@@ -1546,7 +1553,7 @@ export function syncTidebringerPhase1Entrance(
     ) {
       continue;
     }
-    const def = TIDEBRINGER_BY_ID[asher.tidebringerId];
+    const def = resolveTidebringerDef(asher.tidebringerId);
     const phase = def?.phases[0];
     if (phase !== undefined) {
       ensurePhase1EntranceSummon(state, asher, phase, events, helpers);
@@ -1638,8 +1645,7 @@ export function maybeTriggerTidebringerChargeInterrupt(
     sanitizeFinite(asher.telegraphDamageTaken ?? 0, 0, 0, 1_000_000_000) + safeDamage;
   asher.telegraphDamageTaken = accumulatedDmg;
 
-  const def =
-    asher.tidebringerId !== undefined ? TIDEBRINGER_BY_ID[asher.tidebringerId] : undefined;
+  const def = resolveTidebringerDef(asher.tidebringerId);
   const phase = def?.phases[asher.formIndex - 1];
   const phaseCi = phase?.chargeInterrupt;
 
@@ -2024,9 +2030,9 @@ export function stepTidebringerAbilities(
         continue;
       }
 
-      const def = TIDEBRINGER_BY_ID[asher.tidebringerId];
+      const def = resolveTidebringerDef(asher.tidebringerId);
       const phase = def?.phases[asher.formIndex - 1];
-      if (phase === undefined) {
+      if (def === undefined || phase === undefined) {
         continue;
       }
 
