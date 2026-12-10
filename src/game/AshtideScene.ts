@@ -3268,6 +3268,7 @@ export class AshtideScene extends Phaser.Scene {
   private funnelTideOverheats = 0;
   private funnelLastDamageWasSpitter = false;
   private funnelPendingDraftKind: TideDraftKind | null = null;
+  private funnelEarlyDangerCueReportedMask = 0;
   private readonly funnelOfferCardIdsScratch: string[] = [];
   private readonly onboardingViewScratch: MutableOnboardingViewState =
     createOnboardingViewScratch();
@@ -4457,6 +4458,7 @@ export class AshtideScene extends Phaser.Scene {
     this.funnelTideOverheats = 0;
     this.funnelLastDamageWasSpitter = false;
     this.funnelPendingDraftKind = null;
+    this.funnelEarlyDangerCueReportedMask = 0;
     this.funnelOfferCardIdsScratch.length = 0;
 
     this.startNewRun(this.runSeed);
@@ -4967,7 +4969,7 @@ export class AshtideScene extends Phaser.Scene {
           ) {
             this.leftClickBufferMs = 0;
           }
-          const triggeredHitstop = this.consumeSimEvents(events);
+          const triggeredHitstop = this.consumeSimEvents(events, phaseBeforeTick);
           this.detectAshlingShieldShatters();
           this.syncOnboardingThermalRescueState();
           this.checkAshlingDebutEmergence();
@@ -8941,6 +8943,7 @@ export class AshtideScene extends Phaser.Scene {
       this.funnelTideOverheats = 0;
       this.funnelLastDamageWasSpitter = false;
       this.funnelPendingDraftKind = null;
+      this.funnelEarlyDangerCueReportedMask = 0;
       this.funnelOfferCardIdsScratch.length = 0;
       this.metaStore = null;
       this.stressQueryConfigRead = false;
@@ -9234,6 +9237,7 @@ export class AshtideScene extends Phaser.Scene {
     this.funnelTideOverheats = 0;
     this.funnelLastDamageWasSpitter = false;
     this.funnelPendingDraftKind = null;
+    this.funnelEarlyDangerCueReportedMask = 0;
     this.funnelOfferCardIdsScratch.length = 0;
     this.onboardingFunnel.onTideStart(this.sim.tide, this.sessionFunnelElapsedMs);
     this.syncA11yToastPosition();
@@ -10687,7 +10691,7 @@ export class AshtideScene extends Phaser.Scene {
     }
   }
 
-  private consumeSimEvents(events: readonly SimEvent[]): boolean {
+  private consumeSimEvents(events: readonly SimEvent[], phaseBeforeTick?: SimPhase): boolean {
     if (events.length === 0) {
       this.clearPreStepProjectiles(false);
       this.sameTickFireRayCount = 0;
@@ -12137,8 +12141,9 @@ export class AshtideScene extends Phaser.Scene {
           const prevTier = Number.isFinite(ev.prevTier) ? ev.prevTier : this.lastKnownThrottleTier;
           const nextTierFinite = Number.isFinite(ev.tier);
           const isRealShift = prevTier !== null && nextTierFinite && ev.tier !== prevTier;
+          const effectivePhase = phaseBeforeTick ?? this.sim.phase;
           const isLiveThrottlePhase =
-            this.sim.phase === 'combat' || this.sim.phase === 'intermission';
+            effectivePhase === 'combat' || effectivePhase === 'intermission';
           if (nextTierFinite) {
             this.lastKnownThrottleTier = ev.tier;
             if (isRealShift && isLiveThrottlePhase) {
@@ -12163,7 +12168,7 @@ export class AshtideScene extends Phaser.Scene {
                 heatRatio,
                 this.sim.turret.overheated,
                 ev.tier,
-                this.sim.phase,
+                effectivePhase,
               );
               if (wasRescue && resolved) {
                 this.onboardingFunnel.recordThermalRescueResolved(this.sessionFunnelElapsedMs);
@@ -25260,11 +25265,16 @@ export class AshtideScene extends Phaser.Scene {
         }
       }
       if (triggered) {
-        this.onboardingFunnel.onEarlyDangerCueShown(
-          this.ashlingDebutBanner.getViewState().ashlingId,
-          this.sim.tide,
-          this.sessionFunnelElapsedMs,
-        );
+        const shownId = this.ashlingDebutBanner.getViewState().ashlingId;
+        const reportedBit = resolveEarlyAshlingDebutMaskBit(this.sim.tide, shownId);
+        if (reportedBit !== 0 && (this.funnelEarlyDangerCueReportedMask & reportedBit) === 0) {
+          this.funnelEarlyDangerCueReportedMask |= reportedBit;
+          this.onboardingFunnel.onEarlyDangerCueShown(
+            shownId,
+            this.sim.tide,
+            this.sessionFunnelElapsedMs,
+          );
+        }
       }
     }
     if (triggered) {

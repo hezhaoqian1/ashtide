@@ -696,7 +696,7 @@ interface SceneTestAccess {
   hudGfx: StubGfxView;
   overlayGfx: StubGfxView;
   computeHoldFire(): boolean;
-  consumeSimEvents(events: readonly unknown[]): boolean;
+  consumeSimEvents(events: readonly unknown[], phaseBeforeTick?: string): boolean;
   enterUpgradePhase(): void;
   openArmory(inputLockMs?: number): void;
   closeArmoryResumeRun(fromPointerClick?: boolean): void;
@@ -9454,5 +9454,157 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     } finally {
       win.localStorage = origStorage;
     }
+  });
+
+  it('53. [Audit 68776967 P1-1 & P2-5] thermal-rescue preemption does not double-count earlyDangerCuesShownCount in a single run, and final-tick combat throttle_change records using phaseBeforeTick', () => {
+    const win = globalThis.window as unknown as {
+      localStorage: { removeItem(k: string): void };
+    };
+    const readFunnel = () => window.__ashtideTelemetry?.()?.onboardingFunnel;
+
+    // Part A [P1-1]: Ember-spitter early danger cue on Tide 3 -> preempted within < 1690ms by overheat lockout ->
+    // re-displayed after rescue resolves -> earlyDangerCuesShownCount MUST stay 1 in Run 1 (and reset cleanly in Run 2)
+    win.localStorage.removeItem(META_SAVE_KEY);
+    win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+    const cueScene = new AshtideScene();
+    cueScene.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+    });
+    cueScene.create();
+    const cs = cueScene as unknown as SceneTestAccess & {
+      checkAshlingDebutEmergence(): void;
+      syncOnboardingThermalRescueState(): void;
+    };
+    cs.bannerTimerMs = 0;
+    cs.sim.tide = 3;
+    cs.sim.phase = 'combat';
+    cs.sim.turret.throttleTier = 1;
+    cs.sim.turret.heat = 0;
+    cs.sim.turret.overheated = false;
+    cs.sim.ashers = [
+      {
+        id: 701,
+        kind: 'ember-spitter',
+        name: '烬喉远吐',
+        archetype: 'spitter',
+        x: 270,
+        y: 260,
+        vx: 0,
+        vy: 0,
+        radius: 15,
+        hp: 60,
+        maxHp: 60,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0,
+        speed: 20,
+        contactDamage: 12,
+        reward: 8,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+      },
+    ];
+    // Complete Step 3 and let confirm toast expire so R3-A cue displays cleanly on Tide 3
+    cs.onboardingFlow.recordCardPicked();
+    cs.onboardingFlow.step(1500, 'combat', false);
+
+    cueScene.update(100, 50);
+    cs.checkAshlingDebutEmergence();
+    const afterFirstCue = readFunnel()!;
+    expect(afterFirstCue.earlyDangerCuesShownCount).toBe(1);
+    expect(afterFirstCue.earlyDangerCuesUniqueCount).toBe(1);
+
+    // Preempt within < 1690ms via overheat lockout at Tier 2 -> requeues ember-spitter
+    cs.sim.turret.throttleTier = 2;
+    cs.sim.turret.heat = cs.sim.turret.spec.maxHeat;
+    cs.sim.turret.overheated = true;
+    cs.syncOnboardingThermalRescueState();
+    expect(cs.onboardingFlow.isThermalRescueActive()).toBe(true);
+
+    // Resolve thermal rescue by downshifting to Tier 0 and expire confirm toast
+    cs.sim.turret.throttleTier = 0;
+    cs.sim.turret.heat = 0;
+    cs.sim.turret.overheated = false;
+    cs.consumeSimEvents([{ type: 'throttle_change', tick: 25, prevTier: 2, tier: 0 }]);
+    cs.onboardingFlow.step(1500, 'combat', false);
+
+    // Re-display queued ember-spitter in the same run -> MUST NOT double-count earlyDangerCuesShownCount!
+    cs.checkAshlingDebutEmergence();
+    const afterReplayCue = readFunnel()!;
+    expect(afterReplayCue.earlyDangerCuesShownCount).toBe(1);
+    expect(afterReplayCue.earlyDangerCuesUniqueCount).toBe(1);
+
+    // New run resets the per-run deduplication mask so Run 2 DOES count its own display
+    cs.startNewRun(20261210);
+    cs.bannerTimerMs = 0;
+    cs.sim.tide = 3;
+    cs.sim.phase = 'combat';
+    cs.sim.ashers = [
+      {
+        id: 702,
+        kind: 'ember-spitter',
+        name: '烬喉远吐',
+        archetype: 'spitter',
+        x: 270,
+        y: 260,
+        vx: 0,
+        vy: 0,
+        radius: 15,
+        hp: 60,
+        maxHp: 60,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0,
+        speed: 20,
+        contactDamage: 12,
+        reward: 8,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+      },
+    ];
+    cs.checkAshlingDebutEmergence();
+    expect(readFunnel()?.earlyDangerCuesShownCount).toBe(2);
+    cs.events.emit('shutdown');
+
+    // Part B [P2-5]: Combat throttle_change emitted on the exact final tick where sim.phase transitions
+    // from 'combat' -> 'upgrade' MUST still record funnel shift, Step-2 completion, and thermal rescue downshift
+    win.localStorage.removeItem(META_SAVE_KEY);
+    win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+    const tickScene = new AshtideScene();
+    tickScene.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: true, shiftedThrottle: false, pickedCard: false },
+    });
+    tickScene.create();
+    const ts = tickScene as unknown as SceneTestAccess;
+    ts.sim.tide = 1;
+    ts.sim.phase = 'upgrade'; // post-tick phase already transitioned out of combat
+    tickScene.update(50, 50);
+    ts.consumeSimEvents([{ type: 'throttle_change', tick: 40, prevTier: 1, tier: 2 }], 'combat');
+    expect(readFunnel()?.firstThrottleShiftMs).toBe(50);
+    expect(ts.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(true);
+    expect(tickScene.getMetaStore().getState().onboarding.shiftedThrottle).toBe(true);
+
+    // Also verify thermal-rescue downshift on a Tide 2 combat -> upgrade final tick resolves cleanly
+    ts.onboardingFlow.recordCardPicked();
+    ts.onboardingFlow.step(1500, 'combat', false);
+    ts.bannerTimerMs = 0;
+    ts.sim.tide = 2;
+    ts.sim.phase = 'combat';
+    ts.sim.turret.throttleTier = 2;
+    ts.sim.turret.heat = ts.sim.turret.spec.maxHeat * 0.92;
+    ts.sim.turret.overheated = false;
+    tickScene.update(100, 50);
+    expect(ts.onboardingFlow.isThermalRescueActive()).toBe(true);
+
+    ts.sim.phase = 'upgrade'; // post-tick transition on the exact downshift tick
+    ts.sim.turret.throttleTier = 0;
+    ts.consumeSimEvents([{ type: 'throttle_change', tick: 80, prevTier: 2, tier: 0 }], 'combat');
+    expect(ts.onboardingFlow.isThermalRescueActive()).toBe(false);
+    expect(readFunnel()?.thermalRescueResolvedCount).toBe(1);
+    ts.events.emit('shutdown');
   });
 });
