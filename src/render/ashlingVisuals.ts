@@ -1990,10 +1990,11 @@ export function drawSlagAegisDetailOverlay(
     // 1. Twin forged iron flank bastion clamps (2 clean fillRect pairs, zero micro-rivet clutter)
     const clampW = r * 0.3;
     const clampH = r * 0.82;
+    const clampSway = clamp(safeStride * 0.18, -r * 0.25, r * 0.25);
     const leftClampX = cx - r * 1.24;
-    const leftClampY = cy - r * 0.44 - safeStride * 0.18;
+    const leftClampY = cy - r * 0.44 - clampSway;
     const rightClampX = cx + r * 0.94;
-    const rightClampY = cy - r * 0.44 + safeStride * 0.18;
+    const rightClampY = cy - r * 0.44 + clampSway;
     g.fillStyle(0x1e293b, 1);
     fillClippedRectFast(g, leftClampX - 1.4, leftClampY - 1.4, clampW + 2.8, clampH + 2.8, clipBounds);
     fillClippedRectFast(g, rightClampX - 1.4, rightClampY - 1.4, clampW + 2.8, clampH + 2.8, clipBounds);
@@ -2297,10 +2298,11 @@ export function drawScorchHexerDetailOverlay(
   // 2. Twin vertical dark-iron smokestacks (pure clipped rects, 0 tris)
   const stackW = Math.max(3.2, r * 0.24);
   const stackH = r * 0.72;
+  const stackSway = clamp(safeStride * 0.12, -r * 0.25, r * 0.25);
   const leftStackX = cx - r * 0.56 - stackW * 0.5;
   const rightStackX = cx + r * 0.56 - stackW * 0.5;
-  const leftStackY = cy - r * 0.88 - safeStride * 0.12;
-  const rightStackY = cy - r * 0.88 + safeStride * 0.12;
+  const leftStackY = cy - r * 0.88 - stackSway;
+  const rightStackY = cy - r * 0.88 + stackSway;
   g.fillStyle(0x1e1412, 1);
   fillClippedRectFast(g, leftStackX - 1.1, leftStackY - 1.1, stackW + 2.2, stackH + 2.2, clipBounds);
   fillClippedRectFast(g, rightStackX - 1.1, rightStackY - 1.1, stackW + 2.2, stackH + 2.2, clipBounds);

@@ -10905,7 +10905,9 @@ function selectBestClusterGapInto(
     } else if ((candPassable && bestPassable) || similarClearance) {
       const distDiff = Math.abs(candDist - bestGapDist);
       const halfSafe = (distDiff - 2e-6) * 0.49;
-      if (!(halfSafe >= minMargin)) {
+      if (Number.isNaN(halfSafe)) {
+        minMargin = 0;
+      } else if (halfSafe < minMargin) {
         minMargin = halfSafe;
       }
       prefer =

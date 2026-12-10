@@ -303,5 +303,48 @@ describe('Audit R2-P1-6: bot-policy NaN telemetry hardening', () => {
       expect(Number.isFinite(aim.aimY)).toBe(true);
       expect(aim.hasEngageable).toBe(true);
     }
+
+    // [Audit R3 Scope-1 P2-2] Negative finite radius must clamp to 0 (not yield hitCorridor = -38 < 0)
+    // so an imminent threat with corrupted negative radius still wins ray scoring over a distant target.
+    const negRadiusThreat = [
+      makeAsher({ id: 21, simX: 270, simY: 660, radius: -50 }),
+      makeAsher({ id: 22, simX: 400, simY: 200, radius: 14 }),
+    ];
+    for (const turretId of ['ridgebreaker', 'ashlance'] as const) {
+      const aim = bot.decideAim('tactical', turretId, negRadiusThreat, []);
+      expect(aim.aimX).toBeCloseTo(270, 1);
+      expect(aim.aimY).toBeCloseTo(660, 1);
+    }
+
+    // [Audit R3 Scope-1 P2-2] Invalid maxHeat (NaN / 0 / +Infinity) must invalidate controller.lastHeatRatio (-1)
+    // so a subsequent valid frame cannot forge a delta against a stale pre-glitch ratio.
+    for (const badMaxHeat of [Number.NaN, 0, -100, Number.POSITIVE_INFINITY]) {
+      const ctrl = bot.createControllerState();
+      ctrl.lastHeatRatio = 0.82;
+      const dec = bot.decideThrottleAction(
+        'tactical',
+        'ridgebreaker',
+        {
+          tick: 300,
+          tide: 5,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 114,
+          hasEngageable: true,
+          turret: {
+            heat: 50,
+            maxHeat: badMaxHeat,
+            overheated: false,
+            throttleTier: 1,
+            inRedlineZone: false,
+          },
+          ashers: [makeAsher({ id: 30, simX: 270, simY: 360 })],
+        },
+        ctrl,
+        [],
+      );
+      expect(dec.action).toBe('none');
+      expect(ctrl.lastHeatRatio).toBe(-1);
+    }
   });
 });

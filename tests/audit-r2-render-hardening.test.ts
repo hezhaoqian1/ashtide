@@ -5,6 +5,8 @@ import {
   HitFlashController,
   HordeSpecialFxController,
   ScreenShakeController,
+  drawScorchHexerDetailOverlay,
+  drawSlagAegisDetailOverlay,
   writeExpansionAshlingHullVerts,
 } from '../src/render/index';
 
@@ -286,5 +288,74 @@ describe('Audit R2 Render Hardening (P1-2, P1-4, P2-2)', () => {
     expect(viewNan[0]!.filamentColor).toBe(viewOff[0]!.filamentColor);
     expect(viewNan[0]!.ringColor).toBe(viewOff[0]!.ringColor);
     expect(viewNan[0]!.alpha).toBeCloseTo(viewOff[0]!.alpha, 6);
+  });
+
+  it('[Audit R3 Scope-1 P2-3] drawSlagAegisDetailOverlay & drawScorchHexerDetailOverlay proportionally clamp extreme finite stride', () => {
+    const rects: Array<{ x: number; y: number; w: number; h: number }> = [];
+    const tris: Array<readonly number[]> = [];
+    const mockG = {
+      fillStyle: () => {},
+      lineStyle: () => {},
+      beginPath: () => {},
+      moveTo: () => {},
+      lineTo: () => {},
+      closePath: () => {},
+      fillPath: () => {},
+      strokePath: () => {},
+      fillRect: (x: number, y: number, w: number, h: number) => {
+        rects.push({ x, y, w, h });
+      },
+      fillTriangle: (
+        x1: number,
+        y1: number,
+        x2: number,
+        y2: number,
+        x3: number,
+        y3: number,
+      ) => {
+        tris.push([x1, y1, x2, y2, x3, y3]);
+      },
+      fillCircle: () => {},
+    };
+
+    drawSlagAegisDetailOverlay(
+      mockG,
+      { kind: 'slag-aegis', shield: 80, maxShield: 100 },
+      200,
+      300,
+      16,
+      1e308,
+      true,
+      1,
+      100,
+    );
+    drawScorchHexerDetailOverlay(
+      mockG,
+      { kind: 'scorch-hexer', shield: 0, maxShield: 0 },
+      200,
+      300,
+      16,
+      1e308,
+      0.5,
+      true,
+      1,
+      100,
+    );
+
+    expect(rects.length).toBeGreaterThan(0);
+    for (const rc of rects) {
+      expect(Number.isFinite(rc.x)).toBe(true);
+      expect(Number.isFinite(rc.y)).toBe(true);
+      expect(Math.abs(rc.x - 200)).toBeLessThanOrEqual(60);
+      expect(Math.abs(rc.y - 300)).toBeLessThanOrEqual(60);
+    }
+    for (const t of tris) {
+      for (let i = 0; i < 6; i += 2) {
+        expect(Number.isFinite(t[i])).toBe(true);
+        expect(Number.isFinite(t[i + 1])).toBe(true);
+        expect(Math.abs(t[i]! - 200)).toBeLessThanOrEqual(60);
+        expect(Math.abs(t[i + 1]! - 300)).toBeLessThanOrEqual(60);
+      }
+    }
   });
 });

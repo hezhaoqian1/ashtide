@@ -1224,7 +1224,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
           continue;
         }
         const perp = Math.abs(vx * dy - vy * dx);
-        const hitCorridor = (Number.isFinite(b.radius) ? b.radius : 16) + 12;
+        const safeRadius = Number.isFinite(b.radius) ? clamp(b.radius, 0, 200) : 16;
+        const hitCorridor = safeRadius + 12;
         if (perp <= hitCorridor) {
           aligned.push({ asher: b, along });
         }
@@ -1535,6 +1536,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
   ): BotThrottleDecision {
     const turret = snapshot.turret;
     if (!turret || !Number.isFinite(turret.maxHeat) || !(turret.maxHeat > 0)) {
+      controller.lastHeatRatio = -1;
       return { action: 'none', holdFire: false, safeCeiling: 0.89 };
     }
 
