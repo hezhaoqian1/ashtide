@@ -10489,6 +10489,22 @@ describe('R4-A: First-defeat Ash floor compensation (>= 20 Ash) & Settlement bre
     );
     expect(optOut.firstDefeatSupplyAsh).toBeUndefined();
     expect(optOut.totalAshEarned).toBe(9);
+
+    // 7. Formula-order consistency: if salvageLevel > 0 & firstDefeatSupplyAsh > 0 both exist,
+    // breakdown lists '收集器 ×M' BEFORE '首次探索补给 +N' matching round((base)*mult) + supply.
+    const withSalvageAndSupply = calculateRunAshSettlement(
+      { outcome: 'defeat', finalTide: 1, kills: 1 },
+      2,
+      0,
+      0,
+      { enableFirstDefeatSupply: true },
+    );
+    expect(withSalvageAndSupply.salvageMultiplier).toBe(1.2);
+    expect(withSalvageAndSupply.firstDefeatSupplyAsh).toBe(15); // round(4 * 1.2) = 5 -> +15 = 20
+    expect(withSalvageAndSupply.totalAshEarned).toBe(20);
+    expect(formatAshBreakdownText(withSalvageAndSupply)).toBe(
+      '潮次 +4 · 击杀 +0 · 收集器 ×1.2 · 首次探索补给 +15',
+    );
   });
 
   it('MetaProgressionStore grants first-defeat supply strictly once on clean Run-1 defeat, unlocks Armory bonuses immediately, and blocks Run 2+, cross-tab veteran, and unreadable storage', () => {

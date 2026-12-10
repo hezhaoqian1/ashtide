@@ -24966,7 +24966,11 @@ export class AshtideScene extends Phaser.Scene {
     const tier = simThrottle?.throttleTier ?? 1;
     const overheated = turret.overheated;
 
-    const debutActive = this.getAshlingDebutPlateBottomY() > 0;
+    const debutActive =
+      this.ashlingDebutBanner.getViewState().active &&
+      !this.armoryOpen &&
+      !this.bossBarBoundsApplied &&
+      this.bossWarningPlateBottomY <= 0;
     const earlyDebutActive = debutActive && this.ashlingDebutBanner.isEarlyTideActive();
     // Urgent T2-T3 overheat lockout rescue preempts active R3-A early-tide danger cues
     // (never T6+ expansion debuts) so new players are never starved of cooldown guidance for 3.6s.
@@ -26971,7 +26975,7 @@ export class AshtideScene extends Phaser.Scene {
         if (isClimaxAct3Active) {
           if (this.lastSettlementViewRef !== null) {
             g.clear();
-            this.renderEndOverlay(g, this.lastSettlementViewRef, saveFailed);
+            this.renderEndOverlay(g, this.lastSettlementViewRef, saveFailed, pressedSettlementTargetId);
             return;
           }
         } else {
@@ -27013,7 +27017,7 @@ export class AshtideScene extends Phaser.Scene {
         if (isClimaxAct3Active) {
           if (this.lastSettlementViewRef !== null) {
             g.clear();
-            this.renderEndOverlay(g, this.lastSettlementViewRef, saveFailed);
+            this.renderEndOverlay(g, this.lastSettlementViewRef, saveFailed, pressedSettlementTargetId);
             return;
           }
         } else {

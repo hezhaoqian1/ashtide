@@ -1317,5 +1317,52 @@ describe('R3-A Early-Tide (T1-T3) Danger Micro-Cues (zero modal, isolated from e
     expect(s.ashlingDebutBanner.getViewState().ashlingId).toBe('ember-spitter');
 
     s.events.emit('shutdown');
+
+    // 3. [Strict Audit P1-1] Active early-tide cue during fade-out tail (active=true, 0 < alpha <= 0.01)
+    // still counts as logically active so near-overheat stays deferred & overheat_lock properly preempts it.
+    const tailScene = new AshtideScene();
+    tailScene.getMetaStore().resetForTesting({
+      onboarding: {
+        completed: false,
+        aimed: false,
+        shiftedThrottle: false,
+        pickedCard: false,
+      },
+    });
+    tailScene.create();
+    const ts = tailScene as unknown as SceneProbe;
+    ts.onboardingFlow.recordAimMove(200, 400);
+    ts.onboardingFlow.recordAimMove(320, 400);
+    ts.onboardingFlow.recordHit(1);
+    ts.onboardingFlow.recordThrottleChange();
+    ts.onboardingFlow.recordCardPicked();
+    ts.onboardingFlow.step(1500, 'combat', false);
+
+    ts.sim.tide = 3;
+    ts.sim.phase = 'combat';
+    ts.bannerTimerMs = 0;
+    ts.sim.tideState.pendingSpawns = [];
+    ts.sim.ashers = [makeFakeAsher('ember-spitter', ASHLING_DEBUT_CLEAR_Y + 26, 14, 500, 120)];
+    ts.checkAshlingDebutEmergence();
+    // Advance into fade-out tail where active===true and 0 < alpha <= 0.01 (3598ms of 3600ms)
+    ts.ashlingDebutBanner.update(ASHLING_DEBUT_TOTAL_MS - 2);
+    expect(ts.ashlingDebutBanner.getViewState().active).toBe(true);
+    expect(ts.ashlingDebutBanner.getViewState().alpha).toBeLessThanOrEqual(0.01);
+
+    // Near-overheat must stay deferred while banner is still logically active (not burn trigger prematurely)
+    ts.sim.turret.throttleTier = 2;
+    ts.sim.turret.heat = ts.sim.turret.spec.maxHeat * 0.91;
+    ts.sim.turret.overheated = false;
+    (ts as unknown as { syncOnboardingThermalRescueState(): void }).syncOnboardingThermalRescueState();
+    expect(ts.onboardingFlow.isThermalRescueActive()).toBe(false);
+
+    // Urgent overheat_lock MUST preempt & dismiss the logically active early cue cleanly
+    ts.sim.turret.overheated = true;
+    ts.sim.turret.heat = ts.sim.turret.spec.maxHeat;
+    (ts as unknown as { syncOnboardingThermalRescueState(): void }).syncOnboardingThermalRescueState();
+    expect(ts.onboardingFlow.isThermalRescueActive()).toBe(true);
+    expect(ts.ashlingDebutBanner.getViewState().active).toBe(false);
+
+    ts.events.emit('shutdown');
   });
 });

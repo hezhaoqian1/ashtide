@@ -4993,4 +4993,27 @@ describe('R2-A: Onboarding Tide-1 teaching draft curve (enableOnboardingT1Draft)
     }
     expect(dirtyChoices).toEqual(expectedChoices);
   });
+
+  it('resolveRegisteredCardPool ignores prototype keys (toString / constructor / valueOf) in deserialized expansionMods.poolCardIds without throwing', () => {
+    const sim = createSimState(20261212, {
+      upgradeCards: starterPool,
+      enableOnboardingT1Draft: true,
+    });
+    const deserialized = JSON.parse(JSON.stringify(sim)) as SimState;
+    expect(deserialized.expansionMods?.poolCardIds).toBeDefined();
+    const pollutedIds = ['toString', 'constructor', 'valueOf', ...deserialized.expansionMods!.poolCardIds!];
+    deserialized.expansionMods!.poolCardIds = pollutedIds;
+
+    expect(() => countEligibleUpgrades(deserialized)).not.toThrow();
+    expect(countEligibleUpgrades(deserialized)).toBe(countEligibleUpgrades(sim));
+
+    let choices: ReturnType<typeof rollUpgradeChoices> = [];
+    expect(() => {
+      choices = rollUpgradeChoices(deserialized, 3);
+    }).not.toThrow();
+    expect(choices.length).toBe(3);
+    for (const c of choices) {
+      expect(Object.prototype.hasOwnProperty.call(ALL_CARD_BY_ID, c.id)).toBe(true);
+    }
+  });
 });

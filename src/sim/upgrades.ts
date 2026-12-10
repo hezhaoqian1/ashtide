@@ -336,7 +336,9 @@ export function resolveRegisteredCardPool(
       if (seen.has(id)) {
         continue;
       }
-      const def = ALL_CARD_BY_ID[id];
+      const def = Object.prototype.hasOwnProperty.call(ALL_CARD_BY_ID, id)
+        ? ALL_CARD_BY_ID[id]
+        : undefined;
       if (def !== undefined) {
         seen.add(id);
         reconstructed.push(def);

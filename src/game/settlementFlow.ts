@@ -432,9 +432,6 @@ export function formatAshBreakdownText(settlement: RunAshSettlement | null): str
   if (victoryBonusAsh > 0) {
     parts.push(`通关 +${victoryBonusAsh}`);
   }
-  if (firstDefeatSupplyAsh > 0) {
-    parts.push(`首次探索补给 +${firstDefeatSupplyAsh}`);
-  }
   if (salvageLevel > 0) {
     const rawMultiplier =
       Number.isFinite(settlement.salvageMultiplier) && settlement.salvageMultiplier > 0
@@ -442,6 +439,9 @@ export function formatAshBreakdownText(settlement: RunAshSettlement | null): str
         : 1 + salvageLevel * 0.1;
     const multiplierText = Number(rawMultiplier.toFixed(2)).toString();
     parts.push(`收集器 ×${multiplierText}`);
+  }
+  if (firstDefeatSupplyAsh > 0) {
+    parts.push(`首次探索补给 +${firstDefeatSupplyAsh}`);
   }
   return parts.join(' · ');
 }
