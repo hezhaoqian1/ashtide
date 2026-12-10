@@ -689,4 +689,25 @@ describe('BossDeathFxController: multi-stage spectacle, bouncing scrap field, an
     }
     expect(sawActiveEmber).toBe(true);
   });
+
+  it('[R20-AUD-1] bounds BossDeathFxController & ScrapDebrisPool update dtMs and exits substep loop early once scrap expires', () => {
+    const fx = new BossDeathFxController();
+    fx.triggerBossDeath(270, 320, 44, { left: 50, right: 490, top: 66, bottom: 820 }, 42);
+    const t0 = performance.now();
+    // 50,000,000ms without cap/early-exit runs 3.125M substeps * 60 slots = 187.5M iterations (>100ms)
+    fx.update(50_000_000, makeA11y({ flashEnabled: true, flashIntensity: 1 }));
+    const elapsedMs = performance.now() - t0;
+    expect(elapsedMs, '[R20-AUD-1] huge dtMs update must complete fast via 60s clamp & early exit').toBeLessThan(25);
+    expect(fx.isActive()).toBe(false);
+    expect(fx.getActiveScrapView()).toHaveLength(0);
+
+    // 1e18 / Number.MAX_VALUE must NOT enter an infinite substep loop (1e18 - 16 === 1e18)
+    fx.triggerBossDeath(270, 320, 44, { left: 50, right: 490, top: 66, bottom: 820 }, 43);
+    const tInf = performance.now();
+    fx.update(1e18, makeA11y({ flashEnabled: true, flashIntensity: 1 }));
+    fx.update(Number.MAX_VALUE, makeA11y({ flashEnabled: true, flashIntensity: 1 }));
+    expect(performance.now() - tInf).toBeLessThan(25);
+    expect(fx.isActive()).toBe(false);
+    expect(fx.getActiveScrapView()).toHaveLength(0);
+  });
 });

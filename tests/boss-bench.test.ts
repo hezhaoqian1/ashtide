@@ -1456,5 +1456,31 @@ describe('boss-bench: CLI argument parsing and option validation', () => {
     const capInput = chooseBotInput(capSkitterState);
     expect(Number.isFinite(capInput.aimX)).toBe(true);
     expect(Number.isFinite(capInput.aimY)).toBe(true);
+
+    // 3. [d42e07fd-GAP-1] Under unlimited range (undefined or 0), corrupted x=NaN/y=+Inf asher must NEVER hijack
+    //    targeting over a valid finite-coordinate near-wall enemy (while preserving [R7-AUD-4] solo fallback).
+    for (const unlimitedRange of [undefined, 0] as const) {
+      const hijackState = makeManualState('ashrain');
+      hijackState.turret.spec = { ...hijackState.turret.spec, range: unlimitedRange };
+      const badCoordAsher = makeAsher({
+        id: 20999,
+        hp: 100,
+        x: Number.NaN,
+        y: Number.POSITIVE_INFINITY,
+        radius: 17,
+      });
+      const goodNearWall = makeAsher({
+        id: 20100,
+        hp: 100,
+        x: TURRET_X,
+        y: 690,
+        radius: 17,
+      });
+      hijackState.ashers = [badCoordAsher, goodNearWall];
+      expect(
+        selectBotTarget(hijackState)?.id,
+        `[d42e07fd-GAP-1] range=${String(unlimitedRange)} must select valid finite enemy 20100 over corrupted 20999`,
+      ).toBe(20100);
+    }
   });
 });

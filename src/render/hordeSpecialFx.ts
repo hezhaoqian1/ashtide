@@ -1210,9 +1210,15 @@ export class HordeSpecialFxController {
   }
 
   update(dtMs: number, accessibility: AccessibilitySettings = DEFAULT_ACCESSIBILITY): void {
-    const dt = sanitizeDtMs(dtMs);
+    const dt = Math.min(sanitizeDtMs(dtMs), 60_000);
     if (dt > 0) {
-      this.clockMs += dt;
+      if (!Number.isFinite(this.clockMs + dt)) {
+        this.clockMs = 0;
+        this.globalBrightBurstClockMs = Number.NEGATIVE_INFINITY;
+        this.brightOnsetTimesMs.fill(BRIGHT_ONSET_INIT_MS);
+      } else {
+        this.clockMs += dt;
+      }
       if (this.globalBrightCooldownMs > 0) {
         this.globalBrightCooldownMs = Math.max(0, this.globalBrightCooldownMs - dt);
       }

@@ -236,6 +236,7 @@ function nonNegativeOr(value: number | undefined, fallback: number): number {
 
 const MAX_DAMAGE_NUMBERS_ACTIVE = 512;
 const MAX_PARTICLES_BUDGET = 4096;
+const MAX_EVENT_PARTICLE_COUNT = 256;
 
 function positiveIntOr(
   value: number | undefined,
@@ -387,19 +388,45 @@ export function normalizeFeelConfig(
         1,
         MAX_PARTICLES_BUDGET,
       ),
-      muzzleSparksCount: positiveIntOr(pt?.muzzleSparksCount, base.particles.muzzleSparksCount, 0),
-      hitSparksNormal: positiveIntOr(pt?.hitSparksNormal, base.particles.hitSparksNormal, 0),
-      hitSparksArmored: positiveIntOr(pt?.hitSparksArmored, base.particles.hitSparksArmored, 0),
-      hitSparksCrit: positiveIntOr(pt?.hitSparksCrit, base.particles.hitSparksCrit, 0),
+      muzzleSparksCount: positiveIntOr(
+        pt?.muzzleSparksCount,
+        base.particles.muzzleSparksCount,
+        0,
+        MAX_EVENT_PARTICLE_COUNT,
+      ),
+      hitSparksNormal: positiveIntOr(
+        pt?.hitSparksNormal,
+        base.particles.hitSparksNormal,
+        0,
+        MAX_EVENT_PARTICLE_COUNT,
+      ),
+      hitSparksArmored: positiveIntOr(
+        pt?.hitSparksArmored,
+        base.particles.hitSparksArmored,
+        0,
+        MAX_EVENT_PARTICLE_COUNT,
+      ),
+      hitSparksCrit: positiveIntOr(
+        pt?.hitSparksCrit,
+        base.particles.hitSparksCrit,
+        0,
+        MAX_EVENT_PARTICLE_COUNT,
+      ),
       killRingLifetimeMs: Math.max(
         16,
         finiteOr(pt?.killRingLifetimeMs, base.particles.killRingLifetimeMs),
       ),
-      killShardsCount: positiveIntOr(pt?.killShardsCount, base.particles.killShardsCount, 0),
+      killShardsCount: positiveIntOr(
+        pt?.killShardsCount,
+        base.particles.killShardsCount,
+        0,
+        MAX_EVENT_PARTICLE_COUNT,
+      ),
       killShardsBossCount: positiveIntOr(
         pt?.killShardsBossCount,
         base.particles.killShardsBossCount,
         0,
+        MAX_EVENT_PARTICLE_COUNT,
       ),
       killShardsLifetimeMs: Math.max(
         16,

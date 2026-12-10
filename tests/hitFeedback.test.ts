@@ -3503,4 +3503,63 @@ describe('Quality Red-Team Reproduction Suite (震屏/光敏闪白/重叠/对比
       '[R18-AUD-5b] prototype weaponId must fall back to autocannon recoil (3px), not NaN -> 0',
     ).toBe(3);
   });
+
+  it('[R20-AUD-2/3/5] caps per-event particle counts & finite sizing, guards HitFlashController clockMs overflow, and wraps ScreenShakeController phase', () => {
+    // 1. [R20-AUD-2] Per-event particle counts capped & emit loop bounded by pool capacity; huge radius/overPen stays finite
+    const cfg = normalizeFeelConfig({
+      particles: {
+        maxParticles: 64,
+        muzzleSparksCount: 200_000,
+        hitSparksNormal: 200_000,
+        hitSparksArmored: 200_000,
+        hitSparksCrit: 200_000,
+        killShardsCount: 200_000,
+        killShardsBossCount: 200_000,
+      },
+    });
+    expect(cfg.particles.muzzleSparksCount).toBeLessThanOrEqual(256);
+    expect(cfg.particles.hitSparksNormal).toBeLessThanOrEqual(256);
+    expect(cfg.particles.hitSparksArmored).toBeLessThanOrEqual(256);
+    expect(cfg.particles.hitSparksCrit).toBeLessThanOrEqual(256);
+    expect(cfg.particles.killShardsCount).toBeLessThanOrEqual(256);
+    expect(cfg.particles.killShardsBossCount).toBeLessThanOrEqual(256);
+
+    const pPool = new ParticleBudgetPool(cfg.particles, 20262002);
+    pPool.emitMuzzleFlash(270, 800, -Math.PI / 2);
+    expect(pPool.stats().evictedCount).toBeLessThanOrEqual(64);
+
+    pPool.clear();
+    pPool.emitKillBurst(270, 360, 1e308, 0, { isBoss: true });
+    pPool.emitOverPenTrail(-1e308, 0, 1e308, 0, 1);
+    for (const p of pPool.getActive()) {
+      expect(Number.isFinite(p.endSize), '[R20-AUD-2] particle endSize must be finite').toBe(true);
+      expect(Number.isFinite(p.length), '[R20-AUD-2] particle length must be finite').toBe(true);
+      expect(Number.isFinite(p.x), '[R20-AUD-2] particle x must be finite').toBe(true);
+      expect(Number.isFinite(p.y), '[R20-AUD-2] particle y must be finite').toBe(true);
+    }
+
+    // 2. [R20-AUD-3] HitFlashController clockMs overflow/precision-loss must never lock hordeBrightSaturated or bypass strobe cap
+    const hf = new HitFlashController();
+    hf.update(1e308);
+    hf.update(1e308);
+    for (let i = 0; i < 8; i += 1) {
+      hf.trigger(`t-${i}`, 0.2);
+    }
+    hf.update(5000);
+    hf.trigger('fresh-target', 0.2);
+    const freshSt = hf.getFlashState('fresh-target');
+    expect(freshSt.suppressedStrobe, '[R20-AUD-3] fresh target 5s later must NOT stay permanently strobe-locked').toBe(false);
+    expect(freshSt.alpha).toBeGreaterThan(0.5);
+
+    // 3. [R20-AUD-5] ScreenShakeController phase accumulation must never overflow to Infinity -> NaN sample()
+    const shake = new ScreenShakeController();
+    for (let i = 0; i < 60; i += 1) {
+      shake.update(1e308);
+    }
+    shake.addTrauma(0.8, 1, 0, true);
+    const sample = shake.sample();
+    expect(Number.isFinite(sample.offsetX), '[R20-AUD-5] offsetX must stay finite').toBe(true);
+    expect(Number.isFinite(sample.offsetY), '[R20-AUD-5] offsetY must stay finite').toBe(true);
+    expect(Number.isFinite(sample.rotationRad), '[R20-AUD-5] rotationRad must stay finite').toBe(true);
+  });
 });

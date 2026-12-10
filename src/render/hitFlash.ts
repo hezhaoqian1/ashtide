@@ -239,11 +239,21 @@ export class HitFlashController {
   }
 
   update(dtMs: number): void {
-    const dt = sanitizeDtMs(dtMs);
+    const dt = Math.min(sanitizeDtMs(dtMs), 60_000);
     if (dt === 0) {
       return;
     }
-    this.clockMs += dt;
+    if (!Number.isFinite(this.clockMs + dt)) {
+      this.clockMs = 0;
+      this.lastTriggerMs.clear();
+      this.lastBrightFlashMs.clear();
+      this.lastGlobalBrightBurstMs = Number.NEGATIVE_INFINITY;
+      this.lastOwnBrightBurstMs = Number.NEGATIVE_INFINITY;
+      this.externalBurstLockedAtMs = Number.NEGATIVE_INFINITY;
+      this.currentBurstBrightCount = 0;
+    } else {
+      this.clockMs += dt;
+    }
     this.activeUpdateDt = dt;
     if (this.entries.size > 0) {
       this.entries.forEach(this.advanceEntry);

@@ -626,7 +626,7 @@ export function selectBotTarget(state: SimState): Asher | null {
 
   for (let i = 0; i < ashers.length; i += 1) {
     const a = ashers[i]!;
-    if (a.isBoss && a.hp > 0) {
+    if (a.isBoss && Number.isFinite(a.hp) && a.hp > 0 && Number.isFinite(a.x) && Number.isFinite(a.y)) {
       if (aliveBoss === null || a.y > aliveBoss.y) {
         aliveBoss = a;
       }
@@ -651,6 +651,8 @@ export function selectBotTarget(state: SimState): Asher | null {
       if (
         !a.isBoss &&
         a.summonerBossId === aliveBoss.id &&
+        Number.isFinite(a.x) &&
+        Number.isFinite(a.y) &&
         isAsherEngageable(state, a)
       ) {
         if (bestEscort === null || compareTetherEscorts(a, bestEscort) < 0) {
@@ -673,10 +675,17 @@ export function selectBotTarget(state: SimState): Asher | null {
   let bestSpitter: Asher | null = null;
   let bestMidBrood: Asher | null = null;
   let closestThreat: Asher | null = null;
+  let nonFiniteFallback: Asher | null = null;
 
   for (let i = 0; i < ashers.length; i += 1) {
     const a = ashers[i]!;
     if (!isAsherEngageable(state, a)) {
+      continue;
+    }
+    if (!Number.isFinite(a.x) || !Number.isFinite(a.y)) {
+      if (nonFiniteFallback === null) {
+        nonFiniteFallback = a;
+      }
       continue;
     }
     if (closestThreat === null || compareByClosestToWall(a, closestThreat) < 0) {
@@ -761,7 +770,7 @@ export function selectBotTarget(state: SimState): Asher | null {
   if (engageableBoss !== null) {
     return engageableBoss;
   }
-  return closestThreat;
+  return closestThreat ?? nonFiniteFallback;
 }
 
 interface BotThermalEval {
@@ -847,6 +856,8 @@ function evaluateBotThermalState(state: SimState): BotThermalEval {
 
     if (
       !hasUrgentWallThreat &&
+      Number.isFinite(a.x) &&
+      Number.isFinite(a.y) &&
       isAsherEngageable(state, a) &&
       (a.y > URGENT_NEAR_WALL_Y ||
         (!a.isBoss && a.selfDestructOnAttack === true && a.y >= URGENT_SKITTER_INTERCEPT_Y) ||
