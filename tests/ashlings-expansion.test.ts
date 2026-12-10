@@ -29644,7 +29644,8 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
           expect(backRingTris[0]!.alpha).toBeGreaterThanOrEqual(0.82 - 1e-6);
           expect(backRingTris[0]!.alpha).toBeLessThanOrEqual(0.88 + 1e-6);
           const firstFgRingIdx = g.triangles.findIndex((t) => t.color !== 0x0d1015);
-          expect(firstFgRingIdx, `${variant} bright shatter backing strictly before fg ring`).toBe(32);
+          // [R84-F5] All 40 Pass-0 dark backing tris (32 ring + 8 shard) strictly precede foreground ring (40..72)
+          expect(firstFgRingIdx, `${variant} bright shatter backing strictly before fg ring`).toBe(40);
           const fgRingTri = g.triangles[firstFgRingIdx]!;
           // Verify backing outer radius strictly exceeds fg outer radius by >= 1.0px
           const maxBackR = Math.max(
@@ -29656,7 +29657,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
           );
           const maxFgR = Math.max(
             ...g.triangles
-              .slice(32, 64)
+              .slice(40, 72)
               .flatMap((t) => [
                 Math.hypot(t.x0 - 270, t.y0 - 362),
                 Math.hypot(t.x1 - 270, t.y1 - 362),
@@ -37696,7 +37697,8 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
           poolPeak.triggerShieldShatter(270, 360, 20, variant);
           const gPeak = new RecordingWebGLGraphics();
           poolPeak.draw(gPeak, fOn, fInt, roadClip);
-          const peakShardBack = gPeak.triangles.slice(64, 72);
+          // [R84-F5] Pass-0 shard backing sits at indices 32..40 (right after 32 ring backing tris, before fg ring 40..72)
+          const peakShardBack = gPeak.triangles.slice(32, 40);
           const peakShardEdge = gPeak.triangles.slice(88, 96);
           expect(peakShardBack.every((t) => t.color === 0x0d1015)).toBe(true);
           expect(peakShardBack[0]!.alpha).toBeCloseTo(0.86, 5);
