@@ -7329,6 +7329,9 @@ describe('Ashtide game data validation', () => {
               'ballistics-cluster-cinderlets',
               'ballistics-terminal-execution',
               'tide-split-harvest',
+              'survival-emergency-purge-shield',
+              'survival-aegis-discharge',
+              'survival-kinetic-bulwark-slam',
             ],
           },
         },
@@ -7796,16 +7799,16 @@ describe('Ashtide game data validation', () => {
       badCross3ARes.errors.some((e) => e.includes('weld_drone_bay') && e.includes('tide-split-harvest')),
       '[R24-D3] must reject #59 weld_drone_bay co-draftable with #19 tide-split-harvest',
     ).toBe(true);
-    const weldStackWarn = badCross3ARes.warnings.find(
-      (w) => w.includes('survival-weld-drone-bay') && w.includes('barrier stacking'),
+    const weldStackErr = badCross3ARes.errors.find(
+      (e) => e.includes('survival-weld-drone-bay') && e.includes('barrier stacking'),
     );
     expect(
-      weldStackWarn,
-      '[R24-D3] must emit cross-card barrier stacking warning when #59 weld_drone_bay co-drafts with #16/#49',
+      weldStackErr,
+      '[R24-D3 / R35-SYS-2] must emit cross-card barrier stacking ERROR when #59 weld_drone_bay co-drafts with #16/#49',
     ).toBeDefined();
     expect(
-      weldStackWarn?.includes('survival-aegis-discharge') && weldStackWarn?.includes('survival-kinetic-bulwark-slam'),
-      '[Commit 5F P2-1] barrier stacking warning must NOT sum mutually exclusive #49 + #55 together',
+      weldStackErr?.includes('survival-aegis-discharge') && weldStackErr?.includes('survival-kinetic-bulwark-slam'),
+      '[Commit 5F P2-1] barrier stacking error must NOT sum mutually exclusive #49 + #55 together',
     ).toBe(false);
 
     // [Commit 5F P2-1 / R26-D5 / R28-D9] Non-false-positive check: mutually exclusive #49 (12+0 forged) & #50 (10+8 Q3-R2 rebuild=18) with #59 (cap 24, per-tide 14, conflicting #16) must stay <= 36 (no warning)
@@ -8349,10 +8352,10 @@ describe('Ashtide game data validation', () => {
       ],
     });
     expect(
-      weldAegisFullBudgetRes.warnings.some(
-        (w) => w.includes('survival-weld-drone-bay') && w.includes('per-tide barrier=42 > 36'),
+      weldAegisFullBudgetRes.errors.some(
+        (e) => e.includes('survival-weld-drone-bay') && e.includes('per-tide barrier=42 > 36'),
       ),
-      '[R26-D5] #59 monitor must include #49 maxShieldForgedPerTide (18 + 12 + 12 = 42 > 36, not 18 + 12 = 30)',
+      '[R26-D5 / R35-SYS-2] #59 hard guard must include #49 maxShieldForgedPerTide (18 + 12 + 12 = 42 > 36, not 18 + 12 = 30)',
     ).toBe(true);
 
     // 4. [R27-P1-4 / P1-5 / Q5] Live Batch 3A clears #59 vs #12/#21 & #52 <50% coverage warnings while synthetic pre-Q5 fixtures still trigger both monitors
@@ -8820,14 +8823,14 @@ describe('Ashtide game data validation', () => {
           return c;
         }),
       });
-    // 18 + (10 + 8) = 36 <= 36 -> clean; 19 + (10 + 8) = 37 > 36 -> warn!
+    // 18 + (10 + 8) = 36 <= 36 -> clean; 19 + (10 + 8) = 37 > 36 -> hard error!
     expect(
-      mkWeldWithBulwark(18).warnings.some((w) => w.includes('survival-weld-drone-bay') && w.includes('barrier stacking')),
-      '[R28-D9] #59(18) + #50(10 + 8 rebuildCap) = 36 <= 36 must NOT warn',
+      mkWeldWithBulwark(18).errors.some((e) => e.includes('survival-weld-drone-bay') && e.includes('barrier stacking')),
+      '[R28-D9 / R35-SYS-2] #59(18) + #50(10 + 8 rebuildCap) = 36 <= 36 must NOT error',
     ).toBe(false);
     expect(
-      mkWeldWithBulwark(19).warnings.some((w) => w.includes('survival-weld-drone-bay') && w.includes('per-tide barrier=37 > 36')),
-      '[R28-D9] #59(19) + #50(10 + 8 rebuildCap) = 37 > 36 MUST warn',
+      mkWeldWithBulwark(19).errors.some((e) => e.includes('survival-weld-drone-bay') && e.includes('per-tide barrier=37 > 36')),
+      '[R28-D9 / R35-SYS-2] #59(19) + #50(10 + 8 rebuildCap) = 37 > 36 MUST hard-error',
     ).toBe(true);
 
     // 5. [R28-D9] Elite affix nearDeathHeatBonus & nearDeathMinY strict bounds + pairing
@@ -9282,8 +9285,8 @@ describe('Ashtide game data validation', () => {
       '[R31A-2] #33 must still warn when even 50% crit retention drops single-target EV below 0.90x',
     ).toBe(true);
 
-    // 3. [R31A-3] Live 50-card warning count dropped to <= 6 (zero tide-sys & zero Q7-stale warnings) + #53+#03 uncapped runaway guard intact
-    expect(fullLive50.warnings.length).toBeLessThanOrEqual(6);
+    // 3. [R31A-3 / R35] Live 50-card pre-R35 warning count stays <= 3 (total <= 8 with 5 R35 expansion monitors) + #53+#03 uncapped runaway guard intact
+    expect(fullLive50.warnings.length).toBeLessThanOrEqual(8);
     const runaway53 = validateGameData({
       ...cloneBundle(),
       tunings: FIELD_TUNINGS,
@@ -9447,10 +9450,16 @@ describe('Ashtide game data validation', () => {
       eliteSchedule: EXPANSION_ELITE_SCHEDULE,
     });
     expect(fullLive50.errors).toEqual([]);
-    const nonQ10BWarnings = fullLive50.warnings.filter(
-      (w) => !w.includes('[cryo_inversion_redline]') && !w.includes('[choke_bore_sabot]'),
+    const nonQ10BOrR35Warnings = fullLive50.warnings.filter(
+      (w) =>
+        !w.includes('[cryo_inversion_redline]') &&
+        !w.includes('[choke_bore_sabot]') &&
+        !w.includes('discrete shot-window packing') &&
+        !w.includes('cross-card redline hover:') &&
+        !w.includes('cross-card barrier stacking (per-tide budget):') &&
+        !w.includes('[shred_resonance_arc]: break-even'),
     );
-    expect(nonQ10BWarnings.length).toBeLessThanOrEqual(3);
+    expect(nonQ10BOrR35Warnings.length).toBeLessThanOrEqual(3);
 
     // 1. [Q9] Stripping requiresStatusSource from #45 must now be a hard ERROR (promoted from [WARN])
     const noGate45 = validateGameData({
@@ -9744,7 +9753,7 @@ describe('Ashtide game data validation', () => {
       eliteSchedule: EXPANSION_ELITE_SCHEDULE,
     });
     expect(fullLive50.errors).toEqual([]);
-    expect(fullLive50.warnings.length).toBeLessThanOrEqual(3);
+    expect(fullLive50.warnings.length).toBeLessThanOrEqual(8);
 
     // 1. [R33-SYS-1a] #26 must honor BOTH `cryoRedlineFireRateMultiplier` and Q10D R2 `coldFireRateMultiplier` (1.10x inside 2.5x cap clears all #26 warnings)
     for (const fieldName of ['cryoRedlineFireRateMultiplier', 'coldFireRateMultiplier'] as const) {
@@ -9999,7 +10008,7 @@ describe('Ashtide game data validation', () => {
       eliteSchedule: EXPANSION_ELITE_SCHEDULE,
     });
     expect(fullLive50.errors).toEqual([]);
-    expect(fullLive50.warnings.length).toBeLessThanOrEqual(3);
+    expect(fullLive50.warnings.length).toBeLessThanOrEqual(8);
 
     // 1. [R34-SYS-3A] Standalone #22 redline_governor_valve at 0.86 stretches tidereel Tier-1 Redline hover to 69.6s (>38s) -> MUST hard-error
     const slowGov22 = validateGameData({
@@ -10171,5 +10180,197 @@ describe('Ashtide game data validation', () => {
       ),
       '[Commit 5R] #24 furnace_overpressure_chamber rifling monitor must pool split barrel_damage tunings (+12% total)',
     ).toBe(true);
+  });
+
+  it('[Commit 5S / R35-SYS-1..4] guards #21/#21+#22 discrete Tier-1 hover, #16+#49/#50 full per-tide barrier & #59 hard ERR, #23 6-turret payback & #46 turret EV, CODEX parity, and peer draft starvation', () => {
+    const live50 = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: EXPANSION_UPGRADE_CARDS,
+      expansionAshlings: EXPANSION_ASHLINGS,
+      expansionTideReplacements: EXPANSION_TIDE_REPLACEMENTS,
+      ashlingDebutByTide: ASHLING_DEBUT_BY_TIDE,
+      eliteAffixes: ASHLING_ELITE_AFFIXES,
+      eliteVariants: EXPANSION_ELITE_VARIANTS,
+      eliteSchedule: EXPANSION_ELITE_SCHEDULE,
+    });
+    expect(live50.errors).toEqual([]);
+
+    // 1. [R35-SYS-1] #21 discrete-shot Tier-1 >38s & #21+#22 infinite Redline hover on tidereel (incl. surge*redlineHeatMult floor=0.65 & surgeShots<=shotsPerCycle)
+    expect(
+      live50.warnings.some((w) => w.includes('throttle_gearshift_surge') && w.includes('tidereel') && w.includes('38s')),
+      '[R35-SYS-1] #21 discrete shot-window packing must warn when Tier-1 overheat exceeds 38s on tidereel',
+    ).toBe(true);
+    expect(
+      live50.warnings.some((w) => w.includes('chassis-gearshift-surge') && w.includes('chassis-redline-governor') && w.includes('tidereel')),
+      '[R35-SYS-1] co-draftable #21+#22 must warn on tidereel infinite/over-38s Redline hover',
+    ).toBe(true);
+    const surge078With22 = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: EXPANSION_UPGRADE_CARDS.map((c) =>
+        c.id === 'chassis-gearshift-surge'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'throttle_gearshift_surge' ? { ...e, surgeHeatMultiplier: 0.78 } : e,
+                ),
+              },
+            }
+          : c,
+      ),
+    });
+    expect(
+      surge078With22.warnings.some((w) => w.includes('cross-card redline hover:') && w.includes('tidereel(Inf)')),
+      '[Commit 5S R2 P1-1] #21(surge=0.78) + #22(0.88) multiplies to max(0.65, 0.6864) and must still catch tidereel infinite Redline hover',
+    ).toBe(true);
+    const shortCycle21 = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: EXPANSION_UPGRADE_CARDS.map((c) =>
+        c.id === 'chassis-gearshift-surge'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'throttle_gearshift_surge'
+                    ? { ...e, triggerCooldownSec: 1.5, windowSec: 0.9, staleTierThresholdSec: 1.25, surgeHeatMultiplier: 0.65 }
+                    : e,
+                ),
+              },
+            }
+          : c,
+      ),
+    });
+    expect(
+      shortCycle21.errors.some((e) => e.includes('throttle_gearshift_surge') && e.includes('cinderlob') && e.includes('0.70x')),
+      '[Commit 5S R2 P1-2] clamping surgeShots <= shotsPerCycle must catch cinderlob 0.65x < 0.70x extreme cooling runaway as hard ERROR',
+    ).toBe(true);
+
+    // 2. [R35-SYS-2] #16+#49 (70/tide) & #16+#50 (38/tide) full per-tide barrier budget warning + #59 hard ERROR
+    expect(
+      live50.warnings.some((w) => w.includes('survival-aegis-discharge') && w.includes('70')),
+      '[R35-SYS-2] #16+#49 full per-tide barrier budget (70 > 36) must emit a cross-card warning',
+    ).toBe(true);
+    expect(
+      live50.warnings.some((w) => w.includes('survival-kinetic-bulwark') && w.includes('38')),
+      '[R35-SYS-2] #16+#50 full per-tide barrier budget (38 > 36) must emit a cross-card warning',
+    ).toBe(true);
+    const unconflicted59 = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: EXPANSION_UPGRADE_CARDS.map((c) =>
+        c.id === 'survival-weld-drone-bay'
+          ? { ...c, draftPolicy: { ...c.draftPolicy, conflictsWithCardIds: [] } }
+          : c.id === 'survival-aegis-discharge'
+            ? {
+                ...c,
+                draftPolicy: {
+                  ...c.draftPolicy,
+                  conflictsWithCardIds: (c.draftPolicy.conflictsWithCardIds ?? []).filter(
+                    (id) => id !== 'survival-weld-drone-bay',
+                  ),
+                },
+              }
+            : c,
+      ),
+    });
+    expect(
+      unconflicted59.errors.some((e) => e.includes('survival-weld-drone-bay') && e.includes('cross-card barrier stacking')),
+      '[R35-SYS-2] #59 weld_drone_bay barrier stacking >36/tide must now be a hard ERROR',
+    ).toBe(true);
+
+    // 3. [R35-SYS-3A/B] #23 lists all 6 turrets (no early break) & hard-errors >4.0x; #46 warns on mawbore/ashrain negative EV
+    const quench23Warn = live50.warnings.find((w) => w.includes('quench_discharge_cone') && w.includes('payback'));
+    expect(quench23Warn, '[R35-SYS-3A] #23 payback warning must exist').toBeDefined();
+    for (const tid of ['ridgebreaker', 'ashrain', 'cinderlob', 'mawbore', 'ashlance', 'tidereel']) {
+      expect(quench23Warn, `[R35-SYS-3A] #23 warning must report all 6 violating turrets including ${tid}`).toContain(tid);
+    }
+    const extreme23 = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: EXPANSION_UPGRADE_CARDS.map((c) =>
+        c.id === 'chassis-quench-discharge'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'quench_discharge_cone' ? { ...e, maxVentHeat: 30 } : e,
+                ),
+              },
+            }
+          : c,
+      ),
+    });
+    expect(
+      extreme23.errors.some((e) => e.includes('quench_discharge_cone') && e.includes('4.0x')),
+      '[R35-SYS-3A] #23 payback ratio >4.0x must be a hard ERROR',
+    ).toBe(true);
+
+    const shred46Warn = live50.warnings.find((w) => w.includes('shred_resonance_arc') && w.includes('break-even'));
+    expect(shred46Warn, '[R35-SYS-3B] #46 must warn on negative-EV turrets (mawbore/ashrain)').toBeDefined();
+    expect(shred46Warn).toContain('mawbore');
+    expect(shred46Warn).toContain('ashrain');
+    const extremeTrap46 = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: EXPANSION_UPGRADE_CARDS.map((c) =>
+        c.id === 'ballistics-shred-resonance'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'shred_resonance_arc'
+                    ? { ...e, arcDamageRatio: 0.1, softTargetDamageMultiplier: 0.7 }
+                    : e,
+                ),
+              },
+            }
+          : c,
+      ),
+    });
+    expect(
+      extremeTrap46.errors.some((e) => e.includes('shred_resonance_arc') && e.includes('mawbore') && e.includes('65%')),
+      '[Commit 5S R2 P2-5] #46 break-even hard share >65% must be a hard ERROR on mawbore',
+    ).toBe(true);
+
+    // 4. [R35-SYS-4] CODEX parity (#26 T20 Law 3 flip + #53 invuln vs #16 self-burn) & draft-audit pooled zero-owned starvation
+    const codex = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    expect(codex).toContain('<= 35%');
+    expect(codex).toContain('绝境铁闸');
+    expect(codex).toContain('Commit 5S');
+
+    const audit50 = runDraftAudit({
+      data: cloneBundle(),
+      cards: [...UPGRADE_CARDS, ...EXPANSION_UPGRADE_CARDS],
+      offersPerTurret: 500,
+      baseSeed: 20261129,
+    });
+    expect(audit50.fingerprintHash).toBe('b747dea6');
+    const starved = audit50.peerStarvedCards;
+    expect(Array.isArray(starved), '[R35-SYS-4] runDraftAudit must expose peerStarvedCards diagnostic').toBe(true);
+    expect(
+      starved.length === 1 &&
+        starved[0]?.cardId === 'survival-weld-drone-bay' &&
+        starved[0].ratio < 0.7 &&
+        starved[0].conflictCount >= 7,
+      '[R35-SYS-4] pooled peerStarvedCards must cleanly isolate #59 conflict starvation (<0.70x peer mean, >=7 bidirectional conflicts, zero noise)',
+    ).toBe(true);
+    const audit20 = runDraftAudit({
+      data: cloneBundle(),
+      cards: UPGRADE_CARDS,
+      offersPerTurret: 500,
+      baseSeed: 20261129,
+    });
+    expect(audit20.fingerprintHash).toBe('3bff820e');
+    expect(
+      audit20.peerStarvedCards.length,
+      '[Commit 5S R2 P2-5] pooled peerStarvedCards must have 0 false positives on the balanced 20-card base pool',
+    ).toBe(0);
   });
 });

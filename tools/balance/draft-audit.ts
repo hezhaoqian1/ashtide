@@ -55,6 +55,15 @@ export interface TurretDraftAuditStats {
   readonly distinctRuleTargetsGe2Rate: number;
 }
 
+export interface PeerStarvedCard {
+  readonly cardId: string;
+  readonly name: string;
+  readonly offerCount: number;
+  readonly peerMeanOffers: number;
+  readonly ratio: number;
+  readonly conflictCount: number;
+}
+
 export interface DraftAuditReport {
   readonly offersPerTurret: number;
   readonly totalOffers: number;
@@ -74,6 +83,7 @@ export interface DraftAuditReport {
   readonly deadStatusSourceOffers: number;
   readonly conflictOffers: number;
   readonly zeroOfferCardIds: readonly string[];
+  readonly peerStarvedCards: readonly PeerStarvedCard[];
   readonly byTurret: readonly TurretDraftAuditStats[];
   readonly byCategory: readonly CategoryOfferDistribution[];
   readonly byCard: readonly CardOfferDistribution[];
@@ -109,6 +119,7 @@ export function runDraftAudit(options: DraftAuditOptions): DraftAuditReport {
   }
 
   const byTurret: TurretDraftAuditStats[] = [];
+  const peerStarvedCards: PeerStarvedCard[] = [];
   let totalOffers = 0;
   let totalThreeChoice = 0;
   let totalBudgetSpreadSum = 0;
@@ -276,6 +287,54 @@ export function runDraftAudit(options: DraftAuditOptions): DraftAuditReport {
     });
   }
 
+  if (totalOffers >= 60) {
+    const universalPeers = auditCards.filter(
+      (c) =>
+        c.draftPolicy.minTide <= 1 &&
+        (c.draftPolicy.excludedTurrets?.length ?? 0) === 0 &&
+        c.draftPolicy.requiresBurnSource !== true &&
+        c.draftPolicy.requiresStatusSource !== true,
+    );
+    if (universalPeers.length >= 2) {
+      let peerOfferSum = 0;
+      for (const p of universalPeers) {
+        peerOfferSum += cardOfferCounts.get(p.id) ?? 0;
+      }
+      const peerMean = peerOfferSum / universalPeers.length;
+      if (peerMean >= 20) {
+        for (const p of universalPeers) {
+          const cnt = cardOfferCounts.get(p.id) ?? 0;
+          const ratio = cnt / peerMean;
+          if (ratio < 0.75 - 1e-9) {
+            const conflictPartners = new Set<string>();
+            for (const cid of p.draftPolicy.conflictsWithCardIds ?? []) {
+              if (cid !== p.id) conflictPartners.add(cid);
+            }
+            for (const other of auditCards) {
+              if (other.id === p.id) continue;
+              if (
+                other.draftPolicy.conflictsWithCardIds?.includes(p.id) === true ||
+                (p.draftPolicy.exclusiveGroup !== undefined &&
+                  other.draftPolicy.exclusiveGroup === p.draftPolicy.exclusiveGroup)
+              ) {
+                conflictPartners.add(other.id);
+              }
+            }
+            peerStarvedCards.push({
+              cardId: p.id,
+              name: p.name,
+              offerCount: cnt,
+              peerMeanOffers: peerMean,
+              ratio,
+              conflictCount: conflictPartners.size,
+            });
+          }
+        }
+      }
+    }
+  }
+  peerStarvedCards.sort((a, b) => a.ratio - b.ratio || a.cardId.localeCompare(b.cardId));
+
   const byCard: CardOfferDistribution[] = [];
   const zeroOfferCardIds: string[] = [];
   const catStats = new Map<CardCategory, { cardCount: number; totalOffers: number }>();
@@ -378,6 +437,7 @@ export function runDraftAudit(options: DraftAuditOptions): DraftAuditReport {
     deadStatusSourceOffers,
     conflictOffers,
     zeroOfferCardIds,
+    peerStarvedCards,
     byTurret,
     byCategory,
     byCard,
