@@ -1991,4 +1991,130 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     expect(m53.detailSummary).toContain('10%');
     expect(m53.detailSummary).toContain('承伤');
   });
+
+  it('[Q10I · R101-2 P2] propagates #21 gearshiftBonusCrit onto ricochet childProj across linear, returning_blade (outbound & return), and delayed_mortar paths', () => {
+    // 1. Linear ricochet (ridgebreaker + #05 + #21)
+    const lin = makeRealTurret(109901, 'ridgebreaker', 4);
+    expect(applyUpgradeCard(lin, 'ballistics-ricochet-edge', ALL_UPGRADE_CARDS)).toBe(true);
+    expect(applyUpgradeCard(lin, 'chassis-gearshift-surge', ALL_UPGRADE_CARDS)).toBe(true);
+    lin.ashers.push(
+      makeAsher({ id: 9931, x: TURRET_X, y: 500, hp: 500, maxHp: 500 }),
+      makeAsher({ id: 9932, x: TURRET_X + 55, y: 475, hp: 500, maxHp: 500 }),
+    );
+    lin.projectiles.push({
+      id: 99301,
+      weaponId: 'ridgebreaker',
+      x: TURRET_X,
+      y: 515,
+      prevX: TURRET_X,
+      prevY: 540,
+      vx: 0,
+      vy: -25,
+      radius: 4,
+      damage: 40,
+      baseDamage: 40,
+      isCrit: false,
+      gearshiftBonusCrit: 0.14,
+      pierceLeft: 1,
+      piercedCount: 0,
+      bouncesLeft: 1,
+      bouncedCount: 0,
+      hitIds: [],
+      lifeTicks: 0,
+    });
+    stepSim(lin, { aimX: TURRET_X, aimY: 400, holdFire: false });
+    const linChild = lin.projectiles.find((p) => p.isRicochetShot === true);
+    expect(linChild).toBeDefined();
+    expect(linChild!.id).not.toBe(99301);
+    expect(linChild!.gearshiftBonusCrit).toBeCloseTo(0.14, 6);
+
+    // 2. Delayed mortar ricochet path (cinderlob + #21 + ricochet mods)
+    const mort = makeRealTurret(109902, 'cinderlob', 4);
+    expect(applyUpgradeCard(mort, 'chassis-gearshift-surge', ALL_UPGRADE_CARDS)).toBe(true);
+    mort.cardMods.ricochetBounces = 1;
+    mort.cardMods.ricochetSearchRadius = 90;
+    mort.cardMods.ricochetBouncedDamageMult = 0.86;
+    mort.ashers.push(
+      makeAsher({ id: 9933, x: TURRET_X, y: 450, hp: 500, maxHp: 500 }),
+      makeAsher({ id: 9934, x: TURRET_X + 80, y: 450, hp: 500, maxHp: 500 }),
+    );
+    mort.projectiles.push({
+      id: 99302,
+      weaponId: 'cinderlob',
+      delivery: 'delayed_mortar',
+      x: TURRET_X,
+      y: 450,
+      prevX: TURRET_X,
+      prevY: 460,
+      vx: 0,
+      vy: -10,
+      originX: TURRET_X,
+      originY: 700,
+      targetX: TURRET_X,
+      targetY: 450,
+      fuseTicks: 10,
+      fuseRemainingTicks: 1,
+      blastRadius: 40,
+      radius: 5,
+      damage: 50,
+      baseDamage: 50,
+      isCrit: false,
+      gearshiftBonusCrit: 0.14,
+      pierceLeft: 0,
+      piercedCount: 0,
+      bouncesLeft: 1,
+      bouncedCount: 0,
+      hitIds: [],
+      lifeTicks: 9,
+    });
+    stepSim(mort, { aimX: TURRET_X, aimY: 400, holdFire: false });
+    const mortChild = mort.projectiles.find((p) => p.isRicochetShot === true);
+    expect(mortChild).toBeDefined();
+    expect(mortChild!.gearshiftBonusCrit).toBeCloseTo(0.14, 6);
+
+    // 3. Returning blade outbound & return ricochet paths (tidereel + #21 + ricochet mods)
+    for (const phase of ['outbound', 'return'] as const) {
+      const tr = makeRealTurret(phase === 'outbound' ? 109903 : 109904, 'tidereel', 4);
+      expect(applyUpgradeCard(tr, 'chassis-gearshift-surge', ALL_UPGRADE_CARDS)).toBe(true);
+      tr.cardMods.ricochetBounces = 1;
+      tr.cardMods.ricochetSearchRadius = 90;
+      tr.cardMods.ricochetBouncedDamageMult = 0.86;
+      tr.ashers.push(
+        makeAsher({ id: 9935, x: TURRET_X, y: 500, hp: 500, maxHp: 500 }),
+        makeAsher({ id: 9936, x: TURRET_X + 55, y: 475, hp: 500, maxHp: 500 }),
+      );
+      tr.projectiles.push({
+        id: 99303,
+        weaponId: 'tidereel',
+        delivery: 'returning_blade',
+        bladePhase: phase,
+        x: TURRET_X,
+        y: phase === 'outbound' ? 515 : 485,
+        prevX: TURRET_X,
+        prevY: phase === 'outbound' ? 540 : 460,
+        vx: 0,
+        vy: phase === 'outbound' ? -25 : 25,
+        originX: TURRET_X,
+        originY: 700,
+        targetX: TURRET_X,
+        targetY: 350,
+        hoverTicksLeft: 0,
+        radius: 8,
+        damage: 40,
+        baseDamage: 40,
+        isCrit: false,
+        gearshiftBonusCrit: 0.14,
+        pierceLeft: 0,
+        piercedCount: 0,
+        bouncesLeft: 1,
+        bouncedCount: 0,
+        hitIds: [],
+        lifeTicks: 5,
+      });
+      stepSim(tr, { aimX: TURRET_X, aimY: 400, holdFire: false });
+      const trChild = tr.projectiles.find((p) => p.isRicochetShot === true);
+      expect(trChild).toBeDefined();
+      expect(trChild!.gearshiftBonusCrit).toBeCloseTo(0.14, 6);
+    }
+  });
 });

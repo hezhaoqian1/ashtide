@@ -14,6 +14,7 @@ import {
 } from '../src/meta/index.ts';
 import {
   computeRelativeLuminance,
+  drawPainShackleTether,
   getArchetypeVisualStyle,
   getRarityVisualStyle,
 } from '../src/render/cardFaceVisuals.ts';
@@ -563,7 +564,7 @@ vi.mock('phaser', () => ({
   },
 }));
 
-import { AshtideScene, parseSceneQueryConfig } from '../src/game/AshtideScene.ts';
+import { AshtideScene, lerpColorMonotonic, parseSceneQueryConfig } from '../src/game/AshtideScene.ts';
 
 type RecGfxInstance = InstanceType<typeof RecordingGraphics>;
 type RecTextInstance = InstanceType<typeof RecordingText>;
@@ -619,6 +620,7 @@ interface SceneInternals {
     shakeIntensity: number;
     flashEnabled: boolean;
     flashIntensity: number;
+    reducedMotion?: boolean;
   };
   hitstopController: {
     trigger: (kind: 'kill' | 'crit' | 'boss_kill') => boolean;
@@ -6111,6 +6113,107 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       expect(redlineBadge.text).toBe('临界');
       expect(redlineBadge.style.color.toLowerCase()).not.toBe('#7dd3fc');
       scene26.events.emit('shutdown');
+    });
+
+    it('[Q10I · R101-1 P1] smooths #26 cryo heat-bar bracket/border across flashIntensity 0%->1% via lerpColorMonotonic & honors reducedMotion', () => {
+      const scene = mountScene('?cards=expansion&turret=ashrain');
+      const s = asInternals(scene);
+      s.sim.tide = 6;
+      s.sim.phase = 'combat';
+      s.sim.tideState.totalToSpawn = 999;
+      s.sim.tideState.pendingSpawns = keepAliveSpawn();
+      expect(applyUpgradeCard(s.sim, 'chassis-cryo-inversion-core', ALL_IMPLEMENTED_UPGRADE_CARDS)).toBe(true);
+      const getLastBracket = () => {
+        const rects = s.hudGfx.rects.filter(
+          (r) => Math.abs(r.y - 937) < 0.1 && Math.abs(r.h - 9) < 0.1 && r.w <= 2,
+        );
+        expect(rects.length).toBeGreaterThanOrEqual(2);
+        return rects[rects.length - 1]!;
+      };
+
+      // 1. Outside redline zone (heat=60%): flashIntensity 0% vs 1% vs 100% MUST all stay calm 0x5ec6f2 (no +47% cliff)
+      s.sim.turret.heat = 60;
+      s.sim.turret.inRedlineZone = false;
+      s.sim.turret.overheated = false;
+      s.accessibility.reducedMotion = false;
+      s.accessibility.flashEnabled = true;
+      for (const fi of [0, 0.01, 1]) {
+        s.accessibility.flashIntensity = fi;
+        s.hudGfx.clear();
+        s.renderHud();
+        expect(getLastBracket().color).toBe(0x5ec6f2);
+      }
+
+      // 2. Inside redline zone (heat=25%): 1% flash MUST smoothly interpolate (NOT snap to 0x9be6ff)
+      s.sim.turret.heat = 25;
+      s.sim.turret.inRedlineZone = true;
+      s.accessibility.reducedMotion = false;
+      s.accessibility.flashEnabled = true;
+      s.accessibility.flashIntensity = 0.01;
+      s.hudGfx.clear();
+      s.renderHud();
+      const expected1Pct = lerpColorMonotonic(0x5ec6f2, 0x9be6ff, 0.01);
+      expect(getLastBracket().color).toBe(expected1Pct);
+      expect(getLastBracket().color).not.toBe(0x9be6ff);
+
+      // 3. Inside redline zone with reducedMotion=true & flashIntensity=1.0: MUST stay calm 0x5ec6f2
+      s.accessibility.reducedMotion = true;
+      s.accessibility.flashIntensity = 1;
+      s.hudGfx.clear();
+      s.renderHud();
+      expect(getLastBracket().color).toBe(0x5ec6f2);
+      scene.events.emit('shutdown');
+    });
+
+    it('[Q10I · 41d8bbd0 #7 P2] freezes #43 drawPainShackleTether 1.4Hz pulse under reducedMotion=true in AshtideScene.renderWorld()', () => {
+      const scene = mountScene('?cards=expansion');
+      const s = asInternals(scene);
+      s.sim.phase = 'combat';
+      s.sim.projectiles = [];
+      s.sim.deployables = [];
+      s.sim.burnZones = [];
+      s.sim.ashers = [
+        makeTestAsher({ id: 4311, x: 180, y: 340 }),
+        makeTestAsher({ id: 4312, x: 310, y: 410 }),
+      ];
+      s.sim.painShackles = [
+        { id: 1, aId: 4311, bId: 4312, remainingTicks: 240, maxTicks: 300 },
+      ];
+      s.accessibility.flashEnabled = true;
+      s.accessibility.flashIntensity = 1;
+      s.accessibility.reducedMotion = true;
+
+      s.visualTimeMs = 178; // ~peak of sin(t * 1.4 * 2pi)
+      s.fxGfx.resetStats();
+      s.renderWorld(1);
+      const peakSnap = s.fxGfx.triangles.map((t) => `${t.color}:${t.alpha.toFixed(6)}`);
+
+      s.visualTimeMs = 536; // ~trough of sin(t * 1.4 * 2pi)
+      s.fxGfx.resetStats();
+      s.renderWorld(1);
+      const troughSnap = s.fxGfx.triangles.map((t) => `${t.color}:${t.alpha.toFixed(6)}`);
+
+      expect(peakSnap.length).toBeGreaterThan(10);
+      expect(peakSnap).toEqual(troughSnap);
+
+      // Direct drawPainShackleTether call with reducedMotion=true MUST also hold identical output across timeSec
+      const gA = new RecordingGraphics();
+      const gB = new RecordingGraphics();
+      drawPainShackleTether(gA, 180, 340, 310, 410, 0.5, 0.178, {
+        flashEnabled: true,
+        flashIntensity: 1,
+        reducedMotion: true,
+      });
+      drawPainShackleTether(gB, 180, 340, 310, 410, 0.5, 0.536, {
+        flashEnabled: true,
+        flashIntensity: 1,
+        reducedMotion: true,
+      });
+      expect(gA.triangles.length).toBeGreaterThan(10);
+      expect(gA.triangles.map((t) => `${t.color}:${t.alpha.toFixed(6)}`)).toEqual(
+        gB.triangles.map((t) => `${t.color}:${t.alpha.toFixed(6)}`),
+      );
+      scene.events.emit('shutdown');
     });
   });
 });

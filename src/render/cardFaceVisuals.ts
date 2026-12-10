@@ -174,6 +174,7 @@ export interface PainShackleTetherOptions {
   readonly flashIntensity: number;
   readonly clipBounds?: ClipBoundsRect | undefined;
   readonly alpha?: number | undefined;
+  readonly reducedMotion?: boolean | undefined;
 }
 
 export interface BulwarkSlamRingOptions {
@@ -5756,8 +5757,9 @@ export function drawPainShackleTether(
     ey = CLIP_SEG_SCRATCH[3]!;
   }
 
-  // Strictly below 2.0 Hz (WCAG 2.1 SC 2.3.1); Flash-OFF keeps pulseBoost = 0 (zero flicker)
-  const pulse01 = 0.5 + 0.5 * Math.sin(safeTimeSec * 1.4 * TWO_PI);
+  // Strictly below 2.0 Hz (WCAG 2.1 SC 2.3.1); Flash-OFF or reducedMotion keeps pulseBoost = 0 (zero flicker/pulse)
+  const pulse01 =
+    opts.reducedMotion === true ? 0 : 0.5 + 0.5 * Math.sin(safeTimeSec * 1.4 * TWO_PI);
 
   // Monotonic Flash-OFF -> Flash-ON molten-amber & electric-yellow chain colors (Flash-OFF rawL < 0.55; WCAG >= 3.91:1 over Pass-0 across #22262e..#FFFDF7)
   const strandOff = lerpColorHex(0xf2a43c, 0xf6b048, tension);
