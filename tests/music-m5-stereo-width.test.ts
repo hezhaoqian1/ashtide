@@ -1613,6 +1613,54 @@ describe('M5.3-A: Zero-Leak Stereo Width for High-Frequency Music Layers', () =>
       }
     });
 
+    it('[R5.8 Audit P2-3] clamps non-finite Infinity oscillator frequencies to mono-center (0 StereoPannerNode)', () => {
+      const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+      const engine = new ProceduralMusicEngine({ musicVolume: 0.5 });
+      expect(engine.attachGraphIfNeeded(ctx, masterGain, whiteBuf, pinkBuf, 1.0)).toBe(true);
+      const spawner = engine as unknown as InternalVoiceSpawners;
+
+      spawner.spawnToneVoice('triangle', Number.POSITIVE_INFINITY, undefined, 1.0, 0.2, 0.005, 0.02, 0.05, 2, 0.3);
+      spawner.spawnToneVoice('triangle', 440, Number.POSITIVE_INFINITY, 1.05, 0.2, 0.005, 0.02, 0.05, 2, -0.3);
+      spawner.spawnFilteredToneVoice(
+        'triangle',
+        Number.POSITIVE_INFINITY,
+        undefined,
+        1.1,
+        0.2,
+        0.005,
+        0.02,
+        0.05,
+        'bandpass',
+        1200,
+        undefined,
+        2.0,
+        2,
+        0.3,
+      );
+      spawner.spawnFilteredToneVoice(
+        'triangle',
+        440,
+        Number.POSITIVE_INFINITY,
+        1.15,
+        0.2,
+        0.005,
+        0.02,
+        0.05,
+        'bandpass',
+        1200,
+        undefined,
+        2.0,
+        2,
+        -0.3,
+      );
+
+      expect(ctx.oscillators.length).toBe(4);
+      // Every non-finite frequency clamps to MIN_FREQ_HZ (20Hz < 180Hz) -> strictly 0 panners!
+      expect(ctx.panners.length).toBe(0);
+      expect(ctx.violations).toEqual([]);
+      engine.dispose();
+    });
+
     it('enforces all hard static invariants on src/audio/musicEngine.ts', () => {
       const source = readFileSync(resolve(process.cwd(), 'src/audio/musicEngine.ts'), 'utf8');
       const forbiddenStandaloneOrZombie = /(?:^|[^a-z])waves?(?:[^a-z]|$)|\bzombies?\b|僵尸|丧尸/i;

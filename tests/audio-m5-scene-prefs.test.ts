@@ -1609,4 +1609,195 @@ describe('M5.2-B AshtideScene Independent BGM Controls & Persistence', () => {
       env = null;
     })();
   });
+
+  it('[R5.8 Audit P1-1 & P2-4] mutates BGM state before unlock() in toggleMusicMute/adjustMusicVolume, prevents consecutive hotkey throttle collision on wake, and handles touch AUDIO_PILL tap safely', async () => {
+    // 1. toggleMusicMute() and adjustMusicVolume() call setMusicVolume/setMusicEnabled BEFORE unlock()
+    {
+      const { s, env: browser } = createScene({
+        [AUDIO_PREFS_STORAGE_KEY]: JSON.stringify({
+          version: AUDIO_PREFS_SCHEMA_VERSION,
+          muted: false,
+          musicEnabled: false,
+          musicVolume: 0.36,
+          spatialPanEnabled: true,
+        }),
+      });
+      const order: string[] = [];
+      const eng = s.soundEngine as unknown as {
+        setMusicVolume(v: number): void;
+        setMusicEnabled(e: boolean): void;
+        unlock(): void;
+      };
+      vi.spyOn(eng, 'setMusicVolume').mockImplementation(() => {
+        order.push('setMusicVolume');
+      });
+      vi.spyOn(eng, 'setMusicEnabled').mockImplementation(() => {
+        order.push('setMusicEnabled');
+      });
+      vi.spyOn(eng, 'unlock').mockImplementation(() => {
+        order.push('unlock');
+      });
+
+      s.keysByCode.get(78)!.emit('down'); // [N] unmute BGM
+      expect(order.indexOf('setMusicVolume')).toBeLessThan(order.indexOf('unlock'));
+      expect(order.indexOf('setMusicEnabled')).toBeLessThan(order.indexOf('unlock'));
+
+      order.length = 0;
+      s.keysByCode.get(221)!.emit('down'); // ] step BGM volume up
+      expect(order.indexOf('setMusicVolume')).toBeLessThan(order.indexOf('unlock'));
+      expect(order.indexOf('setMusicEnabled')).toBeLessThan(order.indexOf('unlock'));
+
+      s.events.emit('shutdown');
+      activeScene = null;
+      browser.cleanup();
+      env = null;
+    }
+
+    // 2. End-to-end suspended->running consecutive ] press (0.36 -> 0.56 -> 0.78) plays 0.78 preview without throttle steal
+    {
+      let resolveP1!: () => void;
+      const recordedGainPeaks: number[] = [];
+      const makeParam = (init: number) => ({
+        value: init,
+        setValueAtTime(v: number) {
+          this.value = v;
+        },
+        linearRampToValueAtTime(v: number) {
+          this.value = v;
+          if (v > 0.001 && v < 0.2) {
+            recordedGainPeaks.push(v);
+          }
+        },
+        exponentialRampToValueAtTime(v: number) {
+          this.value = v;
+        },
+        cancelScheduledValues() {},
+      });
+      const asyncCtx: AudioContextLike = {
+        state: 'suspended',
+        currentTime: 2.0,
+        sampleRate: 48000,
+        destination: { connect: (d) => d, disconnect: () => {} },
+        resume: () =>
+          new Promise<void>((res) => {
+            resolveP1 = res;
+          }),
+        close: async () => {
+          (asyncCtx as { state: string }).state = 'closed';
+        },
+        createOscillator: () => ({
+          type: 'sine' as OscillatorType,
+          frequency: makeParam(440),
+          onended: null,
+          connect: (d) => d,
+          disconnect: () => {},
+          start: () => {},
+          stop: () => {},
+        }),
+        createGain: () => ({ gain: makeParam(1), connect: (d) => d, disconnect: () => {} }),
+        createBiquadFilter: () => ({
+          type: 'lowpass' as BiquadFilterType,
+          frequency: makeParam(350),
+          Q: makeParam(1),
+          connect: (d) => d,
+          disconnect: () => {},
+        }),
+        createBuffer: (_c, len, sr) => ({
+          length: len,
+          sampleRate: sr,
+          duration: len / sr,
+          getChannelData: () => new Float32Array(len),
+        }),
+        createBufferSource: () => ({
+          buffer: null,
+          loop: false,
+          onended: null,
+          connect: (d) => d,
+          disconnect: () => {},
+          start: () => {},
+          stop: () => {},
+        }),
+        createDynamicsCompressor: () => ({
+          threshold: makeParam(-24),
+          knee: makeParam(30),
+          ratio: makeParam(12),
+          attack: makeParam(0.003),
+          release: makeParam(0.25),
+          connect: (d) => d,
+          disconnect: () => {},
+        }),
+      };
+
+      const { s, env: browser } = createScene({
+        [AUDIO_PREFS_STORAGE_KEY]: JSON.stringify({
+          version: AUDIO_PREFS_SCHEMA_VERSION,
+          muted: false,
+          musicEnabled: true,
+          musicVolume: 0.36,
+          spatialPanEnabled: true,
+        }),
+      });
+      const liveEngine = new ProceduralSoundEngine({ contextFactory: () => asyncCtx });
+      liveEngine.setMusicVolume(0.36);
+      (s as unknown as { soundEngine: ProceduralSoundEngine }).soundEngine = liveEngine;
+
+      // Press #1: ] -> 0.56 while suspended (latched)
+      s.keysByCode.get(221)!.emit('down');
+      expect(liveEngine.getTelemetry().playedCount).toBe(0);
+
+      // Browser flips running before P1.then(), user presses ] -> 0.78
+      (asyncCtx as { state: string }).state = 'running';
+      s.keysByCode.get(221)!.emit('down');
+      resolveP1();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(liveEngine.getTelemetry().playedCount).toBe(1);
+      expect(recordedGainPeaks[0]).toBeCloseTo(0.076 * (0.25 + 0.75 * 0.78), 4);
+
+      s.events.emit('shutdown');
+      activeScene = null;
+      browser.cleanup();
+      env = null;
+    }
+
+    // 3. Touch AUDIO_PILL tap (wasTouch: true pointerdown -> pointerup) mutes without unlock() and unmutes with unlock() + preview
+    {
+      const { s, env: browser } = createScene();
+      const unlockSpy = vi.spyOn(s.soundEngine, 'unlock');
+      const previewSpy = vi.spyOn(s.soundEngine, 'playMixPreviewCue');
+      const inputEmitter = (
+        s as unknown as { input: { emit(ev: string, ...args: unknown[]): void } }
+      ).input;
+
+      const touchTap = (id: number): void => {
+        const ptr = {
+          id,
+          x: 400,
+          y: 930,
+          button: 0,
+          wasTouch: true,
+          rightButtonDown: () => false,
+          leftButtonDown: () => true,
+        };
+        inputEmitter.emit('pointerdown', ptr);
+        inputEmitter.emit('pointerup', ptr);
+      };
+
+      touchTap(10); // Mute via touch tap -> MUST NOT call unlock() or preview
+      expect(s.audioMuted).toBe(true);
+      expect(unlockSpy).not.toHaveBeenCalled();
+      expect(previewSpy).not.toHaveBeenCalled();
+
+      touchTap(11); // Unmute via touch tap -> unlocks once & plays 'master' preview
+      expect(s.audioMuted).toBe(false);
+      expect(unlockSpy).toHaveBeenCalledTimes(1);
+      expect(previewSpy).toHaveBeenCalledWith('master');
+
+      s.events.emit('shutdown');
+      activeScene = null;
+      browser.cleanup();
+      env = null;
+    }
+  });
 });

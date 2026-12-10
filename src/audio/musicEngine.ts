@@ -2406,8 +2406,11 @@ export class ProceduralMusicEngine {
       );
 
       osc.connect(gainNode);
+      const safeStartHz = safeFreqHz(startHz, maxHz);
+      const safeEndHz = endHz === undefined ? undefined : safeFreqHz(endHz, maxHz);
       const effectivePan =
-        startHz >= STEREO_MIN_OSC_HZ && (endHz === undefined || endHz >= STEREO_MIN_OSC_HZ)
+        safeStartHz >= STEREO_MIN_OSC_HZ &&
+        (safeEndHz === undefined || safeEndHz >= STEREO_MIN_OSC_HZ)
           ? pan
           : 0;
       panner = this.connectVoiceWithOptionalPan(ctx, gainNode, dest, safeStart, effectivePan);
@@ -2493,8 +2496,11 @@ export class ProceduralMusicEngine {
 
       osc.connect(filter);
       filter.connect(gainNode);
+      const safeStartHz = safeFreqHz(startHz, maxHz);
+      const safeEndHz = endHz === undefined ? undefined : safeFreqHz(endHz, maxHz);
       const effectivePan =
-        startHz >= STEREO_MIN_OSC_HZ && (endHz === undefined || endHz >= STEREO_MIN_OSC_HZ)
+        safeStartHz >= STEREO_MIN_OSC_HZ &&
+        (safeEndHz === undefined || safeEndHz >= STEREO_MIN_OSC_HZ)
           ? pan
           : 0;
       panner = this.connectVoiceWithOptionalPan(ctx, gainNode, dest, safeStart, effectivePan);

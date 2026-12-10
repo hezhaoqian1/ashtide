@@ -7137,12 +7137,10 @@ export class AshtideScene extends Phaser.Scene {
       if (this.musicVolume <= 0) {
         this.musicVolume = DEFAULT_MUSIC_VOLUME;
       }
-      if (!this.audioMuted && this.musicVolume > 0) {
-        this.soundEngine.unlock();
-      }
       this.soundEngine.setMusicVolume?.(this.musicVolume);
       this.soundEngine.setMusicEnabled?.(true);
       if (!this.audioMuted && this.musicVolume > 0) {
+        this.soundEngine.unlock();
         this.soundEngine.playMixPreviewCue?.('music', this.musicVolume);
       }
     } else {
@@ -7161,12 +7159,10 @@ export class AshtideScene extends Phaser.Scene {
     if (direction > 0 && nextVolume > 0 && !this.musicEnabled) {
       this.musicEnabled = true;
     }
-    if (!this.audioMuted && this.musicEnabled && this.musicVolume > 0) {
-      this.soundEngine.unlock();
-    }
     this.soundEngine.setMusicVolume?.(this.musicVolume);
     this.soundEngine.setMusicEnabled?.(this.musicEnabled);
     if (!this.audioMuted && this.musicEnabled && this.musicVolume > 0) {
+      this.soundEngine.unlock();
       this.soundEngine.playMixPreviewCue?.('music', this.musicVolume);
     }
     const snapshot = this.getAudioPreferencesSnapshot();

@@ -1071,7 +1071,7 @@ describe('M5.4-A Zero-GC Audible Mix Preview Cue (playMixPreviewCue)', () => {
       engine.dispose();
     }
 
-    // 2. Overlapping unlock() right after ctx.state flips 'running' before P1 microtask flushes synchronously once (no double fire)
+    // 2. Overlapping unlock() right after ctx.state flips 'running' before P1 microtask defers carry flush via microtask once (no double fire)
     {
       let resolveP1!: () => void;
       const ctx = new PreviewMockAudioContext(48000);
@@ -1085,7 +1085,10 @@ describe('M5.4-A Zero-GC Audible Mix Preview Cue (playMixPreviewCue)', () => {
       engine.unlock(); // P1
       expect(engine.playMixPreviewCue('master')).toBe(false);
       ctx.state = 'running';
-      engine.unlock(); // Sees running synchronously before P1.then()
+      engine.unlock(); // Sees running synchronously before P1.then(); defers flush to microtask so same-turn preview can override
+      engine.unlock(); // Triple overlapping unlock() while running preserves pending carry token
+      await Promise.resolve();
+      await Promise.resolve();
       expect(ctx.oscs.length).toBe(2);
 
       resolveP1();
@@ -1183,6 +1186,213 @@ describe('M5.4-A Zero-GC Audible Mix Preview Cue (playMixPreviewCue)', () => {
       if (cancelKind !== 'dispose') {
         engine.dispose();
       }
+    }
+  });
+
+  it('[R5.8 Audit P1-1 & P2-1/P2-2/P2-4] prevents unlock() throttle steal on consecutive mix hotkey, clears .catch() latch on running ctx, aligns sync/async music preview, and recenters live SFX panners', async () => {
+    // 1. [R5.8 P1-1] Consecutive mix hotkey across suspended->running wake plays NEW cue (0.78) without throttle collision from stale (0.56)
+    {
+      let resolveP1!: () => void;
+      const ctx = new PreviewMockAudioContext(48000);
+      ctx.state = 'suspended';
+      ctx.resume = () =>
+        new Promise<void>((res) => {
+          resolveP1 = res;
+        });
+      const engine = new ProceduralSoundEngine({ contextFactory: () => ctx });
+
+      engine.unlock(); // Hotkey #1 (e.g., ] -> 0.56)
+      expect(engine.playMixPreviewCue('music', 0.56)).toBe(false);
+
+      // Context flips running before P1.then() fires; user immediately presses ] again -> 0.78
+      ctx.state = 'running';
+      engine.setMusicVolume(0.78);
+      engine.unlock();
+      const oscsBeforeNew = ctx.oscs.length;
+      const gainsBeforeNew = ctx.gains.length;
+      expect(engine.playMixPreviewCue('music', 0.78)).toBe(true);
+      expect(oscsBeforeNew).toBe(0);
+      expect(ctx.oscs.length).toBe(2);
+
+      // Microtasks + P1 resolve MUST NOT fire stale 0.56 cue
+      resolveP1();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(ctx.oscs.length).toBe(2);
+      // Verify peak gain matches 0.78 (0.076 * (0.25 + 0.75 * 0.78) = 0.06346), NOT 0.56 (0.05092)
+      const peakGain = Math.max(
+        ...ctx.gains[gainsBeforeNew]!.gain.ops.map((op) => op.value),
+      );
+      expect(peakGain).toBeCloseTo(0.076 * (0.25 + 0.75 * 0.78), 4);
+      expect(ctx.violations).toEqual([]);
+      engine.dispose();
+    }
+
+    // 2. [R5.8 P2-1] resume() rejecting AFTER ctx.state externally flips 'running' still clears stale latch (no ghost cue on next unlock)
+    {
+      let rejectP1!: (err: Error) => void;
+      const ctx = new PreviewMockAudioContext(48000);
+      ctx.state = 'suspended';
+      ctx.resume = () =>
+        new Promise<void>((_res, rej) => {
+          rejectP1 = rej;
+        });
+      const engine = new ProceduralSoundEngine({ contextFactory: () => ctx });
+
+      engine.unlock();
+      expect(engine.playMixPreviewCue('master')).toBe(false);
+      ctx.state = 'running';
+      rejectP1(new Error('LateAutoplayReject'));
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // Next unrelated unlock() MUST NOT fire a ghost preview
+      engine.unlock();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(ctx.oscs.length).toBe(0);
+      engine.dispose();
+    }
+
+    // 3. [R5.8 P2-2] Sync vs async parity for playMixPreviewCue('music', level):
+    //    (a) musicEnabled=false never latches while suspended;
+    //    (b) musicEnabled=true + explicit level=0.56 while musicVolume=0 flushes on resume (matching sync path)
+    {
+      let resolveA!: () => void;
+      const ctxA = new PreviewMockAudioContext(48000);
+      ctxA.state = 'suspended';
+      ctxA.resume = () =>
+        new Promise<void>((res) => {
+          resolveA = () => {
+            ctxA.state = 'running';
+            res();
+          };
+        });
+      const engA = new ProceduralSoundEngine({ contextFactory: () => ctxA });
+      engA.setMusicEnabled(false);
+      engA.unlock();
+      expect(engA.playMixPreviewCue('music', 0.56)).toBe(false);
+      // Even if musicEnabled turns back on before resume settles, disabled call never latched
+      engA.setMusicEnabled(true);
+      resolveA();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(ctxA.oscs.length).toBe(0);
+      engA.dispose();
+
+      let resolveB!: () => void;
+      const ctxB = new PreviewMockAudioContext(48000);
+      ctxB.state = 'suspended';
+      ctxB.resume = () =>
+        new Promise<void>((res) => {
+          resolveB = () => {
+            ctxB.state = 'running';
+            res();
+          };
+        });
+      const engB = new ProceduralSoundEngine({ contextFactory: () => ctxB });
+      engB.setMusicVolume(0);
+      engB.unlock();
+      expect(engB.playMixPreviewCue('music', 0.56)).toBe(false);
+      resolveB();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(ctxB.oscs.length).toBe(2);
+      engB.dispose();
+    }
+
+    // 4. [R5.8 P2-4] setSpatialPanEnabled(false) smoothly recenters in-flight SFX panners idempotently
+    {
+      const { ctx, engine } = createHarness();
+      engine.setNextVoicePan(-0.65);
+      expect(engine.playBossSpawn('ironspine')).toBe(true);
+      expect(ctx.panners.length).toBe(1);
+      const livePanner = ctx.panners[0]!;
+      expect(livePanner.pan.value).toBeCloseTo(-0.65, 2);
+
+      engine.setSpatialPanEnabled(false);
+      const opsAfterFirst = livePanner.pan.ops.length;
+      const lastOp = livePanner.pan.ops[opsAfterFirst - 1];
+      expect(lastOp).toBeDefined();
+      expect(lastOp!.op).toBe('lin');
+      expect(lastOp!.value).toBe(0);
+
+      // Redundant disable or rapid false->true->false within 7ms does NOT re-cancel in-flight recenter ramp
+      ctx.advanceTime(0.007);
+      engine.setSpatialPanEnabled(false);
+      engine.setSpatialPanEnabled(true);
+      engine.setSpatialPanEnabled(false);
+      expect(livePanner.pan.ops.length).toBe(opsAfterFirst);
+      expect(ctx.violations).toEqual([]);
+      engine.dispose();
+    }
+
+    // 5. [R5.8-R2 P2-1/P2-2/P2-3] Sync musicEnabled=false guard, running->interrupted microtask clear, and suspended/closed SFX panner recenter parity
+    {
+      // (a) Sync path: musicEnabled=false returns false and clears stale pan (exact parity with async path)
+      const { ctx, engine } = createHarness();
+      engine.setMusicEnabled(false);
+      engine.setNextVoicePan(-0.55);
+      expect(engine.playMixPreviewCue('music', 0.56)).toBe(false);
+      expect(ctx.oscs.length).toBe(0);
+      // Confirm stale pan was cleared
+      ctx.advanceTime(0.25);
+      const panBefore = ctx.panners.length;
+      expect(engine.playKill(false)).toBe(true);
+      expect(ctx.panners.length).toBe(panBefore);
+      engine.dispose();
+
+      // (b) Running->interrupted before deferred carry microtask clears pending latch (no ghost cue on later unlock)
+      let resolveP1!: () => void;
+      const ctxInt = new PreviewMockAudioContext(48000);
+      ctxInt.state = 'suspended';
+      ctxInt.resume = () =>
+        new Promise<void>((res) => {
+          resolveP1 = res;
+        });
+      const engInt = new ProceduralSoundEngine({ contextFactory: () => ctxInt });
+      engInt.unlock();
+      expect(engInt.playMixPreviewCue('master')).toBe(false);
+      ctxInt.state = 'running';
+      engInt.unlock(); // queues deferred carry microtask
+      // Before microtask runs, browser interrupts context
+      ctxInt.state = 'interrupted';
+      await Promise.resolve();
+      await Promise.resolve();
+      resolveP1();
+      await Promise.resolve();
+      expect(ctxInt.oscs.length).toBe(0);
+      // Later unrelated resume MUST NOT fire ghost cue!
+      ctxInt.state = 'running';
+      engInt.unlock();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(ctxInt.oscs.length).toBe(0);
+      engInt.dispose();
+
+      // (c) Suspended context recenter schedules setValueAtTime(0, now); closed context does not touch panParam
+      const { ctx: ctxSusp, engine: engSusp } = createHarness();
+      engSusp.setNextVoicePan(-0.65);
+      expect(engSusp.playBossSpawn('ironspine')).toBe(true);
+      const suspPanner = ctxSusp.panners[0]!;
+      ctxSusp.state = 'suspended';
+      engSusp.setSpatialPanEnabled(false);
+      const lastSuspOp = suspPanner.pan.ops[suspPanner.pan.ops.length - 1];
+      expect(lastSuspOp).toBeDefined();
+      expect(lastSuspOp!.op).toBe('set');
+      expect(lastSuspOp!.value).toBe(0);
+      expect(suspPanner.pan.value).toBe(0);
+      engSusp.dispose();
+
+      const { ctx: ctxClosed, engine: engClosed } = createHarness();
+      engClosed.setNextVoicePan(0.65);
+      expect(engClosed.playBossSpawn('ironspine')).toBe(true);
+      const closedPanner = ctxClosed.panners[0]!;
+      const opsBeforeClosed = closedPanner.pan.ops.length;
+      ctxClosed.state = 'closed';
+      engClosed.setSpatialPanEnabled(false);
+      expect(closedPanner.pan.ops.length).toBe(opsBeforeClosed);
+      engClosed.dispose();
     }
   });
 

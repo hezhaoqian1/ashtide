@@ -41,6 +41,7 @@ import type {
   PlayUpgradeSelectOptions,
   ProceduralSoundEngineOptions,
   RunEndAudioOutcome,
+  StereoPannerNodeLike,
   ThrottleChangeEventLike,
   TurretDelivery,
   TurretHitAudioVariant,
@@ -400,6 +401,8 @@ interface ActiveVoiceHandle {
   remainingSources: number;
   sourceCount: number;
   envelopeCount: number;
+  panner: StereoPannerNodeLike | null;
+  panRecentered: boolean;
   readonly nodes: AudioNodeLike[];
   readonly sources: MutableScheduledSourceSlot[];
   readonly envelopes: MutableGainEnvelopeSlot[];
@@ -467,6 +470,8 @@ class PooledVoiceHandle implements ActiveVoiceHandle {
   remainingSources = 0;
   sourceCount = 0;
   envelopeCount = 0;
+  panner: StereoPannerNodeLike | null = null;
+  panRecentered = false;
   readonly nodes: AudioNodeLike[] = [];
   readonly sources: MutableScheduledSourceSlot[] = [];
   readonly envelopes: MutableGainEnvelopeSlot[] = [];
@@ -1209,8 +1214,7 @@ export class ProceduralSoundEngine {
     const prevToken = this.unlockAttemptToken;
     const carryPending =
       this.pendingPreviewKind !== null &&
-      this.resumeInFlightToken !== 0 &&
-      this.resumeInFlightToken === prevToken &&
+      this.pendingPreviewToken !== 0 &&
       this.pendingPreviewToken === prevToken;
     const attemptToken = (this.unlockAttemptToken += 1);
     if (targetCtx.state === 'running') {
@@ -1218,7 +1222,20 @@ export class ProceduralSoundEngine {
       this.resumeInFlightToken = 0;
       if (carryPending) {
         this.pendingPreviewToken = attemptToken;
-        this.flushPendingMixPreviewCue(attemptToken);
+        void Promise.resolve().then(() => {
+          if (
+            !this.disposed &&
+            this.ctx === targetCtx &&
+            this.unlockAttemptToken === attemptToken
+          ) {
+            if (targetCtx.state === 'running') {
+              this.flushPendingMixPreviewCue(attemptToken);
+            } else {
+              this.isUnlocked = false;
+              this.clearPendingMixPreviewCue();
+            }
+          }
+        });
       }
       return;
     }
@@ -1236,9 +1253,6 @@ export class ProceduralSoundEngine {
         if ((targetCtx.state as string) === 'running') {
           this.isUnlocked = true;
           this.resumeInFlightToken = 0;
-          if (carryPending) {
-            this.flushPendingMixPreviewCue(attemptToken);
-          }
         }
         void Promise.resolve(resumeResult)
           .then(() => {
@@ -1266,10 +1280,11 @@ export class ProceduralSoundEngine {
             if (
               !this.disposed &&
               this.ctx === targetCtx &&
-              this.unlockAttemptToken === attemptToken &&
-              targetCtx.state !== 'running'
+              this.unlockAttemptToken === attemptToken
             ) {
-              this.isUnlocked = false;
+              if (targetCtx.state !== 'running') {
+                this.isUnlocked = false;
+              }
               if (this.resumeInFlightToken === attemptToken) {
                 this.resumeInFlightToken = 0;
               }
@@ -1530,8 +1545,48 @@ export class ProceduralSoundEngine {
     this.spatialPanEnabled = Boolean(enabled);
     if (!this.spatialPanEnabled) {
       this.nextVoicePan = 0;
+      const ctx = this.ctx;
+      if (ctx !== null && ctx.state !== 'closed' && !this.disposed) {
+        const now = this.getSafeCurrentTime();
+        const isRunning = ctx.state === 'running';
+        this.recenterSfxVoiceListPanners(this.activeVoiceHandles, now, isRunning);
+        this.recenterSfxVoiceListPanners(this.fadingVoiceHandles, now, isRunning);
+      }
     }
     this.musicEngine?.setSpatialPanEnabled(this.spatialPanEnabled);
+  }
+
+  private recenterSfxVoiceListPanners(
+    list: readonly ActiveVoiceHandle[],
+    now: number,
+    isRunning: boolean,
+  ): void {
+    for (let i = 0; i < list.length; i += 1) {
+      const handle = list[i];
+      if (handle === undefined || handle.released || handle.panRecentered) {
+        continue;
+      }
+      const panner = handle.panner;
+      if (panner === null) {
+        continue;
+      }
+      handle.panRecentered = true;
+      try {
+        const panParam = panner.pan;
+        if (!isRunning || handle.startedAtSec > now) {
+          panParam.cancelScheduledValues(0);
+          panParam.setValueAtTime(0, now);
+          panParam.value = 0;
+        } else {
+          const currentPan = Number.isFinite(panParam.value) ? panParam.value : 0;
+          panParam.cancelScheduledValues(now);
+          panParam.setValueAtTime(currentPan, now);
+          panParam.linearRampToValueAtTime(0, now + MUTE_RAMP_SEC);
+        }
+      } catch {
+        // Ignore panner ramp failure during teardown.
+      }
+    }
   }
 
   isSpatialPanEnabled(): boolean {
@@ -1594,7 +1649,7 @@ export class ProceduralSoundEngine {
     if (this.currentSettings.muted || this.currentSettings.masterVolume <= 0) {
       return;
     }
-    if (kind === 'music' && (!this.musicEnabled || this.musicVolume <= 0)) {
+    if (kind === 'music' && (!this.musicEnabled || level <= 0)) {
       return;
     }
     this.playMixPreviewCue(kind, level);
@@ -3633,6 +3688,8 @@ export class ProceduralSoundEngine {
       ) {
         const panner = ctx.createStereoPanner();
         nodes.push(panner);
+        handle.panner = panner;
+        handle.panRecentered = false;
         panner.pan.value = voicePan;
         panner.pan.setValueAtTime(voicePan, now);
         panner.connect(voiceBus);
@@ -4885,6 +4942,10 @@ export class ProceduralSoundEngine {
       !Number.isFinite(resolvedLevel) ||
       resolvedLevel <= 0
     ) {
+      return false;
+    }
+
+    if (kind === 'music' && !this.musicEnabled) {
       return false;
     }
 
@@ -6970,6 +7031,8 @@ export class ProceduralSoundEngine {
     handle.remainingSources = 0;
     handle.sourceCount = 0;
     handle.envelopeCount = 0;
+    handle.panner = null;
+    handle.panRecentered = false;
     handle.nodes.length = 0;
     return handle;
   }
@@ -7072,6 +7135,8 @@ export class ProceduralSoundEngine {
       env.peakGain = 0;
     }
     handle.envelopeCount = 0;
+    handle.panner = null;
+    handle.panRecentered = false;
 
     handle.nodes.length = 0;
 
@@ -7093,6 +7158,8 @@ export class ProceduralSoundEngine {
         handle.inPool = false;
         handle.released = true;
         handle.generation += 1;
+        handle.panner = null;
+        handle.panRecentered = false;
         handle.nodes.length = 0;
         const sources = handle.sources;
         for (let s = 0; s < sources.length; s += 1) {
@@ -7298,6 +7365,8 @@ export class ProceduralSoundEngine {
       ) {
         const panner = ctx.createStereoPanner();
         nodes.push(panner);
+        handle.panner = panner;
+        handle.panRecentered = false;
         panner.pan.value = voicePan;
         panner.pan.setValueAtTime(voicePan, baseTime);
         panner.connect(voiceBus);
