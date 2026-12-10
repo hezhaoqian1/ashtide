@@ -877,6 +877,8 @@ interface UpgradeCardSlot {
   titleFontSizeApplied: number;
   summaryFontSizeApplied: number;
   summaryLineSpacingApplied: number;
+  summaryAppliedText: string;
+  summaryAppliedCompact: boolean | null;
 }
 
 interface ArmorySlotTexts {
@@ -4562,16 +4564,150 @@ export class AshtideScene extends Phaser.Scene {
     return rawY / this.viewportZoomY;
   }
 
+  private storeTextFontMetricsCache(
+    key: string,
+    metrics: Phaser.Types.GameObjects.Text.TextMetrics,
+  ): void {
+    if (this.textFontMetricsCache.size >= TEXT_FONT_METRICS_CACHE_MAX_ENTRIES) {
+      const oldestKey = this.textFontMetricsCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.textFontMetricsCache.delete(oldestKey);
+      }
+    }
+    this.textFontMetricsCache.set(key, metrics);
+  }
+
+  private normalizeMetricsTestStringKey(testString: unknown, allowEmptyAsDefault: boolean): string | null {
+    if (testString === undefined) {
+      return 'd';
+    }
+    if (typeof testString !== 'string') {
+      return null;
+    }
+    if (testString.length === 0) {
+      return allowEmptyAsDefault ? 'd' : null;
+    }
+    if (testString === '|MÃ‰qgy') {
+      return 'd';
+    }
+    return `c:${testString}`;
+  }
+
+  private resolveManagedTextMetricsCacheKey(
+    style: Phaser.Types.GameObjects.Text.TextStyle,
+  ): string | null {
+    if (!style || typeof style !== 'object') {
+      return null;
+    }
+    const hasOwn = Object.prototype.hasOwnProperty;
+    // Fail-closed on any own font/metrics/baselineX/baselineY property (Phaser TextStyle.js:409-436 & GetValue.js:49-51)
+    if (
+      hasOwn.call(style, 'metrics') ||
+      hasOwn.call(style, 'font') ||
+      hasOwn.call(style, 'baselineX') ||
+      hasOwn.call(style, 'baselineY')
+    ) {
+      return null;
+    }
+    let fontSizeStr = '16px';
+    if (hasOwn.call(style, 'fontSize')) {
+      if (typeof style.fontSize === 'number') {
+        if (!Number.isFinite(style.fontSize) || style.fontSize <= 0) {
+          return null;
+        }
+        fontSizeStr = `${style.fontSize}px`;
+      } else if (typeof style.fontSize === 'string') {
+        const trimmed = style.fontSize.trim();
+        if (trimmed.length === 0) {
+          return null;
+        }
+        fontSizeStr = trimmed;
+      } else {
+        // Own undefined/null/non-primitive fontSize diverges in Phaser GetValue/GetAdvancedValue -> fail-closed
+        return null;
+      }
+    }
+    let fontFamily = 'Courier';
+    if (hasOwn.call(style, 'fontFamily')) {
+      if (typeof style.fontFamily !== 'string') {
+        return null;
+      }
+      fontFamily = style.fontFamily;
+    }
+    let fontStyle = '';
+    if (hasOwn.call(style, 'fontStyle')) {
+      if (typeof style.fontStyle !== 'string') {
+        return null;
+      }
+      fontStyle = style.fontStyle;
+    }
+    let testStringKey = 'd';
+    if (hasOwn.call(style, 'testString')) {
+      if (typeof style.testString !== 'string') {
+        return null;
+      }
+      const normalized = this.normalizeMetricsTestStringKey(style.testString, false);
+      if (normalized === null) {
+        return null;
+      }
+      testStringKey = normalized;
+    }
+    return `${this.buildPhaserFontString(fontStyle, fontSizeStr, fontFamily)}\0${testStringKey}`;
+  }
+
   private createManagedText(
     x: number,
     y: number,
     text: string,
     style: Phaser.Types.GameObjects.Text.TextStyle,
   ): Phaser.GameObjects.Text {
-    const obj = this.add.text(x, y, text, {
-      ...style,
-      resolution: this.textResolution,
-    });
+    const cacheKey = this.resolveManagedTextMetricsCacheKey(style);
+    const cachedMetrics =
+      cacheKey !== null ? this.textFontMetricsCache.get(cacheKey) : undefined;
+    const obj = this.add.text(
+      x,
+      y,
+      text,
+      cachedMetrics !== undefined
+        ? {
+            ...style,
+            resolution: this.textResolution,
+            metrics: cachedMetrics,
+          }
+        : {
+            ...style,
+            resolution: this.textResolution,
+          },
+    );
+    if (cacheKey !== null && cachedMetrics === undefined) {
+      const rawMetrics = (
+        obj as unknown as {
+          readonly style?: {
+            readonly metrics?: {
+              readonly ascent?: unknown;
+              readonly descent?: unknown;
+              readonly fontSize?: unknown;
+            };
+          };
+        }
+      )?.style?.metrics;
+      if (
+        rawMetrics !== undefined &&
+        typeof rawMetrics.ascent === 'number' &&
+        typeof rawMetrics.descent === 'number' &&
+        typeof rawMetrics.fontSize === 'number' &&
+        Number.isFinite(rawMetrics.ascent) &&
+        Number.isFinite(rawMetrics.descent) &&
+        Number.isFinite(rawMetrics.fontSize) &&
+        rawMetrics.fontSize > 0
+      ) {
+        this.storeTextFontMetricsCache(cacheKey, {
+          ascent: rawMetrics.ascent,
+          descent: rawMetrics.descent,
+          fontSize: rawMetrics.fontSize,
+        });
+      }
+    }
     this.managedTexts.push(obj);
     return obj;
   }
@@ -6268,8 +6404,11 @@ export class AshtideScene extends Phaser.Scene {
     textObj: Phaser.GameObjects.Text,
     fontSize: number,
   ): Phaser.Types.GameObjects.Text.TextMetrics | undefined {
-    const host = textObj as unknown as CjkWrapTextHost;
-    const style = host.style;
+    if (!Number.isFinite(fontSize) || fontSize <= 0) {
+      return undefined;
+    }
+    const host = textObj as unknown as CjkWrapTextHost | null | undefined;
+    const style = host?.style;
     const ctx = textObj?.context;
     if (
       !ctx ||
@@ -6287,41 +6426,41 @@ export class AshtideScene extends Phaser.Scene {
     const testString =
       typeof style.testString === 'string' && style.testString.length > 0
         ? style.testString
-        : '|MÉqgy';
-    const metricsCacheKey = `${fontStr}|${testString}`;
+        : '|MÃ‰qgy';
+    const testStringKey = this.normalizeMetricsTestStringKey(testString, true) ?? `c:${testString}`;
+    const metricsCacheKey = `${fontStr}\0${testStringKey}`;
     const cached = this.textFontMetricsCache.get(metricsCacheKey);
     if (cached !== undefined) {
       return cached;
     }
     const prevFont = ctx.font;
     const prevBaseline = typeof ctx.textBaseline === 'string' ? ctx.textBaseline : undefined;
-    if (prevFont !== fontStr) {
-      ctx.font = fontStr;
-    }
-    if (prevBaseline !== undefined && prevBaseline !== 'alphabetic') {
-      ctx.textBaseline = 'alphabetic';
-    }
     try {
+      if (prevFont !== fontStr) {
+        ctx.font = fontStr;
+      }
+      if (prevBaseline !== undefined && prevBaseline !== 'alphabetic') {
+        ctx.textBaseline = 'alphabetic';
+      }
       const measured = ctx.measureText(testString);
       if (
+        measured !== null &&
+        measured !== undefined &&
         typeof measured.actualBoundingBoxAscent === 'number' &&
         typeof measured.actualBoundingBoxDescent === 'number' &&
         Number.isFinite(measured.actualBoundingBoxAscent) &&
         Number.isFinite(measured.actualBoundingBoxDescent)
       ) {
-        const metrics: Phaser.Types.GameObjects.Text.TextMetrics = {
-          ascent: measured.actualBoundingBoxAscent,
-          descent: measured.actualBoundingBoxDescent,
-          fontSize: measured.actualBoundingBoxAscent + measured.actualBoundingBoxDescent,
-        };
-        if (this.textFontMetricsCache.size >= TEXT_FONT_METRICS_CACHE_MAX_ENTRIES) {
-          const oldestKey = this.textFontMetricsCache.keys().next().value;
-          if (oldestKey !== undefined) {
-            this.textFontMetricsCache.delete(oldestKey);
-          }
+        const totalHeight = measured.actualBoundingBoxAscent + measured.actualBoundingBoxDescent;
+        if (Number.isFinite(totalHeight) && totalHeight > 0) {
+          const metrics: Phaser.Types.GameObjects.Text.TextMetrics = {
+            ascent: measured.actualBoundingBoxAscent,
+            descent: measured.actualBoundingBoxDescent,
+            fontSize: totalHeight,
+          };
+          this.storeTextFontMetricsCache(metricsCacheKey, metrics);
+          return metrics;
         }
-        this.textFontMetricsCache.set(metricsCacheKey, metrics);
-        return metrics;
       }
     } finally {
       if (ctx.font !== prevFont) {
@@ -16443,6 +16582,8 @@ export class AshtideScene extends Phaser.Scene {
         titleFontSizeApplied: UPGRADE_CARD_LAYOUT_STANDARD.titleFontSizeWithOneLiner,
         summaryFontSizeApplied: 14,
         summaryLineSpacingApplied: 5,
+        summaryAppliedText: '',
+        summaryAppliedCompact: null,
       });
     }
 
@@ -26813,6 +26954,11 @@ export class AshtideScene extends Phaser.Scene {
     this.touchUpgradeDetailIndex = -1;
     this.upgradeDetailAppliedText = '';
     this.upgradeDetailAppliedCompact = null;
+    for (let i = 0; i < this.upgradeCardSlots.length; i += 1) {
+      const slot = this.upgradeCardSlots[i]!;
+      slot.summaryAppliedText = '';
+      slot.summaryAppliedCompact = null;
+    }
     if (!this.lastUpgradeOverlayValid) {
       return;
     }
@@ -27562,23 +27708,14 @@ export class AshtideScene extends Phaser.Scene {
       slot.oneLinerText.setVisible(false);
 
       slot.summaryText.setPosition(bodyTextX, cardY + summaryOffsetY);
-      // Pre-compute fitting tier purely via cached wrap & exact line metrics so we commit ONCE (0 redundant GPU uploads)
-      let summaryMetrics = this.resolvePhaserTextMetrics(slot.summaryText, targetSummaryFs);
-      let estSummaryH = this.measureWrappedTextHeight(
-        slot.summaryText,
-        cardFaceSummary,
-        UPGRADE_SUMMARY_WRAP_W,
-        targetSummaryFs,
-        targetSummaryLs,
-        summaryMetrics,
-      );
-      while (pickedTierIdx + 1 < summaryTiers.length && estSummaryH > availSummaryH) {
-        pickedTierIdx += 1;
-        const nextTier = summaryTiers[pickedTierIdx]!;
-        targetSummaryFs = nextTier[0];
-        targetSummaryLs = nextTier[1];
-        summaryMetrics = this.resolvePhaserTextMetrics(slot.summaryText, targetSummaryFs);
-        estSummaryH = this.measureWrappedTextHeight(
+      if (
+        slot.summaryAppliedText !== cardFaceSummary ||
+        slot.summaryAppliedCompact !== layout.compact ||
+        slot.summaryText.text !== cardFaceSummary
+      ) {
+        // Pre-compute fitting tier purely via cached wrap & exact line metrics so we commit ONCE (0 redundant GPU uploads)
+        let summaryMetrics = this.resolvePhaserTextMetrics(slot.summaryText, targetSummaryFs);
+        let estSummaryH = this.measureWrappedTextHeight(
           slot.summaryText,
           cardFaceSummary,
           UPGRADE_SUMMARY_WRAP_W,
@@ -27586,45 +27723,62 @@ export class AshtideScene extends Phaser.Scene {
           targetSummaryLs,
           summaryMetrics,
         );
-      }
-      if (
-        slot.summaryText.text !== cardFaceSummary ||
-        slot.summaryFontSizeApplied !== targetSummaryFs ||
-        slot.summaryLineSpacingApplied !== targetSummaryLs
-      ) {
-        this.applyTextStyleAndContent(
-          slot.summaryText,
-          cardFaceSummary,
-          targetSummaryFs,
-          targetSummaryLs,
-          summaryMetrics,
-          false,
-        );
-        slot.summaryFontSizeApplied = targetSummaryFs;
-        slot.summaryLineSpacingApplied = targetSummaryLs;
-      }
-      // Defensive fallback guard if legacy Canvas metrics still report height > availSummaryH after commit
-      while (
-        pickedTierIdx + 1 < summaryTiers.length &&
-        typeof slot.summaryText.height === 'number' &&
-        Number.isFinite(slot.summaryText.height) &&
-        slot.summaryText.height > availSummaryH
-      ) {
-        pickedTierIdx += 1;
-        const nextTier = summaryTiers[pickedTierIdx]!;
-        targetSummaryFs = nextTier[0];
-        targetSummaryLs = nextTier[1];
-        summaryMetrics = this.resolvePhaserTextMetrics(slot.summaryText, targetSummaryFs);
-        this.applyTextStyleAndContent(
-          slot.summaryText,
-          cardFaceSummary,
-          targetSummaryFs,
-          targetSummaryLs,
-          summaryMetrics,
-          false,
-        );
-        slot.summaryFontSizeApplied = targetSummaryFs;
-        slot.summaryLineSpacingApplied = targetSummaryLs;
+        while (pickedTierIdx + 1 < summaryTiers.length && estSummaryH > availSummaryH) {
+          pickedTierIdx += 1;
+          const nextTier = summaryTiers[pickedTierIdx]!;
+          targetSummaryFs = nextTier[0];
+          targetSummaryLs = nextTier[1];
+          summaryMetrics = this.resolvePhaserTextMetrics(slot.summaryText, targetSummaryFs);
+          estSummaryH = this.measureWrappedTextHeight(
+            slot.summaryText,
+            cardFaceSummary,
+            UPGRADE_SUMMARY_WRAP_W,
+            targetSummaryFs,
+            targetSummaryLs,
+            summaryMetrics,
+          );
+        }
+        if (
+          slot.summaryText.text !== cardFaceSummary ||
+          slot.summaryFontSizeApplied !== targetSummaryFs ||
+          slot.summaryLineSpacingApplied !== targetSummaryLs
+        ) {
+          this.applyTextStyleAndContent(
+            slot.summaryText,
+            cardFaceSummary,
+            targetSummaryFs,
+            targetSummaryLs,
+            summaryMetrics,
+            false,
+          );
+          slot.summaryFontSizeApplied = targetSummaryFs;
+          slot.summaryLineSpacingApplied = targetSummaryLs;
+        }
+        // Defensive fallback guard if legacy Canvas metrics still report height > availSummaryH after commit
+        while (
+          pickedTierIdx + 1 < summaryTiers.length &&
+          typeof slot.summaryText.height === 'number' &&
+          Number.isFinite(slot.summaryText.height) &&
+          slot.summaryText.height > availSummaryH
+        ) {
+          pickedTierIdx += 1;
+          const nextTier = summaryTiers[pickedTierIdx]!;
+          targetSummaryFs = nextTier[0];
+          targetSummaryLs = nextTier[1];
+          summaryMetrics = this.resolvePhaserTextMetrics(slot.summaryText, targetSummaryFs);
+          this.applyTextStyleAndContent(
+            slot.summaryText,
+            cardFaceSummary,
+            targetSummaryFs,
+            targetSummaryLs,
+            summaryMetrics,
+            false,
+          );
+          slot.summaryFontSizeApplied = targetSummaryFs;
+          slot.summaryLineSpacingApplied = targetSummaryLs;
+        }
+        slot.summaryAppliedText = cardFaceSummary;
+        slot.summaryAppliedCompact = layout.compact;
       }
       this.setColorIfChanged(slot.summaryText, isHovered ? '#f1f5f9' : '#dce4ee');
       slot.summaryText.setVisible(true);
