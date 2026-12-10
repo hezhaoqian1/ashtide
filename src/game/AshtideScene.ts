@@ -124,6 +124,7 @@ import {
   THROTTLE_SWITCH_FLASH_MS,
   TOP_HUD_EMERGENCE_SHADOW_BANDS,
   classifyHordeEntityLod,
+  collectDefenseLineThreats,
   computeBossVisualRadius,
   computeBossWalkInRenderY,
   computeDamageNumberHandoffMs,
@@ -132,6 +133,7 @@ import {
   computeTextResolution,
   countDamageNumberOverlaps,
   createBulwarkAuraToneScratch,
+  createDefenseLineThreatScratch,
   createEnragedVisualToneScratch,
   createHorizonHordeScratch,
   createThrottleRedlineScratch,
@@ -142,6 +144,7 @@ import {
   drawBurnZone,
   drawClimaxTideRecede,
   drawClimaxVictoryCrest,
+  drawDefenseLineProximityCue,
   drawDeliveryProjectile,
   drawFlareSkitterDetailOverlay,
   drawScorchHexerDetailOverlay,
@@ -3561,6 +3564,7 @@ export class AshtideScene extends Phaser.Scene {
   private breachFlashTotalMs = 260;
   private breachFlashCooldownMs = 0;
   private breachFlashPeakScale = 1;
+  private readonly defenseLineThreatScratch = createDefenseLineThreatScratch();
   private defenseHpTrailRatio = 1;
   private defenseHpTrailHoldMs = 0;
   private readonly cameraShake = new CameraShakeController();
@@ -17639,6 +17643,32 @@ export class AshtideScene extends Phaser.Scene {
           fx.lineTo(roadRight, defY);
           fx.strokePath();
         }
+      }
+    } else if (
+      !this.armoryOpen &&
+      (this.sim.phase === 'combat' || this.sim.phase === 'intermission')
+    ) {
+      // Localized defense-line close-quarters proximity warning cue (fxGfx Layer 1, beneath projectiles, sparks & reticleGfx)
+      const threats = collectDefenseLineThreats(
+        this.defenseLineThreatScratch,
+        this.sim.ashers,
+        this.sim.world.roadLeft,
+        this.sim.world.roadRight,
+        TOP_ENGAGE_Y,
+        this.sim.world.defenseLineY,
+      );
+      if (threats.count > 0) {
+        drawDefenseLineProximityCue(
+          fx,
+          threats,
+          this.sim.world.roadLeft,
+          this.sim.world.roadRight,
+          TOP_ENGAGE_Y,
+          this.sim.world.defenseLineY,
+          flashVisible,
+          flashVisible ? this.accessibility.flashIntensity : 0,
+          this.visualTimeMs,
+        );
       }
     }
 

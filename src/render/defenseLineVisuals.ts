@@ -1,0 +1,1127 @@
+/**
+ * Localized defense-line close-quarters proximity threat solver & procedural renderer.
+ * Pure TypeScript: zero Phaser/DOM imports, zero per-frame allocations, zero WebGL strokePath/earcut,
+ * WCAG 1.4.11 (>= 3.10:1 float & 8-bit over asphalt, lane dash, centerline, dark backing & hazard stripes),
+ * WCAG 2.1 SC 2.3.1 (< 2.0 Hz pulse rate, strictly time-invariant when Flash is OFF).
+ */
+
+import { lerpHexColor } from './bossDeathFx';
+import { computeBossVisualRadius } from './bossPresentation';
+import { clamp, clamp01 } from './config';
+import { fillClippedTriangle } from './turretVisuals';
+
+/** Proximity distance (px) above the defense line at which localized lane warnings begin. */
+export const DEFENSE_PROXIMITY_WARN_RANGE_PX = 140;
+/** Close-quarters critical distance (px) above the defense line escalating to high-contrast coral-amber. */
+export const DEFENSE_PROXIMITY_CRITICAL_RANGE_PX = 64;
+/** Normalized urgency threshold corresponding to DEFENSE_PROXIMITY_CRITICAL_RANGE_PX. */
+export const DEFENSE_PROXIMITY_CRITICAL_URGENCY =
+  1 - DEFENSE_PROXIMITY_CRITICAL_RANGE_PX / DEFENSE_PROXIMITY_WARN_RANGE_PX;
+/** Warning pulse frequency in Hz (strictly < 2.0 Hz per WCAG 2.1 SC 2.3.1). */
+export const DEFENSE_PROXIMITY_PULSE_HZ = 1.5;
+/** Maximum distinct lane threat segments retained per frame. */
+export const MAX_DEFENSE_LINE_THREATS = 4;
+
+export const DEFENSE_LINE_DEFAULT_ROAD_LEFT = 50;
+export const DEFENSE_LINE_DEFAULT_ROAD_RIGHT = 490;
+export const DEFENSE_LINE_DEFAULT_TOP_ENGAGE_Y = 74;
+export const DEFENSE_LINE_DEFAULT_Y = 820;
+
+export const DEFENSE_LINE_THREAT_MIN_HALF_WIDTH = 22;
+export const DEFENSE_LINE_THREAT_MAX_HALF_WIDTH = 76;
+export const DEFENSE_LINE_THREAT_MERGE_GAP_PX = 10;
+export const DEFENSE_LINE_INNER_MARGIN_PX = 4;
+export const DEFENSE_LINE_BELOW_CLIP_MARGIN_PX = 6;
+export const DEFENSE_LINE_CHEVRON_MAX_Y_OFFSET_PX = 4;
+
+/** Dark backing plate hex ensuring WCAG >= 4.52:1 over hazard stripes (#bc8025) & centerline (#685434). */
+export const DEFENSE_LINE_BACKING_HEX = 0x0d1015;
+export const DEFENSE_LINE_BACKING_BASE_ALPHA = 0.84;
+
+/**
+ * Standard proximity warning amber-gold ramp (steady <= flash channel-wise & luminance-wise):
+ * R: 245 <= 253, G: 180 <= 224, B: 69 <= 74.
+ * Clears >= 4.84:1 backed (incl. #bc8025 hazard stripe) and >= 3.37:1 bare over #0d1015/#25282f/#333845/#685434.
+ */
+export const DEFENSE_LINE_WARN_STEADY_HEX = 0xf5b445;
+export const DEFENSE_LINE_WARN_FLASH_HEX = 0xfde04a;
+
+/**
+ * Boss / critical close-quarters coral-amber ramp (steady <= flash channel-wise & luminance-wise):
+ * R: 255 <= 255, G: 158 <= 190, B: 112 <= 140.
+ * Clears >= 4.52:1 backed (incl. #bc8025 hazard stripe) and >= 3.13:1 bare over #0d1015/#25282f/#333845/#685434.
+ */
+export const DEFENSE_LINE_CRITICAL_STEADY_HEX = 0xff9e70;
+export const DEFENSE_LINE_CRITICAL_FLASH_HEX = 0xffbe8c;
+
+const TWO_PI = Math.PI * 2;
+const BOSS_MIN_ENGAGE_Y = 148;
+const BOSS_HUD_BOTTOM_Y = 130;
+
+export interface DefenseLineThreatSlot {
+  x: number;
+  halfWidth: number;
+  urgency: number;
+  isBoss: boolean;
+}
+
+export interface DefenseLineThreatState {
+  count: number;
+  maxUrgency: number;
+  hasBossThreat: boolean;
+  readonly slots: readonly DefenseLineThreatSlot[];
+}
+
+export interface DefenseLineThreatAsherLike {
+  readonly x: number;
+  readonly y: number;
+  readonly radius: number;
+  readonly hp: number;
+  readonly isBoss?: boolean | undefined;
+  readonly entranceComplete?: boolean | undefined;
+  readonly isEntering?: boolean | undefined;
+}
+
+export interface DefenseLineGraphicsLike {
+  fillStyle(color: number, alpha?: number): unknown;
+  lineStyle(lineWidth: number, color: number, alpha?: number): unknown;
+  fillRect(x: number, y: number, width: number, height: number): unknown;
+  fillTriangle?(
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+  ): unknown;
+  beginPath(): unknown;
+  moveTo(x: number, y: number): unknown;
+  lineTo(x: number, y: number): unknown;
+  closePath?(): unknown;
+  fillPath?(): unknown;
+  strokePath(): unknown;
+}
+
+export interface DefenseLineCueTone {
+  backingColor: number;
+  backingAlpha: number;
+  fgColor: number;
+  fgAlpha: number;
+  isCritical: boolean;
+  visScale: number;
+  pulseWave: number;
+  effectiveFlash: number;
+}
+
+export function createDefenseLineThreatScratch(): DefenseLineThreatState {
+  const slots: DefenseLineThreatSlot[] = [];
+  for (let i = 0; i < MAX_DEFENSE_LINE_THREATS; i += 1) {
+    slots.push({
+      x: 0,
+      halfWidth: DEFENSE_LINE_THREAT_MIN_HALF_WIDTH,
+      urgency: 0,
+      isBoss: false,
+    });
+  }
+  return {
+    count: 0,
+    maxUrgency: 0,
+    hasBossThreat: false,
+    slots,
+  };
+}
+
+export function createDefenseLineCueToneScratch(): DefenseLineCueTone {
+  return {
+    backingColor: DEFENSE_LINE_BACKING_HEX,
+    backingAlpha: 0,
+    fgColor: DEFENSE_LINE_WARN_STEADY_HEX,
+    fgAlpha: 0,
+    isCritical: false,
+    visScale: 0,
+    pulseWave: 0,
+    effectiveFlash: 0,
+  };
+}
+
+const INTERNAL_TONE_SCRATCH = createDefenseLineCueToneScratch();
+
+/**
+ * Resolves the WCAG-compliant, Flash-monotonic, time-invariant (when Flash is OFF) visual tone
+ * for a defense-line threat segment into a preallocated scratch object (zero allocations).
+ */
+export function fillDefenseLineCueTone(
+  out: DefenseLineCueTone,
+  urgency: number,
+  isBoss: boolean,
+  flashVisible: boolean,
+  flashIntensity: number,
+  timeMs: number,
+): DefenseLineCueTone {
+  const u = Number.isFinite(urgency) ? clamp01(urgency) : 0;
+  const isCritical = isBoss || u >= DEFENSE_PROXIMITY_CRITICAL_URGENCY;
+  const visScale = 0.74 + 0.26 * u;
+  const clampedFlash =
+    flashVisible && Number.isFinite(flashIntensity) ? clamp01(flashIntensity) : 0;
+  const isFlashOn = flashVisible && clampedFlash > 0;
+
+  let pulseWave = 0;
+  let effectiveFlash = 0;
+  if (isFlashOn) {
+    const safeTimeMs = Number.isFinite(timeMs) ? timeMs : 0;
+    pulseWave = 0.5 + 0.5 * Math.sin(safeTimeMs * 0.001 * DEFENSE_PROXIMITY_PULSE_HZ * TWO_PI);
+    effectiveFlash = clampedFlash * (0.45 + 0.55 * pulseWave);
+  }
+
+  const steadyHex = isCritical ? DEFENSE_LINE_CRITICAL_STEADY_HEX : DEFENSE_LINE_WARN_STEADY_HEX;
+  const flashHex = isCritical ? DEFENSE_LINE_CRITICAL_FLASH_HEX : DEFENSE_LINE_WARN_FLASH_HEX;
+  const fgColor = isFlashOn ? lerpHexColor(steadyHex, flashHex, effectiveFlash) : steadyHex;
+  const baseFgAlpha = isCritical ? 0.88 : 0.86;
+  const fgAlpha = Math.min(0.98, baseFgAlpha + (0.94 - baseFgAlpha) * u + 0.04 * effectiveFlash);
+
+  out.backingColor = DEFENSE_LINE_BACKING_HEX;
+  out.backingAlpha = DEFENSE_LINE_BACKING_BASE_ALPHA * visScale;
+  out.fgColor = fgColor;
+  out.fgAlpha = fgAlpha;
+  out.isCritical = isCritical;
+  out.visScale = visScale;
+  out.pulseWave = pulseWave;
+  out.effectiveFlash = effectiveFlash;
+  return out;
+}
+
+function safeClamp(value: number, min: number, max: number): number {
+  if (min > max) {
+    return (min + max) * 0.5;
+  }
+  return clamp(value, min, max);
+}
+
+function isHigherPriority(
+  aBoss: boolean,
+  aUrgency: number,
+  bBoss: boolean,
+  bUrgency: number,
+): boolean {
+  if (aBoss !== bBoss) {
+    return aBoss;
+  }
+  return aUrgency > bUrgency;
+}
+
+function canMergeSpans(
+  aX: number,
+  aHalfW: number,
+  bX: number,
+  bHalfW: number,
+  maxHalfW: number,
+): boolean {
+  const dist = Math.abs(bX - aX);
+  if (dist > aHalfW + bHalfW + DEFENSE_LINE_THREAT_MERGE_GAP_PX) {
+    return false;
+  }
+  const left = Math.min(aX - aHalfW, bX - bHalfW);
+  const right = Math.max(aX + aHalfW, bX + bHalfW);
+  return (right - left) * 0.5 <= maxHalfW;
+}
+
+function mergeIntoSlot(
+  slot: DefenseLineThreatSlot,
+  candX: number,
+  candHalfW: number,
+  candUrgency: number,
+  candIsBoss: boolean,
+  innerLeft: number,
+  innerRight: number,
+  minHalfW: number,
+  maxHalfW: number,
+): void {
+  const left = Math.min(slot.x - slot.halfWidth, candX - candHalfW);
+  const right = Math.max(slot.x + slot.halfWidth, candX + candHalfW);
+  const spanHalf = (right - left) * 0.5;
+  const mergedHalfW = safeClamp(spanHalf, minHalfW, maxHalfW);
+  const mergedX = safeClamp(
+    (left + right) * 0.5,
+    innerLeft + mergedHalfW,
+    innerRight - mergedHalfW,
+  );
+
+  slot.x = mergedX;
+  slot.halfWidth = mergedHalfW;
+  slot.urgency = candUrgency > slot.urgency ? candUrgency : slot.urgency;
+  slot.isBoss = slot.isBoss || candIsBoss;
+}
+
+function consolidateMergedSlot(
+  slots: readonly DefenseLineThreatSlot[],
+  mergedIdx: number,
+  count: number,
+  innerLeft: number,
+  innerRight: number,
+  minHalfW: number,
+  maxHalfW: number,
+): number {
+  let activeCount = count;
+  let focusIdx = mergedIdx;
+  let changed = true;
+  while (changed && activeCount > 1) {
+    changed = false;
+    const focus = slots[focusIdx]!;
+    for (let j = 0; j < activeCount; j += 1) {
+      if (j === focusIdx) {
+        continue;
+      }
+      const other = slots[j]!;
+      if (!canMergeSpans(focus.x, focus.halfWidth, other.x, other.halfWidth, maxHalfW)) {
+        continue;
+      }
+      mergeIntoSlot(
+        focus,
+        other.x,
+        other.halfWidth,
+        other.urgency,
+        other.isBoss,
+        innerLeft,
+        innerRight,
+        minHalfW,
+        maxHalfW,
+      );
+      const lastIdx = activeCount - 1;
+      if (j !== lastIdx) {
+        const last = slots[lastIdx]!;
+        other.x = last.x;
+        other.halfWidth = last.halfWidth;
+        other.urgency = last.urgency;
+        other.isBoss = last.isBoss;
+        if (focusIdx === lastIdx) {
+          focusIdx = j;
+        }
+      }
+      activeCount -= 1;
+      changed = true;
+      break;
+    }
+  }
+  return activeCount;
+}
+
+/**
+ * Scans active ashers in a single zero-GC pass and populates up to MAX_DEFENSE_LINE_THREATS (4)
+ * localized lane warning segments prioritized by (isBoss, urgency).
+ */
+export function collectDefenseLineThreats(
+  out: DefenseLineThreatState,
+  ashers: readonly DefenseLineThreatAsherLike[],
+  roadLeft = DEFENSE_LINE_DEFAULT_ROAD_LEFT,
+  roadRight = DEFENSE_LINE_DEFAULT_ROAD_RIGHT,
+  topEngageY = DEFENSE_LINE_DEFAULT_TOP_ENGAGE_Y,
+  defenseLineY = DEFENSE_LINE_DEFAULT_Y,
+): DefenseLineThreatState {
+  out.count = 0;
+  out.maxUrgency = 0;
+  out.hasBossThreat = false;
+
+  const maxSlots = Math.min(MAX_DEFENSE_LINE_THREATS, out.slots.length);
+  if (
+    maxSlots <= 0 ||
+    !Number.isFinite(roadLeft) ||
+    !Number.isFinite(roadRight) ||
+    !Number.isFinite(topEngageY) ||
+    !Number.isFinite(defenseLineY) ||
+    roadRight <= roadLeft + DEFENSE_LINE_INNER_MARGIN_PX * 2 ||
+    defenseLineY <= topEngageY
+  ) {
+    return out;
+  }
+
+  const innerLeft = roadLeft + DEFENSE_LINE_INNER_MARGIN_PX;
+  const innerRight = roadRight - DEFENSE_LINE_INNER_MARGIN_PX;
+  const innerSpan = innerRight - innerLeft;
+  const maxHalfW = Math.min(DEFENSE_LINE_THREAT_MAX_HALF_WIDTH, innerSpan * 0.5);
+  const minHalfW = Math.min(DEFENSE_LINE_THREAT_MIN_HALF_WIDTH, maxHalfW);
+  const warnTopY = defenseLineY - DEFENSE_PROXIMITY_WARN_RANGE_PX;
+  const slots = out.slots;
+  let count = 0;
+
+  for (let i = 0; i < ashers.length; i += 1) {
+    const asher = ashers[i];
+    if (!asher) {
+      continue;
+    }
+    if (
+      !Number.isFinite(asher.hp) ||
+      asher.hp <= 0 ||
+      !Number.isFinite(asher.x) ||
+      !Number.isFinite(asher.y) ||
+      !Number.isFinite(asher.radius) ||
+      asher.radius <= 0
+    ) {
+      continue;
+    }
+
+    const isBoss = asher.isBoss === true;
+    if (asher.y < topEngageY) {
+      continue;
+    }
+
+    const effR = isBoss ? computeBossVisualRadius(asher.radius) : Math.max(8, asher.radius);
+    if (asher.x + effR < roadLeft || asher.x - effR > roadRight) {
+      continue;
+    }
+    if (asher.y - effR > defenseLineY + DEFENSE_LINE_BELOW_CLIP_MARGIN_PX) {
+      continue;
+    }
+    if (isBoss) {
+      const bossEngageY = Math.max(BOSS_MIN_ENGAGE_Y, BOSS_HUD_BOTTOM_Y + effR);
+      if (
+        asher.isEntering === true ||
+        asher.entranceComplete === false ||
+        (asher.entranceComplete !== true && asher.y < bossEngageY)
+      ) {
+        continue;
+      }
+    }
+
+    const leadingEdgeY = asher.y + effR;
+    if (leadingEdgeY < warnTopY) {
+      continue;
+    }
+
+    const distToLine = Math.max(0, defenseLineY - leadingEdgeY);
+    const urgency = clamp01(1 - distToLine / DEFENSE_PROXIMITY_WARN_RANGE_PX);
+    if (urgency <= 0.01) {
+      continue;
+    }
+
+    const candHalfW = safeClamp(isBoss ? effR * 1.25 + 10 : effR * 1.4 + 6, minHalfW, maxHalfW);
+    const candX = safeClamp(asher.x, innerLeft + candHalfW, innerRight - candHalfW);
+
+    let mergeIdx = -1;
+    let bestDist = Infinity;
+    for (let s = 0; s < count; s += 1) {
+      const slot = slots[s]!;
+      if (!canMergeSpans(slot.x, slot.halfWidth, candX, candHalfW, maxHalfW)) {
+        continue;
+      }
+      const dist = Math.abs(candX - slot.x);
+      if (dist < bestDist) {
+        bestDist = dist;
+        mergeIdx = s;
+      }
+    }
+
+    if (mergeIdx >= 0) {
+      mergeIntoSlot(
+        slots[mergeIdx]!,
+        candX,
+        candHalfW,
+        urgency,
+        isBoss,
+        innerLeft,
+        innerRight,
+        minHalfW,
+        maxHalfW,
+      );
+      count = consolidateMergedSlot(
+        slots,
+        mergeIdx,
+        count,
+        innerLeft,
+        innerRight,
+        minHalfW,
+        maxHalfW,
+      );
+    } else if (count < maxSlots) {
+      const slot = slots[count]!;
+      slot.x = candX;
+      slot.halfWidth = candHalfW;
+      slot.urgency = urgency;
+      slot.isBoss = isBoss;
+      count += 1;
+    } else {
+      let worstIdx = 0;
+      for (let s = 1; s < count; s += 1) {
+        const cur = slots[s]!;
+        const worst = slots[worstIdx]!;
+        if (isHigherPriority(worst.isBoss, worst.urgency, cur.isBoss, cur.urgency)) {
+          worstIdx = s;
+        }
+      }
+      const worst = slots[worstIdx]!;
+      if (isHigherPriority(isBoss, urgency, worst.isBoss, worst.urgency)) {
+        worst.x = candX;
+        worst.halfWidth = candHalfW;
+        worst.urgency = urgency;
+        worst.isBoss = isBoss;
+      }
+    }
+  }
+
+  // In-place insertion sort (<= 4 elements, zero allocation): Boss first, urgency desc, X asc
+  for (let i = 1; i < count; i += 1) {
+    const cur = slots[i]!;
+    const curX = cur.x;
+    const curHalfW = cur.halfWidth;
+    const curUrgency = cur.urgency;
+    const curBoss = cur.isBoss;
+    let j = i - 1;
+    while (j >= 0) {
+      const prev = slots[j]!;
+      const curBeforePrev =
+        curBoss !== prev.isBoss
+          ? curBoss
+          : curUrgency !== prev.urgency
+            ? curUrgency > prev.urgency
+            : curX < prev.x;
+      if (!curBeforePrev) {
+        break;
+      }
+      const next = slots[j + 1]!;
+      next.x = prev.x;
+      next.halfWidth = prev.halfWidth;
+      next.urgency = prev.urgency;
+      next.isBoss = prev.isBoss;
+      j -= 1;
+    }
+    const dest = slots[j + 1]!;
+    dest.x = curX;
+    dest.halfWidth = curHalfW;
+    dest.urgency = curUrgency;
+    dest.isBoss = curBoss;
+  }
+
+  let maxUrgency = 0;
+  let hasBossThreat = false;
+  for (let i = 0; i < count; i += 1) {
+    const slot = slots[i]!;
+    if (slot.urgency > maxUrgency) {
+      maxUrgency = slot.urgency;
+    }
+    if (slot.isBoss) {
+      hasBossThreat = true;
+    }
+  }
+  for (let i = count; i < slots.length; i += 1) {
+    const slot = slots[i]!;
+    slot.urgency = 0;
+    slot.isBoss = false;
+  }
+
+  out.count = count;
+  out.maxUrgency = maxUrgency;
+  out.hasBossThreat = hasBossThreat;
+  return out;
+}
+
+function isWebGLTriangleGraphics(
+  g: DefenseLineGraphicsLike,
+): g is DefenseLineGraphicsLike & {
+  fillTriangle(
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+  ): unknown;
+} {
+  return typeof g.fillTriangle === 'function';
+}
+
+function drawChevronWebGL(
+  g: DefenseLineGraphicsLike & {
+    fillTriangle(
+      x0: number,
+      y0: number,
+      x1: number,
+      y1: number,
+      x2: number,
+      y2: number,
+    ): unknown;
+  },
+  cx: number,
+  wingY: number,
+  tipY: number,
+  halfW: number,
+  thickness: number,
+  clipMinX: number,
+  clipMaxX: number,
+  clipMinY: number,
+  clipMaxY: number,
+): void {
+  const dy = tipY - wingY;
+  if (!(halfW > 0.5) || !(dy > 0.5) || !(thickness > 0)) {
+    return;
+  }
+  const wingLen = Math.hypot(halfW, dy);
+  const vt = (thickness * 0.5 * wingLen) / halfW;
+
+  const lx = cx - halfW;
+  const rx = cx + halfW;
+  const wTop = wingY - vt;
+  const wBot = wingY + vt;
+  const tTop = tipY - vt;
+  const tBot = tipY + vt;
+
+  // Left chevron arm (2 clipped triangles, zero strokePath/earcut)
+  fillClippedTriangle(g, lx, wTop, cx, tTop, cx, tBot, clipMinX, clipMaxX, clipMinY, clipMaxY);
+  fillClippedTriangle(g, lx, wTop, cx, tBot, lx, wBot, clipMinX, clipMaxX, clipMinY, clipMaxY);
+
+  // Right chevron arm (2 clipped triangles sharing center seam for razor-sharp V apex)
+  fillClippedTriangle(g, cx, tTop, rx, wTop, rx, wBot, clipMinX, clipMaxX, clipMinY, clipMaxY);
+  fillClippedTriangle(g, cx, tTop, rx, wBot, cx, tBot, clipMinX, clipMaxX, clipMinY, clipMaxY);
+}
+
+function drawChevronCanvas2D(
+  g: DefenseLineGraphicsLike,
+  cx: number,
+  wingY: number,
+  tipY: number,
+  halfW: number,
+  lineW: number,
+  clipMinX: number,
+  clipMaxX: number,
+  clipMinY: number,
+  clipMaxY: number,
+): void {
+  if (!(halfW > 0.5) || !(tipY - wingY > 0.5) || !(lineW > 0)) {
+    return;
+  }
+  const halfStroke = lineW * 0.5;
+  const safeMinX = clipMinX + halfStroke;
+  const safeMaxX = clipMaxX - halfStroke;
+  const safeMinY = clipMinY + halfStroke;
+  const safeMaxY = clipMaxY - halfStroke;
+  if (safeMaxX - safeMinX <= 1 || safeMaxY - safeMinY <= 0.5) {
+    return;
+  }
+  const lx = safeClamp(cx - halfW, safeMinX, safeMaxX);
+  const rx = safeClamp(cx + halfW, safeMinX, safeMaxX);
+  const midX = safeClamp(cx, safeMinX, safeMaxX);
+  const wy = safeClamp(wingY, safeMinY, safeMaxY);
+  const ty = safeClamp(tipY, safeMinY, safeMaxY);
+  if (rx - lx <= 1 || ty - wy <= 0.5) {
+    return;
+  }
+  // Draw left and right legs as two separate 2-point segments so Canvas2D never emits an acute miter spike,
+  // guaranteeing every rendered pixel stays strictly within [clipMinX, clipMaxX] x [clipMinY, clipMaxY].
+  if (midX > lx + 0.25) {
+    g.beginPath();
+    g.moveTo(lx, wy);
+    g.lineTo(midX, ty);
+    g.strokePath();
+  }
+  if (rx > midX + 0.25) {
+    g.beginPath();
+    g.moveTo(midX, ty);
+    g.lineTo(rx, wy);
+    g.strokePath();
+  }
+}
+
+/**
+ * Draws localized defense-line proximity warning rails and downward directional chevrons
+ * strictly clipped to [roadLeft, roadRight] x [topEngageY, defenseLineY + 6] (chevrons <= defenseLineY - 4).
+ * Zero draw calls & zero allocations on calm frames (state.count === 0).
+ */
+export function drawDefenseLineProximityCue(
+  g: DefenseLineGraphicsLike,
+  state: DefenseLineThreatState,
+  roadLeft: number,
+  roadRight: number,
+  topEngageY: number,
+  defenseLineY: number,
+  flashVisible: boolean,
+  flashIntensity: number,
+  timeMs: number,
+): void {
+  if (!Number.isFinite(state.count)) {
+    return;
+  }
+  const drawCount = Math.min(
+    Math.floor(state.count),
+    state.slots.length,
+    MAX_DEFENSE_LINE_THREATS,
+  );
+  if (drawCount <= 0) {
+    return;
+  }
+  if (
+    !Number.isFinite(roadLeft) ||
+    !Number.isFinite(roadRight) ||
+    !Number.isFinite(topEngageY) ||
+    !Number.isFinite(defenseLineY) ||
+    roadRight <= roadLeft + DEFENSE_LINE_INNER_MARGIN_PX * 2 ||
+    defenseLineY <= topEngageY + DEFENSE_LINE_CHEVRON_MAX_Y_OFFSET_PX
+  ) {
+    return;
+  }
+
+  const clipMinX = roadLeft;
+  const clipMaxX = roadRight;
+  const clipMinY = topEngageY;
+  const clipMaxY = defenseLineY + DEFENSE_LINE_BELOW_CLIP_MARGIN_PX;
+  const chevronMaxY = defenseLineY - DEFENSE_LINE_CHEVRON_MAX_Y_OFFSET_PX;
+  if (clipMaxX <= clipMinX || clipMaxY <= clipMinY) {
+    return;
+  }
+  const useWebGL = isWebGLTriangleGraphics(g);
+  const maxAllowedHalfW = (clipMaxX - clipMinX) * 0.5;
+
+  for (let i = 0; i < drawCount; i += 1) {
+    const slot = state.slots[i];
+    if (
+      !slot ||
+      !Number.isFinite(slot.x) ||
+      !Number.isFinite(slot.halfWidth) ||
+      slot.halfWidth <= 0 ||
+      !Number.isFinite(slot.urgency) ||
+      slot.urgency <= 0
+    ) {
+      continue;
+    }
+
+    const u = clamp01(slot.urgency);
+    if (u <= 0.01) {
+      continue;
+    }
+
+    const isBoss = slot.isBoss === true;
+    const halfW = Math.min(slot.halfWidth, maxAllowedHalfW);
+    const segLeft = safeClamp(slot.x - halfW, clipMinX, clipMaxX);
+    const segRight = safeClamp(slot.x + halfW, clipMinX, clipMaxX);
+    const segW = segRight - segLeft;
+    if (segW < 4) {
+      continue;
+    }
+    const segCenterX = (segLeft + segRight) * 0.5;
+
+    const tone = fillDefenseLineCueTone(
+      INTERNAL_TONE_SCRATCH,
+      u,
+      isBoss,
+      flashVisible,
+      flashIntensity,
+      timeMs,
+    );
+    const isCritical = tone.isCritical;
+
+    // 1. Dark backing plate directly behind the threatened defense-line rail (0x0d1015 @ 0.84 * visScale)
+    const railH = isCritical ? 4.0 + 0.5 * u : 3.5 + 0.6 * u;
+    const railTop = safeClamp(defenseLineY - railH * 0.5, clipMinY, clipMaxY);
+    const railBot = safeClamp(defenseLineY + railH * 0.5, clipMinY, clipMaxY);
+    const clampedRailH = railBot - railTop;
+
+    const bkLeft = safeClamp(segLeft - 2, clipMinX, clipMaxX);
+    const bkRight = safeClamp(segRight + 2, clipMinX, clipMaxX);
+    const bkTop = safeClamp(railTop - 2.2, clipMinY, clipMaxY);
+    const bkBot = safeClamp(railBot + 2.2, clipMinY, clipMaxY);
+    const bkW = bkRight - bkLeft;
+    const bkH = bkBot - bkTop;
+    if (bkW > 0 && bkH > 0) {
+      g.fillStyle(tone.backingColor, tone.backingAlpha);
+      g.fillRect(bkLeft, bkTop, bkW, bkH);
+    }
+
+    // 2. High-contrast segment warning rail (3.5..4.5px) + compact lane end-caps
+    if (clampedRailH > 0) {
+      g.fillStyle(tone.fgColor, tone.fgAlpha);
+      g.fillRect(segLeft, railTop, segW, clampedRailH);
+      const capW = Math.min(2.5, segW * 0.15);
+      const capTop = safeClamp(railTop - 1.4, clipMinY, clipMaxY);
+      const capBot = safeClamp(railBot + 1.4, clipMinY, clipMaxY);
+      const capH = capBot - capTop;
+      if (capW >= 1 && capH > 0) {
+        g.fillRect(segLeft, capTop, capW, capH);
+        g.fillRect(segRight - capW, capTop, capW, capH);
+      }
+    }
+
+    // 3. 1-3 compact downward warning chevrons just above defenseLineY - 8 (strictly <= defenseLineY - 4)
+    if (chevronMaxY - clipMinY < 8) {
+      continue;
+    }
+
+    const fgLineW = (isCritical ? 2.1 : 1.85) + 0.35 * u;
+    const bkLineW = fgLineW + 2.2;
+    const halfBkStroke = bkLineW * 0.5;
+    const strokePad = halfBkStroke + 0.8;
+    const rawChevHalfW = (isBoss ? 6.2 : 5.2) + 1.6 * u;
+    const chevH = (isBoss ? 5.2 : 4.2) + 1.8 * u;
+
+    // Cascade 3 -> 2 -> 1 chevron count so backed chevrons remain strictly non-overlapping on narrow segments
+    let chevronCount: 1 | 2 | 3 = isBoss || segW >= 88 ? 3 : 2;
+    let chevHalfW = 0;
+    let spread = 0;
+
+    if (chevronCount === 3) {
+      const fit3 = Math.max(3.2, (segW - strokePad * 2 - 8) / 6);
+      const hw3 = Math.min(rawChevHalfW, fit3);
+      const maxSpread3 = segW * 0.5 - hw3 - strokePad - 1;
+      const spread3 = Math.min(maxSpread3, Math.max(hw3 * 2 + 4, segW * 0.3));
+      if (spread3 >= hw3 * 2 + bkLineW) {
+        chevHalfW = hw3;
+        spread = spread3;
+      } else {
+        chevronCount = 2;
+      }
+    }
+
+    if (chevronCount === 2) {
+      const fit2 = Math.max(3.2, (segW - strokePad * 2 - 6) / 4);
+      const hw2 = Math.min(rawChevHalfW, fit2);
+      const maxSpread2 = segW * 0.5 - hw2 - strokePad - 1;
+      const spread2 = Math.min(maxSpread2, Math.max(hw2 + 3.5, segW * 0.24));
+      if (spread2 >= hw2 + halfBkStroke) {
+        chevHalfW = hw2;
+        spread = spread2;
+      } else {
+        chevronCount = 1;
+      }
+    }
+
+    if (chevronCount === 1) {
+      const fit1 = segW * 0.5 - strokePad;
+      if (fit1 < 1.5) {
+        continue;
+      }
+      chevHalfW = Math.min(rawChevHalfW, fit1);
+      spread = 0;
+    }
+
+    const bobY = tone.effectiveFlash * 1.4 * tone.pulseWave;
+    const minWingY = clipMinY + strokePad;
+    const maxTipY = chevronMaxY - strokePad;
+    if (maxTipY < minWingY + 2) {
+      continue;
+    }
+    const minTipY = Math.min(maxTipY, minWingY + chevH);
+    const tipY = safeClamp(defenseLineY - 9.4 + bobY, minTipY, maxTipY);
+    const maxWingY = tipY - 2;
+    if (maxWingY < minWingY) {
+      continue;
+    }
+    const wingY = safeClamp(tipY - chevH, minWingY, maxWingY);
+    if (tipY - wingY < 1.8) {
+      continue;
+    }
+
+    if (useWebGL) {
+      // Pass 1: Dark backing chevrons (batched fillStyle)
+      g.fillStyle(tone.backingColor, tone.backingAlpha);
+      const bkHalfW = chevHalfW + 1.0;
+      if (chevronCount === 3) {
+        drawChevronWebGL(
+          g,
+          segCenterX - spread,
+          wingY,
+          tipY,
+          bkHalfW,
+          bkLineW,
+          clipMinX,
+          clipMaxX,
+          clipMinY,
+          chevronMaxY,
+        );
+        drawChevronWebGL(
+          g,
+          segCenterX,
+          wingY,
+          tipY,
+          bkHalfW,
+          bkLineW,
+          clipMinX,
+          clipMaxX,
+          clipMinY,
+          chevronMaxY,
+        );
+        drawChevronWebGL(
+          g,
+          segCenterX + spread,
+          wingY,
+          tipY,
+          bkHalfW,
+          bkLineW,
+          clipMinX,
+          clipMaxX,
+          clipMinY,
+          chevronMaxY,
+        );
+      } else if (chevronCount === 2) {
+        drawChevronWebGL(
+          g,
+          segCenterX - spread,
+          wingY,
+          tipY,
+          bkHalfW,
+          bkLineW,
+          clipMinX,
+          clipMaxX,
+          clipMinY,
+          chevronMaxY,
+        );
+        drawChevronWebGL(
+          g,
+          segCenterX + spread,
+          wingY,
+          tipY,
+          bkHalfW,
+          bkLineW,
+          clipMinX,
+          clipMaxX,
+          clipMinY,
+          chevronMaxY,
+        );
+      } else {
+        drawChevronWebGL(
+          g,
+          segCenterX,
+          wingY,
+          tipY,
+          bkHalfW,
+          bkLineW,
+          clipMinX,
+          clipMaxX,
+          clipMinY,
+          chevronMaxY,
+        );
+      }
+
+      // Pass 2: Foreground warning chevrons (batched fillStyle)
+      g.fillStyle(tone.fgColor, tone.fgAlpha);
+      if (chevronCount === 3) {
+        drawChevronWebGL(
+          g,
+          segCenterX - spread,
+          wingY,
+          tipY,
+          chevHalfW,
+          fgLineW,
+          clipMinX,
+          clipMaxX,
+          clipMinY,
+          chevronMaxY,
+        );
+        drawChevronWebGL(
+          g,
+          segCenterX,
+          wingY,
+          tipY,
+          chevHalfW,
+          fgLineW,
+          clipMinX,
+          clipMaxX,
+          clipMinY,
+          chevronMaxY,
+        );
+        drawChevronWebGL(
+          g,
+          segCenterX + spread,
+          wingY,
+          tipY,
+          chevHalfW,
+          fgLineW,
+          clipMinX,
+          clipMaxX,
+          clipMinY,
+          chevronMaxY,
+        );
+      } else if (chevronCount === 2) {
+        drawChevronWebGL(
+          g,
+          segCenterX - spread,
+          wingY,
+          tipY,
+          chevHalfW,
+          fgLineW,
+          clipMinX,
+          clipMaxX,
+          clipMinY,
+          chevronMaxY,
+        );
+        drawChevronWebGL(
+          g,
+          segCenterX + spread,
+          wingY,
+          tipY,
+          chevHalfW,
+          fgLineW,
+          clipMinX,
+          clipMaxX,
+          clipMinY,
+          chevronMaxY,
+        );
+      } else {
+        drawChevronWebGL(
+          g,
+          segCenterX,
+          wingY,
+          tipY,
+          chevHalfW,
+          fgLineW,
+          clipMinX,
+          clipMaxX,
+          clipMinY,
+          chevronMaxY,
+        );
+      }
+    } else {
+      // Canvas2D fallback: clean dark-backed two-segment stroked V-chevrons (zero acute miter overshoot)
+      g.lineStyle(bkLineW, tone.backingColor, tone.backingAlpha);
+      if (chevronCount === 3) {
+        drawChevronCanvas2D(
+          g,
+          segCenterX - spread,
+          wingY,
+          tipY,
+          chevHalfW,
+          bkLineW,
+          clipMinX,
+          clipMaxX,
+          clipMinY,
+          chevronMaxY,
+        );
+        drawChevronCanvas2D(
+          g,
+          segCenterX,
+          wingY,
+          tipY,
+          chevHalfW,
+          bkLineW,
+          clipMinX,
+          clipMaxX,
+          clipMinY,
+          chevronMaxY,
+        );
+        drawChevronCanvas2D(
+          g,
+          segCenterX + spread,
+          wingY,
+          tipY,
+          chevHalfW,
+          bkLineW,
+          clipMinX,
+          clipMaxX,
+          clipMinY,
+          chevronMaxY,
+        );
+      } else if (chevronCount === 2) {
+        drawChevronCanvas2D(
+          g,
+          segCenterX - spread,
+          wingY,
+          tipY,
+          chevHalfW,
+          bkLineW,
+          clipMinX,
+          clipMaxX,
+          clipMinY,
+          chevronMaxY,
+        );
+        drawChevronCanvas2D(
+          g,
+          segCenterX + spread,
+          wingY,
+          tipY,
+          chevHalfW,
+          bkLineW,
+          clipMinX,
+          clipMaxX,
+          clipMinY,
+          chevronMaxY,
+        );
+      } else {
+        drawChevronCanvas2D(
+          g,
+          segCenterX,
+          wingY,
+          tipY,
+          chevHalfW,
+          bkLineW,
+          clipMinX,
+          clipMaxX,
+          clipMinY,
+          chevronMaxY,
+        );
+      }
+
+      g.lineStyle(fgLineW, tone.fgColor, tone.fgAlpha);
+      if (chevronCount === 3) {
+        drawChevronCanvas2D(
+          g,
+          segCenterX - spread,
+          wingY,
+          tipY,
+          chevHalfW,
+          fgLineW,
+          clipMinX,
+          clipMaxX,
+          clipMinY,
+          chevronMaxY,
+        );
+        drawChevronCanvas2D(
+          g,
+          segCenterX,
+          wingY,
+          tipY,
+          chevHalfW,
+          fgLineW,
+          clipMinX,
+          clipMaxX,
+          clipMinY,
+          chevronMaxY,
+        );
+        drawChevronCanvas2D(
+          g,
+          segCenterX + spread,
+          wingY,
+          tipY,
+          chevHalfW,
+          fgLineW,
+          clipMinX,
+          clipMaxX,
+          clipMinY,
+          chevronMaxY,
+        );
+      } else if (chevronCount === 2) {
+        drawChevronCanvas2D(
+          g,
+          segCenterX - spread,
+          wingY,
+          tipY,
+          chevHalfW,
+          fgLineW,
+          clipMinX,
+          clipMaxX,
+          clipMinY,
+          chevronMaxY,
+        );
+        drawChevronCanvas2D(
+          g,
+          segCenterX + spread,
+          wingY,
+          tipY,
+          chevHalfW,
+          fgLineW,
+          clipMinX,
+          clipMaxX,
+          clipMinY,
+          chevronMaxY,
+        );
+      } else {
+        drawChevronCanvas2D(
+          g,
+          segCenterX,
+          wingY,
+          tipY,
+          chevHalfW,
+          fgLineW,
+          clipMinX,
+          clipMaxX,
+          clipMinY,
+          chevronMaxY,
+        );
+      }
+    }
+  }
+}
