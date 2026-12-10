@@ -848,9 +848,10 @@ describe('R40-D Closure: AshtideScene R44 Strobe & Contrast Verification (7 Item
       });
       expect(fxTris.length, `${tc.label} renders visible triangles`).toBeGreaterThan(16);
 
-      // Softly visible (alphaScale >= 0.16 => primary alpha >= 0.16 * 0.88 = 0.1408)
+      // [R86-F2] Softly visible (>= 0.03) while capped <= 0.050 so #FFFDF7 hit-flash surface stays 1x |ΔL| < 0.045 (< 0.09)
       const peakAlpha = fxTris.reduce((m, t) => Math.max(m, t.alpha), 0);
-      expect(peakAlpha, `${tc.label} peak alpha remains softly visible (>= 0.14)`).toBeGreaterThanOrEqual(0.14);
+      expect(peakAlpha, `${tc.label} peak alpha remains softly visible (>= 0.03)`).toBeGreaterThanOrEqual(0.03);
+      expect(peakAlpha, `${tc.label} peak alpha capped <= 0.050 for #FFFDF7 anti-strobe`).toBeLessThanOrEqual(0.050 + 1e-9);
 
       // Exact single + multi-layer rasterized ΔL < 0.09 across #181c23..#333845 + 0/1/2x Bulwark + #bc8025
       const raster = measureMaxRasterDeltaL(fxTris, highwayStrobeBgs, 0.6);
