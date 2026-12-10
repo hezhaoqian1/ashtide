@@ -17856,6 +17856,658 @@ describe('Wave9-F2: MetaProgressionStore.getLastRecoveredLoadStatusSeq() monoton
   });
 });
 
+describe('Wave-15 P1-1 & Wave-12 P1-1/P1-2/P1-3: store readError recovery dedup, verified-primary backup isolation, corrupted future-mirror clear & backup-only heal', () => {
+  const makeFutureRaw = (
+    version: number,
+    ash: number,
+    extras?: Record<string, unknown>,
+  ): string => {
+    const payload = {
+      ...migrateAndSanitizeMetaSave({ ash, totalAshEarned: Math.max(ash, 500) }),
+      schemaVersion: version,
+      ...(extras ?? {}),
+    };
+    return JSON.stringify({
+      v: version,
+      checksum: computeMetaChecksum(payload),
+      payload,
+    });
+  };
+
+  it('Wave-15 P1-1: partial boot readError on non-empty blocked slot keeps lastRecoveredLoadStatusSeq at 1 when disk is unchanged (readOnly & writable) while still incrementing on genuinely new recovery', () => {
+    const validV2Raw = JSON.stringify(
+      createMetaSaveEnvelope(migrateAndSanitizeMetaSave({ ash: 140, totalAshEarned: 140 })),
+    );
+    const otherValidV2Raw = JSON.stringify(
+      createMetaSaveEnvelope(migrateAndSanitizeMetaSave({ ash: 260, totalAshEarned: 260 })),
+    );
+    const legacyV1Raw = JSON.stringify({
+      v: 1,
+      checksum: computeMetaChecksum({ schemaVersion: 1, ash: 95, totalAshEarned: 95 }),
+      payload: { schemaVersion: 1, ash: 95, totalAshEarned: 95 },
+    });
+    const rawV0NoEnv = JSON.stringify({ ash: 65, totalAshEarned: 65 });
+    const corruptPrimary = '{corrupt-primary-non-empty';
+    const corruptBackup = '{corrupt-backup-non-empty';
+    const corruptSalvageable100 = JSON.stringify({
+      v: 2,
+      checksum: 'deadbeef',
+      payload: { schemaVersion: 2, ash: 100, totalAshEarned: 100 },
+    });
+    const corruptSalvageable250 = JSON.stringify({
+      v: 2,
+      checksum: 'deadbeef',
+      payload: { schemaVersion: 2, ash: 250, totalAshEarned: 250 },
+    });
+
+    const unchangedNonEmptyCases: ReadonlyArray<{
+      readonly name: string;
+      readonly expectedStatus: 'recovered_from_backup' | 'migrated' | 'repaired_corrupt';
+      readonly blockedKey: string;
+      readonly initialEntries: Record<string, string>;
+    }> = [
+      {
+        name: 'recovered_from_backup_blocked_non_empty_corrupt_primary',
+        expectedStatus: 'recovered_from_backup',
+        blockedKey: META_SAVE_KEY,
+        initialEntries: {
+          [META_SAVE_KEY]: corruptPrimary,
+          [META_SAVE_BACKUP_KEY]: validV2Raw,
+        },
+      },
+      {
+        name: 'migrated_blocked_non_empty_corrupt_backup',
+        expectedStatus: 'migrated',
+        blockedKey: META_SAVE_BACKUP_KEY,
+        initialEntries: {
+          [META_SAVE_KEY]: legacyV1Raw,
+          [META_SAVE_BACKUP_KEY]: corruptBackup,
+        },
+      },
+      {
+        name: 'repaired_corrupt_blocked_non_empty_corrupt_backup',
+        expectedStatus: 'repaired_corrupt',
+        blockedKey: META_SAVE_BACKUP_KEY,
+        initialEntries: {
+          [META_SAVE_KEY]: corruptPrimary,
+          [META_SAVE_BACKUP_KEY]: corruptBackup,
+        },
+      },
+      {
+        name: 'repaired_corrupt_blocked_non_empty_corrupt_primary',
+        expectedStatus: 'repaired_corrupt',
+        blockedKey: META_SAVE_KEY,
+        initialEntries: {
+          [META_SAVE_KEY]: corruptPrimary,
+          [META_SAVE_BACKUP_KEY]: corruptBackup,
+        },
+      },
+      {
+        name: 'repaired_corrupt_salvaged_primary_blocked_unsalvageable_backup',
+        expectedStatus: 'repaired_corrupt',
+        blockedKey: META_SAVE_BACKUP_KEY,
+        initialEntries: {
+          [META_SAVE_KEY]: corruptSalvageable100,
+          [META_SAVE_BACKUP_KEY]: corruptBackup,
+        },
+      },
+    ];
+
+    // 1. readOnly mode: lifting readError with unchanged non-empty disk -> seq stays 1, 0 rev bump, 0 notify
+    for (const c of unchangedNonEmptyCases) {
+      const backing = createMemoryStorage(c.initialEntries);
+      let blockSlot = true;
+      const storage: StorageLike = {
+        getItem: (key) => {
+          if (blockSlot && key === c.blockedKey) {
+            throw new DOMException(`Blocked ${c.name}`, 'SecurityError');
+          }
+          return backing.getItem(key);
+        },
+        setItem: (key, value) => backing.setItem(key, value),
+        removeItem: (key) => backing.removeItem(key),
+      };
+
+      const roStore = new MetaProgressionStore(storage, { readOnly: true });
+      expect(roStore.getLastRecoveredLoadStatus()).toBe(c.expectedStatus);
+      expect(roStore.getLastRecoveredLoadStatusSeq()).toBe(1);
+
+      let notifyCount = 0;
+      roStore.subscribe(() => {
+        notifyCount += 1;
+      });
+      const revBefore = roStore.getRevision();
+
+      blockSlot = false;
+      expect(roStore.syncFromStorage()).toBe(false);
+      expect(roStore.getLastRecoveredLoadStatus()).toBe(c.expectedStatus);
+      expect(roStore.getLastRecoveredLoadStatusSeq()).toBe(1);
+      expect(roStore.getRevision()).toBe(revBefore);
+      expect(notifyCount).toBe(0);
+    }
+
+    // 2. Normal writable mode: lifting readError with unchanged non-empty disk -> seq stays 1 while storage heals cleanly
+    for (const c of unchangedNonEmptyCases) {
+      const backing = createMemoryStorage(c.initialEntries);
+      let blockSlot = true;
+      const storage: StorageLike = {
+        getItem: (key) => {
+          if (blockSlot && key === c.blockedKey) {
+            throw new DOMException(`Blocked ${c.name}`, 'SecurityError');
+          }
+          return backing.getItem(key);
+        },
+        setItem: (key, value) => backing.setItem(key, value),
+        removeItem: (key) => backing.removeItem(key),
+      };
+
+      const store = new MetaProgressionStore(storage);
+      expect(store.getLastRecoveredLoadStatus()).toBe(c.expectedStatus);
+      expect(store.getLastRecoveredLoadStatusSeq()).toBe(1);
+      expect(store.getLastSaveResult().ok).toBe(false);
+
+      blockSlot = false;
+      store.syncFromStorage();
+      expect(store.getLastRecoveredLoadStatus()).toBe(c.expectedStatus);
+      expect(store.getLastRecoveredLoadStatusSeq()).toBe(1);
+      expect(store.getLastSaveResult().ok).toBe(true);
+      expect(backing.getItem(META_SAVE_KEY)).toBe(backing.getItem(META_SAVE_BACKUP_KEY));
+    }
+
+    // 3. Positive guards: genuinely new recovery MUST still bump seq from 1 -> 2
+    // (3a) Blocked corrupt .bak actually holds salvageable progress that updates baseline
+    {
+      const backing = createMemoryStorage({
+        [META_SAVE_KEY]: corruptPrimary,
+        [META_SAVE_BACKUP_KEY]: corruptSalvageable250,
+      });
+      let blockBackup = true;
+      const storage: StorageLike = {
+        getItem: (key) => {
+          if (blockBackup && key === META_SAVE_BACKUP_KEY) {
+            throw new DOMException('Blocked backup', 'SecurityError');
+          }
+          return backing.getItem(key);
+        },
+        setItem: (key, value) => backing.setItem(key, value),
+        removeItem: (key) => backing.removeItem(key),
+      };
+      const roStore = new MetaProgressionStore(storage, { readOnly: true });
+      expect(roStore.getLastRecoveredLoadStatus()).toBe('repaired_corrupt');
+      expect(roStore.getLastRecoveredLoadStatusSeq()).toBe(1);
+      expect(roStore.getState().ash).toBe(0);
+
+      blockBackup = false;
+      expect(roStore.syncFromStorage()).toBe(true);
+      expect(roStore.getState().ash).toBe(250);
+      expect(roStore.getLastRecoveredLoadStatus()).toBe('repaired_corrupt');
+      expect(roStore.getLastRecoveredLoadStatusSeq()).toBe(2);
+    }
+
+    // (3b) Readable .bak changes before readError lifts -> seq increments 1 -> 2
+    {
+      const backing = createMemoryStorage({
+        [META_SAVE_KEY]: corruptPrimary,
+        [META_SAVE_BACKUP_KEY]: validV2Raw,
+      });
+      let blockPrimary = true;
+      const storage: StorageLike = {
+        getItem: (key) => {
+          if (blockPrimary && key === META_SAVE_KEY) {
+            throw new DOMException('Blocked primary', 'SecurityError');
+          }
+          return backing.getItem(key);
+        },
+        setItem: (key, value) => backing.setItem(key, value),
+        removeItem: (key) => backing.removeItem(key),
+      };
+      const roStore = new MetaProgressionStore(storage, { readOnly: true });
+      expect(roStore.getLastRecoveredLoadStatus()).toBe('recovered_from_backup');
+      expect(roStore.getLastRecoveredLoadStatusSeq()).toBe(1);
+
+      backing.setItem(META_SAVE_BACKUP_KEY, otherValidV2Raw);
+      blockPrimary = false;
+      expect(roStore.syncFromStorage()).toBe(true);
+      expect(roStore.getState().ash).toBe(260);
+      expect(roStore.getLastRecoveredLoadStatus()).toBe('recovered_from_backup');
+      expect(roStore.getLastRecoveredLoadStatusSeq()).toBe(2);
+    }
+
+    // (3c) Recovery type changes (boot migrated raw v0 -> unblocked valid v2 .bak triggers recovered_from_backup) -> seq 1 -> 2
+    {
+      const backing = createMemoryStorage({
+        [META_SAVE_KEY]: rawV0NoEnv,
+        [META_SAVE_BACKUP_KEY]: validV2Raw,
+      });
+      let blockBackup = true;
+      const storage: StorageLike = {
+        getItem: (key) => {
+          if (blockBackup && key === META_SAVE_BACKUP_KEY) {
+            throw new DOMException('Blocked backup', 'SecurityError');
+          }
+          return backing.getItem(key);
+        },
+        setItem: (key, value) => backing.setItem(key, value),
+        removeItem: (key) => backing.removeItem(key),
+      };
+      const roStore = new MetaProgressionStore(storage, { readOnly: true });
+      expect(roStore.getLastRecoveredLoadStatus()).toBe('migrated');
+      expect(roStore.getLastRecoveredLoadStatusSeq()).toBe(1);
+
+      blockBackup = false;
+      expect(roStore.syncFromStorage()).toBe(true);
+      expect(roStore.getLastRecoveredLoadStatus()).toBe('recovered_from_backup');
+      expect(roStore.getLastRecoveredLoadStatusSeq()).toBe(2);
+    }
+  });
+
+  it('Wave-12 P1-1: verified primary at boot unchanged during settleRun ignores .bak read errors or mutations and never retroactively inflates Ash', () => {
+    const summary1 = { outcome: 'defeat' as const, finalTide: 4, kills: 100 };
+    const baseV2 = migrateAndSanitizeMetaSave({ ash: 50, totalAshEarned: 50 });
+    const staleV2Raw = JSON.stringify(
+      createMetaSaveEnvelope(migrateAndSanitizeMetaSave({ ash: 25, totalAshEarned: 25 })),
+    );
+    const richV2 = migrateAndSanitizeMetaSave({
+      ash: 200,
+      totalAshEarned: 200,
+      bonusLevels: {
+        hull_reinforce: 0,
+        barrel_calibration: 0,
+        cooling_manifold: 0,
+        ash_salvage: 4,
+      },
+      stats: {
+        runsCompleted: 6,
+        victories: 1,
+        bestTide: 12,
+        totalKills: 800,
+      },
+    });
+
+    for (const mode of ['runtime_backup_throws', 'runtime_backup_mutated'] as const) {
+      const backing = createMemoryStorage();
+      saveMetaSave(backing, baseV2);
+      const primaryAtBoot = backing.getItem(META_SAVE_KEY);
+      let blockBackup = false;
+      let blockFuture = true;
+      const storage: StorageLike = {
+        getItem: (k) => {
+          if (blockBackup && k === META_SAVE_BACKUP_KEY) {
+            throw new DOMException('Blocked runtime backup', 'SecurityError');
+          }
+          if (blockFuture && k === META_SAVE_FUTURE_BACKUP_KEY) {
+            throw new DOMException('Blocked future.bak', 'SecurityError');
+          }
+          return backing.getItem(k);
+        },
+        setItem: (k, v) => backing.setItem(k, v),
+        removeItem: (k) => backing.removeItem(k),
+      };
+
+      // Boot with verified primary + readable backup + future.bak SecurityError
+      const store = new MetaProgressionStore(storage);
+      expect(store.getLoadStatus()).toBe('ok');
+      expect(store.getLastSaveResult().ok).toBe(false);
+
+      // Primary stays completely unchanged; only .bak throws or changes
+      if (mode === 'runtime_backup_throws') {
+        blockBackup = true;
+      } else {
+        backing.setItem(META_SAVE_BACKUP_KEY, staleV2Raw);
+      }
+      expect(backing.getItem(META_SAVE_KEY)).toBe(primaryAtBoot);
+
+      const settled = store.settleRun(summary1);
+      expect(settled.totalAshEarned).toBe(20);
+      expect(settled.isNewBestTide).toBe(true);
+      expect(store.hasPendingRunSettlementReconciliation()).toBe(false);
+
+      // Later Tab B writes richV2 (ash_salvage: 4, bestTide: 12) and read errors clear
+      saveMetaSave(backing, richV2);
+      blockBackup = false;
+      blockFuture = false;
+      expect(store.syncFromStorage()).toBe(true);
+      expect(store.getLastSaveResult().ok).toBe(true);
+      expect(store.hasPendingRunSettlementReconciliation()).toBe(false);
+      // Must add original 20 Ash (220 total), NOT retroactively recalculate to 28 Ash (228 total)
+      expect(store.getState().ash).toBe(200 + 20);
+      expect(store.getLastRunSettlement()!.totalAshEarned).toBe(20);
+      expect(store.getLastRunSettlement()!.isNewBestTide).toBe(true);
+    }
+  });
+
+  it('Wave-12 P1-2: syncExternalStorage case corrupted clears stale QuotaExceededError when dropping pendingFutureSlotMirror and notifies subscribers with 0 writes', () => {
+    const v99Raw = makeFutureRaw(99, 500, { futureRelics: ['sun-core'] });
+
+    for (const slotMode of ['backup_missing', 'primary_corrupt_path_b'] as const) {
+      const backing = createMemoryStorage(
+        slotMode === 'backup_missing'
+          ? { [META_SAVE_KEY]: v99Raw }
+          : { [META_SAVE_KEY]: '{corrupt-primary', [META_SAVE_BACKUP_KEY]: v99Raw },
+      );
+      let blockFutureRead = slotMode === 'primary_corrupt_path_b';
+      let blockWrites = true;
+      let writes = 0;
+      const storage: StorageLike = {
+        getItem: (k) => {
+          if (blockFutureRead && k === META_SAVE_FUTURE_BACKUP_KEY) {
+            throw new DOMException('Blocked future.bak', 'SecurityError');
+          }
+          return backing.getItem(k);
+        },
+        setItem: (k, v) => {
+          if (blockWrites) {
+            throw new DOMException('Quota exceeded', 'QuotaExceededError');
+          }
+          writes += 1;
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      };
+
+      const store = new MetaProgressionStore(storage);
+      expect(store.getLastSaveResult().ok).toBe(false);
+      if (slotMode === 'primary_corrupt_path_b') {
+        blockFutureRead = false;
+        expect(store.syncFromStorage()).toBe(false);
+        expect(store.getLastSaveResult().ok).toBe(false);
+        expect(store.getLastSaveResult().error).toContain('QuotaExceededError');
+      } else {
+        expect(store.getLastSaveResult().error).toContain('QuotaExceededError');
+      }
+
+      // External disk becomes corrupted while writes are now permitted
+      backing.setItem(META_SAVE_KEY, '{corrupt-ext-primary');
+      backing.setItem(META_SAVE_BACKUP_KEY, '{corrupt-ext-backup');
+      blockWrites = false;
+      writes = 0;
+
+      let notifs = 0;
+      store.subscribe(() => {
+        notifs += 1;
+      });
+      const revBefore = store.getRevision();
+
+      expect(store.syncFromStorage()).toBe(false);
+      expect(writes).toBe(0);
+      expect(store.getLastSaveResult()).toEqual({ ok: true });
+      expect(store.getRevision()).toBe(revBefore + 1);
+      expect(notifs).toBe(1);
+      expect(backing.getItem(META_SAVE_KEY)).toBe('{corrupt-ext-primary');
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe('{corrupt-ext-backup');
+
+      // Subsequent sync on unchanged corrupted disk is an idempotent no-op
+      expect(store.syncFromStorage()).toBe(false);
+      expect(writes).toBe(0);
+      expect(store.getRevision()).toBe(revBefore + 1);
+      expect(notifs).toBe(1);
+    }
+  });
+
+  it('Wave-12 P1-3: persistAndNotify() and resetForTesting(overrides) latch pendingStorageHeal on .bak-only QuotaExceededError so syncFromStorage() heals .bak once quota recovers', () => {
+    // 1. persistAndNotify() path
+    {
+      const backing = createMemoryStorage();
+      saveMetaSave(backing, migrateAndSanitizeMetaSave({ ash: 50, totalAshEarned: 50 }));
+      let blockBackupWrite = false;
+      let primaryWrites = 0;
+      let backupWrites = 0;
+      const storage: StorageLike = {
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockBackupWrite && k === META_SAVE_BACKUP_KEY) {
+            throw new DOMException('Backup quota exceeded', 'QuotaExceededError');
+          }
+          if (k === META_SAVE_KEY) {
+            primaryWrites += 1;
+          } else if (k === META_SAVE_BACKUP_KEY) {
+            backupWrites += 1;
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      };
+
+      const store = new MetaProgressionStore(storage);
+      expect(store.getLastSaveResult().ok).toBe(true);
+
+      blockBackupWrite = true;
+      store.settleRun({ outcome: 'defeat', finalTide: 11, kills: 150 }); // +50 -> 100 Ash
+      expect(store.getState().ash).toBe(100);
+      expect(store.getLastSaveResult().ok).toBe(false);
+      expect(store.getLastSaveResult().primarySaved).toBe(true);
+      expect(store.getLastSaveResult().backupSaved).toBe(false);
+      expect(backing.getItem(META_SAVE_KEY)).not.toBe(backing.getItem(META_SAVE_BACKUP_KEY));
+
+      // P2-2: While quota STILL blocks .bak, syncFromStorage() must remain O(1), 0 JSON.parse,
+      // 0 primary writes, 0 revision bump, 0 subscriber notifications, and preserve primarySaved:true
+      let steadyReads = 0;
+      const origGetItem = storage.getItem;
+      storage.getItem = (k: string): string | null => {
+        steadyReads += 1;
+        return origGetItem(k);
+      };
+      primaryWrites = 0;
+      backupWrites = 0;
+      let notifs = 0;
+      store.subscribe(() => {
+        notifs += 1;
+      });
+      const revBeforeSteady = store.getRevision();
+      const steadyParseSpy = vi.spyOn(JSON, 'parse');
+      try {
+        expect(store.syncFromStorage()).toBe(false);
+        expect(steadyParseSpy).not.toHaveBeenCalled();
+        expect(steadyReads).toBe(2);
+        expect(primaryWrites).toBe(0);
+        expect(backupWrites).toBe(0);
+        expect(store.getLastSaveResult().ok).toBe(false);
+        expect(store.getLastSaveResult().primarySaved).toBe(true);
+        expect(store.getLastSaveResult().backupSaved).toBe(false);
+        expect(store.getRevision()).toBe(revBeforeSteady);
+        expect(notifs).toBe(0);
+      } finally {
+        steadyParseSpy.mockRestore();
+        storage.getItem = origGetItem;
+      }
+
+      blockBackupWrite = false;
+      primaryWrites = 0;
+      backupWrites = 0;
+      const revBefore = store.getRevision();
+
+      const healParseSpy = vi.spyOn(JSON, 'parse');
+      try {
+        expect(store.syncFromStorage()).toBe(false);
+        expect(healParseSpy).not.toHaveBeenCalled();
+      } finally {
+        healParseSpy.mockRestore();
+      }
+      expect(primaryWrites).toBe(0);
+      expect(backupWrites).toBe(1);
+      expect(store.getLastSaveResult()).toEqual({
+        ok: true,
+        primarySaved: true,
+        backupSaved: true,
+      });
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(backing.getItem(META_SAVE_KEY));
+      expect(store.getRevision()).toBe(revBefore + 1);
+      expect(notifs).toBe(1);
+
+      // Idempotent steady state after heal
+      expect(store.syncFromStorage()).toBe(false);
+      expect(primaryWrites).toBe(0);
+      expect(backupWrites).toBe(1);
+      expect(store.getRevision()).toBe(revBefore + 1);
+      expect(notifs).toBe(1);
+    }
+
+    // 2. resetForTesting(overrides) path + plain resetForTesting() clears pendingStorageHeal
+    {
+      const backing = createMemoryStorage();
+      let blockBackupWrite = true;
+      let primaryWrites = 0;
+      let backupWrites = 0;
+      const storage: StorageLike = {
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockBackupWrite && k === META_SAVE_BACKUP_KEY) {
+            throw new DOMException('Backup quota exceeded', 'QuotaExceededError');
+          }
+          if (k === META_SAVE_KEY) {
+            primaryWrites += 1;
+          } else if (k === META_SAVE_BACKUP_KEY) {
+            backupWrites += 1;
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      };
+
+      const store = new MetaProgressionStore(storage);
+      store.resetForTesting({ ash: 300, totalAshEarned: 300 });
+      expect(store.getState().ash).toBe(300);
+      expect(store.getLastSaveResult().ok).toBe(false);
+      expect(store.getLastSaveResult().primarySaved).toBe(true);
+      expect(store.getLastSaveResult().backupSaved).toBe(false);
+      expect(backing.getItem(META_SAVE_KEY)).not.toBeNull();
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBeNull();
+
+      // P2-2: Steady-state while quota still blocks .bak -> 0 JSON.parse, O(1) reads, 0 rev/notify
+      let steadyReads = 0;
+      const origGetItem = storage.getItem;
+      storage.getItem = (k: string): string | null => {
+        steadyReads += 1;
+        return origGetItem(k);
+      };
+      primaryWrites = 0;
+      backupWrites = 0;
+      let notifs = 0;
+      store.subscribe(() => {
+        notifs += 1;
+      });
+      const revBeforeSteady = store.getRevision();
+      const steadyParseSpy = vi.spyOn(JSON, 'parse');
+      try {
+        expect(store.syncFromStorage()).toBe(false);
+        expect(steadyParseSpy).not.toHaveBeenCalled();
+        expect(steadyReads).toBe(2);
+        expect(primaryWrites).toBe(0);
+        expect(backupWrites).toBe(0);
+        expect(store.getRevision()).toBe(revBeforeSteady);
+        expect(notifs).toBe(0);
+      } finally {
+        steadyParseSpy.mockRestore();
+        storage.getItem = origGetItem;
+      }
+
+      blockBackupWrite = false;
+      primaryWrites = 0;
+      backupWrites = 0;
+      const revBefore = store.getRevision();
+
+      const healParseSpy = vi.spyOn(JSON, 'parse');
+      try {
+        expect(store.syncFromStorage()).toBe(false);
+        expect(healParseSpy).not.toHaveBeenCalled();
+      } finally {
+        healParseSpy.mockRestore();
+      }
+      expect(primaryWrites).toBe(0);
+      expect(backupWrites).toBe(1);
+      expect(store.getLastSaveResult()).toEqual({
+        ok: true,
+        primarySaved: true,
+        backupSaved: true,
+      });
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(backing.getItem(META_SAVE_KEY));
+      expect(store.getRevision()).toBe(revBefore + 1);
+      expect(notifs).toBe(1);
+
+      // Re-arm via resetForTesting(overrides) under quota, then plain resetForTesting() must clear heal flag
+      blockBackupWrite = true;
+      store.resetForTesting({ ash: 120, totalAshEarned: 120 });
+      expect(store.getLastSaveResult().backupSaved).toBe(false);
+      store.resetForTesting();
+      expect(store.getLastSaveResult()).toEqual({ ok: true });
+      blockBackupWrite = false;
+      primaryWrites = 0;
+      backupWrites = 0;
+      const revAfterPlainReset = store.getRevision();
+      const notifsAfterPlainReset = notifs;
+      expect(store.syncFromStorage()).toBe(false);
+      expect(primaryWrites).toBe(0);
+      expect(backupWrites).toBe(0);
+      expect(store.getRevision()).toBe(revAfterPlainReset);
+      expect(notifs).toBe(notifsAfterPlainReset);
+    }
+
+    // 3. Wave-15 R1 P1: external disk corruption after .bak-only / boot-v2-missing-.bak QuotaExceededError
+    //    must clear stale QuotaExceededError & stale primarySaved:true with 0 writes, 1 rev bump & 1 notify
+    for (const mode of ['persistAndNotify', 'resetForTesting', 'bootV2MissingBak'] as const) {
+      const backing = createMemoryStorage();
+      let blockBackupWrite = false;
+      let writes = 0;
+      const storage: StorageLike = {
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockBackupWrite && k === META_SAVE_BACKUP_KEY) {
+            throw new DOMException('Backup quota exceeded', 'QuotaExceededError');
+          }
+          writes += 1;
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      };
+
+      let store: MetaProgressionStore;
+      if (mode === 'bootV2MissingBak') {
+        const seedBacking = createMemoryStorage();
+        saveMetaSave(seedBacking, migrateAndSanitizeMetaSave({ ash: 220, totalAshEarned: 220 }));
+        backing.setItem(META_SAVE_KEY, seedBacking.getItem(META_SAVE_KEY)!);
+        blockBackupWrite = true;
+        store = new MetaProgressionStore(storage);
+      } else {
+        store = new MetaProgressionStore(storage);
+        blockBackupWrite = true;
+        if (mode === 'persistAndNotify') {
+          store.settleRun({ outcome: 'defeat', finalTide: 11, kills: 150 });
+        } else {
+          store.resetForTesting({ ash: 300, totalAshEarned: 300 });
+        }
+      }
+      expect(store.getLastSaveResult().ok, `${mode} armed ok:false`).toBe(false);
+      expect(store.getLastSaveResult().primarySaved, `${mode} armed primarySaved:true`).toBe(true);
+      expect(store.getLastSaveResult().backupSaved, `${mode} armed backupSaved:false`).toBe(false);
+
+      // External tab corrupts primary (and leaves backup null/corrupt) while quota recovers
+      blockBackupWrite = false;
+      backing.setItem(META_SAVE_KEY, '{corrupt-ext-primary');
+      backing.setItem(META_SAVE_BACKUP_KEY, '{corrupt-ext-backup');
+      writes = 0;
+      let notifs = 0;
+      store.subscribe(() => {
+        notifs += 1;
+      });
+      const revBefore = store.getRevision();
+
+      expect(store.syncFromStorage(), `${mode} corrupted sync returns false`).toBe(false);
+      expect(writes, `${mode} corrupted sync performs 0 writes`).toBe(0);
+      expect(store.getLastSaveResult(), `${mode} clears stale QuotaExceededError`).toEqual({
+        ok: true,
+      });
+      expect(store.getRevision(), `${mode} bumps revision once`).toBe(revBefore + 1);
+      expect(notifs, `${mode} notifies once`).toBe(1);
+
+      // Repeated sync on unchanged corrupted disk is idempotent with 0 writes and 0 extra notifications
+      expect(store.syncFromStorage()).toBe(false);
+      expect(writes).toBe(0);
+      expect(store.getRevision()).toBe(revBefore + 1);
+      expect(notifs).toBe(1);
+    }
+  });
+});
+
 // Compile-time check that every MetaBonusId exists in META_BONUS_BY_ID
 const _bonusCoverageCheck: readonly MetaBonusId[] = [
   'hull_reinforce',
