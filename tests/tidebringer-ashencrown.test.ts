@@ -2223,6 +2223,9 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     deathBoss.entranceComplete = true;
     deathBoss.phase1SummonTriggered = true;
     deathBoss.formIndex = 2;
+    deathBoss.hardness = p2.armorHardness;
+    deathBoss.baseHardness = p2.armorHardness;
+    deathBoss.shieldDamageReduction = p2.shieldDamageReduction;
     deathBoss.x = TURRET_X;
     deathBoss.y = 460;
     deathBoss.pressureCooldownTicks = 1;

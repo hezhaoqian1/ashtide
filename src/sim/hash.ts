@@ -306,6 +306,8 @@ export function hashSimState(state: SimState): string {
     h = hashTaggedFloat(h, 0x3b85, a.scorchBurnArmorShred ?? 0);
     h = hashTaggedInt(h, 0x3b86, a.shredResonanceTicksLeft ?? 0);
     h = hashTaggedFloat(h, 0x3b87, a.shredResonanceReduction ?? 0);
+    h = hashTaggedFloat(h, 0x42434531, a.barrageCoreExposureHardnessDelta ?? 0);
+    h = hashTaggedFloat(h, 0x42434532, a.barrageCoreExposureShieldDrDelta ?? 0);
   }
 
   h = hashInt32(h, state.projectiles.length);
