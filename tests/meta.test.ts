@@ -26,6 +26,7 @@ import {
   computeMetaMilestones,
   createDefaultMetaSaveData,
   createMetaSaveEnvelope,
+  isCleanFreshAccount,
   isValidMetaCardId,
   loadMetaSave,
   loadMetaSaveWithRaw,
@@ -10725,6 +10726,23 @@ describe('R4-A: First-defeat Ash floor compensation (>= 20 Ash) & Settlement bre
     );
     expect(partialSett.firstDefeatSupplyAsh).toBeUndefined();
     expect(partialSett.totalAshEarned).toBe(4);
+  });
+
+  it('isCleanFreshAccount rejects non-starter selectedTurretId or unlockedTurretIds[0] even when stats/ash/bonuses are zero', () => {
+    const fresh = createDefaultMetaSaveData();
+    expect(isCleanFreshAccount(fresh)).toBe(true);
+    expect(
+      isCleanFreshAccount({
+        ...fresh,
+        selectedTurretId: 'ridgebreaker',
+      }),
+    ).toBe(false);
+    expect(
+      isCleanFreshAccount({
+        ...fresh,
+        unlockedTurretIds: ['ridgebreaker'],
+      }),
+    ).toBe(false);
   });
 });
 

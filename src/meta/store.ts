@@ -134,7 +134,9 @@ export function isCleanFreshAccount(state: MetaSaveData): boolean {
     state.bonusLevels.barrel_calibration !== 0 ||
     state.bonusLevels.cooling_manifold !== 0 ||
     state.bonusLevels.ash_salvage !== 0 ||
-    state.unlockedTurretIds.length !== STARTER_TURRET_IDS.length
+    state.selectedTurretId !== STARTER_TURRET_ID ||
+    state.unlockedTurretIds.length !== STARTER_TURRET_IDS.length ||
+    state.unlockedTurretIds[0] !== STARTER_TURRET_ID
   ) {
     return false;
   }

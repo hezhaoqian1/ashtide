@@ -2,6 +2,7 @@ import Phaser from 'phaser';
 import { ProceduralSoundEngine, type AudioTelemetrySnapshot } from '../audio/index.ts';
 import { EXPANSION_CARD_BY_ID } from '../data/cardsExpansion.ts';
 import { TIDEBRINGER_BY_ID } from '../data/tidebringers.ts';
+import { FIELD_TUNING_BY_ID } from '../data/tunings.ts';
 import { TURRET_BY_ID } from '../data/turrets.ts';
 import type { TidebringerId, TurretId } from '../data/types.ts';
 import {
@@ -3266,6 +3267,7 @@ export class AshtideScene extends Phaser.Scene {
   private funnelTideHullDamage = 0;
   private funnelTideOverheats = 0;
   private funnelLastDamageWasSpitter = false;
+  private funnelPendingDraftKind: TideDraftKind | null = null;
   private readonly funnelOfferCardIdsScratch: string[] = [];
   private readonly onboardingViewScratch: MutableOnboardingViewState =
     createOnboardingViewScratch();
@@ -4407,6 +4409,7 @@ export class AshtideScene extends Phaser.Scene {
     this.touchTracker.resetAllPointers();
     this.clearPendingTouchModalTaps();
     const isMetaDisabled = this.isMetaPersistenceDisabled();
+    store.syncFromStorage();
     const metaInitState = store.getState();
     this.onboardingFlow = new OnboardingFlowController({
       initialProgress: isMetaDisabled
@@ -4433,6 +4436,7 @@ export class AshtideScene extends Phaser.Scene {
     this.funnelTideHullDamage = 0;
     this.funnelTideOverheats = 0;
     this.funnelLastDamageWasSpitter = false;
+    this.funnelPendingDraftKind = null;
     this.funnelOfferCardIdsScratch.length = 0;
 
     this.startNewRun(this.runSeed);
@@ -8909,6 +8913,13 @@ export class AshtideScene extends Phaser.Scene {
       this.wheelDeltaAccum = 0;
       this.lastWheelEventMs = -1000;
       this.throttleCacheVisualTimeMs = Number.NaN;
+      this.sessionFunnelElapsedMs = 0;
+      this.funnelRunStarted = false;
+      this.funnelTideHullDamage = 0;
+      this.funnelTideOverheats = 0;
+      this.funnelLastDamageWasSpitter = false;
+      this.funnelPendingDraftKind = null;
+      this.funnelOfferCardIdsScratch.length = 0;
       this.metaStore = null;
       this.stressQueryConfigRead = false;
     };
@@ -9199,6 +9210,8 @@ export class AshtideScene extends Phaser.Scene {
     this.funnelTideHullDamage = 0;
     this.funnelTideOverheats = 0;
     this.funnelLastDamageWasSpitter = false;
+    this.funnelPendingDraftKind = null;
+    this.funnelOfferCardIdsScratch.length = 0;
     this.onboardingFunnel.onTideStart(this.sim.tide, this.sessionFunnelElapsedMs);
     this.syncA11yToastPosition();
     this.accumulatorMs = 0;
@@ -12102,10 +12115,10 @@ export class AshtideScene extends Phaser.Scene {
           const nextTierFinite = Number.isFinite(ev.tier);
           if (nextTierFinite) {
             this.lastKnownThrottleTier = ev.tier;
-            if (prevTier === null || ev.tier !== prevTier) {
+            if (prevTier !== null && ev.tier !== prevTier) {
               this.onboardingFunnel.recordThrottleShift(
                 this.sessionFunnelElapsedMs,
-                prevTier !== null && ev.tier < prevTier,
+                ev.tier < prevTier,
               );
             }
           }
@@ -12400,6 +12413,7 @@ export class AshtideScene extends Phaser.Scene {
           this.funnelTideHullDamage = 0;
           this.funnelTideOverheats = 0;
           this.funnelLastDamageWasSpitter = false;
+          this.funnelPendingDraftKind = null;
           this.onboardingFunnel.onTideStart(ev.tide, this.sessionFunnelElapsedMs);
           this.ashlingDebutBanner.dismiss();
           this.hideAshlingDebutLabels();
@@ -12442,10 +12456,19 @@ export class AshtideScene extends Phaser.Scene {
           break;
         }
         case 'upgrade_offered': {
-          if (
-            (ev.draftKind === undefined || ev.draftKind === 'rule_card') &&
-            ev.choices[0]?.kind !== 'field_tuning'
-          ) {
+          if (ev.choices.length === 0) {
+            break;
+          }
+          const firstChoice = ev.choices[0];
+          const offerKind: TideDraftKind =
+            ev.draftKind ??
+            (firstChoice !== undefined &&
+            (firstChoice.kind === 'field_tuning' ||
+              Object.prototype.hasOwnProperty.call(FIELD_TUNING_BY_ID, firstChoice.id))
+              ? 'field_tuning'
+              : 'rule_card');
+          this.funnelPendingDraftKind = offerKind;
+          if (offerKind === 'rule_card') {
             this.funnelOfferCardIdsScratch.length = 0;
             for (let c = 0; c < ev.choices.length; c += 1) {
               const choice = ev.choices[c];
@@ -12463,7 +12486,13 @@ export class AshtideScene extends Phaser.Scene {
           break;
         }
         case 'upgrade_picked': {
-          if (ev.draftKind === undefined || ev.draftKind === 'rule_card') {
+          const resolvedPickKind: TideDraftKind | null =
+            ev.draftKind ?? this.funnelPendingDraftKind ?? (this.sim?.activeDraftKind ?? null);
+          this.funnelPendingDraftKind = null;
+          if (
+            resolvedPickKind !== 'field_tuning' &&
+            !Object.prototype.hasOwnProperty.call(FIELD_TUNING_BY_ID, ev.cardId)
+          ) {
             this.onboardingFunnel.onRuleCardPicked(
               ev.tide,
               this.sessionFunnelElapsedMs,
@@ -14767,10 +14796,12 @@ export class AshtideScene extends Phaser.Scene {
         this.lastKnownThrottleTier = redlineState.tier;
         this.throttleSwitchFlashMs = 0;
         this.soundEngine.playThrottleChange(redlineState.tier, prevTier);
-        this.onboardingFunnel.recordThrottleShift(
-          this.sessionFunnelElapsedMs,
-          redlineState.tier < prevTier,
-        );
+        if (this.sim.phase === 'combat' || this.sim.phase === 'intermission') {
+          this.onboardingFunnel.recordThrottleShift(
+            this.sessionFunnelElapsedMs,
+            redlineState.tier < prevTier,
+          );
+        }
         if (!this.onboardingFlow.isDisabled()) {
           if (!this.onboardingFlow.isCompleted()) {
             this.onboardingFlow.recordThrottleChange();

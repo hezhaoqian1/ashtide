@@ -8493,6 +8493,69 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(run2.firstPurchaseItemId).toBe(bonusEntry.id);
     expect(run2.firstPurchaseAfterDefeatMs).toBe(700);
 
+    // 9. [R5-B Audit P1-3] Non-zero Tide 1 hull damage (18) + overheat (1) & Tide 2 reset + independent damage
+    s.sim.ashers.length = 0;
+    s.sim.turret.heat = 0;
+    s.sim.turret.overheated = false;
+    scene.update(3150, 50);
+    scene.update(3200, 50);
+    s.consumeSimEvents([
+      {
+        type: 'turret_hit',
+        tick: 15,
+        targetId: 901,
+        damage: 18,
+        remainingHp: 82,
+        sourceX: 270,
+        sourceY: 700,
+        attackKind: 'breach',
+      },
+      { type: 'overheat', tick: 16, entered: true },
+      { type: 'tide_clear', tick: 20, tide: 1 },
+    ]);
+    const run2AfterT1 = readFunnel()!;
+    expect(run2AfterT1.earlyTides[0]).toEqual({
+      tide: 1,
+      enteredMs: 3100,
+      clearedMs: 3200,
+      durationMs: 100,
+      hullDamageTaken: 18,
+      overheats: 1,
+    });
+    expect(run2AfterT1.currentRunOverheatCount).toBe(1);
+    expect(run2AfterT1.overheatCount).toBe(2);
+
+    // Tide 2 start resets per-tide damage & overheat accumulators cleanly before Tide 2 clear
+    s.consumeSimEvents([
+      { type: 'tide_start', tick: 21, tide: 2, totalTides: 20, isBossTide: false },
+    ]);
+    s.sim.turret.heat = 0;
+    s.sim.turret.overheated = false;
+    scene.update(3250, 50);
+    scene.update(3300, 50);
+    s.consumeSimEvents([
+      {
+        type: 'turret_hit',
+        tick: 28,
+        targetId: 902,
+        damage: 7,
+        remainingHp: 75,
+        sourceX: 270,
+        sourceY: 700,
+        attackKind: 'breach',
+      },
+      { type: 'tide_clear', tick: 30, tide: 2 },
+    ]);
+    const run2AfterT2 = readFunnel()!;
+    expect(run2AfterT2.earlyTides[1]).toEqual({
+      tide: 2,
+      enteredMs: 3200,
+      clearedMs: 3300,
+      durationMs: 100,
+      hullDamageTaken: 7,
+      overheats: 0,
+    });
+
     s.events.emit('shutdown');
   });
 
@@ -8546,6 +8609,13 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     ret.consumeSimEvents([
       {
         type: 'upgrade_offered',
+        tick: 39,
+        tide: 2,
+        draftKind: 'rule_card',
+        choices: [],
+      },
+      {
+        type: 'upgrade_offered',
         tick: 40,
         tide: 2,
         draftKind: 'field_tuning',
@@ -8554,8 +8624,17 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
         ],
       },
       {
-        type: 'upgrade_offered',
+        type: 'upgrade_picked',
         tick: 41,
+        tide: 2,
+        draftKind: 'field_tuning',
+        cardId: 'tune-a',
+        cardName: '调校甲',
+        choiceIndex: 0,
+      },
+      {
+        type: 'upgrade_offered',
+        tick: 42,
         tide: 2,
         choices: [
           { id: 'tune-b', name: '调校乙', category: '炮体改造', summary: '测试', kind: 'field_tuning' },
@@ -8563,11 +8642,18 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       },
       {
         type: 'upgrade_picked',
-        tick: 42,
+        tick: 43,
         tide: 2,
-        draftKind: 'field_tuning',
-        cardId: 'tune-a',
-        cardName: '调校甲',
+        cardId: 'tune-b',
+        cardName: '调校乙',
+        choiceIndex: 0,
+      },
+      {
+        type: 'upgrade_picked',
+        tick: 44,
+        tide: 2,
+        cardId: FIELD_TUNINGS[0]!.id,
+        cardName: FIELD_TUNINGS[0]!.name,
         choiceIndex: 0,
       },
     ]);
@@ -8576,8 +8662,36 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(retSnap?.isFreshProfile).toBe(false);
     expect(retSnap?.firstAimMoveMs).toBe(100);
     expect(retSnap?.firstDraftOfferedMs).toBeNull();
+    expect(retSnap?.firstDraftCardCount).toBe(0);
     expect(retSnap?.firstDraftPickedMs).toBeNull();
     expect(retSnap?.firstDraftPickedCardId).toBeNull();
+
+    // Subsequent real rule_card draft records cleanly after ignored field_tuning & empty choices
+    retScene.update(150, 50);
+    ret.consumeSimEvents([
+      {
+        type: 'upgrade_offered',
+        tick: 50,
+        tide: 2,
+        choices: [
+          { id: 'chain-arc', name: '链式电弧', category: '弹道附加', summary: '测试', kind: 'rule_card' },
+          { id: 'heavy-slug', name: '重铅独头', category: '炮体改造', summary: '测试', kind: 'rule_card' },
+        ],
+      },
+      {
+        type: 'upgrade_picked',
+        tick: 51,
+        tide: 2,
+        cardId: 'chain-arc',
+        cardName: '链式电弧',
+        choiceIndex: 0,
+      },
+    ]);
+    const retAfterRealDraft = window.__ashtideTelemetry?.()?.onboardingFunnel;
+    expect(retAfterRealDraft?.firstDraftOfferedMs).toBe(150);
+    expect(retAfterRealDraft?.firstDraftCardCount).toBe(2);
+    expect(retAfterRealDraft?.firstDraftPickedMs).toBe(150);
+    expect(retAfterRealDraft?.firstDraftPickedCardId).toBe('chain-arc');
     ret.events.emit('shutdown');
 
     // 3. Partial-progress save (onboarding incomplete, runsCompleted=0, totalAshEarned=0, but bestTide>0 / bonus upgraded) -> isFreshProfile: false
@@ -8691,5 +8805,287 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(s.onboardingConfirmLabel.text).toBe('控温生效 · 停火可快冷');
 
     s.events.emit('shutdown');
+  });
+
+  it('49. [R5-B Audit P1-1/P1-2/P1-3 & P2-2/P2-3] Stale meta store syncs before isFreshProfile latch, Armory turret/card/failure paths, manual cool-hold rescue resolution, spitter->breach cause overwrite, cleanup reset, and throttle guards', () => {
+    const win = window as unknown as { localStorage: StorageLike };
+    const readFunnel = () => window.__ashtideTelemetry?.()?.onboardingFunnel;
+
+    // 1. [P1-1] getMetaStore() reads empty disk -> external veteran save written -> create() MUST sync before latching isFreshProfile!
+    win.localStorage.removeItem(META_SAVE_KEY);
+    win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+    const staleScene = new AshtideScene();
+    staleScene.getMetaStore(); // reads empty storage and caches fresh default state
+    saveMetaSave(
+      win.localStorage,
+      migrateAndSanitizeMetaSave({
+        ash: 40,
+        totalAshEarned: 40,
+        stats: { runsCompleted: 3, bestTide: 5, totalKills: 80, victories: 0 },
+        onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+      }),
+    );
+    staleScene.create();
+    const staleSnap = readFunnel()!;
+    expect(staleSnap.enabled).toBe(true);
+    expect(staleSnap.isFreshProfile).toBe(false);
+    (staleScene as unknown as SceneTestAccess).events.emit('shutdown');
+
+    // 2. [P1-3(4)] Armory failures (insufficient_ash) and selecting already-unlocked turret MUST NOT record firstPurchase
+    win.localStorage.removeItem(META_SAVE_KEY);
+    win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+    const failArmoryScene = new AshtideScene();
+    failArmoryScene.getMetaStore().resetForTesting({
+      ash: 10,
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      selectedTurretId: 'ashrain',
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    failArmoryScene.create();
+    const failArmory = failArmoryScene as unknown as SceneTestAccess & {
+      handleArmoryTurretAction(index: number, fromPointer?: boolean): void;
+      handleArmoryCardAction(entry: unknown, slotIndex: number): void;
+    };
+    failArmoryScene.update(50, 50);
+    failArmory.openArmory(0);
+    failArmory.handleArmoryTurretAction(0, false); // already selected starter turret
+    failArmory.handleArmoryTurretAction(1, false); // already unlocked ridgebreaker (select only, not purchase)
+    failArmory.handleArmoryTurretAction(2, false); // locked mawbore (insufficient_ash)
+    const lockedCardFail = failArmoryScene
+      .getMetaStore()
+      .getCatalogSnapshot()
+      .cards.find((c) => !c.unlocked && !c.starter)!;
+    failArmory.handleArmoryCardAction(lockedCardFail, 0); // locked gated card (insufficient_ash)
+    expect(readFunnel()?.firstPurchaseMs).toBeNull();
+    expect(readFunnel()?.firstPurchaseItemKind).toBeNull();
+    expect(readFunnel()?.firstPurchaseItemId).toBeNull();
+    expect(readFunnel()?.firstPurchaseCost).toBeNull();
+    failArmory.events.emit('shutdown');
+
+    // 3. [P1-3(4)] Armory turret purchase with sufficient Ash records kind='turret', id, and cost
+    win.localStorage.removeItem(META_SAVE_KEY);
+    win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+    const turretBuyScene = new AshtideScene();
+    turretBuyScene.getMetaStore().resetForTesting({
+      ash: 200,
+      unlockedTurretIds: ['ashrain'],
+      selectedTurretId: 'ashrain',
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    turretBuyScene.create();
+    const turretBuy = turretBuyScene as unknown as SceneTestAccess & {
+      handleArmoryTurretAction(index: number, fromPointer?: boolean): void;
+    };
+    turretBuyScene.update(50, 50);
+    turretBuyScene.update(100, 50);
+    turretBuy.openArmory(0);
+    turretBuyScene.update(150, 50);
+    turretBuy.handleArmoryTurretAction(1, false); // unlocks ridgebreaker (cost 80)
+    const afterTurretBuy = readFunnel()!;
+    expect(afterTurretBuy.firstPurchaseMs).toBe(150);
+    expect(afterTurretBuy.firstPurchaseItemKind).toBe('turret');
+    expect(afterTurretBuy.firstPurchaseItemId).toBe('ridgebreaker');
+    expect(afterTurretBuy.firstPurchaseCost).toBe(80);
+    turretBuy.events.emit('shutdown');
+
+    // 4. [P1-3(4)] Armory card purchase with sufficient Ash records kind='card', id, and cost
+    win.localStorage.removeItem(META_SAVE_KEY);
+    win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+    const cardBuyScene = new AshtideScene();
+    cardBuyScene.getMetaStore().resetForTesting({
+      ash: 200,
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    cardBuyScene.create();
+    const cardBuy = cardBuyScene as unknown as SceneTestAccess & {
+      handleArmoryCardAction(entry: unknown, slotIndex: number): void;
+    };
+    cardBuyScene.update(50, 50);
+    cardBuy.openArmory(0);
+    cardBuyScene.update(100, 50);
+    const unlockableCards = cardBuyScene
+      .getMetaStore()
+      .getCatalogSnapshot()
+      .cards.filter((c) => !c.starter);
+    const targetCard = unlockableCards[0]!;
+    expect(targetCard.unlocked).toBe(false);
+    cardBuy.handleArmoryCardAction(targetCard, 0);
+    const afterCardBuy = readFunnel()!;
+    expect(afterCardBuy.firstPurchaseMs).toBe(100);
+    expect(afterCardBuy.firstPurchaseItemKind).toBe('card');
+    expect(afterCardBuy.firstPurchaseItemId).toBe(targetCard.id);
+    expect(afterCardBuy.firstPurchaseCost).toBe(targetCard.cost);
+    cardBuy.events.emit('shutdown');
+
+    // 5. [P1-3(5)] Manual cool-hold (recordManualCoolHold) resolves thermal rescue into funnel + spitter->breach overwrites defeat cause
+    win.localStorage.removeItem(META_SAVE_KEY);
+    win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+    const coolScene = new AshtideScene();
+    coolScene.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+    });
+    coolScene.create();
+    const cs = coolScene as unknown as SceneTestAccess;
+    cs.bannerTimerMs = 0;
+    cs.sim.ashers.length = 0;
+    cs.sim.tide = 2;
+    cs.sim.phase = 'combat';
+    cs.sim.turret.throttleTier = 2;
+    cs.sim.turret.heat = cs.sim.turret.spec.maxHeat * 0.92;
+    cs.sim.turret.overheated = false;
+    coolScene.update(50, 50);
+    expect(cs.onboardingFlow.isThermalRescueActive()).toBe(true);
+    expect(readFunnel()?.thermalRescueShownCount).toBe(1);
+    expect(readFunnel()?.thermalRescueResolvedCount).toBe(0);
+    expect(readFunnel()?.firstThermalRescueResolvedMs).toBeNull();
+
+    // Hold touch cool pad across 250ms to resolve thermal rescue via recordManualCoolHold
+    const coolX = TOUCH_COOL_PAD_RECT.x + TOUCH_COOL_PAD_RECT.w * 0.5;
+    const coolY = TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h * 0.5;
+    cs.input.emit('pointerdown', makePointer(2, coolX, coolY, true, true));
+    for (let f = 0; f < 5; f += 1) {
+      cs.sim.ashers.length = 0;
+      cs.sim.turret.heat = cs.sim.turret.spec.maxHeat * 0.85;
+      cs.sim.turret.overheated = false;
+      coolScene.update(100 + f * 50, 50);
+    }
+    cs.input.emit('pointerup', makePointer(2, coolX, coolY, true, false));
+    expect(cs.onboardingFlow.isThermalRescueActive()).toBe(false);
+    expect(readFunnel()?.thermalRescueResolvedCount).toBe(1);
+    expect(readFunnel()?.currentRunThermalRescueResolvedCount).toBe(1);
+    expect(readFunnel()?.firstThermalRescueResolvedMs).toBe(300);
+
+    // Spitter chip damage followed by normal breach lethal hit -> firstDefeatCause MUST be 'swarm_breach', NOT 'spitter_chip'
+    cs.sim.turret.heat = 0;
+    cs.sim.turret.overheated = false;
+    cs.sim.ashers.push({
+      id: 501,
+      kind: 'ember-spitter',
+      name: '灰吐者',
+      archetype: 'spitter',
+      x: 240,
+      y: 300,
+      vx: 0,
+      vy: 0,
+      radius: 15,
+      hp: 50,
+      maxHp: 50,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      speed: 20,
+      contactDamage: 12,
+      reward: 8,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+    });
+    cs.sim.phase = 'defeat';
+    cs.consumeSimEvents([
+      {
+        type: 'turret_hit',
+        tick: 120,
+        targetId: 501,
+        damage: 15,
+        remainingHp: 85,
+        sourceX: 240,
+        sourceY: 300,
+        attackKind: 'spit',
+      },
+      {
+        type: 'turret_hit',
+        tick: 121,
+        targetId: 502,
+        damage: 85,
+        remainingHp: 0,
+        sourceX: 270,
+        sourceY: 700,
+        attackKind: 'breach',
+      },
+      {
+        type: 'run_end',
+        tick: 121,
+        outcome: 'defeat',
+        finalTide: 2,
+        kills: 10,
+        score: 250,
+      },
+    ]);
+    const afterOverwriteDefeat = readFunnel()!;
+    expect(afterOverwriteDefeat.firstDefeatOverheated).toBe(false);
+    expect(afterOverwriteDefeat.firstDefeatCause).toBe('swarm_breach');
+    cs.events.emit('shutdown');
+
+    // 6. [P2-2 & P2-3] throttle_change NaN prevTier guard, updateVisualEffects phase guard, and handleSceneCleanup funnel reset
+    win.localStorage.removeItem(META_SAVE_KEY);
+    win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+    const guardScene = new AshtideScene();
+    guardScene.create();
+    const gs = guardScene as unknown as SceneTestAccess & {
+      lastKnownThrottleTier: number | null;
+      sessionFunnelElapsedMs: number;
+      funnelRunStarted: boolean;
+      funnelTideHullDamage: number;
+      funnelTideOverheats: number;
+      funnelLastDamageWasSpitter: boolean;
+      funnelPendingDraftKind: string | null;
+      funnelOfferCardIdsScratch: string[];
+    };
+
+    // Malformed throttle_change with prevTier: NaN while lastKnownThrottleTier === null MUST NOT record firstThrottleShiftMs
+    expect(gs.lastKnownThrottleTier).toBeNull();
+    gs.consumeSimEvents([
+      { type: 'throttle_change', tick: 1, prevTier: Number.NaN, tier: 1 },
+    ]);
+    expect(readFunnel()?.firstThrottleShiftMs).toBeNull();
+
+    // Polling fallback in updateVisualEffects outside combat/intermission (e.g., upgrade phase) MUST NOT record throttle shift
+    gs.sim.phase = 'upgrade';
+    gs.sim.turret.throttleTier = 2;
+    guardScene.update(50, 50);
+    expect(readFunnel()?.firstThrottleShiftMs).toBeNull();
+
+    // Returning to combat phase with a real tier change DOES record throttle shift via polling fallback
+    gs.sim.phase = 'combat';
+    gs.sim.turret.throttleTier = 3;
+    guardScene.update(100, 50);
+    expect(readFunnel()?.firstThrottleShiftMs).toBe(100);
+
+    // Populate funnel scratch/accumulators, then emit shutdown -> handleSceneCleanup clears all 7 funnel fields
+    gs.consumeSimEvents([
+      {
+        type: 'turret_hit',
+        tick: 10,
+        targetId: 601,
+        damage: 14,
+        remainingHp: 86,
+        sourceX: 250,
+        sourceY: 320,
+        attackKind: 'spit',
+      },
+      { type: 'overheat', tick: 11, entered: true },
+      {
+        type: 'upgrade_offered',
+        tick: 12,
+        tide: 1,
+        choices: [
+          { id: 'tune-x', name: '调校', category: '炮体改造', summary: '测试', kind: 'field_tuning' },
+        ],
+      },
+    ]);
+    expect(gs.sessionFunnelElapsedMs).toBeGreaterThan(0);
+    expect(gs.funnelRunStarted).toBe(true);
+    expect(gs.funnelTideHullDamage).toBe(14);
+    expect(gs.funnelTideOverheats).toBe(1);
+    expect(gs.funnelLastDamageWasSpitter).toBe(true);
+    gs.events.emit('shutdown');
+    expect(gs.sessionFunnelElapsedMs).toBe(0);
+    expect(gs.funnelRunStarted).toBe(false);
+    expect(gs.funnelTideHullDamage).toBe(0);
+    expect(gs.funnelTideOverheats).toBe(0);
+    expect(gs.funnelLastDamageWasSpitter).toBe(false);
+    expect(gs.funnelPendingDraftKind).toBeNull();
+    expect(gs.funnelOfferCardIdsScratch.length).toBe(0);
   });
 });
