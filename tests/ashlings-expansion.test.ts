@@ -62373,7 +62373,8 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         u.quenchSlowSpeedMult = 0.6;
       });
       expect(quenched.dy).toBeGreaterThan(0);
-      expect(quenched.dy).toBeLessThan(skitterMidRed.dy * 0.72);
+      // [@tide-cards Q10J / 41d8bbd0 #1] Exact 0.72 boundary: 1 - 0.40 * (1 - 0.5 * 0.60) = 0.72 (allow 1e-6 fp rounding)
+      expect(quenched.dy).toBeLessThanOrEqual(skitterMidRed.dy * 0.72 + 1e-6);
 
       const slagSlowed = measureSingleTickStep(baseSkitter, 710, (u) => {
         u.slagBleedSlowTicksLeft = 10;
@@ -75206,6 +75207,788 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
           }
         }
         expect(lum100, `${phaseLabel}: lum100 > lum0`).toBeGreaterThan(lum0);
+      }
+    });
+  });
+
+  describe('102. [Commit 35AX] #12 kiln-ram swarm_lod pre-enrage parity & @tide-cards 0.72 boundary unblock', () => {
+    type Rgb3_102 = readonly [number, number, number];
+    type Pt2_102 = readonly [number, number];
+    interface FillStyle102 {
+      readonly color: number;
+      readonly alpha: number;
+    }
+    interface Tri102 {
+      readonly order: number;
+      readonly color: number;
+      readonly alpha: number;
+      readonly x0: number;
+      readonly y0: number;
+      readonly x1: number;
+      readonly y1: number;
+      readonly x2: number;
+      readonly y2: number;
+    }
+    interface Poly102 {
+      readonly order: number;
+      readonly color: number;
+      readonly alpha: number;
+      readonly pts: ReadonlyArray<Pt2_102>;
+    }
+    interface Rect102 {
+      readonly order: number;
+      readonly color: number;
+      readonly alpha: number;
+      readonly x: number;
+      readonly y: number;
+      readonly w: number;
+      readonly h: number;
+    }
+
+    class OrderWebGL102 implements AshlingVisualGraphicsLike {
+      public color = 0;
+      public alpha = 1;
+      public seq = 0;
+      public strokePathCount = 0;
+      public readonly fillStyles: FillStyle102[] = [];
+      public readonly triangles: Tri102[] = [];
+      public readonly rects: Rect102[] = [];
+
+      public fillStyle(color: number, alpha = 1): this {
+        this.color = color;
+        this.alpha = alpha;
+        this.fillStyles.push({ color, alpha });
+        return this;
+      }
+      public lineStyle(): this {
+        return this;
+      }
+      public fillTriangle(
+        x0: number,
+        y0: number,
+        x1: number,
+        y1: number,
+        x2: number,
+        y2: number,
+      ): this {
+        this.triangles.push({
+          order: this.seq++,
+          color: this.color,
+          alpha: this.alpha,
+          x0,
+          y0,
+          x1,
+          y1,
+          x2,
+          y2,
+        });
+        return this;
+      }
+      public fillRect(x: number, y: number, w: number, h: number): this {
+        this.rects.push({
+          order: this.seq++,
+          color: this.color,
+          alpha: this.alpha,
+          x,
+          y,
+          w,
+          h,
+        });
+        return this;
+      }
+      public strokeRect(): this {
+        return this;
+      }
+      public beginPath(): this {
+        return this;
+      }
+      public moveTo(): this {
+        return this;
+      }
+      public lineTo(): this {
+        return this;
+      }
+      public closePath(): this {
+        return this;
+      }
+      public fillPath(): this {
+        return this;
+      }
+      public strokePath(): this {
+        this.strokePathCount += 1;
+        return this;
+      }
+      public clear(): void {
+        this.color = 0;
+        this.alpha = 1;
+        this.seq = 0;
+        this.strokePathCount = 0;
+        this.fillStyles.length = 0;
+        this.triangles.length = 0;
+        this.rects.length = 0;
+      }
+    }
+
+    class OrderCanvas2D102 implements AshlingVisualGraphicsLike {
+      public color = 0;
+      public alpha = 1;
+      public seq = 0;
+      public strokePathCount = 0;
+      public readonly fillStyles: FillStyle102[] = [];
+      public readonly polys: Poly102[] = [];
+      public readonly rects: Rect102[] = [];
+      private currentPath: Pt2_102[] = [];
+
+      public fillStyle(color: number, alpha = 1): this {
+        this.color = color;
+        this.alpha = alpha;
+        this.fillStyles.push({ color, alpha });
+        return this;
+      }
+      public lineStyle(): this {
+        return this;
+      }
+      public fillRect(x: number, y: number, w: number, h: number): this {
+        this.rects.push({
+          order: this.seq++,
+          color: this.color,
+          alpha: this.alpha,
+          x,
+          y,
+          w,
+          h,
+        });
+        return this;
+      }
+      public strokeRect(): this {
+        return this;
+      }
+      public beginPath(): this {
+        this.currentPath = [];
+        return this;
+      }
+      public moveTo(x: number, y: number): this {
+        this.currentPath.push([x, y]);
+        return this;
+      }
+      public lineTo(x: number, y: number): this {
+        this.currentPath.push([x, y]);
+        return this;
+      }
+      public closePath(): this {
+        return this;
+      }
+      public fillPath(): this {
+        if (this.currentPath.length >= 3) {
+          this.polys.push({
+            order: this.seq++,
+            color: this.color,
+            alpha: this.alpha,
+            pts: this.currentPath.slice(),
+          });
+        }
+        return this;
+      }
+      public strokePath(): this {
+        this.strokePathCount += 1;
+        return this;
+      }
+      public clear(): void {
+        this.color = 0;
+        this.alpha = 1;
+        this.seq = 0;
+        this.strokePathCount = 0;
+        this.fillStyles.length = 0;
+        this.polys.length = 0;
+        this.rects.length = 0;
+        this.currentPath = [];
+      }
+    }
+
+    const findConsecutiveDupFillStyles102 = (styles: readonly FillStyle102[]): number[] => {
+      const dups: number[] = [];
+      for (let i = 1; i < styles.length; i += 1) {
+        const prev = styles[i - 1]!;
+        const curr = styles[i]!;
+        if (prev.color === curr.color && Math.abs(prev.alpha - curr.alpha) < 1e-9) {
+          dups.push(i);
+        }
+      }
+      return dups;
+    };
+
+    const hexToRgb102 = (hex: number): Rgb3_102 => [(hex >>> 16) & 0xff, (hex >>> 8) & 0xff, hex & 0xff];
+    const srgbLin102 = (c: number): number => {
+      const x = c / 255;
+      return x <= 0.04045 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4);
+    };
+    const lumRgb102 = (rgb: Rgb3_102): number =>
+      0.2126 * srgbLin102(rgb[0]) + 0.7152 * srgbLin102(rgb[1]) + 0.0722 * srgbLin102(rgb[2]);
+    const blendFloat102 = (fgHex: number, alpha: number, bg: Rgb3_102): Rgb3_102 => {
+      const fg = hexToRgb102(fgHex);
+      const a = Math.max(0, Math.min(1, alpha));
+      return [
+        fg[0] * a + bg[0] * (1 - a),
+        fg[1] * a + bg[1] * (1 - a),
+        fg[2] * a + bg[2] * (1 - a),
+      ];
+    };
+    const blend8Bit102 = (fgHex: number, alpha: number, bg: Rgb3_102): Rgb3_102 => {
+      const f = blendFloat102(fgHex, alpha, bg);
+      return [Math.round(f[0]), Math.round(f[1]), Math.round(f[2])];
+    };
+    const crRgb102 = (a: Rgb3_102, b: Rgb3_102): number => {
+      const l1 = lumRgb102(a);
+      const l2 = lumRgb102(b);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+
+    const TEN_COMBAT_SURFACES_102: ReadonlyArray<readonly [string, Rgb3_102]> = [
+      ['#181c23(verge)', hexToRgb102(0x181c23)],
+      ['#1b1a1d(oil-slick)', hexToRgb102(0x1b1a1d)],
+      ['#25282f(asphalt)', hexToRgb102(0x25282f)],
+      ['#333845(road-seam)', hexToRgb102(0x333845)],
+      ['#464b56(plate)', hexToRgb102(0x464b56)],
+      ['#4e5460(steel)', hexToRgb102(0x4e5460)],
+      ['#b98939@0.45(lane-stripe)', blendFloat102(0xb98939, 0.45, hexToRgb102(0x25282f))],
+      [
+        '#4e5460+2xWarderON',
+        blendFloat102(
+          ASH_WARDER_FLASH_TEAL_HEX,
+          ASH_WARDER_AURA_MAX_FILL_ALPHA,
+          blendFloat102(ASH_WARDER_FLASH_TEAL_HEX, ASH_WARDER_AURA_MAX_FILL_ALPHA, hexToRgb102(0x4e5460)),
+        ),
+      ],
+      ['#bc8025(hazard-stripe)', hexToRgb102(0xbc8025)],
+      ['#f97316(fire-flame)', hexToRgb102(0xf97316)],
+    ];
+
+    const makeKilnRam102 = (overrides: Partial<Asher> = {}): Asher => ({
+      id: 10201,
+      kind: 'kiln-ram',
+      name: '焦炉撞角',
+      archetype: 'crawler',
+      x: 270,
+      y: 360,
+      vx: 0,
+      vy: 32,
+      speed: 32,
+      radius: 18,
+      hp: 220,
+      maxHp: 220,
+      armor: 0,
+      shield: 0,
+      maxShield: 0,
+      hardness: 0.8,
+      contactDamage: 24,
+      reward: 38,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+      enraged: false,
+      ...overrides,
+    });
+
+    it('102.1: AshtideScene swarm_lod #12 kiln-ram preserves bit-identical calm/enraged states, emits 1 widening molten pre-boil core rect on y1 with steel prow intact, smooth 0%->1% Flash, 0Hz reducedMotion/Flash-OFF freeze, 0 orphan/dup fillStyle, 0 strokePath, WebGL+Canvas2D bodyClip, and 101-step x 10-surface 0 inversions & WCAG >= 3.05:1', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe & {
+        bossBarBoundsApplied: boolean;
+        bossLawBadgeVisible: boolean;
+        prefersReducedMotion: boolean;
+        activeLaw2TempoSurge: boolean;
+      };
+
+      try {
+        const wgl = new OrderWebGL102();
+        const c2d = new OrderCanvas2D102();
+        s.worldGfx = wgl as unknown as RecordingWebGLGraphics;
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        s.activeLaw2TempoSurge = false;
+        s.prefersReducedMotion = false;
+        s.visualTimeMs = 0;
+
+        const cx = 270;
+        const cy = 360;
+        const r = 18;
+        const grateW = r * 1.0;
+        const grateH = Math.max(2.2, r * 0.13);
+        const grateY1 = cy - r * 0.12;
+        const peakMs = 1000 / (4 * KILN_RAM_PRE_ENRAGE_PULSE_HZ); // 166.6667ms (sin=+1 -> prePulse01=1)
+        const troughMs = (3 * 1000) / (4 * KILN_RAM_PRE_ENRAGE_PULSE_HZ); // 500ms (sin=-1 -> prePulse01=0)
+        expect(KILN_RAM_PRE_ENRAGE_PULSE_HZ).toBe(1.5);
+        expect(KILN_RAM_PRE_ENRAGE_PULSE_HZ).toBeLessThan(2.0);
+
+        const bodyRectsOf = (rects: readonly Rect102[], centerY: number) =>
+          rects.filter((rc) => rc.y >= centerY - r - 0.5);
+
+        // A. Calm (hp=100%, hp=65%, hp=64.9%, hp=50% !enraged, hp=0, bare snapshot without hp/maxHp) & Enraged (enraged=true) stay 100% bit-identical
+        for (const [fOn, fInt] of [
+          [false, 0],
+          [true, 1.0],
+        ] as const) {
+          s.accessibility = { ...s.accessibility, flashEnabled: fOn, flashIntensity: fInt };
+          s.visualTimeMs = peakMs;
+
+          // Calm baseline: hp=100%
+          wgl.clear();
+          s.drawAsher(wgl as unknown as RecordingWebGLGraphics, makeKilnRam102({ hp: 100, maxHp: 100 }), cx, cy, 150, 'swarm_lod');
+          expect(wgl.strokePathCount).toBe(0);
+          expect(wgl.triangles).toHaveLength(12); // 6-vert hexagon (4 backing + 4 stroke + 4 fill)
+          expect(findConsecutiveDupFillStyles102(wgl.fillStyles)).toEqual([]);
+          const calmRefTris = wgl.triangles.slice();
+          const calmRefBodyRects = bodyRectsOf(wgl.rects, cy);
+          expect(calmRefBodyRects).toHaveLength(7); // spine, prowBack, prowBevel, grate0, grate1, leftEye, rightEye
+          expect(
+            calmRefBodyRects.filter(
+              (rc) =>
+                rc.color === KILN_RAM_GRATE_ENRAGED_CORE_STEADY_HEX ||
+                rc.color === KILN_RAM_GRATE_ENRAGED_CORE_FLASH_HEX,
+            ),
+          ).toHaveLength(0);
+
+          const bareSnap = makeKilnRam102({ hp: undefined as unknown as number, maxHp: undefined as unknown as number });
+          const inertCalmCases: ReadonlyArray<readonly [string, Asher]> = [
+            ['hp=65%', makeKilnRam102({ hp: 65, maxHp: 100, enraged: false })],
+            ['hp=64.9% (ratio<=0.01)', makeKilnRam102({ hp: 64.9, maxHp: 100, enraged: false })],
+            ['hp=50% (!enraged)', makeKilnRam102({ hp: 50, maxHp: 100, enraged: false })],
+            ['hp=0', makeKilnRam102({ hp: 0, maxHp: 100, enraged: false })],
+            ['bare snapshot (no hp/maxHp)', bareSnap],
+          ];
+          for (const [label, unit] of inertCalmCases) {
+            wgl.clear();
+            s.drawAsher(wgl as unknown as RecordingWebGLGraphics, unit, cx, cy, 150, 'swarm_lod');
+            expect(wgl.strokePathCount, `calm ${label} flash=${fInt}: 0 strokePath`).toBe(0);
+            expect(findConsecutiveDupFillStyles102(wgl.fillStyles), `calm ${label} flash=${fInt}: 0 dup fillStyle`).toEqual([]);
+            expect(wgl.triangles, `calm ${label} flash=${fInt}: hull tris bit-identical`).toEqual(calmRefTris);
+            expect(bodyRectsOf(wgl.rects, cy), `calm ${label} flash=${fInt}: body rects bit-identical`).toEqual(calmRefBodyRects);
+          }
+
+          // Enraged baseline: enraged=true (both hp=40% and hp=58% inside pre-boil band stay 100% bit-identical)
+          wgl.clear();
+          s.drawAsher(
+            wgl as unknown as RecordingWebGLGraphics,
+            makeKilnRam102({ hp: 40, maxHp: 100, enraged: true }),
+            cx,
+            cy,
+            150,
+            'swarm_lod',
+          );
+          expect(wgl.strokePathCount).toBe(0);
+          const enragedRefTris = wgl.triangles.slice();
+          const enragedRefBodyRects = bodyRectsOf(wgl.rects, cy);
+          expect(enragedRefBodyRects).toHaveLength(9); // 7 + 2 enraged inner core bars
+
+          wgl.clear();
+          s.drawAsher(
+            wgl as unknown as RecordingWebGLGraphics,
+            makeKilnRam102({ hp: 58, maxHp: 100, enraged: true }),
+            cx,
+            cy,
+            150,
+            'swarm_lod',
+          );
+          expect(wgl.triangles, `enraged hp=58% flash=${fInt}: tris bit-identical`).toEqual(enragedRefTris);
+          expect(bodyRectsOf(wgl.rects, cy), `enraged hp=58% flash=${fInt}: body rects bit-identical`).toEqual(
+            enragedRefBodyRects,
+          );
+        }
+
+        // B. Pre-enrage (hp=62%, 58%, 52%, !enraged): calm steel prow intact, emits 1 widening molten inner core rect on y1 = cy - r*0.12 (WebGL & Canvas2D)
+        const preHps = [62, 58, 52] as const;
+        const steadyCoreWidths: number[] = [];
+        for (const hp of preHps) {
+          const ram = makeKilnRam102({ hp, maxHp: 100, enraged: false });
+          const preRatio = computeKilnRamPreEnrageRatio(ram);
+          expect(preRatio).toBeGreaterThan(0.01);
+
+          for (const [fOn, fInt] of [
+            [false, 0],
+            [true, 0.5],
+            [true, 1.0],
+          ] as const) {
+            s.accessibility = { ...s.accessibility, flashEnabled: fOn, flashIntensity: fInt };
+            s.visualTimeMs = peakMs;
+            const effFlash = fOn ? fInt : 0;
+
+            wgl.clear();
+            s.drawAsher(wgl as unknown as RecordingWebGLGraphics, ram, cx, cy, 150, 'swarm_lod');
+            expect(wgl.strokePathCount, `WebGL hp=${hp} flash=${fInt}: 0 strokePath`).toBe(0);
+            expect(findConsecutiveDupFillStyles102(wgl.fillStyles), `WebGL hp=${hp} flash=${fInt}: 0 dup fillStyle`).toEqual([]);
+            const bodyRects = bodyRectsOf(wgl.rects, cy);
+            expect(bodyRects, `WebGL hp=${hp} flash=${fInt}: 7 calm + 1 pre-boil core = 8 body rects`).toHaveLength(8);
+
+            // Prow bevel (bodyRects[2]) remains strictly calm forged steel (NEVER gold enraged prow)
+            const prowBevel = bodyRects[2]!;
+            if (!fOn) {
+              expect(prowBevel.color).toBe(KILN_RAM_PROW_BEVEL_CALM_STEADY_HEX);
+            } else if (fInt === 1.0) {
+              expect(prowBevel.color).toBe(KILN_RAM_PROW_BEVEL_CALM_FLASH_HEX);
+            }
+            expect(prowBevel.color).not.toBe(KILN_RAM_PROW_BEVEL_ENRAGED_STEADY_HEX);
+            expect(prowBevel.color).not.toBe(KILN_RAM_PROW_BEVEL_ENRAGED_FLASH_HEX);
+
+            // Pre-boil molten core rect (bodyRects[5]) centered on y1 = cy - r*0.12, strictly inside lower amber grate (bodyRects[4])
+            const grate1Rect = bodyRects[4]!;
+            const coreRect = bodyRects[5]!;
+            const expectedW = grateW * (0.36 + 0.22 * preRatio) * (1 + 0.04 * (effFlash > 0 ? 1 : 0) * effFlash);
+            const expectedH = Math.max(1.1, grateH * (0.38 + 0.08 * preRatio));
+            const expectedAlpha = Math.min(0.98, Math.max(0.88, 0.88 + (0.06 + 0.04 * (effFlash > 0 ? 1 : 0)) * effFlash));
+
+            expect(coreRect.w).toBeCloseTo(expectedW, 5);
+            expect(coreRect.h).toBeCloseTo(expectedH, 5);
+            expect(coreRect.x + coreRect.w * 0.5).toBeCloseTo(cx, 6);
+            expect(coreRect.y + coreRect.h * 0.5).toBeCloseTo(grateY1 + grateH * 0.5, 6);
+            expect(coreRect.x).toBeGreaterThan(grate1Rect.x);
+            expect(coreRect.x + coreRect.w).toBeLessThan(grate1Rect.x + grate1Rect.w);
+            expect(coreRect.y).toBeGreaterThan(grate1Rect.y);
+            expect(coreRect.y + coreRect.h).toBeLessThan(grate1Rect.y + grate1Rect.h);
+            expect(coreRect.alpha).toBeCloseTo(expectedAlpha, 6);
+            if (!fOn) {
+              expect(coreRect.color).toBe(KILN_RAM_GRATE_ENRAGED_CORE_STEADY_HEX);
+            } else if (fInt === 1.0) {
+              expect(coreRect.color).toBe(KILN_RAM_GRATE_ENRAGED_CORE_FLASH_HEX);
+            }
+
+            if (!fOn) {
+              steadyCoreWidths.push(coreRect.w);
+            }
+
+            // Canvas2D exact parity
+            c2d.clear();
+            s.drawAsher(c2d as unknown as RecordingWebGLGraphics, ram, cx, cy, 150, 'swarm_lod');
+            expect(c2d.strokePathCount, `Canvas2D hp=${hp} flash=${fInt}: 0 strokePath`).toBe(0);
+            expect(findConsecutiveDupFillStyles102(c2d.fillStyles), `Canvas2D hp=${hp} flash=${fInt}: 0 dup fillStyle`).toEqual([]);
+            const c2dBodyRects = bodyRectsOf(c2d.rects, cy);
+            expect(c2dBodyRects).toHaveLength(8);
+            const c2dCore = c2dBodyRects[5]!;
+            expect(c2dCore.color).toBe(coreRect.color);
+            expect(c2dCore.alpha).toBeCloseTo(coreRect.alpha, 9);
+            expect(c2dCore.x).toBeCloseTo(coreRect.x, 6);
+            expect(c2dCore.y).toBeCloseTo(coreRect.y, 6);
+            expect(c2dCore.w).toBeCloseTo(coreRect.w, 6);
+            expect(c2dCore.h).toBeCloseTo(coreRect.h, 6);
+          }
+        }
+        // Strictly widens as HP drops: 62% -> 58% -> 52%
+        expect(steadyCoreWidths[1]!).toBeGreaterThan(steadyCoreWidths[0]!);
+        expect(steadyCoreWidths[2]!).toBeGreaterThan(steadyCoreWidths[1]!);
+
+        // C. Smooth 0% -> 1% Flash transition at pulse peak (ZERO step-jump cliff: < 0.5% delta in width, alpha & luminance)
+        const midPreRam = makeKilnRam102({ hp: 58, maxHp: 100, enraged: false });
+        s.prefersReducedMotion = false;
+        s.visualTimeMs = peakMs;
+
+        s.accessibility = { ...s.accessibility, flashEnabled: false, flashIntensity: 0, reducedMotion: false } as SceneProbe['accessibility'];
+        wgl.clear();
+        s.drawAsher(wgl as unknown as RecordingWebGLGraphics, midPreRam, cx, cy, 150, 'swarm_lod');
+        const core0 = bodyRectsOf(wgl.rects, cy)[5]!;
+        const lum0Cliff = lumRgb102(blendFloat102(core0.color, core0.alpha, hexToRgb102(KILN_RAM_PROW_BACK_HEX)));
+
+        s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 0.01, reducedMotion: false } as SceneProbe['accessibility'];
+        wgl.clear();
+        s.drawAsher(wgl as unknown as RecordingWebGLGraphics, midPreRam, cx, cy, 150, 'swarm_lod');
+        const core1 = bodyRectsOf(wgl.rects, cy)[5]!;
+        const lum1Cliff = lumRgb102(blendFloat102(core1.color, core1.alpha, hexToRgb102(KILN_RAM_PROW_BACK_HEX)));
+
+        expect(Math.abs(core1.w - core0.w) / core0.w, '0%->1% core width delta < 0.5%').toBeLessThan(0.005);
+        expect(Math.abs(core1.alpha - core0.alpha) / core0.alpha, '0%->1% core alpha delta < 0.5%').toBeLessThan(0.005);
+        expect(Math.abs(lum1Cliff - lum0Cliff) / lum0Cliff, '0%->1% core luminance delta < 0.5%').toBeLessThan(0.005);
+
+        // D. reducedMotion (prefersReducedMotion & accessibility.reducedMotion) & Flash-OFF strictly frozen (0 Hz); Flash-ON pulses +4% at 1.5 Hz
+        for (const [prefRm, accRm] of [
+          [true, false],
+          [false, true],
+        ] as const) {
+          s.prefersReducedMotion = prefRm;
+          s.accessibility = {
+            ...s.accessibility,
+            flashEnabled: true,
+            flashIntensity: 1.0,
+            reducedMotion: accRm,
+          } as SceneProbe['accessibility'];
+          s.visualTimeMs = 0;
+          wgl.clear();
+          s.drawAsher(wgl as unknown as RecordingWebGLGraphics, midPreRam, cx, cy, 150, 'swarm_lod');
+          const rmRefRects = wgl.rects.slice();
+          for (const tMs of [peakMs, 333.33, troughMs, 987] as const) {
+            s.visualTimeMs = tMs;
+            wgl.clear();
+            s.drawAsher(wgl as unknown as RecordingWebGLGraphics, midPreRam, cx, cy, 150, 'swarm_lod');
+            expect(wgl.rects, `reducedMotion(${prefRm}/${accRm}) 0 Hz frozen @ t=${tMs}`).toEqual(rmRefRects);
+          }
+        }
+
+        s.prefersReducedMotion = false;
+        s.accessibility = {
+          ...s.accessibility,
+          flashEnabled: false,
+          flashIntensity: 0,
+          reducedMotion: false,
+        } as SceneProbe['accessibility'];
+        s.visualTimeMs = 0;
+        wgl.clear();
+        s.drawAsher(wgl as unknown as RecordingWebGLGraphics, midPreRam, cx, cy, 150, 'swarm_lod');
+        const offRefRects = wgl.rects.slice();
+        for (const tMs of [peakMs, troughMs, 987] as const) {
+          s.visualTimeMs = tMs;
+          wgl.clear();
+          s.drawAsher(wgl as unknown as RecordingWebGLGraphics, midPreRam, cx, cy, 150, 'swarm_lod');
+          expect(wgl.rects, `Flash-OFF 0 Hz frozen @ t=${tMs}`).toEqual(offRefRects);
+        }
+
+        s.accessibility = {
+          ...s.accessibility,
+          flashEnabled: true,
+          flashIntensity: 1.0,
+          reducedMotion: false,
+        } as SceneProbe['accessibility'];
+        s.visualTimeMs = peakMs;
+        wgl.clear();
+        s.drawAsher(wgl as unknown as RecordingWebGLGraphics, midPreRam, cx, cy, 150, 'swarm_lod');
+        const peakCore = bodyRectsOf(wgl.rects, cy)[5]!;
+        s.visualTimeMs = troughMs;
+        wgl.clear();
+        s.drawAsher(wgl as unknown as RecordingWebGLGraphics, midPreRam, cx, cy, 150, 'swarm_lod');
+        const troughCore = bodyRectsOf(wgl.rects, cy)[5]!;
+        expect(peakCore.w / troughCore.w).toBeCloseTo(1.04, 5);
+        expect(peakCore.alpha).toBeCloseTo(0.98, 6);
+        expect(troughCore.alpha).toBeCloseTo(0.94, 6);
+
+        // E. Strict WebGL & Canvas2D 4-border + Top-HUD (74/110/131) bodyClip containment, 0 strokePath, 0 dup fillStyle,
+        //    AND 0 orphan fillStyle when preCore is clipped outside bodyClip
+        s.visualTimeMs = peakMs;
+        s.prefersReducedMotion = false;
+        s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1.0, reducedMotion: false } as SceneProbe['accessibility'];
+
+        for (const [label, ex, ey, clipMinY, bossBar, lawVis] of [
+          ['left border straddle', ROAD_LEFT + 2, cy, TOP_ENGAGE_Y, false, false],
+          ['right border straddle', ROAD_RIGHT - 2, cy, TOP_ENGAGE_Y, false, false],
+          ['top engage straddle (74)', cx, TOP_ENGAGE_Y + 2, TOP_ENGAGE_Y, false, false],
+          ['bossBar top straddle (110)', cx, 110 + 2, 110, true, false],
+          ['lawBadge top straddle (131)', cx, 131 + 2, 131, true, true],
+          ['defense line straddle (820)', cx, DEFENSE_LINE_Y - 2, TOP_ENGAGE_Y, false, false],
+        ] as const) {
+          s.bossBarBoundsApplied = bossBar;
+          s.bossLawBadgeVisible = lawVis;
+          const borderRam = makeKilnRam102({ x: ex, y: ey, hp: 58, maxHp: 100, enraged: false });
+
+          wgl.clear();
+          s.drawAsher(wgl as unknown as RecordingWebGLGraphics, borderRam, ex, ey, 150, 'swarm_lod');
+          expect(wgl.strokePathCount, `WebGL ${label}: 0 strokePath`).toBe(0);
+          expect(findConsecutiveDupFillStyles102(wgl.fillStyles), `WebGL ${label}: 0 dup fillStyle`).toEqual([]);
+          for (const t of wgl.triangles) {
+            for (const vx of [t.x0, t.x1, t.x2]) {
+              expect(vx).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-6);
+              expect(vx).toBeLessThanOrEqual(ROAD_RIGHT + 1e-6);
+            }
+            for (const vy of [t.y0, t.y1, t.y2]) {
+              expect(vy).toBeGreaterThanOrEqual(clipMinY - 1e-6);
+              expect(vy).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-6);
+            }
+          }
+          for (const rc of wgl.rects) {
+            expect(rc.x).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-6);
+            expect(rc.x + rc.w).toBeLessThanOrEqual(ROAD_RIGHT + 1e-6);
+            expect(rc.y).toBeGreaterThanOrEqual(clipMinY - 1e-6);
+            expect(rc.y + rc.h).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-6);
+          }
+
+          c2d.clear();
+          s.drawAsher(c2d as unknown as RecordingWebGLGraphics, borderRam, ex, ey, 150, 'swarm_lod');
+          expect(c2d.strokePathCount, `Canvas2D ${label}: 0 strokePath`).toBe(0);
+          expect(findConsecutiveDupFillStyles102(c2d.fillStyles), `Canvas2D ${label}: 0 dup fillStyle`).toEqual([]);
+          for (const poly of c2d.polys) {
+            for (const [vx, vy] of poly.pts) {
+              expect(vx).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-6);
+              expect(vx).toBeLessThanOrEqual(ROAD_RIGHT + 1e-6);
+              expect(vy).toBeGreaterThanOrEqual(clipMinY - 1e-6);
+              expect(vy).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-6);
+            }
+          }
+          for (const rc of c2d.rects) {
+            expect(rc.x).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-6);
+            expect(rc.x + rc.w).toBeLessThanOrEqual(ROAD_RIGHT + 1e-6);
+            expect(rc.y).toBeGreaterThanOrEqual(clipMinY - 1e-6);
+            expect(rc.y + rc.h).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-6);
+          }
+        }
+
+        // Clipped preCore cases: preCore lies strictly outside bodyClip while rest of ram is drawn (or fully offscreen) -> 0 orphan fillStyle for preCoreColor!
+        for (const [label, ox, oy, bossBar, lawVis] of [
+          ['preCore clipped above TOP_ENGAGE_Y(74)', cx, TOP_ENGAGE_Y, false, false],
+          ['preCore clipped above bossBar(110)', cx, 110, true, false],
+          ['preCore clipped above lawBadge(131)', cx, 131, true, true],
+          ['preCore clipped below DEFENSE_LINE_Y(820)', cx, DEFENSE_LINE_Y + 4, false, false],
+          ['preCore clipped left of ROAD_LEFT', ROAD_LEFT - 6, cy, false, false],
+          ['preCore clipped right of ROAD_RIGHT', ROAD_RIGHT + 6, cy, false, false],
+          ['fully offscreen left', -100, cy, false, false],
+          ['fully offscreen top', cx, -100, false, false],
+        ] as const) {
+          s.bossBarBoundsApplied = bossBar;
+          s.bossLawBadgeVisible = lawVis;
+          const clippedRam = makeKilnRam102({ x: ox, y: oy, hp: 58, maxHp: 100, enraged: false });
+
+          wgl.clear();
+          s.drawAsher(wgl as unknown as RecordingWebGLGraphics, clippedRam, ox, oy, 150, 'swarm_lod');
+          expect(
+            wgl.rects.filter((rc) => rc.color === KILN_RAM_GRATE_ENRAGED_CORE_FLASH_HEX),
+            `WebGL ${label}: 0 preCore rects`,
+          ).toHaveLength(0);
+          expect(
+            wgl.fillStyles.filter((fs) => fs.color === KILN_RAM_GRATE_ENRAGED_CORE_FLASH_HEX),
+            `WebGL ${label}: 0 orphan preCore fillStyle`,
+          ).toHaveLength(0);
+          expect(findConsecutiveDupFillStyles102(wgl.fillStyles), `WebGL ${label}: 0 dup fillStyle`).toEqual([]);
+
+          c2d.clear();
+          s.drawAsher(c2d as unknown as RecordingWebGLGraphics, clippedRam, ox, oy, 150, 'swarm_lod');
+          expect(
+            c2d.rects.filter((rc) => rc.color === KILN_RAM_GRATE_ENRAGED_CORE_FLASH_HEX),
+            `Canvas2D ${label}: 0 preCore rects`,
+          ).toHaveLength(0);
+          expect(
+            c2d.fillStyles.filter((fs) => fs.color === KILN_RAM_GRATE_ENRAGED_CORE_FLASH_HEX),
+            `Canvas2D ${label}: 0 orphan preCore fillStyle`,
+          ).toHaveLength(0);
+          expect(findConsecutiveDupFillStyles102(c2d.fillStyles), `Canvas2D ${label}: 0 dup fillStyle`).toEqual([]);
+        }
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+
+        // F. 101-step flashIntensity [0..1] x 10 combat surfaces: 0 luminance inversions (raw, hull/spine-backed float & 8-bit,
+        //    grate-composite float & 8-bit, unbacked float & 8-bit) & Flash-OFF (plus all 101 steps) WCAG >= 3.05:1
+        s.prefersReducedMotion = false;
+        for (const [phaseLabel, tMs] of [
+          ['trough(pulse=0)', troughMs],
+          ['mid(pulse=0.5)', 0],
+          ['peak(pulse=1)', peakMs],
+        ] as const) {
+          s.visualTimeMs = tMs;
+          let prevRaw = -1;
+          let lum0 = -1;
+          let lum100 = -1;
+          const prevSpineF = TEN_COMBAT_SURFACES_102.map(() => -1);
+          const prevSpine8 = TEN_COMBAT_SURFACES_102.map(() => -1);
+          const prevGrateF = TEN_COMBAT_SURFACES_102.map(() => -1);
+          const prevGrate8 = TEN_COMBAT_SURFACES_102.map(() => -1);
+          const prevUnbF = TEN_COMBAT_SURFACES_102.map(() => -1);
+          const prevUnb8 = TEN_COMBAT_SURFACES_102.map(() => -1);
+
+          for (let pct = 0; pct <= 100; pct += 1) {
+            s.accessibility = {
+              ...s.accessibility,
+              flashEnabled: pct > 0,
+              flashIntensity: pct / 100,
+              reducedMotion: false,
+            } as SceneProbe['accessibility'];
+
+            wgl.clear();
+            s.drawAsher(wgl as unknown as RecordingWebGLGraphics, midPreRam, cx, cy, 150, 'swarm_lod');
+            expect(wgl.strokePathCount).toBe(0);
+            expect(findConsecutiveDupFillStyles102(wgl.fillStyles), `${phaseLabel} 0 dup fillStyle @ ${pct}%`).toEqual([]);
+
+            const bodyRects = bodyRectsOf(wgl.rects, cy);
+            expect(bodyRects).toHaveLength(8);
+            const grateRect = bodyRects[4]!;
+            const coreRect = bodyRects[5]!;
+            if (pct === 0) {
+              expect(coreRect.color).toBe(KILN_RAM_GRATE_ENRAGED_CORE_STEADY_HEX);
+              expect(coreRect.alpha).toBeCloseTo(0.88, 9);
+            }
+            if (pct === 100) {
+              expect(coreRect.color).toBe(KILN_RAM_GRATE_ENRAGED_CORE_FLASH_HEX);
+            }
+
+            const rawL = lumRgb102(hexToRgb102(coreRect.color));
+            if (pct === 0) lum0 = rawL;
+            if (pct === 100) lum100 = rawL;
+            if (pct > 0) {
+              expect(rawL, `${phaseLabel} raw inversion at ${pct - 1}%->${pct}%`).toBeGreaterThanOrEqual(prevRaw - 1e-12);
+            }
+            prevRaw = rawL;
+
+            const hullRgb = hexToRgb102(KILN_RAM_HULL_CALM_HEX);
+            const coreOverHull = blendFloat102(coreRect.color, coreRect.alpha, hullRgb);
+            expect(crRgb102(coreOverHull, hullRgb), `${phaseLabel} WCAG CR over calm hull @ ${pct}%`).toBeGreaterThanOrEqual(
+              3.05,
+            );
+
+            for (let si = 0; si < TEN_COMBAT_SURFACES_102.length; si += 1) {
+              const [sName, bgRgb] = TEN_COMBAT_SURFACES_102[si]!;
+              const spineF = blendFloat102(KILN_RAM_PROW_BACK_HEX, 0.92, bgRgb);
+              const spine8 = blend8Bit102(KILN_RAM_PROW_BACK_HEX, 0.92, bgRgb);
+              const coreSpF = blendFloat102(coreRect.color, coreRect.alpha, spineF);
+              const coreSp8 = blend8Bit102(coreRect.color, coreRect.alpha, spine8);
+
+              const grF = blendFloat102(grateRect.color, grateRect.alpha, spineF);
+              const gr8 = blend8Bit102(grateRect.color, grateRect.alpha, spine8);
+              const coreGrF = blendFloat102(coreRect.color, coreRect.alpha, grF);
+              const coreGr8 = blend8Bit102(coreRect.color, coreRect.alpha, gr8);
+
+              const coreUF = blendFloat102(coreRect.color, coreRect.alpha, bgRgb);
+              const coreU8 = blend8Bit102(coreRect.color, coreRect.alpha, bgRgb);
+
+              const lSF = lumRgb102(coreSpF);
+              const lS8 = lumRgb102(coreSp8);
+              const lGF = lumRgb102(coreGrF);
+              const lG8 = lumRgb102(coreGr8);
+              const lUF = lumRgb102(coreUF);
+              const lU8 = lumRgb102(coreU8);
+
+              if (pct > 0) {
+                expect(lSF, `${phaseLabel} spine-backed float inversion on ${sName} at ${pct - 1}%->${pct}%`).toBeGreaterThanOrEqual(
+                  prevSpineF[si]! - 1e-12,
+                );
+                expect(lS8, `${phaseLabel} spine-backed 8-bit inversion on ${sName} at ${pct - 1}%->${pct}%`).toBeGreaterThanOrEqual(
+                  prevSpine8[si]! - 1e-12,
+                );
+                expect(lGF, `${phaseLabel} grate-composite float inversion on ${sName} at ${pct - 1}%->${pct}%`).toBeGreaterThanOrEqual(
+                  prevGrateF[si]! - 1e-12,
+                );
+                expect(lG8, `${phaseLabel} grate-composite 8-bit inversion on ${sName} at ${pct - 1}%->${pct}%`).toBeGreaterThanOrEqual(
+                  prevGrate8[si]! - 1e-12,
+                );
+                expect(lUF, `${phaseLabel} unbacked float inversion on ${sName} at ${pct - 1}%->${pct}%`).toBeGreaterThanOrEqual(
+                  prevUnbF[si]! - 1e-12,
+                );
+                if (si < 8) {
+                  expect(lU8, `${phaseLabel} unbacked 8-bit inversion on ${sName} at ${pct - 1}%->${pct}%`).toBeGreaterThanOrEqual(
+                    prevUnb8[si]! - 1e-12,
+                  );
+                }
+              }
+              prevSpineF[si] = lSF;
+              prevSpine8[si] = lS8;
+              prevGrateF[si] = lGF;
+              prevGrate8[si] = lG8;
+              prevUnbF[si] = lUF;
+              prevUnb8[si] = lU8;
+
+              expect(crRgb102(coreSpF, spineF), `${phaseLabel} spine-backed float WCAG CR on ${sName} @ ${pct}%`).toBeGreaterThanOrEqual(
+                3.05,
+              );
+              expect(crRgb102(coreSp8, spine8), `${phaseLabel} spine-backed 8-bit WCAG CR on ${sName} @ ${pct}%`).toBeGreaterThanOrEqual(
+                3.05,
+              );
+              if (si < 8) {
+                expect(crRgb102(coreUF, bgRgb), `${phaseLabel} unbacked WCAG CR on ${sName} @ ${pct}%`).toBeGreaterThanOrEqual(
+                  3.05,
+                );
+              }
+            }
+          }
+          expect(lum100, `${phaseLabel}: lum100 > lum0`).toBeGreaterThan(lum0);
+        }
+      } finally {
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        s.activeLaw2TempoSurge = false;
+        s.prefersReducedMotion = false;
+        s.events.emit('shutdown');
       }
     });
   });
