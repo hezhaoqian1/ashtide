@@ -1062,6 +1062,429 @@ function isAuthoritativePrimaryRaw(raw: string | null, primaryFuture: FutureSave
   return false;
 }
 
+const NEG_ZERO_SENTINEL = Symbol('-0');
+const META_BONUS_ID_SET: ReadonlySet<string> = new Set(META_BONUS_IDS);
+const RECOGNIZED_STAT_KEYS: ReadonlySet<string> = new Set([
+  'runsCompleted',
+  'victories',
+  'bestTide',
+  'totalKills',
+]);
+const RECOGNIZED_ONBOARDING_KEYS: ReadonlySet<string> = new Set([
+  'completed',
+  'aimed',
+  'shiftedThrottle',
+  'pickedCard',
+]);
+const RECOGNIZED_ARRAY_KEYS: ReadonlySet<string> = new Set([
+  'unlockedTurretIds',
+  'unlockedTurrets',
+  'unlockedCardIds',
+  'unlockedCards',
+]);
+const RECOGNIZED_BONUS_CONTAINER_KEYS: ReadonlySet<string> = new Set([
+  'bonusLevels',
+  'bonuses',
+]);
+const RECOGNIZED_SELECTED_TURRET_KEYS: ReadonlySet<string> = new Set([
+  'selectedTurretId',
+  'selectedTurret',
+]);
+
+function isJsonPrimitive(value: unknown): value is string | number | boolean | null {
+  return (
+    value === null ||
+    typeof value === 'string' ||
+    typeof value === 'number' ||
+    typeof value === 'boolean'
+  );
+}
+
+function isNonNegativeFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+function isFutureValueSubsumed(backupValue: unknown, archiveValue: unknown): boolean {
+  if (isJsonPrimitive(backupValue)) {
+    return Object.is(backupValue, archiveValue);
+  }
+  if (Array.isArray(backupValue)) {
+    if (!Array.isArray(archiveValue)) {
+      return false;
+    }
+    let allPrimitives = true;
+    for (let i = 0; i < backupValue.length; i += 1) {
+      if (!isJsonPrimitive(backupValue[i])) {
+        allPrimitives = false;
+        break;
+      }
+    }
+    if (allPrimitives) {
+      for (let i = 0; i < archiveValue.length; i += 1) {
+        if (!isJsonPrimitive(archiveValue[i])) {
+          allPrimitives = false;
+          break;
+        }
+      }
+    }
+    if (!allPrimitives) {
+      return canonicalStringify(backupValue) === canonicalStringify(archiveValue);
+    }
+    if (backupValue.length > archiveValue.length) {
+      return false;
+    }
+    const archiveCounts = new Map<unknown, number>();
+    for (let i = 0; i < archiveValue.length; i += 1) {
+      const el = archiveValue[i];
+      const key = Object.is(el, -0) ? NEG_ZERO_SENTINEL : el;
+      archiveCounts.set(key, (archiveCounts.get(key) ?? 0) + 1);
+    }
+    for (let i = 0; i < backupValue.length; i += 1) {
+      const el = backupValue[i];
+      const key = Object.is(el, -0) ? NEG_ZERO_SENTINEL : el;
+      const remaining = archiveCounts.get(key) ?? 0;
+      if (remaining <= 0) {
+        return false;
+      }
+      archiveCounts.set(key, remaining - 1);
+    }
+    return true;
+  }
+  if (isPlainObject(backupValue)) {
+    return (
+      isPlainObject(archiveValue) &&
+      canonicalStringify(backupValue) === canonicalStringify(archiveValue)
+    );
+  }
+  return false;
+}
+
+/**
+ * Conservative, fail-closed subsumption check for two distinct equal-precedence checksummed
+ * future-schema envelopes (`rawBackup` in `.bak` vs `rawFutureArchive` in `future.bak`).
+ *
+ * Returns `true` ONLY when `rawFutureArchive` provably supersedes `rawBackup` across all
+ * known monotonic progression axes AND strictly subsumes every unknown/future field (including
+ * nested unknown keys and raw unlock arrays). Returns `false` on any parse failure, divergence,
+ * non-plain payload, or ambiguity so conflicting future saves are never silently overwritten.
+ */
+function isEqualPrecedenceFutureBackupSubsumedByArchive(
+  rawBackup: string,
+  rawFutureArchive: string,
+): boolean {
+  const parsedBackup = safeParseJson(rawBackup);
+  const parsedArchive = safeParseJson(rawFutureArchive);
+  if (!parsedBackup.ok || !parsedArchive.ok) {
+    return false;
+  }
+  const backupEnv = verifyMetaEnvelope(parsedBackup.value);
+  const archiveEnv = verifyMetaEnvelope(parsedArchive.value);
+  if (
+    !backupEnv.valid ||
+    !archiveEnv.valid ||
+    backupEnv.payload === undefined ||
+    archiveEnv.payload === undefined ||
+    !isPlainObject(parsedBackup.value) ||
+    !isPlainObject(parsedArchive.value) ||
+    !isPlainObject(backupEnv.payload) ||
+    !isPlainObject(archiveEnv.payload)
+  ) {
+    return false;
+  }
+  const backupPayload = backupEnv.payload;
+  const archivePayload = archiveEnv.payload;
+  const backupEffectiveVersion = Math.max(backupEnv.version, readPayloadVersion(backupPayload, 0));
+  const archiveEffectiveVersion = Math.max(
+    archiveEnv.version,
+    readPayloadVersion(archivePayload, 0),
+  );
+  if (
+    backupEffectiveVersion <= META_SAVE_SCHEMA_VERSION ||
+    backupEffectiveVersion !== archiveEffectiveVersion ||
+    backupEnv.version > archiveEnv.version
+  ) {
+    return false;
+  }
+
+  // Exact duplicate save serialized with different whitespace or JSON key ordering.
+  if (canonicalStringify(parsedBackup.value) === canonicalStringify(parsedArchive.value)) {
+    return true;
+  }
+
+  // Verify any extra top-level future envelope metadata is strictly preserved in the archive.
+  const backupEnvelopeKeys = Object.keys(parsedBackup.value);
+  for (let i = 0; i < backupEnvelopeKeys.length; i += 1) {
+    const envKey = backupEnvelopeKeys[i]!;
+    if (envKey === 'v' || envKey === 'checksum' || envKey === 'payload') {
+      continue;
+    }
+    if (
+      !hasOwn(parsedArchive.value, envKey) ||
+      !isFutureValueSubsumed(parsedBackup.value[envKey], parsedArchive.value[envKey])
+    ) {
+      return false;
+    }
+  }
+
+  const migratedBackup = inspectAndMigrateMetaSave(backupPayload, backupEffectiveVersion).data;
+  const migratedArchive = inspectAndMigrateMetaSave(archivePayload, archiveEffectiveVersion).data;
+  if (
+    !isStrictlyStaleMetaSnapshot(migratedBackup, migratedArchive, {
+      includeOnboarding: true,
+      metaGatedCardsOnly: false,
+    })
+  ) {
+    return false;
+  }
+
+  const rawArchiveTotalAsh =
+    hasOwn(archivePayload, 'totalAshEarned') &&
+    isNonNegativeFiniteNumber(archivePayload.totalAshEarned)
+      ? archivePayload.totalAshEarned
+      : -1;
+  const rawArchiveLifetimeAsh =
+    hasOwn(archivePayload, 'lifetimeAsh') &&
+    isNonNegativeFiniteNumber(archivePayload.lifetimeAsh)
+      ? archivePayload.lifetimeAsh
+      : -1;
+  const rawArchiveAsh =
+    hasOwn(archivePayload, 'ash') && isNonNegativeFiniteNumber(archivePayload.ash)
+      ? archivePayload.ash
+      : -1;
+  const rawArchivePrimaryTotalAsh =
+    rawArchiveTotalAsh >= 0 ? rawArchiveTotalAsh : rawArchiveLifetimeAsh;
+  const rawArchiveMaxTotalAsh = Math.max(rawArchivePrimaryTotalAsh, rawArchiveAsh);
+
+  const backupKeys = Object.keys(backupPayload);
+  for (let i = 0; i < backupKeys.length; i += 1) {
+    const key = backupKeys[i]!;
+    const backupVal = backupPayload[key];
+    if (!RECOGNIZED_SAVE_KEYS.has(key)) {
+      if (!hasOwn(archivePayload, key) || !isFutureValueSubsumed(backupVal, archivePayload[key])) {
+        return false;
+      }
+      continue;
+    }
+    if (key === 'schemaVersion' || key === 'version') {
+      if (!hasOwn(archivePayload, key)) {
+        return false;
+      }
+      const archiveVal = archivePayload[key];
+      if (
+        typeof backupVal === 'number' &&
+        Number.isInteger(backupVal) &&
+        backupVal >= 0 &&
+        typeof archiveVal === 'number' &&
+        Number.isInteger(archiveVal) &&
+        archiveVal >= 0
+      ) {
+        if (backupVal > archiveVal) {
+          return false;
+        }
+      } else if (!isFutureValueSubsumed(backupVal, archiveVal)) {
+        return false;
+      }
+      continue;
+    }
+    if (key === 'totalAshEarned' || key === 'lifetimeAsh') {
+      if (!hasOwn(archivePayload, key)) {
+        return false;
+      }
+      const archiveVal = archivePayload[key];
+      if (isNonNegativeFiniteNumber(backupVal) && isNonNegativeFiniteNumber(archiveVal)) {
+        if (backupVal > archiveVal) {
+          return false;
+        }
+      } else if (!isFutureValueSubsumed(backupVal, archiveVal)) {
+        return false;
+      }
+      continue;
+    }
+    if (key === 'ash') {
+      if (!hasOwn(archivePayload, 'ash')) {
+        return false;
+      }
+      const archiveVal = archivePayload.ash;
+      if (isNonNegativeFiniteNumber(backupVal) && isNonNegativeFiniteNumber(archiveVal)) {
+        if (backupVal > rawArchiveMaxTotalAsh) {
+          return false;
+        }
+      } else if (!isFutureValueSubsumed(backupVal, archiveVal)) {
+        return false;
+      }
+      continue;
+    }
+    if (key === 'currency' || key === 'ashBalance') {
+      if (!hasOwn(archivePayload, key) || !isFutureValueSubsumed(backupVal, archivePayload[key])) {
+        return false;
+      }
+      continue;
+    }
+    if (key === 'tutorialCompleted') {
+      if (!hasOwn(archivePayload, 'tutorialCompleted')) {
+        return false;
+      }
+      const archiveVal = archivePayload.tutorialCompleted;
+      if (typeof backupVal === 'boolean' && typeof archiveVal === 'boolean') {
+        if (backupVal && !archiveVal) {
+          return false;
+        }
+      } else if (!isFutureValueSubsumed(backupVal, archiveVal)) {
+        return false;
+      }
+      continue;
+    }
+    if (RECOGNIZED_ARRAY_KEYS.has(key)) {
+      if (!hasOwn(archivePayload, key) || !isFutureValueSubsumed(backupVal, archivePayload[key])) {
+        return false;
+      }
+      continue;
+    }
+    if (RECOGNIZED_SELECTED_TURRET_KEYS.has(key)) {
+      if (typeof backupVal === 'string') {
+        const isStarter = STARTER_TURRET_ID_SET.has(backupVal as TurretId);
+        const matchedSelected =
+          hasOwn(archivePayload, key) && archivePayload[key] === backupVal;
+        const inArchiveTurrets =
+          (hasOwn(archivePayload, 'unlockedTurretIds') &&
+            Array.isArray(archivePayload.unlockedTurretIds) &&
+            archivePayload.unlockedTurretIds.includes(backupVal)) ||
+          (hasOwn(archivePayload, 'unlockedTurrets') &&
+            Array.isArray(archivePayload.unlockedTurrets) &&
+            archivePayload.unlockedTurrets.includes(backupVal));
+        if (!isStarter && !matchedSelected && !inArchiveTurrets) {
+          return false;
+        }
+      } else if (
+        !hasOwn(archivePayload, key) ||
+        !isFutureValueSubsumed(backupVal, archivePayload[key])
+      ) {
+        return false;
+      }
+      continue;
+    }
+    if (RECOGNIZED_BONUS_CONTAINER_KEYS.has(key)) {
+      if (!hasOwn(archivePayload, key)) {
+        return false;
+      }
+      const archiveVal = archivePayload[key];
+      if (!isPlainObject(backupVal) || !isPlainObject(archiveVal)) {
+        if (!isFutureValueSubsumed(backupVal, archiveVal)) {
+          return false;
+        }
+        continue;
+      }
+      const nestedKeys = Object.keys(backupVal);
+      for (let j = 0; j < nestedKeys.length; j += 1) {
+        const nk = nestedKeys[j]!;
+        if (!hasOwn(archiveVal, nk)) {
+          return false;
+        }
+        const bNested = backupVal[nk];
+        const aNested = archiveVal[nk];
+        if (META_BONUS_ID_SET.has(nk)) {
+          if (isNonNegativeFiniteNumber(bNested) && isNonNegativeFiniteNumber(aNested)) {
+            if (bNested > aNested) {
+              return false;
+            }
+          } else if (!isFutureValueSubsumed(bNested, aNested)) {
+            return false;
+          }
+        } else if (!isFutureValueSubsumed(bNested, aNested)) {
+          return false;
+        }
+      }
+      continue;
+    }
+    if (key === 'stats') {
+      if (!hasOwn(archivePayload, 'stats')) {
+        return false;
+      }
+      const archiveVal = archivePayload.stats;
+      if (!isPlainObject(backupVal) || !isPlainObject(archiveVal)) {
+        if (!isFutureValueSubsumed(backupVal, archiveVal)) {
+          return false;
+        }
+        continue;
+      }
+      const nestedKeys = Object.keys(backupVal);
+      for (let j = 0; j < nestedKeys.length; j += 1) {
+        const nk = nestedKeys[j]!;
+        if (!hasOwn(archiveVal, nk)) {
+          return false;
+        }
+        const bNested = backupVal[nk];
+        const aNested = archiveVal[nk];
+        if (RECOGNIZED_STAT_KEYS.has(nk)) {
+          if (isNonNegativeFiniteNumber(bNested) && isNonNegativeFiniteNumber(aNested)) {
+            if (bNested > aNested) {
+              return false;
+            }
+          } else if (!isFutureValueSubsumed(bNested, aNested)) {
+            return false;
+          }
+        } else if (!isFutureValueSubsumed(bNested, aNested)) {
+          return false;
+        }
+      }
+      continue;
+    }
+    if (key === 'onboarding') {
+      if (!hasOwn(archivePayload, 'onboarding')) {
+        return false;
+      }
+      const archiveVal = archivePayload.onboarding;
+      if (!isPlainObject(backupVal) || !isPlainObject(archiveVal)) {
+        if (!isFutureValueSubsumed(backupVal, archiveVal)) {
+          return false;
+        }
+        continue;
+      }
+      const nestedKeys = Object.keys(backupVal);
+      for (let j = 0; j < nestedKeys.length; j += 1) {
+        const nk = nestedKeys[j]!;
+        if (!hasOwn(archiveVal, nk)) {
+          return false;
+        }
+        const bNested = backupVal[nk];
+        const aNested = archiveVal[nk];
+        if (RECOGNIZED_ONBOARDING_KEYS.has(nk)) {
+          if (typeof bNested === 'boolean' && typeof aNested === 'boolean') {
+            if (bNested && !aNested) {
+              return false;
+            }
+          } else if (!isFutureValueSubsumed(bNested, aNested)) {
+            return false;
+          }
+        } else if (!isFutureValueSubsumed(bNested, aNested)) {
+          return false;
+        }
+      }
+      continue;
+    }
+    if (RECOGNIZED_STAT_KEYS.has(key)) {
+      const archiveStat = hasOwn(archivePayload, key)
+        ? archivePayload[key]
+        : hasOwn(archivePayload, 'stats') &&
+            isPlainObject(archivePayload.stats) &&
+            hasOwn(archivePayload.stats, key)
+          ? archivePayload.stats[key]
+          : undefined;
+      if (isNonNegativeFiniteNumber(backupVal) && isNonNegativeFiniteNumber(archiveStat)) {
+        if (backupVal > archiveStat) {
+          return false;
+        }
+      } else if (!isFutureValueSubsumed(backupVal, archiveStat)) {
+        return false;
+      }
+      continue;
+    }
+    return false;
+  }
+
+  return true;
+}
+
 function selectFutureArchivePayload(
   rawPrimary: string | null,
   rawBackup: string | null,
@@ -1969,11 +2392,47 @@ export function saveMetaSaveWithRaw(
   const rawBackup = backupRead.value;
   const rawFutureArchive = futureRead.value;
 
-  const futurePayloadToArchive = selectFutureArchivePayload(
+  const primaryFuture = inspectFutureSaveRaw(rawPrimary);
+  const backupFuture = inspectFutureSaveRaw(rawBackup);
+  const archivedFuture = inspectFutureSaveRaw(rawFutureArchive);
+
+  let futurePayloadToArchive = selectFutureArchivePayload(
     rawPrimary,
     rawBackup,
     rawFutureArchive,
   );
+  if (
+    futurePayloadToArchive === rawPrimary &&
+    primaryFuture.isFuture &&
+    primaryFuture.enveloped &&
+    rawPrimary !== null &&
+    rawFutureArchive !== null &&
+    rawPrimary !== rawFutureArchive &&
+    archivedFuture.isFuture &&
+    archivedFuture.enveloped &&
+    compareFuturePrecedence(primaryFuture, archivedFuture) === 0
+  ) {
+    if (isEqualPrecedenceFutureBackupSubsumedByArchive(rawFutureArchive, rawPrimary)) {
+      // rawPrimary strictly subsumes rawFutureArchive (e.g. DEFECT-1 primaryUpdatesArchiveStorage):
+      // safe to advance META_SAVE_FUTURE_BACKUP_KEY to rawPrimary.
+    } else if (isEqualPrecedenceFutureBackupSubsumedByArchive(rawPrimary, rawFutureArchive)) {
+      // rawFutureArchive already subsumes rawPrimary: keep rawFutureArchive intact instead of downgrading it.
+      futurePayloadToArchive = rawFutureArchive;
+    } else {
+      // Mutually divergent equal-precedence enveloped future saves in primary vs future.bak:
+      // abort before any write so neither future save is clobbered.
+      return {
+        result: {
+          ok: false,
+          error: 'future_archive_conflict',
+          primarySaved: false,
+          backupSaved: false,
+        },
+        encoded,
+        backupRaw: rawBackup,
+      };
+    }
+  }
   if (futurePayloadToArchive !== null && futurePayloadToArchive !== rawFutureArchive) {
     const archiveWrite = trySetItem(
       storage,
@@ -2008,6 +2467,34 @@ export function saveMetaSaveWithRaw(
       backupRaw: rawBackup,
     };
   }
+
+  const effectiveFutureArchive = futurePayloadToArchive ?? rawFutureArchive;
+  if (
+    backupFuture.isFuture &&
+    backupFuture.enveloped &&
+    rawBackup !== null &&
+    effectiveFutureArchive !== null &&
+    rawBackup !== effectiveFutureArchive
+  ) {
+    const archivedFutureAfter = inspectFutureSaveRaw(effectiveFutureArchive);
+    if (
+      archivedFutureAfter.isFuture &&
+      compareFuturePrecedence(backupFuture, archivedFutureAfter) === 0 &&
+      !isEqualPrecedenceFutureBackupSubsumedByArchive(rawBackup, effectiveFutureArchive)
+    ) {
+      return {
+        result: {
+          ok: false,
+          error: 'future_archive_conflict',
+          primarySaved: true,
+          backupSaved: false,
+        },
+        encoded,
+        backupRaw: rawBackup,
+      };
+    }
+  }
+
   const backupWrite = trySetItem(storage, META_SAVE_BACKUP_KEY, encoded, 'backup_write_failed');
   if (!backupWrite.ok) {
     return {
@@ -2234,6 +2721,20 @@ export function loadMetaSaveWithRaw(
                   backupSaved: false,
                 };
               }
+            } else if (
+              rawFutureArchive !== null &&
+              rawFutureArchive !== rawBackup &&
+              archivedFuture.isFuture &&
+              compareFuturePrecedence(backupFuture, archivedFuture) === 0 &&
+              !isEqualPrecedenceFutureBackupSubsumedByArchive(rawBackup, rawFutureArchive)
+            ) {
+              canHealBackup = false;
+              healPersistResult = {
+                ok: false,
+                error: 'future_archive_conflict',
+                primarySaved: true,
+                backupSaved: false,
+              };
             }
           }
           if (canHealBackup) {
