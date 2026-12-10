@@ -27,12 +27,12 @@ const DEFAULT_MAX_BUDGET_SPREAD = 2;
 const BUDGET_EPSILON = 1e-12;
 const CATEGORY_IMBALANCE_RATIO_THRESHOLD = 1.5;
 
-const BURN_SOURCE_EFFECT_KINDS: ReadonlySet<string> = new Set([
+export const BURN_SOURCE_EFFECT_KINDS: ReadonlySet<string> = new Set([
   'ember_detonator_charges',
   'slag_mine_stake_deploy',
 ]);
 
-const STATUS_SOURCE_EFFECT_KINDS: ReadonlySet<string> = new Set([
+export const STATUS_SOURCE_EFFECT_KINDS: ReadonlySet<string> = new Set([
   'impact_snare_anchor',
   'quench_discharge_cone',
   'slag_bleed_heat_band',

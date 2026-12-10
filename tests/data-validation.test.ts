@@ -9286,8 +9286,8 @@ describe('Ashtide game data validation', () => {
       '[R31A-2] #33 must still warn when even 50% crit retention drops single-target EV below 0.90x',
     ).toBe(true);
 
-    // 3. [R31A-3 / R35 / Commit 5U] Live 50-card warning count stays <= 13 (0 core warnings; 3 pre-R35 + 5 R35 + 5 Commit 5U expansion monitors) + #53+#03 uncapped runaway guard intact
-    expect(fullLive50.warnings.length).toBeLessThanOrEqual(13);
+    // 3. [R31A-3 / R35 / Commit 5U / Commit 5V] Live 50-card warning count stays <= 14 (0 core warnings; 3 pre-R35 + 5 R35 + 5 Commit 5U + 1 Commit 5V expansion conflict-copy monitor) + #53+#03 uncapped runaway guard intact
+    expect(fullLive50.warnings.length).toBeLessThanOrEqual(14);
     const runaway53 = validateGameData({
       ...cloneBundle(),
       tunings: FIELD_TUNINGS,
@@ -9462,7 +9462,8 @@ describe('Ashtide game data validation', () => {
         !w.includes('Tier-1 continuous-fire sustain exceeds 38s') &&
         !w.includes('cross-card choke+gearshift:') &&
         !w.includes('cross-card cryo+gearshift:') &&
-        !w.includes('cross-card furnace overheat-cycle:'),
+        !w.includes('cross-card furnace overheat-cycle:') &&
+        !w.includes('expansion conflict-copy omissions:'),
     );
     expect(nonQ10BOrR35Warnings.length).toBeLessThanOrEqual(3);
 
@@ -9758,7 +9759,7 @@ describe('Ashtide game data validation', () => {
       eliteSchedule: EXPANSION_ELITE_SCHEDULE,
     });
     expect(fullLive50.errors).toEqual([]);
-    expect(fullLive50.warnings.length).toBeLessThanOrEqual(13);
+    expect(fullLive50.warnings.length).toBeLessThanOrEqual(14);
 
     // 1. [R33-SYS-1a] #26 must honor BOTH `cryoRedlineFireRateMultiplier` and Q10D R2 `coldFireRateMultiplier` (1.10x inside 2.5x cap clears all #26 warnings)
     for (const fieldName of ['cryoRedlineFireRateMultiplier', 'coldFireRateMultiplier'] as const) {
@@ -10013,7 +10014,7 @@ describe('Ashtide game data validation', () => {
       eliteSchedule: EXPANSION_ELITE_SCHEDULE,
     });
     expect(fullLive50.errors).toEqual([]);
-    expect(fullLive50.warnings.length).toBeLessThanOrEqual(13);
+    expect(fullLive50.warnings.length).toBeLessThanOrEqual(14);
 
     // 1. [R34-SYS-3A] Standalone #22 redline_governor_valve at 0.86 stretches tidereel Tier-1 Redline hover to 69.6s (>38s) -> MUST hard-error
     const slowGov22 = validateGameData({
@@ -10816,5 +10817,275 @@ describe('Ashtide game data validation', () => {
       expect(codex, `[R38-SYS-4] CODEX.md must anchor runtime note to symbol ${sym}`).toContain(sym);
       expect(engineSrc, `[R38-SYS-4] src/sim/engine.ts must contain anchored symbol ${sym}`).toContain(sym);
     }
+  });
+
+  it('[Commit 5V / R39-SYS-1..4] shares draft burn/status source sets, warns on expansion conflict-copy omissions, fixes #22+#23 post-shot/period 60Hz loop, and prepares Batch 4 (50->60) staging helpers', async () => {
+    // 1. [R39-SYS-1] Single source of truth for BURN_SOURCE_EFFECT_KINDS & STATUS_SOURCE_EFFECT_KINDS
+    const draftMod = (await import('../src/data/draft.ts')) as Record<string, unknown>;
+    const burnKinds = draftMod['BURN_SOURCE_EFFECT_KINDS'];
+    const statusKinds = draftMod['STATUS_SOURCE_EFFECT_KINDS'];
+    expect(burnKinds instanceof Set, '[R39-SYS-1] src/data/draft.ts must export BURN_SOURCE_EFFECT_KINDS Set').toBe(true);
+    expect(statusKinds instanceof Set, '[R39-SYS-1] src/data/draft.ts must export STATUS_SOURCE_EFFECT_KINDS Set').toBe(true);
+    expect((burnKinds as ReadonlySet<string>).has('ember_detonator_charges')).toBe(true);
+    expect((burnKinds as ReadonlySet<string>).has('slag_mine_stake_deploy')).toBe(true);
+    expect((statusKinds as ReadonlySet<string>).size).toBeGreaterThanOrEqual(8);
+    const validateSrc = readFileSync(resolve(process.cwd(), 'tools/balance/validate.ts'), 'utf8');
+    expect(validateSrc, '[R39-SYS-1] validate.ts must import BURN_SOURCE_EFFECT_KINDS from draft.ts').toContain(
+      'BURN_SOURCE_EFFECT_KINDS',
+    );
+    expect(validateSrc, '[R39-SYS-1] validate.ts must import STATUS_SOURCE_EFFECT_KINDS from draft.ts').toContain(
+      'STATUS_SOURCE_EFFECT_KINDS',
+    );
+    expect(
+      validateSrc,
+      '[R39-SYS-1] validate.ts must remove duplicated hardcoded statusSourceKinds sets',
+    ).not.toContain('const statusSourceKinds = new Set([');
+    expect(
+      validateSrc,
+      '[R39-SYS-1] validate.ts must remove hardcoded burn-source kind unions',
+    ).not.toContain("oeKind === 'ember_detonator_charges' || oeKind === 'slag_mine_stake_deploy'");
+
+    // 2. [R39-SYS-2] Expansion conflict-copy omission audit (both ruleHook summary & hover cardVisualMeta.detailSummary)
+    const baseOnlyRes = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+    });
+    expect(
+      baseOnlyRes.warnings.some((w) => w.includes('expansion conflict-copy omissions:')),
+      '[R39-SYS-2] 20-card base pool must emit 0 expansion conflict-copy warnings',
+    ).toBe(false);
+
+    const liveNoMeta = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: EXPANSION_UPGRADE_CARDS,
+    });
+    const ruleOmissionWarn = liveNoMeta.warnings.find((w) => w.includes('expansion conflict-copy omissions:'));
+    expect(ruleOmissionWarn, '[R39-SYS-2] live 50-card pool must emit consolidated expansion conflict-copy omissions warning').toBeDefined();
+    expect(ruleOmissionWarn).toContain('chassis-redline-governor');
+    expect(ruleOmissionWarn).toContain('chassis-furnace-overpressure');
+    expect(ruleOmissionWarn).toContain('ballistics-capacitor-strike');
+    expect(ruleOmissionWarn).toContain('survival-weld-drone-bay');
+    expect(ruleOmissionWarn).toContain('survival-aegis-discharge');
+    expect(ruleOmissionWarn).not.toContain('hover detailSummary omissions');
+
+    const liveWithMeta = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: EXPANSION_UPGRADE_CARDS,
+      cardVisualMeta: CARD_VISUAL_META_BY_ID,
+    });
+    const metaOmissionWarns = liveWithMeta.warnings.filter((w) => w.includes('expansion conflict-copy omissions:'));
+    expect(metaOmissionWarns.length, '[R39-SYS-2] with cardVisualMeta must still emit exactly 1 consolidated warning').toBe(1);
+    expect(metaOmissionWarns[0]).toContain('ruleHook summary omissions (8)');
+    expect(metaOmissionWarns[0]).toContain('hover detailSummary omissions (11)');
+    expect(metaOmissionWarns[0]).toContain('chassis-cryo-inversion-core');
+    expect(metaOmissionWarns[0]).toContain('ballistics-terminal-execution');
+
+    // [Commit 5V R2 P1-2] Malformed non-array conflictsWithCardIds, empty exclusiveGroup, and null cardVisualMeta entry must NOT crash validateGameData
+    const malformedRes = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: [
+        {
+          ...EXPANSION_UPGRADE_CARDS[0]!,
+          draftPolicy: {
+            ...EXPANSION_UPGRADE_CARDS[0]!.draftPolicy,
+            exclusiveGroup: '',
+            conflictsWithCardIds: 123 as unknown as readonly string[],
+          },
+        },
+        {
+          ...EXPANSION_UPGRADE_CARDS[1]!,
+          draftPolicy: {
+            ...EXPANSION_UPGRADE_CARDS[1]!.draftPolicy,
+            exclusiveGroup: '',
+            conflictsWithCardIds: undefined,
+          },
+        },
+      ],
+      cardVisualMeta: {
+        ...CARD_VISUAL_META_BY_ID,
+        [EXPANSION_UPGRADE_CARDS[0]!.id]: null as unknown as (typeof CARD_VISUAL_META_BY_ID)[string],
+      },
+    });
+    expect(malformedRes.ok, '[Commit 5V R2 P1-2] malformed non-array conflictsWithCardIds must return structured errors instead of throwing').toBe(false);
+    expect(
+      malformedRes.warnings.some((w) => w.includes('expansion conflict-copy omissions:')),
+      '[Commit 5V R2 P1-2] empty exclusiveGroup="" must NOT false-match as active conflict partner',
+    ).toBe(false);
+
+    // Synthetic clean expansion card naming all explicit conflicts + exclusiveGroup partners in BOTH ruleHook and detailSummary -> 0 omissions
+    const cleanPairCard = EXPANSION_UPGRADE_CARDS.find((c) => c.id === 'ballistics-casing-bypass')!;
+    const cleanMetaMap = { ...CARD_VISUAL_META_BY_ID };
+    const cleanRes = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: [cleanPairCard],
+      cardVisualMeta: Object.fromEntries(
+        Object.entries(cleanMetaMap).filter(([id]) => id === cleanPairCard.id || UPGRADE_CARDS.some((u) => u.id === id)),
+      ),
+    });
+    expect(
+      cleanRes.warnings.some((w) => w.includes('expansion conflict-copy omissions:')),
+      '[R39-SYS-2] expansion card documenting all active conflict partners in ruleHook + detailSummary must emit 0 omissions',
+    ).toBe(false);
+
+    // Stripping partner name ONLY from hover detailSummary must still be caught when cardVisualMeta is supplied
+    const strippedHoverMeta = {
+      ...Object.fromEntries(
+        Object.entries(cleanMetaMap).filter(([id]) => id === cleanPairCard.id || UPGRADE_CARDS.some((u) => u.id === id)),
+      ),
+      [cleanPairCard.id]: {
+        ...CARD_VISUAL_META_BY_ID[cleanPairCard.id]!,
+        detailSummary: '高档或贯穿切穿芯透盾破甲，低档首击满伤。',
+      },
+    };
+    const hoverMissingRes = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: [cleanPairCard],
+      cardVisualMeta: strippedHoverMeta,
+    });
+    expect(
+      hoverMissingRes.warnings.some(
+        (w) =>
+          w.includes('expansion conflict-copy omissions:') &&
+          w.includes('hover detailSummary omissions') &&
+          w.includes(cleanPairCard.id),
+      ),
+      '[R39-SYS-2] omitting an active conflict partner from hover cardVisualMeta.detailSummary must be flagged',
+    ).toBe(true);
+
+    // 3. [R39-SYS-3 / Commit 5U R2 P2] #22+#23 60Hz loop evaluates post-shot peak heat & refreshes period on vent tick
+    const ratio085Res = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: EXPANSION_UPGRADE_CARDS.map((c) =>
+        c.id === 'chassis-quench-discharge'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'quench_discharge_cone' ? { ...e, minHeatRatio: 0.85 } : e,
+                ),
+              },
+            }
+          : c,
+      ),
+    });
+    const ratio085Warn = ratio085Res.warnings.find(
+      (w) =>
+        w.includes('cross-card redline hover:') &&
+        w.includes('chassis-redline-governor') &&
+        w.includes('chassis-quench-discharge'),
+    );
+    expect(ratio085Warn, '[R39-SYS-3] #22+#23 with minHeatRatio=0.85 must catch post-shot peak hover on all 3 #22-eligible turrets (ashrain/ashlance/tidereel)').toBeDefined();
+    expect(ratio085Warn).toContain('ashrain(Inf)');
+    expect(ratio085Warn).toContain('ashlance(Inf)');
+    expect(ratio085Warn).toContain('tidereel(Inf)');
+
+    const ratio090Res = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: EXPANSION_UPGRADE_CARDS.map((c) =>
+        c.id === 'chassis-quench-discharge'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'quench_discharge_cone' ? { ...e, minHeatRatio: 0.9 } : e,
+                ),
+              },
+            }
+          : c,
+      ),
+    });
+    expect(
+      ratio090Res.warnings.some(
+        (w) =>
+          w.includes('cross-card redline hover:') &&
+          w.includes('chassis-redline-governor') &&
+          w.includes('chassis-quench-discharge'),
+      ),
+      '[R39-SYS-3] #22+#23 with minHeatRatio=0.90 (=== forcedOverheatRatio) must NOT false-positive',
+    ).toBe(false);
+
+    // 4. [R39-SYS-4] Batch 4 (50->60) staging helpers in validate.ts & draft-audit.ts
+    const validateMod = (await import('../tools/balance/validate.ts')) as Record<string, unknown>;
+    const collectFn = validateMod['collectStagedExpansionBundle'] as
+      | ((m: Record<string, unknown>) => {
+          expansionCards: readonly ExpansionUpgradeCardDef[];
+          cardVisualMeta: Readonly<Record<string, unknown>>;
+        })
+      | undefined;
+    expect(typeof collectFn, '[R39-SYS-4] validate.ts must export collectStagedExpansionBundle').toBe('function');
+    const fakeB4Card: ExpansionUpgradeCardDef = {
+      ...cleanPairCard,
+      id: 'ballistics-batch4-preview-probe',
+      name: '四批预演探针',
+    };
+    const staleOverrideClone: ExpansionUpgradeCardDef = {
+      ...cleanPairCard,
+      name: 'STALE_BATCH4_SHOULD_NOT_OVERRIDE_LIVE',
+      oneLiner: 'STALE_BATCH4_SHOULD_NOT_OVERRIDE_LIVE',
+    };
+    const fakeB4Meta = { ...CARD_VISUAL_META_BY_ID[cleanPairCard.id]! };
+    const collected = collectFn!({
+      EXPANSION_UPGRADE_CARDS,
+      BATCH3A_EXPANSION_CARDS,
+      BATCH3B_EXPANSION_CARDS,
+      BATCH4A_EXPANSION_CARDS: [fakeB4Card, staleOverrideClone],
+      BATCH4B_EXPANSION_CARDS: [fakeB4Card],
+      CARD_VISUAL_META_BY_ID,
+      BATCH3A_VISUAL_META_BY_ID,
+      BATCH3B_VISUAL_META_BY_ID,
+      BATCH4A_VISUAL_META_BY_ID: {
+        'ballistics-batch4-preview-probe': fakeB4Meta,
+        [cleanPairCard.id]: { ...fakeB4Meta, oneLiner: 'SHOULD_NOT_OVERRIDE_LIVE' },
+      },
+    });
+    expect(collected.expansionCards.length).toBe(EXPANSION_UPGRADE_CARDS.length + 1);
+    expect(collected.expansionCards.some((c) => c.id === 'ballistics-batch4-preview-probe')).toBe(true);
+    expect(collected.expansionCards.find((c) => c.id === cleanPairCard.id)?.oneLiner).toBe(cleanPairCard.oneLiner);
+    expect((collected.cardVisualMeta[cleanPairCard.id] as { oneLiner: string }).oneLiner).toBe(
+      CARD_VISUAL_META_BY_ID[cleanPairCard.id]!.oneLiner,
+    );
+    expect(collected.cardVisualMeta['ballistics-batch4-preview-probe']).toBeDefined();
+
+    // Omitting optional BATCH4A/4B completely must return exact live 30-card bundle
+    const collectedNoB4 = collectFn!({
+      EXPANSION_UPGRADE_CARDS,
+      CARD_VISUAL_META_BY_ID,
+    });
+    expect(collectedNoB4.expansionCards.length).toBe(EXPANSION_UPGRADE_CARDS.length);
+
+    const auditMod = (await import('../tools/balance/draft-audit.ts')) as Record<string, unknown>;
+    const resolvePoolFn = auditMod['resolveAuditCliPoolCards'] as
+      | ((pool: string, m: Record<string, unknown> | undefined) => readonly DraftableCardDef[] | undefined)
+      | undefined;
+    expect(typeof resolvePoolFn, '[R39-SYS-4] draft-audit.ts must export resolveAuditCliPoolCards').toBe('function');
+    const fakeAuditMod = {
+      ALL_UPGRADE_CARDS,
+      BATCH3A_EXPANSION_CARDS,
+      BATCH3B_EXPANSION_CARDS,
+      BATCH4A_EXPANSION_CARDS: [fakeB4Card, staleOverrideClone],
+      BATCH4B_EXPANSION_CARDS: [fakeB4Card],
+    };
+    expect(resolvePoolFn!('base', fakeAuditMod)).toBeUndefined();
+    expect(resolvePoolFn!('all', fakeAuditMod)?.length).toBe(ALL_UPGRADE_CARDS.length);
+    expect(resolvePoolFn!('staged50', fakeAuditMod)?.length).toBe(ALL_UPGRADE_CARDS.length);
+    const staged60 = resolvePoolFn!('staged60', fakeAuditMod);
+    expect(staged60?.length).toBe(ALL_UPGRADE_CARDS.length + 1);
+    expect(staged60?.some((c) => c.id === 'ballistics-batch4-preview-probe')).toBe(true);
+    expect(staged60?.find((c) => c.id === cleanPairCard.id)?.name).toBe(cleanPairCard.name);
+    expect(resolvePoolFn!('staged60', { ALL_UPGRADE_CARDS })?.length).toBe(ALL_UPGRADE_CARDS.length);
+    const auditSrc = readFileSync(resolve(process.cwd(), 'tools/balance/draft-audit.ts'), 'utf8');
+    expect(auditSrc, '[R39-SYS-4] draft-audit.ts CLI must support --pool=staged60').toContain("'staged60'");
+    expect(auditSrc, '[R39-SYS-4] draft-audit.ts JSDoc must not claim stale 40-card ALL_UPGRADE_CARDS').not.toContain(
+      'full 40-card ALL_UPGRADE_CARDS',
+    );
   });
 });
