@@ -5,6 +5,7 @@ const FNV_PRIME = 0x01000193;
 
 const floatBuffer = new ArrayBuffer(8);
 const floatView = new DataView(floatBuffer);
+const EMPTY_ARRAY: readonly never[] = [];
 
 function hashByte(h: number, b: number): number {
   return Math.imul(h ^ (b & 0xff), FNV_PRIME) >>> 0;
@@ -20,6 +21,10 @@ function hashUint32(h: number, value: number): number {
 }
 
 function hashInt32(h: number, value: number): number {
+  if (!Number.isFinite(value)) {
+    h = hashByte(h, 0xff);
+    return hashFloat64(h, value);
+  }
   return hashUint32(h, value | 0);
 }
 
@@ -28,6 +33,10 @@ function hashBool(h: number, value: boolean): number {
 }
 
 function hashFloat64(h: number, value: number): number {
+  if (Number.isNaN(value)) {
+    h = hashUint32(h, 0);
+    return hashUint32(h, 0x7ff80000);
+  }
   const normalized = value === 0 ? 0 : value;
   floatView.setFloat64(0, normalized, true);
   h = hashUint32(h, floatView.getUint32(0, true));
@@ -173,7 +182,7 @@ export function hashSimState(state: SimState): string {
     h = hashFloat64(h, p.spec.enrage?.speedMultiplier ?? 0);
     h = hashFloat64(h, p.spec.unshieldedHardness ?? -1);
     h = hashBool(h, p.spec.shieldBlocksPierce === true);
-    if (p.laneX !== null) {
+    if (p.laneX !== null && p.laneX !== undefined) {
       h = hashBool(h, true);
       h = hashFloat64(h, p.laneX);
     } else {
@@ -261,11 +270,11 @@ export function hashSimState(state: SimState): string {
     h = hashInt32(h, a.quenchSlowTicksLeft ?? 0);
     h = hashFloat64(h, a.quenchSlowSpeedMult ?? 1);
     h = hashInt32(h, a.lastFuelAirHitTick ?? -1);
-    if (a.lastPainShackleTransferTick !== undefined && a.lastPainShackleTransferTick >= 0) {
+    if (a.lastPainShackleTransferTick !== undefined && a.lastPainShackleTransferTick !== -1) {
       h = hashInt32(h, 0x50535431);
       h = hashInt32(h, a.lastPainShackleTransferTick);
     }
-    if (a.lastPainShackleSourceTick !== undefined && a.lastPainShackleSourceTick >= 0) {
+    if (a.lastPainShackleSourceTick !== undefined && a.lastPainShackleSourceTick !== -1) {
       h = hashInt32(h, 0x50535331);
       h = hashInt32(h, a.lastPainShackleSourceTick);
     }
@@ -335,11 +344,11 @@ export function hashSimState(state: SimState): string {
     if (p.inLaw3Hot === true) {
       h = hashInt32(h, 0x1a3f9d);
     }
-    if (p.emberPlantsCount !== undefined && p.emberPlantsCount > 0) {
+    if (p.emberPlantsCount !== undefined && p.emberPlantsCount !== 0) {
       h = hashInt32(h, 0x454d4231);
       h = hashInt32(h, p.emberPlantsCount);
     }
-    if (p.emberVolleyId !== undefined && p.emberVolleyId > 0) {
+    if (p.emberVolleyId !== undefined && p.emberVolleyId !== 0) {
       h = hashInt32(h, 0x454d4232);
       h = hashInt32(h, p.emberVolleyId);
     }
@@ -349,7 +358,7 @@ export function hashSimState(state: SimState): string {
     }
   }
 
-  const burnZones = state.burnZones ?? [];
+  const burnZones = state.burnZones ?? EMPTY_ARRAY;
   h = hashInt32(h, burnZones.length);
   for (let i = 0; i < burnZones.length; i += 1) {
     const z = burnZones[i]!;
@@ -364,7 +373,7 @@ export function hashSimState(state: SimState): string {
     h = hashInt32(h, z.createdAtTick ?? 0);
   }
 
-  const deployables = state.deployables ?? [];
+  const deployables = state.deployables ?? EMPTY_ARRAY;
   h = hashInt32(h, deployables.length);
   for (let i = 0; i < deployables.length; i += 1) {
     const d = deployables[i]!;
@@ -384,7 +393,7 @@ export function hashSimState(state: SimState): string {
     h = hashInt32(h, d.side);
   }
 
-  const painShackles = state.painShackles ?? [];
+  const painShackles = state.painShackles ?? EMPTY_ARRAY;
   h = hashInt32(h, painShackles.length);
   for (let i = 0; i < painShackles.length; i += 1) {
     const link = painShackles[i]!;
@@ -499,7 +508,7 @@ export function hashSimState(state: SimState): string {
   h = hashInt32(h, cm.ventBarrierMaxGrantsPerTide ?? 0);
   h = hashInt32(h, cm.ventBarrierGrantsInTide ?? 0);
   // Batch 1 expansion modifiers (undefined hashes identically to default ExpansionCardModifiers)
-  const em = state.expansionMods;
+  const em = state.expansionMods ?? undefined;
   h = hashBool(h, em?.hasGearshiftSurge === true);
   h = hashInt32(h, em?.gearshiftTriggerCooldownTicks ?? 0);
   h = hashInt32(h, em?.gearshiftWindowDurationTicks ?? 0);
@@ -608,12 +617,12 @@ export function hashSimState(state: SimState): string {
   if (
     em !== undefined &&
     em.aegisMaxShieldForgedPerTide !== undefined &&
-    em.aegisMaxShieldForgedPerTide > 0
+    em.aegisMaxShieldForgedPerTide !== 0
   ) {
     h = hashInt32(h, 0x41454731);
     h = hashFloat64(h, em.aegisMaxShieldForgedPerTide);
   }
-  if (em !== undefined && em.aegisForgedInTide !== undefined && em.aegisForgedInTide > 0) {
+  if (em !== undefined && em.aegisForgedInTide !== undefined && em.aegisForgedInTide !== 0) {
     h = hashInt32(h, 0x41454732);
     h = hashFloat64(h, em.aegisForgedInTide);
   }
@@ -730,7 +739,7 @@ export function hashSimState(state: SimState): string {
   h = hashFloat64(h, em?.bulwarkNormalKnockbackMult ?? 1);
   h = hashFloat64(h, em?.bulwarkDirectDamageMult ?? 1);
   h = hashFloat64(h, em?.bulwarkAbsorbedAccum ?? 0);
-  if (em !== undefined && em.bulwarkRebuiltInTide !== undefined && em.bulwarkRebuiltInTide > 0) {
+  if (em !== undefined && em.bulwarkRebuiltInTide !== undefined && em.bulwarkRebuiltInTide !== 0) {
     h = hashInt32(h, 0x42554c31);
     h = hashFloat64(h, em.bulwarkRebuiltInTide);
   }
@@ -760,12 +769,24 @@ export function hashSimState(state: SimState): string {
     h = hashString(h, state.appliedUpgrades[i]!);
   }
 
-  const ownedTuningKeys = Object.keys(state.ownedTuningCounts).sort();
-  h = hashInt32(h, ownedTuningKeys.length);
-  for (let i = 0; i < ownedTuningKeys.length; i += 1) {
-    const key = ownedTuningKeys[i]!;
-    h = hashString(h, key);
-    h = hashInt32(h, state.ownedTuningCounts[key] ?? 0);
+  const ownedTuningCounts = state.ownedTuningCounts;
+  if (
+    ownedTuningCounts !== null &&
+    ownedTuningCounts !== undefined &&
+    typeof ownedTuningCounts === 'object'
+  ) {
+    const ownedTuningKeys = Object.keys(ownedTuningCounts);
+    if (ownedTuningKeys.length > 1) {
+      ownedTuningKeys.sort();
+    }
+    h = hashInt32(h, ownedTuningKeys.length);
+    for (let i = 0; i < ownedTuningKeys.length; i += 1) {
+      const key = ownedTuningKeys[i]!;
+      h = hashString(h, key);
+      h = hashInt32(h, ownedTuningCounts[key] ?? 0);
+    }
+  } else {
+    h = hashInt32(h, 0);
   }
 
   h = hashInt32(h, state.upgradeChoices.length);
@@ -781,7 +802,7 @@ export function hashSimState(state: SimState): string {
     h = hashString(h, choice.oneLiner ?? '');
   }
 
-  if (state.summary !== null) {
+  if (state.summary !== null && state.summary !== undefined) {
     h = hashBool(h, true);
     h = hashString(h, state.summary.outcome);
     h = hashInt32(h, state.summary.finalTide);
