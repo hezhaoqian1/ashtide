@@ -5103,6 +5103,17 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           errors.push(`${cardContext}[weld_drone_bay]: hullRepairAmount must be in [0.5, 6.0]`);
         }
         if (
+          isFiniteNum(bCap) &&
+          isFiniteNum(bPerTide) &&
+          validRepairAmt &&
+          repairAmt > 0 &&
+          bCap > bPerTide + 1e-9
+        ) {
+          errors.push(
+            `${cardContext}[weld_drone_bay]: barrierCap (${bCap}) must be <= maxBarrierPerTide (${bPerTide}) so full-barrier hull repair is reachable within one tide`,
+          );
+        }
+        if (
           !isFiniteNum(maxRepair) ||
           maxRepair < 4 - 1e-9 ||
           maxRepair > 20 + 1e-9 ||
@@ -5763,7 +5774,10 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
               e !== null &&
               e !== undefined &&
               typeof e === 'object' &&
-              (e.kind === 'redline_governor_valve' || e.kind === 'cold_bore_burst'),
+              (e.kind === 'redline_governor_valve' ||
+                e.kind === 'cold_bore_burst' ||
+                e.kind === 'manual_vent_barrier' ||
+                e.kind === 'quench_discharge_cone'),
           ) &&
           canCoDraft(expCard, other)
         ) {
@@ -6074,7 +6088,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             !(isFiniteNum(t.stats.burnDurationSec) && t.stats.burnDurationSec > 0 && isFiniteNum(t.stats.burnDps) && t.stats.burnDps > 0),
         ).length;
         if (!hasStatusGate && nonNativeCount > 0) {
-          warnings.push(
+          errors.push(
             `expansionCard[${expCard.id}]: slag_contagion_spread has no status-source draft prerequisite (${nonNativeCount} eligible turret(s) risk pure ${Math.round((eff.cleanTargetDamageMultiplier - 1) * 100)}% clean-target debuff on cold draft)`,
           );
         }
@@ -6248,7 +6262,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         if (combo.cap > 36 + 1e-9) reasons.push(`combined cap=${combo.cap} > 36`);
         if (combo.startPlusPurge > 36 + 1e-9) reasons.push(`tide-start+purge=${combo.startPlusPurge} > 36`);
         if (reasons.length > 0) {
-          warnings.push(
+          errors.push(
             `cross-card barrier stacking: ${purgeBaseCard.id} + ${combo.partners.join(' + ')} share no exclusiveGroup/conflict (${reasons.join(', ')})`,
           );
         }

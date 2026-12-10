@@ -1400,7 +1400,7 @@ function scoreCardForAi(
       case 'hit_triggered_counter_salvo':
         switch (turret.delivery) {
           case 'pierce_slug':
-            score += profile === 'ace' ? -0.06 : 0.04;
+            score += profile === 'ace' ? -0.14 : 0.04;
             break;
           case 'breach_scatter':
             score += profile === 'ace' ? 0.06 : 0.03;
@@ -1558,7 +1558,7 @@ function scoreCardForAi(
         switch (turret.delivery) {
           case 'escalating_lance':
           case 'pierce_slug':
-            score += 0.03;
+            score += profile === 'ace' ? 0.01 : 0.03;
             break;
           case 'returning_blade':
             score += profile === 'ace' ? -0.18 : -0.24;
@@ -1567,7 +1567,7 @@ function scoreCardForAi(
             score -= 0.05;
             break;
           case 'rapid_stream':
-            score += 0.03;
+            score += profile === 'ace' ? 0.01 : 0.03;
             break;
           case 'delayed_mortar':
             score += profile === 'ace' ? -0.08 : -0.06;
@@ -4849,18 +4849,64 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
               desiredTier = throttleTier;
             } else {
               // Pick highest throttle tier that stays safe from overheat (inside Redline, stay heat-efficient so we never blow past 90% and lose +45% Redline damage)
-              const emergencyCandidates =
-                curHeatPct >= redlineMinPct
-                  ? bossChargeInterruptInRange
-                    ? TIERS_210
-                    : sustainTiers
-                  : burstTiers;
+              const coldEmergencyHoldBand =
+                coldOnlyMode &&
+                !bossChargeInterruptInRange &&
+                !(attackingNow && hp <= effectiveMaxHp * 0.35);
               let picked: ThrottleTier | undefined;
-              for (let ti = 0; ti < emergencyCandidates.length; ti++) {
-                const cand = emergencyCandidates[ti]!;
-                if (tierPeakBuf[cand]! < overheatSafeLimit) {
-                  picked = cand;
-                  break;
+              if (coldEmergencyHoldBand) {
+                // [Commit 5N] With #07 cold_bore_burst, avoid blasting Tier 2 into >hotThreshold (0.73x penalty = half DPS of <=coldThreshold 1.49x + 35% shred)
+                if (curHeatPct <= mods.coldBoreColdThreshold + 1e-6) {
+                  for (let ti = 0; ti < TIERS_210.length; ti++) {
+                    const cand = TIERS_210[ti]!;
+                    if (
+                      tierPeakBuf[cand]! < overheatSafeLimit &&
+                      tierNextBuf[cand]! <= mods.coldBoreColdThreshold + 1e-6
+                    ) {
+                      picked = cand;
+                      break;
+                    }
+                  }
+                  if (picked === undefined) {
+                    if (
+                      tierPeakBuf[1]! < overheatSafeLimit &&
+                      tierNextBuf[1]! < mods.coldBoreHotThreshold - 1
+                    ) {
+                      picked = 1;
+                    } else if (tierPeakBuf[0]! < overheatSafeLimit) {
+                      picked = 0;
+                    }
+                  }
+                } else if (curHeatPct < mods.coldBoreHotThreshold) {
+                  if (
+                    tierPeakBuf[0]! < overheatSafeLimit &&
+                    tierNextBuf[0]! <= mods.coldBoreColdThreshold + 1e-6
+                  ) {
+                    picked = 0;
+                  } else if (
+                    tierPeakBuf[1]! < overheatSafeLimit &&
+                    tierNextBuf[1]! < mods.coldBoreHotThreshold - 1
+                  ) {
+                    picked = 1;
+                  } else if (tierPeakBuf[0]! < overheatSafeLimit) {
+                    picked = 0;
+                  }
+                } else if (tierPeakBuf[0]! < overheatSafeLimit) {
+                  picked = 0;
+                }
+              } else {
+                const emergencyCandidates =
+                  curHeatPct >= redlineMinPct
+                    ? bossChargeInterruptInRange
+                      ? TIERS_210
+                      : sustainTiers
+                    : burstTiers;
+                for (let ti = 0; ti < emergencyCandidates.length; ti++) {
+                  const cand = emergencyCandidates[ti]!;
+                  if (tierPeakBuf[cand]! < overheatSafeLimit) {
+                    picked = cand;
+                    break;
+                  }
                 }
               }
               const tier0ShotCoolSec =
