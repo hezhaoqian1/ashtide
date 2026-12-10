@@ -427,10 +427,18 @@ export function createExpansionBotState(): ExpansionBotState {
 }
 
 function isAsherEngageable(state: SimState, asher: Asher): boolean {
-  if (asher.hp <= 0) {
+  if (!(asher.hp > 0)) {
     return false;
   }
-  if (asher.y + asher.radius <= TOP_ENGAGE_Y) {
+  if (
+    !Number.isFinite(asher.x) ||
+    !Number.isFinite(asher.y) ||
+    !Number.isFinite(asher.radius) ||
+    asher.radius < 0
+  ) {
+    return false;
+  }
+  if (!(asher.y + asher.radius > TOP_ENGAGE_Y)) {
     return false;
   }
   if (asher.isBoss) {
@@ -452,7 +460,7 @@ function isAsherEngageable(state: SimState, asher: Asher): boolean {
       (state.expansionMods?.guardrailMaxWallBounces ?? 0) > 0
         ? Math.max(1, state.expansionMods?.guardrailBankedRangeMult ?? 1.0)
         : 1;
-    if (dist > specRange * rangeBoost + hitAllowance + asher.radius) {
+    if (!(dist <= specRange * rangeBoost + hitAllowance + asher.radius)) {
       return false;
     }
   }
@@ -557,12 +565,20 @@ function findBestShootablePylon(
   let bestNearby = 0;
   for (let i = 0; i < deployables.length; i += 1) {
     const d = deployables[i]!;
-    if (d.kind !== 'arc_pylon' || d.remainingTicks <= 0 || d.relayCooldownTicks > 0) {
+    if (
+      d.kind !== 'arc_pylon' ||
+      !(d.remainingTicks > 0) ||
+      !(d.relayCooldownTicks <= 0) ||
+      !Number.isFinite(d.x) ||
+      !Number.isFinite(d.y) ||
+      !Number.isFinite(d.radius) ||
+      d.radius < 0
+    ) {
       continue;
     }
     if (specRange > 0) {
       const dist = Math.hypot(d.x - state.turret.x, d.y - state.turret.y);
-      if (dist > specRange + d.radius) {
+      if (!(dist <= specRange + d.radius)) {
         continue;
       }
     }
@@ -781,8 +797,18 @@ function findBestShootableSlagMine(state: SimState): DeployableEntity | null {
   let bestNearby = 0;
   for (let i = 0; i < deployables.length; i += 1) {
     const d = deployables[i]!;
-    if (d.kind !== 'slag_mine_stake' || d.remainingTicks <= 0 || d.actionCooldownTicks > 0) continue;
-    if (specRange > 0 && Math.hypot(d.x - state.turret.x, d.y - state.turret.y) > specRange + d.radius) continue;
+    if (
+      d.kind !== 'slag_mine_stake' ||
+      !(d.remainingTicks > 0) ||
+      !(d.actionCooldownTicks <= 0) ||
+      !Number.isFinite(d.x) ||
+      !Number.isFinite(d.y) ||
+      !Number.isFinite(d.radius) ||
+      d.radius < 0
+    ) {
+      continue;
+    }
+    if (specRange > 0 && !(Math.hypot(d.x - state.turret.x, d.y - state.turret.y) <= specRange + d.radius)) continue;
     const nearby = countEnemiesNearPoint(state, d.x, d.y, SLAG_MINE_EMPOWERED_RADIUS_PX);
     if (nearby > bestNearby || (nearby > 0 && nearby === bestNearby && best !== null && (d.y > best.y || (d.y === best.y && d.id < best.id)))) {
       bestNearby = nearby;
@@ -1595,9 +1621,13 @@ function predictNextShotHeat(
   const heatRatio = maxHeat > 0 ? turret.heat / maxHeat : 0;
   let baseMult = getThrottleTierSpec(tier).heatPerShotMult;
 
-  const missingPct =
-    state.maxHp > 0 ? Math.max(0, (state.maxHp - state.hp) / state.maxHp) * 10 : 0;
-  baseMult *= 1 + missingPct * state.cardMods.missingHpHeatPer10Pct;
+  const safeMaxHp = Number.isFinite(state.maxHp) && state.maxHp > 0 ? state.maxHp : 0;
+  const safeHp = Number.isFinite(state.hp) ? clamp(state.hp, 0, safeMaxHp) : 0;
+  const missingPct = safeMaxHp > 0 ? clamp(((safeMaxHp - safeHp) / safeMaxHp) * 10, 0, 10) : 0;
+  const missingHeatBonus = Number.isFinite(state.cardMods.missingHpHeatPer10Pct)
+    ? Math.max(0, state.cardMods.missingHpHeatPer10Pct)
+    : 0;
+  baseMult *= 1 + missingPct * missingHeatBonus;
 
   const activeLaw = getActiveTidebringerRuleOverride(state);
   const lawHeatPerShotMult =
@@ -1616,11 +1646,19 @@ function predictNextShotHeat(
         ((em.gearshiftSurgeWindowTicks ?? 0) > 0 ||
           (em.gearshiftSurgeShotsUsed ?? 0) < (em.gearshiftMinShots ?? 1)));
     if (surgeActive) {
-      expansionHeatMult *= em.gearshiftSurgeHeatMult ?? 0.65;
+      const surgeMult =
+        typeof em.gearshiftSurgeHeatMult === 'number' && Number.isFinite(em.gearshiftSurgeHeatMult)
+          ? clamp(em.gearshiftSurgeHeatMult, 0.05, 10)
+          : 0.65;
+      expansionHeatMult *= surgeMult;
     } else if (
       (em.sameTierFiringTicks ?? 0) >= (em.gearshiftStaleThresholdTicks ?? 108)
     ) {
-      expansionHeatMult *= em.gearshiftStaleHeatMult ?? 1.35;
+      const staleMult =
+        typeof em.gearshiftStaleHeatMult === 'number' && Number.isFinite(em.gearshiftStaleHeatMult)
+          ? clamp(em.gearshiftStaleHeatMult, 1, 10)
+          : 1.35;
+      expansionHeatMult *= staleMult;
     }
   }
 
@@ -1631,10 +1669,14 @@ function predictNextShotHeat(
     heatRatio >= turret.redlineMinRatio - 1e-9 &&
     heatRatio < (em.redlineGovForcedOverheatRatio ?? 0.9) - 1e-9
   ) {
-    expansionHeatMult *= em.redlineGovHeatMult ?? EXPANSION_BOT_FALLBACK_DEFAULTS.redlineGovHeatMult;
+    const govMult =
+      typeof em.redlineGovHeatMult === 'number' && Number.isFinite(em.redlineGovHeatMult)
+        ? clamp(em.redlineGovHeatMult, 0, 10)
+        : EXPANSION_BOT_FALLBACK_DEFAULTS.redlineGovHeatMult;
+    expansionHeatMult *= govMult;
   }
 
-  if (expansionHeatMult < EXPANSION_HEAT_MULT_FLOOR) {
+  if (Number.isNaN(expansionHeatMult) || expansionHeatMult < EXPANSION_HEAT_MULT_FLOOR) {
     expansionHeatMult = EXPANSION_HEAT_MULT_FLOOR;
   }
 
@@ -1644,10 +1686,15 @@ function predictNextShotHeat(
     Array.isArray(state.painShackles) &&
     state.painShackles.length > 0
   ) {
-    expansionHeatMult *= em.shackleActiveHeatMult ?? 1.12;
+    const shackleMult =
+      typeof em.shackleActiveHeatMult === 'number' && Number.isFinite(em.shackleActiveHeatMult)
+        ? clamp(em.shackleActiveHeatMult, 1, 10)
+        : 1.12;
+    expansionHeatMult *= shackleMult;
   }
 
-  return turret.spec.heatPerShot * baseMult * expansionHeatMult;
+  const rawHeatPerShot = Number.isFinite(turret.spec.heatPerShot) ? Math.max(0, turret.spec.heatPerShot) : 0;
+  return rawHeatPerShot * baseMult * expansionHeatMult;
 }
 
 /**
@@ -1712,7 +1759,7 @@ export function chooseExpansionBotInput(
   let bossHasActiveTether = false;
   for (let i = 0; i < state.ashers.length; i += 1) {
     const a = state.ashers[i]!;
-    if (a.hp <= 0) {
+    if (!(a.hp > 0)) {
       continue;
     }
     if (a.isBoss) {
@@ -2210,7 +2257,7 @@ export function chooseExpansionBotInput(
     const effectiveHeat = Math.max(0, heat - expectedQuenchVent);
 
     let predicted = predictNextShotHeat(state, tier, willTriggerGearshiftSurge);
-    while (tier > 0 && effectiveHeat + predicted >= hardLimitHeat) {
+    while (tier > 0 && !(effectiveHeat + predicted < hardLimitHeat)) {
       const lower = (tier - 1) as ThrottleTier;
       const lowerTriggersSurge =
         hasGearshift &&
@@ -2221,12 +2268,12 @@ export function chooseExpansionBotInput(
       predicted = predictNextShotHeat(state, tier, willTriggerGearshiftSurge);
     }
 
-    if (hasRedlineGov && effectiveHeat + predicted >= hardLimitHeat) {
+    if (hasRedlineGov && !(effectiveHeat + predicted < hardLimitHeat)) {
       holdFire = false;
       tier = 0;
     } else if (
       (hasShoulder || (hasEmber && (em?.globalEmberChargeCount ?? 0) > 0)) &&
-      effectiveHeat + predicted >= maxHeat * 0.98
+      !(effectiveHeat + predicted < maxHeat * 0.98)
     ) {
       // #55 stops unloading and #36 only triggers weak 0.50x no-burn overload during overheat: release fire before crossing 100% heat
       holdFire = false;

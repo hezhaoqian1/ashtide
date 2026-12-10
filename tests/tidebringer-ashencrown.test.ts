@@ -22,6 +22,7 @@ import {
   BARRAGE_INTERRUPT_BARE_CORE_HP_BACKFIRE_RATIO,
   BOSS_CORRIDOR_HALF_WIDTH,
   DEFAULT_ASHER_SPEC,
+  DEFAULT_INTERRUPT_STAGGER_TICKS,
   DEFAULT_TURRET_SPEC,
   FIXED_DT,
   HEAT_FLARE_VENT_BACKWASH_SNARE_MULT,
@@ -4002,5 +4003,172 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
       expect(older.snareSpeedMult).toBe(HEAT_FLARE_VENT_BACKWASH_SNARE_MULT);
       expect(older.y - olderY0).toBeCloseTo(60 * HEAT_FLARE_VENT_BACKWASH_SNARE_MULT * FIXED_DT, 5);
     }
+  });
+
+  it('[R12-AUD-2 & R12-AUD-4] guards NaN hp, +Infinity/NaN Boss timers, and chargeInterrupt NaN radius/y/stagger cleanly', () => {
+    const noopCallbacks = {
+      applyTurretHeatFlare: () => {},
+      applyRangedBarrageDamage: () => {},
+      summonHelpers: {
+        findBestLateralX: (baseX: number) => baseX,
+        minClearanceToAshers: () => 999,
+      },
+    };
+
+    // 1) [R12-AUD-2] NaN boss.hp must NOT retain Tide 20 Law 1 ruleOverride or execute stepTidebringerAbilities
+    const nanHpState = createSimState(84201, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 5000,
+      tideProvider: makeAshencrownSoloTide(),
+    });
+    stepSim(nanHpState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const nanBoss = findBoss(nanHpState);
+    nanBoss.x = TURRET_X;
+    nanBoss.y = 320;
+    nanBoss.entranceComplete = true;
+    nanBoss.phase1SummonTriggered = true;
+    nanBoss.formIndex = 1;
+    nanBoss.hp = Number.NaN;
+    nanBoss.pressureCooldownTicks = 1;
+    nanBoss.summonCooldownTicks = 1;
+    expect(
+      getActiveTidebringerRuleOverride(nanHpState),
+      '[R12-AUD-2] Boss with hp=NaN must not keep Tide 20 ruleOverride active',
+    ).toBeNull();
+    const nanHpEvs: SimEvent[] = [];
+    stepTidebringerAbilities(nanHpState, nanHpEvs, noopCallbacks);
+    expect(
+      nanHpEvs.length,
+      '[R12-AUD-2] Boss with hp=NaN must emit 0 ability/summon events in stepTidebringerAbilities',
+    ).toBe(0);
+
+    // 2) [R12-AUD-2] +Infinity surgeTicksLeft on Ashencrown P3 must fail closed immediately (0 surge, base kbResist)
+    const infSurgeState = createSimState(84202, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 5000,
+      tideProvider: makeAshencrownSoloTide(),
+    });
+    stepSim(infSurgeState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const surgeBoss = findBoss(infSurgeState);
+    const p3Def = TIDEBRINGER_BY_ID['tidebringer-ashencrown']!.phases[2]!;
+    surgeBoss.x = TURRET_X;
+    surgeBoss.y = 320;
+    surgeBoss.entranceComplete = true;
+    surgeBoss.phase1SummonTriggered = true;
+    surgeBoss.formIndex = 3;
+    surgeBoss.phaseTransitionTicks = 0;
+    surgeBoss.chargeInterruptStaggerTicks = 0;
+    surgeBoss.summonCooldownTicks = Number.POSITIVE_INFINITY;
+    surgeBoss.surgeTicksLeft = Number.POSITIVE_INFINITY;
+    surgeBoss.kbResist = 0.95;
+    stepTidebringerAbilities(infSurgeState, [], noopCallbacks);
+    expect(
+      surgeBoss.surgeTicksLeft,
+      '[R12-AUD-2] +Infinity surgeTicksLeft must fail closed to 0 (no permanent lunge_surge)',
+    ).toBe(0);
+    expect(
+      surgeBoss.kbResist,
+      '[R12-AUD-2] +Infinity surgeTicksLeft must restore phase base knockbackResist immediately',
+    ).toBeCloseTo(p3Def.knockbackResist, 5);
+    expect(
+      Number.isFinite(surgeBoss.summonCooldownTicks),
+      '[R12-AUD-2] +Infinity summonCooldownTicks must sanitize to finite',
+    ).toBe(true);
+
+    // 3) [R12-AUD-2] NaN / +Infinity telegraphTicksLeft & pressureCooldownTicks must never freeze permanently
+    surgeBoss.formIndex = 1;
+    surgeBoss.telegraphKind = 'heat_flare';
+    surgeBoss.telegraphTicksLeft = Number.NaN;
+    stepTidebringerAbilities(infSurgeState, [], noopCallbacks);
+    expect(
+      Number.isFinite(surgeBoss.telegraphTicksLeft),
+      '[R12-AUD-2] NaN telegraphTicksLeft must clear/trigger instead of freezing telegraph forever',
+    ).toBe(true);
+    expect(surgeBoss.telegraphKind).toBeNull();
+
+    surgeBoss.telegraphKind = null;
+    surgeBoss.pressureCooldownTicks = Number.POSITIVE_INFINITY;
+    stepTidebringerAbilities(infSurgeState, [], noopCallbacks);
+    expect(
+      Number.isFinite(surgeBoss.pressureCooldownTicks),
+      '[R12-AUD-2] +Infinity pressureCooldownTicks must sanitize to finite',
+    ).toBe(true);
+
+    // 4) [R12-AUD-4] maybeTriggerTidebringerChargeInterrupt guards NaN radius, NaN y, and NaN fallback stagger
+    const ciState = createSimState(84203, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 5000,
+      tideProvider: makeAshencrownSoloTide(),
+    });
+    stepSim(ciState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const ciBoss = findBoss(ciState);
+    ciBoss.x = TURRET_X;
+    ciBoss.y = 420;
+    ciBoss.entranceComplete = true;
+    ciBoss.formIndex = 3;
+    ciBoss.phaseTransitionTicks = 0;
+    ciBoss.chargeInterruptPushbackPx = undefined;
+    ciBoss.radius = Number.NaN;
+    ciBoss.telegraphKind = 'lunge_surge';
+    ciBoss.telegraphTicksLeft = 20;
+    ciBoss.telegraphTotalTicks = 40;
+    ciBoss.telegraphDamageTaken = 0;
+    const triggered1 = maybeTriggerTidebringerChargeInterrupt(ciState, ciBoss, ciBoss.shield, 5000, []);
+    expect(triggered1).toBe(true);
+    expect(
+      Number.isFinite(ciBoss.y) && ciBoss.y < 420,
+      '[R12-AUD-4] NaN boss.radius during charge_interrupt must not poison valid finite boss.y',
+    ).toBe(true);
+
+    // NaN boss.y must skip pushback & never invoke onPushback callback
+    ciBoss.y = Number.NaN;
+    ciBoss.radius = 40;
+    ciBoss.telegraphKind = 'lunge_surge';
+    ciBoss.telegraphTicksLeft = 20;
+    ciBoss.telegraphTotalTicks = 40;
+    ciBoss.telegraphDamageTaken = 0;
+    let pushbackCalls = 0;
+    const triggered2 = maybeTriggerTidebringerChargeInterrupt(ciState, ciBoss, ciBoss.shield, 5000, [], () => {
+      pushbackCalls += 1;
+    });
+    expect(triggered2).toBe(true);
+    expect(pushbackCalls, '[R12-AUD-4] NaN boss.y must skip pushback callback').toBe(0);
+
+    // Fallback (no phaseCi) with NaN chargeInterruptStaggerTicks must yield finite DEFAULT_INTERRUPT_STAGGER_TICKS
+    ciBoss.tidebringerId = undefined;
+    ciBoss.y = 400;
+    ciBoss.maxHp = 1000;
+    ciBoss.chargeInterruptThresholdRatio = 0.01;
+    ciBoss.chargeInterruptStaggerTicks = Number.NaN;
+    ciBoss.telegraphKind = 'ranged_barrage';
+    ciBoss.telegraphTicksLeft = 20;
+    ciBoss.telegraphTotalTicks = 40;
+    ciBoss.telegraphDamageTaken = 0;
+    const triggered3 = maybeTriggerTidebringerChargeInterrupt(ciState, ciBoss, 0, 200, []);
+    expect(triggered3).toBe(true);
+    expect(
+      ciBoss.chargeInterruptStaggerTicks,
+      '[R12-AUD-4] NaN fallback chargeInterruptStaggerTicks must sanitize to DEFAULT_INTERRUPT_STAGGER_TICKS',
+    ).toBe(DEFAULT_INTERRUPT_STAGGER_TICKS);
+
+    // Ironspine P1 shield-shatter path with NaN radius must keep valid boss.y finite
+    ciBoss.tidebringerId = 'tidebringer-ironspine';
+    ciBoss.formIndex = 1;
+    ciBoss.y = 420;
+    ciBoss.radius = Number.NaN;
+    ciBoss.telegraphKind = null;
+    ciBoss.telegraphTicksLeft = 0;
+    ciBoss.maxShield = 100;
+    ciBoss.shield = 0;
+    ciBoss.telegraphShieldDamageTaken = 0;
+    const triggered4 = maybeTriggerTidebringerChargeInterrupt(ciState, ciBoss, 100, 100, []);
+    expect(triggered4).toBe(true);
+    expect(
+      Number.isFinite(ciBoss.y) && ciBoss.y < 420,
+      '[R12-AUD-4] Ironspine P1 shatter with NaN radius must not poison finite boss.y',
+    ).toBe(true);
   });
 });

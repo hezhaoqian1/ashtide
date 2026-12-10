@@ -3682,4 +3682,267 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
       '[R10-AUD-4] Tide 20 Law 3 1.18x heat pushes ridgebreaker Tier-1 shot (77 + 21.24 = 98.24) past 96.0 -> must drop to Tier 0',
     ).toBe(0);
   });
+
+  it('[R12-AUD-1 & R12-AUD-3] rejects NaN asher/deployable geometry and guards predictNextShotHeat missingPct clamp & NaN overheat bypass', () => {
+    // 1. [R12-AUD-1] NaN asher.y must NOT pass isAsherEngageable or hijack closestThreat away from valid targets
+    const nanAsherState = makeBotTestState('ridgebreaker', []);
+    nanAsherState.tick = 100;
+    const validTarget = makeAsher({ id: 9950, x: TURRET_X - 45, y: 500, vy: 0, hp: 200, maxHp: 200 });
+    const nanYTarget = makeAsher({ id: 9951, x: TURRET_X + 90, y: Number.NaN, vy: 0, hp: 200, maxHp: 200 });
+    const nanHpTarget = makeAsher({ id: 9952, x: TURRET_X + 60, y: 650, vy: 0, hp: Number.NaN, maxHp: 200 });
+    nanAsherState.ashers = [nanYTarget, nanHpTarget, validTarget];
+    const nanAsherIn = chooseExpansionBotInput(nanAsherState, 'ridgebreaker', createExpansionBotState());
+    expect(nanAsherIn.aimX, '[R12-AUD-1] bot must aim at valid target instead of NaN-y/NaN-hp asher').toBeCloseTo(validTarget.x, 4);
+    expect(nanAsherIn.aimY, '[R12-AUD-1] bot aimY must target valid enemy').toBeCloseTo(validTarget.y, 4);
+
+    // 2. [R12-AUD-1] Out-of-range / NaN slag_mine_stake & arc_pylon MUST be rejected while valid in-range controls ARE aimed at
+    //    Keep inRangeEnemy at y=550 (< PYLON_AIM_DANGER_Y=600) so imminentThreat===false and both finders actually execute!
+    const safeEnemy = makeAsher({ id: 9953, x: TURRET_X, y: 550, vy: 0, hp: 200, maxHp: 200 });
+
+    const stakeState = makeBotTestState('ridgebreaker', ['ballistics-slag-mine-stake']);
+    stakeState.tick = 100;
+    stakeState.turret.spec = { ...stakeState.turret.spec, range: 340 };
+    stakeState.ashers = [safeEnemy];
+    // Positive control: valid in-range stake at (TURRET_X + 25, 540) IS aimed at
+    stakeState.deployables = [
+      {
+        id: 8800,
+        kind: 'slag_mine_stake',
+        x: TURRET_X + 25,
+        y: 540,
+        radius: 14,
+        permanent: false,
+        remainingTicks: 300,
+        maxTicks: 300,
+        actionCooldownTicks: 0,
+        relayCooldownTicks: 0,
+        hp: 0,
+        maxHp: 0,
+        createdAtTick: 50,
+        side: 0,
+      },
+    ];
+    const stakeCtrlIn = chooseExpansionBotInput(stakeState, 'ridgebreaker', createExpansionBotState());
+    expect(stakeCtrlIn.aimX, '[R12-AUD-1] positive control: valid in-range slag_mine_stake must be aimed at').toBeCloseTo(TURRET_X + 25, 4);
+    expect(stakeCtrlIn.aimY).toBeCloseTo(540, 4);
+
+    // Corrupted out-of-range stake (y=490 -> dist ~371 > range 340, dist to enemy 65 <= 86.25) with radius=NaN,
+    // plus NaN remainingTicks / NaN actionCooldownTicks MUST all be rejected -> falls back to safeEnemy
+    stakeState.deployables = [
+      {
+        id: 8801,
+        kind: 'slag_mine_stake',
+        x: TURRET_X + 25,
+        y: 490,
+        radius: Number.NaN,
+        permanent: false,
+        remainingTicks: 300,
+        maxTicks: 300,
+        actionCooldownTicks: 0,
+        relayCooldownTicks: 0,
+        hp: 0,
+        maxHp: 0,
+        createdAtTick: 50,
+        side: 0,
+      },
+      {
+        id: 8811,
+        kind: 'slag_mine_stake',
+        x: TURRET_X + 25,
+        y: 540,
+        radius: 14,
+        permanent: false,
+        remainingTicks: Number.NaN,
+        maxTicks: 300,
+        actionCooldownTicks: 0,
+        relayCooldownTicks: 0,
+        hp: 0,
+        maxHp: 0,
+        createdAtTick: 50,
+        side: 0,
+      },
+      {
+        id: 8812,
+        kind: 'slag_mine_stake',
+        x: TURRET_X + 25,
+        y: 540,
+        radius: 14,
+        permanent: false,
+        remainingTicks: 300,
+        maxTicks: 300,
+        actionCooldownTicks: Number.NaN,
+        relayCooldownTicks: 0,
+        hp: 0,
+        maxHp: 0,
+        createdAtTick: 50,
+        side: 0,
+      },
+    ];
+    const stakeIn = chooseExpansionBotInput(stakeState, 'ridgebreaker', createExpansionBotState());
+    expect(stakeIn.aimX, '[R12-AUD-1] NaN-radius/NaN-timer slag_mine_stake must be rejected').toBeCloseTo(safeEnemy.x, 4);
+    expect(stakeIn.aimY).toBeCloseTo(safeEnemy.y, 4);
+
+    const pylonState = makeBotTestState('ridgebreaker', ['ballistics-arc-pylon-beacon']);
+    pylonState.tick = 100;
+    pylonState.turret.spec = { ...pylonState.turret.spec, range: 340 };
+    pylonState.ashers = [safeEnemy];
+    // Positive control: valid in-range arc_pylon at (TURRET_X + 25, 540) IS aimed at
+    pylonState.deployables = [
+      {
+        id: 8809,
+        kind: 'arc_pylon',
+        x: TURRET_X + 25,
+        y: 540,
+        radius: 14,
+        permanent: false,
+        remainingTicks: 300,
+        maxTicks: 300,
+        actionCooldownTicks: 0,
+        relayCooldownTicks: 0,
+        hp: 0,
+        maxHp: 0,
+        createdAtTick: 50,
+        side: 0,
+      },
+    ];
+    const pylonCtrlIn = chooseExpansionBotInput(pylonState, 'ridgebreaker', createExpansionBotState());
+    expect(pylonCtrlIn.aimX, '[R12-AUD-1] positive control: valid in-range arc_pylon must be aimed at').toBeCloseTo(TURRET_X + 25, 4);
+    expect(pylonCtrlIn.aimY).toBeCloseTo(540, 4);
+
+    pylonState.deployables = [
+      {
+        id: 8802,
+        kind: 'arc_pylon',
+        x: TURRET_X + 25,
+        y: 490,
+        radius: Number.NaN,
+        permanent: false,
+        remainingTicks: 300,
+        maxTicks: 300,
+        actionCooldownTicks: 0,
+        relayCooldownTicks: 0,
+        hp: 0,
+        maxHp: 0,
+        createdAtTick: 50,
+        side: 0,
+      },
+      {
+        id: 8821,
+        kind: 'arc_pylon',
+        x: TURRET_X + 25,
+        y: 540,
+        radius: 14,
+        permanent: false,
+        remainingTicks: Number.NaN,
+        maxTicks: 300,
+        actionCooldownTicks: 0,
+        relayCooldownTicks: 0,
+        hp: 0,
+        maxHp: 0,
+        createdAtTick: 50,
+        side: 0,
+      },
+      {
+        id: 8822,
+        kind: 'arc_pylon',
+        x: TURRET_X + 25,
+        y: 540,
+        radius: 14,
+        permanent: false,
+        remainingTicks: 300,
+        maxTicks: 300,
+        actionCooldownTicks: 0,
+        relayCooldownTicks: Number.NaN,
+        hp: 0,
+        maxHp: 0,
+        createdAtTick: 50,
+        side: 0,
+      },
+    ];
+    const pylonIn = chooseExpansionBotInput(pylonState, 'ridgebreaker', createExpansionBotState());
+    expect(pylonIn.aimX, '[R12-AUD-1] NaN-radius/NaN-timer arc_pylon must be rejected').toBeCloseTo(safeEnemy.x, 4);
+    expect(pylonIn.aimY).toBeCloseTo(safeEnemy.y, 4);
+
+    // 3. [R12-AUD-3] predictNextShotHeat clamps missingPct to [0, 10] when state.hp < 0
+    //    With heat=50, maxHeat=100, heatPerShot=15, missingHpHeatPer10Pct=0.2:
+    //    clamped missingPct=10 -> predicted = 15 * 3 = 45 -> 50 + 45 = 95 < 96 (stays Tier 1!)
+    //    unclamped hp=-500 -> missingPct=60 -> predicted = 15 * 13 = 195 -> drops to Tier 0!
+    const clampState = makeBotTestState('ridgebreaker', []);
+    clampState.tick = 100;
+    clampState.maxHp = 100;
+    clampState.hp = -500;
+    clampState.cardMods.missingHpHeatPer10Pct = 0.2;
+    clampState.turret.spec = { ...clampState.turret.spec, maxHeat: 100, heatPerShot: 15 };
+    clampState.turret.heat = 50;
+    clampState.turret.throttleTier = 1;
+    clampState.ashers = [makeAsher({ id: 9954, x: TURRET_X, y: 700, vy: 0 })];
+    const clampIn = chooseExpansionBotInput(clampState, 'ridgebreaker', createExpansionBotState());
+    expect(
+      clampIn.throttleTier,
+      '[R12-AUD-3] missingPct must clamp at 10 when state.hp < 0 (50 + 45 = 95 < 96 keeps Tier 1)',
+    ).toBe(1);
+
+    // 4. [R12-AUD-3] NaN / out-of-range / overflow expansion multipliers must NEVER bypass #22 overheat guard
+    const nanHeatState = makeBotTestState('ashlance', ['chassis-gearshift-surge', 'chassis-redline-governor']);
+    nanHeatState.tick = 100;
+    nanHeatState.turret.heat = 82;
+    nanHeatState.turret.throttleTier = 1;
+    nanHeatState.expansionMods!.gearshiftSurgeActive = true;
+    nanHeatState.expansionMods!.gearshiftSurgeExpireTicks = 30;
+    nanHeatState.expansionMods!.gearshiftSurgeWindowTicks = 30;
+    nanHeatState.expansionMods!.gearshiftSurgeShotsUsed = 0;
+    nanHeatState.expansionMods!.gearshiftCooldownTicks = 60;
+    nanHeatState.expansionMods!.gearshiftSurgeHeatMult = Number.NaN;
+    nanHeatState.ashers = [makeAsher({ id: 9955, x: TURRET_X, y: 700, vy: 0 })];
+    const nanHeatIn = chooseExpansionBotInput(nanHeatState, 'ashlance', createExpansionBotState());
+    expect(
+      nanHeatIn.throttleTier,
+      '[R12-AUD-3] NaN gearshiftSurgeHeatMult must not bypass #22 overheat guard',
+    ).toBe(0);
+
+    // Huge finite staleMult (1e308) * govMult (10) must clamp to SSOT bounds (never overflow to +Inf -> 0.65x discount!)
+    const overflowState = makeBotTestState('ashlance', ['chassis-gearshift-surge', 'chassis-redline-governor']);
+    overflowState.tick = 100;
+    overflowState.turret.heat = 75;
+    overflowState.turret.throttleTier = 1;
+    overflowState.expansionMods!.sameTierFiringTicks = 200;
+    overflowState.expansionMods!.gearshiftCooldownTicks = 60;
+    overflowState.expansionMods!.gearshiftStaleHeatMult = 1e308;
+    overflowState.expansionMods!.redlineGovHeatMult = 10;
+    overflowState.ashers = [makeAsher({ id: 9957, x: TURRET_X, y: 700, vy: 0 })];
+    const overflowIn = chooseExpansionBotInput(overflowState, 'ashlance', createExpansionBotState());
+    expect(
+      overflowIn.holdFire,
+      '[R12-AUD-3] huge stale*gov heat multiplier must fail closed (never collapse to 0.65x floor)',
+    ).toBe(false);
+    expect(overflowIn.throttleTier).toBe(0);
+
+    // shackleActiveHeatMult=0 must clamp to SSOT [1, 10] (never zero out shot heat after the 0.65 floor!)
+    const zeroShackleState = makeBotTestState('ashlance', ['ballistics-pain-shackle', 'chassis-redline-governor']);
+    zeroShackleState.tick = 100;
+    zeroShackleState.turret.heat = 84;
+    zeroShackleState.turret.throttleTier = 1;
+    zeroShackleState.expansionMods!.shackleActiveHeatMult = 0;
+    zeroShackleState.painShackles = [{ id: 1, aId: 9958, bId: 9959, remainingTicks: 60, maxTicks: 60 }];
+    zeroShackleState.ashers = [makeAsher({ id: 9958, x: TURRET_X, y: 700, vy: 0 })];
+    const zeroShackleIn = chooseExpansionBotInput(zeroShackleState, 'ashlance', createExpansionBotState());
+    expect(
+      zeroShackleIn.holdFire,
+      '[R12-AUD-3] shackleActiveHeatMult=0 must clamp to >=1.0 so #22 overheat guard still triggers',
+    ).toBe(false);
+    expect(zeroShackleIn.throttleTier).toBe(0);
+
+    const nanCardModState = makeBotTestState('ashlance', ['chassis-redline-governor']);
+    nanCardModState.tick = 100;
+    nanCardModState.turret.heat = 86;
+    nanCardModState.turret.throttleTier = 1;
+    nanCardModState.cardMods.missingHpHeatPer10Pct = Number.NaN;
+    nanCardModState.ashers = [makeAsher({ id: 9956, x: TURRET_X, y: 700, vy: 0 })];
+    const nanCardModIn = chooseExpansionBotInput(nanCardModState, 'ashlance', createExpansionBotState());
+    expect(
+      nanCardModIn.holdFire,
+      '[R12-AUD-3] NaN missingHpHeatPer10Pct at heat=86 under #22 must fail closed (holdFire=false, tier=0)',
+    ).toBe(false);
+    expect(nanCardModIn.throttleTier).toBe(0);
+  });
 });

@@ -36,6 +36,7 @@ import {
   type SimState,
   type TideConfig,
 } from '../src/sim/index.ts';
+import { registerUpgradeCards } from '../src/sim/upgrades.ts';
 
 function makeQuickTideProvider(): (tide: number) => TideConfig {
   return (tide: number) => ({
@@ -968,5 +969,22 @@ describe('Core Sim Draft Engine v2 wiring (src/sim/upgrades.ts -> src/data/draft
       sPity.expansionMods?.consecutiveNoExpansionDrafts,
       '[R10-AUD-1] offering a Batch 3B card must reset consecutiveNoExpansionDrafts to 0',
     ).toBe(0);
+  });
+
+  it('14. [R12-AUD-6] clears stale expansionMods.poolCardIds when re-registering base UPGRADE_CARDS so structuredClone never resurrects old expansion pools', () => {
+    const s = createTurretSim(5401, 'ridgebreaker', { tide: 5, upgradeCards: ALL_UPGRADE_CARDS });
+    expect(s.expansionMods?.poolCardIds?.length).toBe(ALL_UPGRADE_CARDS.length);
+
+    registerUpgradeCards(s, UPGRADE_CARDS);
+    expect(
+      s.expansionMods?.poolCardIds,
+      '[R12-AUD-6] re-registering base UPGRADE_CARDS must clear stale poolCardIds',
+    ).toEqual([]);
+
+    const cloned = structuredClone(s);
+    expect(
+      resolveRegisteredCardPool(cloned).length,
+      '[R12-AUD-6] cloned state after switching back to base pool must resolve 20 base cards (not 40)',
+    ).toBe(UPGRADE_CARDS.length);
   });
 });

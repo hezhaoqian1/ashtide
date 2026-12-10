@@ -8,6 +8,7 @@ import {
   type SimInput,
   type SimState,
 } from '../src/sim/index.ts';
+import { nextRange } from '../src/sim/rng.ts';
 
 function scriptedInputForTick(tick: number): SimInput {
   // Periodic sweeping aim across the highway plus deliberate cooling pauses
@@ -175,5 +176,28 @@ describe('simulation determinism and state hashing', () => {
       stepSim(cloned, input, customProvider);
       expect(hashSimState(cloned)).toBe(hashSimState(orig));
     }
+  });
+
+  it('[R12-AUD-5] nextRange guards NaN/Infinity without mutating rngState and avoids Infinity overflow on huge [-1e308, 1e308] spans', () => {
+    const nanMinCarrier = { rngState: 0x12345678 };
+    const nanMinVal = nextRange(nanMinCarrier, Number.NaN, 10);
+    expect(Number.isFinite(nanMinVal), '[R12-AUD-5] nextRange(NaN, 10) must return finite fallback').toBe(true);
+    expect(nanMinCarrier.rngState, '[R12-AUD-5] nextRange(NaN, 10) must not mutate rngState').toBe(0x12345678);
+
+    const nanMaxCarrier = { rngState: 0x12345678 };
+    const nanMaxVal = nextRange(nanMaxCarrier, 5, Number.NaN);
+    expect(nanMaxVal, '[R12-AUD-5] nextRange(5, NaN) must return finite min fallback').toBe(5);
+    expect(nanMaxCarrier.rngState, '[R12-AUD-5] nextRange(5, NaN) must not mutate rngState').toBe(0x12345678);
+
+    const infCarrier = { rngState: 0x12345678 };
+    const infVal = nextRange(infCarrier, Number.NEGATIVE_INFINITY, Number.POSITIVE_INFINITY);
+    expect(Number.isFinite(infVal), '[R12-AUD-5] nextRange(-Inf, +Inf) must return finite fallback').toBe(true);
+    expect(infCarrier.rngState, '[R12-AUD-5] nextRange(-Inf, +Inf) must not mutate rngState').toBe(0x12345678);
+
+    const hugeCarrier = { rngState: 0x87654321 };
+    const hugeVal = nextRange(hugeCarrier, -1e308, 1e308);
+    expect(Number.isFinite(hugeVal), '[R12-AUD-5] nextRange(-1e308, 1e308) must stay finite (no max-min Infinity overflow)').toBe(true);
+    expect(hugeVal).toBeGreaterThanOrEqual(-1e308);
+    expect(hugeVal).toBeLessThanOrEqual(1e308);
   });
 });

@@ -302,6 +302,8 @@ export function registerUpgradeCards(
       }
     }
     getOrCreateExpansionMods(state).poolCardIds = uniqueIds;
+  } else if (state.expansionMods !== undefined) {
+    state.expansionMods.poolCardIds = [];
   }
 }
 

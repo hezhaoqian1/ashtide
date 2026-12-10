@@ -405,7 +405,7 @@ export function getActiveTidebringerRuleOverrideFromAshers(
     const a = ashers[i]!;
     if (
       !a.isBoss ||
-      a.hp <= 0 ||
+      !(a.hp > 0) ||
       a.tidebringerId === undefined ||
       isBossEntering(a)
     ) {
@@ -531,7 +531,7 @@ export function notifySummonedEscortKilled(
     if (boss.id !== summonerId) {
       continue;
     }
-    if (!boss.isBoss || boss.hp <= 0) {
+    if (!boss.isBoss || !(boss.hp > 0)) {
       return;
     }
     const prevCount = Math.max(
@@ -1065,7 +1065,7 @@ function clearOverlappedAshersAfterBossRecoil(
 ): void {
   const ashers = state.ashers;
   const asherLen = ashers.length;
-  if (asherLen < 2 || boss.hp <= 0) {
+  if (asherLen < 2 || !(boss.hp > 0)) {
     return;
   }
 
@@ -1076,7 +1076,7 @@ function clearOverlappedAshersAfterBossRecoil(
   try {
     for (let i = 0; i < asherLen; i += 1) {
       const a = ashers[i]!;
-      if (a.hp <= 0) {
+      if (!(a.hp > 0)) {
         continue;
       }
       if (!a.isBoss && a.id !== boss.id) {
@@ -1537,7 +1537,7 @@ export function syncTidebringerPhase1Entrance(
   for (let i = 0; i < initialLen; i += 1) {
     const asher = candidates[i]!;
     if (
-      asher.hp <= 0 ||
+      !(asher.hp > 0) ||
       asher.tidebringerId === undefined ||
       asher.formIndex !== 1 ||
       asher.phase1SummonTriggered === true ||
@@ -1609,7 +1609,8 @@ export function maybeTriggerTidebringerChargeInterrupt(
         const pushPx = IRONSPINE_P1_SHIELD_SHATTER_PUSHBACK_ROAD_UNITS * ROAD_TO_WORLD_SCALE;
         if (pushPx > 0 && Number.isFinite(asher.y)) {
           const bossHudBottom = hasTidebringerRuleOverride(asher) ? 130 : 108;
-          const minBossY = Math.max(BOSS_ENGAGE_Y, bossHudBottom + asher.radius);
+          const safeRadius = sanitizeFinite(asher.radius, 0, 0, 500);
+          const minBossY = Math.max(BOSS_ENGAGE_Y, bossHudBottom + safeRadius);
           const floorY = Math.min(asher.y, minBossY);
           asher.y = Math.max(floorY, asher.y - pushPx);
           onPushback?.(state, asher);
@@ -1756,8 +1757,11 @@ export function maybeTriggerTidebringerChargeInterrupt(
       Math.round(sanitizeFinite(phaseCi.staggerSec, 0, 0, 30) * TICK_RATE),
     );
   } else {
+    const prevStagger = Math.trunc(
+      sanitizeFinite(asher.chargeInterruptStaggerTicks ?? 0, 0, 0, 1_000_000),
+    );
     asher.chargeInterruptStaggerTicks = Math.max(
-      asher.chargeInterruptStaggerTicks ?? 0,
+      prevStagger,
       DEFAULT_INTERRUPT_STAGGER_TICKS,
     );
   }
@@ -1769,9 +1773,10 @@ export function maybeTriggerTidebringerChargeInterrupt(
         ? sanitizeFinite(phaseCi.pushbackRoadUnits, 0, 0, 300) * ROAD_TO_WORLD_SCALE
         : 0;
   const pushPx = sanitizeFinite(rawPushPx, 0, 0, maxPushPx);
-  if (pushPx > 0) {
+  if (pushPx > 0 && Number.isFinite(asher.y)) {
     const bossHudBottom = hasTidebringerRuleOverride(asher) ? 130 : 108;
-    const minBossY = Math.max(BOSS_ENGAGE_Y, bossHudBottom + asher.radius);
+    const safeRadius = sanitizeFinite(asher.radius, 0, 0, 500);
+    const minBossY = Math.max(BOSS_ENGAGE_Y, bossHudBottom + safeRadius);
     const floorY = Math.min(asher.y, minBossY);
     asher.y = Math.max(floorY, asher.y - pushPx);
     onPushback?.(state, asher);
@@ -1894,13 +1899,21 @@ function syncTidebringerShieldTetherCount(
   }
 }
 
+function decrementBossTicks(raw: number | undefined): number {
+  if (raw === undefined || !Number.isFinite(raw)) {
+    return 0;
+  }
+  const clamped = raw > 1_000_000 ? 1_000_000 : raw;
+  return clamped > 1 ? clamped - 1 : 0;
+}
+
 export function stepTidebringerAbilities(
   state: SimState,
   events: SimEvent[],
   callbacks: TidebringerAbilityCallbacks,
   activeBosses?: readonly Asher[],
 ): void {
-  if (state.hp <= 0) {
+  if (!(state.hp > 0)) {
     return;
   }
   if (activeBosses !== undefined && activeBosses.length === 0) {
@@ -1961,7 +1974,7 @@ export function stepTidebringerAbilities(
       const ashers = state.ashers;
       for (let i = 0; i < ashers.length; i += 1) {
         const a = ashers[i]!;
-        if (a.hp <= 0) {
+        if (!(a.hp > 0)) {
           continue;
         }
         if (a.tidebringerId !== undefined) {
@@ -1977,7 +1990,7 @@ export function stepTidebringerAbilities(
 
     for (let i = 0; i < tidebringerScratch.length; i += 1) {
       const asher = tidebringerScratch[i]!;
-      if (asher.hp <= 0 || asher.tidebringerId === undefined) {
+      if (!(asher.hp > 0) || asher.tidebringerId === undefined) {
         continue;
       }
 
@@ -2031,7 +2044,7 @@ export function stepTidebringerAbilities(
         resolvedSummon.periodicCount > 0 &&
         (asher.summonedInPhaseCount ?? 0) < resolvedSummon.maxTotalSummons
       ) {
-        const nextSummonCd = Math.max(0, (asher.summonCooldownTicks ?? 0) - 1);
+        const nextSummonCd = decrementBossTicks(asher.summonCooldownTicks);
         asher.summonCooldownTicks = nextSummonCd;
         if (nextSummonCd <= 0) {
           spawnTidebringerSummons(
@@ -2064,7 +2077,7 @@ export function stepTidebringerAbilities(
       if (pressure?.kind === 'heat_flare') {
         asher.vy = asher.speed;
         if (asher.telegraphKind === 'heat_flare') {
-          const nextTele = Math.max(0, (asher.telegraphTicksLeft ?? 0) - 1);
+          const nextTele = decrementBossTicks(asher.telegraphTicksLeft);
           asher.telegraphTicksLeft = nextTele;
           if (nextTele <= 0) {
             asher.telegraphKind = null;
@@ -2114,13 +2127,13 @@ export function stepTidebringerAbilities(
                 counterplayBreak: false,
               });
               callbacks.applyTurretHeatFlare(state, pressure.turretHeatAdd, events);
-              if (state.hp <= 0) {
+              if (!(state.hp > 0)) {
                 break;
               }
             }
           }
         } else {
-          const nextCd = Math.max(0, (asher.pressureCooldownTicks ?? 0) - 1);
+          const nextCd = decrementBossTicks(asher.pressureCooldownTicks);
           asher.pressureCooldownTicks = nextCd;
           if (nextCd <= 0) {
             const totalTicks = Math.max(1, Math.round(pressure.telegraphSec * TICK_RATE));
@@ -2143,10 +2156,14 @@ export function stepTidebringerAbilities(
           }
         }
       } else if (pressure?.kind === 'lunge_surge') {
+        if (asher.surgeTicksLeft !== undefined && !Number.isFinite(asher.surgeTicksLeft)) {
+          asher.surgeTicksLeft = 0;
+          asher.kbResist = clamp(sanitizeFinite(phase.knockbackResist, 0, 0, 1), 0, 1);
+        }
         if ((asher.surgeTicksLeft ?? 0) > 0) {
           asher.kbResist = pressure.surgeKnockbackResist;
           asher.vy = asher.speed * pressure.speedMultiplier;
-          const nextSurge = Math.max(0, asher.surgeTicksLeft! - 1);
+          const nextSurge = decrementBossTicks(asher.surgeTicksLeft);
           asher.surgeTicksLeft = nextSurge;
           if (nextSurge <= 0) {
             scheduleOrApplySurgeKbResistReset(asher, phase);
@@ -2156,7 +2173,7 @@ export function stepTidebringerAbilities(
             );
           }
         } else if (asher.telegraphKind === 'lunge_surge') {
-          const nextTele = Math.max(0, (asher.telegraphTicksLeft ?? 0) - 1);
+          const nextTele = decrementBossTicks(asher.telegraphTicksLeft);
           asher.telegraphTicksLeft = nextTele;
           if (nextTele <= 0) {
             asher.telegraphKind = null;
@@ -2192,7 +2209,7 @@ export function stepTidebringerAbilities(
           }
         } else {
           asher.kbResist = phase.knockbackResist;
-          const nextCd = Math.max(0, (asher.pressureCooldownTicks ?? 0) - 1);
+          const nextCd = decrementBossTicks(asher.pressureCooldownTicks);
           asher.pressureCooldownTicks = nextCd;
           if (nextCd <= 0 && asher.y < state.world.defenseLineY - 2) {
             const totalTicks = Math.max(1, Math.round(pressure.telegraphSec * TICK_RATE));
@@ -2221,7 +2238,7 @@ export function stepTidebringerAbilities(
         asher.vy = asher.speed;
         const rangeWorld = pressure.range * ROAD_TO_WORLD_SCALE;
         if (asher.telegraphKind === 'ranged_barrage') {
-          const nextTele = Math.max(0, (asher.telegraphTicksLeft ?? 0) - 1);
+          const nextTele = decrementBossTicks(asher.telegraphTicksLeft);
           asher.telegraphTicksLeft = nextTele;
           if (nextTele <= 0) {
             asher.telegraphKind = null;
@@ -2256,7 +2273,7 @@ export function stepTidebringerAbilities(
                 events,
                 pressure.projectileCount,
               );
-              if (state.hp <= 0) {
+              if (!(state.hp > 0)) {
                 break;
               }
             } else {
@@ -2269,7 +2286,7 @@ export function stepTidebringerAbilities(
             applyBarrageCoreExposure(asher, phase);
           }
         } else {
-          const nextCd = Math.max(0, (asher.pressureCooldownTicks ?? 0) - 1);
+          const nextCd = decrementBossTicks(asher.pressureCooldownTicks);
           asher.pressureCooldownTicks = nextCd;
           if (
             nextCd <= 0 &&
