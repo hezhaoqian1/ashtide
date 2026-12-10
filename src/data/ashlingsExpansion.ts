@@ -150,7 +150,7 @@ const FLARE_SKITTER: ExpansionAshlingDef = {
   visualRadius: 11,
   debutTide: 11,
   debutTitle: '新灰者登场 · 燃爆疾虫',
-  debutCue: '高速触墙自爆14伤+10炮热 · 务必半路拦截',
+  debutCue: '临线1.35×冲刺60%抗推·自爆14伤+10热',
   debutAccentHex: 0xfbbf24,
   debutSteadyAccentHex: 0xd99226,
 };
@@ -1093,7 +1093,7 @@ const FLARE_SKITTER_SURGE_VARIANT: AshlingEliteVariantDef = {
   affixId: 'surge',
   name: '疾袭·燃爆疾虫',
   debutTide: 11,
-  cue: '提速22%且35%抗击退·触线自爆+10炮热，优先拦截',
+  cue: '提速22%·临线1.35×冲刺60%抗推自爆+10热',
 };
 
 const ASH_WARDER_SURGE: AshlingEliteVariantDef = {
