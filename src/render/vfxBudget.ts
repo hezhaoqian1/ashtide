@@ -11,6 +11,13 @@ export const MAX_HIT_SPARKS_PER_TICK = 16;
 export const MAX_HIT_SPARK_BURSTS_PER_TICK = 4;
 export const CONGESTED_SPARK_START_COUNT = 28;
 export const CONGESTED_SPARK_FULL_COUNT = 64;
+export const TRANSIENT_FX_CONGESTION_START = 8;
+export const TRANSIENT_FX_CONGESTION_FULL = 24;
+export const TRANSIENT_FX_MIN_STROKE_WIDTH_SCALE = 0.68;
+export const TRANSIENT_FX_MIN_SECONDARY_DETAIL_SCALE = 0.5;
+export const TRANSIENT_FX_BASE_ROUTINE_RING_CAP = 24;
+export const TRANSIENT_FX_MIN_ROUTINE_RING_CAP = 12;
+export const TRANSIENT_FX_MIN_STROKE_WIDTH_PX = 1.2;
 
 export type CombatParticlePriority = 1 | 2 | 3;
 
@@ -25,6 +32,13 @@ export interface ParticleSlotLike {
 export interface CongestedSparkStyle {
   lengthScale: number;
   widthPx: number;
+}
+
+export interface TransientFxCongestionProfile {
+  congestionT: number;
+  strokeWidthScale: number;
+  secondaryDetailScale: number;
+  routineRingCap: number;
 }
 
 const NORMAL_CONGESTED_SHARD_TARGET = 4;
@@ -328,4 +342,101 @@ export function fillCongestedSparkStyle(
     CONGESTED_SPARK_BASE_WIDTH_PX +
     (CONGESTED_SPARK_MIN_WIDTH_PX - CONGESTED_SPARK_BASE_WIDTH_PX) * t;
   return out;
+}
+
+/**
+ * Allocates a reusable zero-GC scratch object for `fillTransientFxCongestionProfile`.
+ */
+export function createTransientFxCongestionScratch(): TransientFxCongestionProfile {
+  return {
+    congestionT: 0,
+    strokeWidthScale: 1,
+    secondaryDetailScale: 1,
+    routineRingCap: TRANSIENT_FX_BASE_ROUTINE_RING_CAP,
+  };
+}
+
+/**
+ * Computes zero-GC cross-pool transient FX density budget profile across the 6 transient FX pools
+ * (`impactRings` routine, `chainSweeps`, `arcChainFxPool`, `overkillRingFxPool`, `emberBurstFxPool`, `fuelAirFxPool`).
+ *
+ * - Sparse (`<= 8`, `< 0`, `-Infinity`): exact `1.0x` untouched stroke width & detail (`congestionT = 0`).
+ * - Ramp (`8 .. 24`): linear ramp `congestionT` in `[0, 1]`, tapering stroke width `1.0 -> 0.68`,
+ *   secondary geometric detail `1.0 -> 0.50`, and routine impact-ring draw cap `24 -> 12`.
+ * - Saturated / fail-safe (`>= 24`, `NaN`, `+Infinity`): clamped at `congestionT = 1` (`0.68x` / `0.50x` / `12`).
+ * - Purely geometric: never alters colors or WCAG 1.4.11 contrast alphas, and never weakens `highPriority` cues.
+ */
+export function fillTransientFxCongestionProfile(
+  activeTransientFxCount: number,
+  out: TransientFxCongestionProfile,
+): TransientFxCongestionProfile {
+  if (!Number.isFinite(activeTransientFxCount)) {
+    if (activeTransientFxCount === Number.NEGATIVE_INFINITY) {
+      out.congestionT = 0;
+      out.strokeWidthScale = 1;
+      out.secondaryDetailScale = 1;
+      out.routineRingCap = TRANSIENT_FX_BASE_ROUTINE_RING_CAP;
+      return out;
+    }
+    out.congestionT = 1;
+    out.strokeWidthScale = TRANSIENT_FX_MIN_STROKE_WIDTH_SCALE;
+    out.secondaryDetailScale = TRANSIENT_FX_MIN_SECONDARY_DETAIL_SCALE;
+    out.routineRingCap = TRANSIENT_FX_MIN_ROUTINE_RING_CAP;
+    return out;
+  }
+  if (activeTransientFxCount <= TRANSIENT_FX_CONGESTION_START) {
+    out.congestionT = 0;
+    out.strokeWidthScale = 1;
+    out.secondaryDetailScale = 1;
+    out.routineRingCap = TRANSIENT_FX_BASE_ROUTINE_RING_CAP;
+    return out;
+  }
+  if (activeTransientFxCount >= TRANSIENT_FX_CONGESTION_FULL) {
+    out.congestionT = 1;
+    out.strokeWidthScale = TRANSIENT_FX_MIN_STROKE_WIDTH_SCALE;
+    out.secondaryDetailScale = TRANSIENT_FX_MIN_SECONDARY_DETAIL_SCALE;
+    out.routineRingCap = TRANSIENT_FX_MIN_ROUTINE_RING_CAP;
+    return out;
+  }
+  const t =
+    (activeTransientFxCount - TRANSIENT_FX_CONGESTION_START) /
+    (TRANSIENT_FX_CONGESTION_FULL - TRANSIENT_FX_CONGESTION_START);
+  out.congestionT = t;
+  out.strokeWidthScale = 1 + (TRANSIENT_FX_MIN_STROKE_WIDTH_SCALE - 1) * t;
+  out.secondaryDetailScale = 1 + (TRANSIENT_FX_MIN_SECONDARY_DETAIL_SCALE - 1) * t;
+  out.routineRingCap = Math.round(
+    TRANSIENT_FX_BASE_ROUTINE_RING_CAP +
+      (TRANSIENT_FX_MIN_ROUTINE_RING_CAP - TRANSIENT_FX_BASE_ROUTINE_RING_CAP) * t,
+  );
+  return out;
+}
+
+/**
+ * Scales a transient FX stroke width by `strokeWidthScale` while:
+ * - Preserving exact `baseWidthPx` untouched when `strokeWidthScale >= 1` or omitted/NaN,
+ * - Enforcing the `minWidthPx` (default `1.2px`) geometric floor when `baseWidthPx >= minWidthPx`,
+ * - Never thickening an already-fading stroke thinner than `minWidthPx`.
+ */
+export function resolveTransientFxStrokeWidth(
+  baseWidthPx: number,
+  strokeWidthScale = 1,
+  minWidthPx = TRANSIENT_FX_MIN_STROKE_WIDTH_PX,
+): number {
+  if (!Number.isFinite(baseWidthPx) || baseWidthPx <= 0) {
+    return 0;
+  }
+  if (Number.isNaN(strokeWidthScale) || strokeWidthScale >= 1) {
+    return baseWidthPx;
+  }
+  const safeScale =
+    strokeWidthScale < TRANSIENT_FX_MIN_STROKE_WIDTH_SCALE
+      ? TRANSIENT_FX_MIN_STROKE_WIDTH_SCALE
+      : strokeWidthScale;
+  const floorPx =
+    Number.isFinite(minWidthPx) && minWidthPx > 0 ? minWidthPx : TRANSIENT_FX_MIN_STROKE_WIDTH_PX;
+  if (baseWidthPx <= floorPx) {
+    return baseWidthPx;
+  }
+  const scaled = baseWidthPx * safeScale;
+  return scaled < floorPx ? floorPx : scaled;
 }

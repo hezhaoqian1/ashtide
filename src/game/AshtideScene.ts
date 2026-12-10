@@ -138,6 +138,7 @@ import {
   createHorizonHordeScratch,
   createSwarmLodHullOutlineScratch,
   createThrottleRedlineScratch,
+  createTransientFxCongestionScratch,
   createVolatileCoreToneScratch,
   drawAshWarderBulwarkField,
   drawAshWarderDetailOverlay,
@@ -163,6 +164,7 @@ import {
   fillCongestedSparkStyle,
   fillEnragedVisualTone,
   fillStarPolyFast,
+  fillTransientFxCongestionProfile,
   fillVolatileCoreVisualTone,
   getEliteVisualMarker,
   getTurretFeelProfile,
@@ -176,6 +178,7 @@ import {
   resolveSwarmLodHullOutline,
   resolveSwarmLodStyle,
   resolveThrottleRedlineState,
+  resolveTransientFxStrokeWidth,
   selectCombatParticleSlot,
   shouldDrawEntityHealthBar,
   writeExpansionAshlingHullVerts,
@@ -202,6 +205,7 @@ import {
   type MutableThrottleRedlineState,
   type SwarmLodVisualFlags,
   type ThrottleRedlineState,
+  type TransientFxCongestionProfile,
   type TurretAimPreviewInput,
   type TurretClipBounds,
   type VolatileCoreTone,
@@ -4061,6 +4065,10 @@ export class AshtideScene extends Phaser.Scene {
     lengthScale: 1,
     widthPx: 2,
   };
+  private readonly transientFxCongestionScratch: TransientFxCongestionProfile =
+    createTransientFxCongestionScratch();
+  private readonly routineRingDrawOrderScratch = new Int32Array(MAX_IMPACT_RINGS);
+  private readonly routineRingProgressScratch = new Float64Array(MAX_IMPACT_RINGS);
   private impactRings: ImpactRing[] = [];
   private impactRingCursor = 0;
   private blastBands: BlastBandEffect[] = [];
@@ -4229,6 +4237,8 @@ export class AshtideScene extends Phaser.Scene {
     flashIntensity: number;
     seed: number;
     clipBounds: ClipBoundsRect;
+    strokeWidthScale: number;
+    secondaryDetailScale: number;
   } = {
     viaPylon: false,
     alpha: 1,
@@ -4236,6 +4246,8 @@ export class AshtideScene extends Phaser.Scene {
     flashIntensity: 1,
     seed: 0,
     clipBounds: WORLD_HIGHWAY_CLIP_BOUNDS,
+    strokeWidthScale: 1,
+    secondaryDetailScale: 1,
   };
   private readonly bankshotOptScratch: {
     alpha: number;
@@ -4256,12 +4268,16 @@ export class AshtideScene extends Phaser.Scene {
     alphaScale: number;
     clipBounds: ClipBoundsRect;
     angle: number | undefined;
+    strokeWidthScale: number;
+    secondaryDetailScale: number;
   } = {
     flashEnabled: true,
     flashIntensity: 1,
     alphaScale: 1,
     clipBounds: WORLD_HIGHWAY_CLIP_BOUNDS,
     angle: undefined,
+    strokeWidthScale: 1,
+    secondaryDetailScale: 1,
   };
   private readonly emberDetOptScratch: {
     flashEnabled: boolean;
@@ -4269,12 +4285,16 @@ export class AshtideScene extends Phaser.Scene {
     alphaScale: number;
     seed: number;
     clipBounds: ClipBoundsRect;
+    strokeWidthScale: number;
+    secondaryDetailScale: number;
   } = {
     flashEnabled: true,
     flashIntensity: 1,
     alphaScale: 1,
     seed: 0,
     clipBounds: WORLD_HIGHWAY_CLIP_BOUNDS,
+    strokeWidthScale: 1,
+    secondaryDetailScale: 1,
   };
   private readonly quenchOptScratch: {
     flashEnabled: boolean;
@@ -4293,12 +4313,16 @@ export class AshtideScene extends Phaser.Scene {
     alphaScale: number;
     seed: number;
     clipBounds: ClipBoundsRect;
+    strokeWidthScale: number;
+    secondaryDetailScale: number;
   } = {
     flashEnabled: true,
     flashIntensity: 1,
     alphaScale: 1,
     seed: 0,
     clipBounds: WORLD_HIGHWAY_CLIP_BOUNDS,
+    strokeWidthScale: 1,
+    secondaryDetailScale: 1,
   };
   private readonly bulwarkOptScratch: {
     flashEnabled: boolean;
@@ -5364,6 +5388,7 @@ export class AshtideScene extends Phaser.Scene {
     this.hitImpactRingBrightBurstTick = -1;
     this.hitImpactRingBrightBurstState = false;
     this.chainSweepBrightCooldownMs = 0;
+    fillTransientFxCongestionProfile(0, this.transientFxCongestionScratch);
     for (let i = 0; i < this.particles.length; i += 1) {
       const p = this.particles[i]!;
       p.active = false;
@@ -9098,6 +9123,7 @@ export class AshtideScene extends Phaser.Scene {
       this.hitImpactRingBrightBurstTick = -1;
       this.hitImpactRingBrightBurstState = false;
       this.chainSweepBrightCooldownMs = 0;
+      fillTransientFxCongestionProfile(0, this.transientFxCongestionScratch);
       this.bankshotSparkFxPool.length = 0;
       this.bankshotSparkFxCursor = 0;
       this.overkillRingFxPool.length = 0;
@@ -10592,6 +10618,55 @@ export class AshtideScene extends Phaser.Scene {
     for (let i = 0; i < this.particles.length; i += 1) {
       const p = this.particles[i]!;
       if (p.active && p.kind !== 'steam') {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  /**
+   * Returns a read-only view of the pre-allocated zero-GC multi-pool transient FX congestion profile
+   * computed during the most recent `renderWorld` pass (or reset to sparse baseline on lifecycle clear).
+   */
+  public getTransientFxCongestionProfile(): Readonly<TransientFxCongestionProfile> {
+    return this.transientFxCongestionScratch;
+  }
+
+  /**
+   * Single O(poolCaps) zero-GC integer count of active transient FX entries across all 6 pools:
+   * routine `impactRings` (excluding `highPriority` Boss/tactical & corrupted slots),
+   * `chainSweeps`, `arcChainFxPool`, `overkillRingFxPool`, `emberBurstFxPool`, and `fuelAirFxPool`.
+   */
+  private countActiveTransientFx(): number {
+    let count = 0;
+    for (let i = 0; i < this.impactRings.length; i += 1) {
+      const ring = this.impactRings[i]!;
+      if (ring.active && !ring.highPriority && !isCorruptedImpactRing(ring)) {
+        count += 1;
+      }
+    }
+    for (let i = 0; i < this.chainSweeps.length; i += 1) {
+      if (this.chainSweeps[i]!.active) {
+        count += 1;
+      }
+    }
+    for (let i = 0; i < this.arcChainFxPool.length; i += 1) {
+      if (this.arcChainFxPool[i]!.active) {
+        count += 1;
+      }
+    }
+    for (let i = 0; i < this.overkillRingFxPool.length; i += 1) {
+      if (this.overkillRingFxPool[i]!.active) {
+        count += 1;
+      }
+    }
+    for (let i = 0; i < this.emberBurstFxPool.length; i += 1) {
+      if (this.emberBurstFxPool[i]!.active) {
+        count += 1;
+      }
+    }
+    for (let i = 0; i < this.fuelAirFxPool.length; i += 1) {
+      if (this.fuelAirFxPool[i]!.active) {
         count += 1;
       }
     }
@@ -14935,90 +15010,166 @@ export class AshtideScene extends Phaser.Scene {
     return activeCombat;
   }
 
+  private drawSingleImpactRing(
+    fx: Phaser.GameObjects.Graphics,
+    ring: ImpactRing,
+    flashVisible: boolean,
+    flashIntensity: number,
+    strokeWidthScale: number,
+  ): void {
+    const t = clamp(ring.elapsedMs / Math.max(1, ring.lifeMs), 0, 1);
+    const easeOut = 1 - (1 - t) * (1 - t);
+    const radius = ring.startRadius + (ring.endRadius - ring.startRadius) * easeOut;
+    const ringBright = ring.bright !== false;
+    const ringFlashVisible = flashVisible && ringBright;
+    const ringColor = ringFlashVisible
+      ? ring.color === 0xef4444 || ring.color === 0xf87171
+        ? 0xfca5a5
+        : ring.color === 0xdc566a || ring.color === 0xfb7185
+          ? 0xfda4af
+          : ring.color === 0xff6b2b ||
+              ring.color === 0xd4a56a ||
+              ring.color === 0xf97316 ||
+              ring.color === 0xb8864b ||
+              ring.color === 0xfb923c
+            ? 0xfdba74
+            : ring.color === 0xf59e0b ||
+                ring.color === 0xd99226 ||
+                ring.color === 0xd99a24 ||
+                ring.color === 0xfbbf24
+              ? 0xfbbf24
+              : ring.color === 0xdcb93a || ring.color === 0xffe14d
+                ? 0xfde047
+                : ring.color === 0x5ea3cc || ring.color === 0x38bdf8
+                  ? 0x7dd3fc
+                  : ring.color
+      : 0xd4a56a;
+    // Non-flash ochre 0xd4a56a @ 0.78*(1-t)^1.15 clears WCAG >= 3.05:1 (float & 8-bit) across #181c23..#333845 + 1x/2x Bulwark aura at t=0;
+    // cooldown-throttled rapid hit rings (!ringBright) render calm steady trim @ 0.36 (ΔL <= 0.081 < 0.09, zero > 3 Hz flash);
+    // flash tiers interpolate monotonically >= L(0%) & >= 3.05:1 across bare + 1x/2x Bulwark aura fills.
+    let alpha: number;
+    if (ringFlashVisible) {
+      let floorAlpha: number;
+      let peakAlpha: number;
+      if (ringColor === 0xfca5a5) {
+        floorAlpha = 0.85;
+        peakAlpha = Math.max(ring.alpha, 0.98);
+      } else if (ringColor === 0xfda4af) {
+        floorAlpha = 0.84;
+        peakAlpha = Math.max(ring.alpha, 0.98);
+      } else if (
+        ringColor === 0xfdba74 ||
+        ringColor === 0xfbbf24 ||
+        ringColor === 0x7dd3fc
+      ) {
+        floorAlpha = 0.78;
+        peakAlpha = Math.max(ring.alpha, 0.96);
+      } else if (ringColor === 0xf8fafc) {
+        // Single-kill crisp ring: 0% ochre 0xd4a56a@0.78 < 1%..100% @0.57..0.62 (preserves R20-3 <= 0.62 cap)
+        floorAlpha = 0.57;
+        peakAlpha = Math.max(ring.alpha, 0.62);
+      } else {
+        floorAlpha = 0.68;
+        peakAlpha = Math.max(ring.alpha, 0.88);
+      }
+      alpha = (1 - t) * (floorAlpha + (peakAlpha - floorAlpha) * flashIntensity);
+    } else {
+      alpha = Math.pow(1 - t, 1.15) * (ringBright ? 0.78 : 0.36);
+    }
+    const ringWidth = resolveTransientFxStrokeWidth(3.5 * (1 - t) + 1, strokeWidthScale);
+    drawPrecomputedRingFast(
+      fx,
+      ring.x,
+      ring.y,
+      radius,
+      14,
+      ringWidth,
+      ringColor,
+      alpha,
+      ring.y < DEFENSE_LINE_Y ? WORLD_HIGHWAY_CLIP_BOUNDS : WORLD_PROJECTILE_CLIP_BOUNDS,
+    );
+  }
+
   private drawImpactRingLayer(
     fx: Phaser.GameObjects.Graphics,
     flashVisible: boolean,
     flashIntensity: number,
     highPriorityOnly: boolean,
+    strokeWidthScale = 1,
+    routineRingCap = MAX_IMPACT_RINGS,
   ): void {
-    for (let i = 0; i < this.impactRings.length; i += 1) {
+    const poolLen = this.impactRings.length;
+    if (highPriorityOnly) {
+      for (let i = 0; i < poolLen; i += 1) {
+        const ring = this.impactRings[i]!;
+        if (!ring.active || !ring.highPriority || isCorruptedImpactRing(ring)) {
+          continue;
+        }
+        // High-priority Boss/tactical rings are 100% exempt from multi-pool congestion slimming & capping
+        this.drawSingleImpactRing(fx, ring, flashVisible, flashIntensity, 1);
+      }
+      return;
+    }
+
+    const maxRoutineDraw = Number.isFinite(routineRingCap)
+      ? Math.max(0, Math.floor(routineRingCap))
+      : routineRingCap === Number.NEGATIVE_INFINITY
+        ? 0
+        : MAX_IMPACT_RINGS;
+    if (maxRoutineDraw <= 0) {
+      return;
+    }
+    if (maxRoutineDraw >= poolLen) {
+      for (let i = 0; i < poolLen; i += 1) {
+        const ring = this.impactRings[i]!;
+        if (!ring.active || ring.highPriority || isCorruptedImpactRing(ring)) {
+          continue;
+        }
+        this.drawSingleImpactRing(fx, ring, flashVisible, flashIntensity, strokeWidthScale);
+      }
+      return;
+    }
+
+    // Zero-GC top-K selection of freshest active routine rings (lowest elapsedMs / lifeMs progress)
+    const cap = Math.min(maxRoutineDraw, this.routineRingDrawOrderScratch.length);
+    const order = this.routineRingDrawOrderScratch;
+    const progs = this.routineRingProgressScratch;
+    let kept = 0;
+    for (let i = 0; i < poolLen; i += 1) {
       const ring = this.impactRings[i]!;
-      if (
-        !ring.active ||
-        Boolean(ring.highPriority) !== highPriorityOnly ||
-        isCorruptedImpactRing(ring)
-      ) {
+      if (!ring.active || ring.highPriority || isCorruptedImpactRing(ring)) {
         continue;
       }
-      const t = clamp(ring.elapsedMs / Math.max(1, ring.lifeMs), 0, 1);
-      const easeOut = 1 - (1 - t) * (1 - t);
-      const radius = ring.startRadius + (ring.endRadius - ring.startRadius) * easeOut;
-      const ringBright = ring.bright !== false;
-      const ringFlashVisible = flashVisible && ringBright;
-      const ringColor = ringFlashVisible
-        ? ring.color === 0xef4444 || ring.color === 0xf87171
-          ? 0xfca5a5
-          : ring.color === 0xdc566a || ring.color === 0xfb7185
-            ? 0xfda4af
-            : ring.color === 0xff6b2b ||
-                ring.color === 0xd4a56a ||
-                ring.color === 0xf97316 ||
-                ring.color === 0xb8864b ||
-                ring.color === 0xfb923c
-              ? 0xfdba74
-              : ring.color === 0xf59e0b ||
-                  ring.color === 0xd99226 ||
-                  ring.color === 0xd99a24 ||
-                  ring.color === 0xfbbf24
-                ? 0xfbbf24
-                : ring.color === 0xdcb93a || ring.color === 0xffe14d
-                  ? 0xfde047
-                  : ring.color === 0x5ea3cc || ring.color === 0x38bdf8
-                    ? 0x7dd3fc
-                    : ring.color
-        : 0xd4a56a;
-      // Non-flash ochre 0xd4a56a @ 0.78*(1-t)^1.15 clears WCAG >= 3.05:1 (float & 8-bit) across #181c23..#333845 + 1x/2x Bulwark aura at t=0;
-      // cooldown-throttled rapid hit rings (!ringBright) render calm steady trim @ 0.36 (ΔL <= 0.081 < 0.09, zero > 3 Hz flash);
-      // flash tiers interpolate monotonically >= L(0%) & >= 3.05:1 across bare + 1x/2x Bulwark aura fills.
-      let alpha: number;
-      if (ringFlashVisible) {
-        let floorAlpha: number;
-        let peakAlpha: number;
-        if (ringColor === 0xfca5a5) {
-          floorAlpha = 0.85;
-          peakAlpha = Math.max(ring.alpha, 0.98);
-        } else if (ringColor === 0xfda4af) {
-          floorAlpha = 0.84;
-          peakAlpha = Math.max(ring.alpha, 0.98);
-        } else if (
-          ringColor === 0xfdba74 ||
-          ringColor === 0xfbbf24 ||
-          ringColor === 0x7dd3fc
-        ) {
-          floorAlpha = 0.78;
-          peakAlpha = Math.max(ring.alpha, 0.96);
-        } else if (ringColor === 0xf8fafc) {
-          // Single-kill crisp ring: 0% ochre 0xd4a56a@0.78 < 1%..100% @0.57..0.62 (preserves R20-3 <= 0.62 cap)
-          floorAlpha = 0.57;
-          peakAlpha = Math.max(ring.alpha, 0.62);
-        } else {
-          floorAlpha = 0.68;
-          peakAlpha = Math.max(ring.alpha, 0.88);
+      const progress = (ring.elapsedMs > 0 ? ring.elapsedMs : 0) / ring.lifeMs;
+      if (kept < cap) {
+        let pos = kept;
+        while (pos > 0 && progress < progs[pos - 1]!) {
+          order[pos] = order[pos - 1]!;
+          progs[pos] = progs[pos - 1]!;
+          pos -= 1;
         }
-        alpha = (1 - t) * (floorAlpha + (peakAlpha - floorAlpha) * flashIntensity);
-      } else {
-        alpha = Math.pow(1 - t, 1.15) * (ringBright ? 0.78 : 0.36);
+        order[pos] = i;
+        progs[pos] = progress;
+        kept += 1;
+      } else if (progress < progs[kept - 1]!) {
+        let pos = kept - 1;
+        while (pos > 0 && progress < progs[pos - 1]!) {
+          order[pos] = order[pos - 1]!;
+          progs[pos] = progs[pos - 1]!;
+          pos -= 1;
+        }
+        order[pos] = i;
+        progs[pos] = progress;
       }
-      drawPrecomputedRingFast(
+    }
+    // Reverse painter's order: draw older fading rings first so fresher routine impact cues paint cleanly on top
+    for (let k = kept - 1; k >= 0; k -= 1) {
+      this.drawSingleImpactRing(
         fx,
-        ring.x,
-        ring.y,
-        radius,
-        14,
-        3.5 * (1 - t) + 1,
-        ringColor,
-        alpha,
-        ring.y < DEFENSE_LINE_Y ? WORLD_HIGHWAY_CLIP_BOUNDS : WORLD_PROJECTILE_CLIP_BOUNDS,
+        this.impactRings[order[k]!]!,
+        flashVisible,
+        flashIntensity,
+        strokeWidthScale,
       );
     }
   }
@@ -18556,9 +18707,22 @@ export class AshtideScene extends Phaser.Scene {
 
     // ── fxGfx Layer 2: Low-tier ground ripples, thermal sweeps & tethers (drawn beneath turret FX & player projectiles) ──
     const flashIntensity = flashVisible ? this.accessibility.flashIntensity : 0;
+    const transientFxProfile = fillTransientFxCongestionProfile(
+      this.countActiveTransientFx(),
+      this.transientFxCongestionScratch,
+    );
+    const transientStrokeScale = transientFxProfile.strokeWidthScale;
+    const transientDetailScale = transientFxProfile.secondaryDetailScale;
 
     // Draw routine low-priority kill/hit/mortar impact rings (Layer 2; high-priority tactical/Boss rings draw in Layer 5)
-    this.drawImpactRingLayer(fx, flashVisible, flashIntensity, false);
+    this.drawImpactRingLayer(
+      fx,
+      flashVisible,
+      flashIntensity,
+      false,
+      transientStrokeScale,
+      transientFxProfile.routineRingCap,
+    );
 
     // Draw merged horde chain-sweep / ash-collapse fractures & smoke puffs
     for (let i = 0; i < this.chainSweeps.length; i += 1) {
@@ -18579,7 +18743,10 @@ export class AshtideScene extends Phaser.Scene {
       if (sweep.pointCount >= 2) {
         const sweepBright = sweep.bright !== false;
         const sweepFlashVisible = flashVisible && sweepBright;
-        const outerWidth = isCollapse ? 3.2 : 2.2;
+        const outerWidth = resolveTransientFxStrokeWidth(
+          isCollapse ? 3.2 : 2.2,
+          transientStrokeScale,
+        );
         const outerColor = sweepFlashVisible ? 0xfbbf24 : 0xb6c5d6;
         // Bright 0%: 0xb6c5d6 @ 0.74; Bright 1%..100%: 0xfbbf24 @ 0.84..0.96 (strictly monotonic float & 8-bit across all fades & 2x Bulwark);
         // Throttled (!sweepBright): calm 0xb6c5d6 @ 0.74 * 0.36 (ΔL <= 0.070 < 0.09, zero inner white core).
@@ -18672,6 +18839,8 @@ export class AshtideScene extends Phaser.Scene {
 
     // Low-tier expansion area ripples (#overkill concussion ring, #50 bulwark slam, #23 quench cryo cone)
     this.concussionOptScratch.clipBounds = WORLD_HIGHWAY_CLIP_BOUNDS;
+    this.concussionOptScratch.strokeWidthScale = transientStrokeScale;
+    this.concussionOptScratch.secondaryDetailScale = transientDetailScale;
     for (let i = 0; i < this.overkillRingFxPool.length; i += 1) {
       const entry = this.overkillRingFxPool[i]!;
       if (!entry.active) {
@@ -19125,6 +19294,8 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     this.arcBoltOptScratch.clipBounds = WORLD_HIGHWAY_CLIP_BOUNDS;
+    this.arcBoltOptScratch.strokeWidthScale = transientStrokeScale;
+    this.arcBoltOptScratch.secondaryDetailScale = transientDetailScale;
     for (let i = 0; i < this.arcChainFxPool.length; i += 1) {
       const entry = this.arcChainFxPool[i]!;
       if (!entry.active) {
@@ -19148,6 +19319,8 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     this.emberDetOptScratch.clipBounds = WORLD_HIGHWAY_CLIP_BOUNDS;
+    this.emberDetOptScratch.strokeWidthScale = transientStrokeScale;
+    this.emberDetOptScratch.secondaryDetailScale = transientDetailScale;
     for (let i = 0; i < this.emberBurstFxPool.length; i += 1) {
       const entry = this.emberBurstFxPool[i]!;
       if (!entry.active) {
@@ -19171,6 +19344,8 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     this.fuelAirOptScratch.clipBounds = WORLD_HIGHWAY_CLIP_BOUNDS;
+    this.fuelAirOptScratch.strokeWidthScale = transientStrokeScale;
+    this.fuelAirOptScratch.secondaryDetailScale = transientDetailScale;
     for (let i = 0; i < this.fuelAirFxPool.length; i += 1) {
       const entry = this.fuelAirFxPool[i]!;
       if (!entry.active) {

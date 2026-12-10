@@ -9,6 +9,41 @@
  * - WCAG 2.1 compliant industrial wasteland palette & Flash-OFF monotonic luminance safety.
  */
 
+import {
+  TRANSIENT_FX_MIN_SECONDARY_DETAIL_SCALE,
+  TRANSIENT_FX_MIN_STROKE_WIDTH_PX,
+  resolveTransientFxStrokeWidth,
+} from './vfxBudget';
+
+function resolveSecondaryDetailScale(scale: number | undefined): number {
+  if (scale === undefined || Number.isNaN(scale) || scale >= 1) {
+    return 1;
+  }
+  return scale < TRANSIENT_FX_MIN_SECONDARY_DETAIL_SCALE
+    ? TRANSIENT_FX_MIN_SECONDARY_DETAIL_SCALE
+    : scale;
+}
+
+/**
+ * Evaluates the 1.2px geometric floor against the UNSCALED base stroke width before applying
+ * secondary detail slimming, preventing innerDetailFactor from pulling >= 1.2px strokes below 1.2px
+ * while never fattening already-thin fading strokes (< 1.2px).
+ */
+function resolveConcussionInnerStrokeWidth(
+  baseWidthPx: number,
+  strokeWidthScale: number | undefined,
+  innerDetailFactor: number,
+): number {
+  if (!Number.isFinite(baseWidthPx) || baseWidthPx <= 0) {
+    return 0;
+  }
+  if (baseWidthPx <= TRANSIENT_FX_MIN_STROKE_WIDTH_PX) {
+    return baseWidthPx;
+  }
+  const scaled = resolveTransientFxStrokeWidth(baseWidthPx, strokeWidthScale) * innerDetailFactor;
+  return scaled < TRANSIENT_FX_MIN_STROKE_WIDTH_PX ? TRANSIENT_FX_MIN_STROKE_WIDTH_PX : scaled;
+}
+
 export interface ProceduralGraphicsLike {
   fillStyle(color: number, alpha?: number): unknown;
   lineStyle(lineWidth: number, color: number, alpha?: number): unknown;
@@ -111,6 +146,8 @@ export interface ArcChainBoltOptions {
   readonly flashIntensity: number;
   readonly seed: number;
   readonly clipBounds?: ClipBoundsRect | undefined;
+  readonly strokeWidthScale?: number | undefined;
+  readonly secondaryDetailScale?: number | undefined;
 }
 
 export interface AsherExpansionMarkersInput {
@@ -139,6 +176,8 @@ export interface ConcussionRingOptions {
   readonly clipBounds?: ClipBoundsRect | undefined;
   readonly angle?: number | undefined;
   readonly alphaScale?: number | undefined;
+  readonly strokeWidthScale?: number | undefined;
+  readonly secondaryDetailScale?: number | undefined;
 }
 
 export interface EmberDetonationOptions {
@@ -147,6 +186,8 @@ export interface EmberDetonationOptions {
   readonly seed: number;
   readonly clipBounds?: ClipBoundsRect | undefined;
   readonly alphaScale?: number | undefined;
+  readonly strokeWidthScale?: number | undefined;
+  readonly secondaryDetailScale?: number | undefined;
 }
 
 export interface QuenchCryoConeOptions {
@@ -162,6 +203,8 @@ export interface FuelAirDetonationOptions {
   readonly clipBounds?: ClipBoundsRect | undefined;
   readonly seed?: number | undefined;
   readonly alphaScale?: number | undefined;
+  readonly strokeWidthScale?: number | undefined;
+  readonly secondaryDetailScale?: number | undefined;
 }
 
 export interface PainShackleTetherOptions {
@@ -3317,10 +3360,18 @@ export function drawArcChainBolt(
     ? lerpColorHex(0xc4b54a, 0xfbf4be, effFlash)
     : lerpColorHex(0xb9a83a, 0xf7eda0, effFlash);
 
+  const detailScale = resolveSecondaryDetailScale(opts.secondaryDetailScale);
   const outerAlpha = baseAlpha * (opts.viaPylon ? lerp(0.46, 0.72, effFlash) : lerp(0.42, 0.68, effFlash));
   const coreAlpha = baseAlpha * (opts.viaPylon ? lerp(0.80, 0.98, effFlash) : lerp(0.78, 0.98, effFlash));
-  const outerW = opts.viaPylon ? lerp(4.6, 6.2, effFlash) : lerp(3.8, 5.2, effFlash);
-  const coreW = opts.viaPylon ? lerp(2.0, 2.6, effFlash) : lerp(1.6, 2.2, effFlash);
+  const baseOuterW = opts.viaPylon ? lerp(4.6, 6.2, effFlash) : lerp(3.8, 5.2, effFlash);
+  const outerW = resolveTransientFxStrokeWidth(
+    detailScale >= 1 ? baseOuterW : baseOuterW * (0.78 + 0.22 * detailScale),
+    opts.strokeWidthScale,
+  );
+  const coreW = resolveTransientFxStrokeWidth(
+    opts.viaPylon ? lerp(2.0, 2.6, effFlash) : lerp(1.6, 2.2, effFlash),
+    opts.strokeWidthScale,
+  );
 
   const dx = ex - sx;
   const dy = ey - sy;
@@ -3329,7 +3380,8 @@ export function drawArcChainBolt(
   if (dist < 1e-3) {
     // Degenerate zero-length discharge: render clipped spark diamond at point
     g.fillStyle(coreColor, coreAlpha);
-    const nodeR = opts.viaPylon ? 3.5 : 2.6;
+    const baseNodeR = opts.viaPylon ? 3.5 : 2.6;
+    const nodeR = detailScale >= 1 ? baseNodeR : baseNodeR * (0.7 + 0.3 * detailScale);
     if (hasClip) {
       fillClippedDiamond(g, sx, sy, nodeR, loX, hiX, loY, hiY);
     } else {
@@ -3372,7 +3424,8 @@ export function drawArcChainBolt(
   drawPolylineFast(g, ARC_BOLT_SCRATCH_XY, segCount + 1, coreW, coreColor, coreAlpha, opts.clipBounds);
 
   // Pass 3: endpoint contact nodes (clamped strictly inside clipBounds)
-  const nodeR = opts.viaPylon ? 3.4 : 2.6;
+  const baseNodeR = opts.viaPylon ? 3.4 : 2.6;
+  const nodeR = detailScale >= 1 ? baseNodeR : baseNodeR * (0.7 + 0.3 * detailScale);
   const nodeAlpha = baseAlpha * lerp(0.74, 0.96, effFlash);
   g.fillStyle(coreColor, nodeAlpha);
   if (hasClip) {
@@ -3763,7 +3816,10 @@ export function drawConcussionShockRing(
       startAngle,
       endAngle,
       8,
-      lerp(2.6, 3.8, effFlash) * (0.55 + 0.45 * fade),
+      resolveTransientFxStrokeWidth(
+        lerp(2.6, 3.8, effFlash) * (0.55 + 0.45 * fade),
+        opts.strokeWidthScale,
+      ),
       outerColor,
       visFade * lerp(0.90, 0.98, effFlash),
       opts.clipBounds,
@@ -3771,7 +3827,10 @@ export function drawConcussionShockRing(
 
     // 2. Flanking 90-degree directional cone boundary rails
     const flankStartR = curR * 0.16;
-    const flankW = lerp(1.5, 2.3, effFlash) * (0.5 + 0.5 * fade);
+    const flankW = resolveTransientFxStrokeWidth(
+      lerp(1.5, 2.3, effFlash) * (0.5 + 0.5 * fade),
+      opts.strokeWidthScale,
+    );
     const flankAlpha = visFade * lerp(0.88, 0.96, effFlash);
     if (typeof g.fillTriangle === 'function') {
       let flankStyleSet = false;
@@ -3850,6 +3909,9 @@ export function drawConcussionShockRing(
       strokeScratchSegs(g, MARKER_SEG_SCRATCH, flankSegs, flankW, outerColor, flankAlpha, opts.clipBounds);
     }
 
+    const detailScale = resolveSecondaryDetailScale(opts.secondaryDetailScale);
+    const innerDetailFactor = detailScale >= 1 ? 1 : 0.78 + 0.22 * detailScale;
+
     // 3. Secondary inner 90-degree shock front arc
     drawArcOutlineFast(
       g,
@@ -3859,14 +3921,22 @@ export function drawConcussionShockRing(
       startAngle,
       endAngle,
       6,
-      lerp(1.4, 2.2, effFlash) * (0.5 + 0.5 * fade),
+      resolveConcussionInnerStrokeWidth(
+        lerp(1.4, 2.2, effFlash) * (0.5 + 0.5 * fade),
+        opts.strokeWidthScale,
+        innerDetailFactor,
+      ),
       innerColor,
       visFade * lerp(0.88, 0.96, effFlash),
       opts.clipBounds,
     );
 
     // 4. Center directional impulse spine along opts.angle
-    const spineW = lerp(1.2, 1.9, effFlash) * (0.5 + 0.5 * fade);
+    const spineW = resolveConcussionInnerStrokeWidth(
+      lerp(1.2, 1.9, effFlash) * (0.5 + 0.5 * fade),
+      opts.strokeWidthScale,
+      innerDetailFactor,
+    );
     const spineAlpha = visFade * lerp(0.86, 0.94, effFlash);
     if (typeof g.fillTriangle === 'function') {
       emitRadialRibbonFast(
@@ -3913,19 +3983,28 @@ export function drawConcussionShockRing(
     y,
     curR,
     12,
-    lerp(2.6, 3.8, effFlash) * (0.55 + 0.45 * fade),
+    resolveTransientFxStrokeWidth(
+      lerp(2.6, 3.8, effFlash) * (0.55 + 0.45 * fade),
+      opts.strokeWidthScale,
+    ),
     outerColor,
     visFade * lerp(0.90, 0.98, effFlash),
     opts.clipBounds,
   );
 
+  const detailScale = resolveSecondaryDetailScale(opts.secondaryDetailScale);
+  const innerDetailFactor = detailScale >= 1 ? 1 : 0.78 + 0.22 * detailScale;
   drawRingOutlineFast(
     g,
     x,
     y,
     innerR,
     8,
-    lerp(1.4, 2.2, effFlash) * (0.5 + 0.5 * fade),
+    resolveConcussionInnerStrokeWidth(
+      lerp(1.4, 2.2, effFlash) * (0.5 + 0.5 * fade),
+      opts.strokeWidthScale,
+      innerDetailFactor,
+    ),
     innerColor,
     visFade * lerp(0.88, 0.96, effFlash),
     opts.clipBounds,
@@ -3973,22 +4052,29 @@ export function drawEmberDetonationBurst(
   const ringColor = lerpColorHex(0xf88c92, 0xffb4ba, effFlash);
   const shardColor = lerpColorHex(0xee9c4a, 0xffd28c, effFlash);
 
+  const detailScale = resolveSecondaryDetailScale(opts.secondaryDetailScale);
   drawRingOutlineFast(
     g,
     x,
     y,
     ringR,
     12,
-    lerp(2.4, 3.6, effFlash) * (0.5 + 0.5 * fade),
+    resolveTransientFxStrokeWidth(
+      lerp(2.4, 3.6, effFlash) * (0.5 + 0.5 * fade),
+      opts.strokeWidthScale,
+    ),
     ringColor,
     visFade * lerp(0.90, 0.98, effFlash),
     opts.clipBounds,
   );
 
-  // Charge-scaled deterministic shrapnel diamonds radiating outward
-  const shardCount = 4 + safeCharges * 2;
+  // Charge-scaled deterministic shrapnel diamonds radiating outward (trimmed under multi-pool congestion)
+  const baseShardCount = 4 + safeCharges * 2;
+  const shardCount =
+    detailScale >= 1 ? baseShardCount : Math.max(3, Math.round(baseShardCount * detailScale));
   const shardDist = radius * (0.22 + 0.72 * t);
-  const shardR = (2.4 + safeCharges * 0.35) * (0.45 + 0.55 * fade);
+  const baseShardR = (2.4 + safeCharges * 0.35) * (0.45 + 0.55 * fade);
+  const shardR = detailScale >= 1 ? baseShardR : baseShardR * (0.75 + 0.25 * detailScale);
   const shardAlpha = visFade * lerp(0.88, 0.98, effFlash);
   let shardStyleSet = false;
   for (let i = 0; i < shardCount; i += 1) {
@@ -4708,6 +4794,7 @@ export function drawFuelAirDetonation(
   );
 
   // 2. Twin concentric octagonal expansion rings via zero-strokePath annular ribbons
+  const detailScale = resolveSecondaryDetailScale(opts.secondaryDetailScale);
   drawArcOutlineFast(
     g,
     cx,
@@ -4716,7 +4803,10 @@ export function drawFuelAirDetonation(
     phase,
     phase + TWO_PI,
     8,
-    lerp(2.8, 4.4, effFlash) * (0.52 + 0.48 * fade),
+    resolveTransientFxStrokeWidth(
+      lerp(2.8, 4.4, effFlash) * (0.52 + 0.48 * fade),
+      opts.strokeWidthScale,
+    ),
     outerRingColor,
     visFade * lerp(0.90, 0.98, effFlash),
     opts.clipBounds,
@@ -4730,21 +4820,28 @@ export function drawFuelAirDetonation(
     innerPhase,
     innerPhase + TWO_PI,
     8,
-    lerp(1.8, 2.8, effFlash) * (0.50 + 0.50 * fade),
+    resolveTransientFxStrokeWidth(
+      lerp(1.8, 2.8, effFlash) * (0.50 + 0.50 * fade),
+      opts.strokeWidthScale,
+    ),
     innerGlowColor,
     visFade * lerp(0.88, 0.96, effFlash),
     opts.clipBounds,
   );
 
-  // 3. Six radial ignition pressure streaks strictly inside [0, outerR] & clipped to clipBounds
-  const streakStep = TWO_PI / 6;
+  // 3. Radial ignition pressure streaks strictly inside [0, outerR] & clipped to clipBounds (6 -> 3 under peak congestion)
+  const streakCount = detailScale >= 1 ? 6 : Math.max(3, Math.round(6 * detailScale));
+  const streakStep = TWO_PI / streakCount;
   const streakInnerR = innerR * 0.48;
-  const streakW = lerp(1.6, 2.5, effFlash) * (0.55 + 0.45 * fade);
+  const streakW = resolveTransientFxStrokeWidth(
+    lerp(1.6, 2.5, effFlash) * (0.55 + 0.45 * fade),
+    opts.strokeWidthScale,
+  );
   const streakAlpha = visFade * lerp(0.88, 0.96, effFlash);
   if (typeof g.fillTriangle === 'function') {
     const halfStreakW = streakW * 0.5;
     let streakStyleSet = false;
-    for (let i = 0; i < 6; i += 1) {
+    for (let i = 0; i < streakCount; i += 1) {
       const jitter = safeSeed !== 0 ? deterministicSignedUnit(safeSeed, i * 17 + 11) * 0.08 : 0;
       const a = phase + i * streakStep + jitter;
       const streakOuterR = outerR * ((i & 1) === 0 ? 0.98 : 0.90);
@@ -4771,7 +4868,7 @@ export function drawFuelAirDetonation(
     }
   } else {
     let streakSegs = 0;
-    for (let i = 0; i < 6; i += 1) {
+    for (let i = 0; i < streakCount; i += 1) {
       const jitter = safeSeed !== 0 ? deterministicSignedUnit(safeSeed, i * 17 + 11) * 0.08 : 0;
       const a = phase + i * streakStep + jitter;
       const ca = Math.cos(a);
