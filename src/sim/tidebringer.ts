@@ -213,6 +213,64 @@ function syncTurretRedlineZoneAfterVent(state: SimState): void {
     isInRedlineZone(turret.heat, maxHeat, turret.overheated, minRatio, maxRatio);
 }
 
+function computeBossEffectiveSnareMult(
+  asher: Pick<
+    Asher,
+    | 'snareTicksLeft'
+    | 'snareSpeedMult'
+    | 'quenchSlowTicksLeft'
+    | 'quenchSlowSpeedMult'
+    | 'slagBleedSlowTicksLeft'
+    | 'slagBleedSlowSpeedMult'
+    | 'hardness'
+  >,
+  kbResistRaw: number,
+): number {
+  const kbResist = clamp(sanitizeFinite(kbResistRaw, 0, 0, 1), 0, 1);
+  let mult = 1;
+  const snareTicks = Math.max(
+    0,
+    Math.trunc(sanitizeFinite(asher.snareTicksLeft ?? 0, 0, 0, 1_000_000)),
+  );
+  if (snareTicks > 0) {
+    const rawSnareMult = clamp(
+      sanitizeFinite(asher.snareSpeedMult ?? 1, 1, 0.01, 1),
+      0.01,
+      1,
+    );
+    mult = Math.min(mult, 1 - (1 - rawSnareMult) * (1 - 0.5 * kbResist));
+  }
+  const quenchTicks = Math.max(
+    0,
+    Math.trunc(sanitizeFinite(asher.quenchSlowTicksLeft ?? 0, 0, 0, 1_000_000)),
+  );
+  if (quenchTicks > 0) {
+    const rawQuenchMult = clamp(
+      sanitizeFinite(asher.quenchSlowSpeedMult ?? 1, 1, 0.01, 1),
+      0.01,
+      1,
+    );
+    mult = Math.min(mult, 1 - (1 - rawQuenchMult) * (1 - 0.5 * kbResist));
+  }
+  const slagTicks = Math.max(
+    0,
+    Math.trunc(sanitizeFinite(asher.slagBleedSlowTicksLeft ?? 0, 0, 0, 1_000_000)),
+  );
+  if (slagTicks > 0) {
+    const rawSlagMult = clamp(
+      sanitizeFinite(asher.slagBleedSlowSpeedMult ?? 1, 1, 0.01, 1),
+      0.01,
+      1,
+    );
+    const heavyResist = Math.max(
+      kbResist,
+      clamp(sanitizeFinite(asher.hardness ?? 0, 0, 0, 1), 0, 1) * 0.5,
+    );
+    mult = Math.min(mult, 1 - (1 - rawSlagMult) * (1 - 0.5 * heavyResist));
+  }
+  return mult;
+}
+
 function isBarrageCoreExposureBoss(asher: Pick<Asher, 'tidebringerId'>): boolean {
   return asher.tidebringerId === 'tidebringer-ashencrown';
 }
@@ -2189,19 +2247,60 @@ export function stepTidebringerAbilities(
           }
         }
       } else if (pressure?.kind === 'lunge_surge') {
-        const isWallLungeBoss =
-          (asher.stopRange ?? 0) <= 0 && asher.y >= state.world.defenseLineY - 1e-6;
+        const canReachWallLunge = (asher.stopRange ?? 0) <= 0;
+        const isWallLungeBoss = canReachWallLunge && asher.y >= state.world.defenseLineY - 1e-6;
+        const surgeVy =
+          sanitizeFinite(asher.speed, 0, 0, 5_000) *
+          sanitizeFinite(pressure.speedMultiplier, 1, 0, 20);
         if ((asher.surgeTicksLeft ?? 0) > 0) {
-          asher.kbResist = pressure.surgeKnockbackResist;
-          asher.vy = asher.speed * pressure.speedMultiplier;
-          const nextSurge = Math.max(0, asher.surgeTicksLeft! - 1);
-          asher.surgeTicksLeft = nextSurge;
-          if (nextSurge <= 0) {
+          const nextSurge = Math.max(
+            0,
+            Math.trunc(sanitizeFinite(asher.surgeTicksLeft!, 0, 0, 1_000_000)) - 1,
+          );
+          const stepKbResist = nextSurge <= 0 ? phase.knockbackResist : pressure.surgeKnockbackResist;
+          const predictedNextY =
+            asher.y + surgeVy * computeBossEffectiveSnareMult(asher, stepKbResist) * FIXED_DT;
+          const willReachWallThisTick =
+            canReachWallLunge &&
+            Number.isFinite(predictedNextY) &&
+            predictedNextY >= state.world.defenseLineY - 1e-6;
+          if (isWallLungeBoss || willReachWallThisTick) {
+            // [R59-C2-1 R2] Detect mid-surge arrival at defenseLineY on arrival Tick T itself
+            // (matching engine.ts:19661 effective snare step): clear surgeTicksLeft, restore
+            // phase.knockbackResist & pressureCooldownTicks immediately before engine.ts melee
+            // / Counter-Salvo / Bulwark Slam / Tick T+1 turret knockback run.
+            const fullInterval = Math.max(
+              1,
+              Math.trunc(
+                sanitizeFinite(asher.meleeAttackIntervalTicks ?? 120, 120, 1, 1_000_000),
+              ),
+            );
+            const currentMeleeCd = Math.max(
+              0,
+              Math.trunc(sanitizeFinite(asher.meleeAttackCooldownTicks ?? 0, 0, 0, 1_000_000)),
+            );
+            asher.surgeTicksLeft = 0;
+            asher.y = state.world.defenseLineY;
+            asher.vy = 0;
             asher.kbResist = phase.knockbackResist;
             asher.pressureCooldownTicks = Math.max(
               1,
               Math.round(pressure.intervalSec * TICK_RATE),
             );
+            if (!isWallLungeBoss || currentMeleeCd !== fullInterval) {
+              asher.meleeAttackCooldownTicks = 1;
+            }
+          } else {
+            asher.kbResist = pressure.surgeKnockbackResist;
+            asher.vy = surgeVy;
+            asher.surgeTicksLeft = nextSurge;
+            if (nextSurge <= 0) {
+              asher.kbResist = phase.knockbackResist;
+              asher.pressureCooldownTicks = Math.max(
+                1,
+                Math.round(pressure.intervalSec * TICK_RATE),
+              );
+            }
           }
         } else if (asher.telegraphKind === 'lunge_surge') {
           const nextTele = Math.max(0, (asher.telegraphTicksLeft ?? 0) - 1);
@@ -2223,10 +2322,19 @@ export function stepTidebringerAbilities(
               y: asher.y,
               value: pressure.speedMultiplier,
             });
-            if (isWallLungeBoss) {
-              // [R58-C5-1] Wall-pinned lunge_surge completes into an immediate wall-ram contact
-              // slam via engine.ts:19697 (meleeAttackCooldownTicks=1 -> nextCd=0 on this exact
-              // tick, respecting breach mult / Aegis / hullLossInTide) instead of a dead surge.
+            const surgeTicks = Math.max(1, Math.round(pressure.durationSec * TICK_RATE));
+            const nextSurge = Math.max(0, surgeTicks - 1);
+            const stepKbResist =
+              nextSurge <= 0 ? phase.knockbackResist : pressure.surgeKnockbackResist;
+            const predictedNextY =
+              asher.y + surgeVy * computeBossEffectiveSnareMult(asher, stepKbResist) * FIXED_DT;
+            const willReachWallThisTick =
+              canReachWallLunge &&
+              Number.isFinite(predictedNextY) &&
+              predictedNextY >= state.world.defenseLineY - 1e-6;
+            if (isWallLungeBoss || willReachWallThisTick) {
+              // [R58-C5-1 / R59-C2-1 R2] Wall-pinned & near-wall lunge_surge triggers complete
+              // directly into an immediate single wall-ram contact slam on Tick T (zero stale surge).
               asher.surgeTicksLeft = 0;
               asher.y = state.world.defenseLineY;
               asher.vy = 0;
@@ -2237,10 +2345,9 @@ export function stepTidebringerAbilities(
               );
               asher.meleeAttackCooldownTicks = 1;
             } else {
-              const surgeTicks = Math.max(1, Math.round(pressure.durationSec * TICK_RATE));
-              asher.surgeTicksLeft = Math.max(0, surgeTicks - 1);
+              asher.surgeTicksLeft = nextSurge;
               asher.kbResist = pressure.surgeKnockbackResist;
-              asher.vy = asher.speed * pressure.speedMultiplier;
+              asher.vy = surgeVy;
               if (asher.surgeTicksLeft <= 0) {
                 asher.kbResist = phase.knockbackResist;
                 asher.pressureCooldownTicks = Math.max(
