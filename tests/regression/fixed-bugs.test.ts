@@ -71,6 +71,7 @@ import {
   type TideProvider,
   type TurretHitEvent,
 } from '../../src/sim/index.ts';
+import { resolveEffectiveKnockbackResist } from '../../src/sim/constants.ts';
 import { getBossEngageY } from '../../src/sim/tide.ts';
 
 function createQuietTideProvider(): TideProvider {
@@ -2363,7 +2364,9 @@ describe('Regression Guardian 7: Cross-System heat_flare zero-heat vent-deflect,
     const unsnaredDy = controlSkitter.y - yBeforeSnaredStep;
 
     const expectedEffectiveSnare =
-      1 - (1 - HEAT_FLARE_VENT_BACKWASH_SNARE_MULT) * (1 - 0.5 * (redZoneSkitter.kbResist ?? 0));
+      1 -
+      (1 - HEAT_FLARE_VENT_BACKWASH_SNARE_MULT) *
+        (1 - 0.5 * resolveEffectiveKnockbackResist(redZoneSkitter));
     expect(snaredDy).toBeGreaterThan(0);
     expect(snaredDy, 'coolant-backwash chill pulse must slow red-zone #10 sprint').toBeLessThan(
       unsnaredDy,
