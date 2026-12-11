@@ -27,9 +27,9 @@ export const FIRST_DEFEAT_ASH_FLOOR = 20;
 
 export interface CalculateRunAshSettlementOptions {
   /**
-   * When true on a valid defeat (finalTide >= 1 && kills > 0), tops up total Ash earned to at least
-   * `FIRST_DEFEAT_ASH_FLOOR` (20) and records the top-up in `firstDefeatSupplyAsh`.
-   * Defaults to false to preserve base settlement formula & all legacy unit tests.
+   * When true on a valid early-tide defeat (finalTide >= 1 && finalTide <= 3 && kills > 0), tops up
+   * total Ash earned to at least `FIRST_DEFEAT_ASH_FLOOR` (20) and records the top-up in
+   * `firstDefeatSupplyAsh`. Defaults to false to preserve base settlement formula & legacy tests.
    */
   readonly enableFirstDefeatSupply?: boolean;
 }

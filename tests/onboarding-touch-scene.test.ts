@@ -17293,4 +17293,83 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       s.events.emit('shutdown');
     }
   });
+
+  it('60. [Audit a80e0e74 P2-1] Turret Showcase unlock records onboardingFunnel.onArmoryPurchase while insufficient-Ash and already-unlocked clicks do not', () => {
+    const readFunnel = () => window.__ashtideTelemetry?.()?.onboardingFunnel;
+
+    const launchCx = SHOWCASE_LAUNCH_BTN.x + SHOWCASE_LAUNCH_BTN.w * 0.5;
+    const launchCy = SHOWCASE_LAUNCH_BTN.y + SHOWCASE_LAUNCH_BTN.h * 0.5;
+
+    // Case A: Locked turret with insufficient Ash -> clicking Showcase button MUST NOT record purchase
+    const lowScene = new AshtideScene();
+    lowScene.getMetaStore().resetForTesting({
+      ash: 40,
+      unlockedTurretIds: ['ashrain'],
+      selectedTurretId: 'ashrain',
+      onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+    });
+    lowScene.create();
+    const ls = lowScene as unknown as SceneTestAccess;
+    lowScene.update(100, 100);
+    ls.openArmory(0);
+    ls.openTurretShowcase('ridgebreaker', 'preview');
+    ls.armoryInputLockMs = 0;
+    ls.input.emit('pointerdown', makePointer(1, launchCx, launchCy, false, true));
+    ls.input.emit('pointerup', makePointer(1, launchCx, launchCy, false, false));
+    expect(lowScene.getMetaStore().getState().unlockedTurretIds).not.toContain('ridgebreaker');
+    const lowFunnel = readFunnel();
+    expect(lowFunnel?.firstPurchaseMs).toBeNull();
+    expect(lowFunnel?.firstPurchaseItemKind).toBeNull();
+    expect(lowFunnel?.firstPurchaseItemId).toBeNull();
+    expect(lowFunnel?.firstPurchaseCost).toBeNull();
+    ls.events.emit('shutdown');
+
+    // Case B: Locked turret with sufficient Ash (95 >= 80) -> unlocking inside Showcase records turret funnel purchase
+    const buyScene = new AshtideScene();
+    buyScene.getMetaStore().resetForTesting({
+      ash: 95,
+      unlockedTurretIds: ['ashrain'],
+      selectedTurretId: 'ashrain',
+      onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+    });
+    buyScene.create();
+    const bs = buyScene as unknown as SceneTestAccess;
+    for (let i = 1; i <= 4; i += 1) {
+      buyScene.update(i * 40, 40);
+    }
+    bs.openArmory(0);
+    bs.openTurretShowcase('ridgebreaker', 'preview');
+    bs.armoryInputLockMs = 0;
+    bs.input.emit('pointerdown', makePointer(2, launchCx, launchCy, false, true));
+    bs.input.emit('pointerup', makePointer(2, launchCx, launchCy, false, false));
+    expect(buyScene.getMetaStore().getState().unlockedTurretIds).toContain('ridgebreaker');
+    expect(buyScene.getMetaStore().getState().ash).toBe(15);
+    const buyFunnel = readFunnel();
+    expect(buyFunnel?.firstPurchaseMs).toBe(160);
+    expect(buyFunnel?.firstPurchaseItemKind).toBe('turret');
+    expect(buyFunnel?.firstPurchaseItemId).toBe('ridgebreaker');
+    expect(buyFunnel?.firstPurchaseCost).toBe(80);
+    bs.events.emit('shutdown');
+
+    // Case C: Already-unlocked turret ('ashrain') -> launch click MUST NOT record a fake purchase
+    const ownedScene = new AshtideScene();
+    ownedScene.getMetaStore().resetForTesting({
+      ash: 100,
+      unlockedTurretIds: ['ashrain'],
+      selectedTurretId: 'ashrain',
+      onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+    });
+    ownedScene.create();
+    const os = ownedScene as unknown as SceneTestAccess;
+    ownedScene.update(120, 120);
+    os.openArmory(0);
+    os.openTurretShowcase('ashrain', 'preview');
+    os.armoryInputLockMs = 0;
+    os.input.emit('pointerdown', makePointer(3, launchCx, launchCy, false, true));
+    os.input.emit('pointerup', makePointer(3, launchCx, launchCy, false, false));
+    const ownedFunnel = readFunnel();
+    expect(ownedFunnel?.firstPurchaseMs).toBeNull();
+    expect(ownedFunnel?.firstPurchaseItemId).toBeNull();
+    os.events.emit('shutdown');
+  });
 });

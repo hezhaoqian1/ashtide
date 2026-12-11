@@ -6166,9 +6166,6 @@ export class AshtideScene extends Phaser.Scene {
   private readonly tetheredEscortScratch: Asher[] = [];
   private readonly tetheredEscortDrawXScratch: number[] = [];
   private readonly tetheredEscortDrawYScratch: number[] = [];
-  private readonly nonBossMarkerAsherScratch: Asher[] = [];
-  private readonly nonBossMarkerDrawXScratch: number[] = [];
-  private readonly nonBossMarkerDrawYScratch: number[] = [];
   private readonly filteredAudioEventsScratch: SimEvent[] = [];
   private readonly handledTurretHitAudioEventsScratch: SimEvent[] = [];
   private readonly handledHitAudioEventsScratch: SimEvent[] = [];
@@ -14955,9 +14952,6 @@ export class AshtideScene extends Phaser.Scene {
       this.tetheredEscortScratch.length = 0;
       this.tetheredEscortDrawXScratch.length = 0;
       this.tetheredEscortDrawYScratch.length = 0;
-      this.nonBossMarkerAsherScratch.length = 0;
-      this.nonBossMarkerDrawXScratch.length = 0;
-      this.nonBossMarkerDrawYScratch.length = 0;
       this.lastBossBarTetherCount = -1;
       this.resetBossHudCache();
       this.sweepCalloutTimerMs = 0;
@@ -15440,9 +15434,6 @@ export class AshtideScene extends Phaser.Scene {
     this.tetheredEscortScratch.length = 0;
     this.tetheredEscortDrawXScratch.length = 0;
     this.tetheredEscortDrawYScratch.length = 0;
-    this.nonBossMarkerAsherScratch.length = 0;
-    this.nonBossMarkerDrawXScratch.length = 0;
-    this.nonBossMarkerDrawYScratch.length = 0;
   }
 
   private clearBanishedAsherPhantoms(): void {
@@ -47441,6 +47432,12 @@ export class AshtideScene extends Phaser.Scene {
         const res = store.purchaseTurret(turretId);
         const isMidRun = this.canResumeMidRunFromArmory();
         if (res.ok) {
+          this.onboardingFunnel.onArmoryPurchase(
+            this.sessionFunnelElapsedMs,
+            'turret',
+            turretId,
+            res.costSpent,
+          );
           this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
           this.recordPendingRunStartLoadoutChange({
             kind: 'unlock_turret',
