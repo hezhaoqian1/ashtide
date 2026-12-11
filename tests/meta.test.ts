@@ -26298,6 +26298,85 @@ describe('R4-A: First-defeat Ash floor compensation (>= 20 Ash) & Settlement bre
     expect(tabA.getState().bonusLevels.hull_reinforce).toBe(2);
     expect(loadMetaSave(backing, { readOnly: true }).data.ash).toBe(1000);
 
+    // Zero-spend strictly-newer corrupted blob (onboarding/stats bump ONLY + ash: 0) MUST NOT wipe trusted local Ash (1000 -> 1000)
+    const backingZeroSpend = createMemoryStorage();
+    saveMetaSave(
+      backingZeroSpend,
+      migrateAndSanitizeMetaSave({
+        ash: 1000,
+        totalAshEarned: 1000,
+        selectedTurretId: 'ridgebreaker',
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        stats: { runsCompleted: 3, victories: 0, bestTide: 5, totalKills: 90 },
+        onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+      }),
+    );
+    const tabZeroSpend = new MetaProgressionStore(backingZeroSpend);
+    const corruptedZeroSpend = {
+      ...tabZeroSpend.getState(),
+      ash: 0,
+      stats: { ...tabZeroSpend.getState().stats, runsCompleted: 4, totalKills: 91 },
+      onboarding: { ...tabZeroSpend.getState().onboarding, aimed: true },
+    };
+    backingZeroSpend.setItem(
+      META_SAVE_KEY,
+      JSON.stringify({ v: 2, checksum: 'bad_zero_spend', payload: corruptedZeroSpend }),
+    );
+    backingZeroSpend.setItem(META_SAVE_BACKUP_KEY, '{corrupt-bak');
+    expect(tabZeroSpend.syncFromStorage()).toBe(true);
+    expect(tabZeroSpend.getState().stats.runsCompleted).toBe(4);
+    expect(tabZeroSpend.getState().onboarding.aimed).toBe(true);
+    expect(tabZeroSpend.getState().ash).toBe(1000);
+    expect(loadMetaSave(backingZeroSpend, { readOnly: true }).data.ash).toBe(1000);
+
+    // Strictly-newer corrupted blob with small purchase (hull_reinforce Lv.1 = 20 Ash) + ash: 0 MUST clamp 1000 -> 980, NOT wipe to 0
+    const backingClamp = createMemoryStorage();
+    saveMetaSave(
+      backingClamp,
+      migrateAndSanitizeMetaSave({
+        ash: 1000,
+        totalAshEarned: 1000,
+        selectedTurretId: 'ashrain',
+        unlockedTurretIds: ['ashrain'],
+        stats: { runsCompleted: 3, victories: 0, bestTide: 5, totalKills: 90 },
+      }),
+    );
+    const tabClamp = new MetaProgressionStore(backingClamp);
+    const corruptedSinglePurchase = {
+      ...tabClamp.getState(),
+      ash: 0,
+      bonusLevels: { ...tabClamp.getState().bonusLevels, hull_reinforce: 1 },
+    };
+    backingClamp.setItem(
+      META_SAVE_KEY,
+      JSON.stringify({ v: 2, checksum: 'bad_single_clamp', payload: corruptedSinglePurchase }),
+    );
+    backingClamp.setItem(META_SAVE_BACKUP_KEY, '{corrupt-bak');
+    expect(tabClamp.syncFromStorage()).toBe(true);
+    expect(tabClamp.getState().bonusLevels.hull_reinforce).toBe(1);
+    expect(tabClamp.getState().ash).toBe(980);
+    expect(loadMetaSave(backingClamp, { readOnly: true }).data.ash).toBe(980);
+
+    // Follow-up strictly-newer multi-item corrupted blob (ridgebreaker=80 + cold-bore=65 + hull Lv.1->2=85 -> 230 cost) + ash: 0 clamps 980 -> 750
+    const corruptedMultiPurchase = {
+      ...tabClamp.getState(),
+      ash: 0,
+      unlockedTurretIds: [...tabClamp.getState().unlockedTurretIds, 'ridgebreaker'],
+      unlockedCardIds: [...tabClamp.getState().unlockedCardIds, 'chassis-cold-bore-chamber'],
+      bonusLevels: { ...tabClamp.getState().bonusLevels, hull_reinforce: 2 },
+    };
+    backingClamp.setItem(
+      META_SAVE_KEY,
+      JSON.stringify({ v: 2, checksum: 'bad_multi_clamp', payload: corruptedMultiPurchase }),
+    );
+    backingClamp.setItem(META_SAVE_BACKUP_KEY, '{corrupt-bak');
+    expect(tabClamp.syncFromStorage()).toBe(true);
+    expect(tabClamp.getState().unlockedTurretIds).toContain('ridgebreaker');
+    expect(tabClamp.getState().unlockedCardIds).toContain('chassis-cold-bore-chamber');
+    expect(tabClamp.getState().bonusLevels.hull_reinforce).toBe(2);
+    expect(tabClamp.getState().ash).toBe(750);
+    expect(loadMetaSave(backingClamp, { readOnly: true }).data.ash).toBe(750);
+
     // Positive control: strictly-newer corrupted snapshot carrying full progression + exact spend (20 -> 0 for hull_reinforce Lv.1) applies ash: 0 cleanly
     const backingExact = createMemoryStorage();
     saveMetaSave(
