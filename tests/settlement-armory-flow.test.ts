@@ -26,6 +26,7 @@ import {
   SHOWCASE_NEXT_BTN,
   SHOWCASE_PREV_BTN,
   SHOWCASE_ROSTER_STRIP_RECT,
+  SHOWCASE_VEIL_RECT,
 } from '../src/game/armoryShowcaseRenderer.ts';
 import {
   ARMORY_POST_PURCHASE_NOTICE_MAX_WIDTH_PX,
@@ -53,9 +54,12 @@ import {
 } from '../src/game/turretShowcase.ts';
 import {
   SHOWCASE_SWIPE_BAND_RECT,
+  TOUCH_AUDIO_PILL_LEFT_X,
   TOUCH_MODE_MOUSE_EXIT_QUIET_MS,
+  TOUCH_PILL_SLOP_X,
   type TouchInputTracker,
 } from '../src/game/touchControls.ts';
+import { DEFAULT_THROTTLE_CONTROLS_LAYOUT } from '../src/render/throttleRedline.ts';
 import {
   ALL_IMPLEMENTED_UPGRADE_CARDS,
   applyUpgradeCard,
@@ -17500,6 +17504,447 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
         }
       }
     } finally {
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
+      win.matchMedia = prevMatchMedia;
+      win.innerWidth = prevInnerWidth;
+      win.navigator = prevNavigator;
+    }
+  });
+
+  it('76. [Wave-32D] Settlement, Armory, and Showcase dim non-interactive bottom combat controls (x=0..AUDIO_PILL.x-8, y=906..960) without overlapping upper veils or 3 a11y pills, preserve Climax Act 3 fadeAlpha & Upgrade, clear cleanly in combat, and keep Wave-31E a11y pills interactive across touch/desktop hot-switch', () => {
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+      matchMedia?: (query: string) => { matches: boolean };
+      innerWidth?: number;
+      navigator?: { maxTouchPoints: number };
+    };
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+    const prevMatchMedia = win.matchMedia;
+    const prevInnerWidth = win.innerWidth;
+    const prevNavigator = win.navigator;
+
+    const BOTTOM_BAR_TOP_Y = 906;
+    const WORLD_HEIGHT = 960;
+    const BOTTOM_BAR_H = WORLD_HEIGHT - BOTTOM_BAR_TOP_Y;
+    const EXPECTED_VEIL_W = TOUCH_AUDIO_PILL_LEFT_X - 8;
+    const AUDIO_PILL = { x: TOUCH_AUDIO_PILL_LEFT_X, y: 917, w: 42, h: 32 } as const;
+    const SHAKE_PILL = { x: 439, y: 917, w: 42, h: 32 } as const;
+    const FLASH_PILL = { x: 488, y: 917, w: 42, h: 32 } as const;
+    const A11Y_PILLS = [AUDIO_PILL, SHAKE_PILL, FLASH_PILL] as const;
+
+    type RectLike = { readonly x: number; readonly y: number; readonly w: number; readonly h: number };
+    type GfxWithDepth = SceneTestAccess['overlayGfx'] & { readonly depth: number };
+    type TextWithDepth = {
+      readonly text: string;
+      readonly visible: boolean;
+      readonly depth: number;
+    };
+    type BottomVeilSceneAccess = Omit<SceneTestAccess, 'overlayGfx' | 'hudGfx'> & {
+      overlayGfx: GfxWithDepth;
+      hudGfx: GfxWithDepth;
+      a11yPillsGfx: GfxWithDepth;
+      heatStatusLabel: TextWithDepth;
+      redlineBadgeLabel: TextWithDepth;
+      heatTrendLabel: TextWithDepth;
+      throttleTierLabel: TextWithDepth;
+      audioKeyLabel: TextWithDepth;
+      shakeKeyLabel: TextWithDepth;
+      flashKeyLabel: TextWithDepth;
+      touchTracker: TouchInputTracker;
+      audioMuted: boolean;
+      accessibility: {
+        readonly shakeEnabled: boolean;
+        readonly shakeIntensity: number;
+        readonly flashEnabled: boolean;
+        readonly flashIntensity: number;
+      };
+      climaxVictoryTriggeredThisRun: boolean;
+      openTurretShowcase: (turretId: string, mode: 'unlock' | 'preview', applyLock?: boolean) => void;
+      closeTurretShowcase: () => void;
+    };
+
+    const rectsOverlap = (a: RectLike, b: RectLike): boolean =>
+      a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+
+    const assertZeroEarcut = (gfx: GfxWithDepth, label: string): void => {
+      expect(gfx.fillPathCalls, `${label}: zero fillPath`).toBe(0);
+      expect(gfx.strokePathCalls, `${label}: zero strokePath`).toBe(0);
+      expect(gfx.fillRoundedRectCalls, `${label}: zero fillRoundedRect`).toBe(0);
+      expect(gfx.strokeRoundedRectCalls, `${label}: zero strokeRoundedRect`).toBe(0);
+      expect(gfx.strokeRectCalls, `${label}: zero strokeRect`).toBe(0);
+    };
+
+    const assertSingleBottomCombatVeil = (
+      gfx: GfxWithDepth,
+      expectedAlpha: number,
+      label: string,
+    ): void => {
+      assertZeroEarcut(gfx, label);
+      const bottomRects = gfx.fillRects.filter((r) => r.y + r.h > BOTTOM_BAR_TOP_Y);
+      expect(bottomRects, `${label}: exact single bottom combat veil without upper overlap`).toHaveLength(1);
+      const veil = bottomRects[0]!;
+      expect(veil.x, `${label}: veil.x`).toBe(0);
+      expect(veil.y, `${label}: veil.y`).toBe(BOTTOM_BAR_TOP_Y);
+      expect(veil.w, `${label}: veil.w`).toBe(EXPECTED_VEIL_W);
+      expect(veil.h, `${label}: veil.h`).toBe(BOTTOM_BAR_H);
+      expect(veil.color, `${label}: veil.color`).toBe(0x07090d);
+      expect(veil.alpha, `${label}: veil.alpha`).toBeCloseTo(expectedAlpha, 5);
+
+      // Zero double-alpha overlap from any upper rect extending into y=906..960
+      for (const upper of gfx.fillRects) {
+        if (upper === veil) {
+          continue;
+        }
+        expect(
+          upper.y + upper.h,
+          `${label}: upper fillRect (${upper.x},${upper.y},${upper.w}x${upper.h}) must not overlap y>=906`,
+        ).toBeLessThanOrEqual(BOTTOM_BAR_TOP_Y);
+      }
+
+      // Covers throttle [+] right edge and keeps >= 8px clearance from AUDIO_PILL (0px overlap with all 3 a11y pills)
+      const throttleRightX =
+        DEFAULT_THROTTLE_CONTROLS_LAYOUT.up.x + DEFAULT_THROTTLE_CONTROLS_LAYOUT.up.w;
+      expect(veil.x + veil.w, `${label}: covers throttle [+] right edge`).toBeGreaterThan(throttleRightX);
+      expect(
+        AUDIO_PILL.x - (veil.x + veil.w),
+        `${label}: >= 8px gap before AUDIO_PILL.x`,
+      ).toBeGreaterThanOrEqual(8);
+      expect(
+        veil.x + veil.w,
+        `${label}: clears AUDIO_PILL touch slop`,
+      ).toBeLessThan(AUDIO_PILL.x - TOUCH_PILL_SLOP_X);
+      for (const pill of A11Y_PILLS) {
+        expect(rectsOverlap(veil, pill), `${label}: 0px overlap with pill x=${pill.x}`).toBe(false);
+      }
+    };
+
+    let nowClockMs = 1000;
+    const perfNowSpy = vi.spyOn(performance, 'now').mockImplementation(() => nowClockMs);
+
+    try {
+      win.location.search = '';
+      win.localStorage = createMemoryStorage();
+      win.matchMedia = (query: string) => ({ matches: query === '(pointer: coarse)' });
+      win.innerWidth = 390;
+      win.navigator = { maxTouchPoints: 5 };
+
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        ash: 35,
+        totalAshEarned: 120,
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      scene.create();
+      const s = scene as unknown as BottomVeilSceneAccess;
+
+      const emitTouchTap = (pointerId: number, x: number, y: number): void => {
+        nowClockMs += 20;
+        s.input.emit('pointerdown', {
+          id: pointerId,
+          x,
+          y,
+          button: 0,
+          isDown: true,
+          wasTouch: true,
+          leftButtonDown: () => true,
+          rightButtonDown: () => false,
+        });
+        nowClockMs += 20;
+        s.input.emit('pointerup', {
+          id: pointerId,
+          x,
+          y,
+          button: 0,
+          isDown: false,
+          wasTouch: true,
+          leftButtonDown: () => false,
+          rightButtonDown: () => false,
+        });
+      };
+
+      const emitMouseClick = (x: number, y: number): void => {
+        nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 50;
+        s.input.emit('pointermove', {
+          id: 0,
+          x,
+          y,
+          isDown: false,
+          wasTouch: false,
+          leftButtonDown: () => false,
+          rightButtonDown: () => false,
+        });
+        nowClockMs += 16;
+        s.input.emit('pointerdown', {
+          id: 0,
+          x,
+          y,
+          button: 0,
+          isDown: true,
+          wasTouch: false,
+          leftButtonDown: () => true,
+          rightButtonDown: () => false,
+        });
+        nowClockMs += 16;
+        s.input.emit('pointerup', {
+          id: 0,
+          x,
+          y,
+          button: 0,
+          isDown: false,
+          wasTouch: false,
+          leftButtonDown: () => false,
+          rightButtonDown: () => false,
+        });
+      };
+
+      try {
+        // --- Part 1: Geometry & Depth Hierarchy ---
+        expect(
+          DEFAULT_THROTTLE_CONTROLS_LAYOUT.up.x + DEFAULT_THROTTLE_CONTROLS_LAYOUT.up.w,
+        ).toBeLessThan(EXPECTED_VEIL_W);
+        expect(TOUCH_AUDIO_PILL_LEFT_X - EXPECTED_VEIL_W).toBeGreaterThanOrEqual(8);
+        expect(EXPECTED_VEIL_W).toBeLessThan(TOUCH_AUDIO_PILL_LEFT_X - TOUCH_PILL_SLOP_X);
+        expect(s.overlayGfx.depth).toBeGreaterThan(s.hudGfx.depth);
+        expect(s.overlayGfx.depth).toBeGreaterThan(s.a11yPillsGfx.depth);
+        expect(s.overlayGfx.depth).toBeGreaterThan(s.heatStatusLabel.depth);
+        expect(s.overlayGfx.depth).toBeGreaterThan(s.redlineBadgeLabel.depth);
+        expect(s.overlayGfx.depth).toBeGreaterThan(s.heatTrendLabel.depth);
+        expect(s.overlayGfx.depth).toBeGreaterThan(s.throttleTierLabel.depth);
+
+        // --- Part 2: Settlement Overlay (defeat, non-climax victory, and Climax Act 3 fadeAlpha=0/0.5/1) ---
+        // 2a. Defeat settlement
+        s.sim.phase = 'defeat';
+        s.settlementRollMs = SETTLEMENT_ROLL_DURATION_MS;
+        s.endCooldownMs = 0;
+        s.renderOverlays();
+        assertSingleBottomCombatVeil(s.overlayGfx, 0.84, 'settlement-defeat');
+        const defeatMainVeil = s.overlayGfx.fillRects.find(
+          (r) => r.x === 0 && r.y === 0 && r.w === 540 && r.h === BOTTOM_BAR_TOP_Y && r.color === 0x07090d,
+        );
+        expect(defeatMainVeil).toBeDefined();
+        expect(defeatMainVeil!.alpha).toBeCloseTo(0.78, 5);
+        const clearsBeforeDefeatIdle = s.overlayGfx.clearCalls;
+        for (let f = 0; f < 60; f += 1) {
+          scene.update(2000 + f * 16.67, 16.67);
+        }
+        expect(s.overlayGfx.clearCalls).toBe(clearsBeforeDefeatIdle);
+
+        // 2b. Non-climax Victory settlement
+        s.sim.phase = 'victory';
+        s.sim.tide = 5;
+        s.climaxVictoryTriggeredThisRun = false;
+        s.renderOverlays();
+        assertSingleBottomCombatVeil(s.overlayGfx, 0.84, 'settlement-victory');
+        const victoryMainVeil = s.overlayGfx.fillRects.find(
+          (r) => r.x === 0 && r.y === 0 && r.w === 540 && r.h === BOTTOM_BAR_TOP_Y && r.color === 0x07090d,
+        );
+        expect(victoryMainVeil).toBeDefined();
+        expect(victoryMainVeil!.alpha).toBeCloseTo(0.78, 5);
+
+        // 2c. Climax Act 3 fadeAlpha = 0 / 0.5 / 1
+        s.startNewRun(3204);
+        s.sim.tide = 20;
+        s.sim.phase = 'victory';
+        s.consumeSimEvents([
+          {
+            type: 'kill',
+            tick: 9000,
+            targetId: 4001,
+            kind: 'tidebringer-ashencrown',
+            x: 270,
+            y: 340,
+            radius: 44,
+            angle: -Math.PI * 0.5,
+            overkillDamage: 20,
+            isCrit: true,
+            isBoss: true,
+            isSplit: false,
+            reward: 220,
+          },
+          { type: 'run_end', tick: 9000, outcome: 'victory', finalTide: 20, kills: 350, score: 19000 },
+        ]);
+        expect(s.climaxVictoryOutro.isHoldingSettlement()).toBe(true);
+
+        // Exact Act 2 -> Act 3 boundary: fadeAlpha === 0 -> 0 bottom-bar veil rects
+        advanceMs(scene, 3500, 50);
+        expect(s.climaxVictoryOutro.getSnapshot().act).toBe('settlement');
+        expect(s.climaxVictoryOutro.getSnapshot().settlementBackdropAlpha).toBeCloseTo(0, 6);
+        expect(
+          s.overlayGfx.fillRects.filter((r) => r.y + r.h > BOTTOM_BAR_TOP_Y),
+          'climax Act 3 fadeAlpha=0 draws zero bottom combat veil',
+        ).toHaveLength(0);
+
+        // Halfway through 220ms Act 3 fade-in (+110ms): fadeAlpha === 0.5 -> alpha === 0.84 * 0.5
+        advanceMs(scene, 110, 22);
+        const midAlpha = s.climaxVictoryOutro.getSnapshot().settlementBackdropAlpha;
+        expect(midAlpha).toBeCloseTo(0.5, 4);
+        assertSingleBottomCombatVeil(s.overlayGfx, 0.84 * midAlpha, 'climax-act3-fade-0.5');
+
+        // Completed Act 3 fade-in (+110ms): fadeAlpha === 1 -> alpha === 0.84
+        advanceMs(scene, 110, 22);
+        const fullAlpha = s.climaxVictoryOutro.getSnapshot().settlementBackdropAlpha;
+        expect(fullAlpha).toBeCloseTo(1, 5);
+        assertSingleBottomCombatVeil(s.overlayGfx, 0.84, 'climax-act3-fade-1.0');
+
+        // --- Part 3: Armory Overlay (end-screen defeat/victory & mid-run combat) ---
+        s.sim.phase = 'defeat';
+        s.openArmory(0);
+        s.renderOverlays();
+        assertSingleBottomCombatVeil(s.overlayGfx, 0.84, 'armory-defeat');
+        expect(
+          s.overlayGfx.fillRects.some(
+            (r) =>
+              r.x === 0 &&
+              r.y === 0 &&
+              r.w === 540 &&
+              r.h === BOTTOM_BAR_TOP_Y &&
+              r.color === 0x07090d &&
+              Math.abs(r.alpha - 0.88) < 1e-3,
+          ),
+        ).toBe(true);
+        const clearsBeforeArmoryIdle = s.overlayGfx.clearCalls;
+        for (let f = 0; f < 60; f += 1) {
+          scene.update(12000 + f * 16.67, 16.67);
+        }
+        expect(s.overlayGfx.clearCalls).toBe(clearsBeforeArmoryIdle);
+
+        s.sim.phase = 'victory';
+        s.renderOverlays();
+        assertSingleBottomCombatVeil(s.overlayGfx, 0.84, 'armory-victory');
+
+        s.armoryOpen = false;
+        s.startNewRun(3205);
+        s.sim.phase = 'combat';
+        s.sim.tide = 2;
+        s.openArmory(0);
+        s.renderOverlays();
+        assertSingleBottomCombatVeil(s.overlayGfx, 0.84, 'armory-midrun-combat');
+        expect(
+          s.overlayGfx.fillRects.some(
+            (r) =>
+              r.x === 0 &&
+              r.y === 66 &&
+              r.w === 540 &&
+              r.h === BOTTOM_BAR_TOP_Y - 66 &&
+              r.color === 0x07090d &&
+              Math.abs(r.alpha - 0.88) < 1e-3,
+          ),
+        ).toBe(true);
+        const clearsBeforeMidRunArmoryIdle = s.overlayGfx.clearCalls;
+        for (let f = 0; f < 60; f += 1) {
+          scene.update(14000 + f * 16.67, 16.67);
+        }
+        expect(s.overlayGfx.clearCalls).toBe(clearsBeforeMidRunArmoryIdle);
+
+        // --- Part 4: Turret Showcase Overlay (end-screen defeat/victory & mid-run combat) ---
+        s.sim.phase = 'defeat';
+        s.openTurretShowcase('ridgebreaker', 'preview', false);
+        s.renderOverlays();
+        assertSingleBottomCombatVeil(s.overlayGfx, 0.84, 'showcase-defeat');
+        expect(
+          s.overlayGfx.fillRects.some(
+            (r) =>
+              r.x === SHOWCASE_VEIL_RECT.x &&
+              r.y === SHOWCASE_VEIL_RECT.y &&
+              r.w === SHOWCASE_VEIL_RECT.w &&
+              r.h === SHOWCASE_VEIL_RECT.h,
+          ),
+        ).toBe(true);
+        expect(
+          s.overlayGfx.fillRects.some(
+            (r) =>
+              r.x === 0 &&
+              r.y === 0 &&
+              r.w === 540 &&
+              r.h === 66 &&
+              r.color === 0x07090d &&
+              Math.abs(r.alpha - 0.88) < 1e-3,
+          ),
+        ).toBe(true);
+
+        s.sim.phase = 'victory';
+        s.renderOverlays();
+        assertSingleBottomCombatVeil(s.overlayGfx, 0.84, 'showcase-victory');
+
+        s.sim.phase = 'combat';
+        s.renderOverlays();
+        assertSingleBottomCombatVeil(s.overlayGfx, 0.84, 'showcase-midrun-combat');
+        expect(
+          s.overlayGfx.fillRects.filter(
+            (r) => r.x === 0 && r.y === 0 && r.w === 540 && r.h === 66 && r.color === 0x07090d,
+          ),
+        ).toHaveLength(0);
+
+        // --- Part 5: Wave-31E Touch & Desktop A11y Pill Interactivity + Hot-Switch under All 3 Modals ---
+        // 5a. Showcase open (Touch mode): tap AUDIO_PILL toggles audioMuted, hides M/V/B keycaps, keeps bottom veil
+        expect(s.touchTracker.isTouchModeActive()).toBe(true);
+        const audioBeforeShowcaseTap = s.audioMuted;
+        emitTouchTap(11, AUDIO_PILL.x + AUDIO_PILL.w * 0.5, AUDIO_PILL.y + AUDIO_PILL.h * 0.5);
+        expect(s.audioMuted).toBe(!audioBeforeShowcaseTap);
+        scene.update(16000, 16.67);
+        expect(s.audioKeyLabel.visible).toBe(false);
+        expect(s.shakeKeyLabel.visible).toBe(false);
+        expect(s.flashKeyLabel.visible).toBe(false);
+        assertSingleBottomCombatVeil(s.overlayGfx, 0.84, 'showcase-after-touch-a11y-tap');
+
+        // 5b. Close Showcase -> Armory open: hot-switch to Desktop mouse click on SHAKE_PILL restores M/V/B keycaps & toggles shake
+        s.closeTurretShowcase();
+        s.sim.phase = 'defeat';
+        s.renderOverlays();
+        const shakeBeforeDesktopClick = s.accessibility.shakeIntensity;
+        emitMouseClick(SHAKE_PILL.x + SHAKE_PILL.w * 0.5, SHAKE_PILL.y + SHAKE_PILL.h * 0.5);
+        expect(s.touchTracker.isTouchModeActive()).toBe(false);
+        expect(s.accessibility.shakeIntensity).not.toBe(shakeBeforeDesktopClick);
+        scene.update(16100, 16.67);
+        expect(s.audioKeyLabel.visible).toBe(true);
+        expect(s.shakeKeyLabel.visible).toBe(true);
+        expect(s.flashKeyLabel.visible).toBe(true);
+        assertSingleBottomCombatVeil(s.overlayGfx, 0.84, 'armory-after-desktop-a11y-click');
+
+        // 5c. Close Armory -> Settlement open: hot-switch back to Touch tap on FLASH_PILL hides M/V/B & toggles flash
+        s.armoryOpen = false;
+        s.settlementRollMs = SETTLEMENT_ROLL_DURATION_MS;
+        s.endCooldownMs = 0;
+        s.renderOverlays();
+        const flashBeforeTouchTap = s.accessibility.flashIntensity;
+        emitTouchTap(12, FLASH_PILL.x + FLASH_PILL.w * 0.5, FLASH_PILL.y + FLASH_PILL.h * 0.5);
+        expect(s.touchTracker.isTouchModeActive()).toBe(true);
+        expect(s.accessibility.flashIntensity).not.toBe(flashBeforeTouchTap);
+        scene.update(16200, 16.67);
+        expect(s.audioKeyLabel.visible).toBe(false);
+        expect(s.shakeKeyLabel.visible).toBe(false);
+        expect(s.flashKeyLabel.visible).toBe(false);
+        assertSingleBottomCombatVeil(s.overlayGfx, 0.84, 'settlement-after-touch-a11y-tap');
+
+        // --- Part 6: Upgrade Overlay Untouched & Combat Clean Clear (0 Residual, 60-Frame 0 Redraw) ---
+        s.startNewRun(3206);
+        s.sim.phase = 'upgrade';
+        s.sim.upgradeChoices = rollUpgradeChoices(s.sim, 3);
+        s.renderOverlays();
+        expect(
+          s.overlayGfx.fillRects.filter((r) => r.y + r.h > BOTTOM_BAR_TOP_Y),
+          'renderUpgradeOverlay must remain untouched with zero bottom combat veil',
+        ).toHaveLength(0);
+
+        // Return to active combat with all modals closed -> overlayGfx clears cleanly (0 residual) & 60 steady frames = 0 redraws
+        s.sim.phase = 'combat';
+        s.armoryOpen = false;
+        s.renderOverlays();
+        expect(s.overlayGfx.fillRects, 'combat clears overlayGfx completely with zero residual veil').toHaveLength(0);
+        const clearsBeforeCombatSteady = s.overlayGfx.clearCalls;
+        for (let f = 0; f < 60; f += 1) {
+          scene.update(18000 + f * 16.67, 16.67);
+        }
+        expect(s.overlayGfx.clearCalls).toBe(clearsBeforeCombatSteady);
+        expect(s.overlayGfx.fillRects).toHaveLength(0);
+      } finally {
+        s.events.emit('shutdown');
+      }
+    } finally {
+      perfNowSpy.mockRestore();
       win.location.search = prevSearch;
       win.localStorage = prevStorage;
       win.matchMedia = prevMatchMedia;
