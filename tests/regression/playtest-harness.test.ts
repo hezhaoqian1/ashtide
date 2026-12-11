@@ -13228,6 +13228,85 @@ describe('Playtest Harness Regression Suite', () => {
         zeroVecLatchCtrl.aegisForgeFlightTicks,
         '[Audit-R10A · P1] shot-time latch with zero-vector aim (270, 860) must fall back to target distance (48t), NOT 6t',
       ).toBe(48);
+
+      // [Audit-R11 · P1] Degenerate zero-vector (270, 860) or downward (270, 920) explicit aim with EMPTY ashers
+      // must fall back to conservative 36t (NOT collapse to 6t!) in both live fallback and shot-time latch!
+      for (const degenerateAimY of [860, 920]) {
+        const emptyDegenerateLive = bot.decideThrottleAction(
+          'tactical',
+          'ashrain',
+          {
+            tick: 110, // +10t: must hold for 36t fallback, NOT collapse to 6t and upshift early!
+            tide: 10,
+            hitstopMs: 0,
+            hp: 100,
+            maxHp: 100,
+            aimX: 270,
+            aimY: degenerateAimY,
+            hasEngageable: true,
+            ashers: [],
+            turret: { heat: 72, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
+          },
+          makeForgeCtrl(),
+          ['survival-aegis-discharge'],
+        );
+        expect(
+          emptyDegenerateLive.action,
+          `[Audit-R11 · P1] empty ashers + degenerate aim (270, ${degenerateAimY}) live fallback must hold for 36t, NOT collapse to 6t`,
+        ).not.toBe('up');
+
+        const emptyDegenerateLatchCtrl = makeForgeCtrl();
+        emptyDegenerateLatchCtrl.lastSeenTick = 98;
+        emptyDegenerateLatchCtrl.lastObservedHp = 100;
+        emptyDegenerateLatchCtrl.aegisTide = 10;
+        emptyDegenerateLatchCtrl.aegisBarrierBudget = 2;
+        emptyDegenerateLatchCtrl.aegisForgedShots = 1;
+        emptyDegenerateLatchCtrl.aegisForgedInTide = 0;
+        emptyDegenerateLatchCtrl.aegisForgeCooldownUntilTick = -1000;
+        emptyDegenerateLatchCtrl.aegisForgeFlightTicks = 0;
+        emptyDegenerateLatchCtrl.lastShotTick = 80;
+        emptyDegenerateLatchCtrl.lastShotTier = 0;
+        bot.decideThrottleAction(
+          'tactical',
+          'ashrain',
+          {
+            tick: 99,
+            tide: 10,
+            hitstopMs: 0,
+            hp: 100,
+            maxHp: 100,
+            aimX: 270,
+            aimY: degenerateAimY,
+            hasEngageable: true,
+            ashers: [],
+            turret: { heat: 20, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: false },
+          },
+          emptyDegenerateLatchCtrl,
+          ['survival-aegis-discharge'],
+        );
+        bot.decideThrottleAction(
+          'tactical',
+          'ashrain',
+          {
+            tick: 100,
+            tide: 10,
+            hitstopMs: 0,
+            hp: 100,
+            maxHp: 100,
+            aimX: 270,
+            aimY: degenerateAimY,
+            hasEngageable: true,
+            ashers: [],
+            turret: { heat: 21.6, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: false },
+          },
+          emptyDegenerateLatchCtrl,
+          ['survival-aegis-discharge'],
+        );
+        expect(
+          emptyDegenerateLatchCtrl.aegisForgeFlightTicks,
+          `[Audit-R11 · P1] empty ashers + degenerate aim (270, ${degenerateAimY}) shot-time latch must use 36t fallback, NOT 6t`,
+        ).toBe(36);
+      }
     });
   });
 });

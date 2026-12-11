@@ -4693,6 +4693,7 @@ export class AshtideScene extends Phaser.Scene {
         this.hudActive = false;
         this.clearLazyOverlayHudRefs();
       }
+      this.detachSceneLifecycleListeners?.();
       this.releaseOwnedStaticHighwayTexture();
       throw err;
     }
@@ -9616,6 +9617,9 @@ export class AshtideScene extends Phaser.Scene {
       this.runCleanupSafely(() => {
         this.destroySceneDisplayObjects();
       });
+      // Preserve STATIC_HIGHWAY_TEXTURE_KEY across SHUTDOWN restart (quality-scene.test.ts:1222) while
+      // detaching both SHUTDOWN/DESTROY listeners on SHUTDOWN (quality-scene.test.ts:1702-1703), and
+      // release owned highway texture on direct DESTROY (Phaser 3.90 SceneManager.remove -> sys.destroy).
       if (isDestroy) {
         this.releaseOwnedStaticHighwayTexture();
       }

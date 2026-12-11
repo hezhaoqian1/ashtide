@@ -399,7 +399,7 @@ describe('Commit A3: Transient Combat Pool Shrinkage & DESTROY-only Static Highw
     }
   });
 
-  it('preserves STATIC_HIGHWAY_TEXTURE_KEY across SHUTDOWN restart, removes it strictly on DESTROY, detaches both listeners cleanly, preserves external textures, and destroys tmpGfx on generateTexture throw', () => {
+  it('preserves STATIC_HIGHWAY_TEXTURE_KEY across startNewRun() & SHUTDOWN restart, removes it strictly on DESTROY & create() rollbacks without leaking listeners, preserves external textures, and destroys tmpGfx on generateTexture throw', () => {
     const origWindow = (globalThis as Record<string, unknown>).window;
     const origDocument = (globalThis as Record<string, unknown>).document;
     const stubDom = {
@@ -413,7 +413,7 @@ describe('Commit A3: Transient Combat Pool Shrinkage & DESTROY-only Static Highw
     (globalThis as Record<string, unknown>).document = stubDom;
 
     try {
-      // 1. Cold boot -> SHUTDOWN preserves cached texture -> restart reuses it without re-baking -> DESTROY removes it
+      // 1. Cold boot -> startNewRun() & SHUTDOWN preserve cached texture (quality-scene.test.ts:1222 & :1703) -> restart reuses it without re-baking -> direct DESTROY removes it
       const h = attachSceneBootHarness();
       h.scene.create();
       expect(h.textures.has(STATIC_HIGHWAY_TEXTURE_KEY)).toBe(true);
@@ -421,19 +421,24 @@ describe('Commit A3: Transient Combat Pool Shrinkage & DESTROY-only Static Highw
       expect(h.events.listenerCount('shutdown')).toBe(1);
       expect(h.events.listenerCount('destroy')).toBe(1);
 
+      // Normal player run replays via startNewRun() keep cached STATIC_HIGHWAY_TEXTURE_KEY with 0 re-bakes
+      (h.s['startNewRun'] as (seed: number) => void).call(h.scene, 20261130);
+      expect(h.getGenerateTextureCalls(), 'startNewRun() replays must reuse cached highway texture with 0 re-bakes').toBe(1);
+      expect(h.textures.has(STATIC_HIGHWAY_TEXTURE_KEY)).toBe(true);
+
       // Repeated bindInput() must detach both prior SHUTDOWN and DESTROY listeners (no listener leak)
       (h.s['bindInput'] as () => void).call(h.scene);
       expect(h.events.listenerCount('shutdown')).toBe(1);
       expect(h.events.listenerCount('destroy')).toBe(1);
 
-      // SHUTDOWN: detaches both listeners, destroys highwayImage, PRESERVES STATIC_HIGHWAY_TEXTURE_KEY
+      // SHUTDOWN: detaches both listeners (quality-scene.test.ts:1702-1703), destroys highwayImage, PRESERVES STATIC_HIGHWAY_TEXTURE_KEY (quality-scene.test.ts:1222)
       h.events.emit('shutdown');
       expect(h.events.listenerCount('shutdown')).toBe(0);
       expect(h.events.listenerCount('destroy')).toBe(0);
       expect(h.createdImages[0]!.destroyed).toBe(true);
       expect(
         h.textures.has(STATIC_HIGHWAY_TEXTURE_KEY),
-        'SHUTDOWN must preserve STATIC_HIGHWAY_TEXTURE_KEY for fast scene restart',
+        'SHUTDOWN must preserve STATIC_HIGHWAY_TEXTURE_KEY for fast scene restart (quality-scene.test.ts:1222)',
       ).toBe(true);
 
       // Scene restart via create() reuses cached highway texture without re-baking
@@ -442,14 +447,14 @@ describe('Commit A3: Transient Combat Pool Shrinkage & DESTROY-only Static Highw
       expect(h.events.listenerCount('shutdown')).toBe(1);
       expect(h.events.listenerCount('destroy')).toBe(1);
 
-      // DESTROY: detaches both listeners, destroys highwayImage, REMOVES STATIC_HIGHWAY_TEXTURE_KEY
+      // Direct DESTROY (Phaser 3.90 SceneManager.remove -> sys.destroy): detaches both listeners, destroys highwayImage, REMOVES STATIC_HIGHWAY_TEXTURE_KEY
       h.events.emit('destroy');
       expect(h.events.listenerCount('shutdown')).toBe(0);
       expect(h.events.listenerCount('destroy')).toBe(0);
       expect(h.createdImages[1]!.destroyed).toBe(true);
       expect(
         h.textures.has(STATIC_HIGHWAY_TEXTURE_KEY),
-        'DESTROY must remove scene-owned STATIC_HIGHWAY_TEXTURE_KEY',
+        'direct DESTROY must remove scene-owned STATIC_HIGHWAY_TEXTURE_KEY',
       ).toBe(false);
 
       // 2. Externally pre-existing STATIC_HIGHWAY_TEXTURE_KEY must NOT be deleted on DESTROY

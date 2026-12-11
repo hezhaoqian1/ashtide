@@ -2577,10 +2577,10 @@ export function installFastWebGLGraphicsBatch(gfx: unknown): boolean {
           );
         } else {
           if (activePipeline !== null) {
+            activePipeline = null;
             if (typeof pipelines.postBatch === 'function') {
               pipelines.postBatch(gfx);
             }
-            activePipeline = null;
           }
           scratch.length = 0;
           let lastLegacySeg = s;
@@ -2612,10 +2612,10 @@ export function installFastWebGLGraphicsBatch(gfx: unknown): boolean {
       }
     } finally {
       if (activePipeline !== null) {
+        activePipeline = null;
         if (typeof pipelines.postBatch === 'function') {
           pipelines.postBatch(gfx);
         }
-        activePipeline = null;
       }
       legacyCamProxy.matrix = null;
       scratch.length = 0;

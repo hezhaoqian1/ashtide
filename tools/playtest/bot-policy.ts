@@ -2009,8 +2009,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
                 const shotUseExplicitAim =
                   hasExplicitAim &&
                   (snapshot.aimY! < TURRET_Y ||
-                    (snapshot.aimY! === TURRET_Y && snapshot.aimX! !== TURRET_X) ||
-                    (maxEngageableDistPx < 0 && maxAnyAsherDistPx < 0));
+                    (snapshot.aimY! === TURRET_Y && snapshot.aimX! !== TURRET_X));
                 if (shotUseExplicitAim || maxEngageableDistPx >= 0 || maxAnyAsherDistPx >= 0) {
                   const shotTargetX = shotUseExplicitAim
                     ? snapshot.aimX!
@@ -2778,8 +2777,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     const useExplicitForgeAim =
       hasExplicitAim &&
       (snapshot.aimY! < TURRET_Y ||
-        (snapshot.aimY! === TURRET_Y && snapshot.aimX! !== TURRET_X) ||
-        (maxEngageableDistPx < 0 && maxAnyAsherDistPx < 0));
+        (snapshot.aimY! === TURRET_Y && snapshot.aimX! !== TURRET_X));
     const aegisForgeTargetX = useExplicitForgeAim
       ? snapshot.aimX!
       : maxEngageableDistPx >= 0

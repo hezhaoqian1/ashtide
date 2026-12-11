@@ -3933,6 +3933,31 @@ describe('fastGraphicsBatch', () => {
         preBatchRenderer.pipelines.postBatch,
         '[Audit-R10A · P1] throwing preBatch must NOT trigger an unpaired postBatch in finally',
       ).toHaveBeenCalledTimes(0);
+
+      // [Audit-R11 · P2] If pipelines.postBatch throws on mixed SEG_FAST -> SEG_LEGACY transition,
+      // finally MUST NOT invoke a duplicate second postBatch!
+      const postBatchPipe = createMockPipeline(256);
+      const postBatchRenderer = createMockRenderer(postBatchPipe);
+      postBatchRenderer.pipelines.postBatch = vi.fn(() => {
+        throw new Error('mixed postBatch boom');
+      });
+      const postBatchGfx = createFakePhaserGraphics({ pipeline: postBatchPipe });
+      installFastWebGLGraphicsBatch(postBatchGfx);
+      postBatchGfx.clear();
+      postBatchGfx.fillStyle(0x33aaff, 1);
+      for (let i = 0; i < 10; i += 1) {
+        postBatchGfx.fillRect(i * 12, 20, 10, 4); // SEG_FAST first (20 tris)
+      }
+      postBatchGfx.lineStyle(2, 0xffffff, 1);
+      postBatchGfx.strokeTriangle(0, 0, 10, 0, 5, 10); // SEG_LEGACY transition triggers postBatch
+      expect(() => postBatchGfx.renderWebGL(postBatchRenderer, postBatchGfx, cam)).toThrow(
+        'mixed postBatch boom',
+      );
+      expect(postBatchRenderer.pipelines.preBatch).toHaveBeenCalledTimes(1);
+      expect(
+        postBatchRenderer.pipelines.postBatch,
+        '[Audit-R11 · P2] throwing postBatch on SEG_FAST -> SEG_LEGACY transition must NOT fire a second duplicate postBatch in finally',
+      ).toHaveBeenCalledTimes(1);
     }
   });
 });
