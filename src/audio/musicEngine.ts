@@ -135,6 +135,8 @@ const REDLINE_BOSS_HARMONIC_MULTS = new Float32Array([8, 12, 16, 12]);
 const BUNKER_CRITICAL_BPM_MULT = 1.04;
 const BUNKER_CRITICAL_MAX_BPM = 180;
 const BUNKER_HEARTBEAT_MAX_GAIN = 0.045;
+const BOSS_FORM_FILL_MAX_GAIN = 0.064;
+const BOSS_FORM_FILL_STEP_SEC = 0.075;
 
 // Precomputed semitone frequency ratios for offsets -24..+36 (zero Math.pow in hot loop).
 const SEMITONE_TABLE_OFFSET = 24;
@@ -1239,7 +1241,10 @@ export class ProceduralMusicEngine {
 
     const prevMode = this.currentMode;
     const prevClimaxAct = this.currentClimaxAct;
+    const prevBossId = this.currentBossId;
+    const prevBossForm = this.currentBossForm;
     const wasSuspended = this.suspended;
+    const wasPlaying = this.playing;
     const modeChanged = prevMode !== mode || (mode === 'climax_outro' && prevClimaxAct !== state.climaxOutroAct);
 
     this.suspended = false;
@@ -1354,6 +1359,18 @@ export class ProceduralMusicEngine {
         this.barIndex += 1;
       }
       stepsScheduled += 1;
+    }
+
+    if (
+      mode === 'boss' &&
+      prevMode === 'boss' &&
+      !wasSuspended &&
+      wasPlaying &&
+      resolvedBossId !== null &&
+      prevBossId === resolvedBossId &&
+      resolvedBossForm > prevBossForm
+    ) {
+      this.triggerBossFormEscalationFill(resolvedBossId, resolvedBossForm, safeNow);
     }
 
     this.playing = true;
@@ -2038,6 +2055,69 @@ export class ProceduralMusicEngine {
     const sustain = isLub ? 0.012 : 0.008;
     const peakGain = Math.min(BUNKER_HEARTBEAT_MAX_GAIN, isLub ? 0.042 : 0.034);
     this.spawnToneVoice('sine', startHz, endHz, time, dur, attack, sustain, peakGain, 1, 0);
+  }
+
+  private triggerBossFormEscalationFill(
+    bossId: TidebringerId,
+    form: 1 | 2 | 3,
+    nowSec: number,
+  ): void {
+    if (
+      this.disposed ||
+      this.suspended ||
+      !this.musicEnabled ||
+      this.musicVolume <= 0 ||
+      this.ctx === null ||
+      this.ctx.state !== 'running' ||
+      this.musicFilter === null ||
+      !Number.isFinite(form) ||
+      form < 2
+    ) {
+      return;
+    }
+    if (this.activeVoices.length >= MAX_MUSIC_VOICES) {
+      return;
+    }
+    const theme = BOSS_THEMES[bossId];
+    if (theme === undefined) {
+      return;
+    }
+
+    const alignedRoot = theme.rootHz < 55 ? theme.rootHz * 2 : theme.rootHz;
+    const safeNow = this.sanitizeTime(nowSec);
+    const t0 = sanitizeVoiceStartTime(safeNow + REANCHOR_LEAD_SEC);
+
+    // Hit 1: ascending fifth triangle swell (strictly headroom-guarded, priority 1)
+    const hit1Hz = semitoneHz(alignedRoot, 7);
+    const hit1Gain = Math.min(BOSS_FORM_FILL_MAX_GAIN, 0.052);
+    const hit1Pan = hit1Hz >= STEREO_MIN_OSC_HZ ? -0.24 : 0;
+    this.spawnToneVoice('triangle', hit1Hz, undefined, t0, 0.085, 0.004, 0.01, hit1Gain, 1, hit1Pan);
+
+    // Hit 2: re-check headroom strictly before spawning climax stab (zero voice theft)
+    if (this.activeVoices.length >= MAX_MUSIC_VOICES) {
+      return;
+    }
+    const t1 = sanitizeVoiceStartTime(t0 + BOSS_FORM_FILL_STEP_SEC);
+    const hit2Semi = form === 3 ? 19 : 12;
+    const hit2Hz = semitoneHz(alignedRoot, hit2Semi);
+    const hit2Gain = Math.min(BOSS_FORM_FILL_MAX_GAIN, form === 3 ? 0.062 : 0.054);
+    const hit2Pan = hit2Hz >= STEREO_MIN_OSC_HZ ? 0.24 : 0;
+    this.spawnFilteredToneVoice(
+      'sawtooth',
+      hit2Hz,
+      undefined,
+      t1,
+      0.14,
+      0.005,
+      0.02,
+      hit2Gain,
+      'bandpass',
+      hit2Hz * 1.45,
+      hit2Hz * 0.95,
+      1.8,
+      1,
+      hit2Pan,
+    );
   }
 
   private scheduleIronspineStep(form: 1 | 2 | 3, step: number, time: number, stepDur: number): void {
