@@ -22,12 +22,37 @@ export const PHASER_SLIM_FX_STUB = resolve(
   CONFIG_ROOT,
   'tools/release/phaser-slim-fx-stub.cjs',
 );
+export const PHASER_SLIM_TEXTURE_PARSERS = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-texture-parsers.cjs',
+);
+export const PHASER_SLIM_DYNAMIC_TEXTURE_STUB = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-dynamic-texture-stub.cjs',
+);
+export const PHASER_SLIM_GENERATE_TEXTURE_STUB = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-generate-texture-stub.cjs',
+);
+export const PHASER_SLIM_ANIMATION_MANAGER = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-animation-manager.cjs',
+);
 const UNSAFE_BASE_PATH_REGEX = /[\x00-\x1f\x7f"'<>\\]/;
-const PHASER_SLIM_INTERNAL_SPECIFIER_REGEX = /(?:^|\/)(?:PipelineManager|FX)(?:\.js)?$/;
+const PHASER_SLIM_INTERNAL_SPECIFIER_REGEX =
+  /(?:^|\/)(?:PipelineManager|FX|DynamicTexture|GenerateTexture|AnimationManager|parsers(?:\/index)?)(?:\.js)?\/?$/;
 const PHASER_INTERNAL_PIPELINE_MANAGER_SUFFIX =
   '/node_modules/phaser/src/renderer/webgl/PipelineManager.js';
 const PHASER_INTERNAL_FX_COMPONENT_SUFFIX =
   '/node_modules/phaser/src/gameobjects/components/FX.js';
+const PHASER_INTERNAL_TEXTURE_PARSERS_SUFFIX =
+  '/node_modules/phaser/src/textures/parsers/index.js';
+const PHASER_INTERNAL_DYNAMIC_TEXTURE_SUFFIX =
+  '/node_modules/phaser/src/textures/DynamicTexture.js';
+const PHASER_INTERNAL_GENERATE_TEXTURE_SUFFIX =
+  '/node_modules/phaser/src/create/GenerateTexture.js';
+const PHASER_INTERNAL_ANIMATION_MANAGER_SUFFIX =
+  '/node_modules/phaser/src/animations/AnimationManager.js';
 
 export const PHASER_SLIM_DEFINES: Readonly<Record<string, string>> = Object.freeze({
   'typeof CANVAS_RENDERER': 'true',
@@ -198,6 +223,22 @@ export function createPhaserSlimInternalsPlugin(projectRoot: string = CONFIG_ROO
     'tools/release/phaser-slim-pipeline-manager.cjs',
   );
   const slimFxStub = resolve(projectRoot, 'tools/release/phaser-slim-fx-stub.cjs');
+  const slimTextureParsers = resolve(
+    projectRoot,
+    'tools/release/phaser-slim-texture-parsers.cjs',
+  );
+  const slimDynamicTextureStub = resolve(
+    projectRoot,
+    'tools/release/phaser-slim-dynamic-texture-stub.cjs',
+  );
+  const slimGenerateTextureStub = resolve(
+    projectRoot,
+    'tools/release/phaser-slim-generate-texture-stub.cjs',
+  );
+  const slimAnimationManager = resolve(
+    projectRoot,
+    'tools/release/phaser-slim-animation-manager.cjs',
+  );
 
   return {
     name: 'ashtide-phaser-slim-internals',
@@ -224,6 +265,18 @@ export function createPhaserSlimInternalsPlugin(projectRoot: string = CONFIG_ROO
       }
       if (resolvedPath.endsWith(PHASER_INTERNAL_FX_COMPONENT_SUFFIX)) {
         return slimFxStub;
+      }
+      if (resolvedPath.endsWith(PHASER_INTERNAL_TEXTURE_PARSERS_SUFFIX)) {
+        return slimTextureParsers;
+      }
+      if (resolvedPath.endsWith(PHASER_INTERNAL_DYNAMIC_TEXTURE_SUFFIX)) {
+        return slimDynamicTextureStub;
+      }
+      if (resolvedPath.endsWith(PHASER_INTERNAL_GENERATE_TEXTURE_SUFFIX)) {
+        return slimGenerateTextureStub;
+      }
+      if (resolvedPath.endsWith(PHASER_INTERNAL_ANIMATION_MANAGER_SUFFIX)) {
+        return slimAnimationManager;
       }
       return null;
     },

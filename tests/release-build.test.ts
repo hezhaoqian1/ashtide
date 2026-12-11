@@ -53,10 +53,14 @@ import {
   DEFAULT_BASE_PATH,
   DEFAULT_PHASER_MODE,
   DEFAULT_SERVER_PORT,
+  PHASER_SLIM_ANIMATION_MANAGER,
   PHASER_SLIM_DEFINES,
+  PHASER_SLIM_DYNAMIC_TEXTURE_STUB,
   PHASER_SLIM_ENTRY,
   PHASER_SLIM_FX_STUB,
+  PHASER_SLIM_GENERATE_TEXTURE_STUB,
   PHASER_SLIM_PIPELINE_MANAGER,
+  PHASER_SLIM_TEXTURE_PARSERS,
   resolveBasePath,
   resolvePhaserMode,
   resolveServerPort,
@@ -284,6 +288,10 @@ describe('vite.config.ts build hardening & determinism', () => {
       expect(phaserGroup.test.test('/repo/tools/release/phaser-slim.js?commonjs-entry')).toBe(true);
       expect(phaserGroup.test.test('D:\\repo\\tools\\release\\phaser-slim-pipeline-manager.cjs')).toBe(true);
       expect(phaserGroup.test.test('/repo/tools/release/phaser-slim-fx-stub.cjs?commonjs-proxy')).toBe(true);
+      expect(phaserGroup.test.test('D:\\repo\\tools\\release\\phaser-slim-texture-parsers.cjs')).toBe(true);
+      expect(phaserGroup.test.test('/repo/tools/release/phaser-slim-dynamic-texture-stub.cjs?commonjs-proxy')).toBe(true);
+      expect(phaserGroup.test.test('/repo/tools/release/phaser-slim-generate-texture-stub.cjs')).toBe(true);
+      expect(phaserGroup.test.test('D:\\repo\\tools\\release\\phaser-slim-animation-manager.cjs')).toBe(true);
       expect(phaserGroup.test.test('/repo/tools/release/other.js')).toBe(false);
       expect(phaserGroup.test.test('/repo/src/game/AshtideScene.ts')).toBe(false);
     }
@@ -382,6 +390,10 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(existsSync(PHASER_SLIM_ENTRY)).toBe(true);
     expect(existsSync(PHASER_SLIM_PIPELINE_MANAGER)).toBe(true);
     expect(existsSync(PHASER_SLIM_FX_STUB)).toBe(true);
+    expect(existsSync(PHASER_SLIM_TEXTURE_PARSERS)).toBe(true);
+    expect(existsSync(PHASER_SLIM_DYNAMIC_TEXTURE_STUB)).toBe(true);
+    expect(existsSync(PHASER_SLIM_GENERATE_TEXTURE_STUB)).toBe(true);
+    expect(existsSync(PHASER_SLIM_ANIMATION_MANAGER)).toBe(true);
     const slimPluginNames = (slimCfg.plugins ?? []).map((p) =>
       p && typeof p === 'object' && !Array.isArray(p) && 'name' in p ? p.name : undefined,
     );
@@ -636,6 +648,26 @@ describe('vite.config.ts build hardening & determinism', () => {
         'D:/repo/node_modules/phaser/src/gameobjects/components/FX.js?commonjs-proxy',
       ],
       [
+        './parsers::D:/repo/node_modules/phaser/src/textures/TextureManager.js',
+        'D:/repo/node_modules/phaser/src/textures/parsers/index.js',
+      ],
+      [
+        './parsers::D:/repo/node_modules/phaser/src/tilemaps/index.js',
+        'D:/repo/node_modules/phaser/src/tilemaps/parsers/index.js',
+      ],
+      [
+        './DynamicTexture::D:/repo/node_modules/phaser/src/textures/TextureManager.js',
+        'D:/repo/node_modules/phaser/src/textures/DynamicTexture.js',
+      ],
+      [
+        '../create/GenerateTexture::D:/repo/node_modules/phaser/src/textures/TextureManager.js',
+        'D:/repo/node_modules/phaser/src/create/GenerateTexture.js',
+      ],
+      [
+        '../animations/AnimationManager::D:/repo/node_modules/phaser/src/core/Game.js',
+        'D:/repo/node_modules/phaser/src/animations/AnimationManager.js',
+      ],
+      [
         './fx::D:/repo/node_modules/phaser/src/phaser.js',
         'D:/repo/node_modules/phaser/src/fx/index.js',
       ],
@@ -676,6 +708,34 @@ describe('vite.config.ts build hardening & determinism', () => {
         'D:/repo/node_modules/phaser/src/gameobjects/components/PostPipeline.js',
       ),
     ).toBe(resolve(customRoot, 'tools/release/phaser-slim-fx-stub.cjs'));
+    expect(
+      await invokeResolve(
+        './parsers',
+        'D:/repo/node_modules/phaser/src/textures/TextureManager.js',
+      ),
+    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-texture-parsers.cjs'));
+    expect(
+      await invokeResolve(
+        './DynamicTexture',
+        'D:/repo/node_modules/phaser/src/textures/TextureManager.js',
+      ),
+    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-dynamic-texture-stub.cjs'));
+    expect(
+      await invokeResolve(
+        '../create/GenerateTexture',
+        'D:/repo/node_modules/phaser/src/textures/TextureManager.js',
+      ),
+    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-generate-texture-stub.cjs'));
+    expect(
+      await invokeResolve(
+        '../animations/AnimationManager',
+        'D:/repo/node_modules/phaser/src/core/Game.js',
+      ),
+    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-animation-manager.cjs'));
+    // Unrelated ./parsers in tilemaps MUST NOT collide with textures/parsers
+    expect(
+      await invokeResolve('./parsers', 'D:/repo/node_modules/phaser/src/tilemaps/index.js'),
+    ).toBeNull();
     // Unrelated / lowercase ./fx / non-Phaser / missing-importer paths must short-circuit cleanly
     const callsBeforePassthrough = resolveCalls;
     expect(await invokeResolve('./fx', 'D:/repo/node_modules/phaser/src/phaser.js')).toBeNull();
@@ -994,6 +1054,240 @@ describe('vite.config.ts build hardening & determinism', () => {
     (preFx.destroy as () => void)();
     expect(postFx.gameObject).toBeNull();
     expect(preFx.gameObject).toBeNull();
+
+    // 4. Execute Phaser Slim Round-3A stubs in VM & verify deps, lifecycle, and fail-loudly guards
+    const parsersModule: { exports: Record<string, unknown> } = { exports: {} };
+    const parserRequires: string[] = [];
+    const mockCanvasParser = () => 'canvas-parsed';
+    const mockImageParser = () => 'image-parsed';
+    const parsersFactory = runInContext(
+      `(function(require, module, exports) {\n${readFileSync(PHASER_SLIM_TEXTURE_PARSERS, 'utf8')}\n})`,
+      createContext({}),
+    ) as (req: (id: string) => unknown, mod: unknown, exp: unknown) => void;
+    parsersFactory(
+      (id: string) => {
+        parserRequires.push(id);
+        expect(existsSync(resolve(CONFIG_ROOT, 'node_modules', id)), `missing Phaser dep: ${id}`).toBe(true);
+        if (id.endsWith('/textures/parsers/Canvas.js')) return mockCanvasParser;
+        if (id.endsWith('/textures/parsers/Image.js')) return mockImageParser;
+        throw new Error(`Unexpected require in phaser-slim-texture-parsers.cjs: ${id}`);
+      },
+      parsersModule,
+      parsersModule.exports,
+    );
+    expect(parserRequires.sort()).toEqual([
+      'phaser/src/textures/parsers/Canvas.js',
+      'phaser/src/textures/parsers/Image.js',
+    ]);
+    expect(parsersModule.exports.Canvas).toBe(mockCanvasParser);
+    expect(parsersModule.exports.Image).toBe(mockImageParser);
+    for (const prunedParser of [
+      'AtlasXML',
+      'JSONArray',
+      'JSONHash',
+      'KTXParser',
+      'PVRParser',
+      'SpriteSheet',
+      'SpriteSheetFromAtlas',
+      'UnityYAML',
+    ]) {
+      expect(() => (parsersModule.exports[prunedParser] as () => void)()).toThrow(
+        /ASHTIDE_PHASER_MODE=slim[\s\S]*ASHTIDE_PHASER_MODE=full/,
+      );
+    }
+
+    const dynTexModule: { exports: unknown } = { exports: {} };
+    (
+      runInContext(
+        `(function(require, module, exports) {\n${readFileSync(PHASER_SLIM_DYNAMIC_TEXTURE_STUB, 'utf8')}\n})`,
+        createContext({}),
+      ) as (req: (id: string) => unknown, mod: unknown, exp: unknown) => void
+    )(
+      (id: string) => {
+        throw new Error(`Unexpected require in phaser-slim-dynamic-texture-stub.cjs: ${id}`);
+      },
+      dynTexModule,
+      dynTexModule.exports,
+    );
+    expect(typeof dynTexModule.exports).toBe('function');
+    expect(() => new (dynTexModule.exports as new () => unknown)()).toThrow(
+      /ASHTIDE_PHASER_MODE=slim[\s\S]*ASHTIDE_PHASER_MODE=full/,
+    );
+
+    const genTexModule: { exports: unknown } = { exports: {} };
+    (
+      runInContext(
+        `(function(require, module, exports) {\n${readFileSync(PHASER_SLIM_GENERATE_TEXTURE_STUB, 'utf8')}\n})`,
+        createContext({}),
+      ) as (req: (id: string) => unknown, mod: unknown, exp: unknown) => void
+    )(
+      (id: string) => {
+        throw new Error(`Unexpected require in phaser-slim-generate-texture-stub.cjs: ${id}`);
+      },
+      genTexModule,
+      genTexModule.exports,
+    );
+    expect(typeof genTexModule.exports).toBe('function');
+    expect(() => (genTexModule.exports as () => unknown)()).toThrow(
+      /ASHTIDE_PHASER_MODE=slim[\s\S]*ASHTIDE_PHASER_MODE=full/,
+    );
+
+    type MockListener = { event: string; fn: (...args: unknown[]) => void; ctx: unknown; once: boolean };
+    interface MockEventEmitterInstance {
+      listeners: MockListener[];
+      on(event: string, fn: (...args: unknown[]) => void, ctx?: unknown): MockEventEmitterInstance;
+      once(event: string, fn: (...args: unknown[]) => void, ctx?: unknown): MockEventEmitterInstance;
+      off(event: string, fn: (...args: unknown[]) => void, ctx?: unknown): MockEventEmitterInstance;
+      emit(event: string, ...args: unknown[]): boolean;
+      removeAllListeners(): MockEventEmitterInstance;
+    }
+    const MockEventEmitter = function (this: MockEventEmitterInstance) {
+      this.listeners = [];
+    } as unknown as new () => MockEventEmitterInstance;
+    MockEventEmitter.prototype.on = function (
+      this: MockEventEmitterInstance,
+      event: string,
+      fn: (...args: unknown[]) => void,
+      ctx?: unknown,
+    ) {
+      this.listeners.push({ event, fn, ctx, once: false });
+      return this;
+    };
+    MockEventEmitter.prototype.once = function (
+      this: MockEventEmitterInstance,
+      event: string,
+      fn: (...args: unknown[]) => void,
+      ctx?: unknown,
+    ) {
+      this.listeners.push({ event, fn, ctx, once: true });
+      return this;
+    };
+    MockEventEmitter.prototype.off = function (
+      this: MockEventEmitterInstance,
+      event: string,
+      fn: (...args: unknown[]) => void,
+      ctx?: unknown,
+    ) {
+      this.listeners = this.listeners.filter(
+        (l) => !(l.event === event && l.fn === fn && l.ctx === ctx),
+      );
+      return this;
+    };
+    MockEventEmitter.prototype.emit = function (
+      this: MockEventEmitterInstance,
+      event: string,
+      ...args: unknown[]
+    ) {
+      const snapshot = this.listeners.filter((l) => l.event === event);
+      this.listeners = this.listeners.filter((l) => !(l.event === event && l.once));
+      for (const l of snapshot) {
+        l.fn.apply(l.ctx, args);
+      }
+      return snapshot.length > 0;
+    };
+    MockEventEmitter.prototype.removeAllListeners = function (this: MockEventEmitterInstance) {
+      this.listeners = [];
+      return this;
+    };
+    function makeExtensibleClass(def: Record<string, unknown>) {
+      const Ctor = function (this: Record<string, unknown>, ...args: unknown[]) {
+        const init = def.initialize as ((...a: unknown[]) => void) | undefined;
+        if (init) init.apply(this, args);
+      } as unknown as new (...args: unknown[]) => Record<string, unknown>;
+      const Base = def.Extends as (new () => Record<string, unknown>) | undefined;
+      if (Base) {
+        Ctor.prototype = Object.create(Base.prototype);
+        (Ctor.prototype as Record<string, unknown>).constructor = Ctor;
+      }
+      for (const [k, v] of Object.entries(def)) {
+        if (k !== 'initialize' && k !== 'Extends') {
+          (Ctor.prototype as Record<string, unknown>)[k] = v;
+        }
+      }
+      return Ctor;
+    }
+
+    const animModule: { exports: unknown } = { exports: {} };
+    const animRequires: string[] = [];
+    const animFactory = runInContext(
+      `(function(require, module, exports) {\n${readFileSync(PHASER_SLIM_ANIMATION_MANAGER, 'utf8')}\n})`,
+      createContext({}),
+    ) as (req: (id: string) => unknown, mod: unknown, exp: unknown) => void;
+    animFactory(
+      (id: string) => {
+        animRequires.push(id);
+        expect(existsSync(resolve(CONFIG_ROOT, 'node_modules', id)), `missing Phaser dep: ${id}`).toBe(true);
+        if (id.endsWith('/events/EventEmitter.js')) return MockEventEmitter;
+        if (id.endsWith('/utils/Class.js')) return makeExtensibleClass;
+        if (id.endsWith('/structs/Map.js')) return MockCustomMap;
+        if (id.endsWith('/core/events/index.js')) return { BOOT: 'boot', DESTROY: 'destroy' };
+        throw new Error(`Unexpected require in phaser-slim-animation-manager.cjs: ${id}`);
+      },
+      animModule,
+      animModule.exports,
+    );
+    expect(animRequires.sort()).toEqual([
+      'phaser/src/core/events/index.js',
+      'phaser/src/events/EventEmitter.js',
+      'phaser/src/structs/Map.js',
+      'phaser/src/utils/Class.js',
+    ]);
+
+    const SlimAnimationManager = animModule.exports as new (game: unknown) => Record<string, unknown>;
+    const mockGameEvents = new MockEventEmitter();
+    const mockTextureManager = { id: 'textures-stub' };
+    const mockGame = { events: mockGameEvents, textures: mockTextureManager };
+    const anims = new SlimAnimationManager(mockGame);
+    expect(anims.game).toBe(mockGame);
+    expect(anims.textureManager).toBeNull();
+    expect(anims.globalTimeScale).toBe(1);
+    expect(anims.paused).toBe(false);
+    expect(anims.name).toBe('AnimationManager');
+    expect(anims.anims).toBeInstanceOf(MockCustomMap);
+    expect(anims.mixes).toBeInstanceOf(MockCustomMap);
+    expect((anims.exists as (k: string) => boolean)('walk')).toBe(false);
+    expect((anims.get as (k: string) => unknown)('walk')).toBeUndefined();
+    expect((anims.getMix as () => number)()).toBe(0);
+    expect((anims.getAnimsFromTexture as () => unknown[])()).toEqual([]);
+    expect((anims.remove as () => unknown)()).toBeUndefined();
+    expect((anims.removeMix as () => unknown)()).toBe(anims);
+    expect((anims.pauseAll as () => unknown)()).toBe(anims);
+    expect(anims.paused).toBe(true);
+    expect((anims.resumeAll as () => unknown)()).toBe(anims);
+    expect(anims.paused).toBe(false);
+    expect((anims.toJSON as () => unknown)()).toEqual({ anims: [], globalTimeScale: 1 });
+    // EventEmitter mixin works cleanly (Sprite/AnimationState listener attach/detach compatibility)
+    let customEvtCount = 0;
+    const onCustom = () => {
+      customEvtCount += 1;
+    };
+    (anims.on as (e: string, fn: () => void) => unknown)('remove', onCustom);
+    (anims.emit as (e: string) => boolean)('remove');
+    expect(customEvtCount).toBe(1);
+    (anims.off as (e: string, fn: () => void) => unknown)('remove', onCustom);
+    (anims.emit as (e: string) => boolean)('remove');
+    expect(customEvtCount).toBe(1);
+    // Boot wires textureManager and registers DESTROY hook
+    mockGameEvents.emit('boot');
+    expect(anims.textureManager).toBe(mockTextureManager);
+    for (const animMethod of [
+      'add',
+      'addMix',
+      'create',
+      'createFromAseprite',
+      'fromJSON',
+      'generateFrameNames',
+      'generateFrameNumbers',
+      'play',
+      'staggerPlay',
+    ]) {
+      expect(() => (anims[animMethod] as () => void)()).toThrow(
+        /ASHTIDE_PHASER_MODE=slim[\s\S]*ASHTIDE_PHASER_MODE=full/,
+      );
+    }
+    mockGameEvents.emit('destroy');
+    expect(anims.textureManager).toBeNull();
+    expect(anims.game).toBeNull();
   });
 
   it('minifies classic inline <script> blocks in built HTML safely without corrupting comments, non-JS scripts, or HTML5 script closers', () => {
@@ -3088,9 +3382,20 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       );
       const builtPhaserCode = readFileSync(join(outDir, phaserChunk!.relativePath), 'utf8');
       expect(builtPhaserCode).toContain('ASHTIDE_PHASER_MODE=slim');
+      expect(builtPhaserCode).toContain('PipelineManager.');
+      expect(builtPhaserCode).toContain('FX.');
+      expect(builtPhaserCode).toContain('Textures.Parsers.');
+      expect(builtPhaserCode).toContain('Textures.DynamicTexture');
+      expect(builtPhaserCode).toContain('Create.GenerateTexture');
+      expect(builtPhaserCode).toContain('AnimationManager.');
       expect(builtPhaserCode).not.toContain('SHADER_NAME BLOOM_FS');
       expect(builtPhaserCode).not.toContain('SHADER_NAME GLOW_FS');
       expect(builtPhaserCode).not.toContain('uMainSampler2');
+      // Phaser Slim Round-3A: pruned atlas/GPU parsers, DynamicTexture, GenerateTexture/Arne16, and AnimationManager
+      expect(builtPhaserCode).not.toContain('Invalid Texture Atlas XML');
+      expect(builtPhaserCode).not.toContain('batchDrawFrame');
+      expect(builtPhaserCode).not.toContain('#9D9D9D');
+      expect(builtPhaserCode).not.toContain('animationcomplete');
 
       // Verify ASHTIDE_PHASER_MODE=full escape hatch builds cleanly with larger stock Phaser engine chunk
       const fullOutDir = join(tmpDir, 'dist-full-fallback');
@@ -3112,6 +3417,10 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(builtFullPhaserCode).toContain('SHADER_NAME BLOOM_FS');
       expect(builtFullPhaserCode).toContain('SHADER_NAME GLOW_FS');
       expect(builtFullPhaserCode).toContain('uMainSampler2');
+      expect(builtFullPhaserCode).toContain('Invalid Texture Atlas XML');
+      expect(builtFullPhaserCode).toContain('batchDrawFrame');
+      expect(builtFullPhaserCode).toContain('#9D9D9D');
+      expect(builtFullPhaserCode).toContain('animationcomplete');
 
       // Verify actual built HTML contains deterministic meta tags, minified inline boot script, & only relative asset URLs
       const builtHtml = readFileSync(join(outDir, 'index.html'), 'utf8');
@@ -3214,12 +3523,29 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
 
       const depRes = await fetch(`http://127.0.0.1:${port}${gameImportMatch![1]}`);
       expect(depRes.status).toBe(200);
-      const depBody = await depRes.text();
-      expect(depBody).not.toContain('phaser3spectorjs');
-      expect(depBody).not.toContain('SHADER_NAME BLOOM_FS');
-      expect(depBody).not.toContain('SHADER_NAME GLOW_FS');
-      expect(depBody).not.toContain('uMainSampler2');
-      expect(depBody).toContain('ASHTIDE_PHASER_MODE=slim');
+      await depRes.text();
+
+      // [Audit R71 P1] Read ALL pre-bundled optimizeDeps chunks in cacheDir/deps (Rolldown hoists shared
+      // TextureManager/FX chunks out of phaser_src_core_Game*) so negative & positive per-stub checks are non-vacuous
+      const depsDir = join(cacheDir, 'deps');
+      const depJsFiles = readdirSync(depsDir).filter((f) => f.endsWith('.js'));
+      expect(depJsFiles.length).toBeGreaterThan(0);
+      const allDepsBody = depJsFiles.map((f) => readFileSync(join(depsDir, f), 'utf8')).join('\n');
+      expect(allDepsBody).not.toContain('phaser3spectorjs');
+      expect(allDepsBody).not.toContain('SHADER_NAME BLOOM_FS');
+      expect(allDepsBody).not.toContain('SHADER_NAME GLOW_FS');
+      expect(allDepsBody).not.toContain('uMainSampler2');
+      expect(allDepsBody).not.toContain('Invalid Texture Atlas XML');
+      expect(allDepsBody).not.toContain('batchDrawFrame');
+      expect(allDepsBody).not.toContain('#9D9D9D');
+      expect(allDepsBody).not.toContain('animationcomplete');
+      expect(allDepsBody).toContain('ASHTIDE_PHASER_MODE=slim');
+      expect(allDepsBody).toContain('PipelineManager.');
+      expect(allDepsBody).toContain('FX.');
+      expect(allDepsBody).toContain('Textures.Parsers.');
+      expect(allDepsBody).toContain('Textures.DynamicTexture');
+      expect(allDepsBody).toContain('Create.GenerateTexture');
+      expect(allDepsBody).toContain('AnimationManager.');
     } finally {
       await server?.close();
       rmSync(cacheDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
