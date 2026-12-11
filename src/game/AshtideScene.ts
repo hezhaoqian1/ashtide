@@ -274,6 +274,11 @@ import {
   type VolatileCoreTone,
 } from '../render/index.ts';
 import {
+  ASH_WARDER_CRIT_BACK_HEX,
+  ASH_WARDER_CRIT_FLASH_HEX,
+  ASH_WARDER_CRIT_PULSE_HZ,
+  ASH_WARDER_CRIT_STEADY_HEX,
+  ASH_WARDER_CRIT_VOID_HEX,
   KILN_RAM_PRE_ENRAGE_PULSE_HZ,
   SCORCH_HEXER_APPROACH_MIN_RATIO,
   SCORCH_HEXER_APPROACH_PULSE_HZ,
@@ -284,6 +289,8 @@ import {
   computeScorchHexerApproachRatio,
   fillClippedStyledTriangleWebGL,
   fillStyledConvexPolyFast,
+  fillStyledQuadFast as fillAshlingStyledQuadFast,
+  isAshWarderCriticalAuraUnstable,
 } from '../render/ashlingVisuals.ts';
 import {
   DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS,
@@ -32289,26 +32296,107 @@ export class AshtideScene extends Phaser.Scene {
             }
           }
         } else if (isAshWarderLod && lodStyle.isBulwark) {
-          const emitColor =
-            qWarderFlash > 0
-              ? lerpColor(0x38a89d, 0x2dd4bf, qWarderFlash)
-              : 0x38a89d;
-          const emitAlpha = 0.94 + 0.04 * qWarderFlash;
-          const emitR = Math.max(2.6, r * 0.24);
           const emitCy = cy - r * 0.16;
-          g.fillStyle(emitColor, emitAlpha);
-          fillQuadFast(
-            g,
-            cx,
-            emitCy - emitR,
-            cx + emitR,
-            emitCy,
-            cx,
-            emitCy + emitR,
-            cx - emitR,
-            emitCy,
-            bodyClip,
-          );
+          if (isAshWarderCriticalAuraUnstable(asher)) {
+            const reducedMotion = this.isReducedMotionActive();
+            const timeSec = Number.isFinite(this.visualTimeMs) ? this.visualTimeMs * 0.001 : 0;
+            const critPulse01 =
+              asherFlashIntensity > 0 && !reducedMotion
+                ? 0.5 + 0.5 * Math.sin(timeSec * Math.PI * 2 * ASH_WARDER_CRIT_PULSE_HZ)
+                : 0;
+            const emitR =
+              Math.max(2.6, r * 0.24) * (1 + (0.04 + 0.08 * critPulse01) * asherFlashIntensity);
+            const backR = emitR + 1.4;
+            const crackR = Math.min(
+              emitR - 1.2,
+              Math.max(1.4, emitR * (0.44 + 0.06 * critPulse01 * asherFlashIntensity)),
+            );
+            const critOuterColor =
+              asherFlashIntensity > 0
+                ? lerpColor(
+                    ASH_WARDER_CRIT_STEADY_HEX,
+                    ASH_WARDER_CRIT_FLASH_HEX,
+                    asherFlashIntensity,
+                  )
+                : ASH_WARDER_CRIT_STEADY_HEX;
+            const critOuterAlpha = clamp(
+              0.9 + (0.05 + 0.04 * critPulse01) * asherFlashIntensity,
+              0.9,
+              0.99,
+            );
+            // Pass-1 dark backing diamond (2 tris; lazy clip guard -> 0 orphan fillStyle)
+            fillAshlingStyledQuadFast(
+              g,
+              cx,
+              emitCy - backR,
+              cx + backR,
+              emitCy,
+              cx,
+              emitCy + backR,
+              cx - backR,
+              emitCy,
+              ASH_WARDER_CRIT_BACK_HEX,
+              0.92,
+              bodyClip,
+              false,
+            );
+            // Pass-2 outer glowing fractured cyan-teal crystal (2 tris)
+            fillAshlingStyledQuadFast(
+              g,
+              cx,
+              emitCy - emitR,
+              cx + emitR,
+              emitCy,
+              cx,
+              emitCy + emitR,
+              cx - emitR,
+              emitCy,
+              critOuterColor,
+              critOuterAlpha,
+              bodyClip,
+              false,
+            );
+            // Pass-3 inner dark-obsidian stress-fracture void diamond (◆ -> ◇; 2 tris)
+            if (crackR > 0) {
+              fillAshlingStyledQuadFast(
+                g,
+                cx,
+                emitCy - crackR,
+                cx + crackR,
+                emitCy,
+                cx,
+                emitCy + crackR,
+                cx - crackR,
+                emitCy,
+                ASH_WARDER_CRIT_VOID_HEX,
+                0.96,
+                bodyClip,
+                false,
+              );
+            }
+          } else {
+            const emitColor =
+              qWarderFlash > 0
+                ? lerpColor(0x38a89d, 0x2dd4bf, qWarderFlash)
+                : 0x38a89d;
+            const emitAlpha = 0.94 + 0.04 * qWarderFlash;
+            const emitR = Math.max(2.6, r * 0.24);
+            fillAshlingStyledQuadFast(
+              g,
+              cx,
+              emitCy - emitR,
+              cx + emitR,
+              emitCy,
+              cx,
+              emitCy + emitR,
+              cx - emitR,
+              emitCy,
+              emitColor,
+              emitAlpha,
+              bodyClip,
+              false,
+            );
+          }
         } else if (isFlareSkitterLod && lodStyle.isVolatile) {
           const reducedMotion = this.isReducedMotionActive();
           const vTone = fillVolatileCoreVisualTone(
