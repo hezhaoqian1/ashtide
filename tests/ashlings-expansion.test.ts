@@ -225,6 +225,7 @@ import {
   TURRET_X,
   applyEliteAffixToSpec,
   applyUpgradeCard,
+  buildTideState,
   clampRangedReentryCooldown,
   computeAshlingEffectiveHardness,
   computeHardness,
@@ -243,6 +244,7 @@ import {
   makeWardenSpec,
   resolveAshlingDebutForTide,
   resolveAshlingDefById,
+  resolveEndlessNonBossPacingKey,
   resolveExpansionEliteScheduleKey,
   resolveExpansionEliteSpawnGroups,
   resolveExpansionTideReplacementKey,
@@ -82337,6 +82339,404 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         s.activeLaw2TempoSurge = false;
         s.prefersReducedMotion = false;
         s.events.emit('shutdown');
+      }
+    });
+  });
+
+  describe('111. Commit 35BG-EndlessNonBossPacingParity — Close be99919b #6 Endless non-Boss T21+ #7..#12 startDelaySec/intervalSec & Phase-A alignment', () => {
+    it('111.1 Endless non-Boss tides (T21..T24, T26..T29, T999) align #7..#12 timing to EXPANSION_TIDE_REPLACEMENTS[16..19], hit Phase-A exact-slot replacement across all non-ash-mite elites with zero accidental 0.35s/0.40s double-bursts, match T16..T19 pacing parity, preserve count=168 / scrap=1759, and respect fractional & synthetic overrides', () => {
+      const t20Base = TIDES[TIDES.length - 1]!;
+      expect(t20Base.tideNumber).toBe(20);
+      const r20ById = new Map(
+        EXPANSION_TIDE_REPLACEMENTS[20]!.addGroups.map((g) => [g.ashlingId, g] as const),
+      );
+      const EXACT_SLOT_MATCH_TICKS = Math.round(0.35 * 60);
+
+      const collectSpeciesSchedule = (tide: number) => {
+        const tideDef = TIDES.find((entry) => entry.tideNumber === tide) ?? t20Base;
+        const preDataGroups = resolveExpansionTideSpawnGroups(tide, tideDef.groups);
+        const preSlotsById = new Map<string, number[]>();
+        for (const g of preDataGroups) {
+          const arr = preSlotsById.get(g.ashlingId) ?? [];
+          const delayTicks = Math.max(0, Math.round(g.startDelaySec * 60));
+          const intervalTicks = Math.max(3, Math.round(g.intervalSec * 60));
+          for (let i = 0; i < g.count; i += 1) {
+            arr.push(delayTicks + i * intervalTicks);
+          }
+          arr.sort((a, b) => a - b);
+          preSlotsById.set(g.ashlingId, arr);
+        }
+
+        const cfg = getDefaultTideConfig(tide);
+        const ts = buildTideState(cfg);
+        const postBaseById = new Map<string, number[]>();
+        const postEliteById = new Map<string, number[]>();
+        for (const p of ts.pendingSpawns) {
+          if (p.spec.isBoss) continue;
+          const map = p.spec.eliteAffix !== undefined ? postEliteById : postBaseById;
+          const arr = map.get(p.spec.id) ?? [];
+          arr.push(p.spawnAtTick);
+          map.set(p.spec.id, arr);
+        }
+        return { preDataGroups, preSlotsById, cfg, ts, postBaseById, postEliteById };
+      };
+
+      const computeRemovedSlots = (pre: readonly number[], post: readonly number[]): number[] => {
+        const remaining = [...post];
+        const removed: number[] = [];
+        for (const slot of pre) {
+          const idx = remaining.indexOf(slot);
+          if (idx >= 0) {
+            remaining.splice(idx, 1);
+          } else {
+            removed.push(slot);
+          }
+        }
+        return removed;
+      };
+
+      const refCache = new Map<number, ReturnType<typeof collectSpeciesSchedule>>();
+      for (const refTide of [16, 17, 18, 19] as const) {
+        refCache.set(refTide, collectSpeciesSchedule(refTide));
+      }
+
+      for (const tide of [21, 22, 23, 24, 26, 27, 28, 29, 999] as const) {
+        const cycleKey = 16 + ((tide - 21) % 5);
+        expect(resolveExpansionEliteScheduleKey(tide), `T${tide} cycleKey`).toBe(cycleKey);
+        expect(resolveExpansionTideReplacementKey(tide), `T${tide} replacementKey`).toBe(20);
+
+        const pacingRule = EXPANSION_TIDE_REPLACEMENTS[cycleKey]!;
+        const pacingById = new Map(pacingRule.addGroups.map((g) => [g.ashlingId, g] as const));
+        const cur = collectSpeciesSchedule(tide);
+        const ref = refCache.get(cycleKey)!;
+
+        // 1. Exact count (168) and book scrap (1759) with 0 drift; all 6 #7..#12 present
+        const nonBossSpawns = cur.ts.pendingSpawns.filter((p) => !p.spec.isBoss);
+        const totalScrap = nonBossSpawns.reduce((sum, p) => sum + p.spec.reward, 0);
+        expect(nonBossSpawns.length, `T${tide} total non-boss count`).toBe(168);
+        expect(totalScrap, `T${tide} total non-boss scrap`).toBe(1759);
+
+        for (const expId of EXPANSION_ASHLING_IDS) {
+          const preGroup = cur.preDataGroups.find((g) => g.ashlingId === expId);
+          expect(preGroup, `T${tide} pre-elite group ${expId}`).toBeDefined();
+          expect(preGroup!.count, `T${tide} ${expId} preserves R20 count`).toBe(
+            r20ById.get(expId)!.count,
+          );
+          expect(preGroup!.startDelaySec, `T${tide} ${expId} startDelaySec aligned to T${cycleKey}`).toBe(
+            pacingById.get(expId)!.startDelaySec,
+          );
+          expect(preGroup!.intervalSec, `T${tide} ${expId} intervalSec aligned to T${cycleKey}`).toBe(
+            pacingById.get(expId)!.intervalSec,
+          );
+          expect(
+            (cur.postBaseById.get(expId) ?? []).length,
+            `T${tide} ${expId} retains non-elite base spawns`,
+          ).toBeGreaterThan(0);
+        }
+
+        // 2. Phase-A exact-slot hit (< 21 ticks) for EVERY non-ash-mite elite on T21..T24/T26..T29/T999
+        const scheduleEntries = EXPANSION_ELITE_SCHEDULE[cycleKey]!;
+        for (const entry of scheduleEntries) {
+          if (entry.ashlingId === 'ash-mite') {
+            continue;
+          }
+          const preSlots = cur.preSlotsById.get(entry.ashlingId) ?? [];
+          const postBase = cur.postBaseById.get(entry.ashlingId) ?? [];
+          const postElites = cur.postEliteById.get(entry.ashlingId) ?? [];
+          expect(postElites.length, `T${tide} ${entry.ashlingId} elite count`).toBe(entry.count);
+
+          const removed = computeRemovedSlots(preSlots, postBase);
+          for (const eTick of postElites) {
+            let bestDist = Number.POSITIVE_INFINITY;
+            let bestSlot = -1;
+            for (const s of preSlots) {
+              const d = Math.abs(s - eTick);
+              if (d < bestDist) {
+                bestDist = d;
+                bestSlot = s;
+              }
+            }
+            expect(
+              bestDist,
+              `T${tide} ${entry.ashlingId}:${entry.affixId} @${eTick}t must hit Phase-A (<${EXACT_SLOT_MATCH_TICKS}t vs slot ${bestSlot}t)`,
+            ).toBeLessThan(EXACT_SLOT_MATCH_TICKS);
+            expect(
+              removed.includes(bestSlot),
+              `T${tide} ${entry.ashlingId}:${entry.affixId} @${eTick}t must remove matched slot ${bestSlot}t (not Phase-B tail)`,
+            ).toBe(true);
+          }
+
+          // 3. Exact authored T16..T19 pacing parity for all #7..#12 expansion elites
+          if ((EXPANSION_ASHLING_IDS as readonly string[]).includes(entry.ashlingId)) {
+            const refPreSlots = ref.preSlotsById.get(entry.ashlingId) ?? [];
+            const refPostBase = ref.postBaseById.get(entry.ashlingId) ?? [];
+            const refPostElites = ref.postEliteById.get(entry.ashlingId) ?? [];
+            const refRemoved = computeRemovedSlots(refPreSlots, refPostBase);
+
+            expect(preSlots[0], `T${tide} ${entry.ashlingId} firstPre matches T${cycleKey}`).toBe(
+              refPreSlots[0],
+            );
+            expect(postBase[0], `T${tide} ${entry.ashlingId} firstPostBase matches T${cycleKey}`).toBe(
+              refPostBase[0],
+            );
+            expect(postElites, `T${tide} ${entry.ashlingId} elite ticks match T${cycleKey}`).toEqual(
+              refPostElites,
+            );
+            expect(removed, `T${tide} ${entry.ashlingId} Phase-A removed slots match T${cycleKey}`).toEqual(
+              refRemoved,
+            );
+          }
+        }
+
+        // 4. Explicit regression guards for audited be99919b #6 double-bursts & pre-base inversions
+        if (cycleKey === 16) {
+          // E3 flare-skitter-surge @141t, 315t replaces [141, 315]; min gap to base = 87t (1.45s, zero 0.35s burst)
+          const skitterBase = cur.postBaseById.get('flare-skitter')!;
+          const skitterElites = cur.postEliteById.get('flare-skitter')!;
+          expect(skitterBase[0]).toBe(54);
+          for (const et of skitterElites) {
+            const minGap = Math.min(...skitterBase.map((bt) => Math.abs(bt - et)));
+            expect(minGap, `T${tide} E3 flare-skitter min gap >= 87t (no 21t/0.35s double-burst)`).toBeGreaterThanOrEqual(87);
+          }
+        } else if (cycleKey === 17) {
+          // E2 slag-aegis-bastion replaces slot 0 @24t -> post base starts at 252t (zero 1.95s inversion)
+          expect(cur.postBaseById.get('slag-aegis')![0]).toBe(252);
+          // E4 ash-warder-surge replaces slot 0 @72t -> post base starts at 324t (zero 3.20s inversion)
+          expect(cur.postBaseById.get('ash-warder')![0]).toBe(324);
+          // E6 scorch-hexer-bastion @324t replaces slot 2 @324t -> base [84, 204], min gap 120t (zero 0.40s burst)
+          const hexerBase = cur.postBaseById.get('scorch-hexer')!;
+          const hexerElite = cur.postEliteById.get('scorch-hexer')![0]!;
+          expect(hexerBase).toEqual([84, 204]);
+          expect(Math.min(...hexerBase.map((bt) => Math.abs(bt - hexerElite)))).toBe(120);
+        } else if (cycleKey === 18) {
+          // E3 flare-skitter-surge @180t, 384t replaces [186, 390]; min gap = 96t (zero 0.40s burst)
+          const skitterBase = cur.postBaseById.get('flare-skitter')!;
+          const skitterElites = cur.postEliteById.get('flare-skitter')!;
+          expect(skitterBase[0]).toBe(84);
+          for (const et of skitterElites) {
+            const minGap = Math.min(...skitterBase.map((bt) => Math.abs(bt - et)));
+            expect(minGap, `T${tide} E3 flare-skitter min gap >= 96t`).toBeGreaterThanOrEqual(96);
+          }
+          expect(cur.postBaseById.get('ash-warder')![0]).toBe(312);
+        } else if (cycleKey === 19) {
+          // E1 cinder-brood-fission @[252, 450] replaces [252, 450], leaving base [54]
+          expect(cur.postBaseById.get('cinder-brood')).toEqual([54]);
+          expect(cur.postBaseById.get('slag-aegis')![0]).toBe(240);
+          expect(cur.postBaseById.get('scorch-hexer')).toEqual([78, 192]);
+        }
+      }
+
+      // 5. Direct helper contract & fractional endless tide truncation (21.9 === 21)
+      expect(resolveEndlessNonBossPacingKey(Number.NaN)).toBeUndefined();
+      expect(resolveEndlessNonBossPacingKey(Number.POSITIVE_INFINITY)).toBeUndefined();
+      expect(resolveEndlessNonBossPacingKey(-5)).toBeUndefined();
+      expect(resolveEndlessNonBossPacingKey(0)).toBeUndefined();
+      for (let t = 1; t <= 20; t += 1) {
+        expect(resolveEndlessNonBossPacingKey(t), `pacingKey T${t}`).toBeUndefined();
+      }
+      for (const bossTide of [25, 30, 100, 1000] as const) {
+        expect(resolveEndlessNonBossPacingKey(bossTide), `pacingKey Boss T${bossTide}`).toBeUndefined();
+      }
+      expect(resolveEndlessNonBossPacingKey(21)).toBe(16);
+      expect(resolveEndlessNonBossPacingKey(21.9)).toBe(16);
+      expect(resolveEndlessNonBossPacingKey(22)).toBe(17);
+      expect(resolveEndlessNonBossPacingKey(23)).toBe(18);
+      expect(resolveEndlessNonBossPacingKey(24)).toBe(19);
+      expect(resolveEndlessNonBossPacingKey(26)).toBe(16);
+      expect(resolveEndlessNonBossPacingKey(27)).toBe(17);
+      expect(resolveEndlessNonBossPacingKey(28)).toBe(18);
+      expect(resolveEndlessNonBossPacingKey(29)).toBe(19);
+      expect(resolveEndlessNonBossPacingKey(999)).toBe(19);
+
+      expect(resolveExpansionTideSpawnGroups(21.9, t20Base.groups)).toEqual(
+        resolveExpansionTideSpawnGroups(21, t20Base.groups),
+      );
+
+      // 6. Synthetic explicit Reflect.set override at tide > 20 keeps its authored timing untouched
+      const syntheticRule: AshlingTideReplacementRule = {
+        tideNumber: 99,
+        introducedIds: ['slag-aegis'],
+        reduceCounts: { 'slag-carapace': 1 },
+        addGroups: [{ ashlingId: 'slag-aegis', count: 1, startDelaySec: 3.75, intervalSec: 5.25 }],
+      };
+      Reflect.set(EXPANSION_TIDE_REPLACEMENTS, 99, syntheticRule);
+      try {
+        expect(resolveEndlessNonBossPacingKey(99)).toBeUndefined();
+        const synthRes = resolveExpansionTideSpawnGroups(99, t20Base.groups);
+        const aegis = synthRes.find((g) => g.ashlingId === 'slag-aegis');
+        expect(aegis).toBeDefined();
+        expect(aegis!.startDelaySec).toBe(3.75);
+        expect(aegis!.intervalSec).toBe(5.25);
+      } finally {
+        Reflect.deleteProperty(EXPANSION_TIDE_REPLACEMENTS, 99);
+      }
+    });
+
+    it('111.2 Endless Boss tides (T25, T30, T100, T1000) preserve >= 2.0s Boss-entrance clearance & 0 elites; T1..T20 timing & golden hashes (7fba545d, 01ae6b67) stay 100% bit-identical; live combat smoke on T21..T24 passes determinism & 0 NaN/OOB/crush/stall', () => {
+      const t20Base = TIDES[TIDES.length - 1]!;
+      const r20ById = new Map(
+        EXPANSION_TIDE_REPLACEMENTS[20]!.addGroups.map((g) => [g.ashlingId, g] as const),
+      );
+
+      // A. Endless Boss tides retain full Boss-entrance >= 2.0s clearance and 0 elites
+      for (const bossTide of [25, 30, 100, 1000] as const) {
+        const pre = resolveExpansionTideSpawnGroups(bossTide, t20Base.groups);
+        for (const expId of EXPANSION_ASHLING_IDS) {
+          const grp = pre.find((g) => g.ashlingId === expId);
+          expect(grp, `Boss T${bossTide} includes ${expId}`).toBeDefined();
+          expect(grp!.startDelaySec, `Boss T${bossTide} ${expId} preserves R20 startDelaySec`).toBe(
+            r20ById.get(expId)!.startDelaySec,
+          );
+          expect(grp!.startDelaySec, `Boss T${bossTide} ${expId} clears Boss 1.5s entrance`).toBeGreaterThanOrEqual(
+            2.0,
+          );
+          expect(grp!.intervalSec, `Boss T${bossTide} ${expId} preserves R20 intervalSec`).toBe(
+            r20ById.get(expId)!.intervalSec,
+          );
+        }
+        const cfg = getDefaultTideConfig(bossTide);
+        const ts = buildTideState(cfg);
+        const bossSpawns = ts.pendingSpawns.filter((p) => p.spec.isBoss);
+        const eliteSpawns = ts.pendingSpawns.filter((p) => p.spec.eliteAffix !== undefined);
+        const nonBossSpawns = ts.pendingSpawns.filter((p) => !p.spec.isBoss);
+        expect(bossSpawns).toHaveLength(1);
+        expect(bossSpawns[0]!.spawnAtTick).toBe(90);
+        expect(eliteSpawns).toHaveLength(0);
+        expect(nonBossSpawns).toHaveLength(168);
+        expect(nonBossSpawns.reduce((sum, p) => sum + p.spec.reward, 0)).toBe(1759);
+        for (const p of nonBossSpawns) {
+          if ((EXPANSION_ASHLING_IDS as readonly string[]).includes(p.spec.id)) {
+            expect(p.spawnAtTick, `Boss T${bossTide} ${p.spec.id} >= 120t`).toBeGreaterThanOrEqual(120);
+          }
+        }
+      }
+
+      // B. Authored T1..T20 untouched & golden hashes bit-identical
+      for (let t = 6; t <= 20; t += 1) {
+        const rule = EXPANSION_TIDE_REPLACEMENTS[t]!;
+        const pre = resolveExpansionTideSpawnGroups(t, TIDES[t - 1]!.groups);
+        for (const added of rule.addGroups) {
+          const match = pre.find((g) => g.ashlingId === added.ashlingId);
+          expect(match, `Authored T${t} ${added.ashlingId}`).toBeDefined();
+          expect(match!.startDelaySec).toBe(added.startDelaySec);
+          expect(match!.intervalSec).toBe(added.intervalSec);
+        }
+      }
+
+      const s1 = createSimState(20260401);
+      for (let t = 0; t < 300; t += 1) {
+        stepSim(s1, { aimX: 270, aimY: 260, holdFire: true });
+      }
+      expect(hashSimState(s1), 'Natural T1 golden hash untouched').toBe('7fba545d');
+
+      const s20 = createSimState(7, {
+        startTide: 20,
+        maxHp: 1_000_000,
+        enableUpgrades: false,
+      });
+      for (let t = 0; t < 360; t += 1) {
+        stepSim(s20, { aimX: TURRET_X, aimY: 200 });
+      }
+      expect(hashSimState(s20), 'Natural T20 golden hash untouched').toBe('01ae6b67');
+
+      // C. Live sim determinism & highway health across ALL 4 Endless non-Boss cycle phases (T21..T24)
+      const roadMid = (ROAD_LEFT + ROAD_RIGHT) / 2;
+      const sweepSpan = (ROAD_RIGHT - ROAD_LEFT) * 0.36;
+      for (const [tide, seed] of [
+        [21, 202635211],
+        [22, 202635222],
+        [23, 202635233],
+        [24, 202635244],
+      ] as const) {
+        const sA = createSimState(seed, {
+          startTide: tide,
+          totalTides: 30,
+          maxHp: 50_000,
+          enableUpgrades: false,
+        });
+        const sB = createSimState(seed, {
+          startTide: tide,
+          totalTides: 30,
+          maxHp: 50_000,
+          enableUpgrades: false,
+        });
+        let jsonClone: SimState | null = null;
+        const engagedSinceTick = new Map<number, number>();
+        const lastProgressY = new Map<number, { y: number; tick: number }>();
+        let crushedCount = 0;
+        let stalledCount = 0;
+        let nanOrOobCount = 0;
+
+        for (let tick = 1; tick <= 360 && sA.phase === 'combat'; tick += 1) {
+          const input = {
+            aimX: roadMid + Math.sin(tick * 0.05) * sweepSpan,
+            aimY: 260,
+            holdFire: tick % 180 < 135,
+          };
+          stepSim(sA, input);
+          stepSim(sB, input);
+          if (jsonClone !== null) {
+            stepSim(jsonClone, input);
+          }
+          if (tick === 180) {
+            const h = hashSimState(sA);
+            expect(hashSimState(sB), `T${tide} tick 180 twin hash`).toBe(h);
+            jsonClone = JSON.parse(JSON.stringify(sA)) as SimState;
+            expect(hashSimState(jsonClone), `T${tide} tick 180 JSON round-trip`).toBe(h);
+          }
+
+          if (!Number.isFinite(sA.hp) || !Number.isFinite(sA.turret.heat)) {
+            nanOrOobCount += 1;
+          }
+          const active: Asher[] = [];
+          for (const a of sA.ashers) {
+            if (
+              !Number.isFinite(a.x) ||
+              !Number.isFinite(a.y) ||
+              !Number.isFinite(a.hp) ||
+              a.x < ROAD_LEFT - 1e-3 ||
+              a.x > ROAD_RIGHT + 1e-3 ||
+              a.y < -160 ||
+              a.y > DEFENSE_LINE_Y + 80
+            ) {
+              nanOrOobCount += 1;
+            }
+            if (a.hp <= 0) continue;
+            if (a.y > 104 && a.y < DEFENSE_LINE_Y - a.radius - 6) {
+              active.push(a);
+              if (a.vy > 0 && !a.isBoss) {
+                if (!engagedSinceTick.has(a.id)) {
+                  engagedSinceTick.set(a.id, tick);
+                  lastProgressY.set(a.id, { y: a.y, tick });
+                } else {
+                  const prev = lastProgressY.get(a.id)!;
+                  if (a.y - prev.y >= 1.0) {
+                    lastProgressY.set(a.id, { y: a.y, tick });
+                  } else if (tick - prev.tick >= 180) {
+                    stalledCount += 1;
+                  }
+                }
+              }
+            }
+          }
+          for (let i = 0; i < active.length; i += 1) {
+            const a = active[i]!;
+            if (tick - (engagedSinceTick.get(a.id) ?? tick) < 15) continue;
+            for (let j = i + 1; j < active.length; j += 1) {
+              const b = active[j]!;
+              if (tick - (engagedSinceTick.get(b.id) ?? tick) < 15) continue;
+              if (Math.hypot(a.x - b.x, a.y - b.y) < 0.55 * (a.radius + b.radius)) {
+                crushedCount += 1;
+              }
+            }
+          }
+        }
+        const endHash = hashSimState(sA);
+        expect(hashSimState(sB), `T${tide} tick 360 twin hash`).toBe(endHash);
+        expect(hashSimState(jsonClone!), `T${tide} tick 360 JSON continuation hash`).toBe(endHash);
+        expect(nanOrOobCount, `T${tide} 0 NaN/OOB`).toBe(0);
+        expect(crushedCount, `T${tide} 0 <0.55 crushes`).toBe(0);
+        expect(stalledCount, `T${tide} 0 >=3s stalls`).toBe(0);
       }
     });
   });
