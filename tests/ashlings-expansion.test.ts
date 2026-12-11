@@ -62394,7 +62394,8 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         u.slagBleedSlowSpeedMult = 0.65;
       });
       expect(slagSlowed.dy).toBeGreaterThan(0);
-      expect(slagSlowed.dy).toBeLessThan(skitterMidRed.dy * 0.75);
+      // Core Slice G (R109-1): red-zone 0.60 kbResist floor => 1 - 0.35 * (1 - 0.5 * 0.60) = 0.755
+      expect(slagSlowed.dy).toBeLessThanOrEqual(skitterMidRed.dy * 0.755 + 1e-6);
 
       // D. [R2 P1] #50 survival-kinetic-bulwark-slam must respect red-zone 0.60 kbResist floor
       //    (rawKb=92*0.75=69px, resistBypass=0.50 => 69*(1-0.5*0.60)=48.30px, NEVER 65.55px!)

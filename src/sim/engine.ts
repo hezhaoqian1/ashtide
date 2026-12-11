@@ -7723,14 +7723,35 @@ function computeEffectiveSnareMult(
     | 'slagBleedSlowSpeedMult'
     | 'kbResist'
     | 'hardness'
+    | 'isBoss'
+    | 'selfDestructOnAttack'
+    | 'y'
   >,
 ): number {
-  const kbResist = clamp(sanitizeFinite(asher.kbResist ?? 0, 0, 0, 1), 0, 1);
-  let mult = 1;
+  if (
+    (asher.snareTicksLeft ?? 0) <= 0 &&
+    (asher.quenchSlowTicksLeft ?? 0) <= 0 &&
+    (asher.slagBleedSlowTicksLeft ?? 0) <= 0
+  ) {
+    return 1;
+  }
   const snareTicks = Math.max(
     0,
     Math.trunc(sanitizeFinite(asher.snareTicksLeft ?? 0, 0, 0, 1_000_000)),
   );
+  const quenchTicks = Math.max(
+    0,
+    Math.trunc(sanitizeFinite(asher.quenchSlowTicksLeft ?? 0, 0, 0, 1_000_000)),
+  );
+  const slagTicks = Math.max(
+    0,
+    Math.trunc(sanitizeFinite(asher.slagBleedSlowTicksLeft ?? 0, 0, 0, 1_000_000)),
+  );
+  if (snareTicks <= 0 && quenchTicks <= 0 && slagTicks <= 0) {
+    return 1;
+  }
+  const kbResist = resolveEffectiveKnockbackResist(asher);
+  let mult = 1;
   if (snareTicks > 0) {
     const rawSnareMult = clamp(
       sanitizeFinite(asher.snareSpeedMult ?? 1, 1, 0.01, 1),
@@ -7739,10 +7760,6 @@ function computeEffectiveSnareMult(
     );
     mult = Math.min(mult, 1 - (1 - rawSnareMult) * (1 - 0.5 * kbResist));
   }
-  const quenchTicks = Math.max(
-    0,
-    Math.trunc(sanitizeFinite(asher.quenchSlowTicksLeft ?? 0, 0, 0, 1_000_000)),
-  );
   if (quenchTicks > 0) {
     const rawQuenchMult = clamp(
       sanitizeFinite(asher.quenchSlowSpeedMult ?? 1, 1, 0.01, 1),
@@ -7751,10 +7768,6 @@ function computeEffectiveSnareMult(
     );
     mult = Math.min(mult, 1 - (1 - rawQuenchMult) * (1 - 0.5 * kbResist));
   }
-  const slagTicks = Math.max(
-    0,
-    Math.trunc(sanitizeFinite(asher.slagBleedSlowTicksLeft ?? 0, 0, 0, 1_000_000)),
-  );
   if (slagTicks > 0) {
     const rawSlagMult = clamp(sanitizeFinite(asher.slagBleedSlowSpeedMult ?? 1, 1, 0.01, 1), 0.01, 1);
     const heavyResist = Math.max(kbResist, clamp(sanitizeFinite(asher.hardness ?? 0, 0, 0, 1), 0, 1) * 0.5);
@@ -7776,8 +7789,12 @@ function computeRicochetDirection(
 ): { readonly nx: number; readonly ny: number } {
   const rx = target.x - originX;
   const ry = target.y - originY;
-  const tvx = target.vx;
-  const tvy = target.vy * computeEffectiveSnareMult(target);
+  const isImmobilized =
+    (target.phaseTransitionTicks ?? 0) > 0 ||
+    (target.chargeInterruptStaggerTicks ?? 0) > 0 ||
+    (!target.isBoss && (target.stunTicksLeft ?? 0) > 0);
+  const tvx = isImmobilized ? 0 : target.vx;
+  const tvy = isImmobilized ? 0 : target.vy * computeEffectiveSnareMult(target);
 
   let aimDx = rx;
   let aimDy = ry;
