@@ -225,6 +225,7 @@ import {
   TURRET_X,
   applyEliteAffixToSpec,
   applyUpgradeCard,
+  buildTideState,
   clampRangedReentryCooldown,
   computeAshlingEffectiveHardness,
   computeHardness,
@@ -243,6 +244,7 @@ import {
   makeWardenSpec,
   resolveAshlingDebutForTide,
   resolveAshlingDefById,
+  resolveEndlessNonBossPacingKey,
   resolveExpansionEliteScheduleKey,
   resolveExpansionEliteSpawnGroups,
   resolveExpansionTideReplacementKey,
@@ -82331,6 +82333,1544 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
             }
           }
         }
+      } finally {
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        s.activeLaw2TempoSurge = false;
+        s.prefersReducedMotion = false;
+        s.events.emit('shutdown');
+      }
+    });
+  });
+
+  describe('111. Commit 35BG-EndlessNonBossPacingParity — Close be99919b #6 Endless non-Boss T21+ #7..#12 startDelaySec/intervalSec & Phase-A alignment', () => {
+    it('111.1 Endless non-Boss tides (T21..T24, T26..T29, T999) align #7..#12 timing to EXPANSION_TIDE_REPLACEMENTS[16..19], hit Phase-A exact-slot replacement across all non-ash-mite elites with zero accidental 0.35s/0.40s double-bursts, match T16..T19 pacing parity, preserve count=168 / scrap=1759, and respect fractional & synthetic overrides', () => {
+      const t20Base = TIDES[TIDES.length - 1]!;
+      expect(t20Base.tideNumber).toBe(20);
+      const r20ById = new Map(
+        EXPANSION_TIDE_REPLACEMENTS[20]!.addGroups.map((g) => [g.ashlingId, g] as const),
+      );
+      const EXACT_SLOT_MATCH_TICKS = Math.round(0.35 * 60);
+
+      const collectSpeciesSchedule = (tide: number) => {
+        const tideDef = TIDES.find((entry) => entry.tideNumber === tide) ?? t20Base;
+        const preDataGroups = resolveExpansionTideSpawnGroups(tide, tideDef.groups);
+        const preSlotsById = new Map<string, number[]>();
+        for (const g of preDataGroups) {
+          const arr = preSlotsById.get(g.ashlingId) ?? [];
+          const delayTicks = Math.max(0, Math.round(g.startDelaySec * 60));
+          const intervalTicks = Math.max(3, Math.round(g.intervalSec * 60));
+          for (let i = 0; i < g.count; i += 1) {
+            arr.push(delayTicks + i * intervalTicks);
+          }
+          arr.sort((a, b) => a - b);
+          preSlotsById.set(g.ashlingId, arr);
+        }
+
+        const cfg = getDefaultTideConfig(tide);
+        const ts = buildTideState(cfg);
+        const postBaseById = new Map<string, number[]>();
+        const postEliteById = new Map<string, number[]>();
+        for (const p of ts.pendingSpawns) {
+          if (p.spec.isBoss) continue;
+          const map = p.spec.eliteAffix !== undefined ? postEliteById : postBaseById;
+          const arr = map.get(p.spec.id) ?? [];
+          arr.push(p.spawnAtTick);
+          map.set(p.spec.id, arr);
+        }
+        return { preDataGroups, preSlotsById, cfg, ts, postBaseById, postEliteById };
+      };
+
+      const computeRemovedSlots = (pre: readonly number[], post: readonly number[]): number[] => {
+        const remaining = [...post];
+        const removed: number[] = [];
+        for (const slot of pre) {
+          const idx = remaining.indexOf(slot);
+          if (idx >= 0) {
+            remaining.splice(idx, 1);
+          } else {
+            removed.push(slot);
+          }
+        }
+        return removed;
+      };
+
+      const refCache = new Map<number, ReturnType<typeof collectSpeciesSchedule>>();
+      for (const refTide of [16, 17, 18, 19] as const) {
+        refCache.set(refTide, collectSpeciesSchedule(refTide));
+      }
+
+      for (const tide of [21, 22, 23, 24, 26, 27, 28, 29, 999] as const) {
+        const cycleKey = 16 + ((tide - 21) % 5);
+        expect(resolveExpansionEliteScheduleKey(tide), `T${tide} cycleKey`).toBe(cycleKey);
+        expect(resolveExpansionTideReplacementKey(tide), `T${tide} replacementKey`).toBe(20);
+
+        const pacingRule = EXPANSION_TIDE_REPLACEMENTS[cycleKey]!;
+        const pacingById = new Map(pacingRule.addGroups.map((g) => [g.ashlingId, g] as const));
+        const cur = collectSpeciesSchedule(tide);
+        const ref = refCache.get(cycleKey)!;
+
+        // 1. Exact count (168) and book scrap (1759) with 0 drift; all 6 #7..#12 present
+        const nonBossSpawns = cur.ts.pendingSpawns.filter((p) => !p.spec.isBoss);
+        const totalScrap = nonBossSpawns.reduce((sum, p) => sum + p.spec.reward, 0);
+        expect(nonBossSpawns.length, `T${tide} total non-boss count`).toBe(168);
+        expect(totalScrap, `T${tide} total non-boss scrap`).toBe(1759);
+
+        for (const expId of EXPANSION_ASHLING_IDS) {
+          const preGroup = cur.preDataGroups.find((g) => g.ashlingId === expId);
+          expect(preGroup, `T${tide} pre-elite group ${expId}`).toBeDefined();
+          expect(preGroup!.count, `T${tide} ${expId} preserves R20 count`).toBe(
+            r20ById.get(expId)!.count,
+          );
+          expect(preGroup!.startDelaySec, `T${tide} ${expId} startDelaySec aligned to T${cycleKey}`).toBe(
+            pacingById.get(expId)!.startDelaySec,
+          );
+          expect(preGroup!.intervalSec, `T${tide} ${expId} intervalSec aligned to T${cycleKey}`).toBe(
+            pacingById.get(expId)!.intervalSec,
+          );
+          expect(
+            (cur.postBaseById.get(expId) ?? []).length,
+            `T${tide} ${expId} retains non-elite base spawns`,
+          ).toBeGreaterThan(0);
+        }
+
+        // 2. Phase-A exact-slot hit (< 21 ticks) for EVERY non-ash-mite elite on T21..T24/T26..T29/T999
+        const scheduleEntries = EXPANSION_ELITE_SCHEDULE[cycleKey]!;
+        for (const entry of scheduleEntries) {
+          if (entry.ashlingId === 'ash-mite') {
+            continue;
+          }
+          const preSlots = cur.preSlotsById.get(entry.ashlingId) ?? [];
+          const postBase = cur.postBaseById.get(entry.ashlingId) ?? [];
+          const postElites = cur.postEliteById.get(entry.ashlingId) ?? [];
+          expect(postElites.length, `T${tide} ${entry.ashlingId} elite count`).toBe(entry.count);
+
+          const removed = computeRemovedSlots(preSlots, postBase);
+          for (const eTick of postElites) {
+            let bestDist = Number.POSITIVE_INFINITY;
+            let bestSlot = -1;
+            for (const s of preSlots) {
+              const d = Math.abs(s - eTick);
+              if (d < bestDist) {
+                bestDist = d;
+                bestSlot = s;
+              }
+            }
+            expect(
+              bestDist,
+              `T${tide} ${entry.ashlingId}:${entry.affixId} @${eTick}t must hit Phase-A (<${EXACT_SLOT_MATCH_TICKS}t vs slot ${bestSlot}t)`,
+            ).toBeLessThan(EXACT_SLOT_MATCH_TICKS);
+            expect(
+              removed.includes(bestSlot),
+              `T${tide} ${entry.ashlingId}:${entry.affixId} @${eTick}t must remove matched slot ${bestSlot}t (not Phase-B tail)`,
+            ).toBe(true);
+          }
+
+          // 3. Exact authored T16..T19 pacing parity for all #7..#12 expansion elites
+          if ((EXPANSION_ASHLING_IDS as readonly string[]).includes(entry.ashlingId)) {
+            const refPreSlots = ref.preSlotsById.get(entry.ashlingId) ?? [];
+            const refPostBase = ref.postBaseById.get(entry.ashlingId) ?? [];
+            const refPostElites = ref.postEliteById.get(entry.ashlingId) ?? [];
+            const refRemoved = computeRemovedSlots(refPreSlots, refPostBase);
+
+            expect(preSlots[0], `T${tide} ${entry.ashlingId} firstPre matches T${cycleKey}`).toBe(
+              refPreSlots[0],
+            );
+            expect(postBase[0], `T${tide} ${entry.ashlingId} firstPostBase matches T${cycleKey}`).toBe(
+              refPostBase[0],
+            );
+            expect(postElites, `T${tide} ${entry.ashlingId} elite ticks match T${cycleKey}`).toEqual(
+              refPostElites,
+            );
+            expect(removed, `T${tide} ${entry.ashlingId} Phase-A removed slots match T${cycleKey}`).toEqual(
+              refRemoved,
+            );
+          }
+        }
+
+        // 4. Explicit regression guards for audited be99919b #6 double-bursts & pre-base inversions
+        if (cycleKey === 16) {
+          // E3 flare-skitter-surge @141t, 315t replaces [141, 315]; min gap to base = 87t (1.45s, zero 0.35s burst)
+          const skitterBase = cur.postBaseById.get('flare-skitter')!;
+          const skitterElites = cur.postEliteById.get('flare-skitter')!;
+          expect(skitterBase[0]).toBe(54);
+          for (const et of skitterElites) {
+            const minGap = Math.min(...skitterBase.map((bt) => Math.abs(bt - et)));
+            expect(minGap, `T${tide} E3 flare-skitter min gap >= 87t (no 21t/0.35s double-burst)`).toBeGreaterThanOrEqual(87);
+          }
+        } else if (cycleKey === 17) {
+          // E2 slag-aegis-bastion replaces slot 0 @24t -> post base starts at 252t (zero 1.95s inversion)
+          expect(cur.postBaseById.get('slag-aegis')![0]).toBe(252);
+          // E4 ash-warder-surge replaces slot 0 @72t -> post base starts at 324t (zero 3.20s inversion)
+          expect(cur.postBaseById.get('ash-warder')![0]).toBe(324);
+          // E6 scorch-hexer-bastion @324t replaces slot 2 @324t -> base [84, 204], min gap 120t (zero 0.40s burst)
+          const hexerBase = cur.postBaseById.get('scorch-hexer')!;
+          const hexerElite = cur.postEliteById.get('scorch-hexer')![0]!;
+          expect(hexerBase).toEqual([84, 204]);
+          expect(Math.min(...hexerBase.map((bt) => Math.abs(bt - hexerElite)))).toBe(120);
+        } else if (cycleKey === 18) {
+          // E3 flare-skitter-surge @180t, 384t replaces [186, 390]; min gap = 96t (zero 0.40s burst)
+          const skitterBase = cur.postBaseById.get('flare-skitter')!;
+          const skitterElites = cur.postEliteById.get('flare-skitter')!;
+          expect(skitterBase[0]).toBe(84);
+          for (const et of skitterElites) {
+            const minGap = Math.min(...skitterBase.map((bt) => Math.abs(bt - et)));
+            expect(minGap, `T${tide} E3 flare-skitter min gap >= 96t`).toBeGreaterThanOrEqual(96);
+          }
+          expect(cur.postBaseById.get('ash-warder')![0]).toBe(312);
+        } else if (cycleKey === 19) {
+          // E1 cinder-brood-fission @[252, 450] replaces [252, 450], leaving base [54]
+          expect(cur.postBaseById.get('cinder-brood')).toEqual([54]);
+          expect(cur.postBaseById.get('slag-aegis')![0]).toBe(240);
+          expect(cur.postBaseById.get('scorch-hexer')).toEqual([78, 192]);
+        }
+      }
+
+      // 5. Direct helper contract & fractional endless tide truncation (21.9 === 21)
+      expect(resolveEndlessNonBossPacingKey(Number.NaN)).toBeUndefined();
+      expect(resolveEndlessNonBossPacingKey(Number.POSITIVE_INFINITY)).toBeUndefined();
+      expect(resolveEndlessNonBossPacingKey(-5)).toBeUndefined();
+      expect(resolveEndlessNonBossPacingKey(0)).toBeUndefined();
+      for (let t = 1; t <= 20; t += 1) {
+        expect(resolveEndlessNonBossPacingKey(t), `pacingKey T${t}`).toBeUndefined();
+      }
+      for (const bossTide of [25, 30, 100, 1000] as const) {
+        expect(resolveEndlessNonBossPacingKey(bossTide), `pacingKey Boss T${bossTide}`).toBeUndefined();
+      }
+      expect(resolveEndlessNonBossPacingKey(21)).toBe(16);
+      expect(resolveEndlessNonBossPacingKey(21.9)).toBe(16);
+      expect(resolveEndlessNonBossPacingKey(22)).toBe(17);
+      expect(resolveEndlessNonBossPacingKey(23)).toBe(18);
+      expect(resolveEndlessNonBossPacingKey(24)).toBe(19);
+      expect(resolveEndlessNonBossPacingKey(26)).toBe(16);
+      expect(resolveEndlessNonBossPacingKey(27)).toBe(17);
+      expect(resolveEndlessNonBossPacingKey(28)).toBe(18);
+      expect(resolveEndlessNonBossPacingKey(29)).toBe(19);
+      expect(resolveEndlessNonBossPacingKey(999)).toBe(19);
+
+      expect(resolveExpansionTideSpawnGroups(21.9, t20Base.groups)).toEqual(
+        resolveExpansionTideSpawnGroups(21, t20Base.groups),
+      );
+
+      // 6. Synthetic explicit Reflect.set override at tide > 20 keeps its authored timing untouched
+      const syntheticRule: AshlingTideReplacementRule = {
+        tideNumber: 99,
+        introducedIds: ['slag-aegis'],
+        reduceCounts: { 'slag-carapace': 1 },
+        addGroups: [{ ashlingId: 'slag-aegis', count: 1, startDelaySec: 3.75, intervalSec: 5.25 }],
+      };
+      Reflect.set(EXPANSION_TIDE_REPLACEMENTS, 99, syntheticRule);
+      try {
+        expect(resolveEndlessNonBossPacingKey(99)).toBeUndefined();
+        const synthRes = resolveExpansionTideSpawnGroups(99, t20Base.groups);
+        const aegis = synthRes.find((g) => g.ashlingId === 'slag-aegis');
+        expect(aegis).toBeDefined();
+        expect(aegis!.startDelaySec).toBe(3.75);
+        expect(aegis!.intervalSec).toBe(5.25);
+      } finally {
+        Reflect.deleteProperty(EXPANSION_TIDE_REPLACEMENTS, 99);
+      }
+    });
+
+    it('111.2 Endless Boss tides (T25, T30, T100, T1000) preserve >= 2.0s Boss-entrance clearance & 0 elites; T1..T20 timing & golden hashes (7fba545d, 01ae6b67) stay 100% bit-identical; live combat smoke on T21..T24 passes determinism & 0 NaN/OOB/crush/stall', () => {
+      const t20Base = TIDES[TIDES.length - 1]!;
+      const r20ById = new Map(
+        EXPANSION_TIDE_REPLACEMENTS[20]!.addGroups.map((g) => [g.ashlingId, g] as const),
+      );
+
+      // A. Endless Boss tides retain full Boss-entrance >= 2.0s clearance and 0 elites
+      for (const bossTide of [25, 30, 100, 1000] as const) {
+        const pre = resolveExpansionTideSpawnGroups(bossTide, t20Base.groups);
+        for (const expId of EXPANSION_ASHLING_IDS) {
+          const grp = pre.find((g) => g.ashlingId === expId);
+          expect(grp, `Boss T${bossTide} includes ${expId}`).toBeDefined();
+          expect(grp!.startDelaySec, `Boss T${bossTide} ${expId} preserves R20 startDelaySec`).toBe(
+            r20ById.get(expId)!.startDelaySec,
+          );
+          expect(grp!.startDelaySec, `Boss T${bossTide} ${expId} clears Boss 1.5s entrance`).toBeGreaterThanOrEqual(
+            2.0,
+          );
+          expect(grp!.intervalSec, `Boss T${bossTide} ${expId} preserves R20 intervalSec`).toBe(
+            r20ById.get(expId)!.intervalSec,
+          );
+        }
+        const cfg = getDefaultTideConfig(bossTide);
+        const ts = buildTideState(cfg);
+        const bossSpawns = ts.pendingSpawns.filter((p) => p.spec.isBoss);
+        const eliteSpawns = ts.pendingSpawns.filter((p) => p.spec.eliteAffix !== undefined);
+        const nonBossSpawns = ts.pendingSpawns.filter((p) => !p.spec.isBoss);
+        expect(bossSpawns).toHaveLength(1);
+        expect(bossSpawns[0]!.spawnAtTick).toBe(90);
+        expect(eliteSpawns).toHaveLength(0);
+        expect(nonBossSpawns).toHaveLength(168);
+        expect(nonBossSpawns.reduce((sum, p) => sum + p.spec.reward, 0)).toBe(1759);
+        for (const p of nonBossSpawns) {
+          if ((EXPANSION_ASHLING_IDS as readonly string[]).includes(p.spec.id)) {
+            expect(p.spawnAtTick, `Boss T${bossTide} ${p.spec.id} >= 120t`).toBeGreaterThanOrEqual(120);
+          }
+        }
+      }
+
+      // B. Authored T1..T20 untouched & golden hashes bit-identical
+      for (let t = 6; t <= 20; t += 1) {
+        const rule = EXPANSION_TIDE_REPLACEMENTS[t]!;
+        const pre = resolveExpansionTideSpawnGroups(t, TIDES[t - 1]!.groups);
+        for (const added of rule.addGroups) {
+          const match = pre.find((g) => g.ashlingId === added.ashlingId);
+          expect(match, `Authored T${t} ${added.ashlingId}`).toBeDefined();
+          expect(match!.startDelaySec).toBe(added.startDelaySec);
+          expect(match!.intervalSec).toBe(added.intervalSec);
+        }
+      }
+
+      const s1 = createSimState(20260401);
+      for (let t = 0; t < 300; t += 1) {
+        stepSim(s1, { aimX: 270, aimY: 260, holdFire: true });
+      }
+      expect(hashSimState(s1), 'Natural T1 golden hash untouched').toBe('7fba545d');
+
+      const s20 = createSimState(7, {
+        startTide: 20,
+        maxHp: 1_000_000,
+        enableUpgrades: false,
+      });
+      for (let t = 0; t < 360; t += 1) {
+        stepSim(s20, { aimX: TURRET_X, aimY: 200 });
+      }
+      expect(hashSimState(s20), 'Natural T20 golden hash untouched').toBe('01ae6b67');
+
+      // C. Live sim determinism & highway health across ALL 4 Endless non-Boss cycle phases (T21..T24)
+      const roadMid = (ROAD_LEFT + ROAD_RIGHT) / 2;
+      const sweepSpan = (ROAD_RIGHT - ROAD_LEFT) * 0.36;
+      for (const [tide, seed] of [
+        [21, 202635211],
+        [22, 202635222],
+        [23, 202635233],
+        [24, 202635244],
+      ] as const) {
+        const sA = createSimState(seed, {
+          startTide: tide,
+          totalTides: 30,
+          maxHp: 50_000,
+          enableUpgrades: false,
+        });
+        const sB = createSimState(seed, {
+          startTide: tide,
+          totalTides: 30,
+          maxHp: 50_000,
+          enableUpgrades: false,
+        });
+        let jsonClone: SimState | null = null;
+        const engagedSinceTick = new Map<number, number>();
+        const lastProgressY = new Map<number, { y: number; tick: number }>();
+        let crushedCount = 0;
+        let stalledCount = 0;
+        let nanOrOobCount = 0;
+
+        for (let tick = 1; tick <= 360 && sA.phase === 'combat'; tick += 1) {
+          const input = {
+            aimX: roadMid + Math.sin(tick * 0.05) * sweepSpan,
+            aimY: 260,
+            holdFire: tick % 180 < 135,
+          };
+          stepSim(sA, input);
+          stepSim(sB, input);
+          if (jsonClone !== null) {
+            stepSim(jsonClone, input);
+          }
+          if (tick === 180) {
+            const h = hashSimState(sA);
+            expect(hashSimState(sB), `T${tide} tick 180 twin hash`).toBe(h);
+            jsonClone = JSON.parse(JSON.stringify(sA)) as SimState;
+            expect(hashSimState(jsonClone), `T${tide} tick 180 JSON round-trip`).toBe(h);
+          }
+
+          if (!Number.isFinite(sA.hp) || !Number.isFinite(sA.turret.heat)) {
+            nanOrOobCount += 1;
+          }
+          const active: Asher[] = [];
+          for (const a of sA.ashers) {
+            if (
+              !Number.isFinite(a.x) ||
+              !Number.isFinite(a.y) ||
+              !Number.isFinite(a.hp) ||
+              a.x < ROAD_LEFT - 1e-3 ||
+              a.x > ROAD_RIGHT + 1e-3 ||
+              a.y < -160 ||
+              a.y > DEFENSE_LINE_Y + 80
+            ) {
+              nanOrOobCount += 1;
+            }
+            if (a.hp <= 0) continue;
+            if (a.y > 104 && a.y < DEFENSE_LINE_Y - a.radius - 6) {
+              active.push(a);
+              if (a.vy > 0 && !a.isBoss) {
+                if (!engagedSinceTick.has(a.id)) {
+                  engagedSinceTick.set(a.id, tick);
+                  lastProgressY.set(a.id, { y: a.y, tick });
+                } else {
+                  const prev = lastProgressY.get(a.id)!;
+                  if (a.y - prev.y >= 1.0) {
+                    lastProgressY.set(a.id, { y: a.y, tick });
+                  } else if (tick - prev.tick >= 180) {
+                    stalledCount += 1;
+                  }
+                }
+              }
+            }
+          }
+          for (let i = 0; i < active.length; i += 1) {
+            const a = active[i]!;
+            if (tick - (engagedSinceTick.get(a.id) ?? tick) < 15) continue;
+            for (let j = i + 1; j < active.length; j += 1) {
+              const b = active[j]!;
+              if (tick - (engagedSinceTick.get(b.id) ?? tick) < 15) continue;
+              if (Math.hypot(a.x - b.x, a.y - b.y) < 0.55 * (a.radius + b.radius)) {
+                crushedCount += 1;
+              }
+            }
+          }
+        }
+        const endHash = hashSimState(sA);
+        expect(hashSimState(sB), `T${tide} tick 360 twin hash`).toBe(endHash);
+        expect(hashSimState(jsonClone!), `T${tide} tick 360 JSON continuation hash`).toBe(endHash);
+        expect(nanOrOobCount, `T${tide} 0 NaN/OOB`).toBe(0);
+        expect(crushedCount, `T${tide} 0 <0.55 crushes`).toBe(0);
+        expect(stalledCount, `T${tide} 0 >=3s stalls`).toBe(0);
+      }
+    });
+  });
+
+  describe('110. Commit 35BF-Audit21LazyFillAndKilnRamParity — be99919b #1/#2/#3/#5 zero partial-clip orphan fillStyle on #8/affixes/scene & full #12 isKilnRamVisualEnraged parity', () => {
+    interface StyleEntry110 {
+      color: number;
+      alpha: number;
+      draws: number;
+    }
+
+    class StyleTrackerWebGL110 implements AshlingVisualGraphicsLike {
+      public color = 0;
+      public alpha = 1;
+      public seq = 0;
+      public strokePathCount = 0;
+      public readonly styles: StyleEntry110[] = [];
+      public readonly triangles: Array<{
+        order: number;
+        color: number;
+        alpha: number;
+        x0: number;
+        y0: number;
+        x1: number;
+        y1: number;
+        x2: number;
+        y2: number;
+      }> = [];
+      public readonly rects: Array<{
+        order: number;
+        color: number;
+        alpha: number;
+        x: number;
+        y: number;
+        w: number;
+        h: number;
+      }> = [];
+
+      public fillStyle(color: number, alpha = 1): this {
+        this.color = color;
+        this.alpha = alpha;
+        this.styles.push({ color, alpha, draws: 0 });
+        return this;
+      }
+      public lineStyle(_w: number, _c: number, _a = 1): this {
+        return this;
+      }
+      public fillTriangle(
+        x0: number,
+        y0: number,
+        x1: number,
+        y1: number,
+        x2: number,
+        y2: number,
+      ): this {
+        const cur = this.styles[this.styles.length - 1];
+        if (cur) cur.draws += 1;
+        this.triangles.push({
+          order: this.seq++,
+          color: this.color,
+          alpha: this.alpha,
+          x0,
+          y0,
+          x1,
+          y1,
+          x2,
+          y2,
+        });
+        return this;
+      }
+      public fillRect(x: number, y: number, w: number, h: number): this {
+        const cur = this.styles[this.styles.length - 1];
+        if (cur) cur.draws += 1;
+        this.rects.push({
+          order: this.seq++,
+          color: this.color,
+          alpha: this.alpha,
+          x,
+          y,
+          w,
+          h,
+        });
+        return this;
+      }
+      public strokeRect(_x: number, _y: number, _w: number, _h: number): this {
+        return this;
+      }
+      public beginPath(): this {
+        return this;
+      }
+      public moveTo(_x: number, _y: number): this {
+        return this;
+      }
+      public lineTo(_x: number, _y: number): this {
+        return this;
+      }
+      public closePath(): this {
+        return this;
+      }
+      public fillPath(): this {
+        const cur = this.styles[this.styles.length - 1];
+        if (cur) cur.draws += 1;
+        return this;
+      }
+      public strokePath(): this {
+        this.strokePathCount += 1;
+        return this;
+      }
+      public clear(): void {
+        this.color = 0;
+        this.alpha = 1;
+        this.seq = 0;
+        this.strokePathCount = 0;
+        this.styles.length = 0;
+        this.triangles.length = 0;
+        this.rects.length = 0;
+      }
+    }
+
+    class StyleTrackerCanvas2D110 implements AshlingVisualGraphicsLike {
+      public color = 0;
+      public alpha = 1;
+      public seq = 0;
+      public strokePathCount = 0;
+      public readonly styles: StyleEntry110[] = [];
+      public readonly polys: Array<{
+        order: number;
+        color: number;
+        alpha: number;
+        pts: Array<[number, number]>;
+      }> = [];
+      public readonly rects: Array<{
+        order: number;
+        color: number;
+        alpha: number;
+        x: number;
+        y: number;
+        w: number;
+        h: number;
+      }> = [];
+      private currentPath: Array<[number, number]> = [];
+
+      public fillStyle(color: number, alpha = 1): this {
+        this.color = color;
+        this.alpha = alpha;
+        this.styles.push({ color, alpha, draws: 0 });
+        return this;
+      }
+      public lineStyle(_w: number, _c: number, _a = 1): this {
+        return this;
+      }
+      public fillRect(x: number, y: number, w: number, h: number): this {
+        const cur = this.styles[this.styles.length - 1];
+        if (cur) cur.draws += 1;
+        this.rects.push({
+          order: this.seq++,
+          color: this.color,
+          alpha: this.alpha,
+          x,
+          y,
+          w,
+          h,
+        });
+        return this;
+      }
+      public strokeRect(_x: number, _y: number, _w: number, _h: number): this {
+        return this;
+      }
+      public beginPath(): this {
+        this.currentPath = [];
+        return this;
+      }
+      public moveTo(x: number, y: number): this {
+        this.currentPath.push([x, y]);
+        return this;
+      }
+      public lineTo(x: number, y: number): this {
+        this.currentPath.push([x, y]);
+        return this;
+      }
+      public closePath(): this {
+        return this;
+      }
+      public fillPath(): this {
+        const cur = this.styles[this.styles.length - 1];
+        if (cur) cur.draws += 1;
+        this.polys.push({
+          order: this.seq++,
+          color: this.color,
+          alpha: this.alpha,
+          pts: this.currentPath.slice(),
+        });
+        this.currentPath = [];
+        return this;
+      }
+      public strokePath(): this {
+        this.strokePathCount += 1;
+        return this;
+      }
+      public clear(): void {
+        this.color = 0;
+        this.alpha = 1;
+        this.seq = 0;
+        this.strokePathCount = 0;
+        this.styles.length = 0;
+        this.polys.length = 0;
+        this.rects.length = 0;
+        this.currentPath = [];
+      }
+    }
+
+    const findOrphans110 = (styles: readonly StyleEntry110[]): StyleEntry110[] =>
+      styles.filter((st) => st.draws === 0);
+
+    const findConsecutiveDups110 = (styles: readonly StyleEntry110[]): number[] => {
+      const dups: number[] = [];
+      for (let i = 1; i < styles.length; i += 1) {
+        const prev = styles[i - 1]!;
+        const cur = styles[i]!;
+        if (prev.color === cur.color && Math.abs(prev.alpha - cur.alpha) < 1e-9) {
+          dups.push(i);
+        }
+      }
+      return dups;
+    };
+
+    const assertInBounds110 = (
+      wgl: StyleTrackerWebGL110,
+      c2d: StyleTrackerCanvas2D110,
+      clip: { minX: number; maxX: number; minY: number; maxY: number },
+      tag: string,
+    ) => {
+      for (const t of wgl.triangles) {
+        for (const vx of [t.x0, t.x1, t.x2]) {
+          expect(vx, `${tag} WGL tri x`).toBeGreaterThanOrEqual(clip.minX - 1e-6);
+          expect(vx, `${tag} WGL tri x`).toBeLessThanOrEqual(clip.maxX + 1e-6);
+        }
+        for (const vy of [t.y0, t.y1, t.y2]) {
+          expect(vy, `${tag} WGL tri y`).toBeGreaterThanOrEqual(clip.minY - 1e-6);
+          expect(vy, `${tag} WGL tri y`).toBeLessThanOrEqual(clip.maxY + 1e-6);
+        }
+      }
+      for (const rc of wgl.rects) {
+        expect(rc.x, `${tag} WGL rect x`).toBeGreaterThanOrEqual(clip.minX - 1e-6);
+        expect(rc.x + rc.w, `${tag} WGL rect x1`).toBeLessThanOrEqual(clip.maxX + 1e-6);
+        expect(rc.y, `${tag} WGL rect y`).toBeGreaterThanOrEqual(clip.minY - 1e-6);
+        expect(rc.y + rc.h, `${tag} WGL rect y1`).toBeLessThanOrEqual(clip.maxY + 1e-6);
+      }
+      for (const p of c2d.polys) {
+        for (const [vx, vy] of p.pts) {
+          expect(vx, `${tag} C2D poly x`).toBeGreaterThanOrEqual(clip.minX - 1e-6);
+          expect(vx, `${tag} C2D poly x`).toBeLessThanOrEqual(clip.maxX + 1e-6);
+          expect(vy, `${tag} C2D poly y`).toBeGreaterThanOrEqual(clip.minY - 1e-6);
+          expect(vy, `${tag} C2D poly y`).toBeLessThanOrEqual(clip.maxY + 1e-6);
+        }
+      }
+      for (const rc of c2d.rects) {
+        expect(rc.x, `${tag} C2D rect x`).toBeGreaterThanOrEqual(clip.minX - 1e-6);
+        expect(rc.x + rc.w, `${tag} C2D rect x1`).toBeLessThanOrEqual(clip.maxX + 1e-6);
+        expect(rc.y, `${tag} C2D rect y`).toBeGreaterThanOrEqual(clip.minY - 1e-6);
+        expect(rc.y + rc.h, `${tag} C2D rect y1`).toBeLessThanOrEqual(clip.maxY + 1e-6);
+      }
+    };
+
+    const makeHexer110 = (overrides: Partial<Asher> = {}): Asher => {
+      const spec = makeDataAsherSpec('scorch-hexer', 1);
+      return {
+        id: 11001,
+        kind: 'scorch-hexer',
+        archetype: spec.archetype,
+        name: spec.name,
+        x: 270,
+        y: 360,
+        vx: 0,
+        vy: 0,
+        speed: 28,
+        radius: 14,
+        hp: spec.maxHp,
+        maxHp: spec.maxHp,
+        armor: spec.armor ?? 0,
+        shield: 0,
+        maxShield: 0,
+        hardness: spec.hardness ?? 0.18,
+        kbResist: spec.kbResist ?? 0.15,
+        contactDamage: spec.contactDamage,
+        reward: spec.reward,
+        formIndex: 0,
+        hitFlashMs: 0,
+        isBoss: false,
+        stopRange: 405,
+        turretHeatOnHit: 9,
+        rangedCooldownTicks: 120,
+        rangedAttackIntervalTicks: 159,
+        ...overrides,
+      };
+    };
+
+    it('110.1 [be99919b #1 · P1]: drawScorchHexerDetailOverlay emits 0 orphan fillStyle, 0 consecutive dup fillStyle, and 0 strokePath across Boss-HUD cy=91/100 minY=110 & sweeping partial clips (unshielded idle/approaching/charging + shielded E6) on WebGL & Canvas2D, preserving bit-identical unclipped geometry & Z-order', () => {
+      const wgl = new StyleTrackerWebGL110();
+      const c2d = new StyleTrackerCanvas2D110();
+      const bossClip = { minX: ROAD_LEFT, maxX: ROAD_RIGHT, minY: 110, maxY: DEFENSE_LINE_Y };
+      const r = 14;
+
+      const variants: Array<{
+        name: string;
+        charge: number;
+        makeUnit: (cx: number, cy: number) => Asher;
+        expectedUnclippedTris: number;
+      }> = [
+        {
+          name: 'unshielded-idle',
+          charge: 0,
+          makeUnit: (cx, cy) =>
+            makeHexer110({ x: cx, y: cy, stopRange: 405, vy: 0, shield: 0, maxShield: 0 }),
+          expectedUnclippedTris: 27,
+        },
+        {
+          name: 'unshielded-approaching',
+          charge: 0,
+          makeUnit: (cx, cy) =>
+            makeHexer110({
+              x: cx,
+              y: cy,
+              stopRange: Math.max(40, DEFENSE_LINE_Y - cy - 55),
+              vy: 28,
+              shield: 0,
+              maxShield: 0,
+            }),
+          expectedUnclippedTris: 31,
+        },
+        {
+          name: 'unshielded-charging',
+          charge: 0.65,
+          makeUnit: (cx, cy) =>
+            makeHexer110({
+              x: cx,
+              y: cy,
+              stopRange: 405,
+              vy: 0,
+              rangedCooldownTicks: 15,
+              shield: 0,
+              maxShield: 0,
+            }),
+          expectedUnclippedTris: 51,
+        },
+        {
+          name: 'shielded-E6-approaching',
+          charge: 0,
+          makeUnit: (cx, cy) =>
+            makeHexer110({
+              x: cx,
+              y: cy,
+              stopRange: Math.max(40, DEFENSE_LINE_Y - cy - 55),
+              vy: 28,
+              shield: 48,
+              maxShield: 48,
+            }),
+          expectedUnclippedTris: 31,
+        },
+        {
+          name: 'shielded-E6-charging',
+          charge: 0.65,
+          makeUnit: (cx, cy) =>
+            makeHexer110({
+              x: cx,
+              y: cy,
+              stopRange: 405,
+              vy: 0,
+              rangedCooldownTicks: 15,
+              shield: 48,
+              maxShield: 48,
+            }),
+          expectedUnclippedTris: 51,
+        },
+      ];
+
+      // 1. Exact Audit be99919b #1 repros (cy=91, cy=100 under minY=110) + full top/left/right/bottom partial-clip sweep
+      const probeCoords: Array<[number, number]> = [
+        [270, 91],
+        [270, 100],
+        [270, 82],
+        [270, 86],
+        [270, 95],
+        [270, 104],
+        [270, 108],
+        [270, 112],
+        [270, 118],
+        [270, 124],
+        [44, 360],
+        [49, 360],
+        [491, 360],
+        [496, 360],
+        [270, 804],
+        [270, 816],
+        [270, 826],
+      ];
+
+      for (const [fOn, fInt] of [
+        [false, 0],
+        [true, 1.0],
+      ] as const) {
+        for (const v of variants) {
+          for (const [cx, cy] of probeCoords) {
+            const unit = v.makeUnit(cx, cy);
+            const tag = `#8 ${v.name} (${cx},${cy}) f=${fInt}`;
+
+            wgl.clear();
+            drawScorchHexerDetailOverlay(
+              wgl,
+              unit,
+              cx,
+              cy,
+              r,
+              1.1,
+              v.charge,
+              fOn,
+              fInt,
+              320,
+              bossClip,
+              false,
+              DEFENSE_LINE_Y,
+            );
+            expect(wgl.strokePathCount, `${tag} WGL: 0 strokePath`).toBe(0);
+            expect(findOrphans110(wgl.styles), `${tag} WGL: 0 orphan fillStyle`).toEqual([]);
+            expect(findConsecutiveDups110(wgl.styles), `${tag} WGL: 0 dup fillStyle`).toEqual([]);
+
+            c2d.clear();
+            drawScorchHexerDetailOverlay(
+              c2d,
+              unit,
+              cx,
+              cy,
+              r,
+              1.1,
+              v.charge,
+              fOn,
+              fInt,
+              320,
+              bossClip,
+              false,
+              DEFENSE_LINE_Y,
+            );
+            expect(c2d.strokePathCount, `${tag} C2D: 0 strokePath`).toBe(0);
+            expect(findOrphans110(c2d.styles), `${tag} C2D: 0 orphan fillStyle`).toEqual([]);
+            expect(findConsecutiveDups110(c2d.styles), `${tag} C2D: 0 dup fillStyle`).toEqual([]);
+
+            assertInBounds110(wgl, c2d, bossClip, tag);
+          }
+
+          // 2. Unclipped mid-road baseline parity (exact triangle & rect counts, 0 strokePath, 0 orphan/dup, Z-order)
+          const midUnit = v.makeUnit(270, 360);
+          const midTag = `#8 ${v.name} unclipped f=${fInt}`;
+          wgl.clear();
+          drawScorchHexerDetailOverlay(
+            wgl,
+            midUnit,
+            270,
+            360,
+            r,
+            0.8,
+            v.charge,
+            fOn,
+            fInt,
+            320,
+            undefined,
+            false,
+            DEFENSE_LINE_Y,
+          );
+          expect(wgl.strokePathCount, `${midTag} WGL: 0 strokePath`).toBe(0);
+          expect(wgl.triangles, `${midTag} WGL: exact tri count`).toHaveLength(
+            v.expectedUnclippedTris,
+          );
+          expect(wgl.rects, `${midTag} WGL: exact 10 rects (6 stack + 4 eye)`).toHaveLength(10);
+          expect(findOrphans110(wgl.styles), `${midTag} WGL: 0 orphan fillStyle`).toEqual([]);
+          expect(findConsecutiveDups110(wgl.styles), `${midTag} WGL: 0 dup fillStyle`).toEqual([]);
+
+          // Pass-0 0x0d1015@0.84 dark backing tris must precede ALL foreground prongs/sac/pip/ring tris
+          let maxPass0Order = -1;
+          let minFgOrder = Number.POSITIVE_INFINITY;
+          for (const t of wgl.triangles) {
+            if (t.color === 0x0d1015 && Math.abs(t.alpha - 0.84) < 1e-6) {
+              if (t.order > maxPass0Order) maxPass0Order = t.order;
+            } else if (t.color !== 0x3b231e) {
+              if (t.order < minFgOrder) minFgOrder = t.order;
+            }
+          }
+          expect(maxPass0Order, `${midTag} WGL: Pass-0 backing drawn`).toBeGreaterThan(-1);
+          expect(maxPass0Order, `${midTag} WGL: Pass-0 strictly before Pass-1/sac/fg`).toBeLessThan(
+            minFgOrder,
+          );
+
+          // Approaching sight-pip placement parity: unshielded forward muzzle (y > cy + r) vs shielded E6 dorsal cradle (y < cy)
+          if (v.name === 'unshielded-approaching' || v.name === 'shielded-E6-approaching') {
+            const pipFgTris = wgl.triangles.slice(-2);
+            const pipCenterY =
+              pipFgTris.reduce((acc, t) => acc + (t.y0 + t.y1 + t.y2) / 3, 0) / pipFgTris.length;
+            if (v.name === 'unshielded-approaching') {
+              expect(pipCenterY, `${midTag}: unshielded sight-pip ahead of prow`).toBeGreaterThan(
+                360 + r,
+              );
+            } else {
+              expect(pipCenterY, `${midTag}: shielded E6 sight-pip in dorsal cradle`).toBeLessThan(
+                360,
+              );
+            }
+          }
+
+          c2d.clear();
+          drawScorchHexerDetailOverlay(
+            c2d,
+            midUnit,
+            270,
+            360,
+            r,
+            0.8,
+            v.charge,
+            fOn,
+            fInt,
+            320,
+            bossClip,
+            false,
+            DEFENSE_LINE_Y,
+          );
+          expect(c2d.strokePathCount, `${midTag} clipped C2D: 0 strokePath`).toBe(0);
+          expect(c2d.rects, `${midTag} clipped C2D: exact 10 rects`).toHaveLength(10);
+          expect(findOrphans110(c2d.styles), `${midTag} clipped C2D: 0 orphan fillStyle`).toEqual([]);
+          expect(findConsecutiveDups110(c2d.styles), `${midTag} clipped C2D: 0 dup fillStyle`).toEqual([]);
+
+          c2d.clear();
+          drawScorchHexerDetailOverlay(
+            c2d,
+            midUnit,
+            270,
+            360,
+            r,
+            0.8,
+            v.charge,
+            fOn,
+            fInt,
+            320,
+            undefined,
+            false,
+            DEFENSE_LINE_Y,
+          );
+          expect(c2d.rects, `${midTag} unclipped C2D: exact 10 rects`).toHaveLength(10);
+          expect(findOrphans110(c2d.styles), `${midTag} unclipped C2D: 0 orphan fillStyle`).toEqual([]);
+          expect(findConsecutiveDups110(c2d.styles), `${midTag} unclipped C2D: 0 dup fillStyle`).toEqual([]);
+        }
+      }
+    });
+
+    it('110.2 [be99919b #2 · P1]: drawAshlingEliteAffixSigil (surge/fission/scorch-wake/bastion) emits 0 orphan fillStyle, 0 dup fillStyle, and 0 strokePath under WebGL & Canvas2D diagonal corner-graze clips (AABB overlaps, polygon misses) while preserving unclipped geometry & 2-pass batching', () => {
+      const wgl = new StyleTrackerWebGL110();
+      const c2d = new StyleTrackerCanvas2D110();
+      const cx = 270;
+      const cy = 360;
+      const r = 14;
+      const affixes: readonly AshlingEliteAffixId[] = ['surge', 'fission', 'scorch-wake', 'bastion'];
+
+      // Compute exact diagonal corner-graze boxes where the outer AABB corner enters clipBounds
+      // by >= 0.5px while the diagonal polygon itself stays strictly outside clipBounds.
+      const inX = r * 1.28 + 4.4;
+      const outX = r * 1.68 + 5.2;
+      const spanX = outX - inX;
+      const topY = cy - r - 2.2;
+      const botY = cy - r * 0.52;
+      const cellCenterOff = (inX + outX) * 0.5;
+      const halfW = spanX * 0.42;
+      const cellH = (botY - topY) * 0.42;
+      const yUpper = topY + cellH * 0.5 + 0.5;
+      const backHalfW = halfW + 1.2;
+      const backHalfH = cellH * 0.36 + 1.2;
+      const fgIn = r * 1.1328 + 3.25;
+      const fgOut = Math.max(fgIn + 2.65, r * 1.56 - 2.05);
+      const sTopY = cy - r - 4.15;
+      const sBotY = cy - r * 0.72 - 0.6;
+      const sMidY = (sTopY + sBotY) * 0.5;
+
+      const cornerGrazesByAffix: Record<
+        AshlingEliteAffixId,
+        Array<{ label: string; clip: { minX: number; maxX: number; minY: number; maxY: number } }>
+      > = {
+        surge: [
+          {
+            label: 'top-right diagonal AABB corner miss',
+            clip: {
+              minX: cx + outX - 0.9,
+              maxX: cx + outX + 12,
+              minY: topY - 4,
+              maxY: topY + 1.1,
+            },
+          },
+          {
+            label: 'bottom-right diagonal AABB corner miss',
+            clip: {
+              minX: cx + outX - 0.9,
+              maxX: cx + outX + 12,
+              minY: botY - 1.1,
+              maxY: botY + 4,
+            },
+          },
+          {
+            label: 'top-left diagonal AABB corner miss',
+            clip: {
+              minX: cx - outX - 12,
+              maxX: cx - outX + 0.9,
+              minY: topY - 4,
+              maxY: topY + 1.1,
+            },
+          },
+        ],
+        fission: [
+          {
+            label: 'upper-right diamond AABB corner miss',
+            clip: {
+              minX: cx + cellCenterOff + backHalfW * 0.68,
+              maxX: cx + cellCenterOff + backHalfW + 10,
+              minY: yUpper - backHalfH - 4,
+              maxY: yUpper - backHalfH * 0.68,
+            },
+          },
+          {
+            label: 'upper-left diamond AABB corner miss',
+            clip: {
+              minX: cx - cellCenterOff - backHalfW - 10,
+              maxX: cx - cellCenterOff - backHalfW * 0.68,
+              minY: yUpper - backHalfH - 4,
+              maxY: yUpper - backHalfH * 0.68,
+            },
+          },
+        ],
+        'scorch-wake': [
+          {
+            label: 'lower-right flame-crest & miter AABB corner miss',
+            clip: {
+              minX: cx + fgOut - 0.1,
+              maxX: cx + fgOut + 10,
+              minY: sBotY - 0.2,
+              maxY: sBotY + 4,
+            },
+          },
+          {
+            label: 'upper-right flame-crest & miter AABB corner miss',
+            clip: {
+              minX: cx + fgOut - 0.2,
+              maxX: cx + fgOut + 10,
+              minY: sTopY - 4,
+              maxY: sTopY + 0.15,
+            },
+          },
+          {
+            label: 'inner-left corner partial clip',
+            clip: {
+              minX: cx - fgOut - 10,
+              maxX: cx - fgOut + 0.2,
+              minY: sMidY + 1.2,
+              maxY: sBotY + 4,
+            },
+          },
+        ],
+        bastion: [
+          {
+            label: 'top-right trapezoid slope AABB corner miss',
+            clip: {
+              minX: cx + outX - 0.6,
+              maxX: cx + outX + 10,
+              minY: topY - 4,
+              maxY: topY + 0.45,
+            },
+          },
+          {
+            label: 'bottom-right trapezoid slope AABB corner miss',
+            clip: {
+              minX: cx + outX - 0.6,
+              maxX: cx + outX + 10,
+              minY: botY - 0.45,
+              maxY: botY + 4,
+            },
+          },
+        ],
+      };
+
+      for (const affixId of affixes) {
+        // 1. Verify exact diagonal AABB-overlap / polygon-miss cases emit 0 triangles & 0 orphan fillStyle!
+        let confirmedZeroTriGraze = 0;
+        for (const { label, clip } of cornerGrazesByAffix[affixId]) {
+          for (const [fOn, fInt] of [
+            [false, 0],
+            [true, 1.0],
+          ] as const) {
+            const tag = `affix=${affixId} ${label} f=${fInt}`;
+            wgl.clear();
+            drawAshlingEliteAffixSigil(wgl, cx, cy, r, affixId, fOn, fInt, 240, clip, false);
+            expect(wgl.strokePathCount, `${tag} WGL: 0 strokePath`).toBe(0);
+            expect(findOrphans110(wgl.styles), `${tag} WGL: 0 orphan fillStyle`).toEqual([]);
+            expect(findConsecutiveDups110(wgl.styles), `${tag} WGL: 0 dup fillStyle`).toEqual([]);
+            if (wgl.triangles.length === 0) {
+              expect(wgl.styles, `${tag} WGL: 0 tris => 0 styles`).toHaveLength(0);
+              confirmedZeroTriGraze += 1;
+            }
+
+            c2d.clear();
+            drawAshlingEliteAffixSigil(c2d, cx, cy, r, affixId, fOn, fInt, 240, clip, false);
+            expect(c2d.strokePathCount, `${tag} C2D: 0 strokePath`).toBe(0);
+            expect(findOrphans110(c2d.styles), `${tag} C2D: 0 orphan fillStyle`).toEqual([]);
+            expect(findConsecutiveDups110(c2d.styles), `${tag} C2D: 0 dup fillStyle`).toEqual([]);
+            assertInBounds110(wgl, c2d, clip, tag);
+          }
+        }
+        expect(
+          confirmedZeroTriGraze,
+          `affix=${affixId}: at least one corner-graze actually tested AABB-overlap / 0-tri polygon-miss`,
+        ).toBeGreaterThan(0);
+
+        // 2. Dense partial-clip sweep across X & Y boundaries (including Pass-1 visible / Pass-2 clipped out)
+        for (let dy = -6; dy <= 12; dy += 1.5) {
+          const clip = { minX: ROAD_LEFT, maxX: ROAD_RIGHT, minY: topY + dy, maxY: DEFENSE_LINE_Y };
+          const tag = `affix=${affixId} sweep minY=${clip.minY.toFixed(1)}`;
+          wgl.clear();
+          drawAshlingEliteAffixSigil(wgl, cx, cy, r, affixId, true, 1.0, 240, clip, false);
+          expect(wgl.strokePathCount, `${tag} WGL: 0 strokePath`).toBe(0);
+          expect(findOrphans110(wgl.styles), `${tag} WGL: 0 orphan fillStyle`).toEqual([]);
+          expect(findConsecutiveDups110(wgl.styles), `${tag} WGL: 0 dup fillStyle`).toEqual([]);
+
+          c2d.clear();
+          drawAshlingEliteAffixSigil(c2d, cx, cy, r, affixId, true, 1.0, 240, clip, false);
+          expect(c2d.strokePathCount, `${tag} C2D: 0 strokePath`).toBe(0);
+          expect(findOrphans110(c2d.styles), `${tag} C2D: 0 orphan fillStyle`).toEqual([]);
+          expect(findConsecutiveDups110(c2d.styles), `${tag} C2D: 0 dup fillStyle`).toEqual([]);
+          assertInBounds110(wgl, c2d, clip, tag);
+        }
+
+        // 3. Unclipped baseline stays 2-pass batched (<= 2 fillStyle calls, Pass-1 strictly before Pass-2)
+        wgl.clear();
+        drawAshlingEliteAffixSigil(wgl, cx, cy, r, affixId, true, 1.0, 240, undefined, false);
+        expect(wgl.strokePathCount, `affix=${affixId} unclipped WGL: 0 strokePath`).toBe(0);
+        expect(wgl.styles, `affix=${affixId} unclipped WGL: exact 2 batched fillStyle passes`).toHaveLength(2);
+        expect(findOrphans110(wgl.styles), `affix=${affixId} unclipped WGL: 0 orphans`).toEqual([]);
+        expect(wgl.styles[0]!.color).toBe(ASHLING_ELITE_BACKING_HEX);
+        expect(wgl.styles[1]!.color).not.toBe(ASHLING_ELITE_BACKING_HEX);
+        expect(wgl.triangles.length, `affix=${affixId} unclipped WGL: emits tris`).toBeGreaterThan(0);
+      }
+    });
+
+    it('110.3 [be99919b #3 & #5 · P1/P2]: AshtideScene.drawAsher emits 0 partial-clip orphan/dup fillStyle on swarm_lod Law-2/Bulwark crowns, enraged #12 wake, generic enraged vents & heavy-shield gold stud (WebGL & Canvas2D), AND enforces 100% isKilnRamVisualEnraged parity across speed-wake, barSafeTopY, writeNonBossBarClearances & appendNonBossFlippedBarRect', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe & {
+        bossBarBoundsApplied: boolean;
+        bossLawBadgeVisible: boolean;
+        prefersReducedMotion: boolean;
+        activeLaw2TempoSurge: boolean;
+        nonBossFlippedBarRectsScratch: Float64Array;
+        writeNonBossBarClearances(
+          asher: Asher | null,
+          renderX: number,
+          renderY: number,
+          out: {
+            entityTopClearancePx?: number | undefined;
+            entityBottomClearancePx?: number | undefined;
+            entityBarHalfWidthPx?: number | undefined;
+          },
+          lodTierOverride?: 'swarm_lod' | 'standard' | 'elite',
+        ): void;
+        appendNonBossFlippedBarRect(
+          a: Asher,
+          rx: number,
+          ry: number,
+          activeCount: number,
+          lodTier: 'swarm_lod' | 'standard' | 'elite',
+          bossBarHudActive: boolean,
+          lawBadgeVisible: boolean,
+          overlayMinY: number,
+          count: number,
+        ): number;
+      };
+
+      const wgl = new StyleTrackerWebGL110();
+      const c2d = new StyleTrackerCanvas2D110();
+
+      const makeCrawler110 = (overrides: Partial<Asher> = {}): Asher => {
+        const spec = makeDataAsherSpec('ash-dragger', 1);
+        return {
+          id: 11020,
+          kind: 'ash-dragger',
+          archetype: 'crawler',
+          name: spec.name,
+          x: 270,
+          y: 138,
+          vx: 0,
+          vy: 25,
+          speed: 25,
+          radius: 12,
+          hp: spec.maxHp,
+          maxHp: spec.maxHp,
+          armor: 0,
+          shield: 0,
+          maxShield: 0,
+          hardness: 0.1,
+          kbResist: 0.1,
+          contactDamage: spec.contactDamage,
+          reward: spec.reward,
+          formIndex: 0,
+          hitFlashMs: 0,
+          isBoss: false,
+          ...overrides,
+        };
+      };
+
+      const makeKilnRam110 = (overrides: Partial<Asher> = {}): Asher => {
+        const spec = makeDataAsherSpec('kiln-ram', 1);
+        return {
+          id: 11030,
+          kind: 'kiln-ram',
+          archetype: spec.archetype,
+          name: spec.name,
+          x: 270,
+          y: 360,
+          vx: 0,
+          vy: 42,
+          speed: 42,
+          radius: 18,
+          hp: 100,
+          maxHp: 220,
+          armor: spec.armor ?? 6,
+          shield: 0,
+          maxShield: 0,
+          hardness: spec.hardness ?? 0.5,
+          kbResist: spec.kbResist ?? 0.45,
+          contactDamage: spec.contactDamage,
+          reward: spec.reward,
+          formIndex: 0,
+          hitFlashMs: 0,
+          isBoss: false,
+          enrage: spec.enrage ?? {
+            hpThresholdRatio: 0.5,
+            speedMultiplier: 1.5,
+          },
+          ...overrides,
+        };
+      };
+
+      const makeHeavyShieldBrute110 = (overrides: Partial<Asher> = {}): Asher => {
+        const spec = makeDataAsherSpec('slag-aegis', 1);
+        return {
+          id: 11040,
+          kind: 'iron-brute',
+          archetype: 'armored',
+          name: 'Iron Brute',
+          x: 270,
+          y: 803,
+          vx: 0,
+          vy: 20,
+          speed: 20,
+          radius: 14,
+          hp: 100,
+          maxHp: 100,
+          armor: 10,
+          shield: 400,
+          maxShield: 400,
+          hardness: spec.hardness ?? 0.8,
+          kbResist: spec.kbResist ?? 0.4,
+          contactDamage: spec.contactDamage,
+          reward: spec.reward,
+          formIndex: 0,
+          hitFlashMs: 0,
+          isBoss: false,
+          ...overrides,
+        };
+      };
+
+      try {
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.sim.phase = 'combat';
+        s.visualTimeMs = 240;
+        s.prefersReducedMotion = false;
+        s.accessibility = {
+          ...s.accessibility,
+          flashEnabled: true,
+          flashIntensity: 1.0,
+          reducedMotion: false,
+        } as SceneProbe['accessibility'];
+
+        // Part A: Partial-clip zero-orphan & zero-dup checks across all Finding #3 targets
+        const partialCases: Array<{
+          label: string;
+          unit: Asher;
+          cx: number;
+          cy: number;
+          activeCount: number;
+          lod: 'swarm_lod' | 'standard';
+          bossBar: boolean;
+          lawVis: boolean;
+          law2: boolean;
+        }> = [
+          {
+            label: 'swarm_lod Law-2 crown (cy=138, r=12, minY=131)',
+            unit: makeCrawler110({ x: 270, y: 138, radius: 12 }),
+            cx: 270,
+            cy: 138,
+            activeCount: 150,
+            lod: 'swarm_lod',
+            bossBar: true,
+            lawVis: true,
+            law2: true,
+          },
+          {
+            label: 'enraged #12 wake (cy=122, r=18, minY=110)',
+            unit: makeKilnRam110({ x: 270, y: 122, radius: 18, enraged: true }),
+            cx: 270,
+            cy: 122,
+            activeCount: 10,
+            lod: 'standard',
+            bossBar: true,
+            lawVis: false,
+            law2: false,
+          },
+          {
+            label: 'generic enraged crawler vents clipped (cy=107, r=12, minY=110)',
+            unit: makeCrawler110({ x: 270, y: 107, radius: 12, enraged: true, armor: 4 }),
+            cx: 270,
+            cy: 107,
+            activeCount: 10,
+            lod: 'standard',
+            bossBar: true,
+            lawVis: false,
+            law2: false,
+          },
+          {
+            label: 'generic enraged crawler upper hull clipped (cy=100, r=12, minY=110)',
+            unit: makeCrawler110({ x: 270, y: 100, radius: 12, enraged: true, armor: 4 }),
+            cx: 270,
+            cy: 100,
+            activeCount: 10,
+            lod: 'standard',
+            bossBar: true,
+            lawVis: false,
+            law2: false,
+          },
+          {
+            label: 'heavy-shield gold stud clipped at defenseLine (cy=803, r=14, maxY=820)',
+            unit: makeHeavyShieldBrute110({ x: 270, y: 803, radius: 14 }),
+            cx: 270,
+            cy: 803,
+            activeCount: 10,
+            lod: 'standard',
+            bossBar: false,
+            lawVis: false,
+            law2: false,
+          },
+          {
+            label: 'heavy-shield armored upper body clipped under Boss HUD (cy=92, r=14, minY=110)',
+            unit: makeHeavyShieldBrute110({ x: 270, y: 92, radius: 14 }),
+            cx: 270,
+            cy: 92,
+            activeCount: 10,
+            lod: 'standard',
+            bossBar: true,
+            lawVis: false,
+            law2: false,
+          },
+        ];
+
+        for (const tc of partialCases) {
+          s.bossBarBoundsApplied = tc.bossBar;
+          s.bossLawBadgeVisible = tc.lawVis;
+          s.activeLaw2TempoSurge = tc.law2;
+          s.sim.ashers = [tc.unit];
+
+          wgl.clear();
+          s.drawAsher(
+            wgl as unknown as RecordingWebGLGraphics,
+            tc.unit,
+            tc.cx,
+            tc.cy,
+            tc.activeCount,
+            tc.lod,
+          );
+          expect(wgl.strokePathCount, `WGL ${tc.label}: 0 strokePath`).toBe(0);
+          expect(findOrphans110(wgl.styles), `WGL ${tc.label}: 0 orphan fillStyle`).toEqual([]);
+          expect(findConsecutiveDups110(wgl.styles), `WGL ${tc.label}: 0 dup fillStyle`).toEqual([]);
+
+          c2d.clear();
+          s.drawAsher(
+            c2d as unknown as RecordingWebGLGraphics,
+            tc.unit,
+            tc.cx,
+            tc.cy,
+            tc.activeCount,
+            tc.lod,
+          );
+          expect(c2d.strokePathCount, `C2D ${tc.label}: 0 strokePath`).toBe(0);
+          expect(findOrphans110(c2d.styles), `C2D ${tc.label}: 0 orphan fillStyle`).toEqual([]);
+          expect(findConsecutiveDups110(c2d.styles), `C2D ${tc.label}: 0 dup fillStyle`).toEqual([]);
+        }
+
+        // Part B: Complete isKilnRamVisualEnraged parity across ALL 4 remaining isEnragedNonBoss sites
+        // ({ kind: 'kiln-ram', hp: 100, maxHp: 220, enraged: undefined } vs enraged: true)
+        const ramImplicit = makeKilnRam110({ id: 11051, hp: 100, maxHp: 220, enraged: undefined });
+        const ramExplicit = makeKilnRam110({ id: 11052, hp: 100, maxHp: 220, enraged: true });
+        const ramCalm = makeKilnRam110({ id: 11053, hp: 220, maxHp: 220, enraged: undefined });
+
+        // B1. drawAsher speed-wake chevrons mid-road (270, 360)
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        s.activeLaw2TempoSurge = false;
+        s.sim.ashers = [ramImplicit];
+
+        const wglImplicit = new StyleTrackerWebGL110();
+        const wglExplicit = new StyleTrackerWebGL110();
+        const wglCalm = new StyleTrackerWebGL110();
+        s.drawAsher(wglImplicit as unknown as RecordingWebGLGraphics, ramImplicit, 270, 360, 10, 'standard');
+        s.drawAsher(wglExplicit as unknown as RecordingWebGLGraphics, ramExplicit, 270, 360, 10, 'standard');
+        s.drawAsher(wglCalm as unknown as RecordingWebGLGraphics, ramCalm, 270, 360, 10, 'standard');
+
+        expect(wglImplicit.triangles.length, '#12 implicit half-HP matches explicit enraged tri count (includes speed-wake)').toBe(
+          wglExplicit.triangles.length,
+        );
+        expect(wglImplicit.styles, '#12 implicit half-HP matches explicit enraged style sequence').toEqual(
+          wglExplicit.styles,
+        );
+        // Twin 2-pass speed-wake chevrons add 16 tris (8 backing + 8 fg) above calm #12
+        expect(wglImplicit.triangles.length, '#12 implicit half-HP draws speed-wake chevrons vs calm').toBeGreaterThan(
+          wglCalm.triangles.length,
+        );
+        // Verify speed-wake chevrons sit strictly above HP bar / hull (y < 360 - 18 - 10)
+        const implicitWakeTris = wglImplicit.triangles.filter((t) => t.y0 < 360 - 18 - 10);
+        const explicitWakeTris = wglExplicit.triangles.filter((t) => t.y0 < 360 - 18 - 10);
+        expect(implicitWakeTris.length, '#12 implicit emits all 16 speed-wake tris').toBe(16);
+        expect(implicitWakeTris.length).toBe(explicitWakeTris.length);
+
+        // B2. drawAsher HP bar barSafeTopY flip threshold under Boss HUD minY = 110
+        // At y = 152, r = 18: overhead bar top is ~120.5 (>= 112 non-enraged safe top, < 126 enraged safe top -> flips below!)
+        s.bossBarBoundsApplied = true;
+        s.bossLawBadgeVisible = false;
+        s.sim.ashers = [ramImplicit];
+
+        wglImplicit.clear();
+        wglExplicit.clear();
+        wglCalm.clear();
+        s.drawAsher(wglImplicit as unknown as RecordingWebGLGraphics, ramImplicit, 270, 152, 10, 'standard');
+        s.drawAsher(wglExplicit as unknown as RecordingWebGLGraphics, ramExplicit, 270, 152, 10, 'standard');
+        s.drawAsher(wglCalm as unknown as RecordingWebGLGraphics, ramCalm, 270, 152, 10, 'standard');
+
+        const lastBarY = (tr: StyleTrackerWebGL110) => tr.rects[tr.rects.length - 1]!.y;
+        expect(lastBarY(wglImplicit), '#12 implicit HP bar flips below hull (y > 152 + 18) just like explicit').toBeGreaterThan(
+          152 + 18,
+        );
+        expect(lastBarY(wglImplicit), '#12 implicit HP bar Y === explicit HP bar Y').toBe(
+          lastBarY(wglExplicit),
+        );
+        expect(lastBarY(wglCalm), '#12 calm HP bar stays overhead (y < 152 - 18)').toBeLessThan(
+          152 - 18,
+        );
+
+        // B3. writeNonBossBarClearances parity at BOTH mid-road (360) and Boss-HUD flip zone (152)
+        for (const testY of [360, 152]) {
+          const outImplicit: {
+            entityTopClearancePx?: number;
+            entityBottomClearancePx?: number;
+            entityBarHalfWidthPx?: number;
+          } = {};
+          const outExplicit: {
+            entityTopClearancePx?: number;
+            entityBottomClearancePx?: number;
+            entityBarHalfWidthPx?: number;
+          } = {};
+          const outCalm: {
+            entityTopClearancePx?: number;
+            entityBottomClearancePx?: number;
+            entityBarHalfWidthPx?: number;
+          } = {};
+          s.writeNonBossBarClearances(ramImplicit, 270, testY, outImplicit, 'standard');
+          s.writeNonBossBarClearances(ramExplicit, 270, testY, outExplicit, 'standard');
+          s.writeNonBossBarClearances(ramCalm, 270, testY, outCalm, 'standard');
+
+          expect(outImplicit, `writeNonBossBarClearances y=${testY}: implicit === explicit`).toEqual(
+            outExplicit,
+          );
+          if (testY === 360) {
+            expect(
+              outImplicit.entityTopClearancePx!,
+              'writeNonBossBarClearances y=360: enraged top clearance > calm',
+            ).toBeGreaterThan(outCalm.entityTopClearancePx!);
+          } else {
+            expect(
+              outImplicit.entityBottomClearancePx!,
+              'writeNonBossBarClearances y=152: enraged flips bar below (botClear > 0)',
+            ).toBeGreaterThan(0);
+            expect(outCalm.entityBottomClearancePx, 'writeNonBossBarClearances y=152: calm stays overhead').toBe(0);
+          }
+        }
+
+        // B4. appendNonBossFlippedBarRect parity at Boss-HUD flip zone (y = 152, minY = 110)
+        const cntImplicit = s.appendNonBossFlippedBarRect(
+          ramImplicit,
+          270,
+          152,
+          10,
+          'standard',
+          true,
+          false,
+          110,
+          0,
+        );
+        const rectImplicit = Array.from(s.nonBossFlippedBarRectsScratch.slice(0, 4));
+        const cntExplicit = s.appendNonBossFlippedBarRect(
+          ramExplicit,
+          270,
+          152,
+          10,
+          'standard',
+          true,
+          false,
+          110,
+          0,
+        );
+        const rectExplicit = Array.from(s.nonBossFlippedBarRectsScratch.slice(0, 4));
+        const cntCalm = s.appendNonBossFlippedBarRect(
+          ramCalm,
+          270,
+          152,
+          10,
+          'standard',
+          true,
+          false,
+          110,
+          0,
+        );
+        expect(cntImplicit, 'appendNonBossFlippedBarRect: implicit half-HP #12 records flipped bar').toBe(1);
+        expect(cntExplicit, 'appendNonBossFlippedBarRect: explicit enraged #12 records flipped bar').toBe(1);
+        expect(rectImplicit, 'appendNonBossFlippedBarRect: implicit rect === explicit rect').toEqual(rectExplicit);
+        expect(cntCalm, 'appendNonBossFlippedBarRect: calm #12 does not flip').toBe(0);
       } finally {
         s.bossBarBoundsApplied = false;
         s.bossLawBadgeVisible = false;
