@@ -24306,6 +24306,585 @@ describe('Future-schema backup boot failover retry & readError recovery (Wave-31
   });
 });
 
+describe('Salvage & partial-onboarding preservation (Wave-31P)', () => {
+  it('[Wave-31P] preserves partial explicit onboarding across migration, dual-corrupt pair salvage, and verified-tab cross-tab salvage heal without breaking legacy progress inference', () => {
+    // 1. Path 1: migrateAndSanitizeMetaSave with partial onboarding (missing/corrupted `completed` + explicit `false` step flags)
+    {
+      const partialExplicitFalse = migrateAndSanitizeMetaSave({
+        ash: 15,
+        runsCompleted: 1,
+        onboarding: {
+          aimed: true,
+          shiftedThrottle: false,
+          pickedCard: false,
+        },
+      });
+      expect(partialExplicitFalse.ash).toBe(15);
+      expect(partialExplicitFalse.stats.runsCompleted).toBe(1);
+      expect(partialExplicitFalse.onboarding).toEqual({
+        completed: false,
+        aimed: true,
+        shiftedThrottle: false,
+        pickedCard: false,
+      });
+
+      const singleExplicitFalseStep = migrateAndSanitizeMetaSave({
+        ash: 15,
+        runsCompleted: 1,
+        onboarding: {
+          aimed: false,
+        },
+      });
+      expect(singleExplicitFalseStep.onboarding).toEqual({
+        completed: false,
+        aimed: false,
+        shiftedThrottle: false,
+        pickedCard: false,
+      });
+
+      // Negative control: corrupted non-boolean `completed` field preserves locked P2-3 veteran inference
+      const corruptCompletedField = migrateAndSanitizeMetaSave({
+        ash: 120,
+        runsCompleted: 4,
+        onboarding: {
+          completed: 'corrupt',
+          aimed: true,
+          shiftedThrottle: false,
+          pickedCard: false,
+        },
+      });
+      expect(corruptCompletedField.onboarding).toEqual({
+        completed: true,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: true,
+      });
+
+      // Negative control: legacy save with no onboarding field still infers completed: true
+      const legacyNoOnboarding = migrateAndSanitizeMetaSave({
+        ash: 15,
+        runsCompleted: 1,
+      });
+      expect(legacyNoOnboarding.onboarding).toEqual({
+        completed: true,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: true,
+      });
+
+      // Negative control: partial onboarding with ONLY true flag(s) and no explicit false preserves locked inference
+      const partialTrueOnly = migrateAndSanitizeMetaSave({
+        ash: 100,
+        onboarding: {
+          aimed: true,
+        },
+      });
+      expect(partialTrueOnly.onboarding).toEqual({
+        completed: true,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: true,
+      });
+
+      // Negative control: explicit completed: true still normalizes all step flags to true
+      const explicitCompletedWins = migrateAndSanitizeMetaSave({
+        ash: 15,
+        runsCompleted: 1,
+        onboarding: {
+          completed: true,
+          aimed: false,
+          shiftedThrottle: false,
+          pickedCard: false,
+        },
+      });
+      expect(explicitCompletedWins.onboarding).toEqual({
+        completed: true,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: true,
+      });
+    }
+
+    // 2. Path 2: salvageCorruptedMetaSavePair preserves reliable side's explicit onboarding over progress-synthesized sibling
+    {
+      const explicitRaw = JSON.stringify({
+        ash: 15,
+        runsCompleted: 1,
+        onboarding: {
+          completed: false,
+          aimed: true,
+          shiftedThrottle: false,
+          pickedCard: false,
+        },
+      });
+      const synthesizedRaw = JSON.stringify({
+        ash: 10,
+        runsCompleted: 1,
+      });
+
+      // Primary reliable + backup synthesized
+      const primaryReliable = salvageCorruptedMetaSavePair(explicitRaw, synthesizedRaw);
+      expect(primaryReliable.hasExplicitOnboarding).toBe(true);
+      expect(primaryReliable.data.onboarding).toEqual({
+        completed: false,
+        aimed: true,
+        shiftedThrottle: false,
+        pickedCard: false,
+      });
+
+      // Symmetric swap: primary synthesized + backup reliable
+      const backupReliable = salvageCorruptedMetaSavePair(synthesizedRaw, explicitRaw);
+      expect(backupReliable.hasExplicitOnboarding).toBe(true);
+      expect(backupReliable.data.onboarding).toEqual({
+        completed: false,
+        aimed: true,
+        shiftedThrottle: false,
+        pickedCard: false,
+      });
+
+      // Composed Path 1 + Path 2: primary partial explicit false (missing `completed`) + backup synthesized
+      const partialPrimaryRaw = JSON.stringify({
+        ash: 15,
+        runsCompleted: 1,
+        onboarding: {
+          aimed: true,
+          shiftedThrottle: false,
+          pickedCard: false,
+        },
+      });
+      const composedPartial = salvageCorruptedMetaSavePair(partialPrimaryRaw, synthesizedRaw);
+      expect(composedPartial.hasExplicitOnboarding).toBe(true);
+      expect(composedPartial.data.onboarding).toEqual({
+        completed: false,
+        aimed: true,
+        shiftedThrottle: false,
+        pickedCard: false,
+      });
+
+      // Both explicit -> still monotonically merges onboarding flags
+      const explicitBackupShiftedRaw = JSON.stringify({
+        ash: 10,
+        runsCompleted: 1,
+        onboarding: {
+          completed: false,
+          aimed: false,
+          shiftedThrottle: true,
+          pickedCard: false,
+        },
+      });
+      const bothExplicit = salvageCorruptedMetaSavePair(explicitRaw, explicitBackupShiftedRaw);
+      expect(bothExplicit.hasExplicitOnboarding).toBe(true);
+      expect(bothExplicit.data.onboarding).toEqual({
+        completed: false,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: false,
+      });
+
+      // Negative control: both lack explicit onboarding -> still infers completed: true and hasExplicitOnboarding: false
+      const bothSynthesized = salvageCorruptedMetaSavePair(
+        JSON.stringify({ ash: 15, runsCompleted: 1 }),
+        synthesizedRaw,
+      );
+      expect(bothSynthesized.hasExplicitOnboarding).toBe(false);
+      expect(bothSynthesized.data.onboarding).toEqual({
+        completed: true,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: true,
+      });
+
+      // Primary has corrupt non-boolean `completed` + backup has explicit `completed: false` -> backup reliable onboarding wins
+      const corruptCompletedPrimaryRaw = JSON.stringify({
+        ash: 120,
+        runsCompleted: 4,
+        onboarding: {
+          completed: 'corrupt',
+          aimed: true,
+          shiftedThrottle: false,
+          pickedCard: false,
+        },
+      });
+      const explicitBackupForCorruptPrimaryRaw = JSON.stringify({
+        ash: 120,
+        runsCompleted: 4,
+        onboarding: {
+          completed: false,
+          aimed: true,
+          shiftedThrottle: false,
+          pickedCard: false,
+        },
+      });
+      const backupBeatsCorruptCompleted = salvageCorruptedMetaSavePair(
+        corruptCompletedPrimaryRaw,
+        explicitBackupForCorruptPrimaryRaw,
+      );
+      expect(backupBeatsCorruptCompleted.hasExplicitOnboarding).toBe(true);
+      expect(backupBeatsCorruptCompleted.data.onboarding).toEqual({
+        completed: false,
+        aimed: true,
+        shiftedThrottle: false,
+        pickedCard: false,
+      });
+    }
+
+    // 3. Path 3: MetaProgressionStore cross-tab salvage (hadVerifiedState === true) preserves verified local onboarding
+    {
+      const truncatedEnvelopeRaw = JSON.stringify({
+        v: META_SAVE_SCHEMA_VERSION,
+        checksum: '00000000',
+        payload: {
+          ash: 15,
+          runsCompleted: 1,
+        },
+      });
+
+      // 3a. Verified Tab A after Run 1 Tide-1 early defeat -> external truncates both keys -> syncFromStorage() + heal preserves onboarding
+      const backing = createMemoryStorage();
+      const tabA = new MetaProgressionStore(backing);
+      tabA.markOnboardingProgress({ aimed: true });
+      tabA.settleRun({ outcome: 'defeat', finalTide: 1, kills: 275 });
+      expect(tabA.getLoadStatus()).toBe('ok');
+      expect(tabA.getState().ash).toBe(15);
+      expect(tabA.getState().stats.runsCompleted).toBe(1);
+      expect(tabA.getState().onboarding).toEqual({
+        completed: false,
+        aimed: true,
+        shiftedThrottle: false,
+        pickedCard: false,
+      });
+
+      backing.setItem(META_SAVE_KEY, truncatedEnvelopeRaw);
+      backing.setItem(META_SAVE_BACKUP_KEY, truncatedEnvelopeRaw);
+
+      expect(tabA.syncFromStorage()).toBe(false);
+      expect(tabA.getState().onboarding).toEqual({
+        completed: false,
+        aimed: true,
+        shiftedThrottle: false,
+        pickedCard: false,
+      });
+      expect(tabA.getLastSaveResult().ok).toBe(true);
+
+      const healedPrimary = backing.getItem(META_SAVE_KEY);
+      const healedBackup = backing.getItem(META_SAVE_BACKUP_KEY);
+      expect(healedPrimary).not.toBeNull();
+      expect(healedBackup).toBe(healedPrimary);
+
+      const reloaded = new MetaProgressionStore(backing);
+      expect(reloaded.getLoadStatus()).toBe('ok');
+      expect(reloaded.getState().ash).toBe(15);
+      expect(reloaded.getState().stats.runsCompleted).toBe(1);
+      expect(reloaded.getState().onboarding).toEqual({
+        completed: false,
+        aimed: true,
+        shiftedThrottle: false,
+        pickedCard: false,
+      });
+
+      // 3b. Verified Tab A syncing a corrupted pair where one key has explicit further onboarding & the other is truncated -> merges explicit step cleanly
+      const explicitShiftedCorruptEnvRaw = JSON.stringify({
+        v: META_SAVE_SCHEMA_VERSION,
+        checksum: 'bad00001',
+        payload: {
+          ash: 15,
+          runsCompleted: 1,
+          onboarding: {
+            completed: false,
+            aimed: false,
+            shiftedThrottle: true,
+            pickedCard: false,
+          },
+        },
+      });
+      backing.setItem(META_SAVE_KEY, truncatedEnvelopeRaw);
+      backing.setItem(META_SAVE_BACKUP_KEY, explicitShiftedCorruptEnvRaw);
+
+      expect(tabA.syncFromStorage()).toBe(true);
+      expect(tabA.getState().onboarding).toEqual({
+        completed: false,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: false,
+      });
+      expect(new MetaProgressionStore(backing).getState().onboarding).toEqual({
+        completed: false,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: false,
+      });
+
+      // 3c. Verified Tab A recovering from boot readError onto truncated dual-corrupt envelopes also preserves local onboarding
+      const backingReadErr = createMemoryStorage();
+      saveMetaSave(
+        backingReadErr,
+        migrateAndSanitizeMetaSave({
+          ash: 15,
+          totalAshEarned: 15,
+          stats: { runsCompleted: 1, victories: 0, bestTide: 1, totalKills: 275 },
+          onboarding: {
+            completed: false,
+            aimed: true,
+            shiftedThrottle: false,
+            pickedCard: false,
+          },
+        }),
+      );
+      let failBakRead = true;
+      const tabReadErr = new MetaProgressionStore({
+        getItem: (k) => {
+          if (failBakRead && k === META_SAVE_BACKUP_KEY) {
+            throw new DOMException('Transient read error', 'SecurityError');
+          }
+          return backingReadErr.getItem(k);
+        },
+        setItem: (k, v) => backingReadErr.setItem(k, v),
+        removeItem: (k) => backingReadErr.removeItem(k),
+      });
+      expect(tabReadErr.getLoadStatus()).toBe('ok');
+      expect(tabReadErr.getLastSaveResult().ok).toBe(false);
+      backingReadErr.setItem(META_SAVE_KEY, truncatedEnvelopeRaw);
+      backingReadErr.setItem(META_SAVE_BACKUP_KEY, truncatedEnvelopeRaw);
+      failBakRead = false;
+      expect(tabReadErr.syncFromStorage()).toBe(false);
+      expect(tabReadErr.getState().onboarding).toEqual({
+        completed: false,
+        aimed: true,
+        shiftedThrottle: false,
+        pickedCard: false,
+      });
+      expect(tabReadErr.getLastSaveResult().ok).toBe(true);
+      expect(new MetaProgressionStore(backingReadErr).getState().onboarding).toEqual({
+        completed: false,
+        aimed: true,
+        shiftedThrottle: false,
+        pickedCard: false,
+      });
+
+      // 3d. Negative control: fresh tab (hadVerifiedState === false) syncing truncated envelopes still infers completed: true
+      const freshBacking = createMemoryStorage();
+      const freshTab = new MetaProgressionStore(freshBacking);
+      expect(freshTab.getLoadStatus()).toBe('fresh');
+      freshBacking.setItem(META_SAVE_KEY, truncatedEnvelopeRaw);
+      freshBacking.setItem(META_SAVE_BACKUP_KEY, truncatedEnvelopeRaw);
+
+      expect(freshTab.syncFromStorage()).toBe(true);
+      expect(freshTab.getState().ash).toBe(15);
+      expect(freshTab.getState().stats.runsCompleted).toBe(1);
+      expect(freshTab.getState().onboarding).toEqual({
+        completed: true,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: true,
+      });
+      expect(new MetaProgressionStore(freshBacking).getState().onboarding).toEqual({
+        completed: true,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: true,
+      });
+
+      // 3e. repaired_corrupt boot (hadVerifiedState === false) with real progress + explicit unfinished onboarding preserves local onboarding across strictly-older & same-progress truncated dual-corrupt syncs
+      const repairedCorruptBootPrimaryRaw = JSON.stringify({
+        v: META_SAVE_SCHEMA_VERSION,
+        checksum: 'bad00002',
+        payload: {
+          ash: 50,
+          totalAshEarned: 50,
+          stats: { runsCompleted: 3, victories: 0, bestTide: 2, totalKills: 500 },
+          onboarding: {
+            completed: false,
+            aimed: true,
+            shiftedThrottle: false,
+            pickedCard: false,
+          },
+        },
+      });
+      const sameProgressTruncatedEnvelopeRaw = JSON.stringify({
+        v: META_SAVE_SCHEMA_VERSION,
+        checksum: '00000002',
+        payload: {
+          ash: 50,
+          totalAshEarned: 50,
+          stats: { runsCompleted: 3, victories: 0, bestTide: 2, totalKills: 500 },
+        },
+      });
+
+      // 3e(i). Strictly-older truncated dual-corrupt sync ({ ash: 15, runsCompleted: 1 })
+      const repairedOlderBacking = createMemoryStorage();
+      repairedOlderBacking.setItem(META_SAVE_KEY, repairedCorruptBootPrimaryRaw);
+      repairedOlderBacking.setItem(META_SAVE_BACKUP_KEY, '{broken');
+      const repairedOlderStore = new MetaProgressionStore(repairedOlderBacking);
+      expect(repairedOlderStore.getLoadStatus()).toBe('repaired_corrupt');
+      expect(repairedOlderStore.getState().ash).toBe(50);
+      expect(repairedOlderStore.getState().stats.runsCompleted).toBe(3);
+      expect(repairedOlderStore.getState().onboarding).toEqual({
+        completed: false,
+        aimed: true,
+        shiftedThrottle: false,
+        pickedCard: false,
+      });
+
+      repairedOlderBacking.setItem(META_SAVE_KEY, truncatedEnvelopeRaw);
+      repairedOlderBacking.setItem(META_SAVE_BACKUP_KEY, truncatedEnvelopeRaw);
+      expect(repairedOlderStore.syncFromStorage()).toBe(false);
+      expect(repairedOlderStore.getState().ash).toBe(50);
+      expect(repairedOlderStore.getState().stats.runsCompleted).toBe(3);
+      expect(repairedOlderStore.getState().onboarding).toEqual({
+        completed: false,
+        aimed: true,
+        shiftedThrottle: false,
+        pickedCard: false,
+      });
+      expect(repairedOlderStore.getLastSaveResult().ok).toBe(true);
+      expect(repairedOlderBacking.getItem(META_SAVE_BACKUP_KEY)).toBe(
+        repairedOlderBacking.getItem(META_SAVE_KEY),
+      );
+      const reloadedOlderRepaired = new MetaProgressionStore(repairedOlderBacking);
+      expect(reloadedOlderRepaired.getLoadStatus()).toBe('ok');
+      expect(reloadedOlderRepaired.getState().onboarding).toEqual({
+        completed: false,
+        aimed: true,
+        shiftedThrottle: false,
+        pickedCard: false,
+      });
+
+      // 3e(ii). Same-progress truncated dual-corrupt sync ({ ash: 50, runsCompleted: 3, bestTide: 2, totalKills: 500 })
+      const repairedSameBacking = createMemoryStorage();
+      repairedSameBacking.setItem(META_SAVE_KEY, repairedCorruptBootPrimaryRaw);
+      repairedSameBacking.setItem(META_SAVE_BACKUP_KEY, '{broken');
+      const repairedSameStore = new MetaProgressionStore(repairedSameBacking);
+      expect(repairedSameStore.getLoadStatus()).toBe('repaired_corrupt');
+      expect(repairedSameStore.getState().onboarding).toEqual({
+        completed: false,
+        aimed: true,
+        shiftedThrottle: false,
+        pickedCard: false,
+      });
+
+      repairedSameBacking.setItem(META_SAVE_KEY, sameProgressTruncatedEnvelopeRaw);
+      repairedSameBacking.setItem(META_SAVE_BACKUP_KEY, sameProgressTruncatedEnvelopeRaw);
+      expect(repairedSameStore.syncFromStorage()).toBe(false);
+      expect(repairedSameStore.getState().ash).toBe(50);
+      expect(repairedSameStore.getState().stats.runsCompleted).toBe(3);
+      expect(repairedSameStore.getState().onboarding).toEqual({
+        completed: false,
+        aimed: true,
+        shiftedThrottle: false,
+        pickedCard: false,
+      });
+      expect(repairedSameStore.getLastSaveResult().ok).toBe(true);
+      expect(repairedSameBacking.getItem(META_SAVE_BACKUP_KEY)).toBe(
+        repairedSameBacking.getItem(META_SAVE_KEY),
+      );
+      const reloadedSameRepaired = new MetaProgressionStore(repairedSameBacking);
+      expect(reloadedSameRepaired.getLoadStatus()).toBe('ok');
+      expect(reloadedSameRepaired.getState().onboarding).toEqual({
+        completed: false,
+        aimed: true,
+        shiftedThrottle: false,
+        pickedCard: false,
+      });
+
+      // 3e(iii). Negative control: zero-progress repaired_corrupt boot ({ ash: 0 }) syncing { ash: 15, runsCompleted: 1 } still infers completed: true
+      const zeroRepairedBacking = createMemoryStorage();
+      zeroRepairedBacking.setItem(
+        META_SAVE_KEY,
+        JSON.stringify({
+          v: META_SAVE_SCHEMA_VERSION,
+          checksum: 'bad00003',
+          payload: { ash: 0 },
+        }),
+      );
+      zeroRepairedBacking.setItem(META_SAVE_BACKUP_KEY, '{broken');
+      const zeroRepairedStore = new MetaProgressionStore(zeroRepairedBacking);
+      expect(zeroRepairedStore.getLoadStatus()).toBe('repaired_corrupt');
+      expect(zeroRepairedStore.getState().ash).toBe(0);
+      expect(zeroRepairedStore.getState().onboarding).toEqual({
+        completed: false,
+        aimed: false,
+        shiftedThrottle: false,
+        pickedCard: false,
+      });
+
+      zeroRepairedBacking.setItem(META_SAVE_KEY, truncatedEnvelopeRaw);
+      zeroRepairedBacking.setItem(META_SAVE_BACKUP_KEY, truncatedEnvelopeRaw);
+      expect(zeroRepairedStore.syncFromStorage()).toBe(true);
+      expect(zeroRepairedStore.getState().ash).toBe(15);
+      expect(zeroRepairedStore.getState().stats.runsCompleted).toBe(1);
+      expect(zeroRepairedStore.getState().onboarding).toEqual({
+        completed: true,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: true,
+      });
+      expect(new MetaProgressionStore(zeroRepairedBacking).getState().onboarding).toEqual({
+        completed: true,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: true,
+      });
+
+      // 3f. Verified Tab A with queued pendingMutations (transient write failure on markOnboardingProgress) recovering onto dual-corrupt truncated { ash: 15, runsCompleted: 1 }
+      const pendingBacking = createMemoryStorage();
+      let failPendingWrites = false;
+      const pendingStorage: StorageLike = {
+        getItem: (k) => pendingBacking.getItem(k),
+        setItem: (k, v) => {
+          if (failPendingWrites) {
+            throw new DOMException('QuotaExceededError', 'QuotaExceededError');
+          }
+          pendingBacking.setItem(k, v);
+        },
+        removeItem: (k) => pendingBacking.removeItem(k),
+      };
+      const tabPending = new MetaProgressionStore(pendingStorage);
+      tabPending.markOnboardingProgress({ aimed: true });
+      tabPending.settleRun({ outcome: 'defeat', finalTide: 1, kills: 275 });
+      expect(tabPending.getLoadStatus()).toBe('ok');
+      expect(tabPending.getLastSaveResult().ok).toBe(true);
+
+      failPendingWrites = true;
+      tabPending.markOnboardingProgress({ shiftedThrottle: true });
+      expect(tabPending.getLastSaveResult().ok).toBe(false);
+      expect(tabPending.getState().onboarding).toEqual({
+        completed: false,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: false,
+      });
+
+      pendingBacking.setItem(META_SAVE_KEY, truncatedEnvelopeRaw);
+      pendingBacking.setItem(META_SAVE_BACKUP_KEY, truncatedEnvelopeRaw);
+      failPendingWrites = false;
+
+      expect(tabPending.syncFromStorage()).toBe(false);
+      expect(tabPending.getLastSaveResult().ok).toBe(true);
+      expect(tabPending.getState().ash).toBe(15);
+      expect(tabPending.getState().stats.runsCompleted).toBe(1);
+      expect(tabPending.getState().onboarding).toEqual({
+        completed: false,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: false,
+      });
+      expect(pendingBacking.getItem(META_SAVE_BACKUP_KEY)).toBe(
+        pendingBacking.getItem(META_SAVE_KEY),
+      );
+      const reloadedPending = new MetaProgressionStore(pendingBacking);
+      expect(reloadedPending.getLoadStatus()).toBe('ok');
+      expect(reloadedPending.getState().ash).toBe(15);
+      expect(reloadedPending.getState().stats.runsCompleted).toBe(1);
+      expect(reloadedPending.getState().onboarding).toEqual({
+        completed: false,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: false,
+      });
+    }
+  });
+});
+
 // Compile-time check that every MetaBonusId exists in META_BONUS_BY_ID
 const _bonusCoverageCheck: readonly MetaBonusId[] = [
   'hull_reinforce',

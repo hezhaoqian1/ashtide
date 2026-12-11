@@ -21,16 +21,17 @@ export interface BundleBudgetLimits {
 export const DEFAULT_PRECOMPRESSED_MAX_ZIP_BYTES = 2_400 * 1024;
 
 export const DEFAULT_BUNDLE_BUDGET_LIMITS: BundleBudgetLimits = Object.freeze({
-  // Guardrails calibrated against github/main@2db2de16 + Phaser Slim Round-3 4-chunk build
-  // (~2.57 MB raw / ~712 KB gzip L9 / ~727 KB zip; phaser-engine ~394 KB raw after pruning unused
-  // FX/Utility pipelines, atlas parsers, DynamicTexture, GenerateTexture, AnimationManager,
-  // math/index.js 3D matrices/quaternions & Camera2D effects/easing):
+  // Guardrails calibrated against github/main@2db2de16 + Phaser Slim Round-4A Batch 1 4-chunk build
+  // (~2.54 MB raw / ~705 KB gzip L9 / ~720 KB zip; phaser-engine ~372.5 KB raw / 98.4 KB gz9 / 79.7 KiB br11
+  // after pruning FX/Utility pipelines, atlas parsers, DynamicTexture, GenerateTexture, AnimationManager,
+  // math/index.js 3D/easing, Camera2D effects, Matrix4/Vector3 3D, Device Video/Audio/DebugHeader,
+  // PathFollower/Texture components & BitmapMask/GeometryMask):
   // leaves ~20% feature-growth headroom on game chunks while immediately catching regressions back to
-  // Round-2 (~456 KB), Round-1 (~528 KB), or full stock Phaser (~1.19 MB / +800 KB raw).
+  // Round-3 (~394 KB), Round-2 (~456 KB), Round-1 (~528 KB), or full stock Phaser (~1.19 MB / +822 KB raw).
   maxTotalRawBytes: 3_100_000,
   maxTotalGzipBytes: 860_000,
   maxSingleJsChunkBytes: 1_024 * 1024,
-  maxPhaserChunkBytes: 440 * 1024,
+  maxPhaserChunkBytes: 384 * 1024,
   maxIndexHtmlBytes: 24 * 1024,
   maxZipBytes: 880 * 1024,
   requiredChunkPrefixes: Object.freeze([

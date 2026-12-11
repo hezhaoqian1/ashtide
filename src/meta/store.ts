@@ -65,6 +65,8 @@ import {
   type StorageLike,
 } from './types.ts';
 
+const DEFAULT_META_SAVE_BASELINE: MetaSaveData = createDefaultMetaSaveData();
+
 function cloneMetaSaveData(data: MetaSaveData): MetaSaveData {
   return {
     schemaVersion: data.schemaVersion,
@@ -2316,10 +2318,27 @@ export class MetaProgressionStore {
       keepLocalSelected && merged.unlockedTurretIds.includes(localRef.selectedTurretId)
         ? localRef.selectedTurretId
         : merged.selectedTurretId;
+    const preserveLocalOnboarding =
+      !salvaged.hasExplicitOnboarding &&
+      (hadVerifiedState ||
+        salvagedStrictlyOlder ||
+        isStrictlyStaleMetaSnapshot(DEFAULT_META_SAVE_BASELINE, localRef, {
+          includeOnboarding: true,
+          metaGatedCardsOnly: true,
+        }));
+    const nextOnboarding =
+      preserveLocalOnboarding &&
+      (localRef.onboarding.completed !== merged.onboarding.completed ||
+        localRef.onboarding.aimed !== merged.onboarding.aimed ||
+        localRef.onboarding.shiftedThrottle !== merged.onboarding.shiftedThrottle ||
+        localRef.onboarding.pickedCard !== merged.onboarding.pickedCard)
+        ? { ...localRef.onboarding }
+        : merged.onboarding;
     if (
       nextAsh === merged.ash &&
       nextTotalAshEarned === merged.totalAshEarned &&
-      nextSelectedTurretId === merged.selectedTurretId
+      nextSelectedTurretId === merged.selectedTurretId &&
+      nextOnboarding === merged.onboarding
     ) {
       return merged;
     }
@@ -2328,6 +2347,7 @@ export class MetaProgressionStore {
       ash: nextAsh,
       totalAshEarned: nextTotalAshEarned,
       selectedTurretId: nextSelectedTurretId,
+      onboarding: nextOnboarding,
     };
   }
 
