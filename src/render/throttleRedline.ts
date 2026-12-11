@@ -638,8 +638,9 @@ export function resolveThrottleRedlineState(
     const enterProgress = redlineEnterElapsed / REDLINE_ENTER_FLASH_MS;
     const invProgress = 1 - enterProgress;
     const easeOutQuad = 1 - invProgress * invProgress;
-    redlineEnterRingScale =
-      REDLINE_ENTER_RING_START_SCALE + REDLINE_ENTER_RING_SCALE_SPAN * easeOutQuad;
+    redlineEnterRingScale = reducedMotion
+      ? REDLINE_ENTER_RING_START_SCALE
+      : REDLINE_ENTER_RING_START_SCALE + REDLINE_ENTER_RING_SCALE_SPAN * easeOutQuad;
     if (effFlash > 0) {
       redlineEnterFlashAlpha = clamp(
         REDLINE_ENTER_FLASH_MAX_ALPHA * invProgress * invProgress * effFlash,
@@ -703,7 +704,13 @@ export function resolveThrottleRedlineState(
   }
 
   const shakeEnabled = input.shakeEnabled !== undefined ? Boolean(input.shakeEnabled) : true;
-  const shakeIntensity = clamp01(sanitizeFinite(input.shakeIntensity, 1));
+  const rawShakeIntensity = input.shakeIntensity;
+  const shakeIntensity =
+    rawShakeIntensity === undefined
+      ? 1
+      : Number.isFinite(rawShakeIntensity)
+        ? clamp01(rawShakeIntensity)
+        : 0;
   let turretJitterX = 0;
   let turretJitterY = 0;
   if (!reducedMotion && inDangerZone && !overheated && shakeEnabled && shakeIntensity > 0) {

@@ -72,7 +72,7 @@ function fireOnce(s: SimState, aimX: number, aimY: number, ticks = 45, throttleT
 }
 
 describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
-  it('enforces promoted live registration (30/50), backward-compat Batch 3A exports, copy redlines, conflicts/exclusions, 96-key CardModifiers, and sim purity', () => {
+  it('enforces promoted live registration (30/50), backward-compat Batch 3A exports, copy redlines, conflicts/exclusions, 98-key CardModifiers, and sim purity', () => {
     expect(EXPANSION_UPGRADE_CARDS.length).toBe(30); expect(EXPANSION_IMPLEMENTED_CARDS.length).toBe(30);
     expect(ALL_UPGRADE_CARDS.length).toBe(UPGRADE_CARDS.length + 30); expect(ALL_IMPLEMENTED_UPGRADE_CARDS.length).toBe(50);
     expect(BATCH3A_EXPANSION_CARDS.map((c) => c.id)).toEqual([...BATCH3A_IDS]);
@@ -81,7 +81,7 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     }
 
     const base = createSimState(300001);
-    expect(Object.keys(base.cardMods).length).toBe(96); expect(base.expansionMods).toBeUndefined();
+    expect(Object.keys(base.cardMods).length).toBe(98); expect(base.expansionMods).toBeUndefined();
 
     const forbidden = /僵尸|丧尸|波次|(?<![a-z])zombies?(?![a-z])|(?<![a-z])plants?(?![a-z])|(?<![a-z])zergs?(?![a-z])|(?<![a-z])waves?(?![a-z])|(?<![a-z])boss(?:es)?(?![a-z])/iu;
     const staleNamesRe = /冷膛点射|蓄荷雷链|裂潮收割/;
@@ -451,7 +451,7 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     stepSim(idle, { aimX: TURRET_X, aimY: 400, holdFire: false, throttleTier: 1 });
     expect(idle.expansionMods!.weldTimerTicks).toBe(169);
 
-    // Tier 0 1.5x speed: 160 active ticks -> +4 barrier, capped at 24/tide; barrier=24 -> +2 hull up to 10/tide; tide start resets counters
+    // Tier 0 1.5x speed: 160 active ticks -> +4 barrier, capped at 24/tide; barrier=24 -> +2 hull up to 6/tide; tide start resets counters
     const t0 = makeSim(5904, { fireRate: 2, heatPerShot: 0 }, 1);
     applyUpgradeCard(t0, 'survival-weld-drone-bay');
     for (let t = 0; t < 160; t += 1) stepSim(t0, { aimX: TURRET_X, aimY: 400, holdFire: t % 120 === 0, throttleTier: 0 });
@@ -463,7 +463,7 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     applyUpgradeCard(heal, 'survival-weld-drone-bay');
     heal.cardMods.ventBarrierHp = 24; heal.hp = 4900;
     for (let t = 0; t < 160 * 7; t += 1) stepSim(heal, { aimX: TURRET_X, aimY: 400, holdFire: t % 120 === 0, throttleTier: 0 });
-    expect(heal.hp).toBeCloseTo(4910, 2); expect(heal.expansionMods!.weldHullRepairedInTide).toBe(10);
+    expect(heal.hp).toBeCloseTo(4906, 2); expect(heal.expansionMods!.weldHullRepairedInTide).toBe(6);
     onBeginTideExpansion(heal, []);
     expect(heal.expansionMods!.weldBarrierGrantedInTide).toBe(0); expect(heal.expansionMods!.weldHullRepairedInTide).toBe(0);
     // [R1 P1 / Q9 B6] Real multi-tide stepSim: solo #59 retains barrier across tide clears (cap 24) so hull welding is reachable solo, and applies exact 0.60x tide repair (10 -> 6)
@@ -478,9 +478,9 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     mt.tideState.pendingSpawns = []; mt.tideState.totalToSpawn = 1; mt.tideState.spawnedCount = 1;
     mt.ashers.push(makeAsher({ id: 2, x: ROAD_LEFT + 20, y: 260, hp: 50, maxHp: 50 }));
     for (let t = 0; t < 160 * 4 + 20; t += 1) stepSim(mt, { aimX: ROAD_RIGHT - 20, aimY: 260, holdFire: t % 60 === 0 || t === 15, throttleTier: 0 });
-    expect(mt.cardMods.ventBarrierHp).toBe(24); expect(mt.hp).toBeCloseTo(114, 2); expect(mt.expansionMods!.weldHullRepairedInTide).toBe(8);
+    expect(mt.cardMods.ventBarrierHp).toBe(24); expect(mt.hp).toBeCloseTo(112, 2); expect(mt.expansionMods!.weldHullRepairedInTide).toBe(6);
     for (let t = 0; t < 120 && mt.tide === 2; t += 1) stepSim(mt, { aimX: ROAD_LEFT + 20, aimY: 260, holdFire: t === 0, throttleTier: 0 });
-    expect(mt.tide).toBe(3); expect(mt.cardMods.ventBarrierHp).toBe(24); expect(mt.hp).toBeCloseTo(120, 2);
+    expect(mt.tide).toBe(3); expect(mt.cardMods.ventBarrierHp).toBe(24); expect(mt.hp).toBeCloseTo(118, 2);
     const pairedCap = makeSim(5907, {}, 1); applyUpgradeCard(pairedCap, 'survival-emergency-purge-shield');
     applyExpansionCardEffect(pairedCap, BATCH3A_CARD_BY_ID['survival-weld-drone-bay']!.ruleHook.effects[0]!);
     expect(getCrossTideBarrierRetentionCap(pairedCap)).toBeLessThanOrEqual(36);

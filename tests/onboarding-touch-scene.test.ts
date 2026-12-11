@@ -22,6 +22,7 @@ import {
   ONBOARDING_ROAD_GUIDE_Y,
   ONBOARDING_ROAD_HINT_RECT,
   ONBOARDING_TOUCH_COLORS,
+  getOnboardingStepBadgeRect,
 } from '../src/game/onboardingTouchRenderer.ts';
 import {
   TOUCH_AIM_OFFSET_Y,
@@ -13050,6 +13051,663 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       win.matchMedia = prevMatchMedia;
       win.location.search = prevSearch;
       win.localStorage = prevStorage;
+    }
+  });
+
+  it('72. [Wave-31K] Aligns enraged non-Boss (kiln-ram) speed-wake clip, HP bar safeTopY, appendNonBossFlippedBarRect & writeNonBossBarClearances with active onboarding banner (y=104 -> minY>=106) while keeping onboardingBottom===0 bit-identical', () => {
+    interface Wave31KSceneAccess extends SceneTestAccess {
+      drawAsher(
+        g: StubGfxView,
+        asher: Asher,
+        renderX?: number,
+        renderY?: number,
+        activeCount?: number,
+        lodTier?: 'elite' | 'standard' | 'swarm_lod',
+      ): void;
+      appendNonBossFlippedBarRect(
+        a: Asher,
+        rx: number,
+        ry: number,
+        activeCount: number,
+        lodTier: 'elite' | 'standard' | 'swarm_lod',
+        bossBarHudActive: boolean,
+        lawBadgeVisible: boolean,
+        overlayMinY: number,
+        count: number,
+        onboardingBottomOverride?: number,
+      ): number;
+      writeNonBossBarClearances(
+        asher: Asher | null,
+        renderX: number,
+        renderY: number,
+        out: {
+          entityTopClearancePx?: number | undefined;
+          entityBottomClearancePx?: number | undefined;
+          entityBarHalfWidthPx?: number | undefined;
+        },
+        lodTierOverride?: 'elite' | 'standard' | 'swarm_lod',
+      ): void;
+      syncDamageNumberNonBossFlippedBars(renderAlpha?: number): void;
+      getCombatOnboardingBannerBottomY(bossBarVisible: boolean): number;
+    }
+
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+    };
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+
+    const makeEnragedKilnRam = (id: number, x: number, y: number): Asher =>
+      ({
+        id,
+        kind: 'kiln-ram',
+        archetype: 'armored',
+        x,
+        y,
+        vx: 0,
+        vy: 60,
+        radius: 18,
+        hp: 40,
+        maxHp: 120,
+        shield: 0,
+        maxShield: 0,
+        armor: 6,
+        enraged: true,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashTicks: 0,
+      }) as unknown as Asher;
+
+    const extractWakeTris = (gfx: StubGfxView) =>
+      gfx.fillTriangles.filter((t) => t.color === 0xe5a432);
+
+    const extractWakeBackingTris = (gfx: StubGfxView, cx: number, hullTopApproxY: number) =>
+      gfx.fillTriangles.filter(
+        (t) =>
+          t.color === 0x0d1015 &&
+          Math.abs(t.alpha - 0.8) < 1e-3 &&
+          Math.min(t.x0, t.x1, t.x2) >= cx - 22 &&
+          Math.max(t.x0, t.x1, t.x2) <= cx + 22 &&
+          Math.max(t.y0, t.y1, t.y2) <= hullTopApproxY + 4,
+      );
+
+    const minTriY = (tris: StubGfxView['fillTriangles']): number =>
+      tris.reduce((minY, t) => Math.min(minY, t.y0, t.y1, t.y2), Number.POSITIVE_INFINITY);
+
+    const extractKilnRamHpBarY = (gfx: StubGfxView, cx: number): number | undefined =>
+      gfx.fillRects.find(
+        (r) =>
+          r.color === 0x0c0e13 &&
+          r.h === 6 &&
+          r.w >= 36 &&
+          Math.abs(r.x + r.w * 0.5 - cx) <= 2,
+      )?.y;
+
+    try {
+      win.location.search = '';
+      win.localStorage = createMemoryStorage();
+
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+      });
+      scene.create();
+      const s = scene as unknown as Wave31KSceneAccess;
+
+      try {
+        s.bannerTimerMs = 0;
+        s.accessibility.flashEnabled = false; // deterministic 0xe5a432 wake color & 0.80 dark backing alpha
+        s.sim.phase = 'combat';
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+
+        // Verify onboarding banner is active with exact bottom y = 104
+        const onboardingBottom = s.getCombatOnboardingBannerBottomY(false);
+        expect(onboardingBottom).toBe(ONBOARDING_BANNER_RECT.y + ONBOARDING_BANNER_RECT.h);
+        expect(onboardingBottom).toBe(104);
+
+        const safeWakeMinY = onboardingBottom + 2; // 106
+
+        // 1. Enraged kiln-ram at renderY = 132 under active onboarding banner (y=104):
+        //    HP bar MUST flip below hull (barY = 132 + 18 + 10 = 160), AND speed-wake chevrons + backing MUST stay >= 106 (not floating behind banner at y=75..92)
+        const ram132 = makeEnragedKilnRam(3101, 270, 132);
+        s.sim.ashers = [ram132];
+        s.renderInterp.snap(s.sim);
+        s.renderWorld(1);
+
+        const barY132 = extractKilnRamHpBarY(s.worldGfx, 270);
+        expect(barY132).toBeDefined();
+        expect(barY132!).toBe(160); // flipped below hull (132 + 18 + 10)
+        const wakeTris132 = extractWakeTris(s.worldGfx);
+        const wakeBack132 = extractWakeBackingTris(s.worldGfx, 270, 132 - 18);
+        expect(wakeTris132.length).toBeGreaterThan(0);
+        expect(wakeBack132.length).toBeGreaterThan(0);
+        expect(minTriY(wakeTris132)).toBeGreaterThanOrEqual(safeWakeMinY - 1e-4);
+        expect(minTriY(wakeBack132)).toBeGreaterThanOrEqual(safeWakeMinY - 1e-4);
+        // Append flipped-bar rect & writeNonBossBarClearances 100% agree with drawAsher (flippedBelow === true)
+        expect(
+          s.appendNonBossFlippedBarRect(ram132, 270, 132, 1, 'elite', false, false, TOP_ENGAGE_Y, 0, onboardingBottom),
+        ).toBe(1);
+        expect(s.damageNumberPool.nonBossFlippedBarCount).toBe(1);
+        const clearOut132: {
+          entityTopClearancePx?: number | undefined;
+          entityBottomClearancePx?: number | undefined;
+          entityBarHalfWidthPx?: number | undefined;
+        } = {};
+        s.writeNonBossBarClearances(ram132, 270, 132, clearOut132, 'elite');
+        expect(clearOut132.entityBottomClearancePx).toBeGreaterThan(0);
+
+        // 2. Enraged kiln-ram at renderY = 144 under active onboarding banner (y=104):
+        //    overheadTopEdge = 144 - 18 - 15 - 1.5 = 109.5 < wakeBarSafeTopY (122) ->
+        //    HP bar flips below (172) AND all wake chevrons + backing stay strictly >= 106 (never behind banner!)
+        const ram144 = makeEnragedKilnRam(3102, 270, 144);
+        s.sim.ashers = [ram144];
+        s.renderInterp.snap(s.sim);
+        s.renderWorld(1);
+
+        const barY144 = extractKilnRamHpBarY(s.worldGfx, 270);
+        expect(barY144).toBeDefined();
+        expect(barY144!).toBe(172); // flipped below hull (144 + 18 + 10)
+        const wakeTris144 = extractWakeTris(s.worldGfx);
+        const wakeBack144 = extractWakeBackingTris(s.worldGfx, 270, 144 - 18);
+        expect(wakeTris144.length).toBeGreaterThan(0);
+        expect(wakeBack144.length).toBeGreaterThan(0);
+        expect(minTriY(wakeTris144)).toBeGreaterThanOrEqual(safeWakeMinY - 1e-4);
+        expect(minTriY(wakeBack144)).toBeGreaterThanOrEqual(safeWakeMinY - 1e-4);
+        // appendNonBossFlippedBarRect & renderWorld syncDamageNumberNonBossFlippedBars & writeNonBossBarClearances ALL agree (flippedBelow === true)
+        expect(
+          s.appendNonBossFlippedBarRect(ram144, 270, 144, 1, 'elite', false, false, TOP_ENGAGE_Y, 0, onboardingBottom),
+        ).toBe(1);
+        expect(s.damageNumberPool.nonBossFlippedBarCount).toBe(1);
+        const clearOut144: {
+          entityTopClearancePx?: number | undefined;
+          entityBottomClearancePx?: number | undefined;
+          entityBarHalfWidthPx?: number | undefined;
+        } = {};
+        s.writeNonBossBarClearances(ram144, 270, 144, clearOut144, 'elite');
+        expect(clearOut144.entityBottomClearancePx).toBeGreaterThan(0);
+        // Clipped wake top clearance at y=144: renderY - r = 126, visibleChevTopY >= 106 -> chevTopClear <= 20
+        expect(clearOut144.entityTopClearancePx).toBeLessThanOrEqual(20);
+
+        // 3. Complete onboarding (onboardingBottom === 0) -> baseline behavior 100% restored:
+        //    both y=132 (overheadTopEdge=97.5 >= 90) and y=144 (overheadTopEdge=109.5 >= 90) return to overhead bars (99 & 111)
+        //    with wake trailing above the overhead bar clipped at TOP_ENGAGE_Y (74), and appendNonBossFlippedBarRect returns 0;
+        //    while y=120 (overheadTopEdge=85.5 < 90) still flips below (148) with appendNonBossFlippedBarRect === 1.
+        s.onboardingFlow.recordAimMove(200, 480);
+        s.onboardingFlow.recordAimMove(270, 480);
+        s.onboardingFlow.recordHit(1);
+        s.onboardingFlow.recordRedlineEntered();
+        s.onboardingFlow.recordCardPicked();
+        s.onboardingFlow.step(2000, 'combat', false);
+        expect(s.getCombatOnboardingBannerBottomY(false)).toBe(0);
+
+        s.sim.ashers = [ram132];
+        s.renderInterp.snap(s.sim);
+        s.renderWorld(1);
+        const baseBarY132 = extractKilnRamHpBarY(s.worldGfx, 270);
+        expect(baseBarY132).toBe(99); // overhead: 132 - 18 - 15
+        const baseWakeTris132 = extractWakeTris(s.worldGfx);
+        expect(baseWakeTris132.length).toBeGreaterThan(0);
+        expect(minTriY(baseWakeTris132)).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
+        expect(minTriY(baseWakeTris132)).toBeLessThan(99);
+        expect(
+          s.appendNonBossFlippedBarRect(ram132, 270, 132, 1, 'elite', false, false, TOP_ENGAGE_Y, 0, 0),
+        ).toBe(0);
+        expect(s.damageNumberPool.nonBossFlippedBarCount).toBe(0);
+
+        s.sim.ashers = [ram144];
+        s.renderInterp.snap(s.sim);
+        s.renderWorld(1);
+        const baseBarY144 = extractKilnRamHpBarY(s.worldGfx, 270);
+        expect(baseBarY144).toBe(111); // overhead: 144 - 18 - 15
+        const baseWakeTris144 = extractWakeTris(s.worldGfx);
+        expect(baseWakeTris144.length).toBeGreaterThan(0);
+        expect(minTriY(baseWakeTris144)).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
+        expect(minTriY(baseWakeTris144)).toBeLessThan(111);
+        expect(
+          s.appendNonBossFlippedBarRect(ram144, 270, 144, 1, 'elite', false, false, TOP_ENGAGE_Y, 0, 0),
+        ).toBe(0);
+        expect(s.damageNumberPool.nonBossFlippedBarCount).toBe(0);
+
+        const ram120 = makeEnragedKilnRam(3103, 270, 120);
+        s.sim.ashers = [ram120];
+        s.renderInterp.snap(s.sim);
+        s.renderWorld(1);
+        expect(extractKilnRamHpBarY(s.worldGfx, 270)).toBe(148); // flipped below: 120 + 18 + 10
+        expect(
+          s.appendNonBossFlippedBarRect(ram120, 270, 120, 1, 'elite', false, false, TOP_ENGAGE_Y, 0, 0),
+        ).toBe(1);
+        expect(s.damageNumberPool.nonBossFlippedBarCount).toBe(1);
+      } finally {
+        s.events.emit('shutdown');
+      }
+    } finally {
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
+    }
+  });
+
+  it('73. [Wave-32G / R113-5] Live prefers-reduced-motion toggle invalidates Upgrade & Armory overlay caches immediately, and scene shutdown resets prefersReducedMotion before syncing climaxVictoryOutro, bossPresentation, and ashlingDebutBanner', () => {
+    interface Wave32GSceneAccess
+      extends Omit<SceneTestAccess, 'ashlingDebutBanner' | 'climaxVictoryOutro'> {
+      prefersReducedMotion: boolean;
+      lastUpgradeOverlayValid: boolean;
+      lastUpgradeOverlayTide: number;
+      lastArmoryOverlayValid: boolean;
+      lastArmoryOverlayPhase: string;
+      ashlingDebutBanner: {
+        reducedMotion: boolean;
+        onTideEntered(tide: number, isStressMode: boolean, reducedMotion?: boolean): boolean;
+        getViewState(): {
+          readonly active: boolean;
+          readonly alpha: number;
+          readonly slideOffsetY: number;
+          readonly plateY: number;
+        };
+        dismiss(): void;
+      };
+      climaxVictoryOutro: {
+        start(
+          isClimax: boolean,
+          accessibility?: {
+            flashEnabled?: boolean;
+            flashIntensity?: number;
+            reducedMotion?: boolean;
+          },
+        ): { readonly active: boolean; readonly reducedMotion: boolean };
+        reset(): void;
+        getSnapshot(): {
+          readonly active: boolean;
+          readonly act: string;
+          readonly reducedMotion: boolean;
+        };
+      };
+      climaxFlashA11yScratch: {
+        flashEnabled: boolean;
+        flashIntensity: number;
+        reducedMotion: boolean;
+      };
+      bossA11yScratch: {
+        flashEnabled: boolean;
+        flashIntensity: number;
+        reducedMotion: boolean;
+      };
+      bossPresentation: {
+        lastReducedMotion: boolean;
+      };
+    }
+
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+      matchMedia?: (query: string) => unknown;
+    };
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+    const prevMatchMedia = win.matchMedia;
+
+    let reducedMotionMatches = false;
+    const mqlListeners = new Set<(ev: { matches: boolean }) => void>();
+    const emitReducedMotion = (matches: boolean): void => {
+      reducedMotionMatches = matches;
+      for (const fn of mqlListeners) {
+        fn({ matches });
+      }
+    };
+
+    try {
+      win.location.search = '';
+      win.localStorage = createMemoryStorage();
+      win.matchMedia = (query: string) => {
+        if (query === '(prefers-reduced-motion: reduce)') {
+          return {
+            get matches() {
+              return reducedMotionMatches;
+            },
+            addEventListener: (_type: string, fn: (ev: { matches: boolean }) => void) => {
+              mqlListeners.add(fn);
+            },
+            removeEventListener: (_type: string, fn: (ev: { matches: boolean }) => void) => {
+              mqlListeners.delete(fn);
+            },
+          };
+        }
+        return { matches: false };
+      };
+
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        ash: 0,
+        unlockedTurretIds: ['ashrain'],
+        selectedTurretId: 'ashrain',
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      scene.create();
+      const s = scene as unknown as Wave32GSceneAccess;
+
+      let shutdownEmitted = false;
+      try {
+        expect(mqlListeners.size).toBe(1);
+        expect(s.prefersReducedMotion).toBe(false);
+        expect(s.isReducedMotionActive()).toBe(false);
+        // Disable UI flash so flashKey stays 0 across reduced-motion toggles —
+        // proving overlay redraw depends strictly on explicit cache invalidation.
+        s.accessibility.flashEnabled = false;
+
+        // 1A. Upgrade overlay open: live prefers-reduced-motion false -> true MUST immediately invalidate Upgrade cache
+        s.sim.phase = 'upgrade';
+        s.sim.activeDraftKind = 'rule_card';
+        s.sim.upgradeChoices = [
+          { id: 'c1', name: '改写甲', category: '炮体改造', summary: '测试效果一', kind: 'rule_card' },
+          { id: 'c2', name: '改写乙', category: '弹道附加', summary: '测试效果二', kind: 'rule_card' },
+          { id: 'c3', name: '改写丙', category: '生存', summary: '测试效果三', kind: 'rule_card' },
+        ];
+        s.enterUpgradePhase();
+        s.renderOverlays();
+        expect(s.lastUpgradeOverlayValid).toBe(true);
+        expect(s.lastUpgradeOverlayTide).toBe(s.sim.tide);
+
+        s.overlayGfx.clear();
+        emitReducedMotion(true);
+        expect(s.isReducedMotionActive()).toBe(true);
+        expect(s.lastUpgradeOverlayValid).toBe(false);
+        expect(s.lastUpgradeOverlayTide).toBe(-1);
+
+        // Next renderOverlays() immediately redraws without waiting for any other state change
+        s.renderOverlays();
+        expect(s.lastUpgradeOverlayValid).toBe(true);
+        expect(s.overlayGfx.fillRects.length).toBeGreaterThan(0);
+
+        // Steady-state frame with no further changes performs 0 Upgrade overlay redraws
+        s.overlayGfx.clear();
+        s.renderOverlays();
+        expect(s.overlayGfx.fillRects.length).toBe(0);
+
+        // Toggle back true -> false while Upgrade overlay stays open
+        s.overlayGfx.clear();
+        emitReducedMotion(false);
+        expect(s.isReducedMotionActive()).toBe(false);
+        expect(s.lastUpgradeOverlayValid).toBe(false);
+        s.renderOverlays();
+        expect(s.lastUpgradeOverlayValid).toBe(true);
+        expect(s.overlayGfx.fillRects.length).toBeGreaterThan(0);
+
+        // Steady-state frame after reverting reduced motion also performs 0 Upgrade overlay redraws
+        s.overlayGfx.clear();
+        s.renderOverlays();
+        expect(s.overlayGfx.fillRects.length).toBe(0);
+
+        // 1B. Armory overlay open: live prefers-reduced-motion false -> true MUST immediately invalidate Armory cache
+        s.sim.phase = 'combat';
+        s.openArmory(0);
+        expect(s.armoryOpen).toBe(true);
+        s.renderOverlays();
+        expect(s.lastArmoryOverlayValid).toBe(true);
+        expect(s.lastArmoryOverlayPhase).not.toBe('');
+
+        s.overlayGfx.clear();
+        emitReducedMotion(true);
+        expect(s.isReducedMotionActive()).toBe(true);
+        expect(s.lastArmoryOverlayValid).toBe(false);
+        expect(s.lastArmoryOverlayPhase).toBe('');
+
+        // Next renderOverlays() immediately redraws Armory without any other state change
+        s.renderOverlays();
+        expect(s.lastArmoryOverlayValid).toBe(true);
+        expect(s.overlayGfx.fillRects.length).toBeGreaterThan(0);
+
+        // Steady-state frame with no further changes performs 0 Armory overlay redraws
+        s.overlayGfx.clear();
+        s.renderOverlays();
+        expect(s.overlayGfx.fillRects.length).toBe(0);
+
+        // 2. While prefers-reduced-motion === true (ashlingDebutBanner, climaxVictoryOutro, and
+        //    bossPresentation all latched reducedMotion === true), emitting 'shutdown' MUST reset
+        //    prefersReducedMotion BEFORE resetClimaxVictoryOutroState() & ashlingDebutBanner sync,
+        //    and sync bossPresentation accessibility so none are left stuck with stale reducedMotion === true.
+        s.climaxVictoryOutro.start(true);
+        emitReducedMotion(true);
+        expect(s.prefersReducedMotion).toBe(true);
+        expect(s.ashlingDebutBanner.reducedMotion).toBe(true);
+        expect(s.climaxVictoryOutro.getSnapshot().active).toBe(true);
+        expect(s.climaxVictoryOutro.getSnapshot().reducedMotion).toBe(true);
+        expect(s.climaxFlashA11yScratch.reducedMotion).toBe(true);
+        expect(s.bossPresentation.lastReducedMotion).toBe(true);
+        expect(s.bossA11yScratch.reducedMotion).toBe(true);
+        expect(s.ashlingDebutBanner.onTideEntered(6, false)).toBe(true);
+        expect(s.ashlingDebutBanner.getViewState().slideOffsetY).toBe(0);
+
+        s.events.emit('shutdown');
+        shutdownEmitted = true;
+
+        expect(s.prefersReducedMotion).toBe(false);
+        expect(s.isReducedMotionActive()).toBe(false);
+        expect(s.ashlingDebutBanner.reducedMotion).toBe(false);
+        expect(s.climaxVictoryOutro.getSnapshot().active).toBe(false);
+        expect(s.climaxVictoryOutro.getSnapshot().reducedMotion).toBe(false);
+        expect(s.climaxFlashA11yScratch.reducedMotion).toBe(false);
+        expect(s.bossPresentation.lastReducedMotion).toBe(false);
+        expect(s.bossA11yScratch.reducedMotion).toBe(false);
+
+        // Behavioral verification: triggering climaxVictoryOutro or debut banner without explicit
+        // reducedMotion override uses reset reducedMotion === false (no stale latched flag).
+        expect(s.climaxVictoryOutro.start(true).reducedMotion).toBe(false);
+        s.climaxVictoryOutro.reset();
+
+        expect(s.ashlingDebutBanner.onTideEntered(6, false)).toBe(true);
+        const postShutdownView = s.ashlingDebutBanner.getViewState();
+        expect(postShutdownView.active).toBe(true);
+        expect(postShutdownView.slideOffsetY).toBeCloseTo(-6, 4);
+        expect(postShutdownView.plateY).toBeCloseTo(68, 4);
+        s.ashlingDebutBanner.dismiss();
+      } finally {
+        if (!shutdownEmitted) {
+          s.events.emit('shutdown');
+        }
+      }
+    } finally {
+      win.matchMedia = prevMatchMedia;
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
+    }
+  });
+
+  it('74. [Wave-32I] Canvas2D fallback renders onboarding banner & step-tag pill behind #0b0e14 labels in combat & upgrade, and mid-run Armory cleanly hides & restores active Tide-5 Boss HP bar/labels', () => {
+    interface Wave32ISceneAccess extends SceneTestAccess {
+      bossBarNameLabel: StubTextView;
+      bossBarHpLabel: StubTextView;
+      bossBarFormLabel: StubTextView;
+      bossPresentation: {
+        getState(): {
+          bar: { visible: boolean; alpha: number; panelY: number; panelHeight: number };
+        };
+      };
+      enterUpgradePhase(): void;
+      renderOverlays(): void;
+    }
+
+    // --- Part A: Canvas2D fallback (hudGfx & overlayGfx lacking fillTriangle) draws onboarding cue in combat (Step 1) and upgrade (Step 3) ---
+    const sceneA = new AshtideScene();
+    sceneA.getMetaStore().resetForTesting({
+      ash: 0,
+      unlockedTurretIds: ['ashrain'],
+      selectedTurretId: 'ashrain',
+      onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+    });
+    sceneA.create();
+    const sA = sceneA as unknown as Wave32ISceneAccess;
+    try {
+      (sA.hudGfx as unknown as { fillTriangle?: undefined }).fillTriangle = undefined;
+      (sA.overlayGfx as unknown as { fillTriangle?: undefined }).fillTriangle = undefined;
+      expect(typeof (sA.hudGfx as unknown as { fillTriangle?: unknown }).fillTriangle).toBe('undefined');
+      expect(typeof (sA.overlayGfx as unknown as { fillTriangle?: unknown }).fillTriangle).toBe('undefined');
+
+      // Advance past opening tide banner -> Step 1 banner active in combat
+      advanceMs(sceneA, 1600, 50);
+      expect(sA.bannerTimerMs).toBe(0);
+      expect(sA.onboardingFlow.getStep()).toBe('aim');
+      expect(sA.onboardingStepTagLabel.visible).toBe(true);
+      expect(sA.onboardingStepTagLabel.style.color).toBe('#0b0e14');
+
+      const badge = getOnboardingStepBadgeRect(false, false);
+      expect(
+        sA.hudGfx.fillRects.some(
+          (r) =>
+            r.color === ONBOARDING_TOUCH_COLORS.bannerFill &&
+            r.x === ONBOARDING_BANNER_RECT.x &&
+            r.y === ONBOARDING_BANNER_RECT.y &&
+            r.w === ONBOARDING_BANNER_RECT.w &&
+            r.h === ONBOARDING_BANNER_RECT.h,
+        ),
+      ).toBe(true);
+      expect(
+        sA.hudGfx.fillRects.some(
+          (r) =>
+            r.color === ONBOARDING_TOUCH_COLORS.stepBadgeFill &&
+            r.x === badge.x &&
+            r.y === badge.y &&
+            r.w === badge.w &&
+            r.h === badge.h,
+        ),
+      ).toBe(true);
+
+      // Advance onboarding to Step 3 (upgrade_cards) & enter upgrade phase
+      sA.onboardingFlow.recordAimMove(180, 420);
+      sA.onboardingFlow.recordAimMove(310, 420);
+      sA.onboardingFlow.recordHit(1);
+      sA.onboardingFlow.recordRedlineEntered();
+      sA.onboardingFlow.step(1200, 'combat');
+      expect(sA.onboardingFlow.getStep()).toBe('pick_card');
+
+      sA.sim.phase = 'upgrade';
+      sA.sim.activeDraftKind = 'rule_card';
+      sA.sim.upgradeChoices = [
+        { id: 'c1', name: '改写甲', category: '炮体改造', summary: '测试效果一', kind: 'rule_card' },
+        { id: 'c2', name: '改写乙', category: '弹道附加', summary: '测试效果二', kind: 'rule_card' },
+        { id: 'c3', name: '改写丙', category: '生存', summary: '测试效果三', kind: 'rule_card' },
+      ];
+      sA.enterUpgradePhase();
+      sA.renderHud();
+      sA.renderOverlays();
+      expect(sA.onboardingStepTagLabel.visible).toBe(true);
+      expect(sA.onboardingStepTagLabel.style.color).toBe('#0b0e14');
+      expect(
+        sA.overlayGfx.fillRects.some(
+          (r) =>
+            r.color === ONBOARDING_TOUCH_COLORS.bannerFill &&
+            r.x === ONBOARDING_BANNER_RECT.x &&
+            r.y === ONBOARDING_BANNER_RECT.y &&
+            r.w === ONBOARDING_BANNER_RECT.w &&
+            r.h === ONBOARDING_BANNER_RECT.h,
+        ),
+      ).toBe(true);
+      expect(
+        sA.overlayGfx.fillRects.some(
+          (r) =>
+            r.color === ONBOARDING_TOUCH_COLORS.stepBadgeFill &&
+            r.x === badge.x &&
+            r.y === badge.y &&
+            r.w === badge.w &&
+            r.h === badge.h,
+        ),
+      ).toBe(true);
+    } finally {
+      sA.events.emit('shutdown');
+    }
+
+    // --- Part B: Mid-run Tide-5 Boss fight -> openArmory() hides Boss HP bar & labels while keeping y=0..66 top HUD visible; closeArmoryResumeRun() restores both ---
+    const sceneB = new AshtideScene();
+    sceneB.getMetaStore().resetForTesting({
+      ash: 100,
+      unlockedTurretIds: ['ashrain'],
+      selectedTurretId: 'ashrain',
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    sceneB.create();
+    const sB = sceneB as unknown as Wave32ISceneAccess;
+    try {
+      sB.bannerTimerMs = 0;
+      sB.sim.phase = 'combat';
+      sB.sim.tide = 5;
+      sB.sim.kills = 12;
+      const boss: Asher = {
+        id: 32005,
+        kind: 'tidebringer-ironspine',
+        name: '铁脊执潮者',
+        archetype: 'warden',
+        x: TURRET_X,
+        y: 300,
+        vx: 0,
+        vy: 0,
+        speed: 30,
+        radius: 44,
+        hp: 780,
+        maxHp: 780,
+        shield: 240,
+        maxShield: 240,
+        armor: 18,
+        hardness: 0.72,
+        contactDamage: 50,
+        reward: 120,
+        isBoss: true,
+        entranceComplete: true,
+        formIndex: 1,
+        hitFlashMs: 0,
+        tidebringerId: 'tidebringer-ironspine',
+        escortAuraRadius: 0,
+      };
+      sB.sim.ashers = [boss];
+      advanceMs(sceneB, 250, 50);
+
+      const bossBarBefore = sB.bossPresentation.getState().bar;
+      expect(bossBarBefore.visible).toBe(true);
+      expect(bossBarBefore.alpha).toBeGreaterThan(0.5);
+      expect(sB.bossBarNameLabel.visible).toBe(true);
+      expect(sB.bossBarHpLabel.visible).toBe(true);
+      expect(sB.bossBarFormLabel.visible).toBe(true);
+
+      const getBossBarRects = () =>
+        sB.hudGfx.fillRects.filter(
+          (r) =>
+            r.x >= 50 &&
+            r.x + r.w <= WORLD_WIDTH - 50 &&
+            r.y >= 66 &&
+            r.y + r.h <= 112 &&
+            r.w >= 200 &&
+            r.h >= 10,
+        );
+      expect(getBossBarRects().length).toBeGreaterThan(0);
+
+      // Open Armory mid-run during active Boss fight
+      sB.openArmory(0);
+      expect(sB.bossBarNameLabel.visible).toBe(false);
+      expect(sB.bossBarHpLabel.visible).toBe(false);
+      expect(sB.bossBarFormLabel.visible).toBe(false);
+
+      sceneB.update(2000, 16.67);
+      expect(sB.armoryOpen).toBe(true);
+      expect(sB.bossBarNameLabel.visible).toBe(false);
+      expect(sB.bossBarHpLabel.visible).toBe(false);
+      expect(sB.bossBarFormLabel.visible).toBe(false);
+      // Zero Boss HP bar rects on hudGfx while Armory is open
+      expect(getBossBarRects()).toHaveLength(0);
+      // Top HUD band y=0..66 remains visible
+      expect(
+        sB.hudGfx.fillRects.some((r) => r.x === 0 && r.y === 0 && r.w === WORLD_WIDTH && r.h === 66),
+      ).toBe(true);
+
+      // Resume combat via closeArmoryResumeRun -> Boss HP bar & labels restore cleanly on next update
+      sB.closeArmoryResumeRun(false);
+      sceneB.update(2050, 16.67);
+      expect(sB.armoryOpen).toBe(false);
+      expect(sB.bossPresentation.getState().bar.visible).toBe(true);
+      expect(sB.bossBarNameLabel.visible).toBe(true);
+      expect(sB.bossBarHpLabel.visible).toBe(true);
+      expect(sB.bossBarFormLabel.visible).toBe(true);
+      expect(getBossBarRects().length).toBeGreaterThan(0);
+    } finally {
+      sB.events.emit('shutdown');
     }
   });
 });

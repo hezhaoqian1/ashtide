@@ -1294,3 +1294,48 @@ node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=ace
 > 2. **`[R41-T3]` `#02 kill_heat_vent` 跨卡 1 档续航守卫（`#21+#02` & `#32+#02`）**：新增 `cross-card gearshift+kill-vent:`（捕获 `cinderlob`/`mawbore`/`tidereel` 0 整备 `Inf` 及 `ridgebreaker`/`ashlance` 超 38s，5/6 炮越线，净冷盈余 `> 6/s` 硬报错）与 `cross-card choke+kill-vent:`（捕获 `mawbore` 首穿退热 `56.9s / 86.7s`，退热回退至 `0.14` 触发 0 整备 `> 120s` / 池化 `Inf` 直接硬报错）；
 > 3. **`[R41-T4]` `#22+#02` 与 `#22+#23` 计入池化 `maxCoolHeatCapBonus`（`+10` 热容）+ `constants.ts` 单一真源扩展**：修复 `#22+#02` 漏算 `+10` 热容导致 `redlineHeatMultiplier=0.857` 时 `ashlance`（实测 `40.4s > 38s` vs 误算 `36.8s`）漏网的问题，并将 `validate.ts` 核心过热周期/红线/节流守卫统一迁移至 `src/sim/constants.ts`（`THROTTLE_TIERS` / `REDLINE_MIN_RATIO` / `DEFAULT_TURRET_SPEC`）；
 > 4. **`[5W-R1-P2]` 诊断精度打磨**：`#24/#04` 多效果条件标签改为拼接（`@${condTags.join('+')}`）并补齐 `overheatLockCutSec > 0` 门控与 `postTriggerCoolMultiplier` 传播；`#22+#02` 区分 `cooling surplus > 8/s` 与 `redlineHeatMultiplier < 0.70` 报错文案。`docs/CODEX.md` 同步更新至 `Round 22–41 / Commit 5A–5X / 19 warnings`。
+
+---
+
+## 33. Commit 5Y：`R42-BAL-1` + `R42-COPY-1` + `R42-SIM-2` `#17` 单潮破盾回血预算守卫、核心 20 卡冲突文案审计与执潮者 `#89D/#89F` 文档同步
+
+> 范围：零数值/零模拟/零金标哈希改动（`src/data/types.ts` 仅新增可选 `maxHealPerTide?: number` 类型字段），严格先红后绿（`RED_5Y_EXIT=1` → `69/69 PASS`）闭环独立严审 `R42` 全部规则校验与文档真缺陷：
+> 1. **`[R42-BAL-1]` `#17 破甲熔炉`（`armor_break_salvage_surge`）单潮破盾回血预算守卫与 `maxHealPerTide` 类型契约**：在 `src/data/types.ts` 新增可选 `readonly maxHealPerTide?: number`，在 `tools/balance/validate.ts` 新增 `maxHealPerTide` 整型边界硬报错（`[hullHealOnBreak, 36]`）与全 12 灰者+`EXPANSION_TIDE_REPLACEMENTS`+`EXPANSION_ELITE_SCHEDULE` 赋盾精英+执潮者换态/召唤护盾的峰值单潮破盾回血监测（精准捕获实时未设上限的 `#17` 在第 20 潮达 `21×3 = `**`+63 HP/潮 > 24`**，`maxHealPerTide <= 24` 即自动清零告警）；
+> 2. **`[R42-COPY-1]` 核心 20 卡冲突文案完备性审计 & 跨组测试解耦**：新增 `core conflict-copy omissions:` 守卫，覆盖核心内部 `ruleHook`（实机 `0` 遗漏，防止回退）与传入 `cardVisualMeta` 时的全池悬停 `detailSummary`（实时捕获 `buildBaseCardDetailSummary` 中全部 `9` 张含冲突核心卡漏列互斥），并补齐 `docs/CODEX.md:147` 全部 7 组核心↔扩编双向互斥说明；同步响应 `@tide-cards [10:44]`，将 `#46`、`expansion conflict-copy omissions` 与 `core conflict-copy omissions` 的实时快照断言改为合成夹具 + 实盘上限守卫，完全解锁 `@tide-cards` 清理 `#46` 排除列表与全 50 卡悬停冲突文案；
+> 3. **`[R42-SIM-2]` `docs/CODEX.md` 同步首领 `#89D/#89E/#89F`**：补齐 T5 P2 / T10 P1 / T15 P2 / T20 P1 有限随从召满清净后 `stopRange` 归 `0` 自动压线，以及 T5 P3 / T10 P3 / T15 P1&P3 / T20 P3 贴墙蓄力冻结普攻、保留破招推回与撞壁实害说明；总览同步至 `Round 22–42 / Commit 5A–5Y / 21 warnings (CLI)`。
+
+---
+
+## 34. Commit 6A：`R43-BAL-1` + `R43-BAL-2` + `R43-COPY-1` `#26+#02` 逆温红线越顶守卫、`#14+#59` 跨卡战中回血守卫与 `Q10L/#89H` 文档同步
+
+> 范围：零 `src/data/` / `src/sim/` 改动（零黄金哈希扰动），严格先红后绿（`RED_6A_EXIT=1` → `70/70 PASS`）闭环独立四类严审 `R43` 全部系统侧规则校验与文档真缺陷：
+> 1. **`[R43-BAL-1]` `#26 逆温淬冷芯 + #02 杀烬急冷` 4 档持续红线越顶守卫**：在 `tools/balance/validate.ts` 新增 `cross-card cryo+kill-vent:` 检查（复用 `calc4TierFr` 与 `THROTTLE_TIERS` 单一真源），精准捕获实时未互斥的 `#26+#02` 全 5 炮超 `1.03×`（最差 `tidereel 1.106×` / `ridgebreaker 1.103×`；极端 `> 1.15×` 硬报错），并采用合成夹具测试完全兼容 `@tide-cards` 后续补互斥；
+> 2. **`[R43-BAL-2]` `#14 静默自修 + #59 焊修机蜂坞` 跨卡战中回血叠加守卫**：新增 `cross-card combat hull-heal:` 检查，覆盖可同抽且共享合法炮台的被动战中回血源（`hold_fire_field_repair` + `weld_drone_bay`），精准捕获 `#271 Q10L` 后 `#14 (18) + #59 (10)` 仍达 `+28 HP/潮 > 24`（含 `+24` 不清零护盾 = `+52` 战中 EHP/潮；`> 36 HP/潮` 硬报错），同样采用合成夹具测试解锁 `@tide-cards`；
+> 3. **`[R43-COPY-1]` `docs/CODEX.md` 同步 `#271 Q10L` & `#274 #89H R3`**：补齐 `Q10L`（`#59` 仅在 `#14` 真实回血期暂停）与 `#89H R3`（中路冲锋抵达防线当帧清零冲锋态/恢复常态抗击退并防 33ms 击退二次双击），总览同步至 `Round 22–43 / Commit 5A–6A / 23 warnings (CLI)`。
+
+
+---
+
+## 三十五、Commit 6B（`#288 Core Slice H` / `#289 Boss #90A` / `[R42-SIM-2]` / `[R42-SIM-4]` 无头模拟器实机保真对齐与 `CODEX.md` 同步）
+
+> **背景**：继 `#288 Core Slice H`（实机 `src/sim/upgrades.ts` + `src/sim/engine.ts` 落地 `#17 armor_break_salvage_surge.maxHealPerTide` 单潮实回血预算）与 `#289 Boss #90A`（实机 `src/sim/tidebringer.ts` 落地 T15 蚀壁 P3「破锋泄热」三字段 `launchTurretHeatAdd: 5` / `counterplayTurretHeatCool: 7` / `backfireShieldRatio: 0.15`）合主后，**Commit 6B** 同步更新无头模拟器 `tools/balance/sim.ts` 与 `docs/CODEX.md`，并连带合入 `[R42-SIM-2]`（`#89F/#89H` 贴墙与中路抵壁冲锋撞壁实害）及 `[R42-SIM-4]`（`#06` 不压缩执潮者入场延迟、`#04` 过热冲击波计入灰者世界像素体半径、`escort_bulwark` 改用 2D 世界像素欧氏距离）。
+> 1. **`#288 Core Slice H` & `#297 Core Slice I` `#17 maxHealPerTide: 12` 实盘与模拟器双落盘**：正式在 `src/data/cards.ts` 给 `#17 破甲熔炉` 补设 `maxHealPerTide: 12`（同步更新 `ruleChangeSummary`/`playstyleShift`/`tradeoffSummary` 与 `docs/CODEX.md` 做到文案 1:1 对齐），清零 `validate.ts` T20 `+63 HP > 24` 无上限破盾回血告警（叠合 `#306 Q10M` 后 CLI 告警 `23 → 19`），并守住 `#17(12)+#59(6) = 18 <= 24`、`#17(12)+#14(18) = 30 <= 36` 跨卡回血红线；无头模拟器 `CompiledCardMods` 同步新增 `salvageHullHealMaxPerTide`（与 `src/sim/upgrades.ts:1523-1529` 累加两位小数取整一致），每潮初始化 `salvageHullHealUsedInTide = 0`，`triggerArmorBreakSalvageSim` 严格按实得回血扣减单潮预算（满血触发消耗 `0` 预算，换潮自动重置）。
+> 2. **`#289 Boss #90A` T15 蚀壁 P3「破锋泄热」三字段镜像**：`applyBossTelegraphInterruptProgress` 在 `lunge_surge` 破招打断时同步执行 `backfireShieldRatio`（反噬阶段最大护盾，破盾自动联动 `#17` 破甲脉冲）与 `counterplayTurretHeatCool`（非过热炮台反冷，上限 `40`）；未打断发动 `lunge_surge` 时执行 `launchTurretHeatAdd`（非过热炮台增热，上限 `40`，触顶同步触发过热）。
+> 3. **`[R42-SIM-2]` (`#89F/#89H`) & `[R42-SIM-4]` 保真对齐**：贴墙冲锋蓄力期冻结普攻、未打断直出贴墙撞击实害、中路抵壁当帧清零冲锋态并恢复常态抗击退；移除执潮者 `spawnDelaySec` 上误除的 `wagerSpawnRateMult`、`#04 overheat_blast` 判定计入 `getSimEnemyWorldRadiusPx(e) / ROAD_TO_WORLD_SCALE`、`escort_bulwark` 对齐 `ROAD_TO_WORLD_SCALE` × `WORLD_LATERAL_SCALE` 2D 距离。
+> 4. **`docs/CODEX.md` 同步 (`R44-4`)**：补齐 T15 蚀壁 P3「破锋泄热」三字段及 `#288 Slice H` / `#89F` / `#89H` / `#90A` 门禁摘要。
+
+
+---
+
+## 三十六、Commit 6C（`R44/R45/R46` 独立四类严审全量系统侧收口 + `#304 Core Slice J` `#07` 三律低温同步与 `Commit 6B R2` 尾项清零）
+
+> **背景**：继 `Commit 6B` 正式合入 `github/main@3f502018 (#314)` 后，本提交严格先红后绿（`RED_6C_EXIT=1` → 全量转绿）一次性闭环 `R44`/`R45`/`R46` 三轮独立只读四类严审留存的全部系统侧缺陷及 `Commit 6B R2` 的 3 项非阻塞 P2 注释/文档尾项：
+> 1. **`[R46-1 / #304 Core Slice J]` `#07 冷膛首弹` 终烬三律低温资格全链路同步（`src/data/cards.ts`, `tools/balance/sim.ts`, `docs/CODEX.md`）**：移除 `src/data/cards.ts:221` 过时的「与第 20 潮终烬三律高温红线存在冲突」文案，并在 `ruleChangeSummary`/`playstyleShift` 与 `docs/CODEX.md` 同步说明 `<= 28%` 冷膛窗可直接触发三律 `+50%`（`2.235×`）；`tools/balance/sim.ts` 镜像 `src/sim/engine.ts:6889-6914`（`inColdBoreWindow` 触发 `lawHotDamageMult`）并移除旧 `law3RedlineOverride` 迫使 `#07` 切红线吃 `0.73×` 衰减的失真逻辑。
+> 2. **`[R44-1 / R46-5]` 跨卡战中回血双卡/三卡子集守卫（`tools/balance/validate.ts`）**：将 `cross-card combat hull-heal` 移至 `R42-BAL-1` 峰值破盾回血计算之后，纳入 `#17`（`armor_break_salvage_surge`）并补全三卡互容子集检查（`> 32` 告警、`> 48` 硬报错），实时精准监测 `#14+#17 (+30 HP/潮)` 与 `#14+#17+#59 (+36 HP/潮 / +60 战中 EHP)`；同时同步 `docs/CODEX.md:260` 至 `#306 Q10M`（`#59 = 6`，`#17+#59 = 18 <= 24`）。
+> 3. **`[R44-2 / R45-1 / R45-2 / R45-4 / R46-3 / R46-4]` 60Hz/热效逐炮陷阱与过热护罩守卫（`tools/balance/validate.ts`）**：
+>    - `#46 shred_resonance_arc` 纳入实机 `slag-carapace` `0.62` 盾减伤穿透（`ashrain 42.9%/51.4% → 54.9%/63.2%`、`mawbore 57.6%`）；
+>    - `#36 ember_detonator_charges` 整轮直伤税 vs 满爆回报守卫（`< 100%` 告警 `< 45%` 硬报错，精准捕获 `mawbore(1-tgt=19.4%, 3-tgt=58.1%)`）；
+>    - `#39 cluster_cinderlets_on_crit` 60Hz 稳态冷却折算暴伤封顶单目标回报守卫（`< 100%` 告警 `< 65%` 硬报错，精准捕获 `ridgebreaker(86.0%/84.8%)`）；
+>    - `#55 shoulder_autocannon_pair` 单目标热效回报守卫（`< 100%` 告警 `< 40%` 硬报错，精准捕获 `mawbore(72.7%)`）；
+>    - `#59 weld_drone_bay` 新增 `cross-card weld+overheat:` 监测（`#59 + #04/#24`）；CLI 现网 **`0 errors / 26 warnings`**。
+> 4. **`Commit 6B R2` 3 项非阻塞 P2 尾项清零**：修正 `docs/CODEX.md:260` `#59` 数值、`tools/balance/sim.ts:3429` 行号注释（`engine.ts:3465-3484`）与 `tests/balance-sim.test.ts:10130,10171` 夹具注释。

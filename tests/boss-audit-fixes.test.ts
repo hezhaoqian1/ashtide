@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { ALL_UPGRADE_CARDS } from '../src/data/cardsExpansion.ts';
 import {
   ASHLINGS,
   TIDEBRINGER_BY_ID,
@@ -29,6 +30,7 @@ import {
   TICK_RATE,
   TOP_ENGAGE_Y,
   TURRET_X,
+  applyUpgradeCard,
   computeShieldTetherReduction,
   countLiveShieldTethers,
   createDefaultExpansionCardModifiers,
@@ -225,7 +227,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
   });
 
   it('[P0-1b] Knockback off wall smoothly ticks Boss melee cooldown without instant double-hit and fallback Warden resumes march', () => {
-    const wardenSpec = makeWardenSpec(25);
+    const wardenSpec = makeWardenSpec(24);
     expect(wardenSpec.isBoss).toBe(true);
     expect(wardenSpec.tidebringerId).toBeUndefined();
     expect(wardenSpec.attackCooldownSec).toBe(2.0);
@@ -233,7 +235,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     const state = createSimState(402, {
       maxHp: 500,
       enableUpgrades: false,
-      tideProvider: makeSingleGroupProvider(wardenSpec, 25, true, TURRET_X),
+      tideProvider: makeSingleGroupProvider(wardenSpec, 24, true, TURRET_X),
     });
 
     stepSim(state, IDLE_INPUT);
@@ -1930,7 +1932,10 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
       }
     }
     expect(interrupted).toBe(true);
-    expect(interruptVal).toBe(halfPlusShot * 2);
+    // [Commit #89K / R60-C5-1] Unshielded stationary Veilcaster P2 barrage interrupt also inflicts
+    // 3.5% maxHp bare-core overload backfire (+40 HP on T10 maxHp=1140).
+    const expectedVeilP2BareCoreBackfire = Math.round(vBoss.maxHp * 0.035);
+    expect(interruptVal).toBe(halfPlusShot * 2 + expectedVeilP2BareCoreBackfire);
     expect(vBoss.telegraphKind).toBeNull();
     expect(vBoss.telegraphTicksLeft).toBe(0);
     expect(vBoss.telegraphTotalTicks).toBe(0);
@@ -4234,19 +4239,19 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     const ashEscorts = ashSummonState.ashers.filter((a) => !a.isBoss && a.summonerBossId === ashBoss.id);
     expect(ashEscorts.length).toBe(2);
     for (const esc of ashEscorts) {
-      expect(esc.y).toBeGreaterThanOrEqual(146);
-      expect(esc.y).toBeGreaterThanOrEqual(Math.max(TOP_ENGAGE_Y, 132) + esc.radius + 2);
-      expect(esc.y - esc.radius).toBeGreaterThan(129); // Completely clear of Law Badge y=109..129
+      expect(esc.y).toBeGreaterThanOrEqual(154);
+      expect(esc.y).toBeGreaterThanOrEqual(Math.max(TOP_ENGAGE_Y, 140) + esc.radius + 2);
+      expect(esc.y - esc.radius).toBeGreaterThan(141); // Completely clear of Law Badge y=109..129 (+12px margin)
     }
 
-    // Non-law Boss (Veilcaster P2 ember-spitter) keeps exact unchanged 108+r+2=124 floor
-    // [R29-S3] Position Boss at y=188 (124 + 46 + 14 + 4) so rawRearY === 124 without penetrating Boss hitbox
+    // Non-law Boss (Veilcaster P2 ember-spitter) uses Commit #89K [R60-C3-1] 118+r+2=134 floor (+12px below y=108 bar)
+    // [R29-S3] Position Boss at y=198 (134 + 46 + 14 + 4) so rawRearY === 134 without penetrating Boss hitbox
     const veilSummonState = createSimState(2206, {
       maxHp: 500,
       enableUpgrades: false,
       tideProvider: makeEmptyHoldProvider(),
     });
-    const veilBoss = spawnAsherFromSpec(veilSummonState, makeWardenSpec(10), TURRET_X, [], 188);
+    const veilBoss = spawnAsherFromSpec(veilSummonState, makeWardenSpec(10), TURRET_X, [], 198);
     veilBoss.entranceComplete = true;
     expect(hasTidebringerRuleOverride(veilBoss)).toBe(false);
     const veilSpawned = spawnTidebringerSummons(
@@ -4269,7 +4274,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     );
     expect(veilSpawned).toBe(1);
     const veilEscort = veilSummonState.ashers.find((a) => !a.isBoss && a.summonerBossId === veilBoss.id)!;
-    expect(veilEscort.y).toBe(Math.max(TOP_ENGAGE_Y, 108) + veilEscort.radius + 2);
+    expect(veilEscort.y).toBe(Math.max(TOP_ENGAGE_Y, 118) + veilEscort.radius + 2);
 
     // 2. Knockback floor (src/sim/engine.ts): engaged Ashencrown at y=185 clamps >= max(BOSS_ENGAGE_Y, 130 + radius),
     //    already-higher Ashencrown at y=155 is never pushed forward, and non-law Breachfang keeps 108 + radius = 157.
@@ -5075,7 +5080,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     expect(wallParkRes.telemetry.hullDamageTaken).toBeLessThan(50);
   });
 
-  it('[R20-2] cardsExpansion.isAsherInvulnerable matches getBossEngageY(boss) across T5/T10/T15/T20 (no secondary card leaks above opaque Top Boss HP Bar)', () => {
+  it('[R20-2] cardsExpansion.isAsherInvulnerable matches getBossEngageY(boss) across T5/T10/T15/T20 (no direct projectile or secondary expansion card leaks above opaque Top Boss HP Bar)', () => {
     for (const { tideNumber, expectedEngageY } of [
       { tideNumber: 5, expectedEngageY: 152 },
       { tideNumber: 10, expectedEngageY: 154 },
@@ -5087,31 +5092,234 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
         enableUpgrades: false,
         tideProvider: makeSingleGroupProvider(makeWardenSpec(tideNumber), tideNumber, true, TURRET_X),
       });
+      // Equip real expansion cards (secondary arc pylon pulse + ember/arc/rupture marks)
+      expect(applyUpgradeCard(st, 'ballistics-ember-detonator', ALL_UPGRADE_CARDS)).toBe(true);
+      expect(applyUpgradeCard(st, 'ballistics-arc-conductor', ALL_UPGRADE_CARDS)).toBe(true);
+      expect(applyUpgradeCard(st, 'ballistics-skewer-rupture', ALL_UPGRADE_CARDS)).toBe(true);
+      expect(applyUpgradeCard(st, 'ballistics-arc-pylon-beacon', ALL_UPGRADE_CARDS)).toBe(true);
+
       stepSim(st, IDLE_INPUT);
       const b = st.ashers.find((a) => a.isBoss)!;
       expect(getBossEngageY(b)).toBe(expectedEngageY);
 
-      // At y = expectedEngageY - 1 (even past legacy BOSS_ENGAGE_Y=148!), Boss hull still overlaps HUD bar and must remain invulnerable & unengageable
+      // 1. At y = expectedEngageY - 1 (even past legacy BOSS_ENGAGE_Y=148!), Boss hull still overlaps HUD bar
+      //    and must remain 100% invulnerable to BOTH direct projectiles traversing its collision circle AND
+      //    secondary expansion damage paths (arc_pylon pulse + ember/arc/rupture marks).
       b.entranceComplete = false;
       b.y = expectedEngageY - 1;
+      b.phaseTransitionTicks = 0;
+      b.emberChargeCount = 0;
+      b.arcAnchorTicksLeft = 0;
+      b.ruptureMarkTicksLeft = 0;
       expect(isBossEntering(b)).toBe(true);
       expect(isAsherEngageable(b, st.tick)).toBe(false);
+
       const hpBefore = b.hp;
       const shBefore = b.shield;
-      // Fire directly at Boss during last pixel under Top Boss HP Bar -> 0 HP/shield loss
-      st.turret.fireCooldown = 0;
-      stepSim(st, { aimX: b.x, aimY: b.y, holdFire: true });
-      if (b.y < expectedEngageY) {
-        expect(b.hp).toBe(hpBefore);
-        expect(b.shield).toBe(shBefore);
-      }
 
-      // Crossing expectedEngageY immediately engages and exposes Boss hull clear of HUD bar
+      // Place a primed arc_pylon right next to Boss so stepDeployablesExpansion runs collectNearestAshersInRadius -> isAsherEngageable
+      st.deployables = [
+        {
+          id: st.nextEntityId++,
+          kind: 'arc_pylon',
+          x: b.x,
+          y: b.y + 12,
+          radius: 14,
+          createdAtTick: st.tick - 1,
+          remainingTicks: 300,
+          maxTicks: 300,
+          actionCooldownTicks: 0,
+          relayCooldownTicks: 0,
+          hp: 100,
+          maxHp: 100,
+          permanent: false,
+          side: 0,
+        },
+      ];
+      // Inject a high-speed direct main-turret projectile that completely traverses Boss's collision circle in 1 tick
+      const startProjY = b.y + b.radius + 10;
+      const traverseDist = b.radius * 2 + 24;
+      const preProjId = st.nextEntityId++;
+      st.projectiles = [
+        {
+          id: preProjId,
+          weaponId: 'test_direct',
+          x: b.x,
+          y: startProjY,
+          prevX: b.x,
+          prevY: startProjY,
+          vx: 0,
+          vy: -traverseDist * TICK_RATE,
+          radius: 4,
+          damage: 120,
+          baseDamage: 120,
+          isCrit: false,
+          pierceLeft: 2,
+          piercedCount: 0,
+          bouncesLeft: 0,
+          bouncedCount: 0,
+          armorShredBonus: 0.5,
+          hitIds: [],
+          lifeTicks: 0,
+          originX: b.x,
+          originY: startProjY,
+          traveledDist: 0,
+          maxRange: 900,
+          knockback: 0,
+        },
+      ];
+
+      const preEvents = stepSim(st, IDLE_INPUT);
+      // Unconditional assertions (no `if` guard!): Boss took ZERO HP/shield loss, ZERO hit/arc_chain events, ZERO mark leaks
+      expect(b.hp, `T${tideNumber}: entering Boss HP unchanged at expectedEngageY - 1`).toBe(hpBefore);
+      expect(b.shield, `T${tideNumber}: entering Boss shield unchanged at expectedEngageY - 1`).toBe(shBefore);
+      expect(b.emberChargeCount ?? 0, `T${tideNumber}: no ember mark leak while entering`).toBe(0);
+      expect(b.arcAnchorTicksLeft ?? 0, `T${tideNumber}: no arc anchor leak while entering`).toBe(0);
+      expect(b.ruptureMarkTicksLeft ?? 0, `T${tideNumber}: no rupture mark leak while entering`).toBe(0);
+      expect(
+        preEvents.some((ev) => ev.type === 'hit' && ev.targetId === b.id),
+        `T${tideNumber}: no direct or secondary hit event while entering`,
+      ).toBe(false);
+      expect(
+        preEvents.some((ev) => ev.type === 'arc_chain'),
+        `T${tideNumber}: arc_pylon must not arc onto entering Boss`,
+      ).toBe(false);
+      // Confirm the injected direct shot genuinely traversed past the Boss's top edge (not missed short!)
+      const preProjAfter = st.projectiles.find((p) => p.id === preProjId);
+      expect(preProjAfter, `T${tideNumber}: injected direct shot remains live after traversing entering Boss`).toBeDefined();
+      expect(preProjAfter!.y).toBeLessThan(expectedEngageY - 1 - b.radius);
+
+      // 2. Crossing expectedEngageY immediately engages Boss (even before entranceComplete flips): BOTH direct shot & secondary arc_pylon deal real damage and apply marks
       b.y = expectedEngageY;
-      b.entranceComplete = true;
+      b.entranceComplete = false;
+      b.phaseTransitionTicks = 0;
       expect(isBossEntering(b)).toBe(false);
       expect(isAsherEngageable(b, st.tick)).toBe(true);
       expect(b.y - b.radius).toBeGreaterThanOrEqual(tideNumber === 20 ? 130 : 108);
+
+      st.deployables = [
+        {
+          id: st.nextEntityId++,
+          kind: 'arc_pylon',
+          x: b.x,
+          y: b.y + 12,
+          radius: 14,
+          createdAtTick: st.tick - 1,
+          remainingTicks: 300,
+          maxTicks: 300,
+          actionCooldownTicks: 0,
+          relayCooldownTicks: 0,
+          hp: 100,
+          maxHp: 100,
+          permanent: false,
+          side: 0,
+        },
+      ];
+      const postStartProjY = b.y + b.radius + 10;
+      st.projectiles = [
+        {
+          id: st.nextEntityId++,
+          weaponId: 'test_direct',
+          x: b.x,
+          y: postStartProjY,
+          prevX: b.x,
+          prevY: postStartProjY,
+          vx: 0,
+          vy: -traverseDist * TICK_RATE,
+          radius: 4,
+          damage: 120,
+          baseDamage: 120,
+          isCrit: false,
+          pierceLeft: 2,
+          piercedCount: 0,
+          bouncesLeft: 0,
+          bouncedCount: 0,
+          armorShredBonus: 0.5,
+          hitIds: [],
+          lifeTicks: 0,
+          originX: b.x,
+          originY: postStartProjY,
+          traveledDist: 0,
+          maxRange: 900,
+          knockback: 0,
+        },
+      ];
+
+      const postEvents = stepSim(st, IDLE_INPUT);
+      expect(b.entranceComplete, `T${tideNumber}: stepSim auto-flips entranceComplete once Boss reaches expectedEngageY`).toBe(true);
+      expect(
+        b.hp + b.shield,
+        `T${tideNumber}: engaged Boss at expectedEngageY takes real direct + secondary damage`,
+      ).toBeLessThan(hpBefore + shBefore);
+      expect(
+        postEvents.some((ev) => ev.type === 'arc_chain'),
+        `T${tideNumber}: arc_pylon fires real secondary arc_chain damage once Boss engages`,
+      ).toBe(true);
+      expect(
+        postEvents.some((ev) => ev.type === 'hit' && ev.targetId === b.id),
+        `T${tideNumber}: engaged Boss records hit events`,
+      ).toBe(true);
+      expect(
+        (b.emberChargeCount ?? 0) + (b.arcAnchorTicksLeft ?? 0) + (b.ruptureMarkTicksLeft ?? 0),
+        `T${tideNumber}: engaged Boss receives expansion marks on hit`,
+      ).toBeGreaterThan(0);
+    }
+  });
+
+  it('[P2-3] maybeTriggerTidebringerChargeInterrupt uses getBossEngageY and never produces NaN/Infinity y when Boss radius or y is non-finite', () => {
+    const st = createSimState(9255, {
+      maxHp: 500,
+      enableUpgrades: false,
+      tideProvider: makeSingleGroupProvider(makeWardenSpec(15), 15, true, TURRET_X),
+    });
+    stepSim(st, IDLE_INPUT);
+    const boss = st.ashers.find((a) => a.isBoss)!;
+    boss.entranceComplete = true;
+    boss.y = 220;
+    boss.radius = Number.NaN;
+    boss.telegraphKind = 'lunge_surge';
+    boss.telegraphTicksLeft = 30;
+    boss.telegraphTotalTicks = 45;
+    boss.telegraphDamageTaken = 0;
+    boss.chargeInterruptThresholdRatio = 0.05;
+    boss.chargeInterruptPushbackPx = 95;
+
+    const evs: SimEvent[] = [];
+    const triggered = maybeTriggerTidebringerChargeInterrupt(st, boss, 0, boss.maxHp * 0.2, evs);
+    expect(triggered).toBe(true);
+    expect(Number.isFinite(boss.y)).toBe(true);
+    expect(boss.y).toBeGreaterThanOrEqual(BOSS_ENGAGE_Y);
+    expect(boss.y).toBeLessThan(220);
+
+    // Non-finite boss.y (NaN and +Infinity) must sanitize to minBossY instead of leaking NaN/Infinity
+    for (const badY of [Number.NaN, Number.POSITIVE_INFINITY]) {
+      const st2 = createSimState(9256, {
+        maxHp: 500,
+        enableUpgrades: false,
+        tideProvider: makeSingleGroupProvider(makeWardenSpec(15), 15, true, TURRET_X),
+      });
+      stepSim(st2, IDLE_INPUT);
+      const b2 = st2.ashers.find((a) => a.isBoss)!;
+      b2.entranceComplete = true;
+      b2.y = badY;
+      b2.telegraphKind = 'lunge_surge';
+      b2.telegraphTicksLeft = 30;
+      b2.telegraphTotalTicks = 45;
+      b2.telegraphDamageTaken = 0;
+      b2.chargeInterruptThresholdRatio = 0.05;
+      b2.chargeInterruptPushbackPx = 95;
+
+      const evs2: SimEvent[] = [];
+      const triggered2 = maybeTriggerTidebringerChargeInterrupt(st2, b2, 0, b2.maxHp * 0.2, evs2);
+      expect(triggered2).toBe(true);
+      expect(Number.isFinite(b2.y)).toBe(true);
+      expect(b2.y).toBe(getBossEngageY(b2));
+      const interruptEv = evs2.find((e) => e.type === 'boss_ability' && e.abilityKind === 'charge_interrupt');
+      expect(interruptEv).toBeDefined();
+      if (interruptEv !== undefined && interruptEv.type === 'boss_ability') {
+        expect(Number.isFinite(interruptEv.y)).toBe(true);
+        expect(interruptEv.y).toBe(getBossEngageY(b2));
+      }
     }
   });
 });

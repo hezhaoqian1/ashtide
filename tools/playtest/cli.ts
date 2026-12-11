@@ -3,7 +3,6 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { TurretId } from '../../src/data/types.ts';
-import { MIN_VALID_SCREENSHOT_BYTES } from './cdp.ts';
 import { LIVE_CARD_POOL_COUNTS, PLAYTEST_TURRET_IDS, isSupportedPlaytestTurret } from './meta-seed.ts';
 import { DEFAULT_PLAYTEST_PORT, DEFAULT_TMP_ROOT } from './process-manager.ts';
 import {
@@ -113,9 +112,9 @@ export function formatCliUsage(): string {
     `  --warmup-frames=<int>          Unmeasured warmup frames (default: 0 normal, ${DEFAULT_STRESS_WARMUP_FRAMES} stress)`,
     '  --ticks-per-frame=<1..3>       Virtual ticks per rAF frame (default: 1)',
     '  --pace=<fast|uncapped|vsync>   Chrome rAF pacing (default: fast normal, uncapped stress)',
-    '  --viewport=<WxH>               Viewport dimensions (default: 1280x720)',
-    '  --dpr=<number>                 Device scale factor 0.5..4 (default: 1)',
-    '  --mobile[=<true|false>]        Enable CDP mobile viewport & touch emulation (default: false)',
+    '  --viewport=<WxH>               Viewport dimensions (default: 1280x720; 390x844 with --mobile)',
+    '  --dpr=<number>                 Device scale factor 0.5..4 (default: 1; 3 with --mobile)',
+    '  --mobile[=<true|false>]        Enable CDP mobile viewport & touch emulation (default: false; defaults viewport to 390x844 and dpr to 3)',
     '  --screenshot-dir=<dir>         Directory to save key-moment PNG screenshots',
     '  --out=<json-path>              Write structured JSON report to file',
     '  --verify-determinism           Run two isolated Chrome sessions & assert identical gameplay',
@@ -202,6 +201,8 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
   let viewportHeight = 720;
   let dpr = 1;
   let mobile = false;
+  let explicitViewport = false;
+  let explicitDpr = false;
   let screenshotDir: string | undefined;
   let outPath: string | undefined;
   let verifyDeterminism = false;
@@ -366,10 +367,12 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
         const vp = parseViewportArg(consumeValue().trim());
         viewportWidth = vp.width;
         viewportHeight = vp.height;
+        explicitViewport = true;
         break;
       }
       case '--dpr': {
         dpr = parseDprArg(consumeValue().trim());
+        explicitDpr = true;
         break;
       }
       case '--mobile': {
@@ -414,6 +417,16 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     throw new Error(
       '--no-hitstop cannot be combined with --mode=normal (AshtideScene ignores ?nohitstop in normal mode)',
     );
+  }
+  // [R67-4] Apply standard mobile portrait viewport & DPR defaults when --mobile is active unless explicitly overridden
+  if (mobile) {
+    if (!explicitViewport) {
+      viewportWidth = 390;
+      viewportHeight = 844;
+    }
+    if (!explicitDpr) {
+      dpr = 3;
+    }
   }
 
   return {
@@ -489,7 +502,9 @@ export function validateRunReport(
     };
   }
 
-  const g = report.gameplay;
+  const reportRecord = report as unknown as Record<string, unknown>;
+  const gRecord = readOwnRecordProp(reportRecord, 'gameplay') as Record<string, unknown>;
+  const envRecord = readOwnRecordProp(reportRecord, 'environment') as Record<string, unknown>;
   const errors: string[] = [];
   const pushUniqueError = (msg: string): void => {
     if (!errors.includes(msg)) {
@@ -497,27 +512,27 @@ export function validateRunReport(
     }
   };
 
-  if (g.metaLoadStatus !== 'ok') {
+  // [R63-7] Own-property reads for all top-level and gameplay scalars to block Object.prototype pollution bypasses
+  const ownMetaLoadStatus = readOwnRecordProp(gRecord, 'metaLoadStatus');
+  if (ownMetaLoadStatus !== 'ok') {
     errors.push(
-      `[${safeLabel}] Meta save load status mismatch: expected "ok", got "${safeScalarString(g.metaLoadStatus)}"`,
+      `[${safeLabel}] Meta save load status mismatch: expected "ok", got "${safeScalarString(ownMetaLoadStatus)}"`,
     );
   }
-  const ownTurretId = readOwnExactNonBlankString(g, 'turretId');
-  const ownSelectedTurret = readOwnExactNonBlankString(g, 'selectedTurretConfirmed');
+  const ownMode = readOwnRecordProp(reportRecord, 'mode');
+  const ownTurretId = readOwnExactNonBlankString(gRecord, 'turretId');
+  const ownSelectedTurret = readOwnExactNonBlankString(gRecord, 'selectedTurretConfirmed');
   if (
-    report.mode === 'normal' &&
+    ownMode === 'normal' &&
     (ownTurretId === null || ownSelectedTurret === null || ownSelectedTurret !== ownTurretId)
   ) {
-    const rawTurret = Object.prototype.hasOwnProperty.call(g, 'turretId') ? g.turretId : undefined;
-    const rawSelected = Object.prototype.hasOwnProperty.call(g, 'selectedTurretConfirmed')
-      ? g.selectedTurretConfirmed
-      : undefined;
+    const rawTurret = readOwnRecordProp(gRecord, 'turretId');
+    const rawSelected = readOwnRecordProp(gRecord, 'selectedTurretConfirmed');
     errors.push(
       `[${safeLabel}] Selected turret mismatch: requested "${safeScalarString(rawTurret)}", confirmed "${safeScalarString(rawSelected)}"`,
     );
   }
-  // [R55-3] Enforce perfByTide sum parity by default now that all regression fixtures align
-  // their per-tide frame totals with gameplay.combatFrames (callers may still opt out explicitly).
+  // [R55-3 / R65-7] Enforce perfByTide sum parity & full screenshot evidence chain via shared core validator
   const coreProvenanceIssues = validateCoreSingleRunProvenance(report, safeLabel, {
     allowNormalTimeout: options?.allowTimeout === true,
     verboseTimeoutMessage: true,
@@ -541,29 +556,32 @@ export function validateRunReport(
   for (let i = 0; i < consistencyIssues.length; i += 1) {
     pushUniqueError(`[${safeLabel}] ${consistencyIssues[i]!}`);
   }
-  const badAshlingReason = formatInvalidEntityIdListReason(g.unrecognizedAshlingKinds);
+  const ownUnrecognizedAshlings = readOwnRecordProp(gRecord, 'unrecognizedAshlingKinds');
+  const badAshlingReason = formatInvalidEntityIdListReason(ownUnrecognizedAshlings);
   if (badAshlingReason !== null) {
     errors.push(`[${safeLabel}] Invalid gameplay.unrecognizedAshlingKinds: ${badAshlingReason}`);
   } else if (
-    g.unrecognizedAshlingKinds.length > 0 &&
+    Array.isArray(ownUnrecognizedAshlings) &&
+    ownUnrecognizedAshlings.length > 0 &&
     options?.allowUnrecognizedEntities !== true
   ) {
     errors.push(
-      `[${safeLabel}] Unrecognized ashling kind(s): [${Array.prototype.join.call(g.unrecognizedAshlingKinds, ', ')}] (update bot-policy catalog or pass allowUnrecognizedEntities: true)`,
+      `[${safeLabel}] Unrecognized ashling kind(s): [${Array.prototype.join.call(ownUnrecognizedAshlings, ', ')}] (update bot-policy catalog or pass allowUnrecognizedEntities: true)`,
     );
   }
-  const badCardReason = formatInvalidEntityIdListReason(g.unrecognizedOfferedCardIds);
+  const ownUnrecognizedCards = readOwnRecordProp(gRecord, 'unrecognizedOfferedCardIds');
+  const badCardReason = formatInvalidEntityIdListReason(ownUnrecognizedCards);
   if (badCardReason !== null) {
     errors.push(`[${safeLabel}] Invalid gameplay.unrecognizedOfferedCardIds: ${badCardReason}`);
   } else if (
-    g.unrecognizedOfferedCardIds.length > 0 &&
+    Array.isArray(ownUnrecognizedCards) &&
+    ownUnrecognizedCards.length > 0 &&
     options?.allowUnrecognizedEntities !== true
   ) {
     errors.push(
-      `[${safeLabel}] Unrecognized offered card/tuning ID(s): [${Array.prototype.join.call(g.unrecognizedOfferedCardIds, ', ')}] (update bot-policy catalog or pass allowUnrecognizedEntities: true)`,
+      `[${safeLabel}] Unrecognized offered card/tuning ID(s): [${Array.prototype.join.call(ownUnrecognizedCards, ', ')}] (update bot-policy catalog or pass allowUnrecognizedEntities: true)`,
     );
   }
-  const envRecord = report.environment as unknown as Record<string, unknown>;
   const ownCrossOriginIsolated = readOwnRecordProp(envRecord, 'crossOriginIsolated');
   const ownTimerResolutionMs = readOwnRecordProp(envRecord, 'timerResolutionMs');
   if (!isValidTimerResolutionMs(ownCrossOriginIsolated, ownTimerResolutionMs)) {
@@ -571,85 +589,74 @@ export function validateRunReport(
       `[${safeLabel}] Invalid environment.timerResolutionMs=${safeScalarString(ownTimerResolutionMs)} for crossOriginIsolated=${safeScalarString(ownCrossOriginIsolated)}`,
     );
   }
+  const ownRequestedSeed = readOwnRecordProp(gRecord, 'requestedSeed');
+  const ownSeed = readOwnRecordProp(gRecord, 'seed');
   if (
-    typeof g.requestedSeed !== 'number' ||
-    !Number.isFinite(g.requestedSeed) ||
-    typeof g.seed !== 'number' ||
-    !Number.isFinite(g.seed) ||
-    g.seed !== g.requestedSeed
+    typeof ownRequestedSeed !== 'number' ||
+    !Number.isFinite(ownRequestedSeed) ||
+    typeof ownSeed !== 'number' ||
+    !Number.isFinite(ownSeed) ||
+    ownSeed !== ownRequestedSeed
   ) {
     errors.push(
-      `[${safeLabel}] Seed mismatch: requested ${safeScalarString(g.requestedSeed)}, reported ${safeScalarString(g.seed)}`,
+      `[${safeLabel}] Seed mismatch: requested ${safeScalarString(ownRequestedSeed)}, reported ${safeScalarString(ownSeed)}`,
     );
   }
-  if ((g.requestedStartTide ?? null) !== (g.startTide ?? null)) {
+  const hasOwnRequestedStartTide = Object.prototype.hasOwnProperty.call(gRecord, 'requestedStartTide');
+  const hasOwnStartTide = Object.prototype.hasOwnProperty.call(gRecord, 'startTide');
+  const ownRequestedStartTide = readOwnRecordProp(gRecord, 'requestedStartTide');
+  const ownStartTide = readOwnRecordProp(gRecord, 'startTide');
+  if (
+    !hasOwnRequestedStartTide ||
+    !hasOwnStartTide ||
+    (ownRequestedStartTide ?? null) !== (ownStartTide ?? null)
+  ) {
     errors.push(
-      `[${safeLabel}] Start tide mismatch: requested ${safeScalarString(g.requestedStartTide ?? null)}, reported ${safeScalarString(g.startTide ?? null)}`,
+      `[${safeLabel}] Start tide mismatch: requested ${safeScalarString(ownRequestedStartTide)}, reported ${safeScalarString(ownStartTide)}`,
     );
   }
-  const consoleErrorsIsArray = Array.isArray(report.consoleErrors);
+  const ownConsoleErrors = readOwnRecordProp(reportRecord, 'consoleErrors');
+  const consoleErrorsIsArray = Array.isArray(ownConsoleErrors);
   if (!consoleErrorsIsArray) {
-    const kind = report.consoleErrors === null ? 'null' : typeof report.consoleErrors;
+    const kind = ownConsoleErrors === null ? 'null' : typeof ownConsoleErrors;
     errors.push(`[${safeLabel}] Invalid consoleErrors: expected array (got ${kind})`);
   } else {
-    for (let i = 0; i < report.consoleErrors.length; i += 1) {
-      if (!Object.prototype.hasOwnProperty.call(report.consoleErrors, i)) {
+    for (let i = 0; i < ownConsoleErrors.length; i += 1) {
+      if (!Object.prototype.hasOwnProperty.call(ownConsoleErrors, i)) {
         errors.push(`[${safeLabel}] Invalid consoleErrors[${i}]: sparse hole`);
         continue;
       }
-      const entry: unknown = report.consoleErrors[i];
+      const entry: unknown = ownConsoleErrors[i];
       if (!isPlainRecord(entry)) {
         const kind = entry === null ? 'null' : Array.isArray(entry) ? 'array' : typeof entry;
         errors.push(`[${safeLabel}] Invalid consoleErrors[${i}]: expected object (got ${kind})`);
         continue;
       }
-      if (typeof entry['source'] !== 'string' || typeof entry['text'] !== 'string') {
+      if (
+        typeof readOwnRecordProp(entry, 'source') !== 'string' ||
+        typeof readOwnRecordProp(entry, 'text') !== 'string'
+      ) {
         errors.push(
           `[${safeLabel}] Invalid consoleErrors[${i}]: expected string source and text fields`,
         );
       }
     }
   }
-  const consoleErrorsLen = consoleErrorsIsArray ? report.consoleErrors.length : 0;
+  const consoleErrorsLen = consoleErrorsIsArray ? ownConsoleErrors.length : 0;
+  const ownConsoleErrorCount = readOwnRecordProp(gRecord, 'consoleErrorCount');
   if (
-    typeof g.consoleErrorCount !== 'number' ||
-    !Number.isFinite(g.consoleErrorCount) ||
-    g.consoleErrorCount !== 0 ||
+    typeof ownConsoleErrorCount !== 'number' ||
+    !Number.isFinite(ownConsoleErrorCount) ||
+    ownConsoleErrorCount !== 0 ||
     consoleErrorsLen > 0
   ) {
     const countLabel =
-      typeof g.consoleErrorCount === 'number' &&
-      Number.isFinite(g.consoleErrorCount) &&
-      g.consoleErrorCount >= 0
-        ? String(Math.max(g.consoleErrorCount, consoleErrorsLen))
-        : safeScalarString(g.consoleErrorCount);
+      typeof ownConsoleErrorCount === 'number' &&
+      Number.isFinite(ownConsoleErrorCount) &&
+      ownConsoleErrorCount >= 0
+        ? String(Math.max(ownConsoleErrorCount, consoleErrorsLen))
+        : safeScalarString(ownConsoleErrorCount);
     errors.push(`[${safeLabel}] Captured ${countLabel} runtime/console error(s)`);
-  }
-  if (Array.isArray(report.screenshots)) {
-    for (let i = 0; i < report.screenshots.length; i += 1) {
-      if (!Object.prototype.hasOwnProperty.call(report.screenshots, i)) {
-        errors.push(`[${safeLabel}] Invalid screenshots[${i}]: sparse hole`);
-        continue;
-      }
-      const shot: unknown = report.screenshots[i];
-      if (!isPlainRecord(shot)) {
-        const kind = shot === null ? 'null' : Array.isArray(shot) ? 'array' : typeof shot;
-        errors.push(`[${safeLabel}] Invalid screenshots[${i}]: expected object (got ${kind})`);
-        continue;
-      }
-      const bytes = shot['bytes'];
-      const keyLabel = typeof shot['key'] === 'string' ? shot['key'] : `#${i}`;
-      const pathLabel = typeof shot['path'] === 'string' ? shot['path'] : '<missing>';
-      if (
-        typeof bytes !== 'number' ||
-        !Number.isFinite(bytes) ||
-        bytes < MIN_VALID_SCREENSHOT_BYTES
-      ) {
-        errors.push(
-          `[${safeLabel}] Screenshot "${keyLabel}" is undersized (${safeScalarString(bytes)} bytes < ${MIN_VALID_SCREENSHOT_BYTES} bytes): ${pathLabel}`,
-        );
-      }
-    }
   }
 
   return {
@@ -1041,9 +1048,53 @@ function hasValidSpreadSamples(
   return typeof count === 'number' && Number.isFinite(count) && count >= 2;
 }
 
-function formatThresholdPct(threshold: number): string {
+function formatThresholdPct(threshold: number, maxDecimals = 2): string {
   const pct = threshold * 100;
-  return Number.isInteger(pct) ? `${pct}%` : `${Number(pct.toFixed(1))}%`;
+  if (!Number.isFinite(pct)) {
+    return 'n/a';
+  }
+  const rounded = Number(pct.toFixed(maxDecimals));
+  return `${rounded}%`;
+}
+
+function countDecimalPlaces(pctLabel: string): number {
+  const dotIdx = pctLabel.indexOf('.');
+  if (dotIdx === -1) {
+    return 0;
+  }
+  const pctIdx = pctLabel.indexOf('%', dotIdx);
+  return (pctIdx === -1 ? pctLabel.length : pctIdx) - dotIdx - 1;
+}
+
+function formatExceededRatioAndThreshold(
+  ratio: number,
+  threshold: number,
+): { readonly ratioText: string; readonly thresholdText: string } {
+  if (!Number.isFinite(ratio)) {
+    return {
+      ratioText: formatSpreadRatioPct(ratio),
+      thresholdText: formatThresholdPct(threshold),
+    };
+  }
+  const ratioPct = ratio * 100;
+  const thresholdPct = threshold * 100;
+  let thresholdMaxDecimals = 2;
+  let thresholdText = formatThresholdPct(threshold, thresholdMaxDecimals);
+  let ratioDecimals = Math.max(1, countDecimalPlaces(thresholdText));
+  while (
+    ratioDecimals < 6 &&
+    Number(ratioPct.toFixed(ratioDecimals)) <= Number(thresholdPct.toFixed(thresholdMaxDecimals))
+  ) {
+    ratioDecimals += 1;
+    if (ratioDecimals > thresholdMaxDecimals) {
+      thresholdMaxDecimals = ratioDecimals;
+      thresholdText = formatThresholdPct(threshold, thresholdMaxDecimals);
+    }
+  }
+  return {
+    ratioText: `${ratioPct.toFixed(ratioDecimals)}%`,
+    thresholdText,
+  };
 }
 
 export function formatComparableHighVarianceWarning(
@@ -1073,18 +1124,24 @@ export function formatComparableHighVarianceWarning(
     ['simActive.p99', simTailP99, thresholds.p99],
   ];
 
+  const topP50Warning = readOwnRecordProp(result, 'p50HighVarianceWarning') === true;
   const topTailWarning = readOwnRecordProp(result, 'tailHighVarianceWarning') === true;
   const anyMetricWarning = metrics.some(
     ([, entry]) => entry !== null && readOwnRecordProp(entry, 'highVarianceWarning') === true,
   );
-  if (!topTailWarning && !anyMetricWarning) {
+  if (!topP50Warning && !topTailWarning && !anyMetricWarning) {
     return null;
   }
 
   const ratioExceededParts: string[] = [];
   const nonPositiveParts: string[] = [];
+  const flaggedOnlyParts: string[] = [];
+
   for (let i = 0; i < metrics.length; i += 1) {
     const [name, entry, metricThreshold] = metrics[i]!;
+    if (entry === null || readOwnRecordProp(entry, 'highVarianceWarning') !== true) {
+      continue;
+    }
     if (!hasValidSpreadSamples(entry)) {
       continue;
     }
@@ -1095,24 +1152,29 @@ export function formatComparableHighVarianceWarning(
       (ratio === Number.POSITIVE_INFINITY || (Number.isFinite(ratio) && ratio > metricThreshold));
     const hasNonPositive = typeof min === 'number' && Number.isFinite(min) && min <= 0;
     if (ratioExceeded) {
-      ratioExceededParts.push(
-        `${name}=${formatSpreadRatioPct(ratio)} (> ${formatThresholdPct(metricThreshold)})`,
-      );
+      const { ratioText, thresholdText } = formatExceededRatioAndThreshold(ratio, metricThreshold);
+      ratioExceededParts.push(`${name}=${ratioText} (> ${thresholdText})`);
     } else if (hasNonPositive) {
       nonPositiveParts.push(
         `${name}(min=${safeScalarString(min)}ms <= 0ms, spreadRatio=${formatSpreadRatioPct(ratio)})`,
       );
+    } else if (typeof ratio === 'number' && Number.isFinite(ratio) && ratio > 0) {
+      flaggedOnlyParts.push(`${name}(spreadRatio=${formatSpreadRatioPct(ratio)})`);
     }
   }
 
-  if (ratioExceededParts.length > 0 && nonPositiveParts.length > 0) {
-    return `[MultiRunSpread] HIGH VARIANCE WARNING: ${ratioExceededParts.join(', ')}; non-positive sample(s): ${nonPositiveParts.join(', ')} — cross-build attribution requires interleaved A/B re-test.`;
-  }
+  const sections: string[] = [];
   if (ratioExceededParts.length > 0) {
-    return `[MultiRunSpread] HIGH VARIANCE WARNING: ${ratioExceededParts.join(', ')} — cross-build attribution requires interleaved A/B re-test.`;
+    sections.push(ratioExceededParts.join(', '));
   }
   if (nonPositiveParts.length > 0) {
-    return `[MultiRunSpread] HIGH VARIANCE WARNING: non-positive sample(s): ${nonPositiveParts.join(', ')} — cross-build attribution requires interleaved A/B re-test.`;
+    sections.push(`non-positive sample(s): ${nonPositiveParts.join(', ')}`);
+  }
+  if (flaggedOnlyParts.length > 0) {
+    sections.push(`flagged metric(s): ${flaggedOnlyParts.join(', ')}`);
+  }
+  if (sections.length > 0) {
+    return `[MultiRunSpread] HIGH VARIANCE WARNING: ${sections.join('; ')} — cross-build attribution requires interleaved A/B re-test.`;
   }
 
   const flaggedMetrics: string[] = [];
@@ -1125,10 +1187,21 @@ export function formatComparableHighVarianceWarning(
     }
   }
   const thresholdSummary = `p50:${formatThresholdPct(thresholds.p50)}/p95:${formatThresholdPct(thresholds.p95)}/p99:${formatThresholdPct(thresholds.p99)}`;
-  if (flaggedMetrics.length === 0 && topTailWarning) {
-    return `[MultiRunSpread] HIGH VARIANCE WARNING: tail variance flagged (tailHighVarianceWarning=true; thresholds=${thresholdSummary}) — cross-build attribution requires interleaved A/B re-test.`;
+  if (flaggedMetrics.length === 0) {
+    if (topP50Warning && topTailWarning) {
+      return `[MultiRunSpread] HIGH VARIANCE WARNING: p50 & tail variance flagged (p50HighVarianceWarning=true, tailHighVarianceWarning=true; thresholds=${thresholdSummary}) — cross-build attribution requires interleaved A/B re-test.`;
+    }
+    if (topP50Warning) {
+      return `[MultiRunSpread] HIGH VARIANCE WARNING: p50 variance flagged (p50HighVarianceWarning=true; thresholds=${thresholdSummary}) — cross-build attribution requires interleaved A/B re-test.`;
+    }
+    if (topTailWarning) {
+      return `[MultiRunSpread] HIGH VARIANCE WARNING: tail variance flagged (tailHighVarianceWarning=true; thresholds=${thresholdSummary}) — cross-build attribution requires interleaved A/B re-test.`;
+    }
   }
   const activeFlags: string[] = [];
+  if (topP50Warning) {
+    activeFlags.push('p50HighVarianceWarning=true');
+  }
   if (spread !== null && readOwnRecordProp(spread, 'highVarianceWarning') === true) {
     activeFlags.push('highVarianceWarning=true');
   }

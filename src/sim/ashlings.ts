@@ -152,6 +152,54 @@ export function computeAshlingEffectiveHardness(
 }
 
 /**
+ * Resolves the `EXPANSION_TIDE_REPLACEMENTS` lookup key for a tide number.
+ * - Non-finite tides: `undefined`.
+ * - Explicit own keys in `EXPANSION_TIDE_REPLACEMENTS` (authored T6..T20 and synthetic overrides):
+ *   exact truncated tide key (100% bit-identical for all `tide <= 20`).
+ * - Endless Mode (`tide > 20`): falls back to key `20` so all 6 expansion species (`#7..#12`)
+ *   continue pairing cleanly with `TIDES[19]` (`Tide 20`) on every Endless tide (`21..1000`).
+ */
+export function resolveExpansionTideReplacementKey(tideNumber: number): number | undefined {
+  if (!Number.isFinite(tideNumber)) {
+    return undefined;
+  }
+  const tide = Math.trunc(tideNumber);
+  if (hasOwn.call(EXPANSION_TIDE_REPLACEMENTS, tide)) {
+    return tide;
+  }
+  if (tide > 20 && hasOwn.call(EXPANSION_TIDE_REPLACEMENTS, 20)) {
+    return 20;
+  }
+  return undefined;
+}
+
+/**
+ * Resolves the non-Boss Endless pacing reference key in `EXPANSION_TIDE_REPLACEMENTS` (`16..19`)
+ * whose `startDelaySec` / `intervalSec` cadence matches `EXPANSION_ELITE_SCHEDULE[16..19]`.
+ * - Non-finite tides, authored tides (`tide <= 20`), explicit own replacement overrides, and
+ *   Endless Boss tides (`tide % 5 === 0`, which keep T20 Boss-entrance `2.0..4.6s` clearance):
+ *   returns `undefined` (100% bit-identical for all `tide <= 20` and Boss Endless tides).
+ * - Endless non-Boss tides (`tide > 20 && tide % 5 !== 0`) falling back to key `20`:
+ *   returns `16 + ((tide - 21) % 5)` when that own key exists in `EXPANSION_TIDE_REPLACEMENTS`.
+ */
+export function resolveEndlessNonBossPacingKey(tideNumber: number): number | undefined {
+  if (!Number.isFinite(tideNumber)) {
+    return undefined;
+  }
+  const tide = Math.trunc(tideNumber);
+  if (
+    tide <= 20 ||
+    tide % 5 === 0 ||
+    hasOwn.call(EXPANSION_TIDE_REPLACEMENTS, tide) ||
+    !hasOwn.call(EXPANSION_TIDE_REPLACEMENTS, 20)
+  ) {
+    return undefined;
+  }
+  const cycleKey = 16 + ((tide - 21) % 5);
+  return hasOwn.call(EXPANSION_TIDE_REPLACEMENTS, cycleKey) ? cycleKey : undefined;
+}
+
+/**
  * Applies expansion tide spawn-group replacements deterministically (pure function).
  * Per-species Yield-to-SSOT guard:
  * - Only positive finite `count` entries in `baseGroups` mark a species as already present (zero-count
@@ -171,10 +219,11 @@ export function resolveExpansionTideSpawnGroups(
   tideNumber: number,
   baseGroups: readonly DataTideSpawnGroup[],
 ): readonly DataTideSpawnGroup[] {
-  if (!Number.isFinite(tideNumber)) {
+  const ruleKey = resolveExpansionTideReplacementKey(tideNumber);
+  if (ruleKey === undefined) {
     return baseGroups;
   }
-  const rule = EXPANSION_TIDE_REPLACEMENTS[Math.trunc(tideNumber)];
+  const rule = EXPANSION_TIDE_REPLACEMENTS[ruleKey];
   if (rule === undefined) {
     return baseGroups;
   }
@@ -196,6 +245,25 @@ export function resolveExpansionTideSpawnGroups(
       seenIntroduced[id] = true;
       if (hasOwn.call(presentIds, id)) {
         alreadyPresentIntroduced += 1;
+      }
+    }
+  }
+
+  const pacingKey = resolveEndlessNonBossPacingKey(tideNumber);
+  const pacingRule = pacingKey !== undefined ? EXPANSION_TIDE_REPLACEMENTS[pacingKey] : undefined;
+  let pacingById: Record<string, DataTideSpawnGroup> | undefined;
+  if (pacingRule !== undefined) {
+    pacingById = Object.create(null) as Record<string, DataTideSpawnGroup>;
+    for (let i = 0; i < pacingRule.addGroups.length; i += 1) {
+      const pg = pacingRule.addGroups[i]!;
+      if (
+        !hasOwn.call(pacingById, pg.ashlingId) &&
+        Number.isFinite(pg.startDelaySec) &&
+        pg.startDelaySec >= 0 &&
+        Number.isFinite(pg.intervalSec) &&
+        pg.intervalSec > 0
+      ) {
+        pacingById[pg.ashlingId] = pg;
       }
     }
   }
@@ -233,12 +301,26 @@ export function resolveExpansionTideSpawnGroups(
       totalExpansionAddCount += addCount;
     }
     if (!hasOwn.call(presentIds, added.ashlingId)) {
+      const pacingGroup =
+        pacingById !== undefined && hasOwn.call(pacingById, added.ashlingId)
+          ? pacingById[added.ashlingId]
+          : undefined;
+      const nextStartDelaySec =
+        pacingGroup !== undefined ? pacingGroup.startDelaySec : added.startDelaySec;
+      const nextIntervalSec =
+        pacingGroup !== undefined ? pacingGroup.intervalSec : added.intervalSec;
+      const unchanged =
+        addCount === added.count &&
+        nextStartDelaySec === added.startDelaySec &&
+        nextIntervalSec === added.intervalSec;
       filteredAddGroups.push(
-        addCount === added.count
+        unchanged
           ? added
           : {
               ...added,
               count: addCount,
+              startDelaySec: nextStartDelaySec,
+              intervalSec: nextIntervalSec,
             },
       );
       filteredAddCount += addCount;

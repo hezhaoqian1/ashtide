@@ -4,7 +4,8 @@ import { describe, expect, it } from 'vitest';
 import { CARD_BY_ID, UPGRADE_CARDS } from '../src/data/cards.ts';
 import {
   ALL_UPGRADE_CARDS, BATCH3A_CARD_BY_ID, BATCH3B_CARD_BY_ID, BATCH3B_EXPANSION_CARDS,
-  BATCH3B_VISUAL_META_BY_ID, EXPANSION_CARD_BY_ID, EXPANSION_UPGRADE_CARDS, getCardVisualMeta,
+  BATCH3B_VISUAL_META_BY_ID, EXPANSION_CARD_BY_ID, EXPANSION_UPGRADE_CARDS,
+  buildBaseCardDetailSummary, buildBaseCardOneLiner, getCardVisualMeta,
   type AnyUpgradeCardDef,
 } from '../src/data/cardsExpansion.ts';
 import { TURRETS, TURRET_BY_ID } from '../src/data/turrets.ts';
@@ -60,7 +61,7 @@ function fireOnce(s: SimState, aimX: number, aimY: number, ticks = 45, throttleT
 }
 
 describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
-  it('enforces promoted live registration (30/50), backward-compat Batch 3B exports, copy redlines, exclusions/conflicts, 96-key CardModifiers, and purity', () => {
+  it('enforces promoted live registration (30/50), backward-compat Batch 3B exports, copy redlines, exclusions/conflicts, 98-key CardModifiers, and purity', () => {
     expect(EXPANSION_UPGRADE_CARDS.length).toBe(30); expect(EXPANSION_IMPLEMENTED_CARDS.length).toBe(30);
     expect(ALL_UPGRADE_CARDS.length).toBe(UPGRADE_CARDS.length + 30); expect(ALL_IMPLEMENTED_UPGRADE_CARDS.length).toBe(50);
     expect(BATCH3B_EXPANSION_CARDS.map((c) => c.id)).toEqual([...BATCH3B_IDS]);
@@ -68,7 +69,7 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
       expect(EXPANSION_CARD_BY_ID[id]).toBe(BATCH3B_CARD_BY_ID[id]);
     }
     const base = createSimState(350001);
-    expect(Object.keys(base.cardMods).length).toBe(96); expect(base.expansionMods).toBeUndefined();
+    expect(Object.keys(base.cardMods).length).toBe(98); expect(base.expansionMods).toBeUndefined();
 
     const forbidden = /僵尸|丧尸|波次|(?<![a-z])zombies?(?![a-z])|(?<![a-z])plants?(?![a-z])|(?<![a-z])zergs?(?![a-z])|(?<![a-z])waves?(?![a-z])|(?<![a-z])boss(?:es)?(?![a-z])/iu;
     const staleNamesRe = /冷膛点射|蓄荷雷链|裂潮收割/;
@@ -2302,11 +2303,85 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     expect(card59.ruleHook.ruleChangeSummary.length).toBeLessThanOrEqual(192);
   });
 
-  it('[Q10L · R40-FYI-2] #32 choke-bore-sabot copy clarifies turret-center full-damage distance (炮口起 460 距)', () => {
+  it('[Q10L · R40-FYI-2 / Q10M · fd02f0c3] #32 choke-bore-sabot copy clarifies turret-center full-damage distance (炮台起 460 距)', () => {
     const card32 = ALL_UPGRADE_CARDS.find((c) => c.id === 'chassis-choke-bore-sabot')!;
     const meta32 = getCardVisualMeta('chassis-choke-bore-sabot')!;
-    expect(card32.ruleHook.ruleChangeSummary).toContain('炮口起延至 460 距');
-    expect(meta32.detailSummary).toContain('炮口起 460 距');
+    expect(card32.ruleHook.ruleChangeSummary).toContain('炮台起延至 460 距');
+    expect(meta32.detailSummary).toContain('炮台起 460 距');
+    expect(card32.ruleHook.ruleChangeSummary).not.toContain('炮口起');
+    expect(meta32.detailSummary).not.toContain('炮口起');
     expect(meta32.detailSummary.length).toBeLessThanOrEqual(165);
+  });
+
+  it('[Q10M] covers #17 dynamic maxHealPerTide copy, #59 maxHullRepairPerTide=6 + 9 conflicts, #25 回膛后 oneLiner, and zero conflict-copy omissions', () => {
+    // 1. [R44-4b] #17 armor_break_salvage_surge dynamic oneLiner (<= 28) & detailSummary (<= 165)
+    const base17 = CARD_BY_ID['tide-armor-salvage-bounty']!;
+    const uncappedOneLiner = buildBaseCardOneLiner(base17);
+    const uncappedDetail = buildBaseCardDetailSummary(base17);
+    expect(uncappedOneLiner.length).toBeLessThanOrEqual(28);
+    expect(uncappedOneLiner).toContain('耐久');
+    expect(uncappedOneLiner).not.toContain('(限');
+    expect(uncappedDetail.length).toBeLessThanOrEqual(165);
+    expect(uncappedDetail).not.toContain('单潮上限');
+    expect(uncappedDetail).toContain('破壳穿芯弹');
+
+    const capped17 = {
+      ...base17,
+      ruleHook: {
+        ...base17.ruleHook,
+        effects: base17.ruleHook.effects.map((e) =>
+          e.kind === 'armor_break_salvage_surge' ? { ...e, maxHealPerTide: 18 } : e,
+        ),
+      },
+    };
+    const cappedOneLiner = buildBaseCardOneLiner(capped17);
+    const cappedDetail = buildBaseCardDetailSummary(capped17);
+    expect(cappedOneLiner.length).toBeLessThanOrEqual(28);
+    expect(cappedOneLiner).toContain('(限18)');
+    expect(cappedDetail.length).toBeLessThanOrEqual(165);
+    expect(cappedDetail).toContain('单潮上限 18');
+    expect(cappedDetail).toContain('破壳穿芯弹');
+
+    // Non-positive / non-finite maxHealPerTide falls back cleanly to uncapped copy
+    for (const badCap of [0, -6, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const bad17 = {
+        ...base17,
+        ruleHook: {
+          ...base17.ruleHook,
+          effects: base17.ruleHook.effects.map((e) =>
+            e.kind === 'armor_break_salvage_surge' ? { ...e, maxHealPerTide: badCap } : e,
+          ),
+        },
+      };
+      expect(buildBaseCardOneLiner(bad17)).toBe(uncappedOneLiner);
+      expect(buildBaseCardDetailSummary(bad17)).toBe(uncappedDetail);
+    }
+
+    // 2. [R43-BAL-2 & R40-FYI-3] #59 maxHullRepairPerTide === 6 & all 9 conflict names in both ruleChangeSummary & detailSummary
+    const card59 = EXPANSION_CARD_BY_ID['survival-weld-drone-bay']!;
+    const eff59 = card59.ruleHook.effects[0]!;
+    expect(eff59.kind === 'weld_drone_bay' && eff59.maxHullRepairPerTide).toBe(6);
+    const meta59 = getCardVisualMeta('survival-weld-drone-bay')!;
+    expect(card59.ruleHook.ruleChangeSummary).toContain('潮限 6');
+    expect(meta59.detailSummary).toContain('潮限 6');
+    expect(card59.ruleHook.ruleChangeSummary.length).toBeLessThanOrEqual(192);
+    expect(meta59.detailSummary.length).toBeLessThanOrEqual(165);
+    for (const conflictName of [
+      '远界惯性', '紧急泄压罩', '裂殖悬赏', '换档脉涌', '蓄盾重轰',
+      '破罩反震壁', '蓄荷五击雷', '末穿断头刃', '集束裂渣子雷',
+    ]) {
+      expect(card59.ruleHook.ruleChangeSummary, `#59 ruleChangeSummary must mention ${conflictName}`).toContain(conflictName);
+      expect(meta59.detailSummary, `#59 detailSummary must mention ${conflictName}`).toContain(conflictName);
+    }
+
+    // 3. [R44-5a] #25 oneLiner includes 回膛后 & 85%, <= 28 chars, zero dev terms, synced in docs/CARDS.md
+    const card25 = EXPANSION_CARD_BY_ID['chassis-slag-bleed-cooler']!;
+    expect(card25.oneLiner.length).toBeLessThanOrEqual(28);
+    expect(card25.oneLiner).toContain('回膛后');
+    expect(card25.oneLiner).toContain('85%');
+    const doc = readFileSync(resolve(process.cwd(), 'docs/CARDS.md'), 'utf8');
+    expect(doc).toContain(card25.oneLiner);
+    expect(doc.slice(doc.indexOf('#### #32 `chassis-choke-bore-sabot`'), doc.indexOf('#### #33'))).toContain('距炮台起 460');
+    expect(doc.slice(doc.indexOf('#### #59 `survival-weld-drone-bay`'), doc.indexOf('#### #60'))).toContain('单潮限 **6**');
   });
 });

@@ -216,7 +216,7 @@ const VEILCASTER_TIDEBRINGER: TidebringerDef = {
  * Endgame high-tempo skill check combining charge-interrupt burst and heat discipline:
  *   Phase 1 (锋牙突进): rapid 5.2s lunge_surge charges with cinder-dart flankers; hit 6% maxHp burst during 1.15s telegraph to interrupt, stagger 0.90s, and shove back 105u.
  *   Phase 2 (炽喉裂锋): halts at mid-close range (320), thins carapace to 5% shield (0.42 hardness), vents +16 heat_flare while spawning splitting fissure-husks.
- *   Phase 3 (终段碾壁): accelerates high-frequency 4.4s lunge_surges with raised 7% maxHp interrupt threshold (0.80s stagger, 90u pushback).
+ *   Phase 3 (终段碾壁): thermal-duel 4.4s lunge_surges — uninterrupted launch blasts +5 turret heat, while hitting 7% maxHp interrupt (0.80s stagger, 90u pushback) vents -7 turret heat and shatters 15% maxShield.
  */
 const BREACHFANG_TIDEBRINGER: TidebringerDef = {
   id: 'tidebringer-breachfang',
@@ -317,11 +317,14 @@ const BREACHFANG_TIDEBRINGER: TidebringerDef = {
         durationSec: 0.9,
         speedMultiplier: 2.25,
         surgeKnockbackResist: 0.96,
+        launchTurretHeatAdd: 5,
       },
       chargeInterrupt: {
         damageThresholdRatio: 0.07,
         staggerSec: 0.8,
         pushbackRoadUnits: 90,
+        counterplayTurretHeatCool: 7,
+        backfireShieldRatio: 0.15,
       },
     },
   ],

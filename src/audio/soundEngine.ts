@@ -1329,7 +1329,10 @@ export class ProceduralSoundEngine {
             const isBareCoreBackfire =
               !hasShieldBackfire &&
               'counterplayBreak' in event &&
-              event.counterplayBreak === true;
+              event.counterplayBreak === true &&
+              (event.kind === undefined ||
+                event.kind === 'tidebringer-ashencrown' ||
+                event.kind === 'tidebringer-veilcaster');
             const variantRank: 1 | 2 | 3 = hasShieldBackfire
               ? 3
               : isBareCoreBackfire
@@ -5731,6 +5734,53 @@ export class ProceduralSoundEngine {
     );
 
     return this.renderVoice(this.tonesViews[3], this.noisesViews[1], slot);
+  }
+
+  pruneExpired(): number {
+    if (this.disposed) {
+      return 0;
+    }
+    const before = this.activeVoiceHandles.length + this.fadingVoiceHandles.length;
+    this.pruneExpiredVoices(this.getSafeCurrentTime());
+    const after = this.activeVoiceHandles.length + this.fadingVoiceHandles.length;
+    return Math.max(0, before - after);
+  }
+
+  stopAllVoices(): void {
+    if (this.disposed) {
+      return;
+    }
+    let activeGuard = this.activeVoiceHandles.length + 1;
+    while (this.activeVoiceHandles.length > 0 && activeGuard > 0) {
+      activeGuard -= 1;
+      const handle = this.activeVoiceHandles[this.activeVoiceHandles.length - 1];
+      if (handle !== undefined) {
+        this.releaseVoiceRecord(handle, true);
+      } else {
+        this.activeVoiceHandles.pop();
+      }
+    }
+    let fadingGuard = this.fadingVoiceHandles.length + 1;
+    while (this.fadingVoiceHandles.length > 0 && fadingGuard > 0) {
+      fadingGuard -= 1;
+      const handle = this.fadingVoiceHandles[this.fadingVoiceHandles.length - 1];
+      if (handle !== undefined) {
+        this.releaseVoiceRecord(handle, true);
+      } else {
+        this.fadingVoiceHandles.pop();
+      }
+    }
+    this.preparedSlotScratch.preemptCandidate = null;
+    this.preparedSlotScratch.preemptCandidateGeneration = 0;
+  }
+
+  resetRun(): void {
+    if (this.disposed) {
+      return;
+    }
+    this.lastPlayedMs.clear();
+    this.stopAllVoices();
+    this.lastPlayedMs.clear();
   }
 
   dispose(): void {

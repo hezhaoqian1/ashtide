@@ -59,6 +59,8 @@ export const DEFAULT_RULE_OVERRIDE_BOSS_TOP_CLEAR_Y = 130;
 export const BOSS_WALK_IN_START_Y = 24;
 /** Target simY where a 44px-radius Boss is completely clear below the Boss HP bar (108 + 44 = 152). */
 export const BOSS_WALK_IN_FULL_FRAME_Y = DEFAULT_BOSS_TOP_CLEAR_Y + BOSS_MIN_VISUAL_RADIUS;
+/** Walk-in fraction (`(simY + r) / (engageY + r)`) at which the Top Boss HP Bar begins smoothly fading in (0.60 -> 1.0). */
+export const BOSS_BAR_WALK_IN_FADE_START = 0.6;
 
 /** Reference surface colors used for contrast-safe rendering. */
 export const BOSS_ASPHALT_HEX = 0x25282f;
@@ -1350,6 +1352,39 @@ export function computeBossWalkInRenderY(
 }
 
 /**
+ * [Commit #89K / R60-C3-1] Computes the dedicated Top Boss HP Bar alpha during Boss walk-in.
+ * Keeps the upper-lane Boss completely unobstructed (`0`) while spawning and descending behind
+ * the top HUD + Boss bar band (`simY = -r` through 60% of walk-in), smoothly fades in via
+ * cubic smoothstep across `0.60 -> 1.0`, and locks to `1` once `entranceComplete === true`
+ * or `simY >= engageY`.
+ */
+export function computeBossBarWalkInAlpha(
+  simY: number,
+  radius: number,
+  engageY: number,
+  entranceComplete?: boolean,
+): number {
+  if (entranceComplete === true) {
+    return 1;
+  }
+  const safeRadius =
+    Number.isFinite(radius) && radius > 0 ? Math.min(200, radius) : BOSS_MIN_VISUAL_RADIUS;
+  const safeEngageY = sanitizeFinite(engageY, BOSS_WALK_IN_FULL_FRAME_Y);
+  const safeSimY = sanitizeFinite(simY, -safeRadius);
+  if (safeSimY >= safeEngageY) {
+    return 1;
+  }
+  const denom = Math.max(1, safeEngageY + safeRadius);
+  const walkInProgress = clamp01((safeSimY + safeRadius) / denom);
+  if (walkInProgress <= BOSS_BAR_WALK_IN_FADE_START) {
+    return 0;
+  }
+  return smoothstep01(
+    (walkInProgress - BOSS_BAR_WALK_IN_FADE_START) / (1 - BOSS_BAR_WALK_IN_FADE_START),
+  );
+}
+
+/**
  * Computes a deterministic visual horizontal offset pushing non-boss grunts outward
  * from the Boss arrival corridor toward the side lanes (`±36..58px`, strictly clamped inside road walls).
  * Never displaces the Boss itself.
@@ -2001,6 +2036,7 @@ export class BossPresentationController {
     const walkInBoss = enteringBossAlive ? enteringBoss : bossAlive ? activeBoss : null;
     const walkInBossAlive = walkInBoss !== null;
     let activeBossIsEntering = false;
+    let activeBossBarAlpha = 1;
 
     if (walkInBossAlive) {
       const hasRuleOverride = hasBossRuleOverride(walkInBoss);
@@ -2058,6 +2094,17 @@ export class BossPresentationController {
       if (bossAlive) {
         if (walkInBoss === activeBoss) {
           activeBossIsEntering = !fullyInFrame;
+          const activeBarRadius = safeSimRadius > 0 ? safeSimRadius : visualRadius;
+          const activeBarEngageY = Math.max(simEngageY, topClearY + visualRadius);
+          activeBossBarAlpha =
+            fullyInFrame || this.walkInCompletedBossId === activeBoss.id
+              ? 1
+              : computeBossBarWalkInAlpha(
+                  safeSimY,
+                  activeBarRadius,
+                  activeBarEngageY,
+                  activeBoss.entranceComplete,
+                );
         } else {
           const activeHasRuleOverride = hasBossRuleOverride(activeBoss);
           const activeDefaultTopClearY = activeHasRuleOverride
@@ -2089,6 +2136,20 @@ export class BossPresentationController {
                 ? false
                 : activeWalk.fullyInFrame;
           activeBossIsEntering = !activeFullyInFrame;
+          const activeBarRadius = activeSimRadius > 0 ? activeSimRadius : activeVisualRadius;
+          const activeBarEngageY = Math.max(
+            activeSimEngageY,
+            activeTopClearY + activeVisualRadius,
+          );
+          activeBossBarAlpha =
+            activeFullyInFrame || this.walkInCompletedBossId === activeBoss.id
+              ? 1
+              : computeBossBarWalkInAlpha(
+                  activeSimY,
+                  activeBarRadius,
+                  activeBarEngageY,
+                  activeBoss.entranceComplete,
+                );
         }
       }
     } else {
@@ -2298,6 +2359,7 @@ export class BossPresentationController {
       flashIntensity,
       upcomingBossPending,
       activeBossIsEntering,
+      activeBossBarAlpha,
     );
 
     return this.state;
@@ -2439,6 +2501,7 @@ export class BossPresentationController {
     flashIntensity: number,
     upcomingBossPending: BossPendingSpawnInput | null = null,
     activeBossIsEntering = !this.walkInState.fullyInFrame,
+    activeBossBarAlpha = 1,
   ): void {
     const bar = this.barState;
     const flashVisible = flashEnabled && flashIntensity > 0 && !this.lastReducedMotion;
@@ -2591,7 +2654,7 @@ export class BossPresentationController {
       this.lastBossFormIndex = effectiveFormIndex;
 
       bar.visible = true;
-      bar.alpha = 1;
+      bar.alpha = clamp01(activeBossBarAlpha);
       bar.displayName = this.cachedDisplayName;
       bar.formIndex = effectiveFormIndex;
       bar.formLabel = getBossFormLabel(effectiveFormIndex, tbId);

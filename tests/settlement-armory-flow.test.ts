@@ -17,6 +17,8 @@ import {
   type StorageLike,
 } from '../src/meta/index.ts';
 import {
+  ARMORY_OWNED_BONUS_BADGE_H,
+  ARMORY_OWNED_BONUS_BADGE_W,
   ARMORY_PREVIEW_BTN,
   ARMORY_SHOWCASE_COLORS,
   SETTLEMENT_BREAKDOWN_Y,
@@ -41,6 +43,7 @@ import {
   estimateCjk11PxWidth,
   estimateCjk12PxWidth,
   estimateCjk13PxWidth,
+  formatArmoryCardTileSubtext,
   formatArmoryPostPurchaseNotice,
   formatRunStartLoadoutCue,
   type ArmoryGuidanceInput,
@@ -299,6 +302,10 @@ const { MockSceneBase } = vi.hoisted(() => {
     public cjkWidthScale = 1;
     public cjkLineHeightRatio = 1.32;
     public setTextCalls = 0;
+    public measureTextCalls = 0;
+    public updateTextCalls = 0;
+    public setFontSizeCalls = 0;
+    public setLineSpacingCalls = 0;
     public readonly context: {
       measureText: (s: string) => { width: number };
     };
@@ -342,9 +349,10 @@ const { MockSceneBase } = vi.hoisted(() => {
       }
       this.context = {
         measureText: (s: string) => {
+          this.measureTextCalls += 1;
           let w = 0;
-          for (let i = 0; i < s.length; i += 1) {
-            const code = s.charCodeAt(i);
+          for (const ch of s) {
+            const code = ch.codePointAt(0) ?? 0;
             w +=
               code > 0xff
                 ? this.fontSizePx * this.cjkWidthScale
@@ -359,6 +367,7 @@ const { MockSceneBase } = vi.hoisted(() => {
     }
 
     private recomputeMetrics(): void {
+      this.updateTextCalls += 1;
       if (this.text.length === 0) {
         this.height = 0;
         return;
@@ -410,6 +419,7 @@ const { MockSceneBase } = vi.hoisted(() => {
       return this;
     }
     public setFontSize(size: number | string): this {
+      this.setFontSizeCalls += 1;
       const parsed = typeof size === 'number' ? size : Number.parseFloat(size);
       if (Number.isFinite(parsed)) {
         this.fontSizePx = parsed;
@@ -418,6 +428,7 @@ const { MockSceneBase } = vi.hoisted(() => {
       return this;
     }
     public setLineSpacing(v: number): this {
+      this.setLineSpacingCalls += 1;
       this.lineSpacing = v;
       this.recomputeMetrics();
       return this;
@@ -1921,6 +1932,312 @@ describe('Pure settlement presentation contract (src/game/settlementFlow.ts)', (
       expect(synced50To158DownTo6.hasAffordableUnlock).toBe(false);
       expect(synced50To158DownTo6.unlockProgressRatio).toBeCloseTo(6 / 20, 6);
       expect(synced50To158DownTo6.unlockTeaserText).toBe('距「壁垒补强」还差 14 灰烬');
+    }
+  });
+
+  it('[Wave-31M] CJK 11/12/13px width & truncation helpers preserve UTF-16 surrogate pairs and strip dangling opening brackets', () => {
+    const hasLoneSurrogate = (text: string): boolean => {
+      for (let i = 0; i < text.length; i += 1) {
+        const code = text.charCodeAt(i);
+        if (code >= 0xd800 && code <= 0xdbff) {
+          const next = i + 1 < text.length ? text.charCodeAt(i + 1) : 0;
+          if (next < 0xdc00 || next > 0xdfff) {
+            return true;
+          }
+          i += 1;
+        } else if (code >= 0xdc00 && code <= 0xdfff) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    // 1. Surrogate-pair width parity across 11px, 12px, and 13px
+    expect(estimateCjk11PxWidth('🔥')).toBe(11);
+    expect(estimateCjk12PxWidth('🔥')).toBe(12);
+    expect(estimateCjk13PxWidth('🔥')).toBe(13);
+    expect(estimateCjk11PxWidth('A🔥一')).toBe(28.2);
+    expect(estimateCjk12PxWidth('A🔥一')).toBe(30.8);
+    expect(estimateCjk13PxWidth('A🔥一')).toBe(33.4);
+
+    // Lone-surrogate input sanity check & fitTextToWidth parity across 11/12/13px public helpers
+    expect(estimateCjk11PxWidth('\uD83D🔥')).toBe(22);
+    expect(estimateCjk12PxWidth('\uD83D🔥')).toBe(24);
+    expect(estimateCjk13PxWidth('\uD83D🔥')).toBe(26);
+    expect(
+      formatArmoryCardTileSubtext({
+        id: 'custom-lone-surrogate',
+        cost: 0,
+        unlocked: false,
+        summary: '\uD83D🔥一',
+        maxWidthPx: 68,
+      }),
+    ).toBe('0灰 · \uD83D…');
+    expect(
+      formatArmoryCardTileSubtext({
+        id: 'custom-lone-surrogate',
+        cost: 0,
+        unlocked: false,
+        summary: '\uD83D🔥一',
+        maxWidthPx: 69,
+      }),
+    ).toBe('0灰 · \uD83D🔥一');
+    expect(
+      formatRunStartLoadoutCue(
+        [
+          {
+            kind: 'upgrade_bonus',
+            id: 'cooling_manifold',
+            label: '\uD83D🔥一',
+            shortLabel: '\uD83D🔥',
+          },
+        ],
+        { maxWidthPx: 126 },
+      ),
+    ).toBe('新武装生效 · \uD83D…');
+    expect(
+      formatRunStartLoadoutCue(
+        [
+          {
+            kind: 'upgrade_bonus',
+            id: 'cooling_manifold',
+            label: '\uD83D🔥一',
+            shortLabel: '\uD83D🔥',
+          },
+        ],
+        { maxWidthPx: 127 },
+      ),
+    ).toBe('新武装生效 · \uD83D🔥一');
+
+    // 12px post-purchase notice honors surrogate-pair width (10x 🔥 = 120px, not 240px)
+    const affordableMilestones: MetaUnlockMilestones = {
+      affordableCount: 1,
+      newlyAffordableCount: 1,
+      affordableTurretNames: [],
+      nextLockedTurret: null,
+      nextCheapestUnlock: null,
+      unlockedTurretCount: 1,
+      totalTurretCount: 6,
+      unlockedCardCount: 0,
+      totalUnlockableCardCount: 4,
+      bonusLevelsEarned: 0,
+      bonusLevelsTotal: 19,
+    };
+    expect(
+      formatArmoryPostPurchaseNotice('🔥'.repeat(10), affordableMilestones, { maxWidthPx: 230 }),
+    ).toBe(`${'🔥'.repeat(10)} · 还可解锁 1 项`);
+    expect(
+      formatArmoryPostPurchaseNotice('\uD83D🔥', affordableMilestones, { maxWidthPx: 125 }),
+    ).toBe('\uD83D🔥 · 还可解锁 1 项');
+    expect(
+      formatArmoryPostPurchaseNotice('\uD83D🔥', affordableMilestones, { maxWidthPx: 124 }),
+    ).toBe('\uD83D🔥');
+
+    // 2. Zero lone UTF-16 surrogates on truncation across 11px, 12px, and 13px
+    const subtextFire = formatArmoryCardTileSubtext({
+      id: 'custom-fire',
+      cost: 50,
+      unlocked: false,
+      summary: '🔥🔥🔥火焰伤害',
+      maxWidthPx: 64,
+    });
+    expect(subtextFire).toBe('50灰 · 🔥…');
+    expect(hasLoneSurrogate(subtextFire)).toBe(false);
+
+    for (let w = 10; w <= 130; w += 2) {
+      const fitted11 = formatArmoryCardTileSubtext({
+        id: 'custom-fire-sweep',
+        cost: 50,
+        unlocked: false,
+        summary: '🔥🔥🔥火焰伤害',
+        maxWidthPx: w,
+      });
+      expect(hasLoneSurrogate(fitted11), `11px lone surrogate at maxWidthPx=${w}`).toBe(false);
+      expect(estimateCjk11PxWidth(fitted11)).toBeLessThanOrEqual(w);
+    }
+
+    for (let w = 10; w <= 260; w += 2) {
+      const recap = buildSettlementRunRecap({
+        outcome: 'defeat',
+        turretId: 'ashrain',
+        appliedCardIds: ['ballistics-trifurcate-prism'],
+        survivingBoss: {
+          kind: 'tidebringer-ashencrown',
+          hp: 540,
+          maxHp: 4500,
+          formIndex: 3,
+        },
+        maxWidthPx: w,
+      });
+      expect(hasLoneSurrogate(recap.headlineText), `12px lone surrogate at w=${w}`).toBe(false);
+      expect(hasLoneSurrogate(recap.buildLineText), `11px recap lone surrogate at w=${w}`).toBe(
+        false,
+      );
+      expect(estimateCjk12PxWidth(recap.headlineText)).toBeLessThanOrEqual(w);
+      expect(estimateCjk11PxWidth(recap.buildLineText)).toBeLessThanOrEqual(w);
+      expect(recap.headlineText).not.toMatch(/[（(「+]…$/);
+      expect(recap.buildLineText).not.toMatch(/[（(「+]…$/);
+    }
+
+    for (let w = 10; w <= 220; w += 2) {
+      const cue13 = formatRunStartLoadoutCue(
+        [
+          {
+            kind: 'upgrade_bonus',
+            id: 'cooling_manifold',
+            label: '🔥🔥🔥散热歧管（+25%）',
+            shortLabel: '🔥散热',
+          },
+        ],
+        { maxWidthPx: w },
+      );
+      expect(hasLoneSurrogate(cue13), `13px lone surrogate at maxWidthPx=${w}`).toBe(false);
+      expect(estimateCjk13PxWidth(cue13)).toBeLessThanOrEqual(w);
+      expect(cue13).not.toMatch(/[（(「+]…$/);
+    }
+
+    // 3. Zero dangling opening brackets ('（', '(', '「', '+') on canonical strings
+    expect(
+      formatArmoryCardTileSubtext({
+        id: 'x',
+        cost: 0,
+        unlocked: true,
+        summary: '',
+        excludedTurrets: ['ashrain'],
+        selectedTurretId: 'ashrain',
+        maxWidthPx: 55,
+      }),
+    ).toBe('已入池…');
+
+    // Recap '构筑（骤雨）：...' (11px) & '惜败于 终烬执潮者 · 剩 12% 血（形态三）' (12px) never end in '（…'
+    const narrowRecapBuild = buildSettlementRunRecap({
+      outcome: 'defeat',
+      turretId: 'ashrain',
+      appliedCardIds: ['ballistics-trifurcate-prism'],
+      survivingBoss: {
+        kind: 'tidebringer-ashencrown',
+        hp: 540,
+        maxHp: 4500,
+        formIndex: 3,
+      },
+      maxWidthPx: 44,
+    });
+    expect(narrowRecapBuild.buildLineText).toBe('构筑…');
+
+    const narrowRecapHeadline = buildSettlementRunRecap({
+      outcome: 'defeat',
+      turretId: 'ashrain',
+      appliedCardIds: ['ballistics-trifurcate-prism'],
+      survivingBoss: {
+        kind: 'tidebringer-ashencrown',
+        hp: 540,
+        maxHp: 4500,
+        formIndex: 3,
+      },
+      maxWidthPx: 206,
+    });
+    expect(narrowRecapHeadline.headlineText).toBe('惜败于 终烬执潮者 · 剩 12% 血…');
+
+    // '距「散热歧管」...' across 11px & 13px never leaves dangling '「…', and '+' / '(' are trimmed
+    expect(
+      formatArmoryCardTileSubtext({
+        id: 'custom-quote',
+        cost: 0,
+        unlocked: false,
+        summary: '距「散热歧管」还差 10 灰烬',
+        maxWidthPx: 69,
+      }),
+    ).toBe('0灰 · 距…');
+    expect(
+      formatArmoryCardTileSubtext({
+        id: 'custom-plus',
+        cost: 0,
+        unlocked: false,
+        summary: '测试+额外',
+        maxWidthPx: 75,
+      }),
+    ).toBe('0灰 · 测试…');
+    expect(
+      formatArmoryCardTileSubtext({
+        id: 'custom-paren',
+        cost: 0,
+        unlocked: false,
+        summary: '测试(甲乙',
+        maxWidthPx: 75,
+      }),
+    ).toBe('0灰 · 测试…');
+    expect(
+      formatRunStartLoadoutCue(
+        [
+          {
+            kind: 'upgrade_bonus',
+            id: 'cooling_manifold',
+            label: '距「散热歧管」还差 10 灰烬',
+            shortLabel: '散热歧管',
+          },
+        ],
+        { maxWidthPx: 127 },
+      ),
+    ).toBe('新武装生效 · 距…');
+
+    // 4. Self-burn defeat headline truncation sweep + boundary checks + invalid maxWidthPx fallback
+    for (let w = 10; w <= 150; w += 2) {
+      const selfBurnRecap = buildSettlementRunRecap({
+        outcome: 'defeat',
+        fatalCause: { isSelfBurn: true },
+        maxWidthPx: w,
+      });
+      expect(selfBurnRecap.headlineTone).toBe('defeat_cause');
+      expect(
+        estimateCjk12PxWidth(selfBurnRecap.headlineText),
+        `self-burn headline exceeded maxWidthPx=${w}: "${selfBurnRecap.headlineText}"`,
+      ).toBeLessThanOrEqual(w);
+      expect(
+        hasLoneSurrogate(selfBurnRecap.headlineText),
+        `self-burn lone surrogate at maxWidthPx=${w}`,
+      ).toBe(false);
+      expect(selfBurnRecap.headlineText).not.toMatch(/[（(「+]…$/);
+    }
+
+    expect(
+      buildSettlementRunRecap({
+        outcome: 'defeat',
+        fatalCause: { isSelfBurn: true },
+        maxWidthPx: 48,
+      }).headlineText,
+    ).toBe('败因…');
+    expect(
+      buildSettlementRunRecap({
+        outcome: 'defeat',
+        fatalCause: { isSelfBurn: true },
+        maxWidthPx: 60,
+      }).headlineText,
+    ).toBe('败因：过…');
+    expect(
+      buildSettlementRunRecap({
+        outcome: 'defeat',
+        fatalCause: { isSelfBurn: true },
+        maxWidthPx: 10,
+      }).headlineText,
+    ).toBe('');
+
+    for (const invalidMaxWidthPx of [
+      0,
+      -20,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+    ]) {
+      const fallbackRecap = buildSettlementRunRecap({
+        outcome: 'defeat',
+        fatalCause: { isSelfBurn: true },
+        maxWidthPx: invalidMaxWidthPx,
+      });
+      expect(fallbackRecap.headlineTone).toBe('defeat_cause');
+      expect(fallbackRecap.headlineText).toBe('败因：过热自灼耗尽防线');
+      expect(estimateCjk12PxWidth(fallbackRecap.headlineText)).toBeLessThanOrEqual(
+        SETTLEMENT_RECAP_LINE_MAX_WIDTH_PX,
+      );
     }
   });
 });
@@ -6395,6 +6712,16 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
         cjkWidthScale: number;
         cjkLineHeightRatio: number;
         setTextCalls: number;
+        measureTextCalls: number;
+        updateTextCalls: number;
+        setFontSizeCalls: number;
+        setLineSpacingCalls: number;
+        style: {
+          wordWrap?: {
+            readonly width?: number;
+            readonly callback?: (text: string, textObj: unknown) => string;
+          };
+        };
       };
       upgradeHighlightRectScratch: { x: number; y: number; w: number; h: number };
       getUpgradeCardLayout: (choiceCount: number) => {
@@ -6604,27 +6931,66 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       ).toBeLessThanOrEqual(panelBottom - 5 + 1e-4);
 
       // Subsequent animated frame (advancing visualTimeMs so renderUpgradeOverlay actually redraws)
-      // performs 0 extra setText calls on the cached truncated detail text!
+      // performs 0 extra setText calls on the cached truncated detail text AND 0 card summary wrap/metrics recomputes!
       const clearCallsBeforeRedraw = s.overlayGfx.clearCalls;
       const setTextCallsAfterFit = s.upgradeDetailBody.setTextCalls;
-      (s as unknown as { visualTimeMs: number }).visualTimeMs += 200;
-      s.renderOverlays();
-      expect(s.overlayGfx.clearCalls).toBeGreaterThan(clearCallsBeforeRedraw);
-      expect(s.upgradeDetailBody.setTextCalls).toBe(setTextCallsAfterFit);
+      const measureSpy = vi.spyOn(
+        s as unknown as { measureWrappedTextHeight: (...args: unknown[]) => number },
+        'measureWrappedTextHeight',
+      );
+      const metricsSpy = vi.spyOn(
+        s as unknown as { resolvePhaserTextMetrics: (...args: unknown[]) => unknown },
+        'resolvePhaserTextMetrics',
+      );
+      try {
+        (s as unknown as { visualTimeMs: number }).visualTimeMs += 200;
+        s.renderOverlays();
+        expect(s.overlayGfx.clearCalls).toBeGreaterThan(clearCallsBeforeRedraw);
+        expect(s.upgradeDetailBody.setTextCalls).toBe(setTextCallsAfterFit);
+        // [Audit-1080066 · P2-2 / P2-3] 12Hz relic sheen redraw must perform 0 UpgradeCardSlot summary wrap/metrics calls
+        expect(measureSpy).toHaveBeenCalledTimes(0);
+        expect(metricsSpy).toHaveBeenCalledTimes(0);
+
+        // Calling resetUpgradeOverlayCache() invalidates summaryAppliedText/Compact -> next render recomputes all 4 slots
+        (s as unknown as { resetUpgradeOverlayCache: () => void }).resetUpgradeOverlayCache();
+        s.renderOverlays();
+        expect(measureSpy.mock.calls.length).toBeGreaterThanOrEqual(4);
+        measureSpy.mockClear();
+        metricsSpy.mockClear();
+
+        // Next 12Hz redraw after cache repopulation is again 0 calls
+        (s as unknown as { visualTimeMs: number }).visualTimeMs += 200;
+        s.renderOverlays();
+        expect(measureSpy).toHaveBeenCalledTimes(0);
+        expect(metricsSpy).toHaveBeenCalledTimes(0);
+      } finally {
+        measureSpy.mockRestore();
+        metricsSpy.mockRestore();
+      }
 
       // Switching the SAME card from 4-card compact -> 3-card standard invalidates upgradeDetailAppliedCompact & refits in taller 118px box
-      s.sim.upgradeChoices = [
-        makeChoice(syntheticId, '超压溢出压测卡', syntheticSummary),
-        longest4[1]!,
-        longest4[2]!,
-      ];
-      const standardLayout = s.getUpgradeCardLayout(3);
-      expect(standardLayout.compact).toBe(false);
-      s.aimX = 270;
-      s.aimY = standardLayout.startY + standardLayout.cardH * 0.5;
-      s.renderOverlays();
-      expect(s.upgradeDetailBody.setTextCalls).toBeGreaterThan(setTextCallsAfterFit);
-      expect(s.upgradeDetailBody.y + s.upgradeDetailBody.height).toBeLessThanOrEqual(754 + 118 - 6 + 1e-4);
+      const compactFlipMeasureSpy = vi.spyOn(
+        s as unknown as { measureWrappedTextHeight: (...args: unknown[]) => number },
+        'measureWrappedTextHeight',
+      );
+      try {
+        s.sim.upgradeChoices = [
+          makeChoice(syntheticId, '超压溢出压测卡', syntheticSummary),
+          longest4[1]!,
+          longest4[2]!,
+        ];
+        const standardLayout = s.getUpgradeCardLayout(3);
+        expect(standardLayout.compact).toBe(false);
+        s.aimX = 270;
+        s.aimY = standardLayout.startY + standardLayout.cardH * 0.5;
+        s.renderOverlays();
+        expect(s.upgradeDetailBody.setTextCalls).toBeGreaterThan(setTextCallsAfterFit);
+        expect(s.upgradeDetailBody.y + s.upgradeDetailBody.height).toBeLessThanOrEqual(754 + 118 - 6 + 1e-4);
+        // Compact flip (4->3 cards) must recompute all 3 UpgradeCardSlot summaries
+        expect(compactFlipMeasureSpy.mock.calls.length).toBeGreaterThanOrEqual(3);
+      } finally {
+        compactFlipMeasureSpy.mockRestore();
+      }
 
       // UTF-16 surrogate pair safety + double-ellipsis strip on compact 4-card overflow
       const surrogateId = 'synthetic-wave10-surrogate-overflow';
@@ -6649,12 +7015,498 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
         expect(s.upgradeDetailBody.y + s.upgradeDetailBody.height).toBeLessThanOrEqual(
           panelBottom - 5 + 1e-4,
         );
+        const hasLoneSurrogate = (line: string): boolean => {
+          for (let i = 0; i < line.length; i += 1) {
+            const code = line.charCodeAt(i);
+            if (code >= 0xd800 && code <= 0xdbff) {
+              const next = i + 1 < line.length ? line.charCodeAt(i + 1) : 0;
+              if (next < 0xdc00 || next > 0xdfff) {
+                return true;
+              }
+              i += 1;
+            } else if (code >= 0xdc00 && code <= 0xdfff) {
+              return true;
+            }
+          }
+          return false;
+        };
+        const wrappedSurrogate = s.upgradeDetailBody.style.wordWrap!.callback!(
+          s.upgradeDetailBody.text,
+          s.upgradeDetailBody,
+        );
+        const wrappedSurrogateLines = wrappedSurrogate.split('\n');
+        expect(wrappedSurrogateLines.length).toBeGreaterThanOrEqual(2);
+        for (const wrappedLine of wrappedSurrogateLines) {
+          expect(
+            hasLoneSurrogate(wrappedLine),
+            `wrapped line must not contain lone high/low surrogate: ${JSON.stringify(wrappedLine)}`,
+          ).toBe(false);
+        }
       } finally {
         delete mutableMetaMap[surrogateId];
       }
     } finally {
       delete mutableMetaMap[syntheticId];
     }
+
+    s.events.emit('shutdown');
+  });
+
+  it('36. [Commit A2-1] wrapCjkText keeps UTF-16 surrogate pairs intact across line breaks and CJK punctuation', () => {
+    type A2SurrogateSceneAccess = SceneTestAccess & {
+      upgradeDetailBody: {
+        fontSizePx: number;
+        cjkWidthScale: number;
+      };
+      wrapCjkText: (text: string, textObj: unknown, maxWidth: number) => string;
+    };
+
+    const hasLoneSurrogate = (line: string): boolean => {
+      for (let i = 0; i < line.length; i += 1) {
+        const code = line.charCodeAt(i);
+        if (code >= 0xd800 && code <= 0xdbff) {
+          const next = i + 1 < line.length ? line.charCodeAt(i + 1) : 0;
+          if (next < 0xdc00 || next > 0xdfff) {
+            return true;
+          }
+          i += 1;
+        } else if (code >= 0xdc00 && code <= 0xdfff) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as A2SurrogateSceneAccess;
+
+    // CJK no-line-start punctuation glued after astral emoji ('🔥，') must never tear \uD83D\n\uDD25
+    s.upgradeDetailBody.fontSizePx = 9;
+    s.upgradeDetailBody.cjkWidthScale = 1;
+    const punctSurrogateWrapped = s.wrapCjkText('甲乙🔥，丙', s.upgradeDetailBody, 27);
+    const punctSurrogateLines = punctSurrogateWrapped.split('\n');
+    expect(punctSurrogateLines).toEqual(['甲乙', '🔥，丙']);
+    for (const line of punctSurrogateLines) {
+      expect(hasLoneSurrogate(line)).toBe(false);
+    }
+
+    // Emoji-wider Canvas2D metrics (astral emoji 1.25em vs lone surrogate 0.6em) never split surrogate pairs
+    const emojiWideMock = {
+      context: {
+        font: '9px EmojiTestFont',
+        measureText: (str: string) => {
+          let w = 0;
+          for (const ch of str) {
+            const cp = ch.codePointAt(0) ?? 0;
+            w += cp > 0xffff ? 9 * 1.25 : cp >= 0xd800 && cp <= 0xdfff ? 9 * 0.6 : cp > 0xff ? 9 : 9 * 0.6;
+          }
+          return { width: w };
+        },
+      },
+    };
+    const emojiRepeat = '🔥热浪连锁…'.repeat(8);
+    for (const testW of [45, 46, 47, 48, 49, 50, 51, 52]) {
+      const wrapped = s.wrapCjkText(emojiRepeat, emojiWideMock, testW);
+      for (const line of wrapped.split('\n')) {
+        expect(hasLoneSurrogate(line), `width=${testW} must not tear surrogate: ${JSON.stringify(line)}`).toBe(false);
+      }
+    }
+
+    s.events.emit('shutdown');
+  });
+
+  it('37. [Commit A2-2] wrapCjkText uses bounded <=256 cache (0 measureText on hit, font-key aware, cleared on shutdown)', () => {
+    type A2CacheSceneAccess = SceneTestAccess & {
+      upgradeDetailBody: {
+        fontSizePx: number;
+        cjkWidthScale: number;
+        measureTextCalls: number;
+      };
+      cjkWrapCache: Map<string, string>;
+      wrapCjkText: (text: string, textObj: unknown, maxWidth: number) => string;
+    };
+
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as A2CacheSceneAccess;
+
+    const cacheSample = '主炮命中预热焦区触发油气爆燃并对半径145%内目标造成灼烧与破甲。';
+    s.upgradeDetailBody.fontSizePx = 12.5;
+    s.upgradeDetailBody.cjkWidthScale = 1;
+    const measureBeforeCold = s.upgradeDetailBody.measureTextCalls;
+    const wrappedCold = s.wrapCjkText(cacheSample, s.upgradeDetailBody, 200);
+    expect(s.upgradeDetailBody.measureTextCalls).toBeGreaterThan(measureBeforeCold);
+
+    // Cache hit must perform 0 ctx.measureText calls
+    const measureBeforeHit = s.upgradeDetailBody.measureTextCalls;
+    const wrappedHit = s.wrapCjkText(cacheSample, s.upgradeDetailBody, 200);
+    expect(wrappedHit).toBe(wrappedCold);
+    expect(s.upgradeDetailBody.measureTextCalls - measureBeforeHit).toBe(0);
+
+    // Font size change must miss cache & re-measure at new width, then hit on repeat
+    s.upgradeDetailBody.fontSizePx = 9;
+    const measureBeforeResize = s.upgradeDetailBody.measureTextCalls;
+    const wrappedSmaller = s.wrapCjkText(cacheSample, s.upgradeDetailBody, 200);
+    expect(s.upgradeDetailBody.measureTextCalls).toBeGreaterThan(measureBeforeResize);
+    expect(wrappedSmaller.split('\n').length).toBeLessThanOrEqual(wrappedCold.split('\n').length);
+    const measureBeforeSecondHit = s.upgradeDetailBody.measureTextCalls;
+    expect(s.wrapCjkText(cacheSample, s.upgradeDetailBody, 200)).toBe(wrappedSmaller);
+    expect(s.upgradeDetailBody.measureTextCalls - measureBeforeSecondHit).toBe(0);
+
+    // Bounded size <= 256 under heavy churn and cleared cleanly on shutdown
+    expect(s.cjkWrapCache).toBeInstanceOf(Map);
+    for (let idx = 0; idx < 300; idx += 1) {
+      s.wrapCjkText(`缓存容量边界校验文本_${idx}_热浪过载`, s.upgradeDetailBody, 180);
+    }
+    expect(s.cjkWrapCache.size).toBeLessThanOrEqual(256);
+    expect(s.cjkWrapCache.size).toBeGreaterThan(0);
+
+    s.events.emit('shutdown');
+    expect(s.cjkWrapCache.size).toBe(0);
+  });
+
+  it('38. [Commit A2-3] upgrade detail panel eliminates 3x updateText and binary-search GPU re-uploads on StubText and Phaser-faithful Text', () => {
+    interface A2StubDetailBody {
+      x: number;
+      y: number;
+      text: string;
+      visible: boolean;
+      height: number;
+      fontSizePx: number;
+      lineSpacing: number;
+      cjkWidthScale: number;
+      cjkLineHeightRatio: number;
+      setTextCalls: number;
+      measureTextCalls: number;
+      updateTextCalls: number;
+      setFontSizeCalls: number;
+      setLineSpacingCalls: number;
+      context: { measureText: (s: string) => { width: number } };
+      style: {
+        color: string;
+        wordWrap?: {
+          readonly width?: number;
+          readonly callback?: (text: string, textObj: unknown) => string;
+        };
+      };
+    }
+
+    type A2DetailSceneAccess = SceneTestAccess & {
+      upgradeInputLockMs: number;
+      upgradeDetailAppliedText: string;
+      upgradeDetailAppliedCompact: boolean | null;
+      upgradeDetailBody: A2StubDetailBody;
+      wrapCjkText: (text: string, textObj: unknown, maxWidth: number) => string;
+      getUpgradeCardLayout: (choiceCount: number) => {
+        readonly compact: boolean;
+        readonly cardH: number;
+        readonly startY: number;
+        readonly gap: number;
+      };
+    };
+
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as A2DetailSceneAccess;
+
+    s.bannerTimerMs = 0;
+    s.sim.phase = 'upgrade';
+    s.sim.activeDraftKind = 'rule_card';
+    s.upgradeInputLockMs = 0;
+    const layout = s.getUpgradeCardLayout(4);
+    expect(layout.compact).toBe(true);
+
+    const makeChoice = (id: string, name: string, summary: string) => ({
+      id,
+      name,
+      category: '主炮',
+      summary,
+      kind: 'rule_card' as const,
+    });
+    const realCardA = ALL_IMPLEMENTED_UPGRADE_CARDS[0]!;
+    const realCardB = ALL_IMPLEMENTED_UPGRADE_CARDS[1]!;
+    const realCardC = ALL_IMPLEMENTED_UPGRADE_CARDS[2]!;
+    const overflowId = 'synthetic-a2-detail-spike-stress';
+    const overflowSummary =
+      '开潮保底 14 护罩并跨潮保留（单持上限 24、搭泄压罩上限 36）· 低档每 2 击蓄 4 盾且单潮铸盾封顶 36 · 高档耗 6 盾启 0.4 秒超压重轰并附带 132% 伤、+18% 破甲与强震退 · 命中已预热焦区触发油气爆燃，对半径 145% 内目标造成剩余灼烧 165%+34 伤害与 50% 破甲，同目标受爆间隔 0.25 秒 · 过载连击两怪拴 5 秒痛链传导 50% 直伤，并在吸伤满 14 或护罩碎裂时放出半圆反震波（基础 65 + 1.2×吸伤，吸伤封顶 48，45% 破甲），附加高热卸压急冻锥与双哨近防测试超长文案防溢出保护条款。';
+    const mutableMetaMap = CARD_VISUAL_META_BY_ID as Record<string, CardVisualMeta>;
+    try {
+      mutableMetaMap[overflowId] = {
+        archetype: 'shield',
+        rarity: 'relic',
+        oneLiner: 'A2单次排版验证',
+        cardSummary: 'A2单次排版验证卡片。',
+        detailSummary: overflowSummary,
+        synergyPartnerIds: [],
+      };
+      s.sim.upgradeChoices = [
+        makeChoice(overflowId, '超长详情单次排版压测卡', overflowSummary),
+        makeChoice(realCardA.id, realCardA.name, realCardA.ruleHook.ruleChangeSummary),
+        makeChoice(realCardB.id, realCardB.name, realCardB.ruleHook.ruleChangeSummary),
+        makeChoice(realCardC.id, realCardC.name, realCardC.ruleHook.ruleChangeSummary),
+      ];
+      s.upgradeDetailBody.cjkWidthScale = 1;
+      s.upgradeDetailBody.cjkLineHeightRatio = 1.32;
+      s.upgradeDetailAppliedText = '';
+      s.upgradeDetailAppliedCompact = null;
+
+      // Hover overflow stress card (slot 0): shrinks 11->9 AND runs binary search ellipsis, yet commits ONCE!
+      const beforeOverflowSetText = s.upgradeDetailBody.setTextCalls;
+      const beforeOverflowUpdateText = s.upgradeDetailBody.updateTextCalls;
+      const beforeOverflowSetFs = s.upgradeDetailBody.setFontSizeCalls;
+      const beforeOverflowSetLs = s.upgradeDetailBody.setLineSpacingCalls;
+      s.aimX = 270;
+      s.aimY = layout.startY + layout.cardH * 0.5;
+      s.renderOverlays();
+
+      expect(s.upgradeDetailBody.fontSizePx).toBe(9);
+      expect(s.upgradeDetailBody.text.endsWith('…')).toBe(true);
+      expect(s.upgradeDetailBody.y + s.upgradeDetailBody.height).toBeLessThanOrEqual(815 + 87 - 5 + 1e-4);
+      expect(s.upgradeDetailBody.setTextCalls - beforeOverflowSetText).toBe(1);
+      expect(s.upgradeDetailBody.updateTextCalls - beforeOverflowUpdateText).toBe(1);
+      expect(s.upgradeDetailBody.setFontSizeCalls - beforeOverflowSetFs).toBe(0);
+      expect(s.upgradeDetailBody.setLineSpacingCalls - beforeOverflowSetLs).toBe(0);
+
+      // Hover real card (slot 1), switch away, then hover back to slot 1: warm cache yields 0 measureText calls!
+      s.aimY = layout.startY + (layout.cardH + layout.gap) * 1 + layout.cardH * 0.5;
+      s.renderOverlays();
+      s.aimY = layout.startY + (layout.cardH + layout.gap) * 2 + layout.cardH * 0.5;
+      s.renderOverlays();
+
+      const beforeWarmHoverMeasure = s.upgradeDetailBody.measureTextCalls;
+      const beforeWarmHoverSetText = s.upgradeDetailBody.setTextCalls;
+      const beforeWarmHoverUpdate = s.upgradeDetailBody.updateTextCalls;
+      s.aimY = layout.startY + (layout.cardH + layout.gap) * 1 + layout.cardH * 0.5;
+      s.renderOverlays();
+      expect(s.upgradeDetailBody.setTextCalls - beforeWarmHoverSetText).toBe(1);
+      expect(s.upgradeDetailBody.updateTextCalls - beforeWarmHoverUpdate).toBe(1);
+      expect(s.upgradeDetailBody.measureTextCalls - beforeWarmHoverMeasure).toBe(0);
+
+      // Verify Phaser-faithful TextStyle.setStyle(..., false) + updateText() + actualBoundingBoxAscent contract
+      const phaserMockFontFamily = '"Noto Sans SC", sans-serif';
+      let phaserUpdateTextCount = 0;
+      let phaserSilentSetStyleCount = 0;
+      let phaserEagerSetStyleCount = 0;
+      let phaserSetTextCount = 0;
+      let phaserSetFontSizeCount = 0;
+      let phaserSetLineSpacingCount = 0;
+      const phaserMock = {
+        x: 0,
+        y: 0,
+        text: '',
+        visible: false,
+        height: 0,
+        lineSpacing: 3,
+        padding: { top: 0, bottom: 0, left: 0, right: 0 },
+        canvas: {} as HTMLCanvasElement,
+        context: {
+          font: `12.5px ${phaserMockFontFamily}`,
+          measureText(str: string) {
+            const parsedFs = Number.parseFloat(this.font) || 12.5;
+            if (str === '|MÉqgy') {
+              return {
+                width: parsedFs * 4,
+                actualBoundingBoxAscent: parsedFs * 1.02,
+                actualBoundingBoxDescent: parsedFs * 0.3,
+              };
+            }
+            let w = 0;
+            for (const ch of str) {
+              const cp = ch.codePointAt(0) ?? 0;
+              w += cp > 0xff ? parsedFs : cp === 32 ? parsedFs * 0.34 : parsedFs * 0.6;
+            }
+            return { width: w };
+          },
+        },
+        style: {
+          fontFamily: phaserMockFontFamily,
+          fontSize: '12.5px' as string | number,
+          fontStyle: '',
+          strokeThickness: 0,
+          testString: '|MÉqgy',
+          metrics: { ascent: 12.5 * 1.02, descent: 12.5 * 0.3, fontSize: 12.5 * 1.32 },
+          syncFont(_canvas: HTMLCanvasElement, ctx: { font: string }) {
+            ctx.font = `${this.fontStyle ? `${this.fontStyle} ` : ''}${this.fontSize} ${this.fontFamily}`.trim();
+          },
+          setStyle(
+            next: { fontSize?: string | number; metrics?: { ascent: number; descent: number; fontSize: number } },
+            updateText = true,
+          ) {
+            if (next.fontSize !== undefined) {
+              this.fontSize = typeof next.fontSize === 'number' ? `${next.fontSize}px` : next.fontSize;
+            }
+            if (next.metrics !== undefined) {
+              this.metrics = { ...next.metrics };
+            }
+            if (updateText) {
+              phaserEagerSetStyleCount += 1;
+              phaserMock.updateText();
+            } else {
+              phaserSilentSetStyleCount += 1;
+            }
+            return phaserMock;
+          },
+        },
+        setPosition(x: number, y: number) {
+          this.x = x;
+          this.y = y;
+          return this;
+        },
+        setVisible(v: boolean) {
+          this.visible = v;
+          return this;
+        },
+        setFontSize(size: number | string) {
+          phaserSetFontSizeCount += 1;
+          this.style.setStyle({ fontSize: size }, true);
+          return this;
+        },
+        setLineSpacing(v: number) {
+          phaserSetLineSpacingCount += 1;
+          this.lineSpacing = v;
+          return this.updateText();
+        },
+        setText(t: string) {
+          phaserSetTextCount += 1;
+          if (t !== this.text) {
+            this.text = t;
+            this.updateText();
+          }
+          return this;
+        },
+        updateText() {
+          phaserUpdateTextCount += 1;
+          this.style.syncFont(this.canvas, this.context);
+          if (this.text.length === 0) {
+            this.height = 0;
+            return this;
+          }
+          const wrapped = s.wrapCjkText(this.text, this, 416);
+          const lineCount = wrapped.split('\n').length;
+          this.height =
+            lineCount * (this.style.metrics.fontSize + this.style.strokeThickness) +
+            Math.max(0, lineCount - 1) * this.lineSpacing +
+            this.padding.top +
+            this.padding.bottom;
+          return this;
+        },
+      };
+
+      const originalDetailBody = s.upgradeDetailBody;
+      try {
+        (s as unknown as { upgradeDetailBody: unknown }).upgradeDetailBody = phaserMock;
+        s.upgradeDetailAppliedText = '';
+        s.upgradeDetailAppliedCompact = null;
+
+        // 1) Overflow stress card on Phaser-faithful Text: 1 silent setStyle, 0 eager setStyle, 1 updateText!
+        s.aimY = layout.startY + layout.cardH * 0.5;
+        s.renderOverlays();
+        expect(phaserMock.style.fontSize).toBe('9px');
+        expect(phaserMock.lineSpacing).toBe(1);
+        expect(phaserMock.text.endsWith('…')).toBe(true);
+        expect(phaserMock.y + phaserMock.height).toBeLessThanOrEqual(815 + 87 - 5 + 1e-4);
+        expect(phaserUpdateTextCount).toBe(1);
+        expect(phaserSilentSetStyleCount).toBe(1);
+        expect(phaserEagerSetStyleCount).toBe(0);
+        expect(phaserSetFontSizeCount).toBe(0);
+        expect(phaserSetLineSpacingCount).toBe(0);
+        expect(phaserSetTextCount).toBe(1);
+
+        // 2) Same non-truncated card switching 4-card compact -> 3-card standard (text unchanged, fontSize/ls changed!):
+        //    must still trigger exactly 1 updateText() so real Phaser repaints at the new font size!
+        s.aimY = layout.startY + (layout.cardH + layout.gap) * 1 + layout.cardH * 0.5;
+        s.renderOverlays();
+        const cardAText = phaserMock.text;
+        const updatesBeforeModeSwitch = phaserUpdateTextCount;
+        s.sim.upgradeChoices = [
+          makeChoice(realCardA.id, realCardA.name, realCardA.ruleHook.ruleChangeSummary),
+          makeChoice(realCardB.id, realCardB.name, realCardB.ruleHook.ruleChangeSummary),
+          makeChoice(realCardC.id, realCardC.name, realCardC.ruleHook.ruleChangeSummary),
+        ];
+        const stdLayout = s.getUpgradeCardLayout(3);
+        s.aimY = stdLayout.startY + stdLayout.cardH * 0.5;
+        s.renderOverlays();
+        expect(phaserMock.text).toBe(cardAText);
+        expect(phaserMock.style.fontSize).toBe('12.5px');
+        expect(phaserMock.lineSpacing).toBe(3);
+        expect(phaserUpdateTextCount - updatesBeforeModeSwitch).toBe(1);
+      } finally {
+        (s as unknown as { upgradeDetailBody: unknown }).upgradeDetailBody = originalDetailBody;
+      }
+    } finally {
+      delete mutableMetaMap[overflowId];
+    }
+
+    // 3) Commit A2 hardening: direct wrapCjkText syncs stale ctx.font (including numeric style.fontSize)
+    //    and resolvePhaserTextMetrics enforces 'alphabetic' baseline + separates custom testString keys
+    const measuredFonts: string[] = [];
+    const measuredBaselines: string[] = [];
+    const ctxHardening = {
+      font: '20px sans-serif',
+      textBaseline: 'top',
+      measureText(str: string) {
+        measuredFonts.push(this.font);
+        measuredBaselines.push(this.textBaseline);
+        const pxMatch = /(\d+(?:\.\d+)?)px/.exec(this.font);
+        const px = pxMatch ? Number(pxMatch[1]) : 20;
+        const ascent = this.textBaseline === 'alphabetic' ? px * 0.8 : 0;
+        const descent = this.textBaseline === 'alphabetic' ? px * 0.2 : px;
+        return {
+          width: [...str].length * px,
+          actualBoundingBoxAscent: ascent,
+          actualBoundingBoxDescent: descent,
+        };
+      },
+    };
+    const styleHardening = {
+      fontFamily: 'sans-serif',
+      fontSize: 10 as number | string,
+      fontStyle: '',
+      testString: '|MÉqgy',
+      setStyle: () => undefined,
+    };
+    const hostHardening = {
+      context: ctxHardening,
+      style: styleHardening,
+    } as unknown as Phaser.GameObjects.Text;
+    const wrappedDesync = s.wrapCjkText('甲乙丙丁', hostHardening, 40);
+    // At 10px, 4 chars = 40px -> fits on 1 line; stale 20px would have wrapped into 2 lines!
+    expect(wrappedDesync).toBe('甲乙丙丁');
+    expect(ctxHardening.font).toBe('20px sans-serif');
+    expect(measuredFonts.every((f) => f === '10px sans-serif')).toBe(true);
+
+    const resolveMetrics = (
+      s as unknown as {
+        resolvePhaserTextMetrics: (
+          t: Phaser.GameObjects.Text,
+          fs: number,
+        ) => { ascent: number; descent: number; fontSize: number } | undefined;
+      }
+    ).resolvePhaserTextMetrics.bind(s);
+    measuredBaselines.length = 0;
+    const mDefault = resolveMetrics(hostHardening, 12);
+    expect(mDefault).toBeDefined();
+    expect(mDefault!.ascent).toBeCloseTo(9.6, 5);
+    expect(mDefault!.descent).toBeCloseTo(2.4, 5);
+    expect(ctxHardening.textBaseline).toBe('top');
+    expect(measuredBaselines).toEqual(['alphabetic']);
+
+    // Custom testString must not collide with default '|MÉqgy' cache key
+    styleHardening.testString = 'CUSTOM';
+    const countBeforeCustom = measuredBaselines.length;
+    const mCustom = resolveMetrics(hostHardening, 12);
+    expect(mCustom).toBeDefined();
+    expect(measuredBaselines.length).toBe(countBeforeCustom + 1);
 
     s.events.emit('shutdown');
   });
@@ -17950,6 +18802,956 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       win.matchMedia = prevMatchMedia;
       win.innerWidth = prevInnerWidth;
       win.navigator = prevNavigator;
+    }
+  });
+
+  it('77. [Wave-31K] Cross-tab syncFromStorage() while Armory is open clears stale "灰烬不足" armoryNotice, resets paused backdrop cache to refresh bottom-bar heatStatusLabel turret name with 0 steady-state redraws, and preserves local unaffordable click feedback', () => {
+    type Wave31KArmoryAccess = SceneTestAccess & {
+      armoryNotice: string;
+      armoryLockedPulseMs: number;
+      lastPausedBackdropMode: number;
+      worldGfx: { clearCalls: number };
+      getArmoryBonusSlotRect: (i: number) => { x: number; y: number; w: number; h: number };
+      getArmoryCardSlotRect: (i: number) => { x: number; y: number; w: number; h: number };
+    };
+
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+    };
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+
+    try {
+      win.location.search = '';
+      win.localStorage = createMemoryStorage();
+      saveMetaSave(win.localStorage, {
+        ...createDefaultMetaSaveData(),
+        ash: 0,
+        unlockedTurretIds: ['ashrain'],
+        selectedTurretId: 'ashrain',
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as Wave31KArmoryAccess;
+
+      try {
+        // 1. Mid-run combat: open Armory and warm up paused backdrop + overlay caches
+        s.sim.phase = 'combat';
+        s.sim.tide = 2;
+        s.openArmory(0);
+        scene.update(1000, 16.67);
+        expect(s.armoryOpen).toBe(true);
+        expect(s.lastPausedBackdropMode).toBe(1);
+        expect(s.heatStatusLabel.text).toContain('骤雨');
+
+        // 2. Click unaffordable bonus slot 0 (壁垒补强, 20 Ash) -> produces "灰烬不足..." warning notice
+        const bonus0Rect = s.getArmoryBonusSlotRect(0);
+        s.handleArmoryClick(
+          bonus0Rect.x + bonus0Rect.w * 0.5,
+          bonus0Rect.y + bonus0Rect.h * 0.5,
+          true,
+        );
+        scene.update(1016.67, 16.67);
+        expect(s.armoryNotice.startsWith('灰烬不足')).toBe(true);
+        expect(s.armoryNoticeLabel.text.startsWith('灰烬不足')).toBe(true);
+        expect(s.armoryNoticeLabel.style.color).toBe('#fca5a5');
+
+        // 3a. Cross-tab writes high Ash (300, keeping ashrain equipped so midRunChanged === false) -> syncFromStorage()
+        saveMetaSave(win.localStorage, {
+          ...createDefaultMetaSaveData(),
+          ash: 300,
+          totalAshEarned: 300,
+          unlockedTurretIds: ['ashrain'],
+          selectedTurretId: 'ashrain',
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        expect(scene.getMetaStore().syncFromStorage()).toBe(true);
+
+        // Immediately after store.subscribe fires: stale "灰烬不足" notice & locked pulse cleared, paused backdrop cache invalidated
+        expect(s.armoryNotice).toBe('');
+        expect(s.armoryLockedPulseMs).toBe(0);
+        expect(s.lastPausedBackdropMode).toBe(0);
+
+        // Single update frame switches Armory top notice to live gold unlockable guidance (no stale "灰烬不足")
+        scene.update(1033.34, 16.67);
+        expect(s.armoryNoticeLabel.text.startsWith('灰烬不足')).toBe(false);
+        expect(s.armoryNoticeLabel.text).toContain('可解锁');
+        expect(s.armoryNoticeLabel.style.color).toBe('#fbbf24');
+        expect(s.lastPausedBackdropMode).toBe(1);
+
+        // 3b. Cross-tab unlocks & equips ridgebreaker ('断脊') while paused in Armory -> refreshes paused backdrop & bottom-bar heatStatusLabel
+        saveMetaSave(win.localStorage, {
+          ...createDefaultMetaSaveData(),
+          ash: 300,
+          totalAshEarned: 300,
+          unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+          selectedTurretId: 'ridgebreaker',
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        expect(scene.getMetaStore().syncFromStorage()).toBe(true);
+        expect(s.lastPausedBackdropMode).toBe(0);
+
+        scene.update(1050, 16.67);
+        expect(s.armoryNoticeLabel.text.startsWith('灰烬不足')).toBe(false);
+        expect(s.heatStatusLabel.text).toContain('断脊');
+        expect(s.lastPausedBackdropMode).toBe(1);
+
+        // 4. Subsequent 60 steady frames in paused Armory perform 0 world/HUD/overlay redraws
+        const steadyWorldClears = s.worldGfx.clearCalls;
+        const steadyHudClears = s.hudGfx.clearCalls;
+        const steadyOverlayClears = s.overlayGfx.clearCalls;
+        for (let f = 0; f < 60; f += 1) {
+          scene.update(2000 + f * 16.67, 16.67);
+        }
+        expect(s.worldGfx.clearCalls).toBe(steadyWorldClears);
+        expect(s.hudGfx.clearCalls).toBe(steadyHudClears);
+        expect(s.overlayGfx.clearCalls).toBe(steadyOverlayClears);
+
+        // 5. Regression guard: local click on an unaffordable item (both clean & with concurrent non-sufficient storage drift)
+        //    still assigns & renders fresh "灰烬不足..." after purchase*() returns without being wiped by subscribe!
+        saveMetaSave(win.localStorage, {
+          ...createDefaultMetaSaveData(),
+          ash: 0,
+          totalAshEarned: 300,
+          unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+          selectedTurretId: 'ridgebreaker',
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        expect(scene.getMetaStore().syncFromStorage()).toBe(true);
+        scene.update(3200, 16.67);
+        expect(s.armoryNotice).toBe('');
+
+        // Local click on unaffordable bonus slot 0 (0 < 20 Ash)
+        s.handleArmoryClick(
+          bonus0Rect.x + bonus0Rect.w * 0.5,
+          bonus0Rect.y + bonus0Rect.h * 0.5,
+          true,
+        );
+        scene.update(3216.67, 16.67);
+        expect(s.armoryNotice.startsWith('灰烬不足')).toBe(true);
+        expect(s.armoryNoticeLabel.text.startsWith('灰烬不足')).toBe(true);
+        expect(s.armoryNoticeLabel.style.color).toBe('#fca5a5');
+
+        // Local click on unaffordable card slot 0 while storage simultaneously has a minor non-sufficient Ash bump (0 -> 5 < 55)
+        // causing purchaseCard -> syncExternalStorage -> subscribe BEFORE returning insufficient_ash: fresh notice must survive!
+        saveMetaSave(win.localStorage, {
+          ...createDefaultMetaSaveData(),
+          ash: 5,
+          totalAshEarned: 305,
+          unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+          selectedTurretId: 'ridgebreaker',
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        const card0Rect = s.getArmoryCardSlotRect(0);
+        s.handleArmoryClick(
+          card0Rect.x + card0Rect.w * 0.5,
+          card0Rect.y + card0Rect.h * 0.5,
+          true,
+        );
+        scene.update(3233.34, 16.67);
+        expect(s.armoryNotice.startsWith('灰烬不足')).toBe(true);
+        expect(s.armoryNoticeLabel.text.startsWith('灰烬不足')).toBe(true);
+      } finally {
+        s.events.emit('shutdown');
+      }
+    } finally {
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
+    }
+  });
+
+  it('78. [Wave-32E] Armory locked-turret live-preview ▶ badge renders on unaffordable locked turrets (Run-1 8 Ash -> slots 1..5, clears title/sub/edges/isNextTarget beacon+bar), skips equipped/unlocked/affordable/suppressors, opens Showcase on click, and keeps 60 idle frames at 0 redraws & 0 earcut', () => {
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+      matchMedia?: (query: string) => { matches: boolean };
+      innerWidth?: number;
+      navigator?: { maxTouchPoints: number };
+    };
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+    const prevMatchMedia = win.matchMedia;
+    const prevInnerWidth = win.innerWidth;
+    const prevNavigator = win.navigator;
+
+    type SlotRect = { readonly x: number; readonly y: number; readonly w: number; readonly h: number };
+    type TextLike = {
+      readonly x: number;
+      readonly y: number;
+      readonly text: string;
+      readonly visible: boolean;
+      readonly fontSizePx: number;
+      readonly style: { readonly color: string };
+    };
+    type BadgeSceneAccess = Omit<SceneTestAccess, 'armoryTurretSlots' | 'turretShowcase'> & {
+      armoryTurretSlots: Array<{ titleText: TextLike; subText: TextLike }>;
+      armoryPreviewBtnLabel: TextLike;
+      turretShowcase: {
+        isOpen: () => boolean;
+        getRenderState: () => {
+          readonly turretDef: { readonly id: string } | null;
+          readonly mode: 'unlock' | 'preview';
+        };
+      };
+      getArmoryTurretSlotRect: (index: number) => SlotRect;
+      openTurretShowcase: (turretId: string, mode: 'unlock' | 'preview', applyLock?: boolean) => void;
+      closeTurretShowcase: () => void;
+    };
+
+    const BADGE_SIZE = 24;
+    const ALL_META_CARD_IDS = [
+      'ballistics-trifurcate-prism',
+      'chassis-kill-vent',
+      'survival-redline-adrenaline',
+      'chassis-overheat-blast',
+      'ballistics-ricochet-edge',
+      'tide-blood-surge',
+      'chassis-cold-bore-chamber',
+      'survival-recoil-bulwark',
+      'ballistics-shrapnel-deathburst',
+      'tide-glass-bounty',
+    ];
+    const ALL_MAXED_BONUSES = {
+      hull_reinforce: 5,
+      barrel_calibration: 5,
+      cooling_manifold: 5,
+      ash_salvage: 4,
+    };
+
+    const rectContains = (outer: SlotRect, inner: SlotRect): boolean =>
+      inner.x >= outer.x &&
+      inner.y >= outer.y &&
+      inner.x + inner.w <= outer.x + outer.w &&
+      inner.y + inner.h <= outer.y + outer.h;
+
+    const rectsOverlap = (a: SlotRect, b: SlotRect): boolean =>
+      a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+
+    const getPreviewBadgeInSlot = (gfx: SceneTestAccess['overlayGfx'], rect: SlotRect) => {
+      const bx = rect.x + rect.w - 32;
+      const by = rect.y + 20;
+      const cx = bx + BADGE_SIZE * 0.5;
+      const cy = by + BADGE_SIZE * 0.5;
+      const bgBoxes = gfx.fillRects.filter(
+        (r) =>
+          r.x === bx &&
+          r.y === by &&
+          r.w === BADGE_SIZE &&
+          r.h === BADGE_SIZE &&
+          r.color === ARMORY_SHOWCASE_COLORS.armoryPreviewFill &&
+          Math.abs(r.alpha - 0.96) < 1e-4,
+      );
+      const borderRects = gfx.fillRects.filter(
+        (r) =>
+          r.color === ARMORY_SHOWCASE_COLORS.armoryPreviewBorder &&
+          Math.abs(r.alpha - 0.92) < 1e-4 &&
+          rectContains({ x: bx, y: by, w: BADGE_SIZE, h: BADGE_SIZE }, r),
+      );
+      const playTris = gfx.fillTriangles.filter(
+        (t) =>
+          t.color === 0x7dd3fc &&
+          t.alpha === 1 &&
+          Math.abs(t.x0 - (cx - 4)) < 1e-4 &&
+          Math.abs(t.y0 - (cy - 5.5)) < 1e-4 &&
+          Math.abs(t.x1 - (cx + 5.5)) < 1e-4 &&
+          Math.abs(t.y1 - cy) < 1e-4 &&
+          Math.abs(t.x2 - (cx - 4)) < 1e-4 &&
+          Math.abs(t.y2 - (cy + 5.5)) < 1e-4,
+      );
+      return { bx, by, bgBoxes, borderRects, playTris };
+    };
+
+    const countBadgesAcrossSlots = (sa: BadgeSceneAccess): number => {
+      let total = 0;
+      for (let i = 0; i < 6; i += 1) {
+        const rect = sa.getArmoryTurretSlotRect(i);
+        const found = getPreviewBadgeInSlot(sa.overlayGfx, rect);
+        if (found.bgBoxes.length > 0 || found.playTris.length > 0) {
+          total += 1;
+        }
+      }
+      return total;
+    };
+
+    const assertZeroEarcut = (gfx: SceneTestAccess['overlayGfx'], label: string): void => {
+      expect(gfx.fillPathCalls, `${label}: zero fillPath`).toBe(0);
+      expect(gfx.strokePathCalls, `${label}: zero strokePath`).toBe(0);
+      expect(gfx.strokeRectCalls, `${label}: zero strokeRect`).toBe(0);
+      expect(gfx.fillRoundedRectCalls, `${label}: zero fillRoundedRect`).toBe(0);
+      expect(gfx.strokeRoundedRectCalls, `${label}: zero strokeRoundedRect`).toBe(0);
+      expect(gfx.fillCircleCalls, `${label}: zero fillCircle`).toBe(0);
+      expect(gfx.arcCalls, `${label}: zero arc`).toBe(0);
+    };
+
+    try {
+      // --- Part 1: Run-1 0-affordable state (8 Ash, touch mode) -> slots 1..5 render badge, slot 0 renders 0 ---
+      win.location.search = '';
+      win.localStorage = createMemoryStorage();
+      win.matchMedia = (query: string) => ({ matches: query === '(pointer: coarse)' });
+      win.innerWidth = 390;
+      win.navigator = { maxTouchPoints: 5 };
+
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        ash: 8,
+        totalAshEarned: 8,
+        unlockedTurretIds: ['ashrain'],
+        selectedTurretId: 'ashrain',
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      scene.create();
+      const s = scene as unknown as BadgeSceneAccess;
+
+      try {
+        s.sim.phase = 'defeat';
+        s.openArmory(0);
+        s.renderOverlays();
+        assertZeroEarcut(s.overlayGfx, 'run1-8ash');
+
+        // Locked header/button copy remains untouched
+        expect(s.armoryPreviewBtnLabel.text).toBe('试射当前炮');
+
+        // Slot 0 (equipped starter) renders 0 preview badges
+        const slot0Badge = getPreviewBadgeInSlot(s.overlayGfx, s.getArmoryTurretSlotRect(0));
+        expect(slot0Badge.bgBoxes).toHaveLength(0);
+        expect(slot0Badge.borderRects).toHaveLength(0);
+        expect(slot0Badge.playTris).toHaveLength(0);
+
+        // Slots 1..5 (all 5 locked unaffordable turrets) render exact 1 preview badge each, clearing titleText, subText, and card edges
+        expect(countBadgesAcrossSlots(s)).toBe(5);
+        for (let i = 1; i < 6; i += 1) {
+          const rect = s.getArmoryTurretSlotRect(i);
+          const badge = getPreviewBadgeInSlot(s.overlayGfx, rect);
+          expect(badge.bgBoxes, `slot ${i} bg box`).toHaveLength(1);
+          expect(badge.borderRects, `slot ${i} 4 border rects`).toHaveLength(4);
+          expect(badge.playTris, `slot ${i} play triangle`).toHaveLength(1);
+
+          // Existing locked slot text & #94a3b8 color contract preserved
+          const slotTexts = s.armoryTurretSlots[i]!;
+          expect(slotTexts.titleText.style.color).toBe('#94a3b8');
+          expect(slotTexts.subText.style.color).toBe('#94a3b8');
+          expect(slotTexts.subText.text).toContain('灰烬 · 轻点试射');
+
+          // Horizontal clearance: titleText (14px bold) & subText (12px) clear badge left edge (rect.x + 202), and badge clears card right edge by 8px
+          const titleRightX = slotTexts.titleText.x + estimateCjk12PxWidth(slotTexts.titleText.text) * (14 / 12);
+          const subRightX = slotTexts.subText.x + estimateCjk12PxWidth(slotTexts.subText.text);
+          expect(badge.bx - titleRightX, `slot ${i} title clears badge`).toBeGreaterThanOrEqual(50);
+          expect(badge.bx - subRightX, `slot ${i} sub clears badge`).toBeGreaterThanOrEqual(70);
+          expect(rect.x + rect.w - (badge.bx + BADGE_SIZE), `slot ${i} right margin`).toBe(8);
+          expect(badge.by - rect.y, `slot ${i} top margin`).toBe(20);
+          expect(rect.y + rect.h - (badge.by + BADGE_SIZE), `slot ${i} bottom margin`).toBe(24);
+        }
+
+        // Also check desktop longest title "[6] 折潮 · 回旋投刃" clears badge by >= 50px
+        const longestDesktopTitleW = estimateCjk12PxWidth('[6] 折潮 · 回旋投刃') * (14 / 12);
+        expect(202 - (10 + longestDesktopTitleW)).toBeGreaterThanOrEqual(50);
+
+        // 60 steady frames in Armory produce 0 idle redraws & 0 earcut calls
+        scene.update(1000, 16.67);
+        const clearsBeforeIdle60 = s.overlayGfx.clearCalls;
+        for (let f = 0; f < 60; f += 1) {
+          scene.update(1016.67 + f * 16.67, 16.67);
+        }
+        expect(s.overlayGfx.clearCalls).toBe(clearsBeforeIdle60);
+        assertZeroEarcut(s.overlayGfx, 'armory-idle-60');
+
+        // Clicking a locked turret slot directly on its ▶ preview badge launches Turret Showcase for that turret
+        const slot5Rect = s.getArmoryTurretSlotRect(5);
+        const slot5Badge = getPreviewBadgeInSlot(s.overlayGfx, slot5Rect);
+        s.handleArmoryClick(slot5Badge.bx + BADGE_SIZE * 0.5, slot5Badge.by + BADGE_SIZE * 0.5, true);
+        expect(s.turretShowcase.isOpen()).toBe(true);
+        expect(s.turretShowcase.getRenderState().turretDef?.id).toBe('tidereel');
+        expect(s.turretShowcase.getRenderState().mode).toBe('preview');
+
+        // Suppressor: Turret Showcase open renders 0 turret slot preview badges
+        s.renderOverlays();
+        assertZeroEarcut(s.overlayGfx, 'showcase-open');
+        expect(countBadgesAcrossSlots(s)).toBe(0);
+        s.closeTurretShowcase();
+        s.renderOverlays();
+        expect(countBadgesAcrossSlots(s)).toBe(5);
+
+        // --- Part 2: Unlocked turret (slot 1 unlocked) -> 0 badges on slots 0..1, 4 badges on slots 2..5 ---
+        scene.getMetaStore().resetForTesting({
+          ash: 8,
+          totalAshEarned: 88,
+          unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+          selectedTurretId: 'ashrain',
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        s.renderOverlays();
+        expect(getPreviewBadgeInSlot(s.overlayGfx, s.getArmoryTurretSlotRect(0)).bgBoxes).toHaveLength(0);
+        expect(getPreviewBadgeInSlot(s.overlayGfx, s.getArmoryTurretSlotRect(1)).bgBoxes).toHaveLength(0);
+        expect(getPreviewBadgeInSlot(s.overlayGfx, s.getArmoryTurretSlotRect(1)).playTris).toHaveLength(0);
+        for (let i = 2; i < 6; i += 1) {
+          const b = getPreviewBadgeInSlot(s.overlayGfx, s.getArmoryTurretSlotRect(i));
+          expect(b.bgBoxes, `unlocked-case slot ${i} bg`).toHaveLength(1);
+          expect(b.playTris, `unlocked-case slot ${i} tri`).toHaveLength(1);
+        }
+        expect(countBadgesAcrossSlots(s)).toBe(4);
+
+        // --- Part 3: Affordable locked turret (80 Ash -> slot 1 gold affordable) -> 0 badges on slot 1, 4 badges on slots 2..5 ---
+        scene.getMetaStore().resetForTesting({
+          ash: 80,
+          totalAshEarned: 80,
+          unlockedTurretIds: ['ashrain'],
+          selectedTurretId: 'ashrain',
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        s.renderOverlays();
+        expect(getPreviewBadgeInSlot(s.overlayGfx, s.getArmoryTurretSlotRect(0)).bgBoxes).toHaveLength(0);
+        expect(getPreviewBadgeInSlot(s.overlayGfx, s.getArmoryTurretSlotRect(1)).bgBoxes).toHaveLength(0);
+        expect(getPreviewBadgeInSlot(s.overlayGfx, s.getArmoryTurretSlotRect(1)).playTris).toHaveLength(0);
+        for (let i = 2; i < 6; i += 1) {
+          const b = getPreviewBadgeInSlot(s.overlayGfx, s.getArmoryTurretSlotRect(i));
+          expect(b.bgBoxes, `affordable-case slot ${i} bg`).toHaveLength(1);
+          expect(b.playTris, `affordable-case slot ${i} tri`).toHaveLength(1);
+        }
+        expect(countBadgesAcrossSlots(s)).toBe(4);
+
+        // --- Part 4: isNextTarget locked turret (65 Ash, cards & bonuses maxed -> slot 1 has beacon + progress bar + ▶ badge with 0 overlap) ---
+        scene.getMetaStore().resetForTesting({
+          ash: 65,
+          totalAshEarned: 3000,
+          unlockedTurretIds: ['ashrain'],
+          selectedTurretId: 'ashrain',
+          unlockedCardIds: ALL_META_CARD_IDS,
+          bonusLevels: ALL_MAXED_BONUSES,
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        s.renderOverlays();
+        assertZeroEarcut(s.overlayGfx, 'isNextTarget-turret');
+        const slot1Rect = s.getArmoryTurretSlotRect(1);
+        const topBeacons = s.overlayGfx.fillRects.filter(
+          (r) =>
+            r.color === 0xbae6fd &&
+            r.alpha === 1 &&
+            r.x === slot1Rect.x + 2 &&
+            r.y === slot1Rect.y + 1.5 &&
+            r.w === slot1Rect.w - 4 &&
+            r.h === 2,
+        );
+        const progressTroughs = s.overlayGfx.fillRects.filter(
+          (r) =>
+            r.color === 0x557085 &&
+            r.alpha === 1 &&
+            r.x === slot1Rect.x + 10 &&
+            r.y === slot1Rect.y + slot1Rect.h - 7 &&
+            r.w === slot1Rect.w - 20 &&
+            r.h === 3,
+        );
+        const progressFills = s.overlayGfx.fillRects.filter(
+          (r) =>
+            r.color === 0xbae6fd &&
+            r.alpha === 1 &&
+            r.x === slot1Rect.x + 10 &&
+            r.y === slot1Rect.y + slot1Rect.h - 7 &&
+            r.h === 3 &&
+            r.w > 0,
+        );
+        const slot1Badge = getPreviewBadgeInSlot(s.overlayGfx, slot1Rect);
+        expect(topBeacons).toHaveLength(1);
+        expect(progressTroughs).toHaveLength(1);
+        expect(progressFills).toHaveLength(1);
+        expect(slot1Badge.bgBoxes).toHaveLength(1);
+        expect(slot1Badge.borderRects).toHaveLength(4);
+        expect(slot1Badge.playTris).toHaveLength(1);
+
+        const badgeRect: SlotRect = { x: slot1Badge.bx, y: slot1Badge.by, w: BADGE_SIZE, h: BADGE_SIZE };
+        expect(rectsOverlap(badgeRect, topBeacons[0]!)).toBe(false);
+        expect(rectsOverlap(badgeRect, progressTroughs[0]!)).toBe(false);
+        expect(rectsOverlap(badgeRect, progressFills[0]!)).toBe(false);
+        expect(badgeRect.y - (topBeacons[0]!.y + topBeacons[0]!.h)).toBeCloseTo(16.5, 6);
+        expect(progressTroughs[0]!.y - (badgeRect.y + badgeRect.h)).toBe(17);
+        expect(countBadgesAcrossSlots(s)).toBe(5);
+      } finally {
+        s.events.emit('shutdown');
+      }
+
+      // --- Part 5: Suppressors (?cards=all devCardsReadOnly, ?turret=ridgebreaker devJumpMode, ?stress=20 stressTargetCount) -> 0 badges ---
+      for (const query of ['?cards=all', '?turret=ridgebreaker', '?stress=20'] as const) {
+        win.location.search = query;
+        win.localStorage = createMemoryStorage();
+        saveMetaSave(win.localStorage, {
+          ...createDefaultMetaSaveData(),
+          ash: 8,
+          totalAshEarned: 8,
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        const devScene = new AshtideScene();
+        devScene.create();
+        const ds = devScene as unknown as BadgeSceneAccess;
+        try {
+          ds.sim.phase = 'defeat';
+          ds.openArmory(0);
+          ds.renderOverlays();
+          assertZeroEarcut(ds.overlayGfx, `suppressor-${query}`);
+          expect(countBadgesAcrossSlots(ds), `suppressor ${query} draws 0 preview badges`).toBe(0);
+        } finally {
+          ds.events.emit('shutdown');
+        }
+      }
+    } finally {
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
+      win.matchMedia = prevMatchMedia;
+      win.innerWidth = prevInnerWidth;
+      win.navigator = prevNavigator;
+    }
+  });
+
+  it('79. [Wave-32F] Cross-tab already-unlocked Showcase launch shows next-run armoryNotice when paused mid-run (both Tab-B-selected and Tab-B-unselected branches) while preserving "可直接出击" post-defeat', () => {
+    type Wave32FShowcaseAccess = Omit<SceneTestAccess, 'turretShowcase'> & {
+      armoryNotice: string;
+      armoryLoadoutChanged: boolean;
+      turretShowcase: {
+        isOpen: () => boolean;
+      };
+      openTurretShowcase: (turretId: string, mode: 'unlock' | 'preview', applyLock?: boolean) => void;
+      closeTurretShowcase: () => void;
+      handleShowcaseLaunchAction: (fromPointerClick: boolean) => void;
+    };
+
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+    };
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+
+    const runCase = (
+      phase: 'combat' | 'defeat',
+      tabBSelectedTurretId: 'cinderlob' | 'ashrain',
+      expectedNotice: string,
+    ): void => {
+      win.location.search = '';
+      win.localStorage = createMemoryStorage();
+      saveMetaSave(win.localStorage, {
+        ...createDefaultMetaSaveData(),
+        ash: 250,
+        totalAshEarned: 250,
+        unlockedTurretIds: ['ashrain'],
+        selectedTurretId: 'ashrain',
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as Wave32FShowcaseAccess;
+
+      try {
+        s.sim.phase = phase;
+        if (phase === 'combat') {
+          s.sim.tide = 2;
+        }
+        expect(s.sim.turret.spec.id).toBe('ashrain');
+
+        // Tab A opens Armory and previews locked affordable cinderlob (210 Ash <= 250 Ash)
+        s.openArmory(0);
+        s.openTurretShowcase('cinderlob', 'preview', false);
+        s.renderOverlays();
+        expect(s.armoryOpen).toBe(true);
+        expect(s.turretShowcase.isOpen()).toBe(true);
+
+        // Cross-tab Tab B unlocks cinderlob in localStorage (with or without selecting it)
+        saveMetaSave(win.localStorage, {
+          ...createDefaultMetaSaveData(),
+          ash: 40,
+          totalAshEarned: 250,
+          unlockedTurretIds: ['ashrain', 'cinderlob'],
+          selectedTurretId: tabBSelectedTurretId,
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+
+        // Tab A taps "解锁并试射" -> hits cross-tab race guard #2 -> handleAlreadyUnlockedInShowcase()
+        s.handleShowcaseLaunchAction(true);
+
+        expect(s.armoryOpen).toBe(true);
+        expect(s.turretShowcase.isOpen()).toBe(true);
+        expect(s.sim.turret.spec.id).toBe('ashrain');
+        expect(scene.getMetaStore().getState().unlockedTurretIds).toContain('cinderlob');
+        expect(scene.getMetaStore().getState().selectedTurretId).toBe('cinderlob');
+        expect(s.armoryLoadoutChanged).toBe(true);
+        expect(s.armoryNotice).toBe(expectedNotice);
+        if (phase === 'combat') {
+          expect(s.armoryNotice).not.toContain('可直接出击');
+        }
+
+        // Closing Showcase renders the exact notice in Armory's armoryNoticeLabel
+        s.closeTurretShowcase();
+        s.renderOverlays();
+        expect(s.turretShowcase.isOpen()).toBe(false);
+        expect(s.armoryNoticeLabel.visible).toBe(true);
+        expect(s.armoryNoticeLabel.text).toBe(expectedNotice);
+      } finally {
+        s.events.emit('shutdown');
+      }
+    };
+
+    try {
+      // (a) Mid-run pause: both Tab B unlocked+selected cinderlob AND Tab B unlocked cinderlob keeping ashrain selected
+      runCase('combat', 'cinderlob', '余烬 已解锁并装配 · 新装备/改装将于下局生效');
+      runCase('combat', 'ashrain', '余烬 已解锁并装配 · 新装备/改装将于下局生效');
+
+      // (b) Post-defeat control: same cross-tab unlock preserves "可直接出击"
+      runCase('defeat', 'cinderlob', '余烬 已解锁并装配 · 可直接出击');
+      runCase('defeat', 'ashrain', '余烬 已解锁并装配 · 可直接出击');
+    } finally {
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
+    }
+  });
+
+  it('80. [Wave-32H] Armory owned bonus renders emerald ✓ badge (disambiguating Lv.1/5 from unowned Lv.0/5 next target) and locked Showcase CTA renders geometric padlock with 0 earcut & 0 idle churn', () => {
+    type SlotRect = { readonly x: number; readonly y: number; readonly w: number; readonly h: number };
+    type Wave32HSceneAccess = Omit<SceneTestAccess, 'turretShowcase'> & {
+      armoryBonusSlots: ReadonlyArray<{
+        titleText: { x: number; text: string };
+        subText: { x: number; text: string };
+      }>;
+      showcaseLaunchLabel: {
+        text: string;
+        visible: boolean;
+        x: number;
+        y: number;
+      };
+      turretShowcase: {
+        isOpen: () => boolean;
+      };
+      getArmoryBonusSlotRect: (index: number) => SlotRect;
+      openTurretShowcase: (turretId: string, mode: 'unlock' | 'preview', applyLock?: boolean) => void;
+      closeTurretShowcase: () => void;
+    };
+
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+      matchMedia?: (query: string) => { matches: boolean };
+      innerWidth?: number;
+      navigator?: { maxTouchPoints?: number };
+    };
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+    const prevMatchMedia = win.matchMedia;
+    const prevInnerWidth = win.innerWidth;
+    const prevNavigator = win.navigator;
+
+    const rectContains = (outer: SlotRect, inner: SlotRect): boolean =>
+      inner.x >= outer.x &&
+      inner.y >= outer.y &&
+      inner.x + inner.w <= outer.x + outer.w &&
+      inner.y + inner.h <= outer.y + outer.h;
+
+    const getOwnedBadgeInBonusSlot = (gfx: SceneTestAccess['overlayGfx'], rect: SlotRect) => {
+      const bx = rect.x + rect.w - 28;
+      const by = rect.y + 8;
+      const badgeRect: SlotRect = {
+        x: bx,
+        y: by,
+        w: ARMORY_OWNED_BONUS_BADGE_W,
+        h: ARMORY_OWNED_BONUS_BADGE_H,
+      };
+      const bgBoxes = gfx.fillRects.filter(
+        (r) =>
+          r.x === bx &&
+          r.y === by &&
+          r.w === ARMORY_OWNED_BONUS_BADGE_W &&
+          r.h === ARMORY_OWNED_BONUS_BADGE_H &&
+          r.color === 0x14291f &&
+          Math.abs(r.alpha - 0.98) < 1e-4,
+      );
+      const borderRects = gfx.fillRects.filter(
+        (r) =>
+          r.color === 0x4ade80 &&
+          Math.abs(r.alpha - 0.96) < 1e-4 &&
+          rectContains(badgeRect, r),
+      );
+      const checkTris = gfx.fillTriangles.filter((t) => {
+        if (t.color !== 0x86efac || t.alpha !== 1) return false;
+        const minX = Math.min(t.x0, t.x1, t.x2);
+        const maxX = Math.max(t.x0, t.x1, t.x2);
+        const minY = Math.min(t.y0, t.y1, t.y2);
+        const maxY = Math.max(t.y0, t.y1, t.y2);
+        return minX >= bx + 4 && maxX <= bx + 16 && minY >= by + 3 && maxY <= by + 13;
+      });
+      return { bx, by, badgeRect, bgBoxes, borderRects, checkTris };
+    };
+
+    const getTopBeaconsInSlot = (gfx: SceneTestAccess['overlayGfx'], rect: SlotRect) =>
+      gfx.fillRects.filter(
+        (r) =>
+          r.color === 0xbae6fd &&
+          r.alpha === 1 &&
+          r.x === rect.x + 2 &&
+          r.y === rect.y + 1.5 &&
+          r.w === rect.w - 4 &&
+          r.h === 2,
+      );
+
+    const getShowcasePadlockRects = (gfx: SceneTestAccess['overlayGfx']) =>
+      gfx.fillRects.filter(
+        (r) =>
+          rectContains(SHOWCASE_LAUNCH_BTN, r) &&
+          r.x >= SHOWCASE_LAUNCH_BTN.x + 2 &&
+          r.x + r.w < SHOWCASE_LAUNCH_BTN.x + 36 &&
+          r.y >= SHOWCASE_LAUNCH_BTN.y + 2 &&
+          r.y + r.h <= SHOWCASE_LAUNCH_BTN.y + SHOWCASE_LAUNCH_BTN.h - 2,
+      );
+
+    const assertZeroEarcut = (gfx: SceneTestAccess['overlayGfx'], label: string): void => {
+      expect(gfx.fillPathCalls, `${label}: zero fillPath`).toBe(0);
+      expect(gfx.strokePathCalls, `${label}: zero strokePath`).toBe(0);
+      expect(gfx.strokeRectCalls, `${label}: zero strokeRect`).toBe(0);
+      expect(gfx.fillRoundedRectCalls, `${label}: zero fillRoundedRect`).toBe(0);
+      expect(gfx.strokeRoundedRectCalls, `${label}: zero strokeRoundedRect`).toBe(0);
+      expect(gfx.fillCircleCalls, `${label}: zero fillCircle`).toBe(0);
+      expect(gfx.arcCalls, `${label}: zero arc`).toBe(0);
+    };
+
+    try {
+      win.location.search = '';
+      win.localStorage = createMemoryStorage();
+      win.matchMedia = (query: string) => ({ matches: query === '(pointer: coarse)' });
+      win.innerWidth = 390;
+      win.navigator = { maxTouchPoints: 5 };
+
+      const scene = new AshtideScene();
+      // Exact post-first-unlock state: 1 Ash remaining, hull_reinforce Lv.1/5 owned, cooling_manifold Lv.0/5 is next target
+      scene.getMetaStore().resetForTesting({
+        ash: 1,
+        totalAshEarned: 21,
+        unlockedTurretIds: ['ashrain'],
+        selectedTurretId: 'ashrain',
+        bonusLevels: {
+          hull_reinforce: 1,
+          barrel_calibration: 0,
+          cooling_manifold: 0,
+          ash_salvage: 0,
+        },
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      scene.create();
+      const s = scene as unknown as Wave32HSceneAccess;
+
+      try {
+        s.sim.phase = 'defeat';
+        s.openArmory(0);
+        s.renderOverlays();
+        assertZeroEarcut(s.overlayGfx, 'post-first-unlock');
+
+        const bonus0Rect = s.getArmoryBonusSlotRect(0);
+        const bonus1Rect = s.getArmoryBonusSlotRect(1);
+        const bonus2Rect = s.getArmoryBonusSlotRect(2);
+        const bonus3Rect = s.getArmoryBonusSlotRect(3);
+
+        // Slot 0 (hull_reinforce Lv.1/5): emerald ✓ badge present, 0xbae6fd top beacon absent, existing cyan fill/rail intact
+        const badge0 = getOwnedBadgeInBonusSlot(s.overlayGfx, bonus0Rect);
+        expect(badge0.bgBoxes).toHaveLength(1);
+        expect(badge0.borderRects).toHaveLength(4);
+        expect(badge0.checkTris).toHaveLength(4);
+        expect(getTopBeaconsInSlot(s.overlayGfx, bonus0Rect)).toHaveLength(0);
+        expect(
+          s.overlayGfx.fillRects.some(
+            (r) =>
+              r.x === bonus0Rect.x &&
+              r.y === bonus0Rect.y &&
+              r.w === bonus0Rect.w &&
+              r.h === bonus0Rect.h &&
+              r.color === 0x14222b,
+          ),
+        ).toBe(true);
+        expect(
+          s.overlayGfx.fillRects.some(
+            (r) =>
+              r.x === bonus0Rect.x + 1.5 &&
+              r.y === bonus0Rect.y + 1.5 &&
+              r.w === 2 &&
+              r.h === bonus0Rect.h - 3 &&
+              r.color === 0x38bdf8,
+          ),
+        ).toBe(true);
+        // Title / subtext / pip clearance
+        const slot0TitleRight =
+          s.armoryBonusSlots[0]!.titleText.x +
+          estimateCjk12PxWidth(s.armoryBonusSlots[0]!.titleText.text) * (14 / 12);
+        expect(badge0.bx - slot0TitleRight).toBeGreaterThanOrEqual(43);
+        expect(bonus0Rect.y + 42 - (badge0.by + ARMORY_OWNED_BONUS_BADGE_H)).toBeGreaterThanOrEqual(10);
+        expect(bonus0Rect.y + 59 - (badge0.by + ARMORY_OWNED_BONUS_BADGE_H)).toBeGreaterThanOrEqual(30);
+
+        // Slot 2 (cooling_manifold Lv.0/5, unowned next target): exact 1 top beacon, ZERO emerald ✓ badge
+        expect(getTopBeaconsInSlot(s.overlayGfx, bonus2Rect)).toHaveLength(1);
+        const badge2 = getOwnedBadgeInBonusSlot(s.overlayGfx, bonus2Rect);
+        expect(badge2.bgBoxes).toHaveLength(0);
+        expect(badge2.borderRects).toHaveLength(0);
+        expect(badge2.checkTris).toHaveLength(0);
+
+        // Slots 1 & 3 (unowned Lv.0): ZERO emerald ✓ badge
+        for (const [idx, rect] of [
+          [1, bonus1Rect],
+          [3, bonus3Rect],
+        ] as const) {
+          const b = getOwnedBadgeInBonusSlot(s.overlayGfx, rect);
+          expect(b.bgBoxes, `unowned slot ${idx} bg`).toHaveLength(0);
+          expect(b.borderRects, `unowned slot ${idx} border`).toHaveLength(0);
+          expect(b.checkTris, `unowned slot ${idx} check`).toHaveLength(0);
+        }
+
+        // 0 steady-state idle redraws over 60 frames & 0 earcut calls
+        scene.update(1000, 16.67);
+        const clearsBeforeIdle = s.overlayGfx.clearCalls;
+        for (let f = 0; f < 60; f += 1) {
+          scene.update(1016.67 + f * 16.67, 16.67);
+        }
+        expect(s.overlayGfx.clearCalls).toBe(clearsBeforeIdle);
+        assertZeroEarcut(s.overlayGfx, 'armory-idle-60');
+
+        // Maxed (Lv.5/5) & unowned (Lv.0) slots render ZERO ✓ badge, while Lv.1..4 owned slots render ✓ badge
+        scene.getMetaStore().resetForTesting({
+          ash: 100,
+          totalAshEarned: 1500,
+          unlockedTurretIds: ['ashrain'],
+          selectedTurretId: 'ashrain',
+          bonusLevels: {
+            hull_reinforce: 5,
+            barrel_calibration: 1,
+            cooling_manifold: 5,
+            ash_salvage: 0,
+          },
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        s.renderOverlays();
+        assertZeroEarcut(s.overlayGfx, 'maxed-vs-owned');
+        expect(getOwnedBadgeInBonusSlot(s.overlayGfx, bonus0Rect).bgBoxes).toHaveLength(0);
+        expect(getOwnedBadgeInBonusSlot(s.overlayGfx, bonus0Rect).checkTris).toHaveLength(0);
+        expect(getOwnedBadgeInBonusSlot(s.overlayGfx, bonus2Rect).bgBoxes).toHaveLength(0);
+        expect(getOwnedBadgeInBonusSlot(s.overlayGfx, bonus3Rect).bgBoxes).toHaveLength(0);
+        // Slot 1 (Lv.1/5 owned & affordable at 100 Ash >= 98) DOES render the emerald ✓ badge over 0x221b11 fill
+        expect(getOwnedBadgeInBonusSlot(s.overlayGfx, bonus1Rect).bgBoxes).toHaveLength(1);
+        expect(getOwnedBadgeInBonusSlot(s.overlayGfx, bonus1Rect).borderRects).toHaveLength(4);
+        expect(getOwnedBadgeInBonusSlot(s.overlayGfx, bonus1Rect).checkTris).toHaveLength(4);
+
+        // --- Part 2: Showcase locked unaffordable (ridgebreaker at 8 Ash) renders padlock; unlocked (ashrain) renders 0 ---
+        scene.getMetaStore().resetForTesting({
+          ash: 8,
+          totalAshEarned: 8,
+          unlockedTurretIds: ['ashrain'],
+          selectedTurretId: 'ashrain',
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        s.openTurretShowcase('ridgebreaker', 'preview', false);
+        s.renderOverlays();
+        assertZeroEarcut(s.overlayGfx, 'showcase-locked-padlock');
+        expect(s.turretShowcase.isOpen()).toBe(true);
+        expect(s.showcaseLaunchLabel.text).toBe('还差 72 灰烬');
+
+        const lockedPadlock = getShowcasePadlockRects(s.overlayGfx);
+        expect(lockedPadlock).toHaveLength(5);
+        expect(lockedPadlock.filter((r) => r.color === 0x94a3b8)).toHaveLength(3);
+        expect(lockedPadlock.filter((r) => r.color === 0xcbd5e1)).toHaveLength(1);
+        expect(lockedPadlock.filter((r) => r.color === 0x1e293b)).toHaveLength(1);
+        // Padlock right edge clears centered 16px bold "还差 72 灰烬" label cleanly
+        const padlockRightX = Math.max(...lockedPadlock.map((r) => r.x + r.w));
+        const labelHalfW = estimateCjk12PxWidth(s.showcaseLaunchLabel.text) * (16 / 12) * 0.5;
+        expect(s.showcaseLaunchLabel.x - labelHalfW - padlockRightX).toBeGreaterThanOrEqual(20);
+
+        // Unlocked Showcase (ashrain) draws ZERO padlock rects
+        s.openTurretShowcase('ashrain', 'preview', false);
+        s.renderOverlays();
+        assertZeroEarcut(s.overlayGfx, 'showcase-unlocked-no-padlock');
+        expect(getShowcasePadlockRects(s.overlayGfx)).toHaveLength(0);
+      } finally {
+        s.events.emit('shutdown');
+      }
+    } finally {
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
+      win.matchMedia = prevMatchMedia;
+      win.innerWidth = prevInnerWidth;
+      win.navigator = prevNavigator;
+    }
+  });
+
+  it('81. [Wave-32I] Mid-run Showcase [Enter] unlocks affordable locked turret in-place while preserving active SimState, keeping [Space] and unlocked-turret [Enter] blocked', () => {
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      ash: 100,
+      totalAshEarned: 100,
+      unlockedTurretIds: ['ashrain'],
+      selectedTurretId: 'ashrain',
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    try {
+      // Establish active mid-run progress (kills >= 1 -> isActiveMidRunProgress() === true)
+      s.sim.phase = 'combat';
+      s.sim.tide = 2;
+      s.sim.kills = 8;
+      const midRunSim = s.sim;
+
+      // Open Armory mid-run and enter Showcase preview on locked affordable ridgebreaker (cost 80 <= 100 Ash)
+      s.keysByCode.get(72)?.emit('down', {}, { repeat: false }); // [H]
+      expect(s.armoryOpen).toBe(true);
+      expect(s.armoryInputLockMs).toBe(0);
+      leftClick(
+        s,
+        ARMORY_PREVIEW_BTN.x + ARMORY_PREVIEW_BTN.w * 0.5,
+        ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h * 0.5,
+      ); // opens preview Showcase on ashrain
+      leftClick(
+        s,
+        SHOWCASE_NEXT_BTN.x + SHOWCASE_NEXT_BTN.w * 0.5,
+        SHOWCASE_NEXT_BTN.y + SHOWCASE_NEXT_BTN.h * 0.5,
+      ); // steps preview Showcase to locked affordable ridgebreaker
+      scene.update(1000, 16.67);
+      expect(scene.getTurretShowcaseState().open).toBe(true);
+      expect(scene.getTurretShowcaseState().turretDef?.id).toBe('ridgebreaker');
+      expect(scene.getTurretShowcaseState().mode).toBe('preview');
+      expect(s.showcaseLaunchLabel.text).toBe('解锁并试射 (-80)');
+
+      // [Space] MUST stay blocked even on unlockable mid-run Showcase CTA
+      s.keysByCode.get(32)?.emit('down', {}, { repeat: false });
+      expect(scene.getMetaStore().getState().unlockedTurretIds).toEqual(['ashrain']);
+      expect(scene.getMetaStore().getState().ash).toBe(100);
+      expect(s.sim).toBe(midRunSim);
+      expect(s.armoryOpen).toBe(true);
+
+      // [Enter] unlocks ridgebreaker in-place without abandoning mid-run SimState!
+      s.keysByCode.get(13)?.emit('down', {}, { repeat: false });
+      scene.update(1050, 16.67);
+      expect(scene.getMetaStore().getState().unlockedTurretIds).toContain('ridgebreaker');
+      expect(scene.getMetaStore().getState().selectedTurretId).toBe('ridgebreaker');
+      expect(scene.getMetaStore().getState().ash).toBe(20);
+      expect(s.sim).toBe(midRunSim);
+      expect(s.armoryOpen).toBe(true);
+      expect(scene.getTurretShowcaseState().open).toBe(true);
+      expect(scene.getTurretShowcaseState().mode).toBe('unlock');
+      expect(scene.getTurretShowcaseState().turretDef?.id).toBe('ridgebreaker');
+      expect(s.armoryMidRunRestartArmed).toBe(false);
+
+      // Wait for unlock showcase entry lock (180ms) to expire; ridgebreaker is now unlocked ('launch' CTA)
+      advanceMs(scene, 220, 50);
+      expect(s.armoryInputLockMs).toBe(0);
+      expect(s.showcaseLaunchLabel.text).toBe('放弃重开');
+
+      // Pressing [Enter] on unlocked/launchable turret mid-run MUST remain blocked (neither arms nor abandons run!)
+      s.keysByCode.get(13)?.emit('down', {}, { repeat: false });
+      expect(s.sim).toBe(midRunSim);
+      expect(s.armoryOpen).toBe(true);
+      expect(scene.getTurretShowcaseState().open).toBe(true);
+      expect(s.armoryMidRunRestartArmed).toBe(false);
+
+      // Pressing [Space] also stays blocked
+      s.keysByCode.get(32)?.emit('down', {}, { repeat: false });
+      expect(s.sim).toBe(midRunSim);
+      expect(s.armoryOpen).toBe(true);
+      expect(s.armoryMidRunRestartArmed).toBe(false);
+    } finally {
+      s.events.emit('shutdown');
     }
   });
 });

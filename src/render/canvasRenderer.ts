@@ -1,11 +1,22 @@
+import { FLARE_SKITTER_POUNCE_MIN_Y, TOP_ENGAGE_Y } from '../sim/constants';
 import {
+  ASH_WARDER_CRIT_FLASH_HEX,
+  ASH_WARDER_CRIT_PULSE_HZ,
+  ASH_WARDER_CRIT_STEADY_HEX,
+  ASH_WARDER_CRIT_VOID_HEX,
   KILN_RAM_PRE_ENRAGE_PULSE_HZ,
   SCORCH_HEXER_APPROACH_MIN_RATIO,
   SCORCH_HEXER_APPROACH_PULSE_HZ,
+  SLAG_AEGIS_SHIELD_CRACK_FLASH_HEX,
+  SLAG_AEGIS_SHIELD_CRACK_PULSE_HZ,
+  SLAG_AEGIS_SHIELD_CRACK_STEADY_HEX,
   computeKilnRamPreEnrageRatio,
   computeScorchHexerApproachRatio,
+  isAshWarderCriticalAuraUnstable,
+  isKilnRamVisualEnraged,
+  isSlagAegisShieldCracking,
 } from './ashlingVisuals';
-import { clamp, clamp01, sanitizeDtMs } from './config';
+import { DEFAULT_FEEL_CONFIG, clamp, clamp01, sanitizeDtMs } from './config';
 import type {
   AshlingEliteAffixId,
   EnemyArchetype,
@@ -44,6 +55,9 @@ const CANVAS_ZERO_SHAKE: MutableShakeSample = {
   offsetY: 0,
   rotationRad: 0,
 };
+
+const CANVAS_SHAKE_OVERRIDE_MAX_OFFSET_PX = 24;
+const CANVAS_SHAKE_OVERRIDE_MAX_ROTATION_RAD = 0.12;
 
 interface MutableScorchHexerApproachScratch {
   kind: string;
@@ -85,6 +99,32 @@ const KILN_RAM_PRE_ENRAGE_SCRATCH: MutableKilnRamPreEnrageScratch = {
   hp: undefined,
   maxHp: undefined,
   enraged: undefined,
+};
+
+interface MutableAshWarderCritScratch {
+  kind: string;
+  shield: number;
+  hp: number | undefined;
+  maxHp: number | undefined;
+}
+
+const ASH_WARDER_CRIT_SCRATCH: MutableAshWarderCritScratch = {
+  kind: 'ash-warder',
+  shield: 0,
+  hp: undefined,
+  maxHp: undefined,
+};
+
+interface MutableSlagAegisShieldCrackScratch {
+  kind: string;
+  shield: number;
+  maxShield: number;
+}
+
+const SLAG_AEGIS_SHIELD_CRACK_SCRATCH: MutableSlagAegisShieldCrackScratch = {
+  kind: 'slag-aegis',
+  shield: 0,
+  maxShield: 0,
 };
 
 const DAMAGE_TIER_PASS_ORDER: readonly DamageNumberItem['tier'][] = ['armored', 'normal', 'crit'];
@@ -165,7 +205,6 @@ const MUTED_SCORCH_NEAR_CORE = '#D99226';
 const BRIGHT_SCORCH_NEAR_CORE = '#FEF08A';
 const SCORCH_WAKE_NEAR_DEATH_MIN_Y = 560;
 const SCORCH_WAKE_NEAR_ZONE_BACKING_ALPHA = 0.86;
-const FLARE_SKITTER_POUNCE_MIN_Y = 600;
 const FLARE_SKITTER_POUNCE_PULSE_HZ = 1.8;
 const FLARE_SKITTER_POUNCE_BACKING_ALPHA = 0.84;
 const FLARE_SKITTER_POUNCE_BACK_START_RAD = (5 * Math.PI) / 180;
@@ -243,6 +282,33 @@ function channelToHex2(value: number): string {
   return HEX_DIGITS.charAt(clamped >> 4) + HEX_DIGITS.charAt(clamped & 0x0f);
 }
 
+function hexNumberToCss(hex: number): string {
+  return (
+    '#' +
+    channelToHex2((hex >>> 16) & 255) +
+    channelToHex2((hex >>> 8) & 255) +
+    channelToHex2(hex & 255)
+  );
+}
+
+const WARDER_CRIT_STEADY_R = (ASH_WARDER_CRIT_STEADY_HEX >>> 16) & 255;
+const WARDER_CRIT_STEADY_G = (ASH_WARDER_CRIT_STEADY_HEX >>> 8) & 255;
+const WARDER_CRIT_STEADY_B = ASH_WARDER_CRIT_STEADY_HEX & 255;
+const WARDER_CRIT_FLASH_R = (ASH_WARDER_CRIT_FLASH_HEX >>> 16) & 255;
+const WARDER_CRIT_FLASH_G = (ASH_WARDER_CRIT_FLASH_HEX >>> 8) & 255;
+const WARDER_CRIT_FLASH_B = ASH_WARDER_CRIT_FLASH_HEX & 255;
+const MUTED_WARDER_CRIT_OUTER = hexNumberToCss(ASH_WARDER_CRIT_STEADY_HEX);
+const BRIGHT_WARDER_CRIT_OUTER = hexNumberToCss(ASH_WARDER_CRIT_FLASH_HEX);
+const WARDER_CRIT_VOID_COLOR = hexNumberToCss(ASH_WARDER_CRIT_VOID_HEX);
+const AEGIS_CRACK_STEADY_R = (SLAG_AEGIS_SHIELD_CRACK_STEADY_HEX >>> 16) & 255;
+const AEGIS_CRACK_STEADY_G = (SLAG_AEGIS_SHIELD_CRACK_STEADY_HEX >>> 8) & 255;
+const AEGIS_CRACK_STEADY_B = SLAG_AEGIS_SHIELD_CRACK_STEADY_HEX & 255;
+const AEGIS_CRACK_FLASH_R = (SLAG_AEGIS_SHIELD_CRACK_FLASH_HEX >>> 16) & 255;
+const AEGIS_CRACK_FLASH_G = (SLAG_AEGIS_SHIELD_CRACK_FLASH_HEX >>> 8) & 255;
+const AEGIS_CRACK_FLASH_B = SLAG_AEGIS_SHIELD_CRACK_FLASH_HEX & 255;
+const MUTED_AEGIS_SHIELD_CRACK = hexNumberToCss(SLAG_AEGIS_SHIELD_CRACK_STEADY_HEX);
+const BRIGHT_AEGIS_SHIELD_CRACK = hexNumberToCss(SLAG_AEGIS_SHIELD_CRACK_FLASH_HEX);
+
 function lerpHexRgb(
   r0: number,
   g0: number,
@@ -306,11 +372,13 @@ interface FlashPaletteCache {
   ashRingOuter: string;
   ashRingInner: string;
   aegisCyan: string;
+  aegisShieldCrack: string;
   amberAccent: string;
   amberCore: string;
   warderAuraDisc: string;
   warderTeal: string;
   warderCrest: string;
+  warderCritOuter: string;
   broodViolet: string;
   broodPodBroken: string;
   broodRuptureCrack: string;
@@ -341,11 +409,13 @@ const FLASH_PALETTE_CACHE: FlashPaletteCache = {
   ashRingOuter: PALETTE.feedback.ashRingOuter,
   ashRingInner: BRIGHT_ASH_RING_INNER,
   aegisCyan: BRIGHT_AEGIS_CYAN,
+  aegisShieldCrack: BRIGHT_AEGIS_SHIELD_CRACK,
   amberAccent: BRIGHT_AMBER_ACCENT,
   amberCore: BRIGHT_AMBER_CORE,
   warderAuraDisc: BRIGHT_WARDER_DISC,
   warderTeal: BRIGHT_WARDER_TEAL,
   warderCrest: BRIGHT_WARDER_CREST,
+  warderCritOuter: BRIGHT_WARDER_CRIT_OUTER,
   broodViolet: BRIGHT_BROOD_VIOLET,
   broodPodBroken: BRIGHT_BROOD_POD_BROKEN,
   broodRuptureCrack: BRIGHT_BROOD_RUPTURE_CRACK,
@@ -380,11 +450,13 @@ function syncFlashPaletteCache(flashIntensity: number): FlashPaletteCache {
     FLASH_PALETTE_CACHE.ashRingOuter = MUTED_ASH_RING_OUTER;
     FLASH_PALETTE_CACHE.ashRingInner = MUTED_ASH_RING_INNER;
     FLASH_PALETTE_CACHE.aegisCyan = MUTED_AEGIS_CYAN;
+    FLASH_PALETTE_CACHE.aegisShieldCrack = MUTED_AEGIS_SHIELD_CRACK;
     FLASH_PALETTE_CACHE.amberAccent = MUTED_AMBER_ACCENT;
     FLASH_PALETTE_CACHE.amberCore = MUTED_AMBER_CORE;
     FLASH_PALETTE_CACHE.warderAuraDisc = MUTED_WARDER_DISC;
     FLASH_PALETTE_CACHE.warderTeal = MUTED_WARDER_TEAL;
     FLASH_PALETTE_CACHE.warderCrest = MUTED_WARDER_CREST;
+    FLASH_PALETTE_CACHE.warderCritOuter = MUTED_WARDER_CRIT_OUTER;
     FLASH_PALETTE_CACHE.broodViolet = MUTED_BROOD_VIOLET;
     FLASH_PALETTE_CACHE.broodPodBroken = MUTED_BROOD_POD_BROKEN;
     FLASH_PALETTE_CACHE.broodRuptureCrack = MUTED_BROOD_RUPTURE_CRACK;
@@ -412,11 +484,13 @@ function syncFlashPaletteCache(flashIntensity: number): FlashPaletteCache {
     FLASH_PALETTE_CACHE.ashRingOuter = PALETTE.feedback.ashRingOuter;
     FLASH_PALETTE_CACHE.ashRingInner = BRIGHT_ASH_RING_INNER;
     FLASH_PALETTE_CACHE.aegisCyan = BRIGHT_AEGIS_CYAN;
+    FLASH_PALETTE_CACHE.aegisShieldCrack = BRIGHT_AEGIS_SHIELD_CRACK;
     FLASH_PALETTE_CACHE.amberAccent = BRIGHT_AMBER_ACCENT;
     FLASH_PALETTE_CACHE.amberCore = BRIGHT_AMBER_CORE;
     FLASH_PALETTE_CACHE.warderAuraDisc = BRIGHT_WARDER_DISC;
     FLASH_PALETTE_CACHE.warderTeal = BRIGHT_WARDER_TEAL;
     FLASH_PALETTE_CACHE.warderCrest = BRIGHT_WARDER_CREST;
+    FLASH_PALETTE_CACHE.warderCritOuter = BRIGHT_WARDER_CRIT_OUTER;
     FLASH_PALETTE_CACHE.broodViolet = BRIGHT_BROOD_VIOLET;
     FLASH_PALETTE_CACHE.broodPodBroken = BRIGHT_BROOD_POD_BROKEN;
     FLASH_PALETTE_CACHE.broodRuptureCrack = BRIGHT_BROOD_RUPTURE_CRACK;
@@ -444,6 +518,15 @@ function syncFlashPaletteCache(flashIntensity: number): FlashPaletteCache {
     FLASH_PALETTE_CACHE.ashRingOuter = lerpHexRgb(181, 166, 146, 217, 203, 181, flashIntensity);
     FLASH_PALETTE_CACHE.ashRingInner = lerpHexRgb(169, 160, 144, 196, 185, 166, flashIntensity);
     FLASH_PALETTE_CACHE.aegisCyan = lerpHexRgb(94, 163, 204, 103, 232, 249, flashIntensity);
+    FLASH_PALETTE_CACHE.aegisShieldCrack = lerpHexRgb(
+      AEGIS_CRACK_STEADY_R,
+      AEGIS_CRACK_STEADY_G,
+      AEGIS_CRACK_STEADY_B,
+      AEGIS_CRACK_FLASH_R,
+      AEGIS_CRACK_FLASH_G,
+      AEGIS_CRACK_FLASH_B,
+      flashIntensity,
+    );
     FLASH_PALETTE_CACHE.amberAccent = lerpHexRgb(217, 146, 38, 251, 168, 60, flashIntensity);
     FLASH_PALETTE_CACHE.amberCore = lerpHexRgb(234, 179, 76, 254, 240, 138, flashIntensity);
     const qDiscFlash = quantizeWarderAuraDiscFlash(flashIntensity);
@@ -455,6 +538,15 @@ function syncFlashPaletteCache(flashIntensity: number): FlashPaletteCache {
           : lerpHexRgb(45, 168, 154, 45, 212, 191, qDiscFlash);
     FLASH_PALETTE_CACHE.warderTeal = lerpHexRgb(45, 168, 157, 45, 212, 191, flashIntensity);
     FLASH_PALETTE_CACHE.warderCrest = lerpHexRgb(116, 207, 196, 204, 251, 241, flashIntensity);
+    FLASH_PALETTE_CACHE.warderCritOuter = lerpHexRgb(
+      WARDER_CRIT_STEADY_R,
+      WARDER_CRIT_STEADY_G,
+      WARDER_CRIT_STEADY_B,
+      WARDER_CRIT_FLASH_R,
+      WARDER_CRIT_FLASH_G,
+      WARDER_CRIT_FLASH_B,
+      flashIntensity,
+    );
     FLASH_PALETTE_CACHE.broodViolet = lerpHexRgb(212, 130, 236, 245, 194, 255, flashIntensity);
     FLASH_PALETTE_CACHE.broodPodBroken = lerpHexRgb(229, 164, 50, 253, 224, 71, flashIntensity);
     FLASH_PALETTE_CACHE.broodRuptureCrack =
@@ -617,6 +709,56 @@ const EMPTY_RENDER_OPTIONS: RenderCanvasOptions = {};
 
 function finiteOr(value: number, fallback: number): number {
   return Number.isFinite(value) ? value : fallback;
+}
+
+function sanitizeShakeComponent(value: number, maxAbs: number): number {
+  if (!Number.isFinite(value) || value === 0) {
+    return 0;
+  }
+  return clamp(value, -maxAbs, maxAbs);
+}
+
+function isCanvasEnemyVisualEnraged(enemy: RenderEnemySnapshot): boolean {
+  if (enemy.species === 'kiln-ram') {
+    if (Number.isFinite(enemy.hp) && enemy.hp <= 0) {
+      return false;
+    }
+    KILN_RAM_PRE_ENRAGE_SCRATCH.kind = 'kiln-ram';
+    KILN_RAM_PRE_ENRAGE_SCRATCH.shield = enemy.shield;
+    KILN_RAM_PRE_ENRAGE_SCRATCH.maxShield = enemy.maxShield;
+    KILN_RAM_PRE_ENRAGE_SCRATCH.hp = enemy.hp;
+    KILN_RAM_PRE_ENRAGE_SCRATCH.maxHp = enemy.maxHp;
+    KILN_RAM_PRE_ENRAGE_SCRATCH.enraged = enemy.enraged;
+    return isKilnRamVisualEnraged(KILN_RAM_PRE_ENRAGE_SCRATCH);
+  }
+  return enemy.enraged === true;
+}
+
+function isEnemySelfDestructVolatile(enemy: RenderEnemySnapshot): boolean {
+  return enemy.selfDestructOnAttack === true;
+}
+
+function isActiveWarderGroundAuraEmitter(
+  enemy: RenderEnemySnapshot,
+  isHorizontal: boolean,
+): boolean {
+  const rawRadius = enemy.bulwarkAuraRadius;
+  if (rawRadius === undefined || !Number.isFinite(rawRadius) || rawRadius <= 0) {
+    return false;
+  }
+  if (!Number.isFinite(enemy.hp) || enemy.hp <= 0) {
+    return false;
+  }
+  if (!Number.isFinite(enemy.x) || !Number.isFinite(enemy.y)) {
+    return false;
+  }
+  if (!Number.isFinite(enemy.radius) || enemy.radius <= 0) {
+    return false;
+  }
+  if (!isHorizontal && enemy.y + enemy.radius <= TOP_ENGAGE_Y) {
+    return false;
+  }
+  return true;
 }
 
 function sanitizeRoad(
@@ -1128,17 +1270,12 @@ function drawEnemyGroundAuras(
   turret: RenderTurretSnapshot,
   flashIntensity: number,
 ): void {
+  const isHorizontal = road.orientation === 'horizontal';
   let hasActiveWarderAura = false;
   let hasChargingHexer = false;
   for (let i = 0; i < enemies.length; i += 1) {
     const enemy = enemies[i]!;
-    const rawRadius = enemy.bulwarkAuraRadius;
-    if (
-      rawRadius !== undefined &&
-      Number.isFinite(rawRadius) &&
-      rawRadius > 0 &&
-      !(Number.isFinite(enemy.hp) && enemy.hp <= 0)
-    ) {
+    if (isActiveWarderGroundAuraEmitter(enemy, isHorizontal)) {
       hasActiveWarderAura = true;
     }
     if (isChargingScorchHexer(enemy)) {
@@ -1160,7 +1297,6 @@ function drawEnemyGroundAuras(
   const hexAlpha = clamp(0.95 + 0.05 * safeFlash, 0, 1);
   const crestAlpha = clamp(0.88 + 0.12 * safeFlash, 0, 1);
 
-  const isHorizontal = road.orientation === 'horizontal';
   const defenseLine = resolveRoadDefenseLine(road, turret);
   const safeTurretX = finiteOr(turret.x, (road.left + road.right) * 0.5);
   const safeTurretY = finiteOr(turret.y, (road.top + road.bottom) * 0.5);
@@ -1192,16 +1328,12 @@ function drawEnemyGroundAuras(
     ctx.fillStyle = colors.warderAuraDisc;
     for (let i = 0; i < enemies.length; i += 1) {
       const enemy = enemies[i]!;
-      const rawRadius = enemy.bulwarkAuraRadius;
-      if (rawRadius === undefined || !Number.isFinite(rawRadius) || rawRadius <= 0) {
+      if (!isActiveWarderGroundAuraEmitter(enemy, isHorizontal)) {
         continue;
       }
-      if (Number.isFinite(enemy.hp) && enemy.hp <= 0) {
-        continue;
-      }
-      const ex = finiteOr(enemy.x, 0);
-      const ey = finiteOr(enemy.y, 0);
-      const auraR = clamp(rawRadius, 12, 360);
+      const ex = enemy.x;
+      const ey = enemy.y;
+      const auraR = clamp(enemy.bulwarkAuraRadius!, 12, 360);
       ctx.beginPath();
       ctx.arc(ex, ey, auraR, 0, Math.PI * 2);
       ctx.fill();
@@ -1215,16 +1347,12 @@ function drawEnemyGroundAuras(
     ctx.fillStyle = PALETTE.damageNumber.stroke;
     for (let i = 0; i < enemies.length; i += 1) {
       const enemy = enemies[i]!;
-      const rawRadius = enemy.bulwarkAuraRadius;
-      if (rawRadius === undefined || !Number.isFinite(rawRadius) || rawRadius <= 0) {
+      if (!isActiveWarderGroundAuraEmitter(enemy, isHorizontal)) {
         continue;
       }
-      if (Number.isFinite(enemy.hp) && enemy.hp <= 0) {
-        continue;
-      }
-      const ex = finiteOr(enemy.x, 0);
-      const ey = finiteOr(enemy.y, 0);
-      const auraR = clamp(rawRadius, 12, 360);
+      const ex = enemy.x;
+      const ey = enemy.y;
+      const auraR = clamp(enemy.bulwarkAuraRadius!, 12, 360);
       const dRad = clamp(auraR * 0.045, 3, 5.5);
 
       ctx.lineWidth = 3.6;
@@ -1269,16 +1397,12 @@ function drawEnemyGroundAuras(
   if (hasActiveWarderAura) {
     for (let i = 0; i < enemies.length; i += 1) {
       const enemy = enemies[i]!;
-      const rawRadius = enemy.bulwarkAuraRadius;
-      if (rawRadius === undefined || !Number.isFinite(rawRadius) || rawRadius <= 0) {
+      if (!isActiveWarderGroundAuraEmitter(enemy, isHorizontal)) {
         continue;
       }
-      if (Number.isFinite(enemy.hp) && enemy.hp <= 0) {
-        continue;
-      }
-      const ex = finiteOr(enemy.x, 0);
-      const ey = finiteOr(enemy.y, 0);
-      const auraR = clamp(rawRadius, 12, 360);
+      const ex = enemy.x;
+      const ey = enemy.y;
+      const auraR = clamp(enemy.bulwarkAuraRadius!, 12, 360);
       const dRad = clamp(auraR * 0.045, 3, 5.5);
 
       // High-contrast outer containment ring (WCAG >= 4.8:1 over all road surfaces & #bc8025)
@@ -1542,6 +1666,32 @@ function drawExpansionSpeciesDetails(
   if (species === 'slag-aegis') {
     const hasShield = Number.isFinite(enemy.shield) && enemy.shield > 0;
     const blocksPierce = enemy.shieldBlocksPierce === true;
+    let isLowShieldCracking = false;
+    let crackAlpha = 0.9;
+    let crackW = 1.7;
+    let crackBackX = 0;
+    let crackFrontX = 0;
+    let crackOuterY = 0;
+    let crackInnerY = 0;
+    if (hasShield && Number.isFinite(enemy.hp) && enemy.hp > 0) {
+      SLAG_AEGIS_SHIELD_CRACK_SCRATCH.kind = 'slag-aegis';
+      SLAG_AEGIS_SHIELD_CRACK_SCRATCH.shield = enemy.shield;
+      SLAG_AEGIS_SHIELD_CRACK_SCRATCH.maxShield = enemy.maxShield;
+      if (isSlagAegisShieldCracking(SLAG_AEGIS_SHIELD_CRACK_SCRATCH)) {
+        isLowShieldCracking = true;
+        const safeTimeSec = Number.isFinite(elapsedMs) ? elapsedMs * 0.001 : 0;
+        const crackPulse01 =
+          safeFlash > 0 && !reducedMotion
+            ? 0.5 + 0.5 * Math.sin(safeTimeSec * TWO_PI * SLAG_AEGIS_SHIELD_CRACK_PULSE_HZ)
+            : 0;
+        crackAlpha = clamp(0.9 + (0.05 + 0.04 * crackPulse01) * safeFlash, 0.9, 0.99);
+        crackW = 1.7 + 0.3 * crackPulse01 * safeFlash;
+        crackBackX = r * 0.6;
+        crackFrontX = Math.min(r * 0.96, r * 1.24 - 2.65);
+        crackOuterY = r * 0.78;
+        crackInnerY = r * 0.32;
+      }
+    }
 
     // Dark forged bastion recess
     ctx.fillStyle = SPECIES_INTERIOR_DARK;
@@ -1550,8 +1700,17 @@ function drawExpansionSpeciesDetails(
     ctx.fill();
 
     ctx.save();
-    // Pass 1: All #0E1116 dark backings strictly BEFORE bright foregrounds
-    // (twin bastion stripes + prow barricade wall + outer reinforcement bar & 3 lock bolts)
+    // Pass 1: All dark plates & #0E1116 backings strictly BEFORE bright foregrounds
+    // (broken-shield dark furnace core cavity + twin bastion stripes & broken-shield shatter flank cracks
+    //  + prow barricade wall + outer reinforcement bar & 3 lock bolts + low-shield stress fractures)
+    if (!hasShield) {
+      ctx.globalAlpha = 0.96;
+      ctx.fillStyle = SPECIES_INTERIOR_FURNACE;
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.44, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
     ctx.globalAlpha = SPECIES_BACKING_ALPHA;
     ctx.strokeStyle = PALETTE.damageNumber.stroke;
     ctx.lineWidth = 4.2;
@@ -1560,6 +1719,15 @@ function drawExpansionSpeciesDetails(
     ctx.lineTo(r * 0.44, -r * 0.52);
     ctx.moveTo(-r * 0.66, r * 0.52);
     ctx.lineTo(r * 0.44, r * 0.52);
+    if (!hasShield) {
+      // Shatter flank crack dark backings batched into the Pass-1 #0E1116 stroke (strictly before Pass-2)
+      ctx.moveTo(r * 0.2, -r * 0.62);
+      ctx.lineTo(0, -r * 0.34);
+      ctx.lineTo(-r * 0.24, -r * 0.56);
+      ctx.moveTo(r * 0.2, r * 0.62);
+      ctx.lineTo(0, r * 0.34);
+      ctx.lineTo(-r * 0.24, r * 0.56);
+    }
     ctx.stroke();
 
     const boltR = Math.max(2.4, r * 0.14);
@@ -1586,6 +1754,16 @@ function drawExpansionSpeciesDetails(
         ctx.fill();
         drawDiamond(ctx, r * 1.2, r * 0.62, boltR + 1.1);
         ctx.fill();
+      }
+
+      if (isLowShieldCracking) {
+        ctx.lineWidth = crackW + CANVAS_DARK_BACKING_WIDTH_PAD_PX;
+        ctx.beginPath();
+        ctx.moveTo(crackBackX, -crackOuterY);
+        ctx.lineTo(crackFrontX, -crackInnerY);
+        ctx.moveTo(crackBackX, crackOuterY);
+        ctx.lineTo(crackFrontX, crackInnerY);
+        ctx.stroke();
       }
     }
 
@@ -1628,14 +1806,21 @@ function drawExpansionSpeciesDetails(
         drawDiamond(ctx, r * 1.2, r * 0.62, boltR * 0.85);
         ctx.fill();
       }
-    } else {
-      // Exposed fragile core after shield break (zero cyan barrier)
-      ctx.globalAlpha = 0.96;
-      ctx.fillStyle = SPECIES_INTERIOR_FURNACE;
-      ctx.beginPath();
-      ctx.arc(0, 0, r * 0.44, 0, Math.PI * 2);
-      ctx.fill();
 
+      if (isLowShieldCracking) {
+        // Low-shield (<= 30%) twin symmetric diagonal barricade stress fractures
+        ctx.globalAlpha = crackAlpha;
+        ctx.strokeStyle = colors.aegisShieldCrack;
+        ctx.lineWidth = crackW;
+        ctx.beginPath();
+        ctx.moveTo(crackBackX, -crackOuterY);
+        ctx.lineTo(crackFrontX, -crackInnerY);
+        ctx.moveTo(crackBackX, crackOuterY);
+        ctx.lineTo(crackFrontX, crackInnerY);
+        ctx.stroke();
+      }
+    } else {
+      // Exposed fragile core bright foregrounds after shield break (zero cyan barrier; dark plate & crack backing painted in Pass-1)
       ctx.globalAlpha = accentAlpha;
       ctx.fillStyle = colors.amberAccent;
       ctx.beginPath();
@@ -1845,6 +2030,28 @@ function drawExpansionSpeciesDetails(
         : 1;
     const shieldR = r + 5;
 
+    ASH_WARDER_CRIT_SCRATCH.kind = 'ash-warder';
+    ASH_WARDER_CRIT_SCRATCH.shield = enemy.shield;
+    ASH_WARDER_CRIT_SCRATCH.hp = enemy.hp;
+    ASH_WARDER_CRIT_SCRATCH.maxHp = enemy.maxHp;
+    const isCriticalUnstable = isAshWarderCriticalAuraUnstable(ASH_WARDER_CRIT_SCRATCH);
+    let critCrystalR = crystalR;
+    let critOuterAlpha = accentAlpha;
+    let critCrackR = 0;
+    if (isCriticalUnstable) {
+      const safeTimeSec = Number.isFinite(elapsedMs) ? elapsedMs * 0.001 : 0;
+      const critPulse01 =
+        safeFlash > 0 && !reducedMotion
+          ? 0.5 + 0.5 * Math.sin(safeTimeSec * TWO_PI * ASH_WARDER_CRIT_PULSE_HZ)
+          : 0;
+      critCrystalR = crystalR * (1 + (0.04 + 0.08 * critPulse01) * safeFlash);
+      critOuterAlpha = clamp(0.9 + (0.05 + 0.04 * critPulse01) * safeFlash, 0.9, 0.99);
+      critCrackR = Math.min(
+        critCrystalR - 1.4,
+        Math.max(1.8, critCrystalR * (0.44 + 0.06 * critPulse01 * safeFlash)),
+      );
+    }
+
     // Pass 1: All #0E1116 dark backings strictly BEFORE bright foregrounds
     // (wing antenna conduits + twin wing-tip diamonds + central crystal + active front shield arc)
     ctx.globalAlpha = SPECIES_BACKING_ALPHA;
@@ -1865,7 +2072,7 @@ function drawExpansionSpeciesDetails(
     ctx.fill();
     drawDiamond(ctx, -r * 0.06, r * 1.2, tipR + 1.3);
     ctx.fill();
-    drawDiamond(ctx, -r * 0.06, 0, crystalR + 1.8);
+    drawDiamond(ctx, -r * 0.06, 0, critCrystalR + 1.8);
     ctx.fill();
 
     if (hasShield) {
@@ -1895,8 +2102,23 @@ function drawExpansionSpeciesDetails(
     ctx.fill();
     drawDiamond(ctx, -r * 0.06, r * 1.2, tipR);
     ctx.fill();
-    drawDiamond(ctx, -r * 0.06, 0, crystalR);
-    ctx.fill();
+    if (isCriticalUnstable) {
+      ctx.globalAlpha = critOuterAlpha;
+      ctx.fillStyle = colors.warderCritOuter;
+      drawDiamond(ctx, -r * 0.06, 0, critCrystalR);
+      ctx.fill();
+
+      // Pass 3: Inner dark-obsidian stress-fracture void strictly nested inside outer crystal (◆ -> ◇)
+      if (critCrackR > 0) {
+        ctx.globalAlpha = 0.96;
+        ctx.fillStyle = WARDER_CRIT_VOID_COLOR;
+        drawDiamond(ctx, -r * 0.06, 0, critCrackR);
+        ctx.fill();
+      }
+    } else {
+      drawDiamond(ctx, -r * 0.06, 0, crystalR);
+      ctx.fill();
+    }
 
     if (hasShield) {
       ctx.globalAlpha = brightAlpha;
@@ -1911,7 +2133,7 @@ function drawExpansionSpeciesDetails(
   }
 
   if (species === 'flare-skitter') {
-    const isVolatile = enemy.selfDestructOnAttack === true;
+    const isVolatile = isEnemySelfDestructVolatile(enemy);
     const hasBastionShield = Number.isFinite(enemy.shield) && enemy.shield > 0;
     const sacR = Math.max(4.0, r * 0.44);
 
@@ -2137,7 +2359,7 @@ function drawExpansionSpeciesDetails(
   }
 
   if (species === 'kiln-ram') {
-    const isEnraged = enemy.enraged === true;
+    const isEnraged = isCanvasEnemyVisualEnraged(enemy);
     let preEnrage = 0;
     if (!isEnraged) {
       KILN_RAM_PRE_ENRAGE_SCRATCH.kind = 'kiln-ram';
@@ -2329,8 +2551,8 @@ function drawEnemyDetails(
     Number.isFinite(enemy.chargeRatio) &&
     enemy.chargeRatio > 0.01;
   const isNonBoss = enemy.isBoss !== true && enemy.kind !== 'boss';
-  const hasSelfDestruct = isNonBoss && enemy.selfDestructOnAttack === true;
-  const hasEnraged = isNonBoss && enemy.enraged === true;
+  const hasSelfDestruct = isNonBoss && isEnemySelfDestructVolatile(enemy);
+  const hasEnraged = isNonBoss && isCanvasEnemyVisualEnraged(enemy);
   const hasShield = Number.isFinite(enemy.shield) && enemy.shield > 0;
   const hasStateOverlay = hasCharge || hasSelfDestruct || hasEnraged || hasShield;
 
@@ -3113,7 +3335,10 @@ function drawEnemy(
     let rimStroke = palette.rim;
     if (species === 'slag-aegis') {
       hullFill = SPECIES_HULL_SLAG_AEGIS;
-      rimStroke = enemy.shield > 0 ? colors.aegisCyan : colors.amberAccent;
+      rimStroke =
+        Number.isFinite(enemy.shield) && enemy.shield > 0
+          ? colors.aegisCyan
+          : colors.amberAccent;
     } else if (species === 'scorch-hexer') {
       hullFill = SPECIES_HULL_SCORCH_HEXER;
       rimStroke = colors.amberAccent;
@@ -3127,9 +3352,9 @@ function drawEnemy(
       hullFill = SPECIES_HULL_CINDER_BROOD;
       rimStroke = colors.broodViolet;
     } else if (species === 'kiln-ram') {
-      hullFill =
-        enemy.enraged === true ? SPECIES_HULL_KILN_RAM_ENRAGED : SPECIES_HULL_KILN_RAM_CALM;
-      rimStroke = enemy.enraged === true ? colors.kilnEnraged : colors.amberAccent;
+      const isKilnEnraged = isCanvasEnemyVisualEnraged(enemy);
+      hullFill = isKilnEnraged ? SPECIES_HULL_KILN_RAM_ENRAGED : SPECIES_HULL_KILN_RAM_CALM;
+      rimStroke = isKilnEnraged ? colors.kilnEnraged : colors.amberAccent;
     }
     ctx.fillStyle = hullFill;
     ctx.fill();
@@ -3169,7 +3394,7 @@ function drawEnemy(
     !isBoss &&
     safeHp > 0 &&
     species === 'flare-skitter' &&
-    enemy.selfDestructOnAttack !== false &&
+    isEnemySelfDestructVolatile(enemy) &&
     Number.isFinite(enemy.y) &&
     enemy.y >= FLARE_SKITTER_POUNCE_MIN_Y
   ) {
@@ -5618,7 +5843,8 @@ export class CanvasRenderer implements CanvasStrobeGate {
     const showAimReticle = options.showAimReticle !== false;
     const showEnemyBars = options.showEnemyBars !== false;
     const showMinimalHud = options.showMinimalHud === true;
-    const reducedMotion = options.reducedMotion === true;
+    const reducedMotion =
+      options.reducedMotion === true || pipeline.accessibility.reducedMotion === true;
 
     const activeParticles = pipeline.particles.getActiveView();
     const activeDamageNumbers = pipeline.damageNumbers.getActiveView();
@@ -5690,18 +5916,31 @@ export class CanvasRenderer implements CanvasStrobeGate {
       snapshot.phase === 'victory' ||
       snapshot.phase === 'defeat';
     const suppressShake = suppressOverlayShake || pipeline.hitstop.isFrozen || reducedMotion;
-    const shake = suppressShake
+    const shakeOverride = options.shakeOverride;
+    const hasShakeOverride = shakeOverride !== undefined;
+    const rawShake = suppressShake
       ? CANVAS_ZERO_SHAKE
-      : options.shakeOverride !== undefined
-        ? options.shakeOverride
+      : shakeOverride !== undefined
+        ? shakeOverride
         : pipeline.screenShake.sample(pipeline.accessibility, CANVAS_SHAKE_SCRATCH);
+    const maxShakeOffsetPx = hasShakeOverride
+      ? CANVAS_SHAKE_OVERRIDE_MAX_OFFSET_PX
+      : DEFAULT_FEEL_CONFIG.screenShake.heavyMaxOffsetPx;
+    const maxShakeRotationRad = hasShakeOverride
+      ? CANVAS_SHAKE_OVERRIDE_MAX_ROTATION_RAD
+      : DEFAULT_FEEL_CONFIG.screenShake.maxRotationRad;
+    const sx = suppressShake ? 0 : sanitizeShakeComponent(rawShake.offsetX, maxShakeOffsetPx);
+    const sy = suppressShake ? 0 : sanitizeShakeComponent(rawShake.offsetY, maxShakeOffsetPx);
+    const srot = suppressShake
+      ? 0
+      : sanitizeShakeComponent(rawShake.rotationRad, maxShakeRotationRad);
     const maxSightLength = Math.hypot(width, height);
 
     ctx.save();
-    if (shake.offsetX !== 0 || shake.offsetY !== 0 || shake.rotationRad !== 0) {
-      ctx.translate(width * 0.5 + shake.offsetX, height * 0.5 + shake.offsetY);
-      if (shake.rotationRad !== 0) {
-        ctx.rotate(shake.rotationRad);
+    if (sx !== 0 || sy !== 0 || srot !== 0) {
+      ctx.translate(width * 0.5 + sx, height * 0.5 + sy);
+      if (srot !== 0) {
+        ctx.rotate(srot);
       }
       ctx.translate(-width * 0.5, -height * 0.5);
     }

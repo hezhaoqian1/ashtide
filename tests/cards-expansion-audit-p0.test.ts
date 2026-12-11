@@ -416,7 +416,7 @@ describe('Audit (bfc2f9e8) P0/P1/P2 Red-to-Green Fix Suite', () => {
     expect(getCardVisualMeta('ballistics-ember-detonator')!.detailSummary).toContain('每枚 3+14% 基伤、同目标重爆衰减');
     expect(getCardVisualMeta('ballistics-scorch-fuel-air')!.detailSummary).toContain('同目标 0.25 秒受爆间隔');
 
-    expect(Object.keys(createDefaultCardModifiers())).toHaveLength(96);
+    expect(Object.keys(createDefaultCardModifiers())).toHaveLength(98);
     const baseA = createSimState(8701, { enableUpgrades: false, includeExpansionCards: false });
     const baseB = createSimState(8701, { enableUpgrades: false, includeExpansionCards: false });
     for (let t = 0; t < 180; t += 1) {

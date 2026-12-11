@@ -73,6 +73,11 @@ import { computeViewportScale } from '../src/render/viewportScale.ts';
 import {
   ONBOARDING_TOUCH_COLORS,
   drawTouchCoolPad,
+  DEFAULT_THROTTLE_HIGHLIGHT_RECT,
+  ONBOARDING_BANNER_RECT,
+  ONBOARDING_ROAD_HINT_RECT,
+  drawOnboardingCue,
+  getOnboardingStepBadgeRect,
 } from '../src/game/onboardingTouchRenderer.ts';
 import type { GraphicsLike } from '../src/render/turretVisuals.ts';
 import {
@@ -3975,5 +3980,416 @@ describe('Mobile viewport & pure-module contracts', () => {
       expect(src).not.toMatch(/@ts-ignore|@ts-expect-error|eslint-disable/);
       expect(src).not.toMatch(/\.\.\/meta\b/);
     }
+  });
+
+  it('43. [Wave-31N] preserves suppressed mouse pointers on touch-mode exit, queues completed patch on combined external onboarding merge, and replaces 100vh/100vw fallback on #viewport-shell', () => {
+    // 1. Touch/Mouse hybrid modal suppression: exitTouchModeOnMouse deletes touch-suppressed entries
+    //    while strictly preserving non-touch (wasTouch=false) suppressed mouse pointers until release.
+    const tracker = new TouchInputTracker({ initialTouchMode: false });
+    tracker.onPointerDown({
+      pointerId: 10,
+      x: 240,
+      y: 480,
+      wasTouch: true,
+      role: 'aim',
+      nowMs: 100,
+    });
+    tracker.onPointerUp(10, 100);
+    expect(tracker.isTouchModeActive()).toBe(true);
+
+    tracker.onPointerDown({
+      pointerId: 1,
+      x: 260,
+      y: 460,
+      wasTouch: false,
+      role: 'aim',
+      nowMs: 400,
+    });
+    expect(tracker.isTouchModeActive()).toBe(true);
+
+    tracker.beginModalSession(500);
+    expect(tracker.isPointerSuppressed(1)).toBe(true);
+    expect(tracker.isTouchPointerTracked(1)).toBe(false);
+
+    expect(tracker.exitTouchModeOnMouse(700)).toBe(true);
+    expect(tracker.isTouchModeActive()).toBe(false);
+    expect(tracker.isPointerSuppressed(1)).toBe(true);
+    expect(
+      tracker.onPointerMove({
+        pointerId: 1,
+        x: 280,
+        y: 440,
+        isDown: true,
+        wasTouch: false,
+        nowMs: 720,
+      }).updatedAim,
+    ).toBe(false);
+    expect(tracker.isPointerSuppressed(1)).toBe(true);
+    tracker.onPointerUp(1, 750);
+    expect(tracker.isPointerSuppressed(1)).toBe(false);
+
+    // Hybrid stale touch + held mouse suppression: exitTouchModeOnMouse clears touch entry (20) only
+    const hybridTracker = new TouchInputTracker({ initialTouchMode: false });
+    hybridTracker.onPointerDown({
+      pointerId: 20,
+      x: 220,
+      y: 500,
+      wasTouch: true,
+      role: 'aim',
+      nowMs: 100,
+    });
+    hybridTracker.beginModalSession(100); // dropped pointerup leaves touch pointer 20 suppressed
+    expect(hybridTracker.isPointerSuppressed(20)).toBe(true);
+    expect(hybridTracker.isTouchPointerTracked(20)).toBe(true);
+
+    hybridTracker.onPointerDown({
+      pointerId: 1,
+      x: 260,
+      y: 460,
+      wasTouch: false,
+      role: 'aim',
+      nowMs: 400,
+    });
+    hybridTracker.beginModalSession(500);
+    expect(hybridTracker.isPointerSuppressed(20)).toBe(true);
+    expect(hybridTracker.isPointerSuppressed(1)).toBe(true);
+
+    expect(hybridTracker.exitTouchModeOnMouse(700)).toBe(true);
+    expect(hybridTracker.isTouchModeActive()).toBe(false);
+    expect(hybridTracker.isPointerSuppressed(20)).toBe(false);
+    expect(hybridTracker.isTouchPointerTracked(20)).toBe(false);
+    expect(hybridTracker.isPointerSuppressed(1)).toBe(true);
+    hybridTracker.onPointerCancel(1, 750);
+    expect(hybridTracker.isPointerSuppressed(1)).toBe(false);
+
+    // 2. Onboarding combined external completion queues PATCH_BIT_COMPLETED when external did not complete
+    const combinedCtrl = new OnboardingFlowController({
+      initialProgress: {
+        completed: false,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: false,
+      },
+    });
+    expect(combinedCtrl.hasPendingPatch()).toBe(false);
+    expect(combinedCtrl.syncExternalProgress({ pickedCard: true })).toBe(true);
+    expect(combinedCtrl.isCompleted()).toBe(true);
+    expect(combinedCtrl.getStep()).toBe('done');
+    expect(combinedCtrl.hasPendingPatch()).toBe(true);
+    expect(combinedCtrl.consumePendingPatch()).toEqual({ completed: true });
+    expect(combinedCtrl.hasPendingPatch()).toBe(false);
+    expect(combinedCtrl.consumePendingPatch()).toBeNull();
+
+    // Preserves unflushed local milestone bit while adding completed: true on combined merge
+    const localPlusExtCtrl = new OnboardingFlowController({
+      initialProgress: {
+        completed: false,
+        aimed: false,
+        shiftedThrottle: true,
+        pickedCard: false,
+      },
+    });
+    localPlusExtCtrl.recordAimMove(200, 400);
+    localPlusExtCtrl.recordAimMove(200 + ONBOARDING_AIM_MOVE_THRESHOLD_PX, 400);
+    expect(localPlusExtCtrl.recordHit(1)).toEqual({ aimed: true });
+    expect(localPlusExtCtrl.syncExternalProgress({ pickedCard: true })).toBe(true);
+    expect(localPlusExtCtrl.isCompleted()).toBe(true);
+    expect(localPlusExtCtrl.consumePendingPatch()).toEqual({ aimed: true, completed: true });
+    expect(localPlusExtCtrl.hasPendingPatch()).toBe(false);
+
+    // Negative controls: external already sets completed: true OR all 3 flags -> zero redundant write
+    const extDoneCtrl = new OnboardingFlowController({
+      initialProgress: {
+        completed: false,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: false,
+      },
+    });
+    expect(extDoneCtrl.syncExternalProgress({ completed: true })).toBe(true);
+    expect(extDoneCtrl.isCompleted()).toBe(true);
+    expect(extDoneCtrl.hasPendingPatch()).toBe(false);
+    expect(extDoneCtrl.consumePendingPatch()).toBeNull();
+
+    const extAllFlagsCtrl = new OnboardingFlowController({
+      initialProgress: {
+        completed: false,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: false,
+      },
+    });
+    expect(
+      extAllFlagsCtrl.syncExternalProgress({
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: true,
+      }),
+    ).toBe(true);
+    expect(extAllFlagsCtrl.isCompleted()).toBe(true);
+    expect(extAllFlagsCtrl.hasPendingPatch()).toBe(false);
+    expect(extAllFlagsCtrl.consumePendingPatch()).toBeNull();
+
+    // 3. index.html #viewport-shell uses 100% fallback before 100dvh and forbids 100vh/100vw
+    const html = readFileSync(resolve(process.cwd(), 'index.html'), 'utf8');
+    const styleMatch = html.match(/<style>([\s\S]*?)<\/style>/i);
+    expect(styleMatch).not.toBeNull();
+    const css = (styleMatch?.[1] ?? '').replace(/\/\*[\s\S]*?\*\//g, '');
+    const viewportShellBlocks = [...css.matchAll(/#viewport-shell\s*\{([^}]*)\}/g)];
+    expect(viewportShellBlocks.length).toBeGreaterThanOrEqual(1);
+    const viewportShellCss = viewportShellBlocks.map((m) => m[1] ?? '').join('\n');
+    expect(viewportShellCss).toMatch(/position\s*:\s*fixed\b/);
+    expect(viewportShellCss).toMatch(/inset\s*:\s*0\b/);
+    expect(viewportShellCss).toMatch(/width\s*:\s*100%/);
+    expect(viewportShellCss).toMatch(/height\s*:\s*100%\s*;[\s\S]*height\s*:\s*100dvh\b/);
+    expect(viewportShellCss).not.toMatch(/\b100vh\b/i);
+    expect(viewportShellCss).not.toMatch(/\b100vw\b/i);
+  });
+
+  it('44. [Wave-32I] drawOnboardingCue renders banner, badges, road hint, throttle cue, upgrade rim & confirm toast via fillRect fallback when fillTriangle is absent (Canvas2D)', () => {
+    const rects: Array<{
+      x: number;
+      y: number;
+      w: number;
+      h: number;
+      color: number;
+      alpha: number;
+    }> = [];
+    let curColor = 0;
+    let curAlpha = 1;
+    const canvasGfx = {
+      fillStyle(color: number, alpha = 1) {
+        curColor = color;
+        curAlpha = alpha;
+        return this;
+      },
+      lineStyle() {
+        throw new Error('forbidden lineStyle');
+      },
+      fillRect(x: number, y: number, w: number, h: number) {
+        rects.push({ x, y, w, h, color: curColor, alpha: curAlpha });
+        return this;
+      },
+      beginPath() {
+        throw new Error('forbidden beginPath');
+      },
+      moveTo() {
+        throw new Error('forbidden moveTo');
+      },
+      lineTo() {
+        throw new Error('forbidden lineTo');
+      },
+      strokePath() {
+        throw new Error('forbidden strokePath');
+      },
+    };
+    const g = canvasGfx as unknown as GraphicsLike;
+    const c = ONBOARDING_TOUCH_COLORS;
+    const badge = getOnboardingStepBadgeRect(false, false);
+
+    // 1. Step 1 (road_aim) with top banner
+    const ctrl = new OnboardingFlowController({ initialProgress: DEFAULT_ONBOARDING_PROGRESS });
+    const step1View = ctrl.getViewState({
+      phase: 'combat',
+      isTouchMode: false,
+      visualTimeMs: 250,
+      flashEnabled: false,
+      flashIntensity: 0,
+    });
+    expect(step1View.cueTarget).toBe('road_aim');
+    rects.length = 0;
+    expect(() =>
+      drawOnboardingCue(g, {
+        view: step1View,
+        bossBarActive: false,
+        flashEnabled: false,
+        flashIntensity: 0,
+      }),
+    ).not.toThrow();
+    expect(
+      rects.some(
+        (r) =>
+          r.color === c.bannerFill &&
+          r.x === ONBOARDING_BANNER_RECT.x &&
+          r.y === ONBOARDING_BANNER_RECT.y &&
+          r.w === ONBOARDING_BANNER_RECT.w &&
+          r.h === ONBOARDING_BANNER_RECT.h,
+      ),
+    ).toBe(true);
+    expect(
+      rects.some(
+        (r) =>
+          r.color === c.stepBadgeFill &&
+          r.x === badge.x &&
+          r.y === badge.y &&
+          r.w === badge.w &&
+          r.h === badge.h,
+      ),
+    ).toBe(true);
+    // Fallback chevron backing & foreground rects flanking cx
+    const cx = TURRET_X + step1View.aimGuideOffset;
+    expect(
+      rects.some(
+        (r) => r.color === c.aimChevronSteady && r.w === 12 && r.h === 6 && Math.abs(r.x - (cx - 24)) < 1e-6,
+      ),
+    ).toBe(true);
+    expect(
+      rects.some(
+        (r) => r.color === c.aimChevronSteady && r.w === 12 && r.h === 6 && Math.abs(r.x - (cx + 12)) < 1e-6,
+      ),
+    ).toBe(true);
+    expect(
+      rects.some(
+        (r) => r.color === c.touchTetherBacking && r.w === 16 && r.h === 10 && Math.abs(r.x - (cx - 26)) < 1e-6,
+      ),
+    ).toBe(true);
+
+    // 2. Step 1 (road_aim) with deferBanner + showRoadHint
+    rects.length = 0;
+    expect(() =>
+      drawOnboardingCue(g, {
+        view: step1View,
+        bossBarActive: false,
+        flashEnabled: false,
+        flashIntensity: 0,
+        deferBanner: true,
+        showRoadHint: true,
+      }),
+    ).not.toThrow();
+    expect(
+      rects.some(
+        (r) =>
+          r.color === c.bannerFill &&
+          r.x === ONBOARDING_ROAD_HINT_RECT.x &&
+          r.y === ONBOARDING_ROAD_HINT_RECT.y &&
+          r.w === ONBOARDING_ROAD_HINT_RECT.w &&
+          r.h === ONBOARDING_ROAD_HINT_RECT.h,
+      ),
+    ).toBe(true);
+
+    // 3. Step 2 (throttle_bar) with downward pointer rect fallback
+    ctrl.recordAimMove(200, 400);
+    ctrl.recordAimMove(200 + ONBOARDING_AIM_MOVE_THRESHOLD_PX, 400);
+    ctrl.recordHit(1);
+    ctrl.step(ONBOARDING_CONFIRM_STEP_MS, 'combat');
+    const step2View = ctrl.getViewState({
+      phase: 'combat',
+      isTouchMode: false,
+      visualTimeMs: 1400,
+      flashEnabled: false,
+      flashIntensity: 0,
+    });
+    expect(step2View.cueTarget).toBe('throttle_bar');
+    rects.length = 0;
+    expect(() =>
+      drawOnboardingCue(g, {
+        view: step2View,
+        bossBarActive: false,
+        flashEnabled: false,
+        flashIntensity: 0,
+        throttleHighlightRect: DEFAULT_THROTTLE_HIGHLIGHT_RECT,
+      }),
+    ).not.toThrow();
+    const tipX = DEFAULT_THROTTLE_HIGHLIGHT_RECT.x + DEFAULT_THROTTLE_HIGHLIGHT_RECT.w * 0.5;
+    const tipY = DEFAULT_THROTTLE_HIGHLIGHT_RECT.y - 2;
+    expect(
+      rects.some(
+        (r) =>
+          r.color === c.throttleBracketSteady &&
+          Math.abs(r.x - (tipX - 5)) < 1e-6 &&
+          Math.abs(r.y - (tipY - 6)) < 1e-6 &&
+          r.w === 10 &&
+          r.h === 3,
+      ),
+    ).toBe(true);
+    expect(
+      rects.some(
+        (r) =>
+          r.color === c.throttleBracketSteady &&
+          Math.abs(r.x - (tipX - 2)) < 1e-6 &&
+          Math.abs(r.y - (tipY - 3)) < 1e-6 &&
+          r.w === 4 &&
+          r.h === 3,
+      ),
+    ).toBe(true);
+
+    // 4. Step 3 (upgrade_cards) with focus rim
+    ctrl.recordThrottleChange();
+    ctrl.step(ONBOARDING_CONFIRM_STEP_MS, 'combat');
+    const step3View = ctrl.getViewState({
+      phase: 'upgrade',
+      isTouchMode: false,
+      visualTimeMs: 2600,
+      flashEnabled: false,
+      flashIntensity: 0,
+    });
+    expect(step3View.cueTarget).toBe('upgrade_cards');
+    const cardRim = { x: 42, y: 200, w: 456, h: 360 };
+    rects.length = 0;
+    expect(() =>
+      drawOnboardingCue(g, {
+        view: step3View,
+        bossBarActive: false,
+        flashEnabled: false,
+        flashIntensity: 0,
+        upgradeHighlightRect: cardRim,
+      }),
+    ).not.toThrow();
+    expect(
+      rects.some(
+        (r) => r.color === c.bannerFill && r.x === ONBOARDING_BANNER_RECT.x && r.y === ONBOARDING_BANNER_RECT.y,
+      ),
+    ).toBe(true);
+    expect(
+      rects.some(
+        (r) => r.color === c.stepBadgeFill && r.x === badge.x && r.y === badge.y,
+      ),
+    ).toBe(true);
+    expect(
+      rects.some(
+        (r) => r.color === c.upgradeRimSteady && r.x === cardRim.x && r.y === cardRim.y && r.w === cardRim.w,
+      ),
+    ).toBe(true);
+
+    // 5. Completion toast (step='done', bannerVisible=false, confirmAlpha=1 -> emerald badge + border)
+    ctrl.recordCardPicked();
+    const doneView = ctrl.getViewState({
+      phase: 'combat',
+      isTouchMode: false,
+      visualTimeMs: 2800,
+      flashEnabled: false,
+      flashIntensity: 0,
+    });
+    expect(doneView.step).toBe('done');
+    expect(doneView.bannerVisible).toBe(false);
+    expect(doneView.confirmAlpha).toBeGreaterThan(0.5);
+    rects.length = 0;
+    expect(() =>
+      drawOnboardingCue(g, {
+        view: doneView,
+        bossBarActive: false,
+        flashEnabled: false,
+        flashIntensity: 0,
+      }),
+    ).not.toThrow();
+    expect(
+      rects.some(
+        (r) => r.color === c.bannerFill && r.x === ONBOARDING_BANNER_RECT.x && r.y === ONBOARDING_BANNER_RECT.y,
+      ),
+    ).toBe(true);
+    expect(
+      rects.some(
+        (r) => r.color === c.confirmBadgeFill && r.x === badge.x && r.y === badge.y && r.w === badge.w && r.h === badge.h,
+      ),
+    ).toBe(true);
+    expect(
+      rects.some(
+        (r) =>
+          r.color === c.bannerBorderConfirm &&
+          r.x === ONBOARDING_BANNER_RECT.x &&
+          r.y === ONBOARDING_BANNER_RECT.y &&
+          r.w === ONBOARDING_BANNER_RECT.w,
+      ),
+    ).toBe(true);
   });
 });

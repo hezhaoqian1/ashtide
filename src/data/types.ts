@@ -368,6 +368,8 @@ export type CardEffect =
       readonly nearbyShieldStripRatio: number;
       /** Hull HP salvaged upon breaking any enemy shield. */
       readonly hullHealOnBreak: number;
+      /** Optional per-tide cap on total hull HP salvaged from shield breaks. */
+      readonly maxHealPerTide?: number;
     }
   | {
       readonly kind: 'corridor_chokepoint_compression';
@@ -670,6 +672,10 @@ export interface TidebringerChargeInterruptDef {
   readonly staggerSec: number;
   /** Pushback along the highway in road units upon successful interrupt (>= 0). */
   readonly pushbackRoadUnits: number;
+  /** Optional instant turret cooling awarded on a successful interrupt while not overheated (0, 40]. */
+  readonly counterplayTurretHeatCool?: number;
+  /** Optional fraction of Boss maxShield shattered on a successful lunge_surge interrupt (0, 0.5]. */
+  readonly backfireShieldRatio?: number;
 }
 
 export type TidebringerRuleOverride =
@@ -764,6 +770,8 @@ export type TidebringerPressureDef =
       readonly speedMultiplier: number;
       /** Knockback resistance override during active surge (0..1). */
       readonly surgeKnockbackResist: number;
+      /** Optional direct turret heat blast emitted if the lunge launches uninterrupted (0, 40]. */
+      readonly launchTurretHeatAdd?: number;
     }
   | {
       readonly kind: 'ranged_barrage';
