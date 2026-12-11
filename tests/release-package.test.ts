@@ -16,6 +16,7 @@ import { join, resolve } from 'node:path';
 import { deflateRawSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import {
+  assertSafeChangelogWritePath,
   classifyCommit,
   parseChangelogCliArgs,
   parseGitLogOutput,
@@ -1079,6 +1080,8 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
         ['CON .md', /reserved device/i],
         ['sub/LPT1.md', /reserved device/i],
         ['COM1/notes.md', /reserved device/i],
+        ['COM0.md', /reserved device/i],
+        ['sub/LPT0.md', /reserved device/i],
         ['NUL:', /colon|alternate data stream|reserved device/i],
         ['CON:notes.md', /colon|alternate data stream|reserved device/i],
         ['notes.md:stream', /colon|alternate data stream/i],
@@ -1094,6 +1097,48 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
         ).toThrow(reasonPattern);
       }
       expect(runChangelogCli(['--mode=release-notes', '--write=CONTEST.md'], repoDir)).toBe(0);
+
+      // [Audit R57 P2-1] POSIX ambientBaseDir containing ':' or 'aux' must NOT break valid relative/in-base writes on non-Windows,
+      // while user-supplied colons/reserved devices are still blocked on all OSes and ambient hazards remain blocked on win32
+      expect(() =>
+        assertSafeChangelogWritePath('NOTES.md', '/builds/org:ashtide', 'linux'),
+      ).not.toThrow();
+      expect(() =>
+        assertSafeChangelogWritePath('NOTES.md', '/tmp/aux/ashtide', 'linux'),
+      ).not.toThrow();
+      expect(() =>
+        assertSafeChangelogWritePath(
+          join(resolve('/builds/org:ashtide'), 'NOTES.md'),
+          '/builds/org:ashtide',
+          'linux',
+        ),
+      ).not.toThrow();
+      expect(() =>
+        assertSafeChangelogWritePath('plain.txt:ads', '/builds/org:ashtide', 'linux'),
+      ).toThrow(/colon|alternate data stream/i);
+      expect(() =>
+        assertSafeChangelogWritePath('sub/CON/../safe.md', '/tmp/aux/ashtide', 'linux'),
+      ).toThrow(/reserved device/i);
+      expect(() =>
+        assertSafeChangelogWritePath('../NUL', '/tmp/aux/ashtide', 'linux'),
+      ).toThrow(/reserved device/i);
+      // [Audit R62] Leaf target filename equal to ambientBaseDir or an ancestor containing ':' / reserved device MUST still be rejected
+      expect(() =>
+        assertSafeChangelogWritePath(
+          resolve('/builds/org:ashtide'),
+          '/builds/org:ashtide',
+          'linux',
+        ),
+      ).toThrow(/colon|alternate data stream/i);
+      expect(() =>
+        assertSafeChangelogWritePath(resolve('/tmp/aux'), '/tmp/aux/ashtide', 'linux'),
+      ).toThrow(/reserved device/i);
+      expect(() =>
+        assertSafeChangelogWritePath('NOTES.md', '/builds/org:ashtide', 'win32'),
+      ).toThrow(/colon|alternate data stream/i);
+      expect(() =>
+        assertSafeChangelogWritePath('NOTES.md', '/tmp/aux/ashtide', 'win32'),
+      ).toThrow(/reserved device/i);
 
       // Unprivileged Windows junction / POSIX dir-symlink parent & leaf tests
       withTempDir('ashtide-rel-chg-outside-', (outsideDir) => {

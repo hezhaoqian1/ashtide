@@ -569,7 +569,7 @@ function isSameOrAncestorPath(ancestor: string, target: string): boolean {
 
 const WINDOWS_DEVICE_PREFIX_REGEX = /^[\\/]{2}[?.][\\/]/;
 const WINDOWS_DRIVE_RELATIVE_REGEX = /^[A-Za-z]:(?![\\/])/;
-const WINDOWS_RESERVED_DEVICE_STEM_REGEX = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i;
+const WINDOWS_RESERVED_DEVICE_STEM_REGEX = /^(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])$/i;
 
 function hasWindowsReservedDeviceSegment(pathValue: string): boolean {
   const withoutDrive = pathValue.replace(/^[A-Za-z]:/, '');
@@ -587,9 +587,34 @@ function hasWindowsReservedDeviceSegment(pathValue: string): boolean {
   return false;
 }
 
+function stripSharedBasePrefix(resolvedBase: string, rawPath: string): string {
+  if (!rawPath.startsWith('/') && !rawPath.startsWith('\\') && !/^[A-Za-z]:[\\/]/.test(rawPath)) {
+    return rawPath;
+  }
+  const splitNonTrailing = (p: string): string[] => {
+    const parts = p.split(/[\\/]+/);
+    while (parts.length > 1 && parts[parts.length - 1] === '') {
+      parts.pop();
+    }
+    return parts;
+  };
+  const baseParts = splitNonTrailing(resolvedBase);
+  const rawParts = splitNonTrailing(rawPath);
+  let common = 0;
+  const limit = Math.min(baseParts.length, rawParts.length - 1);
+  while (common < limit && baseParts[common] === rawParts[common]) {
+    common += 1;
+  }
+  if (common === 0 || (common === 1 && (baseParts[0] === '' || /^[A-Za-z]:$/.test(baseParts[0]!)))) {
+    return rawPath;
+  }
+  return rawParts.slice(common).join('/');
+}
+
 export function assertSafeChangelogWritePath(
   rawWritePath: string,
   ambientBaseDir?: string,
+  platform: string = process.platform,
 ): string {
   if (/[\x00-\x1f\x7f]/.test(rawWritePath)) {
     throw new Error(
@@ -610,11 +635,6 @@ export function assertSafeChangelogWritePath(
       `Invalid --write path "${rawWritePath}": Windows drive-relative paths are not allowed`,
     );
   }
-  if (trimmed.replace(/^[A-Za-z]:/, '').includes(':')) {
-    throw new Error(
-      `Invalid --write path "${rawWritePath}": colons / NTFS alternate data streams are not allowed`,
-    );
-  }
   if (
     trimmed.endsWith('/') ||
     trimmed.endsWith('\\') ||
@@ -624,23 +644,33 @@ export function assertSafeChangelogWritePath(
       `Invalid --write path "${rawWritePath}": path must refer to a file, not a directory`,
     );
   }
-  if (hasWindowsReservedDeviceSegment(trimmed)) {
-    throw new Error(
-      `Invalid --write path "${rawWritePath}": path must not contain Windows reserved device names`,
-    );
-  }
 
   const resolvedBase =
     ambientBaseDir !== undefined && ambientBaseDir.trim().length > 0
       ? resolve(ambientBaseDir)
       : resolve(process.cwd());
   const normalizedOut = resolve(resolvedBase, trimmed);
-  if (normalizedOut.replace(/^[A-Za-z]:/, '').includes(':')) {
+  const isWin32 = platform === 'win32';
+  const rawInspect = isWin32 ? trimmed : stripSharedBasePrefix(resolvedBase, trimmed);
+  const resolvedInspect = isWin32 ? normalizedOut : relative(resolvedBase, normalizedOut);
+  const hasColon = (p: string): boolean => (isWin32 ? p.replace(/^[A-Za-z]:/, '') : p).includes(':');
+
+  if (hasColon(rawInspect)) {
+    throw new Error(
+      `Invalid --write path "${rawWritePath}": colons / NTFS alternate data streams are not allowed`,
+    );
+  }
+  if (hasWindowsReservedDeviceSegment(rawInspect)) {
+    throw new Error(
+      `Invalid --write path "${rawWritePath}": path must not contain Windows reserved device names`,
+    );
+  }
+  if (hasColon(resolvedInspect)) {
     throw new Error(
       `Invalid --write path "${rawWritePath}": resolved path contains colons / NTFS alternate data streams`,
     );
   }
-  if (hasWindowsReservedDeviceSegment(normalizedOut)) {
+  if (hasWindowsReservedDeviceSegment(resolvedInspect)) {
     throw new Error(
       `Invalid --write path "${rawWritePath}": resolved path contains a Windows reserved device name`,
     );

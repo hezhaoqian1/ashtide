@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   BOOT_SHELL_DISMISSED_SNIPPET,
@@ -2197,7 +2197,7 @@ function isSameOrAncestorPath(candidate: string, target: string): boolean {
 const BENCH_WINDOWS_DEVICE_PREFIX_REGEX = /^[\\/]{2}[?.][\\/]/;
 const BENCH_WINDOWS_DRIVE_RELATIVE_REGEX = /^[A-Za-z]:(?![\\/])/;
 const BENCH_WINDOWS_RESERVED_DEVICE_STEM_REGEX =
-  /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i;
+  /^(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])$/i;
 
 function hasBenchWindowsReservedDeviceSegment(pathValue: string): boolean {
   const withoutDrive = pathValue.replace(/^[A-Za-z]:/, '');
@@ -2215,9 +2215,34 @@ function hasBenchWindowsReservedDeviceSegment(pathValue: string): boolean {
   return false;
 }
 
+function stripBenchSharedBasePrefix(resolvedBase: string, rawPath: string): string {
+  if (!rawPath.startsWith('/') && !rawPath.startsWith('\\') && !/^[A-Za-z]:[\\/]/.test(rawPath)) {
+    return rawPath;
+  }
+  const splitNonTrailing = (p: string): string[] => {
+    const parts = p.split(/[\\/]+/);
+    while (parts.length > 1 && parts[parts.length - 1] === '') {
+      parts.pop();
+    }
+    return parts;
+  };
+  const baseParts = splitNonTrailing(resolvedBase);
+  const rawParts = splitNonTrailing(rawPath);
+  let common = 0;
+  const limit = Math.min(baseParts.length, rawParts.length - 1);
+  while (common < limit && baseParts[common] === rawParts[common]) {
+    common += 1;
+  }
+  if (common === 0 || (common === 1 && (baseParts[0] === '' || /^[A-Za-z]:$/.test(baseParts[0]!)))) {
+    return rawPath;
+  }
+  return rawParts.slice(common).join('/');
+}
+
 export function assertSafeOutputFilePath(
   rawOutPath: string,
   ambientBaseDir?: string,
+  platform: string = process.platform,
 ): string {
   if (/[\x00-\x1f\x7f]/.test(rawOutPath)) {
     throw new Error(
@@ -2238,11 +2263,6 @@ export function assertSafeOutputFilePath(
       `Invalid --out path "${rawOutPath}": Windows drive-relative paths are not allowed`,
     );
   }
-  if (trimmed.replace(/^[A-Za-z]:/, '').includes(':')) {
-    throw new Error(
-      `Invalid --out path "${rawOutPath}": colons / NTFS alternate data streams are not allowed`,
-    );
-  }
   if (
     trimmed.endsWith('/') ||
     trimmed.endsWith('\\') ||
@@ -2250,23 +2270,33 @@ export function assertSafeOutputFilePath(
   ) {
     throw new Error(`Invalid --out path "${rawOutPath}": path must refer to a file, not a directory`);
   }
-  if (hasBenchWindowsReservedDeviceSegment(trimmed)) {
-    throw new Error(
-      `Invalid --out path "${rawOutPath}": path must not contain Windows reserved device names`,
-    );
-  }
 
   const resolvedBase =
     ambientBaseDir !== undefined && ambientBaseDir.trim().length > 0
       ? resolve(ambientBaseDir)
       : resolve(process.cwd());
   const normalizedOut = resolve(resolvedBase, trimmed);
-  if (normalizedOut.replace(/^[A-Za-z]:/, '').includes(':')) {
+  const isWin32 = platform === 'win32';
+  const rawInspect = isWin32 ? trimmed : stripBenchSharedBasePrefix(resolvedBase, trimmed);
+  const resolvedInspect = isWin32 ? normalizedOut : relative(resolvedBase, normalizedOut);
+  const hasColon = (p: string): boolean => (isWin32 ? p.replace(/^[A-Za-z]:/, '') : p).includes(':');
+
+  if (hasColon(rawInspect)) {
+    throw new Error(
+      `Invalid --out path "${rawOutPath}": colons / NTFS alternate data streams are not allowed`,
+    );
+  }
+  if (hasBenchWindowsReservedDeviceSegment(rawInspect)) {
+    throw new Error(
+      `Invalid --out path "${rawOutPath}": path must not contain Windows reserved device names`,
+    );
+  }
+  if (hasColon(resolvedInspect)) {
     throw new Error(
       `Invalid --out path "${rawOutPath}": resolved path contains colons / NTFS alternate data streams`,
     );
   }
-  if (hasBenchWindowsReservedDeviceSegment(normalizedOut)) {
+  if (hasBenchWindowsReservedDeviceSegment(resolvedInspect)) {
     throw new Error(
       `Invalid --out path "${rawOutPath}": resolved path contains a Windows reserved device name`,
     );

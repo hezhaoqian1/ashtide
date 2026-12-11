@@ -8,7 +8,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
   assertSafeOutputFilePath,
@@ -1131,6 +1131,8 @@ describe('tools/release/bench-load.ts pure helpers & CLI hardening', () => {
           ['CON .json', /reserved device/i],
           ['sub/LPT1.json', /reserved device/i],
           ['COM1/bench.json', /reserved device/i],
+          ['COM0.json', /reserved device/i],
+          ['sub/LPT0.json', /reserved device/i],
           ['NUL:', /colon|alternate data stream|reserved device/i],
           ['CON:bench.json', /colon|alternate data stream|reserved device/i],
           ['plain.txt:ads', /colon|alternate data stream/i],
@@ -1146,6 +1148,48 @@ describe('tools/release/bench-load.ts pure helpers & CLI hardening', () => {
           ).toThrow(reasonPattern);
         }
         expect(() => assertSafeOutputFilePath(join(rootDir, 'console.json'), rootDir)).not.toThrow();
+
+        // [Audit R57 P2-1] POSIX ambientBaseDir containing ':' or 'aux' must NOT break valid relative/in-base writes on non-Windows,
+        // while user-supplied colons/reserved devices are still blocked on all OSes and ambient hazards remain blocked on win32
+        expect(() =>
+          assertSafeOutputFilePath('bench.json', '/builds/org:ashtide', 'linux'),
+        ).not.toThrow();
+        expect(() =>
+          assertSafeOutputFilePath('bench.json', '/tmp/aux/ashtide', 'linux'),
+        ).not.toThrow();
+        expect(() =>
+          assertSafeOutputFilePath(
+            join(resolve('/builds/org:ashtide'), 'bench.json'),
+            '/builds/org:ashtide',
+            'linux',
+          ),
+        ).not.toThrow();
+        expect(() =>
+          assertSafeOutputFilePath('plain.txt:ads', '/builds/org:ashtide', 'linux'),
+        ).toThrow(/colon|alternate data stream/i);
+        expect(() =>
+          assertSafeOutputFilePath('sub/CON/../safe.json', '/tmp/aux/ashtide', 'linux'),
+        ).toThrow(/reserved device/i);
+        expect(() =>
+          assertSafeOutputFilePath('../NUL', '/tmp/aux/ashtide', 'linux'),
+        ).toThrow(/reserved device/i);
+        // [Audit R62] Leaf target filename equal to ambientBaseDir or an ancestor containing ':' / reserved device MUST still be rejected
+        expect(() =>
+          assertSafeOutputFilePath(
+            resolve('/builds/org:ashtide'),
+            '/builds/org:ashtide',
+            'linux',
+          ),
+        ).toThrow(/colon|alternate data stream/i);
+        expect(() =>
+          assertSafeOutputFilePath(resolve('/tmp/aux'), '/tmp/aux/ashtide', 'linux'),
+        ).toThrow(/reserved device/i);
+        expect(() =>
+          assertSafeOutputFilePath('bench.json', '/builds/org:ashtide', 'win32'),
+        ).toThrow(/colon|alternate data stream/i);
+        expect(() =>
+          assertSafeOutputFilePath('bench.json', '/tmp/aux/ashtide', 'win32'),
+        ).toThrow(/reserved device/i);
         expect(() => writeBenchJsonFileSafe(join(linkPath, 'report.json'), { ok: true })).toThrow(
           /Invalid --out path/i,
         );
