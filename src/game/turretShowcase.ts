@@ -460,6 +460,12 @@ function clamp01(value: number): number {
   return clamp(value, 0, 1);
 }
 
+function clampRatio01(value: number): number {
+  if (value === Number.POSITIVE_INFINITY) return 1;
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return value >= 1 ? 1 : value;
+}
+
 function finiteNonNeg(value: number): number {
   return Number.isFinite(value) && value > 0 ? value : 0;
 }
@@ -472,7 +478,8 @@ function computeRawImpactScore(def: TurretDef): number {
   const s = def.stats;
   const baseVolley = finiteNonNeg(s.damage) * Math.max(1, finiteNonNeg(s.projectileCount));
   const rampBonus = 1 + finiteNonNeg(s.returnDamageMult) * 0.65 + finiteNonNeg(s.pierceDamageRamp) * 1.5;
-  return baseVolley * rampBonus + finiteNonNeg(s.burnDps) * finiteNonNeg(s.burnDurationSec) * 0.5;
+  const volleyScore = baseVolley > 0 ? baseVolley * rampBonus : 0;
+  return volleyScore + finiteNonNeg(s.burnDps) * finiteNonNeg(s.burnDurationSec) * 0.5;
 }
 
 function computeRawCoverageScore(def: TurretDef): number {
@@ -511,7 +518,11 @@ function formatImpactValueText(def: TurretDef): string {
   const dmg = finiteNonNeg(s.damage);
   const count = Math.max(1, Math.round(finiteNonNeg(s.projectileCount)));
   if (count > 1) return `${Math.round(dmg)}×${count}`;
-  if (finiteNonNeg(s.returnDamageMult) > 0) return `${Math.round(dmg)}+${Math.round(dmg * s.returnDamageMult)}`;
+  const returnMult = finiteNonNeg(s.returnDamageMult);
+  if (returnMult > 0) {
+    const returnDmg = dmg * returnMult;
+    return Number.isFinite(returnDmg) ? `${Math.round(dmg)}+${Math.round(returnDmg)}` : `${Math.round(dmg)}+返`;
+  }
   if (finiteNonNeg(s.burnDps) > 0) return `${Math.round(dmg)}+灼`;
   if (finiteNonNeg(s.pierceDamageRamp) > 0) return `${Math.round(dmg)}↑`;
   return dmg < 20 ? dmg.toFixed(1) : `${Math.round(dmg)}`;
@@ -539,10 +550,10 @@ export function getDeliveryBadgeText(delivery: TurretDelivery): string {
  * so players immediately grasp a weapon's profile in the Armory showcase.
  */
 export function computeTurretStatBars(def: TurretDef): readonly TurretStatBar[] {
-  const impactRatio = clamp(Math.pow(clamp01(computeRawImpactScore(def) / STAT_REFERENCE_MAX.maxImpact), 0.55), 0.12, 1.0);
-  const fireRateRatio = clamp(Math.pow(clamp01(finiteNonNeg(def.stats.fireRate) / STAT_REFERENCE_MAX.maxFireRate), 0.55), 0.12, 1.0);
-  const coverageRatio = clamp(clamp01(computeRawCoverageScore(def) / STAT_REFERENCE_MAX.maxCoverage), 0.12, 1.0);
-  const thermalRatio = clamp(clamp01(computeRawThermalControlScore(def) / STAT_REFERENCE_MAX.maxThermal), 0.12, 1.0);
+  const impactRatio = clamp(Math.pow(clampRatio01(computeRawImpactScore(def) / STAT_REFERENCE_MAX.maxImpact), 0.55), 0.12, 1.0);
+  const fireRateRatio = clamp(Math.pow(clampRatio01(finiteNonNeg(def.stats.fireRate) / STAT_REFERENCE_MAX.maxFireRate), 0.55), 0.12, 1.0);
+  const coverageRatio = clamp(clampRatio01(computeRawCoverageScore(def) / STAT_REFERENCE_MAX.maxCoverage), 0.12, 1.0);
+  const thermalRatio = clamp(clampRatio01(computeRawThermalControlScore(def) / STAT_REFERENCE_MAX.maxThermal), 0.12, 1.0);
 
   return Object.freeze([
     Object.freeze({ label: '单发威力', ratio: impactRatio, valueText: formatImpactValueText(def) }),

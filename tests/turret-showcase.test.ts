@@ -2464,4 +2464,108 @@ describe('zero-alloc 60Hz fillRenderState, stepInto & P1-5/P2-6 audit regression
       }
     }
   });
+
+  it('[Wave-17 P2-1] maps +Infinity overflow turret stat bars to 1.0 (not 0.12), prevents "Infinity"/"NaN" in valueText, and keeps NaN/-Infinity at 0.12', () => {
+    // 1. Extreme returning-blade turret whose raw impact & coverage scores overflow to +Infinity and dmg * returnDamageMult overflows to +Infinity
+    const overflowReturnTurret: TurretDef = {
+      ...TURRET_BY_ID.tidereel,
+      stats: {
+        ...TURRET_BY_ID.tidereel.stats,
+        damage: 1e308,
+        projectileCount: 1,
+        returnDamageMult: 2,
+        fireRate: 1e308,
+        pierce: 1e308,
+        blastRadius: 1e308,
+        coolPerSec: 1e308,
+        heatPerShot: 0.001,
+        overheatLockSec: 0.6,
+      },
+    };
+    const returnBars = computeTurretStatBars(overflowReturnTurret);
+    expect(returnBars).toHaveLength(4);
+    for (const bar of returnBars) {
+      expect(bar.ratio, `${bar.label} ratio`).toBe(1.0);
+      expect(bar.valueText.length).toBeGreaterThan(0);
+      expect(bar.valueText, `${bar.label} valueText`).not.toContain('Infinity');
+      expect(bar.valueText, `${bar.label} valueText`).not.toContain('NaN');
+    }
+
+    // 2. Extreme thermal + multi-pellet impact overflow where computeRawThermalControlScore itself overflows to +Infinity
+    const overflowThermalTurret: TurretDef = {
+      ...TURRET_BY_ID.mawbore,
+      stats: {
+        ...TURRET_BY_ID.mawbore.stats,
+        damage: 1e308,
+        projectileCount: 5,
+        returnDamageMult: 0,
+        fireRate: 1,
+        pierce: 1e308,
+        blastRadius: 1.6e308,
+        coolPerSec: 1e308,
+        heatPerShot: 1,
+        overheatLockSec: 0.6,
+      },
+    };
+    const thermalBars = computeTurretStatBars(overflowThermalTurret);
+    expect(thermalBars[0]!.ratio).toBe(1.0); // impact (+Infinity)
+    expect(thermalBars[2]!.ratio).toBe(1.0); // coverage (+Infinity)
+    expect(thermalBars[3]!.ratio).toBe(1.0); // thermal (+Infinity)
+    for (const bar of thermalBars) {
+      expect(bar.valueText).not.toContain('Infinity');
+      expect(bar.valueText).not.toContain('NaN');
+    }
+
+    // 3. Burn-only overflow with zero base damage + huge rampBonus must not produce 0 * Infinity = NaN
+    const burnOverflowTurret: TurretDef = {
+      ...TURRET_BY_ID.cinderlob,
+      stats: {
+        ...TURRET_BY_ID.cinderlob.stats,
+        damage: 0,
+        projectileCount: 1,
+        returnDamageMult: 1e308,
+        pierceDamageRamp: 1e308,
+        burnDps: 1e308,
+        burnDurationSec: 10,
+      },
+    };
+    const burnBars = computeTurretStatBars(burnOverflowTurret);
+    expect(burnBars[0]!.ratio).toBe(1.0);
+    for (const bar of burnBars) {
+      expect(bar.valueText).not.toContain('Infinity');
+      expect(bar.valueText).not.toContain('NaN');
+    }
+
+    // 4. NaN / -Infinity stat fields still safely collapse to 0.12 (no false 1.0, no Infinity/NaN text)
+    for (const badVal of [Number.NaN, Number.NEGATIVE_INFINITY] as const) {
+      const badTurret: TurretDef = {
+        ...TURRET_BY_ID.ashrain,
+        stats: {
+          ...TURRET_BY_ID.ashrain.stats,
+          damage: badVal,
+          fireRate: badVal,
+          projectileCount: badVal,
+          pierce: badVal,
+          blastRadius: badVal,
+          burnDps: badVal,
+          burnDurationSec: badVal,
+          returnDamageMult: badVal,
+          pierceDamageRamp: badVal,
+          coolPerSec: badVal,
+          heatPerShot: badVal,
+          overheatLockSec: badVal,
+        },
+      };
+      const badBars = computeTurretStatBars(badTurret);
+      expect(badBars[0]!.ratio).toBe(0.12);
+      expect(badBars[1]!.ratio).toBe(0.12);
+      expect(badBars[3]!.ratio).toBe(0.12);
+      expect(badBars[2]!.ratio).toBeGreaterThanOrEqual(0.12);
+      expect(badBars[2]!.ratio).toBeLessThan(0.2);
+      for (const bar of badBars) {
+        expect(bar.valueText).not.toContain('Infinity');
+        expect(bar.valueText).not.toContain('NaN');
+      }
+    }
+  });
 });

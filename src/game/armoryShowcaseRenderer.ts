@@ -186,14 +186,35 @@ export function drawRectBorderFast(
   ) {
     return;
   }
-  const t = Math.min(thickness, w * 0.5, h * 0.5);
+  const nx = x === 0 ? 0 : x;
+  const ny = y === 0 ? 0 : y;
+  const nw = w === 0 ? 0 : w;
+  const nh = h === 0 ? 0 : h;
+  const right = nx + nw;
+  const bottom = ny + nh;
+  if (!Number.isFinite(right) || !Number.isFinite(bottom)) {
+    return;
+  }
+  const t = Math.min(thickness, nw * 0.5, nh * 0.5);
+  if (!(t > 0)) {
+    return;
+  }
+  const rawBottomY = bottom - t;
+  const rawInnerY = ny + t;
+  const rawRightX = right - t;
+  if (!Number.isFinite(rawBottomY) || !Number.isFinite(rawInnerY) || !Number.isFinite(rawRightX)) {
+    return;
+  }
+  const bottomY = rawBottomY === 0 ? 0 : rawBottomY;
+  const innerY = rawInnerY === 0 ? 0 : rawInnerY;
+  const rightX = rawRightX === 0 ? 0 : rawRightX;
   g.fillStyle(Math.trunc(color) >>> 0, clamp01(alpha));
-  g.fillRect(x, y, w, t);
-  g.fillRect(x, y + h - t, w, t);
-  const innerH = h - t * 2;
+  g.fillRect(nx, ny, nw, t);
+  g.fillRect(nx, bottomY, nw, t);
+  const innerH = nh - t * 2;
   if (innerH > 0) {
-    g.fillRect(x, y + t, t, innerH);
-    g.fillRect(x + w - t, y + t, t, innerH);
+    g.fillRect(nx, innerY, t, innerH);
+    g.fillRect(rightX, innerY, t, innerH);
   }
 }
 
@@ -269,6 +290,7 @@ export function drawArmoryUnlockPulse(
   if (
     !Number.isFinite(progress01) || progress01 < 0 || progress01 >= 1 ||
     !Number.isFinite(rect.x) || !Number.isFinite(rect.y) || !Number.isFinite(rect.w) || !Number.isFinite(rect.h) ||
+    !Number.isFinite(rect.x + rect.w) || !Number.isFinite(rect.y + rect.h) ||
     !(rect.w > 0) || !(rect.h > 0)
   ) {
     return;
@@ -284,10 +306,19 @@ export function drawArmoryUnlockPulse(
     const pad = 1.5 + progress01 * 5;
     const haloAlpha = clamp(0.45 * effFlash * fade * fade, 0, 0.65);
     if (haloAlpha > 0.01) {
-      drawRectBorderFast(
-        g, rect.x - pad, rect.y - pad, rect.w + pad * 2, rect.h + pad * 2, 1.5,
-        lerpColorHex(c.unlockPulseSteady, c.unlockPulseHalo, effFlash), haloAlpha,
-      );
+      const hx = rect.x - pad;
+      const hy = rect.y - pad;
+      const hw = rect.w + pad * 2;
+      const hh = rect.h + pad * 2;
+      if (
+        Number.isFinite(hx) && Number.isFinite(hy) && Number.isFinite(hw) && Number.isFinite(hh) &&
+        Number.isFinite(hx + hw) && Number.isFinite(hy + hh)
+      ) {
+        drawRectBorderFast(
+          g, hx, hy, hw, hh, 1.5,
+          lerpColorHex(c.unlockPulseSteady, c.unlockPulseHalo, effFlash), haloAlpha,
+        );
+      }
     }
   }
 }

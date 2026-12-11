@@ -3181,4 +3181,123 @@ describe('Mobile viewport & pure-module contracts', () => {
       expect(src).not.toMatch(/\.\.\/meta\b/);
     }
   });
+
+  it('[Wave-17 P2-4] guards getTouchThrottleHitRects against -Infinity/NaN rightGuardX and enforces atomic non-touch aim coordinate pairs on down and secondary promotion', () => {
+    const upRawRight = DEFAULT_THROTTLE_CONTROLS_LAYOUT.up.x + DEFAULT_THROTTLE_CONTROLS_LAYOUT.up.w; // 372
+
+    // 1. rightGuardX = -Infinity: guard is infinitely to the left -> rightSlop = 0 (right edge stops at upRawRight = 372)
+    const negInfRects = getTouchThrottleHitRects(
+      DEFAULT_THROTTLE_CONTROLS_LAYOUT,
+      true,
+      Number.NEGATIVE_INFINITY,
+    );
+    expect(negInfRects.up.x + negInfRects.up.w).toBe(upRawRight);
+    expect(
+      hitTestTouchThrottleControl(
+        upRawRight + 1,
+        930,
+        DEFAULT_THROTTLE_CONTROLS_LAYOUT,
+        true,
+        Number.NEGATIVE_INFINITY,
+      ),
+    ).toBeNull();
+
+    // 2. rightGuardX = NaN: conservative right slop cap (<= upRawRight + 4 = 376, never bleeds past dead-zone)
+    const nanRects = getTouchThrottleHitRects(
+      DEFAULT_THROTTLE_CONTROLS_LAYOUT,
+      true,
+      Number.NaN,
+    );
+    expect(nanRects.up.x + nanRects.up.w).toBeLessThanOrEqual(upRawRight + 4);
+    expect(nanRects.up.x + nanRects.up.w).toBe(376);
+    expect(
+      hitTestTouchThrottleControl(
+        377,
+        930,
+        DEFAULT_THROTTLE_CONTROLS_LAYOUT,
+        true,
+        Number.NaN,
+      ),
+    ).toBeNull();
+
+    // 3. rightGuardX = +Infinity: explicit unguarded contract preserves full TOUCH_SLOP_PX (372 + 10 = 382)
+    const posInfRects = getTouchThrottleHitRects(
+      DEFAULT_THROTTLE_CONTROLS_LAYOUT,
+      true,
+      Number.POSITIVE_INFINITY,
+    );
+    expect(posInfRects.up.x + posInfRects.up.w).toBe(upRawRight + TOUCH_SLOP_PX);
+
+    // 4. Primary non-touch pointerdown with half-NaN coordinates must not tear X or Y
+    const primaryTracker = new TouchInputTracker({ initialTouchMode: false });
+    primaryTracker.onPointerDown({ pointerId: 1, x: 200, y: 458, wasTouch: false, role: 'aim' });
+    primaryTracker.onPointerUp(1);
+    expect(primaryTracker.getLastAimPoint()).toEqual({ x: 200, y: 458 });
+
+    primaryTracker.onPointerDown({
+      pointerId: 2,
+      x: 300,
+      y: Number.NaN,
+      wasTouch: false,
+      role: 'aim',
+    });
+    expect(primaryTracker.getLastAimPoint()).toEqual({ x: 200, y: 458 });
+    primaryTracker.onPointerUp(2);
+
+    primaryTracker.onPointerDown({
+      pointerId: 3,
+      x: Number.NaN,
+      y: 500,
+      wasTouch: false,
+      role: 'aim',
+    });
+    expect(primaryTracker.getLastAimPoint()).toEqual({ x: 200, y: 458 });
+    primaryTracker.onPointerUp(3);
+
+    // 5. Secondary non-touch aim with half-NaN / half-Infinity promoted on primary release:
+    //    must preserve prior aim without X/Y tearing AND return updatedAim: false!
+    for (const [badX, badY] of [
+      [300, Number.NaN],
+      [Number.NaN, 500],
+      [300, Number.POSITIVE_INFINITY],
+      [Number.NEGATIVE_INFINITY, 500],
+    ] as const) {
+      const promoTracker = new TouchInputTracker({ initialTouchMode: false });
+      promoTracker.onPointerDown({ pointerId: 10, x: 200, y: 500, wasTouch: true, role: 'aim' });
+      expect(promoTracker.getLastAimPoint()).toEqual({ x: 200, y: 458 });
+
+      promoTracker.onPointerDown({
+        pointerId: 11,
+        x: badX,
+        y: badY,
+        wasTouch: false,
+        role: 'aim',
+      });
+      const res = promoTracker.onPointerMove({
+        pointerId: 10,
+        x: 200,
+        y: 500,
+        isDown: false,
+        wasTouch: true,
+      });
+      expect(res).toEqual({ updatedAim: false, aimX: 200, aimY: 458 });
+      expect(promoTracker.getAimPointerId()).toBe(11);
+      expect(promoTracker.getLastAimPoint()).toEqual({ x: 200, y: 458 });
+      promoTracker.onPointerUp(11);
+    }
+
+    // 6. Control: valid finite secondary non-touch aim promotes with updatedAim: true and exact coords
+    const validPromo = new TouchInputTracker({ initialTouchMode: false });
+    validPromo.onPointerDown({ pointerId: 20, x: 200, y: 500, wasTouch: true, role: 'aim' });
+    validPromo.onPointerDown({ pointerId: 21, x: 310, y: 420, wasTouch: false, role: 'aim' });
+    const validRes = validPromo.onPointerMove({
+      pointerId: 20,
+      x: 200,
+      y: 500,
+      isDown: false,
+      wasTouch: true,
+    });
+    expect(validRes).toEqual({ updatedAim: true, aimX: 310, aimY: 420 });
+    expect(validPromo.getLastAimPoint()).toEqual({ x: 310, y: 420 });
+  });
 });

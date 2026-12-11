@@ -475,7 +475,11 @@ export function getTouchThrottleHitRects(
   if (upValid) {
     const upRawRight = layout.up.x + layout.up.w;
     let rightSlop = TOUCH_SLOP_PX;
-    if (Number.isFinite(rightGuardX)) {
+    if (Number.isNaN(rightGuardX)) {
+      rightSlop = Math.min(TOUCH_SLOP_PX, TOUCH_THROTTLE_MAX_RIGHT_SLOP_X);
+    } else if (rightGuardX === Number.NEGATIVE_INFINITY) {
+      rightSlop = 0;
+    } else if (Number.isFinite(rightGuardX)) {
       if (upRawRight >= rightGuardX) {
         rightSlop = 0;
       } else {
@@ -1053,8 +1057,7 @@ export class TouchInputTracker {
       this.hasActiveAimFinger = promoted.wasTouch;
       return (
         promoted.wasTouch ||
-        Number.isFinite(promoted.x) ||
-        Number.isFinite(promoted.y)
+        (Number.isFinite(promoted.x) && Number.isFinite(promoted.y))
       );
     }
     this.aimPointerWasTouch = false;
@@ -1091,13 +1094,11 @@ export class TouchInputTracker {
       this.lastRawAimY = finiteY ? clamp(rawY, 0, WORLD_HEIGHT) : aimY;
       return;
     }
-    if (Number.isFinite(rawX)) {
+    if (Number.isFinite(rawX) && Number.isFinite(rawY)) {
       const normalizedX = normalizeZero(rawX);
+      const normalizedY = normalizeZero(rawY);
       this.lastRawAimX = normalizedX;
       this.lastAimX = normalizedX;
-    }
-    if (Number.isFinite(rawY)) {
-      const normalizedY = normalizeZero(rawY);
       this.lastRawAimY = normalizedY;
       this.lastAimY = normalizedY;
     }

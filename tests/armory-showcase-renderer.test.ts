@@ -2770,4 +2770,80 @@ describe('Retro audit regressions (P1-3, P2-4, P2-5)', () => {
     expect(recSparse.tris.length).toBeGreaterThan(0);
     assertAllTrisInsideClip(recSparse.tris, laneClipBounds, 'sparse-lists');
   });
+
+  it('[Wave-17 P1-2] guards drawRectBorderFast and drawArmoryUnlockPulse against x+w/y+h overflow, subnormal t===0, and -0 coordinates', () => {
+    // 1. drawRectBorderFast: x + w or y + h overflow to Infinity must emit 0 draw calls
+    for (const [label, x, y, w, h] of [
+      ['x+w overflow', 1e308, 10, 1e308, 40],
+      ['y+h overflow', 10, 1e308, 40, 1e308],
+      ['both overflow', 1e308, 1e308, 1e308, 1e308],
+    ] as const) {
+      const rec = createStrictRecorder();
+      drawRectBorderFast(rec.g, x, y, w, h, 2, 0xf59e0b, 1);
+      expect(rec.getNonFiniteArgs(), `${label}: 0 non-finite`).toBe(0);
+      expect(rec.getTotalCalls(), `${label}: 0 calls`).toBe(0);
+    }
+
+    // 2. drawRectBorderFast: subnormal w/h where w*0.5 === 0 -> t === 0 must emit 0 zero-thickness draw calls
+    for (const [label, w, h] of [
+      ['subnormal w', Number.MIN_VALUE, 40],
+      ['subnormal h', 40, Number.MIN_VALUE],
+      ['both subnormal', Number.MIN_VALUE, Number.MIN_VALUE],
+    ] as const) {
+      const rec = createStrictRecorder();
+      drawRectBorderFast(rec.g, 10, 20, w, h, 2, 0xf59e0b, 1);
+      expect(rec.getNonFiniteArgs(), `${label}: 0 non-finite`).toBe(0);
+      expect(rec.getTotalCalls(), `${label}: 0 calls`).toBe(0);
+    }
+
+    // 3. drawRectBorderFast: -0 origin normalizes to +0 across every emitted fillRect argument
+    const recNegZero = createStrictRecorder();
+    drawRectBorderFast(recNegZero.g, -0, -0, 100, 40, 2, 0xf59e0b, 1);
+    expect(recNegZero.getNonFiniteArgs()).toBe(0);
+    expect(recNegZero.rects.length).toBe(4);
+    for (const r of recNegZero.rects) {
+      for (const coord of [r.x, r.y, r.w, r.h]) {
+        expect(Object.is(coord, -0)).toBe(false);
+        expect(Number.isFinite(coord)).toBe(true);
+      }
+      expect(r.w).toBeGreaterThan(0);
+      expect(r.h).toBeGreaterThan(0);
+    }
+
+    // 4. drawArmoryUnlockPulse: extreme overflow rects emit 0 draw calls; near-MAX_VALUE, subnormal, and -0 rects emit 0 non-finite / 0-thick / -0 calls
+    const overflowPulseRects: readonly Rect[] = [
+      { x: 1e308, y: 10, w: 1e308, h: 40 },
+      { x: 10, y: 1e308, w: 40, h: 1e308 },
+      { x: 1e308, y: 1e308, w: 1e308, h: 1e308 },
+    ];
+    for (const badRect of overflowPulseRects) {
+      const rec = createStrictRecorder();
+      drawArmoryUnlockPulse(rec.g, badRect, 0.35, true, 1);
+      expect(rec.getNonFiniteArgs()).toBe(0);
+      expect(rec.getTotalCalls()).toBe(0);
+    }
+
+    const edgePulseRects: readonly Rect[] = [
+      { x: 1e308, y: 10, w: 7.976931348623157e307, h: 40 },
+      { x: 0, y: 0, w: Number.MAX_VALUE, h: 40 },
+      { x: 0, y: 0, w: Number.MIN_VALUE, h: 40 },
+      { x: -0, y: -0, w: 120, h: 48 },
+    ];
+    for (const edgeRect of edgePulseRects) {
+      for (const flashEnabled of [false, true]) {
+        const rec = createStrictRecorder();
+        drawArmoryUnlockPulse(rec.g, edgeRect, 0.25, flashEnabled, 1);
+        expect(rec.getNonFiniteArgs()).toBe(0);
+        expect(rec.getInvalidStyleArgs()).toBe(0);
+        expect(rec.getForbiddenTotal()).toBe(0);
+        for (const r of rec.rects) {
+          expect(r.w).toBeGreaterThan(0);
+          expect(r.h).toBeGreaterThan(0);
+          for (const coord of [r.x, r.y, r.w, r.h]) {
+            expect(Object.is(coord, -0)).toBe(false);
+          }
+        }
+      }
+    }
+  });
 });
