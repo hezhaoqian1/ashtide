@@ -1665,6 +1665,16 @@ export function readMetaSaveFutureBackupRaw(storage: StorageLike | null): Storag
 }
 
 /**
+ * Writes a raw primary save string directly to `META_SAVE_KEY` without throwing.
+ */
+export function writeMetaSavePrimaryRaw(
+  storage: StorageLike | null,
+  raw: string,
+): { readonly ok: boolean; readonly error?: string } {
+  return trySetItem(storage, META_SAVE_KEY, raw, 'storage_write_failed');
+}
+
+/**
  * Writes a raw backup mirror string directly to `META_SAVE_BACKUP_KEY` without throwing.
  */
 export function writeMetaSaveBackupRaw(
