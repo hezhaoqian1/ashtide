@@ -727,6 +727,7 @@ interface SceneTestAccess {
   computeHoldFire(): boolean;
   consumeSimEvents(events: readonly unknown[], phaseBeforeTick?: string): boolean;
   enterUpgradePhase(): void;
+  freezeEndPhaseVisuals(endPhase: 'victory' | 'defeat'): void;
   openArmory(inputLockMs?: number): void;
   closeArmoryResumeRun(fromPointerClick?: boolean): void;
   openArmoryFromSettlement(): void;
@@ -11099,10 +11100,21 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       false,
     );
 
-    // Non-touch cancels (Phaser & window mouse/pen/empty) MUST clear held RMB & manualCoolHoldMs even while touch aim stays active
+    // Non-touch cancels (Phaser & window mouse/pen/empty, plus wasCanceled pointerup/pointerupoutside with rightButtonDown still true)
+    // MUST clear held RMB & manualCoolHoldMs even while touch aim stays active
     runCase(
       'phaser mouse pointercancel',
       (s) => s.input.emit('pointercancel', makeRmb(61, 'mouse', false, true)),
+      true,
+    );
+    runCase(
+      'phaser mouse wasCanceled pointerup (rightButtonDown=true)',
+      (s) => s.input.emit('pointerup', makeRmb(61, 'mouse', true, true)),
+      true,
+    );
+    runCase(
+      'phaser mouse wasCanceled pointerupoutside (rightButtonDown=true)',
+      (s) => s.input.emit('pointerupoutside', makeRmb(61, 'mouse', true, true)),
       true,
     );
     for (const pointerType of ['mouse', 'pen', ''] as const) {
@@ -11111,6 +11123,309 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
         () => emitWindowEvent('pointercancel', { pointerType, pointerId: 61 }),
         true,
       );
+    }
+  });
+
+  it('59. [Audit 7bbae207 P1-2 / P2-1 / P2-2] resets RMB & cool-hold on Upgrade/End entry, clears pointerDownLeft on recycled OOB/Cool-Pad aim eviction, and preserves desktop RMB on !isAimPointerActive touch cancels', () => {
+    const makeRmb = (id: number, isDown = true): PointerStub => ({
+      id,
+      x: 270,
+      y: 420,
+      button: 2,
+      wasTouch: false,
+      wasCanceled: false,
+      pointerType: 'mouse',
+      event: { pointerId: id, pointerType: 'mouse' },
+      isDown,
+      leftButtonDown: () => false,
+      rightButtonDown: () => isDown,
+    });
+
+    // Part A (P1-2): enterUpgradePhase() & freezeEndPhaseVisuals() clear pointerDownRight and manualCoolHoldMs
+    {
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+      });
+      scene.create();
+      const s = scene as unknown as SceneTestAccess;
+
+      s.bannerTimerMs = 0;
+      s.sim.ashers.length = 0;
+      s.sim.tide = 2;
+      s.sim.phase = 'combat';
+      s.sim.turret.throttleTier = 2;
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.92;
+      s.sim.turret.overheated = false;
+      scene.update(50, 50);
+      expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+
+      // Hold desktop RMB for 180ms (< 250ms cool-hold threshold)
+      s.input.emit('pointerdown', makeRmb(1, true));
+      let t = 100;
+      for (const dt of [50, 50, 50, 30]) {
+        s.sim.ashers.length = 0;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+        s.sim.turret.overheated = false;
+        scene.update(t, dt);
+        t += dt;
+      }
+      expect(s.pointerDownRight).toBe(true);
+      expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+
+      // At throttleTier=1 & 25% heat (outside redline), renderHud() emits full-width '停火散热' (#60a5fa) vs '待命散热' (#93c5fd)
+      s.sim.turret.throttleTier = 1;
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.25;
+      s.sim.turret.inRedlineZone = false;
+      s.sim.turret.overheated = false;
+      s.renderHud();
+      expect(s.heatStatusLabel.text).toContain('停火散热');
+      expect(s.heatStatusLabel.style.color).toBe('#60a5fa');
+
+      // Transition into Upgrade draft -> MUST clear pointerDownRight, HUD manual_pause text/color, and manualCoolHoldMs
+      s.sim.phase = 'upgrade';
+      s.enterUpgradePhase();
+      expect(s.pointerDownRight).toBe(false);
+      expect(s.pointerDownLeft).toBe(false);
+      expect(s.leftClickBuffered).toBe(false);
+      s.renderHud();
+      expect(s.heatStatusLabel.text).toContain('待命散热');
+      expect(s.heatStatusLabel.style.color).toBe('#93c5fd');
+      s.sim.turret.throttleTier = 2;
+
+      // Return to combat: holding RMB for only 100ms MUST NOT falsely resolve rescue (proves 180ms hold was cleared),
+      // while +150ms (250ms fresh hold) MUST resolve rescue!
+      s.sim.phase = 'combat';
+      s.input.emit('pointerdown', makeRmb(2, true));
+      for (const dt of [50, 50]) {
+        s.sim.ashers.length = 0;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+        s.sim.turret.overheated = false;
+        scene.update(t, dt);
+        t += dt;
+      }
+      expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+      for (const dt of [50, 50, 50]) {
+        s.sim.ashers.length = 0;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+        s.sim.turret.overheated = false;
+        scene.update(t, dt);
+        t += dt;
+      }
+      expect(s.onboardingFlow.isThermalRescueActive()).toBe(false);
+      s.events.emit('shutdown');
+    }
+
+    // Part A2 (P1-2): freezeEndPhaseVisuals('defeat') clears pointerDownLeft, pointerDownRight, AND manualCoolHoldMs in a fresh scene
+    {
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+      });
+      scene.create();
+      const s = scene as unknown as SceneTestAccess;
+
+      s.bannerTimerMs = 0;
+      s.sim.ashers.length = 0;
+      s.sim.tide = 2;
+      s.sim.phase = 'combat';
+      s.sim.turret.throttleTier = 2;
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.92;
+      s.sim.turret.overheated = false;
+      scene.update(50, 50);
+      expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+
+      s.input.emit('pointerdown', makeRmb(3, true));
+      let t = 100;
+      for (const dt of [50, 50, 50, 30]) {
+        s.sim.ashers.length = 0;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+        s.sim.turret.overheated = false;
+        scene.update(t, dt);
+        t += dt;
+      }
+      expect(s.pointerDownRight).toBe(true);
+      expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+
+      s.pointerDownLeft = true;
+      s.leftClickBuffered = true;
+      s.sim.phase = 'defeat';
+      s.freezeEndPhaseVisuals('defeat');
+      expect(s.pointerDownLeft).toBe(false);
+      expect(s.pointerDownRight).toBe(false);
+      expect(s.leftClickBuffered).toBe(false);
+
+      // Verify manualCoolHoldMs was genuinely reset (100ms fresh hold stays active; +150ms resolves)
+      s.sim.phase = 'combat';
+      s.input.emit('pointerdown', makeRmb(4, true));
+      for (const dt of [50, 50]) {
+        s.sim.ashers.length = 0;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+        s.sim.turret.overheated = false;
+        scene.update(t, dt);
+        t += dt;
+      }
+      expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+      for (const dt of [50, 50, 50]) {
+        s.sim.ashers.length = 0;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+        s.sim.turret.overheated = false;
+        scene.update(t, dt);
+        t += dt;
+      }
+      expect(s.onboardingFlow.isThermalRescueActive()).toBe(false);
+      s.events.emit('shutdown');
+    }
+
+    // Part B (P2-1): Recycled activeAimPointerId hitting OOB or Touch Cool Pad clears pointerDownLeft & stops empty-road fire
+    {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneTestAccess;
+
+      s.sim.phase = 'combat';
+      s.sim.ashers.length = 0;
+      s.input.emit('pointerdown', makePointer(10, 270, 500, true, true, 10));
+      expect(s.touchTracker.isAimPointerActive()).toBe(true);
+      expect(s.pointerDownLeft).toBe(true);
+      expect(s.computeHoldFire()).toBe(true);
+
+      // Recycled pointerId=10 hits out-of-bounds bezel without prior pointerup
+      s.input.emit('pointerdown', makePointer(10, -5, 400, true, true, 10));
+      expect(s.touchTracker.isAimPointerActive()).toBe(false);
+      expect(s.pointerDownLeft).toBe(false);
+      expect(s.pillPointerCaptured).toBe(true);
+      expect(s.computeHoldFire()).toBe(false);
+
+      // Recycled pointerId=11 moves directly from highway onto Touch Cool Pad without prior pointerup
+      s.input.emit('pointerdown', makePointer(11, 270, 500, true, true, 11));
+      expect(s.touchTracker.isAimPointerActive()).toBe(true);
+      expect(s.pointerDownLeft).toBe(true);
+      const coolX = TOUCH_COOL_PAD_RECT.x + TOUCH_COOL_PAD_RECT.w * 0.5;
+      const coolY = TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h * 0.5;
+      s.input.emit('pointerdown', makePointer(11, coolX, coolY, true, true, 11));
+      expect(s.touchTracker.isAimPointerActive()).toBe(false);
+      expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+      expect(s.pointerDownLeft).toBe(false);
+      expect(s.computeHoldFire()).toBe(false);
+      s.events.emit('shutdown');
+    }
+
+    // Part B2 (Audit 936c3218 P1): Non-touch desktop/pen recycled activeAimPointerId hitting OOB also evicts aim & clears pointerDownLeft
+    {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneTestAccess;
+
+      s.sim.phase = 'combat';
+      s.sim.ashers.length = 0;
+      s.input.emit('pointerdown', makePointer(0, 270, 500, false, true, 0));
+      expect(s.touchTracker.isAimPointerActive()).toBe(true);
+      expect(s.pointerDownLeft).toBe(true);
+      expect(s.computeHoldFire()).toBe(true);
+
+      // Recycled desktop pointerId=0 hits OOB letterbox without prior pointerup
+      s.input.emit('pointerdown', makePointer(0, -5, 400, false, true, 0));
+      expect(s.touchTracker.isAimPointerActive()).toBe(false);
+      expect(s.pointerDownLeft).toBe(false);
+      expect(s.pillPointerCaptured).toBe(true);
+      expect(s.computeHoldFire()).toBe(false);
+      s.events.emit('shutdown');
+    }
+
+    // Part C (P2-2): Touch cancel paths when !isAimPointerActive() preserve independently held desktop RMB & cool hold
+    const touchCancelCases: Array<{
+      readonly label: string;
+      readonly trigger: (s: SceneTestAccess) => void;
+    }> = [
+      {
+        label: 'phaser touch wasCanceled pointerup (!aim)',
+        trigger: (s) => s.input.emit('pointerup', makePointer(62, 270, 500, true, false, 62, true)),
+      },
+      {
+        label: 'phaser touch pointercancel (!aim)',
+        trigger: (s) =>
+          s.input.emit('pointercancel', makePointer(62, 270, 500, true, false, 62, true)),
+      },
+      {
+        label: 'window touchcancel matched changedTouches (!aim)',
+        trigger: () =>
+          emitWindowEvent('touchcancel', {
+            changedTouches: [{ identifier: 62 }],
+          }),
+      },
+      {
+        label: 'window touch pointercancel (!aim)',
+        trigger: () =>
+          emitWindowEvent('pointercancel', {
+            pointerType: 'touch',
+            pointerId: 62,
+          }),
+      },
+      {
+        label: 'window empty-pointerType touch-owned pointercancel (!aim)',
+        trigger: () =>
+          emitWindowEvent('pointercancel', {
+            pointerType: '',
+            pointerId: 62,
+          }),
+      },
+    ];
+
+    for (const tc of touchCancelCases) {
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+      });
+      scene.create();
+      const s = scene as unknown as SceneTestAccess;
+
+      s.bannerTimerMs = 0;
+      s.sim.ashers.length = 0;
+      s.sim.tide = 2;
+      s.sim.phase = 'combat';
+      s.sim.turret.throttleTier = 2;
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.92;
+      s.sim.turret.overheated = false;
+      scene.update(50, 50);
+      expect(s.onboardingFlow.isThermalRescueActive(), `${tc.label}: rescue armed`).toBe(true);
+
+      // Hold desktop RMB (id=61) + lone touch aim finger (id=62, touchIdentifier=62, no second aim finger)
+      s.input.emit('pointerdown', makeRmb(61, true));
+      s.input.emit('pointerdown', makePointer(62, 270, 500, true, true, 62, false, 62));
+      expect(s.pointerDownRight, `${tc.label}: RMB held`).toBe(true);
+      expect(s.touchTracker.isAimPointerActive(), `${tc.label}: lone touch aim active`).toBe(true);
+
+      let t = 100;
+      for (const dt of [50, 50, 50, 30]) {
+        s.sim.ashers.length = 0;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+        s.sim.turret.overheated = false;
+        scene.update(t, dt);
+        t += dt;
+      }
+      expect(s.onboardingFlow.isThermalRescueActive(), `${tc.label}: active at 180ms`).toBe(true);
+
+      // Cancel the lone touch finger -> !isAimPointerActive(), pointerDownLeft clears, desktop RMB & cool hold preserved!
+      tc.trigger(s);
+      expect(s.touchTracker.isAimPointerActive(), `${tc.label}: aim cleared`).toBe(false);
+      expect(s.pointerDownLeft, `${tc.label}: touch fire cleared`).toBe(false);
+      expect(s.pointerDownRight, `${tc.label}: desktop RMB preserved`).toBe(true);
+      expect(s.computeHoldFire(), `${tc.label}: RMB still suppresses fire`).toBe(false);
+
+      // +100ms more (280ms continuous RMB cool hold) MUST resolve Thermal Rescue cleanly
+      for (const dt of [50, 50]) {
+        s.sim.ashers.length = 0;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+        s.sim.turret.overheated = false;
+        scene.update(t, dt);
+        t += dt;
+      }
+      expect(
+        s.onboardingFlow.isThermalRescueActive(),
+        `${tc.label}: preserved RMB finishes rescue at 280ms`,
+      ).toBe(false);
+      s.events.emit('shutdown');
     }
   });
 });

@@ -5303,6 +5303,9 @@ export class AshtideScene extends Phaser.Scene {
     this.accumulatorMs = 0;
     this.pendingThrottleDelta = 0;
     this.leftClickBuffered = false;
+    this.pointerDownLeft = false;
+    this.pointerDownRight = false;
+    this.onboardingFlow.resetManualCoolHold();
     this.hordeSpecialFx.reset();
     this.hitFlashController.reset();
     this.damageAggregator.clear();
@@ -5417,6 +5420,8 @@ export class AshtideScene extends Phaser.Scene {
     this.renderInterp.snap(this.sim);
     this.leftClickBuffered = false;
     this.pointerDownLeft = false;
+    this.pointerDownRight = false;
+    this.onboardingFlow.resetManualCoolHold();
     this.bannerTimerMs = 0;
     this.bannerSubtitleText = '';
     this.bannerLabel.setVisible(false);
@@ -7642,24 +7647,24 @@ export class AshtideScene extends Phaser.Scene {
         ly < 0 ||
         ly > WORLD_HEIGHT
       ) {
-        if (wasTouch) {
-          if (this.activePointerIds.size >= 32) {
-            this.activePointerIds.clear();
-          }
-          this.activePointerIds.add(pointerId);
-          this.pendingWindowCancelDedupeCount = 0;
-          if (touchId !== null) {
-            this.removeTouchIdentifierMapping(pointerId, null);
-            if (this.touchIdentifierToPointerId.size >= 32) {
-              this.touchIdentifierToPointerId.clear();
-            }
-            this.touchIdentifierToPointerId.set(touchId, pointerId);
-          }
-          const clampedX = Number.isFinite(lx) ? Math.max(0, Math.min(WORLD_WIDTH, lx)) : 0;
-          const clampedY = Number.isFinite(ly) ? Math.max(0, Math.min(WORLD_HEIGHT, ly)) : 0;
-          captureUiPointerDown(pointerId, clampedX, clampedY, true, nowMs);
+        if (this.activePointerIds.size >= 32) {
+          this.activePointerIds.clear();
         }
+        this.activePointerIds.add(pointerId);
+        this.pendingWindowCancelDedupeCount = 0;
+        if (wasTouch && touchId !== null) {
+          this.removeTouchIdentifierMapping(pointerId, null);
+          if (this.touchIdentifierToPointerId.size >= 32) {
+            this.touchIdentifierToPointerId.clear();
+          }
+          this.touchIdentifierToPointerId.set(touchId, pointerId);
+        }
+        const clampedX = Number.isFinite(lx) ? Math.max(0, Math.min(WORLD_WIDTH, lx)) : 0;
+        const clampedY = Number.isFinite(ly) ? Math.max(0, Math.min(WORLD_HEIGHT, ly)) : 0;
+        captureUiPointerDown(pointerId, clampedX, clampedY, wasTouch, nowMs);
         if (!this.touchTracker.isAimPointerActive()) {
+          this.pillPointerCaptured = true;
+          this.pointerDownLeft = false;
           this.leftClickBuffered = false;
         }
         return;
@@ -8007,6 +8012,9 @@ export class AshtideScene extends Phaser.Scene {
       // Right-bunker hold-to-cool ("按住散热") pad in touch mode (multi-touch safe alongside Finger #1 aim)
       if (isLeftClick && useTouchHit && hitTestTouchCoolPad(lx, ly, true)) {
         this.touchTracker.onPointerDown({ pointerId, x: lx, y: ly, wasTouch, role: 'cool', nowMs });
+        if (!this.touchTracker.isAimPointerActive()) {
+          this.pointerDownLeft = false;
+        }
         this.leftClickBuffered = false;
         return;
       }
@@ -8313,14 +8321,16 @@ export class AshtideScene extends Phaser.Scene {
         this.aimX = pt.x;
         this.aimY = pt.y;
         if (!wasTouch) {
-          this.pointerDownRight = pointer.rightButtonDown();
+          this.pointerDownRight = wasCanceled ? false : pointer.rightButtonDown();
         }
         this.pointerDownLeft = !this.suppressLeftFireUntilRelease;
       } else {
         this.pillPointerCaptured = false;
         if (wasCanceled) {
           this.pointerDownLeft = false;
-          this.pointerDownRight = false;
+          if (!wasTouch) {
+            this.pointerDownRight = false;
+          }
           this.leftClickBuffered = false;
           this.suppressLeftFireUntilRelease = false;
         } else if (!wasTouch) {
@@ -8407,7 +8417,9 @@ export class AshtideScene extends Phaser.Scene {
       } else {
         this.pillPointerCaptured = false;
         this.pointerDownLeft = false;
-        this.pointerDownRight = false;
+        if (!wasTouch) {
+          this.pointerDownRight = false;
+        }
         this.leftClickBuffered = false;
         this.suppressLeftFireUntilRelease = false;
       }
@@ -8539,7 +8551,6 @@ export class AshtideScene extends Phaser.Scene {
           }
           this.pillPointerCaptured = false;
           this.pointerDownLeft = false;
-          this.pointerDownRight = false;
           this.leftClickBuffered = false;
           this.suppressLeftFireUntilRelease = false;
           this.resetManualCoolHoldIfReleased();
@@ -8706,7 +8717,9 @@ export class AshtideScene extends Phaser.Scene {
           }
           this.pillPointerCaptured = false;
           this.pointerDownLeft = false;
-          this.pointerDownRight = false;
+          if (pType !== 'touch' && !wasTouchOwned) {
+            this.pointerDownRight = false;
+          }
           this.leftClickBuffered = false;
           this.suppressLeftFireUntilRelease = false;
           this.resetManualCoolHoldIfReleased();
