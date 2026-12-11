@@ -11572,34 +11572,37 @@ describe('Ashtide game data validation', () => {
     });
     expect(full50.errors).toEqual([]);
 
-    // 1. [R42-BAL-1] #17 armor_break_salvage_surge uncapped per-tide heal monitor (+63 HP on Tide 20 = 21 breaks * 3 HP > 24 cap) & maxHealPerTide schema bounds
-    const salvage17Warn = full50.warnings.find(
-      (w) => w.includes('tide-armor-salvage-bounty') && w.includes('armor_break_salvage_surge') && w.includes('maxHealPerTide'),
-    );
+    // 1. [R42-BAL-1 / Commit 6B] Live #17 now enforces maxHealPerTide=12 (<= 24 cap, zero uncapped heal warning),
+    //    while a synthetic uncapped #17 clone still warns on 12-species+E1-E12+Boss peak per-tide heal (+63 HP on Tide 20 > 24).
+    const liveSalvage17 = UPGRADE_CARDS.find((c) => c.id === 'tide-armor-salvage-bounty')!;
+    const liveSalvageEff = liveSalvage17.ruleHook.effects.find((e) => e.kind === 'armor_break_salvage_surge');
+    expect(liveSalvageEff?.kind === 'armor_break_salvage_surge' ? liveSalvageEff.maxHealPerTide : undefined).toBe(12);
     expect(
-      salvage17Warn,
-      '[R42-BAL-1] live uncapped #17 must warn on 12-species+E1-E12+Boss peak per-tide heal (+63 HP on Tide 20 > 24)',
-    ).toBeDefined();
-    expect(salvage17Warn).toContain('+63 HP');
-    expect(salvage17Warn).toContain('Tide 20');
+      full50.warnings.some(
+        (w) => w.includes('tide-armor-salvage-bounty') && w.includes('armor_break_salvage_surge') && w.includes('maxHealPerTide'),
+      ),
+      '[Commit 6B / R42-BAL-1] live #17 with maxHealPerTide=12 must clear the uncapped per-tide heal warning',
+    ).toBe(false);
 
-    // Setting valid maxHealPerTide=24 clears the #17 uncapped heal warning cleanly
-    const capped17Res = validateGameData({
+    const uncapped17Cards = UPGRADE_CARDS.map((c) =>
+      c.id === 'tide-armor-salvage-bounty'
+        ? {
+            ...c,
+            ruleHook: {
+              ...c.ruleHook,
+              effects: c.ruleHook.effects.map((e) => {
+                if (e.kind !== 'armor_break_salvage_surge') return e;
+                const { maxHealPerTide: _omit, ...rest } = e;
+                return rest;
+              }),
+            },
+          }
+        : c,
+    );
+    const uncapped17Res = validateGameData({
       ...cloneBundle(),
       tunings: FIELD_TUNINGS,
-      cards: UPGRADE_CARDS.map((c) =>
-        c.id === 'tide-armor-salvage-bounty'
-          ? {
-              ...c,
-              ruleHook: {
-                ...c.ruleHook,
-                effects: c.ruleHook.effects.map((e) =>
-                  e.kind === 'armor_break_salvage_surge' ? { ...e, maxHealPerTide: 24 } : e,
-                ),
-              },
-            }
-          : c,
-      ),
+      cards: uncapped17Cards,
       expansionCards: EXPANSION_UPGRADE_CARDS,
       expansionAshlings: EXPANSION_ASHLINGS,
       expansionTideReplacements: EXPANSION_TIDE_REPLACEMENTS,
@@ -11608,11 +11611,16 @@ describe('Ashtide game data validation', () => {
       eliteVariants: EXPANSION_ELITE_VARIANTS,
       eliteSchedule: EXPANSION_ELITE_SCHEDULE,
     });
-    expect(capped17Res.errors).toEqual([]);
+    expect(uncapped17Res.errors).toEqual([]);
+    const salvage17Warn = uncapped17Res.warnings.find(
+      (w) => w.includes('tide-armor-salvage-bounty') && w.includes('armor_break_salvage_surge') && w.includes('maxHealPerTide'),
+    );
     expect(
-      capped17Res.warnings.some((w) => w.includes('tide-armor-salvage-bounty') && w.includes('maxHealPerTide')),
-      '[R42-BAL-1] #17 with maxHealPerTide=24 must clear uncapped per-tide heal warning',
-    ).toBe(false);
+      salvage17Warn,
+      '[R42-BAL-1] synthetic uncapped #17 must warn on 12-species+E1-E12+Boss peak per-tide heal (+63 HP on Tide 20 > 24)',
+    ).toBeDefined();
+    expect(salvage17Warn).toContain('+63 HP');
+    expect(salvage17Warn).toContain('Tide 20');
 
     // Invalid maxHealPerTide (0, < hullHealOnBreak, or > 36) must hard-error
     for (const badCap of [0, 2, 40, 24.5] as const) {
@@ -11651,6 +11659,7 @@ describe('Ashtide game data validation', () => {
     );
     const surgeNoPhantomRes = validateGameData({
       ...cloneBundle(),
+      cards: uncapped17Cards,
       tides: synthTidesOnlyT11,
       tidebringers: [],
       eliteAffixes: ASHLING_ELITE_AFFIXES,
@@ -11665,6 +11674,7 @@ describe('Ashtide game data validation', () => {
 
     const fissionFallbackRes = validateGameData({
       ...cloneBundle(),
+      cards: uncapped17Cards,
       tides: synthTidesOnlyT11,
       tidebringers: [],
       eliteSchedule: {
