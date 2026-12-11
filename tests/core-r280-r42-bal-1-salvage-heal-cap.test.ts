@@ -25,15 +25,15 @@ function makeCappedSalvageCard(maxHealPerTide?: number): UpgradeCardDef {
     ...base,
     ruleHook: {
       ...base.ruleHook,
-      effects: base.ruleHook.effects.map((eff) =>
-        eff.kind === 'armor_break_salvage_surge'
-          ? {
-              ...eff,
-              hullHealOnBreak: 3,
-              ...(maxHealPerTide !== undefined ? { maxHealPerTide } : {}),
-            }
-          : eff,
-      ),
+      effects: base.ruleHook.effects.map((eff) => {
+        if (eff.kind !== 'armor_break_salvage_surge') {
+          return eff;
+        }
+        const { maxHealPerTide: _omit, ...rest } = eff;
+        return maxHealPerTide !== undefined
+          ? { ...rest, hullHealOnBreak: 3, maxHealPerTide }
+          : { ...rest, hullHealOnBreak: 3 };
+      }),
     },
   };
 }
