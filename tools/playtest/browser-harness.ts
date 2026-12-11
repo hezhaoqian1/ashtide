@@ -1300,26 +1300,35 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       Array.isArray(t.ashers) ? t.ashers.length : 0,
     );
 
-    // [R57-5 / R60-3] Count measured overheat episodes once across warmup->combat transitions
-    // without letting warmup defeat/victory settlement linger frames crossing warmupFrames inflate
-    // overheatCount/overheatsInTide, while still catching a fresh false->true overheat on a lethal
-    // post-warmup combat->defeat/victory transition frame.
+    // [R57-5 / R60-3 / R62-5] Freeze all post-entry settlement linger frames (wasInEndPhase === true)
+    // so warmup defeat/victory settlement rolls crossing warmupFrames never contaminate measured
+    // gameplay/perf metrics (overheatCount, observedThrottleChanges, peakConcurrentByTide,
+    // tideTimeline, damageOverlapsPeak). On a post-warmup lethal entry frame
+    // (isEndPhaseFrame && !wasInEndPhase), still close out tideTimeline (hpEnd/hpLost/kills/overheatsInTide)
+    // and count a fresh false->true lethal overheat, while restricting peakConcurrentByTide
+    // (strictly aligned with combatFrameWorkByTide), observedThrottleChanges, and damageOverlapsPeak
+    // to active measured frames (!isWarmupFrame && !isEndPhaseFrame && !wasInEndPhase).
     const isEndPhaseFrame = t.phase === 'victory' || t.phase === 'defeat';
+    const isActiveMeasuredFrame = !isWarmupFrame && !isEndPhaseFrame && !wasInEndPhase;
     let countedMeasuredOverheatThisFrame = false;
-    if (t.turret) {
+    if (t.turret && !wasInEndPhase) {
       if (!t.turret.overheated) {
         measuredOverheatEpisodeCounted = false;
       } else if (
         !isWarmupFrame &&
         !measuredOverheatEpisodeCounted &&
-        (!isEndPhaseFrame || (!wasInEndPhase && !prevOverheated))
+        (!isEndPhaseFrame || !prevOverheated)
       ) {
         overheatCount += 1;
         measuredOverheatEpisodeCounted = true;
         countedMeasuredOverheatThisFrame = true;
       }
 
-      if (prevThrottleTier !== null && t.turret.throttleTier !== prevThrottleTier && !isWarmupFrame) {
+      if (
+        prevThrottleTier !== null &&
+        t.turret.throttleTier !== prevThrottleTier &&
+        isActiveMeasuredFrame
+      ) {
         observedThrottleChanges += 1;
       }
       prevThrottleTier = t.turret.throttleTier;
@@ -1328,11 +1337,14 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     const killDelta = Math.max(0, (Number.isFinite(t.kills) ? t.kills : 0) - prevKills);
     prevKills = Number.isFinite(t.kills) ? t.kills : prevKills;
 
-    if (!isWarmupFrame) {
+    if (!isWarmupFrame && !wasInEndPhase) {
+      const isMeasuredCombatFrame = isActiveMeasuredFrame && t.phase === 'combat';
       const tideKey = String(t.tide);
-      const prevPeak = peakConcurrentByTide[tideKey] ?? 0;
-      if (activeNow > prevPeak) {
-        peakConcurrentByTide[tideKey] = activeNow;
+      if (isMeasuredCombatFrame) {
+        const prevPeak = peakConcurrentByTide[tideKey] ?? 0;
+        if (activeNow > prevPeak) {
+          peakConcurrentByTide[tideKey] = activeNow;
+        }
       }
 
       const tl = getOrCreateTideTimeline(t.tide, t.tick, finiteHp);
@@ -1346,11 +1358,11 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       if (countedMeasuredOverheatThisFrame) {
         tl.overheatsInTide += 1;
       }
-      if (activeNow > tl.peakConcurrent) {
+      if (isMeasuredCombatFrame && activeNow > tl.peakConcurrent) {
         tl.peakConcurrent = activeNow;
       }
 
-      if (t.phase === 'combat') {
+      if (isMeasuredCombatFrame) {
         combatFrames += 1;
         tl.combatFrames += 1;
         if (t.turret) {
@@ -1368,7 +1380,11 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         }
       }
 
-      if (Number.isFinite(t.damageOverlaps) && t.damageOverlaps > damageOverlapsPeak) {
+      if (
+        isActiveMeasuredFrame &&
+        Number.isFinite(t.damageOverlaps) &&
+        t.damageOverlaps > damageOverlapsPeak
+      ) {
         damageOverlapsPeak = t.damageOverlaps;
       }
     }
