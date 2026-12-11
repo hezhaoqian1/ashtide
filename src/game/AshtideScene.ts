@@ -740,6 +740,11 @@ const BOSS_CORRIDOR_DAMAGE_MAX_Y = 584;
 const AUDIO_PILL = { x: TOUCH_AUDIO_PILL_LEFT_X, y: 917, w: 42, h: 32 } as const;
 const SHAKE_PILL = { x: 439, y: 917, w: 42, h: 32 } as const;
 const FLASH_PILL = { x: 488, y: 917, w: 42, h: 32 } as const;
+const A11Y_PILLS_TEXTURE_KEY_PREFIX = 'ashtide-a11y-pills-v1-';
+const A11Y_PILLS_TEX_ORIGIN_X = AUDIO_PILL.x - 4;
+const A11Y_PILLS_TEX_ORIGIN_Y = AUDIO_PILL.y - 4;
+const A11Y_PILLS_TEX_WIDTH = FLASH_PILL.x + FLASH_PILL.w + 4 - A11Y_PILLS_TEX_ORIGIN_X;
+const A11Y_PILLS_TEX_HEIGHT = AUDIO_PILL.h + 8;
 // Dims non-interactive left/center bottom combat controls while keeping >= 8px clear of AUDIO_PILL.x
 const MODAL_BOTTOM_COMBAT_VEIL_WIDTH = AUDIO_PILL.x - 8;
 const BOTTOM_BAR_A11Y_PILLS: readonly TouchRect[] = Object.freeze([
@@ -6488,6 +6493,8 @@ export class AshtideScene extends Phaser.Scene {
   private fxGfx!: Phaser.GameObjects.Graphics;
   private hudGfx!: Phaser.GameObjects.Graphics;
   private a11yPillsGfx!: Phaser.GameObjects.Graphics;
+  private a11yPillsImage: Phaser.GameObjects.Image | null = null;
+  private readonly ownedA11yPillsTextureKeys = new Set<string>();
   private lastA11yPillsKey = -1;
   private overlayGfx!: Phaser.GameObjects.Graphics;
 
@@ -8635,6 +8642,7 @@ export class AshtideScene extends Phaser.Scene {
       this.worldGfx = this.add.graphics().setDepth(10);
       this.fxGfx = this.add.graphics().setDepth(20);
       this.hudGfx = this.add.graphics().setDepth(40).setScrollFactor(0);
+      this.a11yPillsImage = null;
       this.a11yPillsGfx = this.add.graphics().setDepth(41).setScrollFactor(0);
       this.lastA11yPillsKey = -1;
       this.overlayGfx = this.add.graphics().setDepth(60).setScrollFactor(0);
@@ -8714,6 +8722,7 @@ export class AshtideScene extends Phaser.Scene {
       }
       this.detachSceneLifecycleListeners?.();
       this.releaseOwnedStaticHighwayTexture();
+      this.releaseOwnedA11yPillsTextures();
       throw err;
     }
   }
@@ -15561,6 +15570,7 @@ export class AshtideScene extends Phaser.Scene {
       // release owned highway texture on direct DESTROY (Phaser 3.90 SceneManager.remove -> sys.destroy).
       if (isDestroy) {
         this.releaseOwnedStaticHighwayTexture();
+        this.releaseOwnedA11yPillsTextures();
       }
       if (!this.soundEngineDisposed) {
         this.runCleanupSafely(() => {
@@ -16082,6 +16092,23 @@ export class AshtideScene extends Phaser.Scene {
     });
   }
 
+  private releaseOwnedA11yPillsTextures(keepKey?: string): void {
+    if (this.ownedA11yPillsTextureKeys.size === 0) {
+      return;
+    }
+    for (const texKey of this.ownedA11yPillsTextureKeys) {
+      if (keepKey !== undefined && texKey === keepKey) {
+        continue;
+      }
+      this.ownedA11yPillsTextureKeys.delete(texKey);
+      this.runCleanupSafely(() => {
+        if (this.textures?.exists?.(texKey)) {
+          this.textures.remove(texKey);
+        }
+      });
+    }
+  }
+
   private runCleanupSafely(fn: (() => void) | null | undefined): void {
     if (typeof fn !== 'function') {
       return;
@@ -16111,6 +16138,8 @@ export class AshtideScene extends Phaser.Scene {
     destroyIfPresent(this.worldGfx);
     destroyIfPresent(this.fxGfx);
     destroyIfPresent(this.hudGfx);
+    destroyIfPresent(this.a11yPillsImage);
+    this.a11yPillsImage = null;
     destroyIfPresent(this.a11yPillsGfx);
     this.lastA11yPillsKey = -1;
     destroyIfPresent(this.overlayGfx);
@@ -45939,6 +45968,21 @@ export class AshtideScene extends Phaser.Scene {
     return (touchBit << 5) | (audioMuted << 4) | (shakeTier << 2) | flashTier;
   }
 
+  private isWebGLRenderer(): boolean {
+    const rendererType = this.game?.renderer?.type ?? this.sys?.game?.renderer?.type;
+    const webglType = typeof Phaser.WEBGL === 'number' ? Phaser.WEBGL : 2;
+    return typeof rendererType === 'number' && rendererType === webglType;
+  }
+
+  private canUseBakedWebGLA11yPills(): boolean {
+    return (
+      this.isWebGLRenderer() &&
+      typeof this.textures?.exists === 'function' &&
+      typeof this.add?.graphics === 'function' &&
+      typeof this.add?.image === 'function'
+    );
+  }
+
   private syncAccessibilityIconPills(): void {
     const key = this.computeAccessibilityPillsKey();
     if (this.lastA11yPillsKey === key || !this.a11yPillsGfx) {
@@ -45949,11 +45993,104 @@ export class AshtideScene extends Phaser.Scene {
     this.audioKeyLabel?.setVisible(showDesktopKeys);
     this.shakeKeyLabel?.setVisible(showDesktopKeys);
     this.flashKeyLabel?.setVisible(showDesktopKeys);
+    const pillsGfx = this.a11yPillsGfx as Phaser.GameObjects.Graphics & {
+      setVisible?: (v: boolean) => unknown;
+    };
+
+    if (this.canUseBakedWebGLA11yPills()) {
+      const texKey = `${A11Y_PILLS_TEXTURE_KEY_PREFIX}${key}`;
+      const existedBefore = this.textures.exists(texKey);
+      try {
+        if (!existedBefore) {
+          const tmpGfx = this.add.graphics() as Phaser.GameObjects.Graphics & {
+            setScale?: (x: number, y?: number) => unknown;
+          };
+          try {
+            const bakeScale = typeof tmpGfx.setScale === 'function' ? 2 : 1;
+            if (bakeScale > 1 && typeof tmpGfx.setScale === 'function') {
+              tmpGfx.setScale(bakeScale);
+            }
+            this.drawAccessibilityIconPills(
+              tmpGfx,
+              A11Y_PILLS_TEX_ORIGIN_X,
+              A11Y_PILLS_TEX_ORIGIN_Y,
+            );
+            tmpGfx.generateTexture(
+              texKey,
+              A11Y_PILLS_TEX_WIDTH * bakeScale,
+              A11Y_PILLS_TEX_HEIGHT * bakeScale,
+            );
+            if (this.textures.exists(texKey)) {
+              this.ownedA11yPillsTextureKeys.add(texKey);
+            }
+          } finally {
+            this.runCleanupSafely(() => {
+              tmpGfx.destroy();
+            });
+          }
+        }
+        if (this.textures.exists(texKey)) {
+          if (!this.a11yPillsImage) {
+            const img = this.add
+              .image(A11Y_PILLS_TEX_ORIGIN_X, A11Y_PILLS_TEX_ORIGIN_Y, texKey)
+              .setOrigin(0, 0)
+              .setDepth(41)
+              .setScrollFactor(0) as Phaser.GameObjects.Image & {
+              setDisplaySize?: (w: number, h: number) => unknown;
+            };
+            if (typeof img.setDisplaySize === 'function') {
+              img.setDisplaySize(A11Y_PILLS_TEX_WIDTH, A11Y_PILLS_TEX_HEIGHT);
+            }
+            this.a11yPillsImage = img;
+          } else {
+            const img = this.a11yPillsImage as Phaser.GameObjects.Image & {
+              setDisplaySize?: (w: number, h: number) => unknown;
+              setVisible?: (v: boolean) => unknown;
+            };
+            img.setTexture(texKey);
+            img.setOrigin(0, 0);
+            if (typeof img.setDisplaySize === 'function') {
+              img.setDisplaySize(A11Y_PILLS_TEX_WIDTH, A11Y_PILLS_TEX_HEIGHT);
+            }
+            if (typeof img.setVisible === 'function') {
+              img.setVisible(true);
+            }
+          }
+          this.a11yPillsGfx.clear();
+          if (typeof pillsGfx.setVisible === 'function') {
+            pillsGfx.setVisible(false);
+          }
+          this.releaseOwnedA11yPillsTextures(texKey);
+          return;
+        }
+      } catch {
+        if (!existedBefore && this.textures?.exists?.(texKey)) {
+          this.ownedA11yPillsTextureKeys.add(texKey);
+        }
+      }
+    }
+
+    if (this.a11yPillsImage !== null || this.ownedA11yPillsTextureKeys.size > 0) {
+      const staleImg = this.a11yPillsImage;
+      this.a11yPillsImage = null;
+      this.runCleanupSafely(() => {
+        staleImg?.destroy?.();
+      });
+      this.releaseOwnedA11yPillsTextures();
+    }
+
+    if (typeof pillsGfx.setVisible === 'function') {
+      pillsGfx.setVisible(true);
+    }
     this.a11yPillsGfx.clear();
     this.drawAccessibilityIconPills(this.a11yPillsGfx);
   }
 
-  private drawAccessibilityIconPills(g: Phaser.GameObjects.Graphics): void {
+  private drawAccessibilityIconPills(
+    g: Phaser.GameObjects.Graphics,
+    offsetX = 0,
+    offsetY = 0,
+  ): void {
     const isTouchMode = this.touchTracker.isTouchModeActive();
     const audioMuted = this.audioMuted;
     const shakeTier = this.resolveAccessibilityTier(
@@ -45966,8 +46103,8 @@ export class AshtideScene extends Phaser.Scene {
     );
 
     // 0. Audio icon pill [M] (low-poly rounded rect + polygon arcs — zero expensive Phaser arc calls)
-    const ax = AUDIO_PILL.x;
-    const ay = AUDIO_PILL.y;
+    const ax = AUDIO_PILL.x - offsetX;
+    const ay = AUDIO_PILL.y - offsetY;
     const aw = AUDIO_PILL.w;
     const ah = AUDIO_PILL.h;
     const audioIconColor = audioMuted ? 0x8490a3 : 0xf4efe6;
@@ -46002,8 +46139,8 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     // 1. Shake icon pill [V]
-    const sx = SHAKE_PILL.x;
-    const sy = SHAKE_PILL.y;
+    const sx = SHAKE_PILL.x - offsetX;
+    const sy = SHAKE_PILL.y - offsetY;
     const sw = SHAKE_PILL.w;
     const sh = SHAKE_PILL.h;
     const shakeIconColor = shakeTier === 2 ? 0xf4efe6 : shakeTier === 1 ? 0xf2a649 : 0x8490a3;
@@ -46047,8 +46184,8 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     // 2. Flash icon pill [B]
-    const fx = FLASH_PILL.x;
-    const fy = FLASH_PILL.y;
+    const fx = FLASH_PILL.x - offsetX;
+    const fy = FLASH_PILL.y - offsetY;
     const fw = FLASH_PILL.w;
     const fh = FLASH_PILL.h;
     const flashIconColor = flashTier === 2 ? 0xfff5c0 : flashTier === 1 ? 0xe89b3c : 0x8490a3;
