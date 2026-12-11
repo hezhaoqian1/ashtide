@@ -42,6 +42,9 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
   const sniper = UPGRADE_CARDS.find((c) => c.id === 'ballistics-sniper-horizon')?.ruleHook.effects.find(
     (e) => e.kind === 'long_range_acceleration',
   );
+  const gravityTether = UPGRADE_CARDS.find((c) => c.id === 'ballistics-gravity-tether')?.ruleHook.effects.find(
+    (e) => e.kind === 'impact_snare_anchor',
+  );
   const quench = EXPANSION_CARD_BY_ID['chassis-quench-discharge']?.ruleHook.effects.find(
     (e) => e.kind === 'quench_discharge_cone',
   );
@@ -197,6 +200,13 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
       typeof scorchWakeAffix.nearDeathMinY === 'number' ? scorchWakeAffix.nearDeathMinY : 560,
     surgeSpeedMult:
       typeof surgeAffix.speedMultiplier === 'number' ? surgeAffix.speedMultiplier : 1.22,
+    gravityTetherSlowMult:
+      gravityTether?.kind === 'impact_snare_anchor' &&
+      Number.isFinite(gravityTether.slowSpeedMultiplier) &&
+      gravityTether.slowSpeedMultiplier > 0 &&
+      gravityTether.slowSpeedMultiplier <= 1
+        ? gravityTether.slowSpeedMultiplier
+        : 0.35,
     cardConflicts: buildCardConflictMap(fullCardCatalog),
     cardExcludedTurrets: buildCardExcludedTurretsMap(fullCardCatalog),
   };
