@@ -1323,3 +1323,19 @@ node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=ace
 > 2. **`#289 Boss #90A` T15 蚀壁 P3「破锋泄热」三字段镜像**：`applyBossTelegraphInterruptProgress` 在 `lunge_surge` 破招打断时同步执行 `backfireShieldRatio`（反噬阶段最大护盾，破盾自动联动 `#17` 破甲脉冲）与 `counterplayTurretHeatCool`（非过热炮台反冷，上限 `40`）；未打断发动 `lunge_surge` 时执行 `launchTurretHeatAdd`（非过热炮台增热，上限 `40`，触顶同步触发过热）。
 > 3. **`[R42-SIM-2]` (`#89F/#89H`) & `[R42-SIM-4]` 保真对齐**：贴墙冲锋蓄力期冻结普攻、未打断直出贴墙撞击实害、中路抵壁当帧清零冲锋态并恢复常态抗击退；移除执潮者 `spawnDelaySec` 上误除的 `wagerSpawnRateMult`、`#04 overheat_blast` 判定计入 `getSimEnemyWorldRadiusPx(e) / ROAD_TO_WORLD_SCALE`、`escort_bulwark` 对齐 `ROAD_TO_WORLD_SCALE` × `WORLD_LATERAL_SCALE` 2D 距离。
 > 4. **`docs/CODEX.md` 同步 (`R44-4`)**：补齐 T15 蚀壁 P3「破锋泄热」三字段及 `#288 Slice H` / `#89F` / `#89H` / `#90A` 门禁摘要。
+
+
+---
+
+## 三十六、Commit 6C（`R44/R45/R46` 独立四类严审全量系统侧收口 + `#304 Core Slice J` `#07` 三律低温同步与 `Commit 6B R2` 尾项清零）
+
+> **背景**：继 `Commit 6B` 正式合入 `github/main@3f502018 (#314)` 后，本提交严格先红后绿（`RED_6C_EXIT=1` → 全量转绿）一次性闭环 `R44`/`R45`/`R46` 三轮独立只读四类严审留存的全部系统侧缺陷及 `Commit 6B R2` 的 3 项非阻塞 P2 注释/文档尾项：
+> 1. **`[R46-1 / #304 Core Slice J]` `#07 冷膛首弹` 终烬三律低温资格全链路同步（`src/data/cards.ts`, `tools/balance/sim.ts`, `docs/CODEX.md`）**：移除 `src/data/cards.ts:221` 过时的「与第 20 潮终烬三律高温红线存在冲突」文案，并在 `ruleChangeSummary`/`playstyleShift` 与 `docs/CODEX.md` 同步说明 `<= 28%` 冷膛窗可直接触发三律 `+50%`（`2.235×`）；`tools/balance/sim.ts` 镜像 `src/sim/engine.ts:6889-6914`（`inColdBoreWindow` 触发 `lawHotDamageMult`）并移除旧 `law3RedlineOverride` 迫使 `#07` 切红线吃 `0.73×` 衰减的失真逻辑。
+> 2. **`[R44-1 / R46-5]` 跨卡战中回血双卡/三卡子集守卫（`tools/balance/validate.ts`）**：将 `cross-card combat hull-heal` 移至 `R42-BAL-1` 峰值破盾回血计算之后，纳入 `#17`（`armor_break_salvage_surge`）并补全三卡互容子集检查（`> 32` 告警、`> 48` 硬报错），实时精准监测 `#14+#17 (+30 HP/潮)` 与 `#14+#17+#59 (+36 HP/潮 / +60 战中 EHP)`；同时同步 `docs/CODEX.md:260` 至 `#306 Q10M`（`#59 = 6`，`#17+#59 = 18 <= 24`）。
+> 3. **`[R44-2 / R45-1 / R45-2 / R45-4 / R46-3 / R46-4]` 60Hz/热效逐炮陷阱与过热护罩守卫（`tools/balance/validate.ts`）**：
+>    - `#46 shred_resonance_arc` 纳入实机 `slag-carapace` `0.62` 盾减伤穿透（`ashrain 42.9%/51.4% → 54.9%/63.2%`、`mawbore 57.6%`）；
+>    - `#36 ember_detonator_charges` 整轮直伤税 vs 满爆回报守卫（`< 100%` 告警 `< 45%` 硬报错，精准捕获 `mawbore(1-tgt=19.4%, 3-tgt=58.1%)`）；
+>    - `#39 cluster_cinderlets_on_crit` 60Hz 稳态冷却折算暴伤封顶单目标回报守卫（`< 100%` 告警 `< 65%` 硬报错，精准捕获 `ridgebreaker(86.0%/84.8%)`）；
+>    - `#55 shoulder_autocannon_pair` 单目标热效回报守卫（`< 100%` 告警 `< 40%` 硬报错，精准捕获 `mawbore(72.7%)`）；
+>    - `#59 weld_drone_bay` 新增 `cross-card weld+overheat:` 监测（`#59 + #04/#24`）；CLI 现网 **`0 errors / 26 warnings`**。
+> 4. **`Commit 6B R2` 3 项非阻塞 P2 尾项清零**：修正 `docs/CODEX.md:260` `#59` 数值、`tools/balance/sim.ts:3429` 行号注释（`engine.ts:3465-3484`）与 `tests/balance-sim.test.ts:10130,10171` 夹具注释。

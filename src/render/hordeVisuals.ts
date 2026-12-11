@@ -235,7 +235,13 @@ export function computeHorizonHordeState(
   const horizonY = sanitizeFinite(input.horizonY, DEFAULT_HORIZON_Y);
 
   const flashEnabled = Boolean(input.flashEnabled);
-  const flashIntensity = clamp01(sanitizeFinite(input.flashIntensity, 1));
+  const rawFlashIntensity = input.flashIntensity;
+  const flashIntensity =
+    rawFlashIntensity === undefined
+      ? 1
+      : Number.isFinite(rawFlashIntensity)
+        ? clamp01(rawFlashIntensity)
+        : 0;
 
   const pressure = computeHorizonPressure(reserve, farActive);
   state.pressure = pressure;

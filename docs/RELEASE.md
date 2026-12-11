@@ -128,7 +128,7 @@
 --max-raw=<bytes>          覆盖 dist/ 总原始字节上限（默认：3100000）
 --max-gzip=<bytes>         覆盖 dist/ 总 Gzip(L9) 上限（默认：860000）
 --max-chunk=<bytes>        覆盖单 JS 分块上限（默认：1048576 / 1024 KiB）
---max-phaser=<bytes>       覆盖 phaser-engine 引擎块总计上限（默认：450560 / 440 KiB）
+--max-phaser=<bytes>       覆盖 phaser-engine 引擎块总计上限（默认：368640 / 360 KiB）
 --max-html=<bytes>         覆盖 index.html 上限（默认：24576 / 24 KiB）
 --max-zip=<bytes>          覆盖 .zip 归档上限（默认：901120 / 880 KiB）
 --precompress              校验含 --precompress 侧车的 .zip 归档（默认上限切换为 2457600 / 2400 KiB）
@@ -161,7 +161,7 @@
 | 环境变量 | 默认值 | 作用范围 | 规则与说明 |
 | --- | --- | --- | --- |
 | `ASHTIDE_BASE` | `./` | `vite.config.ts` | 控制生产构建资源路径前缀。默认 `./` 确保相对路径可移植；拒绝包含控制字符、引号、尖括号或反斜杠的值。**注意**：标准发布流水线（`build:verify` / `release`）的 HTML 审计强制禁止根绝对路径（如 `/assets/`），正式交付请保持默认 `./`。 |
-| `ASHTIDE_PHASER_MODE` | `slim` | `vite.config.ts`、`tools/release/phaser-slim*.{js,cjs}` | 控制 Phaser 3.90 打包与 `dev` 预构建模式。默认 `slim` 经构建期/预构建期零侵入别名与 `resolveId` 钩子引入定制裁剪入口及轻量 `PipelineManager`/`FX` 桩（保留 WebGL + Canvas2D 双渲染器、`MultiPipeline`/`MobilePipeline`/`SinglePipeline`、`Graphics.generateTexture`、`Image`、`Text`、`Scale` 与键鼠/多指输入；剔除未使用的物理/瓦片/加载器/缓动/音效/粒子/14 组 PostFX/Utility/Light/Rope/BitmapMask 管线，引擎块累计缩小 `61.9%`，WebGL 冷启 FBO 分配由 `58` 降至 `3`）；设为 `full` 可一键回退至完整版 Phaser 3.90（非法值快速报错）。 |
+| `ASHTIDE_PHASER_MODE` | `slim` | `vite.config.ts`、`tools/release/phaser-slim*.{js,cjs}` | 控制 Phaser 3.90 打包与 `dev` 预构建模式。默认 `slim` 经构建期/预构建期零侵入别名与 `resolveId` 钩子引入定制裁剪入口及轻量 `PipelineManager`/`FX`/`Mask`/`Matrix4`/`DataManager`/`CacheManager` 等桩（保留 WebGL + Canvas2D 双渲染器、`MultiPipeline`/`MobilePipeline`/`SinglePipeline`、`Graphics.generateTexture`、`Image`、`Text`、`Scale` 与键鼠/多指输入；剔除未使用的物理/瓦片/加载器/缓动/音效/粒子/14 组 PostFX/Utility/Light/Rope/BitmapMask/GeometryMask/3D Matrix4/Video·Audio 探针/矩阵数组工具/KeyCombo/Snapshot/非矩形 Geom，引擎块累计缩小 `70.3%` 至 `~355 kB` / `br11 ~76 KiB`，WebGL 冷启 FBO 分配由 `58` 降至 `3` 且消除 `12` 个空转 `BaseCache` 分配）；设为 `full` 可一键回退至完整版 Phaser 3.90（非法值快速报错）。 |
 | `PORT` | `16782`（发布组验收固定 `16819`） | `vite.config.ts` (`dev`/`preview`) | 控制 Vite 本地开发/预览服务器端口（绑定 `127.0.0.1` 且 `strictPort: true`；非法值自动回退至 `16782`）。发布组所有预览、冒烟验收（`verify.ts` 默认 `16819`）与实机试玩统一固定使用 **`16819`**，与主仓 `16782` 及 QA 组 `16786` 严格隔离。 |
 | `SOURCE_DATE_EPOCH` | 未设置时取 `HEAD` 提交时间（无 Git 时取 `0`） | `tools/release/version.ts`、`vite.config.ts`、`package.ts` | 非负整数 Unix 秒数（上限 `8640000000000`）。用于显式固定构建时间戳（UTC），覆盖页面 `<meta>`、`window.__ASHTIDE_BUILD__`、`build-info.json`、`RELEASE_NOTES.md` 及 `.zip` 条目时间。 |
 | `ASHTIDE_RELEASE_TAG` | `v<packageVersion>+<7位短SHA>[-dirty]` | `tools/release/version.ts`、`cli.ts` | 显式指定版本标签（等效 `--tag`）。自动剥离 `refs/tags/` 前缀；数字开头自动补 `v`，`V` 开头转小写 `v`；校验合法字符并拦截 `..`/`//` 及尾部 `/` 或 `.`。产物目录与文件名 slug 由其安全规范化生成（最长 128 字符，并规避 Windows 保留设备名）。 |
@@ -192,7 +192,7 @@ release/
 │   ├── index.html                 # 含零白屏内联 #boot-loader 首屏壳与 file:// 提示
 │   ├── assets/
 │   │   ├── index-<hash>.js        # 入口与场景编排块（~846 kB / gzip ~224 kB）
-│   │   ├── phaser-engine-<hash>.js# 裁剪版 Phaser 3.90 长效缓存引擎块（~394 kB / gzip ~107 kB）
+│   │   ├── phaser-engine-<hash>.js# 裁剪版 Phaser 3.90 长效缓存引擎块（~355 kB / gzip ~93 kB / br11 ~76 KiB）
 │   │   ├── game-sim-<hash>.js     # 确定性模拟/卡牌数据/音频/元进度块（~781 kB / gzip ~226 kB）
 │   │   └── game-render-<hash>.js  # 程序化视觉/飘字/首领表现块（~537 kB / gzip ~158 kB）
 │   ├── build-info.json
@@ -211,7 +211,7 @@ release/
 | 序号 | 包内路径 | 角色与内容说明 |
 | --- | --- | --- |
 | 1 | `index.html` | 游戏 HTML5 入口；全部静态资源采用相对路径 `./assets/...` + `modulepreload`；内置零外部请求的暗灰/熔金 `#boot-loader` 即刻首屏壳（支持 `prefers-reduced-motion`、异常/15s 超时重试与 `file://` 本地打开提示）；`<head>` 注入 3 项 `<meta name="ashtide-*">` 与只读冻结的 `window.__ASHTIDE_BUILD__` |
-| 2 | `assets/`（4 个带内容哈希的 JS 分块） | Vite 8 Rolldown 四分块产出：`phaser-engine-*.js`、`game-sim-*.js`、`game-render-*.js`、`index-*.js`（全块 `< 1024 kB` 零告警，引擎块 `< 440 KiB` 长效缓存解耦） |
+| 2 | `assets/`（4 个带内容哈希的 JS 分块） | Vite 8 Rolldown 四分块产出：`phaser-engine-*.js`、`game-sim-*.js`、`game-render-*.js`、`index-*.js`（全块 `< 1024 kB` 零告警，引擎块 `< 360 KiB` 长效缓存解耦） |
 | 3 | `build-info.json` | `schemaVersion: 1` 的机器可读构建元数据清单，记录版本标签、`git` 完整指纹、`toolchain`（Node/Vite 版本）、`distManifestSha256`、`distTotalBytes`、`distTotalGzipBytes` 以及按码点排序的 `files[]` 逐文件字节与 SHA-256 |
 | 4 | `CHECKSUMS.sha256` | 全包完整性校验清单（标准双空格格式 `<64位小写SHA-256>  <相对路径>`），覆盖包内除自身外的全部文件 |
 | 5 | `RELEASE_NOTES.md` | 本次交付版本的中文分类变更说明、版本指纹、前端产物体积、构建清单哈希及快速试玩指引 |

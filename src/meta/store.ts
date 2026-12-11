@@ -65,6 +65,8 @@ import {
   type StorageLike,
 } from './types.ts';
 
+const DEFAULT_META_SAVE_BASELINE: MetaSaveData = createDefaultMetaSaveData();
+
 function cloneMetaSaveData(data: MetaSaveData): MetaSaveData {
   return {
     schemaVersion: data.schemaVersion,
@@ -167,6 +169,7 @@ export class MetaProgressionStore {
   private pendingMutations: PendingMetaMutation[] = [];
   private loadStatus: MetaLoadStatus;
   private readError: string | null;
+  private bootPrimaryReadFailed: boolean;
   private lastSaveResult: MetaSaveResult;
   private lastSyncedRaw: string | null;
   private lastSyncedBackupRaw: string | null;
@@ -182,14 +185,17 @@ export class MetaProgressionStore {
   public constructor(storage?: StorageLike | null, options?: MetaProgressionStoreOptions) {
     this.storage = storage === undefined ? getBrowserMetaStorage() : storage;
     this.readOnly = options?.readOnly === true;
-    const { loadResult: loaded, primaryRaw, backupRaw } = loadMetaSaveWithRaw(
-      this.storage,
-      this.readOnly ? { readOnly: true } : undefined,
-    );
+    const {
+      loadResult: loaded,
+      primaryRaw,
+      backupRaw,
+      primaryReadFailed,
+    } = loadMetaSaveWithRaw(this.storage, this.readOnly ? { readOnly: true } : undefined);
     this.state = loaded.data;
     this.lastSyncedState = cloneMetaSaveData(loaded.data);
     this.loadStatus = loaded.status;
     this.readError = loaded.readError ?? null;
+    this.bootPrimaryReadFailed = primaryReadFailed === true;
     this.lastSyncedRaw = primaryRaw;
     this.lastSyncedBackupRaw = backupRaw;
     if (this.readOnly) {
@@ -1230,6 +1236,7 @@ export class MetaProgressionStore {
         })
       : base;
     this.readError = null;
+    this.bootPrimaryReadFailed = false;
     this.externalFutureVersion = null;
     this.pendingStorageHeal = false;
     this.pendingPrimaryHeal = false;
@@ -1624,6 +1631,7 @@ export class MetaProgressionStore {
         (isValidChecksummedEnvelopeRaw(rawPrimary) || !isValidChecksummedEnvelopeRaw(rawBackup));
       if (isOwnBootLoadedFuturePrimary) {
         this.readError = null;
+        this.bootPrimaryReadFailed = false;
         this.externalFutureVersion = null;
         this.lastSyncedRaw = rawPrimary;
         this.lastSyncedBackupRaw = rawBackup;
@@ -1684,16 +1692,47 @@ export class MetaProgressionStore {
           recoveredFromReadError: true,
         };
       }
-      const isOwnBootLoadedFutureBackup =
+      const isOwnBootFutureBackup =
         this.loadStatus === 'recovered_from_backup' &&
         this.lastSyncedBackupRaw !== null &&
         rawBackup !== null &&
-        rawBackup === this.lastSyncedBackupRaw &&
-        rawPrimary === this.lastSyncedRaw &&
-        !isValidChecksummedEnvelopeRaw(rawPrimary) &&
-        (!isFutureMetaSaveRaw(rawPrimary) || isValidChecksummedEnvelopeRaw(rawBackup));
-      if (isOwnBootLoadedFutureBackup) {
+        rawBackup === this.lastSyncedBackupRaw;
+      if (
+        isOwnBootFutureBackup &&
+        !this.bootPrimaryReadFailed &&
+        rawPrimary === this.lastSyncedBackupRaw
+      ) {
         this.readError = null;
+        this.bootPrimaryReadFailed = false;
+        this.externalFutureVersion = null;
+        this.lastSyncedRaw = rawPrimary;
+        this.lastSyncedBackupRaw = rawBackup;
+        this.pendingStorageHeal = false;
+        this.pendingPrimaryHeal = false;
+        this.pendingBackupMirrorRaw = null;
+        this.pendingFuturePrimaryRestoreRaw = null;
+        this.pendingFutureArchiveRaw = null;
+        if (!this.readOnly && this.pendingMutations.length === 0 && !this.lastSaveResult.ok) {
+          this.lastSaveResult = { ok: true };
+        }
+        return {
+          synced: false,
+          saveStatusChanged:
+            prevLastSaveOk !== this.lastSaveResult.ok ||
+            prevLastSaveError !== this.lastSaveResult.error ||
+            prevPrimarySaved !== this.lastSaveResult.primarySaved ||
+            prevBackupSaved !== this.lastSaveResult.backupSaved,
+          recoveredFromReadError: true,
+        };
+      }
+      const isOwnBootLoadedFutureBackupNeedsRestore =
+        isOwnBootFutureBackup &&
+        !isValidChecksummedEnvelopeRaw(rawPrimary) &&
+        (!isFutureMetaSaveRaw(rawPrimary) ||
+          (rawPrimary === this.lastSyncedRaw && isValidChecksummedEnvelopeRaw(rawBackup)));
+      if (isOwnBootLoadedFutureBackupNeedsRestore) {
+        this.readError = null;
+        this.bootPrimaryReadFailed = false;
         this.externalFutureVersion = null;
         this.lastSyncedRaw = rawPrimary;
         this.lastSyncedBackupRaw = rawBackup;
@@ -1723,6 +1762,7 @@ export class MetaProgressionStore {
         };
       }
       this.readError = null;
+      this.bootPrimaryReadFailed = false;
       this.pendingStorageHeal = false;
       this.pendingPrimaryHeal = false;
       this.pendingFuturePrimaryRestoreRaw = null;
@@ -1747,6 +1787,7 @@ export class MetaProgressionStore {
     }
 
     this.readError = null;
+    this.bootPrimaryReadFailed = false;
     this.externalFutureVersion = null;
     this.lastSyncedRaw = rawPrimary;
     this.lastSyncedBackupRaw = rawBackup;
@@ -2316,10 +2357,27 @@ export class MetaProgressionStore {
       keepLocalSelected && merged.unlockedTurretIds.includes(localRef.selectedTurretId)
         ? localRef.selectedTurretId
         : merged.selectedTurretId;
+    const preserveLocalOnboarding =
+      !salvaged.hasExplicitOnboarding &&
+      (hadVerifiedState ||
+        salvagedStrictlyOlder ||
+        isStrictlyStaleMetaSnapshot(DEFAULT_META_SAVE_BASELINE, localRef, {
+          includeOnboarding: true,
+          metaGatedCardsOnly: true,
+        }));
+    const nextOnboarding =
+      preserveLocalOnboarding &&
+      (localRef.onboarding.completed !== merged.onboarding.completed ||
+        localRef.onboarding.aimed !== merged.onboarding.aimed ||
+        localRef.onboarding.shiftedThrottle !== merged.onboarding.shiftedThrottle ||
+        localRef.onboarding.pickedCard !== merged.onboarding.pickedCard)
+        ? { ...localRef.onboarding }
+        : merged.onboarding;
     if (
       nextAsh === merged.ash &&
       nextTotalAshEarned === merged.totalAshEarned &&
-      nextSelectedTurretId === merged.selectedTurretId
+      nextSelectedTurretId === merged.selectedTurretId &&
+      nextOnboarding === merged.onboarding
     ) {
       return merged;
     }
@@ -2328,6 +2386,7 @@ export class MetaProgressionStore {
       ash: nextAsh,
       totalAshEarned: nextTotalAshEarned,
       selectedTurretId: nextSelectedTurretId,
+      onboarding: nextOnboarding,
     };
   }
 
