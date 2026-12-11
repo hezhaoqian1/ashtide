@@ -72,6 +72,7 @@ const BASE_OP_SLASH = 0;
 const BASE_OP_ARMORED = 1;
 const BASE_OP_BASELINE = 2;
 const BASE_OP_STRIDE = 7;
+const CRIT_OP_STRIDE = 6;
 
 function tierToIndex(tier: DamageNumberTier): TierIndex {
   return tier === 'crit' ? 2 : tier === 'armored' ? 1 : 0;
@@ -339,6 +340,10 @@ export class PhaserDamageNumberRenderer {
   private baseOpKinds: Uint8Array;
   private baseOpData: Float64Array;
   private baseOpCount = 0;
+  private critOpItems: Array<DamageNumberItem | undefined>;
+  private critOpBadges: Array<PooledCritBadge | undefined>;
+  private critOpData: Float64Array;
+  private critOpCount = 0;
   private renderFrameGen = 0;
   private globalBrightCdMs = 0;
   private pendingExternalBrightCdMs = 0;
@@ -377,6 +382,10 @@ export class PhaserDamageNumberRenderer {
     this.slashDecisionSeenGen = new Uint32Array(slashDecisionCap);
     this.baseOpKinds = new Uint8Array(slashDecisionCap);
     this.baseOpData = new Float64Array(slashDecisionCap * BASE_OP_STRIDE);
+    const critOpCap = Math.max(16, this.capacity);
+    this.critOpItems = new Array<DamageNumberItem | undefined>(critOpCap);
+    this.critOpBadges = new Array<PooledCritBadge | undefined>(critOpCap);
+    this.critOpData = new Float64Array(critOpCap * CRIT_OP_STRIDE);
     this.textResolution = Math.max(
       1,
       Math.min(4, Math.round(Number.isFinite(textResolution) ? textResolution : 2)),
@@ -880,6 +889,79 @@ export class PhaserDamageNumberRenderer {
     this.baseOpCount = 0;
   }
 
+  private enqueueCritOp(
+    item: DamageNumberItem,
+    fontSizePx: number,
+    cx: number,
+    cy: number,
+    scale: number,
+    alpha: number,
+    tiltRad: number,
+    badge: PooledCritBadge,
+  ): void {
+    const idx = this.critOpCount;
+    if (idx >= this.critOpItems.length) {
+      const nextCap = Math.max(this.critOpItems.length * 2, idx + 16);
+      this.critOpItems.length = nextCap;
+      this.critOpBadges.length = nextCap;
+      const nextData = new Float64Array(nextCap * CRIT_OP_STRIDE);
+      nextData.set(this.critOpData);
+      this.critOpData = nextData;
+    }
+    this.critOpItems[idx] = item;
+    this.critOpBadges[idx] = badge;
+    const off = idx * CRIT_OP_STRIDE;
+    const data = this.critOpData;
+    data[off] = fontSizePx;
+    data[off + 1] = cx;
+    data[off + 2] = cy;
+    data[off + 3] = scale;
+    data[off + 4] = alpha;
+    data[off + 5] = tiltRad;
+    this.critOpCount = idx + 1;
+  }
+
+  private resetCritOps(): void {
+    const count = this.critOpCount;
+    for (let i = 0; i < count; i += 1) {
+      this.critOpItems[i] = undefined;
+      this.critOpBadges[i] = undefined;
+    }
+    this.critOpCount = 0;
+  }
+
+  private flushCritGfxForeground(): void {
+    const count = this.critOpCount;
+    if (count === 0) {
+      return;
+    }
+    const items = this.critOpItems;
+    const badges = this.critOpBadges;
+    const data = this.critOpData;
+    for (let i = 0; i < count; i += 1) {
+      const item = items[i];
+      const badge = badges[i];
+      if (item && badge) {
+        const off = i * CRIT_OP_STRIDE;
+        this.drawCritBackdrop(
+          item,
+          data[off]!,
+          data[off + 1]!,
+          data[off + 2]!,
+          data[off + 3]!,
+          data[off + 4]!,
+          data[off + 5]!,
+          badge,
+          this.ptTextOut,
+          'foreground',
+        );
+      }
+      items[i] = undefined;
+      badges[i] = undefined;
+    }
+    this.critOpCount = 0;
+  }
+
   private drawArmoredAccent(
     textLen: number,
     fontSizePx: number,
@@ -1129,6 +1211,7 @@ export class PhaserDamageNumberRenderer {
     tiltRad: number,
     badgeSlot: PooledCritBadge,
     outTextPos: Point2D,
+    pass: BaseGfxPass = 'both',
   ): void {
     const g = this.critGfx;
     const buf = this.polyScratch;
@@ -1140,103 +1223,32 @@ export class PhaserDamageNumberRenderer {
     const halfW = plateW * 0.5;
     const halfH = plateH * 0.5;
 
-    // 1. Entity-edge X-impact slash queued for pool-level 2-Pass baseGfx flush (gated by >= 340ms bright refractory cooldown)
-    const slashAlpha = clamp01(finiteOr(item.slashAlpha, 0)) * alpha;
-    if (slashAlpha > 0.01 && this.resolveCritSlashBright(item.id)) {
-      const ox = finiteOr(item.originX, cx);
-      const oy = finiteOr(item.originY, cy);
-      this.enqueueBaseSlash(ox, oy, cx, cy, slashAlpha);
+    // 1. Entity-edge X-impact slash queued ONCE (in Pass 1 / 'both') for pool-level 2-Pass baseGfx flush
+    //    (gated by >= 340ms bright refractory cooldown; never duplicated in Pass 2 'foreground')
+    if (pass !== 'foreground') {
+      const slashAlpha = clamp01(finiteOr(item.slashAlpha, 0)) * alpha;
+      if (slashAlpha > 0.01 && this.resolveCritSlashBright(item.id)) {
+        const ox = finiteOr(item.originX, cx);
+        const oy = finiteOr(item.originY, cy);
+        this.enqueueBaseSlash(ox, oy, cx, cy, slashAlpha);
+      }
     }
 
     // 2. Strict 2-Pass crit plate + corner gleams + protruding '暴击' tab:
-    //    Pass 1 paints ALL #0E1116 dark contours/backings and #120D0A obsidian plate fill
-    //    BEFORE Pass 2 paints ANY #FFE066 gold or #FF6B2B orange foregrounds (zero cutouts, zero strokePath).
+    //    Pass 1 ('backing') paints ALL #0E1116 dark contours/backings and #120D0A obsidian plate fill
+    //    BEFORE Pass 2 ('foreground') paints ANY #FFE066 gold or #FF6B2B orange foregrounds (zero cutouts, zero strokePath).
     const cSmall = 4;
     const cBig = 7.5;
     const borderW = Math.max(1.5, 1.8 * Math.min(scale, 1.25));
-    const plateBackPad = Math.max(2.0, (borderW * 0.5 + 1.0) / scale);
-    const chamferPad = plateBackPad * (2 - Math.SQRT2);
-    const oHalfW = halfW + plateBackPad;
-    const oHalfH = halfH + plateBackPad;
-    const oCSmall = cSmall + chamferPad;
-    const oCBig = cBig + chamferPad;
     const hasFastTri = typeof g.fillTriangle === 'function';
-
-    // Pass 1A: +2.0px expanded #0E1116 fill-only outer plate dark contour (WCAG >= 3.05:1)
-    buf[0] = -oHalfW + oCSmall;
-    buf[1] = -oHalfH;
-    buf[2] = oHalfW - oCBig;
-    buf[3] = -oHalfH;
-    buf[4] = oHalfW;
-    buf[5] = -oHalfH + oCBig;
-    buf[6] = oHalfW;
-    buf[7] = oHalfH - oCSmall;
-    buf[8] = oHalfW - oCSmall;
-    buf[9] = oHalfH;
-    buf[10] = -oHalfW + oCBig;
-    buf[11] = oHalfH;
-    buf[12] = -oHalfW;
-    buf[13] = oHalfH - oCBig;
-    buf[14] = -oHalfW;
-    buf[15] = -oHalfH + oCSmall;
-    g.fillStyle(COLOR_STROKE, 0.9 * alpha);
-    fillFlatPolyFan(g, cx, cy, cos, sin, scale, buf, 8, this.ptA, this.ptB);
-
-    // Pass 1B: Slim translucent 45-degree chamfered obsidian plate fill (#120D0A, 0.72 alpha)
-    buf[0] = -halfW + cSmall;
-    buf[1] = -halfH;
-    buf[2] = halfW - cBig;
-    buf[3] = -halfH;
-    buf[4] = halfW;
-    buf[5] = -halfH + cBig;
-    buf[6] = halfW;
-    buf[7] = halfH - cSmall;
-    buf[8] = halfW - cSmall;
-    buf[9] = halfH;
-    buf[10] = -halfW + cBig;
-    buf[11] = halfH;
-    buf[12] = -halfW;
-    buf[13] = halfH - cBig;
-    buf[14] = -halfW;
-    buf[15] = -halfH + cSmall;
-
     const proj = this.projScratch;
-    if (hasFastTri) {
-      for (let i = 0; i < 8; i += 1) {
-        const sx = buf[i * 2]! * scale;
-        const sy = buf[i * 2 + 1]! * scale;
-        proj[i * 2] = cx + sx * cos - sy * sin;
-        proj[i * 2 + 1] = cy + sx * sin + sy * cos;
-      }
 
-      // Plate fill via 6 convex triangles (projected once into projScratch, reused in Pass 2)
-      g.fillStyle(COLOR_CRIT_PLATE_BG, 0.72 * alpha);
-      const p0x = proj[0]!;
-      const p0y = proj[1]!;
-      for (let i = 1; i < 7; i += 1) {
-        g.fillTriangle(
-          p0x,
-          p0y,
-          proj[i * 2]!,
-          proj[i * 2 + 1]!,
-          proj[(i + 1) * 2]!,
-          proj[(i + 1) * 2 + 1]!,
-        );
-      }
-    } else {
-      g.fillStyle(COLOR_CRIT_PLATE_BG, 0.72 * alpha);
-      fillFlatPolyFan(g, cx, cy, cos, sin, scale, buf, 8, this.ptA, this.ptB);
-    }
-
-    // Pass 1C: Diagonal corner gleam dark backings (WCAG >= 4.1:1 over Bulwark aura)
-    const gleamBackAlpha = alpha * 0.88;
     projectLocal(cx, cy, halfW - 3.5, -halfH + 3.5, cos, sin, scale, this.ptA);
     projectLocal(cx, cy, halfW + 4.5, -halfH - 3, cos, sin, scale, this.ptB);
     const trX0 = this.ptA.x;
     const trY0 = this.ptA.y;
     const trX1 = this.ptB.x;
     const trY1 = this.ptB.y;
-    fillThickSegment(g, trX0, trY0, trX1, trY1, 3.6, COLOR_STROKE, gleamBackAlpha);
 
     projectLocal(cx, cy, -halfW + 3.5, halfH - 3.5, cos, sin, scale, this.ptA);
     projectLocal(cx, cy, -halfW - 4.5, halfH + 3, cos, sin, scale, this.ptB);
@@ -1244,48 +1256,41 @@ export class PhaserDamageNumberRenderer {
     const blY0 = this.ptA.y;
     const blX1 = this.ptB.x;
     const blY1 = this.ptB.y;
-    fillThickSegment(g, blX0, blY0, blX1, blY1, 3.6, COLOR_STROKE, gleamBackAlpha);
 
-    // Pass 1D: Protruding '暴击' tab +2.0px expanded #0E1116 fill-only outer dark contour
     const tabLeft = -halfW + 3;
     const tabRight = -halfW + 39;
     const tabTop = -halfH - 11;
     const tabBottom = -halfH + 1.5;
-    const tabBackPad = Math.max(2.0, 1.7 / scale);
-    buf[0] = tabLeft + 3 - tabBackPad;
-    buf[1] = tabTop - tabBackPad;
-    buf[2] = tabRight + tabBackPad;
-    buf[3] = tabTop - tabBackPad;
-    buf[4] = tabRight - 3 + tabBackPad;
-    buf[5] = tabBottom + tabBackPad;
-    buf[6] = tabLeft - tabBackPad;
-    buf[7] = tabBottom + tabBackPad;
-    g.fillStyle(COLOR_STROKE, 0.9 * alpha);
-    fillFlatPolyFan(g, cx, cy, cos, sin, scale, buf, 4, this.ptA, this.ptB);
 
-    // Pass 2A: Outer scorching gold border (#FFE066) strictly after all Pass-1 dark backings
-    if (hasFastTri) {
-      const halfBorder = borderW * 0.5;
-      g.fillStyle(COLOR_CRIT_GOLD, alpha);
-      for (let i = 0; i < 8; i += 1) {
-        const nextIdx = (i + 1) & 7;
-        const x0 = proj[i * 2]!;
-        const y0 = proj[i * 2 + 1]!;
-        const x1 = proj[nextIdx * 2]!;
-        const y1 = proj[nextIdx * 2 + 1]!;
-        const dx = x1 - x0;
-        const dy = y1 - y0;
-        const lenSq = dx * dx + dy * dy;
-        if (lenSq <= 1e-9) {
-          continue;
-        }
-        const invLen = halfBorder / Math.sqrt(lenSq);
-        const nx = -dy * invLen;
-        const ny = dx * invLen;
-        g.fillTriangle(x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny);
-        g.fillTriangle(x0 + nx, y0 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny);
-      }
-    } else {
+    if (pass !== 'foreground') {
+      const plateBackPad = Math.max(2.0, (borderW * 0.5 + 1.0) / scale);
+      const chamferPad = plateBackPad * (2 - Math.SQRT2);
+      const oHalfW = halfW + plateBackPad;
+      const oHalfH = halfH + plateBackPad;
+      const oCSmall = cSmall + chamferPad;
+      const oCBig = cBig + chamferPad;
+
+      // Pass 1A: +2.0px expanded #0E1116 fill-only outer plate dark contour (WCAG >= 3.05:1)
+      buf[0] = -oHalfW + oCSmall;
+      buf[1] = -oHalfH;
+      buf[2] = oHalfW - oCBig;
+      buf[3] = -oHalfH;
+      buf[4] = oHalfW;
+      buf[5] = -oHalfH + oCBig;
+      buf[6] = oHalfW;
+      buf[7] = oHalfH - oCSmall;
+      buf[8] = oHalfW - oCSmall;
+      buf[9] = oHalfH;
+      buf[10] = -oHalfW + oCBig;
+      buf[11] = oHalfH;
+      buf[12] = -oHalfW;
+      buf[13] = oHalfH - oCBig;
+      buf[14] = -oHalfW;
+      buf[15] = -oHalfH + oCSmall;
+      g.fillStyle(COLOR_STROKE, 0.9 * alpha);
+      fillFlatPolyFan(g, cx, cy, cos, sin, scale, buf, 8, this.ptA, this.ptB);
+
+      // Pass 1B: Slim translucent 45-degree chamfered obsidian plate fill (#120D0A, 0.72 alpha)
       buf[0] = -halfW + cSmall;
       buf[1] = -halfH;
       buf[2] = halfW - cBig;
@@ -1302,77 +1307,189 @@ export class PhaserDamageNumberRenderer {
       buf[13] = halfH - cBig;
       buf[14] = -halfW;
       buf[15] = -halfH + cSmall;
-      g.lineStyle(borderW, COLOR_CRIT_GOLD, alpha);
-      traceFlatPoly(g, cx, cy, cos, sin, scale, buf, 8, this.ptScratch);
-      g.strokePath();
+
+      if (hasFastTri) {
+        for (let i = 0; i < 8; i += 1) {
+          const sx = buf[i * 2]! * scale;
+          const sy = buf[i * 2 + 1]! * scale;
+          proj[i * 2] = cx + sx * cos - sy * sin;
+          proj[i * 2 + 1] = cy + sx * sin + sy * cos;
+        }
+
+        // Plate fill via 6 convex triangles (projected once into projScratch, reused in Pass 2 when pass === 'both')
+        g.fillStyle(COLOR_CRIT_PLATE_BG, 0.72 * alpha);
+        const p0x = proj[0]!;
+        const p0y = proj[1]!;
+        for (let i = 1; i < 7; i += 1) {
+          g.fillTriangle(
+            p0x,
+            p0y,
+            proj[i * 2]!,
+            proj[i * 2 + 1]!,
+            proj[(i + 1) * 2]!,
+            proj[(i + 1) * 2 + 1]!,
+          );
+        }
+      } else {
+        g.fillStyle(COLOR_CRIT_PLATE_BG, 0.72 * alpha);
+        fillFlatPolyFan(g, cx, cy, cos, sin, scale, buf, 8, this.ptA, this.ptB);
+      }
+
+      // Pass 1C: Diagonal corner gleam dark backings (WCAG >= 4.1:1 over Bulwark aura)
+      const gleamBackAlpha = alpha * 0.88;
+      fillThickSegment(g, trX0, trY0, trX1, trY1, 3.6, COLOR_STROKE, gleamBackAlpha);
+      fillThickSegment(g, blX0, blY0, blX1, blY1, 3.6, COLOR_STROKE, gleamBackAlpha);
+
+      // Pass 1D: Protruding '暴击' tab +2.0px expanded #0E1116 fill-only outer dark contour
+      const tabBackPad = Math.max(2.0, 1.7 / scale);
+      buf[0] = tabLeft + 3 - tabBackPad;
+      buf[1] = tabTop - tabBackPad;
+      buf[2] = tabRight + tabBackPad;
+      buf[3] = tabTop - tabBackPad;
+      buf[4] = tabRight - 3 + tabBackPad;
+      buf[5] = tabBottom + tabBackPad;
+      buf[6] = tabLeft - tabBackPad;
+      buf[7] = tabBottom + tabBackPad;
+      g.fillStyle(COLOR_STROKE, 0.9 * alpha);
+      fillFlatPolyFan(g, cx, cy, cos, sin, scale, buf, 4, this.ptA, this.ptB);
     }
 
-    // Pass 2B: Left 2.8px incandescent orange energy bar (#FF6B2B)
-    buf[0] = -halfW + 2.5;
-    buf[1] = -halfH + 4.5;
-    buf[2] = -halfW + 5.3;
-    buf[3] = -halfH + 4.5;
-    buf[4] = -halfW + 5.3;
-    buf[5] = halfH - 7;
-    buf[6] = -halfW + 2.5;
-    buf[7] = halfH - 7;
-    g.fillStyle(COLOR_CRIT_ACCENT, alpha);
-    fillFlatPolyFan(g, cx, cy, cos, sin, scale, buf, 4, this.ptA, this.ptB);
+    if (pass !== 'backing') {
+      // Pass 2A: Outer scorching gold border (#FFE066) strictly after all Pass-1 dark backings
+      if (hasFastTri) {
+        if (pass === 'foreground') {
+          buf[0] = -halfW + cSmall;
+          buf[1] = -halfH;
+          buf[2] = halfW - cBig;
+          buf[3] = -halfH;
+          buf[4] = halfW;
+          buf[5] = -halfH + cBig;
+          buf[6] = halfW;
+          buf[7] = halfH - cSmall;
+          buf[8] = halfW - cSmall;
+          buf[9] = halfH;
+          buf[10] = -halfW + cBig;
+          buf[11] = halfH;
+          buf[12] = -halfW;
+          buf[13] = halfH - cBig;
+          buf[14] = -halfW;
+          buf[15] = -halfH + cSmall;
+          for (let i = 0; i < 8; i += 1) {
+            const sx = buf[i * 2]! * scale;
+            const sy = buf[i * 2 + 1]! * scale;
+            proj[i * 2] = cx + sx * cos - sy * sin;
+            proj[i * 2 + 1] = cy + sx * sin + sy * cos;
+          }
+        }
+        const halfBorder = borderW * 0.5;
+        g.fillStyle(COLOR_CRIT_GOLD, alpha);
+        for (let i = 0; i < 8; i += 1) {
+          const nextIdx = (i + 1) & 7;
+          const x0 = proj[i * 2]!;
+          const y0 = proj[i * 2 + 1]!;
+          const x1 = proj[nextIdx * 2]!;
+          const y1 = proj[nextIdx * 2 + 1]!;
+          const dx = x1 - x0;
+          const dy = y1 - y0;
+          const lenSq = dx * dx + dy * dy;
+          if (lenSq <= 1e-9) {
+            continue;
+          }
+          const invLen = halfBorder / Math.sqrt(lenSq);
+          const nx = -dy * invLen;
+          const ny = dx * invLen;
+          g.fillTriangle(x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny);
+          g.fillTriangle(x0 + nx, y0 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny);
+        }
+      } else {
+        buf[0] = -halfW + cSmall;
+        buf[1] = -halfH;
+        buf[2] = halfW - cBig;
+        buf[3] = -halfH;
+        buf[4] = halfW;
+        buf[5] = -halfH + cBig;
+        buf[6] = halfW;
+        buf[7] = halfH - cSmall;
+        buf[8] = halfW - cSmall;
+        buf[9] = halfH;
+        buf[10] = -halfW + cBig;
+        buf[11] = halfH;
+        buf[12] = -halfW;
+        buf[13] = halfH - cBig;
+        buf[14] = -halfW;
+        buf[15] = -halfH + cSmall;
+        g.lineStyle(borderW, COLOR_CRIT_GOLD, alpha);
+        traceFlatPoly(g, cx, cy, cos, sin, scale, buf, 8, this.ptScratch);
+        g.strokePath();
+      }
 
-    // Pass 2C: Crisp diagonal corner gleam foreground strokes
-    fillThickSegment(g, trX0, trY0, trX1, trY1, 1.6, COLOR_CRIT_GOLD, alpha * 0.88);
-    fillThickSegment(g, blX0, blY0, blX1, blY1, 1.6, COLOR_CRIT_ACCENT, alpha * 0.88);
+      // Pass 2B: Left 2.8px incandescent orange energy bar (#FF6B2B)
+      buf[0] = -halfW + 2.5;
+      buf[1] = -halfH + 4.5;
+      buf[2] = -halfW + 5.3;
+      buf[3] = -halfH + 4.5;
+      buf[4] = -halfW + 5.3;
+      buf[5] = halfH - 7;
+      buf[6] = -halfW + 2.5;
+      buf[7] = halfH - 7;
+      g.fillStyle(COLOR_CRIT_ACCENT, alpha);
+      fillFlatPolyFan(g, cx, cy, cos, sin, scale, buf, 4, this.ptA, this.ptB);
 
-    // Pass 2D: Top-left slanted '暴击' orange-red micro-tab + gold top edge (WCAG AA dark ink)
-    buf[0] = tabLeft + 3;
-    buf[1] = tabTop;
-    buf[2] = tabRight;
-    buf[3] = tabTop;
-    buf[4] = tabRight - 3;
-    buf[5] = tabBottom;
-    buf[6] = tabLeft;
-    buf[7] = tabBottom;
-    g.fillStyle(COLOR_CRIT_ACCENT, 0.96 * alpha);
-    fillFlatPolyFan(g, cx, cy, cos, sin, scale, buf, 4, this.ptA, this.ptB);
+      // Pass 2C: Crisp diagonal corner gleam foreground strokes
+      fillThickSegment(g, trX0, trY0, trX1, trY1, 1.6, COLOR_CRIT_GOLD, alpha * 0.88);
+      fillThickSegment(g, blX0, blY0, blX1, blY1, 1.6, COLOR_CRIT_ACCENT, alpha * 0.88);
 
-    projectLocal(cx, cy, tabLeft + 3, tabTop, cos, sin, scale, this.ptA);
-    projectLocal(cx, cy, tabRight, tabTop, cos, sin, scale, this.ptB);
-    fillThickSegment(g, this.ptA.x, this.ptA.y, this.ptB.x, this.ptB.y, 1.4, COLOR_CRIT_GOLD, alpha);
+      // Pass 2D: Top-left slanted '暴击' orange-red micro-tab + gold top edge (WCAG AA dark ink)
+      buf[0] = tabLeft + 3;
+      buf[1] = tabTop;
+      buf[2] = tabRight;
+      buf[3] = tabTop;
+      buf[4] = tabRight - 3;
+      buf[5] = tabBottom;
+      buf[6] = tabLeft;
+      buf[7] = tabBottom;
+      g.fillStyle(COLOR_CRIT_ACCENT, 0.96 * alpha);
+      fillFlatPolyFan(g, cx, cy, cos, sin, scale, buf, 4, this.ptA, this.ptB);
 
-    projectLocal(
-      cx,
-      cy,
-      (tabLeft + tabRight) * 0.5,
-      (tabTop + tabBottom) * 0.5,
-      cos,
-      sin,
-      scale,
-      this.ptScratch,
-    );
-    const bx = this.ptScratch.x;
-    const by = this.ptScratch.y;
-    const badgeScale = badgeSlot.isBakedImage ? scale / badgeSlot.appliedResolution : scale;
-    const badgeObj = badgeSlot.obj;
-    if (badgeSlot.lastX !== bx || badgeSlot.lastY !== by) {
-      badgeObj.setPosition(bx, by);
-      badgeSlot.lastX = bx;
-      badgeSlot.lastY = by;
-    }
-    if (badgeSlot.lastRotation !== tiltRad) {
-      badgeObj.setRotation(tiltRad);
-      badgeSlot.lastRotation = tiltRad;
-    }
-    if (badgeSlot.lastScale !== badgeScale) {
-      badgeObj.setScale(badgeScale);
-      badgeSlot.lastScale = badgeScale;
-    }
-    if (badgeSlot.lastAlpha !== alpha) {
-      badgeObj.setAlpha(alpha);
-      badgeSlot.lastAlpha = alpha;
-    }
-    if (!badgeSlot.visible) {
-      badgeObj.setVisible(true);
-      badgeSlot.visible = true;
+      projectLocal(cx, cy, tabLeft + 3, tabTop, cos, sin, scale, this.ptA);
+      projectLocal(cx, cy, tabRight, tabTop, cos, sin, scale, this.ptB);
+      fillThickSegment(g, this.ptA.x, this.ptA.y, this.ptB.x, this.ptB.y, 1.4, COLOR_CRIT_GOLD, alpha);
+
+      projectLocal(
+        cx,
+        cy,
+        (tabLeft + tabRight) * 0.5,
+        (tabTop + tabBottom) * 0.5,
+        cos,
+        sin,
+        scale,
+        this.ptScratch,
+      );
+      const bx = this.ptScratch.x;
+      const by = this.ptScratch.y;
+      const badgeScale = badgeSlot.isBakedImage ? scale / badgeSlot.appliedResolution : scale;
+      const badgeObj = badgeSlot.obj;
+      if (badgeSlot.lastX !== bx || badgeSlot.lastY !== by) {
+        badgeObj.setPosition(bx, by);
+        badgeSlot.lastX = bx;
+        badgeSlot.lastY = by;
+      }
+      if (badgeSlot.lastRotation !== tiltRad) {
+        badgeObj.setRotation(tiltRad);
+        badgeSlot.lastRotation = tiltRad;
+      }
+      if (badgeSlot.lastScale !== badgeScale) {
+        badgeObj.setScale(badgeScale);
+        badgeSlot.lastScale = badgeScale;
+      }
+      if (badgeSlot.lastAlpha !== alpha) {
+        badgeObj.setAlpha(alpha);
+        badgeSlot.lastAlpha = alpha;
+      }
+      if (!badgeSlot.visible) {
+        badgeObj.setVisible(true);
+        badgeSlot.visible = true;
+      }
     }
 
     // Center main crit integer cleanly inside compact plate (2px right to balance left orange bar)
@@ -1562,6 +1679,7 @@ export class PhaserDamageNumberRenderer {
     this.baseGfx.clear();
     this.critGfx.clear();
     this.baseOpCount = 0;
+    this.resetCritOps();
 
     // Queue immediate frame-0 crit X-slashes for pool-level 2-Pass baseGfx flush
     // (gated by >= 340ms bright refractory cooldown; active bright slashes finish uninterrupted)
@@ -1723,7 +1841,9 @@ export class PhaserDamageNumberRenderer {
               tiltRad,
               badge,
               this.ptTextOut,
+              'backing',
             );
+            this.enqueueCritOp(item, fontSizePx, cx, cy, scale, alpha, tiltRad, badge);
             textX = this.ptTextOut.x;
             textY = this.ptTextOut.y;
           }
@@ -1754,6 +1874,9 @@ export class PhaserDamageNumberRenderer {
         }
       }
     }
+
+    // Flush Pass 2 of critGfx (bright gold/orange foregrounds + critBadges) strictly after ALL Pass-1 dark backings
+    this.flushCritGfxForeground();
 
     // Flush ALL queued baseGfx ops in strict pool-level 2-Pass (Pass 1 dark COLOR_STROKE -> Pass 2 bright foregrounds)
     this.flushBaseGfx(safeFlashIntensity);
@@ -1871,6 +1994,7 @@ export class PhaserDamageNumberRenderer {
     this.slashDecisionCount = 0;
     this.slashDecisionCursor = 0;
     this.baseOpCount = 0;
+    this.resetCritOps();
     this.mainSlotById.clear();
     this.badgeSlotById.clear();
     for (let i = 0; i < this.mainTexts.length; i += 1) {
@@ -1933,6 +2057,7 @@ export class PhaserDamageNumberRenderer {
     this.slashDecisionCount = 0;
     this.slashDecisionCursor = 0;
     this.baseOpCount = 0;
+    this.resetCritOps();
     this.mainSlotById.clear();
     this.badgeSlotById.clear();
     this.metricsCacheByTier[0].clear();
@@ -1948,6 +2073,8 @@ export class PhaserDamageNumberRenderer {
     }
     this.mainTexts.length = 0;
     this.critBadges.length = 0;
+    this.critOpItems.length = 0;
+    this.critOpBadges.length = 0;
     for (const key of [...this.ownedCritBadgeKeys]) {
       this.removeCritBadgeTexture(key);
     }
