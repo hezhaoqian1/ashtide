@@ -1860,6 +1860,16 @@ function wasChargeInterruptedThisTick(
   return false;
 }
 
+function hasLivingSummonedEscort(ashers: readonly Asher[], bossId: number): boolean {
+  for (let i = 0; i < ashers.length; i += 1) {
+    const a = ashers[i]!;
+    if (!a.isBoss && a.hp > 0 && a.summonerBossId === bossId) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function syncTidebringerShieldTetherCount(
   state: SimState,
   asher: Asher,
@@ -2073,15 +2083,18 @@ export function stepTidebringerAbilities(
         }
       }
 
-      // [R57-C5-1] Clear standoff once all shield-tether anchors in the phase have been summoned
-      // and eliminated so Veilcaster P1 marches down to threaten the defense line instead of
-      // parking at 0 DPS indefinitely; transitionTidebringerPhase restores nextPhase.stopRange on P1->P2.
+      // [R57-C5-1 / R58-C5-2] Clear standoff once all finite escorts in any non-barrage standoff
+      // phase (Veilcaster P1 shieldTether + Ironspine P2 / Breachfang P2 / Ashencrown P1 heat_flare)
+      // have been summoned and eliminated so the Boss marches down to threaten the defense line
+      // instead of parking at 0 hull DPS indefinitely; transitionTidebringerPhase restores nextPhase.stopRange.
       if (
-        phase.shieldTether !== undefined &&
+        (asher.stopRange ?? 0) > 0 &&
+        phase.pressure?.kind !== 'ranged_barrage' &&
         resolvedSummon !== undefined &&
         (asher.summonedInPhaseCount ?? 0) >= resolvedSummon.maxTotalSummons &&
-        (asher.activeTetherCount ?? 0) === 0 &&
-        (asher.stopRange ?? 0) > 0
+        (phase.shieldTether !== undefined
+          ? (asher.activeTetherCount ?? 0) === 0
+          : !hasLivingSummonedEscort(state.ashers, asher.id))
       ) {
         asher.stopRange = 0;
       }
@@ -2176,6 +2189,8 @@ export function stepTidebringerAbilities(
           }
         }
       } else if (pressure?.kind === 'lunge_surge') {
+        const isWallLungeBoss =
+          (asher.stopRange ?? 0) <= 0 && asher.y >= state.world.defenseLineY - 1e-6;
         if ((asher.surgeTicksLeft ?? 0) > 0) {
           asher.kbResist = pressure.surgeKnockbackResist;
           asher.vy = asher.speed * pressure.speedMultiplier;
@@ -2197,10 +2212,6 @@ export function stepTidebringerAbilities(
             asher.telegraphTotalTicks = 0;
             asher.telegraphDamageTaken = 0;
             asher.telegraphShieldDamageTaken = 0;
-            const surgeTicks = Math.max(1, Math.round(pressure.durationSec * TICK_RATE));
-            asher.surgeTicksLeft = Math.max(0, surgeTicks - 1);
-            asher.kbResist = pressure.surgeKnockbackResist;
-            asher.vy = asher.speed * pressure.speedMultiplier;
             events.push({
               type: 'boss_ability',
               tick: state.tick,
@@ -2212,23 +2223,52 @@ export function stepTidebringerAbilities(
               y: asher.y,
               value: pressure.speedMultiplier,
             });
-            if (asher.surgeTicksLeft <= 0) {
+            if (isWallLungeBoss) {
+              // [R58-C5-1] Wall-pinned lunge_surge completes into an immediate wall-ram contact
+              // slam via engine.ts:19697 (meleeAttackCooldownTicks=1 -> nextCd=0 on this exact
+              // tick, respecting breach mult / Aegis / hullLossInTide) instead of a dead surge.
+              asher.surgeTicksLeft = 0;
+              asher.y = state.world.defenseLineY;
+              asher.vy = 0;
               asher.kbResist = phase.knockbackResist;
               asher.pressureCooldownTicks = Math.max(
                 1,
                 Math.round(pressure.intervalSec * TICK_RATE),
               );
+              asher.meleeAttackCooldownTicks = 1;
+            } else {
+              const surgeTicks = Math.max(1, Math.round(pressure.durationSec * TICK_RATE));
+              asher.surgeTicksLeft = Math.max(0, surgeTicks - 1);
+              asher.kbResist = pressure.surgeKnockbackResist;
+              asher.vy = asher.speed * pressure.speedMultiplier;
+              if (asher.surgeTicksLeft <= 0) {
+                asher.kbResist = phase.knockbackResist;
+                asher.pressureCooldownTicks = Math.max(
+                  1,
+                  Math.round(pressure.intervalSec * TICK_RATE),
+                );
+              }
             }
           } else {
             asher.vy = 0;
             asher.kbResist = phase.knockbackResist;
+            if (isWallLungeBoss) {
+              // [R58-C5-1] Hold melee cooldown while bracing at defenseLineY so wall lunge_surge
+              // telegraphs never deal melee hits while visibly stationary (vy = 0).
+              asher.meleeAttackCooldownTicks = Math.max(
+                2,
+                Math.trunc(sanitizeFinite(asher.meleeAttackCooldownTicks ?? 1, 1, 0, 1_000_000)) +
+                  1,
+              );
+            }
           }
         } else {
           asher.kbResist = phase.knockbackResist;
           const nextCd = Math.max(0, (asher.pressureCooldownTicks ?? 0) - 1);
           asher.pressureCooldownTicks = nextCd;
-          // [R57-C5-2] Allow lunge_surge telegraphs at defenseLineY so wall-pinned Bosses still
-          // brace (vy=0) and keep chargeInterrupt burst + 70u-105u wall pushback alive.
+          // [R57-C5-2 / R58-C5-1] Allow lunge_surge telegraphs at defenseLineY so wall-pinned
+          // Bosses brace (vy=0, melee held) and keep chargeInterrupt burst + 70u-105u wall
+          // pushback alive, completing un-interrupted into an immediate wall-ram contact slam.
           if (nextCd <= 0) {
             const totalTicks = Math.max(1, Math.round(pressure.telegraphSec * TICK_RATE));
             asher.telegraphKind = 'lunge_surge';
@@ -2237,6 +2277,13 @@ export function stepTidebringerAbilities(
             asher.telegraphDamageTaken = 0;
             asher.telegraphShieldDamageTaken = 0;
             asher.vy = 0;
+            if (isWallLungeBoss) {
+              asher.meleeAttackCooldownTicks = Math.max(
+                2,
+                Math.trunc(sanitizeFinite(asher.meleeAttackCooldownTicks ?? 1, 1, 0, 1_000_000)) +
+                  1,
+              );
+            }
             events.push({
               type: 'boss_ability',
               tick: state.tick,
