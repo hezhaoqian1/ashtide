@@ -4,7 +4,7 @@ import {
   clamp,
   clamp01,
   normalizeFeelConfig,
-  sanitizeDtMs,
+  sanitizeCooldownDtMs,
 } from './config';
 import type { AccessibilitySettings, ScreenShakeConfig } from './config';
 
@@ -105,7 +105,7 @@ export class ScreenShakeController {
   }
 
   update(dtMs: number): void {
-    const dt = sanitizeDtMs(dtMs);
+    const dt = sanitizeCooldownDtMs(dtMs);
     if (dt === 0) {
       return;
     }

@@ -1864,4 +1864,69 @@ describe('[M2-2] Canvas2D Breach-Strip strokePath === 0 Parity & Telegraph Reada
 
     s.events.emit('shutdown');
   });
+
+  it('11. [Audit R14-3b P2] Canvas2D mid-road Boss (tide-warden & Ironspine) eliminates all 5 legacy bracket/hull strokePath calls while preserving full filled geometry inside highway', () => {
+    const { s, c2dWorld } = createHarness();
+    const midWarden: Asher = {
+      id: 9701,
+      kind: 'tide-warden',
+      archetype: 'warden',
+      name: '灰潮守望者',
+      x: 270,
+      y: 260,
+      vx: 0,
+      vy: 0,
+      speed: 24,
+      radius: 28.5,
+      hp: 800,
+      maxHp: 1000,
+      armor: 20,
+      shield: 0,
+      maxShield: 0,
+      hardness: 0.9,
+      contactDamage: 40,
+      reward: 200,
+      isBoss: true,
+      formIndex: 1,
+      hitFlashMs: 0,
+    };
+    const midIronspine: Asher = {
+      ...midWarden,
+      id: 9702,
+      kind: 'tidebringer-ironspine',
+      name: '铁脊执潮者',
+      tidebringerId: 'tidebringer-ironspine',
+      formIndex: 3,
+      telegraphKind: 'lunge_surge',
+      telegraphTicksLeft: 20,
+      telegraphTotalTicks: 45,
+    };
+
+    s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+    s.visualTimeMs = 120;
+
+    for (const boss of [midWarden, midIronspine]) {
+      c2dWorld.clear();
+      s.drawAsher(c2dWorld, boss, boss.x, boss.y, 1, 'elite');
+      expect(
+        c2dWorld.strokePathCalls,
+        `R14-3b: mid-road Canvas2D ${boss.kind} must emit 0 strokePath calls`,
+      ).toBe(0);
+      expect(c2dWorld.nonFiniteArgs).toBe(0);
+      expect(
+        c2dWorld.fillPolys.length,
+        `R14-3b: mid-road Canvas2D ${boss.kind} still emits full filled hull/brackets/crown`,
+      ).toBeGreaterThanOrEqual(20);
+      for (const poly of c2dWorld.fillPolys) {
+        for (const [vx, vy] of poly.points) {
+          expect(vx).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+          expect(vx).toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+          expect(vy).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
+          expect(vy).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+        }
+      }
+    }
+
+    s.events.emit('shutdown');
+  });
 });

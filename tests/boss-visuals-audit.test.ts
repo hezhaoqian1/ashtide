@@ -154,6 +154,7 @@ interface DrawRecord {
 
 class AuditMockGraphics {
   public ops: DrawRecord[] = [];
+  public fillPathCount = 0;
   public strokePathCount = 0;
   public strokeRectCount = 0;
   public pathYs: number[] = [];
@@ -193,6 +194,7 @@ class AuditMockGraphics {
 
   public clear(): this {
     this.ops = [];
+    this.fillPathCount = 0;
     this.strokePathCount = 0;
     this.strokeRectCount = 0;
     this.pathYs = [];
@@ -249,6 +251,7 @@ class AuditMockGraphics {
     return this;
   }
   public fillPath(): this {
+    this.fillPathCount += 1;
     return this;
   }
   public strokePath(): this {
@@ -5602,7 +5605,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         assertOpsInHighway(chevTris, `Ironspine P3 chevrons ${pos.label}`);
       }
 
-      // Non-fillTriangle Canvas mock fallback stays intact
+      // Non-fillTriangle Canvas2D fallback stays intact with unified zero-strokePath filled geometry inside highway
       const sCanvas = attachSceneMocks(new AshtideScene(), false);
       const ironCanvas = makeIronspineAsher({
         id: 2411,
@@ -5615,7 +5618,17 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       });
       sCanvas.worldGfx.clear();
       sCanvas.drawAsher(sCanvas.worldGfx, ironCanvas, 270, 260, 1, 'elite');
-      expect(sCanvas.worldGfx.strokePathCount).toBeGreaterThanOrEqual(3);
+      expect(sCanvas.worldGfx.strokePathCount).toBe(0);
+      expect(sCanvas.worldGfx.fillPathCount).toBeGreaterThanOrEqual(20);
+      expect(sCanvas.worldGfx.pathXs.length).toBeGreaterThanOrEqual(60);
+      for (const px of sCanvas.worldGfx.pathXs) {
+        expect(px).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+        expect(px).toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+      }
+      for (const py of sCanvas.worldGfx.pathYs) {
+        expect(py).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
+        expect(py).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+      }
     });
 
     it('5. [C5-2 · P1] draws universal Charge-Interrupt Progress Arc across all 4 Bosses (default 0.1 threshold) and reflects cumulative shield-shatter proximity', () => {

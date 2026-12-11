@@ -55,19 +55,25 @@ import {
   ClimaxVictoryOutroController,
   DEFAULT_ACCESSIBILITY,
   DamageNumberPool,
+  FeedbackPipeline,
   HORDE_BRIGHT_COOLDOWN_MS,
   HitFlashController,
   HordeSpecialFxController,
   KNOCKBACK_BRIGHT_FLASH_COOLDOWN_MS,
   KnockbackAfterimagePool,
+  MAX_CONTINUOUS_SHAKE_MS,
   MAX_SAFE_COOLDOWN_DT_MS,
   ParticleBudgetPool,
+  SHAKE_REFRACTORY_MS,
   SHIELD_SHATTER_FLASH_EDGE_COLOR,
   SHIELD_SHATTER_LIFE_MS,
   SHIELD_SHATTER_STEADY_EDGE_COLOR,
   ScreenShakeController,
   computeHorizonHordeState,
   createBulwarkAuraToneScratch,
+  createEnragedVisualToneScratch,
+  createThrottleRedlineScratch,
+  createVolatileCoreToneScratch,
   drawAshWarderBulwarkField,
   drawAshWarderDetailOverlay,
   drawAshlingDebutBannerPlate,
@@ -87,14 +93,21 @@ import {
   fillClippedStyledQuadCanvas2D,
   fillClippedTriangle,
   fillClippedTriangleCanvas2D,
+  fillEnragedVisualTone,
   fillStarPolyFast,
   fillThickLineFast,
+  fillVolatileCoreVisualTone,
   normalizeAccessibility,
+  readOptionalTurretThrottle,
   resolveSafeIntensity01,
   resolveThrottleRedlineState,
   sanitizeCooldownDtMs,
   writeExpansionAshlingHullVerts,
 } from '../src/render/index';
+import {
+  CameraShakeController,
+  MAX_CONTINUOUS_ACTIVE_MS,
+} from '../src/game/cameraShake';
 import {
   drawArcChainBolt,
   drawPainShackleTether,
@@ -2293,6 +2306,330 @@ describe('Audit R2 Render Hardening (P1-2, P1-4, P2-2)', () => {
         const brightSpy = makeR13GraphicsSpy();
         collapse.draw(brightSpy.g, true, 1);
         expect(brightSpy.fills.some((f) => f.color === ASH_WARDER_FLASH_TEAL_HEX)).toBe(true);
+      }
+    });
+  });
+
+  describe('Audit R14 Redline, Shake/Pipeline Cooldown, and Extreme Time Hardening (R14-1, R14-2, R14-3a)', () => {
+    it('[R14-1] guards null input/accessibility, caps redlineDamageBonus against "红线 +Infinity%" overflow, and fails closed on |visualTimeMs| > 1e12 in throttleRedline', () => {
+      const scratch = createThrottleRedlineScratch();
+      const hotInput = {
+        throttleTier: 3,
+        heatRatio: 0.78,
+        overheated: false,
+        inRedlineZone: true,
+        redlineMinRatio: 0.72,
+        redlineMaxRatio: 0.88,
+        redlineDamageBonus: 0.35,
+        visualTimeMs: 250,
+        switchFlashElapsedMs: 20,
+        redlineEnterElapsedMs: 20,
+      };
+
+      // 1. null accessibility must not throw and must fail-closed to Flash-OFF steady state
+      let nullA11yResult: ReturnType<typeof resolveThrottleRedlineState> | undefined;
+      expect(() => {
+        nullA11yResult = resolveThrottleRedlineState(
+          hotInput,
+          null as unknown as typeof DEFAULT_ACCESSIBILITY,
+          scratch,
+        );
+      }).not.toThrow();
+      expect(nullA11yResult?.redlineGlowAlpha).toBe(0);
+      expect(nullA11yResult?.overdriveShimmerAlpha).toBe(0);
+      expect(nullA11yResult?.switchFlashAlpha).toBe(0);
+      expect(nullA11yResult?.redlineEnterFlashAlpha).toBe(0);
+      expect(nullA11yResult?.redlineSteadyBorderAlpha).toBeGreaterThan(0);
+
+      // 2. null input must not throw and must cleanly reset a previously populated scratch in-place
+      let nullInputResult: ReturnType<typeof resolveThrottleRedlineState> | undefined;
+      expect(() => {
+        nullInputResult = resolveThrottleRedlineState(
+          null as unknown as typeof hotInput,
+          DEFAULT_ACCESSIBILITY,
+          scratch,
+        );
+      }).not.toThrow();
+      expect(nullInputResult).toBe(scratch);
+      expect(scratch.hasSimThrottle).toBe(false);
+      expect(scratch.zone).toBe('cool');
+      expect(scratch.inRedlineZone).toBe(false);
+      expect(scratch.redlineBadgeText).toBe('');
+      expect(scratch.redlineGlowAlpha).toBe(0);
+      expect(scratch.turretJitterX).toBe(0);
+      expect(scratch.turretJitterY).toBe(0);
+
+      // 3. Extreme redlineDamageBonus (1e307 / 1e308 / MAX_VALUE) must NEVER produce "红线 +Infinity%"
+      for (const hugeBonus of [1e307, 1e308, Number.MAX_VALUE]) {
+        const res = resolveThrottleRedlineState(
+          { ...hotInput, redlineDamageBonus: hugeBonus },
+          DEFAULT_ACCESSIBILITY,
+        );
+        expect(res.redlineDamageBonus).toBeLessThanOrEqual(10);
+        expect(res.redlineBadgeText).toBe('红线 +1000%');
+        expect(res.redlineBadgeText.includes('Infinity')).toBe(false);
+        expect(res.redlineBadgeText.includes('NaN')).toBe(false);
+
+        const opt = readOptionalTurretThrottle({
+          throttleTier: 2,
+          redlineDamageBonus: hugeBonus,
+        });
+        expect(opt?.redlineDamageBonus).toBeLessThanOrEqual(10);
+      }
+
+      // 4. |visualTimeMs| > 1e12 must fail-closed to steady phase (timeSec = 0)
+      const dangerAt0 = resolveThrottleRedlineState(
+        {
+          throttleTier: 3,
+          heatRatio: 0.94,
+          overheated: false,
+          inRedlineZone: false,
+          redlineMinRatio: 0.72,
+          redlineMaxRatio: 0.88,
+          visualTimeMs: 0,
+        },
+        DEFAULT_ACCESSIBILITY,
+      );
+      for (const extremeTime of [1e12 + 1, 1e308, -1e308, Number.MAX_VALUE]) {
+        const dangerExtreme = resolveThrottleRedlineState(
+          {
+            throttleTier: 3,
+            heatRatio: 0.94,
+            overheated: false,
+            inRedlineZone: false,
+            redlineMinRatio: 0.72,
+            redlineMaxRatio: 0.88,
+            visualTimeMs: extremeTime,
+          },
+          DEFAULT_ACCESSIBILITY,
+        );
+        expect(dangerExtreme.overdriveShimmerAlpha, `t=${extremeTime} shimmer parity`).toBe(
+          dangerAt0.overdriveShimmerAlpha,
+        );
+        expect(dangerExtreme.dangerUrgentPulseAlpha, `t=${extremeTime} danger pulse parity`).toBe(
+          dangerAt0.dangerUrgentPulseAlpha,
+        );
+        expect(dangerExtreme.turretJitterX, `t=${extremeTime} jitterX parity`).toBe(
+          dangerAt0.turretJitterX,
+        );
+        expect(dangerExtreme.turretJitterY, `t=${extremeTime} jitterY parity`).toBe(
+          dangerAt0.turretJitterY,
+        );
+      }
+    });
+
+    it('[R14-2] blocks dtMs = 1e308 / MAX_VALUE bypass of FeedbackPipeline 340ms muzzle flash gate and CameraShake / ScreenShake 180ms refractory rest windows', () => {
+      const hugeDts = [1e6 + 1, 1e308, Number.MAX_VALUE] as const;
+
+      // 1. FeedbackPipeline 340ms muzzle flash cooldown (WCAG 2.1 SC 2.3.1 < 3.0 Hz)
+      for (const hugeDt of hugeDts) {
+        const pipe = new FeedbackPipeline({
+          accessibility: { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 },
+        });
+        const fireEvent = {
+          type: 'fire' as const,
+          weaponId: 'heavy_cannon' as const,
+          x: 270,
+          y: 800,
+          angle: -Math.PI / 2,
+          recoil: 8,
+        };
+        pipe.ingest([fireEvent]);
+        const initialMuzzles = pipe.particles
+          .getActiveView()
+          .filter((p) => p.kind === 'muzzle_flash').length;
+        expect(initialMuzzles, 'first shot emits muzzle flash').toBeGreaterThan(0);
+
+        // Huge dtMs expires existing visual particles via dt, but MUST NOT wipe 340ms muzzle cooldown!
+        pipe.step(hugeDt);
+        pipe.ingest([fireEvent]);
+        const afterHugeMuzzles = pipe.particles
+          .getActiveView()
+          .filter((p) => p.kind === 'muzzle_flash').length;
+        expect(
+          afterHugeMuzzles,
+          `FeedbackPipeline step(${hugeDt}) must NOT bypass 340ms muzzle flash cooldown`,
+        ).toBe(0);
+
+        // Genuine 340ms drain restores muzzle flash emission
+        pipe.step(340);
+        pipe.ingest([fireEvent]);
+        const restoredMuzzles = pipe.particles
+          .getActiveView()
+          .filter((p) => p.kind === 'muzzle_flash').length;
+        expect(restoredMuzzles, 'muzzle flash restores after genuine 340ms').toBeGreaterThan(0);
+      }
+
+      // 2. CameraShakeController 180ms mandatory anti-nausea refractory rest window
+      for (const hugeDt of hugeDts) {
+        const cam = new CameraShakeController();
+        // Drive continuous active shaking past MAX_CONTINUOUS_ACTIVE_MS (420ms) to arm 180ms refractory rest
+        let armed = false;
+        for (let stepIdx = 0; stepIdx < 40; stepIdx += 1) {
+          cam.trigger('crit_kill', -Math.PI / 2);
+          const off = cam.sample(16, false);
+          if (stepIdx * 16 > MAX_CONTINUOUS_ACTIVE_MS + 32 && off.x === 0 && off.y === 0) {
+            armed = true;
+            break;
+          }
+        }
+        expect(armed, 'CameraShakeController armed 180ms refractory rest').toBe(true);
+
+        // Huge dtMs MUST NOT wipe the 180ms refractory cooldown
+        const duringHuge = cam.sample(hugeDt, false);
+        expect(duringHuge.x).toBe(0);
+        expect(duringHuge.y).toBe(0);
+
+        // Immediate fresh heavy impulse + 16ms sample MUST STILL be suppressed inside refractory rest
+        cam.trigger('overheat_blast', -Math.PI / 2);
+        const afterHuge = cam.sample(16, false);
+        expect(
+          Math.hypot(afterHuge.x, afterHuge.y),
+          `CameraShakeController sample(${hugeDt}) must NOT bypass 180ms refractory rest`,
+        ).toBe(0);
+
+        // Genuine 180ms calm elapsed restores shake response
+        for (let i = 0; i < 12; i += 1) {
+          cam.sample(16, false);
+        }
+        cam.trigger('overheat_blast', -Math.PI / 2);
+        const restored = cam.sample(16, false);
+        expect(Math.hypot(restored.x, restored.y)).toBeGreaterThan(0.5);
+      }
+
+      // 3. ScreenShakeController 180ms mandatory refractory rest window
+      for (const hugeDt of hugeDts) {
+        const shake = new ScreenShakeController();
+        let elapsed = 0;
+        while (elapsed < MAX_CONTINUOUS_SHAKE_MS + 32 && shake.refractoryRemainingMs <= 0) {
+          shake.addTrauma(0.5, 0, -1, true);
+          shake.update(20);
+          elapsed += 20;
+        }
+        expect(shake.refractoryRemainingMs).toBeGreaterThan(100);
+        const remBefore = shake.refractoryRemainingMs;
+
+        // Huge dtMs MUST NOT wipe refractoryCooldownMs
+        shake.update(hugeDt);
+        expect(
+          shake.refractoryRemainingMs,
+          `ScreenShakeController update(${hugeDt}) must preserve refractoryRemainingMs`,
+        ).toBe(remBefore);
+        shake.addTrauma(0.9, 0, -1, true);
+        expect(shake.trauma).toBe(0);
+        const blocked = shake.sample(DEFAULT_ACCESSIBILITY);
+        expect(blocked.offsetX).toBe(0);
+        expect(blocked.offsetY).toBe(0);
+
+        // Genuine SHAKE_REFRACTORY_MS (180ms) restores trauma acceptance
+        shake.update(SHAKE_REFRACTORY_MS);
+        expect(shake.refractoryRemainingMs).toBe(0);
+        shake.addTrauma(0.8, 0, -1, true);
+        expect(shake.trauma).toBeGreaterThan(0);
+      }
+    });
+
+    it('[R14-3a] fails closed to steady phase (timeSec = 0) on |timeMs| > 1e12 across hordeSpecialFx tone helpers and ashlingVisuals Ash-Warder draw helpers', () => {
+      const extremeTimes = [1e12 + 1, 1e308, -1e308, Number.MAX_VALUE] as const;
+
+      // 1. fillBulwarkAuraVisualTone
+      const bulwarkBase = fillBulwarkAuraVisualTone(createBulwarkAuraToneScratch(), true, 1, 0);
+      const bulwarkScratch = createBulwarkAuraToneScratch();
+      for (const t of extremeTimes) {
+        const cur = fillBulwarkAuraVisualTone(bulwarkScratch, true, 1, t);
+        expect(cur.rimAlpha, `bulwark rimAlpha t=${t}`).toBe(bulwarkBase.rimAlpha);
+        expect(cur.fillAlpha, `bulwark fillAlpha t=${t}`).toBe(bulwarkBase.fillAlpha);
+        expect(cur.memberRimAlpha, `bulwark memberRimAlpha t=${t}`).toBe(bulwarkBase.memberRimAlpha);
+      }
+
+      // 2. fillVolatileCoreVisualTone
+      const volBase = fillVolatileCoreVisualTone(createVolatileCoreToneScratch(), true, 1, 0);
+      const volScratch = createVolatileCoreToneScratch();
+      for (const t of extremeTimes) {
+        const cur = fillVolatileCoreVisualTone(volScratch, true, 1, t);
+        expect(cur.outerAlpha, `volatile outerAlpha t=${t}`).toBe(volBase.outerAlpha);
+        expect(cur.coreAlpha, `volatile coreAlpha t=${t}`).toBe(volBase.coreAlpha);
+        expect(cur.pulseScale, `volatile pulseScale t=${t}`).toBe(volBase.pulseScale);
+      }
+
+      // 3. fillEnragedVisualTone
+      const enragedBase = fillEnragedVisualTone(createEnragedVisualToneScratch(), true, 1, 0);
+      const enragedScratch = createEnragedVisualToneScratch();
+      for (const t of extremeTimes) {
+        const cur = fillEnragedVisualTone(enragedScratch, true, 1, t);
+        expect(cur.ventAlpha, `enraged ventAlpha t=${t}`).toBe(enragedBase.ventAlpha);
+        expect(cur.wakeAlpha, `enraged wakeAlpha t=${t}`).toBe(enragedBase.wakeAlpha);
+        expect(cur.rimAlpha, `enraged rimAlpha t=${t}`).toBe(enragedBase.rimAlpha);
+      }
+
+      // 4. drawAshWarderBulwarkField & drawAshWarderDetailOverlay
+      const makeR14Spy = () => {
+        const fills: Array<{ color: number; alpha: number }> = [];
+        let curColor = 0;
+        let curAlpha = 1;
+        const g = {
+          fillStyle(color: number, alpha = 1) {
+            curColor = color;
+            curAlpha = alpha;
+            return g;
+          },
+          lineStyle() {
+            return g;
+          },
+          fillRect() {
+            fills.push({ color: curColor, alpha: curAlpha });
+            return g;
+          },
+          fillTriangle() {
+            fills.push({ color: curColor, alpha: curAlpha });
+            return g;
+          },
+          beginPath() {
+            return g;
+          },
+          moveTo() {
+            return g;
+          },
+          lineTo() {
+            return g;
+          },
+          closePath() {
+            return g;
+          },
+          fillPath() {
+            fills.push({ color: curColor, alpha: curAlpha });
+            return g;
+          },
+          strokePath() {
+            return g;
+          },
+        };
+        return { g, fills };
+      };
+      const spyFieldBase = makeR14Spy();
+      drawAshWarderBulwarkField(spyFieldBase.g, 270, 360, 96, true, 1, 0);
+      const spyOverlayBase = makeR14Spy();
+      const warderSnap = {
+        id: 1,
+        kind: 'ash-warder' as const,
+        archetype: 'warden' as const,
+        radius: 18,
+        hp: 100,
+        maxHp: 100,
+        shield: 0,
+        maxShield: 0,
+        isBoss: false,
+      };
+      drawAshWarderDetailOverlay(spyOverlayBase.g, warderSnap, 270, 360, 18, 0, true, 1, 0);
+
+      for (const t of extremeTimes) {
+        const spyField = makeR14Spy();
+        drawAshWarderBulwarkField(spyField.g, 270, 360, 96, true, 1, t);
+        expect(spyField.fills, `drawAshWarderBulwarkField t=${t}`).toEqual(spyFieldBase.fills);
+
+        const spyOverlay = makeR14Spy();
+        drawAshWarderDetailOverlay(spyOverlay.g, warderSnap, 270, 360, 18, 0, true, 1, t);
+        expect(spyOverlay.fills, `drawAshWarderDetailOverlay t=${t}`).toEqual(spyOverlayBase.fills);
       }
     });
   });

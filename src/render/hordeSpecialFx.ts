@@ -4,6 +4,7 @@ import {
   clamp01,
   lerp,
   sanitizeCooldownDtMs,
+  sanitizeVisualTimeSec,
   type AccessibilitySettings,
 } from './config';
 
@@ -781,7 +782,7 @@ export function fillBulwarkAuraVisualTone(
   timeMs: number,
 ): BulwarkAuraTone {
   const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
-  const timeSec = Number.isFinite(timeMs) ? timeMs * 0.001 : 0;
+  const timeSec = sanitizeVisualTimeSec(timeMs);
   const pulse01 = effFlash > 0 ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * BULWARK_AURA_PULSE_HZ) : 0;
 
   out.rimColor = lerpColorHex(BULWARK_RIM_STEADY_COLOR, BULWARK_RIM_FLASH_COLOR, effFlash);
@@ -826,7 +827,7 @@ export function fillVolatileCoreVisualTone(
   timeMs: number,
 ): VolatileCoreTone {
   const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
-  const timeSec = Number.isFinite(timeMs) ? timeMs * 0.001 : 0;
+  const timeSec = sanitizeVisualTimeSec(timeMs);
   const pulse01 =
     effFlash > 0 ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * VOLATILE_CORE_PULSE_HZ) : 0;
 
@@ -865,7 +866,7 @@ export function fillEnragedVisualTone(
   timeMs: number,
 ): EnragedVisualTone {
   const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
-  const timeSec = Number.isFinite(timeMs) ? timeMs * 0.001 : 0;
+  const timeSec = sanitizeVisualTimeSec(timeMs);
   const pulse01 = effFlash > 0 ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * ENRAGED_PULSE_HZ) : 0;
 
   out.ventColor = lerpColorHex(ENRAGED_VENT_STEADY_COLOR, ENRAGED_VENT_FLASH_COLOR, effFlash);

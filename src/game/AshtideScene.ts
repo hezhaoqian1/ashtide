@@ -20479,162 +20479,77 @@ export class AshtideScene extends Phaser.Scene {
         const bracketBackW = bracketW + 2.0;
         const b = ringR * 0.96;
         const arm = Math.max(5, ringR * 0.34);
-        const bracketNeedsClip =
-          cx - b < WORLD_HIGHWAY_CLIP_BOUNDS.minX ||
-          cx + b > WORLD_HIGHWAY_CLIP_BOUNDS.maxX ||
-          Math.min(cy - b, cy - r * 1.28) < WORLD_HIGHWAY_CLIP_BOUNDS.minY ||
-          cy + b > WORLD_HIGHWAY_CLIP_BOUNDS.maxY;
-        if (hasFastTri || !isWarden || bracketNeedsClip) {
-          // Dark backing pass (0x0d1015 @ 0.88, +2.0px wider) lifts WCAG 1.4.11 >= 3.8:1 over bare/1x/2x Bulwark aura (batched fillStyle on WebGL; clipped quads on Canvas2D non-Boss)
-          if (hasFastTri) g.fillStyle(0x0d1015, 0.88);
-          fillThickLineFast(g, cx - b, cy - b + arm, cx - b, cy - b, bracketBackW, 0x0d1015, 0.88, WORLD_HIGHWAY_CLIP_BOUNDS, hasFastTri);
-          fillThickLineFast(g, cx - b, cy - b, cx - b + arm, cy - b, bracketBackW, 0x0d1015, 0.88, WORLD_HIGHWAY_CLIP_BOUNDS, hasFastTri);
-          fillThickLineFast(g, cx + b - arm, cy - b, cx + b, cy - b, bracketBackW, 0x0d1015, 0.88, WORLD_HIGHWAY_CLIP_BOUNDS, hasFastTri);
-          fillThickLineFast(g, cx + b, cy - b, cx + b, cy - b + arm, bracketBackW, 0x0d1015, 0.88, WORLD_HIGHWAY_CLIP_BOUNDS, hasFastTri);
-          fillThickLineFast(g, cx - b, cy + b - arm, cx - b, cy + b, bracketBackW, 0x0d1015, 0.88, WORLD_HIGHWAY_CLIP_BOUNDS, hasFastTri);
-          fillThickLineFast(g, cx - b, cy + b, cx - b + arm, cy + b, bracketBackW, 0x0d1015, 0.88, WORLD_HIGHWAY_CLIP_BOUNDS, hasFastTri);
-          fillThickLineFast(g, cx + b - arm, cy + b, cx + b, cy + b, bracketBackW, 0x0d1015, 0.88, WORLD_HIGHWAY_CLIP_BOUNDS, hasFastTri);
-          fillThickLineFast(g, cx + b, cy + b, cx + b, cy + b - arm, bracketBackW, 0x0d1015, 0.88, WORLD_HIGHWAY_CLIP_BOUNDS, hasFastTri);
-          fillThickLineFast(g, cx - r * 0.46, cy - r * 1.06, cx, cy - r * 1.28, 3.8, 0x0d1015, 0.88, WORLD_HIGHWAY_CLIP_BOUNDS, hasFastTri);
-          fillThickLineFast(g, cx, cy - r * 1.28, cx + r * 0.46, cy - r * 1.06, 3.8, 0x0d1015, 0.88, WORLD_HIGHWAY_CLIP_BOUNDS, hasFastTri);
+        // Dark backing pass (0x0d1015 @ 0.88, +2.0px wider) lifts WCAG 1.4.11 >= 3.8:1 over bare/1x/2x Bulwark aura (WebGL & Canvas2D unified zero-strokePath highway-clipped quads)
+        if (hasFastTri) g.fillStyle(0x0d1015, 0.88);
+        fillThickLineFast(g, cx - b, cy - b + arm, cx - b, cy - b, bracketBackW, 0x0d1015, 0.88, WORLD_HIGHWAY_CLIP_BOUNDS, hasFastTri);
+        fillThickLineFast(g, cx - b, cy - b, cx - b + arm, cy - b, bracketBackW, 0x0d1015, 0.88, WORLD_HIGHWAY_CLIP_BOUNDS, hasFastTri);
+        fillThickLineFast(g, cx + b - arm, cy - b, cx + b, cy - b, bracketBackW, 0x0d1015, 0.88, WORLD_HIGHWAY_CLIP_BOUNDS, hasFastTri);
+        fillThickLineFast(g, cx + b, cy - b, cx + b, cy - b + arm, bracketBackW, 0x0d1015, 0.88, WORLD_HIGHWAY_CLIP_BOUNDS, hasFastTri);
+        fillThickLineFast(g, cx - b, cy + b - arm, cx - b, cy + b, bracketBackW, 0x0d1015, 0.88, WORLD_HIGHWAY_CLIP_BOUNDS, hasFastTri);
+        fillThickLineFast(g, cx - b, cy + b, cx - b + arm, cy + b, bracketBackW, 0x0d1015, 0.88, WORLD_HIGHWAY_CLIP_BOUNDS, hasFastTri);
+        fillThickLineFast(g, cx + b - arm, cy + b, cx + b, cy + b, bracketBackW, 0x0d1015, 0.88, WORLD_HIGHWAY_CLIP_BOUNDS, hasFastTri);
+        fillThickLineFast(g, cx + b, cy + b, cx + b, cy + b - arm, bracketBackW, 0x0d1015, 0.88, WORLD_HIGHWAY_CLIP_BOUNDS, hasFastTri);
+        fillThickLineFast(g, cx - r * 0.46, cy - r * 1.06, cx, cy - r * 1.28, 3.8, 0x0d1015, 0.88, WORLD_HIGHWAY_CLIP_BOUNDS, hasFastTri);
+        fillThickLineFast(g, cx, cy - r * 1.28, cx + r * 0.46, cy - r * 1.06, 3.8, 0x0d1015, 0.88, WORLD_HIGHWAY_CLIP_BOUNDS, hasFastTri);
 
-          if (hasFastTri) g.fillStyle(marker.rimColor, bracketAlpha);
-          fillThickLineFast(g, cx - b, cy - b + arm, cx - b, cy - b, bracketW, marker.rimColor, bracketAlpha, WORLD_HIGHWAY_CLIP_BOUNDS, hasFastTri);
-          fillThickLineFast(g, cx - b, cy - b, cx - b + arm, cy - b, bracketW, marker.rimColor, bracketAlpha, WORLD_HIGHWAY_CLIP_BOUNDS, hasFastTri);
-          fillThickLineFast(g, cx + b - arm, cy - b, cx + b, cy - b, bracketW, marker.rimColor, bracketAlpha, WORLD_HIGHWAY_CLIP_BOUNDS, hasFastTri);
-          fillThickLineFast(g, cx + b, cy - b, cx + b, cy - b + arm, bracketW, marker.rimColor, bracketAlpha, WORLD_HIGHWAY_CLIP_BOUNDS, hasFastTri);
-          fillThickLineFast(g, cx - b, cy + b - arm, cx - b, cy + b, bracketW, marker.rimColor, bracketAlpha, WORLD_HIGHWAY_CLIP_BOUNDS, hasFastTri);
-          fillThickLineFast(g, cx - b, cy + b, cx - b + arm, cy + b, bracketW, marker.rimColor, bracketAlpha, WORLD_HIGHWAY_CLIP_BOUNDS, hasFastTri);
-          fillThickLineFast(g, cx + b - arm, cy + b, cx + b, cy + b, bracketW, marker.rimColor, bracketAlpha, WORLD_HIGHWAY_CLIP_BOUNDS, hasFastTri);
-          fillThickLineFast(g, cx + b, cy + b, cx + b, cy + b - arm, bracketW, marker.rimColor, bracketAlpha, WORLD_HIGHWAY_CLIP_BOUNDS, hasFastTri);
+        if (hasFastTri) g.fillStyle(marker.rimColor, bracketAlpha);
+        fillThickLineFast(g, cx - b, cy - b + arm, cx - b, cy - b, bracketW, marker.rimColor, bracketAlpha, WORLD_HIGHWAY_CLIP_BOUNDS, hasFastTri);
+        fillThickLineFast(g, cx - b, cy - b, cx - b + arm, cy - b, bracketW, marker.rimColor, bracketAlpha, WORLD_HIGHWAY_CLIP_BOUNDS, hasFastTri);
+        fillThickLineFast(g, cx + b - arm, cy - b, cx + b, cy - b, bracketW, marker.rimColor, bracketAlpha, WORLD_HIGHWAY_CLIP_BOUNDS, hasFastTri);
+        fillThickLineFast(g, cx + b, cy - b, cx + b, cy - b + arm, bracketW, marker.rimColor, bracketAlpha, WORLD_HIGHWAY_CLIP_BOUNDS, hasFastTri);
+        fillThickLineFast(g, cx - b, cy + b - arm, cx - b, cy + b, bracketW, marker.rimColor, bracketAlpha, WORLD_HIGHWAY_CLIP_BOUNDS, hasFastTri);
+        fillThickLineFast(g, cx - b, cy + b, cx - b + arm, cy + b, bracketW, marker.rimColor, bracketAlpha, WORLD_HIGHWAY_CLIP_BOUNDS, hasFastTri);
+        fillThickLineFast(g, cx + b - arm, cy + b, cx + b, cy + b, bracketW, marker.rimColor, bracketAlpha, WORLD_HIGHWAY_CLIP_BOUNDS, hasFastTri);
+        fillThickLineFast(g, cx + b, cy + b, cx + b, cy + b - arm, bracketW, marker.rimColor, bracketAlpha, WORLD_HIGHWAY_CLIP_BOUNDS, hasFastTri);
 
-          if (hasFastTri) g.fillStyle(marker.accentColor, 0.92);
-          fillThickLineFast(g, cx - r * 0.46, cy - r * 1.06, cx, cy - r * 1.28, 1.8, marker.accentColor, 0.92, WORLD_HIGHWAY_CLIP_BOUNDS, hasFastTri);
-          fillThickLineFast(g, cx, cy - r * 1.28, cx + r * 0.46, cy - r * 1.06, 1.8, marker.accentColor, 0.92, WORLD_HIGHWAY_CLIP_BOUNDS, hasFastTri);
-        } else {
-          g.lineStyle(bracketBackW, 0x0d1015, 0.88);
-          g.beginPath();
-          g.moveTo(cx - b, cy - b + arm);
-          g.lineTo(cx - b, cy - b);
-          g.lineTo(cx - b + arm, cy - b);
-          g.moveTo(cx + b - arm, cy - b);
-          g.lineTo(cx + b, cy - b);
-          g.lineTo(cx + b, cy - b + arm);
-          g.moveTo(cx - b, cy + b - arm);
-          g.lineTo(cx - b, cy + b);
-          g.lineTo(cx - b + arm, cy + b);
-          g.moveTo(cx + b - arm, cy + b);
-          g.lineTo(cx + b, cy + b);
-          g.lineTo(cx + b, cy + b - arm);
-          g.strokePath();
-
-          g.lineStyle(bracketW, marker.rimColor, bracketAlpha);
-          g.beginPath();
-          g.moveTo(cx - b, cy - b + arm);
-          g.lineTo(cx - b, cy - b);
-          g.lineTo(cx - b + arm, cy - b);
-          g.moveTo(cx + b - arm, cy - b);
-          g.lineTo(cx + b, cy - b);
-          g.lineTo(cx + b, cy - b + arm);
-          g.moveTo(cx - b, cy + b - arm);
-          g.lineTo(cx - b, cy + b);
-          g.lineTo(cx - b + arm, cy + b);
-          g.moveTo(cx + b - arm, cy + b);
-          g.lineTo(cx + b, cy + b);
-          g.lineTo(cx + b, cy + b - arm);
-          g.strokePath();
-
-          // Top-prow accent chevron for immediate archetype read inside a dense crowd
-          g.lineStyle(3.8, 0x0d1015, 0.88);
-          g.beginPath();
-          g.moveTo(cx - r * 0.46, cy - r * 1.06);
-          g.lineTo(cx, cy - r * 1.28);
-          g.lineTo(cx + r * 0.46, cy - r * 1.06);
-          g.strokePath();
-
-          g.lineStyle(1.8, marker.accentColor, 0.92);
-          g.beginPath();
-          g.moveTo(cx - r * 0.46, cy - r * 1.06);
-          g.lineTo(cx, cy - r * 1.28);
-          g.lineTo(cx + r * 0.46, cy - r * 1.06);
-          g.strokePath();
-        }
+        if (hasFastTri) g.fillStyle(marker.accentColor, 0.92);
+        fillThickLineFast(g, cx - r * 0.46, cy - r * 1.06, cx, cy - r * 1.28, 1.8, marker.accentColor, 0.92, WORLD_HIGHWAY_CLIP_BOUNDS, hasFastTri);
+        fillThickLineFast(g, cx, cy - r * 1.28, cx + r * 0.46, cy - r * 1.06, 1.8, marker.accentColor, 0.92, WORLD_HIGHWAY_CLIP_BOUNDS, hasFastTri);
       }
     }
 
-    // Crisp hull outline + inner hull fill (zero strokePath/batchLine/earcut on WebGL and clipped Canvas2D non-Bosses / wall-hugging Bosses)
+    // Crisp hull outline + inner hull fill (WebGL & Canvas2D unified zero-strokePath highway-clipped polygon fan)
     let vCount: number;
-    // Boss hull vertices reach up to ~1.18r (Ironspine/Breachfang/Ashencrown) + stride + stroke width;
-    // use conservative 1.25x + 3px envelope so Canvas2D never enters the unclipped fillPath/strokePath branch near edges.
-    const bossHullExtentX = (r * 1.25 + hullStrokeWidth + 3) * sx;
-    const bossHullExtentY = (r * 1.25 + hullStrokeWidth + 3) * sy;
-    const bossHullNeedsClip =
-      isWarden &&
-      (cx - bossHullExtentX < WORLD_HIGHWAY_CLIP_BOUNDS.minX ||
-        cx + bossHullExtentX > WORLD_HIGHWAY_CLIP_BOUNDS.maxX ||
-        cy - bossHullExtentY < WORLD_HIGHWAY_CLIP_BOUNDS.minY ||
-        cy + bossHullExtentY > WORLD_HIGHWAY_CLIP_BOUNDS.maxY);
-    if (hasFastTri || !isWarden || bossHullNeedsClip) {
-      vCount = this.writeAsherHullVerts(
-        asher,
-        cx,
-        cy,
-        r + hullStrokeWidth,
-        stride,
-        HULL_VERTS_SCRATCH,
-      );
-      if (hasSquash) {
-        for (let vi = 0; vi < vCount; vi += 1) {
-          const xi = vi * 2;
-          HULL_VERTS_SCRATCH[xi] = cx + (HULL_VERTS_SCRATCH[xi]! - cx) * sx;
-          HULL_VERTS_SCRATCH[xi + 1] = cy + (HULL_VERTS_SCRATCH[xi + 1]! - cy) * sy;
-        }
+    vCount = this.writeAsherHullVerts(
+      asher,
+      cx,
+      cy,
+      r + hullStrokeWidth,
+      stride,
+      HULL_VERTS_SCRATCH,
+    );
+    if (hasSquash) {
+      for (let vi = 0; vi < vCount; vi += 1) {
+        const xi = vi * 2;
+        HULL_VERTS_SCRATCH[xi] = cx + (HULL_VERTS_SCRATCH[xi]! - cx) * sx;
+        HULL_VERTS_SCRATCH[xi + 1] = cy + (HULL_VERTS_SCRATCH[xi + 1]! - cy) * sy;
       }
-      const hullClipBounds = WORLD_HIGHWAY_CLIP_BOUNDS;
-      g.fillStyle(hullStroke, 1);
-      if (isArmored || asher.kind === 'ash-warder') {
-        fillConvexPolyFan(g, HULL_VERTS_SCRATCH, vCount, hullClipBounds);
-      } else if (asher.kind === 'scorch-hexer' || asher.isBoss) {
-        fillStarPolyFast(g, cx, cy, HULL_VERTS_SCRATCH, vCount, hullClipBounds);
-      } else {
-        fillTriangleFan(g, cx, cy, HULL_VERTS_SCRATCH, vCount, hullClipBounds);
-      }
-      // Keep inner hull vertices cached in HULL_VERTS_SCRATCH for optional hit-flash overlay below
-      vCount = this.writeAsherHullVerts(asher, cx, cy, r, stride, HULL_VERTS_SCRATCH);
-      if (hasSquash) {
-        for (let vi = 0; vi < vCount; vi += 1) {
-          const xi = vi * 2;
-          HULL_VERTS_SCRATCH[xi] = cx + (HULL_VERTS_SCRATCH[xi]! - cx) * sx;
-          HULL_VERTS_SCRATCH[xi + 1] = cy + (HULL_VERTS_SCRATCH[xi + 1]! - cy) * sy;
-        }
-      }
-      g.fillStyle(hullFill, 1);
-      if (isArmored || asher.kind === 'ash-warder') {
-        fillConvexPolyFan(g, HULL_VERTS_SCRATCH, vCount, hullClipBounds);
-      } else if (asher.kind === 'scorch-hexer' || asher.isBoss) {
-        fillStarPolyFast(g, cx, cy, HULL_VERTS_SCRATCH, vCount, hullClipBounds);
-      } else {
-        fillTriangleFan(g, cx, cy, HULL_VERTS_SCRATCH, vCount, hullClipBounds);
-      }
+    }
+    const hullClipBounds = WORLD_HIGHWAY_CLIP_BOUNDS;
+    g.fillStyle(hullStroke, 1);
+    if (isArmored || asher.kind === 'ash-warder') {
+      fillConvexPolyFan(g, HULL_VERTS_SCRATCH, vCount, hullClipBounds);
+    } else if (asher.kind === 'scorch-hexer' || asher.isBoss) {
+      fillStarPolyFast(g, cx, cy, HULL_VERTS_SCRATCH, vCount, hullClipBounds);
     } else {
-      vCount = this.writeAsherHullVerts(asher, cx, cy, r, stride, HULL_VERTS_SCRATCH);
-      if (hasSquash) {
-        for (let vi = 0; vi < vCount; vi += 1) {
-          const xi = vi * 2;
-          HULL_VERTS_SCRATCH[xi] = cx + (HULL_VERTS_SCRATCH[xi]! - cx) * sx;
-          HULL_VERTS_SCRATCH[xi + 1] = cy + (HULL_VERTS_SCRATCH[xi + 1]! - cy) * sy;
-        }
+      fillTriangleFan(g, cx, cy, HULL_VERTS_SCRATCH, vCount, hullClipBounds);
+    }
+    // Keep inner hull vertices cached in HULL_VERTS_SCRATCH for optional hit-flash overlay below
+    vCount = this.writeAsherHullVerts(asher, cx, cy, r, stride, HULL_VERTS_SCRATCH);
+    if (hasSquash) {
+      for (let vi = 0; vi < vCount; vi += 1) {
+        const xi = vi * 2;
+        HULL_VERTS_SCRATCH[xi] = cx + (HULL_VERTS_SCRATCH[xi]! - cx) * sx;
+        HULL_VERTS_SCRATCH[xi + 1] = cy + (HULL_VERTS_SCRATCH[xi + 1]! - cy) * sy;
       }
-      g.fillStyle(hullFill, 1);
-      g.lineStyle(hullStrokeWidth, hullStroke, 1);
-      g.beginPath();
-      g.moveTo(HULL_VERTS_SCRATCH[0]!, HULL_VERTS_SCRATCH[1]!);
-      for (let vi = 1; vi < vCount; vi += 1) {
-        g.lineTo(HULL_VERTS_SCRATCH[vi * 2]!, HULL_VERTS_SCRATCH[vi * 2 + 1]!);
-      }
-      g.closePath();
-      g.fillPath();
-      g.strokePath();
+    }
+    g.fillStyle(hullFill, 1);
+    if (isArmored || asher.kind === 'ash-warder') {
+      fillConvexPolyFan(g, HULL_VERTS_SCRATCH, vCount, hullClipBounds);
+    } else if (asher.kind === 'scorch-hexer' || asher.isBoss) {
+      fillStarPolyFast(g, cx, cy, HULL_VERTS_SCRATCH, vCount, hullClipBounds);
+    } else {
+      fillTriangleFan(g, cx, cy, HULL_VERTS_SCRATCH, vCount, hullClipBounds);
     }
 
     // Archetype-specific downward-facing armor plates, eyes, and weapons

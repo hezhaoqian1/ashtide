@@ -235,6 +235,17 @@ export function sanitizeCooldownDtMs(dtMs: number): number {
   return dtMs;
 }
 
+/** Upper bound for periodic animation timestamps in ms (~31.7 years) before float64 trig phase collapse. */
+export const MAX_SAFE_VISUAL_TIME_MS = 1e12;
+
+export function sanitizeVisualTimeSec(timeMs: number | undefined): number {
+  return timeMs !== undefined &&
+    Number.isFinite(timeMs) &&
+    Math.abs(timeMs) <= MAX_SAFE_VISUAL_TIME_MS
+    ? timeMs * 0.001
+    : 0;
+}
+
 function finiteOr(value: number | undefined, fallback: number): number {
   return value !== undefined && Number.isFinite(value) ? value : fallback;
 }

@@ -4,7 +4,7 @@
  * zero per-frame allocations, WCAG 1.4.11 (>= 3.0:1 vs #25282f), WCAG 2.1 SC 2.3.1 (< 2.0 Hz).
  */
 
-import { clamp, clamp01, sanitizeCooldownDtMs } from './config';
+import { clamp, clamp01, sanitizeCooldownDtMs, sanitizeVisualTimeSec } from './config';
 import {
   VOLATILE_CORE_PULSE_HZ,
   createVolatileCoreToneScratch,
@@ -2106,7 +2106,7 @@ export function drawSlagAegisDetailOverlay(
   // Unshielded (shield <= 0): slender exposed inner furnace frame + pulsing warm-gold fragile core
   // Strictly ZERO 0x67e8f9 primitives so broken-shield state reads unmistakably vulnerable.
   const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
-  const timeSec = Number.isFinite(visualTimeMs) ? visualTimeMs * 0.001 : 0;
+  const timeSec = sanitizeVisualTimeSec(visualTimeMs);
   const pulse01 =
     effFlash > 0 ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * SLAG_AEGIS_CORE_PULSE_HZ) : 0;
 
@@ -2390,7 +2390,7 @@ export function drawScorchHexerDetailOverlay(
   );
 
   // 4. Expanding dorsal thermal sac (2 x fillDiskFast with HEX_UNIT_6 => 12 tris)
-  const timeSec = Number.isFinite(visualTimeMs) ? visualTimeMs * 0.001 : 0;
+  const timeSec = sanitizeVisualTimeSec(visualTimeMs);
   const idlePulse =
     effFlash > 0 && charge <= 0.01
       ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * SCORCH_HEXER_IDLE_PULSE_HZ)
@@ -2833,7 +2833,7 @@ export function drawAshWarderBulwarkField(
   }
 
   const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
-  const timeSec = Number.isFinite(visualTimeMs) ? visualTimeMs * 0.001 : 0;
+  const timeSec = sanitizeVisualTimeSec(visualTimeMs);
   const pulse01 =
     effFlash > 0 ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * ASH_WARDER_AURA_PULSE_HZ) : 0;
 
@@ -2927,7 +2927,7 @@ export function drawAshWarderDetailOverlay(
   const safeStride = Number.isFinite(stride) ? stride : 0;
   const wingSway = clamp(safeStride * 0.14, -r * 0.08, r * 0.08);
   const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
-  const timeSec = Number.isFinite(visualTimeMs) ? visualTimeMs * 0.001 : 0;
+  const timeSec = sanitizeVisualTimeSec(visualTimeMs);
   const pulse01 =
     effFlash > 0 ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * ASH_WARDER_AURA_PULSE_HZ) : 0;
 

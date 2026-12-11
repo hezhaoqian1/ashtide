@@ -1,3 +1,5 @@
+import { sanitizeCooldownDtMs } from '../render/config';
+
 export const MAX_SHAKE_PX = 6.5;
 export const MAX_TRAUMA_PER_SEC = 12.0;
 export const MAX_CONTINUOUS_ACTIVE_MS = 420;
@@ -232,7 +234,7 @@ export class CameraShakeController {
   }
 
   public sample(dtMs: number, suspended = false, out?: MutableShakeOffset): ShakeOffset {
-    const safeDt = Number.isFinite(dtMs) && dtMs > 0 ? dtMs : 0;
+    const safeDt = sanitizeCooldownDtMs(dtMs);
 
     // Trauma budget continues refilling during hitstop freeze (Audit Defect #5.3a),
     // while refractory cooldowns pause alongside frozen pulses so hitstop cannot eat calm rest windows (R25-1).

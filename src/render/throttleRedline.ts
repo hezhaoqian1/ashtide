@@ -1,4 +1,4 @@
-import { clamp, clamp01 } from './config';
+import { clamp, clamp01, resolveSafeIntensity01, sanitizeVisualTimeSec } from './config';
 import type { AccessibilitySettings } from './config';
 import type { HitstopKind } from './hitstop';
 
@@ -369,14 +369,23 @@ const TURRET_TAG_CACHE: readonly [TurretTagRow, TurretTagRow, TurretTagRow, Turr
   ],
 ];
 
+const MAX_REDLINE_DAMAGE_BONUS = 10;
 const REDLINE_BADGE_CACHE: readonly string[] = Array.from(
   { length: 201 },
   (_, pct) => `红线 +${pct}%`,
 );
+const REDLINE_BADGE_MAX_TEXT = '红线 +1000%';
 
 function formatRedlineBonusBadge(bonusRatio: number): string {
-  const pct = Math.max(0, Math.round(bonusRatio * 100));
-  return pct < REDLINE_BADGE_CACHE.length ? REDLINE_BADGE_CACHE[pct]! : `红线 +${pct}%`;
+  if (!Number.isFinite(bonusRatio) || bonusRatio <= 0) {
+    return REDLINE_BADGE_CACHE[0]!;
+  }
+  const capped = Math.min(bonusRatio, MAX_REDLINE_DAMAGE_BONUS);
+  const pct = Math.max(0, Math.round(capped * 100));
+  if (pct < REDLINE_BADGE_CACHE.length) {
+    return REDLINE_BADGE_CACHE[pct]!;
+  }
+  return pct >= 1000 ? REDLINE_BADGE_MAX_TEXT : `红线 +${pct}%`;
 }
 
 function sanitizeFinite(value: number | undefined, fallback: number): number {
@@ -460,12 +469,64 @@ export function createThrottleRedlineScratch(): MutableThrottleRedlineState {
   };
 }
 
+function resetThrottleRedlineScratch(
+  state: MutableThrottleRedlineState,
+): MutableThrottleRedlineState {
+  state.hasSimThrottle = false;
+  state.tier = 1;
+  state.tierLabel = THROTTLE_TIER_LABELS[1];
+  state.heatRatio = 0;
+  state.redlineMinRatio = DEFAULT_REDLINE_MIN_RATIO;
+  state.redlineMaxRatio = DEFAULT_REDLINE_MAX_RATIO;
+  state.redlineDamageBonus = DEFAULT_REDLINE_DAMAGE_BONUS;
+  state.zone = 'cool';
+  state.inRedlineZone = false;
+  state.inCriticalZone = false;
+  state.barFillColor = BAR_COLOR_COOL;
+  state.redlineBracketColor = BRACKET_COLOR_INACTIVE;
+  state.redlineBracketAlpha = 0.78;
+  state.redlineGlowAlpha = 0;
+  state.redlineSteadyBorderAlpha = 0;
+  state.redlineBadgeText = '';
+  state.redlineBadgeColorCss = BADGE_COLOR_INACTIVE_CSS;
+  state.turretTierColor = TURRET_TIER_COLORS[1];
+  state.overdriveShimmerAlpha = 0;
+  state.switchFlashAlpha = 0;
+  state.switchSteadyRimAlpha = 0;
+  state.redlineEnterFlashAlpha = 0;
+  state.redlineEnterSteadyRingAlpha = 0;
+  state.redlineEnterRingScale = 0;
+  state.projectileRedlineBoost = false;
+  state.barrelHotAuraAlpha = 0;
+  state.barrelGlowColor = BARREL_GLOW_COLOR_WARM_FLASH;
+  state.barrelGlowAlpha = 0;
+  state.inDangerZone = false;
+  state.dangerUrgency = 0;
+  state.dangerUrgentPulseAlpha = 0;
+  state.turretJitterX = 0;
+  state.turretJitterY = 0;
+  state.overheatBarrelRetractPx = 0;
+  state.dangerBorderColor = DANGER_BORDER_COLOR_FLASH;
+  state.dangerBorderAlpha = 0;
+  state.heatTrend = 'steady';
+  state.heatTrendSymbol = '';
+  state.heatTrendColor = HEAT_TREND_COLOR_STEADY_OTHER;
+  state.heatTrendColorCss = HEAT_TREND_COLOR_STEADY_OTHER_CSS;
+  state.turretLedColor = TURRET_LED_COLOR_COOL;
+  state.turretTagText = '';
+  state.turretTagColorCss = TURRET_TAG_COLORS_CSS[1];
+  return state;
+}
+
 export function resolveThrottleRedlineState(
   input: ThrottleRedlineInput,
   accessibility: Pick<AccessibilitySettings, 'flashEnabled' | 'flashIntensity'>,
   out?: MutableThrottleRedlineState,
 ): ThrottleRedlineState {
   const state = out ?? createThrottleRedlineScratch();
+  if (input == null) {
+    return resetThrottleRedlineScratch(state);
+  }
 
   const hasSimThrottle =
     input.throttleTier !== undefined && Number.isFinite(input.throttleTier);
@@ -485,9 +546,10 @@ export function resolveThrottleRedlineState(
   const redlineMinRatio = Math.min(rawMin, rawMax);
   const redlineMaxRatio = Math.max(rawMin, rawMax);
 
-  const redlineDamageBonus = Math.max(
-    0,
+  const redlineDamageBonus = clamp(
     sanitizeFinite(input.redlineDamageBonus, DEFAULT_REDLINE_DAMAGE_BONUS),
+    0,
+    MAX_REDLINE_DAMAGE_BONUS,
   );
 
   const inRedlineZone = overheated
@@ -511,15 +573,16 @@ export function resolveThrottleRedlineState(
     zone = 'cool';
   }
 
-  const rawFlashIntensity = accessibility.flashIntensity;
+  const flashEnabled = accessibility != null && Boolean(accessibility.flashEnabled);
+  const rawFlashIntensity = accessibility != null ? accessibility.flashIntensity : 0;
   const flashIntensity =
-    rawFlashIntensity === undefined
-      ? 1
-      : Number.isFinite(rawFlashIntensity) && rawFlashIntensity > 0 && rawFlashIntensity <= 1e6
-        ? clamp01(rawFlashIntensity)
-        : 0;
-  const flashVisible = Boolean(accessibility.flashEnabled) && flashIntensity > 0;
-  const timeSec = sanitizeFinite(input.visualTimeMs, 0) * 0.001;
+    accessibility == null
+      ? 0
+      : rawFlashIntensity === undefined
+        ? resolveSafeIntensity01(flashEnabled, 1)
+        : resolveSafeIntensity01(flashEnabled, rawFlashIntensity);
+  const flashVisible = flashIntensity > 0;
+  const timeSec = sanitizeVisualTimeSec(input.visualTimeMs);
 
   const barFillColor = resolveBarFillColor(zone);
 
@@ -679,10 +742,8 @@ export function resolveThrottleRedlineState(
   const rawShakeIntensity = input.shakeIntensity;
   const shakeIntensity =
     rawShakeIntensity === undefined
-      ? 1
-      : Number.isFinite(rawShakeIntensity) && rawShakeIntensity > 0 && rawShakeIntensity <= 1e6
-        ? clamp01(rawShakeIntensity)
-        : 0;
+      ? resolveSafeIntensity01(shakeEnabled, 1)
+      : resolveSafeIntensity01(shakeEnabled, rawShakeIntensity);
   let turretJitterX = 0;
   let turretJitterY = 0;
   if (inDangerZone && !overheated && shakeEnabled && shakeIntensity > 0) {
@@ -984,7 +1045,7 @@ export function readOptionalTurretThrottle(
   const rawBonus = turret['redlineDamageBonus'];
   const redlineDamageBonus =
     typeof rawBonus === 'number' && Number.isFinite(rawBonus)
-      ? Math.max(0, rawBonus)
+      ? clamp(rawBonus, 0, MAX_REDLINE_DAMAGE_BONUS)
       : undefined;
 
   if (out !== undefined) {
