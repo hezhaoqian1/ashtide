@@ -13052,4 +13052,238 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       win.localStorage = prevStorage;
     }
   });
+
+  it('72. [Wave-31K] Aligns enraged non-Boss (kiln-ram) speed-wake clip, HP bar safeTopY, appendNonBossFlippedBarRect & writeNonBossBarClearances with active onboarding banner (y=104 -> minY>=106) while keeping onboardingBottom===0 bit-identical', () => {
+    interface Wave31KSceneAccess extends SceneTestAccess {
+      drawAsher(
+        g: StubGfxView,
+        asher: Asher,
+        renderX?: number,
+        renderY?: number,
+        activeCount?: number,
+        lodTier?: 'elite' | 'standard' | 'swarm_lod',
+      ): void;
+      appendNonBossFlippedBarRect(
+        a: Asher,
+        rx: number,
+        ry: number,
+        activeCount: number,
+        lodTier: 'elite' | 'standard' | 'swarm_lod',
+        bossBarHudActive: boolean,
+        lawBadgeVisible: boolean,
+        overlayMinY: number,
+        count: number,
+        onboardingBottomOverride?: number,
+      ): number;
+      writeNonBossBarClearances(
+        asher: Asher | null,
+        renderX: number,
+        renderY: number,
+        out: {
+          entityTopClearancePx?: number | undefined;
+          entityBottomClearancePx?: number | undefined;
+          entityBarHalfWidthPx?: number | undefined;
+        },
+        lodTierOverride?: 'elite' | 'standard' | 'swarm_lod',
+      ): void;
+      syncDamageNumberNonBossFlippedBars(renderAlpha?: number): void;
+      getCombatOnboardingBannerBottomY(bossBarVisible: boolean): number;
+    }
+
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+    };
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+
+    const makeEnragedKilnRam = (id: number, x: number, y: number): Asher =>
+      ({
+        id,
+        kind: 'kiln-ram',
+        archetype: 'armored',
+        x,
+        y,
+        vx: 0,
+        vy: 60,
+        radius: 18,
+        hp: 40,
+        maxHp: 120,
+        shield: 0,
+        maxShield: 0,
+        armor: 6,
+        enraged: true,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashTicks: 0,
+      }) as unknown as Asher;
+
+    const extractWakeTris = (gfx: StubGfxView) =>
+      gfx.fillTriangles.filter((t) => t.color === 0xe5a432);
+
+    const extractWakeBackingTris = (gfx: StubGfxView, cx: number, hullTopApproxY: number) =>
+      gfx.fillTriangles.filter(
+        (t) =>
+          t.color === 0x0d1015 &&
+          Math.abs(t.alpha - 0.8) < 1e-3 &&
+          Math.min(t.x0, t.x1, t.x2) >= cx - 22 &&
+          Math.max(t.x0, t.x1, t.x2) <= cx + 22 &&
+          Math.max(t.y0, t.y1, t.y2) <= hullTopApproxY + 4,
+      );
+
+    const minTriY = (tris: StubGfxView['fillTriangles']): number =>
+      tris.reduce((minY, t) => Math.min(minY, t.y0, t.y1, t.y2), Number.POSITIVE_INFINITY);
+
+    const extractKilnRamHpBarY = (gfx: StubGfxView, cx: number): number | undefined =>
+      gfx.fillRects.find(
+        (r) =>
+          r.color === 0x0c0e13 &&
+          r.h === 6 &&
+          r.w >= 36 &&
+          Math.abs(r.x + r.w * 0.5 - cx) <= 2,
+      )?.y;
+
+    try {
+      win.location.search = '';
+      win.localStorage = createMemoryStorage();
+
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+      });
+      scene.create();
+      const s = scene as unknown as Wave31KSceneAccess;
+
+      try {
+        s.bannerTimerMs = 0;
+        s.accessibility.flashEnabled = false; // deterministic 0xe5a432 wake color & 0.80 dark backing alpha
+        s.sim.phase = 'combat';
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+
+        // Verify onboarding banner is active with exact bottom y = 104
+        const onboardingBottom = s.getCombatOnboardingBannerBottomY(false);
+        expect(onboardingBottom).toBe(ONBOARDING_BANNER_RECT.y + ONBOARDING_BANNER_RECT.h);
+        expect(onboardingBottom).toBe(104);
+
+        const safeWakeMinY = onboardingBottom + 2; // 106
+
+        // 1. Enraged kiln-ram at renderY = 132 under active onboarding banner (y=104):
+        //    HP bar MUST flip below hull (barY = 132 + 18 + 10 = 160), AND speed-wake chevrons + backing MUST stay >= 106 (not floating behind banner at y=75..92)
+        const ram132 = makeEnragedKilnRam(3101, 270, 132);
+        s.sim.ashers = [ram132];
+        s.renderInterp.snap(s.sim);
+        s.renderWorld(1);
+
+        const barY132 = extractKilnRamHpBarY(s.worldGfx, 270);
+        expect(barY132).toBeDefined();
+        expect(barY132!).toBe(160); // flipped below hull (132 + 18 + 10)
+        const wakeTris132 = extractWakeTris(s.worldGfx);
+        const wakeBack132 = extractWakeBackingTris(s.worldGfx, 270, 132 - 18);
+        expect(wakeTris132.length).toBeGreaterThan(0);
+        expect(wakeBack132.length).toBeGreaterThan(0);
+        expect(minTriY(wakeTris132)).toBeGreaterThanOrEqual(safeWakeMinY - 1e-4);
+        expect(minTriY(wakeBack132)).toBeGreaterThanOrEqual(safeWakeMinY - 1e-4);
+        // Append flipped-bar rect & writeNonBossBarClearances 100% agree with drawAsher (flippedBelow === true)
+        expect(
+          s.appendNonBossFlippedBarRect(ram132, 270, 132, 1, 'elite', false, false, TOP_ENGAGE_Y, 0, onboardingBottom),
+        ).toBe(1);
+        expect(s.damageNumberPool.nonBossFlippedBarCount).toBe(1);
+        const clearOut132: {
+          entityTopClearancePx?: number | undefined;
+          entityBottomClearancePx?: number | undefined;
+          entityBarHalfWidthPx?: number | undefined;
+        } = {};
+        s.writeNonBossBarClearances(ram132, 270, 132, clearOut132, 'elite');
+        expect(clearOut132.entityBottomClearancePx).toBeGreaterThan(0);
+
+        // 2. Enraged kiln-ram at renderY = 144 under active onboarding banner (y=104):
+        //    overheadTopEdge = 144 - 18 - 15 - 1.5 = 109.5 < wakeBarSafeTopY (122) ->
+        //    HP bar flips below (172) AND all wake chevrons + backing stay strictly >= 106 (never behind banner!)
+        const ram144 = makeEnragedKilnRam(3102, 270, 144);
+        s.sim.ashers = [ram144];
+        s.renderInterp.snap(s.sim);
+        s.renderWorld(1);
+
+        const barY144 = extractKilnRamHpBarY(s.worldGfx, 270);
+        expect(barY144).toBeDefined();
+        expect(barY144!).toBe(172); // flipped below hull (144 + 18 + 10)
+        const wakeTris144 = extractWakeTris(s.worldGfx);
+        const wakeBack144 = extractWakeBackingTris(s.worldGfx, 270, 144 - 18);
+        expect(wakeTris144.length).toBeGreaterThan(0);
+        expect(wakeBack144.length).toBeGreaterThan(0);
+        expect(minTriY(wakeTris144)).toBeGreaterThanOrEqual(safeWakeMinY - 1e-4);
+        expect(minTriY(wakeBack144)).toBeGreaterThanOrEqual(safeWakeMinY - 1e-4);
+        // appendNonBossFlippedBarRect & renderWorld syncDamageNumberNonBossFlippedBars & writeNonBossBarClearances ALL agree (flippedBelow === true)
+        expect(
+          s.appendNonBossFlippedBarRect(ram144, 270, 144, 1, 'elite', false, false, TOP_ENGAGE_Y, 0, onboardingBottom),
+        ).toBe(1);
+        expect(s.damageNumberPool.nonBossFlippedBarCount).toBe(1);
+        const clearOut144: {
+          entityTopClearancePx?: number | undefined;
+          entityBottomClearancePx?: number | undefined;
+          entityBarHalfWidthPx?: number | undefined;
+        } = {};
+        s.writeNonBossBarClearances(ram144, 270, 144, clearOut144, 'elite');
+        expect(clearOut144.entityBottomClearancePx).toBeGreaterThan(0);
+        // Clipped wake top clearance at y=144: renderY - r = 126, visibleChevTopY >= 106 -> chevTopClear <= 20
+        expect(clearOut144.entityTopClearancePx).toBeLessThanOrEqual(20);
+
+        // 3. Complete onboarding (onboardingBottom === 0) -> baseline behavior 100% restored:
+        //    both y=132 (overheadTopEdge=97.5 >= 90) and y=144 (overheadTopEdge=109.5 >= 90) return to overhead bars (99 & 111)
+        //    with wake trailing above the overhead bar clipped at TOP_ENGAGE_Y (74), and appendNonBossFlippedBarRect returns 0;
+        //    while y=120 (overheadTopEdge=85.5 < 90) still flips below (148) with appendNonBossFlippedBarRect === 1.
+        s.onboardingFlow.recordAimMove(200, 480);
+        s.onboardingFlow.recordAimMove(270, 480);
+        s.onboardingFlow.recordHit(1);
+        s.onboardingFlow.recordRedlineEntered();
+        s.onboardingFlow.recordCardPicked();
+        s.onboardingFlow.step(2000, 'combat', false);
+        expect(s.getCombatOnboardingBannerBottomY(false)).toBe(0);
+
+        s.sim.ashers = [ram132];
+        s.renderInterp.snap(s.sim);
+        s.renderWorld(1);
+        const baseBarY132 = extractKilnRamHpBarY(s.worldGfx, 270);
+        expect(baseBarY132).toBe(99); // overhead: 132 - 18 - 15
+        const baseWakeTris132 = extractWakeTris(s.worldGfx);
+        expect(baseWakeTris132.length).toBeGreaterThan(0);
+        expect(minTriY(baseWakeTris132)).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
+        expect(minTriY(baseWakeTris132)).toBeLessThan(99);
+        expect(
+          s.appendNonBossFlippedBarRect(ram132, 270, 132, 1, 'elite', false, false, TOP_ENGAGE_Y, 0, 0),
+        ).toBe(0);
+        expect(s.damageNumberPool.nonBossFlippedBarCount).toBe(0);
+
+        s.sim.ashers = [ram144];
+        s.renderInterp.snap(s.sim);
+        s.renderWorld(1);
+        const baseBarY144 = extractKilnRamHpBarY(s.worldGfx, 270);
+        expect(baseBarY144).toBe(111); // overhead: 144 - 18 - 15
+        const baseWakeTris144 = extractWakeTris(s.worldGfx);
+        expect(baseWakeTris144.length).toBeGreaterThan(0);
+        expect(minTriY(baseWakeTris144)).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
+        expect(minTriY(baseWakeTris144)).toBeLessThan(111);
+        expect(
+          s.appendNonBossFlippedBarRect(ram144, 270, 144, 1, 'elite', false, false, TOP_ENGAGE_Y, 0, 0),
+        ).toBe(0);
+        expect(s.damageNumberPool.nonBossFlippedBarCount).toBe(0);
+
+        const ram120 = makeEnragedKilnRam(3103, 270, 120);
+        s.sim.ashers = [ram120];
+        s.renderInterp.snap(s.sim);
+        s.renderWorld(1);
+        expect(extractKilnRamHpBarY(s.worldGfx, 270)).toBe(148); // flipped below: 120 + 18 + 10
+        expect(
+          s.appendNonBossFlippedBarRect(ram120, 270, 120, 1, 'elite', false, false, TOP_ENGAGE_Y, 0, 0),
+        ).toBe(1);
+        expect(s.damageNumberPool.nonBossFlippedBarCount).toBe(1);
+      } finally {
+        s.events.emit('shutdown');
+      }
+    } finally {
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
+    }
+  });
 });

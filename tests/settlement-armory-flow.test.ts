@@ -17952,4 +17952,162 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       win.navigator = prevNavigator;
     }
   });
+
+  it('77. [Wave-31K] Cross-tab syncFromStorage() while Armory is open clears stale "灰烬不足" armoryNotice, resets paused backdrop cache to refresh bottom-bar heatStatusLabel turret name with 0 steady-state redraws, and preserves local unaffordable click feedback', () => {
+    type Wave31KArmoryAccess = SceneTestAccess & {
+      armoryNotice: string;
+      armoryLockedPulseMs: number;
+      lastPausedBackdropMode: number;
+      worldGfx: { clearCalls: number };
+      getArmoryBonusSlotRect: (i: number) => { x: number; y: number; w: number; h: number };
+      getArmoryCardSlotRect: (i: number) => { x: number; y: number; w: number; h: number };
+    };
+
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+    };
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+
+    try {
+      win.location.search = '';
+      win.localStorage = createMemoryStorage();
+      saveMetaSave(win.localStorage, {
+        ...createDefaultMetaSaveData(),
+        ash: 0,
+        unlockedTurretIds: ['ashrain'],
+        selectedTurretId: 'ashrain',
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as Wave31KArmoryAccess;
+
+      try {
+        // 1. Mid-run combat: open Armory and warm up paused backdrop + overlay caches
+        s.sim.phase = 'combat';
+        s.sim.tide = 2;
+        s.openArmory(0);
+        scene.update(1000, 16.67);
+        expect(s.armoryOpen).toBe(true);
+        expect(s.lastPausedBackdropMode).toBe(1);
+        expect(s.heatStatusLabel.text).toContain('骤雨');
+
+        // 2. Click unaffordable bonus slot 0 (壁垒补强, 20 Ash) -> produces "灰烬不足..." warning notice
+        const bonus0Rect = s.getArmoryBonusSlotRect(0);
+        s.handleArmoryClick(
+          bonus0Rect.x + bonus0Rect.w * 0.5,
+          bonus0Rect.y + bonus0Rect.h * 0.5,
+          true,
+        );
+        scene.update(1016.67, 16.67);
+        expect(s.armoryNotice.startsWith('灰烬不足')).toBe(true);
+        expect(s.armoryNoticeLabel.text.startsWith('灰烬不足')).toBe(true);
+        expect(s.armoryNoticeLabel.style.color).toBe('#fca5a5');
+
+        // 3a. Cross-tab writes high Ash (300, keeping ashrain equipped so midRunChanged === false) -> syncFromStorage()
+        saveMetaSave(win.localStorage, {
+          ...createDefaultMetaSaveData(),
+          ash: 300,
+          totalAshEarned: 300,
+          unlockedTurretIds: ['ashrain'],
+          selectedTurretId: 'ashrain',
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        expect(scene.getMetaStore().syncFromStorage()).toBe(true);
+
+        // Immediately after store.subscribe fires: stale "灰烬不足" notice & locked pulse cleared, paused backdrop cache invalidated
+        expect(s.armoryNotice).toBe('');
+        expect(s.armoryLockedPulseMs).toBe(0);
+        expect(s.lastPausedBackdropMode).toBe(0);
+
+        // Single update frame switches Armory top notice to live gold unlockable guidance (no stale "灰烬不足")
+        scene.update(1033.34, 16.67);
+        expect(s.armoryNoticeLabel.text.startsWith('灰烬不足')).toBe(false);
+        expect(s.armoryNoticeLabel.text).toContain('可解锁');
+        expect(s.armoryNoticeLabel.style.color).toBe('#fbbf24');
+        expect(s.lastPausedBackdropMode).toBe(1);
+
+        // 3b. Cross-tab unlocks & equips ridgebreaker ('断脊') while paused in Armory -> refreshes paused backdrop & bottom-bar heatStatusLabel
+        saveMetaSave(win.localStorage, {
+          ...createDefaultMetaSaveData(),
+          ash: 300,
+          totalAshEarned: 300,
+          unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+          selectedTurretId: 'ridgebreaker',
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        expect(scene.getMetaStore().syncFromStorage()).toBe(true);
+        expect(s.lastPausedBackdropMode).toBe(0);
+
+        scene.update(1050, 16.67);
+        expect(s.armoryNoticeLabel.text.startsWith('灰烬不足')).toBe(false);
+        expect(s.heatStatusLabel.text).toContain('断脊');
+        expect(s.lastPausedBackdropMode).toBe(1);
+
+        // 4. Subsequent 60 steady frames in paused Armory perform 0 world/HUD/overlay redraws
+        const steadyWorldClears = s.worldGfx.clearCalls;
+        const steadyHudClears = s.hudGfx.clearCalls;
+        const steadyOverlayClears = s.overlayGfx.clearCalls;
+        for (let f = 0; f < 60; f += 1) {
+          scene.update(2000 + f * 16.67, 16.67);
+        }
+        expect(s.worldGfx.clearCalls).toBe(steadyWorldClears);
+        expect(s.hudGfx.clearCalls).toBe(steadyHudClears);
+        expect(s.overlayGfx.clearCalls).toBe(steadyOverlayClears);
+
+        // 5. Regression guard: local click on an unaffordable item (both clean & with concurrent non-sufficient storage drift)
+        //    still assigns & renders fresh "灰烬不足..." after purchase*() returns without being wiped by subscribe!
+        saveMetaSave(win.localStorage, {
+          ...createDefaultMetaSaveData(),
+          ash: 0,
+          totalAshEarned: 300,
+          unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+          selectedTurretId: 'ridgebreaker',
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        expect(scene.getMetaStore().syncFromStorage()).toBe(true);
+        scene.update(3200, 16.67);
+        expect(s.armoryNotice).toBe('');
+
+        // Local click on unaffordable bonus slot 0 (0 < 20 Ash)
+        s.handleArmoryClick(
+          bonus0Rect.x + bonus0Rect.w * 0.5,
+          bonus0Rect.y + bonus0Rect.h * 0.5,
+          true,
+        );
+        scene.update(3216.67, 16.67);
+        expect(s.armoryNotice.startsWith('灰烬不足')).toBe(true);
+        expect(s.armoryNoticeLabel.text.startsWith('灰烬不足')).toBe(true);
+        expect(s.armoryNoticeLabel.style.color).toBe('#fca5a5');
+
+        // Local click on unaffordable card slot 0 while storage simultaneously has a minor non-sufficient Ash bump (0 -> 5 < 55)
+        // causing purchaseCard -> syncExternalStorage -> subscribe BEFORE returning insufficient_ash: fresh notice must survive!
+        saveMetaSave(win.localStorage, {
+          ...createDefaultMetaSaveData(),
+          ash: 5,
+          totalAshEarned: 305,
+          unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+          selectedTurretId: 'ridgebreaker',
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        const card0Rect = s.getArmoryCardSlotRect(0);
+        s.handleArmoryClick(
+          card0Rect.x + card0Rect.w * 0.5,
+          card0Rect.y + card0Rect.h * 0.5,
+          true,
+        );
+        scene.update(3233.34, 16.67);
+        expect(s.armoryNotice.startsWith('灰烬不足')).toBe(true);
+        expect(s.armoryNoticeLabel.text.startsWith('灰烬不足')).toBe(true);
+      } finally {
+        s.events.emit('shutdown');
+      }
+    } finally {
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
+    }
+  });
 });

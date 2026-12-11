@@ -2245,4 +2245,68 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
     const kbDelta50 = preY50 - sk50.y;
     expect(kbDelta50).toBeCloseTo(48.3, 1);
   });
+
+  it('[Q10L · R41-C1] #59 weld drones stay active with #14 when at full HP or after #14 18-HP tide quota is exhausted, still pause during active #14 healing, and remove #14 from synergyPartnerIds', () => {
+    const setupPair = (seed: number, hp: number, usedRepairInTide = 0): SimState => {
+      const s = makeRealTurret(seed, 'ridgebreaker', 3, 120);
+      expect(applyUpgradeCard(s, 'survival-recoil-bulwark', ALL_UPGRADE_CARDS)).toBe(true);
+      expect(applyUpgradeCard(s, 'survival-weld-drone-bay', ALL_UPGRADE_CARDS)).toBe(true);
+      s.hp = hp;
+      s.cardMods.fieldRepairUsedInTide = usedRepairInTide;
+      s.cardMods.ventBarrierHp = 0;
+      s.expansionMods!.weldTimerTicks = 0;
+      s.ashers.push(makeAsher({ id: 9971, x: TURRET_X, y: 500, hp: 5000, maxHp: 5000 }));
+      // Fire 1 shot so both #59 activeFireSpan (2.8s) and #14 hasFiredInTide are armed
+      stepSim(s, { aimX: TURRET_X, aimY: 500, holdFire: true, throttleTier: 0 });
+      return s;
+    };
+
+    // 1. Full HP (120/120): coasting 120 ticks (> 30t #14 hold delay) MUST NOT freeze #59 weldTimerTicks!
+    const fullHpSim = setupPair(110101, 120, 0);
+    const timerAfterShotFull = fullHpSim.expansionMods?.weldTimerTicks ?? 0;
+    for (let t = 0; t < 120; t += 1) {
+      stepSim(fullHpSim, { aimX: TURRET_X, aimY: 500, holdFire: false, throttleTier: 0 });
+    }
+    expect(fullHpSim.cardMods.fieldRepairHoldTicks).toBeGreaterThan(30);
+    expect(fullHpSim.expansionMods?.weldTimerTicks ?? 0).toBeGreaterThan(timerAfterShotFull + 100);
+
+    // 2. Damaged (80/120) but #14 quota (18 HP) exhausted: MUST NOT freeze #59 weldTimerTicks!
+    const quotaSim = setupPair(110102, 80, fullHpSim.cardMods.fieldRepairMaxPerTide || 18);
+    const timerAfterShotQuota = quotaSim.expansionMods?.weldTimerTicks ?? 0;
+    for (let t = 0; t < 120; t += 1) {
+      stepSim(quotaSim, { aimX: TURRET_X, aimY: 500, holdFire: false, throttleTier: 0 });
+    }
+    expect(quotaSim.cardMods.fieldRepairHoldTicks).toBeGreaterThan(30);
+    expect(quotaSim.expansionMods?.weldTimerTicks ?? 0).toBeGreaterThan(timerAfterShotQuota + 100);
+
+    // 3. Damaged (80/120) with active #14 quota (used=0): #59 MUST STILL pause once #14 actively heals (> 30t)
+    const activeHealSim = setupPair(110103, 80, 0);
+    for (let t = 0; t < 35; t += 1) {
+      stepSim(activeHealSim, { aimX: TURRET_X, aimY: 500, holdFire: false, throttleTier: 0 });
+    }
+    const timerAtPause = activeHealSim.expansionMods?.weldTimerTicks ?? 0;
+    for (let t = 0; t < 60; t += 1) {
+      stepSim(activeHealSim, { aimX: TURRET_X, aimY: 500, holdFire: false, throttleTier: 0 });
+    }
+    expect(activeHealSim.hp).toBeGreaterThan(80);
+    expect(activeHealSim.expansionMods?.weldTimerTicks ?? 0).toBe(timerAtPause);
+
+    // 4. Copy & synergyPartnerIds parity
+    const meta59 = getCardVisualMeta('survival-weld-drone-bay')!;
+    expect(meta59.synergyPartnerIds).not.toContain('survival-recoil-bulwark');
+    expect(meta59.synergyPartnerIds.length).toBeGreaterThanOrEqual(2);
+    expect(meta59.detailSummary).toContain('静默自修回血期暂停');
+    expect(meta59.detailSummary.length).toBeLessThanOrEqual(165);
+    const card59 = ALL_UPGRADE_CARDS.find((c) => c.id === 'survival-weld-drone-bay')!;
+    expect(card59.ruleHook.ruleChangeSummary).toContain('静默自修回血期暂停');
+    expect(card59.ruleHook.ruleChangeSummary.length).toBeLessThanOrEqual(192);
+  });
+
+  it('[Q10L · R40-FYI-2] #32 choke-bore-sabot copy clarifies turret-center full-damage distance (炮口起 460 距)', () => {
+    const card32 = ALL_UPGRADE_CARDS.find((c) => c.id === 'chassis-choke-bore-sabot')!;
+    const meta32 = getCardVisualMeta('chassis-choke-bore-sabot')!;
+    expect(card32.ruleHook.ruleChangeSummary).toContain('炮口起延至 460 距');
+    expect(meta32.detailSummary).toContain('炮口起 460 距');
+    expect(meta32.detailSummary.length).toBeLessThanOrEqual(165);
+  });
 });
