@@ -497,6 +497,23 @@ describe('AshtideScene baked static WebGL a11y pills texture (Commit C1)', () =>
     expect(setTexThrowH.registeredTextures.has('ashtide-a11y-pills-v1-10')).toBe(false);
     expect(setTexThrowH.registeredTextures.has('ashtide-a11y-pills-v1-26')).toBe(false);
     expect(setTexThrowH.scene.a11yPillsGfx.visible).toBe(true);
+
+    // [Audit Finding #4] Throwing during initial Image setup (e.g. setDisplaySize/setDepth after add.image)
+    // MUST still destroy the newly added Image before removing the owned texture (zero orphaned DisplayObject!)
+    const initImgSetupThrowH = createHarness({ rendererType: Phaser.WEBGL });
+    const origAddImage = initImgSetupThrowH.scene.add.image;
+    initImgSetupThrowH.scene.add.image = vi.fn((x: number, y: number, key: string) => {
+      const img = origAddImage(x, y, key);
+      img.setDisplaySize = () => {
+        throw new Error('simulated initial setDisplaySize failure');
+      };
+      return img;
+    });
+    expect(() => initImgSetupThrowH.scene.syncAccessibilityIconPills()).not.toThrow();
+    expect(initImgSetupThrowH.createdImages).toHaveLength(1);
+    expect(initImgSetupThrowH.createdImages[0]!.destroyed).toBe(true);
+    expect(initImgSetupThrowH.registeredTextures.has('ashtide-a11y-pills-v1-10')).toBe(false);
+    expect(initImgSetupThrowH.scene.a11yPillsGfx.visible).toBe(true);
   });
 
   it('releases owned a11yPillsImage and texture when create() throws after baking', () => {

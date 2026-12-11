@@ -46031,17 +46031,18 @@ export class AshtideScene extends Phaser.Scene {
         }
         if (this.textures.exists(texKey)) {
           if (!this.a11yPillsImage) {
-            const img = this.add
-              .image(A11Y_PILLS_TEX_ORIGIN_X, A11Y_PILLS_TEX_ORIGIN_Y, texKey)
-              .setOrigin(0, 0)
-              .setDepth(41)
-              .setScrollFactor(0) as Phaser.GameObjects.Image & {
+            const img = this.add.image(
+              A11Y_PILLS_TEX_ORIGIN_X,
+              A11Y_PILLS_TEX_ORIGIN_Y,
+              texKey,
+            ) as Phaser.GameObjects.Image & {
               setDisplaySize?: (w: number, h: number) => unknown;
             };
+            this.a11yPillsImage = img;
+            img.setOrigin(0, 0).setDepth(41).setScrollFactor(0);
             if (typeof img.setDisplaySize === 'function') {
               img.setDisplaySize(A11Y_PILLS_TEX_WIDTH, A11Y_PILLS_TEX_HEIGHT);
             }
-            this.a11yPillsImage = img;
           } else {
             const img = this.a11yPillsImage as Phaser.GameObjects.Image & {
               setDisplaySize?: (w: number, h: number) => unknown;
