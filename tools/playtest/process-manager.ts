@@ -471,22 +471,22 @@ export async function ensureViteServer(
       throw createAbortError(signal);
     }
     if (alreadyListening) {
-      const preexistingStart = Date.now();
       let probe = await probeAshtideHttp(baseUrl, 2_000, normalizedProjectRoot, signal);
       if (signal?.aborted) {
         throw createAbortError(signal);
       }
       let portClosedDuringWarmup = false;
       if (!probe.ok && (probe.status === 503 || probe.status === 0)) {
-        // [R60-5][R62-3] Allow a bounded grace window symmetric with early-exit when a preexisting
-        // same-root sibling is warming up (HTTP 503) or encountered a transient/TOCTOU failure
-        // (HTTP status 0: port just closed or initial response stalled).
+        // [R60-5][R62-3][R63-5] Start the bounded grace window after the initial probe completes
+        // (symmetric with early-exit) so an initial 2s probe timeout (status=0) never consumes
+        // most of WARMING_GRACE_WINDOW_MS; also skip initialDelayMs on status=0 so port-close or
+        // recovery is checked immediately.
         const pollResult = await pollWarmingQaServer({
           port,
           baseUrl,
           expectedQaRoot: normalizedProjectRoot,
-          graceDeadline: preexistingStart + WARMING_GRACE_WINDOW_MS,
-          initialDelayMs: WARMING_POLL_INTERVAL_MS,
+          graceDeadline: Date.now() + WARMING_GRACE_WINDOW_MS,
+          initialDelayMs: probe.status === 0 ? 0 : WARMING_POLL_INTERVAL_MS,
           initialProbe: probe,
           signal,
         });
