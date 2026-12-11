@@ -3340,9 +3340,11 @@ export class AshtideScene extends Phaser.Scene {
   private cleanupInputListeners: (() => void) | null = null;
   private cleanupViewportListeners: (() => void) | null = null;
   private cleanupSceneLifecycle: (() => void) | null = null;
+  private detachSceneLifecycleListeners: (() => void) | null = null;
   private cleanupTelemetry: (() => void) | null = null;
 
   private highwayImage: Phaser.GameObjects.Image | null = null;
+  private ownsStaticHighwayTexture = false;
   private worldGfx!: Phaser.GameObjects.Graphics;
   private fxGfx!: Phaser.GameObjects.Graphics;
   private hudGfx!: Phaser.GameObjects.Graphics;
@@ -4691,6 +4693,7 @@ export class AshtideScene extends Phaser.Scene {
         this.hudActive = false;
         this.clearLazyOverlayHudRefs();
       }
+      this.releaseOwnedStaticHighwayTexture();
       throw err;
     }
   }
@@ -5658,7 +5661,65 @@ export class AshtideScene extends Phaser.Scene {
     this.sweepCalloutLabel.setVisible(false);
     this.resetTransientWorldFxPools();
     this.resetExpansionFxPools();
+    this.trimTransientCombatPools();
     this.renderInterp.snap(this.sim);
+  }
+
+  private trimTransientCombatPools(): void {
+    const POOL_WARM_CAP = 64;
+    const RAY_EMITTER_WARM_CAP = 32;
+
+    this.clearHpTrailMap();
+    if (this.freshHpTrailIdsScratch.size > 0) {
+      this.freshHpTrailIdsScratch.clear();
+    }
+    this.aliveIdScratch.clear();
+    this.idStringCache.clear();
+    this.idCachePruneFrames = 0;
+    this.killedEntitiesScratch.releaseReferences();
+    this.hitBatchView.length = 0;
+    this.killBatchView.length = 0;
+    this.sameTickFireRayCount = 0;
+    this.preStepAsherById.releaseReferences();
+    this.preStepAsherCount = 0;
+    if (this.preStepProjectileCount > 0 || this.preStepProjById.size > 0) {
+      this.clearPreStepProjectiles(true);
+    } else {
+      this.preStepProjIndexDirty = false;
+      this.aliveProjIdScratchValid = false;
+    }
+    this.activeBulwarkEmitterCount = 0;
+    this.tetheredEscortScratch.length = 0;
+    this.tetheredEscortDrawXScratch.length = 0;
+    this.tetheredEscortDrawYScratch.length = 0;
+    this.markedAsherScratch.length = 0;
+    this.markedAsherDrawXScratch.length = 0;
+    this.markedAsherDrawYScratch.length = 0;
+
+    if (this.hpTrailPool.length > POOL_WARM_CAP) {
+      this.hpTrailPool.length = POOL_WARM_CAP;
+    }
+    if (this.preStepAsherPool.length > POOL_WARM_CAP) {
+      this.preStepAsherPool.length = POOL_WARM_CAP;
+    }
+    if (this.preStepProjectiles.length > POOL_WARM_CAP) {
+      this.preStepProjectiles.length = POOL_WARM_CAP;
+    }
+    if (this.hitBatchPool.length > POOL_WARM_CAP) {
+      this.hitBatchPool.length = POOL_WARM_CAP;
+    }
+    if (this.killBatchPool.length > POOL_WARM_CAP) {
+      this.killBatchPool.length = POOL_WARM_CAP;
+    }
+    if (this.killedEntityPool.length > POOL_WARM_CAP) {
+      this.killedEntityPool.length = POOL_WARM_CAP;
+    }
+    if (this.sameTickFireRays.length > RAY_EMITTER_WARM_CAP) {
+      this.sameTickFireRays.length = RAY_EMITTER_WARM_CAP;
+    }
+    if (this.bulwarkEmitterPool.length > RAY_EMITTER_WARM_CAP) {
+      this.bulwarkEmitterPool.length = RAY_EMITTER_WARM_CAP;
+    }
   }
 
   private resetTransientWorldFxPools(): void {
@@ -5767,6 +5828,7 @@ export class AshtideScene extends Phaser.Scene {
     this.hitFlashController.reset();
     this.resetTransientWorldFxPools();
     this.resetExpansionFxPools();
+    this.trimTransientCombatPools();
     // Reap expired combat WebAudio nodes/AudioParams between tides without cutting active tide chimes
     this.soundEngine.pruneExpired?.();
     this.touchTracker.beginModalSession(this.getMonotonicNowMs());
@@ -7555,11 +7617,11 @@ export class AshtideScene extends Phaser.Scene {
     // Only unbind any prior input listeners here — never wipe newly constructed pools
     this.cleanupInputListeners?.();
     this.cleanupInputListeners = null;
-    if (this.cleanupSceneLifecycle !== null) {
-      this.events.off(Phaser.Scenes.Events.SHUTDOWN, this.cleanupSceneLifecycle);
-      this.events.off(Phaser.Scenes.Events.DESTROY, this.cleanupSceneLifecycle);
-      this.cleanupSceneLifecycle = null;
+    if (this.detachSceneLifecycleListeners !== null) {
+      this.detachSceneLifecycleListeners();
+      this.detachSceneLifecycleListeners = null;
     }
+    this.cleanupSceneLifecycle = null;
 
     const keyboard = this.input.keyboard;
     const keyboardManager = (
@@ -9512,11 +9574,18 @@ export class AshtideScene extends Phaser.Scene {
       this.flashToggleKey = undefined;
     };
 
-    const handleSceneCleanup = (): void => {
+    const detachLifecycle = (): void => {
       this.runCleanupSafely(() => {
-        this.events.off(Phaser.Scenes.Events.SHUTDOWN, handleSceneCleanup);
-        this.events.off(Phaser.Scenes.Events.DESTROY, handleSceneCleanup);
+        this.events.off(Phaser.Scenes.Events.SHUTDOWN, handleSceneShutdown);
+        this.events.off(Phaser.Scenes.Events.DESTROY, handleSceneDestroy);
       });
+      if (this.detachSceneLifecycleListeners === detachLifecycle) {
+        this.detachSceneLifecycleListeners = null;
+      }
+    };
+
+    const handleSceneCleanup = (isDestroy: boolean): void => {
+      detachLifecycle();
       this.cleanupSceneLifecycle = null;
 
       const cleanupInput = this.cleanupInputListeners;
@@ -9547,6 +9616,9 @@ export class AshtideScene extends Phaser.Scene {
       this.runCleanupSafely(() => {
         this.destroySceneDisplayObjects();
       });
+      if (isDestroy) {
+        this.releaseOwnedStaticHighwayTexture();
+      }
       this.runCleanupSafely(() => {
         this.soundEngine.dispose();
       });
@@ -9729,9 +9801,17 @@ export class AshtideScene extends Phaser.Scene {
       this.stressQueryConfigRead = false;
     };
 
-    this.cleanupSceneLifecycle = handleSceneCleanup;
-    this.events.once(Phaser.Scenes.Events.SHUTDOWN, handleSceneCleanup);
-    this.events.once(Phaser.Scenes.Events.DESTROY, handleSceneCleanup);
+    const handleSceneShutdown = (): void => {
+      handleSceneCleanup(false);
+    };
+    const handleSceneDestroy = (): void => {
+      handleSceneCleanup(true);
+    };
+
+    this.detachSceneLifecycleListeners = detachLifecycle;
+    this.cleanupSceneLifecycle = handleSceneShutdown;
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, handleSceneShutdown);
+    this.events.once(Phaser.Scenes.Events.DESTROY, handleSceneDestroy);
   }
 
   private queueThrottleDelta(delta: number): void {
@@ -9750,6 +9830,18 @@ export class AshtideScene extends Phaser.Scene {
     const curTier = Number.isFinite(rawTier) ? clamp(rawTier, 0, 3) : 1;
     const nextTier = clamp(curTier + this.pendingThrottleDelta + step, 0, 3);
     this.pendingThrottleDelta = nextTier - curTier;
+  }
+
+  private releaseOwnedStaticHighwayTexture(): void {
+    if (!this.ownsStaticHighwayTexture) {
+      return;
+    }
+    this.ownsStaticHighwayTexture = false;
+    this.runCleanupSafely(() => {
+      if (this.textures?.exists?.(STATIC_HIGHWAY_TEXTURE_KEY)) {
+        this.textures.remove(STATIC_HIGHWAY_TEXTURE_KEY);
+      }
+    });
   }
 
   private runCleanupSafely(fn: (() => void) | null | undefined): void {
@@ -10102,6 +10194,7 @@ export class AshtideScene extends Phaser.Scene {
     }
     this.aliveProjIdScratchValid = false;
     this.clearPreStepProjectiles(true);
+    this.trimTransientCombatPools();
     this.sameTickFireRayCount = 0;
     this.resetBossHudCache();
     this.filteredAudioEventsScratch.length = 0;
@@ -16095,18 +16188,22 @@ export class AshtideScene extends Phaser.Scene {
       const tmpGfx = this.add.graphics() as Phaser.GameObjects.Graphics & {
         setScale?: (x: number, y?: number) => unknown;
       };
-      let bakeScale = 1;
-      if (typeof tmpGfx.setScale === 'function') {
-        bakeScale = 2;
-        tmpGfx.setScale(bakeScale);
+      try {
+        let bakeScale = 1;
+        if (typeof tmpGfx.setScale === 'function') {
+          bakeScale = 2;
+          tmpGfx.setScale(bakeScale);
+        }
+        this.paintStaticHighway(tmpGfx);
+        tmpGfx.generateTexture(
+          STATIC_HIGHWAY_TEXTURE_KEY,
+          WORLD_WIDTH * bakeScale,
+          WORLD_HEIGHT * bakeScale,
+        );
+        this.ownsStaticHighwayTexture = true;
+      } finally {
+        tmpGfx.destroy();
       }
-      this.paintStaticHighway(tmpGfx);
-      tmpGfx.generateTexture(
-        STATIC_HIGHWAY_TEXTURE_KEY,
-        WORLD_WIDTH * bakeScale,
-        WORLD_HEIGHT * bakeScale,
-      );
-      tmpGfx.destroy();
     }
     const highwayImg = this.add
       .image(0, 0, STATIC_HIGHWAY_TEXTURE_KEY)
