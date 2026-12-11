@@ -27323,92 +27323,28 @@ export class AshtideScene extends Phaser.Scene {
         getActiveTidebringerRuleOverrideFromAshers(this.activeBossScratch)?.kind ===
           'swarm_tempo_surge';
 
+      const groundReducedMotion =
+        emitterCount > 0 || bossEscortAuraCount > 0 || sightlineCount > 0
+          ? this.isReducedMotionActive()
+          : false;
       if (emitterCount > 0 || bossEscortAuraCount > 0) {
-        const bulwarkReducedMotion = this.isReducedMotionActive();
         fillBulwarkAuraVisualTone(
           this.bulwarkToneScratch,
           flashVisible,
           worldFlashIntensity,
-          bulwarkReducedMotion ? 0 : this.visualTimeMs,
+          groundReducedMotion ? 0 : this.visualTimeMs,
         );
-        if (emitterCount > 0) {
-          const ashlingHudClip = this.resolveAshlingHudClip();
-          if (emitterCount === 1) {
-            const em = this.bulwarkEmitterPool[0]!;
-            drawAshWarderBulwarkField(
-              g,
-              em.drawX,
-              em.drawY,
-              em.radius,
-              flashVisible,
-              worldFlashIntensity,
-              this.visualTimeMs,
-              ashlingHudClip,
-              bulwarkReducedMotion,
-              'both',
-            );
-          } else {
-            // [Commit 35AN / Audit 0b21e97d #1] Global 2-Pass across overlapping #9 ash-warder emitters:
-            // emit all Pass-1 ground discs & 0x0d1015@0.78 dark backings (outer ring, 6 diamonds, inscribed hex)
-            // strictly before any Pass-2 glowing teal ring/hex/diamond foregrounds.
-            for (let i = 0; i < emitterCount; i += 1) {
-              const em = this.bulwarkEmitterPool[i]!;
-              drawAshWarderBulwarkField(
-                g,
-                em.drawX,
-                em.drawY,
-                em.radius,
-                flashVisible,
-                worldFlashIntensity,
-                this.visualTimeMs,
-                ashlingHudClip,
-                bulwarkReducedMotion,
-                'backing',
-              );
-            }
-            for (let i = 0; i < emitterCount; i += 1) {
-              const em = this.bulwarkEmitterPool[i]!;
-              drawAshWarderBulwarkField(
-                g,
-                em.drawX,
-                em.drawY,
-                em.radius,
-                flashVisible,
-                worldFlashIntensity,
-                this.visualTimeMs,
-                ashlingHudClip,
-                bulwarkReducedMotion,
-                'core',
-              );
-            }
-          }
-        }
       }
-      // Ground-layer #8 scorch-hexer (including E6 scorch-hexer-bastion) 0.65s Thermal Lock-On
-      // Sightline telegraph drawn strictly BEFORE Boss/non-Boss hulls, shields, bars & crowns
-      // across BOTH full-detail and swarm_lod (zero extra sim.ashers scan, zero GC).
-      if (sightlineCount > 0) {
-        const sightlineHudClip = this.resolveAshlingHudClip();
-        const sightlineReducedMotion = this.isReducedMotionActive();
+      // [Commit 35BE / Audit 556d5ec4 #1] Unified Global 2-Pass Z-Order across ALL ground-layer
+      // #9 ash-warder Bulwark fields AND charging #8 scorch-hexer (including E6 scorch-hexer-bastion)
+      // 0.65s Thermal Lock-On Sightlines drawn strictly BEFORE Boss/non-Boss hulls, shields, bars & crowns
+      // across BOTH full-detail and swarm_lod (zero extra sim.ashers scan, zero GC):
+      // Pass 1 ('backing') emits ALL #9 dark backings + soft teal discs AND ALL #8 dark sightline backings
+      // strictly BEFORE Pass 2 ('core') emits ANY #9 bright teal ring/hex/crest OR #8 thermal sightline core.
+      if (emitterCount > 0 || sightlineCount > 0) {
+        const groundHudClip = this.resolveAshlingHudClip();
         const sightlineTargetY = this.sim.world.defenseLineY - 4;
-        if (sightlineCount === 1) {
-          const sl = this.scorchHexerSightlinePool[0]!;
-          drawScorchHexerThermalSightline(
-            g,
-            sl.drawX,
-            sl.drawY,
-            sl.radius,
-            TURRET_X,
-            sightlineTargetY,
-            sl.chargeRatio,
-            this.accessibility.flashEnabled,
-            worldFlashIntensity,
-            this.visualTimeMs,
-            sightlineReducedMotion,
-            sightlineHudClip,
-            'both',
-          );
-        } else {
+        if (sightlineCount > 1) {
           // Zero-GC in-place stable insertion sort: ascending chargeRatio (tie-break: ascending drawX)
           // so highest-danger imminent-fire sightline always renders on top with zero backing-over-core.
           for (let i = 1; i < sightlineCount; i += 1) {
@@ -27430,26 +27366,55 @@ export class AshtideScene extends Phaser.Scene {
             }
             this.scorchHexerSightlinePool[j + 1] = cur;
           }
-          // Global Pass 1: all dark backings before any luminous core filament
-          for (let i = 0; i < sightlineCount; i += 1) {
-            const sl = this.scorchHexerSightlinePool[i]!;
-            drawScorchHexerThermalSightline(
+        }
+        if (emitterCount === 1 && sightlineCount === 0) {
+          const em = this.bulwarkEmitterPool[0]!;
+          drawAshWarderBulwarkField(
+            g,
+            em.drawX,
+            em.drawY,
+            em.radius,
+            flashVisible,
+            worldFlashIntensity,
+            this.visualTimeMs,
+            groundHudClip,
+            groundReducedMotion,
+            'both',
+          );
+        } else if (emitterCount === 0 && sightlineCount === 1) {
+          const sl = this.scorchHexerSightlinePool[0]!;
+          drawScorchHexerThermalSightline(
+            g,
+            sl.drawX,
+            sl.drawY,
+            sl.radius,
+            TURRET_X,
+            sightlineTargetY,
+            sl.chargeRatio,
+            this.accessibility.flashEnabled,
+            worldFlashIntensity,
+            this.visualTimeMs,
+            groundReducedMotion,
+            groundHudClip,
+            'both',
+          );
+        } else {
+          // Global Pass 1: ALL #9 Bulwark backings & soft discs AND ALL #8 thermal sightline backings
+          for (let i = 0; i < emitterCount; i += 1) {
+            const em = this.bulwarkEmitterPool[i]!;
+            drawAshWarderBulwarkField(
               g,
-              sl.drawX,
-              sl.drawY,
-              sl.radius,
-              TURRET_X,
-              sightlineTargetY,
-              sl.chargeRatio,
-              this.accessibility.flashEnabled,
+              em.drawX,
+              em.drawY,
+              em.radius,
+              flashVisible,
               worldFlashIntensity,
               this.visualTimeMs,
-              sightlineReducedMotion,
-              sightlineHudClip,
+              groundHudClip,
+              groundReducedMotion,
               'backing',
             );
           }
-          // Global Pass 2: all luminous cores in ascending chargeRatio order (highest danger on top)
           for (let i = 0; i < sightlineCount; i += 1) {
             const sl = this.scorchHexerSightlinePool[i]!;
             drawScorchHexerThermalSightline(
@@ -27463,8 +27428,42 @@ export class AshtideScene extends Phaser.Scene {
               this.accessibility.flashEnabled,
               worldFlashIntensity,
               this.visualTimeMs,
-              sightlineReducedMotion,
-              sightlineHudClip,
+              groundReducedMotion,
+              groundHudClip,
+              'backing',
+            );
+          }
+          // Global Pass 2: ALL #9 Bulwark glowing teal cores AND ALL #8 thermal sightline cores
+          for (let i = 0; i < emitterCount; i += 1) {
+            const em = this.bulwarkEmitterPool[i]!;
+            drawAshWarderBulwarkField(
+              g,
+              em.drawX,
+              em.drawY,
+              em.radius,
+              flashVisible,
+              worldFlashIntensity,
+              this.visualTimeMs,
+              groundHudClip,
+              groundReducedMotion,
+              'core',
+            );
+          }
+          for (let i = 0; i < sightlineCount; i += 1) {
+            const sl = this.scorchHexerSightlinePool[i]!;
+            drawScorchHexerThermalSightline(
+              g,
+              sl.drawX,
+              sl.drawY,
+              sl.radius,
+              TURRET_X,
+              sightlineTargetY,
+              sl.chargeRatio,
+              this.accessibility.flashEnabled,
+              worldFlashIntensity,
+              this.visualTimeMs,
+              groundReducedMotion,
+              groundHudClip,
               'core',
             );
           }
@@ -32531,46 +32530,38 @@ export class AshtideScene extends Phaser.Scene {
           const sacCy = cy - r * 0.1;
           const outerR = Math.max(3.4, r * 0.34) * vTone.pulseScale;
           const innerR = outerR * 0.56;
-          if (
-            cx + outerR > bodyClip.minX &&
-            cx - outerR < bodyClip.maxX &&
-            sacCy + outerR > bodyClip.minY &&
-            sacCy - outerR < bodyClip.maxY
-          ) {
-            g.fillStyle(sacOuterColor, sacOuterAlpha);
-            fillQuadFast(
-              g,
-              cx,
-              sacCy - outerR,
-              cx + outerR,
-              sacCy,
-              cx,
-              sacCy + outerR,
-              cx - outerR,
-              sacCy,
-              bodyClip,
-            );
-          }
-          if (
-            cx + innerR > bodyClip.minX &&
-            cx - innerR < bodyClip.maxX &&
-            sacCy + innerR > bodyClip.minY &&
-            sacCy - innerR < bodyClip.maxY
-          ) {
-            g.fillStyle(vTone.coreColor, sacCoreAlpha);
-            fillQuadFast(
-              g,
-              cx,
-              sacCy - innerR,
-              cx + innerR,
-              sacCy,
-              cx,
-              sacCy + innerR,
-              cx - innerR,
-              sacCy,
-              bodyClip,
-            );
-          }
+          const sacOuterDrawn = fillAshlingStyledQuadFast(
+            g,
+            cx,
+            sacCy - outerR,
+            cx + outerR,
+            sacCy,
+            cx,
+            sacCy + outerR,
+            cx - outerR,
+            sacCy,
+            sacOuterColor,
+            sacOuterAlpha,
+            bodyClip,
+            false,
+          );
+          fillAshlingStyledQuadFast(
+            g,
+            cx,
+            sacCy - innerR,
+            cx + innerR,
+            sacCy,
+            cx,
+            sacCy + innerR,
+            cx - innerR,
+            sacCy,
+            vTone.coreColor,
+            sacCoreAlpha,
+            bodyClip,
+            sacOuterDrawn &&
+              vTone.coreColor === sacOuterColor &&
+              Math.abs(sacCoreAlpha - sacOuterAlpha) < 1e-9,
+          );
           if (
             isFlareSkitterPounceActive(asher) &&
             cy - rb * 0.82 < bodyClip.maxY &&
@@ -32947,8 +32938,13 @@ export class AshtideScene extends Phaser.Scene {
               asherFlashIntensity > 0
                 ? lerpColor(0xeab34c, SCORCH_HEXER_FLASH_CORE_HEX, asherFlashIntensity)
                 : 0xeab34c;
-            g.fillStyle(lodAccentColor, clamp(0.92 + 0.07 * asherFlashIntensity, 0.92, 0.99));
-            fillQuadFast(
+            const chargeOuterAlpha = clamp(0.92 + 0.07 * asherFlashIntensity, 0.92, 0.99);
+            const chargeCoreAlpha = clamp(
+              0.92 + (0.04 + 0.04 * chargePulse) * asherFlashIntensity,
+              0.92,
+              1,
+            );
+            const chargeOuterDrawn = fillAshlingStyledQuadFast(
               g,
               cx,
               chargeCy - outerR,
@@ -32958,13 +32954,12 @@ export class AshtideScene extends Phaser.Scene {
               chargeCy + outerR,
               cx - outerR,
               chargeCy,
+              lodAccentColor,
+              chargeOuterAlpha,
               bodyClip,
+              false,
             );
-            g.fillStyle(
-              coreColor,
-              clamp(0.92 + (0.04 + 0.04 * chargePulse) * asherFlashIntensity, 0.92, 1),
-            );
-            fillQuadFast(
+            fillAshlingStyledQuadFast(
               g,
               cx,
               chargeCy - innerR,
@@ -32974,7 +32969,12 @@ export class AshtideScene extends Phaser.Scene {
               chargeCy + innerR,
               cx - innerR,
               chargeCy,
+              coreColor,
+              chargeCoreAlpha,
               bodyClip,
+              chargeOuterDrawn &&
+                coreColor === lodAccentColor &&
+                Math.abs(chargeCoreAlpha - chargeOuterAlpha) < 1e-9,
             );
           } else if (hexerApproachLod > 0) {
             // [Commit 35AU / 35AY] Approaching-to-brace swarm_lod parity:
