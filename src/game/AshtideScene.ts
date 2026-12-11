@@ -151,6 +151,7 @@ import {
   drawTurretAimPreview,
   drawTurretBarrelProfile,
   drawVolatileBreachTelegraph,
+  drawWeaponMuzzleFlash,
   fillBulwarkAuraVisualTone,
   fillClippedConvexPolyCanvas2D,
   fillClippedQuadCanvas2D,
@@ -202,6 +203,7 @@ import {
   type TurretAimPreviewInput,
   type TurretClipBounds,
   type VolatileCoreTone,
+  type WeaponMuzzleDrawInput,
 } from '../render/index.ts';
 import { PhaserDamageNumberRenderer } from '../render/phaserDamageNumbers.ts';
 import { getTidebringerVisualBundle } from '../render/tidebringerRegistry.ts';
@@ -3700,6 +3702,20 @@ export class AshtideScene extends Phaser.Scene {
     inRedline: false,
     bright: true,
   };
+  private muzzleFlashShotSeq = 0;
+  private readonly muzzleFlashInputScratch: {
+    -readonly [K in keyof WeaponMuzzleDrawInput]-?: Exclude<WeaponMuzzleDrawInput[K], undefined>;
+  } = {
+    x: TURRET_X,
+    y: TURRET_Y - TURRET_MUZZLE_LENGTH,
+    angle: -Math.PI / 2,
+    t: 0,
+    delivery: 'rapid_stream',
+    recoilTier: 'light',
+    inRedline: false,
+    bright: true,
+    shotSeq: 0,
+  };
 
   private hpTrailMap = new Map<number, HpTrailEntry>();
   private readonly hpTrailPool: HpTrailEntry[] = [];
@@ -5478,6 +5494,7 @@ export class AshtideScene extends Phaser.Scene {
     this.redlineEnterFlashMs = REDLINE_ENTER_FLASH_MS;
     this.redlineEnterCooldownMs = 0;
     this.muzzleFlashBrightCooldownMs = 0;
+    this.muzzleFlashShotSeq = 0;
     this.arcChainBrightCooldownMs = 0;
     this.arcChainBrightBurstTick = -1;
     this.arcChainBrightBurstState = false;
@@ -5601,6 +5618,7 @@ export class AshtideScene extends Phaser.Scene {
     this.redlineEnterFlashMs = REDLINE_ENTER_FLASH_MS;
     this.redlineEnterCooldownMs = 0;
     this.muzzleFlashBrightCooldownMs = 0;
+    this.muzzleFlashShotSeq = 0;
     this.arcChainBrightCooldownMs = 0;
     this.arcChainBrightBurstTick = -1;
     this.arcChainBrightBurstState = false;
@@ -9347,6 +9365,7 @@ export class AshtideScene extends Phaser.Scene {
       this.redlineEnterFlashMs = REDLINE_ENTER_FLASH_MS;
       this.redlineEnterCooldownMs = 0;
       this.muzzleFlashBrightCooldownMs = 0;
+      this.muzzleFlashShotSeq = 0;
       this.prevHeatRatioForRedline = 0;
       this.resetUpgradeOverlayCache();
       this.resetArmoryOverlayCache();
@@ -9728,6 +9747,7 @@ export class AshtideScene extends Phaser.Scene {
     this.redlineEnterFlashMs = REDLINE_ENTER_FLASH_MS;
     this.redlineEnterCooldownMs = 0;
     this.muzzleFlashBrightCooldownMs = 0;
+    this.muzzleFlashShotSeq = 0;
     this.arcChainBrightCooldownMs = 0;
     this.arcChainBrightBurstTick = -1;
     this.arcChainBrightBurstState = false;
@@ -12172,6 +12192,7 @@ export class AshtideScene extends Phaser.Scene {
           this.muzzleFlash.angle = ev.angle;
           this.muzzleFlash.remainingMs = 52;
           this.muzzleFlash.totalMs = 52;
+          this.muzzleFlashShotSeq = (this.muzzleFlashShotSeq + 1) & 0x7fffffff;
           this.muzzleFlash.inRedline =
             typeof ev.inRedline === 'boolean'
               ? ev.inRedline
@@ -23549,60 +23570,30 @@ export class AshtideScene extends Phaser.Scene {
     g.fillStyle(redlineState.turretLedColor, 1);
     fillPolyDisk(g, ledX, ledY, turret.overheated ? 4.0 : 3.4, 8);
 
-    // Muzzle flash star (respects flashEnabled / flashIntensity; amplified crimson-gold flare in Redline)
-    if (this.muzzleFlash.remainingMs > 0) {
-      const t = this.muzzleFlash.remainingMs / this.muzzleFlash.totalMs;
-      const mx = this.muzzleFlash.x;
-      const my = this.muzzleFlash.y;
-      const mCos = Math.cos(this.muzzleFlash.angle);
-      const mSin = Math.sin(this.muzzleFlash.angle);
-      const mPerpX = -mSin;
-      const mPerpY = mCos;
-      const tierScale =
-        turretFeel.recoilTier === 'heavy' ? 1.24 : turretFeel.recoilTier === 'medium' ? 1.08 : 1;
-      const rlScale = (this.muzzleFlash.inRedline ? 1.32 : 1) * tierScale;
-
-      if (flashVisible && this.muzzleFlash.bright) {
-        const flashIntensity = safeTurretFlash;
-        const tipLen = (18 * t + 8) * rlScale;
-        const sideW = (8 * t + 3) * rlScale;
-
-        // Monotonic bright muzzle star (0% ember >= 3.19:1 vs #333845 < 1%..100% outer star & core, exact 0.96 peak)
-        const outerColor = this.muzzleFlash.inRedline ? 0xff6b2b : 0xf59e0b;
-        const outerAlpha =
-          (this.muzzleFlash.inRedline
-            ? 0.88 + 0.08 * flashIntensity
-            : 0.72 + 0.24 * flashIntensity) * t;
-        fx.fillStyle(outerColor, outerAlpha);
-        fillQuadFast(
-          fx,
-          mx + mCos * tipLen,
-          my + mSin * tipLen,
-          mx + mPerpX * sideW,
-          my + mPerpY * sideW,
-          mx - mCos * 4,
-          my - mSin * 4,
-          mx - mPerpX * sideW,
-          my - mPerpY * sideW,
-        );
-
-        fx.fillStyle(
-          this.muzzleFlash.inRedline ? 0xfde047 : 0xffffff,
-          (0.52 + 0.44 * flashIntensity) * t,
-        );
-        fillPolyDisk(fx, mx + mCos * 4, my + mSin * 4, (5 * t + 2) * rlScale, 12);
-      } else {
-        // Flash-OFF unthrottled ember plume (bright === true: WCAG 1.4.11 >= 3.19:1 vs #333845 & >= 3.37:1 vs #2f343e);
-        // cooldown-throttled rapid repeat (!bright): capped at 0.35 so ΔL < 0.085 < 0.09 (zero > 3 Hz point-strobe).
-        const baseAlpha = this.muzzleFlash.bright
-          ? this.muzzleFlash.inRedline
-            ? 0.82
-            : 0.76
-          : 0.35;
-        const emberAlpha = baseAlpha * t;
-        fx.fillStyle(this.muzzleFlash.inRedline ? 0xe87a38 : 0xd99226, emberAlpha);
-        fillPolyDisk(fx, mx + mCos * 5, my + mSin * 5, (4 * t + 2) * rlScale, 10);
-      }
+    // [M5-2] Per-delivery differentiated muzzle flash (6 bespoke silhouettes, zero-GC, zero strokePath,
+    // strictly clipped to WORLD_PROJECTILE_CLIP_BOUNDS, WCAG >= 3.19:1 Flash-OFF & <= 0.35 throttled cap)
+    if (
+      this.muzzleFlash.remainingMs > 0 &&
+      Number.isFinite(this.muzzleFlash.totalMs) &&
+      this.muzzleFlash.totalMs > 0
+    ) {
+      const rawAngle = this.muzzleFlash.angle;
+      const mfAngle = Number.isFinite(rawAngle) ? rawAngle : renderAngle;
+      const mfIn = this.muzzleFlashInputScratch;
+      mfIn.x = Number.isFinite(this.muzzleFlash.x)
+        ? this.muzzleFlash.x
+        : tx + Math.cos(mfAngle) * TURRET_MUZZLE_LENGTH;
+      mfIn.y = Number.isFinite(this.muzzleFlash.y)
+        ? this.muzzleFlash.y
+        : ty + Math.sin(mfAngle) * TURRET_MUZZLE_LENGTH;
+      mfIn.angle = mfAngle;
+      mfIn.t = this.muzzleFlash.remainingMs / this.muzzleFlash.totalMs;
+      mfIn.delivery = turretDelivery;
+      mfIn.recoilTier = turretFeel.recoilTier;
+      mfIn.inRedline = this.muzzleFlash.inRedline;
+      mfIn.bright = this.muzzleFlash.bright;
+      mfIn.shotSeq = this.muzzleFlashShotSeq;
+      drawWeaponMuzzleFlash(fx, mfIn, WORLD_PROJECTILE_CLIP_BOUNDS, this.getSafeAccessibility());
     }
 
     // #49 蓄盾重轰 empowered shield_discharge shock ring around turret chassis & muzzle (<= 2.94 Hz bright gate, Flash-OFF monotonic >= 3.0:1, throttled ΔL < 0.09, zero arc/fillPath)
