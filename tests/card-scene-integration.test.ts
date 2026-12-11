@@ -24,6 +24,7 @@ import {
   DEFAULT_MAX_TIDES,
   DEFENSE_LINE_Y,
   EXPANSION_IMPLEMENTED_CARDS,
+  ONBOARDING_T1_TEACHING_BUCKETS,
   ROAD_LEFT,
   ROAD_RIGHT,
   ROAD_TO_WORLD_SCALE,
@@ -35,6 +36,7 @@ import {
   applyUpgradeCard,
   countEligibleUpgrades,
   createSimState,
+  getActiveSynergyPartners,
   getCardVisualMeta,
   getOrCreateExpansionMods,
   getThrottleTierSpec,
@@ -577,6 +579,12 @@ interface UpgradeSlotAccess {
   titleText: RecTextInstance;
   oneLinerText: RecTextInstance;
   summaryText: RecTextInstance;
+  summaryLayoutText: string;
+  summaryLayoutCompact: boolean | null;
+  summaryLayoutAvailH: number;
+  summaryLayoutTextRes: number;
+  summaryLayoutFs: number;
+  summaryLayoutLs: number;
 }
 
 interface SceneInternals {
@@ -591,6 +599,11 @@ interface SceneInternals {
   upgradeInputLockMs: number;
   pendingCardIndex: number | null;
   touchUpgradeDetailIndex: number;
+  textResolution: number;
+  lastUpgradeOverlayValid: boolean;
+  upgradeSummaryCacheDirty: boolean;
+  syncCameraViewport: () => void;
+  resetUpgradeOverlayCache: (preserveTouchDetail?: boolean) => void;
   armoryNotice: string;
   handleArmoryCardAction: (
     entry: {
@@ -1672,6 +1685,613 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       expect(slot1.synergyText.visible).toBe(true);
       expect(slot1.synergyText.text).toBe('协同');
       expect(slot2.synergyText.visible).toBe(true); // chassis-kill-vent synergizes with chassis-gearshift-surge
+    });
+
+    it('[R2-B] recognizes bidirectional 协同 synergy partners (reverse + forward) without false positives or prototype-key crashes', () => {
+      const scene = mountScene('?cards=all');
+      const s = asInternals(scene);
+      s.sim.phase = 'upgrade';
+      s.sim.activeDraftKind = 'rule_card';
+
+      // 1. Reverse synergy: owning ballistics-ricochet-edge lights up 协同 on offered tide-narrow-choke
+      s.sim.appliedUpgrades = ['ballistics-ricochet-edge'];
+      s.sim.upgradeChoices = [
+        makeChoiceViewFromCardId('tide-narrow-choke'),
+        makeChoiceViewFromCardId('ballistics-trifurcate-prism'),
+        makeChoiceViewFromCardId('chassis-charge-capacitor'),
+      ];
+      s.renderOverlays();
+      expect(s.upgradeCardSlots[0]!.synergyText.visible).toBe(true);
+      expect(s.upgradeCardSlots[0]!.synergyText.text).toBe('协同');
+      expect(s.upgradeCardSlots[1]!.synergyText.visible).toBe(false);
+      expect(s.upgradeCardSlots[2]!.synergyText.visible).toBe(false);
+
+      // 2. Reverse synergy: owning chassis-shoulder-autocannon lights up 协同 on offered ballistics-skewer-rupture
+      s.sim.appliedUpgrades = ['chassis-shoulder-autocannon'];
+      s.sim.upgradeChoices = [
+        makeChoiceViewFromCardId('ballistics-skewer-rupture'),
+        makeChoiceViewFromCardId('survival-ablative-plates'),
+        makeChoiceViewFromCardId('ballistics-gravity-tether'),
+      ];
+      s.renderOverlays();
+      expect(s.upgradeCardSlots[0]!.synergyText.visible).toBe(true);
+      expect(s.upgradeCardSlots[0]!.synergyText.text).toBe('协同');
+      expect(s.upgradeCardSlots[1]!.synergyText.visible).toBe(false);
+      expect(s.upgradeCardSlots[2]!.synergyText.visible).toBe(false);
+
+      // 3. Reverse synergy: owning chassis-kill-vent lights up 协同 on offered chassis-gearshift-surge
+      s.sim.appliedUpgrades = ['chassis-kill-vent'];
+      s.sim.upgradeChoices = [
+        makeChoiceViewFromCardId('chassis-gearshift-surge'),
+        makeChoiceViewFromCardId('ballistics-ricochet-edge'),
+        makeChoiceViewFromCardId('survival-ablative-plates'),
+      ];
+      s.renderOverlays();
+      expect(s.upgradeCardSlots[0]!.synergyText.visible).toBe(true);
+      expect(s.upgradeCardSlots[0]!.synergyText.text).toBe('协同');
+      expect(s.upgradeCardSlots[1]!.synergyText.visible).toBe(false);
+      expect(s.upgradeCardSlots[2]!.synergyText.visible).toBe(false);
+
+      // 4. Forward synergy still works & Tide-2 field tuning in appliedUpgrades does not interfere
+      s.sim.appliedUpgrades = ['tide-narrow-choke', 'tuning-bulkhead-brace'];
+      s.sim.upgradeChoices = [
+        makeChoiceViewFromCardId('ballistics-ricochet-edge'),
+        makeChoiceViewFromCardId('survival-ablative-plates'),
+        makeChoiceViewFromCardId('chassis-kill-vent'),
+      ];
+      s.renderOverlays();
+      expect(s.upgradeCardSlots[0]!.synergyText.visible).toBe(true);
+      expect(s.upgradeCardSlots[0]!.synergyText.text).toBe('协同');
+      expect(s.upgradeCardSlots[1]!.synergyText.visible).toBe(false);
+      expect(s.upgradeCardSlots[2]!.synergyText.visible).toBe(false);
+
+      // 5. Prototype keys in appliedUpgrades or offered choice IDs never throw and never light up 协同
+      s.sim.appliedUpgrades = ['constructor', 'toString', '__proto__'];
+      s.sim.upgradeChoices = [
+        {
+          id: 'constructor',
+          name: '原型测试卡',
+          category: '炮体改造',
+          summary: '测试原型键安全性',
+          kind: 'rule_card',
+        },
+        makeChoiceViewFromCardId('tide-narrow-choke'),
+        makeChoiceViewFromCardId('chassis-kill-vent'),
+      ];
+      expect(() => s.renderOverlays()).not.toThrow();
+      expect(s.upgradeCardSlots[0]!.synergyText.visible).toBe(false);
+      expect(s.upgradeCardSlots[1]!.synergyText.visible).toBe(false);
+      expect(s.upgradeCardSlots[2]!.synergyText.visible).toBe(false);
+
+      // 6. Real Tide-3 state (T1 card + T2 tuning in appliedUpgrades) lights up reverse 协同 cleanly, and self-ID never false-positives
+      s.sim.appliedUpgrades = ['ballistics-ricochet-edge', 'tuning-bulkhead-brace'];
+      s.sim.upgradeChoices = [
+        makeChoiceViewFromCardId('tide-narrow-choke'),
+        makeChoiceViewFromCardId('ballistics-ricochet-edge'),
+        makeChoiceViewFromCardId('survival-ablative-plates'),
+      ];
+      s.renderOverlays();
+      expect(s.upgradeCardSlots[0]!.synergyText.visible).toBe(true);
+      expect(s.upgradeCardSlots[0]!.synergyText.text).toBe('协同');
+      expect(s.upgradeCardSlots[1]!.synergyText.visible).toBe(false);
+      expect(s.upgradeCardSlots[2]!.synergyText.visible).toBe(false);
+    });
+
+    it('[T3-SameArch-1] renders Tier-A 协同 (2 diamonds, alpha 1) and Tier-B 同系 (1 diamond, alpha 0.82) across ALL 6 starter ashrain T1 teaching cards on onboarding Tide 3 (100% build-anchor affordance)', () => {
+      const countDiamondGlyphTriangles = (
+        gfx: RecGfxInstance,
+        slot: UpgradeSlotAccess,
+        borderHex: number,
+        expectedAlpha: number,
+      ): number => {
+        const minX = slot.synergyText.x - 45;
+        const maxX = slot.synergyText.x - 10;
+        const minY = slot.synergyText.y - 4.5;
+        const maxY = slot.synergyText.y + 4.5;
+        let count = 0;
+        for (let i = 0; i < gfx.triangles.length; i += 1) {
+          const tri = gfx.triangles[i]!;
+          if (tri.color !== borderHex || Math.abs(tri.alpha - expectedAlpha) > 1e-4) {
+            continue;
+          }
+          if (
+            tri.x0 >= minX &&
+            tri.x0 <= maxX &&
+            tri.x1 >= minX &&
+            tri.x1 <= maxX &&
+            tri.x2 >= minX &&
+            tri.x2 <= maxX &&
+            tri.y0 >= minY &&
+            tri.y0 <= maxY &&
+            tri.y1 >= minY &&
+            tri.y1 <= maxY &&
+            tri.y2 >= minY &&
+            tri.y2 <= maxY
+          ) {
+            count += 1;
+          }
+        }
+        return count;
+      };
+
+      const tierACards = new Set([
+        'chassis-kill-vent',
+        'ballistics-ricochet-edge',
+        'ballistics-arc-conductor',
+        'survival-ablative-plates',
+      ]);
+      const tierBCards = new Set([
+        'chassis-quench-discharge',
+        'chassis-shoulder-autocannon',
+      ]);
+      const allSixT1Cards = ONBOARDING_T1_TEACHING_BUCKETS.flat();
+      expect(allSixT1Cards).toHaveLength(6);
+
+      const flagModes: ReadonlyArray<{
+        readonly label: string;
+        readonly applyFlags: (sim: SimState) => void;
+      }> = [
+        {
+          label: 'enableOnboardingT3Draft: true',
+          applyFlags: (sim) => {
+            sim.enableOnboardingT1Draft = false;
+            sim.enableOnboardingT3Draft = true;
+          },
+        },
+        {
+          label: 'enableOnboardingT1Draft: true (T3 undefined fallback)',
+          applyFlags: (sim) => {
+            sim.enableOnboardingT1Draft = true;
+            delete sim.enableOnboardingT3Draft;
+          },
+        },
+      ];
+
+      for (const mode of flagModes) {
+        let coveredAnchorCards = 0;
+
+        for (const t1CardId of allSixT1Cards) {
+          const scene = mountScene('');
+          const s = asInternals(scene);
+          expect(s.sim.turret.spec.id).toBe('ashrain');
+          mode.applyFlags(s.sim);
+          expect(applyUpgradeCard(s.sim, t1CardId)).toBe(true);
+          s.sim.appliedUpgrades.push('tuning-bulkhead-brace');
+          s.sim.tide = 3;
+          s.sim.phase = 'upgrade';
+          s.sim.activeDraftKind = 'rule_card';
+
+          const rolledChoices = rollUpgradeChoices(s.sim, 3);
+          expect(rolledChoices, `${mode.label} ${t1CardId} rolled 3 choices`).toHaveLength(3);
+          s.sim.upgradeChoices = rolledChoices;
+          s.renderOverlays();
+
+          expect(s.overlayGfx.arcCalls).toBe(0);
+          expect(s.overlayGfx.fillRoundedRectCalls).toBe(0);
+          expect(s.overlayGfx.strokeRoundedRectCalls).toBe(0);
+          expect(s.overlayGfx.nanCount).toBe(0);
+
+          const ownedArch = getCardVisualMeta(t1CardId)?.archetype;
+          expect(ownedArch).toBeDefined();
+
+          let synergyCount = 0;
+          let sameArchCount = 0;
+
+          for (let i = 0; i < rolledChoices.length; i += 1) {
+            const choice = rolledChoices[i]!;
+            const slot = s.upgradeCardSlots[i]!;
+            const choiceMeta = getCardVisualMeta(choice.id);
+            const archStyle = getArchetypeVisualStyle(choiceMeta!.archetype);
+            const isTrueSynergy =
+              getActiveSynergyPartners(choice.id, s.sim.appliedUpgrades).length > 0;
+            const isSameArch = !isTrueSynergy && choiceMeta!.archetype === ownedArch;
+
+            if (isTrueSynergy) {
+              synergyCount += 1;
+              expect(slot.synergyText.visible, `${mode.label} ${t1CardId} -> ${choice.id}`).toBe(
+                true,
+              );
+              expect(slot.synergyText.text, `${mode.label} ${t1CardId} -> ${choice.id}`).toBe(
+                '协同',
+              );
+              expect(slot.synergyText.alpha, `${mode.label} ${t1CardId} -> ${choice.id}`).toBe(1);
+              expect(slot.synergyText.style.color).toBe(archStyle.textCss);
+              expect(
+                countDiamondGlyphTriangles(s.overlayGfx, slot, archStyle.borderHex, 0.96),
+                `${mode.label} ${t1CardId} -> ${choice.id} 2 interlocked diamonds (4 tris)`,
+              ).toBe(4);
+            } else if (isSameArch) {
+              sameArchCount += 1;
+              expect(slot.synergyText.visible, `${mode.label} ${t1CardId} -> ${choice.id}`).toBe(
+                true,
+              );
+              expect(slot.synergyText.text, `${mode.label} ${t1CardId} -> ${choice.id}`).toBe(
+                '同系',
+              );
+              expect(
+                slot.synergyText.alpha,
+                `${mode.label} ${t1CardId} -> ${choice.id}`,
+              ).toBeCloseTo(0.82, 6);
+              expect(slot.synergyText.style.color).toBe(archStyle.textCss);
+              expect(
+                countDiamondGlyphTriangles(s.overlayGfx, slot, archStyle.borderHex, 0.76),
+                `${mode.label} ${t1CardId} -> ${choice.id} 1 single diamond (2 tris)`,
+              ).toBe(2);
+            } else {
+              expect(slot.synergyText.visible, `${mode.label} ${t1CardId} -> ${choice.id}`).toBe(
+                false,
+              );
+              expect(slot.synergyText.alpha).toBe(1);
+            }
+          }
+
+          if (tierACards.has(t1CardId)) {
+            expect(
+              synergyCount,
+              `${mode.label} Tier-A ${t1CardId} must light up 协同 on Tide-3 anchor`,
+            ).toBeGreaterThanOrEqual(1);
+            coveredAnchorCards += 1;
+          } else {
+            expect(tierBCards.has(t1CardId)).toBe(true);
+            expect(synergyCount, `${mode.label} Tier-B ${t1CardId} has no true synergy`).toBe(0);
+            expect(
+              sameArchCount,
+              `${mode.label} Tier-B ${t1CardId} must light up 同系 on Tide-3 same-archetype anchor`,
+            ).toBeGreaterThanOrEqual(1);
+            coveredAnchorCards += 1;
+          }
+        }
+
+        // Real ashrain Tide-3 build-anchor visual affordance = 100% (6/6)
+        expect(coveredAnchorCards, `${mode.label} 6/6 build-anchor coverage`).toBe(6);
+      }
+    });
+
+    it('[T3-SameArch-2] strictly restricts 同系 to onboarding Tide-3 rule drafts, preserves 协同 precedence, and guards tuning/self/prototype keys', () => {
+      const scene = mountScene('?cards=all');
+      const s = asInternals(scene);
+      s.sim.phase = 'upgrade';
+      s.sim.activeDraftKind = 'rule_card';
+
+      // Owned thermal card + Tide-2 tuning:
+      // - slot 0: chassis-redline-governor (thermal AND true synergy partner with chassis-kill-vent)
+      // - slot 1: chassis-quench-discharge (thermal same-archetype ONLY, no synergy with chassis-kill-vent)
+      // - slot 2: ballistics-ricochet-edge (chain, neither synergy nor same-archetype)
+      s.sim.appliedUpgrades = ['chassis-kill-vent', 'tuning-bulkhead-brace'];
+      s.sim.upgradeChoices = [
+        makeChoiceViewFromCardId('chassis-redline-governor'),
+        makeChoiceViewFromCardId('chassis-quench-discharge'),
+        makeChoiceViewFromCardId('ballistics-ricochet-edge'),
+      ];
+
+      // 1. Onboarding Tide 3: hasSynergy strictly takes precedence over hasSameArchetype on slot 0; slot 1 shows 同系
+      s.sim.tide = 3;
+      s.sim.enableOnboardingT1Draft = true;
+      s.sim.enableOnboardingT3Draft = true;
+      s.renderOverlays();
+      expect(s.upgradeCardSlots[0]!.synergyText.visible).toBe(true);
+      expect(s.upgradeCardSlots[0]!.synergyText.text).toBe('协同');
+      expect(s.upgradeCardSlots[0]!.synergyText.alpha).toBe(1);
+      expect(s.upgradeCardSlots[1]!.synergyText.visible).toBe(true);
+      expect(s.upgradeCardSlots[1]!.synergyText.text).toBe('同系');
+      expect(s.upgradeCardSlots[1]!.synergyText.alpha).toBeCloseTo(0.82, 6);
+      expect(s.upgradeCardSlots[2]!.synergyText.visible).toBe(false);
+      expect(s.upgradeCardSlots[2]!.synergyText.alpha).toBe(1);
+
+      // 2. Veteran / disabled (both flags false) NEVER shows 同系 on Tide 3, still shows 协同
+      s.sim.enableOnboardingT1Draft = false;
+      s.sim.enableOnboardingT3Draft = false;
+      s.renderOverlays();
+      expect(s.upgradeCardSlots[0]!.synergyText.visible).toBe(true);
+      expect(s.upgradeCardSlots[0]!.synergyText.text).toBe('协同');
+      expect(s.upgradeCardSlots[0]!.synergyText.alpha).toBe(1);
+      expect(s.upgradeCardSlots[1]!.synergyText.visible).toBe(false);
+      expect(s.upgradeCardSlots[1]!.synergyText.alpha).toBe(1);
+      expect(s.upgradeCardSlots[2]!.synergyText.visible).toBe(false);
+
+      // 3. Explicit T3 opt-out (T1 true, T3 false) NEVER shows 同系 on Tide 3
+      s.sim.enableOnboardingT1Draft = true;
+      s.sim.enableOnboardingT3Draft = false;
+      s.renderOverlays();
+      expect(s.upgradeCardSlots[0]!.synergyText.visible).toBe(true);
+      expect(s.upgradeCardSlots[0]!.synergyText.text).toBe('协同');
+      expect(s.upgradeCardSlots[1]!.synergyText.visible).toBe(false);
+      expect(s.upgradeCardSlots[1]!.synergyText.alpha).toBe(1);
+
+      // 4. Non-Tide-3 (Tide 1, 4, 5) even when both onboarding flags are true NEVER shows 同系
+      s.sim.enableOnboardingT1Draft = true;
+      s.sim.enableOnboardingT3Draft = true;
+      for (const nonT3Tide of [1, 4, 5]) {
+        s.sim.tide = nonT3Tide;
+        s.renderOverlays();
+        expect(s.upgradeCardSlots[0]!.synergyText.visible, `tide ${nonT3Tide} slot0 协同`).toBe(
+          true,
+        );
+        expect(s.upgradeCardSlots[0]!.synergyText.text, `tide ${nonT3Tide} slot0`).toBe('协同');
+        expect(s.upgradeCardSlots[1]!.synergyText.visible, `tide ${nonT3Tide} slot1 no 同系`).toBe(
+          false,
+        );
+        expect(s.upgradeCardSlots[1]!.synergyText.alpha, `tide ${nonT3Tide} slot1 alpha reset`).toBe(
+          1,
+        );
+      }
+
+      // 5. Field tuning draft on Tide 3 NEVER shows 同系 or 协同
+      s.sim.tide = 3;
+      s.sim.activeDraftKind = 'field_tuning';
+      s.sim.upgradeChoices = FIELD_TUNINGS.slice(0, 3).map((t) => ({
+        id: t.id,
+        name: t.name,
+        category: '野战整备',
+        summary: t.summary,
+        kind: 'field_tuning' as const,
+      }));
+      s.renderOverlays();
+      for (let i = 0; i < 3; i += 1) {
+        expect(s.upgradeCardSlots[i]!.synergyText.visible).toBe(false);
+        expect(s.upgradeCardSlots[i]!.synergyText.alpha).toBe(1);
+      }
+
+      // 6. Prototype keys ('__proto__', 'constructor', 'toString'), tunings, and self-ID in appliedUpgrades never throw or trigger false badges
+      s.sim.activeDraftKind = 'rule_card';
+      s.sim.appliedUpgrades = [
+        '__proto__',
+        'constructor',
+        'toString',
+        'tuning-cooling-fins',
+        'chassis-quench-discharge',
+      ];
+      s.sim.upgradeChoices = [
+        makeChoiceViewFromCardId('chassis-quench-discharge'), // self-ID only -> MUST NOT trigger 同系
+        makeChoiceViewFromCardId('ballistics-ricochet-edge'), // unrelated archetype
+        makeChoiceViewFromCardId('survival-ablative-plates'), // unrelated archetype
+      ];
+      expect(() => s.renderOverlays()).not.toThrow();
+      expect(s.upgradeCardSlots[0]!.synergyText.visible).toBe(false);
+      expect(s.upgradeCardSlots[1]!.synergyText.visible).toBe(false);
+      expect(s.upgradeCardSlots[2]!.synergyText.visible).toBe(false);
+    });
+
+    it('[T3-SameArch-3 / 76a75e1d P2] invalidates upgrade overlay cache when in-place appliedUpgrades[0] mutation flips synergyMask or sameArchMask with identical length & lastAppliedId', () => {
+      const scene = mountScene('?cards=all');
+      const s = asInternals(scene);
+      s.accessibility.flashEnabled = false;
+      s.accessibility.flashIntensity = 0;
+      s.sim.phase = 'upgrade';
+      s.sim.tide = 3;
+      s.sim.activeDraftKind = 'rule_card';
+      s.sim.enableOnboardingT1Draft = true;
+      s.sim.enableOnboardingT3Draft = true;
+
+      s.sim.appliedUpgrades = ['chassis-quench-discharge', 'tuning-bulkhead-brace'];
+      s.sim.upgradeChoices = [
+        makeChoiceViewFromCardId('chassis-kill-vent'), // thermal
+        makeChoiceViewFromCardId('ballistics-ricochet-edge'), // chain
+        makeChoiceViewFromCardId('survival-ablative-plates'), // shield
+      ];
+
+      // Initial render: slot 0 lights up 同系 (sameArchMask = 0b001, synergyMask = 0)
+      s.renderOverlays();
+      expect(s.upgradeCardSlots[0]!.synergyText.visible).toBe(true);
+      expect(s.upgradeCardSlots[0]!.synergyText.text).toBe('同系');
+      expect(s.upgradeCardSlots[0]!.synergyText.alpha).toBeCloseTo(0.82, 6);
+      expect(s.upgradeCardSlots[1]!.synergyText.visible).toBe(false);
+      expect(s.upgradeCardSlots[2]!.synergyText.visible).toBe(false);
+
+      // Identical state hits cache (0 redraws)
+      const clearsStable = s.overlayGfx.clearCalls;
+      s.renderOverlays();
+      expect(s.overlayGfx.clearCalls).toBe(clearsStable);
+
+      // 1. In-place mutation of appliedUpgrades[0] keeping length=2 & lastAppliedId='tuning-bulkhead-brace':
+      //    sameArchMask changes 0b001 -> 0b100 (slot 0 off, slot 2 同系 on)
+      s.sim.appliedUpgrades[0] = 'survival-recoil-bulwark';
+      expect(s.sim.appliedUpgrades).toHaveLength(2);
+      expect(s.sim.appliedUpgrades[1]).toBe('tuning-bulkhead-brace');
+      s.renderOverlays();
+      expect(s.overlayGfx.clearCalls).toBe(clearsStable + 1);
+      expect(s.upgradeCardSlots[0]!.synergyText.visible).toBe(false);
+      expect(s.upgradeCardSlots[0]!.synergyText.alpha).toBe(1);
+      expect(s.upgradeCardSlots[1]!.synergyText.visible).toBe(false);
+      expect(s.upgradeCardSlots[2]!.synergyText.visible).toBe(true);
+      expect(s.upgradeCardSlots[2]!.synergyText.text).toBe('同系');
+      expect(s.upgradeCardSlots[2]!.synergyText.alpha).toBeCloseTo(0.82, 6);
+
+      // 2. In-place mutation of appliedUpgrades[0] flipping synergyMask 0 -> 0b001 & sameArchMask 0b100 -> 0:
+      //    chassis-redline-governor is a true synergy partner of slot 0 (chassis-kill-vent)
+      const clearsBeforeSyn = s.overlayGfx.clearCalls;
+      s.sim.appliedUpgrades[0] = 'chassis-redline-governor';
+      expect(s.sim.appliedUpgrades).toHaveLength(2);
+      expect(s.sim.appliedUpgrades[1]).toBe('tuning-bulkhead-brace');
+      s.renderOverlays();
+      expect(s.overlayGfx.clearCalls).toBe(clearsBeforeSyn + 1);
+      expect(s.upgradeCardSlots[0]!.synergyText.visible).toBe(true);
+      expect(s.upgradeCardSlots[0]!.synergyText.text).toBe('协同');
+      expect(s.upgradeCardSlots[0]!.synergyText.alpha).toBe(1);
+      expect(s.upgradeCardSlots[2]!.synergyText.visible).toBe(false);
+      expect(s.upgradeCardSlots[2]!.synergyText.alpha).toBe(1);
+
+      // 3. In-place mutation clearing synergyMask 0b001 -> 0 (pierce card unrelated to all 3 offered slots)
+      const clearsBeforeNone = s.overlayGfx.clearCalls;
+      s.sim.appliedUpgrades[0] = 'ballistics-trifurcate-prism';
+      expect(s.sim.appliedUpgrades).toHaveLength(2);
+      expect(s.sim.appliedUpgrades[1]).toBe('tuning-bulkhead-brace');
+      s.renderOverlays();
+      expect(s.overlayGfx.clearCalls).toBe(clearsBeforeNone + 1);
+      expect(s.upgradeCardSlots[0]!.synergyText.visible).toBe(false);
+      expect(s.upgradeCardSlots[1]!.synergyText.visible).toBe(false);
+      expect(s.upgradeCardSlots[2]!.synergyText.visible).toBe(false);
+
+      // 4. Turning off onboarding T3 flag in-place while sameArchMask is active also invalidates cache
+      s.sim.appliedUpgrades[0] = 'chassis-quench-discharge';
+      s.renderOverlays();
+      expect(s.upgradeCardSlots[0]!.synergyText.visible).toBe(true);
+      expect(s.upgradeCardSlots[0]!.synergyText.text).toBe('同系');
+      const clearsBeforeFlagOff = s.overlayGfx.clearCalls;
+      s.sim.enableOnboardingT3Draft = false;
+      s.sim.enableOnboardingT1Draft = false;
+      s.renderOverlays();
+      expect(s.overlayGfx.clearCalls).toBe(clearsBeforeFlagOff + 1);
+      expect(s.upgradeCardSlots[0]!.synergyText.visible).toBe(false);
+      expect(s.upgradeCardSlots[0]!.synergyText.alpha).toBe(1);
+    });
+
+    it('[61c2fa46 Issue 4] syncCameraViewport() preserves touchUpgradeDetailIndex while re-measuring card summary fit, and repeated combat resetUpgradeOverlayCache() performs 0 per-slot mutations', () => {
+      const scene = mountScene('?cards=all');
+      const s = asInternals(scene);
+      s.sim.phase = 'upgrade';
+      s.sim.activeDraftKind = 'rule_card';
+      s.sim.tide = 2;
+      s.upgradeInputLockMs = 0;
+      s.sim.upgradeChoices = [
+        makeChoiceViewFromCardId('chassis-redline-governor'),
+        makeChoiceViewFromCardId('ballistics-arc-conductor'),
+        makeChoiceViewFromCardId('chassis-kill-vent'),
+      ];
+
+      // Activate touch mode and open long-press detail panel on card 0
+      let fakeNow = 2000;
+      const perfSpy = vi.spyOn(performance, 'now').mockImplementation(() => fakeNow);
+      try {
+        const makeTouchPtr = (x: number, y: number, id: number) => ({
+          x,
+          y,
+          id,
+          wasTouch: true,
+          button: 0,
+          wasCanceled: false,
+          isDown: true,
+          leftButtonDown: () => true,
+          rightButtonDown: () => false,
+        });
+        const inputEmitter = scene.input as unknown as {
+          emit: (event: string, ...args: unknown[]) => void;
+        };
+        // Card 0 center is at y ~ 260 in 3-choice layout
+        inputEmitter.emit('pointerdown', makeTouchPtr(270, 260, 21));
+        fakeNow = 2360;
+        s.renderOverlays();
+        inputEmitter.emit('pointerup', makeTouchPtr(270, 260, 21));
+        s.renderOverlays();
+
+        expect(s.touchUpgradeDetailIndex).toBe(0);
+        expect(s.upgradeDetailTitle.visible).toBe(true);
+        expect(s.upgradeDetailBody.visible).toBe(true);
+        expect(s.upgradeDetailBody.text).toBe(
+          getCardVisualMeta('chassis-redline-governor')!.detailSummary,
+        );
+        expect(s.textResolution).toBe(2);
+        expect(s.upgradeSummaryCacheDirty).toBe(true);
+        expect(s.upgradeCardSlots[0]!.summaryLayoutTextRes).toBe(2);
+
+        // 1. Viewport resize changing textResolution (540x960 -> 1080x1920 => textRes 2 -> 3):
+        //    must preserve touchUpgradeDetailIndex === 0 and upgradeDetailBody.visible === true
+        //    while invalidating & re-measuring card summary font fit.
+        const mutableScale = scene.scale as unknown as { width: number; height: number };
+        mutableScale.width = 1080;
+        mutableScale.height = 1920;
+
+        const detailFontSpy = vi.spyOn(s.upgradeDetailBody, 'setFontSize');
+        const clearsBeforeResize = s.overlayGfx.clearCalls;
+        s.syncCameraViewport();
+
+        expect(s.textResolution).toBe(3);
+        expect(s.touchUpgradeDetailIndex).toBe(0);
+        expect(s.upgradeSummaryCacheDirty).toBe(false);
+        expect(s.upgradeCardSlots[0]!.summaryLayoutText).toBe('');
+        expect(s.upgradeCardSlots[0]!.summaryLayoutTextRes).toBe(-1);
+
+        // Simulate taller Canvas glyph metrics at new resolution on slot 0 to prove summary font fit re-measures
+        s.upgradeCardSlots[0]!.summaryText.height = 120;
+        const summaryFontSpy = vi.spyOn(s.upgradeCardSlots[0]!.summaryText, 'setFontSize');
+        s.renderOverlays();
+        expect(s.overlayGfx.clearCalls).toBe(clearsBeforeResize + 1);
+        expect(s.touchUpgradeDetailIndex).toBe(0);
+        expect(s.upgradeDetailTitle.visible).toBe(true);
+        expect(s.upgradeDetailBody.visible).toBe(true);
+        expect(s.upgradeDetailBody.text).toBe(
+          getCardVisualMeta('chassis-redline-governor')!.detailSummary,
+        );
+        expect(detailFontSpy.mock.calls.length).toBeGreaterThan(0);
+        expect(summaryFontSpy.mock.calls.length).toBeGreaterThan(0);
+        expect(s.upgradeCardSlots[0]!.summaryLayoutTextRes).toBe(3);
+        expect(s.upgradeSummaryCacheDirty).toBe(true);
+        detailFontSpy.mockRestore();
+        summaryFontSpy.mockRestore();
+
+        // Even when lastUpgradeOverlayValid is false while slot caches are dirty, syncCameraViewport() still clears them
+        s.lastUpgradeOverlayValid = false;
+        mutableScale.width = 1620;
+        mutableScale.height = 2880;
+        s.syncCameraViewport();
+        expect(s.textResolution).toBe(4);
+        expect(s.touchUpgradeDetailIndex).toBe(0);
+        expect(s.upgradeSummaryCacheDirty).toBe(false);
+        expect(s.upgradeCardSlots[0]!.summaryLayoutTextRes).toBe(-1);
+
+        // Re-render upgrade overlay so slot caches become dirty again before leaving upgrade phase
+        s.renderOverlays();
+        expect(s.upgradeDetailBody.visible).toBe(true);
+        expect(s.upgradeSummaryCacheDirty).toBe(true);
+
+        // 2. Combat phase exit clears touchUpgradeDetailIndex + slot caches ONCE, then repeated
+        //    60Hz resetUpgradeOverlayCache() / renderOverlays() calls perform 0 per-slot mutations.
+        s.sim.phase = 'combat';
+        s.renderOverlays();
+        expect(s.touchUpgradeDetailIndex).toBe(-1);
+        expect(s.lastUpgradeOverlayValid).toBe(false);
+        expect(s.upgradeSummaryCacheDirty).toBe(false);
+        for (const slot of s.upgradeCardSlots) {
+          expect(slot.summaryLayoutText).toBe('');
+          expect(slot.summaryLayoutCompact).toBeNull();
+          expect(slot.summaryLayoutAvailH).toBe(-1);
+          expect(slot.summaryLayoutTextRes).toBe(-1);
+        }
+
+        let slotMutations = 0;
+        const trackedKeys = [
+          'summaryLayoutText',
+          'summaryLayoutCompact',
+          'summaryLayoutAvailH',
+          'summaryLayoutTextRes',
+        ] as const;
+        const restoreDescriptors: Array<() => void> = [];
+        try {
+          for (const slot of s.upgradeCardSlots) {
+            for (const key of trackedKeys) {
+              let value: unknown = slot[key];
+              const orig = Object.getOwnPropertyDescriptor(slot, key);
+              Object.defineProperty(slot, key, {
+                configurable: true,
+                enumerable: true,
+                get: () => value,
+                set: (next: unknown) => {
+                  slotMutations += 1;
+                  value = next;
+                },
+              });
+              restoreDescriptors.push(() => {
+                if (orig) {
+                  Object.defineProperty(slot, key, orig);
+                }
+              });
+            }
+          }
+
+          for (let frame = 0; frame < 10; frame += 1) {
+            s.resetUpgradeOverlayCache();
+            s.renderOverlays();
+          }
+          expect(s.upgradeSummaryCacheDirty).toBe(false);
+          expect(slotMutations).toBe(0);
+        } finally {
+          for (const restore of restoreDescriptors) {
+            restore();
+          }
+        }
+      } finally {
+        perfSpy.mockRestore();
+      }
     });
 
     it('fits ALL 40 cards (base 20 + Batch 1 10 + Batch 2A 5 + Batch 2B 5, including 305-char #56) cleanly in 3-choice & 4-choice layouts at 1.32x CJK line height with >= 2px title/oneLiner gap, frozen layout constants, real-Canvas step-down, and Field Tuning', () => {

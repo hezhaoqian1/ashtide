@@ -959,6 +959,129 @@ describe('6 archetype vector icons & 3-tier rarity card chrome', () => {
     });
     expect(gDisabledWithHighIntensity.ops).toEqual(gEnabledZero.ops);
   });
+
+  it('renders Tier-B subtle same-archetype pill (1 diamond, softer alpha, 0 strokePath on WebGL) secondary to Tier-A synergy (2 diamonds, 0.96 alpha) across WebGL & Canvas2D', () => {
+    for (const fastTri of [true, false]) {
+      const modeLabel = fastTri ? 'WebGL' : 'Canvas2D';
+      for (const archetype of VISUAL_CARD_ARCHETYPES) {
+        const arch = getArchetypeVisualStyle(archetype);
+        const base: UpgradeCardChromeParams = {
+          x: 48,
+          y: 216,
+          w: 444,
+          h: 164,
+          chamfer: 10,
+          archetype,
+          rarity: 'rare',
+          isHovered: false,
+          isFieldTuning: false,
+          hasSynergy: false,
+          flashEnabled: false,
+          flashIntensity: 0,
+          visualTimeMs: 0,
+        };
+
+        const gNoneDefault = new RecordingMockGraphics(fastTri);
+        const gNoneFalse = new RecordingMockGraphics(fastTri);
+        const gSameArch = new RecordingMockGraphics(fastTri);
+        const gSynOnly = new RecordingMockGraphics(fastTri);
+        const gSynAndSame = new RecordingMockGraphics(fastTri);
+
+        drawUpgradeCardChrome(gNoneDefault, base);
+        drawUpgradeCardChrome(gNoneFalse, { ...base, hasSameArchetype: false });
+        drawUpgradeCardChrome(gSameArch, { ...base, hasSameArchetype: true });
+        drawUpgradeCardChrome(gSynOnly, { ...base, hasSynergy: true });
+        drawUpgradeCardChrome(gSynAndSame, { ...base, hasSynergy: true, hasSameArchetype: true });
+
+        // Omitted vs explicit false emit identical chrome (0 synergy/same-archetype pills)
+        expect(gNoneFalse.ops, `${modeLabel} ${archetype} omitted vs false`).toEqual(gNoneDefault.ops);
+        // Tier-A hasSynergy strictly takes precedence over Tier-B hasSameArchetype (100% byte-identical)
+        expect(gSynAndSame.ops, `${modeLabel} ${archetype} synergy precedence`).toEqual(gSynOnly.ops);
+
+        assertVerticesInsideBounds(
+          gSameArch,
+          base.x - 0.5,
+          base.x + base.w + 0.5,
+          base.y - 0.5,
+          base.y + base.h + 0.5,
+        );
+        expect(gSameArch.arcCalls).toBe(0);
+        expect(gSameArch.roundedRectCalls).toBe(0);
+        if (fastTri) {
+          expect(
+            gSameArch.ops.filter((op) => op.kind === 'strokePath'),
+            `${modeLabel} ${archetype} Tier-B 0 strokePath`,
+          ).toHaveLength(0);
+        }
+
+        // Slice exact pill ops inserted between rarity pill and trailing header divider
+        const dividerOpCount = fastTri ? 2 : 1;
+        const prefixLen = gNoneFalse.ops.length - dividerOpCount;
+        expect(gSameArch.ops.slice(0, prefixLen)).toEqual(gNoneFalse.ops.slice(0, prefixLen));
+        expect(gSameArch.ops.slice(-dividerOpCount)).toEqual(gNoneFalse.ops.slice(-dividerOpCount));
+        expect(gSynOnly.ops.slice(0, prefixLen)).toEqual(gNoneFalse.ops.slice(0, prefixLen));
+        expect(gSynOnly.ops.slice(-dividerOpCount)).toEqual(gNoneFalse.ops.slice(-dividerOpCount));
+
+        const samePillOps = gSameArch.ops.slice(prefixLen, gSameArch.ops.length - dividerOpCount);
+        const synPillOps = gSynOnly.ops.slice(prefixLen, gSynOnly.ops.length - dividerOpCount);
+
+        if (fastTri) {
+          // 1 single diamond (2 tris) vs 2 interlocked diamonds (4 tris) => exact 2-op delta
+          expect(synPillOps.length - samePillOps.length, `${modeLabel} ${archetype} diamond delta`).toBe(2);
+          const sameBgTris = samePillOps.filter(
+            (op) => op.kind === 'fillTriangle' && op.color === arch.badgeBgHex && Math.abs(op.alpha - 0.72) < 1e-6,
+          );
+          const sameBorderTris = samePillOps.filter(
+            (op) => op.kind === 'fillTriangle' && op.color === arch.borderHex && Math.abs(op.alpha - 0.68) < 1e-6,
+          );
+          const sameDiamondTris = samePillOps.filter(
+            (op) => op.kind === 'fillTriangle' && op.color === arch.borderHex && Math.abs(op.alpha - 0.76) < 1e-6,
+          );
+          expect(sameBgTris).toHaveLength(6);
+          expect(sameBorderTris.length).toBeGreaterThanOrEqual(8);
+          expect(sameDiamondTris).toHaveLength(2);
+
+          const synDiamondAndBorderTris = synPillOps.filter(
+            (op) => op.kind === 'fillTriangle' && op.color === arch.borderHex && Math.abs(op.alpha - 0.96) < 1e-6,
+          );
+          expect(synDiamondAndBorderTris.length).toBe(sameBorderTris.length + 4);
+        } else {
+          expect(samePillOps, `${modeLabel} ${archetype} Tier-B pill op count`).toHaveLength(3);
+          expect(synPillOps, `${modeLabel} ${archetype} Tier-A pill op count`).toHaveLength(4);
+
+          const sameBorder = samePillOps.find((op) => op.kind === 'strokePath');
+          const synBorder = synPillOps.find((op) => op.kind === 'strokePath');
+          expect(sameBorder).toBeDefined();
+          expect(synBorder).toBeDefined();
+          expect(sameBorder!.color).toBe(arch.borderHex);
+          expect(synBorder!.color).toBe(arch.borderHex);
+          expect(sameBorder!.lineWidth).toBeCloseTo(1.0, 6);
+          expect(synBorder!.lineWidth).toBeCloseTo(1.2, 6);
+          expect(sameBorder!.alpha).toBeCloseTo(0.68, 6);
+          expect(synBorder!.alpha).toBeCloseTo(0.96, 6);
+          expect(sameBorder!.alpha).toBeLessThan(synBorder!.alpha);
+
+          const samePillBox = getOpBounds(sameBorder!);
+          const synPillBox = getOpBounds(synBorder!);
+          expect(samePillBox.minX).toBeCloseTo(synPillBox.minX, 6);
+          expect(samePillBox.maxX).toBeCloseTo(synPillBox.maxX, 6);
+          expect(samePillBox.minY).toBeCloseTo(synPillBox.minY, 6);
+          expect(samePillBox.maxY).toBeCloseTo(synPillBox.maxY, 6);
+
+          const rarityStroke = gNoneFalse.ops[prefixLen - 1]!;
+          expect(rarityStroke.kind).toBe('strokePath');
+          expect(getOpBounds(rarityStroke).minX - samePillBox.maxX).toBeCloseTo(6, 5);
+        }
+
+        // Field-tuning cards ignore hasSameArchetype (no pill drawn)
+        const gTuneBase = new RecordingMockGraphics(fastTri);
+        const gTuneSame = new RecordingMockGraphics(fastTri);
+        drawUpgradeCardChrome(gTuneBase, { ...base, isFieldTuning: true });
+        drawUpgradeCardChrome(gTuneSame, { ...base, isFieldTuning: true, hasSameArchetype: true });
+        expect(gTuneSame.ops).toEqual(gTuneBase.ops);
+      }
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------
