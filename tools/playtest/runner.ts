@@ -1173,6 +1173,7 @@ async function executeIsolatedChromeRun(
       warmupFrames: options.warmupFrames,
       ticksPerFrame: options.ticksPerFrame,
       screenshotsEnabled,
+      mobile: Boolean(options.mobile),
       metaSeed,
     });
     await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
