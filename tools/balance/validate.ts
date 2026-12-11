@@ -5,7 +5,11 @@
  */
 
 import { isExecutedDirectly, setCliExitCode } from './cli-utils.ts';
-import { THROTTLE_TIERS } from '../../src/sim/constants.ts';
+import {
+  DEFAULT_TURRET_SPEC,
+  REDLINE_MIN_RATIO,
+  THROTTLE_TIERS,
+} from '../../src/sim/constants.ts';
 import {
   BURN_SOURCE_EFFECT_KINDS,
   STATUS_SOURCE_EFFECT_KINDS,
@@ -2035,19 +2039,24 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             isFiniteNum(t.stats.coolPerSec) &&
             t.stats.coolPerSec >= 0
           ) {
+            const unlockRatio = DEFAULT_TURRET_SPEC.overheatUnlockRatio;
             const tier3NetHeatPerSec = Math.max(
               0.1,
-              t.stats.fireRate * t.stats.heatPerShot * 1.55 * 1.9 * eff.heatPerShotMultiplier -
+              t.stats.fireRate *
+                t.stats.heatPerShot *
+                THROTTLE_TIERS[3].fireRateMult *
+                THROTTLE_TIERS[3].heatPerShotMult *
+                eff.heatPerShotMultiplier -
                 t.stats.coolPerSec,
             );
-            // Mirror real src/sim/constants.ts overheatUnlockRatio = 0.25 (steady-state reheat is 25 -> 100 = 75 heat, not 100)
-            const continuousCycleSec = (HEAT_MAX * 0.75) / tier3NetHeatPerSec + totalSilenceSec;
-            // Discrete 60Hz Tier-3 reheat simulation from heat = 25 to >= 100 matching src/sim/engine.ts:6710-6805
+            // Mirror real src/sim/constants.ts DEFAULT_TURRET_SPEC.overheatUnlockRatio (steady-state reheat is 25 -> 100 = 75 heat, not 100)
+            const continuousCycleSec = (HEAT_MAX * (1 - unlockRatio)) / tier3NetHeatPerSec + totalSilenceSec;
+            // Discrete 60Hz Tier-3 reheat simulation from heat = 25 to >= 100 matching src/sim/engine.ts
             const dt = 1 / 60;
-            const t3ShotHeat = t.stats.heatPerShot * 1.9 * eff.heatPerShotMultiplier;
-            const t3ShotIntervalSec = 1 / (t.stats.fireRate * 1.55);
+            const t3ShotHeat = t.stats.heatPerShot * THROTTLE_TIERS[3].heatPerShotMult * eff.heatPerShotMultiplier;
+            const t3ShotIntervalSec = 1 / (t.stats.fireRate * THROTTLE_TIERS[3].fireRateMult);
             const coolPerTick = t.stats.coolPerSec * dt;
-            let simHeat = HEAT_MAX * 0.25;
+            let simHeat = HEAT_MAX * unlockRatio;
             let cdSec = 0;
             let reheatTicks = 0;
             while (simHeat < HEAT_MAX - 1e-9 && reheatTicks < 60 * 60) {
@@ -3515,17 +3524,17 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
                     continue;
                   }
                   const dt = 1 / 60;
-                  const t3BaseShot = t.stats.heatPerShot * 1.9 * baseEff.heatPerShotMultiplier;
-                  const t3Interval = 1 / (t.stats.fireRate * 1.55);
+                  const t3BaseShot = t.stats.heatPerShot * THROTTLE_TIERS[3].heatPerShotMult * baseEff.heatPerShotMultiplier;
+                  const t3Interval = 1 / (t.stats.fireRate * THROTTLE_TIERS[3].fireRateMult);
                   const coolPerTick = t.stats.coolPerSec * dt;
-                  let simHeat = HEAT_MAX * 0.25;
+                  let simHeat = HEAT_MAX * DEFAULT_TURRET_SPEC.overheatUnlockRatio;
                   let cdSec = 0;
                   let reheatTicks = 0;
                   while (simHeat < forcedHeatLimit - 1e-9 && reheatTicks < 60 * 60) {
                     if (cdSec > 0) cdSec -= dt;
                     let shotsInTick = 0;
                     while (cdSec <= 1e-9 && simHeat < forcedHeatLimit - 1e-9 && shotsInTick < 8) {
-                      const inRedline = simHeat >= HEAT_MAX * 0.7 - 1e-9;
+                      const inRedline = simHeat >= HEAT_MAX * REDLINE_MIN_RATIO - 1e-9;
                       simHeat += t3BaseShot * (inRedline ? effect.redlineHeatMultiplier : 1);
                       cdSec += t3Interval;
                       shotsInTick += 1;
@@ -3550,7 +3559,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           // [R26-D3 / R34-SYS-3A] Mirror Commit Q1 src/sim/cardsExpansion.ts:2851-2895: #22 neutralizes tuningCoolRateBonus inside Redline [redlineMinRatio, forcedOverheatRatio),
           // while 5x cooling-fins still expands Redline band by +maxCoolHeatCapBonus; reject both infinite sustain (netHeat <= 0) AND >38s Tier-1 Redline hover!
           const bandHeat22 =
-            (HEAT_MAX + maxCoolHeatCapBonus) * Math.max(0.01, effect.forcedOverheatRatio - 0.7);
+            (HEAT_MAX + maxCoolHeatCapBonus) * Math.max(0.01, effect.forcedOverheatRatio - REDLINE_MIN_RATIO);
           for (const t of bundle.turrets) {
             if (
               excludedSet.has(t.id) ||
@@ -4728,10 +4737,10 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
               heatMult: number,
             ): { readonly achievedStacks: number; readonly effectiveLockSec: number; readonly cycleAoeDps: number } => {
               const dt = 1 / 60;
-              const t3ShotHeat = t.stats.heatPerShot * heatMult * 1.9;
-              const t3Interval = 1 / (t.stats.fireRate * frMult * 1.55);
+              const t3ShotHeat = t.stats.heatPerShot * heatMult * THROTTLE_TIERS[3].heatPerShotMult;
+              const t3Interval = 1 / (t.stats.fireRate * frMult * THROTTLE_TIERS[3].fireRateMult);
               const coolPerTick = t.stats.coolPerSec * dt;
-              let simHeat = HEAT_MAX * 0.25;
+              let simHeat = HEAT_MAX * DEFAULT_TURRET_SPEC.overheatUnlockRatio;
               let cdSec = t3Interval;
               let heatSpent = 0;
               let reheatTicks = 0;
@@ -6503,11 +6512,14 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             ) {
               continue;
             }
-            const sh = t.stats.heatPerShot * 1.9 * (isFiniteNum(obEff.heatPerShotMultiplier) ? obEff.heatPerShotMultiplier : 1);
+            const sh =
+              t.stats.heatPerShot *
+              THROTTLE_TIERS[3].heatPerShotMult *
+              (isFiniteNum(obEff.heatPerShotMultiplier) ? obEff.heatPerShotMultiplier : 1);
             if (!(sh > 0)) continue;
-            const iv = 1 / (t.stats.fireRate * 1.55);
+            const iv = 1 / (t.stats.fireRate * THROTTLE_TIERS[3].fireRateMult);
             const coolPerTick = t.stats.coolPerSec * firingCoolMult * dt;
-            let h = HEAT_MAX * 0.25;
+            let h = HEAT_MAX * DEFAULT_TURRET_SPEC.overheatUnlockRatio;
             let cd = 0;
             let ticks = 0;
             while (h < HEAT_MAX - 1e-9 && ticks < 60 * 60) {
@@ -6552,10 +6564,10 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             ) {
               continue;
             }
-            const sh = t.stats.heatPerShot * 1.9;
-            const iv = 1 / (t.stats.fireRate * 1.55);
+            const sh = t.stats.heatPerShot * THROTTLE_TIERS[3].heatPerShotMult;
+            const iv = 1 / (t.stats.fireRate * THROTTLE_TIERS[3].fireRateMult);
             const coolPerTick = t.stats.coolPerSec * firingCoolMult * dt;
-            let h = HEAT_MAX * 0.25;
+            let h = HEAT_MAX * DEFAULT_TURRET_SPEC.overheatUnlockRatio;
             let cd = iv;
             let spent = 0;
             let ticks = 0;
@@ -6612,7 +6624,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             let condHeatMult = 1;
             let condCoolMult = 1;
             let condLockCutMult = 1;
-            let condTag = '';
+            const condTags: string[] = [];
             for (const pe of partner.effects) {
               if (pe === null || typeof pe !== 'object') continue;
               const rec = pe as Record<string, unknown>;
@@ -6640,9 +6652,13 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
               } else if (k === 'missing_hp_overdrive') {
                 const frStep = Number(rec.fireRatePer10PctMissing);
                 const hStep = Number(rec.heatPerShotPer10PctMissing);
+                const beforeFr = condFrMult;
+                const beforeH = condHeatMult;
                 if (isFiniteNum(frStep) && frStep > 0) condFrMult *= 1 + 5 * frStep;
                 if (isFiniteNum(hStep) && hStep > 0) condHeatMult *= 1 + 5 * hStep;
-                if (condFrMult > 1 + 1e-9 || condHeatMult > 1 + 1e-9) condTag = '@50%HP';
+                if (condFrMult > beforeFr + 1e-9 || condHeatMult > beforeH + 1e-9) {
+                  if (!condTags.includes('50%HP')) condTags.push('50%HP');
+                }
               }
               if (k === 'kill_heat_vent' || k === 'cold_bore_burst') {
                 const cm = Number(rec.passiveCoolMultiplier);
@@ -6651,16 +6667,20 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
                   condCoolMult *= cm;
                 }
                 if (k === 'kill_heat_vent') {
+                  const lockCutSec = Number(rec.overheatLockCutSec);
                   const lockCut = Number(rec.maxLockCutRatio);
-                  if (isFiniteNum(lockCut) && lockCut > 0 && lockCut < 1) {
+                  if (isFiniteNum(lockCutSec) && lockCutSec > 0 && isFiniteNum(lockCut) && lockCut > 0 && lockCut < 1) {
                     condLockCutMult *= 1 - lockCut;
-                    condTag = '@lockCut';
+                    if (!condTags.includes('lockCut')) condTags.push('lockCut');
                   }
                 }
               }
               if (k === 'emergency_bulkhead_last_stand') {
                 const cm = Number(rec.postTriggerCoolMultiplier);
-                if (isFiniteNum(cm) && cm > 0 && cm < 1 - 1e-9) coolMult *= cm;
+                if (isFiniteNum(cm) && cm > 0 && cm < 1 - 1e-9) {
+                  coolMult *= cm;
+                  condCoolMult *= cm;
+                }
               }
             }
             const partnerExcl = new Set<string>(partner.draftPolicy.excludedTurrets ?? []);
@@ -6676,10 +6696,10 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
                 conditional: false,
               });
             }
-            if (condTag.length > 0) {
+            if (condTags.length > 0) {
               taxPartners.push({
                 id: partner.id,
-                label: `${partner.id}${condTag}`,
+                label: `${partner.id}@${condTags.join('+')}`,
                 excl: partnerExcl,
                 frMult: frMult * condFrMult,
                 heatMult: heatMult * condHeatMult,
@@ -6714,7 +6734,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
               const sh = t.stats.heatPerShot * pt.heatMult * THROTTLE_TIERS[3].heatPerShotMult;
               const iv = 1 / (t.stats.fireRate * pt.frMult * THROTTLE_TIERS[3].fireRateMult);
               const coolPerTick = t.stats.coolPerSec * pt.coolMult * dt;
-              let h = HEAT_MAX * 0.25;
+              let h = HEAT_MAX * DEFAULT_TURRET_SPEC.overheatUnlockRatio;
               let cd = iv;
               let spent = 0;
               let ticks = 0;
@@ -6911,7 +6931,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           if (govEff === undefined || govEff.kind !== 'redline_governor_valve') continue;
           const govExcl = new Set<string>(govCard.draftPolicy.excludedTurrets ?? []);
           // [R33-SYS-2 / R34-SYS-3B] #22 locks passive cooling rate inside Redline, NOT heat capacity: pooled cooling-fins expands Redline band by +pooledHeatCap
-          const bandHeat = (HEAT_MAX + pooledHeatCap) * Math.max(0.01, govEff.forcedOverheatRatio - 0.7);
+          const bandHeat = (HEAT_MAX + pooledHeatCap) * Math.max(0.01, govEff.forcedOverheatRatio - REDLINE_MIN_RATIO);
           for (const t of bundle.turrets) {
             if (expExcl.has(t.id) || govExcl.has(t.id)) continue;
             if (!isFiniteNum(t.stats.fireRate) || !isFiniteNum(t.stats.heatPerShot) || !isFiniteNum(t.stats.coolPerSec)) continue;
@@ -7020,6 +7040,60 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           if (warnTurrets.length > 0) {
             warnings.push(
               `cross-card choke+gearshift: ${expCard.id} + ${gearCard.id} stretches Tier-1 sustain > 38s on [${warnTurrets.join(', ')}]`,
+            );
+          }
+        }
+        // [Commit 5X / R41-T3] Cross-card #32 choke_bore_sabot + #02 kill_heat_vent Tier-1 sustain guard
+        for (const kvCard of allCardsWithEffects) {
+          if (kvCard.id === expCard.id || !canCoDraft(expCard, kvCard)) continue;
+          const kvEff = kvCard.effects.find(
+            (e) => e !== null && typeof e === 'object' && (e as Record<string, unknown>).kind === 'kill_heat_vent',
+          ) as Record<string, unknown> | undefined;
+          if (kvEff === undefined) continue;
+          const passiveCoolMult = Number(kvEff.passiveCoolMultiplier);
+          const maxRefundPerSec = Number(kvEff.maxHeatRefundPerSec);
+          if (!isFiniteNum(passiveCoolMult) || passiveCoolMult < 0 || !isFiniteNum(maxRefundPerSec) || maxRefundPerSec <= 0) {
+            continue;
+          }
+          const kvExcl = new Set<string>(kvCard.draftPolicy.excludedTurrets ?? []);
+          const warnTurrets: string[] = [];
+          const errTurrets: string[] = [];
+          const fmtSec = (v: number): string => (Number.isFinite(v) ? `${v.toFixed(1)}s` : 'Inf');
+          for (const t of bundle.turrets) {
+            if (
+              expExcl.has(t.id) ||
+              kvExcl.has(t.id) ||
+              !isFiniteNum(t.stats.fireRate) ||
+              t.stats.fireRate <= 0 ||
+              !isFiniteNum(t.stats.heatPerShot) ||
+              !isFiniteNum(t.stats.coolPerSec)
+            ) {
+              continue;
+            }
+            const gross1p = t.stats.fireRate * t.stats.heatPerShot * heatRateMult * (1 - pierceRefund) * minGrossHeatFactor;
+            const cool0 = t.stats.coolPerSec * passiveCoolMult + maxRefundPerSec;
+            const net0 = gross1p - cool0;
+            const sec0 = net0 <= 1e-6 ? Number.POSITIVE_INFINITY : HEAT_MAX / net0;
+            let secMax = sec0;
+            if (hasPooledCooling) {
+              const coolMax = t.stats.coolPerSec * (1 + maxCoolTuningBonus) * passiveCoolMult + maxRefundPerSec;
+              const netMax = gross1p - coolMax;
+              secMax = netMax <= 1e-6 ? Number.POSITIVE_INFINITY : (HEAT_MAX + maxCoolHeatCapBonus) / netMax;
+            }
+            if (!Number.isFinite(sec0) || !Number.isFinite(secMax) || sec0 > 120 + 1e-9) {
+              errTurrets.push(`${t.id}(0-tun=${fmtSec(sec0)},fins=${fmtSec(secMax)})`);
+            } else if (sec0 > 38 + 1e-9 || secMax > 38 + 1e-9) {
+              warnTurrets.push(`${t.id}(0-tun=${fmtSec(sec0)},fins=${fmtSec(secMax)})`);
+            }
+          }
+          if (errTurrets.length > 0) {
+            errors.push(
+              `cross-card choke+kill-vent: ${expCard.id} + ${kvCard.id} breaches hard Tier-1 sustain ceiling (>120s 0-tun or pooled Inf) on [${errTurrets.join(', ')}]`,
+            );
+          }
+          if (warnTurrets.length > 0) {
+            warnings.push(
+              `cross-card choke+kill-vent: ${expCard.id} + ${kvCard.id} stretches Tier-1 sustain > 38s on [${warnTurrets.join(', ')}]`,
             );
           }
         }
@@ -7332,7 +7406,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           continue;
         }
         const bandHeatPooled =
-          (HEAT_MAX + maxCoolHeatCapBonus) * Math.max(0.01, govEff.forcedOverheatRatio - 0.7);
+          (HEAT_MAX + maxCoolHeatCapBonus) * Math.max(0.01, govEff.forcedOverheatRatio - REDLINE_MIN_RATIO);
         const surgeRedlineHeatMult = Math.max(
           0.65,
           gearEff.surgeHeatMultiplier * govEff.redlineHeatMultiplier,
@@ -7418,9 +7492,11 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         const qExcl = new Set<string>(qCard.draftPolicy.excludedTurrets ?? []);
         const hoverTurrets: string[] = [];
         const dt = 1 / 60;
-        const forcedOh = HEAT_MAX * govEff.forcedOverheatRatio;
-        const redlineLo = HEAT_MAX * 0.7;
-        const triggerHeat = HEAT_MAX * qEff.minHeatRatio;
+        // [Commit 5X / R41-T4] #22 neutralizes tuningCoolRateBonus inside Redline, NOT pooled maxCoolHeatCapBonus (+10 from 5x cooling-fins)
+        const effCap2223 = HEAT_MAX + maxCoolHeatCapBonus;
+        const forcedOh = effCap2223 * govEff.forcedOverheatRatio;
+        const redlineLo = effCap2223 * REDLINE_MIN_RATIO;
+        const triggerHeat = effCap2223 * qEff.minHeatRatio;
         for (const t of bundle.turrets) {
           if (
             govExcl.has(t.id) ||
@@ -7442,9 +7518,10 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             if (recTimer > 0) recTimer = Math.max(0, recTimer - dt);
             if (fireCd > 0) fireCd -= dt;
             const applyQuenchVent = (): void => {
+              // Live src/sim/cardsExpansion.ts quench excess-heat anchor is an independent 45% heat-gauge baseline (0.45), distinct from the Redline damage bonus.
               const ventedHeat = Math.min(
                 heat,
-                Math.min(qEff.maxVentHeat, Math.max(qEff.minVentHeat, Math.max(0, heat - HEAT_MAX * 0.45) * 0.72)),
+                Math.min(qEff.maxVentHeat, Math.max(qEff.minVentHeat, Math.max(0, heat - effCap2223 * 0.45) * 0.72)),
               );
               heat = Math.max(0, heat - ventedHeat);
               ventCd = qEff.cooldownSec;
@@ -7490,7 +7567,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         }
         if (hoverTurrets.length > 0) {
           warnings.push(
-            `cross-card redline hover: ${govCard.id} + ${qCard.id} sustains Tier-1 Redline > 38s (60Hz 0-tuning) on [${hoverTurrets.join(', ')}]`,
+            `cross-card redline hover: ${govCard.id} + ${qCard.id} sustains Tier-1 Redline > 38s (60Hz, pooled heat-cap) on [${hoverTurrets.join(', ')}]`,
           );
         }
       }
@@ -7509,8 +7586,10 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         }
         const kvExcl = new Set<string>(kvCard.draftPolicy.excludedTurrets ?? []);
         const hoverTurrets: string[] = [];
-        const errTurrets: string[] = [];
-        const bandHeat = HEAT_MAX * (govEff.forcedOverheatRatio - 0.7);
+        const surplusErrTurrets: string[] = [];
+        const lowMultErrTurrets: string[] = [];
+        // [Commit 5X / R41-T4] Include pooled maxCoolHeatCapBonus (+10 from 5x cooling-fins) not neutralized by #22
+        const bandHeat = (HEAT_MAX + maxCoolHeatCapBonus) * Math.max(0.01, govEff.forcedOverheatRatio - REDLINE_MIN_RATIO);
         for (const t of bundle.turrets) {
           if (
             govExcl.has(t.id) ||
@@ -7529,21 +7608,111 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           const hoverSec = netHeatPerSec <= 1e-9 ? Number.POSITIVE_INFINITY : bandHeat / netHeatPerSec;
           if (hoverSec > 38 + 1e-9) {
             const tag = `${t.id}(${Number.isFinite(hoverSec) ? `${hoverSec.toFixed(1)}s` : 'Inf'})`;
-            if (effCoolPerSec - grossHeatPerSec > 8.0 + 1e-9 || govEff.redlineHeatMultiplier < 0.7 - 1e-9) {
-              errTurrets.push(tag);
+            if (effCoolPerSec - grossHeatPerSec > 8.0 + 1e-9) {
+              surplusErrTurrets.push(tag);
+            } else if (govEff.redlineHeatMultiplier < 0.7 - 1e-9) {
+              lowMultErrTurrets.push(tag);
             } else {
               hoverTurrets.push(tag);
             }
           }
         }
-        if (errTurrets.length > 0) {
+        if (surplusErrTurrets.length > 0) {
           errors.push(
-            `cross-card redline hover: ${govCard.id} + ${kvCard.id} cooling surplus exceeds 8/s safety cap on [${errTurrets.join(', ')}]`,
+            `cross-card redline hover: ${govCard.id} + ${kvCard.id} cooling surplus exceeds 8/s safety cap on [${surplusErrTurrets.join(', ')}]`,
+          );
+        }
+        if (lowMultErrTurrets.length > 0) {
+          errors.push(
+            `cross-card redline hover: ${govCard.id} + ${kvCard.id} redlineHeatMultiplier (${govEff.redlineHeatMultiplier}) < 0.70 hard floor on [${lowMultErrTurrets.join(', ')}]`,
           );
         }
         if (hoverTurrets.length > 0) {
           warnings.push(
-            `cross-card redline hover: ${govCard.id} + ${kvCard.id} sustains Tier-1 Redline > 38s (kill-vent cap, 0-tuning) on [${hoverTurrets.join(', ')}]`,
+            `cross-card redline hover: ${govCard.id} + ${kvCard.id} sustains Tier-1 Redline > 38s (kill-vent cap, pooled heat-cap) on [${hoverTurrets.join(', ')}]`,
+          );
+        }
+      }
+    }
+    // [Commit 5X / R41-T3] Cross-card #21 throttle_gearshift_surge + #02 kill_heat_vent Tier-1 sustain guard
+    for (const gearCard of gearCards) {
+      const gearEff = gearCard.ruleHook.effects.find((e) => e.kind === 'throttle_gearshift_surge');
+      if (
+        gearEff === undefined ||
+        gearEff.kind !== 'throttle_gearshift_surge' ||
+        !isFiniteNum(gearEff.triggerCooldownSec) ||
+        gearEff.triggerCooldownSec <= 0 ||
+        !isFiniteNum(gearEff.windowSec) ||
+        !isFiniteNum(gearEff.staleTierThresholdSec) ||
+        !isFiniteNum(gearEff.maxShots) ||
+        !isFiniteNum(gearEff.surgeHeatMultiplier) ||
+        !isFiniteNum(gearEff.staleTierHeatMultiplier)
+      ) {
+        continue;
+      }
+      const gearExcl = new Set<string>(gearCard.draftPolicy.excludedTurrets ?? []);
+      const staleSpan = Math.max(0, gearEff.triggerCooldownSec - gearEff.staleTierThresholdSec);
+      const fmtSec = (v: number): string => (Number.isFinite(v) ? `${v.toFixed(1)}s` : 'Inf');
+      for (const kvCard of allCardsWithEffects) {
+        if (kvCard.id === gearCard.id || !canCoDraft(gearCard, kvCard)) continue;
+        const kvEff = kvCard.effects.find(
+          (e) => e !== null && typeof e === 'object' && (e as Record<string, unknown>).kind === 'kill_heat_vent',
+        ) as Record<string, unknown> | undefined;
+        if (kvEff === undefined) continue;
+        const passiveCoolMult = Number(kvEff.passiveCoolMultiplier);
+        const maxRefundPerSec = Number(kvEff.maxHeatRefundPerSec);
+        if (!isFiniteNum(passiveCoolMult) || passiveCoolMult < 0 || !isFiniteNum(maxRefundPerSec) || maxRefundPerSec <= 0) {
+          continue;
+        }
+        const kvExcl = new Set<string>(kvCard.draftPolicy.excludedTurrets ?? []);
+        const warnTurrets: string[] = [];
+        const errTurrets: string[] = [];
+        for (const t of bundle.turrets) {
+          if (
+            gearExcl.has(t.id) ||
+            kvExcl.has(t.id) ||
+            !isFiniteNum(t.stats.fireRate) ||
+            t.stats.fireRate <= 0 ||
+            !isFiniteNum(t.stats.heatPerShot) ||
+            !isFiniteNum(t.stats.coolPerSec)
+          ) {
+            continue;
+          }
+          const shotsPerCycle = Math.max(1, gearEff.triggerCooldownSec * t.stats.fireRate);
+          const surgeShots = Math.min(
+            shotsPerCycle,
+            gearEff.maxShots,
+            Math.floor(gearEff.windowSec * t.stats.fireRate) + 1,
+          );
+          const staleShots = Math.min(Math.max(0, shotsPerCycle - surgeShots), staleSpan * t.stats.fireRate);
+          const normalShots = Math.max(0, shotsPerCycle - surgeShots - staleShots);
+          const discHeat =
+            (surgeShots * gearEff.surgeHeatMultiplier +
+              normalShots +
+              staleShots * gearEff.staleTierHeatMultiplier) /
+            shotsPerCycle;
+          const gross0 = t.stats.fireRate * t.stats.heatPerShot * discHeat;
+          const cool0 = t.stats.coolPerSec * passiveCoolMult + maxRefundPerSec;
+          const net0 = gross0 - cool0;
+          const sec0 = net0 <= 1e-6 ? Number.POSITIVE_INFINITY : HEAT_MAX / net0;
+          const grossMax = gross0 * minGrossHeatFactor;
+          const coolMax = t.stats.coolPerSec * (1 + maxCoolTuningBonus) * passiveCoolMult + maxRefundPerSec;
+          const netMax = grossMax - coolMax;
+          const secMax = netMax <= 1e-6 ? Number.POSITIVE_INFINITY : (HEAT_MAX + maxCoolHeatCapBonus) / netMax;
+          if (cool0 - gross0 > 6.0 + 1e-9) {
+            errTurrets.push(`${t.id}(surplus=${(cool0 - gross0).toFixed(2)}/s)`);
+          } else if (sec0 > 38 + 1e-9 || secMax > 38 + 1e-9) {
+            warnTurrets.push(`${t.id}(0-tun=${fmtSec(sec0)},pooled=${fmtSec(secMax)})`);
+          }
+        }
+        if (errTurrets.length > 0) {
+          errors.push(
+            `cross-card gearshift+kill-vent: ${gearCard.id} + ${kvCard.id} 0-tuning cooling surplus exceeds 6/s safety cap on [${errTurrets.join(', ')}]`,
+          );
+        }
+        if (warnTurrets.length > 0) {
+          warnings.push(
+            `cross-card gearshift+kill-vent: ${gearCard.id} + ${kvCard.id} stretches Tier-1 sustain > 38s on [${warnTurrets.join(', ')}]`,
           );
         }
       }
@@ -7586,6 +7755,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         readonly heatMult: number;
         readonly coolMult: number;
         readonly lockCutMult: number;
+        readonly dmgMult?: number;
         readonly errCeiling: number;
       }
       const cases: ObPartnerCase[] = [];
@@ -7605,11 +7775,12 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
         let frMult = 1;
         let heatMult = 1;
         let coolMult = 1;
+        let dmgMult = 1;
         let condFrMult = 1;
         let condHeatMult = 1;
         let condCoolMult = 1;
         let condLockCutMult = 1;
-        let condTag = '';
+        const condTags: string[] = [];
         for (const pe of partner.effects) {
           if (pe === null || typeof pe !== 'object') continue;
           const rec = pe as Record<string, unknown>;
@@ -7630,12 +7801,19 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             const fm = Number(rec.fireRateMultiplier);
             if (isFiniteNum(hm) && hm > 1 + 1e-9) heatMult *= hm;
             if (isFiniteNum(fm) && fm > 0) frMult *= fm;
+          } else if (k === 'tide_rush_wager') {
+            const dmgBonus = Number(rec.cleanClearNextTideDamageBonus);
+            if (isFiniteNum(dmgBonus) && dmgBonus > 0) dmgMult *= 1 + dmgBonus;
           } else if (k === 'missing_hp_overdrive') {
             const frStep = Number(rec.fireRatePer10PctMissing);
             const hStep = Number(rec.heatPerShotPer10PctMissing);
+            const beforeFr = condFrMult;
+            const beforeH = condHeatMult;
             if (isFiniteNum(frStep) && frStep > 0) condFrMult *= 1 + 5 * frStep;
             if (isFiniteNum(hStep) && hStep > 0) condHeatMult *= 1 + 5 * hStep;
-            if (condFrMult > 1 + 1e-9 || condHeatMult > 1 + 1e-9) condTag = '@50%HP';
+            if (condFrMult > beforeFr + 1e-9 || condHeatMult > beforeH + 1e-9) {
+              if (!condTags.includes('50%HP')) condTags.push('50%HP');
+            }
           }
           if (k === 'kill_heat_vent' || k === 'cold_bore_burst') {
             const cm = Number(rec.passiveCoolMultiplier);
@@ -7644,20 +7822,24 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
               condCoolMult *= cm;
             }
             if (k === 'kill_heat_vent') {
+              const lockCutSec = Number(rec.overheatLockCutSec);
               const lockCut = Number(rec.maxLockCutRatio);
-              if (isFiniteNum(lockCut) && lockCut > 0 && lockCut < 1) {
+              if (isFiniteNum(lockCutSec) && lockCutSec > 0 && isFiniteNum(lockCut) && lockCut > 0 && lockCut < 1) {
                 condLockCutMult *= 1 - lockCut;
-                condTag = '@lockCut';
+                if (!condTags.includes('lockCut')) condTags.push('lockCut');
               }
             }
           }
           if (k === 'emergency_bulkhead_last_stand') {
             const cm = Number(rec.postTriggerCoolMultiplier);
-            if (isFiniteNum(cm) && cm > 0 && cm < 1 - 1e-9) coolMult *= cm;
+            if (isFiniteNum(cm) && cm > 0 && cm < 1 - 1e-9) {
+              coolMult *= cm;
+              condCoolMult *= cm;
+            }
           }
         }
         const partnerExcl = new Set<string>(partner.draftPolicy.excludedTurrets ?? []);
-        if (heatMult > 1 + 1e-9 || coolMult < 1 - 1e-9) {
+        if (heatMult > 1 + 1e-9 || coolMult < 1 - 1e-9 || dmgMult > 1 + 1e-9) {
           cases.push({
             label: partner.id,
             excl: partnerExcl,
@@ -7665,17 +7847,33 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             heatMult,
             coolMult,
             lockCutMult: 1,
+            dmgMult,
             errCeiling: 95,
           });
+          if (dmgMult > 1 + 1e-9) {
+            for (const fb of obFeedBundles) {
+              cases.push({
+                label: `${partner.id}+${fb.stacks}x${fb.label}`,
+                excl: partnerExcl,
+                frMult: frMult * fb.frMult,
+                heatMult: heatMult * fb.heatMult,
+                coolMult,
+                lockCutMult: 1,
+                dmgMult,
+                errCeiling: 95,
+              });
+            }
+          }
         }
-        if (condTag.length > 0) {
+        if (condTags.length > 0) {
           cases.push({
-            label: `${partner.id}${condTag}`,
+            label: `${partner.id}@${condTags.join('+')}`,
             excl: partnerExcl,
             frMult: frMult * condFrMult,
             heatMult: heatMult * condHeatMult,
             coolMult: condCoolMult,
             lockCutMult: condLockCutMult,
+            dmgMult,
             errCeiling: 135,
           });
         }
@@ -7701,7 +7899,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           const sh = t.stats.heatPerShot * obEff.heatPerShotMultiplier * THROTTLE_TIERS[3].heatPerShotMult * pc.heatMult;
           const iv = 1 / (t.stats.fireRate * THROTTLE_TIERS[3].fireRateMult * pc.frMult);
           const coolPerTick = t.stats.coolPerSec * pc.coolMult * dt;
-          let h = HEAT_MAX * 0.25;
+          let h = HEAT_MAX * DEFAULT_TURRET_SPEC.overheatUnlockRatio;
           let cd = 0;
           let ticks = 0;
           while (h < HEAT_MAX - 1e-9 && ticks < 60 * 60) {
@@ -7719,7 +7917,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           }
           const cyc = (ticks + 1) / 60 + (t.stats.overheatLockSec + obEff.extraLockSec) * pc.lockCutMult;
           if (!(cyc > 0)) continue;
-          const dps = obEff.damage / cyc;
+          const dps = (obEff.damage * (pc.dmgMult ?? 1)) / cyc;
           if (dps > pc.errCeiling + 1e-9) {
             tErrs.push(`${pc.label}(${dps.toFixed(2)}>${pc.errCeiling})`);
           } else if (dps > 72 + 1e-9) {
