@@ -1,4 +1,9 @@
 import {
+  fillTriangleCanvas2D,
+  hasCanvas2DPolyMethods,
+  hasFastFillTriangle,
+} from './canvas2dFallback';
+import {
   clamp,
   clamp01,
   lerp,
@@ -552,6 +557,20 @@ function fillClampedRect(
   g.fillRect(x0, y0, cw, ch);
 }
 
+function isUsableVictoryGraphics(
+  g: VictoryOutroGraphicsLike | null | undefined,
+): g is VictoryOutroGraphicsLike {
+  if (
+    !g ||
+    typeof g !== 'object' ||
+    typeof g.fillStyle !== 'function' ||
+    typeof g.fillRect !== 'function'
+  ) {
+    return false;
+  }
+  return hasFastFillTriangle(g) || hasCanvas2DPolyMethods(g);
+}
+
 function fillClampedTriangle(
   g: VictoryOutroGraphicsLike,
   x0: number,
@@ -571,14 +590,17 @@ function fillClampedTriangle(
   ) {
     return;
   }
-  g.fillTriangle(
-    clamp(x0, 0, CLIMAX_OUTRO_WORLD_WIDTH),
-    clamp(y0, 0, CLIMAX_OUTRO_WORLD_HEIGHT),
-    clamp(x1, 0, CLIMAX_OUTRO_WORLD_WIDTH),
-    clamp(y1, 0, CLIMAX_OUTRO_WORLD_HEIGHT),
-    clamp(x2, 0, CLIMAX_OUTRO_WORLD_WIDTH),
-    clamp(y2, 0, CLIMAX_OUTRO_WORLD_HEIGHT),
-  );
+  const cx0 = clamp(x0, 0, CLIMAX_OUTRO_WORLD_WIDTH);
+  const cy0 = clamp(y0, 0, CLIMAX_OUTRO_WORLD_HEIGHT);
+  const cx1 = clamp(x1, 0, CLIMAX_OUTRO_WORLD_WIDTH);
+  const cy1 = clamp(y1, 0, CLIMAX_OUTRO_WORLD_HEIGHT);
+  const cx2 = clamp(x2, 0, CLIMAX_OUTRO_WORLD_WIDTH);
+  const cy2 = clamp(y2, 0, CLIMAX_OUTRO_WORLD_HEIGHT);
+  if (hasFastFillTriangle(g)) {
+    g.fillTriangle(cx0, cy0, cx1, cy1, cx2, cy2);
+    return;
+  }
+  fillTriangleCanvas2D(g, cx0, cy0, cx1, cy1, cx2, cy2);
 }
 
 function fillDiamond(
@@ -1044,6 +1066,9 @@ export function drawClimaxTideRecede(
   accessibility?: Partial<ClimaxFlashAccessibility>,
 ): void {
   if (
+    !isUsableVictoryGraphics(g) ||
+    !snapshot ||
+    typeof snapshot !== 'object' ||
     !snapshot.active ||
     !snapshot.isClimax ||
     snapshot.act === 'idle' ||
@@ -1150,7 +1175,7 @@ export function drawClimaxTideRecede(
 
   // 3. 18 deterministic rising dawn-ember motes (zero allocation, diamond fillTriangle pairs).
   const motes = snapshot.motes;
-  const moteCount = Math.min(motes.length, CLIMAX_OUTRO_DAWN_MOTE_COUNT);
+  const moteCount = Array.isArray(motes) ? Math.min(motes.length, CLIMAX_OUTRO_DAWN_MOTE_COUNT) : 0;
   const recedeSec =
     Math.max(0, finiteOr(snapshot.elapsedMs, 0) - CLIMAX_OUTRO_DETONATION_END_MS) * 0.001;
   const wrappedSec = recedeSec % 600;
@@ -1190,7 +1215,7 @@ export function drawClimaxTideRecede(
   // 4. Ceremonial Act 2 Title/Subtitle Banner Plate & High-Contrast Golden Trim.
   const bannerAlpha = clamp01(finiteOr(snapshot.bannerAlpha, 0));
   if (snapshot.act === 'tide_recede' && bannerAlpha > 0.001) {
-    const slideY = clamp(finiteOr(snapshot.banner.slideOffsetY, 0), -12, 16);
+    const slideY = clamp(finiteOr(snapshot.banner?.slideOffsetY, 0), -12, 16);
     const px = CLIMAX_OUTRO_BANNER_RECT.x;
     const py = CLIMAX_OUTRO_BANNER_RECT.y + slideY;
     const pw = CLIMAX_OUTRO_BANNER_RECT.w;
@@ -1252,6 +1277,9 @@ export function drawClimaxVictoryCrest(
   g: VictoryOutroGraphicsLike,
   input?: ClimaxVictoryCrestInput,
 ): void {
+  if (!isUsableVictoryGraphics(g)) {
+    return;
+  }
   const baseAlpha = clamp01(finiteOr(input?.alpha, 1));
   const scale = clamp(finiteOr(input?.scale, 1), 0, 2);
   if (baseAlpha <= 0.001 || scale <= 0.001) {

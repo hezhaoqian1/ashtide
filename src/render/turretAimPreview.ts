@@ -1,5 +1,10 @@
 import type { TurretDelivery } from '../data/types.ts';
 import { MAX_AIM_ANGLE, MIN_AIM_ANGLE } from '../sim/constants.ts';
+import {
+  fillPolyCanvas2DSplitXY,
+  hasCanvas2DPolyMethods,
+  hasFastFillTriangle,
+} from './canvas2dFallback';
 import { clamp, clamp01 } from './config';
 import type { GraphicsLike } from './turretVisuals';
 
@@ -218,10 +223,40 @@ let clipMinX = Number.NEGATIVE_INFINITY;
 let clipMaxX = Number.POSITIVE_INFINITY;
 let clipMinY = Number.NEGATIVE_INFINITY;
 let clipMaxY = Number.POSITIVE_INFINITY;
+let pendingStyleActive = false;
+let pendingStyleColor = 0;
+let pendingStyleAlpha = 0;
 const clipPolyX0 = new Float64Array(12);
 const clipPolyY0 = new Float64Array(12);
 const clipPolyX1 = new Float64Array(12);
 const clipPolyY1 = new Float64Array(12);
+
+function setLazyFillStyle(color: number, alpha: number): void {
+  pendingStyleColor = color;
+  pendingStyleAlpha = alpha;
+  pendingStyleActive = true;
+}
+
+function flushLazyFillStyle(g: GraphicsLike): void {
+  if (pendingStyleActive) {
+    g.fillStyle(pendingStyleColor, pendingStyleAlpha);
+    pendingStyleActive = false;
+  }
+}
+
+function polygonArea2XY(xs: Float64Array, ys: Float64Array, count: number): number {
+  let area2 = 0;
+  let px = xs[count - 1]!;
+  let py = ys[count - 1]!;
+  for (let i = 0; i < count; i += 1) {
+    const cx = xs[i]!;
+    const cy = ys[i]!;
+    area2 += px * cy - cx * py;
+    px = cx;
+    py = cy;
+  }
+  return area2;
+}
 
 function clampBetween(value: number, a: number, b: number): number {
   return a <= b ? clamp(value, a, b) : clamp(value, b, a);
@@ -421,8 +456,29 @@ function fillQuad(
     return;
   }
   if (qMinX >= clipMinX && qMaxX <= clipMaxX && qMinY >= clipMinY && qMaxY <= clipMaxY) {
-    g.fillTriangle(x0, y0, x1, y1, x2, y2);
-    g.fillTriangle(x0, y0, x2, y2, x3, y3);
+    const area2 =
+      (x1 - x0) * (y2 - y0) -
+      (y1 - y0) * (x2 - x0) +
+      (x2 - x0) * (y3 - y0) -
+      (y2 - y0) * (x3 - x0);
+    if (!(Math.abs(area2) > 1e-6)) {
+      return;
+    }
+    flushLazyFillStyle(g);
+    if (hasFastFillTriangle(g)) {
+      g.fillTriangle(x0, y0, x1, y1, x2, y2);
+      g.fillTriangle(x0, y0, x2, y2, x3, y3);
+    } else {
+      clipPolyX0[0] = x0;
+      clipPolyY0[0] = y0;
+      clipPolyX0[1] = x1;
+      clipPolyY0[1] = y1;
+      clipPolyX0[2] = x2;
+      clipPolyY0[2] = y2;
+      clipPolyX0[3] = x3;
+      clipPolyY0[3] = y3;
+      fillPolyCanvas2DSplitXY(g, clipPolyX0, clipPolyY0, 4);
+    }
     return;
   }
   clipPolyX0[0] = x0;
@@ -482,19 +538,30 @@ function fillQuad(
     curX = nextX;
     curY = nextY;
   }
-  const ax = curX[0]!;
-  const ay = curY[0]!;
-  if (!Number.isFinite(ax) || !Number.isFinite(ay)) {
+  if (count < 3) {
     return;
   }
-  for (let i = 1; i + 1 < count; i += 1) {
-    const bx = curX[i]!;
-    const by = curY[i]!;
-    const cx = curX[i + 1]!;
-    const cy = curY[i + 1]!;
-    if (Number.isFinite(bx) && Number.isFinite(by) && Number.isFinite(cx) && Number.isFinite(cy)) {
-      g.fillTriangle(ax, ay, bx, by, cx, cy);
+  for (let i = 0; i < count; i += 1) {
+    const vx = curX[i]!;
+    const vy = curY[i]!;
+    if (!Number.isFinite(vx) || !Number.isFinite(vy)) {
+      return;
     }
+    curX[i] = clamp(vx, clipMinX, clipMaxX);
+    curY[i] = clamp(vy, clipMinY, clipMaxY);
+  }
+  if (!(Math.abs(polygonArea2XY(curX, curY, count)) > 1e-6)) {
+    return;
+  }
+  flushLazyFillStyle(g);
+  if (!hasFastFillTriangle(g)) {
+    fillPolyCanvas2DSplitXY(g, curX, curY, count);
+    return;
+  }
+  const ax = curX[0]!;
+  const ay = curY[0]!;
+  for (let i = 1; i + 1 < count; i += 1) {
+    g.fillTriangle(ax, ay, curX[i]!, curY[i]!, curX[i + 1]!, curY[i + 1]!);
   }
 }
 
@@ -527,8 +594,9 @@ function fillThickLine(
   if (!Number.isFinite(nx) || !Number.isFinite(ny)) {
     return;
   }
-  g.fillStyle(color, alpha);
+  setLazyFillStyle(color, alpha);
   fillQuad(g, x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny);
+  pendingStyleActive = false;
 }
 
 function fillThickLineStyled(
@@ -736,7 +804,7 @@ function fillDashedArc(
   const innerR = Math.max(0.5, r - halfW);
   const outerR = r + halfW;
 
-  g.fillStyle(color, alpha);
+  setLazyFillStyle(color, alpha);
   for (let i = 0; i < dashCount; i += 1) {
     const a0 = startAngle + (i + (1 - dashRatio) * 0.5) * slotSpan;
     const a1 = a0 + slotSpan * dashRatio;
@@ -756,6 +824,27 @@ function fillDashedArc(
       cy + s1 * innerR,
     );
   }
+  pendingStyleActive = false;
+}
+
+function fillChevronStyled(
+  g: GraphicsLike,
+  tipX: number,
+  tipY: number,
+  dirX: number,
+  dirY: number,
+  perpX: number,
+  perpY: number,
+  wingBack: number,
+  wingSpan: number,
+  thickness: number,
+): void {
+  const leftX = tipX - dirX * wingBack + perpX * wingSpan;
+  const leftY = tipY - dirY * wingBack + perpY * wingSpan;
+  const rightX = tipX - dirX * wingBack - perpX * wingSpan;
+  const rightY = tipY - dirY * wingBack - perpY * wingSpan;
+  fillThickLineStyled(g, leftX, leftY, tipX, tipY, thickness);
+  fillThickLineStyled(g, rightX, rightY, tipX, tipY, thickness);
 }
 
 function fillChevron(
@@ -772,12 +861,12 @@ function fillChevron(
   color: number,
   alpha: number,
 ): void {
-  const leftX = tipX - dirX * wingBack + perpX * wingSpan;
-  const leftY = tipY - dirY * wingBack + perpY * wingSpan;
-  const rightX = tipX - dirX * wingBack - perpX * wingSpan;
-  const rightY = tipY - dirY * wingBack - perpY * wingSpan;
-  fillThickLine(g, leftX, leftY, tipX, tipY, thickness, color, alpha);
-  fillThickLine(g, rightX, rightY, tipX, tipY, thickness, color, alpha);
+  if (!Number.isFinite(alpha) || !(alpha > 0)) {
+    return;
+  }
+  setLazyFillStyle(color, alpha);
+  fillChevronStyled(g, tipX, tipY, dirX, dirY, perpX, perpY, wingBack, wingSpan, thickness);
+  pendingStyleActive = false;
 }
 
 function drawDelayedMortarPreview(
@@ -831,7 +920,7 @@ function drawDelayedMortarPreview(
 
   // 1. Dashed blast-radius landing preview ring (exact blastRadius, clipped cleanly to highway rect)
   if (hasClipRect) {
-    g.fillStyle(baseColor, ringAlpha);
+    setLazyFillStyle(baseColor, ringAlpha);
     fillClippedPolyRing(
       g,
       landX,
@@ -850,7 +939,7 @@ function drawDelayedMortarPreview(
   // 2. Four cardinal perimeter bracket ticks at exact blastRadius boundary (clipped to highway rect)
   const perimIn = Math.max(6, blastR - 6);
   const perimOut = blastR + 4;
-  g.fillStyle(baseColor, tickAlpha);
+  setLazyFillStyle(baseColor, tickAlpha);
   if (hasClipRect) {
     fillClippedThickLineStyled(
       g,
@@ -996,7 +1085,7 @@ function drawBreachScatterPreview(
   const rSin = Math.sin(rightAngle);
 
   // 1. Twin spread-cone directional ticks stepped outward along both cone edges
-  g.fillStyle(coneColor, coneAlpha);
+  setLazyFillStyle(coneColor, coneAlpha);
   for (let s = 0; s < 3; s += 1) {
     const r0 = sweetSpotR * (0.28 + s * 0.26);
     const r1 = sweetSpotR * (0.42 + s * 0.26);
@@ -1027,7 +1116,7 @@ function drawBreachScatterPreview(
   const lPerpY = lCos;
   const rPerpX = -rSin;
   const rPerpY = rCos;
-  g.fillStyle(coneColor, coneAlpha);
+  setLazyFillStyle(coneColor, coneAlpha);
   fillThickLineStyled(
     g,
     turretX + lCos * sweetSpotR,
@@ -1124,7 +1213,7 @@ function drawReturningBladePreview(
   // 1. Apex turnaround diamond bracket centered on clamped apex (clears r=10px reticle >=11.8px & r=18px overheat ring >=20.5px)
   const d = overheated ? 31 : 21;
   const arm = 6.5;
-  g.fillStyle(outColor, outAlpha);
+  setLazyFillStyle(outColor, outAlpha);
   // Top vertex corner
   fillThickLineStyled(g, apexX - arm, apexY - d + arm, apexX, apexY - d, 2.2);
   fillThickLineStyled(g, apexX, apexY - d, apexX + arm, apexY - d + arm, 2.2);
@@ -1188,7 +1277,7 @@ function drawReturningBladePreview(
 
   // Hot 134% curved return flank dashes from apex back toward turret (respecting apex cursor/overheat clearance)
   const dashCount = 7;
-  g.fillStyle(retColor, retAlpha);
+  setLazyFillStyle(retColor, retAlpha);
   for (let i = 0; i < dashCount; i += 1) {
     const t0 = 0.08 + i * 0.118;
     const t1 = t0 + 0.068;
@@ -1227,7 +1316,7 @@ function drawReturningBladePreview(
       if (segLen > 1e-4) {
         const sx = segDx / segLen;
         const sy = segDy / segLen;
-        fillChevron(g, x1, y1, sx, sy, -sy, sx, 6, 5, 2.2, retColor, retAlpha);
+        fillChevronStyled(g, x1, y1, sx, sy, -sy, sx, 6, 5, 2.2);
       }
     }
   }
@@ -1568,7 +1657,7 @@ function drawPierceSlugPreview(
   const lateral = overheated ? 25 : 19;
   const halfH = 11;
   const serif = 4.0;
-  g.fillStyle(bracketColor, bracketAlpha);
+  setLazyFillStyle(bracketColor, bracketAlpha);
 
   // Left heavy rail bracket
   const lx = cx + perpX * lateral;
@@ -1817,7 +1906,7 @@ function drawRapidStreamPreview(
   const minClearR = overheated ? 22.5 : 14.5;
   const minClearSq = minClearR * minClearR;
 
-  g.fillStyle(color, alpha);
+  setLazyFillStyle(color, alpha);
 
   const lCos = Math.cos(aimAngle - tiltRad);
   const lSin = Math.sin(aimAngle - tiltRad);
@@ -1869,7 +1958,14 @@ function drawRapidStreamPreview(
  * flash-monotonic tactical aim-preview cues tailored to each of the 6 canonical turrets.
  */
 export function drawTurretAimPreview(g: GraphicsLike, input: TurretAimPreviewInput): void {
-  if (!g || !input) {
+  if (
+    !g ||
+    typeof g !== 'object' ||
+    typeof g.fillStyle !== 'function' ||
+    (!hasFastFillTriangle(g) && !hasCanvas2DPolyMethods(g)) ||
+    !input ||
+    typeof input !== 'object'
+  ) {
     return;
   }
   const turretX = finiteCoordOr(input.turretX, 270);
@@ -1927,6 +2023,9 @@ export function drawTurretAimPreview(g: GraphicsLike, input: TurretAimPreviewInp
   const prevClipMaxX = clipMaxX;
   const prevClipMinY = clipMinY;
   const prevClipMaxY = clipMaxY;
+  const prevStyleActive = pendingStyleActive;
+  const prevStyleColor = pendingStyleColor;
+  const prevStyleAlpha = pendingStyleAlpha;
   clipMinX = minX;
   clipMaxX = maxX;
   clipMinY =
@@ -1936,6 +2035,17 @@ export function drawTurretAimPreview(g: GraphicsLike, input: TurretAimPreviewInp
       ? clamp(input.clipTopY, topEngageY, defenseLineY)
       : topEngageY;
   clipMaxY = defenseLineY;
+  pendingStyleActive = false;
+  if (clipMinX >= clipMaxX || clipMinY >= clipMaxY) {
+    clipMinX = prevClipMinX;
+    clipMaxX = prevClipMaxX;
+    clipMinY = prevClipMinY;
+    clipMaxY = prevClipMaxY;
+    pendingStyleActive = prevStyleActive;
+    pendingStyleColor = prevStyleColor;
+    pendingStyleAlpha = prevStyleAlpha;
+    return;
+  }
   try {
     switch (input.delivery) {
       case 'delayed_mortar':
@@ -2075,5 +2185,8 @@ export function drawTurretAimPreview(g: GraphicsLike, input: TurretAimPreviewInp
     clipMaxX = prevClipMaxX;
     clipMinY = prevClipMinY;
     clipMaxY = prevClipMaxY;
+    pendingStyleActive = prevStyleActive;
+    pendingStyleColor = prevStyleColor;
+    pendingStyleAlpha = prevStyleAlpha;
   }
 }

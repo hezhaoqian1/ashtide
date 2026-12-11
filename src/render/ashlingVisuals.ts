@@ -222,9 +222,49 @@ function easeOutQuad(t: number): number {
 }
 
 function isFastTriangleGraphics(
-  g: AshlingVisualGraphicsLike,
+  g: AshlingVisualGraphicsLike | null | undefined,
 ): g is AshlingVisualGraphicsLike & GraphicsLike {
-  return typeof g.fillTriangle === 'function';
+  return Boolean(g && typeof g === 'object' && typeof g.fillTriangle === 'function');
+}
+
+function hasCanvas2DPathMethods(g: AshlingVisualGraphicsLike | null | undefined): boolean {
+  return Boolean(
+    g &&
+      typeof g === 'object' &&
+      typeof g.beginPath === 'function' &&
+      typeof g.moveTo === 'function' &&
+      typeof g.lineTo === 'function',
+  );
+}
+
+function polygonArea2(buf: Float64Array, count: number): number {
+  let area2 = 0;
+  let px = buf[(count - 1) * 2]!;
+  let py = buf[(count - 1) * 2 + 1]!;
+  for (let i = 0; i < count; i += 1) {
+    const cx = buf[i * 2]!;
+    const cy = buf[i * 2 + 1]!;
+    area2 += px * cy - cx * py;
+    px = cx;
+    py = cy;
+  }
+  return area2;
+}
+
+function isCircleOutsideClipBounds(
+  cx: number,
+  cy: number,
+  radius: number,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+): boolean {
+  const nearX = cx < minX ? minX : cx > maxX ? maxX : cx;
+  const nearY = cy < minY ? minY : cy > maxY ? maxY : cy;
+  const dx = cx - nearX;
+  const dy = cy - nearY;
+  return dx * dx + dy * dy >= radius * radius;
 }
 
 const MAX_SAFE_ASHLING_COORD_ABS = 1e6;
@@ -650,6 +690,9 @@ export function fillClippedStyledQuadCanvas2D(
 ): boolean {
   if (
     !g ||
+    typeof g !== 'object' ||
+    typeof g.fillStyle !== 'function' ||
+    !hasCanvas2DPathMethods(g) ||
     hasInvalidBoundsScalars(minX, maxX, minY, maxY) ||
     !Number.isFinite(alpha) ||
     alpha <= 0 ||
@@ -735,6 +778,13 @@ export function fillClippedStyledQuadCanvas2D(
     cur = next;
   }
   if (count < 3) {
+    return false;
+  }
+  for (let i = 0; i < count; i += 1) {
+    cur[i * 2] = clamp(cur[i * 2]!, minX, maxX);
+    cur[i * 2 + 1] = clamp(cur[i * 2 + 1]!, minY, maxY);
+  }
+  if (Math.abs(polygonArea2(cur, count)) <= 1e-6) {
     return false;
   }
   if (!alreadyStyled) {
@@ -1125,6 +1175,313 @@ function fillConvexPolyFast(
 }
 
 /**
+ * Zero-GC unified WebGL/Canvas2D Sutherland-Hodgman quad clipper with post-clip clamp,
+ * degenerate-area rejection (`|area2| > 1e-6`), and lazy `fillStyle` commitment.
+ */
+function clipQuadAndFillStyled(
+  g: AshlingVisualGraphicsLike,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  x3: number,
+  y3: number,
+  clipBounds: TurretClipBounds | undefined,
+  color: number,
+  alpha: number,
+  alreadyStyled: boolean,
+): boolean {
+  if (
+    !g ||
+    typeof g !== 'object' ||
+    typeof g.fillStyle !== 'function' ||
+    !Number.isFinite(alpha) ||
+    alpha <= 0 ||
+    !isSafeAshlingClipVertex(x0) ||
+    !isSafeAshlingClipVertex(y0) ||
+    !isSafeAshlingClipVertex(x1) ||
+    !isSafeAshlingClipVertex(y1) ||
+    !isSafeAshlingClipVertex(x2) ||
+    !isSafeAshlingClipVertex(y2) ||
+    !isSafeAshlingClipVertex(x3) ||
+    !isSafeAshlingClipVertex(y3)
+  ) {
+    return false;
+  }
+  const fastTri = isFastTriangleGraphics(g);
+  if (!fastTri && !hasCanvas2DPathMethods(g)) {
+    return false;
+  }
+  if (clipBounds === undefined) {
+    if (!alreadyStyled) {
+      g.fillStyle(color, alpha);
+    }
+    if (fastTri) {
+      g.fillTriangle(x0, y0, x1, y1, x2, y2);
+      g.fillTriangle(x0, y0, x2, y2, x3, y3);
+    } else {
+      g.beginPath();
+      g.moveTo(x0, y0);
+      g.lineTo(x1, y1);
+      g.lineTo(x2, y2);
+      g.lineTo(x3, y3);
+      g.closePath?.();
+      g.fillPath?.();
+    }
+    return true;
+  }
+  if (hasInvalidClipBounds(clipBounds)) {
+    return false;
+  }
+  const minX = clipBounds.minX;
+  const maxX = clipBounds.maxX;
+  const minY = clipBounds.minY;
+  const maxY = clipBounds.maxY;
+
+  let qMinX = x0;
+  let qMaxX = x0;
+  if (x1 < qMinX) qMinX = x1;
+  else if (x1 > qMaxX) qMaxX = x1;
+  if (x2 < qMinX) qMinX = x2;
+  else if (x2 > qMaxX) qMaxX = x2;
+  if (x3 < qMinX) qMinX = x3;
+  else if (x3 > qMaxX) qMaxX = x3;
+  let qMinY = y0;
+  let qMaxY = y0;
+  if (y1 < qMinY) qMinY = y1;
+  else if (y1 > qMaxY) qMaxY = y1;
+  if (y2 < qMinY) qMinY = y2;
+  else if (y2 > qMaxY) qMaxY = y2;
+  if (y3 < qMinY) qMinY = y3;
+  else if (y3 > qMaxY) qMaxY = y3;
+
+  if (qMaxX <= minX || qMinX >= maxX || qMaxY <= minY || qMinY >= maxY) {
+    return false;
+  }
+  if (qMinX >= minX && qMaxX <= maxX && qMinY >= minY && qMaxY <= maxY) {
+    if (!alreadyStyled) {
+      g.fillStyle(color, alpha);
+    }
+    if (fastTri) {
+      g.fillTriangle(x0, y0, x1, y1, x2, y2);
+      g.fillTriangle(x0, y0, x2, y2, x3, y3);
+    } else {
+      g.beginPath();
+      g.moveTo(x0, y0);
+      g.lineTo(x1, y1);
+      g.lineTo(x2, y2);
+      g.lineTo(x3, y3);
+      g.closePath?.();
+      g.fillPath?.();
+    }
+    return true;
+  }
+
+  CANVAS_CLIP_BUF_A[0] = x0;
+  CANVAS_CLIP_BUF_A[1] = y0;
+  CANVAS_CLIP_BUF_A[2] = x1;
+  CANVAS_CLIP_BUF_A[3] = y1;
+  CANVAS_CLIP_BUF_A[4] = x2;
+  CANVAS_CLIP_BUF_A[5] = y2;
+  CANVAS_CLIP_BUF_A[6] = x3;
+  CANVAS_CLIP_BUF_A[7] = y3;
+  let count = 4;
+  let cur = CANVAS_CLIP_BUF_A;
+  let next = CANVAS_CLIP_BUF_B;
+  if (qMinX < minX) {
+    count = clipPolyMinX(cur, count, minX, next);
+    if (count < 3) return false;
+    const tmp = cur;
+    cur = next;
+    next = tmp;
+  }
+  if (qMaxX > maxX) {
+    count = clipPolyMaxX(cur, count, maxX, next);
+    if (count < 3) return false;
+    const tmp = cur;
+    cur = next;
+    next = tmp;
+  }
+  if (qMinY < minY) {
+    count = clipPolyMinY(cur, count, minY, next);
+    if (count < 3) return false;
+    const tmp = cur;
+    cur = next;
+    next = tmp;
+  }
+  if (qMaxY > maxY) {
+    count = clipPolyMaxY(cur, count, maxY, next);
+    if (count < 3) return false;
+    cur = next;
+  }
+  if (count < 3) {
+    return false;
+  }
+  for (let i = 0; i < count; i += 1) {
+    cur[i * 2] = clamp(cur[i * 2]!, minX, maxX);
+    cur[i * 2 + 1] = clamp(cur[i * 2 + 1]!, minY, maxY);
+  }
+  if (Math.abs(polygonArea2(cur, count)) <= 1e-6) {
+    return false;
+  }
+  if (!alreadyStyled) {
+    g.fillStyle(color, alpha);
+  }
+  if (fastTri) {
+    const ax = cur[0]!;
+    const ay = cur[1]!;
+    for (let i = 1; i + 1 < count; i += 1) {
+      g.fillTriangle(
+        ax,
+        ay,
+        cur[i * 2]!,
+        cur[i * 2 + 1]!,
+        cur[(i + 1) * 2]!,
+        cur[(i + 1) * 2 + 1]!,
+      );
+    }
+  } else {
+    emitCanvasPolyPath(g, cur, count);
+  }
+  return true;
+}
+
+function fillDiskStyledFast(
+  g: AshlingVisualGraphicsLike,
+  cx: number,
+  cy: number,
+  r: number,
+  table: Float32Array,
+  color: number,
+  alpha: number,
+  clipBounds?: TurretClipBounds,
+): boolean {
+  const count = table.length >> 1;
+  if (
+    !g ||
+    typeof g !== 'object' ||
+    typeof g.fillStyle !== 'function' ||
+    count < 3 ||
+    !Number.isFinite(r) ||
+    r <= 0 ||
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(alpha) ||
+    alpha <= 0
+  ) {
+    return false;
+  }
+  const fastTri = isFastTriangleGraphics(g);
+  if (!fastTri && !hasCanvas2DPathMethods(g)) {
+    return false;
+  }
+  if (clipBounds === undefined) {
+    g.fillStyle(color, alpha);
+    fillDiskFast(g, cx, cy, r, table);
+    return true;
+  }
+  if (hasInvalidClipBounds(clipBounds)) {
+    return false;
+  }
+  const minX = clipBounds.minX;
+  const maxX = clipBounds.maxX;
+  const minY = clipBounds.minY;
+  const maxY = clipBounds.maxY;
+  if (isCircleOutsideClipBounds(cx, cy, r, minX, maxX, minY, maxY)) {
+    return false;
+  }
+  if (cx - r >= minX && cx + r <= maxX && cy - r >= minY && cy + r <= maxY) {
+    g.fillStyle(color, alpha);
+    fillDiskFast(g, cx, cy, r, table);
+    return true;
+  }
+  if (count <= 28) {
+    let pMinX = Number.POSITIVE_INFINITY;
+    let pMaxX = Number.NEGATIVE_INFINITY;
+    let pMinY = Number.POSITIVE_INFINITY;
+    let pMaxY = Number.NEGATIVE_INFINITY;
+    for (let i = 0; i < count; i += 1) {
+      const vx = cx + table[i * 2]! * r;
+      const vy = cy + table[i * 2 + 1]! * r;
+      if (!isSafeAshlingClipVertex(vx) || !isSafeAshlingClipVertex(vy)) {
+        return false;
+      }
+      CANVAS_CLIP_BUF_A[i * 2] = vx;
+      CANVAS_CLIP_BUF_A[i * 2 + 1] = vy;
+      if (vx < pMinX) pMinX = vx;
+      if (vx > pMaxX) pMaxX = vx;
+      if (vy < pMinY) pMinY = vy;
+      if (vy > pMaxY) pMaxY = vy;
+    }
+    if (pMaxX <= minX || pMinX >= maxX || pMaxY <= minY || pMinY >= maxY) {
+      return false;
+    }
+    let outCount = count;
+    let cur = CANVAS_CLIP_BUF_A;
+    let next = CANVAS_CLIP_BUF_B;
+    if (pMinX < minX) {
+      outCount = clipPolyMinX(cur, outCount, minX, next);
+      if (outCount < 3) return false;
+      const tmp = cur;
+      cur = next;
+      next = tmp;
+    }
+    if (pMaxX > maxX) {
+      outCount = clipPolyMaxX(cur, outCount, maxX, next);
+      if (outCount < 3) return false;
+      const tmp = cur;
+      cur = next;
+      next = tmp;
+    }
+    if (pMinY < minY) {
+      outCount = clipPolyMinY(cur, outCount, minY, next);
+      if (outCount < 3) return false;
+      const tmp = cur;
+      cur = next;
+      next = tmp;
+    }
+    if (pMaxY > maxY) {
+      outCount = clipPolyMaxY(cur, outCount, maxY, next);
+      if (outCount < 3) return false;
+      cur = next;
+    }
+    if (outCount < 3) {
+      return false;
+    }
+    for (let i = 0; i < outCount; i += 1) {
+      cur[i * 2] = clamp(cur[i * 2]!, minX, maxX);
+      cur[i * 2 + 1] = clamp(cur[i * 2 + 1]!, minY, maxY);
+    }
+    if (Math.abs(polygonArea2(cur, outCount)) <= 1e-6) {
+      return false;
+    }
+    g.fillStyle(color, alpha);
+    if (fastTri) {
+      const ax = cur[0]!;
+      const ay = cur[1]!;
+      for (let i = 1; i + 1 < outCount; i += 1) {
+        g.fillTriangle(
+          ax,
+          ay,
+          cur[i * 2]!,
+          cur[i * 2 + 1]!,
+          cur[(i + 1) * 2]!,
+          cur[(i + 1) * 2 + 1]!,
+        );
+      }
+    } else {
+      emitCanvasPolyPath(g, cur, outCount);
+    }
+    return true;
+  }
+  g.fillStyle(color, alpha);
+  fillDiskFast(g, cx, cy, r, table, clipBounds);
+  return true;
+}
+
+/**
  * Zero-GC star-shaped polygon fan centered on `(cx, cy)`, optionally clipped triangle-by-triangle
  * against `clipBounds` via `fillClippedTriangle`. Required for concave star-shaped silhouettes
  * (such as `scorch-hexer`'s 11-vert tuning-fork hull) where convex fanning from `verts[0]` would
@@ -1139,15 +1496,20 @@ export function fillStarPolyFast(
   clipBounds?: TurretClipBounds,
 ): void {
   if (
+    !g ||
+    typeof g !== 'object' ||
+    !verts ||
     !Number.isInteger(count) ||
     count < 3 ||
-    verts.length < count * 2 ||
-    !isSafeAshlingCoord(cx) ||
-    !isSafeAshlingCoord(cy)
+    verts.length < count * 2
   ) {
     return;
   }
-  if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
+  if (clipBounds !== undefined) {
+    if (hasInvalidClipBounds(clipBounds) || !isSafeAshlingClipVertex(cx) || !isSafeAshlingClipVertex(cy)) {
+      return;
+    }
+  } else if (!isSafeAshlingCoord(cx) || !isSafeAshlingCoord(cy)) {
     return;
   }
   if (isFastTriangleGraphics(g)) {
@@ -1168,7 +1530,7 @@ export function fillStarPolyFast(
       for (let i = 0; i < count; i += 1) {
         const vx = verts[i * 2]!;
         const vy = verts[i * 2 + 1]!;
-        if (!isSafeAshlingCoord(vx) || !isSafeAshlingCoord(vy)) {
+        if (!isSafeAshlingClipVertex(vx) || !isSafeAshlingClipVertex(vy)) {
           return;
         }
         if (vx < pMinX) pMinX = vx;
@@ -1212,6 +1574,9 @@ export function fillStarPolyFast(
     g.fillTriangle(cx, cy, px, py, firstX, firstY);
     return;
   }
+  if (!hasCanvas2DPathMethods(g)) {
+    return;
+  }
   if (clipBounds !== undefined) {
     const minX = clipBounds.minX;
     const maxX = clipBounds.maxX;
@@ -1224,7 +1589,7 @@ export function fillStarPolyFast(
     for (let i = 0; i < count; i += 1) {
       const vx = verts[i * 2]!;
       const vy = verts[i * 2 + 1]!;
-      if (!isSafeAshlingCoord(vx) || !isSafeAshlingCoord(vy)) {
+      if (!isSafeAshlingClipVertex(vx) || !isSafeAshlingClipVertex(vy)) {
         return;
       }
       if (vx < pMinX) pMinX = vx;
@@ -1278,10 +1643,8 @@ export function fillThickLineFast(
   clipBounds?: TurretClipBounds,
 ): void {
   if (
-    !isSafeAshlingCoord(x0) ||
-    !isSafeAshlingCoord(y0) ||
-    !isSafeAshlingCoord(x1) ||
-    !isSafeAshlingCoord(y1) ||
+    !g ||
+    typeof g !== 'object' ||
     !Number.isFinite(width) ||
     width <= 0 ||
     width > MAX_SAFE_ASHLING_RADIUS ||
@@ -1290,7 +1653,22 @@ export function fillThickLineFast(
   ) {
     return;
   }
-  if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
+  if (clipBounds !== undefined) {
+    if (
+      hasInvalidClipBounds(clipBounds) ||
+      !isSafeAshlingClipVertex(x0) ||
+      !isSafeAshlingClipVertex(y0) ||
+      !isSafeAshlingClipVertex(x1) ||
+      !isSafeAshlingClipVertex(y1)
+    ) {
+      return;
+    }
+  } else if (
+    !isSafeAshlingCoord(x0) ||
+    !isSafeAshlingCoord(y0) ||
+    !isSafeAshlingCoord(x1) ||
+    !isSafeAshlingCoord(y1)
+  ) {
     return;
   }
   const dx = x1 - x0;
@@ -1299,27 +1677,11 @@ export function fillThickLineFast(
   if (!(lenSq > 1e-9)) {
     return;
   }
-  if (isFastTriangleGraphics(g)) {
+  if (isFastTriangleGraphics(g) || clipBounds !== undefined) {
     const invLen = (width * 0.5) / Math.sqrt(lenSq);
     const nx = -dy * invLen;
     const ny = dx * invLen;
-    const ax = x0 + nx;
-    const ay = y0 + ny;
-    const bx = x1 + nx;
-    const by = y1 + ny;
-    const cx = x1 - nx;
-    const cy = y1 - ny;
-    const ex = x0 - nx;
-    const ey = y0 - ny;
-    g.fillStyle(color, alpha);
-    fillQuadFast(g, ax, ay, bx, by, cx, cy, ex, ey, clipBounds);
-    return;
-  }
-  if (clipBounds !== undefined) {
-    const invLen = (width * 0.5) / Math.sqrt(lenSq);
-    const nx = -dy * invLen;
-    const ny = dx * invLen;
-    fillClippedStyledQuadCanvas2D(
+    clipQuadAndFillStyled(
       g,
       x0 + nx,
       y0 + ny,
@@ -1329,14 +1691,18 @@ export function fillThickLineFast(
       y1 - ny,
       x0 - nx,
       y0 - ny,
-      clipBounds.minX,
-      clipBounds.maxX,
-      clipBounds.minY,
-      clipBounds.maxY,
+      clipBounds,
       color,
       alpha,
       false,
     );
+    return;
+  }
+  if (
+    typeof g.lineStyle !== 'function' ||
+    !hasCanvas2DPathMethods(g) ||
+    typeof g.strokePath !== 'function'
+  ) {
     return;
   }
   g.lineStyle(width, color, alpha);
@@ -1548,6 +1914,9 @@ function drawRingFast(
 ): void {
   const count = table.length >> 1;
   if (
+    !g ||
+    typeof g !== 'object' ||
+    typeof g.fillStyle !== 'function' ||
     count < 3 ||
     !Number.isFinite(r) ||
     r <= 0 ||
@@ -1563,96 +1932,58 @@ function drawRingFast(
   if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
     return;
   }
-  if (isFastTriangleGraphics(g)) {
-    const halfW = width * 0.5;
-    const innerR = Math.max(0.5, r - halfW);
-    const outerR = r + halfW;
-    let useClip = false;
-    let minX = 0;
-    let maxX = 0;
-    let minY = 0;
-    let maxY = 0;
-    if (clipBounds !== undefined) {
-      minX = clipBounds.minX;
-      maxX = clipBounds.maxX;
-      minY = clipBounds.minY;
-      maxY = clipBounds.maxY;
-      if (
-        cx + outerR <= minX ||
-        cx - outerR >= maxX ||
-        cy + outerR <= minY ||
-        cy - outerR >= maxY
-      ) {
-        return;
-      }
-      useClip =
-        cx - outerR < minX || cx + outerR > maxX || cy - outerR < minY || cy + outerR > maxY;
-    }
-    g.fillStyle(color, alpha);
-    let prevInX = cx + table[0]! * innerR;
-    let prevInY = cy + table[1]! * innerR;
-    let prevOutX = cx + table[0]! * outerR;
-    let prevOutY = cy + table[1]! * outerR;
-    const firstInX = prevInX;
-    const firstInY = prevInY;
-    const firstOutX = prevOutX;
-    const firstOutY = prevOutY;
-    if (useClip) {
-      for (let i = 1; i < count; i += 1) {
-        const ux = table[i * 2]!;
-        const uy = table[i * 2 + 1]!;
-        const inX = cx + ux * innerR;
-        const inY = cy + uy * innerR;
-        const outX = cx + ux * outerR;
-        const outY = cy + uy * outerR;
-        fillClippedTriangle(g, prevInX, prevInY, prevOutX, prevOutY, outX, outY, minX, maxX, minY, maxY);
-        fillClippedTriangle(g, prevInX, prevInY, outX, outY, inX, inY, minX, maxX, minY, maxY);
-        prevInX = inX;
-        prevInY = inY;
-        prevOutX = outX;
-        prevOutY = outY;
-      }
-      fillClippedTriangle(g, prevInX, prevInY, prevOutX, prevOutY, firstOutX, firstOutY, minX, maxX, minY, maxY);
-      fillClippedTriangle(g, prevInX, prevInY, firstOutX, firstOutY, firstInX, firstInY, minX, maxX, minY, maxY);
-      return;
-    }
-    for (let i = 1; i < count; i += 1) {
-      const ux = table[i * 2]!;
-      const uy = table[i * 2 + 1]!;
-      const inX = cx + ux * innerR;
-      const inY = cy + uy * innerR;
-      const outX = cx + ux * outerR;
-      const outY = cy + uy * outerR;
-      g.fillTriangle(prevInX, prevInY, prevOutX, prevOutY, outX, outY);
-      g.fillTriangle(prevInX, prevInY, outX, outY, inX, inY);
-      prevInX = inX;
-      prevInY = inY;
-      prevOutX = outX;
-      prevOutY = outY;
-    }
-    g.fillTriangle(prevInX, prevInY, prevOutX, prevOutY, firstOutX, firstOutY);
-    g.fillTriangle(prevInX, prevInY, firstOutX, firstOutY, firstInX, firstInY);
+  const fastTri = isFastTriangleGraphics(g);
+  if (!fastTri && !hasCanvas2DPathMethods(g)) {
     return;
   }
+
+  // Unclipped Canvas2D path: preserve legacy lineStyle/strokePath when available; otherwise fall through to poly fill.
+  if (
+    !fastTri &&
+    clipBounds === undefined &&
+    typeof g.lineStyle === 'function' &&
+    typeof g.strokePath === 'function'
+  ) {
+    g.lineStyle(width, color, alpha);
+    g.beginPath();
+    g.moveTo(cx + table[0]! * r, cy + table[1]! * r);
+    for (let i = 1; i < count; i += 1) {
+      g.lineTo(cx + table[i * 2]! * r, cy + table[i * 2 + 1]! * r);
+    }
+    g.closePath?.();
+    g.strokePath();
+    return;
+  }
+
+  const halfW = width * 0.5;
+  const innerR = Math.max(0.5, r - halfW);
+  const outerR = r + halfW;
+  let useClip = clipBounds !== undefined;
   if (clipBounds !== undefined) {
-    const halfW = width * 0.5;
-    const innerR = Math.max(0.5, r - halfW);
-    const outerR = r + halfW;
     const minX = clipBounds.minX;
     const maxX = clipBounds.maxX;
     const minY = clipBounds.minY;
     const maxY = clipBounds.maxY;
-    if (cx + outerR <= minX || cx - outerR >= maxX || cy + outerR <= minY || cy - outerR >= maxY) {
+    if (isCircleOutsideClipBounds(cx, cy, outerR, minX, maxX, minY, maxY)) {
       return;
     }
-    let prevInX = cx + table[0]! * innerR;
-    let prevInY = cy + table[1]! * innerR;
-    let prevOutX = cx + table[0]! * outerR;
-    let prevOutY = cy + table[1]! * outerR;
-    const firstInX = prevInX;
-    const firstInY = prevInY;
-    const firstOutX = prevOutX;
-    const firstOutY = prevOutY;
+    if (fastTri) {
+      useClip =
+        cx - outerR < minX || cx + outerR > maxX || cy - outerR < minY || cy + outerR > maxY;
+    }
+  }
+
+  let prevInX = cx + table[0]! * innerR;
+  let prevInY = cy + table[1]! * innerR;
+  let prevOutX = cx + table[0]! * outerR;
+  let prevOutY = cy + table[1]! * outerR;
+  const firstInX = prevInX;
+  const firstInY = prevInY;
+  const firstOutX = prevOutX;
+  const firstOutY = prevOutY;
+
+  if (!fastTri || useClip) {
+    const activeClip = useClip ? clipBounds : undefined;
     let styled = false;
     for (let i = 1; i < count; i += 1) {
       const ux = table[i * 2]!;
@@ -1662,7 +1993,7 @@ function drawRingFast(
       const outX = cx + ux * outerR;
       const outY = cy + uy * outerR;
       if (
-        fillClippedStyledQuadCanvas2D(
+        clipQuadAndFillStyled(
           g,
           prevInX,
           prevInY,
@@ -1672,10 +2003,7 @@ function drawRingFast(
           outY,
           inX,
           inY,
-          minX,
-          maxX,
-          minY,
-          maxY,
+          activeClip,
           color,
           alpha,
           styled,
@@ -1688,7 +2016,7 @@ function drawRingFast(
       prevOutX = outX;
       prevOutY = outY;
     }
-    fillClippedStyledQuadCanvas2D(
+    clipQuadAndFillStyled(
       g,
       prevInX,
       prevInY,
@@ -1698,24 +2026,31 @@ function drawRingFast(
       firstOutY,
       firstInX,
       firstInY,
-      minX,
-      maxX,
-      minY,
-      maxY,
+      activeClip,
       color,
       alpha,
       styled,
     );
     return;
   }
-  g.lineStyle(width, color, alpha);
-  g.beginPath();
-  g.moveTo(cx + table[0]! * r, cy + table[1]! * r);
+
+  g.fillStyle(color, alpha);
   for (let i = 1; i < count; i += 1) {
-    g.lineTo(cx + table[i * 2]! * r, cy + table[i * 2 + 1]! * r);
+    const ux = table[i * 2]!;
+    const uy = table[i * 2 + 1]!;
+    const inX = cx + ux * innerR;
+    const inY = cy + uy * innerR;
+    const outX = cx + ux * outerR;
+    const outY = cy + uy * outerR;
+    g.fillTriangle(prevInX, prevInY, prevOutX, prevOutY, outX, outY);
+    g.fillTriangle(prevInX, prevInY, outX, outY, inX, inY);
+    prevInX = inX;
+    prevInY = inY;
+    prevOutX = outX;
+    prevOutY = outY;
   }
-  g.closePath?.();
-  g.strokePath();
+  g.fillTriangle(prevInX, prevInY, prevOutX, prevOutY, firstOutX, firstOutY);
+  g.fillTriangle(prevInX, prevInY, firstOutX, firstOutY, firstInX, firstInY);
 }
 
 function fillDiskFast(
@@ -2619,7 +2954,13 @@ export class AshlingShieldShatterPool {
     flashIntensity: number,
     clipBounds?: TurretClipBounds,
   ): void {
-    if (!g || this.activeCount <= 0) {
+    if (
+      !g ||
+      typeof g !== 'object' ||
+      typeof g.fillStyle !== 'function' ||
+      (!isFastTriangleGraphics(g) && !hasCanvas2DPathMethods(g)) ||
+      this.activeCount <= 0
+    ) {
       return;
     }
     if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
@@ -2682,8 +3023,8 @@ export class AshlingShieldShatterPool {
         SHARD_TRIG_SCRATCH[s * 2 + 1] = Math.sin(shard.angle);
       }
 
-      // Pass 1: all 4 dark-steel outer backing plates
-      g.fillStyle(SHIELD_SHATTER_DARK_STEEL_COLOR, steelAlpha);
+      // Pass 1: all 4 dark-steel outer backing plates (lazy fillStyle => 0 orphan fillStyle when clipped empty)
+      let pass1Styled = false;
       for (let s = 0; s < SHIELD_SHATTER_SHARD_COUNT; s += 1) {
         const shard = slot.shards[s]!;
         const cos = SHARD_TRIG_SCRATCH[s * 2]!;
@@ -2692,22 +3033,29 @@ export class AshlingShieldShatterPool {
         const ty = cos;
         const hl = shard.halfLen;
         const ht = shard.halfThick;
-        fillQuadFast(
-          g,
-          shard.x - tx * hl - cos * ht,
-          shard.y - ty * hl - sin * ht,
-          shard.x + tx * hl - cos * ht,
-          shard.y + ty * hl - sin * ht,
-          shard.x + tx * hl + cos * ht,
-          shard.y + ty * hl + sin * ht,
-          shard.x - tx * hl + cos * ht,
-          shard.y - ty * hl + sin * ht,
-          clipBounds,
-        );
+        if (
+          clipQuadAndFillStyled(
+            g,
+            shard.x - tx * hl - cos * ht,
+            shard.y - ty * hl - sin * ht,
+            shard.x + tx * hl - cos * ht,
+            shard.y + ty * hl - sin * ht,
+            shard.x + tx * hl + cos * ht,
+            shard.y + ty * hl + sin * ht,
+            shard.x - tx * hl + cos * ht,
+            shard.y - ty * hl + sin * ht,
+            clipBounds,
+            SHIELD_SHATTER_DARK_STEEL_COLOR,
+            steelAlpha,
+            pass1Styled,
+          )
+        ) {
+          pass1Styled = true;
+        }
       }
 
       // Pass 2: all 4 mid-steel inner bevel plates
-      g.fillStyle(SHIELD_SHATTER_MID_STEEL_COLOR, steelAlpha * 0.94);
+      let pass2Styled = false;
       for (let s = 0; s < SHIELD_SHATTER_SHARD_COUNT; s += 1) {
         const shard = slot.shards[s]!;
         const cos = SHARD_TRIG_SCRATCH[s * 2]!;
@@ -2716,22 +3064,29 @@ export class AshlingShieldShatterPool {
         const ty = cos;
         const ihl = shard.halfLen * 0.72;
         const iht = shard.halfThick * 0.56;
-        fillQuadFast(
-          g,
-          shard.x - tx * ihl - cos * iht,
-          shard.y - ty * ihl - sin * iht,
-          shard.x + tx * ihl - cos * iht,
-          shard.y + ty * ihl - sin * iht,
-          shard.x + tx * ihl + cos * iht,
-          shard.y + ty * ihl + sin * iht,
-          shard.x - tx * ihl + cos * iht,
-          shard.y - ty * ihl + sin * iht,
-          clipBounds,
-        );
+        if (
+          clipQuadAndFillStyled(
+            g,
+            shard.x - tx * ihl - cos * iht,
+            shard.y - ty * ihl - sin * iht,
+            shard.x + tx * ihl - cos * iht,
+            shard.y + ty * ihl - sin * iht,
+            shard.x + tx * ihl + cos * iht,
+            shard.y + ty * ihl + sin * iht,
+            shard.x - tx * ihl + cos * iht,
+            shard.y - ty * ihl + sin * iht,
+            clipBounds,
+            SHIELD_SHATTER_MID_STEEL_COLOR,
+            steelAlpha * 0.94,
+            pass2Styled,
+          )
+        ) {
+          pass2Styled = true;
+        }
       }
 
       // Pass 3: all 4 high-contrast cyan / steady-cyan outer bevel strips
-      g.fillStyle(slotEdgeColor, edgeAlpha);
+      let pass3Styled = false;
       for (let s = 0; s < SHIELD_SHATTER_SHARD_COUNT; s += 1) {
         const shard = slot.shards[s]!;
         const cos = SHARD_TRIG_SCRATCH[s * 2]!;
@@ -2741,18 +3096,25 @@ export class AshlingShieldShatterPool {
         const hl = shard.halfLen;
         const rimInner = shard.halfThick * 0.55;
         const rimOuter = shard.halfThick + 1.9;
-        fillQuadFast(
-          g,
-          shard.x - tx * hl + cos * rimInner,
-          shard.y - ty * hl + sin * rimInner,
-          shard.x + tx * hl + cos * rimInner,
-          shard.y + ty * hl + sin * rimInner,
-          shard.x + tx * hl + cos * rimOuter,
-          shard.y + ty * hl + sin * rimOuter,
-          shard.x - tx * hl + cos * rimOuter,
-          shard.y - ty * hl + sin * rimOuter,
-          clipBounds,
-        );
+        if (
+          clipQuadAndFillStyled(
+            g,
+            shard.x - tx * hl + cos * rimInner,
+            shard.y - ty * hl + sin * rimInner,
+            shard.x + tx * hl + cos * rimInner,
+            shard.y + ty * hl + sin * rimInner,
+            shard.x + tx * hl + cos * rimOuter,
+            shard.y + ty * hl + sin * rimOuter,
+            shard.x - tx * hl + cos * rimOuter,
+            shard.y - ty * hl + sin * rimOuter,
+            clipBounds,
+            slotEdgeColor,
+            edgeAlpha,
+            pass3Styled,
+          )
+        ) {
+          pass3Styled = true;
+        }
       }
     }
   }
@@ -2824,6 +3186,8 @@ export function drawAshWarderBulwarkField(
 ): void {
   if (
     !g ||
+    typeof g !== 'object' ||
+    typeof g.fillStyle !== 'function' ||
     !Number.isFinite(cx) ||
     !Number.isFinite(cy) ||
     !Number.isFinite(auraR) ||
@@ -2841,10 +3205,15 @@ export function drawAshWarderBulwarkField(
     }
     const maxReach = auraR + dRad;
     if (
-      cx + maxReach <= clipBounds.minX ||
-      cx - maxReach >= clipBounds.maxX ||
-      cy + maxReach <= clipBounds.minY ||
-      cy - maxReach >= clipBounds.maxY
+      isCircleOutsideClipBounds(
+        cx,
+        cy,
+        maxReach,
+        clipBounds.minX,
+        clipBounds.maxX,
+        clipBounds.minY,
+        clipBounds.maxY,
+      )
     ) {
       return;
     }
@@ -2855,7 +3224,7 @@ export function drawAshWarderBulwarkField(
   const pulse01 =
     effFlash > 0 ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * ASH_WARDER_AURA_PULSE_HZ) : 0;
 
-  // 1. 24-seg soft teal ground disc (strictly capped <= 0.14)
+  // 1. 24-seg soft teal ground disc (strictly capped <= 0.14, lazy fillStyle when clipped empty)
   const discColor =
     effFlash > 0 ? lerpColorHex(0x2ea89a, ASH_WARDER_FLASH_TEAL_HEX, effFlash) : 0x2ea89a;
   const discAlpha = clamp(
@@ -2863,8 +3232,7 @@ export function drawAshWarderBulwarkField(
     0,
     ASH_WARDER_AURA_MAX_FILL_ALPHA,
   );
-  g.fillStyle(discColor, discAlpha);
-  fillDiskFast(g, cx, cy, auraR, BULWARK_CIRCLE_UNIT_24, clipBounds);
+  fillDiskStyledFast(g, cx, cy, auraR, BULWARK_CIRCLE_UNIT_24, discColor, discAlpha, clipBounds);
 
   // 2. Thin 1.5px 16-seg outer containment ring (steady alpha >= 0.88 => CR >= 3.01:1 even over double-aura #333845 road lines, 32 tris)
   const ringColor =
@@ -2878,28 +3246,35 @@ export function drawAshWarderBulwarkField(
   const hexAlpha = clamp(0.9 + (0.04 + 0.04 * pulse01) * effFlash, 0, 0.98);
   drawRingFast(g, cx, cy, auraR, HEX_UNIT_6, 2.4, ringColor, hexAlpha, clipBounds);
 
-  // 4. Six vertex diamonds at HEX_UNIT_6 * auraR (12 tris, CR >= 3.75:1 even over double-aura #333845)
+  // 4. Six vertex diamonds at HEX_UNIT_6 * auraR (12 tris, CR >= 3.75:1 even over double-aura #333845, lazy fillStyle)
   const diamondColor =
     effFlash > 0
       ? lerpColorHex(ASH_WARDER_STEADY_CREST_HEX, ASH_WARDER_FLASH_CREST_HEX, effFlash)
       : ASH_WARDER_STEADY_CREST_HEX;
   const diamondAlpha = clamp(0.74 + (0.1 + 0.08 * pulse01) * effFlash, 0, 0.96);
-  g.fillStyle(diamondColor, diamondAlpha);
+  let diamondsStyled = false;
   for (let i = 0; i < 6; i += 1) {
     const vx = cx + HEX_UNIT_6[i * 2]! * auraR;
     const vy = cy + HEX_UNIT_6[i * 2 + 1]! * auraR;
-    fillQuadFast(
-      g,
-      vx,
-      vy - dRad,
-      vx + dRad,
-      vy,
-      vx,
-      vy + dRad,
-      vx - dRad,
-      vy,
-      clipBounds,
-    );
+    if (
+      clipQuadAndFillStyled(
+        g,
+        vx,
+        vy - dRad,
+        vx + dRad,
+        vy,
+        vx,
+        vy + dRad,
+        vx - dRad,
+        vy,
+        clipBounds,
+        diamondColor,
+        diamondAlpha,
+        diamondsStyled,
+      )
+    ) {
+      diamondsStyled = true;
+    }
   }
 }
 
@@ -3299,7 +3674,13 @@ export class AshlingAuraCollapsePool {
     flashIntensity: number,
     clipBounds?: TurretClipBounds,
   ): void {
-    if (!g || this.activeCount <= 0) {
+    if (
+      !g ||
+      typeof g !== 'object' ||
+      typeof g.fillStyle !== 'function' ||
+      (!isFastTriangleGraphics(g) && !hasCanvas2DPathMethods(g)) ||
+      this.activeCount <= 0
+    ) {
       return;
     }
     if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
@@ -3349,10 +3730,11 @@ export class AshlingAuraCollapsePool {
         clipBounds,
       );
 
-      // 2. Six inward-collapsing vertex diamond shards along HEX_UNIT_6 (single batched fillStyle)
+      // 2. Six inward-collapsing vertex diamond shards along HEX_UNIT_6 (lazy batched fillStyle)
       const radialLen = slot.shardHalfSize * 1.45;
       const perpHalf = slot.shardHalfSize * 0.62;
-      g.fillStyle(slotShardColor, slotShardPeakAlpha * fade);
+      const shardAlpha = slotShardPeakAlpha * fade;
+      let shardsStyled = false;
       for (let k = 0; k < 6; k += 1) {
         const ux = HEX_UNIT_6[k * 2]!;
         const uy = HEX_UNIT_6[k * 2 + 1]!;
@@ -3360,18 +3742,25 @@ export class AshlingAuraCollapsePool {
         const sy = slot.y + uy * slot.shardRadius;
         const px = -uy * perpHalf;
         const py = ux * perpHalf;
-        fillQuadFast(
-          g,
-          sx - ux * radialLen,
-          sy - uy * radialLen,
-          sx + px,
-          sy + py,
-          sx + ux * radialLen,
-          sy + uy * radialLen,
-          sx - px,
-          sy - py,
-          clipBounds,
-        );
+        if (
+          clipQuadAndFillStyled(
+            g,
+            sx - ux * radialLen,
+            sy - uy * radialLen,
+            sx + px,
+            sy + py,
+            sx + ux * radialLen,
+            sy + uy * radialLen,
+            sx - px,
+            sy - py,
+            clipBounds,
+            slotShardColor,
+            shardAlpha,
+            shardsStyled,
+          )
+        ) {
+          shardsStyled = true;
+        }
       }
     }
   }

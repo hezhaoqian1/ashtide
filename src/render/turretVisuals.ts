@@ -1,4 +1,10 @@
 import type { RecoilTier, TurretDelivery } from '../data/types.ts';
+import {
+  fillPolyCanvas2DInterleaved,
+  fillTriangleCanvas2D,
+  hasCanvas2DPolyMethods,
+  hasFastFillTriangle,
+} from './canvas2dFallback';
 import { clamp, clamp01, lerp } from './config';
 
 /** Reference asphalt tone used for WCAG 1.4.11 contrast verification. */
@@ -488,6 +494,15 @@ let activeClipMaxX = 0;
 let activeClipMinY = 0;
 let activeClipMaxY = 0;
 
+function isUsableTurretGraphics(g: GraphicsLike | null | undefined): g is GraphicsLike {
+  return Boolean(
+    g &&
+      typeof g === 'object' &&
+      typeof g.fillStyle === 'function' &&
+      (hasFastFillTriangle(g) || hasCanvas2DPolyMethods(g)),
+  );
+}
+
 function clampBetween(value: number, a: number, b: number): number {
   return a <= b ? clamp(value, a, b) : clamp(value, b, a);
 }
@@ -644,56 +659,6 @@ const MAX_SAFE_TURRET_CLIP_COORD = 1e6;
 const MAX_SAFE_TURRET_CLIP_VERTEX = 1_020_000;
 const MAX_SAFE_TURRET_RADIUS = 1e4;
 
-type Canvas2DPathGraphics = {
-  beginPath?(): unknown;
-  moveTo?(x: number, y: number): unknown;
-  lineTo?(x: number, y: number): unknown;
-  closePath?(): unknown;
-  fillPath?(): unknown;
-};
-
-function hasFastFillTriangle(g: GraphicsLike): boolean {
-  return typeof (g as unknown as { fillTriangle?: unknown }).fillTriangle === 'function';
-}
-
-function fillPolyFallbackCanvas2D(g: GraphicsLike, buf: Float64Array, count: number): void {
-  const cg = g as unknown as Canvas2DPathGraphics;
-  if (
-    typeof cg.beginPath !== 'function' ||
-    typeof cg.moveTo !== 'function' ||
-    typeof cg.lineTo !== 'function' ||
-    typeof cg.closePath !== 'function' ||
-    typeof cg.fillPath !== 'function'
-  ) {
-    return;
-  }
-  cg.beginPath();
-  cg.moveTo(buf[0]!, buf[1]!);
-  for (let i = 1; i < count; i += 1) {
-    cg.lineTo(buf[i * 2]!, buf[i * 2 + 1]!);
-  }
-  cg.closePath();
-  cg.fillPath();
-}
-
-function fillTriFallbackCanvas2D(
-  g: GraphicsLike,
-  x0: number,
-  y0: number,
-  x1: number,
-  y1: number,
-  x2: number,
-  y2: number,
-): void {
-  CLIP_TRI_BUF_A[0] = x0;
-  CLIP_TRI_BUF_A[1] = y0;
-  CLIP_TRI_BUF_A[2] = x1;
-  CLIP_TRI_BUF_A[3] = y1;
-  CLIP_TRI_BUF_A[4] = x2;
-  CLIP_TRI_BUF_A[5] = y2;
-  fillPolyFallbackCanvas2D(g, CLIP_TRI_BUF_A, 3);
-}
-
 function isInvalidTurretClipBounds(
   minX: number,
   maxX: number,
@@ -758,7 +723,7 @@ export function fillClippedTriangle(
     if (fastTri) {
       g.fillTriangle(x0, y0, x1, y1, x2, y2);
     } else {
-      fillTriFallbackCanvas2D(g, x0, y0, x1, y1, x2, y2);
+      fillTriangleCanvas2D(g, x0, y0, x1, y1, x2, y2);
     }
     return;
   }
@@ -810,7 +775,7 @@ export function fillClippedTriangle(
   }
 
   if (!fastTri) {
-    fillPolyFallbackCanvas2D(g, cur, count);
+    fillPolyCanvas2DInterleaved(g, cur, count);
     return;
   }
 
@@ -841,7 +806,7 @@ function emitTriangle(
     if (hasFastFillTriangle(g)) {
       g.fillTriangle(x0, y0, x1, y1, x2, y2);
     } else {
-      fillTriFallbackCanvas2D(g, x0, y0, x1, y1, x2, y2);
+      fillTriangleCanvas2D(g, x0, y0, x1, y1, x2, y2);
     }
     return;
   }
@@ -1248,6 +1213,7 @@ export function drawTurretBarrelProfile(
   overheated = false,
 ): void {
   if (
+    !isUsableTurretGraphics(g) ||
     !Number.isFinite(cx) ||
     !Number.isFinite(cy) ||
     Math.abs(cx) > MAX_SAFE_TURRET_CLIP_COORD ||
@@ -1401,7 +1367,8 @@ export function drawTurretBarrelProfile(
       g.fillStyle(COLOR_CHASSIS_DARK, 1);
       fillRotatedRectOffset(g, safeCx, safeCy, cos, sin, perpX, perpY, s + 40.6, s + 42.2, 0, 3.0);
       g.fillStyle(thermal.color, thermal.alpha);
-      g.fillTriangle(
+      emitTriangle(
+        g,
         safeCx + cos * tipBase + perpX * 2.8,
         safeCy + sin * tipBase + perpY * 2.8,
         safeCx + cos * tipEnd,
@@ -1475,7 +1442,8 @@ export function drawTurretBarrelProfile(
         const a = safeAngle + t * (Math.PI * 0.5) + 0.35;
         const aNext = a + 0.42;
         const tipA = a + 0.16;
-        g.fillTriangle(
+        emitTriangle(
+          g,
           discX + Math.cos(a) * (discR - 0.1),
           discY + Math.sin(a) * (discR - 0.1),
           discX + Math.cos(tipA) * (discR + 2.9),
@@ -1511,6 +1479,9 @@ export function drawDeliveryProjectile(
   reticleClipBounds?: TurretClipBounds,
 ): void {
   if (
+    !isUsableTurretGraphics(g) ||
+    !proj ||
+    typeof proj !== 'object' ||
     !Number.isFinite(proj.x) ||
     !Number.isFinite(proj.y) ||
     Math.abs(proj.x) > MAX_SAFE_TURRET_CLIP_COORD ||
@@ -1534,6 +1505,9 @@ export function drawDeliveryProjectile(
   const prevClipMinY = activeClipMinY;
   const prevClipMaxY = activeClipMaxY;
   if (clipBounds !== undefined) {
+    if (!clipBounds || typeof clipBounds !== 'object') {
+      return;
+    }
     const cMinX = clipBounds.minX;
     const cMaxX = clipBounds.maxX;
     const cMinY = clipBounds.minY;
@@ -1827,18 +1801,22 @@ export function drawDeliveryProjectile(
         // clipBounds allows the launching airborne mortar shell to emerge visibly from the turret barrel.
         let drawReticle = true;
         if (reticleClipBounds !== undefined) {
-          const rMinX = reticleClipBounds.minX;
-          const rMaxX = reticleClipBounds.maxX;
-          const rMinY = reticleClipBounds.minY;
-          const rMaxY = reticleClipBounds.maxY;
-          if (isInvalidTurretClipBounds(rMinX, rMaxX, rMinY, rMaxY)) {
+          if (!reticleClipBounds || typeof reticleClipBounds !== 'object') {
             drawReticle = false;
           } else {
-            activeClipEnabled = true;
-            activeClipMinX = rMinX;
-            activeClipMaxX = rMaxX;
-            activeClipMinY = rMinY;
-            activeClipMaxY = rMaxY;
+            const rMinX = reticleClipBounds.minX;
+            const rMaxX = reticleClipBounds.maxX;
+            const rMinY = reticleClipBounds.minY;
+            const rMaxY = reticleClipBounds.maxY;
+            if (isInvalidTurretClipBounds(rMinX, rMaxX, rMinY, rMaxY)) {
+              drawReticle = false;
+            } else {
+              activeClipEnabled = true;
+              activeClipMinX = rMinX;
+              activeClipMaxX = rMaxX;
+              activeClipMinY = rMinY;
+              activeClipMaxY = rMaxY;
+            }
           }
         }
         if (drawReticle) {
@@ -1981,6 +1959,9 @@ export function drawBurnZone(
   clipBounds?: TurretClipBounds,
 ): void {
   if (
+    !isUsableTurretGraphics(g) ||
+    !zone ||
+    typeof zone !== 'object' ||
     !Number.isFinite(zone.x) ||
     !Number.isFinite(zone.y) ||
     !Number.isFinite(zone.radius) ||
@@ -2001,6 +1982,9 @@ export function drawBurnZone(
   const prevClipMinY = activeClipMinY;
   const prevClipMaxY = activeClipMaxY;
   if (clipBounds !== undefined) {
+    if (!clipBounds || typeof clipBounds !== 'object') {
+      return;
+    }
     const cMinX = clipBounds.minX;
     const cMaxX = clipBounds.maxX;
     const cMinY = clipBounds.minY;

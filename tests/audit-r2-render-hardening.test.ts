@@ -105,6 +105,7 @@ import {
   sanitizeCooldownDtMs,
   writeExpansionAshlingHullVerts,
 } from '../src/render/index';
+import { drawTurretAimPreview } from '../src/render/turretAimPreview';
 import {
   CameraShakeController,
   MAX_CONTINUOUS_ACTIVE_MS,
@@ -2877,6 +2878,763 @@ describe('Audit R2 Render Hardening (P1-2, P1-4, P2-2)', () => {
         expect(vy).toBeGreaterThanOrEqual(74);
         expect(vy).toBeLessThanOrEqual(820);
       }
+    });
+  });
+
+  describe('Audit R17 Canvas2D Fallbacks, Near-1e6 Parity, Zero-Orphan fillStyle & Null Guards (R17-1..R17-4)', () => {
+    function makeC2DAndWGLSpies() {
+      let wglFillStyles = 0;
+      let wglStrokePaths = 0;
+      const wglTris: Array<[number, number, number, number, number, number]> = [];
+      const wglRects: Array<[number, number, number, number]> = [];
+      const wglG = {
+        fillStyle() {
+          wglFillStyles += 1;
+          return wglG;
+        },
+        lineStyle() {
+          return wglG;
+        },
+        fillRect(x: number, y: number, w: number, h: number) {
+          wglRects.push([x, y, w, h]);
+          return wglG;
+        },
+        fillTriangle(x0: number, y0: number, x1: number, y1: number, x2: number, y2: number) {
+          wglTris.push([x0, y0, x1, y1, x2, y2]);
+          return wglG;
+        },
+        beginPath() {
+          return wglG;
+        },
+        moveTo() {
+          return wglG;
+        },
+        lineTo() {
+          return wglG;
+        },
+        strokePath() {
+          wglStrokePaths += 1;
+          return wglG;
+        },
+      };
+
+      let c2dFillStyles = 0;
+      let c2dStrokePaths = 0;
+      const c2dPolys: Array<Array<[number, number]>> = [];
+      const c2dRects: Array<[number, number, number, number]> = [];
+      let curPoly: Array<[number, number]> = [];
+      const c2dG = {
+        fillStyle() {
+          c2dFillStyles += 1;
+          return c2dG;
+        },
+        lineStyle() {
+          return c2dG;
+        },
+        fillRect(x: number, y: number, w: number, h: number) {
+          c2dRects.push([x, y, w, h]);
+          return c2dG;
+        },
+        beginPath() {
+          curPoly = [];
+          return c2dG;
+        },
+        moveTo(x: number, y: number) {
+          curPoly.push([x, y]);
+          return c2dG;
+        },
+        lineTo(x: number, y: number) {
+          curPoly.push([x, y]);
+          return c2dG;
+        },
+        closePath() {
+          return c2dG;
+        },
+        fillPath() {
+          c2dPolys.push(curPoly);
+          return c2dG;
+        },
+        strokePath() {
+          c2dStrokePaths += 1;
+          return c2dG;
+        },
+      };
+
+      return {
+        wglG,
+        c2dG,
+        wglTris,
+        wglRects,
+        c2dPolys,
+        c2dRects,
+        getWglFillStyles: () => wglFillStyles,
+        getWglStrokePaths: () => wglStrokePaths,
+        getC2dFillStyles: () => c2dFillStyles,
+        getC2dStrokePaths: () => c2dStrokePaths,
+      };
+    }
+
+    it('[R17-1] renders all 6 turret barrel silhouettes on Canvas2D without TypeError and guards null/malformed g, proj, zone, and clipBounds in turretVisuals', () => {
+      const deliveries = [
+        'rapid_stream',
+        'pierce_slug',
+        'breach_scatter',
+        'escalating_lance',
+        'delayed_mortar',
+        'returning_blade',
+      ] as const;
+
+      for (const delivery of deliveries) {
+        const spies = makeC2DAndWGLSpies();
+        expect(
+          () =>
+            drawTurretBarrelProfile(
+              spies.c2dG as never,
+              270,
+              820,
+              -Math.PI / 2,
+              4,
+              delivery,
+              0.7,
+              true,
+              true,
+              1,
+            ),
+          `R17-1: Canvas2D drawTurretBarrelProfile(${delivery}) must not throw`,
+        ).not.toThrow();
+        expect(
+          spies.c2dPolys.length,
+          `R17-1: Canvas2D drawTurretBarrelProfile(${delivery}) must emit polygons`,
+        ).toBeGreaterThan(0);
+        expect(spies.getC2dStrokePaths()).toBe(0);
+      }
+
+      const validProj = {
+        x: 270,
+        y: 420,
+        vx: 0,
+        vy: -500,
+        radius: 6,
+        delivery: 'delayed_mortar' as const,
+        targetX: 270,
+        targetY: 300,
+        blastRadius: 68,
+        fuseProgress: 0.5,
+      };
+      const validZone = { x: 270, y: 400, radius: 60, remainingTicks: 60, maxTicks: 120 };
+      const malformedG = {} as never;
+      const validSpies = makeC2DAndWGLSpies();
+
+      expect(() =>
+        drawTurretBarrelProfile(null as never, 270, 820, -Math.PI / 2, 0, 'escalating_lance', 0.5, false, true, 1),
+      ).not.toThrow();
+      expect(() =>
+        drawTurretBarrelProfile(malformedG, 270, 820, -Math.PI / 2, 0, 'returning_blade', 0.5, false, true, 1),
+      ).not.toThrow();
+      expect(() => drawDeliveryProjectile(null as never, validProj, true, 1, 100)).not.toThrow();
+      expect(() => drawDeliveryProjectile(malformedG, validProj, true, 1, 100)).not.toThrow();
+      expect(() => drawDeliveryProjectile(validSpies.wglG as never, null as never, true, 1, 100)).not.toThrow();
+      expect(() =>
+        drawDeliveryProjectile(validSpies.wglG as never, validProj, true, 1, 100, null as never),
+      ).not.toThrow();
+      expect(() =>
+        drawDeliveryProjectile(
+          validSpies.wglG as never,
+          validProj,
+          true,
+          1,
+          100,
+          { minX: 50, maxX: 490, minY: 74, maxY: 820 },
+          null as never,
+        ),
+      ).not.toThrow();
+      expect(() => drawBurnZone(null as never, validZone, true, 1, 100)).not.toThrow();
+      expect(() => drawBurnZone(malformedG, validZone, true, 1, 100)).not.toThrow();
+      expect(() => drawBurnZone(validSpies.wglG as never, null as never, true, 1, 100)).not.toThrow();
+      expect(() =>
+        drawBurnZone(validSpies.wglG as never, validZone, true, 1, 100, null as never),
+      ).not.toThrow();
+    });
+
+    it('[R17-2] guards null g/verts and preserves near-1e6 straddling clipping parity in fillStarPolyFast and fillThickLineFast', () => {
+      const starVerts = new Float64Array([
+        999_990, 690,
+        1_000_008, 700,
+        999_990, 710,
+        999_982, 700,
+      ]);
+      const nearClip = { minX: 999_900, maxX: 1_000_000, minY: 74, maxY: 820 };
+
+      expect(() => fillStarPolyFast(null as never, 999_994, 700, starVerts, 4, nearClip)).not.toThrow();
+      expect(() =>
+        fillStarPolyFast(makeC2DAndWGLSpies().wglG as never, 270, 400, null as never, 4, nearClip),
+      ).not.toThrow();
+      expect(() =>
+        fillThickLineFast(null as never, 999_990, 700, 1_000_008, 700, 4, 0xf59e0b, 0.9, nearClip),
+      ).not.toThrow();
+
+      const starSpies = makeC2DAndWGLSpies();
+      fillStarPolyFast(starSpies.wglG, 999_994, 700, starVerts, 4, nearClip);
+      fillStarPolyFast(starSpies.c2dG, 999_994, 700, starVerts, 4, nearClip);
+      expect(
+        starSpies.wglTris.length,
+        'R17-2: WebGL fillStarPolyFast must clip (not drop) near-1e6 polygon straddling maxX=1e6',
+      ).toBeGreaterThan(0);
+      expect(
+        starSpies.c2dPolys.length,
+        'R17-2: Canvas2D fillStarPolyFast must clip (not drop) near-1e6 polygon straddling maxX=1e6',
+      ).toBeGreaterThan(0);
+      for (const [x0, y0, x1, y1, x2, y2] of starSpies.wglTris) {
+        for (const vx of [x0, x1, x2]) {
+          expect(vx).toBeGreaterThanOrEqual(nearClip.minX);
+          expect(vx).toBeLessThanOrEqual(nearClip.maxX);
+        }
+        for (const vy of [y0, y1, y2]) {
+          expect(vy).toBeGreaterThanOrEqual(nearClip.minY);
+          expect(vy).toBeLessThanOrEqual(nearClip.maxY);
+        }
+      }
+      for (const poly of starSpies.c2dPolys) {
+        for (const [vx, vy] of poly) {
+          expect(vx).toBeGreaterThanOrEqual(nearClip.minX);
+          expect(vx).toBeLessThanOrEqual(nearClip.maxX);
+          expect(vy).toBeGreaterThanOrEqual(nearClip.minY);
+          expect(vy).toBeLessThanOrEqual(nearClip.maxY);
+        }
+      }
+
+      const lineSpies = makeC2DAndWGLSpies();
+      fillThickLineFast(lineSpies.wglG, 999_990, 700, 1_000_008, 700, 4, 0xf59e0b, 0.9, nearClip);
+      fillThickLineFast(lineSpies.c2dG, 999_990, 700, 1_000_008, 700, 4, 0xf59e0b, 0.9, nearClip);
+      expect(
+        lineSpies.wglTris.length,
+        'R17-2: WebGL fillThickLineFast must clip (not drop) near-1e6 line straddling maxX=1e6',
+      ).toBeGreaterThan(0);
+      expect(
+        lineSpies.c2dPolys.length,
+        'R17-2: Canvas2D fillThickLineFast must clip (not drop) near-1e6 line straddling maxX=1e6',
+      ).toBeGreaterThan(0);
+      for (const [x0, y0, x1, y1, x2, y2] of lineSpies.wglTris) {
+        for (const vx of [x0, x1, x2]) {
+          expect(vx).toBeGreaterThanOrEqual(nearClip.minX);
+          expect(vx).toBeLessThanOrEqual(nearClip.maxX);
+        }
+        for (const vy of [y0, y1, y2]) {
+          expect(vy).toBeGreaterThanOrEqual(nearClip.minY);
+          expect(vy).toBeLessThanOrEqual(nearClip.maxY);
+        }
+      }
+      for (const poly of lineSpies.c2dPolys) {
+        for (const [vx, vy] of poly) {
+          expect(vx).toBeGreaterThanOrEqual(nearClip.minX);
+          expect(vx).toBeLessThanOrEqual(nearClip.maxX);
+          expect(vy).toBeGreaterThanOrEqual(nearClip.minY);
+          expect(vy).toBeLessThanOrEqual(nearClip.maxY);
+        }
+      }
+    });
+
+    it('[R17-3] emits 0 orphan fillStyle calls when clipped empty across fillThickLineFast, AshlingShieldShatterPool.draw, and drawAshWarderBulwarkField', () => {
+      const clip = { minX: 50, maxX: 490, minY: 74, maxY: 820 };
+
+      // 1. fillThickLineFast completely left of clipBounds
+      const lineSpies = makeC2DAndWGLSpies();
+      fillThickLineFast(lineSpies.wglG, 10, 400, 40, 400, 3, 0xf59e0b, 0.9, clip);
+      fillThickLineFast(lineSpies.c2dG, 10, 400, 40, 400, 3, 0xf59e0b, 0.9, clip);
+      expect(lineSpies.wglTris.length).toBe(0);
+      expect(lineSpies.getWglFillStyles(), 'R17-3a: WebGL fillThickLineFast clipped-empty emits 0 fillStyle').toBe(0);
+      expect(lineSpies.c2dPolys.length).toBe(0);
+      expect(lineSpies.getC2dFillStyles(), 'R17-3a: Canvas2D fillThickLineFast clipped-empty emits 0 fillStyle').toBe(0);
+
+      // 2. AshlingShieldShatterPool.draw with burst far left of minX=50
+      const shatterPool = new AshlingShieldShatterPool();
+      shatterPool.triggerShieldShatter(0, 400, 12);
+      const shatterSpies = makeC2DAndWGLSpies();
+      shatterPool.draw(shatterSpies.wglG, true, 1, clip);
+      shatterPool.draw(shatterSpies.c2dG, true, 1, clip);
+      expect(shatterSpies.wglTris.length).toBe(0);
+      expect(
+        shatterSpies.getWglFillStyles(),
+        'R17-3b: WebGL AshlingShieldShatterPool off-edge burst emits 0 fillStyle',
+      ).toBe(0);
+      expect(shatterSpies.c2dPolys.length).toBe(0);
+      expect(
+        shatterSpies.getC2dFillStyles(),
+        'R17-3b: Canvas2D AshlingShieldShatterPool off-edge burst emits 0 fillStyle',
+      ).toBe(0);
+
+      // 3. drawAshWarderBulwarkField corner miss (25, 49, r=32 => dist to (50,74) = 35.355 > maxReach = 35.2)
+      const bulwarkMiss = makeC2DAndWGLSpies();
+      drawAshWarderBulwarkField(bulwarkMiss.wglG, 25, 49, 32, true, 1, 500, clip);
+      drawAshWarderBulwarkField(bulwarkMiss.c2dG, 25, 49, 32, true, 1, 500, clip);
+      expect(bulwarkMiss.wglTris.length).toBe(0);
+      expect(
+        bulwarkMiss.getWglFillStyles(),
+        'R17-3c: WebGL drawAshWarderBulwarkField corner miss emits 0 fillStyle',
+      ).toBe(0);
+      expect(bulwarkMiss.c2dPolys.length).toBe(0);
+      expect(
+        bulwarkMiss.getC2dFillStyles(),
+        'R17-3c: Canvas2D drawAshWarderBulwarkField corner miss emits 0 fillStyle',
+      ).toBe(0);
+
+      // 4. drawAshWarderBulwarkField corner graze where circle enters clipBounds still renders clipped geometry
+      const bulwarkHit = makeC2DAndWGLSpies();
+      drawAshWarderBulwarkField(bulwarkHit.wglG, 25, 49, 44, true, 1, 500, clip);
+      drawAshWarderBulwarkField(bulwarkHit.c2dG, 25, 49, 44, true, 1, 500, clip);
+      expect(bulwarkHit.wglTris.length).toBeGreaterThan(0);
+      expect(bulwarkHit.c2dPolys.length).toBeGreaterThan(0);
+    });
+
+    it('[R17-4] supports Canvas2D fallback, null/malformed guards, and zero-orphan clipped fillStyle in drawTurretAimPreview, drawClimaxTideRecede, and drawClimaxVictoryCrest', () => {
+      const deliveries = [
+        'rapid_stream',
+        'pierce_slug',
+        'breach_scatter',
+        'escalating_lance',
+        'delayed_mortar',
+        'returning_blade',
+      ] as const;
+
+      for (const delivery of deliveries) {
+        const spies = makeC2DAndWGLSpies();
+        const input = {
+          delivery,
+          turretX: 270,
+          turretY: 820,
+          aimX: 270,
+          aimY: 420,
+          aimAngle: -Math.PI / 2,
+          roadLeft: 50,
+          roadRight: 490,
+          topEngageY: 74,
+          clipTopY: 114,
+          defenseLineY: 820,
+          heatRatio: 0.45,
+          spreadRad: 0.08,
+          heatSpreadRad: 0.04,
+          range: 700,
+          optimalRangeMax: 270,
+          blastRadius: 68,
+          shotsFired: 2,
+          inRedline: false,
+          overheated: false,
+          flashVisible: true,
+          flashIntensity: 1,
+          timeMs: 320,
+        };
+        expect(
+          () => drawTurretAimPreview(spies.c2dG as never, input),
+          `R17-4: Canvas2D drawTurretAimPreview(${delivery}) must not throw`,
+        ).not.toThrow();
+        expect(
+          spies.c2dPolys.length,
+          `R17-4: Canvas2D drawTurretAimPreview(${delivery}) must emit polygons`,
+        ).toBeGreaterThan(0);
+        expect(spies.getC2dStrokePaths()).toBe(0);
+      }
+
+      // Clipped-empty aim preview (clipTopY >= defenseLineY) emits 0 primitives AND 0 orphan fillStyle
+      const emptyAim = makeC2DAndWGLSpies();
+      const emptyAimInput = {
+        delivery: 'pierce_slug' as const,
+        turretX: 270,
+        turretY: 820,
+        aimX: 270,
+        aimY: 360,
+        aimAngle: -Math.PI / 2,
+        roadLeft: 50,
+        roadRight: 490,
+        topEngageY: 74,
+        clipTopY: 820,
+        defenseLineY: 820,
+        heatRatio: 0.2,
+        spreadRad: 0.02,
+        heatSpreadRad: 0.01,
+        range: 700,
+        optimalRangeMax: 270,
+        blastRadius: 68,
+        shotsFired: 0,
+        inRedline: false,
+        overheated: false,
+        flashVisible: true,
+        flashIntensity: 1,
+        timeMs: 320,
+      };
+      drawTurretAimPreview(emptyAim.wglG as never, emptyAimInput);
+      drawTurretAimPreview(emptyAim.c2dG as never, emptyAimInput);
+      expect(emptyAim.wglTris.length).toBe(0);
+      expect(emptyAim.getWglFillStyles(), 'R17-4: WebGL clipped-empty aim preview emits 0 fillStyle').toBe(0);
+      expect(emptyAim.c2dPolys.length).toBe(0);
+      expect(emptyAim.getC2dFillStyles(), 'R17-4: Canvas2D clipped-empty aim preview emits 0 fillStyle').toBe(0);
+
+      // Non-empty clip rect where mortar preview at aimY=120 sits completely above clipTopY=700 must emit 0 orphan fillStyle
+      const offMortar = makeC2DAndWGLSpies();
+      const offMortarInput = {
+        ...emptyAimInput,
+        delivery: 'delayed_mortar' as const,
+        aimY: 120,
+        clipTopY: 700,
+        defenseLineY: 820,
+      };
+      drawTurretAimPreview(offMortar.wglG as never, offMortarInput);
+      drawTurretAimPreview(offMortar.c2dG as never, offMortarInput);
+      expect(offMortar.wglTris.length).toBe(0);
+      expect(offMortar.getWglFillStyles(), 'R17-4b: WebGL clipped-out mortar preview emits 0 fillStyle').toBe(0);
+      expect(offMortar.c2dPolys.length).toBe(0);
+      expect(offMortar.getC2dFillStyles(), 'R17-4b: Canvas2D clipped-out mortar preview emits 0 fillStyle').toBe(0);
+
+      // Malformed / null guards on drawTurretAimPreview
+      expect(() => drawTurretAimPreview({} as never, emptyAimInput)).not.toThrow();
+
+      // Victory Outro: Canvas2D fallback + null/malformed guards
+      const outroCtrl = new ClimaxVictoryOutroController();
+      outroCtrl.start(true);
+      const snap = outroCtrl.update(2000, DEFAULT_ACCESSIBILITY);
+
+      const tideSpies = makeC2DAndWGLSpies();
+      expect(
+        () => drawClimaxTideRecede(tideSpies.c2dG as never, snap, DEFAULT_ACCESSIBILITY),
+        'R17-4: Canvas2D drawClimaxTideRecede must not throw',
+      ).not.toThrow();
+      expect(tideSpies.c2dRects.length).toBeGreaterThan(0);
+      expect(tideSpies.c2dPolys.length).toBeGreaterThan(0);
+      expect(tideSpies.getC2dStrokePaths()).toBe(0);
+
+      const crestSpies = makeC2DAndWGLSpies();
+      expect(
+        () => drawClimaxVictoryCrest(crestSpies.c2dG as never, { alpha: 1, scale: 1, flashEnabled: true, flashIntensity: 1 }),
+        'R17-4: Canvas2D drawClimaxVictoryCrest must not throw',
+      ).not.toThrow();
+      expect(crestSpies.c2dPolys.length).toBeGreaterThan(0);
+      expect(crestSpies.getC2dStrokePaths()).toBe(0);
+
+      expect(() => drawClimaxTideRecede(null as never, snap, DEFAULT_ACCESSIBILITY)).not.toThrow();
+      expect(() => drawClimaxTideRecede({} as never, snap, DEFAULT_ACCESSIBILITY)).not.toThrow();
+      expect(() => drawClimaxTideRecede(tideSpies.wglG as never, null as never, DEFAULT_ACCESSIBILITY)).not.toThrow();
+      expect(() => drawClimaxVictoryCrest(null as never, { alpha: 1 })).not.toThrow();
+      expect(() => drawClimaxVictoryCrest({} as never, { alpha: 1 })).not.toThrow();
+    });
+
+    it('[R17-5] preserves lazy fillStyle across clipped returning_blade return-dash chevron (clipTopY=480 color + clipTopY=630 non-zero fillStyle)', () => {
+      function makeColorTrackingSpies() {
+        let wglCurColor = -1;
+        let wglCurAlpha = -1;
+        let wglFillStyleCalls = 0;
+        const wglFillStyleColors: number[] = [];
+        const wglTriColors: number[] = [];
+        const wglG = {
+          fillStyle(color: number, alpha = 1) {
+            wglFillStyleCalls += 1;
+            wglCurColor = color;
+            wglCurAlpha = alpha;
+            wglFillStyleColors.push(color);
+            return wglG;
+          },
+          fillTriangle() {
+            wglTriColors.push(wglCurColor);
+            return wglG;
+          },
+        };
+
+        let c2dCurColor = -1;
+        let c2dCurAlpha = -1;
+        let c2dFillStyleCalls = 0;
+        const c2dFillStyleColors: number[] = [];
+        const c2dPolyColors: number[] = [];
+        const c2dG = {
+          fillStyle(color: number, alpha = 1) {
+            c2dFillStyleCalls += 1;
+            c2dCurColor = color;
+            c2dCurAlpha = alpha;
+            c2dFillStyleColors.push(color);
+            return c2dG;
+          },
+          beginPath() {
+            return c2dG;
+          },
+          moveTo() {
+            return c2dG;
+          },
+          lineTo() {
+            return c2dG;
+          },
+          closePath() {
+            return c2dG;
+          },
+          fillPath() {
+            c2dPolyColors.push(c2dCurColor);
+            return c2dG;
+          },
+        };
+
+        return {
+          wglG,
+          c2dG,
+          wglFillStyleColors,
+          wglTriColors,
+          c2dFillStyleColors,
+          c2dPolyColors,
+          getWglFillStyleCalls: () => wglFillStyleCalls,
+          getWglCurAlpha: () => wglCurAlpha,
+          getC2dFillStyleCalls: () => c2dFillStyleCalls,
+          getC2dCurAlpha: () => c2dCurAlpha,
+        };
+      }
+
+      const baseInput = {
+        delivery: 'returning_blade' as const,
+        turretX: 270,
+        turretY: 820,
+        aimX: 270,
+        aimY: 120,
+        aimAngle: -Math.PI / 2,
+        roadLeft: 50,
+        roadRight: 490,
+        topEngageY: 74,
+        defenseLineY: 820,
+        heatRatio: 0,
+        spreadRad: 0,
+        heatSpreadRad: 0,
+        range: 900,
+        optimalRangeMax: 270,
+        blastRadius: 26,
+        shotsFired: 0,
+        inRedline: false,
+        overheated: false,
+        flashVisible: true,
+        flashIntensity: 1,
+        timeMs: 0,
+      };
+
+      // Case 1: clipTopY = 480 — outbound dashes (k=0,1) emit cyan 0xc2ecff, return dashes i=0..3 + chevron clip empty,
+      // then visible return dashes i=4..6 MUST commit and render with gold 0xfef08a (never stale cyan 0xc2ecff).
+      const c480 = makeColorTrackingSpies();
+      drawTurretAimPreview(c480.wglG as never, { ...baseInput, clipTopY: 480 });
+      drawTurretAimPreview(c480.c2dG as never, { ...baseInput, clipTopY: 480 });
+      expect(c480.wglTriColors.length).toBeGreaterThan(0);
+      expect(c480.c2dPolyColors.length).toBeGreaterThan(0);
+      expect(
+        c480.wglFillStyleColors,
+        'R17-5 clipTopY=480 WebGL must commit gold return color 0xfef08a after clipped chevron',
+      ).toContain(0xfef08a);
+      expect(
+        c480.wglTriColors.filter((c) => c === 0xfef08a).length,
+        'R17-5 clipTopY=480 WebGL visible return dashes i=4..6 must render in 0xfef08a',
+      ).toBeGreaterThanOrEqual(6);
+      expect(
+        c480.c2dFillStyleColors,
+        'R17-5 clipTopY=480 Canvas2D must commit gold return color 0xfef08a after clipped chevron',
+      ).toContain(0xfef08a);
+      expect(
+        c480.c2dPolyColors.filter((c) => c === 0xfef08a).length,
+        'R17-5 clipTopY=480 Canvas2D visible return dashes i=4..6 must render in 0xfef08a',
+      ).toBeGreaterThanOrEqual(3);
+
+      // Case 2: clipTopY = 630 — all outbound dashes & return i=0..3 + chevron clip empty,
+      // then visible return dashes i=5,6 MUST emit exactly 1 fillStyle(0xfef08a) instead of 0 unstyled draws.
+      const c630 = makeColorTrackingSpies();
+      drawTurretAimPreview(c630.wglG as never, { ...baseInput, clipTopY: 630 });
+      drawTurretAimPreview(c630.c2dG as never, { ...baseInput, clipTopY: 630 });
+      expect(c630.wglTriColors.length).toBeGreaterThan(0);
+      expect(c630.c2dPolyColors.length).toBeGreaterThan(0);
+      expect(
+        c630.getWglFillStyleCalls(),
+        'R17-5 clipTopY=630 WebGL must commit fillStyle exactly once before visible return dashes',
+      ).toBe(1);
+      expect(
+        c630.wglTriColors.every((c) => c === 0xfef08a),
+        'R17-5 clipTopY=630 WebGL every drawn return triangle must use 0xfef08a (never unstyled -1)',
+      ).toBe(true);
+      expect(
+        c630.getC2dFillStyleCalls(),
+        'R17-5 clipTopY=630 Canvas2D must commit fillStyle exactly once before visible return dashes',
+      ).toBe(1);
+      expect(
+        c630.c2dPolyColors.every((c) => c === 0xfef08a),
+        'R17-5 clipTopY=630 Canvas2D every drawn return polygon must use 0xfef08a (never unstyled -1)',
+      ).toBe(true);
+    });
+
+    it('[R17-6] guards partial/poly-only Canvas2D Graphics in drawAshWarderBulwarkField, AshlingShieldShatterPool.draw, and fillClippedStyledQuadCanvas2D, and enforces sub-epsilon corner-graze clipping parity', () => {
+      const clip = { minX: 50, maxX: 490, minY: 74, maxY: 820 };
+      const shatter = new AshlingShieldShatterPool();
+      shatter.triggerShieldShatter(270, 380, 20);
+      const auraCollapse = new AshlingAuraCollapsePool();
+      auraCollapse.triggerAuraCollapse(270, 380, 96);
+
+      // 1. Partial Graphics `{ fillStyle() {} }` (missing beginPath/moveTo/lineTo/lineStyle/strokePath)
+      //    must fail closed with 0 throws and 0 orphan fillStyle calls (clipped & unclipped).
+      let partialFillStyles = 0;
+      const partialG = {
+        fillStyle() {
+          partialFillStyles += 1;
+          return partialG;
+        },
+      };
+      expect(
+        () => drawAshWarderBulwarkField(partialG as never, 270, 380, 96, true, 1, 0, clip),
+        'R17-6: clipped drawAshWarderBulwarkField must not throw on partial { fillStyle }',
+      ).not.toThrow();
+      expect(
+        () => drawAshWarderBulwarkField(partialG as never, 270, 380, 96, true, 1, 0),
+        'R17-6: unclipped drawAshWarderBulwarkField must not throw on partial { fillStyle }',
+      ).not.toThrow();
+      expect(
+        () => shatter.draw(partialG as never, true, 1, clip),
+        'R17-6: clipped AshlingShieldShatterPool.draw must not throw on partial { fillStyle }',
+      ).not.toThrow();
+      expect(
+        () => shatter.draw(partialG as never, true, 1),
+        'R17-6: unclipped AshlingShieldShatterPool.draw must not throw on partial { fillStyle }',
+      ).not.toThrow();
+      expect(
+        () => auraCollapse.draw(partialG as never, true, 1, clip),
+        'R17-6: clipped AshlingAuraCollapsePool.draw must not throw on partial { fillStyle }',
+      ).not.toThrow();
+      expect(
+        () => auraCollapse.draw(partialG as never, true, 1),
+        'R17-6: unclipped AshlingAuraCollapsePool.draw must not throw on partial { fillStyle }',
+      ).not.toThrow();
+      expect(
+        () =>
+          fillClippedStyledQuadCanvas2D(
+            partialG as never,
+            100,
+            100,
+            140,
+            100,
+            140,
+            140,
+            100,
+            140,
+            50,
+            490,
+            74,
+            820,
+            0x38bdf8,
+            0.8,
+            false,
+          ),
+        'R17-6: fillClippedStyledQuadCanvas2D must not throw on partial { fillStyle }',
+      ).not.toThrow();
+      expect(
+        partialFillStyles,
+        'R17-6: partial { fillStyle } must emit 0 orphan fillStyle calls across all ring/bulwark/shatter draws',
+      ).toBe(0);
+
+      // 2. Minimal Canvas2D poly-only Graphics (no lineStyle, no strokePath, no fillTriangle)
+      //    must render unclipped & clipped without TypeError.
+      let polyFillStyles = 0;
+      let polyFillPaths = 0;
+      const polyOnlyC2D = {
+        fillStyle() {
+          polyFillStyles += 1;
+          return polyOnlyC2D;
+        },
+        beginPath() {
+          return polyOnlyC2D;
+        },
+        moveTo() {
+          return polyOnlyC2D;
+        },
+        lineTo() {
+          return polyOnlyC2D;
+        },
+        closePath() {
+          return polyOnlyC2D;
+        },
+        fillPath() {
+          polyFillPaths += 1;
+          return polyOnlyC2D;
+        },
+      };
+      expect(
+        () => drawAshWarderBulwarkField(polyOnlyC2D as never, 270, 380, 96, true, 1, 0),
+        'R17-6: unclipped drawAshWarderBulwarkField must not throw on poly-only Canvas2D Graphics',
+      ).not.toThrow();
+      expect(
+        () => shatter.draw(polyOnlyC2D as never, true, 1),
+        'R17-6: unclipped AshlingShieldShatterPool.draw must not throw on poly-only Canvas2D Graphics',
+      ).not.toThrow();
+      expect(
+        () => auraCollapse.draw(polyOnlyC2D as never, true, 1),
+        'R17-6: unclipped AshlingAuraCollapsePool.draw must not throw on poly-only Canvas2D Graphics',
+      ).not.toThrow();
+      expect(polyFillStyles).toBeGreaterThan(0);
+      expect(polyFillPaths).toBeGreaterThan(0);
+
+      // 2b. Clipped-empty AshlingAuraCollapsePool.draw must emit 0 orphan fillStyle on both WebGL & Canvas2D
+      const offAura = new AshlingAuraCollapsePool();
+      offAura.triggerAuraCollapse(-500, -500, 96);
+      const offAuraSpies = makeC2DAndWGLSpies();
+      offAura.draw(offAuraSpies.wglG as never, true, 1, clip);
+      offAura.draw(offAuraSpies.c2dG as never, true, 1, clip);
+      expect(offAuraSpies.getWglFillStyles(), 'R17-6: clipped-empty AshlingAuraCollapsePool WebGL emits 0 fillStyle').toBe(0);
+      expect(offAuraSpies.getC2dFillStyles(), 'R17-6: clipped-empty AshlingAuraCollapsePool Canvas2D emits 0 fillStyle').toBe(0);
+
+      // 3. Corner-grazing sub-epsilon-area parity: quad clipping to a tiny corner triangle of
+      //    area2 = 0.5 * 1e-4 * 1e-4 = 5e-9 (<= 1e-6) must emit 0 fillStyle and 0 paths on Canvas2D,
+      //    matching WebGL exactly.
+      const grazeSpies = makeC2DAndWGLSpies();
+      const eps = 1e-4;
+      const emitted = fillClippedStyledQuadCanvas2D(
+        grazeSpies.c2dG as never,
+        50 - 10,
+        74 + eps,
+        50 + eps,
+        74 - 10,
+        50 - 20,
+        74 - 20,
+        50 - 30,
+        74 - 5,
+        50,
+        490,
+        74,
+        820,
+        0x38bdf8,
+        0.8,
+        false,
+      );
+      expect(
+        emitted,
+        'R17-6: fillClippedStyledQuadCanvas2D must reject sub-epsilon corner-grazing sliver (|area2| <= 1e-6)',
+      ).toBe(false);
+      expect(
+        grazeSpies.getC2dFillStyles(),
+        'R17-6: fillClippedStyledQuadCanvas2D must emit 0 orphan fillStyle on sub-epsilon corner sliver',
+      ).toBe(0);
+      expect(grazeSpies.c2dPolys.length).toBe(0);
+
+      // Also verify drawAshWarderBulwarkField corner-grazing parity between WebGL and Canvas2D
+      // Place center just outside top-left corner so outer hex ring grazes corner within ~1e-5px
+      const ringGrazeSpies = makeC2DAndWGLSpies();
+      const grazeR = 20;
+      const grazeHalfDiag = (grazeR + 1.2) * Math.SQRT1_2;
+      drawAshWarderBulwarkField(
+        ringGrazeSpies.wglG as never,
+        50 - grazeHalfDiag + 1e-5,
+        74 - grazeHalfDiag + 1e-5,
+        grazeR,
+        true,
+        1,
+        0,
+        clip,
+      );
+      drawAshWarderBulwarkField(
+        ringGrazeSpies.c2dG as never,
+        50 - grazeHalfDiag + 1e-5,
+        74 - grazeHalfDiag + 1e-5,
+        grazeR,
+        true,
+        1,
+        0,
+        clip,
+      );
+      expect(
+        ringGrazeSpies.getC2dFillStyles(),
+        'R17-6: corner-grazing drawAshWarderBulwarkField Canvas2D fillStyle count must match WebGL',
+      ).toBe(ringGrazeSpies.getWglFillStyles());
     });
   });
 });
