@@ -2845,9 +2845,9 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         s.worldGfx.clear();
         s.drawAsher(s.worldGfx, staggered, 270, 260, 1, 'elite');
         expect(s.worldGfx.strokePathCount).toBe(0);
-        const cyanHex = fi > 0 ? 0x7dd3fc : 0x5ea3cc;
-        const goldHex = fi > 0 ? 0xfbbf24 : 0xd99226;
-        const skidHex = fi > 0 ? 0xcbd5e1 : 0x94a3b8;
+        const cyanHex = lerpColorMonotonic(0x5ea3cc, 0x7dd3fc, fi);
+        const goldHex = lerpColorMonotonic(0xd99226, 0xfbbf24, fi);
+        const skidHex = lerpColorMonotonic(0x94a3b8, 0xcbd5e1, fi);
         const cyanOp = s.worldGfx.ops.find((o) => o.op === 'tri' && o.color === cyanHex);
         const goldOp = s.worldGfx.ops.find((o) => o.op === 'tri' && o.color === goldHex);
         const skidOp = s.worldGfx.ops.find((o) => o.op === 'tri' && o.color === skidHex);
@@ -8155,7 +8155,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         s.worldGfx.clear();
         internals.renderWorld(1);
         expect(s.worldGfx.strokePathCount, '0 WebGL strokePath on Breachfang stagger arc').toBe(0);
-        const goldHex = flashEnabled && flashIntensity > 0 ? 0xfbbf24 : 0xd99226;
+        const goldHex = lerpColorMonotonic(0xd99226, 0xfbbf24, flashEnabled ? flashIntensity : 0);
         // Filter outer countdown arc triangles (radial distance from (x, y) > 66px, excluding inner r+5..r+22 fracture ticks)
         return s.worldGfx.ops.filter((o) => {
           if (o.op !== 'tri' || o.color !== goldHex) return false;
@@ -9779,7 +9779,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         expect(s.fxGfx.strokePathCount).toBe(0);
 
         const coreRimColor = fi > 0 ? 0xfbbf24 : 0xd4a56a;
-        const rayColor = fi > 0 ? 0xfde047 : 0xd4a56a;
+        const rayColor = lerpColorMonotonic(0xd4a56a, 0xfde047, fi);
         const coreRimOp = s.fxGfx.ops.find(
           (o) =>
             o.op === 'tri' &&
@@ -9799,7 +9799,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         prevCoreRimLum = coreRimLum;
 
         const rayOp = s.fxGfx.ops.find(
-          (o) => o.op === 'tri' && o.color === rayColor && (o.alpha ?? 0) >= (fi > 0 ? 0.58 : 0.7),
+          (o) => o.op === 'tri' && o.color === rayColor && (o.alpha ?? 0) >= 0.7,
         );
         expect(rayOp, `fi=${fi} spark ray drawn with elevated alpha`).toBeDefined();
         expect(
@@ -20530,36 +20530,48 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         expect(sGl.worldGfx.strokePathCount, `interrupt stagger fi=${fi} WebGL 0 strokePath`).toBe(0);
 
         const stagOps = sGl.worldGfx.ops.slice(baseOpCount);
-        const expectedGold = fi > 0 ? 0xfbbf24 : 0xd99226;
-        const expectedSteel = fi > 0 ? 0xcbd5e1 : 0x94a3b8;
-        const expectedCyan = fi > 0 ? 0x7dd3fc : 0x5ea3cc;
+        const expectedGold = lerpColorMonotonic(0xd99226, 0xfbbf24, fi);
+        const expectedSteel = lerpColorMonotonic(0x94a3b8, 0xcbd5e1, fi);
+        const expectedCyan = lerpColorMonotonic(0x5ea3cc, 0x7dd3fc, fi);
 
-        // First skid op (steel) & second skid op (cyan) must be preceded by 0x0d1015@0.85 dark backing triangles
+        // Strict 2-Pass ([R61-C3-1]): ALL 0x0d1015@0.85 dark backings & 0x0b0e14 countdown trough precede ALL bright foregrounds (inner cyan ring, countdown gold arc, radial ticks, steel & cyan skids)
         const firstSteelIdx = stagOps.findIndex((o) => o.op === 'tri' && o.color === expectedSteel);
         expect(firstSteelIdx, `stagger fi=${fi}: steel skid present`).toBeGreaterThan(0);
-        const skidBackOp = stagOps[firstSteelIdx - 1]!;
-        expect(skidBackOp.color, `stagger fi=${fi}: dark backing immediately precedes steel skid`).toBe(
+        const firstBrightIdx = stagOps.findIndex(
+          (o) => o.op === 'tri' && (o.color === expectedCyan || o.color === expectedGold || o.color === expectedSteel),
+        );
+        let lastDarkBackIdx = -1;
+        for (let i = 0; i < stagOps.length; i += 1) {
+          const c = stagOps[i]!.color;
+          if (stagOps[i]!.op === 'tri' && (c === BOSS_RING_BACKING_COLOR || c === 0x0b0e14)) {
+            lastDarkBackIdx = i;
+          }
+        }
+        expect(firstBrightIdx, `stagger fi=${fi}: bright fg starts after dark pass`).toBeGreaterThan(0);
+        expect(lastDarkBackIdx, `stagger fi=${fi}: strict 2-Pass — all dark backings precede all bright foregrounds`).toBeLessThan(firstBrightIdx);
+        const skidBackOp = stagOps[lastDarkBackIdx]!;
+        expect(skidBackOp.color, `stagger fi=${fi}: Pass-1 ends with 0x0d1015 skid dark backing`).toBe(
           BOSS_RING_BACKING_COLOR,
         );
         expect(skidBackOp.alpha, `stagger fi=${fi}: skid backing alpha >= 0.85`).toBeGreaterThanOrEqual(
           BOSS_RING_BACKING_ALPHA - 1e-4,
         );
 
-        // Count dark backing triangles emitted AFTER the countdown arc (specifically for 4 ticks [8 tris] + 4 skids [8 tris] = 16 tris)
+        // Count Pass-1 dark backing triangles emitted AFTER the countdown arc trough (inner ring [16 tris] + 4 ticks [8 tris] + 4 skids [8 tris] = 32 tris)
         const lastArcTroughIdx = stagOps.findIndex((o) => o.op === 'tri' && o.color === 0x0b0e14);
         const postArcBackTris = stagOps
           .slice(Math.max(0, lastArcTroughIdx))
           .filter((o) => o.op === 'tri' && o.color === BOSS_RING_BACKING_COLOR && o.alpha >= 0.85 - 1e-4);
         expect(
           postArcBackTris.length,
-          `stagger fi=${fi}: 4 radial ticks (8 tris) + 4 recoil skids (8 tris) = 16 dark backing tris`,
-        ).toBe(16);
+          `stagger fi=${fi}: inner ring (16 tris) + 4 radial ticks (8 tris) + 4 recoil skids (8 tris) = 32 dark backing tris`,
+        ).toBe(32);
 
-        // Find the last radial tick gold op (preceding the skids) and confirm its backing precedes it
+        // Find the radial tick gold op (in Pass 2, preceding the steel skids) and confirm Pass-1 backings precede it
         const goldTickIdx = stagOps.findIndex(
-          (o, idx) => idx > lastArcTroughIdx && idx < firstSteelIdx && o.op === 'tri' && o.color === expectedGold && stagOps[idx - 1]?.color === BOSS_RING_BACKING_COLOR,
+          (o, idx) => idx >= firstBrightIdx && idx < firstSteelIdx && o.op === 'tri' && o.color === expectedGold,
         );
-        expect(goldTickIdx, `stagger fi=${fi}: dark backing precedes radial gold ticks`).toBeGreaterThan(0);
+        expect(goldTickIdx, `stagger fi=${fi}: radial gold ticks rendered after Pass-1 dark backings`).toBeGreaterThan(lastDarkBackIdx);
 
         const tickOp = stagOps[goldTickIdx]!;
         const steelOp = stagOps[firstSteelIdx]!;
@@ -20645,9 +20657,9 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         prevRimLum = rimLum;
 
         // 5B. Radial shrapnel spark rays preceded by 0x0d1015 dark backing rays
-        const rayColor = fi > 0 ? 0xfde047 : 0xd4a56a;
+        const rayColor = lerpColorMonotonic(0xd4a56a, 0xfde047, fi);
         const rayIdx = sGl.fxGfx.ops.findIndex(
-          (o, idx) => idx > rimIdx && o.op === 'tri' && o.color === rayColor && o.alpha >= (fi > 0 ? 0.58 : 0.7),
+          (o, idx) => idx > rimIdx && o.op === 'tri' && o.color === rayColor && o.alpha >= 0.7,
         );
         expect(rayIdx, `Boss death fi=${fi}: radial spark rays present`).toBeGreaterThan(rimIdx);
         const rayBackOp = sGl.fxGfx.ops[rayIdx - 1]!;
