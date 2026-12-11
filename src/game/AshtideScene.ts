@@ -8173,6 +8173,10 @@ export class AshtideScene extends Phaser.Scene {
         this.touchTracker.isUiPointerCaptured(pointerId) ||
         this.touchTracker.isPointerSuppressed(pointerId)
       ) {
+        if (!wasTouch && !pointer.rightButtonDown()) {
+          this.suppressRightCoolUntilRelease = false;
+          this.pointerDownRight = false;
+        }
         if (!this.touchTracker.isAimPointerActive() && !isDown) {
           this.pillPointerCaptured = false;
         }
@@ -8350,6 +8354,10 @@ export class AshtideScene extends Phaser.Scene {
             this.pillPointerCaptured = true;
             this.pointerDownLeft = false;
             this.leftClickBuffered = false;
+            if (!wasTouch && pointer.rightButtonDown()) {
+              this.suppressRightCoolUntilRelease = true;
+              this.pointerDownRight = false;
+            }
           }
           return;
         }
@@ -8516,6 +8524,10 @@ export class AshtideScene extends Phaser.Scene {
           this.pillPointerCaptured = true;
           this.pointerDownLeft = false;
           this.leftClickBuffered = false;
+          if (!wasTouch && pointer.rightButtonDown()) {
+            this.suppressRightCoolUntilRelease = true;
+            this.pointerDownRight = false;
+          }
         }
         return;
       }
@@ -8690,7 +8702,19 @@ export class AshtideScene extends Phaser.Scene {
         return;
       }
 
-      if (isRightClick) {
+      if (isRightButtonPress) {
+        if (this.touchTracker.isUiPointerCaptured(pointerId)) {
+          this.touchTracker.onPointerUp(pointerId, nowMs);
+        }
+        this.suppressRightCoolUntilRelease = false;
+        if (!this.touchTracker.isAimPointerActive()) {
+          this.pillPointerCaptured = false;
+        }
+        this.aimX = lx;
+        this.aimY = ly;
+        this.pointerDownRight = true;
+        this.leftClickBuffered = false;
+      } else if (isRightClick && !this.suppressRightCoolUntilRelease) {
         this.aimX = lx;
         this.aimY = ly;
         this.pointerDownRight = true;
@@ -9220,6 +9244,7 @@ export class AshtideScene extends Phaser.Scene {
           this.pointerDownRight = false;
           this.leftClickBuffered = false;
           this.suppressLeftFireUntilRelease = false;
+          this.suppressRightCoolUntilRelease = false;
           return;
         }
 
@@ -9241,6 +9266,7 @@ export class AshtideScene extends Phaser.Scene {
           this.touchTracker.hasActiveTouchPointer() ||
           this.pointerDownLeft ||
           this.pointerDownRight ||
+          this.suppressRightCoolUntilRelease ||
           this.leftClickBuffered ||
           this.overheatMisfireTapMs > 0 ||
           this.touchUpgradeDownPointerId !== null ||
@@ -9269,6 +9295,7 @@ export class AshtideScene extends Phaser.Scene {
         this.touchTracker.hasActiveTouchPointer() ||
         this.pointerDownLeft ||
         this.pointerDownRight ||
+        this.suppressRightCoolUntilRelease ||
         this.leftClickBuffered ||
         this.overheatMisfireTapMs > 0 ||
         this.touchUpgradeDownPointerId !== null ||
@@ -9381,6 +9408,7 @@ export class AshtideScene extends Phaser.Scene {
           this.pointerDownRight = false;
           this.leftClickBuffered = false;
           this.suppressLeftFireUntilRelease = false;
+          this.suppressRightCoolUntilRelease = false;
           return;
         }
 
@@ -9398,6 +9426,7 @@ export class AshtideScene extends Phaser.Scene {
           this.touchTracker.hasActiveTouchPointer() ||
           this.pointerDownLeft ||
           this.pointerDownRight ||
+          this.suppressRightCoolUntilRelease ||
           this.leftClickBuffered ||
           this.overheatMisfireTapMs > 0 ||
           this.touchUpgradeDownPointerId !== null ||

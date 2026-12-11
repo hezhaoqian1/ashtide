@@ -4039,6 +4039,105 @@ describe('ProceduralMusicEngine', () => {
       runTransition('suspend', (e) => e.suspend(1.01));
       runTransition('reset', (e) => e.reset(false));
     });
+
+    it('[R5.13 Audit P2-3 & P2-4] reuses single source.onended handler across retireStoppedVoice & fadeOutVoice (zero closure reallocation) and prevents double-finalize on sync stop() onended', () => {
+      type VoiceInternal = {
+        spawnToneVoice(
+          shape: OscillatorType,
+          startHz: number,
+          endHz: number | undefined,
+          startTime: number,
+          durationSec: number,
+          attackSec: number,
+          sustainSec: number,
+          peakGain: number,
+          priority: 1 | 2 | 3 | 4,
+        ): void;
+        fadingVoices: Array<{ source: MockOscillatorNode }>;
+      };
+
+      // (a) retireStoppedVoice preserves exact source.onended reference (zero closure churn) & drains cleanly
+      {
+        const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+        const engine = new ProceduralMusicEngine({ musicVolume: 0.5 });
+        ctx.currentTime = 1.0;
+        engine.attachGraphIfNeeded(ctx, masterGain, whiteBuf, pinkBuf, 1.0);
+        const internal = engine as unknown as VoiceInternal;
+
+        internal.spawnToneVoice('sine', 220, undefined, 1.0, 0.08, 0.004, 0.01, 0.05, 1);
+        const osc = ctx.oscillators[0]!;
+        const initialHandler = osc.onended;
+        expect(initialHandler).toBeTypeOf('function');
+
+        // Advance to stopTime (1.085) <= now < expiresAtSec (1.105) -> retireStoppedVoice moves to fadingVoices
+        ctx.currentTime = 1.09;
+        engine.getTelemetry(); // triggers pruneExpiredVoices(1.09)
+        expect(internal.fadingVoices.some((v) => v.source === osc)).toBe(true);
+        expect(osc.onended).toBe(initialHandler); // ZERO closure reallocation!
+
+        osc.triggerEnded();
+        expect(internal.fadingVoices.length).toBe(0);
+        expect(osc.disconnectCount).toBe(1);
+        engine.dispose();
+      }
+
+      // (b) fadeOutVoice (live & post-endTime branches) preserves exact source.onended reference
+      {
+        const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+        const engine = new ProceduralMusicEngine({ musicVolume: 0.5 });
+        ctx.currentTime = 1.0;
+        engine.attachGraphIfNeeded(ctx, masterGain, whiteBuf, pinkBuf, 1.0);
+        const internal = engine as unknown as VoiceInternal;
+
+        internal.spawnToneVoice('sine', 220, undefined, 1.0, 0.4, 0.005, 0.1, 0.05, 1);
+        const liveOsc = ctx.oscillators[0]!;
+        const liveHandler = liveOsc.onended;
+        ctx.currentTime = 1.05;
+        engine.suspend(1.05);
+        expect(internal.fadingVoices.some((v) => v.source === liveOsc)).toBe(true);
+        expect(liveOsc.onended).toBe(liveHandler); // ZERO closure reallocation!
+        liveOsc.triggerEnded();
+        expect(liveOsc.disconnectCount).toBe(1);
+        engine.dispose();
+      }
+
+      // (c) [Audit P2-4] Sync onended fired inside stop() during stopAllVoicesWithFade MUST NOT double-disconnect!
+      {
+        const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+        const engine = new ProceduralMusicEngine({ musicVolume: 0.5 });
+        ctx.currentTime = 1.0;
+        engine.update(ctx, masterGain, whiteBuf, pinkBuf, makeState({ phase: 'combat', tide: 1 }), 1.0);
+        engine.reset(false);
+        ctx.currentTime = 1.0;
+        engine.update(ctx, masterGain, whiteBuf, pinkBuf, makeState({ phase: 'combat', tide: 1 }), 1.0);
+
+        const internal = engine as unknown as VoiceInternal;
+        const idx = ctx.oscillators.length;
+        internal.spawnToneVoice('triangle', 330, undefined, 1.03, 0.32, 0.005, 0.1, 0.06, 1);
+        const futureOsc = ctx.oscillators[idx]!;
+        let pad = 0;
+        while (engine.getTelemetry().activeMusicVoices < MAX_MUSIC_VOICES) {
+          internal.spawnToneVoice('sine', 110 + pad * 10, undefined, 1.0, 0.6, 0.005, 0.2, 0.05, 4);
+          pad += 1;
+        }
+        // Preempt futureOsc at lookahead 1.10s -> moves into fadingVoices with startedAtSec=1.03
+        internal.spawnToneVoice('sawtooth', 440, undefined, 1.1, 0.2, 0.005, 0.05, 0.05, 4);
+        expect(internal.fadingVoices.some((v) => v.source === futureOsc)).toBe(true);
+
+        // Simulate synchronous onended fired by stop() inside stopAllVoicesWithFade()
+        const origStop = futureOsc.stop.bind(futureOsc);
+        futureOsc.stop = (when?: number): void => {
+          origStop(when);
+          futureOsc.triggerEnded();
+        };
+
+        ctx.currentTime = 1.01;
+        engine.update(ctx, masterGain, whiteBuf, pinkBuf, makeState({ phase: 'defeat' }), 1.01);
+        expect(futureOsc.disconnectCount).toBe(1); // MUST be exactly 1 (never double-finalized!)
+        expect(internal.fadingVoices.some((v) => v.source === futureOsc)).toBe(false);
+        engine.dispose();
+      }
+    });
   });
 
   describe('static hygiene invariants on src/audio/musicEngine.ts', () => {

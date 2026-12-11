@@ -2425,4 +2425,235 @@ describe('M5.2-B AshtideScene Independent BGM Controls & Persistence', () => {
     rawScene.shakeKeyLabel = savedShake;
     rawScene.flashKeyLabel = savedFlash;
   });
+
+  it('[R5.13 Audit P1-1 & P1-2] clears suppressRightCoolUntilRelease across pointercancel/dropped-pointerup/highway-RMB, blocks RMB-pill+LMB-highway bypass, and never freezes pointerDownRight on RMB+LMB/MMB pill clicks', () => {
+    const { s, env: browser } = createScene();
+    s.sim.phase = 'combat';
+
+    // 1A. Right-click AUDIO_PILL -> window pointercancel -> fresh highway RMB + 1px move MUST keep pointerDownRight = true!
+    s.input.emit('pointerdown', {
+      id: 0,
+      x: 400,
+      y: 930,
+      button: 2,
+      isDown: true,
+      wasTouch: false,
+      leftButtonDown: () => false,
+      rightButtonDown: () => true,
+    });
+    expect(s.soundEngine.isMusicEnabled()).toBe(false);
+    browser.emitWindowEvent('pointercancel', { pointerType: 'mouse', pointerId: 0 });
+
+    s.input.emit('pointerdown', {
+      id: 0,
+      x: 270,
+      y: 400,
+      button: 2,
+      isDown: true,
+      wasTouch: false,
+      leftButtonDown: () => false,
+      rightButtonDown: () => true,
+    });
+    expect(s.pointerDownRight).toBe(true);
+    s.input.emit('pointermove', {
+      id: 0,
+      x: 271,
+      y: 400,
+      isDown: true,
+      wasTouch: false,
+      leftButtonDown: () => false,
+      rightButtonDown: () => true,
+    });
+    expect(s.pointerDownRight).toBe(true);
+    expect(s.aimX).toBe(271);
+    s.input.emit('pointerup', {
+      id: 0,
+      x: 271,
+      y: 400,
+      button: 2,
+      isDown: false,
+      wasTouch: false,
+      leftButtonDown: () => false,
+      rightButtonDown: () => false,
+    });
+
+    // 1B. Dropped pointerup after AUDIO_PILL right-click -> fresh highway RMB MUST clear stale UI capture & suppression!
+    s.input.emit('pointerdown', {
+      id: 10,
+      x: 400,
+      y: 930,
+      button: 2,
+      isDown: true,
+      wasTouch: false,
+      leftButtonDown: () => false,
+      rightButtonDown: () => true,
+    });
+    expect(s.pillPointerCaptured).toBe(true);
+    // No pointerup! Fresh RMB directly on highway:
+    s.input.emit('pointerdown', {
+      id: 10,
+      x: 260,
+      y: 410,
+      button: 2,
+      isDown: true,
+      wasTouch: false,
+      leftButtonDown: () => false,
+      rightButtonDown: () => true,
+    });
+    expect(s.pillPointerCaptured).toBe(false);
+    expect(s.pointerDownRight).toBe(true);
+    s.input.emit('pointermove', {
+      id: 10,
+      x: 265,
+      y: 415,
+      isDown: true,
+      wasTouch: false,
+      leftButtonDown: () => false,
+      rightButtonDown: () => true,
+    });
+    expect(s.pointerDownRight).toBe(true);
+    expect(s.aimX).toBe(265);
+    expect(s.aimY).toBe(415);
+    s.input.emit('pointerup', {
+      id: 10,
+      x: 265,
+      y: 415,
+      button: 2,
+      isDown: false,
+      wasTouch: false,
+      leftButtonDown: () => false,
+      rightButtonDown: () => false,
+    });
+
+    // 1C. Hold RMB on AUDIO_PILL -> drag to highway -> chord LMB (button=0) MUST NOT bypass suppressRightCoolUntilRelease!
+    s.aimX = 150;
+    s.aimY = 300;
+    s.input.emit('pointerdown', {
+      id: 11,
+      x: 400,
+      y: 930,
+      button: 2,
+      isDown: true,
+      wasTouch: false,
+      leftButtonDown: () => false,
+      rightButtonDown: () => true,
+    });
+    expect(s.pointerDownRight).toBe(false);
+    s.input.emit('pointerdown', {
+      id: 11,
+      x: 270,
+      y: 400,
+      button: 0,
+      isDown: true,
+      wasTouch: false,
+      leftButtonDown: () => true,
+      rightButtonDown: () => true,
+    });
+    expect(s.pointerDownRight).toBe(false);
+    s.input.emit('pointerup', {
+      id: 11,
+      x: 270,
+      y: 400,
+      button: 2,
+      isDown: false,
+      wasTouch: false,
+      leftButtonDown: () => false,
+      rightButtonDown: () => false,
+    });
+
+    // 2. [P1-2] Hold RMB on highway -> LMB on AUDIO_PILL (or MMB on bottom bar) -> release RMB while LMB/MMB still held
+    //    MUST NOT leave pointerDownRight stuck true!
+    s.input.emit('pointerdown', {
+      id: 12,
+      x: 260,
+      y: 420,
+      button: 2,
+      isDown: true,
+      wasTouch: false,
+      leftButtonDown: () => false,
+      rightButtonDown: () => true,
+    });
+    expect(s.pointerDownRight).toBe(true);
+
+    // Chord LMB on AUDIO_PILL while RMB held
+    s.input.emit('pointerdown', {
+      id: 12,
+      x: 400,
+      y: 930,
+      button: 0,
+      isDown: true,
+      wasTouch: false,
+      leftButtonDown: () => true,
+      rightButtonDown: () => true,
+    });
+    expect(s.audioMuted).toBe(true);
+    expect(s.pointerDownRight).toBe(false);
+
+    // Release RMB while LMB stays held & move mouse -> pointerDownRight MUST stay false!
+    s.input.emit('pointermove', {
+      id: 12,
+      x: 280,
+      y: 420,
+      isDown: true,
+      wasTouch: false,
+      leftButtonDown: () => true,
+      rightButtonDown: () => false,
+    });
+    expect(s.pointerDownRight).toBe(false);
+    s.input.emit('pointerup', {
+      id: 12,
+      x: 280,
+      y: 420,
+      button: 0,
+      isDown: false,
+      wasTouch: false,
+      leftButtonDown: () => false,
+      rightButtonDown: () => false,
+    });
+    s.keysByCode.get(77)!.emit('down'); // restore unmuted
+
+    // Same check for MMB (button=1) on bottom bar while RMB held
+    s.input.emit('pointerdown', {
+      id: 13,
+      x: 260,
+      y: 420,
+      button: 2,
+      isDown: true,
+      wasTouch: false,
+      leftButtonDown: () => false,
+      rightButtonDown: () => true,
+    });
+    expect(s.pointerDownRight).toBe(true);
+    s.input.emit('pointerdown', {
+      id: 13,
+      x: 400,
+      y: 930,
+      button: 1,
+      isDown: true,
+      wasTouch: false,
+      leftButtonDown: () => false,
+      rightButtonDown: () => true,
+    });
+    expect(s.pointerDownRight).toBe(false);
+    s.input.emit('pointermove', {
+      id: 13,
+      x: 290,
+      y: 420,
+      isDown: true,
+      wasTouch: false,
+      leftButtonDown: () => false,
+      rightButtonDown: () => false,
+    });
+    expect(s.pointerDownRight).toBe(false);
+    s.input.emit('pointerup', {
+      id: 13,
+      x: 290,
+      y: 420,
+      button: 1,
+      isDown: false,
+      wasTouch: false,
+      leftButtonDown: () => false,
+      rightButtonDown: () => false,
+    });
+  });
 });

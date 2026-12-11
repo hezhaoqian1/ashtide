@@ -88,6 +88,7 @@ interface ActiveMusicVoice {
   fadeStartSec: number;
   expiresAtSec: number;
   released: boolean;
+  fading: boolean;
   panRecentered: boolean;
 }
 
@@ -840,18 +841,6 @@ export class ProceduralMusicEngine {
 
     if (canFadeLiveGraph) {
       this.stopAllVoicesWithFade(resetNow);
-      const fading = this.fadingVoices;
-      for (let i = fading.length - 1; i >= 0; i -= 1) {
-        const voice = fading[i];
-        if (
-          voice !== undefined &&
-          (voice.expiresAtSec <= resetNow || voice.startedAtSec > resetNow)
-        ) {
-          voice.source.onended = null;
-          safeStop(voice.source);
-          this.finalizeFadingVoice(voice);
-        }
-      }
     } else {
       this.stopAllVoicesImmediate();
     }
@@ -2888,13 +2877,19 @@ export class ProceduralMusicEngine {
       fadeStartSec: Number.POSITIVE_INFINITY,
       expiresAtSec: stopTime + VOICE_EXPIRY_MARGIN_SEC,
       released: false,
+      fading: false,
       panRecentered: false,
     };
 
     this.activeVoices.push(voice);
 
     source.onended = () => {
-      this.releaseVoiceImmediate(voice, false);
+      if (!voice.released) {
+        this.releaseVoiceImmediate(voice, false);
+      } else if (voice.fading) {
+        voice.fading = false;
+        this.finalizeFadingVoice(voice);
+      }
     };
   }
 
@@ -2958,21 +2953,13 @@ export class ProceduralMusicEngine {
           : this.lastUpdateNowSec;
       const clockNow = Math.min(fadeStart, Math.max(this.lastUpdateNowSec, rawCtxNow));
       if (clockNow >= voice.expiresAtSec) {
+        voice.fading = false;
         voice.source.onended = null;
         disconnectVoiceNodes(voice);
         return;
       }
-      let finalized = false;
-      voice.source.onended = () => {
-        if (finalized) {
-          return;
-        }
-        finalized = true;
-        this.finalizeFadingVoice(voice);
-      };
-      if (!finalized) {
-        this.pushFadingVoice(voice);
-      }
+      voice.fading = true;
+      this.pushFadingVoice(voice);
       return;
     }
 
@@ -2989,21 +2976,15 @@ export class ProceduralMusicEngine {
       gainParam.linearRampToValueAtTime(0, fadeEnd);
       voice.fadeStartSec = fadeStart;
 
-      let finalized = false;
-      voice.source.onended = () => {
-        if (finalized) {
-          return;
-        }
-        finalized = true;
-        this.finalizeFadingVoice(voice);
-      };
+      voice.fading = true;
       safeStopAt(voice.source, stopAt);
 
-      if (!finalized) {
+      if (voice.fading) {
         voice.expiresAtSec = stopAt + VOICE_EXPIRY_MARGIN_SEC;
         this.pushFadingVoice(voice);
       }
     } catch {
+      voice.fading = false;
       voice.source.onended = null;
       safeStop(voice.source);
       disconnectVoiceNodes(voice);
@@ -3035,6 +3016,7 @@ export class ProceduralMusicEngine {
   }
 
   private finalizeFadingVoice(voice: ActiveMusicVoice): void {
+    voice.fading = false;
     this.removeVoiceFrom(this.fadingVoices, voice);
     voice.source.onended = null;
     disconnectVoiceNodes(voice);
@@ -3076,17 +3058,8 @@ export class ProceduralMusicEngine {
     }
     voice.released = true;
     this.removeVoiceFrom(this.activeVoices, voice);
-    let finalized = false;
-    voice.source.onended = () => {
-      if (finalized) {
-        return;
-      }
-      finalized = true;
-      this.finalizeFadingVoice(voice);
-    };
-    if (!finalized) {
-      this.pushFadingVoice(voice);
-    }
+    voice.fading = true;
+    this.pushFadingVoice(voice);
   }
 
   private pruneExpiredVoices(nowSec: number): void {
@@ -3136,6 +3109,8 @@ export class ProceduralMusicEngine {
         continue;
       }
       if (this.disposed || this.ctx === null || this.ctx.state === 'closed') {
+        voice.fading = false;
+        voice.source.onended = null;
         safeStop(voice.source);
         this.finalizeFadingVoice(voice);
         continue;
@@ -3153,6 +3128,8 @@ export class ProceduralMusicEngine {
         } catch {
           // Ignore closed or invalid context state.
         }
+        voice.fading = false;
+        voice.source.onended = null;
         safeStopAt(voice.source, voice.startedAtSec);
         this.finalizeFadingVoice(voice);
         continue;
@@ -3173,8 +3150,12 @@ export class ProceduralMusicEngine {
           if (stopAt < naturalStopAt - 1e-6) {
             safeStopAt(voice.source, stopAt);
           }
-          voice.expiresAtSec = stopAt + VOICE_EXPIRY_MARGIN_SEC;
+          if (voice.fading) {
+            voice.expiresAtSec = stopAt + VOICE_EXPIRY_MARGIN_SEC;
+          }
         } catch {
+          voice.fading = false;
+          voice.source.onended = null;
           safeStop(voice.source);
           this.finalizeFadingVoice(voice);
         }
