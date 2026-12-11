@@ -10090,7 +10090,7 @@ export class AshtideScene extends Phaser.Scene {
           for (let ei = 0; ei < enrages.length; ei += 1) {
             const en = enrages[ei];
             if (en !== undefined && en.bright && en.progress === 0 && en.x === a.x && en.y === a.y) {
-              this.sceneBrightOpenedThisFrame = true;
+              this.notifyHordeSpecialBrightOpened();
               break;
             }
           }
@@ -10605,22 +10605,35 @@ export class AshtideScene extends Phaser.Scene {
     this.liveTickProjMinNextCount = count + 1;
   }
 
+  private notifyHordeSpecialBrightOpened(): void {
+    this.ashlingShatterPool.notifyExternalBrightBurst(340);
+    this.ashlingAuraCollapsePool.notifyExternalBrightBurst(340);
+    this.sceneBrightOpenedThisFrame = true;
+  }
+
   private triggerAshlingShieldShatter(
     x: number,
     y: number,
     radius: number,
     variant: AshlingShieldShatterVariant,
-  ): void {
+    deferHordeBrightNotify = false,
+  ): boolean {
     const wasBrightReady = this.ashlingShatterPool.getBrightCooldownRemainingMs() <= 0;
     this.ashlingShatterPool.triggerShieldShatter(x, y, radius, variant);
-    if (wasBrightReady && this.ashlingShatterPool.getBrightCooldownRemainingMs() > 0) {
+    const openedBright =
+      wasBrightReady && this.ashlingShatterPool.getBrightCooldownRemainingMs() > 0;
+    if (openedBright) {
       this.ashlingAuraCollapsePool.notifyExternalBrightBurst(340);
+      if (!deferHordeBrightNotify) {
+        this.hordeSpecialFx.notifyExternalBrightBurst(340);
+      }
       this.sceneBrightOpenedThisFrame = true;
     }
     if (!this.shieldShatterSfxPlayedThisTick) {
       this.shieldShatterSfxPlayedThisTick = true;
       this.soundEngine.playAshlingShieldShatter();
     }
+    return openedBright;
   }
 
   private detectAshlingShieldShatters(): void {
@@ -10713,7 +10726,7 @@ export class AshtideScene extends Phaser.Scene {
       return;
     }
     if (chosen.bright) {
-      this.sceneBrightOpenedThisFrame = true;
+      this.notifyHordeSpecialBrightOpened();
     }
     const postView = this.hordeSpecialFx.getActiveSplitsView();
 
@@ -11660,11 +11673,13 @@ export class AshtideScene extends Phaser.Scene {
     const bossBarState = this.bossPresentation.getState().bar;
     const bossBarHudActive =
       this.bossBarBoundsApplied || (bossBarState.visible && bossBarState.alpha > 0.01);
-    const overlayMinY = this.bossLawBadgeVisible
+    const debutBottom = bossBarHudActive ? 0 : this.getAshlingDebutPlateBottomY();
+    const baseOverlayMinY = this.bossLawBadgeVisible
       ? 131
       : bossBarHudActive
         ? 110
         : TOP_ENGAGE_Y;
+    const overlayMinY = debutBottom > baseOverlayMinY ? debutBottom : baseOverlayMinY;
     const onboardingBottom = this.getCombatOnboardingBannerBottomY(bossBarHudActive);
     const effectiveEnrageOverlayMinY =
       onboardingBottom > 0 ? Math.max(overlayMinY, onboardingBottom + 2) : overlayMinY;
@@ -11674,6 +11689,7 @@ export class AshtideScene extends Phaser.Scene {
       hasShield,
       isWarden,
       onboardingBottom,
+      debutBottom,
     );
     const isEnragedNonBoss =
       !isWarden &&
@@ -19298,6 +19314,7 @@ export class AshtideScene extends Phaser.Scene {
 
     // Pass 2: dispatch visual feedback, directional anti-nausea shake, and collect hit/kill batches.
     let volatileDetonateSfxPlayedThisTick = false;
+    let pendingBatchShatterHordeTargetId = -1;
     for (let i = 0; i < events.length; i += 1) {
       const ev = events[i]!;
       switch (ev.type) {
@@ -19518,12 +19535,54 @@ export class AshtideScene extends Phaser.Scene {
                 shieldDepletedAfterTick);
             if (shieldNowBroken && this.consumePreShieldedAegisId(ev.targetId)) {
               shieldShatteredThisHit = true;
-              this.triggerAshlingShieldShatter(
-                entityX,
-                entityY,
-                entityRadius,
-                this.lastConsumedShieldShatterVariant,
-              );
+              let deferForSameTargetSplitter = false;
+              if (killedAsher !== undefined && !killedAsher.isBoss) {
+                const hitPreSnap = this.preStepAsherById.get(ev.targetId);
+                const hitPreSnapSplitCount =
+                  hitPreSnap !== undefined &&
+                  Number.isFinite(hitPreSnap.splitCount) &&
+                  hitPreSnap.splitCount > 0
+                    ? Math.trunc(hitPreSnap.splitCount)
+                    : 0;
+                for (let kj = i + 1; kj < events.length; kj += 1) {
+                  const laterKill = events[kj];
+                  if (
+                    laterKill !== undefined &&
+                    laterKill.type === 'kill' &&
+                    laterKill.targetId === ev.targetId &&
+                    !laterKill.isBoss
+                  ) {
+                    const isHitNativeSplitter =
+                      laterKill.isSplit !== false &&
+                      (laterKill.kind === 'fissure-husk' ||
+                        laterKill.kind === 'cinder-brood' ||
+                        (hitPreSnap !== undefined &&
+                          hitPreSnap.splitIntoId !== undefined &&
+                          hitPreSnapSplitCount > 0));
+                    deferForSameTargetSplitter =
+                      isHitNativeSplitter || laterKill.isSplit === true;
+                    break;
+                  }
+                }
+              }
+              if (
+                this.triggerAshlingShieldShatter(
+                  entityX,
+                  entityY,
+                  entityRadius,
+                  this.lastConsumedShieldShatterVariant,
+                  deferForSameTargetSplitter,
+                ) &&
+                deferForSameTargetSplitter
+              ) {
+                if (
+                  pendingBatchShatterHordeTargetId >= 0 &&
+                  pendingBatchShatterHordeTargetId !== ev.targetId
+                ) {
+                  this.hordeSpecialFx.notifyExternalBrightBurst(340);
+                }
+                pendingBatchShatterHordeTargetId = ev.targetId;
+              }
             }
           }
           const handoffIn = this.handoffInputScratch;
@@ -19740,6 +19799,24 @@ export class AshtideScene extends Phaser.Scene {
           this.hitFlashController.clearTarget(this.getEntityIdKey(ev.targetId));
           this.idStringCache.delete(ev.targetId);
           this.releaseHpTrailEntry(ev.targetId);
+          const preKillAsherSnap = !ev.isBoss ? this.preStepAsherById.get(ev.targetId) : undefined;
+          const preKillSplitCount =
+            preKillAsherSnap !== undefined &&
+            Number.isFinite(preKillAsherSnap.splitCount) &&
+            preKillAsherSnap.splitCount > 0
+              ? Math.trunc(preKillAsherSnap.splitCount)
+              : 0;
+          const isKillNativeSplitter =
+            !ev.isBoss &&
+            ev.isSplit !== false &&
+            (ev.kind === 'fissure-husk' ||
+              ev.kind === 'cinder-brood' ||
+              (preKillAsherSnap !== undefined &&
+                preKillAsherSnap.splitIntoId !== undefined &&
+                preKillSplitCount > 0));
+          const isKillFissionAffixSplitter =
+            !ev.isBoss && !isKillNativeSplitter && ev.isSplit === true;
+          const isKillSplitter = isKillNativeSplitter || isKillFissionAffixSplitter;
           if (this.consumePreShieldedAegisId(ev.targetId)) {
             const trackedRemainShield = this.tickShieldRemainByTargetScratch.get(ev.targetId);
             const killedWithShieldIntact =
@@ -19747,12 +19824,24 @@ export class AshtideScene extends Phaser.Scene {
               trackedRemainShield > 1e-6 &&
               this.hasTickBypassedShieldTarget(ev.targetId);
             if (!killedWithShieldIntact) {
-              this.triggerAshlingShieldShatter(
-                ev.x,
-                ev.y,
-                ev.radius,
-                this.lastConsumedShieldShatterVariant,
-              );
+              if (
+                this.triggerAshlingShieldShatter(
+                  ev.x,
+                  ev.y,
+                  ev.radius,
+                  this.lastConsumedShieldShatterVariant,
+                  isKillSplitter,
+                ) &&
+                isKillSplitter
+              ) {
+                if (
+                  pendingBatchShatterHordeTargetId >= 0 &&
+                  pendingBatchShatterHordeTargetId !== ev.targetId
+                ) {
+                  this.hordeSpecialFx.notifyExternalBrightBurst(340);
+                }
+                pendingBatchShatterHordeTargetId = ev.targetId;
+              }
             }
           }
           const killIdx = this.killBatchView.length;
@@ -19819,23 +19908,18 @@ export class AshtideScene extends Phaser.Scene {
             );
             this.lastBossDeathFeedback = this.bossDeathFx.syncAccessibility(this.accessibility);
           } else {
-            const preSnap = this.preStepAsherById.get(ev.targetId);
-            const preSnapSplitCount =
-              preSnap !== undefined &&
-              Number.isFinite(preSnap.splitCount) &&
-              preSnap.splitCount > 0
-                ? Math.trunc(preSnap.splitCount)
-                : 0;
-            const isNativeSplitterKill =
-              ev.isSplit !== false &&
-              (ev.kind === 'fissure-husk' ||
-                ev.kind === 'cinder-brood' ||
-                (preSnap !== undefined &&
-                  preSnap.splitIntoId !== undefined &&
-                  preSnapSplitCount > 0));
-            const isFissionAffixSplitKill = !isNativeSplitterKill && ev.isSplit === true;
-            const isSplitterKill = isNativeSplitterKill || isFissionAffixSplitKill;
+            const preSnap = preKillAsherSnap;
+            const preSnapSplitCount = preKillSplitCount;
+            const isFissionAffixSplitKill = isKillFissionAffixSplitter;
+            const isSplitterKill = isKillSplitter;
             if (isSplitterKill) {
+              if (
+                pendingBatchShatterHordeTargetId >= 0 &&
+                pendingBatchShatterHordeTargetId !== ev.targetId
+              ) {
+                this.hordeSpecialFx.notifyExternalBrightBurst(340);
+                pendingBatchShatterHordeTargetId = -1;
+              }
               const rawExtraOffspring = this.sim.cardMods.splitterExtraOffspring;
               const extraOffspring = Number.isFinite(rawExtraOffspring)
                 ? Math.max(0, Math.trunc(rawExtraOffspring))
@@ -19865,6 +19949,10 @@ export class AshtideScene extends Phaser.Scene {
                 this.soundEngine.playSplitterRupture();
               }
             }
+            if (pendingBatchShatterHordeTargetId === ev.targetId) {
+              this.hordeSpecialFx.notifyExternalBrightBurst(340);
+              pendingBatchShatterHordeTargetId = -1;
+            }
             if (
               preSnap !== undefined &&
               preSnap.bulwarkAuraRadius > 0 &&
@@ -19882,6 +19970,7 @@ export class AshtideScene extends Phaser.Scene {
                 this.ashlingAuraCollapsePool.getBrightCooldownRemainingMs() > 0
               ) {
                 this.ashlingShatterPool.notifyExternalBrightBurst(340);
+                this.hordeSpecialFx.notifyExternalBrightBurst(340);
                 this.sceneBrightOpenedThisFrame = true;
               }
             }
@@ -19890,6 +19979,10 @@ export class AshtideScene extends Phaser.Scene {
               Number.isFinite(ev.nearDeathHeat) &&
               ev.nearDeathHeat > 0
             ) {
+              if (pendingBatchShatterHordeTargetId >= 0) {
+                this.hordeSpecialFx.notifyExternalBrightBurst(340);
+                pendingBatchShatterHordeTargetId = -1;
+              }
               this.hordeSpecialFx.triggerVolatileDetonation(
                 ev.x,
                 ev.y,
@@ -19907,7 +20000,7 @@ export class AshtideScene extends Phaser.Scene {
                   vol.x === ev.x &&
                   vol.y === ev.y
                 ) {
-                  this.sceneBrightOpenedThisFrame = true;
+                  this.notifyHordeSpecialBrightOpened();
                   break;
                 }
               }
@@ -19920,6 +20013,10 @@ export class AshtideScene extends Phaser.Scene {
             if (debutMeta !== null && ev.kind === debutMeta.ashlingId) {
               this.pendingDebutFallbackKind = ev.kind;
             }
+          }
+          if (pendingBatchShatterHordeTargetId === ev.targetId) {
+            this.hordeSpecialFx.notifyExternalBrightBurst(340);
+            pendingBatchShatterHordeTargetId = -1;
           }
           break;
         }
@@ -20118,6 +20215,10 @@ export class AshtideScene extends Phaser.Scene {
               (preSnap.selfDestructOnAttack ||
                 (detonateHeat > 0 && !killedEntities.has(ev.targetId)))
             ) {
+              if (pendingBatchShatterHordeTargetId >= 0) {
+                this.hordeSpecialFx.notifyExternalBrightBurst(340);
+                pendingBatchShatterHordeTargetId = -1;
+              }
               this.hordeSpecialFx.triggerVolatileDetonation(
                 ev.sourceX,
                 ev.sourceY,
@@ -20135,7 +20236,7 @@ export class AshtideScene extends Phaser.Scene {
                   vol.x === ev.sourceX &&
                   vol.y === ev.sourceY
                 ) {
-                  this.sceneBrightOpenedThisFrame = true;
+                  this.notifyHordeSpecialBrightOpened();
                   break;
                 }
               }
@@ -20260,6 +20361,10 @@ export class AshtideScene extends Phaser.Scene {
                 ? Math.atan2(hitY - ev.sourceY, hitX - ev.sourceX)
                 : breachAngle;
               this.considerCustomShake(2.1, rangedShakeAngle, 130);
+              if (pendingBatchShatterHordeTargetId >= 0) {
+                this.hordeSpecialFx.notifyExternalBrightBurst(340);
+                pendingBatchShatterHordeTargetId = -1;
+              }
               this.hordeSpecialFx.triggerSpitterAttack(
                 ev.sourceX,
                 ev.sourceY,
@@ -20280,7 +20385,7 @@ export class AshtideScene extends Phaser.Scene {
                   sp.targetX === hitX &&
                   sp.targetY === hitY
                 ) {
-                  this.sceneBrightOpenedThisFrame = true;
+                  this.notifyHordeSpecialBrightOpened();
                   break;
                 }
               }
@@ -21558,6 +21663,9 @@ export class AshtideScene extends Phaser.Scene {
           break;
         }
       }
+    }
+    if (pendingBatchShatterHordeTargetId >= 0) {
+      this.hordeSpecialFx.notifyExternalBrightBurst(340);
     }
 
     if (
@@ -25065,6 +25173,7 @@ export class AshtideScene extends Phaser.Scene {
 
     // Keep active hordeSpecialFx synced with [B] flash toggles even during hitstop freeze (effDtMs === 0)
     // and continue draining remaining 340ms bright cooldowns after 280ms split / 320ms volatile slots expire.
+    let hordeImpactBrightOpenedThisUpdate = false;
     if (this.hordeSpecialFx.isActive() || this.hordeSpecialFx.hasActiveBrightCooldown()) {
       const hordeStepDtMs =
         effDtMs > 0
@@ -25087,7 +25196,7 @@ export class AshtideScene extends Phaser.Scene {
           const sp = this.prePendingBrightSpitRefsScratch[pi];
           this.prePendingBrightSpitRefsScratch[pi] = null;
           if (sp !== null && sp !== undefined && sp.bright && sp.impactBright) {
-            this.sceneBrightOpenedThisFrame = true;
+            hordeImpactBrightOpenedThisUpdate = true;
           }
         }
         this.pruneInactiveSplitBurstMeta();
@@ -25125,6 +25234,9 @@ export class AshtideScene extends Phaser.Scene {
       if (collapseStepDtMs > 0) {
         this.ashlingAuraCollapsePool.update(collapseStepDtMs);
       }
+    }
+    if (hordeImpactBrightOpenedThisUpdate) {
+      this.notifyHordeSpecialBrightOpened();
     }
     if (nonCombatStrobeDecayMs > 0 && effDtMs <= 0 && this.frameDamageNumberStrobeDtMs <= 0) {
       this.damageNumberRenderer?.decayBrightCooldowns(nonCombatStrobeDecayMs);
@@ -27654,11 +27766,16 @@ export class AshtideScene extends Phaser.Scene {
       const flippedBarBossHudActive =
         this.bossBarBoundsApplied || (bossPres.bar.visible && bossPres.bar.alpha > 0.01);
       const flippedBarLawBadgeVisible = this.bossLawBadgeVisible;
-      const flippedBarOverlayMinY = flippedBarLawBadgeVisible
+      const flippedBarDebutBottom = flippedBarBossHudActive ? 0 : this.getAshlingDebutPlateBottomY();
+      const baseFlippedBarOverlayMinY = flippedBarLawBadgeVisible
         ? 131
         : flippedBarBossHudActive
           ? 110
           : TOP_ENGAGE_Y;
+      const flippedBarOverlayMinY =
+        flippedBarDebutBottom > baseFlippedBarOverlayMinY
+          ? flippedBarDebutBottom
+          : baseFlippedBarOverlayMinY;
       const flippedBarOnboardingBottom = this.getCombatOnboardingBannerBottomY(
         flippedBarBossHudActive,
       );
@@ -27669,11 +27786,13 @@ export class AshtideScene extends Phaser.Scene {
       let nonBossFlippedBarCount = 0;
       this.asherMarkerClipScratch.minX = this.sim.world.roadLeft;
       this.asherMarkerClipScratch.maxX = this.sim.world.roadRight;
-      this.asherMarkerClipScratch.minY = bossBarActive
+      const baseMarkerClipMinY = bossBarActive
         ? Math.max(TOP_ENGAGE_Y, lawBadgeActive ? 134 : 114)
         : this.bossLawBadgeVisible
           ? Math.max(TOP_ENGAGE_Y, 131)
           : TOP_ENGAGE_Y;
+      this.asherMarkerClipScratch.minY =
+        flippedBarDebutBottom > baseMarkerClipMinY ? flippedBarDebutBottom : baseMarkerClipMinY;
       this.asherMarkerClipScratch.maxY = this.sim.world.defenseLineY;
       this.asherMarkerOptScratch.flashEnabled = this.accessibility.flashEnabled;
       this.asherMarkerOptScratch.flashIntensity = worldFlashIntensity;
@@ -27768,6 +27887,7 @@ export class AshtideScene extends Phaser.Scene {
               flippedBarOverlayMinY,
               nonBossFlippedBarCount,
               flippedBarOnboardingBottom,
+              flippedBarDebutBottom,
             );
           }
         }
@@ -31978,14 +32098,17 @@ export class AshtideScene extends Phaser.Scene {
     const bossBarState = this.bossPresentation.getState().bar;
     const bossBarHudActive =
       this.bossBarBoundsApplied || (bossBarState.visible && bossBarState.alpha > 0.01);
-    const overlayClip = this.asherOverlayClipScratch;
-    overlayClip.minX = ROAD_LEFT;
-    overlayClip.maxX = ROAD_RIGHT;
-    overlayClip.minY = this.bossLawBadgeVisible
+    const debutPlateBottomY = bossBarHudActive ? 0 : this.getAshlingDebutPlateBottomY();
+    const baseOverlayMinY = this.bossLawBadgeVisible
       ? 131
       : bossBarHudActive
         ? 110
         : TOP_ENGAGE_Y;
+    const overlayClip = this.asherOverlayClipScratch;
+    overlayClip.minX = ROAD_LEFT;
+    overlayClip.maxX = ROAD_RIGHT;
+    overlayClip.minY =
+      debutPlateBottomY > baseOverlayMinY ? debutPlateBottomY : baseOverlayMinY;
     overlayClip.maxY = DEFENSE_LINE_Y;
     const bodyClip = overlayClip;
 
@@ -33564,14 +33687,14 @@ export class AshtideScene extends Phaser.Scene {
       }
 
       if (!isWarden && asher.eliteAffix !== undefined) {
+        const affixOnboardingBottom = this.getCombatOnboardingBannerBottomY(bossBarHudActive);
         const affixClip = this.eliteAffixClipScratch;
         affixClip.minX = overlayClip.minX;
         affixClip.maxX = overlayClip.maxX;
-        affixClip.minY = this.bossLawBadgeVisible
-          ? 131
-          : bossBarHudActive
-            ? 110
-            : TOP_ENGAGE_Y;
+        affixClip.minY =
+          affixOnboardingBottom > 0
+            ? Math.max(overlayClip.minY, affixOnboardingBottom + 2)
+            : overlayClip.minY;
         affixClip.maxY = overlayClip.maxY;
         drawAshlingEliteAffixSigil(
           g,
@@ -33626,6 +33749,8 @@ export class AshtideScene extends Phaser.Scene {
           this.bossLawBadgeVisible,
           swarmHasShield,
           isWarden,
+          undefined,
+          debutPlateBottomY,
         );
         const barLayout = computeAsherBarLayout(
           renderY,
@@ -33986,6 +34111,7 @@ export class AshtideScene extends Phaser.Scene {
           wakeHasShield,
           false,
           wakeOnboardingBottom,
+          debutPlateBottomY,
         ),
         wakeClip.minY + 16,
       );
@@ -37071,14 +37197,14 @@ export class AshtideScene extends Phaser.Scene {
 
     // Shared T10+ Elite Affix crown/shoulder sigil (non-Boss only, zero-GC, Boss-HUD-safe >= 110 / >= 131 / >= 74)
     if (!isWarden && asher.eliteAffix !== undefined) {
+      const affixOnboardingBottom = this.getCombatOnboardingBannerBottomY(bossBarHudActive);
       const affixClip = this.eliteAffixClipScratch;
       affixClip.minX = overlayClip.minX;
       affixClip.maxX = overlayClip.maxX;
-      affixClip.minY = this.bossLawBadgeVisible
-        ? 131
-        : bossBarHudActive
-          ? 110
-          : TOP_ENGAGE_Y;
+      affixClip.minY =
+        affixOnboardingBottom > 0
+          ? Math.max(overlayClip.minY, affixOnboardingBottom + 2)
+          : overlayClip.minY;
       affixClip.maxY = overlayClip.maxY;
       drawAshlingEliteAffixSigil(
         g,
@@ -37292,6 +37418,7 @@ export class AshtideScene extends Phaser.Scene {
         hasShield,
         isWarden,
         barOnboardingBottom,
+        debutPlateBottomY,
       );
       const effectiveEnrageOverlayMinY =
         barOnboardingBottom > 0
@@ -40314,11 +40441,13 @@ export class AshtideScene extends Phaser.Scene {
     const clip = this.ashlingHudClipScratch;
     clip.minX = ROAD_LEFT;
     clip.maxX = ROAD_RIGHT;
-    clip.minY = this.bossLawBadgeVisible
+    const baseMinY = this.bossLawBadgeVisible
       ? 131
       : bossBarHudActive
         ? 110
         : TOP_ENGAGE_Y;
+    const debutBottom = bossBarHudActive ? 0 : this.getAshlingDebutPlateBottomY();
+    clip.minY = debutBottom > baseMinY ? debutBottom : baseMinY;
     clip.maxY = DEFENSE_LINE_Y;
     return clip;
   }
@@ -42031,6 +42160,7 @@ export class AshtideScene extends Phaser.Scene {
     hasShield: boolean,
     isWarden: boolean,
     onboardingBottomOverride?: number,
+    debutBottomOverride?: number,
   ): number {
     const shieldTopPad = hasShield && !isWarden ? 1 : 0;
     const base = lawBadgeVisible
@@ -42044,7 +42174,14 @@ export class AshtideScene extends Phaser.Scene {
       onboardingBottomOverride !== undefined
         ? onboardingBottomOverride
         : this.getCombatOnboardingBannerBottomY(bossBarHudActive);
-    return ob > 0 ? Math.max(base, ob + 2 + shieldTopPad) : base;
+    const debutBottom =
+      debutBottomOverride !== undefined
+        ? debutBottomOverride
+        : bossBarHudActive
+          ? 0
+          : this.getAshlingDebutPlateBottomY();
+    const bannerBottom = ob > debutBottom ? ob : debutBottom;
+    return bannerBottom > 0 ? Math.max(base, bannerBottom + 2 + shieldTopPad) : base;
   }
 
   private checkAshlingDebutEmergence(): void {
@@ -42418,6 +42555,7 @@ export class AshtideScene extends Phaser.Scene {
     overlayMinY: number,
     count: number,
     onboardingBottomOverride?: number,
+    debutBottomOverride?: number,
   ): number {
     if (
       !Number.isFinite(count) ||
@@ -42445,19 +42583,27 @@ export class AshtideScene extends Phaser.Scene {
       onboardingBottomOverride !== undefined
         ? onboardingBottomOverride
         : this.getCombatOnboardingBannerBottomY(bossBarHudActive);
+    const debutBottom =
+      debutBottomOverride !== undefined
+        ? debutBottomOverride
+        : bossBarHudActive
+          ? 0
+          : this.getAshlingDebutPlateBottomY();
+    const effectiveOverlayMinY = debutBottom > overlayMinY ? debutBottom : overlayMinY;
     const baseBarSafeTopY = this.computeNonBossBarSafeTopY(
       bossBarHudActive,
       lawBadgeVisible,
       hasShield,
       isWarden,
       ob,
+      debutBottom,
     );
     const isEnragedNonBoss =
       !isSwarmLod &&
       !isWarden &&
       (a.kind === 'kiln-ram' ? isKilnRamVisualEnraged(a) : a.enraged === true);
     const effectiveEnrageOverlayMinY =
-      ob > 0 ? Math.max(overlayMinY, ob + 2) : overlayMinY;
+      ob > 0 ? Math.max(effectiveOverlayMinY, ob + 2) : effectiveOverlayMinY;
     const barSafeTopY = isEnragedNonBoss
       ? Math.max(baseBarSafeTopY, effectiveEnrageOverlayMinY + 16)
       : baseBarSafeTopY;
@@ -42547,7 +42693,9 @@ export class AshtideScene extends Phaser.Scene {
     const bossBarHudActive =
       this.bossBarBoundsApplied || (bossBarState.visible && bossBarState.alpha > 0.01);
     const lawBadgeVisible = this.bossLawBadgeVisible;
-    const overlayMinY = lawBadgeVisible ? 131 : bossBarHudActive ? 110 : TOP_ENGAGE_Y;
+    const debutBottom = bossBarHudActive ? 0 : this.getAshlingDebutPlateBottomY();
+    const baseOverlayMinY = lawBadgeVisible ? 131 : bossBarHudActive ? 110 : TOP_ENGAGE_Y;
+    const overlayMinY = debutBottom > baseOverlayMinY ? debutBottom : baseOverlayMinY;
     const onboardingBottom = this.getCombatOnboardingBannerBottomY(bossBarHudActive);
     const maybeParting =
       bossWarn.warningActive &&
@@ -42670,6 +42818,7 @@ export class AshtideScene extends Phaser.Scene {
         overlayMinY,
         count,
         onboardingBottom,
+        debutBottom,
       );
       if (count === MAX_NON_BOSS_FLIPPED_BARS) {
         break;
