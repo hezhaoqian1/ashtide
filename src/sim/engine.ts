@@ -3478,15 +3478,17 @@ function triggerArmorBreakSalvage(
     const usedInTide = sanitizeFinite(cm.salvageHullHealUsedInTide ?? 0, 0, 0, 1_000_000);
     const allowedHeal =
       maxPerTide > 0
-        ? Math.min(healOnBreak, Math.max(0, round2(maxPerTide - usedInTide)))
+        ? Math.min(healOnBreak, Math.max(0, Math.round((maxPerTide - usedInTide) * 100) / 100))
         : healOnBreak;
     if (allowedHeal > 0) {
       const prevHp = state.hp;
       const nextHp = normalizeHp(prevHp + allowedHeal, safeMaxHp);
-      const realizedHeal = round2(Math.max(0, nextHp - prevHp));
       state.hp = nextHp;
-      if (maxPerTide > 0 && realizedHeal > 0) {
-        cm.salvageHullHealUsedInTide = round2(usedInTide + realizedHeal);
+      if (maxPerTide > 0) {
+        const realizedHeal = Math.max(0, Math.round((nextHp - prevHp) * 100) / 100);
+        if (realizedHeal > 0) {
+          cm.salvageHullHealUsedInTide = Math.round((usedInTide + realizedHeal) * 100) / 100;
+        }
       }
     }
   }

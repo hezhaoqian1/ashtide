@@ -103,16 +103,19 @@ describe('Core Slice H (R42-BAL-1): #17 armor_break_salvage_surge maxHealPerTide
     // Drop HP to 50 so full budget (7) is observable
     state.hp = 50;
 
-    // Break each shield one by one via real turret fire
+    // Break each shield one by one via real turret fire and assert exact per-break progression [53, 56, 57, 57]
+    const hpAfterBreak: number[] = [];
     for (let idx = 0; idx < 4; idx += 1) {
       const target = state.ashers[idx]!;
       for (let t = 0; t < 40 && target.shield > 0; t += 1) {
         stepSim(state, { aimX: target.x, aimY: target.y, holdFire: t === 0 });
       }
       expect(target.shield).toBe(0);
+      hpAfterBreak.push(state.hp);
     }
 
-    // 4 shield breaks x 3 raw heal = 12, strictly capped at +7 => HP = 57 (NOT 62!)
+    // 4 shield breaks x 3 raw heal = 12, strictly capped at +7 => [53, 56, 57, 57] (NOT 62!)
+    expect(hpAfterBreak).toEqual([53, 56, 57, 57]);
     expect(state.hp).toBe(57);
     expect(state.cardMods.salvageHullHealUsedInTide).toBe(7);
   });
@@ -177,11 +180,18 @@ describe('Core Slice H (R42-BAL-1): #17 armor_break_salvage_surge maxHealPerTide
     expect(state.hp).toBe(100);
     expect(state.cardMods.salvageHullHealUsedInTide).toBe(1);
 
-    // Hash distinguishes used budget, and JSON save/load preserves it cleanly
+    // Hash distinguishes used budget, and JSON save/load preserves remaining budget on continued breaks
     const hBeforeReset = hashSimState(state);
     const roundTrip = JSON.parse(JSON.stringify(state)) as typeof state;
     expect(hashSimState(roundTrip)).toBe(hBeforeReset);
     expect(roundTrip.cardMods.salvageHullHealUsedInTide).toBe(1);
+    roundTrip.hp = 80;
+    for (let t = 0; t < 40 && roundTrip.ashers[2]!.shield > 0; t += 1) {
+      stepSim(roundTrip, { aimX: roundTrip.ashers[2]!.x, aimY: 320, holdFire: t === 0 });
+    }
+    expect(roundTrip.ashers[2]!.shield).toBe(0);
+    expect(roundTrip.hp).toBe(83);
+    expect(roundTrip.cardMods.salvageHullHealUsedInTide).toBe(4);
 
     // Starting next tide resets salvageHullHealUsedInTide to 0 while keeping max cap intact
     beginTide(state, 2, []);

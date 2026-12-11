@@ -2181,7 +2181,7 @@ describe('Batch 1 expansion cards (#21, #22, #28, #29, #35, #36, #42, #49, #55, 
       tideProvider: multiTideProvider,
       includeExpansionCards: false,
     });
-    expect(Object.keys(baseDefault.cardMods).length).toBe(96);
+    expect(Object.keys(baseDefault.cardMods).length).toBe(98);
     expect(baseDefault.expansionMods).toBeUndefined();
     expect(hashSimState(baseDefault)).toBe(hashSimState(baseExplicitFalse));
 
