@@ -7938,15 +7938,14 @@ function computeEffectiveSnareMult(
     | 'y'
     | 'kbResist'
     | 'hardness'
-    | 'isBoss'
-    | 'selfDestructOnAttack'
-    | 'y'
   >,
 ): number {
   if (
     (asher.snareTicksLeft ?? 0) <= 0 &&
     (asher.quenchSlowTicksLeft ?? 0) <= 0 &&
-    (asher.slagBleedSlowTicksLeft ?? 0) <= 0
+    (asher.slagBleedSlowTicksLeft ?? 0) <= 0 &&
+    (asher.barricadeSlowTicksLeft ?? 0) <= 0 &&
+    (asher.filamentSlowTicksLeft ?? 0) <= 0
   ) {
     return 1;
   }
@@ -7962,7 +7961,21 @@ function computeEffectiveSnareMult(
     0,
     Math.trunc(sanitizeFinite(asher.slagBleedSlowTicksLeft ?? 0, 0, 0, 1_000_000)),
   );
-  if (snareTicks <= 0 && quenchTicks <= 0 && slagTicks <= 0) {
+  const barricadeTicks = Math.max(
+    0,
+    Math.trunc(sanitizeFinite(asher.barricadeSlowTicksLeft ?? 0, 0, 0, 1_000_000)),
+  );
+  const filamentTicks = Math.max(
+    0,
+    Math.trunc(sanitizeFinite(asher.filamentSlowTicksLeft ?? 0, 0, 0, 1_000_000)),
+  );
+  if (
+    snareTicks <= 0 &&
+    quenchTicks <= 0 &&
+    slagTicks <= 0 &&
+    barricadeTicks <= 0 &&
+    filamentTicks <= 0
+  ) {
     return 1;
   }
   const kbResist = resolveEffectiveKnockbackResist(asher);
@@ -7988,25 +8001,16 @@ function computeEffectiveSnareMult(
     const heavyResist = Math.max(kbResist, clamp(sanitizeFinite(asher.hardness ?? 0, 0, 0, 1), 0, 1) * 0.5);
     mult = Math.min(mult, 1 - (1 - rawSlagMult) * (1 - 0.5 * heavyResist));
   }
-  const barricadeTicks = Math.max(
-    0,
-    Math.trunc(sanitizeFinite(asher.barricadeSlowTicksLeft ?? 0, 0, 0, 1_000_000)),
-  );
   if (barricadeTicks > 0) {
     const rawBarMult = clamp(
       sanitizeFinite(asher.barricadeSlowSpeedMult ?? 1, 1, 0.01, 1),
       0.01,
       1,
     );
-    const barKbResist = resolveEffectiveKnockbackResist(asher);
     const bossAdjusted = asher.isBoss === true ? 1 - (1 - rawBarMult) * 0.5 : rawBarMult;
-    const effBarMult = 1 - (1 - bossAdjusted) * (1 - 0.5 * barKbResist);
+    const effBarMult = 1 - (1 - bossAdjusted) * (1 - 0.5 * kbResist);
     mult = Math.min(mult, effBarMult);
   }
-  const filamentTicks = Math.max(
-    0,
-    Math.trunc(sanitizeFinite(asher.filamentSlowTicksLeft ?? 0, 0, 0, 1_000_000)),
-  );
   if (filamentTicks > 0) {
     const rawFilMult = clamp(
       sanitizeFinite(asher.filamentSlowSpeedMult ?? 1, 1, 0.01, 1),
@@ -18082,6 +18086,10 @@ function separateMovingAshers(
   const hasCapacitorStrike = state.expansionMods?.hasCapacitorStrike === true;
   const capStunGraceWindow = (state.expansionMods?.capacitorStunDurationTicks ?? 30) + 15;
   const STUN_WAKE_GRACE_TICKS = 15;
+  const emSep = state.expansionMods;
+  const hasBatch4Slow =
+    emSep !== undefined &&
+    (emSep.hasGravityBarricadeRig === true || emSep.hasTwinBeamFilament === true);
   for (let i = 0; i < movingLen; i += 1) {
     const m = movingScratch[i]!;
     const mr = m.radius;
@@ -18089,7 +18097,9 @@ function separateMovingAshers(
     const snareMult =
       (m.snareTicksLeft ?? 0) > 0 ||
       (m.quenchSlowTicksLeft ?? 0) > 0 ||
-      (m.slagBleedSlowTicksLeft ?? 0) > 0
+      (m.slagBleedSlowTicksLeft ?? 0) > 0 ||
+      (hasBatch4Slow &&
+        ((m.barricadeSlowTicksLeft ?? 0) > 0 || (m.filamentSlowTicksLeft ?? 0) > 0))
         ? computeEffectiveSnareMult(m)
         : 1;
     const baseStep = (mvy > m.speed ? mvy : m.speed) * snareMult * FIXED_DT;
@@ -19768,7 +19778,10 @@ function stepAshersAndBreaches(
       ensureGridCapacity(asherLen);
       let pendingHeatOnHit = 0;
       const lawNonBossSpeedMult = resolveLawNonBossSpeedMult(state);
-      const kilnNonBossSpeedMult = getKilnDraftNonBossSpeedMultExpansion(state);
+      const kilnNonBossSpeedMult =
+        state.expansionMods?.hasKilnDraftBellows === true
+          ? getKilnDraftNonBossSpeedMultExpansion(state)
+          : 1;
 
       const hasStepBoss = stepRuleBossesState !== state || stepBossesScratch.length > 0;
       let anyDeadInAsherStep = false;
@@ -20876,7 +20889,9 @@ export function stepSim(
       if (pendingScorchWakeDeathHeat > 0) {
         flushScorchWakeNearDeathHeat(state, events);
       }
-      stepKilnDraftBellowsExpansion(state, events);
+      if (state.expansionMods?.hasKilnDraftBellows === true) {
+        stepKilnDraftBellowsExpansion(state, events);
+      }
     }
 
     const spawnerCorridorActive = isStepBossCorridorActive(state);

@@ -147,9 +147,9 @@ describe('Batch 4B-2 staged expansion cards (#58, #60)', () => {
       expect(getCardVisualMeta(id)).toBe(BATCH4B2_VISUAL_META_BY_ID[id]);
     }
 
-    // 96-key CardModifiers preserved
+    // 98-key CardModifiers preserved (post-#288 Core Slice H salvageHullHealMaxPerTide/UsedInTide)
     const base = createSimState(482001);
-    expect(Object.keys(base.cardMods).length).toBe(96);
+    expect(Object.keys(base.cardMods).length).toBe(98);
     expect(base.expansionMods).toBeUndefined();
 
     const forbidden =
