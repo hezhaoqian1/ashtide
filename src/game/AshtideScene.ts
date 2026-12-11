@@ -7282,6 +7282,7 @@ export class AshtideScene extends Phaser.Scene {
   private lastArmoryOverlayTouchMode: boolean | null = null;
   private lastArmoryOverlayPressedTargetId: string | null = null;
   private lastArmoryOverlayReadOnly: boolean | null = null;
+  private lastArmoryStatsFooterScale = 1;
   private lastPausedBackdropMode: 0 | 1 | 2 = 0;
   private lastPausedBackdropPhase: SimPhase | '' = '';
   private lastPausedBackdropTide = -1;
@@ -27462,6 +27463,7 @@ export class AshtideScene extends Phaser.Scene {
     this._armoryLaunchLabel = undefined;
     this._armoryProgressLabel = undefined;
     this._armoryStatsFooter = undefined;
+    this.lastArmoryStatsFooterScale = 1;
     this._armoryTurretSlots.length = 0;
     this._armoryCardSlots.length = 0;
     this._armoryBonusSlots.length = 0;
@@ -27487,6 +27489,7 @@ export class AshtideScene extends Phaser.Scene {
     this.clearShowcaseOverlayHudRefs();
     this.resetUpgradeOverlayCache();
     this.resetArmoryOverlayCache();
+    this.resetShowcaseActionCache();
   }
 
   private rollbackManagedTexts(startLen: number): void {
@@ -27709,6 +27712,7 @@ export class AshtideScene extends Phaser.Scene {
     } catch (err) {
       this.rollbackManagedTexts(managedStartLen);
       this.clearUpgradeOverlayHudRefs();
+      this.resetUpgradeOverlayCache();
       throw err;
     }
   }
@@ -27977,12 +27981,14 @@ export class AshtideScene extends Phaser.Scene {
         .setDepth(65)
         .setScrollFactor(0)
         .setVisible(false);
+      this.lastArmoryStatsFooterScale = 1;
 
       this.armoryOverlayHudCreated = true;
       return true;
     } catch (err) {
       this.rollbackManagedTexts(managedStartLen);
       this.clearArmoryOverlayHudRefs();
+      this.resetArmoryOverlayCache();
       throw err;
     }
   }
@@ -28174,6 +28180,7 @@ export class AshtideScene extends Phaser.Scene {
     } catch (err) {
       this.rollbackManagedTexts(managedStartLen);
       this.clearShowcaseOverlayHudRefs();
+      this.resetShowcaseActionCache();
       throw err;
     }
   }
@@ -46939,6 +46946,7 @@ export class AshtideScene extends Phaser.Scene {
           this.hideUpgradeOverlayTexts();
           this.hideEndOverlayTexts();
           this.hideClimaxBannerLabels();
+          this.hideArmoryOverlayTexts();
           this.hideShowcaseOverlayTexts();
           this.armoryPillLabel?.setVisible(false);
           return;
@@ -47124,6 +47132,8 @@ export class AshtideScene extends Phaser.Scene {
           g.clear();
           this.lastOverlayHadGraphics = false;
         }
+        this.hideUpgradeOverlayTexts();
+        this.armoryPillLabel?.setVisible(false);
         return;
       }
       g.clear();
@@ -48741,6 +48751,7 @@ export class AshtideScene extends Phaser.Scene {
       damageBonusRatio,
       coolRateBonusRatio,
     });
+    this.resetShowcaseActionCache();
     this.resetArmoryOverlayCache();
   }
 
@@ -48832,7 +48843,10 @@ export class AshtideScene extends Phaser.Scene {
     const restartArmed = activeMidRunProgress && this.armoryMidRunRestartArmed;
     const preSyncActionKind =
       this.cachedShowcaseActionState !== null &&
-      this.cachedShowcaseActionTurretId === turretId
+      this.cachedShowcaseActionTurretId === turretId &&
+      this.cachedShowcaseActionMode === renderState.mode &&
+      this.cachedShowcaseActionActiveMidRun === activeMidRunProgress &&
+      this.cachedShowcaseActionRestartArmed === restartArmed
         ? this.cachedShowcaseActionState.actionKind
         : this.getShowcaseActionState(
             turretId,
@@ -50888,10 +50902,14 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
 
-    this.setTextIfChanged(
-      this.armoryStatsFooter,
-      `战绩：出击 ${snapshot.stats.runsCompleted} · 通关 ${snapshot.stats.victories} · 最高第 ${snapshot.stats.bestTide} 潮 · 累计灰烬 ${snapshot.totalAshEarned}`,
-    );
+    const footerText = `战绩：出击 ${snapshot.stats.runsCompleted} · 通关 ${snapshot.stats.victories} · 最高第 ${snapshot.stats.bestTide} 潮 · 累计灰烬 ${snapshot.totalAshEarned}`;
+    const footerEstW = estimateHudLabelWidthPx(footerText, 12);
+    const footerTargetScale = footerEstW > 476 ? clamp(476 / footerEstW, 0.72, 1) : 1;
+    if (footerTargetScale !== this.lastArmoryStatsFooterScale) {
+      this.lastArmoryStatsFooterScale = footerTargetScale;
+      this.armoryStatsFooter.setScale?.(footerTargetScale);
+    }
+    this.setTextIfChanged(this.armoryStatsFooter, footerText);
     this.armoryStatsFooter.setVisible(true);
   }
 }
