@@ -311,6 +311,8 @@ import {
   drawExpansionCombatPipStrip,
   drawFuelAirDetonation,
   drawFurnaceOverpressureBlast,
+  drawGravityBarricadeBlast,
+  drawGravityBarricadeUnit,
   drawGuardrailBankshotSpark,
   drawPainShackleTether,
   drawQuenchCryoCone,
@@ -320,9 +322,13 @@ import {
   drawSlagContagionLinkBurst,
   drawSlagMineStake,
   drawTerminalExecutionSlash,
+  drawThermalShieldCapacitorPulse,
+  drawThermalSinkTower,
   drawTrenchBaffleSpikePulse,
   drawUpgradeCardChrome,
   drawVacuumSlipstreamLane,
+  drawVolatileAshfallBlast,
+  drawVolatileAshfallShellCue,
   drawWeldDroneUnit,
   drawWorldDeployable,
   getArchetypeVisualStyle,
@@ -346,6 +352,8 @@ import {
   type ExpansionCombatPipStripOptions,
   type FuelAirDetonationOptions,
   type FurnaceOverpressureBlastOptions,
+  type GravityBarricadeBlastOptions,
+  type GravityBarricadeUnitOptions,
   type PainShackleTetherOptions,
   type QuenchCryoConeOptions,
   type ResonanceCraterFxOptions,
@@ -355,11 +363,15 @@ import {
   type SlagContagionLinkBurstOptions,
   type SlagMineStakeOptions,
   type TerminalExecutionSlashOptions,
+  type ThermalShieldCapacitorPulseOptions,
+  type ThermalSinkTowerOptions,
   type TrenchBaffleSpikePulseOptions,
   type UpgradeCardChromeParams,
   type VacuumSlipstreamLaneOptions,
   type VisualCardArchetype,
   type VisualCardRarity,
+  type VolatileAshfallBlastOptions,
+  type VolatileAshfallShellCueOptions,
   type WeldDroneUnitOptions,
   type WorldDeployableDrawInput,
 } from '../render/cardFaceVisuals.ts';
@@ -668,6 +680,9 @@ const EXPANSION_OWNER_TRENCH_SPIKE = 1 << 12;
 const EXPANSION_OWNER_SLAG_CONTAGION = 1 << 13;
 const EXPANSION_OWNER_SHRED_RESONANCE = 1 << 14;
 const EXPANSION_OWNER_EMERGENCY_BULKHEAD = 1 << 15;
+const EXPANSION_OWNER_VOLATILE_ASHFALL = 1 << 16;
+const EXPANSION_OWNER_THERMAL_SHIELD = 1 << 17;
+const EXPANSION_OWNER_GRAVITY_BARRICADE = 1 << 18;
 const MAX_TERMINAL_EXECUTION_FX = 12, TERMINAL_EXECUTION_FX_LIFE_MS = 260;
 const MAX_CINDERLET_DETONATE_FX = 16, CINDERLET_DETONATE_FX_LIFE_MS = 280, CINDERLET_ARMED_RADIUS_PX = 13;
 const MAX_TRENCH_SPIKE_FX = 6, TRENCH_SPIKE_FX_LIFE_MS = 340, TRENCH_SPIKE_DEFAULT_RADIUS_PX = 160 * ROAD_TO_WORLD_SCALE;
@@ -680,6 +695,11 @@ const MAX_EMERGENCY_BULKHEAD_FX = 4, EMERGENCY_BULKHEAD_FX_LIFE_MS = 480, EMERGE
 const SLAG_BLEED_BAND_SMOOTH_MS = 180, SLAG_BLEED_DEFAULT_DELAY_TICKS = Math.max(1, Math.round(0.15 * TICK_RATE));
 const SLAG_BLEED_DEFAULT_DEPTH_PX = 280 * ROAD_TO_WORLD_SCALE, EMERGENCY_BULKHEAD_DEFAULT_INVULN_TICKS = Math.max(1, Math.round(2.2 * TICK_RATE));
 const BATCH3B_BRIGHT_COOLDOWN_MS = 340, BATCH3B_THROTTLED_ALPHA_SCALE = 0.24;
+const MAX_VOLATILE_ASHFALL_FX = 12, VOLATILE_ASHFALL_FX_LIFE_MS = 300, VOLATILE_ASHFALL_DEFAULT_RADIUS_PX = 125 * ROAD_TO_WORLD_SCALE;
+const THERMAL_SHIELD_PULSE_MS = 420;
+const THERMAL_SINK_PULSE_INTERVAL_TICKS = 15, THERMAL_SINK_DEFAULT_AURA_RADIUS_PX = 95 * ROAD_TO_WORLD_SCALE;
+const MAX_GRAVITY_BARRICADE_BLAST_FX = 8, GRAVITY_BARRICADE_BLAST_FX_LIFE_MS = 320, GRAVITY_BARRICADE_DEFAULT_FUNNEL_RADIUS_PX = 150 * ROAD_TO_WORLD_SCALE, GRAVITY_BARRICADE_DEFAULT_BLAST_RADIUS_PX = 110 * ROAD_TO_WORLD_SCALE;
+const BATCH4B_BRIGHT_COOLDOWN_MS = 340, BATCH4B_THROTTLED_ALPHA_SCALE = 0.24;
 const DEFAULT_PAIN_SHACKLE_BREAK_DIST_ROAD_UNITS = 300;
 const AEGIS_DISCHARGE_FLASH_MS = 220;
 // WCAG 2.1 SC 2.3.1: clamp bright shield-discharge shock rings & Aegis deflected bolts to <= 2.94 Hz (< 3 Hz)
@@ -1125,6 +1145,7 @@ interface ArcChainFxEntry {
   toX: number;
   toY: number;
   viaPylon: boolean;
+  stormPylon: boolean;
   bright: boolean;
   seed: number;
   remainingMs: number;
@@ -1306,6 +1327,14 @@ interface ShredResonanceFxEntry {
 }
 interface EmergencyBulkheadFxEntry {
   active: boolean; invulnTicks: number; bright: boolean; remainingMs: number; lifeMs: number;
+}
+interface VolatileAshfallFxEntry {
+  active: boolean; x: number; y: number; radiusPx: number; hitTurret: boolean;
+  seed: number; bright: boolean; remainingMs: number; lifeMs: number;
+}
+interface GravityBarricadeBlastFxEntry {
+  active: boolean; x: number; y: number; radiusPx: number; side: -1 | 1;
+  seed: number; bright: boolean; remainingMs: number; lifeMs: number;
 }
 
 interface ImpactRing {
@@ -7219,6 +7248,16 @@ export class AshtideScene extends Phaser.Scene {
   private aegisDischargeFlashMs = 0;
   private aegisDischargeBrightCooldownMs = 0;
   private aegisDischargeFlashBright = false;
+  private volatileAshfallFxPool: VolatileAshfallFxEntry[] = [];
+  private volatileAshfallFxCursor = 0;
+  private volatileAshfallBrightCooldownMs = 0;
+  private thermalShieldPulseMs = 0;
+  private thermalShieldPulseCancelled = false;
+  private thermalShieldPulseBright = false;
+  private thermalShieldBrightCooldownMs = 0;
+  private gravityBarricadeBlastFxPool: GravityBarricadeBlastFxEntry[] = [];
+  private gravityBarricadeBlastFxCursor = 0;
+  private gravityBarricadeBrightCooldownMs = 0;
   private lastReticleX = TURRET_X;
   private lastReticleY = 300;
   private lastReticleColor = 0xe2e8f0;
@@ -7239,6 +7278,7 @@ export class AshtideScene extends Phaser.Scene {
     flashIntensity: number;
     visualTimeMs: number;
     reducedMotion: boolean;
+    cardId: string | undefined;
   } = {
     x: UPGRADE_CARD_X,
     y: UPGRADE_CARD_START_Y,
@@ -7254,6 +7294,7 @@ export class AshtideScene extends Phaser.Scene {
     flashIntensity: 1,
     visualTimeMs: 0,
     reducedMotion: false,
+    cardId: undefined,
   };
   private readonly upgradeCardHeaderMetricsScratch: MutableUpgradeCardHeaderMetrics = {
     headerH: 35,
@@ -7388,6 +7429,7 @@ export class AshtideScene extends Phaser.Scene {
   };
   private readonly arcBoltOptScratch: {
     viaPylon: boolean;
+    stormPylon: boolean;
     alpha: number;
     flashEnabled: boolean;
     flashIntensity: number;
@@ -7395,6 +7437,7 @@ export class AshtideScene extends Phaser.Scene {
     clipBounds: ClipBoundsRect;
   } = {
     viaPylon: false,
+    stormPylon: false,
     alpha: 1,
     flashEnabled: true,
     flashIntensity: 1,
@@ -7632,6 +7675,48 @@ export class AshtideScene extends Phaser.Scene {
     leftX: WORLD_HIGHWAY_CLIP_BOUNDS.minX, rightX: WORLD_HIGHWAY_CLIP_BOUNDS.maxX, y: DEFENSE_LINE_Y,
     heightPx: EMERGENCY_BULKHEAD_HEIGHT_PX, active: true, remainingRatio: 1,
     timeSec: 0, flashEnabled: true, flashIntensity: 1, bounds: WORLD_HIGHWAY_CLIP_BOUNDS, alphaScale: 1,
+  };
+  private readonly volatileAshfallShellOptScratch: {
+    x: number; y: number; radiusPx: number; timeSec: number;
+    flashEnabled: boolean; flashIntensity: number; reducedMotion: boolean; bounds: ClipBoundsRect; alphaScale: number;
+  } = {
+    x: 0, y: 0, radiusPx: 14, timeSec: 0,
+    flashEnabled: true, flashIntensity: 1, reducedMotion: false, bounds: WORLD_HIGHWAY_CLIP_BOUNDS, alphaScale: 1,
+  };
+  private readonly volatileAshfallBlastOptScratch: {
+    x: number; y: number; radiusPx: number; hitTurret: boolean; progress: number;
+    flashEnabled: boolean; flashIntensity: number; seed: number; bounds: ClipBoundsRect; alphaScale: number;
+  } = {
+    x: 0, y: 0, radiusPx: VOLATILE_ASHFALL_DEFAULT_RADIUS_PX, hitTurret: false, progress: 0,
+    flashEnabled: true, flashIntensity: 1, seed: 0, bounds: WORLD_HIGHWAY_CLIP_BOUNDS, alphaScale: 1,
+  };
+  private readonly thermalShieldOptScratch: {
+    x: number; y: number; radiusPx: number; cancelledOverheat: boolean; progress: number;
+    flashEnabled: boolean; flashIntensity: number; bounds: ClipBoundsRect; alphaScale: number;
+  } = {
+    x: TURRET_X, y: TURRET_Y, radiusPx: 30, cancelledOverheat: false, progress: 0,
+    flashEnabled: true, flashIntensity: 1, bounds: WORLD_PROJECTILE_CLIP_BOUNDS, alphaScale: 1,
+  };
+  private readonly thermalSinkOptScratch: {
+    x: number; y: number; radiusPx: number; auraRadiusPx: number; remainingRatio: number; pulseRatio: number;
+    timeSec: number; flashEnabled: boolean; flashIntensity: number; reducedMotion: boolean; bounds: ClipBoundsRect; alphaScale: number;
+  } = {
+    x: 0, y: 0, radiusPx: 16, auraRadiusPx: THERMAL_SINK_DEFAULT_AURA_RADIUS_PX, remainingRatio: 1, pulseRatio: 0,
+    timeSec: 0, flashEnabled: true, flashIntensity: 1, reducedMotion: false, bounds: WORLD_HIGHWAY_CLIP_BOUNDS, alphaScale: 1,
+  };
+  private readonly gravityBarricadeOptScratch: {
+    x: number; y: number; radiusPx: number; side: -1 | 1; hpRatio: number; funnelRadiusPx: number;
+    timeSec: number; flashEnabled: boolean; flashIntensity: number; reducedMotion: boolean; bounds: ClipBoundsRect; alphaScale: number;
+  } = {
+    x: 0, y: 0, radiusPx: 18, side: -1, hpRatio: 1, funnelRadiusPx: GRAVITY_BARRICADE_DEFAULT_FUNNEL_RADIUS_PX,
+    timeSec: 0, flashEnabled: true, flashIntensity: 1, reducedMotion: false, bounds: WORLD_HIGHWAY_CLIP_BOUNDS, alphaScale: 1,
+  };
+  private readonly gravityBarricadeBlastOptScratch: {
+    x: number; y: number; radiusPx: number; side: -1 | 1; progress: number;
+    flashEnabled: boolean; flashIntensity: number; seed: number; bounds: ClipBoundsRect; alphaScale: number;
+  } = {
+    x: 0, y: 0, radiusPx: GRAVITY_BARRICADE_DEFAULT_BLAST_RADIUS_PX, side: -1, progress: 0,
+    flashEnabled: true, flashIntensity: 1, seed: 0, bounds: WORLD_HIGHWAY_CLIP_BOUNDS, alphaScale: 1,
   };
   private readonly bankshotAimClipScratch: {
     minX: number;
@@ -14428,6 +14513,9 @@ export class AshtideScene extends Phaser.Scene {
       this.aegisDischargeFlashMs = 0;
       this.aegisDischargeBrightCooldownMs = 0;
       this.aegisDischargeFlashBright = false;
+      this.volatileAshfallFxPool.length = 0; this.volatileAshfallFxCursor = 0; this.volatileAshfallBrightCooldownMs = 0;
+      this.thermalShieldPulseMs = 0; this.thermalShieldPulseCancelled = false; this.thermalShieldPulseBright = false; this.thermalShieldBrightCooldownMs = 0;
+      this.gravityBarricadeBlastFxPool.length = 0; this.gravityBarricadeBlastFxCursor = 0; this.gravityBarricadeBrightCooldownMs = 0;
       this.lastReticleValid = false;
       this.lastReticleRecoilKickPx = 0;
 
@@ -15531,6 +15619,7 @@ export class AshtideScene extends Phaser.Scene {
         toX: 0,
         toY: 0,
         viaPylon: false,
+        stormPylon: false,
         bright: false,
         seed: 0,
         remainingMs: 0,
@@ -15705,6 +15794,17 @@ export class AshtideScene extends Phaser.Scene {
     for (let i = 0; i < MAX_EMERGENCY_BULKHEAD_FX; i += 1) {
       this.emergencyBulkheadFxPool.push({ active: false, invulnTicks: EMERGENCY_BULKHEAD_DEFAULT_INVULN_TICKS, bright: false, remainingMs: 0, lifeMs: EMERGENCY_BULKHEAD_FX_LIFE_MS });
     }
+    this.volatileAshfallBrightCooldownMs = 0;
+    this.volatileAshfallFxPool = []; this.volatileAshfallFxCursor = 0;
+    for (let i = 0; i < MAX_VOLATILE_ASHFALL_FX; i += 1) {
+      this.volatileAshfallFxPool.push({ active: false, x: 0, y: 0, radiusPx: VOLATILE_ASHFALL_DEFAULT_RADIUS_PX, hitTurret: false, seed: 0, bright: false, remainingMs: 0, lifeMs: VOLATILE_ASHFALL_FX_LIFE_MS });
+    }
+    this.thermalShieldPulseMs = 0; this.thermalShieldPulseCancelled = false; this.thermalShieldPulseBright = false; this.thermalShieldBrightCooldownMs = 0;
+    this.gravityBarricadeBrightCooldownMs = 0;
+    this.gravityBarricadeBlastFxPool = []; this.gravityBarricadeBlastFxCursor = 0;
+    for (let i = 0; i < MAX_GRAVITY_BARRICADE_BLAST_FX; i += 1) {
+      this.gravityBarricadeBlastFxPool.push({ active: false, x: 0, y: 0, radiusPx: GRAVITY_BARRICADE_DEFAULT_BLAST_RADIUS_PX, side: -1, seed: 0, bright: false, remainingMs: 0, lifeMs: GRAVITY_BARRICADE_BLAST_FX_LIFE_MS });
+    }
 
     this.barrageBoltPool = [];
     this.barrageBoltCursor = 0;
@@ -15785,6 +15885,7 @@ export class AshtideScene extends Phaser.Scene {
     for (let i = 0; i < this.arcChainFxPool.length; i += 1) {
       const entry = this.arcChainFxPool[i]!;
       entry.active = false;
+      entry.stormPylon = false;
       entry.bright = false;
       entry.remainingMs = 0;
     }
@@ -15942,6 +16043,22 @@ export class AshtideScene extends Phaser.Scene {
         )
       : 0;
     this.aegisDischargeFlashBright = false;
+    this.volatileAshfallFxCursor = 0;
+    this.volatileAshfallBrightCooldownMs = preserveCooldown
+      ? preserveStrobeCooldown(this.volatileAshfallBrightCooldownMs, BATCH4B_BRIGHT_COOLDOWN_MS)
+      : 0;
+    for (let i = 0; i < this.volatileAshfallFxPool.length; i += 1) { const e = this.volatileAshfallFxPool[i]!; e.active = false; e.hitTurret = false; e.bright = false; e.remainingMs = 0; }
+    this.thermalShieldPulseMs = 0;
+    this.thermalShieldPulseCancelled = false;
+    this.thermalShieldPulseBright = false;
+    this.thermalShieldBrightCooldownMs = preserveCooldown
+      ? preserveStrobeCooldown(this.thermalShieldBrightCooldownMs, BATCH4B_BRIGHT_COOLDOWN_MS)
+      : 0;
+    this.gravityBarricadeBlastFxCursor = 0;
+    this.gravityBarricadeBrightCooldownMs = preserveCooldown
+      ? preserveStrobeCooldown(this.gravityBarricadeBrightCooldownMs, BATCH4B_BRIGHT_COOLDOWN_MS)
+      : 0;
+    for (let i = 0; i < this.gravityBarricadeBlastFxPool.length; i += 1) { const e = this.gravityBarricadeBlastFxPool[i]!; e.active = false; e.bright = false; e.remainingMs = 0; }
   }
 
   private spawnBarrageBoltFx(sx: number, sy: number, tx: number, ty: number): void {
@@ -16610,6 +16727,7 @@ export class AshtideScene extends Phaser.Scene {
     viaPylon: boolean,
     tick: number,
     bright: boolean,
+    stormPylon = false,
   ): void {
     const len = this.arcChainFxPool.length;
     if (
@@ -16634,6 +16752,7 @@ export class AshtideScene extends Phaser.Scene {
     target.toX = toX;
     target.toY = toY;
     target.viaPylon = viaPylon;
+    target.stormPylon = stormPylon;
     target.bright = bright;
     target.seed =
       (Math.imul(Math.trunc(tick) | 0, 73856093) ^
@@ -17188,6 +17307,36 @@ export class AshtideScene extends Phaser.Scene {
     target.active = true; target.invulnTicks = Math.max(1, Math.floor(invulnTicks));
     target.bright = bright; target.remainingMs = EMERGENCY_BULKHEAD_FX_LIFE_MS; target.lifeMs = EMERGENCY_BULKHEAD_FX_LIFE_MS;
     this.emergencyBulkheadSteadyBright = bright;
+  }
+
+  private spawnVolatileAshfallBlastFx(
+    x: number, y: number, radiusPx: number, hitTurret: boolean, tick: number, bright: boolean,
+  ): void {
+    const len = this.volatileAshfallFxPool.length;
+    if (len === 0 || !Number.isFinite(x) || !Number.isFinite(y)) return;
+    const slotIdx = this.selectExpansionFxSlotIndex(this.volatileAshfallFxPool, this.volatileAshfallFxCursor, bright);
+    const target = this.volatileAshfallFxPool[slotIdx]!;
+    this.volatileAshfallFxCursor = (slotIdx + 1) % len;
+    target.active = true; target.x = x; target.y = y;
+    target.radiusPx = Math.max(16, Number.isFinite(radiusPx) && radiusPx > 0 ? radiusPx : VOLATILE_ASHFALL_DEFAULT_RADIUS_PX);
+    target.hitTurret = hitTurret; target.bright = bright;
+    target.seed = (Math.imul(Math.trunc(tick) | 0, 73856093) ^ Math.imul(Math.trunc(x * 31) | 0, 19349663) ^ Math.imul(this.volatileAshfallFxCursor | 0, 2654435761)) >>> 0;
+    target.remainingMs = VOLATILE_ASHFALL_FX_LIFE_MS; target.lifeMs = VOLATILE_ASHFALL_FX_LIFE_MS;
+  }
+
+  private spawnGravityBarricadeBlastFx(
+    x: number, y: number, radiusPx: number, side: -1 | 1, tick: number, bright: boolean,
+  ): void {
+    const len = this.gravityBarricadeBlastFxPool.length;
+    if (len === 0 || !Number.isFinite(x) || !Number.isFinite(y)) return;
+    const slotIdx = this.selectExpansionFxSlotIndex(this.gravityBarricadeBlastFxPool, this.gravityBarricadeBlastFxCursor, bright);
+    const target = this.gravityBarricadeBlastFxPool[slotIdx]!;
+    this.gravityBarricadeBlastFxCursor = (slotIdx + 1) % len;
+    target.active = true; target.x = x; target.y = y;
+    target.radiusPx = Math.max(16, Number.isFinite(radiusPx) && radiusPx > 0 ? radiusPx : GRAVITY_BARRICADE_DEFAULT_BLAST_RADIUS_PX);
+    target.side = side; target.bright = bright;
+    target.seed = (Math.imul(Math.trunc(tick) | 0, 73856093) ^ Math.imul(Math.trunc(y * 37) | 0, 83492791) ^ Math.imul(this.gravityBarricadeBlastFxCursor | 0, 2654435761)) >>> 0;
+    target.remainingMs = GRAVITY_BARRICADE_BLAST_FX_LIFE_MS; target.lifeMs = GRAVITY_BARRICADE_BLAST_FX_LIFE_MS;
   }
 
   private spawnChainSweep(cluster: KillClusterOutput): void {
@@ -18890,7 +19039,9 @@ export class AshtideScene extends Phaser.Scene {
         ev0?.type === 'slag_mine_detonate' ||
         ev0?.type === 'cinderlet_detonate' ||
         ev0?.type === 'trench_spike' ||
-        ev0?.type === 'slag_contagion'
+        ev0?.type === 'slag_contagion' ||
+        ev0?.type === 'volatile_ashfall_blast' ||
+        ev0?.type === 'gravity_barricade_blast'
       ) {
         const displacesTargets =
           ev0.type === 'furnace_blast' ||
@@ -21161,7 +21312,7 @@ export class AshtideScene extends Phaser.Scene {
             break;
           }
           const arcBright = this.resolveArcChainBright(ev.tick);
-          this.spawnArcChainFx(ev.fromX, ev.fromY, ev.toX, ev.toY, ev.viaPylon, ev.tick, arcBright);
+          this.spawnArcChainFx(ev.fromX, ev.fromY, ev.toX, ev.toY, ev.viaPylon, ev.tick, arcBright, ev.arcSource === 'storm_pylon');
           break;
         }
         case 'guardrail_bounce': {
@@ -21338,6 +21489,34 @@ export class AshtideScene extends Phaser.Scene {
           const bulkheadBright = this.acquireExpansionBright(this.emergencyBulkheadBrightCooldownMs, ev.tick, EXPANSION_OWNER_EMERGENCY_BULKHEAD);
           if (bulkheadBright) this.emergencyBulkheadBrightCooldownMs = BATCH3B_BRIGHT_COOLDOWN_MS;
           this.spawnEmergencyBulkheadFx(ev.invulnTicks, bulkheadBright);
+          break;
+        }
+        case 'volatile_ashfall_blast': {
+          if (this.volatileAshfallFxPool.length === 0 || !Number.isFinite(ev.x) || !Number.isFinite(ev.y)) break;
+          const ashfallBright = this.acquireExpansionBright(this.volatileAshfallBrightCooldownMs, ev.tick, EXPANSION_OWNER_VOLATILE_ASHFALL);
+          if (ashfallBright) this.volatileAshfallBrightCooldownMs = BATCH4B_BRIGHT_COOLDOWN_MS;
+          this.spawnVolatileAshfallBlastFx(ev.x, ev.y, ev.radiusPx, ev.hitTurret === true, ev.tick, ashfallBright);
+          break;
+        }
+        case 'thermal_shield_capacitor': {
+          const capBright = this.acquireExpansionBright(this.thermalShieldBrightCooldownMs, ev.tick, EXPANSION_OWNER_THERMAL_SHIELD);
+          if (capBright) {
+            this.thermalShieldBrightCooldownMs = BATCH4B_BRIGHT_COOLDOWN_MS;
+            this.thermalShieldPulseMs = THERMAL_SHIELD_PULSE_MS;
+            this.thermalShieldPulseCancelled = ev.cancelledOverheat === true;
+            this.thermalShieldPulseBright = true;
+          } else if (this.thermalShieldPulseMs <= 0) {
+            this.thermalShieldPulseMs = THERMAL_SHIELD_PULSE_MS;
+            this.thermalShieldPulseCancelled = ev.cancelledOverheat === true;
+            this.thermalShieldPulseBright = false;
+          }
+          break;
+        }
+        case 'gravity_barricade_blast': {
+          if (this.gravityBarricadeBlastFxPool.length === 0 || !Number.isFinite(ev.x) || !Number.isFinite(ev.y)) break;
+          const barBright = this.acquireExpansionBright(this.gravityBarricadeBrightCooldownMs, ev.tick, EXPANSION_OWNER_GRAVITY_BARRICADE);
+          if (barBright) this.gravityBarricadeBrightCooldownMs = BATCH4B_BRIGHT_COOLDOWN_MS;
+          this.spawnGravityBarricadeBlastFx(ev.x, ev.y, ev.radiusPx, ev.side, ev.tick, barBright);
           break;
         }
       }
@@ -21520,6 +21699,9 @@ export class AshtideScene extends Phaser.Scene {
     if ((mask & EXPANSION_OWNER_SLAG_CONTAGION) !== 0 && this.slagContagionBrightCooldownMs > 0) return true;
     if ((mask & EXPANSION_OWNER_SHRED_RESONANCE) !== 0 && this.shredResonanceBrightCooldownMs > 0) return true;
     if ((mask & EXPANSION_OWNER_EMERGENCY_BULKHEAD) !== 0 && this.emergencyBulkheadBrightCooldownMs > 0) return true;
+    if ((mask & EXPANSION_OWNER_VOLATILE_ASHFALL) !== 0 && this.volatileAshfallBrightCooldownMs > 0) return true;
+    if ((mask & EXPANSION_OWNER_THERMAL_SHIELD) !== 0 && this.thermalShieldBrightCooldownMs > 0) return true;
+    if ((mask & EXPANSION_OWNER_GRAVITY_BARRICADE) !== 0 && this.gravityBarricadeBrightCooldownMs > 0) return true;
     return false;
   }
 
@@ -21774,6 +21956,15 @@ export class AshtideScene extends Phaser.Scene {
       for (let i = 0; i < this.slagContagionFxPool.length; i += 1) { const e = this.slagContagionFxPool[i]!; if (e.active && !e.bright && e.remainingMs / Math.max(1, e.lifeMs) > 0.01) total += 1; }
       for (let i = 0; i < this.shredResonanceFxPool.length; i += 1) { const e = this.shredResonanceFxPool[i]!; if (e.active && !e.bright && e.remainingMs / Math.max(1, e.lifeMs) > 0.01) total += 1; }
       for (let i = 0; i < this.emergencyBulkheadFxPool.length; i += 1) { const e = this.emergencyBulkheadFxPool[i]!; if (e.active && !e.bright && e.remainingMs > 0) total += 1; }
+      for (let i = 0; i < this.volatileAshfallFxPool.length; i += 1) { const e = this.volatileAshfallFxPool[i]!; if (e.active && !e.bright && e.remainingMs / Math.max(1, e.lifeMs) > 0.01) total += 1; }
+      for (let i = 0; i < this.gravityBarricadeBlastFxPool.length; i += 1) { const e = this.gravityBarricadeBlastFxPool[i]!; if (e.active && !e.bright && e.remainingMs / Math.max(1, e.lifeMs) > 0.01) total += 1; }
+    }
+    if (
+      this.thermalShieldPulseMs > 0 &&
+      !this.thermalShieldPulseBright &&
+      this.thermalShieldPulseMs / THERMAL_SHIELD_PULSE_MS > 0.01
+    ) {
+      total += 1;
     }
     if (
       this.aegisDischargeFlashMs > 0 &&
@@ -23849,6 +24040,9 @@ export class AshtideScene extends Phaser.Scene {
       if (this.slagContagionBrightCooldownMs > 0) this.slagContagionBrightCooldownMs = Math.max(0, this.slagContagionBrightCooldownMs - poolStrobeDecayMs);
       if (this.shredResonanceBrightCooldownMs > 0) this.shredResonanceBrightCooldownMs = Math.max(0, this.shredResonanceBrightCooldownMs - poolStrobeDecayMs);
       if (this.emergencyBulkheadBrightCooldownMs > 0) this.emergencyBulkheadBrightCooldownMs = Math.max(0, this.emergencyBulkheadBrightCooldownMs - poolStrobeDecayMs);
+      if (this.volatileAshfallBrightCooldownMs > 0) this.volatileAshfallBrightCooldownMs = Math.max(0, this.volatileAshfallBrightCooldownMs - poolStrobeDecayMs);
+      if (this.thermalShieldBrightCooldownMs > 0) this.thermalShieldBrightCooldownMs = Math.max(0, this.thermalShieldBrightCooldownMs - poolStrobeDecayMs);
+      if (this.gravityBarricadeBrightCooldownMs > 0) this.gravityBarricadeBrightCooldownMs = Math.max(0, this.gravityBarricadeBrightCooldownMs - poolStrobeDecayMs);
       this.aegisDeflectedBoltClockMs += poolStrobeDecayMs;
       if (this.aegisDeflectedBoltBrightCooldownMs > 0) {
         this.aegisDeflectedBoltBrightCooldownMs = Math.max(
@@ -24626,6 +24820,11 @@ export class AshtideScene extends Phaser.Scene {
       for (let i = 0; i < this.shredResonanceFxPool.length; i += 1) { const e = this.shredResonanceFxPool[i]!; if (!e.active) continue; e.remainingMs -= effDtMs; if (e.remainingMs <= 0) { e.active = false; e.remainingMs = 0; } }
       let anyBulkheadFxActive = false;
       for (let i = 0; i < this.emergencyBulkheadFxPool.length; i += 1) { const e = this.emergencyBulkheadFxPool[i]!; if (!e.active) continue; e.remainingMs -= effDtMs; if (e.remainingMs <= 0) { e.active = false; e.remainingMs = 0; } else { anyBulkheadFxActive = true; } }
+      for (let i = 0; i < this.volatileAshfallFxPool.length; i += 1) { const e = this.volatileAshfallFxPool[i]!; if (!e.active) continue; e.remainingMs -= effDtMs; if (e.remainingMs <= 0) { e.active = false; e.remainingMs = 0; } }
+      for (let i = 0; i < this.gravityBarricadeBlastFxPool.length; i += 1) { const e = this.gravityBarricadeBlastFxPool[i]!; if (!e.active) continue; e.remainingMs -= effDtMs; if (e.remainingMs <= 0) { e.active = false; e.remainingMs = 0; } }
+      if (this.thermalShieldPulseMs > 0) {
+        this.thermalShieldPulseMs = Math.max(0, this.thermalShieldPulseMs - effDtMs);
+      }
       if (this.weldDroneLeftPulseMs > 0) this.weldDroneLeftPulseMs = Math.max(0, this.weldDroneLeftPulseMs - effDtMs);
       if (this.weldDroneRightPulseMs > 0) this.weldDroneRightPulseMs = Math.max(0, this.weldDroneRightPulseMs - effDtMs);
       const b3aEm = this.sim.expansionMods;
@@ -26967,6 +27166,57 @@ export class AshtideScene extends Phaser.Scene {
           drawSlagMineStake(g, this.slagMineOptScratch as SlagMineStakeOptions);
           continue;
         }
+        if (dep.kind === 'thermal_sink_tower') {
+          const sinkAuraRoad = depEm?.thermalSinkAuraRadiusRoadUnits;
+          const sinkAuraPx =
+            typeof sinkAuraRoad === 'number' && Number.isFinite(sinkAuraRoad) && sinkAuraRoad > 0
+              ? sinkAuraRoad * ROAD_TO_WORLD_SCALE
+              : THERMAL_SINK_DEFAULT_AURA_RADIUS_PX;
+          const sink = this.thermalSinkOptScratch;
+          sink.x = dep.x;
+          sink.y = dep.y;
+          sink.radiusPx = Number.isFinite(dep.radius) && dep.radius > 0 ? dep.radius : 16;
+          sink.auraRadiusPx = sinkAuraPx;
+          sink.remainingRatio =
+            Number.isFinite(dep.maxTicks) && dep.maxTicks > 0 && Number.isFinite(dep.remainingTicks)
+              ? clamp(dep.remainingTicks / dep.maxTicks, 0, 1)
+              : 1;
+          sink.pulseRatio = Number.isFinite(dep.actionCooldownTicks)
+            ? clamp(1 - dep.actionCooldownTicks / THERMAL_SINK_PULSE_INTERVAL_TICKS, 0, 1)
+            : 0;
+          sink.timeSec = worldReducedMotion ? 0 : this.visualTimeMs * 0.001;
+          sink.flashEnabled = flashVisible;
+          sink.flashIntensity = worldFlashIntensity;
+          sink.reducedMotion = worldReducedMotion;
+          sink.bounds = WORLD_HIGHWAY_CLIP_BOUNDS;
+          sink.alphaScale = 1;
+          drawThermalSinkTower(g, sink as ThermalSinkTowerOptions);
+          continue;
+        }
+        if (dep.kind === 'gravity_barricade') {
+          if (!Number.isFinite(dep.hp) || dep.hp <= 0) continue;
+          const barSlowRoad = depEm?.gravityBarricadeSlowRadiusRoadUnits;
+          const barFunnelPx =
+            typeof barSlowRoad === 'number' && Number.isFinite(barSlowRoad) && barSlowRoad > 0
+              ? barSlowRoad * ROAD_TO_WORLD_SCALE
+              : GRAVITY_BARRICADE_DEFAULT_FUNNEL_RADIUS_PX;
+          const barMaxHp = Number.isFinite(dep.maxHp) && dep.maxHp > 0 ? dep.maxHp : 95;
+          const bar = this.gravityBarricadeOptScratch;
+          bar.x = dep.x;
+          bar.y = dep.y;
+          bar.radiusPx = Number.isFinite(dep.radius) && dep.radius > 0 ? dep.radius : 18;
+          bar.side = dep.side < 0 ? -1 : 1;
+          bar.hpRatio = clamp(dep.hp / barMaxHp, 0, 1);
+          bar.funnelRadiusPx = barFunnelPx;
+          bar.timeSec = worldReducedMotion ? 0 : this.visualTimeMs * 0.001;
+          bar.flashEnabled = flashVisible;
+          bar.flashIntensity = worldFlashIntensity;
+          bar.reducedMotion = worldReducedMotion;
+          bar.bounds = WORLD_HIGHWAY_CLIP_BOUNDS;
+          bar.alphaScale = 1;
+          drawGravityBarricadeUnit(g, bar as GravityBarricadeUnitOptions);
+          continue;
+        }
         depScratch.kind = dep.kind;
         depScratch.x = dep.x;
         depScratch.y = dep.y;
@@ -28610,6 +28860,7 @@ export class AshtideScene extends Phaser.Scene {
       this.arcBoltOptScratch.flashEnabled = allowBright;
       this.arcBoltOptScratch.flashIntensity = allowBright ? flashIntensity : 0;
       this.arcBoltOptScratch.viaPylon = entry.viaPylon;
+      this.arcBoltOptScratch.stormPylon = entry.stormPylon;
       const lifeAlpha = clamp(entry.remainingMs / Math.max(1, entry.lifeMs), 0, 1);
       this.arcBoltOptScratch.alpha = entry.bright
         ? lifeAlpha
@@ -28985,6 +29236,29 @@ export class AshtideScene extends Phaser.Scene {
         eb.flashEnabled = allowBright; eb.flashIntensity = allowBright ? flashIntensity : 0;
         eb.alphaScale = e.bright ? 1 : BATCH3B_THROTTLED_ALPHA_SCALE * expansionThrottledInv;
         drawEmergencyBulkheadShutter(fx, eb as EmergencyBulkheadShutterOptions);
+      }
+      // Batch 4B expansion transient FX pools (#41 volatile ashfall blast, #60 gravity barricade shatter blast)
+      const va = this.volatileAshfallBlastOptScratch; va.bounds = WORLD_HIGHWAY_CLIP_BOUNDS;
+      for (let i = 0; i < this.volatileAshfallFxPool.length; i += 1) {
+        const e = this.volatileAshfallFxPool[i]!; if (!e.active) continue;
+        hasPriorWorldFxOverlay = true;
+        const allowBright = e.bright && b3bSteadyFlash;
+        va.x = e.x; va.y = e.y; va.radiusPx = e.radiusPx; va.hitTurret = e.hitTurret; va.seed = e.seed;
+        va.progress = clamp(1 - e.remainingMs / Math.max(1, e.lifeMs), 0, 1);
+        va.flashEnabled = allowBright; va.flashIntensity = allowBright ? flashIntensity : 0;
+        va.alphaScale = e.bright ? 1 : BATCH4B_THROTTLED_ALPHA_SCALE * expansionThrottledInv;
+        drawVolatileAshfallBlast(fx, va as VolatileAshfallBlastOptions);
+      }
+      const gb = this.gravityBarricadeBlastOptScratch; gb.bounds = WORLD_HIGHWAY_CLIP_BOUNDS;
+      for (let i = 0; i < this.gravityBarricadeBlastFxPool.length; i += 1) {
+        const e = this.gravityBarricadeBlastFxPool[i]!; if (!e.active) continue;
+        hasPriorWorldFxOverlay = true;
+        const allowBright = e.bright && b3bSteadyFlash;
+        gb.x = e.x; gb.y = e.y; gb.radiusPx = e.radiusPx; gb.side = e.side; gb.seed = e.seed;
+        gb.progress = clamp(1 - e.remainingMs / Math.max(1, e.lifeMs), 0, 1);
+        gb.flashEnabled = allowBright; gb.flashIntensity = allowBright ? flashIntensity : 0;
+        gb.alphaScale = e.bright ? 1 : BATCH4B_THROTTLED_ALPHA_SCALE * expansionThrottledInv;
+        drawGravityBarricadeBlast(fx, gb as GravityBarricadeBlastOptions);
       }
     }
 
@@ -31724,6 +31998,29 @@ export class AshtideScene extends Phaser.Scene {
     }
   }
 
+  private drawVolatileAshfallShellOverlay(
+    g: Phaser.GameObjects.Graphics,
+    cx: number,
+    cy: number,
+    r: number,
+    flashVisible: boolean,
+    asherFlashIntensity: number,
+    clip: ClipBoundsRect,
+  ): void {
+    const reducedMotion = this.isReducedMotionActive();
+    const o = this.volatileAshfallShellOptScratch;
+    o.x = cx;
+    o.y = cy;
+    o.radiusPx = r;
+    o.timeSec = reducedMotion ? 0 : this.visualTimeMs * 0.001;
+    o.flashEnabled = flashVisible;
+    o.flashIntensity = asherFlashIntensity;
+    o.reducedMotion = reducedMotion;
+    o.bounds = clip;
+    o.alphaScale = 1;
+    drawVolatileAshfallShellCue(g, o as VolatileAshfallShellCueOptions);
+  }
+
   private drawAsher(
     g: Phaser.GameObjects.Graphics,
     asher: Asher,
@@ -33250,6 +33547,18 @@ export class AshtideScene extends Phaser.Scene {
           fillThickLineFast(g, cx - chevW, baseY, cx, apexY, 1.6, lawColor, lawAlpha, overlayClip, lawFgStyled) ||
           lawFgStyled;
         fillThickLineFast(g, cx, apexY, cx + chevW, baseY, 1.6, lawColor, lawAlpha, overlayClip, lawFgStyled);
+      }
+
+      if (!isWarden && asher.isVolatileAshfall === true) {
+        this.drawVolatileAshfallShellOverlay(
+          g,
+          cx,
+          cy,
+          r,
+          flashVisible,
+          asherFlashIntensity,
+          overlayClip,
+        );
       }
 
       if (!isWarden && asher.eliteAffix !== undefined) {
@@ -36601,6 +36910,18 @@ export class AshtideScene extends Phaser.Scene {
       );
     }
 
+    if (!isWarden && asher.isVolatileAshfall === true) {
+      this.drawVolatileAshfallShellOverlay(
+        g,
+        cx,
+        cy,
+        r,
+        flashVisible,
+        asherFlashIntensity,
+        overlayClip,
+      );
+    }
+
     // Shared T10+ Elite Affix crown/shoulder sigil (non-Boss only, zero-GC, Boss-HUD-safe >= 110 / >= 131 / >= 74)
     if (!isWarden && asher.eliteAffix !== undefined) {
       const affixClip = this.eliteAffixClipScratch;
@@ -38054,6 +38375,23 @@ export class AshtideScene extends Phaser.Scene {
           WORLD_PROJECTILE_CLIP_BOUNDS,
         );
       }
+    }
+    // #54 吸热稳盾槽: crisp overheat buyout vs partial barrier lock-shave discharge pulse around turret chassis
+    if (this.thermalShieldPulseMs > 0) {
+      drewToFx = true;
+      const capT = clamp(1 - this.thermalShieldPulseMs / THERMAL_SHIELD_PULSE_MS, 0, 1);
+      const allowCapBright = this.thermalShieldPulseBright && flashVisible && !this.isReducedMotionActive();
+      const ts = this.thermalShieldOptScratch;
+      ts.x = tx;
+      ts.y = ty;
+      ts.radiusPx = 30;
+      ts.cancelledOverheat = this.thermalShieldPulseCancelled;
+      ts.progress = capT;
+      ts.flashEnabled = allowCapBright;
+      ts.flashIntensity = allowCapBright ? turretFlashScale : 0;
+      ts.bounds = WORLD_PROJECTILE_CLIP_BOUNDS;
+      ts.alphaScale = this.thermalShieldPulseBright ? 1 : BATCH4B_THROTTLED_ALPHA_SCALE * expansionThrottledInv;
+      drawThermalShieldCapacitorPulse(fx, ts as ThermalShieldCapacitorPulseOptions);
     }
     return drewToFx;
   }
@@ -44833,6 +45171,7 @@ export class AshtideScene extends Phaser.Scene {
       chrome.flashIntensity = flashIntensity;
       chrome.visualTimeMs = this.visualTimeMs;
       chrome.reducedMotion = upgradeReducedMotion;
+      chrome.cardId = choiceIsFieldTuning ? undefined : choice.id;
       drawUpgradeCardChrome(g, chrome as UpgradeCardChromeParams);
       if (typeof g.fillTriangle !== 'function') {
         // Canvas-only Graphics fallback: crisp chamfered contour bevel along flush 8px left stripe

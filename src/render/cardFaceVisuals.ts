@@ -83,6 +83,7 @@ export interface UpgradeCardChromeParams {
   readonly flashIntensity: number;
   readonly visualTimeMs: number;
   readonly reducedMotion?: boolean | undefined;
+  readonly cardId?: string | undefined;
 }
 
 export interface WorldDeployableDrawInput {
@@ -97,6 +98,9 @@ export interface WorldDeployableDrawInput {
   readonly actionCooldownTicks?: number | undefined;
   readonly ammoCharges?: number | undefined;
   readonly maxAmmoCharges?: number | undefined;
+  readonly hp?: number | undefined;
+  readonly maxHp?: number | undefined;
+  readonly auraRadiusPx?: number | undefined;
 }
 
 export interface DeployableDrawOptions {
@@ -108,6 +112,7 @@ export interface DeployableDrawOptions {
 
 export interface ArcChainBoltOptions {
   readonly viaPylon: boolean;
+  readonly stormPylon?: boolean | undefined;
   readonly alpha: number;
   readonly flashEnabled: boolean;
   readonly flashIntensity: number;
@@ -402,6 +407,86 @@ export interface EmergencyBulkheadShutterOptions {
   readonly timeSec?: number | undefined;
   readonly flashEnabled: boolean;
   readonly flashIntensity: number;
+  readonly bounds?: ClipBoundsRect | undefined;
+  readonly alphaScale?: number | undefined;
+}
+
+export interface VolatileAshfallShellCueOptions {
+  readonly x: number;
+  readonly y: number;
+  readonly radiusPx: number;
+  readonly timeSec?: number | undefined;
+  readonly flashEnabled: boolean;
+  readonly flashIntensity: number;
+  readonly reducedMotion?: boolean | undefined;
+  readonly bounds?: ClipBoundsRect | undefined;
+  readonly alphaScale?: number | undefined;
+}
+
+export interface VolatileAshfallBlastOptions {
+  readonly x: number;
+  readonly y: number;
+  readonly radiusPx: number;
+  readonly hitTurret: boolean;
+  readonly progress: number;
+  readonly flashEnabled: boolean;
+  readonly flashIntensity: number;
+  readonly seed?: number | undefined;
+  readonly bounds?: ClipBoundsRect | undefined;
+  readonly alphaScale?: number | undefined;
+}
+
+export interface ThermalShieldCapacitorPulseOptions {
+  readonly x: number;
+  readonly y: number;
+  readonly radiusPx: number;
+  readonly cancelledOverheat: boolean;
+  readonly progress: number;
+  readonly flashEnabled: boolean;
+  readonly flashIntensity: number;
+  readonly bounds?: ClipBoundsRect | undefined;
+  readonly alphaScale?: number | undefined;
+}
+
+export interface ThermalSinkTowerOptions {
+  readonly x: number;
+  readonly y: number;
+  readonly radiusPx: number;
+  readonly auraRadiusPx: number;
+  readonly remainingRatio: number;
+  readonly pulseRatio?: number | undefined;
+  readonly timeSec?: number | undefined;
+  readonly flashEnabled: boolean;
+  readonly flashIntensity: number;
+  readonly reducedMotion?: boolean | undefined;
+  readonly bounds?: ClipBoundsRect | undefined;
+  readonly alphaScale?: number | undefined;
+}
+
+export interface GravityBarricadeUnitOptions {
+  readonly x: number;
+  readonly y: number;
+  readonly radiusPx: number;
+  readonly side: -1 | 1;
+  readonly hpRatio: number;
+  readonly funnelRadiusPx: number;
+  readonly timeSec?: number | undefined;
+  readonly flashEnabled: boolean;
+  readonly flashIntensity: number;
+  readonly reducedMotion?: boolean | undefined;
+  readonly bounds?: ClipBoundsRect | undefined;
+  readonly alphaScale?: number | undefined;
+}
+
+export interface GravityBarricadeBlastOptions {
+  readonly x: number;
+  readonly y: number;
+  readonly radiusPx: number;
+  readonly side: -1 | 1;
+  readonly progress: number;
+  readonly flashEnabled: boolean;
+  readonly flashIntensity: number;
+  readonly seed?: number | undefined;
   readonly bounds?: ClipBoundsRect | undefined;
   readonly alphaScale?: number | undefined;
 }
@@ -1690,6 +1775,176 @@ export function drawArchetypeVectorIcon(
 }
 
 // ---------------------------------------------------------------------------
+// Batch 4B Procedural Card-Face Emblems (#41, #48, #54, #58, #60)
+// ---------------------------------------------------------------------------
+
+export const BATCH4B_CARD_EMBLEM_IDS = Object.freeze([
+  'tide-volatile-ashfall',
+  'tide-storm-pylon-surge',
+  'survival-thermal-shield-capacitor',
+  'chassis-thermal-sink-tower',
+  'tide-gravity-barricade-rig',
+] as const);
+
+export type Batch4bCardEmblemId = (typeof BATCH4B_CARD_EMBLEM_IDS)[number];
+
+export function isBatch4bCardEmblemId(cardId: string): cardId is Batch4bCardEmblemId {
+  return (
+    cardId === 'tide-volatile-ashfall' ||
+    cardId === 'tide-storm-pylon-surge' ||
+    cardId === 'survival-thermal-shield-capacitor' ||
+    cardId === 'chassis-thermal-sink-tower' ||
+    cardId === 'tide-gravity-barricade-rig'
+  );
+}
+
+/**
+ * Procedural industrial vector emblems for the 5 Batch 4B expansion cards.
+ * Keeps all vertices strictly inside [cx - size/2, cx + size/2] x [cy - size/2, cy + size/2]
+ * with zero per-frame allocations and zero strokePath/arc/roundedRect in WebGL fast path.
+ */
+export function drawBatch4bCardEmblem(
+  g: ProceduralGraphicsLike,
+  cardId: string,
+  cx: number,
+  cy: number,
+  size: number,
+  colorHex: number,
+): boolean {
+  if (
+    !isBatch4bCardEmblemId(cardId) ||
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(size) ||
+    size <= 0
+  ) {
+    return false;
+  }
+  const safeColor = Number.isFinite(colorHex) ? Math.trunc(colorHex) & 0xffffff : 0xd9cbb5;
+  const r = size * 0.46;
+  const strokeW = clamp(size * 0.085, 1.3, 2.5);
+  const thinW = Math.max(1.0, strokeW * 0.65);
+
+  switch (cardId) {
+    case 'tide-volatile-ashfall': {
+      // #41 硝灰爆燃潮: pressurized volatile canister shell + top fuse crown + 4 diagonal breach sparks
+      const shellCy = cy + 0.14 * r;
+      const shellR = 0.56 * r;
+      g.fillStyle(safeColor, 0.24);
+      fillPolyDisk(g, cx, shellCy, shellR, 8);
+      drawRingOutlineFromTableFast(g, UNIT_CIRCLE_8, cx, shellCy, shellR, strokeW, safeColor, 0.98);
+      g.fillStyle(safeColor, 0.96);
+      fillDiamond(g, cx, shellCy, 0.24 * r, 0.24 * r);
+
+      // Fuse neck + 3-prong top detonation crown
+      let segs = pushCardSeg(0, cx, shellCy - shellR, cx, cy - 0.62 * r);
+      segs = pushCardSeg(segs, cx, cy - 0.62 * r, cx - 0.34 * r, cy - 0.90 * r);
+      segs = pushCardSeg(segs, cx, cy - 0.62 * r, cx, cy - 0.94 * r);
+      segs = pushCardSeg(segs, cx, cy - 0.62 * r, cx + 0.34 * r, cy - 0.90 * r);
+      // 4 diagonal shrapnel spikes radiating from shell
+      for (let i = 0; i < 4; i += 1) {
+        const ux = STAKE_DIAG_UNIT[i * 2]!;
+        const uy = STAKE_DIAG_UNIT[i * 2 + 1]!;
+        segs = pushCardSeg(
+          segs,
+          cx + ux * (shellR + 0.02 * r),
+          shellCy + uy * (shellR + 0.02 * r),
+          cx + ux * 0.88 * r,
+          shellCy + uy * 0.88 * r,
+        );
+      }
+      strokeScratchSegs(g, CARD_SEG_SCRATCH, segs, thinW, safeColor, 0.95);
+      return true;
+    }
+
+    case 'tide-storm-pylon-surge': {
+      // #48 雷暴压境潮: twin-coil storm pylon mast + zigzag high-voltage highway arc + target diamond
+      // Left pylon mast with 2 cross-coil bars
+      let segs = pushCardSeg(0, cx - 0.54 * r, cy + 0.84 * r, cx - 0.54 * r, cy - 0.58 * r);
+      segs = pushCardSeg(segs, cx - 0.78 * r, cy - 0.30 * r, cx - 0.30 * r, cy - 0.30 * r);
+      segs = pushCardSeg(segs, cx - 0.72 * r, cy - 0.02 * r, cx - 0.36 * r, cy - 0.02 * r);
+      segs = pushCardSeg(segs, cx - 0.76 * r, cy + 0.84 * r, cx - 0.32 * r, cy + 0.84 * r);
+      strokeScratchSegs(g, CARD_SEG_SCRATCH, segs, thinW, safeColor, 0.94);
+
+      g.fillStyle(safeColor, 0.98);
+      fillPolyDisk(g, cx - 0.54 * r, cy - 0.68 * r, 0.20 * r, 6);
+
+      // Zigzag storm bolt from pylon crown across to bottom-right impact terminal
+      CARD_POLY_SCRATCH[0] = cx - 0.38 * r; CARD_POLY_SCRATCH[1] = cy - 0.64 * r;
+      CARD_POLY_SCRATCH[2] = cx + 0.24 * r; CARD_POLY_SCRATCH[3] = cy - 0.78 * r;
+      CARD_POLY_SCRATCH[4] = cx - 0.04 * r; CARD_POLY_SCRATCH[5] = cy - 0.14 * r;
+      CARD_POLY_SCRATCH[6] = cx + 0.68 * r; CARD_POLY_SCRATCH[7] = cy - 0.10 * r;
+      CARD_POLY_SCRATCH[8] = cx + 0.22 * r; CARD_POLY_SCRATCH[9] = cy + 0.32 * r;
+      CARD_POLY_SCRATCH[10] = cx + 0.64 * r; CARD_POLY_SCRATCH[11] = cy + 0.66 * r;
+      drawPolylineFast(g, CARD_POLY_SCRATCH, 6, strokeW, safeColor, 1);
+
+      g.fillStyle(safeColor, 0.96);
+      fillDiamond(g, cx + 0.66 * r, cy + 0.68 * r, 0.22 * r, 0.22 * r);
+      return true;
+    }
+
+    case 'survival-thermal-shield-capacitor': {
+      // #54 吸热稳盾槽: tapered shield frame housing a twin-plate thermal capacitor cell + vent chevron
+      g.fillStyle(safeColor, 0.22);
+      fillConvexTablePoly(g, ICON_SHIELD_POLY, cx, cy, r);
+      drawTableStrokeFast(g, ICON_SHIELD_POLY, cx, cy, r, true, strokeW, safeColor, 1);
+
+      // Twin horizontal capacitor plates + flanking charge leads
+      let segs = pushCardSeg(0, cx - 0.36 * r, cy - 0.24 * r, cx + 0.36 * r, cy - 0.24 * r);
+      segs = pushCardSeg(segs, cx - 0.36 * r, cy + 0.06 * r, cx + 0.36 * r, cy + 0.06 * r);
+      segs = pushCardSeg(segs, cx, cy - 0.56 * r, cx, cy - 0.24 * r);
+      segs = pushCardSeg(segs, cx, cy + 0.06 * r, cx, cy + 0.44 * r);
+      // Upward thermal vent chevron below lower plate
+      segs = pushCardSeg(segs, cx - 0.24 * r, cy + 0.46 * r, cx, cy + 0.24 * r);
+      segs = pushCardSeg(segs, cx, cy + 0.24 * r, cx + 0.24 * r, cy + 0.46 * r);
+      strokeScratchSegs(g, CARD_SEG_SCRATCH, segs, thinW * 1.05, safeColor, 0.96);
+      return true;
+    }
+
+    case 'chassis-thermal-sink-tower': {
+      // #58 散热导炉桩: industrial furnace-fin radiator pylon + 3 pairs of cooling fins + outer aura hex
+      drawRingOutlineFromTableFast(g, UNIT_CIRCLE_6_FLAT, cx, cy, 0.88 * r, thinW, safeColor, 0.48);
+      g.fillStyle(safeColor, 0.90);
+      g.fillRect(cx - 0.22 * r, cy - 0.62 * r, 0.44 * r, 1.24 * r);
+
+      // 3 stepped radiator fin tiers + heavy pedestal
+      let segs = pushCardSeg(0, cx - 0.68 * r, cy - 0.36 * r, cx + 0.68 * r, cy - 0.36 * r);
+      segs = pushCardSeg(segs, cx - 0.78 * r, cy - 0.02 * r, cx + 0.78 * r, cy - 0.02 * r);
+      segs = pushCardSeg(segs, cx - 0.68 * r, cy + 0.32 * r, cx + 0.68 * r, cy + 0.32 * r);
+      segs = pushCardSeg(segs, cx - 0.52 * r, cy + 0.68 * r, cx + 0.52 * r, cy + 0.68 * r);
+      strokeScratchSegs(g, CARD_SEG_SCRATCH, segs, strokeW * 0.9, safeColor, 0.98);
+
+      // Top exhaust crown diamond
+      g.fillStyle(safeColor, 1);
+      fillDiamond(g, cx, cy - 0.76 * r, 0.20 * r, 0.16 * r);
+      return true;
+    }
+
+    case 'tide-gravity-barricade-rig': {
+      // #60 磁阻路障桩: twin armored barricade pylons flanking a magnetic funnel channel
+      // Left & right armored pylon blocks
+      g.fillStyle(safeColor, 0.92);
+      g.fillRect(cx - 0.82 * r, cy - 0.56 * r, 0.34 * r, 1.16 * r);
+      g.fillRect(cx + 0.48 * r, cy - 0.56 * r, 0.34 * r, 1.16 * r);
+
+      // Twin pylon cross-bridge + inward funnel chevrons squeezing toward center axis
+      let segs = pushCardSeg(0, cx - 0.50 * r, cy - 0.42 * r, cx + 0.50 * r, cy - 0.42 * r);
+      segs = pushCardSeg(segs, cx - 0.50 * r, cy + 0.44 * r, cx + 0.50 * r, cy + 0.44 * r);
+      // Left funnel chevron -> center
+      segs = pushCardSeg(segs, cx - 0.36 * r, cy - 0.22 * r, cx - 0.12 * r, cy);
+      segs = pushCardSeg(segs, cx - 0.36 * r, cy + 0.22 * r, cx - 0.12 * r, cy);
+      // Right funnel chevron -> center
+      segs = pushCardSeg(segs, cx + 0.36 * r, cy - 0.22 * r, cx + 0.12 * r, cy);
+      segs = pushCardSeg(segs, cx + 0.36 * r, cy + 0.22 * r, cx + 0.12 * r, cy);
+      // Center vertical funnel spine
+      segs = pushCardSeg(segs, cx, cy - 0.78 * r, cx, cy + 0.78 * r);
+      strokeScratchSegs(g, CARD_SEG_SCRATCH, segs, thinW * 1.05, safeColor, 0.96);
+      return true;
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Upgrade Card Chrome Renderer (M2 3-Choice Card Face Architecture)
 // ---------------------------------------------------------------------------
 
@@ -2084,7 +2339,12 @@ export function drawUpgradeCardChrome(
         0.94,
       );
     }
-    drawArchetypeVectorIcon(g, arch.id, iconCx, headerCy, iconSize, arch.borderHex);
+    if (
+      params.cardId === undefined ||
+      !drawBatch4bCardEmblem(g, params.cardId, iconCx, headerCy, iconSize, arch.borderHex)
+    ) {
+      drawArchetypeVectorIcon(g, arch.id, iconCx, headerCy, iconSize, arch.borderHex);
+    }
     iconRightEdge = iconCx + iconFootprintR;
   }
 
@@ -3612,6 +3872,58 @@ export function drawWorldDeployable(
     return;
   }
 
+  if (dep.kind === 'thermal_sink_tower') {
+    const auraR =
+      dep.auraRadiusPx !== undefined && Number.isFinite(dep.auraRadiusPx) && dep.auraRadiusPx > 0
+        ? dep.auraRadiusPx
+        : 95 * 0.75;
+    const hasLife =
+      Number.isFinite(dep.maxTicks) &&
+      dep.maxTicks > 0 &&
+      Number.isFinite(dep.remainingTicks) &&
+      dep.remainingTicks >= 0;
+    const lifeRatio = hasLife ? clamp01(dep.remainingTicks / dep.maxTicks) : 1;
+    const pulseRatio =
+      dep.actionCooldownTicks !== undefined && Number.isFinite(dep.actionCooldownTicks)
+        ? clamp01(1 - dep.actionCooldownTicks / 15)
+        : 0;
+    drawThermalSinkTower(g, {
+      x: dep.x,
+      y: dep.y,
+      radiusPx: r,
+      auraRadiusPx: auraR,
+      remainingRatio: lifeRatio,
+      pulseRatio,
+      timeSec,
+      flashEnabled: opts.flashEnabled,
+      flashIntensity: opts.flashIntensity,
+      reducedMotion: opts.reducedMotion,
+    });
+    return;
+  }
+
+  if (dep.kind === 'gravity_barricade') {
+    const maxHp = dep.maxHp !== undefined && Number.isFinite(dep.maxHp) && dep.maxHp > 0 ? dep.maxHp : 95;
+    const hp = dep.hp !== undefined && Number.isFinite(dep.hp) ? dep.hp : maxHp;
+    const funnelR =
+      dep.auraRadiusPx !== undefined && Number.isFinite(dep.auraRadiusPx) && dep.auraRadiusPx > 0
+        ? dep.auraRadiusPx
+        : 150 * 0.75;
+    drawGravityBarricadeUnit(g, {
+      x: dep.x,
+      y: dep.y,
+      radiusPx: r,
+      side: dep.side < 0 ? -1 : 1,
+      hpRatio: clamp01(hp / maxHp),
+      funnelRadiusPx: funnelR,
+      timeSec,
+      flashEnabled: opts.flashEnabled,
+      flashIntensity: opts.flashIntensity,
+      reducedMotion: opts.reducedMotion,
+    });
+    return;
+  }
+
   // Graceful fallback for other / future deployable kinds
   const fallbackColor = lerpColorHex(0x967db8, 0xc6b1e3, effFlash);
   const fallbackAlpha = lerp(0.84, 0.96, effFlash);
@@ -3684,19 +3996,44 @@ export function drawArcChainBolt(
     ey = CLIP_SEG_SCRATCH[3]!;
   }
 
-  const outerOffColor = opts.viaPylon ? 0x569bc2 : 0xa89634;
+  const isStormPylon = opts.stormPylon === true;
+  const outerOffColor = isStormPylon ? 0x9368d8 : opts.viaPylon ? 0x569bc2 : 0xa89634;
   // Monotonic Flash-OFF -> Flash-ON colors (strictly componentwise increasing; no high-white spike at 0%)
-  const outerColor = opts.viaPylon
-    ? lerpColorHex(0x569bc2, 0x8cd2f2, effFlash)
-    : lerpColorHex(0xa89634, 0xe3d474, effFlash);
-  const coreColor = opts.viaPylon
-    ? lerpColorHex(0xc4b54a, 0xfbf4be, effFlash)
-    : lerpColorHex(0xb9a83a, 0xf7eda0, effFlash);
+  const outerColor = isStormPylon
+    ? lerpColorHex(0x9368d8, 0xc7a2ff, effFlash)
+    : opts.viaPylon
+      ? lerpColorHex(0x569bc2, 0x8cd2f2, effFlash)
+      : lerpColorHex(0xa89634, 0xe3d474, effFlash);
+  const coreColor = isStormPylon
+    ? lerpColorHex(0x3ec8e8, 0xa8f6ff, effFlash)
+    : opts.viaPylon
+      ? lerpColorHex(0xc4b54a, 0xfbf4be, effFlash)
+      : lerpColorHex(0xb9a83a, 0xf7eda0, effFlash);
 
-  const outerAlpha = baseAlpha * (opts.viaPylon ? lerp(0.46, 0.72, effFlash) : lerp(0.42, 0.68, effFlash));
-  const coreAlpha = baseAlpha * (opts.viaPylon ? lerp(0.80, 0.98, effFlash) : lerp(0.78, 0.98, effFlash));
-  const outerW = opts.viaPylon ? lerp(4.6, 6.2, effFlash) : lerp(3.8, 5.2, effFlash);
-  const coreW = opts.viaPylon ? lerp(2.0, 2.6, effFlash) : lerp(1.6, 2.2, effFlash);
+  const outerAlpha =
+    baseAlpha *
+    (isStormPylon
+      ? lerp(0.50, 0.76, effFlash)
+      : opts.viaPylon
+        ? lerp(0.46, 0.72, effFlash)
+        : lerp(0.42, 0.68, effFlash));
+  const coreAlpha =
+    baseAlpha *
+    (isStormPylon
+      ? lerp(0.84, 0.99, effFlash)
+      : opts.viaPylon
+        ? lerp(0.80, 0.98, effFlash)
+        : lerp(0.78, 0.98, effFlash));
+  const outerW = isStormPylon
+    ? lerp(5.0, 6.6, effFlash)
+    : opts.viaPylon
+      ? lerp(4.6, 6.2, effFlash)
+      : lerp(3.8, 5.2, effFlash);
+  const coreW = isStormPylon
+    ? lerp(2.2, 2.9, effFlash)
+    : opts.viaPylon
+      ? lerp(2.0, 2.6, effFlash)
+      : lerp(1.6, 2.2, effFlash);
   const backGate = hasExplicitScale
     ? (explicitScale >= 0.99 ? 1 : 0)
     : clamp01((baseAlpha - 0.15) / 0.09);
@@ -3719,7 +4056,7 @@ export function drawArcChainBolt(
       return;
     }
     if (dist < 1e-3) {
-      const nodeR = opts.viaPylon ? 3.5 : 2.6;
+      const nodeR = isStormPylon || opts.viaPylon ? 3.5 : 2.6;
       g.fillStyle(outerOffColor, throttledAlpha);
       if (hasClip) {
         fillClippedDiamond(g, sx, sy, nodeR, loX, hiX, loY, hiY);
@@ -3731,13 +4068,13 @@ export function drawArcChainBolt(
     const segCount = clamp(Math.round(dist / 26), 3, ARC_BOLT_MAX_SEGS);
     const nx = -dy / dist;
     const ny = dx / dist;
-    const maxAmp = Math.min(18, dist * 0.14) * (opts.viaPylon ? 1.12 : 1.0);
+    const maxAmp = Math.min(18, dist * 0.14) * (isStormPylon ? 1.16 : opts.viaPylon ? 1.12 : 1.0);
     ARC_BOLT_SCRATCH_XY[0] = sx;
     ARC_BOLT_SCRATCH_XY[1] = sy;
     for (let i = 1; i < segCount; i += 1) {
       const t = i / segCount;
       const envelope = Math.sin(t * Math.PI);
-      const rawRand = deterministicSignedUnit(safeSeed, i * 17 + (opts.viaPylon ? 101 : 37));
+      const rawRand = deterministicSignedUnit(safeSeed, i * 17 + (isStormPylon ? 149 : opts.viaPylon ? 101 : 37));
       const altSign = (i & 1) === 0 ? 1 : -1;
       const lateral = (rawRand * 0.65 + altSign * (0.35 + Math.abs(rawRand) * 0.25)) * maxAmp * envelope;
       let vx = sx + dx * t + nx * lateral;
@@ -3751,14 +4088,14 @@ export function drawArcChainBolt(
     }
     ARC_BOLT_SCRATCH_XY[segCount * 2] = ex;
     ARC_BOLT_SCRATCH_XY[segCount * 2 + 1] = ey;
-    const throtW = Math.min(dist * 0.45, opts.viaPylon ? lerp(2.6, 3.2, effFlash) : lerp(2.2, 2.8, effFlash));
+    const throtW = Math.min(dist * 0.45, isStormPylon || opts.viaPylon ? lerp(2.6, 3.2, effFlash) : lerp(2.2, 2.8, effFlash));
     drawMiteredPolylineFast(g, ARC_BOLT_SCRATCH_XY, segCount + 1, throtW, outerOffColor, throttledAlpha, opts.clipBounds);
     return;
   }
 
   if (dist < 1e-3) {
     // Degenerate zero-length discharge: render clipped spark diamond at point
-    const nodeR = opts.viaPylon ? 3.5 : 2.6;
+    const nodeR = isStormPylon || opts.viaPylon ? 3.5 : 2.6;
     if (isBright) {
       const backNodeR = nodeR + 1.0;
       g.fillStyle(0x0d1015, backAlpha);
@@ -3780,7 +4117,7 @@ export function drawArcChainBolt(
   const segCount = clamp(Math.round(dist / 26), 3, ARC_BOLT_MAX_SEGS);
   const nx = -dy / dist;
   const ny = dx / dist;
-  const maxAmp = Math.min(18, Math.max(4, dist * 0.14)) * (opts.viaPylon ? 1.12 : 1.0);
+  const maxAmp = Math.min(18, Math.max(4, dist * 0.14)) * (isStormPylon ? 1.16 : opts.viaPylon ? 1.12 : 1.0);
 
   // Fill preallocated scratch buffer with deterministic zigzag polyline vertices
   ARC_BOLT_SCRATCH_XY[0] = sx;
@@ -3788,7 +4125,7 @@ export function drawArcChainBolt(
   for (let i = 1; i < segCount; i += 1) {
     const t = i / segCount;
     const envelope = Math.sin(t * Math.PI);
-    const rawRand = deterministicSignedUnit(safeSeed, i * 17 + (opts.viaPylon ? 101 : 37));
+    const rawRand = deterministicSignedUnit(safeSeed, i * 17 + (isStormPylon ? 149 : opts.viaPylon ? 101 : 37));
     // Bias alternating zigzag sign for crisp high-voltage silhouette while keeping full seed variety
     const altSign = (i & 1) === 0 ? 1 : -1;
     const lateral = (rawRand * 0.65 + altSign * (0.35 + Math.abs(rawRand) * 0.25)) * maxAmp * envelope;
@@ -3805,7 +4142,7 @@ export function drawArcChainBolt(
   ARC_BOLT_SCRATCH_XY[segCount * 2 + 1] = ey;
 
   // [R58-F4] Pass 0 (bright mode only): +2.0px 0x0d1015 @ 0.75-0.76 dark backing for polyline & endpoint nodes strictly before foreground
-  const nodeR = opts.viaPylon ? 3.4 : 2.6;
+  const nodeR = isStormPylon ? 3.5 : opts.viaPylon ? 3.4 : 2.6;
   if (isBright) {
     drawPolylineFast(g, ARC_BOLT_SCRATCH_XY, segCount + 1, outerW + 2.0, 0x0d1015, backAlpha, opts.clipBounds);
     const backNodeR = nodeR + 1.0;
@@ -7923,3 +8260,717 @@ export function drawExpansionCombatPipStrip(
     }
   }
 }
+
+// ---------------------------------------------------------------------------
+// Batch 4B Procedural Battlefield Visualizers (#41, #54, #58, #60)
+// ---------------------------------------------------------------------------
+
+/** #41 硝灰爆燃潮: crimson glowing volatile shell cue on marked ashers, clipped to bounds. */
+export function drawVolatileAshfallShellCue(
+  g: ProceduralGraphicsLike,
+  opts: VolatileAshfallShellCueOptions,
+): void {
+  if (!Number.isFinite(opts.x) || !Number.isFinite(opts.y) || !Number.isFinite(opts.radiusPx) || opts.radiusPx <= 0) {
+    return;
+  }
+  const alphaScale = resolveAlphaScale(opts.alphaScale);
+  if (alphaScale <= 0.001) return;
+
+  const hasClip = loadClipScratch(opts.bounds);
+  const loX = CARD_CLIP_SCRATCH.minX, hiX = CARD_CLIP_SCRATCH.maxX, loY = CARD_CLIP_SCRATCH.minY, hiY = CARD_CLIP_SCRATCH.maxY;
+  const r = opts.radiusPx;
+  const shellR = r + 2.2;
+  if (hasClip && (opts.x + shellR + 5 < loX || opts.x - shellR - 5 > hiX || opts.y + shellR + 5 < loY || opts.y - shellR - 5 > hiY)) {
+    return;
+  }
+
+  const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
+  const pulse01 =
+    opts.reducedMotion === true
+      ? 0
+      : 0.5 + 0.5 * Math.sin((opts.timeSec !== undefined && Number.isFinite(opts.timeSec) ? opts.timeSec : 0) * 1.45 * TWO_PI);
+  const flashPulse = clamp01(effFlash * (0.85 + 0.15 * pulse01));
+
+  // Monotonic crimson volatile-shell palette (Flash-OFF rawL < 0.55; CR >= 4.4:1 over Pass-0)
+  const rimOffColor = 0xd84654;
+  const rimColor = lerpColorHex(rimOffColor, 0xff7a82, flashPulse);
+  const tickColor = lerpColorHex(0xe86850, 0xffb49a, flashPulse);
+
+  if (alphaScale < 0.99) {
+    const throttledAlpha = lerp(0.050, 0.056, effFlash) * clamp01(alphaScale / 0.24);
+    drawRingOutlineFromTableFast(g, UNIT_CIRCLE_8, opts.x, opts.y, shellR, Math.min(shellR * 0.4, lerp(1.6, 2.2, effFlash)), rimOffColor, throttledAlpha, opts.bounds, true);
+    return;
+  }
+
+  const backAlpha = lerp(0.76, 0.80, effFlash);
+  const rimW = lerp(1.8, 2.5, effFlash);
+  const innerW = lerp(1.3, 1.9, effFlash);
+  const tickW = lerp(1.5, 2.1, effFlash);
+  const innerR = Math.max(3.0, r * 0.56);
+  const tickIn = r * 0.84;
+  const tickOut = shellR + 2.0;
+
+  let tickSegs = 0;
+  for (let i = 0; i < 4; i += 1) {
+    const ux = STAKE_DIAG_UNIT[i * 2]!;
+    const uy = STAKE_DIAG_UNIT[i * 2 + 1]!;
+    tickSegs = appendClippedSeg(
+      BATCH2A_SEG_SCRATCH,
+      tickSegs,
+      opts.x + ux * tickIn,
+      opts.y + uy * tickIn,
+      opts.x + ux * tickOut,
+      opts.y + uy * tickOut,
+      hasClip,
+      loX,
+      hiX,
+      loY,
+      hiY,
+    );
+  }
+
+  // Pass 0: Unified +1.8px 0x0d1015 dark backing strictly before crimson shell foreground
+  let backStyle = drawRingOutlineFromTableFast(g, UNIT_CIRCLE_8, opts.x, opts.y, shellR, rimW + 1.8, 0x0d1015, backAlpha, opts.bounds, true, false);
+  backStyle = drawRingOutlineFromTableFast(g, UNIT_CIRCLE_6, opts.x, opts.y, innerR, innerW + 1.6, 0x0d1015, backAlpha, opts.bounds, false, backStyle);
+  strokeScratchSegs(g, BATCH2A_SEG_SCRATCH, tickSegs, tickW + 1.6, 0x0d1015, backAlpha, opts.bounds, backStyle);
+
+  // Pass 1: Crimson outer volatile shell, inner ignition hex & 4 diagonal breach prongs
+  drawRingOutlineFromTableFast(g, UNIT_CIRCLE_8, opts.x, opts.y, shellR, rimW, rimColor, lerp(0.88, 0.98, effFlash), opts.bounds, true);
+  drawRingOutlineFromTableFast(g, UNIT_CIRCLE_6, opts.x, opts.y, innerR, innerW, tickColor, lerp(0.84, 0.96, effFlash), opts.bounds);
+  strokeScratchSegs(g, BATCH2A_SEG_SCRATCH, tickSegs, tickW, tickColor, lerp(0.88, 0.98, effFlash), opts.bounds);
+}
+
+/** #41 硝灰爆燃潮: volatile ashfall blast ring & sparks (distinct remote clear vs close turret breach), clipped to bounds. */
+export function drawVolatileAshfallBlast(
+  g: ProceduralGraphicsLike,
+  opts: VolatileAshfallBlastOptions,
+): void {
+  if (!Number.isFinite(opts.x) || !Number.isFinite(opts.y) || !Number.isFinite(opts.radiusPx) || opts.radiusPx <= 0 || !Number.isFinite(opts.progress)) {
+    return;
+  }
+  const t = clamp01(opts.progress), fade = 1 - t, alphaScale = resolveAlphaScale(opts.alphaScale);
+  if (fade <= 0.001 || alphaScale <= 0.001) return;
+
+  const visFade = 1 - t * t;
+  const easeOut = 1 - fade * fade;
+  const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
+  const safeSeed = opts.seed !== undefined && Number.isFinite(opts.seed) ? Math.trunc(opts.seed) : 0;
+  const hasClip = loadClipScratch(opts.bounds);
+  const loX = CARD_CLIP_SCRATCH.minX, hiX = CARD_CLIP_SCRATCH.maxX, loY = CARD_CLIP_SCRATCH.minY, hiY = CARD_CLIP_SCRATCH.maxY;
+
+  const isBreach = opts.hitTurret === true;
+  const outerR = Math.min(
+    opts.radiusPx,
+    Math.max(Math.min(8, opts.radiusPx), opts.radiusPx * (isBreach ? 0.34 + 0.66 * easeOut : 0.28 + 0.72 * easeOut)),
+  );
+  const phase = safeSeed !== 0 ? deterministicSignedUnit(safeSeed, 41) * 0.22 : 0;
+
+  const bedColor = isBreach
+    ? lerpColorHex(0x5e1622, 0x9e2438, effFlash)
+    : lerpColorHex(0x521c22, 0x8c2e34, effFlash);
+  const ringOffColor = isBreach ? 0xe03e4e : 0xd84c44;
+  const ringColor = isBreach
+    ? lerpColorHex(ringOffColor, 0xff848e, effFlash)
+    : lerpColorHex(ringOffColor, 0xff9e70, effFlash);
+  const sparkColor = isBreach
+    ? lerpColorHex(0xf06e46, 0xffbe88, effFlash)
+    : lerpColorHex(0xeb7848, 0xffd494, effFlash);
+
+  if (alphaScale < 0.99) {
+    const throttledAlpha = visFade * lerp(0.044, 0.050, effFlash) * clamp01(alphaScale / 0.24);
+    drawArcOutlineFast(
+      g,
+      opts.x,
+      opts.y,
+      outerR,
+      phase,
+      phase + TWO_PI,
+      12,
+      Math.min(outerR * 0.45, lerp(2.0, 2.8, effFlash) * (0.55 + 0.45 * fade)),
+      ringOffColor,
+      throttledAlpha,
+      opts.bounds,
+      true,
+    );
+    return;
+  }
+
+  const backAlpha = visFade * lerp(0.75, 0.78, effFlash);
+  const outerW = lerp(isBreach ? 2.8 : 2.5, isBreach ? 4.0 : 3.7, effFlash) * (0.54 + 0.46 * fade);
+  const innerR = outerR * (isBreach ? 0.56 : 0.62);
+  const innerW = lerp(1.7, 2.5, effFlash) * (0.50 + 0.50 * fade);
+  const sparkW = lerp(1.8, 2.6, effFlash) * (0.54 + 0.46 * fade);
+
+  let sparkSegs = 0;
+  const sparkCount = isBreach ? 6 : 8;
+  const sparkStep = TWO_PI / sparkCount;
+  const sparkIn = outerR * 0.36;
+  for (let i = 0; i < sparkCount; i += 1) {
+    const a = phase + i * sparkStep + (safeSeed !== 0 ? deterministicSignedUnit(safeSeed, i * 13 + 5) * 0.07 : 0);
+    const ca = Math.cos(a), sa = Math.sin(a);
+    const outScale = (i & 1) === 0 ? 0.98 : 0.84;
+    sparkSegs = appendClippedSeg(
+      BATCH2B_SEG_SCRATCH,
+      sparkSegs,
+      opts.x + ca * sparkIn,
+      opts.y + sa * sparkIn,
+      opts.x + ca * outerR * outScale,
+      opts.y + sa * outerR * outScale,
+      hasClip,
+      loX,
+      hiX,
+      loY,
+      hiY,
+    );
+  }
+  if (isBreach) {
+    // Downward defense-line breach hazard chevron
+    const chevW = Math.min(outerR * 0.52, 26);
+    const chevTop = opts.y + outerR * 0.16;
+    const chevTip = opts.y + outerR * 0.86;
+    sparkSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, sparkSegs, opts.x - chevW, chevTop, opts.x, chevTip, hasClip, loX, hiX, loY, hiY);
+    sparkSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, sparkSegs, opts.x + chevW, chevTop, opts.x, chevTip, hasClip, loX, hiX, loY, hiY);
+  }
+
+  // Translucent blast bed (<= 0.26 alpha) underneath Pass-0 dark backing
+  fillClippedOctagon(
+    g,
+    opts.x,
+    opts.y,
+    outerR * 0.54,
+    phase + Math.PI / 8,
+    hasClip,
+    loX,
+    hiX,
+    loY,
+    hiY,
+    bedColor,
+    visFade * lerp(isBreach ? 0.16 : 0.14, isBreach ? 0.26 : 0.24, effFlash),
+  );
+
+  // Pass 0: Unified +2.0px 0x0d1015 dark backing
+  drawArcOutlineFast(g, opts.x, opts.y, outerR + 1.0, phase, phase + TWO_PI, 14, outerW + 2.0, 0x0d1015, backAlpha, opts.bounds, true);
+  if (isBreach) {
+    drawRingOutlineFromTableFast(g, DIAMOND_UNIT_4, opts.x, opts.y, innerR, innerW + 2.0, 0x0d1015, backAlpha, opts.bounds);
+  } else {
+    drawArcOutlineFast(g, opts.x, opts.y, innerR, phase + Math.PI / 8, phase + Math.PI / 8 + TWO_PI, 10, innerW + 2.0, 0x0d1015, backAlpha, opts.bounds);
+  }
+  strokeScratchSegs(g, BATCH2B_SEG_SCRATCH, sparkSegs, sparkW + 2.0, 0x0d1015, backAlpha, opts.bounds);
+
+  // Pass 1: Foreground blast rings & sparks
+  drawArcOutlineFast(g, opts.x, opts.y, outerR, phase, phase + TWO_PI, 14, outerW, ringColor, visFade * lerp(0.88, 0.98, effFlash), opts.bounds, true);
+  if (isBreach) {
+    drawRingOutlineFromTableFast(g, DIAMOND_UNIT_4, opts.x, opts.y, innerR, innerW, sparkColor, visFade * lerp(0.88, 0.99, effFlash), opts.bounds);
+  } else {
+    drawArcOutlineFast(g, opts.x, opts.y, innerR, phase + Math.PI / 8, phase + Math.PI / 8 + TWO_PI, 10, innerW, sparkColor, visFade * lerp(0.86, 0.96, effFlash), opts.bounds);
+  }
+  strokeScratchSegs(g, BATCH2B_SEG_SCRATCH, sparkSegs, sparkW, sparkColor, visFade * lerp(0.88, 0.99, effFlash), opts.bounds);
+}
+
+/** #54 吸热稳盾槽: crisp overheat buyout (emerald-cyan vent pulse) vs partial barrier lock-shave pulse (amber-teal), clipped to bounds. */
+export function drawThermalShieldCapacitorPulse(
+  g: ProceduralGraphicsLike,
+  opts: ThermalShieldCapacitorPulseOptions,
+): void {
+  if (!Number.isFinite(opts.x) || !Number.isFinite(opts.y) || !Number.isFinite(opts.radiusPx) || opts.radiusPx <= 0 || !Number.isFinite(opts.progress)) {
+    return;
+  }
+  const t = clamp01(opts.progress), fade = 1 - t, alphaScale = resolveAlphaScale(opts.alphaScale);
+  if (fade <= 0.001 || alphaScale <= 0.001) return;
+
+  const visFade = 1 - t * t;
+  const easeOut = 1 - fade * fade;
+  const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
+  const hasClip = loadClipScratch(opts.bounds);
+  const loX = CARD_CLIP_SCRATCH.minX, hiX = CARD_CLIP_SCRATCH.maxX, loY = CARD_CLIP_SCRATCH.minY, hiY = CARD_CLIP_SCRATCH.maxY;
+
+  const cancelled = opts.cancelledOverheat === true;
+  const outerR = Math.max(8, opts.radiusPx * (cancelled ? 0.72 + 0.54 * easeOut : 0.68 + 0.36 * easeOut));
+  const innerR = outerR * (cancelled ? 0.68 : 0.74);
+
+  const bedColor = cancelled
+    ? lerpColorHex(0x16443e, 0x28786e, effFlash)
+    : lerpColorHex(0x3a2e18, 0x644c24, effFlash);
+  const ringOffColor = cancelled ? 0x46c2a2 : 0xd99e42;
+  const ringColor = cancelled
+    ? lerpColorHex(ringOffColor, 0x9efbe0, effFlash)
+    : lerpColorHex(ringOffColor, 0xffe28a, effFlash);
+  const innerColor = cancelled
+    ? lerpColorHex(0x5ec6f2, 0xb8f4ff, effFlash)
+    : lerpColorHex(0x4fa384, 0x92ead0, effFlash);
+
+  if (alphaScale < 0.99) {
+    const throttledAlpha = visFade * lerp(0.044, 0.050, effFlash) * clamp01(alphaScale / 0.24);
+    drawRingOutlineFromTableFast(
+      g,
+      cancelled ? UNIT_CIRCLE_6 : UNIT_CIRCLE_8,
+      opts.x,
+      opts.y,
+      outerR,
+      Math.min(outerR * 0.45, lerp(1.9, 2.7, effFlash) * (0.55 + 0.45 * fade)),
+      ringOffColor,
+      throttledAlpha,
+      opts.bounds,
+      true,
+    );
+    return;
+  }
+
+  const backAlpha = visFade * lerp(0.75, 0.78, effFlash);
+  const outerW = lerp(cancelled ? 2.5 : 2.1, cancelled ? 3.5 : 3.0, effFlash) * (0.55 + 0.45 * fade);
+  const innerW = lerp(1.6, 2.3, effFlash) * (0.52 + 0.48 * fade);
+  const tickW = lerp(1.7, 2.4, effFlash) * (0.55 + 0.45 * fade);
+
+  let segs = 0;
+  if (cancelled) {
+    // 4 diagonal cryo-emerald heat-discharge spikes
+    for (let i = 0; i < 4; i += 1) {
+      const ux = STAKE_DIAG_UNIT[i * 2]!;
+      const uy = STAKE_DIAG_UNIT[i * 2 + 1]!;
+      segs = appendClippedSeg(
+        BATCH2B_SEG_SCRATCH,
+        segs,
+        opts.x + ux * innerR * 0.92,
+        opts.y + uy * innerR * 0.92,
+        opts.x + ux * outerR * 1.18,
+        opts.y + uy * outerR * 1.18,
+        hasClip,
+        loX,
+        hiX,
+        loY,
+        hiY,
+      );
+    }
+  } else {
+    // Twin horizontal lock-shave capacitor brackets on left & right chassis flanks
+    const bx = outerR * 0.96;
+    const bh = outerR * 0.42;
+    segs = appendClippedSeg(BATCH2B_SEG_SCRATCH, segs, opts.x - bx, opts.y - bh, opts.x - bx * 1.18, opts.y, hasClip, loX, hiX, loY, hiY);
+    segs = appendClippedSeg(BATCH2B_SEG_SCRATCH, segs, opts.x - bx * 1.18, opts.y, opts.x - bx, opts.y + bh, hasClip, loX, hiX, loY, hiY);
+    segs = appendClippedSeg(BATCH2B_SEG_SCRATCH, segs, opts.x + bx, opts.y - bh, opts.x + bx * 1.18, opts.y, hasClip, loX, hiX, loY, hiY);
+    segs = appendClippedSeg(BATCH2B_SEG_SCRATCH, segs, opts.x + bx * 1.18, opts.y, opts.x + bx, opts.y + bh, hasClip, loX, hiX, loY, hiY);
+  }
+
+  // Translucent capacitor discharge bed (<= 0.24 alpha)
+  fillClippedHexagon(
+    g,
+    UNIT_CIRCLE_6,
+    opts.x,
+    opts.y,
+    outerR * 0.72,
+    hasClip,
+    loX,
+    hiX,
+    loY,
+    hiY,
+    bedColor,
+    visFade * lerp(cancelled ? 0.14 : 0.12, cancelled ? 0.24 : 0.22, effFlash),
+  );
+
+  // Pass 0: Unified +2.0px 0x0d1015 dark backing
+  let backStyle = drawRingOutlineFromTableFast(g, cancelled ? UNIT_CIRCLE_6 : UNIT_CIRCLE_8, opts.x, opts.y, outerR + 1.0, outerW + 2.0, 0x0d1015, backAlpha, opts.bounds, true, false);
+  backStyle = drawRingOutlineFromTableFast(g, UNIT_CIRCLE_6_FLAT, opts.x, opts.y, innerR, innerW + 2.0, 0x0d1015, backAlpha, opts.bounds, false, backStyle);
+  strokeScratchSegs(g, BATCH2B_SEG_SCRATCH, segs, tickW + 2.0, 0x0d1015, backAlpha, opts.bounds, backStyle);
+
+  // Pass 1: Foreground buyout / lock-shave discharge pulse
+  drawRingOutlineFromTableFast(g, cancelled ? UNIT_CIRCLE_6 : UNIT_CIRCLE_8, opts.x, opts.y, outerR, outerW, ringColor, visFade * lerp(0.88, 0.99, effFlash), opts.bounds, true);
+  drawRingOutlineFromTableFast(g, UNIT_CIRCLE_6_FLAT, opts.x, opts.y, innerR, innerW, innerColor, visFade * lerp(0.86, 0.98, effFlash), opts.bounds);
+  strokeScratchSegs(g, BATCH2B_SEG_SCRATCH, segs, tickW, innerColor, visFade * lerp(0.88, 0.99, effFlash), opts.bounds);
+}
+
+/** #58 散热导炉桩: industrial furnace-fin cooling pylon + clipped 95u thermal burn aura ring, reducedMotion & Flash-OFF monotonic safe. */
+export function drawThermalSinkTower(
+  g: ProceduralGraphicsLike,
+  opts: ThermalSinkTowerOptions,
+): void {
+  if (
+    !Number.isFinite(opts.x) ||
+    !Number.isFinite(opts.y) ||
+    !Number.isFinite(opts.radiusPx) ||
+    opts.radiusPx <= 0 ||
+    !Number.isFinite(opts.auraRadiusPx) ||
+    opts.auraRadiusPx <= 0
+  ) {
+    return;
+  }
+  const alphaScale = resolveAlphaScale(opts.alphaScale);
+  if (alphaScale <= 0.001) return;
+
+  const hasClip = loadClipScratch(opts.bounds);
+  const loX = CARD_CLIP_SCRATCH.minX, hiX = CARD_CLIP_SCRATCH.maxX, loY = CARD_CLIP_SCRATCH.minY, hiY = CARD_CLIP_SCRATCH.maxY;
+  const r = opts.radiusPx;
+  const auraR = opts.auraRadiusPx;
+  if (hasClip && (opts.x + auraR + 2 < loX || opts.x - auraR - 2 > hiX || opts.y + auraR + 2 < loY || opts.y - auraR - 2 > hiY)) {
+    return;
+  }
+
+  const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
+  const timeSec = opts.timeSec !== undefined && Number.isFinite(opts.timeSec) ? opts.timeSec : 0;
+  const pulse01 = opts.reducedMotion === true ? 0 : 0.5 + 0.5 * Math.sin(timeSec * 1.35 * TWO_PI);
+  const flashPulse = clamp01(effFlash * (0.85 + 0.15 * pulse01));
+  const lifeRatio = Number.isFinite(opts.remainingRatio) ? clamp01(opts.remainingRatio) : 1;
+  const pulseRatio = opts.pulseRatio !== undefined && Number.isFinite(opts.pulseRatio) ? clamp01(opts.pulseRatio) : 0;
+
+  // Monotonic forge-copper / ember thermal palette (Flash-OFF rawL < 0.55; CR >= 4.5:1 over Pass-0)
+  const auraOffColor = 0xd86e34;
+  const auraColor = lerpColorHex(auraOffColor, 0xffb468, flashPulse);
+  const finColor = lerpColorHex(0xe2823a, 0xffcc7c, flashPulse);
+  const coreColor = lerpColorHex(0xee9644, 0xffe69c, flashPulse);
+  const isLowLife = lifeRatio <= 0.25;
+  const lifeColor = isLowLife
+    ? lerpColorHex(0xd1545c, 0xf5959b, effFlash)
+    : lerpColorHex(0xe88638, 0xffca74, effFlash);
+
+  if (alphaScale < 0.99) {
+    const throttledAlpha = lerp(0.044, 0.050, effFlash) * clamp01(alphaScale / 0.24);
+    drawRingOutlineFromTableFast(g, UNIT_CIRCLE_16, opts.x, opts.y, auraR, lerp(1.6, 2.2, effFlash), auraOffColor, throttledAlpha, opts.bounds, true);
+    return;
+  }
+
+  const auraW = lerp(1.6, 2.3, effFlash);
+  const auraAlpha = lerp(0.42, 0.72, effFlash);
+  const backAlpha = lerp(0.78, 0.84, effFlash);
+  const lifeRingR = r * 1.18;
+  const lifeW = lerp(1.8, 2.4, effFlash);
+  const rimW = lerp(1.5, 2.1, effFlash);
+  const finW = lerp(2.0, 2.7, effFlash);
+
+  // 4 cardinal heat-aura ticks on the 95u perimeter (BATCH2A_SEG_SCRATCH)
+  let auraTickSegs = 0;
+  const tickIn = auraR - Math.min(7, auraR * 0.12);
+  auraTickSegs = appendClippedSeg(BATCH2A_SEG_SCRATCH, auraTickSegs, opts.x - auraR, opts.y, opts.x - tickIn, opts.y, hasClip, loX, hiX, loY, hiY);
+  auraTickSegs = appendClippedSeg(BATCH2A_SEG_SCRATCH, auraTickSegs, opts.x + tickIn, opts.y, opts.x + auraR, opts.y, hasClip, loX, hiX, loY, hiY);
+  auraTickSegs = appendClippedSeg(BATCH2A_SEG_SCRATCH, auraTickSegs, opts.x, opts.y - auraR, opts.x, opts.y - tickIn, hasClip, loX, hiX, loY, hiY);
+  auraTickSegs = appendClippedSeg(BATCH2A_SEG_SCRATCH, auraTickSegs, opts.x, opts.y + tickIn, opts.x, opts.y + auraR, hasClip, loX, hiX, loY, hiY);
+
+  // 3 stepped radiator fin tiers + central vertical exhaust spine (7 segs <= 24 in BATCH2B_SEG_SCRATCH)
+  let finSegs = 0;
+  const finHalfWTop = r * 0.86;
+  const finHalfWMid = r * 1.06;
+  const finHalfWBot = r * 0.86;
+  finSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, finSegs, opts.x - finHalfWTop, opts.y - r * 0.42, opts.x + finHalfWTop, opts.y - r * 0.42, hasClip, loX, hiX, loY, hiY);
+  finSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, finSegs, opts.x - finHalfWMid, opts.y, opts.x + finHalfWMid, opts.y, hasClip, loX, hiX, loY, hiY);
+  finSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, finSegs, opts.x - finHalfWBot, opts.y + r * 0.42, opts.x + finHalfWBot, opts.y + r * 0.42, hasClip, loX, hiX, loY, hiY);
+  finSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, finSegs, opts.x, opts.y - r * 0.68, opts.x, opts.y + r * 0.68, hasClip, loX, hiX, loY, hiY);
+
+  // Pass 0: Dark backing for 95u aura ring, cardinal ticks, life ring, octagonal furnace base & radiator fins
+  let backStyle = drawRingOutlineFromTableFast(g, UNIT_CIRCLE_24, opts.x, opts.y, auraR, auraW + 1.8, 0x0d1015, lerp(0.46, 0.56, effFlash), opts.bounds, true, false);
+  backStyle = strokeScratchSegs(g, BATCH2A_SEG_SCRATCH, auraTickSegs, auraW + 2.0, 0x0d1015, lerp(0.56, 0.68, effFlash), opts.bounds, backStyle);
+  backStyle = drawRingOutlineFromTableFast(g, UNIT_CIRCLE_16, opts.x, opts.y, lifeRingR, lifeW + 2.0, 0x0d1015, backAlpha, opts.bounds, false, backStyle);
+  backStyle = fillClippedOctagon(g, opts.x, opts.y, r + 1.6, Math.PI / 8, hasClip, loX, hiX, loY, hiY, 0x0d1015, 0.90, backStyle);
+  strokeScratchSegs(g, BATCH2B_SEG_SCRATCH, finSegs, finW + 2.0, 0x0d1015, backAlpha, opts.bounds, backStyle);
+
+  // Pass 1a: Clipped 95u thermal burn aura ring & 4 cardinal ticks
+  const auraFgStyle = drawRingOutlineFromTableFast(g, UNIT_CIRCLE_24, opts.x, opts.y, auraR, auraW, auraColor, auraAlpha, opts.bounds, true, false);
+  strokeScratchSegs(g, BATCH2A_SEG_SCRATCH, auraTickSegs, auraW + 0.3, auraColor, lerp(0.60, 0.86, effFlash), opts.bounds, auraFgStyle);
+
+  // Pass 1b: Remaining-lifetime track & progress arc
+  drawRingOutlineFromTableFast(g, UNIT_CIRCLE_16, opts.x, opts.y, lifeRingR, 1.8, 0x6a7485, 0.94, opts.bounds);
+  if (lifeRatio > 0.01) {
+    drawArcOutlineFast(
+      g,
+      opts.x,
+      opts.y,
+      lifeRingR,
+      -Math.PI * 0.5,
+      -Math.PI * 0.5 + lifeRatio * TWO_PI,
+      Math.max(4, Math.round(lifeRatio * 16)),
+      lifeW,
+      lifeColor,
+      lerp(0.86, 0.98, effFlash),
+      opts.bounds,
+    );
+  }
+
+  // Pass 1c: Dark steel furnace housing, stepped cooling fins & glowing central furnace core
+  fillClippedOctagon(g, opts.x, opts.y, r * 0.88, Math.PI / 8, hasClip, loX, hiX, loY, hiY, 0x252830, 0.97);
+  drawRingOutlineFromTableFast(g, UNIT_CIRCLE_8, opts.x, opts.y, r * 0.90, rimW, 0x7d8898, 0.95, opts.bounds);
+  strokeScratchSegs(g, BATCH2B_SEG_SCRATCH, finSegs, finW, finColor, lerp(0.88, 0.98, effFlash), opts.bounds);
+
+  const coreR = Math.max(3.2, r * (0.28 + 0.08 * pulseRatio + 0.05 * effFlash * pulse01));
+  fillClippedCenteredDiamond(g, opts.x, opts.y, coreR + 1.0, hasClip, loX, hiX, loY, hiY, 0x0d1015, backAlpha);
+  fillClippedCenteredDiamond(g, opts.x, opts.y, coreR, hasClip, loX, hiX, loY, hiY, coreColor, lerp(0.90, 1.0, effFlash));
+}
+
+/** #60 磁阻路障桩: armored twin mag-barricade pylon + HP bar/cracks + subtle 150u funnel field lines, clipped to bounds. */
+export function drawGravityBarricadeUnit(
+  g: ProceduralGraphicsLike,
+  opts: GravityBarricadeUnitOptions,
+): void {
+  if (
+    !Number.isFinite(opts.x) ||
+    !Number.isFinite(opts.y) ||
+    !Number.isFinite(opts.radiusPx) ||
+    opts.radiusPx <= 0 ||
+    !Number.isFinite(opts.funnelRadiusPx) ||
+    opts.funnelRadiusPx <= 0
+  ) {
+    return;
+  }
+  const alphaScale = resolveAlphaScale(opts.alphaScale);
+  if (alphaScale <= 0.001) return;
+
+  const hasClip = loadClipScratch(opts.bounds);
+  const loX = CARD_CLIP_SCRATCH.minX, hiX = CARD_CLIP_SCRATCH.maxX, loY = CARD_CLIP_SCRATCH.minY, hiY = CARD_CLIP_SCRATCH.maxY;
+  const r = opts.radiusPx;
+  const funnelR = opts.funnelRadiusPx;
+  if (hasClip && (opts.x + funnelR + 2 < loX || opts.x - funnelR - 2 > hiX || opts.y + funnelR + 2 < loY || opts.y - funnelR - 2 > hiY)) {
+    return;
+  }
+
+  const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
+  const timeSec = opts.timeSec !== undefined && Number.isFinite(opts.timeSec) ? opts.timeSec : 0;
+  const pulse01 = opts.reducedMotion === true ? 0 : 0.5 + 0.5 * Math.sin(timeSec * 1.15 * TWO_PI);
+  const flashPulse = clamp01(effFlash * (0.85 + 0.15 * pulse01));
+  const hpRatio = Number.isFinite(opts.hpRatio) ? clamp01(opts.hpRatio) : 1;
+  const inwardDir = opts.side < 0 ? 1 : -1;
+
+  // Monotonic mag-indigo / cyan palette (Flash-OFF rawL < 0.55; CR >= 5.0:1 over Pass-0)
+  const funnelOffColor = 0x6b84d6;
+  const funnelColor = lerpColorHex(funnelOffColor, 0xa6beff, flashPulse);
+  const railColor = lerpColorHex(0x4eb8d8, 0x9ef0ff, flashPulse);
+  const crackColor = lerpColorHex(0xf09248, 0xffd088, effFlash);
+
+  if (alphaScale < 0.99) {
+    const throttledAlpha = lerp(0.044, 0.050, effFlash) * clamp01(alphaScale / 0.24);
+    drawRingOutlineFromTableFast(g, UNIT_CIRCLE_16, opts.x, opts.y, funnelR, lerp(1.5, 2.0, effFlash), funnelOffColor, throttledAlpha, opts.bounds, true);
+    return;
+  }
+
+  // Subtle 150u funnel field arc + inward funnel chevrons (clipped cleanly inside highway bounds)
+  const fieldW = lerp(1.3, 1.9, effFlash);
+  const fieldAlpha = lerp(0.28, 0.52, effFlash);
+  const backAlpha = lerp(0.76, 0.82, effFlash);
+  const chevShift = opts.reducedMotion === true ? 0 : effFlash * 3.0 * pulse01;
+
+  let funnelSegs = 0;
+  for (let i = 0; i < 3; i += 1) {
+    const cy = opts.y + (i - 1) * (funnelR * 0.44);
+    const tipX = opts.x + inwardDir * (r * 1.55 + chevShift);
+    const backX = opts.x - inwardDir * (funnelR * 0.34);
+    const chevHalfH = Math.max(5, r * 0.36);
+    funnelSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, funnelSegs, backX, cy - chevHalfH, tipX, cy, hasClip, loX, hiX, loY, hiY);
+    funnelSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, funnelSegs, backX, cy + chevHalfH, tipX, cy, hasClip, loX, hiX, loY, hiY);
+  }
+
+  // Pass 0a: Subtle backing for 150u funnel arcs & field chevrons
+  drawArcOutlineFast(g, opts.x, opts.y, funnelR, -Math.PI * 0.85, -Math.PI * 0.15, 10, fieldW + 1.4, 0x0d1015, lerp(0.32, 0.42, effFlash), opts.bounds);
+  drawArcOutlineFast(g, opts.x, opts.y, funnelR, Math.PI * 0.15, Math.PI * 0.85, 10, fieldW + 1.4, 0x0d1015, lerp(0.32, 0.42, effFlash), opts.bounds);
+  strokeScratchSegs(g, BATCH2B_SEG_SCRATCH, funnelSegs, fieldW + 1.4, 0x0d1015, lerp(0.34, 0.44, effFlash), opts.bounds);
+
+  // Pass 1a: Subtle 150u funnel field lines
+  drawArcOutlineFast(g, opts.x, opts.y, funnelR, -Math.PI * 0.85, -Math.PI * 0.15, 10, fieldW, funnelColor, fieldAlpha, opts.bounds);
+  drawArcOutlineFast(g, opts.x, opts.y, funnelR, Math.PI * 0.15, Math.PI * 0.85, 10, fieldW, funnelColor, fieldAlpha, opts.bounds);
+  strokeScratchSegs(g, BATCH2B_SEG_SCRATCH, funnelSegs, fieldW, funnelColor, lerp(0.34, 0.62, effFlash), opts.bounds);
+
+  // Armored twin mag-barricade pylon geometry
+  const halfW = r * 1.05;
+  const halfH = r * 0.72;
+  const pylonW = r * 0.42;
+  const railW = lerp(1.8, 2.5, effFlash);
+
+  // Pass 0b: Armored chassis dark backing
+  fillClippedQuad(
+    g,
+    opts.x - halfW - 1.8, opts.y - halfH - 1.8,
+    opts.x + halfW + 1.8, opts.y - halfH - 1.8,
+    opts.x + halfW + 1.8, opts.y + halfH + 1.8,
+    opts.x - halfW - 1.8, opts.y + halfH + 1.8,
+    hasClip, loX, hiX, loY, hiY,
+    0x0d1015, 0.90, false,
+  );
+
+  // Pass 1b: Main steel bulkhead slab + twin left/right armored pylon towers + top/bottom magnetic rails
+  fillClippedQuad(
+    g,
+    opts.x - halfW, opts.y - halfH * 0.76,
+    opts.x + halfW, opts.y - halfH * 0.76,
+    opts.x + halfW, opts.y + halfH * 0.76,
+    opts.x - halfW, opts.y + halfH * 0.76,
+    hasClip, loX, hiX, loY, hiY,
+    0x262d38, 0.97, false,
+  );
+  // Left pylon cap
+  fillClippedQuad(
+    g,
+    opts.x - halfW, opts.y - halfH,
+    opts.x - halfW + pylonW, opts.y - halfH,
+    opts.x - halfW + pylonW, opts.y + halfH,
+    opts.x - halfW, opts.y + halfH,
+    hasClip, loX, hiX, loY, hiY,
+    0x394352, 0.98, false,
+  );
+  // Right pylon cap
+  fillClippedQuad(
+    g,
+    opts.x + halfW - pylonW, opts.y - halfH,
+    opts.x + halfW, opts.y - halfH,
+    opts.x + halfW, opts.y + halfH,
+    opts.x + halfW - pylonW, opts.y + halfH,
+    hasClip, loX, hiX, loY, hiY,
+    0x394352, 0.98, false,
+  );
+
+  // Twin magnetic emitter bridge rails + central mag-core diamond
+  let railSegs = 0;
+  railSegs = appendClippedSeg(BATCH2A_SEG_SCRATCH, railSegs, opts.x - halfW + pylonW * 0.5, opts.y - halfH * 0.52, opts.x + halfW - pylonW * 0.5, opts.y - halfH * 0.52, hasClip, loX, hiX, loY, hiY);
+  railSegs = appendClippedSeg(BATCH2A_SEG_SCRATCH, railSegs, opts.x - halfW + pylonW * 0.5, opts.y + halfH * 0.52, opts.x + halfW - pylonW * 0.5, opts.y + halfH * 0.52, hasClip, loX, hiX, loY, hiY);
+  strokeScratchSegs(g, BATCH2A_SEG_SCRATCH, railSegs, railW, railColor, lerp(0.88, 0.98, effFlash), opts.bounds);
+
+  const coreR = Math.max(3.0, r * 0.28);
+  fillClippedCenteredDiamond(g, opts.x, opts.y, coreR + 1.0, hasClip, loX, hiX, loY, hiY, 0x0d1015, backAlpha);
+  fillClippedCenteredDiamond(g, opts.x, opts.y, coreR, hasClip, loX, hiX, loY, hiY, railColor, lerp(0.90, 0.99, effFlash));
+
+  // Structural cracks as HP drops below 75% / 50% / 25%
+  if (hpRatio < 0.75) {
+    let crackSegs = 0;
+    crackSegs = appendClippedSeg(CARD_SEG_SCRATCH, crackSegs, opts.x - r * 0.35, opts.y - halfH * 0.45, opts.x - r * 0.06, opts.y + halfH * 0.18, hasClip, loX, hiX, loY, hiY);
+    if (hpRatio < 0.50) {
+      crackSegs = appendClippedSeg(CARD_SEG_SCRATCH, crackSegs, opts.x + r * 0.36, opts.y - halfH * 0.35, opts.x + r * 0.08, opts.y + halfH * 0.40, hasClip, loX, hiX, loY, hiY);
+    }
+    if (hpRatio < 0.25) {
+      crackSegs = appendClippedSeg(CARD_SEG_SCRATCH, crackSegs, opts.x - r * 0.55, opts.y + halfH * 0.12, opts.x + r * 0.48, opts.y - halfH * 0.08, hasClip, loX, hiX, loY, hiY);
+    }
+    strokeScratchSegs(g, CARD_SEG_SCRATCH, crackSegs, lerp(1.5, 2.0, effFlash), crackColor, lerp(0.88, 0.98, effFlash), opts.bounds);
+  }
+
+  // Crisp barricade HP bar directly above twin pylon frame
+  const barW = r * 2.1;
+  const barH = 3.5;
+  const barX0 = opts.x - barW * 0.5;
+  const barY0 = opts.y - halfH - 7.0;
+  fillClippedQuad(
+    g,
+    barX0 - 1.2, barY0 - 1.2,
+    barX0 + barW + 1.2, barY0 - 1.2,
+    barX0 + barW + 1.2, barY0 + barH + 1.2,
+    barX0 - 1.2, barY0 + barH + 1.2,
+    hasClip, loX, hiX, loY, hiY,
+    0x0d1015, 0.90, false,
+  );
+  fillClippedQuad(
+    g,
+    barX0, barY0,
+    barX0 + barW, barY0,
+    barX0 + barW, barY0 + barH,
+    barX0, barY0 + barH,
+    hasClip, loX, hiX, loY, hiY,
+    0x1c222c, 0.96, false,
+  );
+  if (hpRatio > 0.005) {
+    const fillW = Math.max(1.5, barW * hpRatio);
+    const hpOffColor = hpRatio < 0.25 ? 0xe8545c : hpRatio < 0.50 ? 0xe89c3c : 0x52c4e8;
+    const hpOnColor = hpRatio < 0.25 ? 0xff8c92 : hpRatio < 0.50 ? 0xffce78 : 0x9ef0ff;
+    const hpFillColor = lerpColorHex(hpOffColor, hpOnColor, effFlash);
+    fillClippedQuad(
+      g,
+      barX0, barY0,
+      barX0 + fillW, barY0,
+      barX0 + fillW, barY0 + barH,
+      barX0, barY0 + barH,
+      hasClip, loX, hiX, loY, hiY,
+      hpFillColor, lerp(0.90, 0.99, effFlash), false,
+    );
+  }
+}
+
+/** #60 磁阻路障桩: shatter blast ring & magnetic shrapnel shards on gravity_barricade_blast, clipped to bounds. */
+export function drawGravityBarricadeBlast(
+  g: ProceduralGraphicsLike,
+  opts: GravityBarricadeBlastOptions,
+): void {
+  if (!Number.isFinite(opts.x) || !Number.isFinite(opts.y) || !Number.isFinite(opts.radiusPx) || opts.radiusPx <= 0 || !Number.isFinite(opts.progress)) {
+    return;
+  }
+  const t = clamp01(opts.progress), fade = 1 - t, alphaScale = resolveAlphaScale(opts.alphaScale);
+  if (fade <= 0.001 || alphaScale <= 0.001) return;
+
+  const visFade = 1 - t * t;
+  const easeOut = 1 - fade * fade;
+  const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
+  const safeSeed = opts.seed !== undefined && Number.isFinite(opts.seed) ? Math.trunc(opts.seed) : 0;
+  const hasClip = loadClipScratch(opts.bounds);
+  const loX = CARD_CLIP_SCRATCH.minX, hiX = CARD_CLIP_SCRATCH.maxX, loY = CARD_CLIP_SCRATCH.minY, hiY = CARD_CLIP_SCRATCH.maxY;
+
+  const outerR = Math.min(opts.radiusPx, Math.max(Math.min(8, opts.radiusPx), opts.radiusPx * (0.28 + 0.72 * easeOut)));
+  const phase = (opts.side < 0 ? -0.15 : 0.15) + (safeSeed !== 0 ? deterministicSignedUnit(safeSeed, 60) * 0.18 : 0);
+
+  const bedColor = lerpColorHex(0x222658, 0x3a4294, effFlash);
+  const ringOffColor = 0x7c86ea;
+  const ringColor = lerpColorHex(ringOffColor, 0xc6d0ff, effFlash);
+  const shardColor = lerpColorHex(0x4cd0e8, 0xaaf8ff, effFlash);
+
+  if (alphaScale < 0.99) {
+    const throttledAlpha = visFade * lerp(0.044, 0.050, effFlash) * clamp01(alphaScale / 0.24);
+    drawArcOutlineFast(
+      g,
+      opts.x,
+      opts.y,
+      outerR,
+      phase,
+      phase + TWO_PI,
+      12,
+      Math.min(outerR * 0.45, lerp(2.0, 2.8, effFlash) * (0.55 + 0.45 * fade)),
+      ringOffColor,
+      throttledAlpha,
+      opts.bounds,
+      true,
+    );
+    return;
+  }
+
+  const backAlpha = visFade * lerp(0.75, 0.78, effFlash);
+  const outerW = lerp(2.5, 3.6, effFlash) * (0.54 + 0.46 * fade);
+  const innerR = outerR * 0.58;
+  const innerW = lerp(1.7, 2.5, effFlash) * (0.50 + 0.50 * fade);
+  const shardW = lerp(1.8, 2.6, effFlash) * (0.54 + 0.46 * fade);
+
+  let shardSegs = 0;
+  const shardStep = TWO_PI / 6;
+  const shardIn = outerR * 0.32;
+  for (let i = 0; i < 6; i += 1) {
+    const a = phase + i * shardStep + (safeSeed !== 0 ? deterministicSignedUnit(safeSeed, i * 19 + 11) * 0.06 : 0);
+    const ca = Math.cos(a), sa = Math.sin(a);
+    const shardOut = outerR * ((i & 1) === 0 ? 0.98 : 0.84);
+    shardSegs = appendClippedSeg(
+      BATCH2B_SEG_SCRATCH,
+      shardSegs,
+      opts.x + ca * shardIn,
+      opts.y + sa * shardIn,
+      opts.x + ca * shardOut,
+      opts.y + sa * shardOut,
+      hasClip,
+      loX,
+      hiX,
+      loY,
+      hiY,
+    );
+  }
+
+  // Translucent mag-indigo shatter bed (<= 0.24 alpha)
+  fillClippedOctagon(
+    g,
+    opts.x,
+    opts.y,
+    outerR * 0.52,
+    phase + Math.PI / 8,
+    hasClip,
+    loX,
+    hiX,
+    loY,
+    hiY,
+    bedColor,
+    visFade * lerp(0.14, 0.24, effFlash),
+  );
+
+  // Pass 0: Unified +2.0px 0x0d1015 dark backing
+  drawArcOutlineFast(g, opts.x, opts.y, outerR + 1.0, phase, phase + TWO_PI, 14, outerW + 2.0, 0x0d1015, backAlpha, opts.bounds, true);
+  drawArcOutlineFast(g, opts.x, opts.y, innerR, phase + Math.PI / 6, phase + Math.PI / 6 + TWO_PI, 8, innerW + 2.0, 0x0d1015, backAlpha, opts.bounds);
+  strokeScratchSegs(g, BATCH2B_SEG_SCRATCH, shardSegs, shardW + 2.0, 0x0d1015, backAlpha, opts.bounds);
+
+  // Pass 1: Foreground outer/inner shatter rings & 6 magnetic shrapnel shards
+  drawArcOutlineFast(g, opts.x, opts.y, outerR, phase, phase + TWO_PI, 14, outerW, ringColor, visFade * lerp(0.88, 0.98, effFlash), opts.bounds, true);
+  drawArcOutlineFast(g, opts.x, opts.y, innerR, phase + Math.PI / 6, phase + Math.PI / 6 + TWO_PI, 8, innerW, shardColor, visFade * lerp(0.86, 0.96, effFlash), opts.bounds);
+  strokeScratchSegs(g, BATCH2B_SEG_SCRATCH, shardSegs, shardW, shardColor, visFade * lerp(0.88, 0.99, effFlash), opts.bounds);
+}
+
