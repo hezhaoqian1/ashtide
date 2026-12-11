@@ -2183,5 +2183,65 @@ describe('P0-2 Unified Multi-Pool Transient VFX Congestion & Density Budget', ()
         expect(op.maxX + halfW - edgeCx, 'F4 edge-clipped Canvas2D stays <= radiusPx').toBeLessThanOrEqual(radiusPx + 1e-3);
       }
     });
+
+    it('[Strict Audit C-2] expires +Infinity timer slots across all 11 transient FX pools on update() and guards non-budgeted expansion render loops', () => {
+      const { s, fxGfx } = createSceneHarness(false);
+      const glFx = fxGfx as WebGLRecordingGraphics;
+      const ext = s as unknown as {
+        particles: Array<{ active: boolean; elapsedMs: number; lifeMs: number; kind: string; x: number; y: number; vx: number; vy: number; size: number; color: number; alpha: number; rotation: number; vRot: number }>;
+        blastBands: Array<{ active: boolean; elapsedMs: number; lifeMs: number; y: number }>;
+        barrageBoltPool: Array<{ active: boolean; elapsedMs: number; lifeMs: number; fromX: number; fromY: number; toX: number; toY: number }>;
+        bankshotSparkFxPool: Array<{ active: boolean; remainingMs: number; lifeMs: number; x: number; y: number; side: 'left' | 'right'; bright: boolean; seed: number }>;
+        quenchConeFxPool: Array<{ active: boolean; remainingMs: number; lifeMs: number; x: number; y: number; angle: number; rangePx: number; halfAngleRad: number; seed: number }>;
+        bulwarkSlamFxPool: Array<{ active: boolean; remainingMs: number; lifeMs: number; x: number; y: number; radiusPx: number }>;
+        bossDeathFx: { getActiveExplosionsView: () => Array<Record<string, unknown>> };
+      };
+      try {
+        // Seed +Infinity timers across ALL 11 pools
+        const p = ext.particles[0]!;
+        p.active = true; p.kind = 'spark'; p.x = 270; p.y = 400; p.vx = 10; p.vy = -10; p.size = 4; p.color = 0xfbbf24; p.alpha = 0.8; p.elapsedMs = 0; p.lifeMs = Number.POSITIVE_INFINITY;
+        const band = ext.blastBands[0]!;
+        band.active = true; band.elapsedMs = 0; band.lifeMs = Number.POSITIVE_INFINITY; band.y = 400;
+        const bolt = ext.barrageBoltPool[0]!;
+        bolt.active = true; bolt.elapsedMs = 0; bolt.lifeMs = Number.POSITIVE_INFINITY; bolt.fromX = 270; bolt.fromY = 200; bolt.toX = 270; bolt.toY = 700;
+        const sweep = s.chainSweeps[0]!;
+        sweep.active = true; sweep.elapsedMs = 0; sweep.lifeMs = Number.POSITIVE_INFINITY;
+        const arc = s.arcChainFxPool[0]!;
+        arc.active = true; arc.remainingMs = Number.POSITIVE_INFINITY; arc.lifeMs = 150;
+        const bank = ext.bankshotSparkFxPool[0]!;
+        bank.active = true; bank.x = 55; bank.y = 400; bank.side = 'left'; bank.bright = true; bank.seed = 1; bank.remainingMs = Number.POSITIVE_INFINITY; bank.lifeMs = 150;
+        const ok = s.overkillRingFxPool[0]!;
+        ok.active = true; ok.remainingMs = 100; ok.lifeMs = Number.POSITIVE_INFINITY;
+        const emb = s.emberBurstFxPool[0]!;
+        emb.active = true; emb.remainingMs = Number.POSITIVE_INFINITY; emb.lifeMs = Number.POSITIVE_INFINITY;
+        const quench = ext.quenchConeFxPool[0]!;
+        quench.active = true; quench.x = 270; quench.y = 700; quench.angle = -Math.PI / 2; quench.rangePx = 120; quench.halfAngleRad = 0.4; quench.seed = 1; quench.remainingMs = Number.POSITIVE_INFINITY; quench.lifeMs = 150;
+        const fa = s.fuelAirFxPool[0]!;
+        fa.active = true; fa.remainingMs = Number.POSITIVE_INFINITY; fa.lifeMs = 200;
+        const slam = ext.bulwarkSlamFxPool[0]!;
+        slam.active = true; slam.x = 270; slam.y = 400; slam.radiusPx = 48; slam.remainingMs = Number.POSITIVE_INFINITY; slam.lifeMs = 150;
+
+        // Before update(): renderWorld must emit 0 NaN/Infinity styles even with corrupted bankshot/quench/bulwarkSlam slots
+        glFx.clear();
+        s.renderWorld(1);
+        expect(glFx.nanCount, 'C-2: renderWorld with +Infinity slots emits 0 non-finite styles/coords').toBe(0);
+
+        // Single update(16, 16) MUST expire ALL 11 +Infinity timer slots cleanly (zero permanent pool leaks!)
+        s.update(16, 16);
+        expect(p.active, 'C-2: particles +Infinity lifeMs expires').toBe(false);
+        expect(band.active, 'C-2: blastBands +Infinity lifeMs expires').toBe(false);
+        expect(bolt.active, 'C-2: barrageBoltPool +Infinity lifeMs expires').toBe(false);
+        expect(sweep.active, 'C-2: chainSweeps +Infinity lifeMs expires').toBe(false);
+        expect(arc.active, 'C-2: arcChainFxPool +Infinity remainingMs expires').toBe(false);
+        expect(bank.active, 'C-2: bankshotSparkFxPool +Infinity remainingMs expires').toBe(false);
+        expect(ok.active, 'C-2: overkillRingFxPool +Infinity lifeMs expires').toBe(false);
+        expect(emb.active, 'C-2: emberBurstFxPool +Infinity expires').toBe(false);
+        expect(quench.active, 'C-2: quenchConeFxPool +Infinity remainingMs expires').toBe(false);
+        expect(fa.active, 'C-2: fuelAirFxPool +Infinity remainingMs expires').toBe(false);
+        expect(slam.active, 'C-2: bulwarkSlamFxPool +Infinity remainingMs expires').toBe(false);
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
   });
 });

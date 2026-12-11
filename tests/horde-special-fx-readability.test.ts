@@ -888,10 +888,17 @@ describe('P1-3 Part 2: Non-Boss Hostile FX & Telegraph Dark-Backed Readability U
         expect(headAura.min8Bit).toBeGreaterThanOrEqual(4.0);
       }
 
-      // A-1: Throttled (!bright) rapid repeats across ALL 4 channels MUST stay strictly WCAG SC 2.3.1 calm (ΔL < 0.09)
-      // across #25282f/#333845/#685434/#bc8025/#416674 — omitting dark backing so bare/2x dark halos never drop #bc8025 by >= 0.13!
+      // A-1 & C-1: Throttled (!bright) rapid repeats across ALL 4 channels MUST have ZERO pixel self-overlap
+      // and stay strictly WCAG SC 2.3.1 calm (pixel-composited |ΔL| < 0.09) across #25282f/#333845/#685434/#bc8025/#416674!
       const fullA11y: AccessibilitySettings = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1.0 };
       s.accessibility = fullA11y;
+      const pointStrictlyInTri = (px: number, py: number, t: RecordedTri): boolean => {
+        const d1 = (px - t.x1) * (t.y0 - t.y1) - (t.x0 - t.x1) * (py - t.y1);
+        const d2 = (px - t.x2) * (t.y1 - t.y2) - (t.x1 - t.x2) * (py - t.y2);
+        const d3 = (px - t.x0) * (t.y2 - t.y0) - (t.x2 - t.x0) * (py - t.y0);
+        const eps = 1e-6;
+        return (d1 > eps && d2 > eps && d3 > eps) || (d1 < -eps && d2 < -eps && d3 < -eps);
+      };
       const assertThrottledChannelCalm = (label: string, triggerTwice: () => void, updateMs: number, filterXMin: number): void => {
         s.hordeSpecialFx.reset();
         triggerTwice();
@@ -904,47 +911,105 @@ describe('P1-3 Part 2: Non-Boss Hostile FX & Telegraph Dark-Backed Readability U
         const throtFgTris = throtTris.filter((t) => t.color !== BACKING_HEX);
         const throtBkTris = throtTris.filter((t) => t.color === BACKING_HEX);
         expect(throtFgTris.length, `${label}: throttled slot emits foreground geometry`).toBeGreaterThan(0);
+        expect(throtBkTris.length, `${label}: throttled slot omits dark backing`).toBe(0);
         for (const fgTri of throtFgTris) {
           expect(fgTri.alpha, `${label}: throttled fg alpha <= 0.25`).toBeLessThanOrEqual(0.25);
         }
-        // Check bare 1x backing, 2x self-intersecting backing, and fg-over-backing (or bare fg if backing omitted)
-        const maxBkAlpha = throtBkTris.reduce((m, t) => Math.max(m, t.alpha), 0);
-        for (const surf of STROBE_SURFACES) {
-          const bg = unpackHex(surf.hex);
-          const lBg = rgbLum(bg);
-          if (maxBkAlpha > 0) {
-            const bk1 = blendFloat(unpackHex(BACKING_HEX), maxBkAlpha, bg);
-            const bk2 = blendFloat(unpackHex(BACKING_HEX), maxBkAlpha, bk1);
-            expect(Math.abs(rgbLum(bk1) - lBg), `${label}: 1x throttled dark backing ΔL < 0.09 over ${surf.label}`).toBeLessThan(0.09);
-            expect(Math.abs(rgbLum(bk2) - lBg), `${label}: 2x throttled dark backing ΔL < 0.09 over ${surf.label}`).toBeLessThan(0.09);
-          }
-          for (const fgTri of throtFgTris) {
-            const base = maxBkAlpha > 0 ? blendFloat(unpackHex(BACKING_HEX), maxBkAlpha, bg) : bg;
-            const comp = blendFloat(unpackHex(fgTri.color), fgTri.alpha, base);
-            expect(Math.abs(rgbLum(comp) - lBg), `${label}: throttled fg ΔL < 0.09 over ${surf.label}`).toBeLessThan(0.09);
+
+        // Raster-grid pixel-level compositing scan over entire bounding box of throttled burst:
+        // verifies ZERO overlapping translucent layers AND every pixel stays |ΔL| < 0.09 over all 5 surfaces!
+        let minX = Infinity;
+        let maxX = -Infinity;
+        let minY = Infinity;
+        let maxY = -Infinity;
+        for (const t of throtTris) {
+          minX = Math.min(minX, t.x0, t.x1, t.x2);
+          maxX = Math.max(maxX, t.x0, t.x1, t.x2);
+          minY = Math.min(minY, t.y0, t.y1, t.y2);
+          maxY = Math.max(maxY, t.y0, t.y1, t.y2);
+        }
+        let maxPixelOverlap = 0;
+        let coveredPixels = 0;
+        let worstDeltaLum = 0;
+        let worstDesc = '';
+        const stride = 0.75;
+        for (let py = minY + 0.25; py <= maxY; py += stride) {
+          for (let px = minX + 0.25; px <= maxX; px += stride) {
+            const hits: RecordedTri[] = [];
+            for (const t of throtTris) {
+              if (pointStrictlyInTri(px, py, t)) {
+                hits.push(t);
+              }
+            }
+            if (hits.length === 0) continue;
+            coveredPixels += 1;
+            if (hits.length > maxPixelOverlap) {
+              maxPixelOverlap = hits.length;
+            }
+            for (const surf of STROBE_SURFACES) {
+              let rgb = unpackHex(surf.hex);
+              const lBg = rgbLum(rgb);
+              for (const h of hits) {
+                rgb = blendFloat(unpackHex(h.color), h.alpha, rgb);
+              }
+              const dL = Math.abs(rgbLum(rgb) - lBg);
+              if (dL > worstDeltaLum) {
+                worstDeltaLum = dL;
+                worstDesc = `${surf.label} @ (${px.toFixed(1)},${py.toFixed(1)}) layers=${hits.length}`;
+              }
+            }
           }
         }
+        expect(coveredPixels, `${label}: throttled burst covers visible pixels`).toBeGreaterThan(2);
+        expect(
+          maxPixelOverlap,
+          `${label}: C-1 throttled burst must have ZERO self-overlapping pixels (got ${maxPixelOverlap} layers)`,
+        ).toBe(1);
+        expect(
+          worstDeltaLum,
+          `${label}: C-1 pixel-composited ΔL=${worstDeltaLum.toFixed(4)} (${worstDesc}) must stay < 0.09`,
+        ).toBeLessThan(0.09);
       };
-      assertThrottledChannelCalm('throttled-acid', () => {
+      assertThrottledChannelCalm('throttled-acid-early', () => {
         s.hordeSpecialFx.triggerSpitterAttack(120, 260, 120, 500, fullA11y, 'acid');
         s.hordeSpecialFx.triggerSpitterAttack(380, 260, 380, 500, fullA11y, 'acid');
+      }, 16, 340);
+      assertThrottledChannelCalm('throttled-acid-flight', () => {
+        s.hordeSpecialFx.triggerSpitterAttack(120, 260, 120, 500, fullA11y, 'acid');
+        s.hordeSpecialFx.triggerSpitterAttack(380, 260, 380, 500, fullA11y, 'acid');
+      }, 90, 340);
+      assertThrottledChannelCalm('throttled-heat-flight', () => {
+        s.hordeSpecialFx.triggerSpitterAttack(120, 260, 120, 500, fullA11y, 'heat');
+        s.hordeSpecialFx.triggerSpitterAttack(380, 260, 380, 500, fullA11y, 'heat');
       }, 90, 340);
       assertThrottledChannelCalm('throttled-heat-impact', () => {
         s.hordeSpecialFx.triggerSpitterAttack(120, 260, 120, 500, fullA11y, 'heat');
         s.hordeSpecialFx.triggerSpitterAttack(380, 260, 380, 500, fullA11y, 'heat');
       }, 175, 340);
-      assertThrottledChannelCalm('throttled-splitter', () => {
+      assertThrottledChannelCalm('throttled-splitter-t0', () => {
         s.hordeSpecialFx.triggerSplitterRupture(120, 360, 16, fullA11y, 3);
         s.hordeSpecialFx.triggerSplitterRupture(380, 360, 16, fullA11y, 3);
       }, 0, 320);
-      assertThrottledChannelCalm('throttled-volatile', () => {
+      assertThrottledChannelCalm('throttled-splitter-t100', () => {
+        s.hordeSpecialFx.triggerSplitterRupture(120, 360, 16, fullA11y, 3);
+        s.hordeSpecialFx.triggerSplitterRupture(380, 360, 16, fullA11y, 3);
+      }, 100, 320);
+      assertThrottledChannelCalm('throttled-volatile-t0', () => {
         s.hordeSpecialFx.triggerVolatileDetonation(120, 360, 16, fullA11y, 12);
         s.hordeSpecialFx.triggerVolatileDetonation(380, 360, 16, fullA11y, 12);
       }, 0, 320);
-      assertThrottledChannelCalm('throttled-enrage', () => {
+      assertThrottledChannelCalm('throttled-volatile-t100', () => {
+        s.hordeSpecialFx.triggerVolatileDetonation(120, 360, 16, fullA11y, 12);
+        s.hordeSpecialFx.triggerVolatileDetonation(380, 360, 16, fullA11y, 12);
+      }, 100, 320);
+      assertThrottledChannelCalm('throttled-enrage-t0', () => {
         s.hordeSpecialFx.triggerEnrageIgnition(120, 360, 18, fullA11y);
         s.hordeSpecialFx.triggerEnrageIgnition(380, 360, 18, fullA11y);
       }, 0, 320);
+      assertThrottledChannelCalm('throttled-enrage-t100', () => {
+        s.hordeSpecialFx.triggerEnrageIgnition(120, 360, 18, fullA11y);
+        s.hordeSpecialFx.triggerEnrageIgnition(380, 360, 18, fullA11y);
+      }, 100, 320);
 
       // A-3 (Painter's-Order): Early-flight spit bolt (dt=16ms) MUST paint ALL dark backing (muzzle + trail + head)
       // strictly BEFORE ANY foreground (muzzle + trail + head) so trail/head backing never notches the muzzle ring!

@@ -16243,7 +16243,7 @@ export class AshtideScene extends Phaser.Scene {
           continue;
         }
         p.elapsedMs += effDtMs;
-        if (!(p.elapsedMs < p.lifeMs)) {
+        if (!Number.isFinite(p.elapsedMs) || !Number.isFinite(p.lifeMs) || !(p.elapsedMs < p.lifeMs)) {
           p.active = false;
           continue;
         }
@@ -16285,7 +16285,11 @@ export class AshtideScene extends Phaser.Scene {
           continue;
         }
         band.elapsedMs += effDtMs;
-        if (!(band.elapsedMs < band.lifeMs)) {
+        if (
+          !Number.isFinite(band.elapsedMs) ||
+          !Number.isFinite(band.lifeMs) ||
+          !(band.elapsedMs < band.lifeMs)
+        ) {
           band.active = false;
         }
       }
@@ -16296,7 +16300,11 @@ export class AshtideScene extends Phaser.Scene {
           continue;
         }
         bolt.elapsedMs += effDtMs;
-        if (!(bolt.elapsedMs < bolt.lifeMs)) {
+        if (
+          !Number.isFinite(bolt.elapsedMs) ||
+          !Number.isFinite(bolt.lifeMs) ||
+          !(bolt.elapsedMs < bolt.lifeMs)
+        ) {
           bolt.active = false;
         }
       }
@@ -16307,7 +16315,11 @@ export class AshtideScene extends Phaser.Scene {
           continue;
         }
         sweep.elapsedMs += effDtMs;
-        if (!(sweep.elapsedMs < sweep.lifeMs)) {
+        if (
+          !Number.isFinite(sweep.elapsedMs) ||
+          !Number.isFinite(sweep.lifeMs) ||
+          !(sweep.elapsedMs < sweep.lifeMs)
+        ) {
           sweep.active = false;
         }
       }
@@ -16318,7 +16330,12 @@ export class AshtideScene extends Phaser.Scene {
           continue;
         }
         entry.remainingMs -= effDtMs;
-        if (!(entry.remainingMs > 0) || !(entry.lifeMs > 0)) {
+        if (
+          !Number.isFinite(entry.remainingMs) ||
+          !Number.isFinite(entry.lifeMs) ||
+          !(entry.remainingMs > 0) ||
+          !(entry.lifeMs > 0)
+        ) {
           entry.active = false;
           entry.remainingMs = 0;
         }
@@ -16330,7 +16347,12 @@ export class AshtideScene extends Phaser.Scene {
           continue;
         }
         entry.remainingMs -= effDtMs;
-        if (!(entry.remainingMs > 0) || !(entry.lifeMs > 0)) {
+        if (
+          !Number.isFinite(entry.remainingMs) ||
+          !Number.isFinite(entry.lifeMs) ||
+          !(entry.remainingMs > 0) ||
+          !(entry.lifeMs > 0)
+        ) {
           entry.active = false;
           entry.remainingMs = 0;
         }
@@ -16342,7 +16364,12 @@ export class AshtideScene extends Phaser.Scene {
           continue;
         }
         entry.remainingMs -= effDtMs;
-        if (!(entry.remainingMs > 0) || !(entry.lifeMs > 0)) {
+        if (
+          !Number.isFinite(entry.remainingMs) ||
+          !Number.isFinite(entry.lifeMs) ||
+          !(entry.remainingMs > 0) ||
+          !(entry.lifeMs > 0)
+        ) {
           entry.active = false;
           entry.remainingMs = 0;
         }
@@ -16354,7 +16381,12 @@ export class AshtideScene extends Phaser.Scene {
           continue;
         }
         entry.remainingMs -= effDtMs;
-        if (!(entry.remainingMs > 0) || !(entry.lifeMs > 0)) {
+        if (
+          !Number.isFinite(entry.remainingMs) ||
+          !Number.isFinite(entry.lifeMs) ||
+          !(entry.remainingMs > 0) ||
+          !(entry.lifeMs > 0)
+        ) {
           entry.active = false;
           entry.remainingMs = 0;
         }
@@ -16366,7 +16398,12 @@ export class AshtideScene extends Phaser.Scene {
           continue;
         }
         entry.remainingMs -= effDtMs;
-        if (!(entry.remainingMs > 0) || !(entry.lifeMs > 0)) {
+        if (
+          !Number.isFinite(entry.remainingMs) ||
+          !Number.isFinite(entry.lifeMs) ||
+          !(entry.remainingMs > 0) ||
+          !(entry.lifeMs > 0)
+        ) {
           entry.active = false;
           entry.remainingMs = 0;
         }
@@ -16378,7 +16415,12 @@ export class AshtideScene extends Phaser.Scene {
           continue;
         }
         entry.remainingMs -= effDtMs;
-        if (!(entry.remainingMs > 0) || !(entry.lifeMs > 0)) {
+        if (
+          !Number.isFinite(entry.remainingMs) ||
+          !Number.isFinite(entry.lifeMs) ||
+          !(entry.remainingMs > 0) ||
+          !(entry.lifeMs > 0)
+        ) {
           entry.active = false;
           entry.remainingMs = 0;
         }
@@ -16390,7 +16432,12 @@ export class AshtideScene extends Phaser.Scene {
           continue;
         }
         entry.remainingMs -= effDtMs;
-        if (!(entry.remainingMs > 0) || !(entry.lifeMs > 0)) {
+        if (
+          !Number.isFinite(entry.remainingMs) ||
+          !Number.isFinite(entry.lifeMs) ||
+          !(entry.remainingMs > 0) ||
+          !(entry.lifeMs > 0)
+        ) {
           entry.active = false;
           entry.remainingMs = 0;
         }
@@ -19043,7 +19090,13 @@ export class AshtideScene extends Phaser.Scene {
     this.bulwarkOptScratch.clipBounds = WORLD_HIGHWAY_CLIP_BOUNDS;
     for (let i = 0; i < this.bulwarkSlamFxPool.length; i += 1) {
       const entry = this.bulwarkSlamFxPool[i]!;
-      if (!entry.active) {
+      if (
+        !entry.active ||
+        !Number.isFinite(entry.remainingMs) ||
+        !Number.isFinite(entry.lifeMs) ||
+        entry.remainingMs <= 0 ||
+        entry.lifeMs <= 0
+      ) {
         continue;
       }
       const progress = clamp(1 - entry.remainingMs / Math.max(1, entry.lifeMs), 0, 1);
@@ -19062,7 +19115,13 @@ export class AshtideScene extends Phaser.Scene {
     this.quenchOptScratch.clipBounds = WORLD_HIGHWAY_CLIP_BOUNDS;
     for (let i = 0; i < this.quenchConeFxPool.length; i += 1) {
       const entry = this.quenchConeFxPool[i]!;
-      if (!entry.active) {
+      if (
+        !entry.active ||
+        !Number.isFinite(entry.remainingMs) ||
+        !Number.isFinite(entry.lifeMs) ||
+        entry.remainingMs <= 0 ||
+        entry.lifeMs <= 0
+      ) {
         continue;
       }
       const progress = clamp(1 - entry.remainingMs / Math.max(1, entry.lifeMs), 0, 1);
@@ -19451,7 +19510,13 @@ export class AshtideScene extends Phaser.Scene {
     this.bankshotOptScratch.clipBounds = WORLD_HIGHWAY_CLIP_BOUNDS;
     for (let i = 0; i < this.bankshotSparkFxPool.length; i += 1) {
       const entry = this.bankshotSparkFxPool[i]!;
-      if (!entry.active) {
+      if (
+        !entry.active ||
+        !Number.isFinite(entry.remainingMs) ||
+        !Number.isFinite(entry.lifeMs) ||
+        entry.remainingMs <= 0 ||
+        entry.lifeMs <= 0
+      ) {
         continue;
       }
       const allowBright = entry.bright && flashVisible;
@@ -25905,8 +25970,15 @@ export class AshtideScene extends Phaser.Scene {
         }
       }
 
-      // Pass 2: Paint ALL foreground cleanly on top of dark backing (zero muzzle notching or trail-vs-impact overwrite)
-      if (hasMuzzle && hasFiniteBoltColor) {
+      // Pass 2: Paint ALL foreground cleanly on top of dark backing (zero muzzle notching or trail-vs-impact overwrite).
+      // On throttled (!bright) repeats, keep every foreground primitive strictly non-overlapping (1x max pixel coverage)
+      // so composited ΔL stays strictly < 0.09 across #25282f/#333845/#685434/#bc8025/#416674 (WCAG 2.1 SC 2.3.1).
+      const muzzleDisjoint =
+        bolt.bright ||
+        (!hasImpact &&
+          (!showHead || Math.hypot(bolt.headX - bolt.sourceX, bolt.headY - bolt.sourceY) > muzzleR + 5.8));
+      const drewMuzzle = hasMuzzle && hasFiniteBoltColor && muzzleDisjoint;
+      if (drewMuzzle) {
         drawPrecomputedRingFast(
           fx,
           bolt.sourceX,
@@ -25919,19 +25991,50 @@ export class AshtideScene extends Phaser.Scene {
           WORLD_HIGHWAY_CLIP_BOUNDS,
         );
       }
-      if (hasTrail) {
+      if (hasTrail && (bolt.bright || !hasImpact)) {
         if (hasFiniteBoltColor) {
-          fillThickLineFast(
-            fx,
-            bolt.tailX,
-            bolt.tailY,
-            bolt.headX,
-            bolt.headY,
-            3.0,
-            bolt.boltColor,
-            drawTrailAlpha,
-            WORLD_HIGHWAY_CLIP_BOUNDS,
-          );
+          if (bolt.bright) {
+            fillThickLineFast(
+              fx,
+              bolt.tailX,
+              bolt.tailY,
+              bolt.headX,
+              bolt.headY,
+              3.0,
+              bolt.boltColor,
+              drawTrailAlpha,
+              WORLD_HIGHWAY_CLIP_BOUNDS,
+            );
+          } else {
+            const dx = bolt.headX - bolt.tailX;
+            const dy = bolt.headY - bolt.tailY;
+            const segLen = Math.hypot(dx, dy);
+            if (segLen > 1e-6) {
+              const ux = dx / segLen;
+              const uy = dy / segLen;
+              const trimEnd = showHead ? 4.6 : 0;
+              let trimStart = 0;
+              if (drewMuzzle) {
+                const sToTail = (bolt.tailX - bolt.sourceX) * ux + (bolt.tailY - bolt.sourceY) * uy;
+                if (sToTail < muzzleR + 1.5) {
+                  trimStart = muzzleR + 1.5 - sToTail;
+                }
+              }
+              if (segLen - trimStart - trimEnd > 0.5) {
+                fillThickLineFast(
+                  fx,
+                  bolt.tailX + ux * trimStart,
+                  bolt.tailY + uy * trimStart,
+                  bolt.headX - ux * trimEnd,
+                  bolt.headY - uy * trimEnd,
+                  3.0,
+                  bolt.boltColor,
+                  drawTrailAlpha,
+                  WORLD_HIGHWAY_CLIP_BOUNDS,
+                );
+              }
+            }
+          }
           if (showHead && Number.isFinite(drawTrailAlpha) && drawTrailAlpha > 0) {
             fx.fillStyle(bolt.boltColor, drawTrailAlpha);
             fillPolyDisk(fx, bolt.headX, bolt.headY, 4.4, 8, WORLD_HIGHWAY_CLIP_BOUNDS);
@@ -25976,50 +26079,68 @@ export class AshtideScene extends Phaser.Scene {
               ? lerpColor(0xeab34c, bolt.coreColor, effFlash)
               : 0xeab34c;
           const diamondAlpha = drawImpactAlpha;
-          fillThickLineFast(
-            fx,
-            tx,
-            ty - diamondR,
-            tx + diamondR,
-            ty,
-            2.0,
-            diamondColor,
-            diamondAlpha,
-            WORLD_HIGHWAY_CLIP_BOUNDS,
-          );
-          fillThickLineFast(
-            fx,
-            tx + diamondR,
-            ty,
-            tx,
-            ty + diamondR,
-            2.0,
-            diamondColor,
-            diamondAlpha,
-            WORLD_HIGHWAY_CLIP_BOUNDS,
-          );
-          fillThickLineFast(
-            fx,
-            tx,
-            ty + diamondR,
-            tx - diamondR,
-            ty,
-            2.0,
-            diamondColor,
-            diamondAlpha,
-            WORLD_HIGHWAY_CLIP_BOUNDS,
-          );
-          fillThickLineFast(
-            fx,
-            tx - diamondR,
-            ty,
-            tx,
-            ty - diamondR,
-            2.0,
-            diamondColor,
-            diamondAlpha,
-            WORLD_HIGHWAY_CLIP_BOUNDS,
-          );
+          if (bolt.bright) {
+            fillThickLineFast(
+              fx,
+              tx,
+              ty - diamondR,
+              tx + diamondR,
+              ty,
+              2.0,
+              diamondColor,
+              diamondAlpha,
+              WORLD_HIGHWAY_CLIP_BOUNDS,
+            );
+            fillThickLineFast(
+              fx,
+              tx + diamondR,
+              ty,
+              tx,
+              ty + diamondR,
+              2.0,
+              diamondColor,
+              diamondAlpha,
+              WORLD_HIGHWAY_CLIP_BOUNDS,
+            );
+            fillThickLineFast(
+              fx,
+              tx,
+              ty + diamondR,
+              tx - diamondR,
+              ty,
+              2.0,
+              diamondColor,
+              diamondAlpha,
+              WORLD_HIGHWAY_CLIP_BOUNDS,
+            );
+            fillThickLineFast(
+              fx,
+              tx - diamondR,
+              ty,
+              tx,
+              ty - diamondR,
+              2.0,
+              diamondColor,
+              diamondAlpha,
+              WORLD_HIGHWAY_CLIP_BOUNDS,
+            );
+          } else {
+            // Mitered 4-gon annular diamond strictly inside outer impact ring (ZERO corner or ring self-overlap!)
+            const calmDiamondR = Math.min(diamondR, bolt.impactRadius - 2.6);
+            if (calmDiamondR > 1.5) {
+              drawPrecomputedRingFast(
+                fx,
+                tx,
+                ty,
+                calmDiamondR,
+                4,
+                2.0,
+                diamondColor,
+                diamondAlpha,
+                WORLD_HIGHWAY_CLIP_BOUNDS,
+              );
+            }
+          }
         }
       }
     }
@@ -26073,7 +26194,7 @@ export class AshtideScene extends Phaser.Scene {
           WORLD_HIGHWAY_CLIP_BOUNDS,
         );
       }
-      if (hasFiniteFilamentColor) {
+      if (burst.bright && hasFiniteFilamentColor) {
         fillThickLineFast(fx, burst.x, burst.y, burst.f0x, burst.f0y, 2.4, burst.filamentColor, burst.alpha, WORLD_HIGHWAY_CLIP_BOUNDS);
         if (burst.splitCount !== 2) {
           fillThickLineFast(fx, burst.x, burst.y, burst.f1x, burst.f1y, 2.4, burst.filamentColor, burst.alpha, WORLD_HIGHWAY_CLIP_BOUNDS);
@@ -26179,7 +26300,10 @@ export class AshtideScene extends Phaser.Scene {
           WORLD_HIGHWAY_CLIP_BOUNDS,
         );
       }
-      if (hasHeatSpikeRing) {
+      if (
+        hasHeatSpikeRing &&
+        (det.bright || det.heatRingRadius + 1.4 < det.ringRadius - 1.6)
+      ) {
         drawPrecomputedRingFast(
           fx,
           det.x,
@@ -26192,7 +26316,7 @@ export class AshtideScene extends Phaser.Scene {
           WORLD_HIGHWAY_CLIP_BOUNDS,
         );
       }
-      if (drawShards) {
+      if (det.bright && drawShards) {
         for (let s = 0; s < 6; s += 1) {
           const ux = VOLATILE_SHARD_UNIT_6[s * 2]!;
           const uy = VOLATILE_SHARD_UNIT_6[s * 2 + 1]!;
@@ -26289,7 +26413,7 @@ export class AshtideScene extends Phaser.Scene {
           WORLD_HIGHWAY_CLIP_BOUNDS,
         );
       }
-      if (hasValidVents) {
+      if (pulse.bright && hasValidVents) {
         for (let v = 0; v < 4; v += 1) {
           const ux = ENRAGE_VENT_DIRS_4[v * 2]!;
           const uy = ENRAGE_VENT_DIRS_4[v * 2 + 1]!;
@@ -27425,7 +27549,8 @@ export class AshtideScene extends Phaser.Scene {
       const b = blasts[i];
       if (
         !b ||
-        !(b.alpha > 0.01) ||
+        !Number.isFinite(b.alpha) ||
+        b.alpha <= 0.01 ||
         !Number.isFinite(b.x) ||
         !Number.isFinite(b.y) ||
         !Number.isFinite(b.radius)
