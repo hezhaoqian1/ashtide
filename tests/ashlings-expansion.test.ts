@@ -80636,7 +80636,8 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
       expect(isKilnRamVisualEnraged({ kind: 'kiln-ram', enraged: true, hp: 260, maxHp: 260 })).toBe(true);
       expect(isKilnRamVisualEnraged({ kind: 'kiln-ram', enraged: undefined, hp: 130, maxHp: 260 })).toBe(true);
       expect(isKilnRamVisualEnraged({ kind: 'kiln-ram', enraged: undefined, hp: 80, maxHp: 260 })).toBe(true);
-      expect(isKilnRamVisualEnraged({ kind: 'kiln-ram', enraged: undefined, hp: 0, maxHp: 260 })).toBe(true);
+      // [Commit 35BK / Audit 3f5680e2 #4] Dead snapshot (hp <= 0) fails closed to calm matching Canvas2D
+      expect(isKilnRamVisualEnraged({ kind: 'kiln-ram', enraged: undefined, hp: 0, maxHp: 260 })).toBe(false);
       expect(isKilnRamVisualEnraged({ kind: 'kiln-ram', enraged: false, hp: 130, maxHp: 260 })).toBe(false);
       expect(isKilnRamVisualEnraged({ kind: 'kiln-ram', enraged: false, hp: 10, maxHp: 260 })).toBe(false);
       expect(isKilnRamVisualEnraged({ kind: 'kiln-ram', enraged: undefined, hp: 130.01, maxHp: 260 })).toBe(false);
@@ -85921,6 +85922,639 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         s.ashlingShatterPool.reset();
         s.ashlingAuraCollapsePool.reset();
         s.hordeSpecialFx.reset();
+        s.events.emit('shutdown');
+      }
+    });
+  });
+
+  describe('115. Commit 35BK-Audit23BossFxZOrderAndDeadSnapshotFailClosed — Close 3f5680e2 #3 (Boss FX Z-Order over Ashling Shatter/Collapse Pools) & #4 (Dead-Snapshot hp <= 0 Fail-Closed Parity)', () => {
+    const ROAD_CLIP_115 = {
+      minX: ROAD_LEFT,
+      maxX: ROAD_RIGHT,
+      minY: TOP_ENGAGE_Y,
+      maxY: DEFENSE_LINE_Y,
+    };
+
+    class Canvas2DRecorder115 implements AshlingVisualGraphicsLike {
+      public color = 0;
+      public alpha = 1;
+      public strokePathCount = 0;
+      public polyCount = 0;
+      public rectCount = 0;
+      public readonly polys: Array<{ readonly color: number; readonly alpha: number; readonly pts: Array<readonly [number, number]> }> = [];
+      public readonly rects: Array<{ readonly color: number; readonly alpha: number; readonly x: number; readonly y: number; readonly w: number; readonly h: number }> = [];
+      private curPts: Array<readonly [number, number]> = [];
+
+      public fillStyle(color: number, alpha = 1): this {
+        this.color = color;
+        this.alpha = alpha;
+        return this;
+      }
+      public lineStyle(_w: number, _c: number, _a = 1): this {
+        return this;
+      }
+      public fillRect(x: number, y: number, w: number, h: number): this {
+        this.rectCount += 1;
+        this.rects.push({ color: this.color, alpha: this.alpha, x, y, w, h });
+        return this;
+      }
+      public strokeRect(_x: number, _y: number, _w: number, _h: number): this {
+        return this;
+      }
+      public beginPath(): this {
+        this.curPts = [];
+        return this;
+      }
+      public moveTo(x: number, y: number): this {
+        this.curPts = [[x, y]];
+        return this;
+      }
+      public lineTo(x: number, y: number): this {
+        this.curPts.push([x, y]);
+        return this;
+      }
+      public closePath(): this {
+        return this;
+      }
+      public fillPath(): this {
+        this.polyCount += 1;
+        this.polys.push({ color: this.color, alpha: this.alpha, pts: this.curPts.slice() });
+        this.curPts = [];
+        return this;
+      }
+      public strokePath(): this {
+        this.strokePathCount += 1;
+        return this;
+      }
+      public clear(): void {
+        this.color = 0;
+        this.alpha = 1;
+        this.strokePathCount = 0;
+        this.polyCount = 0;
+        this.rectCount = 0;
+        this.polys.length = 0;
+        this.rects.length = 0;
+        this.curPts = [];
+      }
+    }
+
+    it('115.1 [3f5680e2 #3 · P1] Tide 20 Boss barrage bolts, Boss flank cues, and Aegis-deflected bolts render STRICTLY AFTER ALL ashlingShatterPool & ashlingAuraCollapsePool Pass-0 0x0d1015 backings AND Pass-1 cores on fxGfx while preserving cross-pool shatter+collapse 2-Pass order (WebGL & Canvas2D, Flash-OFF & Flash=100%, 0 strokePath)', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe & {
+        bossBarBoundsApplied: boolean;
+        bossLawBadgeVisible: boolean;
+        barrageBoltPool: Array<{ active: boolean; elapsedMs: number; lifeMs: number }>;
+        bossFlankCuePool: Array<{ active: boolean; elapsedMs: number; lifeMs: number }>;
+        spawnBarrageBoltFx: (sx: number, sy: number, tx: number, ty: number) => void;
+        spawnBossFlankCueFx: (
+          sx: number,
+          sy: number,
+          tx: number,
+          ty: number,
+          targetRadius: number,
+          isWarder: boolean,
+          tick: number,
+          cueKind?: 0 | 1 | 2 | 3,
+          bossId?: number,
+        ) => void;
+        spawnAegisDeflectedBolt: (sx: number, sy: number, tx: number, ty: number) => boolean;
+        drawBarrageBolts: (fx: RecordingWebGLGraphics, flashVisible: boolean, flashIntensity: number) => boolean;
+        drawBossFlankCues: (fx: RecordingWebGLGraphics, flashVisible: boolean, flashIntensity: number) => boolean;
+        particles: Array<{ active: boolean }>;
+      };
+
+      const primeMixedShatter115 = (): void => {
+        s.ashlingShatterPool.reset();
+        s.ashlingShatterPool.triggerShieldShatter(255, 420, 20, 'aegis');
+        s.ashlingShatterPool.update(120);
+        s.ashlingShatterPool.triggerShieldShatter(285, 420, 18, 'brood');
+        s.ashlingShatterPool.update(180);
+        s.ashlingShatterPool.triggerShieldShatter(255, 420, 20, 'aegis');
+        s.ashlingShatterPool.update(125);
+        s.ashlingShatterPool.triggerShieldShatter(270, 420, 20, 'aegis');
+        expect(s.ashlingShatterPool.getActiveCount()).toBe(2);
+      };
+
+      const primeMixedCollapse115 = (): void => {
+        s.ashlingAuraCollapsePool.reset();
+        s.ashlingAuraCollapsePool.triggerAuraCollapse(255, 420, 96);
+        s.ashlingAuraCollapsePool.update(100);
+        s.ashlingAuraCollapsePool.triggerAuraCollapse(285, 420, 96);
+        s.ashlingAuraCollapsePool.update(185);
+        s.ashlingAuraCollapsePool.triggerAuraCollapse(255, 420, 96);
+        s.ashlingAuraCollapsePool.update(100);
+        s.ashlingAuraCollapsePool.triggerAuraCollapse(270, 420, 101.25);
+        expect(s.ashlingAuraCollapsePool.getActiveCount()).toBe(2);
+      };
+
+      const primeBossAndAegisFx115 = (): void => {
+        for (const b of s.barrageBoltPool) {
+          b.active = false;
+          b.elapsedMs = 0;
+        }
+        for (const c of s.bossFlankCuePool) {
+          c.active = false;
+          c.elapsedMs = 0;
+        }
+        s.resetAegisDeflectedBolts();
+        s.spawnBarrageBoltFx(270, 220, 270, 620);
+        const activeBarrage = s.barrageBoltPool.find((b) => b.active);
+        expect(activeBarrage).toBeDefined();
+        activeBarrage!.elapsedMs = 80;
+
+        s.spawnBossFlankCueFx(270, 220, 320, 420, 14, true, 120, 0, 2001);
+        const activeFlank = s.bossFlankCuePool.find((c) => c.active);
+        expect(activeFlank).toBeDefined();
+        activeFlank!.elapsedMs = 100;
+
+        expect(s.spawnAegisDeflectedBolt(270, 360, 270, 680)).toBe(true);
+        s.updateAegisDeflectedBolts(60);
+      };
+
+      try {
+        s.sim.phase = 'combat';
+        s.sim.tide = 20;
+        s.sim.ashers = [];
+        s.armoryOpen = false;
+        s.bossBarBoundsApplied = true;
+        s.bossLawBadgeVisible = false;
+        s.hordeSpecialFx.reset();
+        for (const p of s.particles) {
+          p.active = false;
+        }
+
+        // Part A: WebGL — both shatter & collapse active + Boss barrage + Boss flank cue + Aegis deflected bolt
+        for (const [fLabel, fOn, fInt] of [
+          ['Flash-ON', true, 1.0],
+          ['Flash-OFF', false, 0],
+        ] as const) {
+          s.worldGfx = new RecordingWebGLGraphics();
+          s.fxGfx = new RecordingWebGLGraphics();
+          s.hudGfx = new RecordingWebGLGraphics();
+          s.accessibility = { ...s.accessibility, flashEnabled: fOn, flashIntensity: fInt };
+
+          primeMixedShatter115();
+          primeMixedCollapse115();
+          primeBossAndAegisFx115();
+
+          interface DrawSpan115 {
+            readonly tag: string;
+            readonly startTri: number;
+            readonly endTri: number;
+          }
+          const spans: DrawSpan115[] = [];
+          const origShatter = s.ashlingShatterPool.draw.bind(s.ashlingShatterPool);
+          const origCollapse = s.ashlingAuraCollapsePool.draw.bind(s.ashlingAuraCollapsePool);
+          const origBarrage = s.drawBarrageBolts.bind(s);
+          const origFlank = s.drawBossFlankCues.bind(s);
+          const origAegis = s.drawAegisDeflectedBolts.bind(s);
+
+          const shatterSpy = vi
+            .spyOn(s.ashlingShatterPool, 'draw')
+            .mockImplementation((gfx, fl, fi, clip, passMode = 'both') => {
+              const startTri = s.fxGfx.triangles.length;
+              origShatter(gfx, fl, fi, clip, passMode);
+              spans.push({ tag: `shatter:${passMode}`, startTri, endTri: s.fxGfx.triangles.length });
+            });
+          const collapseSpy = vi
+            .spyOn(s.ashlingAuraCollapsePool, 'draw')
+            .mockImplementation((gfx, fl, fi, clip, passMode = 'both') => {
+              const startTri = s.fxGfx.triangles.length;
+              origCollapse(gfx, fl, fi, clip, passMode);
+              spans.push({ tag: `collapse:${passMode}`, startTri, endTri: s.fxGfx.triangles.length });
+            });
+          const barrageSpy = vi.spyOn(s, 'drawBarrageBolts').mockImplementation((gfx, fl, fi) => {
+            const startTri = s.fxGfx.triangles.length;
+            const res = origBarrage(gfx, fl, fi);
+            spans.push({ tag: 'barrage', startTri, endTri: s.fxGfx.triangles.length });
+            return res;
+          });
+          const flankSpy = vi.spyOn(s, 'drawBossFlankCues').mockImplementation((gfx, fl, fi) => {
+            const startTri = s.fxGfx.triangles.length;
+            const res = origFlank(gfx, fl, fi);
+            spans.push({ tag: 'flank', startTri, endTri: s.fxGfx.triangles.length });
+            return res;
+          });
+          const aegisSpy = vi.spyOn(s, 'drawAegisDeflectedBolts').mockImplementation((gfx, fl) => {
+            const startTri = s.fxGfx.triangles.length;
+            origAegis(gfx, fl);
+            spans.push({ tag: 'aegis', startTri, endTri: s.fxGfx.triangles.length });
+          });
+
+          try {
+            s.fxGfx.clear();
+            s.renderWorld(1);
+          } finally {
+            shatterSpy.mockRestore();
+            collapseSpy.mockRestore();
+            barrageSpy.mockRestore();
+            flankSpy.mockRestore();
+            aegisSpy.mockRestore();
+          }
+
+          expect(s.fxGfx.strokePathCount, `WebGL dual-pool ${fLabel}: 0 strokePath`).toBe(0);
+          expect(
+            spans.map((sp) => sp.tag),
+            `WebGL dual-pool ${fLabel}: exact Z-order (2-Pass shatter+collapse strictly BEFORE barrage -> flank -> aegis)`,
+          ).toEqual([
+            'shatter:backing',
+            'collapse:backing',
+            'shatter:core',
+            'collapse:core',
+            'barrage',
+            'flank',
+            'aegis',
+          ]);
+
+          const byTag = new Map(spans.map((sp) => [sp.tag, sp]));
+          const shBack = byTag.get('shatter:backing')!;
+          const coBack = byTag.get('collapse:backing')!;
+          const shCore = byTag.get('shatter:core')!;
+          const coCore = byTag.get('collapse:core')!;
+          const barrage = byTag.get('barrage')!;
+          const flank = byTag.get('flank')!;
+          const aegis = byTag.get('aegis')!;
+
+          for (const sp of spans) {
+            expect(sp.endTri - sp.startTri, `WebGL ${fLabel} ${sp.tag} emits > 0 tris`).toBeGreaterThan(0);
+          }
+
+          // Cross-pool 2-Pass invariant preserved: ALL shatter+collapse 0x0d1015 backings before ALL shatter+collapse cores
+          const shatterBackTris = s.fxGfx.triangles.slice(shBack.startTri, shBack.endTri);
+          const collapseBackTris = s.fxGfx.triangles.slice(coBack.startTri, coBack.endTri);
+          const shatterCoreTris = s.fxGfx.triangles.slice(shCore.startTri, shCore.endTri);
+          const collapseCoreTris = s.fxGfx.triangles.slice(coCore.startTri, coCore.endTri);
+          expect(shatterBackTris.every((t) => t.color === 0x0d1015), `${fLabel} shatter:backing strictly 0x0d1015`).toBe(true);
+          expect(collapseBackTris.every((t) => t.color === 0x0d1015), `${fLabel} collapse:backing strictly 0x0d1015`).toBe(true);
+          expect(shatterCoreTris.every((t) => t.color !== 0x0d1015), `${fLabel} shatter:core zero 0x0d1015`).toBe(true);
+          expect(collapseCoreTris.every((t) => t.color !== 0x0d1015), `${fLabel} collapse:core zero 0x0d1015`).toBe(true);
+          expect(coBack.endTri).toBeLessThanOrEqual(shCore.startTri);
+
+          // Strict Boss/Aegis dominance: ALL shatter+collapse backings AND cores precede barrage -> flank -> aegis
+          expect(coCore.endTri, `${fLabel}: shatter+collapse finish before barrage`).toBeLessThanOrEqual(barrage.startTri);
+          expect(barrage.endTri, `${fLabel}: barrage finishes before flank`).toBeLessThanOrEqual(flank.startTri);
+          expect(flank.endTri, `${fLabel}: flank finishes before aegis`).toBeLessThanOrEqual(aegis.startTri);
+        }
+
+        // Part B: Single-pool branches (shatter-only & collapse-only) + Canvas2D fallback preserve exact Z-order & 0 strokePath
+        for (const mode of ['shatter-only', 'collapse-only', 'canvas2d-dual'] as const) {
+          s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1.0 };
+          const c2dFx = new Canvas2DRecorder115();
+          s.worldGfx = new RecordingWebGLGraphics();
+          s.fxGfx =
+            mode === 'canvas2d-dual'
+              ? (c2dFx as unknown as RecordingWebGLGraphics)
+              : new RecordingWebGLGraphics();
+          s.hudGfx = new RecordingWebGLGraphics();
+
+          if (mode === 'shatter-only') {
+            primeMixedShatter115();
+            s.ashlingAuraCollapsePool.reset();
+          } else if (mode === 'collapse-only') {
+            s.ashlingShatterPool.reset();
+            primeMixedCollapse115();
+          } else {
+            primeMixedShatter115();
+            primeMixedCollapse115();
+          }
+          primeBossAndAegisFx115();
+
+          const order: string[] = [];
+          let c2dShatterCollapseStrokeCount = -1;
+          let c2dPostCollapsePolyCount = -1;
+          let c2dPreBarragePolyCount = -1;
+          const origShatter = s.ashlingShatterPool.draw.bind(s.ashlingShatterPool);
+          const origCollapse = s.ashlingAuraCollapsePool.draw.bind(s.ashlingAuraCollapsePool);
+          const origBarrage = s.drawBarrageBolts.bind(s);
+          const origFlank = s.drawBossFlankCues.bind(s);
+          const origAegis = s.drawAegisDeflectedBolts.bind(s);
+
+          const shatterSpy = vi
+            .spyOn(s.ashlingShatterPool, 'draw')
+            .mockImplementation((gfx, fl, fi, clip, passMode = 'both') => {
+              order.push(`shatter:${passMode}`);
+              origShatter(gfx, fl, fi, clip, passMode);
+            });
+          const collapseSpy = vi
+            .spyOn(s.ashlingAuraCollapsePool, 'draw')
+            .mockImplementation((gfx, fl, fi, clip, passMode = 'both') => {
+              order.push(`collapse:${passMode}`);
+              origCollapse(gfx, fl, fi, clip, passMode);
+              if (mode === 'canvas2d-dual' && passMode === 'core') {
+                c2dShatterCollapseStrokeCount = c2dFx.strokePathCount;
+                c2dPostCollapsePolyCount = c2dFx.polyCount;
+              }
+            });
+          const barrageSpy = vi.spyOn(s, 'drawBarrageBolts').mockImplementation((gfx, fl, fi) => {
+            if (mode === 'canvas2d-dual') {
+              c2dPreBarragePolyCount = c2dFx.polyCount;
+            }
+            order.push('barrage');
+            return origBarrage(gfx, fl, fi);
+          });
+          const flankSpy = vi.spyOn(s, 'drawBossFlankCues').mockImplementation((gfx, fl, fi) => {
+            order.push('flank');
+            return origFlank(gfx, fl, fi);
+          });
+          const aegisSpy = vi.spyOn(s, 'drawAegisDeflectedBolts').mockImplementation((gfx, fl) => {
+            order.push('aegis');
+            origAegis(gfx, fl);
+          });
+
+          try {
+            if (mode === 'canvas2d-dual') {
+              c2dFx.clear();
+            } else {
+              s.fxGfx.clear();
+            }
+            s.renderWorld(1);
+          } finally {
+            shatterSpy.mockRestore();
+            collapseSpy.mockRestore();
+            barrageSpy.mockRestore();
+            flankSpy.mockRestore();
+            aegisSpy.mockRestore();
+          }
+
+          if (mode === 'shatter-only') {
+            expect(order).toEqual(['shatter:both', 'barrage', 'flank', 'aegis']);
+            expect(s.fxGfx.strokePathCount).toBe(0);
+          } else if (mode === 'collapse-only') {
+            expect(order).toEqual(['collapse:both', 'barrage', 'flank', 'aegis']);
+            expect(s.fxGfx.strokePathCount).toBe(0);
+          } else {
+            expect(order).toEqual([
+              'shatter:backing',
+              'collapse:backing',
+              'shatter:core',
+              'collapse:core',
+              'barrage',
+              'flank',
+              'aegis',
+            ]);
+            expect(c2dShatterCollapseStrokeCount, 'Canvas2D shatter+collapse pools: 0 strokePath').toBe(0);
+            expect(c2dPostCollapsePolyCount, 'Canvas2D shatter+collapse emits polygons').toBeGreaterThan(0);
+            expect(c2dPreBarragePolyCount, 'Canvas2D shatter+collapse finishes before barrage').toBeGreaterThanOrEqual(
+              c2dPostCollapsePolyCount,
+            );
+            expect(c2dFx.polyCount, 'Canvas2D Boss/Aegis appends polygons after shatter+collapse').toBeGreaterThan(
+              c2dPreBarragePolyCount,
+            );
+          }
+        }
+      } finally {
+        s.ashlingShatterPool.reset();
+        s.ashlingAuraCollapsePool.reset();
+        s.resetAegisDeflectedBolts();
+        s.hordeSpecialFx.reset();
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('115.2 [3f5680e2 #4 · P2] Dead-snapshot (hp <= 0) fail-closed parity across #11 cinder-brood full-detail & swarm_lod imminent-rupture AND #12 kiln-ram isKilnRamVisualEnraged / drawKilnRamDetailOverlay / AshtideScene full-detail & swarm_lod', () => {
+      // Part A: #11 cinder-brood full-detail drawCinderBroodDetailOverlay fails closed on hp <= 0 (matching Canvas2D & isFissionEliteImminentSplit)
+      const wgl = new RecordingWebGLGraphics();
+      const c2d = new Canvas2DRecorder115();
+      const calmBroodSnap = { kind: 'cinder-brood', shield: 0, maxShield: 60, hp: 165, maxHp: 165 } as const;
+      const aliveImminentBroodSnap = { kind: 'cinder-brood', shield: 0, maxShield: 60, hp: 74, maxHp: 165 } as const;
+      const deadBroodSnaps = [
+        ['hp=0', { kind: 'cinder-brood', shield: 0, maxShield: 60, hp: 0, maxHp: 165 }],
+        ['hp=-0', { kind: 'cinder-brood', shield: 0, maxShield: 60, hp: -0, maxHp: 165 }],
+        ['hp=-12', { kind: 'cinder-brood', shield: 0, maxShield: 60, hp: -12, maxHp: 165 }],
+        ['hp=NaN', { kind: 'cinder-brood', shield: 0, maxShield: 60, hp: Number.NaN, maxHp: 165 }],
+        ['hp=undefined', { kind: 'cinder-brood', shield: 0, maxShield: 60, maxHp: 165 }],
+      ] as const;
+
+      for (const pods of [2, 3] as const) {
+        for (const [fLabel, fOn, fInt] of [
+          ['Flash-OFF', false, 0],
+          ['Flash-ON', true, 1.0],
+        ] as const) {
+          wgl.clear();
+          drawCinderBroodDetailOverlay(wgl, calmBroodSnap, 270, 360, 16, 0, pods, fOn, fInt, 156, ROAD_CLIP_115, false);
+          const calmTris = wgl.triangles.slice();
+          const calmRects = wgl.rects.slice();
+
+          c2d.clear();
+          drawCinderBroodDetailOverlay(c2d, calmBroodSnap, 270, 360, 16, 0, pods, fOn, fInt, 156, ROAD_CLIP_115, false);
+          const calmC2dPolys = c2d.polys.slice();
+
+          // Positive control: alive 44.8% HP DOES emit imminent-rupture extra geometry & molten gold fissures
+          wgl.clear();
+          drawCinderBroodDetailOverlay(wgl, aliveImminentBroodSnap, 270, 360, 16, 0, pods, fOn, fInt, 156, ROAD_CLIP_115, false);
+          expect(
+            wgl.triangles.length,
+            `#11 alive imminent-rupture pods=${pods} ${fLabel} adds V-fissure/core tris`,
+          ).toBeGreaterThan(calmTris.length);
+
+          for (const [label, snap] of deadBroodSnaps) {
+            wgl.clear();
+            drawCinderBroodDetailOverlay(wgl, snap, 270, 360, 16, 0, pods, fOn, fInt, 156, ROAD_CLIP_115, false);
+            expect(wgl.strokePathCount, `#11 full WGL ${label} pods=${pods} ${fLabel}: 0 strokePath`).toBe(0);
+            expect(wgl.triangles, `#11 full WGL ${label} pods=${pods} ${fLabel} matches calm broken-shield tris`).toEqual(calmTris);
+            expect(wgl.rects, `#11 full WGL ${label} pods=${pods} ${fLabel} matches calm broken-shield rects`).toEqual(calmRects);
+
+            c2d.clear();
+            drawCinderBroodDetailOverlay(c2d, snap, 270, 360, 16, 0, pods, fOn, fInt, 156, ROAD_CLIP_115, false);
+            expect(c2d.strokePathCount, `#11 full C2D ${label} pods=${pods} ${fLabel}: 0 strokePath`).toBe(0);
+            expect(c2d.polys, `#11 full C2D ${label} pods=${pods} ${fLabel} matches calm broken-shield polys`).toEqual(calmC2dPolys);
+          }
+        }
+      }
+
+      // Part B: #12 kiln-ram isKilnRamVisualEnraged & drawKilnRamDetailOverlay fail closed on hp <= 0 for omitted enraged fallback
+      expect(isKilnRamVisualEnraged({ kind: 'kiln-ram', enraged: undefined, hp: 0, maxHp: 260 })).toBe(false);
+      expect(isKilnRamVisualEnraged({ kind: 'kiln-ram', enraged: undefined, hp: -0, maxHp: 260 })).toBe(false);
+      expect(isKilnRamVisualEnraged({ kind: 'kiln-ram', enraged: undefined, hp: -15, maxHp: 260 })).toBe(false);
+      expect(isKilnRamVisualEnraged({ kind: 'kiln-ram', enraged: undefined, hp: Number.NaN, maxHp: 260 })).toBe(false);
+      expect(isKilnRamVisualEnraged({ kind: 'kiln-ram', enraged: undefined, hp: Number.NEGATIVE_INFINITY, maxHp: 260 })).toBe(false);
+      // Alive & explicit-flag positive controls preserved (including bare snapshots with omitted hp)
+      expect(isKilnRamVisualEnraged({ kind: 'kiln-ram', enraged: true })).toBe(true);
+      expect(isKilnRamVisualEnraged({ kind: 'kiln-ram', enraged: true, hp: 260, maxHp: 260 })).toBe(true);
+      expect(isKilnRamVisualEnraged({ kind: 'kiln-ram', enraged: undefined, hp: 130, maxHp: 260 })).toBe(true);
+      expect(isKilnRamVisualEnraged({ kind: 'kiln-ram', enraged: undefined, hp: 0.01, maxHp: 260 })).toBe(true);
+      expect(isKilnRamVisualEnraged({ kind: 'kiln-ram', enraged: false, hp: 80, maxHp: 260 })).toBe(false);
+
+      const calmRamSnap = { kind: 'kiln-ram', shield: 0, maxShield: 0, hp: 260, maxHp: 260, enraged: false } as const;
+      const aliveEnragedRamSnap = { kind: 'kiln-ram', shield: 0, maxShield: 0, hp: 130, maxHp: 260 } as const;
+      const deadRamSnaps = [
+        ['hp=0 enraged=undefined', { kind: 'kiln-ram', shield: 0, maxShield: 0, hp: 0, maxHp: 260 }],
+        ['hp=-0 enraged=undefined', { kind: 'kiln-ram', shield: 0, maxShield: 0, hp: -0, maxHp: 260 }],
+        ['hp=-5 enraged=undefined', { kind: 'kiln-ram', shield: 0, maxShield: 0, hp: -5, maxHp: 260 }],
+        ['hp=NaN enraged=undefined', { kind: 'kiln-ram', shield: 0, maxShield: 0, hp: Number.NaN, maxHp: 260 }],
+      ] as const;
+
+      for (const [fLabel, fOn, fInt] of [
+        ['Flash-OFF', false, 0],
+        ['Flash-ON', true, 1.0],
+      ] as const) {
+        wgl.clear();
+        drawKilnRamDetailOverlay(wgl, calmRamSnap, 270, 360, 18, 0, fOn, fInt, 139, ROAD_CLIP_115, false);
+        expect(wgl.triangles).toHaveLength(26);
+        const calmRamTris = wgl.triangles.slice();
+        const calmRamRects = wgl.rects.slice();
+
+        // Positive control: alive 50% HP with omitted enraged still emits 32-tri enraged overlay
+        wgl.clear();
+        drawKilnRamDetailOverlay(wgl, aliveEnragedRamSnap, 270, 360, 18, 0, fOn, fInt, 139, ROAD_CLIP_115, false);
+        expect(wgl.triangles, `#12 alive 50% ${fLabel} stays 32-tri enraged`).toHaveLength(32);
+
+        for (const [label, snap] of deadRamSnaps) {
+          wgl.clear();
+          drawKilnRamDetailOverlay(wgl, snap, 270, 360, 18, 0, fOn, fInt, 139, ROAD_CLIP_115, false);
+          expect(wgl.strokePathCount, `#12 full ${label} ${fLabel}: 0 strokePath`).toBe(0);
+          expect(wgl.triangles, `#12 full ${label} ${fLabel} fails closed to calm 26-tri overlay`).toEqual(calmRamTris);
+          expect(wgl.rects, `#12 full ${label} ${fLabel} matches calm rects`).toEqual(calmRamRects);
+        }
+      }
+
+      // Part C: Live AshtideScene.drawAsher (swarm_lod & standard) dead-snapshot fail-closed parity for #11 & #12
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe & {
+        bossBarBoundsApplied: boolean;
+        bossLawBadgeVisible: boolean;
+        activeLaw2TempoSurge: boolean;
+        prefersReducedMotion: boolean;
+      };
+      try {
+        s.worldGfx = new RecordingWebGLGraphics();
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.sim.phase = 'combat';
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        s.activeLaw2TempoSurge = false;
+        s.prefersReducedMotion = false;
+        s.visualTimeMs = 156;
+        s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1.0 };
+
+        const makeBrood115 = (hp: number): Asher => ({
+          id: 11501,
+          kind: 'cinder-brood',
+          name: '烬巢母体',
+          archetype: 'splitter',
+          x: 270,
+          y: 360,
+          vx: 0,
+          vy: 24,
+          radius: 16,
+          hp,
+          maxHp: 165,
+          shield: 0,
+          maxShield: 60,
+          armor: 0,
+          hardness: 0.4,
+          speed: 24,
+          contactDamage: 12,
+          reward: 18,
+          isBoss: false,
+          formIndex: 0,
+          hitFlashMs: 0,
+          splitIntoId: 'cinder-dart',
+          splitCount: 2,
+        });
+
+        // C1. #11 cinder-brood swarm_lod: hp <= 0 matches calm body triangles (zero molten V-fissures / Pass-1 rupture backing)
+        const broodCalmUnit = makeBrood115(165);
+        const broodAliveLowUnit = makeBrood115(74);
+        s.sim.ashers = [broodCalmUnit];
+        s.worldGfx.clear();
+        s.drawAsher(s.worldGfx, broodCalmUnit, 270, 360, 150, 'swarm_lod');
+        const lodBroodCalmTris = s.worldGfx.triangles.slice();
+
+        s.sim.ashers = [broodAliveLowUnit];
+        s.worldGfx.clear();
+        s.drawAsher(s.worldGfx, broodAliveLowUnit, 270, 360, 150, 'swarm_lod');
+        expect(
+          s.worldGfx.triangles.length,
+          '#11 swarm_lod alive 44.8% HP emits imminent-rupture backing + V-fissures',
+        ).toBeGreaterThan(lodBroodCalmTris.length);
+        expect(
+          s.worldGfx.triangles.some((t) => t.color === 0xfef08a || t.color === 0xf59e0b),
+          '#11 swarm_lod alive 44.8% HP emits molten gold fissure color',
+        ).toBe(true);
+
+        for (const deadHp of [0, -5, Number.NaN] as const) {
+          const deadBrood = makeBrood115(deadHp);
+          s.sim.ashers = [deadBrood];
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, deadBrood, 270, 360, 150, 'swarm_lod');
+          expect(s.worldGfx.strokePathCount, `#11 swarm_lod hp=${deadHp}: 0 strokePath`).toBe(0);
+          expect(
+            s.worldGfx.triangles,
+            `#11 swarm_lod hp=${deadHp} fails closed to calm broken-shield tris (0 rupture fissures)`,
+          ).toEqual(lodBroodCalmTris);
+          expect(
+            s.worldGfx.triangles.some((t) => t.color === 0xfef08a || t.color === 0xf59e0b),
+            `#11 swarm_lod hp=${deadHp} emits zero molten rupture gold`,
+          ).toBe(false);
+        }
+
+        // C2. #12 kiln-ram standard & swarm_lod: hp <= 0 (omitted enraged fallback) fails closed to calm
+        const makeRam115 = (hp: number, enraged: boolean | undefined): Asher => ({
+          id: 11502,
+          kind: 'kiln-ram',
+          name: '焦炉撞角',
+          archetype: 'crawler',
+          x: 270,
+          y: 360,
+          vx: 0,
+          vy: 30,
+          radius: 18,
+          hp,
+          maxHp: 260,
+          shield: 0,
+          maxShield: 0,
+          armor: 0,
+          hardness: 0.5,
+          speed: 30,
+          contactDamage: 18,
+          reward: 16,
+          isBoss: false,
+          formIndex: 0,
+          hitFlashMs: 0,
+          enraged,
+        });
+
+        for (const lod of ['standard', 'swarm_lod'] as const) {
+          const activeCount = lod === 'swarm_lod' ? 150 : 10;
+          for (const [label, deadRam] of [
+            ['hp=0 enraged=undefined', makeRam115(0, undefined)],
+            ['hp=-8 enraged=undefined', makeRam115(-8, undefined)],
+            ['hp=NaN enraged=undefined', makeRam115(Number.NaN, undefined)],
+          ] as const) {
+            s.sim.ashers = [deadRam];
+            s.worldGfx.clear();
+            s.drawAsher(s.worldGfx, deadRam, 270, 360, activeCount, lod);
+            expect(s.worldGfx.strokePathCount, `#12 ${lod} ${label}: 0 strokePath`).toBe(0);
+            expect(
+              s.worldGfx.triangles.some((t) => t.color === KILN_RAM_HULL_CALM_HEX),
+              `#12 ${lod} ${label} uses calm hull`,
+            ).toBe(true);
+            expect(
+              s.worldGfx.triangles.some((t) => t.color === KILN_RAM_HULL_ENRAGED_HEX),
+              `#12 ${lod} ${label} emits zero enraged hull`,
+            ).toBe(false);
+            if (lod === 'standard') {
+              // Zero enraged speed-wake chevrons above hull (y < 360 - 18 - 10)
+              expect(
+                s.worldGfx.triangles.filter((t) => t.y0 < 360 - 18 - 10),
+                `#12 standard ${label} emits 0 enraged speed-wake tris`,
+              ).toHaveLength(0);
+            } else {
+              // Zero enraged molten furnace core bars in swarm_lod
+              expect(
+                s.worldGfx.rects.filter(
+                  (rc) => rc.color === KILN_RAM_GRATE_ENRAGED_CORE_FLASH_HEX && rc.y < 360,
+                ),
+                `#12 swarm_lod ${label} emits 0 enraged core bars`,
+              ).toHaveLength(0);
+            }
+          }
+        }
+      } finally {
         s.events.emit('shutdown');
       }
     });
