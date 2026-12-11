@@ -6,9 +6,13 @@ import {
   KILN_RAM_PRE_ENRAGE_PULSE_HZ,
   SCORCH_HEXER_APPROACH_MIN_RATIO,
   SCORCH_HEXER_APPROACH_PULSE_HZ,
+  SLAG_AEGIS_SHIELD_CRACK_FLASH_HEX,
+  SLAG_AEGIS_SHIELD_CRACK_PULSE_HZ,
+  SLAG_AEGIS_SHIELD_CRACK_STEADY_HEX,
   computeKilnRamPreEnrageRatio,
   computeScorchHexerApproachRatio,
   isAshWarderCriticalAuraUnstable,
+  isSlagAegisShieldCracking,
 } from './ashlingVisuals';
 import { clamp, clamp01, sanitizeDtMs } from './config';
 import type {
@@ -104,6 +108,18 @@ const ASH_WARDER_CRIT_SCRATCH: MutableAshWarderCritScratch = {
   shield: 0,
   hp: undefined,
   maxHp: undefined,
+};
+
+interface MutableSlagAegisShieldCrackScratch {
+  kind: string;
+  shield: number;
+  maxShield: number;
+}
+
+const SLAG_AEGIS_SHIELD_CRACK_SCRATCH: MutableSlagAegisShieldCrackScratch = {
+  kind: 'slag-aegis',
+  shield: 0,
+  maxShield: 0,
 };
 
 const DAMAGE_TIER_PASS_ORDER: readonly DamageNumberItem['tier'][] = ['armored', 'normal', 'crit'];
@@ -280,6 +296,14 @@ const WARDER_CRIT_FLASH_B = ASH_WARDER_CRIT_FLASH_HEX & 255;
 const MUTED_WARDER_CRIT_OUTER = hexNumberToCss(ASH_WARDER_CRIT_STEADY_HEX);
 const BRIGHT_WARDER_CRIT_OUTER = hexNumberToCss(ASH_WARDER_CRIT_FLASH_HEX);
 const WARDER_CRIT_VOID_COLOR = hexNumberToCss(ASH_WARDER_CRIT_VOID_HEX);
+const AEGIS_CRACK_STEADY_R = (SLAG_AEGIS_SHIELD_CRACK_STEADY_HEX >>> 16) & 255;
+const AEGIS_CRACK_STEADY_G = (SLAG_AEGIS_SHIELD_CRACK_STEADY_HEX >>> 8) & 255;
+const AEGIS_CRACK_STEADY_B = SLAG_AEGIS_SHIELD_CRACK_STEADY_HEX & 255;
+const AEGIS_CRACK_FLASH_R = (SLAG_AEGIS_SHIELD_CRACK_FLASH_HEX >>> 16) & 255;
+const AEGIS_CRACK_FLASH_G = (SLAG_AEGIS_SHIELD_CRACK_FLASH_HEX >>> 8) & 255;
+const AEGIS_CRACK_FLASH_B = SLAG_AEGIS_SHIELD_CRACK_FLASH_HEX & 255;
+const MUTED_AEGIS_SHIELD_CRACK = hexNumberToCss(SLAG_AEGIS_SHIELD_CRACK_STEADY_HEX);
+const BRIGHT_AEGIS_SHIELD_CRACK = hexNumberToCss(SLAG_AEGIS_SHIELD_CRACK_FLASH_HEX);
 
 function lerpHexRgb(
   r0: number,
@@ -344,6 +368,7 @@ interface FlashPaletteCache {
   ashRingOuter: string;
   ashRingInner: string;
   aegisCyan: string;
+  aegisShieldCrack: string;
   amberAccent: string;
   amberCore: string;
   warderAuraDisc: string;
@@ -380,6 +405,7 @@ const FLASH_PALETTE_CACHE: FlashPaletteCache = {
   ashRingOuter: PALETTE.feedback.ashRingOuter,
   ashRingInner: BRIGHT_ASH_RING_INNER,
   aegisCyan: BRIGHT_AEGIS_CYAN,
+  aegisShieldCrack: BRIGHT_AEGIS_SHIELD_CRACK,
   amberAccent: BRIGHT_AMBER_ACCENT,
   amberCore: BRIGHT_AMBER_CORE,
   warderAuraDisc: BRIGHT_WARDER_DISC,
@@ -420,6 +446,7 @@ function syncFlashPaletteCache(flashIntensity: number): FlashPaletteCache {
     FLASH_PALETTE_CACHE.ashRingOuter = MUTED_ASH_RING_OUTER;
     FLASH_PALETTE_CACHE.ashRingInner = MUTED_ASH_RING_INNER;
     FLASH_PALETTE_CACHE.aegisCyan = MUTED_AEGIS_CYAN;
+    FLASH_PALETTE_CACHE.aegisShieldCrack = MUTED_AEGIS_SHIELD_CRACK;
     FLASH_PALETTE_CACHE.amberAccent = MUTED_AMBER_ACCENT;
     FLASH_PALETTE_CACHE.amberCore = MUTED_AMBER_CORE;
     FLASH_PALETTE_CACHE.warderAuraDisc = MUTED_WARDER_DISC;
@@ -453,6 +480,7 @@ function syncFlashPaletteCache(flashIntensity: number): FlashPaletteCache {
     FLASH_PALETTE_CACHE.ashRingOuter = PALETTE.feedback.ashRingOuter;
     FLASH_PALETTE_CACHE.ashRingInner = BRIGHT_ASH_RING_INNER;
     FLASH_PALETTE_CACHE.aegisCyan = BRIGHT_AEGIS_CYAN;
+    FLASH_PALETTE_CACHE.aegisShieldCrack = BRIGHT_AEGIS_SHIELD_CRACK;
     FLASH_PALETTE_CACHE.amberAccent = BRIGHT_AMBER_ACCENT;
     FLASH_PALETTE_CACHE.amberCore = BRIGHT_AMBER_CORE;
     FLASH_PALETTE_CACHE.warderAuraDisc = BRIGHT_WARDER_DISC;
@@ -486,6 +514,15 @@ function syncFlashPaletteCache(flashIntensity: number): FlashPaletteCache {
     FLASH_PALETTE_CACHE.ashRingOuter = lerpHexRgb(181, 166, 146, 217, 203, 181, flashIntensity);
     FLASH_PALETTE_CACHE.ashRingInner = lerpHexRgb(169, 160, 144, 196, 185, 166, flashIntensity);
     FLASH_PALETTE_CACHE.aegisCyan = lerpHexRgb(94, 163, 204, 103, 232, 249, flashIntensity);
+    FLASH_PALETTE_CACHE.aegisShieldCrack = lerpHexRgb(
+      AEGIS_CRACK_STEADY_R,
+      AEGIS_CRACK_STEADY_G,
+      AEGIS_CRACK_STEADY_B,
+      AEGIS_CRACK_FLASH_R,
+      AEGIS_CRACK_FLASH_G,
+      AEGIS_CRACK_FLASH_B,
+      flashIntensity,
+    );
     FLASH_PALETTE_CACHE.amberAccent = lerpHexRgb(217, 146, 38, 251, 168, 60, flashIntensity);
     FLASH_PALETTE_CACHE.amberCore = lerpHexRgb(234, 179, 76, 254, 240, 138, flashIntensity);
     const qDiscFlash = quantizeWarderAuraDiscFlash(flashIntensity);
@@ -1593,6 +1630,32 @@ function drawExpansionSpeciesDetails(
   if (species === 'slag-aegis') {
     const hasShield = Number.isFinite(enemy.shield) && enemy.shield > 0;
     const blocksPierce = enemy.shieldBlocksPierce === true;
+    let isLowShieldCracking = false;
+    let crackAlpha = 0.9;
+    let crackW = 1.7;
+    let crackBackX = 0;
+    let crackFrontX = 0;
+    let crackOuterY = 0;
+    let crackInnerY = 0;
+    if (hasShield && Number.isFinite(enemy.hp) && enemy.hp > 0) {
+      SLAG_AEGIS_SHIELD_CRACK_SCRATCH.kind = 'slag-aegis';
+      SLAG_AEGIS_SHIELD_CRACK_SCRATCH.shield = enemy.shield;
+      SLAG_AEGIS_SHIELD_CRACK_SCRATCH.maxShield = enemy.maxShield;
+      if (isSlagAegisShieldCracking(SLAG_AEGIS_SHIELD_CRACK_SCRATCH)) {
+        isLowShieldCracking = true;
+        const safeTimeSec = Number.isFinite(elapsedMs) ? elapsedMs * 0.001 : 0;
+        const crackPulse01 =
+          safeFlash > 0 && !reducedMotion
+            ? 0.5 + 0.5 * Math.sin(safeTimeSec * TWO_PI * SLAG_AEGIS_SHIELD_CRACK_PULSE_HZ)
+            : 0;
+        crackAlpha = clamp(0.9 + (0.05 + 0.04 * crackPulse01) * safeFlash, 0.9, 0.99);
+        crackW = 1.7 + 0.3 * crackPulse01 * safeFlash;
+        crackBackX = r * 0.6;
+        crackFrontX = Math.min(r * 0.96, r * 1.24 - 2.65);
+        crackOuterY = r * 0.78;
+        crackInnerY = r * 0.32;
+      }
+    }
 
     // Dark forged bastion recess
     ctx.fillStyle = SPECIES_INTERIOR_DARK;
@@ -1602,7 +1665,7 @@ function drawExpansionSpeciesDetails(
 
     ctx.save();
     // Pass 1: All #0E1116 dark backings strictly BEFORE bright foregrounds
-    // (twin bastion stripes + prow barricade wall + outer reinforcement bar & 3 lock bolts)
+    // (twin bastion stripes + prow barricade wall + outer reinforcement bar & 3 lock bolts + low-shield stress fractures)
     ctx.globalAlpha = SPECIES_BACKING_ALPHA;
     ctx.strokeStyle = PALETTE.damageNumber.stroke;
     ctx.lineWidth = 4.2;
@@ -1637,6 +1700,16 @@ function drawExpansionSpeciesDetails(
         ctx.fill();
         drawDiamond(ctx, r * 1.2, r * 0.62, boltR + 1.1);
         ctx.fill();
+      }
+
+      if (isLowShieldCracking) {
+        ctx.lineWidth = crackW + CANVAS_DARK_BACKING_WIDTH_PAD_PX;
+        ctx.beginPath();
+        ctx.moveTo(crackBackX, -crackOuterY);
+        ctx.lineTo(crackFrontX, -crackInnerY);
+        ctx.moveTo(crackBackX, crackOuterY);
+        ctx.lineTo(crackFrontX, crackInnerY);
+        ctx.stroke();
       }
     }
 
@@ -1678,6 +1751,19 @@ function drawExpansionSpeciesDetails(
         ctx.fill();
         drawDiamond(ctx, r * 1.2, r * 0.62, boltR * 0.85);
         ctx.fill();
+      }
+
+      if (isLowShieldCracking) {
+        // Low-shield (<= 30%) twin symmetric diagonal barricade stress fractures
+        ctx.globalAlpha = crackAlpha;
+        ctx.strokeStyle = colors.aegisShieldCrack;
+        ctx.lineWidth = crackW;
+        ctx.beginPath();
+        ctx.moveTo(crackBackX, -crackOuterY);
+        ctx.lineTo(crackFrontX, -crackInnerY);
+        ctx.moveTo(crackBackX, crackOuterY);
+        ctx.lineTo(crackFrontX, crackInnerY);
+        ctx.stroke();
       }
     } else {
       // Exposed fragile core after shield break (zero cyan barrier)
@@ -3201,7 +3287,10 @@ function drawEnemy(
     let rimStroke = palette.rim;
     if (species === 'slag-aegis') {
       hullFill = SPECIES_HULL_SLAG_AEGIS;
-      rimStroke = enemy.shield > 0 ? colors.aegisCyan : colors.amberAccent;
+      rimStroke =
+        Number.isFinite(enemy.shield) && enemy.shield > 0
+          ? colors.aegisCyan
+          : colors.amberAccent;
     } else if (species === 'scorch-hexer') {
       hullFill = SPECIES_HULL_SCORCH_HEXER;
       rimStroke = colors.amberAccent;

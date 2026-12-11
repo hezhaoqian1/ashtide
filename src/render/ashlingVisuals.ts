@@ -3870,6 +3870,12 @@ export function drawSlagAegisDetailOverlay(
       ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * SLAG_AEGIS_CORE_PULSE_HZ)
       : 0;
 
+  // Track the most recently emitted fillStyle dynamically so clipped-out sub-parts emit
+  // 0 orphan fillStyle calls AND skipped intermediate steps never cause consecutive duplicate fillStyle calls.
+  let lastFillColor = 0;
+  let lastFillAlpha = -1;
+  let lastFillKnown = false;
+
   // Exposed dark furnace cavity inside slender hull
   POLY_SCRATCH[0] = cx;
   POLY_SCRATCH[1] = cy - r * 0.56;
@@ -3883,8 +3889,11 @@ export function drawSlagAegisDetailOverlay(
   POLY_SCRATCH[9] = cy + r * 0.32;
   POLY_SCRATCH[10] = cx - r * 0.44;
   POLY_SCRATCH[11] = cy - r * 0.1;
-  g.fillStyle(0x1b1412, 0.96);
-  fillConvexPolyFast(g, POLY_SCRATCH, 6, clipBounds);
+  if (fillStyledConvexPolyFast(g, POLY_SCRATCH, 6, 0x1b1412, 0.96, clipBounds, false)) {
+    lastFillColor = 0x1b1412;
+    lastFillAlpha = 0.96;
+    lastFillKnown = true;
+  }
 
   // Pulsing warm-gold fragile core (WCAG >= 5.0:1 vs #25282f, steady Flash-OFF, strictly monotonic 0/25/50/100%)
   const coreOuterColor =
@@ -3904,41 +3913,210 @@ export function drawSlagAegisDetailOverlay(
   const coreScale = 1 + (0.04 + 0.1 * pulse01) * effFlash;
   const coreR = Math.max(3.8, r * 0.26) * coreScale;
 
-  g.fillStyle(coreOuterColor, coreOuterAlpha);
-  fillDiskFast(g, cx, cy - r * 0.04, coreR, CORE_DISK_UNIT_8, clipBounds);
-  g.fillStyle(coreInnerColor, coreInnerAlpha);
-  fillDiskFast(g, cx, cy - r * 0.04, coreR * 0.52, CORE_DISK_UNIT_8, clipBounds);
+  if (
+    fillStyledDiskFast(
+      g,
+      cx,
+      cy - r * 0.04,
+      coreR,
+      CORE_DISK_UNIT_8,
+      coreOuterColor,
+      coreOuterAlpha,
+      clipBounds,
+      lastFillKnown &&
+        lastFillColor === coreOuterColor &&
+        Math.abs(lastFillAlpha - coreOuterAlpha) < 1e-9,
+    )
+  ) {
+    lastFillColor = coreOuterColor;
+    lastFillAlpha = coreOuterAlpha;
+    lastFillKnown = true;
+  }
+  if (
+    fillStyledDiskFast(
+      g,
+      cx,
+      cy - r * 0.04,
+      coreR * 0.52,
+      CORE_DISK_UNIT_8,
+      coreInnerColor,
+      coreInnerAlpha,
+      clipBounds,
+      lastFillKnown &&
+        lastFillColor === coreInnerColor &&
+        Math.abs(lastFillAlpha - coreInnerAlpha) < 1e-9,
+    )
+  ) {
+    lastFillColor = coreInnerColor;
+    lastFillAlpha = coreInnerAlpha;
+    lastFillKnown = true;
+  }
 
-  // Bilateral jagged armor-shatter fracture lines along exposed flanks (batched fillStyle: 4 -> 1; lazy Canvas2D 0 phantom fillStyle)
+  // Bilateral jagged armor-shatter fracture lines along exposed flanks (batched lazy fillStyle: 4 -> 1; 0 orphan/dup on WebGL & Canvas2D)
   const crackColor =
     effFlash > 0
       ? lerpColorHex(SLAG_AEGIS_CORE_STEADY_OUTER, SLAG_AEGIS_CORE_FLASH_OUTER, effFlash)
       : SLAG_AEGIS_CORE_STEADY_OUTER;
   const crackAlpha = clamp(0.88 + 0.08 * effFlash, 0, 0.96);
-  let crackStyled = isFastTriangleGraphics(g);
-  if (crackStyled) {
-    g.fillStyle(crackColor, crackAlpha);
-  }
+  let crackStyled =
+    lastFillKnown && lastFillColor === crackColor && Math.abs(lastFillAlpha - crackAlpha) < 1e-9;
   // Left jagged fracture
-  crackStyled =
-    fillThickLineFast(g, cx - r * 0.62, cy - r * 0.24, cx - r * 0.38, cy - r * 0.04, 1.8, crackColor, crackAlpha, clipBounds, crackStyled) ||
-    crackStyled;
-  crackStyled =
-    fillThickLineFast(g, cx - r * 0.38, cy - r * 0.04, cx - r * 0.54, cy + r * 0.24, 1.8, crackColor, crackAlpha, clipBounds, crackStyled) ||
-    crackStyled;
+  if (
+    fillStyledThickSegmentFast(
+      g,
+      cx - r * 0.62,
+      cy - r * 0.24,
+      cx - r * 0.38,
+      cy - r * 0.04,
+      1.8,
+      crackColor,
+      crackAlpha,
+      clipBounds,
+      crackStyled,
+    )
+  ) {
+    crackStyled = true;
+    lastFillColor = crackColor;
+    lastFillAlpha = crackAlpha;
+    lastFillKnown = true;
+  }
+  if (
+    fillStyledThickSegmentFast(
+      g,
+      cx - r * 0.38,
+      cy - r * 0.04,
+      cx - r * 0.54,
+      cy + r * 0.24,
+      1.8,
+      crackColor,
+      crackAlpha,
+      clipBounds,
+      crackStyled,
+    )
+  ) {
+    crackStyled = true;
+    lastFillColor = crackColor;
+    lastFillAlpha = crackAlpha;
+    lastFillKnown = true;
+  }
   // Right jagged fracture
-  crackStyled =
-    fillThickLineFast(g, cx + r * 0.62, cy - r * 0.24, cx + r * 0.38, cy - r * 0.04, 1.8, crackColor, crackAlpha, clipBounds, crackStyled) ||
-    crackStyled;
-  fillThickLineFast(g, cx + r * 0.38, cy - r * 0.04, cx + r * 0.54, cy + r * 0.24, 1.8, crackColor, crackAlpha, clipBounds, crackStyled);
+  if (
+    fillStyledThickSegmentFast(
+      g,
+      cx + r * 0.62,
+      cy - r * 0.24,
+      cx + r * 0.38,
+      cy - r * 0.04,
+      1.8,
+      crackColor,
+      crackAlpha,
+      clipBounds,
+      crackStyled,
+    )
+  ) {
+    crackStyled = true;
+    lastFillColor = crackColor;
+    lastFillAlpha = crackAlpha;
+    lastFillKnown = true;
+  }
+  if (
+    fillStyledThickSegmentFast(
+      g,
+      cx + r * 0.38,
+      cy - r * 0.04,
+      cx + r * 0.54,
+      cy + r * 0.24,
+      1.8,
+      crackColor,
+      crackAlpha,
+      clipBounds,
+      crackStyled,
+    )
+  ) {
+    crackStyled = true;
+    lastFillColor = crackColor;
+    lastFillAlpha = crackAlpha;
+    lastFillKnown = true;
+  }
 
   // Slender exposed Flash-modulated warm-gold twin ocular slits (matching swarm_lod 0xd99226 -> 0xfde68a)
-  g.fillStyle(crackColor, 1);
-  fillClippedRectFast(g, cx - r * 0.34, cy + r * 0.36, r * 0.24, Math.max(3.0, r * 0.15), clipBounds);
-  fillClippedRectFast(g, cx + r * 0.1, cy + r * 0.36, r * 0.24, Math.max(3.0, r * 0.15), clipBounds);
-  g.fillStyle(coreInnerColor, 0.95);
-  fillClippedRectFast(g, cx - r * 0.26, cy + r * 0.4, r * 0.1, Math.max(1.6, r * 0.07), clipBounds);
-  fillClippedRectFast(g, cx + r * 0.16, cy + r * 0.4, r * 0.1, Math.max(1.6, r * 0.07), clipBounds);
+  const outerVisorH = Math.max(3.0, r * 0.15);
+  let outerVisorStyled =
+    lastFillKnown && lastFillColor === crackColor && Math.abs(lastFillAlpha - 1) < 1e-9;
+  if (
+    fillStyledClippedRectFast(
+      g,
+      cx - r * 0.34,
+      cy + r * 0.36,
+      r * 0.24,
+      outerVisorH,
+      crackColor,
+      1,
+      clipBounds,
+      outerVisorStyled,
+    )
+  ) {
+    outerVisorStyled = true;
+    lastFillColor = crackColor;
+    lastFillAlpha = 1;
+    lastFillKnown = true;
+  }
+  if (
+    fillStyledClippedRectFast(
+      g,
+      cx + r * 0.1,
+      cy + r * 0.36,
+      r * 0.24,
+      outerVisorH,
+      crackColor,
+      1,
+      clipBounds,
+      outerVisorStyled,
+    )
+  ) {
+    outerVisorStyled = true;
+    lastFillColor = crackColor;
+    lastFillAlpha = 1;
+    lastFillKnown = true;
+  }
+  const innerVisorH = Math.max(1.6, r * 0.07);
+  let innerVisorStyled =
+    lastFillKnown && lastFillColor === coreInnerColor && Math.abs(lastFillAlpha - 0.95) < 1e-9;
+  if (
+    fillStyledClippedRectFast(
+      g,
+      cx - r * 0.26,
+      cy + r * 0.4,
+      r * 0.1,
+      innerVisorH,
+      coreInnerColor,
+      0.95,
+      clipBounds,
+      innerVisorStyled,
+    )
+  ) {
+    innerVisorStyled = true;
+    lastFillColor = coreInnerColor;
+    lastFillAlpha = 0.95;
+    lastFillKnown = true;
+  }
+  if (
+    fillStyledClippedRectFast(
+      g,
+      cx + r * 0.16,
+      cy + r * 0.4,
+      r * 0.1,
+      innerVisorH,
+      coreInnerColor,
+      0.95,
+      clipBounds,
+      innerVisorStyled,
+    )
+  ) {
+    lastFillColor = coreInnerColor;
+    lastFillAlpha = 0.95;
+    lastFillKnown = true;
+  }
 }
 
 /**
