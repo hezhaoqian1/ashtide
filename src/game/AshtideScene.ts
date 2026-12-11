@@ -38,7 +38,6 @@ import {
   SETTLEMENT_ROLL_DURATION_MS,
   buildRunSettlementViewState,
   computeArmoryGuidanceView,
-  computeSettlementRollDisplay,
   formatArmoryCardTileSubtext,
   formatArmoryPostPurchaseNotice,
   type RunSettlementViewState,
@@ -886,6 +885,12 @@ interface UpgradeCardSlot {
   titleFontSizeApplied: number;
   summaryFontSizeApplied: number;
   summaryLineSpacingApplied: number;
+  summaryLayoutText: string;
+  summaryLayoutCompact: boolean | null;
+  summaryLayoutAvailH: number;
+  summaryLayoutTextRes: number;
+  summaryLayoutFs: number;
+  summaryLayoutLs: number;
 }
 
 interface ArmorySlotTexts {
@@ -3301,6 +3306,8 @@ export class AshtideScene extends Phaser.Scene {
       if (
         target === null ||
         typeof target.beginPath !== 'function' ||
+        typeof target.moveTo !== 'function' ||
+        typeof target.lineTo !== 'function' ||
         typeof target.fillPath !== 'function'
       ) {
         return undefined;
@@ -3309,7 +3316,9 @@ export class AshtideScene extends Phaser.Scene {
       target.moveTo(x0, y0);
       target.lineTo(x1, y1);
       target.lineTo(x2, y2);
-      target.closePath();
+      if (typeof target.closePath === 'function') {
+        target.closePath();
+      }
       return target.fillPath();
     },
     beginPath: () => this.canvas2dTriTarget?.beginPath(),
@@ -4578,6 +4587,7 @@ export class AshtideScene extends Phaser.Scene {
     if (nextTextRes !== this.textResolution) {
       this.textResolution = nextTextRes;
       this.resetArmoryOverlayCache();
+      this.resetUpgradeOverlayCache();
       this.resetPausedBackdropCache();
       this.damageNumberRenderer?.setTextResolution(nextTextRes);
       for (let i = 0; i < this.managedTexts.length; i += 1) {
@@ -7170,6 +7180,20 @@ export class AshtideScene extends Phaser.Scene {
       this.resetManualCoolHoldIfReleased();
     };
 
+    const captureUiPointerDown = (
+      pointerId: number,
+      x: number,
+      y: number,
+      wasTouch: boolean,
+      nowMs: number,
+    ): void => {
+      const wasCoolHeld = this.touchTracker.isCoolPadHeld();
+      this.touchTracker.onPointerDown({ pointerId, x, y, wasTouch, role: 'ui', nowMs });
+      if (wasCoolHeld && !this.touchTracker.isCoolPadHeld()) {
+        this.resetManualCoolHoldIfReleased();
+      }
+    };
+
     const handlePointerMove = (pointer: Phaser.Input.Pointer): void => {
       const nowMs = this.getMonotonicNowMs();
       const wasTouch = this.isTouchPointer(pointer);
@@ -7256,6 +7280,9 @@ export class AshtideScene extends Phaser.Scene {
       }
 
       if (this.armoryOpen) {
+        if (wasTouch && isDown) {
+          this.touchTracker.recordTouchActivity(nowMs);
+        }
         const useTouchHit = wasTouch || this.touchTracker.isTouchModeActive();
         if (this.turretShowcase.isOpen()) {
           if (!useTouchHit) {
@@ -7331,6 +7358,9 @@ export class AshtideScene extends Phaser.Scene {
       }
 
       if (this.sim?.phase === 'upgrade') {
+        if (wasTouch && isDown) {
+          this.touchTracker.recordTouchActivity(nowMs);
+        }
         if (!wasTouch && !this.touchTracker.isTouchModeActive()) {
           this.aimX = lx;
           this.aimY = ly;
@@ -7372,6 +7402,9 @@ export class AshtideScene extends Phaser.Scene {
       }
 
       if (this.sim?.phase === 'victory' || this.sim?.phase === 'defeat') {
+        if (wasTouch && isDown) {
+          this.touchTracker.recordTouchActivity(nowMs);
+        }
         if (
           wasTouch &&
           this.touchSettlementDownPointerId !== null &&
@@ -7477,6 +7510,12 @@ export class AshtideScene extends Phaser.Scene {
       ) {
         if (!this.touchTracker.isAimPointerActive() && !isDown) {
           this.pillPointerCaptured = false;
+        }
+        if (!wasTouch) {
+          this.pointerDownRight = pointer.rightButtonDown();
+          if (this.pointerDownRight) {
+            this.leftClickBuffered = false;
+          }
         }
         this.resetManualCoolHoldIfReleased();
         return;
@@ -7585,14 +7624,7 @@ export class AshtideScene extends Phaser.Scene {
           }
           const clampedX = Number.isFinite(lx) ? Math.max(0, Math.min(WORLD_WIDTH, lx)) : 0;
           const clampedY = Number.isFinite(ly) ? Math.max(0, Math.min(WORLD_HEIGHT, ly)) : 0;
-          this.touchTracker.onPointerDown({
-            pointerId,
-            x: clampedX,
-            y: clampedY,
-            wasTouch: true,
-            role: 'ui',
-            nowMs,
-          });
+          captureUiPointerDown(pointerId, clampedX, clampedY, true, nowMs);
         }
         if (!this.touchTracker.isAimPointerActive()) {
           this.leftClickBuffered = false;
@@ -7622,7 +7654,7 @@ export class AshtideScene extends Phaser.Scene {
       if (isLeftClick) {
         const a11yPillIdx = this.hitTestAccessibilityPillIndex(lx, ly, useTouchHit);
         if (a11yPillIdx !== -1) {
-          this.touchTracker.onPointerDown({ pointerId, x: lx, y: ly, wasTouch, role: 'ui', nowMs });
+          captureUiPointerDown(pointerId, lx, ly, wasTouch, nowMs);
           if (useTouchHit) {
             if (
               this.touchA11yPillDownPointerId === null ||
@@ -7647,7 +7679,7 @@ export class AshtideScene extends Phaser.Scene {
 
       // Armory overlay captures pointer interaction exclusively while open
       if (this.armoryOpen) {
-        this.touchTracker.onPointerDown({ pointerId, x: lx, y: ly, wasTouch, role: 'ui', nowMs });
+        captureUiPointerDown(pointerId, lx, ly, wasTouch, nowMs);
         if (isLeftClick) {
           this.suppressLeftFireUntilRelease = true;
           this.pointerDownLeft = false;
@@ -7732,7 +7764,7 @@ export class AshtideScene extends Phaser.Scene {
           ? hitTestTouchArmoryPill(lx, ly)
           : this.isPointInRect(lx, ly, ARMORY_PILL));
       if (hitArmoryPill) {
-        this.touchTracker.onPointerDown({ pointerId, x: lx, y: ly, wasTouch, role: 'ui', nowMs });
+        captureUiPointerDown(pointerId, lx, ly, wasTouch, nowMs);
         if (useTouchHit) {
           if (this.touchTracker.isAimPointerActive()) {
             return;
@@ -7759,7 +7791,7 @@ export class AshtideScene extends Phaser.Scene {
 
       // Capture entire bottom-bar band (y >= 906) as 'ui' so missed touches NEVER snap turret aim downward
       if (isInBottomBarBand(ly)) {
-        this.touchTracker.onPointerDown({ pointerId, x: lx, y: ly, wasTouch, role: 'ui', nowMs });
+        captureUiPointerDown(pointerId, lx, ly, wasTouch, nowMs);
         if (
           isLeftClick &&
           (this.sim?.phase === 'combat' || this.sim?.phase === 'intermission') &&
@@ -7799,7 +7831,7 @@ export class AshtideScene extends Phaser.Scene {
       }
 
       if (this.sim?.phase === 'upgrade') {
-        this.touchTracker.onPointerDown({ pointerId, x: lx, y: ly, wasTouch, role: 'ui', nowMs });
+        captureUiPointerDown(pointerId, lx, ly, wasTouch, nowMs);
         if (isLeftClick) {
           this.suppressLeftFireUntilRelease = true;
           this.pointerDownLeft = false;
@@ -7842,7 +7874,7 @@ export class AshtideScene extends Phaser.Scene {
       }
 
       if (this.sim?.phase === 'victory' || this.sim?.phase === 'defeat') {
-        this.touchTracker.onPointerDown({ pointerId, x: lx, y: ly, wasTouch, role: 'ui', nowMs });
+        captureUiPointerDown(pointerId, lx, ly, wasTouch, nowMs);
         if (isLeftClick) {
           this.suppressLeftFireUntilRelease = true;
           this.pointerDownLeft = false;
@@ -7930,7 +7962,7 @@ export class AshtideScene extends Phaser.Scene {
 
       // Capture entire Top HUD band (y < 66) in combat/intermission as 'ui' so touches NEVER snap aim to TOP_ENGAGE_Y or hijack secondary aim
       if (ly < 66) {
-        this.touchTracker.onPointerDown({ pointerId, x: lx, y: ly, wasTouch, role: 'ui', nowMs });
+        captureUiPointerDown(pointerId, lx, ly, wasTouch, nowMs);
         if (!this.touchTracker.isAimPointerActive()) {
           this.pillPointerCaptured = true;
           this.pointerDownLeft = false;
@@ -7949,7 +7981,7 @@ export class AshtideScene extends Phaser.Scene {
       // Capture residual seam strip (y in (900, 906)) above bottom bar as 'ui' in touch mode so
       // missed taps above [-]/[+]/[M]/[V]/[B] or hidden Armory pill never snap aim or buffer fire
       if (useTouchHit && ly > 900) {
-        this.touchTracker.onPointerDown({ pointerId, x: lx, y: ly, wasTouch, role: 'ui', nowMs });
+        captureUiPointerDown(pointerId, lx, ly, wasTouch, nowMs);
         if (!this.touchTracker.isAimPointerActive()) {
           this.pillPointerCaptured = true;
           this.pointerDownLeft = false;
@@ -16464,6 +16496,12 @@ export class AshtideScene extends Phaser.Scene {
         titleFontSizeApplied: UPGRADE_CARD_LAYOUT_STANDARD.titleFontSizeWithOneLiner,
         summaryFontSizeApplied: 14,
         summaryLineSpacingApplied: 5,
+        summaryLayoutText: '',
+        summaryLayoutCompact: null,
+        summaryLayoutAvailH: -1,
+        summaryLayoutTextRes: -1,
+        summaryLayoutFs: 14,
+        summaryLayoutLs: 5,
       });
     }
 
@@ -23825,13 +23863,16 @@ export class AshtideScene extends Phaser.Scene {
             }
           }
         }
-        drawTouchAimTether(
-          this.resolveGraphicsLike(g),
-          this.touchFingerScratch,
-          this.accessibility.flashEnabled,
-          this.accessibility.flashIntensity,
-        );
-        this.canvas2dTriTarget = null;
+        try {
+          drawTouchAimTether(
+            this.resolveGraphicsLike(g),
+            this.touchFingerScratch,
+            this.accessibility.flashEnabled,
+            this.accessibility.flashIntensity,
+          );
+        } finally {
+          this.canvas2dTriTarget = null;
+        }
       }
     }
 
@@ -24070,8 +24111,11 @@ export class AshtideScene extends Phaser.Scene {
           : DEFAULT_THROTTLE_HIGHLIGHT_RECT;
       cueIn.upgradeHighlightRect = undefined;
       cueIn.deferBanner = deferBanner;
-      drawOnboardingCue(this.resolveGraphicsLike(g), cueIn);
-      this.canvas2dTriTarget = null;
+      try {
+        drawOnboardingCue(this.resolveGraphicsLike(g), cueIn);
+      } finally {
+        this.canvas2dTriTarget = null;
+      }
     }
 
     if (!deferBanner && (view.bannerVisible || showingConfirm)) {
@@ -26848,6 +26892,13 @@ export class AshtideScene extends Phaser.Scene {
     this.touchUpgradeDetailIndex = -1;
     this.upgradeDetailAppliedText = '';
     this.upgradeDetailAppliedCompact = null;
+    for (let i = 0; i < this.upgradeCardSlots.length; i += 1) {
+      const slot = this.upgradeCardSlots[i]!;
+      slot.summaryLayoutText = '';
+      slot.summaryLayoutCompact = null;
+      slot.summaryLayoutAvailH = -1;
+      slot.summaryLayoutTextRes = -1;
+    }
     if (!this.lastUpgradeOverlayValid) {
       return;
     }
@@ -27252,15 +27303,9 @@ export class AshtideScene extends Phaser.Scene {
         }
       }
 
-      const rawRoll = computeSettlementRollDisplay(
-        settlement,
-        finalTide,
-        finalKills,
-        this.settlementRollMs,
-        SETTLEMENT_ROLL_DURATION_MS,
-      );
-      const fastRollMatch =
+      const canCheckFastRoll =
         this.lastOverlayHadGraphics &&
+        this.lastSettlementViewRef !== null &&
         this.lastSettlementPhase === this.sim.phase &&
         this.lastSettlementStressMode === isMetaDisabled &&
         this.lastSettlementFlashKey === flashKey &&
@@ -27270,18 +27315,73 @@ export class AshtideScene extends Phaser.Scene {
         this.lastSettlementTouchMode === isTouchMode &&
         this.lastSettlementClimaxVictory === isClimaxVictory &&
         this.lastSettlementPressedTargetId === pressedSettlementTargetId &&
-        this.lastSettlementRollComplete === rawRoll.complete &&
-        this.lastSettlementRollTide === rawRoll.tideReached &&
-        this.lastSettlementRollKills === rawRoll.kills &&
-        this.lastSettlementRollAshEarned === rawRoll.ashEarned &&
-        (isMetaDisabled ||
-          (settlement !== null &&
-            this.lastSettlementViewRef !== null &&
-            this.lastSettlementViewRef.roll.targetAshBalance === rawRoll.targetAshBalance)) &&
-        this.lastSettlementRollAshBalance === rawRoll.ashBalance &&
         this.lastSettlementScrap === scrap &&
         this.lastSettlementScore === score &&
         this.lastSettlementElapsedTenths === elapsedTenths;
+      let fastRollMatch = false;
+      if (canCheckFastRoll) {
+        const cachedRoll = this.lastSettlementViewRef!.roll;
+        const safeDuration = SETTLEMENT_ROLL_DURATION_MS;
+        const rawElapsed = this.settlementRollMs;
+        const safeElapsed =
+          rawElapsed === Number.POSITIVE_INFINITY
+            ? safeDuration
+            : Number.isFinite(rawElapsed)
+              ? Math.min(safeDuration, Math.max(0, rawElapsed))
+              : 0;
+        const linearProgress =
+          safeDuration <= 0 ? 1 : Math.min(1, safeElapsed / safeDuration);
+        const rollComplete = safeDuration <= 0 || safeElapsed >= safeDuration;
+        const inv = 1 - linearProgress;
+        const easedProgress = rollComplete ? 1 : 1 - inv * inv;
+
+        const targetTide = Number.isFinite(finalTide)
+          ? Math.max(0, Math.round(finalTide))
+          : settlement !== null && Number.isFinite(settlement.finalTide)
+            ? Math.max(0, Math.round(settlement.finalTide))
+            : 0;
+        const targetKills = Number.isFinite(finalKills)
+          ? Math.max(0, Math.round(finalKills))
+          : settlement !== null && Number.isFinite(settlement.kills)
+            ? Math.max(0, Math.round(settlement.kills))
+            : 0;
+        const targetAshEarned =
+          settlement !== null && Number.isFinite(settlement.totalAshEarned)
+            ? Math.max(0, Math.round(settlement.totalAshEarned))
+            : 0;
+        const rollTide =
+          rollComplete || targetTide === 0
+            ? targetTide
+            : Math.min(targetTide, Math.floor(targetTide * easedProgress));
+        const rollKills =
+          rollComplete || targetKills === 0
+            ? targetKills
+            : Math.min(targetKills, Math.floor(targetKills * easedProgress));
+        const rollAshEarned =
+          rollComplete || targetAshEarned === 0
+            ? targetAshEarned
+            : Math.min(targetAshEarned, Math.floor(targetAshEarned * easedProgress));
+        const prevAsh = cachedRoll.previousAshBalance;
+        const targetAsh = cachedRoll.targetAshBalance;
+        let rollAshBalance: number;
+        if (rollComplete || prevAsh === targetAsh) {
+          rollAshBalance = targetAsh;
+        } else {
+          const delta = targetAsh - prevAsh;
+          const raw = prevAsh + delta * easedProgress;
+          rollAshBalance =
+            delta >= 0 ? Math.min(targetAsh, Math.floor(raw)) : Math.max(targetAsh, Math.ceil(raw));
+        }
+        fastRollMatch =
+          cachedRoll.targetTideReached === targetTide &&
+          cachedRoll.targetKills === targetKills &&
+          cachedRoll.targetAshEarned === targetAshEarned &&
+          this.lastSettlementRollComplete === rollComplete &&
+          this.lastSettlementRollTide === rollTide &&
+          this.lastSettlementRollKills === rollKills &&
+          this.lastSettlementRollAshEarned === rollAshEarned &&
+          this.lastSettlementRollAshBalance === rollAshBalance;
+      }
       if (fastRollMatch) {
         if (isClimaxAct3Active) {
           if (this.lastSettlementViewRef !== null) {
@@ -27476,31 +27576,44 @@ export class AshtideScene extends Phaser.Scene {
         layout.cardH - layout.safeBottomInset - summaryOffsetY,
       );
 
-      // Estimate realistic CJK Canvas wrapped height (1.32x fontSize per line + lineSpacing);
-      // all 30 real cards use <= 2-line cardSummary at crisp 14px/13px harmonious with the title.
-      let summaryWidthUnits = 0;
-      const summaryStr = cardFaceSummary;
-      for (let c = 0; c < summaryStr.length; c += 1) {
-        const code = summaryStr.charCodeAt(c);
-        summaryWidthUnits += code > 0xff ? 1 : code === 32 ? 0.34 : 0.6;
-      }
+      const summaryLayoutMatched =
+        slot.summaryLayoutText === cardFaceSummary &&
+        slot.summaryLayoutCompact === layout.compact &&
+        slot.summaryLayoutAvailH === availSummaryH &&
+        slot.summaryLayoutTextRes === this.textResolution;
+
       let pickedTierIdx = summaryTiers.length - 1;
-      for (let tIdx = 0; tIdx < summaryTiers.length; tIdx += 1) {
-        const tier = summaryTiers[tIdx]!;
-        const fs = tier[0];
-        const ls = tier[1];
-        const charsPerLine = (UPGRADE_SUMMARY_WRAP_W * 0.9) / fs;
-        const estLines = Math.max(1, Math.ceil(summaryWidthUnits / charsPerLine));
-        const estHeight =
-          estLines * (fs * UPGRADE_SUMMARY_CJK_LINE_HEIGHT_RATIO) +
-          Math.max(0, estLines - 1) * ls;
-        if (estHeight <= availSummaryH) {
-          pickedTierIdx = tIdx;
-          break;
+      let targetSummaryFs: number;
+      let targetSummaryLs: number;
+      if (summaryLayoutMatched) {
+        targetSummaryFs = slot.summaryLayoutFs;
+        targetSummaryLs = slot.summaryLayoutLs;
+      } else {
+        // Estimate realistic CJK Canvas wrapped height (1.32x fontSize per line + lineSpacing);
+        // all 30 real cards use <= 2-line cardSummary at crisp 14px/13px harmonious with the title.
+        let summaryWidthUnits = 0;
+        const summaryStr = cardFaceSummary;
+        for (let c = 0; c < summaryStr.length; c += 1) {
+          const code = summaryStr.charCodeAt(c);
+          summaryWidthUnits += code > 0xff ? 1 : code === 32 ? 0.34 : 0.6;
         }
+        for (let tIdx = 0; tIdx < summaryTiers.length; tIdx += 1) {
+          const tier = summaryTiers[tIdx]!;
+          const fs = tier[0];
+          const ls = tier[1];
+          const charsPerLine = (UPGRADE_SUMMARY_WRAP_W * 0.9) / fs;
+          const estLines = Math.max(1, Math.ceil(summaryWidthUnits / charsPerLine));
+          const estHeight =
+            estLines * (fs * UPGRADE_SUMMARY_CJK_LINE_HEIGHT_RATIO) +
+            Math.max(0, estLines - 1) * ls;
+          if (estHeight <= availSummaryH) {
+            pickedTierIdx = tIdx;
+            break;
+          }
+        }
+        targetSummaryFs = summaryTiers[pickedTierIdx]![0];
+        targetSummaryLs = summaryTiers[pickedTierIdx]![1];
       }
-      let targetSummaryFs = summaryTiers[pickedTierIdx]![0];
-      let targetSummaryLs = summaryTiers[pickedTierIdx]![1];
       if (slot.summaryFontSizeApplied !== targetSummaryFs) {
         slot.summaryText.setFontSize(targetSummaryFs);
         slot.summaryFontSizeApplied = targetSummaryFs;
@@ -27612,23 +27725,31 @@ export class AshtideScene extends Phaser.Scene {
 
       slot.summaryText.setPosition(bodyTextX, cardY + summaryOffsetY);
       this.setTextIfChanged(slot.summaryText, cardFaceSummary);
-      // Real Canvas overflow guard: if measured Phaser Text height still exceeds availSummaryH,
-      // step down through smaller remaining font tiers until it fits cleanly inside the card.
-      while (
-        pickedTierIdx + 1 < summaryTiers.length &&
-        typeof slot.summaryText.height === 'number' &&
-        Number.isFinite(slot.summaryText.height) &&
-        slot.summaryText.height > availSummaryH
-      ) {
-        pickedTierIdx += 1;
-        const nextTier = summaryTiers[pickedTierIdx]!;
-        targetSummaryFs = nextTier[0];
-        targetSummaryLs = nextTier[1];
-        slot.summaryText.setFontSize(targetSummaryFs);
-        slot.summaryFontSizeApplied = targetSummaryFs;
-        slot.summaryText.setLineSpacing(targetSummaryLs);
-        slot.summaryLineSpacingApplied = targetSummaryLs;
-        slot.summaryText.setText(cardFaceSummary);
+      if (!summaryLayoutMatched) {
+        // Real Canvas overflow guard: if measured Phaser Text height still exceeds availSummaryH,
+        // step down through smaller remaining font tiers until it fits cleanly inside the card.
+        while (
+          pickedTierIdx + 1 < summaryTiers.length &&
+          typeof slot.summaryText.height === 'number' &&
+          Number.isFinite(slot.summaryText.height) &&
+          slot.summaryText.height > availSummaryH
+        ) {
+          pickedTierIdx += 1;
+          const nextTier = summaryTiers[pickedTierIdx]!;
+          targetSummaryFs = nextTier[0];
+          targetSummaryLs = nextTier[1];
+          slot.summaryText.setFontSize(targetSummaryFs);
+          slot.summaryFontSizeApplied = targetSummaryFs;
+          slot.summaryText.setLineSpacing(targetSummaryLs);
+          slot.summaryLineSpacingApplied = targetSummaryLs;
+          slot.summaryText.setText(cardFaceSummary);
+        }
+        slot.summaryLayoutText = cardFaceSummary;
+        slot.summaryLayoutCompact = layout.compact;
+        slot.summaryLayoutAvailH = availSummaryH;
+        slot.summaryLayoutTextRes = this.textResolution;
+        slot.summaryLayoutFs = targetSummaryFs;
+        slot.summaryLayoutLs = targetSummaryLs;
       }
       this.setColorIfChanged(slot.summaryText, isHovered ? '#f1f5f9' : '#dce4ee');
       slot.summaryText.setVisible(true);
@@ -27763,8 +27884,11 @@ export class AshtideScene extends Phaser.Scene {
         } else {
           cueIn.upgradeHighlightRect = undefined;
         }
-        drawOnboardingCue(this.resolveGraphicsLike(g), cueIn);
-        this.canvas2dTriTarget = null;
+        try {
+          drawOnboardingCue(this.resolveGraphicsLike(g), cueIn);
+        } finally {
+          this.canvas2dTriTarget = null;
+        }
       }
     }
   }

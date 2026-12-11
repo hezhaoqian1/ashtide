@@ -6,6 +6,7 @@ import {
   ARMORY_PREVIEW_BTN,
   ARMORY_SHOWCASE_COLORS,
 } from '../src/game/armoryShowcaseRenderer.ts';
+import { SETTLEMENT_ROLL_DURATION_MS } from '../src/game/settlementFlow.ts';
 import {
   SHOWCASE_CLOSE_BTN,
   SHOWCASE_LANE_RECT,
@@ -133,6 +134,12 @@ const { MockSceneBase } = vi.hoisted(() => {
       color: number;
       alpha: number;
     }> = [];
+    public filledPaths: Array<{
+      points: Array<{ x: number; y: number }>;
+      closed: boolean;
+      color: number;
+      alpha: number;
+    }> = [];
     public clearCalls = 0;
     public totalFillRectCalls = 0;
     public fillTriangleCalls = 0;
@@ -145,6 +152,8 @@ const { MockSceneBase } = vi.hoisted(() => {
     public arcCalls = 0;
     private fillColor = 0;
     private fillAlpha = 1;
+    private currentPathPoints: Array<{ x: number; y: number }> = [];
+    private currentPathClosed = false;
 
     public setDepth(): this {
       return this;
@@ -156,6 +165,9 @@ const { MockSceneBase } = vi.hoisted(() => {
       this.clearCalls += 1;
       this.fillRects.length = 0;
       this.fillTriangles.length = 0;
+      this.filledPaths.length = 0;
+      this.currentPathPoints.length = 0;
+      this.currentPathClosed = false;
       this.fillTriangleCalls = 0;
       this.fillPathCalls = 0;
       this.strokePathCalls = 0;
@@ -230,19 +242,30 @@ const { MockSceneBase } = vi.hoisted(() => {
       return this;
     }
     public beginPath(): this {
+      this.currentPathPoints = [];
+      this.currentPathClosed = false;
       return this;
     }
-    public moveTo(): this {
+    public moveTo(x = 0, y = 0): this {
+      this.currentPathPoints.push({ x, y });
       return this;
     }
-    public lineTo(): this {
+    public lineTo(x = 0, y = 0): this {
+      this.currentPathPoints.push({ x, y });
       return this;
     }
     public closePath(): this {
+      this.currentPathClosed = true;
       return this;
     }
     public fillPath(): this {
       this.fillPathCalls += 1;
+      this.filledPaths.push({
+        points: this.currentPathPoints.slice(),
+        closed: this.currentPathClosed,
+        color: this.fillColor,
+        alpha: this.fillAlpha,
+      });
       return this;
     }
     public strokePath(): this {
@@ -529,6 +552,12 @@ interface StubGfxView {
     y1: number;
     x2: number;
     y2: number;
+    color: number;
+    alpha: number;
+  }>;
+  filledPaths: Array<{
+    points: Array<{ x: number; y: number }>;
+    closed: boolean;
     color: number;
     alpha: number;
   }>;
@@ -10274,16 +10303,31 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       expect(space.listenerCount('up'), `${c.label}: spaceKey up listener cleaned up on shutdown`).toBe(0);
     }
 
-    // --- Part C [P1-5]: Canvas2D (no fillTriangle) still renders onboarding banner, amber badge, chevrons, throttle bracket, touch tether & Step-3 focus rim ---
+    // --- Part C [P1-5 + Audit 8d3aefa7 P1-2/P2-6]: Canvas2D (no fillTriangle) still renders onboarding banner, amber badge, chevrons, throttle bracket, touch tether & Step-3 focus rim with valid triangle geometry, optional closePath/moveTo/lineTo guards, and try/finally target cleanup ---
     win.localStorage.removeItem(META_SAVE_KEY);
     win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
     const c2dScene = new AshtideScene();
     c2dScene.create();
     const cs = c2dScene as unknown as SceneTestAccess & {
       renderHud(): void;
+      renderOnboardingHud(g: unknown): void;
       renderOverlays(): void;
-      hudGfx: StubGfxView & { fillTriangle?: unknown; fillPathCalls: number; clear(): void };
-      overlayGfx: StubGfxView & { fillTriangle?: unknown; fillPathCalls: number; clear(): void };
+      canvas2dTriTarget: unknown;
+      hudGfx: StubGfxView & {
+        fillTriangle?: unknown;
+        closePath?: unknown;
+        moveTo?: unknown;
+        lineTo?: unknown;
+        fillPath?: unknown;
+        fillPathCalls: number;
+        clear(): void;
+      };
+      overlayGfx: StubGfxView & {
+        fillTriangle?: unknown;
+        fillStyle?: unknown;
+        fillPathCalls: number;
+        clear(): void;
+      };
       onboardingStepTagLabel: { visible: boolean; text: string };
       onboardingFlow: SceneTestAccess['onboardingFlow'] & {
         recordAimMove(x: number, y: number): void;
@@ -10291,6 +10335,37 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
         recordThrottleChange(): void;
       };
     };
+    const expectValidTrianglePath = (
+      path: {
+        points: Array<{ x: number; y: number }>;
+        closed: boolean;
+        color: number;
+        alpha: number;
+      },
+      expectedClosed: boolean,
+      label: string,
+    ): void => {
+      expect(path.points, `${label}: 3 vertices`).toHaveLength(3);
+      expect(path.closed, `${label}: closed=${String(expectedClosed)}`).toBe(expectedClosed);
+      for (const pt of path.points) {
+        expect(Number.isFinite(pt.x), `${label}: finite x`).toBe(true);
+        expect(Number.isFinite(pt.y), `${label}: finite y`).toBe(true);
+        expect(pt.x, `${label}: x in [0, 540]`).toBeGreaterThanOrEqual(0);
+        expect(pt.x, `${label}: x in [0, 540]`).toBeLessThanOrEqual(WORLD_WIDTH);
+        expect(pt.y, `${label}: y in [0, 960]`).toBeGreaterThanOrEqual(0);
+        expect(pt.y, `${label}: y in [0, 960]`).toBeLessThanOrEqual(960);
+      }
+      const [p0, p1, p2] = path.points as [
+        { x: number; y: number },
+        { x: number; y: number },
+        { x: number; y: number },
+      ];
+      const area = Math.abs((p1.x - p0.x) * (p2.y - p0.y) - (p2.x - p0.x) * (p1.y - p0.y)) * 0.5;
+      expect(area, `${label}: non-degenerate triangle area`).toBeGreaterThan(1);
+      expect(path.alpha, `${label}: visible alpha`).toBeGreaterThan(0);
+      expect(path.alpha, `${label}: alpha <= 1`).toBeLessThanOrEqual(1);
+    };
+
     // Simulate Canvas2D Graphics context lacking fillTriangle (shadow prototype method cleanly)
     cs.hudGfx.fillTriangle = undefined;
     cs.overlayGfx.fillTriangle = undefined;
@@ -10307,20 +10382,94 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       'Canvas2D Step 1 MUST paint amber step badge pill behind dark #0b0e14 text',
     ).toBe(true);
     expect(
-      cs.hudGfx.fillPathCalls,
+      cs.hudGfx.filledPaths.length,
       'Canvas2D Step 1 MUST paint both road_aim chevron triangles via fillPath fallback',
     ).toBeGreaterThanOrEqual(2);
+    for (let i = 0; i < cs.hudGfx.filledPaths.length; i += 1) {
+      const tri = cs.hudGfx.filledPaths[i]!;
+      expectValidTrianglePath(tri, true, `Step 1 chevron #${i}`);
+      for (const pt of tri.points) {
+        expect(pt.y).toBeGreaterThanOrEqual(ONBOARDING_ROAD_GUIDE_Y - 10);
+        expect(pt.y).toBeLessThanOrEqual(ONBOARDING_ROAD_GUIDE_Y + 10);
+      }
+      expect((tri.color >>> 16) & 0xff).toBeGreaterThanOrEqual(0xf5);
+    }
+    expect(cs.canvas2dTriTarget).toBeNull();
 
-    // Touch aim tether on Canvas2D: 4 diamond fillPath triangles + guide ticks
+    // Touch aim tether + Step 1 chevrons coexisting on Canvas2D: >= 6 valid triangles (4 tether + 2 chevrons)
     cs.input.emit('pointerdown', makePointer(91, 270, 500, true, true));
     cs.hudGfx.clear();
     cs.hudGfx.fillPathCalls = 0;
     cs.renderHud();
     expect(
-      cs.hudGfx.fillPathCalls,
-      'Canvas2D touch aim tether MUST paint contact diamond triangles via fillPath fallback',
-    ).toBeGreaterThanOrEqual(4);
+      cs.hudGfx.filledPaths.length,
+      'Canvas2D Step-1 chevrons (2) + touch aim tether (4) MUST coexist (>= 6 triangles)',
+    ).toBeGreaterThanOrEqual(6);
+    for (let i = 0; i < cs.hudGfx.filledPaths.length; i += 1) {
+      expectValidTrianglePath(cs.hudGfx.filledPaths[i]!, true, `Step 1 + tether tri #${i}`);
+    }
+    const tetherBackingTris = cs.hudGfx.filledPaths.filter(
+      (p) =>
+        p.color === ONBOARDING_TOUCH_COLORS.touchTetherBacking &&
+        p.points.every((pt) => Math.abs(pt.x - 270) <= 10 && Math.abs(pt.y - 500) <= 10),
+    );
+    const tetherFrontTris = cs.hudGfx.filledPaths.filter(
+      (p) =>
+        (p.color & 0xff) >= 0xe8 &&
+        p.points.every((pt) => Math.abs(pt.x - 270) <= 10 && Math.abs(pt.y - 500) <= 10),
+    );
+    const step1CoexistChevrons = cs.hudGfx.filledPaths.filter(
+      (p) =>
+        ((p.color >>> 16) & 0xff) >= 0xf5 &&
+        p.points.every(
+          (pt) => pt.y >= ONBOARDING_ROAD_GUIDE_Y - 10 && pt.y <= ONBOARDING_ROAD_GUIDE_Y + 10,
+        ),
+    );
+    expect(tetherBackingTris.length).toBeGreaterThanOrEqual(2);
+    expect(tetherFrontTris.length).toBeGreaterThanOrEqual(2);
+    expect(step1CoexistChevrons.length).toBeGreaterThanOrEqual(2);
+
+    // Sub-check [8d3aefa7 P1-2]: closePath === undefined must succeed cleanly (closed=false), and missing moveTo/lineTo must no-op without throwing
+    cs.hudGfx.closePath = undefined;
+    cs.hudGfx.clear();
+    expect(() => cs.renderHud()).not.toThrow();
+    expect(cs.hudGfx.filledPaths.length).toBeGreaterThanOrEqual(6);
+    for (let i = 0; i < cs.hudGfx.filledPaths.length; i += 1) {
+      expectValidTrianglePath(cs.hudGfx.filledPaths[i]!, false, `closePath=undefined tri #${i}`);
+    }
+    delete cs.hudGfx.closePath;
+
+    cs.hudGfx.moveTo = undefined;
+    cs.hudGfx.clear();
+    expect(() => cs.renderOnboardingHud(cs.hudGfx)).not.toThrow();
+    expect(cs.hudGfx.filledPaths.length).toBe(0);
+    expect(cs.canvas2dTriTarget).toBeNull();
+    delete cs.hudGfx.moveTo;
+
+    cs.hudGfx.lineTo = undefined;
+    cs.hudGfx.clear();
+    expect(() => cs.renderOnboardingHud(cs.hudGfx)).not.toThrow();
+    expect(cs.hudGfx.filledPaths.length).toBe(0);
+    expect(cs.canvas2dTriTarget).toBeNull();
+    delete cs.hudGfx.lineTo;
+
+    // Sub-check [8d3aefa7 P1-2]: throwing fillPath during drawTouchAimTether MUST clear canvas2dTriTarget via try/finally
+    cs.hudGfx.fillPath = () => {
+      throw new Error('boom-tether-fillPath');
+    };
+    expect(() => cs.renderHud()).toThrow('boom-tether-fillPath');
+    expect(cs.canvas2dTriTarget, 'tether throw MUST clear canvas2dTriTarget').toBeNull();
+    delete cs.hudGfx.fillPath;
+
     cs.input.emit('pointerup', makePointer(91, 270, 500, true, false));
+
+    // Sub-check [8d3aefa7 P1-2]: throwing fillPath during HUD drawOnboardingCue MUST clear canvas2dTriTarget via try/finally
+    cs.hudGfx.fillPath = () => {
+      throw new Error('boom-hud-cue-fillPath');
+    };
+    expect(() => cs.renderHud()).toThrow('boom-hud-cue-fillPath');
+    expect(cs.canvas2dTriTarget, 'HUD cue throw MUST clear canvas2dTriTarget').toBeNull();
+    delete cs.hudGfx.fillPath;
 
     // Step 2 (throttle_bar): complete Step 1 (sweep aim + hit) -> amber badge + throttle highlight bracket + downward triangle fillPath
     cs.onboardingFlow.recordAimMove(180, 420);
@@ -10335,7 +10484,16 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       cs.hudGfx.fillRects.some((r) => r.color === 0xf59e0b && r.w === 34 && r.h === 20),
       'Canvas2D Step 2 MUST paint amber step badge pill',
     ).toBe(true);
-    expect(cs.hudGfx.fillPathCalls, 'Canvas2D Step 2 MUST paint throttle downward indicator triangle').toBeGreaterThanOrEqual(1);
+    expect(
+      cs.hudGfx.filledPaths.length,
+      'Canvas2D Step 2 MUST paint throttle downward indicator triangle',
+    ).toBeGreaterThanOrEqual(1);
+    const step2Tri = cs.hudGfx.filledPaths[0]!;
+    expectValidTrianglePath(step2Tri, true, 'Step 2 throttle indicator');
+    const expectedTipX = DEFAULT_THROTTLE_HIGHLIGHT_RECT.x + DEFAULT_THROTTLE_HIGHLIGHT_RECT.w * 0.5;
+    const expectedTipY = DEFAULT_THROTTLE_HIGHLIGHT_RECT.y - 2;
+    expect(step2Tri.points.some((pt) => Math.abs(pt.x - expectedTipX) <= 1 && Math.abs(pt.y - expectedTipY) <= 1)).toBe(true);
+    expect((step2Tri.color >>> 16) & 0xff).toBeGreaterThanOrEqual(0xf5);
 
     // Step 3 (upgrade_cards): overlayGfx MUST paint Step-3 banner + badge + card focus rim without fillTriangle
     cs.onboardingFlow.recordThrottleChange();
@@ -10357,6 +10515,454 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       cs.overlayGfx.fillRects.some((r) => r.w === 452 && r.h === 2),
       'Canvas2D Step 3 overlay MUST paint upgrade card focus rim (UPGRADE_CARD_W + 8 = 452)',
     ).toBe(true);
+    expect(cs.canvas2dTriTarget).toBeNull();
+
+    // Sub-check [8d3aefa7 P1-2]: throwing inside upgrade drawOnboardingCue MUST clear canvas2dTriTarget via try/finally
+    const origOverlayFillStyle = Object.getPrototypeOf(cs.overlayGfx).fillStyle as (
+      color?: number,
+      alpha?: number,
+    ) => unknown;
+    cs.overlayGfx.fillStyle = function (this: unknown, color?: number, alpha?: number): unknown {
+      if (color === ONBOARDING_TOUCH_COLORS.bannerFill) {
+        throw new Error('boom-upgrade-cue');
+      }
+      return origOverlayFillStyle.call(this, color, alpha);
+    };
+    cs.enterUpgradePhase();
+    expect(() => cs.renderOverlays()).toThrow('boom-upgrade-cue');
+    expect(cs.canvas2dTriTarget, 'upgrade cue throw MUST clear canvas2dTriTarget').toBeNull();
+    delete cs.overlayGfx.fillStyle;
     cs.events.emit('shutdown');
+  });
+
+  it('57. [Audits 8d3aefa7 P1-3, 9f3b8fc7 P1-3b, a6be2992 P1-1/P1-2] UI-captured RMB & recycled-ID cool eviction reset manualCoolHoldMs, cross-tab live Ash hits fastRollMatch, upgrade summary font fit caches & invalidates on textResolution change, and modal touch drags refresh touch activity', () => {
+    const win = globalThis.window as unknown as {
+      localStorage: StorageLike;
+    };
+
+    // --- Part A [8d3aefa7 P1-3]: Desktop RMB + UI-captured LMB dropped RMB pointerup AND recycled pointerId UI tap evicting 'cool' ---
+    const coolX = TOUCH_COOL_PAD_RECT.x + TOUCH_COOL_PAD_RECT.w * 0.5;
+    const coolY = TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h * 0.5;
+
+    // A1: Desktop RMB held + LMB captured as 'ui' (top HUD band y<66) + dropped RMB pointerup -> next pointermove resets manualCoolHoldMs
+    win.localStorage.removeItem(META_SAVE_KEY);
+    win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+    {
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+      });
+      scene.create();
+      const s = scene as unknown as SceneTestAccess;
+
+      s.bannerTimerMs = 0;
+      s.sim.ashers.length = 0;
+      s.sim.tide = 2;
+      s.sim.phase = 'combat';
+      s.sim.turret.throttleTier = 2;
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.92;
+      s.sim.turret.overheated = false;
+      scene.update(50, 50);
+      expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+
+      // Hold RMB on pointerId=1 for 180ms
+      s.input.emit('pointerdown', {
+        id: 1,
+        x: 270,
+        y: 420,
+        button: 2,
+        wasTouch: false,
+        wasCanceled: false,
+        pointerType: 'mouse',
+        isDown: true,
+        leftButtonDown: () => false,
+        rightButtonDown: () => true,
+      } satisfies PointerStub);
+      let t = 100;
+      for (const dt of [50, 50, 50, 30]) {
+        s.sim.ashers.length = 0;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+        s.sim.turret.overheated = false;
+        scene.update(t, dt);
+        t += dt;
+      }
+      expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+      expect(s.pointerDownRight).toBe(true);
+
+      // Capture pointerId=1 as 'ui' (LMB down on top HUD band while RMB still held)
+      s.input.emit('pointerdown', {
+        id: 1,
+        x: 200,
+        y: 30,
+        button: 0,
+        wasTouch: false,
+        wasCanceled: false,
+        pointerType: 'mouse',
+        isDown: true,
+        leftButtonDown: () => true,
+        rightButtonDown: () => true,
+      } satisfies PointerStub);
+      expect(s.touchTracker.isUiPointerCaptured(1)).toBe(true);
+      expect(s.pointerDownRight).toBe(true);
+
+      // Drop RMB pointerup: pointermove arrives with LMB still down (keeps pointerId=1 UI-captured) and rightButtonDown() === false
+      s.input.emit('pointermove', {
+        id: 1,
+        x: 205,
+        y: 32,
+        button: 0,
+        wasTouch: false,
+        wasCanceled: false,
+        pointerType: 'mouse',
+        isDown: true,
+        leftButtonDown: () => true,
+        rightButtonDown: () => false,
+      } satisfies PointerStub);
+      expect(s.pointerDownRight, 'UI-captured pointermove MUST sync desktop pointerDownRight=false').toBe(false);
+
+      // Re-press RMB on the same frame and hold only 100ms: MUST NOT falsely resolve rescue (180+100 would if reset missed!)
+      s.input.emit('pointerdown', {
+        id: 2,
+        x: 270,
+        y: 420,
+        button: 2,
+        wasTouch: false,
+        wasCanceled: false,
+        pointerType: 'mouse',
+        isDown: true,
+        leftButtonDown: () => false,
+        rightButtonDown: () => true,
+      } satisfies PointerStub);
+      for (const dt of [50, 50]) {
+        s.sim.ashers.length = 0;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+        s.sim.turret.overheated = false;
+        scene.update(t, dt);
+        t += dt;
+      }
+      expect(
+        s.onboardingFlow.isThermalRescueActive(),
+        '100ms post-UI-move RMB release MUST NOT accumulate stale 180ms cool hold',
+      ).toBe(true);
+
+      // Additional 150ms (250ms total fresh hold) resolves rescue cleanly
+      for (const dt of [50, 50, 50]) {
+        s.sim.ashers.length = 0;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+        s.sim.turret.overheated = false;
+        scene.update(t, dt);
+        t += dt;
+      }
+      expect(s.onboardingFlow.isThermalRescueActive()).toBe(false);
+      s.events.emit('shutdown');
+    }
+
+    // A2: Recycled pointerId UI-role tap evicting 'cool' resets manualCoolHoldMs
+    win.localStorage.removeItem(META_SAVE_KEY);
+    win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+    {
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+      });
+      scene.create();
+      const s = scene as unknown as SceneTestAccess;
+
+      s.bannerTimerMs = 0;
+      s.sim.ashers.length = 0;
+      s.sim.tide = 2;
+      s.sim.phase = 'combat';
+      s.sim.turret.throttleTier = 2;
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.92;
+      s.sim.turret.overheated = false;
+      scene.update(50, 50);
+      expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+
+      // Hold Cool Pad with pointerId=15 for 180ms
+      s.input.emit('pointerdown', makePointer(15, coolX, coolY, true, true));
+      expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+      let t = 100;
+      for (const dt of [50, 50, 50, 30]) {
+        s.sim.ashers.length = 0;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+        s.sim.turret.overheated = false;
+        scene.update(t, dt);
+        t += dt;
+      }
+      expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+
+      // Dropped pointerup -> same pointerId=15 taps top HUD band ('ui' role) evicting 'cool', then fresh finger #16 holds cool same frame
+      s.input.emit('pointerdown', makePointer(15, 200, 30, true, true));
+      expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+      s.input.emit('pointerdown', makePointer(16, coolX, coolY, true, true));
+      expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+
+      for (const dt of [50, 50]) {
+        s.sim.ashers.length = 0;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+        s.sim.turret.overheated = false;
+        scene.update(t, dt);
+        t += dt;
+      }
+      expect(
+        s.onboardingFlow.isThermalRescueActive(),
+        'Recycled pointerId UI eviction MUST reset partial manualCoolHoldMs before same-frame resume',
+      ).toBe(true);
+
+      for (const dt of [50, 50, 50]) {
+        s.sim.ashers.length = 0;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+        s.sim.turret.overheated = false;
+        scene.update(t, dt);
+        t += dt;
+      }
+      expect(s.onboardingFlow.isThermalRescueActive()).toBe(false);
+      s.events.emit('shutdown');
+    }
+
+    // --- Part B [9f3b8fc7 P1-3b]: Cross-tab live Ash update during active settlement roll hits fastRollMatch ---
+    win.localStorage.removeItem(META_SAVE_KEY);
+    win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+    {
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({ ash: 10 });
+      scene.create();
+      const s = scene as unknown as SceneTestAccess & {
+        lastSettlementViewRef: { roll: { targetAshBalance: number; ashBalance: number } } | null;
+        renderEndOverlay(...args: unknown[]): void;
+      };
+
+      s.sim.phase = 'defeat';
+      s.consumeSimEvents([
+        {
+          type: 'run_end',
+          tick: 900,
+          outcome: 'defeat',
+          finalTide: 3,
+          kills: 20,
+          score: 600,
+        },
+      ]);
+      expect(s.lastRunSettlement).not.toBeNull();
+      s.settlementRollMs = Math.min(200, SETTLEMENT_ROLL_DURATION_MS - 100);
+      s.renderOverlays();
+
+      // Simulate cross-tab storage write changing live wallet Ash far above settlement.newAshBalance
+      const liveSyncedAsh = (s.lastRunSettlement?.newAshBalance ?? 30) + 150;
+      const externalSave = {
+        ...scene.getMetaStore().getState(),
+        ash: liveSyncedAsh,
+      };
+      saveMetaSave(win.localStorage, externalSave);
+      expect(scene.getMetaStore().syncFromStorage()).toBe(true);
+      expect(scene.getMetaStore().getState().ash).toBe(liveSyncedAsh);
+
+      // First render after cross-tab sync picks up new liveAshBalance target
+      s.renderOverlays();
+      const viewAfterSync = s.lastSettlementViewRef;
+      expect(viewAfterSync).not.toBeNull();
+      expect(viewAfterSync?.roll.targetAshBalance).toBe(liveSyncedAsh);
+
+      const clearsAfterSync = s.overlayGfx.clearCalls;
+      const getStateSpy = vi.spyOn(scene.getMetaStore(), 'getState');
+      const renderEndSpy = vi.spyOn(s, 'renderEndOverlay');
+
+      // 10 steady frames on the same integer counter tick MUST hit fastRollMatch with 0 getState(), 0 view rebuild, 0 redraws
+      for (let i = 0; i < 10; i += 1) {
+        s.renderOverlays();
+      }
+      expect(getStateSpy, 'fastRollMatch MUST skip metaStore.getState() during cross-tab live roll').not.toHaveBeenCalled();
+      expect(s.lastSettlementViewRef, 'fastRollMatch MUST preserve lastSettlementViewRef identity').toBe(viewAfterSync);
+      expect(s.overlayGfx.clearCalls, 'fastRollMatch MUST avoid repeated g.clear() redraws').toBe(clearsAfterSync);
+      expect(renderEndSpy, 'fastRollMatch MUST avoid repeated renderEndOverlay calls').not.toHaveBeenCalled();
+
+      // Advancing roll time to next integer counter step MUST invalidate fastRollMatch and redraw cleanly
+      s.settlementRollMs = Math.min(550, SETTLEMENT_ROLL_DURATION_MS - 50);
+      s.renderOverlays();
+      expect(s.overlayGfx.clearCalls).toBe(clearsAfterSync + 1);
+      expect(renderEndSpy).toHaveBeenCalledTimes(1);
+      expect(s.lastSettlementViewRef).not.toBe(viewAfterSync);
+      expect(s.lastSettlementViewRef?.roll.ashBalance).toBeGreaterThan(viewAfterSync!.roll.ashBalance);
+
+      // A second cross-tab live Ash sync MUST still invalidate via metaStoreRevision immediately
+      const secondSyncedAsh = liveSyncedAsh + 200;
+      saveMetaSave(win.localStorage, { ...scene.getMetaStore().getState(), ash: secondSyncedAsh });
+      expect(scene.getMetaStore().syncFromStorage()).toBe(true);
+      s.renderOverlays();
+      expect(s.lastSettlementViewRef?.roll.targetAshBalance).toBe(secondSyncedAsh);
+
+      getStateSpy.mockRestore();
+      renderEndSpy.mockRestore();
+      s.events.emit('shutdown');
+    }
+
+    // --- Part C [a6be2992 P1-1]: Upgrade slot summary font fit cache & syncCameraViewport textResolution invalidation ---
+    win.localStorage.removeItem(META_SAVE_KEY);
+    win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+    {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneTestAccess & {
+        scale: { width: number; height: number };
+        textResolution: number;
+        syncCameraViewport(): void;
+        renderUpgradeOverlay(g: unknown): void;
+        upgradeCardSlots: Array<{
+          badgeText: StubTextView;
+          categoryText: StubTextView;
+          titleText: StubTextView;
+          summaryText: StubTextView & {
+            height?: number;
+            setFontSize(size: number | string): unknown;
+            setLineSpacing(v: number): unknown;
+          };
+        }>;
+      };
+
+      s.sim.phase = 'upgrade';
+      (s.sim as unknown as { upgradeChoices: unknown[] }).upgradeChoices = rollUpgradeChoices(
+        s.sim as unknown as Parameters<typeof rollUpgradeChoices>[0],
+        3,
+      );
+      s.enterUpgradePhase();
+
+      const slot0Summary = s.upgradeCardSlots[0]!.summaryText;
+      // Simulate real Canvas height overflow at >= 14px (res=2) and at >= 13px once textResolution increases to 3
+      let overflowThresholdPx = 14;
+      Object.defineProperty(slot0Summary, 'height', {
+        configurable: true,
+        get: () => (slot0Summary.fontSizePx >= overflowThresholdPx ? 200 : 42),
+      });
+
+      const setFontSizeSpy = vi.spyOn(slot0Summary, 'setFontSize');
+      const setLineSpacingSpy = vi.spyOn(slot0Summary, 'setLineSpacing');
+
+      // Initial render steps down from 14px -> 13px via the overflow guard and caches the fit
+      s.renderOverlays();
+      expect(slot0Summary.fontSizePx).toBe(13);
+      expect(setFontSizeSpy).toHaveBeenCalledWith(13);
+
+      // Repeated redraws (e.g. hover/pulse forcing renderUpgradeOverlay) MUST reuse cached fit with ZERO setFontSize/setLineSpacing thrashing
+      setFontSizeSpy.mockClear();
+      setLineSpacingSpy.mockClear();
+      for (let i = 0; i < 5; i += 1) {
+        s.renderUpgradeOverlay(s.overlayGfx);
+      }
+      expect(
+        setFontSizeSpy,
+        'Repeated renderUpgradeOverlay redraws MUST NOT reset & re-step summaryText.setFontSize()',
+      ).not.toHaveBeenCalled();
+      expect(
+        setLineSpacingSpy,
+        'Repeated renderUpgradeOverlay redraws MUST NOT thrash summaryText.setLineSpacing()',
+      ).not.toHaveBeenCalled();
+      expect(slot0Summary.fontSizePx).toBe(13);
+
+      // Viewport resize changing textResolution (2 -> 3) MUST invalidate upgrade overlay cache & re-measure summary fit
+      const prevRes = s.textResolution;
+      const clearsBeforeResize = s.overlayGfx.clearCalls;
+      overflowThresholdPx = 13; // At new textResolution=3, 13px overflows -> must step down to 12px
+      s.scale.width = 1080;
+      s.scale.height = 1920;
+      s.syncCameraViewport();
+      expect(s.textResolution).not.toBe(prevRes);
+
+      s.renderOverlays();
+      expect(
+        s.overlayGfx.clearCalls,
+        'syncCameraViewport textResolution change MUST invalidate upgrade overlay cache',
+      ).toBe(clearsBeforeResize + 1);
+      expect(slot0Summary.fontSizePx).toBe(12);
+
+      // Steady redraws at new resolution MUST cache 12px cleanly with zero thrash
+      setFontSizeSpy.mockClear();
+      s.renderUpgradeOverlay(s.overlayGfx);
+      expect(setFontSizeSpy).not.toHaveBeenCalled();
+      expect(slot0Summary.fontSizePx).toBe(12);
+
+      setFontSizeSpy.mockRestore();
+      setLineSpacingSpy.mockRestore();
+      s.events.emit('shutdown');
+    }
+
+    // --- Part D [a6be2992 P1-2]: Touch drag/hold inside Upgrade, Armory & Settlement modals refreshes touchTracker activity ---
+    const modalCases: ReadonlyArray<{
+      readonly label: string;
+      readonly baseTimeMs: number;
+      readonly enterModal: (s: SceneTestAccess) => void;
+    }> = [
+      {
+        label: 'Upgrade modal',
+        baseTimeMs: 1000,
+        enterModal: (s) => {
+          s.sim.phase = 'upgrade';
+          (s.sim as unknown as { upgradeChoices: unknown[] }).upgradeChoices = rollUpgradeChoices(
+            s.sim as unknown as Parameters<typeof rollUpgradeChoices>[0],
+            3,
+          );
+          s.enterUpgradePhase();
+        },
+      },
+      {
+        label: 'Armory modal',
+        baseTimeMs: 3000,
+        enterModal: (s) => {
+          s.openArmory(0);
+        },
+      },
+      {
+        label: 'Settlement modal',
+        baseTimeMs: 5000,
+        enterModal: (s) => {
+          s.sim.phase = 'defeat';
+          s.consumeSimEvents([
+            {
+              type: 'run_end',
+              tick: 600,
+              outcome: 'defeat',
+              finalTide: 2,
+              kills: 15,
+              score: 300,
+            },
+          ]);
+        },
+      },
+    ];
+
+    for (const mc of modalCases) {
+      win.localStorage.removeItem(META_SAVE_KEY);
+      win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+      nowClockMs = mc.baseTimeMs;
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneTestAccess;
+
+      // Enter touch mode via combat finger, then transition into modal (beginModalSession clears activeTouchPointerIds)
+      s.input.emit('pointerdown', makePointer(1, 270, 500, true, true));
+      expect(s.touchTracker.isTouchModeActive(), `${mc.label}: touch mode active`).toBe(true);
+      mc.enterModal(s);
+      expect(s.touchTracker.hasActiveTouchPointer(), `${mc.label}: modal session suppressed combat pointer`).toBe(false);
+
+      // Advance past the 500ms quiet window, then drag/hold touch inside the modal -> MUST refresh lastTouchActivityMs
+      nowClockMs = mc.baseTimeMs + TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 50;
+      s.input.emit('pointermove', makePointer(1, 272, 504, true, true));
+
+      // Emulated mouse move 100ms later MUST NOT exit touch mode because the modal touch move refreshed activity
+      nowClockMs += 100;
+      s.input.emit('pointermove', makePointer(99, 270, 300, false, false));
+      expect(
+        s.touchTracker.isTouchModeActive(),
+        `${mc.label}: touch move inside modal MUST keep touch mode active against mouse move 100ms later`,
+      ).toBe(true);
+
+      // Once a full quiet window elapses after the modal touch move, a real mouse move exits cleanly
+      nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS;
+      s.input.emit('pointermove', makePointer(99, 270, 300, false, false));
+      expect(
+        s.touchTracker.isTouchModeActive(),
+        `${mc.label}: quiet mouse move after full quiet window exits touch mode`,
+      ).toBe(false);
+      s.events.emit('shutdown');
+    }
   });
 });
