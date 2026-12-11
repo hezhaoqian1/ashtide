@@ -59,6 +59,7 @@ const SAFE_MARGIN_Y = 24;
 const CRIT_TOP_TAB_CLEARANCE_PX = 18;
 const ENTITY_BODY_CORE_RATIO = 0.72;
 const BOSS_CROWN_WIDTH_RATIO = 0.9;
+const BOSS_BODY_BOTTOM_RATIO = 1.38;
 const BOSS_CROWN_CLEAR_GAP_Y = 2;
 const BOSS_CROWN_CLAMP_PAD_PX = 0.5;
 const SHOULDER_CLEAR_GAP_X = 10;
@@ -894,6 +895,7 @@ export class DamageNumberPool {
             const isLargeBoss = useBossExcl || er >= LARGE_ENTITY_WALL_HUG_RADIUS_PX;
             const coreR = er * ENTITY_BODY_CORE_RATIO;
             const bodyHalfX = isLargeBoss ? er * BOSS_CROWN_WIDTH_RATIO : coreR;
+            const bodyBotR = isLargeBoss ? er * BOSS_BODY_BOTTOM_RATIO : coreR;
             const roadMidX = (minX + maxX) * 0.5;
             const prefSide: 1 | -1 =
               ex > roadMidX + 8 ? -1 : ex < roadMidX - 8 ? 1 : slot.driftVx < 0 ? -1 : 1;
@@ -910,11 +912,12 @@ export class DamageNumberPool {
             const hasLowerShoulderY =
               isLargeBoss &&
               rawLowerShoulderY <= maxY &&
-              rawLowerShoulderY <= ey + er + halfH + 6;
+              rawLowerShoulderY <= ey + er * BOSS_BODY_BOTTOM_RATIO + halfH + 6;
             const upperShoulderStepY = Math.max(er + halfH + 8, slot.boxHeight + OVERLAP_GAP_Y + 4);
             const rawUpperShoulderY = Math.max(minY, shoulderY - upperShoulderStepY);
             const hasUpperShoulderY = isLargeBoss && shoulderY - rawUpperShoulderY >= minSpY;
-            const rawBelowY = ey + er + halfH + BELOW_FEET_GAP_Y;
+            const rawBelowY =
+              ey + (isLargeBoss ? er * BOSS_BODY_BOTTOM_RATIO : er) + halfH + BELOW_FEET_GAP_Y;
             const belowY = rawBelowY <= maxY ? rawBelowY : -1;
             const canFitFlank =
               this.corridorActive && this.canFitOutsideCorridor(halfW, minX, maxX);
@@ -1077,7 +1080,7 @@ export class DamageNumberPool {
                     isBelow &&
                     (dxEntity < 0 ? -dxEntity : dxEntity) < halfW + bodyHalfX &&
                     candY > ey &&
-                    candY - slot.risePx < ey + halfH + coreR;
+                    candY - slot.risePx < ey + halfH + bodyBotR;
                   break;
                 }
               }
@@ -1501,7 +1504,7 @@ export class DamageNumberPool {
     return (
       (dx < 0 ? -dx : dx) < halfW + br * BOSS_CROWN_WIDTH_RATIO &&
       cy + halfH > by - br &&
-      cy - halfH < by + br * ENTITY_BODY_CORE_RATIO
+      cy - halfH < by + br * BOSS_BODY_BOTTOM_RATIO
     );
   }
 
@@ -1633,7 +1636,7 @@ export class DamageNumberPool {
     const halfH = slot.boxHeight * 0.5;
     if (
       slot.y + halfH <= by - br + 1e-4 ||
-      slot.y - halfH >= by + br * ENTITY_BODY_CORE_RATIO - 1e-4
+      slot.y - halfH >= by + br * BOSS_BODY_BOTTOM_RATIO - 1e-4
     ) {
       return false;
     }
@@ -2198,7 +2201,7 @@ export class DamageNumberPool {
       return (
         absDx < halfW + entityRadius * BOSS_CROWN_WIDTH_RATIO &&
         cy + halfH > entityY - entityRadius &&
-        cy - halfH < entityY + coreR
+        cy - halfH < entityY + entityRadius * BOSS_BODY_BOTTOM_RATIO
       );
     }
     const dy = cy - entityY;
@@ -2214,13 +2217,15 @@ export class DamageNumberPool {
     entityAnchor: EntityAnchor,
   ): boolean {
     const er = entityAnchor.radius;
+    const isLargeBoss = er >= LARGE_ENTITY_WALL_HUG_RADIUS_PX;
     const coreR = er * ENTITY_BODY_CORE_RATIO;
-    const bodyHalfX = er >= LARGE_ENTITY_WALL_HUG_RADIUS_PX ? er * BOSS_CROWN_WIDTH_RATIO : coreR;
+    const bodyHalfX = isLargeBoss ? er * BOSS_CROWN_WIDTH_RATIO : coreR;
+    const bodyBotR = isLargeBoss ? er * BOSS_BODY_BOTTOM_RATIO : coreR;
     const dx = cx - entityAnchor.x;
     return (
       (dx < 0 ? -dx : dx) < halfW + bodyHalfX &&
       cy > entityAnchor.y &&
-      cy - risePx < entityAnchor.y + halfH + coreR
+      cy - risePx < entityAnchor.y + halfH + bodyBotR
     );
   }
 
@@ -2256,18 +2261,19 @@ export class DamageNumberPool {
     );
     const wideOffsetX = er + halfW + SHOULDER_CLEAR_GAP_X;
     const tightOffsetX = er + halfW + SHOULDER_TIGHT_GAP_X;
+    const isLargeBoss = er >= LARGE_ENTITY_WALL_HUG_RADIUS_PX;
     const coreR = er * ENTITY_BODY_CORE_RATIO;
     const entityInCorridor =
       avoidCorridor &&
       canFitFlank &&
       ex + er > this.corridorMinX &&
       ex - er < this.corridorMaxX;
-    const rawBelowY = ey + er + halfH + BELOW_FEET_GAP_Y;
+    const rawBelowY =
+      ey + (isLargeBoss ? er * BOSS_BODY_BOTTOM_RATIO : er) + halfH + BELOW_FEET_GAP_Y;
     const belowFeetY = rawBelowY <= maxY ? rawBelowY : -1;
     const microJx = clamp(jx, -1.5, 1.5);
     const microJy = clamp(jy, -1.2, 1.2);
 
-    const isLargeBoss = er >= LARGE_ENTITY_WALL_HUG_RADIUS_PX;
     const upperShoulderStepY = Math.max(er + halfH + 8, halfH * 2 + OVERLAP_GAP_Y + 4);
     const upperShoulderY = Math.max(minY, shoulderY - upperShoulderStepY);
     const hasUpperShoulderY = shoulderY - upperShoulderY > 1e-4;
@@ -2277,7 +2283,9 @@ export class DamageNumberPool {
     );
     const lowerShoulderY = shoulderY + lowerShoulderStepY;
     const hasLowerShoulderY =
-      isLargeBoss && lowerShoulderY <= maxY && lowerShoulderY <= ey + er + halfH + 6;
+      isLargeBoss &&
+      lowerShoulderY <= maxY &&
+      lowerShoulderY <= ey + er * BOSS_BODY_BOTTOM_RATIO + halfH + 6;
     const shoulderRowCount = 1 + (hasUpperShoulderY ? 1 : 0) + (hasLowerShoulderY ? 1 : 0);
 
     for (let row = 0; row < shoulderRowCount; row += 1) {
@@ -2545,10 +2553,17 @@ export class DamageNumberPool {
 
     const faceClearY =
       entityAnchor && safeRect
-        ? Math.max(
-            entityAnchor.radius + halfH + 2,
-            halfH + entityAnchor.radius * ENTITY_BODY_CORE_RATIO,
-          ) + (tier === 'crit' && safeRect.minY >= entityAnchor.y ? CRIT_TOP_TAB_CLEARANCE_PX : 0)
+        ? safeRect.minY < entityAnchor.y
+          ? Math.max(
+              entityAnchor.radius + halfH + 2,
+              halfH + entityAnchor.radius * ENTITY_BODY_CORE_RATIO,
+            )
+          : Math.max(
+              entityAnchor.radius + halfH + 2,
+              halfH +
+                entityAnchor.radius *
+                  (isLargeBoss ? BOSS_BODY_BOTTOM_RATIO : ENTITY_BODY_CORE_RATIO),
+            ) + (tier === 'crit' ? CRIT_TOP_TAB_CLEARANCE_PX : 0)
         : 0;
 
     if (chainedFrom !== null) {
@@ -4662,7 +4677,7 @@ export class DamageNumberPool {
     const bossLeftX = ex - bossHalfX;
     const bossRightX = ex + bossHalfX;
     const bossTopY = ey - er - halfH;
-    const bossBotY = ey + er * ENTITY_BODY_CORE_RATIO + halfH;
+    const bossBotY = ey + er * BOSS_BODY_BOTTOM_RATIO + halfH;
     const paddedLeftX = bossLeftX - BOSS_CROWN_CLAMP_PAD_PX;
     const paddedRightX = bossRightX + BOSS_CROWN_CLAMP_PAD_PX;
     const paddedTopY = bossTopY - BOSS_CROWN_CLAMP_PAD_PX;
@@ -4823,7 +4838,7 @@ export class DamageNumberPool {
     const bossLeftX = ex - bossHalfX;
     const bossRightX = ex + bossHalfX;
     const bossTopY = ey - er - halfH;
-    const bossBotY = ey + er * ENTITY_BODY_CORE_RATIO + halfH;
+    const bossBotY = ey + er * BOSS_BODY_BOTTOM_RATIO + halfH;
     const paddedLeftX = bossLeftX - BOSS_CROWN_CLAMP_PAD_PX;
     const paddedRightX = bossRightX + BOSS_CROWN_CLAMP_PAD_PX;
     const paddedTopY = bossTopY - BOSS_CROWN_CLAMP_PAD_PX;
@@ -4845,7 +4860,7 @@ export class DamageNumberPool {
     let prevBossLeftX = prevTargetX - bossHalfX;
     let prevBossRightX = prevTargetX + bossHalfX;
     let prevBossTopY = prevTargetY - er - halfH;
-    let prevBossBotY = prevTargetY + er * ENTITY_BODY_CORE_RATIO + halfH;
+    let prevBossBotY = prevTargetY + er * BOSS_BODY_BOTTOM_RATIO + halfH;
 
     let wasTop = prevY <= prevBossTopY + 1e-4 && (!rect || rect.minY <= bossTopY);
     let wasBot = prevY >= prevBossBotY - 1e-4 && (!rect || bossBotY <= rect.maxY);
@@ -5484,8 +5499,8 @@ export class DamageNumberPool {
     const shoulderLeftX = bx - shoulderOffX;
     const shoulderRightX = bx + shoulderOffX;
     const topEdgeY = by - br - halfH - BOSS_CROWN_CLEAR_GAP_Y;
-    const botEdgeY = by + br * ENTITY_BODY_CORE_RATIO + halfH + BOSS_CROWN_CLAMP_PAD_PX;
-    const belowFeetY = by + br + halfH + BELOW_FEET_GAP_Y;
+    const botEdgeY = by + br * BOSS_BODY_BOTTOM_RATIO + halfH + BOSS_CROWN_CLAMP_PAD_PX;
+    const belowFeetY = by + br * BOSS_BODY_BOTTOM_RATIO + halfH + BELOW_FEET_GAP_Y;
     const shoulderY = by - (halfH > 28 ? halfH * 0.5 : br * 0.35);
     const stepX = Math.max(minX, Math.ceil(m.boxWidth + OVERLAP_GAP_X));
     const stepY = Math.max(minY, Math.ceil(m.boxHeight + OVERLAP_GAP_Y));
@@ -5712,7 +5727,8 @@ export class DamageNumberPool {
             const dy = sy - bossExclY[bi]!;
             const reachX =
               halfW + br * BOSS_CROWN_WIDTH_RATIO + BOSS_CROWN_CLAMP_PAD_PX + BOSS_CROWN_BROADPHASE_PAD_PX;
-            const reachY = halfH + br + BOSS_CROWN_CLAMP_PAD_PX + BOSS_CROWN_BROADPHASE_PAD_PX;
+            const reachY =
+              halfH + br * BOSS_BODY_BOTTOM_RATIO + BOSS_CROWN_CLAMP_PAD_PX + BOSS_CROWN_BROADPHASE_PAD_PX;
             if ((dx < 0 ? -dx : dx) <= reachX && (dy < 0 ? -dy : dy) <= reachY) {
               nearBoss = 1;
               break;
@@ -5858,7 +5874,8 @@ export class DamageNumberPool {
               const dy = slot.y - bossExclY[bi]!;
               const reachX =
                 halfW + br * BOSS_CROWN_WIDTH_RATIO + BOSS_CROWN_CLAMP_PAD_PX + BOSS_CROWN_BROADPHASE_PAD_PX;
-              const reachY = halfH + br + BOSS_CROWN_CLAMP_PAD_PX + BOSS_CROWN_BROADPHASE_PAD_PX;
+              const reachY =
+                halfH + br * BOSS_BODY_BOTTOM_RATIO + BOSS_CROWN_CLAMP_PAD_PX + BOSS_CROWN_BROADPHASE_PAD_PX;
               if ((dx < 0 ? -dx : dx) <= reachX && (dy < 0 ? -dy : dy) <= reachY) {
                 colNearBoss[k] = 1;
                 anySlotNearBoss = true;

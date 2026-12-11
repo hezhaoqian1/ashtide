@@ -41,7 +41,7 @@ const BOSS_WARN_BOUNDS: RenderRoadBounds = {
 };
 
 const BOSS_CROWN_WIDTH_RATIO = 0.9;
-const ENTITY_CORE_RATIO = 0.72;
+const BOSS_BODY_BOTTOM_RATIO = 1.38;
 const BOSS_CROWN_CLAMP_PAD_PX = 0.5;
 
 function grazesBossForehead(
@@ -55,11 +55,11 @@ function grazesBossForehead(
   return (
     Math.abs(item.x - entityX) < halfW + entityRadius * BOSS_CROWN_WIDTH_RATIO - 1e-4 &&
     item.y + halfH > entityY - entityRadius + 1e-4 &&
-    item.y - halfH < entityY + entityRadius * ENTITY_CORE_RATIO - 1e-4
+    item.y - halfH < entityY + entityRadius * BOSS_BODY_BOTTOM_RATIO - 1e-4
   );
 }
 
-/** Exact IEEE-754 mirror of DamageNumberPool.overlapsEntityBody (zero epsilon forgiveness). */
+/** Exact IEEE-754 mirror of DamageNumberPool.overlapsEntityBody for Bosses (zero epsilon forgiveness). */
 function strictlyOverlapsBossBody(
   item: DamageNumberItem,
   entityX: number,
@@ -68,11 +68,11 @@ function strictlyOverlapsBossBody(
 ): boolean {
   const halfW = item.boxWidth * 0.5;
   const halfH = item.boxHeight * 0.5;
-  const coreR = entityRadius * ENTITY_CORE_RATIO;
+  const botR = entityRadius * BOSS_BODY_BOTTOM_RATIO;
   return (
     Math.abs(item.x - entityX) < halfW + entityRadius * BOSS_CROWN_WIDTH_RATIO &&
     item.y + halfH > entityY - entityRadius &&
-    item.y - halfH < entityY + coreR
+    item.y - halfH < entityY + botR
   );
 }
 
@@ -942,14 +942,13 @@ describe('R37-A Boss Forehead Small/Mid Popup Dodge Audit', () => {
     }
 
     // 2. Vertical 1-ULP hold: crit-109×3 (halfH=38.5) on Boss (270, 192, r=36) placed at/near
-    //    bossBotY = 192 + 36*0.72 + 38.5 = 256.41999999999996, where (256.41999999999996 - 38.5)
-    //    === 217.91999999999996 < 217.92 = ey + er*0.72! Upward risePx must be held at bossBotY
+    //    bossBotY = 192 + 36*1.38 + 38.5 = 280.18! Upward risePx must be held at bossBotY
     //    across all 30 frames without bypassing the hold via 1-ULP !overlapsEntityBody(prevY).
     const vBounds: RenderRoadBounds = {
       left: 165,
       right: 375,
       top: 134,
-      bottom: 299,
+      bottom: 323,
       orientation: 'vertical',
     };
     const vPool = new DamageNumberPool(
@@ -970,7 +969,7 @@ describe('R37-A Boss Forehead Small/Mid Popup Dodge Audit', () => {
       entityRadius: 36,
       revealDelayMs: 0,
     });
-    const bossBotY = 192 + 36 * ENTITY_CORE_RATIO + vTarget.boxHeight * 0.5;
+    const bossBotY = 192 + 36 * BOSS_BODY_BOTTOM_RATIO + vTarget.boxHeight * 0.5;
     expect(vTarget.y).toBeGreaterThanOrEqual(bossBotY - 1e-4);
     expect(grazesBossForehead(vTarget, 270, 192, 36)).toBe(false);
 
@@ -1351,7 +1350,7 @@ describe('R42-D5(B) Boss Forehead 1-ULP Outward Pad, 4 Corner Quadrants & Top-Si
       {
         const vEr = 36;
         const critHalfH = 38.5;
-        const bossBotY = ey + vEr * ENTITY_CORE_RATIO + critHalfH;
+        const bossBotY = ey + vEr * BOSS_BODY_BOTTOM_RATIO + critHalfH;
         const bounds: RenderRoadBounds = {
           left: ex - 105,
           right: ex + 105,
@@ -1385,7 +1384,7 @@ describe('R42-D5(B) Boss Forehead 1-ULP Outward Pad, 4 Corner Quadrants & Top-Si
           if (strictlyOverlapsBossBody(live, ex, ey, vEr) || grazesBossForehead(live, ex, ey, vEr)) {
             failedBot = true;
             if (!firstBotFail) {
-              firstBotFail = `i=${i} f=${f} ex=${ex} ey=${ey} y=${live.y} y-halfH=${live.y - live.boxHeight * 0.5} coreBot=${ey + vEr * ENTITY_CORE_RATIO}`;
+              firstBotFail = `i=${i} f=${f} ex=${ex} ey=${ey} y=${live.y} y-halfH=${live.y - live.boxHeight * 0.5} bossBot=${ey + vEr * BOSS_BODY_BOTTOM_RATIO}`;
             }
             break;
           }
@@ -1483,7 +1482,7 @@ describe('R42-D5(B) Boss Forehead 1-ULP Outward Pad, 4 Corner Quadrants & Top-Si
     const er = 42;
     const halfH = 11.2;
     const bossTopY = ey - er - halfH;
-    const bossBotY = ey + er * ENTITY_CORE_RATIO + halfH;
+    const bossBotY = ey + er * BOSS_BODY_BOTTOM_RATIO + halfH;
 
     // For each of the 4 diagonal corner quadrants, pin an outer-wall press blocker (armored-31×2,
     // halfW=37.8, padX=41.8) at dx=42px outside bossSlot (ex ± 77.4) so 100% of needX=28.2px pushes

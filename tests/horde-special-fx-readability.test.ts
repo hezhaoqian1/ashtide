@@ -1597,6 +1597,114 @@ describe('P1-3 Part 2: Non-Boss Hostile FX & Telegraph Dark-Backed Readability U
           ).toBeLessThanOrEqual(expectedMaxFgShardDist);
         }
       }
+
+      // 6 (Audit #5 P2): !bright Canvas2D 4-gon miter clearance + highway clip, large-radius volatile 16-gon apothem, and partial-color orphan dark tail
+      // 6a: Large-radius (r=35) throttled !bright volatile detonation at dt=45ms must have ZERO overlapping pixels (outer 16-gon sagitta vs inner 12-gon vertex!)
+      s.hordeSpecialFx.reset();
+      s.hordeSpecialFx.triggerVolatileDetonation(120, 420, 35, fullA11y, 12);
+      s.hordeSpecialFx.triggerVolatileDetonation(360, 420, 35, fullA11y, 12);
+      s.hordeSpecialFx.update(45, fullA11y);
+      const wgBigVol = new RecordingGraphics();
+      s.drawHordeSpecialFx(wgBigVol, true);
+      const bigVolTris = wgBigVol.triangles.filter((t) => (t.x0 + t.x1 + t.x2) / 3 > 240);
+      expect(bigVolTris.length, 'Audit #5: r=35 throttled volatile emits foreground ring tris').toBeGreaterThan(0);
+      let maxBigVolOverlap = 0;
+      const pointInTri = (px: number, py: number, t: RecordedTri): boolean => {
+        const d1 = (px - t.x1) * (t.y0 - t.y1) - (t.x0 - t.x1) * (py - t.y1);
+        const d2 = (px - t.x2) * (t.y1 - t.y2) - (t.x1 - t.x2) * (py - t.y2);
+        const d3 = (px - t.x0) * (t.y2 - t.y0) - (t.x2 - t.x0) * (py - t.y0);
+        const eps = 1e-6;
+        return (d1 > eps && d2 > eps && d3 > eps) || (d1 < -eps && d2 < -eps && d3 < -eps);
+      };
+      for (let py = 420 - 44; py <= 420 + 44; py += 0.75) {
+        for (let px = 360 - 44; px <= 360 + 44; px += 0.75) {
+          let hits = 0;
+          for (const t of bigVolTris) {
+            if (pointInTri(px, py, t)) hits += 1;
+          }
+          if (hits > maxBigVolOverlap) maxBigVolOverlap = hits;
+        }
+      }
+      // Also probe finely along 12-gon vertex ray θ=30° (sits near 16-gon 22.5°..45° chord midpoint where sagitta is deepest!)
+      const bigDet = s.hordeSpecialFx.getActiveVolatileDetonationsView()[1]!;
+      const cos30 = Math.cos(Math.PI / 6);
+      const sin30 = Math.sin(Math.PI / 6);
+      for (let rad = bigDet.heatRingRadius - 1.5; rad <= bigDet.ringRadius + 1.5; rad += 0.02) {
+        const px = 360 + cos30 * rad;
+        const py = 420 + sin30 * rad;
+        let hits = 0;
+        for (const t of bigVolTris) {
+          if (pointInTri(px, py, t)) hits += 1;
+        }
+        if (hits > maxBigVolOverlap) maxBigVolOverlap = hits;
+      }
+      expect(
+        maxBigVolOverlap,
+        `Audit #5: r=35 throttled volatile at dt=45ms must have ZERO 16-gon sagitta / 12-gon overlap (got ${maxBigVolOverlap})`,
+      ).toBe(1);
+
+      // 6b: Canvas2D throttled !bright heat diamond at small impactRadius=5.5 clears outer 12-gon miter sum (2.76px -> calmDiamondR <= 2.5)
+      // AND 4-gon Canvas2D ring placed so miter corner pokes past ROAD_LEFT uses clipped quad path (strokePathCalls === 0)
+      s.hordeSpecialFx.reset();
+      s.hordeSpecialFx.triggerSpitterAttack(120, 260, 120, 500, fullA11y, 'heat');
+      s.hordeSpecialFx.triggerSpitterAttack(ROAD_LEFT + 6.6, 260, ROAD_LEFT + 6.6, 500, fullA11y, 'heat');
+      s.hordeSpecialFx.update(175, fullA11y);
+      const throtHeatBolt = s.hordeSpecialFx.getActiveSpitsView()[1] as unknown as Record<string, number | boolean>;
+      expect(throtHeatBolt.bright).toBe(false);
+      throtHeatBolt.impactRadius = 5.5;
+      throtHeatBolt.impactAlpha = 0.25;
+      throtHeatBolt.trailAlpha = 0;
+      throtHeatBolt.muzzleAlpha = 0;
+      const wgSmallHeat = new RecordingGraphics();
+      s.drawHordeSpecialFx(wgSmallHeat, true);
+      const smallDiamondTris = wgSmallHeat.triangles.filter(
+        (t) => Math.abs((t.x0 + t.x1 + t.x2) / 3 - (ROAD_LEFT + 6.6)) < 10 && t.color === 0xeab34c,
+      );
+      for (const dt of smallDiamondTris) {
+        for (const [vx, vy] of [[dt.x0, dt.y0], [dt.x1, dt.y1], [dt.x2, dt.y2]] as const) {
+          const dist = Math.hypot(vx - (ROAD_LEFT + 6.6), vy - 500);
+          // Calm diamond outer radius + 1.0 must stay <= (5.5 - 3.0) + 1.0 = 3.5 so Canvas2D 4-gon miter (calmR + 1.414 <= 3.914) stays strictly inside 12-gon inner miter (5.5 - 1.346 = 4.154)!
+          expect(dist, 'Audit #5: small impactRadius=5.5 !bright heat diamond clears Canvas2D 2.76px miter sum').toBeLessThanOrEqual(3.55);
+        }
+      }
+      // Position ONLY slot 1 near ROAD_LEFT so outer 12-gon (r=10, width=2.6, halfW=1.3) has:
+      // r + halfW = 11.30 < 11.32 < 11.3458 = r + halfW / cos(π/12) -> MUST take clipped Canvas2D fillPath path!
+      const firstHeatBolt = s.hordeSpecialFx.getActiveSpitsView()[0] as unknown as Record<string, number | boolean>;
+      firstHeatBolt.impactAlpha = 0;
+      firstHeatBolt.trailAlpha = 0;
+      firstHeatBolt.muzzleAlpha = 0;
+      throtHeatBolt.targetX = ROAD_LEFT + 11.32;
+      throtHeatBolt.impactRadius = 10.0;
+      const c2dMiter = createCanvas2DFallbackGraphics();
+      s.drawHordeSpecialFx(c2dMiter, true);
+      expect(
+        c2dMiter.strokePathCalls,
+        'Audit #5: Canvas2D 12-gon ring whose miter (11.346px) exceeds ROAD_LEFT (11.32px) clips cleanly (only interior 4-gon uses strokePath -> 1, never 2)',
+      ).toBe(1);
+      expect(
+        c2dMiter.fillPathCalls,
+        'Audit #5: miter-protruding Canvas2D ring switches to clipped fillPath quads',
+      ).toBeGreaterThanOrEqual(12);
+
+      // 6c: Partial color corruption (bright=true, boltColor=NaN, coreColor=finite): dark backing must NOT paint orphan rear 35% tail!
+      s.hordeSpecialFx.reset();
+      s.hordeSpecialFx.triggerSpitterAttack(270, 260, 270, 500, fullA11y, 'acid');
+      s.hordeSpecialFx.update(90, fullA11y);
+      const partialBolt = s.hordeSpecialFx.getActiveSpitsView()[0] as unknown as Record<string, number | boolean>;
+      const expectedCoreStartY =
+        (partialBolt.tailY as number) + ((partialBolt.headY as number) - (partialBolt.tailY as number)) * 0.35;
+      partialBolt.boltColor = Number.NaN;
+      const wgPartial = new RecordingGraphics();
+      s.drawHordeSpecialFx(wgPartial, true);
+      const partialDarkTris = wgPartial.triangles.filter((t) => t.color === BACKING_HEX);
+      const partialCoreTris = wgPartial.triangles.filter((t) => t.color !== BACKING_HEX);
+      expect(partialCoreTris.length, 'Audit #5: partial-color bolt still renders valid core trail').toBeGreaterThan(0);
+      expect(partialDarkTris.length, 'Audit #5: partial-color bolt still backs valid core trail').toBeGreaterThan(0);
+      const minDarkY = Math.min(...partialDarkTris.flatMap((t) => [t.y0, t.y1, t.y2]));
+      expect(
+        minDarkY,
+        `Audit #5: partial-color bolt dark backing minY=${minDarkY.toFixed(1)} must start near core trail (${expectedCoreStartY.toFixed(1)}), not orphan tailY=${(partialBolt.tailY as number).toFixed(1)}`,
+      ).toBeGreaterThanOrEqual(expectedCoreStartY - 4);
     } finally {
       s.events.emit('shutdown');
     }

@@ -181,21 +181,35 @@ function clipConvexPolyAgainstPlane(
       let iy: number;
       if (plane === 0 || plane === 1) {
         const dx = curX - prevX;
-        const rawT = dx !== 0 ? (bound - prevX) / dx : 0;
-        const t = rawT <= 0 ? 0 : rawT >= 1 ? 1 : rawT;
-        const rawIy = prevY + (curY - prevY) * t;
+        let rawT: number;
+        if (Number.isFinite(dx)) {
+          rawT = dx !== 0 ? (bound - prevX) / dx : 0;
+        } else {
+          const halfDx = curX * 0.5 - prevX * 0.5;
+          rawT = halfDx !== 0 ? (bound * 0.5 - prevX * 0.5) / halfDx : 0;
+        }
+        const t = !(rawT > 0) ? 0 : rawT >= 1 ? 1 : rawT;
+        const dyEdge = curY - prevY;
+        const rawIy = Number.isFinite(dyEdge) ? prevY + dyEdge * t : prevY * (1 - t) + curY * t;
         const loY = prevY <= curY ? prevY : curY;
         const hiY = prevY <= curY ? curY : prevY;
         ix = bound;
-        iy = rawIy < loY ? loY : rawIy > hiY ? hiY : rawIy;
+        iy = !Number.isFinite(rawIy) ? loY : rawIy < loY ? loY : rawIy > hiY ? hiY : rawIy;
       } else {
         const dy = curY - prevY;
-        const rawT = dy !== 0 ? (bound - prevY) / dy : 0;
-        const t = rawT <= 0 ? 0 : rawT >= 1 ? 1 : rawT;
-        const rawIx = prevX + (curX - prevX) * t;
+        let rawT: number;
+        if (Number.isFinite(dy)) {
+          rawT = dy !== 0 ? (bound - prevY) / dy : 0;
+        } else {
+          const halfDy = curY * 0.5 - prevY * 0.5;
+          rawT = halfDy !== 0 ? (bound * 0.5 - prevY * 0.5) / halfDy : 0;
+        }
+        const t = !(rawT > 0) ? 0 : rawT >= 1 ? 1 : rawT;
+        const dxEdge = curX - prevX;
+        const rawIx = Number.isFinite(dxEdge) ? prevX + dxEdge * t : prevX * (1 - t) + curX * t;
         const loX = prevX <= curX ? prevX : curX;
         const hiX = prevX <= curX ? curX : prevX;
-        ix = rawIx < loX ? loX : rawIx > hiX ? hiX : rawIx;
+        ix = !Number.isFinite(rawIx) ? loX : rawIx < loX ? loX : rawIx > hiX ? hiX : rawIx;
         iy = bound;
       }
       dst[outCount * 2] = ix;
@@ -381,18 +395,54 @@ export function fillThickLineBatched(
   }
 
   // Reject degenerate zero-area / collinear clipped polygons (e.g. corner/edge grazing)
+  // while independently scaling any huge axis (> 1e100) so both diagonal & high-aspect-ratio valid quads
+  // inside huge clipBounds preserve exact non-zero area without overflowing or underflowing area2!
   const vx0 = srcBuf[0]!;
   const vy0 = srcBuf[1]!;
-  let area2 = 0;
-  for (let i = 1; i < count - 1; i += 1) {
-    const ux = srcBuf[i * 2]! - vx0;
-    const uy = srcBuf[i * 2 + 1]! - vy0;
-    const wx = srcBuf[(i + 1) * 2]! - vx0;
-    const wy = srcBuf[(i + 1) * 2 + 1]! - vy0;
-    area2 += ux * wy - uy * wx;
+  let maxAbsX = 0;
+  let maxAbsY = 0;
+  for (let i = 0; i < count; i += 1) {
+    const vx = srcBuf[i * 2]!;
+    const vy = srcBuf[i * 2 + 1]!;
+    if (!Number.isFinite(vx) || !Number.isFinite(vy)) {
+      return false;
+    }
+    const avx = vx < 0 ? -vx : vx;
+    const avy = vy < 0 ? -vy : vy;
+    if (avx > maxAbsX) {
+      maxAbsX = avx;
+    }
+    if (avy > maxAbsY) {
+      maxAbsY = avy;
+    }
   }
-  if (!Number.isFinite(area2) || !(Math.abs(area2) > 1e-6)) {
-    return false;
+  let area2 = 0;
+  if (maxAbsX > 1e100 || maxAbsY > 1e100) {
+    const invScaleX = maxAbsX > 1e100 ? 1 / maxAbsX : 1;
+    const invScaleY = maxAbsY > 1e100 ? 1 / maxAbsY : 1;
+    const svx0 = vx0 * invScaleX;
+    const svy0 = vy0 * invScaleY;
+    for (let i = 1; i < count - 1; i += 1) {
+      const ux = srcBuf[i * 2]! * invScaleX - svx0;
+      const uy = srcBuf[i * 2 + 1]! * invScaleY - svy0;
+      const wx = srcBuf[(i + 1) * 2]! * invScaleX - svx0;
+      const wy = srcBuf[(i + 1) * 2 + 1]! * invScaleY - svy0;
+      area2 += ux * wy - uy * wx;
+    }
+    if (!Number.isFinite(area2) || !(Math.abs(area2) > 1e-15)) {
+      return false;
+    }
+  } else {
+    for (let i = 1; i < count - 1; i += 1) {
+      const ux = srcBuf[i * 2]! - vx0;
+      const uy = srcBuf[i * 2 + 1]! - vy0;
+      const wx = srcBuf[(i + 1) * 2]! - vx0;
+      const wy = srcBuf[(i + 1) * 2 + 1]! - vy0;
+      area2 += ux * wy - uy * wx;
+    }
+    if (!Number.isFinite(area2) || !(Math.abs(area2) > 1e-6)) {
+      return false;
+    }
   }
 
   applyFillStyleCached(g, color, alpha, scratch);

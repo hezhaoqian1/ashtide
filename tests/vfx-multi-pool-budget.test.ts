@@ -62,6 +62,7 @@ class WebGLRecordingGraphics implements ProceduralGraphicsLike {
   public triangles: RecordedTri[] = [];
   public strokePathCount = 0;
   public fillPathCount = 0;
+  public fillStyleCount = 0;
   public nanCount = 0;
 
   private checkFinite(...vals: number[]): void {
@@ -77,6 +78,7 @@ class WebGLRecordingGraphics implements ProceduralGraphicsLike {
     this.triangles.length = 0;
     this.strokePathCount = 0;
     this.fillPathCount = 0;
+    this.fillStyleCount = 0;
     this.nanCount = 0;
     return this;
   }
@@ -88,6 +90,7 @@ class WebGLRecordingGraphics implements ProceduralGraphicsLike {
     return this;
   }
   public fillStyle(color: number, alpha = 1): this {
+    this.fillStyleCount += 1;
     this.checkFinite(color, alpha);
     this.fillColor = color;
     this.fillAlpha = alpha;
@@ -2184,26 +2187,34 @@ describe('P0-2 Unified Multi-Pool Transient VFX Congestion & Density Budget', ()
       }
     });
 
-    it('[Strict Audit C-2] expires +Infinity timer slots across all 11 transient FX pools on update() and guards non-budgeted expansion render loops', () => {
+    it('[Strict Audit C-2 & Audit #1 P0] expires +Infinity & non-positive lifeMs timer slots across all 11 FX pools and emits 0 NaN/wasted styles in pre-update() renderWorld', () => {
       const { s, fxGfx } = createSceneHarness(false);
       const glFx = fxGfx as WebGLRecordingGraphics;
       const ext = s as unknown as {
         particles: Array<{ active: boolean; elapsedMs: number; lifeMs: number; kind: string; x: number; y: number; vx: number; vy: number; size: number; color: number; alpha: number; rotation: number; vRot: number }>;
-        blastBands: Array<{ active: boolean; elapsedMs: number; lifeMs: number; y: number }>;
-        barrageBoltPool: Array<{ active: boolean; elapsedMs: number; lifeMs: number; fromX: number; fromY: number; toX: number; toY: number }>;
+        blastBands: Array<{ active: boolean; elapsedMs: number; lifeMs: number; leftX: number; rightX: number; startY: number; endY: number }>;
+        barrageBoltPool: Array<{ active: boolean; elapsedMs: number; lifeMs: number; sx: number; sy: number; tx: number; ty: number }>;
         bankshotSparkFxPool: Array<{ active: boolean; remainingMs: number; lifeMs: number; x: number; y: number; side: 'left' | 'right'; bright: boolean; seed: number }>;
         quenchConeFxPool: Array<{ active: boolean; remainingMs: number; lifeMs: number; x: number; y: number; angle: number; rangePx: number; halfAngleRad: number; seed: number }>;
         bulwarkSlamFxPool: Array<{ active: boolean; remainingMs: number; lifeMs: number; x: number; y: number; radiusPx: number }>;
         bossDeathFx: { getActiveExplosionsView: () => Array<Record<string, unknown>> };
       };
       try {
-        // Seed +Infinity timers across ALL 11 pools
+        // Baseline empty renderWorld fillStyle/triangle count
+        glFx.clear();
+        s.renderWorld(1);
+        const baseFillCalls = glFx.fillStyleCount;
+        const baseTris = glFx.triangles.length;
+
+        // 1. Seed REAL fields with +Infinity/+Infinity & NaN timers across blastBands, barrageBoltPool, steam, and all remaining pools
         const p = ext.particles[0]!;
         p.active = true; p.kind = 'spark'; p.x = 270; p.y = 400; p.vx = 10; p.vy = -10; p.size = 4; p.color = 0xfbbf24; p.alpha = 0.8; p.elapsedMs = 0; p.lifeMs = Number.POSITIVE_INFINITY;
+        const steam = ext.particles[1]!;
+        steam.active = true; steam.kind = 'steam'; steam.x = 270; steam.y = 420; steam.vx = 0; steam.vy = -12; steam.size = 10; steam.color = 0xcbd5e1; steam.alpha = 0.7; steam.elapsedMs = Number.NaN; steam.lifeMs = 200;
         const band = ext.blastBands[0]!;
-        band.active = true; band.elapsedMs = 0; band.lifeMs = Number.POSITIVE_INFINITY; band.y = 400;
+        band.active = true; band.elapsedMs = Number.POSITIVE_INFINITY; band.lifeMs = Number.POSITIVE_INFINITY; band.leftX = 120; band.rightX = 420; band.startY = 700; band.endY = 120;
         const bolt = ext.barrageBoltPool[0]!;
-        bolt.active = true; bolt.elapsedMs = 0; bolt.lifeMs = Number.POSITIVE_INFINITY; bolt.fromX = 270; bolt.fromY = 200; bolt.toX = 270; bolt.toY = 700;
+        bolt.active = true; bolt.elapsedMs = Number.POSITIVE_INFINITY; bolt.lifeMs = Number.POSITIVE_INFINITY; bolt.sx = 270; bolt.sy = 200; bolt.tx = 270; bolt.ty = 700;
         const sweep = s.chainSweeps[0]!;
         sweep.active = true; sweep.elapsedMs = 0; sweep.lifeMs = Number.POSITIVE_INFINITY;
         const arc = s.arcChainFxPool[0]!;
@@ -2221,16 +2232,19 @@ describe('P0-2 Unified Multi-Pool Transient VFX Congestion & Density Budget', ()
         const slam = ext.bulwarkSlamFxPool[0]!;
         slam.active = true; slam.x = 270; slam.y = 400; slam.radiusPx = 48; slam.remainingMs = Number.POSITIVE_INFINITY; slam.lifeMs = 150;
 
-        // Before update(): renderWorld must emit 0 NaN/Infinity styles even with corrupted bankshot/quench/bulwarkSlam slots
+        // Before update(): renderWorld MUST emit 0 NaN/Infinity styles/coords AND 0 wasted fillStyles/triangles for corrupted slots!
         glFx.clear();
         s.renderWorld(1);
-        expect(glFx.nanCount, 'C-2: renderWorld with +Infinity slots emits 0 non-finite styles/coords').toBe(0);
+        expect(glFx.nanCount, 'Audit #1 P0: renderWorld with Infinity/NaN blastBand/barrageBolt/steam slots emits 0 non-finite styles/coords').toBe(0);
+        expect(glFx.fillStyleCount - baseFillCalls, 'Audit #1 P0: corrupted Infinity/NaN slots emit 0 extra fillStyle calls').toBe(0);
+        expect(glFx.triangles.length - baseTris, 'Audit #1 P0: corrupted Infinity/NaN slots emit 0 triangles').toBe(0);
 
-        // Single update(16, 16) MUST expire ALL 11 +Infinity timer slots cleanly (zero permanent pool leaks!)
+        // Single update(16, 16) MUST expire ALL 11 corrupted slots cleanly (zero permanent pool leaks!)
         s.update(16, 16);
         expect(p.active, 'C-2: particles +Infinity lifeMs expires').toBe(false);
-        expect(band.active, 'C-2: blastBands +Infinity lifeMs expires').toBe(false);
-        expect(bolt.active, 'C-2: barrageBoltPool +Infinity lifeMs expires').toBe(false);
+        expect(steam.active, 'Audit #1 P0: steam NaN elapsedMs expires').toBe(false);
+        expect(band.active, 'C-2: blastBands +Infinity expires').toBe(false);
+        expect(bolt.active, 'C-2: barrageBoltPool +Infinity expires').toBe(false);
         expect(sweep.active, 'C-2: chainSweeps +Infinity lifeMs expires').toBe(false);
         expect(arc.active, 'C-2: arcChainFxPool +Infinity remainingMs expires').toBe(false);
         expect(bank.active, 'C-2: bankshotSparkFxPool +Infinity remainingMs expires').toBe(false);
@@ -2239,6 +2253,18 @@ describe('P0-2 Unified Multi-Pool Transient VFX Congestion & Density Budget', ()
         expect(quench.active, 'C-2: quenchConeFxPool +Infinity remainingMs expires').toBe(false);
         expect(fa.active, 'C-2: fuelAirFxPool +Infinity remainingMs expires').toBe(false);
         expect(slam.active, 'C-2: bulwarkSlamFxPool +Infinity remainingMs expires').toBe(false);
+
+        // 2. Audit #1 P0: Negative elapsedMs with lifeMs <= 0 across ALL 4 elapsedMs pools MUST expire immediately (no alpha=+Infinity!)
+        p.active = true; p.kind = 'spark'; p.elapsedMs = -100; p.lifeMs = 0; p.alpha = 0.8;
+        band.active = true; band.elapsedMs = -100; band.lifeMs = 0;
+        bolt.active = true; bolt.elapsedMs = -100; bolt.lifeMs = 0;
+        sweep.active = true; sweep.elapsedMs = -100; sweep.lifeMs = 0;
+        s.update(16, 16);
+        expect(p.active, 'Audit #1 P0: particles (-100, 0) expires immediately').toBe(false);
+        expect(Number.isFinite(p.alpha), 'Audit #1 P0: particles alpha never becomes +Infinity').toBe(true);
+        expect(band.active, 'Audit #1 P0: blastBands (-100, 0) expires immediately').toBe(false);
+        expect(bolt.active, 'Audit #1 P0: barrageBoltPool (-100, 0) expires immediately').toBe(false);
+        expect(sweep.active, 'Audit #1 P0: chainSweeps (-100, 0) expires immediately').toBe(false);
       } finally {
         s.events.emit('shutdown');
       }

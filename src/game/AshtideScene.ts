@@ -370,7 +370,7 @@ const SWEEP_CALLOUT_HALF_H = 14;
 const SWEEP_CALLOUT_POPUP_GAP_PX = 2;
 const SWEEP_CALLOUT_BOSS_GAP_PX = 4;
 const SWEEP_CALLOUT_BOSS_WIDTH_RATIO = 0.92;
-const SWEEP_CALLOUT_BOSS_BOT_RATIO = 0.85;
+const SWEEP_CALLOUT_BOSS_BOT_RATIO = 1.38;
 const SWEEP_CALLOUT_Y_OFFSETS = [28, -28, 56, -56, 84, -84, 112, -112] as const;
 const SWEEP_CALLOUT_X_OFFSETS = [-84, 84, -148, 148, -212, 212, -276, 276, -320, 320] as const;
 const SWEEP_CALLOUT_Y_FALLBACK_OFFSETS = [0, 28, -28, 56, -56, 84, -84, 112, -112, 148, -148, 196, -196] as const;
@@ -1799,26 +1799,60 @@ export function fillThickLineFast(
   }
   const dx = x1 - x0;
   const dy = y1 - y0;
-  const lenSq = dx * dx + dy * dy;
-  if (!(lenSq > 1e-9)) {
+  const len = Math.hypot(dx, dy);
+  if (!Number.isFinite(len) || !(len > 3.1622776601683795e-5)) {
     return;
   }
+  const halfW = width * 0.5;
+  const nx = (-dy / len) * halfW;
+  const ny = (dx / len) * halfW;
+  const ax = x0 + nx;
+  const ay = y0 + ny;
+  const bx = x1 + nx;
+  const by = y1 + ny;
+  const cx = x1 - nx;
+  const cy = y1 - ny;
+  const ex = x0 - nx;
+  const ey = y0 - ny;
+  if (
+    !Number.isFinite(ax) ||
+    !Number.isFinite(ay) ||
+    !Number.isFinite(bx) ||
+    !Number.isFinite(by) ||
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(ex) ||
+    !Number.isFinite(ey)
+  ) {
+    return;
+  }
+  if (clipBounds !== undefined) {
+    const qMinX = Math.min(ax, bx, cx, ex);
+    const qMaxX = Math.max(ax, bx, cx, ex);
+    const qMinY = Math.min(ay, by, cy, ey);
+    const qMaxY = Math.max(ay, by, cy, ey);
+    if (
+      qMaxX <= clipBounds.minX ||
+      qMinX >= clipBounds.maxX ||
+      qMaxY <= clipBounds.minY ||
+      qMinY >= clipBounds.maxY
+    ) {
+      return;
+    }
+  }
   if (typeof g.fillTriangle === 'function') {
-    const invLen = (width * 0.5) / Math.sqrt(lenSq);
-    const nx = -dy * invLen;
-    const ny = dx * invLen;
     if (!skipFillStyle) {
       g.fillStyle(color, alpha);
     }
     if (clipBounds !== undefined) {
       fillClippedTriangle(
         g,
-        x0 + nx,
-        y0 + ny,
-        x1 + nx,
-        y1 + ny,
-        x1 - nx,
-        y1 - ny,
+        ax,
+        ay,
+        bx,
+        by,
+        cx,
+        cy,
         clipBounds.minX,
         clipBounds.maxX,
         clipBounds.minY,
@@ -1826,37 +1860,34 @@ export function fillThickLineFast(
       );
       fillClippedTriangle(
         g,
-        x0 + nx,
-        y0 + ny,
-        x1 - nx,
-        y1 - ny,
-        x0 - nx,
-        y0 - ny,
+        ax,
+        ay,
+        cx,
+        cy,
+        ex,
+        ey,
         clipBounds.minX,
         clipBounds.maxX,
         clipBounds.minY,
         clipBounds.maxY,
       );
     } else {
-      g.fillTriangle(x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny);
-      g.fillTriangle(x0 + nx, y0 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny);
+      g.fillTriangle(ax, ay, bx, by, cx, cy);
+      g.fillTriangle(ax, ay, cx, cy, ex, ey);
     }
     return;
   }
   if (clipBounds !== undefined) {
-    const invLen = (width * 0.5) / Math.sqrt(lenSq);
-    const nx = -dy * invLen;
-    const ny = dx * invLen;
     fillClippedStyledQuadCanvas2D(
       g,
-      x0 + nx,
-      y0 + ny,
-      x1 + nx,
-      y1 + ny,
-      x1 - nx,
-      y1 - ny,
-      x0 - nx,
-      y0 - ny,
+      ax,
+      ay,
+      bx,
+      by,
+      cx,
+      cy,
+      ex,
+      ey,
       clipBounds.minX,
       clipBounds.maxX,
       clipBounds.minY,
@@ -2053,7 +2084,10 @@ export function drawPrecomputedRingFast(
   const halfW = width * 0.5;
   const innerR = Math.max(0.5, r - halfW);
   const outerR = r + halfW;
-  const boundR = Math.max(innerR, outerR);
+  const isWebGLRing = typeof g.fillTriangle === 'function';
+  const boundR = isWebGLRing
+    ? Math.max(innerR, outerR)
+    : Math.max(innerR, r + halfW / Math.cos(Math.PI / count));
   let useClip = false;
   let minX = 0;
   let maxX = 0;
@@ -2084,7 +2118,7 @@ export function drawPrecomputedRingFast(
       cy - boundR < minY ||
       cy + boundR > maxY;
   }
-  if (typeof g.fillTriangle === 'function') {
+  if (isWebGLRing) {
     g.fillStyle(color, alpha);
     const firstInX = cx + table[0]! * innerR;
     const firstInY = cy + table[1]! * innerR;
@@ -10151,28 +10185,155 @@ export class AshtideScene extends Phaser.Scene {
     const fi = flashVisible ? clamp(flashIntensity, 0, 1) : 0;
     const boltColor = flashVisible ? lerpColor(0xd99226, 0xfbbf24, fi) : 0xd99226;
     const boltBaseAlpha = 0.84 + 0.14 * fi;
+    const boltBatch = this.fillStyleBatchScratch;
+    resetFillStyleBatch(boltBatch);
+    const cMinX = WORLD_HIGHWAY_CLIP_BOUNDS.minX;
+    const cMaxX = WORLD_HIGHWAY_CLIP_BOUNDS.maxX;
+    const cMinY = WORLD_HIGHWAY_CLIP_BOUNDS.minY;
+    const cMaxY = WORLD_HIGHWAY_CLIP_BOUNDS.maxY;
+    // Pass 1a: ALL dark trail backings strictly before heads & foregrounds (deduplicates same-volley fade -> 1 fillStyle)
     for (let i = 0; i < this.barrageBoltPool.length; i += 1) {
       const b = this.barrageBoltPool[i]!;
-      if (!b.active) {
+      if (
+        !b.active ||
+        !Number.isFinite(b.elapsedMs) ||
+        !Number.isFinite(b.lifeMs) ||
+        !(b.lifeMs > 0) ||
+        !(b.elapsedMs >= 0) ||
+        !(b.elapsedMs < b.lifeMs) ||
+        !Number.isFinite(b.sx) ||
+        !Number.isFinite(b.sy) ||
+        !Number.isFinite(b.tx) ||
+        !Number.isFinite(b.ty)
+      ) {
         continue;
       }
       const p = clamp(b.elapsedMs / Math.max(1, b.lifeMs), 0, 1);
-      const tailP = Math.max(0, p - 0.34);
       const fade = p < 0.72 ? 1 : clamp(1 - (p - 0.72) / 0.28, 0, 1);
-      if (fade <= 0.01) {
+      if (!(fade > 0.01)) {
         continue;
       }
+      const tailP = Math.max(0, p - 0.34);
       const dx = b.tx - b.sx;
       const dy = b.ty - b.sy;
       const hx = b.sx + dx * p;
       const hy = b.sy + dy * p;
       const tx = b.sx + dx * tailP;
       const ty = b.sy + dy * tailP;
+      if (!Number.isFinite(hx) || !Number.isFinite(hy) || !Number.isFinite(tx) || !Number.isFinite(ty)) {
+        continue;
+      }
+      fillThickLineBatched(fx, tx, ty, hx, hy, 5.2, 0x0d1015, 0.78 * fade, boltBatch, WORLD_HIGHWAY_CLIP_BOUNDS);
+    }
+    // Pass 1b: ALL dark head backings (deduplicates same-volley fade -> 1 fillStyle, bounds-gated)
+    for (let i = 0; i < this.barrageBoltPool.length; i += 1) {
+      const b = this.barrageBoltPool[i]!;
+      if (
+        !b.active ||
+        !Number.isFinite(b.elapsedMs) ||
+        !Number.isFinite(b.lifeMs) ||
+        !(b.lifeMs > 0) ||
+        !(b.elapsedMs >= 0) ||
+        !(b.elapsedMs < b.lifeMs) ||
+        !Number.isFinite(b.sx) ||
+        !Number.isFinite(b.sy) ||
+        !Number.isFinite(b.tx) ||
+        !Number.isFinite(b.ty)
+      ) {
+        continue;
+      }
+      const p = clamp(b.elapsedMs / Math.max(1, b.lifeMs), 0, 1);
+      const fade = p < 0.72 ? 1 : clamp(1 - (p - 0.72) / 0.28, 0, 1);
+      if (!(fade > 0.01)) {
+        continue;
+      }
+      const hx = b.sx + (b.tx - b.sx) * p;
+      const hy = b.sy + (b.ty - b.sy) * p;
+      if (
+        Number.isFinite(hx) &&
+        Number.isFinite(hy) &&
+        hx + 5.4 > cMinX &&
+        hx - 5.4 < cMaxX &&
+        hy + 5.4 > cMinY &&
+        hy - 5.4 < cMaxY
+      ) {
+        applyFillStyleCached(fx, 0x0d1015, 0.82 * fade, boltBatch);
+        fillPolyDisk(fx, hx, hy, 5.4, 8, WORLD_HIGHWAY_CLIP_BOUNDS);
+      }
+    }
+    // Pass 2a: ALL foreground trails & heads sharing (boltColor, alpha) -> 1 fillStyle per volley!
+    for (let i = 0; i < this.barrageBoltPool.length; i += 1) {
+      const b = this.barrageBoltPool[i]!;
+      if (
+        !b.active ||
+        !Number.isFinite(b.elapsedMs) ||
+        !Number.isFinite(b.lifeMs) ||
+        !(b.lifeMs > 0) ||
+        !(b.elapsedMs >= 0) ||
+        !(b.elapsedMs < b.lifeMs) ||
+        !Number.isFinite(b.sx) ||
+        !Number.isFinite(b.sy) ||
+        !Number.isFinite(b.tx) ||
+        !Number.isFinite(b.ty)
+      ) {
+        continue;
+      }
+      const p = clamp(b.elapsedMs / Math.max(1, b.lifeMs), 0, 1);
+      const fade = p < 0.72 ? 1 : clamp(1 - (p - 0.72) / 0.28, 0, 1);
+      if (!(fade > 0.01)) {
+        continue;
+      }
+      const tailP = Math.max(0, p - 0.34);
+      const dx = b.tx - b.sx;
+      const dy = b.ty - b.sy;
+      const hx = b.sx + dx * p;
+      const hy = b.sy + dy * p;
+      const tx = b.sx + dx * tailP;
+      const ty = b.sy + dy * tailP;
+      if (!Number.isFinite(hx) || !Number.isFinite(hy) || !Number.isFinite(tx) || !Number.isFinite(ty)) {
+        continue;
+      }
       const alpha = boltBaseAlpha * fade;
-      fillThickLineFast(fx, tx, ty, hx, hy, 5.2, 0x0d1015, 0.78 * fade, WORLD_HIGHWAY_CLIP_BOUNDS);
-      fillThickLineFast(fx, tx, ty, hx, hy, 3.0, boltColor, alpha, WORLD_HIGHWAY_CLIP_BOUNDS);
-      if (flashVisible && fi > 0.005) {
-        fillThickLineFast(
+      fillThickLineBatched(fx, tx, ty, hx, hy, 3.0, boltColor, alpha, boltBatch, WORLD_HIGHWAY_CLIP_BOUNDS);
+      if (hx + 4.2 > cMinX && hx - 4.2 < cMaxX && hy + 4.2 > cMinY && hy - 4.2 < cMaxY) {
+        applyFillStyleCached(fx, boltColor, alpha, boltBatch);
+        fillPolyDisk(fx, hx, hy, 4.2, 8, WORLD_HIGHWAY_CLIP_BOUNDS);
+      }
+    }
+    // Pass 2b: ALL incandescent flash cores sharing (0xfef08a, 0.85 * fi * fade) -> 1 fillStyle per volley!
+    if (flashVisible && fi > 0.005) {
+      for (let i = 0; i < this.barrageBoltPool.length; i += 1) {
+        const b = this.barrageBoltPool[i]!;
+        if (
+          !b.active ||
+          !Number.isFinite(b.elapsedMs) ||
+          !Number.isFinite(b.lifeMs) ||
+          !(b.lifeMs > 0) ||
+          !(b.elapsedMs >= 0) ||
+          !(b.elapsedMs < b.lifeMs) ||
+          !Number.isFinite(b.sx) ||
+          !Number.isFinite(b.sy) ||
+          !Number.isFinite(b.tx) ||
+          !Number.isFinite(b.ty)
+        ) {
+          continue;
+        }
+        const p = clamp(b.elapsedMs / Math.max(1, b.lifeMs), 0, 1);
+        const fade = p < 0.72 ? 1 : clamp(1 - (p - 0.72) / 0.28, 0, 1);
+        if (!(fade > 0.01)) {
+          continue;
+        }
+        const tailP = Math.max(0, p - 0.34);
+        const dx = b.tx - b.sx;
+        const dy = b.ty - b.sy;
+        const hx = b.sx + dx * p;
+        const hy = b.sy + dy * p;
+        const tx = b.sx + dx * tailP;
+        const ty = b.sy + dy * tailP;
+        if (!Number.isFinite(hx) || !Number.isFinite(hy) || !Number.isFinite(tx) || !Number.isFinite(ty)) {
+          continue;
+        }
+        fillThickLineBatched(
           fx,
           tx + (hx - tx) * 0.35,
           ty + (hy - ty) * 0.35,
@@ -10181,13 +10342,10 @@ export class AshtideScene extends Phaser.Scene {
           1.6,
           0xfef08a,
           0.85 * fi * fade,
+          boltBatch,
           WORLD_HIGHWAY_CLIP_BOUNDS,
         );
       }
-      fx.fillStyle(0x0d1015, 0.82 * fade);
-      fillPolyDisk(fx, hx, hy, 5.4, 8, WORLD_HIGHWAY_CLIP_BOUNDS);
-      fx.fillStyle(boltColor, alpha);
-      fillPolyDisk(fx, hx, hy, 4.2, 8, WORLD_HIGHWAY_CLIP_BOUNDS);
     }
   }
 
@@ -16249,7 +16407,13 @@ export class AshtideScene extends Phaser.Scene {
           continue;
         }
         p.elapsedMs += effDtMs;
-        if (!Number.isFinite(p.elapsedMs) || !Number.isFinite(p.lifeMs) || !(p.elapsedMs < p.lifeMs)) {
+        if (
+          !Number.isFinite(p.elapsedMs) ||
+          !Number.isFinite(p.lifeMs) ||
+          !(p.lifeMs > 0) ||
+          !(p.elapsedMs >= 0) ||
+          !(p.elapsedMs < p.lifeMs)
+        ) {
           p.active = false;
           continue;
         }
@@ -16294,6 +16458,8 @@ export class AshtideScene extends Phaser.Scene {
         if (
           !Number.isFinite(band.elapsedMs) ||
           !Number.isFinite(band.lifeMs) ||
+          !(band.lifeMs > 0) ||
+          !(band.elapsedMs >= 0) ||
           !(band.elapsedMs < band.lifeMs)
         ) {
           band.active = false;
@@ -16309,6 +16475,8 @@ export class AshtideScene extends Phaser.Scene {
         if (
           !Number.isFinite(bolt.elapsedMs) ||
           !Number.isFinite(bolt.lifeMs) ||
+          !(bolt.lifeMs > 0) ||
+          !(bolt.elapsedMs >= 0) ||
           !(bolt.elapsedMs < bolt.lifeMs)
         ) {
           bolt.active = false;
@@ -16324,6 +16492,8 @@ export class AshtideScene extends Phaser.Scene {
         if (
           !Number.isFinite(sweep.elapsedMs) ||
           !Number.isFinite(sweep.lifeMs) ||
+          !(sweep.lifeMs > 0) ||
+          !(sweep.elapsedMs >= 0) ||
           !(sweep.elapsedMs < sweep.lifeMs)
         ) {
           sweep.active = false;
@@ -19151,7 +19321,22 @@ export class AshtideScene extends Phaser.Scene {
     // Draw full-road-width overheat thermal blast bands (respects flashEnabled / flashIntensity)
     for (let i = 0; i < this.blastBands.length; i += 1) {
       const band = this.blastBands[i]!;
-      if (!band.active) {
+      if (
+        !band.active ||
+        !Number.isFinite(band.elapsedMs) ||
+        !Number.isFinite(band.lifeMs) ||
+        !(band.lifeMs > 0) ||
+        !(band.elapsedMs >= 0) ||
+        !(band.elapsedMs < band.lifeMs) ||
+        !Number.isFinite(band.leftX) ||
+        !Number.isFinite(band.rightX) ||
+        !Number.isFinite(band.startY) ||
+        !Number.isFinite(band.endY)
+      ) {
+        continue;
+      }
+      const bandW = band.rightX - band.leftX;
+      if (!Number.isFinite(bandW) || !(bandW > 0)) {
         continue;
       }
       const t = clamp(band.elapsedMs / Math.max(1, band.lifeMs), 0, 1);
@@ -19160,7 +19345,9 @@ export class AshtideScene extends Phaser.Scene {
       const easeOut = 1 - invMove * invMove * invMove;
       const frontY = band.startY + (band.endY - band.startY) * easeOut;
       const fade = t < 0.55 ? 1 : 1 - (t - 0.55) / 0.45;
-      const bandW = band.rightX - band.leftX;
+      if (!Number.isFinite(frontY) || !Number.isFinite(fade) || !(fade > 0)) {
+        continue;
+      }
 
       const isDownward = band.endY > band.startY;
       const trailSpan = Math.abs(frontY - band.startY);
@@ -19641,7 +19828,14 @@ export class AshtideScene extends Phaser.Scene {
       resetFillStyleBatch(particleBatch);
       for (let i = 0; i < this.particles.length; i += 1) {
         const p = this.particles[i]!;
-        if (!p.active) {
+        if (
+          !p.active ||
+          !Number.isFinite(p.elapsedMs) ||
+          !Number.isFinite(p.lifeMs) ||
+          !(p.lifeMs > 0) ||
+          !(p.elapsedMs >= 0) ||
+          !(p.elapsedMs < p.lifeMs)
+        ) {
           continue;
         }
         if (p.kind === 'spark') {
@@ -19779,6 +19973,9 @@ export class AshtideScene extends Phaser.Scene {
           }
           const lifeT = clamp(p.elapsedMs / Math.max(1, p.lifeMs), 0, 1);
           const steamRadius = p.size * (1 + lifeT * 1.7);
+          if (!Number.isFinite(steamRadius) || !(steamRadius > 0)) {
+            continue;
+          }
           const isSootPuff = p.color === 0x94a3b8 || p.color === 0xa1aebf;
           if (flashVisible) {
             // Soft 16-sided volumetric steam cloud (organic feathery edges; strictly >= 0% steady lum)
@@ -22961,26 +23158,35 @@ export class AshtideScene extends Phaser.Scene {
           const crossbarBackAlpha = 0.86;
           const crossHorizY = defY - 2.4;
           const crossHalf = 8 + teleProgress * 5;
-          // Pass 1: Paint ALL dark beam & crossbar backings strictly before ANY foreground beam or crossbar
-          // so overlapping crossbars near road walls or barrageCount >= 6 never self-notch adjacent amber locks.
+          // Pass 1a + 1b: Paint ALL dark beam & crossbar backings strictly before ANY foreground (4 batched fillStyle switches instead of 36!)
+          const barrageBatch = this.fillStyleBatchScratch;
+          resetFillStyleBatch(barrageBatch);
           for (let idx = 0; idx < barrageCount; idx += 1) {
             const b = barrageCount === 1 ? 0 : (idx / (barrageCount - 1)) * 2 - 1;
             const startX = cx + b * r * 0.58;
             const startY = Math.min(cy + (Math.abs(b) < 0.01 ? r * 0.72 : r * 0.58), defY - 12);
             const targetX = clamp(cx + b * spreadSpanX, roadMinX, roadMaxX);
-            fillThickLineFast(g, startX, startY, targetX, defY - 1.5, beamWidth + 1.8, 0x0b0e14, beamAlpha * 0.55, WORLD_HIGHWAY_CLIP_BOUNDS);
-            fillThickLineFast(g, targetX - crossHalf, crossHorizY, targetX + crossHalf, crossHorizY, 4.8, 0x0d1015, crossbarBackAlpha, WORLD_HIGHWAY_CLIP_BOUNDS);
-            fillThickLineFast(g, targetX, defY - 12, targetX, defY, 4.4, 0x0d1015, crossbarBackAlpha, WORLD_HIGHWAY_CLIP_BOUNDS);
+            fillThickLineBatched(g, startX, startY, targetX, defY - 1.5, beamWidth + 1.8, 0x0b0e14, beamAlpha * 0.55, barrageBatch, WORLD_HIGHWAY_CLIP_BOUNDS);
           }
-          // Pass 2: Paint ALL foreground beams & lock-on crossbars cleanly on top of dark backing (CR >= 4.34:1 over #bc8025, zero bleed past y=820)
+          for (let idx = 0; idx < barrageCount; idx += 1) {
+            const b = barrageCount === 1 ? 0 : (idx / (barrageCount - 1)) * 2 - 1;
+            const targetX = clamp(cx + b * spreadSpanX, roadMinX, roadMaxX);
+            fillThickLineBatched(g, targetX - crossHalf, crossHorizY, targetX + crossHalf, crossHorizY, 4.8, 0x0d1015, crossbarBackAlpha, barrageBatch, WORLD_HIGHWAY_CLIP_BOUNDS);
+            fillThickLineBatched(g, targetX, defY - 12, targetX, defY, 4.4, 0x0d1015, crossbarBackAlpha, barrageBatch, WORLD_HIGHWAY_CLIP_BOUNDS);
+          }
+          // Pass 2a + 2b: Paint ALL foreground beams & lock-on crossbars cleanly on top of dark backing (CR >= 4.34:1 over #bc8025, zero bleed past y=820)
           for (let idx = 0; idx < barrageCount; idx += 1) {
             const b = barrageCount === 1 ? 0 : (idx / (barrageCount - 1)) * 2 - 1;
             const startX = cx + b * r * 0.58;
             const startY = Math.min(cy + (Math.abs(b) < 0.01 ? r * 0.72 : r * 0.58), defY - 12);
             const targetX = clamp(cx + b * spreadSpanX, roadMinX, roadMaxX);
-            fillThickLineFast(g, startX, startY, targetX, defY - 1.5, beamWidth, barrageColor, beamAlpha, WORLD_HIGHWAY_CLIP_BOUNDS);
-            fillThickLineFast(g, targetX - crossHalf, crossHorizY, targetX + crossHalf, crossHorizY, 2.6, barrageColor, arcAlpha, WORLD_HIGHWAY_CLIP_BOUNDS);
-            fillThickLineFast(g, targetX, defY - 12, targetX, defY, 2.2, barrageColor, arcAlpha, WORLD_HIGHWAY_CLIP_BOUNDS);
+            fillThickLineBatched(g, startX, startY, targetX, defY - 1.5, beamWidth, barrageColor, beamAlpha, barrageBatch, WORLD_HIGHWAY_CLIP_BOUNDS);
+          }
+          for (let idx = 0; idx < barrageCount; idx += 1) {
+            const b = barrageCount === 1 ? 0 : (idx / (barrageCount - 1)) * 2 - 1;
+            const targetX = clamp(cx + b * spreadSpanX, roadMinX, roadMaxX);
+            fillThickLineBatched(g, targetX - crossHalf, crossHorizY, targetX + crossHalf, crossHorizY, 2.6, barrageColor, arcAlpha, barrageBatch, WORLD_HIGHWAY_CLIP_BOUNDS);
+            fillThickLineBatched(g, targetX, defY - 12, targetX, defY, 2.2, barrageColor, arcAlpha, barrageBatch, WORLD_HIGHWAY_CLIP_BOUNDS);
           }
         }
 
@@ -26005,21 +26211,35 @@ export class AshtideScene extends Phaser.Scene {
         }
         if (hasTrail && (hasFiniteBoltColor || showCoreTrail) && trailBackAlpha > 0) {
           resetFillStyleBatch(specialBatch);
+          const backTailX = hasFiniteBoltColor
+            ? bolt.tailX
+            : bolt.tailX + (bolt.headX - bolt.tailX) * 0.35;
+          const backTailY = hasFiniteBoltColor
+            ? bolt.tailY
+            : bolt.tailY + (bolt.headY - bolt.tailY) * 0.35;
+          const backTrailW = hasFiniteBoltColor ? 5.2 : 3.8;
+          const backHeadR = hasFiniteBoltColor ? 5.8 : 3.8;
           fillThickLineBatched(
             fx,
-            bolt.tailX,
-            bolt.tailY,
+            backTailX,
+            backTailY,
             bolt.headX,
             bolt.headY,
-            5.2,
+            backTrailW,
             0x0d1015,
             trailBackAlpha,
             specialBatch,
             WORLD_HIGHWAY_CLIP_BOUNDS,
           );
-          if (showHead) {
+          if (
+            showHead &&
+            bolt.headX + backHeadR > WORLD_HIGHWAY_CLIP_BOUNDS.minX &&
+            bolt.headX - backHeadR < WORLD_HIGHWAY_CLIP_BOUNDS.maxX &&
+            bolt.headY + backHeadR > WORLD_HIGHWAY_CLIP_BOUNDS.minY &&
+            bolt.headY - backHeadR < WORLD_HIGHWAY_CLIP_BOUNDS.maxY
+          ) {
             applyFillStyleCached(fx, 0x0d1015, trailBackAlpha, specialBatch);
-            fillPolyDisk(fx, bolt.headX, bolt.headY, 5.8, 8, WORLD_HIGHWAY_CLIP_BOUNDS);
+            fillPolyDisk(fx, bolt.headX, bolt.headY, backHeadR, 8, WORLD_HIGHWAY_CLIP_BOUNDS);
           }
         }
         if (hasImpact && hasFiniteBoltColor && impactBackAlpha > 0) {
@@ -26156,7 +26376,15 @@ export class AshtideScene extends Phaser.Scene {
               }
             }
           }
-          if (showHead && Number.isFinite(drawTrailAlpha) && drawTrailAlpha > 0) {
+          if (
+            showHead &&
+            Number.isFinite(drawTrailAlpha) &&
+            drawTrailAlpha > 0 &&
+            bolt.headX + 4.4 > WORLD_HIGHWAY_CLIP_BOUNDS.minX &&
+            bolt.headX - 4.4 < WORLD_HIGHWAY_CLIP_BOUNDS.maxX &&
+            bolt.headY + 4.4 > WORLD_HIGHWAY_CLIP_BOUNDS.minY &&
+            bolt.headY - 4.4 < WORLD_HIGHWAY_CLIP_BOUNDS.maxY
+          ) {
             applyFillStyleCached(fx, bolt.boltColor, drawTrailAlpha, specialBatch);
             fillPolyDisk(fx, bolt.headX, bolt.headY, 4.4, 8, WORLD_HIGHWAY_CLIP_BOUNDS);
           }
@@ -26174,7 +26402,13 @@ export class AshtideScene extends Phaser.Scene {
             specialBatch,
             WORLD_HIGHWAY_CLIP_BOUNDS,
           );
-          if (showHead) {
+          if (
+            showHead &&
+            bolt.headX + 2.2 > WORLD_HIGHWAY_CLIP_BOUNDS.minX &&
+            bolt.headX - 2.2 < WORLD_HIGHWAY_CLIP_BOUNDS.maxX &&
+            bolt.headY + 2.2 > WORLD_HIGHWAY_CLIP_BOUNDS.minY &&
+            bolt.headY - 2.2 < WORLD_HIGHWAY_CLIP_BOUNDS.maxY
+          ) {
             applyFillStyleCached(fx, bolt.coreColor, bolt.coreAlpha, specialBatch);
             fillPolyDisk(fx, bolt.headX, bolt.headY, 2.2, 6, WORLD_HIGHWAY_CLIP_BOUNDS);
           }
@@ -26252,8 +26486,8 @@ export class AshtideScene extends Phaser.Scene {
               WORLD_HIGHWAY_CLIP_BOUNDS,
             );
           } else {
-            // Mitered 4-gon annular diamond strictly inside outer impact ring (ZERO corner or ring self-overlap!)
-            const calmDiamondR = Math.min(diamondR, bolt.impactRadius - 2.6);
+            // Mitered 4-gon annular diamond strictly inside outer impact ring (clears Canvas2D 2.76px miter sum with margin!)
+            const calmDiamondR = Math.min(diamondR, bolt.impactRadius - 3.0);
             if (calmDiamondR > 1.5) {
               drawPrecomputedRingFast(
                 fx,
@@ -26434,7 +26668,7 @@ export class AshtideScene extends Phaser.Scene {
       }
       if (
         hasHeatSpikeRing &&
-        (det.bright || det.heatRingRadius + 1.4 < det.ringRadius - 1.6)
+        (det.bright || det.heatRingRadius + 1.2 < (det.ringRadius - 1.5) * Math.cos(Math.PI / 16))
       ) {
         drawPrecomputedRingFast(
           fx,

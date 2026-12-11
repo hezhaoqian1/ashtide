@@ -224,11 +224,11 @@ const TOP_140_BOUNDS: RenderRoadBounds = {
 };
 
 const BOSS_CROWN_WIDTH_RATIO = 0.9;
-const ENTITY_BODY_CORE_RATIO = 0.72;
+const BOSS_BODY_BOTTOM_RATIO = 1.38;
 const SWEEP_CALLOUT_HALF_H = 14;
 const SWEEP_CALLOUT_BOSS_GAP_PX = 4;
 const SWEEP_CALLOUT_BOSS_WIDTH_RATIO = 0.92;
-const SWEEP_CALLOUT_BOSS_BOT_RATIO = 0.85;
+const SWEEP_CALLOUT_BOSS_BOT_RATIO = 1.38;
 const SWEEP_CALLOUT_POPUP_GAP_PX = 2;
 
 function overlapsBossCrown(
@@ -242,7 +242,7 @@ function overlapsBossCrown(
   return (
     Math.abs(item.x - bx) < halfW + br * BOSS_CROWN_WIDTH_RATIO - 1e-4 &&
     item.y + halfH > by - br + 1e-4 &&
-    item.y - halfH < by + br * ENTITY_BODY_CORE_RATIO - 1e-4
+    item.y - halfH < by + br * BOSS_BODY_BOTTOM_RATIO - 1e-4
   );
 }
 
@@ -1288,11 +1288,11 @@ describe('Boss Body Exclusion, P2-2 Moving Boss Follow-Clearance & Sweep Callout
     expect(slot.targetId).toBeNull();
     expect(slot.entityRadius).toBe(br);
 
-    // Case 1: Boss moves 140px downward away from spawn-tick (270, 260) -> (270, 400).
-    // Place the mixed popup just below the OLD spawn-tick Boss bottom edge (260 + 0.72*44 + halfH = ~305)
+    // Case 1: Boss moves 170px downward away from spawn-tick (270, 260) -> (270, 430).
+    // Place the mixed popup just below the OLD spawn-tick Boss bottom edge (260 + 1.38*44 + halfH = ~335)
     // so rising upward passes cleanly through the now-empty old (270, 260) region!
-    pool.setBossExclusion(bx, by + 140, br);
-    const oldBotY = by + br * ENTITY_BODY_CORE_RATIO + slot.boxHeight * 0.5 + 1;
+    pool.setBossExclusion(bx, by + 170, br);
+    const oldBotY = by + br * BOSS_BODY_BOTTOM_RATIO + slot.boxHeight * 0.5 + 1;
     slot.x = bx;
     slot.startX = bx;
     slot.sepOffsetX = 0;
@@ -1388,15 +1388,15 @@ describe('Boss Body Exclusion, P2-2 Moving Boss Follow-Clearance & Sweep Callout
     const pinchInternals = pinchPool as unknown as P13Internals;
     pinchPool.setBossExclusions(
       new Float64Array([270, 270]),
-      new Float64Array([220, 328]),
+      new Float64Array([220, 357]),
       new Float64Array([44, 44]),
       2,
     );
-    pinchPool.spawn({ x: 270, y: 268, damage: 48, isCrit: false, armorMitigated: false });
+    pinchPool.spawn({ x: 270, y: 297, damage: 48, isCrit: false, armorMitigated: false });
     pinchPool.getActiveView();
     const pinchSlot = pinchInternals.slots.find((s) => s.active)!;
-    // Place popup right in the narrow clear band between Boss 0 bottom (220+31.68=251.68) and Boss 1 top (328-44=284)
-    const midY = 268;
+    // Place popup right in the narrow clear band between Boss 0 bottom (220+60.72=280.72) and Boss 1 top (357-44=313)
+    const midY = 297;
     pinchSlot.x = 270;
     pinchSlot.startX = 270;
     pinchSlot.sepOffsetX = 0;
@@ -1407,25 +1407,25 @@ describe('Boss Body Exclusion, P2-2 Moving Boss Follow-Clearance & Sweep Callout
     pinchSlot.driftVx = 0;
     pinchSlot.ageMs = 100;
 
-    // Both Bosses converge by 14px (Boss 0: 220->234 bottom=265.68, Boss 1: 328->314 top=270):
-    // Boss 0 pushes popup DOWN into Boss 1 (y~280), then Boss 1 pushes popup UP BACK into Boss 0 (y~255)!
+    // Both Bosses converge by 14px (Boss 0: 220->234 bottom=294.72, Boss 1: 357->343 top=299):
+    // Boss 0 pushes popup DOWN into Boss 1 (y~309), then Boss 1 pushes popup UP BACK into Boss 0 (y~284)!
     pinchPool.setBossExclusions(
       new Float64Array([270, 270]),
-      new Float64Array([234, 314]),
+      new Float64Array([234, 343]),
       new Float64Array([44, 44]),
       2,
     );
     pinchPool.update(16.67);
     expect(
       pinchSlot.y,
-      'when Boss 1 hold pushes slot back into Boss 0, update() must revert to prevY (268) instead of silently overwriting into Boss 0',
+      'when Boss 1 hold pushes slot back into Boss 0, update() must revert to prevY (297) instead of silently overwriting into Boss 0',
     ).toBeCloseTo(midY, 4);
     expect(pinchInternals.collisionsDirty).toBe(true);
 
     const pinchView = pinchPool.getActiveView();
     expect(pinchView).toHaveLength(1);
     expect(overlapsBossCrown(pinchView[0]!, 270, 234, 44)).toBe(false);
-    expect(overlapsBossCrown(pinchView[0]!, 270, 314, 44)).toBe(false);
+    expect(overlapsBossCrown(pinchView[0]!, 270, 343, 44)).toBe(false);
 
     // Part C: Between two side-by-side Bosses, alignDriftAwayFromBoss zeroes driftVx (preserving x) instead of flipping into Boss 2!
     const driftPool = new DamageNumberPool({ handoffEnabled: false, jitterX: 0, jitterY: 0 }, 20264227, TOP_66_BOUNDS);
@@ -1648,6 +1648,132 @@ describe('Boss Body Exclusion, P2-2 Moving Boss Follow-Clearance & Sweep Callout
       expect(
         overlapsCalloutBoss(s.sweepCalloutLabel.x, s.sweepCalloutLabel.y, halfW, boss.x, boss.y, bossVisR),
         'P2-B5: renderWorld outside combat/intermission must still avoid Boss instead of passing precomputedBossCount=0',
+      ).toBe(false);
+    } finally {
+      s.events.emit('shutdown');
+    }
+  });
+
+  it('[Audit #2 P1 · 16808 Visual Catch] Boss exclusion & sweepCalloutLabel clear Breachfang lower jaw (1.15r), molten pincer fangs (1.38r), and front cyan shield arc (1.08r + 10.1px)', () => {
+    const bx = 270;
+    const by = 280;
+    const br = 44; // Breachfang / Warden visual radius
+    const pool = new DamageNumberPool({ handoffEnabled: false, jitterX: 0, jitterY: 0 }, 20264401, TOP_66_BOUNDS);
+    pool.setBossExclusion(bx, by, br);
+
+    // 1. Reproduce Tide 15 live captures: unanchored / escort-mob popups spawned directly over Breachfang lower jaw (0.95r),
+    // front cyan shield arc (1.18r, outer edge 1.08*44+10.1=57.62px), and molten fang tips (1.34r, tip 1.38*44=60.72px)
+    const jawSpawns = [
+      { label: 'lower-jaw-center (66)', x: bx, y: by + br * 0.95, dmg: 66, crit: false },
+      { label: 'shield-arc-center', x: bx, y: by + br * 1.18, dmg: 185, crit: false },
+      { label: 'fang-tip-right (321)', x: bx + br * 0.48, y: by + br * 1.34, dmg: 321, crit: true },
+      { label: 'fang-tip-left', x: bx - br * 0.52, y: by + br * 1.3, dmg: 240, crit: false },
+      { label: 'rising-below-fangs', x: bx, y: by + br * 1.38 + 20, dmg: 99, crit: false },
+    ];
+    for (const sp of jawSpawns) {
+      pool.spawn({
+        x: sp.x,
+        y: sp.y,
+        damage: sp.dmg,
+        isCrit: sp.crit,
+        armorMitigated: false,
+      });
+    }
+
+    // Track across spawn + 10 frames of upward rise (including rising-below-fangs approaching the shield arc from below!)
+    for (let step = 0; step < 10; step += 1) {
+      if (step > 0) {
+        pool.update(32);
+      }
+      const view = pool.getActiveView();
+      expect(view.length).toBe(jawSpawns.length);
+      expect(countDamageNumberOverlaps(view)).toBe(0);
+      for (const item of view) {
+        expect(
+          overlapsBossCrown(item, bx, by, br),
+          `step=${step}: popup "${item.text}" at (${item.x.toFixed(1)}, ${item.y.toFixed(1)}, h=${item.boxHeight}) overlapped Boss lower jaw / shield arc / fangs (bot=${(by + br * BOSS_BODY_BOTTOM_RATIO).toFixed(1)})`,
+        ).toBe(false);
+      }
+    }
+
+    // 2. Boss pinned near TOP_140_BOUNDS so below-feet dodge pocket is used -> must clear 1.38*r + BELOW_FEET_GAP_Y!
+    const topPool = new DamageNumberPool({ handoffEnabled: false, jitterX: 0, jitterY: 0 }, 20264402, TOP_140_BOUNDS);
+    const topBossY = 148;
+    topPool.setBossExclusion(270, topBossY, br);
+    // Block left & right shoulders so dodge picks below-feet
+    topPool.spawn({ x: 270 - 110, y: 162, damage: 400, isCrit: true, armorMitigated: false });
+    topPool.spawn({ x: 270 + 110, y: 162, damage: 410, isCrit: true, armorMitigated: false });
+    topPool.spawn({ x: 270 - 110, y: 205, damage: 420, isCrit: true, armorMitigated: false });
+    topPool.spawn({ x: 270 + 110, y: 205, damage: 430, isCrit: true, armorMitigated: false });
+    topPool.spawn({
+      x: 270,
+      y: topBossY - 6,
+      damage: 88,
+      isCrit: false,
+      armorMitigated: false,
+      entityX: 270,
+      entityY: topBossY,
+      entityRadius: br,
+    });
+    const topView = topPool.getActiveView();
+    for (const item of topView) {
+      expect(
+        overlapsBossCrown(item, 270, topBossY, br),
+        `top-pinned Boss popup "${item.text}" at (${item.x.toFixed(1)}, ${item.y.toFixed(1)}) must clear 1.38*r jaw/shield`,
+      ).toBe(false);
+    }
+
+    // 3. [R1 P1] reclampRevealedSlotsToRoadBounds below-feet risePx clamp MUST use BOSS_BODY_BOTTOM_RATIO (1.38*r), not 0.72*r!
+    // Armored popup (risePx=30) reclamped below a top-pinned r=44 Boss (belowY=ey+halfH+64.72) must clamp risePx <= BELOW_FEET_MAX_RISE_PX (2)
+    // so it NEVER rises 30px back into the Boss lower jaw / shield arc / molten fangs!
+    const narrowStartBounds: RenderRoadBounds = { left: 195, right: 345, top: 40, bottom: 820, orientation: 'vertical' };
+    const narrowLiftedBounds: RenderRoadBounds = { left: 195, right: 345, top: 140, bottom: 820, orientation: 'vertical' };
+    const reclampPool = new DamageNumberPool({ handoffEnabled: false, jitterX: 0, jitterY: 0 }, 20264403, narrowStartBounds);
+    const reclampBossY = 148;
+    reclampPool.setBossExclusion(270, reclampBossY, br);
+    const armoredTarget = reclampPool.spawn({
+      x: 270,
+      y: reclampBossY - 6,
+      damage: 55,
+      isCrit: false,
+      armorMitigated: true,
+      targetId: 'boss-reclamp-below',
+      entityX: 270,
+      entityY: reclampBossY,
+      entityRadius: br,
+    });
+    reclampPool.getActiveView();
+    // Lift top bound 66 -> 140 inside narrow flanks -> forces reclampRevealedSlotsToRoadBounds onto below-feet row 3!
+    reclampPool.setBounds(narrowLiftedBounds);
+    const reclampInternals = reclampPool as unknown as {
+      slots: Array<{ active: boolean; id: number; risePx: number; y: number }>;
+    };
+    const armoredSlot = reclampInternals.slots.find((sl) => sl.active && sl.id === armoredTarget.id)!;
+    expect(armoredSlot.y, 'R1 P1: reclamped armored popup lands below Boss 1.38*r jaw/shield').toBeGreaterThan(
+      reclampBossY + br * BOSS_BODY_BOTTOM_RATIO,
+    );
+    expect(
+      armoredSlot.risePx,
+      'R1 P1: reclampRevealedSlotsToRoadBounds must clamp below-Boss armored risePx to <= 2 (BELOW_FEET_MAX_RISE_PX)',
+    ).toBeLessThanOrEqual(2);
+    for (let f = 0; f < 10; f += 1) {
+      reclampPool.update(32);
+      const live = reclampPool.getActiveView().find((it) => it.id === armoredTarget.id)!;
+      expect(overlapsBossCrown(live, 270, reclampBossY, br)).toBe(false);
+    }
+
+    // 4. sweepCalloutLabel dropped below a top-pinned Boss must clear 1.38*r lower fangs & cyan shield arc too
+    const { s } = createSceneHarness();
+    try {
+      const topBoss = makeBossAsher({ id: 9401, x: 270, y: 118, radius: 32 });
+      const bossVisR = computeBossVisualRadius(topBoss.radius);
+      s.sim.ashers = [topBoss];
+      s.sim.phase = 'combat';
+      s.showBossCounterplayCallout('破盾反击', 270, topBoss.y + bossVisR * 1.15, '#fde047', 780, 'interrupt');
+      const halfW = s.getSweepCalloutHalfW();
+      expect(
+        overlapsCalloutBoss(s.sweepCalloutLabel.x, s.sweepCalloutLabel.y, halfW, topBoss.x, topBoss.y, bossVisR),
+        `sweepCalloutLabel at (${s.sweepCalloutLabel.x.toFixed(1)}, ${s.sweepCalloutLabel.y.toFixed(1)}) must clear Boss 1.38*r jaw/shield`,
       ).toBe(false);
     } finally {
       s.events.emit('shutdown');

@@ -645,7 +645,7 @@ vi.mock('phaser', () => ({
   },
 }));
 
-import { AshtideScene } from '../src/game/AshtideScene.ts';
+import { AshtideScene, fillThickLineFast } from '../src/game/AshtideScene.ts';
 
 const HIGHWAY_CLIP: TurretClipBounds = {
   minX: ROAD_LEFT,
@@ -1536,18 +1536,21 @@ describe('P3-7 AshtideScene live renderWorld parity & fillStyle batching reducti
     expect(wgGrazeEdge.triangles).toHaveLength(0);
     expect(scratch.hasStyle).toBe(false);
 
-    // P1-2b: Diagonal corner grazing ONLY (minX, minY) -> must return false, 0 fillStyle, 0 zero-area triangles, scratch untouched
+    // P1-2b (Audit #4 P1): Diagonal corner grazing whose AABB STRICTLY overlaps HIGHWAY_CLIP
+    // (must bypass line 320 AABB reject and genuinely exercise Sutherland-Hodgman + post-clip area2 guard!)
     const wgGrazeCorner = new WebGLRecordingGraphics();
     resetFillStyleBatch(scratch);
-    // 45-deg segment outside top-left whose right-lower corner lands exactly at (ROAD_LEFT, TOP_ENGAGE_Y)
     const halfDiag = 2 * Math.SQRT2;
+    // Centerline passes through (ROAD_LEFT - halfDiag, TOP_ENGAGE_Y - halfDiag) with slope -1 and halfW=4;
+    // endpoints at (-10, +10) and (+10, -10) along the diagonal strictly straddle x=ROAD_LEFT and y=TOP_ENGAGE_Y,
+    // while the right-lower edge lies exactly on x + y = ROAD_LEFT + TOP_ENGAGE_Y (single point intersection at corner).
     expect(
       fillThickLineBatched(
         wgGrazeCorner,
-        ROAD_LEFT - 10 - halfDiag,
-        TOP_ENGAGE_Y + 10 - halfDiag,
-        ROAD_LEFT - halfDiag,
-        TOP_ENGAGE_Y - halfDiag,
+        ROAD_LEFT - halfDiag - 10,
+        TOP_ENGAGE_Y - halfDiag + 10,
+        ROAD_LEFT - halfDiag + 10,
+        TOP_ENGAGE_Y - halfDiag - 10,
         8,
         0xff0000,
         0.9,
@@ -1558,6 +1561,91 @@ describe('P3-7 AshtideScene live renderWorld parity & fillStyle batching reducti
     expect(wgGrazeCorner.fillStyleCalls).toHaveLength(0);
     expect(wgGrazeCorner.triangles).toHaveLength(0);
     expect(scratch.hasStyle).toBe(false);
+
+    // P1-2c (Audit #4 P1): Sub-epsilon corner sliver (+1e-6 nudge -> clipped triangle count===3 with area2 < 1e-6)
+    // specifically requires post-clip area2 rejection (fails if lines 384-396 are deleted!).
+    const wgCornerSliver = new WebGLRecordingGraphics();
+    resetFillStyleBatch(scratch);
+    expect(
+      fillThickLineBatched(
+        wgCornerSliver,
+        ROAD_LEFT - halfDiag - 10 + 1e-5,
+        TOP_ENGAGE_Y - halfDiag + 10 + 1e-5,
+        ROAD_LEFT - halfDiag + 10 + 1e-5,
+        TOP_ENGAGE_Y - halfDiag - 10 + 1e-5,
+        8,
+        0xff0000,
+        0.9,
+        scratch,
+        HIGHWAY_CLIP,
+      ),
+    ).toBe(false);
+    expect(wgCornerSliver.fillStyleCalls).toHaveLength(0);
+    expect(wgCornerSliver.triangles).toHaveLength(0);
+    expect(scratch.hasStyle).toBe(false);
+
+    // Audit #4 P1: Huge finite clip box (1e160) straddling valid diagonal must NOT drop due to unscaled area2 overflow!
+    const wgHugeClip = new WebGLRecordingGraphics();
+    resetFillStyleBatch(scratch);
+    const hugeClip: TurretClipBounds = { minX: -1e160, maxX: 1e160, minY: -1e160, maxY: 1e160 };
+    expect(
+      fillThickLineBatched(
+        wgHugeClip,
+        -1.5e160,
+        -1.5e160,
+        1.5e160,
+        1.5e160,
+        1e150,
+        0xfbbf24,
+        0.9,
+        scratch,
+        hugeClip,
+      ),
+      'Audit #4 P1: valid diagonal across huge finite clipBounds must draw instead of dropping on area2 overflow',
+    ).toBe(true);
+    expect(wgHugeClip.nanCount).toBe(0);
+    expect(wgHugeClip.triangles.length).toBeGreaterThanOrEqual(2);
+
+    // R1 P2: High-aspect-ratio valid line (width=4 inside 1e160 clip box & 1e101x1000 clip box) must NOT drop via isotropic invScale!
+    const wgHighAspect1 = new WebGLRecordingGraphics();
+    resetFillStyleBatch(scratch);
+    expect(
+      fillThickLineBatched(
+        wgHighAspect1,
+        -1.5e160,
+        300,
+        1.5e160,
+        300,
+        4,
+        0xfbbf24,
+        0.9,
+        scratch,
+        hugeClip,
+      ),
+      'R1 P2: valid 4px horizontal line spanning huge 1e160 clipBounds must draw',
+    ).toBe(true);
+    expect(wgHighAspect1.nanCount).toBe(0);
+    expect(wgHighAspect1.triangles.length).toBeGreaterThanOrEqual(2);
+
+    const wgHighAspect2 = new WebGLRecordingGraphics();
+    resetFillStyleBatch(scratch);
+    expect(
+      fillThickLineBatched(
+        wgHighAspect2,
+        0,
+        300,
+        1e102,
+        300,
+        4,
+        0xfbbf24,
+        0.9,
+        scratch,
+        { minX: 0, maxX: 1e101, minY: 0, maxY: 1000 },
+      ),
+      'R1 P2: valid 4px line inside asymmetric 1e101x1000 clipBounds must draw',
+    ).toBe(true);
+    expect(wgHighAspect2.nanCount).toBe(0);
+    expect(wgHighAspect2.triangles.length).toBeGreaterThanOrEqual(2);
 
     // P2-2: Incapable BatchGraphicsLike (fillStyle only, no fillTriangle / no Canvas2D path methods) -> false, 0 fillStyle, scratch untouched
     let incapableFillCalls = 0;
@@ -1658,6 +1746,111 @@ describe('P3-7 AshtideScene live renderWorld parity & fillStyle batching reducti
       expect(fx.nanCount).toBe(0);
       expect(fx.fillStyleCalls.length - baseCalls, 'P2-1/P3-3: only valid spark emits fillStyle (1)').toBe(1);
       expect(fx.triangles.length - baseTris, 'P2-1/P3-3: only valid spark emits 2 triangles (0 ghost shard/steam)').toBe(2);
+    } finally {
+      s.events.emit('shutdown');
+    }
+  });
+
+  it('[Audit #3 P1 & Audit #6 P2] hardens fillThickLineFast overflow/AABB cull, batches ranged_barrage (<=4) & drawBarrageBolts (<=5), and skips off-highway hordeSpecialFx head styles', () => {
+    // 1. Audit #3 P1: fillThickLineFast overflow / NaN / 0px sliver / off-highway AABB cull
+    const g1 = new WebGLRecordingGraphics();
+    fillThickLineFast(g1 as unknown as Phaser.GameObjects.Graphics, -1e308, 100, 1e308, 100, 4, 0xfbbf24, 0.9);
+    expect(g1.nanCount, 'Audit #3: -1e308..+1e308 emits 0 NaN').toBe(0);
+    expect(g1.fillStyleCalls, 'Audit #3: overflowing segment emits 0 fillStyle').toHaveLength(0);
+    expect(g1.triangles, 'Audit #3: overflowing segment emits 0 triangles').toHaveLength(0);
+
+    const g2 = new WebGLRecordingGraphics();
+    fillThickLineFast(g2 as unknown as Phaser.GameObjects.Graphics, 200, 300, 200 + 1e-4, 300, 1e308, 0xfbbf24, 0.9);
+    expect(g2.nanCount, 'Audit #3: short segment + 1e308 width emits 0 NaN/Infinity').toBe(0);
+
+    const g3 = new WebGLRecordingGraphics();
+    fillThickLineFast(g3 as unknown as Phaser.GameObjects.Graphics, 200, 300, 1e160, 300, 4, 0xfbbf24, 0.9, HIGHWAY_CLIP);
+    expect(g3.nanCount).toBe(0);
+    expect(g3.triangles.length).toBeGreaterThanOrEqual(2);
+    let minY3 = Infinity;
+    let maxY3 = -Infinity;
+    for (const t of g3.triangles) {
+      minY3 = Math.min(minY3, t.y0, t.y1, t.y2);
+      maxY3 = Math.max(maxY3, t.y0, t.y1, t.y2);
+    }
+    expect(maxY3 - minY3, 'Audit #3: 1e160 segment preserves 4px thickness inside clip (no 0px sliver)').toBeCloseTo(4, 3);
+
+    const gOff = new WebGLRecordingGraphics();
+    fillThickLineFast(gOff as unknown as Phaser.GameObjects.Graphics, -100, 300, -20, 300, 4, 0xfbbf24, 0.9, HIGHWAY_CLIP);
+    expect(gOff.fillStyleCalls, 'Audit #3: off-highway segment emits 0 fillStyle calls').toHaveLength(0);
+    expect(gOff.triangles).toHaveLength(0);
+
+    // 2. Audit #6 P2: ranged_barrage batches all dark beam/crossbar backings & foregrounds to <= 4 fillStyle switches (down from 18..36!)
+    const { s } = createSceneHarness(false);
+    try {
+      const veil = makeBoss({
+        id: 9601,
+        x: 270,
+        y: 260,
+        kind: 'tidebringer-veilcaster',
+        tidebringerId: 'tidebringer-veilcaster',
+        formIndex: 3,
+        telegraphKind: 'ranged_barrage',
+        telegraphTicksLeft: 25,
+        telegraphTotalTicks: 50,
+      });
+      const bossG = new WebGLRecordingGraphics();
+      s.drawAsher(bossG, veil, veil.x, veil.y, 1, 'elite', true);
+      expect(bossG.strokePathCount).toBe(0);
+      expect(bossG.nanCount).toBe(0);
+      // Inspect crossbar & beam triangles at/near defense line (y >= defY - 14)
+      const defY = s.sim.world.defenseLineY;
+      const barrageTris = bossG.triangles.filter(
+        (t) => Math.max(t.y0, t.y1, t.y2) >= defY - 14,
+      );
+      expect(barrageTris.length, 'multi-bolt barrage emits beams + crossbars (>= 18 quads = 36+ tris)').toBeGreaterThanOrEqual(36);
+      const minBarrageOrder = Math.min(...barrageTris.map((t) => t.order));
+      const maxBarrageOrder = Math.max(...barrageTris.map((t) => t.order));
+      const barrageStyleCalls = bossG.fillStyleCalls.filter(
+        (c) => c.order >= minBarrageOrder - 1 && c.order <= maxBarrageOrder,
+      );
+      expect(barrageStyleCalls.length, 'Audit #6: 6-bolt ranged_barrage uses <= 4 batched fillStyle switches instead of 36').toBeLessThanOrEqual(4);
+      const backTris = barrageTris.filter((t) => t.color === 0x0b0e14 || t.color === 0x0d1015);
+      const fgTris = barrageTris.filter((t) => t.color !== 0x0b0e14 && t.color !== 0x0d1015);
+      expect(Math.max(...backTris.map((t) => t.order)), 'Audit #6: all ranged_barrage backings precede all foregrounds').toBeLessThan(
+        Math.min(...fgTris.map((t) => t.order)),
+      );
+
+      // 3. Audit #6 P2: 6-bolt simultaneous drawBarrageBolts volley batches to <= 5 fillStyle switches (down from 30!)
+      const boltExt = s as unknown as {
+        barrageBoltPool: Array<{ active: boolean; elapsedMs: number; lifeMs: number; sx: number; sy: number; tx: number; ty: number }>;
+        drawBarrageBolts: (fx: WebGLRecordingGraphics, flashVisible: boolean, flashIntensity: number) => void;
+      };
+      for (const b of boltExt.barrageBoltPool) b.active = false;
+      for (let i = 0; i < 6; i += 1) {
+        const b = boltExt.barrageBoltPool[i]!;
+        b.active = true;
+        b.elapsedMs = 120;
+        b.lifeMs = 360;
+        b.sx = 150 + i * 48;
+        b.sy = 240;
+        b.tx = 150 + i * 48;
+        b.ty = 760;
+      }
+      const boltG = new WebGLRecordingGraphics();
+      boltExt.drawBarrageBolts(boltG, true, 1.0);
+      expect(boltG.nanCount).toBe(0);
+      expect(boltG.triangles.length, '6-bolt volley renders all trails (36) + 8-gon heads (72) = 108 tris').toBe(108);
+      expect(boltG.fillStyleCalls.length, 'Audit #6: 6 simultaneous barrage bolts batch to <= 5 fillStyle calls instead of 30').toBeLessThanOrEqual(5);
+      const boltBackTris = boltG.triangles.filter((t) => t.color === 0x0d1015);
+      const boltFgTris = boltG.triangles.filter((t) => t.color !== 0x0d1015);
+      expect(Math.max(...boltBackTris.map((t) => t.order)), 'Audit #6: all drawBarrageBolts backings precede all foregrounds').toBeLessThan(
+        Math.min(...boltFgTris.map((t) => t.order)),
+      );
+
+      // 4. Audit #6 P2: Off-highway hordeSpecialFx spit bolt head emits 0 fillStyle calls
+      s.hordeSpecialFx.reset();
+      s.hordeSpecialFx.triggerSpitterAttack(-120, 300, -120, 520, { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1.0 }, 'acid');
+      s.hordeSpecialFx.update(80, { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1.0 });
+      const offFxG = new WebGLRecordingGraphics();
+      (s as unknown as { drawHordeSpecialFx: (g: WebGLRecordingGraphics, flash: boolean) => void }).drawHordeSpecialFx(offFxG, true);
+      expect(offFxG.triangles, 'off-highway spit bolt emits 0 triangles').toHaveLength(0);
+      expect(offFxG.fillStyleCalls, 'Audit #6: off-highway spit bolt head emits 0 wasted fillStyle calls').toHaveLength(0);
     } finally {
       s.events.emit('shutdown');
     }
