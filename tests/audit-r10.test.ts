@@ -574,9 +574,10 @@ describe('R10 5-category audit regressions (R10-1 through R10-6)', () => {
     };
     worldGfx.clear();
     s.drawAsher(worldGfx, f3TeleBoss, 270, 260, 1, 'elite');
-    const chevLines = worldGfx.lineCalls.filter((l) => Math.abs(l.width - 2.8) < 0.05);
-    expect(chevLines.length).toBeGreaterThanOrEqual(3);
-    for (const c of chevLines) {
+    // Commit 22ef619d renders clipped lunge_surge chevrons via fillThickLineFast (Canvas2D clipped fill quads: 3 chevrons x 2 legs = 6 fills)
+    const chevFills = worldGfx.fillCalls.filter((f) => f.color === 0xfa864f);
+    expect(chevFills.length).toBe(6);
+    for (const c of chevFills) {
       expect(contrastRatioHex(c.color, c.alpha, asphalt)).toBeGreaterThanOrEqual(3.0);
     }
 

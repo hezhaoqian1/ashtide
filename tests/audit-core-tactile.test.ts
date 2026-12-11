@@ -2663,7 +2663,7 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
     });
 
     it('preserves bit-identical determinism across all 10 Batch 1 expansion cards and recovers cleanly after a mid-tick exception', () => {
-      // Golden hashes synced after Commit B v11 + cf1facd6 Audit-Fix (#22 excludes ridgebreaker -> 9/10 applied on ridgebreaker)
+      // Golden hashes synced after Commit B v11 + cf1facd6 + d37b24fd (ridgebreaker ends mid-overheat at emberOverheatHoldTicks=19, emberHoldFireTicks=0)
       const r1 = runBatch1All10Scenario('ridgebreaker', 34051);
       const r2 = runBatch1All10Scenario('ridgebreaker', 34051);
       expect(r1.appliedCount).toBe(9);
@@ -2673,7 +2673,7 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
       expect(r1.eventTypes.ember_detonate ?? 0).toBeGreaterThan(0);
       expect(r1.eventTypes.shield_discharge ?? 0).toBeGreaterThan(0);
       expect(r1.eventTypes.deployable_spawn ?? 0).toBeGreaterThan(0);
-      expect(r1.hash).toBe('1aaf3208');
+      expect(r1.hash).toBe('e7c22b60');
       expect(r2.hash).toBe(r1.hash);
       expect(r2.eventLog).toEqual(r1.eventLog);
 
@@ -2709,7 +2709,7 @@ describe('Core Tactile & Card-Rule Parity Audit Batch', () => {
 
       // Immediately after the thrown tick, a fresh run must remain 100% bit-identical (zero leaked scratch flags/refs)
       const afterThrow = runBatch1All10Scenario('ridgebreaker', 34051);
-      expect(afterThrow.hash).toBe('1aaf3208');
+      expect(afterThrow.hash).toBe('e7c22b60');
       expect(afterThrow.eventLog).toEqual(r1.eventLog);
     });
   });
