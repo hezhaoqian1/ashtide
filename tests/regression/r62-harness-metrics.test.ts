@@ -8,9 +8,10 @@ import {
 import type { CdpCloseListener, CdpEventListener } from '../../tools/playtest/cdp.ts';
 import { validateRunReport } from '../../tools/playtest/cli.ts';
 import { buildPlaytestMetaStoragePayload } from '../../tools/playtest/meta-seed.ts';
-import { buildPerfByTide } from '../../tools/playtest/runner.ts';
-import { validateCoreSingleRunProvenance } from '../../tools/playtest/stats.ts';
+import { buildPerfByTide, captureEndPhaseHeapSnapshot } from '../../tools/playtest/runner.ts';
+import { computeHeapSummary, validateCoreSingleRunProvenance } from '../../tools/playtest/stats.ts';
 import type {
+  CdpHeapTimelineSample,
   HarnessResultPayload,
   TelemetrySnapshot,
 } from '../../tools/playtest/types.ts';
@@ -180,6 +181,10 @@ interface VmHarnessSandbox {
   readonly setTelemetry: (snapshot: TelemetrySnapshot) => void;
   readonly setUsedHeapBytes: (bytes: number) => void;
   readonly advanceWallMs: (ms: number) => void;
+  readonly getWallMs: () => number;
+  readonly emitLongTasks: (
+    entries: readonly { readonly startTime: number; readonly duration: number }[],
+  ) => void;
   readonly registerGameRaf: (cb: (virtualNow: number) => void) => number;
   readonly pumpOneNativeRaf: () => boolean;
   readonly resumeFromPause: () => void;
@@ -238,9 +243,22 @@ function createVmHarnessSandboxFromScript(
     }
   }
 
+  let longTaskObserverCallback:
+    | ((list: {
+        getEntries: () => readonly { readonly startTime: number; readonly duration: number }[];
+      }) => void)
+    | null = null;
+
   class FakePerformanceObserver {
+    public constructor(
+      cb?: (list: {
+        getEntries: () => readonly { readonly startTime: number; readonly duration: number }[];
+      }) => void,
+    ) {
+      longTaskObserverCallback = cb ?? null;
+    }
     public observe(): void {
-      // no-op in VM sandbox
+      // active in VM sandbox
     }
     public takeRecords(): readonly unknown[] {
       return [];
@@ -340,6 +358,12 @@ function createVmHarnessSandboxFromScript(
     },
     advanceWallMs: (ms: number) => {
       wallMs += ms;
+    },
+    getWallMs: (): number => wallMs,
+    emitLongTasks: (
+      entries: readonly { readonly startTime: number; readonly duration: number }[],
+    ): void => {
+      longTaskObserverCallback?.({ getEntries: () => entries });
     },
     registerGameRaf: (cb: (virtualNow: number) => void): number =>
       fakeWindow.requestAnimationFrame(cb),
@@ -880,130 +904,220 @@ describe('[R62-5] recordPostFrameMetrics & buildPerfByTide end-phase freeze and 
   });
 });
 
+type PauseWindowKind = 'warmup-complete' | 'end-phase-enter' | 'done' | null;
+
 interface RecordedCdpHeapCall {
   readonly method: string;
-  readonly pausedWindow: 'warmup-complete' | 'end-phase-enter' | 'done' | null;
+  readonly pausedWindow: PauseWindowKind;
   readonly frame: number;
 }
 
-describe('[R62-6] Zero unpaused Performance.getMetrics CDP injection during live progress events', () => {
-  it('emits 0 unpaused Performance.getMetrics calls during live progress notifications while preserving paused warmup-complete and end-phase-enter CDP heap snapshots', async () => {
-    vi.resetModules();
+interface ManagedMockScenarioOptions {
+  readonly omitPerformanceMemory?: boolean;
+  readonly failWarmupGc?: boolean;
+  readonly hangWarmupGcUntilClose?: boolean;
+  readonly initialHeapUsedMb: number;
+  readonly initialHeapTotalMb?: number;
+  readonly onCollectGarbage: (windowKind: PauseWindowKind) => number;
+  readonly maxPumpGuards?: number;
+  readonly setupGame: (ctx: {
+    readonly box: VmHarnessSandbox;
+    readonly setCurrentFrame: (frame: number) => void;
+    readonly setHeapUsedMb: (mb: number) => void;
+    readonly setHeapTotalMb: (mb: number) => void;
+  }) => void;
+}
 
-    const recordedHeapCalls: RecordedCdpHeapCall[] = [];
-    const progressFramesSeen: number[] = [];
-    let activePauseWindow: 'warmup-complete' | 'end-phase-enter' | 'done' | null = null;
-    let currentFrame = 0;
-    let heapUsedMb = 10;
-    let heapTotalMb = 64;
-    let resumeWaiter: (() => void) | null = null;
+interface ManagedMockCdpHarness {
+  readonly CdpClientClass: new () => {
+    on(event: string, listener: CdpEventListener): void;
+    off(event: string, listener: CdpEventListener): void;
+    onClose(listener: CdpCloseListener): () => void;
+    connect(): Promise<void>;
+    close(): void;
+    send<TResult = Record<string, unknown>>(
+      method: string,
+      params?: Record<string, unknown>,
+    ): Promise<TResult>;
+    evaluate<TResult = unknown>(expression: string): Promise<TResult>;
+  };
+  readonly recordedHeapCalls: RecordedCdpHeapCall[];
+  readonly progressFramesSeen: number[];
+  readonly notificationsSeen: Array<Record<string, unknown>>;
+  readonly getActivePauseWindow: () => PauseWindowKind;
+  readonly closeActiveClient: () => void;
+  readonly waitForSimExit: () => Promise<void>;
+}
 
-    class MockCdpClient {
-      private readonly listeners = new Map<string, Set<CdpEventListener>>();
-      private readonly closeListeners = new Set<CdpCloseListener>();
-      private harnessScript = '';
-      private sandbox: VmHarnessSandbox | null = null;
+function createManagedMockCdpHarness(
+  scenario: ManagedMockScenarioOptions,
+): ManagedMockCdpHarness {
+  const recordedHeapCalls: RecordedCdpHeapCall[] = [];
+  const progressFramesSeen: number[] = [];
+  const notificationsSeen: Array<Record<string, unknown>> = [];
+  let activePauseWindow: PauseWindowKind = null;
+  let currentFrame = 0;
+  let heapUsedMb = scenario.initialHeapUsedMb;
+  let heapTotalMb = scenario.initialHeapTotalMb ?? 96;
+  let resumeWaiter: (() => void) | null = null;
+  let pendingGcReject: ((err: Error) => void) | null = null;
+  let activeSimTask: Promise<void> | null = null;
+  let activeClient: ManagedMockCdpClient | null = null;
 
-      public on(event: string, listener: CdpEventListener): void {
-        let set = this.listeners.get(event);
-        if (!set) {
-          set = new Set();
-          this.listeners.set(event, set);
-        }
-        set.add(listener);
+  class ManagedMockCdpClient {
+    private readonly listeners = new Map<string, Set<CdpEventListener>>();
+    private readonly closeListeners = new Set<CdpCloseListener>();
+    private harnessScript = '';
+    private sandbox: VmHarnessSandbox | null = null;
+    private closed = false;
+
+    public constructor() {
+      activeClient = this;
+    }
+
+    public on(event: string, listener: CdpEventListener): void {
+      if (this.closed) {
+        return;
       }
-
-      public off(event: string, listener: CdpEventListener): void {
-        this.listeners.get(event)?.delete(listener);
+      let set = this.listeners.get(event);
+      if (!set) {
+        set = new Set();
+        this.listeners.set(event, set);
       }
+      set.add(listener);
+    }
 
-      public onClose(listener: CdpCloseListener): () => void {
-        this.closeListeners.add(listener);
-        return () => {
-          this.closeListeners.delete(listener);
-        };
+    public off(event: string, listener: CdpEventListener): void {
+      this.listeners.get(event)?.delete(listener);
+    }
+
+    public onClose(listener: CdpCloseListener): () => void {
+      if (this.closed) {
+        return () => undefined;
       }
+      this.closeListeners.add(listener);
+      return () => {
+        this.closeListeners.delete(listener);
+      };
+    }
 
-      public async connect(): Promise<void> {
-        // mock transport ready
+    public async connect(): Promise<void> {
+      // mock transport ready
+    }
+
+    public close(): void {
+      // [R64-4] Mark closed and wake any suspended pause-window waiter immediately so the
+      // simulated frame-pump coroutine exits cleanly without leaking promises or VM sandboxes.
+      this.closed = true;
+      this.listeners.clear();
+      this.closeListeners.clear();
+      const release = resumeWaiter;
+      resumeWaiter = null;
+      release?.();
+      const rejectGc = pendingGcReject;
+      pendingGcReject = null;
+      rejectGc?.(new Error('Mock CDP client closed'));
+    }
+
+    private emit(event: string, params: Record<string, unknown>): void {
+      if (this.closed) {
+        return;
       }
-
-      public close(): void {
-        this.listeners.clear();
-        this.closeListeners.clear();
+      const set = this.listeners.get(event);
+      if (!set) {
+        return;
       }
-
-      private emit(event: string, params: Record<string, unknown>): void {
-        const set = this.listeners.get(event);
-        if (!set) {
-          return;
-        }
-        for (const fn of set) {
-          fn(params);
-        }
+      for (const fn of set) {
+        fn(params);
       }
+    }
 
-      public async send<TResult = Record<string, unknown>>(
-        method: string,
-        params?: Record<string, unknown>,
-      ): Promise<TResult> {
-        if (method === 'Browser.getVersion') {
-          return { product: 'HeadlessChrome/Mock' } as TResult;
-        }
-        if (method === 'Page.addScriptToEvaluateOnNewDocument') {
-          this.harnessScript = typeof params?.['source'] === 'string' ? params['source'] : '';
-          return {} as TResult;
-        }
-        if (method === 'HeapProfiler.collectGarbage') {
-          recordedHeapCalls.push({
-            method,
-            pausedWindow: activePauseWindow,
-            frame: currentFrame,
+    public async send<TResult = Record<string, unknown>>(
+      method: string,
+      params?: Record<string, unknown>,
+    ): Promise<TResult> {
+      if (this.closed) {
+        throw new Error('Mock CDP client closed');
+      }
+      if (method === 'Browser.getVersion') {
+        return { product: 'HeadlessChrome/Mock' } as TResult;
+      }
+      if (method === 'Page.addScriptToEvaluateOnNewDocument') {
+        this.harnessScript = typeof params?.['source'] === 'string' ? params['source'] : '';
+        return {} as TResult;
+      }
+      if (method === 'HeapProfiler.collectGarbage') {
+        recordedHeapCalls.push({
+          method,
+          pausedWindow: activePauseWindow,
+          frame: currentFrame,
+        });
+        if (scenario.hangWarmupGcUntilClose === true && activePauseWindow === 'warmup-complete') {
+          await new Promise<void>((_, reject) => {
+            if (this.closed) {
+              reject(new Error('Mock CDP client closed'));
+              return;
+            }
+            pendingGcReject = reject;
           });
-          if (activePauseWindow === 'warmup-complete') {
-            heapUsedMb = 12.5;
-          } else if (activePauseWindow === 'end-phase-enter') {
-            heapUsedMb = 21.25;
-          }
-          return {} as TResult;
         }
-        if (method === 'Performance.getMetrics') {
-          recordedHeapCalls.push({
-            method,
-            pausedWindow: activePauseWindow,
-            frame: currentFrame,
-          });
-          return {
-            metrics: [
-              { name: 'JSHeapUsedSize', value: heapUsedMb * 1024 * 1024 },
-              { name: 'JSHeapTotalSize', value: heapTotalMb * 1024 * 1024 },
-            ],
-          } as TResult;
+        if (scenario.failWarmupGc === true && activePauseWindow === 'warmup-complete') {
+          throw new Error('HeapProfiler.collectGarbage unavailable');
         }
-        if (method === 'Page.navigate') {
-          void this.runSimulatedNormalGame();
-          return {} as TResult;
+        heapUsedMb = scenario.onCollectGarbage(activePauseWindow);
+        return {} as TResult;
+      }
+      if (method === 'Performance.getMetrics') {
+        recordedHeapCalls.push({
+          method,
+          pausedWindow: activePauseWindow,
+          frame: currentFrame,
+        });
+        return {
+          metrics: [
+            { name: 'JSHeapUsedSize', value: heapUsedMb * 1024 * 1024 },
+            { name: 'JSHeapTotalSize', value: heapTotalMb * 1024 * 1024 },
+          ],
+        } as TResult;
+      }
+      if (method === 'Page.navigate') {
+        if (!this.closed) {
+          activeSimTask = this.runSimulatedGame();
         }
         return {} as TResult;
       }
+      return {} as TResult;
+    }
 
-      public async evaluate<TResult = unknown>(expression: string): Promise<TResult> {
-        if (expression === 'window.__playtestResume()') {
-          activePauseWindow = null;
-          this.sandbox?.resumeFromPause();
-          const release = resumeWaiter;
-          resumeWaiter = null;
-          release?.();
-          return undefined as TResult;
-        }
-        if (expression === 'window.__playtestGetResult()') {
-          return this.sandbox?.getResult() as TResult;
-        }
+    public async evaluate<TResult = unknown>(expression: string): Promise<TResult> {
+      if (this.closed) {
+        throw new Error('Mock CDP client closed');
+      }
+      if (expression === 'window.__playtestResume()') {
+        activePauseWindow = null;
+        this.sandbox?.resumeFromPause();
+        const release = resumeWaiter;
+        resumeWaiter = null;
+        release?.();
         return undefined as TResult;
       }
+      if (expression === 'window.__playtestGetResult()') {
+        return this.sandbox?.getResult() as TResult;
+      }
+      return undefined as TResult;
+    }
 
-      private async runSimulatedNormalGame(): Promise<void> {
-        const box = createVmHarnessSandboxFromScript(this.harnessScript, (rawPayload, parsed) => {
+    private async runSimulatedGame(): Promise<void> {
+      if (this.closed) {
+        return;
+      }
+      const box = createVmHarnessSandboxFromScript(
+        this.harnessScript,
+        (rawPayload, parsed) => {
+          if (this.closed) {
+            return;
+          }
+          notificationsSeen.push(parsed);
           const msgType = parsed['type'];
           if (msgType === 'warmup-complete') {
             activePauseWindow = 'warmup-complete';
@@ -1018,721 +1132,1526 @@ describe('[R62-6] Zero unpaused Performance.getMetrics CDP injection during live
             name: '__playtestNotify',
             payload: rawPayload,
           });
-        });
-        this.sandbox = box;
+        },
+        scenario.omitPerformanceMemory === true ? { omitPerformanceMemory: true } : undefined,
+      );
+      this.sandbox = box;
 
-        let step = 0;
-        const warmupFrames = 2;
-        const measuredCombatFrames = 1260;
-        const lethalStep = warmupFrames + measuredCombatFrames + 1;
-
-        box.setTelemetry(
-          makeTelemetrySnapshot({
-            tick: 0,
-            tide: 1,
-            phase: 'combat',
-            hp: 100,
-            turret: makeTurret(1, false),
-            horde: makeHorde(10),
-          }),
-        );
-
-        const gameLoop = (): void => {
-          step += 1;
-          currentFrame = step;
-          box.advanceWallMs(4);
-          box.setUsedHeapBytes((30 + Math.min(20, Math.floor(step / 60))) * 1024 * 1024);
-          if (step < lethalStep) {
-            heapUsedMb = step <= warmupFrames ? 28.5 : 44.5;
-            box.setTelemetry(
-              makeTelemetrySnapshot({
-                tick: step,
-                tide: 1,
-                phase: 'combat',
-                hp: 100,
-                kills: Math.floor(step / 10),
-                turret: makeTurret(1, false),
-                horde: makeHorde(12),
-              }),
-            );
-          } else {
-            heapUsedMb = 48.75;
-            heapTotalMb = 96;
-            box.setTelemetry(
-              makeTelemetrySnapshot({
-                tick: lethalStep,
-                tide: 1,
-                phase: 'defeat',
-                hp: 0,
-                kills: 126,
-                turret: makeTurret(1, false),
-                horde: makeHorde(12),
-                meta: makeMeta(step >= lethalStep + 1),
-              }),
-            );
-          }
-          box.registerGameRaf(gameLoop);
-        };
-        box.registerGameRaf(gameLoop);
-
-        // Pump frames while yielding on progress & pause windows so any async CDP call runs in its real window
-        for (let guard = 0; guard < 1500; guard += 1) {
-          if (activePauseWindow === 'done') {
-            break;
-          }
-          if (activePauseWindow === 'warmup-complete' || activePauseWindow === 'end-phase-enter') {
-            await new Promise<void>((resolve) => {
-              resumeWaiter = resolve;
-            });
-            continue;
-          }
-          const prevProgressCount = progressFramesSeen.length;
-          if (!box.pumpOneNativeRaf()) {
-            break;
-          }
-          if (progressFramesSeen.length > prevProgressCount) {
-            // Yield event loop while rAF is LIVE (not paused) so any unpaused async CDP call fires now!
-            await new Promise<void>((resolve) => setTimeout(resolve, 0));
-          }
-        }
-      }
-    }
-
-    vi.doMock('../../tools/playtest/process-manager.ts', () => ({
-      DEFAULT_PLAYTEST_PORT: 4173,
-      DEFAULT_TMP_ROOT: tmpdir(),
-      resolveChromePath: () => 'mock-chrome',
-      ensureViteServer: async () => ({
-        baseUrl: 'http://127.0.0.1:4173',
-        port: 4173,
-        reused: true,
-        reusePath: 'reused-existing',
-        stop: async () => undefined,
-      }),
-      launchHeadlessChrome: async () => ({
-        debugPort: 9222,
-        chromeFlags: ['--headless=new'],
-        isAlive: () => true,
-        onExit: () => () => undefined,
-        stop: async () => undefined,
-      }),
-    }));
-
-    vi.doMock('../../tools/playtest/cdp.ts', () => ({
-      CdpClient: MockCdpClient,
-      waitForPageTarget: async () => ({
-        id: 'mock-page',
-        type: 'page',
-        webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/mock',
-      }),
-    }));
-
-    try {
-      const { runPlaytest } = await import('../../tools/playtest/runner.ts');
-      const report = await runPlaytest({
-        mode: 'normal',
-        turret: 'ashrain',
-        policy: 'dumb',
-        warmupFrames: 2,
-        maxFrames: 2000,
-        ticksPerFrame: 1,
-        timeoutMs: 10_000,
+      scenario.setupGame({
+        box,
+        setCurrentFrame: (frame: number) => {
+          currentFrame = frame;
+        },
+        setHeapUsedMb: (mb: number) => {
+          heapUsedMb = mb;
+        },
+        setHeapTotalMb: (mb: number) => {
+          heapTotalMb = mb;
+        },
       });
 
-      // Verify progress events genuinely fired at measuredFrames 600 and 1200 (frames 602, 1202)
-      expect(progressFramesSeen).toEqual([602, 1202]);
-
-      // [R62-6] CRITICAL: 0 unpaused Performance.getMetrics calls during live combat / progress events!
-      const unpausedMetricsCalls = recordedHeapCalls.filter(
-        (c) => c.method === 'Performance.getMetrics' && c.pausedWindow === null,
-      );
-      expect(
-        unpausedMetricsCalls,
-        '[R62-6] live progress events must NOT send unpaused Performance.getMetrics to the renderer',
-      ).toEqual([]);
-
-      // Warmup-complete paused window sampling (pre-GC start + GC + post-GC start) MUST remain intact
-      const warmupCalls = recordedHeapCalls.filter((c) => c.pausedWindow === 'warmup-complete');
-      expect(warmupCalls.map((c) => c.method)).toEqual([
-        'Performance.getMetrics',
-        'HeapProfiler.collectGarbage',
-        'Performance.getMetrics',
-      ]);
-      expect(report.performance.cdpPostGcStartMb).toBe(12.5);
-      expect(report.performance.cdpPostGcStartFrame).toBe(2);
-
-      // End-phase-enter paused window sampling (pre-GC + GC + post-GC) MUST remain intact
-      const endPhaseCalls = recordedHeapCalls.filter((c) => c.pausedWindow === 'end-phase-enter');
-      expect(endPhaseCalls.map((c) => c.method)).toEqual([
-        'Performance.getMetrics',
-        'HeapProfiler.collectGarbage',
-        'Performance.getMetrics',
-      ]);
-      expect(report.performance.cdpJsHeapUsedMb).toBe(48.75);
-      expect(report.performance.cdpJsHeapTotalMb).toBe(96);
-      expect(report.performance.cdpPostGcEndMb).toBe(21.25);
-      expect(report.performance.cdpPostGcEndFrame).toBe(1262);
-      expect(report.performance.cdpRetainedDeltaMb).toBe(8.75);
-      expect(report.performance.cdpHeapTimeline).toEqual([
-        { frame: 2, tide: 1, usedMb: 28.5 },
-        { frame: 1262, tide: 1, usedMb: 48.75 },
-      ]);
-      expect(report.performance.cdpHeapSummary.startMb).toBe(28.5);
-      expect(report.performance.cdpHeapSummary.endMb).toBe(48.75);
-
-      // Synchronous performance.memory timeline remains intact for mid-run heap tracking
-      expect(report.performance.heapSummarySource).toBe('performance_memory');
-      expect(report.performance.heapTimeline.length).toBeGreaterThanOrEqual(20);
-      expect(report.performance.heapSummary.startMb).not.toBeNull();
-      expect(report.performance.heapSummary.endMb).not.toBeNull();
-    } finally {
-      vi.doUnmock('../../tools/playtest/process-manager.ts');
-      vi.doUnmock('../../tools/playtest/cdp.ts');
-      vi.resetModules();
-    }
-  });
-
-  it('emits 0 unpaused Performance.getMetrics calls during >=600-frame stress runs while preserving paused warmup-complete and post-done pre-getResult CDP heap capture', async () => {
-    vi.resetModules();
-
-    const recordedHeapCalls: RecordedCdpHeapCall[] = [];
-    const progressFramesSeen: number[] = [];
-    let activePauseWindow: 'warmup-complete' | 'end-phase-enter' | 'done' | null = null;
-    let currentFrame = 0;
-    let heapUsedMb = 10;
-    let resumeWaiter: (() => void) | null = null;
-
-    class MockStressCdpClient {
-      private readonly listeners = new Map<string, Set<CdpEventListener>>();
-      private harnessScript = '';
-      private sandbox: VmHarnessSandbox | null = null;
-
-      public on(event: string, listener: CdpEventListener): void {
-        let set = this.listeners.get(event);
-        if (!set) {
-          set = new Set();
-          this.listeners.set(event, set);
-        }
-        set.add(listener);
-      }
-
-      public off(event: string, listener: CdpEventListener): void {
-        this.listeners.get(event)?.delete(listener);
-      }
-
-      public onClose(): () => void {
-        return () => undefined;
-      }
-
-      public async connect(): Promise<void> {}
-
-      public close(): void {
-        this.listeners.clear();
-      }
-
-      private emit(event: string, params: Record<string, unknown>): void {
-        const set = this.listeners.get(event);
-        if (!set) {
+      const maxGuards = scenario.maxPumpGuards ?? 1500;
+      for (let guard = 0; guard < maxGuards; guard += 1) {
+        if (this.closed || activePauseWindow === 'done') {
           return;
         }
-        for (const fn of set) {
-          fn(params);
-        }
-      }
-
-      public async send<TResult = Record<string, unknown>>(
-        method: string,
-        params?: Record<string, unknown>,
-      ): Promise<TResult> {
-        if (method === 'Browser.getVersion') {
-          return { product: 'HeadlessChrome/Mock' } as TResult;
-        }
-        if (method === 'Page.addScriptToEvaluateOnNewDocument') {
-          this.harnessScript = typeof params?.['source'] === 'string' ? params['source'] : '';
-          return {} as TResult;
-        }
-        if (method === 'HeapProfiler.collectGarbage') {
-          recordedHeapCalls.push({
-            method,
-            pausedWindow: activePauseWindow,
-            frame: currentFrame,
+        if (activePauseWindow === 'warmup-complete' || activePauseWindow === 'end-phase-enter') {
+          await new Promise<void>((resolve) => {
+            if (this.closed) {
+              resolve();
+              return;
+            }
+            resumeWaiter = resolve;
           });
-          heapUsedMb = activePauseWindow === 'warmup-complete' ? 11.0 : 19.5;
-          return {} as TResult;
-        }
-        if (method === 'Performance.getMetrics') {
-          recordedHeapCalls.push({
-            method,
-            pausedWindow: activePauseWindow,
-            frame: currentFrame,
-          });
-          return {
-            metrics: [
-              { name: 'JSHeapUsedSize', value: heapUsedMb * 1024 * 1024 },
-              { name: 'JSHeapTotalSize', value: 80 * 1024 * 1024 },
-            ],
-          } as TResult;
-        }
-        if (method === 'Page.navigate') {
-          void this.runSimulatedStressGame();
-          return {} as TResult;
-        }
-        return {} as TResult;
-      }
-
-      public async evaluate<TResult = unknown>(expression: string): Promise<TResult> {
-        if (expression === 'window.__playtestResume()') {
-          activePauseWindow = null;
-          this.sandbox?.resumeFromPause();
-          const release = resumeWaiter;
-          resumeWaiter = null;
-          release?.();
-          return undefined as TResult;
-        }
-        if (expression === 'window.__playtestGetResult()') {
-          return this.sandbox?.getResult() as TResult;
-        }
-        return undefined as TResult;
-      }
-
-      private async runSimulatedStressGame(): Promise<void> {
-        const box = createVmHarnessSandboxFromScript(this.harnessScript, (rawPayload, parsed) => {
-          const msgType = parsed['type'];
-          if (msgType === 'warmup-complete') {
-            activePauseWindow = 'warmup-complete';
-          } else if (msgType === 'done') {
-            activePauseWindow = 'done';
-          } else if (msgType === 'progress') {
-            progressFramesSeen.push(Number(parsed['frame']));
+          if (this.closed) {
+            return;
           }
-          this.emit('Runtime.bindingCalled', {
-            name: '__playtestNotify',
-            payload: rawPayload,
-          });
-        });
-        this.sandbox = box;
+          continue;
+        }
+        const prevProgressCount = progressFramesSeen.length;
+        if (!box.pumpOneNativeRaf()) {
+          break;
+        }
+        if (this.closed) {
+          return;
+        }
+        if (progressFramesSeen.length > prevProgressCount) {
+          // Yield event loop while rAF is LIVE (not paused) so any unpaused async CDP call fires now!
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+          if (this.closed) {
+            return;
+          }
+        }
+      }
+    }
+  }
 
-        let step = 0;
-        box.setTelemetry(
-          makeTelemetrySnapshot({
-            tick: 0,
-            tide: 1,
-            phase: 'combat',
-            stressTargetCount: 200,
-            turret: makeTurret(1, false, 'autocannon'),
-            horde: makeHorde(200),
-          }),
-        );
+  return {
+    CdpClientClass: ManagedMockCdpClient,
+    recordedHeapCalls,
+    progressFramesSeen,
+    notificationsSeen,
+    getActivePauseWindow: () => activePauseWindow,
+    closeActiveClient: () => {
+      activeClient?.close();
+    },
+    waitForSimExit: async () => {
+      await activeSimTask;
+    },
+  };
+}
 
-        const gameLoop = (): void => {
-          step += 1;
-          currentFrame = step;
-          box.advanceWallMs(2);
-          heapUsedMb = step <= 2 ? 32.5 : 55.25;
+function mockRunnerDependencies(CdpClientClass: ManagedMockCdpHarness['CdpClientClass']): void {
+  vi.doMock('../../tools/playtest/process-manager.ts', () => ({
+    DEFAULT_PLAYTEST_PORT: 4173,
+    DEFAULT_TMP_ROOT: tmpdir(),
+    resolveChromePath: () => 'mock-chrome',
+    ensureViteServer: async () => ({
+      baseUrl: 'http://127.0.0.1:4173',
+      port: 4173,
+      reused: true,
+      reusePath: 'reused-existing',
+      stop: async () => undefined,
+    }),
+    launchHeadlessChrome: async () => ({
+      debugPort: 9222,
+      chromeFlags: ['--headless=new'],
+      isAlive: () => true,
+      onExit: () => () => undefined,
+      stop: async () => undefined,
+    }),
+  }));
+
+  vi.doMock('../../tools/playtest/cdp.ts', () => ({
+    CdpClient: CdpClientClass,
+    waitForPageTarget: async () => ({
+      id: 'mock-page',
+      type: 'page',
+      webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/mock',
+    }),
+  }));
+}
+
+describe('[R62-6] Zero unpaused Performance.getMetrics CDP injection during live progress events', () => {
+  it(
+    'emits 0 unpaused Performance.getMetrics calls during live progress notifications while preserving paused warmup-complete and end-phase-enter CDP heap snapshots',
+    async () => {
+      vi.resetModules();
+
+      const mock = createManagedMockCdpHarness({
+        initialHeapUsedMb: 10,
+        initialHeapTotalMb: 64,
+        onCollectGarbage: (windowKind) => (windowKind === 'warmup-complete' ? 12.5 : 21.25),
+        setupGame: ({ box, setCurrentFrame, setHeapUsedMb, setHeapTotalMb }) => {
+          let step = 0;
+          const warmupFrames = 2;
+          const measuredCombatFrames = 1260;
+          const lethalStep = warmupFrames + measuredCombatFrames + 1;
+
           box.setTelemetry(
             makeTelemetrySnapshot({
-              tick: step,
+              tick: 0,
               tide: 1,
               phase: 'combat',
-              kills: step,
+              hp: 100,
+              turret: makeTurret(1, false),
+              horde: makeHorde(10),
+            }),
+          );
+
+          const gameLoop = (): void => {
+            step += 1;
+            setCurrentFrame(step);
+            box.advanceWallMs(4);
+            box.setUsedHeapBytes((30 + Math.min(20, Math.floor(step / 60))) * 1024 * 1024);
+            if (step < lethalStep) {
+              setHeapUsedMb(step <= warmupFrames ? 28.5 : 44.5);
+              box.setTelemetry(
+                makeTelemetrySnapshot({
+                  tick: step,
+                  tide: 1,
+                  phase: 'combat',
+                  hp: 100,
+                  kills: Math.floor(step / 10),
+                  turret: makeTurret(1, false),
+                  horde: makeHorde(12),
+                }),
+              );
+            } else {
+              setHeapUsedMb(48.75);
+              setHeapTotalMb(96);
+              box.setTelemetry(
+                makeTelemetrySnapshot({
+                  tick: lethalStep,
+                  tide: 1,
+                  phase: 'defeat',
+                  hp: 0,
+                  kills: 126,
+                  turret: makeTurret(1, false),
+                  horde: makeHorde(12),
+                  meta: makeMeta(step >= lethalStep + 1),
+                }),
+              );
+            }
+            box.registerGameRaf(gameLoop);
+          };
+          box.registerGameRaf(gameLoop);
+        },
+      });
+
+      mockRunnerDependencies(mock.CdpClientClass);
+
+      try {
+        const { runPlaytest } = await import('../../tools/playtest/runner.ts');
+        const report = await runPlaytest({
+          mode: 'normal',
+          turret: 'ashrain',
+          policy: 'dumb',
+          warmupFrames: 2,
+          maxFrames: 2000,
+          ticksPerFrame: 1,
+          timeoutMs: 10_000,
+        });
+
+        // Verify progress events genuinely fired at measuredFrames 600 and 1200 (frames 602, 1202)
+        expect(mock.progressFramesSeen).toEqual([602, 1202]);
+
+        // [R62-6] CRITICAL: 0 unpaused Performance.getMetrics calls during live combat / progress events!
+        const unpausedMetricsCalls = mock.recordedHeapCalls.filter(
+          (c) => c.method === 'Performance.getMetrics' && c.pausedWindow === null,
+        );
+        expect(
+          unpausedMetricsCalls,
+          '[R62-6] live progress events must NOT send unpaused Performance.getMetrics to the renderer',
+        ).toEqual([]);
+
+        // [R62-6 / R64-6] Warmup-complete paused window runs GC first and records post-GC start baseline
+        const warmupCalls = mock.recordedHeapCalls.filter(
+          (c) => c.pausedWindow === 'warmup-complete',
+        );
+        expect(warmupCalls.map((c) => c.method)).toEqual([
+          'HeapProfiler.collectGarbage',
+          'Performance.getMetrics',
+        ]);
+        expect(report.performance.cdpPostGcStartMb).toBe(12.5);
+        expect(report.performance.cdpPostGcStartFrame).toBe(2);
+
+        // End-phase-enter paused window sampling (pre-GC + GC + post-GC) MUST remain intact
+        const endPhaseCalls = mock.recordedHeapCalls.filter(
+          (c) => c.pausedWindow === 'end-phase-enter',
+        );
+        expect(endPhaseCalls.map((c) => c.method)).toEqual([
+          'Performance.getMetrics',
+          'HeapProfiler.collectGarbage',
+          'Performance.getMetrics',
+        ]);
+        expect(report.performance.cdpJsHeapUsedMb).toBe(48.75);
+        expect(report.performance.cdpJsHeapTotalMb).toBe(96);
+        expect(report.performance.cdpPostGcEndMb).toBe(21.25);
+        expect(report.performance.cdpPostGcEndFrame).toBe(1262);
+        expect(report.performance.cdpRetainedDeltaMb).toBe(8.75);
+        expect(report.performance.cdpHeapTimeline).toEqual([
+          { frame: 2, tide: 1, usedMb: 12.5 },
+          { frame: 1262, tide: 1, usedMb: 48.75 },
+        ]);
+        expect(report.performance.cdpHeapSummary.startMb).toBe(12.5);
+        expect(report.performance.cdpHeapSummary.endMb).toBe(48.75);
+
+        // Synchronous performance.memory timeline remains intact for mid-run heap tracking
+        expect(report.performance.heapSummarySource).toBe('performance_memory');
+        expect(report.performance.heapTimeline.length).toBeGreaterThanOrEqual(20);
+        expect(report.performance.heapSummary.startMb).not.toBeNull();
+        expect(report.performance.heapSummary.endMb).not.toBeNull();
+      } finally {
+        mock.closeActiveClient();
+        await mock.waitForSimExit();
+        vi.doUnmock('../../tools/playtest/process-manager.ts');
+        vi.doUnmock('../../tools/playtest/cdp.ts');
+        vi.resetModules();
+      }
+    },
+    20_000,
+  );
+
+  it(
+    'emits 0 unpaused Performance.getMetrics calls during >=600-frame stress runs while preserving paused warmup-complete and post-done pre-getResult CDP heap capture',
+    async () => {
+      vi.resetModules();
+
+      const mock = createManagedMockCdpHarness({
+        initialHeapUsedMb: 10,
+        initialHeapTotalMb: 80,
+        maxPumpGuards: 800,
+        onCollectGarbage: (windowKind) => (windowKind === 'warmup-complete' ? 11.0 : 19.5),
+        setupGame: ({ box, setCurrentFrame, setHeapUsedMb }) => {
+          let step = 0;
+          box.setTelemetry(
+            makeTelemetrySnapshot({
+              tick: 0,
+              tide: 1,
+              phase: 'combat',
               stressTargetCount: 200,
               turret: makeTurret(1, false, 'autocannon'),
               horde: makeHorde(200),
             }),
           );
+
+          const gameLoop = (): void => {
+            step += 1;
+            setCurrentFrame(step);
+            box.advanceWallMs(2);
+            setHeapUsedMb(step <= 2 ? 32.5 : 55.25);
+            box.setTelemetry(
+              makeTelemetrySnapshot({
+                tick: step,
+                tide: 1,
+                phase: 'combat',
+                kills: step,
+                stressTargetCount: 200,
+                turret: makeTurret(1, false, 'autocannon'),
+                horde: makeHorde(200),
+              }),
+            );
+            box.registerGameRaf(gameLoop);
+          };
           box.registerGameRaf(gameLoop);
-        };
-        box.registerGameRaf(gameLoop);
-
-        for (let guard = 0; guard < 800; guard += 1) {
-          if (activePauseWindow === 'done') {
-            break;
-          }
-          if (activePauseWindow === 'warmup-complete') {
-            await new Promise<void>((resolve) => {
-              resumeWaiter = resolve;
-            });
-            continue;
-          }
-          const prevProgressCount = progressFramesSeen.length;
-          if (!box.pumpOneNativeRaf()) {
-            break;
-          }
-          if (progressFramesSeen.length > prevProgressCount) {
-            await new Promise<void>((resolve) => setTimeout(resolve, 0));
-          }
-        }
-      }
-    }
-
-    vi.doMock('../../tools/playtest/process-manager.ts', () => ({
-      DEFAULT_PLAYTEST_PORT: 4173,
-      DEFAULT_TMP_ROOT: tmpdir(),
-      resolveChromePath: () => 'mock-chrome',
-      ensureViteServer: async () => ({
-        baseUrl: 'http://127.0.0.1:4173',
-        port: 4173,
-        reused: true,
-        reusePath: 'reused-existing',
-        stop: async () => undefined,
-      }),
-      launchHeadlessChrome: async () => ({
-        debugPort: 9222,
-        chromeFlags: ['--headless=new'],
-        isAlive: () => true,
-        onExit: () => () => undefined,
-        stop: async () => undefined,
-      }),
-    }));
-
-    vi.doMock('../../tools/playtest/cdp.ts', () => ({
-      CdpClient: MockStressCdpClient,
-      waitForPageTarget: async () => ({
-        id: 'mock-page',
-        type: 'page',
-        webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/mock',
-      }),
-    }));
-
-    try {
-      const { runPlaytest } = await import('../../tools/playtest/runner.ts');
-      const report = await runPlaytest({
-        mode: 'stress',
-        turret: 'ashrain',
-        policy: 'tactical',
-        warmupFrames: 2,
-        maxFrames: 650,
-        ticksPerFrame: 1,
-        timeoutMs: 10_000,
+        },
       });
 
-      expect(progressFramesSeen).toEqual([602]);
-      expect(
-        recordedHeapCalls.filter(
-          (c) => c.method === 'Performance.getMetrics' && c.pausedWindow === null,
-        ),
-        '[R62-6] stress progress event must NOT send unpaused Performance.getMetrics',
-      ).toEqual([]);
-      expect(
-        recordedHeapCalls
-          .filter((c) => c.pausedWindow === 'warmup-complete')
-          .map((c) => c.method),
-      ).toEqual([
-        'Performance.getMetrics',
-        'HeapProfiler.collectGarbage',
-        'Performance.getMetrics',
-      ]);
-      expect(report.performance.cdpPostGcStartMb).toBe(11.0);
-      expect(report.performance.cdpJsHeapUsedMb).toBe(55.25);
-      expect(report.performance.cdpPostGcEndMb).toBe(19.5);
-      expect(report.performance.cdpRetainedDeltaMb).toBe(8.5);
-      expect(report.performance.cdpHeapTimeline).toEqual([
-        { frame: 2, tide: 1, usedMb: 32.5 },
-        { frame: 652, tide: 1, usedMb: 55.25 },
-      ]);
-      expect(report.performance.cdpHeapSummary.startMb).toBe(32.5);
-      expect(report.performance.cdpHeapSummary.endMb).toBe(55.25);
-    } finally {
-      vi.doUnmock('../../tools/playtest/process-manager.ts');
-      vi.doUnmock('../../tools/playtest/cdp.ts');
+      mockRunnerDependencies(mock.CdpClientClass);
+
+      try {
+        const { runPlaytest } = await import('../../tools/playtest/runner.ts');
+        const report = await runPlaytest({
+          mode: 'stress',
+          turret: 'ashrain',
+          policy: 'tactical',
+          warmupFrames: 2,
+          maxFrames: 650,
+          ticksPerFrame: 1,
+          timeoutMs: 10_000,
+        });
+
+        expect(mock.progressFramesSeen).toEqual([602]);
+        expect(
+          mock.recordedHeapCalls.filter(
+            (c) => c.method === 'Performance.getMetrics' && c.pausedWindow === null,
+          ),
+          '[R62-6] stress progress event must NOT send unpaused Performance.getMetrics',
+        ).toEqual([]);
+        expect(
+          mock.recordedHeapCalls
+            .filter((c) => c.pausedWindow === 'warmup-complete')
+            .map((c) => c.method),
+        ).toEqual(['HeapProfiler.collectGarbage', 'Performance.getMetrics']);
+        expect(report.performance.cdpPostGcStartMb).toBe(11.0);
+        expect(report.performance.cdpJsHeapUsedMb).toBe(55.25);
+        expect(report.performance.cdpPostGcEndMb).toBe(19.5);
+        expect(report.performance.cdpRetainedDeltaMb).toBe(8.5);
+        expect(report.performance.cdpHeapTimeline).toEqual([
+          { frame: 2, tide: 1, usedMb: 11.0 },
+          { frame: 652, tide: 1, usedMb: 55.25 },
+        ]);
+        expect(report.performance.cdpHeapSummary.startMb).toBe(11.0);
+        expect(report.performance.cdpHeapSummary.endMb).toBe(55.25);
+      } finally {
+        mock.closeActiveClient();
+        await mock.waitForSimExit();
+        vi.doUnmock('../../tools/playtest/process-manager.ts');
+        vi.doUnmock('../../tools/playtest/cdp.ts');
+        vi.resetModules();
+      }
+    },
+    20_000,
+  );
+
+  it(
+    'falls back cleanly to a 2-endpoint cdp_timeline with distinct startMb < endMb, 0 unpaused Performance.getMetrics, and valid report provenance when window.performance.memory is undefined (including warmupFrames=0)',
+    async () => {
       vi.resetModules();
-    }
-  });
 
-  it('falls back cleanly to a 2-endpoint cdp_timeline with distinct startMb < endMb, 0 unpaused Performance.getMetrics, and valid report provenance when window.performance.memory is undefined (including warmupFrames=0)', async () => {
-    vi.resetModules();
+      const mock = createManagedMockCdpHarness({
+        omitPerformanceMemory: true,
+        initialHeapUsedMb: 24.5,
+        initialHeapTotalMb: 64,
+        maxPumpGuards: 800,
+        onCollectGarbage: (windowKind) => (windowKind === 'warmup-complete' ? 14.0 : 22.75),
+        setupGame: ({ box, setCurrentFrame, setHeapUsedMb, setHeapTotalMb }) => {
+          let step = 0;
+          const measuredCombatFrames = 650;
+          const lethalStep = measuredCombatFrames + 1;
 
-    const recordedHeapCalls: RecordedCdpHeapCall[] = [];
-    const progressFramesSeen: number[] = [];
-    let activePauseWindow: 'warmup-complete' | 'end-phase-enter' | 'done' | null = null;
-    let currentFrame = 0;
-    let heapUsedMb = 24.5;
-    let heapTotalMb = 64;
-    let resumeWaiter: (() => void) | null = null;
+          box.setTelemetry(
+            makeTelemetrySnapshot({
+              tick: 0,
+              tide: 1,
+              phase: 'combat',
+              hp: 100,
+              turret: makeTurret(1, false),
+              horde: makeHorde(10),
+            }),
+          );
 
-    class MockFallbackCdpClient {
-      private readonly listeners = new Map<string, Set<CdpEventListener>>();
-      private harnessScript = '';
-      private sandbox: VmHarnessSandbox | null = null;
-
-      public on(event: string, listener: CdpEventListener): void {
-        let set = this.listeners.get(event);
-        if (!set) {
-          set = new Set();
-          this.listeners.set(event, set);
-        }
-        set.add(listener);
-      }
-
-      public off(event: string, listener: CdpEventListener): void {
-        this.listeners.get(event)?.delete(listener);
-      }
-
-      public onClose(): () => void {
-        return () => undefined;
-      }
-
-      public async connect(): Promise<void> {}
-
-      public close(): void {
-        this.listeners.clear();
-      }
-
-      private emit(event: string, params: Record<string, unknown>): void {
-        const set = this.listeners.get(event);
-        if (!set) {
-          return;
-        }
-        for (const fn of set) {
-          fn(params);
-        }
-      }
-
-      public async send<TResult = Record<string, unknown>>(
-        method: string,
-        params?: Record<string, unknown>,
-      ): Promise<TResult> {
-        if (method === 'Browser.getVersion') {
-          return { product: 'HeadlessChrome/Mock' } as TResult;
-        }
-        if (method === 'Page.addScriptToEvaluateOnNewDocument') {
-          this.harnessScript = typeof params?.['source'] === 'string' ? params['source'] : '';
-          return {} as TResult;
-        }
-        if (method === 'HeapProfiler.collectGarbage') {
-          recordedHeapCalls.push({
-            method,
-            pausedWindow: activePauseWindow,
-            frame: currentFrame,
-          });
-          if (activePauseWindow === 'warmup-complete') {
-            heapUsedMb = 14.0;
-          } else if (activePauseWindow === 'end-phase-enter') {
-            heapUsedMb = 22.75;
-          }
-          return {} as TResult;
-        }
-        if (method === 'Performance.getMetrics') {
-          recordedHeapCalls.push({
-            method,
-            pausedWindow: activePauseWindow,
-            frame: currentFrame,
-          });
-          return {
-            metrics: [
-              { name: 'JSHeapUsedSize', value: heapUsedMb * 1024 * 1024 },
-              { name: 'JSHeapTotalSize', value: heapTotalMb * 1024 * 1024 },
-            ],
-          } as TResult;
-        }
-        if (method === 'Page.navigate') {
-          void this.runSimulatedFallbackGame();
-          return {} as TResult;
-        }
-        return {} as TResult;
-      }
-
-      public async evaluate<TResult = unknown>(expression: string): Promise<TResult> {
-        if (expression === 'window.__playtestResume()') {
-          activePauseWindow = null;
-          this.sandbox?.resumeFromPause();
-          const release = resumeWaiter;
-          resumeWaiter = null;
-          release?.();
-          return undefined as TResult;
-        }
-        if (expression === 'window.__playtestGetResult()') {
-          return this.sandbox?.getResult() as TResult;
-        }
-        return undefined as TResult;
-      }
-
-      private async runSimulatedFallbackGame(): Promise<void> {
-        const box = createVmHarnessSandboxFromScript(
-          this.harnessScript,
-          (rawPayload, parsed) => {
-            const msgType = parsed['type'];
-            if (msgType === 'warmup-complete') {
-              activePauseWindow = 'warmup-complete';
-            } else if (msgType === 'end-phase-enter') {
-              activePauseWindow = 'end-phase-enter';
-            } else if (msgType === 'done') {
-              activePauseWindow = 'done';
-            } else if (msgType === 'progress') {
-              progressFramesSeen.push(Number(parsed['frame']));
+          const gameLoop = (): void => {
+            step += 1;
+            setCurrentFrame(step);
+            box.advanceWallMs(4);
+            if (step < lethalStep) {
+              setHeapUsedMb(41.0);
+              box.setTelemetry(
+                makeTelemetrySnapshot({
+                  tick: step,
+                  tide: 1,
+                  phase: 'combat',
+                  hp: 100,
+                  kills: Math.floor(step / 10),
+                  turret: makeTurret(1, false),
+                  horde: makeHorde(12),
+                }),
+              );
+            } else {
+              setHeapUsedMb(52.25);
+              setHeapTotalMb(96);
+              box.setTelemetry(
+                makeTelemetrySnapshot({
+                  tick: lethalStep,
+                  tide: 1,
+                  phase: 'defeat',
+                  hp: 0,
+                  kills: 65,
+                  turret: makeTurret(1, false),
+                  horde: makeHorde(12),
+                  meta: makeMeta(step >= lethalStep + 1),
+                }),
+              );
             }
-            this.emit('Runtime.bindingCalled', {
-              name: '__playtestNotify',
-              payload: rawPayload,
-            });
-          },
-          { omitPerformanceMemory: true },
+            box.registerGameRaf(gameLoop);
+          };
+          box.registerGameRaf(gameLoop);
+        },
+      });
+
+      mockRunnerDependencies(mock.CdpClientClass);
+
+      try {
+        const { runPlaytest } = await import('../../tools/playtest/runner.ts');
+        const report = await runPlaytest({
+          mode: 'normal',
+          turret: 'ashrain',
+          policy: 'dumb',
+          warmupFrames: 0,
+          maxFrames: 1000,
+          ticksPerFrame: 1,
+          timeoutMs: 10_000,
+        });
+
+        expect(mock.progressFramesSeen).toEqual([600]);
+        expect(
+          mock.recordedHeapCalls.filter(
+            (c) => c.method === 'Performance.getMetrics' && c.pausedWindow === null,
+          ),
+          '[R62-6] fallback run must emit 0 unpaused Performance.getMetrics calls',
+        ).toEqual([]);
+
+        const warmupCalls = mock.recordedHeapCalls.filter(
+          (c) => c.pausedWindow === 'warmup-complete',
         );
-        this.sandbox = box;
+        expect(warmupCalls.map((c) => c.method)).toEqual([
+          'HeapProfiler.collectGarbage',
+          'Performance.getMetrics',
+        ]);
+        expect(warmupCalls.every((c) => c.frame === 0)).toBe(true);
 
-        let step = 0;
-        const measuredCombatFrames = 650;
-        const lethalStep = measuredCombatFrames + 1;
+        // performance.memory was undefined -> clean fallback to 2-endpoint cdp_timeline (post-GC start -> pre-GC end)
+        expect(report.performance.heapTimeline).toEqual([]);
+        expect(report.performance.heapPeakMb).toBeNull();
+        expect(report.performance.heapSummarySource).toBe('cdp_timeline');
+        expect(report.performance.cdpHeapTimeline.length).toBeGreaterThanOrEqual(2);
+        expect(report.performance.cdpHeapTimeline).toEqual([
+          { frame: 0, tide: 1, usedMb: 14.0 },
+          { frame: 650, tide: 1, usedMb: 52.25 },
+        ]);
+        expect(report.performance.cdpHeapSummary.startMb).toBe(14.0);
+        expect(report.performance.cdpHeapSummary.endMb).toBe(52.25);
+        expect(report.performance.cdpHeapSummary.startMb!).toBeLessThan(
+          report.performance.cdpHeapSummary.endMb!,
+        );
+        expect(report.performance.heapSummary.startMb).toBe(14.0);
+        expect(report.performance.heapSummary.endMb).toBe(52.25);
+        expect(report.performance.cdpPostGcStartMb).toBe(14.0);
+        expect(report.performance.cdpPostGcStartFrame).toBe(0);
+        expect(report.performance.cdpPostGcEndMb).toBe(22.75);
+        expect(report.performance.cdpPostGcEndFrame).toBe(650);
+        expect(report.performance.cdpRetainedDeltaMb).toBe(8.75);
 
-        box.setTelemetry(
+        // Final report MUST pass both core single-run provenance and CLI run-report validation
+        expect(
+          validateCoreSingleRunProvenance(report, 'r62-6-memory-fallback', { allowDirty: true }),
+        ).toEqual([]);
+        expect(
+          validateRunReport('r62-6-memory-fallback', report, { allowDirty: true }),
+        ).toEqual({ ok: true, errors: [] });
+      } finally {
+        mock.closeActiveClient();
+        await mock.waitForSimExit();
+        vi.doUnmock('../../tools/playtest/process-manager.ts');
+        vi.doUnmock('../../tools/playtest/cdp.ts');
+        vi.resetModules();
+      }
+    },
+    20_000,
+  );
+});
+
+describe('[R64-6] cdpHeapTimeline start baseline uses post-GC steady-state heap (no cold-boot pre-GC distortion)', () => {
+  it(
+    'records post-GC warmup start (20 MB, not cold-boot pre-GC 65 MB) in cdpHeapTimeline so cdp_timeline fallback reports startMb=20, endMb=45, peakMb=45, positive delta, and cdpRetainedDeltaMb=4',
+    async () => {
+      vi.resetModules();
+
+      const mock = createManagedMockCdpHarness({
+        omitPerformanceMemory: true,
+        initialHeapUsedMb: 65,
+        initialHeapTotalMb: 128,
+        onCollectGarbage: (windowKind) => (windowKind === 'warmup-complete' ? 20 : 24),
+        setupGame: ({ box, setCurrentFrame, setHeapUsedMb }) => {
+          let step = 0;
+          const warmupFrames = 2;
+          const measuredCombatFrames = 650;
+          const lethalStep = warmupFrames + measuredCombatFrames + 1;
+
+          box.setTelemetry(
+            makeTelemetrySnapshot({
+              tick: 0,
+              tide: 1,
+              phase: 'combat',
+              hp: 100,
+              turret: makeTurret(1, false),
+              horde: makeHorde(10),
+            }),
+          );
+
+          const gameLoop = (): void => {
+            step += 1;
+            setCurrentFrame(step);
+            box.advanceWallMs(4);
+            if (step <= warmupFrames) {
+              // Cold-boot / Phaser initialization pre-GC garbage sits at 65 MB before warmup GC
+              setHeapUsedMb(65);
+              box.setTelemetry(
+                makeTelemetrySnapshot({
+                  tick: step,
+                  tide: 1,
+                  phase: 'combat',
+                  hp: 100,
+                  kills: 0,
+                  turret: makeTurret(1, false),
+                  horde: makeHorde(10),
+                }),
+              );
+            } else if (step < lethalStep) {
+              setHeapUsedMb(38);
+              box.setTelemetry(
+                makeTelemetrySnapshot({
+                  tick: step,
+                  tide: 1,
+                  phase: 'combat',
+                  hp: 100,
+                  kills: Math.floor((step - warmupFrames) / 10),
+                  turret: makeTurret(1, false),
+                  horde: makeHorde(12),
+                }),
+              );
+            } else {
+              // End-of-run working-set pre-GC heap is 45 MB (+25 MB net over 20 MB post-GC start)
+              setHeapUsedMb(45);
+              box.setTelemetry(
+                makeTelemetrySnapshot({
+                  tick: lethalStep,
+                  tide: 1,
+                  phase: 'defeat',
+                  hp: 0,
+                  kills: 65,
+                  turret: makeTurret(1, false),
+                  horde: makeHorde(12),
+                  meta: makeMeta(step >= lethalStep + 1),
+                }),
+              );
+            }
+            box.registerGameRaf(gameLoop);
+          };
+          box.registerGameRaf(gameLoop);
+        },
+      });
+
+      mockRunnerDependencies(mock.CdpClientClass);
+
+      try {
+        const { runPlaytest } = await import('../../tools/playtest/runner.ts');
+        const report = await runPlaytest({
+          mode: 'normal',
+          turret: 'ashrain',
+          policy: 'dumb',
+          warmupFrames: 2,
+          maxFrames: 1000,
+          ticksPerFrame: 1,
+          timeoutMs: 10_000,
+        });
+
+        expect(mock.progressFramesSeen).toEqual([602]);
+        expect(
+          mock.recordedHeapCalls.filter(
+            (c) => c.method === 'Performance.getMetrics' && c.pausedWindow === null,
+          ),
+          '[R62-6/R64-6] must emit 0 unpaused Performance.getMetrics calls',
+        ).toEqual([]);
+
+        expect(report.performance.heapSummarySource).toBe('cdp_timeline');
+        expect(
+          report.performance.heapSummary,
+          '[R64-6] cdp_timeline fallback must use post-GC warmup start (20 MB) -> end pre-GC (45 MB), not cold-boot pre-GC 65 MB',
+        ).toEqual({
+          startMb: 20,
+          peakMb: 45,
+          endMb: 45,
+          slopeMbPer1kFrames: null,
+        });
+        expect(report.performance.cdpHeapSummary).toEqual({
+          startMb: 20,
+          peakMb: 45,
+          endMb: 45,
+          slopeMbPer1kFrames: null,
+        });
+        expect(
+          report.performance.heapSummary.endMb! - report.performance.heapSummary.startMb!,
+          '[R64-6] cdp_timeline fallback must preserve positive working-set growth (+25 MB), not negative cold-boot slope (-20 MB)',
+        ).toBe(25);
+        expect(report.performance.cdpHeapTimeline).toEqual([
+          { frame: 2, tide: 1, usedMb: 20 },
+          { frame: 652, tide: 1, usedMb: 45 },
+        ]);
+
+        const warmupCalls = mock.recordedHeapCalls.filter(
+          (c) => c.pausedWindow === 'warmup-complete',
+        );
+        expect(warmupCalls.map((c) => c.method)).toEqual([
+          'HeapProfiler.collectGarbage',
+          'Performance.getMetrics',
+        ]);
+
+        const endPhaseCalls = mock.recordedHeapCalls.filter(
+          (c) => c.pausedWindow === 'end-phase-enter',
+        );
+        expect(endPhaseCalls.map((c) => c.method)).toEqual([
+          'Performance.getMetrics',
+          'HeapProfiler.collectGarbage',
+          'Performance.getMetrics',
+        ]);
+        expect(report.performance.cdpJsHeapUsedMb).toBe(45);
+        expect(report.performance.cdpPostGcStartMb).toBe(20);
+        expect(report.performance.cdpPostGcStartFrame).toBe(2);
+        expect(report.performance.cdpPostGcEndMb).toBe(24);
+        expect(report.performance.cdpPostGcEndFrame).toBe(652);
+        expect(report.performance.cdpRetainedDeltaMb).toBe(4);
+
+        expect(
+          validateCoreSingleRunProvenance(report, 'r64-6-cdp-timeline', { allowDirty: true }),
+        ).toEqual([]);
+        expect(
+          validateRunReport('r64-6-cdp-timeline', report, { allowDirty: true }),
+        ).toEqual({ ok: true, errors: [] });
+      } finally {
+        mock.closeActiveClient();
+        await mock.waitForSimExit();
+        vi.doUnmock('../../tools/playtest/process-manager.ts');
+        vi.doUnmock('../../tools/playtest/cdp.ts');
+        vi.resetModules();
+      }
+    },
+    20_000,
+  );
+
+  it(
+    'falls back once to paused Performance.getMetrics for cdpHeapTimeline[0] when warmup HeapProfiler.collectGarbage fails',
+    async () => {
+      vi.resetModules();
+
+      const mock = createManagedMockCdpHarness({
+        omitPerformanceMemory: true,
+        failWarmupGc: true,
+        initialHeapUsedMb: 31.5,
+        onCollectGarbage: () => 24,
+        setupGame: ({ box, setCurrentFrame, setHeapUsedMb }) => {
+          let step = 0;
+          box.setTelemetry(
+            makeTelemetrySnapshot({
+              tick: 0,
+              tide: 1,
+              phase: 'combat',
+              hp: 100,
+              turret: makeTurret(1, false),
+              horde: makeHorde(8),
+            }),
+          );
+          const gameLoop = (): void => {
+            step += 1;
+            setCurrentFrame(step);
+            box.advanceWallMs(4);
+            if (step <= 2) {
+              setHeapUsedMb(31.5);
+              box.setTelemetry(
+                makeTelemetrySnapshot({
+                  tick: step,
+                  tide: 1,
+                  phase: 'combat',
+                  hp: 100,
+                  turret: makeTurret(1, false),
+                  horde: makeHorde(8),
+                }),
+              );
+            } else if (step <= 12) {
+              setHeapUsedMb(40);
+              box.setTelemetry(
+                makeTelemetrySnapshot({
+                  tick: step,
+                  tide: 1,
+                  phase: 'combat',
+                  hp: 100,
+                  kills: step - 2,
+                  turret: makeTurret(1, false),
+                  horde: makeHorde(8),
+                }),
+              );
+            } else {
+              setHeapUsedMb(45);
+              box.setTelemetry(
+                makeTelemetrySnapshot({
+                  tick: 13,
+                  tide: 1,
+                  phase: 'defeat',
+                  hp: 0,
+                  kills: 10,
+                  turret: makeTurret(1, false),
+                  horde: makeHorde(8),
+                  meta: makeMeta(step >= 14),
+                }),
+              );
+            }
+            box.registerGameRaf(gameLoop);
+          };
+          box.registerGameRaf(gameLoop);
+        },
+      });
+
+      mockRunnerDependencies(mock.CdpClientClass);
+
+      try {
+        const { runPlaytest } = await import('../../tools/playtest/runner.ts');
+        const report = await runPlaytest({
+          mode: 'normal',
+          turret: 'ashrain',
+          policy: 'dumb',
+          warmupFrames: 2,
+          maxFrames: 100,
+          ticksPerFrame: 1,
+          timeoutMs: 10_000,
+        });
+
+        expect(
+          mock.recordedHeapCalls.filter(
+            (c) => c.method === 'Performance.getMetrics' && c.pausedWindow === null,
+          ),
+        ).toEqual([]);
+        const warmupCalls = mock.recordedHeapCalls.filter(
+          (c) => c.pausedWindow === 'warmup-complete',
+        );
+        expect(warmupCalls.map((c) => c.method)).toEqual([
+          'HeapProfiler.collectGarbage',
+          'Performance.getMetrics',
+        ]);
+        expect(report.performance.cdpPostGcStartMb).toBeNull();
+        expect(report.performance.cdpPostGcStartFrame).toBeNull();
+        expect(report.performance.cdpRetainedDeltaMb).toBeNull();
+        expect(report.performance.cdpHeapTimeline).toEqual([
+          { frame: 2, tide: 1, usedMb: 31.5 },
+          { frame: 12, tide: 1, usedMb: 45 },
+        ]);
+        expect(report.performance.heapSummarySource).toBe('cdp_timeline');
+        expect(report.performance.heapSummary).toEqual({
+          startMb: 31.5,
+          peakMb: 45,
+          endMb: 45,
+          slopeMbPer1kFrames: null,
+        });
+        expect(
+          validateCoreSingleRunProvenance(report, 'r64-6-gc-fallback', { allowDirty: true }),
+        ).toEqual([]);
+      } finally {
+        mock.closeActiveClient();
+        await mock.waitForSimExit();
+        vi.doUnmock('../../tools/playtest/process-manager.ts');
+        vi.doUnmock('../../tools/playtest/cdp.ts');
+        vi.resetModules();
+      }
+    },
+    20_000,
+  );
+});
+
+describe('[R64-7] Boundary-frame sampling parity (frame-1 defeat heap retention & zero-measured-frame isolation)', () => {
+  it(
+    'preserves end-phase heap snapshot in cdpHeapTimeline on warmupFrames=0 frame-1 defeat, warmupFrames>0 first-post-warmup-frame defeat, and same-frame captureEndPhaseHeapSnapshot calls',
+    async () => {
+      // (a) warmupFrames=0, frame 1 immediately enters defeat (measuredFrames=0, renderedFrames>=2)
+      vi.resetModules();
+      const mockZeroWarmup = createManagedMockCdpHarness({
+        omitPerformanceMemory: true,
+        initialHeapUsedMb: 60,
+        onCollectGarbage: (windowKind) => (windowKind === 'warmup-complete' ? 20 : 24),
+        setupGame: ({ box, setCurrentFrame, setHeapUsedMb }) => {
+          let step = 0;
+          box.setTelemetry(
+            makeTelemetrySnapshot({
+              tick: 0,
+              tide: 1,
+              phase: 'combat',
+              hp: 100,
+              turret: makeTurret(1, false),
+              horde: makeHorde(6),
+            }),
+          );
+          const gameLoop = (): void => {
+            step += 1;
+            setCurrentFrame(step);
+            box.advanceWallMs(4);
+            setHeapUsedMb(45);
+            box.setTelemetry(
+              makeTelemetrySnapshot({
+                tick: 1,
+                tide: 1,
+                phase: 'defeat',
+                hp: 0,
+                kills: 0,
+                turret: makeTurret(1, false),
+                horde: makeHorde(6),
+                meta: makeMeta(step >= 2),
+              }),
+            );
+            box.registerGameRaf(gameLoop);
+          };
+          box.registerGameRaf(gameLoop);
+        },
+      });
+      mockRunnerDependencies(mockZeroWarmup.CdpClientClass);
+
+      try {
+        const { runPlaytest } = await import('../../tools/playtest/runner.ts');
+        const report = await runPlaytest({
+          mode: 'normal',
+          turret: 'ashrain',
+          policy: 'dumb',
+          warmupFrames: 0,
+          maxFrames: 100,
+          ticksPerFrame: 1,
+          timeoutMs: 10_000,
+        });
+
+        expect(report.gameplay.outcome).toBe('defeat');
+        expect(report.gameplay.measuredFrames).toBe(0);
+        expect(report.gameplay.renderedFrames).toBeGreaterThanOrEqual(2);
+        expect(
+          report.performance.cdpHeapTimeline,
+          '[R64-7(1)] warmupFrames=0 frame-1 defeat must NOT silently drop the end-phase 45 MB heap sample',
+        ).toEqual([
+          { frame: 0, tide: 1, usedMb: 20 },
+          { frame: 1, tide: 1, usedMb: 45 },
+        ]);
+        expect(report.performance.cdpPostGcStartFrame).toBe(0);
+        expect(report.performance.cdpPostGcEndFrame).toBe(1);
+        expect(report.performance.cdpPostGcEndFrame!).toBeLessThanOrEqual(
+          report.gameplay.renderedFrames,
+        );
+        expect(report.performance.cdpHeapSummary).toEqual({
+          startMb: 20,
+          peakMb: 45,
+          endMb: 45,
+          slopeMbPer1kFrames: null,
+        });
+        expect(report.performance.heapSummarySource).toBe('cdp_timeline');
+        expect(report.performance.heapSummary).toEqual({
+          startMb: 20,
+          peakMb: 45,
+          endMb: 45,
+          slopeMbPer1kFrames: null,
+        });
+        expect(report.performance.cdpRetainedDeltaMb).toBe(4);
+      } finally {
+        mockZeroWarmup.closeActiveClient();
+        await mockZeroWarmup.waitForSimExit();
+        vi.doUnmock('../../tools/playtest/process-manager.ts');
+        vi.doUnmock('../../tools/playtest/cdp.ts');
+        vi.resetModules();
+      }
+
+      // (b) warmupFrames=2, warmup completes at frame 2, then frame 3 (first post-warmup frame) immediately enters defeat
+      const mockPostWarmup = createManagedMockCdpHarness({
+        omitPerformanceMemory: true,
+        initialHeapUsedMb: 55,
+        onCollectGarbage: (windowKind) => (windowKind === 'warmup-complete' ? 20 : 24),
+        setupGame: ({ box, setCurrentFrame, setHeapUsedMb }) => {
+          let step = 0;
+          box.setTelemetry(
+            makeTelemetrySnapshot({
+              tick: 0,
+              tide: 1,
+              phase: 'combat',
+              hp: 100,
+              turret: makeTurret(1, false),
+              horde: makeHorde(6),
+            }),
+          );
+          const gameLoop = (): void => {
+            step += 1;
+            setCurrentFrame(step);
+            box.advanceWallMs(4);
+            if (step <= 2) {
+              setHeapUsedMb(55);
+              box.setTelemetry(
+                makeTelemetrySnapshot({
+                  tick: step,
+                  tide: 1,
+                  phase: 'combat',
+                  hp: 100,
+                  turret: makeTurret(1, false),
+                  horde: makeHorde(6),
+                }),
+              );
+            } else {
+              setHeapUsedMb(45);
+              box.setTelemetry(
+                makeTelemetrySnapshot({
+                  tick: 3,
+                  tide: 1,
+                  phase: 'defeat',
+                  hp: 0,
+                  turret: makeTurret(1, false),
+                  horde: makeHorde(6),
+                  meta: makeMeta(step >= 4),
+                }),
+              );
+            }
+            box.registerGameRaf(gameLoop);
+          };
+          box.registerGameRaf(gameLoop);
+        },
+      });
+      mockRunnerDependencies(mockPostWarmup.CdpClientClass);
+
+      try {
+        const { runPlaytest } = await import('../../tools/playtest/runner.ts');
+        const report = await runPlaytest({
+          mode: 'normal',
+          turret: 'ashrain',
+          policy: 'dumb',
+          warmupFrames: 2,
+          maxFrames: 100,
+          ticksPerFrame: 1,
+          timeoutMs: 10_000,
+        });
+
+        expect(report.gameplay.measuredFrames).toBe(0);
+        expect(
+          report.performance.cdpHeapTimeline,
+          '[R64-7(1)] first post-warmup frame defeat must retain both warmup start and end-phase heap samples',
+        ).toEqual([
+          { frame: 2, tide: 1, usedMb: 20 },
+          { frame: 3, tide: 1, usedMb: 45 },
+        ]);
+        expect(report.performance.cdpPostGcStartFrame).toBe(2);
+        expect(report.performance.cdpPostGcEndFrame).toBe(3);
+        expect(report.performance.cdpRetainedDeltaMb).toBe(4);
+      } finally {
+        mockPostWarmup.closeActiveClient();
+        await mockPostWarmup.waitForSimExit();
+        vi.doUnmock('../../tools/playtest/process-manager.ts');
+        vi.doUnmock('../../tools/playtest/cdp.ts');
+        vi.resetModules();
+      }
+
+      // (c) Direct captureEndPhaseHeapSnapshot defense-in-depth & strict explicit warmupStartFrame semantics:
+      // 1a. Explicit warmupStartFrame=0 with sole frame=0 warmup baseline retains end sample, 2nd call idempotent
+      const sameFrameTimeline: CdpHeapTimelineSample[] = [{ frame: 0, tide: 1, usedMb: 20 }];
+      const snap = await captureEndPhaseHeapSnapshot({
+        isSettled: () => false,
+        drainPendingHeapSamples: async () => undefined,
+        endFrame: 0,
+        endTide: 1,
+        cdpHeapTimeline: sameFrameTimeline,
+        readHeapUsedMb: async () => 45,
+        collectPostGcMb: async () => 24,
+        warmupStartFrame: 0,
+      });
+      expect(snap).toEqual({
+        preGcUsedMb: 45,
+        preGcTotalMb: null,
+        postGcEndMb: 24,
+        postGcEndFrame: 0,
+      });
+      expect(
+        sameFrameTimeline,
+        '[R64-7(1)] captureEndPhaseHeapSnapshot must retain endFrame=0 sample when warmupStartFrame=0 matches sole baseline',
+      ).toEqual([
+        { frame: 0, tide: 1, usedMb: 20 },
+        { frame: 0, tide: 1, usedMb: 45 },
+      ]);
+      expect(computeHeapSummary(sameFrameTimeline)).toEqual({
+        startMb: 20,
+        peakMb: 45,
+        endMb: 45,
+        slopeMbPer1kFrames: null,
+      });
+      // Idempotency: a duplicate call at frame=0 must not push a 3rd entry
+      await captureEndPhaseHeapSnapshot({
+        isSettled: () => false,
+        drainPendingHeapSamples: async () => undefined,
+        endFrame: 0,
+        endTide: 1,
+        cdpHeapTimeline: sameFrameTimeline,
+        readHeapUsedMb: async () => 99,
+        collectPostGcMb: async () => 30,
+        warmupStartFrame: 0,
+      });
+      expect(sameFrameTimeline.length).toBe(2);
+      expect(sameFrameTimeline).toEqual([
+        { frame: 0, tide: 1, usedMb: 20 },
+        { frame: 0, tide: 1, usedMb: 45 },
+      ]);
+
+      // 1b. Explicit warmupStartFrame=2 with sole frame=2 warmup baseline retains end sample, 2nd call idempotent
+      const sameFrameTwoTimeline: CdpHeapTimelineSample[] = [{ frame: 2, tide: 1, usedMb: 20 }];
+      const snapFrameTwo = await captureEndPhaseHeapSnapshot({
+        isSettled: () => false,
+        drainPendingHeapSamples: async () => undefined,
+        endFrame: 2,
+        endTide: 1,
+        cdpHeapTimeline: sameFrameTwoTimeline,
+        readHeapUsedMb: async () => 48,
+        collectPostGcMb: async () => 26,
+        warmupStartFrame: 2,
+      });
+      expect(snapFrameTwo).toEqual({
+        preGcUsedMb: 48,
+        preGcTotalMb: null,
+        postGcEndMb: 26,
+        postGcEndFrame: 2,
+      });
+      expect(sameFrameTwoTimeline.length).toBe(2);
+      expect(sameFrameTwoTimeline).toEqual([
+        { frame: 2, tide: 1, usedMb: 20 },
+        { frame: 2, tide: 1, usedMb: 48 },
+      ]);
+      await captureEndPhaseHeapSnapshot({
+        isSettled: () => false,
+        drainPendingHeapSamples: async () => undefined,
+        endFrame: 2,
+        endTide: 1,
+        cdpHeapTimeline: sameFrameTwoTimeline,
+        readHeapUsedMb: async () => 99,
+        collectPostGcMb: async () => 31,
+        warmupStartFrame: 2,
+      });
+      expect(sameFrameTwoTimeline.length).toBe(2);
+      expect(sameFrameTwoTimeline).toEqual([
+        { frame: 2, tide: 1, usedMb: 20 },
+        { frame: 2, tide: 1, usedMb: 48 },
+      ]);
+
+      // 2a. Empty timeline + endFrame=0 with omitted warmupStartFrame (undefined) must stay strictly idempotent
+      const emptyOmittedTimeline: CdpHeapTimelineSample[] = [];
+      await captureEndPhaseHeapSnapshot({
+        isSettled: () => false,
+        drainPendingHeapSamples: async () => undefined,
+        endFrame: 0,
+        endTide: 1,
+        cdpHeapTimeline: emptyOmittedTimeline,
+        readHeapUsedMb: async () => 45,
+        collectPostGcMb: async () => 24,
+      });
+      expect(emptyOmittedTimeline.length).toBe(1);
+      await captureEndPhaseHeapSnapshot({
+        isSettled: () => false,
+        drainPendingHeapSamples: async () => undefined,
+        endFrame: 0,
+        endTide: 1,
+        cdpHeapTimeline: emptyOmittedTimeline,
+        readHeapUsedMb: async () => 99,
+        collectPostGcMb: async () => 30,
+      });
+      expect(
+        emptyOmittedTimeline.length,
+        '[R64-7(1)] empty timeline + endFrame=0 with omitted warmupStartFrame must remain strictly idempotent on 2nd call',
+      ).toBe(1);
+      expect(emptyOmittedTimeline).toEqual([{ frame: 0, tide: 1, usedMb: 45 }]);
+
+      // 2b. Empty timeline + endFrame=0 with warmupStartFrame=null must stay strictly idempotent
+      const emptyNullTimeline: CdpHeapTimelineSample[] = [];
+      await captureEndPhaseHeapSnapshot({
+        isSettled: () => false,
+        drainPendingHeapSamples: async () => undefined,
+        endFrame: 0,
+        endTide: 1,
+        cdpHeapTimeline: emptyNullTimeline,
+        readHeapUsedMb: async () => 45,
+        collectPostGcMb: async () => 24,
+        warmupStartFrame: null,
+      });
+      expect(emptyNullTimeline.length).toBe(1);
+      await captureEndPhaseHeapSnapshot({
+        isSettled: () => false,
+        drainPendingHeapSamples: async () => undefined,
+        endFrame: 0,
+        endTide: 1,
+        cdpHeapTimeline: emptyNullTimeline,
+        readHeapUsedMb: async () => 99,
+        collectPostGcMb: async () => 30,
+        warmupStartFrame: null,
+      });
+      expect(
+        emptyNullTimeline.length,
+        '[R64-7(1)] empty timeline + endFrame=0 with warmupStartFrame=null must remain strictly idempotent on 2nd call',
+      ).toBe(1);
+      expect(emptyNullTimeline).toEqual([{ frame: 0, tide: 1, usedMb: 45 }]);
+    },
+    20_000,
+  );
+
+  it(
+    'prevents measuredFrames=0 lethal frame from polluting measuredStartWallMs, combatWin/combatLongTasks, tideTimeline, overheatCount, or wallDurationMs, and keeps last-warmup-frame defeat baseline clean',
+    async () => {
+      // (a) warmupFrames=0: warmup-complete pauses 150ms, then frame 1 immediately enters defeat with a 70ms LongTask + fresh overheat
+      const boxZero = createVmHarnessSandbox({
+        mode: 'normal',
+        turretId: 'ashrain',
+        policy: 'dumb',
+        maxFrames: 20,
+        warmupFrames: 0,
+        screenshotsEnabled: false,
+      });
+      let stepZero = 0;
+      boxZero.setTelemetry(
+        makeTelemetrySnapshot({
+          tick: 0,
+          tide: 1,
+          phase: 'combat',
+          hp: 50,
+          kills: 0,
+          turret: makeTurret(1, false),
+          horde: makeHorde(8),
+        }),
+      );
+      const loopZero = (): void => {
+        stepZero += 1;
+        const ltStart = boxZero.getWallMs();
+        boxZero.advanceWallMs(stepZero === 1 ? 70 : 4);
+        if (stepZero === 1) {
+          boxZero.emitLongTasks([{ startTime: ltStart, duration: 70 }]);
+        }
+        boxZero.setTelemetry(
           makeTelemetrySnapshot({
-            tick: 0,
+            tick: 1,
             tide: 1,
-            phase: 'combat',
-            hp: 100,
-            turret: makeTurret(1, false),
-            horde: makeHorde(10),
+            phase: 'defeat',
+            hp: 0,
+            kills: 3,
+            damageOverlaps: 5,
+            turret: makeTurret(0, true),
+            horde: makeHorde(15),
+            meta: makeMeta(stepZero >= 2),
           }),
         );
+        boxZero.registerGameRaf(loopZero);
+      };
+      boxZero.registerGameRaf(loopZero);
 
-        const gameLoop = (): void => {
-          step += 1;
-          currentFrame = step;
-          box.advanceWallMs(4);
-          if (step < lethalStep) {
-            heapUsedMb = 41.0;
+      let handledZero = 0;
+      for (let i = 0; i < 20; i += 1) {
+        if (!boxZero.pumpOneNativeRaf()) break;
+        while (handledZero < boxZero.notifications.length) {
+          const n = boxZero.notifications[handledZero]!;
+          handledZero += 1;
+          if (n['type'] === 'warmup-complete') {
+            boxZero.advanceWallMs(150);
+            boxZero.resumeFromPause();
+            boxZero.advanceWallMs(5);
+          } else if (n['type'] === 'end-phase-enter') {
+            boxZero.resumeFromPause();
+            boxZero.advanceWallMs(5);
+          }
+        }
+        if (boxZero.notifications.some((n) => n['type'] === 'done')) break;
+      }
+
+      const resZero = boxZero.getResult();
+      expect(resZero.outcome).toBe('defeat');
+      expect(resZero.measuredFrames).toBe(0);
+      expect(resZero.combatFrames).toBe(0);
+      expect(
+        resZero.combatLongTaskCount,
+        '[R64-7(2)] measuredFrames=0 lethal frame must NOT push combatWin or attribute combatLongTasks',
+      ).toBe(0);
+      expect(resZero.combatLongTasks).toEqual([]);
+      expect(resZero.combatMaxLongTaskMs).toBe(0);
+      expect(
+        resZero.tideTimeline,
+        '[R64-7(2)] measuredFrames=0 lethal frame must NOT create a ghost tideTimeline entry',
+      ).toEqual([]);
+      expect(
+        resZero.overheatCount,
+        '[R64-7(2)] measuredFrames=0 lethal frame must NOT increment overheatCount',
+      ).toBe(0);
+      expect(resZero.peakConcurrentByTide).toEqual({});
+      expect(resZero.damageOverlapsPeak).toBe(0);
+      expect(
+        resZero.wallDurationMs,
+        '[R64-7(2)] 150ms warmup-complete pause must NOT leak into wallDurationMs when measuredFrames=0',
+      ).toBeLessThan(50);
+
+      // (b) warmupFrames=3: warmup completes (150ms pause), then frame 4 (first post-warmup frame) immediately enters defeat with a 70ms LongTask
+      const boxPost = createVmHarnessSandbox({
+        mode: 'normal',
+        turretId: 'ashrain',
+        policy: 'dumb',
+        maxFrames: 20,
+        warmupFrames: 3,
+        screenshotsEnabled: false,
+      });
+      let stepPost = 0;
+      boxPost.setTelemetry(
+        makeTelemetrySnapshot({
+          tick: 0,
+          tide: 1,
+          phase: 'combat',
+          hp: 50,
+          turret: makeTurret(1, false),
+          horde: makeHorde(8),
+        }),
+      );
+      const loopPost = (): void => {
+        stepPost += 1;
+        const ltStart = boxPost.getWallMs();
+        if (stepPost <= 3) {
+          boxPost.advanceWallMs(4);
+          boxPost.setTelemetry(
+            makeTelemetrySnapshot({
+              tick: stepPost,
+              tide: 1,
+              phase: 'combat',
+              hp: 50,
+              turret: makeTurret(1, false),
+              horde: makeHorde(8),
+            }),
+          );
+        } else {
+          boxPost.advanceWallMs(stepPost === 4 ? 70 : 4);
+          if (stepPost === 4) {
+            boxPost.emitLongTasks([{ startTime: ltStart, duration: 70 }]);
+          }
+          boxPost.setTelemetry(
+            makeTelemetrySnapshot({
+              tick: 4,
+              tide: 1,
+              phase: 'defeat',
+              hp: 0,
+              kills: 2,
+              damageOverlaps: 4,
+              turret: makeTurret(0, true),
+              horde: makeHorde(14),
+              meta: makeMeta(stepPost >= 5),
+            }),
+          );
+        }
+        boxPost.registerGameRaf(loopPost);
+      };
+      boxPost.registerGameRaf(loopPost);
+
+      let handledPost = 0;
+      for (let i = 0; i < 30; i += 1) {
+        if (!boxPost.pumpOneNativeRaf()) break;
+        while (handledPost < boxPost.notifications.length) {
+          const n = boxPost.notifications[handledPost]!;
+          handledPost += 1;
+          if (n['type'] === 'warmup-complete') {
+            boxPost.advanceWallMs(150);
+            boxPost.resumeFromPause();
+            boxPost.advanceWallMs(5);
+          } else if (n['type'] === 'end-phase-enter') {
+            boxPost.resumeFromPause();
+            boxPost.advanceWallMs(5);
+          }
+        }
+        if (boxPost.notifications.some((n) => n['type'] === 'done')) break;
+      }
+
+      const resPost = boxPost.getResult();
+      expect(resPost.outcome).toBe('defeat');
+      expect(resPost.measuredFrames).toBe(0);
+      expect(resPost.combatFrames).toBe(0);
+      expect(resPost.combatLongTaskCount).toBe(0);
+      expect(resPost.combatLongTasks).toEqual([]);
+      expect(resPost.tideTimeline).toEqual([]);
+      expect(resPost.overheatCount).toBe(0);
+      expect(resPost.peakConcurrentByTide).toEqual({});
+      expect(resPost.wallDurationMs).toBeLessThan(50);
+
+      // (c) Last warmup frame enters defeat (renderedFrames === cfg.warmupFrames && inEndPhase):
+      //     warmup-complete must NOT fire, cdpPostGcStartMb/cdpRetainedDeltaMb stay null, end-phase heap cleanly recorded
+      vi.resetModules();
+      const mockLastWarmup = createManagedMockCdpHarness({
+        omitPerformanceMemory: true,
+        initialHeapUsedMb: 55,
+        onCollectGarbage: () => 24,
+        setupGame: ({ box, setCurrentFrame, setHeapUsedMb }) => {
+          let step = 0;
+          box.setTelemetry(
+            makeTelemetrySnapshot({
+              tick: 0,
+              tide: 1,
+              phase: 'combat',
+              hp: 50,
+              turret: makeTurret(1, false),
+              horde: makeHorde(6),
+            }),
+          );
+          const gameLoop = (): void => {
+            step += 1;
+            setCurrentFrame(step);
+            box.advanceWallMs(4);
+            if (step < 3) {
+              setHeapUsedMb(40);
+              box.setTelemetry(
+                makeTelemetrySnapshot({
+                  tick: step,
+                  tide: 1,
+                  phase: 'combat',
+                  hp: 50,
+                  turret: makeTurret(1, false),
+                  horde: makeHorde(6),
+                }),
+              );
+            } else {
+              setHeapUsedMb(45);
+              box.setTelemetry(
+                makeTelemetrySnapshot({
+                  tick: 3,
+                  tide: 1,
+                  phase: 'defeat',
+                  hp: 0,
+                  turret: makeTurret(0, true),
+                  horde: makeHorde(10),
+                  meta: makeMeta(step >= 4),
+                }),
+              );
+            }
+            box.registerGameRaf(gameLoop);
+          };
+          box.registerGameRaf(gameLoop);
+        },
+      });
+      mockRunnerDependencies(mockLastWarmup.CdpClientClass);
+
+      try {
+        const { runPlaytest } = await import('../../tools/playtest/runner.ts');
+        const report = await runPlaytest({
+          mode: 'normal',
+          turret: 'ashrain',
+          policy: 'dumb',
+          warmupFrames: 3,
+          maxFrames: 100,
+          ticksPerFrame: 1,
+          timeoutMs: 10_000,
+        });
+
+        expect(
+          mockLastWarmup.notificationsSeen.some((n) => n['type'] === 'warmup-complete'),
+        ).toBe(false);
+        expect(report.gameplay.measuredFrames).toBe(0);
+        expect(report.gameplay.tideTimeline).toEqual([]);
+        expect(report.gameplay.overheatCount).toBe(0);
+        expect(report.performance.combatLongTaskCount).toBe(0);
+        expect(report.performance.cdpPostGcStartMb).toBeNull();
+        expect(report.performance.cdpPostGcStartFrame).toBeNull();
+        expect(report.performance.cdpRetainedDeltaMb).toBeNull();
+        expect(report.performance.cdpJsHeapUsedMb).toBe(45);
+        expect(report.performance.cdpPostGcEndMb).toBe(24);
+        expect(report.performance.cdpPostGcEndFrame).toBe(2);
+        expect(report.performance.cdpHeapTimeline).toEqual([{ frame: 2, tide: 1, usedMb: 45 }]);
+      } finally {
+        mockLastWarmup.closeActiveClient();
+        await mockLastWarmup.waitForSimExit();
+        vi.doUnmock('../../tools/playtest/process-manager.ts');
+        vi.doUnmock('../../tools/playtest/cdp.ts');
+        vi.resetModules();
+      }
+    },
+    20_000,
+  );
+});
+
+describe('[R64-4] Mock CDP close() wakes suspended waiters and terminates simulated frame loop cleanly (< 200ms)', () => {
+  it(
+    'terminates a simulated frame-pump coroutine suspended on warmup-complete within < 200ms when close() is called mid-pause',
+    async () => {
+      const mock = createManagedMockCdpHarness({
+        initialHeapUsedMb: 30,
+        onCollectGarbage: () => 20,
+        setupGame: ({ box, setCurrentFrame }) => {
+          let step = 0;
+          box.setTelemetry(
+            makeTelemetrySnapshot({
+              tick: 0,
+              tide: 1,
+              phase: 'combat',
+              hp: 100,
+              turret: makeTurret(1, false),
+              horde: makeHorde(4),
+            }),
+          );
+          const gameLoop = (): void => {
+            step += 1;
+            setCurrentFrame(step);
+            box.advanceWallMs(4);
             box.setTelemetry(
               makeTelemetrySnapshot({
                 tick: step,
                 tide: 1,
                 phase: 'combat',
                 hp: 100,
-                kills: Math.floor(step / 10),
                 turret: makeTurret(1, false),
-                horde: makeHorde(12),
+                horde: makeHorde(4),
               }),
             );
-          } else {
-            heapUsedMb = 52.25;
-            heapTotalMb = 96;
-            box.setTelemetry(
-              makeTelemetrySnapshot({
-                tick: lethalStep,
-                tide: 1,
-                phase: 'defeat',
-                hp: 0,
-                kills: 65,
-                turret: makeTurret(1, false),
-                horde: makeHorde(12),
-                meta: makeMeta(step >= lethalStep + 1),
-              }),
-            );
-          }
+            box.registerGameRaf(gameLoop);
+          };
           box.registerGameRaf(gameLoop);
-        };
-        box.registerGameRaf(gameLoop);
-
-        for (let guard = 0; guard < 800; guard += 1) {
-          if (activePauseWindow === 'done') {
-            break;
-          }
-          if (activePauseWindow === 'warmup-complete' || activePauseWindow === 'end-phase-enter') {
-            await new Promise<void>((resolve) => {
-              resumeWaiter = resolve;
-            });
-            continue;
-          }
-          const prevProgressCount = progressFramesSeen.length;
-          if (!box.pumpOneNativeRaf()) {
-            break;
-          }
-          if (progressFramesSeen.length > prevProgressCount) {
-            await new Promise<void>((resolve) => setTimeout(resolve, 0));
-          }
-        }
-      }
-    }
-
-    vi.doMock('../../tools/playtest/process-manager.ts', () => ({
-      DEFAULT_PLAYTEST_PORT: 4173,
-      DEFAULT_TMP_ROOT: tmpdir(),
-      resolveChromePath: () => 'mock-chrome',
-      ensureViteServer: async () => ({
-        baseUrl: 'http://127.0.0.1:4173',
-        port: 4173,
-        reused: true,
-        reusePath: 'reused-existing',
-        stop: async () => undefined,
-      }),
-      launchHeadlessChrome: async () => ({
-        debugPort: 9222,
-        chromeFlags: ['--headless=new'],
-        isAlive: () => true,
-        onExit: () => () => undefined,
-        stop: async () => undefined,
-      }),
-    }));
-
-    vi.doMock('../../tools/playtest/cdp.ts', () => ({
-      CdpClient: MockFallbackCdpClient,
-      waitForPageTarget: async () => ({
-        id: 'mock-page',
-        type: 'page',
-        webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/mock',
-      }),
-    }));
-
-    try {
-      const { runPlaytest } = await import('../../tools/playtest/runner.ts');
-      const report = await runPlaytest({
-        mode: 'normal',
-        turret: 'ashrain',
-        policy: 'dumb',
-        warmupFrames: 0,
-        maxFrames: 1000,
-        ticksPerFrame: 1,
-        timeoutMs: 10_000,
+        },
       });
 
-      expect(progressFramesSeen).toEqual([600]);
-      expect(
-        recordedHeapCalls.filter(
-          (c) => c.method === 'Performance.getMetrics' && c.pausedWindow === null,
-        ),
-        '[R62-6] fallback run must emit 0 unpaused Performance.getMetrics calls',
-      ).toEqual([]);
+      const script = buildBrowserHarnessScript({
+        mode: 'normal',
+        turretId: 'ashrain',
+        policy: 'dumb',
+        maxFrames: 100,
+        warmupFrames: 0,
+        ticksPerFrame: 1,
+        screenshotsEnabled: false,
+        metaSeed: buildPlaytestMetaStoragePayload('ashrain'),
+      });
 
-      const warmupCalls = recordedHeapCalls.filter((c) => c.pausedWindow === 'warmup-complete');
-      expect(warmupCalls.map((c) => c.method)).toEqual([
-        'Performance.getMetrics',
-        'HeapProfiler.collectGarbage',
-        'Performance.getMetrics',
-      ]);
-      expect(warmupCalls.every((c) => c.frame === 0)).toBe(true);
+      const client = new mock.CdpClientClass();
+      try {
+        await client.connect();
+        await client.send('Page.addScriptToEvaluateOnNewDocument', { source: script });
+        await client.send('Page.navigate', { url: 'http://127.0.0.1:4173/?seed=1' });
 
-      // performance.memory was undefined -> clean fallback to 2-endpoint cdp_timeline
-      expect(report.performance.heapTimeline).toEqual([]);
-      expect(report.performance.heapPeakMb).toBeNull();
-      expect(report.performance.heapSummarySource).toBe('cdp_timeline');
-      expect(report.performance.cdpHeapTimeline.length).toBeGreaterThanOrEqual(2);
-      expect(report.performance.cdpHeapTimeline).toEqual([
-        { frame: 0, tide: 1, usedMb: 24.5 },
-        { frame: 650, tide: 1, usedMb: 52.25 },
-      ]);
-      expect(report.performance.cdpHeapSummary.startMb).toBe(24.5);
-      expect(report.performance.cdpHeapSummary.endMb).toBe(52.25);
-      expect(report.performance.cdpHeapSummary.startMb!).toBeLessThan(
-        report.performance.cdpHeapSummary.endMb!,
-      );
-      expect(report.performance.heapSummary.startMb).toBe(24.5);
-      expect(report.performance.heapSummary.endMb).toBe(52.25);
-      expect(report.performance.cdpPostGcStartMb).toBe(14.0);
-      expect(report.performance.cdpPostGcStartFrame).toBe(0);
-      expect(report.performance.cdpPostGcEndMb).toBe(22.75);
-      expect(report.performance.cdpPostGcEndFrame).toBe(650);
-      expect(report.performance.cdpRetainedDeltaMb).toBe(8.75);
+        // Wait briefly for the simulated game loop to reach the warmup-complete pause window
+        for (let i = 0; i < 20 && mock.getActivePauseWindow() !== 'warmup-complete'; i += 1) {
+          await new Promise<void>((resolve) => setTimeout(resolve, 5));
+        }
+        expect(mock.getActivePauseWindow()).toBe('warmup-complete');
 
-      // Final report MUST pass both core single-run provenance and CLI run-report validation
-      expect(
-        validateCoreSingleRunProvenance(report, 'r62-6-memory-fallback', { allowDirty: true }),
-      ).toEqual([]);
-      expect(
-        validateRunReport('r62-6-memory-fallback', report, { allowDirty: true }),
-      ).toEqual({ ok: true, errors: [] });
-    } finally {
-      vi.doUnmock('../../tools/playtest/process-manager.ts');
-      vi.doUnmock('../../tools/playtest/cdp.ts');
+        // Now close() WITHOUT ever calling window.__playtestResume()!
+        const t0 = Date.now();
+        client.close();
+        const outcome = await new Promise<'exited' | 'timed-out'>((resolve) => {
+          const timer = setTimeout(() => resolve('timed-out'), 200);
+          void mock.waitForSimExit().then(() => {
+            clearTimeout(timer);
+            resolve('exited');
+          });
+        });
+        const elapsedMs = Date.now() - t0;
+
+        expect(
+          outcome,
+          '[R64-4] MockCdpClient.close() must set closed=true, wake resumeWaiter, and cleanly exit the simulated loop within 200ms',
+        ).toBe('exited');
+        expect(elapsedMs).toBeLessThan(200);
+      } finally {
+        client.close();
+        await mock.waitForSimExit();
+      }
+
+      // Also verify runPlaytest timeout path mid-pause invokes cdp.close() and cleanly exits the coroutine in < 200ms
       vi.resetModules();
-    }
-  });
+      const timeoutMock = createManagedMockCdpHarness({
+        initialHeapUsedMb: 30,
+        hangWarmupGcUntilClose: true,
+        onCollectGarbage: () => 20,
+        setupGame: ({ box, setCurrentFrame }) => {
+          let step = 0;
+          box.setTelemetry(
+            makeTelemetrySnapshot({
+              tick: 0,
+              tide: 1,
+              phase: 'combat',
+              hp: 100,
+              turret: makeTurret(1, false),
+              horde: makeHorde(4),
+            }),
+          );
+          const gameLoop = (): void => {
+            step += 1;
+            setCurrentFrame(step);
+            box.advanceWallMs(4);
+            box.setTelemetry(
+              makeTelemetrySnapshot({
+                tick: step,
+                tide: 1,
+                phase: 'combat',
+                hp: 100,
+                turret: makeTurret(1, false),
+                horde: makeHorde(4),
+              }),
+            );
+            box.registerGameRaf(gameLoop);
+          };
+          box.registerGameRaf(gameLoop);
+        },
+      });
+      mockRunnerDependencies(timeoutMock.CdpClientClass);
+
+      try {
+        const { runPlaytest } = await import('../../tools/playtest/runner.ts');
+        await expect(
+          runPlaytest({
+            mode: 'normal',
+            turret: 'ashrain',
+            policy: 'dumb',
+            warmupFrames: 0,
+            maxFrames: 100,
+            ticksPerFrame: 1,
+            timeoutMs: 80,
+          }),
+        ).rejects.toThrow('Playtest run timed out after 80ms');
+
+        const timeoutT0 = Date.now();
+        const timeoutExitOutcome = await new Promise<'exited' | 'timed-out'>((resolve) => {
+          const timer = setTimeout(() => resolve('timed-out'), 200);
+          void timeoutMock.waitForSimExit().then(() => {
+            clearTimeout(timer);
+            resolve('exited');
+          });
+        });
+        expect(timeoutExitOutcome).toBe('exited');
+        expect(Date.now() - timeoutT0).toBeLessThan(200);
+      } finally {
+        timeoutMock.closeActiveClient();
+        await timeoutMock.waitForSimExit();
+        vi.doUnmock('../../tools/playtest/process-manager.ts');
+        vi.doUnmock('../../tools/playtest/cdp.ts');
+        vi.resetModules();
+      }
+    },
+    20_000,
+  );
 });
