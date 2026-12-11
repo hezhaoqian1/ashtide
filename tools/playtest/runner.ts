@@ -1813,28 +1813,32 @@ export function normalizeRunOptions(
       : mode === 'stress'
         ? 'uncapped'
         : 'fast';
+  const mobile = partial.mobile === true;
+  // [R67-4] Align mobile programmatic defaults to 390x844@3x portrait when viewport/dpr are omitted.
+  const defaultViewportWidth = mobile ? 390 : 1280;
+  const defaultViewportHeight = mobile ? 844 : 720;
+  const defaultDpr = mobile ? 3 : 1;
   const viewportWidth =
     partial.viewportWidth !== undefined &&
     Number.isInteger(partial.viewportWidth) &&
     partial.viewportWidth >= 320 &&
     partial.viewportWidth <= 7680
       ? partial.viewportWidth
-      : 1280;
+      : defaultViewportWidth;
   const viewportHeight =
     partial.viewportHeight !== undefined &&
     Number.isInteger(partial.viewportHeight) &&
     partial.viewportHeight >= 240 &&
     partial.viewportHeight <= 4320
       ? partial.viewportHeight
-      : 720;
+      : defaultViewportHeight;
   const dpr =
     partial.dpr !== undefined &&
     Number.isFinite(partial.dpr) &&
     partial.dpr >= 0.5 &&
     partial.dpr <= 4
       ? partial.dpr
-      : 1;
-  const mobile = partial.mobile === true;
+      : defaultDpr;
   let startTide: number | null = null;
   if (partial.startTide !== undefined && partial.startTide !== null) {
     if (mode === 'stress') {
