@@ -79,6 +79,7 @@ export interface UpgradeCardChromeParams {
   readonly isHovered: boolean;
   readonly isFieldTuning: boolean;
   readonly hasSynergy: boolean;
+  readonly hasSameArchetype?: boolean | undefined;
   readonly flashEnabled: boolean;
   readonly flashIntensity: number;
   readonly visualTimeMs: number;
@@ -2132,24 +2133,36 @@ export function drawUpgradeCardChrome(
     traceChamferedPill(g, rarityPillX, pillY, rarityPillW, pillH, 4);
     g.strokePath();
 
-    if (params.hasSynergy) {
+    if (params.hasSynergy || params.hasSameArchetype === true) {
       const synRightEdge = rarityPillX - 6;
       const availSynW = synRightEdge - pillLeftLimit;
       const synPillW = Math.min(clamp(w * 0.14, 38, 68), Math.max(0, availSynW));
       if (synPillW >= 24) {
         const synPillX = synRightEdge - synPillW;
-        g.fillStyle(arch.badgeBgHex, 0.96);
-        fillChamferedPill(g, synPillX, pillY, synPillW, pillH, 4);
-        g.lineStyle(1.2, arch.borderHex, 0.96);
-        traceChamferedPill(g, synPillX, pillY, synPillW, pillH, 4);
-        g.strokePath();
-
-        // Tiny interlocking diamond link glyph on left edge of synergy pill
         const linkCx = synPillX + 10;
         const linkCy = headerCy;
-        g.fillStyle(arch.borderHex, 0.96);
-        fillDiamond(g, linkCx - 2, linkCy, 3.0, 3.0);
-        fillDiamond(g, linkCx + 2.5, linkCy, 3.0, 3.0);
+        if (params.hasSynergy) {
+          g.fillStyle(arch.badgeBgHex, 0.96);
+          fillChamferedPill(g, synPillX, pillY, synPillW, pillH, 4);
+          g.lineStyle(1.2, arch.borderHex, 0.96);
+          traceChamferedPill(g, synPillX, pillY, synPillW, pillH, 4);
+          g.strokePath();
+
+          // Tiny interlocking diamond link glyph on left edge of synergy pill
+          g.fillStyle(arch.borderHex, 0.96);
+          fillDiamond(g, linkCx - 2, linkCy, 3.0, 3.0);
+          fillDiamond(g, linkCx + 2.5, linkCy, 3.0, 3.0);
+        } else {
+          // Subtle Tier-B same-archetype family hint pill (softer alpha + single centered diamond)
+          g.fillStyle(arch.badgeBgHex, 0.72);
+          fillChamferedPill(g, synPillX, pillY, synPillW, pillH, 4);
+          g.lineStyle(1.0, arch.borderHex, 0.68);
+          traceChamferedPill(g, synPillX, pillY, synPillW, pillH, 4);
+          g.strokePath();
+
+          g.fillStyle(arch.borderHex, 0.76);
+          fillDiamond(g, linkCx, linkCy, 2.7, 2.7);
+        }
       }
     }
   }
@@ -2439,7 +2452,7 @@ function drawSegmentQuadFast(
   g.strokePath();
 }
 
-function drawPolylineFast(
+export function drawPolylineFast(
   g: ProceduralGraphicsLike,
   coords: Float64Array,
   vertexCount: number,
@@ -2463,6 +2476,9 @@ function drawPolylineFast(
   const hiX = hasClip ? Math.max(bounds.minX, bounds.maxX) : Infinity;
   const loY = hasClip ? Math.min(bounds.minY, bounds.maxY) : -Infinity;
   const hiY = hasClip ? Math.max(bounds.minY, bounds.maxY) : Infinity;
+  if (hasClip && (hiX - loX <= 1e-6 || hiY - loY <= 1e-6)) {
+    return;
+  }
 
   if (typeof g.fillTriangle === 'function') {
     let styleSet = false;
@@ -2689,16 +2705,24 @@ function drawRingOutlineFromTableFast(
   const hiX = hasClip ? Math.max(bounds.minX, bounds.maxX) : Infinity;
   const loY = hasClip ? Math.min(bounds.minY, bounds.maxY) : -Infinity;
   const hiY = hasClip ? Math.max(bounds.minY, bounds.maxY) : Infinity;
+  const rOut = innerAligned ? r : r + width * 0.5;
+  const rIn = Math.max(0.25, innerAligned ? r - width : r - width * 0.5);
+  if (rOut <= rIn + 1e-6) {
+    return;
+  }
+  if (
+    hasClip &&
+    (hiX - loX <= 1e-6 ||
+      hiY - loY <= 1e-6 ||
+      cx + rOut < loX ||
+      cx - rOut > hiX ||
+      cy + rOut < loY ||
+      cy - rOut > hiY)
+  ) {
+    return;
+  }
 
   if (typeof g.fillTriangle === 'function') {
-    const rOut = innerAligned ? r : r + width * 0.5;
-    const rIn = Math.max(0.25, innerAligned ? r - width : r - width * 0.5);
-    if (rOut <= rIn + 1e-6) {
-      return;
-    }
-    if (hasClip && (cx + rOut < loX || cx - rOut > hiX || cy + rOut < loY || cy - rOut > hiY)) {
-      return;
-    }
     let styleSet = false;
     for (let i = 0; i < count; i += 1) {
       const next = i + 1 < count ? i + 1 : 0;
@@ -2729,18 +2753,9 @@ function drawRingOutlineFromTableFast(
     return;
   }
 
-  let strokeR = r;
-  let strokeW = width;
-  if (innerAligned) {
-    const rIn = Math.max(0.25, r - width);
-    if (r <= rIn + 1e-6) {
-      return;
-    }
-    strokeW = r - rIn;
-    strokeR = (rIn + r) * 0.5;
-  }
-
   if (!hasClip) {
+    const strokeW = rOut - rIn;
+    const strokeR = (rIn + rOut) * 0.5;
     g.lineStyle(strokeW, color, alpha);
     g.beginPath();
     g.moveTo(cx + table[0]! * strokeR, cy + table[1]! * strokeR);
@@ -2752,39 +2767,40 @@ function drawRingOutlineFromTableFast(
     return;
   }
 
-  if (cx + strokeR < loX || cx - strokeR > hiX || cy + strokeR < loY || cy - strokeR > hiY) {
-    return;
-  }
-
-  let drew = false;
+  let styleSet = false;
   for (let i = 0; i < count; i += 1) {
     const next = i + 1 < count ? i + 1 : 0;
-    const x0 = cx + table[i * 2]! * strokeR;
-    const y0 = cy + table[i * 2 + 1]! * strokeR;
-    const x1 = cx + table[next * 2]! * strokeR;
-    const y1 = cy + table[next * 2 + 1]! * strokeR;
-    if (clipSegmentToRect(x0, y0, x1, y1, loX, hiX, loY, hiY)) {
-      const cx0 = CLIP_SEG_SCRATCH[0]!;
-      const cy0 = CLIP_SEG_SCRATCH[1]!;
-      const cx1 = CLIP_SEG_SCRATCH[2]!;
-      const cy1 = CLIP_SEG_SCRATCH[3]!;
-      if (Math.hypot(cx1 - cx0, cy1 - cy0) > 1e-6) {
-        if (!drew) {
-          g.lineStyle(strokeW, color, alpha);
-          g.beginPath();
-          drew = true;
-        }
-        g.moveTo(cx0, cy0);
-        g.lineTo(cx1, cy1);
-      }
+    const c0 = table[i * 2]!;
+    const s0 = table[i * 2 + 1]!;
+    const c1 = table[next * 2]!;
+    const s1 = table[next * 2 + 1]!;
+    if (
+      fillClippedQuad(
+        g,
+        cx + c0 * rIn,
+        cy + s0 * rIn,
+        cx + c0 * rOut,
+        cy + s0 * rOut,
+        cx + c1 * rOut,
+        cy + s1 * rOut,
+        cx + c1 * rIn,
+        cy + s1 * rIn,
+        true,
+        loX,
+        hiX,
+        loY,
+        hiY,
+        color,
+        alpha,
+        styleSet,
+      )
+    ) {
+      styleSet = true;
     }
-  }
-  if (drew) {
-    g.strokePath();
   }
 }
 
-function drawRingOutlineFast(
+export function drawRingOutlineFast(
   g: ProceduralGraphicsLike,
   cx: number,
   cy: number,
@@ -2810,7 +2826,7 @@ function drawRingOutlineFast(
   );
 }
 
-function drawArcOutlineFast(
+export function drawArcOutlineFast(
   g: ProceduralGraphicsLike,
   cx: number,
   cy: number,
@@ -2845,27 +2861,51 @@ function drawArcOutlineFast(
   const hiX = hasClip ? Math.max(bounds.minX, bounds.maxX) : Infinity;
   const loY = hasClip ? Math.min(bounds.minY, bounds.maxY) : -Infinity;
   const hiY = hasClip ? Math.max(bounds.minY, bounds.maxY) : Infinity;
+  const rOut = innerAligned ? r : r + width * 0.5;
+  const rIn = Math.max(0.25, innerAligned ? r - width : r - width * 0.5);
+  if (rOut <= rIn + 1e-6) {
+    return;
+  }
+  if (
+    hasClip &&
+    (hiX - loX <= 1e-6 ||
+      hiY - loY <= 1e-6 ||
+      cx + rOut < loX ||
+      cx - rOut > hiX ||
+      cy + rOut < loY ||
+      cy - rOut > hiY)
+  ) {
+    return;
+  }
 
-  if (typeof g.fillTriangle === 'function') {
-    const rOut = innerAligned ? r : r + width * 0.5;
-    const rIn = Math.max(0.25, innerAligned ? r - width : r - width * 0.5);
-    if (rOut <= rIn + 1e-6) {
-      return;
-    }
-    if (hasClip && (cx + rOut < loX || cx - rOut > hiX || cy + rOut < loY || cy - rOut > hiY)) {
-      return;
-    }
-    const step = span / count;
-    const closeLoop = Math.abs(Math.abs(span) - TWO_PI) < 1e-9;
-    const firstCos = Math.cos(startAngle);
-    const firstSin = Math.sin(startAngle);
-    let prevCos = firstCos;
-    let prevSin = firstSin;
-    let styleSet = false;
-    for (let i = 1; i <= count; i += 1) {
-      const a = startAngle + i * step;
-      const nextCos = closeLoop && i === count ? firstCos : Math.cos(a);
-      const nextSin = closeLoop && i === count ? firstSin : Math.sin(a);
+  const useFastTri = typeof g.fillTriangle === 'function';
+  const strokeW = rOut - rIn;
+  const strokeR = (rIn + rOut) * 0.5;
+  if (
+    !useFastTri &&
+    (!hasClip ||
+      (cx - (rOut + strokeW * 0.5) >= loX &&
+        cx + (rOut + strokeW * 0.5) <= hiX &&
+        cy - (rOut + strokeW * 0.5) >= loY &&
+        cy + (rOut + strokeW * 0.5) <= hiY))
+  ) {
+    g.lineStyle(strokeW, color, alpha);
+    strokePolyArc(g, cx, cy, strokeR, startAngle, endAngle, count);
+    return;
+  }
+
+  const step = span / count;
+  const closeLoop = Math.abs(Math.abs(span) - TWO_PI) < 1e-9;
+  const firstCos = Math.cos(startAngle);
+  const firstSin = Math.sin(startAngle);
+  let prevCos = firstCos;
+  let prevSin = firstSin;
+  let styleSet = false;
+  for (let i = 1; i <= count; i += 1) {
+    const a = startAngle + i * step;
+    const nextCos = closeLoop && i === count ? firstCos : Math.cos(a);
+    const nextSin = closeLoop && i === count ? firstSin : Math.sin(a);
+    if (useFastTri) {
       styleSet = emitConvexQuadFast(
         g,
         cx + prevCos * rIn,
@@ -2885,13 +2925,32 @@ function drawArcOutlineFast(
         alpha,
         styleSet,
       );
-      prevCos = nextCos;
-      prevSin = nextSin;
+    } else if (
+      fillClippedQuad(
+        g,
+        cx + prevCos * rIn,
+        cy + prevSin * rIn,
+        cx + prevCos * rOut,
+        cy + prevSin * rOut,
+        cx + nextCos * rOut,
+        cy + nextSin * rOut,
+        cx + nextCos * rIn,
+        cy + nextSin * rIn,
+        true,
+        loX,
+        hiX,
+        loY,
+        hiY,
+        color,
+        alpha,
+        styleSet,
+      )
+    ) {
+      styleSet = true;
     }
-    return;
+    prevCos = nextCos;
+    prevSin = nextSin;
   }
-
-  strokeClippedPolyArc(g, cx, cy, r, startAngle, endAngle, count, bounds, width, color, alpha);
 }
 
 function emitRadialRibbonFast(
@@ -3309,6 +3368,9 @@ export function drawArcChainBolt(
   const hiX = hasClip ? Math.max(opts.clipBounds.minX, opts.clipBounds.maxX) : Infinity;
   const loY = hasClip ? Math.min(opts.clipBounds.minY, opts.clipBounds.maxY) : -Infinity;
   const hiY = hasClip ? Math.max(opts.clipBounds.minY, opts.clipBounds.maxY) : Infinity;
+  if (hasClip && (hiX - loX <= 1e-6 || hiY - loY <= 1e-6)) {
+    return;
+  }
 
   let sx = fromX;
   let sy = fromY;
@@ -3584,87 +3646,6 @@ export function drawAsherExpansionMarkers(
 // ---------------------------------------------------------------------------
 // Additional Batch 1 Clipped Battlefield FX (#29 Bankshot, #35 Concussion, #36 Ember Detonation)
 // ---------------------------------------------------------------------------
-
-function strokeClippedPolyArc(
-  g: ProceduralGraphicsLike,
-  cx: number,
-  cy: number,
-  r: number,
-  startAngle: number,
-  endAngle: number,
-  segs: number,
-  bounds: ClipBoundsRect | undefined,
-  lineWidth?: number,
-  color?: number,
-  alpha?: number,
-): void {
-  const span = endAngle - startAngle;
-  if (
-    !Number.isFinite(cx) ||
-    !Number.isFinite(cy) ||
-    !Number.isFinite(r) ||
-    r <= 0 ||
-    !Number.isFinite(span) ||
-    Math.abs(span) <= 1e-6
-  ) {
-    return;
-  }
-  const hasLazyStyle = lineWidth !== undefined && color !== undefined;
-  const safeAlpha = alpha === undefined ? 1 : alpha;
-  if (
-    hasLazyStyle &&
-    (!Number.isFinite(lineWidth) || lineWidth <= 0 || !Number.isFinite(safeAlpha) || safeAlpha <= 0)
-  ) {
-    return;
-  }
-  const count = Number.isFinite(segs) ? clamp(Math.trunc(segs), 1, 64) : 8;
-  if (!hasValidBounds(bounds)) {
-    if (hasLazyStyle) {
-      g.lineStyle(lineWidth, color, safeAlpha);
-    }
-    strokePolyArc(g, cx, cy, r, startAngle, endAngle, count);
-    return;
-  }
-  const loX = Math.min(bounds.minX, bounds.maxX);
-  const hiX = Math.max(bounds.minX, bounds.maxX);
-  const loY = Math.min(bounds.minY, bounds.maxY);
-  const hiY = Math.max(bounds.minY, bounds.maxY);
-
-  const step = span / count;
-  const closeLoop = Math.abs(Math.abs(span) - TWO_PI) < 1e-9;
-  const firstX = cx + Math.cos(startAngle) * r;
-  const firstY = cy + Math.sin(startAngle) * r;
-  let prevX = firstX;
-  let prevY = firstY;
-  let drew = false;
-  for (let i = 1; i <= count; i += 1) {
-    const a = startAngle + i * step;
-    const nextX = closeLoop && i === count ? firstX : cx + Math.cos(a) * r;
-    const nextY = closeLoop && i === count ? firstY : cy + Math.sin(a) * r;
-    if (clipSegmentToRect(prevX, prevY, nextX, nextY, loX, hiX, loY, hiY)) {
-      const cx0 = CLIP_SEG_SCRATCH[0]!;
-      const cy0 = CLIP_SEG_SCRATCH[1]!;
-      const cx1 = CLIP_SEG_SCRATCH[2]!;
-      const cy1 = CLIP_SEG_SCRATCH[3]!;
-      if (Math.hypot(cx1 - cx0, cy1 - cy0) > 1e-6) {
-        if (!drew) {
-          if (hasLazyStyle) {
-            g.lineStyle(lineWidth, color, safeAlpha);
-          }
-          g.beginPath();
-          drew = true;
-        }
-        g.moveTo(cx0, cy0);
-        g.lineTo(cx1, cy1);
-      }
-    }
-    prevX = nextX;
-    prevY = nextY;
-  }
-  if (drew) {
-    g.strokePath();
-  }
-}
 
 /** #29 护栏折轨: deterministic inward rail-steel ricochet spark fan, strictly clipped to highway bounds. */
 export function drawGuardrailBankshotSpark(

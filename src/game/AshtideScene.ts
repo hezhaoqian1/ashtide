@@ -503,6 +503,34 @@ function hasActiveSynergyPartner(cardId: string, appliedUpgrades: readonly strin
   return false;
 }
 
+function isOnboardingT3DraftActiveSim(sim: SimState): boolean {
+  return (
+    sim.enableOnboardingT3Draft === true ||
+    (sim.enableOnboardingT3Draft === undefined && sim.enableOnboardingT1Draft === true)
+  );
+}
+
+function hasActiveSameArchetypePartner(
+  cardId: string,
+  cardArchetype: VisualCardArchetype,
+  appliedUpgrades: readonly string[],
+): boolean {
+  if (appliedUpgrades.length === 0) {
+    return false;
+  }
+  for (let i = 0; i < appliedUpgrades.length; i += 1) {
+    const ownedId = appliedUpgrades[i]!;
+    if (ownedId === cardId) {
+      continue;
+    }
+    const ownedMeta = getCardVisualMeta(ownedId);
+    if (ownedMeta !== undefined && ownedMeta.archetype === cardArchetype) {
+      return true;
+    }
+  }
+  return false;
+}
+
 const CJK_NO_LINE_START = /^[，。、；：！？）》】」%°]$/;
 const CJK_NO_LINE_END = /^[（《【「]$/;
 const EMPTY_PENDING_SPAWNS: SimState['tideState']['pendingSpawns'] = [];
@@ -3701,6 +3729,7 @@ export class AshtideScene extends Phaser.Scene {
     armorMitigated: false,
   };
   private lastUpgradeOverlayValid = false;
+  private upgradeSummaryCacheDirty = false;
   private lastUpgradeOverlayTide = -1;
   private lastUpgradeOverlayDraftKind: TideDraftKind | null = null;
   private lastUpgradeOverlayLocked = -1;
@@ -3712,6 +3741,8 @@ export class AshtideScene extends Phaser.Scene {
   private lastUpgradeOverlayFlashKey = -1;
   private lastUpgradeOverlayAppliedCount = -1;
   private lastUpgradeOverlayLastAppliedId = '';
+  private lastUpgradeOverlaySynergyMask = -1;
+  private lastUpgradeOverlaySameArchMask = -1;
   private lastUpgradeOverlayRelicSheenTick = -1;
   private lastUpgradeOverlayObBannerVisible = false;
   private lastUpgradeOverlayObShowingConfirm = false;
@@ -4058,6 +4089,7 @@ export class AshtideScene extends Phaser.Scene {
     isHovered: boolean;
     isFieldTuning: boolean;
     hasSynergy: boolean;
+    hasSameArchetype: boolean;
     flashEnabled: boolean;
     flashIntensity: number;
     visualTimeMs: number;
@@ -4072,6 +4104,7 @@ export class AshtideScene extends Phaser.Scene {
     isHovered: false,
     isFieldTuning: false,
     hasSynergy: false,
+    hasSameArchetype: false,
     flashEnabled: true,
     flashIntensity: 1,
     visualTimeMs: 0,
@@ -4587,7 +4620,7 @@ export class AshtideScene extends Phaser.Scene {
     if (nextTextRes !== this.textResolution) {
       this.textResolution = nextTextRes;
       this.resetArmoryOverlayCache();
-      this.resetUpgradeOverlayCache();
+      this.resetUpgradeOverlayCache(true);
       this.resetPausedBackdropCache();
       this.damageNumberRenderer?.setTextResolution(nextTextRes);
       for (let i = 0; i < this.managedTexts.length; i += 1) {
@@ -26715,7 +26748,7 @@ export class AshtideScene extends Phaser.Scene {
     h: number,
     chamfer: number,
     rarity: VisualCardRarity,
-    hasSynergy: boolean,
+    hasBuildLinkBadge: boolean,
     out: MutableUpgradeCardHeaderMetrics,
   ): void {
     const c = clamp(Number.isFinite(chamfer) ? chamfer : UPGRADE_CARD_CHAMFER, 0, Math.min(w, h) * 0.35);
@@ -26773,7 +26806,7 @@ export class AshtideScene extends Phaser.Scene {
     if (rarityPillW >= 18 && pillH >= 8) {
       out.rarityPillW = rarityPillW;
       out.rarityPillX = pillRightEdge - rarityPillW;
-      if (hasSynergy) {
+      if (hasBuildLinkBadge) {
         const synRightEdge = out.rarityPillX - 6;
         const availSynW = synRightEdge - pillLeftLimit;
         const synPillW = Math.min(clamp(w * 0.14, 38, 68), Math.max(0, availSynW));
@@ -26893,16 +26926,21 @@ export class AshtideScene extends Phaser.Scene {
     this.lastSettlementOverlayDrawnComplete = roll.complete;
   }
 
-  private resetUpgradeOverlayCache(): void {
-    this.touchUpgradeDetailIndex = -1;
+  private resetUpgradeOverlayCache(preserveTouchDetail = false): void {
+    if (!preserveTouchDetail) {
+      this.touchUpgradeDetailIndex = -1;
+    }
     this.upgradeDetailAppliedText = '';
     this.upgradeDetailAppliedCompact = null;
-    for (let i = 0; i < this.upgradeCardSlots.length; i += 1) {
-      const slot = this.upgradeCardSlots[i]!;
-      slot.summaryLayoutText = '';
-      slot.summaryLayoutCompact = null;
-      slot.summaryLayoutAvailH = -1;
-      slot.summaryLayoutTextRes = -1;
+    if (this.upgradeSummaryCacheDirty) {
+      for (let i = 0; i < this.upgradeCardSlots.length; i += 1) {
+        const slot = this.upgradeCardSlots[i]!;
+        slot.summaryLayoutText = '';
+        slot.summaryLayoutCompact = null;
+        slot.summaryLayoutAvailH = -1;
+        slot.summaryLayoutTextRes = -1;
+      }
+      this.upgradeSummaryCacheDirty = false;
     }
     if (!this.lastUpgradeOverlayValid) {
       return;
@@ -26919,6 +26957,8 @@ export class AshtideScene extends Phaser.Scene {
     this.lastUpgradeOverlayFlashKey = -1;
     this.lastUpgradeOverlayAppliedCount = -1;
     this.lastUpgradeOverlayLastAppliedId = '';
+    this.lastUpgradeOverlaySynergyMask = -1;
+    this.lastUpgradeOverlaySameArchMask = -1;
     this.lastUpgradeOverlayRelicSheenTick = -1;
     this.lastUpgradeOverlayObBannerVisible = false;
     this.lastUpgradeOverlayObShowingConfirm = false;
@@ -27123,6 +27163,32 @@ export class AshtideScene extends Phaser.Scene {
         appliedCount > 0 ? (this.sim.appliedUpgrades[appliedCount - 1] ?? '') : '';
       const pressedCardIdx =
         isTouchMode && this.upgradeInputLockMs <= 0 ? this.touchUpgradePressedCardIdx : -1;
+      let synergyMask = 0;
+      let sameArchMask = 0;
+      const onboardingT3SameArchEnabled =
+        !isFieldTuningDraft &&
+        this.sim.tide === 3 &&
+        isOnboardingT3DraftActiveSim(this.sim);
+      if (!isFieldTuningDraft) {
+        for (let i = 0; i < displayCount; i += 1) {
+          const c = choices[i];
+          if (!c || c.kind === 'field_tuning') {
+            continue;
+          }
+          if (hasActiveSynergyPartner(c.id, this.sim.appliedUpgrades)) {
+            synergyMask |= 1 << i;
+          } else if (
+            onboardingT3SameArchEnabled &&
+            hasActiveSameArchetypePartner(
+              c.id,
+              this.resolveUpgradeChoiceArchetype(c, false),
+              this.sim.appliedUpgrades,
+            )
+          ) {
+            sameArchMask |= 1 << i;
+          }
+        }
+      }
 
       let matchesCache =
         this.lastOverlayHadGraphics &&
@@ -27138,6 +27204,8 @@ export class AshtideScene extends Phaser.Scene {
         this.lastUpgradeOverlayFlashKey === flashKey &&
         this.lastUpgradeOverlayAppliedCount === appliedCount &&
         this.lastUpgradeOverlayLastAppliedId === lastAppliedId &&
+        this.lastUpgradeOverlaySynergyMask === synergyMask &&
+        this.lastUpgradeOverlaySameArchMask === sameArchMask &&
         this.lastUpgradeOverlayRelicSheenTick === relicSheenTick &&
         this.lastUpgradeOverlayObBannerVisible === obBannerVisible &&
         this.lastUpgradeOverlayObShowingConfirm === obShowingConfirm &&
@@ -27182,6 +27250,8 @@ export class AshtideScene extends Phaser.Scene {
       this.lastUpgradeOverlayFlashKey = flashKey;
       this.lastUpgradeOverlayAppliedCount = appliedCount;
       this.lastUpgradeOverlayLastAppliedId = lastAppliedId;
+      this.lastUpgradeOverlaySynergyMask = synergyMask;
+      this.lastUpgradeOverlaySameArchMask = sameArchMask;
       this.lastUpgradeOverlayRelicSheenTick = relicSheenTick;
       this.lastUpgradeOverlayObBannerVisible = obBannerVisible;
       this.lastUpgradeOverlayObShowingConfirm = obShowingConfirm;
@@ -27539,6 +27609,7 @@ export class AshtideScene extends Phaser.Scene {
         slot.badgeText.setVisible(false);
         slot.categoryText.setVisible(false);
         slot.rarityText.setVisible(false);
+        slot.synergyText.setAlpha(1);
         slot.synergyText.setVisible(false);
         slot.titleText.setVisible(false);
         slot.oneLinerText.setVisible(false);
@@ -27559,6 +27630,13 @@ export class AshtideScene extends Phaser.Scene {
         !choiceIsFieldTuning && visualMeta !== undefined ? visualMeta.cardSummary : choice.summary;
       const hasSynergy =
         !choiceIsFieldTuning && hasActiveSynergyPartner(choice.id, this.sim.appliedUpgrades);
+      const hasSameArchetype =
+        !choiceIsFieldTuning &&
+        !hasSynergy &&
+        this.sim.tide === 3 &&
+        isOnboardingT3DraftActiveSim(this.sim) &&
+        hasActiveSameArchetypePartner(choice.id, archetype, this.sim.appliedUpgrades);
+      const hasBuildLinkBadge = hasSynergy || hasSameArchetype;
 
       if (slot.styledCompact !== layout.compact) {
         slot.badgeText.setFontSize(layout.badgeFontSize);
@@ -27641,6 +27719,7 @@ export class AshtideScene extends Phaser.Scene {
       chrome.isHovered = isHovered;
       chrome.isFieldTuning = choiceIsFieldTuning;
       chrome.hasSynergy = hasSynergy;
+      chrome.hasSameArchetype = hasSameArchetype;
       chrome.flashEnabled = flashEnabled;
       chrome.flashIntensity = flashIntensity;
       chrome.visualTimeMs = this.visualTimeMs;
@@ -27665,7 +27744,7 @@ export class AshtideScene extends Phaser.Scene {
         layout.cardH,
         UPGRADE_CARD_CHAMFER,
         rarity,
-        hasSynergy,
+        hasBuildLinkBadge,
         metrics,
       );
 
@@ -27709,14 +27788,16 @@ export class AshtideScene extends Phaser.Scene {
         slot.rarityText.setVisible(false);
       }
 
-      if (hasSynergy && metrics.synPillW >= 24) {
-        // Offset slightly right of the interlocking diamond link glyph at synPillX + 10
+      if (hasBuildLinkBadge && metrics.synPillW >= 24) {
+        // Offset slightly right of the diamond glyph at synPillX + 10
         const synTextCx = metrics.synPillX + 14 + (metrics.synPillW - 16) * 0.5;
         slot.synergyText.setPosition(synTextCx, metrics.headerCy);
-        this.setTextIfChanged(slot.synergyText, '协同');
+        this.setTextIfChanged(slot.synergyText, hasSynergy ? '协同' : '同系');
         this.setColorIfChanged(slot.synergyText, archStyle.textCss);
+        slot.synergyText.setAlpha(hasSynergy ? 1 : 0.82);
         slot.synergyText.setVisible(true);
       } else {
+        slot.synergyText.setAlpha(1);
         slot.synergyText.setVisible(false);
       }
 
@@ -27755,6 +27836,7 @@ export class AshtideScene extends Phaser.Scene {
         slot.summaryLayoutTextRes = this.textResolution;
         slot.summaryLayoutFs = targetSummaryFs;
         slot.summaryLayoutLs = targetSummaryLs;
+        this.upgradeSummaryCacheDirty = true;
       }
       this.setColorIfChanged(slot.summaryText, isHovered ? '#f1f5f9' : '#dce4ee');
       slot.summaryText.setVisible(true);

@@ -11,6 +11,7 @@ import {
   computeContrastRatio,
   computeRelativeLuminance,
   drawArcChainBolt,
+  drawArcOutlineFast,
   drawArchetypeVectorIcon,
   drawAsherExpansionMarkers,
   drawBulwarkSlamRing,
@@ -21,8 +22,10 @@ import {
   drawFurnaceOverpressureBlast,
   drawGuardrailBankshotSpark,
   drawPainShackleTether,
+  drawPolylineFast,
   drawQuenchCryoCone,
   drawResonanceCraterFx,
+  drawRingOutlineFast,
   drawSlagMineStake,
   drawUpgradeCardChrome,
   drawVacuumSlipstreamLane,
@@ -65,6 +68,7 @@ class RecordingMockGraphics implements ProceduralGraphicsLike {
   readonly allVertices: RecordedVertex[] = [];
   styleAndPathCalls = 0;
   fillStyleCalls = 0;
+  lineStyleCalls = 0;
   arcCalls = 0;
   roundedRectCalls = 0;
 
@@ -108,6 +112,7 @@ class RecordingMockGraphics implements ProceduralGraphicsLike {
 
   lineStyle(lineWidth: number, color: number, alpha = 1): this {
     this.styleAndPathCalls += 1;
+    this.lineStyleCalls += 1;
     this.lineWidth = lineWidth;
     this.lineColor = color;
     this.lineAlpha = alpha;
@@ -867,6 +872,161 @@ describe('6 archetype vector icons & 3-tier rarity card chrome', () => {
       visualTimeMs: 999,
     });
     expect(gDisabledWithHighIntensity.ops).toEqual(gEnabledZero.ops);
+  });
+
+  it('renders Tier-B subtle same-archetype pill (1 diamond, softer alpha) secondary to Tier-A synergy (2 diamonds, 0.96 alpha) across WebGL & Canvas2D', () => {
+    for (const fastTri of [true, false]) {
+      const modeLabel = fastTri ? 'WebGL' : 'Canvas2D';
+      for (const archetype of VISUAL_CARD_ARCHETYPES) {
+        const arch = getArchetypeVisualStyle(archetype);
+        const base: UpgradeCardChromeParams = {
+          x: 48,
+          y: 216,
+          w: 444,
+          h: 164,
+          chamfer: 10,
+          archetype,
+          rarity: 'rare',
+          isHovered: false,
+          isFieldTuning: false,
+          hasSynergy: false,
+          flashEnabled: false,
+          flashIntensity: 0,
+          visualTimeMs: 0,
+        };
+
+        const gNoneDefault = new RecordingMockGraphics(fastTri);
+        const gNoneFalse = new RecordingMockGraphics(fastTri);
+        const gSameArch = new RecordingMockGraphics(fastTri);
+        const gSynOnly = new RecordingMockGraphics(fastTri);
+        const gSynAndSame = new RecordingMockGraphics(fastTri);
+
+        drawUpgradeCardChrome(gNoneDefault, base);
+        drawUpgradeCardChrome(gNoneFalse, { ...base, hasSameArchetype: false });
+        drawUpgradeCardChrome(gSameArch, { ...base, hasSameArchetype: true });
+        drawUpgradeCardChrome(gSynOnly, { ...base, hasSynergy: true });
+        drawUpgradeCardChrome(gSynAndSame, { ...base, hasSynergy: true, hasSameArchetype: true });
+
+        // Omitted vs explicit false emit identical chrome (0 synergy/same-archetype pills)
+        expect(gNoneFalse.ops, `${modeLabel} ${archetype} omitted vs false`).toEqual(gNoneDefault.ops);
+        // Tier-A hasSynergy strictly takes precedence over Tier-B hasSameArchetype (100% byte-identical)
+        expect(gSynAndSame.ops, `${modeLabel} ${archetype} synergy precedence`).toEqual(gSynOnly.ops);
+
+        assertVerticesInsideBounds(
+          gSameArch,
+          base.x - 0.5,
+          base.x + base.w + 0.5,
+          base.y - 0.5,
+          base.y + base.h + 0.5,
+        );
+        expect(gSameArch.arcCalls).toBe(0);
+        expect(gSameArch.roundedRectCalls).toBe(0);
+
+        // Slice exact pill ops inserted between rarity pill and trailing header divider
+        const prefixLen = gNoneFalse.ops.length - 1;
+        expect(gSameArch.ops.slice(0, prefixLen)).toEqual(gNoneFalse.ops.slice(0, prefixLen));
+        expect(gSameArch.ops[gSameArch.ops.length - 1]).toEqual(gNoneFalse.ops[gNoneFalse.ops.length - 1]);
+        expect(gSynOnly.ops.slice(0, prefixLen)).toEqual(gNoneFalse.ops.slice(0, prefixLen));
+        expect(gSynOnly.ops[gSynOnly.ops.length - 1]).toEqual(gNoneFalse.ops[gNoneFalse.ops.length - 1]);
+
+        const samePillOps = gSameArch.ops.slice(prefixLen, gSameArch.ops.length - 1);
+        const synPillOps = gSynOnly.ops.slice(prefixLen, gSynOnly.ops.length - 1);
+
+        // Expected exact op counts: fillChamferedPill (6 tris or 1 fillPath) + 1 border stroke + diamond glyph (2 tris or 1 fillPath per diamond)
+        expect(samePillOps, `${modeLabel} ${archetype} Tier-B pill op count`).toHaveLength(fastTri ? 9 : 3);
+        expect(synPillOps, `${modeLabel} ${archetype} Tier-A pill op count`).toHaveLength(fastTri ? 11 : 4);
+
+        const sameBorder = samePillOps.find((op) => op.kind === 'strokePath');
+        const synBorder = synPillOps.find((op) => op.kind === 'strokePath');
+        expect(sameBorder).toBeDefined();
+        expect(synBorder).toBeDefined();
+        expect(sameBorder!.color).toBe(arch.borderHex);
+        expect(synBorder!.color).toBe(arch.borderHex);
+        expect(sameBorder!.lineWidth).toBeCloseTo(1.0, 6);
+        expect(synBorder!.lineWidth).toBeCloseTo(1.2, 6);
+        expect(sameBorder!.alpha).toBeCloseTo(0.68, 6);
+        expect(synBorder!.alpha).toBeCloseTo(0.96, 6);
+        expect(sameBorder!.alpha).toBeLessThan(synBorder!.alpha);
+
+        // Exact same header pill slot geometry (zero overlap with rarity pill)
+        const samePillBox = getOpBounds(sameBorder!);
+        const synPillBox = getOpBounds(synBorder!);
+        expect(samePillBox.minX).toBeCloseTo(synPillBox.minX, 6);
+        expect(samePillBox.maxX).toBeCloseTo(synPillBox.maxX, 6);
+        expect(samePillBox.minY).toBeCloseTo(synPillBox.minY, 6);
+        expect(samePillBox.maxY).toBeCloseTo(synPillBox.maxY, 6);
+
+        const rarityStroke = gNoneFalse.ops[prefixLen - 1]!;
+        expect(rarityStroke.kind).toBe('strokePath');
+        expect(getOpBounds(rarityStroke).minX - samePillBox.maxX).toBeCloseTo(6, 5);
+
+        // Softer fill alpha (0.72 < 0.96)
+        const sameFillOps = samePillOps.filter((op) => op.kind !== 'strokePath' && op.color === arch.badgeBgHex);
+        const synFillOps = synPillOps.filter((op) => op.kind !== 'strokePath' && op.color === arch.badgeBgHex);
+        expect(sameFillOps).toHaveLength(fastTri ? 6 : 1);
+        expect(synFillOps).toHaveLength(fastTri ? 6 : 1);
+        for (const op of sameFillOps) {
+          expect(op.alpha).toBeCloseTo(0.72, 6);
+          expect(op.alpha).toBeLessThan(synFillOps[0]!.alpha);
+        }
+        for (const op of synFillOps) {
+          expect(op.alpha).toBeCloseTo(0.96, 6);
+        }
+
+        // Colorblind-safe glyph distinction: 1 centered diamond (r=2.7, alpha=0.76) vs 2 interlocked diamonds (r=3.0, alpha=0.96)
+        const sameGlyphOps = samePillOps.filter((op) => op.kind !== 'strokePath' && op.color === arch.borderHex);
+        const synGlyphOps = synPillOps.filter((op) => op.kind !== 'strokePath' && op.color === arch.borderHex);
+        expect(sameGlyphOps, `${modeLabel} ${archetype} single diamond ops`).toHaveLength(fastTri ? 2 : 1);
+        expect(synGlyphOps, `${modeLabel} ${archetype} double diamond ops`).toHaveLength(fastTri ? 4 : 2);
+        for (const op of sameGlyphOps) {
+          expect(op.alpha).toBeCloseTo(0.76, 6);
+          expect(op.alpha).toBeLessThan(synGlyphOps[0]!.alpha);
+        }
+        for (const op of synGlyphOps) {
+          expect(op.alpha).toBeCloseTo(0.96, 6);
+        }
+
+        const sameGlyphBox = mergeBounds(sameGlyphOps);
+        const synGlyphBox = mergeBounds(synGlyphOps);
+        const expectedLinkCx = samePillBox.minX + 10;
+        const expectedLinkCy = (samePillBox.minY + samePillBox.maxY) * 0.5;
+        expect((sameGlyphBox.minX + sameGlyphBox.maxX) * 0.5).toBeCloseTo(expectedLinkCx, 5);
+        expect((sameGlyphBox.minY + sameGlyphBox.maxY) * 0.5).toBeCloseTo(expectedLinkCy, 5);
+        expect(sameGlyphBox.maxX - sameGlyphBox.minX).toBeCloseTo(5.4, 5);
+        expect(sameGlyphBox.maxY - sameGlyphBox.minY).toBeCloseTo(5.4, 5);
+        expect(synGlyphBox.maxX - synGlyphBox.minX).toBeCloseTo(10.5, 5);
+        expect(synGlyphBox.maxY - synGlyphBox.minY).toBeCloseTo(6.0, 5);
+      }
+
+      // Steady-state across visualTimeMs & graceful skip on ultra-narrow card where availSynW < 24
+      const gTimeA = new RecordingMockGraphics(fastTri);
+      const gTimeB = new RecordingMockGraphics(fastTri);
+      const steadyBase: UpgradeCardChromeParams = {
+        x: 48,
+        y: 216,
+        w: 444,
+        h: 144,
+        chamfer: 10,
+        archetype: 'thermal',
+        rarity: 'common',
+        isHovered: false,
+        isFieldTuning: false,
+        hasSynergy: false,
+        hasSameArchetype: true,
+        flashEnabled: true,
+        flashIntensity: 1,
+        visualTimeMs: 0,
+      };
+      drawUpgradeCardChrome(gTimeA, steadyBase);
+      drawUpgradeCardChrome(gTimeB, { ...steadyBase, visualTimeMs: 713 });
+      expect(gTimeA.ops, `${modeLabel} same-archetype steady-state`).toEqual(gTimeB.ops);
+
+      const gNarrowNone = new RecordingMockGraphics(fastTri);
+      const gNarrowSame = new RecordingMockGraphics(fastTri);
+      drawUpgradeCardChrome(gNarrowNone, { ...steadyBase, w: 120, hasSameArchetype: false });
+      drawUpgradeCardChrome(gNarrowSame, { ...steadyBase, w: 120, hasSameArchetype: true });
+      expect(gNarrowSame.ops, `${modeLabel} narrow card skips same-archetype pill`).toEqual(gNarrowNone.ops);
+    }
   });
 });
 
@@ -3971,36 +4131,57 @@ describe('[R42-D1 Part 1 · P0] alphaScale, [R42-X2 · P2] 2x Bulwark Aura WCAG 
           ? Math.min(radiusPx, Math.max(Math.min(8, radiusPx), radiusPx * (0.30 + 0.70 * easeOut)))
           : radiusPx;
 
-      // Outer crater ring is the first strokePath emitted by drawResonanceCraterFx on Canvas2D
-      const outerStroke = gCanvas.ops.find((op) => op.kind === 'strokePath');
-      expect(outerStroke, `mode=${mode} r=${radiusPx} outer ring stroke`).toBeDefined();
-      const stroke = outerStroke!;
-      expect(stroke.vertices.length).toBeGreaterThan(0);
-
-      // Every stroked outer ring vertex must keep centerline <= outerR - lineWidth/2 so outer edge <= outerR
-      const maxOuterEdge = Math.max(
-        ...stroke.vertices.map((v) => Math.hypot(v.x - cx, v.y - cy) + stroke.lineWidth * 0.5),
+      // Expected outer ring color: lerp(lerp(0xf89094, 0xfb9a9e, 0.5), lerp(0xffb6ba, 0xffc8cc, 0.5), 1)
+      // At stacks=2 (stackRatio=0.5), effFlash=1 -> outer ring color matches WebGL outer ring triangles.
+      const webglOuterTris = gWebGL.ops.filter(
+        (op) => op.kind === 'fillTriangle' && op.alpha > 0.8 && op.color !== 0xffde92,
       );
-      expect(maxOuterEdge).toBeLessThanOrEqual(expectedOuterR + 1e-6);
-
-      // WebGL fast-path outer triangles share the same outerR ceiling
-      const webglOuterTris = gWebGL.ops.filter((op) => op.kind === 'fillTriangle' && op.color === stroke.color);
-      expect(webglOuterTris.length).toBeGreaterThan(0);
-      for (const tri of webglOuterTris) {
+      const outerColor = webglOuterTris[0]!.color;
+      const webglRingTris = gWebGL.ops.filter(
+        (op) => op.kind === 'fillTriangle' && op.color === outerColor,
+      );
+      expect(webglRingTris.length).toBeGreaterThan(0);
+      for (const tri of webglRingTris) {
         for (const v of tri.vertices) {
           expect(Math.hypot(v.x - cx, v.y - cy)).toBeLessThanOrEqual(expectedOuterR + 1e-6);
         }
       }
 
+      const canvasOuterOps = gCanvas.ops.filter((op) => op.color === outerColor);
+      expect(canvasOuterOps.length, `mode=${mode} r=${radiusPx} outer ring ops`).toBeGreaterThan(0);
+
       if (bounds !== undefined) {
         assertVerticesInsideBounds(gCanvas, bounds.minX, bounds.maxX, bounds.minY, bounds.maxY);
-        // When circle touches left clip border (cx === bounds.minX + expectedOuterR), outer stroke edge stays >= bounds.minX
-        if (Math.abs(cx - (bounds.minX + expectedOuterR)) < 1e-6) {
-          const minStrokeEdgeX = Math.min(...stroke.vertices.map((v) => v.x - stroke.lineWidth * 0.5));
-          expect(minStrokeEdgeX).toBeGreaterThanOrEqual(bounds.minX - 1e-6);
+        assertVerticesInsideBounds(gWebGL, bounds.minX, bounds.maxX, bounds.minY, bounds.maxY);
+        // Clipped Canvas2D outer ring emits clipped annular fillPath quads (zero strokeW/2 bleed) matching WebGL area
+        expect(
+          canvasOuterOps.filter((op) => op.kind === 'strokePath'),
+          `mode=${mode} cx=${cx} clipped outer ring zero strokePath bleed`,
+        ).toHaveLength(0);
+        for (const op of canvasOuterOps) {
+          expect(op.kind).toBe('fillPath');
+          for (const v of op.vertices) {
+            expect(Math.hypot(v.x - cx, v.y - cy)).toBeLessThanOrEqual(expectedOuterR + 1e-6);
+            expect(v.x).toBeGreaterThanOrEqual(bounds.minX - 1e-6);
+            expect(v.x).toBeLessThanOrEqual(bounds.maxX + 1e-6);
+            expect(v.y).toBeGreaterThanOrEqual(bounds.minY - 1e-6);
+            expect(v.y).toBeLessThanOrEqual(bounds.maxY + 1e-6);
+          }
         }
+        expect(computeTotalFillArea(canvasOuterOps)).toBeCloseTo(
+          computeTotalFillArea(webglRingTris),
+          3,
+        );
       } else {
-        // Unclipped regular 12-gon vertices sit right on centerline r - strokeW/2 -> outer edge equals expectedOuterR
+        // Unclipped regular 12-gon strokes on centerline (rIn + rOut)/2 with width (rOut - rIn) -> outer edge === expectedOuterR
+        expect(canvasOuterOps).toHaveLength(1);
+        const stroke = canvasOuterOps[0]!;
+        expect(stroke.kind).toBe('strokePath');
+        expect(stroke.vertices.length).toBeGreaterThan(0);
+        const maxOuterEdge = Math.max(
+          ...stroke.vertices.map((v) => Math.hypot(v.x - cx, v.y - cy) + stroke.lineWidth * 0.5),
+        );
+        expect(maxOuterEdge).toBeLessThanOrEqual(expectedOuterR + 1e-6);
         expect(maxOuterEdge).toBeCloseTo(expectedOuterR, 5);
       }
     };
@@ -4080,23 +4261,26 @@ describe('[R42-D1 Part 1 · P0] alphaScale, [R42-X2 · P2] 2x Bulwark Aura WCAG 
         expect(gZeroLen.styleAndPathCalls, `${modeLabel} zero-length bolt styleAndPathCalls`).toBe(0);
       }
 
-      // 2. drawArcChainBolt: non-zero bolt along collapsed zero-width bounds emits 0 endpoint nodes & 0 fillStyle
-      const gCollapsedBolt = new RecordingMockGraphics(fastTri);
-      drawArcChainBolt(gCollapsedBolt, 50, 200, 50, 600, {
-        viaPylon: true,
-        alpha: 0.9,
-        flashEnabled: true,
-        flashIntensity: 1,
-        seed: 77,
-        clipBounds: collapsedWidthBounds,
-      });
-      assertNoDegenerateTriangles(gCollapsedBolt, `${modeLabel} collapsed bolt`);
-      expect(gCollapsedBolt.ops.filter((op) => op.kind === 'fillTriangle'), `${modeLabel} collapsed bolt triangles`).toHaveLength(0);
-      expect(gCollapsedBolt.ops.filter((op) => op.kind === 'fillPath'), `${modeLabel} collapsed bolt fillPath`).toHaveLength(0);
-      expect(gCollapsedBolt.fillStyleCalls, `${modeLabel} collapsed bolt fillStyleCalls`).toBe(0);
-      if (fastTri) {
-        expect(gCollapsedBolt.ops).toHaveLength(0);
-        expect(gCollapsedBolt.styleAndPathCalls).toBe(0);
+      // 2. drawArcChainBolt: non-zero bolts along collapsed zero-width and zero-height bounds emit 0 ops & 0 style/path calls on BOTH WebGL and Canvas2D
+      const collapsedHeightBounds: ClipBoundsRect = { minX: 50, maxX: 490, minY: 400, maxY: 400 };
+      for (const [x0, y0, x1, y1, collapsedBounds] of [
+        [50, 200, 50, 600, collapsedWidthBounds],
+        [100, 400, 400, 400, collapsedHeightBounds],
+      ] as const) {
+        const gCollapsedBolt = new RecordingMockGraphics(fastTri);
+        drawArcChainBolt(gCollapsedBolt, x0, y0, x1, y1, {
+          viaPylon: true,
+          alpha: 0.9,
+          flashEnabled: true,
+          flashIntensity: 1,
+          seed: 77,
+          clipBounds: collapsedBounds,
+        });
+        assertNoDegenerateTriangles(gCollapsedBolt, `${modeLabel} collapsed bolt`);
+        expect(gCollapsedBolt.ops, `${modeLabel} collapsed bolt ops`).toHaveLength(0);
+        expect(gCollapsedBolt.fillStyleCalls, `${modeLabel} collapsed bolt fillStyleCalls`).toBe(0);
+        expect(gCollapsedBolt.lineStyleCalls, `${modeLabel} collapsed bolt lineStyleCalls`).toBe(0);
+        expect(gCollapsedBolt.styleAndPathCalls, `${modeLabel} collapsed bolt styleAndPathCalls`).toBe(0);
       }
 
       // 3. drawGuardrailBankshotSpark: zero-area corner graze (dxOut + dyOut < coreR=3.0, clipped area = 1e-8 <= 1e-6)
@@ -4143,6 +4327,467 @@ describe('[R42-D1 Part 1 · P0] alphaScale, [R42-X2 · P2] 2x Bulwark Aura WCAG 
       if (!fastTri) {
         expect(gSparkInward.fillStyleCalls, `${modeLabel} zero redundant fillStyle`).toBe(0);
       }
+    }
+  });
+
+  it('[dcc919fd Sec B P2] drawArcOutlineFast Canvas2D fallback honors innerAligned=true in #24 drawFurnaceOverpressureBlast & #57 drawSlagMineStake', () => {
+    const assertFurnaceOuterRingInnerAligned = (
+      cx: number,
+      cy: number,
+      radiusPx: number,
+      stacks: number,
+      progress: number,
+      bounds?: ClipBoundsRect,
+    ): void => {
+      const gCanvas = new RecordingMockGraphics(false);
+      const gWebGL = new RecordingMockGraphics(true);
+      const opts = {
+        x: cx,
+        y: cy,
+        radiusPx,
+        stacks,
+        progress,
+        flashEnabled: true,
+        flashIntensity: 1,
+        seed: 24,
+        ...(bounds !== undefined ? { bounds } : {}),
+      };
+      drawFurnaceOverpressureBlast(gCanvas, opts);
+      drawFurnaceOverpressureBlast(gWebGL, opts);
+
+      assertAllVerticesFinite(gCanvas);
+      const fade = 1 - progress;
+      const easeOut = 1 - fade * fade;
+      const expectedOuterR = Math.min(
+        radiusPx,
+        Math.max(Math.min(6, radiusPx), radiusPx * (0.28 + 0.72 * easeOut)),
+      );
+
+      // Outer molten slag shock ring color is distinct from wedgeColor & scorchColor (last ringColor op in WebGL)
+      const webglRingCandidates = gWebGL.ops.filter((op) => op.kind === 'fillTriangle');
+      // Outer ring is emitted right after wedges and before inner ring (inner ring uses wedgeColor)
+      const outerRingColor =
+        stacks === 1 ? 0xffab5a : 0xffc676;
+      const webglOuterTris = webglRingCandidates.filter((op) => op.color === outerRingColor);
+      expect(webglOuterTris.length).toBeGreaterThan(0);
+      for (const tri of webglOuterTris) {
+        for (const v of tri.vertices) {
+          expect(Math.hypot(v.x - cx, v.y - cy)).toBeLessThanOrEqual(expectedOuterR + 1e-6);
+        }
+      }
+
+      const canvasOuterOps = gCanvas.ops.filter((op) => op.color === outerRingColor);
+      expect(canvasOuterOps.length, `#24 r=${radiusPx} stacks=${stacks} outer ring ops`).toBeGreaterThan(0);
+
+      if (bounds !== undefined) {
+        assertVerticesInsideBounds(gCanvas, bounds.minX, bounds.maxX, bounds.minY, bounds.maxY);
+        assertVerticesInsideBounds(gWebGL, bounds.minX, bounds.maxX, bounds.minY, bounds.maxY);
+        // Zero strokeW/2 bleed outside clipBounds on BOTH tangent AND border-crossing rings
+        expect(
+          canvasOuterOps.filter((op) => op.kind === 'strokePath'),
+          `#24 cx=${cx} clipped outer ring zero strokePath bleed`,
+        ).toHaveLength(0);
+        for (const op of canvasOuterOps) {
+          expect(op.kind).toBe('fillPath');
+          for (const v of op.vertices) {
+            expect(Math.hypot(v.x - cx, v.y - cy)).toBeLessThanOrEqual(expectedOuterR + 1e-6);
+            expect(v.x, `#24 clipped left edge >= minX`).toBeGreaterThanOrEqual(bounds.minX - 1e-6);
+            expect(v.x, `#24 clipped right edge <= maxX`).toBeLessThanOrEqual(bounds.maxX + 1e-6);
+            expect(v.y, `#24 clipped top edge >= minY`).toBeGreaterThanOrEqual(bounds.minY - 1e-6);
+            expect(v.y, `#24 clipped bottom edge <= maxY`).toBeLessThanOrEqual(bounds.maxY + 1e-6);
+          }
+        }
+        expect(computeTotalFillArea(canvasOuterOps)).toBeCloseTo(
+          computeTotalFillArea(webglOuterTris),
+          3,
+        );
+      } else {
+        expect(canvasOuterOps).toHaveLength(1);
+        const stroke = canvasOuterOps[0]!;
+        expect(stroke.kind).toBe('strokePath');
+        expect(stroke.vertices.length).toBeGreaterThan(0);
+        const maxOuterEdge = Math.max(
+          ...stroke.vertices.map((v) => Math.hypot(v.x - cx, v.y - cy) + stroke.lineWidth * 0.5),
+        );
+        expect(maxOuterEdge, `#24 Canvas2D outer stroke edge <= outerR`).toBeLessThanOrEqual(
+          expectedOuterR + 1e-6,
+        );
+        expect(maxOuterEdge).toBeCloseTo(expectedOuterR, 5);
+      }
+    };
+
+    // #24 unclipped standard + small radius where r < width + 0.25
+    assertFurnaceOuterRingInnerAligned(270, 420, 74, 5, 0.35);
+    assertFurnaceOuterRingInnerAligned(270, 420, 60, 1, 0.0);
+    assertFurnaceOuterRingInnerAligned(270, 420, 1.5, 5, 0.0);
+
+    // #24 clipped: tangent to left/right clip border & partially crossing border
+    const furnaceOuterR = 74 * (0.28 + 0.72 * (1 - 0.65 * 0.65));
+    assertFurnaceOuterRingInnerAligned(
+      HIGHWAY_CLIP_BOUNDS.minX + furnaceOuterR,
+      420,
+      74,
+      5,
+      0.35,
+      HIGHWAY_CLIP_BOUNDS,
+    );
+    assertFurnaceOuterRingInnerAligned(
+      HIGHWAY_CLIP_BOUNDS.maxX - furnaceOuterR,
+      420,
+      74,
+      5,
+      0.35,
+      HIGHWAY_CLIP_BOUNDS,
+    );
+    assertFurnaceOuterRingInnerAligned(
+      HIGHWAY_CLIP_BOUNDS.minX + 12,
+      420,
+      74,
+      5,
+      0.35,
+      HIGHWAY_CLIP_BOUNDS,
+    );
+
+    // #24 sub-threshold radius (r <= 0.25) skips the outer ring on Canvas2D just like WebGL (ringColor = 0xffab5a at stacks=1, effFlash=1)
+    const gFurnaceTinyCanvas = new RecordingMockGraphics(false);
+    const gFurnaceTinyWebGL = new RecordingMockGraphics(true);
+    const furnaceTinyOpts = {
+      x: 270,
+      y: 420,
+      radiusPx: 0.2,
+      stacks: 1,
+      progress: 0.0,
+      flashEnabled: true,
+      flashIntensity: 1,
+      seed: 24,
+    };
+    drawFurnaceOverpressureBlast(gFurnaceTinyCanvas, furnaceTinyOpts);
+    drawFurnaceOverpressureBlast(gFurnaceTinyWebGL, furnaceTinyOpts);
+    expect(gFurnaceTinyCanvas.ops.filter((op) => op.color === 0xffab5a)).toHaveLength(0);
+    expect(gFurnaceTinyWebGL.ops.filter((op) => op.color === 0xffab5a)).toHaveLength(0);
+
+    // #24 fully outside clipBounds on Canvas2D emits 0 ops & 0 style/path calls
+    const gFurnaceOutCanvas = new RecordingMockGraphics(false);
+    drawFurnaceOverpressureBlast(gFurnaceOutCanvas, {
+      x: -120,
+      y: 400,
+      radiusPx: 70,
+      stacks: 4,
+      progress: 0.3,
+      flashEnabled: true,
+      flashIntensity: 1,
+      bounds: HIGHWAY_CLIP_BOUNDS,
+    });
+    expect(gFurnaceOutCanvas.ops).toHaveLength(0);
+    expect(gFurnaceOutCanvas.styleAndPathCalls).toBe(0);
+
+    // #57 drawSlagMineStake: segmented proximity trigger ring uses innerAligned=true
+    const assertStakeTriggerRingInnerAligned = (
+      cx: number,
+      cy: number,
+      stakeRadiusPx: number,
+      triggerRadiusPx: number,
+      triggeredFlash: number,
+      bounds?: ClipBoundsRect,
+    ): void => {
+      const gCanvas = new RecordingMockGraphics(false);
+      const gWebGL = new RecordingMockGraphics(true);
+      const opts = {
+        x: cx,
+        y: cy,
+        stakeRadiusPx,
+        triggerRadiusPx,
+        armedRatio: 1,
+        triggeredFlash,
+        flashEnabled: true,
+        flashIntensity: 1,
+        timeSec: 0,
+        ...(bounds !== undefined ? { bounds } : {}),
+      };
+      drawSlagMineStake(gCanvas, opts);
+      drawSlagMineStake(gWebGL, opts);
+
+      assertAllVerticesFinite(gCanvas);
+      // At effFlash=1, cardinal ticks use lineWidth=2.2 while trigger arc segments emit either strokePath (lineWidth != 2.2) or clipped fillPath
+      const firstOp = gCanvas.ops[0];
+      expect(firstOp, `#57 r=${triggerRadiusPx} trigger arc op`).toBeDefined();
+      const triggerColor = firstOp!.color;
+      const tickWidthAtFlash1 = 2.2;
+      const triggerArcOps = gCanvas.ops.filter(
+        (op) =>
+          op.color === triggerColor &&
+          (op.kind === 'fillPath' ||
+            (op.kind === 'strokePath' && Math.abs(op.lineWidth - tickWidthAtFlash1) > 1e-6)),
+      );
+      expect(triggerArcOps.length, `#57 r=${triggerRadiusPx} trigger arc count`).toBeGreaterThan(0);
+
+      let maxOuterEdge = 0;
+      for (const arcOp of triggerArcOps) {
+        const pad = arcOp.kind === 'strokePath' ? arcOp.lineWidth * 0.5 : 0;
+        for (const v of arcOp.vertices) {
+          const edge = Math.hypot(v.x - cx, v.y - cy) + pad;
+          if (edge > maxOuterEdge) {
+            maxOuterEdge = edge;
+          }
+        }
+      }
+      expect(maxOuterEdge, `#57 Canvas2D trigger arc outer edge <= triggerRadiusPx`).toBeLessThanOrEqual(
+        triggerRadiusPx + 1e-6,
+      );
+
+      // WebGL fast-path trigger arc triangles share the exact same outerR ceiling (excluding cardinal tick quads)
+      const isCardinalTickTri = (tri: RecordedDrawOp): boolean =>
+        tri.vertices.every((v) => Math.abs(Math.abs(v.x - cx) - tickWidthAtFlash1 * 0.5) < 1e-5) ||
+        tri.vertices.every((v) => Math.abs(Math.abs(v.y - cy) - tickWidthAtFlash1 * 0.5) < 1e-5);
+      const webglTriggerArcTris = gWebGL.ops.filter(
+        (op) => op.kind === 'fillTriangle' && op.color === triggerColor && !isCardinalTickTri(op),
+      );
+      expect(webglTriggerArcTris.length).toBeGreaterThan(0);
+      for (const tri of webglTriggerArcTris) {
+        for (const v of tri.vertices) {
+          expect(Math.hypot(v.x - cx, v.y - cy)).toBeLessThanOrEqual(triggerRadiusPx + 1e-6);
+        }
+      }
+
+      if (bounds !== undefined) {
+        assertVerticesInsideBounds(gCanvas, bounds.minX, bounds.maxX, bounds.minY, bounds.maxY);
+        assertVerticesInsideBounds(gWebGL, bounds.minX, bounds.maxX, bounds.minY, bounds.maxY);
+        // Zero strokeW/2 bleed outside clipBounds on BOTH tangent AND border-crossing trigger arcs
+        expect(
+          triggerArcOps.filter((op) => op.kind === 'strokePath'),
+          `#57 cx=${cx} clipped trigger arc zero strokePath bleed`,
+        ).toHaveLength(0);
+        for (const op of triggerArcOps) {
+          expect(op.kind).toBe('fillPath');
+          for (const v of op.vertices) {
+            expect(v.x, `#57 clipped left edge >= minX`).toBeGreaterThanOrEqual(bounds.minX - 1e-6);
+            expect(v.x, `#57 clipped right edge <= maxX`).toBeLessThanOrEqual(bounds.maxX + 1e-6);
+            expect(v.y, `#57 clipped top edge >= minY`).toBeGreaterThanOrEqual(bounds.minY - 1e-6);
+            expect(v.y, `#57 clipped bottom edge <= maxY`).toBeLessThanOrEqual(bounds.maxY + 1e-6);
+          }
+        }
+        expect(computeTotalFillArea(triggerArcOps)).toBeCloseTo(
+          computeTotalFillArea(webglTriggerArcTris),
+          3,
+        );
+      } else {
+        expect(triggerArcOps).toHaveLength(8);
+        expect(maxOuterEdge).toBeCloseTo(triggerRadiusPx, 5);
+      }
+    };
+
+    // #57 unclipped standard + small radius where triggerRadiusPx < trigRingW + 0.25
+    assertStakeTriggerRingInnerAligned(270, 500, 14, 34, 1);
+    assertStakeTriggerRingInnerAligned(270, 500, 14, 34, 0);
+    assertStakeTriggerRingInnerAligned(270, 500, 0.8, 1.5, 1);
+
+    // #57 clipped: tangent to left/right clip border & partially crossing border
+    assertStakeTriggerRingInnerAligned(
+      HIGHWAY_CLIP_BOUNDS.minX + 42,
+      420,
+      14,
+      42,
+      1,
+      HIGHWAY_CLIP_BOUNDS,
+    );
+    assertStakeTriggerRingInnerAligned(
+      HIGHWAY_CLIP_BOUNDS.maxX - 42,
+      420,
+      14,
+      42,
+      1,
+      HIGHWAY_CLIP_BOUNDS,
+    );
+    assertStakeTriggerRingInnerAligned(
+      HIGHWAY_CLIP_BOUNDS.minX + 10,
+      420,
+      14,
+      42,
+      1,
+      HIGHWAY_CLIP_BOUNDS,
+    );
+
+    // #57 sub-threshold triggerRadiusPx (<= 0.25) skips all 8 trigger arc segments on Canvas2D just like WebGL
+    // At Flash-OFF, armed=1, trig=1: triggerRingColor=0xf2ad48, tickW=1.5, trigRingW=2.7
+    const gStakeTinyCanvas = new RecordingMockGraphics(false);
+    const gStakeTinyWebGL = new RecordingMockGraphics(true);
+    const stakeTinyOpts = {
+      x: 270,
+      y: 500,
+      stakeRadiusPx: 0.1,
+      triggerRadiusPx: 0.2,
+      armedRatio: 1,
+      triggeredFlash: 1,
+      flashEnabled: false,
+      flashIntensity: 0,
+      timeSec: 0,
+    };
+    drawSlagMineStake(gStakeTinyCanvas, stakeTinyOpts);
+    drawSlagMineStake(gStakeTinyWebGL, stakeTinyOpts);
+    const tinyCanvasArcOps = gStakeTinyCanvas.ops.filter(
+      (op) => op.kind === 'strokePath' && op.color === 0xf2ad48 && Math.abs(op.lineWidth - 1.5) > 1e-6,
+    );
+    expect(tinyCanvasArcOps).toHaveLength(0);
+    // WebGL emits only the 4 cardinal ticks (4 quads = 8 triangles) and 0 arc-segment triangles
+    expect(gStakeTinyWebGL.ops.filter((op) => op.color === 0xf2ad48)).toHaveLength(8);
+
+    // #57 fully outside clipBounds on Canvas2D emits 0 ops & 0 style/path calls
+    const gStakeOutCanvas = new RecordingMockGraphics(false);
+    drawSlagMineStake(gStakeOutCanvas, {
+      x: 640,
+      y: 400,
+      stakeRadiusPx: 14,
+      triggerRadiusPx: 36,
+      armedRatio: 1,
+      triggeredFlash: 1,
+      flashEnabled: true,
+      flashIntensity: 1,
+      bounds: HIGHWAY_CLIP_BOUNDS,
+    });
+    expect(gStakeOutCanvas.ops).toHaveLength(0);
+    expect(gStakeOutCanvas.styleAndPathCalls).toBe(0);
+  });
+
+  it('[61c2fa46 Issue 3] drawRingOutlineFast, drawArcOutlineFast & drawPolylineFast achieve zero-bleed Canvas2D/WebGL sliver parity (innerAligned true/false) and zero-emit collapsed/outside clips', () => {
+    const bounds = HIGHWAY_CLIP_BOUNDS;
+    const collapsedWidth: ClipBoundsRect = { minX: 50, maxX: 50, minY: 74, maxY: 820 };
+    const collapsedHeight: ClipBoundsRect = { minX: 50, maxX: 490, minY: 400, maxY: 400 };
+    const collapsedPoint: ClipBoundsRect = { minX: 50, maxX: 50, minY: 400, maxY: 400 };
+    const r = 40;
+    const width = 8;
+    const color = 0xffab5a;
+    const alpha = 0.92;
+
+    const assertZeroEmit = (g: RecordingMockGraphics, label: string): void => {
+      expect(g.ops, `${label} ops`).toHaveLength(0);
+      expect(g.fillStyleCalls, `${label} fillStyleCalls`).toBe(0);
+      expect(g.lineStyleCalls, `${label} lineStyleCalls`).toBe(0);
+      expect(g.styleAndPathCalls, `${label} styleAndPathCalls`).toBe(0);
+    };
+
+    const assertClippedSliverParity = (
+      label: string,
+      draw: (g: RecordingMockGraphics) => void,
+    ): void => {
+      const gWebGL = new RecordingMockGraphics(true);
+      const gCanvas = new RecordingMockGraphics(false);
+      draw(gWebGL);
+      draw(gCanvas);
+
+      assertAllVerticesFinite(gWebGL);
+      assertAllVerticesFinite(gCanvas);
+      assertVerticesInsideBounds(gWebGL, bounds.minX, bounds.maxX, bounds.minY, bounds.maxY);
+      assertVerticesInsideBounds(gCanvas, bounds.minX, bounds.maxX, bounds.minY, bounds.maxY);
+
+      expect(gWebGL.ops.length, `${label} WebGL nonzero emit`).toBeGreaterThan(0);
+      expect(gCanvas.ops.length, `${label} Canvas2D nonzero emit`).toBeGreaterThan(0);
+      expect(
+        gCanvas.ops.filter((op) => op.kind === 'strokePath'),
+        `${label} Canvas2D zero strokePath bleed`,
+      ).toHaveLength(0);
+      expect(gCanvas.lineStyleCalls, `${label} Canvas2D zero lineStyle`).toBe(0);
+      for (const op of gCanvas.ops) {
+        expect(op.kind, `${label} Canvas2D emits fillPath quads`).toBe('fillPath');
+        for (const v of op.vertices) {
+          expect(v.x, `${label} v.x >= minX`).toBeGreaterThanOrEqual(bounds.minX - 1e-6);
+          expect(v.x, `${label} v.x <= maxX`).toBeLessThanOrEqual(bounds.maxX + 1e-6);
+          expect(v.y, `${label} v.y >= minY`).toBeGreaterThanOrEqual(bounds.minY - 1e-6);
+          expect(v.y, `${label} v.y <= maxY`).toBeLessThanOrEqual(bounds.maxY + 1e-6);
+        }
+      }
+
+      const webglArea = computeTotalFillArea(gWebGL.ops);
+      const canvasArea = computeTotalFillArea(gCanvas.ops);
+      expect(webglArea, `${label} WebGL sliver area > 0`).toBeGreaterThan(1e-2);
+      expect(canvasArea, `${label} Canvas2D sliver area matches WebGL`).toBeCloseTo(webglArea, 3);
+    };
+
+    for (const innerAligned of [true, false]) {
+      const rOut = innerAligned ? r : r + width * 0.5;
+      // Outer-rim-only sliver: stroke centerline sits outside minX/maxX/minY, while rOut pokes 3px into bounds
+      const sliverLeftX = bounds.minX - rOut + 3;
+      const sliverRightX = bounds.maxX + rOut - 3;
+      const sliverTopY = bounds.minY - rOut + 3;
+      // Centerline-crossing clip: stroke centerline crosses border by 2px (old Canvas2D strokePath bled halfW past border)
+      const crossingLeftX = bounds.minX - rOut + width * 0.5 + 2;
+
+      // 1. drawRingOutlineFast: clipped slivers & border crossing
+      assertClippedSliverParity(`ring inner=${innerAligned} left-sliver`, (g) => {
+        drawRingOutlineFast(g, sliverLeftX, 400, r, 16, width, color, alpha, bounds, innerAligned);
+      });
+      assertClippedSliverParity(`ring inner=${innerAligned} right-sliver`, (g) => {
+        drawRingOutlineFast(g, sliverRightX, 400, r, 16, width, color, alpha, bounds, innerAligned);
+      });
+      assertClippedSliverParity(`ring inner=${innerAligned} top-sliver`, (g) => {
+        drawRingOutlineFast(g, 270, sliverTopY, r, 16, width, color, alpha, bounds, innerAligned);
+      });
+      assertClippedSliverParity(`ring inner=${innerAligned} left-crossing`, (g) => {
+        drawRingOutlineFast(g, crossingLeftX, 400, r, 16, width, color, alpha, bounds, innerAligned);
+      });
+
+      // 2. drawArcOutlineFast: partial open arc & full-loop clipped slivers & border crossing
+      assertClippedSliverParity(`arc-partial inner=${innerAligned} left-sliver`, (g) => {
+        drawArcOutlineFast(g, sliverLeftX, 400, r, -0.7, 0.7, 8, width, color, alpha, bounds, innerAligned);
+      });
+      assertClippedSliverParity(`arc-partial inner=${innerAligned} right-sliver`, (g) => {
+        drawArcOutlineFast(
+          g,
+          sliverRightX,
+          400,
+          r,
+          Math.PI - 0.7,
+          Math.PI + 0.7,
+          8,
+          width,
+          color,
+          alpha,
+          bounds,
+          innerAligned,
+        );
+      });
+      assertClippedSliverParity(`arc-full inner=${innerAligned} left-crossing`, (g) => {
+        drawArcOutlineFast(g, crossingLeftX, 400, r, 0, Math.PI * 2, 16, width, color, alpha, bounds, innerAligned);
+      });
+
+      // 3. Outside, zero-area exterior tangent, and collapsed clipBounds emit 0 ops & 0 fillStyle/lineStyle calls
+      for (const fastTri of [true, false]) {
+        const mode = fastTri ? 'WebGL' : 'Canvas2D';
+        const zeroCases: ReadonlyArray<readonly [string, number, number, ClipBoundsRect]> = [
+          ['outside-left', bounds.minX - rOut - 1, 400, bounds],
+          ['tangent-exterior', bounds.minX - rOut, 400, bounds],
+          ['collapsed-width', 50, 400, collapsedWidth],
+          ['collapsed-height', 270, 400, collapsedHeight],
+          ['collapsed-point', 50, 400, collapsedPoint],
+        ];
+        for (const [caseName, cx, cy, clip] of zeroCases) {
+          const gRing = new RecordingMockGraphics(fastTri);
+          drawRingOutlineFast(gRing, cx, cy, r, 16, width, color, alpha, clip, innerAligned);
+          assertZeroEmit(gRing, `ring ${mode} inner=${innerAligned} ${caseName}`);
+
+          const gArc = new RecordingMockGraphics(fastTri);
+          drawArcOutlineFast(gArc, cx, cy, r, -0.8, 0.8, 8, width, color, alpha, clip, innerAligned);
+          assertZeroEmit(gArc, `arc ${mode} inner=${innerAligned} ${caseName}`);
+        }
+      }
+    }
+
+    // 4. drawPolylineFast directly on collapsed clipBounds (minX === maxX, minY === maxY, point):
+    //    0 draws and 0 fillStyle/lineStyle calls on BOTH WebGL and Canvas2D
+    const verticalPoly = new Float64Array([50, 150, 50, 350, 50, 620]);
+    const horizontalPoly = new Float64Array([100, 400, 260, 400, 440, 400]);
+    for (const fastTri of [true, false]) {
+      const mode = fastTri ? 'WebGL' : 'Canvas2D';
+      const gV = new RecordingMockGraphics(fastTri);
+      drawPolylineFast(gV, verticalPoly, 3, 4, color, alpha, collapsedWidth);
+      assertZeroEmit(gV, `polyline ${mode} collapsed-width`);
+
+      const gH = new RecordingMockGraphics(fastTri);
+      drawPolylineFast(gH, horizontalPoly, 3, 4, color, alpha, collapsedHeight);
+      assertZeroEmit(gH, `polyline ${mode} collapsed-height`);
+
+      const gP = new RecordingMockGraphics(fastTri);
+      drawPolylineFast(gP, verticalPoly, 3, 4, color, alpha, collapsedPoint);
+      assertZeroEmit(gP, `polyline ${mode} collapsed-point`);
     }
   });
 });
