@@ -307,6 +307,15 @@ import {
 } from '../render/phaserDamageNumbers.ts';
 import { getTidebringerVisualBundle } from '../render/tidebringerRegistry.ts';
 import {
+  DEFAULT_LOW_HP_SAFE_BOTTOM_PX,
+  DEFAULT_LOW_HP_SAFE_TOP_PX,
+  createLowHpWarningScratch,
+  drawLowHpCornerBrackets,
+  resolveLowHpWarningState,
+  type LowHpWarningPhase,
+  type MutableLowHpWarningState,
+} from '../render/lowHpWarning.ts';
+import {
   drawArcChainBolt,
   drawAsherExpansionMarkers,
   drawBulwarkSlamRing,
@@ -6636,6 +6645,31 @@ export class AshtideScene extends Phaser.Scene {
   private breachFlashPeakScale = 1;
   private defenseHpTrailRatio = 1;
   private defenseHpTrailHoldMs = 0;
+  private readonly lowHpWarningScratch: MutableLowHpWarningState = createLowHpWarningScratch();
+  private readonly lowHpWarningInputScratch: {
+    hp: number;
+    maxHp: number;
+    phase: LowHpWarningPhase | string;
+    visualTimeMs: number;
+    overheatBorderActive: boolean;
+    bossWarningPerimeterActive: boolean;
+  } = {
+    hp: 1,
+    maxHp: 1,
+    phase: 'menu',
+    visualTimeMs: 0,
+    overheatBorderActive: false,
+    bossWarningPerimeterActive: false,
+  };
+  private readonly lowHpWarningA11yScratch: {
+    flashEnabled: boolean;
+    flashIntensity: number;
+    reducedMotion: boolean;
+  } = {
+    flashEnabled: true,
+    flashIntensity: 1,
+    reducedMotion: false,
+  };
   private readonly cameraShake = new CameraShakeController();
   private endCooldownMs = 0;
   private overheatSteamTimerMs = OVERHEAT_STEAM_INTERVAL_MS;
@@ -8192,13 +8226,25 @@ export class AshtideScene extends Phaser.Scene {
             const rm = this.isReducedMotionActive();
             this.ashlingDebutBanner.setReducedMotion(rm);
             this.bossPresentation?.syncAccessibility(this.syncBossA11yScratch());
+            if (rm) {
+              this.cameraShake.reset();
+              this.cameras?.main?.setScroll(0, 0);
+            }
+            if (this.lowHpWarningScratch.active) {
+              this.lowHpWarningA11yScratch.flashEnabled = this.accessibility.flashEnabled;
+              this.lowHpWarningA11yScratch.flashIntensity = this.accessibility.flashIntensity;
+              this.lowHpWarningA11yScratch.reducedMotion = rm;
+              resolveLowHpWarningState(
+                this.lowHpWarningInputScratch,
+                this.lowHpWarningA11yScratch,
+                this.lowHpWarningScratch,
+              );
+            }
             if (this.climaxVictoryOutro.getSnapshot().active) {
+              const uiFi = this.getEffectiveUiFlashIntensity();
               this.climaxVictoryOutro.update(
                 0,
-                this.syncClimaxFlashA11yScratch(
-                  this.accessibility.flashEnabled,
-                  this.accessibility.flashIntensity,
-                ),
+                this.syncClimaxFlashA11yScratch(uiFi > 0, uiFi),
               );
             }
             this.throttleCacheVisualTimeMs = Number.NaN;
@@ -14732,6 +14778,7 @@ export class AshtideScene extends Phaser.Scene {
       this.resetUpgradeOverlayCache();
       this.resetArmoryOverlayCache();
       this.resetPausedBackdropCache();
+      this.resetLowHpWarningScratch();
       this.lastOverlayHadGraphics = false;
       this.overheatMisfireCooldownMs = 0;
       this.overheatMisfireTwitchMs = 0;
@@ -14812,6 +14859,21 @@ export class AshtideScene extends Phaser.Scene {
     scratch.flashIntensity = this.accessibility.flashIntensity;
     scratch.reducedMotion = this.isReducedMotionActive();
     return scratch;
+  }
+
+  private resetLowHpWarningScratch(): void {
+    const input = this.lowHpWarningInputScratch;
+    input.hp = 1;
+    input.maxHp = 1;
+    input.phase = 'menu';
+    input.visualTimeMs = 0;
+    input.overheatBorderActive = false;
+    input.bossWarningPerimeterActive = false;
+    const a11y = this.lowHpWarningA11yScratch;
+    a11y.flashEnabled = this.accessibility.flashEnabled;
+    a11y.flashIntensity = this.accessibility.flashIntensity;
+    a11y.reducedMotion = this.isReducedMotionActive();
+    resolveLowHpWarningState(input, a11y, this.lowHpWarningScratch);
   }
 
   private getEffectiveUiFlashIntensity(): number {
@@ -15538,6 +15600,7 @@ export class AshtideScene extends Phaser.Scene {
     this.wheelDeltaAccum = 0;
     this.lastWheelEventMs = -1000;
     this.clearBossTrackingScratch();
+    this.resetLowHpWarningScratch();
     this.throttleCacheVisualTimeMs = Number.NaN;
     this.redlineBadgeLabel?.setVisible(false);
     this.lastCryoSourceBadgeText = '';
@@ -38825,6 +38888,37 @@ export class AshtideScene extends Phaser.Scene {
         g.lineStyle(frameW, frameColor, innerAlpha);
         g.strokeRect(halfFrame, halfFrame, WORLD_WIDTH - frameW, WORLD_HEIGHT - frameW);
       }
+    }
+
+    // Defense-line low-HP (<= 35%) four-corner industrial alert brackets (strict 2-Pass fillRect, yields to overheat/Boss perimeter)
+    const lowHpInput = this.lowHpWarningInputScratch;
+    const lowHpA11y = this.lowHpWarningA11yScratch;
+    const lowHpModalBlocked = this.armoryOpen || this.turretShowcase.isOpen();
+    lowHpInput.hp = this.sim.hp;
+    lowHpInput.maxHp = this.sim.maxHp;
+    lowHpInput.phase = lowHpModalBlocked ? 'menu' : this.sim.phase;
+    lowHpInput.visualTimeMs = this.visualTimeMs;
+    lowHpInput.overheatBorderActive = this.sim.turret.overheated;
+    lowHpInput.bossWarningPerimeterActive =
+      this.bossPresentation.getState().warning.warningActive;
+    lowHpA11y.flashEnabled = this.accessibility.flashEnabled;
+    lowHpA11y.flashIntensity = this.accessibility.flashIntensity;
+    lowHpA11y.reducedMotion = hudReducedMotion;
+    const lowHpState = resolveLowHpWarningState(lowHpInput, lowHpA11y, this.lowHpWarningScratch);
+    if (lowHpState.active) {
+      const lowHpSafeTopPx = Math.max(DEFAULT_LOW_HP_SAFE_TOP_PX, 72);
+      const lowHpSafeBottomPx = Math.max(
+        DEFAULT_LOW_HP_SAFE_BOTTOM_PX,
+        WORLD_HEIGHT - DEFENSE_LINE_Y + 2,
+      );
+      drawLowHpCornerBrackets(
+        g,
+        WORLD_WIDTH,
+        WORLD_HEIGHT,
+        lowHpState,
+        lowHpSafeTopPx,
+        lowHpSafeBottomPx,
+      );
     }
 
     // First-run-only onboarding micro-pill backdrop above defense line (suppressed in touch mode & Armory; clear of turret bunker & upgrade overlay)
