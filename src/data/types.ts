@@ -368,6 +368,8 @@ export type CardEffect =
       readonly nearbyShieldStripRatio: number;
       /** Hull HP salvaged upon breaking any enemy shield. */
       readonly hullHealOnBreak: number;
+      /** Optional per-tide cap on total hull HP salvaged from shield breaks. */
+      readonly maxHealPerTide?: number;
     }
   | {
       readonly kind: 'corridor_chokepoint_compression';
