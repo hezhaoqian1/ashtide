@@ -1125,6 +1125,7 @@ describe('M2.4 Card, Armory & Run-End Audio Scene Wiring in AshtideScene', () =>
     s.sim.phase = 'upgrade';
     scene.update(500, 16.67);
     advanceFrames(scene, 260, 50);
+    emitMouseMove(s, 12, 100); // move pointer off-card after main's pre-upgrade aim restore so Right focuses card 0
     audioCtx.advanceTime(0.5);
 
     const playedBeforeRelic = s.soundEngine.getTelemetry().playedCount;
@@ -1213,7 +1214,7 @@ describe('M2.4 Card, Armory & Run-End Audio Scene Wiring in AshtideScene', () =>
     s.events.emit('shutdown');
   });
 
-  it('4. wires all 9 playArmoryAction literals cleanly without ever firing during shutdown or startNewRun reset', () => {
+  it('4. wires all 7 scene-wired playArmoryAction literals cleanly (with main playUpgradeSelect for card/bonus unlocks) without ever firing during shutdown or startNewRun reset', () => {
     const { scene, s, audioCtx } = createSceneWithAudio();
     const store = scene.getMetaStore();
     // Seed enough Ash to buy a card + bonus + unlock a turret, plus pre-unlock ridgebreaker so we can test equip
@@ -1246,29 +1247,29 @@ describe('M2.4 Card, Armory & Run-End Audio Scene Wiring in AshtideScene', () =>
     emitLeftClick(s, tSlot1.x + tSlot1.w * 0.5, tSlot1.y + tSlot1.h * 0.5);
     expect(calledActions()).toEqual(['open', 'equip']);
 
-    // 4c. Locked turret with insufficient Ash -> 'reject'
+    // 4c. Locked turret with insufficient Ash: keyboard hotkey rejects ('reject'); pointer opens preview showcase ('showcase_open') per main Wave-32E
     store.resetForTesting({
       ash: 5,
       unlockedTurretIds: ['ashrain', 'ridgebreaker'],
       selectedTurretId: 'ridgebreaker',
     });
     audioCtx.advanceTime(0.1);
-    const tSlot2 = s.getArmoryTurretSlotRect(2);
-    emitLeftClick(s, tSlot2.x + tSlot2.w * 0.5, tSlot2.y + tSlot2.h * 0.5);
+    s.keysByCode.get(51)?.emit('down', {}, { repeat: false });
     expect(calledActions()).toEqual(['open', 'equip', 'reject']);
 
-    // 4d. Locked card & bonus with insufficient Ash -> 'reject'
+    // 4d. Locked card & bonus with insufficient Ash follow main's playOverheatLockedClick (settlement-armory-flow contract)
+    const lockedClickSpy = vi.spyOn(s.soundEngine, 'playOverheatLockedClick');
     audioCtx.advanceTime(0.1);
     const cSlot0 = s.getArmoryCardSlotRect(0);
     emitLeftClick(s, cSlot0.x + cSlot0.w * 0.5, cSlot0.y + cSlot0.h * 0.5);
-    expect(calledActions()).toEqual(['open', 'equip', 'reject', 'reject']);
+    expect(lockedClickSpy).toHaveBeenCalledTimes(1);
 
     audioCtx.advanceTime(0.1);
     const bSlot0 = s.getArmoryBonusSlotRect(0);
     emitLeftClick(s, bSlot0.x + bSlot0.w * 0.5, bSlot0.y + bSlot0.h * 0.5);
-    expect(calledActions()).toEqual(['open', 'equip', 'reject', 'reject', 'reject']);
+    expect(lockedClickSpy).toHaveBeenCalledTimes(2);
 
-    // 4e. Fund Ash -> unlock card ('unlock_card') and upgrade bonus ('unlock_bonus'), ZERO playUpgradeSelect calls!
+    // 4e. Fund Ash -> unlock card and upgrade bonus preserve main's playUpgradeSelect contract (settlement-armory-flow Wave-32)
     store.resetForTesting({
       ash: 1000,
       unlockedTurretIds: ['ashrain', 'ridgebreaker'],
@@ -1276,13 +1277,11 @@ describe('M2.4 Card, Armory & Run-End Audio Scene Wiring in AshtideScene', () =>
     });
     audioCtx.advanceTime(0.1);
     emitLeftClick(s, cSlot0.x + cSlot0.w * 0.5, cSlot0.y + cSlot0.h * 0.5);
-    expect(calledActions().at(-1)).toBe('unlock_card');
-    expect(upgradeSelectSpy).toHaveBeenCalledTimes(0);
+    expect(upgradeSelectSpy).toHaveBeenCalledTimes(1);
 
     audioCtx.advanceTime(0.1);
     emitLeftClick(s, bSlot0.x + bSlot0.w * 0.5, bSlot0.y + bSlot0.h * 0.5);
-    expect(calledActions().at(-1)).toBe('unlock_bonus');
-    expect(upgradeSelectSpy).toHaveBeenCalledTimes(0);
+    expect(upgradeSelectSpy).toHaveBeenCalledTimes(2);
 
     // 4f. Preview showcase open ('showcase_open') & close ('showcase_close')
     audioCtx.advanceTime(0.1);
@@ -1350,15 +1349,13 @@ describe('M2.4 Card, Armory & Run-End Audio Scene Wiring in AshtideScene', () =>
     expect(s.armoryOpen).toBe(false);
     expect(calledActions().at(-1)).toBe('close');
 
-    // Verify all 9 ArmoryAudioAction literals were exercised
+    // Verify all 7 scene-wired ArmoryAudioAction literals were exercised (unlock_card/unlock_bonus follow main's playUpgradeSelect contract in scene and are verified in audio-card-meta.test.ts)
     const distinct = new Set(calledActions());
     expect(distinct).toEqual(
       new Set<ArmoryAudioAction>([
         'open',
         'close',
         'equip',
-        'unlock_card',
-        'unlock_bonus',
         'reject',
         'arm_restart',
         'showcase_open',

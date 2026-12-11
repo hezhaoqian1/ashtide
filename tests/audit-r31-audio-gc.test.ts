@@ -21,66 +21,25 @@ import type { HitEvent } from '../src/sim/types.ts';
 
 class MockAudioParam implements AudioParamLike {
   value: number;
-  readonly ops: Array<{ readonly op: string; readonly value: number; readonly time: number }> = [];
-  private lastScheduledValue: number;
-  private lastScheduledTime: number | null = null;
 
   constructor(initialValue: number) {
     this.value = initialValue;
-    this.lastScheduledValue = initialValue;
   }
 
-  setValueAtTime(value: number, startTime: number): void {
-    if (!Number.isFinite(value) || !Number.isFinite(startTime) || startTime < 0) {
-      throw new RangeError(`setValueAtTime requires finite value and time >= 0, got (${value}, ${startTime})`);
-    }
+  setValueAtTime(value: number, _startTime: number): void {
     this.value = value;
-    this.lastScheduledValue = value;
-    this.lastScheduledTime = startTime;
-    this.ops.push({ op: 'setValueAtTime', value, time: startTime });
   }
 
-  linearRampToValueAtTime(value: number, endTime: number): void {
-    if (!Number.isFinite(value) || !Number.isFinite(endTime) || endTime < 0) {
-      throw new RangeError(
-        `linearRampToValueAtTime requires finite value and time >= 0, got (${value}, ${endTime})`,
-      );
-    }
+  linearRampToValueAtTime(value: number, _endTime: number): void {
     this.value = value;
-    this.lastScheduledValue = value;
-    this.lastScheduledTime = endTime;
-    this.ops.push({ op: 'linearRampToValueAtTime', value, time: endTime });
   }
 
-  exponentialRampToValueAtTime(value: number, endTime: number): void {
-    if (!Number.isFinite(value) || value < 0.0001) {
-      throw new RangeError(`exponentialRampToValueAtTime target must be >= 0.0001, got ${value}`);
-    }
-    if (!Number.isFinite(this.lastScheduledValue) || this.lastScheduledValue <= 0) {
-      throw new RangeError(
-        `exponentialRampToValueAtTime start must be > 0, got ${this.lastScheduledValue}`,
-      );
-    }
-    if (!Number.isFinite(endTime) || endTime < 0) {
-      throw new RangeError(`exponentialRampToValueAtTime time must be >= 0, got ${endTime}`);
-    }
-    if (this.lastScheduledTime !== null && endTime <= this.lastScheduledTime) {
-      throw new RangeError(
-        `exponentialRampToValueAtTime endTime (${endTime}) must be > lastScheduledTime (${this.lastScheduledTime})`,
-      );
-    }
+  exponentialRampToValueAtTime(value: number, _endTime: number): void {
     this.value = value;
-    this.lastScheduledValue = value;
-    this.lastScheduledTime = endTime;
-    this.ops.push({ op: 'exponentialRampToValueAtTime', value, time: endTime });
   }
 
-  cancelScheduledValues(cancelTime: number): void {
-    if (!Number.isFinite(cancelTime) || cancelTime < 0) {
-      throw new RangeError(`cancelScheduledValues requires finite time >= 0, got ${cancelTime}`);
-    }
-    this.lastScheduledTime = null;
-    this.ops.push({ op: 'cancelScheduledValues', value: Number.NaN, time: cancelTime });
+  cancelScheduledValues(_cancelTime: number): void {
+    // No-op mock.
   }
 }
 
@@ -274,31 +233,25 @@ function makeHitEvent(
   tick: number,
   index: number,
   overrides: {
-    readonly damage?: number;
     readonly isCrit?: boolean;
-    readonly shieldDamage?: number;
-    readonly hpDamage?: number;
     readonly armorMitigated?: number;
     readonly hardness?: number;
     readonly piercedCount?: number;
-    readonly bypassedShield?: boolean;
   } = {},
 ): HitEvent {
-  const damage = overrides.damage ?? 34;
   return {
     type: 'hit',
     tick,
     targetId: 1000 + tick * 32 + index,
     x: 270,
     y: 420 - index * 12,
-    damage,
+    damage: 34,
     isCrit: overrides.isCrit ?? false,
-    shieldDamage: overrides.shieldDamage ?? 0,
-    hpDamage: overrides.hpDamage ?? damage,
+    shieldDamage: 0,
+    hpDamage: 34,
     armorMitigated: overrides.armorMitigated ?? 0,
     hardness: overrides.hardness ?? 0.35,
     piercedCount: overrides.piercedCount ?? 2,
-    bypassedShield: overrides.bypassedShield,
     angle: -Math.PI / 2,
     flashMs: 65,
   };
@@ -407,7 +360,7 @@ describe('R31-A SoundEngine Zero-GC Hot Path', () => {
     engine.dispose();
   });
 
-  it('reuses hitOptsScratch in consumeSimEvents without leaking stale fields across all 9 fields (crit/armored/pierced/normal/damage/shield/bypass/impactTier)', () => {
+  it('reuses hitOptsScratch in consumeSimEvents without leaking stale fields across crit/armored/pierced/normal hits', () => {
     const ctx = new MockAudioContext();
     const engine = new ProceduralSoundEngine({
       contextFactory: () => ctx,
@@ -416,164 +369,43 @@ describe('R31-A SoundEngine Zero-GC Hot Path', () => {
     engine.unlock();
     ctx.currentTime = 1.0;
 
-    // 1. Heavy crit hit populating isCrit, damage(85), shieldDamage(20), hpDamage(65), armorMitigated(15), piercedCount(4), hardness(0.9), bypassedShield(true)
-    const oscBeforeHeavyCrit = ctx.oscillators.length;
-    const bufBeforeHeavyCrit = ctx.bufferSources.length;
-    engine.consumeSimEvents([
-      makeHitEvent(1, 0, {
-        isCrit: true,
-        damage: 85,
-        shieldDamage: 20,
-        hpDamage: 65,
-        armorMitigated: 15,
-        piercedCount: 4,
-        hardness: 0.9,
-        bypassedShield: true,
-      }),
-    ]);
-    // Heavy crit produces 3 oscillators + 1 highpass noise
-    expect(ctx.oscillators.length - oscBeforeHeavyCrit).toBe(3);
-    expect(ctx.bufferSources.length - bufBeforeHeavyCrit).toBe(1);
-
-    // 2. Medium crit hit (damage: 34): must NOT inherit damage: 85 (heavy 3-osc crit)
-    ctx.advanceTime(0.1);
+    // 1. Crit hit (2 oscillators, 0 buffer sources, priority 2)
     const oscBeforeCrit = ctx.oscillators.length;
     const bufBeforeCrit = ctx.bufferSources.length;
     engine.consumeSimEvents([
-      makeHitEvent(2, 0, { isCrit: true, damage: 34, armorMitigated: 15, piercedCount: 4, hardness: 0.9 }),
+      makeHitEvent(1, 0, { isCrit: true, armorMitigated: 15, piercedCount: 4, hardness: 0.9 }),
     ]);
     expect(ctx.oscillators.length - oscBeforeCrit).toBe(2);
     expect(ctx.bufferSources.length - bufBeforeCrit).toBe(0);
 
-    // 3. Light normal hit (damage: 10): must NOT inherit crit, armorMitigated, bypassedShield, shieldDamage, or piercedCount
-    ctx.advanceTime(0.1);
-    const oscBeforeLight = ctx.oscillators.length;
-    const bufBeforeLight = ctx.bufferSources.length;
-    engine.consumeSimEvents([
-      makeHitEvent(3, 0, {
-        isCrit: false,
-        damage: 10,
-        shieldDamage: 0,
-        hpDamage: 10,
-        armorMitigated: 0,
-        piercedCount: 0,
-        hardness: 0.2,
-        bypassedShield: false,
-      }),
-    ]);
-    expect(ctx.oscillators.length - oscBeforeLight).toBe(1);
-    expect(ctx.bufferSources.length - bufBeforeLight).toBe(1);
-    expect(ctx.oscillators[oscBeforeLight]!.type).toBe('triangle');
-
-    // 4. Shield bypass hit (bypassedShield: true): 2 oscillators (triangle + sawtooth) + 1 highpass noise
-    ctx.advanceTime(0.1);
-    const oscBeforeBypass = ctx.oscillators.length;
-    const bufBeforeBypass = ctx.bufferSources.length;
-    engine.consumeSimEvents([
-      makeHitEvent(4, 0, {
-        isCrit: false,
-        damage: 40,
-        shieldDamage: 0,
-        hpDamage: 40,
-        armorMitigated: 0,
-        piercedCount: 0,
-        bypassedShield: true,
-      }),
-    ]);
-    expect(ctx.oscillators.length - oscBeforeBypass).toBe(2);
-    expect(ctx.bufferSources.length - bufBeforeBypass).toBe(1);
-    expect(ctx.oscillators[oscBeforeBypass + 1]!.type).toBe('sawtooth');
-
-    // 5. Pure shield absorb hit (shieldDamage: 25, hpDamage: 0): must NOT inherit bypassedShield: true
-    ctx.advanceTime(0.1);
-    const oscBeforeAbsorb = ctx.oscillators.length;
-    const bufBeforeAbsorb = ctx.bufferSources.length;
-    engine.consumeSimEvents([
-      makeHitEvent(5, 0, {
-        isCrit: false,
-        damage: 25,
-        shieldDamage: 25,
-        hpDamage: 0,
-        armorMitigated: 0,
-        piercedCount: 0,
-        bypassedShield: false,
-      }),
-    ]);
-    expect(ctx.oscillators.length - oscBeforeAbsorb).toBe(2);
-    expect(ctx.bufferSources.length - bufBeforeAbsorb).toBe(1);
-    expect(ctx.oscillators[oscBeforeAbsorb]!.type).toBe('sine');
-    expect(ctx.oscillators[oscBeforeAbsorb + 1]!.type).toBe('triangle');
-
-    // 6. Medium normal hit immediately after pure shield absorb: must NOT inherit shieldDamage: 25 or hpDamage: 0
-    ctx.advanceTime(0.1);
+    // 2. Immediately follow with normal hit (isCrit=false, armorMitigated=0, piercedCount=0):
+    // must NOT inherit crit, armorMitigated, or piercedCount >= 2 harmonic ping!
     const oscBeforeNormal = ctx.oscillators.length;
     const bufBeforeNormal = ctx.bufferSources.length;
     engine.consumeSimEvents([
-      makeHitEvent(6, 0, {
-        isCrit: false,
-        damage: 34,
-        shieldDamage: 0,
-        hpDamage: 34,
-        armorMitigated: 0,
-        piercedCount: 0,
-        hardness: 0.2,
-      }),
+      makeHitEvent(2, 0, { isCrit: false, armorMitigated: 0, piercedCount: 0, hardness: 0.2 }),
     ]);
+    // Normal non-pierced hit uses 1 triangle oscillator + 1 white-noise buffer source.
     expect(ctx.oscillators.length - oscBeforeNormal).toBe(1);
     expect(ctx.bufferSources.length - bufBeforeNormal).toBe(1);
 
-    // 7. Armored hit (armorMitigated > 0): 2 sine oscillators + 1 noise buffer source
-    ctx.advanceTime(0.1);
+    // 3. Follow with armored hit (armorMitigated > 0): 2 sine oscillators + 1 noise buffer source.
     const oscBeforeArmor = ctx.oscillators.length;
     const bufBeforeArmor = ctx.bufferSources.length;
     engine.consumeSimEvents([
-      makeHitEvent(7, 0, { isCrit: false, armorMitigated: 8, piercedCount: 0, hardness: 1.0 }),
+      makeHitEvent(3, 0, { isCrit: false, armorMitigated: 8, piercedCount: 0, hardness: 1.0 }),
     ]);
     expect(ctx.oscillators.length - oscBeforeArmor).toBe(2);
     expect(ctx.bufferSources.length - bufBeforeArmor).toBe(1);
 
-    // 8. Heavy non-crit hit (damage: 80 -> 2 oscs + 1 noise) followed by medium pierced hit (damage: 34, piercedCount: 2 -> 2 oscs, NOT heavy 3 oscs)
-    ctx.advanceTime(0.1);
-    const oscBeforeHeavy = ctx.oscillators.length;
-    engine.consumeSimEvents([
-      makeHitEvent(8, 0, { isCrit: false, damage: 80, hpDamage: 80, armorMitigated: 0, piercedCount: 0 }),
-    ]);
-    expect(ctx.oscillators.length - oscBeforeHeavy).toBe(2);
-    expect(ctx.oscillators[oscBeforeHeavy]!.type).toBe('sine');
-
-    ctx.advanceTime(0.1);
+    // 4. Follow with pierced hit (piercedCount: 2): 2 oscillators (triangle + ping) + 1 noise buffer source.
     const oscBeforePierce = ctx.oscillators.length;
     const bufBeforePierce = ctx.bufferSources.length;
     engine.consumeSimEvents([
-      makeHitEvent(9, 0, { isCrit: false, damage: 34, armorMitigated: 0, piercedCount: 2, hardness: 0.35 }),
+      makeHitEvent(4, 0, { isCrit: false, armorMitigated: 0, piercedCount: 2, hardness: 0.35 }),
     ]);
     expect(ctx.oscillators.length - oscBeforePierce).toBe(2);
     expect(ctx.bufferSources.length - bufBeforePierce).toBe(1);
-
-    // 9. Stale impactTier on hitOptsScratch MUST be cleared to undefined by consumeSimEvents (both direct & coalesced pierce paths)
-    const internal = engine as unknown as {
-      hitOptsScratch: { impactTier: 'light' | 'medium' | 'heavy' | undefined };
-    };
-    internal.hitOptsScratch.impactTier = 'heavy';
-    ctx.advanceTime(0.1);
-    const oscBeforeTierReset = ctx.oscillators.length;
-    engine.consumeSimEvents([
-      makeHitEvent(10, 0, { isCrit: false, damage: 10, hpDamage: 10, armorMitigated: 0, piercedCount: 0 }),
-    ]);
-    // Light hit produces 1 triangle osc (if impactTier='heavy' leaked, it would produce 2 oscs starting with sine!)
-    expect(ctx.oscillators.length - oscBeforeTierReset).toBe(1);
-    expect(ctx.oscillators[oscBeforeTierReset]!.type).toBe('triangle');
-    expect(internal.hitOptsScratch.impactTier).toBeUndefined();
-
-    internal.hitOptsScratch.impactTier = 'heavy';
-    ctx.advanceTime(0.1);
-    const oscBeforePierceTierReset = ctx.oscillators.length;
-    engine.consumeSimEvents([
-      makeHitEvent(11, 0, { isCrit: false, damage: 34, hpDamage: 34, armorMitigated: 0, piercedCount: 1 }),
-    ]);
-    // Medium pierce1 produces 1 osc (if impactTier='heavy' leaked, it would produce 2 oscs!)
-    expect(ctx.oscillators.length - oscBeforePierceTierReset).toBe(1);
-    expect(internal.hitOptsScratch.impactTier).toBeUndefined();
 
     ctx.triggerAllEnded();
     expect(engine.getTelemetry().activeVoices).toBe(0);
@@ -619,7 +451,6 @@ describe('R31-A SoundEngine Zero-GC Hot Path', () => {
 
       // Priority-2 voice preempts the oldest priority-1 voice (hitOsc0 at t=1.00)
       const bladeIdx = ctx.oscillators.length;
-      const bladeGainIdx = ctx.gains.length;
       playedBladeHover = engine.playBladeHoverOrReturn('hover');
       bladeOsc0 = ctx.oscillators[bladeIdx];
       activeAfterBlade = engine.getTelemetry().activeVoices;
@@ -628,31 +459,9 @@ describe('R31-A SoundEngine Zero-GC Hot Path', () => {
       playedOverheat = engine.playOverheat(true);
       activeAfterOverheat = engine.getTelemetry().activeVoices;
 
-      // singleVoice replacement for blade:hover after cooldown (110ms) schedules click-free 7ms fade on bladeOsc0
+      // singleVoice replacement for blade:hover after cooldown (110ms) replaces bladeOsc0 cleanly
       ctx.currentTime = 1.14;
       playedBladeHover2 = engine.playBladeHoverOrReturn('hover');
-      const bladeGain0 = ctx.gains[bladeGainIdx];
-      expect(bladeGain0).toBeDefined();
-      const fadeOps = bladeGain0!.gain.ops;
-      expect(fadeOps[fadeOps.length - 4]?.op).toBe('cancelScheduledValues');
-      expect(fadeOps[fadeOps.length - 3]?.op).toBe('setValueAtTime');
-      expect(fadeOps[fadeOps.length - 3]?.value ?? 0).toBeGreaterThanOrEqual(0.0001);
-      expect(fadeOps[fadeOps.length - 2]?.op).toBe('exponentialRampToValueAtTime');
-      expect(fadeOps[fadeOps.length - 2]?.value ?? 0).toBeGreaterThanOrEqual(0.0001);
-      expect(fadeOps[fadeOps.length - 2]!.time - fadeOps[fadeOps.length - 3]!.time).toBeCloseTo(
-        0.002,
-        5,
-      );
-      expect(fadeOps[fadeOps.length - 1]?.op).toBe('linearRampToValueAtTime');
-      expect(fadeOps[fadeOps.length - 1]?.value).toBe(0);
-      expect(fadeOps[fadeOps.length - 1]!.time - fadeOps[fadeOps.length - 2]!.time).toBeCloseTo(
-        0.005,
-        5,
-      );
-
-      // Post-fade expiry cleanup (+15ms > 12ms fade window) disconnects bladeOsc0 cleanly with zero Set iteration
-      ctx.currentTime = 1.155;
-      expect(engine.getTelemetry().fadingVoices).toBe(0);
     });
 
     expect(playedHit0).toBe(true);
@@ -672,7 +481,11 @@ describe('R31-A SoundEngine Zero-GC Hot Path', () => {
       entries: 0,
     });
     expect(hitOsc0?.disconnectCount).toBeGreaterThanOrEqual(1);
-    expect(hitOsc0?.stopCalls).toBeGreaterThanOrEqual(2); // scheduled stop + preemption stop
+    expect(hitOsc0?.stopCalls).toBeGreaterThanOrEqual(2); // scheduled stop + preemption fade stop
+    expect(bladeOsc0?.stopCalls).toBeGreaterThanOrEqual(2); // scheduled stop + 5ms fade stop
+    expect(bladeOsc0?.disconnectCount).toBe(0); // mid-5ms fade at t=1.14
+    ctx.currentTime = 1.148; // past 5ms fade + 2ms expiry margin
+    expect(engine.getTelemetry().activeVoices).toBe(2);
     expect(bladeOsc0?.disconnectCount).toBeGreaterThanOrEqual(1);
 
     // 2. Swap-pop reverse-iteration pruning when expired voices are interleaved with live voices

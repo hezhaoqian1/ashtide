@@ -1,7 +1,9 @@
 import type { TurretDelivery } from '../data/types.ts';
 import {
-  TURRET_VISUALS_ASPHALT_HEX, drawBurnZone, drawDeliveryProjectile, drawTurretBarrelProfile, type GraphicsLike,
+  TURRET_VISUALS_ASPHALT_HEX, drawBurnZone, drawDeliveryProjectile, drawTurretBarrelProfile,
+  type DeliveryProjectileSnapshot, type GraphicsLike, type TurretClipBounds,
 } from '../render/turretVisuals.ts';
+import type { SettlementRecapHeadlineTone } from './settlementFlow.ts';
 import {
   SHOWCASE_CLOSE_BTN, SHOWCASE_LANE_RECT, SHOWCASE_LAUNCH_BTN, SHOWCASE_MODAL_RECT,
   SHOWCASE_TURRET_X, SHOWCASE_TURRET_Y, type TurretShowcaseRenderState,
@@ -13,9 +15,22 @@ export interface SettlementMilestoneExtrasInput {
   readonly hasNewBest: boolean; readonly hasAffordableUnlock: boolean; readonly unlockProgressRatio: number;
   readonly showMilestoneBar: boolean; readonly flashEnabled: boolean; readonly flashIntensity: number; readonly visualTimeMs: number;
   readonly fadeAlpha?: number;
+  readonly reducedMotion?: boolean;
 }
+export type ShowcaseLaunchButtonTone = 'amber' | 'emerald' | 'muted' | 'danger';
 export interface ShowcaseModalRenderOptions {
   readonly flashEnabled: boolean; readonly flashIntensity: number; readonly visualTimeMs: number;
+  readonly launchButtonTone?: ShowcaseLaunchButtonTone;
+  readonly showTurretSwitchers?: boolean;
+  readonly activeTurretIndex?: number;
+  readonly turretCount?: number;
+  readonly equippedTurretIndex?: number;
+  readonly unlockedTurretMask?: number;
+  readonly affordableTurretMask?: number;
+  readonly isTouchMode?: boolean;
+  readonly switchPulseDir?: -1 | 0 | 1;
+  readonly switchPulseRatio?: number;
+  readonly reducedMotion?: boolean;
 }
 
 /** Ash breakdown strip Y inside Settlement card (clears title bottom 358 & stats top 390). */
@@ -24,14 +39,26 @@ export const SETTLEMENT_BREAKDOWN_Y = 374;
 export const SETTLEMENT_NEW_BEST_BADGE: Rect = Object.freeze({ x: 374, y: 312, w: 96, h: 24 });
 /** Milestone progress bar clearing overlayStats bottom (522) by 7px and CTA top (556) by 5px. */
 export const SETTLEMENT_MILESTONE_BAR: Rect = Object.freeze({ x: 100, y: 529, w: 340, h: 22 });
+/** Compact "战局复盘" (Run Recap) panel 8px below Settlement card bottom (718) and 118px above BOTTOM_BAR_TOP_Y (910). */
+export const SETTLEMENT_RECAP_PANEL: Rect = Object.freeze({ x: 46, y: 726, w: 448, h: 66 });
 /** Right-aligned `试射当前炮` Armory trigger clearing divider (138), section title (32..280), and turret grid (190). */
 export const ARMORY_PREVIEW_BTN: Rect = Object.freeze({ x: 396, y: 142, w: 112, h: 34 });
+/** Square size of the locked-turret live-preview ▶ badge inside each 234x68 Armory turret slot. */
+export const ARMORY_LOCKED_PREVIEW_BADGE_SIZE = 24;
 /** Tactile celebratory Armory unlock pulse duration in milliseconds. */
 export const ARMORY_UNLOCK_PULSE_DURATION_MS = 420;
+/** Calm monotonic Showcase turret-switch chevron/switcher highlight duration in milliseconds. */
+export const SHOWCASE_SWITCH_PULSE_DURATION_MS = 220;
 /** Full-playfield modal veil clearing top HUD bar (0..66) and bottom bar (906..960). */
 export const SHOWCASE_VEIL_RECT: Rect = Object.freeze({ x: 0, y: 66, w: 540, h: 840 });
+/** Left turret-switcher button inside Showcase header (clears lane y=214 by 28px, hint y=196 by 10px, title x=100 by 12px). */
+export const SHOWCASE_PREV_BTN: Rect = Object.freeze({ x: 44, y: 142, w: 44, h: 44 });
+/** Right turret-switcher button inside Showcase header (clears lane y=214 by 28px, hint y=196 by 10px, delivery x=440 by 12px). */
+export const SHOWCASE_NEXT_BTN: Rect = Object.freeze({ x: 452, y: 142, w: 44, h: 44 });
 /** 2x2 stat-bar container below personality copy (556..622) and above CTA buttons (766..814). */
 export const SHOWCASE_STAT_BAR_AREA: Rect = Object.freeze({ x: 52, y: 632, w: 436, h: 112 });
+/** 6-turret Showcase roster progress strip centered at x=270 (clears stat bars 744 by 5px, touch CTA hitbox 759 by 4px, CTA 766 by 11px). */
+export const SHOWCASE_ROSTER_STRIP_RECT: Rect = Object.freeze({ x: 166, y: 749, w: 208, h: 6 });
 
 /** WCAG-verified color tokens shared by Settlement extras, Armory preview, and Turret Showcase. */
 export const ARMORY_SHOWCASE_COLORS = Object.freeze({
@@ -42,10 +69,18 @@ export const ARMORY_SHOWCASE_COLORS = Object.freeze({
   unlockPulseSteady: 0xf59e0b, unlockPulseFlash: 0xfde047, unlockPulseHalo: 0xfffbeb,
   modalVeil: 0x05070b, modalChassis: 0x11151d, modalHeaderBg: 0x161c28,
   modalBorderUnlock: 0xf59e0b, modalBorderUnlockFlash: 0xfde047, modalBorderPreview: 0x7cc7e8,
+  switcherFill: 0x1a2230, switcherBorder: 0x7cc7e8, switcherChevron: 0xf1f5f9,
   laneAsphalt: TURRET_VISUALS_ASPHALT_HEX, laneBorder: 0x64748b,
   statCellBg: 0x151b26, statTrough: 0x1c2330, statBorder: 0x64748b, statFillAmber: 0xf59e0b, statFillCyan: 0x38bdf8,
   launchFill: 0xf59e0b, launchTrim: 0xfef3c7, launchText: 0x0b0e14,
+  launchEmeraldFill: 0x10b981, launchEmeraldTrim: 0xa7f3d0,
+  launchMutedFill: 0x1e293b, launchMutedTrim: 0x64748b,
+  launchDangerFill: 0xf87171, launchDangerTrim: 0xfecaca,
   closeFill: 0x1a202c, closeTrim: 0x94a3b8, closeText: 0xf1f5f9,
+  rosterPipActiveGold: 0xfbbf24, rosterPipActiveUnlocked: 0x7dd3fc, rosterPipActiveLocked: 0xe2e8f0,
+  rosterPipEquipped: 0x4ade80, rosterPipUnlocked: 0x38bdf8, rosterPipAffordable: 0xf59e0b, rosterPipLocked: 0x64748b,
+  rosterSwipeChevron: 0x94a3b8, switchPulseCyan: 0x38bdf8,
+  recapPanelBg: 0x141822, recapBorderBoss: 0xf59e0b, recapBorderDefeat: 0xf87171, recapBorderLoadout: 0x64748b,
 });
 
 const TWO_PI = Math.PI * 2;
@@ -55,6 +90,12 @@ const LANE_LEFT = SHOWCASE_LANE_RECT.x;
 const LANE_RIGHT = LANE_LEFT + SHOWCASE_LANE_RECT.w;
 const LANE_TOP = SHOWCASE_LANE_RECT.y;
 const LANE_BOTTOM = LANE_TOP + SHOWCASE_LANE_RECT.h;
+const SHOWCASE_LANE_CLIP_BOUNDS: TurretClipBounds = Object.freeze({
+  minX: LANE_LEFT,
+  maxX: LANE_RIGHT,
+  minY: LANE_TOP,
+  maxY: LANE_BOTTOM,
+});
 
 function buildUnitCircleTable(segments: number): Float32Array {
   const count = Math.max(3, Math.trunc(segments));
@@ -226,7 +267,10 @@ export function drawSettlementMilestoneExtras(g: GraphicsLike, input: Settlement
     g.fillRect(bar.x + 2, bar.y + 2, innerW, bar.h - 4);
   }
   if (input.hasAffordableUnlock) {
-    const pulse01 = effFlash > 0 ? 0.5 + 0.5 * Math.sin(finiteOr(input.visualTimeMs, 0) * 0.001 * TWO_PI * MILESTONE_PULSE_HZ) : 0;
+    const pulse01 =
+      effFlash > 0 && input.reducedMotion !== true
+        ? 0.5 + 0.5 * Math.sin(finiteOr(input.visualTimeMs, 0) * 0.001 * TWO_PI * MILESTONE_PULSE_HZ)
+        : 0;
     const borderColor = lerpColorHex(c.milestoneBorderAffordableSteady, c.milestoneBorderAffordableFlash, effFlash * (0.45 + 0.55 * pulse01));
     drawRectBorderFast(
       g,
@@ -241,6 +285,29 @@ export function drawSettlementMilestoneExtras(g: GraphicsLike, input: Settlement
   } else {
     drawRectBorderFast(g, bar.x, bar.y, bar.w, bar.h, 1.5, c.milestoneBorderBuilding, 0.92 * masterAlpha);
   }
+}
+
+/** Renders the static Settlement "战局复盘" panel beneath the main Settlement card (pure fillRect + 3px left accent rail, WCAG >= 3.0:1, 0Hz). */
+export function drawSettlementRecapPanel(
+  g: GraphicsLike,
+  tone: SettlementRecapHeadlineTone,
+  fadeAlpha = 1,
+): void {
+  const masterAlpha = clamp01(finiteOr(fadeAlpha, 1));
+  if (masterAlpha <= 0.001) return;
+  const c = ARMORY_SHOWCASE_COLORS;
+  const accent =
+    tone === 'boss_close'
+      ? c.recapBorderBoss
+      : tone === 'defeat_cause'
+        ? c.recapBorderDefeat
+        : c.recapBorderLoadout;
+  const p = SETTLEMENT_RECAP_PANEL;
+  g.fillStyle(c.recapPanelBg, 0.95 * masterAlpha);
+  g.fillRect(p.x, p.y, p.w, p.h);
+  drawRectBorderFast(g, p.x, p.y, p.w, p.h, 1.5, accent, 0.95 * masterAlpha);
+  g.fillStyle(accent, masterAlpha);
+  g.fillRect(p.x, p.y, 3, p.h);
 }
 
 /** Renders the right-aligned `试射当前炮` Armory preview button with WCAG >= 3.0:1 trim. */
@@ -259,6 +326,46 @@ export function drawArmoryPreviewButton(g: GraphicsLike, flashEnabled: boolean, 
   drawRectBorderFast(g, b.x, b.y, b.w, b.h, 1.5, c.armoryPreviewBorder, lerp(0.94, 1, effFlash));
 }
 
+/**
+ * Renders a compact cyan-trimmed live-preview `▶` badge on the right side of a locked,
+ * unaffordable Armory turret slot (zero-earcut, zero `strokePath`, zero-GC, WCAG >= 3.0:1).
+ */
+export function drawArmoryLockedTurretPreviewBadge(g: GraphicsLike, slotRect: Rect): void {
+  if (
+    !Number.isFinite(slotRect.x) ||
+    !Number.isFinite(slotRect.y) ||
+    !Number.isFinite(slotRect.w) ||
+    !Number.isFinite(slotRect.h) ||
+    !(slotRect.w > 0) ||
+    !(slotRect.h > 0)
+  ) {
+    return;
+  }
+  const size = ARMORY_LOCKED_PREVIEW_BADGE_SIZE;
+  const badgeX = slotRect.x + slotRect.w - 32;
+  const badgeY = slotRect.y + 20;
+  if (
+    !Number.isFinite(badgeX) ||
+    !Number.isFinite(badgeY) ||
+    !Number.isFinite(badgeX + size) ||
+    !Number.isFinite(badgeY + size) ||
+    badgeX < slotRect.x ||
+    badgeY < slotRect.y ||
+    badgeX + size > slotRect.x + slotRect.w ||
+    badgeY + size > slotRect.y + slotRect.h
+  ) {
+    return;
+  }
+  const c = ARMORY_SHOWCASE_COLORS;
+  g.fillStyle(c.armoryPreviewFill, 0.96);
+  g.fillRect(badgeX, badgeY, size, size);
+  drawRectBorderFast(g, badgeX, badgeY, size, size, 1, c.armoryPreviewBorder, 0.92);
+  const cx = badgeX + size * 0.5;
+  const cy = badgeY + size * 0.5;
+  g.fillStyle(0x7dd3fc, 1);
+  g.fillTriangle(cx - 4, cy - 5.5, cx + 5.5, cy, cx - 4, cy + 5.5);
+}
+
 /** Draws a 420ms celebratory border pulse around a newly unlocked Armory slot (`progress01` in `[0, 1)`). */
 export function drawArmoryUnlockPulse(
   g: GraphicsLike, rect: Rect, progress01: number, flashEnabled: boolean, flashIntensity: number,
@@ -275,7 +382,7 @@ export function drawArmoryUnlockPulse(
   const fade = 1 - progress01;
   drawRectBorderFast(
     g, rect.x, rect.y, rect.w, rect.h, 2 + effFlash * 1.2,
-    lerpColorHex(c.unlockPulseSteady, c.unlockPulseFlash, effFlash), clamp((0.85 + 0.15 * effFlash) * fade, 0, 1),
+    lerpColorHex(c.unlockPulseSteady, c.unlockPulseFlash, effFlash), clamp((0.22 + 0.78 * effFlash) * fade, 0, 1),
   );
   if (effFlash > 0) {
     const pad = 1.5 + progress01 * 5;
@@ -320,7 +427,7 @@ function drawShowcaseDummies(g: GraphicsLike, state: TurretShowcaseRenderState, 
     const d = state.dummies[i]!;
     if (!d.alive || !Number.isFinite(d.x) || !Number.isFinite(d.y) || !Number.isFinite(d.radius) || !(d.radius > 0)) continue;
     const r = clamp(d.radius, 4, 36);
-    const margin = r + 5;
+    const margin = r + 6;
     const dx = clamp(d.x, LANE_LEFT + margin, LANE_RIGHT - margin);
     const dy = clamp(d.y, LANE_TOP + margin, LANE_BOTTOM - margin);
     const hpRatio = clamp01(finiteOr(d.hpRatio, 0));
@@ -331,14 +438,18 @@ function drawShowcaseDummies(g: GraphicsLike, state: TurretShowcaseRenderState, 
     fillPolyDisk(g, dx, dy + 3, r * 0.92, UNIT_CIRCLE_8);
     g.fillStyle(0x0b0e14, 1);
     fillPolyDisk(g, dx, dy, r + 1.5, UNIT_CIRCLE_8);
-    g.fillStyle(d.armored ? 0x475569 : 0x3b4252, 1);
+    // Lifted outer hulls clear WCAG 1.4.11 >= 3.05:1 over both 0x0b0e14 outline and lane asphalt (0x25282f).
+    g.fillStyle(d.armored ? 0x728196 : 0x68748a, 1);
     fillPolyDisk(g, dx, dy, r, UNIT_CIRCLE_8);
-    g.fillStyle(d.armored ? 0x64748b : 0x525b6e, 1);
+    g.fillStyle(d.armored ? 0x94a3b8 : 0x828fa4, 1);
     fillPolyDisk(g, dx, dy, r * (d.armored ? 0.62 : 0.56), UNIT_CIRCLE_8);
     g.fillStyle(0xe2e8f0, 0.78);
     fillPolyDisk(g, dx, dy, Math.max(2, r * 0.22), UNIT_CIRCLE_8);
 
     if (shieldRatio > 0) {
+      // Pass 1: Dark backing ring strictly before Pass-2 cyan shield arc (>= 4.5:1 even over bright burn/flash).
+      g.fillStyle(0x0d1015, 0.9);
+      fillPolyRingRange(g, dx, dy, r + 3.2, 4.4, UNIT_CIRCLE_12, 6, 6);
       g.fillStyle(0x7dd3fc, 0.92);
       fillPolyRingRange(g, dx, dy, r + 3.2, 2.2, UNIT_CIRCLE_12, 6, 6);
     }
@@ -352,7 +463,8 @@ function drawShowcaseDummies(g: GraphicsLike, state: TurretShowcaseRenderState, 
       if (effFlash > 0 && brightBoost > 0) {
         const diskAlpha = clamp(0.78 * effFlash * hitAlpha * brightBoost, 0, 0.85);
         if (diskAlpha > 0.01) {
-          g.fillStyle(lerpColorHex(0xf59e0b, 0xfffbeb, effFlash), diskAlpha);
+          // Warm ivory-white (255,251,235) >= all dummy hull/plate/center-pip RGB channels (max 209,217,228): 0 float/8-bit inversions across 0%..100%.
+          g.fillStyle(0xfffbeb, diskAlpha);
           fillPolyDisk(g, dx, dy, r * 0.94, UNIT_CIRCLE_8);
         }
       }
@@ -431,6 +543,142 @@ function drawShowcaseTurretAndMuzzle(
   }
 }
 
+function drawShowcaseTurretSwitchers(
+  g: GraphicsLike, pulseDir: -1 | 0 | 1, pulseRatio: number,
+): void {
+  const c = ARMORY_SHOWCASE_COLORS;
+  fillBoxWithBorder(g, SHOWCASE_PREV_BTN, c.switcherFill, 0.98, 1.5, c.switcherBorder, 1);
+  if (pulseDir === -1 && pulseRatio > 0) {
+    drawRectBorderFast(
+      g, SHOWCASE_PREV_BTN.x, SHOWCASE_PREV_BTN.y, SHOWCASE_PREV_BTN.w, SHOWCASE_PREV_BTN.h,
+      2, c.switchPulseCyan, 0.9 * pulseRatio,
+    );
+  }
+  const prevCx = SHOWCASE_PREV_BTN.x + SHOWCASE_PREV_BTN.w * 0.5;
+  const prevCy = SHOWCASE_PREV_BTN.y + SHOWCASE_PREV_BTN.h * 0.5;
+  g.fillStyle(c.switcherChevron, 1);
+  g.fillTriangle(prevCx - 7, prevCy, prevCx + 5, prevCy - 9, prevCx + 5, prevCy + 9);
+
+  fillBoxWithBorder(g, SHOWCASE_NEXT_BTN, c.switcherFill, 0.98, 1.5, c.switcherBorder, 1);
+  if (pulseDir === 1 && pulseRatio > 0) {
+    drawRectBorderFast(
+      g, SHOWCASE_NEXT_BTN.x, SHOWCASE_NEXT_BTN.y, SHOWCASE_NEXT_BTN.w, SHOWCASE_NEXT_BTN.h,
+      2, c.switchPulseCyan, 0.9 * pulseRatio,
+    );
+  }
+  const nextCx = SHOWCASE_NEXT_BTN.x + SHOWCASE_NEXT_BTN.w * 0.5;
+  const nextCy = SHOWCASE_NEXT_BTN.y + SHOWCASE_NEXT_BTN.h * 0.5;
+  g.fillStyle(c.switcherChevron, 1);
+  g.fillTriangle(nextCx + 7, nextCy, nextCx - 5, nextCy - 9, nextCx - 5, nextCy + 9);
+}
+
+const SHOWCASE_ROSTER_MAX_PIPS = 6;
+const SHOWCASE_ROSTER_PIP_W = 28;
+const SHOWCASE_ROSTER_PIP_GAP = 8;
+
+function drawShowcaseRosterStrip(
+  g: GraphicsLike, isUnlock: boolean, opts: ShowcaseModalRenderOptions,
+  pulseDir: -1 | 0 | 1, pulseRatio: number,
+): void {
+  const rawActive = opts.activeTurretIndex;
+  if (rawActive === undefined || !Number.isFinite(rawActive)) return;
+  const rawCount = opts.turretCount;
+  const count = rawCount === undefined
+    ? SHOWCASE_ROSTER_MAX_PIPS
+    : rawCount === Number.POSITIVE_INFINITY
+      ? SHOWCASE_ROSTER_MAX_PIPS
+      : !Number.isFinite(rawCount)
+        ? 1
+        : Math.max(1, Math.min(SHOWCASE_ROSTER_MAX_PIPS, Math.trunc(rawCount)));
+  const activeIdx = Math.trunc(rawActive);
+  if (activeIdx < 0 || activeIdx >= count) return;
+
+  const rawEquipped = opts.equippedTurretIndex;
+  const equippedIdx = rawEquipped !== undefined && Number.isFinite(rawEquipped) ? Math.trunc(rawEquipped) : -1;
+  const rawUnlocked = opts.unlockedTurretMask;
+  const unlockedMask = rawUnlocked !== undefined && Number.isFinite(rawUnlocked) && rawUnlocked > 0
+    ? (Math.trunc(rawUnlocked) >>> 0)
+    : 0;
+  const rawAffordable = opts.affordableTurretMask;
+  const affordableMask = rawAffordable !== undefined && Number.isFinite(rawAffordable) && rawAffordable > 0
+    ? (Math.trunc(rawAffordable) >>> 0)
+    : 0;
+
+  const strip = SHOWCASE_ROSTER_STRIP_RECT;
+  const totalW = count * SHOWCASE_ROSTER_PIP_W + (count - 1) * SHOWCASE_ROSTER_PIP_GAP;
+  const startX = strip.x + (strip.w - totalW) * 0.5;
+  const stepX = SHOWCASE_ROSTER_PIP_W + SHOWCASE_ROSTER_PIP_GAP;
+  const c = ARMORY_SHOWCASE_COLORS;
+
+  for (let i = 0; i < count; i += 1) {
+    const bit = 1 << i;
+    const isEquipped = i === equippedIdx;
+    const isUnlocked = (unlockedMask & bit) !== 0;
+    const isAffordableLocked = !isUnlocked && (affordableMask & bit) !== 0;
+    const pipX = startX + i * stepX;
+    if (i === activeIdx) {
+      const color = isEquipped || isUnlock || isAffordableLocked
+        ? c.rosterPipActiveGold
+        : isUnlocked
+          ? c.rosterPipActiveUnlocked
+          : c.rosterPipActiveLocked;
+      g.fillStyle(color, 1);
+      g.fillRect(pipX, strip.y, SHOWCASE_ROSTER_PIP_W, strip.h);
+    } else {
+      const color = isEquipped
+        ? c.rosterPipEquipped
+        : isUnlocked
+          ? c.rosterPipUnlocked
+          : isAffordableLocked
+            ? c.rosterPipAffordable
+            : c.rosterPipLocked;
+      g.fillStyle(color, 1);
+      g.fillRect(pipX, strip.y + 1, SHOWCASE_ROSTER_PIP_W, strip.h - 2);
+    }
+  }
+
+  if (opts.isTouchMode === true && count > 1) {
+    const topY = strip.y;
+    const bottomY = strip.y + strip.h;
+    const cy = topY + strip.h * 0.5;
+    const endX = startX + totalW;
+    g.fillStyle(c.rosterSwipeChevron, 0.9);
+    g.fillTriangle(startX - 14, cy, startX - 9, topY, startX - 9, bottomY);
+    g.fillTriangle(endX + 14, cy, endX + 9, topY, endX + 9, bottomY);
+    if (pulseDir === -1 && pulseRatio > 0) {
+      g.fillStyle(c.switchPulseCyan, pulseRatio);
+      g.fillTriangle(startX - 14, cy, startX - 9, topY, startX - 9, bottomY);
+    } else if (pulseDir === 1 && pulseRatio > 0) {
+      g.fillStyle(c.switchPulseCyan, pulseRatio);
+      g.fillTriangle(endX + 14, cy, endX + 9, topY, endX + 9, bottomY);
+    }
+  }
+}
+
+function isRenderableShowcaseProjectile(proj: DeliveryProjectileSnapshot): boolean {
+  if (
+    !Number.isFinite(proj.x) || !Number.isFinite(proj.y) ||
+    !Number.isFinite(proj.vx) || !Number.isFinite(proj.vy) ||
+    !Number.isFinite(proj.radius) || !(proj.radius > 0) || proj.radius > 64
+  ) return false;
+  if (proj.x < LANE_LEFT || proj.x > LANE_RIGHT || proj.y < LANE_TOP || proj.y > LANE_BOTTOM) return false;
+  if (
+    (proj.targetX !== undefined && (!Number.isFinite(proj.targetX) || proj.targetX < LANE_LEFT || proj.targetX > LANE_RIGHT)) ||
+    (proj.targetY !== undefined && (!Number.isFinite(proj.targetY) || proj.targetY < LANE_TOP || proj.targetY > LANE_BOTTOM)) ||
+    (proj.blastRadius !== undefined && (!Number.isFinite(proj.blastRadius) || !(proj.blastRadius > 0) || proj.blastRadius > 160))
+  ) return false;
+  const isMortar =
+    proj.delivery === 'delayed_mortar' ||
+    (proj.delivery === undefined && proj.weaponId !== undefined && isMortarWeaponId(proj.weaponId));
+  if (isMortar) {
+    const tx = proj.targetX ?? proj.x;
+    const ty = proj.targetY ?? proj.y;
+    const reach = Math.max(12, proj.blastRadius ?? Math.max(proj.radius * 3, 52)) + 4;
+    if (tx - reach < LANE_LEFT || tx + reach > LANE_RIGHT || ty - reach < LANE_TOP || ty + reach > LANE_BOTTOM) return false;
+  }
+  return true;
+}
+
 /**
  * Renders the complete live Turret Showcase modal in strict Painter's order.
  * Strictly zero-earcut, zero-`strokePath`, zero-GC, and WCAG / flash-monotonic.
@@ -442,7 +690,14 @@ export function drawTurretShowcaseModal(
   const c = ARMORY_SHOWCASE_COLORS;
   const effFlash = effectiveFlash(opts.flashEnabled, opts.flashIntensity);
   const flashVisible = effFlash > 0;
+  const reducedMotion = opts.reducedMotion === true;
   const elapsedMs = finiteOr(state.elapsedMs, 0);
+  const switchPulseDir: -1 | 0 | 1 =
+    opts.switchPulseDir === -1 ? -1 : opts.switchPulseDir === 1 ? 1 : 0;
+  const switchPulseRatio =
+    switchPulseDir !== 0 && opts.switchPulseRatio !== undefined
+      ? clamp01(opts.switchPulseRatio)
+      : 0;
 
   // 1. Dark modal veil covering 0..540 x 66..906
   g.fillStyle(c.modalVeil, 0.84);
@@ -455,7 +710,10 @@ export function drawTurretShowcaseModal(
   g.fillStyle(c.modalHeaderBg, 0.96);
   g.fillRect(mx + 2, my + 2, mw - 4, 84);
   if (isUnlock) {
-    const pulse01 = flashVisible ? 0.5 + 0.5 * Math.sin(finiteOr(opts.visualTimeMs, 0) * 0.001 * TWO_PI * MODAL_UNLOCK_PULSE_HZ) : 0;
+    const pulse01 =
+      flashVisible && !reducedMotion
+        ? 0.5 + 0.5 * Math.sin(finiteOr(opts.visualTimeMs, 0) * 0.001 * TWO_PI * MODAL_UNLOCK_PULSE_HZ)
+        : 0;
     const arm = 16;
     g.fillStyle(lerpColorHex(c.modalBorderUnlock, c.modalBorderUnlockFlash, effFlash * (0.45 + 0.55 * pulse01)), 1);
     g.fillRect(mx, my, arm, 3); g.fillRect(mx, my, 3, arm);
@@ -464,8 +722,11 @@ export function drawTurretShowcaseModal(
     g.fillRect(mx + mw - arm, my + mh - 3, arm, 3); g.fillRect(mx + mw - 3, my + mh - arm, 3, arm);
   }
 
-  // 3. Miniature firing lane -> 4. BurnZones -> 5. Dummies -> 6. Turret + Muzzle -> 7. Projectiles
+  // 3. Miniature firing lane -> header turret switchers -> 4. BurnZones -> 5. Dummies -> 6. Turret + Muzzle -> 7. Projectiles
   drawShowcaseFiringLane(g);
+  if (opts.showTurretSwitchers !== false) {
+    drawShowcaseTurretSwitchers(g, switchPulseDir, switchPulseRatio);
+  }
   for (let i = 0; i < state.burnZones.length; i += 1) {
     const zone = state.burnZones[i]!;
     if (
@@ -483,36 +744,36 @@ export function drawTurretShowcaseModal(
       clampedBurnZoneScratch.radius = maxR;
       clampedBurnZoneScratch.remainingTicks = zone.remainingTicks;
       clampedBurnZoneScratch.maxTicks = zone.maxTicks;
-      drawBurnZone(g, clampedBurnZoneScratch, flashVisible, effFlash, elapsedMs);
+      drawBurnZone(g, clampedBurnZoneScratch, flashVisible, effFlash, elapsedMs, SHOWCASE_LANE_CLIP_BOUNDS, reducedMotion);
     } else {
-      drawBurnZone(g, zone, flashVisible, effFlash, elapsedMs);
+      drawBurnZone(g, zone, flashVisible, effFlash, elapsedMs, SHOWCASE_LANE_CLIP_BOUNDS, reducedMotion);
     }
   }
   drawShowcaseDummies(g, state, effFlash);
   drawShowcaseTurretAndMuzzle(g, state, flashVisible, effFlash);
-  for (let i = 0; i < state.projectiles.length; i += 1) {
-    const proj = state.projectiles[i]!;
-    if (
-      !Number.isFinite(proj.x) || !Number.isFinite(proj.y) ||
-      !Number.isFinite(proj.vx) || !Number.isFinite(proj.vy) ||
-      !Number.isFinite(proj.radius) || !(proj.radius > 0) || proj.radius > 64
-    ) continue;
-    if (proj.x < LANE_LEFT || proj.x > LANE_RIGHT || proj.y < LANE_TOP || proj.y > LANE_BOTTOM) continue;
-    if (
-      (proj.targetX !== undefined && (!Number.isFinite(proj.targetX) || proj.targetX < LANE_LEFT || proj.targetX > LANE_RIGHT)) ||
-      (proj.targetY !== undefined && (!Number.isFinite(proj.targetY) || proj.targetY < LANE_TOP || proj.targetY > LANE_BOTTOM)) ||
-      (proj.blastRadius !== undefined && (!Number.isFinite(proj.blastRadius) || !(proj.blastRadius > 0) || proj.blastRadius > 160))
-    ) continue;
-    const isMortar =
-      proj.delivery === 'delayed_mortar' ||
-      (proj.delivery === undefined && proj.weaponId !== undefined && isMortarWeaponId(proj.weaponId));
-    if (isMortar) {
-      const tx = proj.targetX ?? proj.x;
-      const ty = proj.targetY ?? proj.y;
-      const reach = Math.max(12, proj.blastRadius ?? Math.max(proj.radius * 3, 52)) + 4;
-      if (tx - reach < LANE_LEFT || tx + reach > LANE_RIGHT || ty - reach < LANE_TOP || ty + reach > LANE_BOTTOM) continue;
+  const projCount = state.projectiles.length;
+  if (projCount === 1) {
+    const proj = state.projectiles[0]!;
+    if (isRenderableShowcaseProjectile(proj)) {
+      drawDeliveryProjectile(
+        g, proj, flashVisible, effFlash, elapsedMs, SHOWCASE_LANE_CLIP_BOUNDS, undefined, reducedMotion, 'both',
+      );
     }
-    drawDeliveryProjectile(g, proj, flashVisible, effFlash, elapsedMs);
+  } else if (projCount > 1) {
+    for (let i = 0; i < projCount; i += 1) {
+      const proj = state.projectiles[i]!;
+      if (!isRenderableShowcaseProjectile(proj)) continue;
+      drawDeliveryProjectile(
+        g, proj, flashVisible, effFlash, elapsedMs, SHOWCASE_LANE_CLIP_BOUNDS, undefined, reducedMotion, 'backing',
+      );
+    }
+    for (let i = 0; i < projCount; i += 1) {
+      const proj = state.projectiles[i]!;
+      if (!isRenderableShowcaseProjectile(proj)) continue;
+      drawDeliveryProjectile(
+        g, proj, flashVisible, effFlash, elapsedMs, SHOWCASE_LANE_CLIP_BOUNDS, undefined, reducedMotion, 'foreground',
+      );
+    }
   }
 
   // 8. Impact/blast rings (12-gon triangle-strip ring) & sparks (fillRect chips)
@@ -558,7 +819,27 @@ export function drawTurretShowcaseModal(
     drawRectBorderFast(g, cell.barX, cell.barY, cell.barW, cell.barH, 1, c.statBorder, 1);
   }
 
+  // 9.5. Segmented 6-turret roster progress strip (pure fillRect + touch-only fillTriangle chevrons, zero earcut, zero strobe)
+  drawShowcaseRosterStrip(g, isUnlock, opts, switchPulseDir, switchPulseRatio);
+
   // 10. Action buttons: SHOWCASE_LAUNCH_BTN & SHOWCASE_CLOSE_BTN
-  fillBoxWithBorder(g, SHOWCASE_LAUNCH_BTN, c.launchFill, 0.98, 2, c.launchTrim, 1);
+  const tone = opts.launchButtonTone ?? 'amber';
+  const launchFill =
+    tone === 'emerald'
+      ? c.launchEmeraldFill
+      : tone === 'muted'
+        ? c.launchMutedFill
+        : tone === 'danger'
+          ? c.launchDangerFill
+          : c.launchFill;
+  const launchTrim =
+    tone === 'emerald'
+      ? c.launchEmeraldTrim
+      : tone === 'muted'
+        ? c.launchMutedTrim
+        : tone === 'danger'
+          ? c.launchDangerTrim
+          : c.launchTrim;
+  fillBoxWithBorder(g, SHOWCASE_LAUNCH_BTN, launchFill, 0.98, 2, launchTrim, 1);
   fillBoxWithBorder(g, SHOWCASE_CLOSE_BTN, c.closeFill, 0.98, 1.5, c.closeTrim, 1);
 }

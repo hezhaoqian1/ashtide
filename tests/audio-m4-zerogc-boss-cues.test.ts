@@ -746,10 +746,10 @@ const GOLDEN_ISOLATED_DIGESTS: Readonly<
     priority: 2,
   },
   'playBossAbility:charge_interrupt:trigger': {
-    sha256: 'd2b811c82a883427ba86fd8de02315430ace34d974d8bad252d6944148d0a61e',
+    sha256: '951fc0247b9946e8f9cab6f960c761f6cdda7e23230b693966eb15259fdf6479',
     oscs: 4,
     noises: 2,
-    tag: 'boss_ability:charge_interrupt:trigger',
+    tag: 'boss:interrupt_stagger',
     priority: 3,
   },
   'playBossAbility:rule_override:telegraph': {
@@ -790,7 +790,7 @@ const GOLDEN_ISOLATED_DIGESTS: Readonly<
 };
 
 const GOLDEN_INTERLEAVED_FULL_SHA256 =
-  '59e081840694979893efc700984508d257077e0a390f4c1a7f87ba5623f8d762';
+  '1a4d7f89f46ee95050029b78d7ae3465fdaf9ad7cd8a31171b6b4f1f3a95acc1';
 
 const GOLDEN_INTERLEAVED_STEP_DIGESTS: Readonly<Record<string, string>> = {
   climax_death: '49052a8305871ef1a4f51f76aa35c2bdaab011dea53f0db3e5396804664fbc56',
@@ -806,18 +806,18 @@ const GOLDEN_INTERLEAVED_STEP_DIGESTS: Readonly<Record<string, string>> = {
   ability_charge_interrupt_telegraph:
     '6239b44903e24d63ee87e26ab0383cc7a25cbd793d120812bcb98b5368509004',
   ability_charge_interrupt_trigger:
-    '16e595171b1f7a7dc7e84141968fde81165c7840b62843569800f8c621d3ad96',
-  ability_lunge_surge_trigger: '45d014a536c203cc9ff7c2c460708f4e4d413196cc7440da3e41a13a4445f49f',
+    '6d401630cdc5260bbb615ab355d5a5d3e042dccf604e29d6a91ea662b324f44a',
+  ability_lunge_surge_trigger: '15cbfe99ebaf2673337e4157c2c51b09cbc44696c03821eea9ad9e773a8c184d',
   ability_summon_telegraph: 'e99e5a8478ecf264be66fc38df80a9d50a41fb50e482a4e3066f18fa45a6792a',
   ability_rule_override_telegraph:
-    '3fb21eaa1faade03592ee5b4aa7587a550a1f664bcaf3374af5efa36540e5e13',
+    'e7d44d01418adf87f5e30022e8fe899a6a875155a5b2447fa21c31aa719c651f',
   ability_ranged_barrage_telegraph:
-    '3d96d457e23f44248be55f5b44afc505924e5960902cb277af8e2ac11ffb7ef1',
+    '0be9d0eefc142a5089c5284bc8c22265d836d3b2992a9f04ed4f815284913b8d',
   ability_shield_tether_telegraph:
     '4fa1bb65f8aaebb4de2558cc316414b9f9f4f822b532f9b6eabe7f41d2e20bc3',
-  ability_heat_flare_trigger: 'f6027b01d37112bf530e864c60f53ff783540f57ce7be0fb7e3067ad20fd64f6',
-  boss_death_molten: 'af183827f80bfb936474ac9daeaae2e30e5e8b62beb161a02bc4a8530f2fa14e',
-  mortar_detonate_cross: '9cd7703e08e534527e8cba50f4a2cdd787fcd39d3fa63eaf942e7f3f132a415a',
+  ability_heat_flare_trigger: '2e268c820f146ccfdb1f5fdeddd11813c2a5be41a4c81c1d0a622d135d5f0339',
+  boss_death_molten: 'b26c830efca1010cd42861ac7895fc6ceb6b5ddec16a6d8096c4d28c2b421e12',
+  mortar_detonate_cross: '68ad194d53e704057d2510d7b3e7e5af3ddf7f18af55c0dd6aa070a0f16e1107',
   tide_chime_after_mortar: '93c0b85ab75cf5966b44f33880cbb2eeb2e2ced8abda7c6d925a73dbfa0bc68b',
 };
 
@@ -1193,7 +1193,10 @@ describe('M4.1 Complete Zero-GC Scratch Pooling for Boss & Tide Cue Methods', ()
 
     for (const kind of ALL_BOSS_ABILITY_KINDS) {
       for (const phase of ALL_BOSS_ABILITY_PHASES) {
-        const expectedKey = `boss_ability:${kind}:${phase}`;
+        const expectedKey =
+          kind === 'charge_interrupt' && phase === 'trigger'
+            ? 'boss:interrupt_stagger'
+            : `boss_ability:${kind}:${phase}`;
         const cooldownMs = BOSS_ABILITY_COOLDOWN_MS[kind][phase];
 
         expect(engine.playBossAbility(kind, phase)).toBe(true);

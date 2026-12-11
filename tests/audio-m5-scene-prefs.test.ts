@@ -1904,7 +1904,7 @@ describe('M5.2-B AshtideScene Independent BGM Controls & Persistence', () => {
     // 1. Default state: both SFX & BGM active -> unchanged #9fb0c2 label, 0x6a7380 border, 0xf4efe6 inner/outer arcs, no amber dot
     s.syncAccessibilityIconPills();
     expect(s.audioKeyLabel.style.color).toBe('#9fb0c2');
-    expect((s.lastA11yPillsKey >> 5) & 1).toBe(0);
+    expect((s.lastA11yPillsKey >> 6) & 1).toBe(0);
     expect((s.lastA11yPillsKey >> 4) & 1).toBe(0);
     expect(
       s.a11yPillsGfx.lineStyles.some(
@@ -1936,7 +1936,7 @@ describe('M5.2-B AshtideScene Independent BGM Controls & Persistence', () => {
     expect(s.audioMuted).toBe(false);
     expect(s.soundEngine.isMusicEnabled()).toBe(false);
     expect(s.audioKeyLabel.style.color).toBe('#f2a649');
-    expect((s.lastA11yPillsKey >> 5) & 1).toBe(1);
+    expect((s.lastA11yPillsKey >> 6) & 1).toBe(1);
     expect((s.lastA11yPillsKey >> 4) & 1).toBe(0);
     // Warm-amber border 0x9c7440 (width 1.2)
     expect(
@@ -1974,7 +1974,7 @@ describe('M5.2-B AshtideScene Independent BGM Controls & Persistence', () => {
     keyM.emit('down');
     expect(s.audioMuted).toBe(true);
     expect(s.audioKeyLabel.style.color).toBe('#8490a3');
-    expect((s.lastA11yPillsKey >> 5) & 1).toBe(0);
+    expect((s.lastA11yPillsKey >> 6) & 1).toBe(0);
     expect((s.lastA11yPillsKey >> 4) & 1).toBe(1);
     expect(
       s.a11yPillsGfx.lineStyles.some(
@@ -1993,30 +1993,30 @@ describe('M5.2-B AshtideScene Independent BGM Controls & Persistence', () => {
     keyM.emit('down');
     expect(s.audioMuted).toBe(false);
     expect(s.audioKeyLabel.style.color).toBe('#f2a649');
-    expect((s.lastA11yPillsKey >> 5) & 1).toBe(1);
+    expect((s.lastA11yPillsKey >> 6) & 1).toBe(1);
     expect(s.a11yPillsGfx.fillStyles.some((f) => f.color === 0xf2a649)).toBe(true);
 
     // 5. Re-enable BGM via [N], then step BGM volume down to 0% via '[' -> 0% volume ALSO triggers bgmMutedOnly cue!
     keyN.emit('down');
     expect(s.audioKeyLabel.style.color).toBe('#9fb0c2');
-    expect((s.lastA11yPillsKey >> 5) & 1).toBe(0);
+    expect((s.lastA11yPillsKey >> 6) & 1).toBe(0);
     expect(s.a11yPillsGfx.fillStyles.some((f) => f.color === 0xf2a649)).toBe(false);
 
     keyVolDown.emit('down'); // 36% -> 18%
     expect(s.audioKeyLabel.style.color).toBe('#9fb0c2');
-    expect((s.lastA11yPillsKey >> 5) & 1).toBe(0);
+    expect((s.lastA11yPillsKey >> 6) & 1).toBe(0);
 
     keyVolDown.emit('down'); // 18% -> 0%
     expect(s.soundEngine.getMusicVolume()).toBe(0);
     expect(s.audioKeyLabel.style.color).toBe('#f2a649');
-    expect((s.lastA11yPillsKey >> 5) & 1).toBe(1);
+    expect((s.lastA11yPillsKey >> 6) & 1).toBe(1);
     expect(s.a11yPillsGfx.fillStyles.some((f) => f.color === 0xf2a649)).toBe(true);
 
     // Stepping ']' back up 0% -> 18% clears bgmMutedOnly cue immediately
     keyVolUp.emit('down');
     expect(s.soundEngine.getMusicVolume()).toBeCloseTo(0.18, 5);
     expect(s.audioKeyLabel.style.color).toBe('#9fb0c2');
-    expect((s.lastA11yPillsKey >> 5) & 1).toBe(0);
+    expect((s.lastA11yPillsKey >> 6) & 1).toBe(0);
     expect(s.a11yPillsGfx.fillStyles.some((f) => f.color === 0xf2a649)).toBe(false);
 
     // 6. Cross-tab storage sync updates BOTH audioKeyLabel color and a11yPillsGfx immediately with 0 writes
@@ -2033,7 +2033,7 @@ describe('M5.2-B AshtideScene Independent BGM Controls & Persistence', () => {
     );
     browser.emitWindowEvent('storage', { key: AUDIO_PREFS_STORAGE_KEY });
     expect(s.audioKeyLabel.style.color).toBe('#f2a649');
-    expect((s.lastA11yPillsKey >> 5) & 1).toBe(1);
+    expect((s.lastA11yPillsKey >> 6) & 1).toBe(1);
     expect(s.a11yPillsGfx.fillStyles.some((f) => f.color === 0xf2a649)).toBe(true);
     expect(browser.setCalls.length).toBe(writesBefore);
 
@@ -2251,7 +2251,7 @@ describe('M5.2-B AshtideScene Independent BGM Controls & Persistence', () => {
       });
       expect(bootScene.audioKeyLabel.style.color).toBe('#f2a649');
       bootScene.syncAccessibilityIconPills();
-      expect((bootScene.lastA11yPillsKey >> 5) & 1).toBe(1);
+      expect((bootScene.lastA11yPillsKey >> 6) & 1).toBe(1);
       expect(bootScene.a11yPillsGfx.fillStyles.some((f) => f.color === 0xf2a649)).toBe(true);
       bootScene.events.emit('shutdown');
       activeScene = null;
@@ -2272,7 +2272,7 @@ describe('M5.2-B AshtideScene Independent BGM Controls & Persistence', () => {
       });
       expect(bootScene0.audioKeyLabel.style.color).toBe('#f2a649');
       bootScene0.syncAccessibilityIconPills();
-      expect((bootScene0.lastA11yPillsKey >> 5) & 1).toBe(1);
+      expect((bootScene0.lastA11yPillsKey >> 6) & 1).toBe(1);
       bootScene0.events.emit('shutdown');
       activeScene = null;
       bootEnv0.cleanup();

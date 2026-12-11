@@ -222,6 +222,12 @@ export interface BossDeathStepFeedback {
   readonly nonFlashCueX: number;
   readonly nonFlashCueY: number;
   readonly nonFlashCueRadius: number;
+  /** Monotonic origin silhouette cue active across all Flash tiers (0%..100%) on the same 0..560ms decay envelope. */
+  readonly originCueAlpha: number;
+  readonly originCueColor: number;
+  readonly originCueX: number;
+  readonly originCueY: number;
+  readonly originCueRadius: number;
 }
 
 interface MutableBossExplosionBlast {
@@ -343,6 +349,11 @@ interface MutableBossDeathStepFeedback {
   nonFlashCueX: number;
   nonFlashCueY: number;
   nonFlashCueRadius: number;
+  originCueAlpha: number;
+  originCueColor: number;
+  originCueX: number;
+  originCueY: number;
+  originCueRadius: number;
 }
 
 interface ScheduledDetonation {
@@ -464,10 +475,137 @@ function easeOutBlast(progress: number): number {
   return 1 - inv * inv * Math.sqrt(inv);
 }
 
+const BOSS_DEATH_NON_FLASH_OUTER_COLOR = 0x332a25;
+const BOSS_DEATH_FLASH_OUTER_COLOR = 0x3b2a25;
+const BOSS_DEATH_NON_FLASH_EMBER_COLOR = 0xa8743c;
+
+/**
+ * Synchronized macro-step knot schedules preserving exact 0%/50%/100% endpoints,
+ * strict 7-tier asphalt progression (0% < 1% < 5% < 10% < 25% < 50% < 100%, R43-J3),
+ * and zero 101-step float/8-bit inversions on descending RGB channels across all 6 surfaces.
+ */
+const BOSS_DEATH_FLASH_KNOT_THRESHOLDS: readonly number[] = [
+  0, 0.01, 0.05, 0.1, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1,
+];
+const BOSS_DEATH_FLASH_KNOT_VALUES: readonly number[] = [
+  0, 0.03, 0.07, 0.15, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1,
+];
+const BOSS_DEATH_OUTER_MACRO_STEPS = 2;
+const BOSS_DEATH_SMOKE_EMBER_MACRO_STEPS = 4;
+
+const WARDER_AURA_AUDIT_R = 0x67;
+const WARDER_AURA_AUDIT_G = 0xe8;
+const WARDER_AURA_AUDIT_B = 0xf9;
+const WARDER_AURA_AUDIT_ALPHA = 0.14;
+const WARDER_AURA_INV = 1 - WARDER_AURA_AUDIT_ALPHA;
+const WARDER_2X_F_R =
+  (0x4e * WARDER_AURA_INV + WARDER_AURA_AUDIT_R * WARDER_AURA_AUDIT_ALPHA) * WARDER_AURA_INV +
+  WARDER_AURA_AUDIT_R * WARDER_AURA_AUDIT_ALPHA;
+const WARDER_2X_F_G =
+  (0x54 * WARDER_AURA_INV + WARDER_AURA_AUDIT_G * WARDER_AURA_AUDIT_ALPHA) * WARDER_AURA_INV +
+  WARDER_AURA_AUDIT_G * WARDER_AURA_AUDIT_ALPHA;
+const WARDER_2X_F_B =
+  (0x60 * WARDER_AURA_INV + WARDER_AURA_AUDIT_B * WARDER_AURA_AUDIT_ALPHA) * WARDER_AURA_INV +
+  WARDER_AURA_AUDIT_B * WARDER_AURA_AUDIT_ALPHA;
+const WARDER_2X_8_R = Math.round(
+  Math.round(0x4e * WARDER_AURA_INV + WARDER_AURA_AUDIT_R * WARDER_AURA_AUDIT_ALPHA) *
+    WARDER_AURA_INV +
+    WARDER_AURA_AUDIT_R * WARDER_AURA_AUDIT_ALPHA,
+);
+const WARDER_2X_8_G = Math.round(
+  Math.round(0x54 * WARDER_AURA_INV + WARDER_AURA_AUDIT_G * WARDER_AURA_AUDIT_ALPHA) *
+    WARDER_AURA_INV +
+    WARDER_AURA_AUDIT_G * WARDER_AURA_AUDIT_ALPHA,
+);
+const WARDER_2X_8_B = Math.round(
+  Math.round(0x60 * WARDER_AURA_INV + WARDER_AURA_AUDIT_B * WARDER_AURA_AUDIT_ALPHA) *
+    WARDER_AURA_INV +
+    WARDER_AURA_AUDIT_B * WARDER_AURA_AUDIT_ALPHA,
+);
+
+/** Flat 6-tuples [rF, gF, bF, r8, g8, b8] for the 6 combat audit surfaces (zero per-call allocation). */
+const BOSS_DEATH_AUDIT_SURFACE_COUNT = 6;
+const BOSS_DEATH_AUDIT_SURFACES_FLAT: readonly number[] = [
+  0x18, 0x1c, 0x23, 0x18, 0x1c, 0x23,
+  0x25, 0x28, 0x2f, 0x25, 0x28, 0x2f,
+  0x33, 0x38, 0x45, 0x33, 0x38, 0x45,
+  0x4e, 0x54, 0x60, 0x4e, 0x54, 0x60,
+  WARDER_2X_F_R, WARDER_2X_F_G, WARDER_2X_F_B, WARDER_2X_8_R, WARDER_2X_8_G, WARDER_2X_8_B,
+  0xbc, 0x80, 0x25, 0xbc, 0x80, 0x25,
+];
+
 /** Zero-GC linear interpolation between two 24-bit RGB hex colors. */
 function srgbChannelToLinear8(channel8Bit: number): number {
   const s = channel8Bit / 255;
   return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+}
+
+function linearToSrgbChannel8(linear: number): number {
+  const cl = clamp01(linear);
+  const s = cl <= 0.0031308 ? cl * 12.92 : 1.055 * cl ** (1 / 2.4) - 0.055;
+  return clamp(Math.round(s * 255), 0, 255);
+}
+
+function rgbRelativeLuminance(r: number, g: number, b: number): number {
+  return (
+    0.2126 * srgbChannelToLinear8(r) +
+    0.7152 * srgbChannelToLinear8(g) +
+    0.0722 * srgbChannelToLinear8(b)
+  );
+}
+
+function hexRelativeLuminance(hex: number): number {
+  return rgbRelativeLuminance((hex >>> 16) & 0xff, (hex >>> 8) & 0xff, hex & 0xff);
+}
+
+function quantizeMacroStep(t: number, steps: number): number {
+  const k = clamp01(t);
+  if (k <= 0) {
+    return 0;
+  }
+  if (k >= 1) {
+    return 1;
+  }
+  return steps > 0 ? Math.round(k * steps) / steps : k;
+}
+
+/** Zero-GC 11-knot monotonic flash quantizer separating 0% < 1% < 5% < 10% < 25% < 50% < 100% cleanly. */
+function quantizeBossFlashKnot(t: number): number {
+  const k = clamp01(t);
+  if (k <= 0) {
+    return 0;
+  }
+  if (k >= 1) {
+    return 1;
+  }
+  for (let i = BOSS_DEATH_FLASH_KNOT_THRESHOLDS.length - 1; i >= 1; i -= 1) {
+    const threshold = BOSS_DEATH_FLASH_KNOT_THRESHOLDS[i] ?? 1;
+    if (k >= threshold - 1e-9) {
+      return BOSS_DEATH_FLASH_KNOT_VALUES[i] ?? k;
+    }
+  }
+  return BOSS_DEATH_FLASH_KNOT_VALUES[1] ?? k;
+}
+
+/** Zero-GC linear-light RGB interpolation preventing sRGB convexity luminance dips on descending channels. */
+function lerpLinearHexColor(fromHex: number, toHex: number, t: number): number {
+  const u = clamp01(t);
+  if (u <= 0) {
+    return fromHex >>> 0;
+  }
+  if (u >= 1) {
+    return toHex >>> 0;
+  }
+  const fr = srgbChannelToLinear8((fromHex >>> 16) & 0xff);
+  const fg = srgbChannelToLinear8((fromHex >>> 8) & 0xff);
+  const fb = srgbChannelToLinear8(fromHex & 0xff);
+  const tr = srgbChannelToLinear8((toHex >>> 16) & 0xff);
+  const tg = srgbChannelToLinear8((toHex >>> 8) & 0xff);
+  const tb = srgbChannelToLinear8(toHex & 0xff);
+  const r = linearToSrgbChannel8(fr + (tr - fr) * u);
+  const g = linearToSrgbChannel8(fg + (tg - fg) * u);
+  const b = linearToSrgbChannel8(fb + (tb - fb) * u);
+  return ((r << 16) | (g << 8) | b) >>> 0;
 }
 
 function blendedLuminanceOverAsphalt(fgHex: number, alpha: number): number {
@@ -479,19 +617,143 @@ function blendedLuminanceOverAsphalt(fgHex: number, alpha: number): number {
   const r = Math.round(((fgHex >>> 16) & 0xff) * a + bgR * inv);
   const g = Math.round(((fgHex >>> 8) & 0xff) * a + bgG * inv);
   const b = Math.round((fgHex & 0xff) * a + bgB * inv);
-  return (
-    0.2126 * srgbChannelToLinear8(r) +
-    0.7152 * srgbChannelToLinear8(g) +
-    0.0722 * srgbChannelToLinear8(b)
-  );
+  return rgbRelativeLuminance(r, g, b);
 }
 
 const BOSS_DEATH_ASPHALT_LUMINANCE = blendedLuminanceOverAsphalt(BOSS_DEATH_ASPHALT_HEX, 1);
 
 /**
+ * Zero-GC verifier confirming raw, float, and 8-bit composite luminance monotonicity across
+ * a knot table (or uniform macro-steps when knots is undefined) and all 6 combat audit surfaces.
+ */
+function isMonotonicFlashTransition(
+  fromHex: number,
+  toHex: number,
+  steps: number,
+  baseAlpha: number,
+  alphaSpan: number,
+  knots?: readonly number[],
+): boolean {
+  const count = knots !== undefined ? knots.length - 1 : steps;
+  let prevRaw = hexRelativeLuminance(fromHex);
+  for (let s = 1; s <= count; s += 1) {
+    const q = knots !== undefined ? (knots[s] ?? 1) : s / count;
+    const hex = lerpLinearHexColor(fromHex, toHex, q);
+    const curRaw = hexRelativeLuminance(hex);
+    if (curRaw < prevRaw - 1e-12) {
+      return false;
+    }
+    prevRaw = curRaw;
+  }
+
+  for (let surfIdx = 0; surfIdx < BOSS_DEATH_AUDIT_SURFACE_COUNT; surfIdx += 1) {
+    const off = surfIdx * 6;
+    const bgFR = BOSS_DEATH_AUDIT_SURFACES_FLAT[off] ?? 0;
+    const bgFG = BOSS_DEATH_AUDIT_SURFACES_FLAT[off + 1] ?? 0;
+    const bgFB = BOSS_DEATH_AUDIT_SURFACES_FLAT[off + 2] ?? 0;
+    const bg8R = BOSS_DEATH_AUDIT_SURFACES_FLAT[off + 3] ?? 0;
+    const bg8G = BOSS_DEATH_AUDIT_SURFACES_FLAT[off + 4] ?? 0;
+    const bg8B = BOSS_DEATH_AUDIT_SURFACES_FLAT[off + 5] ?? 0;
+
+    let prevF = -1;
+    let prev8 = -1;
+    for (let s = 0; s <= count; s += 1) {
+      const q = knots !== undefined ? (knots[s] ?? 1) : s / count;
+      const hex = lerpLinearHexColor(fromHex, toHex, q);
+      const r = (hex >>> 16) & 0xff;
+      const g = (hex >>> 8) & 0xff;
+      const b = hex & 0xff;
+      const a = clamp01(baseAlpha + alphaSpan * q);
+      const inv = 1 - a;
+      const curF = rgbRelativeLuminance(
+        r * a + bgFR * inv,
+        g * a + bgFG * inv,
+        b * a + bgFB * inv,
+      );
+      const cur8 = rgbRelativeLuminance(
+        Math.round(r * a + bg8R * inv),
+        Math.round(g * a + bg8G * inv),
+        Math.round(b * a + bg8B * inv),
+      );
+      if (s > 0 && (curF < prevF - 1e-12 || cur8 < prev8 - 1e-12)) {
+        return false;
+      }
+      prevF = curF;
+      prev8 = cur8;
+    }
+  }
+
+  return true;
+}
+
+/**
+ * Preserves already-monotonic 100% flash target colors verbatim (e.g., Stage 0 0xffb454 and Stage 5 0xfef08a),
+ * and lifts only dimmer/inverting targets (e.g., Stage 1 0xff8a3d, Stage 2 0xff9438, T2 0xff8c38, T3 0xe879f9,
+ * or adversarial custom colors) cleanly along white until all 6 audit surfaces are strictly monotonic
+ * (including the optional inner shock ring alpha curve when provided).
+ */
+function resolveSafeFlashTargetColor(
+  steadyHex: number,
+  targetHex: number,
+  baseAlpha: number,
+  alphaSpan: number,
+  innerBaseAlpha?: number,
+  innerAlphaSpan?: number,
+): number {
+  const safeTarget = Number.isFinite(targetHex) ? targetHex >>> 0 : steadyHex >>> 0;
+  const checkInner = innerBaseAlpha !== undefined && innerAlphaSpan !== undefined;
+  if (
+    isMonotonicFlashTransition(
+      steadyHex,
+      safeTarget,
+      0,
+      baseAlpha,
+      alphaSpan,
+      BOSS_DEATH_FLASH_KNOT_VALUES,
+    ) &&
+    (!checkInner ||
+      isMonotonicFlashTransition(
+        steadyHex,
+        safeTarget,
+        0,
+        innerBaseAlpha,
+        innerAlphaSpan,
+        BOSS_DEATH_FLASH_KNOT_VALUES,
+      ))
+  ) {
+    return safeTarget;
+  }
+  for (let k = 1; k <= 64; k += 1) {
+    const lifted = lerpHexColor(safeTarget, 0xffffff, k / 64);
+    if (
+      isMonotonicFlashTransition(
+        steadyHex,
+        lifted,
+        0,
+        baseAlpha,
+        alphaSpan,
+        BOSS_DEATH_FLASH_KNOT_VALUES,
+      ) &&
+      (!checkInner ||
+        isMonotonicFlashTransition(
+          steadyHex,
+          lifted,
+          0,
+          innerBaseAlpha,
+          innerAlphaSpan,
+          BOSS_DEATH_FLASH_KNOT_VALUES,
+        ))
+    ) {
+      return lifted;
+    }
+  }
+  return 0xffffff;
+}
+
+/**
  * Guarantees Flash-OFF shock rings and origin cues meet WCAG 1.4.11 >= 3.0:1 over #25282f asphalt
- * (using 3.15 ceiling at alpha 0.58 so t=16ms frame 1 stays >= 3.0:1) and preserve strict
- * luminance monotonicity across 0% <= 5% <= 10% <= 25% <= 50% <= 100% flashIntensity for all Tiers 1-4.
+ * (using 3.15 ceiling at alpha 0.58 so t=16ms frame 1 stays >= 3.0:1) and preserve strict raw/float/8-bit
+ * luminance monotonicity across all 101 flashIntensity steps and all 6 combat audit surfaces for all Tiers 1-4.
  */
 function resolveSafeNonFlashRingColor(
   candidateSteadyColor: number | undefined,
@@ -500,38 +762,37 @@ function resolveSafeNonFlashRingColor(
   if (candidateSteadyColor === undefined || !Number.isFinite(candidateSteadyColor)) {
     return BOSS_DEATH_NON_FLASH_RING_COLOR;
   }
-  const steadyLum = blendedLuminanceOverAsphalt(candidateSteadyColor, 0.58);
+  const candidate = candidateSteadyColor >>> 0;
+  const steadyLum = blendedLuminanceOverAsphalt(candidate, 0.58);
   const steadyCr =
     (Math.max(steadyLum, BOSS_DEATH_ASPHALT_LUMINANCE) + 0.05) /
     (Math.min(steadyLum, BOSS_DEATH_ASPHALT_LUMINANCE) + 0.05);
   if (steadyCr < 3.15) {
     return BOSS_DEATH_NON_FLASH_RING_COLOR;
   }
-  const lum05 = blendedLuminanceOverAsphalt(
-    lerpHexColor(candidateSteadyColor, flashRingColor, 0.05),
-    0.59,
-  );
-  const lum10 = blendedLuminanceOverAsphalt(
-    lerpHexColor(candidateSteadyColor, flashRingColor, 0.1),
-    0.6,
-  );
-  const lum25 = blendedLuminanceOverAsphalt(
-    lerpHexColor(candidateSteadyColor, flashRingColor, 0.25),
-    0.63,
-  );
-  const lum50 = blendedLuminanceOverAsphalt(
-    lerpHexColor(candidateSteadyColor, flashRingColor, 0.5),
-    0.68,
-  );
-  const lum100 = blendedLuminanceOverAsphalt(flashRingColor, 0.78);
+  if (hexRelativeLuminance(candidate) > hexRelativeLuminance(flashRingColor) + 1e-6) {
+    return BOSS_DEATH_NON_FLASH_RING_COLOR;
+  }
   if (
-    steadyLum <= lum05 + 1e-6 &&
-    lum05 <= lum10 + 1e-6 &&
-    lum10 <= lum25 + 1e-6 &&
-    lum25 <= lum50 + 1e-6 &&
-    lum50 <= lum100 + 1e-6
+    isMonotonicFlashTransition(
+      candidate,
+      flashRingColor,
+      0,
+      0.72,
+      0.22,
+      BOSS_DEATH_FLASH_KNOT_VALUES,
+    ) &&
+    isMonotonicFlashTransition(
+      candidate,
+      flashRingColor,
+      0,
+      0.54,
+      0.165,
+      BOSS_DEATH_FLASH_KNOT_VALUES,
+    ) &&
+    isMonotonicFlashTransition(candidate, 0xfde678, 0, 0.72, 0, BOSS_DEATH_FLASH_KNOT_VALUES)
   ) {
-    return candidateSteadyColor;
+    return candidate;
   }
   return BOSS_DEATH_NON_FLASH_RING_COLOR;
 }
@@ -586,7 +847,7 @@ function createEmptyRing(): MutableBossShockRing {
     progress: 0,
     alpha: 0,
     color: BOSS_DEATH_NON_FLASH_RING_COLOR,
-    innerColor: SCRAP_RIM_COLORS[2],
+    innerColor: BOSS_DEATH_NON_FLASH_RING_COLOR,
     isNonFlashSilhouette: false,
   };
 }
@@ -1179,6 +1440,11 @@ export class BossDeathFxController {
     nonFlashCueX: 0,
     nonFlashCueY: 0,
     nonFlashCueRadius: 0,
+    originCueAlpha: 0,
+    originCueColor: BOSS_DEATH_NON_FLASH_RING_COLOR,
+    originCueX: 0,
+    originCueY: 0,
+    originCueRadius: 0,
   };
 
   private sequenceRunning = false;
@@ -1293,21 +1559,85 @@ export class BossDeathFxController {
         stage0.x = safeX;
         stage0.y = safeY;
         stage0.smokeCount = 6;
+        stage0.flashCoreColor = resolveSafeFlashTargetColor(
+          this.activeNonFlashRingColor,
+          stage0.flashCoreColor,
+          0.72,
+          0,
+          0.34,
+          0.1,
+        );
+        stage0.flashRingColor = resolveSafeFlashTargetColor(
+          this.activeNonFlashRingColor,
+          stage0.flashRingColor,
+          0.72,
+          0.22,
+          0.54,
+          0.165,
+        );
       }
       if (stage1) {
         stage1.x = safeX - safeRadius * 0.55;
         stage1.y = safeY - safeRadius * 0.28;
         stage1.smokeCount = 3;
+        stage1.flashCoreColor = resolveSafeFlashTargetColor(
+          this.activeNonFlashRingColor,
+          stage1.flashCoreColor,
+          0.72,
+          0,
+          0.34,
+          0.1,
+        );
+        stage1.flashRingColor = resolveSafeFlashTargetColor(
+          this.activeNonFlashRingColor,
+          stage1.flashRingColor,
+          0.72,
+          0.22,
+          0.54,
+          0.165,
+        );
       }
       if (stage2) {
         stage2.x = safeX + safeRadius * 0.52;
         stage2.y = safeY + safeRadius * 0.22;
         stage2.smokeCount = 3;
+        stage2.flashCoreColor = resolveSafeFlashTargetColor(
+          this.activeNonFlashRingColor,
+          stage2.flashCoreColor,
+          0.72,
+          0,
+          0.34,
+          0.1,
+        );
+        stage2.flashRingColor = resolveSafeFlashTargetColor(
+          this.activeNonFlashRingColor,
+          stage2.flashRingColor,
+          0.72,
+          0.22,
+          0.54,
+          0.165,
+        );
       }
       if (stage3) {
         stage3.x = safeX;
         stage3.y = safeY;
         stage3.smokeCount = stage3SmokeCount;
+        stage3.flashCoreColor = resolveSafeFlashTargetColor(
+          this.activeNonFlashRingColor,
+          stage3.flashCoreColor,
+          0.72,
+          0,
+          0.34,
+          0.1,
+        );
+        stage3.flashRingColor = resolveSafeFlashTargetColor(
+          this.activeNonFlashRingColor,
+          stage3.flashRingColor,
+          0.72,
+          0.22,
+          0.54,
+          0.165,
+        );
       }
 
       // Launch Stage 2 radial metallic scrap debris immediately on Boss destruction
@@ -1380,6 +1710,22 @@ export class BossDeathFxController {
       if (deathProfile.secondaryShockColorFlash !== undefined) {
         stage.flashRingColor = deathProfile.secondaryShockColorFlash;
       }
+      stage.flashCoreColor = resolveSafeFlashTargetColor(
+        this.activeNonFlashRingColor,
+        stage.flashCoreColor,
+        0.72,
+        0,
+        0.34,
+        0.1,
+      );
+      stage.flashRingColor = resolveSafeFlashTargetColor(
+        this.activeNonFlashRingColor,
+        stage.flashRingColor,
+        0.72,
+        0.22,
+        0.54,
+        0.165,
+      );
 
       if (i === 0 || i === stageCount - 1) {
         stage.x = safeX;
@@ -1440,6 +1786,11 @@ export class BossDeathFxController {
     fb.nonFlashCueX = this.originX;
     fb.nonFlashCueY = this.originY;
     fb.nonFlashCueRadius = 0;
+    fb.originCueAlpha = 0;
+    fb.originCueColor = this.activeNonFlashRingColor;
+    fb.originCueX = this.originX;
+    fb.originCueY = this.originY;
+    fb.originCueRadius = 0;
 
     if (!this.sequenceRunning) {
       return fb;
@@ -1537,6 +1888,11 @@ export class BossDeathFxController {
     fb.nonFlashCueX = this.originX;
     fb.nonFlashCueY = this.originY;
     fb.nonFlashCueRadius = 0;
+    fb.originCueAlpha = 0;
+    fb.originCueColor = this.activeNonFlashRingColor;
+    fb.originCueX = this.originX;
+    fb.originCueY = this.originY;
+    fb.originCueRadius = 0;
 
     if (!this.sequenceRunning) {
       return fb;
@@ -1577,24 +1933,41 @@ export class BossDeathFxController {
     flashAllowed: boolean,
     flashIntensity: number,
   ): void {
+    const withinEnvelope = this.sequenceElapsedMs < BOSS_DEATH_CORE_GLOW_DURATION_MS;
+    const glowProgress = withinEnvelope
+      ? clamp01(this.sequenceElapsedMs / BOSS_DEATH_CORE_GLOW_DURATION_MS)
+      : 1;
+    const envelopeDecay = withinEnvelope ? Math.pow(1 - glowProgress, 3.6) : 0;
+    const startGlowRadius = clamp(this.originVisualRadius * 1.05, 24, 48);
+    const envelopeRadius = withinEnvelope
+      ? clamp(
+          lerp(startGlowRadius, BOSS_DEATH_MAX_CORE_GLOW_RADIUS, easeOutBlast(glowProgress)),
+          0,
+          BOSS_DEATH_MAX_CORE_GLOW_RADIUS,
+        )
+      : 0;
+
+    // [R26-R1] Monotonic origin silhouette cue active across ALL Flash tiers (0%..100%) on the exact
+    // 0..560ms single-envelope timeline, preventing 5%..50% brightness inversion & early shutoff while
+    // preserving legacy nonFlashCueAlpha === 0 when flashAllowed=true.
+    const steadyCueAlpha = withinEnvelope ? clamp(0.72 * envelopeDecay, 0, 0.72) : 0;
+    fb.originCueAlpha = steadyCueAlpha;
+    const qOriginFlash = flashAllowed ? quantizeBossFlashKnot(flashIntensity) : 0;
+    fb.originCueColor = flashAllowed
+      ? lerpLinearHexColor(this.activeNonFlashRingColor, 0xfde678, qOriginFlash)
+      : this.activeNonFlashRingColor;
+    fb.originCueX = this.originX;
+    fb.originCueY = this.originY;
+    fb.originCueRadius = steadyCueAlpha > 0 ? envelopeRadius : 0;
+
     if (flashAllowed) {
       const glowCeiling = this.activeCoreGlowCeiling * flashIntensity;
-      if (this.sequenceElapsedMs < BOSS_DEATH_CORE_GLOW_DURATION_MS) {
-        const glowProgress = clamp01(this.sequenceElapsedMs / BOSS_DEATH_CORE_GLOW_DURATION_MS);
-        const rawGlowAlpha =
-          this.activeCoreGlowPeak * flashIntensity * Math.pow(1 - glowProgress, 3.6);
+      if (withinEnvelope) {
+        const rawGlowAlpha = this.activeCoreGlowPeak * flashIntensity * envelopeDecay;
         fb.coreGlowAlpha = clamp(rawGlowAlpha, 0, glowCeiling);
         fb.coreGlowX = this.originX;
         fb.coreGlowY = this.originY;
-        const startGlowRadius = clamp(this.originVisualRadius * 1.05, 24, 48);
-        fb.coreGlowRadius =
-          fb.coreGlowAlpha > 0
-            ? clamp(
-                lerp(startGlowRadius, BOSS_DEATH_MAX_CORE_GLOW_RADIUS, easeOutBlast(glowProgress)),
-                0,
-                BOSS_DEATH_MAX_CORE_GLOW_RADIUS,
-              )
-            : 0;
+        fb.coreGlowRadius = fb.coreGlowAlpha > 0 ? envelopeRadius : 0;
       } else {
         fb.coreGlowAlpha = 0;
         fb.coreGlowX = this.originX;
@@ -1612,26 +1985,10 @@ export class BossDeathFxController {
       fb.coreGlowX = this.originX;
       fb.coreGlowY = this.originY;
       fb.coreGlowRadius = 0;
-      if (this.sequenceElapsedMs < BOSS_DEATH_CORE_GLOW_DURATION_MS) {
-        const glowProgress = clamp01(this.sequenceElapsedMs / BOSS_DEATH_CORE_GLOW_DURATION_MS);
-        const startGlowRadius = clamp(this.originVisualRadius * 1.05, 24, 48);
-        fb.nonFlashCueAlpha = clamp(0.72 * Math.pow(1 - glowProgress, 3.6), 0, 0.72);
-        fb.nonFlashCueX = this.originX;
-        fb.nonFlashCueY = this.originY;
-        fb.nonFlashCueRadius =
-          fb.nonFlashCueAlpha > 0
-            ? clamp(
-                lerp(startGlowRadius, BOSS_DEATH_MAX_CORE_GLOW_RADIUS, easeOutBlast(glowProgress)),
-                0,
-                BOSS_DEATH_MAX_CORE_GLOW_RADIUS,
-              )
-            : 0;
-      } else {
-        fb.nonFlashCueAlpha = 0;
-        fb.nonFlashCueX = this.originX;
-        fb.nonFlashCueY = this.originY;
-        fb.nonFlashCueRadius = 0;
-      }
+      fb.nonFlashCueAlpha = steadyCueAlpha;
+      fb.nonFlashCueX = this.originX;
+      fb.nonFlashCueY = this.originY;
+      fb.nonFlashCueRadius = steadyCueAlpha > 0 ? envelopeRadius : 0;
     }
   }
 
@@ -1722,6 +2079,11 @@ export class BossDeathFxController {
     fb.nonFlashCueX = 0;
     fb.nonFlashCueY = 0;
     fb.nonFlashCueRadius = 0;
+    fb.originCueAlpha = 0;
+    fb.originCueColor = BOSS_DEATH_NON_FLASH_RING_COLOR;
+    fb.originCueX = 0;
+    fb.originCueY = 0;
+    fb.originCueRadius = 0;
   }
 
   private hasPendingOrActiveWork(): boolean {
@@ -1923,12 +2285,18 @@ export class BossDeathFxController {
     if (flashAllowed) {
       const rawFlash = meta.flashPeak * flashIntensity * Math.pow(1 - progress, 1.75);
       slot.flashAlpha = clamp(rawFlash, 0, this.activeCoreGlowCeiling * flashIntensity);
-      slot.coreColor = meta.flashCoreColor;
-      slot.outerColor = 0x3b2a22;
+      const qFlash = quantizeBossFlashKnot(flashIntensity);
+      const qOuter = quantizeMacroStep(flashIntensity, BOSS_DEATH_OUTER_MACRO_STEPS);
+      slot.coreColor = lerpLinearHexColor(this.activeNonFlashRingColor, meta.flashCoreColor, qFlash);
+      slot.outerColor = lerpLinearHexColor(
+        BOSS_DEATH_NON_FLASH_OUTER_COLOR,
+        BOSS_DEATH_FLASH_OUTER_COLOR,
+        qOuter,
+      );
     } else {
       slot.flashAlpha = 0;
       slot.coreColor = this.activeNonFlashRingColor;
-      slot.outerColor = 0x332a25;
+      slot.outerColor = BOSS_DEATH_NON_FLASH_OUTER_COLOR;
     }
   }
 
@@ -1963,19 +2331,23 @@ export class BossDeathFxController {
 
     if (flashAllowed) {
       slot.isNonFlashSilhouette = false;
-      // Smoothly interpolate steady -> flash color by flashIntensity (zero-GC) so low flashIntensity
-      // (5%/10%) never hard-switches to a darker raw hue and inverts lum(0%) > lum(5%) (R24-4).
-      slot.color = lerpHexColor(this.activeNonFlashRingColor, meta.flashColor, flashIntensity);
-      slot.innerColor = this.activeNonFlashRingColor;
-      // Floor 0.72 keeps 1%..100% flash >= 3.48:1 over #333845 lane dash and strictly monotonic 0% < 1% < ... <= 100% (R43-J3)
-      slot.alpha = (0.72 + 0.22 * flashIntensity) * Math.pow(1 - progress, 1.3);
+      const qFlash = quantizeBossFlashKnot(flashIntensity);
+      // Smoothly interpolate steady -> flash color on synchronized macro-steps (zero-GC) so
+      // 0%->1% onset stays < 0.03, all 101 steps across all 6 surfaces have zero float/8-bit inversions,
+      // and the drawn inner shock ring meets WCAG 1.4.11 >= 3.0:1 across the entire >0%..100% range.
+      const ringColor = lerpLinearHexColor(this.activeNonFlashRingColor, meta.flashColor, qFlash);
+      slot.color = ringColor;
+      slot.innerColor = ringColor;
+      // Floor 0.72 keeps 1%..100% flash >= 3.48:1 over #333845 lane dash and strictly monotonic 0%..100% (R43-J3);
+      // 0.75 exponent sustains WCAG >= 3.0:1 visibility through mid-detonation t=240ms across all Flash tiers (R26-R1).
+      slot.alpha = (0.72 + 0.22 * qFlash) * Math.pow(1 - progress, 0.75);
     } else {
       slot.isNonFlashSilhouette = true;
       slot.color = this.activeNonFlashRingColor;
-      slot.innerColor = SCRAP_RIM_COLORS[2];
-      // 0xd4a56a @ 0.72 over #333845 lane dash = 3.49:1 (WCAG >= 3.0:1, R43-J3); exponent 1.3 matches flash decay
-      // so lum(0%) <= lum(50%) <= lum(100%) holds across the entire progress in [0, 1] lifetime.
-      slot.alpha = 0.72 * Math.pow(1 - progress, 1.3);
+      slot.innerColor = this.activeNonFlashRingColor;
+      // 0xd4a56a @ 0.72 over #333845 lane dash = 3.49:1 (WCAG >= 3.0:1, R43-J3); exponent 0.75 matches flash decay
+      // so lum(0%) <= lum(50%) <= lum(100%) holds across the entire progress in [0, 1] lifetime and CR >= 3.0:1 at t=240ms.
+      slot.alpha = 0.72 * Math.pow(1 - progress, 0.75);
     }
   }
 
@@ -2033,11 +2405,16 @@ export class BossDeathFxController {
     const emberProgress = clamp01(progress / 0.68);
     const emberFalloff = Math.pow(1 - emberProgress, 1.6);
     if (flashAllowed) {
-      slot.emberColor = meta.flashEmberColor;
-      // Strict monotonic ramp across flash tiers: 0% (0.30) < 50% (0.51) < 100% (0.68).
-      slot.emberAlpha = clamp((0.34 + 0.34 * flashIntensity) * emberFalloff, 0, 0.68);
+      const qEmber = quantizeMacroStep(flashIntensity, BOSS_DEATH_SMOKE_EMBER_MACRO_STEPS);
+      slot.emberColor = lerpLinearHexColor(
+        BOSS_DEATH_NON_FLASH_EMBER_COLOR,
+        meta.flashEmberColor,
+        qEmber,
+      );
+      // Smooth synchronized monotonic ramp: 0% (0.30) -> 50% (0.49) -> 100% (0.68), zero 0%->1% cliff.
+      slot.emberAlpha = clamp((0.3 + 0.38 * qEmber) * emberFalloff, 0, 0.68);
     } else {
-      slot.emberColor = 0xa8743c;
+      slot.emberColor = BOSS_DEATH_NON_FLASH_EMBER_COLOR;
       slot.emberAlpha = clamp(0.3 * emberFalloff, 0, 0.3);
     }
   }

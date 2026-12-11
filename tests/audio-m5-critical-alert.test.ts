@@ -366,28 +366,27 @@ interface InternalVoiceHandleView {
   tag: string;
   priority: number;
   generation: number;
+  epoch: number;
+  inUse: boolean;
   released: boolean;
-  fading: boolean;
-  inPool: boolean;
-  sourceCount: number;
-  envelopeCount: number;
+  fadingOut: boolean;
+  scheduledCount: number;
   remainingSources: number;
   readonly nodes: AudioNodeLike[];
-  readonly sources: ReadonlyArray<{
+  readonly gainNodes: GainNodeLike[];
+  readonly scheduledSources: ReadonlyArray<{
     readonly source: AudioNodeLike | null;
+    readonly bufferSource: AudioNodeLike | null;
     readonly ended: boolean;
-    readonly generation: number;
-    readonly onEnded: unknown;
-  }>;
-  readonly envelopes: ReadonlyArray<{
-    readonly gainNode: GainNodeLike | null;
+    readonly onEndedByEpoch: readonly unknown[];
   }>;
 }
 
 interface InternalEnginePoolView {
   readonly activeVoiceHandles: InternalVoiceHandleView[];
   readonly fadingVoiceHandles: InternalVoiceHandleView[];
-  readonly freeVoiceHandlePool: InternalVoiceHandleView[];
+  readonly voiceRecordPool: InternalVoiceHandleView[];
+  readonly freeVoiceCount: number;
 }
 
 function createHarness(options?: {
@@ -979,10 +978,11 @@ describe('M5.7-A Zero-GC Bunker Critical-HP Danger Alert (playBunkerCriticalAler
     engine.dispose();
   });
 
-  it('reuses a single pooled VoiceHandle across 30 calls with 100% node disconnect, fault rollback, and clean mid-flight dispose', () => {
+  it('reuses preallocated pooled VoiceRecords across 30 calls with 100% node disconnect, fault rollback, and clean mid-flight dispose', () => {
     const { ctx, engine, internal } = createHarness();
-    const seenHandles = new Set<InternalVoiceHandleView>();
-    const seenSlot0Callbacks = new Set<unknown>();
+    const poolCapacity = internal.voiceRecordPool.length;
+    const poolSet = new Set<InternalVoiceHandleView>(internal.voiceRecordPool);
+    const seenSlot0CallbackSets = new Set<unknown>();
 
     for (let i = 0; i < 30; i += 1) {
       ctx.advanceTime(1.5);
@@ -992,31 +992,27 @@ describe('M5.7-A Zero-GC Bunker Critical-HP Danger Alert (playBunkerCriticalAler
       expect(internal.activeVoiceHandles.length).toBe(1);
 
       const handle = internal.activeVoiceHandles[0]!;
-      seenHandles.add(handle);
-      seenSlot0Callbacks.add(handle.sources[0]!.onEnded);
+      expect(poolSet.has(handle)).toBe(true);
+      seenSlot0CallbackSets.add(handle.scheduledSources[0]!.onEndedByEpoch);
 
       for (let s = srcStart; s < ctx.allSources.length; s += 1) {
         ctx.allSources[s]!.triggerEnded();
       }
       expect(internal.activeVoiceHandles.length).toBe(0);
-      expect(internal.freeVoiceHandlePool.length).toBe(1);
-
-      const pooled = internal.freeVoiceHandlePool[0]!;
-      expect(pooled.released).toBe(true);
-      expect(pooled.inPool).toBe(true);
-      expect(pooled.nodes.length).toBe(0);
-      expect(pooled.sourceCount).toBe(0);
-      expect(pooled.envelopeCount).toBe(0);
-      for (let s = 0; s < pooled.sources.length; s += 1) {
-        expect(pooled.sources[s]!.source).toBeNull();
-      }
-      for (let e = 0; e < pooled.envelopes.length; e += 1) {
-        expect(pooled.envelopes[e]!.gainNode).toBeNull();
+      expect(internal.freeVoiceCount).toBe(poolCapacity);
+      expect(handle.released).toBe(true);
+      expect(handle.inUse).toBe(false);
+      expect(handle.nodes.length).toBe(0);
+      expect(handle.gainNodes.length).toBe(0);
+      expect(handle.scheduledCount).toBe(0);
+      for (let s = 0; s < handle.scheduledSources.length; s += 1) {
+        expect(handle.scheduledSources[s]!.source).toBeNull();
+        expect(handle.scheduledSources[s]!.bufferSource).toBeNull();
       }
     }
 
-    expect(seenHandles.size).toBe(1);
-    expect(seenSlot0Callbacks.size).toBe(1);
+    expect(internal.voiceRecordPool.length).toBe(poolCapacity);
+    expect(seenSlot0CallbackSets.size).toBeLessThanOrEqual(poolCapacity);
     expect(engine.getTelemetry().playedCount).toBe(30);
 
     // Fault rollback test: throw on 2nd oscillator -> rolls back 1st osc/gain with 0 activeVoices leak
@@ -1025,6 +1021,7 @@ describe('M5.7-A Zero-GC Bunker Critical-HP Danger Alert (playBunkerCriticalAler
     ctx.throwOnOscAt = ctx.oscs.length + 1;
     expect(engine.playBunkerCriticalAlert(0.1)).toBe(false);
     expect(internal.activeVoiceHandles.length).toBe(0);
+    expect(internal.freeVoiceCount).toBe(poolCapacity);
     const faultNodes = ctx.voiceNodes.slice(nodeStart);
     expect(faultNodes.length).toBeGreaterThan(0);
     for (let i = 0; i < faultNodes.length; i += 1) {
@@ -1039,7 +1036,7 @@ describe('M5.7-A Zero-GC Bunker Critical-HP Danger Alert (playBunkerCriticalAler
     engine.dispose();
     expect(internal.activeVoiceHandles.length).toBe(0);
     expect(internal.fadingVoiceHandles.length).toBe(0);
-    expect(internal.freeVoiceHandlePool.length).toBe(0);
+    expect(internal.freeVoiceCount).toBe(poolCapacity);
     for (let i = 0; i < ctx.voiceNodes.length; i += 1) {
       expect(
         ctx.voiceNodes[i]!.disconnectCount,

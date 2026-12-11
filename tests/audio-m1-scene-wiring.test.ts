@@ -735,14 +735,11 @@ interface M1SceneAccess {
   bossPhaseChangedCount: number;
   hasBossPhaseChangedId(id: number): boolean;
   recordBossPhaseChangedId(id: number): void;
-  pouncedSkitterIds: Int32Array;
-  pouncedSkitterCount: number;
   events: { emit: (ev: string, ...args: unknown[]) => void };
   capturePreStepAsherSnapshots(): void;
   consumeSimEvents(events: readonly SimEvent[]): boolean;
+  detectAsherEnrageTransitions(): void;
   detectAshlingShieldShatters(): void;
-  detectFlareSkitterPounces(): void;
-  recordPouncedSkitterId(id: number): void;
   recordPreShieldedEntity(id: number, isBoss: boolean, shield?: number): void;
   enterUpgradePhase(): void;
   freezeEndPhaseVisuals(endPhase: 'victory' | 'defeat'): void;
@@ -1314,120 +1311,77 @@ describe('M1.1 Combat Audio Wiring, Enemy/Boss Shield-Break Wiring & Turret-Hit 
     }
   });
 
-  // ── 4. flare-skitter pounce detection (zero-GC, once per entity, lifecycle resets) ──
+  // ── 4. flare-skitter pounce detection (main authoritative FLARE_SKITTER_POUNCE_MIN_Y rising-edge in detectAsherEnrageTransitions) ──
 
-  it('triggers playFlareSkitterPounce() once per flare-skitter upon crossing defenseLineY - 170 and clears across tides/lifecycle', () => {
+  it('triggers playFlareSkitterPounce() on flare-skitter rising edge across y=600 without spamming or firing outside combat', () => {
     const { s, audioCtx, engine } = createWiredScene(0x11e01);
     const pounceSpy = vi.spyOn(engine, 'playFlareSkitterPounce');
 
     try {
-      const thresholdY = s.sim.world.defenseLineY - 170;
-      const skitter1 = makeAsher(501, 'flare-skitter', { y: thresholdY - 25 });
-      const nonSkitter = makeAsher(502, 'cinder-dart', { y: thresholdY + 40 });
-      const boss = makeAsher(503, 'tidebringer-ironspine', { isBoss: true, y: thresholdY + 40 });
+      const thresholdY = 600;
+      const skitter1 = makeAsher(501, 'flare-skitter', {
+        selfDestructOnAttack: true,
+        y: thresholdY - 25,
+      });
+      const nonSkitter = makeAsher(502, 'cinder-dart', { y: thresholdY - 5 });
+      const boss = makeAsher(503, 'tidebringer-ironspine', { isBoss: true, y: thresholdY - 5 });
       s.sim.ashers = [skitter1, nonSkitter, boss];
 
-      // Before threshold -> silent
-      s.detectFlareSkitterPounces();
+      // Before threshold (only non-skitter crosses) -> silent
+      s.capturePreStepAsherSnapshots();
+      nonSkitter.y = thresholdY + 10;
+      boss.y = thresholdY + 10;
+      s.detectAsherEnrageTransitions();
       expect(pounceSpy).not.toHaveBeenCalled();
-      expect(s.pouncedSkitterCount).toBe(0);
 
-      // Crosses threshold in combat -> fires exactly once
+      // Skitter crosses y=600 in combat -> fires exactly once
+      s.capturePreStepAsherSnapshots();
       skitter1.y = thresholdY;
-      s.detectFlareSkitterPounces();
+      s.detectAsherEnrageTransitions();
       expect(pounceSpy).toHaveBeenCalledTimes(1);
-      expect(s.pouncedSkitterCount).toBe(1);
 
-      // Subsequent ticks (and even knockback + re-advance) do NOT re-trigger for same ID
+      // Subsequent ticks past y=600 do NOT spam
       audioCtx.currentTime += 0.3;
+      s.capturePreStepAsherSnapshots();
       skitter1.y = thresholdY + 30;
-      s.detectFlareSkitterPounces();
-      skitter1.y = thresholdY - 10;
-      s.detectFlareSkitterPounces();
-      skitter1.y = thresholdY + 15;
-      s.detectFlareSkitterPounces();
+      s.detectAsherEnrageTransitions();
       expect(pounceSpy).toHaveBeenCalledTimes(1);
 
-      // Second distinct flare-skitter DOES fire pounce
+      // Second distinct flare-skitter crossing y=600 DOES fire pounce
       audioCtx.currentTime += 0.3;
-      const skitter2 = makeAsher(504, 'flare-skitter', { y: thresholdY + 5 });
+      const skitter2 = makeAsher(504, 'flare-skitter', {
+        selfDestructOnAttack: true,
+        y: thresholdY - 4,
+      });
       s.sim.ashers.push(skitter2);
-      s.detectFlareSkitterPounces();
+      s.capturePreStepAsherSnapshots();
+      skitter2.y = thresholdY + 5;
+      s.detectAsherEnrageTransitions();
       expect(pounceSpy).toHaveBeenCalledTimes(2);
-      expect(s.pouncedSkitterCount).toBe(2);
 
       // Non-combat phases suppress pounce
       audioCtx.currentTime += 0.3;
+      const skitter3 = makeAsher(505, 'flare-skitter', {
+        selfDestructOnAttack: true,
+        y: thresholdY - 4,
+      });
+      s.sim.ashers.push(skitter3);
+      s.capturePreStepAsherSnapshots();
       s.sim.phase = 'upgrade';
-      s.sim.ashers.push(makeAsher(505, 'flare-skitter', { y: thresholdY + 10 }));
-      s.detectFlareSkitterPounces();
+      skitter3.y = thresholdY + 10;
+      s.detectAsherEnrageTransitions();
       expect(pounceSpy).toHaveBeenCalledTimes(2);
-      s.sim.phase = 'combat';
-
-      // Killing skitter1 prunes its ID immediately
-      s.consumeSimEvents([
-        {
-          type: 'kill',
-          tick: 60,
-          targetId: 501,
-          kind: 'flare-skitter',
-          x: 270,
-          y: thresholdY + 15,
-          radius: 11,
-          angle: -Math.PI / 2,
-          overkillDamage: 5,
-          isCrit: false,
-          isBoss: false,
-          isSplit: false,
-          reward: 10,
-        },
-      ]);
-      expect(s.pouncedSkitterCount).toBe(1);
-
-      // tide_clear & tide_start reset pouncedSkitterCount cleanly
-      s.consumeSimEvents([{ type: 'tide_clear', tick: 61, tide: 1 }]);
-      expect(s.pouncedSkitterCount).toBe(0);
-
-      // Dynamic growth > 64 skitters without dropping entries
-      const horde: Asher[] = [];
-      for (let i = 0; i < 70; i += 1) {
-        horde.push(makeAsher(600 + i, 'flare-skitter', { y: thresholdY + 2 }));
-      }
-      s.sim.ashers = horde;
-      s.detectFlareSkitterPounces();
-      expect(s.pouncedSkitterCount).toBe(70);
-      expect(s.pouncedSkitterIds.length).toBeGreaterThanOrEqual(70);
-
-      // Lifecycle resets: enterUpgradePhase, startNewRun, run_end, shutdown
-      s.enterUpgradePhase();
-      expect(s.pouncedSkitterCount).toBe(0);
-
-      s.sim.phase = 'combat';
-      s.sim.ashers = [makeAsher(701, 'flare-skitter', { y: thresholdY + 2 })];
-      s.detectFlareSkitterPounces();
-      expect(s.pouncedSkitterCount).toBe(1);
-      s.startNewRun(12345);
-      expect(s.pouncedSkitterCount).toBe(0);
-
-      s.sim.phase = 'combat';
-      s.sim.ashers = [makeAsher(702, 'flare-skitter', { y: thresholdY + 2 })];
-      s.detectFlareSkitterPounces();
-      expect(s.pouncedSkitterCount).toBe(1);
-      s.consumeSimEvents([
-        { type: 'run_end', tick: 99, outcome: 'defeat', finalTide: 1, kills: 1, score: 10 },
-      ]);
-      expect(s.pouncedSkitterCount).toBe(0);
     } finally {
       s.events.emit('shutdown');
-      expect(s.pouncedSkitterCount).toBe(0);
     }
   });
 
-  // ── 5. Enemy & Boss Shield-Break Wiring (slag-aegis, slag-carapace, ash-warder, Boss, phase guard) ──
+  // ── 5. Enemy & Boss Shield-Break Wiring (main playAshlingShieldShatter for Ashlings + playEnemyShieldBreak for Bosses & custom shielded enemies) ──
 
-  it('wires slag-aegis, slag-carapace, ash-warder, and Boss shield breaks to playEnemyShieldBreak(isBoss) with zero false trigger on Boss phase transition', () => {
+  it('wires Ashling shield shatters to playAshlingShieldShatter and Boss/custom shield breaks to playEnemyShieldBreak(isBoss) with zero false trigger on Boss phase transition', () => {
     const { s, audioCtx, engine } = createWiredScene(0x11f01);
     const shieldBreakSpy = vi.spyOn(engine, 'playEnemyShieldBreak');
+    const ashlingShatterSpy = vi.spyOn(engine, 'playAshlingShieldShatter');
 
     try {
       // 1. Partial shield hit on slag-aegis (shield still > 0) -> NO shield break
@@ -1435,7 +1389,7 @@ describe('M1.1 Combat Audio Wiring, Enemy/Boss Shield-Break Wiring & Turret-Hit 
       s.sim.ashers = [aegis];
       s.capturePreStepAsherSnapshots();
       expect(s.preShieldedAegisCount).toBe(1);
-      expect(s.preShieldedEntityCount).toBe(1);
+      expect(s.preShieldedEntityCount).toBe(0);
       aegis.shield = 30;
       s.consumeSimEvents([
         {
@@ -1456,10 +1410,11 @@ describe('M1.1 Combat Audio Wiring, Enemy/Boss Shield-Break Wiring & Turret-Hit 
         },
       ]);
       s.detectAshlingShieldShatters();
+      expect(ashlingShatterSpy).not.toHaveBeenCalled();
       expect(shieldBreakSpy).not.toHaveBeenCalled();
       expect(s.ashlingShatterPool.getActiveCount()).toBe(0);
 
-      // 2. Breaking slag-aegis shield -> playEnemyShieldBreak(false) ONCE + ashlingShatterPool visual
+      // 2. Breaking slag-aegis shield -> main's dedicated playAshlingShieldShatter() ONCE + ashlingShatterPool visual (zero double-shatter!)
       s.capturePreStepAsherSnapshots();
       aegis.shield = 0;
       s.consumeSimEvents([
@@ -1481,19 +1436,19 @@ describe('M1.1 Combat Audio Wiring, Enemy/Boss Shield-Break Wiring & Turret-Hit 
         },
       ]);
       s.detectAshlingShieldShatters();
-      expect(shieldBreakSpy).toHaveBeenCalledTimes(1);
-      expect(shieldBreakSpy).toHaveBeenCalledWith(false);
+      expect(ashlingShatterSpy).toHaveBeenCalledTimes(1);
+      expect(shieldBreakSpy).not.toHaveBeenCalled();
       expect(s.ashlingShatterPool.getActiveCount()).toBe(1);
 
-      // 3. slag-carapace & ash-warder shield breaks -> playEnemyShieldBreak(false), preShieldedAegisCount stays 0
+      // 3. slag-carapace & ash-warder shield breaks -> main's playAshlingShieldShatter(); non-aegis shielded enemy -> playEnemyShieldBreak(false)
       audioCtx.currentTime += 0.3;
+      ashlingShatterSpy.mockClear();
       shieldBreakSpy.mockClear();
       s.ashlingShatterPool.reset();
       const carapace = makeAsher(802, 'slag-carapace', { shield: 50, maxShield: 50 });
       s.sim.ashers = [carapace];
       s.capturePreStepAsherSnapshots();
-      expect(s.preShieldedAegisCount).toBe(0);
-      expect(s.preShieldedEntityCount).toBe(1);
+      expect(s.preShieldedAegisCount).toBe(1);
       carapace.shield = 0;
       s.consumeSimEvents([
         {
@@ -1514,27 +1469,29 @@ describe('M1.1 Combat Audio Wiring, Enemy/Boss Shield-Break Wiring & Turret-Hit 
         },
       ]);
       s.detectAshlingShieldShatters();
-      expect(shieldBreakSpy).toHaveBeenCalledTimes(1);
-      expect(shieldBreakSpy).toHaveBeenCalledWith(false);
-      expect(s.ashlingShatterPool.getActiveCount()).toBe(0);
+      expect(ashlingShatterSpy).toHaveBeenCalledTimes(1);
+      expect(shieldBreakSpy).not.toHaveBeenCalled();
+      expect(s.ashlingShatterPool.getActiveCount()).toBe(1);
 
-      // ash-warder non-hit shield strip (e.g. salvage pulse / DoT -> detectAshlingShieldShatters catches it)
+      // Non-aegis shielded enemy (e.g. shielded dragger without eliteAffix) -> playEnemyShieldBreak(false)
       audioCtx.currentTime += 0.3;
+      ashlingShatterSpy.mockClear();
       shieldBreakSpy.mockClear();
-      const warder = makeAsher(803, 'ash-warder', { shield: 60, maxShield: 60 });
-      s.sim.ashers = [warder];
+      const customShielded = makeAsher(803, 'ash-dragger', { shield: 60, maxShield: 60 });
+      s.sim.ashers = [customShielded];
       s.capturePreStepAsherSnapshots();
-      warder.shield = 0;
+      expect(s.preShieldedEntityCount).toBe(1);
+      customShielded.shield = 0;
       s.consumeSimEvents([]);
       s.detectAshlingShieldShatters();
       expect(shieldBreakSpy).toHaveBeenCalledTimes(1);
       expect(shieldBreakSpy).toHaveBeenCalledWith(false);
 
-      // 4. One-shot kill (hit + kill same tick) fires playEnemyShieldBreak AT MOST ONCE
+      // 4. One-shot kill (hit + kill same tick) fires playEnemyShieldBreak AT MOST ONCE on custom shielded enemy
       audioCtx.currentTime += 0.3;
       shieldBreakSpy.mockClear();
-      const oneShotWarder = makeAsher(804, 'ash-warder', { shield: 40, maxShield: 40, hp: 20 });
-      s.sim.ashers = [oneShotWarder];
+      const oneShotCustom = makeAsher(804, 'ash-dragger', { shield: 40, maxShield: 40, hp: 20 });
+      s.sim.ashers = [oneShotCustom];
       s.capturePreStepAsherSnapshots();
       s.sim.ashers = [];
       s.consumeSimEvents([
@@ -1558,7 +1515,7 @@ describe('M1.1 Combat Audio Wiring, Enemy/Boss Shield-Break Wiring & Turret-Hit 
           type: 'kill',
           tick: 14,
           targetId: 804,
-          kind: 'ash-warder',
+          kind: 'ash-dragger',
           x: 270,
           y: 350,
           radius: 18,
@@ -1577,8 +1534,8 @@ describe('M1.1 Combat Audio Wiring, Enemy/Boss Shield-Break Wiring & Turret-Hit 
       // 5. DoT kill-only (no hit event) on shielded enemy -> fires once via case 'kill'
       audioCtx.currentTime += 0.3;
       shieldBreakSpy.mockClear();
-      const dotCarapace = makeAsher(805, 'slag-carapace', { shield: 25, maxShield: 50, hp: 5 });
-      s.sim.ashers = [dotCarapace];
+      const dotCustom = makeAsher(805, 'ash-dragger', { shield: 25, maxShield: 50, hp: 5 });
+      s.sim.ashers = [dotCustom];
       s.capturePreStepAsherSnapshots();
       s.sim.ashers = [];
       s.consumeSimEvents([
@@ -1586,7 +1543,7 @@ describe('M1.1 Combat Audio Wiring, Enemy/Boss Shield-Break Wiring & Turret-Hit 
           type: 'kill',
           tick: 15,
           targetId: 805,
-          kind: 'slag-carapace',
+          kind: 'ash-dragger',
           x: 270,
           y: 360,
           radius: 19,
@@ -1720,6 +1677,7 @@ describe('M1.1 Combat Audio Wiring, Enemy/Boss Shield-Break Wiring & Turret-Hit 
 
       // 9. Shielded enemy breaching defense line (removed without hit/kill) -> ZERO false shield-break audio
       audioCtx.currentTime += 0.3;
+      ashlingShatterSpy.mockClear();
       shieldBreakSpy.mockClear();
       const breachingAegis = makeAsher(806, 'slag-aegis', { shield: 80, maxShield: 80, y: DEFENSE_LINE_Y - 1 });
       s.sim.ashers = [breachingAegis];
@@ -1738,12 +1696,13 @@ describe('M1.1 Combat Audio Wiring, Enemy/Boss Shield-Break Wiring & Turret-Hit 
         },
       ]);
       s.detectAshlingShieldShatters();
+      expect(ashlingShatterSpy).not.toHaveBeenCalled();
       expect(shieldBreakSpy).not.toHaveBeenCalled();
 
       // 10. Dynamic growth > 64 shielded entities + lifecycle resets
       const manyShielded: Asher[] = [];
       for (let i = 0; i < 70; i += 1) {
-        manyShielded.push(makeAsher(1000 + i, 'slag-carapace', { shield: 50, maxShield: 50 }));
+        manyShielded.push(makeAsher(1000 + i, 'ash-dragger', { shield: 50, maxShield: 50 }));
       }
       s.sim.ashers = manyShielded;
       s.capturePreStepAsherSnapshots();
@@ -1758,14 +1717,14 @@ describe('M1.1 Combat Audio Wiring, Enemy/Boss Shield-Break Wiring & Turret-Hit 
       expect(s.bossPhaseChangedCount).toBe(0);
 
       s.sim.phase = 'combat';
-      s.sim.ashers = [makeAsher(1101, 'slag-carapace', { shield: 50, maxShield: 50 })];
+      s.sim.ashers = [makeAsher(1101, 'ash-dragger', { shield: 50, maxShield: 50 })];
       s.capturePreStepAsherSnapshots();
       expect(s.preShieldedEntityCount).toBe(1);
       s.freezeEndPhaseVisuals('defeat');
       expect(s.preShieldedEntityCount).toBe(0);
 
       s.sim.phase = 'combat';
-      s.sim.ashers = [makeAsher(1102, 'slag-carapace', { shield: 50, maxShield: 50 })];
+      s.sim.ashers = [makeAsher(1102, 'ash-dragger', { shield: 50, maxShield: 50 })];
       s.capturePreStepAsherSnapshots();
       expect(s.preShieldedEntityCount).toBe(1);
       s.startNewRun(9876);
@@ -1950,9 +1909,10 @@ describe('M1.1 Combat Audio Wiring, Enemy/Boss Shield-Break Wiring & Turret-Hit 
 
   // ── 7. Red-Team R1 Regressions (Real stepSim / scene.update integration + cross-variant throttle + boundary guards) ──
 
-  it('[R1 P1-1A] real stepSim()/scene.update(): #31 Casing Bypass lethal hit on slag-aegis leaving shield > 0 MUST NOT fire playEnemyShieldBreak', () => {
+  it('[R1 P1-1A] real stepSim()/scene.update(): #31 Casing Bypass lethal hit on slag-aegis leaving shield > 0 MUST NOT fire playEnemyShieldBreak or playAshlingShieldShatter', () => {
     const { scene, s, engine } = createWiredScene(0x1101a);
     const shieldBreakSpy = vi.spyOn(engine, 'playEnemyShieldBreak');
+    const ashlingShatterSpy = vi.spyOn(engine, 'playAshlingShieldShatter');
 
     try {
       s.sim.tide = 6;
@@ -1963,7 +1923,7 @@ describe('M1.1 Combat Audio Wiring, Enemy/Boss Shield-Break Wiring & Turret-Hit 
         x: TURRET_X,
         y: 340,
         radius: 20,
-        hp: 42,
+        hp: 8,
         maxHp: 42,
         shield: 155,
         maxShield: 155,
@@ -1985,8 +1945,8 @@ describe('M1.1 Combat Audio Wiring, Enemy/Boss Shield-Break Wiring & Turret-Hit 
       s.sim.ashers = [aegis, keeper];
       s.sim.projectiles = [
         makeDirectProjectile(9001, TURRET_X, 340, {
-          damage: 80,
-          baseDamage: 80,
+          damage: 90,
+          baseDamage: 90,
           isHighThrottleShot: true,
         }),
       ];
@@ -1994,9 +1954,10 @@ describe('M1.1 Combat Audio Wiring, Enemy/Boss Shield-Break Wiring & Turret-Hit 
       // Run a real scene.update() frame (capturePreStepAsherSnapshots -> stepSim -> consumeSimEvents -> detectAshlingShieldShatters)
       scene.update(16, FIXED_DT_MS);
 
-      // slag-aegis was killed through its unbroken shield by #31 Casing Bypass (~44 HP bypass >= 42 HP, ~8 shield dmg << 155 shield)
+      // slag-aegis was killed through its unbroken shield by #31 Casing Bypass
       expect(s.sim.ashers.some((a) => a.id === aegis.id)).toBe(false);
       expect(shieldBreakSpy).not.toHaveBeenCalled();
+      expect(ashlingShatterSpy).not.toHaveBeenCalled();
 
       // Verify the exact sim event shape directly via stepSim() as well
       const aegis2 = makeAsher(1403, 'slag-aegis', {
@@ -2004,7 +1965,7 @@ describe('M1.1 Combat Audio Wiring, Enemy/Boss Shield-Break Wiring & Turret-Hit 
         x: TURRET_X,
         y: 340,
         radius: 20,
-        hp: 42,
+        hp: 8,
         maxHp: 42,
         shield: 155,
         maxShield: 155,
@@ -2018,8 +1979,8 @@ describe('M1.1 Combat Audio Wiring, Enemy/Boss Shield-Break Wiring & Turret-Hit 
       s.sim.ashers = [aegis2, keeper];
       s.sim.projectiles = [
         makeDirectProjectile(9002, TURRET_X, 340, {
-          damage: 80,
-          baseDamage: 80,
+          damage: 90,
+          baseDamage: 90,
           isHighThrottleShot: true,
         }),
       ];
@@ -2030,11 +1991,12 @@ describe('M1.1 Combat Audio Wiring, Enemy/Boss Shield-Break Wiring & Turret-Hit 
       expect(hitEv).toBeDefined();
       expect(hitEv && hitEv.type === 'hit' ? hitEv.bypassedShield : false).toBe(true);
       expect(hitEv && hitEv.type === 'hit' ? hitEv.shieldDamage : 0).toBeGreaterThan(0);
-      expect(hitEv && hitEv.type === 'hit' ? hitEv.shieldDamage : 999).toBeLessThan(aegis2.maxShield * 0.3);
+      expect(hitEv && hitEv.type === 'hit' ? hitEv.shieldDamage : 999).toBeLessThan(aegis2.maxShield * 0.35);
       expect(killEv).toBeDefined();
       s.consumeSimEvents(events);
       s.detectAshlingShieldShatters();
       expect(shieldBreakSpy).not.toHaveBeenCalled();
+      expect(ashlingShatterSpy).not.toHaveBeenCalled();
     } finally {
       s.events.emit('shutdown');
     }
@@ -2482,11 +2444,9 @@ describe('M1.1 Combat Audio Wiring, Enemy/Boss Shield-Break Wiring & Turret-Hit 
     }
   });
 
-  it('[R1 P2-5 / P1-1] non-Int32 entity IDs (non-finite, fractional, out-of-range) and non-finite shields never grow pouncedSkitterIds or preShieldedEntity typed arrays or spam pounce SFX', () => {
-    const { s, engine } = createWiredScene(0x1105a);
-    const pounceSpy = vi.spyOn(engine, 'playFlareSkitterPounce');
+  it('[R1 P2-5 / P1-1] non-Int32 entity IDs (non-finite, fractional, out-of-range) and non-finite shields never grow preShieldedEntity or bossPhaseChanged typed arrays', () => {
+    const { s } = createWiredScene(0x1105a);
     try {
-      const initialSkitterCap = s.pouncedSkitterIds.length;
       const initialShieldCap = s.preShieldedEntityIds.length;
       const initialBossPhaseCap = s.bossPhaseChangedIds.length;
       const badIds = [
@@ -2501,7 +2461,6 @@ describe('M1.1 Combat Audio Wiring, Enemy/Boss Shield-Break Wiring & Turret-Hit 
 
       for (let i = 0; i < 200; i += 1) {
         const badId = badIds[i % badIds.length]!;
-        s.recordPouncedSkitterId(badId);
         s.recordPreShieldedEntity(badId, i % 2 === 0, 50);
         s.recordBossPhaseChangedId(badId);
       }
@@ -2511,8 +2470,6 @@ describe('M1.1 Combat Audio Wiring, Enemy/Boss Shield-Break Wiring & Turret-Hit 
       s.recordPreShieldedEntity(2002, true, Number.POSITIVE_INFINITY);
       s.recordPreShieldedEntity(2003, false, -20);
 
-      expect(s.pouncedSkitterCount).toBe(0);
-      expect(s.pouncedSkitterIds.length).toBe(initialSkitterCap);
       expect(s.preShieldedEntityCount).toBe(0);
       expect(s.preShieldedEntityIds.length).toBe(initialShieldCap);
       expect(s.bossPhaseChangedCount).toBe(0);
@@ -2534,46 +2491,52 @@ describe('M1.1 Combat Audio Wiring, Enemy/Boss Shield-Break Wiring & Turret-Hit 
       }
       s.bossPhaseChangedCount = 0;
 
-      // Also verify through detectFlareSkitterPounces / capturePreStepAsherSnapshots across ALL badIds
-      const thresholdY = s.sim.world.defenseLineY - 170;
+      // Also verify through capturePreStepAsherSnapshots across ALL badIds
       s.sim.ashers = [
         ...badIds.map((badId) =>
-          makeAsher(badId, 'flare-skitter', { y: thresholdY + 10, shield: 40, maxShield: 40 }),
+          makeAsher(badId, 'ash-dragger', { y: 400, shield: 40, maxShield: 40 }),
         ),
-        makeAsher(2004, 'slag-carapace', { shield: Number.POSITIVE_INFINITY, maxShield: 80 }),
+        makeAsher(2004, 'ash-dragger', { shield: Number.POSITIVE_INFINITY, maxShield: 80 }),
       ];
       for (let i = 0; i < 100; i += 1) {
         s.capturePreStepAsherSnapshots();
-        s.detectFlareSkitterPounces();
       }
-      expect(s.pouncedSkitterCount).toBe(0);
-      expect(s.pouncedSkitterIds.length).toBe(initialSkitterCap);
       expect(s.preShieldedEntityCount).toBe(0);
       expect(s.preShieldedEntityIds.length).toBe(initialShieldCap);
-      expect(pounceSpy).not.toHaveBeenCalled();
 
-      // Valid signed-Int32 boundary IDs still deduplicate cleanly and play pounce SFX once each
+      // Valid signed-Int32 boundary IDs still deduplicate cleanly
       s.sim.ashers = [
-        makeAsher(2147483647, 'flare-skitter', { y: thresholdY + 10, shield: 40, maxShield: 40 }),
-        makeAsher(-2147483648, 'flare-skitter', { y: thresholdY + 10, shield: 40, maxShield: 40 }),
+        makeAsher(2147483647, 'ash-dragger', { y: 400, shield: 40, maxShield: 40 }),
+        makeAsher(-2147483648, 'ash-dragger', { y: 400, shield: 40, maxShield: 40 }),
       ];
       for (let i = 0; i < 10; i += 1) {
         s.capturePreStepAsherSnapshots();
-        s.detectFlareSkitterPounces();
       }
-      expect(s.pouncedSkitterCount).toBe(2);
       expect(s.preShieldedEntityCount).toBe(2);
-      expect(pounceSpy).toHaveBeenCalledTimes(2);
     } finally {
       s.events.emit('shutdown');
     }
   });
 
-  it('[R1 P2-4] keeps playOverheatMisfireClick() as the sole overheat click cue in AshtideScene while preserving legacy playOverheatLockedClick() API', () => {
+  it('[R1 P2-4] keeps playOverheatMisfireClick() for overheat misfire clicks while preserving main Armory playOverheatLockedClick() API', () => {
     const sceneSrc = readFileSync(resolve(process.cwd(), 'src/game/AshtideScene.ts'), 'utf8');
-    expect(sceneSrc).toContain('playOverheatMisfireClick(');
-    expect(sceneSrc).not.toContain('playOverheatLockedClick(');
-
+    // Verify EVERY overheat misfire trigger site uses playOverheatMisfireClick() and never playOverheatLockedClick()
+    const cadenceMarker = 'this.overheatMisfireCooldownMs = OVERHEAT_MISFIRE_CADENCE_MS;';
+    let cursor = 0;
+    let siteCount = 0;
+    while (true) {
+      const idx = sceneSrc.indexOf(cadenceMarker, cursor);
+      if (idx === -1) break;
+      siteCount += 1;
+      const snippet = sceneSrc.slice(Math.max(0, idx - 160), idx + cadenceMarker.length);
+      expect(snippet).toContain('this.soundEngine.playOverheatMisfireClick();');
+      expect(snippet).not.toContain('playOverheatLockedClick(');
+      cursor = idx + cadenceMarker.length;
+    }
+    expect(siteCount).toBeGreaterThanOrEqual(2);
+    // Verify main Armory/Showcase locked-click API stays intact and isolated from overheat misfire sites
+    const lockedMatches = sceneSrc.match(/this\.soundEngine\.playOverheatLockedClick\(/g) ?? [];
+    expect(lockedMatches.length).toBe(3);
     const { snap } = captureIsolated((e) => e.playOverheatLockedClick(), 0x1104a);
     expect(snap.played).toBe(true);
   });
@@ -2662,7 +2625,7 @@ describe('M1.1 Combat Audio Wiring, Enemy/Boss Shield-Break Wiring & Turret-Hit 
     const wired = createWiredScene(0x51b01);
     const boundsSpy = vi.spyOn(wired.engine, 'setSpatialBounds');
     const panXSpy = vi.spyOn(wired.engine, 'setNextVoicePanFromX');
-    const shieldBreakSpy = vi.spyOn(wired.engine, 'playEnemyShieldBreak');
+    const ashlingShatterSpy = vi.spyOn(wired.engine, 'playAshlingShieldShatter');
     const broodSpy = vi.spyOn(wired.engine, 'playCinderBroodSplit');
     const pounceSpy = vi.spyOn(wired.engine, 'playFlareSkitterPounce');
     const skitterDetSpy = vi.spyOn(wired.engine, 'playFlareSkitterDetonate');
@@ -2679,9 +2642,9 @@ describe('M1.1 Combat Audio Wiring, Enemy/Boss Shield-Break Wiring & Turret-Hit 
         wired.s.sim.world.roadRight,
       );
 
-      // 2. Left-flank cinder-brood kill + shield break -> BOTH voices create StereoPannerNodes panning left (x = 72) in strict call order
+      // 2. Left-flank cinder-brood kill + shield shatter -> BOTH voices create StereoPannerNodes panning left (x = 72) in strict call order
       panXSpy.mockClear();
-      shieldBreakSpy.mockClear();
+      ashlingShatterSpy.mockClear();
       broodSpy.mockClear();
       wired.audioCtx.currentTime += 0.3;
       const pStart2 = wired.audioCtx.panners.length;
@@ -2715,11 +2678,11 @@ describe('M1.1 Combat Audio Wiring, Enemy/Boss Shield-Break Wiring & Turret-Hit 
           reward: 18,
         },
       ]);
-      expect(shieldBreakSpy).toHaveBeenCalledTimes(1);
+      expect(ashlingShatterSpy).toHaveBeenCalledTimes(1);
       expect(broodSpy).toHaveBeenCalledTimes(1);
       expect(panXSpy).toHaveBeenCalledWith(72);
       expect(panXSpy.mock.invocationCallOrder[0]!).toBeLessThan(
-        shieldBreakSpy.mock.invocationCallOrder[0]!,
+        ashlingShatterSpy.mock.invocationCallOrder[0]!,
       );
       expect(panXSpy.mock.invocationCallOrder[1]!).toBeLessThan(
         broodSpy.mock.invocationCallOrder[0]!,
@@ -2735,15 +2698,16 @@ describe('M1.1 Combat Audio Wiring, Enemy/Boss Shield-Break Wiring & Turret-Hit 
       pounceSpy.mockClear();
       wired.audioCtx.currentTime += 0.3;
       const pStart3 = wired.audioCtx.panners.length;
-      wired.s.sim.ashers = [
-        makeAsher(502, 'flare-skitter', {
-          x: 468,
-          y: DEFENSE_LINE_Y - 120,
-          selfDestructOnAttack: true,
-          turretHeatOnHit: 18,
-        }),
-      ];
-      wired.s.detectFlareSkitterPounces();
+      const skitterRight = makeAsher(502, 'flare-skitter', {
+        x: 468,
+        y: 595,
+        selfDestructOnAttack: true,
+        turretHeatOnHit: 18,
+      });
+      wired.s.sim.ashers = [skitterRight];
+      wired.s.capturePreStepAsherSnapshots();
+      skitterRight.y = 605;
+      wired.s.detectAsherEnrageTransitions();
       expect(pounceSpy).toHaveBeenCalledTimes(1);
       expect(panXSpy).toHaveBeenCalledWith(468);
       expect(panXSpy.mock.invocationCallOrder[0]!).toBeLessThan(

@@ -1242,18 +1242,13 @@ describe('M1 Hit Impact Layering & Shield Audio Engine', () => {
       // Another P1 voice (armored) cannot preempt P1 -> throttled
       expect(engine.playHit({ isCrit: false, armorMitigated: true })).toBe(false);
 
-      // P2 heavy hit preempts oldest P1 (hit:light) with click-free 7ms fade ramp
+      // P2 heavy hit preempts oldest P1 (hit:light) with click-free 5ms R88-F4 fade ramp
       expect(engine.playHit({ isCrit: false, armorMitigated: false, damage: 89 })).toBe(true);
       expect(ctx.oscs[lightOscIdx]!.stopCalls).toBeGreaterThanOrEqual(2);
       const lightFadeOps = ctx.gains[lightGainIdx]!.gain.ops;
-      expect(lightFadeOps[lightFadeOps.length - 4]?.op).toBe('cancel');
-      expect(lightFadeOps[lightFadeOps.length - 3]?.op).toBe('set');
-      expect(lightFadeOps[lightFadeOps.length - 3]?.value ?? 0).toBeGreaterThanOrEqual(0.0001);
-      expect(lightFadeOps[lightFadeOps.length - 2]?.op).toBe('exp');
+      expect(lightFadeOps[lightFadeOps.length - 3]?.op).toBe('cancel');
+      expect(lightFadeOps[lightFadeOps.length - 2]?.op).toBe('set');
       expect(lightFadeOps[lightFadeOps.length - 2]?.value ?? 0).toBeGreaterThanOrEqual(0.0001);
-      expect(
-        lightFadeOps[lightFadeOps.length - 2]!.time - lightFadeOps[lightFadeOps.length - 3]!.time,
-      ).toBeCloseTo(0.002, 5);
       expect(lightFadeOps[lightFadeOps.length - 1]?.op).toBe('lin');
       expect(lightFadeOps[lightFadeOps.length - 1]?.value).toBe(0);
       expect(

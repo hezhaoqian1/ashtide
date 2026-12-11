@@ -31,52 +31,42 @@ interface RecordedOp {
 interface InternalSourceSlot {
   kind: 'oscillator' | 'buffer';
   source: OscillatorNodeLike | AudioBufferSourceNodeLike | null;
+  bufferSource: AudioBufferSourceNodeLike | null;
   startTime: number;
   stopTime: number;
   bufferOffset: number;
   ended: boolean;
-  generation: number;
-  readonly onEnded: (this: unknown, ev?: unknown) => void;
-}
-
-interface InternalEnvelopeSlot {
-  gainNode: GainNodeLike | null;
-  startTime: number;
-  attackEnd: number;
-  sustainEnd: number;
-  expEnd: number;
-  endTime: number;
-  peakGain: number;
+  readonly onEndedByEpoch: readonly ((this: unknown, ev?: unknown) => void)[];
 }
 
 interface InternalVoiceHandle {
+  readonly poolIndex: number;
   tag: string;
   category: number;
   priority: number;
   startedAtSec: number;
   expiresAtSec: number;
   fadeStartedAtSec: number;
-  fadeExpiresAtSec: number;
   generation: number;
+  epoch: number;
+  inUse: boolean;
   released: boolean;
-  fading: boolean;
-  inPool: boolean;
+  fadingOut: boolean;
   remainingSources: number;
-  sourceCount: number;
-  envelopeCount: number;
+  scheduledCount: number;
   readonly nodes: AudioNodeLike[];
-  readonly sources: InternalSourceSlot[];
-  readonly envelopes: InternalEnvelopeSlot[];
-  release(stopSources?: boolean): void;
-  fadeOutAndRelease(fadeStartSec: number): boolean;
+  readonly gainNodes: GainNodeLike[];
+  readonly scheduledSources: InternalSourceSlot[];
+  readonly startedSources: AudioNodeLike[];
 }
 
 interface InternalSoundEngineView {
   readonly maxVoices: number;
-  readonly maxVoiceHandlePoolSize: number;
   readonly activeVoiceHandles: InternalVoiceHandle[];
   readonly fadingVoiceHandles: InternalVoiceHandle[];
-  readonly freeVoiceHandlePool: InternalVoiceHandle[];
+  readonly voiceRecordPool: InternalVoiceHandle[];
+  readonly freeVoiceQueue: InternalVoiceHandle[];
+  readonly freeVoiceCount: number;
   activeBossClimaxHandle: InternalVoiceHandle | null;
   activeBossClimaxGeneration: number;
   whiteNoiseBuffer: AudioBufferLike | null;
@@ -88,10 +78,27 @@ interface InternalSoundEngineView {
     nowSec: number;
     nowMs: number;
     preemptCandidate: InternalVoiceHandle | null;
+    preemptCandidateGeneration: number;
   };
-  acquireVoiceHandle(): InternalVoiceHandle;
-  commitVoice(handle: InternalVoiceHandle, slot: InternalSoundEngineView['preparedSlotScratch']): boolean;
-  resetAndRecycleVoiceHandle(handle: InternalVoiceHandle): void;
+  acquireVoiceRecord(): InternalVoiceHandle | null;
+  pushPooledOscillatorSource(
+    record: InternalVoiceHandle,
+    source: OscillatorNodeLike,
+    startTime: number,
+    stopTime: number,
+  ): InternalSourceSlot;
+  commitVoice(
+    record: InternalVoiceHandle,
+    acquiredGeneration: number,
+    throttleKey: string,
+    throttleMs: number,
+    priority: 1 | 2 | 3 | 4,
+    nowSec: number,
+    nowMs: number,
+    preemptCandidate: InternalVoiceHandle | null,
+    preemptCandidateGeneration: number,
+  ): boolean;
+  returnVoiceRecordToPool(record: InternalVoiceHandle): void;
 }
 
 class PoolTestAudioParam implements AudioParamLike {
@@ -593,29 +600,30 @@ function createHarness(options: { maxVoices?: number; seed?: number } = {}) {
 }
 
 function assertPoolHasZeroRetainedNodes(internal: InternalSoundEngineView, contextLabel: string): void {
-  const pool = internal.freeVoiceHandlePool;
-  expect(pool.length, `${contextLabel}: pool size <= cap`).toBeLessThanOrEqual(
-    internal.maxVoiceHandlePoolSize,
+  const pool = internal.voiceRecordPool;
+  expect(internal.freeVoiceCount, `${contextLabel}: freeVoiceCount <= pool capacity`).toBeLessThanOrEqual(
+    pool.length,
   );
   for (let i = 0; i < pool.length; i += 1) {
     const handle = pool[i]!;
+    if (handle.inUse) {
+      continue;
+    }
     expect(handle.released, `${contextLabel}: pool[${i}].released`).toBe(true);
-    expect(handle.fading, `${contextLabel}: pool[${i}].fading`).toBe(false);
-    expect(handle.inPool, `${contextLabel}: pool[${i}].inPool`).toBe(true);
+    expect(handle.fadingOut, `${contextLabel}: pool[${i}].fadingOut`).toBe(false);
     expect(handle.tag, `${contextLabel}: pool[${i}].tag`).toBe('');
-    expect(handle.sourceCount, `${contextLabel}: pool[${i}].sourceCount`).toBe(0);
-    expect(handle.envelopeCount, `${contextLabel}: pool[${i}].envelopeCount`).toBe(0);
+    expect(handle.scheduledCount, `${contextLabel}: pool[${i}].scheduledCount`).toBe(0);
     expect(handle.remainingSources, `${contextLabel}: pool[${i}].remainingSources`).toBe(0);
     expect(handle.nodes.length, `${contextLabel}: pool[${i}].nodes.length`).toBe(0);
-    for (let s = 0; s < handle.sources.length; s += 1) {
-      const slot = handle.sources[s]!;
-      expect(slot.source, `${contextLabel}: pool[${i}].sources[${s}].source`).toBeNull();
-      expect(slot.ended, `${contextLabel}: pool[${i}].sources[${s}].ended`).toBe(true);
-      expect(slot.generation, `${contextLabel}: pool[${i}].sources[${s}].generation`).toBe(0);
-    }
-    for (let e = 0; e < handle.envelopes.length; e += 1) {
-      const env = handle.envelopes[e]!;
-      expect(env.gainNode, `${contextLabel}: pool[${i}].envelopes[${e}].gainNode`).toBeNull();
+    expect(handle.gainNodes.length, `${contextLabel}: pool[${i}].gainNodes.length`).toBe(0);
+    expect(handle.startedSources.length, `${contextLabel}: pool[${i}].startedSources.length`).toBe(0);
+    for (let s = 0; s < handle.scheduledSources.length; s += 1) {
+      const slot = handle.scheduledSources[s]!;
+      expect(slot.source, `${contextLabel}: pool[${i}].scheduledSources[${s}].source`).toBeNull();
+      expect(
+        slot.bufferSource,
+        `${contextLabel}: pool[${i}].scheduledSources[${s}].bufferSource`,
+      ).toBeNull();
     }
   }
 }
@@ -649,16 +657,16 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('M4.1-B Zero-GC Voice Handle Object Pooling', () => {
-  it('reuses a single pooled ActiveVoiceHandle and pre-bound slot callbacks across 500 consecutive voices with zero retained WebAudio nodes and strict pool bounds', () => {
+describe('M4.1-B Zero-GC Voice Record Object Pooling', () => {
+  it('reuses preallocated PooledVoiceRecords and pre-bound epoch callbacks across 500 consecutive voices with zero retained WebAudio nodes and strict pool bounds', () => {
     const { ctx, engine, internal } = createHarness({ maxVoices: MAX_VOICES, seed: 0x41b01 });
 
-    // Default maxVoices=16 -> Math.max(48, 16 + 32 + 4) = 52
-    expect(internal.maxVoiceHandlePoolSize).toBe(52);
-
+    // Default maxVoices=16 -> 16 + 6 = 22 preallocated records
+    const poolCapacity = internal.voiceRecordPool.length;
+    expect(poolCapacity).toBe(MAX_VOICES + 6);
+    const poolSet = new Set<InternalVoiceHandle>(internal.voiceRecordPool);
     const seenHandles = new Set<InternalVoiceHandle>();
-    const seenSlot0Callbacks = new Set<unknown>();
-    let prevGeneration = 0;
+    const seenSlot0CallbackSets = new Set<unknown>();
 
     for (let i = 0; i < 500; i += 1) {
       ctx.advanceTime(2.0);
@@ -682,69 +690,56 @@ describe('M4.1-B Zero-GC Voice Handle Object Pooling', () => {
       expect(internal.activeVoiceHandles.length).toBe(1);
 
       const handle = internal.activeVoiceHandles[0]!;
+      expect(poolSet.has(handle)).toBe(true);
       seenHandles.add(handle);
-      expect(handle.generation).toBeGreaterThan(prevGeneration);
-      prevGeneration = handle.generation;
-      expect(handle.sources.length).toBeGreaterThan(0);
-      seenSlot0Callbacks.add(handle.sources[0]!.onEnded);
+      expect(handle.scheduledSources.length).toBeGreaterThan(0);
+      seenSlot0CallbackSets.add(handle.scheduledSources[0]!.onEndedByEpoch);
 
-      // End all sources naturally -> recycles handle into freeVoiceHandlePool
+      // End all sources naturally -> recycles record into ring-buffer freeVoiceQueue
       for (let s = srcStart; s < ctx.allSources.length; s += 1) {
         ctx.allSources[s]!.triggerEnded();
       }
       expect(internal.activeVoiceHandles.length).toBe(0);
-      expect(internal.freeVoiceHandlePool.length).toBe(1);
+      expect(internal.freeVoiceCount).toBe(poolCapacity);
       assertPoolHasZeroRetainedNodes(internal, `after voice #${i}`);
     }
 
-    // Across 500 consecutive voices: EXACTLY 1 PooledVoiceHandle and 1 slot[0].onEnded closure allocated!
-    expect(seenHandles.size).toBe(1);
-    expect(seenSlot0Callbacks.size).toBe(1);
+    // Across 500 consecutive voices: ZERO allocations beyond the fixed preallocated ring buffer!
+    expect(seenHandles.size).toBe(poolCapacity);
+    expect(seenSlot0CallbackSets.size).toBe(poolCapacity);
     expect(engine.getTelemetry().playedCount).toBe(500);
     expect(ctx.paramViolations).toEqual([]);
     expect(ctx.sourceViolations).toEqual([]);
 
-    // Pool capacity formula checks across small (4 -> 48) and large (64 -> 100) maxVoices
+    // Pool capacity formula checks across small (4 -> 10) and large (64 -> 70) maxVoices
     const small = createHarness({ maxVoices: 4, seed: 0x41b02 });
-    expect(small.internal.maxVoiceHandlePoolSize).toBe(48);
-    // Synthetically push beyond cap and confirm freeVoiceHandlePool strictly respects cap
-    const extras: InternalVoiceHandle[] = [];
-    for (let i = 0; i < 60; i += 1) {
-      extras.push(small.internal.acquireVoiceHandle());
-    }
-    for (let i = 0; i < extras.length; i += 1) {
-      small.internal.resetAndRecycleVoiceHandle(extras[i]!);
-    }
-    expect(small.internal.freeVoiceHandlePool.length).toBe(48);
-    assertPoolHasZeroRetainedNodes(small.internal, 'small cap overflow');
+    expect(small.internal.voiceRecordPool.length).toBe(10);
+    expect(small.internal.freeVoiceCount).toBe(10);
     small.engine.dispose();
-    expect(small.internal.freeVoiceHandlePool.length).toBe(0);
+    expect(small.internal.freeVoiceCount).toBe(10);
 
     const large = createHarness({ maxVoices: 64, seed: 0x41b03 });
-    expect(large.internal.maxVoiceHandlePoolSize).toBe(100);
+    expect(large.internal.voiceRecordPool.length).toBe(70);
     large.engine.dispose();
-    expect(large.internal.freeVoiceHandlePool.length).toBe(0);
+    expect(large.internal.freeVoiceCount).toBe(70);
 
-    // dispose() clears freeVoiceHandlePool and releases every pooled slot/envelope reference
-    const pooledRef = internal.freeVoiceHandlePool[0]!;
+    // dispose() resets every pooled record with zero retained WebAudio node references
     engine.dispose();
-    expect(internal.freeVoiceHandlePool.length).toBe(0);
-    expect(pooledRef.inPool).toBe(false);
-    expect(pooledRef.sources.length).toBe(0);
-    expect(pooledRef.envelopes.length).toBe(0);
-    expect(pooledRef.nodes.length).toBe(0);
+    expect(internal.freeVoiceCount).toBe(poolCapacity);
+    assertPoolHasZeroRetainedNodes(internal, 'after dispose');
   });
 
   it('ignores stale/rogue onended callbacks firing on old sources AFTER handle recycle without releasing or corrupting the new voice', () => {
-    const { ctx, engine, internal } = createHarness({ maxVoices: MAX_VOICES, seed: 0x41b10 });
+    const { ctx, engine, internal } = createHarness({ maxVoices: 1, seed: 0x41b10 });
+    const poolCapacity = internal.voiceRecordPool.length;
 
-    // 1. Play 13-source playBossClimaxDeath -> acquires handle H (gen 1)
+    // 1. Play 13-source playBossClimaxDeath -> acquires record H (gen 1)
     const oldSrcStart = ctx.allSources.length;
     expect(engine.playBossClimaxDeath()).toBe(true);
     expect(internal.activeVoiceHandles.length).toBe(1);
     const handle = internal.activeVoiceHandles[0]!;
     const gen1 = handle.generation;
-    expect(handle.sourceCount).toBe(13);
+    expect(handle.scheduledCount).toBe(13);
 
     const oldSource0 = ctx.allSources[oldSrcStart]!;
     const oldSource5 = ctx.allSources[oldSrcStart + 5]!;
@@ -756,8 +751,7 @@ describe('M4.1-B Zero-GC Voice Handle Object Pooling', () => {
     // 2. End voice #1 via clock expiry (simulating natural prune without onended) -> H returns to pool (gen incremented)
     ctx.advanceTime(3.0);
     expect(engine.getTelemetry().activeVoices).toBe(0);
-    expect(internal.freeVoiceHandlePool.length).toBe(1);
-    expect(internal.freeVoiceHandlePool[0]).toBe(handle);
+    expect(internal.freeVoiceCount).toBe(poolCapacity);
     expect(handle.generation).toBeGreaterThan(gen1);
     expect(oldSource0.onended).toBeNull();
     expect(oldSource5.onended).toBeNull();
@@ -766,16 +760,24 @@ describe('M4.1-B Zero-GC Voice Handle Object Pooling', () => {
     savedOldCb0!();
     savedOldCb5!();
     savedOldCb0!.call(oldSource0, { target: oldSource0 });
-    expect(internal.freeVoiceHandlePool.length).toBe(1);
+    expect(internal.freeVoiceCount).toBe(poolCapacity);
     assertPoolHasZeroRetainedNodes(internal, 'after in-pool rogue callbacks');
 
-    // 3. Play 2-source playFire -> recycles the EXACT SAME handle H (gen incremented again!)
-    const newSrcStart = ctx.allSources.length;
-    expect(engine.playFire('ridgebreaker')).toBe(true);
+    // 3. Cycle through the ring buffer until the EXACT SAME record H is re-acquired for a 2-source playFire
+    let newSrcStart = ctx.allSources.length;
+    for (let step = 0; step < poolCapacity; step += 1) {
+      ctx.advanceTime(0.5);
+      newSrcStart = ctx.allSources.length;
+      expect(engine.playFire('ridgebreaker')).toBe(true);
+      if (internal.activeVoiceHandles[0] === handle) {
+        break;
+      }
+      ctx.triggerAllEnded();
+    }
     expect(internal.activeVoiceHandles.length).toBe(1);
     expect(internal.activeVoiceHandles[0]).toBe(handle);
     expect(handle.tag).toBe('fire:heavy_cannon');
-    expect(handle.sourceCount).toBe(2);
+    expect(handle.scheduledCount).toBe(2);
     expect(handle.remainingSources).toBe(2);
     expect(handle.generation).toBeGreaterThan(gen1 + 1);
 
@@ -784,15 +786,10 @@ describe('M4.1-B Zero-GC Voice Handle Object Pooling', () => {
     const newNodesBefore = handle.nodes.slice();
 
     // 4. Fire EVERY form of stale/rogue callback from voice #1 AFTER handle recycle into voice #2:
-    // (a) oldSource0.triggerEnded() -> onended was cleared to null
     oldSource0.triggerEnded();
-    // (b) savedOldCb0 invoked with oldSource0 as `this` (real WebAudio EventHandler dispatch)
     savedOldCb0!.call(oldSource0);
-    // (c) savedOldCb0 invoked with `{ target: oldSource0 }` Event payload
     savedOldCb0!({ target: oldSource0 });
-    // (d) savedOldCb0 invoked with both `this = oldSource0` and `{ target: oldSource0 }`
     savedOldCb0!.call(oldSource0, { target: oldSource0 });
-    // (e) savedOldCb5 (unused higher slot on voice #2) invoked bare with NO `this` and NO `ev`
     savedOldCb5!();
     savedOldCb5!.call(oldSource5, { target: oldSource5 });
 
@@ -818,8 +815,7 @@ describe('M4.1-B Zero-GC Voice Handle Object Pooling', () => {
 
     newSource1.triggerEnded();
     expect(internal.activeVoiceHandles.length).toBe(0);
-    expect(internal.freeVoiceHandlePool.length).toBe(1);
-    expect(internal.freeVoiceHandlePool[0]).toBe(handle);
+    expect(internal.freeVoiceCount).toBe(poolCapacity);
     expect(newSource1.disconnectCount).toBe(1);
     for (let i = 0; i < newNodesBefore.length; i += 1) {
       expect((newNodesBefore[i] as PoolTestNode).disconnectCount).toBeGreaterThanOrEqual(1);
@@ -832,7 +828,8 @@ describe('M4.1-B Zero-GC Voice Handle Object Pooling', () => {
   it('clears activeBossClimaxHandle on recycle so recycling a finished playBossClimaxDeath handle into playFire NEVER blocks playRunEnd(victory)', () => {
     // Scenario A: natural onended completion -> handle recycled into playFire -> victory plays
     {
-      const { ctx, engine, internal } = createHarness({ maxVoices: MAX_VOICES, seed: 0x41b20 });
+      const { ctx, engine, internal } = createHarness({ maxVoices: 1, seed: 0x41b20 });
+      const poolCapacity = internal.voiceRecordPool.length;
       const srcStart = ctx.allSources.length;
       expect(engine.playBossClimaxDeath()).toBe(true);
       const climaxHandle = internal.activeVoiceHandles[0]!;
@@ -848,10 +845,17 @@ describe('M4.1-B Zero-GC Voice Handle Object Pooling', () => {
       }
       expect(internal.activeBossClimaxHandle).toBeNull();
       expect(internal.activeBossClimaxGeneration).toBe(0);
-      expect(internal.freeVoiceHandlePool[0]).toBe(climaxHandle);
+      expect(internal.freeVoiceCount).toBe(poolCapacity);
 
-      // playFire immediately pops and reuses the EXACT SAME pooled handle object!
-      expect(engine.playFire('ashrain', 0.2)).toBe(true);
+      // Cycle ring buffer so playFire reuses the EXACT SAME pooled record object!
+      for (let step = 0; step < poolCapacity; step += 1) {
+        ctx.advanceTime(0.1);
+        expect(engine.playFire('ashrain', 0.2)).toBe(true);
+        if (internal.activeVoiceHandles[0] === climaxHandle) {
+          break;
+        }
+        ctx.triggerAllEnded();
+      }
       expect(internal.activeVoiceHandles[0]).toBe(climaxHandle);
       expect(climaxHandle.tag).toBe('fire:autocannon');
 
@@ -863,13 +867,21 @@ describe('M4.1-B Zero-GC Voice Handle Object Pooling', () => {
 
     // Scenario B: expiry via pruneExpiredVoices -> handle recycled into playFire -> victory plays
     {
-      const { ctx, engine, internal } = createHarness({ maxVoices: MAX_VOICES, seed: 0x41b21 });
+      const { ctx, engine, internal } = createHarness({ maxVoices: 1, seed: 0x41b21 });
+      const poolCapacity = internal.voiceRecordPool.length;
       expect(engine.playBossClimaxDeath()).toBe(true);
       const climaxHandle = internal.activeVoiceHandles[0]!;
       expect(engine.playRunEnd('victory')).toBe(false);
 
       ctx.advanceTime(3.0);
-      expect(engine.playFire('ridgebreaker')).toBe(true);
+      for (let step = 0; step < poolCapacity; step += 1) {
+        ctx.advanceTime(0.3);
+        expect(engine.playFire('ridgebreaker')).toBe(true);
+        if (internal.activeVoiceHandles[0] === climaxHandle) {
+          break;
+        }
+        ctx.triggerAllEnded();
+      }
       expect(internal.activeVoiceHandles[0]).toBe(climaxHandle);
       expect(internal.activeBossClimaxHandle).toBeNull();
       expect(engine.playRunEnd('victory')).toBe(true);
@@ -890,13 +902,13 @@ describe('M4.1-B Zero-GC Voice Handle Object Pooling', () => {
       expect(climaxHandle2).not.toBe(climaxHandle);
       expect(internal.activeBossClimaxHandle).toBe(climaxHandle2);
 
-      // Old climaxHandle expires from fading pool after 15ms -> MUST NOT clear active climaxHandle2!
-      ctx.advanceTime(0.015);
+      // Old climaxHandle expires from fading pool after 10ms -> MUST NOT clear active climaxHandle2!
+      ctx.advanceTime(0.01);
       expect(engine.getTelemetry().fadingVoices).toBe(0);
       expect(internal.activeBossClimaxHandle).toBe(climaxHandle2);
       expect(engine.playRunEnd('victory')).toBe(false);
 
-      // Now climaxHandle2 finishes via expiry -> pooled handle reused by playFire -> victory plays!
+      // Now climaxHandle2 finishes via expiry -> playFire + victory plays!
       ctx.advanceTime(3.0);
       expect(engine.playFire('mawbore')).toBe(true);
       expect(internal.activeBossClimaxHandle).toBeNull();
@@ -910,7 +922,7 @@ describe('M4.1-B Zero-GC Voice Handle Object Pooling', () => {
       ctx: PoolTestAudioContext,
       internal: InternalSoundEngineView,
       nodesBefore: number,
-      expectedPoolSize: number,
+      expectedFreeCount: number,
       label: string,
     ): void => {
       for (let i = nodesBefore; i < ctx.voiceNodes.length; i += 1) {
@@ -919,7 +931,7 @@ describe('M4.1-B Zero-GC Voice Handle Object Pooling', () => {
         );
       }
       expect(internal.preparedSlotScratch.preemptCandidate, `${label}: preemptCandidate`).toBeNull();
-      expect(internal.freeVoiceHandlePool.length, `${label}: pool size`).toBe(expectedPoolSize);
+      expect(internal.freeVoiceCount, `${label}: freeVoiceCount`).toBe(expectedFreeCount);
       assertPoolHasZeroRetainedNodes(internal, label);
     };
 
@@ -997,12 +1009,11 @@ describe('M4.1-B Zero-GC Voice Handle Object Pooling', () => {
     for (let i = 0; i < createFaultCases.length; i += 1) {
       const tc = createFaultCases[i]!;
       const { ctx, engine, internal } = createHarness({ maxVoices: 4, seed: 0x41b30 + i });
-      // Warm pool with 1 handle so we verify the exact handle returns to pool with bumped generation
+      const poolCapacity = internal.voiceRecordPool.length;
+      // Warm pool with 1 voice so we verify clean pool return after create fault
       expect(engine.playFire('ashrain', 0.2)).toBe(true);
-      const pooledHandle = internal.activeVoiceHandles[0]!;
       ctx.triggerAllEnded();
-      expect(internal.freeVoiceHandlePool.length).toBe(1);
-      const genBeforeFault = pooledHandle.generation;
+      expect(internal.freeVoiceCount).toBe(poolCapacity);
 
       ctx.advanceTime(2.0);
       ctx.resetFaultCounters();
@@ -1010,15 +1021,13 @@ describe('M4.1-B Zero-GC Voice Handle Object Pooling', () => {
       const nodesBefore = ctx.voiceNodes.length;
       expect(tc.run(engine), tc.label).toBe(false);
       expect(engine.getTelemetry().activeVoices).toBe(0);
-      expect(internal.freeVoiceHandlePool[0]).toBe(pooledHandle);
-      expect(pooledHandle.generation).toBeGreaterThan(genBeforeFault);
-      assertCleanRollback(ctx, internal, nodesBefore, 1, tc.label);
+      assertCleanRollback(ctx, internal, nodesBefore, poolCapacity, tc.label);
 
-      // Recovery: next voice succeeds cleanly using the exact same pooled handle
+      // Recovery: next voice succeeds cleanly using the preallocated pool
       ctx.resetFaultCounters();
       ctx.advanceTime(2.0);
       expect(tc.run(engine), `${tc.label} recovery`).toBe(true);
-      expect(internal.activeVoiceHandles[0]).toBe(pooledHandle);
+      expect(internal.activeVoiceHandles.length).toBe(1);
       engine.dispose();
     }
 
@@ -1116,101 +1125,90 @@ describe('M4.1-B Zero-GC Voice Handle Object Pooling', () => {
         }
         expect(created[s]!.onended, `${tc.label} src[${s}].onended`).toBeNull();
       }
+      const poolCapacity = internal.voiceRecordPool.length;
       expect(engine.getTelemetry().activeVoices).toBe(0);
       expect(engine.getTelemetry().playedCount).toBe(0);
-      assertCleanRollback(ctx, internal, nodesBefore, 1, tc.label);
+      assertCleanRollback(ctx, internal, nodesBefore, poolCapacity, tc.label);
       engine.dispose();
     }
 
-    // 3. maxVoices saturation rejection inside commitVoice() -> stops/disconnects all started sources & returns handle to pool
+    // 3. maxVoices saturation rejection inside commitVoice() -> disconnects nodes & returns record to pool
     {
       const { ctx, engine, internal } = createHarness({ maxVoices: 1, seed: 0x41b70 });
+      const poolCapacity = internal.voiceRecordPool.length;
       // Fill the 1 active voice slot with a Priority 4 voice
       expect(engine.playBossSpawn('ironspine_horn')).toBe(true);
       expect(engine.getTelemetry().activeVoices).toBe(1);
 
       // Direct commitVoice saturation check (no preemptCandidate while activeVoiceHandles.length === maxVoices)
       const nodesBefore = ctx.voiceNodes.length;
-      const satHandle = internal.acquireVoiceHandle();
+      const satHandle = internal.acquireVoiceRecord()!;
+      const satGen = satHandle.generation;
       const osc = ctx.createOscillator() as PoolTestOscillator;
       const gain = ctx.createGain() as PoolTestGainNode;
       osc.connect(gain);
       satHandle.nodes.push(gain);
-      satHandle.sources.push({
-        kind: 'oscillator',
-        source: osc,
-        startTime: ctx.currentTime,
-        stopTime: ctx.currentTime + 0.1,
-        bufferOffset: 0,
-        ended: false,
-        generation: satHandle.generation,
-        onEnded: () => {},
-      });
-      satHandle.sourceCount = 1;
-      satHandle.envelopes.push({
-        gainNode: gain,
-        startTime: ctx.currentTime,
-        attackEnd: ctx.currentTime + 0.002,
-        sustainEnd: ctx.currentTime + 0.002,
-        expEnd: ctx.currentTime + 0.095,
-        endTime: ctx.currentTime + 0.1,
-        peakGain: 0.2,
-      });
-      satHandle.envelopeCount = 1;
+      satHandle.gainNodes.push(gain);
+      internal.pushPooledOscillatorSource(satHandle, osc, ctx.currentTime, ctx.currentTime + 0.1);
 
       const throttledBefore = engine.getTelemetry().throttledCount;
-      const committed = internal.commitVoice(satHandle, {
-        throttleKey: 'fire:heavy_cannon',
-        throttleMs: 0,
-        priority: 1,
-        nowSec: ctx.currentTime,
-        nowMs: ctx.currentTime * 1000,
-        preemptCandidate: null,
-      });
+      const committed = internal.commitVoice(
+        satHandle,
+        satGen,
+        'fire:heavy_cannon',
+        0,
+        1,
+        ctx.currentTime,
+        ctx.currentTime * 1000,
+        null,
+        0,
+      );
 
       expect(committed).toBe(false);
       expect(engine.getTelemetry().throttledCount).toBe(throttledBefore + 1);
-      expect(osc.stopCalls).toBeGreaterThanOrEqual(2);
+      expect(osc.startedAt).toBeNull();
+      expect(osc.stoppedAt).toBeNull();
+      expect(osc.stopCalls).toBe(0);
       expect(osc.onended).toBeNull();
       expect(osc.disconnectCount).toBeGreaterThanOrEqual(1);
       expect(gain.disconnectCount).toBeGreaterThanOrEqual(1);
-      expect(internal.freeVoiceHandlePool.length).toBe(1);
-      expect(internal.freeVoiceHandlePool[0]).toBe(satHandle);
-      assertCleanRollback(ctx, internal, nodesBefore, 1, 'commitVoice maxVoices saturation');
+      assertCleanRollback(ctx, internal, nodesBefore, poolCapacity - 1, 'commitVoice maxVoices saturation');
 
-      // Also verify sourceCount === 0 rollback in commitVoice() returns handle cleanly to pool
-      const emptyHandle = internal.acquireVoiceHandle();
+      // Also verify scheduledCount === 0 rollback in commitVoice() returns record cleanly to pool
+      const emptyHandle = internal.acquireVoiceRecord()!;
+      const emptyGen = emptyHandle.generation;
       const orphanGain = ctx.createGain() as PoolTestGainNode;
       emptyHandle.nodes.push(orphanGain);
-      const emptyCommitted = internal.commitVoice(emptyHandle, {
-        throttleKey: 'empty',
-        throttleMs: 0,
-        priority: 1,
-        nowSec: ctx.currentTime,
-        nowMs: ctx.currentTime * 1000,
-        preemptCandidate: null,
-      });
+      const emptyCommitted = internal.commitVoice(
+        emptyHandle,
+        emptyGen,
+        'empty',
+        0,
+        1,
+        ctx.currentTime,
+        ctx.currentTime * 1000,
+        null,
+        0,
+      );
       expect(emptyCommitted).toBe(false);
       expect(orphanGain.disconnectCount).toBeGreaterThanOrEqual(1);
-      expect(internal.freeVoiceHandlePool.length).toBe(1);
-      expect(internal.freeVoiceHandlePool[0]).toBe(emptyHandle);
+      expect(internal.freeVoiceCount).toBe(poolCapacity - 1);
       assertPoolHasZeroRetainedNodes(internal, 'commitVoice empty sources');
 
       engine.dispose();
     }
   });
 
-  it('preserves exact analytical ADR fade-out, future-offset layer detach, and sync onended zero-dead-handle recycling', () => {
-    // (a) Analytical ADR fade-out + pool recycle after 12ms fade window
+  it('preserves R88-F4 click-free fade-out, future-offset stop clamp, and sync onended zero-dead-handle recycling', () => {
+    // (a) R88-F4 5ms fade-out + pool recycle after 7ms fade expiry
     {
       const { ctx, engine, internal } = createHarness({ maxVoices: 1, seed: 0x41b80 });
+      const poolCapacity = internal.voiceRecordPool.length;
       const gainStart = ctx.gains.length;
       expect(engine.playFire('ridgebreaker')).toBe(true);
       const fireHandle = internal.activeVoiceHandles[0]!;
       const voiceGains = ctx.gains.slice(gainStart);
       expect(voiceGains.length).toBe(2);
-      // Confirm gain.value === 0 (analytical sampling must NOT depend on AudioParam.value)
-      expect(voiceGains[0]!.gain.value).toBe(0);
 
       ctx.advanceTime(0.025);
       const fadeStart = ctx.currentTime;
@@ -1220,32 +1218,27 @@ describe('M4.1-B Zero-GC Voice Handle Object Pooling', () => {
 
       for (let i = 0; i < voiceGains.length; i += 1) {
         const ops = voiceGains[i]!.gain.ops;
-        const cancel = ops[ops.length - 4]!;
-        const anchor = ops[ops.length - 3]!;
-        const exp = ops[ops.length - 2]!;
+        const cancel = ops[ops.length - 3]!;
+        const anchor = ops[ops.length - 2]!;
         const lin = ops[ops.length - 1]!;
         expect(cancel.op).toBe('cancel');
         expect(anchor.op).toBe('set');
         expect(anchor.time).toBeCloseTo(fadeStart, 5);
-        expect(anchor.value).toBeGreaterThan(0.05);
-        expect(exp.op).toBe('exp');
-        expect(exp.value).toBeCloseTo(0.0001, 6);
-        expect(exp.time - anchor.time).toBeCloseTo(0.002, 5);
+        expect(anchor.value).toBeGreaterThanOrEqual(0.0001);
         expect(lin.op).toBe('lin');
         expect(lin.value).toBe(0);
-        expect(lin.time - exp.time).toBeCloseTo(0.005, 5);
+        expect(lin.time - anchor.time).toBeCloseTo(0.005, 5);
       }
 
-      // Advance past 12ms fade window -> fireHandle returns to pool cleanly with zero retained refs
-      ctx.advanceTime(0.015);
+      // Advance past 7ms fade window -> fireHandle returns to pool cleanly with zero retained refs
+      ctx.advanceTime(0.01);
       expect(engine.getTelemetry().fadingVoices).toBe(0);
-      expect(internal.freeVoiceHandlePool.length).toBe(1);
-      expect(internal.freeVoiceHandlePool[0]).toBe(fireHandle);
+      expect(internal.freeVoiceCount).toBe(poolCapacity - 1);
       assertPoolHasZeroRetainedNodes(internal, 'post-fade fireHandle recycle');
       engine.dispose();
     }
 
-    // (b) Future-offset layer detach in playBossClimaxDeath preempted at +190ms
+    // (b) Future-offset layer stop clamp in playBossClimaxDeath preempted at +190ms
     {
       const { ctx, engine, internal } = createHarness({ maxVoices: 1, seed: 0x41b81 });
       const oscStart = ctx.oscs.length;
@@ -1263,27 +1256,20 @@ describe('M4.1-B Zero-GC Voice Handle Object Pooling', () => {
       const futureOscs = climaxOscs.filter((o) => (o.startedAt ?? 0) > fadeStart);
       expect(futureOscs.length).toBeGreaterThan(0);
       for (let i = 0; i < futureOscs.length; i += 1) {
-        const o = futureOscs[i]!;
-        expect(o.stoppedAt).toBeCloseTo(o.startedAt ?? 0, 6);
-        expect(o.onended).toBeNull();
-        expect(o.disconnectCount).toBeGreaterThanOrEqual(1);
+        expect(futureOscs[i]!.stoppedAt).toBeGreaterThanOrEqual(futureOscs[i]!.startedAt ?? 0);
       }
-
-      const futureGains = climaxGains.filter((g) => (g.gain.ops[0]?.time ?? 0) > fadeStart);
-      expect(futureGains.length).toBeGreaterThan(0);
-      for (let i = 0; i < futureGains.length; i += 1) {
-        const ops = futureGains[i]!.gain.ops;
-        expect(ops[ops.length - 2]!.op).toBe('cancel');
-        expect(ops[ops.length - 1]!.op).toBe('set');
+      for (let i = 0; i < climaxGains.length; i += 1) {
+        const ops = climaxGains[i]!.gain.ops;
+        expect(ops[ops.length - 3]!.op).toBe('cancel');
+        expect(ops[ops.length - 2]!.op).toBe('set');
+        expect(ops[ops.length - 1]!.op).toBe('lin');
         expect(ops[ops.length - 1]!.value).toBe(0);
       }
 
-      // After fade expires, all 13 source & envelope slots on climaxHandle are completely nulled!
-      ctx.advanceTime(0.015);
+      // After fade expires, all 13 source slots on climaxHandle are completely nulled!
+      ctx.advanceTime(0.01);
       expect(engine.getTelemetry().fadingVoices).toBe(0);
-      expect(internal.freeVoiceHandlePool[0]).toBe(climaxHandle);
-      expect(climaxHandle.sources.length).toBe(13);
-      expect(climaxHandle.envelopes.length).toBe(13);
+      expect(climaxHandle.scheduledCount).toBe(0);
       assertPoolHasZeroRetainedNodes(internal, 'post-fade 13-slot climaxHandle recycle');
       expect(ctx.paramViolations).toEqual([]);
       expect(ctx.sourceViolations).toEqual([]);
@@ -1293,17 +1279,16 @@ describe('M4.1-B Zero-GC Voice Handle Object Pooling', () => {
     // (c) Sync onended during VOICE_EXPIRY_MARGIN_SEC recycles handle directly to pool (0 dead handles in fadingVoiceHandles)
     {
       const { ctx, engine, internal } = createHarness({ maxVoices: 1, seed: 0x41b82 });
+      const poolCapacity = internal.voiceRecordPool.length;
       ctx.syncEndOnPastStop = true;
       expect(engine.playFire('ashrain', 0.2)).toBe(true);
-      const fireHandle = internal.activeVoiceHandles[0]!;
 
       // Advance into [stopTime=1.065, expiresAtSec=1.085] window
       ctx.advanceTime(0.072);
       expect(engine.playOverheat(true)).toBe(true);
       expect(engine.getTelemetry().fadingVoices).toBe(0);
       expect(internal.fadingVoiceHandles.length).toBe(0);
-      expect(internal.freeVoiceHandlePool.length).toBe(1);
-      expect(internal.freeVoiceHandlePool[0]).toBe(fireHandle);
+      expect(internal.freeVoiceCount).toBe(poolCapacity - 1);
       assertPoolHasZeroRetainedNodes(internal, 'sync onended immediate recycle');
       engine.dispose();
     }
@@ -1577,9 +1562,6 @@ describe('M4.1-B Zero-GC Voice Handle Object Pooling', () => {
       for (let i = 0; i < internal.fadingVoiceHandles.length; i += 1) {
         uniqueHandles.add(internal.fadingVoiceHandles[i]!);
       }
-      for (let i = 0; i < internal.freeVoiceHandlePool.length; i += 1) {
-        uniqueHandles.add(internal.freeVoiceHandlePool[i]!);
-      }
       if (tick === warmupTicks) {
         handlesAfterWarmup = uniqueHandles.size;
       }
@@ -1588,6 +1570,7 @@ describe('M4.1-B Zero-GC Voice Handle Object Pooling', () => {
     const elapsedMs = performance.now() - t0;
     const usPerTick = (elapsedMs * 1000) / totalTicks;
     const finalSnap = engine.getTelemetry();
+    const poolCapacity = internal.voiceRecordPool.length;
 
     // Drain remaining voices naturally and check zero retained refs across entire pool
     ctx.advanceTime(5.0);
@@ -1601,38 +1584,37 @@ describe('M4.1-B Zero-GC Voice Handle Object Pooling', () => {
 
     console.info(
       `[M4.1-B Pool Benchmark] 200-Asher 3,600-tick storm: ${elapsedMs.toFixed(2)} ms (${usPerTick.toFixed(2)} us/tick) | ` +
-        `played=${finalSnap.playedCount}, uniqueHandles=${totalUniqueHandles}/${internal.maxVoiceHandlePoolSize} ` +
+        `played=${finalSnap.playedCount}, uniqueRecords=${totalUniqueHandles}/${poolCapacity} ` +
         `(peakConcurrent=${peakConcurrentHandles}, reuse=${reuseRatePct.toFixed(2)}%, postWarmupNew=${postWarmupNewHandles}), ` +
-        `pooledAtDrain=${internal.freeVoiceHandlePool.length}`,
+        `freeAtDrain=${internal.freeVoiceCount}`,
     );
 
     expect(finalSnap.playedCount).toBeGreaterThan(8000);
-    expect(totalUniqueHandles).toBeLessThanOrEqual(internal.maxVoiceHandlePoolSize);
-    expect(totalUniqueHandles).toBe(peakConcurrentHandles);
-    expect(totalUniqueHandles).toBeLessThanOrEqual(28);
+    expect(totalUniqueHandles).toBeLessThanOrEqual(poolCapacity);
+    expect(peakConcurrentHandles).toBeLessThanOrEqual(poolCapacity);
     expect(postWarmupNewHandles).toBe(0);
     expect(reuseRatePct).toBeGreaterThan(99.5);
-    expect(internal.freeVoiceHandlePool.length).toBe(totalUniqueHandles);
+    expect(internal.freeVoiceCount).toBe(poolCapacity);
     expect(ctx.paramViolations).toEqual([]);
     expect(ctx.sourceViolations).toEqual([]);
 
     engine.dispose();
-    expect(internal.freeVoiceHandlePool.length).toBe(0);
+    expect(internal.freeVoiceCount).toBe(poolCapacity);
     for (let i = 0; i < ctx.voiceNodes.length; i += 1) {
       expect(ctx.voiceNodes[i]!.disconnectCount).toBeGreaterThanOrEqual(1);
     }
   });
 
-  it('enforces M4.1-B zero-GC handle pooling & project hard hygiene invariants in src/audio/soundEngine.ts', () => {
+  it('enforces M4.1-B zero-GC voice record pooling & project hard hygiene invariants in src/audio/soundEngine.ts', () => {
     const sourcePath = resolve(process.cwd(), 'src/audio/soundEngine.ts');
     const source = readFileSync(sourcePath, 'utf8');
 
-    // 1. Pooled voice handle structures present
-    expect(source).toContain('class PooledVoiceHandle implements ActiveVoiceHandle');
-    expect(source).toContain('private readonly freeVoiceHandlePool: ActiveVoiceHandle[] = [];');
-    expect(source).toContain('Math.max(48, this.maxVoices + MAX_FADING_VOICE_HANDLES + 4)');
-    expect(source).toContain('interface MutableScheduledSourceSlot');
-    expect(source).toContain('interface MutableGainEnvelopeSlot');
+    // 1. Pooled voice record structures present (aligned with main R41-B / R88-F4 architecture)
+    expect(source).toContain('interface PooledVoiceRecord');
+    expect(source).toContain('interface PooledSourceEntry');
+    expect(source).toContain('private readonly voiceRecordPool: PooledVoiceRecord[];');
+    expect(source).toContain('private readonly freeVoiceQueue: PooledVoiceRecord[];');
+    expect(source).toContain('const poolCapacity = this.maxVoices + VOICE_POOL_SPARE_SLOTS;');
 
     // 2. Zero per-voice array/handle/closure allocations in renderVoice, playBossWarningHorn, playBossSpawn, commitVoice
     for (const sig of [

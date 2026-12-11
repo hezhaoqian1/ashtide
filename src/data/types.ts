@@ -368,6 +368,8 @@ export type CardEffect =
       readonly nearbyShieldStripRatio: number;
       /** Hull HP salvaged upon breaking any enemy shield. */
       readonly hullHealOnBreak: number;
+      /** Optional per-tide cap on total hull HP salvaged from shield breaks. */
+      readonly maxHealPerTide?: number;
     }
   | {
       readonly kind: 'corridor_chokepoint_compression';
@@ -420,6 +422,26 @@ export interface DraftPolicy {
   readonly powerBudget: number;
   readonly excludedTurrets?: readonly TurretId[];
   readonly exclusiveGroup?: string;
+  /** When true, card is only eligible if the turret has native burn or owns a burn-source card. */
+  readonly requiresBurnSource?: boolean;
+  /** When true, card is only eligible if the build has an active status/debuff source (burn, snare, slag, bleed, arc, or shred). */
+  readonly requiresStatusSource?: boolean;
+  /** Bidirectional card-ID exclusions (if either card is owned, neither may be drafted). */
+  readonly conflictsWithCardIds?: readonly string[];
+}
+
+/** Minimal structural card shape accepted by Draft Engine v2 (satisfied by both base UpgradeCardDef and ExpansionUpgradeCardDef). */
+export interface DraftableCardDef {
+  readonly id: string;
+  readonly name: string;
+  readonly category: CardCategory;
+  readonly rarity: CardRarity;
+  readonly tags: readonly string[];
+  readonly ruleHook: {
+    readonly targetRule: RuleTarget;
+    readonly effects: readonly { readonly kind: string }[];
+  };
+  readonly draftPolicy: DraftPolicy;
 }
 
 export interface UpgradeCardDef {
@@ -496,8 +518,23 @@ export interface DraftRng {
   next(): number;
 }
 
-export interface DraftOfferOptions {
-  readonly cards: readonly UpgradeCardDef[];
+export type DraftCategoryBalanceMode = 'auto' | 'strict' | 'proportional';
+
+export interface CardEligibilityContext {
+  /** Explicit override for whether the build has an active burn source. When omitted, inferred from turret native burn and owned burn-source cards. */
+  readonly hasBurnSource?: boolean;
+  /** Explicit override for whether the build has an active negative-status source. When omitted, inferred from turret native burn and owned status-applying cards. */
+  readonly hasStatusSource?: boolean;
+  /** Optional external owned card IDs (in addition to positive entries in ownedStacks) used for bidirectional conflictsWithCardIds and burn-source inference. */
+  readonly ownedCardIds?: ReadonlySet<string>;
+  /** Optional full card catalog used to resolve reverse conflictsWithCardIds and burn sources when `cards` is a filtered subset. */
+  readonly allCards?: readonly DraftableCardDef[];
+  /** Optional custom predicate (e.g. meta unlock or implementation gate). */
+  readonly canDraftCard?: (card: DraftableCardDef) => boolean;
+}
+
+export interface DraftOfferOptions<TCard extends DraftableCardDef = UpgradeCardDef> {
+  readonly cards: readonly TCard[];
   readonly turretId: TurretId;
   readonly tideNumber: number;
   readonly ownedStacks: ReadonlyMap<string, number>;
@@ -506,10 +543,26 @@ export interface DraftOfferOptions {
   readonly rng: DraftRng;
   /** Maximum allowed powerBudget spread (max - min) within a single offer when eligible pool allows. Default 2. */
   readonly maxBudgetSpread?: number;
+  /** Explicit burn-source override for requiresBurnSource cards (auto-inferred when omitted). */
+  readonly hasBurnSource?: boolean;
+  /** Explicit status-source override for requiresStatusSource cards (auto-inferred when omitted). */
+  readonly hasStatusSource?: boolean;
+  /** Optional external owned card IDs used alongside ownedStacks for bidirectional conflictsWithCardIds. */
+  readonly ownedCardIds?: ReadonlySet<string>;
+  /** Optional full catalog for reverse conflict & burn-source resolution when `cards` is a subset. */
+  readonly allCards?: readonly DraftableCardDef[];
+  /** Optional custom eligibility gate (e.g. meta unlock or implemented-effect check). */
+  readonly canDraftCard?: (card: TCard) => boolean;
+  /** Soft anti-repeat set/list: recently offered card IDs are deprioritized when enough fresh alternatives exist. */
+  readonly recentOfferedCardIds?: ReadonlySet<string> | readonly string[];
+  /** Uniform dry-streak slot pity: when non-empty and viable, ensures 1 slot is drawn uniformly from these preferred IDs. */
+  readonly preferredCardIds?: ReadonlySet<string> | readonly string[];
+  /** Category diversity policy: 'auto' keeps bit-identical strict diversity on balanced pools and switches to proportional slot-deferred diversity on skewed pools (e.g. 40-card pool). */
+  readonly categoryBalanceMode?: DraftCategoryBalanceMode;
 }
 
-export interface DraftOfferResult {
-  readonly choices: readonly UpgradeCardDef[];
+export interface DraftOfferResult<TCard extends DraftableCardDef = UpgradeCardDef> {
+  readonly choices: readonly TCard[];
   readonly budgetSpread: number;
   readonly distinctCategories: number;
   readonly distinctRuleTargets: number;
@@ -619,6 +672,10 @@ export interface TidebringerChargeInterruptDef {
   readonly staggerSec: number;
   /** Pushback along the highway in road units upon successful interrupt (>= 0). */
   readonly pushbackRoadUnits: number;
+  /** Optional instant turret cooling awarded on a successful interrupt while not overheated (0, 40]. */
+  readonly counterplayTurretHeatCool?: number;
+  /** Optional fraction of Boss maxShield shattered on a successful lunge_surge interrupt (0, 0.5]. */
+  readonly backfireShieldRatio?: number;
 }
 
 export type TidebringerRuleOverride =
@@ -713,6 +770,8 @@ export type TidebringerPressureDef =
       readonly speedMultiplier: number;
       /** Knockback resistance override during active surge (0..1). */
       readonly surgeKnockbackResist: number;
+      /** Optional direct turret heat blast emitted if the lunge launches uninterrupted (0, 40]. */
+      readonly launchTurretHeatAdd?: number;
     }
   | {
       readonly kind: 'ranged_barrage';

@@ -562,16 +562,36 @@ function assertVoiceHygiene(
     expect(attack.op).toBe('linearRampToValueAtTime');
     expect(Number.isFinite(attack.value)).toBe(true);
     expect(attack.value).toBeGreaterThan(0.0001);
-    const expDecay = ops[ops.length - 2]!;
     const tailZero = ops[ops.length - 1]!;
-    expect(expDecay.op).toBe('exponentialRampToValueAtTime');
-    expect(expDecay.value).toBeGreaterThanOrEqual(0.0001);
     expect(tailZero.op).toBe('linearRampToValueAtTime');
     expect(tailZero.value).toBe(0);
-    expect(tailZero.time - expDecay.time).toBeCloseTo(0.005, 5);
-    const attackSec = attack.time - startT;
-    const durationSec = tailZero.time - startT;
-    expect(attackSec).toBeLessThan(durationSec - 0.005 - 0.0019);
+    const isPreemptFade =
+      ops.length >= 7 &&
+      ops[ops.length - 3]?.op === 'cancelScheduledValues' &&
+      ops[ops.length - 2]?.op === 'setValueAtTime';
+    if (isPreemptFade) {
+      const fadeAnchor = ops[ops.length - 2]!;
+      expect(fadeAnchor.value).toBeGreaterThanOrEqual(0.0001);
+      expect(tailZero.time - fadeAnchor.time).toBeCloseTo(0.005, 5);
+      const origExpDecay = ops[ops.length - 5]!;
+      const origTailZero = ops[ops.length - 4]!;
+      expect(origExpDecay.op).toBe('exponentialRampToValueAtTime');
+      expect(origExpDecay.value).toBeGreaterThanOrEqual(0.0001);
+      expect(origTailZero.op).toBe('linearRampToValueAtTime');
+      expect(origTailZero.value).toBe(0);
+      expect(origTailZero.time - origExpDecay.time).toBeCloseTo(0.005, 5);
+      const attackSec = attack.time - startT;
+      const durationSec = origTailZero.time - startT;
+      expect(attackSec).toBeLessThan(durationSec - 0.005 - 0.0019);
+    } else {
+      const expDecay = ops[ops.length - 2]!;
+      expect(expDecay.op).toBe('exponentialRampToValueAtTime');
+      expect(expDecay.value).toBeGreaterThanOrEqual(0.0001);
+      expect(tailZero.time - expDecay.time).toBeCloseTo(0.005, 5);
+      const attackSec = attack.time - startT;
+      const durationSec = tailZero.time - startT;
+      expect(attackSec).toBeLessThan(durationSec - 0.005 - 0.0019);
+    }
   }
 }
 

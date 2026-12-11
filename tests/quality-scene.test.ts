@@ -1067,7 +1067,7 @@ describe('Defect #1: Integrated DamageNumberPool + PhaserDamageNumberRenderer, t
     s.sim.turret.heat = 70.0;
     s.renderWorld();
     const reticleCallsAt60 = s.overheatReticleLabel.setTextCalls;
-    expect(s.overheatReticleLabel.text).toBe('过热 60%');
+    expect(s.overheatReticleLabel.text).toBe('待冷 60%');
     // heat = 70.8 -> coolProgress = 61.07% -> still in 60% bucket -> 0 extra setText
     s.sim.turret.heat = 70.8;
     s.renderWorld();
@@ -1076,7 +1076,7 @@ describe('Defect #1: Integrated DamageNumberPool + PhaserDamageNumberRenderer, t
     s.sim.turret.heat = 72.0;
     s.renderWorld();
     expect(s.overheatReticleLabel.setTextCalls).toBe(reticleCallsAt60 + 1);
-    expect(s.overheatReticleLabel.text).toBe('过热 62%');
+    expect(s.overheatReticleLabel.text).toBe('待冷 62%');
   });
 });
 
@@ -2612,6 +2612,9 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
     expect(s.hordeSpecialFx.getActiveSpitsView()[0]?.impactAlpha).toBeGreaterThan(0.45);
 
     // Breached (removed) asher emitting turret_hit STILL cleans up state and emits full shatter
+    // [R65-F1]: living ember-spitter droplet sparks on tick 120 arm shared 340ms sparkBrightCooldownMs,
+    // so advance visual cooldowns past 340ms before verifying an isolated breach shatter burst.
+    s.updateVisualEffects(340, 340, 0);
     s.hitFlashController.trigger('888', 60, false);
     s.hpTrailMap.set(888, { ratio: 0.5, holdMs: 220 });
     for (const p of s.particles) {
@@ -3492,8 +3495,22 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
             : liveRing!.color === 0xd99226 || liveRing!.color === 0xf59e0b
               ? 0xfbbf24
               : liveRing!.color;
-      const targetColor = flashEnabled && flashIntensity > 0 ? mappedFlashColor : 0xd4a56a;
-      const hit = captured.find((c) => c.color === targetColor);
+      // [Commit #44 / #161] Foreground ring smoothly interpolates 0xd4a56a -> mappedFlashColor
+      // across flashIntensity in [0, 1] strictly above Pass-1 dark backing (last 0x0d1015 on fxGfx).
+      // Note: single-kill 0xf8fafc rings taper alpha down to 0.61 at 25%..50%, so pick the immediate Pass-2 fill!
+      let lastBackingIdx = -1;
+      for (let i = captured.length - 1; i >= 0; i -= 1) {
+        if (captured[i]!.color === 0x0d1015) {
+          lastBackingIdx = i;
+          break;
+        }
+      }
+      const hit =
+        !flashEnabled || flashIntensity <= 0
+          ? captured.find((c, idx) => idx > lastBackingIdx && c.color === 0xd4a56a)
+          : flashIntensity >= 1
+            ? captured.find((c, idx) => idx > lastBackingIdx && c.color === mappedFlashColor)
+            : captured.find((c, idx) => idx > lastBackingIdx && c.color !== 0x0d1015);
       expect(hit).toBeDefined();
       return hit!;
     };

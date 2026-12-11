@@ -1170,4 +1170,280 @@ describe('Quality Audit Regression Reproduction & Fixes (Recent Audio Commits)',
       engine.dispose();
     }
   });
+
+  it('[Merge Audit P1 #1] backwards clock jump (10.0 -> 0.0) clears stale t=0 lastPlayedMs with zero MapIterator GC while preserving [R49-D4] re-entrant rollback', () => {
+    // Part A: 0.0 -> 10.0 -> 0.0 must clear stale t=0 throttle entry without Map.prototype.entries allocation
+    {
+      const { ctx, engine } = createHarness(8);
+      ctx.currentTime = 0.0;
+      expect(engine.playBunkerCriticalAlert(0.1)).toBe(true);
+
+      // Advance clock and play another cue so lastObservedTimeSec = 10.0
+      ctx.currentTime = 10.0;
+      expect(engine.playFire('ashrain', 0.2)).toBe(true);
+
+      // Reset audio clock back to 0.0 (context recreation / timeline reset)
+      const entriesSpy = vi.spyOn(Map.prototype, 'entries');
+      try {
+        ctx.currentTime = 0.0;
+        expect(engine.playBunkerCriticalAlert(0.1)).toBe(true);
+        expect(entriesSpy).not.toHaveBeenCalled();
+      } finally {
+        entriesSpy.mockRestore();
+      }
+      engine.dispose();
+    }
+
+    // Part B: [R49-D4] re-entrant 1.25 -> 1.65 -> 1.35 keeps outer voice alive & throttled without false rollback wipe
+    {
+      const { ctx, engine } = createHarness(8);
+      ctx.currentTime = 1.25;
+      let reentered = false;
+      ctx.onOscCreated = () => {
+        if (reentered) return;
+        reentered = true;
+        ctx.currentTime = 1.65;
+        expect(engine.playBossPhaseChange(2)).toBe(true);
+      };
+
+      expect(engine.playAsherEnrage()).toBe(true);
+      ctx.onOscCreated = undefined;
+
+      // Follow-up asher_enrage at t=1.35 (within 220ms throttle of 1.25s, after commitVoice lowered lastObservedTimeSec to 1.25)
+      // must remain throttled (proving 1.35 did NOT trigger a spurious rollback wipe of lastPlayedMs)
+      ctx.currentTime = 1.35;
+      expect(engine.playAsherEnrage()).toBe(false);
+      // Both inner boss phase change (t=1.65) and outer asher enrage (t=1.25) were committed,
+      // and outer asher_enrage (expires ~1.555s) remains alive at t=1.35
+      expect(engine.getTelemetry().playedCount).toBe(2);
+      expect(engine.getTelemetry().activeVoices).toBe(1);
+      engine.dispose();
+    }
+  });
+
+  it('[Merge Audit P1 #2] playBossAbility & consumeSimEvents reject invalid phase on counterplay abilities and clear nextVoicePan', () => {
+    const { ctx, engine } = createHarness(8);
+    ctx.currentTime = 2.0;
+
+    // 1. charge_interrupt with invalid phase -> rejected & clears nextVoicePan
+    engine.setNextVoicePan(0.85);
+    expect(
+      engine.playBossAbility(
+        'charge_interrupt',
+        'invalid' as unknown as BossAbilityPhase,
+      ),
+    ).toBe(false);
+    expect(engine.getTelemetry().activeVoices).toBe(0);
+
+    // 2. shield_tether counterplay (value = 0) with prototype-polluting phase -> rejected
+    engine.setNextVoicePan(-0.75);
+    expect(
+      engine.playBossAbility(
+        'shield_tether',
+        '__proto__' as unknown as BossAbilityPhase,
+        0,
+      ),
+    ).toBe(false);
+    expect(engine.getTelemetry().activeVoices).toBe(0);
+
+    // 3. heat_flare counterplay break (counterplayBreak = true) with undefined phase -> rejected
+    engine.setNextVoicePan(0.6);
+    expect(
+      engine.playBossAbility(
+        'heat_flare',
+        undefined as unknown as BossAbilityPhase,
+        0,
+        0,
+        true,
+      ),
+    ).toBe(false);
+    expect(engine.getTelemetry().activeVoices).toBe(0);
+
+    // Verify nextVoicePan was cleared (internal field check + next unpanned play succeeds cleanly)
+    const internal = engine as unknown as { nextVoicePan: number };
+    expect(internal.nextVoicePan).toBe(0);
+
+    // 4. consumeSimEvents rejects invalid phase for charge_interrupt & counterplay boss abilities
+    const playedBefore = engine.getTelemetry().playedCount;
+    engine.consumeSimEvents([
+      {
+        type: 'boss_ability',
+        tick: 10,
+        bossId: 1,
+        bossKind: 'tidebringer-ironspine',
+        abilityKind: 'charge_interrupt',
+        phase: 'invalid' as unknown as BossAbilityPhase,
+        x: 120,
+        y: 260,
+      },
+      {
+        type: 'boss_ability',
+        tick: 10,
+        bossId: 2,
+        bossKind: 'tidebringer-kiln-overseer',
+        abilityKind: 'shield_tether',
+        phase: 'bogus' as unknown as BossAbilityPhase,
+        x: 240,
+        y: 260,
+        value: 0,
+      },
+      {
+        type: 'boss_ability',
+        tick: 10,
+        bossId: 3,
+        bossKind: 'tidebringer-ashen-crown',
+        abilityKind: 'heat_flare',
+        phase: 'bogus' as unknown as BossAbilityPhase,
+        x: 360,
+        y: 260,
+        counterplayBreak: true,
+      },
+    ]);
+    expect(engine.getTelemetry().playedCount).toBe(playedBefore);
+    engine.dispose();
+  });
+
+  it('[Merge Audit P2 #3] consumeSimEvents slag_mine_detonate preserves finite pan X when empowered follow-up has NaN X', () => {
+    const { ctx, engine } = createHarness(8);
+    engine.setSpatialBounds(0, 540);
+    const panSpy = vi.spyOn(engine, 'setNextVoicePanFromX');
+    const detSpy = vi.spyOn(engine, 'playSlagMineDetonate');
+
+    // Case A: non-empowered finite x=60 followed by empowered NaN x -> keeps x=60 and promotes empowered=true
+    ctx.currentTime = 2.0;
+    engine.consumeSimEvents([
+      {
+        type: 'slag_mine_detonate',
+        tick: 5,
+        deployableId: 1,
+        x: 60,
+        y: 300,
+        radiusPx: 64,
+        damage: 40,
+        empowered: false,
+        hitCount: 2,
+      },
+      {
+        type: 'slag_mine_detonate',
+        tick: 5,
+        deployableId: 2,
+        x: Number.NaN,
+        y: 300,
+        radiusPx: 80,
+        damage: 75,
+        empowered: true,
+        hitCount: 4,
+      },
+    ]);
+    expect(detSpy).toHaveBeenCalledTimes(1);
+    expect(detSpy).toHaveBeenLastCalledWith(true);
+    expect(panSpy).toHaveBeenCalledWith(60);
+
+    // Case B: non-empowered finite x=60 followed by empowered finite x=480 -> empowered finite x=480 wins
+    panSpy.mockClear();
+    detSpy.mockClear();
+    ctx.currentTime = 3.0;
+    engine.consumeSimEvents([
+      {
+        type: 'slag_mine_detonate',
+        tick: 6,
+        deployableId: 3,
+        x: 60,
+        y: 300,
+        radiusPx: 64,
+        damage: 40,
+        empowered: false,
+        hitCount: 1,
+      },
+      {
+        type: 'slag_mine_detonate',
+        tick: 6,
+        deployableId: 4,
+        x: 480,
+        y: 300,
+        radiusPx: 80,
+        damage: 75,
+        empowered: true,
+        hitCount: 3,
+      },
+    ]);
+    expect(detSpy).toHaveBeenCalledTimes(1);
+    expect(detSpy).toHaveBeenLastCalledWith(true);
+    expect(panSpy).toHaveBeenCalledWith(480);
+    engine.dispose();
+  });
+
+  it('[Merge Audit P2 #4] playMultiKillSweep & playBunkerCriticalAlert stamp outer slotNowMs even when renderVoice re-enters prepareVoiceSlot', () => {
+    // Part A: playMultiKillSweep(3 & 7, hasWarder=true) stamps kill:warder with outer slotNowMs (WARDER_COLLAPSE_THROTTLE_MS = 75ms)
+    for (const count of [3, 7] as const) {
+      const { ctx, engine } = createHarness(8);
+      ctx.currentTime = 2.0;
+      let reentered = false;
+      ctx.onOscCreated = () => {
+        if (reentered) return;
+        reentered = true;
+        // Re-entrantly advance clock by 40ms and overwrite preparedSlotScratch.nowMs -> 2040
+        ctx.currentTime = 2.04;
+        engine.playHit({ hardness: 0.4, damage: 12, isCrit: false, armorMitigated: false });
+      };
+      expect(engine.playMultiKillSweep(count, false, true)).toBe(true);
+      ctx.onOscCreated = undefined;
+
+      // At t=2.090 (90ms > 75ms after outer 2.000, but 50ms < 75ms after inner 2.040):
+      // Must succeed if kill:warder stamped outer slotNowMs=2000; would throttle if clobbered to 2040!
+      ctx.currentTime = 2.09;
+      expect(engine.playWarderBarrierCollapse(), `count=${count} warder cooldown uses outer slotNowMs`).toBe(true);
+      engine.dispose();
+    }
+
+    // Part B: playBunkerCriticalAlert (throttle = 1400ms)
+    {
+      const { ctx, engine } = createHarness(8);
+      ctx.currentTime = 2.0;
+      let reentered = false;
+      ctx.onOscCreated = () => {
+        if (reentered) return;
+        reentered = true;
+        // Re-entrantly advance clock by 500ms and overwrite preparedSlotScratch.nowMs -> 2500
+        ctx.currentTime = 2.5;
+        engine.playHit({ hardness: 0.4, damage: 12, isCrit: false, armorMitigated: false });
+      };
+      expect(engine.playBunkerCriticalAlert(0.1)).toBe(true);
+      ctx.onOscCreated = undefined;
+
+      // At t=3.45 (1450ms after outer 2.000, only 950ms after inner 2.500):
+      // Must succeed if outer slotNowMs=2000 was captured, would throttle if clobbered to 2500!
+      ctx.currentTime = 3.45;
+      expect(engine.playBunkerCriticalAlert(0.1)).toBe(true);
+      engine.dispose();
+    }
+  });
+
+  it('[Merge Audit P2 #5] re-entrant preemption of the same active voice increments preemptCount once, not twice', () => {
+    const { ctx, engine } = createHarness(1);
+    ctx.currentTime = 2.0;
+    expect(engine.playFire('ashrain', 0.2)).toBe(true);
+    expect(engine.getTelemetry().activeVoices).toBe(1);
+    expect(engine.getTelemetry().preemptCount).toBe(0);
+
+    // Hook the active Priority-1 voice's gain node so its fade-out cancelScheduledValues re-entrantly triggers Priority-4 preemption
+    const victimGain = ctx.gains[ctx.gains.length - 1]!;
+    const origCancel = victimGain.gain.cancelScheduledValues.bind(victimGain.gain);
+    let reentered = false;
+    victimGain.gain.cancelScheduledValues = (t: number) => {
+      origCancel(t);
+      if (reentered) return;
+      reentered = true;
+      // Inner Priority-4 voice preempts the SAME Priority-1 victim first
+      expect(engine.playBossSpawn('ironspine_horn')).toBe(true);
+    };
+
+    // Outer Priority-3 voice initiates preemption on the same victim
+    ctx.currentTime = 2.05;
+    const outerPlayed = engine.playEnemyShieldBreak(true);
+    expect(outerPlayed).toBe(false);
+    expect(engine.getTelemetry().preemptCount).toBe(1);
+    expect(engine.getTelemetry().activeVoices).toBe(1);
+    engine.dispose();
+  });
 });

@@ -18,8 +18,10 @@ import type {
   AudioBufferLike,
   AudioBufferSourceNodeLike,
   AudioContextLike,
+  AudioEndedHandler,
   AudioNodeLike,
   AudioParamLike,
+  AudioScheduledSourceNodeLike,
   AudioSettings,
   AudioTelemetrySnapshot,
   AudioToneShape,
@@ -53,9 +55,27 @@ import {
   type MusicTelemetrySnapshot,
 } from './musicEngine.ts';
 
+export interface BossAbilityEventLike {
+  readonly type: 'boss_ability';
+  readonly tick?: number | undefined;
+  readonly targetId?: number | undefined;
+  readonly kind?: string | undefined;
+  readonly abilityKind: BossAbilityKind;
+  readonly phase: BossAbilityPhase;
+  readonly x?: number | undefined;
+  readonly y?: number | undefined;
+  readonly value?: number | undefined;
+  readonly backfireShieldDamage?: number | undefined;
+  readonly counterplayBreak?: boolean | undefined;
+  readonly [key: string]: unknown;
+}
+
+export type BossInterruptAudioVariant = 'standard' | 'shield_shatter' | 'bare_core_backfire';
+
 export type SoundEngineEvent =
   | SimEvent
   | BossWarningEventLike
+  | BossAbilityEventLike
   | ThrottleChangeEventLike
   | MortarDetonateEventLike
   | BladePhaseEventLike;
@@ -152,6 +172,7 @@ interface BossSpawnAudioRecipe {
     readonly endHz: number;
     readonly q: number;
   };
+  readonly noiseStartHz: number;
   readonly noiseFilter: {
     readonly type: BiquadFilterType;
     readonly startHz: number;
@@ -164,24 +185,28 @@ const BOSS_SPAWN_RECIPES: Readonly<Record<BossAudioProfile, BossSpawnAudioRecipe
     shape: 'sawtooth',
     freqs: [55, 55.8],
     hornFilter: { type: 'lowpass', startHz: 240, midHz: 620, midRatio: 0.32, endHz: 200, q: 2.0 },
+    noiseStartHz: 320,
     noiseFilter: { type: 'lowpass', startHz: 320, q: 1.0 },
   },
   molten_siren: {
     shape: 'triangle',
     freqs: [73.4, 74.3],
     hornFilter: { type: 'lowpass', startHz: 320, midHz: 860, midRatio: 0.34, endHz: 260, q: 2.2 },
+    noiseStartHz: 420,
     noiseFilter: { type: 'lowpass', startHz: 420, q: 1.0 },
   },
   abyss_drone: {
     shape: 'sawtooth',
     freqs: [46, 46.8],
     hornFilter: { type: 'lowpass', startHz: 190, midHz: 520, midRatio: 0.3, endHz: 155, q: 2.4 },
+    noiseStartHz: 260,
     noiseFilter: { type: 'lowpass', startHz: 260, q: 1.0 },
   },
   finale_brass_choir: {
     shape: 'sawtooth',
     freqs: [36.7, 73.4],
     hornFilter: { type: 'lowpass', startHz: 280, midHz: 780, midRatio: 0.32, endHz: 220, q: 2.1 },
+    noiseStartHz: 360,
     noiseFilter: { type: 'lowpass', startHz: 360, q: 1.0 },
   },
 };
@@ -193,15 +218,16 @@ const BOSS_PHASE_PITCH_MULT: Readonly<Record<BossAudioProfile, number>> = {
   finale_brass_choir: 1.08,
 };
 const TAIL_FADE_SEC = 0.005;
+const PREEMPT_STOP_OFFSET_SEC = TAIL_FADE_SEC + 0.001;
+const PREEMPT_EXPIRE_OFFSET_SEC = TAIL_FADE_SEC + 0.002;
 const STOP_PAD_SEC = 0.005;
-const PREEMPT_FADE_EXP_SEC = 0.002;
-const PREEMPT_FADE_TOTAL_SEC = PREEMPT_FADE_EXP_SEC + TAIL_FADE_SEC;
-const PREEMPT_STOP_PAD_SEC = 0.01;
-const PREEMPT_EXPIRY_SEC = 0.012;
-const MAX_FADING_VOICE_HANDLES = 32;
 const VOICE_EXPIRY_MARGIN_SEC = 0.02;
 const MUTE_RAMP_SEC = 0.015;
 const NOISE_BUFFER_DURATION_SEC = 1.0;
+const VOICE_POOL_SPARE_SLOTS = 6;
+const INITIAL_POOLED_SOURCE_CAPACITY = 14;
+const ONENDED_EPOCH_COUNT = 4;
+const ONENDED_EPOCH_MASK = ONENDED_EPOCH_COUNT - 1;
 const MAX_SAFE_AUDIO_TIME_SEC = 1e9;
 const MAX_SAFE_SCHEDULE_TIME_SEC = MAX_SAFE_AUDIO_TIME_SEC + 60;
 const MAX_SAFE_MUSIC_TIME_SEC = 31_535_940;
@@ -310,6 +336,8 @@ const BOSS_ABILITY_THROTTLE_KEYS: Readonly<
 const THROTTLE_CHANGE_THROTTLE_MS = 45;
 const REDLINE_ENTER_THROTTLE_MS = 750;
 export const REDLINE_WARN_COOLDOWN_MS = 900;
+export const THERMAL_BRINK_TICK_COOLDOWN_MS = 850;
+export const CHAMBER_READY_CLICK_COOLDOWN_MS = 260;
 export const HEAT_VENT_COOLDOWN_MS = 260;
 export const OVERHEAT_LOCKED_CLICK_COOLDOWN_MS = 280;
 export const OVERHEAT_MISFIRE_COOLDOWN_MS = 320;
@@ -323,6 +351,7 @@ export const FLARE_SKITTER_DETONATE_THROTTLE_MS = 130;
 export const CINDER_BROOD_SPLIT_THROTTLE_MS = 140;
 export const BARRIER_DEFLECT_THROTTLE_MS = 55;
 export const SHIELD_BLOCK_CLANG_THROTTLE_MS = 36;
+export const ASHLING_SHIELD_SHATTER_THROTTLE_MS = 65;
 export const GUARDRAIL_BOUNCE_THROTTLE_MS = 42;
 export const OVERKILL_BLAST_THROTTLE_MS = 65;
 export const EMBER_DETONATE_THROTTLE_MS = 75;
@@ -334,6 +363,18 @@ export const QUENCH_CONE_THROTTLE_MS = 120;
 export const FUEL_AIR_BLAST_THROTTLE_MS = 95;
 export const BULWARK_SLAM_THROTTLE_MS = 130;
 export const PAIN_SHACKLE_LINK_THROTTLE_MS = 85;
+export const FURNACE_BLAST_THROTTLE_MS = 120;
+export const RESONANCE_CRATER_THROTTLE_MS = 120;
+export const CAPACITOR_STRIKE_THROTTLE_MS = 95;
+export const SLAG_MINE_DETONATE_THROTTLE_MS = 100;
+export const CINDERLET_DETONATE_THROTTLE_MS = 75;
+export const TRENCH_SPIKE_THROTTLE_MS = 115;
+export const EMERGENCY_BULKHEAD_THROTTLE_MS = 250;
+export const SLAG_CONTAGION_THROTTLE_MS = 85;
+export const BOSS_INTERRUPT_STAGGER_THROTTLE_MS = 200;
+export const BOSS_TETHER_BREAK_THROTTLE_MS = 150;
+export const COOLANT_BACKWASH_SNAP_THROTTLE_MS = 220;
+export const BOSS_HEAT_FLARE_DEFLECT_THROTTLE_MS = 200;
 export const CARD_DEAL_THROTTLE_MS = 120;
 export const CARD_HOVER_THROTTLE_MS = 45;
 export const ARMORY_ACTION_THROTTLE_MS = 55;
@@ -354,143 +395,48 @@ interface GlobalAudioScope {
   readonly webkitAudioContext?: AudioContextConstructorLike;
 }
 
-type ScheduledSourceKind = 'oscillator' | 'buffer';
-
-interface MutableScheduledSourceSlot {
-  kind: ScheduledSourceKind;
-  source: OscillatorNodeLike | AudioBufferSourceNodeLike | null;
+interface PooledSourceEntry {
+  kind: 'oscillator' | 'buffer';
+  source: AudioScheduledSourceNodeLike | null;
+  bufferSource: AudioBufferSourceNodeLike | null;
   startTime: number;
   stopTime: number;
   bufferOffset: number;
   ended: boolean;
-  generation: number;
-  readonly onEnded: (this: unknown, ev?: unknown) => void;
+  readonly onEndedByEpoch: readonly AudioEndedHandler[];
 }
 
-interface MutableGainEnvelopeSlot {
-  gainNode: GainNodeLike | null;
-  startTime: number;
-  attackEnd: number;
-  sustainEnd: number;
-  expEnd: number;
-  endTime: number;
-  peakGain: number;
+interface AudioParamWithCancelAndHoldLike extends AudioParamLike {
+  cancelAndHoldAtTime?(cancelTime: number): unknown;
 }
 
 type VoicePriority = 1 | 2 | 3 | 4;
 type VoiceCategory = 0 | 1 | 2;
-
 const VOICE_CATEGORY_OTHER: VoiceCategory = 0;
 const VOICE_CATEGORY_FIRE: VoiceCategory = 1;
 const VOICE_CATEGORY_HIT: VoiceCategory = 2;
 
-interface VoiceHandleRuntime {
-  releaseVoiceHandle(handle: ActiveVoiceHandle, stopSources: boolean): void;
-  fadeOutVoiceHandle(handle: ActiveVoiceHandle, fadeStartSec: number): boolean;
-}
-
-interface ActiveVoiceHandle {
+interface PooledVoiceRecord {
+  readonly poolIndex: number;
+  readonly nodes: AudioNodeLike[];
+  readonly gainNodes: GainNodeLike[];
+  readonly scheduledSources: PooledSourceEntry[];
+  readonly startedSources: AudioScheduledSourceNodeLike[];
+  scheduledCount: number;
+  remainingSources: number;
+  generation: number;
+  epoch: number;
+  inUse: boolean;
+  released: boolean;
+  fadingOut: boolean;
   tag: string;
   category: VoiceCategory;
   priority: VoicePriority;
   startedAtSec: number;
   expiresAtSec: number;
   fadeStartedAtSec: number;
-  fadeExpiresAtSec: number;
-  generation: number;
-  released: boolean;
-  fading: boolean;
-  inPool: boolean;
-  remainingSources: number;
-  sourceCount: number;
-  envelopeCount: number;
   panner: StereoPannerNodeLike | null;
   panRecentered: boolean;
-  readonly nodes: AudioNodeLike[];
-  readonly sources: MutableScheduledSourceSlot[];
-  readonly envelopes: MutableGainEnvelopeSlot[];
-  release(stopSources?: boolean): void;
-  fadeOutAndRelease(fadeStartSec: number): boolean;
-}
-
-function createSourceSlot(handle: ActiveVoiceHandle): MutableScheduledSourceSlot {
-  const slot: MutableScheduledSourceSlot = {
-    kind: 'oscillator',
-    source: null,
-    startTime: 0,
-    stopTime: 0,
-    bufferOffset: 0,
-    ended: true,
-    generation: 0,
-    onEnded: function onSourceSlotEnded(this: unknown, ev?: unknown): void {
-      if (slot.ended || handle.released || slot.generation !== handle.generation) {
-        return;
-      }
-      const activeSource = slot.source;
-      if (activeSource === null) {
-        return;
-      }
-      if (this !== undefined && this !== null && this !== activeSource) {
-        return;
-      }
-      if (
-        ev !== undefined &&
-        ev !== null &&
-        typeof ev === 'object' &&
-        'target' in ev &&
-        (ev as { readonly target?: unknown }).target !== undefined &&
-        (ev as { readonly target?: unknown }).target !== null &&
-        (ev as { readonly target?: unknown }).target !== activeSource
-      ) {
-        return;
-      }
-      slot.ended = true;
-      slot.generation = 0;
-      slot.source = null;
-      activeSource.onended = null;
-      safeDisconnect(activeSource);
-      handle.remainingSources -= 1;
-      if (handle.remainingSources <= 0) {
-        handle.release(false);
-      }
-    },
-  };
-  return slot;
-}
-
-class PooledVoiceHandle implements ActiveVoiceHandle {
-  tag = '';
-  category: VoiceCategory = VOICE_CATEGORY_OTHER;
-  priority: VoicePriority = 1;
-  startedAtSec = 0;
-  expiresAtSec = 0;
-  fadeStartedAtSec = 0;
-  fadeExpiresAtSec = 0;
-  generation = 0;
-  released = true;
-  fading = false;
-  inPool = false;
-  remainingSources = 0;
-  sourceCount = 0;
-  envelopeCount = 0;
-  panner: StereoPannerNodeLike | null = null;
-  panRecentered = false;
-  readonly nodes: AudioNodeLike[] = [];
-  readonly sources: MutableScheduledSourceSlot[] = [];
-  readonly envelopes: MutableGainEnvelopeSlot[] = [];
-  private readonly runtime: VoiceHandleRuntime;
-
-  constructor(runtime: VoiceHandleRuntime) {
-    this.runtime = runtime;
-  }
-
-  release(stopSources = false): void {
-    this.runtime.releaseVoiceHandle(this, stopSources);
-  }
-
-  fadeOutAndRelease(fadeStartSec: number): boolean {
-    return this.runtime.fadeOutVoiceHandle(this, fadeStartSec);
-  }
 }
 
 interface MutablePreparedVoiceSlot {
@@ -499,7 +445,8 @@ interface MutablePreparedVoiceSlot {
   priority: VoicePriority;
   nowSec: number;
   nowMs: number;
-  preemptCandidate: ActiveVoiceHandle | null;
+  preemptCandidate: PooledVoiceRecord | null;
+  preemptCandidateGeneration: number;
   pan: number;
 }
 
@@ -509,8 +456,9 @@ interface PreparedVoiceSlot {
   readonly priority: VoicePriority;
   readonly nowSec: number;
   readonly nowMs: number;
-  readonly preemptCandidate: ActiveVoiceHandle | null;
-  readonly pan?: number | undefined;
+  readonly preemptCandidate: PooledVoiceRecord | null;
+  readonly preemptCandidateGeneration: number;
+  readonly pan: number;
 }
 
 interface MutablePlayHitSoundOptions {
@@ -703,6 +651,35 @@ function sanitizeThrottleTier(value: number, fallback: 0 | 1 | 2 | 3 = 0): 0 | 1
   return 3;
 }
 
+const BOSS_TETHER_BATCH_SCRATCH_CAP = 8;
+const BOSS_TARGET_ID_UNKNOWN = -1;
+
+function normalizeBossTargetId(targetId: number | undefined): number {
+  return typeof targetId === 'number' && Number.isFinite(targetId)
+    ? Math.trunc(targetId) | 0
+    : BOSS_TARGET_ID_UNKNOWN;
+}
+
+function containsInt32(buf: Int32Array, count: number, value: number): boolean {
+  for (let i = 0; i < count; i += 1) {
+    if (buf[i] === value) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function pushUniqueInt32(buf: Int32Array, count: number, value: number): number {
+  if (containsInt32(buf, count, value)) {
+    return count;
+  }
+  if (count >= buf.length) {
+    return -1;
+  }
+  buf[count] = value;
+  return count + 1;
+}
+
 function sanitizePiercedCount(value: number | undefined): number {
   if (value === undefined || !Number.isFinite(value) || value <= 0) {
     return 0;
@@ -750,6 +727,29 @@ function isPureShieldAbsorbHit(
   return true;
 }
 
+function sanitizeAudioTimeSec(raw: number, maxSec: number): number {
+  return Number.isFinite(raw) && raw >= 0 && raw <= maxSec ? raw : 0;
+}
+
+function classifyVoiceCategory(throttleKey: string): VoiceCategory {
+  if (
+    throttleKey.startsWith('fire:') ||
+    throttleKey.startsWith('turret_fire:') ||
+    throttleKey.startsWith('deployable_fire:') ||
+    throttleKey === 'card:deployable_fire'
+  ) {
+    return VOICE_CATEGORY_FIRE;
+  }
+  if (
+    throttleKey.startsWith('hit:') &&
+    throttleKey !== 'hit:shield_break' &&
+    throttleKey !== 'hit:shield_break:boss'
+  ) {
+    return VOICE_CATEGORY_HIT;
+  }
+  return VOICE_CATEGORY_OTHER;
+}
+
 function dbToGain(db: number): number {
   return Math.pow(10, db / 20);
 }
@@ -759,10 +759,6 @@ function safeExpValue(value: number): number {
     return MIN_EXP_VALUE;
   }
   return value;
-}
-
-function sanitizeAudioTimeSec(raw: number, maxSec: number): number {
-  return Number.isFinite(raw) && raw >= 0 && raw <= maxSec ? raw : 0;
 }
 
 function safeFreqHz(hz: number, maxFreqHz: number): number {
@@ -798,69 +794,78 @@ function safeDisconnect(node: AudioNodeLike | null | undefined): void {
   }
 }
 
-function safeStop(
-  source: { stop(when?: number): void } | null | undefined,
-  when?: number,
-): void {
+function safeStop(source: { stop(when?: number): void } | null | undefined): void {
   if (!source) {
     return;
   }
   try {
-    if (when !== undefined) {
-      source.stop(when);
-    } else {
-      source.stop();
-    }
+    source.stop();
   } catch {
     // Ignore sources that have not started or already ended.
   }
 }
 
-function sampleScheduledGainEnvelope(env: MutableGainEnvelopeSlot, t: number): number {
-  if (!Number.isFinite(t) || t <= env.startTime || t >= env.endTime) {
-    return 0;
+function safeStopAt(
+  source: { stop(when?: number): void } | null | undefined,
+  when: number,
+): void {
+  if (!source) {
+    return;
   }
-  if (t < env.attackEnd) {
-    const span = env.attackEnd - env.startTime;
-    const ratio = span > 0 ? (t - env.startTime) / span : 1;
-    return env.peakGain * Math.max(0, Math.min(1, ratio));
-  }
-  if (t <= env.sustainEnd) {
-    return env.peakGain;
-  }
-  if (t < env.expEnd) {
-    const span = env.expEnd - env.sustainEnd;
-    if (span <= 0) {
-      return MIN_EXP_VALUE;
+  try {
+    source.stop(when);
+  } catch {
+    try {
+      source.stop();
+    } catch {
+      // Ignore sources that have not started or already ended.
     }
-    const ratio = Math.max(0, Math.min(1, (t - env.sustainEnd) / span));
-    return env.peakGain * Math.pow(MIN_EXP_VALUE / env.peakGain, ratio);
   }
-  const tailSpan = env.endTime - env.expEnd;
-  if (tailSpan <= 0) {
-    return 0;
-  }
-  const tailRatio = Math.max(0, Math.min(1, (t - env.expEnd) / tailSpan));
-  return MIN_EXP_VALUE * (1 - tailRatio);
 }
 
-function classifyVoiceCategory(throttleKey: string): VoiceCategory {
+function rampGainNodeToZero(
+  gainNode: GainNodeLike,
+  fadeStart: number,
+  fadeEnd: number,
+): boolean {
+  const gainParam = gainNode.gain as AudioParamWithCancelAndHoldLike | undefined;
   if (
-    throttleKey.startsWith('fire:') ||
-    throttleKey.startsWith('turret_fire:') ||
-    throttleKey.startsWith('deployable_fire:') ||
-    throttleKey === 'card:deployable_fire'
+    gainParam === undefined ||
+    gainParam === null ||
+    typeof gainParam.linearRampToValueAtTime !== 'function'
   ) {
-    return VOICE_CATEGORY_FIRE;
+    return false;
   }
-  if (
-    throttleKey.startsWith('hit:') &&
-    throttleKey !== 'hit:shield_break' &&
-    throttleKey !== 'hit:shield_break:boss'
-  ) {
-    return VOICE_CATEGORY_HIT;
+  try {
+    let held = false;
+    if (typeof gainParam.cancelAndHoldAtTime === 'function') {
+      try {
+        gainParam.cancelAndHoldAtTime(fadeStart);
+        held = true;
+      } catch {
+        held = false;
+      }
+    }
+    if (!held) {
+      if (
+        typeof gainParam.cancelScheduledValues !== 'function' ||
+        typeof gainParam.setValueAtTime !== 'function'
+      ) {
+        return false;
+      }
+      const rawCurrent = gainParam.value;
+      const anchor =
+        Number.isFinite(rawCurrent) && rawCurrent > MIN_EXP_VALUE
+          ? rawCurrent
+          : MIN_EXP_VALUE;
+      gainParam.cancelScheduledValues(fadeStart);
+      gainParam.setValueAtTime(anchor, fadeStart);
+    }
+    gainParam.linearRampToValueAtTime(0, fadeEnd);
+    return true;
+  } catch {
+    return false;
   }
-  return VOICE_CATEGORY_OTHER;
 }
 
 function defaultContextFactory(): AudioContextLike | null {
@@ -879,7 +884,6 @@ function defaultContextFactory(): AudioContextLike | null {
 export class ProceduralSoundEngine {
   private readonly contextFactory: () => AudioContextLike | null;
   private readonly maxVoices: number;
-  private readonly maxVoiceHandlePoolSize: number;
   private readonly fireCategoryBudget: number;
   private readonly hitCategoryBudget: number;
   private readonly baseSeed: number;
@@ -923,17 +927,15 @@ export class ProceduralSoundEngine {
   private peakActiveVoices = 0;
   private preemptCount = 0;
 
-  private readonly activeVoiceHandles: ActiveVoiceHandle[] = [];
-  private readonly fadingVoiceHandles: ActiveVoiceHandle[] = [];
-  private readonly freeVoiceHandlePool: ActiveVoiceHandle[] = [];
-  private activeBossClimaxHandle: ActiveVoiceHandle | null = null;
+  private readonly activeVoiceHandles: PooledVoiceRecord[] = [];
+  private readonly fadingVoiceHandles: PooledVoiceRecord[] = [];
+  private readonly voiceRecordPool: PooledVoiceRecord[];
+  private readonly freeVoiceQueue: PooledVoiceRecord[];
+  private freeVoiceHead = 0;
+  private freeVoiceTail = 0;
+  private freeVoiceCount = 0;
+  private activeBossClimaxHandle: PooledVoiceRecord | null = null;
   private activeBossClimaxGeneration = 0;
-  private readonly voiceHandleRuntime: VoiceHandleRuntime = {
-    releaseVoiceHandle: (handle, stopSources) => {
-      this.releaseVoiceHandle(handle, stopSources);
-    },
-    fadeOutVoiceHandle: (handle, fadeStartSec) => this.fadeOutVoiceHandle(handle, fadeStartSec),
-  };
   private readonly lastPlayedMs = new Map<string, number>();
   private readonly preparedSlotScratch: MutablePreparedVoiceSlot = {
     throttleKey: '',
@@ -942,6 +944,7 @@ export class ProceduralSoundEngine {
     nowSec: 0,
     nowMs: 0,
     preemptCandidate: null,
+    preemptCandidateGeneration: 0,
     pan: 0,
   };
   private readonly hitOptsScratch: MutablePlayHitSoundOptions = {
@@ -955,6 +958,9 @@ export class ProceduralSoundEngine {
     bypassedShield: undefined,
     impactTier: undefined,
   };
+  private readonly bossPhaseTargetIdsScratch = new Int32Array(BOSS_TETHER_BATCH_SCRATCH_CAP);
+  private readonly bossTetherLockTargetIdsScratch = new Int32Array(BOSS_TETHER_BATCH_SCRATCH_CAP);
+  private readonly bossTetherBreakTargetIdsScratch = new Int32Array(BOSS_TETHER_BATCH_SCRATCH_CAP);
   private readonly toneFilterScratchPool: readonly [
     MutableFilterSpec,
     MutableFilterSpec,
@@ -1162,13 +1168,24 @@ export class ProceduralSoundEngine {
       rawMaxVoices !== undefined && Number.isFinite(rawMaxVoices) && rawMaxVoices >= 1
         ? Math.floor(rawMaxVoices)
         : MAX_VOICES;
-    this.maxVoiceHandlePoolSize = Math.max(48, this.maxVoices + MAX_FADING_VOICE_HANDLES + 4);
     this.fireCategoryBudget = Math.max(4, Math.floor(this.maxVoices * 0.35));
     this.hitCategoryBudget = Math.max(5, Math.floor(this.maxVoices * 0.4));
 
     const rawSeed = opts?.seed ?? DEFAULT_AUDIO_SEED;
     this.baseSeed = hashSeed(rawSeed);
     this.rngState = this.baseSeed;
+
+    const poolCapacity = this.maxVoices + VOICE_POOL_SPARE_SLOTS;
+    this.voiceRecordPool = new Array<PooledVoiceRecord>(poolCapacity);
+    this.freeVoiceQueue = new Array<PooledVoiceRecord>(poolCapacity);
+    for (let i = 0; i < poolCapacity; i += 1) {
+      const record = this.createPooledVoiceRecord(i);
+      this.voiceRecordPool[i] = record;
+      this.freeVoiceQueue[i] = record;
+    }
+    this.freeVoiceHead = 0;
+    this.freeVoiceTail = 0;
+    this.freeVoiceCount = poolCapacity;
   }
 
   get settings(): AudioSettings {
@@ -1566,7 +1583,7 @@ export class ProceduralSoundEngine {
   }
 
   private recenterSfxVoiceListPanners(
-    list: readonly ActiveVoiceHandle[],
+    list: readonly PooledVoiceRecord[],
     now: number,
     isRunning: boolean,
   ): void {
@@ -1711,6 +1728,30 @@ export class ProceduralSoundEngine {
     let hasBulwarkSlam = false;
     let maxBulwarkSlamRadius = 0;
     let bulwarkSlamX = Number.NaN;
+    let hasFurnaceBlast = false;
+    let maxFurnaceStacks = 0;
+    let furnaceX = Number.NaN;
+    let hasResonanceCrater = false;
+    let maxResonanceHitCount = 0;
+    let resonanceX = Number.NaN;
+    let hasCapacitorStrike = false;
+    let maxCapacitorHopCount = 0;
+    let capacitorX = Number.NaN;
+    let hasSlagMineDetonate = false;
+    let slagMineEmpowered = false;
+    let slagMineX = Number.NaN;
+    let hasCinderletDetonate = false;
+    let maxCinderletHitCount = 0;
+    let cinderletX = Number.NaN;
+    let hasTrenchSpike = false;
+    let maxTrenchSpikeHitCount = 0;
+    let trenchSpikeX = Number.NaN;
+    let hasEmergencyBulkhead = false;
+    let maxEmergencyBulkheadInvulnTicks = 0;
+    let hasSlagContagion = false;
+    let maxSlagContagionTargets = 0;
+    let maxSlagContagionChainDepth = 0;
+    let slagContagionX = Number.NaN;
     let piercedHitCount = 0;
     let piercedHitXSum = 0;
     let piercedHitXCount = 0;
@@ -1724,6 +1765,19 @@ export class ProceduralSoundEngine {
     let firstNormalKillKind: string | undefined = undefined;
     let hasCritNormalKill = false;
     let hasWarderKill = false;
+    let bossPhaseCount = 0;
+    let bossPhaseOverflow = false;
+    let hasTurretHit = false;
+    let hasAnyKill = false;
+    let tetherBreakCount = 0;
+    let tetherBreakOverflow = false;
+    let tetherLockCount = 0;
+    let tetherLockOverflow = false;
+    let hasExplicitCounterplayTetherBreak = false;
+    let hasCounterplayHeatFlareVent = false;
+    let bossInterruptVariantRank: 0 | 1 | 2 | 3 = 0;
+    let hasBossInterruptBackfireShield = false;
+    let maxBossInterruptBackfireShield = 0;
 
     try {
       for (let i = 0; i < events.length; i += 1) {
@@ -1825,6 +1879,7 @@ export class ProceduralSoundEngine {
             break;
           }
           case 'kill':
+            hasAnyKill = true;
             if (event.isBoss) {
               this.setNextVoicePanFromX(event.x);
               this.playKill(true, event.kind);
@@ -1854,6 +1909,7 @@ export class ProceduralSoundEngine {
             this.playOverheatBlast();
             break;
           case 'turret_hit': {
+            hasTurretHit = true;
             const hitVariant: TurretHitAudioVariant | undefined =
               event.isSelfBurn === true || event.targetId <= 0
                 ? 'self_burn'
@@ -1890,12 +1946,108 @@ export class ProceduralSoundEngine {
             this.setNextVoicePanFromX(event.x);
             this.playBossSpawn(event.name);
             break;
-          case 'boss_phase_change':
+          case 'boss_phase_change': {
+            const nextPhaseCount = pushUniqueInt32(
+              this.bossPhaseTargetIdsScratch,
+              bossPhaseCount,
+              normalizeBossTargetId(event.targetId),
+            );
+            if (nextPhaseCount < 0) {
+              bossPhaseOverflow = true;
+            } else {
+              bossPhaseCount = nextPhaseCount;
+            }
             this.nextVoicePan = 0;
             this.playBossPhaseChange(event.toForm, event.kind);
             break;
+          }
           case 'boss_ability':
-            this.setNextVoicePanFromX(event.x);
+            if (
+              event.abilityKind === 'heat_flare' &&
+              event.phase === 'trigger' &&
+              'counterplayBreak' in event &&
+              event.counterplayBreak === true &&
+              (event.value === undefined ||
+                (typeof event.value === 'number' && Number.isFinite(event.value) && event.value === 0))
+            ) {
+              hasCounterplayHeatFlareVent = true;
+              break;
+            }
+            if (event.abilityKind === 'charge_interrupt' && event.phase === 'trigger') {
+              const rawBackfireShield =
+                'backfireShieldDamage' in event && typeof event.backfireShieldDamage === 'number'
+                  ? event.backfireShieldDamage
+                  : undefined;
+              const hasShieldBackfire =
+                rawBackfireShield !== undefined &&
+                Number.isFinite(rawBackfireShield) &&
+                rawBackfireShield > 0;
+              const isBareCoreBackfire =
+                !hasShieldBackfire &&
+                'counterplayBreak' in event &&
+                event.counterplayBreak === true &&
+                (event.kind === undefined ||
+                  event.kind === 'tidebringer-ashencrown' ||
+                  event.kind === 'tidebringer-veilcaster');
+              const variantRank: 1 | 2 | 3 = hasShieldBackfire
+                ? 3
+                : isBareCoreBackfire
+                  ? 2
+                  : 1;
+              if (variantRank > bossInterruptVariantRank) {
+                bossInterruptVariantRank = variantRank;
+              }
+              if (hasShieldBackfire) {
+                maxBossInterruptBackfireShield = coalesceMaxFinite(
+                  hasBossInterruptBackfireShield,
+                  maxBossInterruptBackfireShield,
+                  rawBackfireShield,
+                );
+                hasBossInterruptBackfireShield = true;
+              }
+              break;
+            }
+            if (
+              event.abilityKind === 'shield_tether' &&
+              event.phase === 'trigger' &&
+              typeof event.value === 'number' &&
+              Number.isFinite(event.value)
+            ) {
+              if (event.value <= 0) {
+                const counterplayBreak =
+                  'counterplayBreak' in event && typeof event.counterplayBreak === 'boolean'
+                    ? event.counterplayBreak
+                    : undefined;
+                if (counterplayBreak === true) {
+                  hasExplicitCounterplayTetherBreak = true;
+                } else if (counterplayBreak === undefined) {
+                  const nextBreakCount = pushUniqueInt32(
+                    this.bossTetherBreakTargetIdsScratch,
+                    tetherBreakCount,
+                    normalizeBossTargetId(event.targetId),
+                  );
+                  if (nextBreakCount < 0) {
+                    tetherBreakOverflow = true;
+                  } else {
+                    tetherBreakCount = nextBreakCount;
+                  }
+                }
+                break;
+              }
+              const nextLockCount = pushUniqueInt32(
+                this.bossTetherLockTargetIdsScratch,
+                tetherLockCount,
+                normalizeBossTargetId(event.targetId),
+              );
+              if (nextLockCount < 0) {
+                tetherLockOverflow = true;
+              } else {
+                tetherLockCount = nextLockCount;
+              }
+            }
+            this.setNextVoicePanFromX(
+              typeof event.x === 'number' ? event.x : Number.NaN,
+            );
             this.playBossAbility(event.abilityKind, event.phase, event.value);
             break;
           case 'tide_start':
@@ -1975,7 +2127,7 @@ export class ProceduralSoundEngine {
                 painShackleXSum += midX;
                 painShackleXCount += 1;
               }
-            } else {
+            } else if (event.arcSource !== 'capacitor') {
               hasArcChain = true;
               if (Number.isFinite(midX)) {
                 arcChainXSum += midX;
@@ -1998,6 +2150,7 @@ export class ProceduralSoundEngine {
               deployableSpawnX = event.x;
             } else if (
               event.kind === 'arc_pylon' ||
+              (event.kind === 'weld_drone' && deployableSpawnKind !== 'arc_pylon') ||
               (deployableSpawnKind === undefined && event.kind !== undefined)
             ) {
               deployableSpawnKind = event.kind;
@@ -2015,6 +2168,7 @@ export class ProceduralSoundEngine {
               deployableFireX = event.x;
             } else if (
               event.kind === 'arc_pylon' ||
+              (event.kind === 'weld_drone' && deployableFireKind !== 'arc_pylon') ||
               (deployableFireKind === undefined && event.kind !== undefined)
             ) {
               deployableFireKind = event.kind;
@@ -2076,12 +2230,206 @@ export class ProceduralSoundEngine {
             hasBulwarkSlam = true;
             break;
           }
+          case 'furnace_blast': {
+            const prevMax = maxFurnaceStacks;
+            if (
+              shouldPromoteCoalescedX(
+                hasFurnaceBlast,
+                prevMax,
+                event.stacks,
+                furnaceX,
+                event.x,
+              )
+            ) {
+              furnaceX = event.x;
+            }
+            maxFurnaceStacks = coalesceMaxFinite(hasFurnaceBlast, prevMax, event.stacks);
+            hasFurnaceBlast = true;
+            break;
+          }
+          case 'resonance_crater': {
+            const prevMax = maxResonanceHitCount;
+            if (
+              shouldPromoteCoalescedX(
+                hasResonanceCrater,
+                prevMax,
+                event.hitCount,
+                resonanceX,
+                event.x,
+              )
+            ) {
+              resonanceX = event.x;
+            }
+            maxResonanceHitCount = coalesceMaxFinite(hasResonanceCrater, prevMax, event.hitCount);
+            hasResonanceCrater = true;
+            break;
+          }
+          case 'capacitor_strike': {
+            const prevMax = maxCapacitorHopCount;
+            if (
+              shouldPromoteCoalescedX(
+                hasCapacitorStrike,
+                prevMax,
+                event.hopCount,
+                capacitorX,
+                event.x,
+              )
+            ) {
+              capacitorX = event.x;
+            }
+            maxCapacitorHopCount = coalesceMaxFinite(hasCapacitorStrike, prevMax, event.hopCount);
+            hasCapacitorStrike = true;
+            break;
+          }
+          case 'slag_mine_detonate':
+            if (!hasSlagMineDetonate) {
+              hasSlagMineDetonate = true;
+              slagMineX = event.x;
+            } else if (
+              Number.isFinite(event.x) &&
+              ((event.empowered === true && !slagMineEmpowered) || !Number.isFinite(slagMineX))
+            ) {
+              slagMineX = event.x;
+            }
+            if (event.empowered === true) {
+              slagMineEmpowered = true;
+            }
+            break;
+          case 'cinderlet_detonate': {
+            const prevMax = maxCinderletHitCount;
+            if (
+              shouldPromoteCoalescedX(
+                hasCinderletDetonate,
+                prevMax,
+                event.hitCount,
+                cinderletX,
+                event.x,
+              )
+            ) {
+              cinderletX = event.x;
+            }
+            maxCinderletHitCount = coalesceMaxFinite(hasCinderletDetonate, prevMax, event.hitCount);
+            hasCinderletDetonate = true;
+            break;
+          }
+          case 'trench_spike': {
+            if (event.hitCount !== undefined && event.hitCount <= 0) {
+              break;
+            }
+            const prevMax = maxTrenchSpikeHitCount;
+            if (
+              shouldPromoteCoalescedX(
+                hasTrenchSpike,
+                prevMax,
+                event.hitCount,
+                trenchSpikeX,
+                event.x,
+              )
+            ) {
+              trenchSpikeX = event.x;
+            }
+            maxTrenchSpikeHitCount = coalesceMaxFinite(hasTrenchSpike, prevMax, event.hitCount);
+            hasTrenchSpike = true;
+            break;
+          }
+          case 'emergency_bulkhead':
+            maxEmergencyBulkheadInvulnTicks = coalesceMaxFinite(
+              hasEmergencyBulkhead,
+              maxEmergencyBulkheadInvulnTicks,
+              event.invulnTicks,
+            );
+            hasEmergencyBulkhead = true;
+            break;
+          case 'slag_contagion': {
+            const prevMax = maxSlagContagionTargets;
+            if (
+              shouldPromoteCoalescedX(
+                hasSlagContagion,
+                prevMax,
+                event.targetCount,
+                slagContagionX,
+                event.x,
+              )
+            ) {
+              slagContagionX = event.x;
+            }
+            maxSlagContagionTargets = coalesceMaxFinite(
+              hasSlagContagion,
+              prevMax,
+              event.targetCount,
+            );
+            maxSlagContagionChainDepth = coalesceMaxFinite(
+              hasSlagContagion,
+              maxSlagContagionChainDepth,
+              event.chainDepth,
+            );
+            hasSlagContagion = true;
+            break;
+          }
           case 'upgrade_offered':
           case 'run_end':
             break;
         }
       }
 
+      let shouldPlayBossTetherBreak = hasExplicitCounterplayTetherBreak;
+      if (
+        !shouldPlayBossTetherBreak &&
+        (tetherBreakCount > 0 || tetherBreakOverflow) &&
+        (!hasTurretHit || hasAnyKill)
+      ) {
+        if (tetherBreakOverflow && !bossPhaseOverflow && !tetherLockOverflow) {
+          shouldPlayBossTetherBreak = true;
+        }
+        for (let i = 0; !shouldPlayBossTetherBreak && i < tetherBreakCount; i += 1) {
+          const tid = this.bossTetherBreakTargetIdsScratch[i]!;
+          const suppressedByPhase =
+            bossPhaseOverflow ||
+            (tid === BOSS_TARGET_ID_UNKNOWN
+              ? bossPhaseCount > 0
+              : containsInt32(this.bossPhaseTargetIdsScratch, bossPhaseCount, tid) ||
+                containsInt32(
+                  this.bossPhaseTargetIdsScratch,
+                  bossPhaseCount,
+                  BOSS_TARGET_ID_UNKNOWN,
+                ));
+          const suppressedByLock =
+            tetherLockOverflow ||
+            (tid === BOSS_TARGET_ID_UNKNOWN
+              ? tetherLockCount > 0
+              : containsInt32(this.bossTetherLockTargetIdsScratch, tetherLockCount, tid) ||
+                containsInt32(
+                  this.bossTetherLockTargetIdsScratch,
+                  tetherLockCount,
+                  BOSS_TARGET_ID_UNKNOWN,
+                ));
+          if (!suppressedByPhase && !suppressedByLock) {
+            shouldPlayBossTetherBreak = true;
+          }
+        }
+      }
+      if (hasEmergencyBulkhead) {
+        this.nextVoicePan = 0;
+        this.playEmergencyBulkhead(maxEmergencyBulkheadInvulnTicks);
+      }
+      if (bossInterruptVariantRank === 3) {
+        this.nextVoicePan = 0;
+        this.playBossInterruptStagger('shield_shatter', maxBossInterruptBackfireShield);
+      } else if (bossInterruptVariantRank === 2) {
+        this.nextVoicePan = 0;
+        this.playBossInterruptStagger('bare_core_backfire');
+      } else if (bossInterruptVariantRank === 1) {
+        this.nextVoicePan = 0;
+        this.playBossInterruptStagger();
+      }
+      if (shouldPlayBossTetherBreak) {
+        this.nextVoicePan = 0;
+        this.playBossTetherBreak();
+      }
+      if (hasCounterplayHeatFlareVent) {
+        this.nextVoicePan = 0;
+        this.playBossHeatFlareDeflect();
+      }
       if (hasQuenchCone) {
         this.setNextVoicePanFromX(quenchX);
         this.playQuenchCone(maxQuenchVentedHeat);
@@ -2094,6 +2442,18 @@ export class ProceduralSoundEngine {
         this.setNextVoicePanFromX(bulwarkSlamX);
         this.playBulwarkSlam(maxBulwarkSlamRadius);
       }
+      if (hasTrenchSpike) {
+        this.setNextVoicePanFromX(trenchSpikeX);
+        this.playTrenchSpike(maxTrenchSpikeHitCount);
+      }
+      if (hasFurnaceBlast) {
+        this.setNextVoicePanFromX(furnaceX);
+        this.playFurnaceBlast(maxFurnaceStacks);
+      }
+      if (hasResonanceCrater) {
+        this.setNextVoicePanFromX(resonanceX);
+        this.playResonanceCrater(maxResonanceHitCount);
+      }
       if (hasShieldDischarge) {
         this.nextVoicePan = 0;
         this.playShieldDischarge(maxShieldSpent);
@@ -2105,6 +2465,14 @@ export class ProceduralSoundEngine {
       if (hasEmberDetonate) {
         this.setNextVoicePanFromX(emberX);
         this.playEmberDetonate(maxEmberCharges);
+      }
+      if (hasSlagMineDetonate) {
+        this.setNextVoicePanFromX(slagMineX);
+        this.playSlagMineDetonate(slagMineEmpowered);
+      }
+      if (hasCinderletDetonate) {
+        this.setNextVoicePanFromX(cinderletX);
+        this.playCinderletDetonate(maxCinderletHitCount);
       }
       if (normalKillCount > 0 && this.canSynthesize()) {
         const killAvgX = normalKillXCount > 0 ? normalKillXSum / normalKillXCount : Number.NaN;
@@ -2127,6 +2495,10 @@ export class ProceduralSoundEngine {
           this.playKill(false, firstNormalKillKind);
         }
       }
+      if (hasSlagContagion) {
+        this.setNextVoicePanFromX(slagContagionX);
+        this.playSlagContagion(maxSlagContagionTargets, maxSlagContagionChainDepth);
+      }
       if (hasOverkillBlast) {
         this.setNextVoicePanFromX(overkillX);
         this.playOverkillBlast(maxOverkillRadius);
@@ -2136,6 +2508,10 @@ export class ProceduralSoundEngine {
           arcChainXCount > 0 ? arcChainXSum / arcChainXCount : Number.NaN,
         );
         this.playArcChain(arcChainViaPylon);
+      }
+      if (hasCapacitorStrike) {
+        this.setNextVoicePanFromX(capacitorX);
+        this.playCapacitorStrike(maxCapacitorHopCount);
       }
       if (hasPainShackle) {
         this.setNextVoicePanFromX(
@@ -3071,6 +3447,7 @@ export class ProceduralSoundEngine {
       if (!slot) {
         return false;
       }
+      const slotNowMs = slot.nowMs;
 
       const pitch = this.nextPitchFactor();
       const intensityBoost = 1 + Math.min(5, count - 7) * 0.016;
@@ -3125,7 +3502,7 @@ export class ProceduralSoundEngine {
         slot,
       );
       if (playedCollapse && hasWarder) {
-        this.lastPlayedMs.set('kill:warder', slot.nowMs);
+        this.lastPlayedMs.set('kill:warder', slotNowMs);
       }
       return playedCollapse;
     }
@@ -3134,6 +3511,7 @@ export class ProceduralSoundEngine {
     if (!slot) {
       return false;
     }
+    const slotNowMs = slot.nowMs;
 
     const pitch = this.nextPitchFactor();
     const intensityBoost = 1 + Math.min(3, count - 3) * 0.025;
@@ -3188,7 +3566,7 @@ export class ProceduralSoundEngine {
     );
     const playedSweep = this.renderVoice(this.tonesViews[toneCount], this.noisesViews[1], slot);
     if (playedSweep && hasWarder) {
-      this.lastPlayedMs.set('kill:warder', slot.nowMs);
+      this.lastPlayedMs.set('kill:warder', slotNowMs);
     }
     return playedSweep;
   }
@@ -3562,23 +3940,38 @@ export class ProceduralSoundEngine {
       return false;
     }
 
+    const throttleKey = slot.throttleKey;
+    const throttleMs = slot.throttleMs;
+    const priority = slot.priority;
+    const now = slot.nowSec;
+    const nowMs = slot.nowMs;
+    const preemptCandidate = slot.preemptCandidate;
+    const preemptCandidateGeneration = slot.preemptCandidateGeneration;
+    this.preparedSlotScratch.preemptCandidate = null;
+    this.preparedSlotScratch.preemptCandidateGeneration = 0;
+
     const ctx = this.ctx;
     const voiceBus = this.voiceBus;
     const pinkBuffer = this.pinkNoiseBuffer;
     if (!ctx || !voiceBus || !pinkBuffer) {
-      this.preparedSlotScratch.preemptCandidate = null;
       return false;
     }
 
-    const now = slot.nowSec;
+    const record = this.acquireVoiceRecord();
+    if (record === null) {
+      if (!this.disposed) {
+        this.throttledCount += 1;
+      }
+      return false;
+    }
+
+    const acquiredGeneration = record.generation;
     const base = dbToGain(-4.5);
     const recipe = BOSS_WARNING_RECIPES[resolveBossAudioProfile(bossHint)];
     const durationSec = recipe.durationSec;
     const attackSec = recipe.attackSec;
-
-    const handle = this.acquireVoiceHandle();
-    const nodes = handle.nodes;
-    let pendingSource: AudioNodeLike | null = null;
+    const nodes = record.nodes;
+    const gainNodes = record.gainNodes;
 
     try {
       const hornFilter = ctx.createBiquadFilter();
@@ -3587,6 +3980,7 @@ export class ProceduralSoundEngine {
 
       const hornGain = ctx.createGain();
       nodes.push(hornGain);
+      gainNodes.push(hornGain);
       const hornEnd = this.scheduleADREnvelope(
         hornGain.gain,
         now,
@@ -3594,8 +3988,6 @@ export class ProceduralSoundEngine {
         attackSec,
         durationSec,
         0,
-        handle,
-        hornGain,
       );
       hornFilter.connect(hornGain);
       hornGain.connect(voiceBus);
@@ -3603,14 +3995,12 @@ export class ProceduralSoundEngine {
       for (let i = 0; i < recipe.chord.length; i += 1) {
         const voice = recipe.chord[i]!;
         const osc = ctx.createOscillator();
-        pendingSource = osc;
+        this.pushPooledOscillatorSource(record, osc, now, hornEnd + STOP_PAD_SEC);
         osc.type = voice.shape;
         const clampedHz = safeFreqHz(voice.hz, this.getMaxFreqHz());
         osc.frequency.value = clampedHz;
         osc.frequency.setValueAtTime(clampedHz, now);
         osc.connect(hornFilter);
-        this.appendScheduledSource(handle, 'oscillator', osc, now, hornEnd + STOP_PAD_SEC, 0);
-        pendingSource = null;
       }
 
       const airFilter = ctx.createBiquadFilter();
@@ -3619,6 +4009,7 @@ export class ProceduralSoundEngine {
 
       const airGain = ctx.createGain();
       nodes.push(airGain);
+      gainNodes.push(airGain);
       const airEnd = this.scheduleADREnvelope(
         airGain.gain,
         now,
@@ -3626,35 +4017,38 @@ export class ProceduralSoundEngine {
         attackSec,
         durationSec,
         0,
-        handle,
-        airGain,
       );
 
       const airSource = ctx.createBufferSource();
-      pendingSource = airSource;
+      const airEntry = this.pushPooledBufferSource(
+        record,
+        airSource,
+        now,
+        airEnd + STOP_PAD_SEC,
+        0,
+      );
       airSource.buffer = pinkBuffer;
       airSource.loop = true;
       airSource.connect(airFilter);
       airFilter.connect(airGain);
       airGain.connect(voiceBus);
+      airEntry.bufferOffset = this.nextBufferOffset(pinkBuffer);
 
-      this.appendScheduledSource(
-        handle,
-        'buffer',
-        airSource,
+      return this.commitVoice(
+        record,
+        acquiredGeneration,
+        throttleKey,
+        throttleMs,
+        priority,
         now,
-        airEnd + STOP_PAD_SEC,
-        this.nextBufferOffset(pinkBuffer),
+        nowMs,
+        preemptCandidate,
+        preemptCandidateGeneration,
       );
-      pendingSource = null;
     } catch {
-      this.preparedSlotScratch.preemptCandidate = null;
-      safeDisconnect(pendingSource);
-      this.rollbackVoiceHandle(handle, 0);
+      this.abortVoiceRecord(record, acquiredGeneration);
       return false;
     }
-
-    return this.commitVoice(handle, slot);
   }
 
   playBossSpawn(bossHint?: string | number): boolean {
@@ -3667,43 +4061,43 @@ export class ProceduralSoundEngine {
       return false;
     }
 
+    const throttleKey = slot.throttleKey;
+    const throttleMs = slot.throttleMs;
+    const priority = slot.priority;
+    const now = slot.nowSec;
+    const nowMs = slot.nowMs;
+    const voicePan = slot.pan;
+    const preemptCandidate = slot.preemptCandidate;
+    const preemptCandidateGeneration = slot.preemptCandidateGeneration;
+    this.preparedSlotScratch.preemptCandidate = null;
+    this.preparedSlotScratch.preemptCandidateGeneration = 0;
+
     const ctx = this.ctx;
     const voiceBus = this.voiceBus;
     const pinkBuffer = this.pinkNoiseBuffer;
     if (!ctx || !voiceBus || !pinkBuffer) {
-      this.preparedSlotScratch.preemptCandidate = null;
       return false;
     }
 
-    const now = slot.nowSec;
+    const record = this.acquireVoiceRecord();
+    if (record === null) {
+      if (!this.disposed) {
+        this.throttledCount += 1;
+      }
+      return false;
+    }
+
+    const acquiredGeneration = record.generation;
     const base = dbToGain(-4);
     const recipe = BOSS_SPAWN_RECIPES[resolveBossAudioProfile(bossHint)];
     const durationSec = 1.67;
     const attackSec = 0.22;
     const sustainSec = 0.9;
-
-    const handle = this.acquireVoiceHandle();
-    const nodes = handle.nodes;
-    let pendingSource: AudioNodeLike | null = null;
+    const nodes = record.nodes;
+    const gainNodes = record.gainNodes;
 
     try {
-      const voicePan = slot.pan ?? 0;
-      let voiceOutput: AudioNodeLike = voiceBus;
-      if (
-        this.spatialPanEnabled &&
-        Number.isFinite(voicePan) &&
-        voicePan !== 0 &&
-        typeof ctx.createStereoPanner === 'function'
-      ) {
-        const panner = ctx.createStereoPanner();
-        nodes.push(panner);
-        handle.panner = panner;
-        handle.panRecentered = false;
-        panner.pan.value = voicePan;
-        panner.pan.setValueAtTime(voicePan, now);
-        panner.connect(voiceBus);
-        voiceOutput = panner;
-      }
+      const voiceOutput = this.attachOptionalVoicePanner(ctx, voiceBus, record, voicePan, now);
 
       const hornFilter = ctx.createBiquadFilter();
       nodes.push(hornFilter);
@@ -3711,6 +4105,7 @@ export class ProceduralSoundEngine {
 
       const hornGain = ctx.createGain();
       nodes.push(hornGain);
+      gainNodes.push(hornGain);
       const hornEnd = this.scheduleADREnvelope(
         hornGain.gain,
         now,
@@ -3718,8 +4113,6 @@ export class ProceduralSoundEngine {
         attackSec,
         durationSec,
         sustainSec,
-        handle,
-        hornGain,
       );
       hornFilter.connect(hornGain);
       hornGain.connect(voiceOutput);
@@ -3727,14 +4120,12 @@ export class ProceduralSoundEngine {
       for (let i = 0; i < recipe.freqs.length; i += 1) {
         const hz = recipe.freqs[i]!;
         const osc = ctx.createOscillator();
-        pendingSource = osc;
+        this.pushPooledOscillatorSource(record, osc, now, hornEnd + STOP_PAD_SEC);
         osc.type = recipe.shape;
         const clampedHz = safeFreqHz(hz, this.getMaxFreqHz());
         osc.frequency.value = clampedHz;
         osc.frequency.setValueAtTime(clampedHz, now);
         osc.connect(hornFilter);
-        this.appendScheduledSource(handle, 'oscillator', osc, now, hornEnd + STOP_PAD_SEC, 0);
-        pendingSource = null;
       }
 
       const noiseFilter = ctx.createBiquadFilter();
@@ -3743,6 +4134,7 @@ export class ProceduralSoundEngine {
 
       const noiseGain = ctx.createGain();
       nodes.push(noiseGain);
+      gainNodes.push(noiseGain);
       const noiseEnd = this.scheduleADREnvelope(
         noiseGain.gain,
         now,
@@ -3750,35 +4142,38 @@ export class ProceduralSoundEngine {
         attackSec,
         durationSec,
         sustainSec,
-        handle,
-        noiseGain,
       );
 
       const noiseSource = ctx.createBufferSource();
-      pendingSource = noiseSource;
+      const noiseEntry = this.pushPooledBufferSource(
+        record,
+        noiseSource,
+        now,
+        noiseEnd + STOP_PAD_SEC,
+        0,
+      );
       noiseSource.buffer = pinkBuffer;
       noiseSource.loop = true;
       noiseSource.connect(noiseFilter);
       noiseFilter.connect(noiseGain);
       noiseGain.connect(voiceOutput);
+      noiseEntry.bufferOffset = this.nextBufferOffset(pinkBuffer);
 
-      this.appendScheduledSource(
-        handle,
-        'buffer',
-        noiseSource,
+      return this.commitVoice(
+        record,
+        acquiredGeneration,
+        throttleKey,
+        throttleMs,
+        priority,
         now,
-        noiseEnd + STOP_PAD_SEC,
-        this.nextBufferOffset(pinkBuffer),
+        nowMs,
+        preemptCandidate,
+        preemptCandidateGeneration,
       );
-      pendingSource = null;
     } catch {
-      this.preparedSlotScratch.preemptCandidate = null;
-      safeDisconnect(pendingSource);
-      this.rollbackVoiceHandle(handle, 0);
+      this.abortVoiceRecord(record, acquiredGeneration);
       return false;
     }
-
-    return this.commitVoice(handle, slot);
   }
 
   playBossPhaseChange(toForm = 2, bossKind?: string): boolean {
@@ -3872,9 +4267,14 @@ export class ProceduralSoundEngine {
     abilityKind: BossAbilityKind,
     phase: BossAbilityPhase,
     value?: number,
+    backfireShieldDamage?: number,
+    counterplayBreak?: boolean,
   ): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
     if (
-      !this.canSynthesize() ||
       typeof abilityKind !== 'string' ||
       !Object.prototype.hasOwnProperty.call(BOSS_ABILITY_COOLDOWN_MS, abilityKind) ||
       (phase !== 'telegraph' && phase !== 'trigger')
@@ -3883,11 +4283,44 @@ export class ProceduralSoundEngine {
       return false;
     }
 
+    if (abilityKind === 'charge_interrupt' && phase === 'trigger') {
+      const hasShieldBackfire =
+        typeof backfireShieldDamage === 'number' &&
+        Number.isFinite(backfireShieldDamage) &&
+        backfireShieldDamage > 0;
+      if (hasShieldBackfire) {
+        return this.playBossInterruptStagger('shield_shatter', backfireShieldDamage);
+      }
+      if (counterplayBreak === true) {
+        return this.playBossInterruptStagger('bare_core_backfire');
+      }
+      return this.playBossInterruptStagger();
+    }
+    if (
+      abilityKind === 'shield_tether' &&
+      phase === 'trigger' &&
+      typeof value === 'number' &&
+      Number.isFinite(value) &&
+      value <= 0
+    ) {
+      return this.playBossTetherBreak();
+    }
+    if (
+      abilityKind === 'heat_flare' &&
+      phase === 'trigger' &&
+      counterplayBreak === true &&
+      (value === undefined ||
+        (typeof value === 'number' && Number.isFinite(value) && value === 0))
+    ) {
+      return this.playBossHeatFlareDeflect();
+    }
+
     const abilityCooldown = BOSS_ABILITY_COOLDOWN_MS[abilityKind];
     const throttleMs = abilityCooldown?.[phase] ?? 100;
+    const throttleKey =
+      BOSS_ABILITY_THROTTLE_KEYS[abilityKind]?.[phase] ?? 'boss_ability:unknown';
     const priority: VoicePriority =
       phase === 'trigger' ? (abilityKind === 'rule_override' ? 4 : 3) : 2;
-    const throttleKey = BOSS_ABILITY_THROTTLE_KEYS[abilityKind][phase];
     const slot = this.prepareVoiceSlot(throttleKey, throttleMs, priority, true);
     if (!slot) {
       return false;
@@ -4006,47 +4439,24 @@ export class ProceduralSoundEngine {
       }
 
       case 'charge_interrupt': {
-        if (phase === 'telegraph') {
-          // Hydraulic pressure vent + low iron groan
-          this.setScratchTone(0, 'sawtooth', 108, 76, 0.3, 0.022, base * 0.44, 0, 0.04);
-          this.setScratchToneFilter(0, 'lowpass', 380, 210, 2.8, 520, 0.45);
-          this.setScratchTone(1, 'triangle', 72, 54, 0.28, 0.018, base * 0.4);
-          this.setScratchNoise(
-            0,
-            'white',
-            0.26,
-            0.006,
-            base * 0.42,
-            'bandpass',
-            2600,
-            940,
-            2.6,
-            0.01,
-          );
-          return this.renderVoice(this.tonesViews[2], this.noisesViews[1], slot);
-        }
-        // Impactful metallic hydraulic slam + descending 3-step clang stagger reward cue
-        this.setScratchTone(0, 'sine', 128, 38, 0.24, 0.002, base * 0.65, 0);
-        this.setScratchTone(1, 'square', 1120, 740, 0.15, 0.001, base * 0.26, 0.012);
-        this.setScratchToneFilter(1, 'bandpass', 1750, 980, 4.2);
-        this.setScratchTone(2, 'triangle', 840, 520, 0.16, 0.001, base * 0.3, 0.095);
-        this.setScratchToneFilter(2, 'bandpass', 1320, 720, 4.0);
-        this.setScratchTone(3, 'triangle', 590, 330, 0.18, 0.001, base * 0.26, 0.185);
-        this.setScratchToneFilter(3, 'highpass', 420, undefined, 2.2);
-        this.setScratchNoise(0, 'pink', 0.16, 0.002, base * 0.4, 'lowpass', 740, 180, 1.4, 0);
+        // Non-telegraph trigger phase delegates above to zero-GC playBossInterruptStagger().
+        // Hydraulic pressure vent + low iron groan (telegraph)
+        this.setScratchTone(0, 'sawtooth', 108, 76, 0.3, 0.022, base * 0.44, 0, 0.04);
+        this.setScratchToneFilter(0, 'lowpass', 380, 210, 2.8, 520, 0.45);
+        this.setScratchTone(1, 'triangle', 72, 54, 0.28, 0.018, base * 0.4);
         this.setScratchNoise(
-          1,
+          0,
           'white',
-          0.14,
-          0.003,
-          base * 0.24,
+          0.26,
+          0.006,
+          base * 0.42,
           'bandpass',
-          2400,
-          860,
-          2.8,
-          0.02,
+          2600,
+          940,
+          2.6,
+          0.01,
         );
-        return this.renderVoice(this.tonesViews[4], this.noisesViews[2], slot);
+        return this.renderVoice(this.tonesViews[2], this.noisesViews[1], slot);
       }
 
       case 'rule_override': {
@@ -4147,10 +4557,8 @@ export class ProceduralSoundEngine {
         return this.renderVoice(this.tonesViews[1], this.noisesViews[0], slot);
       }
 
-      default: {
-        this.preparedSlotScratch.preemptCandidate = null;
+      default:
         return false;
-      }
     }
   }
 
@@ -5103,6 +5511,7 @@ export class ProceduralSoundEngine {
     if (!slot) {
       return false;
     }
+    const slotNowMs = slot.nowMs;
 
     let played: boolean;
     if (tier === 2) {
@@ -5121,7 +5530,7 @@ export class ProceduralSoundEngine {
       played = this.renderVoice(this.tonesViews[2], this.noisesViews[0], slot);
     }
     if (played) {
-      this.lastPlayedMs.set('bunker:critical_alert', slot.nowMs);
+      this.lastPlayedMs.set('bunker:critical_alert', slotNowMs);
       this.lastBunkerAlertTier = tier;
     }
     return played;
@@ -5221,6 +5630,52 @@ export class ProceduralSoundEngine {
     );
     this.setScratchToneFilter(1, 'bandpass', 1950 * pitchScale, undefined, 2.8);
     return this.renderVoice(this.tonesViews[2], this.noisesViews[0], slot);
+  }
+
+  playThermalBrinkTick(): boolean {
+    this.nextVoicePan = 0;
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot(
+      'thermal_brink_tick',
+      THERMAL_BRINK_TICK_COOLDOWN_MS,
+      2,
+      true,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    // Subtle crisp metallic thermal pressure tick on Overheat Brink rising edge (35ms, peakGain <= 0.12, zero-GC)
+    this.setScratchTone(0, 'triangle', 1520, 1880, 0.035, 0.002, 0.068);
+    this.setScratchToneFilter(0, 'bandpass', 2100, undefined, 2.8);
+    this.setScratchNoise(0, 'white', 0.018, 0.001, 0.032, 'bandpass', 3200, 2200, 3.0);
+    return this.renderVoice(this.tonesViews[1], this.noisesViews[1], slot);
+  }
+
+  playChamberReadyClick(): boolean {
+    this.nextVoicePan = 0;
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot(
+      'ui:chamber_ready',
+      CHAMBER_READY_CLICK_COOLDOWN_MS,
+      2,
+      true,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    // Subtle, ultra-crisp metallic bolt-seat click (~22ms, combined peakGain <= 0.085, zero-GC)
+    this.setScratchTone(0, 'triangle', 2420, 1860, 0.022, 0.001, 0.048);
+    this.setScratchToneFilter(0, 'bandpass', 2600, undefined, 3.6);
+    this.setScratchNoise(0, 'white', 0.014, 0.001, 0.032, 'highpass', 4200, 2800, 2.2);
+    return this.renderVoice(this.tonesViews[1], this.noisesViews[1], slot);
   }
 
   playHeatVent(isKillVent = false): boolean {
@@ -5621,6 +6076,44 @@ export class ProceduralSoundEngine {
     return this.renderVoice(this.tonesViews[2], this.noisesViews[1], slot);
   }
 
+  playAshlingShieldShatter(): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot(
+      'fx:ashling_shield_shatter',
+      ASHLING_SHIELD_SHATTER_THROTTLE_MS,
+      2,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const pitch = this.nextPitchFactor();
+    const base = dbToGain(-7.5);
+
+    // Crisp high crystalline crack descending chirp (sine bandpass, 120ms)
+    this.setScratchTone(0, 'sine', 1620 * pitch, 640 * pitch, 0.12, 0.001, base * 0.42);
+    this.setScratchToneFilter(0, 'bandpass', 1850 * pitch, 820 * pitch, 2.8);
+    // Short brittle shard fracture transient (triangle highpass, 50ms)
+    this.setScratchTone(1, 'triangle', 2680 * pitch, 1480 * pitch, 0.05, 0.001, base * 0.28);
+    this.setScratchToneFilter(1, 'highpass', 1650 * pitch, undefined, 1.8);
+    // Short bandpassed crystalline shatter hiss (white noise, 110ms)
+    this.setScratchNoise(
+      0,
+      'white',
+      0.11,
+      0.001,
+      base * 0.38,
+      'bandpass',
+      3100 * pitch,
+      1250 * pitch,
+      2.2,
+    );
+    return this.renderVoice(this.tonesViews[2], this.noisesViews[1], slot);
+  }
+
   playEnemyShieldBreak(isBoss = false): boolean {
     if (!this.canSynthesize()) {
       return false;
@@ -5993,6 +6486,28 @@ export class ProceduralSoundEngine {
       return this.renderVoice(this.tonesViews[2], this.noisesViews[1], slot);
     }
 
+    if (kind === 'weld_drone') {
+      // Precision electric arc-weld drone deploy: micro-servo rail lock + twin bright arc-weld chirps + fine spark crackle
+      this.setScratchTone(0, 'triangle', 760 * pitch, 1340 * pitch, 0.048, 0.002, 0.088, 0);
+      this.setScratchToneFilter(0, 'bandpass', 1120 * pitch, 1960 * pitch, 2.8);
+      this.setScratchTone(1, 'sine', 2320 * pitch, 3180 * pitch, 0.052, 0.001, 0.098, 0.022);
+      this.setScratchTone(2, 'square', 1860 * pitch, 2640 * pitch, 0.062, 0.001, 0.072, 0.068);
+      this.setScratchToneFilter(2, 'bandpass', 2480 * pitch, 3420 * pitch, 4.2);
+      this.setScratchNoise(
+        0,
+        'white',
+        0.095,
+        0.001,
+        0.085,
+        'bandpass',
+        5400 * pitch,
+        3600 * pitch,
+        3.6,
+        0.024,
+      );
+      return this.renderVoice(this.tonesViews[3], this.noisesViews[1], slot);
+    }
+
     // Shoulder autocannon / default mechanical deploy: steel clamp-lock thud + crisp dual-latch click
     this.setScratchTone(0, 'triangle', 215 * pitch, 78 * pitch, 0.115, 0.002, 0.15, 0);
     this.setScratchToneFilter(0, 'lowpass', 760 * pitch, 280 * pitch, 1.6);
@@ -6045,6 +6560,23 @@ export class ProceduralSoundEngine {
         3400 * pitch,
         undefined,
         1.6,
+      );
+      return this.renderVoice(this.tonesViews[1], this.noisesViews[1], slot);
+    }
+
+    if (kind === 'weld_drone') {
+      // Quiet compact precision repair-arc zap (priority 1, <= 0.09 peak, <= 0.055s)
+      this.setScratchTone(0, 'sine', 2520 * pitch, 1820 * pitch, 0.04, 0.001, 0.044);
+      this.setScratchNoise(
+        0,
+        'white',
+        0.032,
+        0.001,
+        0.036,
+        'bandpass',
+        4900 * pitch,
+        3200 * pitch,
+        3.4,
       );
       return this.renderVoice(this.tonesViews[1], this.noisesViews[1], slot);
     }
@@ -6310,6 +6842,1121 @@ export class ProceduralSoundEngine {
     return this.renderVoice(this.tonesViews[2], this.noisesViews[1], slot);
   }
 
+  playFurnaceBlast(stacks?: number): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot(
+      'card:furnace_blast',
+      FURNACE_BLAST_THROTTLE_MS,
+      3,
+      true,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const clampedStacks = clampFiniteRange(stacks, 1, 8, 1);
+    const stackNorm = (clampedStacks - 1) / 7;
+    const pitch = this.nextPitchFactor();
+    const gainScale = 0.78 + stackNorm * 0.28;
+    const durScale = 0.88 + stackNorm * 0.24;
+    const subDropShift = 1.0 - stackNorm * 0.16;
+
+    // Heavy pressurized furnace sub-bass punch (sine 112..94 -> 32..27 Hz)
+    this.setScratchTone(
+      0,
+      'sine',
+      112 * subDropShift * pitch,
+      32 * subDropShift * pitch,
+      0.24 * durScale,
+      0.002,
+      0.21 * gainScale,
+      0,
+    );
+    // Stack-scaled brassy furnace overpressure body (sawtooth lowpass)
+    this.setScratchTone(
+      1,
+      'sawtooth',
+      (195 + stackNorm * 45) * pitch,
+      (62 + stackNorm * 12) * pitch,
+      0.19 * durScale,
+      0.003,
+      (0.075 + stackNorm * 0.055) * gainScale,
+      0.004,
+    );
+    this.setScratchToneFilter(
+      1,
+      'lowpass',
+      (540 + stackNorm * 340) * pitch,
+      (165 + stackNorm * 65) * pitch,
+      1.8 + stackNorm * 0.6,
+    );
+    // Stack-weighted pressurized chamber harmonic ring (triangle bandpass)
+    this.setScratchTone(
+      2,
+      'triangle',
+      (390 + stackNorm * 140) * pitch,
+      (175 + stackNorm * 45) * pitch,
+      0.13 * durScale,
+      0.002,
+      (0.045 + stackNorm * 0.05) * gainScale,
+      0.008,
+    );
+    this.setScratchToneFilter(
+      2,
+      'bandpass',
+      (780 + stackNorm * 320) * pitch,
+      (340 + stackNorm * 90) * pitch,
+      2.4,
+    );
+    // Pressurized steam/valve relief noise burst (white bandpass 3400..4050 -> 1150..1000 Hz)
+    this.setScratchNoise(
+      0,
+      'white',
+      0.18 * durScale,
+      0.002,
+      0.115 * gainScale,
+      'bandpass',
+      (3400 + stackNorm * 650) * pitch,
+      (1150 - stackNorm * 150) * pitch,
+      2.1,
+      0,
+    );
+    // Deep kiln firebox exhaust rumble (pink lowpass)
+    this.setScratchNoise(
+      1,
+      'pink',
+      0.24 * durScale,
+      0.004,
+      0.11 * gainScale,
+      'lowpass',
+      (880 + stackNorm * 180) * pitch,
+      150 * pitch,
+      1.1,
+      0.006,
+    );
+
+    return this.renderVoice(this.tonesViews[3], this.noisesViews[2], slot);
+  }
+
+  playResonanceCrater(hitCount?: number): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot(
+      'card:resonance_crater',
+      RESONANCE_CRATER_THROTTLE_MS,
+      3,
+      true,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const clampedHits = clampFiniteRange(hitCount, 1, 8, 1);
+    const hitNorm = (clampedHits - 1) / 7;
+    const pitch = this.nextPitchFactor();
+    const gainScale = 0.82 + hitNorm * 0.22;
+    const durScale = 0.9 + hitNorm * 0.2;
+    const ringScale = 1.0 + hitNorm * 0.18;
+
+    // Deep downward pitch-swept seismic crater thud (sine 148 -> 36 Hz)
+    this.setScratchTone(
+      0,
+      'sine',
+      148 * pitch,
+      36 * pitch,
+      0.21 * durScale,
+      0.002,
+      0.22 * gainScale,
+      0,
+    );
+    // Primary metallic resonant crater bell overtone scaled gently by hitCount
+    this.setScratchTone(
+      1,
+      'triangle',
+      620 * ringScale * pitch,
+      495 * ringScale * pitch,
+      0.23 * durScale,
+      0.002,
+      (0.09 + hitNorm * 0.045) * gainScale,
+      0.006,
+    );
+    this.setScratchToneFilter(
+      1,
+      'bandpass',
+      840 * ringScale * pitch,
+      560 * ringScale * pitch,
+      4.2,
+    );
+    // Inharmonic steel-anvil upper ringing partial
+    this.setScratchTone(
+      2,
+      'sine',
+      1495 * ringScale * pitch,
+      1280 * ringScale * pitch,
+      0.185 * durScale,
+      0.001,
+      (0.055 + hitNorm * 0.035) * gainScale,
+      0.01,
+    );
+    this.setScratchToneFilter(
+      2,
+      'bandpass',
+      1580 * ringScale * pitch,
+      1260 * ringScale * pitch,
+      5.4,
+    );
+    // Seismic slag-bed impact crunch (pink bandpass 980 -> 240 Hz)
+    this.setScratchNoise(
+      0,
+      'pink',
+      0.16 * durScale,
+      0.002,
+      0.13 * gainScale,
+      'bandpass',
+      980 * pitch,
+      240 * pitch,
+      1.5,
+      0,
+    );
+
+    return this.renderVoice(this.tonesViews[3], this.noisesViews[1], slot);
+  }
+
+  playCapacitorStrike(hopCount?: number): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot(
+      'card:capacitor_strike',
+      CAPACITOR_STRIKE_THROTTLE_MS,
+      2,
+      true,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const clampedHops = clampFiniteRange(hopCount, 1, 6, 1);
+    const hopNorm = (clampedHops - 1) / 5;
+    const stepScale = 1.0 + (clampedHops - 1) * 0.095;
+    const pitch = this.nextPitchFactor();
+    const gainScale = 0.84 + hopNorm * 0.22;
+
+    // Tight high-voltage electric discharge transient snap (square bandpass)
+    this.setScratchTone(
+      0,
+      'square',
+      2680 * stepScale * pitch,
+      740 * stepScale * pitch,
+      0.052,
+      0.001,
+      0.135 * gainScale,
+      0,
+    );
+    this.setScratchToneFilter(
+      0,
+      'bandpass',
+      3100 * stepScale * pitch,
+      1250 * stepScale * pitch,
+      3.2,
+    );
+    // Pitch-stepped secondary capacitor arc discharge chirp (+24ms rising sawtooth)
+    this.setScratchTone(
+      1,
+      'sawtooth',
+      1540 * stepScale * pitch,
+      2280 * stepScale * pitch,
+      0.072 + hopNorm * 0.032,
+      0.001,
+      (0.095 + hopNorm * 0.04) * gainScale,
+      0.024,
+    );
+    this.setScratchToneFilter(1, 'highpass', 1180 * stepScale * pitch, undefined, 2.0);
+    // Primary high-voltage spark snap burst (white highpass)
+    this.setScratchNoise(
+      0,
+      'white',
+      0.036,
+      0.001,
+      0.13 * gainScale,
+      'highpass',
+      4400 * stepScale * pitch,
+      2600 * stepScale * pitch,
+      2.4,
+      0,
+    );
+    // Pitch-stepped electric crackle tail (+28ms white bandpass)
+    this.setScratchNoise(
+      1,
+      'white',
+      0.078 + hopNorm * 0.042,
+      0.001,
+      (0.095 + hopNorm * 0.04) * gainScale,
+      'bandpass',
+      3600 * stepScale * pitch,
+      1950 * stepScale * pitch,
+      3.8,
+      0.028,
+    );
+
+    return this.renderVoice(this.tonesViews[2], this.noisesViews[2], slot);
+  }
+
+  playSlagMineDetonate(empowered?: boolean): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const isEmpowered = empowered === true;
+    const slot = this.prepareVoiceSlot(
+      'card:slag_mine_detonate',
+      SLAG_MINE_DETONATE_THROTTLE_MS,
+      isEmpowered ? 3 : 2,
+      true,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const pitch = this.nextPitchFactor();
+
+    // Sharp metallic firing-pin snap at t=0 (square bandpass 2120 -> 920 Hz, 28ms)
+    this.setScratchTone(0, 'square', 2120 * pitch, 920 * pitch, 0.028, 0.001, 0.125, 0);
+    this.setScratchToneFilter(0, 'bandpass', 2650 * pitch, 1400 * pitch, 4.6);
+    // Dirty mid-low slag charge detonation crunch (+16ms lowpass sawtooth)
+    this.setScratchTone(
+      1,
+      'sawtooth',
+      (isEmpowered ? 185 : 205) * pitch,
+      (isEmpowered ? 52 : 62) * pitch,
+      isEmpowered ? 0.19 : 0.155,
+      0.002,
+      isEmpowered ? 0.195 : 0.165,
+      0.016,
+    );
+    this.setScratchToneFilter(
+      1,
+      'lowpass',
+      (isEmpowered ? 920 : 760) * pitch,
+      180 * pitch,
+      2.1,
+    );
+    if (isEmpowered) {
+      // Crisp high-contrast molten-ring overtone unique to empowered slag mines (+20ms)
+      this.setScratchTone(2, 'triangle', 1760 * pitch, 1320 * pitch, 0.175, 0.002, 0.135, 0.02);
+      this.setScratchToneFilter(2, 'bandpass', 2050 * pitch, 1420 * pitch, 5.2);
+    }
+    // Crisp metallic trigger-pin click transient at t=0 (white highpass)
+    this.setScratchNoise(0, 'white', 0.026, 0.001, 0.11, 'highpass', 3400 * pitch, undefined, 2.2, 0);
+    // Dirty mid-low slag shrapnel crunch wash (+16ms pink bandpass 840 -> 220 Hz)
+    this.setScratchNoise(
+      1,
+      'pink',
+      isEmpowered ? 0.195 : 0.16,
+      0.002,
+      isEmpowered ? 0.17 : 0.14,
+      'bandpass',
+      840 * pitch,
+      220 * pitch,
+      1.4,
+      0.016,
+    );
+
+    return this.renderVoice(
+      isEmpowered ? this.tonesViews[3] : this.tonesViews[2],
+      this.noisesViews[2],
+      slot,
+    );
+  }
+
+  playCinderletDetonate(hitCount?: number): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const clampedHits = clampFiniteRange(hitCount, 0, 6, 0);
+    const slot = this.prepareVoiceSlot(
+      'card:cinderlet_detonate',
+      CINDERLET_DETONATE_THROTTLE_MS,
+      clampedHits >= 3 ? 3 : 2,
+      true,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const hitNorm = clampedHits / 6;
+    const pitch = this.nextPitchFactor();
+    const gainScale = 0.78 + hitNorm * 0.28;
+    const durScale = 0.88 + hitNorm * 0.22;
+
+    // Crisp pyro-casing crack transient at t=0 (triangle bandpass 1480 -> 310 Hz)
+    this.setScratchTone(
+      0,
+      'triangle',
+      1480 * pitch,
+      310 * pitch,
+      0.036,
+      0.001,
+      0.13 * gainScale,
+      0,
+    );
+    this.setScratchToneFilter(0, 'bandpass', 2100 * pitch, 780 * pitch, 2.8);
+    // Compact bomblet concussive pop (+6ms sine 168..146 -> 46..40 Hz)
+    this.setScratchTone(
+      1,
+      'sine',
+      (168 - hitNorm * 22) * pitch,
+      (46 - hitNorm * 6) * pitch,
+      0.145 * durScale,
+      0.001,
+      0.19 * gainScale,
+      0.006,
+    );
+    // Hot cinder ember-spark zip (+22ms sawtooth highpass)
+    this.setScratchTone(
+      2,
+      'sawtooth',
+      (920 + hitNorm * 280) * pitch,
+      (460 + hitNorm * 120) * pitch,
+      0.088 * durScale,
+      0.001,
+      (0.055 + hitNorm * 0.04) * gainScale,
+      0.022,
+    );
+    this.setScratchToneFilter(2, 'highpass', 1250 * pitch, undefined, 2.2);
+    // Sharp cinder-spark burst at t=0 (white highpass)
+    this.setScratchNoise(
+      0,
+      'white',
+      0.072 * durScale,
+      0.001,
+      0.115 * gainScale,
+      'highpass',
+      (3600 + hitNorm * 700) * pitch,
+      1650 * pitch,
+      2.1,
+      0,
+    );
+    // Compact hot-ash puff (+8ms pink bandpass)
+    this.setScratchNoise(
+      1,
+      'pink',
+      0.155 * durScale,
+      0.002,
+      0.125 * gainScale,
+      'bandpass',
+      (1280 + hitNorm * 260) * pitch,
+      290 * pitch,
+      1.3,
+      0.008,
+    );
+
+    return this.renderVoice(this.tonesViews[3], this.noisesViews[2], slot);
+  }
+
+  playTrenchSpike(hitCount?: number): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot(
+      'card:trench_spike',
+      TRENCH_SPIKE_THROTTLE_MS,
+      3,
+      true,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const clampedHits = clampFiniteRange(hitCount, 1, 8, 1);
+    const hitNorm = (clampedHits - 1) / 7;
+    const pitch = this.nextPitchFactor();
+    const gainScale = 0.8 + hitNorm * 0.24;
+    const durScale = 0.88 + hitNorm * 0.22;
+
+    // Mechanical trench-piston launch thud at t=0 (triangle lowpass 162 -> 44 Hz)
+    this.setScratchTone(
+      0,
+      'triangle',
+      162 * pitch,
+      44 * pitch,
+      0.165 * durScale,
+      0.001,
+      0.205 * gainScale,
+      0,
+    );
+    this.setScratchToneFilter(0, 'lowpass', 520 * pitch, 150 * pitch, 1.5);
+    // Upward steel-spike shear eruption (+4ms rising sawtooth bandpass)
+    this.setScratchTone(
+      1,
+      'sawtooth',
+      (380 + hitNorm * 70) * pitch,
+      (1180 + hitNorm * 240) * pitch,
+      0.082 * durScale,
+      0.001,
+      (0.095 + hitNorm * 0.035) * gainScale,
+      0.004,
+    );
+    this.setScratchToneFilter(
+      1,
+      'bandpass',
+      (720 + hitNorm * 140) * pitch,
+      (2150 + hitNorm * 350) * pitch,
+      3.2,
+    );
+    // Impaling steel-spike resonant clash (+24ms square high-Q bandpass)
+    this.setScratchTone(
+      2,
+      'square',
+      (1640 + hitNorm * 260) * pitch,
+      (1220 + hitNorm * 160) * pitch,
+      0.145 * durScale,
+      0.001,
+      (0.075 + hitNorm * 0.035) * gainScale,
+      0.024,
+    );
+    this.setScratchToneFilter(
+      2,
+      'bandpass',
+      (1920 + hitNorm * 280) * pitch,
+      (1340 + hitNorm * 180) * pitch,
+      4.8,
+    );
+    // Rising metallic blade-shear scrape burst at t=0 (white bandpass)
+    this.setScratchNoise(
+      0,
+      'white',
+      0.095 * durScale,
+      0.001,
+      0.125 * gainScale,
+      'bandpass',
+      (2400 + hitNorm * 450) * pitch,
+      (4100 + hitNorm * 650) * pitch,
+      3.4,
+      0,
+    );
+    // Trench-lip gravel/earth eject wash (+12ms pink lowpass)
+    this.setScratchNoise(
+      1,
+      'pink',
+      0.175 * durScale,
+      0.002,
+      0.12 * gainScale,
+      'lowpass',
+      1050 * pitch,
+      210 * pitch,
+      1.3,
+      0.012,
+    );
+
+    return this.renderVoice(this.tonesViews[3], this.noisesViews[2], slot);
+  }
+
+  playEmergencyBulkhead(invulnTicks?: number): boolean {
+    this.nextVoicePan = 0;
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot(
+      'card:emergency_bulkhead',
+      EMERGENCY_BULKHEAD_THROTTLE_MS,
+      4,
+      true,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const clampedTicks = clampFiniteRange(invulnTicks, 30, 240, 132);
+    const durNorm = (clampedTicks - 30) / 210;
+    const pitch = this.nextPitchFactor();
+    const tailScale = 0.88 + durNorm * 0.24;
+
+    // Massive blast-door hull-slam sub-drop at t=0 (sine 126 -> 33 Hz)
+    this.setScratchTone(0, 'sine', 126 * pitch, 33 * pitch, 0.24 * tailScale, 0.002, 0.235, 0);
+    // Heavy hydraulic deadbolt lock clank (+18ms square bandpass 420 -> 155 Hz)
+    this.setScratchTone(1, 'square', 420 * pitch, 155 * pitch, 0.072, 0.001, 0.135, 0.018);
+    this.setScratchToneFilter(1, 'bandpass', 680 * pitch, 260 * pitch, 3.6);
+    // Ascending invulnerability field lock root (+48ms triangle bandpass A4 -> A5)
+    this.setScratchTone(
+      2,
+      'triangle',
+      440 * pitch,
+      880 * pitch,
+      0.25 * tailScale,
+      0.004,
+      0.135,
+      0.048,
+    );
+    this.setScratchToneFilter(2, 'bandpass', 720 * pitch, 1520 * pitch, 2.4);
+    // Upper crystalline safety-field fifth lock (+78ms sine E5 -> E6)
+    this.setScratchTone(
+      3,
+      'sine',
+      659 * pitch,
+      1318 * pitch,
+      0.235 * tailScale,
+      0.005,
+      0.115,
+      0.078,
+    );
+    // Heavy bulkhead kinetic concussion at t=0 (pink lowpass)
+    this.setScratchNoise(
+      0,
+      'pink',
+      0.205 * tailScale,
+      0.002,
+      0.145,
+      'lowpass',
+      920 * pitch,
+      140 * pitch,
+      1.2,
+      0,
+    );
+    // Pressurized heat-flush steam purge (+22ms white highpass)
+    this.setScratchNoise(
+      1,
+      'white',
+      0.165 * tailScale,
+      0.002,
+      0.115,
+      'highpass',
+      3100 * pitch,
+      1450 * pitch,
+      2.0,
+      0.022,
+    );
+
+    return this.renderVoice(this.tonesViews[4], this.noisesViews[2], slot);
+  }
+
+  playSlagContagion(targetCount?: number, chainDepth?: number): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const clampedTargets = clampFiniteRange(targetCount, 1, 6, 1);
+    const clampedDepth = clampFiniteRange(chainDepth, 1, 4, 1);
+    const slot = this.prepareVoiceSlot(
+      'card:slag_contagion',
+      SLAG_CONTAGION_THROTTLE_MS,
+      clampedDepth >= 2 ? 3 : 2,
+      true,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const targetNorm = (clampedTargets - 1) / 5;
+    const depthNorm = (clampedDepth - 1) / 3;
+    const chainPitchMult = 1.0 + depthNorm * 0.24;
+    const pitch = this.nextPitchFactor();
+    const gainScale = 0.8 + targetNorm * 0.16 + depthNorm * 0.1;
+    const durScale = 0.9 + targetNorm * 0.16;
+
+    // Wet corrosive rupture pop at t=0 (triangle high-Q bandpass)
+    this.setScratchTone(
+      0,
+      'triangle',
+      520 * chainPitchMult * pitch,
+      165 * chainPitchMult * pitch,
+      0.088 * durScale,
+      0.002,
+      0.135 * gainScale,
+      0,
+    );
+    this.setScratchToneFilter(
+      0,
+      'bandpass',
+      940 * chainPitchMult * pitch,
+      310 * chainPitchMult * pitch,
+      4.4,
+    );
+    // Corrosive tendril splash-whip sweep (+18ms rising sawtooth high-Q bandpass)
+    this.setScratchTone(
+      1,
+      'sawtooth',
+      (290 + targetNorm * 90) * chainPitchMult * pitch,
+      (640 + targetNorm * 160) * chainPitchMult * pitch,
+      0.135 * durScale,
+      0.004,
+      (0.085 + targetNorm * 0.03) * gainScale,
+      0.018,
+    );
+    this.setScratchToneFilter(
+      1,
+      'bandpass',
+      780 * chainPitchMult * pitch,
+      1880 * chainPitchMult * pitch,
+      4.8,
+    );
+    // Escalating chain-depth toxic blight shimmer (+44ms sine bandpass)
+    this.setScratchTone(
+      2,
+      'sine',
+      (1120 + depthNorm * 320) * chainPitchMult * pitch,
+      (760 + depthNorm * 220) * chainPitchMult * pitch,
+      0.14 * durScale,
+      0.003,
+      (0.065 + depthNorm * 0.04) * gainScale,
+      0.044,
+    );
+    this.setScratchToneFilter(
+      2,
+      'bandpass',
+      1420 * chainPitchMult * pitch,
+      880 * chainPitchMult * pitch,
+      3.8,
+    );
+    // Acid-slag corrosive sizzle hiss (+4ms white resonant bandpass)
+    this.setScratchNoise(
+      0,
+      'white',
+      0.175 * durScale,
+      0.004,
+      0.14 * gainScale,
+      'bandpass',
+      (4600 + targetNorm * 700) * pitch,
+      (1850 + depthNorm * 450) * pitch,
+      3.4,
+      0.004,
+    );
+    // Bubbling molten-slag boil wash (+12ms pink bandpass)
+    this.setScratchNoise(
+      1,
+      'pink',
+      0.195 * durScale,
+      0.006,
+      0.125 * gainScale,
+      'bandpass',
+      (1180 + targetNorm * 240) * pitch,
+      360 * pitch,
+      2.6,
+      0.012,
+    );
+
+    return this.renderVoice(this.tonesViews[3], this.noisesViews[2], slot);
+  }
+
+  playBossInterruptStagger(
+    variant: BossInterruptAudioVariant = 'standard',
+    backfireShieldDamage?: number,
+  ): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot(
+      'boss:interrupt_stagger',
+      BOSS_INTERRUPT_STAGGER_THROTTLE_MS,
+      3,
+      true,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const pitch = this.nextPitchFactor();
+
+    if (variant === 'shield_shatter') {
+      const clampedShield = clampFiniteRange(backfireShieldDamage, 1, 300, 60);
+      const shatterNorm = (clampedShield - 1) / 299;
+      const gainScale = 0.9 + shatterNorm * 0.14;
+      const durScale = 0.92 + shatterNorm * 0.14;
+
+      // Heavy armor-cracking sub-impact drop at t=0
+      this.setScratchTone(
+        0,
+        'sine',
+        (154 - shatterNorm * 14) * pitch,
+        (38 - shatterNorm * 4) * pitch,
+        0.215 * durScale,
+        0.002,
+        0.21 * gainScale,
+        0,
+      );
+      // Brutal metallic armor-plate shear crunch at t=0
+      this.setScratchTone(
+        1,
+        'sawtooth',
+        (1780 + shatterNorm * 180) * pitch,
+        (340 + shatterNorm * 40) * pitch,
+        0.078 * durScale,
+        0.001,
+        0.145 * gainScale,
+        0,
+      );
+      this.setScratchToneFilter(
+        1,
+        'bandpass',
+        (2450 + shatterNorm * 250) * pitch,
+        740 * pitch,
+        3.2,
+      );
+      // Crystalline barrier fracture splinter 1 (+12ms high-Q bandpass)
+      this.setScratchTone(
+        2,
+        'triangle',
+        (2640 + shatterNorm * 260) * pitch,
+        (1180 + shatterNorm * 120) * pitch,
+        0.135 * durScale,
+        0.001,
+        0.135 * gainScale,
+        0.012,
+      );
+      this.setScratchToneFilter(
+        2,
+        'bandpass',
+        (3100 + shatterNorm * 300) * pitch,
+        1420 * pitch,
+        5.4,
+      );
+      // Secondary high-Q glass-armor shatter ring (+48ms square bandpass)
+      this.setScratchTone(
+        3,
+        'square',
+        (2120 + shatterNorm * 180) * pitch,
+        (1340 + shatterNorm * 100) * pitch,
+        0.125 * durScale,
+        0.001,
+        0.095 * gainScale,
+        0.048,
+      );
+      this.setScratchToneFilter(
+        3,
+        'bandpass',
+        (2520 + shatterNorm * 220) * pitch,
+        1520 * pitch,
+        5.8,
+      );
+      // Grounded metallic confirmation drop (+108ms)
+      this.setScratchTone(
+        4,
+        'triangle',
+        (920 + shatterNorm * 80) * pitch,
+        (580 + shatterNorm * 40) * pitch,
+        0.185 * durScale,
+        0.002,
+        0.115 * gainScale,
+        0.108,
+      );
+      this.setScratchToneFilter(4, 'bandpass', 1220 * pitch, 760 * pitch, 3.4);
+      // Sharp crystalline shield-shatter crack burst at t=0 (white highpass)
+      this.setScratchNoise(
+        0,
+        'white',
+        0.105 * durScale,
+        0.001,
+        0.165 * gainScale,
+        'highpass',
+        (3800 + shatterNorm * 500) * pitch,
+        1450 * pitch,
+        2.6,
+        0,
+      );
+      // Heavy armor-plate debris crunch rumble (+12ms pink bandpass)
+      this.setScratchNoise(
+        1,
+        'pink',
+        0.21 * durScale,
+        0.002,
+        0.125 * gainScale,
+        'bandpass',
+        (980 + shatterNorm * 160) * pitch,
+        210 * pitch,
+        1.5,
+        0.012,
+      );
+
+      return this.renderVoice(this.tonesViews[5], this.noisesViews[2], slot);
+    }
+
+    if (variant === 'bare_core_backfire') {
+      // Deep bare-core implosion sub-drop at t=0 (sine 122 -> 30 Hz)
+      this.setScratchTone(0, 'sine', 122 * pitch, 30 * pitch, 0.265, 0.002, 0.235, 0);
+      // Molten core overload groan-snap (+6ms sawtooth lowpass)
+      this.setScratchTone(1, 'sawtooth', 310 * pitch, 96 * pitch, 0.165, 0.002, 0.115, 0.006);
+      this.setScratchToneFilter(1, 'lowpass', 1280 * pitch, 260 * pitch, 2.4);
+      // Resonant core-detonation bell chime root (+24ms ascending sine A5 -> E6)
+      this.setScratchTone(2, 'sine', 880 * pitch, 1318 * pitch, 0.185, 0.002, 0.135, 0.024);
+      // Resonant core-detonation harmonic fifth chime (+88ms ascending triangle C#6 -> A6)
+      this.setScratchTone(3, 'triangle', 1109 * pitch, 1760 * pitch, 0.21, 0.002, 0.12, 0.088);
+      this.setScratchToneFilter(3, 'bandpass', 1580 * pitch, 2380 * pitch, 4.2);
+      // High bare-core overtone confirmation shimmer (+155ms sine G6 -> E6)
+      this.setScratchTone(4, 'sine', 1568 * pitch, 1318 * pitch, 0.205, 0.003, 0.105, 0.155);
+      // Core-rupture pressure flash crack at t=0 (white bandpass)
+      this.setScratchNoise(
+        0,
+        'white',
+        0.082,
+        0.001,
+        0.145,
+        'bandpass',
+        3600 * pitch,
+        1200 * pitch,
+        2.2,
+        0,
+      );
+      // Deep molten core-vent blast tail (+16ms pink lowpass)
+      this.setScratchNoise(
+        1,
+        'pink',
+        0.255,
+        0.003,
+        0.135,
+        'lowpass',
+        840 * pitch,
+        150 * pitch,
+        1.3,
+        0.016,
+      );
+
+      return this.renderVoice(this.tonesViews[5], this.noisesViews[2], slot);
+    }
+
+    // Heavy visceral armor-break core impact drop (sine 142 -> 42 Hz, 220ms)
+    this.setScratchTone(0, 'sine', 142 * pitch, 42 * pitch, 0.22, 0.002, 0.23, 0);
+    // Sharp armor-plate fracture crack transient at t=0 (sawtooth bandpass 1480 -> 380 Hz)
+    this.setScratchTone(1, 'sawtooth', 1480 * pitch, 380 * pitch, 0.062, 0.001, 0.15, 0);
+    this.setScratchToneFilter(1, 'bandpass', 2200 * pitch, 780 * pitch, 3.0);
+    // Resonant downward confirmation chime step 1 (+26ms C6 -> A5 triangle bell)
+    this.setScratchTone(2, 'triangle', 1046 * pitch, 880 * pitch, 0.165, 0.002, 0.14, 0.026);
+    this.setScratchToneFilter(2, 'bandpass', 1350 * pitch, 960 * pitch, 3.6);
+    // Resonant downward confirmation chime step 2 (+105ms G5 -> C5 grounded sine resolution)
+    this.setScratchTone(3, 'sine', 784 * pitch, 523 * pitch, 0.215, 0.003, 0.155, 0.105);
+    // Visceral armor-plate shatter crack burst at t=0 (white bandpass)
+    this.setScratchNoise(
+      0,
+      'white',
+      0.068,
+      0.001,
+      0.165,
+      'bandpass',
+      3100 * pitch,
+      1050 * pitch,
+      2.4,
+      0,
+    );
+    // Armored stagger recoil exhale rumble (+10ms pink lowpass)
+    this.setScratchNoise(
+      1,
+      'pink',
+      0.19,
+      0.003,
+      0.12,
+      'lowpass',
+      680 * pitch,
+      170 * pitch,
+      1.3,
+      0.01,
+    );
+
+    return this.renderVoice(this.tonesViews[4], this.noisesViews[2], slot);
+  }
+
+  playBossTetherBreak(): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot(
+      'boss:tether_break',
+      BOSS_TETHER_BREAK_THROTTLE_MS,
+      3,
+      true,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const pitch = this.nextPitchFactor();
+
+    // Taut crystalline shield-snap release transient at t=0 (triangle high-Q bandpass 2340 -> 1180 Hz)
+    this.setScratchTone(0, 'triangle', 2340 * pitch, 1180 * pitch, 0.075, 0.001, 0.155, 0);
+    this.setScratchToneFilter(0, 'bandpass', 2850 * pitch, 1450 * pitch, 5.0);
+    // Primary downward crystalline unlink shimmer (+14ms sine 1760 -> 740 Hz)
+    this.setScratchTone(1, 'sine', 1760 * pitch, 740 * pitch, 0.185, 0.002, 0.145, 0.014);
+    // Upper glassy harmonic shimmer tail (+32ms sine bandpass 2640 -> 1320 Hz)
+    this.setScratchTone(2, 'sine', 2640 * pitch, 1320 * pitch, 0.175, 0.003, 0.095, 0.032);
+    this.setScratchToneFilter(2, 'bandpass', 2900 * pitch, 1500 * pitch, 4.2);
+    // Crisp crystalline tether-snap air release at t=0 (white highpass 4600 -> 2200 Hz)
+    this.setScratchNoise(
+      0,
+      'white',
+      0.115,
+      0.001,
+      0.125,
+      'highpass',
+      4600 * pitch,
+      2200 * pitch,
+      2.6,
+      0,
+    );
+
+    return this.renderVoice(this.tonesViews[3], this.noisesViews[1], slot);
+  }
+
+  playCoolantBackwashSnap(snaredCount?: number): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot(
+      'boss:coolant_backwash_snap',
+      COOLANT_BACKWASH_SNAP_THROTTLE_MS,
+      3,
+      true,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const clampedSnared = clampFiniteRange(snaredCount, 0, 30, 0);
+    const snareNorm = clampedSnared / 30;
+    const pitch = this.nextPitchFactor();
+    const gainScale = 0.88 + snareNorm * 0.16;
+    const durScale = 0.92 + snareNorm * 0.18;
+
+    // Cryo-backwash pressure sub-drop at t=0 (sine 138..122 -> 46..40 Hz)
+    this.setScratchTone(
+      0,
+      'sine',
+      (138 - snareNorm * 16) * pitch,
+      (46 - snareNorm * 6) * pitch,
+      0.155 * durScale,
+      0.002,
+      0.175 * gainScale,
+      0,
+    );
+    // Flash-freeze crystal fracture snap (+4ms triangle high-Q bandpass)
+    this.setScratchTone(
+      1,
+      'triangle',
+      (2960 + snareNorm * 260) * pitch,
+      (1480 + snareNorm * 120) * pitch,
+      0.068 * durScale,
+      0.001,
+      0.115 * gainScale,
+      0.004,
+    );
+    this.setScratchToneFilter(
+      1,
+      'bandpass',
+      (3400 + snareNorm * 320) * pitch,
+      1650 * pitch,
+      4.6,
+    );
+    // Ascending crystalline frost shimmer harmonic 1 (+22ms sine bandpass)
+    this.setScratchTone(
+      2,
+      'sine',
+      (1640 + snareNorm * 160) * pitch,
+      (2720 + snareNorm * 320) * pitch,
+      0.195 * durScale,
+      0.003,
+      (0.095 + snareNorm * 0.025) * gainScale,
+      0.022,
+    );
+    this.setScratchToneFilter(
+      2,
+      'bandpass',
+      2100 * pitch,
+      (3250 + snareNorm * 350) * pitch,
+      4.2,
+    );
+    // High rime-ice crystal bell overtone (+56ms sine highpass)
+    this.setScratchTone(
+      3,
+      'sine',
+      (3180 + snareNorm * 240) * pitch,
+      (3960 + snareNorm * 300) * pitch,
+      0.185 * durScale,
+      0.003,
+      (0.068 + snareNorm * 0.028) * gainScale,
+      0.056,
+    );
+    this.setScratchToneFilter(3, 'highpass', 2400 * pitch, undefined, 2.6);
+    // Pressurized cryo-coolant backwash spray sweep (+2ms white bandpass)
+    this.setScratchNoise(
+      0,
+      'white',
+      0.245 * durScale,
+      0.003,
+      (0.13 + snareNorm * 0.02) * gainScale,
+      'bandpass',
+      (5400 + snareNorm * 500) * pitch,
+      (1750 - snareNorm * 180) * pitch,
+      2.6,
+      0.002,
+    );
+    // Crystalline frost-glaze high-frequency sparkle tail (+36ms white highpass)
+    this.setScratchNoise(
+      1,
+      'white',
+      0.215 * durScale,
+      0.004,
+      (0.075 + snareNorm * 0.025) * gainScale,
+      'highpass',
+      (5800 + snareNorm * 400) * pitch,
+      3600 * pitch,
+      3.2,
+      0.036,
+    );
+
+    return this.renderVoice(this.tonesViews[4], this.noisesViews[2], slot);
+  }
+
+  playBossHeatFlareDeflect(): boolean {
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const slot = this.prepareVoiceSlot(
+      'boss:heat_flare_deflect',
+      BOSS_HEAT_FLARE_DEFLECT_THROTTLE_MS,
+      3,
+      true,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    const pitch = this.nextPitchFactor();
+
+    // Crisp pressurized coolant relief-valve snap at t=0 (triangle bandpass 2520 -> 1520 Hz, 56ms)
+    this.setScratchTone(0, 'triangle', 2520 * pitch, 1520 * pitch, 0.056, 0.001, 0.145, 0);
+    this.setScratchToneFilter(0, 'bandpass', 2950 * pitch, 1650 * pitch, 3.8);
+    // Ascending harmonic confirmation chime root (+18ms sine D5 -> A5, 160ms)
+    this.setScratchTone(1, 'sine', 587 * pitch, 880 * pitch, 0.16, 0.002, 0.135, 0.018);
+    // Bright crystalline overtone chime fifth (+58ms sine bandpass A5 -> D6, 175ms)
+    this.setScratchTone(2, 'sine', 880 * pitch, 1175 * pitch, 0.175, 0.002, 0.115, 0.058);
+    this.setScratchToneFilter(2, 'bandpass', 1240 * pitch, 1760 * pitch, 3.6);
+    // Pressurized coolant steam-vent sweep at t=0 (white bandpass 4200 -> 1550 Hz, Q = 2.4, 155ms)
+    this.setScratchNoise(
+      0,
+      'white',
+      0.155,
+      0.003,
+      0.15,
+      'bandpass',
+      4200 * pitch,
+      1550 * pitch,
+      2.4,
+      0,
+    );
+
+    return this.renderVoice(this.tonesViews[3], this.noisesViews[1], slot);
+  }
+
   dispose(): void {
     if (this.disposed) {
       return;
@@ -6324,15 +7971,21 @@ export class ProceduralSoundEngine {
     for (let i = this.activeVoiceHandles.length - 1; i >= 0; i -= 1) {
       const handle = this.activeVoiceHandles[i];
       if (handle !== undefined) {
-        handle.release(true);
+        this.releaseVoiceRecord(handle, true);
       }
     }
     this.activeVoiceHandles.length = 0;
-    this.releaseAllFadingVoices(true);
-    this.clearVoiceHandlePool();
+    for (let i = this.fadingVoiceHandles.length - 1; i >= 0; i -= 1) {
+      const handle = this.fadingVoiceHandles[i];
+      if (handle !== undefined) {
+        this.releaseVoiceRecord(handle, true);
+      }
+    }
+    this.fadingVoiceHandles.length = 0;
     this.activeBossClimaxHandle = null;
     this.activeBossClimaxGeneration = 0;
     this.preparedSlotScratch.preemptCandidate = null;
+    this.preparedSlotScratch.preemptCandidateGeneration = 0;
     this.peakActiveVoices = 0;
     this.preemptCount = 0;
     this.lastPlayedMs.clear();
@@ -6434,16 +8087,19 @@ export class ProceduralSoundEngine {
     this.musicHeavyDuckRawUntilSec = 0;
     this.nextVoicePan = 0;
     this.lastBunkerAlertTier = 0;
+    this.activeVoiceHandles.length = 0;
+    this.fadingVoiceHandles.length = 0;
+    this.activeBossClimaxHandle = null;
+    this.activeBossClimaxGeneration = 0;
+    this.preparedSlotScratch.preemptCandidate = null;
+    this.preparedSlotScratch.preemptCandidateGeneration = 0;
+    this.resetVoiceRecordPool(true);
     this.ctx = null;
     this.voiceBus = null;
     this.compressor = null;
     this.masterGain = null;
     this.whiteNoiseBuffer = null;
     this.pinkNoiseBuffer = null;
-    this.releaseAllFadingVoices(true);
-    this.clearVoiceHandlePool();
-    this.activeBossClimaxHandle = null;
-    this.activeBossClimaxGeneration = 0;
     this.lastObservedTimeSec = 0;
   }
 
@@ -6607,14 +8263,352 @@ export class ProceduralSoundEngine {
     return this.nextRandom() * durationSec * 0.75;
   }
 
-  private hasActiveVoiceHandle(handle: ActiveVoiceHandle): boolean {
-    const handles = this.activeVoiceHandles;
-    for (let i = 0; i < handles.length; i += 1) {
-      if (handles[i] === handle) {
-        return true;
+  private createPooledVoiceRecord(poolIndex: number): PooledVoiceRecord {
+    const scheduledSources = new Array<PooledSourceEntry>(INITIAL_POOLED_SOURCE_CAPACITY);
+    const record: PooledVoiceRecord = {
+      poolIndex,
+      nodes: [],
+      gainNodes: [],
+      scheduledSources,
+      startedSources: [],
+      scheduledCount: 0,
+      remainingSources: 0,
+      generation: 0,
+      epoch: 0,
+      inUse: false,
+      released: true,
+      fadingOut: false,
+      tag: '',
+      category: VOICE_CATEGORY_OTHER,
+      priority: 1,
+      startedAtSec: 0,
+      expiresAtSec: 0,
+      fadeStartedAtSec: 0,
+      panner: null,
+      panRecentered: false,
+    };
+    for (let i = 0; i < INITIAL_POOLED_SOURCE_CAPACITY; i += 1) {
+      scheduledSources[i] = this.createPooledSourceEntry(record, i);
+    }
+    return record;
+  }
+
+  private createPooledSourceEntry(
+    record: PooledVoiceRecord,
+    sourceIndex: number,
+  ): PooledSourceEntry {
+    const onEndedByEpoch = new Array<AudioEndedHandler>(ONENDED_EPOCH_COUNT);
+    for (let epoch = 0; epoch < ONENDED_EPOCH_COUNT; epoch += 1) {
+      onEndedByEpoch[epoch] = this.createPooledSourceEndedHandler(record, sourceIndex, epoch);
+    }
+    return {
+      kind: 'oscillator',
+      source: null,
+      bufferSource: null,
+      startTime: 0,
+      stopTime: 0,
+      bufferOffset: 0,
+      ended: false,
+      onEndedByEpoch,
+    };
+  }
+
+  private createPooledSourceEndedHandler(
+    record: PooledVoiceRecord,
+    sourceIndex: number,
+    expectedEpoch: number,
+  ): AudioEndedHandler {
+    const engine = this;
+    return function onPooledSourceEnded(this: unknown, ev?: unknown): void {
+      if (!record.inUse || record.released || record.epoch !== expectedEpoch) {
+        return;
+      }
+      if (sourceIndex >= record.scheduledCount) {
+        return;
+      }
+      const entry = record.scheduledSources[sourceIndex];
+      if (entry === undefined || entry.ended || entry.source === null) {
+        return;
+      }
+      if (ev !== undefined && ev !== null && typeof ev === 'object' && 'target' in ev) {
+        const target = (ev as { readonly target?: unknown }).target;
+        if (target !== undefined && target !== entry.source) {
+          return;
+        }
+      }
+      if (
+        this !== undefined &&
+        this !== null &&
+        typeof this === 'object' &&
+        'disconnect' in this &&
+        'start' in this &&
+        this !== entry.source
+      ) {
+        return;
+      }
+
+      const currentGeneration = record.generation;
+      entry.ended = true;
+      const src = entry.source;
+      entry.source = null;
+      entry.bufferSource = null;
+      src.onended = null;
+      record.remainingSources -= 1;
+      const shouldRelease = record.remainingSources <= 0;
+      safeDisconnect(src);
+
+      if (
+        shouldRelease &&
+        record.inUse &&
+        !record.released &&
+        record.generation === currentGeneration
+      ) {
+        engine.releaseVoiceRecord(record, false);
+      }
+    };
+  }
+
+  private acquireVoiceRecord(): PooledVoiceRecord | null {
+    while (this.freeVoiceCount === 0 && this.fadingVoiceHandles.length > 0 && !this.disposed) {
+      const oldestFading = this.findOldestFadingVoiceHandle();
+      if (oldestFading === null) {
+        break;
+      }
+      this.removeFadingVoiceHandle(oldestFading);
+      if (oldestFading.inUse && !oldestFading.released) {
+        this.releaseVoiceRecord(oldestFading, true);
       }
     }
-    return false;
+    if (this.disposed || this.freeVoiceCount === 0) {
+      return null;
+    }
+    const capacity = this.freeVoiceQueue.length;
+    const record = this.freeVoiceQueue[this.freeVoiceHead]!;
+    this.freeVoiceHead += 1;
+    if (this.freeVoiceHead >= capacity) {
+      this.freeVoiceHead = 0;
+    }
+    this.freeVoiceCount -= 1;
+
+    record.generation += 1;
+    record.epoch = (record.epoch + 1) & ONENDED_EPOCH_MASK;
+    record.inUse = true;
+    record.released = false;
+    record.fadingOut = false;
+    record.scheduledCount = 0;
+    record.remainingSources = 0;
+    record.nodes.length = 0;
+    record.gainNodes.length = 0;
+    record.startedSources.length = 0;
+    record.tag = '';
+    record.category = VOICE_CATEGORY_OTHER;
+    record.priority = 1;
+    record.startedAtSec = 0;
+    record.expiresAtSec = 0;
+    record.fadeStartedAtSec = 0;
+    record.panner = null;
+    record.panRecentered = false;
+    return record;
+  }
+
+  private returnVoiceRecordToPool(record: PooledVoiceRecord): void {
+    if (!record.inUse) {
+      return;
+    }
+    record.inUse = false;
+    record.released = true;
+    record.fadingOut = false;
+    record.scheduledCount = 0;
+    record.remainingSources = 0;
+    record.nodes.length = 0;
+    record.gainNodes.length = 0;
+    record.startedSources.length = 0;
+    record.tag = '';
+    record.category = VOICE_CATEGORY_OTHER;
+    record.fadeStartedAtSec = 0;
+    record.panner = null;
+    record.panRecentered = false;
+
+    const capacity = this.freeVoiceQueue.length;
+    if (this.freeVoiceCount < capacity) {
+      this.freeVoiceQueue[this.freeVoiceTail] = record;
+      this.freeVoiceTail += 1;
+      if (this.freeVoiceTail >= capacity) {
+        this.freeVoiceTail = 0;
+      }
+      this.freeVoiceCount += 1;
+    }
+  }
+
+  private ensurePooledSourceEntry(record: PooledVoiceRecord, index: number): PooledSourceEntry {
+    const entries = record.scheduledSources;
+    while (entries.length <= index) {
+      entries.push(this.createPooledSourceEntry(record, entries.length));
+    }
+    return entries[index]!;
+  }
+
+  private pushPooledOscillatorSource(
+    record: PooledVoiceRecord,
+    source: OscillatorNodeLike,
+    startTime: number,
+    stopTime: number,
+  ): PooledSourceEntry {
+    const idx = record.scheduledCount;
+    const entry = this.ensurePooledSourceEntry(record, idx);
+    entry.kind = 'oscillator';
+    entry.source = source;
+    entry.bufferSource = null;
+    entry.startTime = startTime;
+    entry.stopTime = stopTime;
+    entry.bufferOffset = 0;
+    entry.ended = false;
+    record.scheduledCount = idx + 1;
+    return entry;
+  }
+
+  private pushPooledBufferSource(
+    record: PooledVoiceRecord,
+    source: AudioBufferSourceNodeLike,
+    startTime: number,
+    stopTime: number,
+    bufferOffset: number,
+  ): PooledSourceEntry {
+    const idx = record.scheduledCount;
+    const entry = this.ensurePooledSourceEntry(record, idx);
+    entry.kind = 'buffer';
+    entry.source = source;
+    entry.bufferSource = source;
+    entry.startTime = startTime;
+    entry.stopTime = stopTime;
+    entry.bufferOffset = bufferOffset;
+    entry.ended = false;
+    record.scheduledCount = idx + 1;
+    return entry;
+  }
+
+  private releaseVoiceRecord(record: PooledVoiceRecord, stopSources: boolean): void {
+    if (record.released || !record.inUse) {
+      return;
+    }
+    record.released = true;
+    record.fadingOut = false;
+    record.generation += 1;
+    if (this.activeBossClimaxHandle === record) {
+      this.activeBossClimaxHandle = null;
+      this.activeBossClimaxGeneration = 0;
+    }
+    this.removeActiveVoiceHandle(record);
+    this.removeFadingVoiceHandle(record);
+
+    const sources = record.scheduledSources;
+    const sourceCount = record.scheduledCount;
+    for (let i = 0; i < sourceCount; i += 1) {
+      const entry = sources[i];
+      if (entry !== undefined) {
+        const src = entry.source;
+        entry.source = null;
+        entry.bufferSource = null;
+        entry.ended = false;
+        if (src !== null) {
+          src.onended = null;
+          if (stopSources) {
+            safeStop(src);
+          }
+          safeDisconnect(src);
+        }
+      }
+    }
+    const nodes = record.nodes;
+    for (let i = 0; i < nodes.length; i += 1) {
+      safeDisconnect(nodes[i]);
+    }
+    this.returnVoiceRecordToPool(record);
+  }
+
+  private abortVoiceRecord(record: PooledVoiceRecord, acquiredGeneration: number): void {
+    if (this.disposed) {
+      this.resetVoiceRecordPool(false);
+      return;
+    }
+    if (!record.inUse || record.generation !== acquiredGeneration) {
+      return;
+    }
+    record.released = true;
+    record.generation += 1;
+    const sources = record.scheduledSources;
+    const sourceCount = record.scheduledCount;
+    for (let i = 0; i < sourceCount; i += 1) {
+      const entry = sources[i];
+      if (entry !== undefined) {
+        const src = entry.source;
+        entry.source = null;
+        entry.bufferSource = null;
+        entry.ended = false;
+        if (src !== null) {
+          src.onended = null;
+          safeDisconnect(src);
+        }
+      }
+    }
+    const nodes = record.nodes;
+    for (let i = 0; i < nodes.length; i += 1) {
+      safeDisconnect(nodes[i]);
+    }
+    this.returnVoiceRecordToPool(record);
+  }
+
+  private resetVoiceRecordPool(stopSources: boolean): void {
+    const pool = this.voiceRecordPool;
+    const capacity = pool.length;
+    for (let i = 0; i < capacity; i += 1) {
+      const record = pool[i];
+      if (record === undefined) {
+        continue;
+      }
+      record.released = true;
+      record.generation += 1;
+      const sources = record.scheduledSources;
+      for (let j = 0; j < sources.length; j += 1) {
+        const entry = sources[j];
+        if (entry !== undefined) {
+          const src = entry.source;
+          entry.source = null;
+          entry.bufferSource = null;
+          entry.ended = false;
+          if (src !== null) {
+            src.onended = null;
+            if (stopSources) {
+              safeStop(src);
+            }
+            safeDisconnect(src);
+          }
+        }
+      }
+      const nodes = record.nodes;
+      for (let j = 0; j < nodes.length; j += 1) {
+        safeDisconnect(nodes[j]);
+      }
+      record.scheduledCount = 0;
+      record.remainingSources = 0;
+      record.nodes.length = 0;
+      record.gainNodes.length = 0;
+      record.startedSources.length = 0;
+      record.tag = '';
+      record.category = VOICE_CATEGORY_OTHER;
+      record.fadeStartedAtSec = 0;
+      record.panner = null;
+      record.panRecentered = false;
+      record.fadingOut = false;
+      record.inUse = false;
+      this.freeVoiceQueue[i] = record;
+    }
+    this.fadingVoiceHandles.length = 0;
+    this.activeBossClimaxHandle = null;
+    this.activeBossClimaxGeneration = 0;
+    this.freeVoiceHead = 0;
+    this.freeVoiceTail = 0;
+    this.freeVoiceCount = capacity;
   }
 
   private isBossClimaxActive(): boolean {
@@ -6628,6 +8622,8 @@ export class ProceduralSoundEngine {
     if (
       this.activeBossClimaxHandle === null ||
       climaxHandle.released ||
+      !climaxHandle.inUse ||
+      climaxHandle.fadingOut ||
       climaxHandle.generation !== this.activeBossClimaxGeneration ||
       climaxHandle.tag !== 'kill:boss' ||
       !this.hasActiveVoiceHandle(climaxHandle)
@@ -6639,7 +8635,17 @@ export class ProceduralSoundEngine {
     return true;
   }
 
-  private removeActiveVoiceHandle(handle: ActiveVoiceHandle): boolean {
+  private hasActiveVoiceHandle(handle: PooledVoiceRecord): boolean {
+    const handles = this.activeVoiceHandles;
+    for (let i = 0; i < handles.length; i += 1) {
+      if (handles[i] === handle) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private removeActiveVoiceHandle(handle: PooledVoiceRecord): boolean {
     if (this.activeBossClimaxHandle === handle) {
       this.activeBossClimaxHandle = null;
       this.activeBossClimaxGeneration = 0;
@@ -6657,7 +8663,7 @@ export class ProceduralSoundEngine {
     return false;
   }
 
-  private removeFadingVoiceHandle(handle: ActiveVoiceHandle): boolean {
+  private removeFadingVoiceHandle(handle: PooledVoiceRecord): boolean {
     const handles = this.fadingVoiceHandles;
     for (let i = 0; i < handles.length; i += 1) {
       if (handles[i] === handle) {
@@ -6671,56 +8677,95 @@ export class ProceduralSoundEngine {
     return false;
   }
 
-  private trackFadingVoiceHandle(handle: ActiveVoiceHandle): void {
-    const fading = this.fadingVoiceHandles;
-    while (fading.length >= MAX_FADING_VOICE_HANDLES) {
-      let evictIdx = 0;
-      let earliestExpiry = fading[0]!.fadeExpiresAtSec;
-      for (let i = 1; i < fading.length; i += 1) {
-        const item = fading[i];
-        if (item !== undefined && item.fadeExpiresAtSec < earliestExpiry) {
-          earliestExpiry = item.fadeExpiresAtSec;
-          evictIdx = i;
-        }
+  private findOldestFadingVoiceHandle(): PooledVoiceRecord | null {
+    const handles = this.fadingVoiceHandles;
+    let oldest: PooledVoiceRecord | null = null;
+    for (let i = 0; i < handles.length; i += 1) {
+      const handle = handles[i];
+      if (handle === undefined) {
+        continue;
       }
-      const victim = fading[evictIdx];
-      if (victim !== undefined) {
-        this.removeFadingVoiceHandle(victim);
-        victim.release(true);
-      } else {
-        fading.pop();
+      if (oldest === null || handle.expiresAtSec < oldest.expiresAtSec) {
+        oldest = handle;
       }
     }
-    fading.push(handle);
+    return oldest;
   }
 
-  private releaseAllFadingVoices(stopSources: boolean): void {
-    const fading = this.fadingVoiceHandles;
-    for (let i = fading.length - 1; i >= 0; i -= 1) {
-      const handle = fading[i];
-      if (handle !== undefined) {
-        handle.release(stopSources);
-      }
-    }
-    fading.length = 0;
-  }
-
-  private preemptActiveVoice(candidate: ActiveVoiceHandle, nowSec: number): void {
-    if (!this.hasActiveVoiceHandle(candidate)) {
+  private fadeOutVoiceRecord(record: PooledVoiceRecord, nowSec: number): void {
+    if (record.released || !record.inUse || record.fadingOut) {
       return;
     }
+    const safeNow = Number.isFinite(nowSec) && nowSec >= 0 ? nowSec : 0;
+    const currentCtxTime = this.getSafeCurrentTime();
+    const fadeStart = safeNow > currentCtxTime ? safeNow : currentCtxTime;
+    const fadeEnd = fadeStart + TAIL_FADE_SEC;
+    const fadeStopAt = fadeStart + PREEMPT_STOP_OFFSET_SEC;
+    const recordGen = record.generation;
+
+    const gainNodes = record.gainNodes;
+    let rampedGainCount = 0;
+    for (let i = 0; i < gainNodes.length; i += 1) {
+      const gainNode = gainNodes[i];
+      if (gainNode !== undefined && rampGainNodeToZero(gainNode, fadeStart, fadeEnd)) {
+        rampedGainCount += 1;
+      }
+      if (
+        this.disposed ||
+        record.released ||
+        !record.inUse ||
+        record.fadingOut ||
+        record.generation !== recordGen
+      ) {
+        return;
+      }
+    }
+
     this.preemptCount += 1;
-    if (!this.disposed && this.ctx !== null && this.ctx.state === 'running') {
-      if (!candidate.fadeOutAndRelease(nowSec)) {
-        candidate.release(true);
-      }
+
+    if (gainNodes.length === 0 || rampedGainCount < gainNodes.length) {
+      this.releaseVoiceRecord(record, true);
       return;
     }
-    candidate.release(true);
+
+    record.fadingOut = true;
+    record.fadeStartedAtSec = fadeStart;
+    record.expiresAtSec = fadeStart + PREEMPT_EXPIRE_OFFSET_SEC;
+    this.removeActiveVoiceHandle(record);
+    this.fadingVoiceHandles.push(record);
+
+    const sources = record.scheduledSources;
+    const sourceCount = record.scheduledCount;
+    let scheduledSourceCount = 0;
+    for (let i = 0; i < sourceCount; i += 1) {
+      if (this.disposed || record.released || !record.inUse || record.generation !== recordGen) {
+        return;
+      }
+      const entry = sources[i];
+      if (entry === undefined || entry.ended || entry.source === null) {
+        continue;
+      }
+      scheduledSourceCount += 1;
+      const minValidStop = entry.startTime + 0.001;
+      const desiredStop = fadeStopAt > minValidStop ? fadeStopAt : minValidStop;
+      const stopAt = entry.stopTime < desiredStop ? entry.stopTime : desiredStop;
+      safeStopAt(entry.source, stopAt);
+    }
+
+    if (
+      scheduledSourceCount === 0 &&
+      !this.disposed &&
+      record.inUse &&
+      !record.released &&
+      record.generation === recordGen
+    ) {
+      this.releaseVoiceRecord(record, false);
+    }
   }
 
   private syncAudioClock(nowSec: number, reanchorMasterGain = true): void {
     if (nowSec < this.lastObservedTimeSec) {
+      this.lastObservedTimeSec = nowSec;
       this.lastPlayedMs.clear();
       this.lastBunkerAlertTier = 0;
       this.musicHeavyDuckUntilSec = 0;
@@ -6743,10 +8788,43 @@ export class ProceduralSoundEngine {
       } else {
         this.lastMasterRampStartGain = this.lastMasterRampEndGain;
       }
-      this.releaseAllFadingVoices(true);
+      const fading = this.fadingVoiceHandles;
+      for (let i = fading.length - 1; i >= 0; i -= 1) {
+        const handle = fading[i];
+        if (handle !== undefined) {
+          this.releaseVoiceRecord(handle, true);
+        }
+      }
+      fading.length = 0;
       this.pruneExpiredVoices(nowSec);
+      return;
     }
     this.lastObservedTimeSec = nowSec;
+  }
+
+  private attachOptionalVoicePanner(
+    ctx: AudioContextLike,
+    voiceBus: GainNodeLike,
+    record: PooledVoiceRecord,
+    voicePan: number,
+    nowSec: number,
+  ): AudioNodeLike {
+    if (
+      this.spatialPanEnabled &&
+      Number.isFinite(voicePan) &&
+      voicePan !== 0 &&
+      typeof ctx.createStereoPanner === 'function'
+    ) {
+      const panner = ctx.createStereoPanner();
+      record.nodes.push(panner);
+      record.panner = panner;
+      record.panRecentered = false;
+      panner.pan.value = voicePan;
+      panner.pan.setValueAtTime(voicePan, nowSec);
+      panner.connect(voiceBus);
+      return panner;
+    }
+    return voiceBus;
   }
 
   private pruneExpiredVoices(nowSec: number): void {
@@ -6757,9 +8835,9 @@ export class ProceduralSoundEngine {
         continue;
       }
       if (nowSec < handle.startedAtSec) {
-        handle.release(true);
+        this.releaseVoiceRecord(handle, true);
       } else if (nowSec >= handle.expiresAtSec) {
-        handle.release(false);
+        this.releaseVoiceRecord(handle, false);
       }
     }
     const fading = this.fadingVoiceHandles;
@@ -6768,17 +8846,15 @@ export class ProceduralSoundEngine {
       if (handle === undefined) {
         continue;
       }
-      if (nowSec < handle.fadeStartedAtSec) {
-        handle.release(true);
-      } else if (nowSec >= handle.fadeExpiresAtSec) {
-        handle.release(false);
+      if (nowSec < handle.fadeStartedAtSec || nowSec >= handle.expiresAtSec) {
+        this.releaseVoiceRecord(handle, true);
       }
     }
   }
 
   private isBetterPreemptionCandidate(
-    handle: ActiveVoiceHandle,
-    current: ActiveVoiceHandle | null,
+    handle: PooledVoiceRecord,
+    current: PooledVoiceRecord | null,
   ): boolean {
     if (current === null) {
       return true;
@@ -6792,9 +8868,9 @@ export class ProceduralSoundEngine {
     return handle.expiresAtSec < current.expiresAtSec;
   }
 
-  private findPreemptionCandidate(priority: VoicePriority): ActiveVoiceHandle | null {
+  private findPreemptionCandidate(priority: VoicePriority): PooledVoiceRecord | null {
     const handles = this.activeVoiceHandles;
-    let fallbackCandidate: ActiveVoiceHandle | null = null;
+    let fallbackCandidate: PooledVoiceRecord | null = null;
 
     if (this.maxVoices >= 8) {
       let fireCount = 0;
@@ -6813,7 +8889,7 @@ export class ProceduralSoundEngine {
 
       const fireOverBudget = fireCount > this.fireCategoryBudget;
       const hitOverBudget = hitCount > this.hitCategoryBudget;
-      let overBudgetCandidate: ActiveVoiceHandle | null = null;
+      let overBudgetCandidate: PooledVoiceRecord | null = null;
 
       for (let i = 0; i < handles.length; i += 1) {
         const handle = handles[i];
@@ -6869,7 +8945,7 @@ export class ProceduralSoundEngine {
 
     this.pruneExpiredVoices(nowSec);
 
-    let preemptCandidate: ActiveVoiceHandle | null = null;
+    let preemptCandidate: PooledVoiceRecord | null = null;
     if (singleVoice) {
       const handles = this.activeVoiceHandles;
       for (let i = 0; i < handles.length; i += 1) {
@@ -6896,6 +8972,7 @@ export class ProceduralSoundEngine {
     slot.nowSec = nowSec;
     slot.nowMs = nowMs;
     slot.preemptCandidate = preemptCandidate;
+    slot.preemptCandidateGeneration = preemptCandidate !== null ? preemptCandidate.generation : 0;
     slot.pan = voicePan;
     return slot;
   }
@@ -6907,8 +8984,6 @@ export class ProceduralSoundEngine {
     attackSec: number,
     totalDurationSec: number,
     sustainSec = 0,
-    outHandle?: ActiveVoiceHandle,
-    gainNode?: GainNodeLike,
   ): number {
     const safeStart = sanitizeAudioTimeSec(startTime, MAX_SAFE_SCHEDULE_TIME_SEC);
     const finiteDuration = Number.isFinite(totalDurationSec) ? totalDurationSec : 0.05;
@@ -6933,19 +9008,6 @@ export class ProceduralSoundEngine {
     }
     gainParam.exponentialRampToValueAtTime(MIN_EXP_VALUE, expEnd);
     gainParam.linearRampToValueAtTime(0, endTime);
-
-    if (outHandle !== undefined && gainNode !== undefined) {
-      this.appendGainEnvelope(
-        outHandle,
-        gainNode,
-        safeStart,
-        attackEnd,
-        sustainEnd,
-        expEnd,
-        endTime,
-        safePeak,
-      );
-    }
 
     return endTime;
   }
@@ -7085,364 +9147,42 @@ export class ProceduralSoundEngine {
     flt.q = filterQ;
   }
 
-  private acquireVoiceHandle(): ActiveVoiceHandle {
-    const popped = this.freeVoiceHandlePool.pop();
-    const handle = popped !== undefined ? popped : new PooledVoiceHandle(this.voiceHandleRuntime);
-    handle.inPool = false;
-    handle.released = false;
-    handle.fading = false;
-    handle.generation += 1;
-    handle.tag = '';
-    handle.category = VOICE_CATEGORY_OTHER;
-    handle.priority = 1;
-    handle.startedAtSec = 0;
-    handle.expiresAtSec = 0;
-    handle.fadeStartedAtSec = 0;
-    handle.fadeExpiresAtSec = 0;
-    handle.remainingSources = 0;
-    handle.sourceCount = 0;
-    handle.envelopeCount = 0;
-    handle.panner = null;
-    handle.panRecentered = false;
-    handle.nodes.length = 0;
-    return handle;
-  }
-
-  private appendScheduledSource(
-    handle: ActiveVoiceHandle,
-    kind: ScheduledSourceKind,
-    source: OscillatorNodeLike | AudioBufferSourceNodeLike,
-    startTime: number,
-    stopTime: number,
-    bufferOffset: number,
-  ): void {
-    const idx = handle.sourceCount;
-    let slot = handle.sources[idx];
-    if (slot === undefined) {
-      slot = createSourceSlot(handle);
-      handle.sources.push(slot);
-    }
-    slot.kind = kind;
-    slot.source = source;
-    slot.startTime = startTime;
-    slot.stopTime = stopTime;
-    slot.bufferOffset = bufferOffset;
-    slot.ended = false;
-    slot.generation = handle.generation;
-    handle.sourceCount = idx + 1;
-  }
-
-  private appendGainEnvelope(
-    handle: ActiveVoiceHandle,
-    gainNode: GainNodeLike,
-    startTime: number,
-    attackEnd: number,
-    sustainEnd: number,
-    expEnd: number,
-    endTime: number,
-    peakGain: number,
-  ): void {
-    const idx = handle.envelopeCount;
-    let env = handle.envelopes[idx];
-    if (env === undefined) {
-      env = {
-        gainNode,
-        startTime,
-        attackEnd,
-        sustainEnd,
-        expEnd,
-        endTime,
-        peakGain,
-      };
-      handle.envelopes.push(env);
-    } else {
-      env.gainNode = gainNode;
-      env.startTime = startTime;
-      env.attackEnd = attackEnd;
-      env.sustainEnd = sustainEnd;
-      env.expEnd = expEnd;
-      env.endTime = endTime;
-      env.peakGain = peakGain;
-    }
-    handle.envelopeCount = idx + 1;
-  }
-
-  private resetAndRecycleVoiceHandle(handle: ActiveVoiceHandle): void {
-    handle.generation += 1;
-    handle.released = true;
-    handle.fading = false;
-    handle.tag = '';
-    handle.category = VOICE_CATEGORY_OTHER;
-    handle.priority = 1;
-    handle.startedAtSec = 0;
-    handle.expiresAtSec = 0;
-    handle.fadeStartedAtSec = 0;
-    handle.fadeExpiresAtSec = 0;
-    handle.remainingSources = 0;
-
-    const sources = handle.sources;
-    const sourceCount = handle.sourceCount;
-    for (let i = 0; i < sourceCount; i += 1) {
-      const slot = sources[i]!;
-      slot.source = null;
-      slot.startTime = 0;
-      slot.stopTime = 0;
-      slot.bufferOffset = 0;
-      slot.ended = true;
-      slot.generation = 0;
-    }
-    handle.sourceCount = 0;
-
-    const envelopes = handle.envelopes;
-    const envelopeCount = handle.envelopeCount;
-    for (let i = 0; i < envelopeCount; i += 1) {
-      const env = envelopes[i]!;
-      env.gainNode = null;
-      env.startTime = 0;
-      env.attackEnd = 0;
-      env.sustainEnd = 0;
-      env.expEnd = 0;
-      env.endTime = 0;
-      env.peakGain = 0;
-    }
-    handle.envelopeCount = 0;
-    handle.panner = null;
-    handle.panRecentered = false;
-
-    handle.nodes.length = 0;
-
-    if (
-      !this.disposed &&
-      !handle.inPool &&
-      this.freeVoiceHandlePool.length < this.maxVoiceHandlePoolSize
-    ) {
-      handle.inPool = true;
-      this.freeVoiceHandlePool.push(handle);
-    }
-  }
-
-  private clearVoiceHandlePool(): void {
-    const pool = this.freeVoiceHandlePool;
-    for (let i = 0; i < pool.length; i += 1) {
-      const handle = pool[i];
-      if (handle !== undefined) {
-        handle.inPool = false;
-        handle.released = true;
-        handle.generation += 1;
-        handle.panner = null;
-        handle.panRecentered = false;
-        handle.nodes.length = 0;
-        const sources = handle.sources;
-        for (let s = 0; s < sources.length; s += 1) {
-          const slot = sources[s]!;
-          slot.source = null;
-          slot.ended = true;
-          slot.generation = 0;
-        }
-        sources.length = 0;
-        handle.sourceCount = 0;
-        const envelopes = handle.envelopes;
-        for (let e = 0; e < envelopes.length; e += 1) {
-          const env = envelopes[e]!;
-          env.gainNode = null;
-        }
-        envelopes.length = 0;
-        handle.envelopeCount = 0;
-      }
-    }
-    pool.length = 0;
-  }
-
-  private rollbackVoiceHandle(handle: ActiveVoiceHandle, startedCount: number): void {
-    const sources = handle.sources;
-    const sourceCount = handle.sourceCount;
-    const clampedStarted = startedCount < sourceCount ? startedCount : sourceCount;
-    for (let i = 0; i < clampedStarted; i += 1) {
-      const slot = sources[i]!;
-      const source = slot.source;
-      if (source !== null) {
-        source.onended = null;
-        safeStop(source);
-        safeDisconnect(source);
-      }
-    }
-    for (let i = clampedStarted; i < sourceCount; i += 1) {
-      const slot = sources[i]!;
-      const source = slot.source;
-      if (source !== null) {
-        source.onended = null;
-        safeDisconnect(source);
-      }
-    }
-    const nodes = handle.nodes;
-    for (let i = 0; i < nodes.length; i += 1) {
-      safeDisconnect(nodes[i]);
-    }
-    this.resetAndRecycleVoiceHandle(handle);
-  }
-
-  private releaseVoiceHandle(handle: ActiveVoiceHandle, stopSources: boolean): void {
-    if (handle.released) {
-      return;
-    }
-    handle.released = true;
-    const wasFading = handle.fading;
-    handle.fading = false;
-    if (this.activeBossClimaxHandle === handle) {
-      this.activeBossClimaxHandle = null;
-      this.activeBossClimaxGeneration = 0;
-    }
-    if (wasFading) {
-      this.removeFadingVoiceHandle(handle);
-    } else {
-      this.removeActiveVoiceHandle(handle);
-    }
-
-    const sources = handle.sources;
-    const sourceCount = handle.sourceCount;
-    for (let i = 0; i < sourceCount; i += 1) {
-      const slot = sources[i]!;
-      slot.ended = true;
-      slot.generation = 0;
-      const source = slot.source;
-      if (source !== null) {
-        source.onended = null;
-        if (stopSources) {
-          safeStop(source);
-        }
-        safeDisconnect(source);
-      }
-    }
-
-    const nodes = handle.nodes;
-    for (let i = 0; i < nodes.length; i += 1) {
-      safeDisconnect(nodes[i]);
-    }
-
-    this.resetAndRecycleVoiceHandle(handle);
-  }
-
-  private fadeOutVoiceHandle(handle: ActiveVoiceHandle, fadeStartSec: number): boolean {
-    if (handle.released || handle.fading) {
-      return false;
-    }
-    const fadeGeneration = handle.generation;
-    handle.fading = true;
-    this.removeActiveVoiceHandle(handle);
-
-    const fadeStart = sanitizeAudioTimeSec(fadeStartSec, MAX_SAFE_SCHEDULE_TIME_SEC);
-    const expEnd = fadeStart + PREEMPT_FADE_EXP_SEC;
-    const linEnd = fadeStart + PREEMPT_FADE_TOTAL_SEC;
-    const targetStopTime = fadeStart + PREEMPT_STOP_PAD_SEC;
-
-    let rampFailed = false;
-    const envelopes = handle.envelopes;
-    const envelopeCount = handle.envelopeCount;
-    for (let i = 0; i < envelopeCount; i += 1) {
-      const env = envelopes[i]!;
-      const gainNode = env.gainNode;
-      if (gainNode === null) {
-        continue;
-      }
-      const gainParam = gainNode.gain;
-      try {
-        if (env.startTime > fadeStart) {
-          gainParam.cancelScheduledValues(fadeStart);
-          gainParam.setValueAtTime(0, fadeStart);
-        } else {
-          const liveGain = safeExpValue(sampleScheduledGainEnvelope(env, fadeStart));
-          gainParam.cancelScheduledValues(fadeStart);
-          gainParam.setValueAtTime(liveGain, fadeStart);
-          gainParam.exponentialRampToValueAtTime(MIN_EXP_VALUE, expEnd);
-          gainParam.linearRampToValueAtTime(0, linEnd);
-        }
-      } catch {
-        rampFailed = true;
-      }
-    }
-
-    if (rampFailed) {
-      handle.release(true);
-      return false;
-    }
-
-    const sources = handle.sources;
-    const sourceCount = handle.sourceCount;
-    for (let i = 0; i < sourceCount; i += 1) {
-      if (handle.released || handle.generation !== fadeGeneration) {
-        break;
-      }
-      const slot = sources[i]!;
-      const source = slot.source;
-      if (source !== null && !slot.ended && source.onended !== null) {
-        if (slot.startTime > fadeStart) {
-          slot.ended = true;
-          slot.generation = 0;
-          slot.source = null;
-          source.onended = null;
-          safeStop(source, slot.startTime);
-          safeDisconnect(source);
-          handle.remainingSources -= 1;
-        } else {
-          const stopAt = Math.min(slot.stopTime, Math.max(slot.startTime, targetStopTime));
-          safeStop(source, stopAt);
-        }
-      }
-    }
-
-    if (handle.released || handle.generation !== fadeGeneration) {
-      return true;
-    }
-
-    if (handle.remainingSources <= 0) {
-      handle.release(false);
-    }
-
-    if (handle.released || handle.generation !== fadeGeneration) {
-      return true;
-    }
-
-    handle.fadeStartedAtSec = fadeStart;
-    handle.fadeExpiresAtSec = fadeStart + PREEMPT_EXPIRY_SEC;
-    this.trackFadingVoiceHandle(handle);
-    return true;
-  }
-
   private renderVoice(
     tones: readonly ToneLayerSpec[],
     noises: readonly NoiseLayerSpec[],
     slot: PreparedVoiceSlot,
   ): boolean {
+    const throttleKey = slot.throttleKey;
+    const throttleMs = slot.throttleMs;
+    const priority = slot.priority;
+    const baseTime = slot.nowSec;
+    const nowMs = slot.nowMs;
+    const voicePan = slot.pan;
+    const preemptCandidate = slot.preemptCandidate;
+    const preemptCandidateGeneration = slot.preemptCandidateGeneration;
+    this.preparedSlotScratch.preemptCandidate = null;
+    this.preparedSlotScratch.preemptCandidateGeneration = 0;
+
     const ctx = this.ctx;
     const voiceBus = this.voiceBus;
     if (!ctx || !voiceBus) {
-      this.preparedSlotScratch.preemptCandidate = null;
       return false;
     }
 
-    const baseTime = slot.nowSec;
-    const handle = this.acquireVoiceHandle();
-    const nodes = handle.nodes;
-    let pendingSource: AudioNodeLike | null = null;
+    const record = this.acquireVoiceRecord();
+    if (record === null) {
+      if (!this.disposed) {
+        this.throttledCount += 1;
+      }
+      return false;
+    }
+
+    const acquiredGeneration = record.generation;
+    const nodes = record.nodes;
+    const gainNodes = record.gainNodes;
 
     try {
-      const voicePan = slot.pan ?? 0;
-      let voiceOutput: AudioNodeLike = voiceBus;
-      if (
-        this.spatialPanEnabled &&
-        Number.isFinite(voicePan) &&
-        voicePan !== 0 &&
-        typeof ctx.createStereoPanner === 'function'
-      ) {
-        const panner = ctx.createStereoPanner();
-        nodes.push(panner);
-        handle.panner = panner;
-        handle.panRecentered = false;
-        panner.pan.value = voicePan;
-        panner.pan.setValueAtTime(voicePan, baseTime);
-        panner.connect(voiceBus);
-        voiceOutput = panner;
-      }
+      const voiceOutput = this.attachOptionalVoicePanner(ctx, voiceBus, record, voicePan, baseTime);
 
       for (let i = 0; i < tones.length; i += 1) {
         const tone = tones[i]!;
@@ -7452,12 +9192,18 @@ export class ProceduralSoundEngine {
             : 0;
         const startTime = baseTime + offset;
         const osc = ctx.createOscillator();
-        pendingSource = osc;
+        const entry = this.pushPooledOscillatorSource(
+          record,
+          osc,
+          startTime,
+          startTime + STOP_PAD_SEC,
+        );
         osc.type = tone.shape;
         this.scheduleFreqParam(osc.frequency, startTime, tone.durationSec, tone.startHz, tone.endHz);
 
         const gainNode = ctx.createGain();
         nodes.push(gainNode);
+        gainNodes.push(gainNode);
         const endTime = this.scheduleADREnvelope(
           gainNode.gain,
           startTime,
@@ -7465,8 +9211,6 @@ export class ProceduralSoundEngine {
           tone.attackSec,
           tone.durationSec,
           tone.sustainSec ?? 0,
-          handle,
-          gainNode,
         );
 
         if (tone.filter) {
@@ -7480,15 +9224,7 @@ export class ProceduralSoundEngine {
         }
 
         gainNode.connect(voiceOutput);
-        this.appendScheduledSource(
-          handle,
-          'oscillator',
-          osc,
-          startTime,
-          endTime + STOP_PAD_SEC,
-          0,
-        );
-        pendingSource = null;
+        entry.stopTime = endTime + STOP_PAD_SEC;
       }
 
       for (let i = 0; i < noises.length; i += 1) {
@@ -7503,7 +9239,13 @@ export class ProceduralSoundEngine {
             : 0;
         const startTime = baseTime + offset;
         const source: AudioBufferSourceNodeLike = ctx.createBufferSource();
-        pendingSource = source;
+        const entry = this.pushPooledBufferSource(
+          record,
+          source,
+          startTime,
+          startTime + STOP_PAD_SEC,
+          0,
+        );
         source.buffer = buffer;
         source.loop = true;
 
@@ -7513,6 +9255,7 @@ export class ProceduralSoundEngine {
 
         const gainNode = ctx.createGain();
         nodes.push(gainNode);
+        gainNodes.push(gainNode);
         const endTime = this.scheduleADREnvelope(
           gainNode.gain,
           startTime,
@@ -7520,109 +9263,202 @@ export class ProceduralSoundEngine {
           noise.attackSec,
           noise.durationSec,
           noise.sustainSec ?? 0,
-          handle,
-          gainNode,
         );
 
         source.connect(filter);
         filter.connect(gainNode);
         gainNode.connect(voiceOutput);
 
-        this.appendScheduledSource(
-          handle,
-          'buffer',
-          source,
-          startTime,
-          endTime + STOP_PAD_SEC,
-          this.nextBufferOffset(buffer),
-        );
-        pendingSource = null;
+        entry.stopTime = endTime + STOP_PAD_SEC;
+        entry.bufferOffset = this.nextBufferOffset(buffer);
       }
+
+      return this.commitVoice(
+        record,
+        acquiredGeneration,
+        throttleKey,
+        throttleMs,
+        priority,
+        baseTime,
+        nowMs,
+        preemptCandidate,
+        preemptCandidateGeneration,
+      );
     } catch {
-      this.preparedSlotScratch.preemptCandidate = null;
-      safeDisconnect(pendingSource);
-      this.rollbackVoiceHandle(handle, 0);
+      this.abortVoiceRecord(record, acquiredGeneration);
       return false;
     }
-
-    return this.commitVoice(handle, slot);
   }
 
-  private commitVoice(handle: ActiveVoiceHandle, slot: PreparedVoiceSlot): boolean {
-    const preemptCandidate = slot.preemptCandidate;
-    this.preparedSlotScratch.preemptCandidate = null;
-
-    const sources = handle.sources;
-    const sourceCount = handle.sourceCount;
-    if (sourceCount === 0) {
-      this.rollbackVoiceHandle(handle, 0);
+  private commitVoice(
+    record: PooledVoiceRecord,
+    acquiredGeneration: number,
+    throttleKey: string,
+    throttleMs: number,
+    priority: VoicePriority,
+    nowSec: number,
+    nowMs: number,
+    preemptCandidate: PooledVoiceRecord | null,
+    preemptCandidateGeneration: number,
+  ): boolean {
+    if (this.disposed) {
+      this.resetVoiceRecordPool(false);
+      return false;
+    }
+    if (!record.inUse || record.generation !== acquiredGeneration) {
       return false;
     }
 
-    let startedCount = 0;
+    const sourceCount = record.scheduledCount;
+    if (sourceCount === 0) {
+      this.abortVoiceRecord(record, acquiredGeneration);
+      return false;
+    }
+
+    const hasValidPreemptBeforeStart =
+      preemptCandidate !== null &&
+      preemptCandidate.inUse &&
+      !preemptCandidate.released &&
+      !preemptCandidate.fadingOut &&
+      preemptCandidate.generation === preemptCandidateGeneration &&
+      this.hasActiveVoiceHandle(preemptCandidate);
+    if (!hasValidPreemptBeforeStart && this.activeVoiceHandles.length >= this.maxVoices) {
+      this.abortVoiceRecord(record, acquiredGeneration);
+      if (!this.disposed) {
+        this.throttledCount += 1;
+      }
+      return false;
+    }
+
+    const scheduledSources = record.scheduledSources;
+    const startedSources = record.startedSources;
+    startedSources.length = 0;
     try {
       for (let i = 0; i < sourceCount; i += 1) {
-        const entry = sources[i]!;
-        const source = entry.source!;
-        if (entry.kind === 'buffer') {
-          (source as AudioBufferSourceNodeLike).start(entry.startTime, entry.bufferOffset);
-        } else {
-          source.start(entry.startTime);
+        const entry = scheduledSources[i]!;
+        const src = entry.source;
+        if (src === null) {
+          continue;
         }
-        startedCount = i + 1;
-        source.stop(entry.stopTime);
+        if (entry.kind === 'buffer' && entry.bufferSource !== null) {
+          entry.bufferSource.start(entry.startTime, entry.bufferOffset);
+        } else {
+          src.start(entry.startTime);
+        }
+        startedSources.push(src);
+        src.stop(entry.stopTime);
       }
     } catch {
-      this.rollbackVoiceHandle(handle, startedCount);
+      for (let i = 0; i < startedSources.length; i += 1) {
+        const src = startedSources[i]!;
+        src.onended = null;
+        safeStop(src);
+        safeDisconnect(src);
+      }
+      startedSources.length = 0;
+      this.abortVoiceRecord(record, acquiredGeneration);
+      return false;
+    }
+    startedSources.length = 0;
+
+    if (this.disposed) {
+      this.resetVoiceRecordPool(true);
+      return false;
+    }
+    if (!record.inUse || record.generation !== acquiredGeneration) {
       return false;
     }
 
-    if (preemptCandidate !== null && this.hasActiveVoiceHandle(preemptCandidate)) {
-      this.preemptActiveVoice(preemptCandidate, slot.nowSec);
+    if (
+      preemptCandidate !== null &&
+      preemptCandidate.inUse &&
+      !preemptCandidate.released &&
+      !preemptCandidate.fadingOut &&
+      preemptCandidate.generation === preemptCandidateGeneration &&
+      this.hasActiveVoiceHandle(preemptCandidate)
+    ) {
+      this.fadeOutVoiceRecord(preemptCandidate, nowSec);
+    }
+
+    if (this.disposed) {
+      this.resetVoiceRecordPool(true);
+      return false;
+    }
+    if (!record.inUse || record.generation !== acquiredGeneration) {
+      return false;
     }
 
     if (this.activeVoiceHandles.length >= this.maxVoices) {
-      this.rollbackVoiceHandle(handle, sourceCount);
-      this.throttledCount += 1;
+      record.released = true;
+      record.generation += 1;
+      for (let i = 0; i < sourceCount; i += 1) {
+        const entry = scheduledSources[i];
+        if (entry !== undefined) {
+          const src = entry.source;
+          entry.source = null;
+          entry.bufferSource = null;
+          entry.ended = false;
+          if (src !== null) {
+            src.onended = null;
+            safeStop(src);
+            safeDisconnect(src);
+          }
+        }
+      }
+      const nodes = record.nodes;
+      for (let i = 0; i < nodes.length; i += 1) {
+        safeDisconnect(nodes[i]);
+      }
+      this.returnVoiceRecordToPool(record);
+      if (!this.disposed) {
+        this.throttledCount += 1;
+      }
       return false;
     }
 
     let maxStopTime = 0;
     for (let i = 0; i < sourceCount; i += 1) {
-      const stopTime = sources[i]!.stopTime;
+      const stopTime = scheduledSources[i]!.stopTime;
       if (stopTime > maxStopTime) {
         maxStopTime = stopTime;
       }
     }
 
-    handle.tag = slot.throttleKey;
-    handle.category = classifyVoiceCategory(slot.throttleKey);
-    handle.priority = slot.priority;
-    handle.startedAtSec = slot.nowSec;
-    handle.expiresAtSec = maxStopTime + VOICE_EXPIRY_MARGIN_SEC;
-    handle.fadeStartedAtSec = 0;
-    handle.fadeExpiresAtSec = 0;
-    handle.remainingSources = sourceCount;
+    record.tag = throttleKey;
+    record.category = classifyVoiceCategory(throttleKey);
+    record.priority = priority;
+    record.startedAtSec = nowSec;
+    record.expiresAtSec = maxStopTime + VOICE_EXPIRY_MARGIN_SEC;
+    record.fadeStartedAtSec = 0;
+    record.remainingSources = sourceCount;
+    record.released = false;
 
-    this.activeVoiceHandles.push(handle);
+    this.activeVoiceHandles.push(record);
     if (this.activeVoiceHandles.length > this.peakActiveVoices) {
       this.peakActiveVoices = this.activeVoiceHandles.length;
     }
     this.playedCount += 1;
-    if (slot.throttleMs > 0) {
-      this.lastPlayedMs.set(slot.throttleKey, slot.nowMs);
+    if (throttleMs > 0) {
+      this.lastPlayedMs.set(throttleKey, nowMs);
+    }
+    if (nowSec < this.lastObservedTimeSec) {
+      this.lastObservedTimeSec = nowSec;
     }
 
+    const activeEpoch = record.epoch;
     for (let i = 0; i < sourceCount; i += 1) {
-      const entry = sources[i]!;
-      const source = entry.source;
-      if (source !== null) {
-        source.onended = entry.onEnded;
+      if (record.released || !record.inUse || record.generation !== acquiredGeneration) {
+        break;
+      }
+      const entry = scheduledSources[i]!;
+      entry.ended = false;
+      if (entry.source !== null) {
+        entry.source.onended = entry.onEndedByEpoch[activeEpoch]!;
       }
     }
 
     if (
-      slot.priority >= 3 &&
+      priority >= 3 &&
       this.musicEngine !== null &&
       this.musicEnabled &&
       this.musicVolume > 0 &&
@@ -7630,14 +9466,14 @@ export class ProceduralSoundEngine {
     ) {
       try {
         if (this.musicEngine.isGraphInitialized()) {
-          const duckNowSec = Math.min(slot.nowSec, MAX_SAFE_MUSIC_TIME_SEC);
-          if (slot.priority >= 4) {
+          const duckNowSec = Math.min(nowSec, MAX_SAFE_MUSIC_TIME_SEC);
+          if (priority >= 4) {
             this.musicEngine.triggerDuck(0.3, 0.015, 0.22, 0.5, duckNowSec);
             this.musicHeavyDuckUntilSec = duckNowSec + 0.015 + 0.22 + 0.23;
-            this.musicHeavyDuckRawUntilSec = slot.nowSec + 0.015 + 0.22 + 0.23;
+            this.musicHeavyDuckRawUntilSec = nowSec + 0.015 + 0.22 + 0.23;
           } else if (
-            slot.nowSec >= this.musicHeavyDuckRawUntilSec &&
-            (slot.nowSec > MAX_SAFE_MUSIC_TIME_SEC || duckNowSec >= this.musicHeavyDuckUntilSec)
+            nowSec >= this.musicHeavyDuckRawUntilSec &&
+            (nowSec > MAX_SAFE_MUSIC_TIME_SEC || duckNowSec >= this.musicHeavyDuckUntilSec)
           ) {
             this.musicEngine.triggerDuck(0.62, 0.015, 0.08, 0.26, duckNowSec);
           }
