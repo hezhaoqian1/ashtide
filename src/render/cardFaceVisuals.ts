@@ -9,6 +9,36 @@
  * - WCAG 2.1 compliant industrial wasteland palette & Flash-OFF monotonic luminance safety.
  */
 
+import {
+  TRANSIENT_FX_MIN_SECONDARY_DETAIL_SCALE,
+  TRANSIENT_FX_MIN_STROKE_WIDTH_PX,
+  resolveTransientFxStrokeWidth,
+} from './vfxBudget';
+
+function resolveSecondaryDetailScale(scale: number | undefined): number {
+  if (scale === undefined || Number.isNaN(scale) || scale >= 1) {
+    return 1;
+  }
+  return scale < TRANSIENT_FX_MIN_SECONDARY_DETAIL_SCALE
+    ? TRANSIENT_FX_MIN_SECONDARY_DETAIL_SCALE
+    : scale;
+}
+
+function resolveConcussionInnerStrokeWidth(
+  baseWidthPx: number,
+  strokeWidthScale: number | undefined,
+  innerDetailFactor: number,
+): number {
+  if (!Number.isFinite(baseWidthPx) || baseWidthPx <= 0) {
+    return 0;
+  }
+  if (baseWidthPx <= TRANSIENT_FX_MIN_STROKE_WIDTH_PX) {
+    return baseWidthPx;
+  }
+  const scaled = resolveTransientFxStrokeWidth(baseWidthPx, strokeWidthScale) * innerDetailFactor;
+  return scaled < TRANSIENT_FX_MIN_STROKE_WIDTH_PX ? TRANSIENT_FX_MIN_STROKE_WIDTH_PX : scaled;
+}
+
 export interface ProceduralGraphicsLike {
   fillStyle(color: number, alpha?: number): unknown;
   lineStyle(lineWidth: number, color: number, alpha?: number): unknown;
@@ -79,6 +109,7 @@ export interface UpgradeCardChromeParams {
   readonly isHovered: boolean;
   readonly isFieldTuning: boolean;
   readonly hasSynergy: boolean;
+  readonly hasSameArchetype?: boolean | undefined;
   readonly flashEnabled: boolean;
   readonly flashIntensity: number;
   readonly visualTimeMs: number;
@@ -114,6 +145,8 @@ export interface ArcChainBoltOptions {
   readonly seed: number;
   readonly clipBounds?: ClipBoundsRect | undefined;
   readonly alphaScale?: number | undefined;
+  readonly strokeWidthScale?: number | undefined;
+  readonly secondaryDetailScale?: number | undefined;
 }
 
 export interface AsherExpansionMarkersInput {
@@ -144,6 +177,8 @@ export interface ConcussionRingOptions {
   readonly clipBounds?: ClipBoundsRect | undefined;
   readonly angle?: number | undefined;
   readonly alphaScale?: number | undefined;
+  readonly strokeWidthScale?: number | undefined;
+  readonly secondaryDetailScale?: number | undefined;
 }
 
 export interface EmberDetonationOptions {
@@ -152,6 +187,8 @@ export interface EmberDetonationOptions {
   readonly seed: number;
   readonly clipBounds?: ClipBoundsRect | undefined;
   readonly alphaScale?: number | undefined;
+  readonly strokeWidthScale?: number | undefined;
+  readonly secondaryDetailScale?: number | undefined;
 }
 
 export interface QuenchCryoConeOptions {
@@ -168,6 +205,8 @@ export interface FuelAirDetonationOptions {
   readonly clipBounds?: ClipBoundsRect | undefined;
   readonly seed?: number | undefined;
   readonly alphaScale?: number | undefined;
+  readonly strokeWidthScale?: number | undefined;
+  readonly secondaryDetailScale?: number | undefined;
 }
 
 export interface PainShackleTetherOptions {
@@ -2109,22 +2148,32 @@ export function drawUpgradeCardChrome(
     fillChamferedPill(g, rarityPillX, pillY, rarityPillW, pillH, 4);
     drawChamferedPillOutlineFast(g, rarityPillX, pillY, rarityPillW, pillH, 4, 1.2, pillBorderColor, 0.94);
 
-    if (params.hasSynergy) {
+    if (params.hasSynergy || (!params.isFieldTuning && params.hasSameArchetype === true)) {
       const synRightEdge = rarityPillX - 6;
       const availSynW = synRightEdge - pillLeftLimit;
       const synPillW = Math.min(clamp(w * 0.14, 38, 68), Math.max(0, availSynW));
       if (synPillW >= 24) {
         const synPillX = synRightEdge - synPillW;
-        g.fillStyle(arch.badgeBgHex, 0.96);
-        fillChamferedPill(g, synPillX, pillY, synPillW, pillH, 4);
-        drawChamferedPillOutlineFast(g, synPillX, pillY, synPillW, pillH, 4, 1.2, arch.borderHex, 0.96);
-
-        // Tiny interlocking diamond link glyph on left edge of synergy pill
         const linkCx = synPillX + 10;
         const linkCy = headerCy;
-        g.fillStyle(arch.borderHex, 0.96);
-        fillDiamond(g, linkCx - 2, linkCy, 3.0, 3.0);
-        fillDiamond(g, linkCx + 2.5, linkCy, 3.0, 3.0);
+        if (params.hasSynergy) {
+          g.fillStyle(arch.badgeBgHex, 0.96);
+          fillChamferedPill(g, synPillX, pillY, synPillW, pillH, 4);
+          drawChamferedPillOutlineFast(g, synPillX, pillY, synPillW, pillH, 4, 1.2, arch.borderHex, 0.96);
+
+          // Tiny interlocking diamond link glyph on left edge of synergy pill
+          g.fillStyle(arch.borderHex, 0.96);
+          fillDiamond(g, linkCx - 2, linkCy, 3.0, 3.0);
+          fillDiamond(g, linkCx + 2.5, linkCy, 3.0, 3.0);
+        } else {
+          // Subtle Tier-B same-archetype family hint pill (softer alpha + single centered diamond)
+          g.fillStyle(arch.badgeBgHex, 0.72);
+          fillChamferedPill(g, synPillX, pillY, synPillW, pillH, 4);
+          drawChamferedPillOutlineFast(g, synPillX, pillY, synPillW, pillH, 4, 1.0, arch.borderHex, 0.68);
+
+          g.fillStyle(arch.borderHex, 0.76);
+          fillDiamond(g, linkCx, linkCy, 2.7, 2.7);
+        }
       }
     }
   }
@@ -2986,12 +3035,13 @@ function drawRingOutlineFromTableFast(
   const loY = hasClip ? Math.min(bounds.minY, bounds.maxY) : -Infinity;
   const hiY = hasClip ? Math.max(bounds.minY, bounds.maxY) : Infinity;
 
+  const rOut = innerAligned ? r : r + width * 0.5;
+  const rIn = Math.max(0.25, innerAligned ? r - width : r - width * 0.5);
+  if (rOut <= rIn + 1e-6) {
+    return initialStyleSet;
+  }
+
   if (typeof g.fillTriangle === 'function') {
-    const rOut = innerAligned ? r : r + width * 0.5;
-    const rIn = Math.max(0.25, innerAligned ? r - width : r - width * 0.5);
-    if (rOut <= rIn + 1e-6) {
-      return initialStyleSet;
-    }
     if (hasClip && (cx + rOut < loX || cx - rOut > hiX || cy + rOut < loY || cy - rOut > hiY)) {
       return initialStyleSet;
     }
@@ -3025,12 +3075,14 @@ function drawRingOutlineFromTableFast(
     return styleSet;
   }
 
+  const strokeR = innerAligned ? (rOut + rIn) * 0.5 : r;
+  const strokeW = innerAligned ? rOut - rIn : width;
   if (!hasClip) {
-    g.lineStyle(width, color, alpha);
+    g.lineStyle(strokeW, color, alpha);
     g.beginPath();
-    g.moveTo(cx + table[0]! * r, cy + table[1]! * r);
+    g.moveTo(cx + table[0]! * strokeR, cy + table[1]! * strokeR);
     for (let i = 1; i < count; i += 1) {
-      g.lineTo(cx + table[i * 2]! * r, cy + table[i * 2 + 1]! * r);
+      g.lineTo(cx + table[i * 2]! * strokeR, cy + table[i * 2 + 1]! * strokeR);
     }
     g.closePath();
     g.strokePath();
@@ -3040,10 +3092,10 @@ function drawRingOutlineFromTableFast(
   let drew = false;
   for (let i = 0; i < count; i += 1) {
     const next = i + 1 < count ? i + 1 : 0;
-    const x0 = cx + table[i * 2]! * r;
-    const y0 = cy + table[i * 2 + 1]! * r;
-    const x1 = cx + table[next * 2]! * r;
-    const y1 = cy + table[next * 2 + 1]! * r;
+    const x0 = cx + table[i * 2]! * strokeR;
+    const y0 = cy + table[i * 2 + 1]! * strokeR;
+    const x1 = cx + table[next * 2]! * strokeR;
+    const y1 = cy + table[next * 2 + 1]! * strokeR;
     if (clipSegmentToRect(x0, y0, x1, y1, loX, hiX, loY, hiY)) {
       const cx0 = CLIP_SEG_SCRATCH[0]!;
       const cy0 = CLIP_SEG_SCRATCH[1]!;
@@ -3051,7 +3103,7 @@ function drawRingOutlineFromTableFast(
       const cy1 = CLIP_SEG_SCRATCH[3]!;
       if (Math.hypot(cx1 - cx0, cy1 - cy0) > 1e-6) {
         if (!drew) {
-          g.lineStyle(width, color, alpha);
+          g.lineStyle(strokeW, color, alpha);
           g.beginPath();
           drew = true;
         }
@@ -3129,12 +3181,13 @@ function drawArcOutlineFast(
   const loY = hasClip ? Math.min(bounds.minY, bounds.maxY) : -Infinity;
   const hiY = hasClip ? Math.max(bounds.minY, bounds.maxY) : Infinity;
 
+  const rOut = innerAligned ? r : r + width * 0.5;
+  const rIn = Math.max(0.25, innerAligned ? r - width : r - width * 0.5);
+  if (rOut <= rIn + 1e-6) {
+    return initialStyleSet;
+  }
+
   if (typeof g.fillTriangle === 'function') {
-    const rOut = innerAligned ? r : r + width * 0.5;
-    const rIn = Math.max(0.25, innerAligned ? r - width : r - width * 0.5);
-    if (rOut <= rIn + 1e-6) {
-      return initialStyleSet;
-    }
     if (hasClip && (cx + rOut < loX || cx - rOut > hiX || cy + rOut < loY || cy - rOut > hiY)) {
       return initialStyleSet;
     }
@@ -3174,7 +3227,9 @@ function drawArcOutlineFast(
     return styleSet;
   }
 
-  strokeClippedPolyArc(g, cx, cy, r, startAngle, endAngle, count, bounds, width, color, alpha);
+  const strokeR = innerAligned ? (rOut + rIn) * 0.5 : r;
+  const strokeW = innerAligned ? rOut - rIn : width;
+  strokeClippedPolyArc(g, cx, cy, strokeR, startAngle, endAngle, count, bounds, strokeW, color, alpha);
   return false;
 }
 
@@ -3693,10 +3748,18 @@ export function drawArcChainBolt(
     ? lerpColorHex(0xc4b54a, 0xfbf4be, effFlash)
     : lerpColorHex(0xb9a83a, 0xf7eda0, effFlash);
 
+  const detailScale = resolveSecondaryDetailScale(opts.secondaryDetailScale);
   const outerAlpha = baseAlpha * (opts.viaPylon ? lerp(0.46, 0.72, effFlash) : lerp(0.42, 0.68, effFlash));
   const coreAlpha = baseAlpha * (opts.viaPylon ? lerp(0.80, 0.98, effFlash) : lerp(0.78, 0.98, effFlash));
-  const outerW = opts.viaPylon ? lerp(4.6, 6.2, effFlash) : lerp(3.8, 5.2, effFlash);
-  const coreW = opts.viaPylon ? lerp(2.0, 2.6, effFlash) : lerp(1.6, 2.2, effFlash);
+  const baseOuterW = opts.viaPylon ? lerp(4.6, 6.2, effFlash) : lerp(3.8, 5.2, effFlash);
+  const outerW = resolveTransientFxStrokeWidth(
+    detailScale >= 1 ? baseOuterW : baseOuterW * (0.78 + 0.22 * detailScale),
+    opts.strokeWidthScale,
+  );
+  const coreW = resolveTransientFxStrokeWidth(
+    opts.viaPylon ? lerp(2.0, 2.6, effFlash) : lerp(1.6, 2.2, effFlash),
+    opts.strokeWidthScale,
+  );
   const backGate = hasExplicitScale
     ? (explicitScale >= 0.99 ? 1 : 0)
     : clamp01((baseAlpha - 0.15) / 0.09);
@@ -3805,7 +3868,8 @@ export function drawArcChainBolt(
   ARC_BOLT_SCRATCH_XY[segCount * 2 + 1] = ey;
 
   // [R58-F4] Pass 0 (bright mode only): +2.0px 0x0d1015 @ 0.75-0.76 dark backing for polyline & endpoint nodes strictly before foreground
-  const nodeR = opts.viaPylon ? 3.4 : 2.6;
+  const baseNodeR = opts.viaPylon ? 3.4 : 2.6;
+  const nodeR = detailScale >= 1 ? baseNodeR : baseNodeR * (0.7 + 0.3 * detailScale);
   if (isBright) {
     drawPolylineFast(g, ARC_BOLT_SCRATCH_XY, segCount + 1, outerW + 2.0, 0x0d1015, backAlpha, opts.clipBounds);
     const backNodeR = nodeR + 1.0;
@@ -4457,8 +4521,17 @@ export function drawConcussionShockRing(
     return;
   }
 
-  const outerW = lerp(2.6, 3.8, effFlash) * (0.55 + 0.45 * fade);
-  const innerW = lerp(1.4, 2.2, effFlash) * (0.5 + 0.5 * fade);
+  const detailScale = resolveSecondaryDetailScale(opts.secondaryDetailScale);
+  const innerDetailFactor = detailScale >= 1 ? 1 : 0.78 + 0.22 * detailScale;
+  const outerW = resolveTransientFxStrokeWidth(
+    lerp(2.6, 3.8, effFlash) * (0.55 + 0.45 * fade),
+    opts.strokeWidthScale,
+  );
+  const innerW = resolveConcussionInnerStrokeWidth(
+    lerp(1.4, 2.2, effFlash) * (0.5 + 0.5 * fade),
+    opts.strokeWidthScale,
+    innerDetailFactor,
+  );
 
   if (opts.angle !== undefined && Number.isFinite(opts.angle)) {
     const halfCone = Math.PI * 0.25; // 45 deg half-angle => 90 deg total directional cone
@@ -4471,9 +4544,16 @@ export function drawConcussionShockRing(
     const hiY = hasClip ? Math.max(opts.clipBounds.minY, opts.clipBounds.maxY) : Infinity;
 
     const flankStartR = curR * 0.16;
-    const flankW = lerp(1.5, 2.3, effFlash) * (0.5 + 0.5 * fade);
+    const flankW = resolveTransientFxStrokeWidth(
+      lerp(1.5, 2.3, effFlash) * (0.5 + 0.5 * fade),
+      opts.strokeWidthScale,
+    );
     const flankAlpha = visFade * lerp(0.88, 0.96, effFlash);
-    const spineW = lerp(1.2, 1.9, effFlash) * (0.5 + 0.5 * fade);
+    const spineW = resolveConcussionInnerStrokeWidth(
+      lerp(1.2, 1.9, effFlash) * (0.5 + 0.5 * fade),
+      opts.strokeWidthScale,
+      innerDetailFactor,
+    );
     const spineAlpha = visFade * lerp(0.86, 0.94, effFlash);
 
     // [R58-F4] Bright-mode unified +2.0px 0x0d1015 @ 0.75-0.76 dark backing underneath cone arcs, rails & spine
@@ -4694,8 +4774,12 @@ export function drawEmberDetonationBurst(
   const loY = hasClip ? Math.min(opts.clipBounds.minY, opts.clipBounds.maxY) : -Infinity;
   const hiY = hasClip ? Math.max(opts.clipBounds.minY, opts.clipBounds.maxY) : Infinity;
 
+  const detailScale = resolveSecondaryDetailScale(opts.secondaryDetailScale);
   const ringR = Math.max(6, radius * (0.34 + 0.66 * t));
-  const ringW = lerp(2.4, 3.6, effFlash) * (0.5 + 0.5 * fade);
+  const ringW = resolveTransientFxStrokeWidth(
+    lerp(2.4, 3.6, effFlash) * (0.5 + 0.5 * fade),
+    opts.strokeWidthScale,
+  );
   const ringOffColor = 0xf88c92;
   const ringColor = lerpColorHex(ringOffColor, 0xffb4ba, effFlash);
   const shardColor = lerpColorHex(0xee9c4a, 0xffd28c, effFlash);
@@ -4709,9 +4793,12 @@ export function drawEmberDetonationBurst(
     return;
   }
 
-  const shardCount = 4 + safeCharges * 2;
+  const baseShardCount = 4 + safeCharges * 2;
+  const shardCount =
+    detailScale >= 1 ? baseShardCount : Math.max(3, Math.round(baseShardCount * detailScale));
   const shardDist = radius * (0.22 + 0.72 * t);
-  const shardR = (2.4 + safeCharges * 0.35) * (0.45 + 0.55 * fade);
+  const baseShardR = (2.4 + safeCharges * 0.35) * (0.45 + 0.55 * fade);
+  const shardR = detailScale >= 1 ? baseShardR : baseShardR * (0.75 + 0.25 * detailScale);
 
   // [R58-F4] Bright-mode +2.0px 0x0d1015 @ 0.75-0.76 dark backing before ring & shrapnel diamonds
   if (isBright) {
@@ -5584,11 +5671,22 @@ export function drawFuelAirDetonation(
   );
 
   // 2. Twin concentric octagonal expansion rings via zero-strokePath annular ribbons (+2.0px 0x0d1015 @ 0.75-0.76 bright backing [R58-F4])
-  const outerRingW = lerp(2.8, 4.4, effFlash) * (0.52 + 0.48 * fade);
-  const innerRingW = lerp(1.8, 2.8, effFlash) * (0.50 + 0.50 * fade);
-  const streakStep = TWO_PI / 6;
+  const detailScale = resolveSecondaryDetailScale(opts.secondaryDetailScale);
+  const outerRingW = resolveTransientFxStrokeWidth(
+    lerp(2.8, 4.4, effFlash) * (0.52 + 0.48 * fade),
+    opts.strokeWidthScale,
+  );
+  const innerRingW = resolveTransientFxStrokeWidth(
+    lerp(1.8, 2.8, effFlash) * (0.50 + 0.50 * fade),
+    opts.strokeWidthScale,
+  );
+  const streakCount = detailScale >= 1 ? 6 : Math.max(3, Math.round(6 * detailScale));
+  const streakStep = TWO_PI / streakCount;
   const streakInnerR = innerR * 0.48;
-  const streakW = lerp(1.6, 2.5, effFlash) * (0.55 + 0.45 * fade);
+  const streakW = resolveTransientFxStrokeWidth(
+    lerp(1.6, 2.5, effFlash) * (0.55 + 0.45 * fade),
+    opts.strokeWidthScale,
+  );
   const streakAlpha = visFade * lerp(0.88, 0.96, effFlash);
   if (isBright) {
     drawArcOutlineFast(g, cx, cy, outerR, phase, phase + TWO_PI, 8, outerRingW + 2.0, 0x0d1015, backAlpha, opts.clipBounds, true);
@@ -5597,18 +5695,19 @@ export function drawFuelAirDetonation(
     if (typeof g.fillTriangle === 'function') {
       const hbs = (streakW + 2.0) * 0.5;
       let bs = false;
-      for (let i = 0; i < 6; i += 1) {
+      for (let i = 0; i < streakCount; i += 1) {
         const a = phase + i * streakStep + (safeSeed !== 0 ? deterministicSignedUnit(safeSeed, i * 17 + 11) * 0.08 : 0);
         bs = emitRadialRibbonFast(g, cx, cy, a, streakInnerR, outerR * ((i & 1) === 0 ? 0.98 : 0.90), hbs, hbs, a - Math.PI * 0.12, a + Math.PI * 0.12, hasClip, loX, hiX, loY, hiY, 0x0d1015, backAlpha, bs);
       }
     } else {
       let backStreakSegs = 0;
-      for (let i = 0; i < 6; i += 1) {
+      const backStreakMaxR = Math.max(streakInnerR, outerR - (streakW + 2.0) * 0.5);
+      for (let i = 0; i < streakCount; i += 1) {
         const jitter = safeSeed !== 0 ? deterministicSignedUnit(safeSeed, i * 17 + 11) * 0.08 : 0;
         const a = phase + i * streakStep + jitter;
         const ca = Math.cos(a);
         const sa = Math.sin(a);
-        const streakOuterR = outerR * ((i & 1) === 0 ? 0.98 : 0.90);
+        const streakOuterR = Math.min(outerR * ((i & 1) === 0 ? 0.98 : 0.90), backStreakMaxR);
         backStreakSegs = appendClippedSeg(
           BATCH2A_SEG_SCRATCH,
           backStreakSegs,
@@ -5654,11 +5753,11 @@ export function drawFuelAirDetonation(
     opts.clipBounds,
   );
 
-  // 3. Six radial ignition pressure streaks strictly inside [0, outerR] & clipped to clipBounds
+  // 3. Radial ignition pressure streaks strictly inside [0, outerR] & clipped to clipBounds (6 -> 3 under peak congestion)
   if (typeof g.fillTriangle === 'function') {
     const halfStreakW = streakW * 0.5;
     let streakStyleSet = false;
-    for (let i = 0; i < 6; i += 1) {
+    for (let i = 0; i < streakCount; i += 1) {
       const jitter = safeSeed !== 0 ? deterministicSignedUnit(safeSeed, i * 17 + 11) * 0.08 : 0;
       const a = phase + i * streakStep + jitter;
       const streakOuterR = outerR * ((i & 1) === 0 ? 0.98 : 0.90);
@@ -5685,7 +5784,7 @@ export function drawFuelAirDetonation(
     }
   } else {
     let streakSegs = 0;
-    for (let i = 0; i < 6; i += 1) {
+    for (let i = 0; i < streakCount; i += 1) {
       const jitter = safeSeed !== 0 ? deterministicSignedUnit(safeSeed, i * 17 + 11) * 0.08 : 0;
       const a = phase + i * streakStep + jitter;
       const ca = Math.cos(a);

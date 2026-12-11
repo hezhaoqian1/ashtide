@@ -254,13 +254,25 @@ export type TidebringerRuleOverride =
 - **三律（`1.18×` 单发产热 + `>=50%` 热 `+50%` 伤）**：
   - `断脊` `0 省热` 毛产热 `10.06/s`（净 **`-10.44/s`**）、`1 标准` 毛产热 `34.41/s`（净 `+13.91/s`），玩家可在 `70%` 升 `1` 档打爆发、逼近 `88%` 降 `0` 档缓落，实现高技巧“红线冲浪”吃满 **`2.175×`** 终局增伤。
 
-### 4.5 无尽首领潮（T25+ 执潮者循环单调缩放 · Commit #89L）
+### 4.5 无尽首领潮（T25+ 执潮者 EHP 归一化单调缩放 · Commit #89L / #89L2）
 
-- **闭环 `@tide-ashlings be99919b #4 [P1]`**：修复无尽首领潮（`tide > 20 && tide % 5 === 0`）因 `TIDEBRINGER_BY_TIDE[tide]` 未命中而回退至未缩放旧 `ash_warden_4`（`1740 HP / 470` 盾，较 T20 骤降 `-75.8%` 且无三阶段/律令/召唤）的断崖。
-- **循环与缩放公式（`src/sim/tide.ts`: `resolveTidebringerForTide` / `computeEndlessTidebringerMaxHp`）**：
+- **闭环 `@tide-ashlings be99919b #4 [P1]`（#89L）与 `R64-#13 [P1]`（#89L2）**：
+  - `#89L` 修复无尽首领潮（`tide > 20 && tide % 5 === 0`）因 `TIDEBRINGER_BY_TIDE[tide]` 未命中而回退至未缩放旧 `ash_warden_4`（`1740 HP / 470` 盾）的断崖；
+  - `#89L2` 根治 `#89L` 未按三形态护盾减伤系数归一化导致的 **T25/T45 铁脊 `+75.4%` EHP 锯齿悬崖**、`reward` 倒挂（`220 → 65`，`-70.5%`）及 `contactDamage` 突刺（`15 → 35`，`2.33×`）。
+- **循环与 EHP 归一化缩放公式（`src/sim/tide.ts`: `computeTidebringerTotalEhpMultiplier` / `resolveTidebringerForTide` / `computeEndlessTidebringerMaxHp` / `computeEndlessTidebringerReward` / `computeEndlessTidebringerContactDamage`）**：
   - `T1..T20` 严格沿用 `TIDEBRINGER_BY_TIDE[tide]`（**0 黄金哈希漂移**）；非首领潮（`tide % 5 !== 0`）保持旧 `ash_warden_*` 兜底；
-  - 无尽首领潮按 `TIDEBRINGERS[(Math.floor(tide / 5) - 1) % 4]` 确定性循环（**T25 铁脊 → T30 灰幕 → T35 蚀壁 → T40 终烬 → T45 铁脊…**），以 `max(def.baseHp, T20.baseHp) = 4500` 为基准乘 `1.6 × 1.06^(tide - 20)` 单调缩放并按 `phase1.shieldGrantRatio` 等比计算 P1 护盾（P2/P3 护盾与破招阈值由 `transitionTidebringerPhase` 自动按 `maxHp` 比例换算，随从按 `getTideHpScale(state.tide)` 同步成长），且无尽首领潮保持 `90t`（`1.5s`）入场延迟以确保先于 `#7..#12` 扩编怪（`>= 120t`）清道进场：
-    - **T25 铁脊**：`9,635 HP` / P1 `2,698` 盾；**T30 灰幕**：`12,894 HP` / P1 `2,063` 盾；**T35 蚀壁**：`17,255 HP` / P1 `2,416` 盾；**T40 终烬**：`23,091 HP` / P1 `924` 盾（`> 9.6×` T40 `#7 slag-aegis` 等效血量）；**T45 铁脊**：`30,901 HP` / P1 `8,652` 盾。
+  - 无尽首领潮按 `TIDEBRINGERS[(Math.floor(tide / 5) - 1) % 4]` 确定性循环（**T25 铁脊 → T30 灰幕 → T35 蚀壁 → T40 终烬 → T45 铁脊…**），保留 `90t`（`1.5s`）入场延迟以确保先于 `#7..#12` 扩编怪（`>= 120t`）清道进场；
+  - **三形态总 EHP 归一化血量**：定义 `ehpMult(def) = 1 + Σ_{p ∈ phases}(clamp(p.shieldGrantRatio, 0, 2) / max(0.1, 1 - clamp(p.shieldDamageReduction, 0, 0.9)))`，以 T20 终烬总等效血量 `refEhp = 7200 × 1.33806 = 9,634` 为锚点按 `targetTotalEhp = refEhp × 1.06^(tide - 20)`（每 5 潮平滑 `+33.82%`）成长，令 `maxHp = round(targetTotalEhp / ehpMult(def))`，P1/P2/P3 护盾与破招阈值继续按 `maxHp` 比例换算，实现**裸血 `maxHp` 与含盾总 EHP 双重严格单调递增、零锯齿悬崖**；
+  - **单调废料奖赏与平滑触线伤害**：`reward = max(def.reward, round(220 × 1.03^(tide - 20)))`（永不低于 T20 `220`）；`contactDamage = min(def.contactDamage, 26)`（将 T25/T45 铁脊收拢至 T10/T15/T20 平衡带 `<= 26` 内，同时保留各执潮者近战差异 `26 / 26 / 24 / 15`）。
+
+| 潮次 | 执潮者 | `ehpMult` | 裸血 `maxHp` | P1 / P2 / P3 护盾 | 总等效血量 Total EHP | 5 潮 EHP 步进 | `reward` | `contactDamage` |
+|---:|---|---:|---:|---|---:|---:|---:|---:|
+| **T20（基准）** | `tidebringer-ashencrown` 终烬执潮者 | `1.33806` | `7,200` | `288 / 720 / 864` | `9,634` | 基准 | `220` | `15` |
+| **T25** | `tidebringer-ironspine` 铁脊执潮者 | `1.75385` | **`7,351`** | `2,058 / 0 / 1,029` | **`12,893`** | `+33.82%` | **`255`** | **`26`** |
+| **T30** | `tidebringer-veilcaster` 灰幕铸潮者 | `1.52039` | **`11,348`** | `1,816 / 1,135 / 908` | **`17,253`** | `+33.82%` | **`296`** | **`26`** |
+| **T35** | `tidebringer-breachfang` 蚀壁冲潮者 | `1.39377` | **`16,565`** | `2,319 / 828 / 1,325` | **`23,088`** | `+33.82%` | **`343`** | **`24`** |
+| **T40** | `tidebringer-ashencrown` 终烬执潮者 | `1.33806` | **`23,091`** | `924 / 2,309 / 2,771` | **`30,897`**（`> 9.6×` T40 `#7` 炉盾前卫） | `+33.82%` | **`397`** | **`15`** |
+| **T45** | `tidebringer-ironspine` 铁脊执潮者 | `1.75385` | **`23,576`** | `6,601 / 0 / 3,301` | **`41,349`** | `+33.83%` | **`461`** | **`26`** |
 
 ---
 

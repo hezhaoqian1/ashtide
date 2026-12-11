@@ -676,7 +676,17 @@ function inspectAndMigrateMetaSave(
       const aimed = aimedParsed.value;
       const shiftedThrottle = shiftedParsed.value;
       const pickedCard = pickedParsed.value;
-      const explicitNotCompleted = completedParsed.valid && !completedParsed.value;
+      const hasCorruptCompletedField =
+        hasOwn(rawOnboarding, 'completed') &&
+        rawOnboarding.completed !== undefined &&
+        !rawCompletedParsed.valid;
+      const hasExplicitFalseStep =
+        (aimedParsed.valid && !aimedParsed.value) ||
+        (shiftedParsed.valid && !shiftedParsed.value) ||
+        (pickedParsed.valid && !pickedParsed.value);
+      const explicitNotCompleted =
+        (completedParsed.valid && !completedParsed.value) ||
+        (!hasCorruptCompletedField && hasExplicitFalseStep);
       const completedFromExplicitOrSteps =
         completedParsed.value || (aimed && shiftedThrottle && pickedCard);
       const completedFromProgress =
@@ -2350,17 +2360,25 @@ export function salvageCorruptedMetaSavePair(
     const nextSelectedTurretId = shouldTakeBackupSelectedTurret
       ? backupSelected
       : (primarySelected ?? merged.selectedTurretId);
+    const nextOnboarding =
+      primaryOnboardingReliable && !backupOnboardingReliable
+        ? primaryCandidate.data.onboarding
+        : backupOnboardingReliable && !primaryOnboardingReliable
+          ? backupCandidate.data.onboarding
+          : merged.onboarding;
 
     const combinedData: MetaSaveData =
       nextAsh === merged.ash &&
       nextTotalAshEarned === merged.totalAshEarned &&
-      nextSelectedTurretId === merged.selectedTurretId
+      nextSelectedTurretId === merged.selectedTurretId &&
+      nextOnboarding === merged.onboarding
         ? merged
         : {
             ...merged,
             ash: nextAsh,
             totalAshEarned: nextTotalAshEarned,
             selectedTurretId: nextSelectedTurretId,
+            onboarding: nextOnboarding,
           };
 
     return {
@@ -2369,10 +2387,7 @@ export function salvageCorruptedMetaSavePair(
       salvagedAnyField: true,
       hasValidAsh: primaryCandidate.hasValidAsh || backupCandidate.hasValidAsh,
       hasValidSelectedTurret: primarySelected !== null || backupSelected !== null,
-      hasExplicitOnboarding:
-        (primaryCandidate.hasExplicitOnboarding || backupCandidate.hasExplicitOnboarding) &&
-        !primaryCandidate.onboardingSynthesizedFromProgress &&
-        !backupCandidate.onboardingSynthesizedFromProgress,
+      hasExplicitOnboarding: primaryOnboardingReliable || backupOnboardingReliable,
     };
   }
 
@@ -2695,6 +2710,7 @@ export interface MetaLoadWithRawResult {
   readonly loadResult: MetaLoadResult;
   readonly primaryRaw: string | null;
   readonly backupRaw: string | null;
+  readonly primaryReadFailed?: boolean;
 }
 
 export function loadMetaSaveWithRaw(
@@ -2717,6 +2733,7 @@ export function loadMetaSaveWithRaw(
       },
       primaryRaw: null,
       backupRaw: null,
+      primaryReadFailed: true,
     };
   }
 
@@ -2784,6 +2801,7 @@ export function loadMetaSaveWithRaw(
             },
       primaryRaw: null,
       backupRaw: null,
+      ...(!primaryRead.ok ? { primaryReadFailed: true } : {}),
     };
   }
 
@@ -3124,6 +3142,7 @@ export function loadMetaSaveWithRaw(
         },
         primaryRaw: nextPrimaryRaw,
         backupRaw: nextBackupRaw,
+        ...(!primaryRead.ok ? { primaryReadFailed: true } : {}),
       };
     }
     if (
@@ -3188,6 +3207,7 @@ export function loadMetaSaveWithRaw(
           },
           primaryRaw: nextPrimaryRaw,
           backupRaw: nextBackupRaw,
+          ...(!primaryRead.ok ? { primaryReadFailed: true } : {}),
         };
       }
     }
@@ -3213,6 +3233,7 @@ export function loadMetaSaveWithRaw(
     },
     primaryRaw: nextPrimaryRaw,
     backupRaw: nextBackupRaw,
+    ...(!primaryRead.ok ? { primaryReadFailed: true } : {}),
   };
 }
 

@@ -10,6 +10,7 @@ import {
 import { META_GATED_CARD_IDS } from '../../src/meta/catalog.ts';
 import { ALL_IMPLEMENTED_UPGRADE_CARDS } from '../../src/sim/upgrades.ts';
 import { createBotPolicyRuntime } from './bot-policy.ts';
+import { MIN_VALID_SCREENSHOT_BYTES } from './cdp.ts';
 import type {
   BossEncounterRecord,
   CdpHeapTimelineSample,
@@ -18,6 +19,7 @@ import type {
   DifficultyGateAlarm,
   DifficultyGateEvaluation,
   HeapSummary,
+  HeapSummarySource,
   NearDefenseLineAsher,
   PercentileStats,
   PlaytestDeathContext,
@@ -148,6 +150,7 @@ export interface ComparableMultiRunSpreadResult {
   readonly comparable: boolean;
   readonly issues: readonly string[];
   readonly spread: MultiRunSpreadEvaluation;
+  readonly p50HighVarianceWarning: boolean;
   readonly tailHighVarianceWarning: boolean;
   readonly simActiveSpread?: MultiRunSpreadEvaluation;
   readonly tailSpread?: {
@@ -300,6 +303,10 @@ function isValidOwnStartTide(obj: unknown, key: string): boolean {
     val === null ||
     (typeof val === 'number' && Number.isInteger(val) && val >= 2 && val <= 20)
   );
+}
+
+function isValidUnlockedCount(value: unknown): boolean {
+  return value === null || isValidNonNegativeInt(value);
 }
 
 function isValidChromeFramePace(value: unknown): value is ChromeFramePace {
@@ -848,33 +855,35 @@ export function validateThrottleAndRedlineConsistency(
     return [invalidReportMsg];
   }
   const issues: string[] = [];
-  const g = r.gameplay;
-  const validCombatFrames = isValidNonNegativeInt(g.combatFrames);
+  const g = readOwnField(r, 'gameplay');
+  const ownCombatFrames = readOwnField(g, 'combatFrames');
+  const validCombatFrames = isValidNonNegativeInt(ownCombatFrames);
   if (!validCombatFrames) {
     issues.push(
-      `${label}: gameplay.combatFrames=${formatSafeValue(g.combatFrames)} (must be finite non-negative integer)`,
+      `${label}: gameplay.combatFrames=${formatSafeValue(ownCombatFrames)} (must be finite non-negative integer)`,
     );
   }
 
-  if (!hasValidThrottleTierFrames(g.throttleTierFrames)) {
+  const ownThrottleTierFrames = readOwnField(g, 'throttleTierFrames');
+  if (!hasValidThrottleTierFrames(ownThrottleTierFrames)) {
     issues.push(
-      `${label}: throttleTierFrames=${formatSafeValue(g.throttleTierFrames)} (must be 4 non-negative ints)`,
+      `${label}: throttleTierFrames=${formatSafeValue(ownThrottleTierFrames)} (must be 4 non-negative ints)`,
     );
   } else {
     const tierSum =
-      g.throttleTierFrames[0] +
-      g.throttleTierFrames[1] +
-      g.throttleTierFrames[2] +
-      g.throttleTierFrames[3];
+      ownThrottleTierFrames[0] +
+      ownThrottleTierFrames[1] +
+      ownThrottleTierFrames[2] +
+      ownThrottleTierFrames[3];
     if (!Number.isFinite(tierSum)) {
       issues.push(
         `${label}: throttleTierFrames sum=${formatSafeValue(tierSum)} (must be finite non-negative integer)`,
       );
     } else if (validCombatFrames) {
-      if (g.combatFrames > 0) {
-        if (Math.abs(tierSum - g.combatFrames) > 1) {
+      if (ownCombatFrames > 0) {
+        if (Math.abs(tierSum - ownCombatFrames) > 1) {
           issues.push(
-            `${label}: throttleTierFrames sum=${tierSum} mismatches combatFrames=${g.combatFrames} (|diff| > 1)`,
+            `${label}: throttleTierFrames sum=${tierSum} mismatches combatFrames=${ownCombatFrames} (|diff| > 1)`,
           );
         }
       } else if (tierSum !== 0) {
@@ -885,96 +894,101 @@ export function validateThrottleAndRedlineConsistency(
     }
   }
 
-  const validRedlineFrames = isValidNonNegativeInt(g.redlineFrames);
+  const ownRedlineFrames = readOwnField(g, 'redlineFrames');
+  const ownRedlineRatio = readOwnField(g, 'redlineFrameRatio');
+  const validRedlineFrames = isValidNonNegativeInt(ownRedlineFrames);
   const validRedlineRatio =
-    typeof g.redlineFrameRatio === 'number' &&
-    Number.isFinite(g.redlineFrameRatio) &&
-    g.redlineFrameRatio >= 0 &&
-    g.redlineFrameRatio <= 1;
+    typeof ownRedlineRatio === 'number' &&
+    Number.isFinite(ownRedlineRatio) &&
+    ownRedlineRatio >= 0 &&
+    ownRedlineRatio <= 1;
 
   if (!validRedlineFrames) {
     issues.push(
-      `${label}: redlineFrames=${formatSafeValue(g.redlineFrames)} (must be finite non-negative integer)`,
+      `${label}: redlineFrames=${formatSafeValue(ownRedlineFrames)} (must be finite non-negative integer)`,
     );
   }
   if (!validRedlineRatio) {
     issues.push(
-      `${label}: redlineFrameRatio=${formatSafeValue(g.redlineFrameRatio)} (must be finite number in [0, 1])`,
+      `${label}: redlineFrameRatio=${formatSafeValue(ownRedlineRatio)} (must be finite number in [0, 1])`,
     );
   }
 
   if (validCombatFrames && validRedlineFrames && validRedlineRatio) {
-    if (g.combatFrames === 0) {
-      if (g.redlineFrames !== 0 || g.redlineFrameRatio !== 0) {
+    if (ownCombatFrames === 0) {
+      if (ownRedlineFrames !== 0 || ownRedlineRatio !== 0) {
         issues.push(
-          `${label}: redlineFrames=${g.redlineFrames} / redlineFrameRatio=${g.redlineFrameRatio} must be 0 when combatFrames=0`,
+          `${label}: redlineFrames=${ownRedlineFrames} / redlineFrameRatio=${ownRedlineRatio} must be 0 when combatFrames=0`,
         );
       }
-    } else if (g.redlineFrames <= g.combatFrames) {
-      const expectedRatio = g.redlineFrames / g.combatFrames;
-      if (Math.abs(g.redlineFrameRatio - expectedRatio) > 0.002) {
+    } else if (ownRedlineFrames <= ownCombatFrames) {
+      const expectedRatio = ownRedlineFrames / ownCombatFrames;
+      if (Math.abs(ownRedlineRatio - expectedRatio) > 0.002) {
         issues.push(
-          `${label}: redlineFrameRatio=${g.redlineFrameRatio} mismatches redlineFrames/combatFrames=${roundMetric(expectedRatio, 4)} (${g.redlineFrames}/${g.combatFrames})`,
+          `${label}: redlineFrameRatio=${ownRedlineRatio} mismatches redlineFrames/combatFrames=${roundMetric(expectedRatio, 4)} (${ownRedlineFrames}/${ownCombatFrames})`,
         );
       }
     } else {
       issues.push(
-        `${label}: redlineFrames=${g.redlineFrames} exceeds combatFrames=${g.combatFrames}`,
+        `${label}: redlineFrames=${ownRedlineFrames} exceeds combatFrames=${ownCombatFrames}`,
       );
     }
   }
 
-  const validOverheatCount = isValidNonNegativeInt(g.overheatCount);
+  const ownOverheatCount = readOwnField(g, 'overheatCount');
+  const validOverheatCount = isValidNonNegativeInt(ownOverheatCount);
   if (!validOverheatCount) {
     issues.push(
-      `${label}: overheatCount=${formatSafeValue(g.overheatCount)} (must be finite non-negative integer)`,
+      `${label}: overheatCount=${formatSafeValue(ownOverheatCount)} (must be finite non-negative integer)`,
     );
   }
 
-  const validOverheatedFrames = isValidNonNegativeInt(g.overheatedFrames);
+  const ownOverheatedFrames = readOwnField(g, 'overheatedFrames');
+  const ownOverheatedRatio = readOwnField(g, 'overheatedFrameRatio');
+  const validOverheatedFrames = isValidNonNegativeInt(ownOverheatedFrames);
   const validOverheatedRatio =
-    typeof g.overheatedFrameRatio === 'number' &&
-    Number.isFinite(g.overheatedFrameRatio) &&
-    g.overheatedFrameRatio >= 0 &&
-    g.overheatedFrameRatio <= 1;
+    typeof ownOverheatedRatio === 'number' &&
+    Number.isFinite(ownOverheatedRatio) &&
+    ownOverheatedRatio >= 0 &&
+    ownOverheatedRatio <= 1;
 
   if (!validOverheatedFrames) {
     issues.push(
-      `${label}: overheatedFrames=${formatSafeValue(g.overheatedFrames)} (must be finite non-negative integer)`,
+      `${label}: overheatedFrames=${formatSafeValue(ownOverheatedFrames)} (must be finite non-negative integer)`,
     );
   }
   if (!validOverheatedRatio) {
     issues.push(
-      `${label}: overheatedFrameRatio=${formatSafeValue(g.overheatedFrameRatio)} (must be finite number in [0, 1])`,
+      `${label}: overheatedFrameRatio=${formatSafeValue(ownOverheatedRatio)} (must be finite number in [0, 1])`,
     );
   }
 
   if (validCombatFrames && validOverheatedFrames) {
-    if (g.combatFrames === 0) {
-      if (g.overheatedFrames !== 0) {
+    if (ownCombatFrames === 0) {
+      if (ownOverheatedFrames !== 0) {
         issues.push(
-          `${label}: overheatedFrames=${g.overheatedFrames} must be 0 when combatFrames=0`,
+          `${label}: overheatedFrames=${ownOverheatedFrames} must be 0 when combatFrames=0`,
         );
       }
-    } else if (g.overheatedFrames > g.combatFrames) {
+    } else if (ownOverheatedFrames > ownCombatFrames) {
       issues.push(
-        `${label}: overheatedFrames=${g.overheatedFrames} exceeds combatFrames=${g.combatFrames}`,
+        `${label}: overheatedFrames=${ownOverheatedFrames} exceeds combatFrames=${ownCombatFrames}`,
       );
     }
   }
 
   if (validCombatFrames && validOverheatedRatio) {
-    if (g.combatFrames === 0) {
-      if (g.overheatedFrameRatio !== 0) {
+    if (ownCombatFrames === 0) {
+      if (ownOverheatedRatio !== 0) {
         issues.push(
-          `${label}: overheatedFrameRatio=${g.overheatedFrameRatio} must be 0 when combatFrames=0`,
+          `${label}: overheatedFrameRatio=${ownOverheatedRatio} must be 0 when combatFrames=0`,
         );
       }
-    } else if (validOverheatedFrames && g.overheatedFrames <= g.combatFrames) {
-      const expectedRatio = g.overheatedFrames / g.combatFrames;
-      if (Math.abs(g.overheatedFrameRatio - expectedRatio) > 0.002) {
+    } else if (validOverheatedFrames && ownOverheatedFrames <= ownCombatFrames) {
+      const expectedRatio = ownOverheatedFrames / ownCombatFrames;
+      if (Math.abs(ownOverheatedRatio - expectedRatio) > 0.002) {
         issues.push(
-          `${label}: overheatedFrameRatio=${g.overheatedFrameRatio} mismatches overheatedFrames/combatFrames=${roundMetric(expectedRatio, 4)} (${g.overheatedFrames}/${g.combatFrames})`,
+          `${label}: overheatedFrameRatio=${ownOverheatedRatio} mismatches overheatedFrames/combatFrames=${roundMetric(expectedRatio, 4)} (${ownOverheatedFrames}/${ownCombatFrames})`,
         );
       }
     }
@@ -984,21 +998,21 @@ export function validateThrottleAndRedlineConsistency(
     validCombatFrames &&
     validRedlineFrames &&
     validOverheatedFrames &&
-    g.redlineFrames + g.overheatedFrames > g.combatFrames
+    ownRedlineFrames + ownOverheatedFrames > ownCombatFrames
   ) {
     issues.push(
-      `${label}: redlineFrames(${g.redlineFrames}) + overheatedFrames(${g.overheatedFrames}) = ${g.redlineFrames + g.overheatedFrames} exceeds combatFrames=${g.combatFrames} (mutually exclusive)`,
+      `${label}: redlineFrames(${ownRedlineFrames}) + overheatedFrames(${ownOverheatedFrames}) = ${ownRedlineFrames + ownOverheatedFrames} exceeds combatFrames=${ownCombatFrames} (mutually exclusive)`,
     );
   }
 
   if (
     validOverheatCount &&
     validOverheatedFrames &&
-    g.overheatCount === 0 &&
-    g.overheatedFrames !== 0
+    ownOverheatCount === 0 &&
+    ownOverheatedFrames !== 0
   ) {
     issues.push(
-      `${label}: overheatedFrames=${g.overheatedFrames} must be 0 when overheatCount=0`,
+      `${label}: overheatedFrames=${ownOverheatedFrames} must be 0 when overheatCount=0`,
     );
   }
 
@@ -1006,14 +1020,16 @@ export function validateThrottleAndRedlineConsistency(
 }
 
 function hasValidVictoryHp(gameplay: PlaytestGameplayMetrics): boolean {
+  const finalHp = readOwnField(gameplay, 'finalHp');
+  const maxHp = readOwnField(gameplay, 'maxHp');
   return (
-    typeof gameplay.finalHp === 'number' &&
-    Number.isFinite(gameplay.finalHp) &&
-    typeof gameplay.maxHp === 'number' &&
-    Number.isFinite(gameplay.maxHp) &&
-    gameplay.maxHp > 0 &&
-    gameplay.finalHp > 0 &&
-    gameplay.finalHp <= gameplay.maxHp + 1e-6
+    typeof finalHp === 'number' &&
+    Number.isFinite(finalHp) &&
+    typeof maxHp === 'number' &&
+    Number.isFinite(maxHp) &&
+    maxHp > 0 &&
+    finalHp > 0 &&
+    finalHp <= maxHp + 1e-6
   );
 }
 
@@ -1039,83 +1055,107 @@ export function validateCoreSingleRunProvenance(
     return [invalidReportMsg];
   }
   const issues: string[] = [];
-  const g = r.gameplay;
-  const p = r.performance;
-  const env = r.environment;
-  const validMode = r.mode === 'normal' || r.mode === 'stress';
-  if (!validMode) {
-    issues.push(`${label}: mode=${formatSafeValue(r.mode)} (must be normal or stress)`);
+  const g = readOwnField(r, 'gameplay');
+  const p = readOwnField(r, 'performance');
+  const env = readOwnField(r, 'environment');
+
+  // [R63-7] Read all top-level and gameplay scalars via own-property lookup to prevent Object.prototype pollution bypasses
+  const ownSchemaVersion = readOwnField(r, 'schemaVersion');
+  if (ownSchemaVersion !== 1) {
+    issues.push(`${label}: schemaVersion=${formatSafeValue(ownSchemaVersion)} (must be 1)`);
   }
-  if (typeof r.noHitstop !== 'boolean') {
-    issues.push(`${label}: noHitstop=${formatSafeValue(r.noHitstop)} (must be boolean)`);
-  } else if (r.mode === 'normal' && r.noHitstop === true) {
+  const ownMode = readOwnField(r, 'mode');
+  const validMode = ownMode === 'normal' || ownMode === 'stress';
+  if (!validMode) {
+    issues.push(`${label}: mode=${formatSafeValue(ownMode)} (must be normal or stress)`);
+  }
+  const ownNoHitstop = readOwnField(r, 'noHitstop');
+  if (typeof ownNoHitstop !== 'boolean') {
+    issues.push(`${label}: noHitstop=${formatSafeValue(ownNoHitstop)} (must be boolean)`);
+  } else if (ownMode === 'normal' && ownNoHitstop === true) {
     issues.push(`${label}: mode=normal cannot have noHitstop=true`);
   }
+  const ownTicksPerFrame = readOwnField(r, 'ticksPerFrame');
   if (
-    typeof r.ticksPerFrame !== 'number' ||
-    !Number.isInteger(r.ticksPerFrame) ||
-    r.ticksPerFrame < 1 ||
-    r.ticksPerFrame > 3
+    typeof ownTicksPerFrame !== 'number' ||
+    !Number.isInteger(ownTicksPerFrame) ||
+    ownTicksPerFrame < 1 ||
+    ownTicksPerFrame > 3
   ) {
     issues.push(
-      `${label}: ticksPerFrame=${formatSafeValue(r.ticksPerFrame)} (must be integer in [1, 3])`,
+      `${label}: ticksPerFrame=${formatSafeValue(ownTicksPerFrame)} (must be integer in [1, 3])`,
     );
   }
+  const ownPolicy = readOwnField(r, 'policy');
+  const ownGameplayPolicy = readOwnField(g, 'policy');
   const envPolicy = readOwnField(env, 'policy');
   if (
-    (r.policy !== 'tactical' && r.policy !== 'dumb') ||
-    g.policy !== r.policy ||
-    envPolicy !== r.policy
+    (ownPolicy !== 'tactical' && ownPolicy !== 'dumb') ||
+    ownGameplayPolicy !== ownPolicy ||
+    envPolicy !== ownPolicy
   ) {
     issues.push(
-      `${label}: policy desync report=${formatSafeValue(r.policy)} gameplay=${formatSafeValue(g.policy)} environment=${formatSafeValue(envPolicy)}`,
+      `${label}: policy desync report=${formatSafeValue(ownPolicy)} gameplay=${formatSafeValue(ownGameplayPolicy)} environment=${formatSafeValue(envPolicy)}`,
     );
   }
 
-  if (r.mode === 'stress') {
-    if (g.outcome !== 'stress_complete') {
+  const ownOutcome = readOwnField(g, 'outcome');
+  const rawGameplayRenderedFrames = readOwnField(g, 'renderedFrames');
+  const validGameplayRenderedFrames = isValidNonNegativeInt(rawGameplayRenderedFrames);
+  const ownFinalTide = readOwnField(g, 'finalTide');
+  const validFinalTide = isValidNonNegativeInt(ownFinalTide) && ownFinalTide >= 1;
+  const ownFinalTick = readOwnField(g, 'finalTick');
+  const validFinalTick = isValidNonNegativeInt(ownFinalTick) && Number.isSafeInteger(ownFinalTick);
+  const ownStartTide = readOwnField(g, 'startTide');
+
+  if (ownMode === 'stress') {
+    if (ownOutcome !== 'stress_complete') {
       issues.push(
-        `${label}: gameplay.outcome=${formatSafeValue(g.outcome)} (must be stress_complete for mode=stress)`,
+        `${label}: gameplay.outcome=${formatSafeValue(ownOutcome)} (must be stress_complete for mode=stress)`,
       );
     }
-  } else if (r.mode === 'normal') {
-    if (g.outcome === 'timeout') {
+  } else if (ownMode === 'normal') {
+    if (ownOutcome === 'timeout') {
       if (options?.allowNormalTimeout !== true) {
         issues.push(
           options?.verboseTimeoutMessage === true
-            ? `Run timed out at frame ${formatSafeValue(g.renderedFrames)} (tide ${formatSafeValue(g.finalTide)}, tick ${formatSafeValue(g.finalTick)}). Pass --allow-timeout to allow incomplete runs.`
+            ? `Run timed out at frame ${formatSafeValue(rawGameplayRenderedFrames)} (tide ${formatSafeValue(ownFinalTide)}, tick ${formatSafeValue(ownFinalTick)}). Pass --allow-timeout to allow incomplete runs.`
             : `${label}: gameplay.outcome=timeout (must not be timeout)`,
         );
       }
-    } else if (g.outcome !== 'victory' && g.outcome !== 'defeat') {
+    } else if (ownOutcome !== 'victory' && ownOutcome !== 'defeat') {
       issues.push(
-        `${label}: gameplay.outcome=${formatSafeValue(g.outcome)} (must be victory or defeat for mode=normal)`,
+        `${label}: gameplay.outcome=${formatSafeValue(ownOutcome)} (must be victory or defeat for mode=normal)`,
       );
     }
-  } else if (g.outcome === 'timeout' && options?.allowNormalTimeout !== true) {
+  } else if (ownOutcome === 'timeout' && options?.allowNormalTimeout !== true) {
     issues.push(`${label}: gameplay.outcome=timeout (must not be timeout)`);
   }
 
   const ownCombatFrames = readOwnField(g, 'combatFrames');
   const validCombatFrames = isValidNonNegativeInt(ownCombatFrames);
   if (
-    (g.outcome === 'victory' || g.outcome === 'defeat' || g.outcome === 'stress_complete') &&
+    (ownOutcome === 'victory' || ownOutcome === 'defeat' || ownOutcome === 'stress_complete') &&
     validCombatFrames &&
     ownCombatFrames === 0
   ) {
-    issues.push(`${label}: gameplay.combatFrames=0 (must be > 0 for outcome=${g.outcome})`);
+    issues.push(`${label}: gameplay.combatFrames=0 (must be > 0 for outcome=${ownOutcome})`);
   }
 
-  if (!isValidNonNegativeInt(g.kills)) {
+  const ownKills = readOwnField(g, 'kills');
+  if (!isValidNonNegativeInt(ownKills)) {
     issues.push(
-      `${label}: gameplay.kills=${formatSafeValue(g.kills)} (must be finite non-negative integer)`,
+      `${label}: gameplay.kills=${formatSafeValue(ownKills)} (must be finite non-negative integer)`,
     );
   }
-  const ownFinalTide = readOwnField(g, 'finalTide');
-  const validFinalTide = isValidNonNegativeInt(ownFinalTide) && ownFinalTide >= 1;
   if (!validFinalTide) {
     issues.push(
       `${label}: gameplay.finalTide=${formatSafeValue(ownFinalTide)} (must be finite integer >= 1)`,
+    );
+  }
+  if (!validFinalTick) {
+    issues.push(
+      `${label}: gameplay.finalTick=${formatSafeValue(ownFinalTick)} (must be finite non-negative safe integer)`,
     );
   }
 
@@ -1125,8 +1165,9 @@ export function validateCoreSingleRunProvenance(
       `${label}: gameplay.turretId=${formatSafeValue(readOwnField(g, 'turretId'))} (must be non-empty trimmed string)`,
     );
   }
+  const ownStressTargetCount = readOwnField(g, 'stressTargetCount');
   if (validMode) {
-    const expectedSimTurret = r.mode === 'stress' ? 'autocannon' : ownTurretId;
+    const expectedSimTurret = ownMode === 'stress' ? 'autocannon' : ownTurretId;
     const actualSimTurret = readOwnExactNonBlankString(g, 'simTurretId');
     if (
       expectedSimTurret === null ||
@@ -1134,10 +1175,10 @@ export function validateCoreSingleRunProvenance(
       actualSimTurret !== expectedSimTurret
     ) {
       issues.push(
-        `${label}: gameplay.simTurretId=${formatSafeValue(readOwnField(g, 'simTurretId'))} (must equal ${formatSafeValue(expectedSimTurret)} for mode=${r.mode})`,
+        `${label}: gameplay.simTurretId=${formatSafeValue(readOwnField(g, 'simTurretId'))} (must equal ${formatSafeValue(expectedSimTurret)} for mode=${ownMode})`,
       );
     }
-    if (r.mode === 'normal') {
+    if (ownMode === 'normal') {
       const ownSelectedTurret = readOwnExactNonBlankString(g, 'selectedTurretConfirmed');
       if (
         ownTurretId === null ||
@@ -1149,27 +1190,28 @@ export function validateCoreSingleRunProvenance(
         );
       }
     }
-    if (r.mode === 'stress' && g.stressTargetCount !== 200) {
+    if (ownMode === 'stress' && ownStressTargetCount !== 200) {
       issues.push(
-        `${label}: gameplay.stressTargetCount=${formatSafeValue(g.stressTargetCount)} (must equal 200 for mode=stress)`,
+        `${label}: gameplay.stressTargetCount=${formatSafeValue(ownStressTargetCount)} (must equal 200 for mode=stress)`,
       );
     }
     if (
-      r.mode === 'normal' &&
-      g.stressTargetCount !== undefined &&
-      g.stressTargetCount !== null &&
-      g.stressTargetCount !== 0
+      ownMode === 'normal' &&
+      ownStressTargetCount !== undefined &&
+      ownStressTargetCount !== null &&
+      ownStressTargetCount !== 0
     ) {
       issues.push(
-        `${label}: gameplay.stressTargetCount=${formatSafeValue(g.stressTargetCount)} (must be 0 or null for mode=normal)`,
+        `${label}: gameplay.stressTargetCount=${formatSafeValue(ownStressTargetCount)} (must be 0 or null for mode=normal)`,
       );
     }
   }
 
   const envScreenshotsEnabled = readOwnField(env, 'screenshotsEnabled');
   const screenshotPauseMs = readOwnField(p, 'screenshotPauseMs');
-  if (!Array.isArray(r.screenshots)) {
-    issues.push(`${label}: screenshots must be an array (got ${formatSafeValue(r.screenshots)})`);
+  const ownScreenshots = readOwnField(r, 'screenshots');
+  if (!Array.isArray(ownScreenshots)) {
+    issues.push(`${label}: screenshots must be an array (got ${formatSafeValue(ownScreenshots)})`);
   }
   if (typeof envScreenshotsEnabled !== 'boolean') {
     issues.push(
@@ -1177,15 +1219,140 @@ export function validateCoreSingleRunProvenance(
     );
   } else if (
     envScreenshotsEnabled === false &&
-    (!Array.isArray(r.screenshots) ||
-      r.screenshots.length > 0 ||
+    (!Array.isArray(ownScreenshots) ||
+      ownScreenshots.length > 0 ||
       typeof screenshotPauseMs !== 'number' ||
       !Number.isFinite(screenshotPauseMs) ||
       screenshotPauseMs !== 0)
   ) {
     issues.push(
-      `${label}: screenshotsEnabled=false but found screenshots=${Array.isArray(r.screenshots) ? r.screenshots.length : formatSafeValue(r.screenshots)}, screenshotPauseMs=${formatSafeValue(screenshotPauseMs)}`,
+      `${label}: screenshotsEnabled=false but found screenshots=${Array.isArray(ownScreenshots) ? ownScreenshots.length : formatSafeValue(ownScreenshots)}, screenshotPauseMs=${formatSafeValue(screenshotPauseMs)}`,
     );
+  } else if (
+    envScreenshotsEnabled === true &&
+    validGameplayRenderedFrames &&
+    rawGameplayRenderedFrames > 0 &&
+    Array.isArray(ownScreenshots) &&
+    ownScreenshots.length === 0
+  ) {
+    // [R65-7] Real enabled runs with renderedFrames > 0 always capture at least the final screenshot
+    issues.push(
+      `${label}: environment.screenshotsEnabled=true with gameplay.renderedFrames=${rawGameplayRenderedFrames} > 0 requires screenshots.length >= 1 (got 0)`,
+    );
+  }
+
+  // [R65-7] Validate every screenshot record (own fields, unique non-empty key, non-empty path & phase,
+  // shared MIN_VALID_SCREENSHOT_BYTES with safe integer check, frame <= renderedFrames, tick <= finalTick, tide <= max(finalTide, validStartTide))
+  if (Array.isArray(ownScreenshots) && ownScreenshots.length > 0) {
+    const seenShotKeys = new Set<string>();
+    const maxShotErrorEntries = 8;
+    let badShotEntryCount = 0;
+    const validJumpStartTide =
+      typeof ownStartTide === 'number' &&
+      Number.isSafeInteger(ownStartTide) &&
+      ownStartTide >= 2 &&
+      ownStartTide <= Math.max(20, validFinalTide ? ownFinalTide : 20);
+    const maxAllowedShotTide = validFinalTide
+      ? Math.max(ownFinalTide, validJumpStartTide ? ownStartTide : 0)
+      : null;
+    for (let si = 0; si < ownScreenshots.length; si += 1) {
+      if (badShotEntryCount >= maxShotErrorEntries) {
+        break;
+      }
+      if (!Object.prototype.hasOwnProperty.call(ownScreenshots, si)) {
+        issues.push(`${label}: screenshots[${si}] is a sparse hole`);
+        badShotEntryCount += 1;
+        continue;
+      }
+      const shot: unknown = ownScreenshots[si];
+      if (!isPlainObject(shot)) {
+        issues.push(
+          `${label}: screenshots[${si}] must be a plain object (got ${formatSafeValue(shot)})`,
+        );
+        badShotEntryCount += 1;
+        continue;
+      }
+      let entryBad = false;
+      const shotKey = readOwnExactNonBlankString(shot, 'key');
+      if (shotKey === null) {
+        issues.push(
+          `${label}: screenshots[${si}].key=${formatSafeValue(readOwnField(shot, 'key'))} (must be non-empty trimmed string)`,
+        );
+        entryBad = true;
+      } else if (seenShotKeys.has(shotKey)) {
+        issues.push(
+          `${label}: screenshots[${si}].key="${shotKey}" is duplicated (screenshot keys must be unique)`,
+        );
+        entryBad = true;
+      } else {
+        seenShotKeys.add(shotKey);
+      }
+      const shotPath = readOwnExactNonBlankString(shot, 'path');
+      if (shotPath === null) {
+        issues.push(
+          `${label}: screenshots[${si}].path=${formatSafeValue(readOwnField(shot, 'path'))} (must be non-empty trimmed string)`,
+        );
+        entryBad = true;
+      }
+      const shotPhase = readOwnExactNonBlankString(shot, 'phase');
+      if (shotPhase === null) {
+        issues.push(
+          `${label}: screenshots[${si}].phase=${formatSafeValue(readOwnField(shot, 'phase'))} (must be non-empty trimmed string)`,
+        );
+        entryBad = true;
+      }
+      const shotBytes = readOwnField(shot, 'bytes');
+      if (typeof shotBytes !== 'number' || !Number.isSafeInteger(shotBytes)) {
+        issues.push(
+          `${label}: screenshots[${si}] ("${shotKey ?? `#${si}`}") has invalid bytes=${formatSafeValue(shotBytes)} (must be safe integer >= ${MIN_VALID_SCREENSHOT_BYTES}): ${shotPath ?? '<missing>'}`,
+        );
+        entryBad = true;
+      } else if (shotBytes < MIN_VALID_SCREENSHOT_BYTES) {
+        issues.push(
+          `${label}: screenshots[${si}] ("${shotKey ?? `#${si}`}") is undersized (${shotBytes} bytes < ${MIN_VALID_SCREENSHOT_BYTES} bytes): ${shotPath ?? '<missing>'}`,
+        );
+        entryBad = true;
+      }
+      const shotFrame = readOwnField(shot, 'frame');
+      if (typeof shotFrame !== 'number' || !Number.isSafeInteger(shotFrame) || shotFrame < 0) {
+        issues.push(
+          `${label}: screenshots[${si}].frame=${formatSafeValue(shotFrame)} (must be finite non-negative safe integer)`,
+        );
+        entryBad = true;
+      } else if (validGameplayRenderedFrames && shotFrame > rawGameplayRenderedFrames) {
+        issues.push(
+          `${label}: screenshots[${si}].frame=${shotFrame} exceeds gameplay.renderedFrames=${rawGameplayRenderedFrames}`,
+        );
+        entryBad = true;
+      }
+      const shotTick = readOwnField(shot, 'tick');
+      if (typeof shotTick !== 'number' || !Number.isSafeInteger(shotTick) || shotTick < 0) {
+        issues.push(
+          `${label}: screenshots[${si}].tick=${formatSafeValue(shotTick)} (must be finite non-negative safe integer)`,
+        );
+        entryBad = true;
+      } else if (validFinalTick && shotTick > ownFinalTick) {
+        issues.push(
+          `${label}: screenshots[${si}].tick=${shotTick} exceeds gameplay.finalTick=${ownFinalTick}`,
+        );
+        entryBad = true;
+      }
+      const shotTide = readOwnField(shot, 'tide');
+      if (typeof shotTide !== 'number' || !Number.isSafeInteger(shotTide) || shotTide < 1) {
+        issues.push(
+          `${label}: screenshots[${si}].tide=${formatSafeValue(shotTide)} (must be positive safe integer)`,
+        );
+        entryBad = true;
+      } else if (maxAllowedShotTide !== null && shotTide > maxAllowedShotTide) {
+        issues.push(
+          `${label}: screenshots[${si}].tide=${shotTide} exceeds max allowed tide ${maxAllowedShotTide} (finalTide=${ownFinalTide}, startTide=${formatSafeValue(ownStartTide ?? null)})`,
+        );
+        entryBad = true;
+      }
+      if (entryBad) {
+        badShotEntryCount += 1;
+      }
+    }
   }
 
   const rawGameplayWarmupFrames = readOwnField(g, 'warmupFrames');
@@ -1214,8 +1381,6 @@ export function validateCoreSingleRunProvenance(
       `${label}: measuredFrames desynced gameplay=${rawGameplayMeasuredFrames} performance=${rawPerfMeasuredFrames}`,
     );
   }
-  const rawGameplayRenderedFrames = readOwnField(g, 'renderedFrames');
-  const validGameplayRenderedFrames = isValidNonNegativeInt(rawGameplayRenderedFrames);
   if (!validGameplayRenderedFrames) {
     issues.push(
       `${label}: gameplay.renderedFrames=${formatSafeValue(rawGameplayRenderedFrames)} (must be finite non-negative integer)`,
@@ -1235,25 +1400,23 @@ export function validateCoreSingleRunProvenance(
       );
     } else {
       const renderedDelta = rawGameplayRenderedFrames - expectedRenderedFrames;
-      const rawReportMode = readOwnField(r, 'mode');
-      const rawGameplayOutcome = readOwnField(g, 'outcome');
       if (
-        rawReportMode === 'stress' ||
-        rawGameplayOutcome === 'stress_complete' ||
-        rawGameplayOutcome === 'timeout'
+        ownMode === 'stress' ||
+        ownOutcome === 'stress_complete' ||
+        ownOutcome === 'timeout'
       ) {
         if (renderedDelta !== 0) {
           issues.push(
-            `${label}: gameplay.renderedFrames=${rawGameplayRenderedFrames} mismatches warmupFrames(${rawGameplayWarmupFrames}) + measuredFrames(${rawGameplayMeasuredFrames}) = ${expectedRenderedFrames} (delta=${renderedDelta} must be 0 for mode=${formatSafeValue(rawReportMode)}, outcome=${formatSafeValue(rawGameplayOutcome)})`,
+            `${label}: gameplay.renderedFrames=${rawGameplayRenderedFrames} mismatches warmupFrames(${rawGameplayWarmupFrames}) + measuredFrames(${rawGameplayMeasuredFrames}) = ${expectedRenderedFrames} (delta=${renderedDelta} must be 0 for mode=${formatSafeValue(ownMode)}, outcome=${formatSafeValue(ownOutcome)})`,
           );
         }
-      } else if (rawReportMode === 'normal' && rawGameplayOutcome === 'victory') {
+      } else if (ownMode === 'normal' && ownOutcome === 'victory') {
         if (renderedDelta > 320) {
           issues.push(
             `${label}: gameplay.renderedFrames=${rawGameplayRenderedFrames} exceeds warmupFrames(${rawGameplayWarmupFrames}) + measuredFrames(${rawGameplayMeasuredFrames}) = ${expectedRenderedFrames} by ${renderedDelta} frames (max 320 end-phase settlement frames for mode=normal, outcome=victory)`,
           );
         }
-      } else if (rawReportMode === 'normal' && rawGameplayOutcome === 'defeat') {
+      } else if (ownMode === 'normal' && ownOutcome === 'defeat') {
         if (renderedDelta > 60) {
           issues.push(
             `${label}: gameplay.renderedFrames=${rawGameplayRenderedFrames} exceeds warmupFrames(${rawGameplayWarmupFrames}) + measuredFrames(${rawGameplayMeasuredFrames}) = ${expectedRenderedFrames} by ${renderedDelta} frames (max 60 end-phase settlement frames for mode=normal, outcome=defeat)`,
@@ -1268,7 +1431,7 @@ export function validateCoreSingleRunProvenance(
   }
 
   const hitstopFrozen = readOwnField(p, 'hitstopFrozenFrames');
-  if (r.noHitstop === true && isValidNonNegativeInt(hitstopFrozen) && hitstopFrozen !== 0) {
+  if (ownNoHitstop === true && isValidNonNegativeInt(hitstopFrozen) && hitstopFrozen !== 0) {
     issues.push(
       `${label}: performance.hitstopFrozenFrames=${hitstopFrozen} (must be 0 when noHitstop=true)`,
     );
@@ -1331,15 +1494,16 @@ export function validateCoreSingleRunProvenance(
     }
   }
 
-  // [R52-4c / R60-8] Core perf stats & perfByTide validation (own-property reads)
+  // [R52-4c / R60-8 / R65-2] Core perf stats & perfByTide validation (own-property reads)
+  const allowZeroWallDuration = validPerfMeasuredFrames && rawPerfMeasuredFrames === 0;
   const ownWallDurationMs = readOwnField(p, 'wallDurationMs');
   const validWallDuration =
     typeof ownWallDurationMs === 'number' &&
     Number.isFinite(ownWallDurationMs) &&
-    ownWallDurationMs > 0;
+    (allowZeroWallDuration ? ownWallDurationMs >= 0 : ownWallDurationMs > 0);
   if (!validWallDuration) {
     issues.push(
-      `${label}: performance.wallDurationMs=${formatSafeValue(ownWallDurationMs)} (must be finite > 0)`,
+      `${label}: performance.wallDurationMs=${formatSafeValue(ownWallDurationMs)} (must be finite ${allowZeroWallDuration ? '>= 0' : '> 0'})`,
     );
   }
   const ownCombatWallDurationMs = readOwnField(p, 'combatWallDurationMs');
@@ -1372,7 +1536,8 @@ export function validateCoreSingleRunProvenance(
       `${label}: performance.effectiveFps=${formatSafeValue(ownEffectiveFps)} (must be finite ${requirePositiveEffectiveFps ? '> 0 when measuredFrames > 0' : '>= 0'})`,
     );
   } else if (validWallDuration && validPerfMeasuredFrames) {
-    const rawExpectedEffectiveFps = (rawPerfMeasuredFrames * 1000) / ownWallDurationMs;
+    const rawExpectedEffectiveFps =
+      ownWallDurationMs > 0 ? (rawPerfMeasuredFrames * 1000) / ownWallDurationMs : 0;
     const expectedEffectiveFps = Number.isFinite(rawExpectedEffectiveFps)
       ? roundMetric(rawExpectedEffectiveFps, 2)
       : Number.POSITIVE_INFINITY;
@@ -1599,6 +1764,12 @@ export function validateCoreSingleRunProvenance(
       );
     }
     const scanLen = Math.min(rawCombatLongTasks.length, maxCombatLongTasksCap);
+    const ownRequestedStartTide = readOwnField(g, 'requestedStartTide');
+    const rawEffectiveStartTide = ownStartTide ?? ownRequestedStartTide ?? null;
+    const validEffectiveStartTide =
+      typeof rawEffectiveStartTide === 'number' &&
+      Number.isSafeInteger(rawEffectiveStartTide) &&
+      rawEffectiveStartTide >= 2;
     let allEntriesValid = true;
     let maxEntryDurationMs = 0;
     for (let lti = 0; lti < scanLen; lti += 1) {
@@ -1655,11 +1826,30 @@ export function validateCoreSingleRunProvenance(
           `${label}: performance.combatLongTasks[${lti}].frame=${formatSafeValue(entryFrame)} (must be non-negative safe integer)`,
         );
         entryInvalid = true;
+      } else if (validGameplayWarmupFrames && entryFrame <= rawGameplayWarmupFrames) {
+        issues.push(
+          `${label}: performance.combatLongTasks[${lti}].frame=${entryFrame} is below measured combat start frame ${rawGameplayWarmupFrames + 1} (warmupFrames=${rawGameplayWarmupFrames})`,
+        );
+        entryInvalid = true;
       } else if (validGameplayRenderedFrames && entryFrame > rawGameplayRenderedFrames) {
         issues.push(
           `${label}: performance.combatLongTasks[${lti}].frame=${entryFrame} exceeds gameplay.renderedFrames=${rawGameplayRenderedFrames}`,
         );
         entryInvalid = true;
+      } else if (validGameplayWarmupFrames && validGameplayMeasuredFrames) {
+        const rawMeasuredEnd = rawGameplayWarmupFrames + rawGameplayMeasuredFrames;
+        const maxCombatLongTaskFrame =
+          ownMode === 'normal' && (ownOutcome === 'victory' || ownOutcome === 'defeat')
+            ? validGameplayRenderedFrames
+              ? Math.min(rawGameplayRenderedFrames, rawMeasuredEnd + 1)
+              : rawMeasuredEnd + 1
+            : rawMeasuredEnd;
+        if (Number.isSafeInteger(maxCombatLongTaskFrame) && entryFrame > maxCombatLongTaskFrame) {
+          issues.push(
+            `${label}: performance.combatLongTasks[${lti}].frame=${entryFrame} exceeds max combat frame ${maxCombatLongTaskFrame} (warmupFrames=${rawGameplayWarmupFrames}, measuredFrames=${rawGameplayMeasuredFrames}, renderedFrames=${formatSafeValue(rawGameplayRenderedFrames)})`,
+          );
+          entryInvalid = true;
+        }
       }
       const entryTide = readOwnField(entry, 'tide');
       if (
@@ -1669,6 +1859,11 @@ export function validateCoreSingleRunProvenance(
       ) {
         issues.push(
           `${label}: performance.combatLongTasks[${lti}].tide=${formatSafeValue(entryTide)} (must be positive safe integer)`,
+        );
+        entryInvalid = true;
+      } else if (validEffectiveStartTide && entryTide < rawEffectiveStartTide) {
+        issues.push(
+          `${label}: performance.combatLongTasks[${lti}].tide=${entryTide} is below effective startTide=${rawEffectiveStartTide}`,
         );
         entryInvalid = true;
       } else if (validFinalTide && entryTide > ownFinalTide) {
@@ -1708,6 +1903,21 @@ export function validateCoreSingleRunProvenance(
       `${label}: performance.measuredFrames=${formatSafeValue(rawPerfMeasuredFrames)} (must be finite non-negative integer)`,
     );
   }
+  // [R63-6] Physical subset bound: combatFrames <= measuredFrames
+  if (validCombatFrames && validGameplayMeasuredFrames && ownCombatFrames > rawGameplayMeasuredFrames) {
+    issues.push(
+      `${label}: gameplay.combatFrames=${ownCombatFrames} exceeds gameplay.measuredFrames=${rawGameplayMeasuredFrames}`,
+    );
+  } else if (
+    validCombatFrames &&
+    validPerfMeasuredFrames &&
+    ownCombatFrames > rawPerfMeasuredFrames
+  ) {
+    issues.push(
+      `${label}: gameplay.combatFrames=${ownCombatFrames} exceeds performance.measuredFrames=${rawPerfMeasuredFrames}`,
+    );
+  }
+
   const ownFrameWorkMs = readOwnField(p, 'frameWorkMs') as PercentileStats | null | undefined;
   const frameWorkIssues = validateFrameWorkStats(ownFrameWorkMs, `${label}: performance.frameWorkMs`, {
     requirePositiveCount: validPerfMeasuredFrames && rawPerfMeasuredFrames > 0,
@@ -1729,6 +1939,102 @@ export function validateCoreSingleRunProvenance(
   );
   issues.push(...combatFrameWorkIssues);
 
+  // [R63-6] Physical subset bounds: combatFrameWorkMs ⊆ frameWorkMs (count, min, max, weighted sum)
+  const fwOwnCount = readOwnField(ownFrameWorkMs, 'count');
+  const cfwOwnCount = readOwnField(ownCombatFrameWorkMs, 'count');
+  if (
+    isValidNonNegativeInt(fwOwnCount) &&
+    isValidNonNegativeInt(cfwOwnCount) &&
+    cfwOwnCount > fwOwnCount
+  ) {
+    issues.push(
+      `${label}: performance.combatFrameWorkMs.count=${cfwOwnCount} exceeds performance.frameWorkMs.count=${fwOwnCount} (combatFrameWorkMs must be a subset of frameWorkMs)`,
+    );
+  }
+  if (
+    frameWorkIssues.length === 0 &&
+    combatFrameWorkIssues.length === 0 &&
+    isPlainObject(ownFrameWorkMs) &&
+    isPlainObject(ownCombatFrameWorkMs)
+  ) {
+    const fwCount = readOwnField(ownFrameWorkMs, 'count');
+    const cfwCount = readOwnField(ownCombatFrameWorkMs, 'count');
+    const fwMin = readOwnField(ownFrameWorkMs, 'min');
+    const fwMax = readOwnField(ownFrameWorkMs, 'max');
+    const fwAvg = readOwnField(ownFrameWorkMs, 'avg');
+    const cfwMin = readOwnField(ownCombatFrameWorkMs, 'min');
+    const cfwMax = readOwnField(ownCombatFrameWorkMs, 'max');
+    const cfwAvg = readOwnField(ownCombatFrameWorkMs, 'avg');
+    if (
+      typeof fwCount === 'number' &&
+      typeof cfwCount === 'number' &&
+      typeof fwMin === 'number' &&
+      typeof fwMax === 'number' &&
+      typeof fwAvg === 'number' &&
+      typeof cfwMin === 'number' &&
+      typeof cfwMax === 'number' &&
+      typeof cfwAvg === 'number' &&
+      cfwCount > 0 &&
+      fwCount > 0 &&
+      cfwCount <= fwCount
+    ) {
+      const WORK_SUBSET_TOL = 0.002;
+      if (cfwCount === fwCount) {
+        const parityFields: readonly (Exclude<keyof PercentileStats, 'count'>)[] = [
+          'min',
+          'avg',
+          'p50',
+          'p95',
+          'p99',
+          'max',
+        ];
+        for (let fi = 0; fi < parityFields.length; fi += 1) {
+          const field = parityFields[fi]!;
+          const cfwVal = readOwnField(ownCombatFrameWorkMs, field);
+          const fwVal = readOwnField(ownFrameWorkMs, field);
+          if (
+            typeof cfwVal === 'number' &&
+            typeof fwVal === 'number' &&
+            Math.abs(cfwVal - fwVal) > WORK_SUBSET_TOL
+          ) {
+            issues.push(
+              `${label}: performance.combatFrameWorkMs.${field}=${cfwVal} mismatches performance.frameWorkMs.${field}=${fwVal} when count=${cfwCount} is equal (tol=${WORK_SUBSET_TOL}ms)`,
+            );
+          }
+        }
+      } else {
+        if (cfwMin < fwMin - WORK_SUBSET_TOL) {
+          issues.push(
+            `${label}: performance.combatFrameWorkMs.min=${cfwMin} is below performance.frameWorkMs.min=${fwMin} (tol=${WORK_SUBSET_TOL}ms; combatFrameWorkMs must be a subset of frameWorkMs)`,
+          );
+        }
+        if (cfwMax > fwMax + WORK_SUBSET_TOL) {
+          issues.push(
+            `${label}: performance.combatFrameWorkMs.max=${cfwMax} exceeds performance.frameWorkMs.max=${fwMax} (tol=${WORK_SUBSET_TOL}ms; combatFrameWorkMs must be a subset of frameWorkMs)`,
+          );
+        }
+        const cfwSum = cfwCount * cfwAvg;
+        const fwSum = fwCount * fwAvg;
+        const sumTol = Math.max(0.05, fwCount * 0.002);
+        const upperSum = fwSum + sumTol;
+        if (
+          !Number.isFinite(cfwSum) ||
+          !Number.isFinite(fwSum) ||
+          !Number.isFinite(sumTol) ||
+          !Number.isFinite(upperSum)
+        ) {
+          issues.push(
+            `${label}: performance.combatFrameWorkMs subset-sum overflowed against performance.frameWorkMs (cfwCount=${cfwCount}, cfwAvg=${cfwAvg}, fwCount=${fwCount}, fwAvg=${fwAvg})`,
+          );
+        } else if (cfwSum > upperSum) {
+          issues.push(
+            `${label}: performance.combatFrameWorkMs total work count*avg=${roundMetric(cfwSum, 3)}ms exceeds performance.frameWorkMs count*avg=${roundMetric(fwSum, 3)}ms (tol=${roundMetric(sumTol, 3)}ms; combatFrameWorkMs must be a subset of frameWorkMs)`,
+          );
+        }
+      }
+    }
+  }
+
   const ownSimActiveCombatFrameWorkMs = readOwnField(p, 'simActiveCombatFrameWorkMs') as
     | PercentileStats
     | null
@@ -1746,14 +2052,15 @@ export function validateCoreSingleRunProvenance(
   );
   issues.push(...simActiveFrameWorkIssues);
 
-  // [R55-4 / R60-7 / R60-8] Validate rafDtMs and combatRafDtMs while respecting legitimate real-browser
-  // interval drops (measured frame 1 baseline, mid-run screenshot pauses, and combat segment transitions),
-  // plus combatRafDtMs ⊆ rafDtMs subset bounds, work-sum <= wallDurationMs bounds, and rAF-max vs work-min ordering.
+  // [R55-4 / R60-7 / R60-8 / R63-6 / R67-5] Validate rafDtMs and combatRafDtMs while respecting legitimate real-browser
+  // interval drops (measured frame 1 baseline, mid-run screenshot pauses, and combat segment transitions across up to 1000 endless tides),
+  // plus combatRafDtMs ⊆ rafDtMs subset bounds, work/rAF-sum <= wallDurationMs bounds, and rAF-max vs work-min ordering.
+  const MAX_ENDLESS_TIDE_CAP = 1000;
   const rawPerfByTide: unknown = readOwnField(p, 'perfByTide');
   let activePerfTideCount = 0;
   if (isPlainObject(rawPerfByTide)) {
     const perfKeys = Object.keys(rawPerfByTide);
-    for (let i = 0; i < perfKeys.length && activePerfTideCount < 50; i += 1) {
+    for (let i = 0; i < perfKeys.length && activePerfTideCount < MAX_ENDLESS_TIDE_CAP; i += 1) {
       const tideKey = perfKeys[i]!;
       if (!/^[1-9]\d*$/.test(tideKey)) {
         continue;
@@ -1772,10 +2079,10 @@ export function validateCoreSingleRunProvenance(
   }
 
   let shotCount = 0;
-  if (envScreenshotsEnabled === true && Array.isArray(r.screenshots)) {
-    const maxShotScan = Math.min(r.screenshots.length, 16);
+  if (envScreenshotsEnabled === true && Array.isArray(ownScreenshots)) {
+    const maxShotScan = Math.min(ownScreenshots.length, 16);
     for (let i = 0; i < maxShotScan; i += 1) {
-      if (!Object.prototype.hasOwnProperty.call(r.screenshots, i) || !isPlainObject(r.screenshots[i])) {
+      if (!Object.prototype.hasOwnProperty.call(ownScreenshots, i) || !isPlainObject(ownScreenshots[i])) {
         break;
       }
       shotCount += 1;
@@ -1813,16 +2120,17 @@ export function validateCoreSingleRunProvenance(
   }
 
   let activeTimelineTides = 0;
-  if (Array.isArray(g.tideTimeline)) {
-    const maxTimelineScan = Math.min(g.tideTimeline.length, 50);
+  const ownTideTimeline = readOwnField(g, 'tideTimeline');
+  if (Array.isArray(ownTideTimeline)) {
+    const maxTimelineScan = Math.min(ownTideTimeline.length, MAX_ENDLESS_TIDE_CAP);
     for (let i = 0; i < maxTimelineScan; i += 1) {
       if (
-        !Object.prototype.hasOwnProperty.call(g.tideTimeline, i) ||
-        !isPlainObject(g.tideTimeline[i])
+        !Object.prototype.hasOwnProperty.call(ownTideTimeline, i) ||
+        !isPlainObject(ownTideTimeline[i])
       ) {
         break;
       }
-      const entry = g.tideTimeline[i] as Readonly<Record<string, unknown>>;
+      const entry = ownTideTimeline[i] as Readonly<Record<string, unknown>>;
       const entryCf = Object.prototype.hasOwnProperty.call(entry, 'combatFrames')
         ? entry['combatFrames']
         : undefined;
@@ -1833,18 +2141,19 @@ export function validateCoreSingleRunProvenance(
   }
   const observedActiveTides = Math.max(activeTimelineTides, activePerfTideCount);
   const cappedFinalTide =
-    isValidNonNegativeInt(g.finalTide) && g.finalTide >= 1 ? Math.min(g.finalTide, 25) : null;
+    validFinalTide ? Math.min(ownFinalTide, MAX_ENDLESS_TIDE_CAP) : null;
   const maxTidesUpper =
     observedActiveTides > 0
       ? cappedFinalTide !== null
         ? Math.min(observedActiveTides, cappedFinalTide)
         : observedActiveTides
       : (cappedFinalTide ?? 1);
-  const boundedUpgradeDrops = isValidNonNegativeInt(g.upgradesPickedCount)
-    ? Math.min(g.upgradesPickedCount, Math.max(1, maxTidesUpper) * 2, 40)
+  const ownUpgradesPickedCount = readOwnField(g, 'upgradesPickedCount');
+  const boundedUpgradeDrops = isValidNonNegativeInt(ownUpgradesPickedCount)
+    ? Math.min(ownUpgradesPickedCount, Math.max(1, maxTidesUpper) * 2, MAX_ENDLESS_TIDE_CAP * 2)
     : 0;
   const maxCombatRafDrops =
-    r.mode === 'stress'
+    ownMode === 'stress'
       ? 1 + maxRafPauseDrops
       : 3 * maxTidesUpper + boundedUpgradeDrops + maxRafPauseDrops;
   const maxExpectedCombatRafDtCount = validCombatFrames ? Math.max(0, ownCombatFrames - 1) : 0;
@@ -1874,7 +2183,7 @@ export function validateCoreSingleRunProvenance(
     }
   }
 
-  // [R60-7.1] combatRafDtMs ⊆ rafDtMs subset bounds
+  // [R60-7.1 / R63-6] combatRafDtMs ⊆ rafDtMs subset bounds (count, min, max, weighted sum)
   if (
     isValidNonNegativeInt(rafDtOwnCount) &&
     isValidNonNegativeInt(combatRafDtOwnCount) &&
@@ -1936,6 +2245,24 @@ export function validateCoreSingleRunProvenance(
             `${label}: performance.combatRafDtMs.max=${cRafMax} exceeds performance.rafDtMs.max=${rafMax} (tol=${RAF_SUBSET_TOL}ms; combatRafDtMs must be a subset of rafDtMs)`,
           );
         }
+        const cRafSum = cRafCount * cRafAvg;
+        const rafSum = rafCount * rafAvg;
+        const rafSumTol = Math.max(0.05, rafCount * 0.002);
+        const rafUpperSum = rafSum + rafSumTol;
+        if (
+          !Number.isFinite(cRafSum) ||
+          !Number.isFinite(rafSum) ||
+          !Number.isFinite(rafSumTol) ||
+          !Number.isFinite(rafUpperSum)
+        ) {
+          issues.push(
+            `${label}: performance.combatRafDtMs subset-sum overflowed against performance.rafDtMs (cRafCount=${cRafCount}, cRafAvg=${cRafAvg}, rafCount=${rafCount}, rafAvg=${rafAvg})`,
+          );
+        } else if (cRafSum > rafUpperSum) {
+          issues.push(
+            `${label}: performance.combatRafDtMs total interval count*avg=${roundMetric(cRafSum, 3)}ms exceeds performance.rafDtMs count*avg=${roundMetric(rafSum, 3)}ms (tol=${roundMetric(rafSumTol, 3)}ms; combatRafDtMs must be a subset of rafDtMs)`,
+          );
+        }
       }
     }
   }
@@ -1981,6 +2308,52 @@ export function validateCoreSingleRunProvenance(
       ownCombatFrameWorkMs,
       combatFrameWorkIssues,
       'combatFrameWorkMs',
+      ownCombatWallDurationMs,
+      'combatWallDurationMs',
+    );
+  }
+
+  // [R63-6] Physical wall-duration upper bound: sum of pause-excluded inter-frame rAF intervals cannot exceed wallDurationMs
+  const checkRafSumWallBound = (
+    rafStats: PercentileStats | null | undefined,
+    rIssues: readonly string[],
+    rafName: string,
+    wallMs: number,
+    wallName: string,
+  ): void => {
+    if (rIssues.length !== 0 || !isPlainObject(rafStats)) {
+      return;
+    }
+    const count = readOwnField(rafStats, 'count');
+    const avg = readOwnField(rafStats, 'avg');
+    if (typeof count !== 'number' || typeof avg !== 'number' || count <= 0) {
+      return;
+    }
+    const totalRafMs = count * avg;
+    const tolMs = count * 0.002 + 5.0;
+    const upperBoundMs = wallMs + tolMs;
+    if (
+      !Number.isFinite(totalRafMs) ||
+      !Number.isFinite(tolMs) ||
+      !Number.isFinite(upperBoundMs)
+    ) {
+      issues.push(
+        `${label}: performance.${rafName} total interval count*avg overflowed against performance.${wallName}=${wallMs} (count=${count}, avg=${avg})`,
+      );
+    } else if (totalRafMs > upperBoundMs) {
+      issues.push(
+        `${label}: performance.${rafName} total interval count*avg=${roundMetric(totalRafMs, 3)}ms exceeds performance.${wallName}=${wallMs}ms (tol=${roundMetric(tolMs, 3)}ms)`,
+      );
+    }
+  };
+  if (validWallDuration) {
+    checkRafSumWallBound(rafDtStats, rafDtIssues, 'rafDtMs', ownWallDurationMs, 'wallDurationMs');
+  }
+  if (validCombatWallDuration) {
+    checkRafSumWallBound(
+      combatRafDtStats,
+      combatRafDtIssues,
+      'combatRafDtMs',
       ownCombatWallDurationMs,
       'combatWallDurationMs',
     );
@@ -2032,16 +2405,51 @@ export function validateCoreSingleRunProvenance(
     'combatFrameWorkMs',
   );
 
+  const ownPeakConcurrentByTide = readOwnField(g, 'peakConcurrentByTide');
+  const hasValidPeakConcurrentMap = isPlainObject(ownPeakConcurrentByTide);
+  if (!hasValidPeakConcurrentMap) {
+    issues.push(
+      `${label}: gameplay.peakConcurrentByTide must be a plain object (got ${formatSafeValue(ownPeakConcurrentByTide)})`,
+    );
+  }
   if (!isPlainObject(rawPerfByTide)) {
     issues.push(
       `${label}: performance.perfByTide must be a plain object (got ${formatSafeValue(rawPerfByTide)})`,
     );
   } else {
     const tideKeys = Object.keys(rawPerfByTide);
+    const readValidTopWork = (
+      stats: PercentileStats | null | undefined,
+      statIssues: readonly string[],
+    ): { readonly count: number; readonly min: number; readonly avg: number; readonly max: number } | null => {
+      if (statIssues.length !== 0 || !isPlainObject(stats)) {
+        return null;
+      }
+      const count = readOwnField(stats, 'count');
+      const min = readOwnField(stats, 'min');
+      const avg = readOwnField(stats, 'avg');
+      const max = readOwnField(stats, 'max');
+      if (
+        typeof count === 'number' &&
+        typeof min === 'number' &&
+        typeof avg === 'number' &&
+        typeof max === 'number'
+      ) {
+        return { count, min, avg, max };
+      }
+      return null;
+    };
+    const topCfw = readValidTopWork(ownCombatFrameWorkMs, combatFrameWorkIssues);
+    const topSim = readValidTopWork(ownSimActiveCombatFrameWorkMs, simActiveFrameWorkIssues);
+    const PERF_TIDE_BOUND_TOL = 0.002;
     let sumCombatFrames = 0;
     let sumSimActiveCombatFrames = 0;
+    let sumSliceFwWeighted = 0;
+    let sumSliceSimFwWeighted = 0;
     let allSliceCountsValid = true;
     let allSimActiveCountsValid = true;
+    let allSliceFwValid = true;
+    let allSliceSimFwValid = true;
     for (let ti = 0; ti < tideKeys.length; ti += 1) {
       const tideKey = tideKeys[ti]!;
       if (!/^[1-9]\d*$/.test(tideKey)) {
@@ -2056,6 +2464,8 @@ export function validateCoreSingleRunProvenance(
         );
         allSliceCountsValid = false;
         allSimActiveCountsValid = false;
+        allSliceFwValid = false;
+        allSliceSimFwValid = false;
         continue;
       }
       const readSliceOwn = (key: string): unknown =>
@@ -2080,11 +2490,54 @@ export function validateCoreSingleRunProvenance(
         },
       );
       issues.push(...sliceFwIssues);
+      // [R64-9] Cross-check slice.frameWorkMs against top-level combatFrameWorkMs bounds & weighted sum
+      if (validSliceCombatFrames && sliceFwIssues.length === 0 && isPlainObject(rawSliceFw)) {
+        const sliceFwMin = readOwnField(rawSliceFw, 'min');
+        const sliceFwMax = readOwnField(rawSliceFw, 'max');
+        const sliceFwAvg = readOwnField(rawSliceFw, 'avg');
+        if (
+          typeof sliceFwMin === 'number' &&
+          typeof sliceFwMax === 'number' &&
+          typeof sliceFwAvg === 'number'
+        ) {
+          sumSliceFwWeighted += sliceCombatFrames * sliceFwAvg;
+          if (sliceCombatFrames > 0 && topCfw !== null && topCfw.count > 0) {
+            if (sliceFwMin < topCfw.min - PERF_TIDE_BOUND_TOL) {
+              issues.push(
+                `${label}: performance.perfByTide[${tideKey}].frameWorkMs.min=${sliceFwMin} is below performance.combatFrameWorkMs.min=${topCfw.min} (tol=${PERF_TIDE_BOUND_TOL}ms)`,
+              );
+            }
+            if (sliceFwMax > topCfw.max + PERF_TIDE_BOUND_TOL) {
+              issues.push(
+                `${label}: performance.perfByTide[${tideKey}].frameWorkMs.max=${sliceFwMax} exceeds performance.combatFrameWorkMs.max=${topCfw.max} (tol=${PERF_TIDE_BOUND_TOL}ms)`,
+              );
+            }
+          }
+        } else {
+          allSliceFwValid = false;
+        }
+      } else {
+        allSliceFwValid = false;
+      }
       const slicePeakConcurrent = readSliceOwn('peakConcurrent');
       if (!isValidNonNegativeInt(slicePeakConcurrent)) {
         issues.push(
           `${label}: performance.perfByTide[${tideKey}].peakConcurrent=${formatSafeValue(slicePeakConcurrent)} (must be finite non-negative integer)`,
         );
+      } else if (hasValidPeakConcurrentMap) {
+        // [R64-9] Cross-check per-tide peakConcurrent against gameplay.peakConcurrentByTide[t]
+        if (Object.prototype.hasOwnProperty.call(ownPeakConcurrentByTide, tideKey)) {
+          const gameplayTidePeak = ownPeakConcurrentByTide[tideKey];
+          if (!isValidNonNegativeInt(gameplayTidePeak) || slicePeakConcurrent !== gameplayTidePeak) {
+            issues.push(
+              `${label}: performance.perfByTide[${tideKey}].peakConcurrent=${slicePeakConcurrent} mismatches gameplay.peakConcurrentByTide[${tideKey}]=${formatSafeValue(gameplayTidePeak)}`,
+            );
+          }
+        } else if (slicePeakConcurrent > 0) {
+          issues.push(
+            `${label}: performance.perfByTide[${tideKey}].peakConcurrent=${slicePeakConcurrent} is missing from gameplay.peakConcurrentByTide`,
+          );
+        }
       }
       const sliceSimActiveFrames = readSliceOwn('simActiveCombatFrames');
       const validSliceSimActiveFrames = isValidNonNegativeInt(sliceSimActiveFrames);
@@ -2114,6 +2567,39 @@ export function validateCoreSingleRunProvenance(
         },
       );
       issues.push(...sliceSimActiveFwIssues);
+      // [R64-9] Cross-check slice.simActiveFrameWorkMs against top-level simActiveCombatFrameWorkMs bounds & weighted sum
+      if (
+        validSliceSimActiveFrames &&
+        sliceSimActiveFwIssues.length === 0 &&
+        isPlainObject(rawSliceSimActiveFw)
+      ) {
+        const sliceSimMin = readOwnField(rawSliceSimActiveFw, 'min');
+        const sliceSimMax = readOwnField(rawSliceSimActiveFw, 'max');
+        const sliceSimAvg = readOwnField(rawSliceSimActiveFw, 'avg');
+        if (
+          typeof sliceSimMin === 'number' &&
+          typeof sliceSimMax === 'number' &&
+          typeof sliceSimAvg === 'number'
+        ) {
+          sumSliceSimFwWeighted += sliceSimActiveFrames * sliceSimAvg;
+          if (sliceSimActiveFrames > 0 && topSim !== null && topSim.count > 0) {
+            if (sliceSimMin < topSim.min - PERF_TIDE_BOUND_TOL) {
+              issues.push(
+                `${label}: performance.perfByTide[${tideKey}].simActiveFrameWorkMs.min=${sliceSimMin} is below performance.simActiveCombatFrameWorkMs.min=${topSim.min} (tol=${PERF_TIDE_BOUND_TOL}ms)`,
+              );
+            }
+            if (sliceSimMax > topSim.max + PERF_TIDE_BOUND_TOL) {
+              issues.push(
+                `${label}: performance.perfByTide[${tideKey}].simActiveFrameWorkMs.max=${sliceSimMax} exceeds performance.simActiveCombatFrameWorkMs.max=${topSim.max} (tol=${PERF_TIDE_BOUND_TOL}ms)`,
+              );
+            }
+          }
+        } else {
+          allSliceSimFwValid = false;
+        }
+      } else {
+        allSliceSimFwValid = false;
+      }
       if (
         validSliceCombatFrames &&
         validSliceSimActiveFrames &&
@@ -2188,6 +2674,26 @@ export function validateCoreSingleRunProvenance(
             issues.push(
               `${label}: performance.perfByTide combatFrames sum=${sumCombatFrames} mismatches gameplay.combatFrames=${ownCombatFrames} (|diff| > 2)`,
             );
+          } else if (allSliceFwValid && topCfw !== null && topCfw.count > 0 && Math.abs(sumCombatFrames - topCfw.count) <= 2) {
+            const expectedTopFwSum = topCfw.count * topCfw.avg;
+            const fwCountDiff = Math.abs(sumCombatFrames - topCfw.count);
+            const fwWeightedTol = Math.max(
+              0.05,
+              (sumCombatFrames + topCfw.count) * 0.0005 + fwCountDiff * topCfw.max + 0.01,
+            );
+            if (
+              !Number.isFinite(sumSliceFwWeighted) ||
+              !Number.isFinite(expectedTopFwSum) ||
+              !Number.isFinite(fwWeightedTol)
+            ) {
+              issues.push(
+                `${label}: performance.perfByTide weighted frameWorkMs sum overflowed against performance.combatFrameWorkMs`,
+              );
+            } else if (Math.abs(sumSliceFwWeighted - expectedTopFwSum) > fwWeightedTol) {
+              issues.push(
+                `${label}: performance.perfByTide weighted frameWorkMs sum=${roundMetric(sumSliceFwWeighted, 3)}ms mismatches performance.combatFrameWorkMs count*avg=${roundMetric(expectedTopFwSum, 3)}ms (tol=${roundMetric(fwWeightedTol, 3)}ms)`,
+              );
+            }
           }
         }
         if (allSimActiveCountsValid && validOwnHitstopFrozen) {
@@ -2199,34 +2705,61 @@ export function validateCoreSingleRunProvenance(
             issues.push(
               `${label}: performance.perfByTide simActiveCombatFrames sum=${sumSimActiveCombatFrames} mismatches expected combatFrames - hitstopFrozenFrames=${expectedSimActiveFrames} (${ownCombatFrames} - ${hitstopFrozen}, |diff| > 2)`,
             );
+          } else if (
+            allSliceSimFwValid &&
+            topSim !== null &&
+            topSim.count > 0 &&
+            Math.abs(sumSimActiveCombatFrames - topSim.count) <= 2
+          ) {
+            const expectedTopSimSum = topSim.count * topSim.avg;
+            const simCountDiff = Math.abs(sumSimActiveCombatFrames - topSim.count);
+            const simWeightedTol = Math.max(
+              0.05,
+              (sumSimActiveCombatFrames + topSim.count) * 0.0005 + simCountDiff * topSim.max + 0.01,
+            );
+            if (
+              !Number.isFinite(sumSliceSimFwWeighted) ||
+              !Number.isFinite(expectedTopSimSum) ||
+              !Number.isFinite(simWeightedTol)
+            ) {
+              issues.push(
+                `${label}: performance.perfByTide weighted simActiveFrameWorkMs sum overflowed against performance.simActiveCombatFrameWorkMs`,
+              );
+            } else if (Math.abs(sumSliceSimFwWeighted - expectedTopSimSum) > simWeightedTol) {
+              issues.push(
+                `${label}: performance.perfByTide weighted simActiveFrameWorkMs sum=${roundMetric(sumSliceSimFwWeighted, 3)}ms mismatches performance.simActiveCombatFrameWorkMs count*avg=${roundMetric(expectedTopSimSum, 3)}ms (tol=${roundMetric(simWeightedTol, 3)}ms)`,
+              );
+            }
           }
         }
       }
     }
   }
 
-  // [R52-4d / R52-B R2 NB-1 / R60-8] CDP retained heap delta consistency
+  // [R52-4d / R52-B R2 NB-1 / R60-8 / R64-8 / R65-6] Complete heap evidence chain validation
   const postGcStart: unknown = readOwnField(p, 'cdpPostGcStartMb');
   const postGcEnd: unknown = readOwnField(p, 'cdpPostGcEndMb');
   const retainedDelta: unknown = readOwnField(p, 'cdpRetainedDeltaMb');
-  const hasFiniteStart = typeof postGcStart === 'number' && Number.isFinite(postGcStart);
-  const hasFiniteEnd = typeof postGcEnd === 'number' && Number.isFinite(postGcEnd);
+  const hasValidStart =
+    typeof postGcStart === 'number' && Number.isFinite(postGcStart) && postGcStart >= 0;
+  const hasValidEnd =
+    typeof postGcEnd === 'number' && Number.isFinite(postGcEnd) && postGcEnd >= 0;
   const hasFiniteDelta = typeof retainedDelta === 'number' && Number.isFinite(retainedDelta);
-  if (postGcStart !== null && postGcStart !== undefined && !hasFiniteStart) {
+  if (postGcStart !== null && postGcStart !== undefined && !hasValidStart) {
     issues.push(
-      `${label}: performance.cdpPostGcStartMb=${formatSafeValue(postGcStart)} (must be finite number or null)`,
+      `${label}: performance.cdpPostGcStartMb=${formatSafeValue(postGcStart)} (must be finite non-negative number or null)`,
     );
   }
-  if (postGcEnd !== null && postGcEnd !== undefined && !hasFiniteEnd) {
+  if (postGcEnd !== null && postGcEnd !== undefined && !hasValidEnd) {
     issues.push(
-      `${label}: performance.cdpPostGcEndMb=${formatSafeValue(postGcEnd)} (must be finite number or null)`,
+      `${label}: performance.cdpPostGcEndMb=${formatSafeValue(postGcEnd)} (must be finite non-negative number or null)`,
     );
   }
   if (retainedDelta !== null && retainedDelta !== undefined && !hasFiniteDelta) {
     issues.push(
       `${label}: performance.cdpRetainedDeltaMb=${formatSafeValue(retainedDelta)} (must be finite number or null)`,
     );
-  } else if (hasFiniteStart && hasFiniteEnd) {
+  } else if (hasValidStart && hasValidEnd) {
     if (!hasFiniteDelta) {
       issues.push(
         `${label}: performance.cdpRetainedDeltaMb=${formatSafeValue(retainedDelta)} is missing while cdpPostGcStartMb=${postGcStart} and cdpPostGcEndMb=${postGcEnd} are finite`,
@@ -2239,22 +2772,306 @@ export function validateCoreSingleRunProvenance(
         );
       }
     }
-  } else if (hasFiniteDelta) {
+  } else if (
+    hasFiniteDelta &&
+    (postGcStart === null ||
+      postGcStart === undefined ||
+      postGcEnd === null ||
+      postGcEnd === undefined)
+  ) {
     issues.push(
       `${label}: performance.cdpRetainedDeltaMb=${retainedDelta} must be null when cdpPostGcStartMb=${formatSafeValue(postGcStart)} or cdpPostGcEndMb=${formatSafeValue(postGcEnd)} is missing`,
     );
   }
 
+  const postGcStartFrame: unknown = readOwnField(p, 'cdpPostGcStartFrame');
+  const postGcEndFrame: unknown = readOwnField(p, 'cdpPostGcEndFrame');
+  let validStartFrame: number | null = null;
+  let validEndFrame: number | null = null;
+  if (postGcStartFrame !== null && postGcStartFrame !== undefined) {
+    if (
+      typeof postGcStartFrame !== 'number' ||
+      !Number.isSafeInteger(postGcStartFrame) ||
+      postGcStartFrame < 0
+    ) {
+      issues.push(
+        `${label}: performance.cdpPostGcStartFrame=${formatSafeValue(postGcStartFrame)} (must be finite non-negative integer or null)`,
+      );
+    } else {
+      validStartFrame = postGcStartFrame;
+      if (validGameplayRenderedFrames && postGcStartFrame > rawGameplayRenderedFrames) {
+        issues.push(
+          `${label}: performance.cdpPostGcStartFrame=${postGcStartFrame} exceeds gameplay.renderedFrames=${rawGameplayRenderedFrames}`,
+        );
+      }
+    }
+  } else if (hasValidStart) {
+    issues.push(
+      `${label}: performance.cdpPostGcStartFrame=${formatSafeValue(postGcStartFrame)} is missing while cdpPostGcStartMb=${postGcStart} is finite`,
+    );
+  }
+  if (postGcEndFrame !== null && postGcEndFrame !== undefined) {
+    if (
+      typeof postGcEndFrame !== 'number' ||
+      !Number.isSafeInteger(postGcEndFrame) ||
+      postGcEndFrame < 0
+    ) {
+      issues.push(
+        `${label}: performance.cdpPostGcEndFrame=${formatSafeValue(postGcEndFrame)} (must be finite non-negative integer or null)`,
+      );
+    } else {
+      validEndFrame = postGcEndFrame;
+      if (validGameplayRenderedFrames && postGcEndFrame > rawGameplayRenderedFrames) {
+        issues.push(
+          `${label}: performance.cdpPostGcEndFrame=${postGcEndFrame} exceeds gameplay.renderedFrames=${rawGameplayRenderedFrames}`,
+        );
+      }
+    }
+  } else if (hasValidEnd) {
+    issues.push(
+      `${label}: performance.cdpPostGcEndFrame=${formatSafeValue(postGcEndFrame)} is missing while cdpPostGcEndMb=${postGcEnd} is finite`,
+    );
+  }
+  if (validStartFrame !== null && validEndFrame !== null && validStartFrame > validEndFrame) {
+    issues.push(
+      `${label}: performance.cdpPostGcStartFrame=${validStartFrame} exceeds performance.cdpPostGcEndFrame=${validEndFrame}`,
+    );
+  }
+
+  const validateHeapTimelineArray = (
+    rawTimeline: unknown,
+    fieldName: string,
+  ): {
+    readonly isArray: boolean;
+    readonly valid: boolean;
+    readonly length: number;
+    readonly points: readonly { readonly frame: number; readonly usedMb: number }[];
+  } => {
+    if (!Array.isArray(rawTimeline)) {
+      issues.push(
+        `${label}: performance.${fieldName} must be an array (got ${formatSafeValue(rawTimeline)})`,
+      );
+      return { isArray: false, valid: false, length: 0, points: [] };
+    }
+    const points: Array<{ readonly frame: number; readonly usedMb: number }> = [];
+    let prevFrame: number | null = null;
+    for (let hi = 0; hi < rawTimeline.length; hi += 1) {
+      if (!Object.prototype.hasOwnProperty.call(rawTimeline, hi)) {
+        issues.push(`${label}: performance.${fieldName}[${hi}] is a sparse hole`);
+        return { isArray: true, valid: false, length: rawTimeline.length, points: [] };
+      }
+      const entry: unknown = rawTimeline[hi];
+      if (!isPlainObject(entry)) {
+        issues.push(
+          `${label}: performance.${fieldName}[${hi}] must be a plain object (got ${formatSafeValue(entry)})`,
+        );
+        return { isArray: true, valid: false, length: rawTimeline.length, points: [] };
+      }
+      const frame = readOwnField(entry, 'frame');
+      if (typeof frame !== 'number' || !Number.isSafeInteger(frame) || frame < 0) {
+        issues.push(
+          `${label}: performance.${fieldName}[${hi}].frame=${formatSafeValue(frame)} (must be finite non-negative safe integer)`,
+        );
+        return { isArray: true, valid: false, length: rawTimeline.length, points: [] };
+      }
+      if (validGameplayRenderedFrames && frame > rawGameplayRenderedFrames) {
+        issues.push(
+          `${label}: performance.${fieldName}[${hi}].frame=${frame} exceeds gameplay.renderedFrames=${rawGameplayRenderedFrames}`,
+        );
+        return { isArray: true, valid: false, length: rawTimeline.length, points: [] };
+      }
+      if (prevFrame !== null && frame < prevFrame) {
+        issues.push(
+          `${label}: performance.${fieldName}[${hi}].frame=${frame} is not monotonic non-decreasing (previous=${prevFrame})`,
+        );
+        return { isArray: true, valid: false, length: rawTimeline.length, points: [] };
+      }
+      const usedMb = readOwnField(entry, 'usedMb');
+      if (typeof usedMb !== 'number' || !Number.isFinite(usedMb) || usedMb < 0) {
+        issues.push(
+          `${label}: performance.${fieldName}[${hi}].usedMb=${formatSafeValue(usedMb)} (must be finite non-negative number)`,
+        );
+        return { isArray: true, valid: false, length: rawTimeline.length, points: [] };
+      }
+      prevFrame = frame;
+      points.push({ frame, usedMb });
+    }
+    return { isArray: true, valid: true, length: rawTimeline.length, points };
+  };
+
+  const heapTlResult = validateHeapTimelineArray(readOwnField(p, 'heapTimeline'), 'heapTimeline');
+  const cdpHeapTlResult = validateHeapTimelineArray(
+    readOwnField(p, 'cdpHeapTimeline'),
+    'cdpHeapTimeline',
+  );
+
   const ownHeapSummarySource = readOwnField(p, 'heapSummarySource');
-  if (
-    ownHeapSummarySource !== 'performance_memory' &&
-    ownHeapSummarySource !== 'cdp_timeline' &&
-    ownHeapSummarySource !== 'none'
-  ) {
+  const validHeapSummarySource =
+    ownHeapSummarySource === 'performance_memory' ||
+    ownHeapSummarySource === 'cdp_timeline' ||
+    ownHeapSummarySource === 'none';
+  let expectedHeapSummarySource: HeapSummarySource | null = null;
+  if (!validHeapSummarySource) {
     issues.push(
       `${label}: performance.heapSummarySource=${formatSafeValue(ownHeapSummarySource)} (must be performance_memory, cdp_timeline, or none)`,
     );
+  } else if (heapTlResult.isArray && cdpHeapTlResult.isArray) {
+    expectedHeapSummarySource =
+      heapTlResult.length > 0
+        ? 'performance_memory'
+        : cdpHeapTlResult.length > 0
+          ? 'cdp_timeline'
+          : 'none';
+    if (ownHeapSummarySource !== expectedHeapSummarySource) {
+      issues.push(
+        `${label}: performance.heapSummarySource=${ownHeapSummarySource} mismatches timeline sources (expected ${expectedHeapSummarySource} for heapTimeline.length=${heapTlResult.length}, cdpHeapTimeline.length=${cdpHeapTlResult.length})`,
+      );
+    }
   }
+
+  const validateHeapSummaryField = (
+    rawSummary: unknown,
+    fieldName: string,
+    expectedPoints: readonly { readonly frame: number; readonly usedMb: number }[],
+    canRecompute: boolean,
+  ): void => {
+    if (!isPlainObject(rawSummary)) {
+      issues.push(
+        `${label}: performance.${fieldName} must be a plain object (got ${formatSafeValue(rawSummary)})`,
+      );
+      return;
+    }
+    const startMb = readOwnField(rawSummary, 'startMb');
+    const peakMb = readOwnField(rawSummary, 'peakMb');
+    const endMb = readOwnField(rawSummary, 'endMb');
+    const slopeMb = readOwnField(rawSummary, 'slopeMbPer1kFrames');
+    const isNullOrNonNeg = (v: unknown): v is number | null =>
+      v === null || (typeof v === 'number' && Number.isFinite(v) && v >= 0);
+    const isNullOrFinite = (v: unknown): v is number | null =>
+      v === null || (typeof v === 'number' && Number.isFinite(v));
+
+    let structValid = true;
+    if (!isNullOrNonNeg(startMb)) {
+      issues.push(
+        `${label}: performance.${fieldName}.startMb=${formatSafeValue(startMb)} (must be finite non-negative number or null)`,
+      );
+      structValid = false;
+    }
+    if (!isNullOrNonNeg(peakMb)) {
+      issues.push(
+        `${label}: performance.${fieldName}.peakMb=${formatSafeValue(peakMb)} (must be finite non-negative number or null)`,
+      );
+      structValid = false;
+    }
+    if (!isNullOrNonNeg(endMb)) {
+      issues.push(
+        `${label}: performance.${fieldName}.endMb=${formatSafeValue(endMb)} (must be finite non-negative number or null)`,
+      );
+      structValid = false;
+    }
+    if (!isNullOrFinite(slopeMb)) {
+      issues.push(
+        `${label}: performance.${fieldName}.slopeMbPer1kFrames=${formatSafeValue(slopeMb)} (must be finite number or null)`,
+      );
+      structValid = false;
+    }
+    if (!structValid) {
+      return;
+    }
+    const s = startMb as number | null;
+    const pk = peakMb as number | null;
+    const e = endMb as number | null;
+    const sl = slopeMb as number | null;
+    const allNull = s === null && pk === null && e === null;
+    const allNonNull = s !== null && pk !== null && e !== null;
+    if (!allNull && !allNonNull) {
+      issues.push(
+        `${label}: performance.${fieldName} cannot mix null and non-null startMb/peakMb/endMb (startMb=${formatSafeValue(s)}, peakMb=${formatSafeValue(pk)}, endMb=${formatSafeValue(e)})`,
+      );
+      return;
+    }
+    if (allNull && sl !== null) {
+      issues.push(
+        `${label}: performance.${fieldName}.slopeMbPer1kFrames=${sl} must be null when startMb/peakMb/endMb are null`,
+      );
+      return;
+    }
+    if (allNonNull && pk < Math.max(s, e)) {
+      issues.push(
+        `${label}: performance.${fieldName}.peakMb=${pk} is below max(startMb=${s}, endMb=${e})`,
+      );
+      return;
+    }
+    if (!canRecompute) {
+      return;
+    }
+    const expected = computeHeapSummary(expectedPoints);
+    const HEAP_SUMMARY_TOL = 0.02;
+    if (expected.startMb === null || expected.peakMb === null || expected.endMb === null) {
+      if (!allNull || sl !== null) {
+        issues.push(
+          `${label}: performance.${fieldName} must be all-null when source timeline is empty (got startMb=${formatSafeValue(s)}, peakMb=${formatSafeValue(pk)}, endMb=${formatSafeValue(e)}, slope=${formatSafeValue(sl)})`,
+        );
+      }
+      return;
+    }
+    if (!allNonNull) {
+      issues.push(
+        `${label}: performance.${fieldName} is null while source timeline has ${expectedPoints.length} sample(s) (expected startMb=${expected.startMb}, peakMb=${expected.peakMb}, endMb=${expected.endMb})`,
+      );
+      return;
+    }
+    if (
+      Math.abs(s - expected.startMb) > HEAP_SUMMARY_TOL ||
+      Math.abs(pk - expected.peakMb) > HEAP_SUMMARY_TOL ||
+      Math.abs(e - expected.endMb) > HEAP_SUMMARY_TOL
+    ) {
+      issues.push(
+        `${label}: performance.${fieldName} (start=${s}, peak=${pk}, end=${e}) mismatches recomputed computeHeapSummary (start=${expected.startMb}, peak=${expected.peakMb}, end=${expected.endMb}, tol=${HEAP_SUMMARY_TOL}MB)`,
+      );
+    }
+    if (expected.slopeMbPer1kFrames === null) {
+      if (sl !== null) {
+        issues.push(
+          `${label}: performance.${fieldName}.slopeMbPer1kFrames=${sl} must be null (recomputed slope is null)`,
+        );
+      }
+    } else if (sl === null || Math.abs(sl - expected.slopeMbPer1kFrames) > HEAP_SUMMARY_TOL) {
+      issues.push(
+        `${label}: performance.${fieldName}.slopeMbPer1kFrames=${formatSafeValue(sl)} mismatches recomputed ${expected.slopeMbPer1kFrames} (tol=${HEAP_SUMMARY_TOL}MB)`,
+      );
+    }
+  };
+
+  const heapSummarySourceAligned =
+    validHeapSummarySource &&
+    expectedHeapSummarySource !== null &&
+    ownHeapSummarySource === expectedHeapSummarySource;
+  const heapSummaryPoints =
+    expectedHeapSummarySource === 'performance_memory'
+      ? heapTlResult.points
+      : expectedHeapSummarySource === 'cdp_timeline'
+        ? cdpHeapTlResult.points
+        : [];
+  const canRecomputeHeapSummary =
+    heapSummarySourceAligned &&
+    (expectedHeapSummarySource === 'performance_memory'
+      ? heapTlResult.valid
+      : expectedHeapSummarySource === 'cdp_timeline'
+        ? cdpHeapTlResult.valid
+        : heapTlResult.valid && cdpHeapTlResult.valid);
+  validateHeapSummaryField(
+    readOwnField(p, 'heapSummary'),
+    'heapSummary',
+    heapSummaryPoints,
+    canRecomputeHeapSummary,
+  );
+  validateHeapSummaryField(
+    readOwnField(p, 'cdpHeapSummary'),
+    'cdpHeapSummary',
+    cdpHeapTlResult.points,
+    cdpHeapTlResult.valid,
+  );
 
   return issues;
 }
@@ -2278,29 +3095,32 @@ export function validateOutcomeHpBounds(
     return [invalidReportMsg];
   }
   const issues: string[] = [];
-  const g = r.gameplay;
+  const g = readOwnField(r, 'gameplay');
+  const rawMaxHp = readOwnField(g, 'maxHp');
+  const rawFinalHp = readOwnField(g, 'finalHp');
+  const rawOutcome = readOwnField(g, 'outcome');
   const maxHpNum =
-    typeof g.maxHp === 'number' && Number.isFinite(g.maxHp) && g.maxHp > 0 ? g.maxHp : null;
+    typeof rawMaxHp === 'number' && Number.isFinite(rawMaxHp) && rawMaxHp > 0 ? rawMaxHp : null;
   const finalHpNum =
-    typeof g.finalHp === 'number' && Number.isFinite(g.finalHp) && g.finalHp >= 0
-      ? g.finalHp
+    typeof rawFinalHp === 'number' && Number.isFinite(rawFinalHp) && rawFinalHp >= 0
+      ? rawFinalHp
       : null;
 
   if (maxHpNum === null) {
-    issues.push(`${label}: gameplay.maxHp=${formatSafeValue(g.maxHp)} (must be finite number > 0)`);
+    issues.push(`${label}: gameplay.maxHp=${formatSafeValue(rawMaxHp)} (must be finite number > 0)`);
   }
   if (finalHpNum === null) {
-    issues.push(`${label}: gameplay.finalHp=${formatSafeValue(g.finalHp)} (must be finite number >= 0)`);
+    issues.push(`${label}: gameplay.finalHp=${formatSafeValue(rawFinalHp)} (must be finite number >= 0)`);
   } else if (maxHpNum !== null && finalHpNum > maxHpNum + 1e-6) {
     issues.push(`${label}: gameplay.finalHp=${finalHpNum} exceeds gameplay.maxHp=${maxHpNum}`);
   }
 
-  if (g.outcome === 'victory' && finalHpNum !== null && finalHpNum <= 0) {
+  if (rawOutcome === 'victory' && finalHpNum !== null && finalHpNum <= 0) {
     issues.push(`${label}: gameplay.finalHp=${finalHpNum} (must be > 0 for outcome=victory)`);
   }
   if (
     options?.enforceDefeatZeroHp === true &&
-    g.outcome === 'defeat' &&
+    rawOutcome === 'defeat' &&
     finalHpNum !== null &&
     finalHpNum > 0
   ) {
@@ -2311,7 +3131,7 @@ export function validateOutcomeHpBounds(
 }
 
 /**
- * [R46-A / P2 / P3 / R50-B / R52-B / R61-6] Shared per-run provenance validator enforced by
+ * [R46-A / P2 / P3 / R50-B / R52-B / R61-6 / R63-7] Shared per-run provenance validator enforced by
  * `evaluateComparableMultiRunSpread`, direct callers, and `evaluatePolicyPairGate`.
  */
 export function validateRunProvenance(
@@ -2330,108 +3150,119 @@ export function validateRunProvenance(
     }),
   );
 
-  if (!Array.isArray(r.consoleErrors) || r.consoleErrors.length > 0) {
+  const g = readOwnField(r, 'gameplay');
+  const env = readOwnField(r, 'environment');
+  const ownConsoleErrors = readOwnField(r, 'consoleErrors');
+  if (!Array.isArray(ownConsoleErrors) || ownConsoleErrors.length > 0) {
     issues.push(
-      `${label}: consoleErrors.length=${Array.isArray(r.consoleErrors) ? r.consoleErrors.length : formatSafeValue(r.consoleErrors)} (must be 0)`,
+      `${label}: consoleErrors.length=${Array.isArray(ownConsoleErrors) ? ownConsoleErrors.length : formatSafeValue(ownConsoleErrors)} (must be 0)`,
     );
   }
+  const ownConsoleErrorCount = readOwnField(g, 'consoleErrorCount');
   if (
-    typeof r.gameplay.consoleErrorCount !== 'number' ||
-    !Number.isFinite(r.gameplay.consoleErrorCount) ||
-    r.gameplay.consoleErrorCount !== 0
+    typeof ownConsoleErrorCount !== 'number' ||
+    !Number.isFinite(ownConsoleErrorCount) ||
+    ownConsoleErrorCount !== 0
   ) {
     issues.push(
-      `${label}: gameplay.consoleErrorCount=${formatSafeValue(r.gameplay.consoleErrorCount)} (must be 0)`,
+      `${label}: gameplay.consoleErrorCount=${formatSafeValue(ownConsoleErrorCount)} (must be 0)`,
     );
   }
 
+  const ownRequestedSeed = readOwnField(g, 'requestedSeed');
+  const ownSeed = readOwnField(g, 'seed');
   if (
-    typeof r.gameplay.requestedSeed !== 'number' ||
-    !Number.isFinite(r.gameplay.requestedSeed) ||
-    typeof r.gameplay.seed !== 'number' ||
-    !Number.isFinite(r.gameplay.seed) ||
-    r.gameplay.seed !== r.gameplay.requestedSeed
+    typeof ownRequestedSeed !== 'number' ||
+    !Number.isFinite(ownRequestedSeed) ||
+    typeof ownSeed !== 'number' ||
+    !Number.isFinite(ownSeed) ||
+    ownSeed !== ownRequestedSeed
   ) {
     issues.push(
-      `${label}: gameplay.seed=${formatSafeValue(r.gameplay.seed)} (must equal requestedSeed=${formatSafeValue(r.gameplay.requestedSeed)})`,
+      `${label}: gameplay.seed=${formatSafeValue(ownSeed)} (must equal requestedSeed=${formatSafeValue(ownRequestedSeed)})`,
     );
   }
 
-  if (r.gameplay.metaLoadStatus !== 'ok') {
+  const ownMetaLoadStatus = readOwnField(g, 'metaLoadStatus');
+  if (ownMetaLoadStatus !== 'ok') {
     issues.push(
-      `${label}: gameplay.metaLoadStatus=${formatSafeValue(r.gameplay.metaLoadStatus)} (must be ok)`,
+      `${label}: gameplay.metaLoadStatus=${formatSafeValue(ownMetaLoadStatus)} (must be ok)`,
     );
   }
 
-  const envStartTideValid = isValidOwnStartTide(r.environment, 'startTide');
-  const ownEnvStartTide = readOwnField(r.environment, 'startTide');
+  const envStartTideValid = isValidOwnStartTide(env, 'startTide');
+  const ownEnvStartTide = readOwnField(env, 'startTide');
   if (!envStartTideValid) {
     issues.push(
       `${label}: environment.startTide=${formatSafeValue(ownEnvStartTide)} (must be null or integer in [2, 20])`,
     );
   }
-  const requestedStartTide = r.gameplay.requestedStartTide ?? null;
-  const actualStartTide = r.gameplay.startTide ?? null;
+  const hasOwnReqStartTide = hasOwnField(g, 'requestedStartTide');
+  const hasOwnStartTide = hasOwnField(g, 'startTide');
+  const rawReqStartTide = readOwnField(g, 'requestedStartTide');
+  const rawStartTide = readOwnField(g, 'startTide');
+  const requestedStartTide = hasOwnReqStartTide ? (rawReqStartTide ?? null) : undefined;
+  const actualStartTide = hasOwnStartTide ? (rawStartTide ?? null) : undefined;
   if (envStartTideValid && requestedStartTide !== ownEnvStartTide) {
     issues.push(
-      `${label}: gameplay.requestedStartTide=${formatSafeValue(requestedStartTide)} (must equal environment.startTide=${formatSafeValue(ownEnvStartTide)})`,
+      `${label}: gameplay.requestedStartTide=${formatSafeValue(rawReqStartTide)} (must equal environment.startTide=${formatSafeValue(ownEnvStartTide)})`,
     );
   }
-  if (actualStartTide !== requestedStartTide) {
+  if (!hasOwnStartTide || actualStartTide !== requestedStartTide) {
     issues.push(
-      `${label}: gameplay.startTide=${formatSafeValue(actualStartTide)} (must equal requestedStartTide=${formatSafeValue(requestedStartTide)})`,
+      `${label}: gameplay.startTide=${formatSafeValue(rawStartTide)} (must equal requestedStartTide=${formatSafeValue(rawReqStartTide)})`,
     );
   }
 
-  const ownPace = readOwnField(r.environment, 'pace');
+  const ownPace = readOwnField(env, 'pace');
   if (!isValidChromeFramePace(ownPace)) {
     issues.push(
       `${label}: environment.pace=${formatSafeValue(ownPace)} (must be fast, uncapped, or vsync)`,
     );
   }
-  const ownPolicyVersion = readOwnExactNonBlankString(r.environment, 'policyVersion');
+  const ownPolicyVersion = readOwnExactNonBlankString(env, 'policyVersion');
   if (ownPolicyVersion === null) {
     issues.push(
-      `${label}: environment.policyVersion=${formatSafeValue(readOwnField(r.environment, 'policyVersion'))} (must be non-empty trimmed string)`,
+      `${label}: environment.policyVersion=${formatSafeValue(readOwnField(env, 'policyVersion'))} (must be non-empty trimmed string)`,
     );
   }
-  const ownUnlockAllCards = readOwnField(r.environment, 'unlockAllCards');
+  const ownUnlockAllCards = readOwnField(env, 'unlockAllCards');
   if (typeof ownUnlockAllCards !== 'boolean') {
     issues.push(
       `${label}: environment.unlockAllCards=${formatSafeValue(ownUnlockAllCards)} (must be boolean)`,
     );
   }
-  if (!isValidOwnNullableNonBlankString(r.environment, 'webglVendor')) {
+  if (!isValidOwnNullableNonBlankString(env, 'webglVendor')) {
     issues.push(
-      `${label}: environment.webglVendor=${formatSafeValue(readOwnField(r.environment, 'webglVendor'))} (must be null or non-empty string)`,
+      `${label}: environment.webglVendor=${formatSafeValue(readOwnField(env, 'webglVendor'))} (must be null or non-empty string)`,
     );
   }
 
-  const ownGameTreeHash = readOwnField(r.environment, 'gameTreeHash');
+  const ownGameTreeHash = readOwnField(env, 'gameTreeHash');
   if (typeof ownGameTreeHash !== 'string' || ownGameTreeHash.trim().length === 0) {
     issues.push(`${label}: environment.gameTreeHash is missing`);
   }
-  const ownQaHarnessTreeHash = readOwnField(r.environment, 'qaHarnessTreeHash');
+  const ownQaHarnessTreeHash = readOwnField(env, 'qaHarnessTreeHash');
   if (typeof ownQaHarnessTreeHash !== 'string' || ownQaHarnessTreeHash.trim().length === 0) {
     issues.push(`${label}: environment.qaHarnessTreeHash is missing`);
   }
 
-  const ownChromeVersion = readOwnField(r.environment, 'chromeVersion');
+  const ownChromeVersion = readOwnField(env, 'chromeVersion');
   if (typeof ownChromeVersion !== 'string' || ownChromeVersion.trim().length === 0) {
     issues.push(`${label}: environment.chromeVersion is missing`);
   }
-  const ownPlatform = readOwnField(r.environment, 'platform');
+  const ownPlatform = readOwnField(env, 'platform');
   if (typeof ownPlatform !== 'string' || ownPlatform.trim().length === 0) {
     issues.push(`${label}: environment.platform is missing`);
   }
 
-  const ownCoi = readOwnField(r.environment, 'crossOriginIsolated');
+  const ownCoi = readOwnField(env, 'crossOriginIsolated');
   if (typeof ownCoi !== 'boolean') {
     issues.push(
       `${label}: environment.crossOriginIsolated=${formatSafeValue(ownCoi)} (must be boolean)`,
     );
   }
-  const ownTimerRes = readOwnField(r.environment, 'timerResolutionMs');
+  const ownTimerRes = readOwnField(env, 'timerResolutionMs');
   if (
     typeof ownTimerRes !== 'number' ||
     !Number.isFinite(ownTimerRes) ||
@@ -2444,20 +3275,22 @@ export function validateRunProvenance(
     );
   }
 
-  const badAshlingReason = formatInvalidEntityIdListReason(r.gameplay.unrecognizedAshlingKinds);
+  const ownUnrecognizedAshlings = readOwnField(g, 'unrecognizedAshlingKinds');
+  const badAshlingReason = formatInvalidEntityIdListReason(ownUnrecognizedAshlings);
   if (badAshlingReason !== null) {
     issues.push(`${label}: gameplay.unrecognizedAshlingKinds ${badAshlingReason}`);
-  } else if (r.gameplay.unrecognizedAshlingKinds.length > 0) {
+  } else if (Array.isArray(ownUnrecognizedAshlings) && ownUnrecognizedAshlings.length > 0) {
     issues.push(
-      `${label}: gameplay.unrecognizedAshlingKinds=[${Array.prototype.join.call(r.gameplay.unrecognizedAshlingKinds, ', ')}] (bot harness does not recognize all live ashling kinds)`,
+      `${label}: gameplay.unrecognizedAshlingKinds=[${Array.prototype.join.call(ownUnrecognizedAshlings, ', ')}] (bot harness does not recognize all live ashling kinds)`,
     );
   }
-  const badCardReason = formatInvalidEntityIdListReason(r.gameplay.unrecognizedOfferedCardIds);
+  const ownUnrecognizedCards = readOwnField(g, 'unrecognizedOfferedCardIds');
+  const badCardReason = formatInvalidEntityIdListReason(ownUnrecognizedCards);
   if (badCardReason !== null) {
     issues.push(`${label}: gameplay.unrecognizedOfferedCardIds ${badCardReason}`);
-  } else if (r.gameplay.unrecognizedOfferedCardIds.length > 0) {
+  } else if (Array.isArray(ownUnrecognizedCards) && ownUnrecognizedCards.length > 0) {
     issues.push(
-      `${label}: gameplay.unrecognizedOfferedCardIds=[${Array.prototype.join.call(r.gameplay.unrecognizedOfferedCardIds, ', ')}] (bot harness does not recognize all live upgrade/tuning cards)`,
+      `${label}: gameplay.unrecognizedOfferedCardIds=[${Array.prototype.join.call(ownUnrecognizedCards, ', ')}] (bot harness does not recognize all live upgrade/tuning cards)`,
     );
   }
 
@@ -2492,6 +3325,7 @@ export function evaluateComparableMultiRunSpread(
       comparable: false,
       issues: ['reports must be an array'],
       spread: evaluateMultiRunSpread([], thresholds.p50),
+      p50HighVarianceWarning: false,
       tailHighVarianceWarning: false,
     };
   }
@@ -2534,64 +3368,35 @@ export function evaluateComparableMultiRunSpread(
 
     validOwnReportMask[i] = true;
     const r = rawReport as unknown as PlaytestRunReport;
+    const rGameplay = readOwnField(r, 'gameplay');
+    const rPerf = readOwnField(r, 'performance');
     issues.push(...validateRunProvenance(r, `run[${i}]`));
 
-    const badAppliedUpgradesReason = formatInvalidEntityIdListReason(r.gameplay.appliedUpgrades);
+    const badAppliedUpgradesReason = formatInvalidEntityIdListReason(
+      readOwnField(rGameplay, 'appliedUpgrades'),
+    );
     if (badAppliedUpgradesReason !== null) {
       issues.push(`run[${i}]: gameplay.appliedUpgrades ${badAppliedUpgradesReason}`);
     }
-
-    if (readOwnField(r.environment, 'screenshotsEnabled') === true) {
-      const ownScreenshots = readOwnField(r, 'screenshots');
-      if (!Array.isArray(ownScreenshots)) {
-        const msg = `run[${i}]: screenshots must be an array (got ${formatSafeValue(ownScreenshots)})`;
-        if (!issues.includes(msg)) {
-          issues.push(msg);
-        }
-      } else {
-        for (let s = 0; s < ownScreenshots.length; s += 1) {
-          if (!Object.prototype.hasOwnProperty.call(ownScreenshots, s)) {
-            issues.push(`run[${i}]: screenshots[${s}] is a sparse hole`);
-            continue;
-          }
-          const entry: unknown = ownScreenshots[s];
-          if (!isPlainObject(entry)) {
-            issues.push(
-              `run[${i}]: screenshots[${s}] must be a plain object (got ${formatSafeValue(entry)})`,
-            );
-            continue;
-          }
-          const entryKey = readOwnExactNonBlankString(entry, 'key');
-          if (entryKey === null) {
-            issues.push(
-              `run[${i}]: screenshots[${s}].key=${formatSafeValue(readOwnField(entry, 'key'))} (must be non-empty trimmed string)`,
-            );
-          }
-          const entryFrame = readOwnField(entry, 'frame');
-          if (
-            typeof entryFrame !== 'number' ||
-            !Number.isSafeInteger(entryFrame) ||
-            entryFrame < 0
-          ) {
-            issues.push(
-              `run[${i}]: screenshots[${s}].frame=${formatSafeValue(entryFrame)} (must be finite non-negative safe integer)`,
-            );
-          }
-        }
-      }
+    const hasOwnUnlockedCount = hasOwnField(rGameplay, 'unlockedCardCount');
+    const ownUnlockedCount = readOwnField(rGameplay, 'unlockedCardCount');
+    if (!hasOwnUnlockedCount || !isValidUnlockedCount(ownUnlockedCount)) {
+      issues.push(
+        `run[${i}]: gameplay.unlockedCardCount=${hasOwnUnlockedCount ? formatSafeValue(ownUnlockedCount) : '<missing>'} (must be null or finite non-negative integer)`,
+      );
     }
 
-    const cfw = readOwnField(r.performance, 'combatFrameWorkMs');
+    const cfw = readOwnField(rPerf, 'combatFrameWorkMs');
     const cfwOwnCount = readOwnField(cfw, 'count');
-    const ownCombatFrames = readOwnField(r.gameplay, 'combatFrames');
+    const ownCombatFrames = readOwnField(rGameplay, 'combatFrames');
     if (isValidNonNegativeInt(ownCombatFrames) && ownCombatFrames === 0) {
       issues.push(
         `run[${i}]: performance.combatFrameWorkMs.count=0 (must be finite integer > 0)`,
       );
     }
 
-    const ownGameplayMeasuredFrames = readOwnField(r.gameplay, 'measuredFrames');
-    const ownPerfMeasuredFrames = readOwnField(r.performance, 'measuredFrames');
+    const ownGameplayMeasuredFrames = readOwnField(rGameplay, 'measuredFrames');
+    const ownPerfMeasuredFrames = readOwnField(rPerf, 'measuredFrames');
     if (
       typeof ownGameplayMeasuredFrames !== 'number' ||
       !Number.isInteger(ownGameplayMeasuredFrames) ||
@@ -2606,8 +3411,9 @@ export function evaluateComparableMultiRunSpread(
       );
     }
 
+    const ownMode = readOwnField(r, 'mode');
     if (
-      r.mode === 'stress' &&
+      ownMode === 'stress' &&
       typeof cfwOwnCount === 'number' &&
       Number.isInteger(cfwOwnCount) &&
       typeof ownPerfMeasuredFrames === 'number' &&
@@ -2619,64 +3425,63 @@ export function evaluateComparableMultiRunSpread(
       );
     }
 
-    const ownPerfWarmupFrames = readOwnField(r.performance, 'warmupFrames');
-    const ownHitstopFrozenFrames = readOwnField(r.performance, 'hitstopFrozenFrames');
-    if (r.mode === 'stress') {
-      if (!isValidNonNegativeInt(r.gameplay.finalTick) || r.gameplay.finalTick <= 0) {
+    const ownPerfWarmupFrames = readOwnField(rPerf, 'warmupFrames');
+    const ownHitstopFrozenFrames = readOwnField(rPerf, 'hitstopFrozenFrames');
+    if (ownMode === 'stress') {
+      const ownFinalTick = readOwnField(rGameplay, 'finalTick');
+      const ownNoHitstop = readOwnField(r, 'noHitstop');
+      const ownTicksPerFrame = readOwnField(r, 'ticksPerFrame');
+      if (!isValidNonNegativeInt(ownFinalTick) || ownFinalTick <= 0) {
         issues.push(
-          `run[${i}]: gameplay.finalTick=${formatSafeValue(r.gameplay.finalTick)} (must be finite positive integer in stress mode)`,
+          `run[${i}]: gameplay.finalTick=${formatSafeValue(ownFinalTick)} (must be finite positive integer in stress mode)`,
         );
       } else if (
-        r.noHitstop === true &&
+        ownNoHitstop === true &&
         isValidNonNegativeInt(ownPerfWarmupFrames) &&
         isValidNonNegativeInt(ownPerfMeasuredFrames) &&
-        typeof r.ticksPerFrame === 'number' &&
-        Number.isInteger(r.ticksPerFrame) &&
-        r.ticksPerFrame >= 1
+        typeof ownTicksPerFrame === 'number' &&
+        Number.isInteger(ownTicksPerFrame) &&
+        ownTicksPerFrame >= 1
       ) {
-        const minExpectedTick = (ownPerfWarmupFrames + ownPerfMeasuredFrames) * r.ticksPerFrame;
-        if (r.gameplay.finalTick < minExpectedTick) {
+        const minExpectedTick = (ownPerfWarmupFrames + ownPerfMeasuredFrames) * ownTicksPerFrame;
+        if (ownFinalTick < minExpectedTick) {
           issues.push(
-            `run[${i}]: gameplay.finalTick=${r.gameplay.finalTick} (< ${minExpectedTick} = (warmupFrames=${ownPerfWarmupFrames} + measuredFrames=${ownPerfMeasuredFrames}) * ticksPerFrame=${r.ticksPerFrame} in stress noHitstop mode)`,
+            `run[${i}]: gameplay.finalTick=${ownFinalTick} (< ${minExpectedTick} = (warmupFrames=${ownPerfWarmupFrames} + measuredFrames=${ownPerfMeasuredFrames}) * ticksPerFrame=${ownTicksPerFrame} in stress noHitstop mode)`,
           );
         }
       } else if (
-        r.noHitstop === false &&
+        ownNoHitstop === false &&
         isValidNonNegativeInt(ownPerfWarmupFrames) &&
         isValidNonNegativeInt(ownPerfMeasuredFrames) &&
         isValidNonNegativeInt(ownHitstopFrozenFrames) &&
-        typeof r.ticksPerFrame === 'number' &&
-        Number.isInteger(r.ticksPerFrame) &&
-        r.ticksPerFrame >= 1
+        typeof ownTicksPerFrame === 'number' &&
+        Number.isInteger(ownTicksPerFrame) &&
+        ownTicksPerFrame >= 1
       ) {
         const minExpectedTick = Math.max(0, ownPerfMeasuredFrames - ownHitstopFrozenFrames);
         const maxExpectedTick =
           Math.max(0, ownPerfWarmupFrames + ownPerfMeasuredFrames - ownHitstopFrozenFrames) *
-          r.ticksPerFrame;
-        if (r.gameplay.finalTick < minExpectedTick) {
+          ownTicksPerFrame;
+        if (ownFinalTick < minExpectedTick) {
           issues.push(
-            `run[${i}]: gameplay.finalTick=${r.gameplay.finalTick} (< ${minExpectedTick} = max(0, measuredFrames=${ownPerfMeasuredFrames} - hitstopFrozenFrames=${ownHitstopFrozenFrames}) in stress hitstop mode; each non-frozen combat frame advances >= 1 tick)`,
+            `run[${i}]: gameplay.finalTick=${ownFinalTick} (< ${minExpectedTick} = max(0, measuredFrames=${ownPerfMeasuredFrames} - hitstopFrozenFrames=${ownHitstopFrozenFrames}) in stress hitstop mode; each non-frozen combat frame advances >= 1 tick)`,
           );
-        } else if (r.gameplay.finalTick > maxExpectedTick) {
+        } else if (ownFinalTick > maxExpectedTick) {
           issues.push(
-            `run[${i}]: gameplay.finalTick=${r.gameplay.finalTick} (> ${maxExpectedTick} = max(0, warmupFrames=${ownPerfWarmupFrames} + measuredFrames=${ownPerfMeasuredFrames} - hitstopFrozenFrames=${ownHitstopFrozenFrames}) * ticksPerFrame=${r.ticksPerFrame} in stress hitstop mode)`,
+            `run[${i}]: gameplay.finalTick=${ownFinalTick} (> ${maxExpectedTick} = max(0, warmupFrames=${ownPerfWarmupFrames} + measuredFrames=${ownPerfMeasuredFrames} - hitstopFrozenFrames=${ownHitstopFrozenFrames}) * ticksPerFrame=${ownTicksPerFrame} in stress hitstop mode)`,
           );
         }
       }
-      if (!isValidNonNegativeInt(r.gameplay.kills) || r.gameplay.kills <= 0) {
+      const ownKills = readOwnField(rGameplay, 'kills');
+      if (!isValidNonNegativeInt(ownKills) || ownKills <= 0) {
         issues.push(
-          `run[${i}]: gameplay.kills=${formatSafeValue(r.gameplay.kills)} (must be finite positive integer in stress mode)`,
+          `run[${i}]: gameplay.kills=${formatSafeValue(ownKills)} (must be finite positive integer in stress mode)`,
         );
       }
-      const targetCount = r.gameplay.stressTargetCount;
+      const targetCount = readOwnField(rGameplay, 'stressTargetCount');
       if (typeof targetCount === 'number' && Number.isFinite(targetCount) && targetCount > 0) {
-        const peaksObj = r.gameplay.peakConcurrentByTide;
-        if (
-          peaksObj !== null &&
-          peaksObj !== undefined &&
-          typeof peaksObj === 'object' &&
-          !Array.isArray(peaksObj)
-        ) {
+        const peaksObj = readOwnField(rGameplay, 'peakConcurrentByTide');
+        if (isPlainObject(peaksObj)) {
           let maxPeak = 0;
           let badPeakEntry: string | null = null;
           for (const [tideKey, val] of Object.entries(peaksObj)) {
@@ -2774,11 +3579,19 @@ export function evaluateComparableMultiRunSpread(
           issues.push(`run[${i}] ${label} mismatch: ${formatSafeValue(a)} vs ${formatSafeValue(b)}`);
         }
       };
-      checkField('mode', base.mode, cur.mode);
-      checkField('policy', base.policy, cur.policy);
-      checkField('noHitstop', base.noHitstop, cur.noHitstop);
-      checkField('ticksPerFrame', base.ticksPerFrame, cur.ticksPerFrame);
-      checkField('gameplay.outcome', base.gameplay.outcome, cur.gameplay.outcome);
+      checkField('mode', readOwnField(base, 'mode'), readOwnField(cur, 'mode'));
+      checkField('policy', readOwnField(base, 'policy'), readOwnField(cur, 'policy'));
+      checkField('noHitstop', readOwnField(base, 'noHitstop'), readOwnField(cur, 'noHitstop'));
+      checkField(
+        'ticksPerFrame',
+        readOwnField(base, 'ticksPerFrame'),
+        readOwnField(cur, 'ticksPerFrame'),
+      );
+      checkField(
+        'gameplay.outcome',
+        readOwnField(base.gameplay, 'outcome'),
+        readOwnField(cur.gameplay, 'outcome'),
+      );
       checkField(
         'gameplay.turretId',
         readOwnExactNonBlankString(base.gameplay, 'turretId'),
@@ -2791,16 +3604,31 @@ export function evaluateComparableMultiRunSpread(
       );
       checkField(
         'gameplay.stressTargetCount',
-        base.gameplay.stressTargetCount ?? null,
-        cur.gameplay.stressTargetCount ?? null,
+        readOwnField(base.gameplay, 'stressTargetCount') ?? null,
+        readOwnField(cur.gameplay, 'stressTargetCount') ?? null,
       );
-      checkField('gameplay.seed', base.gameplay.seed, cur.gameplay.seed);
-      checkField('gameplay.startTide', base.gameplay.startTide ?? null, cur.gameplay.startTide ?? null);
       checkField(
-        'gameplay.unlockedCardCount',
-        base.gameplay.unlockedCardCount ?? null,
-        cur.gameplay.unlockedCardCount ?? null,
+        'gameplay.seed',
+        readOwnField(base.gameplay, 'seed'),
+        readOwnField(cur.gameplay, 'seed'),
       );
+      checkField(
+        'gameplay.startTide',
+        readOwnField(base.gameplay, 'startTide') ?? null,
+        readOwnField(cur.gameplay, 'startTide') ?? null,
+      );
+      const baseHasUnlockedCount = hasOwnField(base.gameplay, 'unlockedCardCount');
+      const curHasUnlockedCount = hasOwnField(cur.gameplay, 'unlockedCardCount');
+      const baseUnlockedCount = readOwnField(base.gameplay, 'unlockedCardCount');
+      const curUnlockedCount = readOwnField(cur.gameplay, 'unlockedCardCount');
+      if (
+        baseHasUnlockedCount &&
+        curHasUnlockedCount &&
+        isValidUnlockedCount(baseUnlockedCount) &&
+        isValidUnlockedCount(curUnlockedCount)
+      ) {
+        checkField('gameplay.unlockedCardCount', baseUnlockedCount, curUnlockedCount);
+      }
       checkField(
         'environment.gameTreeHash',
         readOwnField(base.environment, 'gameTreeHash'),
@@ -2900,25 +3728,55 @@ export function evaluateComparableMultiRunSpread(
         readOwnField(base.performance, 'heapSummarySource'),
         readOwnField(cur.performance, 'heapSummarySource'),
       );
-      if (base.noHitstop === false && cur.noHitstop === false) {
+      const baseNoHitstop = readOwnField(base, 'noHitstop');
+      const curNoHitstop = readOwnField(cur, 'noHitstop');
+      const baseMode = readOwnField(base, 'mode');
+      const curMode = readOwnField(cur, 'mode');
+      const baseGameplay = readOwnField(base, 'gameplay');
+      const curGameplay = readOwnField(cur, 'gameplay');
+      if (baseNoHitstop === false && curNoHitstop === false) {
         checkField(
           'performance.hitstopFrozenFrames',
           readOwnField(base.performance, 'hitstopFrozenFrames'),
           readOwnField(cur.performance, 'hitstopFrozenFrames'),
         );
       }
-      if (base.mode === 'stress' && cur.mode === 'stress') {
-        checkField('gameplay.finalTick', base.gameplay.finalTick, cur.gameplay.finalTick);
-        checkField('gameplay.kills', base.gameplay.kills, cur.gameplay.kills);
+      if (baseMode === 'stress' && curMode === 'stress') {
+        checkField(
+          'gameplay.finalTick',
+          readOwnField(baseGameplay, 'finalTick'),
+          readOwnField(curGameplay, 'finalTick'),
+        );
+        checkField(
+          'gameplay.kills',
+          readOwnField(baseGameplay, 'kills'),
+          readOwnField(curGameplay, 'kills'),
+        );
       }
-      if (base.mode === 'normal' && cur.mode === 'normal') {
-        checkField('gameplay.finalTide', base.gameplay.finalTide, cur.gameplay.finalTide);
-        checkField('gameplay.finalTick', base.gameplay.finalTick, cur.gameplay.finalTick);
-        checkField('gameplay.kills', base.gameplay.kills, cur.gameplay.kills);
+      if (baseMode === 'normal' && curMode === 'normal') {
+        checkField(
+          'gameplay.finalTide',
+          readOwnField(baseGameplay, 'finalTide'),
+          readOwnField(curGameplay, 'finalTide'),
+        );
+        checkField(
+          'gameplay.finalTick',
+          readOwnField(baseGameplay, 'finalTick'),
+          readOwnField(curGameplay, 'finalTick'),
+        );
+        checkField(
+          'gameplay.kills',
+          readOwnField(baseGameplay, 'kills'),
+          readOwnField(curGameplay, 'kills'),
+        );
         checkField(
           'gameplay.appliedUpgrades',
-          normalizeComparableStringList(base.gameplay.appliedUpgrades),
-          normalizeComparableStringList(cur.gameplay.appliedUpgrades),
+          normalizeComparableStringList(
+            readOwnField(baseGameplay, 'appliedUpgrades') as readonly string[] | null | undefined,
+          ),
+          normalizeComparableStringList(
+            readOwnField(curGameplay, 'appliedUpgrades') as readonly string[] | null | undefined,
+          ),
         );
       }
       if (
@@ -3044,14 +3902,11 @@ export function evaluateComparableMultiRunSpread(
   const simActiveSpread = evaluateMultiRunSpread(simActiveSamples, thresholds.p50);
   const simActiveP95Spread = evaluateMultiRunSpread(simActiveP95Samples, thresholds.p95);
   const simActiveP99Spread = evaluateMultiRunSpread(simActiveP99Samples, thresholds.p99);
-  const p50HighVariance =
+  // [R63-8 / R66-2] Keep combatFrameWorkMs spread & tailSpread.p95/p99 flags independent of
+  // simActiveSpread / simActiveTailSpread; aggregate warnings live on p50HighVarianceWarning
+  // and tailHighVarianceWarning so callers can distinguish the exact source.
+  const p50HighVarianceWarning =
     combatSpread.highVarianceWarning || simActiveSpread.highVarianceWarning;
-  const spread: MultiRunSpreadEvaluation =
-    p50HighVariance && !combatSpread.highVarianceWarning
-      ? { ...combatSpread, highVarianceWarning: true }
-      : combatSpread;
-  // [R63-8] Keep combatFrameWorkMs tailSpread.p95/p99 flags independent of simActiveTailSpread;
-  // aggregate tail warning lives on tailHighVarianceWarning so callers can distinguish the source.
   const tailHighVarianceWarning =
     combatP95Spread.highVarianceWarning ||
     combatP99Spread.highVarianceWarning ||
@@ -3060,7 +3915,8 @@ export function evaluateComparableMultiRunSpread(
   return {
     comparable: issues.length === 0,
     issues,
-    spread,
+    spread: combatSpread,
+    p50HighVarianceWarning,
     tailHighVarianceWarning,
     simActiveSpread,
     tailSpread: {
@@ -3100,8 +3956,8 @@ export function computeHeapSummary(
         points.push({ frame: (i + 1) * 60, usedMb: entry });
       }
     } else if (isPlainObject(entry)) {
-      const frame = entry['frame'];
-      const usedMb = entry['usedMb'];
+      const frame = readOwnField(entry, 'frame');
+      const usedMb = readOwnField(entry, 'usedMb');
       if (
         typeof frame === 'number' &&
         Number.isFinite(frame) &&
@@ -3743,6 +4599,7 @@ export function compareDeterminism(
   const g2Obj = g2 as unknown as Record<string, unknown>;
 
   const isFiniteNumber = (v: unknown): boolean => typeof v === 'number' && Number.isFinite(v);
+  const isPosFinite = (v: unknown): boolean => typeof v === 'number' && Number.isFinite(v) && v > 0;
   const isPositiveInt = (v: unknown): boolean => isValidNonNegativeInt(v) && v >= 1;
   const isUnitRatio = (v: unknown): boolean =>
     typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1;
@@ -4044,43 +4901,132 @@ export function compareDeterminism(
     }
   }
 
-  mismatches.push(
-    ...compareThrottleTierFrames('throttleTierFrames', g1.throttleTierFrames, g2.throttleTierFrames),
-  );
+  // [R67-4] Strict own-property & domain parity check on environment.viewport (blocks desktop vs --mobile / DPR mixups)
+  const leftHasViewport = hasOwnField(e1Obj, 'viewport');
+  const rightHasViewport = hasOwnField(e2Obj, 'viewport');
+  const rawVp1 = leftHasViewport ? readOwnField(e1Obj, 'viewport') : undefined;
+  const rawVp2 = rightHasViewport ? readOwnField(e2Obj, 'viewport') : undefined;
+  const vp1 = isPlainObject(rawVp1) ? rawVp1 : null;
+  const vp2 = isPlainObject(rawVp2) ? rawVp2 : null;
+  if (vp1 === null || vp2 === null) {
+    mismatches.push({
+      field: 'environment.viewport',
+      run1: vp1 !== null ? vp1 : leftHasViewport ? `<invalid:${formatSafeValue(rawVp1)}>` : '<missing>',
+      run2: vp2 !== null ? vp2 : rightHasViewport ? `<invalid:${formatSafeValue(rawVp2)}>` : '<missing>',
+    });
+  } else {
+    const viewportNumKeys = [
+      'width',
+      'height',
+      'dpr',
+      'backingWidth',
+      'backingHeight',
+      'textResolution',
+    ] as const;
+    for (let vi = 0; vi < viewportNumKeys.length; vi += 1) {
+      const key = viewportNumKeys[vi]!;
+      const field = `environment.viewport.${key}`;
+      const leftHasOwn = hasOwnField(vp1, key);
+      const rightHasOwn = hasOwnField(vp2, key);
+      if (!leftHasOwn || !rightHasOwn) {
+        mismatches.push({
+          field,
+          run1: leftHasOwn ? readOwnField(vp1, key) : '<missing>',
+          run2: rightHasOwn ? readOwnField(vp2, key) : '<missing>',
+        });
+        continue;
+      }
+      const v1 = readOwnField(vp1, key);
+      const v2 = readOwnField(vp2, key);
+      const v1Valid = isPosFinite(v1);
+      const v2Valid = isPosFinite(v2);
+      if (!v1Valid || !v2Valid) {
+        mismatches.push({
+          field,
+          run1: v1Valid ? v1 : `<invalid:${formatSafeValue(v1)}>`,
+          run2: v2Valid ? v2 : `<invalid:${formatSafeValue(v2)}>`,
+        });
+        continue;
+      }
+      if (v1 !== v2) {
+        mismatches.push({ field, run1: v1, run2: v2 });
+      }
+    }
+    const vp1Mobile = readOwnViewportMobile(vp1);
+    const vp2Mobile = readOwnViewportMobile(vp2);
+    if (!vp1Mobile.valid || !vp2Mobile.valid) {
+      mismatches.push({
+        field: 'environment.viewport.mobile',
+        run1: vp1Mobile.valid ? vp1Mobile.value : `<invalid:${formatSafeValue(vp1Mobile.raw)}>`,
+        run2: vp2Mobile.valid ? vp2Mobile.value : `<invalid:${formatSafeValue(vp2Mobile.raw)}>`,
+      });
+    } else if (vp1Mobile.value !== vp2Mobile.value) {
+      mismatches.push({
+        field: 'environment.viewport.mobile',
+        run1: vp1Mobile.value,
+        run2: vp2Mobile.value,
+      });
+    }
+  }
 
-  mismatches.push(...compareUpgradePicks(g1.upgradesPicked, g2.upgradesPicked));
-  mismatches.push(
-    ...compareStringList('appliedUpgrades', g1.appliedUpgrades, g2.appliedUpgrades),
+  const checkOwnNestedField = <T>(
+    key: string,
+    compare: (left: T, right: T) => readonly DeterminismMismatch[],
+  ): void => {
+    const leftHasOwn = hasOwnField(g1Obj, key);
+    const rightHasOwn = hasOwnField(g2Obj, key);
+    if (!leftHasOwn || !rightHasOwn) {
+      mismatches.push({
+        field: key,
+        run1: leftHasOwn ? readOwnField(g1Obj, key) : '<missing>',
+        run2: rightHasOwn ? readOwnField(g2Obj, key) : '<missing>',
+      });
+      return;
+    }
+    mismatches.push(
+      ...compare(readOwnField(g1Obj, key) as T, readOwnField(g2Obj, key) as T),
+    );
+  };
+
+  checkOwnNestedField<PlaytestGameplayMetrics['throttleTierFrames']>('throttleTierFrames', (a, b) =>
+    compareThrottleTierFrames('throttleTierFrames', a, b),
   );
-  mismatches.push(
-    ...compareStringList('preAppliedUpgrades', g1.preAppliedUpgrades, g2.preAppliedUpgrades),
+  checkOwnNestedField<PlaytestGameplayMetrics['upgradesPicked']>('upgradesPicked', (a, b) =>
+    compareUpgradePicks(a, b),
   );
-  mismatches.push(
-    ...compareNumberMap('seenAshlingKinds', g1.seenAshlingKinds, g2.seenAshlingKinds),
+  checkOwnNestedField<PlaytestGameplayMetrics['appliedUpgrades']>('appliedUpgrades', (a, b) =>
+    compareStringList('appliedUpgrades', a, b),
   );
-  mismatches.push(
-    ...compareNumberMap('offeredCardIds', g1.offeredCardIds, g2.offeredCardIds),
+  checkOwnNestedField<PlaytestGameplayMetrics['preAppliedUpgrades']>('preAppliedUpgrades', (a, b) =>
+    compareStringList('preAppliedUpgrades', a, b),
   );
-  mismatches.push(
-    ...compareStringList(
-      'unrecognizedAshlingKinds',
-      g1.unrecognizedAshlingKinds,
-      g2.unrecognizedAshlingKinds,
-    ),
+  checkOwnNestedField<PlaytestGameplayMetrics['seenAshlingKinds']>('seenAshlingKinds', (a, b) =>
+    compareNumberMap('seenAshlingKinds', a, b),
   );
-  mismatches.push(
-    ...compareStringList(
-      'unrecognizedOfferedCardIds',
-      g1.unrecognizedOfferedCardIds,
-      g2.unrecognizedOfferedCardIds,
-    ),
+  checkOwnNestedField<PlaytestGameplayMetrics['offeredCardIds']>('offeredCardIds', (a, b) =>
+    compareNumberMap('offeredCardIds', a, b),
   );
-  mismatches.push(
-    ...compareNumberMap('peakConcurrentByTide', g1.peakConcurrentByTide, g2.peakConcurrentByTide),
+  checkOwnNestedField<PlaytestGameplayMetrics['unrecognizedAshlingKinds']>(
+    'unrecognizedAshlingKinds',
+    (a, b) => compareStringList('unrecognizedAshlingKinds', a, b),
   );
-  mismatches.push(...compareBossEncounters(g1.bossEncounters, g2.bossEncounters));
-  mismatches.push(...compareTideTimeline(g1.tideTimeline, g2.tideTimeline));
-  mismatches.push(...compareDeathContext(g1.deathContext, g2.deathContext));
+  checkOwnNestedField<PlaytestGameplayMetrics['unrecognizedOfferedCardIds']>(
+    'unrecognizedOfferedCardIds',
+    (a, b) => compareStringList('unrecognizedOfferedCardIds', a, b),
+  );
+  checkOwnNestedField<PlaytestGameplayMetrics['peakConcurrentByTide']>(
+    'peakConcurrentByTide',
+    (a, b) => compareNumberMap('peakConcurrentByTide', a, b),
+  );
+  checkOwnNestedField<PlaytestGameplayMetrics['bossEncounters']>('bossEncounters', (a, b) =>
+    compareBossEncounters(a, b),
+  );
+  checkOwnNestedField<PlaytestGameplayMetrics['tideTimeline']>('tideTimeline', (a, b) =>
+    compareTideTimeline(a, b),
+  );
+  checkOwnNestedField<PlaytestGameplayMetrics['deathContext']>('deathContext', (a, b) =>
+    compareDeathContext(a, b),
+  );
 
   return mismatches;
 }
@@ -4455,14 +5401,22 @@ export function evaluatePolicyPairGate(
   }
   const dumbUnlockAllCards = readOwnField(dumbEnv, 'unlockAllCards');
   const tactUnlockAllCards = readOwnField(tactEnv, 'unlockAllCards');
+  const dumbHasUnlockedCount = hasOwnField(d, 'unlockedCardCount');
+  const tactHasUnlockedCount = hasOwnField(t, 'unlockedCardCount');
+  const dumbUnlockedCount = readOwnField(d, 'unlockedCardCount');
+  const tactUnlockedCount = readOwnField(t, 'unlockedCardCount');
   if (
     typeof dumbUnlockAllCards !== 'boolean' ||
     typeof tactUnlockAllCards !== 'boolean' ||
     dumbUnlockAllCards !== tactUnlockAllCards ||
-    (d.unlockedCardCount ?? null) !== (t.unlockedCardCount ?? null)
+    !dumbHasUnlockedCount ||
+    !tactHasUnlockedCount ||
+    !isValidUnlockedCount(dumbUnlockedCount) ||
+    !isValidUnlockedCount(tactUnlockedCount) ||
+    dumbUnlockedCount !== tactUnlockedCount
   ) {
     provenanceIssues.push(
-      `cardPool=(${formatSafeValue(dumbUnlockAllCards)}/${formatSafeValue(d.unlockedCardCount ?? null)}, ${formatSafeValue(tactUnlockAllCards)}/${formatSafeValue(t.unlockedCardCount ?? null)})`,
+      `cardPool=(${formatSafeValue(dumbUnlockAllCards)}/${dumbHasUnlockedCount ? formatSafeValue(dumbUnlockedCount) : '<missing>'}, ${formatSafeValue(tactUnlockAllCards)}/${tactHasUnlockedCount ? formatSafeValue(tactUnlockedCount) : '<missing>'})`,
     );
   }
   const dumbGameTreeHash = readOwnField(dumbEnv, 'gameTreeHash');
@@ -5127,7 +6081,7 @@ export function validatePlaytestDocHonesty(
   const throttleContextPattern =
     /(?:切档|换档|升档|降档|反弹|回弹|滞档|锁档|省热|急射|超频|(?<![0-9])[0-3]\s*档)/;
   const tideMentionPattern =
-    /(?:(?<![A-Za-z0-9_])T(20|1\d|[1-9])\s*([-–~～至]|→|->)\s*T?(20|1\d|[1-9])(?![A-Za-z0-9_=%])|第\s*(20|1\d|[1-9])\s*([-–~～至]|→|->)\s*(20|1\d|[1-9])\s*潮|(?<![A-Za-z0-9_])[Tt][Ii][Dd][Ee][\s-]*(20|1\d|[1-9])\s*([-–~～至]|→|->)\s*(?:[Tt][Ii][Dd][Ee][\s-]*|T)?(20|1\d|[1-9])(?![A-Za-z0-9_=%])|(?<![A-Za-z0-9_])(?<![A-Za-z0-9_]-)T(20|1\d|[1-9])(?![A-Za-z0-9_=%])|第\s*(20|1\d|[1-9])\s*潮|(?<![A-Za-z0-9_])[Tt][Ii][Dd][Ee][\s-]*(20|1\d|[1-9])(?![A-Za-z0-9_=%]))/g;
+    /(?:(?<![A-Za-z0-9_])T(1000|[1-9]\d{0,2})\s*([-–~～至]|→|->)\s*T?(1000|[1-9]\d{0,2})(?![A-Za-z0-9_=%])|第\s*(1000|[1-9]\d{0,2})\s*([-–~～至]|→|->)\s*(1000|[1-9]\d{0,2})\s*潮|(?<![A-Za-z0-9_])[Tt][Ii][Dd][Ee][\s-]*(1000|[1-9]\d{0,2})\s*([-–~～至]|→|->)\s*(?:[Tt][Ii][Dd][Ee][\s-]*|T)?(1000|[1-9]\d{0,2})(?![A-Za-z0-9_=%])|(?<![A-Za-z0-9_])(?<![A-Za-z0-9_]-)T(1000|[1-9]\d{0,2})(?![A-Za-z0-9_=%])|第\s*(1000|[1-9]\d{0,2})\s*潮|(?<![A-Za-z0-9_])[Tt][Ii][Dd][Ee][\s-]*(1000|[1-9]\d{0,2})(?![A-Za-z0-9_=%]))/g;
   const scopeUnits = splitHonestyScopeUnits(markdown);
   for (let ui = 0; ui < scopeUnits.length; ui += 1) {
     const unitForDebut = stripInlineMarkdownFormatting(
@@ -5170,7 +6124,7 @@ export function validatePlaytestDocHonesty(
         } else {
           tideNum = Number(single);
         }
-        if (Number.isInteger(tideNum) && tideNum >= 1 && tideNum <= 20) {
+        if (Number.isInteger(tideNum) && tideNum >= 1 && tideNum <= 1000) {
           const startIdx = tm.index ?? 0;
           tides.push({ idx: startIdx, end: startIdx + tm[0].length, tide: tideNum, raw: tm[0] });
         }
