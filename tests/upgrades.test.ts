@@ -2,6 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { CARD_BY_ID, UPGRADE_CARDS } from '../src/data/cards.ts';
 import type { CardEffect, FieldTuningEffect, UpgradeCardDef } from '../src/data/types.ts';
 import {
+  checkMortarPylonRelayExpansion,
+  checkProjectilePylonRelayExpansion,
+  stepTurretPostFireExpansion,
+} from '../src/sim/cardsExpansion.ts';
+import {
   ARMORED_ASHER_SPEC,
   ARMOR_MITIGATION_SCALE,
   DEFAULT_ASHER_SPEC,
@@ -14,6 +19,7 @@ import {
   HIGHWAY_LANES,
   IMPLEMENTED_UPGRADE_CARDS,
   IMPLEMENTED_UPGRADE_CARD_IDS,
+  MAX_DEPLOYABLES,
   POST_CLEAR_PAUSE_TICKS,
   ROAD_TO_WORLD_SCALE,
   RULE_CARD_DRAFT_TIDES,
@@ -21,30 +27,46 @@ import {
   TICK_RATE,
   TOP_ENGAGE_Y,
   TURRET_X,
+  TURRET_Y,
   UPGRADE_POOL,
   applyFieldTuning,
   applyUpgradeCard,
   buildTideState,
+  computeExpansionShotMods,
   countEligibleFieldTunings,
   countEligibleUpgrades,
   createSimState,
   getDefaultTideConfig,
+  getEffectiveEmberAttachCooldownTicks,
+  getOrCreateExpansionMods,
   getOwnedTuningCount,
   getTideDraftKind,
   getUpgradeStackCount,
   hashSimState,
   makeWardenSpec,
+  onAsherKilledExpansion,
+  onBeginTideExpansion,
+  onMainTurretPostFireExpansion,
+  onThrottleChangeExpansion,
   resolveDraftOfferKind,
   rollFieldTuningChoices,
   rollUpgradeChoices,
+  stepDeployablesExpansion,
+  stepExpansionTickTimers,
   stepSim,
   stepTideSpawner,
+  type Asher,
   type AsherSpec,
   type CardModifiers,
+  type DeployableSpawnEvent,
+  type ExpansionDamageCallbacks,
+  type ExpansionShotMods,
   type HitEvent,
   type KillEvent,
   type OverheatBlastEvent,
   type OverheatEvent,
+  type OverkillBlastEvent,
+  type QuenchConeEvent,
   type SimEvent,
   type SimInput,
   type SimState,
@@ -3935,6 +3957,122 @@ describe('10+9 cadence, ownedTuningCounts/maxStacks, minTide alignment, and 4 ne
     expect(edgeState.cardMods.activeTideArmorShredBonus).toBe(0);
     expect(edgeState.upgradeChoices.length).toBeLessThanOrEqual(3);
 
+    // (b) breached tide with NaN hullLossInTide must ALSO fail CLOSED (no cleanClear damage/armorShred bonus)
+    const nanHullState = createSimState(7312, {
+      totalTides: 2,
+      maxHp: 100,
+      upgradeCards: [customVentCard, UPGRADE_CARDS.find((c) => c.id === 'tide-blood-surge')!],
+      turretSpec: { ...DEFAULT_TURRET_SPEC, damage: 100, spreadRad: 0, critChance: 0, projectileSpeed: 6000 },
+      tideProvider: (tide) => ({
+        tide,
+        name: `NaN 破防测试第 ${tide} 潮`,
+        isBossTide: false,
+        intermissionTicks: 0,
+        groups: [
+          {
+            spec: { ...DEFAULT_ASHER_SPEC, maxHp: 40, speed: 0, contactDamage: 5 },
+            count: 1,
+            startDelayTicks: 0,
+            spawnIntervalTicks: 1,
+            laneX: [TURRET_X],
+          },
+        ],
+      }),
+    });
+    expect(applyUpgradeCard(nanHullState, 'tide-blood-surge')).toBe(true);
+    stepSim(nanHullState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    nanHullState.tideState.breachedInTide = 1;
+    nanHullState.tideState.hullLossInTide = Number.NaN;
+    nanHullState.ashers[0]!.y = 400;
+    advanceUntilPhase(nanHullState, 'upgrade', 40, { aimX: TURRET_X, aimY: 400, holdFire: true });
+    expect(nanHullState.phase).toBe('upgrade');
+    expect(nanHullState.cardMods.activeTideDamageBonus).toBe(0);
+    expect(nanHullState.cardMods.activeTideArmorShredBonus).toBe(0);
+    expect(nanHullState.upgradeChoices.length).toBeLessThanOrEqual(3);
+
+    // (c) Infinity overheatCycleLockCutUsedSec must fail CLOSED: kills shave 0 extra lock (only passive 60 -> 59, heat unchanged)
+    const infCutState = createSimState(7313, {
+      totalTides: 2,
+      maxHp: 100,
+      upgradeCards: [customVentCard],
+      turretSpec: {
+        ...DEFAULT_TURRET_SPEC,
+        maxHeat: 100,
+        overheatCoolRate: 46,
+        overheatUnlockRatio: 0.25,
+      },
+      tideProvider: (tide) => ({
+        tide,
+        name: `无穷锁定削减守卫第 ${tide} 潮`,
+        isBossTide: false,
+        intermissionTicks: 0,
+        groups: [
+          {
+            spec: { ...DEFAULT_ASHER_SPEC, maxHp: 500, speed: 0, contactDamage: 5 },
+            count: 1,
+            startDelayTicks: 0,
+            spawnIntervalTicks: 1,
+            laneX: [120],
+          },
+        ],
+      }),
+    });
+    expect(applyUpgradeCard(infCutState, 'custom-vent-default-ratio')).toBe(true);
+    stepSim(infCutState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    infCutState.ashers.push({
+      id: 9101,
+      kind: 'ash-mite',
+      name: '脆皮灰螨',
+      archetype: 'sprinter',
+      x: TURRET_X,
+      y: 740,
+      vx: 0,
+      vy: 0,
+      radius: 12,
+      hp: 10,
+      maxHp: 10,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      speed: 0,
+      contactDamage: 5,
+      reward: 5,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+    });
+    infCutState.projectiles.push({
+      id: infCutState.nextEntityId++,
+      weaponId: infCutState.turret.spec.id,
+      x: TURRET_X,
+      y: 760,
+      prevX: TURRET_X,
+      prevY: 760,
+      vx: 0,
+      vy: -6000,
+      radius: 6,
+      damage: 100,
+      baseDamage: 100,
+      isCrit: false,
+      pierceLeft: 2,
+      piercedCount: 0,
+      bouncesLeft: 0,
+      bouncedCount: 0,
+      hitIds: [],
+      lifeTicks: 0,
+    });
+    infCutState.turret.overheated = true;
+    infCutState.turret.heat = 80;
+    infCutState.turret.overheatExtraLockTicks = 60;
+    infCutState.turret.overheatCycleInitialLockSec = 75 / 46 + 60 / TICK_RATE;
+    infCutState.turret.overheatCycleLockCutUsedSec = Number.POSITIVE_INFINITY;
+    stepSim(infCutState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(infCutState.kills).toBe(1);
+    expect(infCutState.turret.overheated).toBe(true);
+    expect(infCutState.turret.overheatExtraLockTicks).toBe(59);
+    expect(infCutState.turret.heat).toBe(80);
+
     // Verify ee286f3 kill_heat_vent maxHeatRefundPerSec leaky-bucket cap under dense burst kills
     const capState = createSimState(7203, {
       maxHp: 100,
@@ -4570,5 +4708,752 @@ describe('10+9 cadence, ownedTuningCounts/maxStacks, minTide alignment, and 4 ne
     stepSim(ulpState, { aimX: TURRET_X, aimY: 200, holdFire: false });
     expect(ulpState.turret.overheated).toBe(false);
     expect(ulpState.turret.heat).toBeLessThanOrEqual(ulpState.turret.spec.maxHeat * 0.28 + 1e-12);
+  });
+});
+
+describe('Wave-14 P0-1 & P1-2: cardsExpansion O(1) bounds and NaN/Infinity hardening', () => {
+  function makeTestAsher(id: number, x: number, y: number, hp = 200): Asher {
+    return {
+      id,
+      kind: 'ash-dragger',
+      name: '测试灰者',
+      archetype: 'crawler',
+      x,
+      y,
+      vx: 0,
+      vy: 0,
+      radius: 12,
+      hp,
+      maxHp: hp,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      speed: 0,
+      contactDamage: 5,
+      reward: 5,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+    };
+  }
+
+  function makeDirectDamageCallbacks(): ExpansionDamageCallbacks {
+    return {
+      applyDamage: (_state, asher, params) => {
+        asher.hp = Math.max(0, asher.hp - params.rawDamage);
+      },
+    };
+  }
+
+  it('P0-1 #55/#56: onMainTurretPostFireExpansion uses O(1) math, caps #56 spawns at maxActive, and resists NaN/Infinity heat and NaN coordinates', () => {
+    const state = createSimState(14001);
+    const em = getOrCreateExpansionMods(state);
+    em.hasShoulderAutocannon = true;
+    em.shoulderMaxAmmoCharges = 12;
+    em.shoulderAmmoCharges = 0;
+    em.shoulderHeatPerCharge = 10;
+    em.shoulderMinBaseHeatFloorRatio = 0.85;
+    em.shoulderChargeHeatAccumulator = 0;
+    em.hasArcPylon = true;
+    em.pylonHeatThreshold = 125;
+    em.pylonMinBaseHeatFloorRatio = 0.85;
+    em.pylonMaxActive = 2;
+    em.pylonLifetimeTicks = 600;
+    em.pylonPulseIntervalTicks = 90;
+    em.pylonHeatAccumulator = 0;
+    state.turret.throttleTier = 1;
+
+    // 1. Normal #55 multi-charge parity: 25 heat / 10 per charge -> +2 charges, acc = 5
+    const normalEvents: SimEvent[] = [];
+    onMainTurretPostFireExpansion(
+      state,
+      { aimX: TURRET_X, aimY: 400, holdFire: true },
+      25,
+      10,
+      normalEvents,
+    );
+    expect(em.shoulderAmmoCharges).toBe(2);
+    expect(em.shoulderChargeHeatAccumulator).toBe(5);
+    expect(em.pylonHeatAccumulator).toBe(25);
+
+    // 2. NaN heat & NaN shoulder charges must NOT poison accumulators or ammo count
+    em.shoulderAmmoCharges = Number.NaN;
+    em.shoulderMaxAmmoCharges = Number.NaN;
+    em.shoulderChargeHeatAccumulator = Number.NaN;
+    em.pylonHeatAccumulator = Number.NaN;
+    onMainTurretPostFireExpansion(
+      state,
+      { aimX: TURRET_X, aimY: 400, holdFire: true },
+      Number.NaN,
+      Number.NaN,
+      [],
+    );
+    expect(Number.isFinite(em.shoulderAmmoCharges)).toBe(true);
+    expect(em.shoulderAmmoCharges).toBe(0);
+    expect(Number.isFinite(em.shoulderChargeHeatAccumulator)).toBe(true);
+    expect(em.shoulderChargeHeatAccumulator).toBe(0);
+    expect(Number.isFinite(em.pylonHeatAccumulator)).toBe(true);
+    expect(em.pylonHeatAccumulator).toBe(0);
+
+    // 3. #56 huge finite heat (50,000) with threshold = 1 and maxActive = 2 must NOT emit 50,000 events
+    em.pylonHeatThreshold = 1;
+    em.pylonMaxActive = 2;
+    em.pylonHeatAccumulator = 0;
+    state.deployables = [];
+    const burstEvents: SimEvent[] = [];
+    onMainTurretPostFireExpansion(
+      state,
+      { aimX: TURRET_X, aimY: 400, holdFire: true },
+      50_000,
+      50_000,
+      burstEvents,
+    );
+    const burstSpawns = burstEvents.filter(
+      (e): e is DeployableSpawnEvent => e.type === 'deployable_spawn',
+    );
+    expect(burstSpawns.length).toBe(2);
+    expect(state.deployables.filter((d) => d.kind === 'arc_pylon').length).toBe(2);
+    expect(em.pylonHeatAccumulator).toBe(0);
+
+    // 4. #56 NaN turret.x / turret.y / turret.aimAngle / input.aimX / input.aimY must spawn at finite clamped coordinates
+    state.deployables = [];
+    state.turret.x = Number.NaN;
+    state.turret.y = Number.NaN;
+    state.turret.aimAngle = Number.NaN;
+    em.pylonHeatThreshold = 10;
+    em.pylonHeatAccumulator = 0;
+    const nanCoordEvents: SimEvent[] = [];
+    onMainTurretPostFireExpansion(
+      state,
+      { aimX: Number.NaN, aimY: Number.NaN, holdFire: true },
+      15,
+      10,
+      nanCoordEvents,
+    );
+    const spawnedPylon = state.deployables.find((d) => d.kind === 'arc_pylon');
+    expect(spawnedPylon).toBeDefined();
+    expect(Number.isFinite(spawnedPylon!.x)).toBe(true);
+    expect(Number.isFinite(spawnedPylon!.y)).toBe(true);
+    expect(spawnedPylon!.x).toBeGreaterThanOrEqual(78);
+    expect(spawnedPylon!.x).toBeLessThanOrEqual(462);
+    expect(spawnedPylon!.y).toBeGreaterThanOrEqual(180);
+    expect(spawnedPylon!.y).toBeLessThanOrEqual(740);
+    const nanSpawnEv = nanCoordEvents.find(
+      (e): e is DeployableSpawnEvent => e.type === 'deployable_spawn',
+    );
+    expect(nanSpawnEv).toBeDefined();
+    expect(Number.isFinite(nanSpawnEv!.x)).toBe(true);
+    expect(Number.isFinite(nanSpawnEv!.y)).toBe(true);
+
+    // 5. #55/#56 Infinity heat sanitizes to 0 and terminates in O(1) with zero spawns
+    state.deployables = [];
+    em.shoulderMaxAmmoCharges = Number.POSITIVE_INFINITY;
+    em.shoulderAmmoCharges = 0;
+    em.shoulderHeatPerCharge = 1;
+    em.shoulderChargeHeatAccumulator = 0;
+    em.pylonMaxActive = Number.POSITIVE_INFINITY;
+    em.pylonLifetimeTicks = Number.POSITIVE_INFINITY;
+    em.pylonPulseIntervalTicks = Number.NaN;
+    em.pylonHeatThreshold = 1;
+    em.pylonHeatAccumulator = 0;
+    const infEvents: SimEvent[] = [];
+    onMainTurretPostFireExpansion(
+      state,
+      { aimX: TURRET_X, aimY: 400, holdFire: true },
+      Number.POSITIVE_INFINITY,
+      Number.POSITIVE_INFINITY,
+      infEvents,
+    );
+    expect(em.shoulderAmmoCharges).toBe(0);
+    expect(em.shoulderChargeHeatAccumulator).toBe(0);
+    expect(em.pylonHeatAccumulator).toBe(0);
+    expect(infEvents.length).toBe(0);
+    expect(state.deployables.length).toBe(0);
+
+    // 6. #55/#56 Large finite heat under Infinity maxCharges/maxActive/lifetime & NaN pulseInterval exercises fallbacks
+    const finiteUnderInfCapEvents: SimEvent[] = [];
+    onMainTurretPostFireExpansion(
+      state,
+      { aimX: TURRET_X, aimY: 400, holdFire: true },
+      50_000,
+      50_000,
+      finiteUnderInfCapEvents,
+    );
+    expect(em.shoulderAmmoCharges).toBe(12);
+    expect(em.shoulderChargeHeatAccumulator).toBe(0);
+    expect(em.pylonHeatAccumulator).toBe(0);
+    const finiteSpawnEvents = finiteUnderInfCapEvents.filter(
+      (e): e is DeployableSpawnEvent => e.type === 'deployable_spawn',
+    );
+    expect(finiteSpawnEvents.length).toBe(2);
+    expect(finiteSpawnEvents.length).toBeLessThanOrEqual(MAX_DEPLOYABLES);
+    expect(state.deployables.length).toBe(2);
+    for (const d of state.deployables) {
+      expect(d.remainingTicks).toBe(600);
+      expect(d.actionCooldownTicks).toBe(90);
+    }
+  });
+
+  it('P1-2 (1): computeExpansionShotMods sanitizes NaN/Infinity for #21 bonusCritChance, #22 redlineGovPierceBonus, and #29 guardrailMaxWallBounces', () => {
+    const state = createSimState(14002);
+    const em = getOrCreateExpansionMods(state);
+    em.hasGearshiftSurge = true;
+    em.gearshiftSurgeActive = true;
+    em.gearshiftSurgeWindowTicks = 30;
+    em.gearshiftSurgeExpireTicks = 60;
+    em.gearshiftMinShots = 1;
+    em.gearshiftMaxShots = 4;
+    em.gearshiftSurgeShotsUsed = 0;
+    em.gearshiftBonusCritChance = Number.NaN;
+
+    em.hasRedlineGovernor = true;
+    em.redlineGovForcedOverheatRatio = 0.9;
+    em.redlineGovPierceBonus = Number.NaN;
+
+    em.guardrailMaxWallBounces = Number.POSITIVE_INFINITY;
+
+    const out: ExpansionShotMods = {
+      directDamageMult: 1,
+      burnDpsMult: 1,
+      bonusCritChance: 0,
+      heatMult: 1,
+      extraArmorShred: 0,
+      extraPierce: 0,
+      mortarBlastMult: 1,
+      extraKnockbackPerProj: 0,
+      isShieldEmpowered: false,
+      isAegisForgeShot: false,
+      wallBouncesLeft: 0,
+    };
+
+    computeExpansionShotMods(state, 0.8, 0.7, 1, 1, out, []);
+    expect(Number.isFinite(out.bonusCritChance)).toBe(true);
+    expect(out.bonusCritChance).toBeGreaterThanOrEqual(0);
+    expect(out.bonusCritChance).toBeLessThanOrEqual(1);
+    expect(Number.isFinite(out.extraPierce)).toBe(true);
+    expect(out.extraPierce).toBeGreaterThanOrEqual(0);
+    expect(out.extraPierce).toBeLessThanOrEqual(50);
+    expect(Number.isFinite(out.wallBouncesLeft)).toBe(true);
+    expect(out.wallBouncesLeft).toBeGreaterThanOrEqual(0);
+    expect(out.wallBouncesLeft).toBeLessThanOrEqual(100);
+
+    // Also test Infinity pierce bonus, NaN wall bounces, and oversized finite wall bounces
+    em.redlineGovPierceBonus = Number.POSITIVE_INFINITY;
+    em.guardrailMaxWallBounces = Number.NaN;
+    computeExpansionShotMods(state, 0.8, 0.7, 1, 1, out, []);
+    expect(Number.isFinite(out.extraPierce)).toBe(true);
+    expect(out.extraPierce).toBeLessThanOrEqual(50);
+    expect(out.wallBouncesLeft).toBe(0);
+
+    em.guardrailMaxWallBounces = 9999;
+    computeExpansionShotMods(state, 0.8, 0.7, 1, 1, out, []);
+    expect(out.wallBouncesLeft).toBe(100);
+  });
+
+  it('P1-2 (2): getEffectiveEmberAttachCooldownTicks falls back to finite [1, 36000] on NaN/Infinity', () => {
+    const state = createSimState(14003);
+    const em = getOrCreateExpansionMods(state);
+
+    em.emberAttachCooldownTicks = Number.NaN;
+    const fromNaN = getEffectiveEmberAttachCooldownTicks(state);
+    expect(Number.isFinite(fromNaN)).toBe(true);
+    expect(fromNaN).toBeGreaterThanOrEqual(1);
+    expect(fromNaN).toBeLessThanOrEqual(36_000);
+
+    em.emberAttachCooldownTicks = Number.POSITIVE_INFINITY;
+    const fromInf = getEffectiveEmberAttachCooldownTicks(state);
+    expect(Number.isFinite(fromInf)).toBe(true);
+    expect(fromInf).toBeGreaterThanOrEqual(1);
+    expect(fromInf).toBeLessThanOrEqual(36_000);
+
+    em.emberAttachCooldownTicks = 999_999;
+    const fromHuge = getEffectiveEmberAttachCooldownTicks(state);
+    expect(fromHuge).toBeLessThanOrEqual(36_000);
+  });
+
+  it('P1-2 (3): #23 Quench cone and #35 Overkill concussion normalize NaN/±Infinity angles to -PI/2 and never 360-degree hit behind targets', () => {
+    // Part A: #23 Quench cone with NaN / +Infinity / -Infinity turret.aimAngle
+    for (const badAngle of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const state = createSimState(14004);
+      const em = getOrCreateExpansionMods(state);
+      em.hasQuenchDischarge = true;
+      em.quenchMinHeatRatio = 0.6;
+      em.quenchCooldownTicks = 0;
+      em.quenchCooldownResetTicks = 240;
+      em.quenchRecoveryDurationTicks = 42;
+      em.quenchMinVentHeat = 10;
+      em.quenchMaxVentHeat = 28;
+      em.quenchRangeRoadUnits = 340;
+      em.quenchConeHalfAngleDeg = 12;
+      em.quenchBaseDamage = 20;
+      em.quenchDamagePerVentedHeat = 2;
+      em.quenchArmorShred = 0.35;
+      em.quenchSlowSpeedMult = 0.45;
+      em.quenchSlowDurationTicks = 132;
+      state.turret.heat = state.turret.spec.maxHeat * 0.8;
+      state.turret.x = TURRET_X;
+      state.turret.y = TURRET_Y;
+      state.turret.aimAngle = badAngle;
+
+      // Front target directly along default -PI/2 (upward, smaller y), behind target opposite (+y)
+      const frontAsher = makeTestAsher(101, TURRET_X, TURRET_Y - 120, 200);
+      const behindAsher = makeTestAsher(102, TURRET_X, TURRET_Y + 60, 200);
+      state.ashers.push(frontAsher, behindAsher);
+
+      const events: SimEvent[] = [];
+      onThrottleChangeExpansion(state, 1, 0, events, makeDirectDamageCallbacks());
+
+      const quenchEv = events.find((e): e is QuenchConeEvent => e.type === 'quench_cone');
+      expect(quenchEv).toBeDefined();
+      expect(quenchEv!.angle).toBe(-Math.PI / 2);
+      expect(quenchEv!.hitCount).toBe(1);
+      expect(frontAsher.hp).toBeLessThan(200);
+      expect(behindAsher.hp).toBe(200);
+    }
+
+    // Part B: #35 Overkill concussion with NaN / +Infinity / -Infinity hitAngle
+    for (const badAngle of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const state = createSimState(14005);
+      const em = getOrCreateExpansionMods(state);
+      em.hasOverkillConcussion = true;
+      em.overkillTransferRatio = 0.65;
+      em.overkillRadiusRoadUnits = 65; // 48.75 px
+      em.overkillConeHalfAngleDeg = 45;
+      em.overkillArmorShred = 0.4;
+      em.overkillKnockbackRoadUnits = 0;
+      em.overkillMaxBaseDamageMult = 1.5;
+      em.overkillMaxTriggersPerTick = 2;
+      em.overkillTriggersThisTick = 0;
+
+      const deadAsher = makeTestAsher(200, TURRET_X, 400, 0);
+      const frontAsher = makeTestAsher(201, TURRET_X, 370, 200); // along -PI/2 (upward)
+      const behindAsher = makeTestAsher(202, TURRET_X, 430, 200); // opposite (+PI/2)
+      state.ashers.push(frontAsher, behindAsher);
+
+      const events: SimEvent[] = [];
+      onAsherKilledExpansion(
+        state,
+        deadAsher,
+        50,
+        'direct_projectile',
+        badAngle,
+        events,
+        makeDirectDamageCallbacks(),
+      );
+
+      const blastEv = events.find((e): e is OverkillBlastEvent => e.type === 'overkill_blast');
+      expect(blastEv).toBeDefined();
+      expect(blastEv!.angle).toBe(-Math.PI / 2);
+      expect(blastEv!.hitCount).toBe(1);
+      expect(frontAsher.hp).toBeLessThan(200);
+      expect(behindAsher.hp).toBe(200);
+    }
+  });
+
+  it('P1-2 (4): #55 onBeginTideExpansion sanitizes NaN/Infinity shoulderMaxAmmoCharges and shoulderTideStartAmmoCharges', () => {
+    const state = createSimState(14006);
+    const em = getOrCreateExpansionMods(state);
+    em.hasShoulderAutocannon = true;
+
+    em.shoulderMaxAmmoCharges = Number.NaN;
+    em.shoulderTideStartAmmoCharges = Number.NaN;
+    onBeginTideExpansion(state, []);
+    expect(Number.isFinite(em.shoulderAmmoCharges)).toBe(true);
+    expect(Number.isInteger(em.shoulderAmmoCharges)).toBe(true);
+    expect(em.shoulderAmmoCharges).toBeGreaterThanOrEqual(0);
+    expect(em.shoulderAmmoCharges).toBeLessThanOrEqual(12);
+
+    em.shoulderMaxAmmoCharges = Number.POSITIVE_INFINITY;
+    em.shoulderTideStartAmmoCharges = Number.POSITIVE_INFINITY;
+    onBeginTideExpansion(state, []);
+    expect(Number.isFinite(em.shoulderAmmoCharges)).toBe(true);
+    expect(Number.isInteger(em.shoulderAmmoCharges)).toBe(true);
+    expect(em.shoulderAmmoCharges).toBeGreaterThanOrEqual(0);
+    expect(em.shoulderAmmoCharges).toBeLessThanOrEqual(12);
+  });
+
+  it('P1-2 (5): stepExpansionTickTimers and stepDeployablesExpansion clear NaN/Infinity timers/debuffs, prune corrupted temporary entities, and preserve permanent remainingTicks === -1', () => {
+    const state = createSimState(14007);
+    state.tick = 10;
+    const em = getOrCreateExpansionMods(state);
+    em.hasGearshiftSurge = true;
+    em.hasQuenchDischarge = true;
+    em.hasBulwarkSlam = true;
+    em.hasShoulderAutocannon = true;
+    em.hasArcPylon = true;
+    em.hasPainShackle = true;
+    em.shackleBreakDistRoadUnits = 260;
+
+    em.gearshiftCooldownTicks = Number.NaN;
+    em.quenchCooldownTicks = Number.POSITIVE_INFINITY;
+    em.bulwarkCooldownTicks = Number.NaN;
+
+    const a1 = makeTestAsher(301, TURRET_X, 400, 200);
+    a1.ruptureMarkTicksLeft = Number.NaN;
+    a1.ruptureBonusRatio = 0.25;
+    a1.quenchSlowTicksLeft = Number.POSITIVE_INFINITY;
+    a1.quenchSlowSpeedMult = 0.45;
+    a1.arcAnchorTicksLeft = Number.NaN;
+
+    const a2 = makeTestAsher(302, TURRET_X + 30, 400, 200);
+    a2.ruptureMarkTicksLeft = Number.POSITIVE_INFINITY;
+    a2.ruptureBonusRatio = 0.18;
+    a2.quenchSlowTicksLeft = Number.NaN;
+    a2.quenchSlowSpeedMult = 0.5;
+    a2.arcAnchorTicksLeft = Number.POSITIVE_INFINITY;
+    state.ashers.push(a1, a2);
+
+    state.painShackles = [
+      { id: 1, aId: 301, bId: 302, remainingTicks: Number.NaN, maxTicks: 180, cooldownTicksLeft: 0 },
+      { id: 2, aId: 301, bId: 302, remainingTicks: Number.POSITIVE_INFINITY, maxTicks: 180, cooldownTicksLeft: 0 },
+      { id: 3, aId: 301, bId: 302, remainingTicks: 20, maxTicks: 180, cooldownTicksLeft: Number.NaN },
+      { id: 4, aId: 301, bId: 302, remainingTicks: 20, maxTicks: 180, cooldownTicksLeft: Number.POSITIVE_INFINITY },
+    ];
+
+    stepExpansionTickTimers(state);
+
+    expect(em.gearshiftCooldownTicks).toBe(0);
+    expect(em.quenchCooldownTicks).toBe(0);
+    expect(em.bulwarkCooldownTicks).toBe(0);
+
+    expect(a1.ruptureMarkTicksLeft).toBe(0);
+    expect(a1.ruptureBonusRatio).toBe(0);
+    expect(a1.quenchSlowTicksLeft).toBe(0);
+    expect(a1.quenchSlowSpeedMult).toBe(1);
+    expect(a1.arcAnchorTicksLeft).toBe(0);
+
+    expect(a2.ruptureMarkTicksLeft).toBe(0);
+    expect(a2.ruptureBonusRatio).toBe(0);
+    expect(a2.quenchSlowTicksLeft).toBe(0);
+    expect(a2.quenchSlowSpeedMult).toBe(1);
+    expect(a2.arcAnchorTicksLeft).toBe(0);
+
+    // Corrupted NaN / Infinity remainingTicks links must be pruned; valid links keep ticking with sanitized cooldowns
+    expect(state.painShackles.map((l) => l.id)).toEqual([3, 4]);
+    expect(state.painShackles[0]!.remainingTicks).toBe(19);
+    expect(state.painShackles[0]!.cooldownTicksLeft).toBe(0);
+    expect(state.painShackles[1]!.remainingTicks).toBe(19);
+    expect(state.painShackles[1]!.cooldownTicksLeft).toBe(0);
+
+    // stepDeployablesExpansion: permanent shoulder_autocannon stays with remainingTicks === -1;
+    // non-permanent NaN/Infinity remainingTicks pylons are pruned; corrupted cooldowns cleared to 0.
+    state.deployables = [
+      {
+        id: 401,
+        kind: 'shoulder_autocannon',
+        x: TURRET_X - 40,
+        y: TURRET_Y,
+        radius: 12,
+        permanent: true,
+        remainingTicks: -1,
+        maxTicks: -1,
+        actionCooldownTicks: Number.NaN,
+        relayCooldownTicks: Number.POSITIVE_INFINITY,
+        hp: 0,
+        maxHp: 0,
+        createdAtTick: 0,
+        side: -1,
+      },
+      {
+        id: 402,
+        kind: 'arc_pylon',
+        x: 100,
+        y: 220,
+        radius: 18,
+        permanent: false,
+        remainingTicks: Number.NaN,
+        maxTicks: 600,
+        actionCooldownTicks: 30,
+        relayCooldownTicks: 0,
+        hp: 0,
+        maxHp: 0,
+        createdAtTick: 1,
+        side: 0,
+      },
+      {
+        id: 403,
+        kind: 'arc_pylon',
+        x: 120,
+        y: 220,
+        radius: 18,
+        permanent: false,
+        remainingTicks: Number.POSITIVE_INFINITY,
+        maxTicks: 600,
+        actionCooldownTicks: 30,
+        relayCooldownTicks: 0,
+        hp: 0,
+        maxHp: 0,
+        createdAtTick: 1,
+        side: 0,
+      },
+      {
+        id: 404,
+        kind: 'arc_pylon',
+        x: 450,
+        y: 700,
+        radius: 18,
+        permanent: false,
+        remainingTicks: 100,
+        maxTicks: 600,
+        actionCooldownTicks: Number.POSITIVE_INFINITY,
+        relayCooldownTicks: Number.NaN,
+        hp: 0,
+        maxHp: 0,
+        createdAtTick: 1,
+        side: 0,
+      },
+      {
+        id: 405,
+        kind: 'arc_pylon',
+        x: 200,
+        y: 400,
+        radius: 18,
+        permanent: false,
+        remainingTicks: 50,
+        maxTicks: 600,
+        actionCooldownTicks: Number.NaN,
+        relayCooldownTicks: Number.POSITIVE_INFINITY,
+        hp: 0,
+        maxHp: 0,
+        createdAtTick: 10,
+        side: 0,
+      },
+      {
+        id: 406,
+        kind: 'arc_pylon',
+        x: 240,
+        y: 420,
+        radius: 18,
+        permanent: false,
+        remainingTicks: Number.NaN,
+        maxTicks: 600,
+        actionCooldownTicks: 10,
+        relayCooldownTicks: 0,
+        hp: 0,
+        maxHp: 0,
+        createdAtTick: 10,
+        side: 0,
+      },
+    ];
+    em.shoulderAmmoCharges = 0;
+
+    stepDeployablesExpansion(
+      state,
+      { aimX: TURRET_X, aimY: 400, holdFire: true },
+      [],
+      makeDirectDamageCallbacks(),
+    );
+
+    expect(state.deployables.map((d) => d.id)).toEqual([401, 404, 405]);
+    const permShoulder = state.deployables[0]!;
+    expect(permShoulder.permanent).toBe(true);
+    expect(permShoulder.remainingTicks).toBe(-1);
+    expect(permShoulder.actionCooldownTicks).toBe(0);
+    expect(permShoulder.relayCooldownTicks).toBe(0);
+
+    const healthyPylon = state.deployables[1]!;
+    expect(healthyPylon.remainingTicks).toBe(99);
+    expect(healthyPylon.actionCooldownTicks).toBe(0);
+    expect(healthyPylon.relayCooldownTicks).toBe(0);
+
+    const sameTickPylon = state.deployables[2]!;
+    expect(sameTickPylon.remainingTicks).toBe(50);
+    expect(sameTickPylon.actionCooldownTicks).toBe(0);
+    expect(sameTickPylon.relayCooldownTicks).toBe(0);
+  });
+
+  it('P1-2 (6): pylon relay fails closed on NaN/Infinity cooldowns & lifetimes and clamps NaN maxTargets/cooldownDuration', () => {
+    const state = createSimState(14007);
+    const em = getOrCreateExpansionMods(state);
+    em.hasArcPylon = true;
+    em.pylonRelayRadiusRoadUnits = 160;
+    em.pylonRelayDamageRatio = 0.5;
+    em.pylonRelayArmorShred = 0.45;
+    em.pylonRelayMaxTargets = 3;
+    em.pylonRelayCooldownDurationTicks = 24;
+    state.tick = 20;
+    state.ashers = [];
+    for (let i = 0; i < 6; i += 1) {
+      state.ashers.push(makeTestAsher(600 + i, 260 + i * 8, 420, 500));
+    }
+
+    const healthyPylon = {
+      id: 701,
+      kind: 'arc_pylon' as const,
+      x: 270,
+      y: 420,
+      radius: 18,
+      permanent: false,
+      remainingTicks: 120,
+      maxTicks: 600,
+      actionCooldownTicks: 10,
+      relayCooldownTicks: 0,
+      hp: 0,
+      maxHp: 0,
+      createdAtTick: 1,
+      side: 0 as const,
+    };
+    const badPylons = [
+      { ...healthyPylon, id: 702, remainingTicks: Number.NaN },
+      { ...healthyPylon, id: 703, remainingTicks: Number.POSITIVE_INFINITY },
+      { ...healthyPylon, id: 704, relayCooldownTicks: Number.NaN },
+    ];
+
+    const proj = {
+      id: 9001,
+      weaponId: 'ridgebreaker',
+      x: 270,
+      y: 420,
+      prevX: 270,
+      prevY: 460,
+      vx: 0,
+      vy: -600,
+      radius: 8,
+      damage: 40,
+      baseDamage: 40,
+      isCrit: false,
+      pierceLeft: 2,
+      piercedCount: 0,
+      bouncesLeft: 0,
+      bouncedCount: 0,
+      hitIds: [] as number[],
+      lifeTicks: 120,
+      delivery: 'pierce_slug' as const,
+      originX: TURRET_X,
+      originY: TURRET_Y,
+    };
+
+    // 1. Corrupted pylons (NaN/Infinity remainingTicks or NaN relayCooldownTicks) must never relay
+    state.deployables = badPylons;
+    em.pylonGlobalRelayCooldownTicks = 0;
+    const badPylonEvents: SimEvent[] = [];
+    expect(
+      checkProjectilePylonRelayExpansion(state, proj, badPylonEvents, makeDirectDamageCallbacks()),
+    ).toBe('none');
+    checkMortarPylonRelayExpansion(
+      state,
+      270,
+      420,
+      40,
+      50,
+      badPylonEvents,
+      makeDirectDamageCallbacks(),
+    );
+    expect(badPylonEvents.length).toBe(0);
+
+    // 2. NaN global relay cooldown must fail closed for both projectile and mortar relays
+    state.deployables = [{ ...healthyPylon }];
+    em.pylonGlobalRelayCooldownTicks = Number.NaN;
+    const nanGlobalEvents: SimEvent[] = [];
+    expect(
+      checkProjectilePylonRelayExpansion(state, proj, nanGlobalEvents, makeDirectDamageCallbacks()),
+    ).toBe('none');
+    checkMortarPylonRelayExpansion(
+      state,
+      270,
+      420,
+      40,
+      50,
+      nanGlobalEvents,
+      makeDirectDamageCallbacks(),
+    );
+    expect(nanGlobalEvents.length).toBe(0);
+
+    // 3. NaN relayMaxTargets falls back to 3 (not uncapped 6) & NaN/Infinity cooldownDuration falls back to finite 24
+    for (const badCd of [Number.NaN, Number.POSITIVE_INFINITY]) {
+      const pylon = { ...healthyPylon };
+      state.deployables = [pylon];
+      em.pylonGlobalRelayCooldownTicks = 0;
+      em.pylonRelayMaxTargets = Number.NaN;
+      em.pylonRelayCooldownDurationTicks = badCd;
+      const relayEvents: SimEvent[] = [];
+      const res = checkProjectilePylonRelayExpansion(
+        state,
+        proj,
+        relayEvents,
+        makeDirectDamageCallbacks(),
+      );
+      expect(res).toBe('relayed');
+      const arcHits = relayEvents.filter((e) => e.type === 'arc_chain');
+      expect(arcHits.length).toBe(3);
+      expect(pylon.relayCooldownTicks).toBe(24);
+      expect(em.pylonGlobalRelayCooldownTicks).toBe(24);
+    }
+  });
+
+  it('P1-2 (7): #36 stepTurretPostFireExpansion sanitizes Infinity/NaN globalEmberChargeCount and carrier emberChargeCount', () => {
+    // 1. globalEmberChargeCount = Infinity + finite carrier charges -> detonates cleanly and clears global count to finite 0
+    const s1 = createSimState(14008);
+    const em1 = getOrCreateExpansionMods(s1);
+    em1.hasEmberDetonator = true;
+    em1.emberFlatBlastDamage = 35;
+    em1.emberBaseDamageScale = 0.14;
+    em1.emberBlastRadiusRoadUnits = 95;
+    em1.emberHoldFireTicks = 29;
+    em1.emberHoldFireDetonateTicks = 30;
+    em1.globalEmberChargeCount = Number.POSITIVE_INFINITY;
+    const carrier1 = makeTestAsher(801, 270, 400, 1000);
+    carrier1.emberChargeCount = 2;
+    carrier1.emberChargeTicksLeft = 60;
+    s1.ashers = [carrier1];
+    const events1: SimEvent[] = [];
+    stepTurretPostFireExpansion(
+      s1,
+      { aimX: TURRET_X, aimY: 400, holdFire: false },
+      false,
+      false,
+      false,
+      events1,
+      makeDirectDamageCallbacks(),
+    );
+    expect(Number.isFinite(em1.globalEmberChargeCount)).toBe(true);
+    expect(em1.globalEmberChargeCount).toBe(0);
+    expect(Number.isFinite(carrier1.hp)).toBe(true);
+
+    // 1b. Oversized finite globalEmberChargeCount clamps to 10_000 and deducts detonated finite carrier charges cleanly
+    em1.globalEmberChargeCount = 20_000;
+    em1.emberHoldFireTicks = 29;
+    stepTurretPostFireExpansion(
+      s1,
+      { aimX: TURRET_X, aimY: 400, holdFire: false },
+      false,
+      false,
+      false,
+      events1,
+      makeDirectDamageCallbacks(),
+    );
+    expect(em1.globalEmberChargeCount).toBe(9_998);
+    expect(carrier1.emberChargeCount).toBe(0);
+    expect(carrier1.hp).toBeLessThan(1000);
+
+    // 2. Finite globalEmberChargeCount + carrier.emberChargeCount = Infinity -> clears corrupted carrier without Infinity damage or NaN global count
+    const s2 = createSimState(14009);
+    const em2 = getOrCreateExpansionMods(s2);
+    em2.hasEmberDetonator = true;
+    em2.emberFlatBlastDamage = 35;
+    em2.emberBaseDamageScale = 0.14;
+    em2.emberBlastRadiusRoadUnits = 95;
+    em2.emberHoldFireTicks = 29;
+    em2.emberHoldFireDetonateTicks = 30;
+    em2.globalEmberChargeCount = 5;
+    const carrier2 = makeTestAsher(802, 270, 400, 1000);
+    carrier2.emberChargeCount = Number.POSITIVE_INFINITY;
+    carrier2.emberChargeTicksLeft = 60;
+    s2.ashers = [carrier2];
+    const events2: SimEvent[] = [];
+    stepTurretPostFireExpansion(
+      s2,
+      { aimX: TURRET_X, aimY: 400, holdFire: false },
+      false,
+      false,
+      false,
+      events2,
+      makeDirectDamageCallbacks(),
+    );
+    expect(Number.isFinite(em2.globalEmberChargeCount)).toBe(true);
+    expect(em2.globalEmberChargeCount).toBe(5);
+    expect(carrier2.emberChargeCount).toBe(0);
+    expect(carrier2.hp).toBe(1000);
   });
 });
