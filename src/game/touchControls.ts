@@ -456,8 +456,9 @@ export function isInBottomBarBand(y: number): boolean {
 
 /**
  * Computes exact or touch-expanded hit rectangles for the bottom-bar throttle [-] and [+] buttons.
- * In touch mode, expands hit zones generously while guaranteeing strict non-overlap and a wide dead-zone
- * between `down`, `up` (right slop capped at 4px -> right edge <= 376), and the adjacent audio pill (default x=390).
+ * In touch mode, expands hit zones generously while guaranteeing strict non-overlap and >= 2px
+ * horizontal dead-zone clearance from `layout.badge` (when valid), between `down` and `up`, and
+ * from the adjacent audio pill (default x=390; right slop capped at 4px -> right edge <= 376).
  */
 export function getTouchThrottleHitRects(
   layout: ThrottleControlsLayout = DEFAULT_THROTTLE_CONTROLS_LAYOUT,
@@ -480,10 +481,30 @@ export function getTouchThrottleHitRects(
     innerSlop = innerGap >= 2 ? Math.min(TOUCH_SLOP_PX, Math.floor(innerGap * 0.5) - 1) : 0;
   }
 
+  const badgeValid = isValidRect(layout.badge);
+  let downInnerSlop = innerSlop;
+  let upInnerSlop = innerSlop;
+  if (badgeValid) {
+    if (downValid && layout.badge.x + layout.badge.w > layout.down.x) {
+      const downToBadgeGap = layout.badge.x - (layout.down.x + layout.down.w);
+      downInnerSlop = Math.min(
+        downInnerSlop,
+        Math.max(0, downToBadgeGap - TOUCH_BOTTOM_BAR_PILL_MIN_DEADZONE_X),
+      );
+    }
+    if (upValid && layout.badge.x < layout.up.x + layout.up.w) {
+      const badgeToUpGap = layout.up.x - (layout.badge.x + layout.badge.w);
+      upInnerSlop = Math.min(
+        upInnerSlop,
+        Math.max(0, badgeToUpGap - TOUCH_BOTTOM_BAR_PILL_MIN_DEADZONE_X),
+      );
+    }
+  }
+
   let downRect: TouchRect = EMPTY_RECT;
   if (downValid) {
     const left = Math.max(0, layout.down.x - TOUCH_SLOP_PX);
-    const right = Math.min(WORLD_WIDTH, layout.down.x + layout.down.w + innerSlop);
+    const right = Math.min(WORLD_WIDTH, layout.down.x + layout.down.w + downInnerSlop);
     const top = Math.max(0, layout.down.y - TOUCH_SLOP_PX);
     const bottom = Math.min(WORLD_HEIGHT, layout.down.y + layout.down.h + TOUCH_SLOP_PX);
     downRect = {
@@ -509,7 +530,7 @@ export function getTouchThrottleHitRects(
             : 0;
       }
     }
-    const left = Math.max(0, layout.up.x - innerSlop);
+    const left = Math.max(0, layout.up.x - upInnerSlop);
     const right = Math.min(WORLD_WIDTH, upRawRight + rightSlop);
     const top = Math.max(0, layout.up.y - TOUCH_SLOP_PX);
     const bottom = Math.min(WORLD_HEIGHT, layout.up.y + layout.up.h + TOUCH_SLOP_PX);
@@ -550,8 +571,9 @@ export function hitTestTouchThrottleControl(
 
 /**
  * Computes the exact or touch-expanded hit rectangle for the bottom-bar center throttle tier badge.
- * In touch mode, expands vertically by TOUCH_SLOP_PX (matching [-] / [+]) while enforcing a strict
- * >= 2px horizontal dead-zone clearance from getTouchThrottleHitRects(layout, true, rightGuardX).
+ * In touch mode, expands vertically by TOUCH_SLOP_PX (matching [-] / [+]) while preserving the full
+ * visible badge width when flanked by >= 2px visual gaps and enforcing strict >= 2px horizontal
+ * dead-zone clearance from getTouchThrottleHitRects(layout, true, rightGuardX).
  */
 export function getTouchThrottleBadgeHitRect(
   layout: ThrottleControlsLayout = DEFAULT_THROTTLE_CONTROLS_LAYOUT,
@@ -768,7 +790,11 @@ export class TouchInputTracker {
     }
 
     this.touchMode = false;
-    this.suppressedPointerIds.clear();
+    for (const [id, wasTouch] of this.suppressedPointerIds) {
+      if (wasTouch) {
+        this.suppressedPointerIds.delete(id);
+      }
+    }
     return true;
   }
 

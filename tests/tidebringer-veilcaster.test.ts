@@ -1067,20 +1067,20 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
     expect(tetherRes.errors.some((e) => e.includes('maxLinks'))).toBe(true);
     expect(tetherRes.errors.some((e) => e.includes('requires phase.summon'))).toBe(true);
 
-    // Invalid chargeInterrupt: threshold > 0.35, staggerSec <= 0, pushback < 0, and non-lunge_surge pressure
+    // Invalid chargeInterrupt: threshold > 0.35, staggerSec <= 0, pushback < 0, and non-interruptible pressure (escort_bulwark)
     const badInterrupt = cloneValidBundle();
     badInterrupt.tidebringers[1] = {
       ...veil,
       phases: [
-        veil.phases[0],
         {
-          ...veil.phases[1],
+          ...veil.phases[0],
           chargeInterrupt: {
             damageThresholdRatio: 0.5,
             staggerSec: 0,
             pushbackRoadUnits: -10,
           },
         },
+        veil.phases[1],
         veil.phases[2],
       ],
     };
@@ -1253,7 +1253,7 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
     expect(lethalEvs.filter((e) => e.type === 'turret_hit').length).toBe(1);
   });
 
-  it('9. [R23-3] standoff ranged_barrage Boss (stopRange > 0) at DEFENSE_LINE_Y still fires ranged_barrage instead of deadlocking at 0 melee + 0 barrage, while stopRange===0 melee Boss suppresses barrage', () => {
+  it('9. [R23-3 / Commit #89D R57-C5-2] standoff ranged_barrage Boss (stopRange > 0) at DEFENSE_LINE_Y fires ranged_barrage without melee, and stopRange===0 P3 keeps ranged_barrage alive at DEFENSE_LINE_Y for repeatable chargeInterrupt pushback', () => {
     const state = createSimState(10023, {
       totalTides: 1,
       enableUpgrades: false,
@@ -1305,8 +1305,8 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
       '[R23-3] standoff stopRange>0 Boss at DEFENSE_LINE_Y must still fire ranged_barrage (no total attack deadlock)',
     ).toBeGreaterThanOrEqual(1);
 
-    // Now push into Phase 3 (stopRange === 0, melee + ranged_barrage) at DEFENSE_LINE_Y:
-    // melee takes over and ranged_barrage stays suppressed to avoid double-dipping!
+    // [Commit #89D / R57-C5-2] Phase 3 (stopRange === 0, ranged_barrage with 4% chargeInterrupt + 65u pushback)
+    // at DEFENSE_LINE_Y keeps initiating & completing ranged_barrage so wall-pinned Bosses stay interruptible!
     boss.hp = Math.ceil(boss.maxHp * 0.35);
     state.projectiles = [];
     state.turret.fireCooldown = 0;
@@ -1334,7 +1334,10 @@ describe('Tide 10 Tidebringer #2: 灰幕铸潮者 (tidebringer-veilcaster)', () 
         }
       }
     }
-    expect(p3BarrageTriggers, '[R23-3] stopRange===0 melee Boss at wall must NOT double-dip ranged_barrage').toBe(0);
+    expect(
+      p3BarrageTriggers,
+      '[R57-C5-2] stopRange===0 Veilcaster P3 at wall keeps ranged_barrage active for repeatable 4% interrupt + 65u pushback',
+    ).toBeGreaterThanOrEqual(1);
   });
 
   it('10. [R25A-1] non-climax Tidebringer death clears transient boss markers and unlinks surviving summoned escorts (summonerBossId === undefined)', () => {

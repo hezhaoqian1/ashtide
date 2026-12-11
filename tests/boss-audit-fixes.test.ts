@@ -225,7 +225,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
   });
 
   it('[P0-1b] Knockback off wall smoothly ticks Boss melee cooldown without instant double-hit and fallback Warden resumes march', () => {
-    const wardenSpec = makeWardenSpec(25);
+    const wardenSpec = makeWardenSpec(24);
     expect(wardenSpec.isBoss).toBe(true);
     expect(wardenSpec.tidebringerId).toBeUndefined();
     expect(wardenSpec.attackCooldownSec).toBe(2.0);
@@ -233,7 +233,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     const state = createSimState(402, {
       maxHp: 500,
       enableUpgrades: false,
-      tideProvider: makeSingleGroupProvider(wardenSpec, 25, true, TURRET_X),
+      tideProvider: makeSingleGroupProvider(wardenSpec, 24, true, TURRET_X),
     });
 
     stepSim(state, IDLE_INPUT);
@@ -874,7 +874,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     }
   });
 
-  it('[Commit #6 P2-Class3] Ironspine Phase 3 parked at defenseLineY suppresses zero-distance lunge_surge and resumes once knocked back', () => {
+  it('[Commit #6 P2-Class3 / Commit #89D R57-C5-2] Ironspine Phase 3 parked at defenseLineY keeps lunge_surge telegraphs alive for chargeInterrupt wall pushback and still triggers cleanly off-wall', () => {
     const ironspineSpec = makeWardenSpec(5);
     const state = createSimState(603, {
       maxHp: 500,
@@ -905,13 +905,25 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
       }
     }
 
-    expect(parkedSurgeEvents.length).toBe(0);
-    expect(boss.telegraphKind).toBeNull();
-    expect(boss.surgeTicksLeft).toBe(0);
+    // [R57-C5-2] Wall-pinned lunge_surge Bosses still telegraph & complete surge cleanly so players can
+    // charge_interrupt and push them 70u upward off the defense line instead of losing counterplay forever.
+    expect(
+      parkedSurgeEvents.some(
+        (e) => e.type === 'boss_ability' && e.abilityKind === 'lunge_surge' && e.phase === 'telegraph',
+      ),
+    ).toBe(true);
+    expect(
+      parkedSurgeEvents.some(
+        (e) => e.type === 'boss_ability' && e.abilityKind === 'lunge_surge' && e.phase === 'trigger',
+      ),
+    ).toBe(true);
     expect(boss.y).toBe(DEFENSE_LINE_Y);
 
-    // Once knocked back off defenseLineY, Ironspine immediately initiates lunge_surge again
+    // Once knocked back off defenseLineY with cooldown ready, Ironspine also initiates lunge_surge cleanly
     boss.y = DEFENSE_LINE_Y - 40;
+    boss.telegraphKind = null;
+    boss.surgeTicksLeft = 0;
+    boss.pressureCooldownTicks = 1;
     let resumedTelegraph = false;
     for (let t = 0; t < 5; t += 1) {
       const evs = stepSim(state, IDLE_INPUT);
@@ -1475,7 +1487,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     }
   });
 
-  it('[R3 P1-2] populates TurretHitEvent.attackKind on breach/spit/melee/barrage and suppresses Phase 3 point-blank ranged_barrage stacking at defenseLineY', () => {
+  it('[R3 P1-2 / Commit #89D R57-C5-2] populates TurretHitEvent.attackKind on breach/spit/melee/barrage and keeps Phase 3 ranged_barrage telegraph & completion alive at defenseLineY', () => {
     const state = createSimState(703, {
       maxHp: 500,
       enableUpgrades: false,
@@ -1531,11 +1543,13 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
       expect(barrageHit.attackKind).toBe('barrage');
     }
 
-    // 4) Veilcaster Phase 3 parked at defenseLineY: melee fires with attackKind: 'melee', ranged_barrage is suppressed
+    // 4) [R57-C5-2] Veilcaster Phase 3 parked at defenseLineY:
+    //    melee fires with attackKind: 'melee' between barrages, while wall ranged_barrage pauses melee
+    //    during telegraph/trigger (no double-dip) and keeps 4% chargeInterrupt + 65u wall pushback alive
     boss.y = DEFENSE_LINE_Y;
     boss.telegraphKind = null;
     boss.telegraphTicksLeft = 0;
-    boss.pressureCooldownTicks = 1;
+    boss.pressureCooldownTicks = 999;
     boss.meleeAttackCooldownTicks = 1;
 
     const meleeEvs = stepSim(state, IDLE_INPUT);
@@ -1545,21 +1559,36 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
       expect(meleeHit.attackKind).toBe('melee');
     }
 
-    let parkedBarrageEvents = 0;
+    boss.pressureCooldownTicks = 1;
+    boss.meleeAttackCooldownTicks = 1;
+    const barrageStartEvs = stepSim(state, IDLE_INPUT);
+    expect(boss.telegraphKind).toBe('ranged_barrage');
+    expect(
+      barrageStartEvs.some(
+        (e) => e.type === 'turret_hit' && e.targetId === boss.id && e.attackKind === 'melee',
+      ),
+    ).toBe(false);
+
+    let parkedBarrageTriggers = 0;
     for (let t = 0; t < 120; t += 1) {
       boss.meleeAttackCooldownTicks = 999;
       const evs = stepSim(state, IDLE_INPUT);
       for (const ev of evs) {
-        if (ev.type === 'boss_ability' && ev.abilityKind === 'ranged_barrage') {
-          parkedBarrageEvents += 1;
+        if (
+          ev.type === 'boss_ability' &&
+          ev.abilityKind === 'ranged_barrage' &&
+          ev.phase === 'trigger'
+        ) {
+          parkedBarrageTriggers += 1;
         }
       }
     }
-    expect(parkedBarrageEvents).toBe(0);
-    expect(boss.telegraphKind).toBeNull();
+    expect(parkedBarrageTriggers).toBeGreaterThanOrEqual(1);
 
-    // 5) Once knocked back off defenseLineY, Veilcaster cleanly resumes ranged_barrage
+    // 5) Once knocked back off defenseLineY with cooldown ready, Veilcaster cleanly initiates ranged_barrage
     boss.y = DEFENSE_LINE_Y - 40;
+    boss.telegraphKind = null;
+    boss.pressureCooldownTicks = 1;
     let resumedBarrage = false;
     for (let t = 0; t < 5; t += 1) {
       const evs = stepSim(state, IDLE_INPUT);
@@ -1577,24 +1606,26 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     }
     expect(resumedBarrage).toBe(true);
 
-    // 6) In-flight ranged_barrage telegraph that walks onto defenseLineY before completion cancels without firing 'barrage'
+    // 6) [R57-C5-2] In-flight ranged_barrage telegraph at defenseLineY completes and fires 'barrage' instead of silently aborting
     boss.telegraphKind = 'ranged_barrage';
     boss.telegraphTicksLeft = 1;
     boss.telegraphTotalTicks = 51;
     boss.y = DEFENSE_LINE_Y;
     boss.meleeAttackCooldownTicks = 999;
-    const hpBeforeArrivalCancel = state.hp;
+    const hpBeforeArrival = state.hp;
     const arrivalEvs = stepSim(state, IDLE_INPUT);
-    expect(state.hp).toBe(hpBeforeArrivalCancel);
+    expect(state.hp).toBe(hpBeforeArrival - 9);
     expect(
       arrivalEvs.some(
         (e) =>
-          (e.type === 'boss_ability' &&
-            e.abilityKind === 'ranged_barrage' &&
-            e.phase === 'trigger') ||
-          (e.type === 'turret_hit' && e.attackKind === 'barrage'),
+          e.type === 'boss_ability' &&
+          e.abilityKind === 'ranged_barrage' &&
+          e.phase === 'trigger',
       ),
-    ).toBe(false);
+    ).toBe(true);
+    expect(
+      arrivalEvs.some((e) => e.type === 'turret_hit' && e.attackKind === 'barrage'),
+    ).toBe(true);
     expect(boss.telegraphKind).toBeNull();
   });
 
@@ -1899,7 +1930,10 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
       }
     }
     expect(interrupted).toBe(true);
-    expect(interruptVal).toBe(halfPlusShot * 2);
+    // [Commit #89K / R60-C5-1] Unshielded stationary Veilcaster P2 barrage interrupt also inflicts
+    // 3.5% maxHp bare-core overload backfire (+40 HP on T10 maxHp=1140).
+    const expectedVeilP2BareCoreBackfire = Math.round(vBoss.maxHp * 0.035);
+    expect(interruptVal).toBe(halfPlusShot * 2 + expectedVeilP2BareCoreBackfire);
     expect(vBoss.telegraphKind).toBeNull();
     expect(vBoss.telegraphTicksLeft).toBe(0);
     expect(vBoss.telegraphTotalTicks).toBe(0);
@@ -4203,19 +4237,19 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     const ashEscorts = ashSummonState.ashers.filter((a) => !a.isBoss && a.summonerBossId === ashBoss.id);
     expect(ashEscorts.length).toBe(2);
     for (const esc of ashEscorts) {
-      expect(esc.y).toBeGreaterThanOrEqual(146);
-      expect(esc.y).toBeGreaterThanOrEqual(Math.max(TOP_ENGAGE_Y, 132) + esc.radius + 2);
-      expect(esc.y - esc.radius).toBeGreaterThan(129); // Completely clear of Law Badge y=109..129
+      expect(esc.y).toBeGreaterThanOrEqual(154);
+      expect(esc.y).toBeGreaterThanOrEqual(Math.max(TOP_ENGAGE_Y, 140) + esc.radius + 2);
+      expect(esc.y - esc.radius).toBeGreaterThan(141); // Completely clear of Law Badge y=109..129 (+12px margin)
     }
 
-    // Non-law Boss (Veilcaster P2 ember-spitter) keeps exact unchanged 108+r+2=124 floor
-    // [R29-S3] Position Boss at y=188 (124 + 46 + 14 + 4) so rawRearY === 124 without penetrating Boss hitbox
+    // Non-law Boss (Veilcaster P2 ember-spitter) uses Commit #89K [R60-C3-1] 118+r+2=134 floor (+12px below y=108 bar)
+    // [R29-S3] Position Boss at y=198 (134 + 46 + 14 + 4) so rawRearY === 134 without penetrating Boss hitbox
     const veilSummonState = createSimState(2206, {
       maxHp: 500,
       enableUpgrades: false,
       tideProvider: makeEmptyHoldProvider(),
     });
-    const veilBoss = spawnAsherFromSpec(veilSummonState, makeWardenSpec(10), TURRET_X, [], 188);
+    const veilBoss = spawnAsherFromSpec(veilSummonState, makeWardenSpec(10), TURRET_X, [], 198);
     veilBoss.entranceComplete = true;
     expect(hasTidebringerRuleOverride(veilBoss)).toBe(false);
     const veilSpawned = spawnTidebringerSummons(
@@ -4238,7 +4272,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     );
     expect(veilSpawned).toBe(1);
     const veilEscort = veilSummonState.ashers.find((a) => !a.isBoss && a.summonerBossId === veilBoss.id)!;
-    expect(veilEscort.y).toBe(Math.max(TOP_ENGAGE_Y, 108) + veilEscort.radius + 2);
+    expect(veilEscort.y).toBe(Math.max(TOP_ENGAGE_Y, 118) + veilEscort.radius + 2);
 
     // 2. Knockback floor (src/sim/engine.ts): engaged Ashencrown at y=185 clamps >= max(BOSS_ENGAGE_Y, 130 + radius),
     //    already-higher Ashencrown at y=155 is never pushed forward, and non-law Breachfang keeps 108 + radius = 157.

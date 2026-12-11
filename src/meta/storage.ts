@@ -45,6 +45,8 @@ function isKnownCanonicalCardId(id: string): boolean {
   );
 }
 
+const STARTER_TURRET_ID_SET: ReadonlySet<TurretId> = new Set(STARTER_TURRET_IDS);
+const STARTER_CARD_ID_SET: ReadonlySet<string> = new Set(STARTER_CARD_IDS);
 const NON_META_CANONICAL_CARD_COUNT = [
   ...new Set([
     ...Object.keys(ALL_CARD_BY_ID),
@@ -121,19 +123,37 @@ function readFirstValidNonNegativeInt(
   return { value: fallback, valid: false };
 }
 
-function collectValidTurrets(rawTurrets: unknown, unlockedTurretSet: Set<TurretId>): boolean {
+function collectValidTurrets(
+  rawTurrets: unknown,
+  unlockedTurretSet: Set<TurretId>,
+): {
+  readonly anyValid: boolean;
+  readonly hasAllStarters: boolean;
+  readonly hasCorruptEntry: boolean;
+} {
   if (!Array.isArray(rawTurrets)) {
-    return false;
+    return { anyValid: false, hasAllStarters: false, hasCorruptEntry: true };
   }
-  let anyValidTurret = false;
+  let anyValid = false;
+  let hasCorruptEntry = false;
+  const seenStarterSet = new Set<TurretId>();
   for (let i = 0; i < rawTurrets.length; i += 1) {
     const candidate = rawTurrets[i];
     if (isValidTurretId(candidate)) {
       unlockedTurretSet.add(candidate);
-      anyValidTurret = true;
+      anyValid = true;
+      if (STARTER_TURRET_ID_SET.has(candidate)) {
+        seenStarterSet.add(candidate);
+      }
+    } else {
+      hasCorruptEntry = true;
     }
   }
-  return anyValidTurret;
+  return {
+    anyValid,
+    hasAllStarters: seenStarterSet.size === STARTER_TURRET_IDS.length,
+    hasCorruptEntry,
+  };
 }
 
 function collectValidCards(
@@ -141,11 +161,17 @@ function collectValidCards(
   knownCardSet: Set<string>,
   canonicalCardSet: Set<string>,
   extraCardSet: Set<string>,
-): boolean {
+): {
+  readonly anyKnown: boolean;
+  readonly hasAllStarters: boolean;
+  readonly hasCorruptEntry: boolean;
+} {
   if (!Array.isArray(rawCards)) {
-    return false;
+    return { anyKnown: false, hasAllStarters: false, hasCorruptEntry: true };
   }
-  let anyKnownCard = false;
+  let anyKnown = false;
+  let hasCorruptEntry = false;
+  const seenStarterSet = new Set<string>();
   for (let i = 0; i < rawCards.length; i += 1) {
     const candidate = rawCards[i];
     if (typeof candidate === 'string') {
@@ -153,12 +179,18 @@ function collectValidCards(
       if (VALID_CARD_ID_PATTERN.test(trimmed)) {
         if (Object.prototype.hasOwnProperty.call(META_CARD_UNLOCK_BY_ID, trimmed)) {
           knownCardSet.add(trimmed);
-          anyKnownCard = true;
+          anyKnown = true;
+          if (STARTER_CARD_ID_SET.has(trimmed)) {
+            seenStarterSet.add(trimmed);
+          }
         } else if (isKnownCanonicalCardId(trimmed)) {
           canonicalCardSet.add(trimmed);
-          anyKnownCard = true;
-        } else if (extraCardSet.size < MAX_UNLOCKED_CARDS) {
-          extraCardSet.add(trimmed);
+          anyKnown = true;
+        } else {
+          hasCorruptEntry = true;
+          if (extraCardSet.size < MAX_UNLOCKED_CARDS) {
+            extraCardSet.add(trimmed);
+          }
         }
         if (
           knownCardSet.size >= META_CARD_UNLOCKS.length &&
@@ -167,10 +199,18 @@ function collectValidCards(
         ) {
           break;
         }
+      } else {
+        hasCorruptEntry = true;
       }
+    } else {
+      hasCorruptEntry = true;
     }
   }
-  return anyKnownCard;
+  return {
+    anyKnown,
+    hasAllStarters: seenStarterSet.size === STARTER_CARD_IDS.length,
+    hasCorruptEntry,
+  };
 }
 
 function readVersionNumber(value: unknown, fallback: number): number {
@@ -299,8 +339,12 @@ interface InternalMigrationResult {
   readonly hasExplicitOnboarding: boolean;
   readonly onboardingSynthesizedFromProgress: boolean;
   readonly hasExplicitMonotonicFields: boolean;
-  readonly hasExplicitRunHistory: boolean;
-  readonly hasExplicitCards: boolean;
+  readonly hasExplicitAshAccounting: boolean;
+  readonly hasValidVictories: boolean;
+  readonly hasValidBestTide: boolean;
+  readonly hasValidTotalKills: boolean;
+  readonly hasIntactTurretList: boolean;
+  readonly hasIntactCardList: boolean;
   readonly hasAllBonusLevels: boolean;
 }
 
@@ -319,8 +363,12 @@ function inspectAndMigrateMetaSave(
       hasExplicitOnboarding: false,
       onboardingSynthesizedFromProgress: false,
       hasExplicitMonotonicFields: false,
-      hasExplicitRunHistory: false,
-      hasExplicitCards: false,
+      hasExplicitAshAccounting: false,
+      hasValidVictories: false,
+      hasValidBestTide: false,
+      hasValidTotalKills: false,
+      hasIntactTurretList: false,
+      hasIntactCardList: false,
       hasAllBonusLevels: false,
     };
   }
@@ -352,11 +400,23 @@ function inspectAndMigrateMetaSave(
     salvagedAnyField = true;
   }
 
-  const totalAshParsed = readFirstValidNonNegativeInt(
-    src,
-    ['totalAshEarned', 'lifetimeAsh'],
-    ashParsed.value,
-  );
+  const hasPrimaryTotalAshField = hasOwn(src, 'totalAshEarned');
+  const primaryTotalAshParsed = hasPrimaryTotalAshField
+    ? readNonNegativeInt(src.totalAshEarned, ashParsed.value)
+    : { value: ashParsed.value, valid: false };
+  const hasLegacyTotalAshField = hasOwn(src, 'lifetimeAsh');
+  const legacyTotalAshParsed = hasLegacyTotalAshField
+    ? readNonNegativeInt(src.lifetimeAsh, ashParsed.value)
+    : { value: ashParsed.value, valid: false };
+  const totalAshParsed = primaryTotalAshParsed.valid
+    ? primaryTotalAshParsed
+    : legacyTotalAshParsed;
+  const hasReliableTotalAsh = hasPrimaryTotalAshField
+    ? primaryTotalAshParsed.valid &&
+      (!ashParsed.valid || primaryTotalAshParsed.value >= ashParsed.value) &&
+      (!hasLegacyTotalAshField || legacyTotalAshParsed.valid)
+    : legacyTotalAshParsed.valid &&
+      (!ashParsed.valid || legacyTotalAshParsed.value >= ashParsed.value);
   if (totalAshParsed.valid) {
     salvagedAnyField = true;
   }
@@ -364,14 +424,31 @@ function inspectAndMigrateMetaSave(
 
   const unlockedTurretSet = new Set<TurretId>(STARTER_TURRET_IDS);
   let anyValidTurret = false;
+  let anyCorruptTurretField = false;
   if (hasOwn(src, 'unlockedTurretIds')) {
-    if (collectValidTurrets(src.unlockedTurretIds, unlockedTurretSet)) {
+    const primaryTurrets = collectValidTurrets(src.unlockedTurretIds, unlockedTurretSet);
+    if (primaryTurrets.anyValid) {
       anyValidTurret = true;
+    }
+    if (
+      !primaryTurrets.anyValid ||
+      !primaryTurrets.hasAllStarters ||
+      primaryTurrets.hasCorruptEntry
+    ) {
+      anyCorruptTurretField = true;
     }
   }
   if (hasOwn(src, 'unlockedTurrets')) {
-    if (collectValidTurrets(src.unlockedTurrets, unlockedTurretSet)) {
+    const legacyTurrets = collectValidTurrets(src.unlockedTurrets, unlockedTurretSet);
+    if (legacyTurrets.anyValid) {
       anyValidTurret = true;
+    }
+    if (
+      !legacyTurrets.anyValid ||
+      !legacyTurrets.hasAllStarters ||
+      legacyTurrets.hasCorruptEntry
+    ) {
+      anyCorruptTurretField = true;
     }
   }
   if (anyValidTurret) {
@@ -382,6 +459,7 @@ function inspectAndMigrateMetaSave(
   let selectedTurretId: TurretId = STARTER_TURRET_ID;
   let hasValidSelectedTurret = false;
   let rawSelectedTurretId: TurretId | null = null;
+  let anyValidSelectedTurretMissingFromList = false;
   const selectedTurretKeys = ['selectedTurretId', 'selectedTurret'] as const;
   for (let i = 0; i < selectedTurretKeys.length; i += 1) {
     const key = selectedTurretKeys[i]!;
@@ -392,33 +470,69 @@ function inspectAndMigrateMetaSave(
           rawSelectedTurretId = candidate;
         }
         if (unlockedTurretSet.has(candidate)) {
-          selectedTurretId = candidate;
-          hasValidSelectedTurret = true;
-          salvagedAnyField = true;
-          rawSelectedTurretId = candidate;
-          break;
+          if (!hasValidSelectedTurret) {
+            selectedTurretId = candidate;
+            hasValidSelectedTurret = true;
+            salvagedAnyField = true;
+            rawSelectedTurretId = candidate;
+          }
+        } else {
+          anyValidSelectedTurretMissingFromList = true;
         }
       }
     }
   }
+  const hasIntactTurretList =
+    anyValidTurret &&
+    !anyCorruptTurretField &&
+    !anyValidSelectedTurretMissingFromList &&
+    (rawSelectedTurretId === null || hasValidSelectedTurret);
 
   const knownCardSet = new Set<string>(STARTER_CARD_IDS);
   const canonicalCardSet = new Set<string>();
   const extraCardSet = new Set<string>();
   let anyKnownCard = false;
+  let anyCorruptCardField = false;
   if (hasOwn(src, 'unlockedCardIds')) {
-    if (collectValidCards(src.unlockedCardIds, knownCardSet, canonicalCardSet, extraCardSet)) {
+    const primaryCards = collectValidCards(
+      src.unlockedCardIds,
+      knownCardSet,
+      canonicalCardSet,
+      extraCardSet,
+    );
+    if (primaryCards.anyKnown) {
       anyKnownCard = true;
+    }
+    if (
+      !primaryCards.anyKnown ||
+      !primaryCards.hasAllStarters ||
+      primaryCards.hasCorruptEntry
+    ) {
+      anyCorruptCardField = true;
     }
   }
   if (hasOwn(src, 'unlockedCards')) {
-    if (collectValidCards(src.unlockedCards, knownCardSet, canonicalCardSet, extraCardSet)) {
+    const legacyCards = collectValidCards(
+      src.unlockedCards,
+      knownCardSet,
+      canonicalCardSet,
+      extraCardSet,
+    );
+    if (legacyCards.anyKnown) {
       anyKnownCard = true;
+    }
+    if (
+      !legacyCards.anyKnown ||
+      !legacyCards.hasAllStarters ||
+      legacyCards.hasCorruptEntry
+    ) {
+      anyCorruptCardField = true;
     }
   }
   if (anyKnownCard) {
     salvagedAnyField = true;
   }
+  const hasIntactCardList = anyKnownCard && !anyCorruptCardField;
   const unlockedCardIds: string[] = Array.from(knownCardSet);
   if (unlockedCardIds.length > MAX_UNLOCKED_CARDS) {
     unlockedCardIds.length = MAX_UNLOCKED_CARDS;
@@ -443,11 +557,18 @@ function inspectAndMigrateMetaSave(
     cooling_manifold: 0,
     ash_salvage: 0,
   };
+  const hasPrimaryBonusesField = hasOwn(src, 'bonusLevels');
+  const hasLegacyBonusesField = hasOwn(src, 'bonuses');
   const primaryBonuses =
-    hasOwn(src, 'bonusLevels') && isPlainObject(src.bonusLevels) ? src.bonusLevels : null;
+    hasPrimaryBonusesField && isPlainObject(src.bonusLevels) ? src.bonusLevels : null;
   const legacyBonuses =
-    hasOwn(src, 'bonuses') && isPlainObject(src.bonuses) ? src.bonuses : null;
+    hasLegacyBonusesField && isPlainObject(src.bonuses) ? src.bonuses : null;
+  let anyCorruptBonusField =
+    (hasPrimaryBonusesField && primaryBonuses === null) ||
+    (hasLegacyBonusesField && legacyBonuses === null);
   let validBonusLevelCount = 0;
+  let primaryValidBonusCount = 0;
+  let legacyValidBonusCount = 0;
   for (let i = 0; i < META_BONUS_IDS.length; i += 1) {
     const bonusId: MetaBonusId = META_BONUS_IDS[i]!;
     const maxLevel = META_BONUS_BY_ID[bonusId].maxLevel;
@@ -456,10 +577,21 @@ function inspectAndMigrateMetaSave(
       const fromPrimary = readNonNegativeInt(primaryBonuses[bonusId], 0, maxLevel);
       if (fromPrimary.valid) {
         parsed = fromPrimary;
+        primaryValidBonusCount += 1;
+      } else {
+        anyCorruptBonusField = true;
       }
     }
-    if (!parsed.valid && legacyBonuses !== null && hasOwn(legacyBonuses, bonusId)) {
-      parsed = readNonNegativeInt(legacyBonuses[bonusId], 0, maxLevel);
+    if (legacyBonuses !== null && hasOwn(legacyBonuses, bonusId)) {
+      const fromLegacy = readNonNegativeInt(legacyBonuses[bonusId], 0, maxLevel);
+      if (!fromLegacy.valid) {
+        anyCorruptBonusField = true;
+      } else {
+        legacyValidBonusCount += 1;
+        if (!parsed.valid) {
+          parsed = fromLegacy;
+        }
+      }
     }
     bonusLevels[bonusId] = parsed.value;
     if (parsed.valid) {
@@ -468,23 +600,35 @@ function inspectAndMigrateMetaSave(
     }
   }
   const hasValidBonusLevel = validBonusLevelCount > 0;
-  const hasAllBonusLevels = validBonusLevelCount === META_BONUS_IDS.length;
+  const hasAllBonusLevels =
+    !anyCorruptBonusField &&
+    (hasPrimaryBonusesField
+      ? primaryBonuses !== null && primaryValidBonusCount === META_BONUS_IDS.length
+      : legacyBonuses !== null && legacyValidBonusCount === META_BONUS_IDS.length);
 
-  const nestedStats = hasOwn(src, 'stats') && isPlainObject(src.stats) ? src.stats : null;
+  const hasStatsField = hasOwn(src, 'stats');
+  const nestedStats = hasStatsField && isPlainObject(src.stats) ? src.stats : null;
   const readStatInt = (
     key: 'runsCompleted' | 'victories' | 'bestTide' | 'totalKills',
     max = MAX_SAFE_META_INT,
-  ): { readonly value: number; readonly valid: boolean } => {
-    if (nestedStats !== null && hasOwn(nestedStats, key)) {
-      const fromNested = readNonNegativeInt(nestedStats[key], 0, max);
-      if (fromNested.valid) {
-        return fromNested;
-      }
-    }
-    if (hasOwn(src, key)) {
-      return readNonNegativeInt(src[key], 0, max);
-    }
-    return { value: 0, valid: false };
+  ): { readonly value: number; readonly valid: boolean; readonly reliable: boolean } => {
+    const hasNestedKey = nestedStats !== null && hasOwn(nestedStats, key);
+    const fromNested = hasNestedKey
+      ? readNonNegativeInt(nestedStats[key], 0, max)
+      : { value: 0, valid: false };
+    const hasTopLevelKey = hasOwn(src, key);
+    const fromTopLevel = hasTopLevelKey
+      ? readNonNegativeInt(src[key], 0, max)
+      : { value: 0, valid: false };
+    const best = fromNested.valid ? fromNested : fromTopLevel;
+    const reliable = hasStatsField
+      ? nestedStats !== null && fromNested.valid && (!hasTopLevelKey || fromTopLevel.valid)
+      : fromTopLevel.valid;
+    return {
+      value: best.value,
+      valid: best.valid,
+      reliable,
+    };
   };
   const runsParsed = readStatInt('runsCompleted');
   const victoriesParsed = readStatInt('victories');
@@ -590,9 +734,12 @@ function inspectAndMigrateMetaSave(
     }
   }
 
-  const hasExplicitRunHistory = totalAshParsed.valid || hasValidStats;
+  const hasReliableRunsCompleted =
+    runsParsed.reliable &&
+    (!victoriesParsed.valid || runsParsed.value >= victoriesParsed.value);
+  const hasExplicitAshAccounting = hasReliableTotalAsh || hasReliableRunsCompleted;
   const hasExplicitMonotonicFields =
-    hasExplicitRunHistory || anyValidTurret || anyKnownCard || hasValidBonusLevel;
+    hasExplicitAshAccounting || hasValidStats || anyValidTurret || anyKnownCard || hasValidBonusLevel;
 
   return {
     data: {
@@ -619,8 +766,12 @@ function inspectAndMigrateMetaSave(
     hasExplicitOnboarding,
     onboardingSynthesizedFromProgress,
     hasExplicitMonotonicFields,
-    hasExplicitRunHistory,
-    hasExplicitCards: anyKnownCard,
+    hasExplicitAshAccounting,
+    hasValidVictories: victoriesParsed.reliable,
+    hasValidBestTide: bestTideParsed.reliable,
+    hasValidTotalKills: totalKillsParsed.reliable,
+    hasIntactTurretList,
+    hasIntactCardList,
     hasAllBonusLevels,
   };
 }
@@ -896,6 +1047,9 @@ function shouldMirrorFutureToBackup(
   primary: FutureSaveInfo,
   backup: FutureSaveInfo,
   backupIsValidEnvelope = false,
+  rawPrimary: string | null = null,
+  rawBackup: string | null = null,
+  rawFutureArchive: string | null = null,
 ): boolean {
   if (!primary.isFuture) {
     return false;
@@ -903,7 +1057,34 @@ function shouldMirrorFutureToBackup(
   if (!primary.enveloped && backupIsValidEnvelope) {
     return false;
   }
-  return compareFuturePrecedence(primary, backup) >= 0;
+  const precedence = compareFuturePrecedence(primary, backup);
+  if (precedence > 0) {
+    return true;
+  }
+  if (precedence < 0) {
+    return false;
+  }
+  if (!primary.enveloped) {
+    return false;
+  }
+  if (rawBackup !== null && rawPrimary !== null && rawBackup === rawPrimary) {
+    return true;
+  }
+  if (
+    rawBackup !== null &&
+    rawPrimary !== null &&
+    isEqualPrecedenceFutureBackupSubsumedByArchive(rawBackup, rawPrimary)
+  ) {
+    return true;
+  }
+  if (
+    rawBackup !== null &&
+    rawFutureArchive !== null &&
+    isFutureBackupAlreadyArchivedOrSuperseded(rawBackup, rawFutureArchive)
+  ) {
+    return true;
+  }
+  return false;
 }
 
 function isAuthoritativePrimaryRaw(raw: string | null, primaryFuture: FutureSaveInfo): boolean {
@@ -925,6 +1106,429 @@ function isAuthoritativePrimaryRaw(raw: string | null, primaryFuture: FutureSave
     return true;
   }
   return false;
+}
+
+const NEG_ZERO_SENTINEL = Symbol('-0');
+const META_BONUS_ID_SET: ReadonlySet<string> = new Set(META_BONUS_IDS);
+const RECOGNIZED_STAT_KEYS: ReadonlySet<string> = new Set([
+  'runsCompleted',
+  'victories',
+  'bestTide',
+  'totalKills',
+]);
+const RECOGNIZED_ONBOARDING_KEYS: ReadonlySet<string> = new Set([
+  'completed',
+  'aimed',
+  'shiftedThrottle',
+  'pickedCard',
+]);
+const RECOGNIZED_ARRAY_KEYS: ReadonlySet<string> = new Set([
+  'unlockedTurretIds',
+  'unlockedTurrets',
+  'unlockedCardIds',
+  'unlockedCards',
+]);
+const RECOGNIZED_BONUS_CONTAINER_KEYS: ReadonlySet<string> = new Set([
+  'bonusLevels',
+  'bonuses',
+]);
+const RECOGNIZED_SELECTED_TURRET_KEYS: ReadonlySet<string> = new Set([
+  'selectedTurretId',
+  'selectedTurret',
+]);
+
+function isJsonPrimitive(value: unknown): value is string | number | boolean | null {
+  return (
+    value === null ||
+    typeof value === 'string' ||
+    typeof value === 'number' ||
+    typeof value === 'boolean'
+  );
+}
+
+function isNonNegativeFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+function isFutureValueSubsumed(backupValue: unknown, archiveValue: unknown): boolean {
+  if (isJsonPrimitive(backupValue)) {
+    return Object.is(backupValue, archiveValue);
+  }
+  if (Array.isArray(backupValue)) {
+    if (!Array.isArray(archiveValue)) {
+      return false;
+    }
+    let allPrimitives = true;
+    for (let i = 0; i < backupValue.length; i += 1) {
+      if (!isJsonPrimitive(backupValue[i])) {
+        allPrimitives = false;
+        break;
+      }
+    }
+    if (allPrimitives) {
+      for (let i = 0; i < archiveValue.length; i += 1) {
+        if (!isJsonPrimitive(archiveValue[i])) {
+          allPrimitives = false;
+          break;
+        }
+      }
+    }
+    if (!allPrimitives) {
+      return canonicalStringify(backupValue) === canonicalStringify(archiveValue);
+    }
+    if (backupValue.length > archiveValue.length) {
+      return false;
+    }
+    const archiveCounts = new Map<unknown, number>();
+    for (let i = 0; i < archiveValue.length; i += 1) {
+      const el = archiveValue[i];
+      const key = Object.is(el, -0) ? NEG_ZERO_SENTINEL : el;
+      archiveCounts.set(key, (archiveCounts.get(key) ?? 0) + 1);
+    }
+    for (let i = 0; i < backupValue.length; i += 1) {
+      const el = backupValue[i];
+      const key = Object.is(el, -0) ? NEG_ZERO_SENTINEL : el;
+      const remaining = archiveCounts.get(key) ?? 0;
+      if (remaining <= 0) {
+        return false;
+      }
+      archiveCounts.set(key, remaining - 1);
+    }
+    return true;
+  }
+  if (isPlainObject(backupValue)) {
+    return (
+      isPlainObject(archiveValue) &&
+      canonicalStringify(backupValue) === canonicalStringify(archiveValue)
+    );
+  }
+  return false;
+}
+
+/**
+ * Conservative, fail-closed subsumption check for two distinct equal-precedence checksummed
+ * future-schema envelopes (`rawBackup` in `.bak` vs `rawFutureArchive` in `future.bak`).
+ *
+ * Returns `true` ONLY when `rawFutureArchive` provably supersedes `rawBackup` across all
+ * known monotonic progression axes AND strictly subsumes every unknown/future field (including
+ * nested unknown keys and raw unlock arrays). Returns `false` on any parse failure, divergence,
+ * non-plain payload, or ambiguity so conflicting future saves are never silently overwritten.
+ */
+function isEqualPrecedenceFutureBackupSubsumedByArchive(
+  rawBackup: string,
+  rawFutureArchive: string,
+): boolean {
+  const parsedBackup = safeParseJson(rawBackup);
+  const parsedArchive = safeParseJson(rawFutureArchive);
+  if (!parsedBackup.ok || !parsedArchive.ok) {
+    return false;
+  }
+  const backupEnv = verifyMetaEnvelope(parsedBackup.value);
+  const archiveEnv = verifyMetaEnvelope(parsedArchive.value);
+  if (
+    !backupEnv.valid ||
+    !archiveEnv.valid ||
+    backupEnv.payload === undefined ||
+    archiveEnv.payload === undefined ||
+    !isPlainObject(parsedBackup.value) ||
+    !isPlainObject(parsedArchive.value) ||
+    !isPlainObject(backupEnv.payload) ||
+    !isPlainObject(archiveEnv.payload)
+  ) {
+    return false;
+  }
+  const backupPayload = backupEnv.payload;
+  const archivePayload = archiveEnv.payload;
+  const backupEffectiveVersion = Math.max(backupEnv.version, readPayloadVersion(backupPayload, 0));
+  const archiveEffectiveVersion = Math.max(
+    archiveEnv.version,
+    readPayloadVersion(archivePayload, 0),
+  );
+  if (
+    backupEffectiveVersion <= META_SAVE_SCHEMA_VERSION ||
+    backupEffectiveVersion !== archiveEffectiveVersion ||
+    backupEnv.version > archiveEnv.version
+  ) {
+    return false;
+  }
+
+  // Exact duplicate save serialized with different whitespace or JSON key ordering.
+  if (canonicalStringify(parsedBackup.value) === canonicalStringify(parsedArchive.value)) {
+    return true;
+  }
+
+  // Verify any extra top-level future envelope metadata is strictly preserved in the archive.
+  const backupEnvelopeKeys = Object.keys(parsedBackup.value);
+  for (let i = 0; i < backupEnvelopeKeys.length; i += 1) {
+    const envKey = backupEnvelopeKeys[i]!;
+    if (envKey === 'v' || envKey === 'checksum' || envKey === 'payload') {
+      continue;
+    }
+    if (
+      !hasOwn(parsedArchive.value, envKey) ||
+      !isFutureValueSubsumed(parsedBackup.value[envKey], parsedArchive.value[envKey])
+    ) {
+      return false;
+    }
+  }
+
+  const migratedBackup = inspectAndMigrateMetaSave(backupPayload, backupEffectiveVersion).data;
+  const migratedArchive = inspectAndMigrateMetaSave(archivePayload, archiveEffectiveVersion).data;
+  if (
+    !isStrictlyStaleMetaSnapshot(migratedBackup, migratedArchive, {
+      includeOnboarding: true,
+      metaGatedCardsOnly: false,
+    })
+  ) {
+    return false;
+  }
+
+  const rawArchiveTotalAsh =
+    hasOwn(archivePayload, 'totalAshEarned') &&
+    isNonNegativeFiniteNumber(archivePayload.totalAshEarned)
+      ? archivePayload.totalAshEarned
+      : -1;
+  const rawArchiveLifetimeAsh =
+    hasOwn(archivePayload, 'lifetimeAsh') &&
+    isNonNegativeFiniteNumber(archivePayload.lifetimeAsh)
+      ? archivePayload.lifetimeAsh
+      : -1;
+  const rawArchiveAsh =
+    hasOwn(archivePayload, 'ash') && isNonNegativeFiniteNumber(archivePayload.ash)
+      ? archivePayload.ash
+      : -1;
+  const rawArchivePrimaryTotalAsh =
+    rawArchiveTotalAsh >= 0 ? rawArchiveTotalAsh : rawArchiveLifetimeAsh;
+  const rawArchiveMaxTotalAsh = Math.max(rawArchivePrimaryTotalAsh, rawArchiveAsh);
+
+  const backupKeys = Object.keys(backupPayload);
+  for (let i = 0; i < backupKeys.length; i += 1) {
+    const key = backupKeys[i]!;
+    const backupVal = backupPayload[key];
+    if (!RECOGNIZED_SAVE_KEYS.has(key)) {
+      if (!hasOwn(archivePayload, key) || !isFutureValueSubsumed(backupVal, archivePayload[key])) {
+        return false;
+      }
+      continue;
+    }
+    if (key === 'schemaVersion' || key === 'version') {
+      if (!hasOwn(archivePayload, key)) {
+        return false;
+      }
+      const archiveVal = archivePayload[key];
+      if (
+        typeof backupVal === 'number' &&
+        Number.isInteger(backupVal) &&
+        backupVal >= 0 &&
+        typeof archiveVal === 'number' &&
+        Number.isInteger(archiveVal) &&
+        archiveVal >= 0
+      ) {
+        if (backupVal > archiveVal) {
+          return false;
+        }
+      } else if (!isFutureValueSubsumed(backupVal, archiveVal)) {
+        return false;
+      }
+      continue;
+    }
+    if (key === 'totalAshEarned' || key === 'lifetimeAsh') {
+      if (!hasOwn(archivePayload, key)) {
+        return false;
+      }
+      const archiveVal = archivePayload[key];
+      if (isNonNegativeFiniteNumber(backupVal) && isNonNegativeFiniteNumber(archiveVal)) {
+        if (backupVal > archiveVal) {
+          return false;
+        }
+      } else if (!isFutureValueSubsumed(backupVal, archiveVal)) {
+        return false;
+      }
+      continue;
+    }
+    if (key === 'ash') {
+      if (!hasOwn(archivePayload, 'ash')) {
+        return false;
+      }
+      const archiveVal = archivePayload.ash;
+      if (isNonNegativeFiniteNumber(backupVal) && isNonNegativeFiniteNumber(archiveVal)) {
+        if (backupVal > rawArchiveMaxTotalAsh) {
+          return false;
+        }
+      } else if (!isFutureValueSubsumed(backupVal, archiveVal)) {
+        return false;
+      }
+      continue;
+    }
+    if (key === 'currency' || key === 'ashBalance') {
+      if (!hasOwn(archivePayload, key) || !isFutureValueSubsumed(backupVal, archivePayload[key])) {
+        return false;
+      }
+      continue;
+    }
+    if (key === 'tutorialCompleted') {
+      if (!hasOwn(archivePayload, 'tutorialCompleted')) {
+        return false;
+      }
+      const archiveVal = archivePayload.tutorialCompleted;
+      if (typeof backupVal === 'boolean' && typeof archiveVal === 'boolean') {
+        if (backupVal && !archiveVal) {
+          return false;
+        }
+      } else if (!isFutureValueSubsumed(backupVal, archiveVal)) {
+        return false;
+      }
+      continue;
+    }
+    if (RECOGNIZED_ARRAY_KEYS.has(key)) {
+      if (!hasOwn(archivePayload, key) || !isFutureValueSubsumed(backupVal, archivePayload[key])) {
+        return false;
+      }
+      continue;
+    }
+    if (RECOGNIZED_SELECTED_TURRET_KEYS.has(key)) {
+      if (typeof backupVal === 'string') {
+        const isStarter = STARTER_TURRET_ID_SET.has(backupVal as TurretId);
+        const matchedSelected =
+          hasOwn(archivePayload, key) && archivePayload[key] === backupVal;
+        const inArchiveTurrets =
+          (hasOwn(archivePayload, 'unlockedTurretIds') &&
+            Array.isArray(archivePayload.unlockedTurretIds) &&
+            archivePayload.unlockedTurretIds.includes(backupVal)) ||
+          (hasOwn(archivePayload, 'unlockedTurrets') &&
+            Array.isArray(archivePayload.unlockedTurrets) &&
+            archivePayload.unlockedTurrets.includes(backupVal));
+        if (!isStarter && !matchedSelected && !inArchiveTurrets) {
+          return false;
+        }
+      } else if (
+        !hasOwn(archivePayload, key) ||
+        !isFutureValueSubsumed(backupVal, archivePayload[key])
+      ) {
+        return false;
+      }
+      continue;
+    }
+    if (RECOGNIZED_BONUS_CONTAINER_KEYS.has(key)) {
+      if (!hasOwn(archivePayload, key)) {
+        return false;
+      }
+      const archiveVal = archivePayload[key];
+      if (!isPlainObject(backupVal) || !isPlainObject(archiveVal)) {
+        if (!isFutureValueSubsumed(backupVal, archiveVal)) {
+          return false;
+        }
+        continue;
+      }
+      const nestedKeys = Object.keys(backupVal);
+      for (let j = 0; j < nestedKeys.length; j += 1) {
+        const nk = nestedKeys[j]!;
+        if (!hasOwn(archiveVal, nk)) {
+          return false;
+        }
+        const bNested = backupVal[nk];
+        const aNested = archiveVal[nk];
+        if (META_BONUS_ID_SET.has(nk)) {
+          if (isNonNegativeFiniteNumber(bNested) && isNonNegativeFiniteNumber(aNested)) {
+            if (bNested > aNested) {
+              return false;
+            }
+          } else if (!isFutureValueSubsumed(bNested, aNested)) {
+            return false;
+          }
+        } else if (!isFutureValueSubsumed(bNested, aNested)) {
+          return false;
+        }
+      }
+      continue;
+    }
+    if (key === 'stats') {
+      if (!hasOwn(archivePayload, 'stats')) {
+        return false;
+      }
+      const archiveVal = archivePayload.stats;
+      if (!isPlainObject(backupVal) || !isPlainObject(archiveVal)) {
+        if (!isFutureValueSubsumed(backupVal, archiveVal)) {
+          return false;
+        }
+        continue;
+      }
+      const nestedKeys = Object.keys(backupVal);
+      for (let j = 0; j < nestedKeys.length; j += 1) {
+        const nk = nestedKeys[j]!;
+        if (!hasOwn(archiveVal, nk)) {
+          return false;
+        }
+        const bNested = backupVal[nk];
+        const aNested = archiveVal[nk];
+        if (RECOGNIZED_STAT_KEYS.has(nk)) {
+          if (isNonNegativeFiniteNumber(bNested) && isNonNegativeFiniteNumber(aNested)) {
+            if (bNested > aNested) {
+              return false;
+            }
+          } else if (!isFutureValueSubsumed(bNested, aNested)) {
+            return false;
+          }
+        } else if (!isFutureValueSubsumed(bNested, aNested)) {
+          return false;
+        }
+      }
+      continue;
+    }
+    if (key === 'onboarding') {
+      if (!hasOwn(archivePayload, 'onboarding')) {
+        return false;
+      }
+      const archiveVal = archivePayload.onboarding;
+      if (!isPlainObject(backupVal) || !isPlainObject(archiveVal)) {
+        if (!isFutureValueSubsumed(backupVal, archiveVal)) {
+          return false;
+        }
+        continue;
+      }
+      const nestedKeys = Object.keys(backupVal);
+      for (let j = 0; j < nestedKeys.length; j += 1) {
+        const nk = nestedKeys[j]!;
+        if (!hasOwn(archiveVal, nk)) {
+          return false;
+        }
+        const bNested = backupVal[nk];
+        const aNested = archiveVal[nk];
+        if (RECOGNIZED_ONBOARDING_KEYS.has(nk)) {
+          if (typeof bNested === 'boolean' && typeof aNested === 'boolean') {
+            if (bNested && !aNested) {
+              return false;
+            }
+          } else if (!isFutureValueSubsumed(bNested, aNested)) {
+            return false;
+          }
+        } else if (!isFutureValueSubsumed(bNested, aNested)) {
+          return false;
+        }
+      }
+      continue;
+    }
+    if (RECOGNIZED_STAT_KEYS.has(key)) {
+      const archiveStat = hasOwn(archivePayload, key)
+        ? archivePayload[key]
+        : hasOwn(archivePayload, 'stats') &&
+            isPlainObject(archivePayload.stats) &&
+            hasOwn(archivePayload.stats, key)
+          ? archivePayload.stats[key]
+          : undefined;
+      if (isNonNegativeFiniteNumber(backupVal) && isNonNegativeFiniteNumber(archiveStat)) {
+        if (backupVal > archiveStat) {
+          return false;
+        }
+      } else if (!isFutureValueSubsumed(backupVal, archiveStat)) {
+        return false;
+      }
+      continue;
+    }
+    return false;
+  }
+
+  return true;
 }
 
 function selectFutureArchivePayload(
@@ -1105,6 +1709,7 @@ export function isFutureMetaSaveRaw(raw: string | null): boolean {
 export function canRetryMirrorOverFutureBackup(
   targetRaw: string,
   rawBackup: string,
+  rawFutureArchive: string | null = null,
 ): boolean {
   const targetFuture = inspectFutureSaveRaw(targetRaw);
   if (!targetFuture.isFuture) {
@@ -1115,17 +1720,38 @@ export function canRetryMirrorOverFutureBackup(
     targetFuture,
     backupFuture,
     isValidChecksummedEnvelopeRaw(rawBackup),
+    targetRaw,
+    rawBackup,
+    rawFutureArchive,
   );
 }
 
 /**
+ * Pure precedence check returning `true` iff both `rawA` and `rawB` are recognized
+ * future-schema saves with identical precedence (same envelope status and effective schema version).
+ */
+export function isEqualPrecedenceFutureRawPair(
+  rawA: string | null,
+  rawB: string | null,
+): boolean {
+  if (rawA === null || rawB === null) {
+    return false;
+  }
+  const infoA = inspectFutureSaveRaw(rawA);
+  const infoB = inspectFutureSaveRaw(rawB);
+  return infoA.isFuture && infoB.isFuture && compareFuturePrecedence(infoA, infoB) === 0;
+}
+
+/**
  * Pure precedence check verifying whether a future-schema `.bak` payload (`rawBackup`)
- * is already safely archived verbatim in `META_SAVE_FUTURE_BACKUP_KEY` (`rawFutureArchive`)
- * or strictly superseded by a higher-precedence future archive.
+ * is already safely archived verbatim in `META_SAVE_FUTURE_BACKUP_KEY` (`rawFutureArchive`),
+ * strictly superseded by a higher-precedence future archive, or strictly subsumed by an
+ * equal-precedence checksummed future-schema envelope archive.
  *
- * Returns `false` when `rawFutureArchive === null`, when either side is not a recognized
- * future save, or when `rawFutureArchive` has equal-or-lower precedence (so equal-precedence
- * divergent saves remain protected against silent data loss).
+ * Preserves zero-parse fast paths (`rawFutureArchive === null` -> `false`,
+ * `rawFutureArchive === rawBackup` -> `true`) and fails closed (`false`) when either side
+ * is not a recognized future save, when `rawFutureArchive` has lower precedence, or when
+ * equal-precedence saves are mutually divergent or un-enveloped.
  */
 export function isFutureBackupAlreadyArchivedOrSuperseded(
   rawBackup: string,
@@ -1142,7 +1768,16 @@ export function isFutureBackupAlreadyArchivedOrSuperseded(
   if (!backupFuture.isFuture || !archivedFuture.isFuture) {
     return false;
   }
-  return compareFuturePrecedence(backupFuture, archivedFuture) < 0;
+  const precedence = compareFuturePrecedence(backupFuture, archivedFuture);
+  if (precedence < 0) {
+    return true;
+  }
+  return (
+    precedence === 0 &&
+    backupFuture.enveloped &&
+    archivedFuture.enveloped &&
+    isEqualPrecedenceFutureBackupSubsumedByArchive(rawBackup, rawFutureArchive)
+  );
 }
 
 export interface FutureArchiveAttemptResult {
@@ -1183,7 +1818,12 @@ export function ensureFutureBackupArchived(
   const archivedFuture = inspectFutureSaveRaw(rawFutureArchive);
   if (
     !archivedFuture.isFuture ||
-    compareFuturePrecedence(backupFuture, archivedFuture) > 0
+    compareFuturePrecedence(backupFuture, archivedFuture) > 0 ||
+    (rawFutureArchive !== null &&
+      archivedFuture.enveloped &&
+      compareFuturePrecedence(backupFuture, archivedFuture) === 0 &&
+      !isEqualPrecedenceFutureBackupSubsumedByArchive(rawBackup, rawFutureArchive) &&
+      isEqualPrecedenceFutureBackupSubsumedByArchive(rawFutureArchive, rawBackup))
   ) {
     const writeRes = trySetItem(
       storage,
@@ -1200,7 +1840,12 @@ export function ensureFutureBackupArchived(
     }
     return { ok: true, archived: true };
   }
-  if (compareFuturePrecedence(archivedFuture, backupFuture) > 0) {
+  if (
+    compareFuturePrecedence(archivedFuture, backupFuture) > 0 ||
+    (rawFutureArchive !== null &&
+      compareFuturePrecedence(backupFuture, archivedFuture) === 0 &&
+      isEqualPrecedenceFutureBackupSubsumedByArchive(rawBackup, rawFutureArchive))
+  ) {
     return { ok: true, archived: false };
   }
   return { ok: false, archived: false, error: 'future_archive_conflict' };
@@ -1554,10 +2199,12 @@ function hasStrictlyNewerMetaPurchase(
   older: MetaSaveData,
   newer: MetaSaveData,
   options?: {
+    readonly checkTurrets?: boolean;
     readonly checkBonuses?: boolean;
     readonly checkCards?: boolean;
   },
 ): boolean {
+  const checkTurrets = options?.checkTurrets ?? true;
   const checkBonuses = options?.checkBonuses ?? true;
   const checkCards = options?.checkCards ?? true;
   if (
@@ -1569,10 +2216,12 @@ function hasStrictlyNewerMetaPurchase(
   ) {
     return true;
   }
-  const olderTurrets = new Set<string>(older.unlockedTurretIds);
-  for (let i = 0; i < newer.unlockedTurretIds.length; i += 1) {
-    if (!olderTurrets.has(newer.unlockedTurretIds[i]!)) {
-      return true;
+  if (checkTurrets) {
+    const olderTurrets = new Set<string>(older.unlockedTurretIds);
+    for (let i = 0; i < newer.unlockedTurretIds.length; i += 1) {
+      if (!olderTurrets.has(newer.unlockedTurretIds[i]!)) {
+        return true;
+      }
     }
   }
   if (checkCards) {
@@ -1629,19 +2278,45 @@ export function salvageCorruptedMetaSavePair(
       primaryCandidate.rawSelectedTurretId !== null &&
       !primaryCandidate.hasValidSelectedTurret &&
       backupCandidate.data.unlockedTurretIds.includes(primaryCandidate.rawSelectedTurretId);
+    const primaryHasStrictExplicitStatLag =
+      (primaryCandidate.hasValidVictories &&
+        primaryCandidate.data.stats.victories < backupCandidate.data.stats.victories) ||
+      (primaryCandidate.hasValidBestTide &&
+        primaryCandidate.data.stats.bestTide < backupCandidate.data.stats.bestTide);
+    const primaryHasReliableHistory =
+      primaryCandidate.hasExplicitAshAccounting ||
+      primaryCandidate.hasValidTotalKills ||
+      primaryHasStrictExplicitStatLag;
     const primaryForStaleCheck: MetaSaveData = primaryTruncatedSelectedTurret
       ? {
           ...primaryCandidate.data,
-          unlockedTurretIds: merged.unlockedTurretIds,
+          unlockedTurretIds:
+            primaryCandidate.data.ash > backupCandidate.data.ash &&
+            primaryHasReliableHistory &&
+            primaryCandidate.rawSelectedTurretId !== null
+              ? Array.from(
+                  new Set([
+                    ...primaryCandidate.data.unlockedTurretIds,
+                    primaryCandidate.rawSelectedTurretId,
+                  ]),
+                )
+              : merged.unlockedTurretIds,
         }
       : primaryCandidate.data;
+    const primaryHasReliableTurretList =
+      primaryCandidate.hasIntactTurretList &&
+      !primaryTruncatedSelectedTurret &&
+      (primaryCandidate.data.unlockedTurretIds.length > STARTER_TURRET_IDS.length ||
+        primaryCandidate.hasIntactCardList ||
+        primaryCandidate.hasAllBonusLevels);
     const backupHasStrictlyNewerPurchase = hasStrictlyNewerMetaPurchase(
       primaryForStaleCheck,
       backupCandidate.data,
-      primaryTruncatedSelectedTurret && !primaryCandidate.hasExplicitRunHistory
+      !primaryHasReliableHistory
         ? {
+            checkTurrets: primaryHasReliableTurretList,
             checkBonuses: primaryCandidate.hasAllBonusLevels,
-            checkCards: primaryCandidate.hasExplicitCards,
+            checkCards: primaryCandidate.hasIntactCardList,
           }
         : undefined,
     );
@@ -1804,11 +2479,139 @@ export function saveMetaSaveWithRaw(
   const rawBackup = backupRead.value;
   const rawFutureArchive = futureRead.value;
 
-  const futurePayloadToArchive = selectFutureArchivePayload(
+  const primaryFuture = inspectFutureSaveRaw(rawPrimary);
+  const backupFuture = inspectFutureSaveRaw(rawBackup);
+  const archivedFuture = inspectFutureSaveRaw(rawFutureArchive);
+
+  let futurePayloadToArchive = selectFutureArchivePayload(
     rawPrimary,
     rawBackup,
     rawFutureArchive,
   );
+  if (
+    futurePayloadToArchive === rawPrimary &&
+    primaryFuture.isFuture &&
+    primaryFuture.enveloped &&
+    rawPrimary !== null &&
+    rawFutureArchive !== null &&
+    rawPrimary !== rawFutureArchive &&
+    archivedFuture.isFuture &&
+    archivedFuture.enveloped &&
+    compareFuturePrecedence(primaryFuture, archivedFuture) === 0
+  ) {
+    if (isEqualPrecedenceFutureBackupSubsumedByArchive(rawFutureArchive, rawPrimary)) {
+      // rawPrimary strictly subsumes rawFutureArchive (e.g. DEFECT-1 primaryUpdatesArchiveStorage):
+      // safe to advance META_SAVE_FUTURE_BACKUP_KEY to rawPrimary.
+    } else if (isEqualPrecedenceFutureBackupSubsumedByArchive(rawPrimary, rawFutureArchive)) {
+      // rawFutureArchive already subsumes rawPrimary: keep rawFutureArchive intact instead of downgrading it.
+      futurePayloadToArchive = rawFutureArchive;
+    } else if (
+      backupFuture.isFuture &&
+      backupFuture.enveloped &&
+      rawBackup !== null &&
+      compareFuturePrecedence(backupFuture, primaryFuture) === 0 &&
+      isEqualPrecedenceFutureBackupSubsumedByArchive(rawPrimary, rawBackup) &&
+      isEqualPrecedenceFutureBackupSubsumedByArchive(rawFutureArchive, rawBackup)
+    ) {
+      // Equal-precedence enveloped rawBackup strictly subsumes BOTH divergent rawPrimary and
+      // rawFutureArchive: promote rawBackup cleanly into META_SAVE_FUTURE_BACKUP_KEY.
+      futurePayloadToArchive = rawBackup;
+    } else {
+      // Mutually divergent equal-precedence enveloped future saves in primary vs future.bak:
+      // abort before any write so neither future save is clobbered.
+      return {
+        result: {
+          ok: false,
+          error: 'future_archive_conflict',
+          primarySaved: false,
+          backupSaved: false,
+        },
+        encoded,
+        backupRaw: rawBackup,
+      };
+    }
+  }
+  if (
+    futurePayloadToArchive === rawFutureArchive &&
+    backupFuture.isFuture &&
+    backupFuture.enveloped &&
+    archivedFuture.isFuture &&
+    archivedFuture.enveloped &&
+    rawBackup !== null &&
+    rawFutureArchive !== null &&
+    rawBackup !== rawFutureArchive &&
+    compareFuturePrecedence(backupFuture, archivedFuture) === 0 &&
+    !isEqualPrecedenceFutureBackupSubsumedByArchive(rawBackup, rawFutureArchive) &&
+    isEqualPrecedenceFutureBackupSubsumedByArchive(rawFutureArchive, rawBackup) &&
+    (!primaryFuture.isFuture ||
+      !primaryFuture.enveloped ||
+      rawPrimary === null ||
+      rawPrimary === rawBackup ||
+      compareFuturePrecedence(primaryFuture, backupFuture) !== 0 ||
+      isEqualPrecedenceFutureBackupSubsumedByArchive(rawPrimary, rawBackup))
+  ) {
+    // Symmetric promotion: rawBackup strictly subsumes rawFutureArchive (and rawPrimary when
+    // equal-precedence), so promote rawBackup into META_SAVE_FUTURE_BACKUP_KEY cleanly.
+    futurePayloadToArchive = rawBackup;
+  }
+  if (
+    futurePayloadToArchive === rawPrimary &&
+    primaryFuture.isFuture &&
+    primaryFuture.enveloped &&
+    backupFuture.isFuture &&
+    backupFuture.enveloped &&
+    rawPrimary !== null &&
+    rawBackup !== null &&
+    rawBackup !== rawPrimary &&
+    compareFuturePrecedence(primaryFuture, backupFuture) === 0 &&
+    !isEqualPrecedenceFutureBackupSubsumedByArchive(rawBackup, rawPrimary) &&
+    isEqualPrecedenceFutureBackupSubsumedByArchive(rawPrimary, rawBackup) &&
+    (rawFutureArchive === null ||
+      !archivedFuture.isFuture ||
+      compareFuturePrecedence(backupFuture, archivedFuture) > 0 ||
+      (archivedFuture.enveloped &&
+        compareFuturePrecedence(backupFuture, archivedFuture) === 0 &&
+        (rawFutureArchive === rawBackup ||
+          isEqualPrecedenceFutureBackupSubsumedByArchive(rawFutureArchive, rawBackup))))
+  ) {
+    // Symmetric promotion: rawBackup strictly subsumes equal-precedence rawPrimary (and any
+    // existing rawFutureArchive), so promote rawBackup into META_SAVE_FUTURE_BACKUP_KEY cleanly.
+    futurePayloadToArchive = rawBackup;
+  }
+
+  const effectiveFutureArchive = futurePayloadToArchive ?? rawFutureArchive;
+  let hasBackupFutureArchiveConflict = false;
+  if (
+    backupFuture.isFuture &&
+    backupFuture.enveloped &&
+    rawBackup !== null &&
+    effectiveFutureArchive !== null &&
+    rawBackup !== effectiveFutureArchive
+  ) {
+    const archivedFutureAfter = inspectFutureSaveRaw(effectiveFutureArchive);
+    if (
+      archivedFutureAfter.isFuture &&
+      compareFuturePrecedence(backupFuture, archivedFutureAfter) === 0 &&
+      !isEqualPrecedenceFutureBackupSubsumedByArchive(rawBackup, effectiveFutureArchive)
+    ) {
+      hasBackupFutureArchiveConflict = true;
+    }
+  }
+  if (primaryFuture.isFuture && primaryFuture.enveloped && hasBackupFutureArchiveConflict) {
+    // Both primary and .bak hold conflicting equal-precedence enveloped future saves:
+    // abort before writing future.bak or META_SAVE_KEY to prevent a 3-way split brain.
+    return {
+      result: {
+        ok: false,
+        error: 'future_archive_conflict',
+        primarySaved: false,
+        backupSaved: false,
+      },
+      encoded,
+      backupRaw: rawBackup,
+    };
+  }
+
   if (futurePayloadToArchive !== null && futurePayloadToArchive !== rawFutureArchive) {
     const archiveWrite = trySetItem(
       storage,
@@ -1843,6 +2646,20 @@ export function saveMetaSaveWithRaw(
       backupRaw: rawBackup,
     };
   }
+
+  if (hasBackupFutureArchiveConflict) {
+    return {
+      result: {
+        ok: false,
+        error: 'future_archive_conflict',
+        primarySaved: true,
+        backupSaved: false,
+      },
+      encoded,
+      backupRaw: rawBackup,
+    };
+  }
+
   const backupWrite = trySetItem(storage, META_SAVE_BACKUP_KEY, encoded, 'backup_write_failed');
   if (!backupWrite.ok) {
     return {
@@ -1945,11 +2762,16 @@ export function loadMetaSaveWithRaw(
         backupRaw: rawBackup,
       };
     }
-    const { result, encoded } = saveMetaSaveWithRaw(storage, data);
+    const { result, encoded, backupRaw: savedBackupRaw } = saveMetaSaveWithRaw(storage, data);
     return {
       persistResult: result,
       primaryRaw: result.ok || result.primarySaved === true ? encoded : rawPrimary,
-      backupRaw: result.ok || result.backupSaved === true ? encoded : rawBackup,
+      backupRaw:
+        result.ok || result.backupSaved === true
+          ? encoded
+          : result.primarySaved === true
+            ? savedBackupRaw
+            : rawBackup,
     };
   };
 
@@ -2019,11 +2841,19 @@ export function loadMetaSaveWithRaw(
         const backupFuture = inspectFutureSaveRaw(rawBackup);
         const backupIsValidEnvelope = isValidChecksummedEnvelopeRaw(rawBackup);
         if (isFutureEnvelope) {
+          const primaryFuture: FutureSaveInfo = {
+            isFuture: true,
+            version: effectiveVersion,
+            enveloped: true,
+          };
           if (
             shouldMirrorFutureToBackup(
-              { isFuture: true, version: effectiveVersion, enveloped: true },
+              primaryFuture,
               backupFuture,
               backupIsValidEnvelope,
+              rawPrimary,
+              rawBackup,
+              rawFutureArchive,
             )
           ) {
             const healRes = trySetItem(
@@ -2042,6 +2872,17 @@ export function loadMetaSaveWithRaw(
                 backupSaved: false,
               };
             }
+          } else if (
+            backupFuture.isFuture &&
+            backupFuture.enveloped &&
+            compareFuturePrecedence(primaryFuture, backupFuture) === 0
+          ) {
+            healPersistResult = {
+              ok: false,
+              error: 'future_archive_conflict',
+              primarySaved: true,
+              backupSaved: false,
+            };
           }
         } else {
           // Primary is verified current-schema (v2): archive any trusted (enveloped) future .bak
@@ -2065,6 +2906,41 @@ export function loadMetaSaveWithRaw(
                 healPersistResult = {
                   ok: false,
                   error: archiveRes.error,
+                  primarySaved: true,
+                  backupSaved: false,
+                };
+              }
+            } else if (
+              rawFutureArchive !== null &&
+              rawFutureArchive !== rawBackup &&
+              archivedFuture.isFuture &&
+              compareFuturePrecedence(backupFuture, archivedFuture) === 0 &&
+              !isEqualPrecedenceFutureBackupSubsumedByArchive(rawBackup, rawFutureArchive)
+            ) {
+              if (
+                archivedFuture.enveloped &&
+                isEqualPrecedenceFutureBackupSubsumedByArchive(rawFutureArchive, rawBackup)
+              ) {
+                const archiveRes = trySetItem(
+                  storage,
+                  META_SAVE_FUTURE_BACKUP_KEY,
+                  rawBackup,
+                  'backup_write_failed',
+                );
+                if (!archiveRes.ok) {
+                  canHealBackup = false;
+                  healPersistResult = {
+                    ok: false,
+                    error: archiveRes.error,
+                    primarySaved: true,
+                    backupSaved: false,
+                  };
+                }
+              } else {
+                canHealBackup = false;
+                healPersistResult = {
+                  ok: false,
+                  error: 'future_archive_conflict',
                   primarySaved: true,
                   backupSaved: false,
                 };
@@ -2126,6 +3002,9 @@ export function loadMetaSaveWithRaw(
               { isFuture: true, version: detectedVersion, enveloped: false },
               inspectFutureSaveRaw(rawBackup),
               false,
+              rawPrimary,
+              rawBackup,
+              rawFutureArchive,
             )
           ) {
             const healRes = trySetItem(

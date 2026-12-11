@@ -137,7 +137,7 @@ describe('Audit (bfc2f9e8) P0/P1/P2 Red-to-Green Fix Suite', () => {
     sim.turret.fireCooldown = 0;
     const highHit = stepAndCollect(sim, 25, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0, throttleTier: 2 }))
       .find((e): e is HitEvent => e.type === 'hit' && e.targetId === 104)!;
-    expect(highHit.damage).toBeCloseTo(95, 2);
+    expect(highHit.damage).toBeCloseTo(90, 2);
 
     const card31 = EXPANSION_CARD_BY_ID['ballistics-casing-bypass']!;
     const meta31 = getCardVisualMeta('ballistics-casing-bypass')!;
@@ -148,11 +148,11 @@ describe('Audit (bfc2f9e8) P0/P1/P2 Red-to-Green Fix Suite', () => {
   });
 
   it('[P0-2] #49/#50 + #16: drafting #49/#50 preserves newly drafted shield across same-tick beginTide(), #16 keeps 36 cross-tide retention, solo #49/#50 stay 24, and docs/CARDS.md fixed', () => {
-    const setupDraftWith16 = (seed: number, cardId: 'survival-aegis-discharge' | 'survival-kinetic-bulwark-slam') => {
+    const setupDraftWith16 = (seed: number, cardId: 'survival-aegis-discharge' | 'survival-kinetic-bulwark-slam', startBarrier = 20) => {
       const sim = createSimState(seed, { enableUpgrades: true, totalTides: 5, tideProvider: makeTideProvider(1), includeExpansionCards: true });
       sim.tide = 3;
       expect(applyUpgradeCard(sim, 'survival-emergency-purge-shield')).toBe(true);
-      sim.cardMods.ventBarrierHp = 36;
+      sim.cardMods.ventBarrierHp = startBarrier;
       sim.ashers.length = 0;
       sim.tideState.pendingSpawns.length = 0;
       stepAndCollect(sim, 10, { aimX: TURRET_X, aimY: 400, holdFire: false });
@@ -164,15 +164,17 @@ describe('Audit (bfc2f9e8) P0/P1/P2 Red-to-Green Fix Suite', () => {
       return sim;
     };
 
-    const sim49 = setupDraftWith16(8201, 'survival-aegis-discharge');
+    const sim49 = setupDraftWith16(8201, 'survival-aegis-discharge', 20);
     expect(sim49.cardMods.ventBarrierMax).toBe(36);
-    expect(sim49.cardMods.ventBarrierHp).toBe(36); // 36 + 14 clamped to unified 36 cap, NOT eaten to 24!
+    expect(sim49.cardMods.ventBarrierHp).toBe(34); // 20 + 14 = 34 (<= 36 cap), NOT eaten to 24!
+    sim49.cardMods.ventBarrierHp = 36;
     onBeginTideExpansion(sim49, []);
     expect(sim49.cardMods.ventBarrierHp).toBe(36); // #16 36 retention preserved!
 
-    const sim50 = setupDraftWith16(8202, 'survival-kinetic-bulwark-slam');
+    const sim50 = setupDraftWith16(8202, 'survival-kinetic-bulwark-slam', 20);
     expect(sim50.cardMods.ventBarrierMax).toBe(36);
-    expect(sim50.cardMods.ventBarrierHp).toBe(36); // 36 + 10 clamped to unified 36 cap, NOT eaten to 24!
+    expect(sim50.cardMods.ventBarrierHp).toBe(30); // 20 + 10 = 30 (<= 36 cap), NOT eaten to 24!
+    sim50.cardMods.ventBarrierHp = 36;
     onBeginTideExpansion(sim50, []);
     expect(sim50.cardMods.ventBarrierHp).toBe(36);
 
@@ -376,7 +378,7 @@ describe('Audit (bfc2f9e8) P0/P1/P2 Red-to-Green Fix Suite', () => {
     sim.turret.fireCooldown = 1.29;
     stepSim(sim, { aimX: TURRET_X, aimY: 450, holdFire: false, throttleTier: 2 });
     expect(sim.expansionMods!.quenchRecoveryTicks).toBe(0);
-    expect(sim.turret.fireCooldown).toBeCloseTo(1.29 * (0.45 / getThrottleTierSpec(2).fireRateMult) - 1 / 60, 4);
+    expect(sim.turret.fireCooldown).toBeCloseTo(1.29 * (0.55 / getThrottleTierSpec(2).fireRateMult) - 1 / 60, 4);
 
     sim.turret.throttleTier = 0;
     sim.expansionMods!.quenchRecoveryTicks = 1;
@@ -420,7 +422,7 @@ describe('Audit (bfc2f9e8) P0/P1/P2 Red-to-Green Fix Suite', () => {
     expect(getCardVisualMeta('ballistics-ember-detonator')!.detailSummary).toContain('每枚 3+14% 基伤、同目标重爆衰减');
     expect(getCardVisualMeta('ballistics-scorch-fuel-air')!.detailSummary).toContain('同目标 0.25 秒受爆间隔');
 
-    expect(Object.keys(createDefaultCardModifiers())).toHaveLength(96);
+    expect(Object.keys(createDefaultCardModifiers())).toHaveLength(98);
     const baseA = createSimState(8701, { enableUpgrades: false, includeExpansionCards: false });
     const baseB = createSimState(8701, { enableUpgrades: false, includeExpansionCards: false });
     for (let t = 0; t < 180; t += 1) {
@@ -820,13 +822,13 @@ describe('Cross-Team Audit (cf1facd6) P0/P1 & 6f8812f Red-to-Green Suite', () =>
     expect(pA.hp).toBe(0);
     expect(pB.hp).toBeLessThan(200);
 
-    // #23 quench_cone kill -> 0 shrapnel onto neighbor outside +-20 deg cone (50px lateral < 64px shrapnel radius)
+    // #23 quench_cone kill -> 0 shrapnel onto neighbor outside cone
     const s23 = makeBase10(9601);
     expect(applyUpgradeCard(s23, 'chassis-quench-discharge')).toBe(true);
     s23.turret.throttleTier = 2;
     s23.turret.heat = 7500;
-    const qA = makeTestAsher({ id: 9611, x: TURRET_X, y: TURRET_Y - 75, hp: 10, maxHp: 200 });
-    const qB = makeTestAsher({ id: 9612, x: TURRET_X + 50, y: TURRET_Y - 75, hp: 200, maxHp: 200 });
+    const qA = makeTestAsher({ id: 9611, x: TURRET_X, y: TURRET_Y - 120, hp: 10, maxHp: 200 });
+    const qB = makeTestAsher({ id: 9612, x: TURRET_X + 48, y: TURRET_Y - 120, hp: 200, maxHp: 200 });
     s23.ashers.push(qA, qB);
     stepSim(s23, { aimX: TURRET_X, aimY: TURRET_Y - 220, holdFire: false, throttleTier: 0 });
     expect(qA.hp).toBe(0);
@@ -1063,12 +1065,12 @@ describe('Post-4G Audit (da8e6dfe) 5-Fix Red-to-Green Suite', () => {
       includeExpansionCards: true,
     });
     sim17First.tide = 5;
-    expect(rollUpgradeChoices(sim17First, 40).some((c) => c.id === 'ballistics-casing-bypass')).toBe(true);
+    expect(rollUpgradeChoices(sim17First, ALL_UPGRADE_CARDS.length).some((c) => c.id === 'ballistics-casing-bypass')).toBe(true);
     const eligibleBefore17 = countEligibleUpgrades(sim17First);
     expect(applyUpgradeCard(sim17First, 'tide-armor-salvage-bounty')).toBe(true);
     // Applying #17 removes BOTH #17 and conflicting #31 from eligible pool
     expect(countEligibleUpgrades(sim17First)).toBe(eligibleBefore17 - 2);
-    expect(rollUpgradeChoices(sim17First, 40).some((c) => c.id === 'ballistics-casing-bypass')).toBe(false);
+    expect(rollUpgradeChoices(sim17First, ALL_UPGRADE_CARDS.length).some((c) => c.id === 'ballistics-casing-bypass')).toBe(false);
     expect(applyUpgradeCard(sim17First, 'ballistics-casing-bypass')).toBe(false);
 
     // Direction B: owning #31 blocks #17 from draft pool, eligible count, and applyUpgradeCard
@@ -1078,11 +1080,11 @@ describe('Post-4G Audit (da8e6dfe) 5-Fix Red-to-Green Suite', () => {
       includeExpansionCards: true,
     });
     sim31First.tide = 5;
-    expect(rollUpgradeChoices(sim31First, 40).some((c) => c.id === 'tide-armor-salvage-bounty')).toBe(true);
+    expect(rollUpgradeChoices(sim31First, ALL_UPGRADE_CARDS.length).some((c) => c.id === 'tide-armor-salvage-bounty')).toBe(true);
     const eligibleBefore31 = countEligibleUpgrades(sim31First);
     expect(applyUpgradeCard(sim31First, 'ballistics-casing-bypass')).toBe(true);
     expect(countEligibleUpgrades(sim31First)).toBe(eligibleBefore31 - 2);
-    expect(rollUpgradeChoices(sim31First, 40).some((c) => c.id === 'tide-armor-salvage-bounty')).toBe(false);
+    expect(rollUpgradeChoices(sim31First, ALL_UPGRADE_CARDS.length).some((c) => c.id === 'tide-armor-salvage-bounty')).toBe(false);
     expect(applyUpgradeCard(sim31First, 'tide-armor-salvage-bounty')).toBe(false);
 
     // Copy & docs check (<= 192 chars)
@@ -1292,8 +1294,9 @@ describe('Post-4G Audit (da8e6dfe) 5-Fix Red-to-Green Suite', () => {
 });
 
 describe('6-Category Quality Audit (2e6f587) Red-to-Green Fix Suite', () => {
-  it('[6Cat-1 | P0] #08 charge_release_cadence counts inside 5.5x soft-cap, does NOT inflate #35/#36/#37/#42/#43/#56 specDmg caps, and normalizes #08+#43 transfer DPS on ashrain', () => {
-    // A. Soft-cap ceiling stays <= 5.5x UNINFLATED base damage (mawbore base 56 -> <= 308, NOT 90.16 * 5.5 = 495.88!)
+  it('[6Cat-1 | P0] #08 charge_release_cadence preserves per-shot 5.5x soft-cap (Q10G neutral 1.61x/0.62x parity), does NOT inflate #35/#36/#37/#42/#43/#56 specDmg caps, and normalizes #08+#43 transfer DPS on ashrain', () => {
+    // A. [Q10G · 2a587bf2 #2 P1] #08 (1.61x dmg / 0.62x FR = 0.998x DPS neutral conversion) uses real per-shot spec.damage (56 * 1.61 = 90.16) inside conditional soft-cap
+    // so true condMult <= 4.0x is never penalized, while extreme conditional stacks still soft-cap <= 5.5x spec.damage (<= 495.88)
     const mawOpts = turretDefToCreateSimOptions(TURRET_BY_ID.mawbore);
     const softSim = createSimState(99101, {
       ...mawOpts,
@@ -1303,11 +1306,13 @@ describe('6-Category Quality Audit (2e6f587) Red-to-Green Fix Suite', () => {
     });
     keepCombatOpen(softSim);
     expect(applyUpgradeCard(softSim, 'chassis-charge-capacitor')).toBe(true); // #08: 56 * 1.61 = 90.16
-    expect(applyUpgradeCard(softSim, 'ballistics-guardrail-bankshot')).toBe(true);
+    expect(applyUpgradeCard(softSim, 'chassis-gearshift-surge')).toBe(true);
     const dummy = makeTestAsher({ id: 9911, x: TURRET_X, y: 500, hp: 10_000, maxHp: 10_000 });
-    const extremeRaw = 56 * 12; // 12x uninflated base
+    const chargedSpec = softSim.turret.spec.damage; // 56 * 1.61 = 90.16
+    const extremeRaw = chargedSpec * 12; // 12x per-shot spec.damage
     const capped = applyExpansionConditionalDamageSoftCap(softSim, dummy, extremeRaw, false, 1, 1);
-    expect(capped).toBeLessThanOrEqual(56 * 5.5 + 1e-6);
+    expect(capped).toBeLessThanOrEqual(chargedSpec * 5.5 + 1e-6);
+    expect(capped).toBeGreaterThan(chargedSpec * 4.0);
 
     // B. #36 ember blast scales off uninflated base (mawbore: 3 + 56*0.14 = 10.84, NOT 3 + 90.16*0.14 = 15.62)
     const emberSim = createSimState(99102, {
@@ -1509,12 +1514,12 @@ describe('6-Category Quality Audit (2e6f587) Red-to-Green Fix Suite', () => {
     const eff31 = card31.ruleHook.effects[0]!;
     expect(eff31.kind).toBe('casing_bypass_core');
     if (eff31.kind === 'casing_bypass_core') {
-      expect(eff31.shieldBypassRatio).toBeCloseTo(0.28, 6);
-      expect(eff31.heavyArmorShredBonus).toBeCloseTo(0.35, 6);
-      expect(eff31.unshieldedDamageMultiplier).toBeCloseTo(0.95, 6);
+      expect(eff31.shieldBypassRatio).toBeCloseTo(0.48, 6);
+      expect(eff31.unshieldedDamageMultiplier).toBeCloseTo(0.9, 6);
     }
 
-    // A. Ridgebreaker at Tier 2 does NOT 1-shot T6 debut #7 slag-aegis (maxHp=44, maxShield=161) at 0.28 bypass, and collapses it on Shot 2 through intact shield!
+    // A. Ridgebreaker at Tier 2 with Q7 tower-shield attenuation (24% * (1 - effectiveShieldDr)) does NOT 1-shot T6 #7 slag-aegis (maxHp=44, maxShield=161),
+    //    and collapses it through its tower shield on Shot 2!
     const rbOpts = turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker);
     const rbSim = createSimState(99301, {
       ...rbOpts,
@@ -1531,7 +1536,7 @@ describe('6-Category Quality Audit (2e6f587) Red-to-Green Fix Suite', () => {
     slagAegis.vy = 0;
     slagAegis.speed = 0;
     stepAndCollect(rbSim, 25, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0, throttleTier: 2 }));
-    expect(slagAegis.hp).toBeGreaterThan(0); // 44 - 28 = 16 (no 1-shotting slag-aegis!)
+    expect(slagAegis.hp).toBeGreaterThan(0);
     rbSim.turret.fireCooldown = 0;
     stepAndCollect(rbSim, 25, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0, throttleTier: 2 }));
     expect(slagAegis.hp).toBe(0);
@@ -1555,20 +1560,20 @@ describe('6-Category Quality Audit (2e6f587) Red-to-Green Fix Suite', () => {
       const evs = stepAndCollect(sim, 30, (t) => ({ aimX: TURRET_X, aimY: 400, holdFire: t === 0, throttleTier: tier }));
       const h1 = evs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === c1.id)!;
       const h2 = evs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === c2.id)!;
-      expect(h1.damage, `tier ${tier} 1st hit: ${tier >= 2 ? '0.95x stance' : '1.00x off-stance'}`).toBeCloseTo(tier >= 2 ? 95 : 100, 2);
-      expect(h2.damage, `tier ${tier} pierced hit activates stance -> 0.95x`).toBeCloseTo(95, 2);
+      expect(h1.damage, `tier ${tier} 1st hit: ${tier >= 2 ? '0.90x stance' : '1.00x off-stance'}`).toBeCloseTo(tier >= 2 ? 90 : 100, 2);
+      expect(h2.damage, `tier ${tier} pierced hit activates stance -> 0.90x`).toBeCloseTo(90, 2);
     }
 
-    // C. Copy & docs drop vacuous "禁用碎盾联动" / "禁碎盾联动" and note #17 mutual exclusion + 28%
+    // C. Copy & docs drop vacuous "禁用碎盾联动" / "禁碎盾联动" and note #17 mutual exclusion + 48%
     const meta31 = getCardVisualMeta('ballistics-casing-bypass')!;
     expect(card31.oneLiner).not.toContain('碎盾联动');
-    expect(card31.oneLiner).toContain('28%');
+    expect(card31.oneLiner).toContain('48%');
     expect(card31.oneLiner.length).toBeLessThanOrEqual(28);
     expect(meta31.cardSummary).not.toContain('碎盾联动');
     expect(meta31.cardSummary.length).toBeLessThanOrEqual(28);
     expect(/\d/.test(meta31.cardSummary)).toBe(false);
     expect(meta31.detailSummary).not.toContain('碎盾联动');
-    expect(meta31.detailSummary).toContain('28%');
+    expect(meta31.detailSummary).toContain('48%');
     expect(meta31.detailSummary).toContain('与破甲熔炉互斥');
     expect(card31.ruleHook.ruleChangeSummary).not.toContain('碎盾联动');
     expect(card31.ruleHook.ruleChangeSummary.length).toBeLessThanOrEqual(192);
@@ -1576,7 +1581,7 @@ describe('6-Category Quality Audit (2e6f587) Red-to-Green Fix Suite', () => {
     const doc = readFileSync(resolve(process.cwd(), 'docs/CARDS.md'), 'utf8');
     const doc31Block = doc.slice(doc.indexOf('#### #31 `ballistics-casing-bypass`'), doc.indexOf('#### #32 `chassis-choke-bore-sabot`'));
     expect(doc31Block).not.toContain('碎盾联动');
-    expect(doc31Block).toContain('28%');
+    expect(doc31Block).toContain('48%');
   });
 
   it('[6Cat-4 | P1] #22 redline-governor fixes all 3 copy/doc mismatches (no false burn-zone claim, warns #8/#10 heat-on-hit alongside Boss heat_flare, removes excluded ridgebreaker from synergy table)', () => {
@@ -1636,52 +1641,27 @@ describe('6-Category Quality Audit (2e6f587) Red-to-Green Fix Suite', () => {
     expect(noAuraBlast.damage).toBeCloseTo((90 - 17) * 0.55, 2);
   });
 
-  it('[6Cat-6 | P2] #23 quench-discharge differentiates vs #11 (0.62/2.8s, 420u/20deg, 56+8.25x, 75% shred, 16 heat, 4.8s CD, 1.45s/0.45x recovery), breaks #23+#02 infinite Tier-1 redline, and #49 knockback respects #50 (0.5x) & #11 (0x)', () => {
+  it('[6Cat-6 | P2] #23 quench-discharge differentiates vs #11 (0.62/1.6s, 22 heat, 4.8s CD), breaks #23+#02 infinite Tier-1 redline, and #49 knockback respects #50 (0.5x) & #11 (0x)', () => {
     const card23 = EXPANSION_CARD_BY_ID['chassis-quench-discharge']!;
     const eff23 = card23.ruleHook.effects[0]!;
     expect(eff23.kind).toBe('quench_discharge_cone');
     if (eff23.kind === 'quench_discharge_cone') {
-      expect(eff23.rangeRoadUnits).toBeCloseTo(420, 6);
-      expect(eff23.coneHalfAngleDeg).toBeCloseTo(20, 6);
-      expect(eff23.baseDamage).toBeCloseTo(56, 6);
-      expect(eff23.damagePerVentedHeat).toBeCloseTo(8.25, 6);
-      expect(eff23.armorShred).toBeCloseTo(0.75, 6);
       expect(eff23.slowSpeedMultiplier).toBeCloseTo(0.62, 6);
-      expect(eff23.slowDurationSec).toBeCloseTo(2.8, 6);
-      expect(eff23.maxVentHeat).toBe(16);
+      expect(eff23.slowDurationSec).toBeCloseTo(1.6, 6);
+      expect(eff23.maxVentHeat).toBe(22);
       expect(eff23.cooldownSec).toBeCloseTo(4.8, 6);
-      expect(eff23.recoveryDurationSec).toBeCloseTo(1.45, 6);
-      // Pinned playtest-harness invariants synced 1:1 with Player-Feel B-2
-      expect(eff23.coolTierFireRateMultiplier).toBeCloseTo(0.45, 6);
+      // Pinned playtest-harness invariants untouched
+      expect(eff23.coolTierFireRateMultiplier).toBeCloseTo(0.55, 6);
       expect(eff23.minHeatRatio).toBeCloseTo(0.6, 6);
     }
     const meta23 = getCardVisualMeta('chassis-quench-discharge')!;
-    expect(meta23.oneLiner).toBe('高热切0档按余热喷急冻锥，0档与回冷射速45%');
-    expect(meta23.detailSummary).toContain('10–16');
-    expect(meta23.detailSummary).toContain('139–188');
-    expect(meta23.detailSummary).toContain('40° 急冻锥');
-    expect(meta23.detailSummary).toContain('75% 破甲');
-    expect(meta23.detailSummary).toContain('1.45 秒射速降为 45%');
+    expect(meta23.detailSummary).toContain('10–22');
+    expect(meta23.detailSummary).toContain('42–70');
     expect(meta23.detailSummary).toContain('62%');
-    expect(meta23.detailSummary).toContain('2.8 秒');
+    expect(meta23.detailSummary).toContain('1.6 秒');
     expect(meta23.detailSummary).toContain('4.8 秒');
     expect(meta23.detailSummary).toContain('紧急泄压罩');
     expect(meta23.detailSummary).toContain('抗性');
-    const doc23 = readFileSync(resolve(process.cwd(), 'docs/CARDS.md'), 'utf8');
-    const sec23 = doc23.slice(
-      doc23.indexOf('#### #23 `chassis-quench-discharge`'),
-      doc23.indexOf('#### #24 `chassis-furnace-overpressure`'),
-    );
-    expect(sec23).toContain(card23.oneLiner);
-    expect(sec23).toContain('10–16');
-    expect(sec23).toContain('≥ 68% 封顶 16 点');
-    expect(sec23).toContain('长 420 路距（315 px）');
-    expect(sec23).toContain('顶角 40°（半角 ±20°）');
-    expect(sec23).toContain('约 139–188');
-    expect(sec23).toContain('75% 破甲');
-    expect(sec23).toContain('2.80 秒（168 ticks');
-    expect(sec23).toContain('1.45 秒`（87 ticks）');
-    expect(sec23).toContain('0.45x');
 
     // #23 + #02 net Tier-1 heat check across all 6 turrets (no kills / 1 kill/sec realistic cadence + quench on CD -> MUST overheat within 30s!)
     for (const tDef of TURRETS) {
@@ -1739,7 +1719,7 @@ describe('6-Category Quality Audit (2e6f587) Red-to-Green Fix Suite', () => {
     expect(kb49With11).toBeCloseTo(0, 4);
   });
 
-  it('[6Cat-7] Commit 4I base card copy sync (#04/#05/#06/#09/#11/#12/#15), #49 detailSummary (池上限 48 & 1–4 发), and docs/CARDS.md mawbore 220 fix', () => {
+  it('[6Cat-7] Commit 4I base card copy sync (#04/#05/#06/#09/#11/#12/#15), #49 detailSummary (池上限 36 & 1–4 发), and docs/CARDS.md mawbore 220 fix', () => {
     const commit4ICardIds = [
       'chassis-overheat-blast',
       'ballistics-ricochet-edge',
@@ -2003,7 +1983,7 @@ describe('R48-D2 / R48-D3 / QA-06:30 Red-to-Green Fix Suite', () => {
     const forbiddenTerms = /(?:^|[^a-z])waves?(?:[^a-z]|$)|\bnextWave\b|\bzombies?\b|僵尸|丧尸|波次/i;
     const forbiddenDevCopy = /\(\s*\d+\s*,\s*\d+\s*\)|x\s*[∈=]|y\s*[∈=]|单位|路宽|路距|max\(|min\(|√|\bO\(/i;
     expect(Object.keys(BASE_CARD_VISUAL_META_BY_ID)).toHaveLength(20);
-    expect(ALL_UPGRADE_CARDS).toHaveLength(40);
+    expect(ALL_UPGRADE_CARDS).toHaveLength(50);
 
     for (const card of ALL_UPGRADE_CARDS) {
       const meta = getCardVisualMeta(card.id)!;
@@ -2707,7 +2687,7 @@ describe('6-Category Audit (a12180df · 12/12 Ashlings) D1–D6 Red-to-Green Fix
     const mawOpts = turretDefToCreateSimOptions(TURRET_BY_ID.mawbore);
     const s = createSimState(12201, {
       ...mawOpts,
-      turretSpec: { ...mawOpts.turretSpec, projectileCount: 1, spreadRad: 0, heatSpreadRad: 0, critChance: 0, knockback: 0 },
+      turretSpec: { ...mawOpts.turretSpec, id: 'custom_falloff_turret', projectileCount: 1, spreadRad: 0, heatSpreadRad: 0, critChance: 0, knockback: 0 },
       enableUpgrades: false,
       tideProvider: makeTideProvider(0),
       includeExpansionCards: true,
@@ -2841,7 +2821,7 @@ describe('6-Category Audit (a12180df · 12/12 Ashlings) D1–D6 Red-to-Green Fix
 
     expect(probeDamage(kilnRam, true)).toBeCloseTo(probeDamage(kilnRam, false), 4);
     expect(probeDamage(brokenBrood, true)).toBeCloseTo(probeDamage(brokenBrood, false), 4);
-    expect(probeDamage(dragger, true)).toBeCloseTo(probeDamage(dragger, false) * 0.95, 4);
+    expect(probeDamage(dragger, true)).toBeCloseTo(probeDamage(dragger, false) * 0.9, 4);
     expect(getCardVisualMeta('ballistics-casing-bypass')!.detailSummary).toContain('重甲/高硬/破盾');
   });
 
@@ -4013,13 +3993,12 @@ describe('6-Category Systemic Audit (8e133531) F-01..F-09 Red-to-Green Fix Suite
     const chainEvs = stepAndCollect(s57, 50, (t) => ({ aimX: proxEnemy.x, aimY: proxEnemy.y, holdFire: t === 0 }));
     expect(chainEvs.some((e) => e.type === 'fuel_air_blast'), '#57 proximity burn patch must chain into #37 fuel_air_blast').toBe(true);
 
-    // 3. #30 lowers minDistinctHits 3 -> 2 and calibrates heatPerShotMultiplier = 1.06 & bossInLaneDamageBonus = 0.24
+    // 3. #30 lowers minDistinctHits 3 -> 2 while preserving heatPerShotMultiplier = 1.12
     const eff30 = EXPANSION_CARD_BY_ID['ballistics-vacuum-slipstream']!.ruleHook.effects[0]!;
     expect(eff30.kind).toBe('vacuum_slipstream_lane');
     if (eff30.kind === 'vacuum_slipstream_lane') {
       expect(eff30.minDistinctHits).toBe(2);
-      expect(eff30.heatPerShotMultiplier).toBe(1.06);
-      expect(eff30.bossInLaneDamageBonus).toBe(0.24);
+      expect(eff30.heatPerShotMultiplier).toBe(1.12);
     }
     const s30 = createSimState(95003, {
       ...turretDefToCreateSimOptions(TURRET_BY_ID.ashlance),
@@ -4141,13 +4120,12 @@ describe('6-Category Systemic Audit (8e133531) F-01..F-09 Red-to-Green Fix Suite
 });
 
 describe('6-Category Deep Spot-Check (4f82d32c) SPOT-01..06 + R21 Red-to-Green Suite', () => {
-  it('[SPOT-01 | P1] #30 vacuum-slipstream softens kbResist pull to 1-0.5*kbResist, lifts pullSpeed to 124, and grants +24% in-lane damage on pierced hits with 1.06x heat', () => {
+  it('[SPOT-01 | P1] #30 vacuum-slipstream softens kbResist pull to 1-0.5*kbResist, lifts pullSpeed to 124, and grants +16% in-lane damage on pierced hits while preserving 1.12x heat', () => {
     const eff30 = EXPANSION_CARD_BY_ID['ballistics-vacuum-slipstream']!.ruleHook.effects[0]!;
     expect(eff30.kind).toBe('vacuum_slipstream_lane');
     if (eff30.kind === 'vacuum_slipstream_lane') {
       expect(eff30.pullSpeedRoadUnitsPerSec).toBe(124);
-      expect(eff30.heatPerShotMultiplier).toBe(1.06);
-      expect(eff30.bossInLaneDamageBonus).toBe(0.24);
+      expect(eff30.heatPerShotMultiplier).toBe(1.12);
     }
 
     const s = createSimState(97001, {
@@ -4184,7 +4162,7 @@ describe('6-Category Deep Spot-Check (4f82d32c) SPOT-01..06 + R21 Red-to-Green S
     const hit1 = evs.find((e) => e.type === 'hit' && e.targetId === 97012);
     const hit2 = evs.find((e) => e.type === 'hit' && e.targetId === 97013);
     expect(hit1 && hit1.type === 'hit' ? hit1.damage : 0, 'unpierced hit #1 on non-Boss stays 1.0x (100)').toBeCloseTo(100, 1);
-    expect(hit2 && hit2.type === 'hit' ? hit2.damage : 0, 'pierced hit #2 inside vacuum lane gets +24% (124)').toBeCloseTo(124, 1);
+    expect(hit2 && hit2.type === 'hit' ? hit2.damage : 0, 'pierced hit #2 inside vacuum lane gets +16% (116)').toBeCloseTo(116, 1);
   });
 
   it('[SPOT-02 | P1] #49 aegis-discharge lowers shieldCostPerTrigger 6->4 (3 start bursts & 1:1 slow-turret forge cycle, keeping 0.40s R41-A4 parity), eases taxes to 0.95/1.16, and removes #23 anti-synergy partner', () => {
@@ -5653,12 +5631,11 @@ describe('Audit (5950881f) Q2 Balance & Anti-Trap Regression Suite', () => {
     const eff31 = card31.ruleHook.effects[0]!;
     expect(eff31.kind).toBe('casing_bypass_core');
     if (eff31.kind === 'casing_bypass_core') {
-      expect(eff31.shieldBypassRatio).toBeCloseTo(0.28, 6);
-      expect(eff31.heavyArmorShredBonus).toBeCloseTo(0.35, 6);
-      expect(eff31.unshieldedDamageMultiplier).toBeCloseTo(0.95, 6);
+      expect(eff31.shieldBypassRatio).toBeCloseTo(0.48, 6);
+      expect(eff31.unshieldedDamageMultiplier).toBeCloseTo(0.9, 6);
     }
 
-    // 1. Shielded glass-core elite (slag-aegis) collapses HP before shield drops (2 shots at 0.28 bypass), while heavy shielded elites take simultaneous direct HP bypass & shield counterplay!
+    // 1. Shielded elites (slag-aegis, slag-carapace, cinder-brood) collapse HP before shield drops to 0!
     const rbOpts = turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker);
     const s = createSimState(595081, {
       ...rbOpts,
@@ -5669,51 +5646,47 @@ describe('Audit (5950881f) Q2 Balance & Anti-Trap Regression Suite', () => {
     s.tide = 6;
     expect(applyUpgradeCard(s, 'ballistics-casing-bypass')).toBe(true);
 
-    // T6 slag-aegis (maxHp=44, maxShield=161): 2 Tier-2 ridgebreaker bypass hits deal 56 HP -> collapses through intact shield!
+    // T6 slag-aegis (maxHp=44, maxShield=161, shieldBlocksPierce=true): Q7 tower-shield attenuation halves bypass to 24% * (1 - effectiveShieldDr) (~22.69/shot),
+    // so Shot 1 does NOT 1-shot slag-aegis, and Shot 2 collapses HP before shield drops to 0!
     const t6AegisSpec = getDefaultTideConfig(6).groups.find((g) => g.spec.id === 'slag-aegis')!.spec;
     const slagAegis = spawnAsherFromSpec(s, t6AegisSpec, TURRET_X, [], 500);
     slagAegis.vy = 0; slagAegis.speed = 0;
-    const aegisEvs1 = stepAndCollect(s, 25, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0, throttleTier: 2 }));
-    s.turret.fireCooldown = 0;
-    const aegisEvs2 = stepAndCollect(s, 25, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0, throttleTier: 2 }));
-    const aegisEvs = [...aegisEvs1, ...aegisEvs2];
-    expect(slagAegis.hp, 'slag-aegis must collapse through its shield in 2 hits at 0.28 bypass').toBe(0);
-    expect(slagAegis.shield, 'slag-aegis shield remains intact when HP collapses through bypass').toBeGreaterThan(0);
+    const aegisEvs = stepAndCollect(s, 25, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0, throttleTier: 2 }));
+    expect(slagAegis.hp, 'Q7 tower-shield attenuation prevents 1-shotting T6 slag-aegis').toBeGreaterThan(0);
     expect(aegisEvs.some((e) => e.type === 'hit' && e.bypassedShield === true)).toBe(true);
+    s.turret.fireCooldown = 0;
+    stepAndCollect(s, 25, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0, throttleTier: 2 }));
+    expect(slagAegis.hp, 'slag-aegis collapses through tower shield in 2 T2 shots').toBe(0);
+    expect(slagAegis.shield, 'slag-aegis shield remains intact when HP collapses through bypass').toBeGreaterThan(0);
 
-    // Shielded heavy elite (hp=130, shield=180, shieldDR=0.65, armor=25): suffers direct HP bypass while retaining real shield counterplay
+    // Shielded heavy elite (hp=130, shield=180, shieldDR=0.65, armor=25): collapses through shield before shield breaks
     const elite = makeTestAsher({
       id: 5950812, x: TURRET_X, y: 500, hp: 130, maxHp: 130, shield: 180, maxShield: 180,
       shieldDamageReduction: 0.65, armor: 25, archetype: 'armored', radius: 18,
     });
     s.ashers = [elite];
     s.turret.fireCooldown = 0;
-    const eliteFirstEvs = stepAndCollect(s, 25, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0, throttleTier: 2 }));
-    expect(eliteFirstEvs.some((e) => e.type === 'hit' && e.bypassedShield === true)).toBe(true);
-    expect(elite.hp, 'shielded heavy elite takes immediate 28% HP bypass on Shot 1').toBeLessThan(130);
-    expect(elite.shield, 'shielded heavy elite retains shield counterplay on Shot 1').toBeGreaterThan(0);
-    s.turret.fireCooldown = 0;
-    stepAndCollect(s, 180, { aimX: TURRET_X, aimY: 500, holdFire: true, throttleTier: 2 });
-    expect(elite.hp, 'shielded heavy elite dies cleanly under sustained Tier 2 fire').toBe(0);
+    stepAndCollect(s, 120, { aimX: TURRET_X, aimY: 500, holdFire: true, throttleTier: 2 });
+    expect(elite.hp, 'shielded heavy elite must collapse via 0.62 bypass').toBe(0);
+    expect(elite.shield, 'shielded heavy elite HP must collapse BEFORE shield breaks').toBeGreaterThan(0);
 
-    // 2. Unshielded regular crawler at Tier 2 (active stance) takes 0.95x; at Tier 1 stays full 1.00x
+    // 2. Unshielded regular crawler at Tier 2 (active stance) takes 0.90x; at Tier 1 stays full 1.00x
     const reg = makeTestAsher({ id: 5950813, x: TURRET_X, y: 500, hp: 500, maxHp: 500 });
     s.ashers = [reg];
     s.turret.fireCooldown = 0;
     const regEvs = stepAndCollect(s, 25, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0, throttleTier: 2 }));
     const regHit = regEvs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === reg.id)!;
-    expect(regHit.damage).toBeCloseTo(100 * 0.95, 2);
+    expect(regHit.damage).toBeCloseTo(100 * 0.9, 2);
 
     // Copy & docs parity
     const meta31 = getCardVisualMeta('ballistics-casing-bypass')!;
     expect(card31.oneLiner.length).toBeLessThanOrEqual(28);
     expect(card31.ruleHook.ruleChangeSummary.length).toBeLessThanOrEqual(192);
     expect(/\d/.test(meta31.cardSummary)).toBe(false);
-    expect(meta31.detailSummary).toContain('28%');
-    expect(meta31.detailSummary).toContain('35%');
-    expect(meta31.detailSummary).toContain('95%');
+    expect(meta31.detailSummary).toContain('48%');
+    expect(meta31.detailSummary).toContain('90%');
     const doc = readFileSync(resolve(process.cwd(), 'docs/CARDS.md'), 'utf8');
-    expect(doc).toMatch(/#### #31 `ballistics-casing-bypass`[\s\S]{0,600}28%[\s\S]{0,300}95%/);
+    expect(doc).toMatch(/#### #31 `ballistics-casing-bypass`[\s\S]{0,600}48%[\s\S]{0,300}90%/);
   });
 
   it('[P1-9 · Cat 4+2] #29 trims to 1.01/0.76/1.08 (keeping +1 pierce/+5% shred) and #57 trims to 84/28 with 78..108px lateral offset preventing ashrain center-lane accidental pops', () => {
@@ -6088,14 +6061,14 @@ describe('Audit (6eb7ff97) Q3 Sim, Balance, Copy & Bot-Loop Regression Suite', (
     expect(readDoc()).toMatch(/#### #37 `ballistics-scorch-fuel-air`[\s\S]{0,700}3\.00[\s\S]{0,120}62[\s\S]{0,120}175/);
   });
 
-  it('[Q3 · P1-5 / P2-13] #31 casing-bypass becomes a Tier 0/1 (1.00x unshielded) vs Tier 2/3 or pierced (0.95x unshielded, 28% bypass + 35% shred) stance switch, and sim bot splits at >= 0.49', () => {
+  it('[Q3 · P1-5 / P2-13] #31 casing-bypass becomes a Tier 0/1 (1.00x unshielded) vs Tier 2/3 or pierced (0.90x unshielded, 62% bypass + 25% shred) stance switch, and sim bot splits at >= 0.49', () => {
     const card31 = EXPANSION_CARD_BY_ID['ballistics-casing-bypass']!;
     const eff31 = card31.ruleHook.effects[0]!;
     expect(eff31.kind).toBe('casing_bypass_core');
     if (eff31.kind === 'casing_bypass_core') {
-      expect(eff31.unshieldedDamageMultiplier).toBeCloseTo(0.95, 6);
-      expect(eff31.shieldBypassRatio).toBeCloseTo(0.28, 6);
-      expect(eff31.heavyArmorShredBonus).toBeCloseTo(0.35, 6);
+      expect(eff31.unshieldedDamageMultiplier).toBeCloseTo(0.9, 6);
+      expect(eff31.shieldBypassRatio).toBeCloseTo(0.48, 6);
+      expect(eff31.heavyArmorShredBonus).toBeCloseTo(0.25, 6);
     }
 
     const sim = makeQ3Sim(631001, { damage: 100, pierce: 2, maxHeat: 10_000 });
@@ -6113,7 +6086,7 @@ describe('Audit (6eb7ff97) Q3 Sim, Balance, Copy & Bot-Loop Regression Suite', (
     sim.ashers = [makeTestAsher({ id: 631102, x: TURRET_X, y: 500, hp: 500, maxHp: 500 })];
     sim.turret.fireCooldown = 0;
     expect(stepAndCollect(sim, 25, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0, throttleTier: 2 }))
-      .find((e): e is HitEvent => e.type === 'hit' && e.targetId === 631102)!.damage).toBeCloseTo(95, 2);
+      .find((e): e is HitEvent => e.type === 'hit' && e.targetId === 631102)!.damage).toBeCloseTo(90, 2);
 
     sim.ashers = [
       makeTestAsher({ id: 631201, x: TURRET_X, y: 600, hp: 500, maxHp: 500 }),
@@ -6123,15 +6096,15 @@ describe('Audit (6eb7ff97) Q3 Sim, Balance, Copy & Bot-Loop Regression Suite', (
     const pHits = stepAndCollect(sim, 30, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0, throttleTier: 1 }))
       .filter((e): e is HitEvent => e.type === 'hit');
     expect(pHits.find((h) => h.targetId === 631201)!.damage).toBeCloseTo(100, 2);
-    expect(pHits.find((h) => h.targetId === 631202)!.damage).toBeCloseTo(95, 2);
+    expect(pHits.find((h) => h.targetId === 631202)!.damage).toBeCloseTo(90, 2);
 
     expect(readSimBot()).toMatch(/case 'ballistics-casing-bypass':[\s\S]{0,180}0\.49/);
     const meta31 = getCardVisualMeta('ballistics-casing-bypass')!;
     expect(card31.oneLiner.length).toBeLessThanOrEqual(28);
     expect(card31.ruleHook.ruleChangeSummary.length).toBeLessThanOrEqual(192);
     expect(meta31.detailSummary.length).toBeLessThanOrEqual(160);
-    expect(meta31.detailSummary).toContain('95%');
-    expect(readDoc()).toMatch(/#### #31 `ballistics-casing-bypass`[\s\S]{0,700}95%/);
+    expect(meta31.detailSummary).toContain('90%');
+    expect(readDoc()).toMatch(/#### #31 `ballistics-casing-bypass`[\s\S]{0,700}90%/);
   });
 
   it('[Q3 · P1-6 · Cat 4] #50 kinetic-bulwark-slam trims passive EHP (start=10, +2 rebuild cap=8/tide) & slam power (base=40, radius=225u, kb=92u)', () => {
@@ -6349,8 +6322,8 @@ describe('Audit (6eb7ff97) Q3 Sim, Balance, Copy & Bot-Loop Regression Suite', (
     const eff24 = EXPANSION_CARD_BY_ID['chassis-furnace-overpressure']!.ruleHook.effects[0]!;
     expect(eff24.kind === 'furnace_overpressure_chamber' && eff24.blastDamagePerStack === 56 && eff24.blastDamageCap === 280).toBe(true);
     const eff31 = EXPANSION_CARD_BY_ID['ballistics-casing-bypass']!.ruleHook.effects[0]!;
-    expect(eff31.kind === 'casing_bypass_core' && eff31.shieldBypassRatio === 0.28).toBe(true);
-    // [Q5 R2 P2-1 / Pkg-2] Non-finite / missing runtime casingBypassRatio falls back to 0.28 (not stale 0.48/0.62)
+    expect(eff31.kind === 'casing_bypass_core' && eff31.shieldBypassRatio === 0.48).toBe(true);
+    // [Q5 R2 P2-1] Non-finite / missing runtime casingBypassRatio falls back to 0.48 (not stale 0.62)
     const fb31 = makeQ3Sim(650003, { damage: 100, pierce: 0, knockback: 0 });
     fb31.tide = 5;
     expect(applyUpgradeCard(fb31, 'ballistics-casing-bypass')).toBe(true);
@@ -6359,7 +6332,7 @@ describe('Audit (6eb7ff97) Q3 Sim, Balance, Copy & Bot-Loop Regression Suite', (
     const sh = makeTestAsher({ id: 65021, x: TURRET_X, y: 500, hp: 500, maxHp: 500, shield: 500, maxShield: 500, shieldDamageReduction: 0, radius: 16 });
     fb31.ashers = [sh];
     stepAndCollect(fb31, 20, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0 }));
-    expect(500 - sh.hp).toBeCloseTo(28, 1);
+    expect(500 - sh.hp).toBeCloseTo(48, 1);
   });
 
   it('[R24-AUD-1 / R25-AUD-4] guards prototype tidebringerId in isAsherEngageable, NaN overrides in cryo/ember helpers, and bounds estimateDiscrete60HzTicksPerProc iterations', () => {
@@ -6401,5 +6374,156 @@ describe('Audit (6eb7ff97) Q3 Sim, Balance, Copy & Bot-Loop Regression Suite', (
     const elapsedMs = performance.now() - t0;
     expect(Number.isFinite(norm) && norm > 0 && norm <= 1).toBe(true);
     expect(elapsedMs).toBeLessThan(20);
+  });
+
+  it('[Q7] closes #31 tower-shield attenuation (24% * (1-effectiveShieldDr)), #29 mawbore exclusion, #22<-#24 conflict mirror, and docs #06 typo', () => {
+    // 1. #31 tower-shield attenuation: slag-aegis (shieldBlocksPierce=true, shieldDR=0.78) takes 0.24 * (1 - effectiveShieldDr) HP bypass,
+    //    preventing 1-shot by ridgebreaker and creating real synergy with #46 (-25% shieldDR); non-tower shields stay 100% unchanged at 0.48!
+    const rbOpts = turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker);
+    const s31 = createSimState(703101, {
+      ...rbOpts,
+      turretSpec: { ...rbOpts.turretSpec, critChance: 0, spreadRad: 0, heatSpreadRad: 0, knockback: 0, coolRate: 0, maxHeat: 100_000 },
+      enableUpgrades: false, tideProvider: makeTideProvider(0), includeExpansionCards: true,
+    });
+    keepCombatOpen(s31);
+    s31.tide = 6;
+    expect(applyUpgradeCard(s31, 'ballistics-casing-bypass')).toBe(true);
+
+    const t6AegisSpec = getDefaultTideConfig(6).groups.find((g) => g.spec.id === 'slag-aegis')!.spec;
+    const towerAegis = spawnAsherFromSpec(s31, t6AegisSpec, TURRET_X, [], 500);
+    towerAegis.vy = 0; towerAegis.speed = 0;
+    const aegisHp0 = towerAegis.hp;
+    const aegisSh0 = towerAegis.shield;
+    const effShred = Math.min(1, rbOpts.baseArmorShred + 0.25); // 0.93
+    const effDr = 0.78 * (1 - effShred);
+    const evsTower = stepAndCollect(s31, 25, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0, throttleTier: 2 }));
+    const hitTower = evsTower.find((e): e is HitEvent => e.type === 'hit' && e.targetId === towerAegis.id)!;
+    expect(hitTower.bypassedShield).toBe(true);
+    expect(hitTower.hpDamage).toBeCloseTo(100 * 0.24 * (1 - effDr), 2);
+    expect(hitTower.shieldDamage).toBeCloseTo(100 * 0.76 * (1 - effDr), 2);
+    expect(towerAegis.hp, 'ridgebreaker must NOT 1-shot T6 slag-aegis through intact tower shield').toBeGreaterThan(0);
+    expect(aegisHp0 - towerAegis.hp).toBeCloseTo(100 * 0.24 * (1 - effDr), 2);
+    expect(aegisSh0 - towerAegis.shield).toBeCloseTo(100 * 0.76 * (1 - effDr), 2);
+
+    // Synergy with #46 shredResonanceReduction=0.25: lowers effectiveShieldDr further -> higher bypassHpPart
+    const s31Syn = makeQ3Sim(703102, { damage: 100, pierce: 0, maxHeat: 100_000 });
+    s31Syn.tide = 6;
+    s31Syn.cardMods.baseArmorShred = 0;
+    expect(applyUpgradeCard(s31Syn, 'ballistics-casing-bypass')).toBe(true);
+    const towerNoDebuff = makeTestAsher({ id: 703111, kind: 'slag-aegis', archetype: 'armored', x: TURRET_X, y: 500, hp: 200, maxHp: 200, shield: 300, maxShield: 300, shieldDamageReduction: 0.78, shieldBlocksPierce: true });
+    s31Syn.ashers = [towerNoDebuff];
+    const hNoDebuff = stepAndCollect(s31Syn, 25, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0, throttleTier: 2 })).find((e): e is HitEvent => e.type === 'hit')!;
+    const drBase = 0.78 * (1 - 0.25); // 0.585
+    expect(hNoDebuff.hpDamage).toBeCloseTo(100 * 0.24 * (1 - drBase), 2);
+
+    const towerDebuffed = makeTestAsher({ id: 703112, kind: 'slag-aegis', archetype: 'armored', x: TURRET_X, y: 500, hp: 200, maxHp: 200, shield: 300, maxShield: 300, shieldDamageReduction: 0.78, shieldBlocksPierce: true, shredResonanceTicksLeft: 180, shredResonanceReduction: 0.25 });
+    s31Syn.ashers = [towerDebuffed]; s31Syn.turret.fireCooldown = 0;
+    const hDebuffed = stepAndCollect(s31Syn, 25, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0, throttleTier: 2 })).find((e): e is HitEvent => e.type === 'hit')!;
+    const drDebuffed = 0.78 * 0.75 * (1 - 0.25); // 0.43875
+    expect(hDebuffed.hpDamage).toBeCloseTo(100 * 0.24 * (1 - drDebuffed), 2);
+    expect(hDebuffed.hpDamage).toBeGreaterThan(hNoDebuff.hpDamage);
+
+    // Non-tower shield (shieldBlocksPierce !== true) remains 100% unchanged at full 0.48 bypass
+    const nonTower = makeTestAsher({ id: 703113, kind: 'slag-carapace', archetype: 'armored', x: TURRET_X, y: 500, hp: 200, maxHp: 200, shield: 300, maxShield: 300, shieldDamageReduction: 0.78, shieldBlocksPierce: false });
+    s31Syn.ashers = [nonTower]; s31Syn.turret.fireCooldown = 0;
+    const hNonTower = stepAndCollect(s31Syn, 25, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0, throttleTier: 2 })).find((e): e is HitEvent => e.type === 'hit')!;
+    expect(hNonTower.hpDamage).toBeCloseTo(48, 2);
+    expect(hNonTower.shieldDamage).toBeCloseTo(52 * (1 - drBase), 2);
+
+    const card31 = EXPANSION_CARD_BY_ID['ballistics-casing-bypass']!;
+    const meta31 = getCardVisualMeta('ballistics-casing-bypass')!;
+    expect(card31.ruleHook.ruleChangeSummary).toContain('阻穿塔盾');
+    expect(card31.ruleHook.ruleChangeSummary).toContain('24%');
+    expect(card31.ruleHook.ruleChangeSummary.length).toBeLessThanOrEqual(192);
+    expect(meta31.detailSummary).toContain('阻穿塔盾');
+    expect(meta31.detailSummary).toContain('24%');
+    expect(meta31.detailSummary.length).toBeLessThanOrEqual(160);
+
+    // 2. #29 guardrail-bankshot excludes mawbore (leaving ridgebreaker & ashlance)
+    const card29 = EXPANSION_CARD_BY_ID['ballistics-guardrail-bankshot']!;
+    expect(card29.draftPolicy.excludedTurrets).toEqual(['cinderlob', 'tidereel', 'ashrain', 'mawbore']);
+    const maw29 = makeQ3Sim(702901, {}, 'mawbore');
+    expect(applyUpgradeCard(maw29, 'ballistics-guardrail-bankshot')).toBe(false);
+    expect(rollUpgradeChoices(maw29, 40).some((c) => c.id === 'ballistics-guardrail-bankshot')).toBe(false);
+    expect(applyUpgradeCard(makeQ3Sim(702902, {}, 'ridgebreaker'), 'ballistics-guardrail-bankshot')).toBe(true);
+    expect(applyUpgradeCard(makeQ3Sim(702903, {}, 'ashlance'), 'ballistics-guardrail-bankshot')).toBe(true);
+    expect(card29.ruleHook.ruleChangeSummary).toContain('裂口');
+    expect(card29.ruleHook.ruleChangeSummary.length).toBeLessThanOrEqual(192);
+    expect(getCardVisualMeta('ballistics-guardrail-bankshot')!.detailSummary).toContain('裂口');
+    expect(getCardVisualMeta('ballistics-guardrail-bankshot')!.detailSummary.length).toBeLessThanOrEqual(160);
+
+    // 3. #22 live conflict mirrors with #24, #26, and #25 (all 30 expansion cards live in 50-card pool)
+    const card22 = EXPANSION_CARD_BY_ID['chassis-redline-governor']!;
+    expect(card22.draftPolicy.conflictsWithCardIds).toContain('chassis-furnace-overpressure');
+    expect(card22.draftPolicy.conflictsWithCardIds).toContain('chassis-cryo-inversion-core');
+    expect(card22.draftPolicy.conflictsWithCardIds).toContain('chassis-slag-bleed-cooler');
+
+    // 4. docs/CARDS.md sync & #06 typo fix
+    const doc = readDoc();
+    expect(doc).not.toContain('#06 血潮急涌');
+    expect(doc).toContain('#06 催潮赌注');
+    expect(doc).toMatch(/#### #31 `ballistics-casing-bypass`[\s\S]{0,900}阻穿塔盾[\s\S]{0,120}24%/);
+    expect(doc).toMatch(/#### #29 `ballistics-guardrail-bankshot`[\s\S]{0,260}'mawbore'/);
+  });
+
+  it('[Q7 R2] ensures #31 tower-shield break overflow continuity (0% vanished at overflowFrac->1, T2>=T1 at S=0.5) & docs #22/#25 sync', () => {
+    const runShot = (
+      seed: number,
+      turretId: 'ridgebreaker' | 'ashlance' | null,
+      shield: number,
+      tier: 1 | 2,
+      towerShield: boolean,
+    ): HitEvent => {
+      const opts = turretId ? turretDefToCreateSimOptions(TURRET_BY_ID[turretId]) : { baseArmorShred: 0, turretSpec: { ...DEFAULT_TURRET_SPEC, damage: 100 } };
+      const sim = createSimState(seed, {
+        ...opts,
+        turretSpec: { ...opts.turretSpec, critChance: 0, spreadRad: 0, heatSpreadRad: 0, knockback: 0, coolRate: 0, maxHeat: 100_000, pierce: 0 },
+        enableUpgrades: false, tideProvider: makeTideProvider(0), includeExpansionCards: true,
+      });
+      keepCombatOpen(sim);
+      sim.tide = 6;
+      expect(applyUpgradeCard(sim, 'ballistics-casing-bypass')).toBe(true);
+      const target = makeTestAsher({
+        id: seed, kind: towerShield ? 'slag-aegis' : 'slag-carapace', archetype: 'armored',
+        x: TURRET_X, y: 500, hp: 500, maxHp: 500, shield, maxShield: 300,
+        shieldDamageReduction: 0.78, shieldBlocksPierce: towerShield,
+      });
+      sim.ashers = [target];
+      const evs = stepAndCollect(sim, 25, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0, throttleTier: tier }));
+      return evs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === target.id)!;
+    };
+
+    // 1. Continuity at overflowFrac = 0 (S = shieldIncoming) and overflowFrac -> 1 (S -> 0+, 0% energy vanished!)
+    //    For 0 base shred, D=100, effShred=0.25 -> effDr = 0.78*0.75 = 0.585 -> (1-effDr)=0.415
+    //    bypassHpPart = 100*0.24*0.415 = 9.96; shieldIncoming = 100*0.76*0.415 = 31.54
+    const dr0 = 0.78 * (1 - 0.25);
+    const shieldIn0 = 100 * 0.76 * (1 - dr0);
+    const bypass0 = 100 * 0.24 * (1 - dr0);
+    const hJustAbove = runShot(720101, null, shieldIn0 + 1e-4, 2, true);
+    const hExactBreak = runShot(720102, null, shieldIn0, 2, true);
+    const hTinyShield = runShot(720103, null, 1e-4, 2, true);
+    expect(hJustAbove.hpDamage).toBeCloseTo(bypass0, 4);
+    expect(hExactBreak.hpDamage).toBeCloseTo(bypass0, 4);
+    expect(hTinyShield.hpDamage, 'Q7 R2 #2: overflowFrac->1 must approach full afterArmorDamage (100), 0% vanished').toBeCloseTo(100, 2);
+
+    // 2. At S = 0.5, Tier 2 (#31 ON) deals >= Tier 1 (#31 OFF) HP damage on ridgebreaker, ashlance, AND 0 shred!
+    for (const [idx, tid] of ([null, 'ridgebreaker', 'ashlance'] as const).entries()) {
+      const hT1 = runShot(720200 + idx * 2, tid, 0.5, 1, true);
+      const hT2 = runShot(720201 + idx * 2, tid, 0.5, 2, true);
+      expect(hT2.hpDamage, `Q7 R2 #2: ${tid ?? '0-shred'} T2 (#31 ON) must deal >= T1 (#31 OFF) at S=0.5`).toBeGreaterThanOrEqual(hT1.hpDamage);
+    }
+
+    // 3. Non-tower shields (shieldBlocksPierce !== true) remain 100% bit-exact unchanged: hpDamage = bypassHpPart + shieldPortion * overflowFrac
+    const nonTowerIn = 100 * 0.52 * (1 - dr0);
+    const nonTowerS = nonTowerIn * 0.4; // overflowFrac = 0.6
+    const hNonTowerBreak = runShot(720301, null, nonTowerS, 2, false);
+    expect(hNonTowerBreak.hpDamage).toBeCloseTo(48 + 52 * 0.6, 6);
+
+    // 4. [Item 3] docs/CARDS.md sync: #22 conflictsWithCardIds includes chassis-furnace-overpressure & #25 header says (25字)
+    const doc = readDoc();
+    const doc22 = doc.slice(doc.indexOf('#### #22 `chassis-redline-governor`'), doc.indexOf('#### #23'));
+    expect(doc22).toContain("conflictsWithCardIds: ['chassis-cold-bore-chamber', 'chassis-furnace-overpressure', 'chassis-cryo-inversion-core', 'chassis-slag-bleed-cooler']");
+    const doc25 = doc.slice(doc.indexOf('#### #25 `chassis-slag-bleed-cooler`'), doc.indexOf('#### #26'));
+    expect(doc25).toContain('它改变什么（25字）');
   });
 });

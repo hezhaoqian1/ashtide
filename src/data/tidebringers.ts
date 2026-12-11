@@ -102,7 +102,7 @@ const IRONSPINE_TIDEBRINGER: TidebringerDef = {
  * Tests target-switching discipline and ranged crossfire control:
  *   Phase 1 (灰幕织盾): summons twin fissure-husk anchors linked by shield tether (-45% unshreddable DR until anchors fall).
  *   Phase 2 (交叉火力): halts at mid-road (380), calls ember-spitters, and fires telegraphed 3-bolt ranged barrages.
- *   Phase 3 (孤幕崩压): abandons standoff (stopRange 0) and advances steadily with cinder-dart flankers while firing heavier 3-bolt barrages.
+ *   Phase 3 (孤幕崩压): abandons standoff (stopRange 0) and advances steadily with cinder-dart flankers while firing heavier 3-bolt barrages with explicit chargeInterrupt (4% / 0.75s / 65u pushback).
  */
 const VEILCASTER_TIDEBRINGER: TidebringerDef = {
   id: 'tidebringer-veilcaster',
@@ -202,6 +202,11 @@ const VEILCASTER_TIDEBRINGER: TidebringerDef = {
         projectileCount: 3,
         damagePerHit: 3,
       },
+      chargeInterrupt: {
+        damageThresholdRatio: 0.04,
+        staggerSec: 0.75,
+        pushbackRoadUnits: 65,
+      },
     },
   ],
 };
@@ -211,7 +216,7 @@ const VEILCASTER_TIDEBRINGER: TidebringerDef = {
  * Endgame high-tempo skill check combining charge-interrupt burst and heat discipline:
  *   Phase 1 (锋牙突进): rapid 5.2s lunge_surge charges with cinder-dart flankers; hit 6% maxHp burst during 1.15s telegraph to interrupt, stagger 0.90s, and shove back 105u.
  *   Phase 2 (炽喉裂锋): halts at mid-close range (320), thins carapace to 5% shield (0.42 hardness), vents +16 heat_flare while spawning splitting fissure-husks.
- *   Phase 3 (终段碾壁): accelerates high-frequency 4.4s lunge_surges with raised 7% maxHp interrupt threshold (0.80s stagger, 90u pushback).
+ *   Phase 3 (终段碾壁): thermal-duel 4.4s lunge_surges — uninterrupted launch blasts +5 turret heat, while hitting 7% maxHp interrupt (0.80s stagger, 90u pushback) vents -7 turret heat and shatters 15% maxShield.
  */
 const BREACHFANG_TIDEBRINGER: TidebringerDef = {
   id: 'tidebringer-breachfang',
@@ -312,11 +317,14 @@ const BREACHFANG_TIDEBRINGER: TidebringerDef = {
         durationSec: 0.9,
         speedMultiplier: 2.25,
         surgeKnockbackResist: 0.96,
+        launchTurretHeatAdd: 5,
       },
       chargeInterrupt: {
         damageThresholdRatio: 0.07,
         staggerSec: 0.8,
         pushbackRoadUnits: 90,
+        counterplayTurretHeatCool: 7,
+        backfireShieldRatio: 0.15,
       },
     },
   ],
@@ -432,7 +440,7 @@ const ASHENCROWN_TIDEBRINGER: TidebringerDef = {
       pressure: {
         kind: 'lunge_surge',
         intervalSec: 6.2,
-        telegraphSec: 1.2,
+        telegraphSec: 1.0,
         durationSec: 1.0,
         speedMultiplier: 2.2,
         surgeKnockbackResist: 0.96,
@@ -526,4 +534,38 @@ export function getTidebringerPresentation(def: TidebringerDef): TidebringerPres
     phaseThresholds: [def.phases[1].hpThresholdRatio, def.phases[2].hpThresholdRatio],
     deathTier: def.deathTier ?? 'standard',
   };
+}
+
+/** Default pre-arrival Boss warning lead window in simulation ticks at 60Hz (120 ticks = 2.0s). */
+export const DEFAULT_BOSS_WARNING_LEAD_TICKS = 120;
+
+const WARNING_LEAD_TICKS_BY_ID: Record<string, number> = Object.create(null) as Record<
+  string,
+  number
+>;
+for (const def of TIDEBRINGERS) {
+  WARNING_LEAD_TICKS_BY_ID[def.id] = Math.min(
+    DEFAULT_BOSS_WARNING_LEAD_TICKS,
+    Math.max(1, Math.round(def.spawnDelaySec * 60)),
+  );
+}
+
+/**
+ * Pure-data SSOT warning lead window (in 60Hz ticks) shared by both sim (`src/sim/tide.ts`)
+ * and render (`src/render/bossPresentation.ts`, `src/render/tidebringerRegistry.ts`).
+ * Uses a null-prototype map + `hasOwnProperty` guard so prototype-chain keys (`toString`,
+ * `constructor`, `valueOf`, `hasOwnProperty`, `__proto__`) and unknown IDs safely return `120`.
+ */
+export function getTidebringerWarningLeadTicks(tidebringerId?: string): number {
+  if (
+    typeof tidebringerId === 'string' &&
+    tidebringerId.length > 0 &&
+    Object.prototype.hasOwnProperty.call(WARNING_LEAD_TICKS_BY_ID, tidebringerId)
+  ) {
+    const val = WARNING_LEAD_TICKS_BY_ID[tidebringerId];
+    if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+      return val;
+    }
+  }
+  return DEFAULT_BOSS_WARNING_LEAD_TICKS;
 }

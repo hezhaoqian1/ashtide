@@ -1160,7 +1160,7 @@ describe('Batch 1 world deployables, arc chain bolts & expansion markers', () =>
     expect(gClamped.ops).toEqual(gFull.ops);
 
     const litPipColorOff = 0x36b89e;
-    const emptyPipColor = 0x3b4452;
+    const emptyPipColor = 0x748296;
     expect(gZero.ops.filter((op) => op.kind === 'fillRect' && op.color === litPipColorOff)).toHaveLength(0);
     expect(gZero.ops.filter((op) => op.kind === 'fillRect' && op.color === emptyPipColor)).toHaveLength(4);
     expect(gTwo.ops.filter((op) => op.kind === 'fillRect' && op.color === litPipColorOff)).toHaveLength(2);
@@ -3115,14 +3115,15 @@ describe('R34-D1 / R34-D4 / P2 combat renderer invariants', () => {
             },
             { flashEnabled, flashIntensity, visualTimeMs: 180 },
           ),
-        // Pad outline, barrels, collar, housing rim, ready LED, lit ammo pips (excluding dark pad/housing/tray fill & empty slot)
+        // Pad outline, barrels, collar, housing rim, ready LED, lit ammo pips (excluding Pass-0 backing, dark pad/housing/tray fill & empty slot)
         selectPrimaryOps: (ops) =>
           ops.filter(
             (op) =>
+              op.color !== 0x0d1015 &&
               op.color !== 0x282d35 &&
               op.color !== 0x4a525d &&
               op.color !== 0x141820 &&
-              op.color !== 0x3b4452 &&
+              op.color !== 0x748296 &&
               op.alpha >= 0.8,
           ),
       },
@@ -3145,7 +3146,7 @@ describe('R34-D1 / R34-D4 / P2 combat renderer invariants', () => {
             { flashEnabled, flashIntensity, visualTimeMs: 180 },
           ),
         selectPrimaryOps: (ops) =>
-          ops.filter((op) => op.color !== 0x282d35 && op.color !== 0x4a525d && op.alpha >= 0.8),
+          ops.filter((op) => op.color !== 0x0d1015 && op.color !== 0x282d35 && op.color !== 0x4a525d && op.alpha >= 0.8),
       },
       {
         name: '#56 arc_pylon (full life, ready)',
@@ -3959,11 +3960,16 @@ describe('[R42-D1 Part 1 · P0] alphaScale, [R42-X2 · P2] 2x Bulwark Aura WCAG 
       expect(gZero.ops.length, `${r.name} alphaScale=0 emits 0 ops`).toBe(0);
       const defaultFgOps = gDefault.ops.filter((op) => op.color !== 0x0d1015);
       expect(gThrottled.ops.filter((op) => op.color === 0x0d1015), `${r.name} alphaScale=0.36 omits dark backing`).toHaveLength(0);
-      expect(gThrottled.ops.length, `${r.name} alphaScale=0.36 matches foreground op count`).toBe(defaultFgOps.length);
-      for (let i = 0; i < defaultFgOps.length; i += 1) {
-        expect(gThrottled.ops[i]!.alpha, `${r.name}[${i}] alpha * 0.36`).toBeCloseTo(defaultFgOps[i]!.alpha * 0.36, 5);
-        const dL = computeRelativeLuminance(compositeOver(gThrottled.ops[i]!.color, gThrottled.ops[i]!.alpha, 0x22262e)) - bgLum22;
-        expect(dL, `${r.name}[${i}] Flash-OFF deltaL < 0.09`).toBeLessThan(0.09);
+      // [R82-F3 / R58-F1b] Throttled (!isBright) collapses multi-layer bursts to a calm single-layer Flash-OFF outer contour
+      expect(gThrottled.ops.length, `${r.name} alphaScale=0.36 renders visible outer contour`).toBeGreaterThan(16);
+      expect(gThrottled.ops.length, `${r.name} alphaScale=0.36 single-layer < full multi-layer fg`).toBeLessThan(defaultFgOps.length);
+      for (let i = 0; i < gThrottled.ops.length; i += 1) {
+        const op = gThrottled.ops[i]!;
+        expect(op.alpha, `${r.name}[${i}] throttled alpha capped <= 0.160`).toBeLessThanOrEqual(0.160 + 1e-9);
+        const comp1 = compositeOver(op.color, op.alpha, 0x22262e);
+        const comp2 = compositeOver(op.color, op.alpha, comp1);
+        expect(computeRelativeLuminance(comp1) - bgLum22, `${r.name}[${i}] 1x Flash-OFF deltaL < 0.045`).toBeLessThan(0.045);
+        expect(computeRelativeLuminance(comp2) - bgLum22, `${r.name}[${i}] 2x Flash-OFF deltaL < 0.085`).toBeLessThan(0.085);
       }
     }
   });
@@ -4617,20 +4623,31 @@ describe('[R51-X1/R53-D1] Batch 2B alphaScale strobe, [R51-X2] dark-backed WCAG 
       10,
     );
 
-    // First two fillStyle calls are the batched trigger ring dark backing (0x0d1015) + batched trigger ring foreground
-    expect(gFast.fillStyleLog[0]?.color, 'trigger ring dark backing is single fillStyle').toBe(DARK_BACKING_HEX);
-    const triggerRingColor = gFast.fillStyleLog[1]?.color;
+    // [R89-D1] First three fillStyle calls are the dark-steel pedestal base plate (0x282e38),
+    // the unified Pass-0 dark backing (0x0d1015), and the batched trigger ring foreground
+    expect(gFast.fillStyleLog[0]?.color, 'pedestal base plate precedes Pass-0 dark backing').toBe(0x282e38);
+    expect(gFast.fillStyleLog[1]?.color, 'Pass-0 dark backing is single fillStyle').toBe(DARK_BACKING_HEX);
+    const triggerRingColor = gFast.fillStyleLog[2]?.color;
     expect(triggerRingColor).toBeDefined();
     expect(triggerRingColor).not.toBe(DARK_BACKING_HEX);
+    expect(triggerRingColor).not.toBe(0x282e38);
 
     // Trigger ring color switches at most twice total (1 batched 16-chord ring + 1 cardinal tick batch; previously 9!)
     const trigRingSwitches = gFast.fillStyleLog.filter((entry) => entry.color === triggerRingColor).length;
     expect(trigRingSwitches, 'triggerRingColor fillStyle switches <= 2 (down from 9)').toBeLessThanOrEqual(2);
 
-    // All 8 segmented arcs (16 chords * 2 triangles = 32 triangles) emitted for both backing and foreground trigger ring
-    const backingTrisBeforeFg = gFast.ops.slice(0, 32).filter((op) => op.color === DARK_BACKING_HEX).length;
-    const fgRingTris = gFast.ops.slice(32, 64).filter((op) => op.color === triggerRingColor).length;
+    // [R82-F2 / R89-D1] Pedestal base slab (6 tris) strictly precedes contiguous Pass-0 0x0d1015 dark backings
+    // (starting with 16 ring chords -> 32 tris), immediately followed in Pass-1 by the 16 foreground trigger ring chords -> 32 tris
+    const pedestalTris = gFast.ops.filter((op) => op.color === 0x282e38).length;
+    const totalBackTris = gFast.ops.filter((op) => op.color === DARK_BACKING_HEX).length;
+    const pedestalContiguousFirst = gFast.ops.slice(0, pedestalTris).every((op) => op.color === 0x282e38);
+    const backingTrisBeforeFg = gFast.ops.slice(pedestalTris, pedestalTris + 32).filter((op) => op.color === DARK_BACKING_HEX).length;
+    const allPass0Contiguous = gFast.ops.slice(pedestalTris, pedestalTris + totalBackTris).every((op) => op.color === DARK_BACKING_HEX);
+    const fgRingTris = gFast.ops.slice(pedestalTris + totalBackTris, pedestalTris + totalBackTris + 32).filter((op) => op.color === triggerRingColor).length;
+    expect(pedestalTris, 'octagonal pedestal base -> 6 triangles').toBe(6);
+    expect(pedestalContiguousFirst, 'pedestal base slab strictly precedes Pass-0 dark backing').toBe(true);
     expect(backingTrisBeforeFg, '16 backing ring chords -> 32 triangles').toBe(32);
+    expect(allPass0Contiguous, 'all Pass-0 dark backings are contiguous after pedestal and before Pass-1 foreground').toBe(true);
     expect(fgRingTris, '16 foreground ring chords -> 32 triangles').toBe(32);
 
     // Fallback (Canvas2D without fillTriangle) stays finite, clipped, and uses 0 arc()/roundedRect()
@@ -4903,18 +4920,28 @@ describe('[R51-X1/R53-D1] Batch 2B alphaScale strobe, [R51-X2] dark-backed WCAG 
     const back44 = g44.ops.filter((op) => op.color === DARK_BACKING_HEX);
     // Bolt ribbon has 10 segs (20 tris) + 2 forks (4 tris) + octagram 8 segs (16 tris) + central diamond core (2 tris) = 42 tris
     expect(back44.length, '#44 bright backing covers bolt + forks + octagram + diamond core').toBeGreaterThanOrEqual(42);
-    // Last dark backing op is the central impact diamond core right before the final foreground impact diamond
+    // [R82-F2] Strict Pass-0: ALL dark backing ops (bolt + forks + octagram + central impact diamond core) precede ALL foreground ops
     const lastBack44Idx = g44.ops.map((op) => op.color).lastIndexOf(DARK_BACKING_HEX);
-    expect(lastBack44Idx).toBe(g44.ops.length - 3);
+    const firstFg44Idx = g44.ops.findIndex((op) => op.color !== DARK_BACKING_HEX);
+    expect(lastBack44Idx).toBe(back44.length - 1);
+    expect(lastBack44Idx).toBeLessThan(firstFg44Idx);
     expect(g44.ops.filter((op) => op.kind === 'strokePath' || op.kind === 'fillPath')).toHaveLength(0);
     expect(g44.arcCalls).toBe(0);
     expect(g44.roundedRectCalls).toBe(0);
 
-    // #57: trigger ring (32) + pedestal rim (16) + 4 cardinal ticks (8) + 4 diagonal clamp fins (8) + fuse core (6) = 70 dark backing tris, fillStyleCalls <= 10!
+    // #57: Base pedestal (6) -> Pass-0 trigger ring (32) + pedestal rim (16) + 4 cardinal ticks (8) + 4 diagonal clamp fins (8) + armed collar (24) + fuse core (6) = 94 dark backing tris -> Pass-1 bright fg, fillStyleCalls <= 10!
     const g57 = new RecordingMockGraphics(true);
     drawSlagMineStake(g57, { x: 270, y: 500, stakeRadiusPx: 14, triggerRadiusPx: 34, armedRatio: 1, triggeredFlash: 0.5, flashEnabled: true, flashIntensity: 1.0, timeSec: 0.25, bounds: HIGHWAY_CLIP_BOUNDS });
+    const ped57 = g57.ops.filter((op) => op.color === 0x282e38);
     const back57 = g57.ops.filter((op) => op.color === DARK_BACKING_HEX);
-    expect(back57.length, '#57 backing covers ring(32) + rim(16) + ticks(8) + fins(8) + core(6)').toBe(70);
+    const colors57 = g57.ops.map((op) => op.color);
+    const firstBrightFg57 = g57.ops.findIndex((op) => op.color !== DARK_BACKING_HEX && op.color !== 0x282e38);
+    expect(ped57.length, '#57 dark-steel octagonal pedestal base plate -> 6 tris').toBe(6);
+    expect(back57.length, '#57 Pass-0 backing covers ring(32) + rim(16) + ticks(8) + fins(8) + collar(24) + core(6)').toBe(94);
+    expect(colors57.lastIndexOf(0x282e38), '#57 pedestal strictly before Pass-0 dark backing').toBe(ped57.length - 1);
+    expect(colors57.indexOf(DARK_BACKING_HEX), '#57 Pass-0 immediately follows pedestal').toBe(ped57.length);
+    expect(colors57.lastIndexOf(DARK_BACKING_HEX), '#57 Pass-0 strictly before ALL bright fg').toBe(ped57.length + back57.length - 1);
+    expect(colors57.lastIndexOf(DARK_BACKING_HEX), '#57 Pass-0 max index < first bright fg index').toBeLessThan(firstBrightFg57);
     expect(g57.fillStyleCalls, '#57 fillStyleCalls stays <= 10 with ticks/fins dark backing').toBeLessThanOrEqual(10);
     expect(g57.ops.filter((op) => op.kind === 'strokePath' || op.kind === 'fillPath')).toHaveLength(0);
     expect(g57.arcCalls).toBe(0);
@@ -6736,6 +6763,80 @@ describe('4. Commit Q4 Contrast Fixes (R71-F1 #43 Pain Shackle & R71-F2 #56/#42)
     expect(gEmptyArr.ops.length).toBe(0);
     expect(gZeroCount.ops.length).toBe(0);
     expect(gOmit.ops.length).toBeGreaterThan(0);
+
+    // [Q7 / R77-D3] Unconditional targetCount<=0 guard, concentric/NaN explicit targets fail-closed (0 ops), and explicit targetCount cap
+    const gTargetWithZeroCount = new RecordingMockGraphics(true);
+    drawSlagContagionLinkBurst(gTargetWithZeroCount, { x: 270, y: 420, radiusPx: 110, progress: 0.3, targets: [{ x: 320, y: 420 }], targetCount: 0, flashEnabled: false, flashIntensity: 0, seed: 45, bounds: HIGHWAY_CLIP_BOUNDS });
+    expect(gTargetWithZeroCount.ops.length, 'targets + targetCount:0 must draw 0 ops').toBe(0);
+
+    const gConcentricNaN = new RecordingMockGraphics(true);
+    drawSlagContagionLinkBurst(gConcentricNaN, { x: 270, y: 420, radiusPx: 110, progress: 0.3, targets: [{ x: 270, y: 420 }, { x: Number.NaN, y: 400 }], flashEnabled: false, flashIntensity: 0, seed: 45, bounds: HIGHWAY_CLIP_BOUNDS });
+    expect(gConcentricNaN.ops.length, 'concentric + NaN explicit targets must draw 0 ops (no placeholder synthesis)').toBe(0);
+
+    const gConcentricThrot = new RecordingMockGraphics(true);
+    drawSlagContagionLinkBurst(gConcentricThrot, { x: 270, y: 420, radiusPx: 110, progress: 0.3, targets: [{ x: 270, y: 420 }, { x: Number.NaN, y: 400 }], flashEnabled: false, flashIntensity: 0, alphaScale: 0.24, seed: 45, bounds: HIGHWAY_CLIP_BOUNDS });
+    expect(gConcentricThrot.ops.length, 'throttled concentric + NaN explicit targets must also draw 0 ops').toBe(0);
+
+    const gCap1 = new RecordingMockGraphics(true);
+    const gOnly1 = new RecordingMockGraphics(true);
+    const gCap2 = new RecordingMockGraphics(true);
+    drawSlagContagionLinkBurst(gCap1, { x: 270, y: 420, radiusPx: 110, progress: 0.3, targets: [{ x: 310, y: 420 }, { x: 230, y: 420 }], targetCount: 1, flashEnabled: false, flashIntensity: 0, seed: 45, bounds: HIGHWAY_CLIP_BOUNDS });
+    drawSlagContagionLinkBurst(gOnly1, { x: 270, y: 420, radiusPx: 110, progress: 0.3, targets: [{ x: 310, y: 420 }], flashEnabled: false, flashIntensity: 0, seed: 45, bounds: HIGHWAY_CLIP_BOUNDS });
+    drawSlagContagionLinkBurst(gCap2, { x: 270, y: 420, radiusPx: 110, progress: 0.3, targets: [{ x: 310, y: 420 }, { x: 230, y: 420 }], targetCount: 2, flashEnabled: false, flashIntensity: 0, seed: 45, bounds: HIGHWAY_CLIP_BOUNDS });
+    expect(gCap1.ops.length, 'explicit targets + targetCount:1 must match single-target op count').toBe(gOnly1.ops.length);
+    expect(gCap1.ops.length, 'targetCount:1 must draw strictly fewer ops than targetCount:2').toBeLessThan(gCap2.ops.length);
+  });
+
+  it('[Q9 · AUD8-04] clears #7/E2 shield slab & E6 shield arc with shieldOuterBottomOffsetPx (0 overlap across 3/4 charges, 0 slow paths, unshielded unchanged)', () => {
+    const cx = 270;
+    const cy = 400;
+
+    // 1. Unshielded baseline vs shieldOuterBottomOffsetPx=0 must produce bit-for-bit identical vertices
+    const gBase = new RecordingMockGraphics(true);
+    const gZero = new RecordingMockGraphics(true);
+    drawAsherExpansionMarkers(gBase, cx, cy, 20, { ruptureActive: false, emberCharges: 4, arcAnchorActive: false }, { flashEnabled: false, flashIntensity: 0, clipBounds: HIGHWAY_CLIP_BOUNDS });
+    drawAsherExpansionMarkers(gZero, cx, cy, 20, { ruptureActive: false, emberCharges: 4, arcAnchorActive: false, shieldOuterBottomOffsetPx: 0 }, { flashEnabled: false, flashIntensity: 0, clipBounds: HIGHWAY_CLIP_BOUNDS });
+    expect(gZero.allVertices).toEqual(gBase.allVertices);
+
+    // 2. #7/E2 slag-aegis (r=20, shieldOuterBottomOffsetPx=36.18) & E6 scorch-hexer (r=14, shieldOuterBottomOffsetPx=26.32)
+    //    across emberCharges = 3 & 4: radial clearance > shieldOuterBottomOffsetPx + 1.0, center/inner pip topY clear, zero slow paths
+    const shieldCases = [
+      { label: '#7/E2 slag-aegis', r: 20, offset: Math.hypot(20 * 1.36 + 5.32, 20 * 0.58 + 4.26), flatBottomY: 20 * 1.12 + 6.8 },
+      { label: 'E6 scorch-hexer', r: 14, offset: 14 * 0.08 + (14 * 1.35 + 4.0) + 2.3, flatBottomY: 14 * 0.08 + (14 * 1.35 + 4.0) + 2.3 },
+    ] as const;
+
+    for (const sc of shieldCases) {
+      for (const count of [3, 4] as const) {
+        const gShield = new RecordingMockGraphics(true);
+        drawAsherExpansionMarkers(
+          gShield,
+          cx,
+          cy,
+          sc.r,
+          { ruptureActive: false, emberCharges: count, arcAnchorActive: false, shieldOuterBottomOffsetPx: sc.offset },
+          { flashEnabled: true, flashIntensity: 1, clipBounds: HIGHWAY_CLIP_BOUNDS },
+        );
+        assertAllVerticesFinite(gShield);
+        assertVerticesInsideBounds(gShield, HIGHWAY_CLIP_BOUNDS.minX, HIGHWAY_CLIP_BOUNDS.maxX, HIGHWAY_CLIP_BOUNDS.minY, HIGHWAY_CLIP_BOUNDS.maxY);
+        expect(gShield.ops.filter((op) => op.kind === 'fillPath' || op.kind === 'strokePath')).toHaveLength(0);
+        expect(gShield.arcCalls).toBe(0);
+        expect(gShield.roundedRectCalls).toBe(0);
+        // Every drawn pip vertex stays strictly outside the shield outer radius by > 1.0px (0.00px overlap!)
+        const minRadialDist = Math.min(...gShield.allVertices.map((v) => Math.hypot(v.x - cx, v.y - cy)));
+        expect(minRadialDist, `${sc.label} count=${count} radial clearance`).toBeGreaterThan(sc.offset + 1.0);
+        // For count=3, center pip (|x - cx| < 1) topY is strictly > cy + sc.offset + 1.0;
+        // for count=4, inner bottom pair (|x - cx| < orbitR*0.5) topY clears the front flat bottom by > 1.0px (for #7/E2) and radial clearance > 1.0px
+        if (count === 3) {
+          const centerVerts = gShield.allVertices.filter((v) => Math.abs(v.x - cx) < 4.5);
+          const centerMinY = Math.min(...centerVerts.map((v) => v.y));
+          expect(centerMinY, `${sc.label} count=3 center pip topY`).toBeGreaterThan(cy + sc.offset + 1.0);
+        } else if (sc.label === '#7/E2 slag-aegis') {
+          const innerPairVerts = gShield.allVertices.filter((v) => Math.abs(v.x - cx) < 20);
+          const innerMinY = Math.min(...innerPairVerts.map((v) => v.y));
+          expect(innerMinY, `${sc.label} count=4 inner pip pair topY vs barricade flat front`).toBeGreaterThan(cy + sc.flatBottomY + 1.0);
+        }
+      }
+    }
   });
 
   it('[R23-AUD-3] fails closed (0 ops) when clipBounds/bounds is explicitly provided with non-finite edges while keeping undefined unclipped', () => {

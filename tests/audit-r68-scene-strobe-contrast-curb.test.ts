@@ -973,8 +973,10 @@ describe('R68 Scene Strobe, Contrast Backing & Curb Bar Clearance Audit', () => 
       }
       expect(suppressedImpactChecked, 'unbudgeted impact ring suppression exercised under 170ms sustained volley').toBe(true);
 
-      // Lifecycle resets clear onset window so fresh run immediately allows bright launch
+      // [R68-P1-1] Live startNewRun preserves active onset window/cooldown to prevent mid-volley [R] strobe;
+      // draining the 1000ms window (or direct resetTransientWorldFxPools) re-arms bright launch cleanly.
       s.startNewRun(68001);
+      s.updateVisualEffects(1010, 1010, 0, 1010);
       expect(s.spawnAegisDeflectedBolt(220, 400, 270, DEFENSE_LINE_Y)).toBe(true);
       expect(s.aegisDeflectedBolts.find((b) => b.active)?.bright).toBe(true);
     });
@@ -1632,7 +1634,7 @@ describe('R68 Scene Strobe, Contrast Backing & Curb Bar Clearance Audit', () => 
       };
 
       for (const mode of [
-        { key: 'off' as const, flashEnabled: false, flashIntensity: 0, expectFg: 0x9fd4a3 },
+        { key: 'off' as const, flashEnabled: false, flashIntensity: 0, expectFg: 0x9cd900 },
         { key: 'on' as const, flashEnabled: true, flashIntensity: 1.0, expectFg: 0xa3e635 },
       ]) {
         s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: mode.flashEnabled, flashIntensity: mode.flashIntensity };

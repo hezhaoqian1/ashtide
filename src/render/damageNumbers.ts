@@ -97,6 +97,17 @@ const MAX_CORRIDOR_EVICT_DIST_SQ = MAX_CORRIDOR_EVICT_DIST * MAX_CORRIDOR_EVICT_
 const STD_POPUP_MAX_WIDTH = 125;
 const MAX_STD_FRAME_DISP = 136;
 const MAX_STD_FRAME_DISP_SQ = MAX_STD_FRAME_DISP * MAX_STD_FRAME_DISP;
+// Narrow-window midline-to-wall adjacent-row diagonal reach (e.g. 203x77 crit plate at x=270 ->
+// wall x=155.5/384.5, y±81.5 is 140.54px) strictly for wide crit plates (boxWidth > 125) while
+// preserving <=145px single-frame cap (NEVER applied to standard popups boxWidth <= 125).
+const MAX_WIDE_WALL_DIAG_DISP = 141;
+const MAX_WIDE_WALL_DIAG_DISP_SQ = MAX_WIDE_WALL_DIAG_DISP * MAX_WIDE_WALL_DIAG_DISP;
+const MAX_RESIDUAL_WIDE_PASS1_CALLS = 6;
+const MAX_RESIDUAL_WIDE_TOTAL_PLACEMENTS = 16;
+const MAX_RESIDUAL_WIDE_SWAP_TRIALS = 24;
+const MAX_RESIDUAL_WIDE_OVERLAP_PROBES = 96;
+const MAX_RESIDUAL_WIDE_PAIR_CHECKS = 24;
+const MAX_RESIDUAL_WIDE_EDGE_SAMPLES = 16;
 // Minimum pre-collision frame-sync displacement leaving <= 20px of MAX_STD_FRAME_DISP (136px)
 // budget so only genuinely deadlocked >=116px setBounds/sync shifts can fire the scoped escape
 // hatch (moderate 48..115px follow shifts into saturation keep single-budget <=145px cap).
@@ -675,6 +686,8 @@ export class DamageNumberPool {
   private colHasRect: Uint8Array;
   private setBoundsNeedsDodge: Uint8Array;
   private failedRelocMask: Uint8Array;
+  private readonly residualPartnerTriedX = new Float64Array(6);
+  private readonly residualPartnerTriedY = new Float64Array(6);
   private relocatedThisFrame: Uint8Array;
   private relocBackoffFrames: Uint8Array;
   private corridorBackoffFrames: Uint8Array;
@@ -6257,12 +6270,13 @@ export class DamageNumberPool {
     selfBoxH: number,
     minX: number,
     minY: number,
+    ignoreOrderIdx = -1,
   ): boolean {
     const activeIndices = this.activeIndicesScratch;
     const selfSlot = this.slots[activeIndices[selfOrderIdx]!]!;
     const skipPending = selfSlot.revealDelayMs <= 0;
     for (let oi = 0; oi < activeLen; oi += 1) {
-      if (oi === selfOrderIdx) {
+      if (oi === selfOrderIdx || oi === ignoreOrderIdx) {
         continue;
       }
       const other = this.slots[activeIndices[oi]!]!;
@@ -8992,13 +9006,23 @@ export class DamageNumberPool {
 
     // 2b. For ultra-wide crit plates (boxWidth > 125) when Stage 1 + grid scan miss exact
     //     blocker-edge clearance within MAX_STD_FRAME_DISP (136px), probe vertical/tiered
-    //     diagonal pockets (origX ± {52, 92}, blocker.y ± bReqY) within 136px ([R57-FIND-1]).
+    //     diagonal pockets (origX ± {52, 92}, blocker.y ± bReqY) within 136px ([R57-FIND-1]),
+    //     plus wall-hug adjacent-row pockets (rMinX/rMaxX, blocker.y ± bReqY) within 141px
+    //     for midline-to-wall escapes (~140.54px in Boss Warning bounds, [R87-F4]).
     if (bestDistSq === Number.POSITIVE_INFINITY && isWidePlate) {
-      for (let wc = 0; wc < 8; wc += 1) {
-        const tierDx = (wc & 4) === 0 ? 52 : 92;
+      const wallDiagMaxDistSq =
+        bReqX > 134 && MAX_WIDE_WALL_DIAG_DISP_SQ > maxRelocDistSq
+          ? MAX_WIDE_WALL_DIAG_DISP_SQ
+          : maxRelocDistSq;
+      for (let wc = 0; wc < 12; wc += 1) {
+        const isWallDiag = wc >= 8;
         const signX = (wc & 1) === 0 ? -1 : 1;
         const signY = (wc & 2) === 0 ? 1 : -1;
-        const rawTx = origX + signX * tierDx;
+        const rawTx = isWallDiag
+          ? signX < 0
+            ? rMinX
+            : rMaxX
+          : origX + signX * ((wc & 4) === 0 ? 52 : 92);
         const rawTy = blocker.y + signY * bReqY;
         const tx = hasRect ? clamp(rawTx, rMinX, rMaxX) : rawTx;
         const ty = hasRect ? clamp(rawTy, rMinY, rMaxY) : rawTy;
@@ -9025,8 +9049,9 @@ export class DamageNumberPool {
         const fdx = tx - frameOrigX;
         const fdy = ty - frameOrigY;
         const frameDistSq = fdx * fdx + fdy * fdy;
+        const limSq = isWallDiag ? wallDiagMaxDistSq : maxRelocDistSq;
         if (
-          frameDistSq <= maxRelocDistSq &&
+          frameDistSq <= limSq &&
           frameDistSq < bestDistSq &&
           !this.overlapsOtherRevealed(activeLen, slotOrderIdx, tx, ty, m.boxWidth, m.boxHeight, minX, minY)
         ) {
@@ -9504,6 +9529,529 @@ export class DamageNumberPool {
     }
   }
 
+  private clearRelocatedForOverlapping(activeLen: number, minX: number, minY: number): void {
+    const activeIndices = this.activeIndicesScratch;
+    const relocated = this.relocatedThisFrame;
+    for (let k = 0; k < activeLen; k += 1) {
+      const slotIdx = activeIndices[k]!;
+      if (relocated[slotIdx] === 0) {
+        continue;
+      }
+      const slot = this.slots[slotIdx]!;
+      if (
+        this.overlapsOtherRevealed(
+          activeLen,
+          k,
+          slot.x,
+          slot.y,
+          slot.boxWidth,
+          slot.boxHeight,
+          minX,
+          minY,
+        )
+      ) {
+        relocated[slotIdx] = 0;
+      }
+    }
+  }
+
+  private violatesResidualWideExclusions(
+    slot: DamageNumberSlot,
+    x: number,
+    y: number,
+    avoidCorridor: boolean,
+  ): boolean {
+    const halfW = slot.boxWidth * 0.5;
+    const halfH = slot.boxHeight * 0.5;
+    if (avoidCorridor && this.corridorActive && this.overlapsCorridor(x, y, halfW, halfH)) {
+      return true;
+    }
+    if (
+      this.isBossSilhouetteSubject(slot) &&
+      this.overlapsBossSilhouetteStrict(x, y, halfW, halfH)
+    ) {
+      return true;
+    }
+    if (slot.hasEntityAnchor && slot.entityRadius > 0) {
+      const isBossAnchor = slot.entityRadius >= LARGE_ENTITY_WALL_HUG_RADIUS_PX;
+      if (
+        this.overlapsEntityBody(
+          x,
+          y,
+          halfW,
+          halfH,
+          slot.lastTargetX,
+          slot.lastTargetY,
+          slot.entityRadius,
+          isBossAnchor ? 0 : slot.entityTopClearancePx,
+          isBossAnchor ? 0 : slot.entityBottomClearancePx,
+          isBossAnchor ? 0 : slot.entityBarHalfWidthPx,
+        )
+      ) {
+        return true;
+      }
+    }
+    if (this.nonBossFlippedBarCount > 0 && this.overlapsNonBossFlippedBar(x, y, halfW, halfH)) {
+      return true;
+    }
+    return false;
+  }
+
+  private tryPlaceUnrenderedWideInFlightRect(
+    activeLen: number,
+    uOrderIdx: number,
+    minX: number,
+    minY: number,
+    avoidCorridor: boolean,
+  ): boolean {
+    const activeIndices = this.activeIndicesScratch;
+    const u = this.slots[activeIndices[uOrderIdx]!]!;
+    const hasRect = this.colHasRect[uOrderIdx] === 1;
+    const rMinX = hasRect ? this.colMinX[uOrderIdx]! : u.x - 240;
+    const rMaxX = hasRect ? this.colMaxX[uOrderIdx]! : u.x + 240;
+    const rMinY = hasRect ? this.colMinY[uOrderIdx]! : u.y - 240;
+    const rMaxY = hasRect ? this.colMaxY[uOrderIdx]! : u.y + 240;
+    const checkCorridor = avoidCorridor && this.corridorActive;
+    const refX = u.originX;
+    const refY = u.originY;
+
+    let bestX = u.x;
+    let bestY = u.y;
+    let bestDistSq = Number.POSITIVE_INFINITY;
+
+    const midX = (rMinX + rMaxX) * 0.5;
+    const spanX = rMaxX - rMinX;
+    const colCount = spanX > 2 ? 3 : spanX > 1e-4 ? 2 : 1;
+    const edgeSampleCount =
+      activeLen > MAX_RESIDUAL_WIDE_EDGE_SAMPLES ? MAX_RESIDUAL_WIDE_EDGE_SAMPLES : activeLen;
+    const spanY = rMaxY - rMinY;
+
+    const hasVerticalSpan = spanY > 1e-4;
+    const rowSteps = hasVerticalSpan ? 8 : 0;
+
+    for (let ci = 0; ci < colCount; ci += 1) {
+      const cx = ci === 0 ? rMinX : ci === 1 ? rMaxX : midX;
+      let testedMinY = false;
+      let testedMaxY = false;
+      // Bounded edge-hugging rows (<= 16 strided samples when activeLen > 16) + 9-row flight sweep.
+      // When the vertical flight strip collapses (spanY <= 1e-4), all candidates clamp to rMinY.
+      if (hasVerticalSpan) {
+        for (let si = 0; si < edgeSampleCount; si += 1) {
+          const oi =
+            edgeSampleCount === activeLen
+              ? si
+              : Math.floor((si * activeLen) / edgeSampleCount);
+          if (oi === uOrderIdx) {
+            continue;
+          }
+          const other = this.slots[activeIndices[oi]!]!;
+          const rawReqY = (u.boxHeight + other.boxHeight) * 0.5 + OVERLAP_GAP_Y;
+          const reqY = (minY > rawReqY ? minY : rawReqY) + 0.5;
+          for (let dir = -1; dir <= 1; dir += 2) {
+            const cy = hasRect ? clamp(other.y + dir * reqY, rMinY, rMaxY) : other.y + dir * reqY;
+            if (hasRect) {
+              if (cy === rMinY) {
+                if (testedMinY) {
+                  continue;
+                }
+                testedMinY = true;
+              } else if (cy === rMaxY) {
+                if (testedMaxY) {
+                  continue;
+                }
+                testedMaxY = true;
+              }
+            }
+            if (this.violatesResidualWideExclusions(u, cx, cy, checkCorridor)) {
+              continue;
+            }
+            const dx = cx - refX;
+            const dy = cy - refY;
+            const distSq = dx * dx + dy * dy;
+            if (
+              distSq < bestDistSq &&
+              !this.overlapsOtherRevealed(activeLen, uOrderIdx, cx, cy, u.boxWidth, u.boxHeight, minX, minY)
+            ) {
+              bestDistSq = distSq;
+              bestX = cx;
+              bestY = cy;
+            }
+          }
+        }
+      }
+      for (let r = 0; r <= rowSteps; r += 1) {
+        if (r === 0 && testedMinY) {
+          continue;
+        }
+        if (r === 8 && testedMaxY) {
+          continue;
+        }
+        const cy = r === 8 ? rMaxY : rMinY + spanY * (r * 0.125);
+        if (this.violatesResidualWideExclusions(u, cx, cy, checkCorridor)) {
+          continue;
+        }
+        const dx = cx - refX;
+        const dy = cy - refY;
+        const distSq = dx * dx + dy * dy;
+        if (
+          distSq < bestDistSq &&
+          !this.overlapsOtherRevealed(activeLen, uOrderIdx, cx, cy, u.boxWidth, u.boxHeight, minX, minY)
+        ) {
+          bestDistSq = distSq;
+          bestX = cx;
+          bestY = cy;
+        }
+      }
+    }
+
+    if (bestDistSq < Number.POSITIVE_INFINITY) {
+      u.sepOffsetX += bestX - u.x;
+      u.sepOffsetY += bestY - u.y;
+      u.x = bestX;
+      u.y = bestY;
+      return true;
+    }
+    return false;
+  }
+
+  private resolveResidualUnrenderedWideOverlaps(
+    activeLen: number,
+    minX: number,
+    minY: number,
+    preferOutsideCorridor: boolean,
+  ): void {
+    const activeIndices = this.activeIndicesScratch;
+    let hasUnrenderedWide = false;
+    for (let k = 0; k < activeLen; k += 1) {
+      const s = this.slots[activeIndices[k]!]!;
+      if (!s.rendered && s.boxWidth > STD_POPUP_MAX_WIDTH) {
+        hasUnrenderedWide = true;
+        break;
+      }
+    }
+    if (!hasUnrenderedWide) {
+      return;
+    }
+
+    const preferCorridorNow = preferOutsideCorridor && this.corridorActive;
+    let pass1Calls = 0;
+    let totalPlacementCalls = 0;
+
+    // Pass 1: Directly place any still-overlapping unrendered wide plate into an open pocket
+    // across its full flight rect (0 visible jump since !rendered), under strict per-frame budget.
+    for (
+      let k = 0;
+      k < activeLen &&
+      pass1Calls < MAX_RESIDUAL_WIDE_PASS1_CALLS &&
+      totalPlacementCalls < MAX_RESIDUAL_WIDE_TOTAL_PLACEMENTS;
+      k += 1
+    ) {
+      const s = this.slots[activeIndices[k]!]!;
+      if (s.rendered || s.boxWidth <= STD_POPUP_MAX_WIDTH) {
+        continue;
+      }
+      if (
+        !this.overlapsOtherRevealed(activeLen, k, s.x, s.y, s.boxWidth, s.boxHeight, minX, minY)
+      ) {
+        continue;
+      }
+      let placed = false;
+      if (
+        preferCorridorNow &&
+        pass1Calls < MAX_RESIDUAL_WIDE_PASS1_CALLS &&
+        totalPlacementCalls < MAX_RESIDUAL_WIDE_TOTAL_PLACEMENTS
+      ) {
+        pass1Calls += 1;
+        totalPlacementCalls += 1;
+        placed = this.tryPlaceUnrenderedWideInFlightRect(activeLen, k, minX, minY, true);
+      }
+      if (
+        !placed &&
+        pass1Calls < MAX_RESIDUAL_WIDE_PASS1_CALLS &&
+        totalPlacementCalls < MAX_RESIDUAL_WIDE_TOTAL_PLACEMENTS
+      ) {
+        pass1Calls += 1;
+        totalPlacementCalls += 1;
+        placed = this.tryPlaceUnrenderedWideInFlightRect(activeLen, k, minX, minY, false);
+      }
+      if (placed && !this.hasAnyRevealedOverlap(activeLen, minX, minY)) {
+        return;
+      }
+    }
+
+    if (
+      totalPlacementCalls >= MAX_RESIDUAL_WIDE_TOTAL_PLACEMENTS ||
+      !this.hasAnyRevealedOverlap(activeLen, minX, minY)
+    ) {
+      return;
+    }
+
+    // Pass 2: If a newly spawned/unrendered wide plate displaced rendered wide plates into a
+    // <=136px deadlock (e.g. [R26-3] Test A frame 5), vacate the unrendered wide plate into an
+    // open flight-rect pocket while letting an overlapping rendered wide plate take its vacated
+    // spot strictly within MAX_STD_FRAME_DISP (136px) of colStartX/Y and active exclusions,
+    // strictly bounded by per-frame pair/swap/placement budgets to prevent O(N^5) stalls.
+    const colStartX = this.colStartX;
+    const colStartY = this.colStartY;
+    const colHasRect = this.colHasRect;
+    const colMinX = this.colMinX;
+    const colMaxX = this.colMaxX;
+    const colMinY = this.colMinY;
+    const colMaxY = this.colMaxY;
+    const triedX = this.residualPartnerTriedX;
+    const triedY = this.residualPartnerTriedY;
+
+    let pairChecks = 0;
+    let swapTrials = 0;
+    let overlapProbes = 0;
+
+    for (
+      let ai = activeLen - 1;
+      ai >= 1 &&
+      pairChecks < MAX_RESIDUAL_WIDE_PAIR_CHECKS &&
+      swapTrials < MAX_RESIDUAL_WIDE_SWAP_TRIALS &&
+      overlapProbes < MAX_RESIDUAL_WIDE_OVERLAP_PROBES &&
+      totalPlacementCalls < MAX_RESIDUAL_WIDE_TOTAL_PLACEMENTS;
+      ai -= 1
+    ) {
+      const a = this.slots[activeIndices[ai]!]!;
+      for (
+        let bi = ai - 1;
+        bi >= 0 &&
+        pairChecks < MAX_RESIDUAL_WIDE_PAIR_CHECKS &&
+        swapTrials < MAX_RESIDUAL_WIDE_SWAP_TRIALS &&
+        overlapProbes < MAX_RESIDUAL_WIDE_OVERLAP_PROBES &&
+        totalPlacementCalls < MAX_RESIDUAL_WIDE_TOTAL_PLACEMENTS;
+        bi -= 1
+      ) {
+        const b = this.slots[activeIndices[bi]!]!;
+        if (a.boxWidth <= STD_POPUP_MAX_WIDTH && b.boxWidth <= STD_POPUP_MAX_WIDTH) {
+          continue;
+        }
+        const rawReqX = (a.boxWidth + b.boxWidth) * 0.5 + OVERLAP_GAP_X;
+        const reqX = minX > rawReqX ? minX : rawReqX;
+        const dx = b.x - a.x;
+        if ((dx < 0 ? -dx : dx) >= reqX - 1e-4) {
+          continue;
+        }
+        const rawReqY = (a.boxHeight + b.boxHeight) * 0.5 + OVERLAP_GAP_Y;
+        const reqY = minY > rawReqY ? minY : rawReqY;
+        const dy = b.y - a.y;
+        if ((dy < 0 ? -dy : dy) >= reqY - 1e-4) {
+          continue;
+        }
+        pairChecks += 1;
+
+        let resolvedPair = false;
+        for (
+          let ui = activeLen - 1;
+          ui >= 0 &&
+          !resolvedPair &&
+          swapTrials < MAX_RESIDUAL_WIDE_SWAP_TRIALS &&
+          overlapProbes < MAX_RESIDUAL_WIDE_OVERLAP_PROBES &&
+          totalPlacementCalls < MAX_RESIDUAL_WIDE_TOTAL_PLACEMENTS;
+          ui -= 1
+        ) {
+          if (ui === ai || ui === bi) {
+            continue;
+          }
+          const u = this.slots[activeIndices[ui]!]!;
+          if (u.rendered || u.boxWidth <= STD_POPUP_MAX_WIDTH) {
+            continue;
+          }
+          const origUx = u.x;
+          const origUy = u.y;
+          const origUsepX = u.sepOffsetX;
+          const origUsepY = u.sepOffsetY;
+
+          for (
+            let role = 0;
+            role < 2 &&
+            !resolvedPair &&
+            swapTrials < MAX_RESIDUAL_WIDE_SWAP_TRIALS &&
+            overlapProbes < MAX_RESIDUAL_WIDE_OVERLAP_PROBES &&
+            totalPlacementCalls < MAX_RESIDUAL_WIDE_TOTAL_PLACEMENTS;
+            role += 1
+          ) {
+            const moverIdx = role === 0 ? ai : bi;
+            const partnerIdx = role === 0 ? bi : ai;
+            const mover = role === 0 ? a : b;
+            const partner = role === 0 ? b : a;
+            if (mover.boxWidth <= STD_POPUP_MAX_WIDTH) {
+              continue;
+            }
+            const mHasRect = colHasRect[moverIdx] === 1;
+            const mTargetX = mHasRect ? clamp(origUx, colMinX[moverIdx]!, colMaxX[moverIdx]!) : origUx;
+            const mTargetY = mHasRect ? clamp(origUy, colMinY[moverIdx]!, colMaxY[moverIdx]!) : origUy;
+            const mFdx = mTargetX - colStartX[moverIdx]!;
+            const mFdy = mTargetY - colStartY[moverIdx]!;
+            if (mFdx * mFdx + mFdy * mFdy > MAX_STD_FRAME_DISP_SQ) {
+              continue;
+            }
+            if (this.violatesResidualWideExclusions(mover, mTargetX, mTargetY, preferCorridorNow)) {
+              continue;
+            }
+            if (overlapProbes >= MAX_RESIDUAL_WIDE_OVERLAP_PROBES) {
+              break;
+            }
+            overlapProbes += 1;
+            if (
+              this.overlapsOtherRevealed(
+                activeLen,
+                moverIdx,
+                mTargetX,
+                mTargetY,
+                mover.boxWidth,
+                mover.boxHeight,
+                minX,
+                minY,
+                ui,
+              )
+            ) {
+              continue;
+            }
+
+            const origMx = mover.x;
+            const origMy = mover.y;
+            const origMsepX = mover.sepOffsetX;
+            const origMsepY = mover.sepOffsetY;
+            const origPx = partner.x;
+            const origPy = partner.y;
+            const origPsepX = partner.sepOffsetX;
+            const origPsepY = partner.sepOffsetY;
+
+            mover.sepOffsetX += mTargetX - origMx;
+            mover.sepOffsetY += mTargetY - origMy;
+            mover.x = mTargetX;
+            mover.y = mTargetY;
+
+            const pHasRect = colHasRect[partnerIdx] === 1;
+            const pMinX = pHasRect ? colMinX[partnerIdx]! : origPx - 180;
+            const pMaxX = pHasRect ? colMaxX[partnerIdx]! : origPx + 180;
+            const pMinY = pHasRect ? colMinY[partnerIdx]! : origPy - 180;
+            const pMaxY = pHasRect ? colMaxY[partnerIdx]! : origPy + 180;
+            const pStartX = colStartX[partnerIdx]!;
+            const pStartY = colStartY[partnerIdx]!;
+            let triedCount = 0;
+
+            for (
+              let pc = 0;
+              pc < 6 &&
+              !resolvedPair &&
+              swapTrials < MAX_RESIDUAL_WIDE_SWAP_TRIALS &&
+              overlapProbes < MAX_RESIDUAL_WIDE_OVERLAP_PROBES &&
+              totalPlacementCalls < MAX_RESIDUAL_WIDE_TOTAL_PLACEMENTS;
+              pc += 1
+            ) {
+              let rawPx = origPx;
+              let rawPy = origPy;
+              switch (pc) {
+                case 0: break;
+                case 1: rawPx = pStartX; rawPy = pStartY; break;
+                case 2: rawPx = pMinX; rawPy = origPy; break;
+                case 3: rawPx = pMaxX; rawPy = origPy; break;
+                case 4: rawPx = pMinX; rawPy = pStartY; break;
+                default: rawPx = pMaxX; rawPy = pStartY; break;
+              }
+              const candPx = pHasRect ? clamp(rawPx, pMinX, pMaxX) : rawPx;
+              const candPy = pHasRect ? clamp(rawPy, pMinY, pMaxY) : rawPy;
+              let isDuplicate = false;
+              for (let ti = 0; ti < triedCount; ti += 1) {
+                if (triedX[ti] === candPx && triedY[ti] === candPy) {
+                  isDuplicate = true;
+                  break;
+                }
+              }
+              if (isDuplicate) {
+                continue;
+              }
+              triedX[triedCount] = candPx;
+              triedY[triedCount] = candPy;
+              triedCount += 1;
+
+              const pFdx = candPx - pStartX;
+              const pFdy = candPy - pStartY;
+              if (pFdx * pFdx + pFdy * pFdy > MAX_STD_FRAME_DISP_SQ) {
+                continue;
+              }
+              const partnerMoved = candPx !== origPx || candPy !== origPy;
+              if (
+                partnerMoved &&
+                this.violatesResidualWideExclusions(partner, candPx, candPy, preferCorridorNow)
+              ) {
+                continue;
+              }
+              if (overlapProbes >= MAX_RESIDUAL_WIDE_OVERLAP_PROBES) {
+                break;
+              }
+              overlapProbes += 1;
+              if (
+                this.overlapsOtherRevealed(
+                  activeLen,
+                  partnerIdx,
+                  candPx,
+                  candPy,
+                  partner.boxWidth,
+                  partner.boxHeight,
+                  minX,
+                  minY,
+                  ui,
+                )
+              ) {
+                continue;
+              }
+
+              swapTrials += 1;
+              partner.sepOffsetX = origPsepX + (candPx - origPx);
+              partner.sepOffsetY = origPsepY + (candPy - origPy);
+              partner.x = candPx;
+              partner.y = candPy;
+
+              let placedU = false;
+              if (
+                preferCorridorNow &&
+                totalPlacementCalls < MAX_RESIDUAL_WIDE_TOTAL_PLACEMENTS
+              ) {
+                totalPlacementCalls += 1;
+                placedU = this.tryPlaceUnrenderedWideInFlightRect(activeLen, ui, minX, minY, true);
+              }
+              if (
+                !placedU &&
+                totalPlacementCalls < MAX_RESIDUAL_WIDE_TOTAL_PLACEMENTS
+              ) {
+                totalPlacementCalls += 1;
+                placedU = this.tryPlaceUnrenderedWideInFlightRect(activeLen, ui, minX, minY, false);
+              }
+              if (placedU) {
+                resolvedPair = true;
+              } else {
+                u.x = origUx;
+                u.y = origUy;
+                u.sepOffsetX = origUsepX;
+                u.sepOffsetY = origUsepY;
+              }
+            }
+
+            if (!resolvedPair) {
+              mover.x = origMx;
+              mover.y = origMy;
+              mover.sepOffsetX = origMsepX;
+              mover.sepOffsetY = origMsepY;
+              partner.x = origPx;
+              partner.y = origPy;
+              partner.sepOffsetX = origPsepX;
+              partner.sepOffsetY = origPsepY;
+            }
+          }
+        }
+
+        if (resolvedPair && !this.hasAnyRevealedOverlap(activeLen, minX, minY)) {
+          return;
+        }
+      }
+    }
+  }
+
   private resolveActiveCollisions(): void {
     const activeIndices = this.activeIndicesScratch;
     activeIndices.length = 0;
@@ -9749,6 +10297,9 @@ export class DamageNumberPool {
             );
           }
           if (this.hasAnyRevealedOverlap(activeLen, minX, minY)) {
+            this.relocAttemptsUsed = 0;
+            this.relocFailedUsed = 0;
+            this.clearRelocatedForOverlapping(activeLen, minX, minY);
             this.runPairwiseSeparation(activeLen, minX, minY, 24, false, true, false, false, false);
             this.runPostPassRelocation(activeLen, minX, minY, false, true, 32, 14, false, false, false, false);
             if (this.hasAnyRevealedOverlap(activeLen, minX, minY)) {
@@ -9762,6 +10313,9 @@ export class DamageNumberPool {
             }
           }
         } else if (hasFlippedBars) {
+          this.relocAttemptsUsed = 0;
+          this.relocFailedUsed = 0;
+          this.clearRelocatedForOverlapping(activeLen, minX, minY);
           this.runPairwiseSeparation(activeLen, minX, minY, 24, false, true, false, false, false);
           this.runPostPassRelocation(activeLen, minX, minY, false, true, 32, 14, false, false, false, false);
           if (this.hasAnyRevealedOverlap(activeLen, minX, minY)) {
@@ -9845,6 +10399,9 @@ export class DamageNumberPool {
         if (anyBossSilhouetteSubject) {
           this.stampBossSilhouetteBackoff(activeLen);
         }
+      }
+      if (this.hasAnyRevealedOverlap(activeLen, minX, minY)) {
+        this.resolveResidualUnrenderedWideOverlaps(activeLen, minX, minY, false);
       }
       if (this.nonBossFlippedBarCount > 0) {
         this.evictSlotsFromNonBossFlippedBars(activeLen, minX, minY, false);
@@ -9989,6 +10546,7 @@ export class DamageNumberPool {
         anyBossSilhouetteSubject,
       );
       if (relaxAfterCorridor && this.hasAnyRevealedOverlap(activeLen, minX, minY)) {
+        this.clearRelocatedForOverlapping(activeLen, minX, minY);
         this.runPairwiseSeparation(activeLen, minX, minY, 24, false, true, false, false);
         this.runPostPassRelocation(activeLen, minX, minY, false, true, 32, 14, false, false, false, false);
         if (this.hasAnyRevealedOverlap(activeLen, minX, minY)) {
@@ -10151,6 +10709,9 @@ export class DamageNumberPool {
           corridorBackoff[slotIdx] = 12;
         }
       }
+    }
+    if (this.hasAnyRevealedOverlap(activeLen, minX, minY)) {
+      this.resolveResidualUnrenderedWideOverlaps(activeLen, minX, minY, true);
     }
     if (this.nonBossFlippedBarCount > 0) {
       this.evictSlotsFromNonBossFlippedBars(activeLen, minX, minY, true);
@@ -10495,6 +11056,12 @@ export class DamageNumberPool {
 
       const prevX = slot.x;
       const prevY = slot.y;
+      if (slot.rendered && this.hasFrameSyncOrigin[slotIdx] === 0) {
+        this.frameSyncOriginX[slotIdx] = prevX;
+        this.frameSyncOriginY[slotIdx] = prevY;
+        this.hasFrameSyncOrigin[slotIdx] = 1;
+        this.largeFrameSyncOrigin[slotIdx] = 0;
+      }
       const rawX = slot.startX + driftDist + slot.sepOffsetX;
       const rawY = slot.startY - slot.risePx * easedRise + slot.sepOffsetY;
       const rect = this.fillSlotFlightRect(slot, this.flightRectScratchA);

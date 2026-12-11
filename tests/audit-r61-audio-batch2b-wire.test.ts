@@ -894,14 +894,14 @@ describe('R61 Batch 2B & Boss Counterplay SoundEngine Wiring', () => {
     guards.engine.dispose();
   });
 
-  it('maintains bounded voices (<= 18 pool / <= 16 active), zero NaN/errors, zero hot-path Array/Set allocs, and static zero-GC hygiene across dense Batch 2B + Boss storm', () => {
+  it('maintains bounded voices (<= 22 pool / <= 16 active), zero NaN/errors, zero hot-path Array/Set allocs, and static zero-GC hygiene across dense Batch 2B + Boss storm', () => {
     const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
 
     // 1. Full 60-tick live combat storm mixing all 4 Batch 2B events + Boss counterplay
     const { ctx, engine } = createHarness({ seed: 0x61c01, maxVoices: MAX_VOICES });
     const poolRaw: unknown = Reflect.get(engine, 'voiceRecordPool');
     expect(Array.isArray(poolRaw)).toBe(true);
-    expect((poolRaw as readonly unknown[]).length).toBeLessThanOrEqual(18);
+    expect((poolRaw as readonly unknown[]).length).toBeLessThanOrEqual(MAX_VOICES + 6);
 
     const stormBatch: readonly SimEvent[] = [
       makeFurnaceBlast(2, 10),

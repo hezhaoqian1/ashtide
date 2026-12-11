@@ -14,6 +14,7 @@ import {
 } from '../src/meta/index.ts';
 import {
   computeRelativeLuminance,
+  drawPainShackleTether,
   getArchetypeVisualStyle,
   getRarityVisualStyle,
 } from '../src/render/cardFaceVisuals.ts';
@@ -25,7 +26,9 @@ import {
   EXPANSION_IMPLEMENTED_CARDS,
   ROAD_LEFT,
   ROAD_RIGHT,
+  ROAD_TO_WORLD_SCALE,
   TOP_ENGAGE_Y,
+  TURRET_MUZZLE_LENGTH,
   TURRET_X,
   TURRET_Y,
   applyExpansionCardEffect,
@@ -561,7 +564,7 @@ vi.mock('phaser', () => ({
   },
 }));
 
-import { AshtideScene, parseSceneQueryConfig } from '../src/game/AshtideScene.ts';
+import { AshtideScene, lerpColorMonotonic, parseSceneQueryConfig } from '../src/game/AshtideScene.ts';
 
 type RecGfxInstance = InstanceType<typeof RecordingGraphics>;
 type RecTextInstance = InstanceType<typeof RecordingText>;
@@ -602,6 +605,9 @@ interface SceneInternals {
   ) => void;
   managedTexts: RecTextInstance[];
   hpLabel: RecTextInstance;
+  bossLawBadgeLabel: RecTextInstance;
+  updateVisualEffects: (dtMs: number, rawDtMs: number, simTicksRan: number) => void;
+  drawBossHudAndWarning: (g: RecGfxInstance) => void;
   onboardingHintLabel: RecTextInstance;
   armoryOpen: boolean;
   pointerDownLeft: boolean;
@@ -614,6 +620,7 @@ interface SceneInternals {
     shakeIntensity: number;
     flashEnabled: boolean;
     flashIntensity: number;
+    reducedMotion?: boolean;
   };
   hitstopController: {
     trigger: (kind: 'kill' | 'crit' | 'boss_kill') => boolean;
@@ -627,6 +634,8 @@ interface SceneInternals {
       walkIn: { active: boolean };
     };
   };
+  particles: Array<{ active: boolean }>;
+  impactRings: Array<{ active: boolean }>;
   arcChainFxPool: Array<{ active: boolean; remainingMs: number }>;
   bankshotSparkFxPool: Array<{ active: boolean; remainingMs: number }>;
   overkillRingFxPool: Array<{ active: boolean; remainingMs: number; radius: number; angle: number }>;
@@ -649,13 +658,14 @@ interface SceneInternals {
   slagMineBlastBrightCooldownMs: number;
   terminalExecutionFxPool: Array<{ active: boolean; remainingMs: number; bright: boolean; refunded: boolean; x: number; y: number }>;
   cinderletDetonateFxPool: Array<{ active: boolean; remainingMs: number; bright: boolean; x: number; y: number }>;
-  trenchSpikeFxPool: Array<{ active: boolean; remainingMs: number; bright: boolean; x: number; y: number }>;
+  trenchSpikeFxPool: Array<{ active: boolean; remainingMs: number; bright: boolean; x: number; y: number; radiusPx: number }>;
   terminalExecutionBrightCooldownMs: number;
   cinderletDetonateBrightCooldownMs: number;
   trenchSpikeBrightCooldownMs: number;
-  terminalExecutionOptScratch: { alphaScale: number };
-  cinderletMineOptScratch: { alphaScale: number };
-  trenchSpikeOptScratch: { alphaScale: number };
+  terminalExecutionOptScratch: { alphaScale: number; flashEnabled: boolean; flashIntensity: number };
+  cinderletMineOptScratch: { alphaScale: number; flashEnabled: boolean; flashIntensity: number };
+  trenchSpikeOptScratch: { alphaScale: number; flashEnabled: boolean; flashIntensity: number };
+  asherMarkerScratch: { ruptureActive: boolean; emberCharges: number; arcAnchorActive: boolean; shieldOuterBottomOffsetPx?: number };
   cryoInversionHaloRatio: number;
   weldDroneLeftPulseMs: number;
   weldDroneRightPulseMs: number;
@@ -665,16 +675,44 @@ interface SceneInternals {
   slagContagionBrightCooldownMs: number;
   shredResonanceBrightCooldownMs: number;
   emergencyBulkheadBrightCooldownMs: number;
-  slagContagionOptScratch: { alphaScale: number };
-  shredResonanceOptScratch: { alphaScale: number };
-  emergencyBulkheadOptScratch: { alphaScale: number; remainingRatio: number };
+  slagContagionOptScratch: { alphaScale: number; flashEnabled: boolean; flashIntensity: number };
+  shredResonanceOptScratch: { alphaScale: number; flashEnabled: boolean; flashIntensity: number };
+  emergencyBulkheadOptScratch: { alphaScale: number; remainingRatio: number; flashEnabled: boolean; flashIntensity: number };
   chokeBoreOptScratch: { aimAngle: number; halfAngleRad: number; rangePx: number; flashEnabled: boolean; timeSec: number };
+  cryoInversionOptScratch: { flashEnabled: boolean; flashIntensity: number; timeSec: number };
+  weldDroneOptScratch: { flashEnabled: boolean; flashIntensity: number; timeSec: number; weldPulse: number };
   slagBleedBandRatio: number;
   slagBleedBandStepped: boolean;
   prefersReducedMotion: boolean;
   preStepProjectiles: Array<{ id: number; simPierceLeftTracked?: number; hitsRemaining: number }>;
   preStepProjectileCount: number;
+  hitProjMatchScratch: {
+    inRedline: boolean | null;
+    inLaw3Hot: boolean | null;
+    canBePierceBlocked: boolean;
+    matchedProj: Projectile | null;
+    matchedPreSnap: unknown;
+    matchedDeployableRay: boolean;
+    matchedTurretRayIdx: number;
+  };
+  resolveHitProjectileRedline: (
+    targetId: number,
+    hitX: number,
+    hitY: number,
+    piercedCount?: number,
+    isShieldBlockTarget?: boolean,
+    hitAngle?: number,
+  ) => boolean | null;
   sampleReticleThermalMetrics: () => { readonly redlineMin: number; readonly redlineMax: number; readonly valid: boolean };
+  sampleReticleChamberMetrics: () => {
+    readonly effectiveFireRate: number;
+    readonly shotIntervalSec: number;
+    readonly fireCooldown: number;
+    readonly chamberProgress: number;
+    readonly heavyCadence: boolean;
+    readonly chambering: boolean;
+    readonly valid: boolean;
+  };
   consumeSimEvents: (events: readonly SimEvent[]) => boolean;
   resetExpansionFxPools: () => void;
   computeEffectiveNetHeatPerSec: () => number;
@@ -1020,13 +1058,24 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
         (sim.turret.spec.burnDurationSec ?? 0) > 0 ||
         sim.expansionMods?.hasEmberDetonator === true ||
         sim.expansionMods?.hasSlagMineStake === true;
+      const cardRequiresStatus = (c: (typeof ALL_IMPLEMENTED_UPGRADE_CARDS)[number]): boolean =>
+        'requiresStatusSource' in c.draftPolicy && c.draftPolicy.requiresStatusSource === true;
+      const simHasStatusSource = (sim: SimState): boolean =>
+        simHasBurnSource(sim) ||
+        sim.cardMods.snareDurationSec > 0 ||
+        sim.expansionMods?.hasQuenchDischarge === true ||
+        sim.expansionMods?.hasSlagBleedCooler === true ||
+        sim.expansionMods?.hasSkewerRupture === true ||
+        sim.expansionMods?.hasArcConductor === true ||
+        sim.expansionMods?.hasShredResonance === true;
 
       allInt.sim.tide = DEFAULT_MAX_TIDES - 1;
       const allRolled = rollUpgradeChoices(allInt.sim, ALL_IMPLEMENTED_UPGRADE_CARDS.length + 5);
       const expectedAllForAshrain = ALL_IMPLEMENTED_UPGRADE_CARDS.filter(
         (c) =>
           !(c.draftPolicy.excludedTurrets ?? []).includes('ashrain') &&
-          (!cardRequiresBurn(c) || simHasBurnSource(allInt.sim)),
+          (!cardRequiresBurn(c) || simHasBurnSource(allInt.sim)) &&
+          (!cardRequiresStatus(c) || simHasStatusSource(allInt.sim)),
       );
       expect(allRolled.length).toBe(expectedAllForAshrain.length);
       const allRolledIds = new Set(allRolled.map((c) => c.id));
@@ -1062,13 +1111,14 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
         (c) =>
           !(c.draftPolicy.excludedTurrets ?? []).includes('ashlance') &&
           (!cardRequiresBurn(c) || simHasBurnSource(expInt.sim) || expPoolIds.has(c.id)) &&
+          (!cardRequiresStatus(c) || simHasStatusSource(expInt.sim) || expPoolIds.has(c.id)) &&
           (appliedExpSet.has(c.id) ||
             ((c.draftPolicy.exclusiveGroup === undefined ||
               !appliedExclusiveGroups.has(c.draftPolicy.exclusiveGroup)) &&
               !appliedConflictIds.has(c.id) &&
               !(c.draftPolicy.conflictsWithCardIds ?? []).some((cid) => appliedExpSet.has(cid)))),
       );
-      expect(EXPANSION_UPGRADE_CARDS.length).toBe(20);
+      expect(EXPANSION_UPGRADE_CARDS.length).toBe(30);
       expect(Object.keys(TURRET_BY_ID).length).toBeGreaterThanOrEqual(6);
       expect(expPoolIds.size).toBe(expectedExpForAshlance.length);
       for (const id of expPoolIds) {
@@ -1092,7 +1142,8 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
         expectedNormalPool.filter(
           (c) =>
             !(c.draftPolicy.excludedTurrets ?? []).includes('ashrain') &&
-            (!cardRequiresBurn(c) || simHasBurnSource(normalInt.sim)),
+            (!cardRequiresBurn(c) || simHasBurnSource(normalInt.sim)) &&
+            (!cardRequiresStatus(c) || simHasStatusSource(normalInt.sim)),
         ).length,
       );
       const normalRolled = rollUpgradeChoices(normalInt.sim, ALL_IMPLEMENTED_UPGRADE_CARDS.length);
@@ -1100,7 +1151,8 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       for (const expCard of EXPANSION_IMPLEMENTED_CARDS) {
         const excludedOnAshrain =
           (expCard.draftPolicy.excludedTurrets ?? []).includes('ashrain') ||
-          (cardRequiresBurn(expCard) && !simHasBurnSource(normalInt.sim));
+          (cardRequiresBurn(expCard) && !simHasBurnSource(normalInt.sim)) ||
+          (cardRequiresStatus(expCard) && !simHasStatusSource(normalInt.sim));
         expect(normalRolledIds.has(expCard.id)).toBe(!excludedOnAshrain);
       }
       // Applying #36 unlocks #37 on ashrain immediately!
@@ -1150,6 +1202,7 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
         (c) =>
           !(c.draftPolicy.excludedTurrets ?? []).includes('tidereel') &&
           (!cardRequiresBurn(c) || simHasBurnSource(bareDevInt.sim) || bareDevUnion.has(c.id)) &&
+          (!cardRequiresStatus(c) || simHasStatusSource(bareDevInt.sim) || bareDevUnion.has(c.id)) &&
           (bareDevUnion.has(c.id) ||
             ((!c.draftPolicy.exclusiveGroup || !appliedExclGroups.has(c.draftPolicy.exclusiveGroup)) &&
               !conflictsWithApplied(c))),
@@ -1641,7 +1694,7 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       // every card face renders <= 2 lines at crisp 14px (3-choice) / 13px (4-choice) with ZERO coordinates or internal formulas
       const forbiddenDevCopyRe =
         /\(\s*\d+\s*,\s*\d+\s*\)|x\s*[∈=]|y\s*[∈=]|单位|路宽|路距|距内|距近邻|距击退|距震爆|max\(|min\(|√|1\/0\.5\/0\.25|\bO\(/i;
-      expect(ALL_IMPLEMENTED_UPGRADE_CARDS.length).toBe(40);
+      expect(ALL_IMPLEMENTED_UPGRADE_CARDS.length).toBe(50);
       for (const card of ALL_IMPLEMENTED_UPGRADE_CARDS) {
         const meta = getCardVisualMeta(card.id);
         expect(meta, `${card.id} must have CardVisualMeta`).toBeDefined();
@@ -2780,6 +2833,7 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
         'cinderlob',
         'tidereel',
         'ashrain',
+        'mawbore',
       ] as const satisfies readonly TurretId[]) {
         const excludedScene = mountScene(`?turret=${excludedTurretId}&cards=expansion`);
         const es = asInternals(excludedScene);
@@ -3239,7 +3293,7 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
         (r) => Math.abs(r.x - leftWing.x) < 20 && Math.abs(r.y - leftWing.y) < 20,
       );
       expect(nearWingRects.filter((r) => r.color === 0x36b89e).length).toBe(3);
-      expect(nearWingRects.filter((r) => r.color === 0x3b4452).length).toBe(1);
+      expect(nearWingRects.filter((r) => r.color === 0x748296).length).toBe(1);
 
       em.shoulderAmmoCharges = 0;
       s.worldGfx.resetStats();
@@ -3248,7 +3302,7 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
         (r) => Math.abs(r.x - leftWing.x) < 20 && Math.abs(r.y - leftWing.y) < 20,
       );
       expect(nearWingEmpty.filter((r) => r.color === 0x36b89e).length).toBe(0);
-      expect(nearWingEmpty.filter((r) => r.color === 0x3b4452).length).toBe(4);
+      expect(nearWingEmpty.filter((r) => r.color === 0x748296).length).toBe(4);
 
       // 12-charge high-capacity continuous bar mode stays strictly inside chamfered pedestal octagon
       em.shoulderMaxAmmoCharges = 12;
@@ -3259,10 +3313,10 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
         (r) =>
           Math.abs(r.x - leftWing.x) < 20 &&
           Math.abs(r.y - leftWing.y) < 20 &&
-          (r.color === 0x141820 || r.color === 0x3b4452 || r.color === 0x36b89e),
+          (r.color === 0x141820 || r.color === 0x748296 || r.color === 0x36b89e),
       );
       const barBgRects = nearWingBar.filter((r) => r.color === 0x141820);
-      const barEmptyRects = nearWingBar.filter((r) => r.color === 0x3b4452);
+      const barEmptyRects = nearWingBar.filter((r) => r.color === 0x748296);
       const barLitRects = nearWingBar.filter((r) => r.color === 0x36b89e);
       expect(barBgRects).toHaveLength(1);
       expect(barEmptyRects).toHaveLength(1);
@@ -3828,7 +3882,7 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       expect(s.fxGfx.triangles.length).toBe(baseFxTris);
     });
 
-    it('computeEffectiveNetHeatPerSec() accurately models #23 (T0 0.45x fire rate), #37 (+8% without double-counting), and #43 (+12% only while painShackles active) in exact sim parity', () => {
+    it('computeEffectiveNetHeatPerSec() accurately models #23 (T0 0.55x fire rate), #37 (+8% without double-counting), and #43 (+12% only while painShackles active) in exact sim parity', () => {
       const scene = mountScene('?cards=all');
       const s = asInternals(scene);
       s.sim.phase = 'combat';
@@ -3857,19 +3911,19 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
         5,
       );
 
-      // 1. #23 Quench Discharge: Tier 0 fire rate drops to 0.45x; Tier 2 unchanged normally,
-      //    AND held at 0.45x while quenchRecoveryTicks > 0 (1.45s / 87-tick cryo-purge recovery parity)!
+      // 1. #23 Quench Discharge: Tier 0 fire rate drops to 0.55x; Tier 2 unchanged normally,
+      //    AND held at 0.55x while quenchRecoveryTicks > 0 (0.70s / 42-tick cryo-purge recovery parity)!
       expect(applyUpgradeCard(s.sim, 'chassis-quench-discharge')).toBe(true);
       s.sim.turret.throttleTier = 0;
       expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(
-        origFireRate * 0.45 * origHeatPerShot * t0Spec.heatPerShotMult - baseCool,
+        origFireRate * 0.55 * origHeatPerShot * t0Spec.heatPerShotMult - baseCool,
         5,
       );
       s.sim.turret.throttleTier = 2;
       expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(baseT2Gen - baseCool, 5);
-      s.sim.expansionMods!.quenchRecoveryTicks = 87;
+      s.sim.expansionMods!.quenchRecoveryTicks = 42;
       expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(
-        origFireRate * 0.45 * origHeatPerShot * t2Spec.heatPerShotMult - baseCool,
+        origFireRate * 0.55 * origHeatPerShot * t2Spec.heatPerShotMult - baseCool,
         5,
       );
       s.sim.expansionMods!.quenchRecoveryTicks = 0;
@@ -3895,10 +3949,10 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       ];
       expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(baseT2Gen * 1.08 * 1.12 - baseCool, 4);
 
-      // Combined stacking at Tier 0 (#23 0.45x fire rate * #37 1.08x * #43 1.12x)
+      // Combined stacking at Tier 0 (#23 0.55x fire rate * #37 1.08x * #43 1.12x)
       s.sim.turret.throttleTier = 0;
       const stackedT0ExpectedGen =
-        origFireRate * 0.45 * (origHeatPerShot * 1.08) * t0Spec.heatPerShotMult * 1.12;
+        origFireRate * 0.55 * (origHeatPerShot * 1.08) * t0Spec.heatPerShotMult * 1.12;
       expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(stackedT0ExpectedGen - baseCool, 4);
 
       // Exact live sim parity check: step 1 real shot with #23 + #37 + active #43 at Tier 0 and compare per-shot heat & cooldown
@@ -3916,7 +3970,7 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       liveA.entranceComplete = true;
       liveA.phaseTransitionTicks = 27;
       expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(
-        origFireRate * 0.45 * (origHeatPerShot * 1.08) * t0Spec.heatPerShotMult,
+        origFireRate * 0.55 * (origHeatPerShot * 1.08) * t0Spec.heatPerShotMult,
         4,
       );
       liveA.phaseTransitionTicks = 0;
@@ -3925,7 +3979,7 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       // Clearing painShackles immediately removes the +12% heat surcharge
       s.sim.painShackles = [];
       expect(s.computeEffectiveNetHeatPerSec()).toBeCloseTo(
-        origFireRate * 0.45 * (origHeatPerShot * 1.08) * t0Spec.heatPerShotMult,
+        origFireRate * 0.55 * (origHeatPerShot * 1.08) * t0Spec.heatPerShotMult,
         4,
       );
     });
@@ -4224,16 +4278,18 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       s.consumeSimEvents(batch2bEvents);
       s.startNewRun(2026);
       expect(s.furnaceBlastFxPool.some((e) => e.active)).toBe(false);
+      expect(s.furnaceBlastBrightCooldownMs).toBe(340);
+      s.resetExpansionFxPools();
       expect(s.furnaceBlastBrightCooldownMs).toBe(0);
 
-      // 4. #30 Vacuum Slipstream +6% heatPerShot parity without double-counting (eligible ashlance; ridgebreaker excluded)
+      // 4. #30 Vacuum Slipstream +12% heatPerShot parity without double-counting (eligible ashlance; ridgebreaker excluded)
       const vacScene = mountScene('?cards=expansion&turret=ashlance');
       const vs = asInternals(vacScene);
       vs.sim.tide = 3;
       const baseCool = vs.sim.turret.spec.coolRate * (1 + vs.sim.cardMods.tuningCoolRateBonus);
       const preVacuumGen = vs.computeEffectiveNetHeatPerSec() + baseCool;
       expect(applyUpgradeCard(vs.sim, 'ballistics-vacuum-slipstream')).toBe(true);
-      expect(vs.computeEffectiveNetHeatPerSec() + baseCool).toBeCloseTo(preVacuumGen * 1.06, 4);
+      expect(vs.computeEffectiveNetHeatPerSec() + baseCool).toBeCloseTo(preVacuumGen * 1.12, 4);
       vacScene.events.emit('shutdown');
 
       scene.events.emit('shutdown');
@@ -4726,14 +4782,14 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       s.hudGfx.resetStats(); s.renderHud();
       expect(s.hudGfx.rects.some((r) => r.color === 0x5ec6f2 || r.color === 0x1b4258 || r.color === 0x152c3b || r.color === 0x9be6ff)).toBe(false);
 
-      // #26 Cryo Inversion Core: real card effect sets [0.10, 0.30] redline bounds
+      // #26 Cryo Inversion Core: real card effect sets [0.10, 0.35] redline bounds
       const maxHeat = s.sim.turret.spec.maxHeat;
       applyB3A(s.sim, 'chassis-cryo-inversion-core');
-      expect([s.sim.turret.redlineMinRatio, s.sim.turret.redlineMaxRatio]).toEqual([0.1, 0.3]);
+      expect([s.sim.turret.redlineMinRatio, s.sim.turret.redlineMaxRatio]).toEqual([0.1, 0.35]);
       const reticleMetrics = s.sampleReticleThermalMetrics();
       expect(reticleMetrics.valid).toBe(true);
       expect(reticleMetrics.redlineMin).toBeCloseTo(maxHeat * 0.1, 4);
-      expect(reticleMetrics.redlineMax).toBeCloseTo(maxHeat * 0.3, 4);
+      expect(reticleMetrics.redlineMax).toBeCloseTo(maxHeat * 0.35, 4);
 
       // Outside [10%, 30%] -> halo stays off
       s.sim.turret.heat = maxHeat * 0.02; s.sim.turret.inRedlineZone = false;
@@ -4915,7 +4971,10 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       expect(s.trenchSpikeBrightCooldownMs).toBe(340);
 
       // Isolate the single throttled slot -> alphaScale must equal 0.24 exactly with 0 dark-backing tris & <= 0.118 alpha
+      // Also clear residual bright hit sparks/rings spawned by secHit so their [R83-F2] lifted dark backing does not pollute isolation
       s.trenchSpikeFxPool[0]!.active = false;
+      for (const p of s.particles) p.active = false;
+      for (const r of s.impactRings) r.active = false;
       s.accessibility.flashEnabled = true; s.accessibility.flashIntensity = 1;
       s.fxGfx.resetStats(); s.renderWorld(1); expectZeroSlowPath(s.fxGfx);
       expect(s.trenchSpikeOptScratch.alphaScale).toBeCloseTo(0.24, 6);
@@ -4970,6 +5029,8 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       expect(s.cinderletDetonateFxPool.length).toBe(16);
       s.enterUpgradePhase();
       expect([s.terminalExecutionFxPool, s.cinderletDetonateFxPool, s.trenchSpikeFxPool].some((p) => p.some((e) => e.active))).toBe(false);
+      // [R68-P1-1] enterUpgradePhase preserves active strobe cooldown; reset pool cleanly to probe fresh [P2-6] hitCount===0 skip
+      s.resetExpansionFxPools();
       s.sim.phase = 'combat'; em.hasTerminalExecution = true;
       // [P2-6] hitCount === 0 trench_spike is skipped cleanly without burning 340ms bright lock
       s.consumeSimEvents([{ type: 'trench_spike', tick: 499, x: TURRET_X, y: DEFENSE_LINE_Y, radiusPx: 96, damage: 50, hitCount: 0 }]);
@@ -4980,12 +5041,14 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       expect(s.trenchSpikeFxPool[0]!.active && s.trenchSpikeFxPool[0]!.bright).toBe(true);
       s.freezeEndPhaseVisuals('victory');
       expect(s.trenchSpikeFxPool.some((e) => e.active)).toBe(false);
+      expect(s.trenchSpikeBrightCooldownMs).toBe(340);
       s.sim.phase = 'combat'; s.weldDroneLeftPulseMs = 300; s.weldDroneRightPulseMs = 200; s.cryoInversionHaloRatio = 0.8;
       s.consumeSimEvents([{ type: 'cinderlet_detonate', tick: 501, mineId: 999, x: 250, y: 350, radiusPx: 48, damage: 30, hitCount: 0 }]);
       s.startNewRun(3030);
       expect([s.terminalExecutionFxPool, s.cinderletDetonateFxPool, s.trenchSpikeFxPool].some((p) => p.some((e) => e.active))).toBe(false);
-      expect([s.terminalExecutionBrightCooldownMs, s.cinderletDetonateBrightCooldownMs, s.trenchSpikeBrightCooldownMs, s.cryoInversionHaloRatio, s.weldDroneLeftPulseMs, s.weldDroneRightPulseMs]).toEqual([0, 0, 0, 0, 0, 0]);
+      expect([s.terminalExecutionBrightCooldownMs, s.cinderletDetonateBrightCooldownMs, s.trenchSpikeBrightCooldownMs, s.cryoInversionHaloRatio, s.weldDroneLeftPulseMs, s.weldDroneRightPulseMs]).toEqual([0, 0, 340, 0, 0, 0]);
       scene.events.emit('shutdown');
+      expect([s.terminalExecutionBrightCooldownMs, s.cinderletDetonateBrightCooldownMs, s.trenchSpikeBrightCooldownMs]).toEqual([0, 0, 0]);
       expect([s.terminalExecutionFxPool.length, s.cinderletDetonateFxPool.length, s.trenchSpikeFxPool.length]).toEqual([0, 0, 0]);
     });
 
@@ -5168,6 +5231,7 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       expect(bandLums[1]!).toBeGreaterThan(bandLums[0]!);
 
       // Smooth ramp-up, immediate fail-closed snap to 0 on overheat AND heat===0 even during effDtMs===0 hitstop
+      s.sim.turret.fireCooldown = 0;
       s.accessibility.flashEnabled = false; s.accessibility.flashIntensity = 0;
       for (let i = 0; i < 6; i += 1) {
         s.sim.turret.heat = maxHeat * 0.6; em.slagBleedActive = true;
@@ -5465,19 +5529,691 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
       s.slagBleedBandRatio = 0.8; s.slagBleedBandStepped = true;
       s.enterUpgradePhase();
       expect([s.slagContagionFxPool, s.shredResonanceFxPool, s.emergencyBulkheadFxPool].some((p) => p.some((e) => e.active))).toBe(false);
-      expect([s.slagContagionBrightCooldownMs, s.shredResonanceBrightCooldownMs, s.emergencyBulkheadBrightCooldownMs, s.slagBleedBandRatio]).toEqual([0, 0, 0, 0]);
+      // [R68-P1-1] enterUpgradePhase preserves active 340ms strobe cooldown while clearing slagBleedBandRatio & active FX entries
+      expect([s.slagContagionBrightCooldownMs, s.shredResonanceBrightCooldownMs, s.emergencyBulkheadBrightCooldownMs, s.slagBleedBandRatio]).toEqual([340, 0, 0, 0]);
+      s.resetExpansionFxPools();
+      expect([s.slagContagionBrightCooldownMs, s.shredResonanceBrightCooldownMs, s.emergencyBulkheadBrightCooldownMs]).toEqual([0, 0, 0]);
       s.sim.phase = 'combat'; s.slagBleedBandRatio = 0.6;
       s.consumeSimEvents([{ type: 'arc_chain', tick: 510, fromX: 240, fromY: 360, toX: 300, toY: 360, damage: 20, viaPylon: false, arcSource: 'shred_resonance', shredRatio: 0.6 }]);
       s.freezeEndPhaseVisuals('victory');
       expect(s.shredResonanceFxPool.some((e) => e.active)).toBe(false);
-      expect([s.shredResonanceBrightCooldownMs, s.slagBleedBandRatio]).toEqual([0, 0]);
+      expect([s.shredResonanceBrightCooldownMs, s.slagBleedBandRatio]).toEqual([340, 0]);
+      s.resetExpansionFxPools();
       s.sim.phase = 'combat'; s.slagBleedBandRatio = 0.7;
       s.consumeSimEvents([{ type: 'emergency_bulkhead', tick: 520, invulnTicks: 132, remainingHp: 1 }]);
       s.startNewRun(4040);
       expect([s.slagContagionFxPool, s.shredResonanceFxPool, s.emergencyBulkheadFxPool].some((p) => p.some((e) => e.active))).toBe(false);
-      expect([s.slagContagionBrightCooldownMs, s.shredResonanceBrightCooldownMs, s.emergencyBulkheadBrightCooldownMs, s.slagBleedBandRatio]).toEqual([0, 0, 0, 0]);
+      expect([s.slagContagionBrightCooldownMs, s.shredResonanceBrightCooldownMs, s.emergencyBulkheadBrightCooldownMs, s.slagBleedBandRatio]).toEqual([0, 0, 340, 0]);
       scene.events.emit('shutdown');
+      expect([s.slagContagionBrightCooldownMs, s.shredResonanceBrightCooldownMs, s.emergencyBulkheadBrightCooldownMs]).toEqual([0, 0, 0]);
       expect([s.slagContagionFxPool.length, s.shredResonanceFxPool.length, s.emergencyBulkheadFxPool.length]).toEqual([0, 0, 0]);
+    });
+
+    it('[Q7] aligns TRENCH_SPIKE_DEFAULT_RADIUS_PX to 160u (120px), counts throttled #53 bulkhead FX while remainingMs > 0, and closes R78-D1 (#33 tracking) & R78-D3 (#26/#59 reducedMotion)', () => {
+      const scene = mountScene('?cards=expansion&turret=ridgebreaker');
+      const s = asInternals(scene);
+      s.sim.ashers = []; s.sim.projectiles = []; s.sim.deployables = []; s.sim.burnZones = []; s.sim.cinderlets = [];
+      s.sim.tideState.totalToSpawn = 999; s.sim.tideState.pendingSpawns = keepAliveSpawn();
+      s.sim.phase = 'combat'; s.sim.tick = 400; s.sim.turret.overheated = false; s.sim.turret.heat = 0; s.sim.turret.fireCooldown = 0;
+
+      // 1. TRENCH_SPIKE_DEFAULT_RADIUS_PX fallback = 160 * ROAD_TO_WORLD_SCALE (120px)
+      s.consumeSimEvents([{ type: 'trench_spike', tick: 401, x: TURRET_X, y: DEFENSE_LINE_Y, radiusPx: 0, damage: 36, hitCount: 1 }]);
+      expect(s.trenchSpikeFxPool[0]!.active).toBe(true);
+      expect(s.trenchSpikeFxPool[0]!.radiusPx).toBeCloseTo(160 * ROAD_TO_WORLD_SCALE, 3);
+
+      // 2. countThrottledExpansionPoolFx counts throttled #53 bulkhead FX even when remainingMs/lifeMs <= 0.01 (as long as remainingMs > 0)
+      s.resetExpansionFxPools();
+      const bhEv: SimEvent = { type: 'emergency_bulkhead', tick: 402, invulnTicks: 132, remainingHp: 1 };
+      s.consumeSimEvents([bhEv, bhEv]);
+      s.emergencyBulkheadFxPool[0]!.active = false;
+      const throtEntry = s.emergencyBulkheadFxPool[1]!;
+      expect(throtEntry.active && !throtEntry.bright).toBe(true);
+      throtEntry.remainingMs = 2; // 2 / 480 = 0.00417 <= 0.01, still active & drawn via liveLeft/liveDur!
+      s.consumeSimEvents([{ type: 'slag_contagion', tick: 403, x: 240, y: 360, radiusPx: 90, damage: 26, targetCount: 1, chainDepth: 1, t0x: 300, t0y: 360 }]);
+      expect(s.slagContagionFxPool[0]!.active && !s.slagContagionFxPool[0]!.bright).toBe(true);
+      s.fxGfx.resetStats(); s.renderWorld(1);
+      // Both throttled #53 (remainingMs=2 > 0) AND throttled #45 must be counted -> alphaScale === 0.24 / 2!
+      expect(s.emergencyBulkheadOptScratch.alphaScale).toBeCloseTo(0.24 / 2, 6);
+      expect(s.slagContagionOptScratch.alphaScale).toBeCloseTo(0.24 / 2, 6);
+
+      // 3. [R78-D1a] #33 + #38/#42 same-tick secondary-hit kill skips secondary hit in forward scan -> refunded=true & preserves subsequent refunded terminal slash!
+      s.resetExpansionFxPools(); s.hitstopController.reset(); s.preStepProjectileCount = 0;
+      const em = getOrCreateExpansionMods(s.sim);
+      for (const eff of BATCH3A_CARD_BY_ID['ballistics-terminal-execution']!.ruleHook.effects) applyExpansionCardEffect(s.sim, eff);
+      for (const eff of EXPANSION_CARD_BY_ID['ballistics-resonance-crater']!.ruleHook.effects) applyExpansionCardEffect(s.sim, eff);
+      em.resonanceAnchorX = TURRET_X; em.resonanceAnchorY = 540; em.resonanceAnchorStacks = 2; em.resonanceAnchorExpireTick = s.sim.tick + 120; em.resonanceCooldownTicks = 0;
+      s.sim.ashers = [
+        makeB3BAsher(781, TURRET_X, 540, 120), // primary terminal hit leaves it alive, #38 crater secondary hit kills it -> sim refunds +2 pierce!
+        makeB3BAsher(782, TURRET_X, 504, 5000),
+        makeB3BAsher(783, TURRET_X, 468, 5000),
+      ];
+      const r78Slug: Projectile = {
+        id: 7810, weaponId: 'ridgebreaker', x: TURRET_X, y: 556, prevX: TURRET_X, prevY: 556,
+        vx: 0, vy: -6000, radius: 6, damage: 30, baseDamage: 30, isCrit: false, inRedline: false,
+        pierceLeft: 0, piercedCount: 0, bouncesLeft: 0, bouncedCount: 0, hitIds: [], lifeTicks: 2, delivery: 'pierce_slug',
+      };
+      s.sim.projectiles = [r78Slug];
+      s.sim.turret.fireCooldown = 999;
+      scene.update(600, 17);
+      const r78Slashes = s.terminalExecutionFxPool.filter((e) => e.active);
+      expect(r78Slashes.length, 'R78-D1a: secondary-hit kill must refund and keep 2nd terminal slash').toBe(2);
+      expect(r78Slashes.some((e) => e.refunded === true)).toBe(true);
+      expect(r78Slashes.some((e) => e.refunded === false)).toBe(true);
+      em.hasResonanceCrater = false;
+
+      // 4. [R78-D1b] Same-tick #05 ricochet honors (!critRequired || ev.isCrit), blocks shield-blocked & non-terminal piercedCount hits
+      const baseTerm = Math.max(0, Math.trunc(s.sim.turret.spec.pierce + (em.terminalInitialPierceDelta ?? -1)));
+      const mkTermHit = (tick: number, targetId: number, y: number, piercedCount: number, isCrit: boolean, shieldDamage = 0): SimEvent => ({
+        type: 'hit', tick, targetId, x: TURRET_X, y, damage: 40, isCrit, shieldDamage, hpDamage: shieldDamage > 0 ? 5 : 40,
+        armorMitigated: 0, hardness: 0, piercedCount, angle: -Math.PI / 2, flashMs: 40,
+      });
+      // (a) 0-crit forced (#59 weldCritChanceOverride=0) genuine terminal same-tick ricochet MUST emit non-refunded slash
+      s.resetExpansionFxPools(); s.preStepProjectileCount = 0; s.sim.ashers = [];
+      em.hasWeldDroneBay = true; em.weldCritChanceOverride = 0;
+      s.sim.projectiles = [{ ...r78Slug, id: 7811, lifeTicks: 1, bouncedCount: 1, isRicochetShot: true, x: TURRET_X, y: 500, prevX: TURRET_X, prevY: 500, pierceLeft: 0, piercedCount: 0, hitIds: [785] }];
+      s.consumeSimEvents([mkTermHit(410, 785, 500, baseTerm, false)]);
+      expect(s.terminalExecutionFxPool.filter((e) => e.active && !e.refunded), 'R78-D1b: 0-crit terminal same-tick ricochet must fire').toHaveLength(1);
+      em.hasWeldDroneBay = false; em.weldCritChanceOverride = undefined;
+
+      // (b) Non-terminal hit (piercedCount=0 < baseTerm=5) with isCrit=true OR blockedShieldHit on slag-aegis MUST NOT emit false slash
+      s.resetExpansionFxPools(); s.preStepProjectileCount = 0;
+      s.sim.ashers = [{ ...makeB3BAsher(786, TURRET_X, 500, 100), kind: 'slag-aegis', shield: 100, maxShield: 100, shieldBlocksPierce: true }];
+      s.sim.projectiles = [{ ...r78Slug, id: 7812, lifeTicks: 1, bouncedCount: 1, isRicochetShot: true, x: TURRET_X, y: 500, prevX: TURRET_X, prevY: 500, pierceLeft: 0, piercedCount: 0, hitIds: [786] }];
+      s.consumeSimEvents([mkTermHit(411, 786, 500, 0, true, 20)]);
+      expect(s.terminalExecutionFxPool.some((e) => e.active), 'R78-D1b: non-terminal shield-blocked ricochet must NOT fire false slash').toBe(false);
+
+      // (c) Non-terminal hit (piercedCount=0 < baseTerm=5) with isCrit=true on unshielded target before terminal ricochet MUST NOT emit false slash
+      s.resetExpansionFxPools(); s.preStepProjectileCount = 0; s.sim.ashers = [makeB3BAsher(787, TURRET_X, 540, 500), makeB3BAsher(788, TURRET_X, 500, 500)];
+      s.sim.projectiles = [{ ...r78Slug, id: 7813, lifeTicks: 1, bouncedCount: 1, isRicochetShot: true, x: TURRET_X, y: 500, prevX: TURRET_X, prevY: 500, pierceLeft: 0, piercedCount: 0, hitIds: [787, 788] }];
+      s.consumeSimEvents([mkTermHit(412, 787, 540, 0, true), mkTermHit(412, 788, 500, baseTerm, true)]);
+      expect(s.terminalExecutionFxPool.filter((e) => e.active).map((e) => e.y), 'R78-D1b: only baseTerm hit emits slash').toEqual([500]);
+
+      // 5. [R78-D3] #26 cryo halo & #59 weld drone reducedMotion gating matches Batch 3B (#25/#32/#53)
+      s.resetExpansionFxPools(); s.sim.ashers = []; s.sim.projectiles = [];
+      for (const eff of BATCH3A_CARD_BY_ID['chassis-cryo-inversion-core']!.ruleHook.effects) applyExpansionCardEffect(s.sim, eff);
+      for (const eff of BATCH3A_CARD_BY_ID['survival-weld-drone-bay']!.ruleHook.effects) applyExpansionCardEffect(s.sim, eff);
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.2;
+      s.cryoInversionHaloRatio = 1; s.weldDroneLeftPulseMs = 300; s.weldDroneRightPulseMs = 300;
+      s.visualTimeMs = 1234;
+      s.prefersReducedMotion = true; s.accessibility.flashEnabled = true; s.accessibility.flashIntensity = 1;
+      s.worldGfx.resetStats(); s.renderWorld(1);
+      expect(s.cryoInversionOptScratch.timeSec).toBe(0);
+      expect(s.cryoInversionOptScratch.flashEnabled).toBe(false);
+      expect(s.cryoInversionOptScratch.flashIntensity).toBe(0);
+      expect(s.weldDroneOptScratch.timeSec).toBe(0);
+      expect(s.weldDroneOptScratch.flashEnabled).toBe(false);
+      expect(s.weldDroneOptScratch.flashIntensity).toBe(0);
+      expect(s.weldDroneOptScratch.weldPulse).toBe(0);
+      s.prefersReducedMotion = false;
+      scene.events.emit('shutdown');
+    });
+
+    it('[Q7 R2 #1a] emits terminal slash (refunded=false) for genuine terminal same-tick ricochet on tower-shielded slag-aegis while blocking non-terminal bounce', () => {
+      const scene = mountScene('?cards=expansion&turret=ridgebreaker');
+      const s = asInternals(scene);
+      s.sim.ashers = []; s.sim.projectiles = []; s.sim.deployables = []; s.sim.burnZones = []; s.sim.cinderlets = [];
+      s.sim.tideState.totalToSpawn = 999; s.sim.tideState.pendingSpawns = keepAliveSpawn();
+      s.sim.phase = 'combat'; s.sim.tick = 500; s.sim.turret.overheated = false; s.sim.turret.heat = 0; s.sim.turret.fireCooldown = 0;
+      const em = getOrCreateExpansionMods(s.sim);
+      for (const eff of BATCH3A_CARD_BY_ID['ballistics-terminal-execution']!.ruleHook.effects) applyExpansionCardEffect(s.sim, eff);
+      const baseTerm = Math.max(0, Math.trunc(s.sim.turret.spec.pierce + (em.terminalInitialPierceDelta ?? -1))); // 6 - 1 = 5
+      const mkHit = (tick: number, targetId: number, x: number, y: number, piercedCount: number, isCrit: boolean, shieldDamage = 0): SimEvent => ({
+        type: 'hit', tick, targetId, x, y, damage: 40, isCrit, shieldDamage, hpDamage: shieldDamage > 0 ? 5 : 40,
+        armorMitigated: 0, hardness: 0, piercedCount, angle: -Math.PI / 2, flashMs: 40,
+      });
+      const baseRicochetProj: Projectile = {
+        id: 7901, weaponId: 'ridgebreaker', x: TURRET_X, y: 500, prevX: TURRET_X, prevY: 500,
+        vx: 0, vy: -1200, radius: 6, damage: 40, baseDamage: 40, isCrit: true, inRedline: false,
+        pierceLeft: 0, piercedCount: 0, bouncesLeft: 0, bouncedCount: 1, isRicochetShot: true,
+        hitIds: [7911], lifeTicks: 1, delivery: 'pierce_slug', terminalRefundsUsed: 1,
+      };
+      s.resetExpansionFxPools(); s.preStepProjectileCount = 0;
+      s.sim.ashers = [{ ...makeB3BAsher(7911, TURRET_X, 500, 100), kind: 'slag-aegis', shield: 100, maxShield: 100, shieldBlocksPierce: true }];
+      s.sim.projectiles = [baseRicochetProj];
+      // Terminal hit (piercedCount === baseTerm) on shielded slag-aegis (even with kill + terminalRefundsUsed=1): MUST emit terminal slash with refunded=false!
+      s.consumeSimEvents([
+        mkHit(501, 7911, TURRET_X, 500, baseTerm, true, 24),
+        { type: 'kill', tick: 501, targetId: 7911, x: TURRET_X, y: 500, reward: 20, radius: 16, kind: 'slag-aegis', angle: -Math.PI / 2, overkillDamage: 0, isCrit: true, isBoss: false, isSplit: false },
+      ]);
+      const termShieldSlashes = s.terminalExecutionFxPool.filter((e) => e.active);
+      expect(termShieldSlashes, 'Q7 R2 #1a: genuine terminal same-tick ricochet on shielded slag-aegis must emit slash').toHaveLength(1);
+      expect(termShieldSlashes[0]!.refunded, 'Q7 R2 #1a: tower-shielded terminal hit must force refunded=false').toBe(false);
+
+      // Non-terminal hit (piercedCount = 0 < baseTerm) on shielded slag-aegis: MUST emit 0 slashes!
+      s.resetExpansionFxPools(); s.preStepProjectileCount = 0;
+      s.sim.ashers = [{ ...makeB3BAsher(7912, TURRET_X, 500, 100), kind: 'slag-aegis', shield: 100, maxShield: 100, shieldBlocksPierce: true }];
+      s.sim.projectiles = [{ ...baseRicochetProj, id: 7902, hitIds: [7912], terminalRefundsUsed: 0 }];
+      s.consumeSimEvents([mkHit(502, 7912, TURRET_X, 500, 0, true, 24)]);
+      expect(s.terminalExecutionFxPool.some((e) => e.active), 'Q7 R2 #1a: non-terminal slag-aegis bounce must emit 0 slashes').toBe(false);
+      scene.events.emit('shutdown');
+    });
+
+    it('[Q7 R2 #1b] populates matchedTurretRayIdx in Step 1 for same-tick ricochet rays (#22 rapid_stream odd/even shotIdx parity)', () => {
+      const rapidScene = mountScene('?cards=expansion&turret=ashrain');
+      const rs = asInternals(rapidScene);
+      rs.sim.ashers = []; rs.sim.projectiles = []; rs.sim.deployables = []; rs.sim.burnZones = []; rs.sim.cinderlets = [];
+      rs.sim.tideState.totalToSpawn = 999; rs.sim.tideState.pendingSpawns = keepAliveSpawn();
+      rs.sim.phase = 'combat'; rs.sim.tick = 520; rs.sim.turret.overheated = false;
+      rs.sim.turret.spec = { ...rs.sim.turret.spec, pierce: 1 }; // with #33 (-1): odd shot => 0 pierce, even shot in redline (+1 from #22) => 1 pierce!
+      rs.sim.turret.heat = rs.sim.turret.spec.maxHeat * 0.78; rs.sim.turret.inRedlineZone = true;
+      for (const eff of EXPANSION_CARD_BY_ID['chassis-redline-governor']!.ruleHook.effects) applyExpansionCardEffect(rs.sim, eff);
+      for (const eff of BATCH3A_CARD_BY_ID['ballistics-terminal-execution']!.ruleHook.effects) applyExpansionCardEffect(rs.sim, eff);
+      const muzzleY = TURRET_Y - TURRET_MUZZLE_LENGTH;
+      const bounceY = muzzleY - 50; // fwd = 50px <= 96px, perp = 0px < 18px!
+      const mkFire = (tick: number, angle: number, muzzleX: number): SimEvent => ({
+        type: 'fire', tick, weaponId: 'ashrain', angle, muzzleX, muzzleY, heatRatio: 0.78, inRedline: true, delivery: 'rapid_stream',
+      });
+      const mkHit = (tick: number, targetId: number, x: number, y: number, piercedCount: number, isCrit: boolean): SimEvent => ({
+        type: 'hit', tick, targetId, x, y, damage: 18, isCrit, shieldDamage: 0, hpDamage: 18,
+        armorMitigated: 0, hardness: 0, piercedCount, angle: -Math.PI / 2, flashMs: 40,
+      });
+
+      // Capture out.matchedTurretRayIdx right on resolveHitProjectileRedline return (before consumeSimEvents's trailing clearPreStepProjectiles reset)
+      let observedRayIdx = -99;
+      const origResolve = rs.resolveHitProjectileRedline.bind(rs);
+      rs.resolveHitProjectileRedline = (targetId, hitX, hitY, piercedCount, isShieldBlockTarget, hitAngle) => {
+        const res = origResolve(targetId, hitX, hitY, piercedCount, isShieldBlockTarget, hitAngle);
+        observedRayIdx = rs.hitProjMatchScratch.matchedTurretRayIdx;
+        return res;
+      };
+
+      // Parity Case 1: 2 same-tick redline fires (shotIdx 0 EVEN -> piercePerProj=1; shotIdx 1 ODD -> piercePerProj=0; shotsFired=2).
+      // Fallback (matchedTurretRayIdx=-1) reads shotIdx=1 (ODD -> expectedInitPierce=0) and would drop ray 0's piercedCount=1 terminal hit!
+      rs.resetExpansionFxPools(); rs.preStepProjectileCount = 0; observedRayIdx = -99;
+      rs.sim.turret.shotsFired = 2;
+      rs.sim.ashers = [makeB3BAsher(7921, TURRET_X, bounceY, 500)];
+      rs.sim.projectiles = [{
+        id: 7920, weaponId: 'ashrain', x: TURRET_X, y: bounceY, prevX: TURRET_X, prevY: bounceY,
+        vx: 0, vy: -900, radius: 4, damage: 18, baseDamage: 18, isCrit: true, inRedline: true,
+        pierceLeft: 0, piercedCount: 1, bouncesLeft: 0, bouncedCount: 1, isRicochetShot: true,
+        hitIds: [7921], lifeTicks: 1, delivery: 'rapid_stream',
+      }];
+      rs.consumeSimEvents([
+        mkFire(521, -Math.PI / 2, TURRET_X),
+        mkFire(521, -Math.PI / 2 + 0.5, TURRET_X + 24),
+        mkHit(521, 7921, TURRET_X, bounceY, 1, true),
+      ]);
+      expect(observedRayIdx, 'Q7 R2 #1b: matchedTurretRayIdx must match ray 0 (even shot)').toBe(0);
+      expect(rs.terminalExecutionFxPool.filter((e) => e.active), 'Q7 R2 #1b: even shot ray 0 terminal hit at piercedCount=1 must emit slash').toHaveLength(1);
+
+      // Parity Case 2: 2 same-tick redline fires (shotIdx 1 ODD -> piercePerProj=0; shotIdx 2 EVEN -> piercePerProj=1; shotsFired=3).
+      // Fallback reads shotIdx=2 (EVEN -> expectedInitPierce=1) and would drop ray 0's piercedCount=0 terminal hit!
+      rs.resetExpansionFxPools(); rs.preStepProjectileCount = 0; observedRayIdx = -99;
+      rs.sim.turret.shotsFired = 3;
+      rs.sim.ashers = [makeB3BAsher(7922, TURRET_X, bounceY, 500)];
+      rs.sim.projectiles = [{
+        id: 7925, weaponId: 'ashrain', x: TURRET_X, y: bounceY, prevX: TURRET_X, prevY: bounceY,
+        vx: 0, vy: -900, radius: 4, damage: 18, baseDamage: 18, isCrit: true, inRedline: true,
+        pierceLeft: 0, piercedCount: 0, bouncesLeft: 0, bouncedCount: 1, isRicochetShot: true,
+        hitIds: [7922], lifeTicks: 1, delivery: 'rapid_stream',
+      }];
+      rs.consumeSimEvents([
+        mkFire(522, -Math.PI / 2, TURRET_X),
+        mkFire(522, -Math.PI / 2 + 0.5, TURRET_X + 24),
+        mkHit(522, 7922, TURRET_X, bounceY, 0, true),
+      ]);
+      expect(observedRayIdx, 'Q7 R2 #1b: matchedTurretRayIdx must match ray 0 (odd shot)').toBe(0);
+      expect(rs.terminalExecutionFxPool.filter((e) => e.active), 'Q7 R2 #1b: odd shot ray 0 terminal hit at piercedCount=0 must emit slash').toHaveLength(1);
+      rapidScene.events.emit('shutdown');
+    });
+
+    it('[Q7 R2 #4] aligns HUD computeEffectiveNetHeatPerSec & sampleReticleChamberMetrics with #53 1.25x window and #53+#03 2.50x cap', () => {
+      const hudScene = mountScene('?cards=all&turret=ridgebreaker');
+      const hs = asInternals(hudScene);
+      hs.sim.phase = 'combat'; hs.sim.turret.overheated = false; hs.sim.turret.throttleTier = 1;
+      hs.sim.turret.heat = 0; hs.sim.turret.fireCooldown = 0.2;
+      const spec = hs.sim.turret.spec;
+      const tier1 = getThrottleTierSpec(1);
+
+      // Baseline 20-card (#03 only, no #53) at 50% HP: bit-identical to (1 + 5 * 0.13) = 1.65x
+      hs.sim.tide = 5;
+      hs.sim.maxHp = 100; hs.sim.hp = 50;
+      expect(applyUpgradeCard(hs.sim, 'survival-redline-adrenaline')).toBe(true);
+      const fr03Only = spec.fireRate * tier1.fireRateMult * (1 + 5 * hs.sim.cardMods.missingHpFireRatePer10Pct);
+      const hps03Only = spec.heatPerShot * tier1.heatPerShotMult * (1 + 5 * hs.sim.cardMods.missingHpHeatPer10Pct);
+      expect(hs.sampleReticleChamberMetrics().effectiveFireRate).toBeCloseTo(fr03Only, 6);
+      expect(hs.computeEffectiveNetHeatPerSec()).toBeCloseTo(fr03Only * hps03Only - spec.coolRate, 6);
+
+      // Pure #53 active invuln window at full HP (no #03): exact 1.25x fireRate in BOTH reticle & HUD thermal trend!
+      const pure53Scene = mountScene('?cards=expansion&turret=ridgebreaker');
+      const p53 = asInternals(pure53Scene);
+      p53.sim.phase = 'combat'; p53.sim.turret.overheated = false; p53.sim.turret.throttleTier = 1;
+      p53.sim.turret.heat = 0; p53.sim.turret.fireCooldown = 0.2;
+      for (const eff of BATCH3B_CARD_BY_ID['survival-emergency-bulkhead']!.ruleHook.effects) applyExpansionCardEffect(p53.sim, eff);
+      p53.sim.hp = p53.sim.maxHp;
+      p53.sim.expansionMods!.bulkheadInvulnTicksLeft = 100;
+      p53.sim.expansionMods!.bulkheadCoolPenaltyActive = false;
+      const p53Spec = p53.sim.turret.spec;
+      const expected53Fr = p53Spec.fireRate * tier1.fireRateMult * 1.25;
+      const expected53Net = expected53Fr * (p53Spec.heatPerShot * tier1.heatPerShotMult) - p53Spec.coolRate;
+      expect(p53.sampleReticleChamberMetrics().effectiveFireRate, 'Q7 R2 #4: reticle must reflect #53 1.25x window').toBeCloseTo(expected53Fr, 6);
+      expect(p53.computeEffectiveNetHeatPerSec(), 'Q7 R2 #4: HUD heat trend must reflect #53 1.25x window').toBeCloseTo(expected53Net, 6);
+      pure53Scene.events.emit('shutdown');
+
+      // Stacked #53 + #03 at 1 HP during invuln window (uncapped 2.2847 * 1.25 = 2.8559 > 2.50): MUST cap at exact 2.50x!
+      for (const eff of BATCH3B_CARD_BY_ID['survival-emergency-bulkhead']!.ruleHook.effects) applyExpansionCardEffect(hs.sim, eff);
+      hs.sim.hp = 1;
+      hs.sim.expansionMods!.bulkheadInvulnTicksLeft = 100;
+      hs.sim.expansionMods!.bulkheadCoolPenaltyActive = true;
+      const missingTenAt1Hp = ((hs.sim.maxHp - 1) / hs.sim.maxHp) * 10;
+      const expectedCapFr = spec.fireRate * tier1.fireRateMult * 2.5;
+      const expectedCapHps = spec.heatPerShot * tier1.heatPerShotMult * (1 + missingTenAt1Hp * hs.sim.cardMods.missingHpHeatPer10Pct);
+      const expectedCapCool = spec.coolRate * (hs.sim.expansionMods!.bulkheadPostTriggerCoolMult ?? 0.65);
+      expect(hs.sampleReticleChamberMetrics().effectiveFireRate, 'Q7 R2 #4: reticle must cap #53+#03 at 2.50x').toBeCloseTo(expectedCapFr, 6);
+      expect(hs.computeEffectiveNetHeatPerSec(), 'Q7 R2 #4: HUD heat trend must cap #53+#03 at 2.50x').toBeCloseTo(expectedCapFr * expectedCapHps - expectedCapCool, 6);
+      hudScene.events.emit('shutdown');
+    });
+
+    it('[Q8 · R81-D4] gates Batch 3B transient pools on !reducedMotion and keeps throttled #53 dim across 480ms slam->steady handoff', () => {
+      const scene = mountScene('?cards=expansion&turret=ridgebreaker');
+      const s = asInternals(scene);
+      s.sim.ashers = []; s.sim.projectiles = []; s.sim.deployables = []; s.sim.burnZones = []; s.sim.cinderlets = [];
+      s.sim.tideState.totalToSpawn = 999; s.sim.tideState.pendingSpawns = keepAliveSpawn();
+      s.sim.phase = 'combat'; s.sim.tick = 600; s.sim.turret.overheated = false; s.sim.turret.heat = 0; s.sim.turret.fireCooldown = 999;
+
+      // 1. Under reducedMotion=true + flashEnabled=true, bright entries in all 3 Batch 3B transient pools must suppress bright flash
+      s.resetExpansionFxPools();
+      s.consumeSimEvents([
+        { type: 'slag_contagion', tick: 601, x: 250, y: 380, radiusPx: 96, damage: 26, targetCount: 1, chainDepth: 1, t0x: 310, t0y: 380 },
+        { type: 'arc_chain', tick: 601, fromX: 250, fromY: 380, toX: 320, toY: 420, damage: 24, viaPylon: false, arcSource: 'shred_resonance', shredRatio: 0.7 },
+        { type: 'emergency_bulkhead', tick: 601, invulnTicks: 132, remainingHp: 1 },
+      ]);
+      expect([s.slagContagionFxPool[0]!.bright, s.shredResonanceFxPool[0]!.bright, s.emergencyBulkheadFxPool[0]!.bright]).toEqual([true, true, true]);
+      s.prefersReducedMotion = true; s.accessibility.flashEnabled = true; s.accessibility.flashIntensity = 1;
+      s.fxGfx.resetStats(); s.renderWorld(1); expectZeroSlowPath(s.fxGfx);
+      expect(s.slagContagionOptScratch.flashEnabled).toBe(false);
+      expect(s.slagContagionOptScratch.flashIntensity).toBe(0);
+      expect(s.shredResonanceOptScratch.flashEnabled).toBe(false);
+      expect(s.shredResonanceOptScratch.flashIntensity).toBe(0);
+      expect(s.emergencyBulkheadOptScratch.flashEnabled).toBe(false);
+      expect(s.emergencyBulkheadOptScratch.flashIntensity).toBe(0);
+      s.prefersReducedMotion = false;
+
+      // 2. Throttled #53 (spawned under active 340ms bright lock) hands off at t >= 480ms to steady worldGfx with flashEnabled=false & alphaScale=0.24
+      s.resetExpansionFxPools();
+      applyB3B(s.sim, 'survival-emergency-bulkhead');
+      s.sim.expansionMods!.bulkheadInvulnTicksLeft = 132;
+      s.sim.expansionMods!.bulkheadInvulnDurationTicks = 132;
+      s.accessibility.flashEnabled = true; s.accessibility.flashIntensity = 1;
+      // Open global 340ms strobe lock via #45, then trigger #53 on next tick -> #53 slam is throttled (bright === false)
+      s.consumeSimEvents([{ type: 'slag_contagion', tick: 610, x: 250, y: 380, radiusPx: 96, damage: 26, targetCount: 1, chainDepth: 1, t0x: 310, t0y: 380 }]);
+      s.consumeSimEvents([{ type: 'emergency_bulkhead', tick: 611, invulnTicks: 132, remainingHp: 1 }]);
+      expect(s.emergencyBulkheadFxPool[0]!.active && !s.emergencyBulkheadFxPool[0]!.bright).toBe(true);
+      // Advance > 480ms via scene.update while bulkhead invuln stays active -> slam expires, steady worldGfx takes over
+      for (let i = 0; i < 35; i += 1) {
+        s.sim.expansionMods!.bulkheadInvulnTicksLeft = 80;
+        scene.update(1000 + i * 16, 16);
+      }
+      expect(s.emergencyBulkheadFxPool.some((e) => e.active)).toBe(false);
+      s.worldGfx.resetStats(); s.fxGfx.resetStats(); s.renderWorld(1); expectZeroSlowPath(s.worldGfx);
+      expect(s.emergencyBulkheadOptScratch.flashEnabled).toBe(false);
+      expect(s.emergencyBulkheadOptScratch.flashIntensity).toBe(0);
+      expect(s.emergencyBulkheadOptScratch.alphaScale).toBeCloseTo(0.24, 6);
+
+      // 3. Once bulkheadInvulnTicksLeft hits 0, steady bright resets cleanly to true for future unthrottled/direct-sim steady rendering
+      s.sim.expansionMods!.bulkheadInvulnTicksLeft = 0;
+      scene.update(2000, 16);
+      s.sim.expansionMods!.bulkheadInvulnTicksLeft = 66;
+      s.worldGfx.resetStats(); s.renderWorld(1);
+      expect(s.emergencyBulkheadOptScratch.flashEnabled).toBe(true);
+      expect(s.emergencyBulkheadOptScratch.alphaScale).toBeCloseTo(1, 6);
+      scene.events.emit('shutdown');
+    });
+
+    it('[Q9 · B3-3A] gates Batch 3A transient FX pools on !reducedMotion (flashEnabled=false, flashIntensity=0)', () => {
+      const scene = mountScene('?cards=expansion&turret=ridgebreaker');
+      const s = asInternals(scene);
+      s.sim.ashers = []; s.sim.projectiles = []; s.sim.deployables = []; s.sim.burnZones = []; s.sim.cinderlets = [];
+      s.sim.tideState.totalToSpawn = 999; s.sim.tideState.pendingSpawns = keepAliveSpawn();
+      s.sim.phase = 'combat'; s.sim.tick = 700; s.sim.turret.overheated = false; s.sim.turret.heat = 0; s.sim.turret.fireCooldown = 999;
+      s.resetExpansionFxPools();
+
+      // Seed bright entries directly into all 3 Batch 3A transient FX pools
+      s.terminalExecutionFxPool[0]!.active = true;
+      s.terminalExecutionFxPool[0]!.remainingMs = 120;
+      s.terminalExecutionFxPool[0]!.bright = true;
+      s.terminalExecutionFxPool[0]!.x = 260; s.terminalExecutionFxPool[0]!.y = 360;
+      s.cinderletDetonateFxPool[0]!.active = true;
+      s.cinderletDetonateFxPool[0]!.remainingMs = 120;
+      s.cinderletDetonateFxPool[0]!.bright = true;
+      s.cinderletDetonateFxPool[0]!.x = 290; s.cinderletDetonateFxPool[0]!.y = 400;
+      s.trenchSpikeFxPool[0]!.active = true;
+      s.trenchSpikeFxPool[0]!.remainingMs = 120;
+      s.trenchSpikeFxPool[0]!.bright = true;
+      s.trenchSpikeFxPool[0]!.x = 270; s.trenchSpikeFxPool[0]!.y = 820; s.trenchSpikeFxPool[0]!.radiusPx = 128;
+
+      s.prefersReducedMotion = true; s.accessibility.flashEnabled = true; s.accessibility.flashIntensity = 1;
+      s.fxGfx.resetStats(); s.renderWorld(1); expectZeroSlowPath(s.fxGfx);
+      expect(s.terminalExecutionOptScratch.flashEnabled).toBe(false);
+      expect(s.terminalExecutionOptScratch.flashIntensity).toBe(0);
+      expect(s.cinderletMineOptScratch.flashEnabled).toBe(false);
+      expect(s.cinderletMineOptScratch.flashIntensity).toBe(0);
+      expect(s.trenchSpikeOptScratch.flashEnabled).toBe(false);
+      expect(s.trenchSpikeOptScratch.flashIntensity).toBe(0);
+      s.prefersReducedMotion = false;
+      scene.events.emit('shutdown');
+    });
+
+    it('[Q9 · AUD8-04] passes exact shieldOuterBottomOffsetPx on shielded #7/E2/E6/#3 ashers and 0 on unshielded ashers', () => {
+      const scene = mountScene('?cards=expansion&turret=ridgebreaker');
+      const s = asInternals(scene);
+      s.sim.projectiles = []; s.sim.deployables = []; s.sim.burnZones = []; s.sim.cinderlets = [];
+      s.sim.tideState.totalToSpawn = 999; s.sim.tideState.pendingSpawns = keepAliveSpawn();
+      s.sim.phase = 'combat'; s.sim.tick = 720;
+
+      // 1. Shielded #7 slag-aegis (r=20)
+      s.sim.ashers = [makeTestAsher({ id: 9701, kind: 'slag-aegis', archetype: 'armored', x: 270, y: 400, radius: 20, hp: 42, maxHp: 42, shield: 155, maxShield: 155, emberChargeCount: 4 })];
+      s.fxGfx.resetStats(); s.worldGfx.resetStats(); s.renderWorld(1);
+      expectZeroSlowPath(s.fxGfx); expectZeroSlowPath(s.worldGfx);
+      expect(s.asherMarkerScratch.shieldOuterBottomOffsetPx ?? 0).toBeGreaterThan(35);
+
+      // 2. Shielded E6 scorch-hexer-bastion (r=14)
+      s.sim.ashers = [makeTestAsher({ id: 9702, kind: 'scorch-hexer', archetype: 'spitter', eliteAffix: 'bastion', x: 270, y: 400, radius: 14, hp: 60, maxHp: 60, shield: 50, maxShield: 50, emberChargeCount: 4 })];
+      s.fxGfx.resetStats(); s.worldGfx.resetStats(); s.renderWorld(1);
+      expectZeroSlowPath(s.fxGfx); expectZeroSlowPath(s.worldGfx);
+      expect(s.asherMarkerScratch.shieldOuterBottomOffsetPx ?? 0).toBeGreaterThan(25);
+
+      // 3. Unshielded #7 slag-aegis (shield=0) must pass 0 (unchanged unshielded orbit)
+      s.sim.ashers = [makeTestAsher({ id: 9703, kind: 'slag-aegis', archetype: 'armored', x: 270, y: 400, radius: 20, hp: 42, maxHp: 42, shield: 0, maxShield: 155, emberChargeCount: 4 })];
+      s.fxGfx.resetStats(); s.worldGfx.resetStats(); s.renderWorld(1);
+      expectZeroSlowPath(s.fxGfx); expectZeroSlowPath(s.worldGfx);
+      expect(s.asherMarkerScratch.shieldOuterBottomOffsetPx ?? 0).toBe(0);
+      scene.events.emit('shutdown');
+    });
+
+    it('[Q10A · D7] #39 armed ground mine respects prefersReducedMotion (flashEnabled=false, flashIntensity=0)', () => {
+      const scene = mountScene('?cards=expansion&turret=ridgebreaker');
+      const s = asInternals(scene);
+      s.sim.ashers = []; s.sim.projectiles = []; s.sim.deployables = []; s.sim.burnZones = [];
+      s.sim.tideState.totalToSpawn = 999; s.sim.tideState.pendingSpawns = keepAliveSpawn();
+      s.sim.phase = 'combat'; s.sim.tick = 740;
+      s.resetExpansionFxPools();
+      s.sim.cinderlets = [
+        { id: 9801, x: 270, y: 400, fuseTicksLeft: 20, maxFuseTicks: 33, blastRadiusPx: 48, damage: 30, armorShred: 0.25, createdAtTick: 730 },
+      ];
+
+      s.prefersReducedMotion = true; s.accessibility.flashEnabled = true; s.accessibility.flashIntensity = 1;
+      s.worldGfx.resetStats(); s.renderWorld(1); expectZeroSlowPath(s.worldGfx);
+      expect(s.cinderletMineOptScratch.flashEnabled).toBe(false);
+      expect(s.cinderletMineOptScratch.flashIntensity).toBe(0);
+
+      s.prefersReducedMotion = false;
+      s.worldGfx.resetStats(); s.renderWorld(1); expectZeroSlowPath(s.worldGfx);
+      expect(s.cinderletMineOptScratch.flashEnabled).toBe(true);
+      expect(s.cinderletMineOptScratch.flashIntensity).toBeGreaterThan(0);
+      scene.events.emit('shutdown');
+    });
+
+    it('[Q10D-R2 · P1/P2] mirrors #26 cryo-inverted T20 Law 3 HUD badge (<=35% active, 60% inactive) & caps scene fire-rate HUD/reticle <=2.5x under #26+#03+#53', () => {
+      const scene = mountScene('?cards=expansion&turret=ashlance');
+      const s = asInternals(scene);
+      const fullPool50 = [
+        ...ALL_IMPLEMENTED_UPGRADE_CARDS,
+        ...Object.values(BATCH3A_CARD_BY_ID),
+        ...Object.values(BATCH3B_CARD_BY_ID),
+      ];
+      s.sim.tide = 20;
+      s.sim.phase = 'combat';
+      s.sim.tideState.totalToSpawn = 999;
+      s.sim.tideState.pendingSpawns = keepAliveSpawn();
+      expect(applyUpgradeCard(s.sim, 'chassis-cryo-inversion-core', fullPool50)).toBe(true);
+      expect(applyUpgradeCard(s.sim, 'survival-redline-adrenaline', fullPool50)).toBe(true);
+      expect(applyUpgradeCard(s.sim, 'survival-emergency-bulkhead', fullPool50)).toBe(true);
+
+      // 1. T20 Ashencrown P3 Law 3 HUD badge under #26: active at <=35% (25%), inactive at 60%
+      s.sim.ashers = [
+        makeTestAsher({
+          id: 9920,
+          kind: 'tidebringer-ashencrown',
+          name: '终烬执潮者',
+          tidebringerId: 'tidebringer-ashencrown',
+          isBoss: true,
+          entranceComplete: true,
+          formIndex: 3,
+          x: 270,
+          y: 360,
+          radius: 44,
+          hp: 3000,
+          maxHp: 5000,
+        }),
+      ];
+      s.sim.turret.overheated = false;
+      s.sim.turret.heat = 25;
+      s.updateVisualEffects(16, 16, 0);
+      s.hudGfx.clear();
+      s.drawBossHudAndWarning(s.hudGfx);
+      expect(s.bossLawBadgeLabel.visible).toBe(true);
+      expect(s.bossLawBadgeLabel.text).toContain('[+50% 生效]');
+
+      s.sim.turret.heat = 60;
+      s.updateVisualEffects(16, 16, 0);
+      s.hudGfx.clear();
+      s.drawBossHudAndWarning(s.hudGfx);
+      expect(s.bossLawBadgeLabel.text).toContain('[未触发]');
+
+      // 2. Scene fire-rate parity under #26 + #03 + #53 at 1 HP + invuln + heat=20: MUST cap <= 2.5x (not 2.75x)
+      s.sim.hp = 1;
+      s.sim.expansionMods!.bulkheadInvulnTicksLeft = 120;
+      s.sim.turret.heat = 20;
+      s.sim.turret.throttleTier = 1;
+      const baseFr = TURRET_BY_ID.ashlance.stats.fireRate;
+      const expectedCappedInterval = 1 / (baseFr * 2.5);
+      const reticle = s.sampleReticleChamberMetrics();
+      expect(reticle.shotIntervalSec).toBeCloseTo(expectedCappedInterval, 5);
+      // computeEffectiveNetHeatPerSec must use capped 2.5x fire rate (not uncapped 2.75x) AND active T20 P3 Law 3 heatPerShotMultiplier (1.18x)
+      const netHeat = s.computeEffectiveNetHeatPerSec();
+      const expectedShotRate = baseFr * 2.5;
+      const missingTenPct = ((s.sim.maxHp - 1) / s.sim.maxHp) * 10;
+      const expectedHeatPerShot =
+        s.sim.turret.spec.heatPerShot *
+        1.18 *
+        (1 + missingTenPct * s.sim.cardMods.missingHpHeatPer10Pct);
+      const expectedNet = expectedShotRate * expectedHeatPerShot - s.sim.turret.spec.coolRate;
+      const uncapped275Net = baseFr * 2.75 * expectedHeatPerShot - s.sim.turret.spec.coolRate;
+      expect(netHeat).toBeCloseTo(expectedNet, 2);
+      expect(netHeat).toBeLessThan(uncapped275Net - 10);
+
+      // 3. [Q10F · 5536fd84 #1 P1] #59 + #03 HUD computeEffectiveNetHeatPerSec uses effective vitality (hp + barrier) for BOTH fire-rate AND heatPerShot
+      const scene59 = mountScene('?cards=expansion&turret=ashrain');
+      const s59 = asInternals(scene59);
+      s59.sim.tide = 5;
+      s59.sim.phase = 'combat';
+      s59.sim.tideState.totalToSpawn = 999;
+      s59.sim.tideState.pendingSpawns = keepAliveSpawn();
+      expect(applyUpgradeCard(s59.sim, 'survival-weld-drone-bay', ALL_IMPLEMENTED_UPGRADE_CARDS)).toBe(true);
+      expect(applyUpgradeCard(s59.sim, 'survival-redline-adrenaline', ALL_IMPLEMENTED_UPGRADE_CARDS)).toBe(true);
+      s59.sim.hp = s59.sim.maxHp - 24;
+      s59.sim.cardMods.ventBarrierHp = 24;
+      s59.sim.turret.throttleTier = 1;
+      const baseNet59 =
+        s59.sim.turret.spec.fireRate * s59.sim.turret.spec.heatPerShot - s59.sim.turret.spec.coolRate;
+      expect(s59.computeEffectiveNetHeatPerSec()).toBeCloseTo(baseNet59, 2);
+      scene59.events.emit('shutdown');
+      scene.events.emit('shutdown');
+    });
+
+    it('[Q10G · 2a587bf2 #3/#7c & @tide-qa 21:07] keeps #25 HUD net-heat in firing cool (0.85x), adds Boss law thermal mults, fixes #26 fallback 0.35 & preserves ice-cyan HUD bracket/淬冷 label', () => {
+      // 1. [2a587bf2 #3 P1] #25 slag-bleed while paused MUST NOT inject 1.85x venting cool into continuous-fire net heat
+      const scene25 = mountScene('?cards=expansion&turret=ridgebreaker');
+      const s25 = asInternals(scene25);
+      s25.sim.tide = 5;
+      s25.sim.phase = 'combat';
+      s25.sim.tideState.totalToSpawn = 999;
+      s25.sim.tideState.pendingSpawns = keepAliveSpawn();
+      expect(applyUpgradeCard(s25.sim, 'chassis-slag-bleed-cooler', ALL_IMPLEMENTED_UPGRADE_CARDS)).toBe(true);
+      s25.sim.turret.throttleTier = 1;
+      s25.sim.turret.heat = 50;
+      s25.sim.expansionMods!.slagBleedCeaseTicks = 15; // paused >= 0.15s (venting band active!)
+      s25.sim.expansionMods!.slagBleedActive = true;
+      const expectedFiringNet25 =
+        s25.sim.turret.spec.fireRate * s25.sim.turret.spec.heatPerShot -
+        s25.sim.turret.spec.coolRate * 0.85;
+      expect(s25.computeEffectiveNetHeatPerSec()).toBeGreaterThan(10); // +11.74/s, NEVER fake -8.77/s cooling!
+      expect(s25.computeEffectiveNetHeatPerSec()).toBeCloseTo(expectedFiringNet25, 2);
+
+      // 1b. Active Tidebringer Law 1 (thermal_suppression) & Law 3 (redline_brinkmanship) thermal mults in computeEffectiveNetHeatPerSec()
+      s25.sim.ashers = [
+        makeTestAsher({
+          id: 9931, kind: 'tidebringer-ashencrown', name: '终烬执潮者',
+          tidebringerId: 'tidebringer-ashencrown', isBoss: true, entranceComplete: true,
+          formIndex: 1, x: 270, y: 360, radius: 44, hp: 4500, maxHp: 5000,
+        }),
+      ];
+      const netLaw1 = s25.computeEffectiveNetHeatPerSec();
+      // Law 1 thermal_suppression slows passive cooling (0.72x) -> net heat strictly higher than without boss!
+      expect(netLaw1).toBeGreaterThan(expectedFiringNet25 + 2);
+      s25.sim.ashers[0]!.formIndex = 3;
+      const netLaw3 = s25.computeEffectiveNetHeatPerSec();
+      // Law 3 redline_brinkmanship boosts heatPerShot (1.18x) -> net heat strictly higher than without boss!
+      expect(netLaw3).toBeGreaterThan(expectedFiringNet25 + 4);
+      scene25.events.emit('shutdown');
+
+      // 2. [2a587bf2 #7c & @tide-qa 21:07] #26 cryo fallback 0.35 + ice-cyan bracket (never amber overwrite) + 淬冷 label
+      const scene26 = mountScene('?cards=expansion&turret=ashlance');
+      const s26 = asInternals(scene26);
+      s26.sim.tide = 6;
+      s26.sim.phase = 'combat';
+      s26.sim.tideState.totalToSpawn = 999;
+      s26.sim.tideState.pendingSpawns = keepAliveSpawn();
+      expect(applyUpgradeCard(s26.sim, 'chassis-cryo-inversion-core', ALL_IMPLEMENTED_UPGRADE_CARDS)).toBe(true);
+      // 2a. Stale fallback 0.3 -> 0.35 check
+      s26.sim.turret.heat = 33;
+      const savedMaxRatio = s26.sim.turret.redlineMaxRatio;
+      s26.sim.turret.redlineMaxRatio = Number.NaN;
+      expect((s26 as unknown as { isTurretInCryoInversionBand: () => boolean }).isTurretInCryoInversionBand()).toBe(true);
+      s26.sim.turret.redlineMaxRatio = savedMaxRatio;
+
+      // 2b. Live HUD at heat=28% inside [10%, 35%]: ice-cyan bracket (ZERO amber overwrite on heatBarY=939) & 淬冷 +45% in #7dd3fc!
+      s26.sim.turret.heat = 28;
+      s26.sim.turret.inRedlineZone = true;
+      s26.sim.turret.overheated = false;
+      s26.hudGfx.clear();
+      (s26 as unknown as { renderHud: () => void }).renderHud();
+      const redlineBadge = (s26 as unknown as { redlineBadgeLabel: { text: string; style: { color: string }; visible: boolean } }).redlineBadgeLabel;
+      expect(redlineBadge.visible).toBe(true);
+      expect(redlineBadge.text).toContain('淬冷');
+      expect(redlineBadge.text).not.toContain('红线');
+      expect(redlineBadge.style.color.toLowerCase()).toBe('#7dd3fc');
+      // Inspect the LAST fillRects drawn around the [10%, 35%] bracket (y = 937, h = 9): MUST be ice-cyan, NOT amber!
+      const bracketRects = s26.hudGfx.rects.filter(
+        (r) => Math.abs(r.y - 937) < 0.1 && Math.abs(r.h - 9) < 0.1 && r.w <= 2,
+      );
+      expect(bracketRects.length).toBeGreaterThanOrEqual(2);
+      const lastTwoBrackets = bracketRects.slice(-2);
+      for (const br of lastTwoBrackets) {
+        expect([0x9be6ff, 0x7dd3fc, 0x5ec6f2]).toContain(br.color);
+      }
+      // 2c. [Q10G R2] At critical >= 90% heat (inRedlineZone === false), #26 MUST preserve critical danger color on '临界' (NOT calm ice-cyan #7dd3fc!)
+      s26.sim.turret.heat = 95;
+      s26.sim.turret.inRedlineZone = false;
+      s26.sim.turret.overheated = false;
+      s26.hudGfx.clear();
+      (s26 as unknown as { renderHud: () => void }).renderHud();
+      expect(redlineBadge.visible).toBe(true);
+      expect(redlineBadge.text).toBe('临界');
+      expect(redlineBadge.style.color.toLowerCase()).not.toBe('#7dd3fc');
+      scene26.events.emit('shutdown');
+    });
+
+    it('[Q10I · R101-1 P1] smooths #26 cryo heat-bar bracket/border across flashIntensity 0%->1% via lerpColorMonotonic & honors reducedMotion', () => {
+      const scene = mountScene('?cards=expansion&turret=ashrain');
+      const s = asInternals(scene);
+      s.sim.tide = 6;
+      s.sim.phase = 'combat';
+      s.sim.tideState.totalToSpawn = 999;
+      s.sim.tideState.pendingSpawns = keepAliveSpawn();
+      expect(applyUpgradeCard(s.sim, 'chassis-cryo-inversion-core', ALL_IMPLEMENTED_UPGRADE_CARDS)).toBe(true);
+      const getLastBracket = () => {
+        const rects = s.hudGfx.rects.filter(
+          (r) => Math.abs(r.y - 937) < 0.1 && Math.abs(r.h - 9) < 0.1 && r.w <= 2,
+        );
+        expect(rects.length).toBeGreaterThanOrEqual(2);
+        return rects[rects.length - 1]!;
+      };
+
+      // 1. Outside redline zone (heat=60%): flashIntensity 0% vs 1% vs 100% MUST all stay calm 0x5ec6f2 (no +47% cliff)
+      s.sim.turret.heat = 60;
+      s.sim.turret.inRedlineZone = false;
+      s.sim.turret.overheated = false;
+      s.accessibility.reducedMotion = false;
+      s.accessibility.flashEnabled = true;
+      for (const fi of [0, 0.01, 1]) {
+        s.accessibility.flashIntensity = fi;
+        s.hudGfx.clear();
+        s.renderHud();
+        expect(getLastBracket().color).toBe(0x5ec6f2);
+      }
+
+      // 2. Inside redline zone (heat=25%): 1% flash MUST smoothly interpolate (NOT snap to 0x9be6ff)
+      s.sim.turret.heat = 25;
+      s.sim.turret.inRedlineZone = true;
+      s.accessibility.reducedMotion = false;
+      s.accessibility.flashEnabled = true;
+      s.accessibility.flashIntensity = 0.01;
+      s.hudGfx.clear();
+      s.renderHud();
+      const expected1Pct = lerpColorMonotonic(0x5ec6f2, 0x9be6ff, 0.01);
+      expect(getLastBracket().color).toBe(expected1Pct);
+      expect(getLastBracket().color).not.toBe(0x9be6ff);
+
+      // 3. Inside redline zone with reducedMotion=true & flashIntensity=1.0: MUST stay calm 0x5ec6f2
+      s.accessibility.reducedMotion = true;
+      s.accessibility.flashIntensity = 1;
+      s.hudGfx.clear();
+      s.renderHud();
+      expect(getLastBracket().color).toBe(0x5ec6f2);
+      scene.events.emit('shutdown');
+    });
+
+    it('[Q10I · 41d8bbd0 #7 P2] freezes #43 drawPainShackleTether 1.4Hz pulse under reducedMotion=true in AshtideScene.renderWorld()', () => {
+      const scene = mountScene('?cards=expansion');
+      const s = asInternals(scene);
+      s.sim.phase = 'combat';
+      s.sim.projectiles = [];
+      s.sim.deployables = [];
+      s.sim.burnZones = [];
+      s.sim.ashers = [
+        makeTestAsher({ id: 4311, x: 180, y: 340 }),
+        makeTestAsher({ id: 4312, x: 310, y: 410 }),
+      ];
+      s.sim.painShackles = [
+        { id: 1, aId: 4311, bId: 4312, remainingTicks: 240, maxTicks: 300 },
+      ];
+      s.accessibility.flashEnabled = true;
+      s.accessibility.flashIntensity = 1;
+      s.accessibility.reducedMotion = true;
+
+      s.visualTimeMs = 178; // ~peak of sin(t * 1.4 * 2pi)
+      s.fxGfx.resetStats();
+      s.renderWorld(1);
+      const peakSnap = s.fxGfx.triangles.map((t) => `${t.color}:${t.alpha.toFixed(6)}`);
+
+      s.visualTimeMs = 536; // ~trough of sin(t * 1.4 * 2pi)
+      s.fxGfx.resetStats();
+      s.renderWorld(1);
+      const troughSnap = s.fxGfx.triangles.map((t) => `${t.color}:${t.alpha.toFixed(6)}`);
+
+      expect(peakSnap.length).toBeGreaterThan(10);
+      expect(peakSnap).toEqual(troughSnap);
+
+      // Direct drawPainShackleTether call with reducedMotion=true MUST also hold identical output across timeSec
+      const gA = new RecordingGraphics();
+      const gB = new RecordingGraphics();
+      drawPainShackleTether(gA, 180, 340, 310, 410, 0.5, 0.178, {
+        flashEnabled: true,
+        flashIntensity: 1,
+        reducedMotion: true,
+      });
+      drawPainShackleTether(gB, 180, 340, 310, 410, 0.5, 0.536, {
+        flashEnabled: true,
+        flashIntensity: 1,
+        reducedMotion: true,
+      });
+      expect(gA.triangles.length).toBeGreaterThan(10);
+      expect(gA.triangles.map((t) => `${t.color}:${t.alpha.toFixed(6)}`)).toEqual(
+        gB.triangles.map((t) => `${t.color}:${t.alpha.toFixed(6)}`),
+      );
+      scene.events.emit('shutdown');
     });
   });
 });

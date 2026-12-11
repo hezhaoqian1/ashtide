@@ -516,7 +516,16 @@ describe('throttleRedline: 4-tier throttle, 70%-90% redline presentation, and de
       expect(start.switchFlashAlpha).toBeCloseTo(0.65, 6);
       expect(mid.switchFlashAlpha).toBeCloseTo(0.325, 6);
       expect(end.switchFlashAlpha).toBe(0);
-      expect(start.switchSteadyRimAlpha).toBe(0);
+      // [R84-F7] Steady baseline rim stays active across 0%..100% while switchFlashAlpha layers on top monotonically
+      expect(start.switchSteadyRimAlpha).toBe(0.85);
+      expect(mid.switchSteadyRimAlpha).toBe(0.85);
+      expect(end.switchSteadyRimAlpha).toBe(0);
+      const cov0 = 1 - (1 - zero.switchSteadyRimAlpha) * (1 - zero.switchFlashAlpha);
+      const cov50 = 1 - (1 - half.switchSteadyRimAlpha) * (1 - half.switchFlashAlpha);
+      const cov100 = 1 - (1 - full.switchSteadyRimAlpha) * (1 - full.switchFlashAlpha);
+      expect(cov0).toBeLessThanOrEqual(cov50);
+      expect(cov50).toBeLessThanOrEqual(cov100);
+      expect(cov100).toBeGreaterThan(cov0);
     });
   });
 
@@ -901,7 +910,7 @@ describe('throttleRedline: 4-tier throttle, 70%-90% redline presentation, and de
           a11yFull,
         );
 
-        expect(s55.barrelGlowColor).toBe(0xf59e0b);
+        expect(s55.barrelGlowColor).toBe(0xf59e2f);
         expect(s78.barrelGlowColor).toBe(0xff7c48);
         expect(s94.barrelGlowColor).toBe(0xfb923c);
         expect(sOver.barrelGlowColor).toBe(0xff8484);
@@ -1169,7 +1178,7 @@ describe('throttleRedline: 4-tier throttle, 70%-90% redline presentation, and de
       expect(cool.inDangerZone).toBe(false);
       expect(cool.barrelGlowAlpha).toBe(0);
       expect(cool.dangerBorderAlpha).toBe(0);
-      expect(cool.barrelGlowColor).toBe(0xf59e0b);
+      expect(cool.barrelGlowColor).toBe(0xf59e2f);
     });
   });
 
@@ -1411,7 +1420,16 @@ describe('throttleRedline: 4-tier throttle, 70%-90% redline presentation, and de
 
         expect(sOff.turretLedColor).toBe(tc.expectedSteady);
         expect(sZero.turretLedColor).toBe(tc.expectedSteady);
-        expect(s50.turretLedColor).toBe(tc.expectedFlash);
+        // [R76-F4] Smooth 0%->100% color interpolation replaces the old 0%->1% binary snap to expectedFlash
+        const expectedMid50 =
+          ((Math.round((((tc.expectedSteady >>> 16) & 0xff) + ((tc.expectedFlash >>> 16) & 0xff)) * 0.5) &
+            0xff) <<
+            16) |
+          ((Math.round((((tc.expectedSteady >>> 8) & 0xff) + ((tc.expectedFlash >>> 8) & 0xff)) * 0.5) &
+            0xff) <<
+            8) |
+          (Math.round(((tc.expectedSteady & 0xff) + (tc.expectedFlash & 0xff)) * 0.5) & 0xff);
+        expect(s50.turretLedColor).toBe(expectedMid50);
         expect(s100.turretLedColor).toBe(tc.expectedFlash);
 
         // Strict luminance monotonicity lum(0%) <= lum(50%) <= lum(100%)
@@ -1426,9 +1444,15 @@ describe('throttleRedline: 4-tier throttle, 70%-90% redline presentation, and de
           wcagContrastRatio(sOff.turretLedColor, TURRET_LED_BEZEL_BG_HEX),
         ).toBeGreaterThanOrEqual(3.0);
         expect(
+          wcagContrastRatio(s50.turretLedColor, TURRET_LED_BEZEL_BG_HEX),
+        ).toBeGreaterThanOrEqual(3.0);
+        expect(
           wcagContrastRatio(s100.turretLedColor, TURRET_LED_BEZEL_BG_HEX),
         ).toBeGreaterThanOrEqual(3.0);
         expect(wcagContrastRatio(sOff.turretLedColor, DARK_TURRET_BG_HEX)).toBeGreaterThanOrEqual(
+          3.0,
+        );
+        expect(wcagContrastRatio(s50.turretLedColor, DARK_TURRET_BG_HEX)).toBeGreaterThanOrEqual(
           3.0,
         );
         expect(wcagContrastRatio(s100.turretLedColor, DARK_TURRET_BG_HEX)).toBeGreaterThanOrEqual(
@@ -1613,10 +1637,20 @@ describe('throttleRedline: 4-tier throttle, 70%-90% redline presentation, and de
       expect(startOff.redlineEnterFlashAlpha).toBe(0);
       expect(startZero.redlineEnterFlashAlpha).toBe(0);
 
-      expect(start100.redlineEnterSteadyRingAlpha).toBe(0);
-      expect(start50.redlineEnterSteadyRingAlpha).toBe(0);
+      // [R84-F7] Steady baseline ring stays active across 0%..100% while redlineEnterFlashAlpha layers on top monotonically
+      expect(start100.redlineEnterSteadyRingAlpha).toBe(0.78);
+      expect(start50.redlineEnterSteadyRingAlpha).toBe(0.78);
       expect(startOff.redlineEnterSteadyRingAlpha).toBe(0.78);
       expect(startZero.redlineEnterSteadyRingAlpha).toBe(0.78);
+      const enterCov0 =
+        1 - (1 - startZero.redlineEnterSteadyRingAlpha) * (1 - startZero.redlineEnterFlashAlpha);
+      const enterCov50 =
+        1 - (1 - start50.redlineEnterSteadyRingAlpha) * (1 - start50.redlineEnterFlashAlpha);
+      const enterCov100 =
+        1 - (1 - start100.redlineEnterSteadyRingAlpha) * (1 - start100.redlineEnterFlashAlpha);
+      expect(enterCov0).toBeLessThanOrEqual(enterCov50);
+      expect(enterCov50).toBeLessThanOrEqual(enterCov100);
+      expect(enterCov100).toBeGreaterThan(enterCov0);
 
       expect(start100.redlineEnterRingScale).toBeCloseTo(1.0, 6);
       expect(startOff.redlineEnterRingScale).toBeCloseTo(1.0, 6);
@@ -1683,7 +1717,7 @@ describe('throttleRedline: 4-tier throttle, 70%-90% redline presentation, and de
       const rlOn = resolveThrottleRedlineState(makeRedlineInput({ heatRatio: 0.8 }), a11y100);
       const rlOff = resolveThrottleRedlineState(makeRedlineInput({ heatRatio: 0.8 }), a11yOff);
       expect(rlOn.barrelGlowColor).toBe(0xff7c48);
-      expect(rlOff.barrelGlowColor).toBe(0xf77f4e);
+      expect(rlOff.barrelGlowColor).toBe(0xfc7c48);
       expect((rlOn.barrelGlowColor >> 16) & 0xff).toBeGreaterThanOrEqual(0xf0);
       expect((rlOn.barrelGlowColor >> 8) & 0xff).toBeLessThan(0x90);
       expect(rlOn.barrelGlowColor).not.toBe(0xfbbf24);

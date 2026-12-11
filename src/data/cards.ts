@@ -45,17 +45,17 @@ const KILL_VENT: UpgradeCardDef = {
     targetRule: 'heat_cycle',
     trigger: 'on_kill',
     ruleChangeSummary:
-      '每击杀 1 名灰者立刻排出 4.4 点热量（常态击杀排热速率上限 10.0 点/秒），并在过热锁死期间通过非过热震爆击杀独立削减 0.14 秒锁死时长（单次过热累计缩锁上限为原始锁死时长的 50%），但被动散热永久降至 66%。',
+      '每击杀 1 名灰者立刻排出 5.8 点热量（常态击杀排热速率上限 10.5 点/秒），并在过热锁死期间通过非过热震爆击杀独立削减 0.15 秒锁死时长（单次过热累计缩锁上限为原始锁死时长的 50%），但被动散热永久降至 66%。',
     playstyleShift:
       '将「停火等冷却」翻转为「以杀代冷」：玩家需要刻意穿插收割密集残血杂兵与裂灰幼体作为散热电池，保持火力节奏同时警惕每秒排热与单次缩锁上限。',
     tradeoffSummary:
-      '常态爆发击杀受 10.0 点/秒排热上限节流、过热期缩锁受单次过热 50% 上限封顶，即使叠满散热整备在 2/3 档高档连射仍保持正净热无法无限开火；一旦陷入熔甲重灰或击杀断档，66% 被动散热会令炮管迅速卡死过热且回复缓慢。',
+      '常态爆发击杀受 10.5 点/秒排热上限节流、过热期缩锁受单次过热 50% 上限封顶，即使叠满散热整备在 2/3 档高档连射仍保持正净热无法无限开火；一旦陷入熔甲重灰或击杀断档，66% 被动散热会令炮管迅速卡死过热且回复缓慢。',
     effects: [
       {
         kind: 'kill_heat_vent',
-        heatRefund: 4.4,
-        maxHeatRefundPerSec: 10.0,
-        overheatLockCutSec: 0.14,
+        heatRefund: 5.8,
+        maxHeatRefundPerSec: 10.5,
+        overheatLockCutSec: 0.15,
         maxLockCutRatio: 0.5,
         passiveCoolMultiplier: 0.66,
       },
@@ -214,20 +214,20 @@ const COLD_BORE_CHAMBER: UpgradeCardDef = {
     targetRule: 'heat_cycle',
     trigger: 'on_fire',
     ruleChangeSummary:
-      '热量不超过 25% 时开火伤害提升至 144% 并额外获得 +35% 破甲；但被动散热速率降至 90%，且热量高于 50% 时开火伤害跌至 78%（不适用于余烬迫炮）。',
+      '热量不超过 28% 时开火伤害提升至 149% 并额外获得 +35% 破甲；但被动散热速率降至 92%，且热量高于 48% 时开火伤害跌至 73%（不适用于余烬迫炮）。',
     playstyleShift:
-      '把按住不放的持续倾泻与红线巡航改写为高破甲「冷膛点射循环」：在 25% 冰冷热量线以下（含过热解锁瞬间）换取 +35% 破甲重穿、低散布与抗热涌余量，同时保留 78% 高热底线应对终潮硬战。',
+      '把按住不放的持续倾泻与红线巡航改写为高破甲「冷膛点射循环」：在 28% 冰冷热量线以下（含过热解锁瞬间）换取超越红线的 149% 单发重穿、+35% 破甲、低散布与抗热涌余量，同时保留 73% 高热底线应对终潮硬战。',
     tradeoffSummary:
-      '被动散热永久降为 90% 且超过 50% 即进入 78% 高热衰减（持续压制略低于红线，且与第 20 潮终烬三律高温红线存在冲突），一旦盲目连射滑入高热则全程均伤不占优势。',
+      '被动散热永久降为 92% 且超过 48% 即进入 73% 高热衰减（与第 20 潮终烬三律高温红线存在冲突），一旦盲目连射滑入高热则全程均伤不占优势。',
     effects: [
       {
         kind: 'cold_bore_burst',
-        coldThreshold: 25,
-        coldDamageMultiplier: 1.44,
+        coldThreshold: 28,
+        coldDamageMultiplier: 1.49,
         coldArmorShredBonus: 0.35,
-        hotThreshold: 50,
-        hotDamageMultiplier: 0.78,
-        passiveCoolMultiplier: 0.9,
+        hotThreshold: 48,
+        hotDamageMultiplier: 0.73,
+        passiveCoolMultiplier: 0.92,
       },
     ],
   },
@@ -480,17 +480,17 @@ const REACTIVE_COUNTERBARRAGE: UpgradeCardDef = {
     targetRule: 'defense_response',
     trigger: 'on_player_hit',
     ruleChangeSummary:
-      '炮体受损时触发（内置冷却 0.70 秒）：向射程内攻击者（阵亡则转射射程内最近灰者）反击 1 发 68% 单弹基伤零产热反制弹（含距离衰减、折裂/蓄压/跳弹与命中特效；过热仍触发且重置停火计时），非过热排热 2.0 点并令常规开火僵直 0.48 秒（上限 1 射击间隔 + 0.48 秒；骤雨与折潮不可用）。',
+      '炮体受损时触发（内置冷却 0.70 秒）：向射程内攻击者（阵亡则转射射程内最近灰者）反击 1 发 68% 单弹基伤零产热反制弹（含距离衰减、折裂/蓄压/跳弹与基线命中特效；过热仍触发且重置静默自修停火计时），非过热排热 3.0 点并令常规开火僵直 0.36 秒（上限 1 射击间隔 + 0.36 秒；骤雨与折潮不可用）。',
     playstyleShift:
-      '将受损瞬间转化为零热反击与应急泄热契机：厚耐久炮型可择机卖一发远吐酸弹反手点杀后排并拉回 2.0 点热槽，但须权衡 0.48 秒僵直与 0.70 秒内置冷却绝不可站桩白嫖。',
+      '将受损瞬间转化为零热反击与应急泄热契机：厚耐久炮型可择机卖一发远吐酸弹反手点杀后排并拉回 3.0 点热槽，但须权衡 0.36 秒僵直与 0.70 秒内置冷却绝不可站桩白嫖。',
     tradeoffSummary:
-      '反制弹仅保留 68% 单弹非贯穿反击（不吃红线 +45% / 终烬三律增伤、余烬迫炮不留焦区）且内置 0.70 秒冷却，非过热时每次触发附加 0.48 秒常规开火僵直（上限为 1 次射击间隔 + 0.48 秒）；若被群怪贴脸集火，冷却空窗内白挨重伤且常规火力节奏明显受扰。',
+      '反制弹仅保留 68% 单弹非贯穿反击（不吃红线 +45% / 终烬三律增伤、余烬迫炮不留焦区）且内置 0.70 秒冷却，非过热时每次触发附加 0.36 秒常规开火僵直（上限为 1 次射击间隔 + 0.36 秒）；若被群怪贴脸集火，冷却空窗内白挨重伤且常规火力节奏明显受扰。',
     effects: [
       {
         kind: 'hit_triggered_counter_salvo',
         counterShots: 1,
-        heatRefundOnHit: 2,
-        fireStaggerSec: 0.48,
+        heatRefundOnHit: 3.0,
+        fireStaggerSec: 0.36,
         counterCooldownSec: 0.7,
         counterDamageMultiplier: 0.68,
       },
@@ -649,7 +649,7 @@ const GLASS_BOUNTY: UpgradeCardDef = {
     targetRule: 'tide_economy',
     trigger: 'on_tide_start',
     ruleChangeSummary:
-      '全局灰者生命与护盾降至 79%，但灰者移速提至 110% 且炮体承受的全部伤害（含过热自灼）放大至 125%（不适用于高单发溢出断脊重轨炮）。',
+      '全局灰者生命与护盾降至 78%，但灰者移速提至 110% 且炮体承受的全部伤害（含过热自灼）放大至 125%（不适用于高单发溢出断脊重轨炮）。',
     playstyleShift:
       '把拉锯消耗战翻转为极高速薄壳快枪死斗：灰者冲锋时间显著压缩，逼迫玩家依靠精准先手点杀跨过斩杀线，任何失误都被 1.25 倍剧痛瞬间惩罚。',
     tradeoffSummary:
@@ -657,7 +657,7 @@ const GLASS_BOUNTY: UpgradeCardDef = {
     effects: [
       {
         kind: 'mutual_fragility_pact',
-        enemyHpMultiplier: 0.79,
+        enemyHpMultiplier: 0.78,
         incomingDamageMultiplier: 1.25,
         enemySpeedMultiplier: 1.1,
       },

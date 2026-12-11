@@ -374,9 +374,9 @@ describe('Core Sim Zero-Boss Fast-Path (R38-5 / R38-7)', () => {
     }> = [
       { tide: 3, rolling: 'a7e72720', final: '31404f81', expectWarder: false },
       { tide: 8, rolling: '55c4969e', final: '3f57c7bf', expectWarder: true },
-      // T19 re-baselined for 35P-SurgeDepth (bb600b5); T13 re-baselined for Commit E10 (df47cb6); T12 re-baselined for Commit 35S (6d6e8ad: E9 #5 scorch-wake HP 27->41 & kbResist 0->0.25; bit-identical to 6d6e8ad)
+      // T19 re-baselined for 35P-SurgeDepth (bb600b5); T12 re-baselined for Commit 35S (6d6e8ad: E9 #5 scorch-wake HP 27->41 & kbResist 0->0.25); T13 re-baselined for Commit 35U R2 (2429add: #10 flare-skitter red-zone y>=600 1.35x pounce sprint & 0.60 KB floor)
       { tide: 12, rolling: '0d15c3d1', final: '0de8d48d', expectWarder: true },
-      { tide: 13, rolling: '1d55bc71', final: 'd6e77e9e', expectWarder: true },
+      { tide: 13, rolling: '924e07dc', final: '7653e637', expectWarder: true },
       { tide: 19, rolling: '03af30e5', final: 'e829940b', expectWarder: true },
     ];
 
@@ -429,7 +429,8 @@ describe('Core Sim Zero-Boss Fast-Path (R38-5 / R38-7)', () => {
       {
         tide: 10,
         damage: 180,
-        rolling: '37aa67b5',
+        // T10 rolling re-baselined for Commit #89A (70032358: Veilcaster P3 explicit chargeInterrupt 4% / 0.75s / 65u pushback; final 8846139d unchanged)
+        rolling: 'ba355575',
         final: '8846139d',
         expectPhase: 'combat',
         expectWarder: false,

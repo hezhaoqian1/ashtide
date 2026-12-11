@@ -319,6 +319,8 @@ export interface Asher {
   scorchBurnArmorShred?: number;
   shredResonanceTicksLeft?: number;
   shredResonanceReduction?: number;
+  barrageCoreExposureHardnessDelta?: number;
+  barrageCoreExposureShieldDrDelta?: number;
 }
 
 export interface Projectile {
@@ -398,6 +400,27 @@ export interface Projectile {
   hasDetonatedSlagMine?: boolean;
   /** Count of #33 terminal-pierce kill refunds already used by this projectile (conditionally hashed when > 0). */
   terminalRefundsUsed?: number;
+  /** Actual shot heat share paid per projectile when #32 choke_bore_sabot is active (conditionally hashed when > 0). */
+  shotHeatPerProjectile?: number;
+  /**
+   * Offspring entity IDs spawned by lone non-native fission kills from this projectile
+   * that are exempt from being hit by this same straight-line/hover pass (never copied into
+   * #08 ricochet children, cleared on #43 guardrail bounce & in-place #08 ricochet, and
+   * tick-guarded across tidereel hover->return). Conditionally allocated on lone-fission kill only.
+   */
+  fissionExemptIds?: number[];
+  /**
+   * Inclusive tick guard on returning_blade projectiles so a lone-fission kill during the
+   * final hover ticks survives immediate hover->return (blocking dt=1..5 free-kill) and
+   * clears cleanly once state.tick > fissionExemptUntilTick.
+   */
+  fissionExemptUntilTick?: number;
+  /**
+   * Per-ID inclusive expiry ticks aligned 1:1 with `fissionExemptIds` on returning_blade
+   * projectiles so an older outbound/early-hover fission child is pruned on hover->return
+   * even when a later final-hover kill appends a fresh child (4e913f8c #1).
+   */
+  fissionExemptUntilTicks?: number[];
   /** Transient intra-tick flag stamped immediately when stepProjectilesAndDamageBody retires a projectile before end-of-loop compaction. */
   consumed?: boolean;
 }
@@ -555,6 +578,10 @@ export interface CardModifiers {
   salvagePulseRadius: number;
   salvageNearbyShieldStripRatio: number;
   salvageHullHealOnBreak: number;
+  /** Per-tide cap on realized hull HP healed by #17 armor_break_salvage_surge (0 = uncapped). */
+  salvageHullHealMaxPerTide: number;
+  /** Realized hull HP healed by #17 armor_break_salvage_surge so far during the current tide. */
+  salvageHullHealUsedInTide: number;
   splitterExtraOffspring: number;
   splitterExtraPerTide: number;
   splitterMinExtraTide: number;
@@ -806,9 +833,8 @@ export interface ExpansionCardModifiers {
   slagMineBurnDurationTicks?: number; slagMineBurnDps?: number; slagMineDirectDamageMult?: number;
   // Batch 3A optional fields (all undefined when unowned -> zero impact on baseline 20-card hashes)
   hasCryoInversion?: boolean; cryoHotPenaltyStartRatio?: number; cryoHotPenaltyPer10Pct?: number;
-  cryoOverheatLockReductionRatio?: number;
+  cryoOverheatLockReductionRatio?: number; cryoRedlineFireRateMult?: number; cryoRedlineArmorShredBonus?: number;
   hasTerminalExecution?: boolean; terminalInitialPierceDelta?: number; terminalDamageMult?: number;
-  terminalNonTerminalDamageMult?: number;
   terminalGuaranteedCrit?: boolean; terminalKillPierceRefund?: number; terminalMaxRefundsPerProj?: number;
   hasClusterCinderlets?: boolean; cinderletCount?: number; cinderletCooldownResetTicks?: number;
   cinderletCooldownTicks?: number; cinderletScatterRadiusRoadUnits?: number; cinderletBlastRadiusRoadUnits?: number;
@@ -826,14 +852,18 @@ export interface ExpansionCardModifiers {
   weldBarrierGrantedInTide?: number; weldHullRepairedInTide?: number; weldPulseSeq?: number;
   // Batch 3B optional fields (all undefined when unowned -> zero impact on baseline 20-card hashes)
   hasSlagBleedCooler?: boolean; slagBleedDelayTicks?: number; slagBleedBandDepthRoadUnits?: number;
+  slagBleedFiringCoolMult?: number; slagBleedVentingCoolMult?: number;
   slagBleedDpsPerCoolRate?: number; slagBleedMaxBandDps?: number; slagBleedArmorShred?: number;
   slagBleedSlowSpeedMult?: number; slagBleedCeaseTicks?: number; slagBleedActive?: boolean;
   slagBleedHeatRatio?: number; slagBleedCurrentDps?: number;
   hasChokeBoreSabot?: boolean; chokeBoreSpreadMult?: number;
+  chokeBorePierceDamageBonusPerStack?: number; chokeBorePierceDamageMaxStacks?: number;
+  chokeBoreFirstPierceHeatRefundRatio?: number;
   hasSlagContagion?: boolean; slagContagionRadiusRoadUnits?: number; slagContagionMaxTargets?: number;
   slagContagionBlightDamage?: number; slagContagionArmorShred?: number; slagContagionMaxBaseCapMult?: number;
   slagContagionMaxChainDepth?: number; slagContagionMaxTriggersPerTick?: number;
   slagContagionCleanTargetMult?: number; slagContagionTriggersThisTick?: number;
+  slagContagionCooldownTicksLeft?: number;
   hasShredResonance?: boolean; shredResonanceMinHardness?: number; shredResonanceShredPerArc?: number;
   shredResonanceMaxArcs?: number; shredResonanceRadiusRoadUnits?: number; shredResonanceArcDamageRatio?: number;
   shredResonanceMaxBaseCapMult?: number; shredResonanceCooldownResetTicks?: number; shredResonanceCooldownTicks?: number;

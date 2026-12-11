@@ -5,9 +5,11 @@ import {
 } from '../data/ashlingsExpansion.ts';
 import type { AnyUpgradeCardDef } from '../data/cardsExpansion.ts';
 import {
+  TIDEBRINGERS,
   TIDEBRINGER_BY_ID,
   TIDEBRINGER_BY_TIDE,
   TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES,
+  getTidebringerWarningLeadTicks,
 } from '../data/tidebringers.ts';
 import { TIDES } from '../data/tides.ts';
 import {
@@ -36,7 +38,6 @@ import {
   BOSS_ENGAGE_Y,
   BOSS_ENTRANCE_SPEED_MULT,
   BOSS_MIN_COLOSSAL_RADIUS,
-  BOSS_WARNING_LEAD_TICKS,
   DEFAULT_ASHER_SPEC,
   DEFAULT_INTERMISSION_TICKS,
   DEFAULT_TIDE_CLEAR_REPAIR,
@@ -114,21 +115,24 @@ export function computeSpawnSlotMinRatio(
   const asherLen = ashers.length;
   for (let ai = 0; ai < asherLen; ai += 1) {
     const other = ashers[ai]!;
+    const ox = other.x;
+    const oy = other.y;
+    const or = other.radius;
     if (
-      !Number.isFinite(other.x) ||
-      !Number.isFinite(other.y) ||
-      !Number.isFinite(other.radius) ||
-      !(other.radius >= 0)
+      !Number.isFinite(ox) ||
+      !Number.isFinite(oy) ||
+      !Number.isFinite(or) ||
+      !(or >= 0)
     ) {
       continue;
     }
-    const sumR = radius + other.radius;
+    const sumR = radius + or;
     if (!(sumR > 0)) {
       continue;
     }
     const maxAxis = sumR * 1.05;
-    const dy = candY - other.y;
-    const dx = candX - other.x;
+    const dy = candY - oy;
+    const dx = candX - ox;
     let nx: number;
     let ny: number;
     if (Number.isFinite(maxAxis) && Number.isFinite(dx) && Number.isFinite(dy)) {
@@ -557,10 +561,73 @@ export function resolveTidebringerPhaseSummon(
   return phase.summon;
 }
 
-export function makeTidebringerSpec(def: TidebringerDef, hpScale = 1): AsherSpec {
+const ENDLESS_BOSS_START_TIDE = 20;
+const ENDLESS_BOSS_BASE_HP_SCALE = 1.6;
+const ENDLESS_BOSS_GROWTH_PER_TIDE = 1.06;
+const ENDLESS_BOSS_MAX_HP_CAP = 1_000_000_000;
+
+/**
+ * Resolves the registered Tidebringer for a Boss tide.
+ * T1..T20 resolve strictly via `TIDEBRINGER_BY_TIDE` (zero drift).
+ * Endless Boss tides (`tide > 20 && tide % 5 === 0`) cycle deterministically through `TIDEBRINGERS`:
+ * T25 -> Ironspine, T30 -> Veilcaster, T35 -> Breachfang, T40 -> Ashencrown, T45 -> Ironspine, ...
+ */
+export function resolveTidebringerForTide(tideNumber: number): TidebringerDef | undefined {
+  const tide = Math.max(1, Math.trunc(sanitizeFinite(tideNumber, 5, 1, 1_000)));
+  const direct = TIDEBRINGER_BY_TIDE[tide];
+  if (direct !== undefined) {
+    return direct;
+  }
+  if (tide > ENDLESS_BOSS_START_TIDE && tide % 5 === 0 && TIDEBRINGERS.length > 0) {
+    const cycleIndex = (Math.floor(tide / 5) - 1) % TIDEBRINGERS.length;
+    return TIDEBRINGERS[cycleIndex];
+  }
+  return undefined;
+}
+
+/**
+ * Computes monotonic Endless Boss maxHp scaling strictly above T20 Ashencrown (`4500 * 1.6 = 7200`),
+ * anchored at `max(def.baseHp, T20.baseHp)` and growing smoothly at `1.06^(tide - 20)` within finite bounds.
+ */
+export function computeEndlessTidebringerMaxHp(def: TidebringerDef, tideNumber: number): number {
+  const tide = Math.max(1, Math.trunc(sanitizeFinite(tideNumber, 25, 1, 1_000)));
+  const climaxBaseHp = sanitizeFinite(
+    TIDEBRINGER_BY_TIDE[ENDLESS_BOSS_START_TIDE]?.baseHp ?? 4500,
+    4500,
+    1,
+    ENDLESS_BOSS_MAX_HP_CAP,
+  );
+  const anchorBaseHp = Math.max(
+    sanitizeFinite(def.baseHp, climaxBaseHp, 1, ENDLESS_BOSS_MAX_HP_CAP),
+    climaxBaseHp,
+  );
+  const endlessTides = Math.max(0, tide - ENDLESS_BOSS_START_TIDE);
+  const endlessScale =
+    ENDLESS_BOSS_BASE_HP_SCALE * Math.pow(ENDLESS_BOSS_GROWTH_PER_TIDE, endlessTides);
+  return Math.max(
+    1,
+    Math.round(
+      sanitizeFinite(
+        anchorBaseHp * endlessScale,
+        ENDLESS_BOSS_MAX_HP_CAP,
+        1,
+        ENDLESS_BOSS_MAX_HP_CAP,
+      ),
+    ),
+  );
+}
+
+export function makeTidebringerSpec(
+  def: TidebringerDef,
+  hpScale = 1,
+  maxHpOverride?: number,
+): AsherSpec {
   const safeScale = sanitizeFinite(hpScale, 1, 0.1, 100);
   const phase1 = def.phases[0];
-  const maxHp = Math.max(1, Math.round(def.baseHp * safeScale));
+  const maxHp =
+    maxHpOverride !== undefined && Number.isFinite(maxHpOverride) && maxHpOverride > 0
+      ? Math.max(1, Math.round(sanitizeFinite(maxHpOverride, 1, 1, ENDLESS_BOSS_MAX_HP_CAP)))
+      : Math.max(1, Math.round(def.baseHp * safeScale));
   const maxShield =
     phase1.shieldGrantRatio > 0 ? Math.round(maxHp * phase1.shieldGrantRatio) : 0;
   const rawRadius = Number((def.bodyRadius * ROAD_TO_WORLD_SCALE).toFixed(4));
@@ -769,9 +836,18 @@ export function makeSummonedAsherSpec(ashlingId: string, hpScale = 1): AsherSpec
 
 export function makeWardenSpec(tideNumber: number): AsherSpec {
   const tide = Math.max(1, Math.trunc(sanitizeFinite(tideNumber, 5, 1, 1_000)));
-  const tidebringerDef = TIDEBRINGER_BY_TIDE[tide];
-  if (tidebringerDef !== undefined) {
-    return makeTidebringerSpec(tidebringerDef, getTideHpScale(tide));
+  const directDef = TIDEBRINGER_BY_TIDE[tide];
+  if (directDef !== undefined) {
+    return makeTidebringerSpec(directDef, getTideHpScale(tide));
+  }
+
+  const endlessDef = resolveTidebringerForTide(tide);
+  if (endlessDef !== undefined) {
+    return makeTidebringerSpec(
+      endlessDef,
+      getTideHpScale(tide),
+      computeEndlessTidebringerMaxHp(endlessDef, tide),
+    );
   }
 
   const formIndex = Math.max(1, Math.min(4, Math.floor(tide / 5)));
@@ -834,6 +910,45 @@ export function computeHitFlashMs(hardness: number): number {
   return Math.round(BASE_HIT_FLASH_MS * (1 - clamped * HIT_FLASH_HARDNESS_FACTOR));
 }
 
+/**
+ * Resolves the elite schedule lookup key for a tide number.
+ * - Non-finite or `tide < ASHLING_ELITE_DEBUT_TIDE` (`< 10`): `undefined`.
+ * - Explicit own keys in `schedule` (all authored T10..T20 schedules and caller overrides):
+ *   exact truncated tide key (100% bit-identical for all `tide <= 20`).
+ * - Endless Mode (`tide > 20`):
+ *   - Boss tides (`tide % 5 === 0`, e.g. T25, T30): `undefined` (zero elites, matching T10/T15/T20).
+ *   - Non-Boss tides (`tide % 5 !== 0`): deterministically cycles across mature schedules
+ *     `16, 17, 18, 19` (`16 + ((tide - 21) % 5)`), covering all 12 elite variants (`E1..E12`)
+ *     and all 4 affixes (`surge`, `bastion`, `fission`, `scorch-wake`).
+ */
+export function resolveExpansionEliteScheduleKey(
+  tideNumber: number,
+  schedule: Readonly<
+    Record<number, readonly AshlingEliteTideSchedule[]>
+  > = EXPANSION_ELITE_SCHEDULE,
+): number | undefined {
+  if (!Number.isFinite(tideNumber)) {
+    return undefined;
+  }
+  const tide = Math.trunc(tideNumber);
+  if (tide < ASHLING_ELITE_DEBUT_TIDE) {
+    return undefined;
+  }
+  if (Object.prototype.hasOwnProperty.call(schedule, tide)) {
+    return tide;
+  }
+  if (tide > 20) {
+    if (tide % 5 === 0) {
+      return undefined;
+    }
+    const cycleKey = 16 + ((tide - 21) % 5);
+    if (Object.prototype.hasOwnProperty.call(schedule, cycleKey)) {
+      return cycleKey;
+    }
+  }
+  return undefined;
+}
+
 export function resolveExpansionEliteSpawnGroups(
   tideNumber: number,
   baseGroups: readonly TideSpawnGroup[],
@@ -846,20 +961,40 @@ export function resolveExpansionEliteSpawnGroups(
     return baseGroups;
   }
   const tide = Math.trunc(tideNumber);
-  if (tide < ASHLING_ELITE_DEBUT_TIDE) {
+  const scheduleKey = resolveExpansionEliteScheduleKey(tide, schedule);
+  if (scheduleKey === undefined) {
     return baseGroups;
   }
-  const entries = schedule[tide];
+  const entries = schedule[scheduleKey];
   if (entries === undefined || entries.length === 0) {
     return baseGroups;
   }
 
+  const availableById = Object.create(null) as Record<string, number>;
+  const eligibleRewardById = Object.create(null) as Record<string, number>;
+  for (let i = 0; i < baseGroups.length; i += 1) {
+    const grp = baseGroups[i]!;
+    if (grp.spec.isBoss || grp.spec.eliteAffix !== undefined) {
+      continue;
+    }
+    const safeCount = Math.max(0, Math.trunc(sanitizeFinite(grp.count, 0, 0, 10_000)));
+    if (safeCount <= 0) {
+      continue;
+    }
+    const id = grp.spec.id;
+    availableById[id] = (availableById[id] ?? 0) + safeCount;
+    const grpReward = Number.isFinite(grp.spec.reward) ? grp.spec.reward : -1;
+    if (eligibleRewardById[id] === undefined) {
+      eligibleRewardById[id] = grpReward;
+    } else if (eligibleRewardById[id] !== grpReward) {
+      eligibleRewardById[id] = -1;
+    }
+  }
+
   const validEntries: AshlingEliteTideSchedule[] = [];
   const validEliteSpecs: AsherSpec[] = [];
-  const remainingReduce = Object.create(null) as Record<string, number>;
-  const matchingGroupCounts = Object.create(null) as Record<string, number>;
-  const targetSlotsById = Object.create(null) as Record<string, number[]>;
-  const EXACT_SLOT_MATCH_TICKS = Math.round(0.35 * TICK_RATE);
+  const validCounts: number[] = [];
+  const validReplaceBaseCounts: number[] = [];
   for (let i = 0; i < entries.length; i += 1) {
     const entry = entries[i]!;
     if (
@@ -887,36 +1022,101 @@ export function resolveExpansionEliteSpawnGroups(
     }
     validEntries.push(entry);
     validEliteSpecs.push(eliteSpec);
-    if (
+    validCounts.push(clampedCount);
+    const dec =
       entry.replaceBaseCount !== undefined &&
       Number.isFinite(entry.replaceBaseCount) &&
       entry.replaceBaseCount > 0
-    ) {
-      const dec = Math.trunc(sanitizeFinite(entry.replaceBaseCount, 0, 0, MAX_TOTAL_ASHERS));
-      if (dec > 0) {
-        remainingReduce[entry.ashlingId] = (remainingReduce[entry.ashlingId] ?? 0) + dec;
-        matchingGroupCounts[entry.ashlingId] = 0;
-        if (Number.isFinite(entry.startDelaySec)) {
-          const safeDelayTicks = Math.max(
-            0,
-            Math.round(sanitizeFinite(entry.startDelaySec, 0, 0, 600) * TICK_RATE),
-          );
-          const hasFiniteInterval = Number.isFinite(entry.intervalSec);
-          const safeIntervalTicks = Math.max(
-            3,
-            Math.round(sanitizeFinite(entry.intervalSec, 1, 0.05, 60) * TICK_RATE),
-          );
-          const targetSlots = targetSlotsById[entry.ashlingId] ?? (targetSlotsById[entry.ashlingId] = []);
-          const slotMatches = hasFiniteInterval ? Math.min(clampedCount, dec) : 1;
-          for (let k = 0; k < slotMatches; k += 1) {
-            targetSlots.push(safeDelayTicks + k * safeIntervalTicks);
-          }
+        ? Math.trunc(sanitizeFinite(entry.replaceBaseCount, 0, 0, MAX_TOTAL_ASHERS))
+        : 0;
+    validReplaceBaseCounts.push(dec);
+  }
+
+  if (validEntries.length === 0) {
+    return baseGroups;
+  }
+
+  const remainingReduce = Object.create(null) as Record<string, number>;
+  const matchingGroupCounts = Object.create(null) as Record<string, number>;
+  const targetSlotsById = Object.create(null) as Record<string, number[]>;
+  const EXACT_SLOT_MATCH_TICKS = Math.round(0.35 * TICK_RATE);
+  const replacedByEntry = new Int32Array(validEntries.length);
+
+  // Step 1: Reserve native base-species replacement capacity before any cross-species fallback
+  for (let i = 0; i < validEntries.length; i += 1) {
+    const dec = validReplaceBaseCounts[i]!;
+    if (dec <= 0) {
+      continue;
+    }
+    const entry = validEntries[i]!;
+    const clampedCount = validCounts[i]!;
+    const id = entry.ashlingId;
+    const avail = availableById[id] ?? 0;
+    const primaryTake = Math.min(avail, dec);
+    if (primaryTake > 0) {
+      availableById[id] = avail - primaryTake;
+      replacedByEntry[i] = primaryTake;
+      remainingReduce[id] = (remainingReduce[id] ?? 0) + primaryTake;
+      matchingGroupCounts[id] = 0;
+      if (Number.isFinite(entry.startDelaySec)) {
+        const safeDelayTicks = Math.max(
+          0,
+          Math.round(sanitizeFinite(entry.startDelaySec, 0, 0, 600) * TICK_RATE),
+        );
+        const hasFiniteInterval = Number.isFinite(entry.intervalSec);
+        const safeIntervalTicks = Math.max(
+          3,
+          Math.round(sanitizeFinite(entry.intervalSec, 1, 0.05, 60) * TICK_RATE),
+        );
+        const targetSlots = targetSlotsById[id] ?? (targetSlotsById[id] = []);
+        const slotMatches = hasFiniteInterval ? Math.min(clampedCount, primaryTake) : 1;
+        for (let k = 0; k < slotMatches; k += 1) {
+          targetSlots.push(safeDelayTicks + k * safeIntervalTicks);
         }
       }
     }
   }
 
-  if (validEntries.length === 0) {
+  // Step 2: E12 full-SSOT parity fallback — when ash-mite is absent from full-SSOT T11/14/16/17
+  // baseGroups, deduct shortfall from reward-equivalent ash-dragger (reward 7 === E12 rewardFloor 7),
+  // and cap emitted count to actualReplaced whenever replaceBaseCount > actualReplaced (0 inflation).
+  const emittedCounts = new Int32Array(validEntries.length);
+  let hasAnyEmittedElite = false;
+  let hasAnyReplacement = false;
+  for (let i = 0; i < validEntries.length; i += 1) {
+    const dec = validReplaceBaseCounts[i]!;
+    const clampedCount = validCounts[i]!;
+    let actualReplaced = replacedByEntry[i]!;
+    if (dec > 0 && actualReplaced < dec) {
+      const entry = validEntries[i]!;
+      const eliteSpec = validEliteSpecs[i]!;
+      if (
+        entry.ashlingId === 'ash-mite' &&
+        eliteSpec.reward === (eligibleRewardById['ash-dragger'] ?? -1)
+      ) {
+        const draggerAvail = availableById['ash-dragger'] ?? 0;
+        const fallbackTake = Math.min(draggerAvail, dec - actualReplaced);
+        if (fallbackTake > 0) {
+          availableById['ash-dragger'] = draggerAvail - fallbackTake;
+          remainingReduce['ash-dragger'] = (remainingReduce['ash-dragger'] ?? 0) + fallbackTake;
+          matchingGroupCounts['ash-dragger'] = 0;
+          actualReplaced += fallbackTake;
+          replacedByEntry[i] = actualReplaced;
+        }
+      }
+    }
+    if (actualReplaced > 0) {
+      hasAnyReplacement = true;
+    }
+    const emitted =
+      dec > 0 && actualReplaced < dec ? Math.min(clampedCount, actualReplaced) : clampedCount;
+    emittedCounts[i] = emitted;
+    if (emitted > 0) {
+      hasAnyEmittedElite = true;
+    }
+  }
+
+  if (!hasAnyEmittedElite && !hasAnyReplacement) {
     return baseGroups;
   }
 
@@ -1005,28 +1205,104 @@ export function resolveExpansionEliteSpawnGroups(
     }
   }
 
+  // Phase B Pass 1: distribute remaining unmatched deductions evenly across twin symmetric spawn groups
+  const phaseBDeductedByGroup = new Int32Array(baseGroups.length);
+  let hasPhaseBOverflow = false;
+  for (let i = 0; i < baseGroups.length; i += 1) {
+    const grp = baseGroups[i]!;
+    if (grp.spec.isBoss || grp.spec.eliteAffix !== undefined) {
+      continue;
+    }
+    const id = grp.spec.id;
+    const toReduce = remainingReduce[id] ?? 0;
+    if (toReduce <= 0) {
+      continue;
+    }
+    const safeCount = Math.max(0, Math.trunc(sanitizeFinite(grp.count, 0, 0, 10_000)));
+    const availCount = safeCount - preRemovedCountByGroup[i]!;
+    if (availCount <= 0) {
+      continue;
+    }
+    const remainingMatches = Math.max(1, matchingGroupCounts[id] ?? 1);
+    const fairShare = Math.ceil(toReduce / remainingMatches);
+    const deducted = Math.min(availCount, fairShare);
+    phaseBDeductedByGroup[i] = deducted;
+    const nextRemaining = toReduce - deducted;
+    remainingReduce[id] = nextRemaining;
+    matchingGroupCounts[id] = remainingMatches - 1;
+    if (remainingMatches - 1 === 0 && nextRemaining > 0) {
+      hasPhaseBOverflow = true;
+    }
+  }
+
+  // Phase B Pass 2+: deterministic overflow sweep runs ONLY when a trailing smaller group
+  // exhausted before absorbing its fairShare, eliminating replaceBaseCount underflow.
+  while (hasPhaseBOverflow) {
+    hasPhaseBOverflow = false;
+    const overflowKeys = Object.keys(remainingReduce);
+    for (let k = 0; k < overflowKeys.length; k += 1) {
+      matchingGroupCounts[overflowKeys[k]!] = 0;
+    }
+    for (let i = 0; i < baseGroups.length; i += 1) {
+      const grp = baseGroups[i]!;
+      const id = grp.spec.id;
+      if (
+        !grp.spec.isBoss &&
+        grp.spec.eliteAffix === undefined &&
+        (remainingReduce[id] ?? 0) > 0
+      ) {
+        const safeCount = Math.max(0, Math.trunc(sanitizeFinite(grp.count, 0, 0, 10_000)));
+        const availCount = safeCount - preRemovedCountByGroup[i]! - phaseBDeductedByGroup[i]!;
+        if (availCount > 0) {
+          matchingGroupCounts[id] = (matchingGroupCounts[id] ?? 0) + 1;
+        }
+      }
+    }
+    let madeProgress = false;
+    for (let i = 0; i < baseGroups.length; i += 1) {
+      const grp = baseGroups[i]!;
+      if (grp.spec.isBoss || grp.spec.eliteAffix !== undefined) {
+        continue;
+      }
+      const id = grp.spec.id;
+      const toReduce = remainingReduce[id] ?? 0;
+      if (toReduce <= 0) {
+        continue;
+      }
+      const safeCount = Math.max(0, Math.trunc(sanitizeFinite(grp.count, 0, 0, 10_000)));
+      const availCount = safeCount - preRemovedCountByGroup[i]! - phaseBDeductedByGroup[i]!;
+      if (availCount <= 0) {
+        continue;
+      }
+      const remainingMatches = Math.max(1, matchingGroupCounts[id] ?? 1);
+      const fairShare = Math.ceil(toReduce / remainingMatches);
+      const extra = Math.min(availCount, fairShare);
+      if (extra > 0) {
+        phaseBDeductedByGroup[i] = phaseBDeductedByGroup[i]! + extra;
+        const nextRemaining = toReduce - extra;
+        remainingReduce[id] = nextRemaining;
+        matchingGroupCounts[id] = remainingMatches - 1;
+        madeProgress = true;
+        if (remainingMatches - 1 === 0 && nextRemaining > 0) {
+          hasPhaseBOverflow = true;
+        }
+      }
+    }
+    if (!madeProgress) {
+      break;
+    }
+  }
+
   const resolved: TideSpawnGroup[] = [];
   for (let i = 0; i < baseGroups.length; i += 1) {
     const grp = baseGroups[i]!;
-    const id = grp.spec.id;
-    const isEligible = !grp.spec.isBoss && grp.spec.eliteAffix === undefined;
-    const toReduce = isEligible ? (remainingReduce[id] ?? 0) : 0;
     const preRemoved = preRemovedByGroup[i];
     const preCount = preRemovedCountByGroup[i]!;
-    if (toReduce > 0 || preCount > 0) {
+    const phaseBDeducted = phaseBDeductedByGroup[i]!;
+    if (phaseBDeducted > 0 || preCount > 0) {
       const safeCount = Math.max(0, Math.trunc(sanitizeFinite(grp.count, 0, 0, 10_000)));
       if (safeCount <= 0) {
         continue;
-      }
-      const availCount = safeCount - preCount;
-      let phaseBDeducted = 0;
-      if (toReduce > 0 && availCount > 0) {
-        const remainingMatches = Math.max(1, matchingGroupCounts[id] ?? 1);
-        // Phase B: distribute remaining unmatched deductions evenly across twin symmetric spawn groups
-        const fairShare = Math.ceil(toReduce / remainingMatches);
-        phaseBDeducted = Math.min(availCount, fairShare);
-        remainingReduce[id] = toReduce - phaseBDeducted;
-        matchingGroupCounts[id] = remainingMatches - 1;
       }
       const deducted = preCount + phaseBDeducted;
       const nextCount = safeCount - deducted;
@@ -1110,9 +1386,12 @@ export function resolveExpansionEliteSpawnGroups(
   }
 
   for (let i = 0; i < validEntries.length; i += 1) {
+    const safeCount = emittedCounts[i]!;
+    if (safeCount <= 0) {
+      continue;
+    }
     const entry = validEntries[i]!;
     const eliteSpec = validEliteSpecs[i]!;
-    const safeCount = Math.max(1, Math.trunc(sanitizeFinite(entry.count, 1, 1, MAX_TOTAL_ASHERS)));
     const safeDelaySec = sanitizeFinite(entry.startDelaySec, 0, 0, 600);
     const safeIntervalSec = sanitizeFinite(entry.intervalSec, 1, 0.05, 60);
     resolved.push({
@@ -1160,6 +1439,9 @@ export function getDefaultTideConfig(tideNumber: number): TideConfig {
     withElites === baseSimGroups ? baseSimGroups : [...withElites];
 
   if (isBossTide) {
+    // [Commit #89L] Authored T1..T20 Boss tides use canonical Tidebringer spawnDelaySec;
+    // Endless Boss tides (T25+) retain 90-tick (1.5s) entrance delay so they enter cleanly
+    // ahead of #7..#12 expansion groups (>= 120t / 2.0s, tests/ashlings-expansion.test.ts 111.2).
     const tidebringerDef = TIDEBRINGER_BY_TIDE[tide];
     const wardenDelayTicks =
       tidebringerDef !== undefined
@@ -1830,6 +2112,9 @@ export function beginTide(
   cm.ventBarrierArmed = false;
   cm.ventBarrierGrantsInTide = 0;
   cm.fieldRepairUsedInTide = 0;
+  if ((cm.salvageHullHealUsedInTide ?? 0) !== 0) {
+    cm.salvageHullHealUsedInTide = 0;
+  }
   cm.offspringHarvestStacks = 0;
   const sanitizedKillRefundCap = sanitizeFinite(
     cm.killHeatRefundMaxPerSec,
@@ -1905,7 +2190,10 @@ export function beginTide(
   const spawnRateMult = sanitizeFinite(cm.spawnRateMultiplier, 1, 0.01, 100);
   if (spawnRateMult !== 1 && state.tideState.pendingSpawns.length > 0) {
     const scaled = state.tideState.pendingSpawns.map((entry, index) => ({
-      spawnAtTick: Math.max(0, Math.round(entry.spawnAtTick / spawnRateMult)),
+      spawnAtTick:
+        entry.spec.isBoss === true
+          ? entry.spawnAtTick
+          : Math.max(0, Math.round(entry.spawnAtTick / spawnRateMult)),
       order: index,
       spec: entry.spec,
       laneX: entry.laneX,
@@ -2097,8 +2385,9 @@ function updateBossWarningState(state: SimState, events: SimEvent[]): void {
     return;
   }
 
+  const leadTicks = getTidebringerWarningLeadTicks(nextBoss.spec.tidebringerId);
   const ticksUntil = nextBoss.spawnAtTick - ts.tideTick;
-  if (ticksUntil > BOSS_WARNING_LEAD_TICKS) {
+  if (ticksUntil > leadTicks) {
     ts.bossWarningTicksLeft = 0;
     ts.bossWarningName = '';
     ts.bossWarningEmitted = false;

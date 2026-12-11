@@ -27,7 +27,7 @@ const DEFAULT_MAX_BUDGET_SPREAD = 2;
 const BUDGET_EPSILON = 1e-12;
 const CATEGORY_IMBALANCE_RATIO_THRESHOLD = 1.5;
 
-const BURN_SOURCE_EFFECT_KINDS: ReadonlySet<string> = new Set([
+export const BURN_SOURCE_EFFECT_KINDS: ReadonlySet<string> = new Set([
   'ember_detonator_charges',
   'slag_mine_stake_deploy',
 ]);
@@ -46,6 +46,17 @@ export const STATUS_SOURCE_CARD_IDS: readonly string[] = [
   'ballistics-shred-resonance',
   'ballistics-slag-mine-stake',
 ];
+
+export const STATUS_SOURCE_EFFECT_KINDS: ReadonlySet<string> = new Set([
+  'impact_snare_anchor',
+  'quench_discharge_cone',
+  'slag_bleed_heat_band',
+  'skewer_rupture_ramp',
+  'ember_detonator_charges',
+  'arc_conductor_web',
+  'shred_resonance_arc',
+  'slag_mine_stake_deploy',
+]);
 
 const BURN_SOURCE_CARD_IDS: readonly string[] = [
   'ballistics-ember-detonator',
@@ -493,7 +504,7 @@ function hasBuildNonBurnStatusSource(
 }
 
 /**
- * Returns whether the turret + currently owned cards provide an active negative status source
+ * Returns whether the turret + currently owned cards provide an active negative-status source
  * satisfying `draftPolicy.requiresStatusSource === true` (native burn turret such as cinderlob
  * or owned 6-family status-source card: #11/#23/#25/#28/#36/#42/#46/#57 or matching effect).
  */

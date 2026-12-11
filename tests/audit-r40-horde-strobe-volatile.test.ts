@@ -433,8 +433,8 @@ describe('R40-B Closure: [R44-J3 Part A · P1] 340ms HordeSpecialFx Strobe Gates
       expect(repeat100.alpha).toBeLessThanOrEqual(0.14 + 1e-9);
       assertThrottledDeltaL(`volatile(heat=${heatAdded})#2.ring`, repeat100.ringColor, repeat100.alpha, 1.32);
       if (heatAdded > 0) {
-        expect(repeat100.heatAlpha).toBeGreaterThan(0.1);
-        expect(repeat100.heatAlpha).toBeLessThanOrEqual(0.14 + 1e-9);
+        // [R86-F3] Throttled (!bright) volatile detonation suppresses secondary heat ring (single outer ring amortized cross-pool by drawHordeSpecialFx)
+        expect(repeat100.heatAlpha).toBe(0);
         assertThrottledDeltaL(
           `volatile(heat=${heatAdded})#2.heatRing`,
           repeat100.heatRingColor,

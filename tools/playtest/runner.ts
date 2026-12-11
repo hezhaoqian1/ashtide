@@ -581,9 +581,12 @@ export interface CdpHeapCommandClient {
   ): Promise<TResult>;
 }
 
-async function readCdpHeapMetricsMb(
-  cdp: CdpHeapCommandClient,
-): Promise<{ readonly usedMb: number | null; readonly totalMb: number | null }> {
+export interface CdpHeapMetricsMb {
+  readonly usedMb: number | null;
+  readonly totalMb: number | null;
+}
+
+async function readCdpHeapMetricsMb(cdp: CdpHeapCommandClient): Promise<CdpHeapMetricsMb> {
   try {
     const res = await cdp.send<{ readonly metrics?: readonly CdpMetricEntry[] }>(
       'Performance.getMetrics',
@@ -634,6 +637,12 @@ export interface EndPhaseHeapSnapshotResult {
 export interface EndPhaseHeapTracker {
   readonly hasAttempted: () => boolean;
   readonly recordAttempt: (snap: EndPhaseHeapSnapshotResult | null) => void;
+  /**
+   * Returns `true` only when no end-phase heap capture has been attempted yet.
+   * Note: in `executeIsolatedChromeRun`, `finalizeEndHeapBeforeGetResult` always runs before
+   * `window.__playtestGetResult()` and records an attempt if neither `end-phase-enter` nor the
+   * `'final'` screenshot did so, guaranteeing pre-serialization capture without post-result GC fallback.
+   */
   readonly shouldRunPostGetResultFallback: () => boolean;
   readonly getPreGcUsedMb: () => number | null;
   readonly getPreGcTotalMb: () => number | null;
@@ -679,54 +688,141 @@ export function createEndPhaseHeapTracker(): EndPhaseHeapTracker {
   };
 }
 
+/**
+ * [R54-10] Resolves the final pre-GC end-of-run CDP heap metrics.
+ * Fails closed when `endPhaseHeap.hasAttempted()` is true (end-phase GC already ran or was
+ * attempted): never invokes `readFallbackHeapMetricsMb` after GC, preventing post-GC heap
+ * readings from silently contaminating the pre-GC `cdpJsHeapUsedMb` / `cdpJsHeapTotalMb` fields.
+ */
+export async function resolveFinalPreGcCdpHeapMb(
+  endPhaseHeap: EndPhaseHeapTracker,
+  readFallbackHeapMetricsMb: () => Promise<CdpHeapMetricsMb>,
+): Promise<CdpHeapMetricsMb> {
+  const preGcUsedMb = endPhaseHeap.getPreGcUsedMb();
+  const preGcTotalMb = endPhaseHeap.getPreGcTotalMb();
+  if (preGcUsedMb !== null) {
+    return { usedMb: preGcUsedMb, totalMb: preGcTotalMb };
+  }
+  if (endPhaseHeap.hasAttempted() || !endPhaseHeap.shouldRunPostGetResultFallback()) {
+    return { usedMb: null, totalMb: null };
+  }
+  return await readFallbackHeapMetricsMb();
+}
+
 export function buildPerfByTide(
   combatFrameWorkByTide: Readonly<Record<string, readonly number[]>> | undefined,
   simActiveCombatFrameWorkByTide: Readonly<Record<string, readonly number[]>> | undefined,
   peakConcurrentByTide: Readonly<Record<string, number>> | undefined,
 ): Record<string, TidePerfSlice> {
   const perfByTide: Record<string, TidePerfSlice> = {};
-  const tideKeys = Array.from(
-    new Set([
-      ...Object.keys(combatFrameWorkByTide ?? {}),
-      ...Object.keys(simActiveCombatFrameWorkByTide ?? {}),
-      ...Object.keys(peakConcurrentByTide ?? {}),
-    ]),
-  ).sort((a, b) => Number(a) - Number(b));
+  // [R62-5] Only emit slices for tides with actual recorded combat frame samples so stray
+  // peakConcurrentByTide keys or empty sample arrays never produce combatFrames: 0 shell slices.
+  const tideKeys = Object.keys(combatFrameWorkByTide ?? {}).sort((a, b) => Number(a) - Number(b));
   for (let i = 0; i < tideKeys.length; i += 1) {
     const key = tideKeys[i]!;
     const samples =
       combatFrameWorkByTide && Object.prototype.hasOwnProperty.call(combatFrameWorkByTide, key)
         ? (combatFrameWorkByTide[key] ?? [])
         : [];
+    if (samples.length === 0) {
+      continue;
+    }
+    const frameWorkMs = computePercentiles(samples);
+    if (frameWorkMs.count === 0) {
+      continue;
+    }
     const activeSamples = simActiveCombatFrameWorkByTide
       ? (Object.prototype.hasOwnProperty.call(simActiveCombatFrameWorkByTide, key)
           ? (simActiveCombatFrameWorkByTide[key] ?? [])
           : [])
       : samples;
-    const peakConcurrent =
+    const simActiveFrameWorkMs = computePercentiles(activeSamples);
+    const rawPeak =
       peakConcurrentByTide && Object.prototype.hasOwnProperty.call(peakConcurrentByTide, key)
-        ? (peakConcurrentByTide[key] ?? 0)
+        ? peakConcurrentByTide[key]
+        : undefined;
+    const peakConcurrent =
+      typeof rawPeak === 'number' &&
+      Number.isFinite(rawPeak) &&
+      Number.isInteger(rawPeak) &&
+      rawPeak >= 0
+        ? rawPeak
         : 0;
-    perfByTide[key] = {
-      combatFrames: samples.length,
-      frameWorkMs: computePercentiles(samples),
-      simActiveCombatFrames: activeSamples.length,
-      simActiveFrameWorkMs: computePercentiles(activeSamples),
-      peakConcurrent,
-    };
+    Object.defineProperty(perfByTide, key, {
+      value: {
+        combatFrames: frameWorkMs.count,
+        frameWorkMs,
+        simActiveCombatFrames: simActiveFrameWorkMs.count,
+        simActiveFrameWorkMs,
+        peakConcurrent,
+      },
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
   }
   return perfByTide;
 }
 
-export function resolveLiveSimTurretId(
-  rawSimTurretId: string | null | undefined,
-  mode: PlaytestMode,
-  requestedTurret: TurretId,
-): string {
-  if (typeof rawSimTurretId === 'string' && rawSimTurretId.trim().length > 0) {
-    return rawSimTurretId.trim();
+export type DeviceEmulationCommand =
+  | {
+      readonly method: 'Emulation.setDeviceMetricsOverride';
+      readonly params: {
+        readonly width: number;
+        readonly height: number;
+        readonly deviceScaleFactor: number;
+        readonly mobile: boolean;
+      };
+    }
+  | {
+      readonly method: 'Emulation.setTouchEmulationEnabled';
+      readonly params: {
+        readonly enabled: true;
+        readonly maxTouchPoints: number;
+      };
+    };
+
+export function buildDeviceEmulationCommands(
+  viewport: { readonly width: number; readonly height: number },
+  dpr: number,
+  mobile: boolean,
+): readonly DeviceEmulationCommand[] {
+  const isMobile = mobile === true;
+  const commands: DeviceEmulationCommand[] = [
+    {
+      method: 'Emulation.setDeviceMetricsOverride',
+      params: {
+        width: viewport.width,
+        height: viewport.height,
+        deviceScaleFactor: dpr,
+        mobile: isMobile,
+      },
+    },
+  ];
+  if (isMobile) {
+    commands.push({
+      method: 'Emulation.setTouchEmulationEnabled',
+      params: {
+        enabled: true,
+        maxTouchPoints: 5,
+      },
+    });
   }
-  return mode === 'stress' ? 'autocannon' : requestedTurret;
+  return commands;
+}
+
+export function resolveLiveSimTurretId(
+  rawSimTurretId: unknown,
+  _mode?: PlaytestMode,
+  _requestedTurret?: TurretId,
+): string | null {
+  if (typeof rawSimTurretId === 'string') {
+    const trimmed = rawSimTurretId.trim();
+    if (trimmed.length > 0) {
+      return trimmed;
+    }
+  }
+  return null;
 }
 
 export function resolveLiveStressTargetCount(
@@ -773,6 +869,7 @@ export interface EndPhaseHeapSnapshotParams {
   readonly readHeapUsedMb: () => Promise<number | null>;
   readonly readHeapMetricsMb?: () => Promise<{ readonly usedMb: number | null; readonly totalMb: number | null }>;
   readonly collectPostGcMb: () => Promise<number | null>;
+  readonly warmupStartFrame?: number | null;
 }
 
 export async function captureEndPhaseHeapSnapshot(
@@ -799,7 +896,17 @@ export async function captureEndPhaseHeapSnapshot(
   }
   if (usedMb !== null) {
     const lastSample = params.cdpHeapTimeline[params.cdpHeapTimeline.length - 1];
-    if (!lastSample || lastSample.frame !== params.endFrame) {
+    // [R64-7] Distinguish a sole warmup-complete start baseline at the same frame (e.g. frame 0)
+    // from a duplicate end-phase sample so the end-phase pre-GC reading is never silently dropped.
+    const isSoleWarmupStartBaseline =
+      lastSample !== undefined &&
+      params.cdpHeapTimeline.length === 1 &&
+      lastSample.frame === params.endFrame &&
+      typeof params.warmupStartFrame === 'number' &&
+      Number.isInteger(params.warmupStartFrame) &&
+      params.warmupStartFrame >= 0 &&
+      params.warmupStartFrame === params.endFrame;
+    if (!lastSample || lastSample.frame !== params.endFrame || isSoleWarmupStartBaseline) {
       params.cdpHeapTimeline.push({
         frame: params.endFrame,
         tide: params.endTide,
@@ -836,6 +943,7 @@ export interface ScreenshotBridgeEventParams {
   readonly collectPostGcMb: () => Promise<number | null>;
   readonly captureScreenshot?: () => Promise<void>;
   readonly resume: () => Promise<void>;
+  readonly warmupStartFrame?: number | null;
 }
 
 /**
@@ -870,6 +978,7 @@ export async function handleScreenshotBridgeEvent(
       readHeapUsedMb: async () => (await params.readHeapMetricsMb()).usedMb,
       readHeapMetricsMb: params.readHeapMetricsMb,
       collectPostGcMb: params.collectPostGcMb,
+      ...(params.warmupStartFrame !== undefined ? { warmupStartFrame: params.warmupStartFrame } : {}),
     });
   }
   if (!params.isSettled() && params.captureScreenshot) {
@@ -889,6 +998,7 @@ export interface FinalizeEndHeapParams<T> {
   readonly readHeapMetricsMb: () => Promise<{ readonly usedMb: number | null; readonly totalMb: number | null }>;
   readonly collectPostGcMb: () => Promise<number | null>;
   readonly getResult: () => Promise<T>;
+  readonly warmupStartFrame?: number | null;
 }
 
 /**
@@ -924,6 +1034,7 @@ export async function finalizeEndHeapBeforeGetResult<T>(
       readHeapUsedMb: async () => (await params.readHeapMetricsMb()).usedMb,
       readHeapMetricsMb: params.readHeapMetricsMb,
       collectPostGcMb: params.collectPostGcMb,
+      ...(params.warmupStartFrame !== undefined ? { warmupStartFrame: params.warmupStartFrame } : {}),
     });
   }
   const rawResult = await params.getResult();
@@ -1046,12 +1157,15 @@ async function executeIsolatedChromeRun(
     await cdp.send('Log.enable');
     await cdp.send('Network.enable');
     await cdp.send('Performance.enable');
-    await cdp.send('Emulation.setDeviceMetricsOverride', {
-      width: options.viewportWidth,
-      height: options.viewportHeight,
-      deviceScaleFactor: options.dpr,
-      mobile: false,
-    });
+    const emulationCommands = buildDeviceEmulationCommands(
+      { width: options.viewportWidth, height: options.viewportHeight },
+      options.dpr,
+      options.mobile,
+    );
+    for (let i = 0; i < emulationCommands.length; i += 1) {
+      const cmd = emulationCommands[i]!;
+      await cdp.send(cmd.method, { ...cmd.params });
+    }
     await cdp.send('Runtime.addBinding', { name: '__playtestNotify' });
 
     const harnessScript = buildBrowserHarnessScript({
@@ -1069,9 +1183,10 @@ async function executeIsolatedChromeRun(
     });
 
     let screenshotQueue: Promise<void> = Promise.resolve();
-    let heapSampleQueue: Promise<void> = Promise.resolve();
+    const noopDrainHeapSamples = async (): Promise<void> => undefined;
     let cdpPostGcStartMb: number | null = null;
     let cdpPostGcStartFrame: number | null = null;
+    let cdpWarmupTimelineFrame: number | null = null;
     const endPhaseHeap = createEndPhaseHeapTracker();
     let doneFrame: number | null = null;
     let doneTide: number | null = null;
@@ -1216,24 +1331,50 @@ async function executeIsolatedChromeRun(
         }
 
         if (msg.type === 'warmup-complete') {
-          // [R25-3.1] Collect deterministic post-warmup post-GC retained heap while rAF is paused,
-          // guaranteeing zero GC bleed into measured frames and reproducible gcStart baselines.
+          // [R25-3.1 / R62-6 / R64-6] Run post-warmup GC first while rAF is paused so both
+          // cdpPostGcStartMb and cdpHeapTimeline[0] capture the true post-GC steady-state baseline
+          // (aligned with performance.memory's post-GC first sample at measuredFrames===60, without
+          // cold-boot pre-GC garbage distorting cdp_timeline startMb/peakMb). Fall back once to a
+          // paused readCdpHeapMetricsMb() only if collectPostGcHeapMb() returns null.
           const startFrame = msg.frame;
+          const startTide = msg.tide;
           screenshotQueue = screenshotQueue.then(async () => {
             if (settled) {
               return;
             }
-            await heapSampleQueue;
+            const postGcStartMb = await collectPostGcHeapMb(cdp);
             if (settled) {
               return;
             }
-            cdpPostGcStartMb = await collectPostGcHeapMb(cdp);
-            if (cdpPostGcStartMb !== null) {
+            let timelineStartMb: number | null = postGcStartMb;
+            if (postGcStartMb !== null) {
+              cdpPostGcStartMb = postGcStartMb;
               cdpPostGcStartFrame = startFrame;
+            } else {
+              const fallbackMetrics = await readCdpHeapMetricsMb(cdp);
+              if (settled) {
+                return;
+              }
+              timelineStartMb = fallbackMetrics.usedMb;
             }
-            if (!settled) {
-              await cdp.evaluate('window.__playtestResume()');
+            if (
+              timelineStartMb !== null &&
+              Number.isFinite(timelineStartMb) &&
+              timelineStartMb >= 0 &&
+              Number.isInteger(startFrame) &&
+              startFrame >= 0 &&
+              Number.isInteger(startTide) &&
+              startTide >= 0 &&
+              !cdpHeapTimeline.some((sample) => sample.frame === startFrame)
+            ) {
+              cdpHeapTimeline.push({
+                frame: startFrame,
+                tide: startTide,
+                usedMb: timelineStartMb,
+              });
+              cdpWarmupTimelineFrame = startFrame;
             }
+            await cdp.evaluate('window.__playtestResume()');
           });
           screenshotQueue.catch((err) => {
             finishErr(err instanceof Error ? err : new Error(String(err)));
@@ -1242,20 +1383,21 @@ async function executeIsolatedChromeRun(
         }
 
         if (msg.type === 'end-phase-enter') {
-          // [R29-D3-1/R29-R2-P2-1] Drain pending progress heap samples before recording endFrame
-          // and invoking pre-settlement GC so cdpHeapTimeline stays strictly ordered and race-free.
+          // [R29-D3-1/R29-R2-P2-1] Capture pre-settlement pre-GC & post-GC heap inside the
+          // end-phase pause window so cdpHeapTimeline stays strictly ordered and race-free.
           const endFrame = msg.frame;
           const endTide = msg.tide;
           screenshotQueue = screenshotQueue.then(async () => {
             const snap = await captureEndPhaseHeapSnapshot({
               isSettled: () => settled,
-              drainPendingHeapSamples: () => heapSampleQueue,
+              drainPendingHeapSamples: noopDrainHeapSamples,
               endFrame,
               endTide,
               cdpHeapTimeline,
               readHeapUsedMb: async () => (await readCdpHeapMetricsMb(cdp)).usedMb,
               readHeapMetricsMb: () => readCdpHeapMetricsMb(cdp),
               collectPostGcMb: () => collectPostGcHeapMb(cdp),
+              warmupStartFrame: cdpWarmupTimelineFrame,
             });
             if (!settled) {
               endPhaseHeap.recordAttempt(snap);
@@ -1269,21 +1411,11 @@ async function executeIsolatedChromeRun(
         }
 
         if (msg.type === 'progress') {
-          const sampleFrame = msg.frame;
-          const sampleTide = msg.tide;
-          heapSampleQueue = heapSampleQueue.then(async () => {
-            if (settled) {
-              return;
-            }
-            const sample = await readCdpHeapMetricsMb(cdp);
-            if (sample.usedMb !== null) {
-              cdpHeapTimeline.push({
-                frame: sampleFrame,
-                tide: sampleTide,
-                usedMb: sample.usedMb,
-              });
-            }
-          });
+          // [R62-6] Never inject unpaused CDP Performance.getMetrics during live combat frames:
+          // V8 heap stat collection executes on the renderer main thread without a pause window,
+          // polluting rafDtMs/combatWallDurationMs/combatLongTasks and breaking <600 vs >=600
+          // frame comparability. Mid-run heap tracking uses synchronous zero-CDP performance.memory
+          // (heapTimeline), while CDP heap/GC snapshots run strictly inside paused windows.
           return;
         }
 
@@ -1295,7 +1427,7 @@ async function executeIsolatedChromeRun(
               tide: msg.tide,
               hasEndPhaseHeapSnapshot: endPhaseHeap.hasAttempted(),
               isSettled: () => settled,
-              drainPendingHeapSamples: () => heapSampleQueue,
+              drainPendingHeapSamples: noopDrainHeapSamples,
               cdpHeapTimeline,
               readHeapMetricsMb: () => readCdpHeapMetricsMb(cdp),
               collectPostGcMb: () => collectPostGcHeapMb(cdp),
@@ -1322,6 +1454,7 @@ async function executeIsolatedChromeRun(
               resume: async () => {
                 await cdp.evaluate('window.__playtestResume()');
               },
+              warmupStartFrame: cdpWarmupTimelineFrame,
             });
             if (snap !== null) {
               endPhaseHeap.recordAttempt(snap);
@@ -1389,7 +1522,6 @@ async function executeIsolatedChromeRun(
 
     await cdp.send('Page.navigate', { url });
     await runFinished;
-    await heapSampleQueue;
 
     const { endHeapSnap, rawResult } = await finalizeEndHeapBeforeGetResult({
       hasEndPhaseHeapSnapshot: endPhaseHeap.hasAttempted(),
@@ -1399,6 +1531,7 @@ async function executeIsolatedChromeRun(
       readHeapMetricsMb: () => readCdpHeapMetricsMb(cdp),
       collectPostGcMb: () => collectPostGcHeapMb(cdp),
       getResult: () => cdp.evaluate<HarnessResultPayload>('window.__playtestGetResult()'),
+      warmupStartFrame: cdpWarmupTimelineFrame,
     });
     if (endHeapSnap !== null) {
       endPhaseHeap.recordAttempt(endHeapSnap);
@@ -1406,26 +1539,13 @@ async function executeIsolatedChromeRun(
     if (!rawResult || typeof rawResult !== 'object') {
       throw new Error('Browser harness did not return a valid result payload');
     }
-    const cdpPreGcEndUsedMb = endPhaseHeap.getPreGcUsedMb();
-    const cdpPreGcEndTotalMb = endPhaseHeap.getPreGcTotalMb();
-    const cdpHeap =
-      cdpPreGcEndUsedMb !== null
-        ? { usedMb: cdpPreGcEndUsedMb, totalMb: cdpPreGcEndTotalMb }
-        : await readCdpHeapMetricsMb(cdp);
-    if (cdpHeap.usedMb !== null && !endPhaseHeap.hasAttempted() && endPhaseHeap.getPostGcEndFrame() === null) {
-      const lastSample = cdpHeapTimeline[cdpHeapTimeline.length - 1];
-      if (!lastSample || lastSample.frame !== rawResult.renderedFrames) {
-        cdpHeapTimeline.push({
-          frame: rawResult.renderedFrames,
-          tide: rawResult.finalTide,
-          usedMb: cdpHeap.usedMb,
-        });
-      }
-    }
-    if (endPhaseHeap.shouldRunPostGetResultFallback()) {
-      const fallbackPostGcMb = await collectPostGcHeapMb(cdp);
-      endPhaseHeap.setFallbackPostGc(fallbackPostGcMb, rawResult.renderedFrames);
-    }
+    const cdpHeap = await resolveFinalPreGcCdpHeapMb(endPhaseHeap, () =>
+      readCdpHeapMetricsMb(cdp),
+    );
+    // [R53-6 / R54-10] `finalizeEndHeapBeforeGetResult` unconditionally captures & records an
+    // end-phase attempt before `window.__playtestGetResult()` whenever no earlier hook did, so
+    // `endPhaseHeap.hasAttempted()` is always true here and neither post-result GC fallback nor
+    // post-GC pre-GC-field fallback runs.
     const cdpPostGcEndMb = endPhaseHeap.getPostGcEndMb();
     const cdpPostGcEndFrame = endPhaseHeap.getPostGcEndFrame();
     const cdpRetainedDeltaMb =
@@ -1495,7 +1615,7 @@ async function executeIsolatedChromeRun(
     const overheatedFrameRatio =
       combatFrames > 0 ? roundMetric(overheatedFrames / combatFrames, 4) : 0;
 
-    const simTurretId = resolveLiveSimTurretId(rawResult.simTurretId, options.mode, options.turret);
+    const simTurretId = resolveLiveSimTurretId(rawResult.simTurretId);
     const stressTargetCount = resolveLiveStressTargetCount(rawResult.stressTargetCount);
 
     const gameplay = {
@@ -1578,6 +1698,7 @@ async function executeIsolatedChromeRun(
           width: options.viewportWidth,
           height: options.viewportHeight,
           dpr: options.dpr,
+          mobile: options.mobile,
           backingWidth: rawResult.viewportBackingWidth ?? null,
           backingHeight: rawResult.viewportBackingHeight ?? null,
           textResolution: rawResult.textResolution ?? null,
@@ -1615,8 +1736,8 @@ async function executeIsolatedChromeRun(
         heapSamplesMb: rawResult.heapSamplesMb,
         heapTimeline,
         heapPeakMb,
-        cdpJsHeapUsedMb: cdpPreGcEndUsedMb ?? cdpHeap.usedMb,
-        cdpJsHeapTotalMb: cdpPreGcEndTotalMb ?? cdpHeap.totalMb,
+        cdpJsHeapUsedMb: cdpHeap.usedMb,
+        cdpJsHeapTotalMb: cdpHeap.totalMb,
         cdpPostGcStartMb,
         cdpPostGcStartFrame,
         cdpPostGcEndMb,
@@ -1696,6 +1817,7 @@ export function normalizeRunOptions(
     partial.dpr <= 4
       ? partial.dpr
       : 1;
+  const mobile = partial.mobile === true;
   let startTide: number | null = null;
   if (partial.startTide !== undefined && partial.startTide !== null) {
     if (mode === 'stress') {
@@ -1742,6 +1864,7 @@ export function normalizeRunOptions(
     viewportWidth,
     viewportHeight,
     dpr,
+    mobile,
     ...(partial.screenshotDir !== undefined ? { screenshotDir: partial.screenshotDir } : {}),
     port: partial.port ?? DEFAULT_PLAYTEST_PORT,
     ...(partial.chromePath !== undefined ? { chromePath: partial.chromePath } : {}),

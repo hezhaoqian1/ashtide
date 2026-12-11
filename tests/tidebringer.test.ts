@@ -794,7 +794,9 @@ describe('Tide 5 Tidebringer: 铁脊执潮者 (tidebringer-ironspine)', () => {
     boss.vy = 0;
     boss.pressureCooldownTicks = 9999;
     boss.summonCooldownTicks = 9999;
-    boss.summonedInPhaseCount = 7;
+    // Keep summon quota non-exhausted (< 7) while summonCooldownTicks=9999 suppresses spawns,
+    // so R58-C5-2 standoff exhaustion advance stays inactive during this stationary obstacle test.
+    boss.summonedInPhaseCount = 0;
 
     crawler.x = TURRET_X;
     crawler.y = boss.y - boss.radius - crawler.radius - 5;
@@ -1345,7 +1347,9 @@ describe('Tide 5 Tidebringer: 铁脊执潮者 (tidebringer-ironspine)', () => {
     bossA.vy = 0;
     bossA.pressureCooldownTicks = 9999;
     bossA.summonCooldownTicks = 9999;
-    bossA.summonedInPhaseCount = 7;
+    // Keep summon quota non-exhausted (< 7) while summonCooldownTicks=9999 suppresses spawns,
+    // so R58-C5-2 standoff exhaustion advance stays inactive during this wall-side steering test.
+    bossA.summonedInPhaseCount = 0;
 
     crawler.x = 88;
     crawler.y = 300;
@@ -1434,7 +1438,9 @@ describe('Tide 5 Tidebringer: 铁脊执潮者 (tidebringer-ironspine)', () => {
     bossC.vy = 0;
     bossC.pressureCooldownTicks = 9999;
     bossC.summonCooldownTicks = 9999;
-    bossC.summonedInPhaseCount = 7;
+    // Keep summon quota non-exhausted (< 7) while summonCooldownTicks=9999 suppresses spawns,
+    // so R58-C5-2 standoff exhaustion advance stays inactive during this sprinter steering test.
+    bossC.summonedInPhaseCount = 0;
 
     sprinter.x = 88;
     sprinter.y = 300;

@@ -28,6 +28,7 @@ export interface OnboardingViewInput {
   readonly visualTimeMs: number;
   readonly flashEnabled: boolean;
   readonly flashIntensity: number;
+  readonly reducedMotion?: boolean | undefined;
 }
 
 export interface OnboardingViewState {
@@ -588,7 +589,15 @@ export class OnboardingFlowController {
         PATCH_BIT_PICKED_CARD |
         PATCH_BIT_COMPLETED;
     }
-    const nextPendingMask = prevPendingMask & ~satisfiedMask;
+    let nextPendingMask = prevPendingMask & ~satisfiedMask;
+    if (
+      nextCompleted &&
+      !prevCompleted &&
+      !extCompleted &&
+      !(extAimed && extShiftedThrottle && extPickedCard)
+    ) {
+      nextPendingMask |= PATCH_BIT_COMPLETED;
+    }
 
     this.aimed = nextAimed;
     this.shiftedThrottle = nextShiftedThrottle;
@@ -681,11 +690,14 @@ export class OnboardingFlowController {
     const timeSec = (Number.isFinite(input.visualTimeMs) ? input.visualTimeMs : 0) * 0.001;
     const rawIntensity = sanitizeIntensity01(input.flashIntensity);
     const effectiveFlash = input.flashEnabled ? rawIntensity : 0;
+    const reducedMotion = input.reducedMotion === true;
 
     let pulseAlpha = 0;
     if (bannerVisible && cueTarget !== 'none') {
       if (effectiveFlash > 0) {
-        const pulse01 = 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * ONBOARDING_PULSE_HZ);
+        const pulse01 = reducedMotion
+          ? 0
+          : 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * ONBOARDING_PULSE_HZ);
         pulseAlpha = clamp01(
           ONBOARDING_PULSE_STEADY_ALPHA +
             (ONBOARDING_PULSE_FLASH_BOOST + ONBOARDING_PULSE_SWING_ALPHA * pulse01) *
@@ -697,7 +709,7 @@ export class OnboardingFlowController {
     }
 
     let aimGuideOffset = 0;
-    if (bannerVisible && cueTarget === 'road_aim' && effectiveFlash > 0) {
+    if (bannerVisible && cueTarget === 'road_aim' && effectiveFlash > 0 && !reducedMotion) {
       const rawOffset =
         Math.sin(timeSec * TWO_PI * ONBOARDING_AIM_GUIDE_HZ) *
         ONBOARDING_AIM_GUIDE_AMPLITUDE_PX *

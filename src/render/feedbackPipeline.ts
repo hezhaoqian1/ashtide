@@ -254,7 +254,11 @@ export class FeedbackPipeline {
 
   setAccessibility(partial: Partial<AccessibilitySettings>): void {
     this.currentAccessibility = normalizeAccessibility(partial, this.currentAccessibility);
-    if (!this.currentAccessibility.shakeEnabled || this.currentAccessibility.shakeIntensity <= 0) {
+    if (
+      !this.currentAccessibility.shakeEnabled ||
+      this.currentAccessibility.reducedMotion === true ||
+      this.currentAccessibility.shakeIntensity <= 0
+    ) {
       this.screenShake.reset();
     }
   }
@@ -275,6 +279,7 @@ export class FeedbackPipeline {
   private pushNormalTrauma(amount: number, dirX: number, dirY: number): void {
     if (
       !this.currentAccessibility.shakeEnabled ||
+      this.currentAccessibility.reducedMotion === true ||
       this.currentAccessibility.shakeIntensity <= 0 ||
       this.screenShake.refractoryRemainingMs > 0 ||
       !Number.isFinite(amount) ||
@@ -304,6 +309,7 @@ export class FeedbackPipeline {
   private pushHeavyTrauma(amount: number, dirX: number, dirY: number): void {
     if (
       !this.currentAccessibility.shakeEnabled ||
+      this.currentAccessibility.reducedMotion === true ||
       this.currentAccessibility.shakeIntensity <= 0 ||
       this.screenShake.refractoryRemainingMs > 0 ||
       !Number.isFinite(amount) ||

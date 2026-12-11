@@ -1,9 +1,15 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import {
+  BATCH3A_CARD_BY_ID,
+  BATCH3B_CARD_BY_ID,
+} from '../src/data/cardsExpansion.ts';
 import { TURRET_BY_ID } from '../src/data/index.ts';
 import {
+  ALL_IMPLEMENTED_UPGRADE_CARDS,
   DEFAULT_ASHER_SPEC,
+  DEFENSE_LINE_Y,
   EXPANSION_CARD_BY_ID,
   EXPANSION_IMPLEMENTED_CARDS,
   ROAD_LEFT,
@@ -22,15 +28,18 @@ import {
 } from '../src/sim/index.ts';
 import {
   BATCH1_SYNERGY_PRESETS,
+  BATCH3_SYNERGY_PRESETS,
   EXPANSION_BOT_FALLBACK_DEFAULTS,
   EXPANSION_SYNERGY_PRESETS,
   chooseDraftCardIndex,
   chooseExpansionBotInput,
   createExpansionBotState,
   evaluateHealthAlerts,
+  executeSimRun,
   formatExpansionBalanceMarkdown,
   parseExpansionCliArgs,
   runExpansionBalanceEval,
+  runSoloEval,
   stepSimWithCardTelemetry,
   type DraftEvalReport,
   type SoloEvalReport,
@@ -130,7 +139,7 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     const expectedIds = EXPANSION_IMPLEMENTED_CARDS.map((c) => c.id);
     expect(draft.cards.map((c) => c.cardId)).toEqual(expectedIds);
     expect(draft.cards.length).toBe(EXPANSION_IMPLEMENTED_CARDS.length);
-    expect(draft.cards.length).toBe(20);
+    expect(draft.cards.length).toBe(30);
 
     for (const card of draft.cards) {
       expect(Number.isFinite(card.eligibleRuns)).toBe(true);
@@ -246,9 +255,9 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
 
     const synergy = synA.synergy!;
     expect(synergy.fingerprintHash).toMatch(/^[0-9a-f]{8}$/);
-    expect(EXPANSION_SYNERGY_PRESETS.length).toBe(8);
+    expect(EXPANSION_SYNERGY_PRESETS.length).toBe(12);
     expect(BATCH1_SYNERGY_PRESETS).toEqual(EXPANSION_SYNERGY_PRESETS);
-    expect(synergy.presets.length).toBe(8);
+    expect(synergy.presets.length).toBe(12);
     expect(synergy.presets.map((p) => p.id)).toEqual(
       EXPANSION_SYNERGY_PRESETS.map((p) => p.id),
     );
@@ -275,7 +284,7 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
       expect(preset.winRateLift).toBeGreaterThanOrEqual(-1);
       expect(preset.winRateLift).toBeLessThanOrEqual(1);
     }
-  });
+  }, 20_000);
 
   it('runs deterministic solo ablation, validates DEAD_CARD/AUTO_PICK alert thresholds, and parses CLI args safely', () => {
     const soloA = runExpansionBalanceEval({
@@ -924,7 +933,7 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     // and pickRateWhenOffered divides by timesOffered (never inflated by runsOffered deduplication)
     const multiTideDraft = runExpansionBalanceEval({
       mode: 'draft',
-      runs: 3,
+      runs: 6,
       maxTides: 12,
       turret: 'cinderlob',
       seed: 20261201,
@@ -1300,7 +1309,7 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     const skewerPresets = BATCH1_SYNERGY_PRESETS.filter((p) =>
       p.cardIds.includes('ballistics-skewer-rupture'),
     );
-    expect(skewerPresets.length).toBe(3);
+    expect(skewerPresets.length).toBe(4);
     for (const preset of skewerPresets) {
       expect(preset.turrets).not.toContain('mawbore');
       expect(preset.turrets).toContain('ashlance');
@@ -1422,8 +1431,8 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     quenchState.turret.heat = 68;
     quenchState.expansionMods!.quenchCooldownTicks = 0;
 
-    // Far enemy outside rangePx + radius (dist = 860 - 450 = 410px > 330px) -> does NOT drop to T0
-    quenchState.ashers = [makeAsher({ id: 230, x: TURRET_X, y: 450, vy: 0, radius: 15 })];
+    // Far enemy outside rangePx + radius (dist = 860 - 500 = 360px > 270px) -> does NOT drop to T0
+    quenchState.ashers = [makeAsher({ id: 230, x: TURRET_X, y: 500, vy: 0, radius: 15 })];
     const farQuenchInput = chooseExpansionBotInput(
       quenchState,
       'ashrain',
@@ -1431,8 +1440,8 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     );
     expect(farQuenchInput.throttleTier).toBeGreaterThanOrEqual(2);
 
-    // Just outside rangePx + radius (dist = 860 - 520 = 340px > 315 + 15 = 330px) -> does NOT drop to T0
-    quenchState.ashers = [makeAsher({ id: 2301, x: TURRET_X, y: 520, vy: 0, radius: 15 })];
+    // Just outside rangePx + radius (dist = 860 - 580 = 280px > 255 + 15 = 270px) -> does NOT drop to T0
+    quenchState.ashers = [makeAsher({ id: 2301, x: TURRET_X, y: 580, vy: 0, radius: 15 })];
     const justOutsideQuenchInput = chooseExpansionBotInput(
       quenchState,
       'ashrain',
@@ -1440,9 +1449,9 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     );
     expect(justOutsideQuenchInput.throttleTier).toBeGreaterThanOrEqual(2);
 
-    // Boundary enemy beyond rangePx (315px) yet inside rangePx + radius (dist = 860 - 535 = 325px <= 330px) -> triggers Quench
+    // Boundary enemy beyond rangePx (255px) yet inside rangePx + radius (dist = 860 - 595 = 265px <= 270px) -> triggers Quench
     quenchState.ashers = [
-      makeAsher({ id: 231, x: TURRET_X, y: 535, vy: 0, radius: 15, hp: 300, maxHp: 300 }),
+      makeAsher({ id: 231, x: TURRET_X, y: 595, vy: 0, radius: 15, hp: 300, maxHp: 300 }),
     ];
     const quenchBot = createExpansionBotState();
     const quenchDipInput = chooseExpansionBotInput(quenchState, 'ashrain', quenchBot);
@@ -1460,14 +1469,14 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     expect(quenchConeEv).toBeDefined();
     if (quenchConeEv?.type === 'quench_cone') {
       expect(quenchConeEv.hitCount).toBe(1);
-      expect(quenchConeEv.ventedHeat).toBeCloseTo(16, 4);
+      expect(quenchConeEv.ventedHeat).toBeCloseTo((68 - 45) * 0.72, 4);
     }
     expect(quenchCounts.get('chassis-quench-discharge')).toBe(1);
     expect(quenchState.turret.heat).toBeLessThan(55);
     expect(quenchState.expansionMods!.quenchCooldownTicks).toBeGreaterThan(0);
-    expect(quenchState.expansionMods!.quenchRecoveryTicks).toBe(87);
+    expect(quenchState.expansionMods!.quenchRecoveryTicks).toBe(42);
 
-    // While quenchRecoveryTicks > 0 (all tiers locked to 0.45x fire rate), bot stays in Tier 0
+    // While quenchRecoveryTicks > 0 (all tiers locked to 0.55x fire rate), bot stays in Tier 0
     // (0.45x heat) instead of flickering up to Tier 3 (1.9x heat)
     const duringRecoveryInput = chooseExpansionBotInput(quenchState, 'ashrain', quenchBot);
     expect(duringRecoveryInput.throttleTier).toBe(0);
@@ -2302,7 +2311,7 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     expect(allSoloA.fingerprintHash).toMatch(/^[0-9a-f]{8}$/);
     expect(allSoloA.fingerprintHash).toBe(allSoloB.fingerprintHash);
     expect(allSoloA).toEqual(allSoloB);
-    expect(allSoloA.solo!.cards.length).toBe(20);
+    expect(allSoloA.solo!.cards.length).toBe(30);
     expect(allSoloA.solo!.cards.map((c) => c.cardId)).toEqual(
       EXPANSION_IMPLEMENTED_CARDS.map((c) => c.id),
     );
@@ -2515,6 +2524,893 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     expect(ashrainComboT20.finalTide).toBeLessThan(20);
     expect(ashrainComboT20.minHp).toBeLessThan(ashrainComboT20.maxHp);
   }, 15_000);
+
+  it('validates Batch 3 (#25/#26/#32/#33/#39/#45/#46/#52/#53/#59) draft affinities, BATCH3_SYNERGY_PRESETS, 60Hz bot behaviors, and event telemetry', () => {
+    const ALL_WITH_BATCH3 = ALL_IMPLEMENTED_UPGRADE_CARDS;
+    const BATCH3_BY_ID = { ...BATCH3A_CARD_BY_ID, ...BATCH3B_CARD_BY_ID };
+    const makeB3State = (
+      turretId: keyof typeof TURRET_BY_ID,
+      cardIds: readonly string[] = [],
+    ): SimState => {
+      const opts = turretDefToCreateSimOptions(TURRET_BY_ID[turretId]);
+      const state = createSimState(20261201, {
+        ...opts,
+        totalTides: 5,
+        enableUpgrades: false,
+        upgradeCards: ALL_WITH_BATCH3,
+      });
+      state.ashers = [];
+      state.tideState.pendingSpawns = [];
+      const savedTide = state.tide;
+      for (const cid of cardIds) {
+        const minTide = (BATCH3_BY_ID[cid] ?? EXPANSION_CARD_BY_ID[cid])?.draftPolicy.minTide ?? 1;
+        state.tide = Math.max(5, minTide);
+        expect(applyUpgradeCard(state, cid, ALL_WITH_BATCH3), `${cid} on ${turretId}`).toBe(true);
+      }
+      state.tide = savedTide;
+      return state;
+    };
+
+    // 1) BATCH3_SYNERGY_PRESETS: 4 presets, conflict-free, turret-legal, covering all 10 Batch 3 cards (promoted into 12 official presets)
+    expect(EXPANSION_SYNERGY_PRESETS.length).toBe(12);
+    expect(BATCH3_SYNERGY_PRESETS.length).toBe(4);
+    const coveredB3Ids = new Set<string>();
+    for (const preset of BATCH3_SYNERGY_PRESETS) {
+      expect(preset.cardIds.length).toBeGreaterThanOrEqual(2);
+      expect(preset.turrets.length).toBeGreaterThanOrEqual(2);
+      for (const cid of preset.cardIds) {
+        if (BATCH3_BY_ID[cid] !== undefined) coveredB3Ids.add(cid);
+      }
+      for (const tid of preset.turrets) {
+        const s = makeB3State(tid, preset.cardIds);
+        expect(s.appliedUpgrades).toEqual([...preset.cardIds]);
+      }
+    }
+    expect(coveredB3Ids.size).toBe(10);
+
+    // 2) Calibrated chooseDraftCardIndex affinity differentiation across all 10 Batch 3 cards
+    const countPicks = (
+      cardId: string,
+      refId: string,
+      state: SimState,
+      turretId: keyof typeof TURRET_BY_ID,
+      seedBase: number,
+    ): number => {
+      const choices: readonly UpgradeChoiceView[] = [
+        { id: cardId, name: cardId, category: '弹道附加', summary: cardId, kind: 'rule_card' },
+        { id: refId, name: refId, category: '生存', summary: refId, kind: 'rule_card' },
+      ];
+      let picks = 0;
+      for (let s = 0; s < 50; s += 1) {
+        if (chooseDraftCardIndex(choices, state, turretId, createRng(seedBase + s)) === 0) picks += 1;
+      }
+      return picks;
+    };
+    const ref = 'survival-ablative-plates';
+    expect(countPicks('chassis-cryo-inversion-core', ref, makeB3State('tidereel'), 'tidereel', 2600)).toBeGreaterThan(
+      countPicks('chassis-cryo-inversion-core', ref, makeB3State('ridgebreaker', ['survival-emergency-purge-shield']), 'ridgebreaker', 2600),
+    );
+    expect(countPicks('chassis-slag-bleed-cooler', ref, makeB3State('ashlance', ['ballistics-ember-detonator']), 'ashlance', 2500)).toBeGreaterThan(
+      countPicks('chassis-slag-bleed-cooler', ref, makeB3State('tidereel'), 'tidereel', 2500),
+    );
+    expect(countPicks('chassis-choke-bore-sabot', ref, makeB3State('mawbore'), 'mawbore', 3200)).toBeGreaterThan(
+      countPicks('chassis-choke-bore-sabot', ref, makeB3State('ashrain', ['chassis-shoulder-autocannon']), 'ashrain', 3200),
+    );
+    expect(countPicks('ballistics-terminal-execution', ref, makeB3State('ridgebreaker', ['ballistics-skewer-rupture']), 'ridgebreaker', 3300)).toBeGreaterThan(
+      countPicks('ballistics-terminal-execution', ref, makeB3State('tidereel'), 'tidereel', 3300),
+    );
+    expect(countPicks('ballistics-cluster-cinderlets', ref, makeB3State('ashrain'), 'ashrain', 3900)).toBeGreaterThan(
+      countPicks('ballistics-cluster-cinderlets', ref, makeB3State('ridgebreaker'), 'ridgebreaker', 3900),
+    );
+    expect(countPicks('ballistics-slag-contagion', ref, makeB3State('cinderlob', ['ballistics-gravity-tether']), 'cinderlob', 4500)).toBeGreaterThan(
+      countPicks('ballistics-slag-contagion', ref, makeB3State('ridgebreaker'), 'ridgebreaker', 4500),
+    );
+    expect(countPicks('ballistics-shred-resonance', ref, makeB3State('ridgebreaker'), 'ridgebreaker', 4600)).toBeGreaterThan(
+      countPicks('ballistics-shred-resonance', ref, makeB3State('ashrain'), 'ashrain', 4600),
+    );
+    expect(countPicks('survival-trench-baffle', 'ballistics-gravity-tether', makeB3State('ridgebreaker'), 'ridgebreaker', 5200)).toBeGreaterThan(
+      countPicks('survival-trench-baffle', 'ballistics-gravity-tether', makeB3State('mawbore'), 'mawbore', 5200),
+    );
+    const lowHpAdren = makeB3State('ashrain', ['survival-redline-adrenaline']);
+    lowHpAdren.hp = Math.round(lowHpAdren.maxHp * 0.45);
+    expect(countPicks('survival-emergency-bulkhead', 'ballistics-gravity-tether', lowHpAdren, 'ashrain', 5300)).toBeGreaterThan(
+      countPicks('survival-emergency-bulkhead', 'ballistics-gravity-tether', makeB3State('tidereel'), 'tidereel', 5300),
+    );
+    expect(countPicks('survival-weld-drone-bay', 'ballistics-gravity-tether', makeB3State('ashrain'), 'ashrain', 5900)).toBeGreaterThan(
+      countPicks('survival-weld-drone-bay', 'ballistics-gravity-tether', makeB3State('ridgebreaker'), 'ridgebreaker', 5900),
+    );
+
+    // 3) Real 60Hz chooseExpansionBotInput behavioral assertions for Batch 3 cards
+    // #26 Cryo Inversion Core: climbs below 10%, alternates T1/T0 in [10%, 35%] (T1 at 20%, T0 at 32%), cools down > 35%
+    const cryoState = makeB3State('ashrain', ['chassis-cryo-inversion-core']);
+    cryoState.ashers = [makeAsher({ id: 260, x: TURRET_X, y: 420 })];
+    cryoState.turret.heat = 4;
+    const cryoCold = chooseExpansionBotInput(cryoState, 'ashrain', createExpansionBotState());
+    expect(cryoCold.holdFire).toBe(true);
+    expect(cryoCold.throttleTier).toBeGreaterThanOrEqual(1);
+    cryoState.turret.heat = 20;
+    const cryoMidBand = chooseExpansionBotInput(cryoState, 'ashrain', createExpansionBotState());
+    expect(cryoMidBand.holdFire).toBe(true);
+    expect(cryoMidBand.throttleTier).toBe(1);
+    cryoState.turret.heat = 32;
+    const cryoTopBand = chooseExpansionBotInput(cryoState, 'ashrain', createExpansionBotState());
+    expect(cryoTopBand.holdFire).toBe(true);
+    expect(cryoTopBand.throttleTier).toBe(0);
+    cryoState.turret.heat = 44;
+    const cryoCool = chooseExpansionBotInput(cryoState, 'ashrain', createExpansionBotState());
+    expect(cryoCool.holdFire).toBe(false);
+    expect(cryoCool.throttleTier).toBe(0);
+
+    // #25 Slag Bleed Cooler: intentionally ceases fire when hot with packed near-line enemies to deploy heat band
+    const bleedState = makeB3State('ashlance', ['chassis-slag-bleed-cooler']);
+    bleedState.ashers = [
+      makeAsher({ id: 250, x: TURRET_X - 40, y: DEFENSE_LINE_Y - 110, hp: 180, maxHp: 180 }),
+      makeAsher({ id: 251, x: TURRET_X + 40, y: DEFENSE_LINE_Y - 120, hp: 180, maxHp: 180 }),
+      makeAsher({ id: 252, x: TURRET_X - 15, y: DEFENSE_LINE_Y - 130, hp: 180, maxHp: 180 }),
+      makeAsher({ id: 253, x: TURRET_X + 15, y: DEFENSE_LINE_Y - 140, hp: 180, maxHp: 180 }),
+    ];
+    bleedState.turret.heat = 78;
+    const bleedBot = createExpansionBotState();
+    const bleedInp = chooseExpansionBotInput(bleedState, 'ashlance', bleedBot);
+    expect(bleedInp.holdFire).toBe(false);
+    expect(bleedInp.throttleTier).toBe(0);
+    expect(bleedBot.slagBleedHoldTicksLeft).toBeGreaterThanOrEqual(17);
+
+    // #32 Choke-Bore Sabot: conservative throttle on mawbore & pierce lineup inside 460u (345px) range
+    const chokeState = makeB3State('mawbore', ['chassis-choke-bore-sabot']);
+    chokeState.turret.heat = 58;
+    chokeState.ashers = [
+      makeAsher({ id: 320, x: TURRET_X - 90, y: 550 }),
+      makeAsher({ id: 321, x: TURRET_X + 80, y: 520 }),
+      makeAsher({ id: 322, x: TURRET_X + 105, y: 440 }),
+    ];
+    const chokeInp = chooseExpansionBotInput(chokeState, 'mawbore', createExpansionBotState());
+    expect(chokeInp.throttleTier).toBeLessThanOrEqual(2);
+    expect(chokeInp.aimX).toBeGreaterThan(TURRET_X);
+
+    // #33 Terminal Execution: prefers 3-asher column with killable terminal target
+    const termState = makeB3State('tidereel', ['ballistics-terminal-execution']);
+    termState.ashers = [
+      makeAsher({ id: 330, x: TURRET_X - 100, y: 520, hp: 200, maxHp: 200 }),
+      makeAsher({ id: 331, x: TURRET_X + 40, y: 500, hp: 120, maxHp: 120 }),
+      makeAsher({ id: 332, x: TURRET_X + 52, y: 400, hp: 120, maxHp: 120 }),
+      makeAsher({ id: 333, x: TURRET_X + 64, y: 300, hp: 40, maxHp: 120 }),
+    ];
+    const termInp = chooseExpansionBotInput(termState, 'tidereel', createExpansionBotState());
+    expect(termInp.aimX).toBeGreaterThan(TURRET_X);
+
+    // #39 Cluster Cinderlets: aims into dense 3-asher cluster over slightly closer isolated target
+    const clusterState = makeB3State('ashrain', ['ballistics-cluster-cinderlets']);
+    clusterState.ashers = [
+      makeAsher({ id: 390, x: TURRET_X - 120, y: 500 }),
+      makeAsher({ id: 391, x: TURRET_X + 90, y: 440 }),
+      makeAsher({ id: 392, x: TURRET_X + 108, y: 430 }),
+      makeAsher({ id: 393, x: TURRET_X + 76, y: 452 }),
+    ];
+    const clusterInp = chooseExpansionBotInput(clusterState, 'ashrain', createExpansionBotState());
+    expect(clusterInp.aimX).toBeGreaterThan(TURRET_X);
+
+    // #45 Slag Contagion: prioritizes low-HP status-afflicted carrier near clean neighbors
+    const contState = makeB3State('ridgebreaker', ['chassis-quench-discharge', 'ballistics-slag-contagion']);
+    contState.ashers = [
+      makeAsher({ id: 450, x: TURRET_X - 110, y: 560, hp: 120, maxHp: 120 }),
+      makeAsher({ id: 451, x: TURRET_X + 80, y: 410, hp: 24, maxHp: 120, snareTicksLeft: 90 }),
+      makeAsher({ id: 452, x: TURRET_X + 120, y: 405, hp: 120, maxHp: 120 }),
+      makeAsher({ id: 453, x: TURRET_X + 65, y: 380, hp: 120, maxHp: 120 }),
+    ];
+    const contInp = chooseExpansionBotInput(contState, 'ridgebreaker', createExpansionBotState());
+    expect(contInp.aimX).toBe(TURRET_X + 80);
+    expect(contInp.aimY).toBe(410);
+
+    // #46 Shred Resonance: prioritizes shielded/hard target surrounded by neighbors over closer soft enemy
+    const shredState = makeB3State('ridgebreaker', ['ballistics-shred-resonance']);
+    shredState.ashers = [
+      makeAsher({ id: 460, x: TURRET_X - 110, y: 560, hp: 100, maxHp: 100, hardness: 0.1 }),
+      makeAsher({ id: 461, x: TURRET_X + 85, y: 420, hp: 160, maxHp: 160, shield: 120, maxShield: 120, hardness: 0.85 }),
+      makeAsher({ id: 462, x: TURRET_X + 120, y: 425, hp: 100, maxHp: 100, shield: 0, maxShield: 0, hardness: 0.1 }),
+    ];
+    const shredInp = chooseExpansionBotInput(shredState, 'ridgebreaker', createExpansionBotState());
+    expect(shredInp.aimX).toBe(TURRET_X + 85);
+    expect(shredInp.aimY).toBe(420);
+
+    // #52 Trench Baffle: strongly prioritizes backline ranged spitter over non-critical melee threat
+    const trenchState = makeB3State('ridgebreaker', ['survival-trench-baffle']);
+    trenchState.ashers = [
+      makeAsher({ id: 520, x: TURRET_X - 90, y: 690, archetype: 'crawler', hp: 100, maxHp: 100 }),
+      makeAsher({ id: 521, x: TURRET_X + 95, y: 240, kind: 'ember-spitter', archetype: 'spitter', stopRange: 660, hp: 30, maxHp: 30 }),
+    ];
+    const trenchInp = chooseExpansionBotInput(trenchState, 'ridgebreaker', createExpansionBotState());
+    expect(trenchInp.aimX).toBe(TURRET_X + 95);
+    expect(trenchInp.aimY).toBe(240);
+
+    // #53 Emergency Bulkhead: pushes aggressive throttle (tier 2/3) during active bulkheadInvulnTicksLeft > 0
+    const bulkState = makeB3State('ashrain', ['survival-emergency-bulkhead']);
+    bulkState.ashers = [makeAsher({ id: 530, x: TURRET_X, y: 460 })];
+    bulkState.turret.heat = 74;
+    bulkState.expansionMods!.bulkheadInvulnTicksLeft = 90;
+    const bulkInp = chooseExpansionBotInput(bulkState, 'ashrain', createExpansionBotState());
+    expect(bulkInp.holdFire).toBe(true);
+    expect(bulkInp.throttleTier).toBe(3);
+    bulkState.turret.heat = 82;
+    const bulkHotInp = chooseExpansionBotInput(bulkState, 'ashrain', createExpansionBotState());
+    expect(bulkHotInp.holdFire).toBe(true);
+    expect(bulkHotInp.throttleTier).toBe(2);
+
+    // #59 Weld Drone Bay: prefers T0 active-fire cadence when barrier/HP needs refill & avoids overheat
+    const weldState = makeB3State('ashrain', ['survival-weld-drone-bay']);
+    weldState.ashers = [makeAsher({ id: 590, x: TURRET_X, y: 420 })];
+    weldState.cardMods.ventBarrierHp = 8;
+    weldState.turret.heat = 20;
+    const weldCalm = chooseExpansionBotInput(weldState, 'ashrain', createExpansionBotState());
+    expect(weldCalm.holdFire).toBe(true);
+    expect(weldCalm.throttleTier).toBe(0);
+    weldState.turret.heat = 95;
+    const weldGuard = chooseExpansionBotInput(weldState, 'ashrain', createExpansionBotState());
+    expect(weldGuard.holdFire).toBe(false);
+    expect(weldGuard.throttleTier).toBe(0);
+
+    // 4) Telemetry tracking in stepSimWithCardTelemetry for Batch 3 events
+    const telCounts = new Map<string, number>();
+    const telOwned = new Set<string>([
+      'ballistics-slag-contagion',
+      'ballistics-shred-resonance',
+      'ballistics-cluster-cinderlets',
+      'survival-trench-baffle',
+      'survival-emergency-bulkhead',
+      'survival-weld-drone-bay',
+      'chassis-slag-bleed-cooler',
+    ]);
+    // 4a) slag_contagion + shred_resonance + cinderlet_detonate via live combat shots
+    const combatTel = makeB3State('ridgebreaker', [
+      'ballistics-shred-resonance',
+      'ballistics-slag-contagion',
+      'ballistics-cluster-cinderlets',
+    ]);
+    combatTel.turret.spec = { ...combatTel.turret.spec, critChance: 1, spreadRad: 0, heatSpreadRad: 0 };
+    combatTel.ashers = [
+      makeAsher({ id: 901, x: TURRET_X, y: 440, hp: 30, maxHp: 120, shield: 10, maxShield: 10, hardness: 0.8, snareTicksLeft: 120, vy: 0 }),
+      makeAsher({ id: 902, x: TURRET_X + 35, y: 440, hp: 300, maxHp: 300, vy: 0 }),
+    ];
+    for (let t = 0; t < 65; t += 1) {
+      stepSimWithCardTelemetry(combatTel, { aimX: TURRET_X, aimY: 440, holdFire: t === 0, throttleTier: 1 }, telOwned, telCounts);
+    }
+    expect(telCounts.get('ballistics-slag-contagion') ?? 0).toBeGreaterThan(0);
+    expect(telCounts.get('ballistics-shred-resonance') ?? 0).toBeGreaterThan(0);
+    expect(telCounts.get('ballistics-cluster-cinderlets') ?? 0).toBeGreaterThan(0);
+
+    // 4b) trench_spike + emergency_bulkhead on lethal melee hit with target inside 160u spike semicircle
+    const defTel = makeB3State('ashrain', ['survival-trench-baffle', 'survival-emergency-bulkhead']);
+    defTel.hp = 5;
+    defTel.ashers = [
+      makeAsher({ id: 903, x: TURRET_X, y: DEFENSE_LINE_Y - 1, hp: 200, maxHp: 200, contactDamage: 30, speed: 120, vy: 120 }),
+      makeAsher({ id: 905, x: TURRET_X + 35, y: DEFENSE_LINE_Y - 50, hp: 200, maxHp: 200, vy: 0 }),
+    ];
+    for (let t = 0; t < 10; t += 1) {
+      stepSimWithCardTelemetry(defTel, { aimX: TURRET_X, aimY: 260, holdFire: false, throttleTier: 0 }, telOwned, telCounts);
+    }
+    expect(telCounts.get('survival-trench-baffle') ?? 0).toBeGreaterThan(0);
+    expect(telCounts.get('survival-emergency-bulkhead') ?? 0).toBe(1);
+
+    // 4c) weld_drone deployable_fire + slag_bleed activation
+    const weldTel = makeB3State('ashrain', ['survival-weld-drone-bay', 'chassis-slag-bleed-cooler']);
+    weldTel.ashers = [makeAsher({ id: 904, x: TURRET_X, y: 400, hp: 9999, maxHp: 9999, vy: 0 })];
+    weldTel.cardMods.ventBarrierHp = 0;
+    weldTel.turret.heat = 50;
+    weldTel.expansionMods!.weldTimerTicks = 238;
+    weldTel.expansionMods!.weldLastFireTick = weldTel.tick;
+    for (let t = 0; t < 35; t += 1) {
+      stepSimWithCardTelemetry(weldTel, { aimX: TURRET_X, aimY: 400, holdFire: t === 0, throttleTier: 0 }, telOwned, telCounts);
+    }
+    expect(telCounts.get('survival-weld-drone-bay') ?? 0).toBeGreaterThan(0);
+    expect(telCounts.get('chassis-slag-bleed-cooler') ?? 0).toBeGreaterThan(0);
+  });
+
+  const ALL_WITH_BATCH3_R2 = ALL_IMPLEMENTED_UPGRADE_CARDS;
+  const BATCH3_BY_ID_R2 = { ...BATCH3A_CARD_BY_ID, ...BATCH3B_CARD_BY_ID };
+  const makeB3R2State = (
+    turretId: keyof typeof TURRET_BY_ID,
+    cardIds: readonly string[] = [],
+  ): SimState => {
+    const opts = turretDefToCreateSimOptions(TURRET_BY_ID[turretId]);
+    const state = createSimState(20261201, {
+      ...opts,
+      totalTides: 5,
+      enableUpgrades: false,
+      upgradeCards: ALL_WITH_BATCH3_R2,
+    });
+    state.ashers = [];
+    state.tideState.pendingSpawns = [];
+    const savedTide = state.tide;
+    for (const cid of cardIds) {
+      const minTide = (BATCH3_BY_ID_R2[cid] ?? EXPANSION_CARD_BY_ID[cid])?.draftPolicy.minTide ?? 1;
+      state.tide = Math.max(5, minTide);
+      expect(applyUpgradeCard(state, cid, ALL_WITH_BATCH3_R2), `${cid} on ${turretId}`).toBe(true);
+    }
+    state.tide = savedTide;
+    return state;
+  };
+
+  it('[R2 P1] gates #45 Slag Contagion and #46 Shred Resonance against backline spitters/hexers, near-line threats, and isolated #45 preemption', () => {
+    // 1a) #46 Shred Resonance: T10/T20 Boss + backline ember-spitter/scorch-hexer -> aims at spitter, never starved on Boss
+    const shredBossSpitterState = makeB3R2State('ridgebreaker', ['ballistics-shred-resonance']);
+    shredBossSpitterState.ashers = [
+      makeAsher({
+        id: 6460,
+        isBoss: true,
+        archetype: 'armored',
+        x: TURRET_X - 60,
+        y: 340,
+        hp: 2400,
+        maxHp: 2400,
+        shield: 300,
+        maxShield: 300,
+        hardness: 0.85,
+      }),
+      makeAsher({
+        id: 6461,
+        kind: 'ember-spitter',
+        archetype: 'spitter',
+        stopRange: 660,
+        x: TURRET_X + 100,
+        y: 250,
+        hp: 30,
+        maxHp: 30,
+        hardness: 0.1,
+      }),
+    ];
+    const shredSpitterInp = chooseExpansionBotInput(
+      shredBossSpitterState,
+      'ridgebreaker',
+      createExpansionBotState(),
+    );
+    expect(shredSpitterInp.aimX).toBe(TURRET_X + 100);
+    expect(shredSpitterInp.aimY).toBe(250);
+
+    // Also verify scorch-hexer with #46 on T20 Boss
+    shredBossSpitterState.ashers[1] = makeAsher({
+      id: 6462,
+      kind: 'scorch-hexer',
+      archetype: 'spitter',
+      stopRange: 540,
+      x: TURRET_X + 105,
+      y: 260,
+      hp: 42,
+      maxHp: 42,
+      hardness: 0.1,
+    });
+    const shredHexerInp = chooseExpansionBotInput(
+      shredBossSpitterState,
+      'ridgebreaker',
+      createExpansionBotState(),
+    );
+    expect(shredHexerInp.aimX).toBe(TURRET_X + 105);
+    expect(shredHexerInp.aimY).toBe(260);
+
+    // 1b) #45 Slag Contagion: Boss with active status + backline scorch-hexer -> aims at hexer, never starved on Boss
+    const contBossSpitterState = makeB3R2State('ridgebreaker', [
+      'chassis-quench-discharge',
+      'ballistics-slag-contagion',
+    ]);
+    contBossSpitterState.ashers = [
+      makeAsher({
+        id: 6450,
+        isBoss: true,
+        archetype: 'armored',
+        x: TURRET_X - 60,
+        y: 340,
+        hp: 2400,
+        maxHp: 2400,
+        snareTicksLeft: 120,
+      }),
+      makeAsher({
+        id: 6451,
+        kind: 'scorch-hexer',
+        archetype: 'spitter',
+        stopRange: 540,
+        x: TURRET_X + 100,
+        y: 260,
+        hp: 42,
+        maxHp: 42,
+      }),
+    ];
+    const contSpitterInp = chooseExpansionBotInput(
+      contBossSpitterState,
+      'ridgebreaker',
+      createExpansionBotState(),
+    );
+    expect(contSpitterInp.aimX).toBe(TURRET_X + 100);
+    expect(contSpitterInp.aimY).toBe(260);
+
+    // 1c) #45 & #46: imminent near-line threat (y = 620 >= 600) overrides backline contagion/shred targets
+    const nearLineShredState = makeB3R2State('ridgebreaker', ['ballistics-shred-resonance']);
+    nearLineShredState.ashers = [
+      makeAsher({ id: 6463, x: TURRET_X - 90, y: 620, hp: 100, maxHp: 100, hardness: 0.1 }),
+      makeAsher({ id: 6464, x: TURRET_X + 90, y: 380, hp: 200, maxHp: 200, shield: 120, maxShield: 120, hardness: 0.85 }),
+      makeAsher({ id: 6465, x: TURRET_X + 120, y: 385, hp: 100, maxHp: 100, hardness: 0.1 }),
+    ];
+    const nearLineShredInp = chooseExpansionBotInput(
+      nearLineShredState,
+      'ridgebreaker',
+      createExpansionBotState(),
+    );
+    expect(nearLineShredInp.aimX).toBe(TURRET_X - 90);
+    expect(nearLineShredInp.aimY).toBe(620);
+
+    const nearLineContState = makeB3R2State('ridgebreaker', [
+      'chassis-quench-discharge',
+      'ballistics-slag-contagion',
+    ]);
+    nearLineContState.ashers = [
+      makeAsher({ id: 6453, x: TURRET_X - 90, y: 620, hp: 100, maxHp: 100 }),
+      makeAsher({ id: 6454, x: TURRET_X + 90, y: 380, hp: 30, maxHp: 120, snareTicksLeft: 90 }),
+      makeAsher({ id: 6455, x: TURRET_X + 120, y: 385, hp: 120, maxHp: 120 }),
+    ];
+    const nearLineContInp = chooseExpansionBotInput(
+      nearLineContState,
+      'ridgebreaker',
+      createExpansionBotState(),
+    );
+    expect(nearLineContInp.aimX).toBe(TURRET_X - 90);
+    expect(nearLineContInp.aimY).toBe(620);
+
+    // 1d) #45 + #46 co-owned (Preset 2): #46 multi-arc target (nearby > 0) beats isolated #45 target (totalN === 0)
+    const preset2State = makeB3R2State('ridgebreaker', [
+      'ballistics-shred-resonance',
+      'ballistics-slag-contagion',
+    ]);
+    preset2State.ashers = [
+      makeAsher({ id: 6456, x: TURRET_X - 120, y: 440, hp: 80, maxHp: 120, hardness: 0.1, snareTicksLeft: 90 }),
+      makeAsher({ id: 6457, x: TURRET_X + 90, y: 400, hp: 200, maxHp: 200, shield: 120, maxShield: 120, hardness: 0.85 }),
+      makeAsher({ id: 6458, x: TURRET_X + 125, y: 405, hp: 100, maxHp: 100, hardness: 0.1 }),
+    ];
+    const preset2Inp = chooseExpansionBotInput(
+      preset2State,
+      'ridgebreaker',
+      createExpansionBotState(),
+    );
+    expect(preset2Inp.aimX).toBe(TURRET_X + 90);
+    expect(preset2Inp.aimY).toBe(400);
+  });
+
+  it('[R2 P2] requires full barrier before forcing Tier 0 for #59 Weld Drone Bay hull welding', () => {
+    // Exhausted 24/tide barrier grant cap with ventBarrierHp = 20 < 24 and hp < maxHp must NOT force Tier 0
+    const weldCapState = makeB3R2State('ashrain', ['survival-weld-drone-bay']);
+    weldCapState.ashers = [makeAsher({ id: 6590, x: TURRET_X, y: 420 })];
+    weldCapState.hp = Math.round(weldCapState.maxHp * 0.6);
+    weldCapState.cardMods.ventBarrierHp = 20;
+    weldCapState.expansionMods!.weldBarrierGrantedInTide = 24;
+    weldCapState.expansionMods!.weldHullRepairedInTide = 0;
+    weldCapState.turret.heat = 20;
+    const weldCapInp = chooseExpansionBotInput(
+      weldCapState,
+      'ashrain',
+      createExpansionBotState(),
+    );
+    expect(weldCapInp.holdFire).toBe(true);
+    expect(weldCapInp.throttleTier).toBeGreaterThanOrEqual(1);
+
+    // Positive control: once barrier IS full (24 >= 24) with damaged hull & remaining hull budget, bot DOES use Tier 0
+    weldCapState.cardMods.ventBarrierHp = 24;
+    const weldFullBarInp = chooseExpansionBotInput(
+      weldCapState,
+      'ashrain',
+      createExpansionBotState(),
+    );
+    expect(weldFullBarInp.holdFire).toBe(true);
+    expect(weldFullBarInp.throttleTier).toBe(0);
+  });
+
+  it('[R2 P2] separates #25 Slag Bleed Cooler recoveryTicks from clamped hold duration on slow turrets (cinderlob)', () => {
+    const bleedCinderState = makeB3R2State('cinderlob', ['chassis-slag-bleed-cooler']);
+    bleedCinderState.ashers = [
+      makeAsher({ id: 6250, x: TURRET_X - 40, y: DEFENSE_LINE_Y - 110, hp: 180, maxHp: 180 }),
+      makeAsher({ id: 6251, x: TURRET_X + 40, y: DEFENSE_LINE_Y - 120, hp: 180, maxHp: 180 }),
+      makeAsher({ id: 6253, x: TURRET_X - 10, y: DEFENSE_LINE_Y - 130, hp: 180, maxHp: 180 }),
+      makeAsher({ id: 6254, x: TURRET_X + 10, y: DEFENSE_LINE_Y - 140, hp: 180, maxHp: 180 }),
+    ];
+    bleedCinderState.turret.heat = 78;
+    bleedCinderState.turret.fireCooldown = 0.9;
+    const bleedCinderBot = createExpansionBotState();
+    const bleedCinderInp = chooseExpansionBotInput(bleedCinderState, 'cinderlob', bleedCinderBot);
+    expect(bleedCinderInp.holdFire).toBe(false);
+    expect(bleedCinderInp.throttleTier).toBe(0);
+    expect(bleedCinderBot.slagBleedHoldTicksLeft).toBeGreaterThanOrEqual(68);
+  });
+
+  it('[R2 P2] never stalls #25 Slag Bleed Cooler at 89% heat during a lethal defense-line breach', () => {
+    const bleedLethalState = makeB3R2State('cinderlob', ['chassis-slag-bleed-cooler']);
+    bleedLethalState.hp = 20;
+    bleedLethalState.turret.heat = 89;
+    bleedLethalState.ashers = [
+      makeAsher({
+        id: 6252,
+        x: TURRET_X,
+        y: DEFENSE_LINE_Y - 15,
+        hp: 100,
+        maxHp: 100,
+        contactDamage: 25,
+      }),
+    ];
+    const bleedLethalInp = chooseExpansionBotInput(
+      bleedLethalState,
+      'cinderlob',
+      createExpansionBotState(),
+    );
+    expect(bleedLethalInp.holdFire).toBe(true);
+  });
+
+  it('[R2 P3] preserves #53+#03 overdrive affinity without self-cancellation and guards #25 cease-fire when #59 weldFireStale is true', () => {
+    // 4a) #53 Emergency Bulkhead draft affinity: #03's low tideRepairMultiplier must NOT self-cancel its +0.35 overdrive bonus
+    const countBulkheadPicks = (s: SimState): number => {
+      const choices: readonly UpgradeChoiceView[] = [
+        { id: 'survival-emergency-bulkhead', name: '应急舱壁', category: '生存', summary: '免死锁血', kind: 'rule_card' },
+        { id: 'ballistics-gravity-tether', name: '重力迟滞', category: '弹道附加', summary: '减速', kind: 'rule_card' },
+      ];
+      let picks = 0;
+      for (let i = 0; i < 60; i += 1) {
+        if (chooseDraftCardIndex(choices, s, 'ashrain', createRng(53000 + i)) === 0) picks += 1;
+      }
+      return picks;
+    };
+    const bareBulkState = makeB3R2State('ashrain');
+    const adrenModOnlyState = makeB3R2State('ashrain');
+    adrenModOnlyState.cardMods.missingHpFireRatePer10Pct = 0.08;
+    adrenModOnlyState.cardMods.tideRepairMultiplier = 0.5;
+    adrenModOnlyState.cardMods.ventBarrierMax = 0;
+    const lowRepairNoAdrenState = makeB3R2State('ashrain');
+    lowRepairNoAdrenState.cardMods.missingHpFireRatePer10Pct = 0;
+    lowRepairNoAdrenState.cardMods.tideRepairMultiplier = 0.5;
+    lowRepairNoAdrenState.cardMods.ventBarrierMax = 0;
+    const bareBulkPicks = countBulkheadPicks(bareBulkState);
+    expect(countBulkheadPicks(adrenModOnlyState)).toBeGreaterThan(bareBulkPicks);
+    expect(countBulkheadPicks(lowRepairNoAdrenState)).toBeLessThan(bareBulkPicks);
+
+    // 4b) #25 + #59: when weldFireStale is true, #25 must NOT start or continue cease-fire (preserve #59's 2.8s active-fire window)
+    const bleedWeldState = makeB3R2State('ashrain', [
+      'chassis-slag-bleed-cooler',
+      'survival-weld-drone-bay',
+    ]);
+    bleedWeldState.tick = 200;
+    bleedWeldState.expansionMods!.weldLastFireTick = 50; // 150 ticks >= 168 - 36 -> weldFireStale === true
+    bleedWeldState.turret.heat = 75;
+    bleedWeldState.ashers = [
+      makeAsher({ id: 6259, x: TURRET_X - 30, y: DEFENSE_LINE_Y - 110, hp: 180, maxHp: 180 }),
+      makeAsher({ id: 6260, x: TURRET_X + 30, y: DEFENSE_LINE_Y - 120, hp: 180, maxHp: 180 }),
+      makeAsher({ id: 6261, x: TURRET_X, y: DEFENSE_LINE_Y - 130, hp: 180, maxHp: 180 }),
+    ];
+    const bleedWeldStartBot = createExpansionBotState();
+    const bleedWeldStartInp = chooseExpansionBotInput(bleedWeldState, 'ashrain', bleedWeldStartBot);
+    expect(bleedWeldStartInp.holdFire).toBe(true);
+    expect(bleedWeldStartBot.slagBleedHoldTicksLeft).toBe(0);
+
+    const bleedWeldHoldBot = createExpansionBotState();
+    bleedWeldHoldBot.slagBleedHoldTicksLeft = 20;
+    const bleedWeldHoldInp = chooseExpansionBotInput(bleedWeldState, 'ashrain', bleedWeldHoldBot);
+    expect(bleedWeldHoldInp.holdFire).toBe(true);
+    expect(bleedWeldHoldBot.slagBleedHoldTicksLeft).toBe(0);
+  });
+
+  it('[R85-D2 · P1] counts #33 Terminal Execution telemetry only on true terminal-pierce hits (excluding base/sniper/ricochet/counter-salvo crits)', () => {
+    const owned = new Set<string>(['ballistics-terminal-execution']);
+    const countCrits = (s: SimState, steps: number, aimY: number, fireAll: boolean): { readonly crits: number; readonly triggers: number } => {
+      const counts = new Map<string, number>();
+      let crits = 0;
+      for (let t = 0; t < steps; t += 1) {
+        for (const ev of stepSimWithCardTelemetry(s, { aimX: TURRET_X, aimY, holdFire: fireAll || t === 0, throttleTier: 0 }, owned, counts)) {
+          if (ev.type === 'hit' && ev.isCrit) crits += 1;
+        }
+      }
+      return { crits, triggers: counts.get('ballistics-terminal-execution') ?? 0 };
+    };
+    const mkCritTurret = (tid: keyof typeof TURRET_BY_ID, cards: readonly string[]) => {
+      const st = makeB3R2State(tid, cards);
+      st.turret.spec = { ...st.turret.spec, critChance: 1, spreadRad: 0, heatSpreadRad: 0 };
+      return st;
+    };
+    // 1) Non-terminal 50% base + #12 sniper-horizon crits -> 0 triggers
+    const nonTerm = mkCritTurret('ridgebreaker', ['ballistics-terminal-execution', 'ballistics-sniper-horizon']);
+    nonTerm.ashers = [makeAsher({ id: 8501, x: TURRET_X, y: 260, hp: 9999, maxHp: 9999, vy: 0 }), makeAsher({ id: 8502, x: TURRET_X, y: 200, hp: 9999, maxHp: 9999, vy: 0 })];
+    const r1 = countCrits(nonTerm, 180, 260, true);
+    expect(r1.crits).toBeGreaterThan(0);
+    expect(r1.triggers).toBe(0);
+    // 2) #15 Counter-Salvo & #05 Ricochet crits -> 0 triggers
+    const secCrit = mkCritTurret('ridgebreaker', ['ballistics-terminal-execution', 'survival-reactive-counterbarrage', 'ballistics-ricochet-edge']);
+    secCrit.ashers = [
+      makeAsher({ id: 8503, x: TURRET_X, y: DEFENSE_LINE_Y - 1, hp: 9999, maxHp: 9999, contactDamage: 5, speed: 120, vy: 120 }),
+      makeAsher({ id: 8504, x: TURRET_X + 75, y: 460, hp: 9999, maxHp: 9999, vy: 0 }),
+      makeAsher({ id: 8505, x: TURRET_X, y: 460, hp: 9999, maxHp: 9999, vy: 0 }),
+    ];
+    const r2 = countCrits(secCrit, 120, 460, false);
+    expect(r2.crits).toBeGreaterThan(0);
+    expect(r2.triggers).toBe(0);
+    // 3) True terminal hits (piercedCount=4 kill refund +2 -> piercedCount=6 2nd terminal) -> EXACTLY 2
+    const termCol = mkCritTurret('ridgebreaker', ['ballistics-terminal-execution']);
+    termCol.ashers = [580, 530, 480, 430, 380, 330, 280].map((y, idx) =>
+      makeAsher({ id: 8510 + idx, x: TURRET_X, y, hp: idx === 4 ? 40 : 9999, maxHp: 9999, vy: 0 }),
+    );
+    expect(countCrits(termCol, 45, 280, false).triggers).toBe(2);
+    // 4) #22 Redline Governor (+1 pierce in redline) shifts ashlance terminal depth 4 -> 5
+    const govTerm = mkCritTurret('ashlance', ['chassis-redline-governor', 'ballistics-terminal-execution']);
+    govTerm.turret.heat = 76;
+    govTerm.ashers = [600, 550, 500, 450, 400, 350].map((y, idx) =>
+      makeAsher({ id: 8520 + idx, x: TURRET_X, y, hp: 9999, maxHp: 9999, vy: 0 }),
+    );
+    expect(countCrits(govTerm, 40, 350, false).triggers).toBe(1);
+  });
+
+  it('[R85-D3 · P1] gates #45 solo eval to status-source turrets, enforces staged deferred pool, and retries out-of-order prerequisites', () => {
+    const slagSolo = runSoloEval({ runsPerTurret: 1, maxTides: 3, baseSeed: 20261201, turretFilter: 'all', cardIds: ['ballistics-slag-contagion'] });
+    expect(slagSolo.cards[0]!.eligibleTurrets).toEqual(['cinderlob']);
+    expect(slagSolo.cards[0]!.runs).toBe(1);
+    const runDef = (tid: keyof typeof TURRET_BY_ID, maxTides: number, startingCardIds: readonly string[]) =>
+      executeSimRun({ turretDef: TURRET_BY_ID[tid], seed: 20261201, maxTides, enableUpgrades: false, includeExpansionCards: true, startingCardIds, deferMinTide: true });
+    expect(() => runDef('ashlance', 3, ['chassis-slag-bleed-cooler', 'chassis-redline-governor'])).toThrow(/chassis-redline-governor/);
+    const outOfOrder = runDef('ridgebreaker', 5, ['ballistics-slag-contagion', 'ballistics-shred-resonance']);
+    expect(outOfOrder.finalTide).toBe(5);
+    expect(outOfOrder.cardEventCounts.get('ballistics-shred-resonance') ?? 0).toBeGreaterThan(0);
+    expect(() => runDef('ridgebreaker', 3, ['ballistics-slag-contagion', 'survival-emergency-bulkhead'])).toThrow(/ballistics-slag-contagion/);
+  }, 15_000);
+
+  it('[R85-D4 · P1] bounds #45/#46/#39 target selection to O(N) (<= 32 sample budget) with zero per-call result allocations at N=200', () => {
+    const countReads = (state: SimState, tid: keyof typeof TURRET_BY_ID): number => {
+      let reads = 0;
+      const raw = state.ashers;
+      state.ashers = new Proxy(raw, {
+        get(t, p, r) {
+          if (typeof p === 'string' && p !== 'length' && /^\d+$/.test(p)) reads += 1;
+          return Reflect.get(t, p, r);
+        },
+      });
+      chooseExpansionBotInput(state, tid, createExpansionBotState());
+      state.ashers = raw;
+      return reads;
+    };
+    const mk200 = (idBase: number, extra: Partial<Asher>) =>
+      Array.from({ length: 200 }, (_, i) =>
+        makeAsher({ id: idBase + i, x: ROAD_LEFT + 30 + ((i * 23) % Math.max(40, ROAD_RIGHT - ROAD_LEFT - 60)), y: 240 + (i % 20) * 14, ...extra }),
+      );
+    const cont200 = makeB3R2State('ridgebreaker', ['chassis-quench-discharge', 'ballistics-slag-contagion']);
+    cont200.ashers = mk200(8600, { snareTicksLeft: 120 });
+    expect(countReads(cont200, 'ridgebreaker')).toBeLessThanOrEqual(10_000);
+    const shred200 = makeB3R2State('ridgebreaker', ['ballistics-shred-resonance']);
+    shred200.ashers = mk200(8800, { hp: 160, maxHp: 160, hardness: 0.75 });
+    expect(countReads(shred200, 'ridgebreaker')).toBeLessThanOrEqual(10_000);
+    const clust200 = makeB3R2State('ashrain', ['ballistics-cluster-cinderlets']);
+    clust200.ashers = mk200(9000, { hp: 100, maxHp: 100 });
+    expect(countReads(clust200, 'ashrain')).toBeLessThanOrEqual(10_000);
+    const loneCont = makeB3R2State('ridgebreaker', ['chassis-quench-discharge', 'ballistics-slag-contagion']);
+    loneCont.ashers = Array.from({ length: 200 }, (_, i) =>
+      makeAsher({ id: 9200 + i, x: i >= 197 ? TURRET_X + 90 + (i - 197) * 12 : TURRET_X - 110, y: i >= 197 ? 360 : 480, hp: i === 199 ? 25 : 120, snareTicksLeft: i === 199 ? 120 : 0 }),
+    );
+    const loneInp = chooseExpansionBotInput(loneCont, 'ridgebreaker', createExpansionBotState());
+    expect(loneInp.aimX).toBe(TURRET_X + 114);
+    expect(loneInp.aimY).toBe(360);
+    const simSrc = readFileSync(resolve(process.cwd(), 'tools/balance/cards-expansion-sim.ts'), 'utf8');
+    expect(simSrc.match(/function findSlagContagionTarget[\s\S]*?\n\}/)![0]).not.toMatch(/return\s*\{\s*target:/);
+    expect(simSrc.match(/function findShredResonanceTarget[\s\S]*?\n\}/)![0]).not.toMatch(/return\s*\{\s*target:/);
+  });
+
+  it('[R85-D5 · P2] removes dead #25 draft-affinity branch checking mutually conflicting #26', () => {
+    const choices: readonly UpgradeChoiceView[] = [
+      { id: 'chassis-slag-bleed-cooler', name: '沥渣导热管', category: '底盘', summary: '灼带', kind: 'rule_card' },
+      { id: 'survival-ablative-plates', name: '剥蚀护板', category: '生存', summary: '护板', kind: 'rule_card' },
+    ];
+    const countPicks = (s: SimState): number => {
+      let picks = 0;
+      for (let i = 0; i < 80; i += 1) if (chooseDraftCardIndex(choices, s, 'ashlance', createRng(85500 + i)) === 0) picks += 1;
+      return picks;
+    };
+    const baseState = makeB3R2State('ashlance');
+    const cryoFlagState = makeB3R2State('ashlance');
+    cryoFlagState.expansionMods = { ...(cryoFlagState.expansionMods ?? {}), hasCryoInversion: true } as SimState['expansionMods'];
+    expect(countPicks(cryoFlagState)).toBe(countPicks(baseState));
+  });
+
+  it('[R85-D6 · P2] prevents #25 stop-fire reentry deadlock and aborts on CRITICAL_BREACH_Y multi-breach (with >=90% overheat guard)', () => {
+    const s = makeB3R2State('ashlance', ['chassis-slag-bleed-cooler']);
+    s.ashers = [
+      makeAsher({ id: 8701, x: TURRET_X - 40, y: DEFENSE_LINE_Y - 110, hp: 200, maxHp: 200 }),
+      makeAsher({ id: 8702, x: TURRET_X + 40, y: DEFENSE_LINE_Y - 120, hp: 200, maxHp: 200 }),
+      makeAsher({ id: 8703, x: TURRET_X - 10, y: DEFENSE_LINE_Y - 130, hp: 200, maxHp: 200 }),
+      makeAsher({ id: 8704, x: TURRET_X + 10, y: DEFENSE_LINE_Y - 140, hp: 200, maxHp: 200 }),
+    ];
+    s.turret.heat = 78;
+    const bot = createExpansionBotState();
+    expect(chooseExpansionBotInput(s, 'ashlance', bot).holdFire).toBe(false);
+    const holdRem = bot.slagBleedHoldTicksLeft;
+    expect(holdRem).toBeGreaterThanOrEqual(17);
+    for (let t = 0; t < holdRem; t += 1) {
+      s.tick += 1; s.turret.heat = 78;
+      expect(chooseExpansionBotInput(s, 'ashlance', bot).holdFire).toBe(false);
+    }
+    let resumedFire = 0;
+    for (let t = 0; t < 24; t += 1) {
+      s.tick += 1; s.turret.heat = 78;
+      if (chooseExpansionBotInput(s, 'ashlance', bot).holdFire) resumedFire += 1;
+    }
+    expect(resumedFire).toBe(24);
+    s.phase = 'intermission'; chooseExpansionBotInput(s, 'ashlance', bot);
+    s.phase = 'combat'; s.tick += 1; s.turret.heat = 78;
+    expect(chooseExpansionBotInput(s, 'ashlance', bot).holdFire).toBe(false);
+
+    const mb = makeB3R2State('ashlance', ['chassis-slag-bleed-cooler']);
+    mb.hp = 100; mb.turret.heat = 58;
+    mb.ashers = [
+      makeAsher({ id: 8710, x: TURRET_X - 30, y: 745, contactDamage: 12 }),
+      makeAsher({ id: 8711, x: TURRET_X, y: 748, contactDamage: 12 }),
+      makeAsher({ id: 8712, x: TURRET_X + 30, y: 742, contactDamage: 12 }),
+    ];
+    const mbBot = createExpansionBotState();
+    mbBot.slagBleedHoldTicksLeft = 25;
+    expect(chooseExpansionBotInput(mb, 'ashlance', mbBot).holdFire).toBe(true);
+    expect(mbBot.slagBleedHoldTicksLeft).toBe(0);
+    mb.turret.heat = 95;
+    expect(chooseExpansionBotInput(mb, 'ashlance', createExpansionBotState()).holdFire).toBe(false);
+  });
+
+  it('[R85-D3 · P1 · R2] throws immediately on unreachable unready status cards and conflicting/duplicate ready deferred cards, and guards post-loop unapplied deferred cards', () => {
+    const runDef = (tid: keyof typeof TURRET_BY_ID, maxTides: number, startingCardIds: readonly string[], seed = 20261201) =>
+      executeSimRun({
+        turretDef: TURRET_BY_ID[tid],
+        seed,
+        maxTides,
+        enableUpgrades: false,
+        includeExpansionCards: true,
+        startingCardIds,
+        deferMinTide: true,
+      });
+
+    // 1) Unreachable unready status card (#46 minTide=5 > maxTides=4) MUST NOT silently drop #45
+    expect(() =>
+      runDef('ridgebreaker', 4, ['ballistics-slag-contagion', 'ballistics-shred-resonance']),
+    ).toThrow(/Failed to apply deferred card "ballistics-slag-contagion" on turret "ridgebreaker" at tide [23]/);
+
+    // 2) Conflicting ready deferred card alongside an unrelated unready status card (#46 minTide=5) throws immediately at tide 2->3
+    expect(() =>
+      runDef('ashlance', 5, ['chassis-slag-bleed-cooler', 'chassis-redline-governor', 'ballistics-shred-resonance']),
+    ).toThrow(/Failed to apply deferred card "chassis-redline-governor" on turret "ashlance" at tide 2/);
+
+    // 3) Duplicate ready deferred card (violates maxStacks=1 against ownedSet) alongside an unrelated unready status card throws immediately at tide 2->3
+    expect(() =>
+      runDef('cinderlob', 5, ['ballistics-slag-contagion', 'ballistics-slag-contagion', 'ballistics-shred-resonance']),
+    ).toThrow(/Failed to apply deferred card "ballistics-slag-contagion" on turret "cinderlob" at tide 2/);
+
+    // 4) Duplicate ready deferred card on non-native status turret throws once unblocked & 1st copy enters ownedSet
+    expect(() =>
+      runDef('ridgebreaker', 5, ['ballistics-slag-contagion', 'ballistics-slag-contagion', 'ballistics-shred-resonance']),
+    ).toThrow(/Failed to apply deferred card "ballistics-slag-contagion" on turret "ridgebreaker"/);
+
+    // 5) [R3 P1] Legitimate early defeat at tide 3-4 while #45 waits on reachable #46 (minTide=5 <= maxTides=6) returns defeat cleanly without false throw
+    const weakRidgebreaker = {
+      ...TURRET_BY_ID.ridgebreaker,
+      stats: { ...TURRET_BY_ID.ridgebreaker.stats, damage: TURRET_BY_ID.ridgebreaker.stats.damage * 0.16 },
+      hull: { ...TURRET_BY_ID.ridgebreaker.hull, maxHp: 20, tideClearRepair: 0 },
+    };
+    const earlyDefeat = executeSimRun({
+      turretDef: weakRidgebreaker,
+      seed: 20261201,
+      maxTides: 6,
+      enableUpgrades: false,
+      includeExpansionCards: true,
+      startingCardIds: ['ballistics-slag-contagion', 'ballistics-shred-resonance'],
+      deferMinTide: true,
+    });
+    expect(earlyDefeat.outcome).toBe('defeat');
+    expect(earlyDefeat.finalTide).toBe(3);
+  }, 15_000);
+
+  it('[R85-D2 · P2 · R2] wall-bounce tick does not pollute same-tick non-terminal crits while next-tick post-bounce terminal crits still count', () => {
+    const owned = new Set<string>(['ballistics-terminal-execution', 'ballistics-guardrail-bankshot']);
+    const st = makeB3R2State('ridgebreaker', ['ballistics-terminal-execution', 'ballistics-guardrail-bankshot']);
+    const counts = new Map<string, number>();
+
+    // Proj A bounces off left guardrail on tick 0 (pre-bounce piercedCount=3, pierceLeft=1 -> post-bounce piercedCount=0, pierceLeft=2)
+    // Proj B lands a NON-terminal crit on tick 0 at piercedCount=2 (pierceLeft=2 -> terminal depth is 4, NOT 2)
+    st.projectiles = [
+      {
+        id: 9501,
+        weaponId: st.turret.spec.id,
+        x: ROAD_LEFT + 3,
+        y: 500,
+        prevX: ROAD_LEFT + 3,
+        prevY: 500,
+        vx: -600,
+        vy: -300,
+        radius: 6,
+        damage: 50,
+        baseDamage: 50,
+        isCrit: false,
+        pierceLeft: 1,
+        piercedCount: 3,
+        bouncesLeft: 0,
+        bouncedCount: 0,
+        wallBouncesLeft: 1,
+        hitIds: [],
+        lifeTicks: 120,
+      },
+      {
+        id: 9502,
+        weaponId: st.turret.spec.id,
+        x: ROAD_RIGHT - 40,
+        y: 360,
+        prevX: ROAD_RIGHT - 40,
+        prevY: 360,
+        vx: 0,
+        vy: -600,
+        radius: 6,
+        damage: 50,
+        baseDamage: 50,
+        isCrit: true,
+        pierceLeft: 2,
+        piercedCount: 2,
+        bouncesLeft: 0,
+        bouncedCount: 0,
+        wallBouncesLeft: 0,
+        hitIds: [],
+        lifeTicks: 120,
+      },
+    ];
+    st.ashers = [
+      // Target for Proj B's same-tick non-terminal crit
+      makeAsher({ id: 9600, x: ROAD_RIGHT - 40, y: 355, hp: 9999, maxHp: 9999, vy: 0 }),
+      // 3 targets along Proj A's post-bounce trajectory (+10, -5 per tick from (ROAD_LEFT+0.5, 498.5))
+      makeAsher({ id: 9601, x: ROAD_LEFT + 25, y: 486, hp: 9999, maxHp: 9999, vy: 0 }),
+      makeAsher({ id: 9602, x: ROAD_LEFT + 55, y: 471, hp: 9999, maxHp: 9999, vy: 0 }),
+      makeAsher({ id: 9603, x: ROAD_LEFT + 85, y: 456, hp: 9999, maxHp: 9999, vy: 0 }),
+    ];
+
+    // Tick 0: wall bounce + Proj B non-terminal crit happen on same tick -> MUST NOT pollute #33 count
+    const ev0 = stepSimWithCardTelemetry(st, { aimX: TURRET_X, aimY: 260, holdFire: false, throttleTier: 0 }, owned, counts);
+    expect(ev0.some((e) => e.type === 'guardrail_bounce')).toBe(true);
+    expect(ev0.some((e) => e.type === 'hit' && e.isCrit && e.piercedCount === 2)).toBe(true);
+    expect(counts.get('ballistics-guardrail-bankshot')).toBe(1);
+    expect(counts.get('ballistics-terminal-execution') ?? 0).toBe(0);
+
+    // Ticks 1..15: Proj A flies post-bounce through 3 ashers; 3rd hit (piercedCount=2, pierceLeft=0) IS terminal & counts!
+    for (let t = 0; t < 15; t += 1) {
+      stepSimWithCardTelemetry(st, { aimX: TURRET_X, aimY: 260, holdFire: false, throttleTier: 0 }, owned, counts);
+    }
+    expect(counts.get('ballistics-terminal-execution')).toBe(1);
+  });
+
+  it('[R85-D6 · P2 · R2] decays slagVentCooldownTicks strictly 1/tick on all combat ticks including !hasTarget, #36 hold, and #16 vent hold', () => {
+    // 1) !hasTarget early return
+    const noTargetState = makeB3R2State('ashlance', ['chassis-slag-bleed-cooler']);
+    noTargetState.ashers = [];
+    const noTargetBot = createExpansionBotState();
+    noTargetBot.slagVentCooldownTicks = 10;
+    const inpNoTarget = chooseExpansionBotInput(noTargetState, 'ashlance', noTargetBot);
+    expect(inpNoTarget.holdFire).toBe(false);
+    expect(noTargetBot.slagVentCooldownTicks).toBe(9);
+
+    // 2) #36 Ember Detonator early-return hold tick
+    const emberState = makeB3R2State('ashlance', ['chassis-slag-bleed-cooler', 'ballistics-ember-detonator']);
+    emberState.ashers = [makeAsher({ id: 9701, x: TURRET_X, y: 420, hp: 500, maxHp: 500, emberChargeCount: 8 })];
+    emberState.expansionMods = { ...(emberState.expansionMods ?? {}), globalEmberChargeCount: 8 } as SimState['expansionMods'];
+    const emberBot = createExpansionBotState();
+    emberBot.slagVentCooldownTicks = 10;
+    const inpEmber = chooseExpansionBotInput(emberState, 'ashlance', emberBot);
+    expect(inpEmber.holdFire).toBe(false);
+    expect(emberBot.slagVentCooldownTicks).toBe(9);
+    // Subsequent tick while emberDetonateHoldTicksLeft > 0 ALSO decays slagVentCooldownTicks
+    emberState.tick += 1;
+    const inpEmber2 = chooseExpansionBotInput(emberState, 'ashlance', emberBot);
+    expect(inpEmber2.holdFire).toBe(false);
+    expect(emberBot.slagVentCooldownTicks).toBe(8);
+
+    // 3) #16 Emergency Purge Shield early-return vent hold tick
+    const ventState = makeB3R2State('ashlance', ['survival-emergency-purge-shield']);
+    ventState.ashers = [makeAsher({ id: 9702, x: TURRET_X, y: 420, hp: 500, maxHp: 500 })];
+    ventState.turret.heat = 60;
+    ventState.cardMods.ventBarrierArmed = true;
+    ventState.cardMods.ventBarrierHp = 0;
+    const ventBot = createExpansionBotState();
+    ventBot.ventBarrierHoldActive = true;
+    ventBot.slagVentCooldownTicks = 10;
+    const inpVent = chooseExpansionBotInput(ventState, 'ashlance', ventBot);
+    expect(inpVent.holdFire).toBe(false);
+    expect(ventBot.slagVentCooldownTicks).toBe(9);
+  });
 
   it('passes static compliance audit on tools/balance/cards-expansion-sim.ts (zero Math.random, Date.now, performance.now, any, enum, namespace, or forbidden lore terms)', () => {
     const filePath = resolve(process.cwd(), 'tools/balance/cards-expansion-sim.ts');

@@ -1250,6 +1250,7 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
           fxGfx.clear();
           s.renderWorld(1);
           const sparkTris = fxGfx.triangles.filter((t) => {
+            if (t.color === 0x0d1015) return false;
             const cy = (t.y0 + t.y1 + t.y2) / 3;
             return Math.abs(cy - (DEFENSE_LINE_Y - 2)) <= 24;
           });
@@ -1786,6 +1787,7 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
         fxGfx.clear();
         s.renderWorld(1);
         const tris = fxGfx.triangles.filter((t) => {
+          if (t.color === 0x0d1015) return false;
           const cy = (t.y0 + t.y1 + t.y2) / 3;
           return Math.abs(cy - ringY) <= 32;
         });
@@ -1823,6 +1825,7 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
         fxGfx.clear();
         s.renderWorld(1);
         const tri = fxGfx.triangles.find((t) => {
+          if (t.color === 0x0d1015) return false;
           const cx = (t.x0 + t.x1 + t.x2) / 3;
           const cy = (t.y0 + t.y1 + t.y2) / 3;
           return Math.hypot(cx - ringX, cy - ringY) <= 28;

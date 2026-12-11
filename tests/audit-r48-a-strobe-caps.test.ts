@@ -483,7 +483,8 @@ describe('R48-A Closure: [R48-J2 · P0] HitFlashController & HordeSpecialFxContr
         expect(throttled.bright).toBe(false);
         expect(throttled.coreAlpha).toBe(0);
         expect(throttled.alpha).toBeGreaterThan(0.01);
-        expect(throttled.heatAlpha).toBeGreaterThan(0.01);
+        // [R86-F3] Throttled (!bright) volatile suppresses secondary heat ring (single outer ring amortized cross-pool by drawHordeSpecialFx)
+        expect(throttled.heatAlpha).toBe(0);
         samples.push({ label: 'volatile.ring', color: throttled.ringColor, alpha: throttled.alpha });
         samples.push({ label: 'volatile.heatRing', color: throttled.heatRingColor, alpha: throttled.heatAlpha });
         samples.push({ label: 'scene-volatile.ring@100%', color: 0xfba83c, alpha: throttled.alpha });

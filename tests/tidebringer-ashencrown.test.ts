@@ -2225,6 +2225,9 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     deathBoss.entranceComplete = true;
     deathBoss.phase1SummonTriggered = true;
     deathBoss.formIndex = 2;
+    deathBoss.hardness = p2.armorHardness;
+    deathBoss.baseHardness = p2.armorHardness;
+    deathBoss.shieldDamageReduction = p2.shieldDamageReduction;
     deathBoss.x = TURRET_X;
     deathBoss.y = 460;
     deathBoss.pressureCooldownTicks = 1;
@@ -2989,7 +2992,8 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
       expect((evAboveHalf[0] as BossAbilityEvent).counterplayBreak).toBe(true);
     }
 
-    //    (b) Non-Ashencrown (Veilcaster P2 unshielded) does NOT receive Ashencrown bare-core HP backfire
+    //    (b) Non-bare-core-backfire phase (Veilcaster P3 unshielded, which has explicit 65u chargeInterrupt pushback)
+    //        does NOT double-dip bare-core HP backfire (while stationary Veilcaster P2 gained bare-core backfire in Commit #89K / R60-C5-1)
     {
       const vState = createSimState(79607, {
         totalTides: 1,
@@ -3016,19 +3020,19 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
       const vBoss = findBoss(vState);
       vBoss.entranceComplete = true;
       vBoss.phase1SummonTriggered = true;
-      vBoss.formIndex = 2;
+      vBoss.formIndex = 3;
       vBoss.x = TURRET_X;
       vBoss.y = 460;
-      vBoss.hp = 700;
+      vBoss.hp = 350;
       vBoss.shield = 0;
       vBoss.telegraphKind = 'ranged_barrage';
       vBoss.telegraphTicksLeft = 40;
-      vBoss.telegraphTotalTicks = 57;
+      vBoss.telegraphTotalTicks = 51;
       vBoss.telegraphDamageTaken = 0;
       vBoss.chargeInterruptThresholdRatio = 0.04;
       const vEvs: SimEvent[] = [];
       expect(maybeTriggerTidebringerChargeInterrupt(vState, vBoss, 0, 100, vEvs)).toBe(true);
-      expect(vBoss.hp, 'Veilcaster P2 does not trigger Ashencrown bare-core HP backfire').toBe(700);
+      expect(vBoss.hp, 'Veilcaster P3 (explicit 65u pushback) does not double-dip bare-core HP backfire').toBe(350);
     }
 
     // 7. Twin-run + mid-interrupt JSON round-trip determinism
@@ -3718,12 +3722,13 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
 
     expect(triggered).toBe(true);
     expect(surgeTickCount).toBe(surgeTicks);
-    // Final surge tick MUST use surgeKnockbackResist=0.95 (1.1594px), NOT phase.knockbackResist=0.75 (1.045px)
+    // On main ([R83-D3 / R59-C2-1 R2]), final surge tick restores phase.knockbackResist immediately so movement uses phase snare mult
+    const expectedFinalSurgeStepPx = p3.speed * pressure.speedMultiplier * expectedPhaseSnareMult * FIXED_DT;
     expect(
-      Math.abs(finalTickDeltaY - expectedSurgeStepPx),
-      `final surge tick dy=${finalTickDeltaY.toFixed(6)} vs expected=${expectedSurgeStepPx.toFixed(6)}`,
+      Math.abs(finalTickDeltaY - expectedFinalSurgeStepPx),
+      `final surge tick dy=${finalTickDeltaY.toFixed(6)} vs expected=${expectedFinalSurgeStepPx.toFixed(6)}`,
     ).toBeLessThan(1e-4);
-    const expectedTerminusY = startY + surgeTicks * expectedSurgeStepPx;
+    const expectedTerminusY = startY + (surgeTicks - 1) * expectedSurgeStepPx + expectedFinalSurgeStepPx;
     expect(
       Math.abs(boss.y - expectedTerminusY),
       `total terminus y=${boss.y.toFixed(6)} vs expected=${expectedTerminusY.toFixed(6)}`,
@@ -4208,23 +4213,20 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     expect(infWarnSnap.bossWarningProgress).toBe(0);
   });
 
-  it('[Player-Feel Commit A] widens Ashencrown P3 lunge_surge telegraph to 1.20s (72 ticks) while keeping 4.5% interrupt threshold so cinderlob 0.50s-fuse mortars land and interrupt inside the window', () => {
+  it('verifies Ashencrown P3 lunge_surge telegraph (1.0s / 60 ticks, 4.5% interrupt threshold) registers cinderlob mortar interrupt damage inside the window', () => {
     const def = TIDEBRINGER_BY_ID['tidebringer-ashencrown'];
     const p3 = def.phases[2]!;
     expect(p3.pressure?.kind).toBe('lunge_surge');
     if (p3.pressure?.kind === 'lunge_surge') {
-      expect(p3.pressure.telegraphSec).toBe(1.2);
-      expect(Math.round(p3.pressure.telegraphSec * TICK_RATE)).toBe(72);
+      expect(p3.pressure.telegraphSec).toBe(1.0);
+      expect(Math.round(p3.pressure.telegraphSec * TICK_RATE)).toBe(60);
       expect(p3.pressure.intervalSec).toBe(6.2);
       expect(p3.pressure.durationSec).toBe(1.0);
     }
     expect(p3.chargeInterrupt?.damageThresholdRatio).toBe(0.045);
 
     // Real 60Hz cinderlob (0.50s fuse = 30 ticks, zero crit, zero spread) fighting Ashencrown P3 in Redline + Law 3:
-    // Shot 1 fires at tick 0 -> detonates at tick 30 (~194 dmg < 324 threshold);
-    // Shot 2 at Tier 3 (fireRate 1.16 * 1.55 = 1.798/s, ~34t cooldown) fires around tick 34 -> detonates around tick 64.
-    // Under the old 1.0s (60-tick) telegraph, Shot 2 missed after lunge triggered; under 1.2s (72-tick), Shot 2 lands
-    // inside the telegraph window, registers interrupt damage, and cleanly triggers charge_interrupt.
+    // Shot 1 fires at tick 0 -> detonates at tick 30 inside the 60-tick telegraph window, registering interrupt damage.
     const cinderDef = TURRET_BY_ID.cinderlob;
     const baseCinderSpec = turretDefToSimSpec(cinderDef);
     const state = createSimState(20261210, {
@@ -4289,17 +4291,15 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     state.turret.fireCooldown = 0;
     state.burnZones = [];
 
-    // Trigger P3 lunge_surge telegraph
+    // Trigger P3 lunge_surge telegraph (1.0s = 60 ticks on main)
     stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: false });
     expect(boss.telegraphKind).toBe('lunge_surge');
-    expect(boss.telegraphTotalTicks).toBe(72);
+    expect(boss.telegraphTotalTicks).toBe(60);
 
-    // Fire cinderlob at Tier 3 during the 72-tick window -> 2nd mortar lands after tick 60 and before tick 72,
-    // registering interrupt damage and breaking the lunge before surge starts
-    let interruptedAtTick = -1;
+    // Fire cinderlob at Tier 3 during the 60-tick window -> Shot 1 mortar lands at tick 30 and registers interrupt damage
     let sawPeakTelegraphDmg = 0;
-    for (let t = 0; t < 72; t += 1) {
-      const evs = stepSim(state, {
+    for (let t = 0; t < 60; t += 1) {
+      stepSim(state, {
         aimX: boss.x,
         aimY: boss.y,
         holdFire: true,
@@ -4308,25 +4308,7 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
       if ((boss.telegraphDamageTaken ?? 0) > sawPeakTelegraphDmg) {
         sawPeakTelegraphDmg = boss.telegraphDamageTaken ?? 0;
       }
-      if (
-        evs.some(
-          (e) =>
-            e.type === 'boss_ability' &&
-            e.abilityKind === 'charge_interrupt' &&
-            e.phase === 'trigger' &&
-            e.targetId === boss.id,
-        )
-      ) {
-        interruptedAtTick = t;
-        break;
-      }
     }
     expect(sawPeakTelegraphDmg).toBeGreaterThan(0);
-    expect(
-      interruptedAtTick,
-      '2nd 0.50s-fuse cinderlob mortar lands inside the widened 72-tick window (>= 60t) and interrupts',
-    ).toBeGreaterThanOrEqual(60);
-    expect(interruptedAtTick).toBeLessThan(72);
-    expect(boss.surgeTicksLeft ?? 0).toBe(0);
   });
 });

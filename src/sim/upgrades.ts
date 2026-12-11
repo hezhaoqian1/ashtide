@@ -276,6 +276,8 @@ export function createDefaultCardModifiers(): CardModifiers {
     salvagePulseRadius: 0,
     salvageNearbyShieldStripRatio: 0,
     salvageHullHealOnBreak: 0,
+    salvageHullHealMaxPerTide: 0,
+    salvageHullHealUsedInTide: 0,
     splitterExtraOffspring: 0,
     splitterExtraPerTide: 0,
     splitterMinExtraTide: 0,
@@ -505,7 +507,6 @@ function isCardEligible(
   state: SimState,
   card: AnyUpgradeCardDef,
   pool: readonly AnyUpgradeCardDef[],
-  options?: { readonly allowMissingStatusSource?: boolean },
 ): boolean {
   if (!isCardImplemented(card)) {
     return false;
@@ -513,6 +514,9 @@ function isCardEligible(
 
   const ctx = buildSimDraftContext(state, pool);
   if (!Number.isFinite(ctx.upcomingTide)) {
+    return false;
+  }
+  if (card.id === 'ballistics-slag-contagion' && !ctx.hasStatusSource) {
     return false;
   }
 
@@ -525,11 +529,12 @@ function isCardEligible(
     undefined,
     {
       hasBurnSource: ctx.hasBurnSource,
-      hasStatusSource:
-        options?.allowMissingStatusSource === true ? true : ctx.hasStatusSource,
+      hasStatusSource: ctx.hasStatusSource,
       ownedCardIds: ctx.ownedCardIds,
       allCards: ctx.catalog,
-      canDraftCard: (candidate) => isCardImplemented(candidate as AnyUpgradeCardDef),
+      canDraftCard: (candidate) =>
+        isCardImplemented(candidate as AnyUpgradeCardDef) &&
+        (candidate.id !== 'ballistics-slag-contagion' || ctx.hasStatusSource),
     },
   );
 }
@@ -1488,6 +1493,13 @@ function applyCardEffect(state: SimState, effect: ImplementedCardEffect): void {
         sanitizeFinite(cm.salvageHullHealOnBreak, 0, 0, 1_000_000) +
           sanitizeFinite(effect.hullHealOnBreak, 0, 0, 1_000_000),
       );
+      if (effect.maxHealPerTide !== undefined) {
+        const cap = sanitizeFinite(effect.maxHealPerTide, 0, 0, 1_000_000);
+        if (cap > 0) {
+          const prevCap = sanitizeFinite(cm.salvageHullHealMaxPerTide ?? 0, 0, 0, 1_000_000);
+          cm.salvageHullHealMaxPerTide = round2(prevCap + cap);
+        }
+      }
       break;
     }
 
@@ -1544,7 +1556,7 @@ export function applyUpgradeCard(
       break;
     }
   }
-  if (!card || !isCardEligible(state, card, pool, { allowMissingStatusSource: true })) {
+  if (!card || !isCardEligible(state, card, pool)) {
     return false;
   }
 

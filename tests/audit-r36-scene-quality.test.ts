@@ -473,7 +473,7 @@ vi.mock('phaser', () => ({
   },
 }));
 
-import { AshtideScene } from '../src/game/AshtideScene.ts';
+import { AshtideScene, lerpColorMonotonic } from '../src/game/AshtideScene.ts';
 
 interface BrightSlotAccess {
   active: boolean;
@@ -806,15 +806,16 @@ describe('R36-B1 Scene Quality Audit Regressions (R36-F1, R37-2/3a/4/D2/D3, R38-
     fxGfx.clear();
     s.renderWorld(1);
     expect(fxGfx.strokePathCalls).toBe(0);
-    // Throttled entries stay visibly rendered in steady Flash-OFF colors with ZERO Flash-ON peak strobe hues!
-    expect(fxGfx.triangles.some((t) => t.color === 0x8ac4e3)).toBe(true); // bankshot steady core
+    // Throttled entries stay visibly rendered in single-layer Flash-OFF colors with ZERO overlapping inner/core or Flash-ON peak strobe hues!
+    expect(fxGfx.triangles.some((t) => t.color === 0x72b8de)).toBe(true); // bankshot single-layer Flash-OFF rays ([R84-F1])
+    expect(fxGfx.triangles.some((t) => t.color === 0x8ac4e3)).toBe(false); // bankshot overlapping core omitted when throttled
     expect(fxGfx.triangles.some((t) => t.color === 0xdff4ff)).toBe(false);
     expect(fxGfx.triangles.some((t) => t.color === 0xf88c92)).toBe(true); // overkill/ember steady ring
     expect(fxGfx.triangles.some((t) => t.color === 0xffb4ba)).toBe(false);
     expect(fxGfx.triangles.some((t) => t.color === 0xffd596)).toBe(false);
     expect(fxGfx.triangles.some((t) => t.color === 0xf69248)).toBe(true); // fuel_air steady outer ring
     expect(fxGfx.triangles.some((t) => t.color === 0xffb86e)).toBe(false);
-    expect(fxGfx.triangles.some((t) => t.color === 0xdca244)).toBe(true); // fuel_air steady inner glow
+    expect(fxGfx.triangles.some((t) => t.color === 0xdca244)).toBe(false); // fuel_air overlapping inner glow omitted when throttled ([R82-F3])
     expect(fxGfx.triangles.some((t) => t.color === 0xffe082)).toBe(false);
 
     // 3. Advance another 200ms (total 400ms >= 340ms): cooldowns hit 0 -> recover bright = true
@@ -862,27 +863,40 @@ describe('R36-B1 Scene Quality Audit Regressions (R36-F1, R37-2/3a/4/D2/D3, R38-
       expect(s.emberBurstBrightCooldownMs).toBe(340);
       expect(s.fuelAirBrightCooldownMs).toBe(340);
     };
-    const expectAllZero = (ctx: string) => {
-      expect(s.bankshotBrightCooldownMs, `${ctx}: bankshot`).toBe(0);
-      expect(s.overkillBrightCooldownMs, `${ctx}: overkill`).toBe(0);
-      expect(s.emberBurstBrightCooldownMs, `${ctx}: ember`).toBe(0);
-      expect(s.fuelAirBrightCooldownMs, `${ctx}: fuelAir`).toBe(0);
+    const expectAll = (ctx: string, expected: number) => {
+      expect(s.bankshotBrightCooldownMs, `${ctx}: bankshot`).toBe(expected);
+      expect(s.overkillBrightCooldownMs, `${ctx}: overkill`).toBe(expected);
+      expect(s.emberBurstBrightCooldownMs, `${ctx}: ember`).toBe(expected);
+      expect(s.fuelAirBrightCooldownMs, `${ctx}: fuelAir`).toBe(expected);
     };
 
+    // [R68-P1-1] Live transitions preserve active 340ms cooldowns; direct reset & shutdown zero all
     s.enterUpgradePhase();
-    expectAllZero('enterUpgradePhase');
+    expectAll('enterUpgradePhase', 340);
 
+    s.bankshotBrightCooldownMs = 0;
+    s.overkillBrightCooldownMs = 0;
+    s.emberBurstBrightCooldownMs = 0;
+    s.fuelAirBrightCooldownMs = 0;
     rearmAll(42);
     s.freezeEndPhaseVisuals('victory');
-    expectAllZero('freezeEndPhaseVisuals');
+    expectAll('freezeEndPhaseVisuals', 340);
 
+    s.bankshotBrightCooldownMs = 0;
+    s.overkillBrightCooldownMs = 0;
+    s.emberBurstBrightCooldownMs = 0;
+    s.fuelAirBrightCooldownMs = 0;
     rearmAll(48);
     s.startNewRun(4242);
-    expectAllZero('startNewRun');
+    expectAll('startNewRun', 340);
 
+    s.bankshotBrightCooldownMs = 0;
+    s.overkillBrightCooldownMs = 0;
+    s.emberBurstBrightCooldownMs = 0;
+    s.fuelAirBrightCooldownMs = 0;
     rearmAll(54);
     s.events.emit('shutdown');
-    expectAllZero('shutdown');
+    expectAll('shutdown', 0);
   });
 
   it('[R38-2 · P0] clamps hit/redline/shield-block impactRings and shield_discharge repeats to <= 2.94 Hz (340ms) with calm ΔL < 0.09 throttled rendering and no mid-decay flashMs re-snap', () => {
@@ -1044,16 +1058,16 @@ describe('R36-B1 Scene Quality Audit Regressions (R36-F1, R37-2/3a/4/D2/D3, R38-
       }
     }
 
-    // Lifecycle resets clear hitImpactRingBrightCooldownMs
+    // [R68-P1-1] Live transitions preserve hitImpactRingBrightCooldownMs; shutdown zeroes it
     s.hitImpactRingBrightCooldownMs = 200;
     s.enterUpgradePhase();
-    expect(s.hitImpactRingBrightCooldownMs).toBe(0);
+    expect(s.hitImpactRingBrightCooldownMs).toBe(200);
     s.hitImpactRingBrightCooldownMs = 200;
     s.freezeEndPhaseVisuals('defeat');
-    expect(s.hitImpactRingBrightCooldownMs).toBe(0);
+    expect(s.hitImpactRingBrightCooldownMs).toBe(200);
     s.hitImpactRingBrightCooldownMs = 200;
     s.startNewRun(888);
-    expect(s.hitImpactRingBrightCooldownMs).toBe(0);
+    expect(s.hitImpactRingBrightCooldownMs).toBe(200);
     s.hitImpactRingBrightCooldownMs = 200;
     s.events.emit('shutdown');
     expect(s.hitImpactRingBrightCooldownMs).toBe(0);
@@ -1569,13 +1583,17 @@ describe('R36-B1 Scene Quality Audit Regressions (R36-F1, R37-2/3a/4/D2/D3, R38-
         sw.elapsedMs = Math.round((1 - fade) * sw.lifeMs * 1000) / 1000;
         fxGfx.clear();
         s.renderWorld(1);
-        const tri = fxGfx.triangles.find((t) => t.color === 0xb6c5d6 || t.color === 0xfbbf24)!;
+        const tri = fxGfx.triangles.find((t) => {
+          const cy = (t.y0 + t.y1 + t.y2) / 3;
+          return cy >= 360 && cy <= 420 && t.color !== 0x1f242d && t.color !== 0x0d1015 && t.color !== 0xfef3c7;
+        })!;
         expect(tri, `chainSweep arc fade=${fade} @ ${tier.label}`).toBeDefined();
         sweepSamples.push({ label: tier.label, color: tri.color, alpha: tri.alpha });
       }
       if (fade === 1.0) {
         expect(sweepSamples[0]!.color).toBe(0xb6c5d6);
         expect(sweepSamples[0]!.alpha).toBeCloseTo(0.74, 5);
+        expect(sweepSamples[sweepSamples.length - 1]!.color).toBe(0xfbbf24);
         const bwMetrics = directCompositeMetrics(sweepSamples[0]!.color, sweepSamples[0]!.alpha, SURFACE_BW33_OFF);
         expect(bwMetrics.crFloat, 'chainSweep 0% vs bw#33 float CR >= 3.05').toBeGreaterThanOrEqual(3.05);
         expect(bwMetrics.cr8Bit, 'chainSweep 0% vs bw#33 8-bit CR >= 3.05').toBeGreaterThanOrEqual(3.05);
@@ -1618,11 +1636,12 @@ describe('R36-B1 Scene Quality Audit Regressions (R36-F1, R37-2/3a/4/D2/D3, R38-
         fxGfx.clear();
         s.drawTurret(worldGfx, fxGfx, -Math.PI / 2, 0);
         const redlineFlashHex =
-          (((Math.round(0xf0 + (0xff - 0xf0) * tier.flashIntensity) << 16) |
+          (((Math.round(0xe8 + (0xff - 0xe8) * tier.flashIntensity) << 16) |
             (Math.round(0x7a + (0x8c - 0x7a) * tier.flashIntensity) << 8) |
             Math.round(0x38 + (0x3a - 0x38) * tier.flashIntensity)) >>>
           0);
-        const expected = tier.flashEnabled ? (inRedline ? redlineFlashHex : 0xf59e0b) : (inRedline ? 0xe87a38 : 0xd99226);
+        const normalFlashHex = lerpColorMonotonic(0xd99226, 0xf59e0b, tier.flashIntensity);
+        const expected = tier.flashEnabled ? (inRedline ? redlineFlashHex : normalFlashHex) : (inRedline ? 0xe87a38 : 0xd99226);
         const tri = fxGfx.triangles.find((t) => t.color === expected)!;
         expect(tri, `muzzleFlash redline=${inRedline} @ ${tier.label}`).toBeDefined();
         mSamples.push({ label: tier.label, color: tri.color, alpha: tri.alpha });

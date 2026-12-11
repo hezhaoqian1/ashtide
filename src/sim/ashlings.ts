@@ -156,25 +156,78 @@ export function computeAshlingEffectiveHardness(
 }
 
 /**
+ * Resolves the `EXPANSION_TIDE_REPLACEMENTS` lookup key for a tide number.
+ * - Non-finite tides: `undefined`.
+ * - Explicit own keys in `EXPANSION_TIDE_REPLACEMENTS` (authored T6..T20 and synthetic overrides):
+ *   exact truncated tide key (100% bit-identical for all `tide <= 20`).
+ * - Endless Mode (`tide > 20`): falls back to key `20` so all 6 expansion species (`#7..#12`)
+ *   continue pairing cleanly with `TIDES[19]` (`Tide 20`) on every Endless tide (`21..1000`).
+ */
+export function resolveExpansionTideReplacementKey(tideNumber: number): number | undefined {
+  if (!Number.isFinite(tideNumber)) {
+    return undefined;
+  }
+  const tide = Math.trunc(tideNumber);
+  if (hasOwn.call(EXPANSION_TIDE_REPLACEMENTS, tide)) {
+    return tide;
+  }
+  if (tide > 20 && hasOwn.call(EXPANSION_TIDE_REPLACEMENTS, 20)) {
+    return 20;
+  }
+  return undefined;
+}
+
+/**
+ * Resolves the non-Boss Endless pacing reference key in `EXPANSION_TIDE_REPLACEMENTS` (`16..19`)
+ * whose `startDelaySec` / `intervalSec` cadence matches `EXPANSION_ELITE_SCHEDULE[16..19]`.
+ * - Non-finite tides, authored tides (`tide <= 20`), explicit own replacement overrides, and
+ *   Endless Boss tides (`tide % 5 === 0`, which keep T20 Boss-entrance `2.0..4.6s` clearance):
+ *   returns `undefined` (100% bit-identical for all `tide <= 20` and Boss Endless tides).
+ * - Endless non-Boss tides (`tide > 20 && tide % 5 !== 0`) falling back to key `20`:
+ *   returns `16 + ((tide - 21) % 5)` when that own key exists in `EXPANSION_TIDE_REPLACEMENTS`.
+ */
+export function resolveEndlessNonBossPacingKey(tideNumber: number): number | undefined {
+  if (!Number.isFinite(tideNumber)) {
+    return undefined;
+  }
+  const tide = Math.trunc(tideNumber);
+  if (
+    tide <= 20 ||
+    tide % 5 === 0 ||
+    hasOwn.call(EXPANSION_TIDE_REPLACEMENTS, tide) ||
+    !hasOwn.call(EXPANSION_TIDE_REPLACEMENTS, 20)
+  ) {
+    return undefined;
+  }
+  const cycleKey = 16 + ((tide - 21) % 5);
+  return hasOwn.call(EXPANSION_TIDE_REPLACEMENTS, cycleKey) ? cycleKey : undefined;
+}
+
+/**
  * Applies expansion tide spawn-group replacements deterministically (pure function).
  * Per-species Yield-to-SSOT guard:
  * - Only positive finite `count` entries in `baseGroups` mark a species as already present (zero-count
  *   or non-finite stubs never block injection and are omitted from resolved output).
- * - If every valid group in `rule.addGroups` is already present in `baseGroups`, returns `baseGroups`
- *   untouched by exact reference identity.
- * - If only SOME expansion species in `rule.addGroups` / `rule.introducedIds` are already present
- *   (incremental multi-species SSOT merge on T8–T20), adds ONLY unmerged groups (zero duplication),
- *   shields already-present expansion species from deduction, and scales `reduceCounts` proportionally
- *   to the remaining unmerged spawn volume with strict positive-integer count guarantees.
+ * - If every valid expansion species in `rule.addGroups` (entries belonging to
+ *   `EXPANSION_ASHLING_BY_ID` or `rule.introducedIds`) is already present in `baseGroups`,
+ *   returns `baseGroups` untouched by exact reference identity — even when `rule.addGroups`
+ *   carries an extra non-expansion helper host slot (e.g. Commit E12 `ash-mite: 1` on
+ *   T11/14/16/17).
+ * - If only SOME expansion species in `rule.addGroups` are already present (incremental
+ *   multi-species SSOT merge on T8–T20, including carryover species not in `introducedIds`),
+ *   adds ONLY unmerged groups (zero duplication), shields already-present expansion species
+ *   from deduction, and scales `reduceCounts` proportionally to the remaining unmerged spawn
+ *   volume with strict positive-integer count guarantees.
  */
 export function resolveExpansionTideSpawnGroups(
   tideNumber: number,
   baseGroups: readonly DataTideSpawnGroup[],
 ): readonly DataTideSpawnGroup[] {
-  if (!Number.isFinite(tideNumber)) {
+  const ruleKey = resolveExpansionTideReplacementKey(tideNumber);
+  if (ruleKey === undefined) {
     return baseGroups;
   }
-  const rule = EXPANSION_TIDE_REPLACEMENTS[Math.trunc(tideNumber)];
+  const rule = EXPANSION_TIDE_REPLACEMENTS[ruleKey];
   if (rule === undefined) {
     return baseGroups;
   }
@@ -200,10 +253,39 @@ export function resolveExpansionTideSpawnGroups(
     }
   }
 
+  const pacingKey = resolveEndlessNonBossPacingKey(tideNumber);
+  const pacingRule = pacingKey !== undefined ? EXPANSION_TIDE_REPLACEMENTS[pacingKey] : undefined;
+  let pacingById: Record<string, DataTideSpawnGroup> | undefined;
+  if (pacingRule !== undefined) {
+    pacingById = Object.create(null) as Record<string, DataTideSpawnGroup>;
+    for (let i = 0; i < pacingRule.addGroups.length; i += 1) {
+      const pg = pacingRule.addGroups[i]!;
+      if (
+        !hasOwn.call(pacingById, pg.ashlingId) &&
+        Number.isFinite(pg.startDelaySec) &&
+        pg.startDelaySec >= 0 &&
+        Number.isFinite(pg.intervalSec) &&
+        pg.intervalSec > 0
+      ) {
+        pacingById[pg.ashlingId] = pg;
+      }
+    }
+  }
+
+  // Per-species filtering of rule.addGroups. Also track expansion species separately from
+  // non-expansion helper host slots (e.g. Commit E12 ash-mite:1 on T11/14/16/17) so full
+  // expansion SSOT merges yield by exact reference without double-deducting base species
+  // [AUD8-05], pre-existing non-expansion helper species never trigger false partial-merge
+  // under-deduction [f98a6b61 DEF-3], and partial multi-species merges with carryover
+  // expansion addGroups still inject the remaining unmerged expansion species.
   const filteredAddGroups: DataTideSpawnGroup[] = [];
   const seenAddIds: Record<string, true> = {};
   let totalRuleAddCount = 0;
   let filteredAddCount = 0;
+  let totalExpansionAddGroups = 0;
+  let unmergedExpansionAddGroups = 0;
+  let totalExpansionAddCount = 0;
+  let filteredExpansionAddCount = 0;
   for (let i = 0; i < rule.addGroups.length; i += 1) {
     const added = rule.addGroups[i]!;
     if (!Number.isFinite(added.count) || added.count <= 0) {
@@ -215,26 +297,61 @@ export function resolveExpansionTideSpawnGroups(
     }
     seenAddIds[added.ashlingId] = true;
     totalRuleAddCount += addCount;
+    const isExpansionAddSpecies =
+      hasOwn.call(EXPANSION_ASHLING_BY_ID, added.ashlingId) ||
+      hasOwn.call(seenIntroduced, added.ashlingId);
+    if (isExpansionAddSpecies) {
+      totalExpansionAddGroups += 1;
+      totalExpansionAddCount += addCount;
+    }
     if (!hasOwn.call(presentIds, added.ashlingId)) {
+      const pacingGroup =
+        pacingById !== undefined && hasOwn.call(pacingById, added.ashlingId)
+          ? pacingById[added.ashlingId]
+          : undefined;
+      const nextStartDelaySec =
+        pacingGroup !== undefined ? pacingGroup.startDelaySec : added.startDelaySec;
+      const nextIntervalSec =
+        pacingGroup !== undefined ? pacingGroup.intervalSec : added.intervalSec;
+      const unchanged =
+        addCount === added.count &&
+        nextStartDelaySec === added.startDelaySec &&
+        nextIntervalSec === added.intervalSec;
       filteredAddGroups.push(
-        addCount === added.count
+        unchanged
           ? added
           : {
               ...added,
               count: addCount,
+              startDelaySec: nextStartDelaySec,
+              intervalSec: nextIntervalSec,
             },
       );
       filteredAddCount += addCount;
+      if (isExpansionAddSpecies) {
+        unmergedExpansionAddGroups += 1;
+        filteredExpansionAddCount += addCount;
+      }
     }
   }
 
-  if (filteredAddGroups.length === 0) {
+  if (
+    filteredAddGroups.length === 0 ||
+    (totalExpansionAddGroups > 0 && unmergedExpansionAddGroups === 0)
+  ) {
     return baseGroups;
   }
 
-  const isPartialMerge = alreadyPresentIntroduced > 0 || filteredAddCount < totalRuleAddCount;
+  const ratioTotalAddCount =
+    totalExpansionAddGroups > 0 ? totalExpansionAddCount : totalRuleAddCount;
+  const ratioFilteredAddCount =
+    totalExpansionAddGroups > 0 ? filteredExpansionAddCount : filteredAddCount;
+  const isPartialMerge =
+    alreadyPresentIntroduced > 0 || ratioFilteredAddCount < ratioTotalAddCount;
   const reduceRatio =
-    isPartialMerge && totalRuleAddCount > 0 ? clampUnit(filteredAddCount / totalRuleAddCount) : 1;
+    isPartialMerge && ratioTotalAddCount > 0
+      ? clampUnit(ratioFilteredAddCount / ratioTotalAddCount)
+      : 1;
 
   const remainingReduce: Record<string, number> = {};
   const matchingGroupCounts: Record<string, number> = {};
@@ -337,7 +454,8 @@ export function resolveExpansionTideSpawnGroups(
     }
   }
 
-  const resolved: DataTideSpawnGroup[] = [];
+  const nextCounts = new Int32Array(baseGroups.length);
+  let hasOverflow = false;
   for (let i = 0; i < baseGroups.length; i += 1) {
     const group = baseGroups[i]!;
     const safeCount =
@@ -349,28 +467,84 @@ export function resolveExpansionTideSpawnGroups(
     const toReduce = hasOwn.call(remainingReduce, id) ? remainingReduce[id]! : 0;
     if (toReduce > 0) {
       const remainingMatches = Math.max(1, matchingGroupCounts[id] ?? 1);
-      // Distribute deductions evenly across twin symmetric spawn groups (e.g. T15-T20 twin ash-dragger)
+      // Pass 1: distribute deductions evenly across twin symmetric spawn groups (e.g. T15-T20 twin ash-dragger)
       const fairShare = Math.ceil(toReduce / remainingMatches);
       const deducted = Math.min(safeCount, fairShare);
-      remainingReduce[id] = toReduce - deducted;
+      const nextRemaining = toReduce - deducted;
+      remainingReduce[id] = nextRemaining;
       matchingGroupCounts[id] = remainingMatches - 1;
-      const nextCount = safeCount - deducted;
-      if (nextCount > 0) {
-        resolved.push({
-          ...group,
-          count: nextCount,
-        });
+      nextCounts[i] = safeCount - deducted;
+      if (remainingMatches - 1 === 0 && nextRemaining > 0) {
+        hasOverflow = true;
       }
     } else {
-      resolved.push(
-        safeCount === group.count
-          ? group
-          : {
-              ...group,
-              count: safeCount,
-            },
-      );
+      nextCounts[i] = safeCount;
     }
+  }
+
+  // Pass 2+: deterministic overflow sweep runs ONLY when a smaller trailing group exhausted
+  // before absorbing its fairShare, eliminating deduction underflow on asymmetric group sizes.
+  while (hasOverflow) {
+    hasOverflow = false;
+    const overflowKeys = Object.keys(remainingReduce);
+    for (let k = 0; k < overflowKeys.length; k += 1) {
+      matchingGroupCounts[overflowKeys[k]!] = 0;
+    }
+    for (let i = 0; i < baseGroups.length; i += 1) {
+      const remCount = nextCounts[i]!;
+      if (remCount <= 0) {
+        continue;
+      }
+      const id = baseGroups[i]!.ashlingId;
+      if (hasOwn.call(remainingReduce, id) && remainingReduce[id]! > 0) {
+        matchingGroupCounts[id] = (matchingGroupCounts[id] ?? 0) + 1;
+      }
+    }
+    let madeProgress = false;
+    for (let i = 0; i < baseGroups.length; i += 1) {
+      const remCount = nextCounts[i]!;
+      if (remCount <= 0) {
+        continue;
+      }
+      const id = baseGroups[i]!.ashlingId;
+      const toReduce = hasOwn.call(remainingReduce, id) ? remainingReduce[id]! : 0;
+      if (toReduce <= 0) {
+        continue;
+      }
+      const remainingMatches = Math.max(1, matchingGroupCounts[id] ?? 1);
+      const fairShare = Math.ceil(toReduce / remainingMatches);
+      const extra = Math.min(remCount, fairShare);
+      if (extra > 0) {
+        nextCounts[i] = remCount - extra;
+        const nextRemaining = toReduce - extra;
+        remainingReduce[id] = nextRemaining;
+        matchingGroupCounts[id] = remainingMatches - 1;
+        madeProgress = true;
+        if (remainingMatches - 1 === 0 && nextRemaining > 0) {
+          hasOverflow = true;
+        }
+      }
+    }
+    if (!madeProgress) {
+      break;
+    }
+  }
+
+  const resolved: DataTideSpawnGroup[] = [];
+  for (let i = 0; i < baseGroups.length; i += 1) {
+    const nextCount = nextCounts[i]!;
+    if (nextCount <= 0) {
+      continue;
+    }
+    const group = baseGroups[i]!;
+    resolved.push(
+      nextCount === group.count
+        ? group
+        : {
+            ...group,
+            count: nextCount,
+          },
+    );
   }
 
   for (let i = 0; i < filteredAddGroups.length; i += 1) {
@@ -615,8 +789,10 @@ export function isEliteAffixAllowedOnTide(
  *   with `50%` DR on unshielded species) and strictly non-downgrading hardness (`base >= 0.85` kept).
  * - Scales existing shields cleanly whenever an affix sets `shieldMultiplier` (`'bastion'` 1.3x,
  *   `'surge'` 1.2x, `'fission'` 1.2x on shielded species while leaving unshielded units at 0 shield).
- * - Applies non-downgrading `kbResistFloor` (`'scorch-wake'` 0.25, `'surge'` 0.35, `'bastion'` 0.75)
- *   and optional tide-scaled `hpFloorAtBaseScale` (`'scorch-wake'` 32, leaving heavy units untouched).
+ * - Applies non-downgrading `kbResistFloor` (`'scorch-wake'` 0.25, `'surge'` 0.35, `'bastion'` 0.75),
+ *   optional tide-scaled `hpFloorAtBaseScale` (`'scorch-wake'` 32, leaving heavy units untouched),
+ *   and optional `rewardFloor` (`'fission'` 7, lifting `#2 ash-mite` `3 -> 7` for exact 1:1 scrap parity
+ *   while leaving higher-reward hosts like `#11 cinder-brood` and `#4 ember-spitter` untouched).
  * - Leaves `turretHeatOnHit` untouched on the spec so `'scorch-wake'` applies SSOT `breachHeatBonus`
  *   (`+12`) strictly on contact breach and `nearDeathHeatBonus` (`+8`) on near-zone combat kills
  *   (`y >= nearDeathMinY`) without ever double-dipping ranged spit heat on synthetic fixtures.
@@ -714,7 +890,13 @@ export function applyEliteAffixToSpec(
     Number.isFinite(spec.radius) && spec.radius > 0 ? Math.min(200, Math.max(1, spec.radius)) : 12;
   const contactDamage =
     Number.isFinite(spec.contactDamage) && spec.contactDamage >= 0 ? spec.contactDamage : 0;
-  const reward = Number.isFinite(spec.reward) && spec.reward >= 0 ? Math.trunc(spec.reward) : 0;
+  const baseReward = Number.isFinite(spec.reward) && spec.reward >= 0 ? Math.trunc(spec.reward) : 0;
+  const reward =
+    affix.rewardFloor !== undefined &&
+    Number.isFinite(affix.rewardFloor) &&
+    affix.rewardFloor > 0
+      ? Math.max(baseReward, Math.min(1_000_000, Math.round(affix.rewardFloor)))
+      : baseReward;
 
   let speed = Number.isFinite(spec.speed) && spec.speed >= 0 ? spec.speed : 0;
   if (

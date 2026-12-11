@@ -906,11 +906,7 @@ describe('Core Sim Draft Engine v2 wiring (src/sim/upgrades.ts -> src/data/draft
   });
 
   it('13. [R10-AUD-1] preserves Batch 3A/3B 50-card pool across structuredClone, enforces reverse conflicts on subset/default pools, and classifies Batch 3A/3B as expansion cards for dry-streak pity', () => {
-    const full50: readonly AnyUpgradeCardDef[] = [
-      ...ALL_UPGRADE_CARDS,
-      ...BATCH3A_EXPANSION_CARDS,
-      ...BATCH3B_EXPANSION_CARDS,
-    ];
+    const full50: readonly AnyUpgradeCardDef[] = [...ALL_UPGRADE_CARDS];
     expect(full50.length).toBe(50);
 
     // 1) Post-structuredClone pool reconstruction must keep all 50 cards (not truncate to 40)

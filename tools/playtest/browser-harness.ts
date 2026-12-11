@@ -4,6 +4,7 @@ import {
   ALL_UPGRADE_CARDS,
   BATCH3A_CARD_BY_ID,
   BATCH3A_EXPANSION_CARDS,
+  BATCH3B_CARD_BY_ID,
   BATCH3B_EXPANSION_CARDS,
   EXPANSION_CARD_BY_ID,
 } from '../../src/data/cardsExpansion.ts';
@@ -65,13 +66,30 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
   const cryo = BATCH3A_CARD_BY_ID['chassis-cryo-inversion-core']?.ruleHook.effects.find(
     (e) => e.kind === 'cryo_inversion_redline',
   );
+  const weldDrone = BATCH3A_CARD_BY_ID['survival-weld-drone-bay']?.ruleHook.effects.find(
+    (e) => e.kind === 'weld_drone_bay',
+  );
+  const slagBleed = BATCH3B_CARD_BY_ID['chassis-slag-bleed-cooler']?.ruleHook.effects.find(
+    (e) => e.kind === 'slag_bleed_heat_band',
+  );
+  const chokeBore = BATCH3B_CARD_BY_ID['chassis-choke-bore-sabot']?.ruleHook.effects.find(
+    (e) => e.kind === 'choke_bore_sabot',
+  );
+  const bulkhead = BATCH3B_CARD_BY_ID['survival-emergency-bulkhead']?.ruleHook.effects.find(
+    (e) => e.kind === 'emergency_bulkhead_last_stand',
+  );
+  const casingBypass = EXPANSION_CARD_BY_ID['ballistics-casing-bypass']?.ruleHook.effects.find(
+    (e) => e.kind === 'casing_bypass_core',
+  );
   const scorchWakeAffix = ASHLING_ELITE_AFFIX_BY_ID['scorch-wake'];
   const surgeAffix = ASHLING_ELITE_AFFIX_BY_ID.surge;
-  const fullCardCatalog = [
-    ...ALL_UPGRADE_CARDS,
-    ...BATCH3A_EXPANSION_CARDS,
-    ...BATCH3B_EXPANSION_CARDS,
-  ];
+  const fullCardCatalog = Array.from(
+    new Map(
+      [...ALL_UPGRADE_CARDS, ...BATCH3A_EXPANSION_CARDS, ...BATCH3B_EXPANSION_CARDS].map(
+        (card) => [card.id, card] as const,
+      ),
+    ).values(),
+  );
   return {
     adrenalineFireRatePer10PctMissing:
       adr?.kind === 'missing_hp_overdrive' ? adr.fireRatePer10PctMissing : 0.13,
@@ -88,17 +106,17 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
         ? sniper.farThreshold * ROAD_TO_WORLD_SCALE
         : 650 * ROAD_TO_WORLD_SCALE,
     quenchCoolFireRateMult:
-      quench?.kind === 'quench_discharge_cone' ? quench.coolTierFireRateMultiplier : 0.45,
+      quench?.kind === 'quench_discharge_cone' ? quench.coolTierFireRateMultiplier : 0.55,
     quenchCooldownTicks:
       quench?.kind === 'quench_discharge_cone' ? Math.round(quench.cooldownSec * 60) : 288,
     quenchRecoveryTicks:
-      quench?.kind === 'quench_discharge_cone' ? Math.round(quench.recoveryDurationSec * 60) : 87,
+      quench?.kind === 'quench_discharge_cone' ? Math.round(quench.recoveryDurationSec * 60) : 42,
     quenchRangePx:
       quench?.kind === 'quench_discharge_cone'
         ? quench.rangeRoadUnits * ROAD_TO_WORLD_SCALE
-        : 420 * ROAD_TO_WORLD_SCALE,
+        : 340 * ROAD_TO_WORLD_SCALE,
     quenchConeHalfAngleDeg:
-      quench?.kind === 'quench_discharge_cone' ? quench.coneHalfAngleDeg : 20,
+      quench?.kind === 'quench_discharge_cone' ? quench.coneHalfAngleDeg : 12,
     fuelAirHeatMult:
       fuelAir?.kind === 'scorch_fuel_air_blast' ? fuelAir.heatPerShotMultiplier : 1.08,
     fuelAirBlastRadiusMult:
@@ -112,7 +130,7 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
     killVentPassiveCoolMult:
       killVent?.kind === 'kill_heat_vent' ? killVent.passiveCoolMultiplier : 0.66,
     coolingFinsCoolRateBonus:
-      coolingFins?.kind === 'cooling_capacity' ? coolingFins.coolRateBonusRatio : 0.017,
+      coolingFins?.kind === 'cooling_capacity' ? coolingFins.coolRateBonusRatio : 0.007,
     trifurcateDamageMult:
       trifurcate?.kind === 'split_projectile' ? trifurcate.damageMultiplier : 0.42,
     slagMineMortarFuseAddSec:
@@ -120,24 +138,54 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
     vacuumSlipstreamHeatMult:
       vacuumSlip?.kind === 'vacuum_slipstream_lane' ? vacuumSlip.heatPerShotMultiplier : 1.06,
     coldBoreColdThreshold:
-      coldBore?.kind === 'cold_bore_burst' ? coldBore.coldThreshold : 25,
+      coldBore?.kind === 'cold_bore_burst' ? coldBore.coldThreshold : 28,
     coldBoreHotThreshold:
-      coldBore?.kind === 'cold_bore_burst' ? coldBore.hotThreshold : 50,
+      coldBore?.kind === 'cold_bore_burst' ? coldBore.hotThreshold : 48,
     coldBorePassiveCoolMult:
-      coldBore?.kind === 'cold_bore_burst' ? coldBore.passiveCoolMultiplier : 0.9,
+      coldBore?.kind === 'cold_bore_burst' ? coldBore.passiveCoolMultiplier : 0.92,
     aegisShieldCost:
       aegis?.kind === 'aegis_shield_discharge' ? aegis.shieldCostPerTrigger : 4,
+    aegisMinMaxBarrier:
+      aegis?.kind === 'aegis_shield_discharge' ? aegis.minMaxBarrier : 36,
     cryoLowRedlineMinRatio:
       cryo?.kind === 'cryo_inversion_redline' ? cryo.lowRedlineMinRatio : 0.1,
     cryoLowRedlineMaxRatio:
-      cryo?.kind === 'cryo_inversion_redline' ? cryo.lowRedlineMaxRatio : 0.3,
+      cryo?.kind === 'cryo_inversion_redline' ? cryo.lowRedlineMaxRatio : 0.35,
+    cryoColdFireRateMult:
+      cryo?.kind === 'cryo_inversion_redline' ? cryo.coldFireRateMultiplier : 1.1,
     cryoHotPenaltyStartRatio:
-      cryo?.kind === 'cryo_inversion_redline' ? cryo.hotFireRatePenaltyStartRatio : 0.35,
+      cryo?.kind === 'cryo_inversion_redline' ? cryo.hotFireRatePenaltyStartRatio : 0.45,
     cryoHotPenaltyPer10Pct:
-      cryo?.kind === 'cryo_inversion_redline' ? cryo.hotFireRatePenaltyPer10Pct : 0.09,
-    cryoHotFireRateFloor: 0.46,
+      cryo?.kind === 'cryo_inversion_redline' ? cryo.hotFireRatePenaltyPer10Pct : 0.06,
+    cryoHotFireRateFloor: 0.55,
     cryoPassiveCoolMult:
       cryo?.kind === 'cryo_inversion_redline' ? cryo.passiveCoolMultiplier : 0.9,
+    weldDroneBarrierCap:
+      weldDrone?.kind === 'weld_drone_bay' ? weldDrone.barrierCap : 24,
+    slagBleedCeaseFireDelaySec:
+      slagBleed?.kind === 'slag_bleed_heat_band' ? slagBleed.ceaseFireDelaySec : 0.15,
+    slagBleedBandDepthRoadUnits:
+      slagBleed?.kind === 'slag_bleed_heat_band' ? slagBleed.bandDepthRoadUnits : 280,
+    slagBleedFiringCoolMult:
+      slagBleed?.kind === 'slag_bleed_heat_band' ? slagBleed.firingCoolMultiplier : 0.85,
+    slagBleedVentingCoolMult:
+      slagBleed?.kind === 'slag_bleed_heat_band' ? slagBleed.ventingCoolMultiplier : 1.85,
+    chokeBoreFireRateMult:
+      chokeBore?.kind === 'choke_bore_sabot' ? chokeBore.fireRateMultiplier : 0.86,
+    chokeBoreHeatPerShotMult:
+      chokeBore?.kind === 'choke_bore_sabot' ? chokeBore.heatPerShotMultiplier : 1.28,
+    chokeBoreOptimalRangeMinRoadUnits:
+      chokeBore?.kind === 'choke_bore_sabot' ? chokeBore.optimalRangeMinRoadUnits : 460,
+    emergencyBulkheadPostTriggerCoolMult:
+      bulkhead?.kind === 'emergency_bulkhead_last_stand'
+        ? bulkhead.postTriggerCoolMultiplier
+        : 0.65,
+    emergencyBulkheadFireRateBoostMult:
+      bulkhead?.kind === 'emergency_bulkhead_last_stand'
+        ? bulkhead.fireRateBoostMultiplier
+        : 1.25,
+    casingBypassShieldRatio:
+      casingBypass?.kind === 'casing_bypass_core' ? casingBypass.shieldBypassRatio : 0.48,
     scorchWakeSpeedMult:
       typeof scorchWakeAffix.speedMultiplier === 'number' ? scorchWakeAffix.speedMultiplier : 1.12,
     scorchWakeBreachHeat:
@@ -428,7 +476,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
   const appliedCardIds = [];
   const preAppliedUpgrades = [];
 
-  let prevOverheated = false;
+  let measuredOverheatEpisodeCounted = false;
   let prevThrottleTier = null;
   let prevKills = 0;
   let overheatCount = 0;
@@ -567,11 +615,13 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     earlyCombat: false,
     redlineOrOverheat: false,
     peakHorde: false,
+    peakHordeLate: false,
     lowHp: false,
     upgrade: false,
     boss: false,
     final: false,
   };
+  let peakHordeCapturedRoadCount = 0;
 
   function round2(v) {
     if (!Number.isFinite(v)) return 0;
@@ -833,6 +883,19 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     }
   }
 
+  function buildUpgradeDraftKey(t) {
+    let key = String(t.tide) + ':' + String(t.tick) + ':' + String(t.activeDraftKind ?? '');
+    if (Array.isArray(t.upgradeChoices)) {
+      for (let i = 0; i < t.upgradeChoices.length; i += 1) {
+        const c = t.upgradeChoices[i];
+        if (c && typeof c.id === 'string' && c.id.length > 0) {
+          key += ':' + c.id;
+        }
+      }
+    }
+    return key;
+  }
+
   function applyBotPolicy(t) {
     if (cfg.mode !== 'normal' || !t) {
       return;
@@ -861,6 +924,10 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
           draftKind: t.activeDraftKind ?? (chosen && chosen.kind ? chosen.kind : null),
           cardId: chosen && typeof chosen.id === 'string' ? chosen.id : null,
           cardName: chosen && typeof chosen.name === 'string' ? chosen.name : null,
+          draftKey: buildUpgradeDraftKey(t),
+          appliedCount: Array.isArray(t.appliedUpgrades)
+            ? t.appliedUpgrades.length
+            : appliedCardIds.length,
         };
         const digit = String(safeSlot + 1);
         dispatchKeyTap(digit, 'Digit' + digit, 49 + safeSlot);
@@ -876,12 +943,19 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       return;
     }
 
+    const idleTicksSinceShot =
+      botController.lastShotTick >= 0 && t.tick >= botController.lastShotTick
+        ? t.tick - botController.lastShotTick
+        : typeof t.tick === 'number' && Number.isFinite(t.tick) && t.tick >= 0
+          ? t.tick
+          : 0;
     const aimDecision = botPolicy.decideAim(
       cfg.policy,
       cfg.turretId,
       Array.isArray(t.ashers) ? t.ashers : [],
       appliedCardIds,
       Boolean(t.turret && t.turret.inRedlineZone && !t.turret.overheated),
+      idleTicksSinceShot,
     );
 
     const throttleDecision = botPolicy.decideThrottleAction(
@@ -890,6 +964,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       {
         tick: t.tick,
         tide: t.tide,
+        ticksPerFrame: SAFE_TICKS_PER_FRAME,
         hitstopMs: typeof t.hitstopMs === 'number' ? t.hitstopMs : 0,
         hp: typeof t.hp === 'number' ? t.hp : null,
         maxHp: typeof t.maxHp === 'number' ? t.maxHp : null,
@@ -1121,7 +1196,10 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     }
   }
 
-  function recordPostFrameMetrics(t, isWarmupFrame) {
+  function recordPostFrameMetrics(t, isWarmupFrame, wasInEndPhase) {
+    const prevOverheated = Boolean(
+      lastTelemetry && lastTelemetry.turret && lastTelemetry.turret.overheated,
+    );
     lastTelemetry = t;
     lastPhase = t.phase;
     lastTide = t.tide;
@@ -1146,14 +1224,29 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     }
 
     if (pendingUpgradePick !== null) {
-      const consumed = t.phase !== 'upgrade' || t.tick !== pendingUpgradePick.tick;
+      const currentDraftKey = t.phase === 'upgrade' ? buildUpgradeDraftKey(t) : null;
+      const consumed =
+        t.phase !== 'upgrade' ||
+        t.tick !== pendingUpgradePick.tick ||
+        currentDraftKey !== pendingUpgradePick.draftKey ||
+        (Array.isArray(t.appliedUpgrades) &&
+          t.appliedUpgrades.length > pendingUpgradePick.appliedCount);
       if (consumed) {
-        upgradesPicked.push(pendingUpgradePick);
+        upgradesPicked.push({
+          frame: pendingUpgradePick.frame,
+          tick: pendingUpgradePick.tick,
+          tide: pendingUpgradePick.tide,
+          slotIndex: pendingUpgradePick.slotIndex,
+          draftKind: pendingUpgradePick.draftKind,
+          cardId: pendingUpgradePick.cardId,
+          cardName: pendingUpgradePick.cardName,
+        });
         if (typeof pendingUpgradePick.cardId === 'string' && pendingUpgradePick.cardId.length > 0) {
           appliedCardIds.push(pendingUpgradePick.cardId);
         }
         if (t.phase === 'upgrade') {
           upgradePhaseElapsedMs = 0;
+          lastRecordedDraftKey = null;
         }
       } else {
         // Input lock still active; retry after ~60ms virtual time
@@ -1183,13 +1276,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     }
 
     if (t.phase === 'upgrade' && Array.isArray(t.upgradeChoices) && t.upgradeChoices.length > 0) {
-      let draftKey = String(t.tide) + ':' + String(t.tick) + ':' + String(t.activeDraftKind ?? '');
-      for (let i = 0; i < t.upgradeChoices.length; i += 1) {
-        const c = t.upgradeChoices[i];
-        if (c && typeof c.id === 'string' && c.id.length > 0) {
-          draftKey += ':' + c.id;
-        }
-      }
+      const draftKey = buildUpgradeDraftKey(t);
       if (draftKey !== lastRecordedDraftKey) {
         lastRecordedDraftKey = draftKey;
         for (let i = 0; i < t.upgradeChoices.length; i += 1) {
@@ -1219,14 +1306,39 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       Array.isArray(t.ashers) ? t.ashers.length : 0,
     );
 
-    const isOverheatEdge = Boolean(t.turret && !prevOverheated && t.turret.overheated);
-    if (t.turret) {
-      if (isOverheatEdge && !isWarmupFrame) {
+    // [R57-5 / R60-3 / R62-5] Freeze all post-entry settlement linger frames (wasInEndPhase === true)
+    // so warmup defeat/victory settlement rolls crossing warmupFrames never contaminate measured
+    // gameplay/perf metrics (overheatCount, observedThrottleChanges, peakConcurrentByTide,
+    // tideTimeline, damageOverlapsPeak). On a post-warmup lethal entry frame
+    // (isEndPhaseFrame && !wasInEndPhase), still close out tideTimeline (hpEnd/hpLost/kills/overheatsInTide)
+    // and count a fresh false->true lethal overheat, while restricting peakConcurrentByTide
+    // (strictly aligned with combatFrameWorkByTide), observedThrottleChanges, and damageOverlapsPeak
+    // to active measured frames (!isWarmupFrame && !isEndPhaseFrame && !wasInEndPhase).
+    const isEndPhaseFrame = t.phase === 'victory' || t.phase === 'defeat';
+    const isActiveMeasuredFrame = !isWarmupFrame && !isEndPhaseFrame && !wasInEndPhase;
+    // [R64-7] Only close tideTimeline or count a lethal overheat when >=1 measured frame actually
+    // ran; a zero-measured-frame lethal entry (e.g. warmupFrames=0 frame-1 defeat) must leave
+    // tideTimeline=[] and overheatCount=0 cleanly untouched.
+    const hasMeasuredHistory = measuredFrames > 0;
+    let countedMeasuredOverheatThisFrame = false;
+    if (t.turret && !wasInEndPhase) {
+      if (!t.turret.overheated) {
+        measuredOverheatEpisodeCounted = false;
+      } else if (
+        !isWarmupFrame &&
+        !measuredOverheatEpisodeCounted &&
+        (!isEndPhaseFrame || (!prevOverheated && hasMeasuredHistory))
+      ) {
         overheatCount += 1;
+        measuredOverheatEpisodeCounted = true;
+        countedMeasuredOverheatThisFrame = true;
       }
-      prevOverheated = Boolean(t.turret.overheated);
 
-      if (prevThrottleTier !== null && t.turret.throttleTier !== prevThrottleTier && !isWarmupFrame) {
+      if (
+        prevThrottleTier !== null &&
+        t.turret.throttleTier !== prevThrottleTier &&
+        isActiveMeasuredFrame
+      ) {
         observedThrottleChanges += 1;
       }
       prevThrottleTier = t.turret.throttleTier;
@@ -1235,11 +1347,14 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     const killDelta = Math.max(0, (Number.isFinite(t.kills) ? t.kills : 0) - prevKills);
     prevKills = Number.isFinite(t.kills) ? t.kills : prevKills;
 
-    if (!isWarmupFrame) {
+    if (!isWarmupFrame && !wasInEndPhase && (!isEndPhaseFrame || hasMeasuredHistory)) {
+      const isMeasuredCombatFrame = isActiveMeasuredFrame && t.phase === 'combat';
       const tideKey = String(t.tide);
-      const prevPeak = peakConcurrentByTide[tideKey] ?? 0;
-      if (activeNow > prevPeak) {
-        peakConcurrentByTide[tideKey] = activeNow;
+      if (isMeasuredCombatFrame) {
+        const prevPeak = peakConcurrentByTide[tideKey] ?? 0;
+        if (activeNow > prevPeak) {
+          peakConcurrentByTide[tideKey] = activeNow;
+        }
       }
 
       const tl = getOrCreateTideTimeline(t.tide, t.tick, finiteHp);
@@ -1250,14 +1365,14 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       }
       tl.prevHp = finiteHp;
       tl.killsInTide += killDelta;
-      if (isOverheatEdge) {
+      if (countedMeasuredOverheatThisFrame) {
         tl.overheatsInTide += 1;
       }
-      if (activeNow > tl.peakConcurrent) {
+      if (isMeasuredCombatFrame && activeNow > tl.peakConcurrent) {
         tl.peakConcurrent = activeNow;
       }
 
-      if (t.phase === 'combat') {
+      if (isMeasuredCombatFrame) {
         combatFrames += 1;
         tl.combatFrames += 1;
         if (t.turret) {
@@ -1275,7 +1390,11 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         }
       }
 
-      if (Number.isFinite(t.damageOverlaps) && t.damageOverlaps > damageOverlapsPeak) {
+      if (
+        isActiveMeasuredFrame &&
+        Number.isFinite(t.damageOverlaps) &&
+        t.damageOverlaps > damageOverlapsPeak
+      ) {
         damageOverlapsPeak = t.damageOverlaps;
       }
     }
@@ -1520,7 +1639,21 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
           hasMidRoadCombat
         ) {
           capturedScreenshots.peakHorde = true;
+          peakHordeCapturedRoadCount = visibleRoadAshers;
           requestScreenshotPause('peak-horde', t);
+          return;
+        }
+        // [R56-6] Keep T8+ peak-horde for early deaths while also capturing late-game peak-horde-late
+        // once T14+ road density reaches >= max(36, ceil(1.5x initial peak)) with active mid-road combat.
+        if (
+          !capturedScreenshots.peakHordeLate &&
+          t.phase === 'combat' &&
+          t.tide >= 14 &&
+          visibleRoadAshers >= Math.max(36, Math.ceil(peakHordeCapturedRoadCount * 1.5)) &&
+          hasMidRoadCombat
+        ) {
+          capturedScreenshots.peakHordeLate = true;
+          requestScreenshotPause('peak-horde-late', t);
           return;
         }
         if (
@@ -1641,7 +1774,6 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
         if (typeof bootTelemetry.turret.id === 'string' && bootTelemetry.turret.id.length > 0) {
           reportedSimTurretId = bootTelemetry.turret.id;
         }
-        prevOverheated = Boolean(bootTelemetry.turret.overheated);
         if (
           typeof bootTelemetry.turret.throttleTier === 'number' &&
           Number.isFinite(bootTelemetry.turret.throttleTier)
@@ -1723,21 +1855,33 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
           endPhaseEnteredWallMs = tBefore;
         }
       }
-      // [R29-D3-1/R29-R2-P1-2] Snapshot pre-settlement combat heap once at the frozen pre-end frame
+      // [R29-D3-1/R29-R2-P1-2/R64-7] Snapshot pre-settlement combat heap once at the frozen pre-end frame
       // (clamped to <= renderedFrames even if defeat occurs before warmupFrames completes).
+      // When warmup-complete already fired and measuredFrames===0 (e.g. warmupFrames===0 frame-1 defeat
+      // or first post-warmup frame defeat), advance to renderedFrames (> cfg.warmupFrames) so
+      // end-phase-enter carries a distinct monotonic frame > warmup-complete's start baseline.
       endPhaseFrozenFrame =
-        Math.min(Math.max(0, renderedFrames - 1), cfg.warmupFrames) + measuredFrames;
+        warmupPausedDone && measuredFrames === 0 && renderedFrames > cfg.warmupFrames
+          ? renderedFrames
+          : Math.min(Math.max(0, renderedFrames - 1), cfg.warmupFrames) + measuredFrames;
       if (preFrameHeapMb !== null) {
         recordHeapSampleAt(endPhaseFrozenFrame, preFrameHeapMb);
       }
     }
 
-    // [R31-4 / R35-5A] LongTask attribution windows (combatWinStart..End) include combat->upgrade
-    // and combat->victory/defeat transition frames so >=50ms Tide-Clear/Boss-Kill stalls are always
-    // captured in combatLongTasks, while combatFrameWorkMs/perfByTide/combatWallDurationMs strictly
-    // measure active phase==='combat' frames (preserving 1:1 subset, per-tide count & FPS invariants).
+    // [R31-4 / R35-5A / C3-5 / R64-7] Intentional dual contract:
+    // - LongTask attribution windows (combatWinStart..End) retain combat->upgrade/intermission and
+    //   post-measured combat->victory/defeat transition frames so >=50ms Tide-Clear/Boss-Kill stalls
+    //   are never hidden from combatLongTasks, while zero-measured-frame lethal entries
+    //   (isEndPhase && measuredFrames === 0) are excluded so unmeasured runs never pollute
+    //   measuredStartWallMs or combatWin.
+    // - combatFrames/combatFrameWorkMs/perfByTide/combatWallDurationMs strictly measure pure
+    //   phase==='combat' frames (excluding upgrade/intermission setup frames per [C3-5] & [R35-5A]).
     const wasCombatFrame =
-      !isWarmupFrame && !wasInEndPhase && (lastPhase === 'combat' || telemetryAfter.phase === 'combat');
+      !isWarmupFrame &&
+      !wasInEndPhase &&
+      !(isEndPhase && measuredFrames === 0) &&
+      (lastPhase === 'combat' || telemetryAfter.phase === 'combat');
     const combatFrameTide =
       lastPhase === 'combat' && lastTelemetry !== null ? lastTelemetry.tide : telemetryAfter.tide;
     if (wasCombatFrame) {
@@ -1855,7 +1999,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       prevCombatEndWallMs = null;
     }
 
-    recordPostFrameMetrics(telemetryAfter, isWarmupFrame);
+    recordPostFrameMetrics(telemetryAfter, isWarmupFrame, wasInEndPhase);
 
     // [R29-D3-1/R29-R2-P1-1] Pause once right on end-phase entry (before settlement roll & final PNG)
     // so host collects pre-settlement post-GC retained heap cleanly without polluting wallDurationMs.
@@ -1951,7 +2095,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       lastTelemetry ??
       (typeof window.__ashtideTelemetry === 'function' ? window.__ashtideTelemetry() : null);
     const endWall = endPhaseEnteredWallMs ?? finishedWallMs ?? realPerfNow();
-    const startWall = measuredStartWallMs ?? firstTelemetryWallMs;
+    const startWall = measuredStartWallMs ?? warmupResumeWallMs ?? firstTelemetryWallMs;
     const rawWallMs = startWall !== null ? Math.max(0, endWall - startWall) : 0;
     const effectivePauseMs = frozeFromLastActive
       ? screenshotPauseMsAtLastActive

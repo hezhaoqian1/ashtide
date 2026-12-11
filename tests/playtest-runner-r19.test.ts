@@ -7,8 +7,13 @@ describe('[R19-AUD-5] buildPerfByTide own-property lookup hygiene', () => {
     expect(ctrl['1']?.combatFrames).toBe(2);
     expect(ctrl['1']?.peakConcurrent).toBe(5);
 
-    const ctorBug = buildPerfByTide({}, {}, { constructor: 5 });
-    expect(ctorBug['constructor']?.combatFrames).toBe(0);
+    // [R62-5] Stray peakConcurrentByTide keys with no combat frame samples must not emit shell slices
+    const ctorShell = buildPerfByTide({}, {}, { constructor: 5 });
+    expect(Object.keys(ctorShell)).toEqual([]);
+
+    // Own-property lookup hygiene when prototype keys carry real combat frame samples
+    const ctorBug = buildPerfByTide({ constructor: [2] }, {}, { constructor: 5 });
+    expect(ctorBug['constructor']?.combatFrames).toBe(1);
     expect(ctorBug['constructor']?.simActiveCombatFrames).toBe(0);
     expect(ctorBug['constructor']?.peakConcurrent).toBe(5);
 

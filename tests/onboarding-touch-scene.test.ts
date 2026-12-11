@@ -47,10 +47,11 @@ import {
   ROAD_LEFT,
   ROAD_RIGHT,
   TOP_ENGAGE_Y,
+  TURRET_X,
   WORLD_WIDTH,
 } from '../src/sim/constants.ts';
 import { getOrCreateExpansionMods } from '../src/sim/cardsExpansion.ts';
-import type { SimState } from '../src/sim/index.ts';
+import type { Asher, SimState } from '../src/sim/index.ts';
 
 function createMemoryStorage(): StorageLike {
   const map = new Map<string, string>();
@@ -136,6 +137,7 @@ const { MockSceneBase, stepSimHookRef } = vi.hoisted(() => {
       color: number;
       alpha: number;
     }> = [];
+    public pathPoints: Array<{ x: number; y: number }> = [];
     public clearCalls = 0;
     public totalFillRectCalls = 0;
     public fillTriangleCalls = 0;
@@ -159,6 +161,7 @@ const { MockSceneBase, stepSimHookRef } = vi.hoisted(() => {
       this.clearCalls += 1;
       this.fillRects.length = 0;
       this.fillTriangles.length = 0;
+      this.pathPoints.length = 0;
       this.fillTriangleCalls = 0;
       this.fillPathCalls = 0;
       this.strokePathCalls = 0;
@@ -235,10 +238,12 @@ const { MockSceneBase, stepSimHookRef } = vi.hoisted(() => {
     public beginPath(): this {
       return this;
     }
-    public moveTo(): this {
+    public moveTo(x = 0, y = 0): this {
+      this.pathPoints.push({ x, y });
       return this;
     }
-    public lineTo(): this {
+    public lineTo(x = 0, y = 0): this {
+      this.pathPoints.push({ x, y });
       return this;
     }
     public closePath(): this {
@@ -550,6 +555,7 @@ interface StubGfxView {
     color: number;
     alpha: number;
   }>;
+  pathPoints: Array<{ x: number; y: number }>;
   fillPathCalls: number;
   strokePathCalls: number;
   fillRoundedRectCalls: number;
@@ -617,6 +623,12 @@ interface SceneTestAccess {
   damageNumberTopBound: number;
   damageNumberPool: {
     readonly bounds: { readonly top: number } | null;
+    readonly nonBossFlippedBarCount: number;
+    readonly nonBossFlippedBarRects: Float64Array;
+  };
+  visualTimeMs: number;
+  renderInterp: {
+    snap(state: SimState): void;
   };
   ashlingDebutBanner: {
     onTideEntered(tide: number, isBossActive: boolean): boolean;
@@ -647,6 +659,7 @@ interface SceneTestAccess {
     isTouchPointerTracked(id: number): boolean;
     beginModalSession(nowMs?: number): void;
     getAimPointerId(): number | null;
+    getActiveAimFinger(): unknown;
   };
   onboardingFlow: {
     getStep(): string;
@@ -678,8 +691,12 @@ interface SceneTestAccess {
   onboardingRoadHintLabel?: StubTextView;
   onboardingHintLabel: StubTextView;
   a11yToastLabel: StubTextView;
+  audioKeyLabel: StubTextView;
+  shakeKeyLabel: StubTextView;
+  flashKeyLabel: StubTextView;
   sweepCalloutLabel: StubTextView;
   heatStatusLabel: StubTextView;
+  redlineBadgeLabel: StubTextView;
   armoryPillLabel: StubTextView;
   armoryNoticeLabel: StubTextView;
   armorySectionTurrets: StubTextView;
@@ -708,8 +725,18 @@ interface SceneTestAccess {
   settlementQuickRestartLabel: StubTextView;
   overlayStats: StubTextView;
   overlayHint: StubTextView;
+  worldGfx: StubGfxView;
   hudGfx: StubGfxView;
+  a11yPillsGfx: StubGfxView;
   overlayGfx: StubGfxView;
+  lastA11yPillsKey: number;
+  lastPausedBackdropMode: number;
+  lastPausedBackdropA11yPillsKey: number;
+  computeAccessibilityPillsKey(): number;
+  toggleAudioMute(): void;
+  cycleShakeAccessibility(): void;
+  cycleFlashAccessibility(): void;
+  closeArmoryResumeRun(preserve?: boolean): void;
   computeHoldFire(): boolean;
   consumeSimEvents(events: readonly unknown[]): boolean;
   enterUpgradePhase(): void;
@@ -718,6 +745,8 @@ interface SceneTestAccess {
   openTurretShowcase(turretId: string, mode: 'unlock' | 'preview'): void;
   toggleArmory(): void;
   isArmoryPillVisible(): boolean;
+  isReducedMotionActive(): boolean;
+  getEffectiveUiFlashIntensity(): number;
   getArmoryTurretSlotRect(index: number): { x: number; y: number; w: number; h: number };
   getArmoryCardSlotRect(index: number): { x: number; y: number; w: number; h: number };
   getArmoryBonusSlotRect(index: number): { x: number; y: number; w: number; h: number };
@@ -740,6 +769,26 @@ interface SceneTestAccess {
   renderWorld(alpha: number): void;
   renderHud(): void;
   renderOverlays(): void;
+  drawAsher(
+    g: StubGfxView,
+    asher: Asher,
+    renderX: number,
+    renderY: number,
+    activeCount: number,
+    lodTier: 'standard' | 'elite' | 'swarm_lod',
+  ): void;
+  writeNonBossBarClearances(
+    asher: Asher | null,
+    renderX: number,
+    renderY: number,
+    out: {
+      entityTopClearancePx?: number | undefined;
+      entityBottomClearancePx?: number | undefined;
+      entityBarHalfWidthPx?: number | undefined;
+    },
+    lodTierOverride?: 'standard' | 'elite' | 'swarm_lod',
+  ): void;
+  syncDamageNumberNonBossFlippedBars(renderAlpha?: number): void;
 }
 
 interface PointerStub {
@@ -2040,12 +2089,12 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
           r.w === ONBOARDING_BANNER_RECT.w,
       ),
     ).toBe(false);
-    // Spatial road_aim chevrons STILL render at ONBOARDING_ROAD_GUIDE_Y with zero earcut
+    // Spatial road_aim chevrons (2 Pass-0 dark backing + 2 fg) STILL render at ONBOARDING_ROAD_GUIDE_Y with zero earcut
     const roadAimChevrons = ds.hudGfx.fillTriangles.filter(
       (t) => t.y0 === ONBOARDING_ROAD_GUIDE_Y,
     );
-    expect(ds.hudGfx.fillTriangles.length).toBeGreaterThanOrEqual(2);
-    expect(roadAimChevrons.length).toBe(2);
+    expect(ds.hudGfx.fillTriangles.length).toBeGreaterThanOrEqual(4);
+    expect(roadAimChevrons.length).toBe(4);
     expect(ds.hudGfx.fillRoundedRectCalls).toBe(0);
     expect(ds.hudGfx.strokeRoundedRectCalls).toBe(0);
     expect(ds.hudGfx.fillCircleCalls).toBe(0);
@@ -3654,12 +3703,12 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(s.damageNumberPool.bounds?.top).toBe(140);
     s.bannerTimerMs = 0;
 
-    // 5. Deferred via debutBottom > 0 (Ashling Debut banner on non-Boss Tide 6): onboarding returns 0 -> debut floor >= 132
+    // 5. Deferred via debutBottom > 0 (Ashling Debut banner on non-Boss Tide 6): onboarding returns 0 -> debut floor >= 128 (plateBottom <= 120 after #167 R86-F7b + 8px clearance)
     s.syncDamageNumberTopBound(false, 0, false);
     expect(s.ashlingDebutBanner.onTideEntered(6, false)).toBe(true);
     expect(s.getCombatOnboardingBannerBottomY(false)).toBe(0);
     s.syncDamageNumberTopBound(false, 0, false);
-    expect(s.damageNumberTopBound).toBeGreaterThanOrEqual(132);
+    expect(s.damageNumberTopBound).toBeGreaterThanOrEqual(128);
     s.ashlingDebutBanner.dismiss();
     // Dismissing debut restores active onboarding clearance cleanly (110)
     s.syncDamageNumberTopBound(false, 0, false);
@@ -9382,13 +9431,17 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       expect(s.sim.turret.throttleTier).toBe(3);
 
       // 6. Drag-off cancellation rules match [-]/[+]:
-      //    6a. Horizontal drag off badge into dead-zone (299) / [-] (270) and back -> cancelled!
+      //    6a. Slight finger jitter inside left half of visible badge (badgeCx -> 295) stays armed,
+      //        while horizontal drag off badge into real inter-pill dead-zone (289) and back -> cancelled!
       s.sim.turret.throttleTier = 1;
       stepOneTick();
       nowClockMs += 40;
       s.input.emit('pointerdown', makePointer(6, badgeCx, badgeCy, true, true));
       expect(s.touchThrottleDownDir).toBe('cycle');
-      s.input.emit('pointermove', makePointer(6, 299, badgeCy, true, true));
+      s.input.emit('pointermove', makePointer(6, 295, badgeCy, true, true));
+      expect(s.touchThrottleDownPointerId).toBe(6);
+      expect(s.touchThrottleDownDir).toBe('cycle');
+      s.input.emit('pointermove', makePointer(6, 289, badgeCy, true, true));
       expect(s.touchThrottleDownPointerId).toBeNull();
       expect(s.touchThrottleDownDir).toBeNull();
       s.input.emit('pointermove', makePointer(6, badgeCx, badgeCy, true, true));
@@ -10178,7 +10231,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       s.fxGfx.clear();
       s.renderWorld(1);
       expect(s.overheatReticleLabel.visible).toBe(true);
-      expect(s.overheatReticleLabel.text).toContain('过热');
+      expect(s.overheatReticleLabel.text).toContain('待冷');
       const combatFx = classifyReticleFx();
       expect(combatFx.outerRing.length).toBeGreaterThan(0);
       expect(combatFx.lockCross.length).toBeGreaterThan(0);
@@ -10233,7 +10286,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       s.fxGfx.clear();
       s.renderWorld(1);
       expect(s.overheatReticleLabel.visible).toBe(true);
-      expect(s.overheatReticleLabel.text).toContain('过热');
+      expect(s.overheatReticleLabel.text).toContain('待冷');
       const resumedFx = classifyReticleFx();
       expect(resumedFx.outerRing.length).toBeGreaterThan(0);
       expect(resumedFx.lockCross.length).toBeGreaterThan(0);
@@ -11570,6 +11623,1892 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     } finally {
       stepSimHookRef.afterStep = null;
       s.events.emit('shutdown');
+    }
+  });
+
+  it('66. [Wave-30B] Onboarding confirmation toast paints non-duplicated "完成" badge pill alongside "✓ ..." confirm label across aim, throttle, and card completion', () => {
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+    try {
+      s.bannerTimerMs = 0;
+
+      // Step 1 active: step tag shows '1/3'
+      s.renderHud();
+      expect(s.onboardingStepTagLabel.visible).toBe(true);
+      expect(s.onboardingStepTagLabel.text).toBe('1/3');
+
+      // Complete Step 1 (touch drag >= 48px + hit) -> confirm toast shows '✓ 瞄准就绪' with non-duplicated '完成' badge pill
+      s.input.emit('pointerdown', makePointer(1, 200, 480, true, true));
+      s.input.emit('pointermove', makePointer(1, 290, 480, true, true));
+      s.input.emit('pointerup', makePointer(1, 290, 480, true, false));
+      s.consumeSimEvents([
+        {
+          type: 'hit',
+          tick: 10,
+          targetId: 1,
+          x: 270,
+          y: 300,
+          damage: 15,
+          hpDamage: 15,
+          shieldDamage: 0,
+          armorMitigated: 0,
+          hardness: 0,
+          isCrit: false,
+          angle: -Math.PI / 2,
+        },
+      ]);
+      s.renderHud();
+      expect(s.onboardingConfirmLabel.visible).toBe(true);
+      expect(s.onboardingConfirmLabel.text).toBe('✓ 瞄准就绪');
+      expect(s.onboardingStepTagLabel.visible).toBe(true);
+      expect(s.onboardingStepTagLabel.text).toBe('完成');
+      expect(s.onboardingStepTagLabel.text).not.toContain('✓');
+
+      // Advance past 1100ms Step 1 confirm toast -> Step 2 active shows '2/3'
+      advanceMs(scene, 1200, 50);
+      expect(s.onboardingStepTagLabel.text).toBe('2/3');
+
+      // Complete Step 2 (throttle shift) -> confirm toast shows '✓ 控温掌握' with '完成' badge pill
+      s.consumeSimEvents([{ type: 'throttle_change', tick: 20, tier: 2, prevTier: 1 }]);
+      s.renderHud();
+      expect(s.onboardingConfirmLabel.visible).toBe(true);
+      expect(s.onboardingConfirmLabel.text).toBe('✓ 控温掌握');
+      expect(s.onboardingStepTagLabel.text).toBe('完成');
+      expect(s.onboardingStepTagLabel.text).not.toContain('✓');
+
+      // Also verify Step 2 confirm toast remains non-duplicated when entering upgrade phase mid-toast
+      s.sim.phase = 'upgrade';
+      s.sim.upgradeChoices = [
+        { id: 'c1', name: '测试卡', category: '炮体改造', summary: '说明', kind: 'rule_card' },
+      ];
+      s.enterUpgradePhase();
+      s.renderHud();
+      expect(s.onboardingConfirmLabel.visible).toBe(true);
+      expect(s.onboardingConfirmLabel.text).toBe('✓ 控温掌握');
+      expect(s.onboardingStepTagLabel.text).toBe('完成');
+      expect(s.onboardingStepTagLabel.text).not.toContain('✓');
+
+      // Advance past confirm toast -> Step 3 active shows '3/3'
+      advanceMs(scene, 1200, 50);
+      expect(s.onboardingStepTagLabel.text).toBe('3/3');
+
+      // Complete Step 3 (pick upgrade card) -> confirm toast shows '✓ 上手完成' with '完成' badge pill
+      s.onboardingFlow.recordCardPicked();
+      s.sim.phase = 'combat';
+      s.bannerTimerMs = 0;
+      s.renderHud();
+      expect(s.onboardingConfirmLabel.visible).toBe(true);
+      expect(s.onboardingConfirmLabel.text).toBe('✓ 上手完成');
+      expect(s.onboardingStepTagLabel.text).toBe('完成');
+      expect(s.onboardingStepTagLabel.text).not.toContain('✓');
+    } finally {
+      s.events.emit('shutdown');
+    }
+  });
+
+  it('67. [Wave-30A] Freezes Onboarding mid-highway aim-guide oscillation and holds banner/throttle rims steady under boot and live OS prefers-reduced-motion: reduce', () => {
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+      matchMedia?: (query: string) => unknown;
+    };
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+    const prevMatchMedia = win.matchMedia;
+
+    type RmOnboardingScene = SceneTestAccess & {
+      prefersReducedMotion: boolean;
+      visualTimeMs: number;
+    };
+
+    const getAimChevronTriangles = (s: RmOnboardingScene) =>
+      s.hudGfx.fillTriangles.filter(
+        (t) =>
+          Math.abs(t.y0 - ONBOARDING_ROAD_GUIDE_Y) < 0.01 &&
+          Math.abs(t.y1 - (ONBOARDING_ROAD_GUIDE_Y - 8)) < 0.01 &&
+          Math.abs(t.y2 - (ONBOARDING_ROAD_GUIDE_Y + 8)) < 0.01,
+      );
+
+    const getBannerTopBorder = (s: RmOnboardingScene) =>
+      s.hudGfx.fillRects.find(
+        (r) =>
+          r.x === ONBOARDING_BANNER_RECT.x &&
+          r.y === ONBOARDING_BANNER_RECT.y &&
+          r.w === ONBOARDING_BANNER_RECT.w &&
+          r.h === 1.5,
+      );
+
+    const getThrottleTopBorder = (s: RmOnboardingScene) =>
+      s.hudGfx.fillRects.find(
+        (r) =>
+          r.x === DEFAULT_THROTTLE_HIGHLIGHT_RECT.x &&
+          r.y === DEFAULT_THROTTLE_HIGHLIGHT_RECT.y &&
+          r.w === DEFAULT_THROTTLE_HIGHLIGHT_RECT.w &&
+          r.h === 2,
+      );
+
+    try {
+      win.location.search = '';
+      win.localStorage = createMemoryStorage();
+
+      // 1. Boot with OS prefers-reduced-motion: reduce === true -> aim-guide chevrons pinned at TURRET_X & steady colors
+      win.matchMedia = (query: string) =>
+        query === '(prefers-reduced-motion: reduce)' ? { matches: true } : { matches: false };
+
+      const bootScene = new AshtideScene();
+      bootScene.getMetaStore().resetForTesting({
+        onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+      });
+      bootScene.create();
+      const sb = bootScene as unknown as RmOnboardingScene;
+      try {
+        expect(sb.prefersReducedMotion).toBe(true);
+        sb.accessibility.flashEnabled = true;
+        sb.accessibility.flashIntensity = 1;
+        sb.bannerTimerMs = 0;
+        sb.sim.phase = 'combat';
+
+        for (const t of [294, 882]) {
+          sb.visualTimeMs = t;
+          sb.renderHud();
+          const chevrons = getAimChevronTriangles(sb);
+          expect(chevrons).toHaveLength(2);
+          const leftTip = Math.min(chevrons[0]!.x0, chevrons[1]!.x0);
+          const rightTip = Math.max(chevrons[0]!.x0, chevrons[1]!.x0);
+          expect((leftTip + rightTip) * 0.5).toBeCloseTo(TURRET_X, 6);
+          expect(chevrons[0]!.color).toBe(ONBOARDING_TOUCH_COLORS.aimChevronSteady);
+          expect(chevrons[0]!.alpha).toBeCloseTo(0.84, 6);
+
+          const bannerBorder = getBannerTopBorder(sb);
+          expect(bannerBorder).toBeDefined();
+          expect(bannerBorder!.color).toBe(ONBOARDING_TOUCH_COLORS.bannerBorderAmberSteady);
+          expect(bannerBorder!.alpha).toBeCloseTo(0.88, 6);
+        }
+      } finally {
+        sb.events.emit('shutdown');
+      }
+
+      // 2. Live OS matchMedia toggle (false -> true -> false) across Step 1 (road_aim) & Step 2 (throttle_bar)
+      const mqlListeners = new Set<(event?: { readonly matches?: boolean }) => void>();
+      const fakeMql = {
+        matches: false,
+        addEventListener: (type: string, fn: (event?: { readonly matches?: boolean }) => void) => {
+          if (type === 'change') {
+            mqlListeners.add(fn);
+          }
+        },
+        removeEventListener: (
+          type: string,
+          fn: (event?: { readonly matches?: boolean }) => void,
+        ) => {
+          if (type === 'change') {
+            mqlListeners.delete(fn);
+          }
+        },
+      };
+      const emitReducedMotionChange = (matches: boolean): void => {
+        fakeMql.matches = matches;
+        for (const fn of [...mqlListeners]) {
+          fn({ matches });
+        }
+      };
+
+      win.matchMedia = (query: string) =>
+        query === '(prefers-reduced-motion: reduce)' ? fakeMql : { matches: false };
+
+      const liveScene = new AshtideScene();
+      liveScene.getMetaStore().resetForTesting({
+        onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+      });
+      liveScene.create();
+      const sl = liveScene as unknown as RmOnboardingScene;
+      try {
+        sl.accessibility.flashEnabled = true;
+        sl.accessibility.flashIntensity = 1;
+        sl.bannerTimerMs = 0;
+        sl.sim.phase = 'combat';
+
+        // With OS reducedMotion OFF at 0.75Hz aim-guide sine peak (t=294ms), chevrons oscillate off-center and banner pulses
+        sl.visualTimeMs = 294;
+        sl.renderHud();
+        const movingChevrons = getAimChevronTriangles(sl);
+        expect(movingChevrons).toHaveLength(2);
+        const movingCenter =
+          (Math.min(movingChevrons[0]!.x0, movingChevrons[1]!.x0) +
+            Math.max(movingChevrons[0]!.x0, movingChevrons[1]!.x0)) *
+          0.5;
+        expect(Math.abs(movingCenter - TURRET_X)).toBeGreaterThan(40);
+        const pulsingBanner = getBannerTopBorder(sl);
+        expect(pulsingBanner).toBeDefined();
+        expect(pulsingBanner!.color).not.toBe(ONBOARDING_TOUCH_COLORS.bannerBorderAmberSteady);
+
+        // Toggle OS reducedMotion ON live -> chevrons immediately snap to TURRET_X & stay frozen across phases
+        emitReducedMotionChange(true);
+        for (const t of [294, 882]) {
+          sl.visualTimeMs = t;
+          sl.renderHud();
+          const frozenChevrons = getAimChevronTriangles(sl);
+          expect(frozenChevrons).toHaveLength(2);
+          const frozenCenter =
+            (Math.min(frozenChevrons[0]!.x0, frozenChevrons[1]!.x0) +
+              Math.max(frozenChevrons[0]!.x0, frozenChevrons[1]!.x0)) *
+            0.5;
+          expect(frozenCenter).toBeCloseTo(TURRET_X, 6);
+          expect(frozenChevrons[0]!.color).toBe(ONBOARDING_TOUCH_COLORS.aimChevronSteady);
+          const steadyBanner = getBannerTopBorder(sl);
+          expect(steadyBanner).toBeDefined();
+          expect(steadyBanner!.color).toBe(ONBOARDING_TOUCH_COLORS.bannerBorderAmberSteady);
+          expect(steadyBanner!.alpha).toBeCloseTo(0.88, 6);
+        }
+
+        // Advance to Step 2 (throttle_redline): throttle rim & banner stay steady under reducedMotion,
+        // and immediately resume pulsing when OS reducedMotion toggles back OFF
+        sl.onboardingFlow.recordAimMove(180, 320);
+        sl.onboardingFlow.recordAimMove(340, 320);
+        sl.onboardingFlow.recordHit(1);
+        sl.onboardingFlow.step(2000, 'combat', false); // clear Step 1 confirm toast so Step 2 banner + throttle rim draw
+        expect(sl.onboardingFlow.getStep()).toBe('throttle_redline');
+
+        for (const t of [166, 500]) {
+          sl.visualTimeMs = t;
+          sl.renderHud();
+          const throttleSteady = getThrottleTopBorder(sl);
+          expect(throttleSteady).toBeDefined();
+          expect(throttleSteady!.color).toBe(ONBOARDING_TOUCH_COLORS.throttleBracketSteady);
+          expect(throttleSteady!.alpha).toBeCloseTo(0.88, 6);
+          const bannerSteady = getBannerTopBorder(sl);
+          expect(bannerSteady).toBeDefined();
+          expect(bannerSteady!.color).toBe(ONBOARDING_TOUCH_COLORS.bannerBorderAmberSteady);
+          expect(bannerSteady!.alpha).toBeCloseTo(0.88, 6);
+        }
+
+        emitReducedMotionChange(false);
+        sl.visualTimeMs = 166;
+        sl.renderHud();
+        const throttleFlash = getThrottleTopBorder(sl);
+        expect(throttleFlash).toBeDefined();
+        expect(throttleFlash!.color).not.toBe(ONBOARDING_TOUCH_COLORS.throttleBracketSteady);
+        expect(throttleFlash!.alpha).toBeGreaterThan(0.89);
+      } finally {
+        sl.events.emit('shutdown');
+      }
+      expect(mqlListeners.size).toBe(0);
+    } finally {
+      win.matchMedia = prevMatchMedia;
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
+    }
+  });
+
+  it('68. [Wave-31E] Hides desktop keycaps on Touch Upgrade Draft cards ([1]..[4]) & Bottom-Bar a11y pills (M/V/B) with centered touch icons, live Desktop<->Touch cache invalidation, and zero idle redraws', () => {
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+      matchMedia?: (query: string) => unknown;
+    };
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+    const prevMatchMedia = win.matchMedia;
+
+    const AUDIO_PILL = { x: 390, y: 917, w: 42, h: 32 };
+    const SHAKE_PILL = { x: 439, y: 917, w: 42, h: 32 };
+    const FLASH_PILL = { x: 488, y: 917, w: 42, h: 32 };
+
+    const assertA11yPillIcons = (
+      gfx: StubGfxView,
+      mode: 'desktop' | 'touch',
+      audioMuted: boolean,
+    ): void => {
+      // Zero earcut primitives
+      expect(gfx.fillRoundedRectCalls).toBe(0);
+      expect(gfx.strokeRoundedRectCalls).toBe(0);
+      expect(gfx.fillCircleCalls).toBe(0);
+      expect(gfx.arcCalls).toBe(0);
+
+      // 0. Audio speaker body rect: fillRect(acx - 7, ay + 13, 4, 6)
+      const expectedAcx =
+        mode === 'touch' ? AUDIO_PILL.x + AUDIO_PILL.w * 0.5 - 1.5 : AUDIO_PILL.x + 12.5;
+      const speakerBody = gfx.fillRects.find(
+        (r) =>
+          r.x >= AUDIO_PILL.x &&
+          r.x + r.w <= AUDIO_PILL.x + AUDIO_PILL.w &&
+          r.w === 4 &&
+          r.h === 6 &&
+          r.y === AUDIO_PILL.y + 13,
+      );
+      expect(speakerBody).toBeDefined();
+      expect(speakerBody!.x).toBeCloseTo(expectedAcx - 7, 5);
+      if (mode === 'touch') {
+        // Icon span [acx - 7 .. acx + 9.7] -> [402.5 .. 419.2] symmetrically centered inside [390 .. 432]
+        const leftPad = speakerBody!.x - AUDIO_PILL.x;
+        const rightPad = AUDIO_PILL.x + AUDIO_PILL.w - (expectedAcx + 9.7);
+        expect(Math.abs(leftPad - rightPad)).toBeLessThanOrEqual(0.5);
+      }
+      if (audioMuted) {
+        const slashStart = gfx.pathPoints.find(
+          (p) =>
+            Math.abs(p.x - (expectedAcx - 8)) < 0.01 &&
+            Math.abs(p.y - (AUDIO_PILL.y + 16 + 7)) < 0.01,
+        );
+        const slashEnd = gfx.pathPoints.find(
+          (p) =>
+            Math.abs(p.x - (expectedAcx + 9)) < 0.01 &&
+            Math.abs(p.y - (AUDIO_PILL.y + 16 - 7)) < 0.01,
+        );
+        expect(slashStart).toBeDefined();
+        expect(slashEnd).toBeDefined();
+        if (mode === 'touch') {
+          const slashMid = (slashStart!.x + slashEnd!.x) * 0.5;
+          expect(Math.abs(slashMid - (AUDIO_PILL.x + AUDIO_PILL.w * 0.5))).toBeLessThanOrEqual(1.1);
+        }
+      }
+
+      // 1. Shake diamond + 2 intensity pips: fillRect(scx - 5 + p * 6, sy + 24, 4, 2.2)
+      const expectedScx = mode === 'touch' ? SHAKE_PILL.x + SHAKE_PILL.w * 0.5 : SHAKE_PILL.x + 15;
+      const shakePips = gfx.fillRects.filter(
+        (r) =>
+          r.x >= SHAKE_PILL.x &&
+          r.x + r.w <= SHAKE_PILL.x + SHAKE_PILL.w &&
+          r.y === SHAKE_PILL.y + 24 &&
+          r.w === 4 &&
+          Math.abs(r.h - 2.2) < 0.01,
+      );
+      expect(shakePips).toHaveLength(2);
+      expect(shakePips[0]!.x).toBeCloseTo(expectedScx - 5, 5);
+      expect(shakePips[1]!.x).toBeCloseTo(expectedScx + 1, 5);
+      const diamondTop = gfx.pathPoints.find(
+        (p) =>
+          Math.abs(p.x - expectedScx) < 0.01 &&
+          Math.abs(p.y - (SHAKE_PILL.y + 13 - 4.5)) < 0.01,
+      );
+      expect(diamondTop).toBeDefined();
+
+      // 2. Flash 8-vertex starburst + 2 intensity pips: fillRect(fcx - 5 + p * 6, fy + 24, 4, 2.2)
+      const expectedFcx = mode === 'touch' ? FLASH_PILL.x + FLASH_PILL.w * 0.5 : FLASH_PILL.x + 15;
+      const flashPips = gfx.fillRects.filter(
+        (r) =>
+          r.x >= FLASH_PILL.x &&
+          r.x + r.w <= FLASH_PILL.x + FLASH_PILL.w &&
+          r.y === FLASH_PILL.y + 24 &&
+          r.w === 4 &&
+          Math.abs(r.h - 2.2) < 0.01,
+      );
+      expect(flashPips).toHaveLength(2);
+      expect(flashPips[0]!.x).toBeCloseTo(expectedFcx - 5, 5);
+      expect(flashPips[1]!.x).toBeCloseTo(expectedFcx + 1, 5);
+      const starburstRight = gfx.pathPoints.find(
+        (p) =>
+          Math.abs(p.x - (expectedFcx + 7)) < 0.01 &&
+          Math.abs(p.y - (FLASH_PILL.y + 13)) < 0.01,
+      );
+      const starburstLeft = gfx.pathPoints.find(
+        (p) =>
+          Math.abs(p.x - (expectedFcx - 7)) < 0.01 &&
+          Math.abs(p.y - (FLASH_PILL.y + 13)) < 0.01,
+      );
+      expect(starburstRight).toBeDefined();
+      expect(starburstLeft).toBeDefined();
+    };
+
+    try {
+      win.location.search = '';
+      win.localStorage = createMemoryStorage();
+
+      // =========================================================================
+      // Part A: Cold Boot in Touch Mode (coarse pointer, no fine pointer)
+      // =========================================================================
+      win.matchMedia = (query: string) =>
+        query === '(pointer: coarse)' ? { matches: true } : { matches: false };
+
+      const touchBootScene = new AshtideScene();
+      touchBootScene.getMetaStore().resetForTesting({
+        ash: 100,
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      touchBootScene.create();
+      const st = touchBootScene as unknown as SceneTestAccess;
+      try {
+        expect(st.touchTracker.isTouchModeActive()).toBe(true);
+
+        // Immediately hidden on Frame 0 right after create() (before any toggle or pointer input!)
+        expect(st.audioKeyLabel.visible).toBe(false);
+        expect(st.shakeKeyLabel.visible).toBe(false);
+        expect(st.flashKeyLabel.visible).toBe(false);
+        expect(st.computeAccessibilityPillsKey()).toBe((1 << 5) | 10);
+
+        // Frame 0 renderHud draws centered touch icons inside [AUDIO_PILL, SHAKE_PILL, FLASH_PILL]
+        st.renderHud();
+        expect(st.audioKeyLabel.visible).toBe(false);
+        expect(st.shakeKeyLabel.visible).toBe(false);
+        expect(st.flashKeyLabel.visible).toBe(false);
+        assertA11yPillIcons(st.a11yPillsGfx, 'touch', false);
+
+        // Repeated steady frames do ZERO idle redraws on a11yPillsGfx
+        const touchSteadyClears = st.a11yPillsGfx.clearCalls;
+        for (let f = 0; f < 6; f += 1) {
+          st.renderHud();
+        }
+        expect(st.a11yPillsGfx.clearCalls).toBe(touchSteadyClears);
+
+        // Toggling Audio / Shake / Flash in Touch Mode keeps M/V/B hidden & redraws centered muted slash cleanly
+        st.toggleAudioMute();
+        expect(st.audioKeyLabel.visible).toBe(false);
+        expect(st.shakeKeyLabel.visible).toBe(false);
+        expect(st.flashKeyLabel.visible).toBe(false);
+        st.renderHud();
+        expect(st.a11yPillsGfx.clearCalls).toBe(touchSteadyClears + 1);
+        assertA11yPillIcons(st.a11yPillsGfx, 'touch', true);
+
+        st.cycleShakeAccessibility();
+        st.cycleFlashAccessibility();
+        expect(st.audioKeyLabel.visible).toBe(false);
+        expect(st.shakeKeyLabel.visible).toBe(false);
+        expect(st.flashKeyLabel.visible).toBe(false);
+        st.renderHud();
+        expect(st.audioKeyLabel.visible).toBe(false);
+        expect(st.shakeKeyLabel.visible).toBe(false);
+        expect(st.flashKeyLabel.visible).toBe(false);
+        assertA11yPillIcons(st.a11yPillsGfx, 'touch', true);
+
+        // --- Upgrade Draft in Touch Mode: 3-card standard & 4-card 催潮赌注 + live Touch <-> Desktop switch ---
+        const threeChoices = [
+          {
+            id: 'chassis-kill-vent',
+            name: '杀烬急冷',
+            category: '炮体改造',
+            summary: '击杀排热',
+            kind: 'rule_card' as const,
+          },
+          {
+            id: 'ballistics-prism-split',
+            name: '三棱折裂',
+            category: '弹道附加',
+            summary: '分裂折射',
+            kind: 'rule_card' as const,
+          },
+          {
+            id: 'survival-reactive-counterbarrage',
+            name: '反制齐射',
+            category: '生存',
+            summary: '受击反制',
+            kind: 'rule_card' as const,
+            rarity: 'relic' as const,
+          },
+        ];
+        const fourChoices = [
+          ...threeChoices,
+          {
+            id: 'tide-surge-gambit',
+            name: '催潮赌注',
+            category: '潮汐规则',
+            summary: '高风险回报',
+            kind: 'rule_card' as const,
+          },
+        ];
+
+        for (const batch of [threeChoices, fourChoices]) {
+          const isFourCard = batch.length === 4;
+          const expectedBadgeX = isFourCard ? 48 + 46 : 48 + 48; // 94 (4-card) / 96 (3-card)
+          const minIconRightEdge = isFourCard ? 84.8 : 88.1;
+
+          // Ensure Touch Mode active before opening batch
+          nowClockMs += 40;
+          st.input.emit('pointerdown', makePointer(1, 270, 480, true, true));
+          st.input.emit('pointerup', makePointer(1, 270, 480, true, false));
+          expect(st.touchTracker.isTouchModeActive()).toBe(true);
+
+          st.sim.phase = 'upgrade';
+          st.sim.activeDraftKind = 'rule_card';
+          st.sim.upgradeChoices = batch;
+          st.enterUpgradePhase();
+          st.renderOverlays();
+
+          const touchCatXs: number[] = [];
+          for (let i = 0; i < batch.length; i += 1) {
+            const slot = st.upgradeCardSlots[i]!;
+            expect(slot.badgeText.visible).toBe(false);
+            expect(slot.categoryText.visible).toBe(true);
+            expect(slot.categoryText.x).toBe(expectedBadgeX);
+            expect(slot.categoryText.x).toBeGreaterThan(minIconRightEdge);
+            touchCatXs.push(slot.categoryText.x);
+          }
+
+          // Steady frames in Touch Upgrade Draft do 0 overlayGfx redraws
+          const touchUpgradeClears = st.overlayGfx.clearCalls;
+          st.renderOverlays();
+          st.renderOverlays();
+          expect(st.overlayGfx.clearCalls).toBe(touchUpgradeClears);
+
+          // Live switch Touch -> Desktop while Upgrade Draft stays open
+          nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 60;
+          st.input.emit('pointermove', makePointer(0, 270, 120, false, false));
+          expect(st.touchTracker.isTouchModeActive()).toBe(false);
+          st.renderOverlays();
+          expect(st.overlayGfx.clearCalls).toBe(touchUpgradeClears + 1);
+
+          for (let i = 0; i < batch.length; i += 1) {
+            const slot = st.upgradeCardSlots[i]!;
+            expect(slot.badgeText.visible).toBe(true);
+            expect(slot.badgeText.text).toBe(`[${i + 1}]`);
+            expect(slot.categoryText.visible).toBe(true);
+            expect(slot.categoryText.x - touchCatXs[i]!).toBeGreaterThanOrEqual(28);
+          }
+
+          // Live switch Desktop -> Touch while Upgrade Draft stays open
+          const desktopUpgradeClears = st.overlayGfx.clearCalls;
+          nowClockMs += 40;
+          st.input.emit('pointerdown', makePointer(2, 20, 120, true, true));
+          st.input.emit('pointerup', makePointer(2, 20, 120, true, false));
+          expect(st.touchTracker.isTouchModeActive()).toBe(true);
+          st.renderOverlays();
+          expect(st.overlayGfx.clearCalls).toBe(desktopUpgradeClears + 1);
+
+          for (let i = 0; i < batch.length; i += 1) {
+            const slot = st.upgradeCardSlots[i]!;
+            expect(slot.badgeText.visible).toBe(false);
+            expect(slot.categoryText.visible).toBe(true);
+            expect(slot.categoryText.x).toBe(touchCatXs[i]!);
+          }
+        }
+      } finally {
+        st.events.emit('shutdown');
+      }
+
+      // =========================================================================
+      // Part B: Cold Boot in Desktop Mode + Live Desktop <-> Touch across Combat,
+      //         Paused Armory (mode=1), and Steady Settlement (mode=2) backdrops
+      // =========================================================================
+      win.matchMedia = (query: string) =>
+        query === '(pointer: fine)' ? { matches: true } : { matches: false };
+
+      const desktopScene = new AshtideScene();
+      desktopScene.getMetaStore().resetForTesting({
+        ash: 100,
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      desktopScene.create();
+      const sd = desktopScene as unknown as SceneTestAccess;
+      try {
+        expect(sd.touchTracker.isTouchModeActive()).toBe(false);
+        expect(sd.audioKeyLabel.visible).toBe(true);
+        expect(sd.shakeKeyLabel.visible).toBe(true);
+        expect(sd.flashKeyLabel.visible).toBe(true);
+        expect(sd.computeAccessibilityPillsKey()).toBe(10);
+
+        // Frame 0 desktop HUD renders exact desktop icon offsets
+        sd.bannerTimerMs = 0;
+        sd.renderHud();
+        expect(sd.lastA11yPillsKey).toBe(10);
+        assertA11yPillIcons(sd.a11yPillsGfx, 'desktop', false);
+
+        // Toggling Audio / Shake / Flash in Desktop Mode preserves label visibility === true
+        sd.toggleAudioMute();
+        sd.cycleShakeAccessibility();
+        sd.cycleFlashAccessibility();
+        expect(sd.audioKeyLabel.visible).toBe(true);
+        expect(sd.shakeKeyLabel.visible).toBe(true);
+        expect(sd.flashKeyLabel.visible).toBe(true);
+        sd.renderHud();
+        assertA11yPillIcons(sd.a11yPillsGfx, 'desktop', true);
+        // Restore defaults (unmuted, shake 100%, flash 100% -> key === 10)
+        sd.toggleAudioMute();
+        sd.cycleShakeAccessibility();
+        sd.cycleShakeAccessibility();
+        sd.cycleFlashAccessibility();
+        sd.cycleFlashAccessibility();
+        sd.renderHud();
+        expect(sd.computeAccessibilityPillsKey()).toBe(10);
+        expect(sd.lastA11yPillsKey).toBe(10);
+
+        // 1. Live Desktop -> Touch -> Desktop in Combat
+        nowClockMs += 40;
+        sd.input.emit('pointerdown', makePointer(1, 270, 480, true, true));
+        sd.input.emit('pointerup', makePointer(1, 270, 480, true, false));
+        expect(sd.touchTracker.isTouchModeActive()).toBe(true);
+        expect(sd.computeAccessibilityPillsKey()).toBe(42);
+        desktopScene.update(1016, 16);
+        expect(sd.lastA11yPillsKey).toBe(42);
+        expect(sd.audioKeyLabel.visible).toBe(false);
+        expect(sd.shakeKeyLabel.visible).toBe(false);
+        expect(sd.flashKeyLabel.visible).toBe(false);
+        assertA11yPillIcons(sd.a11yPillsGfx, 'touch', false);
+
+        nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 60;
+        sd.input.emit('pointermove', makePointer(0, 270, 480, false, false));
+        expect(sd.touchTracker.isTouchModeActive()).toBe(false);
+        expect(sd.computeAccessibilityPillsKey()).toBe(10);
+        desktopScene.update(1032, 16);
+        expect(sd.lastA11yPillsKey).toBe(10);
+        expect(sd.audioKeyLabel.visible).toBe(true);
+        expect(sd.shakeKeyLabel.visible).toBe(true);
+        expect(sd.flashKeyLabel.visible).toBe(true);
+        assertA11yPillIcons(sd.a11yPillsGfx, 'desktop', false);
+
+        // 2. Live Desktop -> Touch -> Desktop in Paused Armory (lastPausedBackdropMode === 1)
+        sd.openArmory(0);
+        desktopScene.update(1048, 16);
+        expect(sd.lastPausedBackdropMode).toBe(1);
+        expect(sd.lastPausedBackdropA11yPillsKey).toBe(10);
+        const armorySteadyA11yClears = sd.a11yPillsGfx.clearCalls;
+        const armorySteadyHudClears = sd.hudGfx.clearCalls;
+        desktopScene.update(1064, 16);
+        expect(sd.hudGfx.clearCalls).toBe(armorySteadyHudClears);
+        expect(sd.a11yPillsGfx.clearCalls).toBe(armorySteadyA11yClears);
+
+        // Switch Desktop -> Touch while Armory is paused: invalidates backdrop cache cleanly!
+        nowClockMs += 40;
+        sd.input.emit('pointerdown', makePointer(2, 20, 120, true, true));
+        sd.input.emit('pointerup', makePointer(2, 20, 120, true, false));
+        expect(sd.touchTracker.isTouchModeActive()).toBe(true);
+        desktopScene.update(1080, 16);
+        expect(sd.lastPausedBackdropA11yPillsKey).toBe(42);
+        expect(sd.lastA11yPillsKey).toBe(42);
+        expect(sd.a11yPillsGfx.clearCalls).toBe(armorySteadyA11yClears + 1);
+        expect(sd.audioKeyLabel.visible).toBe(false);
+        expect(sd.shakeKeyLabel.visible).toBe(false);
+        expect(sd.flashKeyLabel.visible).toBe(false);
+        assertA11yPillIcons(sd.a11yPillsGfx, 'touch', false);
+
+        // Steady Armory touch frames stay at 0 redraws
+        const armoryTouchHudClears = sd.hudGfx.clearCalls;
+        desktopScene.update(1096, 16);
+        expect(sd.hudGfx.clearCalls).toBe(armoryTouchHudClears);
+        expect(sd.a11yPillsGfx.clearCalls).toBe(armorySteadyA11yClears + 1);
+
+        // Switch Touch -> Desktop while Armory is paused: restores M/V/B & desktop offsets cleanly!
+        nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 60;
+        sd.input.emit('pointermove', makePointer(0, 20, 120, false, false));
+        expect(sd.touchTracker.isTouchModeActive()).toBe(false);
+        desktopScene.update(1112, 16);
+        expect(sd.lastPausedBackdropA11yPillsKey).toBe(10);
+        expect(sd.lastA11yPillsKey).toBe(10);
+        expect(sd.a11yPillsGfx.clearCalls).toBe(armorySteadyA11yClears + 2);
+        expect(sd.audioKeyLabel.visible).toBe(true);
+        expect(sd.shakeKeyLabel.visible).toBe(true);
+        expect(sd.flashKeyLabel.visible).toBe(true);
+        assertA11yPillIcons(sd.a11yPillsGfx, 'desktop', false);
+
+        // 3. Live Desktop -> Touch -> Desktop in Steady Post-Roll Settlement (lastPausedBackdropMode === 2)
+        sd.closeArmoryResumeRun(false);
+        sd.sim.phase = 'defeat';
+        sd.consumeSimEvents([
+          { type: 'run_end', tick: 200, outcome: 'defeat', finalTide: 3, kills: 15, score: 300 },
+        ]);
+        sd.settlementRollMs = 2000;
+        sd.endCooldownMs = 0;
+        sd.bannerTimerMs = 0;
+        desktopScene.update(1128, 16);
+        // Clear any remaining a11y toast so steady post-roll Settlement activates
+        if (sd.lastPausedBackdropMode !== 2) {
+          advanceMs(desktopScene, 2200, 100);
+        }
+        expect(sd.lastPausedBackdropMode).toBe(2);
+        expect(sd.lastPausedBackdropA11yPillsKey).toBe(10);
+        const settlementSteadyHudClears = sd.hudGfx.clearCalls;
+        const settlementSteadyA11yClears = sd.a11yPillsGfx.clearCalls;
+        desktopScene.update(3400, 16);
+        expect(sd.hudGfx.clearCalls).toBe(settlementSteadyHudClears);
+        expect(sd.a11yPillsGfx.clearCalls).toBe(settlementSteadyA11yClears);
+
+        // Switch Desktop -> Touch on steady Settlement
+        nowClockMs += 40;
+        sd.input.emit('pointerdown', makePointer(3, 20, 120, true, true));
+        sd.input.emit('pointerup', makePointer(3, 20, 120, true, false));
+        expect(sd.touchTracker.isTouchModeActive()).toBe(true);
+        desktopScene.update(3416, 16);
+        expect(sd.lastPausedBackdropMode).toBe(2);
+        expect(sd.lastPausedBackdropA11yPillsKey).toBe(42);
+        expect(sd.lastA11yPillsKey).toBe(42);
+        expect(sd.a11yPillsGfx.clearCalls).toBe(settlementSteadyA11yClears + 1);
+        expect(sd.audioKeyLabel.visible).toBe(false);
+        expect(sd.shakeKeyLabel.visible).toBe(false);
+        expect(sd.flashKeyLabel.visible).toBe(false);
+        assertA11yPillIcons(sd.a11yPillsGfx, 'touch', false);
+
+        // Steady Settlement touch frames stay at 0 redraws
+        const settlementTouchHudClears = sd.hudGfx.clearCalls;
+        desktopScene.update(3432, 16);
+        expect(sd.hudGfx.clearCalls).toBe(settlementTouchHudClears);
+        expect(sd.a11yPillsGfx.clearCalls).toBe(settlementSteadyA11yClears + 1);
+
+        // Switch Touch -> Desktop on steady Settlement
+        nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 60;
+        sd.input.emit('pointermove', makePointer(0, 20, 120, false, false));
+        expect(sd.touchTracker.isTouchModeActive()).toBe(false);
+        desktopScene.update(3448, 16);
+        expect(sd.lastPausedBackdropMode).toBe(2);
+        expect(sd.lastPausedBackdropA11yPillsKey).toBe(10);
+        expect(sd.lastA11yPillsKey).toBe(10);
+        expect(sd.a11yPillsGfx.clearCalls).toBe(settlementSteadyA11yClears + 2);
+        expect(sd.audioKeyLabel.visible).toBe(true);
+        expect(sd.shakeKeyLabel.visible).toBe(true);
+        expect(sd.flashKeyLabel.visible).toBe(true);
+        assertA11yPillIcons(sd.a11yPillsGfx, 'desktop', false);
+      } finally {
+        sd.events.emit('shutdown');
+      }
+    } finally {
+      win.matchMedia = prevMatchMedia;
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
+    }
+  });
+
+  it('69. [Wave-31G] Enforces prefers-reduced-motion via getEffectiveUiFlashIntensity() on Touch Cool Pad & Touch Aim Tether (steady low-stimulus colors under reduce, full peak flash when normal)', () => {
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+      matchMedia?: (query: string) => unknown;
+    };
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+    const prevMatchMedia = win.matchMedia;
+
+    let reducedMotionMatches = true;
+    const mqlListeners = new Set<(ev: { matches: boolean }) => void>();
+
+    try {
+      win.location.search = '';
+      win.localStorage = createMemoryStorage();
+      win.matchMedia = (query: string) => {
+        if (query === '(pointer: coarse)') {
+          return { matches: true };
+        }
+        if (query === '(prefers-reduced-motion: reduce)') {
+          return {
+            get matches() {
+              return reducedMotionMatches;
+            },
+            addEventListener: (_type: string, fn: (ev: { matches: boolean }) => void) => {
+              mqlListeners.add(fn);
+            },
+            removeEventListener: (_type: string, fn: (ev: { matches: boolean }) => void) => {
+              mqlListeners.delete(fn);
+            },
+          };
+        }
+        return { matches: false };
+      };
+
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        ash: 0,
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      scene.create();
+      const s = scene as unknown as SceneTestAccess;
+
+      try {
+        expect(s.touchTracker.isTouchModeActive()).toBe(true);
+        expect(s.accessibility.flashEnabled).toBe(true);
+        expect(s.accessibility.flashIntensity).toBe(1);
+        expect(s.isReducedMotionActive()).toBe(true);
+        expect(s.getEffectiveUiFlashIntensity()).toBe(0);
+
+        // Engage touch aim finger on road + hold-to-cool pad simultaneously (multi-touch)
+        const coolCx = TOUCH_COOL_PAD_RECT.x + TOUCH_COOL_PAD_RECT.w * 0.5;
+        const coolCy = TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h * 0.5;
+        nowClockMs += 40;
+        s.input.emit('pointerdown', makePointer(1, 270, 480, true, true));
+        s.input.emit('pointerdown', makePointer(2, coolCx, coolCy, true, true));
+        expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+        expect(s.touchTracker.getActiveAimFinger()).not.toBeNull();
+
+        // 1. Under prefers-reduced-motion: reduce -> cool pad active border uses steady 0x7dd3fc (NOT peak 0xbae6fd)
+        //    and touch aim tether diamond uses steady 0x7cc7e8 (NOT peak 0xbae6fd)
+        s.renderHud();
+        const reducedActiveBorders = s.hudGfx.fillRects.filter(
+          (r) =>
+            r.x === TOUCH_COOL_PAD_RECT.x &&
+            r.y === TOUCH_COOL_PAD_RECT.y &&
+            r.w === TOUCH_COOL_PAD_RECT.w &&
+            r.h === 2,
+        );
+        expect(reducedActiveBorders.length).toBeGreaterThanOrEqual(1);
+        expect(reducedActiveBorders[0]!.color).toBe(0x7dd3fc);
+        expect(reducedActiveBorders[0]!.alpha).toBeCloseTo(0.9, 5);
+
+        const reducedTetherTris = s.hudGfx.fillTriangles.filter(
+          (t) => t.color === 0x7cc7e8 || t.color === 0xbae6fd,
+        );
+        expect(reducedTetherTris.length).toBeGreaterThanOrEqual(2);
+        expect(reducedTetherTris.every((t) => t.color === 0x7cc7e8)).toBe(true);
+        expect(reducedTetherTris.every((t) => Math.abs(t.alpha - 0.68) < 1e-4)).toBe(true);
+
+        // 2. Overheated (cool pad released) under reducedMotion -> steady 0xfca5a5 border (NOT peak 0xfee2e2)
+        s.input.emit('pointerup', makePointer(2, coolCx, coolCy, true, false));
+        expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+        s.sim.turret.overheated = true;
+        s.renderHud();
+        const reducedOverheatBorders = s.hudGfx.fillRects.filter(
+          (r) =>
+            r.x === TOUCH_COOL_PAD_RECT.x &&
+            r.y === TOUCH_COOL_PAD_RECT.y &&
+            r.w === TOUCH_COOL_PAD_RECT.w &&
+            r.h === 2,
+        );
+        expect(reducedOverheatBorders.length).toBeGreaterThanOrEqual(1);
+        expect(reducedOverheatBorders[0]!.color).toBe(0xfca5a5);
+        expect(reducedOverheatBorders[0]!.alpha).toBeCloseTo(0.88, 5);
+
+        // 3. Live toggle prefers-reduced-motion -> false: restores full peak flash colors (0xbae6fd / 0xfee2e2)
+        reducedMotionMatches = false;
+        for (const fn of mqlListeners) {
+          fn({ matches: false });
+        }
+        expect(s.isReducedMotionActive()).toBe(false);
+        expect(s.getEffectiveUiFlashIntensity()).toBe(1);
+
+        s.renderHud();
+        const normalOverheatBorders = s.hudGfx.fillRects.filter(
+          (r) =>
+            r.x === TOUCH_COOL_PAD_RECT.x &&
+            r.y === TOUCH_COOL_PAD_RECT.y &&
+            r.w === TOUCH_COOL_PAD_RECT.w &&
+            r.h === 2,
+        );
+        expect(normalOverheatBorders.length).toBeGreaterThanOrEqual(1);
+        expect(normalOverheatBorders[0]!.color).toBe(0xfee2e2);
+        expect(normalOverheatBorders[0]!.alpha).toBeCloseTo(1, 5);
+
+        s.sim.turret.overheated = false;
+        s.input.emit('pointerdown', makePointer(3, coolCx, coolCy, true, true));
+        expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+        s.renderHud();
+        const normalActiveBorders = s.hudGfx.fillRects.filter(
+          (r) =>
+            r.x === TOUCH_COOL_PAD_RECT.x &&
+            r.y === TOUCH_COOL_PAD_RECT.y &&
+            r.w === TOUCH_COOL_PAD_RECT.w &&
+            r.h === 2,
+        );
+        expect(normalActiveBorders.length).toBeGreaterThanOrEqual(1);
+        expect(normalActiveBorders[0]!.color).toBe(0xbae6fd);
+        expect(normalActiveBorders[0]!.alpha).toBeCloseTo(1, 5);
+
+        const normalTetherTris = s.hudGfx.fillTriangles.filter(
+          (t) => t.color === 0x7cc7e8 || t.color === 0xbae6fd,
+        );
+        expect(normalTetherTris.length).toBeGreaterThanOrEqual(2);
+        expect(normalTetherTris.every((t) => t.color === 0xbae6fd)).toBe(true);
+        expect(normalTetherTris.every((t) => Math.abs(t.alpha - 0.92) < 1e-4)).toBe(true);
+      } finally {
+        s.events.emit('shutdown');
+      }
+    } finally {
+      win.matchMedia = prevMatchMedia;
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
+    }
+  });
+
+  it('70. [Wave-31H] Syncs damageNumberTopBound & non-Boss HP bar clearance across onboarding banner/confirm transitions, eliminates 60Hz cryo .replace() GC, and aligns touch cool-pad micro heat bar with #26 cryo-inversion', () => {
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+      matchMedia?: (query: string) => unknown;
+    };
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+    const prevMatchMedia = win.matchMedia;
+
+    const makeInjuredAsher = (overrides: {
+      id: number;
+      x: number;
+      y: number;
+      radius: number;
+      archetype?: Asher['archetype'];
+      shield?: number;
+      maxShield?: number;
+      isBoss?: boolean;
+    }): Asher => ({
+      id: overrides.id,
+      kind: 'ash-crawler',
+      archetype: overrides.archetype ?? 'crawler',
+      name: '灰者',
+      x: overrides.x,
+      y: overrides.y,
+      vx: 0,
+      vy: 0,
+      radius: overrides.radius,
+      hp: 30,
+      maxHp: 60,
+      shield: overrides.shield ?? 0,
+      maxShield: overrides.maxShield ?? 0,
+      armor: 0,
+      speed: 48,
+      hardness: 0,
+      hitFlashMs: 0,
+      contactDamage: 10,
+      reward: 8,
+      isBoss: overrides.isBoss ?? false,
+      formIndex: 1,
+    });
+
+    try {
+      win.location.search = '';
+      win.localStorage = createMemoryStorage();
+      win.matchMedia = (query: string) => ({
+        matches: query === '(pointer: coarse)',
+      });
+
+      // ---- (a) Cat-4: Blank Tide-1 onboarding banner/confirm top-bound sync + non-Boss HP bar clearance ----
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneTestAccess;
+
+      try {
+        expect(s.sim.tide).toBe(1);
+        expect(s.sim.phase).toBe('combat');
+        expect(s.bossBarBoundsApplied).toBe(false);
+        expect(s.onboardingFlow.isDisabled()).toBe(false);
+        expect(s.onboardingFlow.getStep()).toBe('aim');
+
+        // Start from clean baseline damageNumberTopBound = 66 (banner deferred & hidden, no Boss/Debut)
+        s.bannerTimerMs = 100;
+        s.bannerLabel.visible = false;
+        s.syncDamageNumberTopBound(false, 0, false);
+        expect(s.damageNumberTopBound).toBe(TOP_ENGAGE_Y - 8);
+
+        // Advance bannerTimerMs to 0 WITHOUT firing any Boss/Debut event -> renderOnboardingHud() alone must raise top bound >= 110
+        s.bannerTimerMs = 0;
+        s.renderOnboardingHud(s.hudGfx, true);
+
+        // Step 1 banner (y=74..104) is now visible -> damageNumberTopBound must be >= 110
+        expect(s.onboardingPromptLabel.visible).toBe(true);
+        expect(s.damageNumberTopBound).toBeGreaterThanOrEqual(110);
+        expect(s.damageNumberPool.bounds?.top).toBeGreaterThanOrEqual(110);
+
+        // Full renderHud() also keeps top bound >= 110
+        s.renderHud();
+        expect(s.damageNumberTopBound).toBeGreaterThanOrEqual(110);
+
+        const bannerBottomY = ONBOARDING_BANNER_RECT.y + ONBOARDING_BANNER_RECT.h; // 104
+
+        // Non-Boss injured ashers:
+        // - y=86 (r=9, armored): behind banner (77..95) -> culled (undefined) instead of leaking barY=103 into banner
+        // - y=90 (r=9, armored): peeking below banner -> clamped to barY=107.5 > 104 in both full-detail & swarm_lod
+        // - y=100 (r=11, crawler full-detail): flips from overhead 74 -> below 119 > 104, and restores overhead when hidden
+        // - y=110 (r=11, shielded crawler in swarm_lod): flips from overhead 84 -> below > 104, and restores overhead when hidden
+        // - y=130 (r=11, shielded crawler, ry-r=119 > 114): verifies flipped-bar quickRejectTopY honors onboardingBottom!
+        const behindBannerAsher = makeInjuredAsher({
+          id: 7001,
+          x: 240,
+          y: 86,
+          radius: 9,
+          archetype: 'armored',
+        });
+        const peekBannerAsher = makeInjuredAsher({
+          id: 7005,
+          x: 250,
+          y: 90,
+          radius: 9,
+          archetype: 'armored',
+        });
+        const midBandAsher = makeInjuredAsher({
+          id: 7002,
+          x: 260,
+          y: 100,
+          radius: 11,
+        });
+        const midSwarmShieldedAsher = makeInjuredAsher({
+          id: 7004,
+          x: 280,
+          y: 110,
+          radius: 11,
+          shield: 20,
+          maxShield: 20,
+        });
+        const deepShieldedAsher = makeInjuredAsher({
+          id: 7006,
+          x: 320,
+          y: 130,
+          radius: 11,
+          shield: 20,
+          maxShield: 20,
+        });
+        // Non-tracked Boss at y=138 (r=14 -> visual radius 44, overheadBarY=74, overheadTopEdge=72.5 in [70..106))
+        // must remain unaffected by non-Boss onboarding offset (would flip to 190 if wrongly offset to 106)
+        const nonTrackedBoss = makeInjuredAsher({
+          id: 7003,
+          x: 300,
+          y: 138,
+          radius: 14,
+          isBoss: true,
+        });
+
+        const extractFullBarY = (asher: Asher): number | undefined => {
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, asher, asher.x, asher.y, 1, 'standard');
+          const expectedH = asher.isBoss ? 8 : 6;
+          return s.worldGfx.fillRects.find((r) => r.color === 0x0c0e13 && r.h === expectedH)?.y;
+        };
+        const extractSwarmBarY = (asher: Asher): number | undefined => {
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, asher, asher.x, asher.y, 80, 'swarm_lod');
+          return s.worldGfx.fillRects.find((r) => r.color === 0x06080c && r.h === 4)?.y;
+        };
+
+        // Banner visible: occluded unit culled (no bar inside banner), peeking & mid-band units clear y=104 in BOTH full-detail & swarm_lod
+        expect(extractFullBarY(behindBannerAsher)).toBeUndefined();
+        expect(extractSwarmBarY(behindBannerAsher)).toBeUndefined();
+
+        const peekFullBarVisible = extractFullBarY(peekBannerAsher);
+        const peekSwarmBarVisible = extractSwarmBarY(peekBannerAsher);
+        expect(peekFullBarVisible).toBe(107.5);
+        expect(peekSwarmBarVisible).toBe(107.5);
+
+        const midFullBarVisible = extractFullBarY(midBandAsher);
+        const midSwarmBarVisible = extractSwarmBarY(midSwarmShieldedAsher);
+        expect(midFullBarVisible).toBeDefined();
+        expect(midSwarmBarVisible).toBeDefined();
+        expect(midFullBarVisible!).toBeGreaterThan(bannerBottomY);
+        expect(midSwarmBarVisible!).toBeGreaterThan(bannerBottomY);
+
+        // Boss bar unaffected by non-Boss onboarding banner safeTopY (stays overhead at 138-44-20 = 74)
+        expect(extractFullBarY(nonTrackedBoss)).toBe(74);
+
+        // writeNonBossBarClearances reports flipped-below clearance while banner is visible
+        const clearOut: {
+          entityTopClearancePx?: number | undefined;
+          entityBottomClearancePx?: number | undefined;
+          entityBarHalfWidthPx?: number | undefined;
+        } = {};
+        s.sim.ashers = [midBandAsher, deepShieldedAsher];
+        s.renderInterp.snap(s.sim);
+        s.writeNonBossBarClearances(midBandAsher, midBandAsher.x, midBandAsher.y, clearOut, 'standard');
+        expect(clearOut.entityBottomClearancePx).toBeGreaterThan(0);
+        expect(clearOut.entityTopClearancePx).toBe(0);
+
+        // appendNonBossFlippedBarRect / syncDamageNumberNonBossFlippedBars records BOTH flipped rects below y=104 (including deepShieldedAsher with ry-r=119 > 114)
+        s.syncDamageNumberNonBossFlippedBars(1);
+        expect(s.damageNumberPool.nonBossFlippedBarCount).toBe(2);
+        expect(s.damageNumberPool.nonBossFlippedBarRects[2]).toBeGreaterThan(bannerBottomY);
+        expect(s.damageNumberPool.nonBossFlippedBarRects[6]).toBeGreaterThan(bannerBottomY);
+
+        // Complete Step 1 -> Step 2 -> complete Step 2 via redline so '完成 ✓ 控温掌握' confirm toast shows (bannerVisible=false, showingConfirm=true)
+        s.onboardingFlow.recordAimMove(200, 480);
+        s.onboardingFlow.recordAimMove(270, 480);
+        s.onboardingFlow.recordHit(1);
+        s.onboardingFlow.recordRedlineEntered();
+        s.renderHud();
+        expect(s.onboardingConfirmLabel.visible).toBe(true);
+        expect(s.onboardingConfirmLabel.text).toBe('✓ 控温掌握');
+        expect(s.damageNumberTopBound).toBeGreaterThanOrEqual(110);
+        expect(s.damageNumberPool.bounds?.top).toBeGreaterThanOrEqual(110);
+
+        // Expire confirm toast WITHOUT Boss/Debut/Tide banner events -> damageNumberTopBound drops back to TOP_ENGAGE_Y - 8 = 66
+        s.onboardingFlow.step(1500, 'combat', false);
+        s.renderHud();
+        expect(s.onboardingConfirmLabel.visible).toBe(false);
+        expect(s.onboardingPromptLabel.visible).toBe(false);
+        expect(s.damageNumberTopBound).toBe(TOP_ENGAGE_Y - 8);
+        expect(s.damageNumberPool.bounds?.top).toBe(TOP_ENGAGE_Y - 8);
+
+        // Same sim.tick: nonBossFlippedBarCache MUST auto-invalidate on onboardingBottom 104 -> 0!
+        s.syncDamageNumberNonBossFlippedBars(1);
+        expect(s.damageNumberPool.nonBossFlippedBarCount).toBe(0);
+
+        // Mid-band non-Boss ashers restore overhead bars (74 < 100, 84 < 110) in both full-detail & swarm_lod + writeNonBossBarClearances
+        const midFullBarHidden = extractFullBarY(midBandAsher);
+        const midSwarmBarHidden = extractSwarmBarY(midSwarmShieldedAsher);
+        expect(midFullBarHidden).toBe(74);
+        expect(midSwarmBarHidden).toBe(84);
+        s.writeNonBossBarClearances(midBandAsher, midBandAsher.x, midBandAsher.y, clearOut, 'standard');
+        expect(clearOut.entityTopClearancePx).toBeGreaterThan(0);
+        expect(clearOut.entityBottomClearancePx).toBe(0);
+
+        // ---- (b) Cat-6: #26 cryo-inversion zero 60Hz .replace() GC in renderHud() ----
+        const em = getOrCreateExpansionMods(s.sim);
+        em.hasCryoInversion = true;
+        s.sim.turret.redlineMinRatio = 0.1;
+        s.sim.turret.redlineMaxRatio = 0.35;
+        s.sim.turret.overheated = false;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.22;
+        s.sim.turret.inRedlineZone = true;
+
+        // First frame transitions into cryo badge -> performs at most 1 replace and displays '淬冷'
+        const replaceSpy = vi.spyOn(String.prototype, 'replace');
+        try {
+          s.renderHud();
+          expect(s.redlineBadgeLabel.visible).toBe(true);
+          expect(s.redlineBadgeLabel.text).toContain('淬冷');
+          expect(s.redlineBadgeLabel.text).not.toContain('红线');
+          const warmupReplaceCalls = replaceSpy.mock.calls.length;
+          expect(warmupReplaceCalls).toBeLessThanOrEqual(1);
+
+          // 60 steady-state frames at 60Hz must execute 0 String.prototype.replace calls
+          replaceSpy.mockClear();
+          for (let f = 0; f < 60; f += 1) {
+            s.visualTimeMs += 16.67;
+            s.renderHud();
+          }
+          expect(replaceSpy).toHaveBeenCalledTimes(0);
+          expect(s.redlineBadgeLabel.text).toContain('淬冷');
+        } finally {
+          replaceSpy.mockRestore();
+        }
+
+        // ---- (c) Cat-6 / Cat-5: Touch Cool Pad micro heat bar honors #26 cryo-inversion ----
+        expect(s.touchTracker.isTouchModeActive()).toBe(true);
+        const stripX = TOUCH_COOL_PAD_RECT.x + 6;
+        const stripY = TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h - 8;
+        const stripW = TOUCH_COOL_PAD_RECT.w - 12;
+
+        const readRenderedCoolPadHeatColor = (): number | undefined => {
+          s.renderHud();
+          return s.hudGfx.fillRects.find(
+            (r) =>
+              r.x === stripX &&
+              r.y === stripY &&
+              r.h === 4 &&
+              r.color !== ONBOARDING_TOUCH_COLORS.coolPadHeatTrough &&
+              r.w <= stripW,
+          )?.color;
+        };
+
+        // 22% cryo sweet spot -> ice-cyan 0x38bdf8 (NOT amber redline)
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.22;
+        s.sim.turret.inRedlineZone = true;
+        s.sim.turret.overheated = false;
+        const cryoSweetColor = readRenderedCoolPadHeatColor();
+        expect(cryoSweetColor).toBe(0x38bdf8);
+        expect(cryoSweetColor).not.toBe(ONBOARDING_TOUCH_COLORS.coolPadHeatRedline);
+
+        // 78% hot (outside cryo sweet spot) -> normal heat color, NOT amber redline 0xf59e0b
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.78;
+        s.sim.turret.inRedlineZone = false;
+        s.sim.turret.overheated = false;
+        const cryoHotColor = readRenderedCoolPadHeatColor();
+        expect(cryoHotColor).toBe(ONBOARDING_TOUCH_COLORS.coolPadHeatNormal);
+        expect(cryoHotColor).not.toBe(ONBOARDING_TOUCH_COLORS.coolPadHeatRedline);
+      } finally {
+        s.events.emit('shutdown');
+      }
+    } finally {
+      win.matchMedia = prevMatchMedia;
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
+    }
+  });
+
+  it('71. [Wave-31I] Passes reducedMotion through showcaseRenderOptsScratch in renderTurretShowcaseOverlay() across tidereel & cinderlob, freezes sawblade spin over 120ms under prefers-reduced-motion: reduce, and live-recovers on toggle', () => {
+    interface Wave31IShowcaseAccess extends SceneTestAccess {
+      turretShowcase: {
+        open(
+          turretId: string,
+          mode: 'unlock' | 'preview',
+          bonuses?: { damageBonusRatio?: number; coolRateBonusRatio?: number },
+        ): void;
+        stepInto(dtMs: number, out: unknown[]): unknown[];
+        isOpen(): boolean;
+        close(): void;
+      };
+      showcaseCuesScratch: unknown[];
+      showcaseRenderOptsScratch: {
+        flashEnabled: boolean;
+        flashIntensity: number;
+        visualTimeMs: number;
+        reducedMotion?: boolean;
+      };
+      renderTurretShowcaseOverlay(g: StubGfxView): void;
+    }
+
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+      matchMedia?: (query: string) => unknown;
+    };
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+    const prevMatchMedia = win.matchMedia;
+
+    let reducedMotionMatches = true;
+    const mqlListeners = new Set<(ev: { matches: boolean }) => void>();
+
+    const extractBladeToothTipModAngles = (
+      tris: StubGfxView['fillTriangles'],
+      proj: {
+        readonly x: number;
+        readonly y: number;
+        readonly radius: number;
+        readonly bladePhase?: string;
+      },
+    ): number[] => {
+      const isHotPhase = proj.bladePhase === 'hover' || proj.bladePhase === 'return';
+      const bladeR = Math.max(9.5, proj.radius * (isHotPhase ? 1.24 : 1.05));
+      const toothOuterR = bladeR + (isHotPhase ? 5.2 : 3.8);
+      const quarterTurn = Math.PI * 0.5;
+      const angles: number[] = [];
+      for (const tri of tris) {
+        if (tri.color === 0x0d1015) {
+          continue;
+        }
+        const tipDist = Math.hypot(tri.x1 - proj.x, tri.y1 - proj.y);
+        if (Math.abs(tipDist - toothOuterR) <= 0.35) {
+          const rawAngle = Math.atan2(tri.y1 - proj.y, tri.x1 - proj.x);
+          const modAngle = ((rawAngle % quarterTurn) + quarterTurn) % quarterTurn;
+          angles.push(modAngle);
+        }
+      }
+      return angles;
+    };
+
+    try {
+      win.location.search = '';
+      win.localStorage = createMemoryStorage();
+      win.matchMedia = (query: string) => {
+        if (query === '(prefers-reduced-motion: reduce)') {
+          return {
+            get matches() {
+              return reducedMotionMatches;
+            },
+            addEventListener: (_type: string, fn: (ev: { matches: boolean }) => void) => {
+              mqlListeners.add(fn);
+            },
+            removeEventListener: (_type: string, fn: (ev: { matches: boolean }) => void) => {
+              mqlListeners.delete(fn);
+            },
+          };
+        }
+        return { matches: false };
+      };
+
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        ash: 0,
+        unlockedTurretIds: ['ashrain', 'tidereel', 'cinderlob'],
+        selectedTurretId: 'tidereel',
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      scene.create();
+      const s = scene as unknown as Wave31IShowcaseAccess;
+
+      try {
+        expect(s.isReducedMotionActive()).toBe(true);
+        s.armoryOpen = true;
+
+        // 1. Open tidereel Showcase under prefers-reduced-motion: reduce -> step until returning_blade is active
+        s.turretShowcase.open('tidereel', 'preview', {
+          damageBonusRatio: 0,
+          coolRateBonusRatio: 0,
+        });
+        for (let step = 0; step < 30; step += 1) {
+          s.turretShowcase.stepInto(20, s.showcaseCuesScratch);
+          if (scene.getTurretShowcaseState().projectiles.some((p) => p.delivery === 'returning_blade')) {
+            break;
+          }
+        }
+        const bladeBefore = scene
+          .getTurretShowcaseState()
+          .projectiles.find((p) => p.delivery === 'returning_blade');
+        expect(bladeBefore).toBeDefined();
+        const elapsedBefore = scene.getTurretShowcaseState().elapsedMs;
+
+        s.overlayGfx.clear();
+        s.renderTurretShowcaseOverlay(s.overlayGfx);
+        expect(s.showcaseRenderOptsScratch.reducedMotion).toBe(true);
+        const anglesBefore = extractBladeToothTipModAngles(s.overlayGfx.fillTriangles, bladeBefore!);
+        expect(anglesBefore.length).toBe(4);
+        for (const a of anglesBefore) {
+          expect(a).toBeCloseTo(0.22, 4);
+        }
+
+        // Advance tidereel showcase by 120ms -> sawblade tooth geometry angle stays strictly constant (zero spin)
+        for (let step = 0; step < 6; step += 1) {
+          s.turretShowcase.stepInto(20, s.showcaseCuesScratch);
+        }
+        const bladeAfter = scene
+          .getTurretShowcaseState()
+          .projectiles.find((p) => p.delivery === 'returning_blade');
+        expect(bladeAfter).toBeDefined();
+        expect(scene.getTurretShowcaseState().elapsedMs).toBeGreaterThanOrEqual(elapsedBefore + 120);
+
+        s.overlayGfx.clear();
+        s.renderTurretShowcaseOverlay(s.overlayGfx);
+        expect(s.showcaseRenderOptsScratch.reducedMotion).toBe(true);
+        const anglesAfter = extractBladeToothTipModAngles(s.overlayGfx.fillTriangles, bladeAfter!);
+        expect(anglesAfter.length).toBe(4);
+        for (let i = 0; i < 4; i += 1) {
+          expect(anglesAfter[i]).toBeCloseTo(anglesBefore[i]!, 4);
+          expect(anglesAfter[i]).toBeCloseTo(0.22, 4);
+        }
+
+        // 2. Open cinderlob Showcase under prefers-reduced-motion: reduce -> reducedMotion === true is passed
+        //    and burnZone orbiting ember sparks stay frozen across 120ms elapsedMs advance
+        s.turretShowcase.open('cinderlob', 'preview', {
+          damageBonusRatio: 0,
+          coolRateBonusRatio: 0,
+        });
+        for (let step = 0; step < 80; step += 1) {
+          s.turretShowcase.stepInto(25, s.showcaseCuesScratch);
+          if (scene.getTurretShowcaseState().burnZones.length > 0) {
+            break;
+          }
+        }
+        const burnZoneBefore = scene.getTurretShowcaseState().burnZones[0];
+        expect(burnZoneBefore).toBeDefined();
+        const extractBurnOrbitTris = (
+          tris: StubGfxView['fillTriangles'],
+          zone: { readonly x: number; readonly y: number; readonly radius: number },
+        ) =>
+          tris.filter(
+            (t) =>
+              t.color === 0xf4a644 &&
+              Math.abs(t.alpha - 0.72) < 1e-4 &&
+              Math.hypot(t.x0 - zone.x, t.y0 - zone.y) <= zone.radius + 8,
+          );
+        s.overlayGfx.clear();
+        s.renderTurretShowcaseOverlay(s.overlayGfx);
+        expect(s.showcaseRenderOptsScratch.reducedMotion).toBe(true);
+        const burnOrbitBefore = extractBurnOrbitTris(s.overlayGfx.fillTriangles, burnZoneBefore!);
+        expect(burnOrbitBefore.length).toBe(10);
+
+        for (let step = 0; step < 6; step += 1) {
+          s.turretShowcase.stepInto(20, s.showcaseCuesScratch);
+        }
+        const burnZoneAfter = scene
+          .getTurretShowcaseState()
+          .burnZones.find(
+            (z) => Math.abs(z.x - burnZoneBefore!.x) < 1e-3 && Math.abs(z.y - burnZoneBefore!.y) < 1e-3,
+          );
+        expect(burnZoneAfter).toBeDefined();
+        s.overlayGfx.clear();
+        s.renderTurretShowcaseOverlay(s.overlayGfx);
+        expect(s.showcaseRenderOptsScratch.reducedMotion).toBe(true);
+        const burnOrbitAfter = extractBurnOrbitTris(s.overlayGfx.fillTriangles, burnZoneAfter!);
+        expect(burnOrbitAfter).toEqual(burnOrbitBefore);
+
+        // 3. Live toggle prefers-reduced-motion OFF while Showcase is open -> immediately propagates reducedMotion === false
+        //    and tidereel sawblade resumes spinning across 120ms (non-vacuous proof)
+        s.turretShowcase.open('tidereel', 'preview', {
+          damageBonusRatio: 0,
+          coolRateBonusRatio: 0,
+        });
+        for (let step = 0; step < 30; step += 1) {
+          s.turretShowcase.stepInto(20, s.showcaseCuesScratch);
+          if (scene.getTurretShowcaseState().projectiles.some((p) => p.delivery === 'returning_blade')) {
+            break;
+          }
+        }
+        reducedMotionMatches = false;
+        for (const fn of mqlListeners) {
+          fn({ matches: false });
+        }
+        expect(s.isReducedMotionActive()).toBe(false);
+
+        const normalBladeBefore = scene
+          .getTurretShowcaseState()
+          .projectiles.find((p) => p.delivery === 'returning_blade');
+        expect(normalBladeBefore).toBeDefined();
+        s.renderOverlays();
+        expect(s.showcaseRenderOptsScratch.reducedMotion).toBe(false);
+        const normalAnglesBefore = extractBladeToothTipModAngles(
+          s.overlayGfx.fillTriangles,
+          normalBladeBefore!,
+        );
+        expect(normalAnglesBefore.length).toBe(4);
+
+        for (let step = 0; step < 6; step += 1) {
+          s.turretShowcase.stepInto(20, s.showcaseCuesScratch);
+        }
+        const normalBladeAfter = scene
+          .getTurretShowcaseState()
+          .projectiles.find((p) => p.delivery === 'returning_blade');
+        expect(normalBladeAfter).toBeDefined();
+        s.renderOverlays();
+        expect(s.showcaseRenderOptsScratch.reducedMotion).toBe(false);
+        const normalAnglesAfter = extractBladeToothTipModAngles(
+          s.overlayGfx.fillTriangles,
+          normalBladeAfter!,
+        );
+        expect(normalAnglesAfter.length).toBe(4);
+        const angleDelta = Math.abs(normalAnglesAfter[0]! - normalAnglesBefore[0]!);
+        expect(angleDelta).toBeGreaterThan(0.05);
+
+        // Live toggle prefers-reduced-motion BACK ON while Showcase stays open -> immediately freezes sawblade again
+        reducedMotionMatches = true;
+        for (const fn of mqlListeners) {
+          fn({ matches: true });
+        }
+        expect(s.isReducedMotionActive()).toBe(true);
+        s.renderOverlays();
+        expect(s.showcaseRenderOptsScratch.reducedMotion).toBe(true);
+        const refrozenAngles = extractBladeToothTipModAngles(
+          s.overlayGfx.fillTriangles,
+          normalBladeAfter!,
+        );
+        expect(refrozenAngles.length).toBe(4);
+        for (const a of refrozenAngles) {
+          expect(a).toBeCloseTo(0.22, 4);
+        }
+      } finally {
+        s.events.emit('shutdown');
+      }
+    } finally {
+      win.matchMedia = prevMatchMedia;
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
+    }
+  });
+
+  it('72. [Wave-31K] Aligns enraged non-Boss (kiln-ram) speed-wake clip, HP bar safeTopY, appendNonBossFlippedBarRect & writeNonBossBarClearances with active onboarding banner (y=104 -> minY>=106) while keeping onboardingBottom===0 bit-identical', () => {
+    interface Wave31KSceneAccess extends SceneTestAccess {
+      drawAsher(
+        g: StubGfxView,
+        asher: Asher,
+        renderX?: number,
+        renderY?: number,
+        activeCount?: number,
+        lodTier?: 'elite' | 'standard' | 'swarm_lod',
+      ): void;
+      appendNonBossFlippedBarRect(
+        a: Asher,
+        rx: number,
+        ry: number,
+        activeCount: number,
+        lodTier: 'elite' | 'standard' | 'swarm_lod',
+        bossBarHudActive: boolean,
+        lawBadgeVisible: boolean,
+        overlayMinY: number,
+        count: number,
+        onboardingBottomOverride?: number,
+      ): number;
+      writeNonBossBarClearances(
+        asher: Asher | null,
+        renderX: number,
+        renderY: number,
+        out: {
+          entityTopClearancePx?: number | undefined;
+          entityBottomClearancePx?: number | undefined;
+          entityBarHalfWidthPx?: number | undefined;
+        },
+        lodTierOverride?: 'elite' | 'standard' | 'swarm_lod',
+      ): void;
+      syncDamageNumberNonBossFlippedBars(renderAlpha?: number): void;
+      getCombatOnboardingBannerBottomY(bossBarVisible: boolean): number;
+    }
+
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+    };
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+
+    const makeEnragedKilnRam = (id: number, x: number, y: number): Asher =>
+      ({
+        id,
+        kind: 'kiln-ram',
+        archetype: 'armored',
+        x,
+        y,
+        vx: 0,
+        vy: 60,
+        radius: 18,
+        hp: 40,
+        maxHp: 120,
+        shield: 0,
+        maxShield: 0,
+        armor: 6,
+        enraged: true,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashTicks: 0,
+      }) as unknown as Asher;
+
+    const extractWakeTris = (gfx: StubGfxView) =>
+      gfx.fillTriangles.filter((t) => t.color === 0xe5a432);
+
+    const extractWakeBackingTris = (gfx: StubGfxView, cx: number, hullTopApproxY: number) =>
+      gfx.fillTriangles.filter(
+        (t) =>
+          t.color === 0x0d1015 &&
+          Math.abs(t.alpha - 0.8) < 1e-3 &&
+          Math.min(t.x0, t.x1, t.x2) >= cx - 22 &&
+          Math.max(t.x0, t.x1, t.x2) <= cx + 22 &&
+          Math.max(t.y0, t.y1, t.y2) <= hullTopApproxY + 4,
+      );
+
+    const minTriY = (tris: StubGfxView['fillTriangles']): number =>
+      tris.reduce((minY, t) => Math.min(minY, t.y0, t.y1, t.y2), Number.POSITIVE_INFINITY);
+
+    const extractKilnRamHpBarY = (gfx: StubGfxView, cx: number): number | undefined =>
+      gfx.fillRects.find(
+        (r) =>
+          r.color === 0x0c0e13 &&
+          r.h === 6 &&
+          r.w >= 36 &&
+          Math.abs(r.x + r.w * 0.5 - cx) <= 2,
+      )?.y;
+
+    try {
+      win.location.search = '';
+      win.localStorage = createMemoryStorage();
+
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+      });
+      scene.create();
+      const s = scene as unknown as Wave31KSceneAccess;
+
+      try {
+        s.bannerTimerMs = 0;
+        s.accessibility.flashEnabled = false; // deterministic 0xe5a432 wake color & 0.80 dark backing alpha
+        s.sim.phase = 'combat';
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+
+        // Verify onboarding banner is active with exact bottom y = 104
+        const onboardingBottom = s.getCombatOnboardingBannerBottomY(false);
+        expect(onboardingBottom).toBe(ONBOARDING_BANNER_RECT.y + ONBOARDING_BANNER_RECT.h);
+        expect(onboardingBottom).toBe(104);
+
+        const safeWakeMinY = onboardingBottom + 2; // 106
+
+        // 1. Enraged kiln-ram at renderY = 132 under active onboarding banner (y=104):
+        //    HP bar MUST flip below hull (barY = 132 + 18 + 10 = 160), AND speed-wake chevrons + backing MUST stay >= 106 (not floating behind banner at y=75..92)
+        const ram132 = makeEnragedKilnRam(3101, 270, 132);
+        s.sim.ashers = [ram132];
+        s.renderInterp.snap(s.sim);
+        s.renderWorld(1);
+
+        const barY132 = extractKilnRamHpBarY(s.worldGfx, 270);
+        expect(barY132).toBeDefined();
+        expect(barY132!).toBe(160); // flipped below hull (132 + 18 + 10)
+        const wakeTris132 = extractWakeTris(s.worldGfx);
+        const wakeBack132 = extractWakeBackingTris(s.worldGfx, 270, 132 - 18);
+        expect(wakeTris132.length).toBeGreaterThan(0);
+        expect(wakeBack132.length).toBeGreaterThan(0);
+        expect(minTriY(wakeTris132)).toBeGreaterThanOrEqual(safeWakeMinY - 1e-4);
+        expect(minTriY(wakeBack132)).toBeGreaterThanOrEqual(safeWakeMinY - 1e-4);
+        // Append flipped-bar rect & writeNonBossBarClearances 100% agree with drawAsher (flippedBelow === true)
+        expect(
+          s.appendNonBossFlippedBarRect(ram132, 270, 132, 1, 'elite', false, false, TOP_ENGAGE_Y, 0, onboardingBottom),
+        ).toBe(1);
+        expect(s.damageNumberPool.nonBossFlippedBarCount).toBe(1);
+        const clearOut132: {
+          entityTopClearancePx?: number | undefined;
+          entityBottomClearancePx?: number | undefined;
+          entityBarHalfWidthPx?: number | undefined;
+        } = {};
+        s.writeNonBossBarClearances(ram132, 270, 132, clearOut132, 'elite');
+        expect(clearOut132.entityBottomClearancePx).toBeGreaterThan(0);
+
+        // 2. Enraged kiln-ram at renderY = 144 under active onboarding banner (y=104):
+        //    overheadTopEdge = 144 - 18 - 15 - 1.5 = 109.5 < wakeBarSafeTopY (122) ->
+        //    HP bar flips below (172) AND all wake chevrons + backing stay strictly >= 106 (never behind banner!)
+        const ram144 = makeEnragedKilnRam(3102, 270, 144);
+        s.sim.ashers = [ram144];
+        s.renderInterp.snap(s.sim);
+        s.renderWorld(1);
+
+        const barY144 = extractKilnRamHpBarY(s.worldGfx, 270);
+        expect(barY144).toBeDefined();
+        expect(barY144!).toBe(172); // flipped below hull (144 + 18 + 10)
+        const wakeTris144 = extractWakeTris(s.worldGfx);
+        const wakeBack144 = extractWakeBackingTris(s.worldGfx, 270, 144 - 18);
+        expect(wakeTris144.length).toBeGreaterThan(0);
+        expect(wakeBack144.length).toBeGreaterThan(0);
+        expect(minTriY(wakeTris144)).toBeGreaterThanOrEqual(safeWakeMinY - 1e-4);
+        expect(minTriY(wakeBack144)).toBeGreaterThanOrEqual(safeWakeMinY - 1e-4);
+        // appendNonBossFlippedBarRect & renderWorld syncDamageNumberNonBossFlippedBars & writeNonBossBarClearances ALL agree (flippedBelow === true)
+        expect(
+          s.appendNonBossFlippedBarRect(ram144, 270, 144, 1, 'elite', false, false, TOP_ENGAGE_Y, 0, onboardingBottom),
+        ).toBe(1);
+        expect(s.damageNumberPool.nonBossFlippedBarCount).toBe(1);
+        const clearOut144: {
+          entityTopClearancePx?: number | undefined;
+          entityBottomClearancePx?: number | undefined;
+          entityBarHalfWidthPx?: number | undefined;
+        } = {};
+        s.writeNonBossBarClearances(ram144, 270, 144, clearOut144, 'elite');
+        expect(clearOut144.entityBottomClearancePx).toBeGreaterThan(0);
+        // Clipped wake top clearance at y=144: renderY - r = 126, visibleChevTopY >= 106 -> chevTopClear <= 20
+        expect(clearOut144.entityTopClearancePx).toBeLessThanOrEqual(20);
+
+        // 3. Complete onboarding (onboardingBottom === 0) -> baseline behavior 100% restored:
+        //    both y=132 (overheadTopEdge=97.5 >= 90) and y=144 (overheadTopEdge=109.5 >= 90) return to overhead bars (99 & 111)
+        //    with wake trailing above the overhead bar clipped at TOP_ENGAGE_Y (74), and appendNonBossFlippedBarRect returns 0;
+        //    while y=120 (overheadTopEdge=85.5 < 90) still flips below (148) with appendNonBossFlippedBarRect === 1.
+        s.onboardingFlow.recordAimMove(200, 480);
+        s.onboardingFlow.recordAimMove(270, 480);
+        s.onboardingFlow.recordHit(1);
+        s.onboardingFlow.recordRedlineEntered();
+        s.onboardingFlow.recordCardPicked();
+        s.onboardingFlow.step(2000, 'combat', false);
+        expect(s.getCombatOnboardingBannerBottomY(false)).toBe(0);
+
+        s.sim.ashers = [ram132];
+        s.renderInterp.snap(s.sim);
+        s.renderWorld(1);
+        const baseBarY132 = extractKilnRamHpBarY(s.worldGfx, 270);
+        expect(baseBarY132).toBe(99); // overhead: 132 - 18 - 15
+        const baseWakeTris132 = extractWakeTris(s.worldGfx);
+        expect(baseWakeTris132.length).toBeGreaterThan(0);
+        expect(minTriY(baseWakeTris132)).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
+        expect(minTriY(baseWakeTris132)).toBeLessThan(99);
+        expect(
+          s.appendNonBossFlippedBarRect(ram132, 270, 132, 1, 'elite', false, false, TOP_ENGAGE_Y, 0, 0),
+        ).toBe(0);
+        expect(s.damageNumberPool.nonBossFlippedBarCount).toBe(0);
+
+        s.sim.ashers = [ram144];
+        s.renderInterp.snap(s.sim);
+        s.renderWorld(1);
+        const baseBarY144 = extractKilnRamHpBarY(s.worldGfx, 270);
+        expect(baseBarY144).toBe(111); // overhead: 144 - 18 - 15
+        const baseWakeTris144 = extractWakeTris(s.worldGfx);
+        expect(baseWakeTris144.length).toBeGreaterThan(0);
+        expect(minTriY(baseWakeTris144)).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
+        expect(minTriY(baseWakeTris144)).toBeLessThan(111);
+        expect(
+          s.appendNonBossFlippedBarRect(ram144, 270, 144, 1, 'elite', false, false, TOP_ENGAGE_Y, 0, 0),
+        ).toBe(0);
+        expect(s.damageNumberPool.nonBossFlippedBarCount).toBe(0);
+
+        const ram120 = makeEnragedKilnRam(3103, 270, 120);
+        s.sim.ashers = [ram120];
+        s.renderInterp.snap(s.sim);
+        s.renderWorld(1);
+        expect(extractKilnRamHpBarY(s.worldGfx, 270)).toBe(148); // flipped below: 120 + 18 + 10
+        expect(
+          s.appendNonBossFlippedBarRect(ram120, 270, 120, 1, 'elite', false, false, TOP_ENGAGE_Y, 0, 0),
+        ).toBe(1);
+        expect(s.damageNumberPool.nonBossFlippedBarCount).toBe(1);
+      } finally {
+        s.events.emit('shutdown');
+      }
+    } finally {
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
+    }
+  });
+
+  it('73. [Wave-32G / R113-5] Live prefers-reduced-motion toggle invalidates Upgrade & Armory overlay caches immediately, and scene shutdown resets prefersReducedMotion before syncing climaxVictoryOutro, bossPresentation, and ashlingDebutBanner', () => {
+    interface Wave32GSceneAccess
+      extends Omit<SceneTestAccess, 'ashlingDebutBanner' | 'climaxVictoryOutro'> {
+      prefersReducedMotion: boolean;
+      lastUpgradeOverlayValid: boolean;
+      lastUpgradeOverlayTide: number;
+      lastArmoryOverlayValid: boolean;
+      lastArmoryOverlayPhase: string;
+      ashlingDebutBanner: {
+        reducedMotion: boolean;
+        onTideEntered(tide: number, isStressMode: boolean, reducedMotion?: boolean): boolean;
+        getViewState(): {
+          readonly active: boolean;
+          readonly alpha: number;
+          readonly slideOffsetY: number;
+          readonly plateY: number;
+        };
+        dismiss(): void;
+      };
+      climaxVictoryOutro: {
+        start(
+          isClimax: boolean,
+          accessibility?: {
+            flashEnabled?: boolean;
+            flashIntensity?: number;
+            reducedMotion?: boolean;
+          },
+        ): { readonly active: boolean; readonly reducedMotion: boolean };
+        reset(): void;
+        getSnapshot(): {
+          readonly active: boolean;
+          readonly act: string;
+          readonly reducedMotion: boolean;
+        };
+      };
+      climaxFlashA11yScratch: {
+        flashEnabled: boolean;
+        flashIntensity: number;
+        reducedMotion: boolean;
+      };
+      bossA11yScratch: {
+        flashEnabled: boolean;
+        flashIntensity: number;
+        reducedMotion: boolean;
+      };
+      bossPresentation: {
+        lastReducedMotion: boolean;
+      };
+    }
+
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+      matchMedia?: (query: string) => unknown;
+    };
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+    const prevMatchMedia = win.matchMedia;
+
+    let reducedMotionMatches = false;
+    const mqlListeners = new Set<(ev: { matches: boolean }) => void>();
+    const emitReducedMotion = (matches: boolean): void => {
+      reducedMotionMatches = matches;
+      for (const fn of mqlListeners) {
+        fn({ matches });
+      }
+    };
+
+    try {
+      win.location.search = '';
+      win.localStorage = createMemoryStorage();
+      win.matchMedia = (query: string) => {
+        if (query === '(prefers-reduced-motion: reduce)') {
+          return {
+            get matches() {
+              return reducedMotionMatches;
+            },
+            addEventListener: (_type: string, fn: (ev: { matches: boolean }) => void) => {
+              mqlListeners.add(fn);
+            },
+            removeEventListener: (_type: string, fn: (ev: { matches: boolean }) => void) => {
+              mqlListeners.delete(fn);
+            },
+          };
+        }
+        return { matches: false };
+      };
+
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        ash: 0,
+        unlockedTurretIds: ['ashrain'],
+        selectedTurretId: 'ashrain',
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      scene.create();
+      const s = scene as unknown as Wave32GSceneAccess;
+
+      let shutdownEmitted = false;
+      try {
+        expect(mqlListeners.size).toBe(1);
+        expect(s.prefersReducedMotion).toBe(false);
+        expect(s.isReducedMotionActive()).toBe(false);
+        // Disable UI flash so flashKey stays 0 across reduced-motion toggles —
+        // proving overlay redraw depends strictly on explicit cache invalidation.
+        s.accessibility.flashEnabled = false;
+
+        // 1A. Upgrade overlay open: live prefers-reduced-motion false -> true MUST immediately invalidate Upgrade cache
+        s.sim.phase = 'upgrade';
+        s.sim.activeDraftKind = 'rule_card';
+        s.sim.upgradeChoices = [
+          { id: 'c1', name: '改写甲', category: '炮体改造', summary: '测试效果一', kind: 'rule_card' },
+          { id: 'c2', name: '改写乙', category: '弹道附加', summary: '测试效果二', kind: 'rule_card' },
+          { id: 'c3', name: '改写丙', category: '生存', summary: '测试效果三', kind: 'rule_card' },
+        ];
+        s.enterUpgradePhase();
+        s.renderOverlays();
+        expect(s.lastUpgradeOverlayValid).toBe(true);
+        expect(s.lastUpgradeOverlayTide).toBe(s.sim.tide);
+
+        s.overlayGfx.clear();
+        emitReducedMotion(true);
+        expect(s.isReducedMotionActive()).toBe(true);
+        expect(s.lastUpgradeOverlayValid).toBe(false);
+        expect(s.lastUpgradeOverlayTide).toBe(-1);
+
+        // Next renderOverlays() immediately redraws without waiting for any other state change
+        s.renderOverlays();
+        expect(s.lastUpgradeOverlayValid).toBe(true);
+        expect(s.overlayGfx.fillRects.length).toBeGreaterThan(0);
+
+        // Steady-state frame with no further changes performs 0 Upgrade overlay redraws
+        s.overlayGfx.clear();
+        s.renderOverlays();
+        expect(s.overlayGfx.fillRects.length).toBe(0);
+
+        // Toggle back true -> false while Upgrade overlay stays open
+        s.overlayGfx.clear();
+        emitReducedMotion(false);
+        expect(s.isReducedMotionActive()).toBe(false);
+        expect(s.lastUpgradeOverlayValid).toBe(false);
+        s.renderOverlays();
+        expect(s.lastUpgradeOverlayValid).toBe(true);
+        expect(s.overlayGfx.fillRects.length).toBeGreaterThan(0);
+
+        // Steady-state frame after reverting reduced motion also performs 0 Upgrade overlay redraws
+        s.overlayGfx.clear();
+        s.renderOverlays();
+        expect(s.overlayGfx.fillRects.length).toBe(0);
+
+        // 1B. Armory overlay open: live prefers-reduced-motion false -> true MUST immediately invalidate Armory cache
+        s.sim.phase = 'combat';
+        s.openArmory(0);
+        expect(s.armoryOpen).toBe(true);
+        s.renderOverlays();
+        expect(s.lastArmoryOverlayValid).toBe(true);
+        expect(s.lastArmoryOverlayPhase).not.toBe('');
+
+        s.overlayGfx.clear();
+        emitReducedMotion(true);
+        expect(s.isReducedMotionActive()).toBe(true);
+        expect(s.lastArmoryOverlayValid).toBe(false);
+        expect(s.lastArmoryOverlayPhase).toBe('');
+
+        // Next renderOverlays() immediately redraws Armory without any other state change
+        s.renderOverlays();
+        expect(s.lastArmoryOverlayValid).toBe(true);
+        expect(s.overlayGfx.fillRects.length).toBeGreaterThan(0);
+
+        // Steady-state frame with no further changes performs 0 Armory overlay redraws
+        s.overlayGfx.clear();
+        s.renderOverlays();
+        expect(s.overlayGfx.fillRects.length).toBe(0);
+
+        // 2. While prefers-reduced-motion === true (ashlingDebutBanner, climaxVictoryOutro, and
+        //    bossPresentation all latched reducedMotion === true), emitting 'shutdown' MUST reset
+        //    prefersReducedMotion BEFORE resetClimaxVictoryOutroState() & ashlingDebutBanner sync,
+        //    and sync bossPresentation accessibility so none are left stuck with stale reducedMotion === true.
+        s.climaxVictoryOutro.start(true);
+        emitReducedMotion(true);
+        expect(s.prefersReducedMotion).toBe(true);
+        expect(s.ashlingDebutBanner.reducedMotion).toBe(true);
+        expect(s.climaxVictoryOutro.getSnapshot().active).toBe(true);
+        expect(s.climaxVictoryOutro.getSnapshot().reducedMotion).toBe(true);
+        expect(s.climaxFlashA11yScratch.reducedMotion).toBe(true);
+        expect(s.bossPresentation.lastReducedMotion).toBe(true);
+        expect(s.bossA11yScratch.reducedMotion).toBe(true);
+        expect(s.ashlingDebutBanner.onTideEntered(6, false)).toBe(true);
+        expect(s.ashlingDebutBanner.getViewState().slideOffsetY).toBe(0);
+
+        s.events.emit('shutdown');
+        shutdownEmitted = true;
+
+        expect(s.prefersReducedMotion).toBe(false);
+        expect(s.isReducedMotionActive()).toBe(false);
+        expect(s.ashlingDebutBanner.reducedMotion).toBe(false);
+        expect(s.climaxVictoryOutro.getSnapshot().active).toBe(false);
+        expect(s.climaxVictoryOutro.getSnapshot().reducedMotion).toBe(false);
+        expect(s.climaxFlashA11yScratch.reducedMotion).toBe(false);
+        expect(s.bossPresentation.lastReducedMotion).toBe(false);
+        expect(s.bossA11yScratch.reducedMotion).toBe(false);
+
+        // Behavioral verification: triggering climaxVictoryOutro or debut banner without explicit
+        // reducedMotion override uses reset reducedMotion === false (no stale latched flag).
+        expect(s.climaxVictoryOutro.start(true).reducedMotion).toBe(false);
+        s.climaxVictoryOutro.reset();
+
+        expect(s.ashlingDebutBanner.onTideEntered(6, false)).toBe(true);
+        const postShutdownView = s.ashlingDebutBanner.getViewState();
+        expect(postShutdownView.active).toBe(true);
+        expect(postShutdownView.slideOffsetY).toBeCloseTo(-6, 4);
+        expect(postShutdownView.plateY).toBeCloseTo(68, 4);
+        s.ashlingDebutBanner.dismiss();
+      } finally {
+        if (!shutdownEmitted) {
+          s.events.emit('shutdown');
+        }
+      }
+    } finally {
+      win.matchMedia = prevMatchMedia;
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
     }
   });
 });

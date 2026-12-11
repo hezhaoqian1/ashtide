@@ -572,7 +572,11 @@ vi.mock('phaser', () => ({
   },
 }));
 
-import { AshtideScene } from '../src/game/AshtideScene.ts';
+import {
+  AshtideScene,
+  lerpColorMonotonic,
+  resolveMonotonicAlphaT,
+} from '../src/game/AshtideScene.ts';
 
 interface PoolEntry {
   active: boolean;
@@ -844,9 +848,10 @@ describe('R40-D Closure: AshtideScene R44 Strobe & Contrast Verification (7 Item
       });
       expect(fxTris.length, `${tc.label} renders visible triangles`).toBeGreaterThan(16);
 
-      // Softly visible (alphaScale >= 0.16 => primary alpha >= 0.16 * 0.88 = 0.1408)
+      // [R86-F2] Softly visible (>= 0.03) while capped <= 0.050 so #FFFDF7 hit-flash surface stays 1x |ΔL| < 0.045 (< 0.09)
       const peakAlpha = fxTris.reduce((m, t) => Math.max(m, t.alpha), 0);
-      expect(peakAlpha, `${tc.label} peak alpha remains softly visible (>= 0.14)`).toBeGreaterThanOrEqual(0.14);
+      expect(peakAlpha, `${tc.label} peak alpha remains softly visible (>= 0.03)`).toBeGreaterThanOrEqual(0.03);
+      expect(peakAlpha, `${tc.label} peak alpha capped <= 0.050 for #FFFDF7 anti-strobe`).toBeLessThanOrEqual(0.050 + 1e-9);
 
       // Exact single + multi-layer rasterized ΔL < 0.09 across #181c23..#333845 + 0/1/2x Bulwark + #bc8025
       const raster = measureMaxRasterDeltaL(fxTris, highwayStrobeBgs, 0.6);
@@ -1176,13 +1181,18 @@ describe('R40-D Closure: AshtideScene R44 Strobe & Contrast Verification (7 Item
 
         const darkTris = fxGfx.triangles.filter((t) => t.color === 0x0d1015);
         expect(darkTris.length, `bright muzzle redline=${inRedline} @ ${tier.label} draws 0x0d1015 backing`).toBeGreaterThanOrEqual(2);
-        const expectedBackAlpha = tier.flashEnabled ? 0.9 : 0.88;
+        const muzzleBackT = tier.flashEnabled
+          ? inRedline
+            ? tier.flashIntensity
+            : resolveMonotonicAlphaT(0xd99226, 0xf59e0b, tier.flashIntensity)
+          : 0;
+        const expectedBackAlpha = 0.88 + 0.02 * muzzleBackT;
         expect(darkTris[0]!.alpha).toBeCloseTo(expectedBackAlpha, 5);
 
         const expectedFgColor = tier.flashEnabled
           ? inRedline
-            ? lerpHex(0xf07a38, 0xff8c3a, tier.flashIntensity)
-            : 0xf59e0b
+            ? lerpHex(0xe87a38, 0xff8c3a, tier.flashIntensity)
+            : lerpColorMonotonic(0xd99226, 0xf59e0b, tier.flashIntensity)
           : inRedline
             ? 0xe87a38
             : 0xd99226;
@@ -1278,7 +1288,7 @@ describe('R40-D Closure: AshtideScene R44 Strobe & Contrast Verification (7 Item
         const emberCol = inRedline ? 0xe87a38 : 0xd99226;
         const emberTris = fxGfx.triangles.filter((t) => t.color === emberCol);
         expect(emberTris.length, '10-gon convex fan ember disk = 8 tris').toBe(8);
-        expect(emberTris[0]!.alpha).toBeCloseTo(0.35, 5);
+        expect(emberTris[0]!.alpha).toBeCloseTo(0.14, 5);
         for (const bgSurf of turretStrobeBgs) {
           const dlF = Math.abs(rgbLum(blendFloat(unpackHex(emberCol), emberTris[0]!.alpha, bgSurf.f)) - rgbLum(bgSurf.f));
           const dl8 = Math.abs(rgbLum(blend8Bit(unpackHex(emberCol), emberTris[0]!.alpha, bgSurf.b8)) - rgbLum(bgSurf.b8));

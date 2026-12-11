@@ -5,10 +5,13 @@ import { BOSS_CORRIDOR_HALF_WIDTH, BOSS_WARNING_LEAD_TICKS } from '../sim/consta
 import { isBossEntering } from '../sim/tide';
 import type {
   AsherArchetype,
+  BossAbilityKind,
+  BossAbilityPhase,
   SimEvent,
   SimPhase,
   SimState,
 } from '../sim/types';
+import { isKilnRamVisualEnraged } from './ashlingVisuals';
 import {
   createAshencrownLawTelegraphScratch,
   fillAshencrownLawTelegraph,
@@ -681,6 +684,8 @@ interface MutableRenderAsherSnapshot {
   bulwarkAuraRadius: number | undefined;
   enraged: boolean | undefined;
   chargeRatio: number | undefined;
+  stopRange: number | undefined;
+  stunTicksLeft: number | undefined;
   selfDestructOnAttack: boolean | undefined;
   shieldBlocksPierce: boolean | undefined;
   phaseTransitionActive: boolean | undefined;
@@ -738,6 +743,7 @@ interface MutableSimRenderWorldSnapshot {
   elapsedMs: number;
   width: number;
   height: number;
+  defenseLineY: number;
   road: MutableRenderRoadBounds;
   phase: BattlePhase;
   tide: number;
@@ -781,6 +787,8 @@ function createEnemySnapshotSlot(): MutableRenderAsherSnapshot {
     bulwarkAuraRadius: undefined,
     enraged: undefined,
     chargeRatio: undefined,
+    stopRange: undefined,
+    stunTicksLeft: undefined,
     selfDestructOnAttack: undefined,
     shieldBlocksPierce: undefined,
     phaseTransitionActive: undefined,
@@ -901,6 +909,7 @@ const SNAPSHOT_WORLD_SCRATCH: MutableSimRenderWorldSnapshot = {
   elapsedMs: 0,
   width: 0,
   height: 0,
+  defenseLineY: 820,
   road: SNAPSHOT_ROAD_SCRATCH,
   phase: 'combat',
   tide: 1,
@@ -1026,8 +1035,28 @@ export function adaptSimStateToRenderSnapshot(state: SimState): SimRenderWorldSn
     slot.surgeActive = surgeActive || asher.isBoss ? surgeActive : undefined;
     slot.escortAuraRadius = escortAuraRadius > 0 || asher.isBoss ? escortAuraRadius : undefined;
     slot.bulwarkAuraRadius = bulwarkAuraRadius > 0 ? bulwarkAuraRadius : undefined;
-    slot.enraged = asher.enraged === true ? true : undefined;
+    slot.enraged =
+      asher.enraged === true
+        ? true
+        : asher.enraged === false
+          ? false
+          : asher.kind === 'kiln-ram' &&
+              Number.isFinite(asher.hp) &&
+              asher.hp > 0 &&
+              isKilnRamVisualEnraged(asher)
+            ? true
+            : undefined;
     slot.chargeRatio = rawChargeRatio > 0 ? rawChargeRatio : undefined;
+    slot.stopRange =
+      asher.stopRange !== undefined && Number.isFinite(asher.stopRange) && asher.stopRange > 0
+        ? asher.stopRange
+        : undefined;
+    slot.stunTicksLeft =
+      asher.stunTicksLeft !== undefined &&
+      Number.isFinite(asher.stunTicksLeft) &&
+      asher.stunTicksLeft > 0
+        ? asher.stunTicksLeft
+        : undefined;
     slot.selfDestructOnAttack = asher.selfDestructOnAttack === true ? true : undefined;
     slot.shieldBlocksPierce = asher.shieldBlocksPierce === true ? true : undefined;
     slot.phaseTransitionActive =
@@ -1110,6 +1139,7 @@ export function adaptSimStateToRenderSnapshot(state: SimState): SimRenderWorldSn
   SNAPSHOT_WORLD_SCRATCH.elapsedMs = state.elapsedMs;
   SNAPSHOT_WORLD_SCRATCH.width = state.world.width;
   SNAPSHOT_WORLD_SCRATCH.height = state.world.height;
+  SNAPSHOT_WORLD_SCRATCH.defenseLineY = defenseLineY;
   SNAPSHOT_WORLD_SCRATCH.phase = mapBattlePhase(state.phase);
   SNAPSHOT_WORLD_SCRATCH.tide = state.tide;
   SNAPSHOT_WORLD_SCRATCH.totalTides = state.totalTides;
@@ -1126,6 +1156,675 @@ export function adaptSimStateToRenderSnapshot(state: SimState): SimRenderWorldSn
   return SNAPSHOT_WORLD_SCRATCH;
 }
 
+interface MutableRenderFirePlainEvent {
+  readonly type: 'fire';
+  weaponId: WeaponKind;
+  x: number;
+  y: number;
+  angle: number;
+}
+
+interface MutableRenderFireRedlineEvent {
+  readonly type: 'fire';
+  weaponId: WeaponKind;
+  x: number;
+  y: number;
+  angle: number;
+  readonly inRedline: true;
+}
+
+interface MutableRenderHitPlainEvent {
+  readonly type: 'hit';
+  targetId: string;
+  x: number;
+  y: number;
+  damage: number;
+  isCrit: boolean;
+  shieldDamage: number;
+  hpDamage: number;
+  armorMitigated: boolean;
+  hardness: number;
+  piercedCount: number;
+  angle: number;
+}
+
+interface MutableRenderHitAnchoredEvent {
+  readonly type: 'hit';
+  targetId: string;
+  x: number;
+  y: number;
+  damage: number;
+  isCrit: boolean;
+  shieldDamage: number;
+  hpDamage: number;
+  armorMitigated: boolean;
+  hardness: number;
+  piercedCount: number;
+  angle: number;
+  entityX: number;
+  entityY: number;
+  entityRadius: number;
+}
+
+interface MutableRenderKillEvent {
+  readonly type: 'kill';
+  targetId: string;
+  kind: EnemyArchetype;
+  x: number;
+  y: number;
+  radius: number;
+  angle: number;
+  overkillDamage: number;
+  isBoss: boolean;
+  isSplit: boolean;
+}
+
+interface MutableRenderOverheatEvent {
+  readonly type: 'overheat';
+  x: number;
+  y: number;
+  heat: number;
+  maxHeat: number;
+}
+
+interface MutableRenderThrottleChangeEvent {
+  readonly type: 'throttle_change';
+  tier: RenderThrottleTier;
+  prevTier: RenderThrottleTier;
+}
+
+interface MutableRenderTurretHitEvent {
+  readonly type: 'turret_hit';
+  x: number;
+  y: number;
+  damage: number;
+  angle: number;
+  hpRemaining: number;
+}
+
+interface MutableRenderTideStartEvent {
+  readonly type: 'tide_start';
+  tide: number;
+  totalTides: number;
+}
+
+interface MutableRenderTideClearEvent {
+  readonly type: 'tide_clear';
+  tide: number;
+  totalTides: number;
+}
+
+interface MutableRenderBossWarningEvent {
+  readonly type: 'boss_warning';
+  tide: number;
+  name: string;
+  leadTicks: number;
+  corridorCenterX: number;
+  corridorHalfWidth: number;
+}
+
+interface MutableRenderBossSpawnEvent {
+  readonly type: 'boss_spawn';
+  targetId: string;
+  x: number;
+  y: number;
+  tide: number;
+}
+
+interface MutableRenderBossPhaseChangeEvent {
+  readonly type: 'boss_phase_change';
+  targetId: string;
+  kind: string;
+  name: string;
+  fromForm: number;
+  toForm: number;
+  phaseName: string;
+  shieldGranted: number;
+}
+
+interface MutableRenderBossAbilityPlainEvent {
+  readonly type: 'boss_ability';
+  targetId: string;
+  kind: string;
+  abilityKind: BossAbilityKind;
+  phase: BossAbilityPhase;
+  x: number;
+  y: number;
+  value: number;
+}
+
+interface MutableRenderBossAbilityBackfireEvent {
+  readonly type: 'boss_ability';
+  targetId: string;
+  kind: string;
+  abilityKind: BossAbilityKind;
+  phase: BossAbilityPhase;
+  x: number;
+  y: number;
+  value: number;
+  backfireShieldDamage: number;
+}
+
+interface MutableRenderBossAbilityCounterplayEvent {
+  readonly type: 'boss_ability';
+  targetId: string;
+  kind: string;
+  abilityKind: BossAbilityKind;
+  phase: BossAbilityPhase;
+  x: number;
+  y: number;
+  value: number;
+  counterplayBreak: boolean;
+}
+
+interface MutableRenderBossAbilityBothEvent {
+  readonly type: 'boss_ability';
+  targetId: string;
+  kind: string;
+  abilityKind: BossAbilityKind;
+  phase: BossAbilityPhase;
+  x: number;
+  y: number;
+  value: number;
+  backfireShieldDamage: number;
+  counterplayBreak: boolean;
+}
+
+interface AdapterRenderEventPool {
+  readonly out: RenderSimEvent[];
+  readonly firePlain: MutableRenderFirePlainEvent[];
+  firePlainCount: number;
+  readonly fireRedline: MutableRenderFireRedlineEvent[];
+  fireRedlineCount: number;
+  readonly hitPlain: MutableRenderHitPlainEvent[];
+  hitPlainCount: number;
+  readonly hitAnchored: MutableRenderHitAnchoredEvent[];
+  hitAnchoredCount: number;
+  readonly kill: MutableRenderKillEvent[];
+  killCount: number;
+  readonly overheat: MutableRenderOverheatEvent[];
+  overheatCount: number;
+  readonly throttleChange: MutableRenderThrottleChangeEvent[];
+  throttleChangeCount: number;
+  readonly turretHit: MutableRenderTurretHitEvent[];
+  turretHitCount: number;
+  readonly tideStart: MutableRenderTideStartEvent[];
+  tideStartCount: number;
+  readonly tideClear: MutableRenderTideClearEvent[];
+  tideClearCount: number;
+  readonly bossWarning: MutableRenderBossWarningEvent[];
+  bossWarningCount: number;
+  readonly bossSpawn: MutableRenderBossSpawnEvent[];
+  bossSpawnCount: number;
+  readonly bossPhaseChange: MutableRenderBossPhaseChangeEvent[];
+  bossPhaseChangeCount: number;
+  readonly bossAbilityPlain: MutableRenderBossAbilityPlainEvent[];
+  bossAbilityPlainCount: number;
+  readonly bossAbilityBackfire: MutableRenderBossAbilityBackfireEvent[];
+  bossAbilityBackfireCount: number;
+  readonly bossAbilityCounterplay: MutableRenderBossAbilityCounterplayEvent[];
+  bossAbilityCounterplayCount: number;
+  readonly bossAbilityBoth: MutableRenderBossAbilityBothEvent[];
+  bossAbilityBothCount: number;
+}
+
+function createAdapterRenderEventPool(): AdapterRenderEventPool {
+  return {
+    out: [],
+    firePlain: [],
+    firePlainCount: 0,
+    fireRedline: [],
+    fireRedlineCount: 0,
+    hitPlain: [],
+    hitPlainCount: 0,
+    hitAnchored: [],
+    hitAnchoredCount: 0,
+    kill: [],
+    killCount: 0,
+    overheat: [],
+    overheatCount: 0,
+    throttleChange: [],
+    throttleChangeCount: 0,
+    turretHit: [],
+    turretHitCount: 0,
+    tideStart: [],
+    tideStartCount: 0,
+    tideClear: [],
+    tideClearCount: 0,
+    bossWarning: [],
+    bossWarningCount: 0,
+    bossSpawn: [],
+    bossSpawnCount: 0,
+    bossPhaseChange: [],
+    bossPhaseChangeCount: 0,
+    bossAbilityPlain: [],
+    bossAbilityPlainCount: 0,
+    bossAbilityBackfire: [],
+    bossAbilityBackfireCount: 0,
+    bossAbilityCounterplay: [],
+    bossAbilityCounterplayCount: 0,
+    bossAbilityBoth: [],
+    bossAbilityBothCount: 0,
+  };
+}
+
+const ADAPTER_EVENT_POOL_HIGH_FREQ_CAP = 32;
+const ADAPTER_EVENT_POOL_LOW_FREQ_CAP = 8;
+
+function resetAdapterRenderEventPoolCursors(pool: AdapterRenderEventPool): void {
+  pool.firePlainCount = 0;
+  pool.fireRedlineCount = 0;
+  pool.hitPlainCount = 0;
+  pool.hitAnchoredCount = 0;
+  pool.killCount = 0;
+  pool.overheatCount = 0;
+  pool.throttleChangeCount = 0;
+  pool.turretHitCount = 0;
+  pool.tideStartCount = 0;
+  pool.tideClearCount = 0;
+  pool.bossWarningCount = 0;
+  pool.bossSpawnCount = 0;
+  pool.bossPhaseChangeCount = 0;
+  pool.bossAbilityPlainCount = 0;
+  pool.bossAbilityBackfireCount = 0;
+  pool.bossAbilityCounterplayCount = 0;
+  pool.bossAbilityBothCount = 0;
+}
+
+function resetAndTrimAdapterRenderEventPool(pool: AdapterRenderEventPool): void {
+  resetAdapterRenderEventPoolCursors(pool);
+  pool.out.length = 0;
+
+  if (pool.firePlain.length > ADAPTER_EVENT_POOL_HIGH_FREQ_CAP) {
+    pool.firePlain.length = ADAPTER_EVENT_POOL_HIGH_FREQ_CAP;
+  }
+  if (pool.fireRedline.length > ADAPTER_EVENT_POOL_HIGH_FREQ_CAP) {
+    pool.fireRedline.length = ADAPTER_EVENT_POOL_HIGH_FREQ_CAP;
+  }
+  if (pool.hitPlain.length > ADAPTER_EVENT_POOL_HIGH_FREQ_CAP) {
+    pool.hitPlain.length = ADAPTER_EVENT_POOL_HIGH_FREQ_CAP;
+  }
+  for (let i = 0; i < pool.hitPlain.length; i += 1) {
+    pool.hitPlain[i]!.targetId = '';
+  }
+  if (pool.hitAnchored.length > ADAPTER_EVENT_POOL_HIGH_FREQ_CAP) {
+    pool.hitAnchored.length = ADAPTER_EVENT_POOL_HIGH_FREQ_CAP;
+  }
+  for (let i = 0; i < pool.hitAnchored.length; i += 1) {
+    pool.hitAnchored[i]!.targetId = '';
+  }
+  if (pool.kill.length > ADAPTER_EVENT_POOL_HIGH_FREQ_CAP) {
+    pool.kill.length = ADAPTER_EVENT_POOL_HIGH_FREQ_CAP;
+  }
+  for (let i = 0; i < pool.kill.length; i += 1) {
+    pool.kill[i]!.targetId = '';
+  }
+  if (pool.overheat.length > ADAPTER_EVENT_POOL_LOW_FREQ_CAP) {
+    pool.overheat.length = ADAPTER_EVENT_POOL_LOW_FREQ_CAP;
+  }
+  if (pool.throttleChange.length > ADAPTER_EVENT_POOL_LOW_FREQ_CAP) {
+    pool.throttleChange.length = ADAPTER_EVENT_POOL_LOW_FREQ_CAP;
+  }
+  if (pool.turretHit.length > ADAPTER_EVENT_POOL_LOW_FREQ_CAP) {
+    pool.turretHit.length = ADAPTER_EVENT_POOL_LOW_FREQ_CAP;
+  }
+  if (pool.tideStart.length > ADAPTER_EVENT_POOL_LOW_FREQ_CAP) {
+    pool.tideStart.length = ADAPTER_EVENT_POOL_LOW_FREQ_CAP;
+  }
+  if (pool.tideClear.length > ADAPTER_EVENT_POOL_LOW_FREQ_CAP) {
+    pool.tideClear.length = ADAPTER_EVENT_POOL_LOW_FREQ_CAP;
+  }
+  if (pool.bossWarning.length > ADAPTER_EVENT_POOL_LOW_FREQ_CAP) {
+    pool.bossWarning.length = ADAPTER_EVENT_POOL_LOW_FREQ_CAP;
+  }
+  for (let i = 0; i < pool.bossWarning.length; i += 1) {
+    pool.bossWarning[i]!.name = '';
+  }
+  if (pool.bossSpawn.length > ADAPTER_EVENT_POOL_LOW_FREQ_CAP) {
+    pool.bossSpawn.length = ADAPTER_EVENT_POOL_LOW_FREQ_CAP;
+  }
+  for (let i = 0; i < pool.bossSpawn.length; i += 1) {
+    pool.bossSpawn[i]!.targetId = '';
+  }
+  if (pool.bossPhaseChange.length > ADAPTER_EVENT_POOL_LOW_FREQ_CAP) {
+    pool.bossPhaseChange.length = ADAPTER_EVENT_POOL_LOW_FREQ_CAP;
+  }
+  for (let i = 0; i < pool.bossPhaseChange.length; i += 1) {
+    const slot = pool.bossPhaseChange[i]!;
+    slot.targetId = '';
+    slot.kind = '';
+    slot.name = '';
+    slot.phaseName = '';
+  }
+  if (pool.bossAbilityPlain.length > ADAPTER_EVENT_POOL_LOW_FREQ_CAP) {
+    pool.bossAbilityPlain.length = ADAPTER_EVENT_POOL_LOW_FREQ_CAP;
+  }
+  for (let i = 0; i < pool.bossAbilityPlain.length; i += 1) {
+    const slot = pool.bossAbilityPlain[i]!;
+    slot.targetId = '';
+    slot.kind = '';
+  }
+  if (pool.bossAbilityBackfire.length > ADAPTER_EVENT_POOL_LOW_FREQ_CAP) {
+    pool.bossAbilityBackfire.length = ADAPTER_EVENT_POOL_LOW_FREQ_CAP;
+  }
+  for (let i = 0; i < pool.bossAbilityBackfire.length; i += 1) {
+    const slot = pool.bossAbilityBackfire[i]!;
+    slot.targetId = '';
+    slot.kind = '';
+  }
+  if (pool.bossAbilityCounterplay.length > ADAPTER_EVENT_POOL_LOW_FREQ_CAP) {
+    pool.bossAbilityCounterplay.length = ADAPTER_EVENT_POOL_LOW_FREQ_CAP;
+  }
+  for (let i = 0; i < pool.bossAbilityCounterplay.length; i += 1) {
+    const slot = pool.bossAbilityCounterplay[i]!;
+    slot.targetId = '';
+    slot.kind = '';
+  }
+  if (pool.bossAbilityBoth.length > ADAPTER_EVENT_POOL_LOW_FREQ_CAP) {
+    pool.bossAbilityBoth.length = ADAPTER_EVENT_POOL_LOW_FREQ_CAP;
+  }
+  for (let i = 0; i < pool.bossAbilityBoth.length; i += 1) {
+    const slot = pool.bossAbilityBoth[i]!;
+    slot.targetId = '';
+    slot.kind = '';
+  }
+}
+
+function acquireFirePlainSlot(pool: AdapterRenderEventPool): MutableRenderFirePlainEvent {
+  const idx = pool.firePlainCount;
+  pool.firePlainCount = idx + 1;
+  let slot = pool.firePlain[idx];
+  if (slot === undefined) {
+    slot = { type: 'fire', weaponId: 'autocannon', x: 0, y: 0, angle: 0 };
+    pool.firePlain.push(slot);
+  }
+  return slot;
+}
+
+function acquireFireRedlineSlot(pool: AdapterRenderEventPool): MutableRenderFireRedlineEvent {
+  const idx = pool.fireRedlineCount;
+  pool.fireRedlineCount = idx + 1;
+  let slot = pool.fireRedline[idx];
+  if (slot === undefined) {
+    slot = { type: 'fire', weaponId: 'autocannon', x: 0, y: 0, angle: 0, inRedline: true };
+    pool.fireRedline.push(slot);
+  }
+  return slot;
+}
+
+function acquireHitPlainSlot(pool: AdapterRenderEventPool): MutableRenderHitPlainEvent {
+  const idx = pool.hitPlainCount;
+  pool.hitPlainCount = idx + 1;
+  let slot = pool.hitPlain[idx];
+  if (slot === undefined) {
+    slot = {
+      type: 'hit',
+      targetId: '',
+      x: 0,
+      y: 0,
+      damage: 0,
+      isCrit: false,
+      shieldDamage: 0,
+      hpDamage: 0,
+      armorMitigated: false,
+      hardness: 0,
+      piercedCount: 0,
+      angle: 0,
+    };
+    pool.hitPlain.push(slot);
+  }
+  return slot;
+}
+
+function acquireHitAnchoredSlot(pool: AdapterRenderEventPool): MutableRenderHitAnchoredEvent {
+  const idx = pool.hitAnchoredCount;
+  pool.hitAnchoredCount = idx + 1;
+  let slot = pool.hitAnchored[idx];
+  if (slot === undefined) {
+    slot = {
+      type: 'hit',
+      targetId: '',
+      x: 0,
+      y: 0,
+      damage: 0,
+      isCrit: false,
+      shieldDamage: 0,
+      hpDamage: 0,
+      armorMitigated: false,
+      hardness: 0,
+      piercedCount: 0,
+      angle: 0,
+      entityX: 0,
+      entityY: 0,
+      entityRadius: 0,
+    };
+    pool.hitAnchored.push(slot);
+  }
+  return slot;
+}
+
+function acquireKillSlot(pool: AdapterRenderEventPool): MutableRenderKillEvent {
+  const idx = pool.killCount;
+  pool.killCount = idx + 1;
+  let slot = pool.kill[idx];
+  if (slot === undefined) {
+    slot = {
+      type: 'kill',
+      targetId: '',
+      kind: 'crawler',
+      x: 0,
+      y: 0,
+      radius: 0,
+      angle: 0,
+      overkillDamage: 0,
+      isBoss: false,
+      isSplit: false,
+    };
+    pool.kill.push(slot);
+  }
+  return slot;
+}
+
+function acquireOverheatSlot(pool: AdapterRenderEventPool): MutableRenderOverheatEvent {
+  const idx = pool.overheatCount;
+  pool.overheatCount = idx + 1;
+  let slot = pool.overheat[idx];
+  if (slot === undefined) {
+    slot = { type: 'overheat', x: 0, y: 0, heat: 0, maxHeat: 100 };
+    pool.overheat.push(slot);
+  }
+  return slot;
+}
+
+function acquireThrottleChangeSlot(
+  pool: AdapterRenderEventPool,
+): MutableRenderThrottleChangeEvent {
+  const idx = pool.throttleChangeCount;
+  pool.throttleChangeCount = idx + 1;
+  let slot = pool.throttleChange[idx];
+  if (slot === undefined) {
+    slot = { type: 'throttle_change', tier: 1, prevTier: 1 };
+    pool.throttleChange.push(slot);
+  }
+  return slot;
+}
+
+function acquireTurretHitSlot(pool: AdapterRenderEventPool): MutableRenderTurretHitEvent {
+  const idx = pool.turretHitCount;
+  pool.turretHitCount = idx + 1;
+  let slot = pool.turretHit[idx];
+  if (slot === undefined) {
+    slot = { type: 'turret_hit', x: 0, y: 0, damage: 0, angle: 0, hpRemaining: 0 };
+    pool.turretHit.push(slot);
+  }
+  return slot;
+}
+
+function acquireTideStartSlot(pool: AdapterRenderEventPool): MutableRenderTideStartEvent {
+  const idx = pool.tideStartCount;
+  pool.tideStartCount = idx + 1;
+  let slot = pool.tideStart[idx];
+  if (slot === undefined) {
+    slot = { type: 'tide_start', tide: 1, totalTides: 20 };
+    pool.tideStart.push(slot);
+  }
+  return slot;
+}
+
+function acquireTideClearSlot(pool: AdapterRenderEventPool): MutableRenderTideClearEvent {
+  const idx = pool.tideClearCount;
+  pool.tideClearCount = idx + 1;
+  let slot = pool.tideClear[idx];
+  if (slot === undefined) {
+    slot = { type: 'tide_clear', tide: 1, totalTides: 20 };
+    pool.tideClear.push(slot);
+  }
+  return slot;
+}
+
+function acquireBossWarningSlot(pool: AdapterRenderEventPool): MutableRenderBossWarningEvent {
+  const idx = pool.bossWarningCount;
+  pool.bossWarningCount = idx + 1;
+  let slot = pool.bossWarning[idx];
+  if (slot === undefined) {
+    slot = {
+      type: 'boss_warning',
+      tide: 5,
+      name: '',
+      leadTicks: 0,
+      corridorCenterX: 0,
+      corridorHalfWidth: 0,
+    };
+    pool.bossWarning.push(slot);
+  }
+  return slot;
+}
+
+function acquireBossSpawnSlot(pool: AdapterRenderEventPool): MutableRenderBossSpawnEvent {
+  const idx = pool.bossSpawnCount;
+  pool.bossSpawnCount = idx + 1;
+  let slot = pool.bossSpawn[idx];
+  if (slot === undefined) {
+    slot = { type: 'boss_spawn', targetId: '', x: 0, y: 0, tide: 5 };
+    pool.bossSpawn.push(slot);
+  }
+  return slot;
+}
+
+function acquireBossPhaseChangeSlot(
+  pool: AdapterRenderEventPool,
+): MutableRenderBossPhaseChangeEvent {
+  const idx = pool.bossPhaseChangeCount;
+  pool.bossPhaseChangeCount = idx + 1;
+  let slot = pool.bossPhaseChange[idx];
+  if (slot === undefined) {
+    slot = {
+      type: 'boss_phase_change',
+      targetId: '',
+      kind: '',
+      name: '',
+      fromForm: 1,
+      toForm: 2,
+      phaseName: '',
+      shieldGranted: 0,
+    };
+    pool.bossPhaseChange.push(slot);
+  }
+  return slot;
+}
+
+function acquireBossAbilityPlainSlot(
+  pool: AdapterRenderEventPool,
+): MutableRenderBossAbilityPlainEvent {
+  const idx = pool.bossAbilityPlainCount;
+  pool.bossAbilityPlainCount = idx + 1;
+  let slot = pool.bossAbilityPlain[idx];
+  if (slot === undefined) {
+    slot = {
+      type: 'boss_ability',
+      targetId: '',
+      kind: '',
+      abilityKind: 'heat_flare',
+      phase: 'trigger',
+      x: 0,
+      y: 0,
+      value: 0,
+    };
+    pool.bossAbilityPlain.push(slot);
+  }
+  return slot;
+}
+
+function acquireBossAbilityBackfireSlot(
+  pool: AdapterRenderEventPool,
+): MutableRenderBossAbilityBackfireEvent {
+  const idx = pool.bossAbilityBackfireCount;
+  pool.bossAbilityBackfireCount = idx + 1;
+  let slot = pool.bossAbilityBackfire[idx];
+  if (slot === undefined) {
+    slot = {
+      type: 'boss_ability',
+      targetId: '',
+      kind: '',
+      abilityKind: 'charge_interrupt',
+      phase: 'trigger',
+      x: 0,
+      y: 0,
+      value: 0,
+      backfireShieldDamage: 0,
+    };
+    pool.bossAbilityBackfire.push(slot);
+  }
+  return slot;
+}
+
+function acquireBossAbilityCounterplaySlot(
+  pool: AdapterRenderEventPool,
+): MutableRenderBossAbilityCounterplayEvent {
+  const idx = pool.bossAbilityCounterplayCount;
+  pool.bossAbilityCounterplayCount = idx + 1;
+  let slot = pool.bossAbilityCounterplay[idx];
+  if (slot === undefined) {
+    slot = {
+      type: 'boss_ability',
+      targetId: '',
+      kind: '',
+      abilityKind: 'shield_tether',
+      phase: 'trigger',
+      x: 0,
+      y: 0,
+      value: 0,
+      counterplayBreak: false,
+    };
+    pool.bossAbilityCounterplay.push(slot);
+  }
+  return slot;
+}
+
+function acquireBossAbilityBothSlot(
+  pool: AdapterRenderEventPool,
+): MutableRenderBossAbilityBothEvent {
+  const idx = pool.bossAbilityBothCount;
+  pool.bossAbilityBothCount = idx + 1;
+  let slot = pool.bossAbilityBoth[idx];
+  if (slot === undefined) {
+    slot = {
+      type: 'boss_ability',
+      targetId: '',
+      kind: '',
+      abilityKind: 'shield_tether',
+      phase: 'trigger',
+      x: 0,
+      y: 0,
+      value: 0,
+      backfireShieldDamage: 0,
+      counterplayBreak: false,
+    };
+    pool.bossAbilityBoth.push(slot);
+  }
+  return slot;
+}
+
 function adaptSimEventsCore(
   events: readonly SimEvent[],
   stateOrContext:
@@ -1133,8 +1832,12 @@ function adaptSimEventsCore(
     | Partial<SimEventAdapterContext>
     | undefined,
   shareEmpty: boolean,
+  eventPool?: AdapterRenderEventPool,
 ): RenderSimEvent[] {
   if (events.length === 0) {
+    if (eventPool !== undefined) {
+      eventPool.out.length = 0;
+    }
     return shareEmpty ? EMPTY_RENDER_EVENTS : [];
   }
 
@@ -1185,10 +1888,21 @@ function adaptSimEventsCore(
   }
 
   if (!hasRenderableEvent) {
+    if (eventPool !== undefined) {
+      eventPool.out.length = 0;
+    }
     return shareEmpty ? EMPTY_RENDER_EVENTS : [];
   }
 
-  const out: RenderSimEvent[] = [];
+  let out: RenderSimEvent[];
+  if (eventPool !== undefined) {
+    resetAdapterRenderEventPoolCursors(eventPool);
+    out = eventPool.out;
+  } else {
+    out = [];
+  }
+  let outCount = 0;
+  let completed = false;
   let overflowMapUsed = false;
   try {
     const isSimStateSource = stateOrContext !== undefined && 'turret' in stateOrContext;
@@ -1220,23 +1934,40 @@ function adaptSimEventsCore(
         case 'fire': {
           const weaponId = mapWeaponKind(ev.weaponId);
           if (ev.inRedline) {
-            out.push({
-              type: 'fire',
-              weaponId,
-              x: ev.muzzleX,
-              y: ev.muzzleY,
-              angle: ev.angle,
-              inRedline: true,
-            });
+            if (eventPool !== undefined) {
+              const slot = acquireFireRedlineSlot(eventPool);
+              slot.weaponId = weaponId;
+              slot.x = ev.muzzleX;
+              slot.y = ev.muzzleY;
+              slot.angle = ev.angle;
+              out[outCount] = slot;
+            } else {
+              out[outCount] = {
+                type: 'fire',
+                weaponId,
+                x: ev.muzzleX,
+                y: ev.muzzleY,
+                angle: ev.angle,
+                inRedline: true,
+              };
+            }
+          } else if (eventPool !== undefined) {
+            const slot = acquireFirePlainSlot(eventPool);
+            slot.weaponId = weaponId;
+            slot.x = ev.muzzleX;
+            slot.y = ev.muzzleY;
+            slot.angle = ev.angle;
+            out[outCount] = slot;
           } else {
-            out.push({
+            out[outCount] = {
               type: 'fire',
               weaponId,
               x: ev.muzzleX,
               y: ev.muzzleY,
               angle: ev.angle,
-            });
+            };
           }
+          outCount += 1;
           break;
         }
         case 'hit': {
@@ -1280,25 +2011,58 @@ function adaptSimEventsCore(
           const targetId = resolveCachedNumericIdString(ev.targetId);
           const armorMitigated = ev.armorMitigated > 0;
           if (hasAnchor) {
-            out.push({
-              type: 'hit',
-              targetId,
-              x: ev.x,
-              y: ev.y,
-              damage: ev.damage,
-              isCrit: ev.isCrit,
-              shieldDamage: ev.shieldDamage,
-              hpDamage: ev.hpDamage,
-              armorMitigated,
-              hardness: ev.hardness,
-              piercedCount: ev.piercedCount,
-              angle: ev.angle,
-              entityX,
-              entityY,
-              entityRadius,
-            });
+            if (eventPool !== undefined) {
+              const slot = acquireHitAnchoredSlot(eventPool);
+              slot.targetId = targetId;
+              slot.x = ev.x;
+              slot.y = ev.y;
+              slot.damage = ev.damage;
+              slot.isCrit = ev.isCrit;
+              slot.shieldDamage = ev.shieldDamage;
+              slot.hpDamage = ev.hpDamage;
+              slot.armorMitigated = armorMitigated;
+              slot.hardness = ev.hardness;
+              slot.piercedCount = ev.piercedCount;
+              slot.angle = ev.angle;
+              slot.entityX = entityX;
+              slot.entityY = entityY;
+              slot.entityRadius = entityRadius;
+              out[outCount] = slot;
+            } else {
+              out[outCount] = {
+                type: 'hit',
+                targetId,
+                x: ev.x,
+                y: ev.y,
+                damage: ev.damage,
+                isCrit: ev.isCrit,
+                shieldDamage: ev.shieldDamage,
+                hpDamage: ev.hpDamage,
+                armorMitigated,
+                hardness: ev.hardness,
+                piercedCount: ev.piercedCount,
+                angle: ev.angle,
+                entityX,
+                entityY,
+                entityRadius,
+              };
+            }
+          } else if (eventPool !== undefined) {
+            const slot = acquireHitPlainSlot(eventPool);
+            slot.targetId = targetId;
+            slot.x = ev.x;
+            slot.y = ev.y;
+            slot.damage = ev.damage;
+            slot.isCrit = ev.isCrit;
+            slot.shieldDamage = ev.shieldDamage;
+            slot.hpDamage = ev.hpDamage;
+            slot.armorMitigated = armorMitigated;
+            slot.hardness = ev.hardness;
+            slot.piercedCount = ev.piercedCount;
+            slot.angle = ev.angle;
+            out[outCount] = slot;
           } else {
-            out.push({
+            out[outCount] = {
               type: 'hit',
               targetId,
               x: ev.x,
@@ -1311,8 +2075,9 @@ function adaptSimEventsCore(
               hardness: ev.hardness,
               piercedCount: ev.piercedCount,
               angle: ev.angle,
-            });
+            };
           }
+          outCount += 1;
           break;
         }
         case 'kill': {
@@ -1337,18 +2102,34 @@ function adaptSimEventsCore(
           }
           const mappedKind =
             lookedUpKind ?? mapKillEnemyKind(ev.kind, ev.isBoss, ev.isSplit);
-          out.push({
-            type: 'kill',
-            targetId: resolveCachedNumericIdString(ev.targetId),
-            kind: mappedKind,
-            x: ev.x,
-            y: ev.y,
-            radius: ev.radius,
-            angle: ev.angle,
-            overkillDamage: ev.overkillDamage,
-            isBoss: ev.isBoss,
-            isSplit: ev.isSplit,
-          });
+          const targetId = resolveCachedNumericIdString(ev.targetId);
+          if (eventPool !== undefined) {
+            const slot = acquireKillSlot(eventPool);
+            slot.targetId = targetId;
+            slot.kind = mappedKind;
+            slot.x = ev.x;
+            slot.y = ev.y;
+            slot.radius = ev.radius;
+            slot.angle = ev.angle;
+            slot.overkillDamage = ev.overkillDamage;
+            slot.isBoss = ev.isBoss;
+            slot.isSplit = ev.isSplit;
+            out[outCount] = slot;
+          } else {
+            out[outCount] = {
+              type: 'kill',
+              targetId,
+              kind: mappedKind,
+              x: ev.x,
+              y: ev.y,
+              radius: ev.radius,
+              angle: ev.angle,
+              overkillDamage: ev.overkillDamage,
+              isBoss: ev.isBoss,
+              isSplit: ev.isSplit,
+            };
+          }
+          outCount += 1;
           break;
         }
         case 'overheat':
@@ -1358,32 +2139,66 @@ function adaptSimEventsCore(
             !EMITTED_OVERHEAT_TICKS_SCRATCH.has(ev.tick)
           ) {
             EMITTED_OVERHEAT_TICKS_SCRATCH.add(ev.tick);
-            out.push({
-              type: 'overheat',
-              x: ctx?.turretX ?? 0,
-              y: ctx?.turretY ?? 0,
-              heat: ctx?.heat ?? 100,
-              maxHeat: ctx?.maxHeat ?? 100,
-            });
+            const x = ctx?.turretX ?? 0;
+            const y = ctx?.turretY ?? 0;
+            const heat = ctx?.heat ?? 100;
+            const maxHeat = ctx?.maxHeat ?? 100;
+            if (eventPool !== undefined) {
+              const slot = acquireOverheatSlot(eventPool);
+              slot.x = x;
+              slot.y = y;
+              slot.heat = heat;
+              slot.maxHeat = maxHeat;
+              out[outCount] = slot;
+            } else {
+              out[outCount] = {
+                type: 'overheat',
+                x,
+                y,
+                heat,
+                maxHeat,
+              };
+            }
+            outCount += 1;
           }
           break;
         case 'throttle_change':
-          out.push({
-            type: 'throttle_change',
-            tier: ev.tier,
-            prevTier: ev.prevTier,
-          });
+          if (eventPool !== undefined) {
+            const slot = acquireThrottleChangeSlot(eventPool);
+            slot.tier = ev.tier;
+            slot.prevTier = ev.prevTier;
+            out[outCount] = slot;
+          } else {
+            out[outCount] = {
+              type: 'throttle_change',
+              tier: ev.tier,
+              prevTier: ev.prevTier,
+            };
+          }
+          outCount += 1;
           break;
         case 'overheat_blast':
           if (!EMITTED_OVERHEAT_TICKS_SCRATCH.has(ev.tick)) {
             EMITTED_OVERHEAT_TICKS_SCRATCH.add(ev.tick);
-            out.push({
-              type: 'overheat',
-              x: ev.x,
-              y: ev.y,
-              heat: ctx?.heat ?? 100,
-              maxHeat: ctx?.maxHeat ?? 100,
-            });
+            const heat = ctx?.heat ?? 100;
+            const maxHeat = ctx?.maxHeat ?? 100;
+            if (eventPool !== undefined) {
+              const slot = acquireOverheatSlot(eventPool);
+              slot.x = ev.x;
+              slot.y = ev.y;
+              slot.heat = heat;
+              slot.maxHeat = maxHeat;
+              out[outCount] = slot;
+            } else {
+              out[outCount] = {
+                type: 'overheat',
+                x: ev.x,
+                y: ev.y,
+                heat,
+                maxHeat,
+              };
+            }
+            outCount += 1;
           }
           break;
         case 'turret_hit': {
@@ -1395,81 +2210,174 @@ function adaptSimEventsCore(
             Number.isFinite(dx) && Number.isFinite(dy) && dx * dx + dy * dy > 1e-9
               ? Math.atan2(dy, dx)
               : Math.PI / 2;
-          out.push({
-            type: 'turret_hit',
-            x: tx,
-            y: ty,
-            damage: ev.damage,
-            angle,
-            hpRemaining: ev.remainingHp,
-          });
+          if (eventPool !== undefined) {
+            const slot = acquireTurretHitSlot(eventPool);
+            slot.x = tx;
+            slot.y = ty;
+            slot.damage = ev.damage;
+            slot.angle = angle;
+            slot.hpRemaining = ev.remainingHp;
+            out[outCount] = slot;
+          } else {
+            out[outCount] = {
+              type: 'turret_hit',
+              x: tx,
+              y: ty,
+              damage: ev.damage,
+              angle,
+              hpRemaining: ev.remainingHp,
+            };
+          }
+          outCount += 1;
           break;
         }
         case 'tide_start':
-          out.push({
-            type: 'tide_start',
-            tide: ev.tide,
-            totalTides: ev.totalTides,
-          });
+          if (eventPool !== undefined) {
+            const slot = acquireTideStartSlot(eventPool);
+            slot.tide = ev.tide;
+            slot.totalTides = ev.totalTides;
+            out[outCount] = slot;
+          } else {
+            out[outCount] = {
+              type: 'tide_start',
+              tide: ev.tide,
+              totalTides: ev.totalTides,
+            };
+          }
+          outCount += 1;
           break;
-        case 'tide_clear':
-          out.push({
-            type: 'tide_clear',
-            tide: ev.tide,
-            totalTides: ctx?.totalTides ?? 20,
-          });
+        case 'tide_clear': {
+          const totalTides = ctx?.totalTides ?? 20;
+          if (eventPool !== undefined) {
+            const slot = acquireTideClearSlot(eventPool);
+            slot.tide = ev.tide;
+            slot.totalTides = totalTides;
+            out[outCount] = slot;
+          } else {
+            out[outCount] = {
+              type: 'tide_clear',
+              tide: ev.tide,
+              totalTides,
+            };
+          }
+          outCount += 1;
           break;
+        }
         case 'boss_warning':
-          out.push({
-            type: 'boss_warning',
-            tide: ev.tide,
-            name: ev.name,
-            leadTicks: ev.leadTicks,
-            corridorCenterX: ev.corridorCenterX,
-            corridorHalfWidth: ev.corridorHalfWidth,
-          });
+          if (eventPool !== undefined) {
+            const slot = acquireBossWarningSlot(eventPool);
+            slot.tide = ev.tide;
+            slot.name = ev.name;
+            slot.leadTicks = ev.leadTicks;
+            slot.corridorCenterX = ev.corridorCenterX;
+            slot.corridorHalfWidth = ev.corridorHalfWidth;
+            out[outCount] = slot;
+          } else {
+            out[outCount] = {
+              type: 'boss_warning',
+              tide: ev.tide,
+              name: ev.name,
+              leadTicks: ev.leadTicks,
+              corridorCenterX: ev.corridorCenterX,
+              corridorHalfWidth: ev.corridorHalfWidth,
+            };
+          }
+          outCount += 1;
           break;
-        case 'boss_spawn':
-          out.push({
-            type: 'boss_spawn',
-            targetId: resolveCachedNumericIdString(ev.bossId),
-            x: ev.x,
-            y: ev.y,
-            tide: ctx?.tide ?? 5,
-          });
+        case 'boss_spawn': {
+          const targetId = resolveCachedNumericIdString(ev.bossId);
+          const tide = ctx?.tide ?? 5;
+          if (eventPool !== undefined) {
+            const slot = acquireBossSpawnSlot(eventPool);
+            slot.targetId = targetId;
+            slot.x = ev.x;
+            slot.y = ev.y;
+            slot.tide = tide;
+            out[outCount] = slot;
+          } else {
+            out[outCount] = {
+              type: 'boss_spawn',
+              targetId,
+              x: ev.x,
+              y: ev.y,
+              tide,
+            };
+          }
+          outCount += 1;
           break;
-        case 'boss_phase_change':
-          out.push({
-            type: 'boss_phase_change',
-            targetId: resolveCachedNumericIdString(ev.targetId),
-            kind: ev.kind,
-            name: ev.name,
-            fromForm: ev.fromForm,
-            toForm: ev.toForm,
-            phaseName: ev.phaseName,
-            shieldGranted: ev.shieldGranted,
-          });
+        }
+        case 'boss_phase_change': {
+          const targetId = resolveCachedNumericIdString(ev.targetId);
+          if (eventPool !== undefined) {
+            const slot = acquireBossPhaseChangeSlot(eventPool);
+            slot.targetId = targetId;
+            slot.kind = ev.kind;
+            slot.name = ev.name;
+            slot.fromForm = ev.fromForm;
+            slot.toForm = ev.toForm;
+            slot.phaseName = ev.phaseName;
+            slot.shieldGranted = ev.shieldGranted;
+            out[outCount] = slot;
+          } else {
+            out[outCount] = {
+              type: 'boss_phase_change',
+              targetId,
+              kind: ev.kind,
+              name: ev.name,
+              fromForm: ev.fromForm,
+              toForm: ev.toForm,
+              phaseName: ev.phaseName,
+              shieldGranted: ev.shieldGranted,
+            };
+          }
+          outCount += 1;
           break;
+        }
         case 'boss_ability': {
           const targetId = resolveCachedNumericIdString(ev.targetId);
-          const hasBackfire = ev.backfireShieldDamage !== undefined;
-          const hasCounterplay = ev.counterplayBreak !== undefined;
-          if (hasBackfire) {
-            if (hasCounterplay) {
-              out.push({
-                type: 'boss_ability',
-                targetId,
-                kind: ev.kind,
-                abilityKind: ev.abilityKind,
-                phase: ev.phase,
-                x: ev.x,
-                y: ev.y,
-                value: ev.value,
-                backfireShieldDamage: ev.backfireShieldDamage,
-                counterplayBreak: ev.counterplayBreak,
-              });
+          const backfireShieldDamage = ev.backfireShieldDamage;
+          const counterplayBreak = ev.counterplayBreak;
+          if (backfireShieldDamage !== undefined) {
+            if (counterplayBreak !== undefined) {
+              if (eventPool !== undefined) {
+                const slot = acquireBossAbilityBothSlot(eventPool);
+                slot.targetId = targetId;
+                slot.kind = ev.kind;
+                slot.abilityKind = ev.abilityKind;
+                slot.phase = ev.phase;
+                slot.x = ev.x;
+                slot.y = ev.y;
+                slot.value = ev.value;
+                slot.backfireShieldDamage = backfireShieldDamage;
+                slot.counterplayBreak = counterplayBreak;
+                out[outCount] = slot;
+              } else {
+                out[outCount] = {
+                  type: 'boss_ability',
+                  targetId,
+                  kind: ev.kind,
+                  abilityKind: ev.abilityKind,
+                  phase: ev.phase,
+                  x: ev.x,
+                  y: ev.y,
+                  value: ev.value,
+                  backfireShieldDamage,
+                  counterplayBreak,
+                };
+              }
+            } else if (eventPool !== undefined) {
+              const slot = acquireBossAbilityBackfireSlot(eventPool);
+              slot.targetId = targetId;
+              slot.kind = ev.kind;
+              slot.abilityKind = ev.abilityKind;
+              slot.phase = ev.phase;
+              slot.x = ev.x;
+              slot.y = ev.y;
+              slot.value = ev.value;
+              slot.backfireShieldDamage = backfireShieldDamage;
+              out[outCount] = slot;
             } else {
-              out.push({
+              out[outCount] = {
                 type: 'boss_ability',
                 targetId,
                 kind: ev.kind,
@@ -1478,23 +2386,46 @@ function adaptSimEventsCore(
                 x: ev.x,
                 y: ev.y,
                 value: ev.value,
-                backfireShieldDamage: ev.backfireShieldDamage,
-              });
+                backfireShieldDamage,
+              };
             }
-          } else if (hasCounterplay) {
-            out.push({
-              type: 'boss_ability',
-              targetId,
-              kind: ev.kind,
-              abilityKind: ev.abilityKind,
-              phase: ev.phase,
-              x: ev.x,
-              y: ev.y,
-              value: ev.value,
-              counterplayBreak: ev.counterplayBreak,
-            });
+          } else if (counterplayBreak !== undefined) {
+            if (eventPool !== undefined) {
+              const slot = acquireBossAbilityCounterplaySlot(eventPool);
+              slot.targetId = targetId;
+              slot.kind = ev.kind;
+              slot.abilityKind = ev.abilityKind;
+              slot.phase = ev.phase;
+              slot.x = ev.x;
+              slot.y = ev.y;
+              slot.value = ev.value;
+              slot.counterplayBreak = counterplayBreak;
+              out[outCount] = slot;
+            } else {
+              out[outCount] = {
+                type: 'boss_ability',
+                targetId,
+                kind: ev.kind,
+                abilityKind: ev.abilityKind,
+                phase: ev.phase,
+                x: ev.x,
+                y: ev.y,
+                value: ev.value,
+                counterplayBreak,
+              };
+            }
+          } else if (eventPool !== undefined) {
+            const slot = acquireBossAbilityPlainSlot(eventPool);
+            slot.targetId = targetId;
+            slot.kind = ev.kind;
+            slot.abilityKind = ev.abilityKind;
+            slot.phase = ev.phase;
+            slot.x = ev.x;
+            slot.y = ev.y;
+            slot.value = ev.value;
+            out[outCount] = slot;
           } else {
-            out.push({
+            out[outCount] = {
               type: 'boss_ability',
               targetId,
               kind: ev.kind,
@@ -1503,8 +2434,9 @@ function adaptSimEventsCore(
               x: ev.x,
               y: ev.y,
               value: ev.value,
-            });
+            };
           }
+          outCount += 1;
           break;
         }
         case 'upgrade_offered':
@@ -1513,8 +2445,19 @@ function adaptSimEventsCore(
           break;
       }
     }
+    if (eventPool !== undefined) {
+      out.length = outCount;
+      if (outCount === 0) {
+        completed = true;
+        return EMPTY_RENDER_EVENTS;
+      }
+    }
+    completed = true;
     return out;
   } finally {
+    if (!completed && eventPool !== undefined) {
+      eventPool.out.length = 0;
+    }
     if (OVERHEAT_BLAST_TICKS_SCRATCH.size > 0) {
       OVERHEAT_BLAST_TICKS_SCRATCH.clear();
     }
@@ -1553,6 +2496,7 @@ export function createSimPresentationAdapter(): SimPresentationAdapter<SimState,
   let spareSlot = createAdapterContextSlot();
   let lastContextTick: number | undefined;
   const killFallback = createAdapterKillFallback();
+  const eventPool = createAdapterRenderEventPool();
   let activeFreshSlot: AdapterContextSlot | null = null;
   let activeCurrSlot: AdapterContextSlot | null = null;
   let activePrevSlot: AdapterContextSlot | null = null;
@@ -1655,6 +2599,7 @@ export function createSimPresentationAdapter(): SimPresentationAdapter<SimState,
   return {
     reset(): void {
       resetContextSlots();
+      resetAndTrimAdapterRenderEventPool(eventPool);
     },
     toRenderSnapshot(simState: SimState): RenderWorldSnapshot {
       pushSnapshotSlot(simState);
@@ -1662,6 +2607,7 @@ export function createSimPresentationAdapter(): SimPresentationAdapter<SimState,
     },
     toRenderEvents(simEvents: readonly SimEvent[], simSnapshot?: SimState): RenderSimEvent[] {
       if (simEvents.length === 0) {
+        eventPool.out.length = 0;
         if (simSnapshot && simSnapshot.tick !== lastContextTick) {
           pushSnapshotSlot(simSnapshot);
         }
@@ -1714,7 +2660,7 @@ export function createSimPresentationAdapter(): SimPresentationAdapter<SimState,
         } else if (killFallback.active) {
           ctx = killOnlyCtx;
         }
-        const out = adaptSimEventsCore(simEvents, ctx, true);
+        const out = adaptSimEventsCore(simEvents, ctx, true, eventPool);
         if (hasFresh) {
           if (currSlot.populated && simSnapshot.tick === lastContextTick) {
             const oldCurr = currSlot;
