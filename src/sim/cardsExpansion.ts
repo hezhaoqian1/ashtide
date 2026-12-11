@@ -612,7 +612,7 @@ const GRAVITY_BARRICADE_RIGHT_X = 380;
 const GRAVITY_BARRICADE_Y = 480;
 const GRAVITY_BARRICADE_PERSIST_TICKS = 999_999;
 const GRAVITY_BARRICADE_CHEW_INTERVAL_TICKS = 30;
-const GRAVITY_BARRICADE_CHEW_PAD_PX = 4;
+const GRAVITY_BARRICADE_CHEW_PAD_PX = 12;
 const thermalSinkTargetsScratch: Asher[] = [];
 const slagBleedTargetsScratch: Asher[] = [];
 const scorchBurnTargetsScratch: Asher[] = [];
@@ -1292,9 +1292,11 @@ export function ensureShoulderAutocannons(
   }
 
   const spawnSide = (side: -1 | 1, x: number): void => {
-    while (countDeployableSlotsForState(state, deployables) >= MAX_DEPLOYABLES) {
-      if (!evictOldestNonPermanentDeployable(deployables, undefined, 'gravity_barricade')) {
-        return;
+    if (!(em.hasThermalSinkTower === true || em.hasGravityBarricadeRig === true)) {
+      while (countDeployableSlotsForState(state, deployables) >= MAX_DEPLOYABLES) {
+        if (!evictOldestNonPermanentDeployable(deployables, undefined, 'gravity_barricade')) {
+          return;
+        }
       }
     }
     const id = state.nextEntityId;
@@ -2263,6 +2265,7 @@ export function applyExpansionCardEffect(
       const coolMult = round4(clamp(sanitizeFinite(effect.passiveCoolMultiplier, THERMAL_SHIELD_CFG.passiveCoolMultiplier, 0.05, 10), 0.05, 10));
       em.thermalShieldPassiveCoolMult = coolMult;
       em.thermalShieldTimerTicks = 0;
+      em.thermalShieldLastFireTick = -1;
       em.thermalShieldMaxRegenPerTide = round2(sanitizeFinite(effect.maxBarrierRegenPerTide ?? 30, 30, 0, 1_000_000));
       em.thermalShieldRegenUsedInTide = 0;
       em.thermalShieldMaxCancelsPerTide = Math.max(0, Math.trunc(sanitizeFinite(effect.maxOverheatCancelsPerTide ?? 2, 2, 0, 100)));
@@ -2713,9 +2716,6 @@ export function stepExpansionTickTimers(state: SimState): void {
 
   if (em.hasEmergencyBulkhead === true && (em.bulkheadInvulnTicksLeft ?? 0) > 0) {
     em.bulkheadInvulnTicksLeft = Math.max(0, Math.trunc(em.bulkheadInvulnTicksLeft!) - 1);
-  }
-  if (em.hasThermalShieldCapacitor === true && state.hp > 0 && !state.turret.overheated) {
-    stepThermalShieldCapacitorRecharge(state, em);
   }
 
   if (em.hasResonanceCrater === true) {
@@ -3579,6 +3579,8 @@ export function onMainTurretPostFireExpansion(
   if (em.hasSlagMineStake === true) em.slagMineLastFireTick = state.tick;
   // #59 焊修机蜂坞: track latest main-turret fire tick for active-combat engagement guard
   if (em.hasWeldDroneBay === true) em.weldLastFireTick = state.tick;
+  // #54 吸热稳盾槽: track latest main-turret fire tick to prevent idle slow-stalling barrier farming
+  if (em.hasThermalShieldCapacitor === true) em.thermalShieldLastFireTick = state.tick;
   // #58 散热导炉桩: deploy thermal_sink_tower immediately when non-overheated shot reaches >= 80% heat
   if (em.hasThermalSinkTower === true && state.phase === 'combat') {
     const maxHeat = sanitizeFinite(state.turret.spec.maxHeat, DEFAULT_TURRET_SPEC.maxHeat, 0, 1_000_000);
@@ -3836,6 +3838,16 @@ export function stepTurretPostFireExpansion(
     return;
   }
   const turret = state.turret;
+
+  // #54 吸热稳盾槽: periodic barrier recharge during active combat engagement (runs post-fire so firing tick #1 counts!)
+  if (
+    em.hasThermalShieldCapacitor === true &&
+    state.phase === 'combat' &&
+    state.hp > 0 &&
+    !turret.overheated
+  ) {
+    stepThermalShieldCapacitorRecharge(state, em);
+  }
 
   // #21 换档脉涌: surge span decay & stale-tier counter
   if (em.hasGearshiftSurge === true && state.phase === 'combat') {
@@ -8750,6 +8762,7 @@ function resetBatch4B1CombatState(
   }
   if (em.hasThermalShieldCapacitor === true) {
     em.thermalShieldTimerTicks = 0;
+    em.thermalShieldLastFireTick = -1;
     if (isBeginTide) {
       em.thermalShieldRegenUsedInTide = 0;
       em.thermalShieldCancelsUsedInTide = 0;
@@ -8995,6 +9008,8 @@ function handleVolatileAshfallOnKill(
         });
       } else if (hopIndex === 0 && nearTurretDmg > 0 && state.hp > 0) {
         const eventsStart = events.length;
+        const incomingMult = sanitizeFinite(state.cardMods.incomingDamageMultiplier, 1, 0, 100);
+        const reportedDmg = incomingMult === 1 ? nearTurretDmg : round2(nearTurretDmg * incomingMult);
         callbacks.applyExternalTurretDamage?.(state, current, nearTurretDmg, events);
         events.push({
           type: 'volatile_ashfall_blast',
@@ -9003,7 +9018,7 @@ function handleVolatileAshfallOnKill(
           x: current.x,
           y: current.y,
           radiusPx: blastRadiusPx,
-          damage: nearTurretDmg,
+          damage: reportedDmg,
           hitCount: 0,
           hitTurret: true,
           eventSpan: events.length - eventsStart,
@@ -9239,7 +9254,12 @@ function stepThermalShieldCapacitorRecharge(
   state: SimState,
   em: ExpansionCardModifiers,
 ): void {
-  // Require at least 1 engageable asher so empty-combat / stalling cannot farm barrier
+  // Require active firing engagement (within last 3.0s = 180 ticks) AND >= 1 engageable asher
+  // so players cannot leave 1 slowed crawler alive and idle-farm 30/tide barrier.
+  const lastFire = Math.trunc(em.thermalShieldLastFireTick ?? -1);
+  if (lastFire < 0 || state.tick - lastFire > 180) {
+    return;
+  }
   let hasEngageable = false;
   for (let i = 0; i < state.ashers.length; i += 1) {
     if (isAsherEngageable(state.ashers[i]!, state.tick)) {
@@ -9950,6 +9970,8 @@ export function stepGravityBarricadePullExpansion(state: SimState): void {
       continue;
     }
     let inField = false;
+    let inChewContact = false;
+    let targetPullX = centerX;
     for (let j = 0; j < deployables.length; j += 1) {
       const d = deployables[j]!;
       if (d.kind !== 'gravity_barricade' || d.hp <= 0) {
@@ -9957,17 +9979,28 @@ export function stepGravityBarricadePullExpansion(state: SimState): void {
       }
       const dx = a.x - d.x;
       const dy = a.y - d.y;
-      const reach = slowRadiusPx + a.radius;
-      if (dx * dx + dy * dy <= reach * reach + 1e-9) {
-        inField = true;
+      const distSq = dx * dx + dy * dy;
+      const chewReach = d.radius + a.radius + GRAVITY_BARRICADE_CHEW_PAD_PX;
+      if (distSq <= chewReach * chewReach + 1e-9) {
+        inChewContact = true;
         break;
       }
+      const reach = slowRadiusPx + a.radius;
+      if (distSq <= reach * reach + 1e-9) {
+        inField = true;
+        // Enemies approaching from above on the outer wing funnel into the wing barricade
+        // (so they physically collide & chew it down) rather than being yanked past x=d.x;
+        // enemies already inside the center chute or past y > d.y+r funnel straight to centerX.
+        if (a.y < d.y + d.radius && ((d.side === -1 && a.x <= d.x + 1e-6) || (d.side === 1 && a.x >= d.x - 1e-6))) {
+          targetPullX = d.x;
+        }
+      }
     }
-    if (!inField) {
+    if (inChewContact || !inField) {
       continue;
     }
-    const deltaToCenter = centerX - a.x;
-    if (Math.abs(deltaToCenter) <= 1e-6) {
+    const deltaToTarget = targetPullX - a.x;
+    if (Math.abs(deltaToTarget) <= 1e-6) {
       continue;
     }
     const effMaxStep = maxStep * (1 - 0.5 * resolveEffectiveKnockbackResist(a));
@@ -9975,9 +10008,9 @@ export function stepGravityBarricadePullExpansion(state: SimState): void {
       continue;
     }
     const stepX =
-      Math.abs(deltaToCenter) <= effMaxStep
-        ? deltaToCenter
-        : deltaToCenter > 0
+      Math.abs(deltaToTarget) <= effMaxStep
+        ? deltaToTarget
+        : deltaToTarget > 0
           ? effMaxStep
           : -effMaxStep;
     const minX = world.roadLeft + a.radius;

@@ -1020,6 +1020,7 @@ export function hashSimState(state: SimState): string {
       h = hashOptFloat(h, 0x4b4d, em.thermalShieldRegenUsedInTide);
       h = hashOptInt(h, 0x4b4e, em.thermalShieldMaxCancelsPerTide);
       h = hashTaggedInt(h, 0x4b4f, em.thermalShieldCancelsUsedInTide ?? 0);
+      h = hashTaggedInt(h, 0x4b50, em.thermalShieldLastFireTick ?? -1);
     }
     // Batch 4B-2 staged modifiers (strictly guarded on card ownership -> zero impact on baseline & Batch 1-3 hashes)
     if (em.hasThermalSinkTower === true) {

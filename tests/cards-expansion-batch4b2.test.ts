@@ -471,18 +471,19 @@ describe('Batch 4B-2 staged expansion cards (#58, #60)', () => {
     expect(rigBoss.maxHp).toBe(2200);
     expect(rigBoss.maxShield).toBe(550);
 
-    // 2. Funnel field: 135u (101.25px) radius covers 100% of road width (wall x=64 AND center x=270!), obeys kbResist, non-stacking with stronger snare, boss 0.76x & no lateral pull
+    // 2. Funnel field: 150u (112.5px > 110px half-span) covers 100% of road width with ZERO center/wall gap;
+    //    inner-chute & past-barricade enemies pull toward centerX=270, while outer-wing enemies above y=480 funnel INTO wing barricades so chew-down naturally happens!
     const fieldSim = makeSim(482202);
     expect(applyUpgradeCard(fieldSim, 'tide-gravity-barricade-rig')).toBe(true);
-    const inLeft = makeAsher({ id: 601, x: 160, y: 440, speed: 60, vy: 60, hp: 500, maxHp: 500 });
-    const inRight = makeAsher({ id: 602, x: 380, y: 440, speed: 60, vy: 60, hp: 500, maxHp: 500 });
+    const inLeftChute = makeAsher({ id: 601, x: 205, y: 440, speed: 60, vy: 60, hp: 500, maxHp: 500 });
+    const inRightChute = makeAsher({ id: 602, x: 335, y: 440, speed: 60, vy: 60, hp: 500, maxHp: 500 });
     const atWallEdge = makeAsher({ id: 606, x: 64, y: 480, speed: 60, vy: 60, hp: 500, maxHp: 500 });
     const atCenterline = makeAsher({ id: 607, x: 270, y: 480, speed: 60, vy: 60, hp: 500, maxHp: 500 });
-    const kbResistAsher = makeAsher({ id: 608, x: 160, y: 525, speed: 60, vy: 60, hp: 500, maxHp: 500, kbResist: 0.6 });
+    const kbResistAsher = makeAsher({ id: 608, x: 205, y: 535, speed: 60, vy: 60, hp: 500, maxHp: 500, kbResist: 0.6 });
     const strongSnared = makeAsher({
       id: 603,
-      x: 205,
-      y: 525,
+      x: 160,
+      y: 535,
       speed: 60,
       vy: 60,
       snareTicksLeft: 30,
@@ -491,49 +492,78 @@ describe('Batch 4B-2 staged expansion cards (#58, #60)', () => {
     const bossInField = makeAsher({
       id: 604,
       x: 380,
-      y: 525,
+      y: 535,
       speed: 60,
       vy: 60,
       isBoss: true,
       entranceComplete: true,
     });
     const farAsher = makeAsher({ id: 605, x: 270, y: 300, speed: 60, vy: 60 });
-    fieldSim.ashers.push(inLeft, inRight, atWallEdge, atCenterline, kbResistAsher, strongSnared, bossInField, farAsher);
+    fieldSim.ashers.push(inLeftChute, inRightChute, atWallEdge, atCenterline, kbResistAsher, strongSnared, bossInField, farAsher);
 
     stepSim(fieldSim, { aimX: TURRET_X, aimY: 100, holdFire: false });
     // Non-boss slowed to 0.52x => 60 * 0.52 / 60 = 0.52 px/tick
-    expect(inLeft.y - 440).toBeCloseTo(0.52, 3);
-    expect(inRight.y - 440).toBeCloseTo(0.52, 3);
-    // Wall edge (x=64) AND centerline (x=270) BOTH covered with zero bypass lane!
+    expect(inLeftChute.y - 440).toBeCloseTo(0.52, 3);
+    expect(inRightChute.y - 440).toBeCloseTo(0.52, 3);
+    // Wall edge (x=64) AND centerline (x=270) BOTH covered with ZERO gap (112.5px > 110px)!
     expect(atWallEdge.y - 480).toBeCloseTo(0.52, 3);
     expect(atCenterline.y - 480).toBeCloseTo(0.52, 3);
+    // Outer-wing enemy at wall edge pulls inward toward left barricade (160)
+    expect(atWallEdge.x - 64).toBeCloseTo(65 / 60, 3);
     // kbResist=0.6 scales BOTH slow (1 - 0.48*(1-0.3)=0.664) AND pull (65*(1-0.3)/60)
-    expect(kbResistAsher.y - 525).toBeCloseTo(0.664, 3);
-    expect(kbResistAsher.x - 160).toBeCloseTo((65 * 0.7) / 60, 3);
-    // Pulled toward center x = 270 by 65 / 60 px/tick
-    expect(inLeft.x - 160).toBeCloseTo(65 / 60, 3);
-    expect(380 - inRight.x).toBeCloseTo(65 / 60, 3);
+    expect(kbResistAsher.y - 535).toBeCloseTo(0.664, 3);
+    expect(kbResistAsher.x - 205).toBeCloseTo((65 * 0.7) / 60, 3);
+    // Inner-chute enemies pull toward center x = 270 by 65 / 60 px/tick
+    expect(inLeftChute.x - 205).toBeCloseTo(65 / 60, 3);
+    expect(335 - inRightChute.x).toBeCloseTo(65 / 60, 3);
     // Stronger snare (0.40x) is NOT weakened by 0.52x barricade slow
-    expect(strongSnared.y - 525).toBeCloseTo(0.4, 3);
+    expect(strongSnared.y - 535).toBeCloseTo(0.4, 3);
     // Boss takes half slow penalty (0.76x) AND is immune to lateral pull
-    expect(bossInField.y - 525).toBeCloseTo(0.76, 3);
+    expect(bossInField.y - 535).toBeCloseTo(0.76, 3);
     expect(bossInField.x).toBe(380);
     // Far asher unaffected
     expect(farAsher.y - 300).toBeCloseTo(1.0, 3);
     expect(farAsher.x).toBe(270);
 
-    // 2b. 19c2610b P0 regression: #55+#59 (4 permanent wall mounts) + #60 (2 barricades) MUST NOT starve #58 or evict #60!
+    // 2b. 19c2610b & 861d38c6 #3 P1 regression: permanent #55+#59 NEVER starve #58 or evict #60/#58 even when 6 highway deployables are already deployed!
     const slotSim = makeSim(482209, { maxHeat: 100, heatPerShot: 10, fireRate: 5 }, 4);
-    expect(applyUpgradeCard(slotSim, 'chassis-shoulder-autocannon')).toBe(true);
-    expect(applyUpgradeCard(slotSim, 'survival-weld-drone-bay')).toBe(true);
-    expect(applyUpgradeCard(slotSim, 'tide-gravity-barricade-rig')).toBe(true);
+    expect(applyUpgradeCard(slotSim, 'tide-gravity-barricade-rig')).toBe(true); // 2 highway barricades
     expect(applyUpgradeCard(slotSim, 'chassis-thermal-sink-tower')).toBe(true);
     slotSim.turret.heat = 75;
-    stepSim(slotSim, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    stepSim(slotSim, { aimX: TURRET_X, aimY: 200, holdFire: false }); // 1 thermal_sink_tower
+    // Fill remaining 3 highway slots up to MAX_DEPLOYABLES=6 with non-permanent stakes before drafting #55
+    for (let k = 0; k < 3; k += 1) {
+      slotSim.deployables.push({
+        id: 8800 + k, kind: 'slag_mine_stake', x: 220 + k * 40, y: 360, radius: 12,
+        permanent: false, remainingTicks: 300, maxTicks: 300, actionCooldownTicks: 0,
+        relayCooldownTicks: 0, hp: 0, maxHp: 0, createdAtTick: 1, side: 0,
+      });
+    }
+    expect(slotSim.deployables.length).toBe(6);
+    expect(applyUpgradeCard(slotSim, 'chassis-shoulder-autocannon')).toBe(true); // permanent wall mounts MUST NOT evict any of the 6 highway deployables!
+    expect(applyUpgradeCard(slotSim, 'survival-weld-drone-bay')).toBe(true);
     expect(slotSim.deployables.filter((d) => d.kind === 'gravity_barricade').length).toBe(2);
     expect(slotSim.deployables.filter((d) => d.kind === 'thermal_sink_tower').length).toBe(1);
+    expect(slotSim.deployables.filter((d) => d.kind === 'slag_mine_stake').length).toBe(3);
     expect(slotSim.deployables.filter((d) => d.kind === 'shoulder_autocannon').length).toBe(2);
     expect(slotSim.deployables.filter((d) => d.kind === 'weld_drone').length).toBe(2);
+
+    // 2c. 861d38c6 #1 P0 regression: UNPINNED moving enemies approaching from y=390 on left wing naturally funnel into & chew down left barricade (0 pinning!)
+    const liveChewSim = makeSim(482210);
+    expect(applyUpgradeCard(liveChewSim, 'tide-gravity-barricade-rig')).toBe(true);
+    liveChewSim.ashers.push(
+      makeAsher({ id: 641, x: 115, y: 390, speed: 36, vy: 36, hp: 600, maxHp: 600, contactDamage: 30 }),
+      makeAsher({ id: 642, x: 155, y: 390, speed: 36, vy: 36, hp: 600, maxHp: 600, contactDamage: 30 }),
+    );
+    let sawNaturalBlast = false;
+    for (let t = 0; t < 360; t += 1) {
+      const evs = stepSim(liveChewSim, { aimX: TURRET_X, aimY: 100, holdFire: false });
+      if (evs.some((e) => e.type === 'gravity_barricade_blast')) {
+        sawNaturalBlast = true;
+        break;
+      }
+    }
+    expect(sawNaturalBlast).toBe(true);
 
     // 3. Chew-down -> Shatter Blast (85 dmg * (1+tuning), 110u = 82.5px, 40% shred) -> 16.0s (960 ticks) rebuild
     const chewSim = makeSim(482203);

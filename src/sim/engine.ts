@@ -19827,8 +19827,6 @@ function stepAshersAndBreaches(
                   ? rawVolatileDmg
                   : round2(rawVolatileDmg * incomingMult)
                 : 0;
-            const totalBreachDamage =
-              scaledVolatileDmg > 0 ? round2(breachDamage + scaledVolatileDmg) : breachDamage;
             const affixBreachHeatBonus =
               !isBoss && asher.eliteAffix === 'scorch-wake'
                 ? sanitizeFinite(
@@ -19846,13 +19844,23 @@ function stepAshersAndBreaches(
             const attackResult = resolveEnemyAttackOnTurret(
               state,
               asher,
-              totalBreachDamage,
+              breachDamage,
               true,
               events,
               isBoss ? 'melee' : 'breach',
               cardPoolOverride,
             );
-            if (scaledVolatileDmg > 0) {
+            if (scaledVolatileDmg > 0 && state.hp > 0) {
+              const volEvStart = events.length;
+              resolveEnemyAttackOnTurret(
+                state,
+                asher,
+                scaledVolatileDmg,
+                false,
+                events,
+                undefined,
+                cardPoolOverride,
+              );
               events.push({
                 type: 'volatile_ashfall_blast',
                 tick: state.tick,
@@ -19860,10 +19868,10 @@ function stepAshersAndBreaches(
                 x: asher.x,
                 y: asher.y,
                 radiusPx: getVolatileAshfallBlastRadiusPxExpansion(state),
-                damage: rawVolatileDmg,
+                damage: scaledVolatileDmg,
                 hitCount: 0,
                 hitTurret: true,
-                eventSpan: events.length - evLenBeforeAttack,
+                eventSpan: events.length - volEvStart,
               });
             }
             let refreshedEarlier = false;

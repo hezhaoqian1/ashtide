@@ -280,7 +280,7 @@ export function buildExpansionCardDetailSummary(card: AnyExpansionUpgradeCardDef
     case 'storm_pylon_surge_tide':
       return `第 ${formatOneLinerNumber(eff.minExtraTide)} 潮起每潮增派 ${formatOneLinerNumber(eff.extraSpittersPerTide)} 名远吐且全远吐射程略延（钳制于主炮斜角射程内）· 杀远吐或非幼体执潮护卫（冷 0.45 秒）连弹 ${formatOneLinerNumber(eff.chainMaxHops)} 跳雷暴（${formatOneLinerNumber(eff.chainDamage)} 伤起每跳 90%、${formatOneLinerPct(eff.chainArmorShred)}破甲、吃整备）并非过热排 ${formatOneLinerNumber(eff.heatVentOnKill)} 热 · 排裂口`;
     case 'thermal_shield_capacitor':
-      return `开潮保底 ${formatOneLinerNumber(eff.tideStartShield)} 盾，交战非过热每 ${formatOneLinerNumber(eff.periodicIntervalSec)} 秒补 ${formatOneLinerNumber(eff.periodicShieldGrant)} 盾（池限 ${formatOneLinerNumber(eff.shieldCap)}/单潮限充 ${formatOneLinerNumber(eff.maxBarrierRegenPerTide ?? 30)}，计入濒死有效生命）· 过热耗全盾：每点削 ${formatOneLinerNumber(eff.lockReductionSecPerShield)} 秒锁死（至多 65%），满 ${formatOneLinerNumber(eff.cancelOverheatThreshold)} 盾免锁拉热 ${formatOneLinerPct(eff.cancelHeatResetRatio)}（每潮限 ${formatOneLinerNumber(eff.maxOverheatCancelsPerTide ?? 2)} 次）· 散热 ${formatOneLinerPct(eff.passiveCoolMultiplier)} · 互斥蓄盾反放/破罩反震壁/焊修机蜂坞/逆温淬冷芯及过热系`;
+      return `开潮保底 ${formatOneLinerNumber(eff.tideStartShield)} 盾，3 秒内开火交战非过热每 ${formatOneLinerNumber(eff.periodicIntervalSec)} 秒补 ${formatOneLinerNumber(eff.periodicShieldGrant)} 盾（池限 ${formatOneLinerNumber(eff.shieldCap)}/潮限充 ${formatOneLinerNumber(eff.maxBarrierRegenPerTide ?? 30)}，计入濒死有效生命）· 过热耗全盾：每点削 ${formatOneLinerNumber(eff.lockReductionSecPerShield)} 秒锁死（至多 65%），满 ${formatOneLinerNumber(eff.cancelOverheatThreshold)} 盾免锁拉热 ${formatOneLinerPct(eff.cancelHeatResetRatio)}（潮限 ${formatOneLinerNumber(eff.maxOverheatCancelsPerTide ?? 2)} 次）· 散热 ${formatOneLinerPct(eff.passiveCoolMultiplier)} · 互斥蓄盾反放/破罩反震壁/焊修机蜂坞/逆温淬冷芯及过热系`;
     default: {
       const _exhaustive: never = eff;
       void _exhaustive;
@@ -1868,7 +1868,7 @@ const THERMAL_SHIELD_CAPACITOR: StagedBatch4B1UpgradeCardDef = {
   tags: ['shield_buyout', 'overheat_cancel', 'periodic_barrier'],
   ruleHook: {
     targetRule: 'defense_response', trigger: 'on_overheat',
-    ruleChangeSummary: '选卡与开潮保底 30 盾，交战有敌非过热每 10 秒补 10 盾（池限 60/单潮限充 30，护盾计入濒死有效生命）。过热优先耗尽全盾：每点削 0.035 秒锁死（至多 65%）；耗满 40 盾直接免锁拉热至 55%（每潮限 2 次）。被动散热永久降至 82%（与蓄盾/反震/焊修/逆温及过热系互斥）。',
+    ruleChangeSummary: '选卡与开潮保底 30 盾，3 秒内开火交战且有敌非过热每 10 秒补 10 盾（池限 60/单潮限充 30，护盾计入濒死有效生命）。过热优先耗尽全盾：每点削 0.035 秒锁死（至多 65%）；耗满 40 盾直接免锁拉热至 55%（每潮限 2 次）。被动散热永久降至 82%（与蓄盾/反震/焊修/逆温及过热系互斥）。',
     playstyleShift: '把临时护罩改造成过热买断券——关键时刻敢顶着超频强冲过热线，用攒满的护罩直接买断哑火期实现无缝倾泻。',
     tradeoffSummary: '被动散热永久损失 18% 令日常温升加快，单潮限充 30 盾且免锁限 2 次，每次买断过热后都会瞬间裸血无盾直面敌潮。',
     effects: [{
@@ -1931,13 +1931,13 @@ const GRAVITY_BARRICADE_RIG: StagedBatch4B2UpgradeCardDef = {
   tags: ['gravity_barricade', 'funnel_slow', 'shatter_blast'],
   ruleHook: {
     targetRule: 'tide_economy', trigger: 'on_tide_start',
-    ruleChangeSummary: '每潮开局在公路中段左右部署 2 座 95 耐久磁阻路障（占公路工事 2 席且不受其他工事误驱）：135 路距覆盖全道按抗控减速至 52% 并向中轴挤拢（执潮者缓速减半且免拉）；被啃毁时炸出 110 路距 85 伤（吃整备、40% 破甲）解体震爆并于 16.0 秒后再生；但全潮血盾提至 110% 且不拦远吐酸弹。',
+    ruleChangeSummary: '每潮开局在公路中段左右部署 2 座 95 耐久磁阻路障（占公路工事 2 席且不受其他工事误驱）：150 路距零缝覆盖全道按抗控减速至 52%，外翼导引啃撞路障、中道向中轴挤拢（执潮者缓速减半且免拉）；被啃毁时炸出 110 路距 85 伤（吃整备、40% 破甲）解体震爆并于 16.0 秒后再生；但全潮血盾提至 110% 且不拦远吐酸弹。',
     playstyleShift: '在宽阔公路中段亲手筑起全幅覆盖漏斗防线，强行把散落大潮挤成笔直一线，喂给深穿炮与爆破流集中清剿。',
     tradeoffSummary: '全潮血盾膨胀 10% 拉长击杀周期，一旦重甲拆掉路障进入 16 秒空窗，更厚实的灰潮将蜂拥直冲防线。',
     effects: [{
       kind: 'gravity_barricade_rig',
       enemyVitalityMultiplier: 1.10, barricadeHp: 95, barricadeRadiusPx: 18,
-      slowRadiusRoadUnits: 135, slowSpeedMultiplier: 0.52, pullSpeedPxPerSec: 65,
+      slowRadiusRoadUnits: 150, slowSpeedMultiplier: 0.52, pullSpeedPxPerSec: 65,
       blastRadiusRoadUnits: 110, blastDamage: 85, blastArmorShred: 0.40, rebuildSec: 16.0,
     }],
   },

@@ -888,6 +888,7 @@ export interface ExpansionCardModifiers {
   thermalShieldPassiveCoolMult?: number; thermalShieldTimerTicks?: number;
   thermalShieldMaxRegenPerTide?: number; thermalShieldRegenUsedInTide?: number;
   thermalShieldMaxCancelsPerTide?: number; thermalShieldCancelsUsedInTide?: number;
+  thermalShieldLastFireTick?: number;
   // Batch 4B-2 staged optional fields (all undefined when unowned -> zero impact on baseline/Batch 1-3 hashes)
   hasThermalSinkTower?: boolean; thermalSinkHeatThresholdRatio?: number;
   thermalSinkCooldownResetTicks?: number; thermalSinkCooldownTicks?: number;

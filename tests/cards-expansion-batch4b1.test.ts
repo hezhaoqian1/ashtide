@@ -503,7 +503,8 @@ describe('Batch 4B-1 staged expansion cards (#41, #48, #54)', () => {
       expect(simBulkhead.phase).toBe('combat');
       expect(bhEvs.some((e): e is EmergencyBulkheadEvent => e.type === 'emergency_bulkhead')).toBe(true);
 
-      // 4. Breach path: volatile asher crossing defenseLineY deals contactDamage + 22 routed through barrier/ablation/#53
+      // 4. Breach path: volatile asher crossing defenseLineY settles contact breach & volatile external blast separately
+      //    (861d38c6 #2 P1: matches <=150u kill path for #13 Aegis & #52 Trench Baffle AND logs scaled incomingMult damage)
       const simBreach = makeSim(4108, {}, 3, 100);
       expect(applyUpgradeCard(simBreach, 'tide-volatile-ashfall')).toBe(true);
       simBreach.cardMods.ventBarrierMax = 60;
@@ -522,10 +523,37 @@ describe('Batch 4B-1 staged expansion cards (#41, #48, #54)', () => {
         }),
       );
       const breachEvs = stepSim(simBreach, { aimX: TURRET_X, aimY: 200, holdFire: false });
-      expect(breachEvs.some((e): e is VolatileAshfallBlastEvent => e.type === 'volatile_ashfall_blast' && e.hitTurret)).toBe(true);
+      const breachBlast = breachEvs.find((e): e is VolatileAshfallBlastEvent => e.type === 'volatile_ashfall_blast' && e.hitTurret);
+      expect(breachBlast).toBeDefined();
+      expect(breachBlast!.damage).toBe(22);
       // 5 contact + 22 volatile = 27 total; 10 absorbed by barrier -> 17 hull loss (100 -> 83)
       expect(simBreach.cardMods.ventBarrierHp).toBe(0);
       expect(simBreach.hp).toBe(83);
+
+      // 861d38c6 #2 P1 regression: with #52 trench baffle (0.72x melee), breach contact is reduced (10 -> 7.2)
+      // while volatile blast remains full non-melee 22 (identical to <=150u kill), and incomingMult scales event damage!
+      const simBaffleBreach = makeSim(4109, {}, 3, 100);
+      expect(applyUpgradeCard(simBaffleBreach, 'tide-volatile-ashfall')).toBe(true);
+      expect(applyUpgradeCard(simBaffleBreach, 'survival-trench-baffle')).toBe(true);
+      simBaffleBreach.cardMods.incomingDamageMultiplier = 1.5;
+      simBaffleBreach.ashers.push(
+        makeAsher({
+          id: 706,
+          x: TURRET_X,
+          y: DEFENSE_LINE_Y - 1,
+          speed: 120,
+          vy: 120,
+          contactDamage: 10,
+          hp: 115,
+          maxHp: 115,
+          isVolatileAshfall: true,
+        }),
+      );
+      const baffleEvs = stepSim(simBaffleBreach, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const baffleBlast = baffleEvs.find((e): e is VolatileAshfallBlastEvent => e.type === 'volatile_ashfall_blast' && e.hitTurret);
+      expect(baffleBlast?.damage).toBeCloseTo(33, 2); // 22 * 1.5 scaled!
+      // Breach melee: 10 * 1.5 * 0.72 = 10.8; Volatile non-melee blast: 22 * 1.5 = 33 -> total 43.8 (100 - 43.8 = 56.2)
+      expect(simBaffleBreach.hp).toBeCloseTo(100 - 10.8 - 33, 1);
     });
   });
 
@@ -769,20 +797,27 @@ describe('Batch 4B-1 staged expansion cards (#41, #48, #54)', () => {
       expect(sim.turret.heat).toBeCloseTo(50 - baseCool * 0.82 * FIXED_DT, 6);
       expect(sim.expansionMods?.thermalShieldTimerTicks).toBe(0);
 
-      // Push an active asher so combat barrier recharge ticks
-      sim.ashers.push(makeAsher({ id: 5499, x: TURRET_X, y: 200, hp: 5000, maxHp: 5000 }));
+      // Push an active asher WITHOUT firing (idle stall): timer MUST stay paused at 0 (861d38c6 #4 P2 anti-stall!)
+      sim.ashers.push(makeAsher({ id: 5499, x: TURRET_X, y: 200, hp: 50000, maxHp: 50000 }));
       stepSim(sim, { aimX: TURRET_X, aimY: 300, holdFire: false });
+      expect(sim.expansionMods?.thermalShieldTimerTicks).toBe(0);
+
+      // Fire actively so combat barrier recharge ticks (keep firing periodically within 3s window)
+      const stepActive = (s: SimState, ticks: number): void => {
+        for (let t = 0; t < ticks; t += 1) {
+          stepSim(s, { aimX: TURRET_X + 180, aimY: 200, holdFire: t % 60 === 0 });
+        }
+      };
+      stepActive(sim, 1);
       expect(sim.expansionMods?.thermalShieldTimerTicks).toBe(1);
 
       // Tick 599 total -> still 30 barrier; tick 600 -> +10 = 40 barrier
-      for (let t = 0; t < 598; t += 1) {
-        stepSim(sim, { aimX: TURRET_X, aimY: 300, holdFire: false });
-      }
+      stepActive(sim, 598);
       expect(sim.cardMods.ventBarrierHp).toBe(30);
       expect(sim.expansionMods?.thermalShieldTimerTicks).toBe(599);
 
       const hBeforeTick600 = hashSimState(sim);
-      stepSim(sim, { aimX: TURRET_X, aimY: 300, holdFire: false });
+      stepActive(sim, 1);
       expect(sim.cardMods.ventBarrierHp).toBe(40);
       expect(sim.expansionMods?.thermalShieldTimerTicks).toBe(0);
       expect(sim.expansionMods?.thermalShieldRegenUsedInTide).toBe(10);
@@ -798,14 +833,14 @@ describe('Batch 4B-1 staged expansion cards (#41, #48, #54)', () => {
       sim.turret.overheated = false;
       sim.turret.heat = 0;
 
-      // +1200 ticks -> 50 -> 60 (regenUsed=30); even if barrier drops to 40, per-tide 30 regen cap blocks further regen!
-      for (let t = 0; t < 600; t += 1) stepSim(sim, { aimX: TURRET_X, aimY: 300, holdFire: false });
+      // +1200 active ticks -> 50 -> 60 (regenUsed=30); even if barrier drops to 40, per-tide 30 regen cap blocks further regen!
+      stepActive(sim, 600);
       expect(sim.cardMods.ventBarrierHp).toBe(50);
-      for (let t = 0; t < 600; t += 1) stepSim(sim, { aimX: TURRET_X, aimY: 300, holdFire: false });
+      stepActive(sim, 600);
       expect(sim.cardMods.ventBarrierHp).toBe(60);
       expect(sim.expansionMods?.thermalShieldRegenUsedInTide).toBe(30);
       sim.cardMods.ventBarrierHp = 40;
-      for (let t = 0; t < 600; t += 1) stepSim(sim, { aimX: TURRET_X, aimY: 300, holdFire: false });
+      stepActive(sim, 600);
       expect(sim.cardMods.ventBarrierHp).toBe(40);
 
       // beginTide resets timer, per-tide caps, and floors up barrier to 30
