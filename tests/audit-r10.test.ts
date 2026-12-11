@@ -33,7 +33,12 @@ vi.mock('phaser', () => {
   };
 });
 
-import { AshtideScene } from '../src/game/AshtideScene';
+import {
+  AshtideScene,
+  drawPrecomputedArcFast,
+  fillConvexPolyFan,
+  strokeClosedPolyFast,
+} from '../src/game/AshtideScene';
 
 function srgbToLinear(c: number): number {
   const s = c / 255;
@@ -66,6 +71,8 @@ class R10MockGraphics {
   public fillCalls: Array<{ color: number; alpha: number }> = [];
   public fillRects: Array<{ x: number; y: number; w: number; h: number; color: number; alpha: number }> = [];
   public lineCalls: Array<{ width: number; color: number; alpha: number }> = [];
+  public fillPathCalls = 0;
+  public strokePathCalls = 0;
   public strokeRectCount = 0;
   public lastFillColor = 0;
   public lastFillAlpha = 1;
@@ -85,6 +92,8 @@ class R10MockGraphics {
     this.fillCalls = [];
     this.fillRects = [];
     this.lineCalls = [];
+    this.fillPathCalls = 0;
+    this.strokePathCalls = 0;
     this.strokeRectCount = 0;
     return this;
   }
@@ -125,8 +134,8 @@ class R10MockGraphics {
   public moveTo(): this { return this; }
   public lineTo(): this { return this; }
   public closePath(): this { return this; }
-  public fillPath(): this { return this; }
-  public strokePath(): this { return this; }
+  public fillPath(): this { this.fillPathCalls += 1; return this; }
+  public strokePath(): this { this.strokePathCalls += 1; return this; }
   public setDepth(): this { return this; }
   public setScrollFactor(): this { return this; }
   public setScale(): this { return this; }
@@ -786,5 +795,138 @@ describe('R10 5-category audit regressions (R10-1 through R10-6)', () => {
     ]);
     accPhase.updateVisualEffects(16.67, 16.67, 0);
     expect(addImpulseSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('[Audit-R12 · P2] Canvas2D drawPrecomputedArcFast & strokeClosedPolyFast take unclipped 1x strokePath fast-path for in-bounds geometry while clipping edge-crossing geometry, and cjkWrapCache uses O(1) LRU promotion', () => {
+    const clipBounds = { minX: 48, maxX: 492, minY: 0, maxY: 856 };
+    const arcPts = 9;
+    const arcTable = new Float32Array(arcPts * 2);
+    for (let i = 0; i < arcPts; i += 1) {
+      const a = 0.2 * Math.PI + (i / (arcPts - 1)) * (0.6 * Math.PI);
+      arcTable[i * 2] = Math.cos(a);
+      arcTable[i * 2 + 1] = Math.sin(a);
+    }
+
+    // 1. drawPrecomputedArcFast on Canvas2D (no fillTriangle): in-bounds -> 1 strokePath(), 0 fillPath()!
+    const gArc = new R10MockGraphics(false);
+    drawPrecomputedArcFast(
+      gArc as unknown as Phaser.GameObjects.Graphics,
+      270,
+      400,
+      24,
+      arcTable,
+      2.5,
+      0x38bdf8,
+      0.9,
+      clipBounds,
+    );
+    expect(
+      gArc.strokePathCalls,
+      '[Audit-R12 · P2] in-bounds Canvas2D drawPrecomputedArcFast must use 1x strokePath fast-path',
+    ).toBe(1);
+    expect(
+      gArc.fillPathCalls,
+      '[Audit-R12 · P2] in-bounds Canvas2D drawPrecomputedArcFast must emit 0 clipped fillPath quads',
+    ).toBe(0);
+
+    // Edge-crossing Canvas2D drawPrecomputedArcFast still clips via fillPath quads
+    gArc.clear();
+    drawPrecomputedArcFast(
+      gArc as unknown as Phaser.GameObjects.Graphics,
+      490,
+      400,
+      24,
+      arcTable,
+      2.5,
+      0x38bdf8,
+      0.9,
+      clipBounds,
+    );
+    expect(gArc.strokePathCalls).toBe(0);
+    expect(gArc.fillPathCalls).toBeGreaterThan(0);
+
+    // 2. strokeClosedPolyFast on Canvas2D: in-bounds -> 1x strokePath() (0 fillPath quads); edge-crossing -> clipped fillPath quads (0 strokePath)
+    const gPoly = new R10MockGraphics(false);
+    const inBoundsHex = new Float64Array([
+      270, 380, 287, 390, 287, 410, 270, 420, 253, 410, 253, 390,
+    ]);
+    strokeClosedPolyFast(
+      gPoly as unknown as Phaser.GameObjects.Graphics,
+      inBoundsHex,
+      6,
+      2.2,
+      0xfbbf24,
+      0.9,
+      clipBounds,
+    );
+    expect(
+      gPoly.strokePathCalls,
+      '[Audit-R12 · P2] in-bounds Canvas2D strokeClosedPolyFast must use 1x strokePath fast-path',
+    ).toBe(1);
+    expect(
+      gPoly.fillPathCalls,
+      '[Audit-R12 · P2] in-bounds Canvas2D strokeClosedPolyFast must emit 0 clipped fillPath quads',
+    ).toBe(0);
+
+    gPoly.clear();
+    const edgeHex = new Float64Array([
+      490, 380, 507, 390, 507, 410, 490, 420, 473, 410, 473, 390,
+    ]);
+    strokeClosedPolyFast(
+      gPoly as unknown as Phaser.GameObjects.Graphics,
+      edgeHex,
+      6,
+      2.2,
+      0xfbbf24,
+      0.9,
+      clipBounds,
+    );
+    expect(gPoly.strokePathCalls).toBe(0);
+    expect(gPoly.fillPathCalls).toBeGreaterThan(0);
+
+    // 2b. fillConvexPolyFan on Canvas2D: in-bounds takes unclipped path (1 fillPath, exact 6 moveTo/lineTo), edge-crossing clips strictly within clipBounds
+    const recordedXs: number[] = [];
+    const gFan = new R10MockGraphics(false);
+    gFan.moveTo = ((x: number) => { recordedXs.push(x); return gFan; }) as unknown as () => R10MockGraphics;
+    gFan.lineTo = ((x: number) => { recordedXs.push(x); return gFan; }) as unknown as () => R10MockGraphics;
+    fillConvexPolyFan(gFan as unknown as Phaser.GameObjects.Graphics, inBoundsHex, 6, clipBounds);
+    expect(gFan.fillPathCalls).toBe(1);
+    expect(recordedXs).toEqual([270, 287, 287, 270, 253, 253]);
+
+    recordedXs.length = 0;
+    gFan.clear();
+    fillConvexPolyFan(gFan as unknown as Phaser.GameObjects.Graphics, edgeHex, 6, clipBounds);
+    expect(gFan.fillPathCalls).toBe(1);
+    expect(recordedXs.length).toBeGreaterThanOrEqual(3);
+    expect(recordedXs.every((x) => x >= clipBounds.minX - 1e-6 && x <= clipBounds.maxX + 1e-6)).toBe(true);
+
+    // 3. cjkWrapCache O(1) LRU promotion: reading hot key keeps it from being evicted after 256 new keys
+    const scene = new AshtideScene();
+    attachSceneMocks(scene, false);
+    const sceneAny = scene as unknown as {
+      cjkWrapCache: Map<string, string>;
+      wrapCjkText(text: string, textObj: { context: { font: string; measureText(t: string): { width: number } }; style: { fontSize: string; fontFamily: string; fontStyle: string } }, maxWidth: number): string;
+    };
+    const fakeTextObj = {
+      context: { font: '14px sans-serif', measureText: (str: string) => ({ width: str.length * 10 }) },
+      style: { fontSize: '14px', fontFamily: 'sans-serif', fontStyle: '' },
+    };
+    sceneAny.wrapCjkText('热词测试文本', fakeTextObj, 80);
+    expect(sceneAny.cjkWrapCache.size).toBe(1);
+    const hotKey = sceneAny.cjkWrapCache.keys().next().value!;
+    for (let i = 0; i < 200; i += 1) {
+      sceneAny.wrapCjkText(`填充条目_${i}`, fakeTextObj, 80);
+    }
+    // Re-read hot key -> LRU promotion moves it to most-recently-used tail
+    sceneAny.wrapCjkText('热词测试文本', fakeTextObj, 80);
+    // Insert 100 more keys (total 301 > 256 cap): FIFO would evict hotKey, LRU keeps hotKey!
+    for (let i = 200; i < 300; i += 1) {
+      sceneAny.wrapCjkText(`填充条目_${i}`, fakeTextObj, 80);
+    }
+    expect(
+      sceneAny.cjkWrapCache.has(hotKey),
+      '[Audit-R12 · P2] cjkWrapCache must promote cache hits via O(1) LRU so hot keys survive eviction',
+    ).toBe(true);
+    expect(sceneAny.cjkWrapCache.size).toBeLessThanOrEqual(256);
   });
 });

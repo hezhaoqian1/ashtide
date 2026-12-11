@@ -2779,4 +2779,18 @@ describe('R44-D1 Commit B Boss-Parting & Stationary Spitter Performance Regressi
     expect(upperLeftAfter.x, 'left spitter uL in Y-band 5 (+1e-9 upper ULP boundary) must be parted left').toBeLessThan(246);
     expect(upperRightAfter.x, 'right spitter uR in Y-band 4 must be parted right').toBeGreaterThan(294);
   });
+
+  it('[Audit-R12 · P2] applies ±1e-9 ULP margin uniformly to all yBandIdx range lookups in src/sim/engine.ts', () => {
+    const engineSrc = readFileSync(resolve(process.cwd(), 'src/sim/engine.ts'), 'utf8');
+    // Match every yBandIdx(...) call that computes a min/max range endpoint (handles nested parens like sy - (maxMR * 1.8 + 24) - 1e-9)
+    const rangeCalls = [...engineSrc.matchAll(/yBandIdx\(([^\n]+)\)[,;]/g)]
+      .map((m) => m[1]!.trim())
+      .filter((expr) => /[-+]/.test(expr));
+    expect(rangeCalls.length).toBeGreaterThanOrEqual(40);
+    const unguarded = rangeCalls.filter((expr) => !/1e-9\b/.test(expr));
+    expect(
+      unguarded,
+      `[Audit-R12 · P2] every yBandIdx range query in src/sim/engine.ts must include ±1e-9 ULP margin (missing: ${unguarded.join('; ')})`,
+    ).toEqual([]);
+  });
 });

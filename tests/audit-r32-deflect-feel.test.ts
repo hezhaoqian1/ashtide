@@ -9039,6 +9039,101 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
         ).toBeLessThanOrEqual(1e-6);
         expect(nearPreHit.hp, 'Sub-case B: transferTarget took overload damage').toBeLessThan(400);
       }
+
+      // [Audit-R12 · P1] #36 mass detonation (30t cease-fire / overheat) must NOT strip Ember charges from an invulnerable
+      // phase-transitioning Boss for 0 damage; charges must stay preserved and detonate cleanly once transition completes!
+      {
+        const { s } = createSceneHarness('ashrain');
+        expect(applyUpgradeCard(s.sim, 'ballistics-ember-detonator', ALL_UPGRADE_CARDS)).toBe(true);
+        const em = s.sim.expansionMods!;
+        const invulnBoss: Asher = {
+          ...makeSlagAegis(3250, 270, 280, 0, 1000),
+          isBoss: true,
+          entranceComplete: true,
+          formIndex: 2,
+          tidebringerId: 'tidebringer-ironspine',
+          phaseTransitionTicks: 35,
+          radius: 44,
+          speed: 0,
+          vy: 0,
+          armor: 0,
+          emberChargeCount: 3,
+          emberChargeTicksLeft: 300,
+          emberLastAttachTick: -100,
+        };
+        s.sim.ashers = [invulnBoss];
+        em.globalEmberChargeCount = 3;
+        em.emberHoldFireTicks = 0;
+        em.emberOverheatHoldTicks = 0;
+        s.sim.turret.overheated = false;
+
+        // 30 ticks of cease-fire while Boss is invulnerable (phaseTransitionTicks > 0)
+        const invulnEvs: SimEvent[] = [];
+        for (let t = 0; t < 30; t += 1) {
+          const evs = stepSim(s.sim, { aimX: 270, aimY: 280, holdFire: false });
+          invulnEvs.push(...evs);
+        }
+        const liveBossMid = s.sim.ashers.find((a) => a.id === 3250)!;
+        expect(
+          invulnEvs.some((e) => e.type === 'ember_detonate'),
+          '[Audit-R12 · P1] must NOT wastefully detonate while only carrier is an invulnerable transitioning Boss',
+        ).toBe(false);
+        expect(
+          liveBossMid.emberChargeCount,
+          '[Audit-R12 · P1] invulnerable transitioning Boss must retain its 3 planted Ember charges',
+        ).toBe(3);
+        expect(em.globalEmberChargeCount).toBe(3);
+        expect(liveBossMid.hp).toBe(1000);
+
+        // Once Boss finishes transition (phaseTransitionTicks = 0), holding cease-fire 1 more tick immediately detonates for real damage!
+        liveBossMid.phaseTransitionTicks = 0;
+        const postTransEvs = stepSim(s.sim, { aimX: 270, aimY: 280, holdFire: false });
+        expect(
+          postTransEvs.some((e) => e.type === 'ember_detonate'),
+          '[Audit-R12 · P1] preserved charges must detonate cleanly once Boss transition ends',
+        ).toBe(true);
+        const liveBossAfter = s.sim.ashers.find((a) => a.id === 3250)!;
+        expect(liveBossAfter.emberChargeCount ?? 0).toBe(0);
+        expect(em.globalEmberChargeCount).toBe(0);
+        expect(liveBossAfter.hp).toBeLessThan(1000);
+
+        // Mixed carriers: 1 invulnerable Boss (3 charges) + 1 vulnerable elite (2 charges) -> ONLY vulnerable elite detonates; Boss keeps 3!
+        const boss2: Asher = {
+          ...makeSlagAegis(3251, 270, 260, 0, 1000),
+          isBoss: true,
+          entranceComplete: true,
+          formIndex: 2,
+          tidebringerId: 'tidebringer-ironspine',
+          phaseTransitionTicks: 40,
+          radius: 44,
+          speed: 0,
+          vy: 0,
+          armor: 0,
+          emberChargeCount: 3,
+          emberChargeTicksLeft: 300,
+          emberLastAttachTick: -100,
+        };
+        const vulnElite: Asher = {
+          ...makeSlagAegis(3252, 270, 480, 0, 500),
+          radius: 16,
+          speed: 0,
+          vy: 0,
+          armor: 0,
+          emberChargeCount: 2,
+          emberChargeTicksLeft: 300,
+          emberLastAttachTick: -100,
+        };
+        s.sim.ashers = [boss2, vulnElite];
+        em.globalEmberChargeCount = 5;
+        em.emberHoldFireTicks = 29;
+        em.emberOverheatHoldTicks = 0;
+        const mixedEvs = stepSim(s.sim, { aimX: 270, aimY: 480, holdFire: false });
+        const mixedDets = mixedEvs.filter((e) => e.type === 'ember_detonate');
+        expect(mixedDets.length).toBe(1);
+        expect(s.sim.ashers.find((a) => a.id === 3251)!.emberChargeCount).toBe(3);
+        expect(s.sim.ashers.find((a) => a.id === 3252)!.emberChargeCount ?? 0).toBe(0);
+        expect(em.globalEmberChargeCount).toBe(3);
+      }
     });
   });
 });

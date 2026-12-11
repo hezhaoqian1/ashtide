@@ -1173,7 +1173,7 @@ function getUnitCircleTable(segs: number): Float32Array {
   return table;
 }
 
-function fillConvexPolyFan(
+export function fillConvexPolyFan(
   g: Phaser.GameObjects.Graphics,
   verts: Float64Array,
   count: number,
@@ -1248,7 +1248,7 @@ function fillConvexPolyFan(
     }
     return;
   }
-  if (clipBounds !== undefined) {
+  if (needsClip && clipBounds !== undefined) {
     fillClippedConvexPolyCanvas2D(g, verts, count, clipBounds);
     return;
   }
@@ -1804,7 +1804,7 @@ export function drawPrecomputedArcFast(
     }
     return;
   }
-  if (clipBounds !== undefined) {
+  if (useClip) {
     let prevInX = cx + table[0]! * innerR;
     let prevInY = cy + table[1]! * innerR;
     let prevOutX = cx + table[0]! * outerR;
@@ -2063,7 +2063,7 @@ function fillClippedRectFast(
   }
 }
 
-function strokeClosedPolyFast(
+export function strokeClosedPolyFast(
   g: Phaser.GameObjects.Graphics,
   verts: Float64Array,
   vCount: number,
@@ -2164,7 +2164,7 @@ function strokeClosedPolyFast(
     }
     return;
   }
-  if (clipBounds !== undefined) {
+  if (useClip) {
     let styled = false;
     for (let i = 0; i < vCount; i += 1) {
       const next = i + 1 < vCount ? i + 1 : 0;
@@ -6636,6 +6636,9 @@ export class AshtideScene extends Phaser.Scene {
     if (canCache) {
       const cached = this.cjkWrapCache.get(cacheKey);
       if (cached !== undefined) {
+        // O(1) LRU promotion so hot wrapped strings survive 256-entry eviction
+        this.cjkWrapCache.delete(cacheKey);
+        this.cjkWrapCache.set(cacheKey, cached);
         return cached;
       }
     }

@@ -2705,18 +2705,22 @@ export function stepTurretPostFireExpansion(
       emberMassCarrierIdScratch.length = 0;
       emberTargetBlastCountScratch.clear();
       let anyKilled = false;
+      let detonatedAny = false;
       try {
         const ashers = state.ashers;
         for (let i = 0; i < ashers.length; i += 1) {
           const a = ashers[i]!;
-          if (a.hp > 0 && (a.emberChargeCount ?? 0) > 0) {
+          if (
+            isAsherAliveAndTargetableIgnoringTopEdge(a, state.tick) &&
+            (a.emberChargeCount ?? 0) > 0
+          ) {
             emberMassQueueScratch.push(a);
           }
         }
         if (emberMassQueueScratch.length > 1) {
           emberMassQueueScratch.sort(compareAshersById);
         }
-        // Snapshot all living carriers and clear charges up front so earlier blasts killing
+        // Snapshot all living targetable carriers and clear charges up front so earlier blasts killing
         // adjacent carriers do not erase their charges during synchronous mass detonation.
         let totalDetonatedCharges = 0;
         for (let i = 0; i < emberMassQueueScratch.length; i += 1) {
@@ -2739,6 +2743,7 @@ export function stepTurretPostFireExpansion(
             Math.trunc(em.globalEmberChargeCount ?? 0) - totalDetonatedCharges,
           );
         }
+        detonatedAny = emberMassChargesScratch.length > 0;
         let burnZonesSpawnedThisBurst = 0;
         for (let i = 0; i < emberMassChargesScratch.length; i += 1) {
           const zonesBefore = state.burnZones.length;
@@ -2770,8 +2775,14 @@ export function stepTurretPostFireExpansion(
         emberMassCarrierIdScratch.length = 0;
         emberTargetBlastCountScratch.clear();
       }
-      em.emberHoldFireTicks = 0;
-      em.emberOverheatHoldTicks = 0;
+      if (detonatedAny) {
+        em.emberHoldFireTicks = 0;
+        em.emberOverheatHoldTicks = 0;
+      } else if (isOverheatOverload) {
+        em.emberOverheatHoldTicks = requiredTicks;
+      } else {
+        em.emberHoldFireTicks = requiredTicks;
+      }
       if (anyKilled) {
         compactDeadAshersInPlace(state);
         pruneDeadPainShackles(state);
