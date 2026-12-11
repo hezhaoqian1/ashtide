@@ -638,8 +638,9 @@ export function resolveThrottleRedlineState(
     const enterProgress = redlineEnterElapsed / REDLINE_ENTER_FLASH_MS;
     const invProgress = 1 - enterProgress;
     const easeOutQuad = 1 - invProgress * invProgress;
-    redlineEnterRingScale =
-      REDLINE_ENTER_RING_START_SCALE + REDLINE_ENTER_RING_SCALE_SPAN * easeOutQuad;
+    redlineEnterRingScale = reducedMotion
+      ? REDLINE_ENTER_RING_START_SCALE
+      : REDLINE_ENTER_RING_START_SCALE + REDLINE_ENTER_RING_SCALE_SPAN * easeOutQuad;
     if (effFlash > 0) {
       redlineEnterFlashAlpha = clamp(
         REDLINE_ENTER_FLASH_MAX_ALPHA * invProgress * invProgress * effFlash,
