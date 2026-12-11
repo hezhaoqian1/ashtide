@@ -17,6 +17,8 @@ import {
   type StorageLike,
 } from '../src/meta/index.ts';
 import {
+  ARMORY_OWNED_BONUS_BADGE_H,
+  ARMORY_OWNED_BONUS_BADGE_W,
   ARMORY_PREVIEW_BTN,
   ARMORY_SHOWCASE_COLORS,
   SETTLEMENT_BREAKDOWN_Y,
@@ -300,6 +302,10 @@ const { MockSceneBase } = vi.hoisted(() => {
     public cjkWidthScale = 1;
     public cjkLineHeightRatio = 1.32;
     public setTextCalls = 0;
+    public measureTextCalls = 0;
+    public updateTextCalls = 0;
+    public setFontSizeCalls = 0;
+    public setLineSpacingCalls = 0;
     public readonly context: {
       measureText: (s: string) => { width: number };
     };
@@ -343,9 +349,10 @@ const { MockSceneBase } = vi.hoisted(() => {
       }
       this.context = {
         measureText: (s: string) => {
+          this.measureTextCalls += 1;
           let w = 0;
-          for (let i = 0; i < s.length; i += 1) {
-            const code = s.charCodeAt(i);
+          for (const ch of s) {
+            const code = ch.codePointAt(0) ?? 0;
             w +=
               code > 0xff
                 ? this.fontSizePx * this.cjkWidthScale
@@ -360,6 +367,7 @@ const { MockSceneBase } = vi.hoisted(() => {
     }
 
     private recomputeMetrics(): void {
+      this.updateTextCalls += 1;
       if (this.text.length === 0) {
         this.height = 0;
         return;
@@ -411,6 +419,7 @@ const { MockSceneBase } = vi.hoisted(() => {
       return this;
     }
     public setFontSize(size: number | string): this {
+      this.setFontSizeCalls += 1;
       const parsed = typeof size === 'number' ? size : Number.parseFloat(size);
       if (Number.isFinite(parsed)) {
         this.fontSizePx = parsed;
@@ -419,6 +428,7 @@ const { MockSceneBase } = vi.hoisted(() => {
       return this;
     }
     public setLineSpacing(v: number): this {
+      this.setLineSpacingCalls += 1;
       this.lineSpacing = v;
       this.recomputeMetrics();
       return this;
@@ -6702,6 +6712,16 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
         cjkWidthScale: number;
         cjkLineHeightRatio: number;
         setTextCalls: number;
+        measureTextCalls: number;
+        updateTextCalls: number;
+        setFontSizeCalls: number;
+        setLineSpacingCalls: number;
+        style: {
+          wordWrap?: {
+            readonly width?: number;
+            readonly callback?: (text: string, textObj: unknown) => string;
+          };
+        };
       };
       upgradeHighlightRectScratch: { x: number; y: number; w: number; h: number };
       getUpgradeCardLayout: (choiceCount: number) => {
@@ -6911,27 +6931,66 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       ).toBeLessThanOrEqual(panelBottom - 5 + 1e-4);
 
       // Subsequent animated frame (advancing visualTimeMs so renderUpgradeOverlay actually redraws)
-      // performs 0 extra setText calls on the cached truncated detail text!
+      // performs 0 extra setText calls on the cached truncated detail text AND 0 card summary wrap/metrics recomputes!
       const clearCallsBeforeRedraw = s.overlayGfx.clearCalls;
       const setTextCallsAfterFit = s.upgradeDetailBody.setTextCalls;
-      (s as unknown as { visualTimeMs: number }).visualTimeMs += 200;
-      s.renderOverlays();
-      expect(s.overlayGfx.clearCalls).toBeGreaterThan(clearCallsBeforeRedraw);
-      expect(s.upgradeDetailBody.setTextCalls).toBe(setTextCallsAfterFit);
+      const measureSpy = vi.spyOn(
+        s as unknown as { measureWrappedTextHeight: (...args: unknown[]) => number },
+        'measureWrappedTextHeight',
+      );
+      const metricsSpy = vi.spyOn(
+        s as unknown as { resolvePhaserTextMetrics: (...args: unknown[]) => unknown },
+        'resolvePhaserTextMetrics',
+      );
+      try {
+        (s as unknown as { visualTimeMs: number }).visualTimeMs += 200;
+        s.renderOverlays();
+        expect(s.overlayGfx.clearCalls).toBeGreaterThan(clearCallsBeforeRedraw);
+        expect(s.upgradeDetailBody.setTextCalls).toBe(setTextCallsAfterFit);
+        // [Audit-1080066 · P2-2 / P2-3] 12Hz relic sheen redraw must perform 0 UpgradeCardSlot summary wrap/metrics calls
+        expect(measureSpy).toHaveBeenCalledTimes(0);
+        expect(metricsSpy).toHaveBeenCalledTimes(0);
+
+        // Calling resetUpgradeOverlayCache() invalidates summaryAppliedText/Compact -> next render recomputes all 4 slots
+        (s as unknown as { resetUpgradeOverlayCache: () => void }).resetUpgradeOverlayCache();
+        s.renderOverlays();
+        expect(measureSpy.mock.calls.length).toBeGreaterThanOrEqual(4);
+        measureSpy.mockClear();
+        metricsSpy.mockClear();
+
+        // Next 12Hz redraw after cache repopulation is again 0 calls
+        (s as unknown as { visualTimeMs: number }).visualTimeMs += 200;
+        s.renderOverlays();
+        expect(measureSpy).toHaveBeenCalledTimes(0);
+        expect(metricsSpy).toHaveBeenCalledTimes(0);
+      } finally {
+        measureSpy.mockRestore();
+        metricsSpy.mockRestore();
+      }
 
       // Switching the SAME card from 4-card compact -> 3-card standard invalidates upgradeDetailAppliedCompact & refits in taller 118px box
-      s.sim.upgradeChoices = [
-        makeChoice(syntheticId, '超压溢出压测卡', syntheticSummary),
-        longest4[1]!,
-        longest4[2]!,
-      ];
-      const standardLayout = s.getUpgradeCardLayout(3);
-      expect(standardLayout.compact).toBe(false);
-      s.aimX = 270;
-      s.aimY = standardLayout.startY + standardLayout.cardH * 0.5;
-      s.renderOverlays();
-      expect(s.upgradeDetailBody.setTextCalls).toBeGreaterThan(setTextCallsAfterFit);
-      expect(s.upgradeDetailBody.y + s.upgradeDetailBody.height).toBeLessThanOrEqual(754 + 118 - 6 + 1e-4);
+      const compactFlipMeasureSpy = vi.spyOn(
+        s as unknown as { measureWrappedTextHeight: (...args: unknown[]) => number },
+        'measureWrappedTextHeight',
+      );
+      try {
+        s.sim.upgradeChoices = [
+          makeChoice(syntheticId, '超压溢出压测卡', syntheticSummary),
+          longest4[1]!,
+          longest4[2]!,
+        ];
+        const standardLayout = s.getUpgradeCardLayout(3);
+        expect(standardLayout.compact).toBe(false);
+        s.aimX = 270;
+        s.aimY = standardLayout.startY + standardLayout.cardH * 0.5;
+        s.renderOverlays();
+        expect(s.upgradeDetailBody.setTextCalls).toBeGreaterThan(setTextCallsAfterFit);
+        expect(s.upgradeDetailBody.y + s.upgradeDetailBody.height).toBeLessThanOrEqual(754 + 118 - 6 + 1e-4);
+        // Compact flip (4->3 cards) must recompute all 3 UpgradeCardSlot summaries
+        expect(compactFlipMeasureSpy.mock.calls.length).toBeGreaterThanOrEqual(3);
+      } finally {
+        compactFlipMeasureSpy.mockRestore();
+      }
 
       // UTF-16 surrogate pair safety + double-ellipsis strip on compact 4-card overflow
       const surrogateId = 'synthetic-wave10-surrogate-overflow';
@@ -6956,12 +7015,498 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
         expect(s.upgradeDetailBody.y + s.upgradeDetailBody.height).toBeLessThanOrEqual(
           panelBottom - 5 + 1e-4,
         );
+        const hasLoneSurrogate = (line: string): boolean => {
+          for (let i = 0; i < line.length; i += 1) {
+            const code = line.charCodeAt(i);
+            if (code >= 0xd800 && code <= 0xdbff) {
+              const next = i + 1 < line.length ? line.charCodeAt(i + 1) : 0;
+              if (next < 0xdc00 || next > 0xdfff) {
+                return true;
+              }
+              i += 1;
+            } else if (code >= 0xdc00 && code <= 0xdfff) {
+              return true;
+            }
+          }
+          return false;
+        };
+        const wrappedSurrogate = s.upgradeDetailBody.style.wordWrap!.callback!(
+          s.upgradeDetailBody.text,
+          s.upgradeDetailBody,
+        );
+        const wrappedSurrogateLines = wrappedSurrogate.split('\n');
+        expect(wrappedSurrogateLines.length).toBeGreaterThanOrEqual(2);
+        for (const wrappedLine of wrappedSurrogateLines) {
+          expect(
+            hasLoneSurrogate(wrappedLine),
+            `wrapped line must not contain lone high/low surrogate: ${JSON.stringify(wrappedLine)}`,
+          ).toBe(false);
+        }
       } finally {
         delete mutableMetaMap[surrogateId];
       }
     } finally {
       delete mutableMetaMap[syntheticId];
     }
+
+    s.events.emit('shutdown');
+  });
+
+  it('36. [Commit A2-1] wrapCjkText keeps UTF-16 surrogate pairs intact across line breaks and CJK punctuation', () => {
+    type A2SurrogateSceneAccess = SceneTestAccess & {
+      upgradeDetailBody: {
+        fontSizePx: number;
+        cjkWidthScale: number;
+      };
+      wrapCjkText: (text: string, textObj: unknown, maxWidth: number) => string;
+    };
+
+    const hasLoneSurrogate = (line: string): boolean => {
+      for (let i = 0; i < line.length; i += 1) {
+        const code = line.charCodeAt(i);
+        if (code >= 0xd800 && code <= 0xdbff) {
+          const next = i + 1 < line.length ? line.charCodeAt(i + 1) : 0;
+          if (next < 0xdc00 || next > 0xdfff) {
+            return true;
+          }
+          i += 1;
+        } else if (code >= 0xdc00 && code <= 0xdfff) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as A2SurrogateSceneAccess;
+
+    // CJK no-line-start punctuation glued after astral emoji ('🔥，') must never tear \uD83D\n\uDD25
+    s.upgradeDetailBody.fontSizePx = 9;
+    s.upgradeDetailBody.cjkWidthScale = 1;
+    const punctSurrogateWrapped = s.wrapCjkText('甲乙🔥，丙', s.upgradeDetailBody, 27);
+    const punctSurrogateLines = punctSurrogateWrapped.split('\n');
+    expect(punctSurrogateLines).toEqual(['甲乙', '🔥，丙']);
+    for (const line of punctSurrogateLines) {
+      expect(hasLoneSurrogate(line)).toBe(false);
+    }
+
+    // Emoji-wider Canvas2D metrics (astral emoji 1.25em vs lone surrogate 0.6em) never split surrogate pairs
+    const emojiWideMock = {
+      context: {
+        font: '9px EmojiTestFont',
+        measureText: (str: string) => {
+          let w = 0;
+          for (const ch of str) {
+            const cp = ch.codePointAt(0) ?? 0;
+            w += cp > 0xffff ? 9 * 1.25 : cp >= 0xd800 && cp <= 0xdfff ? 9 * 0.6 : cp > 0xff ? 9 : 9 * 0.6;
+          }
+          return { width: w };
+        },
+      },
+    };
+    const emojiRepeat = '🔥热浪连锁…'.repeat(8);
+    for (const testW of [45, 46, 47, 48, 49, 50, 51, 52]) {
+      const wrapped = s.wrapCjkText(emojiRepeat, emojiWideMock, testW);
+      for (const line of wrapped.split('\n')) {
+        expect(hasLoneSurrogate(line), `width=${testW} must not tear surrogate: ${JSON.stringify(line)}`).toBe(false);
+      }
+    }
+
+    s.events.emit('shutdown');
+  });
+
+  it('37. [Commit A2-2] wrapCjkText uses bounded <=256 cache (0 measureText on hit, font-key aware, cleared on shutdown)', () => {
+    type A2CacheSceneAccess = SceneTestAccess & {
+      upgradeDetailBody: {
+        fontSizePx: number;
+        cjkWidthScale: number;
+        measureTextCalls: number;
+      };
+      cjkWrapCache: Map<string, string>;
+      wrapCjkText: (text: string, textObj: unknown, maxWidth: number) => string;
+    };
+
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as A2CacheSceneAccess;
+
+    const cacheSample = '主炮命中预热焦区触发油气爆燃并对半径145%内目标造成灼烧与破甲。';
+    s.upgradeDetailBody.fontSizePx = 12.5;
+    s.upgradeDetailBody.cjkWidthScale = 1;
+    const measureBeforeCold = s.upgradeDetailBody.measureTextCalls;
+    const wrappedCold = s.wrapCjkText(cacheSample, s.upgradeDetailBody, 200);
+    expect(s.upgradeDetailBody.measureTextCalls).toBeGreaterThan(measureBeforeCold);
+
+    // Cache hit must perform 0 ctx.measureText calls
+    const measureBeforeHit = s.upgradeDetailBody.measureTextCalls;
+    const wrappedHit = s.wrapCjkText(cacheSample, s.upgradeDetailBody, 200);
+    expect(wrappedHit).toBe(wrappedCold);
+    expect(s.upgradeDetailBody.measureTextCalls - measureBeforeHit).toBe(0);
+
+    // Font size change must miss cache & re-measure at new width, then hit on repeat
+    s.upgradeDetailBody.fontSizePx = 9;
+    const measureBeforeResize = s.upgradeDetailBody.measureTextCalls;
+    const wrappedSmaller = s.wrapCjkText(cacheSample, s.upgradeDetailBody, 200);
+    expect(s.upgradeDetailBody.measureTextCalls).toBeGreaterThan(measureBeforeResize);
+    expect(wrappedSmaller.split('\n').length).toBeLessThanOrEqual(wrappedCold.split('\n').length);
+    const measureBeforeSecondHit = s.upgradeDetailBody.measureTextCalls;
+    expect(s.wrapCjkText(cacheSample, s.upgradeDetailBody, 200)).toBe(wrappedSmaller);
+    expect(s.upgradeDetailBody.measureTextCalls - measureBeforeSecondHit).toBe(0);
+
+    // Bounded size <= 256 under heavy churn and cleared cleanly on shutdown
+    expect(s.cjkWrapCache).toBeInstanceOf(Map);
+    for (let idx = 0; idx < 300; idx += 1) {
+      s.wrapCjkText(`缓存容量边界校验文本_${idx}_热浪过载`, s.upgradeDetailBody, 180);
+    }
+    expect(s.cjkWrapCache.size).toBeLessThanOrEqual(256);
+    expect(s.cjkWrapCache.size).toBeGreaterThan(0);
+
+    s.events.emit('shutdown');
+    expect(s.cjkWrapCache.size).toBe(0);
+  });
+
+  it('38. [Commit A2-3] upgrade detail panel eliminates 3x updateText and binary-search GPU re-uploads on StubText and Phaser-faithful Text', () => {
+    interface A2StubDetailBody {
+      x: number;
+      y: number;
+      text: string;
+      visible: boolean;
+      height: number;
+      fontSizePx: number;
+      lineSpacing: number;
+      cjkWidthScale: number;
+      cjkLineHeightRatio: number;
+      setTextCalls: number;
+      measureTextCalls: number;
+      updateTextCalls: number;
+      setFontSizeCalls: number;
+      setLineSpacingCalls: number;
+      context: { measureText: (s: string) => { width: number } };
+      style: {
+        color: string;
+        wordWrap?: {
+          readonly width?: number;
+          readonly callback?: (text: string, textObj: unknown) => string;
+        };
+      };
+    }
+
+    type A2DetailSceneAccess = SceneTestAccess & {
+      upgradeInputLockMs: number;
+      upgradeDetailAppliedText: string;
+      upgradeDetailAppliedCompact: boolean | null;
+      upgradeDetailBody: A2StubDetailBody;
+      wrapCjkText: (text: string, textObj: unknown, maxWidth: number) => string;
+      getUpgradeCardLayout: (choiceCount: number) => {
+        readonly compact: boolean;
+        readonly cardH: number;
+        readonly startY: number;
+        readonly gap: number;
+      };
+    };
+
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as A2DetailSceneAccess;
+
+    s.bannerTimerMs = 0;
+    s.sim.phase = 'upgrade';
+    s.sim.activeDraftKind = 'rule_card';
+    s.upgradeInputLockMs = 0;
+    const layout = s.getUpgradeCardLayout(4);
+    expect(layout.compact).toBe(true);
+
+    const makeChoice = (id: string, name: string, summary: string) => ({
+      id,
+      name,
+      category: '主炮',
+      summary,
+      kind: 'rule_card' as const,
+    });
+    const realCardA = ALL_IMPLEMENTED_UPGRADE_CARDS[0]!;
+    const realCardB = ALL_IMPLEMENTED_UPGRADE_CARDS[1]!;
+    const realCardC = ALL_IMPLEMENTED_UPGRADE_CARDS[2]!;
+    const overflowId = 'synthetic-a2-detail-spike-stress';
+    const overflowSummary =
+      '开潮保底 14 护罩并跨潮保留（单持上限 24、搭泄压罩上限 36）· 低档每 2 击蓄 4 盾且单潮铸盾封顶 36 · 高档耗 6 盾启 0.4 秒超压重轰并附带 132% 伤、+18% 破甲与强震退 · 命中已预热焦区触发油气爆燃，对半径 145% 内目标造成剩余灼烧 165%+34 伤害与 50% 破甲，同目标受爆间隔 0.25 秒 · 过载连击两怪拴 5 秒痛链传导 50% 直伤，并在吸伤满 14 或护罩碎裂时放出半圆反震波（基础 65 + 1.2×吸伤，吸伤封顶 48，45% 破甲），附加高热卸压急冻锥与双哨近防测试超长文案防溢出保护条款。';
+    const mutableMetaMap = CARD_VISUAL_META_BY_ID as Record<string, CardVisualMeta>;
+    try {
+      mutableMetaMap[overflowId] = {
+        archetype: 'shield',
+        rarity: 'relic',
+        oneLiner: 'A2单次排版验证',
+        cardSummary: 'A2单次排版验证卡片。',
+        detailSummary: overflowSummary,
+        synergyPartnerIds: [],
+      };
+      s.sim.upgradeChoices = [
+        makeChoice(overflowId, '超长详情单次排版压测卡', overflowSummary),
+        makeChoice(realCardA.id, realCardA.name, realCardA.ruleHook.ruleChangeSummary),
+        makeChoice(realCardB.id, realCardB.name, realCardB.ruleHook.ruleChangeSummary),
+        makeChoice(realCardC.id, realCardC.name, realCardC.ruleHook.ruleChangeSummary),
+      ];
+      s.upgradeDetailBody.cjkWidthScale = 1;
+      s.upgradeDetailBody.cjkLineHeightRatio = 1.32;
+      s.upgradeDetailAppliedText = '';
+      s.upgradeDetailAppliedCompact = null;
+
+      // Hover overflow stress card (slot 0): shrinks 11->9 AND runs binary search ellipsis, yet commits ONCE!
+      const beforeOverflowSetText = s.upgradeDetailBody.setTextCalls;
+      const beforeOverflowUpdateText = s.upgradeDetailBody.updateTextCalls;
+      const beforeOverflowSetFs = s.upgradeDetailBody.setFontSizeCalls;
+      const beforeOverflowSetLs = s.upgradeDetailBody.setLineSpacingCalls;
+      s.aimX = 270;
+      s.aimY = layout.startY + layout.cardH * 0.5;
+      s.renderOverlays();
+
+      expect(s.upgradeDetailBody.fontSizePx).toBe(9);
+      expect(s.upgradeDetailBody.text.endsWith('…')).toBe(true);
+      expect(s.upgradeDetailBody.y + s.upgradeDetailBody.height).toBeLessThanOrEqual(815 + 87 - 5 + 1e-4);
+      expect(s.upgradeDetailBody.setTextCalls - beforeOverflowSetText).toBe(1);
+      expect(s.upgradeDetailBody.updateTextCalls - beforeOverflowUpdateText).toBe(1);
+      expect(s.upgradeDetailBody.setFontSizeCalls - beforeOverflowSetFs).toBe(0);
+      expect(s.upgradeDetailBody.setLineSpacingCalls - beforeOverflowSetLs).toBe(0);
+
+      // Hover real card (slot 1), switch away, then hover back to slot 1: warm cache yields 0 measureText calls!
+      s.aimY = layout.startY + (layout.cardH + layout.gap) * 1 + layout.cardH * 0.5;
+      s.renderOverlays();
+      s.aimY = layout.startY + (layout.cardH + layout.gap) * 2 + layout.cardH * 0.5;
+      s.renderOverlays();
+
+      const beforeWarmHoverMeasure = s.upgradeDetailBody.measureTextCalls;
+      const beforeWarmHoverSetText = s.upgradeDetailBody.setTextCalls;
+      const beforeWarmHoverUpdate = s.upgradeDetailBody.updateTextCalls;
+      s.aimY = layout.startY + (layout.cardH + layout.gap) * 1 + layout.cardH * 0.5;
+      s.renderOverlays();
+      expect(s.upgradeDetailBody.setTextCalls - beforeWarmHoverSetText).toBe(1);
+      expect(s.upgradeDetailBody.updateTextCalls - beforeWarmHoverUpdate).toBe(1);
+      expect(s.upgradeDetailBody.measureTextCalls - beforeWarmHoverMeasure).toBe(0);
+
+      // Verify Phaser-faithful TextStyle.setStyle(..., false) + updateText() + actualBoundingBoxAscent contract
+      const phaserMockFontFamily = '"Noto Sans SC", sans-serif';
+      let phaserUpdateTextCount = 0;
+      let phaserSilentSetStyleCount = 0;
+      let phaserEagerSetStyleCount = 0;
+      let phaserSetTextCount = 0;
+      let phaserSetFontSizeCount = 0;
+      let phaserSetLineSpacingCount = 0;
+      const phaserMock = {
+        x: 0,
+        y: 0,
+        text: '',
+        visible: false,
+        height: 0,
+        lineSpacing: 3,
+        padding: { top: 0, bottom: 0, left: 0, right: 0 },
+        canvas: {} as HTMLCanvasElement,
+        context: {
+          font: `12.5px ${phaserMockFontFamily}`,
+          measureText(str: string) {
+            const parsedFs = Number.parseFloat(this.font) || 12.5;
+            if (str === '|MÉqgy') {
+              return {
+                width: parsedFs * 4,
+                actualBoundingBoxAscent: parsedFs * 1.02,
+                actualBoundingBoxDescent: parsedFs * 0.3,
+              };
+            }
+            let w = 0;
+            for (const ch of str) {
+              const cp = ch.codePointAt(0) ?? 0;
+              w += cp > 0xff ? parsedFs : cp === 32 ? parsedFs * 0.34 : parsedFs * 0.6;
+            }
+            return { width: w };
+          },
+        },
+        style: {
+          fontFamily: phaserMockFontFamily,
+          fontSize: '12.5px' as string | number,
+          fontStyle: '',
+          strokeThickness: 0,
+          testString: '|MÉqgy',
+          metrics: { ascent: 12.5 * 1.02, descent: 12.5 * 0.3, fontSize: 12.5 * 1.32 },
+          syncFont(_canvas: HTMLCanvasElement, ctx: { font: string }) {
+            ctx.font = `${this.fontStyle ? `${this.fontStyle} ` : ''}${this.fontSize} ${this.fontFamily}`.trim();
+          },
+          setStyle(
+            next: { fontSize?: string | number; metrics?: { ascent: number; descent: number; fontSize: number } },
+            updateText = true,
+          ) {
+            if (next.fontSize !== undefined) {
+              this.fontSize = typeof next.fontSize === 'number' ? `${next.fontSize}px` : next.fontSize;
+            }
+            if (next.metrics !== undefined) {
+              this.metrics = { ...next.metrics };
+            }
+            if (updateText) {
+              phaserEagerSetStyleCount += 1;
+              phaserMock.updateText();
+            } else {
+              phaserSilentSetStyleCount += 1;
+            }
+            return phaserMock;
+          },
+        },
+        setPosition(x: number, y: number) {
+          this.x = x;
+          this.y = y;
+          return this;
+        },
+        setVisible(v: boolean) {
+          this.visible = v;
+          return this;
+        },
+        setFontSize(size: number | string) {
+          phaserSetFontSizeCount += 1;
+          this.style.setStyle({ fontSize: size }, true);
+          return this;
+        },
+        setLineSpacing(v: number) {
+          phaserSetLineSpacingCount += 1;
+          this.lineSpacing = v;
+          return this.updateText();
+        },
+        setText(t: string) {
+          phaserSetTextCount += 1;
+          if (t !== this.text) {
+            this.text = t;
+            this.updateText();
+          }
+          return this;
+        },
+        updateText() {
+          phaserUpdateTextCount += 1;
+          this.style.syncFont(this.canvas, this.context);
+          if (this.text.length === 0) {
+            this.height = 0;
+            return this;
+          }
+          const wrapped = s.wrapCjkText(this.text, this, 416);
+          const lineCount = wrapped.split('\n').length;
+          this.height =
+            lineCount * (this.style.metrics.fontSize + this.style.strokeThickness) +
+            Math.max(0, lineCount - 1) * this.lineSpacing +
+            this.padding.top +
+            this.padding.bottom;
+          return this;
+        },
+      };
+
+      const originalDetailBody = s.upgradeDetailBody;
+      try {
+        (s as unknown as { upgradeDetailBody: unknown }).upgradeDetailBody = phaserMock;
+        s.upgradeDetailAppliedText = '';
+        s.upgradeDetailAppliedCompact = null;
+
+        // 1) Overflow stress card on Phaser-faithful Text: 1 silent setStyle, 0 eager setStyle, 1 updateText!
+        s.aimY = layout.startY + layout.cardH * 0.5;
+        s.renderOverlays();
+        expect(phaserMock.style.fontSize).toBe('9px');
+        expect(phaserMock.lineSpacing).toBe(1);
+        expect(phaserMock.text.endsWith('…')).toBe(true);
+        expect(phaserMock.y + phaserMock.height).toBeLessThanOrEqual(815 + 87 - 5 + 1e-4);
+        expect(phaserUpdateTextCount).toBe(1);
+        expect(phaserSilentSetStyleCount).toBe(1);
+        expect(phaserEagerSetStyleCount).toBe(0);
+        expect(phaserSetFontSizeCount).toBe(0);
+        expect(phaserSetLineSpacingCount).toBe(0);
+        expect(phaserSetTextCount).toBe(1);
+
+        // 2) Same non-truncated card switching 4-card compact -> 3-card standard (text unchanged, fontSize/ls changed!):
+        //    must still trigger exactly 1 updateText() so real Phaser repaints at the new font size!
+        s.aimY = layout.startY + (layout.cardH + layout.gap) * 1 + layout.cardH * 0.5;
+        s.renderOverlays();
+        const cardAText = phaserMock.text;
+        const updatesBeforeModeSwitch = phaserUpdateTextCount;
+        s.sim.upgradeChoices = [
+          makeChoice(realCardA.id, realCardA.name, realCardA.ruleHook.ruleChangeSummary),
+          makeChoice(realCardB.id, realCardB.name, realCardB.ruleHook.ruleChangeSummary),
+          makeChoice(realCardC.id, realCardC.name, realCardC.ruleHook.ruleChangeSummary),
+        ];
+        const stdLayout = s.getUpgradeCardLayout(3);
+        s.aimY = stdLayout.startY + stdLayout.cardH * 0.5;
+        s.renderOverlays();
+        expect(phaserMock.text).toBe(cardAText);
+        expect(phaserMock.style.fontSize).toBe('12.5px');
+        expect(phaserMock.lineSpacing).toBe(3);
+        expect(phaserUpdateTextCount - updatesBeforeModeSwitch).toBe(1);
+      } finally {
+        (s as unknown as { upgradeDetailBody: unknown }).upgradeDetailBody = originalDetailBody;
+      }
+    } finally {
+      delete mutableMetaMap[overflowId];
+    }
+
+    // 3) Commit A2 hardening: direct wrapCjkText syncs stale ctx.font (including numeric style.fontSize)
+    //    and resolvePhaserTextMetrics enforces 'alphabetic' baseline + separates custom testString keys
+    const measuredFonts: string[] = [];
+    const measuredBaselines: string[] = [];
+    const ctxHardening = {
+      font: '20px sans-serif',
+      textBaseline: 'top',
+      measureText(str: string) {
+        measuredFonts.push(this.font);
+        measuredBaselines.push(this.textBaseline);
+        const pxMatch = /(\d+(?:\.\d+)?)px/.exec(this.font);
+        const px = pxMatch ? Number(pxMatch[1]) : 20;
+        const ascent = this.textBaseline === 'alphabetic' ? px * 0.8 : 0;
+        const descent = this.textBaseline === 'alphabetic' ? px * 0.2 : px;
+        return {
+          width: [...str].length * px,
+          actualBoundingBoxAscent: ascent,
+          actualBoundingBoxDescent: descent,
+        };
+      },
+    };
+    const styleHardening = {
+      fontFamily: 'sans-serif',
+      fontSize: 10 as number | string,
+      fontStyle: '',
+      testString: '|MÉqgy',
+      setStyle: () => undefined,
+    };
+    const hostHardening = {
+      context: ctxHardening,
+      style: styleHardening,
+    } as unknown as Phaser.GameObjects.Text;
+    const wrappedDesync = s.wrapCjkText('甲乙丙丁', hostHardening, 40);
+    // At 10px, 4 chars = 40px -> fits on 1 line; stale 20px would have wrapped into 2 lines!
+    expect(wrappedDesync).toBe('甲乙丙丁');
+    expect(ctxHardening.font).toBe('20px sans-serif');
+    expect(measuredFonts.every((f) => f === '10px sans-serif')).toBe(true);
+
+    const resolveMetrics = (
+      s as unknown as {
+        resolvePhaserTextMetrics: (
+          t: Phaser.GameObjects.Text,
+          fs: number,
+        ) => { ascent: number; descent: number; fontSize: number } | undefined;
+      }
+    ).resolvePhaserTextMetrics.bind(s);
+    measuredBaselines.length = 0;
+    const mDefault = resolveMetrics(hostHardening, 12);
+    expect(mDefault).toBeDefined();
+    expect(mDefault!.ascent).toBeCloseTo(9.6, 5);
+    expect(mDefault!.descent).toBeCloseTo(2.4, 5);
+    expect(ctxHardening.textBaseline).toBe('top');
+    expect(measuredBaselines).toEqual(['alphabetic']);
+
+    // Custom testString must not collide with default '|MÉqgy' cache key
+    styleHardening.testString = 'CUSTOM';
+    const countBeforeCustom = measuredBaselines.length;
+    const mCustom = resolveMetrics(hostHardening, 12);
+    expect(mCustom).toBeDefined();
+    expect(measuredBaselines.length).toBe(countBeforeCustom + 1);
 
     s.events.emit('shutdown');
   });
@@ -18857,6 +19402,356 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     } finally {
       win.location.search = prevSearch;
       win.localStorage = prevStorage;
+    }
+  });
+
+  it('80. [Wave-32H] Armory owned bonus renders emerald ✓ badge (disambiguating Lv.1/5 from unowned Lv.0/5 next target) and locked Showcase CTA renders geometric padlock with 0 earcut & 0 idle churn', () => {
+    type SlotRect = { readonly x: number; readonly y: number; readonly w: number; readonly h: number };
+    type Wave32HSceneAccess = Omit<SceneTestAccess, 'turretShowcase'> & {
+      armoryBonusSlots: ReadonlyArray<{
+        titleText: { x: number; text: string };
+        subText: { x: number; text: string };
+      }>;
+      showcaseLaunchLabel: {
+        text: string;
+        visible: boolean;
+        x: number;
+        y: number;
+      };
+      turretShowcase: {
+        isOpen: () => boolean;
+      };
+      getArmoryBonusSlotRect: (index: number) => SlotRect;
+      openTurretShowcase: (turretId: string, mode: 'unlock' | 'preview', applyLock?: boolean) => void;
+      closeTurretShowcase: () => void;
+    };
+
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+      matchMedia?: (query: string) => { matches: boolean };
+      innerWidth?: number;
+      navigator?: { maxTouchPoints?: number };
+    };
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+    const prevMatchMedia = win.matchMedia;
+    const prevInnerWidth = win.innerWidth;
+    const prevNavigator = win.navigator;
+
+    const rectContains = (outer: SlotRect, inner: SlotRect): boolean =>
+      inner.x >= outer.x &&
+      inner.y >= outer.y &&
+      inner.x + inner.w <= outer.x + outer.w &&
+      inner.y + inner.h <= outer.y + outer.h;
+
+    const getOwnedBadgeInBonusSlot = (gfx: SceneTestAccess['overlayGfx'], rect: SlotRect) => {
+      const bx = rect.x + rect.w - 28;
+      const by = rect.y + 8;
+      const badgeRect: SlotRect = {
+        x: bx,
+        y: by,
+        w: ARMORY_OWNED_BONUS_BADGE_W,
+        h: ARMORY_OWNED_BONUS_BADGE_H,
+      };
+      const bgBoxes = gfx.fillRects.filter(
+        (r) =>
+          r.x === bx &&
+          r.y === by &&
+          r.w === ARMORY_OWNED_BONUS_BADGE_W &&
+          r.h === ARMORY_OWNED_BONUS_BADGE_H &&
+          r.color === 0x14291f &&
+          Math.abs(r.alpha - 0.98) < 1e-4,
+      );
+      const borderRects = gfx.fillRects.filter(
+        (r) =>
+          r.color === 0x4ade80 &&
+          Math.abs(r.alpha - 0.96) < 1e-4 &&
+          rectContains(badgeRect, r),
+      );
+      const checkTris = gfx.fillTriangles.filter((t) => {
+        if (t.color !== 0x86efac || t.alpha !== 1) return false;
+        const minX = Math.min(t.x0, t.x1, t.x2);
+        const maxX = Math.max(t.x0, t.x1, t.x2);
+        const minY = Math.min(t.y0, t.y1, t.y2);
+        const maxY = Math.max(t.y0, t.y1, t.y2);
+        return minX >= bx + 4 && maxX <= bx + 16 && minY >= by + 3 && maxY <= by + 13;
+      });
+      return { bx, by, badgeRect, bgBoxes, borderRects, checkTris };
+    };
+
+    const getTopBeaconsInSlot = (gfx: SceneTestAccess['overlayGfx'], rect: SlotRect) =>
+      gfx.fillRects.filter(
+        (r) =>
+          r.color === 0xbae6fd &&
+          r.alpha === 1 &&
+          r.x === rect.x + 2 &&
+          r.y === rect.y + 1.5 &&
+          r.w === rect.w - 4 &&
+          r.h === 2,
+      );
+
+    const getShowcasePadlockRects = (gfx: SceneTestAccess['overlayGfx']) =>
+      gfx.fillRects.filter(
+        (r) =>
+          rectContains(SHOWCASE_LAUNCH_BTN, r) &&
+          r.x >= SHOWCASE_LAUNCH_BTN.x + 2 &&
+          r.x + r.w < SHOWCASE_LAUNCH_BTN.x + 36 &&
+          r.y >= SHOWCASE_LAUNCH_BTN.y + 2 &&
+          r.y + r.h <= SHOWCASE_LAUNCH_BTN.y + SHOWCASE_LAUNCH_BTN.h - 2,
+      );
+
+    const assertZeroEarcut = (gfx: SceneTestAccess['overlayGfx'], label: string): void => {
+      expect(gfx.fillPathCalls, `${label}: zero fillPath`).toBe(0);
+      expect(gfx.strokePathCalls, `${label}: zero strokePath`).toBe(0);
+      expect(gfx.strokeRectCalls, `${label}: zero strokeRect`).toBe(0);
+      expect(gfx.fillRoundedRectCalls, `${label}: zero fillRoundedRect`).toBe(0);
+      expect(gfx.strokeRoundedRectCalls, `${label}: zero strokeRoundedRect`).toBe(0);
+      expect(gfx.fillCircleCalls, `${label}: zero fillCircle`).toBe(0);
+      expect(gfx.arcCalls, `${label}: zero arc`).toBe(0);
+    };
+
+    try {
+      win.location.search = '';
+      win.localStorage = createMemoryStorage();
+      win.matchMedia = (query: string) => ({ matches: query === '(pointer: coarse)' });
+      win.innerWidth = 390;
+      win.navigator = { maxTouchPoints: 5 };
+
+      const scene = new AshtideScene();
+      // Exact post-first-unlock state: 1 Ash remaining, hull_reinforce Lv.1/5 owned, cooling_manifold Lv.0/5 is next target
+      scene.getMetaStore().resetForTesting({
+        ash: 1,
+        totalAshEarned: 21,
+        unlockedTurretIds: ['ashrain'],
+        selectedTurretId: 'ashrain',
+        bonusLevels: {
+          hull_reinforce: 1,
+          barrel_calibration: 0,
+          cooling_manifold: 0,
+          ash_salvage: 0,
+        },
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      scene.create();
+      const s = scene as unknown as Wave32HSceneAccess;
+
+      try {
+        s.sim.phase = 'defeat';
+        s.openArmory(0);
+        s.renderOverlays();
+        assertZeroEarcut(s.overlayGfx, 'post-first-unlock');
+
+        const bonus0Rect = s.getArmoryBonusSlotRect(0);
+        const bonus1Rect = s.getArmoryBonusSlotRect(1);
+        const bonus2Rect = s.getArmoryBonusSlotRect(2);
+        const bonus3Rect = s.getArmoryBonusSlotRect(3);
+
+        // Slot 0 (hull_reinforce Lv.1/5): emerald ✓ badge present, 0xbae6fd top beacon absent, existing cyan fill/rail intact
+        const badge0 = getOwnedBadgeInBonusSlot(s.overlayGfx, bonus0Rect);
+        expect(badge0.bgBoxes).toHaveLength(1);
+        expect(badge0.borderRects).toHaveLength(4);
+        expect(badge0.checkTris).toHaveLength(4);
+        expect(getTopBeaconsInSlot(s.overlayGfx, bonus0Rect)).toHaveLength(0);
+        expect(
+          s.overlayGfx.fillRects.some(
+            (r) =>
+              r.x === bonus0Rect.x &&
+              r.y === bonus0Rect.y &&
+              r.w === bonus0Rect.w &&
+              r.h === bonus0Rect.h &&
+              r.color === 0x14222b,
+          ),
+        ).toBe(true);
+        expect(
+          s.overlayGfx.fillRects.some(
+            (r) =>
+              r.x === bonus0Rect.x + 1.5 &&
+              r.y === bonus0Rect.y + 1.5 &&
+              r.w === 2 &&
+              r.h === bonus0Rect.h - 3 &&
+              r.color === 0x38bdf8,
+          ),
+        ).toBe(true);
+        // Title / subtext / pip clearance
+        const slot0TitleRight =
+          s.armoryBonusSlots[0]!.titleText.x +
+          estimateCjk12PxWidth(s.armoryBonusSlots[0]!.titleText.text) * (14 / 12);
+        expect(badge0.bx - slot0TitleRight).toBeGreaterThanOrEqual(43);
+        expect(bonus0Rect.y + 42 - (badge0.by + ARMORY_OWNED_BONUS_BADGE_H)).toBeGreaterThanOrEqual(10);
+        expect(bonus0Rect.y + 59 - (badge0.by + ARMORY_OWNED_BONUS_BADGE_H)).toBeGreaterThanOrEqual(30);
+
+        // Slot 2 (cooling_manifold Lv.0/5, unowned next target): exact 1 top beacon, ZERO emerald ✓ badge
+        expect(getTopBeaconsInSlot(s.overlayGfx, bonus2Rect)).toHaveLength(1);
+        const badge2 = getOwnedBadgeInBonusSlot(s.overlayGfx, bonus2Rect);
+        expect(badge2.bgBoxes).toHaveLength(0);
+        expect(badge2.borderRects).toHaveLength(0);
+        expect(badge2.checkTris).toHaveLength(0);
+
+        // Slots 1 & 3 (unowned Lv.0): ZERO emerald ✓ badge
+        for (const [idx, rect] of [
+          [1, bonus1Rect],
+          [3, bonus3Rect],
+        ] as const) {
+          const b = getOwnedBadgeInBonusSlot(s.overlayGfx, rect);
+          expect(b.bgBoxes, `unowned slot ${idx} bg`).toHaveLength(0);
+          expect(b.borderRects, `unowned slot ${idx} border`).toHaveLength(0);
+          expect(b.checkTris, `unowned slot ${idx} check`).toHaveLength(0);
+        }
+
+        // 0 steady-state idle redraws over 60 frames & 0 earcut calls
+        scene.update(1000, 16.67);
+        const clearsBeforeIdle = s.overlayGfx.clearCalls;
+        for (let f = 0; f < 60; f += 1) {
+          scene.update(1016.67 + f * 16.67, 16.67);
+        }
+        expect(s.overlayGfx.clearCalls).toBe(clearsBeforeIdle);
+        assertZeroEarcut(s.overlayGfx, 'armory-idle-60');
+
+        // Maxed (Lv.5/5) & unowned (Lv.0) slots render ZERO ✓ badge, while Lv.1..4 owned slots render ✓ badge
+        scene.getMetaStore().resetForTesting({
+          ash: 100,
+          totalAshEarned: 1500,
+          unlockedTurretIds: ['ashrain'],
+          selectedTurretId: 'ashrain',
+          bonusLevels: {
+            hull_reinforce: 5,
+            barrel_calibration: 1,
+            cooling_manifold: 5,
+            ash_salvage: 0,
+          },
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        s.renderOverlays();
+        assertZeroEarcut(s.overlayGfx, 'maxed-vs-owned');
+        expect(getOwnedBadgeInBonusSlot(s.overlayGfx, bonus0Rect).bgBoxes).toHaveLength(0);
+        expect(getOwnedBadgeInBonusSlot(s.overlayGfx, bonus0Rect).checkTris).toHaveLength(0);
+        expect(getOwnedBadgeInBonusSlot(s.overlayGfx, bonus2Rect).bgBoxes).toHaveLength(0);
+        expect(getOwnedBadgeInBonusSlot(s.overlayGfx, bonus3Rect).bgBoxes).toHaveLength(0);
+        // Slot 1 (Lv.1/5 owned & affordable at 100 Ash >= 98) DOES render the emerald ✓ badge over 0x221b11 fill
+        expect(getOwnedBadgeInBonusSlot(s.overlayGfx, bonus1Rect).bgBoxes).toHaveLength(1);
+        expect(getOwnedBadgeInBonusSlot(s.overlayGfx, bonus1Rect).borderRects).toHaveLength(4);
+        expect(getOwnedBadgeInBonusSlot(s.overlayGfx, bonus1Rect).checkTris).toHaveLength(4);
+
+        // --- Part 2: Showcase locked unaffordable (ridgebreaker at 8 Ash) renders padlock; unlocked (ashrain) renders 0 ---
+        scene.getMetaStore().resetForTesting({
+          ash: 8,
+          totalAshEarned: 8,
+          unlockedTurretIds: ['ashrain'],
+          selectedTurretId: 'ashrain',
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        s.openTurretShowcase('ridgebreaker', 'preview', false);
+        s.renderOverlays();
+        assertZeroEarcut(s.overlayGfx, 'showcase-locked-padlock');
+        expect(s.turretShowcase.isOpen()).toBe(true);
+        expect(s.showcaseLaunchLabel.text).toBe('还差 72 灰烬');
+
+        const lockedPadlock = getShowcasePadlockRects(s.overlayGfx);
+        expect(lockedPadlock).toHaveLength(5);
+        expect(lockedPadlock.filter((r) => r.color === 0x94a3b8)).toHaveLength(3);
+        expect(lockedPadlock.filter((r) => r.color === 0xcbd5e1)).toHaveLength(1);
+        expect(lockedPadlock.filter((r) => r.color === 0x1e293b)).toHaveLength(1);
+        // Padlock right edge clears centered 16px bold "还差 72 灰烬" label cleanly
+        const padlockRightX = Math.max(...lockedPadlock.map((r) => r.x + r.w));
+        const labelHalfW = estimateCjk12PxWidth(s.showcaseLaunchLabel.text) * (16 / 12) * 0.5;
+        expect(s.showcaseLaunchLabel.x - labelHalfW - padlockRightX).toBeGreaterThanOrEqual(20);
+
+        // Unlocked Showcase (ashrain) draws ZERO padlock rects
+        s.openTurretShowcase('ashrain', 'preview', false);
+        s.renderOverlays();
+        assertZeroEarcut(s.overlayGfx, 'showcase-unlocked-no-padlock');
+        expect(getShowcasePadlockRects(s.overlayGfx)).toHaveLength(0);
+      } finally {
+        s.events.emit('shutdown');
+      }
+    } finally {
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
+      win.matchMedia = prevMatchMedia;
+      win.innerWidth = prevInnerWidth;
+      win.navigator = prevNavigator;
+    }
+  });
+
+  it('81. [Wave-32I] Mid-run Showcase [Enter] unlocks affordable locked turret in-place while preserving active SimState, keeping [Space] and unlocked-turret [Enter] blocked', () => {
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      ash: 100,
+      totalAshEarned: 100,
+      unlockedTurretIds: ['ashrain'],
+      selectedTurretId: 'ashrain',
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    try {
+      // Establish active mid-run progress (kills >= 1 -> isActiveMidRunProgress() === true)
+      s.sim.phase = 'combat';
+      s.sim.tide = 2;
+      s.sim.kills = 8;
+      const midRunSim = s.sim;
+
+      // Open Armory mid-run and enter Showcase preview on locked affordable ridgebreaker (cost 80 <= 100 Ash)
+      s.keysByCode.get(72)?.emit('down', {}, { repeat: false }); // [H]
+      expect(s.armoryOpen).toBe(true);
+      expect(s.armoryInputLockMs).toBe(0);
+      leftClick(
+        s,
+        ARMORY_PREVIEW_BTN.x + ARMORY_PREVIEW_BTN.w * 0.5,
+        ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h * 0.5,
+      ); // opens preview Showcase on ashrain
+      leftClick(
+        s,
+        SHOWCASE_NEXT_BTN.x + SHOWCASE_NEXT_BTN.w * 0.5,
+        SHOWCASE_NEXT_BTN.y + SHOWCASE_NEXT_BTN.h * 0.5,
+      ); // steps preview Showcase to locked affordable ridgebreaker
+      scene.update(1000, 16.67);
+      expect(scene.getTurretShowcaseState().open).toBe(true);
+      expect(scene.getTurretShowcaseState().turretDef?.id).toBe('ridgebreaker');
+      expect(scene.getTurretShowcaseState().mode).toBe('preview');
+      expect(s.showcaseLaunchLabel.text).toBe('解锁并试射 (-80)');
+
+      // [Space] MUST stay blocked even on unlockable mid-run Showcase CTA
+      s.keysByCode.get(32)?.emit('down', {}, { repeat: false });
+      expect(scene.getMetaStore().getState().unlockedTurretIds).toEqual(['ashrain']);
+      expect(scene.getMetaStore().getState().ash).toBe(100);
+      expect(s.sim).toBe(midRunSim);
+      expect(s.armoryOpen).toBe(true);
+
+      // [Enter] unlocks ridgebreaker in-place without abandoning mid-run SimState!
+      s.keysByCode.get(13)?.emit('down', {}, { repeat: false });
+      scene.update(1050, 16.67);
+      expect(scene.getMetaStore().getState().unlockedTurretIds).toContain('ridgebreaker');
+      expect(scene.getMetaStore().getState().selectedTurretId).toBe('ridgebreaker');
+      expect(scene.getMetaStore().getState().ash).toBe(20);
+      expect(s.sim).toBe(midRunSim);
+      expect(s.armoryOpen).toBe(true);
+      expect(scene.getTurretShowcaseState().open).toBe(true);
+      expect(scene.getTurretShowcaseState().mode).toBe('unlock');
+      expect(scene.getTurretShowcaseState().turretDef?.id).toBe('ridgebreaker');
+      expect(s.armoryMidRunRestartArmed).toBe(false);
+
+      // Wait for unlock showcase entry lock (180ms) to expire; ridgebreaker is now unlocked ('launch' CTA)
+      advanceMs(scene, 220, 50);
+      expect(s.armoryInputLockMs).toBe(0);
+      expect(s.showcaseLaunchLabel.text).toBe('放弃重开');
+
+      // Pressing [Enter] on unlocked/launchable turret mid-run MUST remain blocked (neither arms nor abandons run!)
+      s.keysByCode.get(13)?.emit('down', {}, { repeat: false });
+      expect(s.sim).toBe(midRunSim);
+      expect(s.armoryOpen).toBe(true);
+      expect(scene.getTurretShowcaseState().open).toBe(true);
+      expect(s.armoryMidRunRestartArmed).toBe(false);
+
+      // Pressing [Space] also stays blocked
+      s.keysByCode.get(32)?.emit('down', {}, { repeat: false });
+      expect(s.sim).toBe(midRunSim);
+      expect(s.armoryOpen).toBe(true);
+      expect(s.armoryMidRunRestartArmed).toBe(false);
+    } finally {
+      s.events.emit('shutdown');
     }
   });
 });
