@@ -12064,7 +12064,8 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       expect(simP95DivRes.spread.spreadRatio).toBe(0);
       expect(simP95DivRes.spread.highVarianceWarning).toBe(false);
       expect(simP95DivRes.tailHighVarianceWarning).toBe(true);
-      expect(simP95DivRes.tailSpread?.p95.highVarianceWarning).toBe(true);
+      // [R63-8] simActive p95 divergence must NOT overwrite combatFrameWorkMs tailSpread.p95.highVarianceWarning
+      expect(simP95DivRes.tailSpread?.p95.highVarianceWarning).toBe(false);
       expect(simP95DivRes.simActiveTailSpread?.p95.highVarianceWarning).toBe(true);
       expect(simP95DivRes.simActiveTailSpread?.p95.spreadRatio).toBeGreaterThan(0.25);
 
@@ -12076,7 +12077,8 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       expect(simP99DivRes.spread.highVarianceWarning).toBe(false);
       expect(simP99DivRes.tailHighVarianceWarning).toBe(true);
       expect(simP99DivRes.tailSpread?.p95.highVarianceWarning).toBe(false);
-      expect(simP99DivRes.tailSpread?.p99.highVarianceWarning).toBe(true);
+      // [R63-8] simActive p99 divergence must NOT overwrite combatFrameWorkMs tailSpread.p99.highVarianceWarning
+      expect(simP99DivRes.tailSpread?.p99.highVarianceWarning).toBe(false);
       expect(simP99DivRes.simActiveTailSpread?.p95.highVarianceWarning).toBe(false);
       expect(simP99DivRes.simActiveTailSpread?.p99.highVarianceWarning).toBe(true);
       expect(simP99DivRes.simActiveTailSpread?.p99.spreadRatio).toBeGreaterThan(0.35);
@@ -14773,6 +14775,675 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
       expect(
         evaluateComparableMultiRunSpread([ownUndefVendorTact, ownUndefVendorTact]).comparable,
       ).toBe(false);
+    });
+  });
+
+  describe('[R61-6/7/8 + R62-7/10/11 + R63-8] Pair perfByTide parity, CLI threshold/flag formatting, LongTask bounds, screenshot parity, difficulty-gate gap, compareDeterminism own scalars & tailSpread isolation', () => {
+    const makeCleanNormalPair = () => {
+      const dumb = makeSampleRunReport({
+        mode: 'normal',
+        policy: 'dumb',
+        noHitstop: false,
+        environment: { policy: 'dumb', policyVersion: 'dumb-v1' },
+        gameplay: {
+          policy: 'dumb',
+          outcome: 'defeat',
+          finalHp: 0,
+          finalTide: 10,
+          finalTick: 18_000,
+          kills: 800,
+          overheatCount: 4,
+          combatFrames: 1000,
+          measuredFrames: 1000,
+          renderedFrames: 1000,
+          redlineFrames: 100,
+          redlineFrameRatio: 0.1,
+          overheatedFrames: 40,
+          overheatedFrameRatio: 0.04,
+          throttleTierFrames: [0, 1000, 0, 0],
+        },
+        performance: {
+          measuredFrames: 1000,
+          hitstopFrozenFrames: 0,
+        },
+      });
+      const tactical = makeSampleRunReport({
+        mode: 'normal',
+        policy: 'tactical',
+        noHitstop: false,
+        environment: { policy: 'tactical', policyVersion: 'tactical-v2' },
+        gameplay: {
+          policy: 'tactical',
+          outcome: 'victory',
+          finalHp: 96,
+          maxHp: 112,
+          finalTide: 20,
+          finalTick: 32_000,
+          kills: 2300,
+          overheatCount: 0,
+          combatFrames: 1000,
+          measuredFrames: 1000,
+          renderedFrames: 1000,
+          redlineFrames: 750,
+          redlineFrameRatio: 0.75,
+          overheatedFrames: 0,
+          overheatedFrameRatio: 0,
+          throttleTierFrames: [250, 500, 200, 50],
+        },
+        performance: {
+          measuredFrames: 1000,
+          hitstopFrozenFrames: 0,
+        },
+      });
+      return { dumb, tactical };
+    };
+
+    it('[R61-6] evaluatePolicyPairGate enforces perfByTide sum parity and rejects empty or mismatched perfByTide on either run', () => {
+      const { dumb, tactical } = makeCleanNormalPair();
+      expect(evaluatePolicyPairGate(dumb, tactical).passed).toBe(true);
+
+      const mismatchedPerfByTide = {
+        '1': {
+          combatFrames: 400,
+          frameWorkMs: { count: 400, min: 1, avg: 2, p50: 2, p95: 3, p99: 4, max: 5 },
+          simActiveCombatFrames: 400,
+          simActiveFrameWorkMs: { count: 400, min: 1, avg: 2, p50: 2, p95: 3, p99: 4, max: 5 },
+          peakConcurrent: 12,
+        },
+      };
+      const badDumbSum: PlaytestRunReport = {
+        ...dumb,
+        performance: { ...dumb.performance, perfByTide: mismatchedPerfByTide },
+      };
+      const badTactEmpty: PlaytestRunReport = {
+        ...tactical,
+        performance: { ...tactical.performance, perfByTide: {} },
+      };
+
+      const sumRes = evaluatePolicyPairGate(badDumbSum, tactical);
+      expect(sumRes.passed).toBe(false);
+      expect(
+        sumRes.alarms.some(
+          (a) => a.code === 'pair_provenance_mismatch' && a.message.includes('perfByTide'),
+        ),
+      ).toBe(true);
+
+      const emptyRes = evaluatePolicyPairGate(dumb, badTactEmpty);
+      expect(emptyRes.passed).toBe(false);
+      expect(
+        emptyRes.alarms.some(
+          (a) => a.code === 'pair_provenance_mismatch' && a.message.includes('perfByTide'),
+        ),
+      ).toBe(true);
+    });
+
+    it('[R61-7] formatComparableHighVarianceWarning formats decimal thresholds without self-contradictory rounding and respects per-entry highVarianceWarning flags', () => {
+      const metric = (overrides?: Partial<MultiRunSpreadEvaluation>): MultiRunSpreadEvaluation => ({
+        count: 3,
+        min: 1.5,
+        median: 1.5,
+        max: 1.5,
+        spreadRatio: 0,
+        highVarianceWarning: false,
+        ...overrides,
+      });
+
+      // 1. Fractional thresholds 0.125 (12.5%) & 0.1255 (12.55%) & tight boundary 0.1501 > 0.15 must NEVER print visually <= threshold
+      const frac125 = formatComparableHighVarianceWarning(
+        {
+          comparable: true,
+          issues: [],
+          spread: metric({ spreadRatio: 0.128, highVarianceWarning: true }),
+          tailHighVarianceWarning: false,
+        },
+        0.125,
+      );
+      expect(frac125).not.toBeNull();
+      expect(frac125!).toContain('p50=12.8% (> 12.5%)');
+      expect(frac125!).not.toContain('(> 13%)');
+
+      const frac1255 = formatComparableHighVarianceWarning(
+        {
+          comparable: true,
+          issues: [],
+          spread: metric({ spreadRatio: 0.1256, highVarianceWarning: true }),
+          tailHighVarianceWarning: false,
+        },
+        0.1255,
+      );
+      expect(frac1255).not.toBeNull();
+      expect(frac1255!).toContain('p50=12.56% (> 12.55%)');
+      expect(frac1255!).not.toContain('12.6% (> 12.6%)');
+
+      const tight1501 = formatComparableHighVarianceWarning(
+        {
+          comparable: true,
+          issues: [],
+          spread: metric({ spreadRatio: 0.1501, highVarianceWarning: true }),
+          tailHighVarianceWarning: false,
+        },
+        0.15,
+      );
+      expect(tight1501).not.toBeNull();
+      expect(tight1501!).toContain('p50=15.01% (> 15%)');
+      expect(tight1501!).not.toContain('15.0% (> 15%)');
+
+      // 2. Individually flagged p50 (highVarianceWarning=true under tighter threshold) MUST NOT be dropped when p95 also exceeds 25%
+      const mixedFlaggedAndExceeded = formatComparableHighVarianceWarning({
+        comparable: true,
+        issues: [],
+        spread: metric({ spreadRatio: 0.12, highVarianceWarning: true }),
+        tailHighVarianceWarning: true,
+        simActiveSpread: metric({ spreadRatio: 0.12, highVarianceWarning: true }),
+        tailSpread: {
+          p95: metric({ spreadRatio: 0.3, highVarianceWarning: true }),
+          p99: metric(),
+        },
+        simActiveTailSpread: {
+          p95: metric({ spreadRatio: 0.3, highVarianceWarning: true }),
+          p99: metric(),
+        },
+      });
+      expect(mixedFlaggedAndExceeded).not.toBeNull();
+      expect(mixedFlaggedAndExceeded!).toContain('p95=30.0% (> 25%)');
+      expect(mixedFlaggedAndExceeded!).toContain('p50(spreadRatio=12.0%)');
+
+      // 3. Entry with highVarianceWarning=false (evaluated under looser threshold) MUST NOT be spuriously flagged as exceeded
+      const unflaggedP50WithExceededP95 = formatComparableHighVarianceWarning({
+        comparable: true,
+        issues: [],
+        spread: metric({ spreadRatio: 0.2, highVarianceWarning: false }),
+        tailHighVarianceWarning: true,
+        simActiveSpread: metric({ spreadRatio: 0.2, highVarianceWarning: false }),
+        tailSpread: {
+          p95: metric({ spreadRatio: 0.3, highVarianceWarning: true }),
+          p99: metric(),
+        },
+      });
+      expect(unflaggedP50WithExceededP95).not.toBeNull();
+      expect(unflaggedP50WithExceededP95!).toContain('p95=30.0% (> 25%)');
+      expect(unflaggedP50WithExceededP95!).not.toContain('p50=20.0%');
+    });
+
+    it('[R61-8] validateCoreSingleRunProvenance enforces combatLongTasks entry.frame <= renderedFrames and entry.tide <= finalTide', () => {
+      const base = makeSampleRunReport({
+        gameplay: {
+          renderedFrames: 1000,
+          warmupFrames: 0,
+          measuredFrames: 1000,
+          combatFrames: 1000,
+          finalTide: 12,
+          throttleTierFrames: [250, 500, 200, 50],
+          redlineFrames: 750,
+          redlineFrameRatio: 0.75,
+        },
+        performance: {
+          measuredFrames: 1000,
+          longTaskCount: 1,
+          maxLongTaskMs: 65,
+          bootLongTaskCount: 0,
+          bootMaxLongTaskMs: 0,
+          combatLongTaskCount: 1,
+          combatMaxLongTaskMs: 65,
+          combatLongTasks: [
+            { startMs: 1200, durationMs: 65, frame: 1000, tide: 12, phase: 'combat' },
+          ],
+        },
+      });
+      // Boundary positive control: frame === renderedFrames and tide === finalTide MUST pass
+      expect(validateCoreSingleRunProvenance(base, 'BoundaryOk')).toEqual([]);
+      expect(validateRunReport('BoundaryOk', base).ok).toBe(true);
+
+      // frame > renderedFrames MUST fail
+      const frameOverflow: PlaytestRunReport = {
+        ...base,
+        performance: {
+          ...base.performance,
+          combatLongTasks: [
+            { startMs: 1200, durationMs: 65, frame: 1001, tide: 12, phase: 'combat' },
+          ],
+        },
+      };
+      const frameIssues = validateCoreSingleRunProvenance(frameOverflow, 'FrameOverflow');
+      expect(frameIssues.some((e) => e.includes('combatLongTasks[0].frame') && e.includes('renderedFrames'))).toBe(true);
+      expect(validateRunReport('FrameOverflow', frameOverflow).ok).toBe(false);
+
+      // tide > finalTide MUST fail
+      const tideOverflow: PlaytestRunReport = {
+        ...base,
+        performance: {
+          ...base.performance,
+          combatLongTasks: [
+            { startMs: 1200, durationMs: 65, frame: 500, tide: 13, phase: 'combat' },
+          ],
+        },
+      };
+      const tideIssues = validateCoreSingleRunProvenance(tideOverflow, 'TideOverflow');
+      expect(tideIssues.some((e) => e.includes('combatLongTasks[0].tide') && e.includes('finalTide'))).toBe(true);
+      expect(validateRunReport('TideOverflow', tideOverflow).ok).toBe(false);
+    });
+
+    it('[R62-7] evaluateComparableMultiRunSpread validates screenshot entry schema and compares normalized screenshot key sequence and trigger frames', () => {
+      const makeNormalWithShots = (
+        shots: PlaytestRunReport['screenshots'],
+        p50 = 1.5,
+      ): PlaytestRunReport =>
+        makeSampleRunReport({
+          mode: 'normal',
+          noHitstop: false,
+          environment: { screenshotsEnabled: true },
+          gameplay: {
+            outcome: 'victory',
+            combatFrames: 1000,
+            measuredFrames: 1000,
+            renderedFrames: 1000,
+            redlineFrames: 750,
+            redlineFrameRatio: 0.75,
+            throttleTierFrames: [250, 500, 200, 50],
+          },
+          performance: {
+            measuredFrames: 1000,
+            combatFrameWorkMs: { count: 1000, min: 1.0, avg: p50, p50, p95: 2.5, p99: 3.5, max: 5.0 },
+            simActiveCombatFrameWorkMs: { count: 1000, min: 1.0, avg: p50, p50, p95: 2.5, p99: 3.5, max: 5.0 },
+          },
+          screenshots: shots,
+        });
+
+      const shotA1 = { key: 'early-combat', path: 'D:\\tmp\\r1\\early.png', frame: 180, tick: 180, tide: 1, phase: 'combat', bytes: 42_000 };
+      const shotA2 = { key: 'boss-t5', path: 'D:\\tmp\\r1\\boss.png', frame: 900, tick: 900, tide: 5, phase: 'combat', bytes: 51_000 };
+      // Same keys & frames, different paths/bytes -> comparable: true
+      const shotB1 = { ...shotA1, path: 'D:\\tmp\\r2\\early.png', bytes: 43_123 };
+      const shotB2 = { ...shotA2, path: 'D:\\tmp\\r2\\boss.png', bytes: 52_456 };
+      expect(
+        evaluateComparableMultiRunSpread([
+          makeNormalWithShots([shotA1, shotA2], 1.5),
+          makeNormalWithShots([shotB1, shotB2], 1.52),
+        ]).comparable,
+      ).toBe(true);
+
+      // Same length, different key -> comparable: false
+      const diffKeyRes = evaluateComparableMultiRunSpread([
+        makeNormalWithShots([shotA1, shotA2]),
+        makeNormalWithShots([shotB1, { ...shotB2, key: 'boss-t10' }]),
+      ]);
+      expect(diffKeyRes.comparable).toBe(false);
+      expect(diffKeyRes.issues.some((e) => e.includes('screenshots[1].key'))).toBe(true);
+
+      // Same length & keys, different trigger frame -> comparable: false
+      const diffFrameRes = evaluateComparableMultiRunSpread([
+        makeNormalWithShots([shotA1, shotA2]),
+        makeNormalWithShots([shotB1, { ...shotB2, frame: 950 }]),
+      ]);
+      expect(diffFrameRes.comparable).toBe(false);
+      expect(diffFrameRes.issues.some((e) => e.includes('screenshots[1].frame'))).toBe(true);
+
+      // Same length & same entries swapped order -> comparable: false
+      const swappedOrderRes = evaluateComparableMultiRunSpread([
+        makeNormalWithShots([shotA1, shotA2]),
+        makeNormalWithShots([shotB2, shotB1]),
+      ]);
+      expect(swappedOrderRes.comparable).toBe(false);
+
+      // Malformed / non-plain / blank key / negative or non-integer frame / sparse hole (even identically on both runs) -> comparable: false
+      const badShotArrays: readonly (readonly [string, PlaytestRunReport['screenshots']])[] = [
+        ['non-plain', [null as unknown as PlaytestRunReport['screenshots'][number]]],
+        ['blank-key', [{ ...shotA1, key: '   ' }]],
+        ['negative-frame', [{ ...shotA1, frame: -1 }]],
+        ['float-frame', [{ ...shotA1, frame: 180.5 }]],
+        ['sparse-hole', new Array(1) as unknown as PlaytestRunReport['screenshots']],
+      ];
+      for (const [tag, badShots] of badShotArrays) {
+        const badRun = makeNormalWithShots(badShots);
+        const res = evaluateComparableMultiRunSpread([badRun, badRun]);
+        expect(res.comparable, `${tag}: malformed screenshots must be incomparable`).toBe(false);
+      }
+    });
+
+    it('[R62-10] evaluateDifficultyGate closes roundedLoss===0 && sawDrop===true gap, uses hpStart-hpEnd lower bound, and deduplicates duplicate tide entries', () => {
+      const baseGameplay = makeSampleRunReport({
+        policy: 'dumb',
+        gameplay: {
+          policy: 'dumb',
+          outcome: 'defeat',
+          finalTide: 12,
+          maxHp: 100,
+          finalHp: 0,
+        },
+      }).gameplay;
+
+      const makeTide = (tide: number, hpStart: number, hpEnd: number, hpLost: number) => ({
+        tide,
+        startTick: (tide - 1) * 1000,
+        endTick: tide * 1000,
+        hpStart,
+        hpEnd,
+        hpLost,
+        killsInTide: 50,
+        overheatsInTide: 0,
+        peakConcurrent: 10,
+        combatFrames: 100,
+        redlineFrames: 0,
+        overheatedFrames: 0,
+        throttleTierFrames: [0, 100, 0, 0] as const,
+      });
+
+      // 1. Sub-rounding chip damage (0.004 rounds to 0, sawDrop=true) MUST trigger Alarm 3 & Alarm 4 (no gap!)
+      const microChipTimeline = Array.from({ length: 10 }, (_, idx) => {
+        const tide = idx + 1;
+        return tide === 5
+          ? makeTide(tide, 100, 99.996, 0.004)
+          : makeTide(tide, tide < 5 ? 100 : 99.996, tide < 5 ? 100 : 99.996, 0);
+      });
+      const microEval = evaluateDifficultyGate(
+        { ...baseGameplay, tideTimeline: microChipTimeline },
+        'normal',
+      );
+      expect(microEval.passed).toBe(false);
+      const microCodes = microEval.alarms.map((a) => a.code);
+      expect(microCodes).toContain('dumb_low_pressure_t1_t9');
+      expect(microCodes).toContain('dumb_low_pressure_t1_t10');
+
+      // 2. Under-reported hpLost=0 while hpStart - hpEnd = 4 MUST use effectiveLoss = 4 and trigger Alarm 3 & Alarm 4
+      const underReportedTimeline = Array.from({ length: 10 }, (_, idx) => {
+        const tide = idx + 1;
+        return tide === 5
+          ? makeTide(tide, 100, 96, 0)
+          : makeTide(tide, tide < 5 ? 100 : 96, tide < 5 ? 100 : 96, 0);
+      });
+      const underEval = evaluateDifficultyGate(
+        { ...baseGameplay, tideTimeline: underReportedTimeline },
+        'normal',
+      );
+      expect(underEval.passed).toBe(false);
+      expect(underEval.hpLostThroughTide9).toBe(4);
+      expect(underEval.hpLostThroughTide10).toBe(4);
+      expect(underEval.alarms.map((a) => a.code)).toContain('dumb_low_pressure_t1_t9');
+      expect(underEval.alarms.map((a) => a.code)).toContain('dumb_low_pressure_t1_t10');
+
+      // 3. Duplicate tide=5 entries (10x hpLost=2) MUST deduplicate by tide to 2 (NOT sum to 20) and still fire Alarm 3 & Alarm 4
+      const dupTideTimeline = [
+        ...Array.from({ length: 10 }, (_, idx) => makeTide(idx + 1, 100, idx + 1 === 5 ? 98 : 100, idx + 1 === 5 ? 2 : 0)),
+        ...Array.from({ length: 9 }, () => makeTide(5, 100, 98, 2)),
+      ];
+      const dupEval = evaluateDifficultyGate(
+        { ...baseGameplay, tideTimeline: dupTideTimeline },
+        'normal',
+      );
+      expect(dupEval.passed).toBe(false);
+      expect(dupEval.hpLostThroughTide9).toBe(2);
+      expect(dupEval.hpLostThroughTide10).toBe(2);
+      expect(dupEval.alarms.map((a) => a.code)).toContain('dumb_low_pressure_t1_t9');
+      expect(dupEval.alarms.map((a) => a.code)).toContain('dumb_low_pressure_t1_t10');
+
+      // 4. [R62-10 R2] Overflowing cumulative hpLost (1e308 + 1e308 -> Infinity, roundMetric -> 0) MUST NOT falsely fire low-pressure alarms
+      const overflowTimeline = Array.from({ length: 10 }, (_, idx) => {
+        const tide = idx + 1;
+        return tide === 1 || tide === 2
+          ? makeTide(tide, 100, 100, 1e308)
+          : makeTide(tide, 100, 100, 0);
+      });
+      const overflowEval = evaluateDifficultyGate(
+        { ...baseGameplay, tideTimeline: overflowTimeline },
+        'normal',
+      );
+      expect(overflowEval.alarms.map((a) => a.code)).not.toContain('dumb_low_pressure_t1_t9');
+      expect(overflowEval.alarms.map((a) => a.code)).not.toContain('dumb_low_pressure_t1_t10');
+    });
+
+    it('[R62-11] compareDeterminism enforces own-property scalar reads and rejects dual empty shells, prototype-inherited scalars, and dual invalid scalars', () => {
+      const clean = makeSampleRunReport();
+      expect(compareDeterminism(clean, makeSampleRunReport())).toEqual([]);
+
+      // 1. Two shell reports with valid nested collections but missing all 39 scalar fields MUST NOT return mismatches=[]
+      const shell = {
+        environment: {},
+        gameplay: {
+          throttleTierFrames: [0, 0, 0, 0],
+          upgradesPicked: [],
+          appliedUpgrades: [],
+          preAppliedUpgrades: [],
+          seenAshlingKinds: {},
+          offeredCardIds: {},
+          unrecognizedAshlingKinds: [],
+          unrecognizedOfferedCardIds: [],
+          peakConcurrentByTide: {},
+          bossEncounters: [],
+          tideTimeline: [],
+          deathContext: null,
+        },
+      } as unknown as PlaytestRunReport;
+      const shellMismatches = compareDeterminism(shell, shell);
+      const shellFields = new Set(shellMismatches.map((m) => m.field));
+      for (const requiredScalar of [
+        'mode',
+        'noHitstop',
+        'unlockAllCards',
+        'outcome',
+        'turretId',
+        'policy',
+        'ticksPerFrame',
+        'finalTide',
+        'finalTick',
+        'kills',
+        'overheatCount',
+      ]) {
+        expect(
+          shellFields.has(requiredScalar),
+          `shell compareDeterminism must flag missing ${requiredScalar}`,
+        ).toBe(true);
+      }
+
+      // 2. Prototype-inherited core scalars (even identical across both runs) MUST fail
+      const moveFieldToProto = (
+        base: PlaytestRunReport,
+        section: 'root' | 'environment' | 'gameplay',
+        key: string,
+      ): PlaytestRunReport => {
+        if (section === 'root') {
+          const own: Record<string, unknown> = { ...(base as unknown as Record<string, unknown>) };
+          const val = own[key];
+          delete own[key];
+          return Object.assign(Object.create({ [key]: val }) as Record<string, unknown>, own) as unknown as PlaytestRunReport;
+        }
+        const sub = { ...(base[section] as unknown as Record<string, unknown>) };
+        const val = sub[key];
+        delete sub[key];
+        return {
+          ...base,
+          [section]: Object.assign(Object.create({ [key]: val }) as Record<string, unknown>, sub),
+        } as unknown as PlaytestRunReport;
+      };
+
+      const protoRootMode = moveFieldToProto(clean, 'root', 'mode');
+      expect(compareDeterminism(protoRootMode, protoRootMode).some((m) => m.field === 'mode')).toBe(true);
+      const protoUnlock = moveFieldToProto(clean, 'environment', 'unlockAllCards');
+      expect(compareDeterminism(protoUnlock, protoUnlock).some((m) => m.field === 'unlockAllCards')).toBe(true);
+      const protoKills = moveFieldToProto(clean, 'gameplay', 'kills');
+      expect(compareDeterminism(protoKills, protoKills).some((m) => m.field === 'kills')).toBe(true);
+
+      // 3. Dual invalid scalar values (e.g., kills: Infinity or mode: 'bogus') MUST fail closed
+      const infKills: PlaytestRunReport = {
+        ...clean,
+        gameplay: { ...clean.gameplay, kills: Number.POSITIVE_INFINITY },
+      };
+      expect(compareDeterminism(infKills, infKills).some((m) => m.field === 'kills')).toBe(true);
+
+      const bogusMode = { ...clean, mode: 'bogus' } as unknown as PlaytestRunReport;
+      expect(compareDeterminism(bogusMode, bogusMode).some((m) => m.field === 'mode')).toBe(true);
+
+      // 3b. [R62-11 R2] requestedStartTide / startTide must be null or positive integer (>= 1)
+      const zeroReqStartTide: PlaytestRunReport = {
+        ...clean,
+        gameplay: { ...clean.gameplay, requestedStartTide: 0 },
+      };
+      expect(
+        compareDeterminism(zeroReqStartTide, zeroReqStartTide).some(
+          (m) => m.field === 'requestedStartTide',
+        ),
+      ).toBe(true);
+      const negStartTide: PlaytestRunReport = {
+        ...clean,
+        gameplay: { ...clean.gameplay, startTide: -1 },
+      };
+      expect(
+        compareDeterminism(negStartTide, negStartTide).some((m) => m.field === 'startTide'),
+      ).toBe(true);
+
+      // 4. Positive control: legitimate nullable scalars (seed: null, startTide: null, bossDisplayName: null, omitted stressTargetCount) pass when equal
+      const nullableA = makeSampleRunReport({
+        gameplay: {
+          seed: null,
+          requestedStartTide: null,
+          startTide: null,
+          bossDisplayName: null,
+          finalHp: null,
+          maxHp: null,
+          lastRunAshEarned: null,
+          metaLoadStatus: null,
+          selectedTurretConfirmed: null,
+          unlockedCardCount: null,
+        },
+      });
+      const nullableB = makeSampleRunReport({
+        gameplay: {
+          seed: null,
+          requestedStartTide: null,
+          startTide: null,
+          bossDisplayName: null,
+          finalHp: null,
+          maxHp: null,
+          lastRunAshEarned: null,
+          metaLoadStatus: null,
+          selectedTurretConfirmed: null,
+          unlockedCardCount: null,
+        },
+      });
+      expect(compareDeterminism(nullableA, nullableB)).toEqual([]);
+    });
+
+    it('[R63-8] evaluateComparableMultiRunSpread does not mutate tailSpread.p95/p99.highVarianceWarning when only simActiveTailSpread exceeds threshold', () => {
+      const makeHitstopRun = (
+        cfw: PercentileStats,
+        simActive: PercentileStats,
+      ): PlaytestRunReport =>
+        makeSampleRunReport({
+          mode: 'normal',
+          noHitstop: false,
+          environment: { screenshotsEnabled: false },
+          gameplay: {
+            outcome: 'victory',
+            combatFrames: 1000,
+            measuredFrames: 1000,
+            renderedFrames: 1000,
+            redlineFrames: 750,
+            redlineFrameRatio: 0.75,
+            throttleTierFrames: [250, 500, 200, 50],
+          },
+          performance: {
+            measuredFrames: 1000,
+            hitstopFrozenFrames: 500,
+            hitstopFrozenFrameRatio: 0.5,
+            combatFrameWorkMs: cfw,
+            simActiveCombatFrameWorkMs: simActive,
+            perfByTide: {
+              '1': {
+                combatFrames: 1000,
+                frameWorkMs: cfw,
+                simActiveCombatFrames: 500,
+                simActiveFrameWorkMs: simActive,
+                peakConcurrent: 25,
+              },
+            },
+          },
+        });
+
+      // 1. Only simActiveTailSpread.p95 exceeds 25% (50%) while combatFrameWorkMs.p95 is below threshold (10%)
+      const cfwLowP95: PercentileStats = { count: 1000, min: 1.0, avg: 2.0, p50: 2.0, p95: 6.0, p99: 8.0, max: 9.5 };
+      const cfwMildP95: PercentileStats = { count: 1000, min: 1.0, avg: 2.0, p50: 2.0, p95: 6.6, p99: 8.0, max: 9.5 };
+      const simBase: PercentileStats = { count: 500, min: 1.5, avg: 2.5, p50: 2.5, p95: 3.0, p99: 4.0, max: 8.5 };
+      const simHighP95: PercentileStats = { count: 500, min: 1.5, avg: 2.5, p50: 2.5, p95: 4.5, p99: 4.5, max: 8.5 };
+
+      const simP95Only = evaluateComparableMultiRunSpread([
+        makeHitstopRun(cfwLowP95, simBase),
+        makeHitstopRun(cfwLowP95, simBase),
+        makeHitstopRun(cfwMildP95, simHighP95),
+      ]);
+      expect(simP95Only.comparable).toBe(true);
+      expect(simP95Only.spread.highVarianceWarning).toBe(false);
+      expect(simP95Only.tailHighVarianceWarning).toBe(true);
+      expect(simP95Only.simActiveTailSpread?.p95.highVarianceWarning).toBe(true);
+      expect(simP95Only.simActiveTailSpread?.p95.spreadRatio).toBeCloseTo(0.5, 4);
+      expect(simP95Only.tailSpread?.p95.spreadRatio).toBeCloseTo(0.1, 4);
+      expect(simP95Only.tailSpread?.p95.highVarianceWarning).toBe(false);
+      expect(simP95Only.tailSpread?.p99.highVarianceWarning).toBe(false);
+      expect(simP95Only.simActiveTailSpread?.p99.highVarianceWarning).toBe(false);
+      const p95Warn = formatComparableHighVarianceWarning(simP95Only);
+      expect(p95Warn).not.toBeNull();
+      expect(p95Warn!).toContain('simActive.p95=50.0% (> 25%)');
+      expect(p95Warn!).not.toMatch(/(?:^|[^.])p95=/);
+      expect(p95Warn!).not.toContain('flagged metric(s)');
+
+      // 2. Only simActiveTailSpread.p99 exceeds 35% (50%) while combatFrameWorkMs.p99 is below threshold (10%)
+      const cfwMildP99: PercentileStats = { count: 1000, min: 1.0, avg: 2.0, p50: 2.0, p95: 6.0, p99: 8.8, max: 9.5 };
+      const simHighP99: PercentileStats = { count: 500, min: 1.5, avg: 2.5, p50: 2.5, p95: 3.0, p99: 6.0, max: 8.5 };
+
+      const simP99Only = evaluateComparableMultiRunSpread([
+        makeHitstopRun(cfwLowP95, simBase),
+        makeHitstopRun(cfwLowP95, simBase),
+        makeHitstopRun(cfwMildP99, simHighP99),
+      ]);
+      expect(simP99Only.comparable).toBe(true);
+      expect(simP99Only.spread.highVarianceWarning).toBe(false);
+      expect(simP99Only.tailHighVarianceWarning).toBe(true);
+      expect(simP99Only.simActiveTailSpread?.p99.highVarianceWarning).toBe(true);
+      expect(simP99Only.simActiveTailSpread?.p99.spreadRatio).toBeCloseTo(0.5, 4);
+      expect(simP99Only.tailSpread?.p99.spreadRatio).toBeCloseTo(0.1, 4);
+      expect(simP99Only.tailSpread?.p99.highVarianceWarning).toBe(false);
+      expect(simP99Only.tailSpread?.p95.highVarianceWarning).toBe(false);
+      expect(simP99Only.simActiveTailSpread?.p95.highVarianceWarning).toBe(false);
+      const p99Warn = formatComparableHighVarianceWarning(simP99Only);
+      expect(p99Warn).not.toBeNull();
+      expect(p99Warn!).toContain('simActive.p99=50.0% (> 35%)');
+      expect(p99Warn!).not.toMatch(/(?:^|[^.])p99=/);
+      expect(p99Warn!).not.toContain('flagged metric(s)');
+
+      // 3. Positive control: only combatFrameWorkMs.p95 exceeds 25% (50%) while simActive.p95 is stable (0%)
+      const cfwHighP95: PercentileStats = { count: 1000, min: 1.0, avg: 2.0, p50: 2.0, p95: 9.0, p99: 9.0, max: 9.5 };
+      const cfwP95Only = evaluateComparableMultiRunSpread([
+        makeHitstopRun(cfwLowP95, simBase),
+        makeHitstopRun(cfwLowP95, simBase),
+        makeHitstopRun(cfwHighP95, simBase),
+      ]);
+      expect(cfwP95Only.comparable).toBe(true);
+      expect(cfwP95Only.spread.highVarianceWarning).toBe(false);
+      expect(cfwP95Only.tailHighVarianceWarning).toBe(true);
+      expect(cfwP95Only.tailSpread?.p95.highVarianceWarning).toBe(true);
+      expect(cfwP95Only.simActiveTailSpread?.p95.highVarianceWarning).toBe(false);
+      expect(cfwP95Only.tailSpread?.p99.highVarianceWarning).toBe(false);
+      expect(cfwP95Only.simActiveTailSpread?.p99.highVarianceWarning).toBe(false);
+
+      // 4. [R63-8 R2] Mixed-threshold evaluation: combatFrameWorkMs.p95/p99 genuinely flagged at 12% (> 10%) while simActive.p95/p99 are 50% MUST NOT be silently dropped by formatComparableHighVarianceWarning
+      const cfwMixedTail: PercentileStats = { count: 1000, min: 1.0, avg: 2.0, p50: 2.0, p95: 6.72, p99: 8.96, max: 9.5 };
+      const simHighBoth: PercentileStats = { count: 500, min: 1.5, avg: 2.5, p50: 2.5, p95: 4.5, p99: 6.0, max: 8.5 };
+      const mixedTailRes = evaluateComparableMultiRunSpread(
+        [
+          makeHitstopRun(cfwLowP95, simBase),
+          makeHitstopRun(cfwLowP95, simBase),
+          makeHitstopRun(cfwMixedTail, simHighBoth),
+        ],
+        undefined,
+        { tailP95WarnThresholdRatio: 0.1, tailP99WarnThresholdRatio: 0.1 },
+      );
+      expect(mixedTailRes.comparable).toBe(true);
+      expect(mixedTailRes.tailSpread?.p95.highVarianceWarning).toBe(true);
+      expect(mixedTailRes.tailSpread?.p99.highVarianceWarning).toBe(true);
+      expect(mixedTailRes.simActiveTailSpread?.p95.highVarianceWarning).toBe(true);
+      expect(mixedTailRes.simActiveTailSpread?.p99.highVarianceWarning).toBe(true);
+      const mixedTailWarn = formatComparableHighVarianceWarning(mixedTailRes);
+      expect(mixedTailWarn).not.toBeNull();
+      expect(mixedTailWarn!).toContain('simActive.p95=50.0% (> 25%)');
+      expect(mixedTailWarn!).toContain('simActive.p99=50.0% (> 35%)');
+      expect(mixedTailWarn!).toContain('flagged metric(s): p95(spreadRatio=12.0%), p99(spreadRatio=12.0%)');
     });
   });
 });
