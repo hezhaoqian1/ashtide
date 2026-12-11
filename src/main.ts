@@ -29,6 +29,14 @@ export function createPhaserGameConfig(
     width: initialMetrics.backingWidth,
     height: initialMetrics.backingHeight,
     backgroundColor: '#181a1f',
+    // Ashtide never uses Phaser built-in PreFX/PostFX pipelines; disabling them skips compiling
+    // ~14 FX shaders and allocating ~69 unused WebGL RenderTarget FBOs during cold boot.
+    disablePreFX: true,
+    disablePostFX: true,
+    audio: {
+      noAudio: true,
+      disableWebAudio: true,
+    },
     fps: {
       // Disable Phaser's 10-frame rolling average delta smoother so a single frame hitch
       // cannot inflate subsequent frame deltas and shorten 340ms WCAG anti-strobe cooldowns

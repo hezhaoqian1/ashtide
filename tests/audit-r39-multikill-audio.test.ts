@@ -1069,10 +1069,11 @@ describe('R39-A Multi-Kill Sweep & Warder Barrier-Collapse Audio Feel', () => {
 
     // (a) Mid-batch suspend
     const susp = createHarness({ seed: 0x39a61 });
-    const origSuspOsc = susp.ctx.createOscillator.bind(susp.ctx);
-    vi.spyOn(susp.ctx, 'createOscillator').mockImplementationOnce(() => {
+    const origSuspTurretHit = susp.engine.playTurretHit.bind(susp.engine);
+    vi.spyOn(susp.engine, 'playTurretHit').mockImplementationOnce(() => {
+      const ok = origSuspTurretHit();
       susp.ctx.state = 'suspended';
-      return origSuspOsc();
+      return ok;
     });
     const suspSweepSpy = vi.spyOn(susp.engine, 'playMultiKillSweep');
     susp.engine.consumeSimEvents(midBatch);
@@ -1083,10 +1084,11 @@ describe('R39-A Multi-Kill Sweep & Warder Barrier-Collapse Audio Feel', () => {
 
     // (b) Mid-batch mute
     const mute = createHarness({ seed: 0x39a62 });
-    const origMuteOsc = mute.ctx.createOscillator.bind(mute.ctx);
-    vi.spyOn(mute.ctx, 'createOscillator').mockImplementationOnce(() => {
+    const origMuteTurretHit = mute.engine.playTurretHit.bind(mute.engine);
+    vi.spyOn(mute.engine, 'playTurretHit').mockImplementationOnce(() => {
+      const ok = origMuteTurretHit();
       mute.engine.setMuted(true);
-      return origMuteOsc();
+      return ok;
     });
     const muteSweepSpy = vi.spyOn(mute.engine, 'playMultiKillSweep');
     mute.engine.consumeSimEvents(midBatch);

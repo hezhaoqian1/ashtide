@@ -54,9 +54,9 @@ function makeHealthyInventory(): ArtifactEntry[] {
       sha256: '3'.repeat(64),
     },
     {
-      relativePath: 'assets/phaser-engine-BsEOJmsJ.js',
-      bytes: 394_093,
-      gzipBytes: 105_993,
+      relativePath: 'assets/phaser-engine-Dy-RQZkt.js',
+      bytes: 372_476,
+      gzipBytes: 98_400,
       sha256: '4'.repeat(64),
     },
     {
@@ -133,14 +133,14 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
       expect(report.ok).toBe(true);
       expect(report.violations).toEqual([]);
       expect(report.totalFiles).toBe(5);
-      expect(report.totalRawBytes).toBe(2_566_499);
-      expect(report.totalGzipBytes).toBe(717_993);
+      expect(report.totalRawBytes).toBe(2_544_882);
+      expect(report.totalGzipBytes).toBe(710_400);
       expect(report.zipBytes).toBe(726_728);
       expect(report.largestJsChunk?.path).toBe('assets/index-C58RBvYJ.js');
       expect(report.phaserChunk).toEqual({
-        path: 'assets/phaser-engine-BsEOJmsJ.js',
-        bytes: 394_093,
-        gzipBytes: 105_993,
+        path: 'assets/phaser-engine-Dy-RQZkt.js',
+        bytes: 372_476,
+        gzipBytes: 98_400,
         chunkCount: 1,
       });
       expect(report.indexHtmlBytes).toBe(8_425);
@@ -207,8 +207,9 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
       expect(formatted).toContain('[Ashtide Bundle Budget] FAIL');
       expect(formatted).toContain('Violations (7)');
 
-      // 1b. Regressing to Round-2 (~456 KB) or Round-1 (~528 KB) phaser-engine must fail the tightened 440 KiB guardrail
+      // 1b. Regressing to Round-3 (~394 KB), Round-2 (~456 KB), or Round-1 (~528 KB) phaser-engine must fail the tightened 384 KiB guardrail
       for (const [label, bytes, gzipBytes] of [
+        ['Round-3', 394_093, 105_993],
         ['Round-2', 455_530, 121_500],
         ['Round-1', 527_506, 138_970],
       ] as const) {
@@ -441,8 +442,8 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
         baselinePath: validBase,
       });
       expect(baseReport.ok).toBe(true);
-      expect(baseReport.baseline?.deltaTotalRawPct).toBeCloseTo(-0.2, 1);
-      expect(baseReport.baseline?.deltaTotalGzipPct).toBeCloseTo(1.9, 1);
+      expect(baseReport.baseline?.deltaTotalRawPct).toBeCloseTo(-1.1, 1);
+      expect(baseReport.baseline?.deltaTotalGzipPct).toBeCloseTo(0.8, 1);
 
       // [Audit e576ecf1 P3-1] Unconditional Windows junction / dir symlink check on baselinePath
       expect(() =>
