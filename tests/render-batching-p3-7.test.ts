@@ -1855,4 +1855,114 @@ describe('P3-7 AshtideScene live renderWorld parity & fillStyle batching reducti
       s.events.emit('shutdown');
     }
   });
+
+  it('[Commit #29 · rapid_stream 3-pass batching] collapses 60 rapid_stream & redline projectiles from 120-180 fillStyle switches to <=3 with strict casing<sheath<core painter order, Canvas2D parity & NaN guards', () => {
+    const { s, fxGfx } = createSceneHarness(false);
+    try {
+      const fx = fxGfx as WebGLRecordingGraphics;
+      // 1. Baseline empty frame
+      s.sim.projectiles = [];
+      s.renderWorld(1);
+      const baseCalls = fx.fillStyleCalls.length;
+      const baseTris = fx.triangles.length;
+
+      // 2. 60 homogeneous normal rapid_stream shots: 120 fillStyle -> 2 fillStyle (outer sheath + bright core)!
+      const normalShots = [];
+      for (let i = 0; i < 60; i += 1) {
+        normalShots.push({
+          id: 5000 + i,
+          x: ROAD_LEFT + 30 + (i % 10) * 40,
+          y: TOP_ENGAGE_Y + 60 + Math.floor(i / 10) * 80,
+          vx: 0,
+          vy: -640,
+          radius: 4,
+          damage: 18,
+          isCrit: false,
+          piercedCount: 0,
+          bouncedCount: 0,
+          inRedline: false,
+          isDeployableShot: false,
+          delivery: 'rapid_stream',
+        });
+      }
+      s.sim.projectiles = normalShots as unknown as SimState['projectiles'];
+      s.renderWorld(1);
+      expect(fx.nanCount).toBe(0);
+      expect(fx.strokePathCount).toBe(0);
+      expect(fx.triangles.length - baseTris, '60 normal shots emit 60*(2 outer + 2 core) = 240 tris').toBe(240);
+      expect(fx.fillStyleCalls.length - baseCalls, '60 normal rapid_stream shots collapse 120 fillStyle -> 2').toBe(2);
+
+      // 3. 60 redline rapid_stream shots: 180 fillStyle -> 3 fillStyle, AND ALL dark casings (0x0d1015) strictly before ALL outer sheaths (0xff451a) strictly before ALL bright cores (0xfde047)!
+      const redlineShots = normalShots.map((p, idx) => ({
+        ...p,
+        id: 6000 + idx,
+        inRedline: true,
+      }));
+      s.sim.projectiles = redlineShots as unknown as SimState['projectiles'];
+      s.renderWorld(1);
+      expect(fx.nanCount).toBe(0);
+      expect(fx.strokePathCount).toBe(0);
+      expect(fx.triangles.length - baseTris, '60 redline shots emit 60*(2 dark + 2 sheath + 2 core) = 360 tris').toBe(360);
+      expect(fx.fillStyleCalls.length - baseCalls, '60 redline rapid_stream shots collapse 180 fillStyle -> 3').toBe(3);
+
+      const darkTris = fx.triangles.filter((t) => t.color === 0x0d1015);
+      const sheathTris = fx.triangles.filter((t) => t.color === 0xff451a);
+      const coreTris = fx.triangles.filter((t) => t.color === 0xfde047);
+      expect(darkTris).toHaveLength(120);
+      expect(sheathTris).toHaveLength(120);
+      expect(coreTris).toHaveLength(120);
+      expect(
+        Math.max(...darkTris.map((t) => t.order)),
+        'ALL redline dark casings must paint strictly BEFORE ANY outer sheath (no neighbor notching)',
+      ).toBeLessThan(Math.min(...sheathTris.map((t) => t.order)));
+      expect(
+        Math.max(...sheathTris.map((t) => t.order)),
+        'ALL outer sheaths must paint strictly BEFORE ANY bright core',
+      ).toBeLessThan(Math.min(...coreTris.map((t) => t.order)));
+
+      // 4. Corrupted NaN/Infinity/off-highway projectiles emit 0 NaN & 0 extra fillStyle calls
+      s.sim.projectiles = [
+        { ...normalShots[0]!, id: 7001, x: Number.NaN, y: 400 },
+        { ...normalShots[0]!, id: 7002, x: 270, y: 400, vx: Number.POSITIVE_INFINITY, vy: -600 },
+        { ...normalShots[0]!, id: 7003, x: -200, y: 400, inRedline: true },
+      ] as unknown as SimState['projectiles'];
+      s.renderWorld(1);
+      expect(fx.nanCount, 'corrupted NaN/Infinity projectiles emit 0 NaN').toBe(0);
+      expect(fx.fillStyleCalls.length - baseCalls, 'corrupted/off-highway projectiles emit 0 extra fillStyle').toBe(0);
+      expect(fx.triangles.length - baseTris, 'corrupted/off-highway projectiles emit 0 triangles').toBe(0);
+    } finally {
+      s.events.emit('shutdown');
+    }
+
+    // 5. Canvas2D parity + >128 capacity growth (160 shots, zero crash, 0 strokePath, 0 NaN)
+    const { s: s2d, fxGfx: fx2dGfx } = createSceneHarness(true);
+    try {
+      const fx2d = fx2dGfx as Canvas2DRecordingGraphics;
+      const manyShots = [];
+      for (let i = 0; i < 160; i += 1) {
+        manyShots.push({
+          id: 8000 + i,
+          x: ROAD_LEFT + 30 + (i % 10) * 40,
+          y: TOP_ENGAGE_Y + 40 + Math.floor(i / 10) * 42,
+          vx: 0,
+          vy: -640,
+          radius: 4,
+          damage: 18,
+          isCrit: i % 5 === 0,
+          piercedCount: 0,
+          bouncedCount: i % 7 === 0 ? 1 : 0,
+          inRedline: i % 2 === 0,
+          isDeployableShot: false,
+          delivery: 'rapid_stream',
+        });
+      }
+      s2d.sim.projectiles = manyShots as unknown as SimState['projectiles'];
+      s2d.renderWorld(1);
+      expect(fx2d.nanCount).toBe(0);
+      expect(fx2d.ops.filter((o) => o.kind === 'strokePath')).toHaveLength(0);
+      expect(fx2d.ops.filter((o) => o.kind === 'fillPath').length).toBeGreaterThanOrEqual(160 * 2);
+    } finally {
+      s2d.events.emit('shutdown');
+    }
+  });
 });

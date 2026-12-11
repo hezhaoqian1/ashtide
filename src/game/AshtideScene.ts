@@ -3775,6 +3775,19 @@ export class AshtideScene extends Phaser.Scene {
     maxY: DEFENSE_LINE_Y,
   };
   private readonly fillStyleBatchScratch = createFillStyleBatchScratch();
+  private rapidProjCap = 128;
+  private rapidProjTailX = new Float64Array(128);
+  private rapidProjTailY = new Float64Array(128);
+  private rapidProjHeadX = new Float64Array(128);
+  private rapidProjHeadY = new Float64Array(128);
+  private rapidProjCoreTailX = new Float64Array(128);
+  private rapidProjCoreTailY = new Float64Array(128);
+  private rapidProjOuterW = new Float64Array(128);
+  private rapidProjCoreW = new Float64Array(128);
+  private rapidProjOuterAlpha = new Float64Array(128);
+  private rapidProjOuterColor = new Uint32Array(128);
+  private rapidProjCoreColor = new Uint32Array(128);
+  private rapidProjRedline = new Uint8Array(128);
   private readonly aliveIdScratch = new DenseIntKeySet(128);
   private readonly idStringCache = new Map<number, string>();
   private idCachePruneFrames = 0;
@@ -19523,7 +19536,70 @@ export class AshtideScene extends Phaser.Scene {
     if (!suppressClimaxOutroProjectiles) {
     const projRedlineState = this.sampleThrottleRedlineState();
     this.syncRedlineProjectiles(projRedlineState.projectileRedlineBoost);
-    for (let i = 0; i < this.sim.projectiles.length; i += 1) {
+    const projCount = this.sim.projectiles.length;
+    if (projCount > this.rapidProjCap) {
+      let nextCap = this.rapidProjCap;
+      while (nextCap < projCount) {
+        nextCap *= 2;
+      }
+      this.rapidProjCap = nextCap;
+      this.rapidProjTailX = new Float64Array(nextCap);
+      this.rapidProjTailY = new Float64Array(nextCap);
+      this.rapidProjHeadX = new Float64Array(nextCap);
+      this.rapidProjHeadY = new Float64Array(nextCap);
+      this.rapidProjCoreTailX = new Float64Array(nextCap);
+      this.rapidProjCoreTailY = new Float64Array(nextCap);
+      this.rapidProjOuterW = new Float64Array(nextCap);
+      this.rapidProjCoreW = new Float64Array(nextCap);
+      this.rapidProjOuterAlpha = new Float64Array(nextCap);
+      this.rapidProjOuterColor = new Uint32Array(nextCap);
+      this.rapidProjCoreColor = new Uint32Array(nextCap);
+      this.rapidProjRedline = new Uint8Array(nextCap);
+    }
+    const deployOuterColor = flashVisible
+      ? lerpColor(0x34b8a3, 0x4de0c8, worldFlashIntensity)
+      : 0x34b8a3;
+    const bounceOuterColor = flashVisible
+      ? lerpColor(0x68c4e4, 0x7dd3fc, worldFlashIntensity)
+      : 0x68c4e4;
+    const redlineOuterColor = flashVisible ? 0xff451a : 0xe85a2b;
+    const deployOuterAlpha = flashVisible ? 0.86 + 0.1 * worldFlashIntensity : 0.86;
+    const bounceOuterAlpha = flashVisible ? 0.84 + 0.12 * worldFlashIntensity : 0.84;
+    const normalOuterAlpha = flashVisible ? 0.74 + 0.14 * worldFlashIntensity : 0.74;
+    const deployCoreColor = flashVisible
+      ? lerpColor(0x63c7b5, 0xd8fff6, worldFlashIntensity)
+      : 0x63c7b5;
+    const bounceCoreColor = flashVisible
+      ? lerpColor(0x7dd3fc, 0xe0f2fe, worldFlashIntensity)
+      : 0x7dd3fc;
+    const redlineCritCoreColor = flashVisible
+      ? lerpColor(0xfbbf24, 0xfffbeb, worldFlashIntensity)
+      : 0xfbbf24;
+    const redlineNormCoreColor = flashVisible
+      ? lerpColor(0xf59e0b, 0xfde047, worldFlashIntensity)
+      : 0xf59e0b;
+    const normalCritCoreColor = flashVisible
+      ? lerpColor(0xeab308, 0xfef08a, worldFlashIntensity)
+      : 0xeab308;
+    const normalCoreColor = flashVisible
+      ? lerpColor(0xd9cbb5, 0xffffff, worldFlashIntensity)
+      : 0xd9cbb5;
+    const coreAlpha = flashVisible ? 0.82 + 0.16 * worldFlashIntensity : 0.82;
+    const rTailX = this.rapidProjTailX;
+    const rTailY = this.rapidProjTailY;
+    const rHeadX = this.rapidProjHeadX;
+    const rHeadY = this.rapidProjHeadY;
+    const rCoreTailX = this.rapidProjCoreTailX;
+    const rCoreTailY = this.rapidProjCoreTailY;
+    const rOuterW = this.rapidProjOuterW;
+    const rCoreW = this.rapidProjCoreW;
+    const rOuterAlpha = this.rapidProjOuterAlpha;
+    const rOuterColor = this.rapidProjOuterColor;
+    const rCoreColor = this.rapidProjCoreColor;
+    const rRedline = this.rapidProjRedline;
+    let rapidCount = 0;
+    let anyRedline = false;
+    for (let i = 0; i < projCount; i += 1) {
       const p = this.sim.projectiles[i]!;
       const pos = this.renderInterp.getProjectilePos(p, renderAlpha, this.interpPosScratch);
       const px = pos.x;
@@ -19563,7 +19639,21 @@ export class AshtideScene extends Phaser.Scene {
         );
         continue;
       }
-      const speed = Math.hypot(p.vx, p.vy) || 1;
+      if (
+        !Number.isFinite(px) ||
+        !Number.isFinite(py) ||
+        !Number.isFinite(p.vx) ||
+        !Number.isFinite(p.vy) ||
+        !Number.isFinite(p.radius) ||
+        !(p.radius > 0)
+      ) {
+        continue;
+      }
+      const rawSpeed = Math.hypot(p.vx, p.vy);
+      if (!Number.isFinite(rawSpeed)) {
+        continue;
+      }
+      const speed = rawSpeed > 0 ? rawSpeed : 1;
       const nx = p.vx / speed;
       const ny = p.vy / speed;
       const isBounced = p.bouncedCount > 0;
@@ -19580,27 +19670,23 @@ export class AshtideScene extends Phaser.Scene {
             : isBounced
               ? 28
               : 22;
-      const tailX = px - nx * tailLen;
-      const tailY = py - ny * tailLen;
-
-      // Outer tracer glow + bright core head (2 quads, zero earcut / batchLine)
       const tipR = (p.isCrit ? p.radius * 0.9 : p.radius * 0.7) * (isRedlineShot ? 1.25 : 1);
-      const headX = px + nx * tipR * 1.1;
-      const headY = py + ny * tipR * 1.1;
-      const outerColor = isDeployableShot
-        ? flashVisible
-          ? lerpColor(0x34b8a3, 0x4de0c8, worldFlashIntensity)
-          : 0x34b8a3
+      const coreTailLen = tailLen * (isRedlineShot ? 0.65 : 0.55);
+      const slot = rapidCount;
+      rTailX[slot] = px - nx * tailLen;
+      rTailY[slot] = py - ny * tailLen;
+      rHeadX[slot] = px + nx * tipR * 1.1;
+      rHeadY[slot] = py + ny * tipR * 1.1;
+      rCoreTailX[slot] = px - nx * coreTailLen;
+      rCoreTailY[slot] = py - ny * coreTailLen;
+      rOuterColor[slot] = isDeployableShot
+        ? deployOuterColor
         : isBounced
-          ? flashVisible
-            ? lerpColor(0x68c4e4, 0x7dd3fc, worldFlashIntensity)
-            : 0x68c4e4
+          ? bounceOuterColor
           : isRedlineShot
-            ? flashVisible
-              ? 0xff451a
-              : 0xe85a2b
+            ? redlineOuterColor
             : 0xfbbf24;
-      const outerWidth = isDeployableShot
+      rOuterW[slot] = isDeployableShot
         ? 4.4
         : isRedlineShot
           ? p.isCrit
@@ -19615,46 +19701,14 @@ export class AshtideScene extends Phaser.Scene {
             : p.isCrit
               ? 6
               : 4;
-      const outerAlpha = isDeployableShot
-        ? flashVisible
-          ? 0.86 + 0.1 * worldFlashIntensity
-          : 0.86
+      rOuterAlpha[slot] = isDeployableShot
+        ? deployOuterAlpha
         : isBounced
-          ? flashVisible
-            ? 0.84 + 0.12 * worldFlashIntensity
-            : 0.84
+          ? bounceOuterAlpha
           : isRedlineShot
             ? 0.86
-            : flashVisible
-              ? 0.74 + 0.14 * worldFlashIntensity
-              : 0.74;
-      if (isRedlineShot) {
-        // Dark tail casing beneath fiery crimson-orange redline sheath lifts WCAG CR >= 4.06:1 over 2x Bulwark aura & #bc8025
-        fillThickLineFast(
-          fx,
-          tailX,
-          tailY,
-          headX,
-          headY,
-          outerWidth + 2.4,
-          0x0d1015,
-          0.9,
-          WORLD_PROJECTILE_CLIP_BOUNDS,
-        );
-      }
-      fillThickLineFast(
-        fx,
-        tailX,
-        tailY,
-        headX,
-        headY,
-        outerWidth,
-        outerColor,
-        outerAlpha,
-        WORLD_PROJECTILE_CLIP_BOUNDS,
-      );
-
-      const coreWidth = isDeployableShot
+            : normalOuterAlpha;
+      rCoreW[slot] = isDeployableShot
         ? 2.4
         : isRedlineShot
           ? p.isCrit
@@ -19665,41 +19719,74 @@ export class AshtideScene extends Phaser.Scene {
             : isBounced
               ? 2.8
               : 2.4;
-      const coreColor = isDeployableShot
-        ? flashVisible
-          ? lerpColor(0x63c7b5, 0xd8fff6, worldFlashIntensity)
-          : 0x63c7b5
+      rCoreColor[slot] = isDeployableShot
+        ? deployCoreColor
         : isBounced
-          ? flashVisible
-            ? lerpColor(0x7dd3fc, 0xe0f2fe, worldFlashIntensity)
-            : 0x7dd3fc
+          ? bounceCoreColor
           : isRedlineShot
             ? p.isCrit
-              ? flashVisible
-                ? lerpColor(0xfbbf24, 0xfffbeb, worldFlashIntensity)
-                : 0xfbbf24
-              : flashVisible
-                ? lerpColor(0xf59e0b, 0xfde047, worldFlashIntensity)
-                : 0xf59e0b
+              ? redlineCritCoreColor
+              : redlineNormCoreColor
             : p.isCrit
-              ? flashVisible
-                ? lerpColor(0xeab308, 0xfef08a, worldFlashIntensity)
-                : 0xeab308
-              : flashVisible
-                ? lerpColor(0xd9cbb5, 0xffffff, worldFlashIntensity)
-                : 0xd9cbb5;
-      const coreAlpha = flashVisible ? 0.82 + 0.16 * worldFlashIntensity : 0.82;
-      fillThickLineFast(
-        fx,
-        px - nx * (tailLen * (isRedlineShot ? 0.65 : 0.55)),
-        py - ny * (tailLen * (isRedlineShot ? 0.65 : 0.55)),
-        headX,
-        headY,
-        coreWidth,
-        coreColor,
-        coreAlpha,
-        WORLD_PROJECTILE_CLIP_BOUNDS,
-      );
+              ? normalCritCoreColor
+              : normalCoreColor;
+      rRedline[slot] = isRedlineShot ? 1 : 0;
+      if (isRedlineShot) {
+        anyRedline = true;
+      }
+      rapidCount = slot + 1;
+    }
+    if (rapidCount > 0) {
+      // Three-pass batched rapid_stream rendering: ALL redline dark casings -> ALL outer sheaths -> ALL bright cores.
+      // Eliminates dark-casing neighbor notching across adjacent rapid-fire cores and collapses 120-180 fillStyle switches -> <=3!
+      const projBatch = this.fillStyleBatchScratch;
+      resetFillStyleBatch(projBatch);
+      if (anyRedline) {
+        for (let i = 0; i < rapidCount; i += 1) {
+          if (rRedline[i] === 1) {
+            fillThickLineBatched(
+              fx,
+              rTailX[i]!,
+              rTailY[i]!,
+              rHeadX[i]!,
+              rHeadY[i]!,
+              rOuterW[i]! + 2.4,
+              0x0d1015,
+              0.9,
+              projBatch,
+              WORLD_PROJECTILE_CLIP_BOUNDS,
+            );
+          }
+        }
+      }
+      for (let i = 0; i < rapidCount; i += 1) {
+        fillThickLineBatched(
+          fx,
+          rTailX[i]!,
+          rTailY[i]!,
+          rHeadX[i]!,
+          rHeadY[i]!,
+          rOuterW[i]!,
+          rOuterColor[i]!,
+          rOuterAlpha[i]!,
+          projBatch,
+          WORLD_PROJECTILE_CLIP_BOUNDS,
+        );
+      }
+      for (let i = 0; i < rapidCount; i += 1) {
+        fillThickLineBatched(
+          fx,
+          rCoreTailX[i]!,
+          rCoreTailY[i]!,
+          rHeadX[i]!,
+          rHeadY[i]!,
+          rCoreW[i]!,
+          rCoreColor[i]!,
+          coreAlpha,
+          projBatch,
+          WORLD_PROJECTILE_CLIP_BOUNDS,
+        );
+      }
     }
     }
 
