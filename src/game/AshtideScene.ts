@@ -23724,6 +23724,30 @@ export class AshtideScene extends Phaser.Scene {
           ? `产热+${heatAddPct}%·≤${cryoMaxPct}%伤+${dmgAddPct}%｜可断冲锋`
           : `单发产热 +${heatAddPct}%，热量≤${cryoMaxPct}% 伤害 +${dmgAddPct}%`;
       }
+      if (phaseDef.ruleOverride.kind === 'redline_brinkmanship') {
+        const rawColdThreshold = this.sim?.cardMods?.coldBoreColdThreshold;
+        const coldThreshold =
+          typeof rawColdThreshold === 'number' && Number.isFinite(rawColdThreshold)
+            ? clamp(rawColdThreshold, 0, 100)
+            : 0;
+        if (coldThreshold > 0) {
+          const coldPct = Math.round(coldThreshold);
+          const hotPct = Math.round(
+            clamp(
+              Number.isFinite(phaseDef.ruleOverride.heatThresholdRatio)
+                ? phaseDef.ruleOverride.heatThresholdRatio
+                : 0.5,
+              0,
+              1,
+            ) * 100,
+          );
+          const heatAddPct = Math.round((phaseDef.ruleOverride.heatPerShotMultiplier - 1) * 100);
+          const dmgAddPct = Math.round(phaseDef.ruleOverride.hotDamageBonusRatio * 100);
+          return pressureKind === 'lunge_surge'
+            ? `产热+${heatAddPct}%·≤${coldPct}%/≥${hotPct}%伤+${dmgAddPct}%｜可断冲锋`
+            : `单发产热 +${heatAddPct}%，热量≤${coldPct}%/≥${hotPct}% 伤害 +${dmgAddPct}%`;
+        }
+      }
       if (pressureKind === 'lunge_surge') {
         return '产热+18%·≥50%伤+50%｜可断冲锋';
       }
@@ -23944,8 +23968,9 @@ export class AshtideScene extends Phaser.Scene {
     }
     const bossWarn = this.bossPresentation.getState().warning;
     const bossWarnVisible = bossWarn.warningActive && bossWarn.bannerAlpha > 0.02;
-    const warnPlateTop = bossWarnVisible ? Math.floor(216 + bossWarn.bannerSlideOffsetY) : 0;
-    const warnPlateBottom = bossWarnVisible ? Math.ceil(216 + bossWarn.bannerSlideOffsetY + 68) : 0;
+    const bossWarnSlideY = this.isReducedMotionActive() ? 0 : bossWarn.bannerSlideOffsetY;
+    const warnPlateTop = bossWarnVisible ? Math.floor(216 + bossWarnSlideY) : 0;
+    const warnPlateBottom = bossWarnVisible ? Math.ceil(216 + bossWarnSlideY + 68) : 0;
     const warnRejectMinY = Math.min(202, warnPlateTop - SWEEP_CALLOUT_HALF_H);
     const warnRejectMaxY = Math.max(298, warnPlateBottom + SWEEP_CALLOUT_HALF_H);
     const bannerBottom = this.getBannerPlateBottomY();
@@ -30665,9 +30690,10 @@ export class AshtideScene extends Phaser.Scene {
         const activeBossWarn = this.bossPresentation.getState().warning;
         const bossWarnVisible =
           activeBossWarn.warningActive && activeBossWarn.bannerAlpha > 0.02;
+        const activeBossWarnSlideY = worldReducedMotion ? 0 : activeBossWarn.bannerSlideOffsetY;
         const warnAvoidTop = Math.min(
           202,
-          Math.floor(216 + activeBossWarn.bannerSlideOffsetY) - 14,
+          Math.floor(216 + activeBossWarnSlideY) - 14,
         );
         const hintActive =
           this.onboardingHintMs > 0 &&
@@ -31570,7 +31596,9 @@ export class AshtideScene extends Phaser.Scene {
         bossState.warning.warningActive &&
         bossState.warning.bannerAlpha > 0.02;
       const warnPlateBottom = warnBannerVis
-        ? Math.ceil(216 + bossState.warning.bannerSlideOffsetY + 68)
+        ? Math.ceil(
+            216 + (this.isReducedMotionActive() ? 0 : bossState.warning.bannerSlideOffsetY) + 68,
+          )
         : 0;
       const barVisible = bossState.bar.visible && bossState.bar.alpha > 0.01;
       const lawBadgeActive = !holdingClimaxBarDrain && barVisible && activeLaw !== null;
@@ -39854,7 +39882,7 @@ export class AshtideScene extends Phaser.Scene {
       !this.armoryOpen &&
       this.lastReticleValid
     ) {
-      const warnBoxY = 216 + hudBossWarn.bannerSlideOffsetY;
+      const warnBoxY = 216 + (hudReducedMotion ? 0 : hudBossWarn.bannerSlideOffsetY);
       const cam = this.cameras?.main;
       const hudRx = this.lastReticleX - (cam?.scrollX ?? 0);
       const hudRy = this.lastReticleY - (cam?.scrollY ?? 0);
@@ -39863,7 +39891,7 @@ export class AshtideScene extends Phaser.Scene {
         !turret.overheated &&
         this.sim.phase === 'combat' &&
         !this.armoryOpen &&
-        !this.isReducedMotionActive() &&
+        !hudReducedMotion &&
         Number.isFinite(this.lastReticleRecoilKickPx) &&
         this.lastReticleRecoilKickPx > 0
           ? Math.min(this.lastReticleRecoilKickPx, RETICLE_RECOIL_HARD_CAP_PX)
@@ -39877,53 +39905,15 @@ export class AshtideScene extends Phaser.Scene {
       ) {
         const ghostColor = this.lastReticleColor;
         const ghostAlpha = turret.overheated ? 0.92 : 0.86;
-        if (hudFastPath) {
-          drawPrecomputedRingFast(g, hudRx, hudRy, 10, 20, 3.2, 0x090b10, 0.88);
-          g.fillStyle(0x090b10, 0.88);
-          g.fillRect(hudRx - 15.5 - hudKick, hudRy - 1.6, 10, 3.2);
-          g.fillRect(hudRx + 5.5 + hudKick, hudRy - 1.6, 10, 3.2);
-          g.fillRect(hudRx - 1.6, hudRy - 15.5 - hudKick, 3.2, 10);
-          g.fillRect(hudRx - 1.6, hudRy + 5.5 + hudKick, 3.2, 10);
-
-          drawPrecomputedRingFast(g, hudRx, hudRy, 10, 20, 1.6, ghostColor, ghostAlpha);
-          g.fillStyle(ghostColor, ghostAlpha);
-          g.fillRect(hudRx - 15 - hudKick, hudRy - 0.8, 9, 1.6);
-          g.fillRect(hudRx + 6 + hudKick, hudRy - 0.8, 9, 1.6);
-          g.fillRect(hudRx - 0.8, hudRy - 15 - hudKick, 1.6, 9);
-          g.fillRect(hudRx - 0.8, hudRy + 6 + hudKick, 1.6, 9);
-        } else {
-          g.lineStyle(3.2, 0x090b10, 0.88);
-          strokePolyRing(g, hudRx, hudRy, 10, 20);
-          g.beginPath();
-          g.moveTo(hudRx - 15.5 - hudKick, hudRy);
-          g.lineTo(hudRx - 5.5 - hudKick, hudRy);
-          g.moveTo(hudRx + 5.5 + hudKick, hudRy);
-          g.lineTo(hudRx + 15.5 + hudKick, hudRy);
-          g.moveTo(hudRx, hudRy - 15.5 - hudKick);
-          g.lineTo(hudRx, hudRy - 5.5 - hudKick);
-          g.moveTo(hudRx, hudRy + 5.5 + hudKick);
-          g.lineTo(hudRx, hudRy + 15.5 + hudKick);
-          g.strokePath();
-
-          g.lineStyle(1.6, ghostColor, ghostAlpha);
-          strokePolyRing(g, hudRx, hudRy, 10, 20);
-          g.beginPath();
-          g.moveTo(hudRx - 15 - hudKick, hudRy);
-          g.lineTo(hudRx - 6 - hudKick, hudRy);
-          g.moveTo(hudRx + 6 + hudKick, hudRy);
-          g.lineTo(hudRx + 15 + hudKick, hudRy);
-          g.moveTo(hudRx, hudRy - 15 - hudKick);
-          g.lineTo(hudRx, hudRy - 6 - hudKick);
-          g.moveTo(hudRx, hudRy + 6 + hudKick);
-          g.lineTo(hudRx, hudRy + 15 + hudKick);
-          g.strokePath();
-        }
-
+        let coolProgress = 0;
+        let arcColor = 0xef4444;
+        let lockCrossColor = 0xe66a6a;
+        let lockCrossAlpha = 0.86;
         if (turret.overheated) {
           const heatRatio =
             turret.spec.maxHeat > 0 ? clamp(turret.heat / turret.spec.maxHeat, 0, 1) : 0;
           const unlockRatio = clamp(turret.spec.overheatUnlockRatio, 0, 0.99);
-          const coolProgress = clamp(
+          coolProgress = clamp(
             (heatRatio - unlockRatio) / Math.max(0.01, 1 - unlockRatio),
             0,
             1,
@@ -39931,12 +39921,35 @@ export class AshtideScene extends Phaser.Scene {
           const pulse = uiFlashVisible
             ? (0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS)) * uiFi
             : 0;
-          const lockCrossColor = uiFlashVisible ? lerpColor(0xe66a6a, 0xff7a7a, uiFi) : 0xe66a6a;
-          const lockCrossAlpha = 0.86 + 0.12 * uiFi;
-          if (hudFastPath) {
+          arcColor = lerpColor(0xef4444, 0xff8080, pulse * 0.55);
+          lockCrossColor = uiFlashVisible ? lerpColor(0xe66a6a, 0xff7a7a, uiFi) : 0xe66a6a;
+          lockCrossAlpha = 0.86 + 0.12 * uiFi;
+        }
+        // Strict 2-Pass: Pass-1 emits ALL 0x090b10 dark backings (base reticle + overheat ring/lock cross),
+        // Pass-2 emits ALL bright foregrounds (zero darkAfterBright, zero strokePath/GC on WebGL).
+        if (hudFastPath) {
+          // Pass-1: dark backings
+          drawPrecomputedRingFast(g, hudRx, hudRy, 10, 20, 3.2, 0x090b10, 0.88);
+          g.fillStyle(0x090b10, 0.88);
+          g.fillRect(hudRx - 15.5 - hudKick, hudRy - 1.6, 10, 3.2);
+          g.fillRect(hudRx + 5.5 + hudKick, hudRy - 1.6, 10, 3.2);
+          g.fillRect(hudRx - 1.6, hudRy - 15.5 - hudKick, 3.2, 10);
+          g.fillRect(hudRx - 1.6, hudRy + 5.5 + hudKick, 3.2, 10);
+          if (turret.overheated) {
             drawPrecomputedRingFast(g, hudRx, hudRy, 18, 24, 5, 0x090b10, 0.88);
+            fillThickLineFast(g, hudRx - 5.5, hudRy - 5.5, hudRx + 5.5, hudRy + 5.5, 4, 0x090b10, 0.92);
+            fillThickLineFast(g, hudRx + 5.5, hudRy - 5.5, hudRx - 5.5, hudRy + 5.5, 4, 0x090b10, 0.92);
+          }
+
+          // Pass-2: bright foregrounds
+          drawPrecomputedRingFast(g, hudRx, hudRy, 10, 20, 1.6, ghostColor, ghostAlpha);
+          g.fillStyle(ghostColor, ghostAlpha);
+          g.fillRect(hudRx - 15 - hudKick, hudRy - 0.8, 9, 1.6);
+          g.fillRect(hudRx + 6 + hudKick, hudRy - 0.8, 9, 1.6);
+          g.fillRect(hudRx - 0.8, hudRy - 15 - hudKick, 1.6, 9);
+          g.fillRect(hudRx - 0.8, hudRy + 6 + hudKick, 1.6, 9);
+          if (turret.overheated) {
             if (coolProgress > 0.004) {
-              const arcColor = lerpColor(0xef4444, 0xff8080, pulse * 0.55);
               if (coolProgress >= 0.995) {
                 drawPrecomputedRingFast(g, hudRx, hudRy, 18, 24, 4, arcColor, 0.98);
               } else {
@@ -39954,15 +39967,50 @@ export class AshtideScene extends Phaser.Scene {
                 );
               }
             }
-            fillThickLineFast(g, hudRx - 5.5, hudRy - 5.5, hudRx + 5.5, hudRy + 5.5, 4, 0x090b10, 0.92);
-            fillThickLineFast(g, hudRx + 5.5, hudRy - 5.5, hudRx - 5.5, hudRy + 5.5, 4, 0x090b10, 0.92);
             fillThickLineFast(g, hudRx - 5, hudRy - 5, hudRx + 5, hudRy + 5, 2, lockCrossColor, lockCrossAlpha);
             fillThickLineFast(g, hudRx + 5, hudRy - 5, hudRx - 5, hudRy + 5, 2, lockCrossColor, lockCrossAlpha);
-          } else {
+          }
+        } else {
+          // Pass-1: dark backings
+          g.lineStyle(3.2, 0x090b10, 0.88);
+          strokePolyRing(g, hudRx, hudRy, 10, 20);
+          g.beginPath();
+          g.moveTo(hudRx - 15.5 - hudKick, hudRy);
+          g.lineTo(hudRx - 5.5 - hudKick, hudRy);
+          g.moveTo(hudRx + 5.5 + hudKick, hudRy);
+          g.lineTo(hudRx + 15.5 + hudKick, hudRy);
+          g.moveTo(hudRx, hudRy - 15.5 - hudKick);
+          g.lineTo(hudRx, hudRy - 5.5 - hudKick);
+          g.moveTo(hudRx, hudRy + 5.5 + hudKick);
+          g.lineTo(hudRx, hudRy + 15.5 + hudKick);
+          g.strokePath();
+          if (turret.overheated) {
             g.lineStyle(5, 0x090b10, 0.88);
             strokePolyRing(g, hudRx, hudRy, 18, 24);
+            g.lineStyle(4, 0x090b10, 0.92);
+            g.beginPath();
+            g.moveTo(hudRx - 5.5, hudRy - 5.5);
+            g.lineTo(hudRx + 5.5, hudRy + 5.5);
+            g.moveTo(hudRx + 5.5, hudRy - 5.5);
+            g.lineTo(hudRx - 5.5, hudRy + 5.5);
+            g.strokePath();
+          }
+
+          // Pass-2: bright foregrounds
+          g.lineStyle(1.6, ghostColor, ghostAlpha);
+          strokePolyRing(g, hudRx, hudRy, 10, 20);
+          g.beginPath();
+          g.moveTo(hudRx - 15 - hudKick, hudRy);
+          g.lineTo(hudRx - 6 - hudKick, hudRy);
+          g.moveTo(hudRx + 6 + hudKick, hudRy);
+          g.lineTo(hudRx + 15 + hudKick, hudRy);
+          g.moveTo(hudRx, hudRy - 15 - hudKick);
+          g.lineTo(hudRx, hudRy - 6 - hudKick);
+          g.moveTo(hudRx, hudRy + 6 + hudKick);
+          g.lineTo(hudRx, hudRy + 15 + hudKick);
+          g.strokePath();
+          if (turret.overheated) {
             if (coolProgress > 0.004) {
-              const arcColor = lerpColor(0xef4444, 0xff8080, pulse * 0.55);
               g.lineStyle(4, arcColor, 0.98);
               if (coolProgress >= 0.995) {
                 strokePolyRing(g, hudRx, hudRy, 18, 24);
@@ -39978,13 +40026,6 @@ export class AshtideScene extends Phaser.Scene {
                 );
               }
             }
-            g.lineStyle(4, 0x090b10, 0.92);
-            g.beginPath();
-            g.moveTo(hudRx - 5.5, hudRy - 5.5);
-            g.lineTo(hudRx + 5.5, hudRy + 5.5);
-            g.moveTo(hudRx + 5.5, hudRy - 5.5);
-            g.lineTo(hudRx - 5.5, hudRy + 5.5);
-            g.strokePath();
             g.lineStyle(2, lockCrossColor, lockCrossAlpha);
             g.beginPath();
             g.moveTo(hudRx - 5, hudRy - 5);
@@ -41656,14 +41697,26 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private isLaw3RedlineBrinkmanshipHot(heatRatio: number, thresholdRatio: number): boolean {
+    if (!Number.isFinite(heatRatio)) {
+      return false;
+    }
+    const clampedHeatRatio = clamp(heatRatio, 0, 1);
     if (this.sim.expansionMods?.hasCryoInversion === true) {
       const cryoMax = Number.isFinite(this.sim.turret.redlineMaxRatio)
         ? clamp(this.sim.turret.redlineMaxRatio, 0, 1)
         : 0.35;
-      return heatRatio <= cryoMax + 1e-9;
+      return clampedHeatRatio <= cryoMax + 1e-9;
+    }
+    const rawColdThreshold = this.sim.cardMods?.coldBoreColdThreshold;
+    const coldThreshold =
+      typeof rawColdThreshold === 'number' && Number.isFinite(rawColdThreshold)
+        ? clamp(rawColdThreshold, 0, 100)
+        : 0;
+    if (coldThreshold > 0 && clampedHeatRatio * 100 <= coldThreshold + 1e-6) {
+      return true;
     }
     const safeThresh = clamp(Number.isFinite(thresholdRatio) ? thresholdRatio : 0.5, 0, 1);
-    return heatRatio >= safeThresh - 1e-9;
+    return clampedHeatRatio >= safeThresh - 1e-9;
   }
 
   private computeEffectiveNetHeatPerSec(): number {
@@ -42249,12 +42302,12 @@ export class AshtideScene extends Phaser.Scene {
     g.fillStyle(downEnabled ? 0xf4efe6 : downPressed ? 0x9aa6b8 : 0x8490a3, 1);
     g.fillRect(layout.down.x + layout.down.w * 0.5 - 6, layout.down.y + layout.down.h * 0.5 - 1.2, 12, 2.4);
 
-    // Center 4-pip tier readout badge (unlit pips 0x606c80 = 3.35:1 over #141820; pressed unlit 0x8896ad >= 3.44:1 over #1e2634 + 14% tier tint)
+    // Center 4-pip tier readout badge (unlit pips 0x606c80 = 3.35:1 over #141820; flash boost 0x606c80->0x8896ad >= 3.30:1 over peak 20.8% tier tint; pressed 0x8896ad >= 3.44:1)
     const badgeSwitchFlashAlpha =
       uiFlashVisible && Number.isFinite(state.switchFlashAlpha)
         ? clamp(state.switchFlashAlpha, 0, 0.65)
         : 0;
-    const switchFlashNorm = badgeSwitchFlashAlpha / 0.65;
+    const switchFlashNorm = clamp(badgeSwitchFlashAlpha / 0.65, 0, 1);
     g.fillStyle(badgePressed ? 0x1e2634 : 0x141820, badgePressed ? 0.98 : 0.94);
     g.fillRect(layout.badge.x, layout.badge.y, layout.badge.w, layout.badge.h);
     if (badgePressed) {
@@ -42281,9 +42334,14 @@ export class AshtideScene extends Phaser.Scene {
     const totalPipW = 4 * pipW + 3 * pipGap;
     const pipX0 = layout.badge.x + (layout.badge.w - totalPipW) * 0.5;
     const pipY = layout.badge.y + layout.badge.h - 8;
+    const unlitPipColor = badgePressed
+      ? 0x8896ad
+      : badgeSwitchFlashAlpha > 0
+        ? lerpColorMonotonic(0x606c80, 0x8896ad, switchFlashNorm)
+        : 0x606c80;
     for (let i = 0; i < 4; i += 1) {
       const lit = i <= state.tier;
-      g.fillStyle(lit ? state.turretTierColor : badgePressed ? 0x8896ad : 0x606c80, 1);
+      g.fillStyle(lit ? state.turretTierColor : unlitPipColor, 1);
       g.fillRect(pipX0 + i * (pipW + pipGap), pipY, pipW, 4);
     }
     this.setTextIfChanged(this.throttleTierLabel, state.tierLabel);
@@ -44607,7 +44665,8 @@ export class AshtideScene extends Phaser.Scene {
         }
 
         if (this.bossLawBadgeLabel) {
-          // Integer dirty key (zero 60Hz string allocation): bits [cryoMaxPct(0..100) | cryoInv(0..1) | imminentReason(0..2) | imminentLaw(0..3) | kind(1..3) | law3State(0..2) | fiStep(0..20)]
+          // Integer dirty key (zero 60Hz string allocation, strictly 31-bit non-negative):
+          // bits [coldBoreLaw3(0..1) | law3ColdPct(0..100) | cryoInv(0..1) | imminentReason(0..2) | imminentLaw(0..3) | kind(1..3) | law3State(0..2) | fiStep(0..20)]
           const lawKindCode =
             activeLaw.kind === 'thermal_suppression'
               ? 1
@@ -44632,6 +44691,18 @@ export class AshtideScene extends Phaser.Scene {
                   : 0.35) * 100,
               )
             : 0;
+          const rawColdBoreThreshold = this.sim.cardMods?.coldBoreColdThreshold;
+          const coldBoreThreshold =
+            typeof rawColdBoreThreshold === 'number' && Number.isFinite(rawColdBoreThreshold)
+              ? clamp(rawColdBoreThreshold, 0, 100)
+              : 0;
+          const coldBoreLaw3 =
+            activeLaw.kind === 'redline_brinkmanship' && !cryoInv && coldBoreThreshold > 0;
+          const law3ColdPct = cryoInv
+            ? cryoMaxPct
+            : coldBoreLaw3
+              ? Math.round(coldBoreThreshold)
+              : 0;
           const imminentLawCode = lawTelegraph.active ? (lawTelegraph.imminentLawIndex ?? 0) : 0;
           const imminentReasonCode = !lawTelegraph.active
             ? 0
@@ -44639,7 +44710,8 @@ export class AshtideScene extends Phaser.Scene {
               ? 2
               : 1;
           const lawKey =
-            (cryoMaxPct << 16) |
+            ((coldBoreLaw3 ? 1 : 0) << 23) |
+            (law3ColdPct << 16) |
             ((cryoInv ? 1 : 0) << 15) |
             (imminentReasonCode << 13) |
             (imminentLawCode << 11) |
@@ -44651,7 +44723,9 @@ export class AshtideScene extends Phaser.Scene {
             const lawSummary =
               activeLaw.kind === 'redline_brinkmanship' && cryoInv
                 ? `单发产热 +${Math.round((activeLaw.heatPerShotMultiplier - 1) * 100)}%，热量≤${cryoMaxPct}% 伤害 +${Math.round(activeLaw.hotDamageBonusRatio * 100)}%`
-                : activeLaw.summary;
+                : activeLaw.kind === 'redline_brinkmanship' && coldBoreLaw3
+                  ? `单发产热 +${Math.round((activeLaw.heatPerShotMultiplier - 1) * 100)}%，热量≤${law3ColdPct}%/≥${Math.round(clamp(Number.isFinite(activeLaw.heatThresholdRatio) ? activeLaw.heatThresholdRatio : 0.5, 0, 1) * 100)}% 伤害 +${Math.round(activeLaw.hotDamageBonusRatio * 100)}%`
+                  : activeLaw.summary;
             const baseBadgeText =
               activeLaw.kind === 'redline_brinkmanship'
                 ? `【${activeLaw.label}】${lawSummary} ${turret.overheated ? '[过热]' : law3HotActive ? `[+${Math.round(activeLaw.hotDamageBonusRatio * 100)}% 生效]` : '[未触发]'}`
