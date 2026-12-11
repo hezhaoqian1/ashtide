@@ -1,9 +1,14 @@
 import {
+  ASH_WARDER_CRIT_FLASH_HEX,
+  ASH_WARDER_CRIT_PULSE_HZ,
+  ASH_WARDER_CRIT_STEADY_HEX,
+  ASH_WARDER_CRIT_VOID_HEX,
   KILN_RAM_PRE_ENRAGE_PULSE_HZ,
   SCORCH_HEXER_APPROACH_MIN_RATIO,
   SCORCH_HEXER_APPROACH_PULSE_HZ,
   computeKilnRamPreEnrageRatio,
   computeScorchHexerApproachRatio,
+  isAshWarderCriticalAuraUnstable,
 } from './ashlingVisuals';
 import { clamp, clamp01, sanitizeDtMs } from './config';
 import type {
@@ -85,6 +90,20 @@ const KILN_RAM_PRE_ENRAGE_SCRATCH: MutableKilnRamPreEnrageScratch = {
   hp: undefined,
   maxHp: undefined,
   enraged: undefined,
+};
+
+interface MutableAshWarderCritScratch {
+  kind: string;
+  shield: number;
+  hp: number | undefined;
+  maxHp: number | undefined;
+}
+
+const ASH_WARDER_CRIT_SCRATCH: MutableAshWarderCritScratch = {
+  kind: 'ash-warder',
+  shield: 0,
+  hp: undefined,
+  maxHp: undefined,
 };
 
 const DAMAGE_TIER_PASS_ORDER: readonly DamageNumberItem['tier'][] = ['armored', 'normal', 'crit'];
@@ -243,6 +262,25 @@ function channelToHex2(value: number): string {
   return HEX_DIGITS.charAt(clamped >> 4) + HEX_DIGITS.charAt(clamped & 0x0f);
 }
 
+function hexNumberToCss(hex: number): string {
+  return (
+    '#' +
+    channelToHex2((hex >>> 16) & 255) +
+    channelToHex2((hex >>> 8) & 255) +
+    channelToHex2(hex & 255)
+  );
+}
+
+const WARDER_CRIT_STEADY_R = (ASH_WARDER_CRIT_STEADY_HEX >>> 16) & 255;
+const WARDER_CRIT_STEADY_G = (ASH_WARDER_CRIT_STEADY_HEX >>> 8) & 255;
+const WARDER_CRIT_STEADY_B = ASH_WARDER_CRIT_STEADY_HEX & 255;
+const WARDER_CRIT_FLASH_R = (ASH_WARDER_CRIT_FLASH_HEX >>> 16) & 255;
+const WARDER_CRIT_FLASH_G = (ASH_WARDER_CRIT_FLASH_HEX >>> 8) & 255;
+const WARDER_CRIT_FLASH_B = ASH_WARDER_CRIT_FLASH_HEX & 255;
+const MUTED_WARDER_CRIT_OUTER = hexNumberToCss(ASH_WARDER_CRIT_STEADY_HEX);
+const BRIGHT_WARDER_CRIT_OUTER = hexNumberToCss(ASH_WARDER_CRIT_FLASH_HEX);
+const WARDER_CRIT_VOID_COLOR = hexNumberToCss(ASH_WARDER_CRIT_VOID_HEX);
+
 function lerpHexRgb(
   r0: number,
   g0: number,
@@ -311,6 +349,7 @@ interface FlashPaletteCache {
   warderAuraDisc: string;
   warderTeal: string;
   warderCrest: string;
+  warderCritOuter: string;
   broodViolet: string;
   broodPodBroken: string;
   broodRuptureCrack: string;
@@ -346,6 +385,7 @@ const FLASH_PALETTE_CACHE: FlashPaletteCache = {
   warderAuraDisc: BRIGHT_WARDER_DISC,
   warderTeal: BRIGHT_WARDER_TEAL,
   warderCrest: BRIGHT_WARDER_CREST,
+  warderCritOuter: BRIGHT_WARDER_CRIT_OUTER,
   broodViolet: BRIGHT_BROOD_VIOLET,
   broodPodBroken: BRIGHT_BROOD_POD_BROKEN,
   broodRuptureCrack: BRIGHT_BROOD_RUPTURE_CRACK,
@@ -385,6 +425,7 @@ function syncFlashPaletteCache(flashIntensity: number): FlashPaletteCache {
     FLASH_PALETTE_CACHE.warderAuraDisc = MUTED_WARDER_DISC;
     FLASH_PALETTE_CACHE.warderTeal = MUTED_WARDER_TEAL;
     FLASH_PALETTE_CACHE.warderCrest = MUTED_WARDER_CREST;
+    FLASH_PALETTE_CACHE.warderCritOuter = MUTED_WARDER_CRIT_OUTER;
     FLASH_PALETTE_CACHE.broodViolet = MUTED_BROOD_VIOLET;
     FLASH_PALETTE_CACHE.broodPodBroken = MUTED_BROOD_POD_BROKEN;
     FLASH_PALETTE_CACHE.broodRuptureCrack = MUTED_BROOD_RUPTURE_CRACK;
@@ -417,6 +458,7 @@ function syncFlashPaletteCache(flashIntensity: number): FlashPaletteCache {
     FLASH_PALETTE_CACHE.warderAuraDisc = BRIGHT_WARDER_DISC;
     FLASH_PALETTE_CACHE.warderTeal = BRIGHT_WARDER_TEAL;
     FLASH_PALETTE_CACHE.warderCrest = BRIGHT_WARDER_CREST;
+    FLASH_PALETTE_CACHE.warderCritOuter = BRIGHT_WARDER_CRIT_OUTER;
     FLASH_PALETTE_CACHE.broodViolet = BRIGHT_BROOD_VIOLET;
     FLASH_PALETTE_CACHE.broodPodBroken = BRIGHT_BROOD_POD_BROKEN;
     FLASH_PALETTE_CACHE.broodRuptureCrack = BRIGHT_BROOD_RUPTURE_CRACK;
@@ -455,6 +497,15 @@ function syncFlashPaletteCache(flashIntensity: number): FlashPaletteCache {
           : lerpHexRgb(45, 168, 154, 45, 212, 191, qDiscFlash);
     FLASH_PALETTE_CACHE.warderTeal = lerpHexRgb(45, 168, 157, 45, 212, 191, flashIntensity);
     FLASH_PALETTE_CACHE.warderCrest = lerpHexRgb(116, 207, 196, 204, 251, 241, flashIntensity);
+    FLASH_PALETTE_CACHE.warderCritOuter = lerpHexRgb(
+      WARDER_CRIT_STEADY_R,
+      WARDER_CRIT_STEADY_G,
+      WARDER_CRIT_STEADY_B,
+      WARDER_CRIT_FLASH_R,
+      WARDER_CRIT_FLASH_G,
+      WARDER_CRIT_FLASH_B,
+      flashIntensity,
+    );
     FLASH_PALETTE_CACHE.broodViolet = lerpHexRgb(212, 130, 236, 245, 194, 255, flashIntensity);
     FLASH_PALETTE_CACHE.broodPodBroken = lerpHexRgb(229, 164, 50, 253, 224, 71, flashIntensity);
     FLASH_PALETTE_CACHE.broodRuptureCrack =
@@ -1845,6 +1896,28 @@ function drawExpansionSpeciesDetails(
         : 1;
     const shieldR = r + 5;
 
+    ASH_WARDER_CRIT_SCRATCH.kind = 'ash-warder';
+    ASH_WARDER_CRIT_SCRATCH.shield = enemy.shield;
+    ASH_WARDER_CRIT_SCRATCH.hp = enemy.hp;
+    ASH_WARDER_CRIT_SCRATCH.maxHp = enemy.maxHp;
+    const isCriticalUnstable = isAshWarderCriticalAuraUnstable(ASH_WARDER_CRIT_SCRATCH);
+    let critCrystalR = crystalR;
+    let critOuterAlpha = accentAlpha;
+    let critCrackR = 0;
+    if (isCriticalUnstable) {
+      const safeTimeSec = Number.isFinite(elapsedMs) ? elapsedMs * 0.001 : 0;
+      const critPulse01 =
+        safeFlash > 0 && !reducedMotion
+          ? 0.5 + 0.5 * Math.sin(safeTimeSec * TWO_PI * ASH_WARDER_CRIT_PULSE_HZ)
+          : 0;
+      critCrystalR = crystalR * (1 + (0.04 + 0.08 * critPulse01) * safeFlash);
+      critOuterAlpha = clamp(0.9 + (0.05 + 0.04 * critPulse01) * safeFlash, 0.9, 0.99);
+      critCrackR = Math.min(
+        critCrystalR - 1.4,
+        Math.max(1.8, critCrystalR * (0.44 + 0.06 * critPulse01 * safeFlash)),
+      );
+    }
+
     // Pass 1: All #0E1116 dark backings strictly BEFORE bright foregrounds
     // (wing antenna conduits + twin wing-tip diamonds + central crystal + active front shield arc)
     ctx.globalAlpha = SPECIES_BACKING_ALPHA;
@@ -1865,7 +1938,7 @@ function drawExpansionSpeciesDetails(
     ctx.fill();
     drawDiamond(ctx, -r * 0.06, r * 1.2, tipR + 1.3);
     ctx.fill();
-    drawDiamond(ctx, -r * 0.06, 0, crystalR + 1.8);
+    drawDiamond(ctx, -r * 0.06, 0, critCrystalR + 1.8);
     ctx.fill();
 
     if (hasShield) {
@@ -1895,8 +1968,23 @@ function drawExpansionSpeciesDetails(
     ctx.fill();
     drawDiamond(ctx, -r * 0.06, r * 1.2, tipR);
     ctx.fill();
-    drawDiamond(ctx, -r * 0.06, 0, crystalR);
-    ctx.fill();
+    if (isCriticalUnstable) {
+      ctx.globalAlpha = critOuterAlpha;
+      ctx.fillStyle = colors.warderCritOuter;
+      drawDiamond(ctx, -r * 0.06, 0, critCrystalR);
+      ctx.fill();
+
+      // Pass 3: Inner dark-obsidian stress-fracture void strictly nested inside outer crystal (◆ -> ◇)
+      if (critCrackR > 0) {
+        ctx.globalAlpha = 0.96;
+        ctx.fillStyle = WARDER_CRIT_VOID_COLOR;
+        drawDiamond(ctx, -r * 0.06, 0, critCrackR);
+        ctx.fill();
+      }
+    } else {
+      drawDiamond(ctx, -r * 0.06, 0, crystalR);
+      ctx.fill();
+    }
 
     if (hasShield) {
       ctx.globalAlpha = brightAlpha;
@@ -5618,7 +5706,8 @@ export class CanvasRenderer implements CanvasStrobeGate {
     const showAimReticle = options.showAimReticle !== false;
     const showEnemyBars = options.showEnemyBars !== false;
     const showMinimalHud = options.showMinimalHud === true;
-    const reducedMotion = options.reducedMotion === true;
+    const reducedMotion =
+      options.reducedMotion === true || pipeline.accessibility.reducedMotion === true;
 
     const activeParticles = pipeline.particles.getActiveView();
     const activeDamageNumbers = pipeline.damageNumbers.getActiveView();
