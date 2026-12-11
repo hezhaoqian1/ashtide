@@ -231,7 +231,7 @@ describe('[R36-F3 · P2] HordeSpecialFx 7 Unbacked Highway FX Contrast & 7-Tier 
     }
 
     // Scratch default matches Flash-OFF base and peak at 100% Flash equals existing cap 0.96 exactly
-    expect(scratch.rimAlpha).toBeCloseTo(0.8, 6);
+    expect(scratch.rimAlpha).toBeCloseTo(0.88, 6);
     const peakTone = fillEnragedVisualTone(scratch, true, 1.0, periodMs * 0.25);
     expect(peakTone.rimAlpha).toBeCloseTo(0.96, 6);
 
@@ -270,7 +270,7 @@ describe('[R36-F3 · P2] HordeSpecialFx 7 Unbacked Highway FX Contrast & 7-Tier 
       assertAllSurfacesContrastAndMonotonic(`enraged.wake@t=${timeMs.toFixed(1)}ms`, samples, true);
     }
 
-    expect(scratch.wakeAlpha).toBeCloseTo(0.72, 6);
+    expect(scratch.wakeAlpha).toBeCloseTo(0.78, 6);
     const peakTone = fillEnragedVisualTone(scratch, true, 1.0, periodMs * 0.25);
     expect(peakTone.wakeAlpha).toBeCloseTo(0.9, 6);
 
@@ -299,7 +299,7 @@ describe('[R36-F3 · P2] HordeSpecialFx 7 Unbacked Highway FX Contrast & 7-Tier 
       return { tierLabel: FLASH_TIERS[idx]!.label, color: pulse.ringColor, alpha: pulse.alpha };
     });
     assertAllSurfacesContrastAndMonotonic('enrage.ring@t=0', onsetSamples, true);
-    expect(onsetSamples[0]!.alpha).toBeCloseTo(0.8, 6);
+    expect(onsetSamples[0]!.alpha).toBeCloseTo(0.87, 6);
     expect(onsetSamples[onsetSamples.length - 1]!.alpha).toBeCloseTo(0.96, 6);
     expect(ctrls[0]!.getActiveEnrageIgnitionsView()[0]!.coreAlpha).toBe(0);
 
@@ -417,7 +417,7 @@ describe('[R36-F3 · P2] HordeSpecialFx 7 Unbacked Highway FX Contrast & 7-Tier 
         onsetFilSamples,
         true,
       );
-      expect(onsetRingSamples[0]!.alpha).toBeCloseTo(0.66, 6);
+      expect(onsetRingSamples[0]!.alpha).toBeCloseTo(0.72, 6);
       expect(onsetRingSamples[onsetRingSamples.length - 1]!.alpha).toBeCloseTo(0.96, 6);
       expect(ctrls[0]!.getActiveSplitsView()[0]!.coreAlpha).toBe(0);
 

@@ -1,5 +1,9 @@
+import { EXPANSION_ASHLING_BY_ID } from '../data/ashlingsExpansion.ts';
+import { ALL_CARD_BY_ID } from '../data/cardsExpansion.ts';
+import { ASHLING_BY_ID } from '../data/enemies.ts';
+import { TIDEBRINGER_BY_ID } from '../data/tidebringers.ts';
 import { TURRET_BY_ID } from '../data/turrets.ts';
-import type { TurretId } from '../data/types.ts';
+import type { TidebringerId, TurretId } from '../data/types.ts';
 import {
   MAX_SAFE_META_INT,
   type MetaLoadStatus,
@@ -32,6 +36,65 @@ export const ARMORY_FUTURE_VERSION_READONLY_NOTICE =
 /** Settlement notice shown when local storage holds a newer schema version than this client supports. */
 export const SETTLEMENT_FUTURE_VERSION_NOTICE =
   '⚠ 检测到更新版本存档：当前只读保护，请刷新页面';
+
+/** Maximum logical width (px) for the Run-Start active loadout confirmation subtitle at 13px CJK sizing. */
+export const RUN_START_LOADOUT_CUE_MAX_WIDTH_PX = 436;
+
+/** Maximum logical width (px) for each line inside the Settlement "战局复盘" panel. */
+export const SETTLEMENT_RECAP_LINE_MAX_WIDTH_PX = 424;
+
+export type SettlementRecapHeadlineTone = 'boss_close' | 'defeat_cause' | 'loadout';
+
+export interface SettlementFatalCause {
+  readonly isSelfBurn?: boolean;
+  readonly enemyKind?: string;
+  readonly isBoss?: boolean;
+  readonly attackKind?: 'breach' | 'melee' | 'spit' | 'barrage';
+}
+
+export interface SettlementSurvivingBossSnapshot {
+  readonly kind: string;
+  readonly hp: number;
+  readonly maxHp: number;
+  readonly shield?: number;
+  readonly maxShield?: number;
+  readonly formIndex?: number;
+}
+
+export interface SettlementRunRecapInput {
+  readonly outcome: SettlementOutcome;
+  readonly turretId?: string;
+  readonly appliedCardIds?: readonly string[];
+  readonly ownedTuningCounts?: Readonly<Record<string, number>>;
+  readonly survivingBoss?: SettlementSurvivingBossSnapshot | null;
+  readonly fatalCause?: SettlementFatalCause | null;
+  readonly maxWidthPx?: number;
+}
+
+export interface SettlementRunRecapView {
+  readonly visible: boolean;
+  readonly headlineText: string;
+  readonly headlineTone: SettlementRecapHeadlineTone;
+  readonly buildLineText: string;
+}
+
+export type RunStartLoadoutChangeKind =
+  | 'unlock_turret'
+  | 'equip_turret'
+  | 'upgrade_bonus'
+  | 'unlock_card';
+
+export interface RunStartLoadoutChange {
+  readonly kind: RunStartLoadoutChangeKind;
+  readonly id: string;
+  readonly label: string;
+  readonly shortLabel: string;
+}
+
+export interface FormatRunStartLoadoutCueOptions {
+  readonly activeTurretId?: TurretId;
+  readonly maxWidthPx?: number;
+}
 
 /**
  * Concise, full-meaning Chinese effect tags for the 4 canonical unlockable Armory rule cards
@@ -92,6 +155,8 @@ export interface RunSettlementViewState {
   readonly roll: RunSettlementRollDisplay;
   /** True only when T20 climax victory flag is enabled on a valid non-stress victory settlement. */
   readonly isClimaxVictory: boolean;
+  /** True when persistent meta save failed on a non-stress run. */
+  readonly saveFailed: boolean;
   readonly titleText: string;
   /** Dramatic climax tagline when `isClimaxVictory` is true; `null` otherwise. */
   readonly climaxSubtitleText: string | null;
@@ -103,6 +168,8 @@ export interface RunSettlementViewState {
   readonly hasAffordableUnlock: boolean;
   readonly unlockTeaserText: string;
   readonly unlockProgressRatio: number;
+  /** Optional "战局复盘" (Run Recap) view beneath the main Settlement card; null in stress mode or when omitted. */
+  readonly recap: SettlementRunRecapView | null;
 }
 
 export interface BuildRunSettlementViewInput {
@@ -125,6 +192,10 @@ export interface BuildRunSettlementViewInput {
   readonly isTouchMode?: boolean;
   /** When true on a valid non-stress victory settlement, enables T20 Climax Victory presentation. */
   readonly isClimaxVictory?: boolean;
+  /** When true on a non-stress run, surfaces a storage/private-mode save-failure warning in secondaryHintText. */
+  readonly saveFailed?: boolean;
+  /** Optional input for building the "战局复盘" (Run Recap) view beneath the Settlement card. */
+  readonly recapInput?: SettlementRunRecapInput | null;
 }
 
 export type RunSettlementViewInput = BuildRunSettlementViewInput;
@@ -156,6 +227,10 @@ export interface ArmoryGuidanceInput {
   readonly saveFailed: boolean;
   readonly devCardsReadOnly: boolean;
   readonly futureVersionConflict?: boolean;
+  /** Optional next cheapest locked/non-maxed Armory item for goal-pulling copy when affordableTotal === 0. */
+  readonly nextCheapestUnlock?: { readonly name: string; readonly missingAsh: number } | null;
+  /** Whether at least one turret remains locked (defaults to true when omitted). */
+  readonly hasLockedTurret?: boolean;
 }
 
 export interface ArmoryHeaderStatusView {
@@ -186,15 +261,73 @@ function hasOwn(obj: object, key: PropertyKey): boolean {
   return Object.prototype.hasOwnProperty.call(obj, key);
 }
 
-function estimateCjk11PxTenths(text: string): number {
+const TRAILING_TRUNCATION_TRIM_RE = /[\s，、；：·/+（(「]+$/;
+
+function estimateCjkTenths(text: string, wideTenths: number, asciiTenths: number): number {
   if (typeof text !== 'string') {
     return 0;
   }
   let tenths = 0;
   for (let i = 0; i < text.length; i += 1) {
-    tenths += text.charCodeAt(i) > 0xff ? 110 : 62;
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        tenths += wideTenths;
+        i += 1;
+        continue;
+      }
+    }
+    tenths += code > 0xff ? wideTenths : asciiTenths;
   }
   return tenths;
+}
+
+function fitTextToWidthTenthsGeneric(
+  text: string,
+  maxWidthTenths: number,
+  wideTenths: number,
+  asciiTenths: number,
+): string {
+  if (typeof text !== 'string') {
+    return '';
+  }
+  if (estimateCjkTenths(text, wideTenths, asciiTenths) <= maxWidthTenths) {
+    return text;
+  }
+  const ellipsisTenths = wideTenths; // '…' (U+2026) = 1 wide glyph width
+  const contentBudgetTenths = Math.max(0, maxWidthTenths - ellipsisTenths);
+  let widthTenths = 0;
+  let endIdx = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    let step = 1;
+    let charTenths = code > 0xff ? wideTenths : asciiTenths;
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        step = 2;
+        charTenths = wideTenths;
+      }
+    }
+    if (widthTenths + charTenths > contentBudgetTenths) {
+      break;
+    }
+    widthTenths += charTenths;
+    endIdx = i + step;
+    if (step === 2) {
+      i += 1;
+    }
+  }
+  const trimmed = text.slice(0, endIdx).replace(TRAILING_TRUNCATION_TRIM_RE, '');
+  if (trimmed.length > 0) {
+    return `${trimmed}…`;
+  }
+  return maxWidthTenths >= ellipsisTenths ? '…' : '';
+}
+
+function estimateCjk11PxTenths(text: string): number {
+  return estimateCjkTenths(text, 110, 62);
 }
 
 /** Estimates rendered logical width (px) at 11px CJK font sizing (CJK > 0xff = 11px, ASCII/Latin = 6.2px). */
@@ -203,19 +336,219 @@ export function estimateCjk11PxWidth(text: string): number {
 }
 
 function estimateCjk12PxTenths(text: string): number {
-  if (typeof text !== 'string') {
-    return 0;
-  }
-  let tenths = 0;
-  for (let i = 0; i < text.length; i += 1) {
-    tenths += text.charCodeAt(i) > 0xff ? 120 : 68;
-  }
-  return tenths;
+  return estimateCjkTenths(text, 120, 68);
 }
 
 /** Estimates rendered logical width (px) at 12px CJK font sizing (CJK > 0xff = 12px, ASCII/Latin = 6.8px). */
 export function estimateCjk12PxWidth(text: string): number {
   return estimateCjk12PxTenths(text) / 10;
+}
+
+function fitTextToWidth12PxTenths(text: string, maxWidthTenths: number): string {
+  return fitTextToWidthTenthsGeneric(text, maxWidthTenths, 120, 68);
+}
+
+function resolveRecapEnemyName(kind: unknown, isBoss: boolean): string {
+  if (typeof kind === 'string') {
+    if (hasOwn(TIDEBRINGER_BY_ID, kind)) {
+      return TIDEBRINGER_BY_ID[kind as TidebringerId].name;
+    }
+    if (hasOwn(ASHLING_BY_ID, kind)) {
+      return ASHLING_BY_ID[kind]!.name;
+    }
+    if (hasOwn(EXPANSION_ASHLING_BY_ID, kind)) {
+      return EXPANSION_ASHLING_BY_ID[kind]!.name;
+    }
+  }
+  return isBoss ? '执潮者' : '灰者';
+}
+
+/**
+ * Builds the compact 2-line Settlement "战局复盘" (Run Recap) view-model beneath the main
+ * Settlement card: surviving Boss remaining HP% / fatal defeat cause / loadout summary on line 1,
+ * and deduplicated width-capped rule-card + field-tuning build summary on line 2.
+ */
+export function buildSettlementRunRecap(input: SettlementRunRecapInput): SettlementRunRecapView {
+  const safeMaxWidthPx =
+    input.maxWidthPx !== undefined && Number.isFinite(input.maxWidthPx) && input.maxWidthPx > 0
+      ? input.maxWidthPx
+      : SETTLEMENT_RECAP_LINE_MAX_WIDTH_PX;
+  const maxWidthTenths = toMaxWidthTenths(safeMaxWidthPx);
+  const turretName = isKnownTurretId(input.turretId) ? TURRET_BY_ID[input.turretId].name : '';
+
+  const orderedCardIds: string[] = [];
+  const cardCounts = new Map<string, number>();
+  let totalCardCount = 0;
+  if (Array.isArray(input.appliedCardIds)) {
+    for (let i = 0; i < input.appliedCardIds.length; i += 1) {
+      const cardId = input.appliedCardIds[i];
+      if (typeof cardId !== 'string' || !hasOwn(ALL_CARD_BY_ID, cardId)) {
+        continue;
+      }
+      totalCardCount += 1;
+      const prev = cardCounts.get(cardId);
+      if (prev === undefined) {
+        orderedCardIds.push(cardId);
+        cardCounts.set(cardId, 1);
+      } else {
+        cardCounts.set(cardId, prev + 1);
+      }
+    }
+  }
+
+  const cardLabels: string[] = [];
+  for (let i = 0; i < orderedCardIds.length; i += 1) {
+    const cardId = orderedCardIds[i]!;
+    const name = ALL_CARD_BY_ID[cardId]!.name;
+    const count = cardCounts.get(cardId) ?? 1;
+    cardLabels.push(count > 1 ? `${name}×${count}` : name);
+  }
+
+  let tuningTotal = 0;
+  const tuningCounts = input.ownedTuningCounts;
+  if (tuningCounts !== undefined && tuningCounts !== null) {
+    const keys = Object.keys(tuningCounts);
+    for (let i = 0; i < keys.length; i += 1) {
+      const key = keys[i]!;
+      tuningTotal += sanitizeFloorNonNegInt(tuningCounts[key]!);
+    }
+  }
+
+  let headlineTone: SettlementRecapHeadlineTone;
+  let headlineText: string;
+
+  const boss = input.survivingBoss;
+  const hasSurvivingBoss =
+    input.outcome === 'defeat' &&
+    boss !== null &&
+    boss !== undefined &&
+    Number.isFinite(boss.maxHp) &&
+    boss.maxHp > 0 &&
+    Number.isFinite(boss.hp) &&
+    boss.hp > 0;
+
+  if (hasSurvivingBoss) {
+    headlineTone = 'boss_close';
+    const bossName = resolveRecapEnemyName(boss.kind, true);
+    const hpPct = Math.max(1, Math.min(100, Math.round((boss.hp / boss.maxHp) * 100)));
+    let formSuffix = '';
+    if (
+      boss.formIndex !== undefined &&
+      Number.isFinite(boss.formIndex) &&
+      Math.trunc(boss.formIndex) >= 1
+    ) {
+      const formNum = Math.trunc(boss.formIndex);
+      const formCn =
+        formNum === 1 ? '一' : formNum === 2 ? '二' : formNum === 3 ? '三' : String(formNum);
+      formSuffix = `（形态${formCn}）`;
+    }
+    const baseHeadline = `惜败于 ${bossName} · 剩 ${hpPct}% 血${formSuffix}`;
+    const hasShield =
+      boss.shield !== undefined && Number.isFinite(boss.shield) && boss.shield > 0;
+    const withShield = hasShield ? `${baseHeadline} · 含盾` : baseHeadline;
+    if (hasShield && estimateCjk12PxTenths(withShield) <= maxWidthTenths) {
+      headlineText = withShield;
+    } else {
+      headlineText = fitTextToWidth12PxTenths(baseHeadline, maxWidthTenths);
+    }
+  } else if (
+    input.outcome === 'defeat' &&
+    input.fatalCause !== null &&
+    input.fatalCause !== undefined
+  ) {
+    headlineTone = 'defeat_cause';
+    const cause = input.fatalCause;
+    if (cause.isSelfBurn === true) {
+      headlineText = fitTextToWidth12PxTenths('败因：过热自灼耗尽防线', maxWidthTenths);
+    } else {
+      const attackerName = resolveRecapEnemyName(cause.enemyKind, cause.isBoss === true);
+      let verb: string;
+      switch (cause.attackKind) {
+        case 'spit':
+          verb = '远吐破防';
+          break;
+        case 'barrage':
+          verb = '齐射破防';
+          break;
+        case 'melee':
+          verb = '重击破防';
+          break;
+        default:
+          verb = '突破防线';
+          break;
+      }
+      headlineText = fitTextToWidth12PxTenths(
+        `败因：被 ${attackerName} ${verb}`,
+        maxWidthTenths,
+      );
+    }
+  } else {
+    headlineTone = 'loadout';
+    const displayTurret = turretName.length > 0 ? turretName : '灰潮炮台';
+    const tuningPart = tuningTotal > 0 ? ` · 整备 ${tuningTotal} 层` : '';
+    headlineText = fitTextToWidth12PxTenths(
+      `出战：${displayTurret} · 规则卡 ${totalCardCount} 张${tuningPart}`,
+      maxWidthTenths,
+    );
+  }
+
+  const prefix =
+    headlineTone !== 'loadout' && turretName.length > 0 ? `构筑（${turretName}）：` : '构筑：';
+  let buildLineText: string;
+  if (cardLabels.length === 0) {
+    buildLineText =
+      tuningTotal > 0
+        ? fitTextToWidthTenths(`${prefix}野战整备 ${tuningTotal} 层`, maxWidthTenths)
+        : fitTextToWidthTenths(
+            `${turretName.length > 0 ? `出战：${turretName} · ` : ''}尚无局内规则卡`,
+            maxWidthTenths,
+          );
+  } else {
+    const wantTuningSuffix = headlineTone !== 'loadout' && tuningTotal > 0;
+    const tuningSuffix = wantTuningSuffix ? ` · 整备×${tuningTotal}` : '';
+    const allCards = `${prefix}${cardLabels.join(' · ')}`;
+    if (
+      wantTuningSuffix &&
+      estimateCjk11PxTenths(`${allCards}${tuningSuffix}`) <= maxWidthTenths
+    ) {
+      buildLineText = `${allCards}${tuningSuffix}`;
+    } else if (estimateCjk11PxTenths(allCards) <= maxWidthTenths) {
+      buildLineText = allCards;
+    } else {
+      const packCards = (tailSuffix: string): string | null => {
+        let best: string | null = null;
+        let body = prefix;
+        for (let i = 0; i < cardLabels.length - 1; i += 1) {
+          body = i === 0 ? `${body}${cardLabels[i]!}` : `${body} · ${cardLabels[i]!}`;
+          const remaining = cardLabels.length - (i + 1);
+          const candidate = `${body} +${remaining}${tailSuffix}`;
+          if (estimateCjk11PxTenths(candidate) <= maxWidthTenths) {
+            best = candidate;
+          } else {
+            break;
+          }
+        }
+        return best;
+      };
+      const packedWithTuning = wantTuningSuffix ? packCards(tuningSuffix) : null;
+      if (packedWithTuning !== null) {
+        buildLineText = packedWithTuning;
+      } else {
+        const packedPlain = packCards('');
+        buildLineText =
+          packedPlain !== null
+            ? packedPlain
+            : fitTextToWidthTenths(`${prefix}${cardLabels[0]!}`, maxWidthTenths);
+      }
+    }
+  }
+
+  return {
+    visible: true,
+    headlineText,
+    headlineTone,
+    buildLineText,
+  };
 }
 
 /**
@@ -301,26 +634,7 @@ export function formatArmoryCardExclusionTag(excludedTurrets?: readonly TurretId
 }
 
 function fitTextToWidthTenths(text: string, maxWidthTenths: number): string {
-  if (estimateCjk11PxTenths(text) <= maxWidthTenths) {
-    return text;
-  }
-  const ellipsisTenths = 110; // '…' (U+2026) = 11.0px
-  const contentBudgetTenths = Math.max(0, maxWidthTenths - ellipsisTenths);
-  let widthTenths = 0;
-  let endIdx = 0;
-  for (let i = 0; i < text.length; i += 1) {
-    const charTenths = text.charCodeAt(i) > 0xff ? 110 : 62;
-    if (widthTenths + charTenths > contentBudgetTenths) {
-      break;
-    }
-    widthTenths += charTenths;
-    endIdx = i + 1;
-  }
-  const trimmed = text.slice(0, endIdx).replace(/[\s，、；：·/]+$/, '');
-  if (trimmed.length > 0) {
-    return `${trimmed}…`;
-  }
-  return maxWidthTenths >= ellipsisTenths ? '…' : '';
+  return fitTextToWidthTenthsGeneric(text, maxWidthTenths, 110, 62);
 }
 
 function extractFallbackCardClause(summary: string): string {
@@ -649,6 +963,7 @@ export function buildRunSettlementViewState(
   }
 
   const isTouchMode = input.isTouchMode === true;
+  const saveFailed = input.saveFailed === true && !input.isStressMode;
   const isClimaxVictory =
     input.isClimaxVictory === true &&
     !input.isStressMode &&
@@ -656,6 +971,11 @@ export function buildRunSettlementViewState(
     input.settlement !== null &&
     input.settlement !== undefined &&
     input.settlement.outcome === 'victory';
+
+  const recap =
+    !input.isStressMode && input.recapInput !== null && input.recapInput !== undefined
+      ? buildSettlementRunRecap(input.recapInput)
+      : null;
 
   return {
     active: input.active,
@@ -672,6 +992,7 @@ export function buildRunSettlementViewState(
     settlement: input.settlement,
     roll,
     isClimaxVictory,
+    saveFailed,
     titleText: isClimaxVictory
       ? CLIMAX_VICTORY_TITLE_TEXT
       : input.outcome === 'victory'
@@ -680,18 +1001,23 @@ export function buildRunSettlementViewState(
     climaxSubtitleText: isClimaxVictory ? CLIMAX_VICTORY_SUBTITLE_TEXT : null,
     primaryCtaLabel: input.isStressMode ? '立即重开' : '前往军械库',
     quickRestartCtaLabel: input.isStressMode ? '' : isTouchMode ? '再来一局' : '[R] 再来一局',
-    secondaryHintText: isTouchMode
-      ? input.isStressMode
-        ? '轻点屏幕任意处重新开局'
-        : '轻点上方「前往军械库」或「再来一局」'
-      : input.isStressMode
-        ? '点击画布或按 R 立即重开'
-        : '点击 / Enter / Space 进军械库 · [H] 军械库 · [R] 重开',
+    secondaryHintText: saveFailed
+      ? isTouchMode
+        ? '⚠ 存档写入失败 · 仅留当前会话 · 轻点上方继续'
+        : '⚠ 存档写入失败 · 仅留当前会话 · [Enter/R] 继续'
+      : isTouchMode
+        ? input.isStressMode
+          ? '轻点屏幕任意处重新开局'
+          : '轻点上方「前往军械库」或「再来一局」'
+        : input.isStressMode
+          ? '点击画布或按 R 立即重开'
+          : '点击 / Enter / Space 进军械库 · [H] 军械库 · [R] 重开',
     ashBreakdownText,
     newBestBadgeText,
     hasAffordableUnlock,
     unlockTeaserText,
     unlockProgressRatio,
+    recap,
   };
 }
 
@@ -822,7 +1148,7 @@ export function computeArmoryGuidanceView(input: ArmoryGuidanceInput): ArmoryGui
   const defaultBonusesHeaderText = '永久改装（等级上限封顶）';
 
   if (isFutureReadOnly || input.saveFailed || input.midRunChanged || affordableTotal === 0) {
-    const defaultNotice = isFutureReadOnly
+    let defaultNotice = isFutureReadOnly
       ? ARMORY_FUTURE_VERSION_READONLY_NOTICE
       : input.saveFailed
         ? '存档写入失败（可能处于无痕模式或空间不足）'
@@ -837,6 +1163,39 @@ export function computeArmoryGuidanceView(input: ArmoryGuidanceInput): ArmoryGui
               : input.activeMidRunProgress
                 ? '点击或按 1-6 装配炮型 · [Esc] / [H] 返回战斗'
                 : '1-6/点击装炮 · [Enter / Space] 出击 · [Esc] / [H] 返回';
+
+    if (
+      !isFutureReadOnly &&
+      affordableTotal === 0 &&
+      !input.saveFailed &&
+      !input.midRunChanged &&
+      !input.devCardsReadOnly &&
+      input.nextCheapestUnlock !== null &&
+      input.nextCheapestUnlock !== undefined &&
+      typeof input.nextCheapestUnlock.name === 'string'
+    ) {
+      const trimmedName = input.nextCheapestUnlock.name.trim();
+      const missingAsh = sanitizeFloorNonNegInt(input.nextCheapestUnlock.missingAsh);
+      if (trimmedName.length > 0 && missingAsh >= 1) {
+        const baseMilestoneNotice = `距「${trimmedName}」还差 ${missingAsh} 灰烬`;
+        const hasLockedTurret = input.hasLockedTurret !== false;
+        const previewSuffix = hasLockedTurret
+          ? input.isTouchMode
+            ? '轻点未解锁炮型试射'
+            : '点击未解锁炮型试射'
+          : input.isTouchMode
+            ? '轻点「试射当前炮」试射'
+            : '点「试射当前炮」试射';
+        const fullCandidate = `${baseMilestoneNotice} · ${previewSuffix}`;
+        if (estimateCjk12PxWidth(fullCandidate) <= ARMORY_POST_PURCHASE_NOTICE_MAX_WIDTH_PX) {
+          defaultNotice = fullCandidate;
+        } else if (
+          estimateCjk12PxWidth(baseMilestoneNotice) <= ARMORY_POST_PURCHASE_NOTICE_MAX_WIDTH_PX
+        ) {
+          defaultNotice = baseMilestoneNotice;
+        }
+      }
+    }
 
     return {
       hasActionableGuidance: false,
@@ -911,5 +1270,280 @@ export function computeArmoryGuidanceView(input: ArmoryGuidanceInput): ArmoryGui
     cardsHeaderColor,
     bonusesHeaderText,
     bonusesHeaderColor,
+  };
+}
+
+function estimateCjk13PxTenths(text: string): number {
+  return estimateCjkTenths(text, 130, 74);
+}
+
+/** Estimates rendered logical width (px) at 13px CJK font sizing (CJK > 0xff = 13px, ASCII = 7.4px). */
+export function estimateCjk13PxWidth(text: string): number {
+  return estimateCjk13PxTenths(text) / 10;
+}
+
+function fitTextToWidth13PxTenths(text: string, maxWidthTenths: number): string {
+  return fitTextToWidthTenthsGeneric(text, maxWidthTenths, 130, 74);
+}
+
+function getRunStartLoadoutPriority(
+  item: RunStartLoadoutChange,
+  activeTurretId: TurretId | undefined,
+): number {
+  switch (item.kind) {
+    case 'unlock_turret':
+      return activeTurretId === undefined || item.id === activeTurretId ? 0 : 4;
+    case 'equip_turret':
+      return 1;
+    case 'upgrade_bonus':
+      return 2;
+    case 'unlock_card':
+      return 3;
+  }
+}
+
+/**
+ * Formats a concise, single-line Run-Start banner subtitle confirming newly unlocked or equipped
+ * Armory items that are now live in this run (e.g. `新武装生效 · 壁垒补强 Lv.1（+6 耐久）`).
+ * Returns `''` when no valid changes are pending.
+ */
+export function formatRunStartLoadoutCue(
+  changes: readonly RunStartLoadoutChange[],
+  options?: FormatRunStartLoadoutCueOptions,
+): string {
+  if (!Array.isArray(changes) || changes.length === 0) {
+    return '';
+  }
+  const activeTurretId = options?.activeTurretId;
+  const safeMaxWidthPx =
+    options?.maxWidthPx !== undefined &&
+    Number.isFinite(options.maxWidthPx) &&
+    options.maxWidthPx > 0
+      ? options.maxWidthPx
+      : RUN_START_LOADOUT_CUE_MAX_WIDTH_PX;
+  const maxWidthTenths = toMaxWidthTenths(safeMaxWidthPx);
+
+  const deduped: RunStartLoadoutChange[] = [];
+  const keyToIndex = new Map<string, number>();
+  for (let i = 0; i < changes.length; i += 1) {
+    const raw = changes[i];
+    if (!raw || typeof raw.id !== 'string' || typeof raw.label !== 'string') {
+      continue;
+    }
+    const id = raw.id.trim();
+    const label = raw.label.trim();
+    const shortLabel =
+      typeof raw.shortLabel === 'string' && raw.shortLabel.trim().length > 0
+        ? raw.shortLabel.trim()
+        : label;
+    if (id.length === 0 || label.length === 0) {
+      continue;
+    }
+    if (raw.kind === 'equip_turret' && activeTurretId !== undefined && id !== activeTurretId) {
+      continue;
+    }
+    const entry: RunStartLoadoutChange = { kind: raw.kind, id, label, shortLabel };
+    const key = `${raw.kind}:${id}`;
+    const existingIdx = keyToIndex.get(key);
+    if (existingIdx !== undefined) {
+      deduped[existingIdx] = entry;
+    } else {
+      keyToIndex.set(key, deduped.length);
+      deduped.push(entry);
+    }
+  }
+
+  // Avoid double-counting a turret that was both unlocked and selected in the same Armory visit
+  const unlockedTurretIds = new Set<string>();
+  for (let i = 0; i < deduped.length; i += 1) {
+    if (deduped[i]!.kind === 'unlock_turret') {
+      unlockedTurretIds.add(deduped[i]!.id);
+    }
+  }
+  const filtered = deduped.filter(
+    (item) => !(item.kind === 'equip_turret' && unlockedTurretIds.has(item.id)),
+  );
+  if (filtered.length === 0) {
+    return '';
+  }
+
+  // Partition active changes from newly-unlocked turrets that are NOT currently equipped so
+  // multi-item "新武装生效" banners never falsely claim an unequipped turret is active.
+  const activeItems =
+    activeTurretId !== undefined
+      ? filtered.filter((item) => !(item.kind === 'unlock_turret' && item.id !== activeTurretId))
+      : filtered;
+  const displayItems = activeItems.length > 0 ? activeItems : filtered;
+
+  const ordered = displayItems
+    .map((item, idx) => ({ item, idx, prio: getRunStartLoadoutPriority(item, activeTurretId) }))
+    .sort((a, b) => (a.prio !== b.prio ? a.prio - b.prio : a.idx - b.idx))
+    .map((x) => x.item);
+
+  const first = ordered[0]!;
+  if (ordered.length === 1) {
+    let singleText: string;
+    switch (first.kind) {
+      case 'unlock_turret':
+        singleText =
+          activeTurretId !== undefined && first.id !== activeTurretId
+            ? `已解锁新炮 · ${first.label}`
+            : `新炮型出战 · ${first.label}`;
+        break;
+      case 'equip_turret':
+        singleText = `换装出战 · ${first.label}`;
+        break;
+      case 'upgrade_bonus':
+        singleText = `新武装生效 · ${first.label}`;
+        break;
+      case 'unlock_card':
+        singleText = `新规则卡入池 · ${first.label}`;
+        break;
+    }
+    return fitTextToWidth13PxTenths(singleText, maxWidthTenths);
+  }
+
+  const allInactiveUnlockedTurrets =
+    activeTurretId !== undefined &&
+    ordered.every((item) => item.kind === 'unlock_turret' && item.id !== activeTurretId);
+  const multiPrefix = allInactiveUnlockedTurrets ? '已解锁新炮' : '新武装生效';
+
+  if (ordered.length === 2) {
+    const second = ordered[1]!;
+    const pairCandidate = `${multiPrefix} · ${first.shortLabel} + ${second.shortLabel}`;
+    if (estimateCjk13PxTenths(pairCandidate) <= maxWidthTenths) {
+      return pairCandidate;
+    }
+  }
+
+  return fitTextToWidth13PxTenths(`${multiPrefix} · ${first.shortLabel} 等 ${ordered.length} 项`, maxWidthTenths);
+}
+
+export type ShowcaseActionKind = 'launch' | 'equip_and_launch' | 'unlock' | 'locked_insufficient';
+export type ShowcaseActionLaunchTone = 'amber' | 'emerald' | 'muted' | 'danger';
+
+export interface ShowcaseActionStateInput {
+  readonly mode: 'unlock' | 'preview';
+  readonly unlocked: boolean;
+  readonly equipped: boolean;
+  readonly ash: number;
+  readonly cost: number;
+  readonly activeMidRunProgress: boolean;
+  readonly restartArmed: boolean;
+  readonly readOnly?: boolean;
+  /** When true, switches Showcase subtitle hint copy to mobile touch-swipe discoverability wording. */
+  readonly isTouchMode?: boolean;
+}
+
+export interface ShowcaseActionState {
+  readonly actionKind: ShowcaseActionKind;
+  readonly badgeText: string;
+  readonly badgeColor: string;
+  readonly launchLabel: string;
+  readonly launchTone: ShowcaseActionLaunchTone;
+  readonly launchTextColor: string;
+  readonly hintText: string;
+  readonly hintColor: string;
+}
+
+/**
+ * Pure deterministic presentation & action contract for the live 6-Turret Showcase modal.
+ * Covers equipped launch, unlocked equip-and-launch, in-place affordable unlock, and locked try-before-you-buy preview.
+ */
+export function computeShowcaseActionState(input: ShowcaseActionStateInput): ShowcaseActionState {
+  const ash = sanitizeFloorNonNegInt(input.ash);
+  const cost = sanitizeFloorNonNegInt(input.cost);
+  const unlocked = input.unlocked === true;
+  const equipped = unlocked && input.equipped === true;
+  const readOnly = input.readOnly === true;
+  const isTouchMode = input.isTouchMode === true;
+  const activeMidRunProgress = input.activeMidRunProgress === true;
+  const restartArmed = activeMidRunProgress && input.restartArmed === true;
+  const canUnlockNow = !unlocked && !readOnly && ash >= cost;
+  const missingAsh = Math.max(1, cost - ash);
+
+  let badgeText: string;
+  let badgeColor: string;
+  if (unlocked && input.mode === 'unlock') {
+    badgeText = '新炮解锁 · 实弹试射';
+    badgeColor = '#fde047';
+  } else if (unlocked) {
+    badgeText = '实弹靶场预览';
+    badgeColor = '#7dd3fc';
+  } else if (readOnly) {
+    badgeText = '未解锁试射 · 只读测试模式';
+    badgeColor = '#cbd5e1';
+  } else if (canUnlockNow) {
+    badgeText = `未解锁试射 · 可解锁 (-${cost} 灰烬)`;
+    badgeColor = '#fde047';
+  } else {
+    badgeText = `未解锁试射 · 还差 ${missingAsh} 灰烬`;
+    badgeColor = '#cbd5e1';
+  }
+
+  let actionKind: ShowcaseActionKind;
+  let launchLabel: string;
+  let launchTone: ShowcaseActionLaunchTone;
+  let launchTextColor: string;
+  if (equipped) {
+    actionKind = 'launch';
+    launchLabel = activeMidRunProgress ? (restartArmed ? '确认重开' : '放弃重开') : '立即出击';
+    launchTone = restartArmed ? 'danger' : 'amber';
+    launchTextColor = '#0b0e14';
+  } else if (unlocked) {
+    actionKind = 'equip_and_launch';
+    launchLabel = activeMidRunProgress ? (restartArmed ? '确认重开' : '装配并重开') : '装配并出击';
+    launchTone = restartArmed ? 'danger' : 'amber';
+    launchTextColor = '#0b0e14';
+  } else if (readOnly) {
+    actionKind = 'locked_insufficient';
+    launchLabel = '测试模式只读';
+    launchTone = 'muted';
+    launchTextColor = '#cbd5e1';
+  } else if (canUnlockNow) {
+    actionKind = 'unlock';
+    launchLabel = `解锁并试射 (-${cost})`;
+    launchTone = 'emerald';
+    launchTextColor = '#052e16';
+  } else {
+    actionKind = 'locked_insufficient';
+    launchLabel = `还差 ${missingAsh} 灰烬`;
+    launchTone = 'muted';
+    launchTextColor = '#cbd5e1';
+  }
+
+  let hintText: string;
+  let hintColor: string;
+  if (unlocked) {
+    hintText = isTouchMode
+      ? '拖动靶道试射 · 下方左右滑切 6 门炮'
+      : '拖动靶道试射 · 左右切炮可试射全部 6 门炮';
+    hintColor = '#cbd5e1';
+  } else if (readOnly) {
+    hintText = isTouchMode
+      ? '测试模式只读 · 下方左右滑试射 6 门炮'
+      : '测试卡池模式不可消耗灰烬 · 仅限实弹试射';
+    hintColor = '#cbd5e1';
+  } else if (actionKind === 'unlock') {
+    hintText = isTouchMode
+      ? '灰烬充足！轻点左下角立即解锁并装配'
+      : '灰烬充足！点左下角立即解锁并装配此炮';
+    hintColor = '#6ee7b7';
+  } else {
+    hintText = isTouchMode
+      ? '拖动靶道试射 · 下方左右滑逛全部 6 门炮'
+      : '拖动靶道抢先试射 · 攒够灰烬即可解锁出战';
+    hintColor = '#cbd5e1';
+  }
+
+  return {
+    actionKind,
+    badgeText,
+    badgeColor,
+    launchLabel,
+    launchTone,
+    launchTextColor,
+    hintText,
+    hintColor,
   };
 }

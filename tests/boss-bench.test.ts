@@ -12,7 +12,11 @@ import {
   TICK_RATE,
   TOP_ENGAGE_Y,
   TURRET_X,
+  applyUpgradeCard,
   createSimState,
+  getActiveTidebringerRuleOverride,
+  getThrottleTierSpec,
+  stepSim,
   turretDefToSimSpec,
   type Asher,
   type SimState,
@@ -474,8 +478,21 @@ describe('boss-bench: real engine encounters, determinism, and formatting', () =
     expect(tideReelRun.reachedPhase2).toBe(true);
     expect(tideReelRun.tetherBreakSec).not.toBeNull();
     expect(tideReelRun.tetherBreakSec!).toBeGreaterThan(0);
-    expect(tideReelRun.barrageCount).toBeGreaterThanOrEqual(1);
+    // With T9-T20 escort roster + R23-1 bot throttle, tidereel may interrupt Veilcaster barrages cleanly
+    expect(tideReelRun.barrageCount + tideReelRun.chargeInterruptCount).toBeGreaterThanOrEqual(1);
     expect(tideReelRun.hullDamageTaken).toBe(tideReelRun.startingMaxHp - tideReelRun.remainingHp);
+
+    const ashlanceT10Report = runBossBenchmark({
+      tides: [10],
+      runs: 1,
+      seed: 20261129,
+      turret: 'ashlance',
+      mode: 'scaled',
+    });
+    // [R29-S1] With Veilcaster 4% ranged_barrage interrupt threshold, ashlance can interrupt barrages cleanly
+    expect(
+      ashlanceT10Report.runs[0]!.barrageCount + ashlanceT10Report.runs[0]!.chargeInterruptCount,
+    ).toBeGreaterThanOrEqual(1);
 
     const mawScaled = runBossBenchmark({
       tides: [10],
@@ -668,5 +685,522 @@ describe('boss-bench: CLI argument parsing and option validation', () => {
     expect(t20Md).toContain('**Rule Card Loadouts** (`applyUpgradeCard`): T20=+8 rule cards/turret');
     const t20RawMd = formatBossBenchmarkMarkdown(t20Raw);
     expect(t20RawMd).not.toContain('Rule Card Loadouts');
+  });
+
+  it('[R22-2] boss-bench bot prioritizes imminent #10 flare-skitter & #9 ash-warder Bulwark emitters and reserves thermal headroom against breaching heat threats', () => {
+    const state = makeManualState('ashrain');
+    const boss = makeAsher({
+      id: 10,
+      kind: 'tidebringer-ashencrown',
+      name: '终烬执潮者',
+      archetype: 'warden',
+      x: TURRET_X,
+      y: 520,
+      radius: 51,
+      hp: 4000,
+      maxHp: 7200,
+      isBoss: true,
+      formIndex: 2,
+      entranceComplete: true,
+    });
+    const warder = makeAsher({
+      id: 11,
+      kind: 'ash-warder',
+      name: '灰幕护卫',
+      archetype: 'armored',
+      x: TURRET_X - 82,
+      y: 540,
+      radius: 20,
+      hp: 115,
+      maxHp: 115,
+      shield: 77,
+      maxShield: 77,
+      bulwarkAura: { radius: 101.25, damageReduction: 0.32 },
+    });
+    const skitter = makeAsher({
+      id: 12,
+      kind: 'flare-skitter',
+      name: '燃爆疾虫',
+      archetype: 'sprinter',
+      x: TURRET_X + 80,
+      y: 540, // < URGENT_NEAR_WALL_Y (680), but >= 520 imminent self-destruct bomber!
+      radius: 11,
+      hp: 42,
+      maxHp: 42,
+      turretHeatOnHit: 10,
+      selfDestructOnAttack: true,
+    });
+    const regularSpitter = makeAsher({
+      id: 13,
+      kind: 'ember-spitter',
+      archetype: 'spitter',
+      x: TURRET_X - 120,
+      y: 325,
+      stopRange: 495,
+    });
+    const scorchHexer = makeAsher({
+      id: 14,
+      kind: 'scorch-hexer',
+      archetype: 'spitter',
+      x: TURRET_X + 120,
+      y: 325,
+      stopRange: 405,
+      turretHeatOnHit: 9,
+    });
+
+    // 1. Imminent #10 flare-skitter at y=540 beats warder, spitters & non-telegraphing Boss
+    state.ashers = [boss, warder, skitter, regularSpitter, scorchHexer];
+    expect(selectBotTarget(state)?.id).toBe(skitter.id);
+
+    // 2. Without imminent skitter, active spitters beat warder (#8 scorch-hexer first), and #9 ash-warder beats non-telegraphing Boss
+    state.ashers = [boss, warder, regularSpitter, scorchHexer];
+    expect(selectBotTarget(state)?.id).toBe(scorchHexer.id);
+    state.ashers = [boss, warder];
+    expect(selectBotTarget(state)?.id).toBe(warder.id);
+
+    // 3. Active Boss interrupt telegraph still overrides both warder & mid-road skitter
+    boss.telegraphKind = 'ranged_barrage';
+    state.ashers = [boss, warder, skitter];
+    expect(selectBotTarget(state)?.id).toBe(boss.id);
+    boss.telegraphKind = null;
+
+    // 4. Thermal spitter (#8 scorch-hexer) beats regular ember-spitter at equal Y
+    state.ashers = [boss, regularSpitter, scorchHexer];
+    expect(selectBotTarget(state)?.id).toBe(scorchHexer.id);
+
+    // 5. Throttle thermal reserve: when an imminent flare-skitter (+10 heat) is at y=600 and heat is 83/100,
+    //    drop preemptively to tier 0 instead of firing into overheat lockout
+    const closeSkitter = { ...skitter, y: 600 };
+    state.ashers = [boss, closeSkitter];
+    state.turret.heat = state.turret.spec.maxHeat * 0.83;
+    expect(chooseBotThrottleTier(state)).toBe(0);
+  });
+
+  it('[R23-1] accounts for T20 Law 3 redline_brinkmanship heatPerShotMultiplier, missing-HP adrenaline heat scaling, and active Boss heat_flare turretHeatAdd so single shots never slam into overheat', () => {
+    // 1. T20 P3 Ashencrown Law 3 (1.18x heatPerShotMultiplier): ridgebreaker (heatPerShot=18) at heat=75
+    //    Tier 2 adds 18 * 1.15 * 1.18 = 24.426 -> 99.43 (>= 97 ceiling / overheat risk); bot must step down so nextHeat < 97
+    const rbState = makeManualState('ridgebreaker');
+    const ashenP3 = makeAsher({
+      id: 2301,
+      kind: 'tidebringer-ashencrown',
+      tidebringerId: 'tidebringer-ashencrown',
+      name: '终烬执潮者',
+      archetype: 'warden',
+      x: TURRET_X,
+      y: 360,
+      radius: 51,
+      hp: 2000,
+      maxHp: 7200,
+      isBoss: true,
+      formIndex: 3,
+      entranceComplete: true,
+    });
+    rbState.ashers = [ashenP3];
+    rbState.turret.heat = 75;
+    const rbTier = chooseBotThrottleTier(rbState);
+    const rbActualNextHeat =
+      75 + rbState.turret.spec.heatPerShot * getThrottleTierSpec(rbTier).heatPerShotMult * 1.18;
+    expect(rbActualNextHeat, '[R23-1] ridgebreaker Law 3 shot must stay below 97 heat ceiling').toBeLessThan(97);
+
+    // 2. Missing-HP adrenaline heat scaling (missingHpHeatPer10Pct): ashlance at 50% HP (+50% heatPerShot) & heat=74
+    const alState = makeManualState('ashlance');
+    alState.hp = alState.maxHp * 0.5;
+    alState.cardMods.missingHpHeatPer10Pct = 0.06; // 5 * 0.06 = +30% heatPerShot
+    alState.ashers = [ashenP3];
+    alState.turret.heat = 74;
+    const alTier = chooseBotThrottleTier(alState);
+    const alActualNextHeat =
+      74 +
+      alState.turret.spec.heatPerShot *
+        getThrottleTierSpec(alTier).heatPerShotMult *
+        1.18 *
+        (1 + 5 * 0.06);
+    expect(alActualNextHeat, '[R23-1] ashlance Law 3 + missing-HP shot must not overheat').toBeLessThan(
+      alState.turret.spec.maxHeat,
+    );
+
+    // 3. T15 Breachfang P2 heat_flare (+16 turretHeatAdd) at heat=64 (below old 0.65 cutoff):
+    //    ridgebreaker firing tier 2/3 (+20.7..24.3) + 16 flare = 100+ OH! Must reserve flare heat & stay < 100.
+    const flareState = makeManualState('ridgebreaker');
+    const breachP2 = makeAsher({
+      id: 2302,
+      kind: 'tidebringer-breachfang',
+      tidebringerId: 'tidebringer-breachfang',
+      name: '蚀壁冲潮者',
+      archetype: 'warden',
+      x: TURRET_X,
+      y: 420,
+      radius: 49,
+      hp: 1500,
+      maxHp: 3520,
+      isBoss: true,
+      formIndex: 2,
+      entranceComplete: true,
+      telegraphKind: 'heat_flare',
+      telegraphTicksLeft: 1,
+    });
+    flareState.ashers = [breachP2];
+    flareState.turret.heat = 64;
+    const flareTier = chooseBotThrottleTier(flareState);
+    const heatAfterShotAndFlare =
+      64 + flareState.turret.spec.heatPerShot * getThrottleTierSpec(flareTier).heatPerShotMult + 16;
+    expect(
+      heatAfterShotAndFlare,
+      '[R23-1] shot + active Breachfang P2 heat_flare (+16) must stay strictly below maxHeat',
+    ).toBeLessThan(flareState.turret.spec.maxHeat);
+  });
+
+  it('[R24-2] boss-bench selectBotTarget prioritizes enraged #12 kiln-ram (y>=540) and approaching #11 cinder-brood (y>=460/560) before non-telegraphing Boss while keeping Boss interrupt telegraphs #1', () => {
+    const state = makeManualState('ashlance');
+    const boss = makeAsher({
+      id: 2400,
+      kind: 'tidebringer-breachfang',
+      tidebringerId: 'tidebringer-breachfang',
+      name: '蚀壁冲潮者',
+      archetype: 'warden',
+      x: TURRET_X,
+      y: 360,
+      radius: 49,
+      hp: 2000,
+      maxHp: 3520,
+      isBoss: true,
+      formIndex: 2,
+      entranceComplete: true,
+      telegraphKind: null,
+    });
+    const enragedRam = makeAsher({
+      id: 2401,
+      kind: 'kiln-ram',
+      archetype: 'armored',
+      x: TURRET_X - 70,
+      y: 560,
+      hp: 100,
+      maxHp: 220,
+      enraged: true,
+    });
+    const brood = makeAsher({
+      id: 2402,
+      kind: 'cinder-brood',
+      archetype: 'splitter',
+      x: TURRET_X + 70,
+      y: 500,
+      hp: 140,
+      maxHp: 140,
+      shield: 50,
+      maxShield: 50,
+      splitIntoId: 'cinder-dart',
+      splitCount: 2,
+    });
+    const spitter = makeAsher({
+      id: 2403,
+      kind: 'ember-spitter',
+      archetype: 'spitter',
+      x: TURRET_X + 120,
+      y: 325,
+      stopRange: 495,
+    });
+
+    // 1. Enraged #12 kiln-ram at y=560 enters urgent intercept tier (beats spitter, brood, and non-telegraphing Boss)
+    state.ashers = [boss, spitter, brood, enragedRam];
+    expect(selectBotTarget(state)?.id, '[R24-2] enraged #12 kiln-ram at y=560 intercepted urgently').toBe(
+      enragedRam.id,
+    );
+
+    // 2. Without enraged ram or spitter, approaching #11 cinder-brood at y=500 beats non-telegraphing Boss so its 2x darts split away from wall
+    state.ashers = [boss, brood];
+    expect(selectBotTarget(state)?.id, '[R24-2] approaching #11 cinder-brood at y=500 intercepted before Boss').toBe(
+      brood.id,
+    );
+
+    // 3. Close #11 cinder-brood at y=580 enters urgent intercept tier even ahead of backline spitter
+    const closeBrood = { ...brood, y: 580 };
+    state.ashers = [boss, spitter, closeBrood];
+    expect(selectBotTarget(state)?.id, '[R24-2] close #11 cinder-brood at y=580 preempts backline spitter').toBe(
+      closeBrood.id,
+    );
+
+    // 4. Boss interrupt telegraph (lunge_surge / ranged_barrage) still holds Priority (1) above enraged ram & brood
+    boss.telegraphKind = 'lunge_surge';
+    state.ashers = [boss, enragedRam, closeBrood];
+    expect(selectBotTarget(state)?.id, '[R24-2] Boss interrupt telegraph remains Priority #1').toBe(boss.id);
+  });
+
+  it('[R26-S2] chooseBotInput releases holdFire (false) at Tier 0 to prevent self-overheat under T20 Law 1 (0.82x cooling), Law 3 (1.18x heat), and preemptive heat_flare', () => {
+    // 1. T20 Law 1 (thermal_suppression, 0.82x cooling) at 96% maxHeat where even Tier 0 shot pushes over maxHeat
+    const law1State = makeManualState('cinderlob');
+    const ashenP1 = makeAsher({
+      id: 2601,
+      kind: 'tidebringer-ashencrown',
+      tidebringerId: 'tidebringer-ashencrown',
+      name: '终烬执潮者',
+      archetype: 'warden',
+      x: TURRET_X,
+      y: 380,
+      radius: 51,
+      hp: 4500,
+      maxHp: 4500,
+      isBoss: true,
+      formIndex: 1,
+      entranceComplete: true,
+    });
+    law1State.ashers = [ashenP1];
+    expect(getActiveTidebringerRuleOverride(law1State)?.kind).toBe('thermal_suppression');
+    law1State.turret.heat = law1State.turret.spec.maxHeat * 0.96;
+    law1State.turret.fireCooldown = 0;
+
+    expect(chooseBotThrottleTier(law1State)).toBe(0);
+    const law1Input = chooseBotInput(law1State);
+    expect(
+      law1Input.holdFire,
+      '[R26-S2] at 96% maxHeat under T20 Law 1 where Tier 0 shot overheats, holdFire MUST be false',
+    ).toBe(false);
+
+    // Stepping with chooseBotInput must cool cleanly without entering overheat lockout
+    const startHeat = law1State.turret.heat;
+    for (let t = 0; t < 10; t += 1) {
+      stepSim(law1State, chooseBotInput(law1State));
+      expect(law1State.turret.overheated, '[R26-S2] bot must never self-overheat during Law 1 cooling').toBe(false);
+    }
+    expect(law1State.turret.heat).toBeLessThan(startHeat);
+
+    // 2. Under Law 1 + missing-HP adrenaline where Tier 0 continuous fire exceeds 0.82x passive cooling,
+    //    cooling down from >= 85% must release holdFire so heat drops instead of climbing to 100%
+    const adState = makeManualState('ashrain');
+    expect(applyUpgradeCard(adState, 'survival-redline-adrenaline')).toBe(true);
+    adState.hp = adState.maxHp * 0.4; // 60% missing HP -> +78% fireRate & +48% heatPerShot
+    adState.ashers = [{ ...ashenP1 }];
+    adState.turret.heat = adState.turret.spec.maxHeat * 0.88;
+    expect(chooseBotThrottleTier(adState)).toBe(0);
+    expect(
+      chooseBotInput(adState).holdFire,
+      '[R26-S2] Law 1 + adrenaline where Tier 0 net heat > 0 must release holdFire at >= 85% heat',
+    ).toBe(false);
+
+    // 3. T20 Law 3 (redline_brinkmanship, 1.18x heatPerShot) at 94% maxHeat on ridgebreaker
+    const law3State = makeManualState('ridgebreaker');
+    const ashenP3 = { ...ashenP1, id: 2602, formIndex: 3 as const, hp: 1400 };
+    law3State.ashers = [ashenP3];
+    expect(getActiveTidebringerRuleOverride(law3State)?.kind).toBe('redline_brinkmanship');
+    law3State.turret.heat = law3State.turret.spec.maxHeat * 0.94;
+    expect(chooseBotThrottleTier(law3State)).toBe(0);
+    expect(
+      chooseBotInput(law3State).holdFire,
+      '[R26-S2] Law 3 1.18x shot heat exceeding safe ceiling at Tier 0 must release holdFire',
+    ).toBe(false);
+
+    // 4. Preemptive heat_flare cooling when heatRatio > 0.65
+    const flareState = makeManualState('ashrain');
+    flareState.ashers = [{ ...ashenP1, id: 2603, telegraphKind: 'heat_flare', telegraphTicksLeft: 30 }];
+    flareState.turret.heat = flareState.turret.spec.maxHeat * 0.72;
+    expect(chooseBotThrottleTier(flareState)).toBe(0);
+    expect(
+      chooseBotInput(flareState).holdFire,
+      '[R26-S2] preemptive Boss heat_flare at > 65% heat must release holdFire to shed heat rapidly',
+    ).toBe(false);
+  });
+
+  it('[R26-S3] chooseBotInput releases holdFire to cash in Manual Vent Barrier (+20 shield) when survival-emergency-purge-shield is armed with no urgent threat or boss interrupt', () => {
+    const state = makeManualState('ashrain');
+    expect(applyUpgradeCard(state, 'survival-emergency-purge-shield')).toBe(true);
+
+    const midRoadEnemy = makeAsher({
+      id: 2610,
+      kind: 'slag-carapace',
+      archetype: 'armored',
+      x: TURRET_X,
+      y: 360,
+      vy: 0,
+      speed: 0,
+      hp: 800,
+      maxHp: 800,
+    });
+    state.ashers = [midRoadEnemy];
+    state.turret.heat = state.turret.spec.maxHeat * 0.62;
+    state.cardMods.ventBarrierArmed = true;
+    state.cardMods.ventBarrierHp = 0;
+    state.cardMods.ventBarrierGrantsInTide = 0;
+
+    // With engageable mid-road enemy (no urgent threat / no Boss interrupt), bot must pause fire to vent
+    expect(selectBotTarget(state)?.id).toBe(midRoadEnemy.id);
+    expect(
+      chooseBotInput(state).holdFire,
+      '[R26-S3] armed Manual Vent Barrier with low barrier HP and no urgent threat must release holdFire',
+    ).toBe(false);
+
+    // Stepping with chooseBotInput must cleanly trigger +20 barrier grant instead of 0 grants
+    for (let t = 0; t < 120 && state.cardMods.ventBarrierArmed; t += 1) {
+      stepSim(state, chooseBotInput(state));
+    }
+    expect(state.cardMods.ventBarrierArmed, '[R26-S3] ventBarrierArmed clears after manual vent').toBe(false);
+    expect(state.cardMods.ventBarrierGrantsInTide, '[R26-S3] Manual Vent Barrier grants >= 1').toBeGreaterThanOrEqual(1);
+    expect(state.cardMods.ventBarrierHp, '[R26-S3] Manual Vent Barrier awards >= 20 barrier HP').toBeGreaterThanOrEqual(20);
+    expect(state.turret.overheated).toBe(false);
+
+    // Once barrier is granted, bot immediately resumes firing
+    expect(chooseBotInput(state).holdFire, '[R26-S3] bot resumes firing once vent barrier is cashed in').toBe(true);
+
+    // Safety guard: urgent near-wall threat (y > 680) or Boss interrupt telegraph must override manual vent pause
+    const urgentState = makeManualState('ashrain');
+    expect(applyUpgradeCard(urgentState, 'survival-emergency-purge-shield')).toBe(true);
+    urgentState.turret.heat = urgentState.turret.spec.maxHeat * 0.62;
+    urgentState.cardMods.ventBarrierArmed = true;
+    urgentState.cardMods.ventBarrierHp = 0;
+    urgentState.ashers = [makeAsher({ id: 2611, y: 700, hp: 100 })];
+    expect(
+      chooseBotInput(urgentState).holdFire,
+      '[R26-S3] urgent near-wall threat (y > 680) must keep firing instead of pausing to vent',
+    ).toBe(true);
+
+    urgentState.ashers = [
+      makeAsher({
+        id: 2612,
+        isBoss: true,
+        entranceComplete: true,
+        y: 380,
+        hp: 1000,
+        maxHp: 1000,
+        telegraphKind: 'lunge_surge',
+        telegraphTicksLeft: 30,
+      }),
+    ];
+    expect(
+      chooseBotInput(urgentState).holdFire,
+      '[R26-S3] active Boss lunge_surge interrupt telegraph must keep firing instead of pausing to vent',
+    ).toBe(true);
+  });
+
+  it('[Commit #68] tailors T20 8-card loadouts per turret, weights ashlance collinear pierce aiming, and gates Priority 1 telegraph override on interruptible Boss phases', () => {
+    // 1. Per-turret T20 rule-card loadouts: zero self-sabotage & all 6 turrets receive 8 valid cards
+    const ashrainCards = getRuleCardLoadoutForTide(20, 'scaled', 'ashrain');
+    expect(ashrainCards.length).toBe(8);
+    expect(ashrainCards).toContain('chassis-charge-capacitor');
+    expect(ashrainCards).toContain('survival-ablative-plates');
+    expect(ashrainCards).not.toContain('ballistics-ricochet-edge');
+
+    const ashlanceCards = getRuleCardLoadoutForTide(20, 'scaled', 'ashlance');
+    expect(ashlanceCards.length).toBe(8);
+    expect(ashlanceCards).toContain('ballistics-gravity-tether');
+    expect(ashlanceCards).not.toContain('ballistics-trifurcate-prism');
+
+    const tidereelCards = getRuleCardLoadoutForTide(20, 'scaled', 'tidereel');
+    expect(tidereelCards.length).toBe(8);
+    expect(tidereelCards).toContain('ballistics-gravity-tether');
+
+    // 2. ashlance pierce collinearity weighting: prefers a 3-target aligned column over an isolated closer enemy
+    const lanceState = makeManualState('ashlance');
+    const isolated = makeAsher({
+      id: 6801,
+      kind: 'ash-dragger',
+      x: TURRET_X - 150,
+      y: 620,
+      radius: 12,
+    });
+    const colFront = makeAsher({
+      id: 6802,
+      kind: 'ash-dragger',
+      x: TURRET_X + 60,
+      y: 590,
+      radius: 12,
+    });
+    const colMid = makeAsher({
+      id: 6803,
+      kind: 'ash-dragger',
+      x: TURRET_X + 80,
+      y: 500,
+      radius: 12,
+    });
+    const colBack = makeAsher({
+      id: 6804,
+      kind: 'ash-dragger',
+      x: TURRET_X + 100,
+      y: 410,
+      radius: 12,
+    });
+    lanceState.ashers = [isolated, colFront, colMid, colBack];
+    const pickedLance = selectBotTarget(lanceState);
+    expect(
+      [colFront.id, colMid.id, colBack.id],
+      '[Commit #68] ashlance selects a target on the 3-deep collinear pierce ray over isolated enemy',
+    ).toContain(pickedLance?.id);
+
+    // 3. selectBotTarget Priority 1 interrupt gate:
+    //    - Non-interruptible heat_flare telegraph (Ironspine P2) does NOT preempt an urgent near-wall threat
+    //    - Explicit chargeInterrupt Ironspine P3 (Commit #74B, 0.06) & Ashencrown P3 (0.045) DO preempt to Priority 1
+    const gateState = makeManualState('ashrain');
+    const nearWall = makeAsher({
+      id: 6810,
+      kind: 'cinder-dart',
+      archetype: 'sprinter',
+      x: TURRET_X + 50,
+      y: 720,
+    });
+    const ironP2Flare = makeAsher({
+      id: 6813,
+      kind: 'tidebringer-ironspine',
+      tidebringerId: 'tidebringer-ironspine',
+      archetype: 'warden',
+      x: TURRET_X,
+      y: 420,
+      radius: 44,
+      hp: 300,
+      maxHp: 560,
+      isBoss: true,
+      formIndex: 2,
+      entranceComplete: true,
+      telegraphKind: 'heat_flare',
+      telegraphTicksLeft: 30,
+      chargeInterruptThresholdRatio: 0,
+    });
+    gateState.ashers = [nearWall, ironP2Flare];
+    expect(
+      selectBotTarget(gateState)?.id,
+      '[Commit #68] non-interruptible Ironspine P2 heat_flare does NOT preempt urgent near-wall threat',
+    ).toBe(nearWall.id);
+
+    const ironP3 = makeAsher({
+      id: 6811,
+      kind: 'tidebringer-ironspine',
+      tidebringerId: 'tidebringer-ironspine',
+      archetype: 'warden',
+      x: TURRET_X,
+      y: 420,
+      radius: 44,
+      hp: 150,
+      maxHp: 560,
+      isBoss: true,
+      formIndex: 3,
+      entranceComplete: true,
+      telegraphKind: 'lunge_surge',
+      telegraphTicksLeft: 30,
+      chargeInterruptThresholdRatio: 0.06,
+    });
+    gateState.ashers = [nearWall, ironP3];
+    expect(
+      selectBotTarget(gateState)?.id,
+      '[Commit #74B] explicit chargeInterrupt Ironspine P3 lunge_surge DOES preempt to Priority 1',
+    ).toBe(ironP3.id);
+
+    const ashenP3 = makeAsher({
+      id: 6812,
+      kind: 'tidebringer-ashencrown',
+      tidebringerId: 'tidebringer-ashencrown',
+      archetype: 'warden',
+      x: TURRET_X,
+      y: 420,
+      radius: 51,
+      hp: 2000,
+      maxHp: 7200,
+      isBoss: true,
+      formIndex: 3,
+      entranceComplete: true,
+      telegraphKind: 'lunge_surge',
+      telegraphTicksLeft: 30,
+      chargeInterruptThresholdRatio: 0.045,
+    });
+    gateState.ashers = [nearWall, ashenP3];
+    expect(
+      selectBotTarget(gateState)?.id,
+      '[Commit #68] explicit chargeInterrupt Ashencrown P3 lunge_surge DOES preempt to Priority 1',
+    ).toBe(ashenP3.id);
   });
 });

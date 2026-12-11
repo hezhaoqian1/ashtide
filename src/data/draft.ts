@@ -1,12 +1,17 @@
 /**
- * Deterministic 3-Choice Draft Quality Engine for Ashtide (灰潮).
+ * Deterministic 3-Choice Draft Quality Engine (v2) for Ashtide (灰潮).
  * Pure erasable TypeScript with zero runtime dependencies.
- * Guarantees seeded determinism, power-budget parity, and playstyle diversity.
+ * Guarantees seeded determinism, power-budget parity, burn-source & conflict gating,
+ * anti-repeat / dry-streak slot pity, and balanced category diversity across 20- and 40-card pools.
  */
 
+import { TURRET_BY_ID } from './turrets.ts';
 import { RULE_CARD_DRAFT_TIDES } from './types.ts';
 import type {
   CardCategory,
+  CardEligibilityContext,
+  DraftableCardDef,
+  DraftCategoryBalanceMode,
   DraftOfferOptions,
   DraftOfferResult,
   DraftRng,
@@ -20,10 +25,36 @@ import type {
 
 const DEFAULT_MAX_BUDGET_SPREAD = 2;
 const BUDGET_EPSILON = 1e-12;
+const CATEGORY_IMBALANCE_RATIO_THRESHOLD = 1.5;
+
+export const BURN_SOURCE_EFFECT_KINDS: ReadonlySet<string> = new Set([
+  'ember_detonator_charges',
+  'slag_mine_stake_deploy',
+]);
+
+export const STATUS_SOURCE_EFFECT_KINDS: ReadonlySet<string> = new Set([
+  'impact_snare_anchor',
+  'quench_discharge_cone',
+  'slag_bleed_heat_band',
+  'skewer_rupture_ramp',
+  'ember_detonator_charges',
+  'arc_conductor_web',
+  'shred_resonance_arc',
+  'slag_mine_stake_deploy',
+]);
 
 interface IndexedBudget {
   readonly id: string;
   readonly budget: number;
+}
+
+interface PreparedEligibilityState {
+  readonly hasBurnSource: boolean;
+  readonly hasStatusSource: boolean;
+  readonly ownedIds: ReadonlySet<string>;
+  readonly ownedGroupOwners: ReadonlyMap<string, ReadonlySet<string>>;
+  readonly ownedConflictBlockedIds: ReadonlySet<string>;
+  readonly customGate?: (card: DraftableCardDef) => boolean;
 }
 
 function pickRandomIndex(rng: DraftRng, length: number): number {
@@ -32,9 +63,20 @@ function pickRandomIndex(rng: DraftRng, length: number): number {
   return Math.min(length - 1, Math.floor(clamped * length));
 }
 
-function deduplicateById(cards: readonly UpgradeCardDef[]): UpgradeCardDef[] {
+function toReadonlySet(input?: ReadonlySet<string> | readonly string[]): ReadonlySet<string> | undefined {
+  if (input === undefined) {
+    return undefined;
+  }
+  if (Array.isArray(input)) {
+    return input.length > 0 ? new Set(input) : undefined;
+  }
+  const setInput = input as ReadonlySet<string>;
+  return setInput.size > 0 ? setInput : undefined;
+}
+
+function deduplicateById<TCard extends DraftableCardDef>(cards: readonly TCard[]): TCard[] {
   const seen = new Set<string>();
-  const unique: UpgradeCardDef[] = [];
+  const unique: TCard[] = [];
   for (const card of cards) {
     if (!seen.has(card.id)) {
       seen.add(card.id);
@@ -44,7 +86,7 @@ function deduplicateById(cards: readonly UpgradeCardDef[]): UpgradeCardDef[] {
   return unique;
 }
 
-function sortCardBudgets(cards: readonly UpgradeCardDef[]): IndexedBudget[] {
+function sortCardBudgets<TCard extends DraftableCardDef>(cards: readonly TCard[]): IndexedBudget[] {
   return cards
     .map((card) => ({ id: card.id, budget: card.draftPolicy.powerBudget }))
     .sort((a, b) => {
@@ -63,8 +105,8 @@ function sortCardBudgets(cards: readonly UpgradeCardDef[]): IndexedBudget[] {
     });
 }
 
-function computeMinAchievableSpread(
-  pool: readonly UpgradeCardDef[],
+function computeMinAchievableSpread<TCard extends DraftableCardDef>(
+  pool: readonly TCard[],
   targetCount: number,
 ): number {
   if (targetCount <= 1 || pool.length < targetCount) {
@@ -154,7 +196,9 @@ function canCompleteWithinSpreadSkipping(
   return false;
 }
 
-function summarizeOffer(choices: readonly UpgradeCardDef[]): DraftOfferResult {
+function summarizeOffer<TCard extends DraftableCardDef>(
+  choices: readonly TCard[],
+): DraftOfferResult<TCard> {
   if (choices.length === 0) {
     return {
       choices,
@@ -192,26 +236,144 @@ function summarizeOffer(choices: readonly UpgradeCardDef[]): DraftOfferResult {
   };
 }
 
-/**
- * Filters cards eligible to appear in a draft offer for the given turret, tide,
- * currently owned stack counts, and owned exclusive groups.
- * Also infers occupied exclusive groups from owned cards present in `cards`.
- */
-export function filterEligibleCards(
-  cards: readonly UpgradeCardDef[],
-  turretId: TurretId,
-  tideNumber: number,
-  ownedStacks: ReadonlyMap<string, number>,
-  ownedExclusiveGroups?: ReadonlySet<string>,
-): UpgradeCardDef[] {
-  const ownedGroupOwners = new Map<string, Set<string>>();
-  for (const card of cards) {
-    const group = card.draftPolicy.exclusiveGroup;
-    if (group === undefined) {
+function cardProvidesBurnSource(card: DraftableCardDef): boolean {
+  for (const eff of card.ruleHook.effects) {
+    if (!BURN_SOURCE_EFFECT_KINDS.has(eff.kind)) {
       continue;
     }
-    const stacks = ownedStacks.get(card.id) ?? 0;
-    if (stacks > 0) {
+    const rec = eff as Readonly<Record<string, unknown>>;
+    const dur = rec['burnDurationSec'];
+    const dps = rec['burnDps'];
+    if (
+      typeof dur === 'number' &&
+      Number.isFinite(dur) &&
+      dur > 0 &&
+      typeof dps === 'number' &&
+      Number.isFinite(dps) &&
+      dps > 0
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns whether the turret + currently owned cards provide an active burn source
+ * satisfying `draftPolicy.requiresBurnSource === true` (native burn turret or owned
+ * burn-zone-creating card such as ember_detonator_charges / slag_mine_stake_deploy).
+ */
+export function hasBuildBurnSource(
+  turretId: TurretId,
+  ownedStacks: ReadonlyMap<string, number>,
+  catalog?: readonly DraftableCardDef[],
+  ownedCardIds?: ReadonlySet<string>,
+): boolean {
+  const turret = TURRET_BY_ID[turretId];
+  if (
+    turret !== undefined &&
+    Number.isFinite(turret.stats.burnDurationSec) &&
+    turret.stats.burnDurationSec > 0 &&
+    Number.isFinite(turret.stats.burnDps) &&
+    turret.stats.burnDps > 0
+  ) {
+    return true;
+  }
+
+  if (catalog !== undefined) {
+    for (const card of catalog) {
+      const stacks = ownedStacks.get(card.id) ?? 0;
+      const isOwned = (Number.isFinite(stacks) && stacks > 0) || (ownedCardIds?.has(card.id) ?? false);
+      if (isOwned && cardProvidesBurnSource(card)) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+function cardProvidesStatusSource(card: DraftableCardDef): boolean {
+  if (cardProvidesBurnSource(card)) {
+    return true;
+  }
+  for (const eff of card.ruleHook.effects) {
+    if (STATUS_SOURCE_EFFECT_KINDS.has(eff.kind)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns whether the turret + currently owned cards provide an active negative-status source
+ * satisfying `draftPolicy.requiresStatusSource === true` (mirrors src/sim/upgrades.ts:392-427).
+ */
+export function hasBuildStatusSource(
+  turretId: TurretId,
+  ownedStacks: ReadonlyMap<string, number>,
+  catalog?: readonly DraftableCardDef[],
+  ownedCardIds?: ReadonlySet<string>,
+): boolean {
+  if (hasBuildBurnSource(turretId, ownedStacks, catalog, ownedCardIds)) {
+    return true;
+  }
+
+  if (catalog !== undefined) {
+    for (const card of catalog) {
+      const stacks = ownedStacks.get(card.id) ?? 0;
+      const isOwned = (Number.isFinite(stacks) && stacks > 0) || (ownedCardIds?.has(card.id) ?? false);
+      if (isOwned && cardProvidesStatusSource(card)) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+function cardsConflictBidirectionally(a: DraftableCardDef, b: DraftableCardDef): boolean {
+  if (a.id === b.id) {
+    return false;
+  }
+  if (a.draftPolicy.conflictsWithCardIds?.includes(b.id) === true) {
+    return true;
+  }
+  if (b.draftPolicy.conflictsWithCardIds?.includes(a.id) === true) {
+    return true;
+  }
+  return false;
+}
+
+function prepareEligibilityState(
+  cards: readonly DraftableCardDef[],
+  turretId: TurretId,
+  ownedStacks: ReadonlyMap<string, number>,
+  context?: CardEligibilityContext,
+): PreparedEligibilityState {
+  const catalog = context?.allCards ?? cards;
+  const ownedIds = new Set<string>();
+  for (const [id, count] of ownedStacks.entries()) {
+    if (Number.isFinite(count) && count > 0) {
+      ownedIds.add(id);
+    }
+  }
+  if (context?.ownedCardIds !== undefined) {
+    for (const id of context.ownedCardIds) {
+      ownedIds.add(id);
+    }
+  }
+
+  const ownedGroupOwners = new Map<string, Set<string>>();
+  const ownedConflictBlockedIds = new Set<string>();
+
+  for (const card of catalog) {
+    const isOwned = ownedIds.has(card.id);
+    if (!isOwned) {
+      continue;
+    }
+    const group = card.draftPolicy.exclusiveGroup;
+    if (group !== undefined) {
       let owners = ownedGroupOwners.get(group);
       if (owners === undefined) {
         owners = new Set<string>();
@@ -219,52 +381,202 @@ export function filterEligibleCards(
       }
       owners.add(card.id);
     }
-  }
-
-  return cards.filter((card) => {
-    const policy = card.draftPolicy;
-    if (!(policy.minTide <= tideNumber)) {
-      return false;
-    }
-    if (policy.excludedTurrets !== undefined && policy.excludedTurrets.includes(turretId)) {
-      return false;
-    }
-    const currentStacks = ownedStacks.get(card.id) ?? 0;
-    if (!(currentStacks < policy.maxStacks)) {
-      return false;
-    }
-    const group = policy.exclusiveGroup;
-    if (group !== undefined) {
-      const owners = ownedGroupOwners.get(group);
-      const cardAlreadyOwnsGroup = currentStacks > 0;
-      if (ownedExclusiveGroups !== undefined && ownedExclusiveGroups.has(group) && !cardAlreadyOwnsGroup) {
-        return false;
-      }
-      if (owners !== undefined) {
-        for (const ownerId of owners) {
-          if (ownerId !== card.id) {
-            return false;
-          }
+    const conflicts = card.draftPolicy.conflictsWithCardIds;
+    if (conflicts !== undefined) {
+      for (const blockedId of conflicts) {
+        if (blockedId !== card.id) {
+          ownedConflictBlockedIds.add(blockedId);
         }
       }
     }
+  }
+
+  const hasBurnSource =
+    context?.hasBurnSource !== undefined
+      ? context.hasBurnSource
+      : hasBuildBurnSource(turretId, ownedStacks, catalog, ownedIds);
+
+  const hasStatusSource =
+    context?.hasStatusSource !== undefined
+      ? context.hasStatusSource
+      : hasBurnSource || hasBuildStatusSource(turretId, ownedStacks, catalog, ownedIds);
+
+  return {
+    hasBurnSource,
+    hasStatusSource,
+    ownedIds,
+    ownedGroupOwners,
+    ownedConflictBlockedIds,
+    customGate: context?.canDraftCard,
+  };
+}
+
+function evaluateCardEligibility(
+  card: DraftableCardDef,
+  turretId: TurretId,
+  tideNumber: number,
+  ownedStacks: ReadonlyMap<string, number>,
+  ownedExclusiveGroups: ReadonlySet<string> | undefined,
+  state: PreparedEligibilityState,
+): boolean {
+  const policy = card.draftPolicy;
+  if (!(policy.minTide <= tideNumber)) {
+    return false;
+  }
+  if (policy.excludedTurrets !== undefined && policy.excludedTurrets.includes(turretId)) {
+    return false;
+  }
+  const currentStacks = Math.max(ownedStacks.get(card.id) ?? 0, state.ownedIds.has(card.id) ? 1 : 0);
+  if (!(currentStacks < policy.maxStacks)) {
+    return false;
+  }
+  if (policy.requiresBurnSource === true && !state.hasBurnSource) {
+    return false;
+  }
+  if (policy.requiresStatusSource === true && !state.hasStatusSource) {
+    return false;
+  }
+  if (state.ownedConflictBlockedIds.has(card.id)) {
+    return false;
+  }
+  const ownConflicts = policy.conflictsWithCardIds;
+  if (ownConflicts !== undefined) {
+    for (const conflictId of ownConflicts) {
+      if (conflictId !== card.id && state.ownedIds.has(conflictId)) {
+        return false;
+      }
+    }
+  }
+  const group = policy.exclusiveGroup;
+  if (group !== undefined) {
+    const owners = state.ownedGroupOwners.get(group);
+    const cardAlreadyOwnsGroup = currentStacks > 0;
+    if (ownedExclusiveGroups !== undefined && ownedExclusiveGroups.has(group) && !cardAlreadyOwnsGroup) {
+      return false;
+    }
+    if (owners !== undefined) {
+      for (const ownerId of owners) {
+        if (ownerId !== card.id) {
+          return false;
+        }
+      }
+    }
+  }
+  if (state.customGate !== undefined && !state.customGate(card)) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Single-card eligibility predicate sharing 1:1 logic with `filterEligibleCards`.
+ * Requires the full card catalog (`allCards`) so reverse `conflictsWithCardIds`,
+ * `exclusiveGroup` inference, and owned burn-source cards are never silently dropped.
+ */
+export function canDraftCard(
+  card: DraftableCardDef,
+  allCards: readonly DraftableCardDef[],
+  turretId: TurretId,
+  tideNumber: number,
+  ownedStacks: ReadonlyMap<string, number>,
+  ownedExclusiveGroups?: ReadonlySet<string>,
+  context?: CardEligibilityContext,
+): boolean {
+  const effectiveContext: CardEligibilityContext =
+    context === undefined
+      ? { allCards }
+      : { ...context, allCards: context.allCards ?? allCards };
+  const state = prepareEligibilityState(allCards, turretId, ownedStacks, effectiveContext);
+  return evaluateCardEligibility(card, turretId, tideNumber, ownedStacks, ownedExclusiveGroups, state);
+}
+
+/**
+ * Filters cards eligible to appear in a draft offer for the given turret, tide,
+ * currently owned stack counts, owned exclusive groups, burn-source requirements,
+ * and bidirectional card-ID conflicts.
+ */
+export function filterEligibleCards<TCard extends DraftableCardDef = UpgradeCardDef>(
+  cards: readonly TCard[],
+  turretId: TurretId,
+  tideNumber: number,
+  ownedStacks: ReadonlyMap<string, number>,
+  ownedExclusiveGroups?: ReadonlySet<string>,
+  context?: CardEligibilityContext,
+): TCard[] {
+  const state = prepareEligibilityState(cards, turretId, ownedStacks, context);
+  return cards.filter((card) =>
+    evaluateCardEligibility(card, turretId, tideNumber, ownedStacks, ownedExclusiveGroups, state),
+  );
+}
+
+function isPoolCategoryImbalanced<TCard extends DraftableCardDef>(cards: readonly TCard[]): boolean {
+  const counts = new Map<CardCategory, number>();
+  for (const card of cards) {
+    counts.set(card.category, (counts.get(card.category) ?? 0) + 1);
+  }
+  if (counts.size <= 1) {
+    return false;
+  }
+  let minCount = Number.POSITIVE_INFINITY;
+  let maxCount = 0;
+  for (const count of counts.values()) {
+    if (count < minCount) {
+      minCount = count;
+    }
+    if (count > maxCount) {
+      maxCount = count;
+    }
+  }
+  return minCount > 0 && maxCount > minCount * CATEGORY_IMBALANCE_RATIO_THRESHOLD + 1e-9;
+}
+
+function resolveUseProportionalMode<TCard extends DraftableCardDef>(
+  mode: DraftCategoryBalanceMode | undefined,
+  inputCards: readonly TCard[],
+): boolean {
+  if (mode === 'proportional') {
     return true;
-  });
+  }
+  if (mode === 'strict') {
+    return false;
+  }
+  return isPoolCategoryImbalanced(inputCards);
 }
 
 /**
  * Generates a deterministic draft offer that balances power-budget parity
- * (budgetSpread <= maxBudgetSpread whenever the eligible pool permits) and
- * playstyle diversity (preferring distinct categories and distinct rule targets).
+ * (budgetSpread <= maxBudgetSpread whenever the eligible pool permits),
+ * burn-source & conflict hygiene, anti-repeat / dry-streak slot pity, and
+ * playstyle diversity without starving majority categories on skewed pools.
  */
-export function generateDraftOffer(options: DraftOfferOptions): DraftOfferResult {
+export function generateDraftOffer<TCard extends DraftableCardDef = UpgradeCardDef>(
+  options: DraftOfferOptions<TCard>,
+): DraftOfferResult<TCard> {
   const requestedCount = Number.isFinite(options.offerCount)
     ? Math.max(0, Math.floor(options.offerCount))
     : 0;
 
   if (requestedCount === 0) {
-    return summarizeOffer([]);
+    return summarizeOffer<TCard>([]);
   }
+
+  const eligibilityContext: CardEligibilityContext | undefined =
+    options.hasBurnSource !== undefined ||
+    options.hasStatusSource !== undefined ||
+    options.ownedCardIds !== undefined ||
+    options.allCards !== undefined ||
+    options.canDraftCard !== undefined
+      ? {
+          hasBurnSource: options.hasBurnSource,
+          hasStatusSource: options.hasStatusSource,
+          ownedCardIds: options.ownedCardIds,
+          allCards: options.allCards,
+          canDraftCard:
+            options.canDraftCard !== undefined
+              ? (card) => options.canDraftCard!(card as TCard)
+              : undefined,
+        }
+      : undefined;
 
   const eligible = deduplicateById(
     filterEligibleCards(
@@ -273,11 +585,12 @@ export function generateDraftOffer(options: DraftOfferOptions): DraftOfferResult
       options.tideNumber,
       options.ownedStacks,
       options.ownedExclusiveGroups,
+      eligibilityContext,
     ),
   );
 
   if (eligible.length === 0) {
-    return summarizeOffer([]);
+    return summarizeOffer<TCard>([]);
   }
 
   const targetCount = Math.min(requestedCount, eligible.length);
@@ -288,28 +601,64 @@ export function generateDraftOffer(options: DraftOfferOptions): DraftOfferResult
 
   const minAchievableSpread = computeMinAchievableSpread(eligible, targetCount);
   const effectiveMaxSpread = Math.max(requestedSpread, minAchievableSpread);
+  const useProportionalCategories = resolveUseProportionalMode(
+    options.categoryBalanceMode,
+    eligible,
+  );
+  const recentSet = toReadonlySet(options.recentOfferedCardIds);
+  const preferredSet = toReadonlySet(options.preferredCardIds);
 
-  // Select anchor randomly from cards that can participate in a valid budget band
+  // Select anchor randomly from cards that can participate in a valid conflict-free budget band
   const sortedEligible = sortCardBudgets(eligible);
+  const conflictPartnerIds = new Set<string>();
+  for (const card of eligible) {
+    const conflicts = card.draftPolicy.conflictsWithCardIds;
+    if (conflicts !== undefined && conflicts.length > 0) {
+      conflictPartnerIds.add(card.id);
+      for (const cid of conflicts) {
+        if (cid !== card.id) {
+          conflictPartnerIds.add(cid);
+        }
+      }
+    }
+  }
   const viableAnchors = eligible.filter((candidate) => {
     const budget = candidate.draftPolicy.powerBudget;
+    const candidateBudgets = conflictPartnerIds.has(candidate.id)
+      ? sortCardBudgets(
+          eligible.filter((other) => other.id === candidate.id || !cardsConflictBidirectionally(candidate, other)),
+        )
+      : sortedEligible;
     return canCompleteWithinSpreadSkipping(
       budget,
       budget,
-      sortedEligible,
+      candidateBudgets,
       candidate.id,
       targetCount - 1,
       effectiveMaxSpread,
     );
   });
 
-  const anchorPool = viableAnchors.length > 0 ? viableAnchors : eligible;
-  const anchor = anchorPool[pickRandomIndex(options.rng, anchorPool.length)];
-  if (anchor === undefined) {
-    return summarizeOffer([]);
+  let anchorPool = viableAnchors.length > 0 ? viableAnchors : eligible;
+  if (preferredSet !== undefined) {
+    const preferredAnchors = anchorPool.filter((card) => preferredSet.has(card.id));
+    if (preferredAnchors.length > 0) {
+      anchorPool = preferredAnchors;
+    }
+  }
+  if (recentSet !== undefined) {
+    const freshAnchors = anchorPool.filter((card) => !recentSet.has(card.id));
+    if (freshAnchors.length > 0) {
+      anchorPool = freshAnchors;
+    }
   }
 
-  const choices: UpgradeCardDef[] = [anchor];
+  const anchor = anchorPool[pickRandomIndex(options.rng, anchorPool.length)];
+  if (anchor === undefined) {
+    return summarizeOffer<TCard>([]);
+  }
+
+  const choices: TCard[] = [anchor];
   let remaining = eligible.filter((card) => card.id !== anchor.id);
   let minPicked = anchor.draftPolicy.powerBudget;
   let maxPicked = anchor.draftPolicy.powerBudget;
@@ -319,49 +668,112 @@ export function generateDraftOffer(options: DraftOfferOptions): DraftOfferResult
 
   while (choices.length < targetCount && remaining.length > 0) {
     const remainingNeededAfterThis = targetCount - choices.length - 1;
-    const sortedRemaining = sortCardBudgets(remaining);
 
-    const budgetViable = remaining.filter((candidate) => {
+    // Avoid intra-offer bidirectional conflicts whenever non-conflicting cards remain
+    const nonConflicting = remaining.filter((candidate) =>
+      choices.every((picked) => !cardsConflictBidirectionally(candidate, picked)),
+    );
+    const conflictSafe = nonConflicting.length > 0 ? nonConflicting : remaining;
+    const sortedConflictSafe = sortCardBudgets(conflictSafe);
+
+    const budgetViable = conflictSafe.filter((candidate) => {
       const budget = candidate.draftPolicy.powerBudget;
       const nextMin = Math.min(minPicked, budget);
       const nextMax = Math.max(maxPicked, budget);
+      const candidateBudgets = conflictPartnerIds.has(candidate.id)
+        ? sortCardBudgets(
+            conflictSafe.filter(
+              (other) => other.id === candidate.id || !cardsConflictBidirectionally(candidate, other),
+            ),
+          )
+        : sortedConflictSafe;
       return canCompleteWithinSpreadSkipping(
         nextMin,
         nextMax,
-        sortedRemaining,
+        candidateBudgets,
         candidate.id,
         remainingNeededAfterThis,
         effectiveMaxSpread,
       );
     });
 
-    const stepPool = budgetViable.length > 0 ? budgetViable : remaining;
+    const baseStepPool = budgetViable.length > 0 ? budgetViable : conflictSafe;
+    const isLastSlot = choices.length === targetCount - 1;
+    const needsSecondCategory = targetCount >= 2 && categoryCounts.size < 2 && isLastSlot;
+    const needsSecondRuleTarget = targetCount >= 2 && ruleTargetCounts.size < 2 && isLastSlot;
 
-    let bestTier = -1;
-    let bestCatCount = Number.POSITIVE_INFINITY;
-    let bestRuleCount = Number.POSITIVE_INFINITY;
-    let bestCandidates: UpgradeCardDef[] = [];
+    let stepPool = baseStepPool;
+    if (recentSet !== undefined) {
+      const freshPool = baseStepPool.filter((candidate) => !recentSet.has(candidate.id));
+      const baseHasCat = baseStepPool.some(
+        (candidate) => (categoryCounts.get(candidate.category) ?? 0) === 0,
+      );
+      const baseHasRule = baseStepPool.some(
+        (candidate) => (ruleTargetCounts.get(candidate.ruleHook.targetRule) ?? 0) === 0,
+      );
+      const freshSatisfiesCat =
+        !needsSecondCategory ||
+        !baseHasCat ||
+        freshPool.some((candidate) => (categoryCounts.get(candidate.category) ?? 0) === 0);
+      const freshSatisfiesRule =
+        !needsSecondRuleTarget ||
+        !baseHasRule ||
+        freshPool.some((candidate) => (ruleTargetCounts.get(candidate.ruleHook.targetRule) ?? 0) === 0);
+      if (freshPool.length > 0 && freshSatisfiesCat && freshSatisfiesRule) {
+        stepPool = freshPool;
+      }
+    }
 
-    for (const candidate of stepPool) {
-      const catCount = categoryCounts.get(candidate.category) ?? 0;
-      const ruleCount = ruleTargetCounts.get(candidate.ruleHook.targetRule) ?? 0;
-      const tier = (catCount === 0 ? 1 : 0) + (ruleCount === 0 ? 1 : 0);
+    let bestCandidates: TCard[] = [];
 
-      if (
-        tier > bestTier ||
-        (tier === bestTier && catCount < bestCatCount) ||
-        (tier === bestTier && catCount === bestCatCount && ruleCount < bestRuleCount)
-      ) {
-        bestTier = tier;
-        bestCatCount = catCount;
-        bestRuleCount = ruleCount;
-        bestCandidates = [candidate];
-      } else if (
-        tier === bestTier &&
-        catCount === bestCatCount &&
-        ruleCount === bestRuleCount
-      ) {
-        bestCandidates.push(candidate);
+    if (useProportionalCategories) {
+      // Slot-deferred proportional diversity: enforces >=2 distinct categories & >=2 distinct rule targets
+      // on the final slot without starving majority categories or shared targetRules on skewed pools.
+      if (needsSecondCategory || needsSecondRuleTarget) {
+        let bestTier = -1;
+        for (const candidate of stepPool) {
+          const catCount = categoryCounts.get(candidate.category) ?? 0;
+          const ruleCount = ruleTargetCounts.get(candidate.ruleHook.targetRule) ?? 0;
+          const tier =
+            (needsSecondCategory && catCount === 0 ? 2 : 0) +
+            (needsSecondRuleTarget && ruleCount === 0 ? 2 : 0);
+
+          if (tier > bestTier) {
+            bestTier = tier;
+            bestCandidates = [candidate];
+          } else if (tier === bestTier) {
+            bestCandidates.push(candidate);
+          }
+        }
+      } else {
+        bestCandidates = stepPool;
+      }
+    } else {
+      let bestTier = -1;
+      let bestCatCount = Number.POSITIVE_INFINITY;
+      let bestRuleCount = Number.POSITIVE_INFINITY;
+
+      for (const candidate of stepPool) {
+        const catCount = categoryCounts.get(candidate.category) ?? 0;
+        const ruleCount = ruleTargetCounts.get(candidate.ruleHook.targetRule) ?? 0;
+        const tier = (catCount === 0 ? 1 : 0) + (ruleCount === 0 ? 1 : 0);
+
+        if (
+          tier > bestTier ||
+          (tier === bestTier && catCount < bestCatCount) ||
+          (tier === bestTier && catCount === bestCatCount && ruleCount < bestRuleCount)
+        ) {
+          bestTier = tier;
+          bestCatCount = catCount;
+          bestRuleCount = ruleCount;
+          bestCandidates = [candidate];
+        } else if (
+          tier === bestTier &&
+          catCount === bestCatCount &&
+          ruleCount === bestRuleCount
+        ) {
+          bestCandidates.push(candidate);
+        }
       }
     }
 
@@ -384,6 +796,15 @@ export function generateDraftOffer(options: DraftOfferOptions): DraftOfferResult
       picked.ruleHook.targetRule,
       (ruleTargetCounts.get(picked.ruleHook.targetRule) ?? 0) + 1,
     );
+  }
+
+  // [R22-A1] Fisher-Yates shuffle final offer slots with options.rng so preferredCardIds
+  // and greedy step-0 picks never pin to slot 0 (eliminates dumb-bot slot-0 bias).
+  for (let i = choices.length - 1; i > 0; i--) {
+    const j = pickRandomIndex(options.rng, i + 1);
+    const tmp = choices[i]!;
+    choices[i] = choices[j]!;
+    choices[j] = tmp;
   }
 
   return summarizeOffer(choices);

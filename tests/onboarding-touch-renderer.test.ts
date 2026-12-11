@@ -14,6 +14,7 @@ import {
   ONBOARDING_BANNER_LAW_BADGE_Y,
   ONBOARDING_BANNER_RECT,
   ONBOARDING_ROAD_GUIDE_Y,
+  ONBOARDING_ROAD_HINT_RECT,
   ONBOARDING_STEP_BADGE_HEIGHT,
   ONBOARDING_STEP_BADGE_WIDTH,
   ONBOARDING_TOUCH_COLORS,
@@ -303,8 +304,8 @@ describe('onboardingTouchRenderer draw safety & behavioral coverage', () => {
     });
     assertCleanRecorder(recAim);
     assertInsideViewport(recAim);
-    expect(recAim.rects.length).toBeGreaterThanOrEqual(10); // banner + 4 border + badge + track + 2 end ticks + center pip
-    expect(recAim.tris.length).toBe(2); // left & right sweeping chevrons
+    expect(recAim.rects.length).toBeGreaterThanOrEqual(11); // banner + 4 border + badge + 4 Pass-0 dark backing + track + 2 end ticks + center pip
+    expect(recAim.tris.length).toBe(4); // 2 Pass-0 dark backing + 2 sweeping chevrons
 
     // Complete Step 1 -> Step 2 active WITH green confirmation toast active!
     ctrl.recordAimMove(200, 460);
@@ -703,8 +704,12 @@ describe('WCAG 1.4.11 & 1.4.3 contrast verification', () => {
     expect(bannerTopBorder).toBeDefined();
     expect(blendedContrast(bannerTopBorder!.color, bannerTopBorder!.alpha, asphalt)).toBeGreaterThanOrEqual(3.0);
     expect(blendedContrast(bannerTopBorder!.color, bannerTopBorder!.alpha, c.bannerFill)).toBeGreaterThanOrEqual(3.0);
-    expect(recAim.tris.length).toBe(2);
-    for (const tri of recAim.tris) {
+    expect(recAim.tris.length).toBe(4);
+    const aimBackTris = recAim.tris.filter((t) => t.color === c.touchTetherBacking);
+    const aimFgTris = recAim.tris.filter((t) => t.color !== c.touchTetherBacking);
+    expect(aimBackTris.length).toBe(2);
+    expect(aimFgTris.length).toBe(2);
+    for (const tri of aimFgTris) {
       expect(blendedContrast(tri.color, tri.alpha, asphalt)).toBeGreaterThanOrEqual(3.0);
     }
 
@@ -1282,10 +1287,14 @@ describe('Layout non-overlap and zero-GC geometry invariants', () => {
       assertCleanRecorder(rec);
       assertInsideViewport(rec);
       expect(rec.rects.filter((r) => r.y < 160)).toHaveLength(0);
-      // Mid-highway road_aim track + end ticks + pip + 2 chevrons around y=470 still draw
-      expect(rec.rects.length).toBe(4);
-      expect(rec.tris.length).toBe(2);
-      for (const r of rec.rects) {
+      // Mid-highway road_aim dark backing (3 track + 1 center pip = 4 rects) + track & end ticks (3 rects) + pip (1 rect) = 8 rects around y=470, plus deferred road hint pill (1 fill + 4 border rects inside ONBOARDING_ROAD_HINT_RECT) + 4 tris (2 dark backing + 2 fg chevrons)
+      const guideRects = rec.rects.filter((r) => r.y < ONBOARDING_ROAD_HINT_RECT.y);
+      const hintRects = rec.rects.filter((r) => rectContains(ONBOARDING_ROAD_HINT_RECT, r));
+      expect(rec.rects.length).toBe(13);
+      expect(guideRects.length).toBe(8);
+      expect(hintRects.length).toBe(5);
+      expect(rec.tris.length).toBe(4);
+      for (const r of guideRects) {
         expect(Math.abs(r.y + r.h * 0.5 - ONBOARDING_ROAD_GUIDE_Y)).toBeLessThanOrEqual(4);
       }
       for (const tri of rec.tris) {
@@ -1383,6 +1392,7 @@ describe('Layout non-overlap and zero-GC geometry invariants', () => {
     });
     assertCleanRecorder(recNotDeferred);
     expect(recNotDeferred.rects.filter((r) => r.y < 160).length).toBe(6);
+    expect(recNotDeferred.rects.filter((r) => rectContains(ONBOARDING_ROAD_HINT_RECT, r))).toHaveLength(0);
   });
 
   it('Audit D5, D7 & DEFECT-8: keeps COMBAT_A11Y_TOAST_Y at 836 (>= 2px clear of hazard stripe, >= 10px clear of TOUCH_COOL_PAD_RECT) and defers onboarding banner during active tide banners', () => {
@@ -1486,7 +1496,7 @@ describe('Layout non-overlap and zero-GC geometry invariants', () => {
     });
     assertCleanRecorder(recDeferred);
     expect(recDeferred.rects.filter((r) => r.y < 200)).toHaveLength(0);
-    expect(recDeferred.tris).toHaveLength(2);
+    expect(recDeferred.tris).toHaveLength(4);
   });
 
   it('BUG-5B: GEARSHIFT_SURGE_THROTTLE_HIGHLIGHT_RECT cleanly frames #21 cap & vertical bars with zero border overlap and clears AUDIO_PILL (x=382)', () => {
@@ -1734,6 +1744,140 @@ describe('Layout non-overlap and zero-GC geometry invariants', () => {
       expect(recTiny2.tris).toHaveLength(0);
       expect(recTiny2.getTotalCalls()).toBe(0);
     }
+  });
+
+  it('Cold-boot deferred road_aim hint pill (ONBOARDING_ROAD_HINT_RECT) draws ONLY when cueTarget===road_aim && deferBanner===true && showRoadHint!==false with 0 earcut, WCAG contrast & Flash-OFF monotonicity', () => {
+    expect(Object.isFrozen(ONBOARDING_ROAD_HINT_RECT)).toBe(true);
+    expect(ONBOARDING_ROAD_HINT_RECT).toEqual({ x: 185, y: 498, w: 170, h: 24 });
+    expect(ONBOARDING_ROAD_HINT_RECT.x + ONBOARDING_ROAD_HINT_RECT.w * 0.5).toBe(270);
+    expect(ONBOARDING_ROAD_HINT_RECT.x).toBeGreaterThan(ROAD_LEFT);
+    expect(ONBOARDING_ROAD_HINT_RECT.x + ONBOARDING_ROAD_HINT_RECT.w).toBeLessThan(ROAD_RIGHT);
+    // Cleanly below road_aim chevrons (462..478), reticle (y=300), opening banner (82..118), and clear of defense line (820)
+    expect(ONBOARDING_ROAD_HINT_RECT.y - (ONBOARDING_ROAD_GUIDE_Y + 8)).toBeGreaterThanOrEqual(20);
+    expect(ONBOARDING_ROAD_HINT_RECT.y + ONBOARDING_ROAD_HINT_RECT.h).toBeLessThan(DEFENSE_LINE_Y);
+    // Strictly inside pure-asphalt gap 496..528 (zero overlap with #685434 highway center dashes 464..496 & 528..560)
+    const centerDashUpper: TouchRect = { x: 268, y: 464, w: 4, h: 32 };
+    const centerDashLower: TouchRect = { x: 268, y: 528, w: 4, h: 32 };
+    expect(ONBOARDING_ROAD_HINT_RECT.y).toBeGreaterThan(496);
+    expect(ONBOARDING_ROAD_HINT_RECT.y + ONBOARDING_ROAD_HINT_RECT.h).toBeLessThan(528);
+    expect(rectsOverlap(ONBOARDING_ROAD_HINT_RECT, centerDashUpper)).toBe(false);
+    expect(rectsOverlap(ONBOARDING_ROAD_HINT_RECT, centerDashLower)).toBe(false);
+
+    const ctrl = new OnboardingFlowController({ initialProgress: DEFAULT_ONBOARDING_PROGRESS });
+    const renderAim = (
+      visualTimeMs: number,
+      flashEnabled: boolean,
+      flashIntensity: number,
+      deferBanner?: boolean,
+      showRoadHint?: boolean,
+    ) => {
+      const view = ctrl.getViewState({
+        phase: 'combat',
+        isTouchMode: true,
+        visualTimeMs,
+        flashEnabled,
+        flashIntensity,
+      });
+      const rec = createStrictRecorder();
+      drawOnboardingCue(rec.g, {
+        view,
+        bossBarActive: false,
+        flashEnabled,
+        flashIntensity,
+        ...(deferBanner !== undefined ? { deferBanner } : {}),
+        ...(showRoadHint !== undefined ? { showRoadHint } : {}),
+      });
+      assertCleanRecorder(rec);
+      assertInsideViewport(rec);
+      return rec;
+    };
+
+    // Drawn ONLY when deferBanner === true; strictly absent when deferBanner is false or omitted
+    for (const defer of [false, undefined] as const) {
+      const recNoPill = renderAim(250, true, 1, defer);
+      expect(recNoPill.rects.filter((r) => rectContains(ONBOARDING_ROAD_HINT_RECT, r))).toHaveLength(0);
+    }
+
+    // showRoadHint: false with deferBanner: true suppresses hint pill while preserving the 4 dark-backed + 3 aimTrack + 1 pip road_aim rects (8 total) + 4 tris (2 dark backing + 2 fg chevrons)
+    const recSuppressed = renderAim(250, true, 1, true, false);
+    expect(recSuppressed.rects.filter((r) => rectContains(ONBOARDING_ROAD_HINT_RECT, r))).toHaveLength(0);
+    expect(recSuppressed.rects).toHaveLength(8);
+    expect(recSuppressed.tris).toHaveLength(4);
+
+    const offA = renderAim(100, false, 1, true);
+    const offB = renderAim(450, false, 0.25, true);
+    const on0 = renderAim(250, true, 0, true);
+    const on50 = renderAim(250, true, 0.5, true);
+    const on100 = renderAim(250, true, 1, true);
+
+    // Flash-OFF steady invariance across timestamps & intensities === flashIntensity 0
+    expect(offA.rects).toEqual(offB.rects);
+    expect(offA.tris).toEqual(offB.tris);
+    expect(offA.rects).toEqual(on0.rects);
+    expect(offA.tris).toEqual(on0.tris);
+
+    const hintRectsOf = (rec: ReturnType<typeof createStrictRecorder>) =>
+      rec.rects.filter((r) => rectContains(ONBOARDING_ROAD_HINT_RECT, r));
+
+    const hint0 = hintRectsOf(on0);
+    const hint50 = hintRectsOf(on50);
+    const hint100 = hintRectsOf(on100);
+    expect(hint0).toHaveLength(5); // 1 dark backing pill + 4 border strips (1.5px)
+    expect(hint50).toHaveLength(5);
+    expect(hint100).toHaveLength(5);
+
+    const c = ONBOARDING_TOUCH_COLORS;
+    const asphalt = TURRET_VISUALS_ASPHALT_HEX;
+    const laneDash = 0x333845;
+    const centerDash = 0x685434;
+
+    // Exact dark backing fill painted strictly before all 4 amber border strips
+    const fill0 = hint0[0]!;
+    expect(fill0).toMatchObject({ ...ONBOARDING_ROAD_HINT_RECT, color: c.bannerFill, alpha: 0.92 });
+    const borders0 = hint0.slice(1);
+    const borders50 = hint50.slice(1);
+    const borders100 = hint100.slice(1);
+    for (const b of borders0) {
+      expect(b.order).toBeGreaterThan(fill0.order);
+      expect(b.color).toBe(c.aimChevronSteady);
+      expect(b.alpha).toBeCloseTo(0.95, 6);
+    }
+
+    // WCAG 1.4.3 (>= 4.5:1) text contrast for #f8fafc over 0x11151d (solid & 0.92-blended over asphalt/lane dash/center dash)
+    expect(wcagContrast(c.bannerText, c.bannerFill)).toBeGreaterThanOrEqual(4.5);
+    expect(wcagContrast(c.bannerText, blendOverBg(c.bannerFill, 0.92, asphalt))).toBeGreaterThanOrEqual(4.5);
+    expect(wcagContrast(c.bannerText, blendOverBg(c.bannerFill, 0.92, laneDash))).toBeGreaterThanOrEqual(4.5);
+    const fillOverCenterDash = blendOverBg(c.bannerFill, 0.92, centerDash);
+    expect(wcagContrast(c.bannerText, fillOverCenterDash)).toBeGreaterThanOrEqual(4.5);
+
+    // WCAG 1.4.11 (>= 3.0:1) border contrast at Flash-OFF over asphalt, lane dash, dark pill fill, and #685434 center dash (direct + over pill fill)
+    const border0 = borders0[0]!;
+    const border50 = borders50[0]!;
+    const border100 = borders100[0]!;
+    expect(blendedContrast(border0.color, border0.alpha, asphalt)).toBeGreaterThanOrEqual(3.0);
+    expect(blendedContrast(border0.color, border0.alpha, laneDash)).toBeGreaterThanOrEqual(3.0);
+    expect(blendedContrast(border0.color, border0.alpha, c.bannerFill)).toBeGreaterThanOrEqual(3.0);
+    expect(blendedContrast(border0.color, border0.alpha, centerDash)).toBeGreaterThanOrEqual(3.0);
+    expect(
+      wcagContrast(blendOverBg(border0.color, border0.alpha, fillOverCenterDash), centerDash),
+    ).toBeGreaterThanOrEqual(3.0);
+
+    // Strict 0% <= 50% <= 100% (100% > 0%) monotonicity for road hint border luminance & alpha
+    const lum0 = blendedLuminance(border0.color, border0.alpha, asphalt);
+    const lum50 = blendedLuminance(border50.color, border50.alpha, asphalt);
+    const lum100 = blendedLuminance(border100.color, border100.alpha, asphalt);
+    expect(border0.alpha).toBeLessThan(border50.alpha);
+    expect(border50.alpha).toBeLessThan(border100.alpha);
+    expect(lum0).toBeLessThanOrEqual(lum50 + 1e-9);
+    expect(lum50).toBeLessThanOrEqual(lum100 + 1e-9);
+    expect(lum100).toBeGreaterThan(lum0);
+
+    // Never draws for non-road_aim cueTargets even when deferBanner === true
+    ctrl.recordAimMove(200, 460);
+    ctrl.recordAimMove(270, 460);
+    ctrl.recordHit();
+    const throttleRec = renderAim(400, true, 1, true);
+    expect(hintRectsOf(throttleRec)).toHaveLength(0);
   });
 });
 

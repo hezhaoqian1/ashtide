@@ -1002,7 +1002,7 @@ describe('End-to-End Save -> Boot -> Replay Determinism Suite (R4.1/R4.2)', () =
 
     const opts1 = store1.buildSimOptions();
     const opts2 = store2.buildSimOptions();
-    const TICKS = 540;
+    const TICKS = 900;
     const SEED_1 = 20269001;
     const SEED_2 = 20269002;
 
@@ -2063,9 +2063,9 @@ describe('End-to-End Save -> Boot -> Replay Determinism Suite (R4.1/R4.2)', () =
     }
   });
 
-  it('19f. [Wave-6 Defect #3] Exported isValidUpgradeCardEntry accepts all 20 base + 15 expansion cards and rejects malformed/inherited/sparse/throwing entries', () => {
+  it('19f. [Wave-6 Defect #3] Exported isValidUpgradeCardEntry accepts all 20 base + 30 expansion cards and rejects malformed/inherited/sparse/throwing entries', () => {
     expect(UPGRADE_CARDS.length).toBe(20);
-    expect(EXPANSION_UPGRADE_CARDS.length).toBe(15);
+    expect(EXPANSION_UPGRADE_CARDS.length).toBe(30);
     for (const card of UPGRADE_CARDS) {
       expect(isValidUpgradeCardEntry(card), `base card ${card.id}`).toBe(true);
     }

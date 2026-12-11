@@ -9,6 +9,7 @@ import {
   FIELD_TUNING_BY_ID,
   RULE_CARD_DRAFT_TIDES,
   TIDEBRINGERS,
+  TIDEBRINGER_BY_ID,
   TIDEBRINGER_BY_TIDE,
   TURRETS,
   TURRET_BY_ID,
@@ -22,9 +23,11 @@ import {
   applyFieldTuning,
   applyUpgradeCard,
   createSimState,
+  getActiveTidebringerRuleOverride,
   getDefaultTideConfig,
   getThrottleTierSpec,
   isBossEntering,
+  resolveTidebringerPhaseInterruptThresholdRatio,
   stepSim,
   turretDefToSimSpec,
 } from '../../src/sim/index.ts';
@@ -117,6 +120,8 @@ export interface BossEncounterRunMetrics {
   readonly tetherBreakSec: number | null;
   readonly barrageCount: number;
   readonly chargeInterruptCount: number;
+  /** Optional counterplay tracker: `heat_flare` triggers deflected via cease-fire vent (`counterplayBreak === true`). */
+  readonly heatFlareVents?: number;
 }
 
 export interface BossTurretAggregate {
@@ -135,6 +140,8 @@ export interface BossTurretAggregate {
   readonly avgBarrageCount: number;
   readonly avgTetherBreakSec: number | null;
   readonly avgChargeInterruptCount: number;
+  /** Optional counterplay tracker: total cease-fire `heat_flare` vent-deflects across aggregated runs. */
+  readonly heatFlareVents?: number;
 }
 
 export interface BossTideAggregate {
@@ -156,6 +163,8 @@ export interface BossTideAggregate {
   readonly avgBarrageCount: number;
   readonly avgTetherBreakSec: number | null;
   readonly avgChargeInterruptCount: number;
+  /** Optional counterplay tracker: total cease-fire `heat_flare` vent-deflects across aggregated runs. */
+  readonly heatFlareVents?: number;
   readonly byTurret: readonly BossTurretAggregate[];
 }
 
@@ -253,21 +262,82 @@ export function getFieldTuningLoadoutForTide(
   return picks;
 }
 
-// Non-tide-start combat cards only (createSimState begins the tide before cards apply)
-const TIDE20_RULE_CARD_PRIORITY: readonly string[] = [
-  'ballistics-trifurcate-prism',
-  'chassis-kill-vent',
-  'survival-redline-adrenaline',
-  'ballistics-ricochet-edge',
-  'ballistics-shrapnel-deathburst',
-  'ballistics-sniper-horizon',
-  'chassis-alternating-barrels',
-  'survival-ablative-plates',
-  'survival-recoil-bulwark',
-  'survival-emergency-purge-shield',
-  'survival-reactive-counterbarrage',
-  'ballistics-gravity-tether',
-];
+// Per-turret Tide 20 rule-card priority tables drawn from the core 20 cards (non-tide-start combat cards).
+// Ensures every turret fills 8 synergistic, non-excluded cards without self-nerfing penalties
+// (e.g. ashrain drops -36% direct ricochet-edge for charge-capacitor + gravity-tether; ashlance drops 0.42x trifurcate-prism).
+const TIDE20_RULE_CARD_PRIORITY_BY_TURRET: Readonly<Record<TurretId, readonly string[]>> = {
+  ridgebreaker: [
+    'ballistics-trifurcate-prism',
+    'chassis-kill-vent',
+    'survival-redline-adrenaline',
+    'ballistics-shrapnel-deathburst',
+    'ballistics-gravity-tether',
+    'survival-ablative-plates',
+    'survival-recoil-bulwark',
+    'survival-emergency-purge-shield',
+    'ballistics-ricochet-edge',
+    'survival-reactive-counterbarrage',
+    'ballistics-sniper-horizon',
+  ],
+  ashrain: [
+    'chassis-charge-capacitor',
+    'chassis-kill-vent',
+    'survival-redline-adrenaline',
+    'ballistics-shrapnel-deathburst',
+    'ballistics-gravity-tether',
+    'tide-split-harvest',
+    'survival-ablative-plates',
+    'survival-emergency-purge-shield',
+    'survival-recoil-bulwark',
+    'ballistics-sniper-horizon',
+    'ballistics-ricochet-edge',
+  ],
+  cinderlob: [
+    'chassis-kill-vent',
+    'survival-redline-adrenaline',
+    'ballistics-gravity-tether',
+    'chassis-alternating-barrels',
+    'survival-ablative-plates',
+    'survival-recoil-bulwark',
+    'survival-emergency-purge-shield',
+    'survival-reactive-counterbarrage',
+    'tide-split-harvest',
+  ],
+  mawbore: [
+    'chassis-kill-vent',
+    'ballistics-ricochet-edge',
+    'ballistics-shrapnel-deathburst',
+    'chassis-alternating-barrels',
+    'survival-ablative-plates',
+    'survival-recoil-bulwark',
+    'survival-emergency-purge-shield',
+    'survival-reactive-counterbarrage',
+    'ballistics-gravity-tether',
+  ],
+  ashlance: [
+    'chassis-kill-vent',
+    'survival-redline-adrenaline',
+    'ballistics-gravity-tether',
+    'ballistics-shrapnel-deathburst',
+    'tide-split-harvest',
+    'survival-ablative-plates',
+    'survival-emergency-purge-shield',
+    'survival-reactive-counterbarrage',
+    'survival-recoil-bulwark',
+    'ballistics-sniper-horizon',
+  ],
+  tidereel: [
+    'chassis-kill-vent',
+    'survival-redline-adrenaline',
+    'ballistics-gravity-tether',
+    'ballistics-shrapnel-deathburst',
+    'tide-split-harvest',
+    'survival-ablative-plates',
+    'survival-recoil-bulwark',
+    'survival-emergency-purge-shield',
+    'chassis-alternating-barrels',
+  ],
+};
 
 const TIDE20_RULE_CARD_COUNT = 8;
 
@@ -285,10 +355,11 @@ export function getRuleCardLoadoutForTide(
     return [];
   }
   const safeTide = Math.trunc(tideNumber);
+  const priority = TIDE20_RULE_CARD_PRIORITY_BY_TURRET[turretId];
   const picks: string[] = [];
   const usedGroups = new Set<string>();
-  for (let i = 0; i < TIDE20_RULE_CARD_PRIORITY.length && picks.length < TIDE20_RULE_CARD_COUNT; i += 1) {
-    const id = TIDE20_RULE_CARD_PRIORITY[i]!;
+  for (let i = 0; i < priority.length && picks.length < TIDE20_RULE_CARD_COUNT; i += 1) {
+    const id = priority[i]!;
     const card = CARD_BY_ID[id];
     if (card === undefined) {
       continue;
@@ -375,7 +446,54 @@ function compareTetherEscorts(a: Asher, b: Asher): number {
   return a.id - b.id;
 }
 
+const URGENT_SKITTER_INTERCEPT_Y = 520;
+const SKITTER_HEAT_RESERVE_Y = 560;
+const SKITTER_URGENCY_LEAD_PX = 120;
+const URGENT_ENRAGED_INTERCEPT_Y = 540;
+const ENRAGED_URGENCY_LEAD_PX = 100;
+const URGENT_BROOD_INTERCEPT_Y = 560;
+const BROOD_URGENCY_LEAD_PX = 80;
+const MID_BROOD_INTERCEPT_Y = 460;
+
+function isBroodSplitter(a: Asher): boolean {
+  return !a.isBoss && (a.kind === 'cinder-brood' || a.splitIntoId === 'cinder-dart');
+}
+
+function compareUrgentThreats(a: Asher, b: Asher): number {
+  const leadA =
+    (!a.isBoss && a.selfDestructOnAttack === true ? SKITTER_URGENCY_LEAD_PX : 0) +
+    (!a.isBoss && a.enraged === true ? ENRAGED_URGENCY_LEAD_PX : 0) +
+    (isBroodSplitter(a) ? BROOD_URGENCY_LEAD_PX : 0);
+  const leadB =
+    (!b.isBoss && b.selfDestructOnAttack === true ? SKITTER_URGENCY_LEAD_PX : 0) +
+    (!b.isBoss && b.enraged === true ? ENRAGED_URGENCY_LEAD_PX : 0) +
+    (isBroodSplitter(b) ? BROOD_URGENCY_LEAD_PX : 0);
+  const urgA = a.y + leadA;
+  const urgB = b.y + leadB;
+  if (urgA !== urgB) {
+    return urgB - urgA;
+  }
+  return a.id - b.id;
+}
+
+function compareMidBroods(a: Asher, b: Asher): number {
+  if (a.y !== b.y) {
+    return b.y - a.y;
+  }
+  const durA = a.hp + a.shield;
+  const durB = b.hp + b.shield;
+  if (durA !== durB) {
+    return durA - durB;
+  }
+  return a.id - b.id;
+}
+
 function compareSpitters(a: Asher, b: Asher): number {
+  const heatA = (a.turretHeatOnHit ?? 0) > 0 ? 1 : 0;
+  const heatB = (b.turretHeatOnHit ?? 0) > 0 ? 1 : 0;
+  if (heatA !== heatB) {
+    return heatB - heatA;
+  }
   const durA = a.hp + a.shield;
   const durB = b.hp + b.shield;
   if (durA !== durB) {
@@ -387,15 +505,113 @@ function compareSpitters(a: Asher, b: Asher): number {
   return a.id - b.id;
 }
 
+function compareBulwarkWarders(a: Asher, b: Asher): number {
+  const durA = a.hp + a.shield;
+  const durB = b.hp + b.shield;
+  if (durA !== durB) {
+    return durA - durB;
+  }
+  if (a.y !== b.y) {
+    return b.y - a.y;
+  }
+  return a.id - b.id;
+}
+
+const LANCE_COLLINEAR_MIN_Y = 440;
+const LANCE_COLLINEAR_MIN_EXTRAS = 2;
+const LANCE_COLLINEAR_URGENT_BONUS_PX = 35;
+
+function hasInterruptibleBossTelegraph(boss: Asher): boolean {
+  if (boss.telegraphKind !== 'lunge_surge' && boss.telegraphKind !== 'ranged_barrage') {
+    return false;
+  }
+  if (
+    boss.chargeInterruptThresholdRatio !== undefined &&
+    Number.isFinite(boss.chargeInterruptThresholdRatio) &&
+    boss.chargeInterruptThresholdRatio > 0
+  ) {
+    return true;
+  }
+  if (boss.tidebringerId !== undefined) {
+    const def = TIDEBRINGER_BY_ID[boss.tidebringerId];
+    const phase = def?.phases[Math.max(0, (boss.formIndex ?? 1) - 1)];
+    if (phase !== undefined && phase.pressure?.kind === boss.telegraphKind) {
+      return (
+        phase.chargeInterrupt !== undefined ||
+        resolveTidebringerPhaseInterruptThresholdRatio(phase) > 0
+      );
+    }
+  }
+  return true;
+}
+
+function countCollinearPierceTargets(state: SimState, candidate: Asher): number {
+  const maxExtra = Math.max(0, Math.trunc(state.turret.spec.pierce) - 1);
+  if (maxExtra <= 0) {
+    return 0;
+  }
+  const tx = state.turret.x;
+  const ty = state.turret.y;
+  const dx = candidate.x - tx;
+  const dy = candidate.y - ty;
+  const len = Math.hypot(dx, dy);
+  if (len < 1e-6) {
+    return 0;
+  }
+  const ux = dx / len;
+  const uy = dy / len;
+  const projR = state.turret.spec.projectileRadius;
+  const maxReachBase = (state.turret.spec.range ?? 980) + projR;
+  const ashers = state.ashers;
+  let extras = 0;
+
+  for (let i = 0; i < ashers.length; i += 1) {
+    const other = ashers[i]!;
+    if (other.id === candidate.id || !isAsherEngageable(state, other)) {
+      continue;
+    }
+    const ox = other.x - tx;
+    const oy = other.y - ty;
+    const proj = ox * ux + oy * uy;
+    if (proj <= 0 || proj > maxReachBase + other.radius) {
+      continue;
+    }
+    const perp = ox * uy - oy * ux;
+    const hitR = (other.radius + projR) * 0.9;
+    if (perp * perp <= hitR * hitR) {
+      extras += 1;
+      if (extras >= maxExtra) {
+        return maxExtra;
+      }
+    }
+  }
+  return extras;
+}
+
+function computeUrgentScore(a: Asher): number {
+  const lead =
+    (!a.isBoss && a.selfDestructOnAttack === true ? SKITTER_URGENCY_LEAD_PX : 0) +
+    (!a.isBoss && a.enraged === true ? ENRAGED_URGENCY_LEAD_PX : 0) +
+    (isBroodSplitter(a) ? BROOD_URGENCY_LEAD_PX : 0);
+  return a.y + lead;
+}
+
 /**
  * Selects the deterministic tactical target for the current tick:
- *  (1) Boss telegraphing `lunge_surge` (charge interrupt focus)
+ *  (1) Boss telegraphing an interruptible `lunge_surge` or `ranged_barrage` (configured threshold > 0)
  *  (2) Alive tethered escorts (`summonerBossId === boss.id`) while `boss.activeTetherCount > 0`
- *  (3) Urgent near-wall enemies (`y > 680`), then ranged spitters
+ *  (3) Urgent near-wall enemies (`y > 680`), imminent `#10 flare-skitter` (`y >= 520`),
+ *      enraged `#12 kiln-ram` (`y >= 540`), and close `#11 cinder-brood` (`y >= 560`),
+ *      then (for `escalating_lance` / `pierce_slug`) dense 3+ collinear pierce columns (`y >= 440`),
+ *      then ranged spitters (`#8 scorch-hexer` first), then `#9 ash-warder` Bulwark aura emitters,
+ *      then mid-road `#11 cinder-brood` (`y >= 460`) before its `2x` darts split near the wall
  *  (4) Engageable boss, or closest engageable threat if boss is entering/staggered/absent
  */
 export function selectBotTarget(state: SimState): Asher | null {
   const ashers = state.ashers;
+  const delivery = state.turret.spec.delivery;
+  const usesCollinearPierceAim =
+    delivery === 'escalating_lance' || delivery === 'pierce_slug';
   let aliveBoss: Asher | null = null;
   let engageableBoss: Asher | null = null;
 
@@ -413,12 +629,8 @@ export function selectBotTarget(state: SimState): Asher | null {
     }
   }
 
-  // Priority (1): boss telegraphing lunge_surge or ranged_barrage (both interruptible via explicit ratio or universal 10% fallback)
-  if (
-    engageableBoss !== null &&
-    (engageableBoss.telegraphKind === 'lunge_surge' ||
-      engageableBoss.telegraphKind === 'ranged_barrage')
-  ) {
+  // Priority (1): boss telegraphing an interruptible lunge_surge or ranged_barrage
+  if (engageableBoss !== null && hasInterruptibleBossTelegraph(engageableBoss)) {
     return engageableBoss;
   }
 
@@ -442,9 +654,15 @@ export function selectBotTarget(state: SimState): Asher | null {
     }
   }
 
-  // Priority (3): urgent near-wall enemies (y > 680), then ranged spitters
+  // Priority (3): urgent near-wall / imminent #10 / enraged #12 / close #11, then dense pierce columns (ashlance/ridgebreaker),
+  // then ranged spitters (#8 first), then #9 Bulwark emitters, then mid-road #11 broods
   let bestUrgent: Asher | null = null;
+  let bestUrgentScore = Number.NEGATIVE_INFINITY;
+  let bestCollinearStack: Asher | null = null;
+  let bestCollinearScore = Number.NEGATIVE_INFINITY;
+  let bestBulwarkWarder: Asher | null = null;
   let bestSpitter: Asher | null = null;
+  let bestMidBrood: Asher | null = null;
   let closestThreat: Asher | null = null;
 
   for (let i = 0; i < ashers.length; i += 1) {
@@ -455,9 +673,51 @@ export function selectBotTarget(state: SimState): Asher | null {
     if (closestThreat === null || compareByClosestToWall(a, closestThreat) < 0) {
       closestThreat = a;
     }
-    if (a.y > URGENT_NEAR_WALL_Y) {
-      if (bestUrgent === null || compareByClosestToWall(a, bestUrgent) < 0) {
+    const collinearExtras = usesCollinearPierceAim ? countCollinearPierceTargets(state, a) : 0;
+    const isImminentSkitter =
+      !a.isBoss && a.selfDestructOnAttack === true && a.y >= URGENT_SKITTER_INTERCEPT_Y;
+    const isImminentEnragedRam =
+      !a.isBoss && a.enraged === true && a.y >= URGENT_ENRAGED_INTERCEPT_Y;
+    const isBrood = isBroodSplitter(a);
+    const isCloseBrood = isBrood && a.y >= URGENT_BROOD_INTERCEPT_Y;
+    if (a.y > URGENT_NEAR_WALL_Y || isImminentSkitter || isImminentEnragedRam || isCloseBrood) {
+      if (usesCollinearPierceAim) {
+        const score = computeUrgentScore(a) + collinearExtras * LANCE_COLLINEAR_URGENT_BONUS_PX;
+        if (
+          bestUrgent === null ||
+          score > bestUrgentScore ||
+          (score === bestUrgentScore && a.id < bestUrgent.id)
+        ) {
+          bestUrgent = a;
+          bestUrgentScore = score;
+        }
+      } else if (bestUrgent === null || compareUrgentThreats(a, bestUrgent) < 0) {
         bestUrgent = a;
+      }
+    }
+    if (
+      usesCollinearPierceAim &&
+      !a.isBoss &&
+      collinearExtras >= LANCE_COLLINEAR_MIN_EXTRAS &&
+      a.y >= LANCE_COLLINEAR_MIN_Y
+    ) {
+      const colScore = collinearExtras * 140 + a.y;
+      if (
+        bestCollinearStack === null ||
+        colScore > bestCollinearScore ||
+        (colScore === bestCollinearScore && a.id < bestCollinearStack.id)
+      ) {
+        bestCollinearStack = a;
+        bestCollinearScore = colScore;
+      }
+    }
+    if (
+      !a.isBoss &&
+      a.bulwarkAura !== undefined &&
+      a.bulwarkAura.damageReduction > 0
+    ) {
+      if (bestBulwarkWarder === null || compareBulwarkWarders(a, bestBulwarkWarder) < 0) {
+        bestBulwarkWarder = a;
       }
     }
     if (!a.isBoss && a.archetype === 'spitter') {
@@ -465,13 +725,27 @@ export function selectBotTarget(state: SimState): Asher | null {
         bestSpitter = a;
       }
     }
+    if (isBrood && a.y >= MID_BROOD_INTERCEPT_Y) {
+      if (bestMidBrood === null || compareMidBroods(a, bestMidBrood) < 0) {
+        bestMidBrood = a;
+      }
+    }
   }
 
   if (bestUrgent !== null) {
     return bestUrgent;
   }
+  if (bestCollinearStack !== null) {
+    return bestCollinearStack;
+  }
   if (bestSpitter !== null) {
     return bestSpitter;
+  }
+  if (bestBulwarkWarder !== null) {
+    return bestBulwarkWarder;
+  }
+  if (bestMidBrood !== null) {
+    return bestMidBrood;
   }
 
   // Priority (4): focus engageable boss, or closest threat if boss is entering/staggered/absent
@@ -481,9 +755,177 @@ export function selectBotTarget(state: SimState): Asher | null {
   return closestThreat;
 }
 
+interface BotThermalEval {
+  maxHeat: number;
+  heat: number;
+  heatRatio: number;
+  bossTelegraphingHeatFlare: boolean;
+  bossFlareHeatAdd: number;
+  bossTelegraphingChargeInterrupt: boolean;
+  imminentHeatReserve: number;
+  hasUrgentWallThreat: boolean;
+  coolDownThreshold: number;
+  effectiveBaseHeatPerShot: number;
+  safeHeatCeiling: number;
+  effectiveCoolRate: number;
+  tier0GrossHeatPerSec: number;
+}
+
+const botThermalEvalScratch: BotThermalEval = {
+  maxHeat: 0,
+  heat: 0,
+  heatRatio: 0,
+  bossTelegraphingHeatFlare: false,
+  bossFlareHeatAdd: 0,
+  bossTelegraphingChargeInterrupt: false,
+  imminentHeatReserve: 0,
+  hasUrgentWallThreat: false,
+  coolDownThreshold: 0.85,
+  effectiveBaseHeatPerShot: 0,
+  safeHeatCeiling: 0,
+  effectiveCoolRate: 0,
+  tier0GrossHeatPerSec: 0,
+};
+
+const MANUAL_VENT_LOW_BARRIER_HP = 10;
+
+function evaluateBotThermalState(state: SimState): BotThermalEval {
+  const out = botThermalEvalScratch;
+  const maxHeat = Number.isFinite(state.turret.spec.maxHeat) ? Math.max(0, state.turret.spec.maxHeat) : 0;
+  const heat = Number.isFinite(state.turret.heat) ? Math.max(0, state.turret.heat) : 0;
+  const heatRatio = maxHeat > 0 ? heat / maxHeat : 0;
+
+  let bossTelegraphingHeatFlare = false;
+  let bossFlareHeatAdd = 0;
+  let bossTelegraphingChargeInterrupt = false;
+  let imminentHeatReserve = 0;
+  let hasUrgentWallThreat = false;
+
+  for (let i = 0; i < state.ashers.length; i += 1) {
+    const a = state.ashers[i]!;
+    if (a.hp <= 0) {
+      continue;
+    }
+    if (a.isBoss) {
+      if (a.telegraphKind === 'heat_flare') {
+        bossTelegraphingHeatFlare = true;
+        let flareAdd = 16;
+        if (a.tidebringerId !== undefined) {
+          const def = TIDEBRINGER_BY_ID[a.tidebringerId];
+          const phase = def?.phases[Math.max(0, (a.formIndex ?? 1) - 1)];
+          if (phase?.pressure?.kind === 'heat_flare' && Number.isFinite(phase.pressure.turretHeatAdd)) {
+            flareAdd = Math.max(0, phase.pressure.turretHeatAdd);
+          }
+        }
+        if (flareAdd > bossFlareHeatAdd) {
+          bossFlareHeatAdd = flareAdd;
+        }
+      } else if (hasInterruptibleBossTelegraph(a)) {
+        bossTelegraphingChargeInterrupt = true;
+      }
+    } else if (
+      a.selfDestructOnAttack === true &&
+      (a.turretHeatOnHit ?? 0) > 0 &&
+      a.y >= SKITTER_HEAT_RESERVE_Y
+    ) {
+      const spike = a.turretHeatOnHit!;
+      if (spike > imminentHeatReserve) {
+        imminentHeatReserve = spike;
+      }
+    }
+
+    if (
+      !hasUrgentWallThreat &&
+      isAsherEngageable(state, a) &&
+      (a.y > URGENT_NEAR_WALL_Y ||
+        (!a.isBoss && a.selfDestructOnAttack === true && a.y >= URGENT_SKITTER_INTERCEPT_Y) ||
+        (!a.isBoss && a.enraged === true && a.y >= URGENT_ENRAGED_INTERCEPT_Y))
+    ) {
+      hasUrgentWallThreat = true;
+    }
+  }
+
+  // [R23-1] Mirror engine.ts heatPerShot & coolRate multipliers (Law 1 thermal_suppression,
+  // Law 3 redline_brinkmanship, field tunings, and missing-HP adrenaline) and reserve active Boss
+  // heat_flare turretHeatAdd so single shots never slam into overheat lockout.
+  const activeLaw = getActiveTidebringerRuleOverride(state);
+  const lawHeatPerShotMult =
+    activeLaw?.kind === 'redline_brinkmanship' && Number.isFinite(activeLaw.heatPerShotMultiplier)
+      ? clamp(activeLaw.heatPerShotMultiplier, 1, 2.5)
+      : 1;
+  const lawCoolMult =
+    activeLaw?.kind === 'thermal_suppression' && Number.isFinite(activeLaw.coolRateMultiplier)
+      ? clamp(activeLaw.coolRateMultiplier, 0.05, 1)
+      : 1;
+  const safeMaxHp = Number.isFinite(state.maxHp) && state.maxHp > 0 ? state.maxHp : 0;
+  const safeHp = Number.isFinite(state.hp) ? clamp(state.hp, 0, safeMaxHp) : safeMaxHp;
+  const missingTenPct = safeMaxHp > 0 ? clamp(((safeMaxHp - safeHp) / safeMaxHp) * 10, 0, 10) : 0;
+  const missingHpHeatRate = Number.isFinite(state.cardMods.missingHpHeatPer10Pct)
+    ? clamp(state.cardMods.missingHpHeatPer10Pct, 0, 100)
+    : 0;
+  const missingHpFireRate = Number.isFinite(state.cardMods.missingHpFireRatePer10Pct)
+    ? clamp(state.cardMods.missingHpFireRatePer10Pct, 0, 100)
+    : 0;
+  const tuningFireRateMult =
+    1 +
+    (Number.isFinite(state.cardMods.tuningFireRateBonus)
+      ? clamp(state.cardMods.tuningFireRateBonus, 0, 100)
+      : 0);
+  const tuningCoolMult =
+    1 +
+    (Number.isFinite(state.cardMods.tuningCoolRateBonus)
+      ? clamp(state.cardMods.tuningCoolRateBonus, 0, 100)
+      : 0);
+
+  const baseHeatPerShot = Number.isFinite(state.turret.spec.heatPerShot)
+    ? Math.max(0, state.turret.spec.heatPerShot)
+    : 0;
+  const effectiveBaseHeatPerShot =
+    baseHeatPerShot * lawHeatPerShotMult * (1 + missingTenPct * missingHpHeatRate);
+  const externalHeatReserve =
+    bossFlareHeatAdd + (bossTelegraphingChargeInterrupt ? 0 : imminentHeatReserve);
+  const safeHeatCeiling =
+    maxHeat > 0
+      ? bossFlareHeatAdd > 0
+        ? Math.max(0, maxHeat * 0.97 - externalHeatReserve)
+        : Math.max(maxHeat * 0.65, maxHeat * 0.97 - externalHeatReserve)
+      : 0;
+
+  const tier0Spec = getThrottleTierSpec(0);
+  const baseFireRate = Number.isFinite(state.turret.spec.fireRate)
+    ? Math.max(0, state.turret.spec.fireRate)
+    : 0;
+  const baseCoolRate = Number.isFinite(state.turret.spec.coolRate)
+    ? Math.max(0, state.turret.spec.coolRate)
+    : 0;
+  const tier0FireRate =
+    baseFireRate *
+    tier0Spec.fireRateMult *
+    tuningFireRateMult *
+    (1 + missingTenPct * missingHpFireRate);
+  const tier0GrossHeatPerSec = tier0FireRate * effectiveBaseHeatPerShot * tier0Spec.heatPerShotMult;
+  const effectiveCoolRate = baseCoolRate * tuningCoolMult * lawCoolMult;
+
+  out.maxHeat = maxHeat;
+  out.heat = heat;
+  out.heatRatio = heatRatio;
+  out.bossTelegraphingHeatFlare = bossTelegraphingHeatFlare;
+  out.bossFlareHeatAdd = bossFlareHeatAdd;
+  out.bossTelegraphingChargeInterrupt = bossTelegraphingChargeInterrupt;
+  out.imminentHeatReserve = imminentHeatReserve;
+  out.hasUrgentWallThreat = hasUrgentWallThreat;
+  out.coolDownThreshold = bossTelegraphingChargeInterrupt ? 0.9 : 0.85;
+  out.effectiveBaseHeatPerShot = effectiveBaseHeatPerShot;
+  out.safeHeatCeiling = safeHeatCeiling;
+  out.effectiveCoolRate = effectiveCoolRate;
+  out.tier0GrossHeatPerSec = tier0GrossHeatPerSec;
+  return out;
+}
+
 /**
  * Computes the deterministic throttle tier to surf the 70%–90% Redline zone:
  * - Preemptively drop to tier 0 if any alive boss is telegraphing `heat_flare` and `heatRatio > 0.65`.
+ * - Reserves thermal headroom against approaching `#10 flare-skitter` (`+10` heat self-destruct).
  * - `heatRatio >= 0.85` -> tier 0
  * - `heatRatio >= 0.72` -> tier 2 (< 0.78) or tier 1 (>= 0.78)
  * - `heatRatio < 0.72`  -> tier 3
@@ -491,30 +933,34 @@ export function selectBotTarget(state: SimState): Asher | null {
  * instead of jumping over 100% on a single trigger pull.
  */
 export function chooseBotThrottleTier(state: SimState): ThrottleTier {
-  const maxHeat = state.turret.spec.maxHeat;
-  const heat = state.turret.heat;
-  const heatRatio = maxHeat > 0 ? heat / maxHeat : 0;
+  const thermal = evaluateBotThermalState(state);
+  const {
+    maxHeat,
+    heat,
+    heatRatio,
+    bossTelegraphingHeatFlare,
+    bossFlareHeatAdd,
+    bossTelegraphingChargeInterrupt,
+    imminentHeatReserve,
+    coolDownThreshold,
+    effectiveBaseHeatPerShot,
+    safeHeatCeiling,
+  } = thermal;
 
-  let bossTelegraphingHeatFlare = false;
-  let bossTelegraphingChargeInterrupt = false;
-  for (let i = 0; i < state.ashers.length; i += 1) {
-    const a = state.ashers[i]!;
-    if (a.isBoss && a.hp > 0) {
-      if (a.telegraphKind === 'heat_flare') {
-        bossTelegraphingHeatFlare = true;
-      } else if (
-        a.telegraphKind === 'lunge_surge' ||
-        a.telegraphKind === 'ranged_barrage'
-      ) {
-        bossTelegraphingChargeInterrupt = true;
-      }
-    }
-  }
-
-  if (bossTelegraphingHeatFlare && heatRatio > 0.65) {
+  if (
+    bossTelegraphingHeatFlare &&
+    (heatRatio > 0.65 || (maxHeat > 0 && heat + bossFlareHeatAdd >= maxHeat * 0.92))
+  ) {
     return 0;
   }
-  const coolDownThreshold = bossTelegraphingChargeInterrupt ? 0.9 : 0.85;
+  if (
+    !bossTelegraphingChargeInterrupt &&
+    imminentHeatReserve > 0 &&
+    maxHeat > 0 &&
+    heat + imminentHeatReserve >= maxHeat * 0.92
+  ) {
+    return 0;
+  }
   if (heatRatio >= coolDownThreshold) {
     return 0;
   }
@@ -530,11 +976,10 @@ export function chooseBotThrottleTier(state: SimState): ThrottleTier {
     tier = 1;
   }
 
-  const baseHeatPerShot = state.turret.spec.heatPerShot;
-  if (maxHeat > 0 && baseHeatPerShot > 0) {
+  if (maxHeat > 0 && effectiveBaseHeatPerShot > 0) {
     while (tier > 0) {
-      const nextHeat = heat + baseHeatPerShot * getThrottleTierSpec(tier).heatPerShotMult;
-      if (nextHeat < maxHeat * 0.97) {
+      const nextHeat = heat + effectiveBaseHeatPerShot * getThrottleTierSpec(tier).heatPerShotMult;
+      if (nextHeat < safeHeatCeiling) {
         break;
       }
       tier = (tier - 1) as ThrottleTier;
@@ -542,6 +987,82 @@ export function chooseBotThrottleTier(state: SimState): ThrottleTier {
   }
 
   return tier;
+}
+
+/**
+ * Decides whether the bot should hold fire (`true`) or release the trigger (`false`)
+ * to prevent self-overheat lockouts (R26-S2) and to cash in armed Manual Vent Barrier
+ * shields from `survival-emergency-purge-shield` (R26-S3).
+ */
+export function shouldBotHoldFire(state: SimState, tier: ThrottleTier): boolean {
+  if (state.turret.overheated) {
+    return false;
+  }
+
+  const thermal = evaluateBotThermalState(state);
+  const {
+    maxHeat,
+    heat,
+    heatRatio,
+    bossTelegraphingHeatFlare,
+    bossFlareHeatAdd,
+    bossTelegraphingChargeInterrupt,
+    hasUrgentWallThreat,
+    coolDownThreshold,
+    effectiveBaseHeatPerShot,
+    safeHeatCeiling,
+    effectiveCoolRate,
+    tier0GrossHeatPerSec,
+  } = thermal;
+
+  // [R26-S2] Hard single-shot overheat guard: release fire when even the selected tier
+  // (including Tier 0) would push heat onto/past safeHeatCeiling or maxHeat.
+  if (maxHeat > 0 && effectiveBaseHeatPerShot > 0) {
+    const nextHeat = heat + effectiveBaseHeatPerShot * getThrottleTierSpec(tier).heatPerShotMult;
+    if (nextHeat >= safeHeatCeiling || nextHeat >= maxHeat) {
+      return false;
+    }
+  }
+
+  // [R26-S2] Preemptive Boss heat_flare cooling: stop firing to cool at full passive rate.
+  if (
+    bossTelegraphingHeatFlare &&
+    (heatRatio > 0.65 || (maxHeat > 0 && heat + bossFlareHeatAdd >= maxHeat * 0.92))
+  ) {
+    return false;
+  }
+
+  // [R26-S2] High-heat cooldown guard: when cooling down from >= 85% (90% on interrupt)
+  // and Tier 0 firing would match or exceed passive cooling (e.g. T20 Law 1 0.82x cooling,
+  // Law 3 1.18x heat, or missing-HP adrenaline), release fire so heat actually drops.
+  if (
+    tier === 0 &&
+    heatRatio >= coolDownThreshold &&
+    tier0GrossHeatPerSec > 0 &&
+    tier0GrossHeatPerSec >= effectiveCoolRate - 1e-6
+  ) {
+    return false;
+  }
+
+  // [R26-S3] Manual Vent Barrier (`survival-emergency-purge-shield`) cash-in:
+  // when armed with low barrier HP (< 10) and no Boss interrupt or urgent wall threat,
+  // hold fire off until heat reaches ventBarrierCoolTargetHeat and grants +20 barrier.
+  const cm = state.cardMods;
+  const canGrantVentBarrier =
+    cm.hasManualVentBarrier &&
+    cm.ventBarrierArmed &&
+    maxHeat > 0 &&
+    effectiveCoolRate > 0 &&
+    cm.ventBarrierGrant > 0 &&
+    cm.ventBarrierMax > 0 &&
+    cm.ventBarrierHp < Math.min(MANUAL_VENT_LOW_BARRIER_HP, cm.ventBarrierMax) &&
+    (cm.ventBarrierMaxGrantsPerTide <= 0 ||
+      cm.ventBarrierGrantsInTide < cm.ventBarrierMaxGrantsPerTide);
+  if (canGrantVentBarrier && !bossTelegraphingChargeInterrupt && !hasUrgentWallThreat) {
+    return false;
+  }
+
+  return true;
 }
 
 export function chooseBotInput(state: SimState): SimInput {
@@ -557,6 +1078,7 @@ export function chooseBotInput(state: SimState): SimInput {
   }
 
   const throttleTier = chooseBotThrottleTier(state);
+  const holdFire = shouldBotHoldFire(state, throttleTier);
 
   let aimX = target.x;
   let aimY = target.y;
@@ -570,7 +1092,7 @@ export function chooseBotInput(state: SimState): SimInput {
   return {
     aimX,
     aimY,
-    holdFire: true,
+    holdFire,
     throttleTier,
   };
 }
@@ -652,6 +1174,7 @@ export function runSingleBossEncounter(
   let tetherBreakSec: number | null = null;
   let barrageCount = 0;
   let chargeInterruptCount = 0;
+  let heatFlareVents = 0;
 
   for (let t = 0; t < maxTicks && state.phase === 'combat'; t += 1) {
     const input = chooseBotInput(state);
@@ -682,6 +1205,8 @@ export function runSingleBossEncounter(
             barrageCount += 1;
           } else if (ev.abilityKind === 'charge_interrupt') {
             chargeInterruptCount += 1;
+          } else if (ev.abilityKind === 'heat_flare' && ev.counterplayBreak === true) {
+            heatFlareVents += 1;
           } else if (ev.abilityKind === 'summon' && ev.value > 0) {
             if (firstTetherActiveTick === null) {
               for (let aIdx = 0; aIdx < state.ashers.length; aIdx += 1) {
@@ -698,8 +1223,22 @@ export function runSingleBossEncounter(
             }
           } else if (ev.abilityKind === 'shield_tether') {
             if (ev.value === 0 && tetherBreakSec === null) {
-              const startTick = firstTetherActiveTick ?? ev.tick;
-              tetherBreakSec = (ev.tick - startTick) / TICK_RATE;
+              let phaseUnlinkedThisTick = false;
+              for (let j = 0; j < events.length; j += 1) {
+                const other = events[j]!;
+                if (
+                  other.type === 'boss_phase_change' &&
+                  other.targetId === ev.targetId &&
+                  other.tick === ev.tick
+                ) {
+                  phaseUnlinkedThisTick = true;
+                  break;
+                }
+              }
+              if (!phaseUnlinkedThisTick) {
+                const startTick = firstTetherActiveTick ?? ev.tick;
+                tetherBreakSec = (ev.tick - startTick) / TICK_RATE;
+              }
             } else if (ev.value > 0 && firstTetherActiveTick === null) {
               firstTetherActiveTick = ev.tick;
             }
@@ -754,6 +1293,7 @@ export function runSingleBossEncounter(
     tetherBreakSec,
     barrageCount,
     chargeInterruptCount,
+    heatFlareVents,
   };
 }
 
@@ -772,6 +1312,7 @@ function aggregateMetrics(
   readonly avgBarrageCount: number;
   readonly avgTetherBreakSec: number | null;
   readonly avgChargeInterruptCount: number;
+  readonly heatFlareVents: number;
 } {
   const count = entries.length;
   if (count === 0) {
@@ -788,6 +1329,7 @@ function aggregateMetrics(
       avgBarrageCount: 0,
       avgTetherBreakSec: null,
       avgChargeInterruptCount: 0,
+      heatFlareVents: 0,
     };
   }
 
@@ -804,6 +1346,7 @@ function aggregateMetrics(
   let tetherSum = 0;
   let tetherCount = 0;
   let interruptSum = 0;
+  let heatFlareVentSum = 0;
 
   for (let i = 0; i < count; i += 1) {
     const r = entries[i]!;
@@ -834,6 +1377,7 @@ function aggregateMetrics(
       tetherCount += 1;
     }
     interruptSum += r.chargeInterruptCount;
+    heatFlareVentSum += r.heatFlareVents ?? 0;
   }
 
   return {
@@ -849,6 +1393,7 @@ function aggregateMetrics(
     avgBarrageCount: barrageSum / count,
     avgTetherBreakSec: tetherCount > 0 ? tetherSum / tetherCount : null,
     avgChargeInterruptCount: interruptSum / count,
+    heatFlareVents: heatFlareVentSum,
   };
 }
 
@@ -1050,6 +1595,15 @@ export function formatBossBenchmarkMarkdown(
   if (ruleCardSummaries.length > 0) {
     lines.push(
       `- **Rule Card Loadouts** (\`applyUpgradeCard\`): ${ruleCardSummaries.join(' | ')}`,
+    );
+  }
+  const totalHeatFlareVents = report.byTide.reduce(
+    (sum, t) => sum + (t.heatFlareVents ?? 0),
+    0,
+  );
+  if (totalHeatFlareVents > 0) {
+    lines.push(
+      `- **Heat-Flare Vents** (\`counterplayBreak\`): ${totalHeatFlareVents} (${report.byTide.map((t) => `T${t.tideNumber}=${t.heatFlareVents ?? 0}`).join(' | ')})`,
     );
   }
   lines.push('');

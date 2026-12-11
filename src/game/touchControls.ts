@@ -164,6 +164,29 @@ export const MAX_SUPPRESSED_POINTERS = 16;
 /** Max pointer travel distance (logical px) to treat a touch gesture as a card tap rather than a swipe. */
 export const TOUCH_UPGRADE_TAP_MAX_MOVE_PX = 28;
 
+/**
+ * One-handed horizontal swipe band inside Live Turret Showcase in logical 540x960 coordinates.
+ * Spans the full modal width (x=32..508) across the lower personality-copy + 2x2 stat-bar area
+ * plus SHOWCASE_ROSTER_STRIP_RECT (y=749..755) & flanking `<`/`>` chevrons (y=550..757,
+ * 207 logical px / ~150 CSS px on 390x844): strictly clears SHOWCASE_LANE_RECT (y=214..540)
+ * by 10px above, touch-expanded top switchers (y=133..195) by 355px above, and maintains a
+ * strict 2 logical px seam guard above TOUCH_SHOWCASE_LAUNCH_HIT_RECT /
+ * TOUCH_SHOWCASE_CLOSE_HIT_RECT (y=759..821, rectsOverlap === false; swipe still strictly
+ * requires |dx| >= 48 && |dx| >= 1.6 * |dy|, never taps).
+ */
+export const SHOWCASE_SWIPE_BAND_RECT: TouchRect = Object.freeze({
+  x: 32,
+  y: 550,
+  w: 476,
+  h: 207,
+});
+
+/** Minimum horizontal travel (logical px; ~34.7 CSS px on 390x844) to confirm a Showcase swipe. */
+export const SHOWCASE_SWIPE_MIN_DX_PX = 48;
+
+/** Minimum |dx| / |dy| dominance ratio rejecting vertical and diagonal drags in Showcase. */
+export const SHOWCASE_SWIPE_MIN_DOMINANCE_RATIO = 1.6;
+
 export const TOUCH_AIM_MIN_X = ROAD_LEFT - 12;
 export const TOUCH_AIM_MAX_X = ROAD_RIGHT + 12;
 export const TOUCH_AIM_MIN_Y = TOP_ENGAGE_Y;
@@ -433,8 +456,9 @@ export function isInBottomBarBand(y: number): boolean {
 
 /**
  * Computes exact or touch-expanded hit rectangles for the bottom-bar throttle [-] and [+] buttons.
- * In touch mode, expands hit zones generously while guaranteeing strict non-overlap and a wide dead-zone
- * between `down`, `up` (right slop capped at 4px -> right edge <= 376), and the adjacent audio pill (default x=390).
+ * In touch mode, expands hit zones generously while guaranteeing strict non-overlap and >= 2px
+ * horizontal dead-zone clearance from `layout.badge` (when valid), between `down` and `up`, and
+ * from the adjacent audio pill (default x=390; right slop capped at 4px -> right edge <= 376).
  */
 export function getTouchThrottleHitRects(
   layout: ThrottleControlsLayout = DEFAULT_THROTTLE_CONTROLS_LAYOUT,
@@ -457,10 +481,30 @@ export function getTouchThrottleHitRects(
     innerSlop = innerGap >= 2 ? Math.min(TOUCH_SLOP_PX, Math.floor(innerGap * 0.5) - 1) : 0;
   }
 
+  const badgeValid = isValidRect(layout.badge);
+  let downInnerSlop = innerSlop;
+  let upInnerSlop = innerSlop;
+  if (badgeValid) {
+    if (downValid && layout.badge.x + layout.badge.w > layout.down.x) {
+      const downToBadgeGap = layout.badge.x - (layout.down.x + layout.down.w);
+      downInnerSlop = Math.min(
+        downInnerSlop,
+        Math.max(0, downToBadgeGap - TOUCH_BOTTOM_BAR_PILL_MIN_DEADZONE_X),
+      );
+    }
+    if (upValid && layout.badge.x < layout.up.x + layout.up.w) {
+      const badgeToUpGap = layout.up.x - (layout.badge.x + layout.badge.w);
+      upInnerSlop = Math.min(
+        upInnerSlop,
+        Math.max(0, badgeToUpGap - TOUCH_BOTTOM_BAR_PILL_MIN_DEADZONE_X),
+      );
+    }
+  }
+
   let downRect: TouchRect = EMPTY_RECT;
   if (downValid) {
     const left = Math.max(0, layout.down.x - TOUCH_SLOP_PX);
-    const right = Math.min(WORLD_WIDTH, layout.down.x + layout.down.w + innerSlop);
+    const right = Math.min(WORLD_WIDTH, layout.down.x + layout.down.w + downInnerSlop);
     const top = Math.max(0, layout.down.y - TOUCH_SLOP_PX);
     const bottom = Math.min(WORLD_HEIGHT, layout.down.y + layout.down.h + TOUCH_SLOP_PX);
     downRect = {
@@ -490,7 +534,7 @@ export function getTouchThrottleHitRects(
             : 0;
       }
     }
-    const left = Math.max(0, layout.up.x - innerSlop);
+    const left = Math.max(0, layout.up.x - upInnerSlop);
     const right = Math.min(WORLD_WIDTH, upRawRight + rightSlop);
     const top = Math.max(0, layout.up.y - TOUCH_SLOP_PX);
     const bottom = Math.min(WORLD_HEIGHT, layout.up.y + layout.up.h + TOUCH_SLOP_PX);
@@ -530,6 +574,84 @@ export function hitTestTouchThrottleControl(
 }
 
 /**
+ * Computes the exact or touch-expanded hit rectangle for the bottom-bar center throttle tier badge.
+ * In touch mode, expands vertically by TOUCH_SLOP_PX (matching [-] / [+]) while preserving the full
+ * visible badge width when flanked by >= 2px visual gaps and enforcing strict >= 2px horizontal
+ * dead-zone clearance from getTouchThrottleHitRects(layout, true, rightGuardX).
+ */
+export function getTouchThrottleBadgeHitRect(
+  layout: ThrottleControlsLayout = DEFAULT_THROTTLE_CONTROLS_LAYOUT,
+  isTouch = false,
+  rightGuardX: number = TOUCH_AUDIO_PILL_LEFT_X,
+): TouchRect {
+  if (!isValidRect(layout.badge)) {
+    return EMPTY_RECT;
+  }
+  if (!isTouch) {
+    return layout.badge;
+  }
+
+  const throttleRects = getTouchThrottleHitRects(layout, true, rightGuardX);
+  const rawLeft = isValidRect(throttleRects.down)
+    ? Math.max(
+        layout.badge.x,
+        throttleRects.down.x + throttleRects.down.w + TOUCH_BOTTOM_BAR_PILL_MIN_DEADZONE_X,
+      )
+    : layout.badge.x;
+  const rawRight = isValidRect(throttleRects.up)
+    ? Math.min(
+        layout.badge.x + layout.badge.w,
+        throttleRects.up.x - TOUCH_BOTTOM_BAR_PILL_MIN_DEADZONE_X,
+      )
+    : layout.badge.x + layout.badge.w;
+
+  const left = Math.max(0, rawLeft);
+  const right = Math.min(WORLD_WIDTH, rawRight);
+  const top = Math.max(0, layout.badge.y - TOUCH_SLOP_PX);
+  const bottom = Math.min(WORLD_HEIGHT, layout.badge.y + layout.badge.h + TOUCH_SLOP_PX);
+  if (right <= left || bottom <= top) {
+    return EMPTY_RECT;
+  }
+
+  return {
+    x: left,
+    y: top,
+    w: right - left,
+    h: bottom - top,
+  };
+}
+
+/**
+ * Hit-tests the center throttle tier badge using exact layout.badge for mouse (`isTouch = false`)
+ * and the dead-zone-guarded expanded touch rect when `isTouch = true`.
+ */
+export function hitTestTouchThrottleBadge(
+  px: number,
+  py: number,
+  layout: ThrottleControlsLayout = DEFAULT_THROTTLE_CONTROLS_LAYOUT,
+  isTouch = false,
+  rightGuardX: number = TOUCH_AUDIO_PILL_LEFT_X,
+): boolean {
+  if (!Number.isFinite(px) || !Number.isFinite(py)) {
+    return false;
+  }
+  return pointInRect(px, py, getTouchThrottleBadgeHitRect(layout, isTouch, rightGuardX));
+}
+
+/**
+ * Computes the 4-tier one-tap cycle delta for the bottom-bar center throttle badge:
+ * 0 (省热) -> 1 (标准) -> 2 (急射) -> 3 (超频) -> 0 (省热).
+ * Non-finite inputs sanitize to default tier 1 (标准) and return +1 (标准 -> 急射).
+ */
+export function computeThrottleCycleDelta(currentTier: number): -3 | 1 {
+  if (!Number.isFinite(currentTier)) {
+    return 1;
+  }
+  const tier = Math.trunc(currentTier);
+  return tier >= 3 ? -3 : 1;
+}
+
+/**
  * Returns true if pointer travel between down and up stays within the tap threshold
  * so accidental swipes do not confirm upgrade cards on touch screens.
  */
@@ -550,6 +672,33 @@ export function isTouchTapWithinThreshold(
   }
   const threshold = Number.isFinite(maxMovePx) ? Math.max(0, maxMovePx) : TOUCH_UPGRADE_TAP_MAX_MOVE_PX;
   return Math.hypot(endX - startX, endY - startY) <= threshold;
+}
+
+/**
+ * Hit-tests the lower one-handed horizontal swipe band inside Live Turret Showcase.
+ */
+export function hitTestTouchShowcaseSwipeBand(px: number, py: number): boolean {
+  return pointInRect(px, py, SHOWCASE_SWIPE_BAND_RECT);
+}
+
+/**
+ * Resolves a completed horizontal swipe delta inside Live Turret Showcase:
+ * returns `1` (next turret) on left swipe (`dx < 0`), `-1` (prev turret) on right swipe (`dx > 0`),
+ * or `0` when non-finite, below `SHOWCASE_SWIPE_MIN_DX_PX`, or failing `1.6x` horizontal dominance.
+ */
+export function resolveShowcaseHorizontalSwipe(dx: number, dy: number): -1 | 0 | 1 {
+  if (!Number.isFinite(dx) || !Number.isFinite(dy)) {
+    return 0;
+  }
+  const absDx = Math.abs(dx);
+  const absDy = Math.abs(dy);
+  if (
+    absDx < SHOWCASE_SWIPE_MIN_DX_PX ||
+    absDx < absDy * SHOWCASE_SWIPE_MIN_DOMINANCE_RATIO
+  ) {
+    return 0;
+  }
+  return dx < 0 ? 1 : -1;
 }
 
 interface SecondaryAimPointerState {
@@ -645,7 +794,11 @@ export class TouchInputTracker {
     }
 
     this.touchMode = false;
-    this.suppressedPointerIds.clear();
+    for (const [id, wasTouch] of this.suppressedPointerIds) {
+      if (wasTouch) {
+        this.suppressedPointerIds.delete(id);
+      }
+    }
     return true;
   }
 
@@ -836,6 +989,13 @@ export class TouchInputTracker {
     if (this.coolPointerIds.has(pointerId)) {
       if (!ev.isDown) {
         this.coolPointerIds.delete(pointerId);
+      } else if (
+        Number.isFinite(ev.x) &&
+        Number.isFinite(ev.y) &&
+        !hitTestRectWithSlop(ev.x, ev.y, TOUCH_COOL_PAD_HIT_RECT, TOUCH_UPGRADE_TAP_MAX_MOVE_PX)
+      ) {
+        this.coolPointerIds.delete(pointerId);
+        this.uiCapturedPointerIds.add(pointerId);
       }
       return this.writeMoveResult(false, out);
     }
@@ -1004,6 +1164,47 @@ export class TouchInputTracker {
     this.uiCapturedPointerIds.clear();
     this.suppressedPointerIds.clear();
     this.activeTouchPointerIds.clear();
+  }
+
+  /**
+   * Clears ONLY touch-originated pointers (aim, secondary aim, cool pad, UI capture,
+   * and touch-originated modal-suppressed pointers) while strictly preserving any live
+   * desktop mouse pointers and `isTouchModeActive()`.
+   */
+  resetTouchPointers(nowMs?: number): void {
+    let clearedAnyTouch = this.activeTouchPointerIds.size > 0;
+    for (const id of this.activeTouchPointerIds) {
+      this.coolPointerIds.delete(id);
+      this.uiCapturedPointerIds.delete(id);
+    }
+    for (let i = this.secondaryAimPointers.length - 1; i >= 0; i -= 1) {
+      const entry = this.secondaryAimPointers[i]!;
+      if (entry.wasTouch || this.activeTouchPointerIds.has(entry.pointerId)) {
+        this.secondaryAimPointers.splice(i, 1);
+        clearedAnyTouch = true;
+      }
+    }
+    for (const [id, wasTouch] of this.suppressedPointerIds) {
+      if (wasTouch) {
+        this.suppressedPointerIds.delete(id);
+        clearedAnyTouch = true;
+      }
+    }
+    if (
+      this.activeAimPointerId !== null &&
+      (this.aimPointerWasTouch || this.activeTouchPointerIds.has(this.activeAimPointerId))
+    ) {
+      this.promoteSecondaryAimOrClear();
+      clearedAnyTouch = true;
+    }
+    this.activeTouchPointerIds.clear();
+    if (clearedAnyTouch) {
+      if (isValidTimestampMs(nowMs)) {
+        this.recordTouchActivity(nowMs);
+      } else {
+        this.touchSeenWithoutTimestamp = true;
+      }
+    }
   }
 
   private suppressPointer(pointerId: number, wasTouch: boolean): void {

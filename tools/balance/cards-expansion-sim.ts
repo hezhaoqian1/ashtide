@@ -8,7 +8,13 @@
  * - Strictly deterministic PRNG and zero wall-clock timers
  */
 
-import { TURRETS, TURRET_BY_ID, TURRET_IDS } from '../../src/data/index.ts';
+import {
+  BATCH3A_CARD_BY_ID,
+  BATCH3A_EXPANSION_CARDS,
+  BATCH3B_CARD_BY_ID,
+  BATCH3B_EXPANSION_CARDS,
+} from '../../src/data/cardsExpansion.ts';
+import { TURRETS, TURRET_BY_ID, TURRET_IDS, hasBuildBurnSource, hasBuildStatusSource } from '../../src/data/index.ts';
 import type { TurretDef, TurretId } from '../../src/data/index.ts';
 import {
   ALL_CARD_BY_ID,
@@ -28,6 +34,7 @@ import {
   getActiveSynergyPartners,
   getCardVisualMeta,
   getThrottleTierSpec,
+  hasActiveNegativeStatusExpansion,
   hashSimState,
   isBossEntering,
   stepSim,
@@ -75,21 +82,29 @@ const MAX_TICKS_PER_TIDE = 180 * TICK_RATE;
 const QUENCH_DEFAULT_MIN_HEAT_RATIO = 0.6;
 const QUENCH_DEFAULT_RANGE_ROAD_UNITS = 340;
 const QUENCH_DEFAULT_HALF_ANGLE_DEG = 12;
-const QUENCH_DEFAULT_MAX_VENT_HEAT = 28;
+const QUENCH_DEFAULT_MAX_VENT_HEAT = 22;
 const FUEL_AIR_DEFAULT_ARMING_GRACE_TICKS = 15;
 const SHACKLE_DEFAULT_LINK_TIMEOUT_TICKS = 150;
-const SHACKLE_DEFAULT_LINK_MAX_DIST_ROAD_UNITS = 210;
+const SHACKLE_DEFAULT_LINK_MAX_DIST_ROAD_UNITS = 240;
 const CASING_BYPASS_SPRINTER_OVERRIDE_Y = 580;
+const RESONANCE_ANCHOR_RADIUS_PX = 80 * ROAD_TO_WORLD_SCALE;
+const SLAG_MINE_EMPOWERED_RADIUS_PX = 115 * ROAD_TO_WORLD_SCALE;
+const SLAG_MINE_FLICK_COOLDOWN_TICKS = 16;
+const SLAG_BLEED_DEFAULT_DEPTH_PX = 280 * ROAD_TO_WORLD_SCALE;
+const SLAG_VENT_REENTRY_COOLDOWN_TICKS = 28;
+const CINDERLET_DEFAULT_CLUSTER_RADIUS_PX = (52 + 40) * ROAD_TO_WORLD_SCALE;
+const CHOKE_BORE_DEFAULT_OPTIMAL_RANGE_PX = 460 * ROAD_TO_WORLD_SCALE;
+const TARGET_SAMPLE_LIMIT = 32;
 
 export const EXPANSION_BOT_FALLBACK_DEFAULTS = {
-  redlineGovHeatMult: 0.76,
-  aegisTideStartShield: 24,
+  redlineGovHeatMult: 0.88,
+  aegisTideStartShield: 14,
   aegisHitsPerShieldRefill: 2,
   aegisShieldRefillAmount: 4,
   aegisEmpoweredWindowSec: 0.4,
   shoulderTurretDamage: 10,
   shoulderHeatPerCharge: 10,
-  shoulderRangeRoadUnits: 360,
+  shoulderRangeRoadUnits: 400,
   pylonHeatThreshold: 125,
   pylonRelayMaxTargets: 3,
 } as const;
@@ -100,6 +115,50 @@ export interface SynergyPresetDef {
   readonly cardIds: readonly string[];
   readonly turrets: readonly TurretId[];
 }
+
+/** Batch 3 synergy presets (#25/#26/#32/#33/#39/#45/#46/#52/#53/#59), promoted into EXPANSION_SYNERGY_PRESETS (preserved export for backward compatibility). */
+export const BATCH3_SYNERGY_PRESETS: readonly SynergyPresetDef[] = [
+  {
+    id: 'cryo-choke-cinderlets',
+    name: '冷域束流子雷 (#26+#32+#39)',
+    cardIds: [
+      'chassis-cryo-inversion-core',
+      'chassis-choke-bore-sabot',
+      'ballistics-cluster-cinderlets',
+    ],
+    turrets: ['ashrain', 'mawbore'],
+  },
+  {
+    id: 'shred-contagion-slag-bleed',
+    name: '蚀甲灰疫灼带 (#46+#45+#25)',
+    cardIds: [
+      'ballistics-shred-resonance',
+      'ballistics-slag-contagion',
+      'chassis-slag-bleed-cooler',
+    ],
+    turrets: ['ridgebreaker', 'cinderlob', 'tidereel'],
+  },
+  {
+    id: 'terminal-skewer-trench',
+    name: '末穿贯脊战壕 (#33+#28+#52)',
+    cardIds: [
+      'ballistics-terminal-execution',
+      'ballistics-skewer-rupture',
+      'survival-trench-baffle',
+    ],
+    turrets: ['ridgebreaker', 'ashlance', 'tidereel'],
+  },
+  {
+    id: 'weld-bulkhead-adrenaline',
+    name: '焊蜂铁闸绝境 (#59+#53+#03)',
+    cardIds: [
+      'survival-weld-drone-bay',
+      'survival-emergency-bulkhead',
+      'survival-redline-adrenaline',
+    ],
+    turrets: ['ashrain', 'tidereel'],
+  },
+];
 
 export const EXPANSION_SYNERGY_PRESETS: readonly SynergyPresetDef[] = [
   {
@@ -161,10 +220,33 @@ export const EXPANSION_SYNERGY_PRESETS: readonly SynergyPresetDef[] = [
     ],
     turrets: ['ashrain', 'cinderlob', 'mawbore'],
   },
+  {
+    id: 'slag-mine-fuel-air',
+    name: '地桩油气爆 (#57+#37)',
+    cardIds: ['ballistics-slag-mine-stake', 'ballistics-scorch-fuel-air'],
+    turrets: ['ashrain', 'ashlance', 'mawbore'],
+  },
+  {
+    id: 'vacuum-skewer',
+    name: '真空贯脊串 (#30+#28)',
+    cardIds: ['ballistics-vacuum-slipstream', 'ballistics-skewer-rupture'],
+    turrets: ['ashlance', 'tidereel'],
+  },
+  ...BATCH3_SYNERGY_PRESETS,
 ];
 
 /** Backward-compatible alias exporting the full expansion synergy preset list. */
 export const BATCH1_SYNERGY_PRESETS: readonly SynergyPresetDef[] = EXPANSION_SYNERGY_PRESETS;
+
+const STAGED_AND_IMPLEMENTED_CARDS: readonly AnyUpgradeCardDef[] = [
+  ...ALL_IMPLEMENTED_UPGRADE_CARDS,
+  ...BATCH3A_EXPANSION_CARDS.filter((c) => ALL_CARD_BY_ID[c.id] === undefined),
+  ...BATCH3B_EXPANSION_CARDS.filter((c) => ALL_CARD_BY_ID[c.id] === undefined),
+];
+
+function getKnownCardById(cardId: string): AnyUpgradeCardDef | undefined {
+  return ALL_CARD_BY_ID[cardId] ?? BATCH3A_CARD_BY_ID[cardId] ?? BATCH3B_CARD_BY_ID[cardId];
+}
 
 export interface ExpansionBotState {
   lastRecalcTick: number;
@@ -177,6 +259,9 @@ export interface ExpansionBotState {
   ventBarrierHoldActive: boolean;
   shoulderPauseTicks: number;
   lastPylonShotTick: number;
+  lastSlagMineShotTick: number;
+  slagBleedHoldTicksLeft: number;
+  slagVentCooldownTicks: number;
 }
 
 export interface ExpansionEvalOptions {
@@ -398,6 +483,9 @@ export function createExpansionBotState(): ExpansionBotState {
     ventBarrierHoldActive: false,
     shoulderPauseTicks: 0,
     lastPylonShotTick: -PYLON_RELAY_SHOOT_COOLDOWN_TICKS - 1,
+    lastSlagMineShotTick: -SLAG_MINE_FLICK_COOLDOWN_TICKS - 1,
+    slagBleedHoldTicksLeft: 0,
+    slagVentCooldownTicks: 0,
   };
 }
 
@@ -423,7 +511,10 @@ function isAsherEngageable(state: SimState, asher: Asher): boolean {
         : delivery === 'returning_blade'
           ? Math.max(state.turret.spec.projectileRadius, state.turret.spec.blastRadius ?? 0)
           : state.turret.spec.projectileRadius;
-    const rangeBoost = (state.expansionMods?.guardrailMaxWallBounces ?? 0) > 0 ? 1.05 : 1;
+    const rangeBoost =
+      (state.expansionMods?.guardrailMaxWallBounces ?? 0) > 0
+        ? Math.max(1, state.expansionMods?.guardrailBankedRangeMult ?? 1.0)
+        : 1;
     if (dist > specRange * rangeBoost + hitAllowance + asher.radius) {
       return false;
     }
@@ -625,7 +716,7 @@ function computeGuardrailBankAim(
   const totalDist = Math.hypot(dx, dy);
   const specRange = state.turret.spec.range ?? 0;
   if (specRange > 0) {
-    const bankedRangeMult = state.expansionMods?.guardrailBankedRangeMult ?? 1.25;
+    const bankedRangeMult = state.expansionMods?.guardrailBankedRangeMult ?? 1.0;
     if (totalDist > specRange * bankedRangeMult - 12) {
       return null;
     }
@@ -636,85 +727,150 @@ function computeGuardrailBankAim(
 
 function findArcConductorTarget(state: SimState): Asher | null {
   const em = state.expansionMods;
-  if (em === undefined || em.hasArcConductor !== true) {
+  if (em === undefined || em.hasArcConductor !== true || (em.arcDischargeCooldownTicks ?? 0) > 0) {
     return null;
   }
   const chainRadiusPx = (em.arcChainRadiusRoadUnits || 165) * ROAD_TO_WORLD_SCALE;
-  const chainRadiusSq = chainRadiusPx * chainRadiusPx;
   const ashers = state.ashers;
+  const deployables = Array.isArray(state.deployables) ? state.deployables : null;
 
-  let firstAnchored: Asher | null = null;
-  let anchoredCount = 0;
+  // Phase 1: Find an engageable anchored asher that ACTUALLY has another anchored neighbor
+  // (within chainRadiusPx + b.radius) or an active arc_pylon (within chainRadiusPx + d.radius)
+  let bestDetonate: Asher | null = null;
+  let anyAnchored = false;
   for (let i = 0; i < ashers.length; i += 1) {
     const a = ashers[i]!;
-    if (!isAsherEngageable(state, a)) {
+    if (!isAsherEngageable(state, a) || (a.arcAnchorTicksLeft ?? 0) <= 0) {
       continue;
     }
-    if ((a.arcAnchorTicksLeft ?? 0) > 0) {
-      anchoredCount += 1;
-      if (firstAnchored === null || compareNearWall(a, firstAnchored) < 0) {
-        firstAnchored = a;
+    anyAnchored = true;
+    let hasReachablePartner = false;
+    for (let j = 0; j < ashers.length; j += 1) {
+      if (i === j) continue;
+      const b = ashers[j]!;
+      if (!isAsherEngageable(state, b) || (b.arcAnchorTicksLeft ?? 0) <= 0) {
+        continue;
+      }
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const reach = chainRadiusPx + b.radius;
+      if (dx * dx + dy * dy <= reach * reach) {
+        hasReachablePartner = true;
+        break;
       }
     }
-  }
-
-  // If >= 2 anchors exist (or 1 anchor near a pylon) and cooldown ready, detonate the arc chain
-  if (firstAnchored !== null && (em.arcDischargeCooldownTicks ?? 0) <= 0) {
-    if (anchoredCount >= 2) {
-      return firstAnchored;
-    }
-    const deployables = state.deployables;
-    if (Array.isArray(deployables)) {
-      for (let i = 0; i < deployables.length; i += 1) {
-        const d = deployables[i]!;
+    if (!hasReachablePartner && deployables !== null) {
+      for (let dIdx = 0; dIdx < deployables.length; dIdx += 1) {
+        const d = deployables[dIdx]!;
         if (d.kind === 'arc_pylon' && d.remainingTicks > 0) {
-          const dx = d.x - firstAnchored.x;
-          const dy = d.y - firstAnchored.y;
-          if (dx * dx + dy * dy <= chainRadiusSq) {
-            return firstAnchored;
+          const dx = d.x - a.x;
+          const dy = d.y - a.y;
+          const reach = chainRadiusPx + d.radius;
+          if (dx * dx + dy * dy <= reach * reach) {
+            for (let k = 0; k < ashers.length; k += 1) {
+              const u = ashers[k]!;
+              if (u.id === a.id || !isAsherEngageable(state, u)) continue;
+              const ux = u.x - d.x;
+              const uy = u.y - d.y;
+              const uReach = chainRadiusPx + u.radius;
+              if (ux * ux + uy * uy <= uReach * uReach) {
+                hasReachablePartner = true;
+                break;
+              }
+            }
+            if (hasReachablePartner) break;
           }
         }
       }
     }
-    // Only 1 anchor so far: tag a nearby unanchored asher to create a 2nd anchor node
-    let bestUnanchored: Asher | null = null;
-    let bestDistSq = Number.POSITIVE_INFINITY;
-    for (let i = 0; i < ashers.length; i += 1) {
-      const a = ashers[i]!;
-      if (!isAsherEngageable(state, a) || (a.arcAnchorTicksLeft ?? 0) > 0) {
-        continue;
-      }
-      const dx = a.x - firstAnchored.x;
-      const dy = a.y - firstAnchored.y;
-      const distSq = dx * dx + dy * dy;
-      if (distSq <= chainRadiusSq && distSq < bestDistSq) {
-        bestDistSq = distSq;
-        bestUnanchored = a;
-      }
-    }
-    if (bestUnanchored !== null) {
-      return bestUnanchored;
+    if (hasReachablePartner && (bestDetonate === null || compareNearWall(a, bestDetonate) < 0)) {
+      bestDetonate = a;
     }
   }
+  if (bestDetonate !== null) {
+    return bestDetonate;
+  }
 
-  return null;
+  // Phase 2: No anchored pair within chain radius yet — tag an unanchored neighbor within chainRadiusPx
+  // of an anchored asher to complete a reachable circuit on the next shot!
+  if (!anyAnchored) {
+    return null;
+  }
+  let bestUnanchored: Asher | null = null;
+  let bestDistSq = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < ashers.length; i += 1) {
+    const a = ashers[i]!;
+    if (!isAsherEngageable(state, a) || (a.arcAnchorTicksLeft ?? 0) <= 0) {
+      continue;
+    }
+    for (let j = 0; j < ashers.length; j += 1) {
+      const u = ashers[j]!;
+      if (!isAsherEngageable(state, u) || (u.arcAnchorTicksLeft ?? 0) > 0) {
+        continue;
+      }
+      const dx = u.x - a.x;
+      const dy = u.y - a.y;
+      const distSq = dx * dx + dy * dy;
+      const reach = chainRadiusPx + u.radius;
+      if (distSq <= reach * reach && distSq < bestDistSq) {
+        bestDistSq = distSq;
+        bestUnanchored = u;
+      }
+    }
+  }
+  return bestUnanchored;
+}
+
+function findBestShootableSlagMine(state: SimState): DeployableEntity | null {
+  const deployables = state.deployables;
+  if (state.expansionMods?.hasSlagMineStake !== true || !Array.isArray(deployables) || deployables.length === 0) return null;
+  const specRange = state.turret.spec.range ?? 0;
+  let best: DeployableEntity | null = null;
+  let bestNearby = 0;
+  for (let i = 0; i < deployables.length; i += 1) {
+    const d = deployables[i]!;
+    if (d.kind !== 'slag_mine_stake' || d.remainingTicks <= 0 || d.actionCooldownTicks > 0) continue;
+    if (specRange > 0 && Math.hypot(d.x - state.turret.x, d.y - state.turret.y) > specRange + d.radius) continue;
+    const nearby = countEnemiesNearPoint(state, d.x, d.y, SLAG_MINE_EMPOWERED_RADIUS_PX);
+    if (nearby > bestNearby || (nearby > 0 && nearby === bestNearby && best !== null && (d.y > best.y || (d.y === best.y && d.id < best.id)))) {
+      bestNearby = nearby;
+      best = d;
+    }
+  }
+  return bestNearby >= 1 ? best : null;
+}
+
+function findResonanceAnchorTarget(state: SimState): Asher | null {
+  const em = state.expansionMods;
+  if (em?.hasResonanceCrater !== true || state.tick > (em.resonanceAnchorExpireTick ?? -1)) return null;
+  const radiusSq = RESONANCE_ANCHOR_RADIUS_PX * RESONANCE_ANCHOR_RADIUS_PX;
+  let best: Asher | null = null;
+  for (let i = 0; i < state.ashers.length; i += 1) {
+    const a = state.ashers[i]!;
+    if (!isAsherEngageable(state, a)) continue;
+    const dx = a.x - em.resonanceAnchorX;
+    const dy = a.y - em.resonanceAnchorY;
+    if (dx * dx + dy * dy <= radiusSq && (best === null || compareNearWall(a, best) < 0)) best = a;
+  }
+  return best;
 }
 
 function findSkewerAlignedTarget(state: SimState): Asher | null {
   const em = state.expansionMods;
-  if (em === undefined || em.hasSkewerRupture !== true) {
+  if (em === undefined || (em.hasSkewerRupture !== true && em.hasVacuumSlipstream !== true)) {
     return null;
   }
+  const minLineup = 2;
   const ashers = state.ashers;
   const tx = state.turret.x;
   const ty = state.turret.y;
   const sampleLimit = Math.min(ashers.length, 14);
-  if (sampleLimit < 2) {
+  if (sampleLimit < minLineup) {
     return null;
   }
 
   let bestTarget: Asher | null = null;
-  let bestScore = 1;
+  let bestScore = minLineup - 1;
   for (let i = 0; i < sampleLimit; i += 1) {
     const a = ashers[i]!;
     if (!isAsherEngageable(state, a)) {
@@ -749,12 +905,82 @@ function findSkewerAlignedTarget(state: SimState): Asher | null {
       }
     }
     const score = linedUp + a.y * 0.0005;
-    if (linedUp >= 2 && score > bestScore) {
+    if (linedUp >= minLineup && score > bestScore) {
       bestScore = score;
       bestTarget = a;
     }
   }
   return bestTarget;
+}
+
+function findVacuumLaneTarget(state: SimState): Asher | null {
+  const em = state.expansionMods;
+  const lanes = state.vacuumLanes;
+  if (em?.hasVacuumSlipstream !== true || !Array.isArray(lanes) || lanes.length === 0) {
+    return null;
+  }
+  let bestTarget: Asher | null = null;
+  let bestScore = 0;
+  for (let l = 0; l < lanes.length; l += 1) {
+    const lane = lanes[l]!;
+    if (lane.remainingTicks <= 0) continue;
+    const dx = lane.x1 - lane.x0;
+    const dy = lane.y1 - lane.y0;
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq < 1e-6) continue;
+    let laneCount = 0;
+    let laneHasBoss = false;
+    let laneBest: Asher | null = null;
+    let laneBestAxisDist = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < state.ashers.length; i += 1) {
+      const a = state.ashers[i]!;
+      if (!isAsherEngageable(state, a)) continue;
+      const t = clamp(((a.x - lane.x0) * dx + (a.y - lane.y0) * dy) / lenSq, 0, 1);
+      const px = lane.x0 + dx * t;
+      const py = lane.y0 + dy * t;
+      const dist = Math.hypot(a.x - px, a.y - py);
+      if (dist <= lane.halfWidthPx + a.radius) {
+        laneCount += 1;
+        if (a.isBoss) {
+          laneHasBoss = true;
+          laneBest = a;
+          laneBestAxisDist = -1;
+        } else if (!laneHasBoss && (dist < laneBestAxisDist - 4 || (Math.abs(dist - laneBestAxisDist) <= 4 && (laneBest === null || compareNearWall(a, laneBest) < 0)))) {
+          laneBestAxisDist = dist;
+          laneBest = a;
+        }
+      }
+    }
+    if (laneBest !== null && (laneHasBoss || laneCount >= 3)) {
+      const score = laneCount + (laneHasBoss ? 4 : 0) + laneBest.y * 0.001;
+      if (score > bestScore) {
+        bestScore = score;
+        bestTarget = laneBest;
+      }
+    }
+  }
+  return bestTarget;
+}
+
+function findFurnaceArmedClusterTarget(state: SimState): Asher | null {
+  const em = state.expansionMods;
+  if (em?.hasFurnaceOverpressure !== true || em.furnaceOverpressureArmed !== true) {
+    return null;
+  }
+  const blastR = (em.furnaceBlastRadiusRoadUnits ?? 155) * ROAD_TO_WORLD_SCALE;
+  let best: Asher | null = null;
+  let bestWeight = 0;
+  for (let i = 0; i < state.ashers.length; i += 1) {
+    const a = state.ashers[i]!;
+    if (!isAsherEngageable(state, a)) continue;
+    const nearby = countEnemiesNearPoint(state, a.x, a.y, blastR);
+    const weight = nearby + (a.isBoss ? 3 : a.armor > 0 || a.shield > 0 ? 1.5 : 0) + a.y * 0.0005;
+    if (weight > bestWeight) {
+      bestWeight = weight;
+      best = a;
+    }
+  }
+  return best;
 }
 
 function findCasingBypassAlignedTarget(state: SimState): Asher | null {
@@ -1107,8 +1333,255 @@ function findPainShackleTarget(state: SimState): Asher | null {
   return null;
 }
 
+const terminalColumnScratch: Asher[] = [];
+const terminalProjScratch: number[] = [];
+const slagContagionPickScratch: { target: Asher | null; totalN: number } = { target: null, totalN: 0 };
+const shredResonancePickScratch: { target: Asher | null; nearby: number } = { target: null, nearby: 0 };
+
+function isTrenchRangedThreat(a: Asher): boolean {
+  return !a.isBoss && (a.archetype === 'spitter' || a.kind === 'ember-spitter' || a.kind === 'scorch-hexer' || (a.stopRange ?? 0) > 0);
+}
+
+function findSlagContagionTarget(
+  state: SimState,
+): { readonly target: Asher | null; readonly totalN: number } | null {
+  const em = state.expansionMods;
+  if (em?.hasSlagContagion !== true) return null;
+  const radiusPx = (em.slagContagionRadiusRoadUnits ?? 110) * ROAD_TO_WORLD_SCALE;
+  const ashers = state.ashers;
+  let qualifying = 0;
+  for (let i = 0; i < ashers.length; i += 1) {
+    if (isAsherEngageable(state, ashers[i]!) && hasActiveNegativeStatusExpansion(state, ashers[i]!)) qualifying += 1;
+  }
+  if (qualifying === 0) return null;
+  const limit = qualifying <= TARGET_SAMPLE_LIMIT ? qualifying : TARGET_SAMPLE_LIMIT;
+  let bestWithNeighbors: Asher | null = null;
+  let bestWithNeighborsN = 0;
+  let bestWithNeighborsScore = Number.NEGATIVE_INFINITY;
+  let bestIsolated: Asher | null = null;
+  let bestIsolatedScore = Number.NEGATIVE_INFINITY;
+  let qIdx = 0; let sampled = 0; let nextPick = 0;
+  for (let i = 0; i < ashers.length && sampled < limit; i += 1) {
+    const a = ashers[i]!;
+    if (!isAsherEngageable(state, a) || !hasActiveNegativeStatusExpansion(state, a)) continue;
+    const picked = qIdx === nextPick;
+    qIdx += 1;
+    if (!picked) continue;
+    sampled += 1;
+    nextPick = limit === qualifying ? sampled : Math.floor((sampled * qualifying) / limit);
+    let cleanN = 0;
+    let totalN = 0;
+    for (let j = 0; j < ashers.length; j += 1) {
+      if (i === j) continue;
+      const b = ashers[j]!;
+      if (!isAsherEngageable(state, b)) continue;
+      const dx = b.x - a.x; const dy = b.y - a.y; const reach = radiusPx + b.radius;
+      if (dx * dx + dy * dy <= reach * reach) {
+        totalN += 1;
+        if (!hasActiveNegativeStatusExpansion(state, b) && (cleanN += 1) >= 3) break;
+      }
+    }
+    const hpRatio = a.maxHp > 0 ? clamp(a.hp / a.maxHp, 0, 1) : 1;
+    const killBonus = totalN > 0 && a.hp + a.shield <= state.turret.spec.damage * 1.65 ? 4.0 : 0;
+    const score = 2.0 + Math.min(3, cleanN) * 3.2 + Math.min(3, totalN) * 1.2 + (totalN > 0 ? (1 - hpRatio) * 4.5 : (1 - hpRatio) * 0.6) + killBonus + a.y * 0.002;
+    if (totalN > 0) {
+      if (
+        score > bestWithNeighborsScore ||
+        (score === bestWithNeighborsScore && bestWithNeighbors !== null && compareNearWall(a, bestWithNeighbors) < 0)
+      ) {
+        bestWithNeighborsScore = score;
+        bestWithNeighbors = a;
+        bestWithNeighborsN = totalN;
+      }
+    } else if (
+      score > bestIsolatedScore ||
+      (score === bestIsolatedScore && bestIsolated !== null && compareNearWall(a, bestIsolated) < 0)
+    ) {
+      bestIsolatedScore = score;
+      bestIsolated = a;
+    }
+  }
+  if (bestWithNeighbors !== null) {
+    slagContagionPickScratch.target = bestWithNeighbors; slagContagionPickScratch.totalN = bestWithNeighborsN;
+    return slagContagionPickScratch;
+  }
+  if (bestIsolated !== null) {
+    slagContagionPickScratch.target = bestIsolated; slagContagionPickScratch.totalN = 0;
+    return slagContagionPickScratch;
+  }
+  return null;
+}
+
+function findShredResonanceTarget(
+  state: SimState,
+): { readonly target: Asher | null; readonly nearby: number } | null {
+  const em = state.expansionMods;
+  if (em?.hasShredResonance !== true) return null;
+  const minHardness = em.shredResonanceMinHardness ?? 0.4;
+  const radiusPx = (em.shredResonanceRadiusRoadUnits ?? 110) * ROAD_TO_WORLD_SCALE;
+  const ashers = state.ashers;
+  let qualifying = 0;
+  for (let i = 0; i < ashers.length; i += 1) {
+    if (isAsherEngageable(state, ashers[i]!) && (ashers[i]!.shield > 0 || ashers[i]!.hardness >= minHardness - 1e-9)) qualifying += 1;
+  }
+  if (qualifying === 0) return null;
+  const limit = qualifying <= TARGET_SAMPLE_LIMIT ? qualifying : TARGET_SAMPLE_LIMIT;
+  let best: Asher | null = null;
+  let bestNearby = 0;
+  let bestScore = Number.NEGATIVE_INFINITY;
+  let qIdx = 0; let sampled = 0; let nextPick = 0;
+  for (let i = 0; i < ashers.length && sampled < limit; i += 1) {
+    const a = ashers[i]!;
+    if (!isAsherEngageable(state, a) || (a.shield <= 0 && a.hardness < minHardness - 1e-9)) continue;
+    const picked = qIdx === nextPick;
+    qIdx += 1;
+    if (!picked) continue;
+    sampled += 1;
+    nextPick = limit === qualifying ? sampled : Math.floor((sampled * qualifying) / limit);
+    let nearby = 0;
+    let shieldedNearby = 0;
+    for (let j = 0; j < ashers.length; j += 1) {
+      if (i === j) continue;
+      const b = ashers[j]!;
+      if (!isAsherEngageable(state, b)) continue;
+      const dx = b.x - a.x; const dy = b.y - a.y; const reach = radiusPx + b.radius;
+      if (dx * dx + dy * dy <= reach * reach) {
+        nearby += 1;
+        if (b.shield > 0 && (shieldedNearby += 1) >= 3) break;
+      }
+    }
+    const score = Math.min(3, nearby) * 4.0 + Math.min(3, shieldedNearby) * 2.0 + (a.shield > 0 ? 2.0 : 1.0) + a.y * 0.002;
+    if (score > bestScore || (score === bestScore && best !== null && compareNearWall(a, best) < 0)) {
+      bestScore = score;
+      best = a;
+      bestNearby = nearby;
+    }
+  }
+  if (best === null) return null;
+  shredResonancePickScratch.target = best; shredResonancePickScratch.nearby = bestNearby;
+  return shredResonancePickScratch;
+}
+
+function findTerminalExecutionTarget(state: SimState): Asher | null {
+  const em = state.expansionMods;
+  if (em?.hasTerminalExecution !== true || state.turret.spec.delivery === 'delayed_mortar') return null;
+  const initialPierceLeft = Math.max(0, Math.trunc(state.turret.spec.pierce) + Math.trunc(em.terminalInitialPierceDelta ?? -1));
+  const sampleLimit = Math.min(state.ashers.length, 16);
+  if (initialPierceLeft < 2 || sampleLimit < 3) return null;
+  const tx = state.turret.x; const ty = state.turret.y;
+  const estTermDmg = state.turret.spec.damage * (em.terminalDamageMult ?? 1.35) * Math.max(1, state.turret.spec.critMultiplier);
+  let bestTarget: Asher | null = null;
+  let bestScore = 0;
+  try {
+    for (let i = 0; i < sampleLimit; i += 1) {
+      const a = state.ashers[i]!;
+      if (!isAsherEngageable(state, a)) continue;
+      const len = Math.hypot(a.x - tx, a.y - ty);
+      if (len < 1e-6) continue;
+      const ux = (a.x - tx) / len; const uy = (a.y - ty) / len;
+      terminalColumnScratch.length = 0; terminalProjScratch.length = 0;
+      for (let j = 0; j < sampleLimit; j += 1) {
+        const b = state.ashers[j]!;
+        if (!isAsherEngageable(state, b)) continue;
+        const bx = b.x - tx; const by = b.y - ty; const proj = bx * ux + by * uy;
+        if (proj <= 0 || Math.abs(bx * uy - by * ux) > b.radius + 10) continue;
+        let idx = terminalProjScratch.length;
+        while (idx > 0 && terminalProjScratch[idx - 1]! > proj) {
+          terminalProjScratch[idx] = terminalProjScratch[idx - 1]!;
+          terminalColumnScratch[idx] = terminalColumnScratch[idx - 1]!;
+          idx -= 1;
+        }
+        terminalProjScratch[idx] = proj;
+        terminalColumnScratch[idx] = b;
+      }
+      const count = terminalColumnScratch.length;
+      if (count < 3) continue;
+      const slotTarget = terminalColumnScratch[Math.min(count - 1, initialPierceLeft)]!;
+      let terminalBonus = 0;
+      if (slotTarget.hp + slotTarget.shield <= estTermDmg * 1.2) {
+        terminalBonus = count > initialPierceLeft + 1 ? 3.5 : 2.2;
+      } else {
+        for (let k = 2; k < count; k += 1) {
+          if (terminalColumnScratch[k]!.hp + terminalColumnScratch[k]!.shield <= estTermDmg * 1.1) { terminalBonus = 0.9; break; }
+        }
+      }
+      const score = count * 1.5 + terminalBonus + a.y * 0.0005;
+      if (score > bestScore) { bestScore = score; bestTarget = a; }
+    }
+  } finally {
+    terminalColumnScratch.length = 0; terminalProjScratch.length = 0;
+  }
+  return bestTarget;
+}
+
+function findChokeBoreAlignedTarget(state: SimState, turretId: TurretId): Asher | null {
+  const em = state.expansionMods;
+  const sampleLimit = Math.min(state.ashers.length, 14);
+  if (em?.hasChokeBoreSabot !== true || sampleLimit < 2) return null;
+  const tx = state.turret.x; const ty = state.turret.y;
+  const optRangePx = Math.max(state.turret.spec.optimalRangeMax ?? 0, CHOKE_BORE_DEFAULT_OPTIMAL_RANGE_PX);
+  let bestTarget: Asher | null = null;
+  let bestScore = 1;
+  for (let i = 0; i < sampleLimit; i += 1) {
+    const a = state.ashers[i]!;
+    if (!isAsherEngageable(state, a)) continue;
+    const len = Math.hypot(a.x - tx, a.y - ty);
+    if (len < 1e-6) continue;
+    const ux = (a.x - tx) / len; const uy = (a.y - ty) / len;
+    let linedUp = 1;
+    for (let j = 0; j < sampleLimit; j += 1) {
+      if (i === j) continue;
+      const b = state.ashers[j]!;
+      if (!isAsherEngageable(state, b)) continue;
+      const bx = b.x - tx; const by = b.y - ty;
+      if (bx * ux + by * uy > 0 && Math.abs(bx * uy - by * ux) <= b.radius + 8) linedUp += 1;
+    }
+    if (linedUp < 2) continue;
+    const score = linedUp + (turretId === 'mawbore' && len <= optRangePx + a.radius ? 1.2 : 0) + a.y * 0.0005;
+    if (score > bestScore) { bestScore = score; bestTarget = a; }
+  }
+  return bestTarget;
+}
+
+function findClusterCinderletTarget(state: SimState): Asher | null {
+  const em = state.expansionMods;
+  if (em?.hasClusterCinderlets !== true) return null;
+  const ashers = state.ashers;
+  let qualifying = 0;
+  for (let i = 0; i < ashers.length; i += 1) {
+    if (isAsherEngageable(state, ashers[i]!)) qualifying += 1;
+  }
+  if (qualifying < 3) return null;
+  const clusterR =
+    em.cinderletScatterRadiusRoadUnits !== undefined && em.cinderletBlastRadiusRoadUnits !== undefined
+      ? (em.cinderletScatterRadiusRoadUnits + em.cinderletBlastRadiusRoadUnits) * ROAD_TO_WORLD_SCALE
+      : CINDERLET_DEFAULT_CLUSTER_RADIUS_PX;
+  const limit = qualifying <= TARGET_SAMPLE_LIMIT ? qualifying : TARGET_SAMPLE_LIMIT;
+  let best: Asher | null = null;
+  let bestScore = Number.NEGATIVE_INFINITY;
+  let qIdx = 0; let sampled = 0; let nextPick = 0;
+  for (let i = 0; i < ashers.length && sampled < limit; i += 1) {
+    const a = ashers[i]!;
+    if (!isAsherEngageable(state, a)) continue;
+    const picked = qIdx === nextPick;
+    qIdx += 1;
+    if (!picked) continue;
+    sampled += 1;
+    nextPick = limit === qualifying ? sampled : Math.floor((sampled * qualifying) / limit);
+    const nearby = countEnemiesNearPoint(state, a.x, a.y, clusterR) - 1;
+    if (nearby < 2) continue;
+    const score = nearby * 2.0 + a.y * 0.002;
+    if (score > bestScore || (score === bestScore && best !== null && compareNearWall(a, best) < 0)) {
+      bestScore = score;
+      best = a;
+    }
+  }
+  return best;
+}
+
 function selectPrimaryTarget(
   state: SimState,
+  turretId: TurretId,
 ): {
   readonly target: Asher | null;
   readonly hasUrgent: boolean;
@@ -1117,17 +1590,25 @@ function selectPrimaryTarget(
   const ashers = state.ashers;
   const em = state.expansionMods;
   const prioritizeProtected = em?.hasCasingBypass === true;
+  const prioritizeRanged = em?.hasTrenchBaffle === true;
   let aliveBoss: Asher | null = null;
   let engageableBoss: Asher | null = null;
   let bestUrgent: Asher | null = null;
   let bestShielded: Asher | null = null;
   let bestArmored: Asher | null = null;
   let bestSpitter: Asher | null = null;
+  let bestTrenchRanged: Asher | null = null;
   let bestSprinter: Asher | null = null;
   let closestThreat: Asher | null = null;
 
   const isProtected = (a: Asher | null): boolean =>
-    a !== null && (a.shield > 0 || a.armor > 0 || a.isBoss || a.archetype === 'armored');
+    a !== null &&
+    (a.shield > 0 ||
+      a.maxShield > 0 ||
+      a.armor > 0 ||
+      a.isBoss ||
+      a.archetype === 'armored' ||
+      (a.baseHardness ?? a.hardness) >= 0.7);
 
   for (let i = 0; i < ashers.length; i += 1) {
     const a = ashers[i]!;
@@ -1166,6 +1647,16 @@ function selectPrimaryTarget(
         bestSpitter = a;
       }
     }
+    if (prioritizeRanged && isTrenchRangedThreat(a)) {
+      if (
+        bestTrenchRanged === null ||
+        (a.rangedCooldownTicks ?? 9999) < (bestTrenchRanged.rangedCooldownTicks ?? 9999) ||
+        ((a.rangedCooldownTicks ?? 9999) === (bestTrenchRanged.rangedCooldownTicks ?? 9999) &&
+          compareNearWall(a, bestTrenchRanged) < 0)
+      ) {
+        bestTrenchRanged = a;
+      }
+    }
     if (!a.isBoss && a.archetype === 'sprinter' && a.y >= 460) {
       if (bestSprinter === null || compareNearWall(a, bestSprinter) < 0) {
         bestSprinter = a;
@@ -1182,6 +1673,11 @@ function selectPrimaryTarget(
       hasUrgent: true,
       targetProtected: isProtected(engageableBoss),
     };
+  }
+
+  // #52 Trench Baffle: ranged barrage deals 1.45x -> interrupt boss ranged_barrage immediately
+  if (prioritizeRanged && engageableBoss !== null && engageableBoss.telegraphKind === 'ranged_barrage') {
+    return { target: engageableBoss, hasUrgent: true, targetProtected: isProtected(engageableBoss) };
   }
 
   // Priority 2: Active shield-tether escorts
@@ -1204,6 +1700,11 @@ function selectPrimaryTarget(
     }
   }
 
+  // #52 Trench Baffle: strongly prioritize backline ranged spitters/hexers before non-critical melee threats
+  if (prioritizeRanged && bestTrenchRanged !== null && (bestUrgent === null || bestUrgent.y < CRITICAL_BREACH_Y)) {
+    return { target: bestTrenchRanged, hasUrgent, targetProtected: isProtected(bestTrenchRanged) };
+  }
+
   // Priority 3: Urgent near-defense-line threats
   if (bestUrgent !== null) {
     return {
@@ -1213,33 +1714,68 @@ function selectPrimaryTarget(
     };
   }
 
-  // Priority 4: High-impact card tactical targets (#37 armed burn zone, #43 pain shackle, #42 arc web, #31 protected bypass/pierce lineup, #28 skewer)
-  const fuelAirTarget = findArmedBurnZoneTarget(state);
-  if (fuelAirTarget !== null) {
+  // #45 Slag Contagion & #46 Shred Resonance: gated against backline spitters & near-line threats (y >= 600);
+  // prioritize neighbor-bearing contagion carriers (#45 totalN > 0) and multi-arc shred targets (#46 nearby > 0)
+  // ahead of Priority-4 combos, deferring isolated #45/#46 targets until after multi-arc & Priority-4 targets.
+  const safeForStatusChain =
+    bestSpitter === null &&
+    (closestThreat === null || closestThreat.y < 600) &&
+    (bestSprinter === null || bestSprinter.y < 600);
+  const contagionPick =
+    safeForStatusChain && em?.hasSlagContagion === true ? findSlagContagionTarget(state) : null;
+  if (contagionPick !== null && contagionPick.totalN > 0) {
     return {
-      target: fuelAirTarget,
+      target: contagionPick.target,
       hasUrgent: false,
-      targetProtected: isProtected(fuelAirTarget),
+      targetProtected: isProtected(contagionPick.target),
+    };
+  }
+  const shredPick =
+    safeForStatusChain && em?.hasShredResonance === true ? findShredResonanceTarget(state) : null;
+  if (shredPick !== null && shredPick.nearby > 0) {
+    return {
+      target: shredPick.target,
+      hasUrgent: false,
+      targetProtected: isProtected(shredPick.target),
     };
   }
 
-  const shackleTarget = findPainShackleTarget(state);
-  if (shackleTarget !== null) {
-    return {
-      target: shackleTarget,
-      hasUrgent: false,
-      targetProtected: isProtected(shackleTarget),
-    };
+  // Priority 4: High-impact card tactical targets (#37 armed burn zone, #43 pain shackle, #42 arc web, #38 resonance anchor, #31 protected bypass/pierce lineup, #28 skewer)
+  if (
+    bestSpitter === null &&
+    bestSprinter === null &&
+    (closestThreat === null || closestThreat.y < 600)
+  ) {
+    const fuelAirTarget = findArmedBurnZoneTarget(state);
+    if (fuelAirTarget !== null) {
+      return {
+        target: fuelAirTarget,
+        hasUrgent: false,
+        targetProtected: isProtected(fuelAirTarget),
+      };
+    }
+
+    const shackleTarget = findPainShackleTarget(state);
+    if (shackleTarget !== null) {
+      return {
+        target: shackleTarget,
+        hasUrgent: false,
+        targetProtected: isProtected(shackleTarget),
+      };
+    }
+
+    const arcTarget = findArcConductorTarget(state);
+    if (arcTarget !== null) {
+      return {
+        target: arcTarget,
+        hasUrgent: false,
+        targetProtected: isProtected(arcTarget),
+      };
+    }
   }
 
-  const arcTarget = findArcConductorTarget(state);
-  if (arcTarget !== null) {
-    return {
-      target: arcTarget,
-      hasUrgent: false,
-      targetProtected: isProtected(arcTarget),
-    };
-  }
+  const resonanceTarget = findResonanceAnchorTarget(state);
+  if (resonanceTarget !== null) return { target: resonanceTarget, hasUrgent: false, targetProtected: isProtected(resonanceTarget) };
 
   if (
     prioritizeProtected &&
@@ -1271,13 +1807,69 @@ function selectPrimaryTarget(
     }
   }
 
+  const furnaceTarget = findFurnaceArmedClusterTarget(state);
+  if (furnaceTarget !== null) {
+    return {
+      target: furnaceTarget,
+      hasUrgent: false,
+      targetProtected: isProtected(furnaceTarget),
+    };
+  }
+
+  const vacuumTarget = findVacuumLaneTarget(state);
+  if (vacuumTarget !== null && bestSprinter === null && bestSpitter === null) {
+    return {
+      target: vacuumTarget,
+      hasUrgent: false,
+      targetProtected: isProtected(vacuumTarget),
+    };
+  }
+
+  // #44 蓄荷五击雷: weave to a distinct engageable target for +2 charge (3-hit lightning cadence)
+  if (
+    em?.hasCapacitorStrike === true &&
+    (em.capacitorCooldownTicks ?? 0) <= 0 &&
+    (em.capacitorLastTargetId ?? 0) > 0 &&
+    bestSprinter === null &&
+    bestSpitter === null
+  ) {
+    let bestDistinct: Asher | null = null;
+    for (let i = 0; i < ashers.length; i += 1) {
+      const a = ashers[i]!;
+      if (!isAsherEngageable(state, a) || a.id === em.capacitorLastTargetId) continue;
+      if (bestDistinct === null || compareNearWall(a, bestDistinct) < 0) bestDistinct = a;
+    }
+    if (bestDistinct !== null) {
+      return {
+        target: bestDistinct,
+        hasUrgent: false,
+        targetProtected: isProtected(bestDistinct),
+      };
+    }
+  }
+
   const skewerTarget = findSkewerAlignedTarget(state);
-  if (skewerTarget !== null && bestSprinter === null) {
+  if (
+    skewerTarget !== null &&
+    bestSprinter === null &&
+    bestSpitter === null &&
+    (closestThreat === null || closestThreat.y < 560)
+  ) {
     return {
       target: skewerTarget,
       hasUrgent: false,
       targetProtected: isProtected(skewerTarget),
     };
+  }
+
+  // #33 Terminal Execution, #32 Choke-Bore Sabot & #39 Cluster Cinderlets column/cluster aiming
+  if (bestSprinter === null && bestSpitter === null && (closestThreat === null || closestThreat.y < 580)) {
+    const terminalTarget = findTerminalExecutionTarget(state);
+    if (terminalTarget !== null) return { target: terminalTarget, hasUrgent: false, targetProtected: isProtected(terminalTarget) };
+    const chokeTarget = findChokeBoreAlignedTarget(state, turretId);
+    if (chokeTarget !== null) return { target: chokeTarget, hasUrgent: false, targetProtected: isProtected(chokeTarget) };
+    const clusterTarget = findClusterCinderletTarget(state);
+    if (clusterTarget !== null) return { target: clusterTarget, hasUrgent: false, targetProtected: isProtected(clusterTarget) };
   }
 
   // Priority 5: Fast sprinters, ranged spitters, engageable boss, or closest threat
@@ -1293,6 +1885,20 @@ function selectPrimaryTarget(
       target: bestSpitter,
       hasUrgent: false,
       targetProtected: isProtected(bestSpitter),
+    };
+  }
+  if (contagionPick !== null) {
+    return {
+      target: contagionPick.target,
+      hasUrgent: false,
+      targetProtected: isProtected(contagionPick.target),
+    };
+  }
+  if (shredPick !== null) {
+    return {
+      target: shredPick.target,
+      hasUrgent: false,
+      targetProtected: isProtected(shredPick.target),
     };
   }
   if (engageableBoss !== null) {
@@ -1395,6 +2001,8 @@ export function chooseExpansionBotInput(
       botState.emberDetonateHoldTicksLeft = 0;
       botState.ventBarrierHoldActive = false;
       botState.shoulderPauseTicks = 0;
+      botState.slagBleedHoldTicksLeft = 0;
+      botState.slagVentCooldownTicks = 0;
       botState.cachedHasTarget = false;
       botState.cachedHasUrgent = false;
       botState.cachedTargetProtected = false;
@@ -1405,6 +2013,14 @@ export function chooseExpansionBotInput(
       holdFire: false,
       throttleTier: 0,
     };
+  }
+
+  const slagVentOnCooldown =
+    botState !== null &&
+    botState.slagBleedHoldTicksLeft <= 0 &&
+    botState.slagVentCooldownTicks > 0;
+  if (slagVentOnCooldown) {
+    botState.slagVentCooldownTicks -= 1;
   }
 
   const em = state.expansionMods;
@@ -1421,6 +2037,17 @@ export function chooseExpansionBotInput(
   const hasShoulder = em?.hasShoulderAutocannon === true;
   const hasQuench = em?.hasQuenchDischarge === true;
   const hasCasingBypass = em?.hasCasingBypass === true;
+  const hasCryoInversion = em?.hasCryoInversion === true;
+  const hasSlagBleed = em?.hasSlagBleedCooler === true;
+  const hasChokeBore = em?.hasChokeBoreSabot === true;
+  const hasEmergencyBulkhead = em?.hasEmergencyBulkhead === true;
+  const hasWeldDroneBay = em?.hasWeldDroneBay === true;
+  const bulkheadInvulnActive =
+    hasEmergencyBulkhead && (em?.bulkheadInvulnTicksLeft ?? 0) > 0;
+  const slagBandDepthPx = hasSlagBleed
+    ? (em?.slagBleedBandDepthRoadUnits ?? 280) * ROAD_TO_WORLD_SCALE
+    : SLAG_BLEED_DEFAULT_DEPTH_PX;
+  const slagBandTopY = DEFENSE_LINE_Y - slagBandDepthPx;
   const quenchCooldownTicks = hasQuench ? Math.max(0, Math.trunc(em?.quenchCooldownTicks ?? 0)) : 0;
   const quenchRecoveryTicks = hasQuench ? Math.max(0, Math.trunc(em?.quenchRecoveryTicks ?? 0)) : 0;
   const quenchOnCooldown = hasQuench && quenchCooldownTicks > 0;
@@ -1433,9 +2060,11 @@ export function chooseExpansionBotInput(
     quenchCooldownTicks <= 0 &&
     heatRatio >= quenchMinHeat - 1e-9;
 
-  // Single-pass live battlefield scan for closest threat depth and boss heat_flare telegraph
+  // Single-pass live battlefield scan for closest threat depth, boss heat_flare telegraph & #25 band pack
   let maxEnemyY = Number.NEGATIVE_INFINITY;
   let bossHeatFlare = false;
+  let slagBandEnemyCount = 0;
+  let slagLethalBreach = false;
   for (let i = 0; i < state.ashers.length; i += 1) {
     const a = state.ashers[i]!;
     if (a.hp <= 0) {
@@ -1444,8 +2073,22 @@ export function chooseExpansionBotInput(
     if (a.isBoss && a.telegraphKind === 'heat_flare') {
       bossHeatFlare = true;
     }
-    if (isAsherEngageable(state, a) && a.y > maxEnemyY) {
-      maxEnemyY = a.y;
+    if (isAsherEngageable(state, a)) {
+      if (a.y > maxEnemyY) {
+        maxEnemyY = a.y;
+      }
+      if (hasSlagBleed) {
+        if (a.y >= slagBandTopY) {
+          slagBandEnemyCount += 1;
+        }
+        if (
+          (a.y >= CRITICAL_BREACH_Y && heatRatio < 0.9) ||
+          (a.y >= DEFENSE_LINE_Y - 26 && a.contactDamage >= state.hp) ||
+          (a.isBoss && a.telegraphKind === 'lunge_surge')
+        ) {
+          slagLethalBreach = true;
+        }
+      }
     }
   }
 
@@ -1463,9 +2106,12 @@ export function chooseExpansionBotInput(
   let hasUrgent = botState !== null ? botState.cachedHasUrgent : false;
   let targetProtected = botState !== null ? botState.cachedTargetProtected : false;
   let aimedAtPylonThisTick = false;
+  let aimedAtStakeThisTick = false;
 
   if (shouldRecalc) {
-    const selection = selectPrimaryTarget(state);
+    const selection = selectPrimaryTarget(state, turretId);
+    slagContagionPickScratch.target = null;
+    shredResonancePickScratch.target = null;
     hasUrgent = selection.hasUrgent;
     targetProtected = selection.targetProtected;
     const primary = selection.target;
@@ -1474,6 +2120,7 @@ export function chooseExpansionBotInput(
     // guarded against aiming away from imminent defense-line threats (maxEnemyY >= 600) or isolated mawbore pylons
     let aimedAtPylon = false;
     const lastPylonTick = botState !== null ? botState.lastPylonShotTick : -999;
+    const lastStakeTick = botState !== null ? botState.lastSlagMineShotTick : -999;
     const imminentThreat =
       hasUrgent ||
       maxEnemyY >= PYLON_AIM_DANGER_Y ||
@@ -1496,6 +2143,15 @@ export function chooseExpansionBotInput(
         targetProtected = false;
         aimedAtPylon = true;
         aimedAtPylonThisTick = true;
+      }
+    }
+
+    // #57 Slag Mine Stake: deliberate flick-shoot on armed stakes when enemies are inside empowered blast radius
+    if (!aimedAtPylon && em?.hasSlagMineStake === true && canFireAtPylonSoon && !imminentThreat && state.tick - lastStakeTick >= SLAG_MINE_FLICK_COOLDOWN_TICKS) {
+      const stake = findBestShootableSlagMine(state);
+      if (stake !== null) {
+        aimX = stake.x; aimY = stake.y; hasTarget = true; targetProtected = false;
+        aimedAtPylon = true; aimedAtStakeThisTick = true;
       }
     }
 
@@ -1659,10 +2315,72 @@ export function chooseExpansionBotInput(
     }
   }
 
+  // #59 Weld Drone Bay: track barrier/hull refill need and active-fire window freshness
+  let weldNeedsRefill = false;
+  let weldFireStale = false;
+  if (hasWeldDroneBay && em !== undefined) {
+    const weldBarrierCap = em.weldBarrierCap ?? 24;
+    const weldBarrierNeed =
+      cm.ventBarrierHp < weldBarrierCap - 0.5 &&
+      (em.weldBarrierGrantedInTide ?? 0) < (em.weldMaxBarrierPerTide ?? 24) - 0.5;
+    const weldHullNeed =
+      cm.ventBarrierHp >= weldBarrierCap - 0.5 &&
+      state.hp < state.maxHp - 0.5 &&
+      (em.weldHullRepairedInTide ?? 0) < (em.weldMaxHullRepairPerTide ?? 10) - 0.5;
+    weldNeedsRefill = weldBarrierNeed || weldHullNeed;
+    const activeSpan = em.weldActiveFireSpanTicks ?? 168;
+    const ticksSinceFire =
+      (em.weldLastFireTick ?? -1) >= 0 ? state.tick - em.weldLastFireTick! : activeSpan + 1;
+    weldFireStale = ticksSinceFire >= Math.max(30, activeSpan - 36);
+  }
+
+  // #25 Slag Bleed Cooler: firing/recovering reduces passive cooling to 0.85x; ceasing fire >= 0.15s with heat > 0
+  // boosts cooling to 1.85x and deploys the 280u (210px) defense-line heat+slow band. Only pause deliberately when
+  // either (a) heatRatio >= 0.94 (about to overheat anyway) or (b) >= 4 enemies packed inside the 280u band
+  // with heatRatio >= 0.76, keeping pause windows crisp (16-24 ticks) plus reentry cooldown so main-gun DPS stays high.
+  if (hasSlagBleed && !bulkheadInvulnActive) {
+    if (turret.overheated || slagLethalBreach || heat <= 0.5 || (hasWeldDroneBay && weldFireStale)) {
+      if (botState !== null && botState.slagBleedHoldTicksLeft > 0) {
+        botState.slagBleedHoldTicksLeft = 0;
+        botState.slagVentCooldownTicks = SLAG_VENT_REENTRY_COOLDOWN_TICKS;
+      }
+    } else if (botState !== null && botState.slagBleedHoldTicksLeft > 0) {
+      botState.slagBleedHoldTicksLeft -= 1;
+      if (botState.slagBleedHoldTicksLeft === 0) {
+        botState.slagVentCooldownTicks = SLAG_VENT_REENTRY_COOLDOWN_TICKS;
+      }
+      return {
+        aimX,
+        aimY,
+        holdFire: false,
+        throttleTier: ventBarrierPending ? passiveCoolTierForVent : 0,
+      };
+    } else if (
+      !slagVentOnCooldown &&
+      (heatRatio >= 0.94 ||
+        (slagBandEnemyCount >= 4 && heatRatio >= 0.76))
+    ) {
+      if (botState !== null) {
+        const baseHold = heatRatio >= 0.94 ? 20 : 18;
+        const recoveryTicks = Math.ceil(Math.max(0, turret.fireCooldown) * TICK_RATE);
+        const holdTicks = recoveryTicks + clamp(baseHold, 16, 24);
+        botState.slagBleedHoldTicksLeft = holdTicks - 1;
+      }
+      return {
+        aimX,
+        aimY,
+        holdFire: false,
+        throttleTier: ventBarrierPending ? passiveCoolTierForVent : 0,
+      };
+    }
+  } else if (hasSlagBleed && bulkheadInvulnActive && botState !== null) {
+    botState.slagBleedHoldTicksLeft = 0;
+  }
+
   // #55 Shoulder Autocannon: Tier 1/2/3 charges magazine (heatPerCharge = 10); unloads strictly when
   // !turret.overheated && (!holdFire || throttleTier === 0) — never rely on overheat unloading!
   if (hasShoulder) {
-    if (turret.overheated) {
+    if (turret.overheated || bulkheadInvulnActive) {
       if (botState !== null) {
         botState.shoulderPauseTicks = 0;
       }
@@ -1673,7 +2391,7 @@ export function chooseExpansionBotInput(
       const shoulderHasSupply = ammoCharges === undefined || ammoCharges >= 2;
 
       if (botState !== null && botState.shoulderPauseTicks > 0) {
-        if (heatRatio <= resumeThreshold || !shoulderHasSupply || hasUrgent) {
+        if (heatRatio <= resumeThreshold || !shoulderHasSupply || hasUrgent || (hasWeldDroneBay && weldFireStale)) {
           botState.shoulderPauseTicks = 0;
         } else {
           botState.shoulderPauseTicks -= 1;
@@ -1684,7 +2402,7 @@ export function chooseExpansionBotInput(
             throttleTier: ventBarrierPending ? passiveCoolTierForVent : 0,
           };
         }
-      } else if (heatRatio >= pauseThreshold && shoulderHasSupply && !hasUrgent) {
+      } else if (heatRatio >= pauseThreshold && shoulderHasSupply && !hasUrgent && !(hasWeldDroneBay && weldFireStale)) {
         if (botState !== null) {
           botState.shoulderPauseTicks = 24;
         }
@@ -1698,16 +2416,61 @@ export function chooseExpansionBotInput(
     }
   }
 
-  // Base redline surfing (70%–86% target band) with #23 recovery and #31 protected-target Tier 2/3 awareness
+  // Base redline surfing (70%–86% target band) with #23 recovery, #24 furnace stacking, and #31 Tier 2/3 awareness
   const wantCasingHighTier = hasCasingBypass && targetProtected;
+  const hasFurnace = em?.hasFurnaceOverpressure === true;
+  const furnaceStacksNow = em?.furnaceStacks ?? 0;
+  const furnaceSafeToPush =
+    !hasUrgent &&
+    (furnaceStacksNow >= 4 ? maxEnemyY < 520 : maxEnemyY < 425);
+  const furnacePushOverheat =
+    hasFurnace &&
+    em?.furnaceOverpressureArmed !== true &&
+    !turret.overheated &&
+    !hasRedlineGov &&
+    !bossHeatFlare &&
+    !quenchInRecovery &&
+    furnaceSafeToPush &&
+    (furnaceStacksNow >= 1 || (em?.furnaceHeatAccum ?? 0) > 0 || heatRatio < 0.35);
+  const criticalBreach = maxEnemyY >= CRITICAL_BREACH_Y;
   let tier: ThrottleTier;
   if (bossHeatFlare && heatRatio > (hasRedlineGov ? 0.58 : 0.65)) {
     tier = 0;
+  } else if (bulkheadInvulnActive && !turret.overheated) {
+    // #53 Emergency Bulkhead: capitalize on 2.2s invuln + 1.25x fire rate with aggressive throttle
+    if (hasCryoInversion) {
+      tier = heatRatio < 0.28 ? 2 : heatRatio < turret.redlineMaxRatio ? 1 : 0;
+    } else if (heatRatio < 0.78) {
+      tier = 3;
+    } else if (heatRatio < 0.88) {
+      tier = 2;
+    } else {
+      tier = 1;
+    }
   } else if (quenchInRecovery) {
     // #23 recovery locks fire rate to 0.65x on all tiers: stay in Tier 0 (0.45x heat, forges #49 shield,
     // unloads #55 turrets) instead of flickering up to Tier 3, except holding Tier 2 for #31 protected targets.
     if (wantCasingHighTier && heatRatio < (hasRedlineGov ? 0.82 : 0.84)) {
       tier = 2;
+    } else {
+      tier = 0;
+    }
+  } else if (furnacePushOverheat) {
+    // #24 Furnace Overpressure: hold Tier 3 when unarmed from low heat to build stacks and arm post-overheat blast
+    tier = 3;
+  } else if (hasCryoInversion) {
+    // #26 Cryo Inversion Core: redline is inverted to [10%, 35%], and >45% cuts fire rate progressively.
+    // Climb into [10%, 35%] via T2/T1, alternate T1/T0 inside [10%, 35%] to keep continuous fire near 1.0x native redline, and cool at T0 above 35%.
+    const cryoMin = turret.redlineMinRatio;
+    const cryoMax = turret.redlineMaxRatio;
+    const nextT1 = predictNextShotHeat(state, 1, false);
+    if (heatRatio < cryoMin) {
+      const nextT2 = predictNextShotHeat(state, 2, false);
+      tier = maxHeat > 0 && heat + nextT2 <= maxHeat * cryoMax ? 2 : 1;
+    } else if (heatRatio <= cryoMax) {
+      tier = maxHeat > 0 && heat + nextT1 <= maxHeat * cryoMax ? 1 : 0;
+    } else if (criticalBreach) {
+      tier = heatRatio < 0.6 ? 2 : heatRatio < 0.8 ? 1 : 0;
     } else {
       tier = 0;
     }
@@ -1723,10 +2486,18 @@ export function chooseExpansionBotInput(
     } else {
       tier = 0;
     }
+  } else if (
+    hasWeldDroneBay &&
+    weldNeedsRefill &&
+    !hasUrgent &&
+    maxEnemyY < AEGIS_FORGE_DANGER_Y
+  ) {
+    // #59 Weld Drone Bay: T0 runs weld drones at 1.5x speed while maintaining active-fire cadence
+    tier = 0;
   } else if (hasAegis) {
     // High shield -> aggressive 2/3 tier discharge (0.40s empowered window);
     // low shield -> dip to Tier 0 forging ONLY when battlefield threat is safely above danger zone (maxEnemyY < 540).
-    const shieldCost = em?.aegisShieldCostPerTrigger ?? 6;
+    const shieldCost = em?.aegisShieldCostPerTrigger ?? 4;
     const tideStartShield =
       em?.aegisTideStartShield ?? EXPANSION_BOT_FALLBACK_DEFAULTS.aegisTideStartShield;
     const hitsPerRefill =
@@ -1773,11 +2544,38 @@ export function chooseExpansionBotInput(
   } else if (wantCasingHighTier) {
     // #31 Casing Bypass activates on Tier 2/3 (or pierce >= 1): hold Tier 2/3 against shielded/armored targets
     const coolDropRatio = quenchOnCooldown ? 0.91 : 0.86;
-    if (heatRatio < 0.7) {
+    const t3Ceil = hasChokeBore ? 0.56 : 0.7;
+    const t2Ceil = hasChokeBore ? 0.72 : 0.84;
+    if (heatRatio < t3Ceil) {
       tier = 3;
-    } else if (heatRatio < 0.84) {
+    } else if (heatRatio < t2Ceil) {
       tier = 2;
     } else if (heatRatio < coolDropRatio) {
+      tier = 1;
+    } else {
+      tier = 0;
+    }
+  } else if (hasChokeBore) {
+    // #32 Choke-Bore Sabot (+40% heat/shot): use conservative T2/T3 throttle thresholds
+    const t3Ceil = turretId === 'mawbore' ? 0.5 : 0.56;
+    const t2Ceil = turretId === 'mawbore' ? 0.64 : 0.68;
+    const t1Ceil = hasWeldDroneBay ? 0.76 : 0.78;
+    if (heatRatio < t3Ceil) {
+      tier = 3;
+    } else if (heatRatio < t2Ceil) {
+      tier = 2;
+    } else if (heatRatio < t1Ceil) {
+      tier = 1;
+    } else {
+      tier = 0;
+    }
+  } else if (hasWeldDroneBay) {
+    // #59 Weld Drone Bay: step down earlier to prevent overheat lockout stalling drone welding
+    if (heatRatio < 0.62) {
+      tier = 3;
+    } else if (heatRatio < 0.72) {
+      tier = 2;
+    } else if (heatRatio < 0.8) {
       tier = 1;
     } else {
       tier = 0;
@@ -1785,7 +2583,7 @@ export function chooseExpansionBotInput(
   } else {
     const coolDropRatio = quenchOnCooldown ? 0.91 : 0.86;
     if (heatRatio < 0.7) {
-      tier = 3;
+      tier = hasFurnace ? 2 : 3;
     } else if (heatRatio < 0.78) {
       tier = 2;
     } else if (heatRatio < coolDropRatio) {
@@ -1799,14 +2597,18 @@ export function chooseExpansionBotInput(
   // and not locked inside #23's 0.55x quench recovery span
   // (predictNextShotHeat already accounts for gearshiftStaleHeatMult)
   let willTriggerGearshiftSurge = false;
-  if (hasGearshift && !turret.overheated && !quenchInRecovery && em !== undefined) {
+  if (hasGearshift && !turret.overheated && !quenchInRecovery && !furnacePushOverheat && em !== undefined) {
     const surgeCooldownReady = (em.gearshiftCooldownTicks ?? 0) <= 0;
     const surgeInactive = em.gearshiftSurgeActive !== true;
 
     if (surgeCooldownReady && surgeInactive) {
       const currentTier = turret.throttleTier;
       if (tier === currentTier) {
-        if (wantCasingHighTier && !hasRedlineGov && heatRatio < 0.84) {
+        if (hasCryoInversion) {
+          if (heatRatio <= turret.redlineMaxRatio - 0.03) {
+            tier = currentTier === 0 ? 1 : 0;
+          }
+        } else if (wantCasingHighTier && !hasRedlineGov && heatRatio < 0.84) {
           tier = currentTier === 3 ? 2 : 3;
         } else if (hasRedlineGov && heatRatio >= 0.78) {
           tier = currentTier === 0 ? 1 : 0;
@@ -1849,14 +2651,32 @@ export function chooseExpansionBotInput(
     }
   }
 
-  // Single-shot overheat guard (strict 86%/90% guard for #22; proactive non-overheat guard for #55)
+  // Single-shot overheat guard (strict 86%/90% guard for #22; cryo cool-back for #26; proactive non-overheat guard for #55/#59/#32/#25; bypassed when pushing #24)
   let holdFire = true;
-  if (maxHeat > 0 && turret.spec.heatPerShot > 0 && !turret.overheated) {
+  if (hasCryoInversion && !turret.overheated && !criticalBreach && !bulkheadInvulnActive) {
+    const cryoMax = turret.redlineMaxRatio;
+    const cryoHotStart = em?.cryoHotPenaltyStartRatio ?? 0.45;
+    if (heatRatio > cryoHotStart - 0.02) {
+      holdFire = false;
+      tier = 0;
+    } else if (heatRatio > cryoMax - 0.03) {
+      const nextT0 = predictNextShotHeat(state, 0, false);
+      if (maxHeat > 0 && heat + nextT0 > maxHeat * (cryoMax + 0.01)) {
+        holdFire = false;
+        tier = 0;
+      }
+    }
+  }
+  if (holdFire && !furnacePushOverheat && maxHeat > 0 && turret.spec.heatPerShot > 0 && !turret.overheated) {
     const hardLimitRatio = hasRedlineGov
       ? Math.min(0.885, (em?.redlineGovForcedOverheatRatio ?? 0.9) - 0.015)
-      : hasShoulder
-        ? 0.92
-        : 0.96;
+      : hasWeldDroneBay || hasChokeBore
+        ? 0.9
+        : hasEmergencyBulkhead && em?.bulkheadCoolPenaltyActive === true && !bulkheadInvulnActive
+          ? 0.91
+          : hasShoulder
+            ? 0.92
+            : 0.96;
     const hardLimitHeat = maxHeat * hardLimitRatio;
     const expectedQuenchVent = willTriggerQuench
       ? Math.min(heat, Math.min(em?.quenchMaxVentHeat ?? QUENCH_DEFAULT_MAX_VENT_HEAT, Math.max(em?.quenchMinVentHeat ?? 10, Math.max(0, heat - maxHeat * 0.45) * 0.72)))
@@ -1878,6 +2698,12 @@ export function chooseExpansionBotInput(
     if (hasRedlineGov && effectiveHeat + predicted >= hardLimitHeat) {
       holdFire = false;
       tier = 0;
+    } else if (hasWeldDroneBay && effectiveHeat + predicted >= maxHeat * 0.95) {
+      holdFire = false;
+      tier = 0;
+    } else if (hasSlagBleed && !bulkheadInvulnActive && !slagLethalBreach && effectiveHeat + predicted >= maxHeat * 0.96) {
+      holdFire = false;
+      tier = 0;
     } else if (
       (hasShoulder || (hasEmber && (em?.globalEmberChargeCount ?? 0) > 0)) &&
       effectiveHeat + predicted >= maxHeat * 0.98
@@ -1893,6 +2719,9 @@ export function chooseExpansionBotInput(
 
   if (holdFire && aimedAtPylonThisTick && botState !== null) {
     botState.lastPylonShotTick = state.tick;
+  }
+  if (holdFire && aimedAtStakeThisTick && botState !== null) {
+    botState.lastSlagMineShotTick = state.tick;
   }
 
   return {
@@ -1928,6 +2757,9 @@ function scoreFieldTuningChoice(
       score += heatPressure > 1.15 ? 2.3 : 1.1;
       if (state.expansionMods?.hasShoulderAutocannon === true) {
         score += 1.0;
+      }
+      if (state.expansionMods?.hasSlagBleedCooler === true) {
+        score += 0.9;
       }
       break;
     case 'tuning-barrel-rifling':
@@ -1999,7 +2831,7 @@ function scoreRuleCardTurretAffinity(
       affinity += stats.pierce >= 5 ? 0.35 : stats.pierce <= 3 ? -0.35 : 0;
       break;
     case 'ballistics-guardrail-bankshot':
-      affinity += stats.farRangeDamageMult >= 0.95 ? 0.25 : -0.5;
+      affinity += stats.farRangeDamageMult >= 0.95 ? 0.25 : 0;
       break;
     case 'ballistics-overkill-concussion':
       affinity += stats.damage >= 55 ? 0.35 : stats.damage <= 40 ? -0.35 : 0;
@@ -2008,7 +2840,8 @@ function scoreRuleCardTurretAffinity(
       affinity += hitThroughput >= 4.5 || turretDef.delivery === 'delayed_mortar' ? 0.35 : -0.35;
       break;
     case 'ballistics-arc-conductor':
-      affinity += hitThroughput >= 4.5 ? 0.45 : hitThroughput <= 1.6 ? -0.3 : 0;
+      // Zero-centered across all 6 turrets (2 high-throughput >=4.5 vs 2 low <=1.65 vs 2 mid)
+      affinity += hitThroughput >= 4.5 ? 0.15 : hitThroughput <= 1.65 ? -0.15 : 0;
       break;
     case 'survival-aegis-discharge':
       affinity += stats.armorShred < 0.4 ? 0.35 : -0.35;
@@ -2026,8 +2859,8 @@ function scoreRuleCardTurretAffinity(
       affinity += heatPerSec >= 24 ? 0.35 : -0.35;
       break;
     case 'ballistics-casing-bypass':
-      // Zero-centered across 5 eligible turrets (excludedTurrets: cinderlob; 2 armorShred < 0.40 vs 3 >= 0.40)
-      affinity += stats.armorShred < 0.4 ? 0.36 : -0.24;
+      // Zero-centered across 5 eligible turrets (excludedTurrets: cinderlob; 3 armorShred < 0.49 vs 2 >= 0.49)
+      affinity += stats.armorShred < 0.49 ? 0.24 : -0.36;
       if (
         state.cardMods.salvageHullHealOnBreak > 0 ||
         state.cardMods.salvageNearbyShieldStripRatio > 0
@@ -2036,23 +2869,148 @@ function scoreRuleCardTurretAffinity(
       }
       break;
     case 'ballistics-scorch-fuel-air':
-      // Balanced turret fit (+0.35 on cinderlob, +0.20 on other turrets with #36) to avoid AUTO_PICK inflation
+      // Honest burn-source fit without inflating bare-cinderlob selection
       if (stats.burnDps > 0) {
-        affinity += 0.35;
-      } else if (state.expansionMods?.hasEmberDetonator === true) {
-        affinity += 0.2;
+        affinity += 0.15;
+      } else if (
+        state.expansionMods?.hasEmberDetonator === true ||
+        state.expansionMods?.hasSlagMineStake === true
+      ) {
+        affinity += 0.12;
       } else {
-        affinity -= 0.15;
+        affinity -= 0.25;
       }
       break;
     case 'ballistics-pain-shackle':
-      // Zero-centered across 4 eligible turrets (excludedTurrets: cinderlob, ridgebreaker; 2 < 0.40 vs 2 >= 0.40)
+      // Zero-centered across 3 eligible turrets (excludedTurrets: cinderlob, ridgebreaker, mawbore)
       affinity += stats.armorShred < 0.4 ? 0.25 : -0.25;
       break;
     case 'survival-kinetic-bulwark-slam':
-      // Zero-centered across all 6 turrets: favors low-knockback turrets (3 <= 10 vs 3 > 10)
-      affinity += stats.knockback <= 10 ? 0.35 : -0.35;
+      // Re-centered across all 6 turrets (3 low-KB <= 10 vs 3 high-KB > 10)
+      affinity += stats.knockback <= 10 ? 0.3 : -0.2;
       break;
+    case 'chassis-furnace-overpressure':
+      // Symmetric heavy-lockout precision rifles (ridgebreaker 4.4s & ashlance 4.2s)
+      affinity += turretDef.id === 'ridgebreaker' ? 0.35 : turretDef.id === 'ashlance' ? 0.25 : -0.25;
+      if (state.expansionMods?.hasRedlineGovernor === true) {
+        affinity -= 1.5;
+      }
+      break;
+    case 'ballistics-vacuum-slipstream':
+      affinity += stats.pierce >= 5 ? 0.3 : 0.1;
+      break;
+    case 'ballistics-resonance-crater':
+      // Favors high per-shot base damage (3 * spec.damage * 0.45 -> crater payoff); ashrain excluded
+      affinity += stats.damage >= 55 ? 0.5 : stats.damage >= 35 ? 0.3 : -0.25;
+      break;
+    case 'ballistics-capacitor-strike': {
+      let capAff =
+        hitThroughput >= 4
+          ? 0.95
+          : stats.fireRate >= 1.65
+            ? 0.7
+            : 0.3;
+      if (
+        state.cardMods.offspringMaxStacksPerTide > 0 ||
+        state.expansionMods?.hasGearshiftSurge === true
+      ) {
+        capAff += 0.35;
+      }
+      affinity += capAff;
+      break;
+    }
+    case 'ballistics-slag-mine-stake': {
+      // Calibrated for 3.5s cadence, 28/84 blast & 18 DPS burn (offsets summon base 0.35-0.60); cinderlob excluded
+      let slagAff =
+        turretDef.id === 'ashrain' || turretDef.id === 'tidereel'
+          ? 0.95
+          : turretDef.id === 'ashlance'
+            ? 0.75
+            : 0.55;
+      if (state.expansionMods?.hasScorchFuelAir === true) {
+        slagAff += 0.45;
+      }
+      affinity += slagAff;
+      break;
+    }
+    case 'chassis-cryo-inversion-core':
+      // #26: inverted [10%, 30%] redline favors smooth heat control / low heatLoad; anti-synergy with high-heat vent cards
+      affinity += heatLoad <= 1.25 ? 0.35 : stats.heatPerShot <= 5 ? 0.15 : -0.35;
+      if (state.killHeatRefund > 0 || state.expansionMods?.hasGearshiftSurge === true) affinity += 0.35;
+      if (state.cardMods.hasManualVentBarrier || state.expansionMods?.hasQuenchDischarge === true) affinity -= 0.85;
+      break;
+    case 'chassis-slag-bleed-cooler':
+      // #25: defense-line heat band DPS = 0.85 * coolRate; favors high passive cooling & cease-fire synergy cards
+      affinity += stats.coolPerSec >= 21.5 ? 0.3 : -0.25;
+      if (state.cardMods.hasManualVentBarrier || state.cardMods.fieldRepairPerSec > 0 || state.expansionMods?.hasEmberDetonator === true || state.expansionMods?.hasSlagContagion === true) affinity += 0.35;
+      break;
+    case 'chassis-choke-bore-sabot':
+      // #32 (mawbore/ashrain only): offsets low base pierce affinity (0.8) with strong range/beam payoff
+      affinity += turretDef.id === 'mawbore' ? 0.75 : 0.55;
+      if (state.cardMods.longRangeFarDamageMult > 1 || state.expansionMods?.hasCasingBypass === true) affinity += 0.3;
+      if (state.expansionMods?.hasShoulderAutocannon === true) affinity -= 0.4;
+      break;
+    case 'ballistics-terminal-execution':
+      // #33 (ridgebreaker/ashlance/tidereel): rewards high critMultiplier & deep pierce lineups
+      affinity += stats.critMultiplier >= 1.75 ? 0.3 : -0.35;
+      if (state.expansionMods?.hasSkewerRupture === true || (state.expansionMods?.guardrailMaxWallBounces ?? 0) > 0 || state.expansionMods?.hasVacuumSlipstream === true) affinity += 0.35;
+      if (state.expansionMods?.hasClusterCinderlets === true) affinity -= 0.6;
+      break;
+    case 'ballistics-cluster-cinderlets': {
+      // #39: rewards high expected crit procs/sec and low native critMult (caps critMult at 1.28x)
+      const expectedCritRate = hitThroughput * stats.critChance;
+      affinity += expectedCritRate >= 0.4 ? 0.4 : stats.critMultiplier >= 1.8 ? -0.45 : -0.1;
+      if (state.expansionMods?.hasGearshiftSurge === true || state.cardMods.longRangeFarCritBonus > 0 || state.cardMods.offspringMaxStacksPerTide > 0) affinity += 0.35;
+      if (state.expansionMods?.hasTerminalExecution === true) affinity -= 0.6;
+      break;
+    }
+    case 'ballistics-slag-contagion': {
+      // #45: scales sharply with active status sources; weak without status enablers (-15% clean hit penalty)
+      const emCur = state.expansionMods;
+      const statusSources =
+        (stats.burnDurationSec > 0 ? 1 : 0) +
+        (state.cardMods.snareDurationSec > 0 ? 1 : 0) +
+        (emCur?.hasQuenchDischarge === true ? 1 : 0) +
+        (emCur?.hasSlagBleedCooler === true ? 1 : 0) +
+        (emCur?.hasSkewerRupture === true ? 1 : 0) +
+        (emCur?.hasEmberDetonator === true ? 1 : 0) +
+        (emCur?.hasArcConductor === true ? 1 : 0) +
+        (emCur?.hasShredResonance === true ? 1 : 0) +
+        (emCur?.hasSlagMineStake === true ? 1 : 0);
+      affinity += (statusSources >= 2 ? 0.75 : statusSources === 1 ? 0.35 : -0.65) + (stats.burnDurationSec > 0 || hitThroughput >= 4 ? 0.15 : 0);
+      break;
+    }
+    case 'ballistics-shred-resonance':
+      // #46: fires floor(armorShred / 0.20) arcs (max 3); favors high-shred turrets (ridgebreaker/cinderlob/mawbore/tidereel)
+      affinity += stats.armorShred >= 0.5 ? 0.45 : stats.armorShred >= 0.44 ? 0.15 : -0.45;
+      if (state.expansionMods?.hasSlagContagion === true || state.expansionMods?.hasCasingBypass === true || state.cardMods.salvageNearbyShieldStripRatio > 0 || state.expansionMods?.hasArcConductor === true) affinity += 0.35;
+      break;
+    case 'survival-trench-baffle':
+      // #52: melee -38% + thorns vs ranged +45%; favors long-range turrets that snipe backline spitters cleanly
+      affinity += turretDef.id === 'mawbore' ? -0.45 : stats.range >= 900 ? 0.25 : 0.1;
+      if (state.cardMods.counterSalvoShots > 0 || state.expansionMods?.hasBulwarkSlam === true) affinity += 0.3;
+      if (state.cardMods.incomingDamageMultiplier > 1.1) affinity -= 0.35;
+      break;
+    case 'survival-emergency-bulkhead':
+      // #53: lethal save + heat reset; high value on fragile/long-lockout turrets & low-HP overdrive builds
+      affinity += stats.overheatLockSec >= 5.0 || turretDef.hull.maxHp <= 116 ? 0.25 : -0.2;
+      if (state.cardMods.missingHpFireRatePer10Pct > 0 || hpRatio < 0.65) affinity += 0.35;
+      if (
+        state.cardMods.tideRepairMultiplier < 0.7 &&
+        state.cardMods.ventBarrierMax <= 0 &&
+        state.cardMods.missingHpFireRatePer10Pct <= 0
+      ) {
+        affinity -= 0.5;
+      }
+      break;
+    case 'survival-weld-drone-bay': {
+      // #59: zeroes critChance for steady barrier + hull welding; favors low-crit turrets & defensive builds
+      const critValue = stats.critChance * Math.max(0, stats.critMultiplier - 1);
+      affinity += critValue <= 0.09 ? 0.35 : -0.35;
+      if (state.cardMods.aegisRechargeSec > 0 || state.cardMods.fieldRepairPerSec > 0 || hpRatio < 0.7) affinity += 0.3;
+      if (state.expansionMods?.hasFurnaceOverpressure === true) affinity -= 0.5;
+      break;
+    }
     case 'tide-armor-salvage-bounty':
       // Reciprocal anti-synergy with #31 Casing Bypass (suppresses shield-break triggers)
       if (state.expansionMods?.hasCasingBypass === true) {
@@ -2113,7 +3071,7 @@ export function chooseDraftCardIndex(
     if (isTuning) {
       score = scoreFieldTuningChoice(choice, state, turretDef) + (rng.next() - 0.5) * 1.4;
     } else {
-      const card = ALL_CARD_BY_ID[choice.id];
+      const card = getKnownCardById(choice.id);
       const budgetScore = card !== undefined ? card.draftPolicy.powerBudget * 0.35 : 2.0;
       const affinity =
         card !== undefined ? scoreRuleCardTurretAffinity(card, turretDef, state) : 1.0;
@@ -2133,7 +3091,7 @@ export function chooseDraftCardIndex(
         effectivePartnerCount += 1;
       }
       const synergyBonusPerPartner =
-        choice.id === 'ballistics-scorch-fuel-air' ? 1.1 : 2.5;
+        choice.id === 'ballistics-scorch-fuel-air' ? 1.2 : 2.5;
       const synergyBonus = effectivePartnerCount * synergyBonusPerPartner;
 
       // Mild archetype cohesion bonus
@@ -2163,6 +3121,17 @@ function incrementMap(map: Map<string, number>, key: string, delta: number): voi
   map.set(key, (map.get(key) ?? 0) + delta);
 }
 
+const terminalDepthScratch = { mask: 0, largeDepth: -1 };
+function recordTerminalPierceDepths(startDepth: number, refundStep: number, maxRefundsLeft: number): void {
+  for (let k = 0; k <= maxRefundsLeft; k += 1) {
+    const depth = startDepth + k * refundStep;
+    if (depth >= 0 && depth <= 30) terminalDepthScratch.mask |= 1 << depth;
+    else if (depth > 30 && (terminalDepthScratch.largeDepth < 0 || depth < terminalDepthScratch.largeDepth)) {
+      terminalDepthScratch.largeDepth = depth;
+    }
+  }
+}
+
 function recordCardTriggerEvents(
   state: SimState,
   events: readonly SimEvent[],
@@ -2173,6 +3142,8 @@ function recordCardTriggerEvents(
   prevVentBarrierHp: number,
   prevVentArmed: boolean,
   prevMaxShackleId: number,
+  prevMaxVacuumLaneId: number,
+  prevSlagBleedActive: boolean,
   ownedSet: ReadonlySet<string>,
   counts: Map<string, number>,
 ): void {
@@ -2208,6 +3179,25 @@ function recordCardTriggerEvents(
   const hasFuelAir = ownedSet.has('ballistics-scorch-fuel-air');
   const hasPainShackle = ownedSet.has('ballistics-pain-shackle');
   const hasBulwarkSlam = ownedSet.has('survival-kinetic-bulwark-slam');
+  const hasFurnace = ownedSet.has('chassis-furnace-overpressure');
+  const hasVacuumLane = ownedSet.has('ballistics-vacuum-slipstream');
+  const hasResonance = ownedSet.has('ballistics-resonance-crater');
+  const hasCapacitor = ownedSet.has('ballistics-capacitor-strike');
+  const hasSlagMine = ownedSet.has('ballistics-slag-mine-stake');
+  const hasCryoInversion = ownedSet.has('chassis-cryo-inversion-core');
+  const hasSlagBleed = ownedSet.has('chassis-slag-bleed-cooler');
+  const hasChokeBore = ownedSet.has('chassis-choke-bore-sabot');
+  const hasTerminalExec = ownedSet.has('ballistics-terminal-execution');
+  const hasClusterCinderlets = ownedSet.has('ballistics-cluster-cinderlets');
+  const hasSlagContagion = ownedSet.has('ballistics-slag-contagion');
+  const hasShredResonance = ownedSet.has('ballistics-shred-resonance');
+  const hasTrenchBaffle = ownedSet.has('survival-trench-baffle');
+  const hasEmergencyBulkhead = ownedSet.has('survival-emergency-bulkhead');
+  const hasWeldDroneBay = ownedSet.has('survival-weld-drone-bay');
+
+  if (hasSlagBleed && !prevSlagBleedActive && em?.slagBleedActive === true) {
+    incrementMap(counts, 'chassis-slag-bleed-cooler', 1);
+  }
 
   const postShackles = state.painShackles;
   if (hasPainShackle && Array.isArray(postShackles) && postShackles.length > 0) {
@@ -2221,6 +3211,18 @@ function recordCardTriggerEvents(
       incrementMap(counts, 'ballistics-pain-shackle', newShackleLinks);
     }
   }
+
+  const postVacuumLanes = state.vacuumLanes;
+  if (hasVacuumLane && Array.isArray(postVacuumLanes) && postVacuumLanes.length > 0) {
+    let newLanes = 0;
+    for (let i = 0; i < postVacuumLanes.length; i += 1) {
+      if (postVacuumLanes[i]!.id > prevMaxVacuumLaneId) newLanes += 1;
+    }
+    if (newLanes > 0) incrementMap(counts, 'ballistics-vacuum-slipstream', newLanes);
+  }
+
+  const termRefund = hasTerminalExec ? Math.max(1, Math.trunc(em?.terminalKillPierceRefund ?? 2)) : 2;
+  const termMaxRefunds = hasTerminalExec ? Math.max(0, Math.trunc(em?.terminalMaxRefundsPerProj ?? 2)) : 0;
 
   for (let i = 0; i < events.length; i += 1) {
     const ev = events[i]!;
@@ -2241,6 +3243,19 @@ function recordCardTriggerEvents(
         ) {
           incrementMap(counts, 'chassis-redline-governor', 1);
         }
+        if (
+          hasCryoInversion &&
+          ev.inRedline === true &&
+          prevHeatRatio >= state.turret.redlineMinRatio - 1e-6 &&
+          prevHeatRatio <= state.turret.redlineMaxRatio + 1e-6
+        ) {
+          incrementMap(counts, 'chassis-cryo-inversion-core', 1);
+        }
+        if (hasTerminalExec && em?.hasTerminalExecution === true) {
+          const govBonus = em.hasRedlineGovernor === true && ev.inRedline === true ? Math.max(0, Math.trunc(em.redlineGovPierceBonus ?? 1)) : 0;
+          const spawnPierce = Math.max(0, Math.trunc(state.turret.spec.pierce) + Math.trunc(em.terminalInitialPierceDelta ?? -1) + govBonus);
+          recordTerminalPierceDepths(spawnPierce, termRefund, termMaxRefunds);
+        }
         break;
       case 'hit':
         if (hasSkewer && ev.piercedCount >= 1) {
@@ -2248,6 +3263,18 @@ function recordCardTriggerEvents(
         }
         if (hasCasingBypass && ev.bypassedShield === true) {
           incrementMap(counts, 'ballistics-casing-bypass', 1);
+        }
+        if (hasChokeBore && ev.piercedCount >= 1) {
+          incrementMap(counts, 'chassis-choke-bore-sabot', 1);
+        }
+        if (
+          hasTerminalExec &&
+          ev.isCrit === true &&
+          ev.isCounterSalvo !== true &&
+          ((ev.piercedCount >= 0 && ev.piercedCount <= 30 && (terminalDepthScratch.mask & (1 << ev.piercedCount)) !== 0) ||
+            (terminalDepthScratch.largeDepth >= 0 && ev.piercedCount >= terminalDepthScratch.largeDepth))
+        ) {
+          incrementMap(counts, 'ballistics-terminal-execution', 1);
         }
         break;
       case 'guardrail_bounce':
@@ -2283,6 +3310,10 @@ function recordCardTriggerEvents(
           if (hasPylon) {
             incrementMap(counts, 'ballistics-arc-pylon-beacon', 1);
           }
+        } else if (source === 'shred_resonance') {
+          if (hasShredResonance) {
+            incrementMap(counts, 'ballistics-shred-resonance', 1);
+          }
         }
         break;
       }
@@ -2294,6 +3325,8 @@ function recordCardTriggerEvents(
       case 'deployable_fire':
         if (hasShoulder && ev.kind === 'shoulder_autocannon') {
           incrementMap(counts, 'chassis-shoulder-autocannon', 1);
+        } else if (hasWeldDroneBay && ev.kind === 'weld_drone') {
+          incrementMap(counts, 'survival-weld-drone-bay', 1);
         }
         break;
       case 'deployable_spawn':
@@ -2315,6 +3348,30 @@ function recordCardTriggerEvents(
         if (hasBulwarkSlam) {
           incrementMap(counts, 'survival-kinetic-bulwark-slam', 1);
         }
+        break;
+      case 'furnace_blast':
+        if (hasFurnace) incrementMap(counts, 'chassis-furnace-overpressure', 1);
+        break;
+      case 'resonance_crater':
+        if (hasResonance) incrementMap(counts, 'ballistics-resonance-crater', 1);
+        break;
+      case 'capacitor_strike':
+        if (hasCapacitor) incrementMap(counts, 'ballistics-capacitor-strike', 1);
+        break;
+      case 'slag_mine_detonate':
+        if (hasSlagMine) incrementMap(counts, 'ballistics-slag-mine-stake', 1);
+        break;
+      case 'cinderlet_detonate':
+        if (hasClusterCinderlets) incrementMap(counts, 'ballistics-cluster-cinderlets', 1);
+        break;
+      case 'trench_spike':
+        if (hasTrenchBaffle) incrementMap(counts, 'survival-trench-baffle', 1);
+        break;
+      case 'slag_contagion':
+        if (hasSlagContagion) incrementMap(counts, 'ballistics-slag-contagion', 1);
+        break;
+      case 'emergency_bulkhead':
+        if (hasEmergencyBulkhead) incrementMap(counts, 'survival-emergency-bulkhead', 1);
         break;
       default:
         break;
@@ -2349,12 +3406,42 @@ export function stepSimWithCardTelemetry(
     }
   }
 
+  const trackVacuumLane = ownedSet.has('ballistics-vacuum-slipstream');
+  let prevMaxVacuumLaneId = 0;
+  if (trackVacuumLane && Array.isArray(state.vacuumLanes)) {
+    for (let i = 0; i < state.vacuumLanes.length; i += 1) {
+      if (state.vacuumLanes[i]!.id > prevMaxVacuumLaneId) prevMaxVacuumLaneId = state.vacuumLanes[i]!.id;
+    }
+  }
+  const trackSlagBleed = ownedSet.has('chassis-slag-bleed-cooler');
+  const prevSlagBleedActive = trackSlagBleed && state.expansionMods?.slagBleedActive === true;
+  terminalDepthScratch.mask = 0;
+  terminalDepthScratch.largeDepth = -1;
+  if (ownedSet.has('ballistics-terminal-execution') && state.expansionMods?.hasTerminalExecution === true) {
+    const emPre = state.expansionMods;
+    const refundStep = Math.max(1, Math.trunc(emPre.terminalKillPierceRefund ?? 2));
+    const maxRefunds = Math.max(0, Math.trunc(emPre.terminalMaxRefundsPerProj ?? 2));
+    for (let i = 0; i < state.projectiles.length; i += 1) {
+      const p = state.projectiles[i]!;
+      if (p.isDeployableShot === true || p.isRicochetShot === true || p.bouncedCount > 0 || p.pierceLeft < 0) continue;
+      recordTerminalPierceDepths(p.piercedCount + p.pierceLeft, refundStep, Math.max(0, maxRefunds - Math.max(0, Math.trunc(p.terminalRefundsUsed ?? 0))));
+    }
+  }
+
   const events = stepSim(state, input);
   const shackleCountIncreased =
     trackPainShackle && (state.painShackles?.length ?? 0) > prevShackleCount;
+  const hasActiveVacuumLanes =
+    trackVacuumLane && Array.isArray(state.vacuumLanes) && state.vacuumLanes.length > 0;
+  const slagBleedActivated =
+    trackSlagBleed && !prevSlagBleedActive && state.expansionMods?.slagBleedActive === true;
   if (
     ownedSet.size > 0 &&
-    (events.length > 0 || (prevPhase === 'combat' && prevVentArmed) || shackleCountIncreased)
+    (events.length > 0 ||
+      (prevPhase === 'combat' && prevVentArmed) ||
+      shackleCountIncreased ||
+      hasActiveVacuumLanes ||
+      slagBleedActivated)
   ) {
     recordCardTriggerEvents(
       state,
@@ -2366,6 +3453,8 @@ export function stepSimWithCardTelemetry(
       prevVentBarrierHp,
       prevVentArmed,
       prevMaxShackleId,
+      prevMaxVacuumLaneId,
+      prevSlagBleedActive,
       ownedSet,
       counts,
     );
@@ -2376,6 +3465,14 @@ export function stepSimWithCardTelemetry(
 function cardRequiresBurnSource(card: AnyUpgradeCardDef): boolean {
   const policy = card.draftPolicy;
   return 'requiresBurnSource' in policy && policy.requiresBurnSource === true;
+}
+
+function cardRequiresStatusSource(card: AnyUpgradeCardDef): boolean {
+  const policy = card.draftPolicy;
+  return (
+    ('requiresStatusSource' in policy && policy.requiresStatusSource === true) ||
+    card.id === 'ballistics-slag-contagion'
+  );
 }
 
 function turretHasNativeBurnSource(turretDef: TurretDef): boolean {
@@ -2390,7 +3487,10 @@ function isCardSoloEligibleForTurret(
   if (excluded !== undefined && excluded.includes(turretDef.id)) {
     return false;
   }
-  if (cardRequiresBurnSource(card) && !turretHasNativeBurnSource(turretDef)) {
+  if (
+    (cardRequiresBurnSource(card) || cardRequiresStatusSource(card)) &&
+    !turretHasNativeBurnSource(turretDef)
+  ) {
     return false;
   }
   return true;
@@ -2405,16 +3505,22 @@ function isCardSoloEligibleForTurret(
 function applyStartingCards(
   state: SimState,
   cardIds: readonly string[],
+  forceStagedPool = false,
 ): void {
   const pending: AnyUpgradeCardDef[] = [];
+  let hasStagedCard = forceStagedPool;
   for (let i = 0; i < cardIds.length; i += 1) {
     const cardId = cardIds[i]!;
-    const card = ALL_CARD_BY_ID[cardId];
+    const card = getKnownCardById(cardId);
     if (card === undefined) {
       throw new Error(`Unknown starting card ID: ${cardId}`);
     }
+    if (ALL_CARD_BY_ID[cardId] === undefined) {
+      hasStagedCard = true;
+    }
     pending.push(card);
   }
+  const applyPool = hasStagedCard ? STAGED_AND_IMPLEMENTED_CARDS : ALL_IMPLEMENTED_UPGRADE_CARDS;
 
   const savedTide = state.tide;
   let remaining = pending;
@@ -2425,7 +3531,7 @@ function applyStartingCards(
       const card = remaining[i]!;
       const requiredTide = Math.max(savedTide, card.draftPolicy.minTide);
       state.tide = requiredTide;
-      const applied = applyUpgradeCard(state, card.id, ALL_IMPLEMENTED_UPGRADE_CARDS);
+      const applied = applyUpgradeCard(state, card.id, applyPool);
       state.tide = savedTide;
       if (applied) {
         progressed = true;
@@ -2443,7 +3549,7 @@ function applyStartingCards(
   }
 }
 
-function executeSimRun(params: {
+export function executeSimRun(params: {
   readonly turretDef: TurretDef;
   readonly seed: number;
   readonly maxTides: number;
@@ -2462,13 +3568,17 @@ function executeSimRun(params: {
 
   const ownedSet = new Set<string>();
   const deferredCards: AnyUpgradeCardDef[] = [];
+  let runHasStagedCard = false;
   if (params.startingCardIds !== undefined && params.startingCardIds.length > 0) {
     const immediateIds: string[] = [];
     for (let i = 0; i < params.startingCardIds.length; i += 1) {
       const cardId = params.startingCardIds[i]!;
-      const card = ALL_CARD_BY_ID[cardId];
+      const card = getKnownCardById(cardId);
       if (card === undefined) {
         throw new Error(`Unknown starting card ID: ${cardId}`);
+      }
+      if (ALL_CARD_BY_ID[cardId] === undefined) {
+        runHasStagedCard = true;
       }
       const requiredTide = Math.max(1, Math.trunc(card.draftPolicy.minTide));
       if (params.deferMinTide === true && requiredTide > state.tide) {
@@ -2478,20 +3588,95 @@ function executeSimRun(params: {
       }
     }
     if (immediateIds.length > 0) {
-      applyStartingCards(state, immediateIds);
+      applyStartingCards(state, immediateIds, runHasStagedCard);
       for (let i = 0; i < immediateIds.length; i += 1) {
         ownedSet.add(immediateIds[i]!);
       }
     }
   }
 
+  const cardsConflict = (a: AnyUpgradeCardDef, b: AnyUpgradeCardDef): boolean => {
+    if (a.id === b.id) return false;
+    const ap = a.draftPolicy;
+    const bp = b.draftPolicy;
+    if (ap.exclusiveGroup !== undefined && ap.exclusiveGroup === bp.exclusiveGroup) return true;
+    if (ap.conflictsWithCardIds?.includes(b.id) === true) return true;
+    if (bp.conflictsWithCardIds?.includes(a.id) === true) return true;
+    return false;
+  };
+
+  const countOwnedStacks = (cardId: string): number => {
+    let count = 0;
+    for (let i = 0; i < state.appliedUpgrades.length; i += 1) {
+      if (state.appliedUpgrades[i] === cardId) count += 1;
+    }
+    return ownedSet.has(cardId) && count === 0 ? 1 : count;
+  };
+
+  const isCardBlockedByOwnedOrTurret = (
+    card: AnyUpgradeCardDef,
+    tid: TurretId,
+    pool: readonly AnyUpgradeCardDef[],
+  ): boolean => {
+    const policy = card.draftPolicy;
+    if (policy.excludedTurrets?.includes(tid) === true) return true;
+    if (!(countOwnedStacks(card.id) < policy.maxStacks)) return true;
+    if (policy.conflictsWithCardIds !== undefined) {
+      for (let i = 0; i < policy.conflictsWithCardIds.length; i += 1) {
+        const cid = policy.conflictsWithCardIds[i]!;
+        if (cid !== card.id && ownedSet.has(cid)) return true;
+      }
+    }
+    for (let i = 0; i < pool.length; i += 1) {
+      const owned = pool[i]!;
+      if (ownedSet.has(owned.id) && cardsConflict(card, owned)) return true;
+    }
+    return false;
+  };
+
+  const canUnreadyDeferredUnblock = (
+    failedCard: AnyUpgradeCardDef,
+    unreadyCards: readonly AnyUpgradeCardDef[],
+    pool: readonly AnyUpgradeCardDef[],
+  ): boolean => {
+    const tid = state.turret.spec.id as TurretId;
+    if (unreadyCards.length === 0 || isCardBlockedByOwnedOrTurret(failedCard, tid, pool)) {
+      return false;
+    }
+    const needBurn = cardRequiresBurnSource(failedCard);
+    const needStatus = cardRequiresStatusSource(failedCard);
+    if (!needBurn && !needStatus) return false;
+    const unreadyIds = new Set<string>();
+    for (let i = 0; i < unreadyCards.length; i += 1) {
+      const c = unreadyCards[i]!;
+      if (
+        Math.max(1, Math.trunc(c.draftPolicy.minTide)) <= params.maxTides &&
+        !isCardBlockedByOwnedOrTurret(c, tid, pool) &&
+        !cardsConflict(c, failedCard)
+      ) {
+        unreadyIds.add(c.id);
+      }
+    }
+    if (unreadyIds.size === 0) return false;
+    const emptyStacks = new Map<string, number>();
+    const missingBurn = needBurn && !hasBuildBurnSource(tid, emptyStacks, pool, ownedSet);
+    const missingStatus = needStatus && !hasBuildStatusSource(tid, emptyStacks, pool, ownedSet);
+    if (!missingBurn && !missingStatus) return false;
+    if (missingBurn && !hasBuildBurnSource(tid, emptyStacks, pool, unreadyIds)) return false;
+    if (missingStatus && !hasBuildStatusSource(tid, emptyStacks, pool, unreadyIds)) return false;
+    return true;
+  };
+
   const applyReadyDeferredCards = (): void => {
     if (deferredCards.length === 0) {
       return;
     }
+    const deferredPool = runHasStagedCard ? STAGED_AND_IMPLEMENTED_CARDS : ALL_IMPLEMENTED_UPGRADE_CARDS;
     let progressed = true;
+    let anyReadyFailed = false;
     while (progressed && deferredCards.length > 0) {
       progressed = false;
+      anyReadyFailed = false;
       let write = 0;
       for (let i = 0; i < deferredCards.length; i += 1) {
         const card = deferredCards[i]!;
@@ -2504,16 +3689,29 @@ function executeSimRun(params: {
           write += 1;
           continue;
         }
-        const applied = applyUpgradeCard(state, card.id, ALL_IMPLEMENTED_UPGRADE_CARDS);
-        if (!applied) {
-          throw new Error(
-            `Failed to apply deferred card "${card.id}" on turret "${state.turret.spec.id}" at tide ${state.tide}`,
-          );
+        if (!applyUpgradeCard(state, card.id, deferredPool)) {
+          anyReadyFailed = true;
+          deferredCards[write] = card;
+          write += 1;
+          continue;
         }
         ownedSet.add(card.id);
         progressed = true;
       }
       deferredCards.length = write;
+    }
+    if (anyReadyFailed) {
+      const ready = (c: AnyUpgradeCardDef): boolean => {
+        const req = Math.max(1, Math.trunc(c.draftPolicy.minTide));
+        return state.tide >= req || (state.phase === 'intermission' && state.tide + 1 >= req);
+      };
+      const failedReady = deferredCards.filter(ready);
+      const unready = deferredCards.filter((c) => !ready(c));
+      for (let i = 0; i < failedReady.length; i += 1) {
+        if (!canUnreadyDeferredUnblock(failedReady[i]!, unready, deferredPool)) {
+          throw new Error(`Failed to apply deferred card "${failedReady[i]!.id}" on turret "${state.turret.spec.id}" at tide ${state.tide}`);
+        }
+      }
     }
   };
 
@@ -2567,6 +3765,28 @@ function executeSimRun(params: {
     ticks += 1;
   }
 
+  if (deferredCards.length > 0) {
+    const deferredPool = runHasStagedCard
+      ? STAGED_AND_IMPLEMENTED_CARDS
+      : ALL_IMPLEMENTED_UPGRADE_CARDS;
+    const unreadyAtEnd = deferredCards.filter(
+      (d) => Math.max(1, Math.trunc(d.draftPolicy.minTide)) > state.tide,
+    );
+    for (let i = 0; i < deferredCards.length; i += 1) {
+      const c = deferredCards[i]!;
+      if (Math.max(1, Math.trunc(c.draftPolicy.minTide)) <= state.tide) {
+        if (
+          state.phase !== 'defeat' ||
+          !canUnreadyDeferredUnblock(c, unreadyAtEnd, deferredPool)
+        ) {
+          throw new Error(
+            `Failed to apply deferred card "${c.id}" on turret "${state.turret.spec.id}" at tide ${state.tide}`,
+          );
+        }
+      }
+    }
+  }
+
   const outcome: 'victory' | 'defeat' = state.phase === 'victory' ? 'victory' : 'defeat';
   const finalTide = state.summary?.finalTide ?? state.tide;
 
@@ -2600,7 +3820,7 @@ function resolveTargetExpansionCards(
   const result: AnyUpgradeCardDef[] = [];
   for (let i = 0; i < cardIds.length; i += 1) {
     const id = cardIds[i]!;
-    const card = ALL_CARD_BY_ID[id];
+    const card = getKnownCardById(id);
     if (card === undefined) {
       throw new Error(`Unknown card ID in cardIds filter: ${id}`);
     }
@@ -2678,6 +3898,7 @@ export function runDraftEval(options: {
         !cardRequiresBurnSource(card) ||
         turretHasNativeBurnSource(turretDef) ||
         pickedSet.has('ballistics-ember-detonator') ||
+        pickedSet.has('ballistics-slag-mine-stake') ||
         offeredSet.has(cid);
       const isEligible = isTurretAllowed && hasBurnSourceInRun;
       if (isEligible) {
@@ -3117,7 +4338,7 @@ export function evaluateHealthAlerts(
     const cardId = cardOrder[i]!;
     const d = draftById.get(cardId);
     const s = soloById.get(cardId);
-    const cardName = d?.name ?? s?.name ?? ALL_CARD_BY_ID[cardId]?.name ?? cardId;
+    const cardName = d?.name ?? s?.name ?? getKnownCardById(cardId)?.name ?? cardId;
 
     const deadReasons: string[] = [];
     if (

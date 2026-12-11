@@ -17,6 +17,9 @@ import {
 } from '../src/game/onboardingFlow.ts';
 import {
   MAX_SUPPRESSED_POINTERS,
+  SHOWCASE_SWIPE_BAND_RECT,
+  SHOWCASE_SWIPE_MIN_DOMINANCE_RATIO,
+  SHOWCASE_SWIPE_MIN_DX_PX,
   TOUCH_AIM_MAX_X,
   TOUCH_AIM_MAX_Y,
   TOUCH_AIM_MIN_X,
@@ -35,21 +38,43 @@ import {
   TOUCH_SLOP_PX,
   TOUCH_UPGRADE_TAP_MAX_MOVE_PX,
   TouchInputTracker,
+  computeThrottleCycleDelta,
   computeTouchAimPoint,
   createTouchAimFingerScratch,
   createTouchPointerMoveScratch,
   detectInitialTouchMode,
+  getTouchThrottleBadgeHitRect,
   getTouchThrottleHitRects,
   hitTestRectWithSlop,
   hitTestTouchArmoryPill,
   hitTestTouchBottomBarPills,
   hitTestTouchCoolPad,
+  hitTestTouchShowcaseSwipeBand,
+  hitTestTouchThrottleBadge,
   hitTestTouchThrottleControl,
   isInBottomBarBand,
   isTouchTapWithinThreshold,
+  resolveShowcaseHorizontalSwipe,
 } from '../src/game/touchControls.ts';
+import {
+  SHOWCASE_NEXT_BTN,
+  SHOWCASE_PREV_BTN,
+  SHOWCASE_ROSTER_STRIP_RECT,
+  SHOWCASE_STAT_BAR_AREA,
+} from '../src/game/armoryShowcaseRenderer.ts';
+import {
+  SHOWCASE_CLOSE_BTN,
+  SHOWCASE_LANE_RECT,
+  SHOWCASE_LAUNCH_BTN,
+  SHOWCASE_MODAL_RECT,
+} from '../src/game/turretShowcase.ts';
 import { DEFAULT_THROTTLE_CONTROLS_LAYOUT } from '../src/render/throttleRedline.ts';
 import { computeViewportScale } from '../src/render/viewportScale.ts';
+import {
+  ONBOARDING_TOUCH_COLORS,
+  drawTouchCoolPad,
+} from '../src/game/onboardingTouchRenderer.ts';
+import type { GraphicsLike } from '../src/render/turretVisuals.ts';
 import {
   DEFENSE_LINE_Y,
   ROAD_LEFT,
@@ -134,7 +159,10 @@ describe('OnboardingFlowController', () => {
     expect(throttleDesktop.aimGuideOffset).toBe(0);
     expect(throttleDesktop.promptText).not.toBe(throttleTouch.promptText);
     expect(throttleDesktop.promptText.length).toBeLessThanOrEqual(ONBOARDING_MAX_PROMPT_CHARS);
+    expect(throttleTouch.promptText).toBe('轻点档位或-/+换档 · 红线 +45%伤');
     expect(throttleTouch.promptText.length).toBeLessThanOrEqual(ONBOARDING_MAX_PROMPT_CHARS);
+    expect(throttleTouch.promptText).toContain('档位');
+    expect(throttleTouch.promptText).toContain('-/+');
 
     // Toast fades out cleanly after ONBOARDING_CONFIRM_STEP_MS
     ctrl.step(ONBOARDING_CONFIRM_STEP_MS, 'combat');
@@ -2936,6 +2964,12 @@ describe('Mobile viewport & pure-module contracts', () => {
     expect(canvasBlocks.length).toBeGreaterThanOrEqual(1);
     const canvasCss = canvasBlocks.map((m) => m[1] ?? '').join('\n');
     expect(canvasCss).not.toMatch(/\bmax-(?:width|height|inline-size|block-size)\b/i);
+
+    // Wave-14: seamless HUD-matched backdrop (#0d1015) across theme-color/shell/#app + portrait shadow-free framing
+    expect(html).toContain('<meta name="theme-color" content="#0d1015"');
+    expect(viewportShellCss).toMatch(/background\s*:\s*#0d1015\b/i);
+    expect(appCss).toMatch(/background\s*:\s*#0d1015\b/i);
+    expect(css).toMatch(/@media\s*\(\s*max-aspect-ratio\s*:\s*9\s*\/\s*16\s*\)\s*\{[\s\S]*#app\s+canvas\s*\{[^}]*box-shadow\s*:\s*none\b/);
   });
 
   it('Wave-7 BUG-1: right-flank Cool Pad shifts to y=854..896 with explicit touch hit rect (414..532, 851..905) protecting rawY <= 850 defense-line aim', () => {
@@ -3163,6 +3197,860 @@ describe('Mobile viewport & pure-module contracts', () => {
       tracker.onPointerDown({ pointerId: 1, x: 260, y: 400, wasTouch: false, role: 'aim', nowMs: 2200 });
       expect(tracker.isTouchModeActive()).toBe(false);
     }
+  });
+
+  it('Wave-21B: getTouchThrottleBadgeHitRect and hitTestTouchThrottleBadge provide centered non-overlapping touch hit-testing with strict >=2px dead-zones', () => {
+    // Desktop mouse mode returns exact layout.badge
+    const mouseBadge = getTouchThrottleBadgeHitRect(DEFAULT_THROTTLE_CONTROLS_LAYOUT, false);
+    expect(mouseBadge).toEqual(DEFAULT_THROTTLE_CONTROLS_LAYOUT.badge);
+    expect(hitTestTouchThrottleBadge(311, 933, DEFAULT_THROTTLE_CONTROLS_LAYOUT, false)).toBe(true);
+    expect(hitTestTouchThrottleBadge(290, 917, DEFAULT_THROTTLE_CONTROLS_LAYOUT, false)).toBe(true);
+    expect(hitTestTouchThrottleBadge(332, 949, DEFAULT_THROTTLE_CONTROLS_LAYOUT, false)).toBe(true);
+    expect(hitTestTouchThrottleBadge(289, 933, DEFAULT_THROTTLE_CONTROLS_LAYOUT, false)).toBe(false);
+    expect(hitTestTouchThrottleBadge(333, 933, DEFAULT_THROTTLE_CONTROLS_LAYOUT, false)).toBe(false);
+    expect(hitTestTouchThrottleBadge(311, 916, DEFAULT_THROTTLE_CONTROLS_LAYOUT, false)).toBe(false);
+    expect(hitTestTouchThrottleBadge(311, 950, DEFAULT_THROTTLE_CONTROLS_LAYOUT, false)).toBe(false);
+
+    // Touch mode: strict >= 2px clearance from down (240..288) and up (334..376), preserving full visible badge (290..332) expanded vertically by TOUCH_SLOP_PX (907..959)
+    const throttleRects = getTouchThrottleHitRects(DEFAULT_THROTTLE_CONTROLS_LAYOUT, true);
+    const touchBadge = getTouchThrottleBadgeHitRect(DEFAULT_THROTTLE_CONTROLS_LAYOUT, true);
+    expect(throttleRects.down).toEqual({ x: 240, y: 907, w: 48, h: 52 });
+    expect(throttleRects.up).toEqual({ x: 334, y: 907, w: 42, h: 52 });
+    expect(touchBadge).toEqual({ x: 290, y: 907, w: 42, h: 52 });
+    expect(touchBadge.x).toBeGreaterThanOrEqual(throttleRects.down.x + throttleRects.down.w + 2);
+    expect(touchBadge.x + touchBadge.w).toBeLessThanOrEqual(throttleRects.up.x - 2);
+    expect(touchBadge.y).toBe(throttleRects.down.y);
+    expect(touchBadge.h).toBe(throttleRects.down.h);
+    expect(touchBadge.y).toBeGreaterThan(TOUCH_BOTTOM_BAR_TOP_Y);
+    expect(touchBadge.y + touchBadge.h).toBeLessThanOrEqual(WORLD_HEIGHT);
+
+    // Locked invariant: hitTestTouchThrottleControl stays null at badge center (311, 930) while badge hits cleanly
+    expect(
+      hitTestTouchThrottleControl(311, 930, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true),
+    ).toBeNull();
+    expect(hitTestTouchThrottleBadge(311, 930, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true)).toBe(true);
+    expect(hitTestTouchThrottleBadge(311, 933, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true)).toBe(true);
+    expect(hitTestTouchThrottleBadge(290, 907, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true)).toBe(true);
+    expect(hitTestTouchThrottleBadge(332, 959, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true)).toBe(true);
+
+    // Strict 2px visual-gap dead-zones at x=289 and x=333 return null/false for ALL throttle hit-testers
+    expect(hitTestTouchThrottleControl(289, 933, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true)).toBeNull();
+    expect(hitTestTouchThrottleBadge(289, 933, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true)).toBe(false);
+    expect(hitTestTouchThrottleControl(333, 933, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true)).toBeNull();
+    expect(hitTestTouchThrottleBadge(333, 933, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true)).toBe(false);
+
+    // Exhaustive integer grid scan: ZERO overlap between down/up and badge across entire throttle strip
+    for (let x = 235; x <= 395; x += 1) {
+      for (let y = 900; y <= 960; y += 1) {
+        const ctrl = hitTestTouchThrottleControl(x, y, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true);
+        const badge = hitTestTouchThrottleBadge(x, y, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true);
+        expect(ctrl !== null && badge, `overlap at (${x}, ${y})`).toBe(false);
+      }
+    }
+
+    // Edge cases: NaN/Infinity coords, invalid badge rect, squeezed layout (right <= left), missing flanks, world clamping
+    expect(hitTestTouchThrottleBadge(Number.NaN, 933, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true)).toBe(
+      false,
+    );
+    expect(
+      hitTestTouchThrottleBadge(311, Number.POSITIVE_INFINITY, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true),
+    ).toBe(false);
+    expect(
+      getTouchThrottleBadgeHitRect(
+        {
+          down: DEFAULT_THROTTLE_CONTROLS_LAYOUT.down,
+          badge: { x: 290, y: 917, w: 0, h: 32 },
+          up: DEFAULT_THROTTLE_CONTROLS_LAYOUT.up,
+        },
+        true,
+      ),
+    ).toEqual({ x: 0, y: 0, w: 0, h: 0 });
+    expect(
+      getTouchThrottleBadgeHitRect(
+        {
+          down: DEFAULT_THROTTLE_CONTROLS_LAYOUT.down,
+          badge: { x: Number.NaN, y: 917, w: 42, h: 32 },
+          up: DEFAULT_THROTTLE_CONTROLS_LAYOUT.up,
+        },
+        false,
+      ),
+    ).toEqual({ x: 0, y: 0, w: 0, h: 0 });
+    // Genuinely squeezed badge (rawLeft=307 >= rawRight=307) returns EMPTY_RECT; tight 8px badge preserves clean 6px center with zero overlap
+    expect(
+      getTouchThrottleBadgeHitRect(
+        {
+          down: { x: 260, y: 917, w: 45, h: 32 },
+          badge: { x: 306, y: 917, w: 2, h: 32 },
+          up: { x: 309, y: 917, w: 45, h: 32 },
+        },
+        true,
+      ),
+    ).toEqual({ x: 0, y: 0, w: 0, h: 0 });
+    const tight8pxLayout = {
+      down: { x: 260, y: 917, w: 45, h: 32 },
+      badge: { x: 306, y: 917, w: 8, h: 32 },
+      up: { x: 315, y: 917, w: 45, h: 32 },
+    };
+    const tight8pxRects = getTouchThrottleHitRects(tight8pxLayout, true);
+    const tight8pxBadge = getTouchThrottleBadgeHitRect(tight8pxLayout, true);
+    expect(tight8pxBadge).toEqual({ x: 307, y: 907, w: 6, h: 52 });
+    expect(tight8pxBadge.x).toBeGreaterThanOrEqual(tight8pxRects.down.x + tight8pxRects.down.w + 2);
+    expect(tight8pxBadge.x + tight8pxBadge.w).toBeLessThanOrEqual(tight8pxRects.up.x - 2);
+    expect(
+      getTouchThrottleBadgeHitRect(
+        {
+          down: { x: 0, y: 0, w: 0, h: 0 },
+          badge: { x: 290, y: 952, w: 42, h: 8 },
+          up: { x: 0, y: 0, w: 0, h: 0 },
+        },
+        true,
+      ),
+    ).toEqual({ x: 290, y: 942, w: 42, h: 18 });
+  });
+
+  it('Wave-31B: getTouchThrottleHitRects respects center badge so entire visible badge (290..332) hits badge (>=30 CSS px on 390x844) without flank hijacking', () => {
+    const throttleRects = getTouchThrottleHitRects(DEFAULT_THROTTLE_CONTROLS_LAYOUT, true);
+    const touchBadge = getTouchThrottleBadgeHitRect(DEFAULT_THROTTLE_CONTROLS_LAYOUT, true);
+
+    expect(throttleRects.down).toEqual({ x: 240, y: 907, w: 48, h: 52 });
+    expect(touchBadge).toEqual({ x: 290, y: 907, w: 42, h: 52 });
+    expect(throttleRects.up).toEqual({ x: 334, y: 907, w: 42, h: 52 });
+
+    // 1. Every logical X across the ENTIRE visible badge (290..332) — including 290..298 ("标") and 324..332 ("准") —
+    //    hits the badge and NEVER fires down/up!
+    for (let x = 290; x <= 332; x += 1) {
+      expect(
+        hitTestTouchThrottleBadge(x, 933, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true),
+        `expected badge hit at x=${x}`,
+      ).toBe(true);
+      expect(
+        hitTestTouchThrottleControl(x, 933, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true),
+        `expected no flank hijack at x=${x}`,
+      ).toBeNull();
+    }
+    // Visual gap dead-zones at x=289 and x=333 stay neutral
+    expect(hitTestTouchThrottleControl(289, 933, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true)).toBeNull();
+    expect(hitTestTouchThrottleBadge(289, 933, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true)).toBe(false);
+    expect(hitTestTouchThrottleControl(333, 933, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true)).toBeNull();
+    expect(hitTestTouchThrottleBadge(333, 933, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true)).toBe(false);
+
+    // 2. On 390x844@3x portrait, down / badge / up touch targets are ALL >= 30 CSS px wide with 0 integer-grid overlap
+    const mobileViewport = computeViewportScale({
+      viewportWidth: 390,
+      viewportHeight: 844,
+      devicePixelRatio: 3,
+      logicalWidth: WORLD_WIDTH,
+      logicalHeight: WORLD_HEIGHT,
+    });
+    const cssScaleX = mobileViewport.displayWidth / WORLD_WIDTH;
+    expect(touchBadge.w * cssScaleX).toBeGreaterThanOrEqual(30);
+    expect(throttleRects.down.w * cssScaleX).toBeGreaterThanOrEqual(30);
+    expect(throttleRects.up.w * cssScaleX).toBeGreaterThanOrEqual(30);
+
+    for (let x = 235; x <= 395; x += 1) {
+      for (let y = 900; y <= 960; y += 1) {
+        const ctrl = hitTestTouchThrottleControl(x, y, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true);
+        const badge = hitTestTouchThrottleBadge(x, y, DEFAULT_THROTTLE_CONTROLS_LAYOUT, true);
+        expect(ctrl !== null && badge, `overlap at (${x}, ${y})`).toBe(false);
+      }
+    }
+
+    // 3. Wide-gap custom layouts preserve inner slop up to min(TOUCH_SLOP_PX, gap - 2); invalid badge falls back to symmetric innerSlop
+    const wideGapLayout = {
+      down: { x: 200, y: 917, w: 38, h: 32 }, // 200..238
+      badge: { x: 254, y: 917, w: 42, h: 32 }, // 254..296 (16px gap on each side -> full 10px slop)
+      up: { x: 312, y: 917, w: 38, h: 32 }, // 312..350
+    };
+    const wideRects = getTouchThrottleHitRects(wideGapLayout, true);
+    expect(wideRects.down).toEqual({ x: 190, y: 907, w: 58, h: 52 }); // 190..248 (+10 right)
+    expect(wideRects.up).toEqual({ x: 302, y: 907, w: 52, h: 52 }); // 302..354 (-10 left, +4 right)
+    expect(getTouchThrottleBadgeHitRect(wideGapLayout, true)).toEqual({
+      x: 254,
+      y: 907,
+      w: 42,
+      h: 52,
+    });
+
+    const mediumGapLayout = {
+      down: { x: 220, y: 917, w: 38, h: 32 }, // 220..258
+      badge: { x: 266, y: 917, w: 42, h: 32 }, // 266..308 (8px gap -> 6px slop, reserving 2px dead-zone)
+      up: { x: 316, y: 917, w: 38, h: 32 }, // 316..354
+    };
+    const mediumRects = getTouchThrottleHitRects(mediumGapLayout, true);
+    expect(mediumRects.down).toEqual({ x: 210, y: 907, w: 54, h: 52 }); // 210..264 (2px clear of 266)
+    expect(mediumRects.up).toEqual({ x: 310, y: 907, w: 48, h: 52 }); // 310..358 (2px clear of 308)
+    expect(getTouchThrottleBadgeHitRect(mediumGapLayout, true)).toEqual({
+      x: 266,
+      y: 907,
+      w: 42,
+      h: 52,
+    });
+
+    const invalidBadgeLayout = {
+      down: DEFAULT_THROTTLE_CONTROLS_LAYOUT.down,
+      badge: { x: 290, y: 917, w: 0, h: 32 },
+      up: DEFAULT_THROTTLE_CONTROLS_LAYOUT.up,
+    };
+    const fallbackRects = getTouchThrottleHitRects(invalidBadgeLayout, true);
+    expect(fallbackRects.down).toEqual({ x: 240, y: 907, w: 58, h: 52 }); // 240..298 (full innerSlop=10)
+    expect(fallbackRects.up).toEqual({ x: 324, y: 907, w: 52, h: 52 }); // 324..376 (full innerSlop=10)
+
+    // 4. Single-flank layouts (invalid up or invalid down + valid badge) still protect badge with >= 2px clearance
+    const downOnlyLayout = {
+      down: DEFAULT_THROTTLE_CONTROLS_LAYOUT.down,
+      badge: DEFAULT_THROTTLE_CONTROLS_LAYOUT.badge,
+      up: { x: 0, y: 0, w: 0, h: 0 },
+    };
+    const downOnlyRects = getTouchThrottleHitRects(downOnlyLayout, true);
+    const downOnlyBadge = getTouchThrottleBadgeHitRect(downOnlyLayout, true);
+    expect(downOnlyRects.down).toEqual({ x: 240, y: 907, w: 48, h: 52 });
+    expect(downOnlyRects.up).toEqual({ x: 0, y: 0, w: 0, h: 0 });
+    expect(downOnlyBadge).toEqual({ x: 290, y: 907, w: 42, h: 52 });
+    expect(downOnlyBadge.x - (downOnlyRects.down.x + downOnlyRects.down.w)).toBeGreaterThanOrEqual(
+      2,
+    );
+
+    const upOnlyLayout = {
+      down: { x: 0, y: 0, w: 0, h: 0 },
+      badge: DEFAULT_THROTTLE_CONTROLS_LAYOUT.badge,
+      up: DEFAULT_THROTTLE_CONTROLS_LAYOUT.up,
+    };
+    const upOnlyRects = getTouchThrottleHitRects(upOnlyLayout, true);
+    const upOnlyBadge = getTouchThrottleBadgeHitRect(upOnlyLayout, true);
+    expect(upOnlyRects.down).toEqual({ x: 0, y: 0, w: 0, h: 0 });
+    expect(upOnlyRects.up).toEqual({ x: 334, y: 907, w: 42, h: 52 });
+    expect(upOnlyBadge).toEqual({ x: 290, y: 907, w: 42, h: 52 });
+    expect(upOnlyRects.up.x - (upOnlyBadge.x + upOnlyBadge.w)).toBeGreaterThanOrEqual(2);
+  });
+
+  it('Wave-21B: computeThrottleCycleDelta implements full 4-tier 0->1->2->3->0 cycling and sanitizes edge inputs', () => {
+    expect(computeThrottleCycleDelta(0)).toBe(1); // 省热 -> 标准
+    expect(computeThrottleCycleDelta(1)).toBe(1); // 标准 -> 急射
+    expect(computeThrottleCycleDelta(2)).toBe(1); // 急射 -> 超频
+    expect(computeThrottleCycleDelta(3)).toBe(-3); // 超频 -> 省热
+
+    // Closed-loop 4-tap cycle from default tier 1
+    let tier = 1;
+    const visited: number[] = [tier];
+    for (let i = 0; i < 4; i += 1) {
+      tier += computeThrottleCycleDelta(tier);
+      visited.push(tier);
+    }
+    expect(visited).toEqual([1, 2, 3, 0, 1]);
+
+    // Out-of-range, fractional, signed-zero, and non-finite inputs sanitize safely
+    expect(computeThrottleCycleDelta(-5)).toBe(1);
+    expect(computeThrottleCycleDelta(-0)).toBe(1);
+    expect(computeThrottleCycleDelta(2.9)).toBe(1);
+    expect(computeThrottleCycleDelta(3.1)).toBe(-3);
+    expect(computeThrottleCycleDelta(99)).toBe(-3);
+    expect(computeThrottleCycleDelta(Number.NaN)).toBe(1);
+    expect(computeThrottleCycleDelta(Number.POSITIVE_INFINITY)).toBe(1);
+    expect(computeThrottleCycleDelta(Number.NEGATIVE_INFINITY)).toBe(1);
+  });
+
+  it('R7B-01: Hold-to-Cool cancels immediately on drag-off past slop without hijacking aim, while keeping jitter inside slop held', () => {
+    const tracker = new TouchInputTracker({ initialTouchMode: true });
+    const scratch = createTouchPointerMoveScratch();
+
+    // Establish an existing combat aim coordinate before touching the Cool Pad
+    tracker.onPointerDown({ pointerId: 1, x: 220, y: 500, wasTouch: true, role: 'aim', nowMs: 900 });
+    tracker.onPointerUp(1, 950);
+    expect(tracker.getLastAimPoint()).toEqual({ x: 220, y: 458 });
+
+    // Accidental touch at the top edge of TOUCH_COOL_PAD_HIT_RECT (y=851, 1px below max aim rawY=850)
+    tracker.onPointerDown({
+      pointerId: 10,
+      x: 450,
+      y: 851,
+      wasTouch: true,
+      role: 'cool',
+      nowMs: 1000,
+    });
+    expect(tracker.isCoolPadHeld()).toBe(true);
+    expect(tracker.getCoolPointerId()).toBe(10);
+    expect(tracker.isUiPointerCaptured(10)).toBe(false);
+    expect(tracker.hasActiveTouchPointer()).toBe(true);
+
+    // 1. Natural finger jitter inside TOUCH_COOL_PAD_HIT_RECT + TOUCH_UPGRADE_TAP_MAX_MOVE_PX (28px) keeps cool held
+    const slopMinX = TOUCH_COOL_PAD_HIT_RECT.x - TOUCH_UPGRADE_TAP_MAX_MOVE_PX; // 386
+    const slopMaxX =
+      TOUCH_COOL_PAD_HIT_RECT.x + TOUCH_COOL_PAD_HIT_RECT.w + TOUCH_UPGRADE_TAP_MAX_MOVE_PX; // 560
+    const slopMinY = TOUCH_COOL_PAD_HIT_RECT.y - TOUCH_UPGRADE_TAP_MAX_MOVE_PX; // 823
+    const slopMaxY =
+      TOUCH_COOL_PAD_HIT_RECT.y + TOUCH_COOL_PAD_HIT_RECT.h + TOUCH_UPGRADE_TAP_MAX_MOVE_PX; // 933
+    const jitterPoints = [
+      { x: 440, y: 845 },
+      { x: 490, y: 880 },
+      { x: slopMinX, y: slopMinY },
+      { x: slopMaxX, y: slopMaxY },
+    ];
+    for (let i = 0; i < jitterPoints.length; i += 1) {
+      const pt = jitterPoints[i]!;
+      const res = tracker.onPointerMove(
+        {
+          pointerId: 10,
+          x: pt.x,
+          y: pt.y,
+          isDown: true,
+          wasTouch: true,
+          nowMs: 1005 + i * 5,
+        },
+        scratch,
+      );
+      expect(res).toBe(scratch);
+      expect(res).toEqual({ updatedAim: false, aimX: 220, aimY: 458 });
+      expect(tracker.isCoolPadHeld()).toBe(true);
+      expect(tracker.getCoolPointerId()).toBe(10);
+      expect(tracker.isUiPointerCaptured(10)).toBe(false);
+    }
+
+    // 2. Transient non-finite coords do not spuriously cancel hold-to-cool
+    tracker.onPointerMove({
+      pointerId: 10,
+      x: Number.NaN,
+      y: 400,
+      isDown: true,
+      wasTouch: true,
+      nowMs: 1030,
+    });
+    tracker.onPointerMove({
+      pointerId: 10,
+      x: 450,
+      y: Number.POSITIVE_INFINITY,
+      isDown: true,
+      wasTouch: true,
+      nowMs: 1035,
+    });
+    expect(tracker.isCoolPadHeld()).toBe(true);
+    expect(tracker.isUiPointerCaptured(10)).toBe(false);
+
+    // 3. Dragging thumb onto the highway (270, 400) immediately ends cool hold and captures pointer as UI (no aim hijack)
+    const dragOff = tracker.onPointerMove(
+      {
+        pointerId: 10,
+        x: 270,
+        y: 400,
+        isDown: true,
+        wasTouch: true,
+        nowMs: 1050,
+      },
+      scratch,
+    );
+    expect(dragOff).toBe(scratch);
+    expect(dragOff).toEqual({ updatedAim: false, aimX: 220, aimY: 458 });
+    expect(tracker.isCoolPadHeld()).toBe(false);
+    expect(tracker.getCoolPointerId()).toBeNull();
+    expect(tracker.isUiPointerCaptured(10)).toBe(true);
+    expect(tracker.hasActiveTouchPointer()).toBe(true);
+    expect(tracker.getLastAimPoint()).toEqual({ x: 220, y: 458 });
+
+    // Dragging back onto the Cool Pad without lifting does NOT re-arm cool or hijack aim
+    const dragBack = tracker.onPointerMove({
+      pointerId: 10,
+      x: 470,
+      y: 870,
+      isDown: true,
+      wasTouch: true,
+      nowMs: 1080,
+    });
+    expect(dragBack).toEqual({ updatedAim: false, aimX: 220, aimY: 458 });
+    expect(tracker.isCoolPadHeld()).toBe(false);
+    expect(tracker.isUiPointerCaptured(10)).toBe(true);
+
+    // Lifting cleans uiCapturedPointerIds and activeTouchPointerIds
+    tracker.onPointerUp(10, 1100);
+    expect(tracker.isUiPointerCaptured(10)).toBe(false);
+    expect(tracker.hasActiveTouchPointer()).toBe(false);
+    expect(tracker.isCoolPadHeld()).toBe(false);
+
+    // 4. Exact 1px-outside slop boundary cancels on all 4 edges; onPointerCancel / lost pointerup clean up without leaking
+    const outOfSlopCases = [
+      { id: 11, x: 450, y: slopMinY - 1, cleanup: 'cancel' as const },
+      { id: 12, x: slopMinX - 1, y: 870, cleanup: 'up' as const },
+      { id: 13, x: 450, y: slopMaxY + 1, cleanup: 'move_up' as const },
+      { id: 14, x: slopMaxX + 1, y: 870, cleanup: 'cancel' as const },
+    ];
+    for (const c of outOfSlopCases) {
+      tracker.onPointerDown({ pointerId: c.id, x: 470, y: 870, wasTouch: true, role: 'cool', nowMs: 1200 });
+      expect(tracker.isCoolPadHeld()).toBe(true);
+      const res = tracker.onPointerMove({
+        pointerId: c.id,
+        x: c.x,
+        y: c.y,
+        isDown: true,
+        wasTouch: true,
+        nowMs: 1210,
+      });
+      expect(res.updatedAim).toBe(false);
+      expect(tracker.isCoolPadHeld()).toBe(false);
+      expect(tracker.isUiPointerCaptured(c.id)).toBe(true);
+      if (c.cleanup === 'cancel') {
+        tracker.onPointerCancel(c.id, 1220);
+      } else if (c.cleanup === 'up') {
+        tracker.onPointerUp(c.id, 1220);
+      } else {
+        tracker.onPointerMove({
+          pointerId: c.id,
+          x: c.x,
+          y: c.y,
+          isDown: false,
+          wasTouch: true,
+          nowMs: 1220,
+        });
+      }
+      expect(tracker.isUiPointerCaptured(c.id)).toBe(false);
+    }
+
+    // Lost pointerup (isDown: false) outside slop deletes from coolPointerIds without leaking into uiCapturedPointerIds
+    tracker.onPointerDown({ pointerId: 15, x: 470, y: 870, wasTouch: true, role: 'cool', nowMs: 1300 });
+    tracker.onPointerMove({ pointerId: 15, x: 200, y: 300, isDown: false, wasTouch: true, nowMs: 1310 });
+    expect(tracker.isCoolPadHeld()).toBe(false);
+    expect(tracker.isUiPointerCaptured(15)).toBe(false);
+
+    // 5. Multi-touch isolation: dragging off one cool finger preserves second cool finger and concurrent aim finger
+    tracker.onPointerDown({ pointerId: 21, x: 200, y: 500, wasTouch: true, role: 'aim', nowMs: 1400 });
+    tracker.onPointerDown({ pointerId: 22, x: 460, y: 870, wasTouch: true, role: 'cool', nowMs: 1410 });
+    tracker.onPointerDown({ pointerId: 23, x: 490, y: 880, wasTouch: true, role: 'cool', nowMs: 1420 });
+    tracker.onPointerMove({ pointerId: 22, x: 270, y: 400, isDown: true, wasTouch: true, nowMs: 1430 });
+    expect(tracker.isUiPointerCaptured(22)).toBe(true);
+    expect(tracker.isCoolPadHeld()).toBe(true);
+    expect(tracker.getCoolPointerId()).toBe(23);
+    tracker.onPointerMove({ pointerId: 23, x: 270, y: 400, isDown: true, wasTouch: true, nowMs: 1440 });
+    expect(tracker.isUiPointerCaptured(23)).toBe(true);
+    expect(tracker.isCoolPadHeld()).toBe(false);
+    const aimMove = tracker.onPointerMove({
+      pointerId: 21,
+      x: 340,
+      y: 420,
+      isDown: true,
+      wasTouch: true,
+      nowMs: 1450,
+    });
+    expect(aimMove).toEqual({ updatedAim: true, aimX: 340, aimY: 378 });
+    expect(tracker.getAimPointerId()).toBe(21);
+    tracker.onPointerUp(21, 1460);
+    tracker.onPointerUp(22, 1460);
+    tracker.onPointerUp(23, 1460);
+    expect(tracker.isUiPointerCaptured(22)).toBe(false);
+    expect(tracker.isUiPointerCaptured(23)).toBe(false);
+  });
+
+  it('Wave-25A: SHOWCASE_SWIPE_BAND_RECT has strict zero overlap with Showcase lane/buttons, covers info+stat area, and resolveShowcaseHorizontalSwipe enforces 48px + 1.6x dominance + signed direction safely', () => {
+    const rectsOverlap = (
+      a: { readonly x: number; readonly y: number; readonly w: number; readonly h: number },
+      b: { readonly x: number; readonly y: number; readonly w: number; readonly h: number },
+    ): boolean =>
+      a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+
+    // 1. Exported constants & immutability
+    expect(Object.isFrozen(SHOWCASE_SWIPE_BAND_RECT)).toBe(true);
+    expect(SHOWCASE_SWIPE_BAND_RECT).toEqual({ x: 32, y: 550, w: 476, h: 207 });
+    expect(SHOWCASE_SWIPE_MIN_DX_PX).toBe(48);
+    expect(SHOWCASE_SWIPE_MIN_DOMINANCE_RATIO).toBe(1.6);
+
+    // 2. Strictly inside SHOWCASE_MODAL_RECT & covers full lower info + 2x2 stat-bar thumb zone
+    const bandTop = SHOWCASE_SWIPE_BAND_RECT.y;
+    const bandBottom = SHOWCASE_SWIPE_BAND_RECT.y + SHOWCASE_SWIPE_BAND_RECT.h;
+    const bandLeft = SHOWCASE_SWIPE_BAND_RECT.x;
+    const bandRight = SHOWCASE_SWIPE_BAND_RECT.x + SHOWCASE_SWIPE_BAND_RECT.w;
+    expect(bandLeft).toBeGreaterThanOrEqual(SHOWCASE_MODAL_RECT.x);
+    expect(bandRight).toBeLessThanOrEqual(SHOWCASE_MODAL_RECT.x + SHOWCASE_MODAL_RECT.w);
+    expect(bandTop).toBeGreaterThanOrEqual(SHOWCASE_MODAL_RECT.y);
+    expect(bandBottom).toBeLessThanOrEqual(SHOWCASE_MODAL_RECT.y + SHOWCASE_MODAL_RECT.h);
+
+    // Covers personality copy (y=556..622) & SHOWCASE_STAT_BAR_AREA (x=52..488, y=632..744)
+    expect(bandTop).toBeLessThanOrEqual(556);
+    expect(bandLeft).toBeLessThanOrEqual(SHOWCASE_STAT_BAR_AREA.x);
+    expect(bandRight).toBeGreaterThanOrEqual(SHOWCASE_STAT_BAR_AREA.x + SHOWCASE_STAT_BAR_AREA.w);
+    expect(bandBottom).toBeGreaterThanOrEqual(SHOWCASE_STAT_BAR_AREA.y + SHOWCASE_STAT_BAR_AREA.h);
+
+    // 3. Strictly zero overlap & verified vertical clearances with ALL interactive Showcase hit rects
+    const laneBottom = SHOWCASE_LANE_RECT.y + SHOWCASE_LANE_RECT.h; // 540
+    expect(rectsOverlap(SHOWCASE_SWIPE_BAND_RECT, SHOWCASE_LANE_RECT)).toBe(false);
+    expect(bandTop - laneBottom).toBe(10);
+
+    const switcherTouchSlop = 9;
+    const touchPrevHit = {
+      x: SHOWCASE_PREV_BTN.x - switcherTouchSlop,
+      y: SHOWCASE_PREV_BTN.y - switcherTouchSlop,
+      w: SHOWCASE_PREV_BTN.w + switcherTouchSlop * 2,
+      h: SHOWCASE_PREV_BTN.h + switcherTouchSlop * 2,
+    };
+    const touchNextHit = {
+      x: SHOWCASE_NEXT_BTN.x - switcherTouchSlop,
+      y: SHOWCASE_NEXT_BTN.y - switcherTouchSlop,
+      w: SHOWCASE_NEXT_BTN.w + switcherTouchSlop * 2,
+      h: SHOWCASE_NEXT_BTN.h + switcherTouchSlop * 2,
+    };
+    expect(touchPrevHit.y + touchPrevHit.h).toBeLessThanOrEqual(200);
+    expect(touchNextHit.y + touchNextHit.h).toBeLessThanOrEqual(200);
+    expect(rectsOverlap(SHOWCASE_SWIPE_BAND_RECT, touchPrevHit)).toBe(false);
+    expect(rectsOverlap(SHOWCASE_SWIPE_BAND_RECT, touchNextHit)).toBe(false);
+
+    const touchLaunchHit = { x: SHOWCASE_LAUNCH_BTN.x, y: 759, w: SHOWCASE_LAUNCH_BTN.w, h: 62 };
+    const touchCloseHit = { x: SHOWCASE_CLOSE_BTN.x, y: 759, w: SHOWCASE_CLOSE_BTN.w, h: 62 };
+    expect(rectsOverlap(SHOWCASE_SWIPE_BAND_RECT, touchLaunchHit)).toBe(false);
+    expect(rectsOverlap(SHOWCASE_SWIPE_BAND_RECT, touchCloseHit)).toBe(false);
+    expect(touchLaunchHit.y - bandBottom).toBe(2);
+    expect(touchCloseHit.y - bandBottom).toBe(2);
+    expect(bandBottom).toBeGreaterThanOrEqual(
+      SHOWCASE_ROSTER_STRIP_RECT.y + SHOWCASE_ROSTER_STRIP_RECT.h,
+    );
+
+    // Comfortable one-handed thumb target on 390x844 portrait
+    const mobileViewport = computeViewportScale({
+      viewportWidth: 390,
+      viewportHeight: 844,
+      devicePixelRatio: 3,
+      logicalWidth: WORLD_WIDTH,
+      logicalHeight: WORLD_HEIGHT,
+    });
+    const scale390 = mobileViewport.displayWidth / WORLD_WIDTH;
+    expect(SHOWCASE_SWIPE_BAND_RECT.w * scale390).toBeGreaterThanOrEqual(340);
+    expect(SHOWCASE_SWIPE_BAND_RECT.h * scale390).toBeGreaterThanOrEqual(140);
+    expect(SHOWCASE_SWIPE_MIN_DX_PX * scale390).toBeGreaterThanOrEqual(34);
+
+    // 4. hitTestTouchShowcaseSwipeBand exact boundary, outside-edge, interactive-rect, and non-finite checks
+    expect(hitTestTouchShowcaseSwipeBand(bandLeft, bandTop)).toBe(true);
+    expect(hitTestTouchShowcaseSwipeBand(bandRight, bandTop)).toBe(true);
+    expect(hitTestTouchShowcaseSwipeBand(bandLeft, bandBottom)).toBe(true);
+    expect(hitTestTouchShowcaseSwipeBand(bandRight, bandBottom)).toBe(true);
+    expect(hitTestTouchShowcaseSwipeBand(270, 650)).toBe(true);
+
+    expect(hitTestTouchShowcaseSwipeBand(bandLeft - 1, 650)).toBe(false);
+    expect(hitTestTouchShowcaseSwipeBand(bandRight + 1, 650)).toBe(false);
+    expect(hitTestTouchShowcaseSwipeBand(270, bandTop - 1)).toBe(false);
+    expect(hitTestTouchShowcaseSwipeBand(270, bandBottom + 1)).toBe(false);
+
+    // Must reject lane bottom (540), turret base (506), switcher centers, and touch CTA top (759)
+    expect(hitTestTouchShowcaseSwipeBand(270, laneBottom)).toBe(false);
+    expect(hitTestTouchShowcaseSwipeBand(270, 506)).toBe(false);
+    expect(hitTestTouchShowcaseSwipeBand(SHOWCASE_PREV_BTN.x + 22, SHOWCASE_PREV_BTN.y + 22)).toBe(false);
+    expect(hitTestTouchShowcaseSwipeBand(SHOWCASE_NEXT_BTN.x + 22, SHOWCASE_NEXT_BTN.y + 22)).toBe(false);
+    expect(hitTestTouchShowcaseSwipeBand(150, 759)).toBe(false);
+    expect(hitTestTouchShowcaseSwipeBand(380, 759)).toBe(false);
+
+    expect(hitTestTouchShowcaseSwipeBand(Number.NaN, 650)).toBe(false);
+    expect(hitTestTouchShowcaseSwipeBand(270, Number.NaN)).toBe(false);
+    expect(hitTestTouchShowcaseSwipeBand(Number.POSITIVE_INFINITY, 650)).toBe(false);
+    expect(hitTestTouchShowcaseSwipeBand(270, Number.NEGATIVE_INFINITY)).toBe(false);
+
+    // 5. resolveShowcaseHorizontalSwipe exact threshold (47px vs 48px), 1.6x dominance, signed directions, and non-finite guards
+    expect(resolveShowcaseHorizontalSwipe(0, 0)).toBe(0);
+    expect(resolveShowcaseHorizontalSwipe(-0, -0)).toBe(0);
+    expect(resolveShowcaseHorizontalSwipe(-47, 0)).toBe(0);
+    expect(resolveShowcaseHorizontalSwipe(-47.99, 0)).toBe(0);
+    expect(resolveShowcaseHorizontalSwipe(47, 0)).toBe(0);
+    expect(resolveShowcaseHorizontalSwipe(47.99, 0)).toBe(0);
+
+    // Exact 48px horizontal threshold: swipe LEFT (dx < 0) -> +1 (next), swipe RIGHT (dx > 0) -> -1 (prev)
+    expect(resolveShowcaseHorizontalSwipe(-48, 0)).toBe(1);
+    expect(resolveShowcaseHorizontalSwipe(48, 0)).toBe(-1);
+    expect(resolveShowcaseHorizontalSwipe(-140, 15)).toBe(1);
+    expect(resolveShowcaseHorizontalSwipe(140, -15)).toBe(-1);
+
+    // Dominance ratio 1.6x exact boundary: |dx| >= |dy| * 1.6
+    expect(resolveShowcaseHorizontalSwipe(-48, 30)).toBe(1);
+    expect(resolveShowcaseHorizontalSwipe(-48, -30)).toBe(1);
+    expect(resolveShowcaseHorizontalSwipe(48, 30)).toBe(-1);
+    expect(resolveShowcaseHorizontalSwipe(48, -30)).toBe(-1);
+    expect(resolveShowcaseHorizontalSwipe(-48, 30.1)).toBe(0);
+    expect(resolveShowcaseHorizontalSwipe(-48, -30.1)).toBe(0);
+    expect(resolveShowcaseHorizontalSwipe(48, 30.1)).toBe(0);
+    expect(resolveShowcaseHorizontalSwipe(48, -30.1)).toBe(0);
+    expect(resolveShowcaseHorizontalSwipe(-80, 50)).toBe(1);
+    expect(resolveShowcaseHorizontalSwipe(-80, 50.1)).toBe(0);
+    expect(resolveShowcaseHorizontalSwipe(80, 50)).toBe(-1);
+    expect(resolveShowcaseHorizontalSwipe(80, 50.1)).toBe(0);
+
+    // Reject vertical and 45-degree diagonal drags
+    expect(resolveShowcaseHorizontalSwipe(0, 120)).toBe(0);
+    expect(resolveShowcaseHorizontalSwipe(0, -120)).toBe(0);
+    expect(resolveShowcaseHorizontalSwipe(20, 140)).toBe(0);
+    expect(resolveShowcaseHorizontalSwipe(-100, 100)).toBe(0);
+    expect(resolveShowcaseHorizontalSwipe(100, -100)).toBe(0);
+
+    // Reject non-finite inputs cleanly
+    expect(resolveShowcaseHorizontalSwipe(Number.NaN, 0)).toBe(0);
+    expect(resolveShowcaseHorizontalSwipe(0, Number.NaN)).toBe(0);
+    expect(resolveShowcaseHorizontalSwipe(-100, Number.NaN)).toBe(0);
+    expect(resolveShowcaseHorizontalSwipe(Number.POSITIVE_INFINITY, 0)).toBe(0);
+    expect(resolveShowcaseHorizontalSwipe(Number.NEGATIVE_INFINITY, 0)).toBe(0);
+    expect(resolveShowcaseHorizontalSwipe(-100, Number.POSITIVE_INFINITY)).toBe(0);
+    expect(resolveShowcaseHorizontalSwipe(100, Number.NEGATIVE_INFINITY)).toBe(0);
+  });
+
+  it('Wave-26D R13-B-1: hitTestTouchShowcaseSwipeBand covers roster strip (y=749..755) and flanking </> chevrons down to y=757 with strict 2px seam guard above y=759 CTAs', () => {
+    const rectsOverlap = (
+      a: { readonly x: number; readonly y: number; readonly w: number; readonly h: number },
+      b: { readonly x: number; readonly y: number; readonly w: number; readonly h: number },
+    ): boolean =>
+      a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+
+    const touchLaunchHit = { x: SHOWCASE_LAUNCH_BTN.x, y: 759, w: SHOWCASE_LAUNCH_BTN.w, h: 62 };
+    const touchCloseHit = { x: SHOWCASE_CLOSE_BTN.x, y: 759, w: SHOWCASE_CLOSE_BTN.w, h: 62 };
+    const bandBottom = SHOWCASE_SWIPE_BAND_RECT.y + SHOWCASE_SWIPE_BAND_RECT.h;
+
+    // Roster strip center, flanking < / > chevrons, and bottom edge y=757 must be inside swipe band
+    expect(hitTestTouchShowcaseSwipeBand(270, 752)).toBe(true);
+    expect(hitTestTouchShowcaseSwipeBand(155, 752)).toBe(true);
+    expect(hitTestTouchShowcaseSwipeBand(385, 752)).toBe(true);
+    expect(hitTestTouchShowcaseSwipeBand(270, 757)).toBe(true);
+
+    // 2 logical px seam guard above y=759 touch CTA hit rects
+    expect(hitTestTouchShowcaseSwipeBand(270, 758)).toBe(false);
+    expect(hitTestTouchShowcaseSwipeBand(150, 759)).toBe(false);
+    expect(hitTestTouchShowcaseSwipeBand(380, 759)).toBe(false);
+
+    expect(bandBottom).toBe(757);
+    expect(bandBottom).toBeGreaterThanOrEqual(
+      SHOWCASE_ROSTER_STRIP_RECT.y + SHOWCASE_ROSTER_STRIP_RECT.h,
+    );
+    expect(rectsOverlap(SHOWCASE_SWIPE_BAND_RECT, touchLaunchHit)).toBe(false);
+    expect(rectsOverlap(SHOWCASE_SWIPE_BAND_RECT, touchCloseHit)).toBe(false);
+    expect(touchLaunchHit.y - bandBottom).toBe(2);
+    expect(touchCloseHit.y - bandBottom).toBe(2);
+  });
+
+  it('Wave-27B R14-B-1: OnboardingFlowController treats boss_intro as non-live phase in getViewState and freezes timers/confirm toast in step()', () => {
+    const ctrl = new OnboardingFlowController({
+      initialProgress: DEFAULT_ONBOARDING_PROGRESS,
+    });
+
+    // Step 1 ('aim'): boss_intro hides banner/cue while combat and intermission show them
+    for (const isTouchMode of [false, true]) {
+      const introAim = ctrl.getViewState({
+        phase: 'boss_intro',
+        isTouchMode,
+        visualTimeMs: 500,
+        flashEnabled: true,
+        flashIntensity: 1,
+      });
+      expect(introAim.bannerVisible).toBe(false);
+      expect(introAim.cueTarget).toBe('none');
+      expect(introAim.promptText).toBe('');
+      expect(introAim.stepTag).toBe('');
+      expect(introAim.pulseAlpha).toBe(0);
+      expect(introAim.aimGuideOffset).toBe(0);
+    }
+
+    expect(
+      ctrl.getViewState({
+        phase: 'combat',
+        isTouchMode: true,
+        visualTimeMs: 500,
+        flashEnabled: true,
+        flashIntensity: 1,
+      }).bannerVisible,
+    ).toBe(true);
+    expect(
+      ctrl.getViewState({
+        phase: 'intermission',
+        isTouchMode: true,
+        visualTimeMs: 500,
+        flashEnabled: true,
+        flashIntensity: 1,
+      }).bannerVisible,
+    ).toBe(true);
+
+    // Complete Step 1 -> active confirm toast + Step 2 ('throttle_redline')
+    ctrl.recordAimMove(200, 400);
+    ctrl.recordAimMove(260, 400);
+    ctrl.recordHit(1);
+    expect(ctrl.getStep()).toBe('throttle_redline');
+
+    // Step 2 ('throttle_redline'): boss_intro hides banner/cue AND step(dt, 'boss_intro') freezes confirm toast & timeout
+    for (const isTouchMode of [false, true]) {
+      const introThrottle = ctrl.getViewState({
+        phase: 'boss_intro',
+        isTouchMode,
+        visualTimeMs: 700,
+        flashEnabled: true,
+        flashIntensity: 1,
+      });
+      expect(introThrottle.bannerVisible).toBe(false);
+      expect(introThrottle.cueTarget).toBe('none');
+      expect(introThrottle.promptText).toBe('');
+      expect(introThrottle.stepTag).toBe('');
+      expect(introThrottle.pulseAlpha).toBe(0);
+    }
+
+    expect(ctrl.step(ONBOARDING_CONFIRM_STEP_MS * 3, 'boss_intro')).toBe(false);
+    expect(ctrl.step(ONBOARDING_THROTTLE_TIMEOUT_MS * 2, 'boss_intro')).toBe(false);
+    expect(ctrl.getStep()).toBe('throttle_redline');
+
+    // Returning to combat preserves confirm toast alpha=1 and restores Step 2 banner
+    const resumedCombat = ctrl.getViewState({
+      phase: 'combat',
+      isTouchMode: true,
+      visualTimeMs: 900,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(resumedCombat.bannerVisible).toBe(true);
+    expect(resumedCombat.cueTarget).toBe('throttle_bar');
+    expect(resumedCombat.confirmAlpha).toBe(1);
+  });
+
+  it('Wave-31H: drawTouchCoolPad honors #26 cryoInversion & inRedlineZone semantics with backward-compatible fallback and WCAG >= 3.0:1 cryo token', () => {
+    const recordCoolPadFillColor = (
+      input: Parameters<typeof drawTouchCoolPad>[1],
+    ): number | undefined => {
+      const stripX = TOUCH_COOL_PAD_RECT.x + 6;
+      const stripY = TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h - 8;
+      const stripW = TOUCH_COOL_PAD_RECT.w - 12;
+      let fillColor = 0;
+      const fills: Array<{ x: number; y: number; w: number; h: number; color: number }> = [];
+      const g: GraphicsLike = {
+        fillStyle(color: number) {
+          fillColor = color;
+          return this;
+        },
+        lineStyle() {
+          return this;
+        },
+        fillRect(x: number, y: number, w: number, h: number) {
+          fills.push({ x, y, w, h, color: fillColor });
+          return this;
+        },
+        fillTriangle() {
+          return this;
+        },
+        beginPath() {
+          return this;
+        },
+        moveTo() {
+          return this;
+        },
+        lineTo() {
+          return this;
+        },
+        strokePath() {
+          return this;
+        },
+      };
+      drawTouchCoolPad(g, input);
+      const heatFill = fills.find(
+        (r) =>
+          r.x === stripX &&
+          r.y === stripY &&
+          r.h === 4 &&
+          r.color !== ONBOARDING_TOUCH_COLORS.coolPadHeatTrough &&
+          r.w <= stripW,
+      );
+      return heatFill?.color;
+    };
+
+    const relativeLum = (hex: number): number => {
+      const ch = [(hex >>> 16) & 0xff, (hex >>> 8) & 0xff, hex & 0xff].map((v) => {
+        const s = v / 255;
+        return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+      });
+      return 0.2126 * ch[0]! + 0.7152 * ch[1]! + 0.0722 * ch[2]!;
+    };
+    const contrast = (fg: number, bg: number): number => {
+      const l1 = relativeLum(fg);
+      const l2 = relativeLum(bg);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+
+    // 1. Ice-cyan cryo token exposed on ONBOARDING_TOUCH_COLORS with > 8:1 WCAG 1.4.11 contrast
+    const cryoColor = ONBOARDING_TOUCH_COLORS.coolPadHeatCryo;
+    expect(cryoColor).toBe(0x38bdf8);
+    expect(contrast(cryoColor, ONBOARDING_TOUCH_COLORS.coolPadHeatTrough)).toBeGreaterThan(8.0);
+    expect(contrast(cryoColor, 0x0b0f17)).toBeGreaterThan(8.0);
+
+    // 2. Under #26 cryoInversion: 22% sweet spot -> ice-cyan 0x38bdf8; 78% hot (non-redline) -> normal, NOT amber redline
+    expect(
+      recordCoolPadFillColor({
+        active: false,
+        overheated: false,
+        heatRatio: 0.22,
+        flashEnabled: true,
+        flashIntensity: 1,
+        inRedlineZone: true,
+        cryoInversion: true,
+      }),
+    ).toBe(0x38bdf8);
+
+    const cryoHotColor = recordCoolPadFillColor({
+      active: false,
+      overheated: false,
+      heatRatio: 0.78,
+      flashEnabled: true,
+      flashIntensity: 1,
+      inRedlineZone: false,
+      cryoInversion: true,
+    });
+    expect(cryoHotColor).toBe(ONBOARDING_TOUCH_COLORS.coolPadHeatNormal);
+    expect(cryoHotColor).not.toBe(ONBOARDING_TOUCH_COLORS.coolPadHeatRedline);
+
+    // Overheat still overrides cryoInversion cleanly
+    expect(
+      recordCoolPadFillColor({
+        active: false,
+        overheated: true,
+        heatRatio: 1,
+        flashEnabled: true,
+        flashIntensity: 1,
+        inRedlineZone: false,
+        cryoInversion: true,
+      }),
+    ).toBe(ONBOARDING_TOUCH_COLORS.coolPadHeatOverheat);
+
+    // 3. Explicit inRedlineZone without cryoInversion overrides raw REDLINE_MIN_RATIO threshold
+    expect(
+      recordCoolPadFillColor({
+        active: false,
+        overheated: false,
+        heatRatio: 0.62,
+        flashEnabled: true,
+        flashIntensity: 1,
+        inRedlineZone: true,
+        cryoInversion: false,
+      }),
+    ).toBe(ONBOARDING_TOUCH_COLORS.coolPadHeatRedline);
+    expect(
+      recordCoolPadFillColor({
+        active: false,
+        overheated: false,
+        heatRatio: 0.92,
+        flashEnabled: true,
+        flashIntensity: 1,
+        inRedlineZone: false,
+        cryoInversion: false,
+      }),
+    ).toBe(ONBOARDING_TOUCH_COLORS.coolPadHeatNormal);
+
+    // 4. Omitted optional fields strictly fall back to legacy heat >= REDLINE_MIN_RATIO logic
+    expect(
+      recordCoolPadFillColor({
+        active: false,
+        overheated: false,
+        heatRatio: 0.22,
+        flashEnabled: true,
+        flashIntensity: 1,
+      }),
+    ).toBe(ONBOARDING_TOUCH_COLORS.coolPadHeatNormal);
+    expect(
+      recordCoolPadFillColor({
+        active: false,
+        overheated: false,
+        heatRatio: 0.78,
+        flashEnabled: true,
+        flashIntensity: 1,
+      }),
+    ).toBe(ONBOARDING_TOUCH_COLORS.coolPadHeatRedline);
+    expect(
+      recordCoolPadFillColor({
+        active: false,
+        overheated: true,
+        heatRatio: 0.78,
+        flashEnabled: true,
+        flashIntensity: 1,
+      }),
+    ).toBe(ONBOARDING_TOUCH_COLORS.coolPadHeatOverheat);
   });
 
   it('keeps onboardingFlow.ts and touchControls.ts pure with zero Phaser/DOM/meta coupling', () => {
@@ -3399,5 +4287,169 @@ describe('[Wave-18 P2-1] Cross-tab onboarding completion persistence', () => {
       }),
     ).toBe(false);
     expect(externalDoneCtrl.consumePendingPatch()).toBeNull();
+  });
+
+  it('43. [Wave-31N] preserves suppressed mouse pointers on touch-mode exit, queues completed patch on combined external onboarding merge, and replaces 100vh/100vw fallback on #viewport-shell', () => {
+    // 1. Touch/Mouse hybrid modal suppression: exitTouchModeOnMouse deletes touch-suppressed entries
+    //    while strictly preserving non-touch (wasTouch=false) suppressed mouse pointers until release.
+    const tracker = new TouchInputTracker({ initialTouchMode: false });
+    tracker.onPointerDown({
+      pointerId: 10,
+      x: 240,
+      y: 480,
+      wasTouch: true,
+      role: 'aim',
+      nowMs: 100,
+    });
+    tracker.onPointerUp(10, 100);
+    expect(tracker.isTouchModeActive()).toBe(true);
+
+    tracker.onPointerDown({
+      pointerId: 1,
+      x: 260,
+      y: 460,
+      wasTouch: false,
+      role: 'aim',
+      nowMs: 400,
+    });
+    expect(tracker.isTouchModeActive()).toBe(true);
+
+    tracker.beginModalSession(500);
+    expect(tracker.isPointerSuppressed(1)).toBe(true);
+    expect(tracker.isTouchPointerTracked(1)).toBe(false);
+
+    expect(tracker.exitTouchModeOnMouse(700)).toBe(true);
+    expect(tracker.isTouchModeActive()).toBe(false);
+    expect(tracker.isPointerSuppressed(1)).toBe(true);
+    expect(
+      tracker.onPointerMove({
+        pointerId: 1,
+        x: 280,
+        y: 440,
+        isDown: true,
+        wasTouch: false,
+        nowMs: 720,
+      }).updatedAim,
+    ).toBe(false);
+    expect(tracker.isPointerSuppressed(1)).toBe(true);
+    tracker.onPointerUp(1, 750);
+    expect(tracker.isPointerSuppressed(1)).toBe(false);
+
+    // Hybrid stale touch + held mouse suppression: exitTouchModeOnMouse clears touch entry (20) only
+    const hybridTracker = new TouchInputTracker({ initialTouchMode: false });
+    hybridTracker.onPointerDown({
+      pointerId: 20,
+      x: 220,
+      y: 500,
+      wasTouch: true,
+      role: 'aim',
+      nowMs: 100,
+    });
+    hybridTracker.beginModalSession(100); // dropped pointerup leaves touch pointer 20 suppressed
+    expect(hybridTracker.isPointerSuppressed(20)).toBe(true);
+    expect(hybridTracker.isTouchPointerTracked(20)).toBe(true);
+
+    hybridTracker.onPointerDown({
+      pointerId: 1,
+      x: 260,
+      y: 460,
+      wasTouch: false,
+      role: 'aim',
+      nowMs: 400,
+    });
+    hybridTracker.beginModalSession(500);
+    expect(hybridTracker.isPointerSuppressed(20)).toBe(true);
+    expect(hybridTracker.isPointerSuppressed(1)).toBe(true);
+
+    expect(hybridTracker.exitTouchModeOnMouse(700)).toBe(true);
+    expect(hybridTracker.isTouchModeActive()).toBe(false);
+    expect(hybridTracker.isPointerSuppressed(20)).toBe(false);
+    expect(hybridTracker.isTouchPointerTracked(20)).toBe(false);
+    expect(hybridTracker.isPointerSuppressed(1)).toBe(true);
+    hybridTracker.onPointerCancel(1, 750);
+    expect(hybridTracker.isPointerSuppressed(1)).toBe(false);
+
+    // 2. Onboarding combined external completion queues PATCH_BIT_COMPLETED when external did not complete
+    const combinedCtrl = new OnboardingFlowController({
+      initialProgress: {
+        completed: false,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: false,
+      },
+    });
+    expect(combinedCtrl.hasPendingPatch()).toBe(false);
+    expect(combinedCtrl.syncExternalProgress({ pickedCard: true })).toBe(true);
+    expect(combinedCtrl.isCompleted()).toBe(true);
+    expect(combinedCtrl.getStep()).toBe('done');
+    expect(combinedCtrl.hasPendingPatch()).toBe(true);
+    expect(combinedCtrl.consumePendingPatch()).toEqual({ completed: true });
+    expect(combinedCtrl.hasPendingPatch()).toBe(false);
+    expect(combinedCtrl.consumePendingPatch()).toBeNull();
+
+    // Preserves unflushed local milestone bit while adding completed: true on combined merge
+    const localPlusExtCtrl = new OnboardingFlowController({
+      initialProgress: {
+        completed: false,
+        aimed: false,
+        shiftedThrottle: true,
+        pickedCard: false,
+      },
+    });
+    localPlusExtCtrl.recordAimMove(200, 400);
+    localPlusExtCtrl.recordAimMove(200 + ONBOARDING_AIM_MOVE_THRESHOLD_PX, 400);
+    expect(localPlusExtCtrl.recordHit(1)).toEqual({ aimed: true });
+    expect(localPlusExtCtrl.syncExternalProgress({ pickedCard: true })).toBe(true);
+    expect(localPlusExtCtrl.isCompleted()).toBe(true);
+    expect(localPlusExtCtrl.consumePendingPatch()).toEqual({ aimed: true, completed: true });
+    expect(localPlusExtCtrl.hasPendingPatch()).toBe(false);
+
+    // Negative controls: external already sets completed: true OR all 3 flags -> zero redundant write
+    const extDoneCtrl = new OnboardingFlowController({
+      initialProgress: {
+        completed: false,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: false,
+      },
+    });
+    expect(extDoneCtrl.syncExternalProgress({ completed: true })).toBe(true);
+    expect(extDoneCtrl.isCompleted()).toBe(true);
+    expect(extDoneCtrl.hasPendingPatch()).toBe(false);
+    expect(extDoneCtrl.consumePendingPatch()).toBeNull();
+
+    const extAllFlagsCtrl = new OnboardingFlowController({
+      initialProgress: {
+        completed: false,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: false,
+      },
+    });
+    expect(
+      extAllFlagsCtrl.syncExternalProgress({
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: true,
+      }),
+    ).toBe(true);
+    expect(extAllFlagsCtrl.isCompleted()).toBe(true);
+    expect(extAllFlagsCtrl.hasPendingPatch()).toBe(false);
+    expect(extAllFlagsCtrl.consumePendingPatch()).toBeNull();
+
+    // 3. index.html #viewport-shell uses 100% fallback before 100dvh and forbids 100vh/100vw
+    const html = readFileSync(resolve(process.cwd(), 'index.html'), 'utf8');
+    const styleMatch = html.match(/<style>([\s\S]*?)<\/style>/i);
+    expect(styleMatch).not.toBeNull();
+    const css = (styleMatch?.[1] ?? '').replace(/\/\*[\s\S]*?\*\//g, '');
+    const viewportShellBlocks = [...css.matchAll(/#viewport-shell\s*\{([^}]*)\}/g)];
+    expect(viewportShellBlocks.length).toBeGreaterThanOrEqual(1);
+    const viewportShellCss = viewportShellBlocks.map((m) => m[1] ?? '').join('\n');
+    expect(viewportShellCss).toMatch(/position\s*:\s*fixed\b/);
+    expect(viewportShellCss).toMatch(/inset\s*:\s*0\b/);
+    expect(viewportShellCss).toMatch(/width\s*:\s*100%/);
+    expect(viewportShellCss).toMatch(/height\s*:\s*100%\s*;[\s\S]*height\s*:\s*100dvh\b/);
+    expect(viewportShellCss).not.toMatch(/\b100vh\b/i);
+    expect(viewportShellCss).not.toMatch(/\b100vw\b/i);
   });
 });

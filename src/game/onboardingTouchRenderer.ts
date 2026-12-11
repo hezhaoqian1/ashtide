@@ -12,6 +12,7 @@ export interface OnboardingCueRenderInput {
   readonly throttleHighlightRect?: TouchRect;
   readonly upgradeHighlightRect?: TouchRect;
   readonly deferBanner?: boolean;
+  readonly showRoadHint?: boolean;
 }
 
 export interface TouchCoolPadRenderInput {
@@ -20,6 +21,8 @@ export interface TouchCoolPadRenderInput {
   readonly heatRatio: number;
   readonly flashEnabled: boolean;
   readonly flashIntensity: number;
+  readonly inRedlineZone?: boolean;
+  readonly cryoInversion?: boolean;
 }
 
 /** Top onboarding banner clearing HUD (0..66), upgradeHeader (131..165), and Boss warning (166+). */
@@ -43,6 +46,8 @@ const ONBOARDING_STEP_BADGE_LAW_BADGE_RECT: TouchRect = Object.freeze({ x: ONBOA
 
 /** Mid-highway Y for Step 1 horizontal aim-sweep chevrons (clears TOP_ENGAGE_Y=74 & DEFENSE_LINE_Y=820). */
 export const ONBOARDING_ROAD_GUIDE_Y = 470;
+/** Deferred Step 1 cold-boot road hint pill centered at x=270 in pure-asphalt gap (498..522, clear of 464..496 & 528..560 dashes). */
+export const ONBOARDING_ROAD_HINT_RECT: TouchRect = Object.freeze({ x: 185, y: 498, w: 170, h: 24 });
 
 /** Default throttle highlight bracket framing [-], tier badge, and [+] while clearing [M] at x=390. */
 export const DEFAULT_THROTTLE_HIGHLIGHT_RECT: TouchRect = Object.freeze({ x: 244, y: 912, w: 134, h: 42 });
@@ -57,6 +62,7 @@ export const COMBAT_A11Y_TOAST_Y = 836;
 
 const ROAD_GUIDE_TRACK_HALF_W = 80;
 const ROAD_GUIDE_MAX_OFFSET_PX = 120;
+const ROAD_GUIDE_BACKING_ALPHA = 0.84;
 const TETHER_MIN_TICK_DIST_PX = 8;
 const TETHER_BACKING_PAD_PX = 1.8;
 const TETHER_BACKING_ALPHA = 0.88;
@@ -74,7 +80,7 @@ export const ONBOARDING_TOUCH_COLORS = Object.freeze({
   coolPadIdleFill: 0x161c26, coolPadIdleBorder: 0x7cc7e8, coolPadIdleText: 0xe2e8f0,
   coolPadActiveFill: 0x17314a, coolPadActiveBorderSteady: 0x7dd3fc, coolPadActiveBorderFlash: 0xbae6fd, coolPadActiveText: 0xf0f9ff,
   coolPadOverheatFill: 0x2a1619, coolPadOverheatBorderSteady: 0xfca5a5, coolPadOverheatBorderFlash: 0xfee2e2, coolPadOverheatText: 0xfee2e2,
-  coolPadHeatTrough: 0x0e1218, coolPadHeatNormal: 0x38bdf8, coolPadHeatRedline: 0xf59e0b, coolPadHeatOverheat: 0xf87171,
+  coolPadHeatTrough: 0x0e1218, coolPadHeatNormal: 0x38bdf8, coolPadHeatCryo: 0x38bdf8, coolPadHeatRedline: 0xf59e0b, coolPadHeatOverheat: 0xf87171,
   touchTetherBacking: 0x0d1015, touchTetherSteady: 0x7cc7e8, touchTetherFlash: 0xbae6fd,
 });
 
@@ -114,15 +120,11 @@ function drawRectBorder(
     !Number.isFinite(x + w) || !Number.isFinite(y + h) ||
     !Number.isFinite(thickness) || !Number.isFinite(color) || !Number.isFinite(alpha) ||
     !(w > 0) || !(h > 0) || !(thickness > 0) || !(alpha > 0) || color < 0 || color > 0xffffff
-  ) {
-    return;
-  }
+  ) return;
   const rx = x === 0 ? 0 : x;
   const ry = y === 0 ? 0 : y;
   const t = Math.min(thickness, w * 0.5, h * 0.5);
-  if (!(t > 0)) {
-    return;
-  }
+  if (!(t > 0)) return;
   g.fillStyle(Math.trunc(color) >>> 0, clamp01(alpha));
   g.fillRect(rx, ry, w, t);
   g.fillRect(rx, ry + h - t, w, t);
@@ -173,12 +175,8 @@ export function drawOnboardingCue(g: GraphicsLike, input: OnboardingCueRenderInp
     g.fillStyle(c.bannerFill, clamp01(0.95 * bannerOpacity));
     g.fillRect(banner.x, banner.y, banner.w, banner.h);
 
-    const borderColor = showingConfirm
-      ? c.bannerBorderConfirm
-      : lerpColorHex(c.bannerBorderAmberSteady, c.bannerBorderAmberFlash, accentMix);
-    const borderAlpha = showingConfirm
-      ? clamp01(bannerOpacity)
-      : clamp01((0.88 + 0.12 * accentMix) * bannerOpacity);
+    const borderColor = showingConfirm ? c.bannerBorderConfirm : lerpColorHex(c.bannerBorderAmberSteady, c.bannerBorderAmberFlash, accentMix);
+    const borderAlpha = showingConfirm ? clamp01(bannerOpacity) : clamp01((0.88 + 0.12 * accentMix) * bannerOpacity);
     drawRectBorder(g, banner.x, banner.y, banner.w, banner.h, 1.5, borderColor, borderAlpha);
 
     // Left step-tag / confirmation badge pill inside banner left edge (34x20)
@@ -196,6 +194,14 @@ export function drawOnboardingCue(g: GraphicsLike, input: OnboardingCueRenderInp
     const trackLeft = TURRET_X - ROAD_GUIDE_TRACK_HALF_W;
     const trackW = ROAD_GUIDE_TRACK_HALF_W * 2;
 
+    g.fillStyle(c.touchTetherBacking, ROAD_GUIDE_BACKING_ALPHA);
+    g.fillRect(trackLeft - 1, cy - 2, trackW + 2, 4);
+    g.fillRect(trackLeft - 1, cy - 5, 4, 10);
+    g.fillRect(trackLeft + trackW - 3, cy - 5, 4, 10);
+    g.fillRect(cx - 4, cy - 7, 8, 14);
+    g.fillTriangle(cx - 27.5, cy, cx - 10.2, cy - 11.5, cx - 10.2, cy + 11.5);
+    g.fillTriangle(cx + 27.5, cy, cx + 10.2, cy - 11.5, cx + 10.2, cy + 11.5);
+
     g.fillStyle(c.aimTrack, clamp(0.55 + 0.25 * accentMix, 0.55, 0.85));
     g.fillRect(trackLeft, cy - 1, trackW, 2);
     g.fillRect(trackLeft, cy - 4, 2, 8);
@@ -206,6 +212,12 @@ export function drawOnboardingCue(g: GraphicsLike, input: OnboardingCueRenderInp
     g.fillTriangle(cx - 24, cy, cx - 12, cy - 8, cx - 12, cy + 8);
     g.fillTriangle(cx + 24, cy, cx + 12, cy - 8, cx + 12, cy + 8);
     g.fillRect(cx - 2, cy - 5, 4, 10);
+    if (input.deferBanner === true && input.showRoadHint !== false) {
+      const r = ONBOARDING_ROAD_HINT_RECT;
+      g.fillStyle(c.bannerFill, 0.92);
+      g.fillRect(r.x, r.y, r.w, r.h);
+      drawRectBorder(g, r.x, r.y, r.w, r.h, 1.5, chevronColor, clamp(0.95 + 0.05 * accentMix, 0.95, 1));
+    }
     return;
   }
 
@@ -267,11 +279,7 @@ export function drawTouchCoolPad(g: GraphicsLike, input: TouchCoolPadRenderInput
 
   const fillW = stripW * heat;
   if (fillW > 0.5) {
-    const heatColor = input.overheated
-      ? c.coolPadHeatOverheat
-      : heat >= REDLINE_MIN_RATIO
-        ? c.coolPadHeatRedline
-        : c.coolPadHeatNormal;
+    const heatColor = input.overheated ? c.coolPadHeatOverheat : input.cryoInversion === true ? (input.inRedlineZone === true ? c.coolPadHeatCryo : c.coolPadHeatNormal) : (input.inRedlineZone ?? heat >= REDLINE_MIN_RATIO) ? c.coolPadHeatRedline : c.coolPadHeatNormal;
     g.fillStyle(heatColor, 0.96);
     g.fillRect(stripX, stripY, fillW, 4);
   }
@@ -281,19 +289,12 @@ export function drawTouchCoolPad(g: GraphicsLike, input: TouchCoolPadRenderInput
  * Renders an upward contact diamond + 3 vertical guide ticks connecting the raw touch fingertip
  * to the offset aim reticle, strictly clamped inside logical 540x960 bounds.
  */
-export function drawTouchAimTether(
-  g: GraphicsLike,
-  finger: TouchAimFingerSnapshot | null,
-  flashEnabled: boolean,
-  flashIntensity: number,
-): void {
+export function drawTouchAimTether(g: GraphicsLike, finger: TouchAimFingerSnapshot | null, flashEnabled: boolean, flashIntensity: number): void {
   if (
     finger === null ||
     !Number.isFinite(finger.x) || !Number.isFinite(finger.y) ||
     !Number.isFinite(finger.aimX) || !Number.isFinite(finger.aimY)
-  ) {
-    return;
-  }
+  ) return;
 
   const c = ONBOARDING_TOUCH_COLORS;
   const effFlash = effectiveFlash(flashEnabled, flashIntensity);

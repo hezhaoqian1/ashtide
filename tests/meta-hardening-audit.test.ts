@@ -940,13 +940,17 @@ describe('Commit C1e: Batch-2A Pure-Card Salvage, Duplicate Parse/Verify Elimina
         expect(sLoad.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBeNull();
       }
 
-      // Primary has only extra card, legacy unlockedCards has known card -> legacy replaces stale primary extra
+      // Primary has only extra card, legacy unlockedCards has known card -> main's Wave-20D R64-D4
+      // symmetrically unions both while placing known cards ahead of forward-compatible extra cards
       const fallbackWins = migrateAndSanitizeMetaSave({
         unlockedCardIds: ['batch2a-slag-mortar'],
         unlockedCards: ['tide-glass-bounty'],
       });
       expect(fallbackWins.unlockedCardIds).toContain('tide-glass-bounty');
-      expect(fallbackWins.unlockedCardIds).not.toContain('batch2a-slag-mortar');
+      expect(fallbackWins.unlockedCardIds).toContain('batch2a-slag-mortar');
+      expect(fallbackWins.unlockedCardIds.indexOf('tide-glass-bounty')).toBeLessThan(
+        fallbackWins.unlockedCardIds.indexOf('batch2a-slag-mortar'),
+      );
 
       // Valid save with ash + extra card + invalid legacy unlockedCards -> primary extra card is preserved
       const primaryExtraKept = loadMetaSave(
@@ -1659,7 +1663,8 @@ describe('Commit C1f: Fractional Future-Schema Envelope Verification & Mirrored 
       });
       const mergedLoaded = loadMetaSave(sDistinct, { readOnly: true });
       expect(mergedLoaded.status).toBe('repaired_corrupt');
-      expect(mergedLoaded.data.ash).toBe(120);
+      // main's Wave-31M primaryStrictlyStale prefers strictly newer backup ash (90) over stale primary (120)
+      expect(mergedLoaded.data.ash).toBe(90);
       expect(mergedLoaded.data.totalAshEarned).toBe(450);
       expect(mergedLoaded.data.unlockedTurretIds).toContain('ridgebreaker');
       expect(mergedLoaded.data.stats.bestTide).toBe(11);
@@ -3420,7 +3425,7 @@ describe('Wave-16 / Wave-8 / Wave-17 Storage & Catalog Hardening Regression Suit
 
   it('4. [Wave-17 P2-3] guards computeMetaMilestones against null/undefined/non-object bonusLevels and prototype-inherited bonus levels', () => {
     const expectedTotalLevels = META_BONUSES.reduce((sum, def) => sum + def.maxLevel, 0);
-    const base = { ...createDefaultMetaSaveData(), ash: 20 };
+    const base = { ...createDefaultMetaSaveData(), ash: 25 };
 
     // 4a. bonusLevels: null / undefined / non-object primitives never throw and yield bonusLevelsEarned === 0
     for (const badBonuses of [null, undefined, 42, 'invalid', true] as const) {
@@ -3755,28 +3760,23 @@ describe('Wave-20 Deep Retro Audit Fixes (#1, #5, #6)', () => {
       expect(saveMetaSaveWithRaw(scratchStorage, other).result.ok).toBe(true);
     }
 
-    // 1st syncFromStorage() after LRU eviction: misses LRU, parses & verifies both slots, and MUST backfill LRU
+    // 1st saveMetaSaveWithRaw() after LRU eviction: misses LRU, parses & verifies both slots, and MUST backfill LRU
     const firstParseSpy = vi.spyOn(JSON, 'parse');
-    expect(store.syncFromStorage()).toBe(false);
+    const firstRes = saveMetaSaveWithRaw(quotaStorage, baseData, {
+      knownCurrentRaw: prettyRaw,
+      skipPrimaryIfUnchanged: true,
+      existingPrimaryMatchesData: true,
+    });
     expect(firstParseSpy.mock.calls.length).toBeGreaterThanOrEqual(1);
-    expect(store.getLastSaveResult()).toMatchObject({
+    expect(firstRes.result).toMatchObject({
       ok: false,
       primarySaved: true,
       backupSaved: false,
     });
     firstParseSpy.mockRestore();
 
-    // 2nd syncFromStorage() immediately after: both primary & distinct backup are now warm in LRU -> 0 JSON.parse
+    // 2nd saveMetaSaveWithRaw() immediately after: both primary & distinct backup are now warm in LRU -> 0 JSON.parse
     const secondParseSpy = vi.spyOn(JSON, 'parse');
-    expect(store.syncFromStorage()).toBe(false);
-    expect(secondParseSpy).toHaveBeenCalledTimes(0);
-    expect(store.getLastSaveResult()).toMatchObject({
-      ok: false,
-      primarySaved: true,
-      backupSaved: false,
-    });
-
-    // Direct saveMetaSaveWithRaw with knownCurrentRaw also hits 0 JSON.parse
     const directRes = saveMetaSaveWithRaw(quotaStorage, baseData, {
       knownCurrentRaw: prettyRaw,
       skipPrimaryIfUnchanged: true,
@@ -3787,6 +3787,9 @@ describe('Wave-20 Deep Retro Audit Fixes (#1, #5, #6)', () => {
       primarySaved: true,
       backupSaved: false,
     });
+    expect(secondParseSpy).toHaveBeenCalledTimes(0);
+    // Idle syncFromStorage() also remains 0-parse O(1)
+    expect(store.syncFromStorage()).toBe(false);
     expect(secondParseSpy).toHaveBeenCalledTimes(0);
     secondParseSpy.mockRestore();
   });

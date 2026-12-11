@@ -1566,8 +1566,8 @@ describe('U1b Scene UX Integration (src/game/AshtideScene.ts)', () => {
       const exactBonusStorage = createMemoryStorage();
       saveMetaSave(exactBonusStorage, {
         ...base,
-        ash: 15, // exact cost of hull_reinforce Lv.1 -> leaves 0 Ash (affordableCount === 0)
-        totalAshEarned: 15,
+        ash: 20, // exact cost of hull_reinforce Lv.1 -> leaves 0 Ash (affordableCount === 0)
+        totalAshEarned: 20,
       });
       mockWin.localStorage = exactBonusStorage;
 
@@ -1581,7 +1581,7 @@ describe('U1b Scene UX Integration (src/game/AshtideScene.ts)', () => {
       sb.openArmory();
 
       const hullEntry = exactBonusScene.getMetaStore().getCatalogSnapshot().bonuses[0]!;
-      expect(hullEntry.nextCost).toBe(15);
+      expect(hullEntry.nextCost).toBe(20);
       sb.handleArmoryBonusAction(hullEntry, 0);
       expect(exactBonusScene.getMetaStore().getState().ash).toBe(0);
       expect(sb.armoryNotice).toContain('已强化');
@@ -1651,7 +1651,7 @@ describe('U1b Scene UX Integration (src/game/AshtideScene.ts)', () => {
     expect(docListeners.get('visibilitychange')?.size ?? 0).toBe(1);
 
     // 4a. Queue a mutation under QuotaExceededError -> recover quota -> visibilitychange(hidden) flushes cleanly!
-    const hullRes = scene.getMetaStore().purchaseBonus('hull_reinforce'); // -15 -> 185 in RAM
+    const hullRes = scene.getMetaStore().purchaseBonus('hull_reinforce'); // -20 -> 180 in RAM
     expect(hullRes.ok).toBe(true);
     expect(scene.getMetaStore().getLastSaveResult().ok).toBe(false);
     expect(loadMetaSave(backing).data.bonusLevels.hull_reinforce).toBe(0);
@@ -1666,7 +1666,7 @@ describe('U1b Scene UX Integration (src/game/AshtideScene.ts)', () => {
     expect(s.pointerDownLeft).toBe(false);
     expect(scene.getMetaStore().getLastSaveResult().ok).toBe(true);
     expect(loadMetaSave(backing).data.bonusLevels.hull_reinforce).toBe(1);
-    expect(loadMetaSave(backing).data.ash).toBe(185);
+    expect(loadMetaSave(backing).data.ash).toBe(180);
 
     // 4b. Queue another mutation under QuotaExceededError -> recover quota -> pagehide flushes cleanly!
     blockWrites = true;
@@ -1675,7 +1675,7 @@ describe('U1b Scene UX Integration (src/game/AshtideScene.ts)', () => {
     expect(barrelRes.costSpent).toBeGreaterThan(0);
     expect(scene.getMetaStore().getLastSaveResult().ok).toBe(false);
     expect(loadMetaSave(backing).data.bonusLevels.barrel_calibration).toBe(0);
-    expect(loadMetaSave(backing).data.ash).toBe(185);
+    expect(loadMetaSave(backing).data.ash).toBe(180);
 
     blockWrites = false;
     s.pointerDownLeft = true;
@@ -1685,7 +1685,7 @@ describe('U1b Scene UX Integration (src/game/AshtideScene.ts)', () => {
     expect(s.pointerDownLeft).toBe(false);
     expect(scene.getMetaStore().getLastSaveResult().ok).toBe(true);
     expect(loadMetaSave(backing).data.bonusLevels.barrel_calibration).toBe(1);
-    expect(loadMetaSave(backing).data.ash).toBe(185 - barrelRes.costSpent);
+    expect(loadMetaSave(backing).data.ash).toBe(180 - barrelRes.costSpent);
 
     // 4c. Healthy state (isMetaSaveFailed() === false): pagehide resets held inputs with ZERO disk writes & 0 revision bumps
     const revHealthy = s.metaStoreRevision;
@@ -3598,11 +3598,11 @@ describe('U1b Scene UX Integration (src/game/AshtideScene.ts)', () => {
       blockWrites = false;
       saveMetaSave(backing, { ...bootData, ash: 420, totalAshEarned: 420 });
 
-      // Press [Esc] -> MUST sync Tab B ash=420 (reconciled with pending -15 bonus -> 405) & clear saveFailed,
+      // Press [Esc] -> MUST sync Tab B ash=420 (reconciled with pending -20 bonus -> 400) & clear saveFailed,
       // yet NOT falsely acknowledge recovery badge
       s.keysByCode.get(27)?.emit('down', {}, { repeat: false });
       expect(s.armoryOpen).toBe(false);
-      expect(scene.getMetaStore().getState().ash).toBe(405);
+      expect(scene.getMetaStore().getState().ash).toBe(400);
       expect(scene.getMetaStore().getState().bonusLevels.hull_reinforce).toBe(1);
       expect(scene.getMetaStore().getLastSaveResult().ok).toBe(true);
       expect(s.latchedBootSaveStatus).toBe('recovered_from_backup');
@@ -3737,7 +3737,7 @@ describe('U1b Scene UX Integration (src/game/AshtideScene.ts)', () => {
       s.keysByCode.get(13)?.emit('down', {}, { repeat: false });
       expect(s.armoryOpen).toBe(true);
       expect(s.armoryMidRunRestartArmed).toBe(true);
-      expect(scene.getMetaStore().getState().ash).toBe(495);
+      expect(scene.getMetaStore().getState().ash).toBe(490);
       expect(scene.getMetaStore().getState().bonusLevels.hull_reinforce).toBe(1);
       expect(scene.getMetaStore().getLastSaveResult().ok).toBe(true);
       expect(s.bootRecoveryBadgeVisibleInArmorySession).toBe(false);
@@ -3864,7 +3864,7 @@ describe('U1b Scene UX Integration (src/game/AshtideScene.ts)', () => {
 
       s.keysByCode.get(13)?.emit('down', {}, { repeat: false });
       expect(s.armoryOpen).toBe(false);
-      expect(scene.getMetaStore().getState().ash).toBe(305);
+      expect(scene.getMetaStore().getState().ash).toBe(300);
       expect(scene.getMetaStore().getLastSaveResult().ok).toBe(true);
       expect(s.lastAcknowledgedRecoverySeq).toBe(0);
       expect(s.latchedBootSaveStatus).toBe('recovered_from_backup');
@@ -4056,7 +4056,7 @@ describe('U1b Scene UX Integration (src/game/AshtideScene.ts)', () => {
       });
       s.handleArmoryCardAction(staleUnlockedEntry, 0);
       expect(store.getState().unlockedCardIds).not.toContain(unlockableCard.id);
-      expect(s.armoryNotice).toContain(`灰烬不足（需 ${unlockableCard.cost}）`);
+      expect(s.armoryNotice).toContain(`灰烬不足（还差 ${unlockableCard.cost} / 需 ${unlockableCard.cost}）`);
       expect(s.armoryNotice).not.toContain('已入池');
 
       // Case 2: Live card is locked with 300 Ash while stale snapshot claims unlocked=true -> MUST purchase!
@@ -4107,7 +4107,7 @@ describe('U1b Scene UX Integration (src/game/AshtideScene.ts)', () => {
         cost: 999,
       };
       s.handleArmoryCardAction(staleWrongCostEntry, 2);
-      expect(s.armoryNotice).toContain(`灰烬不足（需 ${thirdCard.cost}）`);
+      expect(s.armoryNotice).toContain(`灰烬不足（还差 ${thirdCard.cost} / 需 ${thirdCard.cost}）`);
       expect(s.armoryNotice).not.toContain('999');
 
       s.events.emit('shutdown');
@@ -4167,7 +4167,7 @@ describe('U1b Scene UX Integration (src/game/AshtideScene.ts)', () => {
       });
       s.handleArmoryBonusAction(staleMaxedBonus, 0);
       expect(store.getState().bonusLevels.hull_reinforce).toBe(4);
-      expect(s.armoryNotice).toBe(`灰烬不足：升级 ${staleMaxedBonus.name} 需要 ${lv4Cost} 灰烬`);
+      expect(s.armoryNotice).toBe(`灰烬不足（还差 ${lv4Cost} / 需 ${lv4Cost}）：升级 ${staleMaxedBonus.name}`);
 
       // Case 2: Stale entry says isMaxed=true while live bonus is Lv.4 with sufficient Ash -> MUST upgrade to Lv.5!
       saveMetaSave(backing, {
@@ -4620,6 +4620,124 @@ describe('U1b Scene UX Integration (src/game/AshtideScene.ts)', () => {
     expect(s.preStepLaw3HotBeforeTick).toBe(false);
     expect(s.handledHitAudioEventsScratch.length).toBe(0);
     expect(s.handledTurretHitAudioEventsScratch.length).toBe(0);
+
+    s.events.emit('shutdown');
+  });
+
+  it('24a. [Merge R1 P1-1] Blocks Showcase equip_and_launch and handleAlreadyUnlockedInShowcase under future_version_conflict without calling store.selectTurret()', () => {
+    type ShowcaseFutureAccess = U1bSceneAccess & {
+      stepTurretShowcase: (delta: number) => void;
+      openTurretShowcase: (turretId: string, mode: 'unlock' | 'preview', applyLock?: boolean) => void;
+      handleShowcaseLaunchAction: (fromPointerClick: boolean, allowAck?: boolean) => void;
+      handleAlreadyUnlockedInShowcase: (store: ReturnType<AshtideScene['getMetaStore']>, turretId: string, def: unknown) => void;
+      turretShowcase: { isOpen: () => boolean };
+    };
+
+    const backing = createMemoryStorage();
+    const base = createDefaultMetaSaveData();
+    saveMetaSave(backing, {
+      ...base,
+      ash: 300,
+      totalAshEarned: 300,
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      selectedTurretId: 'ashrain',
+    });
+    mockWin.localStorage = backing;
+
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as ShowcaseFutureAccess;
+    const store = scene.getMetaStore();
+
+    // Open Armory + Showcase preview on unlocked non-selected turret 'ridgebreaker'
+    s.sim.phase = 'defeat';
+    s.openArmory(0);
+    s.openTurretShowcase('ridgebreaker', 'preview', false);
+    expect(s.turretShowcase.isOpen()).toBe(true);
+
+    // Another tab writes v99 future save -> enter future_version_conflict
+    const v99Payload = { ...createDefaultMetaSaveData(), schemaVersion: 99, ash: 500, totalAshEarned: 500 };
+    const v99Raw = JSON.stringify({ v: 99, checksum: computeMetaChecksum(v99Payload), payload: v99Payload });
+    backing.setItem(META_SAVE_KEY, v99Raw);
+    backing.setItem(META_SAVE_BACKUP_KEY, v99Raw);
+    store.syncFromStorage();
+    expect(store.hasExternalFutureVersionConflict()).toBe(true);
+
+    const selectSpy = vi.spyOn(store, 'selectTurret');
+    s.handleShowcaseLaunchAction(true, true);
+    expect(selectSpy).not.toHaveBeenCalled();
+    expect(store.getState().selectedTurretId).toBe('ashrain');
+    expect(s.armoryOpen).toBe(true);
+    expect(s.turretShowcase.isOpen()).toBe(true);
+    expect(s.armoryNotice).toBe(ARMORY_FUTURE_VERSION_READONLY_NOTICE);
+
+    // Also verify handleAlreadyUnlockedInShowcase cross-tab race path never calls selectTurret under v99 conflict
+    const ridgeDef = store.getCatalogSnapshot().turrets.find((t) => t.id === 'ridgebreaker')!.def;
+    s.armoryNotice = '';
+    s.handleAlreadyUnlockedInShowcase(store, 'ridgebreaker', ridgeDef);
+    expect(selectSpy).not.toHaveBeenCalled();
+    expect(store.getState().selectedTurretId).toBe('ashrain');
+    expect(s.armoryNotice).toBe(ARMORY_FUTURE_VERSION_READONLY_NOTICE);
+
+    selectSpy.mockRestore();
+    s.events.emit('shutdown');
+  });
+
+  it('24b. [Merge R1 P1-2] Single-slot boot SecurityError recovery with unchanged disk does NOT bump lastRecoveredLoadStatusSeq or re-toast after Armory ack', () => {
+    const backing = createMemoryStorage();
+    const validData = migrateAndSanitizeMetaSave({
+      ash: 190,
+      totalAshEarned: 190,
+      selectedTurretId: 'ashrain',
+      unlockedTurretIds: ['ashrain'],
+    });
+    // Disk has corrupt primary + valid backup; at boot, reading primary throws transient SecurityError
+    backing.setItem(META_SAVE_KEY, '{corrupt_primary_on_disk');
+    backing.setItem(META_SAVE_BACKUP_KEY, JSON.stringify(createMetaSaveEnvelope(validData)));
+
+    let failPrimaryRead = true;
+    mockWin.localStorage = {
+      getItem: (k) => {
+        if (failPrimaryRead && k === META_SAVE_KEY) {
+          throw new DOMException('Transient SecurityError', 'SecurityError');
+        }
+        return backing.getItem(k);
+      },
+      setItem: (k, v) => backing.setItem(k, v),
+      removeItem: (k) => backing.removeItem(k),
+    };
+
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as U1bSceneAccess;
+    const store = scene.getMetaStore();
+
+    // Boot recovered from .bak with partial readError (seq === 1) -> boot toast fired
+    expect(store.getLastRecoveredLoadStatus()).toBe('recovered_from_backup');
+    expect(store.getLastRecoveredLoadStatusSeq()).toBe(1);
+    expect(s.a11yToastLabel.visible).toBe(true);
+
+    // Dismiss boot toast (seq=1) -> primary read recovers with disk completely unchanged
+    // MUST NOT bump seq (1 -> 2) or re-fire duplicate toast!
+    s.a11yToastMs = 0;
+    s.a11yToastLabel.setVisible(false);
+
+    failPrimaryRead = false;
+    store.syncFromStorage();
+    expect(store.getLastRecoveredLoadStatus()).toBe('recovered_from_backup');
+    expect(store.getLastRecoveredLoadStatusSeq()).toBe(1);
+    expect(store.getLastSaveResult().ok).toBe(true);
+    expect(s.a11yToastLabel.visible).toBe(false);
+    expect(s.a11yToastMs).toBe(0);
+
+    // Opening, rendering, and closing Armory now cleanly acknowledges seq=1
+    s.sim.phase = 'combat';
+    s.openArmory(0);
+    s.renderOverlays();
+    expect(s.armoryHeaderAsh.text).toContain('已从备份恢复');
+    s.closeArmoryResumeRun(false);
+    expect(s.latchedBootSaveStatus).toBeNull();
+    expect(s.bootRecoveryStatusAcknowledged).toBe(true);
 
     s.events.emit('shutdown');
   });

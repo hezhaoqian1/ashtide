@@ -1,5 +1,6 @@
-import { TIDEBRINGER_BY_ID } from '../data/tidebringers';
-import type { TidebringerId } from '../data/types';
+import { TIDEBRINGER_BY_ID, getTidebringerWarningLeadTicks } from '../data/tidebringers';
+import type { TidebringerId, TidebringerRuleOverride } from '../data/types';
+import { BOSS_ENGAGE_Y } from '../sim/constants';
 import { clamp, clamp01, sanitizeDtMs, type AccessibilitySettings } from './config';
 import { getTidebringerFormProfile, getTidebringerVisualBundle } from './tidebringerRegistry';
 
@@ -52,10 +53,14 @@ export const BOSS_BAR_PANEL_Y = 66;
 export const BOSS_BAR_PANEL_H = 42;
 /** Combined bottom edge of top HUD + Boss HP bar panel (66 + 42 = 108). */
 export const DEFAULT_BOSS_TOP_CLEAR_Y = BOSS_BAR_PANEL_Y + BOSS_BAR_PANEL_H;
+/** Combined bottom edge of top HUD + Boss HP bar + live Law Badge for rule-override Bosses (130px). */
+export const DEFAULT_RULE_OVERRIDE_BOSS_TOP_CLEAR_Y = 130;
 /** Starting simY where walk-in entryProgress begins climbing from 0. */
 export const BOSS_WALK_IN_START_Y = 24;
 /** Target simY where a 44px-radius Boss is completely clear below the Boss HP bar (108 + 44 = 152). */
 export const BOSS_WALK_IN_FULL_FRAME_Y = DEFAULT_BOSS_TOP_CLEAR_Y + BOSS_MIN_VISUAL_RADIUS;
+/** Walk-in fraction (`(simY + r) / (engageY + r)`) at which the Top Boss HP Bar begins smoothly fading in (0.60 -> 1.0). */
+export const BOSS_BAR_WALK_IN_FADE_START = 0.6;
 
 /** Reference surface colors used for contrast-safe rendering. */
 export const BOSS_ASPHALT_HEX = 0x25282f;
@@ -78,6 +83,17 @@ export const PHASE_FLASH_STEADY_ALPHA = 0.55;
 export const PHASE_CALLOUT_DURATION_MS = 1400;
 export const SHATTERED_NOTCH_BURST_MS = 750;
 
+/** T20 Ashencrown imminent law-switch pre-warning lead windows & WCAG-safe palette constants. */
+export const ASHENCROWN_LAW_CYCLE_WARN_SEC = 1.5;
+export const ASHENCROWN_LAW_CYCLE_WARN_TICKS = Math.round(
+  ASHENCROWN_LAW_CYCLE_WARN_SEC * BOSS_SIM_TICK_RATE,
+);
+export const ASHENCROWN_LAW_THRESHOLD_WARN_MARGIN = 0.06;
+export const ASHENCROWN_LAW_TELEGRAPH_BACKING_HEX = 0x0d1015;
+export const ASHENCROWN_LAW_TELEGRAPH_BACKING_ALPHA = 0.85;
+/** Strictly below 2.0 Hz (WCAG 2.1 SC 2.3.1 safe) gentle highlight pulse. */
+export const ASHENCROWN_LAW_TELEGRAPH_PULSE_HZ = 1.4;
+
 /** Visual corridor parting geometry for non-boss grunts. */
 export const PARTING_MAX_OFFSET_PX = 58;
 export const PARTING_CORRIDOR_HALF_WIDTH = 110;
@@ -92,8 +108,81 @@ const BREACHFANG_SUBTITLE = '熔牙高频冲锋 · 趁蓄力前摇红线集火�
 const ASHENCROWN_SUBTITLE = '终潮降临 · 三律改写全局规则';
 const GENERIC_BOSS_SUBTITLE = '重甲执潮单位压境 · 清理中路防线';
 const EMPTY_NOTCHES: readonly number[] = [];
+const MAX_PENDING_INCOMING_SHIFTS = 4;
+
+interface MutablePendingIncomingShift {
+  bossId: number | null;
+  fromForm: BossFormIndex;
+  toForm: BossFormIndex;
+  tidebringerId: string | undefined;
+  seq: number;
+}
 
 export type BossFormIndex = 1 | 2 | 3;
+export type AshencrownLawKind = TidebringerRuleOverride['kind'];
+export type AshencrownLawImminentReason = 'cycle' | 'threshold';
+
+export interface AshencrownLawTelegraphInput {
+  readonly tidebringerId?: TidebringerId | string;
+  readonly formIndex: number;
+  readonly hpRatio: number;
+  readonly bossAlive?: boolean;
+  readonly isEntering?: boolean;
+  readonly phaseTransitionTicks?: number;
+  readonly lawCycleTicksLeft?: number;
+  readonly lawCycleRemainingSec?: number;
+  readonly nextLawKind?: AshencrownLawKind | null;
+}
+
+export interface MutableAshencrownLawTelegraphInput {
+  tidebringerId: TidebringerId | string | undefined;
+  formIndex: number;
+  hpRatio: number;
+  bossAlive: boolean;
+  isEntering: boolean;
+  phaseTransitionTicks: number;
+  lawCycleTicksLeft: number | undefined;
+  lawCycleRemainingSec: number | undefined;
+  nextLawKind: AshencrownLawKind | null;
+}
+
+export interface AshencrownLawTelegraphState {
+  active: boolean;
+  imminentLawKind: AshencrownLawKind | null;
+  imminentLawIndex: BossFormIndex | null;
+  imminentReason: AshencrownLawImminentReason | null;
+  urgency01: number;
+  remainingSec: number | null;
+  thresholdRatio: number | null;
+  hpMarginRatio: number | null;
+  nextLawLabel: string;
+  calloutText: string;
+  badgeTagText: string;
+}
+
+export interface AshencrownLawTelegraphToneOptions {
+  readonly flashEnabled: boolean;
+  readonly flashIntensity: number;
+  readonly reducedMotion?: boolean;
+  readonly highContrast?: boolean;
+}
+
+export interface MutableAshencrownLawTelegraphToneOptions {
+  flashEnabled: boolean;
+  flashIntensity: number;
+  reducedMotion: boolean;
+  highContrast: boolean;
+}
+
+export interface AshencrownLawTelegraphTone {
+  backingColor: number;
+  backingAlpha: number;
+  accentColor: number;
+  accentAlpha: number;
+  textColorCss: string;
+  isSteady: boolean;
+  pulse01: number;
+}
 
 export interface BossPendingSpawnSpecInput {
   readonly isBoss?: boolean;
@@ -121,6 +210,10 @@ export interface BossSnapshot {
   readonly tidebringerId?: TidebringerId | string;
   readonly telegraphKind?: 'heat_flare' | 'lunge_surge' | 'ranged_barrage' | null;
   readonly phaseTransitionTicks?: number;
+  readonly entranceComplete?: boolean;
+  readonly activeRuleOverride?: TidebringerRuleOverride | null;
+  readonly lawCycleTicksLeft?: number;
+  readonly nextLawKind?: AshencrownLawKind | null;
 }
 
 export interface BossPresentationInput {
@@ -128,16 +221,20 @@ export interface BossPresentationInput {
   readonly tideTick: number;
   readonly pendingSpawns: readonly BossPendingSpawnInput[];
   readonly activeBoss: BossSnapshot | null;
+  readonly enteringBoss?: BossSnapshot | null;
   readonly visualTimeMs?: number;
   readonly dtMs?: number;
   readonly flashEnabled?: boolean;
   readonly flashIntensity?: number;
+  readonly reducedMotion?: boolean;
   readonly roadLeft?: number;
   readonly roadRight?: number;
   readonly topHudBottomY?: number;
 }
 
-export type BossFlashAccessibility = Pick<AccessibilitySettings, 'flashEnabled' | 'flashIntensity'>;
+export type BossFlashAccessibility = Pick<AccessibilitySettings, 'flashEnabled' | 'flashIntensity'> & {
+  readonly reducedMotion?: boolean;
+};
 
 export interface BossFormVisualProfile {
   readonly formIndex: BossFormIndex;
@@ -150,6 +247,19 @@ export interface BossFormVisualProfile {
   readonly coreColor: number;
   readonly shieldColor: number;
   readonly flashBurstColor: number;
+}
+
+export interface MutableBossFormVisualProfile {
+  formIndex: BossFormIndex;
+  phaseBanner: string;
+  phaseCallout: string;
+  barFill: number;
+  barTrim: number;
+  hullFill: number;
+  hullRim: number;
+  coreColor: number;
+  shieldColor: number;
+  flashBurstColor: number;
 }
 
 export interface BossWalkInLayout {
@@ -221,6 +331,7 @@ export interface BossBarState {
   justShiftedPhase: boolean;
   shatteredNotchRatio: number | null;
   shatteredNotchAlpha: number;
+  readonly lawTelegraph: AshencrownLawTelegraphState;
 }
 
 export interface BossPresentationState {
@@ -311,17 +422,28 @@ const ROMAN_PREFIXES: readonly [string, string, string] = ['Ⅰ', 'Ⅱ', 'Ⅲ'];
 const CN_FORM_PREFIXES: readonly [string, string, string] = ['形态一', '形态二', '形态三'];
 
 // Precompute data-driven notch ratios, labels, callouts, and form visual profiles once at module load (zero 60Hz allocations).
-const NOTCHES_BY_TIDEBRINGER_ID: Record<string, readonly number[]> = {};
-const FORM_LABELS_BY_TIDEBRINGER_ID: Record<string, readonly [string, string, string]> = {};
-const PHASE_CALLOUTS_BY_TIDEBRINGER_ID: Record<string, readonly [string, string, string]> = {};
+// Null-prototype records ensure prototype-chain keys (`toString`, `constructor`, `valueOf`, `hasOwnProperty`, `__proto__`)
+// never resolve to inherited Object.prototype members.
+const NOTCHES_BY_TIDEBRINGER_ID: Record<string, readonly number[]> = Object.create(null) as Record<
+  string,
+  readonly number[]
+>;
+const HAS_RULE_OVERRIDE_BY_TIDEBRINGER_ID: Record<string, boolean> = Object.create(null) as Record<
+  string,
+  boolean
+>;
+const FORM_LABELS_BY_TIDEBRINGER_ID: Record<string, readonly [string, string, string]> =
+  Object.create(null) as Record<string, readonly [string, string, string]>;
+const PHASE_CALLOUTS_BY_TIDEBRINGER_ID: Record<string, readonly [string, string, string]> =
+  Object.create(null) as Record<string, readonly [string, string, string]>;
 const FORM_PROFILES_FLASH_BY_ID: Record<
   string,
   Readonly<Record<BossFormIndex, BossFormVisualProfile>>
-> = {};
+> = Object.create(null) as Record<string, Readonly<Record<BossFormIndex, BossFormVisualProfile>>>;
 const FORM_PROFILES_STEADY_BY_ID: Record<
   string,
   Readonly<Record<BossFormIndex, BossFormVisualProfile>>
-> = {};
+> = Object.create(null) as Record<string, Readonly<Record<BossFormIndex, BossFormVisualProfile>>>;
 const BOSS_NAME_SUFFIXES = [GENERIC_BOSS_TITLE, '铸潮者', '冲潮者'] as const;
 
 for (const id of Object.keys(TIDEBRINGER_BY_ID) as TidebringerId[]) {
@@ -334,6 +456,9 @@ for (const id of Object.keys(TIDEBRINGER_BY_ID) as TidebringerId[]) {
     }
   }
   NOTCHES_BY_TIDEBRINGER_ID[id] = notches;
+  HAS_RULE_OVERRIDE_BY_TIDEBRINGER_ID[id] = def.phases.some(
+    (phase) => phase?.ruleOverride !== undefined,
+  );
 
   const p0 = def.phases[0].name;
   const p1 = def.phases[1].name;
@@ -353,22 +478,570 @@ for (const id of Object.keys(TIDEBRINGER_BY_ID) as TidebringerId[]) {
     FORM_PROFILES_FLASH_BY_ID[id] = FORM_PROFILES_FLASH;
     FORM_PROFILES_STEADY_BY_ID[id] = FORM_PROFILES_STEADY;
   } else {
-    const bundle = getTidebringerVisualBundle(def.tideNumber, id);
+    const visualBundle = getTidebringerVisualBundle(def.tideNumber, id);
     FORM_PROFILES_FLASH_BY_ID[id] = Object.freeze<Record<BossFormIndex, BossFormVisualProfile>>({
-      1: getTidebringerFormProfile(bundle, 1, true, p0),
-      2: getTidebringerFormProfile(bundle, 2, true, p1),
-      3: getTidebringerFormProfile(bundle, 3, true, p2),
+      1: getTidebringerFormProfile(visualBundle, 1, true, p0),
+      2: getTidebringerFormProfile(visualBundle, 2, true, p1),
+      3: getTidebringerFormProfile(visualBundle, 3, true, p2),
     });
     FORM_PROFILES_STEADY_BY_ID[id] = Object.freeze<Record<BossFormIndex, BossFormVisualProfile>>({
-      1: getTidebringerFormProfile(bundle, 1, false, p0),
-      2: getTidebringerFormProfile(bundle, 2, false, p1),
-      3: getTidebringerFormProfile(bundle, 3, false, p2),
+      1: getTidebringerFormProfile(visualBundle, 1, false, p0),
+      2: getTidebringerFormProfile(visualBundle, 2, false, p1),
+      3: getTidebringerFormProfile(visualBundle, 3, false, p2),
     });
   }
 }
 
 const DEFAULT_TIDEBRINGER_NOTCHES: readonly number[] =
   NOTCHES_BY_TIDEBRINGER_ID['tidebringer-ironspine'] ?? [0.65, 0.3];
+
+interface PrecomputedAshencrownLawMeta {
+  readonly index: BossFormIndex;
+  readonly kind: AshencrownLawKind;
+  readonly label: string;
+  readonly cycleCallout: string;
+  readonly thresholdCallout: string;
+  readonly cycleBadgeTag: string;
+  readonly thresholdBadgeTag: string;
+  readonly steadyHex: number;
+  readonly flashPeakHex: number;
+  readonly highContrastHex: number;
+  readonly steadyAlpha: number;
+  readonly flashAlphaSpan: number;
+  readonly steadyTextCss: string;
+  readonly flashTextCss: string;
+}
+
+const ASHENCROWN_LAW_PALETTE: Readonly<
+  Record<
+    AshencrownLawKind,
+    Pick<
+      PrecomputedAshencrownLawMeta,
+      | 'steadyHex'
+      | 'flashPeakHex'
+      | 'highContrastHex'
+      | 'steadyAlpha'
+      | 'flashAlphaSpan'
+      | 'steadyTextCss'
+      | 'flashTextCss'
+    >
+  >
+> = {
+  thermal_suppression: {
+    steadyHex: 0x5ea3cc,
+    flashPeakHex: 0x7dd3fc,
+    highContrastHex: 0x93c5fd,
+    steadyAlpha: 0.82,
+    flashAlphaSpan: 0.14,
+    steadyTextCss: '#9ccce3',
+    flashTextCss: '#e0f2fe',
+  },
+  swarm_tempo_surge: {
+    steadyHex: 0xd99a24,
+    flashPeakHex: 0xfbbf24,
+    highContrastHex: 0xfde047,
+    steadyAlpha: 0.84,
+    flashAlphaSpan: 0.12,
+    steadyTextCss: '#e0c98a',
+    flashTextCss: '#fef3c7',
+  },
+  redline_brinkmanship: {
+    steadyHex: 0xe8677a,
+    flashPeakHex: 0xfb7185,
+    highContrastHex: 0xfda4af,
+    steadyAlpha: 0.86,
+    flashAlphaSpan: 0.1,
+    steadyTextCss: '#e5aeb6',
+    flashTextCss: '#ffe4e6',
+  },
+};
+
+const ASHENCROWN_LAW_META_BY_INDEX: Readonly<Record<BossFormIndex, PrecomputedAshencrownLawMeta>> =
+  (() => {
+    const def = TIDEBRINGER_BY_ID['tidebringer-ashencrown'];
+    const build = (idx: BossFormIndex, fallbackKind: AshencrownLawKind, fallbackLabel: string): PrecomputedAshencrownLawMeta => {
+      const rule = def.phases[idx - 1]?.ruleOverride;
+      const kind = rule?.kind ?? fallbackKind;
+      const label = rule?.label ?? fallbackLabel;
+      const pal = ASHENCROWN_LAW_PALETTE[kind];
+      return {
+        index: idx,
+        kind,
+        label,
+        cycleCallout: `即将换律 · ${label}`,
+        thresholdCallout: `临近变相 · ${label}`,
+        cycleBadgeTag: `[即将换律 · ${label}]`,
+        thresholdBadgeTag: `[临近变相 · ${label}]`,
+        ...pal,
+      };
+    };
+    return {
+      1: build(1, 'thermal_suppression', '热律封锁'),
+      2: build(2, 'swarm_tempo_surge', '灰潮沸腾'),
+      3: build(3, 'redline_brinkmanship', '红线死斗'),
+    };
+  })();
+
+const ASHENCROWN_LAW_META_BY_KIND: Readonly<Record<AshencrownLawKind, PrecomputedAshencrownLawMeta>> = {
+  thermal_suppression: ASHENCROWN_LAW_META_BY_INDEX[1],
+  swarm_tempo_surge: ASHENCROWN_LAW_META_BY_INDEX[2],
+  redline_brinkmanship: ASHENCROWN_LAW_META_BY_INDEX[3],
+};
+
+function lerpHexRgb(fromHex: number, toHex: number, t: number): number {
+  const u = clamp01(t);
+  const r0 = (fromHex >>> 16) & 0xff;
+  const g0 = (fromHex >>> 8) & 0xff;
+  const b0 = fromHex & 0xff;
+  const r1 = (toHex >>> 16) & 0xff;
+  const g1 = (toHex >>> 8) & 0xff;
+  const b1 = toHex & 0xff;
+  const r = Math.round(r0 + (r1 - r0) * u);
+  const g = Math.round(g0 + (g1 - g0) * u);
+  const b = Math.round(b0 + (b1 - b0) * u);
+  return ((r << 16) | (g << 8) | b) >>> 0;
+}
+
+function srgbByteToLinear(channel: number): number {
+  const v = channel / 255;
+  return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+}
+
+function linearToSrgbByte(linear: number): number {
+  if (!Number.isFinite(linear) || linear <= 0) {
+    return 0;
+  }
+  const c = linear >= 1 ? 1 : linear;
+  const s = c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
+  return Math.round(s * 255);
+}
+
+function resolveMonotonicColorSteps(c1: number, c2: number): number {
+  const r1 = (c1 >>> 16) & 0xff;
+  const g1 = (c1 >>> 8) & 0xff;
+  const b1 = c1 & 0xff;
+  const r2 = (c2 >>> 16) & 0xff;
+  const g2 = (c2 >>> 8) & 0xff;
+  const b2 = c2 & 0xff;
+  const dr = r2 - r1;
+  const dg = g2 - g1;
+  const db = b2 - b1;
+  if (dg < 0) {
+    const gDrops = -dg;
+    return gDrops === 1 ? 12 : Math.max(8, gDrops);
+  }
+  if (dr < 0 && db < 0) {
+    return dg > 0 ? Math.min(12, Math.max(8, Math.floor(dg / 4))) : 1;
+  }
+  if (dr < 0) {
+    return dg > 0 ? Math.min(16, Math.max(8, Math.floor(dg / 3))) : 1;
+  }
+  if (db < 0) {
+    return dg > 0 ? Math.min(20, Math.max(10, Math.floor(dg / 2))) : 1;
+  }
+  if (b1 < 108 || b2 < 108) {
+    return 24;
+  }
+  return 0;
+}
+
+function lerpHexRgbMonotonicAsc(base: number, target: number, k: number): number {
+  if (k <= 0) {
+    return base;
+  }
+  if (k >= 1) {
+    return target;
+  }
+  const r1 = (base >>> 16) & 0xff;
+  const g1 = (base >>> 8) & 0xff;
+  const b1 = base & 0xff;
+  const r2 = (target >>> 16) & 0xff;
+  const g2 = (target >>> 8) & 0xff;
+  const b2 = target & 0xff;
+  const steps = resolveMonotonicColorSteps(base, target);
+  const frac = steps > 0 ? Math.round(k * steps) / steps : k;
+  if (frac <= 0) {
+    return base;
+  }
+  if (frac >= 1) {
+    return target;
+  }
+  if (r2 >= r1 && g2 >= g1 && b2 >= b1) {
+    return (
+      (Math.round(r1 + (r2 - r1) * frac) << 16) |
+      (Math.round(g1 + (g2 - g1) * frac) << 8) |
+      Math.round(b1 + (b2 - b1) * frac)
+    ) >>> 0;
+  }
+  const lr1 = srgbByteToLinear(r1);
+  const lg1 = srgbByteToLinear(g1);
+  const lb1 = srgbByteToLinear(b1);
+  const lr2 = srgbByteToLinear(r2);
+  const lg2 = srgbByteToLinear(g2);
+  const lb2 = srgbByteToLinear(b2);
+  const l1 = 0.2126 * lr1 + 0.7152 * lg1 + 0.0722 * lb1;
+  const l2 = 0.2126 * lr2 + 0.7152 * lg2 + 0.0722 * lb2;
+  if (l2 <= l1) {
+    return lerpHexRgb(base, target, k);
+  }
+  const lTarget = l1 + (l2 - l1) * frac;
+  const rCap = r2 > r1 ? 0.2126 * (lr2 - lr1) : 0;
+  const gCap = g2 > g1 ? 0.7152 * (lg2 - lg1) : 0;
+  if (rCap >= gCap && r2 > r1) {
+    const g =
+      g2 < g1 && g1 - g2 === 1
+        ? Math.round(frac * steps) >= Math.ceil(steps * 0.5)
+          ? g2
+          : g1
+        : Math.round(g1 + (g2 - g1) * frac);
+    const b = Math.round(b1 + (b2 - b1) * frac);
+    const needR = (lTarget - 0.7152 * srgbByteToLinear(g) - 0.0722 * srgbByteToLinear(b)) / 0.2126;
+    const r = clamp(linearToSrgbByte(needR), r1, r2);
+    return ((r << 16) | (g << 8) | b) >>> 0;
+  }
+  if (g2 > g1) {
+    const kDec = Math.pow(frac, 1.35);
+    const r = Math.round(r1 + (r2 - r1) * (r2 < r1 ? kDec : frac));
+    const b = Math.round(b1 + (b2 - b1) * (b2 < b1 ? kDec : frac));
+    const needG = (lTarget - 0.2126 * srgbByteToLinear(r) - 0.0722 * srgbByteToLinear(b)) / 0.7152;
+    const g = clamp(linearToSrgbByte(needG), g1, g2);
+    return ((r << 16) | (g << 8) | b) >>> 0;
+  }
+  const r = Math.round(r1 + (r2 - r1) * frac);
+  const g = Math.round(g1 + (g2 - g1) * frac);
+  const needB = (lTarget - 0.2126 * srgbByteToLinear(r) - 0.7152 * srgbByteToLinear(g)) / 0.0722;
+  const b = clamp(linearToSrgbByte(needB), b1, b2);
+  return ((r << 16) | (g << 8) | b) >>> 0;
+}
+
+/**
+ * Zero-GC luminance-monotonic RGB interpolation preserving exact fromHex (t<=0) & toHex (t>=1) endpoints.
+ * Mirrors AshtideScene's lerpColorMonotonic for ascending luminance ramps and symmetrically reverses
+ * descending ramps so corridorColor (0xd97706 -> 0xf97316) and edgeColor (0xd97706 -> 0xef4444)
+ * have zero 1%-step raw or blended luminance inversions across 0%..100% ([R94-2]).
+ */
+export function lerpHexRgbMonotonic(fromHex: number, toHex: number, t: number): number {
+  if (!Number.isFinite(fromHex)) {
+    return 0;
+  }
+  const base = fromHex >>> 0;
+  if (!Number.isFinite(t) || !Number.isFinite(toHex)) {
+    return base;
+  }
+  const target = toHex >>> 0;
+  if (base === target) {
+    return base;
+  }
+  const k = clamp01(t);
+  if (k <= 0) {
+    return base;
+  }
+  if (k >= 1) {
+    return target;
+  }
+  const l1 =
+    0.2126 * srgbByteToLinear((base >>> 16) & 0xff) +
+    0.7152 * srgbByteToLinear((base >>> 8) & 0xff) +
+    0.0722 * srgbByteToLinear(base & 0xff);
+  const l2 =
+    0.2126 * srgbByteToLinear((target >>> 16) & 0xff) +
+    0.7152 * srgbByteToLinear((target >>> 8) & 0xff) +
+    0.0722 * srgbByteToLinear(target & 0xff);
+  if (l2 < l1) {
+    return lerpHexRgbMonotonicAsc(target, base, 1 - k);
+  }
+  return lerpHexRgbMonotonicAsc(base, target, k);
+}
+
+const ASHENCROWN_LAW_TEXT_RAMP_STEPS = 25;
+
+function parseCssHex6(css: string): number {
+  return Number.parseInt(css.slice(1), 16) >>> 0;
+}
+
+function formatCssHex6(hex: number): string {
+  return `#${(hex >>> 0).toString(16).padStart(6, '0')}`;
+}
+
+function buildAshencrownLawTextRamp(steadyCss: string, flashCss: string): readonly string[] {
+  const steadyHex = parseCssHex6(steadyCss);
+  const flashHex = parseCssHex6(flashCss);
+  const ramp: string[] = [];
+  for (let step = 0; step <= ASHENCROWN_LAW_TEXT_RAMP_STEPS; step += 1) {
+    if (step === 0) {
+      ramp.push(steadyCss);
+    } else if (step === ASHENCROWN_LAW_TEXT_RAMP_STEPS) {
+      ramp.push(flashCss);
+    } else {
+      const blended = lerpHexRgbMonotonic(
+        steadyHex,
+        flashHex,
+        step / ASHENCROWN_LAW_TEXT_RAMP_STEPS,
+      );
+      ramp.push(formatCssHex6(blended));
+    }
+  }
+  return Object.freeze(ramp);
+}
+
+const ASHENCROWN_LAW_TEXT_RAMP_BY_KIND: Readonly<Record<AshencrownLawKind, readonly string[]>> =
+  Object.freeze<Record<AshencrownLawKind, readonly string[]>>({
+    thermal_suppression: buildAshencrownLawTextRamp(
+      ASHENCROWN_LAW_PALETTE.thermal_suppression.steadyTextCss,
+      ASHENCROWN_LAW_PALETTE.thermal_suppression.flashTextCss,
+    ),
+    swarm_tempo_surge: buildAshencrownLawTextRamp(
+      ASHENCROWN_LAW_PALETTE.swarm_tempo_surge.steadyTextCss,
+      ASHENCROWN_LAW_PALETTE.swarm_tempo_surge.flashTextCss,
+    ),
+    redline_brinkmanship: buildAshencrownLawTextRamp(
+      ASHENCROWN_LAW_PALETTE.redline_brinkmanship.steadyTextCss,
+      ASHENCROWN_LAW_PALETTE.redline_brinkmanship.flashTextCss,
+    ),
+  });
+
+function resolveAshencrownLawTextColorCss(
+  lawKind: AshencrownLawKind,
+  flashIntensity: number,
+): string {
+  const ramp = ASHENCROWN_LAW_TEXT_RAMP_BY_KIND[lawKind];
+  const idx = Math.round(clamp01(flashIntensity) * ASHENCROWN_LAW_TEXT_RAMP_STEPS);
+  return ramp[idx] ?? ASHENCROWN_LAW_PALETTE[lawKind].steadyTextCss;
+}
+
+export function createAshencrownLawTelegraphScratch(): AshencrownLawTelegraphState {
+  return {
+    active: false,
+    imminentLawKind: null,
+    imminentLawIndex: null,
+    imminentReason: null,
+    urgency01: 0,
+    remainingSec: null,
+    thresholdRatio: null,
+    hpMarginRatio: null,
+    nextLawLabel: '',
+    calloutText: '',
+    badgeTagText: '',
+  };
+}
+
+export function resetAshencrownLawTelegraphState(
+  out: AshencrownLawTelegraphState,
+): AshencrownLawTelegraphState {
+  out.active = false;
+  out.imminentLawKind = null;
+  out.imminentLawIndex = null;
+  out.imminentReason = null;
+  out.urgency01 = 0;
+  out.remainingSec = null;
+  out.thresholdRatio = null;
+  out.hpMarginRatio = null;
+  out.nextLawLabel = '';
+  out.calloutText = '';
+  out.badgeTagText = '';
+  return out;
+}
+
+/**
+ * Zero-GC evaluator for T20 Ashencrown imminent law-switch pre-warning telemetry.
+ * Covers both:
+ *   1. Periodic law-cycle countdown (`<= 1.5s` / `<= 90` ticks at 60Hz) -> `imminentReason = 'cycle'`
+ *   2. HP proximity above the next phase threshold notch (`<= 6%` HP above SSOT 0.66 / 0.33) -> `imminentReason = 'threshold'`
+ * Strictly inactive for non-rule-override bosses, defeated bosses, entering bosses, and active phase transitions.
+ */
+export function fillAshencrownLawTelegraph(
+  out: AshencrownLawTelegraphState,
+  input: AshencrownLawTelegraphInput,
+): AshencrownLawTelegraphState {
+  if (
+    input.bossAlive === false ||
+    input.isEntering === true ||
+    (input.phaseTransitionTicks !== undefined &&
+      Number.isFinite(input.phaseTransitionTicks) &&
+      input.phaseTransitionTicks > 0) ||
+    !isTidebringerId(input.tidebringerId)
+  ) {
+    return resetAshencrownLawTelegraphState(out);
+  }
+
+  const def = TIDEBRINGER_BY_ID[input.tidebringerId];
+  const formIndex = normalizeBossFormIndex(input.formIndex);
+  const currentPhase = def.phases[formIndex - 1];
+  if (currentPhase?.ruleOverride === undefined) {
+    return resetAshencrownLawTelegraphState(out);
+  }
+
+  // 1. Evaluate periodic law-cycle pre-warning window (<= 1.5s / 90 ticks)
+  let cycleActive = false;
+  let cycleRemainingSec = 0;
+  let cycleUrgency = 0;
+  let cycleMeta: PrecomputedAshencrownLawMeta | null = null;
+  let resolvedSec = Number.NaN;
+  if (input.lawCycleTicksLeft !== undefined && Number.isFinite(input.lawCycleTicksLeft)) {
+    resolvedSec = input.lawCycleTicksLeft / BOSS_SIM_TICK_RATE;
+  } else if (
+    input.lawCycleRemainingSec !== undefined &&
+    Number.isFinite(input.lawCycleRemainingSec)
+  ) {
+    resolvedSec = input.lawCycleRemainingSec;
+  }
+  if (
+    Number.isFinite(resolvedSec) &&
+    resolvedSec > 0 &&
+    resolvedSec <= ASHENCROWN_LAW_CYCLE_WARN_SEC + 1e-6
+  ) {
+    cycleActive = true;
+    cycleRemainingSec = clamp(resolvedSec, 0, ASHENCROWN_LAW_CYCLE_WARN_SEC);
+    cycleUrgency = clamp01(1 - cycleRemainingSec / ASHENCROWN_LAW_CYCLE_WARN_SEC);
+    if (
+      input.nextLawKind !== undefined &&
+      input.nextLawKind !== null &&
+      Object.prototype.hasOwnProperty.call(ASHENCROWN_LAW_META_BY_KIND, input.nextLawKind)
+    ) {
+      cycleMeta = ASHENCROWN_LAW_META_BY_KIND[input.nextLawKind];
+    } else {
+      const nextIdx: BossFormIndex = formIndex === 1 ? 2 : formIndex === 2 ? 3 : 1;
+      cycleMeta = ASHENCROWN_LAW_META_BY_INDEX[nextIdx];
+    }
+  }
+
+  // 2. Evaluate HP proximity above the next phase threshold notch (<= 6% HP above SSOT 0.66 / 0.33)
+  let thresholdActive = false;
+  let thresholdRatio = 0;
+  let hpMarginRatio = 0;
+  let thresholdUrgency = 0;
+  let thresholdMeta: PrecomputedAshencrownLawMeta | null = null;
+  const nextPhase =
+    formIndex === 1 ? def.phases[1] : formIndex === 2 ? def.phases[2] : undefined;
+  const nextRule = nextPhase?.ruleOverride;
+  if (
+    nextPhase !== undefined &&
+    nextRule !== undefined &&
+    Number.isFinite(nextPhase.hpThresholdRatio) &&
+    Number.isFinite(input.hpRatio)
+  ) {
+    const safeHpRatio = clamp01(input.hpRatio);
+    const margin = safeHpRatio - nextPhase.hpThresholdRatio;
+    if (margin >= -1e-6 && margin <= ASHENCROWN_LAW_THRESHOLD_WARN_MARGIN + 1e-6) {
+      thresholdActive = true;
+      thresholdRatio = nextPhase.hpThresholdRatio;
+      hpMarginRatio = clamp(margin, 0, ASHENCROWN_LAW_THRESHOLD_WARN_MARGIN);
+      thresholdUrgency = clamp01(1 - hpMarginRatio / ASHENCROWN_LAW_THRESHOLD_WARN_MARGIN);
+      thresholdMeta = ASHENCROWN_LAW_META_BY_KIND[nextRule.kind];
+    }
+  }
+
+  if (!cycleActive && !thresholdActive) {
+    return resetAshencrownLawTelegraphState(out);
+  }
+
+  // Dual-window arbitration: higher urgency wins; ties prefer fixed periodic countdown ('cycle')
+  const useCycle =
+    cycleActive && (!thresholdActive || cycleUrgency >= thresholdUrgency - 1e-9);
+  if (useCycle && cycleMeta !== null) {
+    out.active = true;
+    out.imminentLawKind = cycleMeta.kind;
+    out.imminentLawIndex = cycleMeta.index;
+    out.imminentReason = 'cycle';
+    out.urgency01 = cycleUrgency;
+    out.remainingSec = cycleRemainingSec;
+    out.thresholdRatio = thresholdActive ? thresholdRatio : null;
+    out.hpMarginRatio = thresholdActive ? hpMarginRatio : null;
+    out.nextLawLabel = cycleMeta.label;
+    out.calloutText = cycleMeta.cycleCallout;
+    out.badgeTagText = cycleMeta.cycleBadgeTag;
+    return out;
+  }
+
+  if (thresholdMeta !== null) {
+    out.active = true;
+    out.imminentLawKind = thresholdMeta.kind;
+    out.imminentLawIndex = thresholdMeta.index;
+    out.imminentReason = 'threshold';
+    out.urgency01 = thresholdUrgency;
+    out.remainingSec = null;
+    out.thresholdRatio = thresholdRatio;
+    out.hpMarginRatio = hpMarginRatio;
+    out.nextLawLabel = thresholdMeta.label;
+    out.calloutText = thresholdMeta.thresholdCallout;
+    out.badgeTagText = thresholdMeta.thresholdBadgeTag;
+    return out;
+  }
+
+  return resetAshencrownLawTelegraphState(out);
+}
+
+/** Pure allocating convenience wrapper over `fillAshencrownLawTelegraph` for unit tests and read-only snapshots. */
+export function computeAshencrownLawTelegraph(
+  input: AshencrownLawTelegraphInput,
+): AshencrownLawTelegraphState {
+  return fillAshencrownLawTelegraph(createAshencrownLawTelegraphScratch(), input);
+}
+
+export function createAshencrownLawTelegraphToneScratch(): AshencrownLawTelegraphTone {
+  return {
+    backingColor: ASHENCROWN_LAW_TELEGRAPH_BACKING_HEX,
+    backingAlpha: ASHENCROWN_LAW_TELEGRAPH_BACKING_ALPHA,
+    accentColor: ASHENCROWN_LAW_PALETTE.thermal_suppression.steadyHex,
+    accentAlpha: ASHENCROWN_LAW_PALETTE.thermal_suppression.steadyAlpha,
+    textColorCss: ASHENCROWN_LAW_PALETTE.thermal_suppression.steadyTextCss,
+    isSteady: true,
+    pulse01: 0,
+  };
+}
+
+/**
+ * Zero-GC WCAG-safe, 8-tier Flash monotonic tone resolver for T20 imminent law-switch highlights.
+ * Automatically degrades to a zero-oscillation steady high-contrast highlight border when Flash is OFF,
+ * `reducedMotion` is enabled, or `highContrast` is enabled.
+ */
+export function fillAshencrownLawTelegraphTone(
+  out: AshencrownLawTelegraphTone,
+  lawKind: AshencrownLawKind,
+  urgency01: number,
+  visualTimeMs: number,
+  options: AshencrownLawTelegraphToneOptions,
+): AshencrownLawTelegraphTone {
+  const pal = ASHENCROWN_LAW_PALETTE[lawKind];
+  const safeIntensity = clamp01(sanitizeFinite(options.flashIntensity, 1));
+  const flashVisible = options.flashEnabled && safeIntensity > 0;
+  const highContrast = options.highContrast === true;
+  const reducedMotion = options.reducedMotion === true;
+  const steadyMode = !flashVisible || reducedMotion || highContrast;
+  const safeUrgency = clamp01(sanitizeFinite(urgency01, 0));
+
+  out.backingColor = ASHENCROWN_LAW_TELEGRAPH_BACKING_HEX;
+  out.backingAlpha = ASHENCROWN_LAW_TELEGRAPH_BACKING_ALPHA;
+
+  if (steadyMode) {
+    out.isSteady = true;
+    out.pulse01 = 0;
+    if (highContrast) {
+      out.accentColor = pal.highContrastHex;
+      out.accentAlpha = 0.96;
+      out.textColorCss = pal.flashTextCss;
+    } else if (reducedMotion && flashVisible) {
+      out.accentColor = lerpHexRgbMonotonic(pal.steadyHex, pal.flashPeakHex, safeIntensity);
+      out.accentAlpha = clamp(pal.steadyAlpha + pal.flashAlphaSpan * safeIntensity * 0.85, 0, 0.96);
+      out.textColorCss = resolveAshencrownLawTextColorCss(lawKind, safeIntensity);
+    } else {
+      out.accentColor = pal.steadyHex;
+      out.accentAlpha = pal.steadyAlpha;
+      out.textColorCss = pal.steadyTextCss;
+    }
+    return out;
+  }
+
+  const safeTimeSec = sanitizeFinite(visualTimeMs, 0) * 0.001;
+  const pulse01 = 0.5 + 0.5 * Math.sin(TWO_PI * ASHENCROWN_LAW_TELEGRAPH_PULSE_HZ * safeTimeSec);
+  const urgencyLift = 0.65 + 0.35 * pulse01 * (0.7 + 0.3 * safeUrgency);
+  out.isSteady = false;
+  out.pulse01 = pulse01;
+  out.accentColor = lerpHexRgbMonotonic(pal.steadyHex, pal.flashPeakHex, safeIntensity);
+  out.accentAlpha = clamp(pal.steadyAlpha + pal.flashAlphaSpan * safeIntensity * urgencyLift, 0, 0.96);
+  out.textColorCss = resolveAshencrownLawTextColorCss(lawKind, safeIntensity);
+  return out;
+}
 
 function sanitizeFinite(value: number | undefined, fallback: number): number {
   return value !== undefined && Number.isFinite(value) ? value : fallback;
@@ -469,12 +1142,11 @@ export function formatBossWarningSubtitle(rawName?: string, tidebringerId?: stri
   return GENERIC_BOSS_SUBTITLE;
 }
 
-export function getBossFormVisualProfile(
-  formIndex: BossFormIndex | number,
+function lookupFrozenBossFormVisualProfile(
+  normalized: BossFormIndex,
   flashVisible: boolean,
   tidebringerId?: string,
 ): BossFormVisualProfile {
-  const normalized = normalizeBossFormIndex(formIndex);
   if (tidebringerId === undefined || tidebringerId === 'tidebringer-ironspine') {
     return flashVisible ? FORM_PROFILES_FLASH[normalized] : FORM_PROFILES_STEADY[normalized];
   }
@@ -488,6 +1160,106 @@ export function getBossFormVisualProfile(
   return getTidebringerFormProfile(bundle, normalized, flashVisible);
 }
 
+export function createBossFormVisualProfileScratch(): MutableBossFormVisualProfile {
+  const base = FORM_PROFILES_STEADY[1];
+  return {
+    formIndex: base.formIndex,
+    phaseBanner: base.phaseBanner,
+    phaseCallout: base.phaseCallout,
+    barFill: base.barFill,
+    barTrim: base.barTrim,
+    hullFill: base.hullFill,
+    hullRim: base.hullRim,
+    coreColor: base.coreColor,
+    shieldColor: base.shieldColor,
+    flashBurstColor: base.flashBurstColor,
+  };
+}
+
+/**
+ * Zero-GC monotonic Boss form visual profile resolver across the 0%..100% Flash ramp.
+ * Copies exact STEADY (t <= 0) or FLASH (t >= 1) endpoints and applies `lerpHexRgbMonotonic`
+ * across all 7 color channels for intermediate `0 < t < 1` intensities.
+ */
+export function fillBossFormVisualProfile(
+  out: MutableBossFormVisualProfile,
+  formIndex: BossFormIndex | number,
+  flashIntensity: number,
+  tidebringerId?: string,
+): BossFormVisualProfile {
+  const normalized = normalizeBossFormIndex(formIndex);
+  const t = Number.isFinite(flashIntensity) ? clamp01(flashIntensity) : 0;
+  if (t <= 0) {
+    const steady = lookupFrozenBossFormVisualProfile(normalized, false, tidebringerId);
+    out.formIndex = steady.formIndex;
+    out.phaseBanner = steady.phaseBanner;
+    out.phaseCallout = steady.phaseCallout;
+    out.barFill = steady.barFill;
+    out.barTrim = steady.barTrim;
+    out.hullFill = steady.hullFill;
+    out.hullRim = steady.hullRim;
+    out.coreColor = steady.coreColor;
+    out.shieldColor = steady.shieldColor;
+    out.flashBurstColor = steady.flashBurstColor;
+    return out;
+  }
+  if (t >= 1) {
+    const flash = lookupFrozenBossFormVisualProfile(normalized, true, tidebringerId);
+    out.formIndex = flash.formIndex;
+    out.phaseBanner = flash.phaseBanner;
+    out.phaseCallout = flash.phaseCallout;
+    out.barFill = flash.barFill;
+    out.barTrim = flash.barTrim;
+    out.hullFill = flash.hullFill;
+    out.hullRim = flash.hullRim;
+    out.coreColor = flash.coreColor;
+    out.shieldColor = flash.shieldColor;
+    out.flashBurstColor = flash.flashBurstColor;
+    return out;
+  }
+  const steady = lookupFrozenBossFormVisualProfile(normalized, false, tidebringerId);
+  const flash = lookupFrozenBossFormVisualProfile(normalized, true, tidebringerId);
+  out.formIndex = flash.formIndex;
+  out.phaseBanner = flash.phaseBanner;
+  out.phaseCallout = flash.phaseCallout;
+  out.barFill = lerpHexRgbMonotonic(steady.barFill, flash.barFill, t);
+  out.barTrim = lerpHexRgbMonotonic(steady.barTrim, flash.barTrim, t);
+  out.hullFill = lerpHexRgbMonotonic(steady.hullFill, flash.hullFill, t);
+  out.hullRim = lerpHexRgbMonotonic(steady.hullRim, flash.hullRim, t);
+  out.coreColor = lerpHexRgbMonotonic(steady.coreColor, flash.coreColor, t);
+  out.shieldColor = lerpHexRgbMonotonic(steady.shieldColor, flash.shieldColor, t);
+  out.flashBurstColor = lerpHexRgbMonotonic(steady.flashBurstColor, flash.flashBurstColor, t);
+  return out;
+}
+
+export function getBossFormVisualProfile(
+  formIndex: BossFormIndex | number,
+  flashVisible: boolean,
+  tidebringerId?: string,
+  flashIntensity?: number,
+): BossFormVisualProfile {
+  const normalized = normalizeBossFormIndex(formIndex);
+  if (!flashVisible) {
+    return lookupFrozenBossFormVisualProfile(normalized, false, tidebringerId);
+  }
+  if (flashIntensity === undefined) {
+    return lookupFrozenBossFormVisualProfile(normalized, true, tidebringerId);
+  }
+  const t = Number.isFinite(flashIntensity) ? clamp01(flashIntensity) : 1;
+  if (t <= 0) {
+    return lookupFrozenBossFormVisualProfile(normalized, false, tidebringerId);
+  }
+  if (t >= 1) {
+    return lookupFrozenBossFormVisualProfile(normalized, true, tidebringerId);
+  }
+  return fillBossFormVisualProfile(
+    createBossFormVisualProfileScratch(),
+    normalized,
+    t,
+    tidebringerId,
+  );
+}
+
 export function getBossPhaseNotches(tidebringerId?: string): readonly number[] {
   if (tidebringerId !== undefined) {
     const found = NOTCHES_BY_TIDEBRINGER_ID[tidebringerId];
@@ -496,6 +1268,17 @@ export function getBossPhaseNotches(tidebringerId?: string): readonly number[] {
     }
   }
   return EMPTY_NOTCHES;
+}
+
+function hasBossRuleOverride(boss: BossSnapshot): boolean {
+  if (boss.activeRuleOverride != null) {
+    return true;
+  }
+  const tbId = boss.tidebringerId;
+  if (tbId !== undefined && HAS_RULE_OVERRIDE_BY_TIDEBRINGER_ID[tbId] === true) {
+    return true;
+  }
+  return false;
 }
 
 function getBossFormLabel(formIndex: BossFormIndex, tidebringerId?: string): string {
@@ -566,6 +1349,39 @@ export function computeBossWalkInRenderY(
     entryProgress,
     fullyInFrame,
   };
+}
+
+/**
+ * [Commit #89K / R60-C3-1] Computes the dedicated Top Boss HP Bar alpha during Boss walk-in.
+ * Keeps the upper-lane Boss completely unobstructed (`0`) while spawning and descending behind
+ * the top HUD + Boss bar band (`simY = -r` through 60% of walk-in), smoothly fades in via
+ * cubic smoothstep across `0.60 -> 1.0`, and locks to `1` once `entranceComplete === true`
+ * or `simY >= engageY`.
+ */
+export function computeBossBarWalkInAlpha(
+  simY: number,
+  radius: number,
+  engageY: number,
+  entranceComplete?: boolean,
+): number {
+  if (entranceComplete === true) {
+    return 1;
+  }
+  const safeRadius =
+    Number.isFinite(radius) && radius > 0 ? Math.min(200, radius) : BOSS_MIN_VISUAL_RADIUS;
+  const safeEngageY = sanitizeFinite(engageY, BOSS_WALK_IN_FULL_FRAME_Y);
+  const safeSimY = sanitizeFinite(simY, -safeRadius);
+  if (safeSimY >= safeEngageY) {
+    return 1;
+  }
+  const denom = Math.max(1, safeEngageY + safeRadius);
+  const walkInProgress = clamp01((safeSimY + safeRadius) / denom);
+  if (walkInProgress <= BOSS_BAR_WALK_IN_FADE_START) {
+    return 0;
+  }
+  return smoothstep01(
+    (walkInProgress - BOSS_BAR_WALK_IN_FADE_START) / (1 - BOSS_BAR_WALK_IN_FADE_START),
+  );
 }
 
 /**
@@ -655,9 +1471,14 @@ export function computePartingVisualOffsetX(
   return finalOffset === 0 ? 0 : finalOffset;
 }
 
+export function getBossWarningLeadTicks(tidebringerId?: string, _tide = 5): number {
+  return getTidebringerWarningLeadTicks(tidebringerId);
+}
+
 function findIncomingBossPendingSpawn(
   pendingSpawns: readonly BossPendingSpawnInput[],
   tideTick: number,
+  tide: number,
 ): BossPendingSpawnInput | null {
   let best: BossPendingSpawnInput | null = null;
   let bestDelta = Number.POSITIVE_INFINITY;
@@ -668,12 +1489,16 @@ function findIncomingBossPendingSpawn(
       continue;
     }
     const delta = entry.spawnAtTick - tideTick;
-    if (delta > 0 && delta <= WARNING_LEAD_TICKS && delta < bestDelta) {
+    if (delta > 0 && delta < bestDelta) {
       best = entry;
       bestDelta = delta;
     }
   }
-  return best;
+  if (best === null) {
+    return null;
+  }
+  const leadTicks = getBossWarningLeadTicks(best.spec.tidebringerId, tide);
+  return bestDelta <= leadTicks ? best : null;
 }
 
 function findUpcomingBossPendingSpawn(
@@ -719,6 +1544,8 @@ export class BossPresentationController {
   private readonly barState: BossBarState;
   private readonly state: BossPresentationState;
   private readonly walkInScratch: MutableBossWalkInLayout;
+  private readonly lawTelegraphInputScratch: MutableAshencrownLawTelegraphInput;
+  private readonly barProfileScratch: MutableBossFormVisualProfile;
 
   private lastTide: number | null = null;
   private lastTideTick = -1;
@@ -726,6 +1553,11 @@ export class BossPresentationController {
   private elapsedMs = 0;
 
   private warningHornFiredForTide: number | null = null;
+  private warningHornFiredSpawnTick = -1;
+  private readonly firedHornBossIds: number[] = [-1, -1, -1, -1];
+  private firedHornBossCount = 0;
+  private pendingHornAwaitingBossBind = false;
+  private activeWarningPendingSpawnTick: number | null = null;
   private wasWarningActive = false;
   private warningElapsedMs = 0;
   private warningTimeMs = 0;
@@ -735,6 +1567,8 @@ export class BossPresentationController {
   private walkInCompletedBossId: number | null = null;
   private hadAliveBoss = false;
   private lastBossFormIndex: BossFormIndex = 1;
+  private lastTriggeredPhaseForm: BossFormIndex = 1;
+  private initialBoundFormWithoutReaction: BossFormIndex | null = null;
   private lastBossTidebringerId: string | undefined = undefined;
   private prevHpRatio = 1;
   private hpTrailRatio = 0;
@@ -747,9 +1581,13 @@ export class BossPresentationController {
   private shatteredNotchRatio: number | null = null;
   private shatteredNotchRemainingMs = 0;
   private explicitShiftLatch = false;
+  private awaitingSnapshotPhaseForm: BossFormIndex | null = null;
+  private readonly pendingIncomingShifts: readonly MutablePendingIncomingShift[];
+  private pendingIncomingShiftSeq = 0;
 
   private lastFlashEnabled = true;
   private lastFlashIntensity = 1;
+  private lastReducedMotion = false;
 
   private cachedRawBossName = '';
   private cachedTidebringerId: string | undefined = undefined;
@@ -757,11 +1595,37 @@ export class BossPresentationController {
   private cachedSubtitle = GENERIC_BOSS_SUBTITLE;
 
   constructor() {
+    const pendingIncomingShifts: MutablePendingIncomingShift[] = [];
+    for (let i = 0; i < MAX_PENDING_INCOMING_SHIFTS; i += 1) {
+      pendingIncomingShifts.push({
+        bossId: null,
+        fromForm: 1,
+        toForm: 1,
+        tidebringerId: undefined,
+        seq: 0,
+      });
+    }
+    this.pendingIncomingShifts = pendingIncomingShifts;
+
     this.walkInScratch = {
       renderY: 0,
       entryProgress: 0,
       fullyInFrame: false,
     };
+
+    this.lawTelegraphInputScratch = {
+      tidebringerId: undefined,
+      formIndex: 1,
+      hpRatio: 1,
+      bossAlive: false,
+      isEntering: false,
+      phaseTransitionTicks: 0,
+      lawCycleTicksLeft: undefined,
+      lawCycleRemainingSec: undefined,
+      nextLawKind: null,
+    };
+
+    this.barProfileScratch = createBossFormVisualProfileScratch();
 
     this.warningState = {
       warningActive: false,
@@ -820,6 +1684,7 @@ export class BossPresentationController {
       justShiftedPhase: false,
       shatteredNotchRatio: null,
       shatteredNotchAlpha: 0,
+      lawTelegraph: createAshencrownLawTelegraphScratch(),
     };
 
     this.state = {
@@ -836,6 +1701,9 @@ export class BossPresentationController {
     this.elapsedMs = 0;
 
     this.warningHornFiredForTide = null;
+    this.warningHornFiredSpawnTick = -1;
+    this.clearFiredHornBossIds();
+    this.activeWarningPendingSpawnTick = null;
     this.wasWarningActive = false;
     this.warningElapsedMs = 0;
     this.warningTimeMs = 0;
@@ -845,6 +1713,8 @@ export class BossPresentationController {
     this.walkInCompletedBossId = null;
     this.hadAliveBoss = false;
     this.lastBossFormIndex = 1;
+    this.lastTriggeredPhaseForm = 1;
+    this.initialBoundFormWithoutReaction = null;
     this.lastBossTidebringerId = undefined;
     this.prevHpRatio = 1;
     this.hpTrailRatio = 0;
@@ -857,6 +1727,8 @@ export class BossPresentationController {
     this.shatteredNotchRatio = null;
     this.shatteredNotchRemainingMs = 0;
     this.explicitShiftLatch = false;
+    this.awaitingSnapshotPhaseForm = null;
+    this.clearPendingIncomingShift();
 
     this.cachedRawBossName = '';
     this.cachedTidebringerId = undefined;
@@ -884,9 +1756,15 @@ export class BossPresentationController {
   syncAccessibility(accessibility: BossFlashAccessibility): BossPresentationState {
     const flashEnabled = accessibility.flashEnabled;
     const flashIntensity = clamp01(sanitizeFinite(accessibility.flashIntensity, 1));
+    const reducedMotion =
+      accessibility.reducedMotion !== undefined
+        ? accessibility.reducedMotion === true
+        : this.lastReducedMotion;
     const flashVisible = flashEnabled && flashIntensity > 0;
+    const effectiveFlashVisible = flashVisible && !reducedMotion;
     this.lastFlashEnabled = flashEnabled;
     this.lastFlashIntensity = flashIntensity;
+    this.lastReducedMotion = reducedMotion;
 
     const warning = this.warningState;
     if (warning.warningActive) {
@@ -896,18 +1774,17 @@ export class BossPresentationController {
             ? 1
             : clamp01((1 - this.walkInState.entryProgress) / 0.35)
           : 1;
-      if (!flashVisible) {
-        warning.edgeIsSteady = true;
-        warning.edgeColor = WARNING_EDGE_STEADY_COLOR;
-        warning.edgePulseAlpha = WARNING_STEADY_ALPHA * walkInTaper;
-        warning.corridorColor = WARNING_CORRIDOR_STEADY_COLOR;
-      } else {
-        warning.edgeIsSteady = false;
-        warning.edgeColor = WARNING_EDGE_FLASH_COLOR;
-        const pulseTimeSec = (this.lastVisualTimeMs ?? this.warningTimeMs) * 0.001;
-        const pulse01 = 0.5 + 0.5 * Math.sin(TWO_PI * WARNING_PULSE_HZ * pulseTimeSec);
-        warning.edgePulseAlpha = (0.18 + 0.52 * pulse01) * flashIntensity * walkInTaper;
-        warning.corridorColor = WARNING_CORRIDOR_FLASH_COLOR;
+      const pulseTimeSec = (this.lastVisualTimeMs ?? this.warningTimeMs) * 0.001;
+      this.applyWarningFlashOutputs(
+        walkInTaper,
+        flashVisible,
+        flashIntensity,
+        pulseTimeSec,
+        reducedMotion,
+      );
+      if (reducedMotion) {
+        warning.chevronPhase = 0;
+        warning.bannerSlideOffsetY = 0;
       }
     }
 
@@ -915,15 +1792,83 @@ export class BossPresentationController {
     if (bar.visible) {
       bar.formIndex = this.lastBossFormIndex;
       bar.formLabel = getBossFormLabel(this.lastBossFormIndex, this.lastBossTidebringerId);
-      bar.profile = getBossFormVisualProfile(
+      bar.profile = this.resolveBarProfile(
         this.lastBossFormIndex,
-        flashVisible,
+        effectiveFlashVisible ? flashIntensity : 0,
         this.lastBossTidebringerId,
       );
       this.syncPhaseOutputs(flashEnabled, flashIntensity);
     }
 
     return this.state;
+  }
+
+  private resolveBarProfile(
+    formIndex: BossFormIndex,
+    effectiveFlashIntensity: number,
+    tidebringerId: string | undefined,
+  ): BossFormVisualProfile {
+    if (effectiveFlashIntensity <= 0) {
+      return lookupFrozenBossFormVisualProfile(formIndex, false, tidebringerId);
+    }
+    if (effectiveFlashIntensity >= 1) {
+      return lookupFrozenBossFormVisualProfile(formIndex, true, tidebringerId);
+    }
+    return fillBossFormVisualProfile(
+      this.barProfileScratch,
+      formIndex,
+      effectiveFlashIntensity,
+      tidebringerId,
+    );
+  }
+
+  private clearFiredHornBossIds(): void {
+    this.firedHornBossIds[0] = -1;
+    this.firedHornBossIds[1] = -1;
+    this.firedHornBossIds[2] = -1;
+    this.firedHornBossIds[3] = -1;
+    this.firedHornBossCount = 0;
+    this.pendingHornAwaitingBossBind = false;
+  }
+
+  private hasFiredHornBossId(bossId: number): boolean {
+    const count = this.firedHornBossCount;
+    for (let i = 0; i < count; i += 1) {
+      if (this.firedHornBossIds[i] === bossId) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private recordFiredHornBossId(bossId: number): void {
+    if (this.hasFiredHornBossId(bossId)) {
+      return;
+    }
+    if (this.firedHornBossCount < this.firedHornBossIds.length) {
+      this.firedHornBossIds[this.firedHornBossCount] = bossId;
+      this.firedHornBossCount += 1;
+    } else {
+      this.firedHornBossIds[0] = this.firedHornBossIds[1]!;
+      this.firedHornBossIds[1] = this.firedHornBossIds[2]!;
+      this.firedHornBossIds[2] = this.firedHornBossIds[3]!;
+      this.firedHornBossIds[3] = bossId;
+    }
+  }
+
+  private clearPendingIncomingShift(): void {
+    for (let i = 0; i < MAX_PENDING_INCOMING_SHIFTS; i += 1) {
+      const slot = this.pendingIncomingShifts[i];
+      if (slot === undefined) {
+        continue;
+      }
+      slot.bossId = null;
+      slot.fromForm = 1;
+      slot.toForm = 1;
+      slot.tidebringerId = undefined;
+      slot.seq = 0;
+    }
+    this.pendingIncomingShiftSeq = 0;
   }
 
   /**
@@ -935,10 +1880,73 @@ export class BossPresentationController {
     toForm: number,
     accessibility?: BossFlashAccessibility,
     tidebringerId?: string,
+    bossId?: number,
   ): BossBarState {
     const normalizedFrom = normalizeBossFormIndex(fromForm);
     const normalizedTo = normalizeBossFormIndex(toForm);
-    if (normalizedTo === normalizedFrom) {
+    if (normalizedTo <= normalizedFrom) {
+      return this.barState;
+    }
+
+    const scopedBossId = typeof bossId === 'number' && Number.isFinite(bossId) ? bossId : null;
+    const isDistinctIncomingBoss = scopedBossId !== null && scopedBossId !== this.trackedBossId;
+    if (isDistinctIncomingBoss) {
+      // [R45-P1-3 / R47-C2-1 / R90-D1] Stage distinct incoming Boss shifts in a fixed 4-slot zero-GC pool
+      // with monotonic oldest-first eviction (surviving arbitrary per-slot consumption without cursor drift).
+      let matchedSlot: MutablePendingIncomingShift | null = null;
+      let freeSlot: MutablePendingIncomingShift | null = null;
+      let oldestSlot: MutablePendingIncomingShift | null = null;
+      for (let i = 0; i < MAX_PENDING_INCOMING_SHIFTS; i += 1) {
+        const slot = this.pendingIncomingShifts[i];
+        if (slot === undefined) {
+          continue;
+        }
+        if (slot.bossId === scopedBossId) {
+          matchedSlot = slot;
+          break;
+        }
+        if (freeSlot === null && slot.bossId === null) {
+          freeSlot = slot;
+        }
+        if (slot.bossId !== null && (oldestSlot === null || slot.seq < oldestSlot.seq)) {
+          oldestSlot = slot;
+        }
+      }
+
+      if (matchedSlot !== null) {
+        if (normalizedTo <= matchedSlot.toForm) {
+          return this.barState;
+        }
+        matchedSlot.toForm = normalizedTo;
+        if (tidebringerId !== undefined) {
+          matchedSlot.tidebringerId = tidebringerId;
+        }
+        this.pendingIncomingShiftSeq += 1;
+        matchedSlot.seq = this.pendingIncomingShiftSeq;
+        return this.barState;
+      }
+
+      const targetSlot = freeSlot ?? oldestSlot;
+      if (targetSlot !== null) {
+        this.pendingIncomingShiftSeq += 1;
+        targetSlot.bossId = scopedBossId;
+        targetSlot.fromForm = normalizedFrom;
+        targetSlot.toForm = normalizedTo;
+        targetSlot.tidebringerId = tidebringerId;
+        targetSlot.seq = this.pendingIncomingShiftSeq;
+      }
+      return this.barState;
+    }
+
+    // [R26-R4 / R11-3] Deduplicate repeat phase transitions, block regressions, and ignore phase events during kill-drain,
+    // while allowing exactly one explicit onPhaseChange() when a Boss was first bound mid-form (formIndex > 1) without prior reaction.
+    const isUnfiredInitialBoundForm =
+      this.initialBoundFormWithoutReaction !== null &&
+      normalizedTo === this.initialBoundFormWithoutReaction;
+    if (
+      (normalizedTo <= this.lastTriggeredPhaseForm && !isUnfiredInitialBoundForm) ||
+      this.killDrainMsLeft > 0
+    ) {
       return this.barState;
     }
     if (tidebringerId !== undefined) {
@@ -951,6 +1959,9 @@ export class BossPresentationController {
     );
     this.lastFlashEnabled = flashEnabled;
     this.lastFlashIntensity = flashIntensity;
+    if (accessibility?.reducedMotion !== undefined) {
+      this.lastReducedMotion = accessibility.reducedMotion === true;
+    }
 
     this.triggerPhaseReaction(
       normalizedFrom,
@@ -960,6 +1971,7 @@ export class BossPresentationController {
       flashIntensity,
     );
     this.explicitShiftLatch = true;
+    this.awaitingSnapshotPhaseForm = normalizedTo;
     return this.barState;
   }
 
@@ -976,7 +1988,6 @@ export class BossPresentationController {
     const roadLeft = rawRoadRight > rawRoadLeft ? rawRoadLeft : DEFAULT_BOSS_ROAD_LEFT;
     const roadRight = rawRoadRight > rawRoadLeft ? rawRoadRight : DEFAULT_BOSS_ROAD_RIGHT;
     const roadCenterX = (roadLeft + roadRight) * 0.5;
-    const topClearY = sanitizeFinite(input.topHudBottomY, DEFAULT_BOSS_TOP_CLEAR_Y);
 
     // Detect tide changes or run restarts (tideTick rewound) and reset per-tide latches cleanly.
     if (
@@ -1010,66 +2021,219 @@ export class BossPresentationController {
     const flashIntensity = clamp01(
       sanitizeFinite(accessibility?.flashIntensity ?? input.flashIntensity, 1),
     );
+    const reducedMotion =
+      (accessibility?.reducedMotion ?? input.reducedMotion ?? this.lastReducedMotion) === true;
     const flashVisible = flashEnabled && flashIntensity > 0;
     this.lastFlashEnabled = flashEnabled;
     this.lastFlashIntensity = flashIntensity;
+    this.lastReducedMotion = reducedMotion;
 
     // 1. Evaluate Boss walk-in state (if an alive Boss is active).
     const activeBoss = input.activeBoss;
     const bossAlive = activeBoss !== null && sanitizeFinite(activeBoss.hp, 0) > 0;
+    const enteringBoss = input.enteringBoss ?? null;
+    const enteringBossAlive = enteringBoss !== null && sanitizeFinite(enteringBoss.hp, 0) > 0;
+    const walkInBoss = enteringBossAlive ? enteringBoss : bossAlive ? activeBoss : null;
+    const walkInBossAlive = walkInBoss !== null;
+    let activeBossIsEntering = false;
+    let activeBossBarAlpha = 1;
 
-    if (bossAlive) {
-      const visualRadius = computeBossVisualRadius(activeBoss.radius);
+    if (walkInBossAlive) {
+      const hasRuleOverride = hasBossRuleOverride(walkInBoss);
+      const defaultTopClearY = hasRuleOverride
+        ? DEFAULT_RULE_OVERRIDE_BOSS_TOP_CLEAR_Y
+        : DEFAULT_BOSS_TOP_CLEAR_Y;
+      // [R55-C1-2] When an explicit enteringBoss drives walk-in (e.g. non-Law Ironspine entering while
+      // Ashencrown's Law Badge sets topHudBottomY=130), use walkInBoss's own rule-override clearance so
+      // entryProgress tapers smoothly to 1.0 on its exact simEngageY tick with zero 0.370->0 snap.
+      const topClearY = enteringBossAlive
+        ? defaultTopClearY
+        : sanitizeFinite(input.topHudBottomY, defaultTopClearY);
+      const visualRadius = computeBossVisualRadius(walkInBoss.radius);
       const walk = computeBossWalkInRenderY(
-        activeBoss.y,
+        walkInBoss.y,
         visualRadius,
         topClearY,
         this.walkInScratch,
       );
+      const safeSimY = sanitizeFinite(walkInBoss.y, 0);
+      const safeSimRadius =
+        Number.isFinite(walkInBoss.radius) && walkInBoss.radius > 0
+          ? Math.min(200, walkInBoss.radius)
+          : 0;
+      const simEngageY = Math.max(BOSS_ENGAGE_Y, defaultTopClearY + safeSimRadius);
+      // [R35-C1-1] Align walkIn.fullyInFrame with sim isBossEntering & rule-override topClearY (130px):
+      // explicit entranceComplete === true marks fullyInFrame immediately; explicit entranceComplete === false
+      // below simEngageY prevents premature walkInCompletedBossId latching even if a caller passes topHudBottomY=108.
+      const isSimStillEntering = walkInBoss.entranceComplete === false && safeSimY < simEngageY;
+      const fullyInFrame =
+        walkInBoss.entranceComplete === true
+          ? true
+          : isSimStillEntering
+            ? false
+            : walk.fullyInFrame;
+      let entryProgress = walk.entryProgress;
+      if (fullyInFrame) {
+        entryProgress = 1;
+      } else if (isSimStillEntering) {
+        const simSpan = Math.max(1, simEngageY - BOSS_WALK_IN_START_Y);
+        const simProgress = clamp01((safeSimY - BOSS_WALK_IN_START_Y) / simSpan);
+        entryProgress = Math.min(entryProgress, simProgress, 0.99);
+      } else if (entryProgress >= 1) {
+        entryProgress = 0.99;
+      }
       this.walkInState.active = true;
-      this.walkInState.simY = sanitizeFinite(activeBoss.y, 0);
+      this.walkInState.simY = safeSimY;
       this.walkInState.renderY = walk.renderY;
       this.walkInState.visualRadius = visualRadius;
-      this.walkInState.entryProgress = walk.entryProgress;
-      this.walkInState.fullyInFrame = walk.fullyInFrame;
-      if (walk.fullyInFrame) {
-        this.walkInCompletedBossId = activeBoss.id;
+      this.walkInState.entryProgress = entryProgress;
+      this.walkInState.fullyInFrame = fullyInFrame;
+      if (fullyInFrame) {
+        this.walkInCompletedBossId = walkInBoss.id;
+      }
+      if (bossAlive) {
+        if (walkInBoss === activeBoss) {
+          activeBossIsEntering = !fullyInFrame;
+          const activeBarRadius = safeSimRadius > 0 ? safeSimRadius : visualRadius;
+          const activeBarEngageY = Math.max(simEngageY, topClearY + visualRadius);
+          activeBossBarAlpha =
+            fullyInFrame || this.walkInCompletedBossId === activeBoss.id
+              ? 1
+              : computeBossBarWalkInAlpha(
+                  safeSimY,
+                  activeBarRadius,
+                  activeBarEngageY,
+                  activeBoss.entranceComplete,
+                );
+        } else {
+          const activeHasRuleOverride = hasBossRuleOverride(activeBoss);
+          const activeDefaultTopClearY = activeHasRuleOverride
+            ? DEFAULT_RULE_OVERRIDE_BOSS_TOP_CLEAR_Y
+            : DEFAULT_BOSS_TOP_CLEAR_Y;
+          const activeTopClearY = activeDefaultTopClearY;
+          const activeVisualRadius = computeBossVisualRadius(activeBoss.radius);
+          const activeWalk = computeBossWalkInRenderY(
+            activeBoss.y,
+            activeVisualRadius,
+            activeTopClearY,
+            this.walkInScratch,
+          );
+          const activeSimY = sanitizeFinite(activeBoss.y, 0);
+          const activeSimRadius =
+            Number.isFinite(activeBoss.radius) && activeBoss.radius > 0
+              ? Math.min(200, activeBoss.radius)
+              : 0;
+          const activeSimEngageY = Math.max(
+            BOSS_ENGAGE_Y,
+            activeDefaultTopClearY + activeSimRadius,
+          );
+          const activeSimStillEntering =
+            activeBoss.entranceComplete === false && activeSimY < activeSimEngageY;
+          const activeFullyInFrame =
+            activeBoss.entranceComplete === true
+              ? true
+              : activeSimStillEntering
+                ? false
+                : activeWalk.fullyInFrame;
+          activeBossIsEntering = !activeFullyInFrame;
+          const activeBarRadius = activeSimRadius > 0 ? activeSimRadius : activeVisualRadius;
+          const activeBarEngageY = Math.max(
+            activeSimEngageY,
+            activeTopClearY + activeVisualRadius,
+          );
+          activeBossBarAlpha =
+            activeFullyInFrame || this.walkInCompletedBossId === activeBoss.id
+              ? 1
+              : computeBossBarWalkInAlpha(
+                  activeSimY,
+                  activeBarRadius,
+                  activeBarEngageY,
+                  activeBoss.entranceComplete,
+                );
+        }
       }
     } else {
       this.resetWalkInOutputs();
     }
 
     // 2. Evaluate Pre-Arrival Warning & Center-Corridor Parting Cue.
-    const incomingPending = findIncomingBossPendingSpawn(input.pendingSpawns, safeTideTick);
+    const incomingPending = findIncomingBossPendingSpawn(
+      input.pendingSpawns,
+      safeTideTick,
+      safeTide,
+    );
     const pendingWarning = incomingPending !== null;
     const walkInWarning =
-      bossAlive &&
+      walkInBossAlive &&
       !this.walkInState.fullyInFrame &&
-      this.walkInCompletedBossId !== activeBoss.id;
+      this.walkInCompletedBossId !== walkInBoss.id;
     const warningActive = pendingWarning || walkInWarning;
 
     const warning = this.warningState;
     warning.justTriggeredWarningHorn = false;
 
     if (warningActive) {
+      const nextPendingSpawnTick = pendingWarning ? incomingPending.spawnAtTick : null;
+      const isNewPendingBoss =
+        nextPendingSpawnTick !== null &&
+        nextPendingSpawnTick !== this.activeWarningPendingSpawnTick;
+
       if (!this.wasWarningActive) {
         this.warningElapsedMs = 0;
         this.warningTimeMs = 0;
       } else {
         this.warningTimeMs += effectiveDtMs;
+        if (isNewPendingBoss) {
+          this.warningElapsedMs = 0;
+        }
       }
       this.warningElapsedMs += effectiveDtMs;
       this.wasWarningActive = true;
-
-      if (this.warningHornFiredForTide !== safeTide) {
-        this.warningHornFiredForTide = safeTide;
-        warning.justTriggeredWarningHorn = true;
+      if (nextPendingSpawnTick !== null) {
+        this.activeWarningPendingSpawnTick = nextPendingSpawnTick;
       }
 
-      const rawName = pendingWarning ? incomingPending.spec.name : activeBoss!.name;
+      // [R49-C2-2 / R55-C1-1] Key warning horn deduplication on (tide, spawnAtTick) for pending Bosses
+      // and a fixed zero-GC 4-slot firedHornBossIds table for co-entering Boss IDs so switching enteringBoss
+      // across co-entering Bosses never double-fires a warning horn.
+      if (pendingWarning) {
+        if (this.warningHornFiredForTide !== safeTide) {
+          this.clearFiredHornBossIds();
+          this.warningHornFiredForTide = safeTide;
+          this.warningHornFiredSpawnTick = incomingPending.spawnAtTick;
+          this.pendingHornAwaitingBossBind = true;
+          warning.justTriggeredWarningHorn = true;
+        } else if (this.warningHornFiredSpawnTick !== incomingPending.spawnAtTick) {
+          if (this.pendingHornAwaitingBossBind && walkInBossAlive && !this.walkInState.fullyInFrame) {
+            this.recordFiredHornBossId(walkInBoss.id);
+          }
+          this.warningHornFiredSpawnTick = incomingPending.spawnAtTick;
+          this.pendingHornAwaitingBossBind = true;
+          warning.justTriggeredWarningHorn = true;
+        }
+      } else if (walkInBossAlive) {
+        if (this.warningHornFiredForTide !== safeTide) {
+          this.clearFiredHornBossIds();
+          this.warningHornFiredForTide = safeTide;
+          this.warningHornFiredSpawnTick = -1;
+          this.recordFiredHornBossId(walkInBoss.id);
+          warning.justTriggeredWarningHorn = true;
+        } else if (!this.hasFiredHornBossId(walkInBoss.id)) {
+          if (this.pendingHornAwaitingBossBind) {
+            this.recordFiredHornBossId(walkInBoss.id);
+            this.pendingHornAwaitingBossBind = false;
+          } else {
+            this.warningHornFiredSpawnTick = -1;
+            this.recordFiredHornBossId(walkInBoss.id);
+            warning.justTriggeredWarningHorn = true;
+          }
+        }
+      }
+
+      const rawName = pendingWarning ? incomingPending.spec.name : walkInBoss!.name;
       const tbId = pendingWarning
         ? incomingPending.spec.tidebringerId
-        : activeBoss!.tidebringerId;
+        : walkInBoss!.tidebringerId;
       this.updateCachedIdentity(rawName, tbId);
 
       // Determine center-corridor lane X clamped safely inside road walls.
@@ -1081,8 +2245,8 @@ export class BossPresentationController {
           incomingPending.laneX !== null && Number.isFinite(incomingPending.laneX)
             ? incomingPending.laneX
             : roadCenterX;
-      } else if (bossAlive && Number.isFinite(activeBoss.x)) {
-        rawLaneX = activeBoss.x;
+      } else if (walkInBossAlive && Number.isFinite(walkInBoss.x)) {
+        rawLaneX = walkInBoss.x;
       }
       const corridorLaneX =
         corridorMinX <= corridorMaxX
@@ -1092,14 +2256,28 @@ export class BossPresentationController {
 
       let warningProgress: number;
       let ticksUntilSpawn: number;
+      let ticksSinceWarningStart: number;
       let walkInTaper: number;
       let bannerWalkInTaper: number;
       let warningIntensity: number;
       let corridorAlpha: number;
 
+      let activeLeadTicks = WARNING_LEAD_TICKS;
       if (pendingWarning) {
         ticksUntilSpawn = Math.max(1, incomingPending.spawnAtTick - safeTideTick);
-        warningProgress = clamp01(1 - ticksUntilSpawn / WARNING_LEAD_TICKS);
+        // [R49-C2-2 / R57-C1-1] Honor pure-data SSOT warningLeadTicks (T5/T10/T15=120, T20=90)
+        // in strict lockstep with src/sim/tide.ts, and clamp denominator to spawnAtTick for short-lead Bosses.
+        const resolvedLeadTicks = getBossWarningLeadTicks(
+          incomingPending.spec.tidebringerId,
+          safeTide,
+        );
+        const effectiveLeadTicks = Math.min(
+          resolvedLeadTicks,
+          Math.max(1, incomingPending.spawnAtTick),
+        );
+        activeLeadTicks = effectiveLeadTicks;
+        warningProgress = clamp01(1 - ticksUntilSpawn / effectiveLeadTicks);
+        ticksSinceWarningStart = Math.max(0, effectiveLeadTicks - ticksUntilSpawn);
         walkInTaper = 1;
         bannerWalkInTaper = 1;
         warningIntensity = smoothstep01(clamp01(0.25 + warningProgress * 0.95));
@@ -1107,6 +2285,10 @@ export class BossPresentationController {
       } else {
         ticksUntilSpawn = 0;
         warningProgress = 1;
+        activeLeadTicks = walkInBossAlive
+          ? getBossWarningLeadTicks(walkInBoss.tidebringerId, safeTide)
+          : WARNING_LEAD_TICKS;
+        ticksSinceWarningStart = activeLeadTicks;
         const entryProgress = this.walkInState.entryProgress;
         walkInTaper = entryProgress <= 0.65 ? 1 : clamp01((1 - entryProgress) / 0.35);
         bannerWalkInTaper = clamp01((0.55 - entryProgress) / 0.4);
@@ -1117,54 +2299,48 @@ export class BossPresentationController {
       // Banner slide/fade envelope: >= 1.8s full readability across the 2.0s pre-arrival span,
       // tapering smoothly across entryProgress [0.15, 0.55] before Boss descends into mid-screen.
       const fadeInT =
-        warningProgress > 0.08
+        ticksSinceWarningStart > activeLeadTicks * 0.08
           ? 1
           : clamp01(this.warningElapsedMs / WARNING_BANNER_FADE_IN_MS);
       const bannerAlpha = easeOutCubic(fadeInT) * bannerWalkInTaper;
-      const bannerSlideOffsetY = -WARNING_BANNER_SLIDE_PX * (1 - easeOutCubic(fadeInT));
+      const bannerSlideOffsetY = reducedMotion
+        ? 0
+        : -WARNING_BANNER_SLIDE_PX * (1 - easeOutCubic(fadeInT));
 
-      // Red pulsing edge vignette at 1.65 Hz (< 2.0 Hz WCAG 2.1 SC 2.3.1), or steady 0.55 amber-crimson when flash off.
+      // Red pulsing edge vignette at 1.65 Hz (< 2.0 Hz WCAG 2.1 SC 2.3.1), ramping continuously from
+      // steady 0.55 amber-crimson (0%) to full pulsing red (100%) with zero 0% -> 1% cliff.
       const pulseTimeSec = hasVisualTime
         ? (input.visualTimeMs as number) * 0.001
         : this.warningTimeMs * 0.001;
-      let edgePulseAlpha: number;
-      let edgeColor: number;
-      let edgeIsSteady: boolean;
-
-      if (!flashVisible) {
-        edgeIsSteady = true;
-        edgeColor = WARNING_EDGE_STEADY_COLOR;
-        edgePulseAlpha = WARNING_STEADY_ALPHA * walkInTaper;
-      } else {
-        edgeIsSteady = false;
-        edgeColor = WARNING_EDGE_FLASH_COLOR;
-        const pulse01 = 0.5 + 0.5 * Math.sin(TWO_PI * WARNING_PULSE_HZ * pulseTimeSec);
-        edgePulseAlpha = (0.18 + 0.52 * pulse01) * flashIntensity * walkInTaper;
-      }
 
       warning.warningActive = true;
       warning.warningProgress = warningProgress;
       warning.warningIntensity = warningIntensity;
-      warning.edgePulseAlpha = edgePulseAlpha;
-      warning.edgeColor = edgeColor;
-      warning.edgeIsSteady = edgeIsSteady;
+      this.applyWarningFlashOutputs(
+        walkInTaper,
+        flashVisible,
+        flashIntensity,
+        pulseTimeSec,
+        reducedMotion,
+      );
       warning.bannerTitle = this.cachedDisplayName;
       warning.bannerSubtitle = this.cachedSubtitle;
       warning.bannerAlpha = bannerAlpha;
       warning.bannerSlideOffsetY = bannerSlideOffsetY;
       warning.corridorLaneX = corridorLaneX;
       warning.corridorAlpha = corridorAlpha;
-      warning.corridorColor = flashVisible
-        ? WARNING_CORRIDOR_FLASH_COLOR
-        : WARNING_CORRIDOR_STEADY_COLOR;
-      warning.chevronPhase = fract(
-        (hasVisualTime ? (input.visualTimeMs as number) : this.elapsedMs) *
-          0.001 *
-          WARNING_CHEVRON_SCROLL_SPEED,
-      );
+      warning.chevronPhase = reducedMotion
+        ? 0
+        : fract(
+            (hasVisualTime ? (input.visualTimeMs as number) : this.elapsedMs) *
+              0.001 *
+              WARNING_CHEVRON_SCROLL_SPEED,
+          );
       warning.ticksUntilSpawn = ticksUntilSpawn;
     } else {
       this.wasWarningActive = false;
+      this.activeWarningPendingSpawnTick = null;
+      this.pendingHornAwaitingBossBind = false;
       this.warningElapsedMs = 0;
       this.warningTimeMs = 0;
       this.resetWarningOutputs(this.lastCorridorLaneX);
@@ -1182,9 +2358,46 @@ export class BossPresentationController {
       flashEnabled,
       flashIntensity,
       upcomingBossPending,
+      activeBossIsEntering,
+      activeBossBarAlpha,
     );
 
     return this.state;
+  }
+
+  private applyWarningFlashOutputs(
+    walkInTaper: number,
+    flashVisible: boolean,
+    flashIntensity: number,
+    pulseTimeSec: number,
+    reducedMotion: boolean,
+  ): void {
+    const warning = this.warningState;
+    if (!flashVisible || reducedMotion) {
+      warning.edgeIsSteady = true;
+      warning.edgeColor = WARNING_EDGE_STEADY_COLOR;
+      warning.edgePulseAlpha = WARNING_STEADY_ALPHA * walkInTaper;
+      warning.corridorColor = WARNING_CORRIDOR_STEADY_COLOR;
+      return;
+    }
+
+    const fi = clamp01(flashIntensity);
+    const pulse01 = 0.5 + 0.5 * Math.sin(TWO_PI * WARNING_PULSE_HZ * pulseTimeSec);
+    const fullPulseAlpha = 0.18 + 0.52 * pulse01;
+    const baseAlpha =
+      fi >= 1
+        ? fullPulseAlpha
+        : WARNING_STEADY_ALPHA + (fullPulseAlpha - WARNING_STEADY_ALPHA) * fi;
+    warning.edgeIsSteady = false;
+    warning.edgePulseAlpha = baseAlpha * walkInTaper;
+    warning.edgeColor =
+      fi >= 1
+        ? WARNING_EDGE_FLASH_COLOR
+        : lerpHexRgbMonotonic(WARNING_EDGE_STEADY_COLOR, WARNING_EDGE_FLASH_COLOR, fi);
+    warning.corridorColor =
+      fi >= 1
+        ? WARNING_CORRIDOR_FLASH_COLOR
+        : lerpHexRgbMonotonic(WARNING_CORRIDOR_STEADY_COLOR, WARNING_CORRIDOR_FLASH_COLOR, fi);
   }
 
   private updateCachedIdentity(rawName: string, tidebringerId?: string): void {
@@ -1204,8 +2417,10 @@ export class BossPresentationController {
     flashEnabled: boolean,
     flashIntensity: number,
   ): void {
-    const flashVisible = flashEnabled && flashIntensity > 0;
+    const flashVisible = flashEnabled && flashIntensity > 0 && !this.lastReducedMotion;
     this.lastBossFormIndex = toForm;
+    this.lastTriggeredPhaseForm = toForm;
+    this.initialBoundFormWithoutReaction = null;
     this.phaseFlashRemainingMs = PHASE_FLASH_DURATION_MS;
     this.phaseCalloutRemainingMs = PHASE_CALLOUT_DURATION_MS;
     this.phaseCalloutTextCache = getBossPhaseCallout(toForm, tidebringerId);
@@ -1227,23 +2442,33 @@ export class BossPresentationController {
     const bar = this.barState;
     bar.formIndex = toForm;
     bar.formLabel = getBossFormLabel(toForm, tidebringerId);
-    bar.profile = getBossFormVisualProfile(toForm, flashVisible, tidebringerId);
+    bar.profile = this.resolveBarProfile(
+      toForm,
+      flashVisible ? clamp01(flashIntensity) : 0,
+      tidebringerId,
+    );
     bar.justShiftedPhase = true;
+    resetAshencrownLawTelegraphState(bar.lawTelegraph);
     this.syncPhaseOutputs(flashEnabled, flashIntensity);
   }
 
   private syncPhaseOutputs(flashEnabled: boolean, flashIntensity: number): void {
     const bar = this.barState;
-    const flashVisible = flashEnabled && flashIntensity > 0;
+    const flashVisible = flashEnabled && flashIntensity > 0 && !this.lastReducedMotion;
 
     if (this.phaseFlashRemainingMs > 0) {
       const flashRatio = clamp01(this.phaseFlashRemainingMs / PHASE_FLASH_DURATION_MS);
+      // [R49-C3-2] Smoothly decay steady baseline with flashRatio and ramp monotonically across 0%..100%
+      // to eliminate the 64.7x 0%->1% cliff, 0%>50% inversion, and 420ms hard snap.
+      const steadyAlpha = PHASE_FLASH_STEADY_ALPHA * flashRatio;
       if (flashVisible) {
-        bar.phaseFlashAlpha = PHASE_FLASH_MAX_ALPHA * flashRatio * flashIntensity;
-        bar.phaseBarFlashT = flashRatio * flashIntensity;
+        const fi = clamp01(flashIntensity);
+        bar.phaseFlashAlpha =
+          steadyAlpha + (PHASE_FLASH_MAX_ALPHA - PHASE_FLASH_STEADY_ALPHA) * flashRatio * fi;
+        bar.phaseBarFlashT = flashRatio * fi;
         bar.phaseFlashIsSteady = false;
       } else {
-        bar.phaseFlashAlpha = PHASE_FLASH_STEADY_ALPHA;
+        bar.phaseFlashAlpha = steadyAlpha;
         bar.phaseBarFlashT = 0;
         bar.phaseFlashIsSteady = true;
       }
@@ -1275,12 +2500,12 @@ export class BossPresentationController {
     flashEnabled: boolean,
     flashIntensity: number,
     upcomingBossPending: BossPendingSpawnInput | null = null,
+    activeBossIsEntering = !this.walkInState.fullyInFrame,
+    activeBossBarAlpha = 1,
   ): void {
     const bar = this.barState;
-    const flashVisible = flashEnabled && flashIntensity > 0;
-    const consumeExplicitShift = this.explicitShiftLatch;
-    this.explicitShiftLatch = false;
-    bar.justShiftedPhase = consumeExplicitShift;
+    const flashVisible = flashEnabled && flashIntensity > 0 && !this.lastReducedMotion;
+    const effectiveFlashIntensity = flashVisible ? clamp01(flashIntensity) : 0;
 
     if (bossAlive && activeBoss !== null) {
       const hpMax = Math.max(1, sanitizeFinite(activeBoss.maxHp, 1));
@@ -1296,10 +2521,32 @@ export class BossPresentationController {
       const tbId = activeBoss.tidebringerId;
       this.updateCachedIdentity(activeBoss.name, tbId);
 
+      const isNewBoss = this.trackedBossId !== activeBoss.id;
+      let consumeExplicitShift = false;
       let shiftedThisTick = false;
 
-      if (this.trackedBossId !== activeBoss.id) {
-        const hadPreviousDifferentBoss = this.trackedBossId !== null;
+      if (isNewBoss) {
+        let matchedPendingIncoming = false;
+        let pendingFrom: BossFormIndex = 1;
+        let pendingTo: BossFormIndex = 1;
+        let pendingTbId: string | undefined = undefined;
+        for (let i = 0; i < MAX_PENDING_INCOMING_SHIFTS; i += 1) {
+          const slot = this.pendingIncomingShifts[i];
+          if (slot !== undefined && slot.bossId === activeBoss.id) {
+            matchedPendingIncoming = true;
+            pendingFrom = slot.fromForm;
+            pendingTo = slot.toForm;
+            pendingTbId = slot.tidebringerId;
+            // [R90-D1] Consume ONLY the matched slot so concurrent Boss #3's staged shift survives
+            slot.bossId = null;
+            slot.fromForm = 1;
+            slot.toForm = 1;
+            slot.tidebringerId = undefined;
+            slot.seq = 0;
+            break;
+          }
+        }
+
         this.trackedBossId = activeBoss.id;
         this.hadAliveBoss = true;
         this.killDrainMsLeft = 0;
@@ -1308,8 +2555,27 @@ export class BossPresentationController {
         this.prevHpRatio = hpRatio;
         this.hpTrailRatio = hpRatio;
         this.hpTrailHoldMs = 0;
+        this.explicitShiftLatch = false;
 
-        if (hadPreviousDifferentBoss) {
+        if (matchedPendingIncoming) {
+          // [R45-P1-3] Fire staged incoming Boss phase reaction on frame-0 bind using authoritative Boss identity & form
+          const effectiveToForm: BossFormIndex = formIndex > pendingTo ? formIndex : pendingTo;
+          const effectiveTbId = tbId ?? pendingTbId;
+          this.triggerPhaseReaction(
+            pendingFrom,
+            effectiveToForm,
+            effectiveTbId,
+            flashEnabled,
+            flashIntensity,
+          );
+          this.awaitingSnapshotPhaseForm = formIndex < effectiveToForm ? effectiveToForm : null;
+          shiftedThisTick = true;
+        } else {
+          // [R29-R3] Unconditionally clear stale/late phase-switch latch & VFX whenever a new Boss binds (even after kill-drain trackedBossId === null)
+          bar.justShiftedPhase = false;
+          this.lastTriggeredPhaseForm = formIndex;
+          this.initialBoundFormWithoutReaction = formIndex > 1 ? formIndex : null;
+          this.awaitingSnapshotPhaseForm = null;
           this.phaseFlashRemainingMs = 0;
           this.phaseCalloutRemainingMs = 0;
           this.phaseCalloutTextCache = '';
@@ -1317,6 +2583,11 @@ export class BossPresentationController {
           this.shatteredNotchRemainingMs = 0;
         }
       } else {
+        // [R90-D1] Keep pendingIncomingShifts intact while tracked Boss A stays alive so concurrent Boss B's staged shift survives until takeover
+        consumeExplicitShift = this.explicitShiftLatch;
+        this.explicitShiftLatch = false;
+        bar.justShiftedPhase = consumeExplicitShift;
+
         this.hadAliveBoss = true;
         this.killDrainMsLeft = 0;
         this.lastBossTidebringerId = tbId;
@@ -1351,7 +2622,7 @@ export class BossPresentationController {
         }
         this.prevHpRatio = hpRatio;
 
-        if (formIndex > this.lastBossFormIndex) {
+        if (formIndex > this.lastBossFormIndex && formIndex > this.lastTriggeredPhaseForm) {
           this.triggerPhaseReaction(
             this.lastBossFormIndex,
             formIndex,
@@ -1360,23 +2631,34 @@ export class BossPresentationController {
             flashIntensity,
           );
           shiftedThisTick = true;
-        } else {
-          this.lastBossFormIndex = formIndex;
         }
       }
 
-      if (!shiftedThisTick && dtMs > 0) {
+      // [R26-R4] Preserve frame-0 peak when an explicit onPhaseChange() shift is consumed on this tick
+      if (!shiftedThisTick && !consumeExplicitShift && dtMs > 0) {
         this.phaseFlashRemainingMs = Math.max(0, this.phaseFlashRemainingMs - dtMs);
         this.phaseCalloutRemainingMs = Math.max(0, this.phaseCalloutRemainingMs - dtMs);
         this.shatteredNotchRemainingMs = Math.max(0, this.shatteredNotchRemainingMs - dtMs);
       }
 
+      // [R47-C2-1] While awaiting a lagging snapshot to catch up to an explicitly triggered phase shift,
+      // keep HUD form, label, profile, accessibility cache, and law telegraph aligned to that triggered form;
+      // clear the floor as soon as activeBoss.formIndex catches up so subsequent explicit snapshot form changes stay honored.
+      if (this.awaitingSnapshotPhaseForm !== null && formIndex >= this.awaitingSnapshotPhaseForm) {
+        this.awaitingSnapshotPhaseForm = null;
+      }
+      const effectiveFormIndex: BossFormIndex =
+        this.awaitingSnapshotPhaseForm !== null && this.awaitingSnapshotPhaseForm > formIndex
+          ? this.awaitingSnapshotPhaseForm
+          : formIndex;
+      this.lastBossFormIndex = effectiveFormIndex;
+
       bar.visible = true;
-      bar.alpha = 1;
+      bar.alpha = clamp01(activeBossBarAlpha);
       bar.displayName = this.cachedDisplayName;
-      bar.formIndex = formIndex;
-      bar.formLabel = getBossFormLabel(formIndex, tbId);
-      bar.profile = getBossFormVisualProfile(formIndex, flashVisible, tbId);
+      bar.formIndex = effectiveFormIndex;
+      bar.formLabel = getBossFormLabel(effectiveFormIndex, tbId);
+      bar.profile = this.resolveBarProfile(effectiveFormIndex, effectiveFlashIntensity, tbId);
       bar.hpRatio = hpRatio;
       bar.hpTrailRatio = clamp(this.hpTrailRatio, hpRatio, 1);
       bar.shieldRatio = shieldRatio;
@@ -1385,11 +2667,30 @@ export class BossPresentationController {
       bar.shieldCurrent = shieldCurrent;
       bar.shieldMax = shieldMax;
       bar.notches = getBossPhaseNotches(tbId);
+      const ltIn = this.lawTelegraphInputScratch;
+      ltIn.tidebringerId = tbId;
+      ltIn.formIndex = effectiveFormIndex;
+      ltIn.hpRatio = hpRatio;
+      ltIn.bossAlive = true;
+      // [R34-4 / R35-C1-1 / R54-C1-1] Keep activeBoss law telegraph aligned with activeBoss's own entrance state
+      // even when a distinct enteringBoss drives walkInState & warning presentation.
+      ltIn.isEntering = activeBossIsEntering;
+      ltIn.phaseTransitionTicks = sanitizeFinite(activeBoss.phaseTransitionTicks, 0);
+      ltIn.lawCycleTicksLeft = activeBoss.lawCycleTicksLeft;
+      ltIn.lawCycleRemainingSec = undefined;
+      ltIn.nextLawKind = activeBoss.nextLawKind ?? null;
+      fillAshencrownLawTelegraph(bar.lawTelegraph, ltIn);
       this.syncPhaseOutputs(flashEnabled, flashIntensity);
       return;
     }
 
     // Boss defeated or absent: perform brief 350ms drain-out if a Boss was just killed.
+    // [R84-F6] Preserve staged incoming-Boss phase shifts across active kill-drain frames so an incoming Boss
+    // binding mid-drain still triggers its frame-0 phase reaction; clear once kill-drain completes or when idle.
+    this.explicitShiftLatch = false;
+    this.awaitingSnapshotPhaseForm = null;
+    this.initialBoundFormWithoutReaction = null;
+    bar.justShiftedPhase = false;
     if (this.hadAliveBoss) {
       this.hadAliveBoss = false;
       this.killDrainMsLeft = BOSS_BAR_KILL_DRAIN_MS;
@@ -1399,11 +2700,13 @@ export class BossPresentationController {
       this.hpTrailHoldMs = 0;
       this.prevHpRatio = 0;
 
-      if (dtMs > 0) {
-        this.phaseFlashRemainingMs = Math.max(0, this.phaseFlashRemainingMs - dtMs);
-        this.phaseCalloutRemainingMs = Math.max(0, this.phaseCalloutRemainingMs - dtMs);
-        this.shatteredNotchRemainingMs = Math.max(0, this.shatteredNotchRemainingMs - dtMs);
-      }
+      // [R26-R4] Clear residual phase-switch flash, callout, and notch burst immediately on Boss death kill-drain
+      this.phaseFlashRemainingMs = 0;
+      this.phaseCalloutRemainingMs = 0;
+      this.phaseCalloutTextCache = '';
+      this.shatteredNotchRatio = null;
+      this.shatteredNotchRemainingMs = 0;
+      bar.justShiftedPhase = false;
 
       bar.visible = true;
       bar.alpha = 1;
@@ -1414,11 +2717,12 @@ export class BossPresentationController {
       bar.hpTrailRatio = clamp01(this.hpTrailRatio);
       bar.shieldRatio = 0;
       bar.shieldCurrent = 0;
-      bar.profile = getBossFormVisualProfile(
+      bar.profile = this.resolveBarProfile(
         this.lastBossFormIndex,
-        flashVisible,
+        effectiveFlashIntensity,
         this.lastBossTidebringerId,
       );
+      resetAshencrownLawTelegraphState(bar.lawTelegraph);
       this.syncPhaseOutputs(flashEnabled, flashIntensity);
       return;
     }
@@ -1445,16 +2749,24 @@ export class BossPresentationController {
         bar.hpTrailRatio = clamp01(this.hpTrailRatio);
         bar.shieldRatio = 0;
         bar.shieldCurrent = 0;
-        bar.profile = getBossFormVisualProfile(
+        bar.profile = this.resolveBarProfile(
           this.lastBossFormIndex,
-          flashVisible,
+          effectiveFlashIntensity,
           this.lastBossTidebringerId,
         );
+        resetAshencrownLawTelegraphState(bar.lawTelegraph);
         this.syncPhaseOutputs(flashEnabled, flashIntensity);
         return;
       }
 
       this.trackedBossId = null;
+      this.walkInCompletedBossId = null;
+      this.lastBossFormIndex = 1;
+      this.lastTriggeredPhaseForm = 1;
+      this.initialBoundFormWithoutReaction = null;
+      this.explicitShiftLatch = false;
+      this.awaitingSnapshotPhaseForm = null;
+      this.clearPendingIncomingShift();
       this.lastBossTidebringerId = undefined;
       this.shatteredNotchRatio = null;
       this.shatteredNotchRemainingMs = 0;
@@ -1465,6 +2777,7 @@ export class BossPresentationController {
       return;
     }
 
+    this.clearPendingIncomingShift();
     this.resetBarOutputs();
     if (upcomingBossPending !== null) {
       const tbId = upcomingBossPending.spec.tidebringerId;
@@ -1472,7 +2785,7 @@ export class BossPresentationController {
       bar.displayName = this.cachedDisplayName;
       bar.formIndex = 1;
       bar.formLabel = getBossFormLabel(1, tbId);
-      bar.profile = getBossFormVisualProfile(1, flashVisible, tbId);
+      bar.profile = this.resolveBarProfile(1, effectiveFlashIntensity, tbId);
       bar.notches = getBossPhaseNotches(tbId);
     } else {
       bar.displayName = GENERIC_BOSS_TITLE;
@@ -1481,6 +2794,9 @@ export class BossPresentationController {
 
   private resetForNewTide(roadCenterX: number): void {
     this.warningHornFiredForTide = null;
+    this.warningHornFiredSpawnTick = -1;
+    this.clearFiredHornBossIds();
+    this.activeWarningPendingSpawnTick = null;
     this.wasWarningActive = false;
     this.warningElapsedMs = 0;
     this.warningTimeMs = 0;
@@ -1490,6 +2806,8 @@ export class BossPresentationController {
     this.walkInCompletedBossId = null;
     this.hadAliveBoss = false;
     this.lastBossFormIndex = 1;
+    this.lastTriggeredPhaseForm = 1;
+    this.initialBoundFormWithoutReaction = null;
     this.lastBossTidebringerId = undefined;
     this.prevHpRatio = 1;
     this.hpTrailRatio = 0;
@@ -1502,6 +2820,8 @@ export class BossPresentationController {
     this.shatteredNotchRatio = null;
     this.shatteredNotchRemainingMs = 0;
     this.explicitShiftLatch = false;
+    this.awaitingSnapshotPhaseForm = null;
+    this.clearPendingIncomingShift();
 
     this.cachedRawBossName = '';
     this.cachedTidebringerId = undefined;
@@ -1568,5 +2888,6 @@ export class BossPresentationController {
     bar.justShiftedPhase = false;
     bar.shatteredNotchRatio = null;
     bar.shatteredNotchAlpha = 0;
+    resetAshencrownLawTelegraphState(bar.lawTelegraph);
   }
 }

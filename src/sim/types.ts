@@ -1,3 +1,4 @@
+import type { AshlingEliteAffixId } from '../data/ashlingsExpansion.ts';
 import type { AnyUpgradeCardDef, CardArchetype } from '../data/cardsExpansion.ts';
 import type {
   CardRarity,
@@ -8,6 +9,7 @@ import type {
   TurretDelivery,
 } from '../data/types.ts';
 
+export type { AshlingEliteAffixId } from '../data/ashlingsExpansion.ts';
 export type {
   AnyUpgradeCardDef,
   CardArchetype,
@@ -159,6 +161,7 @@ export interface AsherSpec {
   readonly selfDestructOnAttack?: boolean;
   readonly bulwarkAura?: BulwarkAuraSpec;
   readonly enrage?: EnrageSpec;
+  readonly eliteAffix?: AshlingEliteAffixId;
 }
 
 export interface TideSpawnGroup {
@@ -210,6 +213,7 @@ export interface TurretState {
   spec: TurretSpec;
   fireCooldown: number;
   fireCooldownTier?: ThrottleTier;
+  ceaseFireTicks?: number;
   heat: number;
   overheated: boolean;
   overheatExtraLockTicks: number;
@@ -303,6 +307,20 @@ export interface Asher {
   lastFuelAirHitTick?: number;
   lastPainShackleTransferTick?: number;
   lastPainShackleSourceTick?: number;
+  stunTicksLeft?: number;
+  lastStunAppliedTick?: number;
+  lastStunWakeTick?: number;
+  offscreenStaged?: boolean;
+  eliteAffix?: AshlingEliteAffixId;
+  slagBleedSlowTicksLeft?: number;
+  slagBleedSlowSpeedMult?: number;
+  scorchBurnTicksLeft?: number;
+  scorchBurnDps?: number;
+  scorchBurnArmorShred?: number;
+  shredResonanceTicksLeft?: number;
+  shredResonanceReduction?: number;
+  barrageCoreExposureHardnessDelta?: number;
+  barrageCoreExposureShieldDrDelta?: number;
 }
 
 export interface Projectile {
@@ -367,6 +385,44 @@ export interface Projectile {
   isRicochetShot?: boolean;
   emberPlantsCount?: number;
   emberVolleyId?: number;
+  /** Shot volley identifier (shotsFired+1) stamped while #43/#38/#44 is active for single-volley caps & non-self-transfer. */
+  volleyId?: number;
+  /** True on non-center #01 split side beams when #43 pain-shackle is active so outer beams never sever existing shackles. */
+  isSplitSideBeam?: boolean;
+  furnaceBlastStacks?: number;
+  furnaceBlastShotSeq?: number;
+  furnaceOutboundMult?: number;
+  vacuumHitIds?: number[];
+  vacuumFirstHitX?: number;
+  vacuumFirstHitY?: number;
+  vacuumLaneSpawned?: boolean;
+  gearshiftBonusCrit?: number;
+  hasDetonatedSlagMine?: boolean;
+  /** Count of #33 terminal-pierce kill refunds already used by this projectile (conditionally hashed when > 0). */
+  terminalRefundsUsed?: number;
+  /** Actual shot heat share paid per projectile when #32 choke_bore_sabot is active (conditionally hashed when > 0). */
+  shotHeatPerProjectile?: number;
+  /**
+   * Offspring entity IDs spawned by lone non-native fission kills from this projectile
+   * that are exempt from being hit by this same straight-line/hover pass (never copied into
+   * #08 ricochet children, cleared on #43 guardrail bounce & in-place #08 ricochet, and
+   * tick-guarded across tidereel hover->return). Conditionally allocated on lone-fission kill only.
+   */
+  fissionExemptIds?: number[];
+  /**
+   * Inclusive tick guard on returning_blade projectiles so a lone-fission kill during the
+   * final hover ticks survives immediate hover->return (blocking dt=1..5 free-kill) and
+   * clears cleanly once state.tick > fissionExemptUntilTick.
+   */
+  fissionExemptUntilTick?: number;
+  /**
+   * Per-ID inclusive expiry ticks aligned 1:1 with `fissionExemptIds` on returning_blade
+   * projectiles so an older outbound/early-hover fission child is pruned on hover->return
+   * even when a later final-hover kill appends a fresh child (4e913f8c #1).
+   */
+  fissionExemptUntilTicks?: number[];
+  /** Transient intra-tick flag stamped immediately when stepProjectilesAndDamageBody retires a projectile before end-of-loop compaction. */
+  consumed?: boolean;
 }
 
 export const MAX_DEPLOYABLES = 6;
@@ -374,7 +430,7 @@ export const MAX_DEPLOYABLES = 6;
 export type DeployableKind =
   | 'shoulder_autocannon'
   | 'arc_pylon'
-  | 'slag_mine'
+  | 'slag_mine_stake'
   | 'thermal_sink'
   | 'weld_drone'
   | 'gravity_barricade';
@@ -406,6 +462,8 @@ export interface BurnZone {
   remainingTicks: number;
   maxTicks: number;
   createdAtTick?: number;
+  /** True when zone.dps already includes (1 + tuningDamageBonus) so #37 avoids tuningMult^2 double-scaling. */
+  dpsIncludesTuning?: boolean;
 }
 
 export interface PainShackleLink {
@@ -415,6 +473,17 @@ export interface PainShackleLink {
   remainingTicks: number;
   maxTicks: number;
   cooldownTicksLeft?: number;
+  lastTransferVolleyId?: number;
+}
+
+export interface VacuumSlipstreamLane {
+  readonly id: number; readonly x0: number; readonly y0: number; readonly x1: number; readonly y1: number;
+  readonly halfWidthPx: number; remainingTicks: number; readonly maxTicks: number; readonly createdAtTick: number;
+}
+
+export interface CinderletMine {
+  readonly id: number; x: number; y: number; fuseTicksLeft: number; readonly maxFuseTicks: number;
+  readonly blastRadiusPx: number; readonly damage: number; readonly armorShred: number; readonly createdAtTick: number;
 }
 
 export type UpgradeCategory = '炮体改造' | '弹道附加' | '生存' | '潮汐' | '野战整备';
@@ -509,6 +578,10 @@ export interface CardModifiers {
   salvagePulseRadius: number;
   salvageNearbyShieldStripRatio: number;
   salvageHullHealOnBreak: number;
+  /** Per-tide cap on realized hull HP healed by #17 armor_break_salvage_surge (0 = uncapped). */
+  salvageHullHealMaxPerTide: number;
+  /** Realized hull HP healed by #17 armor_break_salvage_surge so far during the current tide. */
+  salvageHullHealUsedInTide: number;
   splitterExtraOffspring: number;
   splitterExtraPerTide: number;
   splitterMinExtraTide: number;
@@ -531,6 +604,10 @@ export interface ExpansionCardModifiers {
   gearshiftStaleHeatMult: number;
   gearshiftCooldownTicks: number;
   gearshiftSurgeActive: boolean;
+  /** Origin throttle tier shifted FROM when #21 surge triggers (-1 = none, 0..3 = active origin, 4 = flick-back stripped offensive dmg/crit while preserving 0.65x heat vent). */
+  gearshiftSurgeOriginTier: number;
+  /** True when the active #21 surge was initiated by a downshift (nextTier < prevTier); closes 2-step flick-back bypasses like 1->0->[1 shot]->2->1. */
+  gearshiftSurgeStartedDownshift?: boolean;
   gearshiftSurgeWindowTicks: number;
   gearshiftSurgeExpireTicks: number;
   gearshiftSurgeShotsUsed: number;
@@ -566,6 +643,7 @@ export interface ExpansionCardModifiers {
   overkillMaxBaseDamageMult: number;
   overkillMaxTriggersPerTick: number;
   overkillTriggersThisTick: number;
+  overkillVolleyIds?: number[];
   hasEmberDetonator: boolean;
   emberDirectDamageMult: number;
   emberMaxChargesPerTarget: number;
@@ -696,6 +774,9 @@ export interface ExpansionCardModifiers {
   shackleDirectDamageMult: number;
   lastShackleTargetId: number;
   lastShackleHitTick: number;
+  lastShackleVolleyId: number;
+  /** Bounded 8-slot ring buffer of volleyIds that already consumed #01 splitInv restoration for #43 (at most 1 beam/volley; conditionally hashed when non-empty). */
+  shackleSplitBoostVolleyIds?: number[];
   hasBulwarkSlam: boolean;
   bulwarkTideStartShield: number;
   bulwarkMinMaxBarrier: number;
@@ -714,6 +795,82 @@ export interface ExpansionCardModifiers {
   bulwarkDirectDamageMult: number;
   bulwarkAbsorbedAccum: number;
   bulwarkRebuiltInTide: number;
+  hasFurnaceOverpressure: boolean; furnaceStacks: number; furnaceHeatAccum: number; furnaceIdleTicks: number;
+  furnaceOverpressureArmed: boolean; furnaceLastBlastShotSeq: number;
+  furnaceHeatPerStack?: number; furnaceMaxStacks?: number; furnaceIdleResetTicks?: number;
+  furnaceDirectDamageBonusPerStack?: number; furnaceBlastRadiusRoadUnits?: number;
+  furnaceBlastDamagePerStack?: number; furnaceBlastDamageCap?: number;
+  furnaceBlastArmorShred?: number; furnaceTier3SpreadAddDeg?: number;
+  hasVacuumSlipstream: boolean;
+  vacuumMinDistinctHits?: number; vacuumLaneDurationTicks?: number; vacuumLaneWidthRoadUnits?: number;
+  vacuumMaxActiveLanes?: number; vacuumPullSpeedRoadUnitsPerSec?: number;
+  vacuumBossInLaneDamageBonus?: number; vacuumKnockbackMult?: number;
+  hasResonanceCrater: boolean; resonanceAnchorX: number; resonanceAnchorY: number; resonanceAnchorStacks: number;
+  resonanceAnchorExpireTick: number; resonanceCooldownTicks: number; resonanceMatchedVolleyId: number;
+  /** Bounded (<=16) flat zero-GC ring of volley IDs that already matched the #38 anchor. */
+  resonanceMatchedVolleyIds: number[];
+  resonancePendingVolleyId: number; resonancePendingX: number; resonancePendingY: number;
+  resonanceAnchorRadiusRoadUnits?: number; resonanceAnchorDurationTicks?: number;
+  resonanceRequiredStacks?: number; resonanceMaxStacksPerVolley?: number; resonanceCooldownResetTicks?: number;
+  resonanceCraterRadiusRoadUnits?: number; resonanceDamageScalePerStack?: number; resonanceMaxDamageCap?: number;
+  resonanceArmorShred?: number; resonanceKnockbackRoadUnits?: number; resonanceOffAnchorDamageMult?: number;
+  hasCapacitorStrike: boolean; capacitorConvertedBaseCrit: number; capacitorChargeCount: number;
+  capacitorCooldownTicks: number; capacitorLastVolleyId: number; capacitorVolleyHitsUsed: number;
+  capacitorDecayTicks?: number;
+  capacitorLastTargetId?: number;
+  /** Bounded (<=8) flat zero-GC parallel table tracking per-volley hit budget for #44. */
+  capacitorVolleyIds: number[]; capacitorVolleyHits: number[];
+  capacitorHitsRequired?: number; capacitorMaxHitsPerVolley?: number; capacitorCooldownResetTicks?: number;
+  capacitorChainRadiusRoadUnits?: number; capacitorMaxHops?: number; capacitorBaseDamage?: number;
+  capacitorBaseDamageScale?: number; capacitorCritConversionScale?: number; capacitorDamageCap?: number;
+  capacitorArmorShred?: number; capacitorStunDurationTicks?: number; capacitorStunImmunityTicks?: number;
+  hasSlagMineStake: boolean; slagMineSpawnCooldownTicks: number; slagMineLastFireTick: number;
+  slagMineSpawnIntervalTicks?: number; slagMineActiveFireSpanTicks?: number; slagMineArmingDelayTicks?: number;
+  slagMineStakeLifetimeTicks?: number; slagMineMaxActiveStakes?: number; slagMineProximityTriggerRoadUnits?: number;
+  slagMineProximityDamage?: number; slagMineProximityBlastRoadUnits?: number; slagMineProximityArmorShred?: number;
+  slagMineEmpoweredDamage?: number; slagMineEmpoweredBlastRoadUnits?: number; slagMineEmpoweredArmorShred?: number;
+  slagMineEmpoweredKnockbackRoadUnits?: number; slagMineBurnRadiusRoadUnits?: number;
+  slagMineBurnDurationTicks?: number; slagMineBurnDps?: number; slagMineDirectDamageMult?: number;
+  // Batch 3A optional fields (all undefined when unowned -> zero impact on baseline 20-card hashes)
+  hasCryoInversion?: boolean; cryoHotPenaltyStartRatio?: number; cryoHotPenaltyPer10Pct?: number;
+  cryoOverheatLockReductionRatio?: number; cryoRedlineFireRateMult?: number; cryoRedlineArmorShredBonus?: number;
+  hasTerminalExecution?: boolean; terminalInitialPierceDelta?: number; terminalDamageMult?: number;
+  terminalGuaranteedCrit?: boolean; terminalKillPierceRefund?: number; terminalMaxRefundsPerProj?: number;
+  hasClusterCinderlets?: boolean; cinderletCount?: number; cinderletCooldownResetTicks?: number;
+  cinderletCooldownTicks?: number; cinderletScatterRadiusRoadUnits?: number; cinderletBlastRadiusRoadUnits?: number;
+  cinderletFuseTicks?: number; cinderletFlatDamage?: number; cinderletBaseDamageScale?: number;
+  cinderletDamageCap?: number; cinderletArmorShred?: number; cinderletMaxCritMultCap?: number;
+  cinderletMaxGlobal?: number;
+  hasTrenchBaffle?: boolean; trenchMeleeDamageMult?: number; trenchRangedDamageMult?: number;
+  trenchSpikeRadiusRoadUnits?: number; trenchSpikeDamage?: number; trenchSpikeArmorShred?: number;
+  trenchSpikeCooldownResetTicks?: number; trenchSpikeCooldownTicks?: number;
+  hasWeldDroneBay?: boolean; weldDroneCount?: number; weldIntervalTicks?: number;
+  weldTier0SpeedMult?: number; weldActiveFireSpanTicks?: number; weldBarrierGrant?: number;
+  weldBarrierCap?: number; weldMaxBarrierPerTide?: number; weldHullRepairAmount?: number;
+  weldMaxHullRepairPerTide?: number; weldCritChanceOverride?: number;
+  weldTimerTicks?: number; weldLastFireTick?: number;
+  weldBarrierGrantedInTide?: number; weldHullRepairedInTide?: number; weldPulseSeq?: number;
+  // Batch 3B optional fields (all undefined when unowned -> zero impact on baseline 20-card hashes)
+  hasSlagBleedCooler?: boolean; slagBleedDelayTicks?: number; slagBleedBandDepthRoadUnits?: number;
+  slagBleedFiringCoolMult?: number; slagBleedVentingCoolMult?: number;
+  slagBleedDpsPerCoolRate?: number; slagBleedMaxBandDps?: number; slagBleedArmorShred?: number;
+  slagBleedSlowSpeedMult?: number; slagBleedCeaseTicks?: number; slagBleedActive?: boolean;
+  slagBleedHeatRatio?: number; slagBleedCurrentDps?: number;
+  hasChokeBoreSabot?: boolean; chokeBoreSpreadMult?: number;
+  chokeBorePierceDamageBonusPerStack?: number; chokeBorePierceDamageMaxStacks?: number;
+  chokeBoreFirstPierceHeatRefundRatio?: number;
+  hasSlagContagion?: boolean; slagContagionRadiusRoadUnits?: number; slagContagionMaxTargets?: number;
+  slagContagionBlightDamage?: number; slagContagionArmorShred?: number; slagContagionMaxBaseCapMult?: number;
+  slagContagionMaxChainDepth?: number; slagContagionMaxTriggersPerTick?: number;
+  slagContagionCleanTargetMult?: number; slagContagionTriggersThisTick?: number;
+  slagContagionCooldownTicksLeft?: number;
+  hasShredResonance?: boolean; shredResonanceMinHardness?: number; shredResonanceShredPerArc?: number;
+  shredResonanceMaxArcs?: number; shredResonanceRadiusRoadUnits?: number; shredResonanceArcDamageRatio?: number;
+  shredResonanceMaxBaseCapMult?: number; shredResonanceCooldownResetTicks?: number; shredResonanceCooldownTicks?: number;
+  shredResonanceMitigationReduction?: number; shredResonanceDebuffTicks?: number; shredResonanceSoftTargetMult?: number;
+  hasEmergencyBulkhead?: boolean; bulkheadInvulnDurationTicks?: number; bulkheadFireRateBoostMult?: number;
+  bulkheadPostTriggerCoolMult?: number; bulkheadUsedThisTide?: boolean; bulkheadInvulnTicksLeft?: number;
+  bulkheadCoolPenaltyActive?: boolean;
   lastOfferedRuleCardIds: string[];
   consecutiveNoExpansionDrafts: number;
   poolCardIds: string[];
@@ -770,6 +927,7 @@ export interface HitEvent {
   readonly flashMs: number;
   readonly isCounterSalvo?: boolean;
   readonly bypassedShield?: boolean;
+  readonly shieldBroken?: boolean;
 }
 
 export interface KillEvent {
@@ -786,6 +944,7 @@ export interface KillEvent {
   readonly isBoss: boolean;
   readonly isSplit: boolean;
   readonly reward: number;
+  readonly nearDeathHeat?: number;
 }
 
 export interface OverheatEvent {
@@ -832,6 +991,7 @@ export interface TurretHitEvent {
   readonly attackKind?: 'breach' | 'melee' | 'spit' | 'barrage';
   readonly isSelfBurn?: boolean;
   readonly blockedByAegis?: boolean;
+  readonly appliedHeat?: number;
 }
 
 export interface TideStartEvent {
@@ -892,6 +1052,8 @@ export interface BossAbilityEvent {
   readonly value: number;
   /** Actual shield shattered by ranged_barrage interrupt backfire (omitted when 0). */
   readonly backfireShieldDamage?: number;
+  /** True when a `shield_tether` full break (value=0) was caused by a genuine player counterplay kill of the final anchor. */
+  readonly counterplayBreak?: boolean;
 }
 
 export interface UpgradeOfferedEvent {
@@ -949,6 +1111,7 @@ export interface EmberDetonateEvent {
   readonly charges: number;
   readonly damage: number;
   readonly hitCount: number;
+  readonly eventSpan?: number;
 }
 
 export interface ArcChainEvent {
@@ -960,7 +1123,8 @@ export interface ArcChainEvent {
   readonly toY: number;
   readonly damage: number;
   readonly viaPylon: boolean;
-  readonly arcSource?: 'conductor' | 'shackle' | 'pylon';
+  readonly arcSource?: 'conductor' | 'shackle' | 'pylon' | 'capacitor' | 'shred_resonance';
+  readonly shredRatio?: number;
 }
 
 export interface ShieldDischargeEvent {
@@ -1023,6 +1187,51 @@ export interface BulwarkSlamEvent {
   readonly hitCount: number;
 }
 
+export interface FurnaceBlastEvent {
+  readonly type: 'furnace_blast'; readonly tick: number; readonly x: number; readonly y: number;
+  readonly radiusPx: number; readonly stacks: number; readonly damage: number; readonly hitCount: number;
+  readonly eventSpan?: number;
+}
+
+export interface ResonanceCraterEvent {
+  readonly type: 'resonance_crater'; readonly tick: number; readonly x: number; readonly y: number;
+  readonly radiusPx: number; readonly damage: number; readonly hitCount: number; readonly eventSpan?: number;
+}
+
+export interface CapacitorStrikeEvent {
+  readonly type: 'capacitor_strike'; readonly tick: number; readonly x: number; readonly y: number;
+  readonly radiusPx: number; readonly damage: number; readonly hopCount: number; readonly stunnedCount: number;
+}
+
+export interface SlagMineDetonateEvent {
+  readonly type: 'slag_mine_detonate'; readonly tick: number; readonly deployableId: number;
+  readonly x: number; readonly y: number; readonly radiusPx: number; readonly damage: number;
+  readonly empowered: boolean; readonly hitCount: number; readonly eventSpan?: number;
+}
+
+export interface CinderletDetonateEvent {
+  readonly type: 'cinderlet_detonate'; readonly tick: number; readonly mineId: number;
+  readonly x: number; readonly y: number; readonly radiusPx: number; readonly damage: number;
+  readonly hitCount: number; readonly eventSpan?: number;
+}
+
+export interface TrenchSpikeEvent {
+  readonly type: 'trench_spike'; readonly tick: number; readonly x: number; readonly y: number;
+  readonly radiusPx: number; readonly damage: number; readonly hitCount: number; readonly eventSpan?: number;
+}
+
+export interface SlagContagionEvent {
+  readonly type: 'slag_contagion'; readonly tick: number; readonly x: number; readonly y: number;
+  readonly radiusPx: number; readonly damage: number; readonly targetCount: number; readonly chainDepth: number;
+  readonly t0x?: number; readonly t0y?: number; readonly t1x?: number; readonly t1y?: number;
+  readonly t2x?: number; readonly t2y?: number; readonly eventSpan?: number;
+}
+
+export interface EmergencyBulkheadEvent {
+  readonly type: 'emergency_bulkhead'; readonly tick: number; readonly invulnTicks: number;
+  readonly remainingHp: number;
+}
+
 export type SimEvent =
   | FireEvent
   | HitEvent
@@ -1050,7 +1259,15 @@ export type SimEvent =
   | DeployableFireEvent
   | QuenchConeEvent
   | FuelAirBlastEvent
-  | BulwarkSlamEvent;
+  | BulwarkSlamEvent
+  | FurnaceBlastEvent
+  | ResonanceCraterEvent
+  | CapacitorStrikeEvent
+  | SlagMineDetonateEvent
+  | CinderletDetonateEvent
+  | TrenchSpikeEvent
+  | SlagContagionEvent
+  | EmergencyBulkheadEvent;
 
 export interface SimState {
   seed: number;
@@ -1074,6 +1291,8 @@ export interface SimState {
   burnZones: BurnZone[];
   deployables: DeployableEntity[];
   painShackles?: PainShackleLink[];
+  vacuumLanes?: VacuumSlipstreamLane[];
+  cinderlets?: CinderletMine[];
   enableUpgrades: boolean;
   appliedUpgrades: string[];
   ownedTuningCounts: Record<string, number>;
@@ -1083,6 +1302,7 @@ export interface SimState {
   cardMods: CardModifiers;
   expansionMods?: ExpansionCardModifiers;
   upgradeChoices: readonly UpgradeChoiceView[];
+  recentOfferedCardIds?: string[];
   activeDraftKind: TideDraftKind | null;
   summary: RunSummary | null;
   nextEntityId: number;

@@ -72,7 +72,7 @@ export const META_BONUSES: readonly MetaBonusDef[] = [
     perLevelValue: 6,
     unitLabel: '耐久',
     maxLevel: 5,
-    costs: [15, 90, 125, 185, 260],
+    costs: [20, 85, 125, 185, 260],
   },
   {
     id: 'barrel_calibration',
@@ -81,7 +81,7 @@ export const META_BONUSES: readonly MetaBonusDef[] = [
     perLevelValue: 0.025,
     unitLabel: '% 伤害',
     maxLevel: 5,
-    costs: [17, 103, 145, 200, 290],
+    costs: [22, 98, 145, 200, 290],
   },
   {
     id: 'cooling_manifold',
@@ -90,7 +90,7 @@ export const META_BONUSES: readonly MetaBonusDef[] = [
     perLevelValue: 0.03,
     unitLabel: '% 散热',
     maxLevel: 5,
-    costs: [15, 90, 125, 185, 260],
+    costs: [20, 85, 125, 185, 260],
   },
   {
     id: 'ash_salvage',
@@ -99,7 +99,7 @@ export const META_BONUSES: readonly MetaBonusDef[] = [
     perLevelValue: 0.1,
     unitLabel: '% 灰烬',
     maxLevel: 4,
-    costs: [20, 120, 185, 275],
+    costs: [25, 115, 185, 275],
   },
 ] as const;
 
@@ -111,15 +111,17 @@ export const META_BONUS_BY_ID: Readonly<Record<MetaBonusId, MetaBonusDef>> = {
 };
 
 function clampInt(value: number, min: number, max: number): number {
+  const safeMin = min === 0 ? 0 : min;
+  const safeMax = max === 0 ? 0 : max;
   if (!Number.isFinite(value)) {
-    return min === 0 ? 0 : min;
+    return safeMin;
   }
   const truncated = Math.trunc(value);
-  if (truncated < min) {
-    return min === 0 ? 0 : min;
+  if (truncated < safeMin) {
+    return safeMin;
   }
-  if (truncated > max) {
-    return max === 0 ? 0 : max;
+  if (truncated > safeMax) {
+    return safeMax;
   }
   return truncated === 0 ? 0 : truncated;
 }

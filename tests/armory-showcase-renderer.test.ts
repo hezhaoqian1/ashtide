@@ -4,18 +4,26 @@ import { describe, expect, it } from 'vitest';
 import { TURRETS, TURRET_BY_ID } from '../src/data/turrets.ts';
 import { TURRET_DELIVERIES } from '../src/data/types.ts';
 import {
+  ARMORY_LOCKED_PREVIEW_BADGE_SIZE,
   ARMORY_PREVIEW_BTN,
   ARMORY_SHOWCASE_COLORS,
   ARMORY_UNLOCK_PULSE_DURATION_MS,
   SETTLEMENT_BREAKDOWN_Y,
   SETTLEMENT_MILESTONE_BAR,
   SETTLEMENT_NEW_BEST_BADGE,
+  SETTLEMENT_RECAP_PANEL,
+  SHOWCASE_NEXT_BTN,
+  SHOWCASE_PREV_BTN,
+  SHOWCASE_ROSTER_STRIP_RECT,
   SHOWCASE_STAT_BAR_AREA,
+  SHOWCASE_SWITCH_PULSE_DURATION_MS,
   SHOWCASE_VEIL_RECT,
+  drawArmoryLockedTurretPreviewBadge,
   drawArmoryPreviewButton,
   drawArmoryUnlockPulse,
   drawRectBorderFast,
   drawSettlementMilestoneExtras,
+  drawSettlementRecapPanel,
   drawTurretShowcaseModal,
   getShowcaseStatBarRect,
   type Rect,
@@ -765,6 +773,87 @@ describe('Accessibility flash monotonicity (0% <= 50% <= 100%)', () => {
     expect(rZeroRect.getTotalCalls()).toBe(0);
   });
 
+  it('[Wave-29B R81-D6] drawArmoryUnlockPulse keeps sRGB |ΔL| < 0.10 across all Armory backgrounds & borders at Flash-OFF (effFlash=0) while preserving 4-rect steady rim & 0% < 50% < 100% monotonicity', () => {
+    const slot: Rect = { x: 30, y: 174, w: 234, h: 68 };
+    const armoryBgsAndBorders = [
+      0x07090d,
+      0x11151d,
+      0x12161f,
+      0x131720,
+      0x141922,
+      0x14222b,
+      0x171c26,
+      0x17212a,
+      0x18241d,
+      0x1d293a,
+      0x221b11,
+      0x64748b,
+      0x8194ad,
+      0x38bdf8,
+      0xf59e0b,
+      0xfbbf24,
+      0x4ade80,
+    ] as const;
+
+    const exactBlendedDeltaL = (fgHex: number, alpha: number, bgHex: number): number => {
+      const a = Math.max(0, Math.min(1, alpha));
+      const r = ((fgHex >>> 16) & 0xff) * a + ((bgHex >>> 16) & 0xff) * (1 - a);
+      const g = ((fgHex >>> 8) & 0xff) * a + ((bgHex >>> 8) & 0xff) * (1 - a);
+      const b = (fgHex & 0xff) * a + (bgHex & 0xff) * (1 - a);
+      const blendLum =
+        0.2126 * srgbToLinear(r) + 0.7152 * srgbToLinear(g) + 0.0722 * srgbToLinear(b);
+      return Math.abs(blendLum - relativeLuminance(bgHex));
+    };
+
+    for (const progress01 of [0, 0.25, 0.5, 0.75]) {
+      const fade = 1 - progress01;
+      const rOff = createStrictRecorder();
+      const rZero = createStrictRecorder();
+      const rHalf = createStrictRecorder();
+      const rFull = createStrictRecorder();
+
+      drawArmoryUnlockPulse(rOff.g, slot, progress01, false, 1);
+      drawArmoryUnlockPulse(rZero.g, slot, progress01, true, 0);
+      drawArmoryUnlockPulse(rHalf.g, slot, progress01, true, 0.5);
+      drawArmoryUnlockPulse(rFull.g, slot, progress01, true, 1);
+
+      expect(rOff.getForbiddenTotal() + rZero.getForbiddenTotal() + rHalf.getForbiddenTotal() + rFull.getForbiddenTotal()).toBe(0);
+      expect(rOff.getNonFiniteArgs() + rZero.getNonFiniteArgs() + rHalf.getNonFiniteArgs() + rFull.getNonFiniteArgs()).toBe(0);
+
+      // Flash-OFF / 0% emits exactly 4 steady primary rim rects (no outer halo) and matches identically
+      expect(rOff.rects).toHaveLength(4);
+      expect(rZero.rects).toHaveLength(4);
+      expect(rOff.rects).toEqual(rZero.rects);
+      expect(rHalf.rects).toHaveLength(8);
+      expect(rFull.rects).toHaveLength(8);
+
+      const alpha0 = rOff.rects[0]!.alpha;
+      const alpha50 = rHalf.rects[0]!.alpha;
+      const alpha100 = rFull.rects[0]!.alpha;
+      expect(alpha0).toBeCloseTo(0.22 * fade, 6);
+      expect(alpha50).toBeCloseTo(0.61 * fade, 6);
+      expect(alpha100).toBeCloseTo(1.0 * fade, 6);
+      expect(alpha0).toBeLessThan(alpha50);
+      expect(alpha50).toBeLessThan(alpha100);
+
+      for (const rect of rOff.rects) {
+        for (const bg of armoryBgsAndBorders) {
+          expect(
+            exactBlendedDeltaL(rect.color, rect.alpha, bg),
+            `progress=${progress01} bg=0x${bg.toString(16)}`,
+          ).toBeLessThan(0.1);
+        }
+      }
+
+      const bg = ARMORY_SHOWCASE_COLORS.armoryPanelBg;
+      const lum0 = maxRectLuminance(rOff.rects, bg);
+      const lum50 = maxRectLuminance(rHalf.rects, bg);
+      const lum100 = maxRectLuminance(rFull.rects, bg);
+      expect(lum0).toBeLessThan(lum50);
+      expect(lum50).toBeLessThan(lum100);
+    }
+  });
+
   it('R26-6(3): drawArmoryPreviewButton honors flashIntensity=0 identically to flashEnabled=false and preserves 0% <= 50% <= 100% WCAG monotonicity', () => {
     const panelBg = ARMORY_SHOWCASE_COLORS.armoryPanelBg;
     const fillBg = ARMORY_SHOWCASE_COLORS.armoryPreviewFill;
@@ -1272,6 +1361,703 @@ describe('Layout geometry non-overlap and containment', () => {
     expect(ARMORY_PREVIEW_BTN.y - armoryHeaderDividerY).toBeGreaterThanOrEqual(4);
     expect(armoryTurretGridTop - (ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h)).toBeGreaterThanOrEqual(14);
   });
+
+  it('Wave-16: keeps SHOWCASE_PREV_BTN / SHOWCASE_NEXT_BTN touch-sized inside modal, clearing lane/hint/header text for all 6 turrets, with 0 earcut & WCAG contrast across all 4 launch tones', () => {
+    expect(SHOWCASE_PREV_BTN).toEqual({ x: 44, y: 142, w: 44, h: 44 });
+    expect(SHOWCASE_NEXT_BTN).toEqual({ x: 452, y: 142, w: 44, h: 44 });
+    expect(rectContains(SHOWCASE_MODAL_RECT, SHOWCASE_PREV_BTN)).toBe(true);
+    expect(rectContains(SHOWCASE_MODAL_RECT, SHOWCASE_NEXT_BTN)).toBe(true);
+    expect(rectsOverlap(SHOWCASE_PREV_BTN, SHOWCASE_NEXT_BTN)).toBe(false);
+    expect(SHOWCASE_PREV_BTN.w).toBeGreaterThanOrEqual(44);
+    expect(SHOWCASE_PREV_BTN.h).toBeGreaterThanOrEqual(44);
+    expect(SHOWCASE_NEXT_BTN.w).toBeGreaterThanOrEqual(44);
+    expect(SHOWCASE_NEXT_BTN.h).toBeGreaterThanOrEqual(44);
+
+    // Clearance to lane (y=214) >= 16px (exact 28px) and centered hint text (y=196) >= 10px
+    expect(SHOWCASE_LANE_RECT.y - (SHOWCASE_PREV_BTN.y + SHOWCASE_PREV_BTN.h)).toBeGreaterThanOrEqual(16);
+    expect(SHOWCASE_LANE_RECT.y - (SHOWCASE_NEXT_BTN.y + SHOWCASE_NEXT_BTN.h)).toBeGreaterThanOrEqual(16);
+    expect(196 - (SHOWCASE_PREV_BTN.y + SHOWCASE_PREV_BTN.h)).toBeGreaterThanOrEqual(10);
+    expect(196 - (SHOWCASE_NEXT_BTN.y + SHOWCASE_NEXT_BTN.h)).toBeGreaterThanOrEqual(10);
+
+    // Header text band x=100..440 (340px wide) clears PREV (right=88) and NEXT (left=452) by >= 12px
+    const headerBandLeft = 100;
+    const headerBandRight = 440;
+    expect(headerBandLeft - (SHOWCASE_PREV_BTN.x + SHOWCASE_PREV_BTN.w)).toBeGreaterThanOrEqual(12);
+    expect(SHOWCASE_NEXT_BTN.x - headerBandRight).toBeGreaterThanOrEqual(12);
+    const estimatePx = (text: string, cjkPx: number, asciiPx: number): number => {
+      let w = 0;
+      for (let i = 0; i < text.length; i += 1) {
+        w += text.charCodeAt(i) > 0xff ? cjkPx : asciiPx;
+      }
+      return w;
+    };
+    const ctrlAll = new TurretShowcaseController();
+    for (const def of TURRETS) {
+      ctrlAll.open(def.id, 'preview');
+      const st = ctrlAll.getRenderState();
+      const titleW = estimatePx(`${def.name} · ${def.subtitle}`, 20, 11);
+      const deliveryW = estimatePx(st.deliveryBadgeText, 12, 6.8);
+      expect(
+        titleW + deliveryW + 16,
+        `${def.id} header title+delivery fits inside 340px header band`,
+      ).toBeLessThanOrEqual(headerBandRight - headerBandLeft);
+    }
+
+    // Default showTurretSwitchers=true renders both switcher boxes + left/right fillTriangle chevrons (0 earcut, WCAG >= 3.0:1 / >= 4.5:1)
+    const ctrl = new TurretShowcaseController();
+    ctrl.open('ashrain', 'preview');
+    const state = ctrl.getRenderState();
+    const recDefault = createStrictRecorder();
+    drawTurretShowcaseModal(recDefault.g, state, {
+      flashEnabled: false,
+      flashIntensity: 0,
+      visualTimeMs: 0,
+    });
+    expect(recDefault.getForbiddenTotal()).toBe(0);
+    expect(recDefault.getNonFiniteArgs()).toBe(0);
+    expect(recDefault.getInvalidStyleArgs()).toBe(0);
+
+    const prevBg = recDefault.rects.find(
+      (r) =>
+        r.x === SHOWCASE_PREV_BTN.x &&
+        r.y === SHOWCASE_PREV_BTN.y &&
+        r.w === SHOWCASE_PREV_BTN.w &&
+        r.h === SHOWCASE_PREV_BTN.h,
+    );
+    const prevBorder = recDefault.rects.find(
+      (r) =>
+        r.x === SHOWCASE_PREV_BTN.x &&
+        r.y === SHOWCASE_PREV_BTN.y &&
+        r.w === SHOWCASE_PREV_BTN.w &&
+        r.h < 3,
+    );
+    const nextBg = recDefault.rects.find(
+      (r) =>
+        r.x === SHOWCASE_NEXT_BTN.x &&
+        r.y === SHOWCASE_NEXT_BTN.y &&
+        r.w === SHOWCASE_NEXT_BTN.w &&
+        r.h === SHOWCASE_NEXT_BTN.h,
+    );
+    const nextBorder = recDefault.rects.find(
+      (r) =>
+        r.x === SHOWCASE_NEXT_BTN.x &&
+        r.y === SHOWCASE_NEXT_BTN.y &&
+        r.w === SHOWCASE_NEXT_BTN.w &&
+        r.h < 3,
+    );
+    expect(prevBg).toBeDefined();
+    expect(prevBorder).toBeDefined();
+    expect(nextBg).toBeDefined();
+    expect(nextBorder).toBeDefined();
+    expect(prevBg!.color).toBe(0x1a2230);
+    expect(nextBg!.color).toBe(0x1a2230);
+    expect(prevBorder!.color).toBe(0x7cc7e8);
+    expect(nextBorder!.color).toBe(0x7cc7e8);
+    expect(blendedContrast(prevBorder!.color, prevBorder!.alpha, ARMORY_SHOWCASE_COLORS.modalHeaderBg)).toBeGreaterThanOrEqual(3.0);
+    expect(blendedContrast(prevBorder!.color, prevBorder!.alpha, prevBg!.color)).toBeGreaterThanOrEqual(3.0);
+
+    const triInRect = (t: RecordedTri, r: Rect): boolean =>
+      Math.min(t.x0, t.x1, t.x2) >= r.x &&
+      Math.max(t.x0, t.x1, t.x2) <= r.x + r.w &&
+      Math.min(t.y0, t.y1, t.y2) >= r.y &&
+      Math.max(t.y0, t.y1, t.y2) <= r.y + r.h;
+    const prevChevrons = recDefault.tris.filter((t) => triInRect(t, SHOWCASE_PREV_BTN));
+    const nextChevrons = recDefault.tris.filter((t) => triInRect(t, SHOWCASE_NEXT_BTN));
+    expect(prevChevrons).toHaveLength(1);
+    expect(nextChevrons).toHaveLength(1);
+    expect(prevChevrons[0]!.color).toBe(0xf1f5f9);
+    expect(nextChevrons[0]!.color).toBe(0xf1f5f9);
+    expect(blendedContrast(prevChevrons[0]!.color, prevChevrons[0]!.alpha, prevBg!.color)).toBeGreaterThanOrEqual(4.5);
+    expect(blendedContrast(nextChevrons[0]!.color, nextChevrons[0]!.alpha, nextBg!.color)).toBeGreaterThanOrEqual(4.5);
+
+    // showTurretSwitchers=false omits both switcher boxes and chevrons cleanly
+    const recNoSwitchers = createStrictRecorder();
+    drawTurretShowcaseModal(recNoSwitchers.g, state, {
+      flashEnabled: false,
+      flashIntensity: 0,
+      visualTimeMs: 0,
+      showTurretSwitchers: false,
+    });
+    expect(recNoSwitchers.getForbiddenTotal()).toBe(0);
+    expect(
+      recNoSwitchers.rects.some(
+        (r) => r.x === SHOWCASE_PREV_BTN.x && r.y === SHOWCASE_PREV_BTN.y && r.w === SHOWCASE_PREV_BTN.w,
+      ),
+    ).toBe(false);
+    expect(recNoSwitchers.tris.filter((t) => triInRect(t, SHOWCASE_PREV_BTN))).toHaveLength(0);
+    expect(recNoSwitchers.tris.filter((t) => triInRect(t, SHOWCASE_NEXT_BTN))).toHaveLength(0);
+
+    // All 4 launchButtonTone variants render exact colors with WCAG contrast & 0 earcut
+    const toneExpectations = [
+      { tone: undefined, fill: ARMORY_SHOWCASE_COLORS.launchFill, trim: ARMORY_SHOWCASE_COLORS.launchTrim, text: 0x0b0e14, minTextContrast: 4.5 },
+      { tone: 'amber' as const, fill: ARMORY_SHOWCASE_COLORS.launchFill, trim: ARMORY_SHOWCASE_COLORS.launchTrim, text: 0x0b0e14, minTextContrast: 4.5 },
+      { tone: 'emerald' as const, fill: 0x10b981, trim: 0xa7f3d0, text: 0x052e16, minTextContrast: 5.5 },
+      { tone: 'muted' as const, fill: 0x1e293b, trim: 0x64748b, text: 0xcbd5e1, minTextContrast: 9.0 },
+      { tone: 'danger' as const, fill: 0xf87171, trim: 0xfecaca, text: 0x0b0e14, minTextContrast: 4.5 },
+    ];
+    for (const tc of toneExpectations) {
+      const recTone = createStrictRecorder();
+      drawTurretShowcaseModal(recTone.g, state, {
+        flashEnabled: false,
+        flashIntensity: 0,
+        visualTimeMs: 0,
+        launchButtonTone: tc.tone,
+      });
+      expect(recTone.getForbiddenTotal()).toBe(0);
+      expect(recTone.getNonFiniteArgs()).toBe(0);
+      expect(recTone.getInvalidStyleArgs()).toBe(0);
+      const launchBg = recTone.rects.find(
+        (r) =>
+          r.x === SHOWCASE_LAUNCH_BTN.x &&
+          r.y === SHOWCASE_LAUNCH_BTN.y &&
+          r.w === SHOWCASE_LAUNCH_BTN.w &&
+          r.h === SHOWCASE_LAUNCH_BTN.h,
+      );
+      const launchTrim = recTone.rects.find(
+        (r) =>
+          r.x === SHOWCASE_LAUNCH_BTN.x &&
+          r.y === SHOWCASE_LAUNCH_BTN.y &&
+          r.w === SHOWCASE_LAUNCH_BTN.w &&
+          r.h === 2,
+      );
+      expect(launchBg?.color).toBe(tc.fill);
+      expect(launchTrim?.color).toBe(tc.trim);
+      expect(
+        blendedContrast(launchTrim!.color, launchTrim!.alpha, ARMORY_SHOWCASE_COLORS.modalChassis),
+      ).toBeGreaterThanOrEqual(3.0);
+      expect(
+        wcagContrast(tc.text, blendOverBg(launchBg!.color, launchBg!.alpha, ARMORY_SHOWCASE_COLORS.modalChassis)),
+      ).toBeGreaterThanOrEqual(tc.minTextContrast);
+    }
+  });
+
+  it('Wave-22A: renders 6-turret Showcase roster progress strip inside SHOWCASE_ROSTER_STRIP_RECT with exact WCAG colors, 0 earcut, 0 strobe, and safe sanitization', () => {
+    // 1. Frozen geometry, centering at x=270, and strict clearances above & below
+    expect(Object.isFrozen(SHOWCASE_ROSTER_STRIP_RECT)).toBe(true);
+    expect(SHOWCASE_ROSTER_STRIP_RECT).toEqual({ x: 166, y: 749, w: 208, h: 6 });
+    expect(SHOWCASE_ROSTER_STRIP_RECT.x + SHOWCASE_ROSTER_STRIP_RECT.w * 0.5).toBe(270);
+    expect(rectContains(SHOWCASE_MODAL_RECT, SHOWCASE_ROSTER_STRIP_RECT)).toBe(true);
+    expect(rectsOverlap(SHOWCASE_ROSTER_STRIP_RECT, SHOWCASE_STAT_BAR_AREA)).toBe(false);
+    expect(rectsOverlap(SHOWCASE_ROSTER_STRIP_RECT, SHOWCASE_LAUNCH_BTN)).toBe(false);
+    expect(rectsOverlap(SHOWCASE_ROSTER_STRIP_RECT, SHOWCASE_CLOSE_BTN)).toBe(false);
+    expect(SHOWCASE_ROSTER_STRIP_RECT.y - (SHOWCASE_STAT_BAR_AREA.y + SHOWCASE_STAT_BAR_AREA.h)).toBe(5);
+    expect(759 - (SHOWCASE_ROSTER_STRIP_RECT.y + SHOWCASE_ROSTER_STRIP_RECT.h)).toBe(4);
+    expect(SHOWCASE_LAUNCH_BTN.y - (SHOWCASE_ROSTER_STRIP_RECT.y + SHOWCASE_ROSTER_STRIP_RECT.h)).toBe(11);
+
+    const ctrl = new TurretShowcaseController();
+    ctrl.open('ridgebreaker', 'preview');
+    const previewState = ctrl.getRenderState();
+    const unlockState: TurretShowcaseRenderState = { ...previewState, mode: 'unlock' };
+
+    const getStripPips = (rects: readonly RecordedRect[]): RecordedRect[] =>
+      rects.filter(
+        (r) =>
+          r.y >= SHOWCASE_ROSTER_STRIP_RECT.y &&
+          r.y + r.h <= SHOWCASE_ROSTER_STRIP_RECT.y + SHOWCASE_ROSTER_STRIP_RECT.h &&
+          r.x >= SHOWCASE_ROSTER_STRIP_RECT.x &&
+          r.x + r.w <= SHOWCASE_ROSTER_STRIP_RECT.x + SHOWCASE_ROSTER_STRIP_RECT.w,
+      );
+
+    // 2. Backwards compatibility: omitted activeTurretIndex emits 0 strip pips
+    const recOmitted = createStrictRecorder();
+    drawTurretShowcaseModal(recOmitted.g, previewState, {
+      flashEnabled: false,
+      flashIntensity: 0,
+      visualTimeMs: 0,
+    });
+    expect(getStripPips(recOmitted.rects)).toHaveLength(0);
+
+    // 3. All 6 pips: active unlocked preview (idx=1, cyan), inactive equipped (idx=0, emerald),
+    //    inactive other unlocked (idx=2, sky), inactive affordable locked (idx=3, amber),
+    //    inactive unaffordable locked (idx=4,5, slate)
+    const recFull = createStrictRecorder();
+    drawTurretShowcaseModal(recFull.g, previewState, {
+      flashEnabled: true,
+      flashIntensity: 1,
+      visualTimeMs: 320,
+      activeTurretIndex: 1,
+      turretCount: 6,
+      equippedTurretIndex: 0,
+      unlockedTurretMask: (1 << 0) | (1 << 1) | (1 << 2),
+      affordableTurretMask: 1 << 3,
+    });
+    expect(recFull.getForbiddenTotal()).toBe(0);
+    expect(recFull.getNonFiniteArgs()).toBe(0);
+    expect(recFull.getInvalidStyleArgs()).toBe(0);
+    // Pure fillRect only: exact same triangle count as omitted baseline
+    expect(recFull.tris.length).toBe(recOmitted.tris.length);
+
+    const pips = getStripPips(recFull.rects);
+    expect(pips).toHaveLength(6);
+    const expectedFullColors = [0x4ade80, 0x7dd3fc, 0x38bdf8, 0xf59e0b, 0x64748b, 0x64748b];
+    const chassis = ARMORY_SHOWCASE_COLORS.modalChassis;
+    for (let i = 0; i < 6; i += 1) {
+      const p = pips[i]!;
+      expect(p.x).toBe(166 + i * 36);
+      expect(p.w).toBe(28);
+      expect(p.y).toBe(i === 1 ? 749 : 750);
+      expect(p.h).toBe(i === 1 ? 6 : 4);
+      expect(p.alpha).toBe(1);
+      expect(p.color).toBe(expectedFullColors[i]);
+      expect(rectContains(SHOWCASE_ROSTER_STRIP_RECT, p)).toBe(true);
+    }
+
+    // Strict Painters order: after stat bars and before LAUNCH / CLOSE buttons
+    const lastStatCell = getShowcaseStatBarRect(3);
+    const lastStatRect = recFull.rects.find(
+      (r) => r.x === lastStatCell.x && r.y === lastStatCell.y && r.w === lastStatCell.w && r.h === lastStatCell.h,
+    )!;
+    const launchRect = recFull.rects.find(
+      (r) => r.x === SHOWCASE_LAUNCH_BTN.x && r.y === SHOWCASE_LAUNCH_BTN.y && r.w === SHOWCASE_LAUNCH_BTN.w && r.h === SHOWCASE_LAUNCH_BTN.h,
+    )!;
+    expect(pips[0]!.order).toBeGreaterThan(lastStatRect.order);
+    expect(pips[5]!.order).toBeLessThan(launchRect.order);
+
+    // 4. All active pip color variants + WCAG contrast checks vs #11151d modal chassis
+    const activeCases = [
+      {
+        label: 'active equipped',
+        state: previewState,
+        opts: { activeTurretIndex: 0, turretCount: 6, equippedTurretIndex: 0, unlockedTurretMask: 1 << 0, affordableTurretMask: 0 },
+        expectedColor: 0xfbbf24,
+        minContrast: 8.0,
+      },
+      {
+        label: 'active unlock mode',
+        state: unlockState,
+        opts: { activeTurretIndex: 2, turretCount: 6, equippedTurretIndex: 0, unlockedTurretMask: (1 << 0) | (1 << 2), affordableTurretMask: 0 },
+        expectedColor: 0xfbbf24,
+        minContrast: 8.0,
+      },
+      {
+        label: 'active affordable locked preview',
+        state: previewState,
+        opts: { activeTurretIndex: 3, turretCount: 6, equippedTurretIndex: 0, unlockedTurretMask: 1 << 0, affordableTurretMask: 1 << 3 },
+        expectedColor: 0xfbbf24,
+        minContrast: 8.0,
+      },
+      {
+        label: 'active unlocked preview (not equipped)',
+        state: previewState,
+        opts: { activeTurretIndex: 1, turretCount: 6, equippedTurretIndex: 0, unlockedTurretMask: (1 << 0) | (1 << 1), affordableTurretMask: 0 },
+        expectedColor: 0x7dd3fc,
+        minContrast: 8.0,
+      },
+      {
+        label: 'active locked unaffordable preview',
+        state: previewState,
+        opts: { activeTurretIndex: 4, turretCount: 6, equippedTurretIndex: 0, unlockedTurretMask: 1 << 0, affordableTurretMask: 0 },
+        expectedColor: 0xe2e8f0,
+        minContrast: 8.0,
+      },
+    ];
+    for (const tc of activeCases) {
+      const rec = createStrictRecorder();
+      drawTurretShowcaseModal(rec.g, tc.state, {
+        flashEnabled: false,
+        flashIntensity: 0,
+        visualTimeMs: 0,
+        ...tc.opts,
+      });
+      const ps = getStripPips(rec.rects);
+      expect(ps, tc.label).toHaveLength(6);
+      const activePip = ps[tc.opts.activeTurretIndex]!;
+      expect(activePip.h, tc.label).toBe(6);
+      expect(activePip.y, tc.label).toBe(749);
+      expect(activePip.color, tc.label).toBe(tc.expectedColor);
+      expect(blendedContrast(activePip.color, activePip.alpha, chassis), tc.label).toBeGreaterThanOrEqual(tc.minContrast);
+    }
+
+    // Inactive pip WCAG contrast thresholds vs #11151d modal chassis
+    expect(wcagContrast(0x4ade80, chassis)).toBeGreaterThanOrEqual(9.0);
+    expect(wcagContrast(0x38bdf8, chassis)).toBeGreaterThanOrEqual(7.5);
+    expect(wcagContrast(0xf59e0b, chassis)).toBeGreaterThanOrEqual(8.0);
+    expect(wcagContrast(0x64748b, chassis)).toBeGreaterThanOrEqual(3.7);
+
+    // 5. Zero-strobe steadiness across flash modes and timestamps
+    const recFlashOff = createStrictRecorder();
+    const recFlash50 = createStrictRecorder();
+    const recFlash100Later = createStrictRecorder();
+    const commonRoster = {
+      activeTurretIndex: 1,
+      turretCount: 6,
+      equippedTurretIndex: 0,
+      unlockedTurretMask: (1 << 0) | (1 << 1),
+      affordableTurretMask: 1 << 2,
+    };
+    drawTurretShowcaseModal(recFlashOff.g, previewState, { flashEnabled: false, flashIntensity: 0, visualTimeMs: 0, ...commonRoster });
+    drawTurretShowcaseModal(recFlash50.g, previewState, { flashEnabled: true, flashIntensity: 0.5, visualTimeMs: 250, ...commonRoster });
+    drawTurretShowcaseModal(recFlash100Later.g, previewState, { flashEnabled: true, flashIntensity: 1, visualTimeMs: 777, ...commonRoster });
+    const stripWithoutOrder = (rs: readonly RecordedRect[]) =>
+      getStripPips(rs).map(({ x, y, w, h, color, alpha }) => ({ x, y, w, h, color, alpha }));
+    expect(stripWithoutOrder(recFlash50.rects)).toEqual(stripWithoutOrder(recFlashOff.rects));
+    expect(stripWithoutOrder(recFlash100Later.rects)).toEqual(stripWithoutOrder(recFlashOff.rects));
+
+    // 6. Sanitization of non-finite / negative / out-of-range indices & turretCount clamping to [1, 6]
+    for (const badActive of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -1, 6, 99]) {
+      const recBad = createStrictRecorder();
+      drawTurretShowcaseModal(recBad.g, previewState, {
+        flashEnabled: false,
+        flashIntensity: 0,
+        visualTimeMs: 0,
+        activeTurretIndex: badActive,
+        turretCount: 6,
+        equippedTurretIndex: Number.NaN,
+        unlockedTurretMask: -1,
+        affordableTurretMask: Number.POSITIVE_INFINITY,
+      });
+      expect(recBad.getNonFiniteArgs()).toBe(0);
+      expect(recBad.getInvalidStyleArgs()).toBe(0);
+      expect(getStripPips(recBad.rects), `badActive=${badActive}`).toHaveLength(0);
+    }
+
+    // turretCount clamps cleanly to [1, 6] and remains centered inside SHOWCASE_ROSTER_STRIP_RECT
+    for (const [rawCount, expectedCount] of [
+      [0, 1],
+      [-4, 1],
+      [1, 1],
+      [3, 3],
+      [6, 6],
+      [99, 6],
+    ] as const) {
+      const recCount = createStrictRecorder();
+      drawTurretShowcaseModal(recCount.g, previewState, {
+        flashEnabled: false,
+        flashIntensity: 0,
+        visualTimeMs: 0,
+        activeTurretIndex: 0,
+        turretCount: rawCount,
+        equippedTurretIndex: -5,
+        unlockedTurretMask: Number.NaN,
+        affordableTurretMask: -99,
+      });
+      expect(recCount.getNonFiniteArgs()).toBe(0);
+      expect(recCount.getInvalidStyleArgs()).toBe(0);
+      const countPips = getStripPips(recCount.rects);
+      expect(countPips, `rawCount=${rawCount}`).toHaveLength(expectedCount);
+      for (const p of countPips) {
+        expect(rectContains(SHOWCASE_ROSTER_STRIP_RECT, p)).toBe(true);
+      }
+      const leftEdge = countPips[0]!.x;
+      const rightEdge = countPips[countPips.length - 1]!.x + countPips[countPips.length - 1]!.w;
+      expect((leftEdge + rightEdge) * 0.5).toBe(270);
+    }
+  });
+
+  it('Wave-26A: renders 2 flanking zero-earcut carousel chevrons around SHOWCASE_ROSTER_STRIP_RECT strictly in touch mode (count > 1) with exact y=749..755 bounds, WCAG >= 5.6:1, zero strobe, and 0 chevrons on desktop', () => {
+    const ctrl = new TurretShowcaseController();
+    ctrl.open('ridgebreaker', 'preview');
+    const previewState = ctrl.getRenderState();
+    const unlockState: TurretShowcaseRenderState = { ...previewState, mode: 'unlock' };
+
+    const getStripBandTris = (tris: readonly RecordedTri[]): RecordedTri[] =>
+      tris
+        .filter((t) => {
+          const minY = Math.min(t.y0, t.y1, t.y2);
+          const maxY = Math.max(t.y0, t.y1, t.y2);
+          return minY >= 740 && maxY <= 765;
+        })
+        .sort((a, b) => Math.min(a.x0, a.x1, a.x2) - Math.min(b.x0, b.x1, b.x2));
+
+    const triVerticesSorted = (t: RecordedTri): Array<[number, number]> =>
+      (
+        [
+          [t.x0, t.y0],
+          [t.x1, t.y1],
+          [t.x2, t.y2],
+        ] as Array<[number, number]>
+      ).sort((a, b) => (a[0] !== b[0] ? a[0] - b[0] : a[1] - b[1]));
+
+    const baseOpts = {
+      flashEnabled: false,
+      flashIntensity: 0,
+      visualTimeMs: 0,
+      activeTurretIndex: 1,
+      turretCount: 6,
+      equippedTurretIndex: 0,
+      unlockedTurretMask: (1 << 0) | (1 << 1),
+      affordableTurretMask: 1 << 2,
+    };
+
+    // 1. Desktop (omitted & explicit isTouchMode: false) draws 0 chevrons around strip
+    const recOmitted = createStrictRecorder();
+    drawTurretShowcaseModal(recOmitted.g, previewState, baseOpts);
+    expect(recOmitted.getForbiddenTotal()).toBe(0);
+    expect(getStripBandTris(recOmitted.tris)).toHaveLength(0);
+
+    const recDesktop = createStrictRecorder();
+    drawTurretShowcaseModal(recDesktop.g, previewState, { ...baseOpts, isTouchMode: false });
+    expect(recDesktop.getForbiddenTotal()).toBe(0);
+    expect(getStripBandTris(recDesktop.tris)).toHaveLength(0);
+    expect(recDesktop.tris.length).toBe(recOmitted.tris.length);
+
+    // 2. Touch mode (isTouchMode: true, count=6) draws exact 2 fillTriangle chevrons (preview & unlock modes)
+    for (const st of [previewState, unlockState]) {
+      const recTouch = createStrictRecorder();
+      drawTurretShowcaseModal(recTouch.g, st, { ...baseOpts, isTouchMode: true });
+      expect(recTouch.getForbiddenTotal()).toBe(0);
+      expect(recTouch.getNonFiniteArgs()).toBe(0);
+      expect(recTouch.getInvalidStyleArgs()).toBe(0);
+      expect(recTouch.tris.length).toBe(recDesktop.tris.length + 2);
+
+      const chevrons = getStripBandTris(recTouch.tris);
+      expect(chevrons).toHaveLength(2);
+
+      const [left, right] = chevrons;
+      // startX = 166, totalW = 208, endX = 374, cy = 752, y = 749..755
+      expect(triVerticesSorted(left!)).toEqual([
+        [152, 752],
+        [157, 749],
+        [157, 755],
+      ]);
+      expect(triVerticesSorted(right!)).toEqual([
+        [383, 749],
+        [383, 755],
+        [388, 752],
+      ]);
+
+      for (const ch of chevrons) {
+        const minX = Math.min(ch.x0, ch.x1, ch.x2);
+        const maxX = Math.max(ch.x0, ch.x1, ch.x2);
+        const minY = Math.min(ch.y0, ch.y1, ch.y2);
+        const maxY = Math.max(ch.y0, ch.y1, ch.y2);
+        expect(minY).toBe(SHOWCASE_ROSTER_STRIP_RECT.y);
+        expect(maxY).toBe(SHOWCASE_ROSTER_STRIP_RECT.y + SHOWCASE_ROSTER_STRIP_RECT.h);
+        expect(minY - (SHOWCASE_STAT_BAR_AREA.y + SHOWCASE_STAT_BAR_AREA.h)).toBe(5);
+        expect(759 - maxY).toBe(4);
+        expect(minX).toBeGreaterThan(SHOWCASE_MODAL_RECT.x);
+        expect(maxX).toBeLessThan(SHOWCASE_MODAL_RECT.x + SHOWCASE_MODAL_RECT.w);
+        expect(ch.color).toBe(0x94a3b8);
+        expect(ch.alpha).toBeCloseTo(0.9, 6);
+        expect(blendedContrast(ch.color, ch.alpha, ARMORY_SHOWCASE_COLORS.modalChassis)).toBeGreaterThanOrEqual(5.6);
+        expect(blendedContrast(ch.color, ch.alpha, 0x101722)).toBeGreaterThanOrEqual(5.6);
+      }
+      // Clear outer pip edges by 9px on both sides
+      expect(Math.max(left!.x0, left!.x1, left!.x2)).toBe(SHOWCASE_ROSTER_STRIP_RECT.x - 9);
+      expect(Math.min(right!.x0, right!.x1, right!.x2)).toBe(
+        SHOWCASE_ROSTER_STRIP_RECT.x + SHOWCASE_ROSTER_STRIP_RECT.w + 9,
+      );
+    }
+
+    // 3. Smaller count > 1 (count=3) tracks centered startX=220..320 cleanly
+    const rec3 = createStrictRecorder();
+    drawTurretShowcaseModal(rec3.g, previewState, {
+      ...baseOpts,
+      activeTurretIndex: 0,
+      turretCount: 3,
+      isTouchMode: true,
+    });
+    const chev3 = getStripBandTris(rec3.tris);
+    expect(chev3).toHaveLength(2);
+    expect(triVerticesSorted(chev3[0]!)).toEqual([
+      [206, 752],
+      [211, 749],
+      [211, 755],
+    ]);
+    expect(triVerticesSorted(chev3[1]!)).toEqual([
+      [329, 749],
+      [329, 755],
+      [334, 752],
+    ]);
+
+    // 4. Single-turret / clamped count === 1 emits 0 chevrons even in touch mode
+    for (const singleCount of [1, 0, -3, Number.NaN]) {
+      const recSingle = createStrictRecorder();
+      drawTurretShowcaseModal(recSingle.g, previewState, {
+        ...baseOpts,
+        activeTurretIndex: 0,
+        turretCount: singleCount,
+        isTouchMode: true,
+      });
+      expect(recSingle.getNonFiniteArgs()).toBe(0);
+      expect(getStripBandTris(recSingle.tris), `turretCount=${singleCount}`).toHaveLength(0);
+    }
+
+    // 5. Missing/out-of-range activeTurretIndex emits 0 chevrons even in touch mode
+    for (const badActive of [undefined, -1, 6, Number.NaN]) {
+      const recNoActive = createStrictRecorder();
+      drawTurretShowcaseModal(recNoActive.g, previewState, {
+        ...baseOpts,
+        activeTurretIndex: badActive,
+        isTouchMode: true,
+      });
+      expect(getStripBandTris(recNoActive.tris), `activeTurretIndex=${badActive}`).toHaveLength(0);
+    }
+
+    // 6. Zero-strobe steadiness across flash intensities and timestamps
+    const recF0 = createStrictRecorder();
+    const recF50 = createStrictRecorder();
+    const recF100 = createStrictRecorder();
+    drawTurretShowcaseModal(recF0.g, previewState, { ...baseOpts, isTouchMode: true, flashEnabled: false, flashIntensity: 0, visualTimeMs: 0 });
+    drawTurretShowcaseModal(recF50.g, previewState, { ...baseOpts, isTouchMode: true, flashEnabled: true, flashIntensity: 0.5, visualTimeMs: 310 });
+    drawTurretShowcaseModal(recF100.g, previewState, { ...baseOpts, isTouchMode: true, flashEnabled: true, flashIntensity: 1, visualTimeMs: 912 });
+    const stripTriSignature = (tris: readonly RecordedTri[]) =>
+      getStripBandTris(tris).map(({ x0, y0, x1, y1, x2, y2, color, alpha }) => ({ x0, y0, x1, y1, x2, y2, color, alpha }));
+    expect(stripTriSignature(recF50.tris)).toEqual(stripTriSignature(recF0.tris));
+    expect(stripTriSignature(recF100.tris)).toEqual(stripTriSignature(recF0.tris));
+  });
+
+  it('Wave-26B: renders monotonic zero-earcut cyan switchPulseDir/switchPulseRatio highlights on touch chevrons (>= 8:1 WCAG) and top switcher buttons across touch & desktop', () => {
+    expect(SHOWCASE_SWITCH_PULSE_DURATION_MS).toBe(220);
+    expect(ARMORY_SHOWCASE_COLORS.switchPulseCyan).toBe(0x38bdf8);
+    expect(wcagContrast(0x38bdf8, ARMORY_SHOWCASE_COLORS.modalChassis)).toBeGreaterThanOrEqual(8.0);
+
+    const ctrl = new TurretShowcaseController();
+    ctrl.open('ridgebreaker', 'preview');
+    const state = ctrl.getRenderState();
+
+    const baseOpts = {
+      flashEnabled: false,
+      flashIntensity: 0,
+      visualTimeMs: 0,
+      activeTurretIndex: 1,
+      turretCount: 6,
+      equippedTurretIndex: 0,
+      unlockedTurretMask: (1 << 0) | (1 << 1),
+      affordableTurretMask: 1 << 2,
+    };
+
+    const getCyanChevronTris = (tris: readonly RecordedTri[]): RecordedTri[] =>
+      tris.filter((t) => {
+        const minY = Math.min(t.y0, t.y1, t.y2);
+        const maxY = Math.max(t.y0, t.y1, t.y2);
+        return minY >= 740 && maxY <= 765 && t.color === 0x38bdf8;
+      });
+
+    const getCyanSwitcherTopEdge = (rects: readonly RecordedRect[], btn: Rect): RecordedRect[] =>
+      rects.filter(
+        (r) => r.x === btn.x && r.y === btn.y && r.w === btn.w && r.h === 2 && r.color === 0x38bdf8,
+      );
+
+    const getCyanSwitcherBorderRects = (rects: readonly RecordedRect[], btn: Rect): RecordedRect[] =>
+      rects.filter(
+        (r) =>
+          r.color === 0x38bdf8 &&
+          r.x >= btn.x &&
+          r.y >= btn.y &&
+          r.x + r.w <= btn.x + btn.w &&
+          r.y + r.h <= btn.y + btn.h &&
+          (r.h === 2 || r.w === 2),
+      );
+
+    // 1. Backwards-compatible inactive & degenerate inputs produce byte-for-byte baseline output
+    const recBaseTouch = createStrictRecorder();
+    drawTurretShowcaseModal(recBaseTouch.g, state, { ...baseOpts, isTouchMode: true });
+    for (const bad of [
+      { switchPulseDir: 0 as const, switchPulseRatio: 1 },
+      { switchPulseDir: 1 as const, switchPulseRatio: 0 },
+      { switchPulseDir: -1 as const, switchPulseRatio: -0.5 },
+      { switchPulseDir: 1 as const, switchPulseRatio: Number.NaN },
+      { switchPulseDir: -1 as const, switchPulseRatio: Number.POSITIVE_INFINITY },
+      { switchPulseDir: 1 as const, switchPulseRatio: undefined },
+      { switchPulseDir: 2 as unknown as -1 | 0 | 1, switchPulseRatio: 1 },
+    ]) {
+      const rec = createStrictRecorder();
+      drawTurretShowcaseModal(rec.g, state, { ...baseOpts, isTouchMode: true, ...bad });
+      expect(rec.getForbiddenTotal()).toBe(0);
+      expect(rec.getNonFiniteArgs()).toBe(0);
+      expect(rec.getInvalidStyleArgs()).toBe(0);
+      expect(rec.rects).toEqual(recBaseTouch.rects);
+      expect(rec.tris).toEqual(recBaseTouch.tris);
+    }
+
+    // 2. Touch mode direction -1 highlights ONLY left chevron & SHOWCASE_PREV_BTN; +1 highlights ONLY right chevron & SHOWCASE_NEXT_BTN
+    for (const dir of [-1, 1] as const) {
+      const rec = createStrictRecorder();
+      drawTurretShowcaseModal(rec.g, state, {
+        ...baseOpts,
+        isTouchMode: true,
+        switchPulseDir: dir,
+        switchPulseRatio: 1,
+      });
+      expect(rec.getForbiddenTotal()).toBe(0);
+      expect(rec.getNonFiniteArgs()).toBe(0);
+      expect(rec.getInvalidStyleArgs()).toBe(0);
+
+      const activeBtn = dir === -1 ? SHOWCASE_PREV_BTN : SHOWCASE_NEXT_BTN;
+      const idleBtn = dir === -1 ? SHOWCASE_NEXT_BTN : SHOWCASE_PREV_BTN;
+      expect(getCyanSwitcherBorderRects(rec.rects, activeBtn)).toHaveLength(4);
+      expect(getCyanSwitcherBorderRects(rec.rects, idleBtn)).toHaveLength(0);
+      const topEdge = getCyanSwitcherTopEdge(rec.rects, activeBtn)[0]!;
+      expect(topEdge.alpha).toBeCloseTo(0.9, 6);
+
+      const cyanTris = getCyanChevronTris(rec.tris);
+      expect(cyanTris).toHaveLength(1);
+      expect(cyanTris[0]!.alpha).toBeCloseTo(1, 6);
+      expect(blendedContrast(cyanTris[0]!.color, cyanTris[0]!.alpha, ARMORY_SHOWCASE_COLORS.modalChassis)).toBeGreaterThanOrEqual(8.0);
+      if (dir === -1) {
+        expect(Math.min(cyanTris[0]!.x0, cyanTris[0]!.x1, cyanTris[0]!.x2)).toBe(152);
+        expect(Math.max(cyanTris[0]!.x0, cyanTris[0]!.x1, cyanTris[0]!.x2)).toBe(157);
+      } else {
+        expect(Math.min(cyanTris[0]!.x0, cyanTris[0]!.x1, cyanTris[0]!.x2)).toBe(383);
+        expect(Math.max(cyanTris[0]!.x0, cyanTris[0]!.x1, cyanTris[0]!.x2)).toBe(388);
+      }
+      expect(rec.tris.length).toBe(recBaseTouch.tris.length + 1);
+      expect(rec.rects.length).toBe(recBaseTouch.rects.length + 4);
+    }
+
+    // 3. Desktop mode draws 0 roster chevrons, but STILL highlights the matching top switcher button
+    const recDesktopNext = createStrictRecorder();
+    drawTurretShowcaseModal(recDesktopNext.g, state, {
+      ...baseOpts,
+      isTouchMode: false,
+      switchPulseDir: 1,
+      switchPulseRatio: 0.75,
+    });
+    expect(getCyanChevronTris(recDesktopNext.tris)).toHaveLength(0);
+    expect(getCyanSwitcherBorderRects(recDesktopNext.rects, SHOWCASE_NEXT_BTN)).toHaveLength(4);
+    expect(getCyanSwitcherTopEdge(recDesktopNext.rects, SHOWCASE_NEXT_BTN)[0]!.alpha).toBeCloseTo(0.9 * 0.75, 6);
+    expect(getCyanSwitcherBorderRects(recDesktopNext.rects, SHOWCASE_PREV_BTN)).toHaveLength(0);
+
+    // 4. showTurretSwitchers=false suppresses switcher rim; turretCount=1 suppresses chevron overlay
+    const recNoSwitchers = createStrictRecorder();
+    drawTurretShowcaseModal(recNoSwitchers.g, state, {
+      ...baseOpts,
+      isTouchMode: true,
+      showTurretSwitchers: false,
+      switchPulseDir: -1,
+      switchPulseRatio: 1,
+    });
+    expect(getCyanSwitcherBorderRects(recNoSwitchers.rects, SHOWCASE_PREV_BTN)).toHaveLength(0);
+    expect(getCyanChevronTris(recNoSwitchers.tris)).toHaveLength(1);
+
+    const recSingle = createStrictRecorder();
+    drawTurretShowcaseModal(recSingle.g, state, {
+      ...baseOpts,
+      activeTurretIndex: 0,
+      turretCount: 1,
+      isTouchMode: true,
+      switchPulseDir: 1,
+      switchPulseRatio: 1,
+    });
+    expect(getCyanChevronTris(recSingle.tris)).toHaveLength(0);
+
+    // 5. Monotonic clamping (0.25 < 0.5 < 1.0, > 1 clamps to 1.0) & zero time oscillation
+    const recQ = createStrictRecorder();
+    const recH = createStrictRecorder();
+    const recF = createStrictRecorder();
+    const recOver = createStrictRecorder();
+    const recLater = createStrictRecorder();
+    drawTurretShowcaseModal(recQ.g, state, { ...baseOpts, isTouchMode: true, switchPulseDir: 1, switchPulseRatio: 0.25 });
+    drawTurretShowcaseModal(recH.g, state, { ...baseOpts, isTouchMode: true, switchPulseDir: 1, switchPulseRatio: 0.5 });
+    drawTurretShowcaseModal(recF.g, state, { ...baseOpts, isTouchMode: true, switchPulseDir: 1, switchPulseRatio: 1 });
+    drawTurretShowcaseModal(recOver.g, state, { ...baseOpts, isTouchMode: true, switchPulseDir: 1, switchPulseRatio: 2.5 });
+    drawTurretShowcaseModal(recLater.g, state, { ...baseOpts, isTouchMode: true, switchPulseDir: 1, switchPulseRatio: 0.5, visualTimeMs: 917 });
+    expect(getCyanChevronTris(recQ.tris)[0]!.alpha).toBeLessThan(getCyanChevronTris(recH.tris)[0]!.alpha);
+    expect(getCyanChevronTris(recH.tris)[0]!.alpha).toBeLessThan(getCyanChevronTris(recF.tris)[0]!.alpha);
+    expect(getCyanSwitcherTopEdge(recQ.rects, SHOWCASE_NEXT_BTN)[0]!.alpha).toBeLessThan(
+      getCyanSwitcherTopEdge(recH.rects, SHOWCASE_NEXT_BTN)[0]!.alpha,
+    );
+    expect(getCyanSwitcherTopEdge(recH.rects, SHOWCASE_NEXT_BTN)[0]!.alpha).toBeLessThan(
+      getCyanSwitcherTopEdge(recF.rects, SHOWCASE_NEXT_BTN)[0]!.alpha,
+    );
+    expect(recOver.rects).toEqual(recF.rects);
+    expect(recOver.tris).toEqual(recF.tris);
+    expect(getCyanChevronTris(recLater.tris)).toEqual(getCyanChevronTris(recH.tris));
+    expect(getCyanSwitcherBorderRects(recLater.rects, SHOWCASE_NEXT_BTN)).toEqual(
+      getCyanSwitcherBorderRects(recH.rects, SHOWCASE_NEXT_BTN),
+    );
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -1498,18 +2284,30 @@ describe('Robustness edge cases and pure module isolation', () => {
     for (const bar of dummyBars) {
       expect(rectContains(SHOWCASE_LANE_RECT, bar)).toBe(true);
     }
-    // Verify EVERY triangle (dummies, shield arcs, oversized ring, barrel) stayed strictly inside SHOWCASE_LANE_RECT
+    // Verify EVERY lane triangle (dummies, shield arcs, oversized ring, barrel) stayed strictly inside SHOWCASE_LANE_RECT
+    // while header turret switcher chevrons stayed strictly inside SHOWCASE_PREV_BTN / SHOWCASE_NEXT_BTN
     // and ZERO phantom sparks/rings leaked outside SHOWCASE_LANE_RECT or to (0, 300)
     const lLeft = SHOWCASE_LANE_RECT.x;
     const lRight = lLeft + SHOWCASE_LANE_RECT.w;
     const lTop = SHOWCASE_LANE_RECT.y;
     const lBottom = lTop + SHOWCASE_LANE_RECT.h;
+    const isTriInBox = (t: RecordedTri, r: Rect): boolean =>
+      Math.min(t.x0, t.x1, t.x2) >= r.x - 1e-6 &&
+      Math.max(t.x0, t.x1, t.x2) <= r.x + r.w + 1e-6 &&
+      Math.min(t.y0, t.y1, t.y2) >= r.y - 1e-6 &&
+      Math.max(t.y0, t.y1, t.y2) <= r.y + r.h + 1e-6;
+    let switcherChevronCount = 0;
     for (const tri of recMalformed.tris) {
+      if (isTriInBox(tri, SHOWCASE_PREV_BTN) || isTriInBox(tri, SHOWCASE_NEXT_BTN)) {
+        switcherChevronCount += 1;
+        continue;
+      }
       expect(Math.min(tri.x0, tri.x1, tri.x2)).toBeGreaterThanOrEqual(lLeft - 1e-6);
       expect(Math.max(tri.x0, tri.x1, tri.x2)).toBeLessThanOrEqual(lRight + 1e-6);
       expect(Math.min(tri.y0, tri.y1, tri.y2)).toBeGreaterThanOrEqual(lTop - 1e-6);
       expect(Math.max(tri.y0, tri.y1, tri.y2)).toBeLessThanOrEqual(lBottom + 1e-6);
     }
+    expect(switcherChevronCount).toBe(2);
     const outOfLaneSpark = recMalformed.rects.find((r) => r.x < SHOWCASE_MODAL_RECT.x && r.w < 20);
     expect(outOfLaneSpark).toBeUndefined();
     const negSizeSpark = recMalformed.rects.find(
@@ -1546,6 +2344,270 @@ describe('Robustness edge cases and pure module isolation', () => {
     expect(recProto.getInvalidStyleArgs()).toBe(0);
     expect(recProto.getForbiddenTotal()).toBe(0);
     expect(recProto.tris.length).toBeGreaterThan(0);
+  });
+
+  it('Wave-32B: draws SETTLEMENT_RECAP_PANEL cleanly beneath Settlement card (8px gap, 118px above bottom bar) with 0 earcut, WCAG >= 3.0:1 / >= 4.5:1, and proportional fadeAlpha', () => {
+    // 1. Exact panel geometry and vertical clearances against locked Settlement card (y=288..718) and BOTTOM_BAR_TOP_Y (910)
+    const SETTLEMENT_CARD_RECT: Rect = { x: 46, y: 288, w: 448, h: 430 };
+    const BOTTOM_BAR_TOP_Y = 910;
+    expect(SETTLEMENT_RECAP_PANEL).toEqual({ x: 46, y: 726, w: 448, h: 66 });
+    expect(Object.isFrozen(SETTLEMENT_RECAP_PANEL)).toBe(true);
+    expect(SETTLEMENT_RECAP_PANEL.x).toBe(SETTLEMENT_CARD_RECT.x);
+    expect(SETTLEMENT_RECAP_PANEL.w).toBe(SETTLEMENT_CARD_RECT.w);
+    expect(SETTLEMENT_RECAP_PANEL.y - (SETTLEMENT_CARD_RECT.y + SETTLEMENT_CARD_RECT.h)).toBe(8);
+    expect(BOTTOM_BAR_TOP_Y - (SETTLEMENT_RECAP_PANEL.y + SETTLEMENT_RECAP_PANEL.h)).toBe(118);
+    expect(rectsOverlap(SETTLEMENT_CARD_RECT, SETTLEMENT_RECAP_PANEL)).toBe(false);
+    // Recap text centers (y=748, y=772) sit comfortably inside y=726..792
+    expect(748 - SETTLEMENT_RECAP_PANEL.y).toBeGreaterThanOrEqual(16);
+    expect(SETTLEMENT_RECAP_PANEL.y + SETTLEMENT_RECAP_PANEL.h - 772).toBeGreaterThanOrEqual(16);
+
+    const VEIL_BG = 0x07090d;
+    const PANEL_BG = 0x141822;
+    const toneCases = [
+      { tone: 'boss_close' as const, accent: 0xf59e0b, headlineHex: 0xfde68a },
+      { tone: 'defeat_cause' as const, accent: 0xf87171, headlineHex: 0xfecaca },
+      { tone: 'loadout' as const, accent: 0x64748b, headlineHex: 0xe2e8f0 },
+    ];
+
+    for (const tc of toneCases) {
+      const recDefault = createStrictRecorder();
+      drawSettlementRecapPanel(recDefault.g, tc.tone);
+
+      // 0 earcut, 0 strokePath, 0 triangles, 0 non-finite/invalid style args
+      expect(recDefault.getForbiddenTotal(), tc.tone).toBe(0);
+      expect(recDefault.forbiddenCalls.strokePath, tc.tone).toBe(0);
+      expect(recDefault.forbiddenCalls.fillRoundedRect, tc.tone).toBe(0);
+      expect(recDefault.forbiddenCalls.strokeRoundedRect, tc.tone).toBe(0);
+      expect(recDefault.forbiddenCalls.fillCircle, tc.tone).toBe(0);
+      expect(recDefault.forbiddenCalls.arc, tc.tone).toBe(0);
+      expect(recDefault.tris.length, tc.tone).toBe(0);
+      expect(recDefault.getNonFiniteArgs(), tc.tone).toBe(0);
+      expect(recDefault.getInvalidStyleArgs(), tc.tone).toBe(0);
+
+      // Exact primitives: bg fill + 4-rect border + 3px left accent rail = 6 fillRects, all strictly inside panel
+      expect(recDefault.rects.length, tc.tone).toBe(6);
+      for (const r of recDefault.rects) {
+        expect(rectContains(SETTLEMENT_RECAP_PANEL, r), tc.tone).toBe(true);
+      }
+
+      const bgRect = recDefault.rects.find(
+        (r) =>
+          r.x === SETTLEMENT_RECAP_PANEL.x &&
+          r.y === SETTLEMENT_RECAP_PANEL.y &&
+          r.w === SETTLEMENT_RECAP_PANEL.w &&
+          r.h === SETTLEMENT_RECAP_PANEL.h,
+      );
+      const topBorder = recDefault.rects.find(
+        (r) =>
+          r.x === SETTLEMENT_RECAP_PANEL.x &&
+          r.y === SETTLEMENT_RECAP_PANEL.y &&
+          r.w === SETTLEMENT_RECAP_PANEL.w &&
+          r.h < 4,
+      );
+      const leftRail = recDefault.rects.find(
+        (r) =>
+          r.x === SETTLEMENT_RECAP_PANEL.x &&
+          r.y === SETTLEMENT_RECAP_PANEL.y &&
+          r.w === 3 &&
+          r.h === SETTLEMENT_RECAP_PANEL.h,
+      );
+
+      expect(bgRect, `${tc.tone} bg`).toBeDefined();
+      expect(topBorder, `${tc.tone} border`).toBeDefined();
+      expect(leftRail, `${tc.tone} left rail`).toBeDefined();
+      expect(bgRect!.color).toBe(PANEL_BG);
+      expect(bgRect!.alpha).toBeCloseTo(0.95, 6);
+      expect(topBorder!.color).toBe(tc.accent);
+      expect(leftRail!.color).toBe(tc.accent);
+      // Painter's order: bg first, accent rail after bg
+      expect(bgRect!.order).toBeLessThan(topBorder!.order);
+      expect(bgRect!.order).toBeLessThan(leftRail!.order);
+
+      // WCAG 1.4.11 (>= 3.0:1) for border & left accent rail against panel fill and veil
+      const blendedPanelBg = blendOverBg(bgRect!.color, bgRect!.alpha, VEIL_BG);
+      expect(
+        blendedContrast(topBorder!.color, topBorder!.alpha, blendedPanelBg),
+        `${tc.tone} border vs panel bg`,
+      ).toBeGreaterThanOrEqual(3.0);
+      expect(
+        blendedContrast(topBorder!.color, topBorder!.alpha, VEIL_BG),
+        `${tc.tone} border vs veil`,
+      ).toBeGreaterThanOrEqual(3.0);
+      expect(
+        blendedContrast(leftRail!.color, leftRail!.alpha, blendedPanelBg),
+        `${tc.tone} rail vs panel bg`,
+      ).toBeGreaterThanOrEqual(3.0);
+
+      // WCAG 1.4.3 (>= 4.5:1) for headline and build line (#cbd5e1) over blended panel bg
+      expect(
+        wcagContrast(tc.headlineHex, blendedPanelBg),
+        `${tc.tone} headline text contrast`,
+      ).toBeGreaterThanOrEqual(4.5);
+      expect(
+        wcagContrast(0xcbd5e1, blendedPanelBg),
+        `${tc.tone} build line text contrast`,
+      ).toBeGreaterThanOrEqual(4.5);
+
+      // fadeAlpha=1 matches omitted default
+      const recOne = createStrictRecorder();
+      drawSettlementRecapPanel(recOne.g, tc.tone, 1);
+      expect(recOne.rects).toEqual(recDefault.rects);
+
+      // fadeAlpha <= 0.001 or negative emits 0 draw calls
+      for (const silentAlpha of [0, -0, -0.5, 0.0005, 0.001]) {
+        const recSilent = createStrictRecorder();
+        drawSettlementRecapPanel(recSilent.g, tc.tone, silentAlpha);
+        expect(recSilent.getTotalCalls(), `${tc.tone} fadeAlpha=${silentAlpha}`).toBe(0);
+      }
+
+      // Non-finite or > 1 fadeAlpha clamps safely to 1
+      for (const clampAlpha of [Number.NaN, Number.POSITIVE_INFINITY, 2.5]) {
+        const recClamp = createStrictRecorder();
+        drawSettlementRecapPanel(recClamp.g, tc.tone, clampAlpha);
+        expect(recClamp.rects).toEqual(recDefault.rects);
+        expect(recClamp.getNonFiniteArgs()).toBe(0);
+        expect(recClamp.getInvalidStyleArgs()).toBe(0);
+      }
+
+      // Partial fadeAlpha scales EVERY rect alpha proportionally
+      for (const fadeAlpha of [0.2, 0.35]) {
+        const recFade = createStrictRecorder();
+        drawSettlementRecapPanel(recFade.g, tc.tone, fadeAlpha);
+        expect(recFade.getForbiddenTotal()).toBe(0);
+        expect(recFade.rects.length).toBe(recDefault.rects.length);
+        for (let i = 0; i < recDefault.rects.length; i += 1) {
+          expect(recFade.rects[i]!.color).toBe(recDefault.rects[i]!.color);
+          expect(recFade.rects[i]!.alpha).toBeCloseTo(recDefault.rects[i]!.alpha * fadeAlpha, 6);
+        }
+      }
+    }
+  });
+
+  it('Wave-32E: draws locked-turret live-preview ▶ badge with exact 24x24 geometry, WCAG 1.4.11 >= 3.0:1 contrast, 0 earcut/strokePath, and safe degenerate rect guards', () => {
+    expect(ARMORY_LOCKED_PREVIEW_BADGE_SIZE).toBe(24);
+
+    const sampleSlots: readonly Rect[] = [
+      { x: 30, y: 190, w: 234, h: 68 },
+      { x: 276, y: 266, w: 234, h: 68 },
+      { x: 276, y: 342, w: 234, h: 68 },
+    ];
+
+    for (const slot of sampleSlots) {
+      const rec = createStrictRecorder();
+      drawArmoryLockedTurretPreviewBadge(rec.g, slot);
+
+      // 1. Strict zero-earcut / zero-strokePath / finite / valid-style invariant
+      expect(rec.getForbiddenTotal()).toBe(0);
+      expect(rec.forbiddenCalls.strokePath).toBe(0);
+      expect(rec.forbiddenCalls.fillRoundedRect).toBe(0);
+      expect(rec.forbiddenCalls.strokeRoundedRect).toBe(0);
+      expect(rec.forbiddenCalls.fillCircle).toBe(0);
+      expect(rec.forbiddenCalls.arc).toBe(0);
+      expect(rec.forbiddenCalls.fillPath).toBe(0);
+      expect(rec.getNonFiniteArgs()).toBe(0);
+      expect(rec.getInvalidStyleArgs()).toBe(0);
+
+      // 2. Exact primitives: 1 fill box + 4 1px border rects = 5 fillRects, 1 play triangle
+      expect(rec.rects).toHaveLength(5);
+      expect(rec.tris).toHaveLength(1);
+
+      const expectedX = slot.x + slot.w - 32;
+      const expectedY = slot.y + 20;
+      const expectedBadge: Rect = {
+        x: expectedX,
+        y: expectedY,
+        w: ARMORY_LOCKED_PREVIEW_BADGE_SIZE,
+        h: ARMORY_LOCKED_PREVIEW_BADGE_SIZE,
+      };
+      expect(rectContains(slot, expectedBadge)).toBe(true);
+      // Right edge clearance = 8px, top #bae6fd beacon (y+1.5..3.5) clearance = 16.5px, bottom progress bar (y+61..64) clearance = 17px
+      expect((slot.x + slot.w) - (expectedBadge.x + expectedBadge.w)).toBe(8);
+      expect(expectedBadge.y - (slot.y + 3.5)).toBeCloseTo(16.5, 6);
+      expect((slot.y + slot.h - 7) - (expectedBadge.y + expectedBadge.h)).toBe(17);
+
+      for (const r of rec.rects) {
+        expect(rectContains(expectedBadge, r)).toBe(true);
+      }
+
+      const bgBox = rec.rects[0]!;
+      expect(bgBox.x).toBe(expectedX);
+      expect(bgBox.y).toBe(expectedY);
+      expect(bgBox.w).toBe(24);
+      expect(bgBox.h).toBe(24);
+      expect(bgBox.color).toBe(ARMORY_SHOWCASE_COLORS.armoryPreviewFill);
+      expect(bgBox.color).toBe(0x1a2230);
+      expect(bgBox.alpha).toBeCloseTo(0.96, 6);
+
+      const borderRects = rec.rects.slice(1);
+      expect(borderRects).toHaveLength(4);
+      for (const br of borderRects) {
+        expect(br.color).toBe(ARMORY_SHOWCASE_COLORS.armoryPreviewBorder);
+        expect(br.color).toBe(0x7cc7e8);
+        expect(br.alpha).toBeCloseTo(0.92, 6);
+      }
+      // Exact 1px trim segments (top, bottom, left, right)
+      expect(borderRects[0]).toMatchObject({ x: expectedX, y: expectedY, w: 24, h: 1 });
+      expect(borderRects[1]).toMatchObject({ x: expectedX, y: expectedY + 23, w: 24, h: 1 });
+      expect(borderRects[2]).toMatchObject({ x: expectedX, y: expectedY + 1, w: 1, h: 22 });
+      expect(borderRects[3]).toMatchObject({ x: expectedX + 23, y: expectedY + 1, w: 1, h: 22 });
+
+      const tri = rec.tris[0]!;
+      const cx = expectedX + 12;
+      const cy = expectedY + 12;
+      expect(tri.color).toBe(0x7dd3fc);
+      expect(tri.alpha).toBe(1);
+      expect(tri.x0).toBeCloseTo(cx - 4, 6);
+      expect(tri.y0).toBeCloseTo(cy - 5.5, 6);
+      expect(tri.x1).toBeCloseTo(cx + 5.5, 6);
+      expect(tri.y1).toBeCloseTo(cy, 6);
+      expect(tri.x2).toBeCloseTo(cx - 4, 6);
+      expect(tri.y2).toBeCloseTo(cy + 5.5, 6);
+      // Triangle stays strictly inside the 1px border interior
+      expect(Math.min(tri.x0, tri.x1, tri.x2)).toBeGreaterThan(expectedX + 1);
+      expect(Math.max(tri.x0, tri.x1, tri.x2)).toBeLessThan(expectedX + 23);
+      expect(Math.min(tri.y0, tri.y1, tri.y2)).toBeGreaterThan(expectedY + 1);
+      expect(Math.max(tri.y0, tri.y1, tri.y2)).toBeLessThan(expectedY + 23);
+      // Strict Painter's order: bg box -> 4 border rects -> play triangle
+      expect(bgBox.order).toBeLessThan(borderRects[0]!.order);
+      expect(borderRects[3]!.order).toBeLessThan(tri.order);
+
+      // 3. WCAG 1.4.11 non-text contrast (>= 3.0:1) against both normal locked (0x12161f) & isNextTarget locked (0x13202b) slots
+      for (const lockedSlotBg of [0x12161f, 0x13202b] as const) {
+        expect(
+          blendedContrast(borderRects[0]!.color, borderRects[0]!.alpha, lockedSlotBg),
+          `border vs locked slot 0x${lockedSlotBg.toString(16)}`,
+        ).toBeGreaterThanOrEqual(3.0);
+        const blendedBadgeFill = blendOverBg(bgBox.color, bgBox.alpha, lockedSlotBg);
+        expect(
+          wcagContrast(tri.color, blendedBadgeFill),
+          `triangle vs blended badge fill over 0x${lockedSlotBg.toString(16)}`,
+        ).toBeGreaterThanOrEqual(3.0);
+      }
+      expect(
+        blendedContrast(borderRects[0]!.color, borderRects[0]!.alpha, bgBox.color),
+        'border vs badge fill 0x1a2230',
+      ).toBeGreaterThanOrEqual(3.0);
+      expect(wcagContrast(tri.color, bgBox.color), 'triangle vs 0x1a2230').toBeGreaterThanOrEqual(9.0);
+    }
+
+    // 4. Non-finite, non-positive, and too-small degenerate rects emit 0 draw calls without throwing
+    const degenerateRects: readonly Rect[] = [
+      { x: Number.NaN, y: 190, w: 234, h: 68 },
+      { x: 30, y: Number.POSITIVE_INFINITY, w: 234, h: 68 },
+      { x: 30, y: 190, w: Number.NEGATIVE_INFINITY, h: 68 },
+      { x: 30, y: 190, w: 234, h: Number.NaN },
+      { x: 30, y: 190, w: 0, h: 68 },
+      { x: 30, y: 190, w: -20, h: 68 },
+      { x: 30, y: 190, w: 234, h: 0 },
+      { x: 30, y: 190, w: 234, h: -68 },
+      { x: 30, y: 190, w: 24, h: 68 },
+      { x: 30, y: 190, w: 234, h: 40 },
+    ];
+    for (const bad of degenerateRects) {
+      const recBad = createStrictRecorder();
+      drawArmoryLockedTurretPreviewBadge(recBad.g, bad);
+      expect(recBad.getTotalCalls(), `degenerate rect ${JSON.stringify(bad)}`).toBe(0);
+    }
   });
 
   it('keeps src/game/armoryShowcaseRenderer.ts 100% pure without Phaser, DOM, any, ts-ignore, forbidden terminology, or earcut calls', () => {
@@ -1662,6 +2724,7 @@ describe('Wave-7 Finding 4: Showcase lane edge zero-bleed clipping', () => {
       flashEnabled: true,
       flashIntensity: 1,
       visualTimeMs: 420,
+      showTurretSwitchers: false,
     });
     assertLaneLayerStrictlyContained(recBase, false, 'empty-lane-baseline');
     const baselineTriCount = recBase.tris.length;
@@ -1836,7 +2899,7 @@ describe('Wave-7 Finding 4: Showcase lane edge zero-bleed clipping', () => {
       drawTurretShowcaseModal(
         rec.g,
         { ...emptyLaneState, projectiles: [proj] },
-        { flashEnabled: true, flashIntensity: 1, visualTimeMs: 420 },
+        { flashEnabled: true, flashIntensity: 1, visualTimeMs: 420, showTurretSwitchers: false },
       );
       expect(rec.tris.length, `${label}: must emit visible clipped triangles`).toBeGreaterThan(
         baselineTriCount,
@@ -1864,7 +2927,7 @@ describe('Wave-7 Finding 4: Showcase lane edge zero-bleed clipping', () => {
       drawTurretShowcaseModal(
         rec.g,
         { ...emptyLaneState, burnZones: [zone] },
-        { flashEnabled: true, flashIntensity: 1, visualTimeMs: 420 },
+        { flashEnabled: true, flashIntensity: 1, visualTimeMs: 420, showTurretSwitchers: false },
       );
       expect(rec.tris.length, `${label}: must emit visible clipped triangles`).toBeGreaterThan(
         baselineTriCount,
@@ -1885,7 +2948,7 @@ describe('Wave-7 Finding 4: Showcase lane edge zero-bleed clipping', () => {
           projectiles: edgeProjectiles.map(([, p]) => p),
           burnZones: edgeBurnZones.map(([, z]) => z),
         },
-        { flashEnabled, flashIntensity, visualTimeMs: 420 },
+        { flashEnabled, flashIntensity, visualTimeMs: 420, showTurretSwitchers: false },
       );
       expect(recAll.tris.length).toBeGreaterThan(baselineTriCount);
       assertLaneLayerStrictlyContained(recAll, false, `combined-edge-flash-${flashEnabled}`);
@@ -2189,6 +3252,7 @@ describe('Wave-7 Finding 4: Showcase lane edge zero-bleed clipping', () => {
           flashEnabled: tick % 2 === 0,
           flashIntensity: tick % 2 === 0 ? 1 : 0,
           visualTimeMs: state.elapsedMs,
+          showTurretSwitchers: false,
         });
         validator.endFrame();
       }
@@ -2215,6 +3279,7 @@ describe('Wave-7 Finding 4: Showcase lane edge zero-bleed clipping', () => {
             flashEnabled: true,
             flashIntensity: 1,
             visualTimeMs: state.elapsedMs,
+            showTurretSwitchers: false,
           });
           validator.endFrame();
         }
@@ -2303,6 +3368,7 @@ describe('Retro audit regressions (P1-3, P2-4, P2-5)', () => {
       flashEnabled: true,
       flashIntensity: 1,
       visualTimeMs: 420,
+      showTurretSwitchers: false,
     });
     const baselineTriCount = recBase.tris.length;
 
@@ -2345,7 +3411,7 @@ describe('Retro audit regressions (P1-3, P2-4, P2-5)', () => {
       drawTurretShowcaseModal(
         rec.g,
         makeEmptyShowcaseState({ projectiles: [mortarProj] }),
-        { flashEnabled: true, flashIntensity: 1, visualTimeMs: 420 },
+        { flashEnabled: true, flashIntensity: 1, visualTimeMs: 420, showTurretSwitchers: false },
       );
       expect(rec.getNonFiniteArgs(), `${label}: 0 non-finite args`).toBe(0);
       expect(rec.getInvalidStyleArgs(), `${label}: 0 invalid style args`).toBe(0);
@@ -2364,6 +3430,7 @@ describe('Retro audit regressions (P1-3, P2-4, P2-5)', () => {
       flashEnabled: true,
       flashIntensity: 1,
       visualTimeMs: 420,
+      showTurretSwitchers: false,
     });
     const baselineTriCount = recBase.tris.length;
 
@@ -2387,7 +3454,7 @@ describe('Retro audit regressions (P1-3, P2-4, P2-5)', () => {
         drawTurretShowcaseModal(
           recModal.g,
           makeEmptyShowcaseState({ projectiles: [proj] }),
-          { flashEnabled: true, flashIntensity: 1, visualTimeMs: 420 },
+          { flashEnabled: true, flashIntensity: 1, visualTimeMs: 420, showTurretSwitchers: false },
         ),
       ).not.toThrow();
       expect(recModal.getNonFiniteArgs(), `modal ${label}: 0 non-finite`).toBe(0);
@@ -2691,7 +3758,7 @@ describe('Retro audit regressions (P1-3, P2-4, P2-5)', () => {
               heatRatio: 0.9,
               muzzleFlashAlpha: 1,
             }),
-            { flashEnabled: true, flashIntensity: 1, visualTimeMs: 420 },
+            { flashEnabled: true, flashIntensity: 1, visualTimeMs: 420, showTurretSwitchers: false },
           );
           const label = `${def.id} aimAngle=${aimAngle} recoil=${recoilPx}`;
           expect(rec.getNonFiniteArgs(), `${label}: 0 non-finite`).toBe(0);
@@ -2760,7 +3827,7 @@ describe('Retro audit regressions (P1-3, P2-4, P2-5)', () => {
           sparks: sparseSparks,
           statBars: sparseStatBars,
         }),
-        { flashEnabled: true, flashIntensity: 1, visualTimeMs: 420 },
+        { flashEnabled: true, flashIntensity: 1, visualTimeMs: 420, showTurretSwitchers: false },
       ),
     ).not.toThrow();
 

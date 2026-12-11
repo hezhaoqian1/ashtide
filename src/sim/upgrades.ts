@@ -2,6 +2,8 @@ import { UPGRADE_CARDS } from '../data/cards.ts';
 import {
   ALL_CARD_BY_ID,
   ALL_UPGRADE_CARDS,
+  BATCH3A_CARD_BY_ID,
+  BATCH3B_CARD_BY_ID,
   EXPANSION_CARD_BY_ID,
   EXPANSION_UPGRADE_CARDS,
   getCardVisualMeta,
@@ -9,7 +11,14 @@ import {
   type ExpansionCardEffect,
   type ExpansionUpgradeCardDef,
 } from '../data/cardsExpansion.ts';
-import { generateFieldTuningOffer, getTideDraftKind } from '../data/draft.ts';
+import {
+  canDraftCard,
+  filterEligibleCards,
+  generateDraftOffer,
+  generateFieldTuningOffer,
+  getTideDraftKind,
+  hasBuildBurnSource,
+} from '../data/draft.ts';
 import { FIELD_TUNINGS } from '../data/tunings.ts';
 import type {
   CardCategory,
@@ -17,6 +26,7 @@ import type {
   FieldTuningDef,
   FieldTuningEffect,
   TideDraftKind,
+  TurretId,
   UpgradeCardDef,
 } from '../data/types.ts';
 import {
@@ -47,7 +57,7 @@ export {
 } from '../data/cardsExpansion.ts';
 export { FIELD_TUNINGS, FIELD_TUNING_BY_ID } from '../data/tunings.ts';
 export { RULE_CARD_DRAFT_TIDES } from '../data/types.ts';
-export { getTideDraftKind } from '../data/draft.ts';
+export { canDraftCard, getTideDraftKind, hasBuildBurnSource } from '../data/draft.ts';
 
 export const UPGRADE_POOL: readonly UpgradeCardDef[] = UPGRADE_CARDS;
 export const FIELD_TUNING_CATEGORY = '野战整备' as const;
@@ -101,10 +111,7 @@ function isImplementedCardEffect(
   return typeof kind === 'string' && IMPLEMENTED_CARD_EFFECT_KINDS.has(kind);
 }
 
-export function isCardImplemented(card: AnyUpgradeCardDef): boolean {
-  if (!isValidUpgradeCardEntry(card)) {
-    return false;
-  }
+function hasImplementedCardEffects(card: AnyUpgradeCardDef): boolean {
   try {
     const effects = card.ruleHook.effects;
     if (!isSafeArray(effects)) {
@@ -131,6 +138,13 @@ export function isCardImplemented(card: AnyUpgradeCardDef): boolean {
   } catch {
     return false;
   }
+}
+
+export function isCardImplemented(card: AnyUpgradeCardDef): boolean {
+  if (!isValidUpgradeCardEntry(card)) {
+    return false;
+  }
+  return hasImplementedCardEffects(card);
 }
 
 export const IMPLEMENTED_UPGRADE_CARDS: readonly UpgradeCardDef[] =
@@ -304,6 +318,8 @@ export function createDefaultCardModifiers(): CardModifiers {
     salvagePulseRadius: 0,
     salvageNearbyShieldStripRatio: 0,
     salvageHullHealOnBreak: 0,
+    salvageHullHealMaxPerTide: 0,
+    salvageHullHealUsedInTide: 0,
     splitterExtraOffspring: 0,
     splitterExtraPerTide: 0,
     splitterMinExtraTide: 0,
@@ -476,15 +492,6 @@ function isSafeRecordKey(key: string): boolean {
 
 function isFiniteNonNegativeNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0;
-}
-
-function readCardExclusiveGroupSafe(card: AnyUpgradeCardDef): string | undefined {
-  try {
-    const group = card.draftPolicy.exclusiveGroup;
-    return typeof group === 'string' ? group : undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 function sanitizeFieldTuningEntry(entry: unknown): FieldTuningDef | null {
@@ -845,15 +852,22 @@ export function resolveRegisteredCardPool(
     const seen = new Set<string>();
     for (let i = 0; i < storedIds.length; i += 1) {
       const id = storedIds[i];
-      if (typeof id !== 'string' || seen.has(id)) {
+      if (typeof id !== 'string' || id.length === 0 || seen.has(id)) {
         continue;
       }
-      if (Object.prototype.hasOwnProperty.call(ALL_CARD_BY_ID, id)) {
-        const def = ALL_CARD_BY_ID[id];
-        if (def !== undefined) {
-          seen.add(id);
-          reconstructed.push(def);
-        }
+      const def =
+        (Object.prototype.hasOwnProperty.call(ALL_CARD_BY_ID, id)
+          ? ALL_CARD_BY_ID[id]
+          : undefined) ??
+        (Object.prototype.hasOwnProperty.call(BATCH3A_CARD_BY_ID, id)
+          ? BATCH3A_CARD_BY_ID[id]
+          : undefined) ??
+        (Object.prototype.hasOwnProperty.call(BATCH3B_CARD_BY_ID, id)
+          ? BATCH3B_CARD_BY_ID[id]
+          : undefined);
+      if (def !== undefined) {
+        seen.add(id);
+        reconstructed.push(def);
       }
     }
     Object.freeze(reconstructed);
@@ -935,6 +949,132 @@ export function getOwnedTuningCount(state: SimState, tuningId: string): number {
   }
 }
 
+const EXPANSION_CARD_ID_SET: ReadonlySet<string> = new Set(
+  EXPANSION_UPGRADE_CARDS.map((card) => card.id),
+);
+
+const SLAG_CONTAGION_STATUS_SOURCE_CARD_IDS: readonly string[] = [
+  'ballistics-gravity-tether',
+  'chassis-quench-discharge',
+  'chassis-slag-bleed-cooler',
+  'ballistics-skewer-rupture',
+  'ballistics-ember-detonator',
+  'ballistics-arc-conductor',
+  'ballistics-shred-resonance',
+  'ballistics-slag-mine-stake',
+];
+
+function hasBuildStatusSource(state: SimState, ctx: SimDraftContext): boolean {
+  if (ctx.turretId === 'cinderlob' || ctx.hasBurnSource) {
+    return true;
+  }
+  const em = state.expansionMods;
+  if (
+    state.cardMods.snareDurationSec > 0 ||
+    em?.hasQuenchDischarge === true ||
+    em?.hasSlagBleedCooler === true ||
+    em?.hasSkewerRupture === true ||
+    em?.hasEmberDetonator === true ||
+    em?.hasArcConductor === true ||
+    em?.hasShredResonance === true ||
+    em?.hasSlagMineStake === true
+  ) {
+    return true;
+  }
+  for (let i = 0; i < SLAG_CONTAGION_STATUS_SOURCE_CARD_IDS.length; i += 1) {
+    const id = SLAG_CONTAGION_STATUS_SOURCE_CARD_IDS[i]!;
+    if (ctx.ownedCardIds.has(id) || (ctx.ownedStacks.get(id) ?? 0) > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+interface SimDraftContext {
+  readonly turretId: TurretId;
+  readonly upcomingTide: number;
+  readonly ownedStacks: Map<string, number>;
+  readonly ownedCardIds: Set<string>;
+  readonly catalog: readonly AnyUpgradeCardDef[];
+  readonly poolCardCount: number;
+  readonly hasBurnSource: boolean;
+}
+
+function buildSimDraftContext(
+  state: SimState,
+  pool: readonly AnyUpgradeCardDef[],
+): SimDraftContext {
+  const ownedStacks = new Map<string, number>();
+  const ownedCardIds = new Set<string>();
+  if (Array.isArray(state.appliedUpgrades)) {
+    for (let i = 0; i < state.appliedUpgrades.length; i += 1) {
+      const id = state.appliedUpgrades[i];
+      if (typeof id !== 'string' || id.length === 0) {
+        continue;
+      }
+      ownedStacks.set(id, (ownedStacks.get(id) ?? 0) + 1);
+      ownedCardIds.add(id);
+    }
+  }
+
+  const seenPoolIds = new Set<string>();
+  const cleanCatalog: AnyUpgradeCardDef[] = [];
+  forEachValidUpgradeCard(pool, (card, id) => {
+    if (seenPoolIds.has(id)) {
+      return;
+    }
+    seenPoolIds.add(id);
+    cleanCatalog.push(card);
+  });
+  const poolCardCount = cleanCatalog.length;
+  if (ownedCardIds.size > 0) {
+    for (const appliedId of ownedCardIds) {
+      if (seenPoolIds.has(appliedId)) {
+        continue;
+      }
+      const def =
+        (Object.prototype.hasOwnProperty.call(ALL_CARD_BY_ID, appliedId)
+          ? ALL_CARD_BY_ID[appliedId]
+          : undefined) ??
+        (Object.prototype.hasOwnProperty.call(BATCH3A_CARD_BY_ID, appliedId)
+          ? BATCH3A_CARD_BY_ID[appliedId]
+          : undefined) ??
+        (Object.prototype.hasOwnProperty.call(BATCH3B_CARD_BY_ID, appliedId)
+          ? BATCH3B_CARD_BY_ID[appliedId]
+          : undefined);
+      if (def !== undefined) {
+        seenPoolIds.add(appliedId);
+        cleanCatalog.push(def);
+      }
+    }
+  }
+  const catalog: readonly AnyUpgradeCardDef[] = cleanCatalog;
+
+  const turretId = state.turret.spec.id as TurretId;
+  const specBurnDur = state.turret.spec.burnDurationSec;
+  const specBurnDps = state.turret.spec.burnDps;
+  const hasNativeSpecBurn =
+    typeof specBurnDur === 'number' &&
+    Number.isFinite(specBurnDur) &&
+    specBurnDur > 0 &&
+    (specBurnDps === undefined || (Number.isFinite(specBurnDps) && specBurnDps > 0));
+  const hasBurnSource =
+    hasNativeSpecBurn ||
+    state.expansionMods?.hasEmberDetonator === true ||
+    state.expansionMods?.hasSlagMineStake === true ||
+    hasBuildBurnSource(turretId, ownedStacks, catalog, ownedCardIds);
+
+  return {
+    turretId,
+    upcomingTide: state.tide + 1,
+    ownedStacks,
+    ownedCardIds,
+    catalog,
+    poolCardCount,
+    hasBurnSource,
+  };
+}
+
 function isCardEligible(
   state: SimState,
   card: AnyUpgradeCardDef,
@@ -950,175 +1090,31 @@ function isCardEligible(
     if (typeof cardId !== 'string') {
       return false;
     }
-
-    const policy = card.draftPolicy;
-    const upcomingTide = state.tide + 1;
-    const minTide = Math.trunc(sanitizeFinite(policy.minTide, 1, 1, 1_000));
-    if (!Number.isFinite(upcomingTide) || upcomingTide < minTide) {
+    const ctx = buildSimDraftContext(state, pool);
+    if (!Number.isFinite(ctx.upcomingTide)) {
+      return false;
+    }
+    if (cardId === 'ballistics-slag-contagion' && !hasBuildStatusSource(state, ctx)) {
       return false;
     }
 
-    const maxStacks = Math.trunc(sanitizeFinite(policy.maxStacks, 1, 0, 1_000));
-    if (getUpgradeStackCount(state, cardId) >= maxStacks) {
-      return false;
-    }
-
-    const excludedTurrets = policy.excludedTurrets;
-    if (isSafeArray(excludedTurrets)) {
-      let excluded = false;
-      forEachSafeArrayElement(excludedTurrets, (tid) => {
-        if (tid === state.turret.spec.id) {
-          excluded = true;
-          return false;
-        }
-        return true;
-      });
-      if (excluded) {
-        return false;
-      }
-    }
-
-    if (
-      'requiresBurnSource' in policy &&
-      policy.requiresBurnSource === true &&
-      !(
-        (state.turret.spec.burnDurationSec ?? 0) > 0 ||
-        state.expansionMods?.hasEmberDetonator === true
-      )
-    ) {
-      return false;
-    }
-
-    const exclusiveGroup = readCardExclusiveGroupSafe(card);
-    if (
-      exclusiveGroup !== undefined &&
-      Array.isArray(state.appliedUpgrades) &&
-      state.appliedUpgrades.length > 0
-    ) {
-      const checkedPoolIds = new Set<string>();
-      let hasExclusiveConflict = false;
-      forEachValidUpgradeCard(pool, (other, otherId) => {
-        if (checkedPoolIds.has(otherId)) {
-          return true;
-        }
-        checkedPoolIds.add(otherId);
-        if (
-          otherId !== cardId &&
-          readCardExclusiveGroupSafe(other) === exclusiveGroup &&
-          getUpgradeStackCount(state, otherId) > 0
-        ) {
-          hasExclusiveConflict = true;
-          return false;
-        }
-        return true;
-      });
-      if (hasExclusiveConflict) {
-        return false;
-      }
-      for (let i = 0; i < state.appliedUpgrades.length; i += 1) {
-        const appliedId = state.appliedUpgrades[i];
-        if (
-          typeof appliedId !== 'string' ||
-          appliedId === cardId ||
-          checkedPoolIds.has(appliedId)
-        ) {
-          continue;
-        }
-        const def = Object.prototype.hasOwnProperty.call(ALL_CARD_BY_ID, appliedId)
-          ? ALL_CARD_BY_ID[appliedId]
-          : undefined;
-        if (def !== undefined && def.draftPolicy.exclusiveGroup === exclusiveGroup) {
-          return false;
-        }
-      }
-    }
-
-    if ('conflictsWithCardIds' in policy) {
-      const ownConflicts: unknown = policy.conflictsWithCardIds;
-      if (isSafeArray(ownConflicts)) {
-        let hasDirectConflict = false;
-        forEachSafeArrayElement(ownConflicts, (conflictId) => {
-          if (
-            typeof conflictId === 'string' &&
-            conflictId !== cardId &&
-            getUpgradeStackCount(state, conflictId) > 0
-          ) {
-            hasDirectConflict = true;
-            return false;
-          }
-          return true;
-        });
-        if (hasDirectConflict) {
-          return false;
-        }
-      }
-    }
-
-    if (Array.isArray(state.appliedUpgrades) && state.appliedUpgrades.length > 0) {
-      const checkedPoolIds = new Set<string>();
-      let hasReverseConflict = false;
-      forEachValidUpgradeCard(pool, (other, otherId) => {
-        if (checkedPoolIds.has(otherId)) {
-          return true;
-        }
-        checkedPoolIds.add(otherId);
-        if (otherId === cardId || getUpgradeStackCount(state, otherId) <= 0) {
-          return true;
-        }
-        try {
-          const otherPolicy = other.draftPolicy;
-          if (
-            otherPolicy !== null &&
-            otherPolicy !== undefined &&
-            typeof otherPolicy === 'object' &&
-            'conflictsWithCardIds' in otherPolicy
-          ) {
-            const otherConflicts: unknown = otherPolicy.conflictsWithCardIds;
-            if (isSafeArray(otherConflicts)) {
-              forEachSafeArrayElement(otherConflicts, (cid) => {
-                if (cid === cardId) {
-                  hasReverseConflict = true;
-                  return false;
-                }
-                return true;
-              });
-              if (hasReverseConflict) {
-                return false;
-              }
-            }
-          }
-        } catch {
-          // Ignore malformed/throwing otherPolicy on TOCTOU read.
-        }
-        return true;
-      });
-      if (hasReverseConflict) {
-        return false;
-      }
-      for (let i = 0; i < state.appliedUpgrades.length; i += 1) {
-        const appliedId = state.appliedUpgrades[i];
-        if (
-          typeof appliedId !== 'string' ||
-          appliedId === cardId ||
-          checkedPoolIds.has(appliedId)
-        ) {
-          continue;
-        }
-        const def = Object.prototype.hasOwnProperty.call(ALL_CARD_BY_ID, appliedId)
-          ? ALL_CARD_BY_ID[appliedId]
-          : undefined;
-        if (
-          def !== undefined &&
-          'conflictsWithCardIds' in def.draftPolicy &&
-          Array.isArray(def.draftPolicy.conflictsWithCardIds) &&
-          def.draftPolicy.conflictsWithCardIds.includes(cardId)
-        ) {
-          return false;
-        }
-      }
-    }
-
-    return true;
+    return canDraftCard(
+      card,
+      ctx.catalog,
+      ctx.turretId,
+      ctx.upcomingTide,
+      ctx.ownedStacks,
+      undefined,
+      {
+        hasBurnSource: ctx.hasBurnSource,
+        hasStatusSource: hasBuildStatusSource(state, ctx),
+        ownedCardIds: ctx.ownedCardIds,
+        allCards: ctx.catalog,
+        canDraftCard: (candidate) =>
+          isCardImplemented(candidate as AnyUpgradeCardDef) &&
+          (candidate.id !== 'ballistics-slag-contagion' || hasBuildStatusSource(state, ctx)),
+      },
+    );
   } catch {
     return false;
   }
@@ -1129,22 +1125,47 @@ export function countEligibleUpgrades(
   cardPool?: readonly AnyUpgradeCardDef[],
 ): number {
   const pool = resolveCardPool(state, cardPool);
-  const seen = new Set<string>();
-  let count = 0;
-  forEachValidUpgradeCard(pool, (card, id) => {
-    if (seen.has(id)) {
-      return;
+  const ctx = buildSimDraftContext(state, pool);
+  if (!Number.isFinite(ctx.upcomingTide)) {
+    return 0;
+  }
+  const uniqueImplemented: AnyUpgradeCardDef[] = [];
+  for (let i = 0; i < ctx.poolCardCount; i += 1) {
+    const card = ctx.catalog[i]!;
+    const implemented = ctx.ownedCardIds.has(card.id)
+      ? hasImplementedCardEffects(card)
+      : isCardImplemented(card);
+    if (!implemented) {
+      continue;
     }
-    seen.add(id);
-    if (isCardEligible(state, card, pool, id)) {
-      count += 1;
-    }
-  });
-  return count;
+    uniqueImplemented.push(card);
+  }
+  if (uniqueImplemented.length === 0) {
+    return 0;
+  }
+  return filterEligibleCards(
+    uniqueImplemented,
+    ctx.turretId,
+    ctx.upcomingTide,
+    ctx.ownedStacks,
+    undefined,
+    {
+      hasBurnSource: ctx.hasBurnSource,
+      hasStatusSource: hasBuildStatusSource(state, ctx),
+      ownedCardIds: ctx.ownedCardIds,
+      allCards: ctx.catalog,
+      canDraftCard: (candidate) =>
+        candidate.id !== 'ballistics-slag-contagion' || hasBuildStatusSource(state, ctx),
+    },
+  ).length;
 }
 
 function isExpansionCardId(cardId: string): boolean {
-  return Object.prototype.hasOwnProperty.call(EXPANSION_CARD_BY_ID, cardId);
+  return (
+    Object.prototype.hasOwnProperty.call(EXPANSION_CARD_BY_ID, cardId) ||
+    Object.prototype.hasOwnProperty.call(BATCH3A_CARD_BY_ID, cardId) ||
+    Object.prototype.hasOwnProperty.call(BATCH3B_CARD_BY_ID, cardId)
+  );
 }
 
 function poolHasExpansionCards(pool: readonly AnyUpgradeCardDef[]): boolean {
@@ -1159,13 +1180,18 @@ function poolHasExpansionCards(pool: readonly AnyUpgradeCardDef[]): boolean {
   return found;
 }
 
-function shuffleDeterministic<T>(state: SimState, items: T[]): void {
-  for (let i = items.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(nextFloat(state) * (i + 1));
-    const tmp = items[i]!;
-    items[i] = items[j]!;
-    items[j] = tmp;
+function sanitizeCardIdList(input: readonly unknown[] | undefined): string[] | undefined {
+  if (!Array.isArray(input) || input.length === 0) {
+    return undefined;
   }
+  const filtered: string[] = [];
+  for (let i = 0; i < input.length; i += 1) {
+    const id = input[i];
+    if (typeof id === 'string' && id.length > 0) {
+      filtered.push(id);
+    }
+  }
+  return filtered.length > 0 ? filtered : undefined;
 }
 
 export function recordOfferedRuleCards(
@@ -1173,24 +1199,32 @@ export function recordOfferedRuleCards(
   choices: readonly UpgradeChoiceView[],
   cardPool?: readonly AnyUpgradeCardDef[],
 ): void {
-  if (choices.length === 0) {
+  if (!Array.isArray(choices) || choices.length === 0) {
     return;
   }
+  const offeredIds: string[] = [];
+  let offeredExpansion = false;
+  for (let i = 0; i < choices.length; i += 1) {
+    const choice = choices[i];
+    if (choice === undefined || typeof choice.id !== 'string' || choice.id.length === 0) {
+      continue;
+    }
+    offeredIds.push(choice.id);
+    if (isExpansionCardId(choice.id)) {
+      offeredExpansion = true;
+    }
+  }
+  if (offeredIds.length === 0) {
+    return;
+  }
+  state.recentOfferedCardIds = offeredIds;
+
   const pool = resolveCardPool(state, cardPool);
   if (!poolHasExpansionCards(pool)) {
     return;
   }
   const em = getOrCreateExpansionMods(state);
-  const offeredIds: string[] = [];
-  let offeredExpansion = false;
-  for (let i = 0; i < choices.length; i += 1) {
-    const id = choices[i]!.id;
-    offeredIds.push(id);
-    if (isExpansionCardId(id)) {
-      offeredExpansion = true;
-    }
-  }
-  em.lastOfferedRuleCardIds = offeredIds;
+  em.lastOfferedRuleCardIds = offeredIds.slice();
   const prevDry = Number.isFinite(em.consecutiveNoExpansionDrafts)
     ? Math.max(0, Math.trunc(em.consecutiveNoExpansionDrafts))
     : 0;
@@ -1208,84 +1242,91 @@ export function rollUpgradeChoices(
   }
 
   const pool = resolveCardPool(state, cardPool);
-  const eligible: ValidUpgradeCardEntry[] = [];
-  const seenIds = new Set<string>();
-  forEachValidUpgradeCard(pool, (card, id) => {
-    if (seenIds.has(id)) {
-      return;
-    }
-    seenIds.add(id);
-    if (isCardEligible(state, card, pool, id)) {
-      eligible.push({ card, id });
-    }
-  });
-
-  if (eligible.length === 0) {
+  const ctx = buildSimDraftContext(state, pool);
+  if (!Number.isFinite(ctx.upcomingTide)) {
     return [];
   }
 
-  const take = Math.min(targetCount, eligible.length);
-  let ordered: ValidUpgradeCardEntry[];
-
-  if (take < eligible.length && poolHasExpansionCards(pool)) {
-    const em = state.expansionMods;
-    const recentIds = em !== undefined && Array.isArray(em.lastOfferedRuleCardIds)
-      ? em.lastOfferedRuleCardIds
-      : [];
-    const fresh: ValidUpgradeCardEntry[] = [];
-    const recent: ValidUpgradeCardEntry[] = [];
-    for (let i = 0; i < eligible.length; i += 1) {
-      const entry = eligible[i]!;
-      if (recentIds.includes(entry.id)) {
-        recent.push(entry);
-      } else {
-        fresh.push(entry);
-      }
+  // Deduplicate and drop unimplemented stubs BEFORE generateDraftOffer so stubs
+  // never distort 'auto' category-imbalance detection.
+  const implementedPool: AnyUpgradeCardDef[] = [];
+  for (let i = 0; i < ctx.poolCardCount; i += 1) {
+    const card = ctx.catalog[i]!;
+    const implemented = ctx.ownedCardIds.has(card.id)
+      ? hasImplementedCardEffects(card)
+      : isCardImplemented(card);
+    if (!implemented) {
+      continue;
     }
-    shuffleDeterministic(state, fresh);
-    shuffleDeterministic(state, recent);
-    ordered = fresh.concat(recent);
+    implementedPool.push(card);
+  }
 
-    const dryStreak =
-      em !== undefined && Number.isFinite(em.consecutiveNoExpansionDrafts)
-        ? Math.max(0, Math.trunc(em.consecutiveNoExpansionDrafts))
-        : 0;
-    if (dryStreak >= 1) {
-      let hasExpInTake = false;
-      for (let i = 0; i < take; i += 1) {
-        if (isExpansionCardId(ordered[i]!.id)) {
-          hasExpInTake = true;
-          break;
-        }
-      }
-      if (!hasExpInTake) {
-        for (let k = take; k < ordered.length; k += 1) {
-          if (isExpansionCardId(ordered[k]!.id)) {
-            const swapIdx = Math.floor(nextFloat(state) * take);
-            const tmp = ordered[swapIdx]!;
-            ordered[swapIdx] = ordered[k]!;
-            ordered[k] = tmp;
-            break;
-          }
-        }
-      }
+  if (implementedPool.length === 0) {
+    return [];
+  }
+
+  const em = state.expansionMods;
+  const rawRecentOfferedCardIds =
+    Array.isArray(state.recentOfferedCardIds) && state.recentOfferedCardIds.length > 0
+      ? state.recentOfferedCardIds
+      : em !== undefined &&
+          Array.isArray(em.lastOfferedRuleCardIds) &&
+          em.lastOfferedRuleCardIds.length > 0
+        ? em.lastOfferedRuleCardIds
+        : undefined;
+  const recentOfferedCardIds = sanitizeCardIdList(rawRecentOfferedCardIds);
+
+  const dryStreak =
+    em !== undefined && Number.isFinite(em.consecutiveNoExpansionDrafts)
+      ? Math.max(0, Math.trunc(em.consecutiveNoExpansionDrafts))
+      : 0;
+  const preferredCardIds =
+    dryStreak >= 1 && poolHasExpansionCards(implementedPool) ? EXPANSION_CARD_ID_SET : undefined;
+
+  const offer = generateDraftOffer<AnyUpgradeCardDef>({
+    cards: implementedPool,
+    turretId: ctx.turretId,
+    tideNumber: ctx.upcomingTide,
+    ownedStacks: ctx.ownedStacks,
+    offerCount: targetCount,
+    rng: { next: () => nextFloat(state) },
+    hasBurnSource: ctx.hasBurnSource,
+    hasStatusSource: hasBuildStatusSource(state, ctx),
+    ownedCardIds: ctx.ownedCardIds,
+    allCards: ctx.catalog,
+    canDraftCard: (candidate) =>
+      candidate.id !== 'ballistics-slag-contagion' || hasBuildStatusSource(state, ctx),
+    recentOfferedCardIds,
+    preferredCardIds,
+    categoryBalanceMode: 'auto',
+  });
+
+  if (offer.choices.length === 0) {
+    return [];
+  }
+
+  const ordered: AnyUpgradeCardDef[] = [...offer.choices];
+  // When dry-streak pity pins a preferred expansion card as anchor (slot 0),
+  // swap slot 0 uniformly across offered slots so slot placement stays unbiased.
+  if (preferredCardIds !== undefined && ordered.length > 1) {
+    const swapIdx = Math.floor(nextFloat(state) * ordered.length);
+    if (swapIdx > 0) {
+      const tmp = ordered[0]!;
+      ordered[0] = ordered[swapIdx]!;
+      ordered[swapIdx] = tmp;
     }
-  } else {
-    shuffleDeterministic(state, eligible);
-    ordered = eligible;
   }
 
   const choices: UpgradeChoiceView[] = [];
-  for (let i = 0; i < take; i += 1) {
-    const entry = ordered[i]!;
-    const card = entry.card;
-    const cardId = entry.id;
-    const visualMeta = getCardVisualMeta(cardId);
+  for (let i = 0; i < ordered.length; i += 1) {
+    const card = ordered[i]!;
     try {
+      const cardId = card.id;
       const name = card.name;
       const category = card.category;
       const summary = card.ruleHook.ruleChangeSummary;
       if (
+        typeof cardId !== 'string' ||
         typeof name !== 'string' ||
         (category !== 'chassis' &&
           category !== 'ballistics' &&
@@ -1295,6 +1336,7 @@ export function rollUpgradeChoices(
       ) {
         continue;
       }
+      const visualMeta = getCardVisualMeta(cardId);
       if (visualMeta !== undefined) {
         choices.push({
           id: cardId,
@@ -2106,6 +2148,13 @@ function applyCardEffect(state: SimState, effect: ImplementedCardEffect): void {
         sanitizeFinite(cm.salvageHullHealOnBreak, 0, 0, 1_000_000) +
           sanitizeFinite(effect.hullHealOnBreak, 0, 0, 1_000_000),
       );
+      if (effect.maxHealPerTide !== undefined) {
+        const cap = sanitizeFinite(effect.maxHealPerTide, 0, 0, 1_000_000);
+        if (cap > 0) {
+          const prevCap = sanitizeFinite(cm.salvageHullHealMaxPerTide ?? 0, 0, 0, 1_000_000);
+          cm.salvageHullHealMaxPerTide = round2(prevCap + cap);
+        }
+      }
       break;
     }
 
