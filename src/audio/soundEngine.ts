@@ -1329,7 +1329,10 @@ export class ProceduralSoundEngine {
             const isBareCoreBackfire =
               !hasShieldBackfire &&
               'counterplayBreak' in event &&
-              event.counterplayBreak === true;
+              event.counterplayBreak === true &&
+              (event.kind === undefined ||
+                event.kind === 'tidebringer-ashencrown' ||
+                event.kind === 'tidebringer-veilcaster');
             const variantRank: 1 | 2 | 3 = hasShieldBackfire
               ? 3
               : isBareCoreBackfire

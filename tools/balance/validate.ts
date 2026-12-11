@@ -3124,6 +3124,14 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
               ) {
                 errors.push(`${pCtx}[lunge_surge]: surgeKnockbackResist must be in [0, 1]`);
               }
+              if (
+                pr.launchTurretHeatAdd !== undefined &&
+                (!isFiniteNum(pr.launchTurretHeatAdd) ||
+                  pr.launchTurretHeatAdd <= 0 ||
+                  pr.launchTurretHeatAdd > 40)
+              ) {
+                errors.push(`${pCtx}[lunge_surge]: launchTurretHeatAdd must be in (0, 40]`);
+              }
               break;
             case 'ranged_barrage':
               if (!isFiniteNum(pr.range) || pr.range <= 0 || pr.range >= ROAD_LENGTH) {
@@ -3219,6 +3227,34 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             errors.push(
               `${pCtx}.chargeInterrupt: requires phase.pressure.kind === "lunge_surge" or "ranged_barrage"`,
             );
+          }
+          if (ci.counterplayTurretHeatCool !== undefined) {
+            if (phase.pressure?.kind !== 'lunge_surge') {
+              errors.push(
+                `${pCtx}.chargeInterrupt: counterplayTurretHeatCool requires phase.pressure.kind === "lunge_surge"`,
+              );
+            }
+            if (
+              !isFiniteNum(ci.counterplayTurretHeatCool) ||
+              ci.counterplayTurretHeatCool <= 0 ||
+              ci.counterplayTurretHeatCool > 40
+            ) {
+              errors.push(`${pCtx}.chargeInterrupt: counterplayTurretHeatCool must be in (0, 40]`);
+            }
+          }
+          if (ci.backfireShieldRatio !== undefined) {
+            if (phase.pressure?.kind !== 'lunge_surge') {
+              errors.push(
+                `${pCtx}.chargeInterrupt: backfireShieldRatio requires phase.pressure.kind === "lunge_surge"`,
+              );
+            }
+            if (
+              !isFiniteNum(ci.backfireShieldRatio) ||
+              ci.backfireShieldRatio <= 0 ||
+              ci.backfireShieldRatio > 0.5
+            ) {
+              errors.push(`${pCtx}.chargeInterrupt: backfireShieldRatio must be in (0, 0.5]`);
+            }
           }
         }
 

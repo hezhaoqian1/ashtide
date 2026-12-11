@@ -1771,6 +1771,7 @@ export function maybeTriggerTidebringerChargeInterrupt(
 
   // Interrupting a ranged_barrage channels misfired barrage energy back into the Boss's own barrier (30% maxShield shatter),
   // or — for an unshielded / sub-meaningful-sliver T20 Ashencrown core interrupted at full damageThreshold — inflicts a phase-gated 3.5% maxHp overload backfire.
+  // Interrupting a lunge_surge with configured backfireShieldRatio shatters that fraction of Boss maxShield.
   let actualBackfireShieldDamage = 0;
   let actualBackfireHpDamage = 0;
   let shieldBrokenByBackfire = false;
@@ -1822,6 +1823,44 @@ export function maybeTriggerTidebringerChargeInterrupt(
           actualBackfireHpDamage = hpBeforeBackfire - nextHp;
         }
       }
+    }
+  } else if (
+    interruptedKind === 'lunge_surge' &&
+    phaseCi?.backfireShieldRatio !== undefined &&
+    Number.isFinite(phaseCi.backfireShieldRatio) &&
+    phaseCi.backfireShieldRatio > 0 &&
+    Number.isFinite(asher.shield) &&
+    asher.shield > 0 &&
+    Number.isFinite(asher.maxShield) &&
+    asher.maxShield > 0
+  ) {
+    const backfireRatio = clamp(sanitizeFinite(phaseCi.backfireShieldRatio, 0, 0, 0.5), 0, 0.5);
+    const backfireShield = Math.round(
+      sanitizeFinite(asher.maxShield, 0, 0, 1_000_000_000) * backfireRatio,
+    );
+    if (backfireShield > 0) {
+      const shieldBeforeBackfire = asher.shield;
+      asher.shield = Math.max(0, shieldBeforeBackfire - backfireShield);
+      actualBackfireShieldDamage = Math.max(0, shieldBeforeBackfire - asher.shield);
+      shieldBrokenByBackfire = shieldBeforeBackfire > 0 && asher.shield <= 0;
+    }
+  }
+
+  let turretHeatCooled = false;
+  if (
+    interruptedKind === 'lunge_surge' &&
+    phaseCi?.counterplayTurretHeatCool !== undefined &&
+    Number.isFinite(phaseCi.counterplayTurretHeatCool) &&
+    phaseCi.counterplayTurretHeatCool > 0 &&
+    !state.turret.overheated &&
+    Number.isFinite(state.turret.heat)
+  ) {
+    const rawCool = sanitizeFinite(phaseCi.counterplayTurretHeatCool, 0, 0, 40);
+    if (rawCool > 0) {
+      const currentHeat = sanitizeFinite(state.turret.heat, 0, 0, 1_000_000);
+      state.turret.heat = Math.max(0, currentHeat - Math.min(currentHeat, rawCool));
+      syncTurretRedlineZoneAfterVent(state);
+      turretHeatCooled = true;
     }
   }
 
@@ -1881,7 +1920,7 @@ export function maybeTriggerTidebringerChargeInterrupt(
     y: asher.y,
     value: Math.round(accumulatedDmg + actualBackfireHpDamage),
     ...(roundedBackfireShield > 0 ? { backfireShieldDamage: roundedBackfireShield } : {}),
-    ...(roundedBackfireHp > 0 ? { counterplayBreak: true } : {}),
+    ...(roundedBackfireHp > 0 || turretHeatCooled ? { counterplayBreak: true } : {}),
   });
   if (shieldBrokenByBackfire) {
     onBossShieldBroken?.(state, asher, events);
@@ -2354,6 +2393,19 @@ export function stepTidebringerAbilities(
                   1,
                   Math.round(pressure.intervalSec * TICK_RATE),
                 );
+              }
+            }
+            if (
+              pressure.launchTurretHeatAdd !== undefined &&
+              Number.isFinite(pressure.launchTurretHeatAdd) &&
+              pressure.launchTurretHeatAdd > 0
+            ) {
+              const clampedLaunchHeat = sanitizeFinite(pressure.launchTurretHeatAdd, 0, 0, 40);
+              if (clampedLaunchHeat > 0) {
+                callbacks.applyTurretHeatFlare(state, clampedLaunchHeat, events);
+              }
+              if (state.hp <= 0) {
+                break;
               }
             }
           } else {
