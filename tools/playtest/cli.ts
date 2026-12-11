@@ -1041,9 +1041,53 @@ function hasValidSpreadSamples(
   return typeof count === 'number' && Number.isFinite(count) && count >= 2;
 }
 
-function formatThresholdPct(threshold: number): string {
+function formatThresholdPct(threshold: number, maxDecimals = 2): string {
   const pct = threshold * 100;
-  return Number.isInteger(pct) ? `${pct}%` : `${Number(pct.toFixed(1))}%`;
+  if (!Number.isFinite(pct)) {
+    return 'n/a';
+  }
+  const rounded = Number(pct.toFixed(maxDecimals));
+  return `${rounded}%`;
+}
+
+function countDecimalPlaces(pctLabel: string): number {
+  const dotIdx = pctLabel.indexOf('.');
+  if (dotIdx === -1) {
+    return 0;
+  }
+  const pctIdx = pctLabel.indexOf('%', dotIdx);
+  return (pctIdx === -1 ? pctLabel.length : pctIdx) - dotIdx - 1;
+}
+
+function formatExceededRatioAndThreshold(
+  ratio: number,
+  threshold: number,
+): { readonly ratioText: string; readonly thresholdText: string } {
+  if (!Number.isFinite(ratio)) {
+    return {
+      ratioText: formatSpreadRatioPct(ratio),
+      thresholdText: formatThresholdPct(threshold),
+    };
+  }
+  const ratioPct = ratio * 100;
+  const thresholdPct = threshold * 100;
+  let thresholdMaxDecimals = 2;
+  let thresholdText = formatThresholdPct(threshold, thresholdMaxDecimals);
+  let ratioDecimals = Math.max(1, countDecimalPlaces(thresholdText));
+  while (
+    ratioDecimals < 6 &&
+    Number(ratioPct.toFixed(ratioDecimals)) <= Number(thresholdPct.toFixed(thresholdMaxDecimals))
+  ) {
+    ratioDecimals += 1;
+    if (ratioDecimals > thresholdMaxDecimals) {
+      thresholdMaxDecimals = ratioDecimals;
+      thresholdText = formatThresholdPct(threshold, thresholdMaxDecimals);
+    }
+  }
+  return {
+    ratioText: `${ratioPct.toFixed(ratioDecimals)}%`,
+    thresholdText,
+  };
 }
 
 export function formatComparableHighVarianceWarning(
@@ -1064,13 +1108,13 @@ export function formatComparableHighVarianceWarning(
   const simTailP99 = readOwnSubRecord(simTailSpread, 'p99');
 
   const thresholds = resolveComparableSpreadThresholds(warnThresholdRatio, options);
-  const metrics: readonly (readonly [string, Record<string, unknown> | null, number])[] = [
-    ['p50', spread, thresholds.p50],
-    ['p95', tailP95, thresholds.p95],
-    ['p99', tailP99, thresholds.p99],
-    ['simActive.p50', simActiveSpread, thresholds.p50],
-    ['simActive.p95', simTailP95, thresholds.p95],
-    ['simActive.p99', simTailP99, thresholds.p99],
+  const metrics: readonly (readonly [string, Record<string, unknown> | null, number, string | null])[] = [
+    ['p50', spread, thresholds.p50, 'simActive.p50'],
+    ['p95', tailP95, thresholds.p95, null],
+    ['p99', tailP99, thresholds.p99, null],
+    ['simActive.p50', simActiveSpread, thresholds.p50, null],
+    ['simActive.p95', simTailP95, thresholds.p95, null],
+    ['simActive.p99', simTailP99, thresholds.p99, null],
   ];
 
   const topTailWarning = readOwnRecordProp(result, 'tailHighVarianceWarning') === true;
@@ -1083,8 +1127,18 @@ export function formatComparableHighVarianceWarning(
 
   const ratioExceededParts: string[] = [];
   const nonPositiveParts: string[] = [];
+  const explainedNames = new Set<string>();
+  const flaggedCandidates: Array<{
+    readonly name: string;
+    readonly ratio: number;
+    readonly propagatedFrom: string | null;
+  }> = [];
+
   for (let i = 0; i < metrics.length; i += 1) {
-    const [name, entry, metricThreshold] = metrics[i]!;
+    const [name, entry, metricThreshold, propagatedFrom] = metrics[i]!;
+    if (entry === null || readOwnRecordProp(entry, 'highVarianceWarning') !== true) {
+      continue;
+    }
     if (!hasValidSpreadSamples(entry)) {
       continue;
     }
@@ -1095,24 +1149,40 @@ export function formatComparableHighVarianceWarning(
       (ratio === Number.POSITIVE_INFINITY || (Number.isFinite(ratio) && ratio > metricThreshold));
     const hasNonPositive = typeof min === 'number' && Number.isFinite(min) && min <= 0;
     if (ratioExceeded) {
-      ratioExceededParts.push(
-        `${name}=${formatSpreadRatioPct(ratio)} (> ${formatThresholdPct(metricThreshold)})`,
-      );
+      const { ratioText, thresholdText } = formatExceededRatioAndThreshold(ratio, metricThreshold);
+      ratioExceededParts.push(`${name}=${ratioText} (> ${thresholdText})`);
+      explainedNames.add(name);
     } else if (hasNonPositive) {
       nonPositiveParts.push(
         `${name}(min=${safeScalarString(min)}ms <= 0ms, spreadRatio=${formatSpreadRatioPct(ratio)})`,
       );
+      explainedNames.add(name);
+    } else if (typeof ratio === 'number' && Number.isFinite(ratio) && ratio > 0) {
+      flaggedCandidates.push({ name, ratio, propagatedFrom });
     }
   }
 
-  if (ratioExceededParts.length > 0 && nonPositiveParts.length > 0) {
-    return `[MultiRunSpread] HIGH VARIANCE WARNING: ${ratioExceededParts.join(', ')}; non-positive sample(s): ${nonPositiveParts.join(', ')} — cross-build attribution requires interleaved A/B re-test.`;
+  const flaggedOnlyParts: string[] = [];
+  for (let i = 0; i < flaggedCandidates.length; i += 1) {
+    const candidate = flaggedCandidates[i]!;
+    if (candidate.propagatedFrom !== null && explainedNames.has(candidate.propagatedFrom)) {
+      continue;
+    }
+    flaggedOnlyParts.push(`${candidate.name}(spreadRatio=${formatSpreadRatioPct(candidate.ratio)})`);
   }
+
+  const sections: string[] = [];
   if (ratioExceededParts.length > 0) {
-    return `[MultiRunSpread] HIGH VARIANCE WARNING: ${ratioExceededParts.join(', ')} — cross-build attribution requires interleaved A/B re-test.`;
+    sections.push(ratioExceededParts.join(', '));
   }
   if (nonPositiveParts.length > 0) {
-    return `[MultiRunSpread] HIGH VARIANCE WARNING: non-positive sample(s): ${nonPositiveParts.join(', ')} — cross-build attribution requires interleaved A/B re-test.`;
+    sections.push(`non-positive sample(s): ${nonPositiveParts.join(', ')}`);
+  }
+  if (flaggedOnlyParts.length > 0) {
+    sections.push(`flagged metric(s): ${flaggedOnlyParts.join(', ')}`);
+  }
+  if (sections.length > 0) {
+    return `[MultiRunSpread] HIGH VARIANCE WARNING: ${sections.join('; ')} — cross-build attribution requires interleaved A/B re-test.`;
   }
 
   const flaggedMetrics: string[] = [];
