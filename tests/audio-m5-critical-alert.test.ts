@@ -932,6 +932,49 @@ describe('M5.7-A Zero-GC Bunker Critical-HP Danger Alert (playBunkerCriticalAler
       busy.engine.dispose();
     }
 
+    // [R5.12 Audit P2] resetMusic() (new run) and closed-context initializeGraph() clear lastBunkerAlertTier & bunker throttle
+    {
+      const r = createHarness();
+      r.ctx.currentTime = 10.0;
+      expect(r.engine.playBunkerCriticalAlert(0.12)).toBe(true); // Run 1 Tier 2 Crimson
+      r.ctx.currentTime = 10.4;
+      r.engine.resetMusic(); // startNewRun()
+      r.ctx.currentTime = 10.8; // +800ms < 1400ms from Run 1
+      expect(r.engine.playBunkerCriticalAlert(0.25)).toBe(true); // Run 2 Amber MUST NOT be throttled by Run 1!
+
+      // Verify Run 1 Amber -> resetMusic() clears stale lastBunkerAlertTier = 1
+      expect((r.engine as unknown as { lastBunkerAlertTier: number }).lastBunkerAlertTier).toBe(1);
+      r.engine.resetMusic();
+      expect((r.engine as unknown as { lastBunkerAlertTier: number }).lastBunkerAlertTier).toBe(0);
+      expect(r.ctx.violations).toEqual([]);
+      r.engine.dispose();
+
+      // Closed-context unlock() and teardown/rebuild via initializeGraph() both reset lastBunkerAlertTier to 0
+      const ctx1 = new AlertMockAudioContext(48000);
+      const ctx2 = new AlertMockAudioContext(48000);
+      let calls = 0;
+      const recEngine = new ProceduralSoundEngine({
+        contextFactory: () => {
+          calls += 1;
+          return calls === 1 ? ctx1 : ctx2;
+        },
+        seed: 0x57c9,
+      });
+      recEngine.unlock();
+      ctx1.currentTime = 5.0;
+      expect(recEngine.playBunkerCriticalAlert(0.25)).toBe(true);
+      expect((recEngine as unknown as { lastBunkerAlertTier: number }).lastBunkerAlertTier).toBe(1);
+      ctx1.state = 'closed';
+      recEngine.unlock();
+      expect((recEngine as unknown as { lastBunkerAlertTier: number }).lastBunkerAlertTier).toBe(0);
+
+      // Direct initializeGraph() rebuild path also clears stale lastBunkerAlertTier alongside lastPlayedMs
+      (recEngine as unknown as { lastBunkerAlertTier: 0 | 1 | 2 }).lastBunkerAlertTier = 2;
+      (recEngine as unknown as { initializeGraph(c: AlertMockAudioContext): void }).initializeGraph(ctx2);
+      expect((recEngine as unknown as { lastBunkerAlertTier: number }).lastBunkerAlertTier).toBe(0);
+      recEngine.dispose();
+    }
+
     expect(ctx.violations).toEqual([]);
     engine.dispose();
   });

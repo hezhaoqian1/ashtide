@@ -1211,6 +1211,7 @@ export class ProceduralSoundEngine {
     if (targetCtx === null || targetCtx.state === 'closed') {
       this.isUnlocked = false;
       this.resumeInFlightToken = 0;
+      this.lastBunkerAlertTier = 0;
       this.clearPendingMixPreviewCue();
       return;
     }
@@ -1513,6 +1514,8 @@ export class ProceduralSoundEngine {
     this.musicSuspendedByHost = shouldStaySuspended;
     this.musicHeavyDuckUntilSec = 0;
     this.musicHeavyDuckRawUntilSec = 0;
+    this.lastBunkerAlertTier = 0;
+    this.lastPlayedMs.delete('bunker:critical_alert');
     if (this.musicEngine !== null) {
       this.musicEngine.reset(shouldStaySuspended);
     }
@@ -6412,6 +6415,7 @@ export class ProceduralSoundEngine {
       this.whiteNoiseBuffer = whiteBuffer;
       this.pinkNoiseBuffer = pinkBuffer;
       this.lastPlayedMs.clear();
+      this.lastBunkerAlertTier = 0;
     } catch (err) {
       safeDisconnect(voiceBus);
       safeDisconnect(compressor);
@@ -6429,6 +6433,7 @@ export class ProceduralSoundEngine {
     this.musicHeavyDuckUntilSec = 0;
     this.musicHeavyDuckRawUntilSec = 0;
     this.nextVoicePan = 0;
+    this.lastBunkerAlertTier = 0;
     this.ctx = null;
     this.voiceBus = null;
     this.compressor = null;

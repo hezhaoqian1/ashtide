@@ -1876,6 +1876,112 @@ describe('M3.3 Adaptive Music Integration & R2 Polish', () => {
       scene.events.emit('shutdown');
     });
 
+    it('[M5.9-B] threads zero-GC bunkerCritical (<=25% HP) from AshtideScene.syncAdaptiveMusic() into ProceduralMusicEngine (+4% BPM + mono sub-heartbeat; false at >25% or hp<=0)', () => {
+      const { scene, s, audioCtx, soundEngine } = createLiveSceneHarness();
+
+      let lastInput: MusicStateInput | null = null;
+      const observedRefs: MusicStateInput[] = [];
+      const origUpdate = soundEngine.updateMusic.bind(soundEngine);
+      vi.spyOn(soundEngine, 'updateMusic').mockImplementation((state, nowSec) => {
+        observedRefs.push(state);
+        lastInput = { ...state };
+        origUpdate(state, nowSec);
+      });
+
+      const isHeartbeatOsc = (osc: MockOscillatorNode): boolean => {
+        if (osc.type !== 'sine') {
+          return false;
+        }
+        const ops = osc.frequency.ops;
+        const startHz = ops.find((op) => op.op === 'setValueAtTime')?.value ?? osc.frequency.value;
+        const endHz = ops.find((op) => op.op === 'exponentialRampToValueAtTime')?.value;
+        const isLub = Math.abs(startHz - 52) < 0.01 && endHz !== undefined && Math.abs(endHz - 34) < 0.01;
+        const isDub = Math.abs(startHz - 46) < 0.01 && endHz !== undefined && Math.abs(endHz - 32) < 0.01;
+        return isLub || isDub;
+      };
+
+      s.sim.phase = 'combat';
+      s.sim.tide = 8;
+      s.sim.maxHp = 100;
+      s.sim.hp = 100;
+      s.sim.turret.heat = 0;
+      s.sim.turret.overheated = false;
+      s.sim.turret.inRedlineZone = false;
+      s.sim.ashers = [makeNormalAsher(1, 300), makeNormalAsher(2, 340)];
+
+      // 1. Healthy bunker (100% HP) -> bunkerCritical = false, baseline BPM, 0 heartbeats
+      audioCtx.currentTime = 1.0;
+      scene.update(0, 16);
+      expect(lastInput!.bunkerCritical).toBe(false);
+      const baseBpm = soundEngine.getMusicTelemetry().bpm;
+      expect(baseBpm).toBeGreaterThan(100);
+      expect(audioCtx.oscillators.filter(isHeartbeatOsc).length).toBe(0);
+
+      // 2. Just above threshold (26% HP > 25%) -> still bunkerCritical = false
+      s.sim.hp = 26;
+      audioCtx.currentTime = 1.15;
+      scene.update(16, 16);
+      expect(lastInput!.bunkerCritical).toBe(false);
+      expect(soundEngine.getMusicTelemetry().bpm).toBeCloseTo(baseBpm, 5);
+
+      // 3. Exact critical threshold (25% HP <= 25%) -> bunkerCritical = true, +4% BPM lift, mono heartbeats spawn
+      s.sim.hp = 25;
+      audioCtx.currentTime = 1.3;
+      scene.update(32, 16);
+      expect(lastInput!.bunkerCritical).toBe(true);
+      expect(soundEngine.getMusicTelemetry().bpm).toBeCloseTo(baseBpm * 1.04, 4);
+
+      const oscStartIdx = audioCtx.oscillators.length;
+      for (let step = 1; step <= 28; step += 1) {
+        s.sim.hp = 20;
+        audioCtx.currentTime = 1.3 + step * 0.08;
+        scene.update(32 + step * 16, 16);
+      }
+      const spawnedHeartbeats = audioCtx.oscillators.slice(oscStartIdx).filter(isHeartbeatOsc);
+      expect(spawnedHeartbeats.length).toBeGreaterThanOrEqual(2);
+      // Every heartbeat MUST stay strictly mono (gain connects directly to musicFilter with 0 StereoPannerNode)
+      const musicFilter = audioCtx.filters[0]!;
+      for (const osc of spawnedHeartbeats) {
+        const gainNode = osc.connections.find((n): n is MockGainNode => n instanceof MockGainNode);
+        expect(gainNode).toBeDefined();
+        expect(gainNode!.connections).toContain(musicFilter);
+        expect(gainNode!.connections.every((n) => !('pan' in n))).toBe(true);
+      }
+
+      // 4. Healing back above 25% HP in live combat cleanly clears bunkerCritical and restores baseline BPM
+      s.sim.hp = 40;
+      audioCtx.currentTime = 3.85;
+      scene.update(484, 16);
+      expect(lastInput!.bunkerCritical).toBe(false);
+      expect(soundEngine.getMusicTelemetry().bpm).toBeCloseTo(baseBpm, 4);
+
+      // 5. Malformed maxHp (0 / NaN) & dead bunker (hp <= 0) -> bunkerCritical = false (never stays stuck true)
+      s.sim.hp = 10;
+      s.sim.maxHp = 0;
+      audioCtx.currentTime = 4.0;
+      scene.update(500, 16);
+      expect(lastInput!.bunkerCritical).toBe(false);
+
+      s.sim.maxHp = Number.NaN;
+      audioCtx.currentTime = 4.15;
+      scene.update(516, 16);
+      expect(lastInput!.bunkerCritical).toBe(false);
+
+      s.sim.maxHp = 100;
+      s.sim.hp = 0;
+      audioCtx.currentTime = 4.3;
+      scene.update(532, 16);
+      expect(lastInput!.bunkerCritical).toBe(false);
+
+      // 6. Zero-GC verification: every single updateMusic call reused the exact same scratch object reference
+      expect(observedRefs.length).toBeGreaterThan(25);
+      for (let i = 1; i < observedRefs.length; i += 1) {
+        expect(observedRefs[i]).toBe(observedRefs[0]);
+      }
+
+      scene.events.emit('shutdown');
+    });
+
     it('maps boss_warning, all 4 Tidebringer Bosses x Forms 1/2/3, Endless Wardens, and bossHpRatio', () => {
       const { scene, s, audioCtx, soundEngine } = createLiveSceneHarness();
 

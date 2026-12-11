@@ -638,6 +638,7 @@ interface MutableMusicStateScratch {
   combatIntensity: number;
   turretOverheated: boolean;
   turretInRedline: boolean;
+  bunkerCritical: boolean;
   climaxOutroAct: ClimaxOutroAct;
   tabHidden: boolean;
 }
@@ -3180,6 +3181,7 @@ export class AshtideScene extends Phaser.Scene {
     combatIntensity: 0,
     turretOverheated: false,
     turretInRedline: false,
+    bunkerCritical: false,
     climaxOutroAct: 'idle',
     tabHidden: false,
   };
@@ -3209,6 +3211,7 @@ export class AshtideScene extends Phaser.Scene {
     }
   }
   private suppressLeftFireUntilRelease = false;
+  private suppressRightCoolUntilRelease = false;
   private pillPointerCaptured = false;
   private touchTracker: TouchInputTracker = new TouchInputTracker();
   private readonly touchMoveScratch = createTouchPointerMoveScratch();
@@ -5233,6 +5236,12 @@ export class AshtideScene extends Phaser.Scene {
     scratch.combatIntensity = combatIntensity;
     scratch.turretOverheated = sim.turret.overheated;
     scratch.turretInRedline = Boolean(sim.turret.inRedlineZone && !sim.turret.overheated);
+    scratch.bunkerCritical =
+      Number.isFinite(sim.maxHp) &&
+      Number.isFinite(sim.hp) &&
+      sim.maxHp > 0 &&
+      sim.hp > 0 &&
+      sim.hp / sim.maxHp <= 0.25;
     scratch.climaxOutroAct = climaxOutroAct;
     scratch.tabHidden = tabHidden || this.windowBlurred;
 
@@ -6972,6 +6981,7 @@ export class AshtideScene extends Phaser.Scene {
     this.pointerDownRight = false;
     this.leftClickBuffered = false;
     this.suppressLeftFireUntilRelease = false;
+    this.suppressRightCoolUntilRelease = false;
     this.pillPointerCaptured = false;
     this.clearPendingTouchModalTaps();
     this.activePointerIds.clear();
@@ -7055,9 +7065,20 @@ export class AshtideScene extends Phaser.Scene {
   private syncAccessibilityKeyColors(): void {
     const shakeActive = this.accessibility.shakeEnabled && this.accessibility.shakeIntensity > 0;
     const flashActive = this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
-    this.setColorIfChanged(this.audioKeyLabel, this.audioMuted ? '#8490a3' : '#9fb0c2');
-    this.setColorIfChanged(this.shakeKeyLabel, shakeActive ? '#9fb0c2' : '#8490a3');
-    this.setColorIfChanged(this.flashKeyLabel, flashActive ? '#9fb0c2' : '#8490a3');
+    const audioKeyColor = this.audioMuted
+      ? '#8490a3'
+      : !this.musicEnabled || this.musicVolume <= 0
+        ? '#f2a649'
+        : '#9fb0c2';
+    if (this.audioKeyLabel) {
+      this.setColorIfChanged(this.audioKeyLabel, audioKeyColor);
+    }
+    if (this.shakeKeyLabel) {
+      this.setColorIfChanged(this.shakeKeyLabel, shakeActive ? '#9fb0c2' : '#8490a3');
+    }
+    if (this.flashKeyLabel) {
+      this.setColorIfChanged(this.flashKeyLabel, flashActive ? '#9fb0c2' : '#8490a3');
+    }
   }
 
   private getAudioPreferencesSnapshot(): AudioPreferences {
@@ -7089,8 +7110,9 @@ export class AshtideScene extends Phaser.Scene {
       this.soundEngine.setMusicEnabled?.(true);
     }
     this.soundEngine.setSpatialPanEnabled?.(this.spatialPanEnabled);
-    if (syncHudColors && this.audioKeyLabel) {
+    if (syncHudColors) {
       this.syncAccessibilityKeyColors();
+      this.syncAccessibilityIconPills();
     }
   }
 
@@ -7130,6 +7152,7 @@ export class AshtideScene extends Phaser.Scene {
     const snapshot = this.getAudioPreferencesSnapshot();
     saveAudioPreferences(snapshot);
     this.syncAccessibilityKeyColors();
+    this.syncAccessibilityIconPills();
     this.showA11yToast(formatAudioPrefsToast('master_mute', snapshot));
   }
 
@@ -7153,6 +7176,8 @@ export class AshtideScene extends Phaser.Scene {
     }
     const snapshot = this.getAudioPreferencesSnapshot();
     saveAudioPreferences(snapshot);
+    this.syncAccessibilityKeyColors();
+    this.syncAccessibilityIconPills();
     this.showA11yToast(formatAudioPrefsToast('music_mute', snapshot));
   }
 
@@ -7171,6 +7196,8 @@ export class AshtideScene extends Phaser.Scene {
     }
     const snapshot = this.getAudioPreferencesSnapshot();
     saveAudioPreferences(snapshot);
+    this.syncAccessibilityKeyColors();
+    this.syncAccessibilityIconPills();
     this.showA11yToast(formatAudioPrefsToast('music_volume', snapshot));
   }
 
@@ -8169,7 +8196,11 @@ export class AshtideScene extends Phaser.Scene {
       }
 
       if (!wasTouch) {
-        this.pointerDownRight = pointer.rightButtonDown();
+        const rightDown = pointer.rightButtonDown();
+        if (!rightDown) {
+          this.suppressRightCoolUntilRelease = false;
+        }
+        this.pointerDownRight = rightDown && !this.suppressRightCoolUntilRelease;
         if (this.pointerDownRight) {
           this.leftClickBuffered = false;
         }
@@ -8285,10 +8316,17 @@ export class AshtideScene extends Phaser.Scene {
       this.windowBlurred = false;
       const isRightClick = !wasTouch && (pointer.rightButtonDown() || pointer.button === 2);
       const isLeftClick = !isRightClick && (pointer.button === 0 || wasTouch);
+      const isRightButtonPress =
+        !wasTouch &&
+        (pointer.button === 2 || (typeof pointer.button !== 'number' && pointer.rightButtonDown()));
+      const isLeftButtonPress =
+        wasTouch ||
+        pointer.button === 0 ||
+        (typeof pointer.button !== 'number' && !isRightButtonPress && pointer.leftButtonDown());
 
       // Accessibility pills remain interactive across all phases (including upgrade/end overlays)
       // without triggering card picks, restart, or interrupting active multi-touch aim.
-      if (isLeftClick) {
+      if (isLeftButtonPress) {
         const a11yPillIdx = this.hitTestAccessibilityPillIndex(lx, ly, useTouchHit);
         if (a11yPillIdx !== -1) {
           if (a11yPillIdx !== 0) {
@@ -8315,6 +8353,17 @@ export class AshtideScene extends Phaser.Scene {
           }
           return;
         }
+      } else if (isRightButtonPress && this.hitTestAccessibilityPillIndex(lx, ly, false) === 0) {
+        this.touchTracker.onPointerDown({ pointerId, x: lx, y: ly, wasTouch: false, role: 'ui', nowMs });
+        this.toggleMusicMute();
+        this.suppressRightCoolUntilRelease = true;
+        this.pointerDownRight = false;
+        if (!this.touchTracker.isAimPointerActive()) {
+          this.pillPointerCaptured = true;
+          this.pointerDownLeft = false;
+          this.leftClickBuffered = false;
+        }
+        return;
       }
       this.unlockAudioIfUnmuted();
 
@@ -8930,7 +8979,11 @@ export class AshtideScene extends Phaser.Scene {
         this.aimX = pt.x;
         this.aimY = pt.y;
         if (!wasTouch) {
-          this.pointerDownRight = pointer.rightButtonDown();
+          const rightDown = pointer.rightButtonDown();
+          if (!rightDown) {
+            this.suppressRightCoolUntilRelease = false;
+          }
+          this.pointerDownRight = rightDown && !this.suppressRightCoolUntilRelease;
         }
         this.pointerDownLeft = !this.suppressLeftFireUntilRelease;
       } else {
@@ -8940,8 +8993,13 @@ export class AshtideScene extends Phaser.Scene {
           this.pointerDownRight = false;
           this.leftClickBuffered = false;
           this.suppressLeftFireUntilRelease = false;
+          this.suppressRightCoolUntilRelease = false;
         } else if (!wasTouch) {
-          this.pointerDownRight = pointer.rightButtonDown();
+          const rightDown = pointer.rightButtonDown();
+          if (!rightDown) {
+            this.suppressRightCoolUntilRelease = false;
+          }
+          this.pointerDownRight = rightDown && !this.suppressRightCoolUntilRelease;
           if (this.pointerDownRight || !allowModalConfirm) {
             this.leftClickBuffered = false;
           }
@@ -9023,6 +9081,7 @@ export class AshtideScene extends Phaser.Scene {
         this.pointerDownRight = false;
         this.leftClickBuffered = false;
         this.suppressLeftFireUntilRelease = false;
+        this.suppressRightCoolUntilRelease = false;
       }
     };
     const clearPointerButtons = (): void => {
@@ -9031,6 +9090,7 @@ export class AshtideScene extends Phaser.Scene {
       this.pointerDownRight = false;
       this.leftClickBuffered = false;
       this.suppressLeftFireUntilRelease = false;
+      this.suppressRightCoolUntilRelease = false;
       this.clearPendingTouchModalTaps();
       this.activePointerIds.clear();
       this.touchIdentifierToPointerId.clear();
@@ -9050,6 +9110,7 @@ export class AshtideScene extends Phaser.Scene {
       }
       const nowMs = this.getMonotonicNowMs();
       this.pointerDownRight = false;
+      this.suppressRightCoolUntilRelease = false;
       for (const id of this.activePointerIds) {
         if (!this.touchTracker.isPointerSuppressed(id)) {
           this.activePointerIds.delete(id);
@@ -9621,6 +9682,7 @@ export class AshtideScene extends Phaser.Scene {
       this.pointerDownRight = false;
       this.leftClickBuffered = false;
       this.suppressLeftFireUntilRelease = false;
+      this.suppressRightCoolUntilRelease = false;
       this.pillPointerCaptured = false;
       this.clearPendingTouchModalTaps();
       this.activePointerIds.clear();
@@ -10242,6 +10304,7 @@ export class AshtideScene extends Phaser.Scene {
     this.pointerDownRight = false;
     this.leftClickBuffered = false;
     this.suppressLeftFireUntilRelease = false;
+    this.suppressRightCoolUntilRelease = false;
     this.pillPointerCaptured = false;
     this.clearPendingTouchModalTaps();
     if (!preserveSuppressedPointers) {
@@ -27105,6 +27168,7 @@ export class AshtideScene extends Phaser.Scene {
 
   private syncAccessibilityIconPills(): void {
     const audioMuted = this.audioMuted ? 1 : 0;
+    const bgmMutedOnly = !this.audioMuted && (!this.musicEnabled || this.musicVolume <= 0) ? 1 : 0;
     const shakeTier = this.resolveAccessibilityTier(
       this.accessibility.shakeEnabled,
       this.accessibility.shakeIntensity,
@@ -27113,7 +27177,7 @@ export class AshtideScene extends Phaser.Scene {
       this.accessibility.flashEnabled,
       this.accessibility.flashIntensity,
     );
-    const key = (audioMuted << 4) | (shakeTier << 2) | flashTier;
+    const key = (bgmMutedOnly << 5) | (audioMuted << 4) | (shakeTier << 2) | flashTier;
     if (this.lastA11yPillsKey === key || !this.a11yPillsGfx) {
       return;
     }
@@ -27124,6 +27188,7 @@ export class AshtideScene extends Phaser.Scene {
 
   private drawAccessibilityIconPills(g: Phaser.GameObjects.Graphics): void {
     const audioMuted = this.audioMuted;
+    const bgmMutedOnly = !audioMuted && (!this.musicEnabled || this.musicVolume <= 0);
     const shakeTier = this.resolveAccessibilityTier(
       this.accessibility.shakeEnabled,
       this.accessibility.shakeIntensity,
@@ -27141,7 +27206,7 @@ export class AshtideScene extends Phaser.Scene {
     const audioIconColor = audioMuted ? 0x8490a3 : 0xf4efe6;
     g.fillStyle(0x181c23, 0.94);
     fillPolyRoundedRect(g, ax, ay, aw, ah, 6);
-    g.lineStyle(1.2, audioMuted ? 0x606c80 : 0x6a7380, 1);
+    g.lineStyle(1.2, audioMuted ? 0x606c80 : bgmMutedOnly ? 0x9c7440 : 0x6a7380, 1);
     strokePolyRoundedRect(g, ax, ay, aw, ah, 6);
 
     const acx = ax + 12.5;
@@ -27159,8 +27224,12 @@ export class AshtideScene extends Phaser.Scene {
     if (!audioMuted) {
       g.lineStyle(1.5, audioIconColor, 0.92);
       strokePolyArc(g, acx + 2.5, acy, 4.3, -Math.PI * 0.32, Math.PI * 0.32, 6);
-      g.lineStyle(1.4, audioIconColor, 0.72);
+      g.lineStyle(1.4, bgmMutedOnly ? 0x8490a3 : audioIconColor, bgmMutedOnly ? 0.38 : 0.72);
       strokePolyArc(g, acx + 2.5, acy, 7.2, -Math.PI * 0.34, Math.PI * 0.34, 6);
+      if (bgmMutedOnly) {
+        g.fillStyle(0xf2a649, 0.96);
+        fillPolyDisk(g, ax + aw - 5.5, ay + 5.5, 2.2, 8);
+      }
     } else {
       g.lineStyle(1.8, 0xf25c2a, 0.95);
       g.beginPath();

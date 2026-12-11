@@ -85,6 +85,7 @@ interface ActiveMusicVoice {
   readonly sustainEndSec: number;
   readonly expEndSec: number;
   readonly endTimeSec: number;
+  fadeStartSec: number;
   expiresAtSec: number;
   released: boolean;
   panRecentered: boolean;
@@ -2884,6 +2885,7 @@ export class ProceduralMusicEngine {
       sustainEndSec: this.lastAdrSustainEnd,
       expEndSec: this.lastAdrExpEnd,
       endTimeSec: this.lastAdrEndTime,
+      fadeStartSec: Number.POSITIVE_INFINITY,
       expiresAtSec: stopTime + VOICE_EXPIRY_MARGIN_SEC,
       released: false,
       panRecentered: false,
@@ -2985,6 +2987,7 @@ export class ProceduralMusicEngine {
       gainParam.cancelScheduledValues(fadeStart);
       gainParam.setValueAtTime(currentGain, fadeStart);
       gainParam.linearRampToValueAtTime(0, fadeEnd);
+      voice.fadeStartSec = fadeStart;
 
       let finalized = false;
       voice.source.onended = () => {
@@ -3120,6 +3123,61 @@ export class ProceduralMusicEngine {
         voices.pop();
       } else {
         this.fadeOutVoice(voice, nowSec);
+      }
+    }
+
+    const fadeStart = sanitizeVoiceStartTime(nowSec);
+    const fadeEnd = fadeStart + TAIL_FADE_SEC;
+    const fading = this.fadingVoices;
+    for (let i = fading.length - 1; i >= 0; i -= 1) {
+      const voice = fading[i];
+      if (voice === undefined) {
+        fading.pop();
+        continue;
+      }
+      if (this.disposed || this.ctx === null || this.ctx.state === 'closed') {
+        safeStop(voice.source);
+        this.finalizeFadingVoice(voice);
+        continue;
+      }
+      if (voice.expiresAtSec <= fadeStart) {
+        this.finalizeFadingVoice(voice);
+        continue;
+      }
+      if (voice.startedAtSec > fadeStart) {
+        try {
+          const gainParam = voice.gain.gain;
+          gainParam.cancelScheduledValues(fadeStart);
+          gainParam.setValueAtTime(0, fadeStart);
+          gainParam.linearRampToValueAtTime(0, fadeEnd);
+        } catch {
+          // Ignore closed or invalid context state.
+        }
+        safeStopAt(voice.source, voice.startedAtSec);
+        this.finalizeFadingVoice(voice);
+        continue;
+      }
+      if (voice.endTimeSec > fadeStart && voice.fadeStartSec > fadeStart) {
+        const naturalStopAt = voice.endTimeSec + STOP_PAD_SEC;
+        const stopAt = Math.min(
+          naturalStopAt,
+          Math.max(voice.startedAtSec, fadeStart + VOICE_FADE_STOP_SEC),
+        );
+        const currentGain = this.sampleVoiceGain(voice, fadeStart);
+        try {
+          const gainParam = voice.gain.gain;
+          gainParam.cancelScheduledValues(fadeStart);
+          gainParam.setValueAtTime(currentGain, fadeStart);
+          gainParam.linearRampToValueAtTime(0, fadeEnd);
+          voice.fadeStartSec = fadeStart;
+          if (stopAt < naturalStopAt - 1e-6) {
+            safeStopAt(voice.source, stopAt);
+          }
+          voice.expiresAtSec = stopAt + VOICE_EXPIRY_MARGIN_SEC;
+        } catch {
+          safeStop(voice.source);
+          this.finalizeFadingVoice(voice);
+        }
       }
     }
   }

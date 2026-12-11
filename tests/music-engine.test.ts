@@ -454,17 +454,24 @@ function assertAllVoiceEnvelopesValid(ctx: MockAudioContext): void {
       expect(tailOp.time - expOp.time).toBeCloseTo(0.005, 5);
     }
 
-    // Optional graceful fade-out tail (cancel -> setValueAtTime -> 5ms linearRamp to 0)
+    // Optional graceful fade-out tail(s): cancel -> setValueAtTime -> 5ms linearRamp to 0.
+    // A lookahead-preempted voice may be tightened once by an earlier stopAllVoicesWithFade(now).
     const remaining = ops.slice(expIdx + 2);
     if (remaining.length > 0) {
-      expect(remaining.length).toBe(3);
-      expect(remaining[0]?.op).toBe('cancelScheduledValues');
-      expect(remaining[1]?.op).toBe('setValueAtTime');
-      expect(remaining[1]?.value).toBeGreaterThanOrEqual(0);
-      expect(remaining[1]?.value).toBeLessThanOrEqual(0.14 + 1e-9);
-      expect(remaining[2]?.op).toBe('linearRampToValueAtTime');
-      expect(remaining[2]?.value).toBe(0);
-      expect((remaining[2]?.time ?? 0) - (remaining[1]?.time ?? 0)).toBeCloseTo(0.005, 5);
+      expect(remaining.length % 3).toBe(0);
+      expect(remaining.length).toBeLessThanOrEqual(6);
+      for (let i = 0; i < remaining.length; i += 3) {
+        expect(remaining[i]?.op).toBe('cancelScheduledValues');
+        expect(remaining[i + 1]?.op).toBe('setValueAtTime');
+        expect(remaining[i + 1]?.value).toBeGreaterThanOrEqual(0);
+        expect(remaining[i + 1]?.value).toBeLessThanOrEqual(0.14 + 1e-9);
+        expect(remaining[i + 2]?.op).toBe('linearRampToValueAtTime');
+        expect(remaining[i + 2]?.value).toBe(0);
+        expect((remaining[i + 2]?.time ?? 0) - (remaining[i + 1]?.time ?? 0)).toBeCloseTo(0.005, 5);
+        if (i > 0) {
+          expect(remaining[i]!.time).toBeLessThan(remaining[i - 3]!.time);
+        }
+      }
     }
   }
 
@@ -3931,6 +3938,106 @@ describe('ProceduralMusicEngine', () => {
         expect(engine.getVolume()).toBeCloseTo(0.56, 5);
         engine.dispose();
       }
+    });
+
+    it('[R5.12 Audit P1] stopAllVoicesWithFade() silences future-started fadingVoices and fades un-faded lookahead-preempted voices across defeat, detonation, suspend, and reset', () => {
+      type SpawnerInternal = {
+        spawnToneVoice(
+          shape: OscillatorType,
+          startHz: number,
+          endHz: number | undefined,
+          startTime: number,
+          durationSec: number,
+          attackSec: number,
+          sustainSec: number,
+          peakGain: number,
+          priority: 1 | 2 | 3 | 4,
+        ): void;
+        fadingVoices: Array<{
+          source: MockOscillatorNode;
+          gain: MockGainNode;
+          startedAtSec: number;
+          endTimeSec: number;
+        }>;
+      };
+
+      const runTransition = (
+        label: string,
+        trigger: (
+          engine: ProceduralMusicEngine,
+          ctx: MockAudioContext,
+          m: MockGainNode,
+          w: MockAudioBuffer,
+          p: MockAudioBuffer,
+        ) => void,
+      ) => {
+        const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+        const engine = new ProceduralMusicEngine({ musicVolume: 0.5 });
+        ctx.currentTime = 1.0;
+        engine.update(ctx, masterGain, whiteBuf, pinkBuf, makeState({ phase: 'combat', tide: 1 }), 1.0);
+        engine.reset(false);
+        ctx.currentTime = 1.0;
+        engine.update(ctx, masterGain, whiteBuf, pinkBuf, makeState({ phase: 'combat', tide: 1 }), 1.0);
+
+        const internal = engine as unknown as SpawnerInternal;
+        const beforeShort = ctx.oscillators.length;
+        internal.spawnToneVoice('sine', 52, 34, 0.98, 0.11, 0.004, 0.012, 0.042, 1);
+        const vShortOsc = ctx.oscillators[beforeShort]!;
+        const vShortGain = ctx.gains[ctx.gains.length - 1]!;
+
+        const beforeFuture = ctx.oscillators.length;
+        internal.spawnToneVoice('triangle', 330, undefined, 1.03, 0.32, 0.005, 0.1, 0.06, 1);
+        const vFutureOsc = ctx.oscillators[beforeFuture]!;
+        const vFutureGain = ctx.gains[ctx.gains.length - 1]!;
+
+        // Pad activeVoices to exact MAX_MUSIC_VOICES = 8 without preempting V_short or V_future yet
+        let padIdx = 0;
+        while (engine.getTelemetry().activeMusicVoices < MAX_MUSIC_VOICES) {
+          internal.spawnToneVoice('sine', 110 + padIdx * 10, undefined, 1.0, 0.6, 0.005, 0.2, 0.05, 4);
+          padIdx += 1;
+        }
+        // Now lookahead step at t=1.10s preempts V_short (endTimeSec 1.09 <= 1.10) & V_future (startedAt 1.03 <= 1.10)
+        internal.spawnToneVoice('sawtooth', 440, undefined, 1.1, 0.2, 0.005, 0.05, 0.05, 4);
+        internal.spawnToneVoice('sawtooth', 480, undefined, 1.1, 0.2, 0.005, 0.05, 0.05, 4);
+
+        expect(internal.fadingVoices.some((v) => v.source === vShortOsc), `${label}: V_short in fadingVoices`).toBe(true);
+        expect(internal.fadingVoices.some((v) => v.source === vFutureOsc), `${label}: V_future in fadingVoices`).toBe(true);
+
+        ctx.currentTime = 1.01;
+        trigger(engine, ctx, masterGain, whiteBuf, pinkBuf);
+
+        // 1. V_future (startedAt 1.03 > 1.01) MUST be silenced at 1.01, stopped at 1.03, and disconnected/removed!
+        expect(
+          vFutureGain.gain.ops.some((op) => op.op === 'cancelScheduledValues' && Math.abs(op.time - 1.01) < 1e-6),
+          `${label}: V_future silenced at 1.01`,
+        ).toBe(true);
+        expect(vFutureOsc.disconnectCount, `${label}: V_future immediately disconnected`).toBeGreaterThanOrEqual(1);
+        expect(internal.fadingVoices.some((v) => v.source === vFutureOsc), `${label}: V_future removed`).toBe(false);
+
+        // 2. V_short (playing 0.98..1.09, previously un-faded) MUST receive a 5ms fade NOW at 1.01 -> 1.015!
+        const cancelIdx = vShortGain.gain.ops.findIndex(
+          (op) => op.op === 'cancelScheduledValues' && Math.abs(op.time - 1.01) < 1e-6,
+        );
+        expect(cancelIdx, `${label}: V_short canceled at 1.01`).toBeGreaterThanOrEqual(0);
+        const anchor = vShortGain.gain.ops[cancelIdx + 1];
+        const ramp = vShortGain.gain.ops[cancelIdx + 2];
+        expect(anchor?.op, `${label}: V_short anchored`).toBe('setValueAtTime');
+        expect(anchor?.value ?? 0, `${label}: V_short non-zero live gain`).toBeGreaterThan(0);
+        expect(ramp?.op, `${label}: V_short ramped to 0`).toBe('linearRampToValueAtTime');
+        expect(ramp?.value, `${label}: V_short ramp target 0`).toBe(0);
+        expect(ramp?.time ?? 0, `${label}: V_short 5ms fade end`).toBeCloseTo(1.015, 5);
+        expect(vShortOsc.stoppedAt ?? 99, `${label}: V_short stop tightened <= 1.018`).toBeLessThanOrEqual(1.018 + 1e-6);
+
+        assertAllVoiceEnvelopesValid(ctx);
+        engine.dispose();
+      };
+
+      runTransition('defeat', (e, ctx, m, w, p) => e.update(ctx, m, w, p, makeState({ phase: 'defeat' }), 1.01));
+      runTransition('detonation', (e, ctx, m, w, p) =>
+        e.update(ctx, m, w, p, makeState({ phase: 'victory', tide: 20, climaxOutroAct: 'detonation' }), 1.01),
+      );
+      runTransition('suspend', (e) => e.suspend(1.01));
+      runTransition('reset', (e) => e.reset(false));
     });
   });
 

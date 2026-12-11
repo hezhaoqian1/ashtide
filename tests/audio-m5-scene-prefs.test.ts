@@ -28,6 +28,27 @@ interface StubTextLike {
   readonly style: { color: string };
 }
 
+interface StubGraphicsLike {
+  clearCount: number;
+  fillCircleCalls: number;
+  readonly fillStyles: ReadonlyArray<{ readonly color: number; readonly alpha: number }>;
+  readonly lineStyles: ReadonlyArray<{
+    readonly width: number;
+    readonly color: number;
+    readonly alpha: number;
+  }>;
+  readonly fillTriangles: ReadonlyArray<{
+    readonly x1: number;
+    readonly y1: number;
+    readonly x2: number;
+    readonly y2: number;
+    readonly x3: number;
+    readonly y3: number;
+    readonly color: number;
+    readonly alpha: number;
+  }>;
+}
+
 const { MockSceneBase } = vi.hoisted(() => {
   type Listener = (...args: unknown[]) => void;
 
@@ -77,18 +98,76 @@ const { MockSceneBase } = vi.hoisted(() => {
   }
 
   class StubGraphics {
-    public clear(): this { return this; }
+    public clearCount = 0;
+    public fillCircleCalls = 0;
+    public readonly fillStyles: Array<{ readonly color: number; readonly alpha: number }> = [];
+    public readonly lineStyles: Array<{
+      readonly width: number;
+      readonly color: number;
+      readonly alpha: number;
+    }> = [];
+    public readonly fillTriangles: Array<{
+      readonly x1: number;
+      readonly y1: number;
+      readonly x2: number;
+      readonly y2: number;
+      readonly x3: number;
+      readonly y3: number;
+      readonly color: number;
+      readonly alpha: number;
+    }> = [];
+    private currentFillColor = 0;
+    private currentFillAlpha = 1;
+
+    public clear(): this {
+      this.clearCount += 1;
+      this.fillCircleCalls = 0;
+      this.fillStyles.length = 0;
+      this.lineStyles.length = 0;
+      this.fillTriangles.length = 0;
+      return this;
+    }
     public setDepth(): this { return this; }
     public setScrollFactor(): this { return this; }
-    public fillStyle(): this { return this; }
-    public lineStyle(): this { return this; }
+    public fillStyle(color = 0, alpha = 1): this {
+      this.currentFillColor = color;
+      this.currentFillAlpha = alpha;
+      this.fillStyles.push({ color, alpha });
+      return this;
+    }
+    public lineStyle(width = 1, color = 0, alpha = 1): this {
+      this.lineStyles.push({ width, color, alpha });
+      return this;
+    }
     public fillRect(): this { return this; }
     public strokeRect(): this { return this; }
     public fillRoundedRect(): this { return this; }
     public strokeRoundedRect(): this { return this; }
-    public fillTriangle(): this { return this; }
+    public fillTriangle(
+      x1 = 0,
+      y1 = 0,
+      x2 = 0,
+      y2 = 0,
+      x3 = 0,
+      y3 = 0,
+    ): this {
+      this.fillTriangles.push({
+        x1,
+        y1,
+        x2,
+        y2,
+        x3,
+        y3,
+        color: this.currentFillColor,
+        alpha: this.currentFillAlpha,
+      });
+      return this;
+    }
     public strokeTriangle(): this { return this; }
-    public fillCircle(): this { return this; }
+    public fillCircle(): this {
+      this.fillCircleCalls += 1;
+      return this;
+    }
     public strokeCircle(): this { return this; }
     public fillEllipse(): this { return this; }
     public strokeEllipse(): this { return this; }
@@ -265,9 +344,21 @@ interface SceneInternals {
   audioMuted: boolean;
   audioKeyLabel: StubTextLike;
   a11yToastLabel: StubTextLike;
+  a11yPillsGfx: StubGraphicsLike;
+  lastA11yPillsKey: number;
+  aimX: number;
+  aimY: number;
+  pillPointerCaptured: boolean;
+  pointerDownRight: boolean;
+  pointerDownLeft: boolean;
+  leftClickBuffered: boolean;
+  upgradeInputLockMs: number;
+  armoryInputLockMs: number;
+  endCooldownMs: number;
   keysByCode: Map<number, StubKeyLike>;
   addedKeyOrder: number[];
   events: { emit(event: string, ...args: unknown[]): void };
+  input: { emit(event: string, ...args: unknown[]): void };
   soundEngine: {
     getSettings(): { readonly masterVolume: number; readonly muted: boolean };
     isMusicEnabled(): boolean;
@@ -279,6 +370,8 @@ interface SceneInternals {
   };
   armoryOpen: boolean;
   sim: { phase: string };
+  syncAccessibilityIconPills(): void;
+  applyAudioPreferences(prefs: AudioPreferences, syncHudColors: boolean): void;
 }
 
 interface TelemetryView {
@@ -1799,5 +1892,537 @@ describe('M5.2-B AshtideScene Independent BGM Controls & Persistence', () => {
       browser.cleanup();
       env = null;
     }
+  });
+
+  it('[M5.8] renders dual-state AUDIO_PILL visual cue for BGM-muted/0%, keeps master-muted & all-active unchanged, and syncs across hotkeys & cross-tab storage', () => {
+    const { s, env: browser } = createScene();
+    const keyM = s.keysByCode.get(77)!;
+    const keyN = s.keysByCode.get(78)!;
+    const keyVolDown = s.keysByCode.get(219)!;
+    const keyVolUp = s.keysByCode.get(221)!;
+
+    // 1. Default state: both SFX & BGM active -> unchanged #9fb0c2 label, 0x6a7380 border, 0xf4efe6 inner/outer arcs, no amber dot
+    s.syncAccessibilityIconPills();
+    expect(s.audioKeyLabel.style.color).toBe('#9fb0c2');
+    expect((s.lastA11yPillsKey >> 5) & 1).toBe(0);
+    expect((s.lastA11yPillsKey >> 4) & 1).toBe(0);
+    expect(
+      s.a11yPillsGfx.lineStyles.some(
+        (l) => Math.abs(l.width - 1.2) < 1e-4 && l.color === 0x6a7380 && l.alpha === 1,
+      ),
+    ).toBe(true);
+    expect(
+      s.a11yPillsGfx.lineStyles.some(
+        (l) => Math.abs(l.width - 1.5) < 1e-4 && l.color === 0xf4efe6 && Math.abs(l.alpha - 0.92) < 1e-4,
+      ),
+    ).toBe(true);
+    expect(
+      s.a11yPillsGfx.lineStyles.some(
+        (l) => Math.abs(l.width - 1.4) < 1e-4 && l.color === 0xf4efe6 && Math.abs(l.alpha - 0.72) < 1e-4,
+      ),
+    ).toBe(true);
+    expect(s.a11yPillsGfx.fillStyles.some((f) => f.color === 0xf2a649)).toBe(false);
+    expect(s.a11yPillsGfx.lineStyles.some((l) => l.color === 0x9c7440)).toBe(false);
+    expect(s.a11yPillsGfx.lineStyles.some((l) => l.color === 0xf25c2a)).toBe(false);
+    expect(s.a11yPillsGfx.fillCircleCalls).toBe(0);
+
+    // Cache hit check: unchanged sync must NOT clear/redraw a11yPillsGfx
+    const clearsBeforeNoop = s.a11yPillsGfx.clearCount;
+    s.syncAccessibilityIconPills();
+    expect(s.a11yPillsGfx.clearCount).toBe(clearsBeforeNoop);
+
+    // 2. Press [N] -> SFX ON + BGM muted: immediate sync without renderHud()!
+    keyN.emit('down');
+    expect(s.audioMuted).toBe(false);
+    expect(s.soundEngine.isMusicEnabled()).toBe(false);
+    expect(s.audioKeyLabel.style.color).toBe('#f2a649');
+    expect((s.lastA11yPillsKey >> 5) & 1).toBe(1);
+    expect((s.lastA11yPillsKey >> 4) & 1).toBe(0);
+    // Warm-amber border 0x9c7440 (width 1.2)
+    expect(
+      s.a11yPillsGfx.lineStyles.some(
+        (l) => Math.abs(l.width - 1.2) < 1e-4 && l.color === 0x9c7440 && l.alpha === 1,
+      ),
+    ).toBe(true);
+    // Bright speaker body + inner arc (0xf4efe6, alpha 0.92)
+    expect(s.a11yPillsGfx.fillStyles.some((f) => f.color === 0xf4efe6 && f.alpha === 1)).toBe(true);
+    expect(
+      s.a11yPillsGfx.lineStyles.some(
+        (l) => Math.abs(l.width - 1.5) < 1e-4 && l.color === 0xf4efe6 && Math.abs(l.alpha - 0.92) < 1e-4,
+      ),
+    ).toBe(true);
+    // Dimmed outer arc (0x8490a3, alpha 0.38)
+    expect(
+      s.a11yPillsGfx.lineStyles.some(
+        (l) => Math.abs(l.width - 1.4) < 1e-4 && l.color === 0x8490a3 && Math.abs(l.alpha - 0.38) < 1e-4,
+      ),
+    ).toBe(true);
+    // Warm-amber low-poly status dot at top-right (390 + 42 - 5.5 = 426.5, 917 + 5.5 = 922.5), radius 2.2, zero fillCircle
+    expect(s.a11yPillsGfx.fillCircleCalls).toBe(0);
+    const dotTris = s.a11yPillsGfx.fillTriangles.filter(
+      (t) => t.color === 0xf2a649 && Math.abs(t.alpha - 0.96) < 1e-4,
+    );
+    expect(dotTris.length).toBeGreaterThanOrEqual(4);
+    for (const tri of dotTris) {
+      expect(Math.hypot(tri.x1 - 426.5, tri.y1 - 922.5)).toBeCloseTo(2.2, 2);
+      expect(Math.hypot(tri.x2 - 426.5, tri.y2 - 922.5)).toBeCloseTo(2.2, 2);
+      expect(Math.hypot(tri.x3 - 426.5, tri.y3 - 922.5)).toBeCloseTo(2.2, 2);
+    }
+    expect(s.a11yPillsGfx.lineStyles.some((l) => l.color === 0xf25c2a)).toBe(false);
+
+    // 3. Press [M] while BGM is muted -> master-muted takes precedence (unchanged crimson slash + #8490a3, NO amber dot/border)
+    keyM.emit('down');
+    expect(s.audioMuted).toBe(true);
+    expect(s.audioKeyLabel.style.color).toBe('#8490a3');
+    expect((s.lastA11yPillsKey >> 5) & 1).toBe(0);
+    expect((s.lastA11yPillsKey >> 4) & 1).toBe(1);
+    expect(
+      s.a11yPillsGfx.lineStyles.some(
+        (l) => Math.abs(l.width - 1.8) < 1e-4 && l.color === 0xf25c2a && Math.abs(l.alpha - 0.95) < 1e-4,
+      ),
+    ).toBe(true);
+    expect(
+      s.a11yPillsGfx.lineStyles.some(
+        (l) => Math.abs(l.width - 1.2) < 1e-4 && l.color === 0x606c80 && l.alpha === 1,
+      ),
+    ).toBe(true);
+    expect(s.a11yPillsGfx.fillStyles.some((f) => f.color === 0xf2a649)).toBe(false);
+    expect(s.a11yPillsGfx.lineStyles.some((l) => l.color === 0x9c7440)).toBe(false);
+
+    // 4. Unmute master [M] while BGM is still muted -> immediately reveals warm-amber BGM-muted cue again
+    keyM.emit('down');
+    expect(s.audioMuted).toBe(false);
+    expect(s.audioKeyLabel.style.color).toBe('#f2a649');
+    expect((s.lastA11yPillsKey >> 5) & 1).toBe(1);
+    expect(s.a11yPillsGfx.fillStyles.some((f) => f.color === 0xf2a649)).toBe(true);
+
+    // 5. Re-enable BGM via [N], then step BGM volume down to 0% via '[' -> 0% volume ALSO triggers bgmMutedOnly cue!
+    keyN.emit('down');
+    expect(s.audioKeyLabel.style.color).toBe('#9fb0c2');
+    expect((s.lastA11yPillsKey >> 5) & 1).toBe(0);
+    expect(s.a11yPillsGfx.fillStyles.some((f) => f.color === 0xf2a649)).toBe(false);
+
+    keyVolDown.emit('down'); // 36% -> 18%
+    expect(s.audioKeyLabel.style.color).toBe('#9fb0c2');
+    expect((s.lastA11yPillsKey >> 5) & 1).toBe(0);
+
+    keyVolDown.emit('down'); // 18% -> 0%
+    expect(s.soundEngine.getMusicVolume()).toBe(0);
+    expect(s.audioKeyLabel.style.color).toBe('#f2a649');
+    expect((s.lastA11yPillsKey >> 5) & 1).toBe(1);
+    expect(s.a11yPillsGfx.fillStyles.some((f) => f.color === 0xf2a649)).toBe(true);
+
+    // Stepping ']' back up 0% -> 18% clears bgmMutedOnly cue immediately
+    keyVolUp.emit('down');
+    expect(s.soundEngine.getMusicVolume()).toBeCloseTo(0.18, 5);
+    expect(s.audioKeyLabel.style.color).toBe('#9fb0c2');
+    expect((s.lastA11yPillsKey >> 5) & 1).toBe(0);
+    expect(s.a11yPillsGfx.fillStyles.some((f) => f.color === 0xf2a649)).toBe(false);
+
+    // 6. Cross-tab storage sync updates BOTH audioKeyLabel color and a11yPillsGfx immediately with 0 writes
+    const writesBefore = browser.setCalls.length;
+    browser.entries.set(
+      AUDIO_PREFS_STORAGE_KEY,
+      JSON.stringify({
+        version: AUDIO_PREFS_SCHEMA_VERSION,
+        muted: false,
+        musicEnabled: false,
+        musicVolume: 0.56,
+        spatialPanEnabled: true,
+      }),
+    );
+    browser.emitWindowEvent('storage', { key: AUDIO_PREFS_STORAGE_KEY });
+    expect(s.audioKeyLabel.style.color).toBe('#f2a649');
+    expect((s.lastA11yPillsKey >> 5) & 1).toBe(1);
+    expect(s.a11yPillsGfx.fillStyles.some((f) => f.color === 0xf2a649)).toBe(true);
+    expect(browser.setCalls.length).toBe(writesBefore);
+
+    // Guard check: applyAudioPreferences(prefs, true) does not throw if audioKeyLabel or a11yPillsGfx is missing
+    const savedGfx = s.a11yPillsGfx;
+    const savedLabel = s.audioKeyLabel;
+    (s as unknown as { a11yPillsGfx?: StubGraphicsLike }).a11yPillsGfx = undefined;
+    (s as unknown as { audioKeyLabel?: StubTextLike }).audioKeyLabel = undefined;
+    expect(() =>
+      s.applyAudioPreferences(
+        { muted: false, musicEnabled: true, musicVolume: 0.36, spatialPanEnabled: true },
+        true,
+      ),
+    ).not.toThrow();
+    s.a11yPillsGfx = savedGfx;
+    s.audioKeyLabel = savedLabel;
+  });
+
+  it('[M5.8] right-clicking AUDIO_PILL toggles BGM mute across combat/upgrade/armory/victory/defeat without unlock/aim/cool/modal side-effects and ignores touch', () => {
+    const { s, env: browser } = createScene();
+    const unlockSpy = vi.spyOn(s.soundEngine, 'unlock');
+    const previewSpy = vi.spyOn(s.soundEngine, 'playMixPreviewCue');
+
+    const makeRightClickDown = (id: number, x = 400, y = 930) => ({
+      id,
+      x,
+      y,
+      button: 2,
+      isDown: true,
+      wasTouch: false,
+      rightButtonDown: () => true,
+      leftButtonDown: () => false,
+    });
+    const makeRightClickUp = (id: number, x = 400, y = 930) => ({
+      id,
+      x,
+      y,
+      button: 2,
+      isDown: false,
+      wasTouch: false,
+      rightButtonDown: () => false,
+      leftButtonDown: () => false,
+    });
+
+    // 1. Combat right-click on AUDIO_PILL mutes BGM without unlock(), preview, aim snap, or pointerDownRight
+    s.sim.phase = 'combat';
+    s.aimX = 123;
+    s.aimY = 456;
+    s.leftClickBuffered = true;
+    s.input.emit('pointerdown', makeRightClickDown(21));
+
+    expect(s.audioMuted).toBe(false);
+    expect(s.soundEngine.isMusicEnabled()).toBe(false);
+    expect(s.audioKeyLabel.style.color).toBe('#f2a649');
+    expect(s.a11yToastLabel.text).toBe('音乐 静音');
+    expect(s.a11yPillsGfx.fillStyles.some((f) => f.color === 0xf2a649)).toBe(true);
+    expect(unlockSpy).not.toHaveBeenCalled();
+    expect(previewSpy).not.toHaveBeenCalled();
+    expect(s.aimX).toBe(123);
+    expect(s.aimY).toBe(456);
+    expect(s.pillPointerCaptured).toBe(true);
+    expect(s.pointerDownRight).toBe(false);
+    expect(s.leftClickBuffered).toBe(false);
+    expect(JSON.parse(browser.entries.get(AUDIO_PREFS_STORAGE_KEY)!)).toMatchObject({
+      muted: false,
+      musicEnabled: false,
+    });
+
+    // Dragging while right button is held on captured AUDIO_PILL must NOT snap aim or trigger right-click cooling
+    s.input.emit('pointermove', {
+      id: 21,
+      x: 260,
+      y: 420,
+      isDown: true,
+      wasTouch: false,
+      rightButtonDown: () => true,
+      leftButtonDown: () => false,
+    });
+    expect(s.aimX).toBe(123);
+    expect(s.aimY).toBe(456);
+    expect(s.pointerDownRight).toBe(false);
+
+    // Releasing right button cleanly clears pillPointerCaptured without leaving pointerDownRight stuck
+    s.input.emit('pointerup', makeRightClickUp(21, 260, 420));
+    expect(s.pillPointerCaptured).toBe(false);
+    expect(s.pointerDownRight).toBe(false);
+
+    // Normal hover mouse move resumes aiming cleanly after release
+    s.input.emit('pointermove', {
+      id: 21,
+      x: 240,
+      y: 500,
+      isDown: false,
+      wasTouch: false,
+      rightButtonDown: () => false,
+      leftButtonDown: () => false,
+    });
+    expect(s.aimX).toBe(240);
+    expect(s.aimY).toBe(500);
+
+    // 2. Second right-click on AUDIO_PILL unmutes BGM -> calls unlock() + playMixPreviewCue('music', 0.36)
+    s.aimX = 240;
+    s.aimY = 500;
+    s.input.emit('pointerdown', makeRightClickDown(22));
+    expect(s.soundEngine.isMusicEnabled()).toBe(true);
+    expect(s.audioKeyLabel.style.color).toBe('#9fb0c2');
+    expect(unlockSpy).toHaveBeenCalledTimes(1);
+    expect(previewSpy).toHaveBeenCalledTimes(1);
+    expect(previewSpy).toHaveBeenLastCalledWith('music', DEFAULT_MUSIC_VOLUME);
+    expect(s.aimX).toBe(240);
+    expect(s.aimY).toBe(500);
+    expect(s.pointerDownRight).toBe(false);
+    s.input.emit('pointerup', makeRightClickUp(22));
+    expect(s.pillPointerCaptured).toBe(false);
+
+    // 3. Right-click while master-muted toggles BGM state cleanly and NEVER calls unlock() or preview
+    s.keysByCode.get(77)!.emit('down'); // mute master
+    expect(s.audioMuted).toBe(true);
+    unlockSpy.mockClear();
+    previewSpy.mockClear();
+    s.input.emit('pointerdown', makeRightClickDown(23)); // BGM off while master muted
+    s.input.emit('pointerup', makeRightClickUp(23));
+    expect(s.soundEngine.isMusicEnabled()).toBe(false);
+    s.input.emit('pointerdown', makeRightClickDown(24)); // BGM on while master muted
+    s.input.emit('pointerup', makeRightClickUp(24));
+    expect(s.soundEngine.isMusicEnabled()).toBe(true);
+    expect(unlockSpy).not.toHaveBeenCalled();
+    expect(previewSpy).not.toHaveBeenCalled();
+    expect(s.audioKeyLabel.style.color).toBe('#8490a3');
+    s.keysByCode.get(77)!.emit('down'); // restore master unmuted
+
+    // 4. Works across upgrade, armoryOpen, victory, and defeat without closing armory, picking cards, or restarting!
+    // 4a. upgrade phase
+    s.sim.phase = 'upgrade';
+    s.upgradeInputLockMs = 0;
+    s.aimX = 111;
+    s.aimY = 222;
+    s.input.emit('pointerdown', makeRightClickDown(25));
+    s.input.emit('pointerup', makeRightClickUp(25));
+    expect(s.sim.phase).toBe('upgrade');
+    expect(s.soundEngine.isMusicEnabled()).toBe(false);
+    expect(s.aimX).toBe(111);
+    expect(s.aimY).toBe(222);
+    expect(s.pointerDownRight).toBe(false);
+
+    // 4b. armoryOpen
+    s.armoryOpen = true;
+    s.armoryInputLockMs = 0;
+    s.input.emit('pointerdown', makeRightClickDown(26));
+    s.input.emit('pointerup', makeRightClickUp(26));
+    expect(s.armoryOpen).toBe(true);
+    expect(s.soundEngine.isMusicEnabled()).toBe(true);
+    s.armoryOpen = false;
+
+    // 4c. victory & defeat settlement phases
+    s.sim.phase = 'victory';
+    s.endCooldownMs = 0;
+    s.input.emit('pointerdown', makeRightClickDown(27));
+    s.input.emit('pointerup', makeRightClickUp(27));
+    expect(s.sim.phase).toBe('victory');
+    expect(s.armoryOpen).toBe(false);
+    expect(s.soundEngine.isMusicEnabled()).toBe(false);
+
+    s.sim.phase = 'defeat';
+    s.endCooldownMs = 0;
+    s.input.emit('pointerdown', makeRightClickDown(28));
+    s.input.emit('pointerup', makeRightClickUp(28));
+    expect(s.sim.phase).toBe('defeat');
+    expect(s.armoryOpen).toBe(false);
+    expect(s.soundEngine.isMusicEnabled()).toBe(true);
+
+    // 5. Right-clicking SHAKE_PILL (x=455) or FLASH_PILL (x=505) must NOT toggle BGM mute
+    s.sim.phase = 'combat';
+    s.input.emit('pointerdown', makeRightClickDown(29, 455, 930));
+    s.input.emit('pointerup', makeRightClickUp(29, 455, 930));
+    s.input.emit('pointerdown', makeRightClickDown(30, 505, 930));
+    s.input.emit('pointerup', makeRightClickUp(30, 505, 930));
+    expect(s.soundEngine.isMusicEnabled()).toBe(true);
+
+    // 6. Touch pointer (wasTouch: true) NEVER triggers the right-click BGM toggle branch (even if button===2)
+    s.input.emit('pointerdown', {
+      id: 31,
+      x: 400,
+      y: 930,
+      button: 2,
+      isDown: true,
+      wasTouch: true,
+      rightButtonDown: () => true,
+      leftButtonDown: () => false,
+    });
+    s.input.emit('pointerup', {
+      id: 31,
+      x: 400,
+      y: 930,
+      button: 2,
+      isDown: false,
+      wasTouch: true,
+      rightButtonDown: () => false,
+      leftButtonDown: () => false,
+    });
+    expect(s.soundEngine.isMusicEnabled()).toBe(true);
+  });
+
+  it('[R5.12 Audit P1/P2] handles LMB+RMB/RMB+LMB/MMB chords on AUDIO_PILL cleanly, survives partial-init missing shake/flash labels, and hydrates cold-boot amber cue', () => {
+    // 1. Cold-boot hydration with persisted musicEnabled: false -> immediate amber cue on frame 1
+    {
+      const { s: bootScene, env: bootEnv } = createScene({
+        [AUDIO_PREFS_STORAGE_KEY]: JSON.stringify({
+          version: AUDIO_PREFS_SCHEMA_VERSION,
+          muted: false,
+          musicEnabled: false,
+          musicVolume: 0.45,
+          spatialPanEnabled: true,
+        }),
+      });
+      expect(bootScene.audioKeyLabel.style.color).toBe('#f2a649');
+      bootScene.syncAccessibilityIconPills();
+      expect((bootScene.lastA11yPillsKey >> 5) & 1).toBe(1);
+      expect(bootScene.a11yPillsGfx.fillStyles.some((f) => f.color === 0xf2a649)).toBe(true);
+      bootScene.events.emit('shutdown');
+      activeScene = null;
+      bootEnv.cleanup();
+      env = null;
+    }
+
+    // 2. Cold-boot hydration with persisted musicVolume: 0 -> immediate amber cue on frame 1
+    {
+      const { s: bootScene0, env: bootEnv0 } = createScene({
+        [AUDIO_PREFS_STORAGE_KEY]: JSON.stringify({
+          version: AUDIO_PREFS_SCHEMA_VERSION,
+          muted: false,
+          musicEnabled: true,
+          musicVolume: 0,
+          spatialPanEnabled: true,
+        }),
+      });
+      expect(bootScene0.audioKeyLabel.style.color).toBe('#f2a649');
+      bootScene0.syncAccessibilityIconPills();
+      expect((bootScene0.lastA11yPillsKey >> 5) & 1).toBe(1);
+      bootScene0.events.emit('shutdown');
+      activeScene = null;
+      bootEnv0.cleanup();
+      env = null;
+    }
+
+    const { s } = createScene();
+    s.sim.phase = 'combat';
+
+    // 3. [Audit P1 Repro A] Hold LMB on highway -> chord RMB on AUDIO_PILL -> must NOT leave pointerDownLeft stuck true,
+    // and releasing LMB while still holding RMB must NOT arm manual cool (pointerDownRight stays false)!
+    s.input.emit('pointerdown', {
+      id: 0,
+      x: 270,
+      y: 400,
+      button: 0,
+      isDown: true,
+      wasTouch: false,
+      leftButtonDown: () => true,
+      rightButtonDown: () => false,
+    });
+    expect(s.pointerDownLeft).toBe(true);
+
+    s.input.emit('pointerdown', {
+      id: 0,
+      x: 400,
+      y: 930,
+      button: 2,
+      isDown: true,
+      wasTouch: false,
+      leftButtonDown: () => true,
+      rightButtonDown: () => true,
+    });
+    expect(s.soundEngine.isMusicEnabled()).toBe(false);
+    expect(s.pointerDownLeft).toBe(false);
+    expect(s.pointerDownRight).toBe(false);
+    expect(s.pillPointerCaptured).toBe(true);
+
+    // Release LMB first while RMB is still held -> pointerDownRight MUST stay false (no accidental cool!)
+    s.input.emit('pointerup', {
+      id: 0,
+      x: 400,
+      y: 930,
+      button: 0,
+      isDown: true,
+      wasTouch: false,
+      leftButtonDown: () => false,
+      rightButtonDown: () => true,
+    });
+    expect(s.pointerDownLeft).toBe(false);
+    expect(s.pointerDownRight).toBe(false);
+
+    // Move while suppressed RMB is still held -> pointerDownRight MUST still stay false
+    s.input.emit('pointermove', {
+      id: 0,
+      x: 280,
+      y: 420,
+      isDown: true,
+      wasTouch: false,
+      leftButtonDown: () => false,
+      rightButtonDown: () => true,
+    });
+    expect(s.pointerDownRight).toBe(false);
+
+    // Release RMB -> clears suppression; subsequent highway RMB cools normally
+    s.input.emit('pointerup', {
+      id: 0,
+      x: 280,
+      y: 420,
+      button: 2,
+      isDown: false,
+      wasTouch: false,
+      leftButtonDown: () => false,
+      rightButtonDown: () => false,
+    });
+    expect(s.pillPointerCaptured).toBe(false);
+    expect(s.pointerDownRight).toBe(false);
+
+    // 4. [Audit P1 Repro B] Hold RMB on highway -> LMB (button=0) on AUDIO_PILL toggles master mute (NOT BGM mute),
+    // and MMB (button=1) on AUDIO_PILL does NOT misroute to toggleMusicMute()!
+    s.input.emit('pointerdown', {
+      id: 1,
+      x: 260,
+      y: 420,
+      button: 2,
+      isDown: true,
+      wasTouch: false,
+      leftButtonDown: () => false,
+      rightButtonDown: () => true,
+    });
+    expect(s.pointerDownRight).toBe(true);
+    const bgmBeforeChord = s.soundEngine.isMusicEnabled();
+
+    // Middle-click (button=1) while RMB held -> must NOT toggle BGM or master mute
+    s.input.emit('pointerdown', {
+      id: 1,
+      x: 400,
+      y: 930,
+      button: 1,
+      isDown: true,
+      wasTouch: false,
+      leftButtonDown: () => false,
+      rightButtonDown: () => true,
+    });
+    expect(s.soundEngine.isMusicEnabled()).toBe(bgmBeforeChord);
+    expect(s.audioMuted).toBe(false);
+
+    // Left-click (button=0) while RMB held -> toggles master mute [M], NOT BGM mute!
+    s.input.emit('pointerdown', {
+      id: 1,
+      x: 400,
+      y: 930,
+      button: 0,
+      isDown: true,
+      wasTouch: false,
+      leftButtonDown: () => true,
+      rightButtonDown: () => true,
+    });
+    expect(s.audioMuted).toBe(true);
+    expect(s.soundEngine.isMusicEnabled()).toBe(bgmBeforeChord);
+    s.input.emit('pointerup', {
+      id: 1,
+      x: 400,
+      y: 930,
+      button: 0,
+      isDown: false,
+      wasTouch: false,
+      leftButtonDown: () => false,
+      rightButtonDown: () => false,
+    });
+    s.keysByCode.get(77)!.emit('down'); // restore unmuted
+
+    // 5. [Audit P2] Partial-init null safety: missing shakeKeyLabel / flashKeyLabel must NOT throw in syncAccessibilityKeyColors()
+    const rawScene = s as unknown as {
+      shakeKeyLabel?: StubTextLike;
+      flashKeyLabel?: StubTextLike;
+    };
+    const savedShake = rawScene.shakeKeyLabel;
+    const savedFlash = rawScene.flashKeyLabel;
+    rawScene.shakeKeyLabel = undefined;
+    rawScene.flashKeyLabel = undefined;
+    expect(() => s.keysByCode.get(78)!.emit('down')).not.toThrow();
+    expect(() => s.keysByCode.get(77)!.emit('down')).not.toThrow();
+    expect(() =>
+      s.applyAudioPreferences(
+        { muted: false, musicEnabled: true, musicVolume: 0.36, spatialPanEnabled: true },
+        true,
+      ),
+    ).not.toThrow();
+    rawScene.shakeKeyLabel = savedShake;
+    rawScene.flashKeyLabel = savedFlash;
   });
 });
