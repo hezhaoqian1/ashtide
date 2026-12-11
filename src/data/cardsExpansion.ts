@@ -260,11 +260,11 @@ export function buildExpansionCardDetailSummary(card: AnyExpansionUpgradeCardDef
     case 'trench_baffle_thorns':
       return `近战本体扣血 ${formatOneLinerPct(eff.meleeDamageTakenMultiplier)}（护罩按原伤吸收）· 远程吐射与弹幕承伤 ${formatOneLinerPct(eff.rangedDamageTakenMultiplier)} · 近战受击（冷 ${formatOneLinerNumber(eff.spikeCooldownSec)} 秒，空震不耗冷却）以受击侧防线向上半圆震刺 ${formatOneLinerNumber(eff.spikeDamage)} 伤（吃整备，${formatOneLinerPct(eff.spikeArmorShred)} 破甲）`;
     case 'weld_drone_bay':
-      return `壁挂 ${formatOneLinerNumber(eff.droneCount)} 架焊修蜂轮流交替（独立壁挂位）· 非过热且 ${formatOneLinerNumber(eff.activeFireSpanSec)} 秒内交战每 ${formatOneLinerNumber(eff.intervalSec)} 秒（0 档 ${formatOneLinerNumber(eff.tier0SpeedMultiplier)}x）赋 ${formatOneLinerNumber(eff.barrierGrant)} 盾（限 ${formatOneLinerNumber(eff.barrierCap)}/潮限 ${formatOneLinerNumber(eff.maxBarrierPerTide)}），满盾修 ${formatOneLinerNumber(eff.hullRepairAmount)} 甲（潮限 ${formatOneLinerNumber(eff.maxHullRepairPerTide)}）· 护盾计入濒死有效生命、绝境低冷期焊速减半 · 零暴 · 潮修 ${formatOneLinerPct(eff.tideRepairMultiplier)}`;
+      return `壁挂 ${formatOneLinerNumber(eff.droneCount)} 架焊修蜂轮流交替（独立壁挂位）· 非过热且 ${formatOneLinerNumber(eff.activeFireSpanSec)} 秒内交战每 ${formatOneLinerNumber(eff.intervalSec)} 秒（0 档 ${formatOneLinerNumber(eff.tier0SpeedMultiplier)}x）赋 ${formatOneLinerNumber(eff.barrierGrant)} 盾（限 ${formatOneLinerNumber(eff.barrierCap)}/潮限 ${formatOneLinerNumber(eff.maxBarrierPerTide)}），满盾修 ${formatOneLinerNumber(eff.hullRepairAmount)} 甲（潮限 ${formatOneLinerNumber(eff.maxHullRepairPerTide)}）· 护盾计入濒死有效生命、绝境低冷期焊速减半、静默自修回血期暂停 · 零暴 · 潮修 ${formatOneLinerPct(eff.tideRepairMultiplier)}`;
     case 'slag_bleed_heat_band':
       return `非过热有余热回膛停火满 ${formatOneLinerNumber(eff.ceaseFireDelaySec)} 秒，散热提至 ${formatOneLinerPct(eff.ventingCoolMultiplier)} 并在防线前展灼带：每秒造成散热速率 ${formatOneLinerPct(eff.dpsPerCoolRate)} 灼伤（限 ${formatOneLinerNumber(eff.maxBandDps)} 点/秒，吃整备、${formatOneLinerPct(eff.armorShred)} 破甲）并缓速至 ${formatOneLinerPct(eff.slowSpeedMultiplier)} · 交战开火/回膛与停火初段散热 ${formatOneLinerPct(eff.firingCoolMultiplier)} · 互斥熔芯泄爆/窑压蓄爆膛/逆温淬冷芯/红线稳压阀/冷膛首弹`;
     case 'choke_bore_sabot':
-      return `散射与热散缩至 ${formatOneLinerPct(eff.spreadMultiplier)} · 弹速 ${formatOneLinerPct(eff.projectileSpeedMultiplier)} · 贯穿 +${formatOneLinerNumber(eff.pierceBonus)} · 裂口满伤射程延至 ${formatOneLinerNumber(eff.optimalRangeMinRoadUnits)} 距 · 非跳弹贯穿第 2/3+ 目标伤 +${formatOneLinerPct(eff.pierceDamageBonusPerStack)}/+${formatOneLinerPct(eff.pierceDamageBonusPerStack * eff.pierceDamageMaxStacks)}，每弹首穿按实耗热泄 ${formatOneLinerPct(eff.firstPierceHeatRefundRatio)} · 射速 ${formatOneLinerPct(eff.fireRateMultiplier)} · 产热 ${formatOneLinerPct(eff.heatPerShotMultiplier)} · 与蓄压重发互斥`;
+      return `散射与热散缩至 ${formatOneLinerPct(eff.spreadMultiplier)} · 弹速 ${formatOneLinerPct(eff.projectileSpeedMultiplier)} · 贯穿 +${formatOneLinerNumber(eff.pierceBonus)} · 裂口满伤距炮口起 ${formatOneLinerNumber(eff.optimalRangeMinRoadUnits)} 距 · 非跳弹贯穿第 2/3+ 目标伤 +${formatOneLinerPct(eff.pierceDamageBonusPerStack)}/+${formatOneLinerPct(eff.pierceDamageBonusPerStack * eff.pierceDamageMaxStacks)}，每弹首穿按实耗热泄 ${formatOneLinerPct(eff.firstPierceHeatRefundRatio)} · 射速 ${formatOneLinerPct(eff.fireRateMultiplier)} · 产热 ${formatOneLinerPct(eff.heatPerShotMultiplier)} · 与蓄压重发互斥`;
     case 'slag_contagion_spread':
       return `需先备异常源 · 异常灰者死（冷0.25秒、单帧限${formatOneLinerNumber(eff.maxTriggersPerTick)}）向周边至多${formatOneLinerNumber(eff.maxTargets)}怪传染状态（均继承剩余时长：锚索/焦区≤2秒、灰雷仅1层传且≤3秒，全缓速对执潮者减半）并造成${formatOneLinerNumber(eff.blightDamage)}蚀灰伤（吃整备、${formatOneLinerPct(eff.armorShred)}破甲、封顶${formatOneLinerNumber(eff.maxBaseDamageCapMult)}倍基伤，连锁${formatOneLinerNumber(eff.maxChainDepth)}层且2层半伤）· 直击无异常伤${formatOneLinerPct(eff.cleanTargetDamageMultiplier)}`;
     case 'shred_resonance_arc':
@@ -1673,7 +1673,7 @@ const WELD_DRONE_BAY: ExpansionUpgradeCardDef = {
   tags: ['wall_drone', 'barrier_regen', 'hull_weld'],
   ruleHook: {
     targetRule: 'defense_response', trigger: 'on_tide_start',
-    ruleChangeSummary: '防线常驻 2 架壁挂焊修蜂轮流交替（独立壁挂位）。交战期（2.8 秒内开火非过热）每 4.0 秒（0 档 1.5x）赋 4 跨潮盾（上限 24/潮限 24），满盾修 2 耐久（潮限 10）；护盾计入濒死有效生命且绝境低冷期焊速减半；零暴、潮修 60%（与其余盾引擎及五击/子雷/末穿/裂殖/远界/脉涌互斥）。',
+    ruleChangeSummary: '防线常驻 2 架壁挂焊修蜂轮流交替（独立壁挂位）。交战期（2.8 秒内开火非过热）每 4.0 秒（0 档 1.5x）赋 4 跨潮盾（上限 24/潮限 24），满盾修 2 耐久（潮限 10）；护盾计入濒死有效生命、绝境低冷期焊速减半、静默自修回血期暂停；零暴、潮修 60%（与其余盾引擎及五击/子雷/末穿/裂殖/远界/脉涌互斥）。',
     playstyleShift: '放弃暴击爆发转入稳健阵地战——保持低热持续交战并多用 0 省热档加速双蜂循环，先筑满 24 护罩再把后续周期转化为战时耐久焊修。',
     tradeoffSummary: '全局主炮暴击率永久归零且潮间自动修复缩水 40%，停火挂机或失手过热均会立即暂停焊修循环。',
     effects: [{
@@ -1736,7 +1736,7 @@ const CHOKE_BORE_SABOT: ExpansionUpgradeCardDef = {
   tags: ['choke_bore', 'spread_converge', 'range_extend'],
   ruleHook: {
     targetRule: 'projectile_trajectory', trigger: 'on_fire',
-    ruleChangeSummary: '将基础散射与满热扩散缩至 15%，弹速提至 140%、贯穿 +2，裂口满伤射程延至 460 距；主炮非跳弹贯穿第 2/3+ 名目标时伤害递增 +15%/+30%，且每弹首次贯穿（非过热、未弹墙）按该弹实耗热量返还 8%；基础射速降至 86%、单发产热 +28%（仅适用于裂口与骤雨，与蓄压重发互斥）。',
+    ruleChangeSummary: '将基础散射与满热扩散缩至 15%，弹速提至 140%、贯穿 +2，裂口满伤距炮口起延至 460 距；主炮非跳弹贯穿第 2/3+ 名目标时伤害递增 +15%/+30%，且每弹首次贯穿（非过热、未弹墙）按该弹实耗热量返还 8%；基础射速降至 86%、单发产热 +28%（仅适用于裂口与骤雨，与蓄压重发互斥）。',
     playstyleShift: '把宽扇近距霰炮或高热散机炮改铸为中远距穿甲束流炮，主动寻觅纵列目标一穿到底——借贯穿递增加伤与首次贯穿泄热抵消高热代价。',
     tradeoffSummary: '基础射速降至 86% 且单发产热 +28%，同时剥离宽扇近防容错；打单目标无贯穿增伤也无泄热返还，面对多线快冲极度考验瞄准与排队。',
     effects: [{
@@ -2216,7 +2216,7 @@ export const BATCH3A_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta>>
   [WELD_DRONE_BAY.id]: {
     archetype: WELD_DRONE_BAY.archetype, rarity: WELD_DRONE_BAY.rarity, oneLiner: WELD_DRONE_BAY.oneLiner,
     cardSummary: '交战双蜂周期叠盾满盾焊修，低档提速但零暴缩潮修。', detailSummary: buildExpansionCardDetailSummary(WELD_DRONE_BAY),
-    synergyPartnerIds: ['survival-ablative-plates', 'survival-recoil-bulwark'],
+    synergyPartnerIds: ['survival-ablative-plates', 'survival-trench-baffle'],
   },
 };
 

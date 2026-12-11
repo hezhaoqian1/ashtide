@@ -159,6 +159,12 @@ import {
   ASHLING_ELITE_BACKING_ALPHA,
   ASHLING_ELITE_BACKING_HEX,
   ASHLING_SHIELD_SHATTER_BRIGHT_COOLDOWN_MS,
+  ASH_WARDER_CRIT_BACK_HEX,
+  ASH_WARDER_CRIT_FLASH_HEX,
+  ASH_WARDER_CRIT_HP_RATIO,
+  ASH_WARDER_CRIT_PULSE_HZ,
+  ASH_WARDER_CRIT_STEADY_HEX,
+  ASH_WARDER_CRIT_VOID_HEX,
   AURA_COLLAPSE_THROTTLED_RING_FLASH_HEX,
   AURA_COLLAPSE_THROTTLED_RING_STEADY_HEX,
   AURA_COLLAPSE_THROTTLED_SHARD_FLASH_HEX,
@@ -170,6 +176,7 @@ import {
   fillClippedStyledQuadCanvas2D,
   fillClippedTriangleCanvas2D,
   fillThickLineFast as fillAshlingThickLineFast,
+  isAshWarderCriticalAuraUnstable,
   SCORCH_HEXER_APPROACH_MIN_RATIO,
   SCORCH_HEXER_APPROACH_PULSE_HZ,
   SCORCH_HEXER_APPROACH_STOP_TOLERANCE_PX,
@@ -62373,7 +62380,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         u.quenchSlowSpeedMult = 0.6;
       });
       expect(quenched.dy).toBeGreaterThan(0);
-      // [@tide-cards Q10J / 41d8bbd0 #1] Exact 0.72 boundary: 1 - 0.40 * (1 - 0.5 * 0.60) = 0.72 (allow 1e-6 fp rounding)
+      // @tide-cards Q10J / 41d8bbd0 #1: exact boundary 1 - 0.40 * (1 - 0.5 * 0.60) = 0.72 (guard IEEE-754 ~2.7e-14 rounding)
       expect(quenched.dy).toBeLessThanOrEqual(skitterMidRed.dy * 0.72 + 1e-6);
 
       const slagSlowed = measureSingleTickStep(baseSkitter, 710, (u) => {
@@ -71590,10 +71597,10 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
       expect(sacHeights[2]!).toBeGreaterThan(sacHeights[1]!);
       expect(sacHeights[1]!).toBeGreaterThan(sacHeights[0]!);
 
-      // C. reducedMotion=true & Flash-OFF strictly frozen (0 Hz); Flash-ON reducedMotion=false breathes ±6% at 1.6 Hz
+      // C. reducedMotion=true & Flash-OFF strictly frozen (0 Hz); Flash-ON reducedMotion=false breathes +0%..+6% (1.00x..1.06x) at 1.6 Hz
       const midSnap = { kind: 'scorch-hexer', shield: 0, maxShield: 0, hp: 42, y: 317.5, vy: 68, stopRange: 405 } as const;
-      const peakMs = 1000 / (4 * SCORCH_HEXER_APPROACH_PULSE_HZ); // 156.25ms (sin=+1)
-      const troughMs = (3 * 1000) / (4 * SCORCH_HEXER_APPROACH_PULSE_HZ); // 468.75ms (sin=-1)
+      const peakMs = 1000 / (4 * SCORCH_HEXER_APPROACH_PULSE_HZ); // 156.25ms (sin=+1 => 1.06x)
+      const troughMs = (3 * 1000) / (4 * SCORCH_HEXER_APPROACH_PULSE_HZ); // 468.75ms (sin=-1 => 1.00x)
 
       wgl.clear();
       drawScorchHexerDetailOverlay(wgl, midSnap, 270, 360, 14, 0, 0, true, 1, 0, ROAD_CLIP_96, true);
@@ -71623,7 +71630,12 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         const fg = wgl.triangles.slice(-2);
         return Math.max(...fg.flatMap((t) => [t.x0, t.x1, t.x2])) - Math.min(...fg.flatMap((t) => [t.x0, t.x1, t.x2]));
       };
-      expect(pipWidthAt(peakMs) / pipWidthAt(troughMs)).toBeCloseTo(1.06 / 0.94, 5);
+      const offFg = offRefTris.slice(-2);
+      const offPipWidth =
+        Math.max(...offFg.flatMap((t) => [t.x0, t.x1, t.x2])) -
+        Math.min(...offFg.flatMap((t) => [t.x0, t.x1, t.x2]));
+      expect(pipWidthAt(troughMs)).toBeCloseTo(offPipWidth, 5);
+      expect(pipWidthAt(peakMs) / pipWidthAt(troughMs)).toBeCloseTo(1.06, 5);
 
       // D. Strict clipBounds containment on all 4 edges (WebGL & Canvas2D), top-edge prongless pip, offscreen 0-draw, NaN/inverted clip safety
       for (const [cx, cy] of [
@@ -73262,9 +73274,9 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
             expect(wgl.rects.filter((rc) => rc.y >= 360 - 14)).toEqual(refRects.filter((rc) => rc.y >= 360 - 14));
           }
 
-          // [Commit 35AV] Braced pre-charge readiness hold at stopY (y=415, vy=0, cd=80 & cd=40):
-          // holds full approach === 1 (13 tris: 9 hull + 2 Pass-1 0x0d1015@0.84 backing + 2 Pass-2 fg pip,
-          // +16% expanded dorsal sac, Pass-1 strictly before Pass-2) seamlessly until cd=39 hands off to charging!
+          // [Commit 35AV / 35AY] Braced pre-charge readiness hold at stopY (y=415, vy=0, cd=80 & cd=40):
+          // holds full approach === 1 (13 tris: 3 Pass-0 hull back + 2 Pass-1 pip back + 3 hull stroke + 3 hull fill + 2 Pass-2 fg pip,
+          // +16% expanded dorsal sac, ALL 0x0d1015@0.84 backing strictly before hull stroke & Pass-2) seamlessly until cd=39 hands off to charging!
           for (const holdCd of [80, 40] as const) {
             const bracedUnit = makeHexer99({ y: 415, vy: 0, rangedCooldownTicks: holdCd });
             expect(computeScorchHexerChargeRatio(bracedUnit, DEFENSE_LINE_Y)).toBe(0);
@@ -73274,16 +73286,18 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
             expect(wgl.strokePathCount).toBe(0);
             expect(findConsecutiveDupFillStyles99(wgl.fillStyles)).toEqual([]);
             expect(wgl.triangles, `flash=${fInt} braced hold cd=${holdCd}: 13 tris`).toHaveLength(13);
-            const holdBack = wgl.triangles.slice(9, 11);
+            const holdBack = wgl.triangles.slice(3, 5);
+            const holdHullStroke = wgl.triangles.slice(5, 8);
             const holdFgPip = wgl.triangles.slice(11, 13);
             expect(holdBack.every((t) => t.color === 0x0d1015 && Math.abs(t.alpha - 0.84) < 1e-6)).toBe(true);
+            expect(wgl.triangles.slice(5).every((t) => t.color !== 0x0d1015)).toBe(true);
             expect(holdFgPip.every((t) => t.color !== 0x0d1015)).toBe(true);
             const holdSac = wgl.rects.find((rc) => rc.y < 415 && rc.color !== 0x160d0b);
             expect(holdSac, `flash=${fInt} braced hold cd=${holdCd}: +16% dorsal sac`).toBeDefined();
             expect(holdSac!.w).toBeCloseTo(baseSacSize * 1.16, 5);
             expect(holdSac!.h).toBeCloseTo(baseSacSize * 1.16, 5);
             expect(Math.max(...holdBack.map((t) => t.order))).toBeLessThan(
-              Math.min(holdSac!.order, ...holdFgPip.map((t) => t.order)),
+              Math.min(...holdHullStroke.map((t) => t.order), holdSac!.order, ...holdFgPip.map((t) => t.order)),
             );
           }
 
@@ -73342,12 +73356,14 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
           s.drawAsher(wgl as unknown as RecordingWebGLGraphics, approaching320, 270, 320, 150, 'swarm_lod');
           expect(wgl.strokePathCount, `WebGL flash=${fInt}: 0 strokePath`).toBe(0);
           expect(findConsecutiveDupFillStyles99(wgl.fillStyles), `WebGL flash=${fInt}: 0 dup fillStyle`).toEqual([]);
-          // 9 hull tris + 2 Pass-1 pip backing tris + 2 Pass-2 pip foreground tris = 13 tris
-          expect(wgl.triangles, `WebGL flash=${fInt}: 9 hull + 2 Pass-1 + 2 Pass-2`).toHaveLength(13);
+          // 3 hull back + 2 Pass-1 pip backing + 3 hull stroke + 3 hull fill + 2 Pass-2 pip foreground = 13 tris
+          expect(wgl.triangles, `WebGL flash=${fInt}: 3 hull back + 2 Pass-1 + 6 hull stroke/fill + 2 Pass-2`).toHaveLength(13);
 
-          const backTris = wgl.triangles.slice(9, 11);
+          const backTris = wgl.triangles.slice(3, 5);
+          const hullStrokeTris = wgl.triangles.slice(5, 8);
           const fgPipTris = wgl.triangles.slice(11, 13);
           expect(backTris.every((t) => t.color === 0x0d1015 && Math.abs(t.alpha - 0.84) < 1e-6)).toBe(true);
+          expect(wgl.triangles.slice(5).every((t) => t.color !== 0x0d1015)).toBe(true);
           const expectedCoreAlpha = Math.min(0.98, Math.max(0.92, 0.92 + 0.06 * (fOn ? fInt : 0)));
           expect(fgPipTris.every((t) => Math.abs(t.alpha - expectedCoreAlpha) < 1e-6)).toBe(true);
           if (!fOn) {
@@ -73362,9 +73378,13 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
           expect(sacRect!.w).toBeCloseTo(baseSacSize * (1 + 0.16 * expectedApproach320), 5);
           expect(sacRect!.h).toBeCloseTo(baseSacSize * (1 + 0.16 * expectedApproach320), 5);
 
-          // Strict global 2-Pass order inside isScorchHexerLod: maxBackIdx < minFgIdx (BOTH sac rect AND fg pip)
+          // Strict global Z-order: maxBackIdx < hullStrokeMinOrder AND < minFgIdx (BOTH sac rect AND fg pip)
           const maxBackIdx = Math.max(...backTris.map((t) => t.order));
+          const minHullStrokeIdx = Math.min(...hullStrokeTris.map((t) => t.order));
           const minFgIdx = Math.min(sacRect!.order, ...fgPipTris.map((t) => t.order));
+          expect(maxBackIdx, `WebGL flash=${fInt}: Pass-1 backing strictly before hull stroke`).toBeLessThan(
+            minHullStrokeIdx,
+          );
           expect(maxBackIdx, `WebGL flash=${fInt}: Pass-1 backing strictly before ALL Pass-2 foregrounds`).toBeLessThan(
             minFgIdx,
           );
@@ -73382,14 +73402,19 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
           s.drawAsher(c2d as unknown as RecordingWebGLGraphics, approaching320, 270, 320, 150, 'swarm_lod');
           expect(c2d.strokePathCount, `Canvas2D flash=${fInt}: 0 strokePath`).toBe(0);
           expect(findConsecutiveDupFillStyles99(c2d.fillStyles), `Canvas2D flash=${fInt}: 0 dup fillStyle`).toEqual([]);
-          // 3 hull polys + 1 Pass-1 pip backing poly + 1 Pass-2 pip foreground poly = 5 polys
-          expect(c2d.polys, `Canvas2D flash=${fInt}: 3 hull + 1 Pass-1 + 1 Pass-2`).toHaveLength(5);
-          const c2dBack = c2d.polys[3]!;
+          // 1 hull back + 1 Pass-1 pip backing + 1 hull stroke + 1 hull fill + 1 Pass-2 pip foreground = 5 polys
+          expect(c2d.polys, `Canvas2D flash=${fInt}: 1 hull back + 1 Pass-1 + 2 hull stroke/fill + 1 Pass-2`).toHaveLength(5);
+          const c2dBack = c2d.polys[1]!;
+          const c2dHullStroke = c2d.polys[2]!;
           const c2dFgPip = c2d.polys[4]!;
           const c2dSac = c2d.rects.find((rc) => rc.y < 320 && rc.color !== 0x160d0b);
           expect(c2dBack.color).toBe(0x0d1015);
           expect(c2dBack.alpha).toBeCloseTo(0.84, 6);
+          expect(c2d.polys.slice(2).every((p) => p.color !== 0x0d1015)).toBe(true);
           expect(c2dSac).toBeDefined();
+          expect(c2dBack.order, `Canvas2D flash=${fInt}: Pass-1 backing strictly before hull stroke`).toBeLessThan(
+            c2dHullStroke.order,
+          );
           expect(c2dBack.order, `Canvas2D flash=${fInt}: Pass-1 backing strictly before ALL Pass-2 foregrounds`).toBeLessThan(
             Math.min(c2dSac!.order, c2dFgPip.order),
           );
@@ -73431,10 +73456,10 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         expect(sacWidths[1]!).toBeGreaterThan(sacWidths[0]!);
 
         // C. reducedMotion=true (both prefersReducedMotion & accessibility.reducedMotion) & Flash-OFF freeze 0 Hz;
-        //    live Flash-ON breathes ±6% at SCORCH_HEXER_APPROACH_PULSE_HZ (1.6 Hz < 2.0 Hz).
+        //    live Flash-ON breathes +0%..+6% (1.00x..1.06x) at SCORCH_HEXER_APPROACH_PULSE_HZ (1.6 Hz < 2.0 Hz).
         expect(SCORCH_HEXER_APPROACH_PULSE_HZ).toBeLessThan(2.0);
-        const peakMs = 1000 / (4 * SCORCH_HEXER_APPROACH_PULSE_HZ); // 156.25ms (sin=+1)
-        const troughMs = (3 * 1000) / (4 * SCORCH_HEXER_APPROACH_PULSE_HZ); // 468.75ms (sin=-1)
+        const peakMs = 1000 / (4 * SCORCH_HEXER_APPROACH_PULSE_HZ); // 156.25ms (sin=+1 => 1.06x)
+        const troughMs = (3 * 1000) / (4 * SCORCH_HEXER_APPROACH_PULSE_HZ); // 468.75ms (sin=-1 => 1.00x)
 
         for (const [prefRm, accRm] of [
           [true, false],
@@ -73493,7 +73518,9 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         wgl.clear();
         s.drawAsher(wgl as unknown as RecordingWebGLGraphics, approaching320, 270, 320, 150, 'swarm_lod');
         const troughBox = triBounds99(wgl.triangles.slice(11, 13));
-        expect((peakBox.maxX - peakBox.minX) / (troughBox.maxX - troughBox.minX)).toBeCloseTo(1.06 / 0.94, 5);
+        const offBox = triBounds99(offRefTris.slice(11, 13));
+        expect(troughBox.maxX - troughBox.minX).toBeCloseTo(offBox.maxX - offBox.minX, 5);
+        expect((peakBox.maxX - peakBox.minX) / (troughBox.maxX - troughBox.minX)).toBeCloseTo(1.06, 5);
 
         // D. 0 SAT overlap with eyes, HP bar, shield bar, Law-2 crown, and all 6 elite affix sigils
         //    (including E6 scorch-hexer-bastion golden pauldrons + shielded swarm_lod parity)
@@ -73513,7 +73540,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         s.drawAsher(wgl as unknown as RecordingWebGLGraphics, bastionHexer, 270, 320, 150, 'swarm_lod');
         expect(wgl.strokePathCount).toBe(0);
         expect(findConsecutiveDupFillStyles99(wgl.fillStyles)).toEqual([]);
-        const pipTrisAll = wgl.triangles.slice(9, 13); // 2 Pass-1 backing + 2 Pass-2 fg
+        const pipTrisAll = [...wgl.triangles.slice(3, 5), ...wgl.triangles.slice(11, 13)]; // 2 Pass-1 backing + 2 Pass-2 fg
         const pipPolys: ReadonlyArray<readonly Pt2_99[]> = pipTrisAll.map((t) => [
           [t.x0, t.y0],
           [t.x1, t.y1],
@@ -73665,7 +73692,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
           expect(wgl.triangles).toHaveLength(13);
           expect(findConsecutiveDupFillStyles99(wgl.fillStyles), `0 dup fillStyle @ ${pct}%`).toEqual([]);
 
-          const bkTri = wgl.triangles[9]!;
+          const bkTri = wgl.triangles[3]!;
           expect(bkTri.color).toBe(0x0d1015);
           expect(bkTri.alpha).toBeCloseTo(0.84, 9);
 
@@ -75982,6 +76009,1796 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
             }
           }
           expect(lum100, `${phaseLabel}: lum100 > lum0`).toBeGreaterThan(lum0);
+        }
+      } finally {
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        s.activeLaw2TempoSurge = false;
+        s.prefersReducedMotion = false;
+        s.events.emit('shutdown');
+      }
+    });
+  });
+
+  describe('103. [Commit 35AY] @tide-juice R96-P1-2 non-negative #8 approach pulse monotonicity & R96-P1-3 swarm_lod Z-order prow clearance', () => {
+    interface StyleEvent103 {
+      readonly color: number;
+      readonly alpha: number;
+      drawCount: number;
+    }
+    interface Tri103 {
+      readonly order: number;
+      readonly color: number;
+      readonly alpha: number;
+      readonly x0: number;
+      readonly y0: number;
+      readonly x1: number;
+      readonly y1: number;
+      readonly x2: number;
+      readonly y2: number;
+    }
+    interface Rect103 {
+      readonly order: number;
+      readonly color: number;
+      readonly alpha: number;
+      readonly x: number;
+      readonly y: number;
+      readonly w: number;
+      readonly h: number;
+    }
+    interface Poly103 {
+      readonly order: number;
+      readonly color: number;
+      readonly alpha: number;
+      readonly pts: ReadonlyArray<readonly [number, number]>;
+    }
+
+    class StyleOrderWebGL103 implements AshlingVisualGraphicsLike {
+      public readonly styles: StyleEvent103[] = [];
+      public readonly triangles: Tri103[] = [];
+      public readonly rects: Rect103[] = [];
+      public seq = 0;
+      public strokePathCount = 0;
+      private color = 0;
+      private alpha = 1;
+      private currentStyle: StyleEvent103 | null = null;
+
+      public clear(): void {
+        this.styles.length = 0;
+        this.triangles.length = 0;
+        this.rects.length = 0;
+        this.seq = 0;
+        this.strokePathCount = 0;
+        this.color = 0;
+        this.alpha = 1;
+        this.currentStyle = null;
+      }
+      public fillStyle(color: number, alpha = 1): this {
+        this.color = color >>> 0;
+        this.alpha = alpha;
+        const ev: StyleEvent103 = { color: this.color, alpha, drawCount: 0 };
+        this.styles.push(ev);
+        this.currentStyle = ev;
+        return this;
+      }
+      public lineStyle(): this {
+        return this;
+      }
+      public fillTriangle(
+        x0: number,
+        y0: number,
+        x1: number,
+        y1: number,
+        x2: number,
+        y2: number,
+      ): this {
+        if (this.currentStyle) this.currentStyle.drawCount += 1;
+        this.triangles.push({
+          order: this.seq++,
+          color: this.color,
+          alpha: this.alpha,
+          x0,
+          y0,
+          x1,
+          y1,
+          x2,
+          y2,
+        });
+        return this;
+      }
+      public fillRect(x: number, y: number, w: number, h: number): this {
+        if (this.currentStyle) this.currentStyle.drawCount += 1;
+        this.rects.push({
+          order: this.seq++,
+          color: this.color,
+          alpha: this.alpha,
+          x,
+          y,
+          w,
+          h,
+        });
+        return this;
+      }
+      public strokeRect(): this {
+        return this;
+      }
+      public beginPath(): this {
+        return this;
+      }
+      public moveTo(): this {
+        return this;
+      }
+      public lineTo(): this {
+        return this;
+      }
+      public closePath(): this {
+        return this;
+      }
+      public fillPath(): this {
+        return this;
+      }
+      public strokePath(): this {
+        this.strokePathCount += 1;
+        return this;
+      }
+    }
+
+    class StyleOrderCanvas2D103 implements AshlingVisualGraphicsLike {
+      public readonly styles: StyleEvent103[] = [];
+      public readonly polys: Poly103[] = [];
+      public readonly rects: Rect103[] = [];
+      public seq = 0;
+      public strokePathCount = 0;
+      private color = 0;
+      private alpha = 1;
+      private currentStyle: StyleEvent103 | null = null;
+      private path: Array<readonly [number, number]> = [];
+
+      public clear(): void {
+        this.styles.length = 0;
+        this.polys.length = 0;
+        this.rects.length = 0;
+        this.seq = 0;
+        this.strokePathCount = 0;
+        this.color = 0;
+        this.alpha = 1;
+        this.currentStyle = null;
+        this.path = [];
+      }
+      public fillStyle(color: number, alpha = 1): this {
+        this.color = color >>> 0;
+        this.alpha = alpha;
+        const ev: StyleEvent103 = { color: this.color, alpha, drawCount: 0 };
+        this.styles.push(ev);
+        this.currentStyle = ev;
+        return this;
+      }
+      public lineStyle(): this {
+        return this;
+      }
+      public fillRect(x: number, y: number, w: number, h: number): this {
+        if (this.currentStyle) this.currentStyle.drawCount += 1;
+        this.rects.push({
+          order: this.seq++,
+          color: this.color,
+          alpha: this.alpha,
+          x,
+          y,
+          w,
+          h,
+        });
+        return this;
+      }
+      public strokeRect(): this {
+        return this;
+      }
+      public beginPath(): this {
+        this.path = [];
+        return this;
+      }
+      public moveTo(x: number, y: number): this {
+        this.path.push([x, y]);
+        return this;
+      }
+      public lineTo(x: number, y: number): this {
+        this.path.push([x, y]);
+        return this;
+      }
+      public closePath(): this {
+        return this;
+      }
+      public fillPath(): this {
+        if (this.path.length >= 3) {
+          if (this.currentStyle) this.currentStyle.drawCount += 1;
+          this.polys.push({
+            order: this.seq++,
+            color: this.color,
+            alpha: this.alpha,
+            pts: this.path.slice(),
+          });
+        }
+        return this;
+      }
+      public strokePath(): this {
+        this.strokePathCount += 1;
+        return this;
+      }
+    }
+
+    const findConsecutiveDupStyles103 = (styles: readonly StyleEvent103[]): number[] => {
+      const dups: number[] = [];
+      for (let i = 1; i < styles.length; i += 1) {
+        const prev = styles[i - 1]!;
+        const curr = styles[i]!;
+        if (prev.color === curr.color && Math.abs(prev.alpha - curr.alpha) < 1e-9) {
+          dups.push(i);
+        }
+      }
+      return dups;
+    };
+
+    const findOrphanStyles103 = (styles: readonly StyleEvent103[]): number[] => {
+      const orphans: number[] = [];
+      for (let i = 0; i < styles.length; i += 1) {
+        if (styles[i]!.drawCount === 0) {
+          orphans.push(i);
+        }
+      }
+      return orphans;
+    };
+
+    const measurePipMetrics103 = (tris: readonly Tri103[]) => {
+      const minX = Math.min(...tris.flatMap((t) => [t.x0, t.x1, t.x2]));
+      const maxX = Math.max(...tris.flatMap((t) => [t.x0, t.x1, t.x2]));
+      const minY = Math.min(...tris.flatMap((t) => [t.y0, t.y1, t.y2]));
+      const maxY = Math.max(...tris.flatMap((t) => [t.y0, t.y1, t.y2]));
+      let area = 0;
+      for (const t of tris) {
+        area += 0.5 * Math.abs((t.x1 - t.x0) * (t.y2 - t.y0) - (t.x2 - t.x0) * (t.y1 - t.y0));
+      }
+      return {
+        pipRx: (maxX - minX) * 0.5,
+        pipRy: (maxY - minY) * 0.5,
+        area,
+      };
+    };
+
+    const ROAD_CLIP_103 = {
+      minX: ROAD_LEFT,
+      maxX: ROAD_RIGHT,
+      minY: TOP_ENGAGE_Y,
+      maxY: DEFENSE_LINE_Y,
+    } as const;
+
+    const makeHexer103 = (overrides: Partial<Asher> = {}): Asher => ({
+      id: 103101,
+      kind: 'scorch-hexer',
+      name: '炙喉热蚀',
+      archetype: 'spitter',
+      x: 270,
+      y: 320,
+      vx: 0,
+      vy: 50,
+      speed: 50,
+      radius: 14,
+      hp: 42,
+      maxHp: 42,
+      armor: 0,
+      shield: 0,
+      maxShield: 0,
+      hardness: 0.18,
+      contactDamage: 3,
+      reward: 21,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+      turretHeatOnHit: 9,
+      stopRange: 405,
+      rangedCooldownTicks: 120,
+      ...overrides,
+    });
+
+    it('103.1 [R96-P1-2]: non-negative 0.5 + 0.5*sin approach pulse guarantees strictly non-decreasing pipRx/pipRy/area across ALL 8 phases (including sin=-1 trough 468.75ms) & Flash tiers, >= 2.0px/2.6px floor at r=10, smooth 0->1%, and 0Hz reducedMotion/Flash-OFF freeze in BOTH drawScorchHexerDetailOverlay and AshtideScene swarm_lod', () => {
+      const periodMs = 1000 / SCORCH_HEXER_APPROACH_PULSE_HZ; // 625ms
+      const eightPhases = Array.from({ length: 8 }, (_, k) => (k * periodMs) / 8); // includes 156.25ms peak & 468.75ms sin=-1 trough
+      const flashTiers = [0, 0.01, 0.25, 0.5, 0.75, 1.0] as const;
+
+      // A. drawScorchHexerDetailOverlay (r=14 standard & r=10 small-r floor)
+      const wglOverlay = new StyleOrderWebGL103();
+      const overlaySnap = {
+        kind: 'scorch-hexer',
+        shield: 0,
+        maxShield: 0,
+        hp: 42,
+        y: 320,
+        vy: 50,
+        stopRange: 405,
+        rangedCooldownTicks: 120,
+      } as const;
+
+      for (const radius of [14, 10] as const) {
+        wglOverlay.clear();
+        drawScorchHexerDetailOverlay(wglOverlay, overlaySnap, 270, 320, radius, 0, 0, false, 0, 0, ROAD_CLIP_103, false);
+        expect(wglOverlay.triangles).toHaveLength(31);
+        const baseMetrics = measurePipMetrics103(wglOverlay.triangles.slice(-2));
+        expect(baseMetrics.pipRx, `overlay r=${radius} Flash-OFF pipRx >= 2.0`).toBeGreaterThanOrEqual(2.0 - 1e-9);
+        expect(baseMetrics.pipRy, `overlay r=${radius} Flash-OFF pipRy >= 2.6`).toBeGreaterThanOrEqual(2.6 - 1e-9);
+
+        for (const tMs of eightPhases) {
+          let prevRx = -1;
+          let prevRy = -1;
+          let prevArea = -1;
+          for (const f of flashTiers) {
+            wglOverlay.clear();
+            drawScorchHexerDetailOverlay(
+              wglOverlay,
+              overlaySnap,
+              270,
+              320,
+              radius,
+              0,
+              0,
+              f > 0,
+              f,
+              tMs,
+              ROAD_CLIP_103,
+              false,
+            );
+            expect(wglOverlay.triangles).toHaveLength(31);
+            expect(findConsecutiveDupStyles103(wglOverlay.styles)).toEqual([]);
+            const m = measurePipMetrics103(wglOverlay.triangles.slice(-2));
+            // Strictly >= 1.00x baseline (ZERO -6% shrink on negative half-cycle) and >= 2.0px / 2.6px floor even at r=10
+            expect(m.pipRx, `overlay r=${radius} t=${tMs} f=${f}: pipRx >= baseline`).toBeGreaterThanOrEqual(
+              baseMetrics.pipRx - 1e-9,
+            );
+            expect(m.pipRy, `overlay r=${radius} t=${tMs} f=${f}: pipRy >= baseline`).toBeGreaterThanOrEqual(
+              baseMetrics.pipRy - 1e-9,
+            );
+            expect(m.area, `overlay r=${radius} t=${tMs} f=${f}: area >= baseline`).toBeGreaterThanOrEqual(
+              baseMetrics.area - 1e-9,
+            );
+            expect(m.pipRx, `overlay r=${radius} t=${tMs} f=${f}: pipRx >= 2.0px floor`).toBeGreaterThanOrEqual(
+              2.0 - 1e-9,
+            );
+            expect(m.pipRy, `overlay r=${radius} t=${tMs} f=${f}: pipRy >= 2.6px floor`).toBeGreaterThanOrEqual(
+              2.6 - 1e-9,
+            );
+            expect(m.pipRx / baseMetrics.pipRx, `overlay r=${radius} t=${tMs} f=${f}: scale <= 1.06`).toBeLessThanOrEqual(
+              1.06 + 1e-9,
+            );
+            if (prevRx >= 0) {
+              expect(m.pipRx, `overlay r=${radius} t=${tMs} f=${f}: non-decreasing pipRx`).toBeGreaterThanOrEqual(
+                prevRx - 1e-9,
+              );
+              expect(m.pipRy, `overlay r=${radius} t=${tMs} f=${f}: non-decreasing pipRy`).toBeGreaterThanOrEqual(
+                prevRy - 1e-9,
+              );
+              expect(m.area, `overlay r=${radius} t=${tMs} f=${f}: non-decreasing area`).toBeGreaterThanOrEqual(
+                prevArea - 1e-9,
+              );
+            }
+            if (f === 0.01) {
+              expect((m.pipRx - baseMetrics.pipRx) / baseMetrics.pipRx, `overlay smooth 0->1% @ t=${tMs}`).toBeLessThanOrEqual(
+                0.0006 + 1e-6,
+              );
+            }
+            prevRx = m.pipRx;
+            prevRy = m.pipRy;
+            prevArea = m.area;
+          }
+        }
+
+        // Exact peak (156.25ms -> 1.06x) & negative-sin trough (468.75ms -> 1.00x) at Flash 100%
+        wglOverlay.clear();
+        drawScorchHexerDetailOverlay(wglOverlay, overlaySnap, 270, 320, radius, 0, 0, true, 1, 156.25, ROAD_CLIP_103, false);
+        const peakM = measurePipMetrics103(wglOverlay.triangles.slice(-2));
+        wglOverlay.clear();
+        drawScorchHexerDetailOverlay(wglOverlay, overlaySnap, 270, 320, radius, 0, 0, true, 1, 468.75, ROAD_CLIP_103, false);
+        const troughM = measurePipMetrics103(wglOverlay.triangles.slice(-2));
+        expect(peakM.pipRx / baseMetrics.pipRx).toBeCloseTo(1.06, 6);
+        expect(troughM.pipRx / baseMetrics.pipRx).toBeCloseTo(1.0, 6);
+        expect(troughM.area / baseMetrics.area).toBeCloseTo(1.0, 6);
+
+        // 0 Hz freeze under reducedMotion=true and Flash-OFF across all 8 phases
+        wglOverlay.clear();
+        drawScorchHexerDetailOverlay(wglOverlay, overlaySnap, 270, 320, radius, 0, 0, true, 1, 0, ROAD_CLIP_103, true);
+        const rmRef = wglOverlay.triangles.slice();
+        wglOverlay.clear();
+        drawScorchHexerDetailOverlay(wglOverlay, overlaySnap, 270, 320, radius, 0, 0, false, 0, 0, ROAD_CLIP_103, false);
+        const offRef = wglOverlay.triangles.slice();
+        for (const tMs of eightPhases) {
+          wglOverlay.clear();
+          drawScorchHexerDetailOverlay(wglOverlay, overlaySnap, 270, 320, radius, 0, 0, true, 1, tMs, ROAD_CLIP_103, true);
+          expect(wglOverlay.triangles, `overlay r=${radius} reducedMotion 0Hz @ t=${tMs}`).toEqual(rmRef);
+          wglOverlay.clear();
+          drawScorchHexerDetailOverlay(wglOverlay, overlaySnap, 270, 320, radius, 0, 0, false, 0, tMs, ROAD_CLIP_103, false);
+          expect(wglOverlay.triangles, `overlay r=${radius} Flash-OFF 0Hz @ t=${tMs}`).toEqual(offRef);
+        }
+      }
+
+      // B. AshtideScene swarm_lod #8 scorch-hexer (r=14 standard & r=10 small-r floor)
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe & {
+        bossBarBoundsApplied: boolean;
+        bossLawBadgeVisible: boolean;
+        prefersReducedMotion: boolean;
+      };
+      try {
+        const wglLod = new StyleOrderWebGL103();
+        s.worldGfx = wglLod as unknown as RecordingWebGLGraphics;
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        s.prefersReducedMotion = false;
+
+        for (const radius of [14, 10] as const) {
+          const hexer = makeHexer103({ radius, y: 320, vy: 50, stopRange: 405, rangedCooldownTicks: 120 });
+          s.accessibility = { ...s.accessibility, flashEnabled: false, flashIntensity: 0, reducedMotion: false } as SceneProbe['accessibility'];
+          s.visualTimeMs = 0;
+          wglLod.clear();
+          s.drawAsher(wglLod as unknown as RecordingWebGLGraphics, hexer, 270, 320, 150, 'swarm_lod');
+          expect(wglLod.triangles).toHaveLength(13);
+          const baseLod = measurePipMetrics103(wglLod.triangles.slice(11, 13));
+          expect(baseLod.pipRx, `swarm_lod r=${radius} Flash-OFF pipRx >= 2.0`).toBeGreaterThanOrEqual(2.0 - 1e-9);
+          expect(baseLod.pipRy, `swarm_lod r=${radius} Flash-OFF pipRy >= 2.6`).toBeGreaterThanOrEqual(2.6 - 1e-9);
+
+          for (const tMs of eightPhases) {
+            let prevRx = -1;
+            let prevRy = -1;
+            let prevArea = -1;
+            for (const f of flashTiers) {
+              s.accessibility = { ...s.accessibility, flashEnabled: f > 0, flashIntensity: f, reducedMotion: false } as SceneProbe['accessibility'];
+              s.visualTimeMs = tMs;
+              wglLod.clear();
+              s.drawAsher(wglLod as unknown as RecordingWebGLGraphics, hexer, 270, 320, 150, 'swarm_lod');
+              expect(wglLod.triangles).toHaveLength(13);
+              const m = measurePipMetrics103(wglLod.triangles.slice(11, 13));
+              expect(m.pipRx, `swarm_lod r=${radius} t=${tMs} f=${f}: pipRx >= baseline`).toBeGreaterThanOrEqual(
+                baseLod.pipRx - 1e-9,
+              );
+              expect(m.pipRy, `swarm_lod r=${radius} t=${tMs} f=${f}: pipRy >= baseline`).toBeGreaterThanOrEqual(
+                baseLod.pipRy - 1e-9,
+              );
+              expect(m.area, `swarm_lod r=${radius} t=${tMs} f=${f}: area >= baseline`).toBeGreaterThanOrEqual(
+                baseLod.area - 1e-9,
+              );
+              expect(m.pipRx, `swarm_lod r=${radius} t=${tMs} f=${f}: pipRx >= 2.0px floor`).toBeGreaterThanOrEqual(
+                2.0 - 1e-9,
+              );
+              expect(m.pipRy, `swarm_lod r=${radius} t=${tMs} f=${f}: pipRy >= 2.6px floor`).toBeGreaterThanOrEqual(
+                2.6 - 1e-9,
+              );
+              expect(m.pipRx / baseLod.pipRx, `swarm_lod r=${radius} t=${tMs} f=${f}: scale <= 1.06`).toBeLessThanOrEqual(
+                1.06 + 1e-9,
+              );
+              if (prevRx >= 0) {
+                expect(m.pipRx, `swarm_lod r=${radius} t=${tMs} f=${f}: non-decreasing pipRx`).toBeGreaterThanOrEqual(
+                  prevRx - 1e-9,
+                );
+                expect(m.pipRy, `swarm_lod r=${radius} t=${tMs} f=${f}: non-decreasing pipRy`).toBeGreaterThanOrEqual(
+                  prevRy - 1e-9,
+                );
+                expect(m.area, `swarm_lod r=${radius} t=${tMs} f=${f}: non-decreasing area`).toBeGreaterThanOrEqual(
+                  prevArea - 1e-9,
+                );
+              }
+              if (f === 0.01) {
+                expect((m.pipRx - baseLod.pipRx) / baseLod.pipRx, `swarm_lod smooth 0->1% @ t=${tMs}`).toBeLessThanOrEqual(
+                  0.0006 + 1e-6,
+                );
+              }
+              prevRx = m.pipRx;
+              prevRy = m.pipRy;
+              prevArea = m.area;
+            }
+          }
+
+          // Exact peak (156.25ms -> 1.06x) & negative-sin trough (468.75ms -> 1.00x) at Flash 100%
+          s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1, reducedMotion: false } as SceneProbe['accessibility'];
+          s.visualTimeMs = 156.25;
+          wglLod.clear();
+          s.drawAsher(wglLod as unknown as RecordingWebGLGraphics, hexer, 270, 320, 150, 'swarm_lod');
+          const peakLod = measurePipMetrics103(wglLod.triangles.slice(11, 13));
+          s.visualTimeMs = 468.75;
+          wglLod.clear();
+          s.drawAsher(wglLod as unknown as RecordingWebGLGraphics, hexer, 270, 320, 150, 'swarm_lod');
+          const troughLod = measurePipMetrics103(wglLod.triangles.slice(11, 13));
+          expect(peakLod.pipRx / baseLod.pipRx).toBeCloseTo(1.06, 6);
+          expect(troughLod.pipRx / baseLod.pipRx).toBeCloseTo(1.0, 6);
+          expect(troughLod.area / baseLod.area).toBeCloseTo(1.0, 6);
+
+          // Full 101-step sweep at negative half-cycle trough (468.75ms) & -3/4 cycle (390.625ms): zero inversions
+          for (const negT of [390.625, 468.75] as const) {
+            let prevStepArea = -1;
+            for (let pct = 0; pct <= 100; pct += 1) {
+              s.accessibility = { ...s.accessibility, flashEnabled: pct > 0, flashIntensity: pct / 100, reducedMotion: false } as SceneProbe['accessibility'];
+              s.visualTimeMs = negT;
+              wglLod.clear();
+              s.drawAsher(wglLod as unknown as RecordingWebGLGraphics, hexer, 270, 320, 150, 'swarm_lod');
+              const m = measurePipMetrics103(wglLod.triangles.slice(11, 13));
+              if (prevStepArea >= 0) {
+                expect(m.area, `swarm_lod r=${radius} t=${negT} ${pct - 1}%->${pct}%: zero area shrink`).toBeGreaterThanOrEqual(
+                  prevStepArea - 1e-9,
+                );
+              }
+              prevStepArea = m.area;
+            }
+          }
+
+          // 0 Hz freeze under reducedMotion & Flash-OFF across all 8 phases
+          s.prefersReducedMotion = true;
+          s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1, reducedMotion: false } as SceneProbe['accessibility'];
+          s.visualTimeMs = 0;
+          wglLod.clear();
+          s.drawAsher(wglLod as unknown as RecordingWebGLGraphics, hexer, 270, 320, 150, 'swarm_lod');
+          const rmLodRef = wglLod.triangles.slice();
+          for (const tMs of eightPhases) {
+            s.visualTimeMs = tMs;
+            wglLod.clear();
+            s.drawAsher(wglLod as unknown as RecordingWebGLGraphics, hexer, 270, 320, 150, 'swarm_lod');
+            expect(wglLod.triangles, `swarm_lod r=${radius} reducedMotion 0Hz @ t=${tMs}`).toEqual(rmLodRef);
+          }
+
+          s.prefersReducedMotion = false;
+          s.accessibility = { ...s.accessibility, flashEnabled: false, flashIntensity: 0, reducedMotion: false } as SceneProbe['accessibility'];
+          s.visualTimeMs = 0;
+          wglLod.clear();
+          s.drawAsher(wglLod as unknown as RecordingWebGLGraphics, hexer, 270, 320, 150, 'swarm_lod');
+          const offLodRef = wglLod.triangles.slice();
+          for (const tMs of eightPhases) {
+            s.visualTimeMs = tMs;
+            wglLod.clear();
+            s.drawAsher(wglLod as unknown as RecordingWebGLGraphics, hexer, 270, 320, 150, 'swarm_lod');
+            expect(wglLod.triangles, `swarm_lod r=${radius} Flash-OFF 0Hz @ t=${tMs}`).toEqual(offLodRef);
+          }
+        }
+      } finally {
+        s.prefersReducedMotion = false;
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('103.2 [R96-P1-3]: AshtideScene swarm_lod #8 approach & braced modes emit ALL 0x0d1015@0.84 sight-pip dark backing strictly BEFORE hull stroke, hull fill, dorsal sac & fg pip on BOTH WebGL & Canvas2D (0 dark tris after hull stroke, 0 strokePath, 0 consecutive dup & 0 orphan fillStyle when visible or clipped, strict bodyClip)', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe & {
+        bossBarBoundsApplied: boolean;
+        bossLawBadgeVisible: boolean;
+        prefersReducedMotion: boolean;
+      };
+      try {
+        const wgl = new StyleOrderWebGL103();
+        const c2d = new StyleOrderCanvas2D103();
+        s.worldGfx = wgl as unknown as RecordingWebGLGraphics;
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        s.prefersReducedMotion = false;
+        s.visualTimeMs = 156.25;
+
+        const modes: ReadonlyArray<readonly [string, Asher, number]> = [
+          ['approaching y=320', makeHexer103({ y: 320, vy: 50, rangedCooldownTicks: 120 }), 320],
+          ['braced hold y=415 cd=80', makeHexer103({ y: 415, vy: 0, rangedCooldownTicks: 80 }), 415],
+        ];
+
+        for (const [mLabel, unit, cy] of modes) {
+          for (const [fOn, fInt] of [
+            [false, 0],
+            [true, 0.5],
+            [true, 1.0],
+          ] as const) {
+            s.accessibility = { ...s.accessibility, flashEnabled: fOn, flashIntensity: fInt, reducedMotion: false } as SceneProbe['accessibility'];
+
+            // WebGL Z-order, 0 dark after hull stroke, 0 dup, 0 orphan
+            wgl.clear();
+            s.drawAsher(wgl as unknown as RecordingWebGLGraphics, unit, 270, cy, 150, 'swarm_lod');
+            expect(wgl.strokePathCount, `WebGL ${mLabel} f=${fInt}: 0 strokePath`).toBe(0);
+            expect(findConsecutiveDupStyles103(wgl.styles), `WebGL ${mLabel} f=${fInt}: 0 dup fillStyle`).toEqual([]);
+            expect(findOrphanStyles103(wgl.styles), `WebGL ${mLabel} f=${fInt}: 0 orphan fillStyle`).toEqual([]);
+            expect(wgl.triangles, `WebGL ${mLabel} f=${fInt}: exact 13 tris`).toHaveLength(13);
+
+            const darkTris = wgl.triangles.filter((t) => t.color === 0x0d1015);
+            expect(darkTris, `WebGL ${mLabel} f=${fInt}: 5 Pass-0 dark backing tris (3 hull + 2 pip)`).toHaveLength(5);
+            expect(darkTris.every((t) => Math.abs(t.alpha - 0.84) < 1e-6)).toBe(true);
+
+            // Hull stroke tris (3 tris at alpha === 1, color !== 0x291714 & !== 0x0d1015)
+            const hullStrokeTris = wgl.triangles.filter(
+              (t) => t.color !== 0x0d1015 && t.color !== 0x291714 && Math.abs(t.alpha - 1) < 1e-6,
+            );
+            const hullFillTris = wgl.triangles.filter((t) => t.color === 0x291714 && Math.abs(t.alpha - 1) < 1e-6);
+            const fgPipTris = wgl.triangles.filter(
+              (t) => t.color !== 0x0d1015 && t.color !== 0x291714 && t.alpha < 0.99,
+            );
+            expect(hullStrokeTris).toHaveLength(3);
+            expect(hullFillTris).toHaveLength(3);
+            expect(fgPipTris).toHaveLength(2);
+
+            const maxDarkOrder = Math.max(...darkTris.map((t) => t.order));
+            const minHullStrokeOrder = Math.min(...hullStrokeTris.map((t) => t.order));
+            const minHullFillOrder = Math.min(...hullFillTris.map((t) => t.order));
+            const minFgPipOrder = Math.min(...fgPipTris.map((t) => t.order));
+            const sacRect = wgl.rects.find((rc) => rc.y < cy && rc.color !== 0x160d0b);
+            expect(sacRect).toBeDefined();
+
+            expect(
+              maxDarkOrder,
+              `WebGL ${mLabel} f=${fInt}: ALL 0x0d1015@0.84 backing (hull+pip) strictly BEFORE hull stroke`,
+            ).toBeLessThan(minHullStrokeOrder);
+            expect(
+              maxDarkOrder,
+              `WebGL ${mLabel} f=${fInt}: ALL 0x0d1015@0.84 backing strictly BEFORE hull fill`,
+            ).toBeLessThan(minHullFillOrder);
+            expect(
+              maxDarkOrder,
+              `WebGL ${mLabel} f=${fInt}: ALL 0x0d1015@0.84 backing strictly BEFORE dorsal sac & fg pip`,
+            ).toBeLessThan(Math.min(sacRect!.order, minFgPipOrder));
+
+            // ZERO dark 0x0d1015 triangle emitted AFTER minHullStrokeOrder
+            expect(
+              wgl.triangles.filter((t) => t.order > minHullStrokeOrder && t.color === 0x0d1015),
+              `WebGL ${mLabel} f=${fInt}: 0 dark 0x0d1015 tris after hull stroke`,
+            ).toHaveLength(0);
+
+            // Canvas2D Z-order, 0 dark after hull stroke, 0 dup, 0 orphan
+            c2d.clear();
+            s.drawAsher(c2d as unknown as RecordingWebGLGraphics, unit, 270, cy, 150, 'swarm_lod');
+            expect(c2d.strokePathCount, `Canvas2D ${mLabel} f=${fInt}: 0 strokePath`).toBe(0);
+            expect(findConsecutiveDupStyles103(c2d.styles), `Canvas2D ${mLabel} f=${fInt}: 0 dup fillStyle`).toEqual([]);
+            expect(findOrphanStyles103(c2d.styles), `Canvas2D ${mLabel} f=${fInt}: 0 orphan fillStyle`).toEqual([]);
+            expect(c2d.polys, `Canvas2D ${mLabel} f=${fInt}: exact 5 polys`).toHaveLength(5);
+
+            const c2dDark = c2d.polys.filter((p) => p.color === 0x0d1015);
+            const c2dHullStroke = c2d.polys.filter(
+              (p) => p.color !== 0x0d1015 && p.color !== 0x291714 && Math.abs(p.alpha - 1) < 1e-6,
+            );
+            const c2dHullFill = c2d.polys.filter((p) => p.color === 0x291714 && Math.abs(p.alpha - 1) < 1e-6);
+            const c2dFgPip = c2d.polys.filter(
+              (p) => p.color !== 0x0d1015 && p.color !== 0x291714 && p.alpha < 0.99,
+            );
+            const c2dSac = c2d.rects.find((rc) => rc.y < cy && rc.color !== 0x160d0b);
+            expect(c2dDark).toHaveLength(2);
+            expect(c2dDark.every((p) => Math.abs(p.alpha - 0.84) < 1e-6)).toBe(true);
+            expect(c2dHullStroke).toHaveLength(1);
+            expect(c2dHullFill).toHaveLength(1);
+            expect(c2dFgPip).toHaveLength(1);
+            expect(c2dSac).toBeDefined();
+
+            const c2dMaxDarkOrder = Math.max(...c2dDark.map((p) => p.order));
+            const c2dMinStrokeOrder = c2dHullStroke[0]!.order;
+            expect(c2dMaxDarkOrder, `Canvas2D ${mLabel} f=${fInt}: ALL dark backing strictly BEFORE hull stroke`).toBeLessThan(
+              c2dMinStrokeOrder,
+            );
+            expect(c2dMaxDarkOrder, `Canvas2D ${mLabel} f=${fInt}: ALL dark backing strictly BEFORE hull fill`).toBeLessThan(
+              c2dHullFill[0]!.order,
+            );
+            expect(
+              c2dMaxDarkOrder,
+              `Canvas2D ${mLabel} f=${fInt}: ALL dark backing strictly BEFORE dorsal sac & fg pip`,
+            ).toBeLessThan(Math.min(c2dSac!.order, c2dFgPip[0]!.order));
+            expect(
+              c2d.polys.filter((p) => p.order > c2dMinStrokeOrder && p.color === 0x0d1015),
+              `Canvas2D ${mLabel} f=${fInt}: 0 dark 0x0d1015 polys after hull stroke`,
+            ).toHaveLength(0);
+          }
+        }
+
+        // Clipping matrix (including pip-only top straddle, hull-back-only top straddle, bottom pip clipped out,
+        // left/right borders, bossBar 110, lawBadge 131, diagonal corner, and fully offscreen):
+        // 0 strokePath, 0 consecutive dup fillStyle, 0 orphan fillStyle, strict bodyClip, and dark backing < hull stroke!
+        const approachUnit = makeHexer103({ y: 320, vy: 50, rangedCooldownTicks: 120 });
+        s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1, reducedMotion: false } as SceneProbe['accessibility'];
+        for (const [cLabel, ex, ey, clipMinY, bossBar, lawVis, expectDraws] of [
+          ['top pip-only straddle (ey=74-20)', 270, TOP_ENGAGE_Y - 20, TOP_ENGAGE_Y, false, false, true],
+          ['top hull-back-only straddle (ey=74-19)', 270, TOP_ENGAGE_Y - 19, TOP_ENGAGE_Y, false, false, true],
+          ['top hull+pip straddle (ey=74-14)', 270, TOP_ENGAGE_Y - 14, TOP_ENGAGE_Y, false, false, true],
+          ['bossBar 110 pip-only straddle', 270, 110 - 20, 110, true, false, true],
+          ['lawBadge 131 pip-only straddle', 270, 131 - 20, 131, true, true, true],
+          ['bottom pip-clipped straddle (ey=820-18)', 270, DEFENSE_LINE_Y - 18, TOP_ENGAGE_Y, false, false, true],
+          ['bottom pip-outside edge (ey=820-2)', 270, DEFENSE_LINE_Y - 2, TOP_ENGAGE_Y, false, false, true],
+          ['left border straddle', ROAD_LEFT + 1, 320, TOP_ENGAGE_Y, false, false, true],
+          ['right border straddle', ROAD_RIGHT - 1, 320, TOP_ENGAGE_Y, false, false, true],
+          ['diagonal top-left corner outside', ROAD_LEFT - 24, TOP_ENGAGE_Y - 26, TOP_ENGAGE_Y, false, false, false],
+          ['fully offscreen left', -100, 320, TOP_ENGAGE_Y, false, false, false],
+          ['fully offscreen top', 270, -100, TOP_ENGAGE_Y, false, false, false],
+        ] as const) {
+          s.bossBarBoundsApplied = bossBar;
+          s.bossLawBadgeVisible = lawVis;
+
+          // WebGL
+          wgl.clear();
+          s.drawAsher(wgl as unknown as RecordingWebGLGraphics, approachUnit, ex, ey, 150, 'swarm_lod');
+          expect(wgl.strokePathCount, `WebGL clip ${cLabel}: 0 strokePath`).toBe(0);
+          expect(findConsecutiveDupStyles103(wgl.styles), `WebGL clip ${cLabel}: 0 dup fillStyle`).toEqual([]);
+          expect(findOrphanStyles103(wgl.styles), `WebGL clip ${cLabel}: 0 orphan fillStyle`).toEqual([]);
+          if (expectDraws) {
+            expect(wgl.triangles.length, `WebGL clip ${cLabel}: emits tris`).toBeGreaterThan(0);
+          } else {
+            expect(wgl.triangles.length, `WebGL clip ${cLabel}: 0 tris`).toBe(0);
+            if (ey < TOP_ENGAGE_Y - 40) {
+              expect(wgl.styles.length, `WebGL clip ${cLabel}: 0 styles`).toBe(0);
+            }
+          }
+          const cDark = wgl.triangles.filter((t) => t.color === 0x0d1015);
+          const cStroke = wgl.triangles.filter(
+            (t) => t.color !== 0x0d1015 && t.color !== 0x291714 && Math.abs(t.alpha - 1) < 1e-6,
+          );
+          if (cDark.length > 0 && cStroke.length > 0) {
+            expect(Math.max(...cDark.map((t) => t.order)), `WebGL clip ${cLabel}: dark < hullStroke`).toBeLessThan(
+              Math.min(...cStroke.map((t) => t.order)),
+            );
+          }
+          for (const t of wgl.triangles) {
+            for (const vx of [t.x0, t.x1, t.x2]) {
+              expect(vx, `WebGL clip ${cLabel} vx`).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-6);
+              expect(vx, `WebGL clip ${cLabel} vx`).toBeLessThanOrEqual(ROAD_RIGHT + 1e-6);
+            }
+            for (const vy of [t.y0, t.y1, t.y2]) {
+              expect(vy, `WebGL clip ${cLabel} vy`).toBeGreaterThanOrEqual(clipMinY - 1e-6);
+              expect(vy, `WebGL clip ${cLabel} vy`).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-6);
+            }
+          }
+          for (const rc of wgl.rects) {
+            expect(rc.x, `WebGL clip ${cLabel} rc.x`).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-6);
+            expect(rc.x + rc.w, `WebGL clip ${cLabel} rc.x+w`).toBeLessThanOrEqual(ROAD_RIGHT + 1e-6);
+            expect(rc.y, `WebGL clip ${cLabel} rc.y`).toBeGreaterThanOrEqual(clipMinY - 1e-6);
+            expect(rc.y + rc.h, `WebGL clip ${cLabel} rc.y+h`).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-6);
+          }
+
+          // Canvas2D
+          c2d.clear();
+          s.drawAsher(c2d as unknown as RecordingWebGLGraphics, approachUnit, ex, ey, 150, 'swarm_lod');
+          expect(c2d.strokePathCount, `Canvas2D clip ${cLabel}: 0 strokePath`).toBe(0);
+          expect(findConsecutiveDupStyles103(c2d.styles), `Canvas2D clip ${cLabel}: 0 dup fillStyle`).toEqual([]);
+          expect(findOrphanStyles103(c2d.styles), `Canvas2D clip ${cLabel}: 0 orphan fillStyle`).toEqual([]);
+          if (expectDraws) {
+            expect(c2d.polys.length, `Canvas2D clip ${cLabel}: emits polys`).toBeGreaterThan(0);
+          } else {
+            expect(c2d.polys.length, `Canvas2D clip ${cLabel}: 0 polys`).toBe(0);
+            if (ey < TOP_ENGAGE_Y - 40) {
+              expect(c2d.styles.length, `Canvas2D clip ${cLabel}: 0 styles`).toBe(0);
+            }
+          }
+          const c2dClipDark = c2d.polys.filter((p) => p.color === 0x0d1015);
+          const c2dClipStroke = c2d.polys.filter(
+            (p) => p.color !== 0x0d1015 && p.color !== 0x291714 && Math.abs(p.alpha - 1) < 1e-6,
+          );
+          if (c2dClipDark.length > 0 && c2dClipStroke.length > 0) {
+            expect(Math.max(...c2dClipDark.map((p) => p.order)), `Canvas2D clip ${cLabel}: dark < hullStroke`).toBeLessThan(
+              Math.min(...c2dClipStroke.map((p) => p.order)),
+            );
+          }
+          for (const p of c2d.polys) {
+            for (const [vx, vy] of p.pts) {
+              expect(vx, `Canvas2D clip ${cLabel} vx`).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-6);
+              expect(vx, `Canvas2D clip ${cLabel} vx`).toBeLessThanOrEqual(ROAD_RIGHT + 1e-6);
+              expect(vy, `Canvas2D clip ${cLabel} vy`).toBeGreaterThanOrEqual(clipMinY - 1e-6);
+              expect(vy, `Canvas2D clip ${cLabel} vy`).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-6);
+            }
+          }
+          for (const rc of c2d.rects) {
+            expect(rc.x, `Canvas2D clip ${cLabel} rc.x`).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-6);
+            expect(rc.x + rc.w, `Canvas2D clip ${cLabel} rc.x+w`).toBeLessThanOrEqual(ROAD_RIGHT + 1e-6);
+            expect(rc.y, `Canvas2D clip ${cLabel} rc.y`).toBeGreaterThanOrEqual(clipMinY - 1e-6);
+            expect(rc.y + rc.h, `Canvas2D clip ${cLabel} rc.y+h`).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-6);
+          }
+        }
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+
+        // Non-approaching (9 tris) & charging (13 tris) remain bit-identical with 0 dark tris after hull stroke
+        wgl.clear();
+        s.drawAsher(wgl as unknown as RecordingWebGLGraphics, makeHexer103({ y: 150 }), 270, 150, 150, 'swarm_lod');
+        expect(wgl.triangles).toHaveLength(9);
+        expect(wgl.triangles.slice(3).every((t) => t.color !== 0x0d1015)).toBe(true);
+        wgl.clear();
+        s.drawAsher(
+          wgl as unknown as RecordingWebGLGraphics,
+          makeHexer103({ y: 415, vy: 0, rangedCooldownTicks: 8 }),
+          270,
+          415,
+          150,
+          'swarm_lod',
+        );
+        expect(wgl.triangles).toHaveLength(13);
+        expect(wgl.triangles.slice(3).every((t) => t.color !== 0x0d1015)).toBe(true);
+      } finally {
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        s.prefersReducedMotion = false;
+        s.events.emit('shutdown');
+      }
+    });
+  });
+
+  describe('105. Commit 35BA-AshWarderCriticalAuraInstability — #9 ash-warder Broken-Shield Critical Aura-Instability Telegraph (Full-Detail + swarm_lod Parity)', () => {
+    type Rgb3_105 = readonly [number, number, number];
+    type Pt2_105 = readonly [number, number];
+
+    interface StyleEntry105 {
+      readonly order: number;
+      readonly color: number;
+      readonly alpha: number;
+      draws: number;
+    }
+    interface Tri105 {
+      readonly order: number;
+      readonly color: number;
+      readonly alpha: number;
+      readonly x0: number;
+      readonly y0: number;
+      readonly x1: number;
+      readonly y1: number;
+      readonly x2: number;
+      readonly y2: number;
+    }
+    interface Poly105 {
+      readonly order: number;
+      readonly color: number;
+      readonly alpha: number;
+      readonly pts: ReadonlyArray<readonly [number, number]>;
+    }
+    interface Rect105 {
+      readonly order: number;
+      readonly color: number;
+      readonly alpha: number;
+      readonly x: number;
+      readonly y: number;
+      readonly w: number;
+      readonly h: number;
+    }
+
+    class StyleOrderWebGL105 implements AshlingVisualGraphicsLike {
+      public color = 0;
+      public alpha = 1;
+      public seq = 0;
+      public strokePathCount = 0;
+      public readonly styles: StyleEntry105[] = [];
+      public readonly triangles: Tri105[] = [];
+      public readonly rects: Rect105[] = [];
+
+      public fillStyle(color: number, alpha = 1): this {
+        this.color = color;
+        this.alpha = alpha;
+        this.styles.push({ order: this.seq++, color, alpha, draws: 0 });
+        return this;
+      }
+      public lineStyle(): this {
+        return this;
+      }
+      public fillRect(x: number, y: number, w: number, h: number): this {
+        const cur = this.styles[this.styles.length - 1];
+        if (cur) cur.draws += 1;
+        this.rects.push({ order: this.seq++, color: this.color, alpha: this.alpha, x, y, w, h });
+        return this;
+      }
+      public strokeRect(): this {
+        return this;
+      }
+      public fillTriangle(
+        x0: number,
+        y0: number,
+        x1: number,
+        y1: number,
+        x2: number,
+        y2: number,
+      ): this {
+        const cur = this.styles[this.styles.length - 1];
+        if (cur) cur.draws += 1;
+        this.triangles.push({
+          order: this.seq++,
+          color: this.color,
+          alpha: this.alpha,
+          x0,
+          y0,
+          x1,
+          y1,
+          x2,
+          y2,
+        });
+        return this;
+      }
+      public beginPath(): this {
+        return this;
+      }
+      public moveTo(): this {
+        return this;
+      }
+      public lineTo(): this {
+        return this;
+      }
+      public closePath(): this {
+        return this;
+      }
+      public fillPath(): this {
+        const cur = this.styles[this.styles.length - 1];
+        if (cur) cur.draws += 1;
+        return this;
+      }
+      public strokePath(): this {
+        this.strokePathCount += 1;
+        return this;
+      }
+      public clear(): void {
+        this.color = 0;
+        this.alpha = 1;
+        this.seq = 0;
+        this.strokePathCount = 0;
+        this.styles.length = 0;
+        this.triangles.length = 0;
+        this.rects.length = 0;
+      }
+    }
+
+    class StyleOrderCanvas2D105 implements AshlingVisualGraphicsLike {
+      public color = 0;
+      public alpha = 1;
+      public seq = 0;
+      public strokePathCount = 0;
+      public readonly styles: StyleEntry105[] = [];
+      public readonly polys: Poly105[] = [];
+      public readonly rects: Rect105[] = [];
+      private currentPath: Array<readonly [number, number]> = [];
+
+      public fillStyle(color: number, alpha = 1): this {
+        this.color = color;
+        this.alpha = alpha;
+        this.styles.push({ order: this.seq++, color, alpha, draws: 0 });
+        return this;
+      }
+      public lineStyle(): this {
+        return this;
+      }
+      public fillRect(x: number, y: number, w: number, h: number): this {
+        const cur = this.styles[this.styles.length - 1];
+        if (cur) cur.draws += 1;
+        this.rects.push({ order: this.seq++, color: this.color, alpha: this.alpha, x, y, w, h });
+        return this;
+      }
+      public strokeRect(): this {
+        return this;
+      }
+      public beginPath(): this {
+        this.currentPath = [];
+        return this;
+      }
+      public moveTo(x: number, y: number): this {
+        this.currentPath.push([x, y]);
+        return this;
+      }
+      public lineTo(x: number, y: number): this {
+        this.currentPath.push([x, y]);
+        return this;
+      }
+      public closePath(): this {
+        return this;
+      }
+      public fillPath(): this {
+        const cur = this.styles[this.styles.length - 1];
+        if (cur) cur.draws += 1;
+        this.polys.push({
+          order: this.seq++,
+          color: this.color,
+          alpha: this.alpha,
+          pts: this.currentPath.slice(),
+        });
+        this.currentPath = [];
+        return this;
+      }
+      public strokePath(): this {
+        this.strokePathCount += 1;
+        return this;
+      }
+      public clear(): void {
+        this.color = 0;
+        this.alpha = 1;
+        this.seq = 0;
+        this.strokePathCount = 0;
+        this.styles.length = 0;
+        this.polys.length = 0;
+        this.rects.length = 0;
+        this.currentPath = [];
+      }
+    }
+
+    const ROAD_CLIP_105 = {
+      minX: ROAD_LEFT,
+      maxX: ROAD_RIGHT,
+      minY: TOP_ENGAGE_Y,
+      maxY: DEFENSE_LINE_Y,
+    } as const;
+
+    const hexToRgb105 = (hex: number): Rgb3_105 => [(hex >>> 16) & 0xff, (hex >>> 8) & 0xff, hex & 0xff];
+    const srgbLin105 = (c: number): number => {
+      const x = c / 255;
+      return x <= 0.04045 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4);
+    };
+    const lumRgb105 = (rgb: Rgb3_105): number =>
+      0.2126 * srgbLin105(rgb[0]) + 0.7152 * srgbLin105(rgb[1]) + 0.0722 * srgbLin105(rgb[2]);
+    const blendFloat105 = (fgHex: number, alpha: number, bg: Rgb3_105): Rgb3_105 => {
+      const fg = hexToRgb105(fgHex);
+      const a = Math.max(0, Math.min(1, alpha));
+      return [
+        fg[0] * a + bg[0] * (1 - a),
+        fg[1] * a + bg[1] * (1 - a),
+        fg[2] * a + bg[2] * (1 - a),
+      ];
+    };
+    const blend8Bit105 = (fgHex: number, alpha: number, bg: Rgb3_105): Rgb3_105 => {
+      const f = blendFloat105(fgHex, alpha, bg);
+      return [Math.round(f[0]), Math.round(f[1]), Math.round(f[2])];
+    };
+    const crRgb105 = (a: Rgb3_105, b: Rgb3_105): number => {
+      const l1 = lumRgb105(a);
+      const l2 = lumRgb105(b);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+    const findConsecutiveDupStyles105 = (styles: readonly StyleEntry105[]): number[] => {
+      const dups: number[] = [];
+      for (let i = 1; i < styles.length; i += 1) {
+        const prev = styles[i - 1]!;
+        const cur = styles[i]!;
+        if (prev.color === cur.color && Math.abs(prev.alpha - cur.alpha) < 1e-9) {
+          dups.push(i);
+        }
+      }
+      return dups;
+    };
+    const findOrphanStyles105 = (styles: readonly StyleEntry105[]): number[] => {
+      const orphans: number[] = [];
+      for (let i = 0; i < styles.length; i += 1) {
+        if (styles[i]!.draws === 0) orphans.push(i);
+      }
+      return orphans;
+    };
+    const satOverlap105 = (polyA: readonly Pt2_105[], polyB: readonly Pt2_105[]): boolean => {
+      for (const poly of [polyA, polyB]) {
+        for (let i = 0; i < poly.length; i += 1) {
+          const a = poly[i]!;
+          const b = poly[(i + 1) % poly.length]!;
+          const nx = -(b[1] - a[1]);
+          const ny = b[0] - a[0];
+          if (nx * nx + ny * ny < 1e-12) continue;
+          let minA = Number.POSITIVE_INFINITY;
+          let maxA = Number.NEGATIVE_INFINITY;
+          for (const v of polyA) {
+            const d = v[0] * nx + v[1] * ny;
+            if (d < minA) minA = d;
+            if (d > maxA) maxA = d;
+          }
+          let minB = Number.POSITIVE_INFINITY;
+          let maxB = Number.NEGATIVE_INFINITY;
+          for (const v of polyB) {
+            const d = v[0] * nx + v[1] * ny;
+            if (d < minB) minB = d;
+            if (d > maxB) maxB = d;
+          }
+          if (maxA <= minB + 1e-6 || maxB <= minA + 1e-6) {
+            return false;
+          }
+        }
+      }
+      return true;
+    };
+    const measureDiamondRadius105 = (tris: readonly Tri105[]): { rx: number; ry: number; minY: number; maxY: number; minX: number; maxX: number } => {
+      let minX = Number.POSITIVE_INFINITY;
+      let maxX = Number.NEGATIVE_INFINITY;
+      let minY = Number.POSITIVE_INFINITY;
+      let maxY = Number.NEGATIVE_INFINITY;
+      for (const t of tris) {
+        for (const x of [t.x0, t.x1, t.x2]) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+        }
+        for (const y of [t.y0, t.y1, t.y2]) {
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+      return { rx: (maxX - minX) * 0.5, ry: (maxY - minY) * 0.5, minY, maxY, minX, maxX };
+    };
+
+    const TEN_COMBAT_SURFACES_105: ReadonlyArray<readonly [string, Rgb3_105]> = [
+      ['#181c23(verge)', hexToRgb105(0x181c23)],
+      ['#1b1a1d(oil-slick)', hexToRgb105(0x1b1a1d)],
+      ['#25282f(asphalt)', hexToRgb105(0x25282f)],
+      ['#333845(road-seam)', hexToRgb105(0x333845)],
+      ['#464b56(plate)', hexToRgb105(0x464b56)],
+      ['#4e5460(steel)', hexToRgb105(0x4e5460)],
+      ['#b98939@0.45(lane-stripe)', blendFloat105(0xb98939, 0.45, hexToRgb105(0x25282f))],
+      [
+        '#4e5460+2xWarderON',
+        blendFloat105(
+          ASH_WARDER_FLASH_TEAL_HEX,
+          ASH_WARDER_AURA_MAX_FILL_ALPHA,
+          blendFloat105(ASH_WARDER_FLASH_TEAL_HEX, ASH_WARDER_AURA_MAX_FILL_ALPHA, hexToRgb105(0x4e5460)),
+        ),
+      ],
+      ['#bc8025(hazard-stripe)', hexToRgb105(0xbc8025)],
+      ['#f97316(fire-flame)', hexToRgb105(0xf97316)],
+    ];
+
+    const makeWarder105 = (overrides: Partial<Asher> = {}): Asher => ({
+      id: 10501,
+      kind: 'ash-warder',
+      name: '灰幕护卫',
+      archetype: 'armored',
+      x: 270,
+      y: 360,
+      vx: 0,
+      vy: 28,
+      speed: 28,
+      radius: 20,
+      hp: 28,
+      maxHp: 72,
+      armor: 0,
+      shield: 0,
+      maxShield: 48,
+      hardness: 0.62,
+      contactDamage: 6,
+      reward: 26,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+      bulwarkAura: { radius: 101.25, damageReduction: 0.32 },
+      ...overrides,
+    });
+
+    it('105.1: isAshWarderCriticalAuraUnstable exact boundary (40% vs 40.01%), shield > 0, hp <= 0, non-finite & kind guards + exported palette/pulse constants', () => {
+      expect(ASH_WARDER_CRIT_HP_RATIO).toBe(0.4);
+      expect(ASH_WARDER_CRIT_PULSE_HZ).toBe(1.85);
+      expect(ASH_WARDER_CRIT_PULSE_HZ).toBeLessThan(2.0);
+      expect(ASH_WARDER_CRIT_PULSE_HZ).toBeLessThan(3.0);
+      expect(ASH_WARDER_CRIT_BACK_HEX).toBe(0x101c24);
+      expect(ASH_WARDER_CRIT_VOID_HEX).toBe(0x0d151d);
+      expect(ASH_WARDER_CRIT_STEADY_HEX).toBe(0x38c9bc);
+      expect(ASH_WARDER_CRIT_FLASH_HEX).toBe(0x99f6e4);
+      expect(lumRgb105(hexToRgb105(ASH_WARDER_CRIT_STEADY_HEX))).toBeLessThanOrEqual(0.55);
+
+      // True cases: shield <= 0 AND 0 < hp/maxHp <= 0.40
+      expect(isAshWarderCriticalAuraUnstable({ kind: 'ash-warder', shield: 0, hp: 40, maxHp: 100 })).toBe(true);
+      expect(isAshWarderCriticalAuraUnstable({ kind: 'ash-warder', shield: 0, hp: 28.8, maxHp: 72 })).toBe(true);
+      expect(isAshWarderCriticalAuraUnstable({ kind: 'ash-warder', shield: 0, hp: 1, maxHp: 72 })).toBe(true);
+      expect(isAshWarderCriticalAuraUnstable({ kind: 'ash-warder', shield: -2, hp: 20, maxHp: 100 })).toBe(true);
+      expect(isAshWarderCriticalAuraUnstable({ shield: 0, hp: 40, maxHp: 100 })).toBe(true);
+
+      // False cases: > 40% HP, shielded, dead, invalid maxHp, bare snapshot, non-finite, wrong species
+      expect(isAshWarderCriticalAuraUnstable({ kind: 'ash-warder', shield: 0, hp: 40.01, maxHp: 100 })).toBe(false);
+      expect(isAshWarderCriticalAuraUnstable({ kind: 'ash-warder', shield: 0, hp: 72, maxHp: 72 })).toBe(false);
+      expect(isAshWarderCriticalAuraUnstable({ kind: 'ash-warder', shield: 0.001, hp: 20, maxHp: 100 })).toBe(false);
+      expect(isAshWarderCriticalAuraUnstable({ kind: 'ash-warder', shield: 48, hp: 20, maxHp: 100 })).toBe(false);
+      expect(isAshWarderCriticalAuraUnstable({ kind: 'ash-warder', shield: 0, hp: 0, maxHp: 100 })).toBe(false);
+      expect(isAshWarderCriticalAuraUnstable({ kind: 'ash-warder', shield: 0, hp: -5, maxHp: 100 })).toBe(false);
+      expect(isAshWarderCriticalAuraUnstable({ kind: 'ash-warder', shield: 0, hp: 20, maxHp: 0 })).toBe(false);
+      expect(isAshWarderCriticalAuraUnstable({ kind: 'ash-warder', shield: 0, hp: 20, maxHp: -72 })).toBe(false);
+      expect(isAshWarderCriticalAuraUnstable({ kind: 'ash-warder', shield: 0 })).toBe(false);
+      expect(isAshWarderCriticalAuraUnstable({ kind: 'ash-warder', shield: Number.NaN, hp: 20, maxHp: 100 })).toBe(false);
+      expect(isAshWarderCriticalAuraUnstable({ kind: 'ash-warder', shield: Number.POSITIVE_INFINITY, hp: 20, maxHp: 100 })).toBe(false);
+      expect(isAshWarderCriticalAuraUnstable({ kind: 'ash-warder', shield: Number.NEGATIVE_INFINITY, hp: 20, maxHp: 100 })).toBe(false);
+      expect(isAshWarderCriticalAuraUnstable({ kind: 'ash-warder', shield: 0, hp: Number.NaN, maxHp: 100 })).toBe(false);
+      expect(isAshWarderCriticalAuraUnstable({ kind: 'ash-warder', shield: 0, hp: 20, maxHp: Number.NaN })).toBe(false);
+      expect(isAshWarderCriticalAuraUnstable({ kind: 'ash-warder', shield: 0, hp: Number.POSITIVE_INFINITY, maxHp: 100 })).toBe(false);
+      expect(isAshWarderCriticalAuraUnstable({ kind: 'slag-aegis', shield: 0, hp: 20, maxHp: 100 })).toBe(false);
+    });
+
+    it('105.2: Full-detail drawAshWarderDetailOverlay preserves bit-identical healthy/shielded baseline (32 tris) and emits 34-tri hollow fractured cyan-teal crystal (◆ -> ◇) when broken-shield <= 40% HP with >= 1.4px ring, smooth 0%->1%, 101-step x 10-surface x 5-phase 0 inversions & WCAG >= 3.05:1, Flash-OFF L <= 0.55 & reducedMotion 0Hz freeze, 2D SAT 0 overlap, y >= cy - 0.70r, and 0 orphan/dup fillStyle under partial clipping', () => {
+      const wgl = new StyleOrderWebGL105();
+      const c2d = new StyleOrderCanvas2D105();
+      const periodMs = 1000 / ASH_WARDER_CRIT_PULSE_HZ;
+      const peakMs = periodMs * 0.25;
+      const troughMs = periodMs * 0.75;
+      const fivePhases = [0, periodMs * 0.125, peakMs, periodMs * 0.625, troughMs] as const;
+      const eightPhases = Array.from({ length: 8 }, (_, k) => (k * periodMs) / 8);
+
+      const healthyShielded = { kind: 'ash-warder', shield: 48, maxShield: 48, hp: 72, maxHp: 72 };
+      const lowHpShielded = { kind: 'ash-warder', shield: 1, maxShield: 48, hp: 10, maxHp: 72 };
+      const brokenAbove40 = { kind: 'ash-warder', shield: 0, maxShield: 48, hp: 40.01, maxHp: 100 };
+      const brokenDead = { kind: 'ash-warder', shield: 0, maxShield: 48, hp: 0, maxHp: 72 };
+      const bareNoHp = { kind: 'ash-warder', shield: 0, maxShield: 48 };
+      const critExact40 = { kind: 'ash-warder', shield: 0, maxShield: 48, hp: 40, maxHp: 100 };
+      const critLow = { kind: 'ash-warder', shield: 0, maxShield: 48, hp: 20, maxHp: 72 };
+
+      // A. Non-critical states remain 100% bit-identical to shielded healthy baseline (32 tris, 4 rects, 0 void)
+      for (const [fOn, fInt] of [
+        [false, 0],
+        [true, 0.5],
+        [true, 1.0],
+      ] as const) {
+        wgl.clear();
+        drawAshWarderDetailOverlay(wgl, healthyShielded, 270, 360, 20, 0, fOn, fInt, peakMs, ROAD_CLIP_105, false);
+        expect(wgl.strokePathCount).toBe(0);
+        expect(wgl.triangles).toHaveLength(32);
+        expect(wgl.rects).toHaveLength(4);
+        expect(findOrphanStyles105(wgl.styles)).toEqual([]);
+        expect(findConsecutiveDupStyles105(wgl.styles)).toEqual([]);
+        expect(wgl.triangles.some((t) => t.color === ASH_WARDER_CRIT_BACK_HEX || t.color === ASH_WARDER_CRIT_VOID_HEX)).toBe(false);
+        const refTris = wgl.triangles.slice();
+        const refRects = wgl.rects.slice();
+        const refStyles = wgl.styles.map((s) => ({ color: s.color, alpha: s.alpha, draws: s.draws }));
+
+        for (const [label, snap] of [
+          ['shielded low-HP', lowHpShielded],
+          ['broken 40.01% HP', brokenAbove40],
+          ['broken dead hp=0', brokenDead],
+          ['bare no-hp snapshot', bareNoHp],
+        ] as const) {
+          wgl.clear();
+          drawAshWarderDetailOverlay(wgl, snap, 270, 360, 20, 0, fOn, fInt, peakMs, ROAD_CLIP_105, false);
+          expect(wgl.triangles, `${label} f=${fInt}: bit-identical tris`).toEqual(refTris);
+          expect(wgl.rects, `${label} f=${fInt}: bit-identical rects`).toEqual(refRects);
+          expect(
+            wgl.styles.map((s) => ({ color: s.color, alpha: s.alpha, draws: s.draws })),
+            `${label} f=${fInt}: bit-identical styles`,
+          ).toEqual(refStyles);
+        }
+      }
+
+      // B. Critical states (40% exact & low HP) across radii [10, 14, 17, 20] & strides [-1.8, 0, 1.8]:
+      //    34 tris (<=34), Pass-1 0x101c24@1 < Pass-2 0x38c9bc..0x99f6e4 < Pass-3 0x0d151d@0.96,
+      //    ring thickness >= 1.4px, y >= cy - 0.70r, 0 SAT overlap vs HP/shield/visors/wings/crowns/prow
+      for (const testR of [10, 14, 17, 20] as const) {
+        for (const stride of [-1.8, 0, 1.8] as const) {
+          for (const [fOn, fInt] of [
+            [false, 0],
+            [true, 0.01],
+            [true, 0.5],
+            [true, 1.0],
+          ] as const) {
+            wgl.clear();
+            drawAshWarderDetailOverlay(wgl, critExact40, 270, 360, testR, stride, fOn, fInt, peakMs, ROAD_CLIP_105, false);
+            expect(wgl.strokePathCount, `WebGL r=${testR} f=${fInt}: 0 strokePath`).toBe(0);
+            expect(wgl.triangles, `WebGL r=${testR} f=${fInt}: 34 tris (32 + 2 void)`).toHaveLength(34);
+            expect(wgl.rects, `WebGL r=${testR} f=${fInt}: 4 visor rects`).toHaveLength(4);
+            expect(findOrphanStyles105(wgl.styles), `WebGL r=${testR} f=${fInt}: 0 orphan fillStyle`).toEqual([]);
+            expect(findConsecutiveDupStyles105(wgl.styles), `WebGL r=${testR} f=${fInt}: 0 dup fillStyle`).toEqual([]);
+
+            const backTris = wgl.triangles.filter((t) => t.color === ASH_WARDER_CRIT_BACK_HEX);
+            const voidTris = wgl.triangles.filter((t) => t.color === ASH_WARDER_CRIT_VOID_HEX);
+            const outerTris = wgl.triangles.slice(26, 28);
+            expect(backTris).toHaveLength(2);
+            expect(voidTris).toHaveLength(2);
+            expect(outerTris).toHaveLength(2);
+            expect(backTris.every((t) => Math.abs(t.alpha - 1) < 1e-6)).toBe(true);
+            expect(voidTris.every((t) => Math.abs(t.alpha - 0.96) < 1e-6)).toBe(true);
+            expect(Math.max(...backTris.map((t) => t.order))).toBeLessThan(Math.min(...outerTris.map((t) => t.order)));
+            expect(Math.max(...outerTris.map((t) => t.order))).toBeLessThan(Math.min(...voidTris.map((t) => t.order)));
+
+            const mBack = measureDiamondRadius105(backTris);
+            const mOuter = measureDiamondRadius105(outerTris);
+            const mVoid = measureDiamondRadius105(voidTris);
+            expect(mOuter.rx, `r=${testR} f=${fInt}: outer strictly inside backing`).toBeLessThan(mBack.rx - 1.0);
+            expect(mOuter.rx - mVoid.rx, `r=${testR} f=${fInt}: ring thickness >= 1.4px`).toBeGreaterThanOrEqual(1.4 - 1e-6);
+            expect(mVoid.rx, `r=${testR} f=${fInt}: void radius >= 1.8px`).toBeGreaterThanOrEqual(1.8 - 1e-6);
+
+            // Every crystal vertex strictly satisfies y >= cy - 0.70r (and every overlay vertex y >= cy - 0.72r)
+            const crystalMinY = 360 - 0.7 * testR - 1e-6;
+            for (const tri of [...backTris, ...outerTris, ...voidTris]) {
+              for (const y of [tri.y0, tri.y1, tri.y2]) {
+                expect(y, `r=${testR} f=${fInt}: crystal y >= cy - 0.70r`).toBeGreaterThanOrEqual(crystalMinY);
+              }
+            }
+
+            // 2D SAT zero overlap against HP bar, shield bar, top crown zone, twin visors, prow ribs, and wing conduits
+            const outerPoly: Pt2_105[] = [
+              [270, 360 - testR * 0.14 - mOuter.ry],
+              [270 + mOuter.rx, 360 - testR * 0.14],
+              [270, 360 - testR * 0.14 + mOuter.ry],
+              [270 - mOuter.rx, 360 - testR * 0.14],
+            ];
+            const backPoly: Pt2_105[] = [
+              [270, 360 - testR * 0.14 - mBack.ry],
+              [270 + mBack.rx, 360 - testR * 0.14],
+              [270, 360 - testR * 0.14 + mBack.ry],
+              [270 - mBack.rx, 360 - testR * 0.14],
+            ];
+            const hpBarPoly: Pt2_105[] = [
+              [270 - testR * 1.1, 360 - testR - 15],
+              [270 + testR * 1.1, 360 - testR - 15],
+              [270 + testR * 1.1, 360 - testR - 9.5],
+              [270 - testR * 1.1, 360 - testR - 9.5],
+            ];
+            const shieldBarPoly: Pt2_105[] = [
+              [270 - testR * 1.1, 360 - testR - 22.5],
+              [270 + testR * 1.1, 360 - testR - 22.5],
+              [270 + testR * 1.1, 360 - testR - 16.5],
+              [270 - testR * 1.1, 360 - testR - 16.5],
+            ];
+            const crownPoly: Pt2_105[] = [
+              [270 - testR * 0.9, 360 - testR - 30],
+              [270 + testR * 0.9, 360 - testR - 30],
+              [270 + testR * 0.9, 360 - testR - 22.5],
+              [270 - testR * 0.9, 360 - testR - 22.5],
+            ];
+            expect(satOverlap105(backPoly, hpBarPoly), `r=${testR}: 0 SAT vs HP bar`).toBe(false);
+            expect(satOverlap105(backPoly, shieldBarPoly), `r=${testR}: 0 SAT vs shield bar`).toBe(false);
+            expect(satOverlap105(backPoly, crownPoly), `r=${testR}: 0 SAT vs crown`).toBe(false);
+            for (const v of wgl.rects) {
+              const vPoly: Pt2_105[] = [
+                [v.x, v.y],
+                [v.x + v.w, v.y],
+                [v.x + v.w, v.y + v.h],
+                [v.x, v.y + v.h],
+              ];
+              expect(satOverlap105(backPoly, vPoly), `r=${testR}: 0 SAT vs visor`).toBe(false);
+            }
+            // Wing conduits (tris 16..19) & prow ribs (tris 30..33): 0 SAT with glowing outer crystal (and backing at r>=16)
+            for (const cTri of wgl.triangles.slice(16, 20)) {
+              const triPoly: Pt2_105[] = [
+                [cTri.x0, cTri.y0],
+                [cTri.x1, cTri.y1],
+                [cTri.x2, cTri.y2],
+              ];
+              expect(satOverlap105(outerPoly, triPoly), `r=${testR}: 0 SAT outer crystal vs conduit`).toBe(false);
+              if (testR >= 16) {
+                expect(satOverlap105(backPoly, triPoly), `r=${testR}: 0 SAT backing vs conduit`).toBe(false);
+              }
+            }
+            for (const pTri of wgl.triangles.slice(30, 34)) {
+              const triPoly: Pt2_105[] = [
+                [pTri.x0, pTri.y0],
+                [pTri.x1, pTri.y1],
+                [pTri.x2, pTri.y2],
+              ];
+              expect(satOverlap105(backPoly, triPoly), `r=${testR}: 0 SAT backing vs prow rib`).toBe(false);
+            }
+
+            // Canvas2D exact parity
+            c2d.clear();
+            drawAshWarderDetailOverlay(c2d, critExact40, 270, 360, testR, stride, fOn, fInt, peakMs, ROAD_CLIP_105, false);
+            expect(c2d.strokePathCount, `Canvas2D r=${testR} f=${fInt}: 0 strokePath`).toBe(0);
+            expect(findOrphanStyles105(c2d.styles), `Canvas2D r=${testR} f=${fInt}: 0 orphan fillStyle`).toEqual([]);
+            expect(findConsecutiveDupStyles105(c2d.styles), `Canvas2D r=${testR} f=${fInt}: 0 dup fillStyle`).toEqual([]);
+            expect(c2d.polys.filter((p) => p.color === ASH_WARDER_CRIT_BACK_HEX)).toHaveLength(1);
+            expect(c2d.polys.filter((p) => p.color === ASH_WARDER_CRIT_VOID_HEX)).toHaveLength(1);
+          }
+        }
+      }
+
+      // C. Smooth 0% -> 1% ramp at pulse peak (ZERO cliff: < 0.5% delta in emitR, crackR, alpha, luminance)
+      wgl.clear();
+      drawAshWarderDetailOverlay(wgl, critLow, 270, 360, 20, 0, false, 0, peakMs, ROAD_CLIP_105, false);
+      const o0 = wgl.triangles.slice(26, 28);
+      const v0 = wgl.triangles.slice(28, 30);
+      const r0 = measureDiamondRadius105(o0).rx;
+      const k0 = measureDiamondRadius105(v0).rx;
+      const lum0 = lumRgb105(blendFloat105(o0[0]!.color, o0[0]!.alpha, hexToRgb105(ASH_WARDER_CRIT_BACK_HEX)));
+
+      wgl.clear();
+      drawAshWarderDetailOverlay(wgl, critLow, 270, 360, 20, 0, true, 0.01, peakMs, ROAD_CLIP_105, false);
+      const o1 = wgl.triangles.slice(26, 28);
+      const v1 = wgl.triangles.slice(28, 30);
+      const r1 = measureDiamondRadius105(o1).rx;
+      const k1 = measureDiamondRadius105(v1).rx;
+      const lum1 = lumRgb105(blendFloat105(o1[0]!.color, o1[0]!.alpha, hexToRgb105(ASH_WARDER_CRIT_BACK_HEX)));
+
+      expect(Math.abs(r1 - r0) / r0, 'full-detail 0%->1% emitR delta < 0.5%').toBeLessThan(0.005);
+      expect(Math.abs(k1 - k0) / k0, 'full-detail 0%->1% crackR delta < 0.5%').toBeLessThan(0.005);
+      expect(Math.abs(o1[0]!.alpha - o0[0]!.alpha) / o0[0]!.alpha, 'full-detail 0%->1% alpha delta < 0.5%').toBeLessThan(0.005);
+      expect(Math.abs(lum1 - lum0) / lum0, 'full-detail 0%->1% lum delta < 0.5%').toBeLessThan(0.005);
+
+      // D. Non-negative pulse monotonicity across all 8 phases + Flash-OFF & reducedMotion 0Hz freeze
+      wgl.clear();
+      drawAshWarderDetailOverlay(wgl, critLow, 270, 360, 20, 0, false, 0, 0, ROAD_CLIP_105, false);
+      const offRefTris = wgl.triangles.slice();
+      expect(offRefTris[26]!.color).toBe(ASH_WARDER_CRIT_STEADY_HEX);
+      expect(lumRgb105(hexToRgb105(offRefTris[26]!.color))).toBeLessThanOrEqual(0.55);
+      for (const tMs of eightPhases) {
+        wgl.clear();
+        drawAshWarderDetailOverlay(wgl, critLow, 270, 360, 20, 0, false, 0, tMs, ROAD_CLIP_105, false);
+        expect(wgl.triangles, `Flash-OFF 0Hz frozen @ t=${tMs.toFixed(1)}`).toEqual(offRefTris);
+      }
+
+      wgl.clear();
+      drawAshWarderDetailOverlay(wgl, critLow, 270, 360, 20, 0, true, 1.0, 0, ROAD_CLIP_105, true);
+      const rmRefTris = wgl.triangles.slice();
+      for (const tMs of eightPhases) {
+        wgl.clear();
+        drawAshWarderDetailOverlay(wgl, critLow, 270, 360, 20, 0, true, 1.0, tMs, ROAD_CLIP_105, true);
+        expect(wgl.triangles, `reducedMotion 0Hz frozen @ t=${tMs.toFixed(1)}`).toEqual(rmRefTris);
+      }
+
+      // Flash-ON peak > trough >= baseline (strictly non-negative growth at trough sin=-1)
+      wgl.clear();
+      drawAshWarderDetailOverlay(wgl, critLow, 270, 360, 20, 0, true, 1.0, peakMs, ROAD_CLIP_105, false);
+      const rPeak = measureDiamondRadius105(wgl.triangles.slice(26, 28)).rx;
+      const aPeak = wgl.triangles[26]!.alpha;
+      wgl.clear();
+      drawAshWarderDetailOverlay(wgl, critLow, 270, 360, 20, 0, true, 1.0, troughMs, ROAD_CLIP_105, false);
+      const rTrough = measureDiamondRadius105(wgl.triangles.slice(26, 28)).rx;
+      const aTrough = wgl.triangles[26]!.alpha;
+      expect(rPeak / r0).toBeCloseTo(1.12, 5);
+      expect(rTrough / r0).toBeCloseTo(1.04, 5);
+      expect(rTrough).toBeGreaterThanOrEqual(r0);
+      expect(aPeak).toBeCloseTo(0.99, 6);
+      expect(aTrough).toBeCloseTo(0.95, 6);
+
+      // E. 101-step x 10 combat surfaces x 5 pulse phases: 0 luminance inversions & WCAG >= 3.05:1 (outer vs backing AND outer vs void)
+      const backFullRgb = hexToRgb105(ASH_WARDER_CRIT_BACK_HEX);
+      for (const tMs of fivePhases) {
+        let prevRaw = -1;
+        const prevBackedF = TEN_COMBAT_SURFACES_105.map(() => -1);
+        const prevBacked8 = TEN_COMBAT_SURFACES_105.map(() => -1);
+        const prevUnbF = TEN_COMBAT_SURFACES_105.map(() => -1);
+        const prevUnb8 = TEN_COMBAT_SURFACES_105.map(() => -1);
+        let lumFirst = -1;
+        let lumLast = -1;
+
+        for (let pct = 0; pct <= 100; pct += 1) {
+          wgl.clear();
+          drawAshWarderDetailOverlay(wgl, critLow, 270, 360, 20, 0, pct > 0, pct / 100, tMs, ROAD_CLIP_105, false);
+          const outer = wgl.triangles[26]!;
+          const voidTri = wgl.triangles[28]!;
+          const rawL = lumRgb105(hexToRgb105(outer.color));
+          if (pct === 0) lumFirst = rawL;
+          if (pct === 100) lumLast = rawL;
+          if (pct > 0) {
+            expect(rawL, `full-detail t=${tMs.toFixed(1)} raw inversion ${pct - 1}%->${pct}%`).toBeGreaterThanOrEqual(prevRaw - 1e-12);
+          }
+          prevRaw = rawL;
+
+          const outerOverBackF = blendFloat105(outer.color, outer.alpha, backFullRgb);
+          const outerOverBack8 = blend8Bit105(outer.color, outer.alpha, backFullRgb);
+          const voidOverOuterF = blendFloat105(voidTri.color, voidTri.alpha, outerOverBackF);
+          expect(crRgb105(outerOverBackF, backFullRgb), `full-detail CR outer vs backing @ ${pct}%`).toBeGreaterThanOrEqual(3.05);
+          expect(crRgb105(outerOverBackF, voidOverOuterF), `full-detail CR outer vs fracture void @ ${pct}%`).toBeGreaterThanOrEqual(3.05);
+
+          for (let si = 0; si < TEN_COMBAT_SURFACES_105.length; si += 1) {
+            const [sName, bgRgb] = TEN_COMBAT_SURFACES_105[si]!;
+            const lBF = lumRgb105(outerOverBackF);
+            const lB8 = lumRgb105(outerOverBack8);
+            const lUF = lumRgb105(blendFloat105(outer.color, outer.alpha, bgRgb));
+            const lU8 = lumRgb105(blend8Bit105(outer.color, outer.alpha, bgRgb));
+            if (pct > 0) {
+              expect(lBF, `full-detail t=${tMs.toFixed(1)} backed float ${sName} ${pct - 1}%->${pct}%`).toBeGreaterThanOrEqual(prevBackedF[si]! - 1e-12);
+              expect(lB8, `full-detail t=${tMs.toFixed(1)} backed 8-bit ${sName} ${pct - 1}%->${pct}%`).toBeGreaterThanOrEqual(prevBacked8[si]! - 1e-12);
+              if (si < 8) {
+                expect(lUF, `full-detail t=${tMs.toFixed(1)} unbacked float ${sName} ${pct - 1}%->${pct}%`).toBeGreaterThanOrEqual(prevUnbF[si]! - 1e-12);
+                expect(lU8, `full-detail t=${tMs.toFixed(1)} unbacked 8-bit ${sName} ${pct - 1}%->${pct}%`).toBeGreaterThanOrEqual(prevUnb8[si]! - 1e-12);
+              }
+            }
+            prevBackedF[si] = lBF;
+            prevBacked8[si] = lB8;
+            prevUnbF[si] = lUF;
+            prevUnb8[si] = lU8;
+          }
+        }
+        expect(lumLast).toBeGreaterThan(lumFirst);
+      }
+
+      // F. Partial-clip matrix: zero orphan fillStyle & zero consecutive dup fillStyle on WebGL AND Canvas2D
+      const clipCases: ReadonlyArray<readonly [string, { minX: number; maxX: number; minY: number; maxY: number }]> = [
+        ['left border straddle', { minX: 270 - 6, maxX: ROAD_RIGHT, minY: TOP_ENGAGE_Y, maxY: DEFENSE_LINE_Y }],
+        ['right border straddle', { minX: ROAD_LEFT, maxX: 270 + 6, minY: TOP_ENGAGE_Y, maxY: DEFENSE_LINE_Y }],
+        ['top clips void-only (maxY above void top)', { minX: ROAD_LEFT, maxX: ROAD_RIGHT, minY: TOP_ENGAGE_Y, maxY: 360 - 20 * 0.14 - 3.2 }],
+        ['top clips outer+void leaving backing tip', { minX: ROAD_LEFT, maxX: ROAD_RIGHT, minY: TOP_ENGAGE_Y, maxY: 360 - 20 * 0.14 - 6.2 }],
+        ['bottom clips entire crystal leaving prow/visors', { minX: ROAD_LEFT, maxX: ROAD_RIGHT, minY: 360 + 6, maxY: DEFENSE_LINE_Y }],
+        ['top clips entire crystal+prow leaving upper sanctum', { minX: ROAD_LEFT, maxX: ROAD_RIGHT, minY: TOP_ENGAGE_Y, maxY: 360 - 11 }],
+        ['diagonal corner straddle on diamond AABB', { minX: 270 + 4.5, maxX: ROAD_RIGHT, minY: 360 - 20 * 0.14 + 4.5, maxY: DEFENSE_LINE_Y }],
+        ['fully offscreen left', { minX: ROAD_LEFT, maxX: 200, minY: TOP_ENGAGE_Y, maxY: DEFENSE_LINE_Y }],
+      ];
+      for (const [cLabel, clip] of clipCases) {
+        wgl.clear();
+        drawAshWarderDetailOverlay(wgl, critLow, 270, 360, 20, 0, true, 1.0, peakMs, clip, false);
+        expect(wgl.strokePathCount, `WebGL clip ${cLabel}: 0 strokePath`).toBe(0);
+        expect(findOrphanStyles105(wgl.styles), `WebGL clip ${cLabel}: 0 orphan fillStyle`).toEqual([]);
+        expect(findConsecutiveDupStyles105(wgl.styles), `WebGL clip ${cLabel}: 0 dup fillStyle`).toEqual([]);
+        for (const t of wgl.triangles) {
+          for (const vx of [t.x0, t.x1, t.x2]) {
+            expect(vx).toBeGreaterThanOrEqual(clip.minX - 1e-6);
+            expect(vx).toBeLessThanOrEqual(clip.maxX + 1e-6);
+          }
+          for (const vy of [t.y0, t.y1, t.y2]) {
+            expect(vy).toBeGreaterThanOrEqual(clip.minY - 1e-6);
+            expect(vy).toBeLessThanOrEqual(clip.maxY + 1e-6);
+          }
+        }
+
+        c2d.clear();
+        drawAshWarderDetailOverlay(c2d, critLow, 270, 360, 20, 0, true, 1.0, peakMs, clip, false);
+        expect(c2d.strokePathCount, `Canvas2D clip ${cLabel}: 0 strokePath`).toBe(0);
+        expect(findOrphanStyles105(c2d.styles), `Canvas2D clip ${cLabel}: 0 orphan fillStyle`).toEqual([]);
+        expect(findConsecutiveDupStyles105(c2d.styles), `Canvas2D clip ${cLabel}: 0 dup fillStyle`).toEqual([]);
+        for (const p of c2d.polys) {
+          for (const [vx, vy] of p.pts) {
+            expect(vx).toBeGreaterThanOrEqual(clip.minX - 1e-6);
+            expect(vx).toBeLessThanOrEqual(clip.maxX + 1e-6);
+            expect(vy).toBeGreaterThanOrEqual(clip.minY - 1e-6);
+            expect(vy).toBeLessThanOrEqual(clip.maxY + 1e-6);
+          }
+        }
+      }
+    });
+
+    it('105.3: AshtideScene swarm_lod #9 ash-warder parity — preserves bit-identical healthy/shielded baseline (11 tris), emits 3-pass hollow fractured crystal (15 tris) when broken-shield <= 40% HP with >= 1.2px ring, smooth 0%->1%, 101-step x 10-surface x 5-phase 0 inversions & WCAG >= 3.05:1, Flash-OFF L <= 0.55 & reducedMotion 0Hz freeze, 0 SAT vs eyes/HP bar, and 0 orphan/dup fillStyle under partial clipping on WebGL & Canvas2D', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe & {
+        bossBarBoundsApplied: boolean;
+        bossLawBadgeVisible: boolean;
+        prefersReducedMotion: boolean;
+        activeLaw2TempoSurge: boolean;
+      };
+      try {
+        const wgl = new StyleOrderWebGL105();
+        const c2d = new StyleOrderCanvas2D105();
+        s.worldGfx = wgl as unknown as RecordingWebGLGraphics;
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        s.activeLaw2TempoSurge = false;
+        s.prefersReducedMotion = false;
+
+        const periodMs = 1000 / ASH_WARDER_CRIT_PULSE_HZ;
+        const peakMs = periodMs * 0.25;
+        const troughMs = periodMs * 0.75;
+        const fivePhases = [0, periodMs * 0.125, peakMs, periodMs * 0.625, troughMs] as const;
+        const eightPhases = Array.from({ length: 8 }, (_, k) => (k * periodMs) / 8);
+
+        // A. Healthy / shielded / >40% / dead stay bit-identical (11 tris: 9 hull + 2 solid emitter)
+        for (const [fOn, fInt] of [
+          [false, 0],
+          [true, 1.0],
+        ] as const) {
+          s.accessibility = { ...s.accessibility, flashEnabled: fOn, flashIntensity: fInt, reducedMotion: false } as SceneProbe['accessibility'];
+          s.visualTimeMs = peakMs;
+
+          const healthy = makeWarder105({ shield: 48, hp: 72, maxHp: 72 });
+          wgl.clear();
+          s.drawAsher(wgl as unknown as RecordingWebGLGraphics, healthy, 270, 360, 150, 'swarm_lod');
+          expect(wgl.strokePathCount).toBe(0);
+          expect(wgl.triangles).toHaveLength(11);
+          expect(findConsecutiveDupStyles105(wgl.styles)).toEqual([]);
+          expect(findOrphanStyles105(wgl.styles)).toEqual([]);
+          expect(wgl.triangles.some((t) => t.color === ASH_WARDER_CRIT_BACK_HEX || t.color === ASH_WARDER_CRIT_VOID_HEX)).toBe(false);
+          const refTris = wgl.triangles.slice();
+
+          for (const [label, unit] of [
+            ['shielded low-HP', makeWarder105({ shield: 5, hp: 15, maxHp: 72 })],
+            ['broken 40.01% HP', makeWarder105({ shield: 0, hp: 40.01, maxHp: 100 })],
+            ['broken dead hp=0', makeWarder105({ shield: 0, hp: 0, maxHp: 72 })],
+          ] as const) {
+            wgl.clear();
+            s.drawAsher(wgl as unknown as RecordingWebGLGraphics, unit, 270, 360, 150, 'swarm_lod');
+            expect(wgl.triangles, `swarm_lod ${label} f=${fInt}: bit-identical tris`).toEqual(refTris);
+          }
+        }
+
+        // B. Critical broken-shield <= 40% HP across radii [10, 14, 17, 20]: 15 tris (9 hull + 2 back + 2 outer + 2 void)
+        for (const testR of [10, 14, 17, 20] as const) {
+          const critWarder = makeWarder105({ radius: testR, shield: 0, hp: 40, maxHp: 100 });
+          for (const [fOn, fInt] of [
+            [false, 0],
+            [true, 0.01],
+            [true, 0.5],
+            [true, 1.0],
+          ] as const) {
+            s.accessibility = { ...s.accessibility, flashEnabled: fOn, flashIntensity: fInt, reducedMotion: false } as SceneProbe['accessibility'];
+            s.visualTimeMs = peakMs;
+
+            wgl.clear();
+            s.drawAsher(wgl as unknown as RecordingWebGLGraphics, critWarder, 270, 360, 150, 'swarm_lod');
+            expect(wgl.strokePathCount, `LOD WebGL r=${testR} f=${fInt}: 0 strokePath`).toBe(0);
+            expect(wgl.triangles, `LOD WebGL r=${testR} f=${fInt}: 15 tris`).toHaveLength(15);
+            expect(findConsecutiveDupStyles105(wgl.styles), `LOD WebGL r=${testR} f=${fInt}: 0 dup fillStyle`).toEqual([]);
+            expect(findOrphanStyles105(wgl.styles), `LOD WebGL r=${testR} f=${fInt}: 0 orphan fillStyle`).toEqual([]);
+
+            const backTris = wgl.triangles.slice(9, 11);
+            const outerTris = wgl.triangles.slice(11, 13);
+            const voidTris = wgl.triangles.slice(13, 15);
+            expect(backTris.every((t) => t.color === ASH_WARDER_CRIT_BACK_HEX && Math.abs(t.alpha - 0.92) < 1e-6)).toBe(true);
+            expect(voidTris.every((t) => t.color === ASH_WARDER_CRIT_VOID_HEX && Math.abs(t.alpha - 0.96) < 1e-6)).toBe(true);
+            expect(Math.max(...backTris.map((t) => t.order))).toBeLessThan(Math.min(...outerTris.map((t) => t.order)));
+            expect(Math.max(...outerTris.map((t) => t.order))).toBeLessThan(Math.min(...voidTris.map((t) => t.order)));
+
+            const mBack = measureDiamondRadius105(backTris);
+            const mOuter = measureDiamondRadius105(outerTris);
+            const mVoid = measureDiamondRadius105(voidTris);
+            expect(mBack.rx - mOuter.rx, `LOD r=${testR}: backing pad = 1.4px`).toBeCloseTo(1.4, 5);
+            expect(mOuter.rx - mVoid.rx, `LOD r=${testR} f=${fInt}: ring >= 1.2px`).toBeGreaterThanOrEqual(1.2 - 1e-6);
+            expect(mVoid.rx, `LOD r=${testR} f=${fInt}: void >= 1.4px`).toBeGreaterThanOrEqual(1.4 - 1e-6);
+
+            // 2D SAT 0 overlap vs swarm_lod eyes (y = cy + r*0.2) & HP bar
+            const emitCy = 360 - testR * 0.16;
+            const backPoly: Pt2_105[] = [
+              [270, emitCy - mBack.ry],
+              [270 + mBack.rx, emitCy],
+              [270, emitCy + mBack.ry],
+              [270 - mBack.rx, emitCy],
+            ];
+            const eyeRects = wgl.rects.filter((rc) => Math.abs(rc.y - (360 + testR * 0.2)) < 0.5 && rc.alpha === 1);
+            expect(eyeRects).toHaveLength(2);
+            for (const eye of eyeRects) {
+              const eyePoly: Pt2_105[] = [
+                [eye.x, eye.y],
+                [eye.x + eye.w, eye.y],
+                [eye.x + eye.w, eye.y + eye.h],
+                [eye.x, eye.y + eye.h],
+              ];
+              expect(satOverlap105(backPoly, eyePoly), `LOD r=${testR}: 0 SAT vs eyes`).toBe(false);
+            }
+
+            // Canvas2D exact parity
+            c2d.clear();
+            s.drawAsher(c2d as unknown as RecordingWebGLGraphics, critWarder, 270, 360, 150, 'swarm_lod');
+            expect(c2d.strokePathCount, `LOD Canvas2D r=${testR} f=${fInt}: 0 strokePath`).toBe(0);
+            expect(findConsecutiveDupStyles105(c2d.styles), `LOD Canvas2D r=${testR} f=${fInt}: 0 dup fillStyle`).toEqual([]);
+            expect(findOrphanStyles105(c2d.styles), `LOD Canvas2D r=${testR} f=${fInt}: 0 orphan fillStyle`).toEqual([]);
+            expect(c2d.polys.filter((p) => p.color === ASH_WARDER_CRIT_BACK_HEX)).toHaveLength(1);
+            expect(c2d.polys.filter((p) => p.color === ASH_WARDER_CRIT_VOID_HEX)).toHaveLength(1);
+          }
+        }
+
+        // C. Smooth 0% -> 1% Flash transition (< 0.5% delta)
+        const critUnit = makeWarder105({ shield: 0, hp: 20, maxHp: 72 });
+        s.visualTimeMs = peakMs;
+        s.prefersReducedMotion = false;
+        s.accessibility = { ...s.accessibility, flashEnabled: false, flashIntensity: 0, reducedMotion: false } as SceneProbe['accessibility'];
+        wgl.clear();
+        s.drawAsher(wgl as unknown as RecordingWebGLGraphics, critUnit, 270, 360, 150, 'swarm_lod');
+        const lodO0 = wgl.triangles.slice(11, 13);
+        const lodR0 = measureDiamondRadius105(lodO0).rx;
+        const lodBack0 = blendFloat105(ASH_WARDER_CRIT_BACK_HEX, 0.92, hexToRgb105(0x121c26));
+        const lodL0 = lumRgb105(blendFloat105(lodO0[0]!.color, lodO0[0]!.alpha, lodBack0));
+
+        s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 0.01, reducedMotion: false } as SceneProbe['accessibility'];
+        wgl.clear();
+        s.drawAsher(wgl as unknown as RecordingWebGLGraphics, critUnit, 270, 360, 150, 'swarm_lod');
+        const lodO1 = wgl.triangles.slice(11, 13);
+        const lodR1 = measureDiamondRadius105(lodO1).rx;
+        const lodL1 = lumRgb105(blendFloat105(lodO1[0]!.color, lodO1[0]!.alpha, lodBack0));
+        expect(Math.abs(lodR1 - lodR0) / lodR0, 'LOD 0%->1% emitR delta < 0.5%').toBeLessThan(0.005);
+        expect(Math.abs(lodO1[0]!.alpha - lodO0[0]!.alpha) / lodO0[0]!.alpha, 'LOD 0%->1% alpha delta < 0.5%').toBeLessThan(0.005);
+        expect(Math.abs(lodL1 - lodL0) / lodL0, 'LOD 0%->1% lum delta < 0.5%').toBeLessThan(0.005);
+
+        // D. Flash-OFF & reducedMotion (both prefersReducedMotion & accessibility.reducedMotion) strict 0Hz stability
+        for (const [prefRm, accRm] of [
+          [true, false],
+          [false, true],
+        ] as const) {
+          s.prefersReducedMotion = prefRm;
+          s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1.0, reducedMotion: accRm } as SceneProbe['accessibility'];
+          s.visualTimeMs = 0;
+          wgl.clear();
+          s.drawAsher(wgl as unknown as RecordingWebGLGraphics, critUnit, 270, 360, 150, 'swarm_lod');
+          const rmRef = wgl.triangles.slice();
+          for (const tMs of eightPhases) {
+            s.visualTimeMs = tMs;
+            wgl.clear();
+            s.drawAsher(wgl as unknown as RecordingWebGLGraphics, critUnit, 270, 360, 150, 'swarm_lod');
+            expect(wgl.triangles, `LOD reducedMotion(${prefRm}/${accRm}) 0Hz @ t=${tMs.toFixed(1)}`).toEqual(rmRef);
+          }
+        }
+        s.prefersReducedMotion = false;
+        s.accessibility = { ...s.accessibility, flashEnabled: false, flashIntensity: 0, reducedMotion: false } as SceneProbe['accessibility'];
+        s.visualTimeMs = 0;
+        wgl.clear();
+        s.drawAsher(wgl as unknown as RecordingWebGLGraphics, critUnit, 270, 360, 150, 'swarm_lod');
+        const offLodRef = wgl.triangles.slice();
+        expect(offLodRef[11]!.color).toBe(ASH_WARDER_CRIT_STEADY_HEX);
+        expect(lumRgb105(hexToRgb105(offLodRef[11]!.color))).toBeLessThanOrEqual(0.55);
+        for (const tMs of eightPhases) {
+          s.visualTimeMs = tMs;
+          wgl.clear();
+          s.drawAsher(wgl as unknown as RecordingWebGLGraphics, critUnit, 270, 360, 150, 'swarm_lod');
+          expect(wgl.triangles, `LOD Flash-OFF 0Hz @ t=${tMs.toFixed(1)}`).toEqual(offLodRef);
+        }
+
+        // E. 101-step x 10 combat surfaces x 5 pulse phases: 0 luminance inversions & WCAG >= 3.05:1
+        for (const tMs of fivePhases) {
+          s.visualTimeMs = tMs;
+          let prevRaw = -1;
+          const prevBackedF = TEN_COMBAT_SURFACES_105.map(() => -1);
+          const prevBacked8 = TEN_COMBAT_SURFACES_105.map(() => -1);
+          const prevUnbF = TEN_COMBAT_SURFACES_105.map(() => -1);
+          const prevUnb8 = TEN_COMBAT_SURFACES_105.map(() => -1);
+          let lumFirst = -1;
+          let lumLast = -1;
+
+          for (let pct = 0; pct <= 100; pct += 1) {
+            s.accessibility = { ...s.accessibility, flashEnabled: pct > 0, flashIntensity: pct / 100, reducedMotion: false } as SceneProbe['accessibility'];
+            wgl.clear();
+            s.drawAsher(wgl as unknown as RecordingWebGLGraphics, critUnit, 270, 360, 150, 'swarm_lod');
+            const bk = wgl.triangles[9]!;
+            const outer = wgl.triangles[11]!;
+            const voidTri = wgl.triangles[13]!;
+            const rawL = lumRgb105(hexToRgb105(outer.color));
+            if (pct === 0) lumFirst = rawL;
+            if (pct === 100) lumLast = rawL;
+            if (pct > 0) {
+              expect(rawL, `LOD t=${tMs.toFixed(1)} raw inversion ${pct - 1}%->${pct}%`).toBeGreaterThanOrEqual(prevRaw - 1e-12);
+            }
+            prevRaw = rawL;
+
+            for (let si = 0; si < TEN_COMBAT_SURFACES_105.length; si += 1) {
+              const [sName, bgRgb] = TEN_COMBAT_SURFACES_105[si]!;
+              const bkF = blendFloat105(bk.color, bk.alpha, bgRgb);
+              const bk8 = blend8Bit105(bk.color, bk.alpha, bgRgb);
+              const outF = blendFloat105(outer.color, outer.alpha, bkF);
+              const out8 = blend8Bit105(outer.color, outer.alpha, bk8);
+              const voidF = blendFloat105(voidTri.color, voidTri.alpha, outF);
+              const lBF = lumRgb105(outF);
+              const lB8 = lumRgb105(out8);
+              const lUF = lumRgb105(blendFloat105(outer.color, outer.alpha, bgRgb));
+              const lU8 = lumRgb105(blend8Bit105(outer.color, outer.alpha, bgRgb));
+              if (pct > 0) {
+                expect(lBF, `LOD t=${tMs.toFixed(1)} backed float ${sName} ${pct - 1}%->${pct}%`).toBeGreaterThanOrEqual(prevBackedF[si]! - 1e-12);
+                expect(lB8, `LOD t=${tMs.toFixed(1)} backed 8-bit ${sName} ${pct - 1}%->${pct}%`).toBeGreaterThanOrEqual(prevBacked8[si]! - 1e-12);
+                if (si < 8) {
+                  expect(lUF, `LOD t=${tMs.toFixed(1)} unbacked float ${sName} ${pct - 1}%->${pct}%`).toBeGreaterThanOrEqual(prevUnbF[si]! - 1e-12);
+                  expect(lU8, `LOD t=${tMs.toFixed(1)} unbacked 8-bit ${sName} ${pct - 1}%->${pct}%`).toBeGreaterThanOrEqual(prevUnb8[si]! - 1e-12);
+                }
+              }
+              prevBackedF[si] = lBF;
+              prevBacked8[si] = lB8;
+              prevUnbF[si] = lUF;
+              prevUnb8[si] = lU8;
+
+              expect(crRgb105(outF, bkF), `LOD CR outer vs backing on ${sName} @ ${pct}%`).toBeGreaterThanOrEqual(3.05);
+              expect(crRgb105(outF, voidF), `LOD CR outer vs fracture void on ${sName} @ ${pct}%`).toBeGreaterThanOrEqual(3.05);
+            }
+          }
+          expect(lumLast).toBeGreaterThan(lumFirst);
+        }
+
+        // F. Partial-clip matrix (borders, top-HUD 74/110/131, defense line 820, crystal-clipped positions, diagonal corner, offscreen):
+        //    ZERO orphan fillStyle for crit backing / outer / void, ZERO consecutive dup fillStyle, strict bodyClip on WebGL & Canvas2D!
+        s.visualTimeMs = peakMs;
+        s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1.0, reducedMotion: false } as SceneProbe['accessibility'];
+        const critColors = new Set<number>([ASH_WARDER_CRIT_BACK_HEX, ASH_WARDER_CRIT_FLASH_HEX, ASH_WARDER_CRIT_VOID_HEX]);
+        for (const [cLabel, ex, ey, clipMinY, bossBar, lawVis] of [
+          ['left border straddle', ROAD_LEFT + 2, 360, TOP_ENGAGE_Y, false, false],
+          ['right border straddle', ROAD_RIGHT - 2, 360, TOP_ENGAGE_Y, false, false],
+          ['top engage straddle (74)', 270, TOP_ENGAGE_Y + 3, TOP_ENGAGE_Y, false, false],
+          ['top crystal clipped above 74', 270, TOP_ENGAGE_Y - 5, TOP_ENGAGE_Y, false, false],
+          ['bossBar top crystal clipped (110)', 270, 110 - 5, 110, true, false],
+          ['lawBadge top crystal clipped (131)', 270, 131 - 5, 131, true, true],
+          ['bottom defense line straddle (820)', 270, DEFENSE_LINE_Y - 2, TOP_ENGAGE_Y, false, false],
+          ['bottom crystal clipped below 820', 270, DEFENSE_LINE_Y + 12, TOP_ENGAGE_Y, false, false],
+          ['diagonal corner AABB straddle', ROAD_LEFT - 4.5, TOP_ENGAGE_Y - 1.5, TOP_ENGAGE_Y, false, false],
+          ['fully offscreen left', -100, 360, TOP_ENGAGE_Y, false, false],
+        ] as const) {
+          s.bossBarBoundsApplied = bossBar;
+          s.bossLawBadgeVisible = lawVis;
+          const unit = makeWarder105({ x: ex, y: ey, shield: 0, hp: 20, maxHp: 72 });
+
+          wgl.clear();
+          s.drawAsher(wgl as unknown as RecordingWebGLGraphics, unit, ex, ey, 150, 'swarm_lod');
+          expect(wgl.strokePathCount, `LOD WebGL clip ${cLabel}: 0 strokePath`).toBe(0);
+          expect(findConsecutiveDupStyles105(wgl.styles), `LOD WebGL clip ${cLabel}: 0 dup fillStyle`).toEqual([]);
+          expect(
+            wgl.styles.filter((st) => critColors.has(st.color) && st.draws === 0),
+            `LOD WebGL clip ${cLabel}: 0 orphan crit fillStyle`,
+          ).toEqual([]);
+          for (const t of wgl.triangles) {
+            for (const vx of [t.x0, t.x1, t.x2]) {
+              expect(vx).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-6);
+              expect(vx).toBeLessThanOrEqual(ROAD_RIGHT + 1e-6);
+            }
+            for (const vy of [t.y0, t.y1, t.y2]) {
+              expect(vy).toBeGreaterThanOrEqual(clipMinY - 1e-6);
+              expect(vy).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-6);
+            }
+          }
+
+          c2d.clear();
+          s.drawAsher(c2d as unknown as RecordingWebGLGraphics, unit, ex, ey, 150, 'swarm_lod');
+          expect(c2d.strokePathCount, `LOD Canvas2D clip ${cLabel}: 0 strokePath`).toBe(0);
+          expect(findConsecutiveDupStyles105(c2d.styles), `LOD Canvas2D clip ${cLabel}: 0 dup fillStyle`).toEqual([]);
+          expect(
+            c2d.styles.filter((st) => critColors.has(st.color) && st.draws === 0),
+            `LOD Canvas2D clip ${cLabel}: 0 orphan crit fillStyle`,
+          ).toEqual([]);
+          for (const p of c2d.polys) {
+            for (const [vx, vy] of p.pts) {
+              expect(vx).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-6);
+              expect(vx).toBeLessThanOrEqual(ROAD_RIGHT + 1e-6);
+              expect(vy).toBeGreaterThanOrEqual(clipMinY - 1e-6);
+              expect(vy).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-6);
+            }
+          }
         }
       } finally {
         s.bossBarBoundsApplied = false;

@@ -2025,9 +2025,19 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       });
       sLaser.worldGfx.clear();
       sLaser.drawAsher(sLaser.worldGfx, veilBarrageAtWall, 270, defY, 1, 'elite');
-      // Backing laser rails (0x0b0e14) connect (startX, startY) -> (targetX, defY); startY must be clamped <= defY - 12
-      const laserRailOps = sLaser.worldGfx.ops.filter((o) => o.op === 'tri' && o.color === 0x0b0e14);
+      // Backing laser rails (0x0b0e14 @ BOSS_HIGH_CONTRAST_BACKING_ALPHA=0.92) connect (startX, startY) -> (targetX, defY); startY must be clamped <= defY - 12
+      // [Commit #89E] Wall-pinned Charge-Interrupt Progress Arc trough (0x0b0e14 @ 0.90) now flips upward above cy instead of clipping invisible below defY.
+      const laserRailOps = sLaser.worldGfx.ops.filter(
+        (o) =>
+          o.op === 'tri' &&
+          o.color === 0x0b0e14 &&
+          Math.abs(o.alpha - BOSS_HIGH_CONTRAST_BACKING_ALPHA) < 1e-4,
+      );
       expect(laserRailOps.length).toBe(6);
+      const flippedArcTroughOps = sLaser.worldGfx.ops.filter(
+        (o) => o.op === 'tri' && o.color === 0x0b0e14 && Math.abs(o.alpha - 0.9) < 1e-4,
+      );
+      expect(flippedArcTroughOps.length).toBe(32);
       for (const tri of laserRailOps) {
         const maxTriY = Math.max(tri.y!, tri.y1!, tri.y2!);
         const minTriY = Math.min(tri.y!, tri.y1!, tri.y2!);
@@ -12890,14 +12900,14 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         // Flash-OFF
         renderHudFrame(s, 20, boss, false, 0);
         expect(s.bossBarHpLabel.style.color, `${c.label} Flash-OFF color`).toBe(c.offHex);
-        expect(internals.lastBossBarHpColorKey, `${c.label} Flash-OFF key`).toBe((c.stateCode << 1) | 0);
+        expect(internals.lastBossBarHpColorKey, `${c.label} Flash-OFF key`).toBe((c.stateCode << 5) | 0);
         const offCr = wcagContrastRatio(parseCssHex(c.offHex), 0x0b0e14);
         expect(offCr, `${c.label} Flash-OFF WCAG AAA >= 8.0:1`).toBeGreaterThanOrEqual(8.0);
 
         // Flash-ON
         renderHudFrame(s, 20, boss, true, 1);
         expect(s.bossBarHpLabel.style.color, `${c.label} Flash-ON color`).toBe(c.onHex);
-        expect(internals.lastBossBarHpColorKey, `${c.label} Flash-ON key`).toBe((c.stateCode << 1) | 1);
+        expect(internals.lastBossBarHpColorKey, `${c.label} Flash-ON key`).toBe((c.stateCode << 5) | 20);
         const onCr = wcagContrastRatio(parseCssHex(c.onHex), 0x0b0e14);
         expect(onCr, `${c.label} Flash-ON WCAG AAA >= 8.0:1`).toBeGreaterThanOrEqual(8.0);
 
@@ -12929,25 +12939,25 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       boss.telegraphTicksLeft = 0;
       renderHudFrame(s, 20, boss, true, 1);
       expect(s.bossBarHpLabel.style.color).toBe('#f4efe6');
-      expect(internals.lastBossBarHpColorKey).toBe(1);
+      expect(internals.lastBossBarHpColorKey).toBe(20);
 
       boss.telegraphTicksLeft = 30;
       boss.entranceComplete = false;
       boss.y = 90;
       renderHudFrame(s, 20, boss, true, 1);
       expect(s.bossBarHpLabel.style.color).toBe('#f4efe6');
-      expect(internals.lastBossBarHpColorKey).toBe(1);
+      expect(internals.lastBossBarHpColorKey).toBe(20);
 
       // Clean cache reset to -1 on resetBossHudCache() & startNewRun()
       boss.entranceComplete = true;
       boss.y = 260;
       renderHudFrame(s, 20, boss, true, 1);
-      expect(internals.lastBossBarHpColorKey).toBe((1 << 1) | 1);
+      expect(internals.lastBossBarHpColorKey).toBe((1 << 5) | 20);
       internals.resetBossHudCache();
       expect(internals.lastBossBarHpColorKey).toBe(-1);
 
       renderHudFrame(s, 20, boss, true, 1);
-      expect(internals.lastBossBarHpColorKey).toBe((1 << 1) | 1);
+      expect(internals.lastBossBarHpColorKey).toBe((1 << 5) | 20);
       internals.startNewRun();
       expect(internals.lastBossBarHpColorKey).toBe(-1);
     });
@@ -16671,16 +16681,27 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         },
       ]) {
         let prevSubLum = -1;
+        let prevLabelLum = -1;
         for (const fi of FLASH_8_TIERS) {
           const { castOp, overlayOp } = renderBar(20, tc.boss, fi);
           expect(internals.lastBossBarTelegraphTagCode, `${tc.label} fi=${fi} code`).toBe(tc.expectedCode);
           expect(s.bossBarHpLabel.text, `${tc.label} fi=${fi} text`).toContain(tc.expectedTag);
-          const expectedCss = fi > 0 ? tc.labelOn : tc.labelOff;
-          expect(s.bossBarHpLabel.style.color, `${tc.label} fi=${fi} label CSS`).toBe(expectedCss);
+          const actualCss = s.bossBarHpLabel.style.color;
+          if (fi === 0) {
+            expect(actualCss, `${tc.label} fi=0 label CSS`).toBe(tc.labelOff);
+          } else if (fi === 1) {
+            expect(actualCss, `${tc.label} fi=1 label CSS`).toBe(tc.labelOn);
+          }
+          const actualLabelNum = hexCssToNum(actualCss);
           expect(
-            wcagContrastRatio(hexCssToNum(expectedCss), 0x161a22),
+            wcagContrastRatio(actualLabelNum, 0x161a22),
             `${tc.label} fi=${fi} label WCAG >= 7:1 on dark Boss bar`,
           ).toBeGreaterThanOrEqual(7.0);
+          const labelLum = relativeLuminance(actualLabelNum);
+          if (prevLabelLum >= 0) {
+            expect(labelLum, `${tc.label} fi=${fi} label luminance monotonic`).toBeGreaterThanOrEqual(prevLabelLum - 1e-6);
+          }
+          prevLabelLum = labelLum;
           expect(castOp, `${tc.label} fi=${fi} cast sub-track present`).toBeDefined();
           expect(overlayOp, `${tc.label} fi=${fi} 2px interrupt overlay present`).toBeDefined();
           const castBlended = blendOverBg(castOp!.color, castOp!.alpha, 0x0b0e14);

@@ -398,6 +398,31 @@ export class MetaProgressionStore {
     return false;
   }
 
+  private tryFollowUpBackupMirror(): boolean {
+    const nextTargetRaw = this.pendingBackupMirrorRaw;
+    if (
+      this.storage === null ||
+      this.readOnly ||
+      this.readError !== null ||
+      this.lastSaveResult.ok ||
+      this.lastSaveResult.primarySaved !== true ||
+      this.lastSaveResult.backupSaved !== false ||
+      nextTargetRaw === null ||
+      this.externalFutureVersion !== null ||
+      this.pendingMutations.length > 0 ||
+      this.pendingStorageHeal
+    ) {
+      return false;
+    }
+
+    const latestPair = readMetaSaveRawPair(this.storage);
+    if (!latestPair.ok || latestPair.primaryRaw !== nextTargetRaw) {
+      return false;
+    }
+
+    return this.tryMirrorBackupRaw(nextTargetRaw, latestPair.backupRaw, false);
+  }
+
   private performPrimaryHealWrite(commitImmediately: boolean): {
     readonly healed: boolean;
     readonly statusChanged: boolean;
@@ -451,7 +476,6 @@ export class MetaProgressionStore {
       rawPair.primaryRaw !== this.lastSyncedRaw ||
       rawPair.backupRaw !== this.lastSyncedBackupRaw
     ) {
-      const prevRevision = this.stateRevision;
       const sync = this.syncExternalStorage();
       let attemptedFlush = false;
       let flushedStatusChanged = false;
@@ -464,10 +488,21 @@ export class MetaProgressionStore {
       }
       let healed = false;
       let healStatusChanged = false;
+      let attemptedPrimaryHeal = false;
       if (!attemptedFlush && sync.storageError === undefined && this.pendingPrimaryHeal) {
+        attemptedPrimaryHeal = true;
         const healOutcome = this.performPrimaryHealWrite(false);
         healed = healOutcome.healed;
         healStatusChanged = healOutcome.statusChanged;
+      }
+      if (
+        !attemptedFlush &&
+        !attemptedPrimaryHeal &&
+        !healed &&
+        !this.pendingPrimaryHeal &&
+        sync.storageError === undefined
+      ) {
+        healed = this.tryFollowUpBackupMirror();
       }
       if (
         sync.synced ||
@@ -478,7 +513,13 @@ export class MetaProgressionStore {
       ) {
         this.commitSyncedStateOnly();
       }
-      return sync.synced || healed || this.stateRevision !== prevRevision;
+      const flushedOk = attemptedFlush && this.lastSaveResult.ok;
+      return (
+        sync.synced ||
+        healed ||
+        flushedOk ||
+        (sync.saveStatusChanged === true && this.lastSaveResult.ok)
+      );
     }
 
     return this.performPrimaryHealWrite(true).healed;
@@ -527,7 +568,6 @@ export class MetaProgressionStore {
     const rawPrimary = rawPair.primaryRaw;
     const rawBackup = rawPair.backupRaw;
     if (rawPrimary !== targetRaw) {
-      const prevRevision = this.stateRevision;
       const sync = this.syncExternalStorage();
       let attemptedFlush = false;
       let flushedStatusChanged = false;
@@ -547,27 +587,14 @@ export class MetaProgressionStore {
         mirrored = healOutcome.healed;
         healStatusChanged = healOutcome.statusChanged;
       }
-      const nextTargetRaw = this.pendingBackupMirrorRaw;
       if (
         !attemptedFlush &&
         !attemptedPrimaryHeal &&
         !mirrored &&
         !this.pendingPrimaryHeal &&
-        sync.storageError === undefined &&
-        !this.readOnly &&
-        this.readError === null &&
-        !this.lastSaveResult.ok &&
-        this.lastSaveResult.primarySaved === true &&
-        this.lastSaveResult.backupSaved === false &&
-        nextTargetRaw !== null &&
-        this.externalFutureVersion === null &&
-        this.pendingMutations.length === 0 &&
-        !this.pendingStorageHeal
+        sync.storageError === undefined
       ) {
-        const latestPair = readMetaSaveRawPair(this.storage);
-        if (latestPair.ok && latestPair.primaryRaw === nextTargetRaw) {
-          mirrored = this.tryMirrorBackupRaw(nextTargetRaw, latestPair.backupRaw, false);
-        }
+        mirrored = this.tryFollowUpBackupMirror();
       }
       if (
         sync.synced ||
@@ -578,7 +605,13 @@ export class MetaProgressionStore {
       ) {
         this.commitSyncedStateOnly();
       }
-      return sync.synced || mirrored || this.stateRevision !== prevRevision;
+      const flushedOk = attemptedFlush && this.lastSaveResult.ok;
+      return (
+        sync.synced ||
+        mirrored ||
+        flushedOk ||
+        (sync.saveStatusChanged === true && this.lastSaveResult.ok)
+      );
     }
 
     return this.tryMirrorBackupRaw(targetRaw, rawBackup, true);

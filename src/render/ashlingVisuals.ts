@@ -88,6 +88,12 @@ export const ASH_WARDER_FLASH_MACRO_STEPS = 20;
 const ASH_WARDER_LOW_ALPHA_FLASH_MACRO_STEPS = 4;
 export const ASH_WARDER_STEADY_CREST_HEX = 0x74cfc4;
 export const ASH_WARDER_FLASH_CREST_HEX = 0xccfbf1;
+export const ASH_WARDER_CRIT_HP_RATIO = 0.4;
+export const ASH_WARDER_CRIT_PULSE_HZ = 1.85;
+export const ASH_WARDER_CRIT_BACK_HEX = 0x101c24;
+export const ASH_WARDER_CRIT_VOID_HEX = 0x0d151d;
+export const ASH_WARDER_CRIT_STEADY_HEX = 0x38c9bc;
+export const ASH_WARDER_CRIT_FLASH_HEX = 0x99f6e4;
 export const MAX_AURA_COLLAPSE_BURSTS = 6;
 export const AURA_COLLAPSE_LIFE_MS = 280;
 /**
@@ -1533,7 +1539,7 @@ function fillStyledClippedRectFast(
   return true;
 }
 
-function fillStyledQuadFast(
+export function fillStyledQuadFast(
   g: AshlingVisualGraphicsLike,
   x0: number,
   y0: number,
@@ -3871,7 +3877,7 @@ export function drawScorchHexerDetailOverlay(
   if (approach > 0) {
     const approachPulse =
       effFlash > 0 && !reducedMotion
-        ? Math.sin(timeSec * TWO_PI * SCORCH_HEXER_APPROACH_PULSE_HZ)
+        ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * SCORCH_HEXER_APPROACH_PULSE_HZ)
         : 0;
     const pipPulseScale = 1 + 0.06 * approachPulse * effFlash;
     pipY = cy + r * (1.28 + 0.12 * (1 - approach));
@@ -5309,20 +5315,107 @@ export function drawAshWarderBulwarkField(
 }
 
 /**
+ * Pure read-only predicate for `#9 ash-warder` Broken-Shield Critical Aura-Instability telegraph:
+ * returns `true` iff the Warder's front shield is broken (`shield <= 0`) AND its remaining HP is
+ * critically low (`0 < hp / maxHp <= 0.40`). Fails closed (`false`) for shielded, healthy
+ * (`hp / maxHp > 0.40`), dead (`hp <= 0`), non-`ash-warder`, bare (missing `hp`/`maxHp`), or
+ * non-finite snapshots so healthy/baseline rendering stays 100% bit-for-bit identical.
+ */
+export function isAshWarderCriticalAuraUnstable(
+  asher: Pick<AshlingVisualSnapshot, 'shield' | 'hp' | 'maxHp'> & { readonly kind?: string },
+): boolean {
+  if (asher.kind !== undefined && asher.kind !== 'ash-warder') {
+    return false;
+  }
+  const hp = asher.hp;
+  const maxHp = asher.maxHp;
+  if (
+    hp === undefined ||
+    maxHp === undefined ||
+    !Number.isFinite(hp) ||
+    !Number.isFinite(maxHp) ||
+    maxHp <= 0 ||
+    hp <= 0
+  ) {
+    return false;
+  }
+  if (!Number.isFinite(asher.shield) || asher.shield > 0) {
+    return false;
+  }
+  return hp / maxHp <= ASH_WARDER_CRIT_HP_RATIO;
+}
+
+function fillStyledThickSegmentFast(
+  g: AshlingVisualGraphicsLike,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  width: number,
+  color: number,
+  alpha: number,
+  clipBounds: TurretClipBounds | undefined,
+  alreadyStyled: boolean,
+): boolean {
+  if (
+    !Number.isFinite(x0) ||
+    !Number.isFinite(y0) ||
+    !Number.isFinite(x1) ||
+    !Number.isFinite(y1) ||
+    !Number.isFinite(width) ||
+    width <= 0 ||
+    !Number.isFinite(alpha) ||
+    alpha <= 0
+  ) {
+    return false;
+  }
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const lenSq = dx * dx + dy * dy;
+  if (!(lenSq > 1e-9)) {
+    return false;
+  }
+  const invLen = (width * 0.5) / Math.sqrt(lenSq);
+  const nx = -dy * invLen;
+  const ny = dx * invLen;
+  return fillStyledQuadFast(
+    g,
+    x0 + nx,
+    y0 + ny,
+    x1 + nx,
+    y1 + ny,
+    x1 - nx,
+    y1 - ny,
+    x0 - nx,
+    y0 - ny,
+    color,
+    alpha,
+    clipBounds,
+    alreadyStyled,
+  );
+}
+
+/**
  * Draws full-detail Ash-Warder (#9) beacon-altar overlay:
  * - Recessed dark slate-teal sanctum plate (4 tris)
  * - Twin lateral wing antenna pylons extending to ±1.28r with glowing teal outer blades,
- *   horizontal core conduits, and mint-teal tip diamonds (16 tris)
- * - Central floating diamond beacon crystal (`0x74cfc4 -> 0xccfbf1`, 1.35 Hz pulse, time-invariant steady
- *   at Flash-OFF, 4 tris including dark backing)
+ *   horizontal core conduits, and mint-teal tip diamonds (20 tris including backing)
+ * - Central floating diamond beacon crystal:
+ *   - Healthy / shielded / >40% HP: solid mint-teal diamond (`0x74cfc4 -> 0xccfbf1`, 1.35 Hz pulse,
+ *     4 tris including dark backing, 32 total overlay tris)
+ *   - Broken-shield critical (`shield <= 0 && 0 < hp / maxHp <= 0.40`): hollowed/fractured pulsing
+ *     cyan-teal crystal (`◆ -> ◇`, `0x38c9bc -> 0x99f6e4`, 1.85 Hz < 2.0 Hz non-negative pulse,
+ *     steady `L <= 0.55` at Flash-OFF, `0 Hz` under `reducedMotion`, 6 tris: Pass-1 `0x101c24@1.0`
+ *     backing + Pass-2 outer crystal + Pass-3 `0x0d151d@0.96` fracture void, 34 total overlay tris)
  * - Lower prow altar chevron ribs (4 tris)
- * - Clipped twin teal ocular visors (`fillClippedRectFast`, 4 rects / 0 tris)
- * Total: 28 tris (<= 34), EVERY emitted vertex strictly satisfies `y >= cy - 0.72 * r`,
- * zero strokePath, zero allocations, WCAG >= 3.0:1 vs hull & asphalt, monotonic 0/25/50/100%.
+ * - Clipped twin teal ocular visors (`fillStyledClippedRectFast`, 4 rects / 0 tris)
+ * Total: 32 tris healthy / 34 tris critical (<= 34), EVERY emitted crystal vertex strictly satisfies
+ * `y >= cy - 0.70 * r`, zero strokePath, zero allocations, zero orphan/duplicate fillStyle under
+ * partial clipping, WCAG >= 3.05:1 vs backing & fracture void, monotonic 0%..100%.
  */
 export function drawAshWarderDetailOverlay(
   g: AshlingVisualGraphicsLike,
-  _asher: AshlingVisualSnapshot,
+  asher: AshlingVisualSnapshot,
   cx: number,
   cy: number,
   r: number,
@@ -5361,6 +5454,7 @@ export function drawAshWarderDetailOverlay(
     effFlash > 0 && !reducedMotion
       ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * ASH_WARDER_AURA_PULSE_HZ)
       : 0;
+  const isCriticalUnstable = isAshWarderCriticalAuraUnstable(asher);
 
   const wingTealColor =
     qWarderFlash > 0
@@ -5386,8 +5480,7 @@ export function drawAshWarderDetailOverlay(
   POLY_SCRATCH[9] = cy + r * 0.24;
   POLY_SCRATCH[10] = cx - r * 0.54;
   POLY_SCRATCH[11] = cy - r * 0.24;
-  g.fillStyle(0x16222d, 0.96);
-  fillConvexPolyFast(g, POLY_SCRATCH, 6, clipBounds);
+  fillStyledConvexPolyFast(g, POLY_SCRATCH, 6, 0x16222d, 0.96, clipBounds, false);
 
   // 2. Twin lateral wing antenna pylons extending to ±(1.26r + 2.4) (4 fin + 4 tipBack + 4 blades + 4 conduits + 4 tips = 20 tris)
   const tipR = Math.min(r * 0.2, Math.max(2.2, r * 0.13));
@@ -5396,47 +5489,59 @@ export function drawAshWarderDetailOverlay(
   const rightTipY = cy - r * 0.04 + wingSway;
   const leftTipX = cx - r * 1.24;
   const leftTipY = cy - r * 0.04 - wingSway;
-  g.fillStyle(0x16222d, 0.98);
+  let wingFinStyled = false;
   // Right dark-steel wing fin backing (widened +2.4px outer to enclose 2.2px teal blade with zero overhang)
-  fillQuadFast(
-    g,
-    cx + r * 0.78,
-    cy - r * 0.36 + wingSway,
-    cx + r * 1.26 + 2.4,
-    cy - r * 0.22 - 1.2 + wingSway,
-    cx + r * 1.16 + 2.4,
-    cy + r * 0.26 + 1.4 + wingSway,
-    cx + r * 0.72,
-    cy + r * 0.32 + wingSway,
-    clipBounds,
-  );
+  wingFinStyled =
+    fillStyledQuadFast(
+      g,
+      cx + r * 0.78,
+      cy - r * 0.36 + wingSway,
+      cx + r * 1.26 + 2.4,
+      cy - r * 0.22 - 1.2 + wingSway,
+      cx + r * 1.16 + 2.4,
+      cy + r * 0.26 + 1.4 + wingSway,
+      cx + r * 0.72,
+      cy + r * 0.32 + wingSway,
+      0x16222d,
+      0.98,
+      clipBounds,
+      wingFinStyled,
+    ) || wingFinStyled;
   // Left dark-steel wing fin backing
-  fillQuadFast(
-    g,
-    cx - r * 0.78,
-    cy - r * 0.36 - wingSway,
-    cx - r * 0.72,
-    cy + r * 0.32 - wingSway,
-    cx - r * 1.16 - 2.4,
-    cy + r * 0.26 + 1.4 - wingSway,
-    cx - r * 1.26 - 2.4,
-    cy - r * 0.22 - 1.2 - wingSway,
-    clipBounds,
-  );
-  // Pass-1 dark backing diamonds behind wing-tip emitters (0 extra fillStyle calls; total overlay 32 <= 34 tris)
-  fillQuadFast(
-    g,
-    rightTipX,
-    rightTipY - tipBackR,
-    rightTipX + tipBackR,
-    rightTipY,
-    rightTipX,
-    rightTipY + tipBackR,
-    rightTipX - tipBackR,
-    rightTipY,
-    clipBounds,
-  );
-  fillQuadFast(
+  wingFinStyled =
+    fillStyledQuadFast(
+      g,
+      cx - r * 0.78,
+      cy - r * 0.36 - wingSway,
+      cx - r * 0.72,
+      cy + r * 0.32 - wingSway,
+      cx - r * 1.16 - 2.4,
+      cy + r * 0.26 + 1.4 - wingSway,
+      cx - r * 1.26 - 2.4,
+      cy - r * 0.22 - 1.2 - wingSway,
+      0x16222d,
+      0.98,
+      clipBounds,
+      wingFinStyled,
+    ) || wingFinStyled;
+  // Pass-1 dark backing diamonds behind wing-tip emitters (0 extra fillStyle calls; total overlay 32 healthy / 34 critical <= 34 tris)
+  wingFinStyled =
+    fillStyledQuadFast(
+      g,
+      rightTipX,
+      rightTipY - tipBackR,
+      rightTipX + tipBackR,
+      rightTipY,
+      rightTipX,
+      rightTipY + tipBackR,
+      rightTipX - tipBackR,
+      rightTipY,
+      0x16222d,
+      0.98,
+      clipBounds,
+      wingFinStyled,
+    ) || wingFinStyled;
+  fillStyledQuadFast(
     g,
     leftTipX,
     leftTipY - tipBackR,
@@ -5446,17 +5551,16 @@ export function drawAshWarderDetailOverlay(
     leftTipY + tipBackR,
     leftTipX - tipBackR,
     leftTipY,
+    0x16222d,
+    0.98,
     clipBounds,
+    wingFinStyled,
   );
 
-  // Glowing teal outer wing antenna blades & horizontal conduits (batched fillStyle: 4 -> 1; lazy Canvas2D 0 phantom fillStyle; 8 tris)
-  const warderFastTri = isFastTriangleGraphics(g);
-  let wingTealStyled = warderFastTri;
-  if (wingTealStyled) {
-    g.fillStyle(wingTealColor, wingTealAlpha);
-  }
+  // Glowing teal outer wing antenna blades & horizontal conduits (batched lazy fillStyle: 4 -> 1; 0 orphan fillStyle; 8 tris)
+  let wingTealStyled = false;
   wingTealStyled =
-    fillThickLineFast(
+    fillStyledThickSegmentFast(
       g,
       cx + r * 1.26,
       cy - r * 0.2 + wingSway,
@@ -5469,7 +5573,7 @@ export function drawAshWarderDetailOverlay(
       wingTealStyled,
     ) || wingTealStyled;
   wingTealStyled =
-    fillThickLineFast(
+    fillStyledThickSegmentFast(
       g,
       cx - r * 1.26,
       cy - r * 0.2 - wingSway,
@@ -5484,7 +5588,7 @@ export function drawAshWarderDetailOverlay(
 
   // Horizontal antenna conduits linking wings to central altar core (4 tris)
   wingTealStyled =
-    fillThickLineFast(
+    fillStyledThickSegmentFast(
       g,
       cx + r * 0.42,
       cy - r * 0.14,
@@ -5496,85 +5600,178 @@ export function drawAshWarderDetailOverlay(
       clipBounds,
       wingTealStyled,
     ) || wingTealStyled;
-  fillThickLineFast(
-    g,
-    cx - r * 0.42,
-    cy - r * 0.14,
-    cx - r * 1.18,
-    cy - r * 0.06 - wingSway,
-    1.8,
-    wingTealColor,
-    wingTealAlpha,
-    clipBounds,
-    wingTealStyled,
-  );
+  wingTealStyled =
+    fillStyledThickSegmentFast(
+      g,
+      cx - r * 0.42,
+      cy - r * 0.14,
+      cx - r * 1.18,
+      cy - r * 0.06 - wingSway,
+      1.8,
+      wingTealColor,
+      wingTealAlpha,
+      clipBounds,
+      wingTealStyled,
+    ) || wingTealStyled;
+  let lastStyleWasWingTeal = wingTealStyled;
 
   // Glowing wing-tip emitter diamonds at ±1.24r (4 tris)
-  g.fillStyle(crystalColor, wingTealAlpha);
-  fillQuadFast(
-    g,
-    rightTipX,
-    rightTipY - tipR,
-    rightTipX + tipR,
-    rightTipY,
-    rightTipX,
-    rightTipY + tipR,
-    rightTipX - tipR,
-    rightTipY,
-    clipBounds,
-  );
-  fillQuadFast(
-    g,
-    leftTipX,
-    leftTipY - tipR,
-    leftTipX + tipR,
-    leftTipY,
-    leftTipX,
-    leftTipY + tipR,
-    leftTipX - tipR,
-    leftTipY,
-    clipBounds,
-  );
-
-  // 3. Central floating diamond beacon crystal at (cx, cy - r * 0.14) (4 tris; strictly y >= cy - 0.70r)
-  const emitCy = cy - r * 0.14;
-  const pulseScale = 1 + (0.04 + 0.07 * pulse01) * effFlash;
-  const emitR = Math.min(r * 0.36, Math.max(3.6, r * 0.25)) * pulseScale;
-  const backR = Math.min(emitR + 2.2, r * 0.56);
-  g.fillStyle(0x243442, 1);
-  fillQuadFast(
-    g,
-    cx,
-    emitCy - backR,
-    cx + backR,
-    emitCy,
-    cx,
-    emitCy + backR,
-    cx - backR,
-    emitCy,
-    clipBounds,
-  );
-  g.fillStyle(crystalColor, crystalAlpha);
-  fillQuadFast(
-    g,
-    cx,
-    emitCy - emitR,
-    cx + emitR,
-    emitCy,
-    cx,
-    emitCy + emitR,
-    cx - emitR,
-    emitCy,
-    clipBounds,
-  );
-
-  // 4. Lower prow altar chevron ribs (batched fillStyle: 2 -> 1; lazy Canvas2D 0 phantom fillStyle; 4 tris)
-  let prowRibStyled = warderFastTri;
-  if (prowRibStyled) {
-    g.fillStyle(wingTealColor, wingTealAlpha);
+  let wingTipStyled = false;
+  wingTipStyled =
+    fillStyledQuadFast(
+      g,
+      rightTipX,
+      rightTipY - tipR,
+      rightTipX + tipR,
+      rightTipY,
+      rightTipX,
+      rightTipY + tipR,
+      rightTipX - tipR,
+      rightTipY,
+      crystalColor,
+      wingTealAlpha,
+      clipBounds,
+      wingTipStyled,
+    ) || wingTipStyled;
+  wingTipStyled =
+    fillStyledQuadFast(
+      g,
+      leftTipX,
+      leftTipY - tipR,
+      leftTipX + tipR,
+      leftTipY,
+      leftTipX,
+      leftTipY + tipR,
+      leftTipX - tipR,
+      leftTipY,
+      crystalColor,
+      wingTealAlpha,
+      clipBounds,
+      wingTipStyled,
+    ) || wingTipStyled;
+  if (wingTipStyled) {
+    lastStyleWasWingTeal = false;
   }
+
+  // 3. Central floating diamond beacon crystal at (cx, cy - r * 0.14) (4 tris healthy / 6 tris critical; strictly y >= cy - 0.70r)
+  const emitCy = cy - r * 0.14;
+  let crystalDrewAny = false;
+  if (isCriticalUnstable) {
+    const critPulse01 =
+      effFlash > 0 && !reducedMotion
+        ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * ASH_WARDER_CRIT_PULSE_HZ)
+        : 0;
+    const critOuterColor =
+      effFlash > 0
+        ? lerpColorHex(ASH_WARDER_CRIT_STEADY_HEX, ASH_WARDER_CRIT_FLASH_HEX, effFlash)
+        : ASH_WARDER_CRIT_STEADY_HEX;
+    const critOuterAlpha = clamp(0.9 + (0.05 + 0.04 * critPulse01) * effFlash, 0.9, 0.99);
+    const critEmitR =
+      Math.min(r * 0.36, Math.max(3.6, r * 0.25)) *
+      (1 + (0.04 + 0.08 * critPulse01) * effFlash);
+    const backR = Math.min(critEmitR + 2.2, r * 0.56);
+    const crackR = Math.min(
+      critEmitR - 1.4,
+      Math.max(1.8, critEmitR * (0.44 + 0.06 * critPulse01 * effFlash)),
+    );
+    // Pass-1 dark backing diamond (2 tris)
+    crystalDrewAny =
+      fillStyledQuadFast(
+        g,
+        cx,
+        emitCy - backR,
+        cx + backR,
+        emitCy,
+        cx,
+        emitCy + backR,
+        cx - backR,
+        emitCy,
+        ASH_WARDER_CRIT_BACK_HEX,
+        1,
+        clipBounds,
+        false,
+      ) || crystalDrewAny;
+    // Pass-2 outer glowing fractured cyan-teal crystal (2 tris)
+    crystalDrewAny =
+      fillStyledQuadFast(
+        g,
+        cx,
+        emitCy - critEmitR,
+        cx + critEmitR,
+        emitCy,
+        cx,
+        emitCy + critEmitR,
+        cx - critEmitR,
+        emitCy,
+        critOuterColor,
+        critOuterAlpha,
+        clipBounds,
+        false,
+      ) || crystalDrewAny;
+    // Pass-3 inner dark-obsidian stress-fracture void diamond (◆ -> ◇; 2 tris)
+    if (crackR > 0) {
+      crystalDrewAny =
+        fillStyledQuadFast(
+          g,
+          cx,
+          emitCy - crackR,
+          cx + crackR,
+          emitCy,
+          cx,
+          emitCy + crackR,
+          cx - crackR,
+          emitCy,
+          ASH_WARDER_CRIT_VOID_HEX,
+          0.96,
+          clipBounds,
+          false,
+        ) || crystalDrewAny;
+    }
+  } else {
+    const pulseScale = 1 + (0.04 + 0.07 * pulse01) * effFlash;
+    const emitR = Math.min(r * 0.36, Math.max(3.6, r * 0.25)) * pulseScale;
+    const backR = Math.min(emitR + 2.2, r * 0.56);
+    crystalDrewAny =
+      fillStyledQuadFast(
+        g,
+        cx,
+        emitCy - backR,
+        cx + backR,
+        emitCy,
+        cx,
+        emitCy + backR,
+        cx - backR,
+        emitCy,
+        0x243442,
+        1,
+        clipBounds,
+        false,
+      ) || crystalDrewAny;
+    crystalDrewAny =
+      fillStyledQuadFast(
+        g,
+        cx,
+        emitCy - emitR,
+        cx + emitR,
+        emitCy,
+        cx,
+        emitCy + emitR,
+        cx - emitR,
+        emitCy,
+        crystalColor,
+        crystalAlpha,
+        clipBounds,
+        false,
+      ) || crystalDrewAny;
+  }
+  if (crystalDrewAny) {
+    lastStyleWasWingTeal = false;
+  }
+
+  // 4. Lower prow altar chevron ribs (batched lazy fillStyle: 2 -> 1; 0 orphan/dup fillStyle; 4 tris)
+  let prowRibStyled = lastStyleWasWingTeal;
   prowRibStyled =
-    fillThickLineFast(
+    fillStyledThickSegmentFast(
       g,
       cx - r * 0.64,
       cy + r * 0.46,
@@ -5586,7 +5783,7 @@ export function drawAshWarderDetailOverlay(
       clipBounds,
       prowRibStyled,
     ) || prowRibStyled;
-  fillThickLineFast(
+  fillStyledThickSegmentFast(
     g,
     cx + r * 0.64,
     cy + r * 0.46,
@@ -5610,12 +5807,54 @@ export function drawAshWarderDetailOverlay(
   const visorH = Math.max(3.5, r * 0.18);
   const innerW = r * 0.14;
   const innerH = Math.max(1.8, r * 0.08);
-  g.fillStyle(visorOuterColor, visorOuterAlpha);
-  fillClippedRectFast(g, cx - r * 0.46, cy + r * 0.32, visorW, visorH, clipBounds);
-  fillClippedRectFast(g, cx + r * 0.12, cy + r * 0.32, visorW, visorH, clipBounds);
-  g.fillStyle(visorInnerColor, visorInnerAlpha);
-  fillClippedRectFast(g, cx - r * 0.36, cy + r * 0.36, innerW, innerH, clipBounds);
-  fillClippedRectFast(g, cx + r * 0.22, cy + r * 0.36, innerW, innerH, clipBounds);
+  let visorOuterStyled = false;
+  visorOuterStyled =
+    fillStyledClippedRectFast(
+      g,
+      cx - r * 0.46,
+      cy + r * 0.32,
+      visorW,
+      visorH,
+      visorOuterColor,
+      visorOuterAlpha,
+      clipBounds,
+      visorOuterStyled,
+    ) || visorOuterStyled;
+  fillStyledClippedRectFast(
+    g,
+    cx + r * 0.12,
+    cy + r * 0.32,
+    visorW,
+    visorH,
+    visorOuterColor,
+    visorOuterAlpha,
+    clipBounds,
+    visorOuterStyled,
+  );
+  let visorInnerStyled = false;
+  visorInnerStyled =
+    fillStyledClippedRectFast(
+      g,
+      cx - r * 0.36,
+      cy + r * 0.36,
+      innerW,
+      innerH,
+      visorInnerColor,
+      visorInnerAlpha,
+      clipBounds,
+      visorInnerStyled,
+    ) || visorInnerStyled;
+  fillStyledClippedRectFast(
+    g,
+    cx + r * 0.22,
+    cy + r * 0.36,
+    innerW,
+    innerH,
+    visorInnerColor,
+    visorInnerAlpha,
+    clipBounds,
+    visorInnerStyled,
+  );
 }
 
 interface MutableAuraCollapseSlot {

@@ -715,28 +715,48 @@ export function buildPerfByTide(
   peakConcurrentByTide: Readonly<Record<string, number>> | undefined,
 ): Record<string, TidePerfSlice> {
   const perfByTide: Record<string, TidePerfSlice> = {};
-  const tideKeys = Array.from(
-    new Set([
-      ...Object.keys(combatFrameWorkByTide ?? {}),
-      ...Object.keys(simActiveCombatFrameWorkByTide ?? {}),
-      ...Object.keys(peakConcurrentByTide ?? {}),
-    ]),
-  ).sort((a, b) => Number(a) - Number(b));
+  // [R62-5] Only emit slices for tides with actual recorded combat frame samples so stray
+  // peakConcurrentByTide keys or empty sample arrays never produce combatFrames: 0 shell slices.
+  const tideKeys = Object.keys(combatFrameWorkByTide ?? {}).sort((a, b) => Number(a) - Number(b));
   for (let i = 0; i < tideKeys.length; i += 1) {
     const key = tideKeys[i]!;
     const samples = combatFrameWorkByTide?.[key] ?? [];
+    if (samples.length === 0) {
+      continue;
+    }
+    const frameWorkMs = computePercentiles(samples);
+    if (frameWorkMs.count === 0) {
+      continue;
+    }
     const activeSamples = simActiveCombatFrameWorkByTide
       ? (Object.prototype.hasOwnProperty.call(simActiveCombatFrameWorkByTide, key)
           ? (simActiveCombatFrameWorkByTide[key] ?? [])
           : [])
       : samples;
-    perfByTide[key] = {
-      combatFrames: samples.length,
-      frameWorkMs: computePercentiles(samples),
-      simActiveCombatFrames: activeSamples.length,
-      simActiveFrameWorkMs: computePercentiles(activeSamples),
-      peakConcurrent: peakConcurrentByTide?.[key] ?? 0,
-    };
+    const simActiveFrameWorkMs = computePercentiles(activeSamples);
+    const rawPeak =
+      peakConcurrentByTide && Object.prototype.hasOwnProperty.call(peakConcurrentByTide, key)
+        ? peakConcurrentByTide[key]
+        : undefined;
+    const peakConcurrent =
+      typeof rawPeak === 'number' &&
+      Number.isFinite(rawPeak) &&
+      Number.isInteger(rawPeak) &&
+      rawPeak >= 0
+        ? rawPeak
+        : 0;
+    Object.defineProperty(perfByTide, key, {
+      value: {
+        combatFrames: frameWorkMs.count,
+        frameWorkMs,
+        simActiveCombatFrames: simActiveFrameWorkMs.count,
+        simActiveFrameWorkMs,
+        peakConcurrent,
+      },
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
   }
   return perfByTide;
 }
@@ -1145,7 +1165,7 @@ async function executeIsolatedChromeRun(
     });
 
     let screenshotQueue: Promise<void> = Promise.resolve();
-    let heapSampleQueue: Promise<void> = Promise.resolve();
+    const noopDrainHeapSamples = async (): Promise<void> => undefined;
     let cdpPostGcStartMb: number | null = null;
     let cdpPostGcStartFrame: number | null = null;
     const endPhaseHeap = createEndPhaseHeapTracker();
@@ -1292,24 +1312,44 @@ async function executeIsolatedChromeRun(
         }
 
         if (msg.type === 'warmup-complete') {
-          // [R25-3.1] Collect deterministic post-warmup post-GC retained heap while rAF is paused,
-          // guaranteeing zero GC bleed into measured frames and reproducible gcStart baselines.
+          // [R25-3.1 / R62-6] Collect deterministic pre-GC start heap baseline and post-warmup
+          // post-GC retained heap while rAF is paused, guaranteeing zero unpaused CDP/GC bleed
+          // into measured frames and a true [start, end] cdpHeapTimeline fallback.
           const startFrame = msg.frame;
+          const startTide = msg.tide;
           screenshotQueue = screenshotQueue.then(async () => {
             if (settled) {
               return;
             }
-            await heapSampleQueue;
+            const preMetrics = await readCdpHeapMetricsMb(cdp);
             if (settled) {
               return;
             }
-            cdpPostGcStartMb = await collectPostGcHeapMb(cdp);
-            if (cdpPostGcStartMb !== null) {
+            if (
+              preMetrics.usedMb !== null &&
+              Number.isFinite(preMetrics.usedMb) &&
+              preMetrics.usedMb >= 0 &&
+              Number.isInteger(startFrame) &&
+              startFrame >= 0 &&
+              Number.isInteger(startTide) &&
+              startTide >= 0 &&
+              !cdpHeapTimeline.some((sample) => sample.frame === startFrame)
+            ) {
+              cdpHeapTimeline.push({
+                frame: startFrame,
+                tide: startTide,
+                usedMb: preMetrics.usedMb,
+              });
+            }
+            const postGcStartMb = await collectPostGcHeapMb(cdp);
+            if (settled) {
+              return;
+            }
+            if (postGcStartMb !== null) {
+              cdpPostGcStartMb = postGcStartMb;
               cdpPostGcStartFrame = startFrame;
             }
-            if (!settled) {
-              await cdp.evaluate('window.__playtestResume()');
-            }
+            await cdp.evaluate('window.__playtestResume()');
           });
           screenshotQueue.catch((err) => {
             finishErr(err instanceof Error ? err : new Error(String(err)));
@@ -1318,14 +1358,14 @@ async function executeIsolatedChromeRun(
         }
 
         if (msg.type === 'end-phase-enter') {
-          // [R29-D3-1/R29-R2-P2-1] Drain pending progress heap samples before recording endFrame
-          // and invoking pre-settlement GC so cdpHeapTimeline stays strictly ordered and race-free.
+          // [R29-D3-1/R29-R2-P2-1] Capture pre-settlement pre-GC & post-GC heap inside the
+          // end-phase pause window so cdpHeapTimeline stays strictly ordered and race-free.
           const endFrame = msg.frame;
           const endTide = msg.tide;
           screenshotQueue = screenshotQueue.then(async () => {
             const snap = await captureEndPhaseHeapSnapshot({
               isSettled: () => settled,
-              drainPendingHeapSamples: () => heapSampleQueue,
+              drainPendingHeapSamples: noopDrainHeapSamples,
               endFrame,
               endTide,
               cdpHeapTimeline,
@@ -1345,21 +1385,11 @@ async function executeIsolatedChromeRun(
         }
 
         if (msg.type === 'progress') {
-          const sampleFrame = msg.frame;
-          const sampleTide = msg.tide;
-          heapSampleQueue = heapSampleQueue.then(async () => {
-            if (settled) {
-              return;
-            }
-            const sample = await readCdpHeapMetricsMb(cdp);
-            if (sample.usedMb !== null) {
-              cdpHeapTimeline.push({
-                frame: sampleFrame,
-                tide: sampleTide,
-                usedMb: sample.usedMb,
-              });
-            }
-          });
+          // [R62-6] Never inject unpaused CDP Performance.getMetrics during live combat frames:
+          // V8 heap stat collection executes on the renderer main thread without a pause window,
+          // polluting rafDtMs/combatWallDurationMs/combatLongTasks and breaking <600 vs >=600
+          // frame comparability. Mid-run heap tracking uses synchronous zero-CDP performance.memory
+          // (heapTimeline), while CDP heap/GC snapshots run strictly inside paused windows.
           return;
         }
 
@@ -1371,7 +1401,7 @@ async function executeIsolatedChromeRun(
               tide: msg.tide,
               hasEndPhaseHeapSnapshot: endPhaseHeap.hasAttempted(),
               isSettled: () => settled,
-              drainPendingHeapSamples: () => heapSampleQueue,
+              drainPendingHeapSamples: noopDrainHeapSamples,
               cdpHeapTimeline,
               readHeapMetricsMb: () => readCdpHeapMetricsMb(cdp),
               collectPostGcMb: () => collectPostGcHeapMb(cdp),
@@ -1465,7 +1495,6 @@ async function executeIsolatedChromeRun(
 
     await cdp.send('Page.navigate', { url });
     await runFinished;
-    await heapSampleQueue;
 
     const { endHeapSnap, rawResult } = await finalizeEndHeapBeforeGetResult({
       hasEndPhaseHeapSnapshot: endPhaseHeap.hasAttempted(),
