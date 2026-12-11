@@ -2456,6 +2456,13 @@ function resolveActiveTidebringerRuleOverride(state: SimState): TidebringerRuleO
   return getActiveTidebringerRuleOverride(state);
 }
 
+function resolveLawNonBossSpeedMult(state: SimState): number {
+  const moveLaw = resolveActiveTidebringerRuleOverride(state);
+  return moveLaw?.kind === 'swarm_tempo_surge'
+    ? clamp(sanitizeFinite(moveLaw.enemySpeedMultiplier, 1, 1, 2.5), 1, 2.5)
+    : 1;
+}
+
 function resetSplitGridFlags(): void {
   splitGridBuilt = false;
   splitGridIndexedLen = 0;
@@ -6212,6 +6219,7 @@ function reaimRicochetsAfterKnockback(
     }
 
     const defenseLineY = state.world.defenseLineY;
+    const lawNonBossSpeedMult = resolveLawNonBossSpeedMult(state);
     for (let i = 0; i < projLen; i += 1) {
       const p = projectiles[i]!;
       if (p.bouncedCount <= 0 || p.ricochetTargetId === undefined) {
@@ -6265,6 +6273,7 @@ function reaimRicochetsAfterKnockback(
         defenseLineY,
         state.world.roadLeft,
         state.world.roadRight,
+        lawNonBossSpeedMult,
       );
       p.vx = dir.nx * speed;
       p.vy = dir.ny * speed;
@@ -7802,15 +7811,26 @@ function computeRicochetDirection(
   defenseLineY: number,
   roadLeft?: number,
   roadRight?: number,
+  lawNonBossSpeedMult = 1,
 ): { readonly nx: number; readonly ny: number } {
   const rx = target.x - originX;
   const ry = target.y - originY;
+  const isBossTarget = target.isBoss;
   const isImmobilized =
     (target.phaseTransitionTicks ?? 0) > 0 ||
     (target.chargeInterruptStaggerTicks ?? 0) > 0 ||
-    (!target.isBoss && (target.stunTicksLeft ?? 0) > 0);
+    (!isBossTarget && (target.stunTicksLeft ?? 0) > 0);
   const tvx = isImmobilized ? 0 : target.vx;
-  const tvy = isImmobilized ? 0 : target.vy * computeEffectiveSnareMult(target);
+  let tvy = 0;
+  if (!isImmobilized) {
+    const snareMult = computeEffectiveSnareMult(target);
+    const effectiveMoveMult = isBossTarget
+      ? snareMult
+      : snareMult *
+        clamp(sanitizeFinite(lawNonBossSpeedMult, 1, 1, 2.5), 1, 2.5) *
+        computeFlareSkitterPounceSpeedMult(target, defenseLineY);
+    tvy = target.vy * effectiveMoveMult;
+  }
 
   let aimDx = rx;
   let aimDy = ry;
@@ -8198,6 +8218,7 @@ function resolveRicochetVelocity(
     state.world.defenseLineY,
     state.world.roadLeft,
     state.world.roadRight,
+    resolveLawNonBossSpeedMult(state),
   );
   ricochetVelScratch.vx = nx * speed;
   ricochetVelScratch.vy = ny * speed;
@@ -9322,6 +9343,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             state.world.defenseLineY,
             state.world.roadLeft,
             state.world.roadRight,
+            resolveLawNonBossSpeedMult(state),
           );
           const childId = state.nextEntityId;
           state.nextEntityId += 1;
@@ -10655,6 +10677,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
 
     if (pendingRicochetCount > 0) {
       const defenseLineY = state.world.defenseLineY;
+      const lawNonBossSpeedMult = resolveLawNonBossSpeedMult(state);
       for (let r = 0; r < pendingRicochetCount; r += 1) {
         const rProj = pendingRicochetProjsScratch[r]!;
         const rTarget = pendingRicochetTargetsScratch[r]!;
@@ -10679,6 +10702,7 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             defenseLineY,
             state.world.roadLeft,
             state.world.roadRight,
+            lawNonBossSpeedMult,
           );
           rProj.vx = dir.nx * rSpeed;
           rProj.vy = dir.ny * rSpeed;
@@ -19513,11 +19537,7 @@ function stepAshersAndBreaches(
       const asherLen = ashers.length;
       ensureGridCapacity(asherLen);
       let pendingHeatOnHit = 0;
-      const moveLaw = resolveActiveTidebringerRuleOverride(state);
-      const lawNonBossSpeedMult =
-        moveLaw?.kind === 'swarm_tempo_surge'
-          ? clamp(sanitizeFinite(moveLaw.enemySpeedMultiplier, 1, 1, 2.5), 1, 2.5)
-          : 1;
+      const lawNonBossSpeedMult = resolveLawNonBossSpeedMult(state);
 
       const hasStepBoss = stepRuleBossesState !== state || stepBossesScratch.length > 0;
       let anyDeadInAsherStep = false;
