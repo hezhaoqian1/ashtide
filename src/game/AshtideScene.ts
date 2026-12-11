@@ -34,6 +34,7 @@ import {
   SHOWCASE_PREV_BTN,
   SHOWCASE_SWITCH_PULSE_DURATION_MS,
   drawArmoryLockedTurretPreviewBadge,
+  drawArmoryOwnedBonusBadge,
   drawArmoryPreviewButton,
   drawArmoryUnlockPulse,
   drawSettlementMilestoneExtras,
@@ -48876,6 +48877,9 @@ export class AshtideScene extends Phaser.Scene {
           g.fillStyle(0xbae6fd, 1);
           g.fillRect(rect.x + 2, rect.y + 1.5, rect.w - 4, 2);
         }
+      }
+      if (hasLevels) {
+        drawArmoryOwnedBonusBadge(g, rect);
       }
 
       // Segmented level progress pip bar along bottom edge (y = sy+59..62, 7.5px clear below subText, 0 earcut)
