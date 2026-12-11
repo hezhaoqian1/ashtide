@@ -277,17 +277,21 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     expect(forbiddenTerm.test(simExpSrc)).toBe(false);
   });
 
-  it('#23 chassis-quench-discharge: high-heat shift into Tier 0 dynamically vents 10–16 heat, scales cryo cone (~42–56) with slow & 35% shred, enforces 4.80s cooldown, and sets Tier 0 & 1.45s recovery to 0.45x', () => {
+  it('#23 chassis-quench-discharge: high-heat shift into Tier 0 dynamically vents 10–16 heat, scales 40°/420u cryo cone (~139–188) with 2.8s slow & 75% shred, enforces 4.80s cooldown, and sets Tier 0 & 1.45s recovery to 0.45x', () => {
     const eff = getExpansionEffect('chassis-quench-discharge', 'quench_discharge_cone');
     expect(eff).toMatchObject({
-      minHeatRatio: 0.6, minVentHeat: 10, maxVentHeat: 16, baseDamage: 18,
-      damagePerVentedHeat: 2.35, slowSpeedMultiplier: 0.62, slowDurationSec: 1.6,
+      minHeatRatio: 0.6, minVentHeat: 10, maxVentHeat: 16, rangeRoadUnits: 420,
+      coneHalfAngleDeg: 20, baseDamage: 56, damagePerVentedHeat: 8.25,
+      armorShred: 0.75, slowSpeedMultiplier: 0.62, slowDurationSec: 2.8,
       cooldownSec: 4.8, coolTierFireRateMultiplier: 0.45, recoveryDurationSec: 1.45,
     });
     const meta23 = getCardVisualMeta('chassis-quench-discharge')!;
     expect(meta23.oneLiner).toBe('高热切0档按余热喷急冻锥，0档与回冷射速45%');
     expect(meta23.detailSummary).toContain('0 档与卸压后 1.45 秒射速降为 45%');
-    expect(meta23.detailSummary).toContain('泄热 10–16 点并按泄热量造成约 42–56 锥形伤害');
+    expect(meta23.detailSummary).toContain('泄热 10–16 点并按泄热量造成约 139–188 锥形伤害');
+    expect(meta23.detailSummary).toContain('40° 急冻锥');
+    expect(meta23.detailSummary).toContain('75% 破甲');
+    expect(meta23.detailSummary).toContain('2.8 秒减速至 62%');
     expect(/\d/.test(meta23.cardSummary)).toBe(false);
 
     const baseSpec = {
@@ -341,10 +345,10 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     sim.turret.throttleTier = 2;
     sim.turret.heat = 75;
     // Place 4 test ashers:
-    // - inConeArmor: straight ahead at y = 700 (dist = 160px <= 255px), armor = 100, kbResist = 0, speed = 100
-    // - inConeResist: straight ahead at y = 660 (dist = 200px <= 255px), kbResist = 0.6, speed = 100
-    // - outOfRange: straight ahead at y = 550 (dist = 310px > 255 + 14 = 269px)
-    // - outOfAngle: far off-axis at (TURRET_X + 120, 720) (dist = 184px, angle ~40.6deg > 12 + 4.4deg)
+    // - inConeArmor: straight ahead at y = 700 (dist = 160px <= 315px), armor = 100, kbResist = 0, speed = 100
+    // - inConeResist: straight ahead at y = 660 (dist = 200px <= 315px), kbResist = 0.6, speed = 100
+    // - outOfRange: straight ahead at y = 500 (dist = 360px > 315 + 14 = 329px)
+    // - outOfAngle: far off-axis at (TURRET_X + 120, 720) (dist = 184px, angle ~40.6deg > 20 + 4.4deg)
     const inConeArmor = makeTestAsher({
       id: 231,
       x: TURRET_X,
@@ -368,7 +372,7 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     const outOfRange = makeTestAsher({
       id: 233,
       x: TURRET_X,
-      y: 550,
+      y: 500,
       hp: 500,
       maxHp: 500,
       speed: 0,
@@ -405,8 +409,8 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     expect(coneEv).toBeDefined();
     expect(coneEv.x).toBe(TURRET_X);
     expect(coneEv.y).toBe(TURRET_Y);
-    expect(coneEv.rangePx).toBeCloseTo(340 * ROAD_TO_WORLD_SCALE, 4); // 255
-    expect(coneEv.halfAngleRad).toBeCloseTo((12 * Math.PI) / 180, 6);
+    expect(coneEv.rangePx).toBeCloseTo(420 * ROAD_TO_WORLD_SCALE, 4); // 315
+    expect(coneEv.halfAngleRad).toBeCloseTo((20 * Math.PI) / 180, 6);
     expect(coneEv.ventedHeat).toBeCloseTo(16, 4); // min(16, (75 - 45) * 0.72 = 21.6) = 16
     expect(coneEv.hitCount).toBe(3); // inConeArmor, inConeResist, stationarySpitter
     expect(sim.turret.heat).toBeCloseTo(59, 4); // 75 - 16
@@ -414,9 +418,9 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     expect(sim.expansionMods!.quenchRecoveryTicks).toBe(87);
     expect(sim.expansionMods!.quenchRecoveryTicks).toBe(Math.round(eff.recoveryDurationSec * TICK_RATE)); // 87 (1.45s)
 
-    // Verify exact damage = 18 + 16 * 2.35 = 55.6 with 35% armor shred
-    const expectedRaw = 18 + 16 * 2.35; // 55.6
-    const effArmor = 100 * (1 - 0.35); // 65
+    // Verify exact damage = 56 + 16 * 8.25 = 188 with 75% armor shred
+    const expectedRaw = 56 + 16 * 8.25; // 188
+    const effArmor = 100 * (1 - 0.75); // 25
     const expectedArmoredDmg = expectedRaw * (ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + effArmor));
     expect(500 - inConeArmor.hp).toBeCloseTo(expectedArmoredDmg, 2);
     expect(500 - inConeResist.hp).toBeCloseTo(expectedRaw, 2);
@@ -424,8 +428,8 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     expect(outOfAngle.hp).toBe(500);
 
     // Verify cryo slow multiplier (kbResist=0 -> 0.62x; kbResist=0.6 -> 1 - 0.38*(1-0.3) = 0.734x) & stationary spitter untouched
-    expect(inConeArmor.quenchSlowTicksLeft).toBe(96);
-    expect(inConeResist.quenchSlowTicksLeft).toBe(96);
+    expect(inConeArmor.quenchSlowTicksLeft).toBe(168);
+    expect(inConeResist.quenchSlowTicksLeft).toBe(168);
     expect(stationarySpitter.y).toBe(640);
     expect(stationarySpitter.vy).toBe(0);
 
@@ -477,7 +481,7 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     onLeaveCombatExpansion(sim);
     expect(sim.expansionMods!.quenchRecoveryTicks).toBe(0);
 
-    // 4b. Dynamic brinkmanship scaling: 65% vents more than 60%, and >= 68% reaches full 16-heat cap (55.6 dmg)
+    // 4b. Dynamic brinkmanship scaling: 65% vents more than 60%, and >= 68% reaches full 16-heat cap (188 dmg)
     const runQuenchAtHeat = (h: number) => {
       sim.expansionMods!.quenchCooldownTicks = 0;
       sim.turret.throttleTier = 2;
@@ -493,10 +497,10 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
       runQuenchAtHeat(68),
       runQuenchAtHeat(85),
     ] as const;
-    expect(q60).toEqual({ vented: 10.8, dmg: expect.closeTo(43.38, 2), endHeat: 49.2 });
-    expect(q65).toEqual({ vented: 14.4, dmg: expect.closeTo(51.84, 2), endHeat: 50.6 });
-    expect(q68).toEqual({ vented: 16, dmg: expect.closeTo(55.6, 2), endHeat: 52 });
-    expect(q85).toEqual({ vented: 16, dmg: expect.closeTo(55.6, 2), endHeat: 69 });
+    expect(q60).toEqual({ vented: 10.8, dmg: expect.closeTo(145.1, 2), endHeat: 49.2 });
+    expect(q65).toEqual({ vented: 14.4, dmg: expect.closeTo(174.8, 2), endHeat: 50.6 });
+    expect(q68).toEqual({ vented: 16, dmg: expect.closeTo(188, 2), endHeat: 52 });
+    expect(q85).toEqual({ vented: 16, dmg: expect.closeTo(188, 2), endHeat: 69 });
     expect(
       q85.vented === 16 &&
         q68.vented === 16 &&
@@ -505,6 +509,26 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
         q85.dmg > q65.dmg &&
         q65.dmg > q60.dmg,
     ).toBe(true);
+
+    // 4c. [R29-AUD-3] Zero/non-finite runtime quench timer overrides must fall back to QUENCH_CFG (288t CD, 87t recovery, 168t slow)
+    for (const badVal of [0, Number.NaN, Number.POSITIVE_INFINITY] as const) {
+      sim.expansionMods!.quenchCooldownTicks = 0;
+      sim.expansionMods!.quenchRecoveryTicks = 0;
+      sim.expansionMods!.quenchCooldownResetTicks = badVal;
+      sim.expansionMods!.quenchRecoveryDurationTicks = badVal;
+      sim.expansionMods!.quenchSlowDurationTicks = badVal;
+      sim.turret.throttleTier = 2;
+      sim.turret.heat = 80;
+      const target = makeTestAsher({ id: 23990, x: TURRET_X, y: 700, hp: 500, maxHp: 500 });
+      sim.ashers = [target];
+      stepSim(sim, { aimX: TURRET_X, aimY: 600, holdFire: false, throttleTier: 0 });
+      expect(sim.expansionMods!.quenchCooldownTicks, `badVal=${String(badVal)} CD`).toBe(288);
+      expect(sim.expansionMods!.quenchRecoveryTicks, `badVal=${String(badVal)} recovery`).toBe(87);
+      expect(target.quenchSlowTicksLeft, `badVal=${String(badVal)} slowTicks`).toBe(168);
+    }
+    sim.expansionMods!.quenchCooldownResetTicks = 288;
+    sim.expansionMods!.quenchRecoveryDurationTicks = 87;
+    sim.expansionMods!.quenchSlowDurationTicks = 168;
 
     // 5. Balanced Tier 0 fire-rate tradeoff: Tier 0 drops from baseline 0.65x to 0.45x (9 shots vs 13 in 2.0s), while Tier 1/2/3 stay untouched outside recovery!
     const rateBaseline = createSimState(2302, {
@@ -601,10 +625,10 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     applyUpgradeCard(shrapSim, 'ballistics-shrapnel-deathburst');
     shrapSim.turret.throttleTier = 2;
     shrapSim.turret.heat = 75;
-    // Target A inside cone dies -> triggers 1st shrapnel (depth 1 -> 2) killing B (outside 12deg cone, within 29*0.75+28=49.75px shrapnel reach) -> B must NOT trigger depth-2 shrapnel onto C!
-    const a = makeTestAsher({ id: 241, x: TURRET_X, y: TURRET_Y - 120, hp: 50, maxHp: 200 });
-    const b = makeTestAsher({ id: 242, x: TURRET_X + 48, y: TURRET_Y - 120, hp: 10, maxHp: 200 });
-    const c = makeTestAsher({ id: 243, x: TURRET_X + 96, y: TURRET_Y - 120, hp: 500, maxHp: 500 });
+    // Target A inside cone dies -> quench carries shrapnelDepth=2 so B (outside +-20deg cone, within shrapnel reach) takes 0 shrapnel & C stays untouched!
+    const a = makeTestAsher({ id: 241, x: TURRET_X, y: TURRET_Y - 75, hp: 50, maxHp: 200 });
+    const b = makeTestAsher({ id: 242, x: TURRET_X + 48, y: TURRET_Y - 75, hp: 10, maxHp: 200 });
+    const c = makeTestAsher({ id: 243, x: TURRET_X + 96, y: TURRET_Y - 75, hp: 500, maxHp: 500 });
     shrapSim.ashers.push(a, b, c);
     stepSim(shrapSim, { aimX: TURRET_X, aimY: TURRET_Y - 220, holdFire: false, throttleTier: 0 });
     expect(a.hp).toBe(0);

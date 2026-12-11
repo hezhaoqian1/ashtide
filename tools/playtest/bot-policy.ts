@@ -81,6 +81,8 @@ export interface BotCardConstants {
   readonly quenchCoolFireRateMult?: number;
   readonly quenchCooldownTicks?: number;
   readonly quenchRecoveryTicks?: number;
+  readonly quenchRangePx?: number;
+  readonly quenchConeHalfAngleDeg?: number;
   readonly fuelAirHeatMult?: number;
   readonly fuelAirBlastRadiusMult?: number;
   readonly feedServoFireRateBonus?: number;
@@ -464,6 +466,18 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     Number.isFinite(cardConstants.quenchRecoveryTicks)
       ? Math.max(1, Math.round(cardConstants.quenchRecoveryTicks))
       : 87;
+  const QUENCH_RANGE_PX =
+    typeof cardConstants?.quenchRangePx === 'number' &&
+    Number.isFinite(cardConstants.quenchRangePx) &&
+    cardConstants.quenchRangePx > 0
+      ? cardConstants.quenchRangePx
+      : 315;
+  const QUENCH_CONE_HALF_ANGLE_DEG =
+    typeof cardConstants?.quenchConeHalfAngleDeg === 'number' &&
+    Number.isFinite(cardConstants.quenchConeHalfAngleDeg) &&
+    cardConstants.quenchConeHalfAngleDeg > 0
+      ? clamp(cardConstants.quenchConeHalfAngleDeg, 1, 180)
+      : 20;
   const FUEL_AIR_HEAT_MULT =
     typeof cardConstants?.fuelAirHeatMult === 'number' &&
     Number.isFinite(cardConstants.fuelAirHeatMult)
@@ -2503,7 +2517,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     const quenchAimAngle = hasExplicitAim
       ? Math.atan2(snapshot.aimY! - TURRET_Y, snapshot.aimX! - TURRET_X)
       : 0;
-    const QUENCH_HALF_ANGLE_RAD = (12 * Math.PI) / 180;
+    const QUENCH_HALF_ANGLE_RAD = (QUENCH_CONE_HALF_ANGLE_DEG * Math.PI) / 180;
     if (Array.isArray(snapshot.ashers)) {
       for (let i = 0; i < snapshot.ashers.length; i += 1) {
         const a = snapshot.ashers[i];
@@ -2516,8 +2530,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         if (!a.isBoss && a.simY > maxNonBossSimY) {
           maxNonBossSimY = a.simY;
         }
-        // [R34-1B / R35-3] True directional +-12 deg cryo-cone check for #23 quench-discharge
-        // (cardsExpansion.ts:1825-1870: engageable only, live a.radius, dist <= 255 + r, within aim cone)
+        // [R34-1B / R35-3] True directional cryo-cone check for #23 quench-discharge
+        // (cardsExpansion.ts: engageable only, live a.radius, dist <= QUENCH_RANGE_PX + r, within aim cone)
         if (!hasEnemyInQuenchCone && isEngageableAsher(a)) {
           const fallbackRadius = a.isBoss
             ? 44
@@ -2536,7 +2550,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
           const dx = a.simX - TURRET_X;
           const dy = a.simY - TURRET_Y;
           const dist = Math.hypot(dx, dy);
-          if (dist <= 255 + quenchTargetRadius) {
+          if (dist <= QUENCH_RANGE_PX + quenchTargetRadius) {
             if (!hasExplicitAim || dist <= quenchTargetRadius) {
               hasEnemyInQuenchCone = true;
             } else {
@@ -4083,7 +4097,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
 
     // [R33-2 / R34-1B / R35-3 / R36-5] Under #23 chassis-quench-discharge, shifting 1->0 at >=60% heat off cooldown
     // dumps dynamic 10-16 heat out of Redline and locks all tiers to 0.45x fire rate for 1.45s (87t). Unless an
-    // engageable enemy lies inside the directional +-12 deg 255px cryo cone or a flare/heat threat requires emergency
+    // engageable enemy lies inside the directional +-20 deg 315px cryo cone or a flare/heat threat requires emergency
     // vent, stay in Tier 1 & feather RMB.
     const avoidBlindQuenchDump =
       hasQuenchDischarge &&
@@ -4949,6 +4963,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       quenchCoolFireRateMult: QUENCH_COOL_FR_MULT,
       quenchCooldownTicks: QUENCH_COOLDOWN_TICKS,
       quenchRecoveryTicks: QUENCH_RECOVERY_TICKS,
+      quenchRangePx: QUENCH_RANGE_PX,
+      quenchConeHalfAngleDeg: QUENCH_CONE_HALF_ANGLE_DEG,
       fuelAirHeatMult: FUEL_AIR_HEAT_MULT,
       fuelAirBlastRadiusMult: FUEL_AIR_BLAST_MULT,
       feedServoFireRateBonus: FEED_SERVO_FR_BONUS,

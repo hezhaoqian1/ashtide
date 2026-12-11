@@ -820,13 +820,13 @@ describe('Cross-Team Audit (cf1facd6) P0/P1 & 6f8812f Red-to-Green Suite', () =>
     expect(pA.hp).toBe(0);
     expect(pB.hp).toBeLessThan(200);
 
-    // #23 quench_cone kill -> 0 shrapnel onto neighbor outside cone
+    // #23 quench_cone kill -> 0 shrapnel onto neighbor outside +-20 deg cone (50px lateral < 64px shrapnel radius)
     const s23 = makeBase10(9601);
     expect(applyUpgradeCard(s23, 'chassis-quench-discharge')).toBe(true);
     s23.turret.throttleTier = 2;
     s23.turret.heat = 7500;
-    const qA = makeTestAsher({ id: 9611, x: TURRET_X, y: TURRET_Y - 120, hp: 10, maxHp: 200 });
-    const qB = makeTestAsher({ id: 9612, x: TURRET_X + 48, y: TURRET_Y - 120, hp: 200, maxHp: 200 });
+    const qA = makeTestAsher({ id: 9611, x: TURRET_X, y: TURRET_Y - 75, hp: 10, maxHp: 200 });
+    const qB = makeTestAsher({ id: 9612, x: TURRET_X + 50, y: TURRET_Y - 75, hp: 200, maxHp: 200 });
     s23.ashers.push(qA, qB);
     stepSim(s23, { aimX: TURRET_X, aimY: TURRET_Y - 220, holdFire: false, throttleTier: 0 });
     expect(qA.hp).toBe(0);
@@ -1636,13 +1636,18 @@ describe('6-Category Quality Audit (2e6f587) Red-to-Green Fix Suite', () => {
     expect(noAuraBlast.damage).toBeCloseTo((90 - 17) * 0.55, 2);
   });
 
-  it('[6Cat-6 | P2] #23 quench-discharge differentiates vs #11 (0.62/1.6s, 16 heat, 4.8s CD, 1.45s/0.45x recovery), breaks #23+#02 infinite Tier-1 redline, and #49 knockback respects #50 (0.5x) & #11 (0x)', () => {
+  it('[6Cat-6 | P2] #23 quench-discharge differentiates vs #11 (0.62/2.8s, 420u/20deg, 56+8.25x, 75% shred, 16 heat, 4.8s CD, 1.45s/0.45x recovery), breaks #23+#02 infinite Tier-1 redline, and #49 knockback respects #50 (0.5x) & #11 (0x)', () => {
     const card23 = EXPANSION_CARD_BY_ID['chassis-quench-discharge']!;
     const eff23 = card23.ruleHook.effects[0]!;
     expect(eff23.kind).toBe('quench_discharge_cone');
     if (eff23.kind === 'quench_discharge_cone') {
+      expect(eff23.rangeRoadUnits).toBeCloseTo(420, 6);
+      expect(eff23.coneHalfAngleDeg).toBeCloseTo(20, 6);
+      expect(eff23.baseDamage).toBeCloseTo(56, 6);
+      expect(eff23.damagePerVentedHeat).toBeCloseTo(8.25, 6);
+      expect(eff23.armorShred).toBeCloseTo(0.75, 6);
       expect(eff23.slowSpeedMultiplier).toBeCloseTo(0.62, 6);
-      expect(eff23.slowDurationSec).toBeCloseTo(1.6, 6);
+      expect(eff23.slowDurationSec).toBeCloseTo(2.8, 6);
       expect(eff23.maxVentHeat).toBe(16);
       expect(eff23.cooldownSec).toBeCloseTo(4.8, 6);
       expect(eff23.recoveryDurationSec).toBeCloseTo(1.45, 6);
@@ -1653,10 +1658,12 @@ describe('6-Category Quality Audit (2e6f587) Red-to-Green Fix Suite', () => {
     const meta23 = getCardVisualMeta('chassis-quench-discharge')!;
     expect(meta23.oneLiner).toBe('高热切0档按余热喷急冻锥，0档与回冷射速45%');
     expect(meta23.detailSummary).toContain('10–16');
-    expect(meta23.detailSummary).toContain('42–56');
+    expect(meta23.detailSummary).toContain('139–188');
+    expect(meta23.detailSummary).toContain('40° 急冻锥');
+    expect(meta23.detailSummary).toContain('75% 破甲');
     expect(meta23.detailSummary).toContain('1.45 秒射速降为 45%');
     expect(meta23.detailSummary).toContain('62%');
-    expect(meta23.detailSummary).toContain('1.6 秒');
+    expect(meta23.detailSummary).toContain('2.8 秒');
     expect(meta23.detailSummary).toContain('4.8 秒');
     expect(meta23.detailSummary).toContain('紧急泄压罩');
     expect(meta23.detailSummary).toContain('抗性');
@@ -1668,7 +1675,11 @@ describe('6-Category Quality Audit (2e6f587) Red-to-Green Fix Suite', () => {
     expect(sec23).toContain(card23.oneLiner);
     expect(sec23).toContain('10–16');
     expect(sec23).toContain('≥ 68% 封顶 16 点');
-    expect(sec23).toContain('约 42–56');
+    expect(sec23).toContain('长 420 路距（315 px）');
+    expect(sec23).toContain('顶角 40°（半角 ±20°）');
+    expect(sec23).toContain('约 139–188');
+    expect(sec23).toContain('75% 破甲');
+    expect(sec23).toContain('2.80 秒（168 ticks');
     expect(sec23).toContain('1.45 秒`（87 ticks）');
     expect(sec23).toContain('0.45x');
 

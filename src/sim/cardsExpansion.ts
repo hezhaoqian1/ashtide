@@ -2764,13 +2764,28 @@ export function onThrottleChangeExpansion(
     const minHeatRatio = clamp(sanitizeFinite(em.quenchMinHeatRatio ?? QUENCH_CFG.minHeatRatio, QUENCH_CFG.minHeatRatio, 0, 1), 0, 1);
 
     if (heatRatio >= minHeatRatio - 1e-9) {
-      em.quenchCooldownTicks = Math.max(1, Math.trunc(em.quenchCooldownResetTicks ?? Math.round(QUENCH_CFG.cooldownSec * TICK_RATE)));
+      const defaultQuenchCd = Math.max(1, Math.round(QUENCH_CFG.cooldownSec * TICK_RATE));
+      const defaultQuenchRec = Math.max(1, Math.round(QUENCH_CFG.recoveryDurationSec * TICK_RATE));
+      em.quenchCooldownTicks = Math.max(
+        1,
+        Math.trunc(
+          sanitizeFinite(
+            (em.quenchCooldownResetTicks ?? 0) > 0 ? em.quenchCooldownResetTicks : defaultQuenchCd,
+            defaultQuenchCd,
+            1,
+            120 * TICK_RATE,
+          ),
+        ),
+      );
       em.quenchRecoveryTicks = Math.max(
         1,
         Math.trunc(
-          em.quenchRecoveryDurationTicks > 0
-            ? em.quenchRecoveryDurationTicks
-            : Math.round(QUENCH_CFG.recoveryDurationSec * TICK_RATE),
+          sanitizeFinite(
+            em.quenchRecoveryDurationTicks > 0 ? em.quenchRecoveryDurationTicks : defaultQuenchRec,
+            defaultQuenchRec,
+            1,
+            60 * TICK_RATE,
+          ),
         ),
       );
       // Disarm #16 passive vent barrier so instant quench dump cannot complete passive +62 shield loop
@@ -2800,7 +2815,18 @@ export function onThrottleChangeExpansion(
         0.05,
         1,
       );
-      const slowTicks = Math.max(1, Math.trunc(em.quenchSlowDurationTicks ?? Math.round(QUENCH_CFG.slowDurationSec * TICK_RATE)));
+      const defaultQuenchSlow = Math.max(1, Math.round(QUENCH_CFG.slowDurationSec * TICK_RATE));
+      const slowTicks = Math.max(
+        1,
+        Math.trunc(
+          sanitizeFinite(
+            (em.quenchSlowDurationTicks ?? 0) > 0 ? em.quenchSlowDurationTicks : defaultQuenchSlow,
+            defaultQuenchSlow,
+            1,
+            120 * TICK_RATE,
+          ),
+        ),
+      );
 
       quenchTargetsScratch.length = 0;
       let anyKilled = false;
@@ -8180,10 +8206,10 @@ function handleSlagContagionOnKill(
         sanitizeContagionTicks(deadAsher.quenchSlowTicksLeft),
         Number.isFinite(em.quenchSlowDurationTicks) && em.quenchSlowDurationTicks > 0
           ? Math.min(MAX_CONTAGION_STATUS_TICKS, Math.trunc(em.quenchSlowDurationTicks))
-          : 96,
+          : Math.min(MAX_CONTAGION_STATUS_TICKS, Math.round(QUENCH_CFG.slowDurationSec * TICK_RATE)),
       )
     : 0;
-  const quenchMult = hasQuench ? clamp(sanitizeFinite(deadAsher.quenchSlowSpeedMult ?? em.quenchSlowSpeedMult, 0.62, 0.05, 1), 0.05, 1) : 1;
+  const quenchMult = hasQuench ? clamp(sanitizeFinite(deadAsher.quenchSlowSpeedMult ?? em.quenchSlowSpeedMult, QUENCH_CFG.slowSpeedMultiplier, 0.05, 1), 0.05, 1) : 1;
   const slagSlowDur = hasSlagSlow ? Math.max(sanitizeContagionTicks(deadAsher.slagBleedSlowTicksLeft), 90) : 0;
   const slagSlowMult = hasSlagSlow ? clamp(sanitizeFinite(deadAsher.slagBleedSlowSpeedMult ?? em.slagBleedSlowSpeedMult ?? 0.85, 0.85, 0.1, 1), 0.1, 1) : 1;
   const ruptureDur = hasRupture

@@ -9927,7 +9927,7 @@ describe('Playtest Harness Regression Suite', () => {
       expect(climbDec.action, 'must NOT downshift 1->0 into empty lane in [0.960, 0.965) gap').toBe('none');
       expect(climbDec.holdFire).toBe(true);
 
-      // (c) 2D radial cone distance: flank (80, 595) has dist=326 > 269 -> MUST NOT dump; center (270, 620) has dist=240 <= 269 -> MUST allow dump
+      // (c) 2D radial cone distance: flank (80, 560) has dist=355 > 315+12=327 -> MUST NOT dump; center (270, 620) has dist=240 <= 327 -> MUST allow dump
       const flankCtrl = bot.createControllerState();
       const flankDec = bot.decideThrottleAction(
         'tactical',
@@ -9939,13 +9939,13 @@ describe('Playtest Harness Regression Suite', () => {
           hp: 100,
           maxHp: 100,
           hasEngageable: true,
-          ashers: [makeAsher({ id: 3, kind: 'ash-dragger', simX: 80, simY: 595 })],
+          ashers: [makeAsher({ id: 3, kind: 'ash-dragger', simX: 80, simY: 560 })],
           turret: { heat: 89.5, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
         },
         flankCtrl,
         ['chassis-quench-discharge'],
       );
-      expect(flankDec.action, 'flank enemy at (80,595) is outside 255+14=269px 2D cone -> must hold fire, not blind dump').toBe('none');
+      expect(flankDec.action, 'flank enemy at (80,560) is outside 315+12=327px 2D cone -> must hold fire, not blind dump').toBe('none');
       expect(flankDec.holdFire).toBe(true);
 
       const centerCtrl = bot.createControllerState();

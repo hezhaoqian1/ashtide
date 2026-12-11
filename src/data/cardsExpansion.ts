@@ -524,19 +524,19 @@ export type ExpansionCardEffect =
       readonly minVentHeat: number;
       /** 触发骤冷卸压时单次排出的最大热量值，默认 16 */
       readonly maxVentHeat: number;
-      /** 急冻汽锥长度（路距单位，sim 内乘 ROAD_TO_WORLD_SCALE = 255px），默认 340 */
+      /** 急冻汽锥长度（路距单位，sim 内乘 ROAD_TO_WORLD_SCALE = 315px），默认 420 */
       readonly rangeRoadUnits: number;
-      /** 急冻汽锥半角（度，总张角 24°），默认 12 */
+      /** 急冻汽锥半角（度，总张角 40°），默认 20 */
       readonly coneHalfAngleDeg: number;
-      /** 急冻汽锥基础伤害，默认 18 */
+      /** 急冻汽锥基础伤害，默认 56 */
       readonly baseDamage: number;
-      /** 每实际排出 1 点热量附加的伤害系数，默认 2.35 */
+      /** 每实际排出 1 点热量附加的伤害系数，默认 8.25 */
       readonly damagePerVentedHeat: number;
-      /** 急冻汽锥破甲比例，默认 0.35 */
+      /** 急冻汽锥破甲比例，默认 0.75 */
       readonly armorShred: number;
       /** 命中灰者移动速度倍率，默认 0.62 */
       readonly slowSpeedMultiplier: number;
-      /** 急冻减速持续时长（秒，96 ticks），默认 1.60 */
+      /** 急冻减速持续时长（秒，168 ticks），默认 2.80 */
       readonly slowDurationSec: number;
       /** 触发骤冷卸压后全档位回冷期内的射击射速倍率（0 档同为 0.45x），默认 0.45 */
       readonly coolTierFireRateMultiplier: number;
@@ -1204,11 +1204,11 @@ const QUENCH_DISCHARGE: ExpansionUpgradeCardDef = {
     targetRule: 'heat_cycle',
     trigger: 'passive_threshold',
     ruleChangeSummary:
-      '非过热且热量 ≥ 60% 时，主动切入 0 省热档（冷却 4.80 秒）按超出 45% 的余热比例泄热 10–16 点，并沿瞄准线喷出 24° 急冻汽锥，造成 18 + 实排热量 × 2.35 伤（约 42–56，35% 破甲）及 1.60 秒 62% 移速减速（重甲抗性减半抵消）；本次瞬时排热解除被动泄压护罩武装；0 省热档及卸压后 1.45 秒回冷期内全档位射速降为 45%。',
+      '非过热且热量 ≥ 60% 时，主动切入 0 省热档（冷却 4.8 秒）按超出 45% 的余热比例泄热 10–16 点，并沿瞄准线喷出 40° 急冻汽锥，造成 56 + 实排热量 × 8.25 伤（约 139–188，75% 破甲）及 2.8 秒 62% 移速减速（重甲抗性减半抵消）；本次瞬时排热解除被动泄压护罩武装；0 省热档及卸压后 1.45 秒回冷期内全档位射速降为 45%。',
     playstyleShift:
       '把 0 档省热改造成按压热深度缩放的战术主动技——敢把热量顶到 68%–95% 再一键切 0 档泄压，就能换出满额 16 点排热与急冻锥控场，熬过 1.45 秒回冷后立刻重开猛火。',
     tradeoffSummary:
-      '0 省热档与卸压后 1.45 秒回冷期内射速锁定为 45%（秒切回高档无法跳过回冷），60% 浅热急放仅泄热约 10–11 点并造成约 42–43 锥伤，冷却达 4.80 秒且瞬时排热会解除被动泄压护罩武装。',
+      '0 省热档与卸压后 1.45 秒回冷期内射速锁定为 45%（秒切回高档无法跳过回冷），60% 浅热急放仅泄热约 10–11 点并造成约 139–145 锥伤，冷却达 4.80 秒且瞬时排热会解除被动泄压护罩武装。',
     effects: [
       {
         kind: 'quench_discharge_cone',
@@ -1216,13 +1216,13 @@ const QUENCH_DISCHARGE: ExpansionUpgradeCardDef = {
         cooldownSec: 4.8,
         minVentHeat: 10,
         maxVentHeat: 16,
-        rangeRoadUnits: 340,
-        coneHalfAngleDeg: 12,
-        baseDamage: 18,
-        damagePerVentedHeat: 2.35,
-        armorShred: 0.35,
+        rangeRoadUnits: 420,
+        coneHalfAngleDeg: 20,
+        baseDamage: 56,
+        damagePerVentedHeat: 8.25,
+        armorShred: 0.75,
         slowSpeedMultiplier: 0.62,
-        slowDurationSec: 1.6,
+        slowDurationSec: 2.8,
         coolTierFireRateMultiplier: 0.45,
         recoveryDurationSec: 1.45,
       },

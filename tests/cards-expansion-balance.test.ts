@@ -1414,7 +1414,7 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
   });
 
   it('executes Batch 2A 60Hz tactical bot heuristics, draft scoring, and exact telemetry for #23/#31/#37/#43/#50', () => {
-    // 1) #23 Quench Discharge: respects rangePx + a.radius cone reach (255 + 15 = 270px),
+    // 1) #23 Quench Discharge: respects rangePx + a.radius cone reach (315 + 15 = 330px),
     // enters 87-tick quenchRecoveryTicks (0.45x lock) without T0->T3 flicker exploit,
     // preserves #16 ventBarrierArmed when passive cool is imminent, and exits T0 once recovery completes.
     const quenchState = makeBotTestState('ashrain', ['chassis-quench-discharge']);
@@ -1422,8 +1422,8 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     quenchState.turret.heat = 68;
     quenchState.expansionMods!.quenchCooldownTicks = 0;
 
-    // Far enemy outside rangePx + radius (dist = 860 - 500 = 360px > 270px) -> does NOT drop to T0
-    quenchState.ashers = [makeAsher({ id: 230, x: TURRET_X, y: 500, vy: 0, radius: 15 })];
+    // Far enemy outside rangePx + radius (dist = 860 - 450 = 410px > 330px) -> does NOT drop to T0
+    quenchState.ashers = [makeAsher({ id: 230, x: TURRET_X, y: 450, vy: 0, radius: 15 })];
     const farQuenchInput = chooseExpansionBotInput(
       quenchState,
       'ashrain',
@@ -1431,8 +1431,8 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     );
     expect(farQuenchInput.throttleTier).toBeGreaterThanOrEqual(2);
 
-    // Just outside rangePx + radius (dist = 860 - 580 = 280px > 255 + 15 = 270px) -> does NOT drop to T0
-    quenchState.ashers = [makeAsher({ id: 2301, x: TURRET_X, y: 580, vy: 0, radius: 15 })];
+    // Just outside rangePx + radius (dist = 860 - 520 = 340px > 315 + 15 = 330px) -> does NOT drop to T0
+    quenchState.ashers = [makeAsher({ id: 2301, x: TURRET_X, y: 520, vy: 0, radius: 15 })];
     const justOutsideQuenchInput = chooseExpansionBotInput(
       quenchState,
       'ashrain',
@@ -1440,9 +1440,9 @@ describe('cards-expansion-sim: determinism, draft & synergy evaluation', () => {
     );
     expect(justOutsideQuenchInput.throttleTier).toBeGreaterThanOrEqual(2);
 
-    // Boundary enemy beyond rangePx (255px) yet inside rangePx + radius (dist = 860 - 595 = 265px <= 270px) -> triggers Quench
+    // Boundary enemy beyond rangePx (315px) yet inside rangePx + radius (dist = 860 - 535 = 325px <= 330px) -> triggers Quench
     quenchState.ashers = [
-      makeAsher({ id: 231, x: TURRET_X, y: 595, vy: 0, radius: 15, hp: 300, maxHp: 300 }),
+      makeAsher({ id: 231, x: TURRET_X, y: 535, vy: 0, radius: 15, hp: 300, maxHp: 300 }),
     ];
     const quenchBot = createExpansionBotState();
     const quenchDipInput = chooseExpansionBotInput(quenchState, 'ashrain', quenchBot);

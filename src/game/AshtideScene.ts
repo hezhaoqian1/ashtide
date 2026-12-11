@@ -14203,8 +14203,8 @@ export class AshtideScene extends Phaser.Scene {
         x: TURRET_X,
         y: TURRET_Y,
         angle: -Math.PI * 0.5,
-        rangePx: 255,
-        halfAngleRad: (12 * Math.PI) / 180,
+        rangePx: 315,
+        halfAngleRad: (20 * Math.PI) / 180,
         bright: false,
         seed: 0,
         remainingMs: 0,
@@ -15307,9 +15307,9 @@ export class AshtideScene extends Phaser.Scene {
     target.x = x;
     target.y = y;
     target.angle = angle;
-    target.rangePx = Math.max(12, Number.isFinite(rangePx) && rangePx > 0 ? rangePx : 255);
+    target.rangePx = Math.max(12, Number.isFinite(rangePx) && rangePx > 0 ? rangePx : 315);
     target.halfAngleRad = clamp(
-      Number.isFinite(halfAngleRad) && halfAngleRad > 0 ? halfAngleRad : (12 * Math.PI) / 180,
+      Number.isFinite(halfAngleRad) && halfAngleRad > 0 ? halfAngleRad : (20 * Math.PI) / 180,
       0.01,
       Math.PI * 0.99,
     );
