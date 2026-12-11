@@ -7970,6 +7970,14 @@ export class AshtideScene extends Phaser.Scene {
           this.resetArmoryOverlayCache();
         }
       }
+      if (this.armoryOpen) {
+        this.resetPausedBackdropCache();
+        if (this.armoryNotice.startsWith('灰烬不足')) {
+          this.armoryNotice = '';
+          this.clearArmoryLockedPulse();
+          this.resetArmoryOverlayCache();
+        }
+      }
       const lastSaveOk = store.getLastSaveResult().ok;
       if (lastSaveOk && this.armoryNotice.endsWith(ARMORY_SAVE_FAIL_SUFFIX)) {
         const base = this.armoryNotice.slice(0, -ARMORY_SAVE_FAIL_SUFFIX.length);
@@ -11472,16 +11480,20 @@ export class AshtideScene extends Phaser.Scene {
       : bossBarHudActive
         ? 110
         : TOP_ENGAGE_Y;
+    const onboardingBottom = this.getCombatOnboardingBannerBottomY(bossBarHudActive);
+    const effectiveEnrageOverlayMinY =
+      onboardingBottom > 0 ? Math.max(overlayMinY, onboardingBottom + 2) : overlayMinY;
     const baseBarSafeTopY = this.computeNonBossBarSafeTopY(
       bossBarHudActive,
       this.bossLawBadgeVisible,
       hasShield,
       isWarden,
+      onboardingBottom,
     );
     const isEnragedNonBoss = !isWarden && asher.enraged === true;
     const barSafeTopY =
       !isSwarmLod && isEnragedNonBoss
-        ? Math.max(baseBarSafeTopY, overlayMinY + 16)
+        ? Math.max(baseBarSafeTopY, effectiveEnrageOverlayMinY + 16)
         : baseBarSafeTopY;
     const belowOffsetPx = computeAsherBelowBarOffset(
       asher.kind,
@@ -11547,7 +11559,10 @@ export class AshtideScene extends Phaser.Scene {
           this.classifyBulwarkProtectionSource(asher) !== 0 ||
           (asher.bulwarkAura === undefined && this.activeLaw2TempoSurge);
         const wakeLeadPx = wakeHasTopEmblem ? 13.5 : 12;
-        const visibleChevTopY = Math.max(overlayMinY, renderY - r - wakeLeadPx - 16.6);
+        const visibleChevTopY = Math.max(
+          effectiveEnrageOverlayMinY,
+          renderY - r - wakeLeadPx - 16.6,
+        );
         const chevTopClear = Math.max(0, Math.ceil(renderY - r - visibleChevTopY));
         topClear = Math.max(topClear, Math.ceil(15 + r * 0.26), chevTopClear);
       }
@@ -33635,6 +33650,7 @@ export class AshtideScene extends Phaser.Scene {
 
     // Enraged non-Boss (e.g. kiln-ram <= 50% HP) twin speed-wake chevrons trailing behind hull (zero strokePath, WCAG >= 3.01:1 across 2x #9 aura, clear of HP bar & Bulwark crown)
     const isEnragedNonBoss = !isWarden && asher.enraged === true;
+    let enrageOnboardingBottom = -1;
     if (isEnragedNonBoss) {
       const wakeTimeSec = Number.isFinite(this.visualTimeMs) ? this.visualTimeMs * 0.001 : 0;
       const wakePulse01 =
@@ -33649,18 +33665,33 @@ export class AshtideScene extends Phaser.Scene {
         0.98,
       );
       const wakeHasShield = asher.maxShield > 0 && asher.shield > 0;
+      const wakeOnboardingBottom = this.getCombatOnboardingBannerBottomY(bossBarHudActive);
+      enrageOnboardingBottom = wakeOnboardingBottom;
+      const effectiveWakeMinY =
+        wakeOnboardingBottom > 0
+          ? Math.max(overlayClip.minY, wakeOnboardingBottom + 2)
+          : overlayClip.minY;
       const wakeClip =
-        bossBarHudActive || this.bossLawBadgeVisible
+        bossBarHudActive || this.bossLawBadgeVisible || wakeOnboardingBottom > 0
           ? this.enrageWakeClipScratch
           : overlayClip;
       if (wakeClip !== overlayClip) {
         wakeClip.minX = overlayClip.minX;
         wakeClip.maxX = overlayClip.maxX;
-        wakeClip.minY = this.bossLawBadgeVisible ? 131 : 110;
+        wakeClip.minY = Math.max(
+          this.bossLawBadgeVisible ? 131 : bossBarHudActive ? 110 : overlayClip.minY,
+          effectiveWakeMinY,
+        );
         wakeClip.maxY = overlayClip.maxY;
       }
       const wakeBarSafeTopY = Math.max(
-        this.bossLawBadgeVisible ? 131 : bossBarHudActive ? 110 : TOP_BAR_SAFE_Y,
+        this.computeNonBossBarSafeTopY(
+          bossBarHudActive,
+          this.bossLawBadgeVisible,
+          wakeHasShield,
+          false,
+          wakeOnboardingBottom,
+        ),
         wakeClip.minY + 16,
       );
       const wakeIsHeavyFrontShield =
@@ -36808,13 +36839,26 @@ export class AshtideScene extends Phaser.Scene {
     const isGlassCoreHeavyShield =
       !isWarden && asher.maxShield > 0 && asher.maxShield >= asher.maxHp * 3;
     let baseBarSafeTopY: number;
+    let barSafeTopY: number;
     if (!asher.isBoss) {
+      const barOnboardingBottom =
+        enrageOnboardingBottom >= 0
+          ? enrageOnboardingBottom
+          : this.getCombatOnboardingBannerBottomY(bossBarHudActive);
       baseBarSafeTopY = this.computeNonBossBarSafeTopY(
         bossBarHudActive,
         this.bossLawBadgeVisible,
         hasShield,
         isWarden,
+        barOnboardingBottom,
       );
+      const effectiveEnrageOverlayMinY =
+        barOnboardingBottom > 0
+          ? Math.max(overlayClip.minY, barOnboardingBottom + 2)
+          : overlayClip.minY;
+      barSafeTopY = isEnragedNonBoss
+        ? Math.max(baseBarSafeTopY, effectiveEnrageOverlayMinY + 16)
+        : baseBarSafeTopY;
     } else {
       const shieldTopPad = hasShield && !isWarden ? 1 : 0;
       baseBarSafeTopY = this.bossLawBadgeVisible
@@ -36824,10 +36868,8 @@ export class AshtideScene extends Phaser.Scene {
           : hasShield && !isWarden
             ? TOP_ENGAGE_Y + 1
             : TOP_BAR_SAFE_Y;
+      barSafeTopY = baseBarSafeTopY;
     }
-    const barSafeTopY = isEnragedNonBoss
-      ? Math.max(baseBarSafeTopY, overlayClip.minY + 16)
-      : baseBarSafeTopY;
     const barLayout = computeAsherBarLayout(
       renderY,
       r,
@@ -41958,16 +42000,22 @@ export class AshtideScene extends Phaser.Scene {
       !isWarden &&
       (isSwarmLod ? hasShield : a.maxShield > 0) &&
       a.maxShield >= a.maxHp * 3;
+    const ob =
+      onboardingBottomOverride !== undefined
+        ? onboardingBottomOverride
+        : this.getCombatOnboardingBannerBottomY(bossBarHudActive);
     const baseBarSafeTopY = this.computeNonBossBarSafeTopY(
       bossBarHudActive,
       lawBadgeVisible,
       hasShield,
       isWarden,
-      onboardingBottomOverride,
+      ob,
     );
     const isEnragedNonBoss = !isSwarmLod && !isWarden && a.enraged === true;
+    const effectiveEnrageOverlayMinY =
+      ob > 0 ? Math.max(overlayMinY, ob + 2) : overlayMinY;
     const barSafeTopY = isEnragedNonBoss
-      ? Math.max(baseBarSafeTopY, overlayMinY + 16)
+      ? Math.max(baseBarSafeTopY, effectiveEnrageOverlayMinY + 16)
       : baseBarSafeTopY;
     const belowOffsetPx = isSwarmLod
       ? hasShield
