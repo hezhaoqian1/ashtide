@@ -13,6 +13,7 @@ import {
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
+import { isAsciiWhitespace, scanHtmlDocument } from './html-scanner.ts';
 import { resolveBuildIdentity, type BuildIdentity } from './version.ts';
 
 const DEFAULT_BUILD_TIMEOUT_MS = 120_000;
@@ -275,113 +276,6 @@ export function collectDirectoryInventory(
   walk(resolvedDir);
   entries.sort((a, b) => compareCodePoint(a.relativePath, b.relativePath));
   return entries;
-}
-
-interface ParsedOpenTag {
-  readonly tagName: string;
-  readonly attrs: ReadonlyMap<string, string>;
-  readonly endPos: number;
-}
-
-function isAsciiWhitespace(ch: string): boolean {
-  return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f';
-}
-
-function parseOpenTag(html: string, startPos: number): ParsedOpenTag | null {
-  const len = html.length;
-  let i = startPos + 1;
-  if (i >= len || !/[A-Za-z]/.test(html[i]!)) {
-    return null;
-  }
-
-  const nameStart = i;
-  i += 1;
-  while (i < len && !isAsciiWhitespace(html[i]!) && html[i] !== '/' && html[i] !== '>') {
-    i += 1;
-  }
-  const tagName = html.slice(nameStart, i).toLowerCase();
-  const attrs = new Map<string, string>();
-
-  while (i < len) {
-    while (i < len && isAsciiWhitespace(html[i]!)) {
-      i += 1;
-    }
-    if (i >= len) {
-      break;
-    }
-    const ch = html[i]!;
-    if (ch === '>') {
-      return { tagName, attrs, endPos: i + 1 };
-    }
-    if (ch === '/') {
-      i += 1;
-      continue;
-    }
-
-    const attrNameStart = i;
-    while (i < len && !isAsciiWhitespace(html[i]!) && !/[=/>"']/.test(html[i]!)) {
-      i += 1;
-    }
-    if (i === attrNameStart) {
-      i += 1;
-      continue;
-    }
-    const attrName = html.slice(attrNameStart, i).toLowerCase();
-
-    while (i < len && isAsciiWhitespace(html[i]!)) {
-      i += 1;
-    }
-
-    let value = '';
-    if (i < len && html[i] === '=') {
-      i += 1;
-      while (i < len && isAsciiWhitespace(html[i]!)) {
-        i += 1;
-      }
-      if (i < len && (html[i] === '"' || html[i] === "'")) {
-        const quote = html[i]!;
-        i += 1;
-        const valStart = i;
-        while (i < len && html[i] !== quote) {
-          i += 1;
-        }
-        value = html.slice(valStart, i);
-        if (i < len && html[i] === quote) {
-          i += 1;
-        }
-      } else {
-        const valStart = i;
-        while (i < len && !isAsciiWhitespace(html[i]!) && html[i] !== '>') {
-          i += 1;
-        }
-        value = html.slice(valStart, i);
-      }
-    }
-
-    if (!attrs.has(attrName)) {
-      attrs.set(attrName, value);
-    }
-  }
-
-  return { tagName, attrs, endPos: len };
-}
-
-function consumeRawTextElement(
-  html: string,
-  tagName: 'script' | 'style' | 'title' | 'textarea',
-  bodyStart: number,
-): { readonly body: string; readonly endPos: number } {
-  const closeRegex = new RegExp(`</${tagName}(?:[\\s>/]|$)`, 'gi');
-  closeRegex.lastIndex = bodyStart;
-  const match = closeRegex.exec(html);
-  if (match === null) {
-    return { body: html.slice(bodyStart), endPos: html.length };
-  }
-  const closeGt = html.indexOf('>', match.index);
-  return {
-    body: html.slice(bodyStart, match.index),
-    endPos: closeGt >= 0 ? closeGt + 1 : html.length,
-  };
 }
 
 export function parseSrcsetUrls(rawSrcset: string): readonly string[] {
@@ -653,86 +547,54 @@ export function auditBuiltHtml(distDir: string): readonly string[] {
   const errors: string[] = [];
   let foundVersionMeta = false;
 
-  let pos = 0;
-  const len = rawHtml.length;
-
-  while (pos < len) {
-    const lt = rawHtml.indexOf('<', pos);
-    if (lt < 0) {
-      break;
-    }
-
-    if (rawHtml.startsWith('<!--', lt)) {
-      pos = findHtmlCommentEnd(rawHtml, lt);
-      continue;
-    }
-
-    if (rawHtml.startsWith('<!', lt) || rawHtml.startsWith('<?', lt) || rawHtml.startsWith('</', lt)) {
-      const gt = rawHtml.indexOf('>', lt + 2);
-      pos = gt >= 0 ? gt + 1 : len;
-      continue;
-    }
-
-    const parsedTag = parseOpenTag(rawHtml, lt);
-    if (parsedTag === null) {
-      pos = lt + 1;
-      continue;
-    }
-
-    pos = parsedTag.endPos;
-    const { tagName, attrs } = parsedTag;
-
-    if (tagName === 'meta') {
-      const metaName = attrs.get('name')?.trim().toLowerCase();
-      const metaContent = attrs.get('content')?.trim() ?? '';
-      if (metaName === 'ashtide-version') {
-        foundVersionMeta = true;
-        if (metaContent.length === 0) {
-          errors.push('Empty content attribute on <meta name="ashtide-version">');
-        }
-      } else if (metaName === 'ashtide-commit' || metaName === 'ashtide-build-epoch') {
-        if (metaContent.length === 0) {
-          errors.push(`Empty content attribute on <meta name="${metaName}">`);
+  scanHtmlDocument(rawHtml, {
+    onOpenTag(openTag, inForeignContent) {
+      const { tagName, attrs } = openTag;
+      if (!inForeignContent && tagName === 'meta') {
+        const metaName = attrs.get('name')?.trim().toLowerCase();
+        const metaContent = attrs.get('content')?.trim() ?? '';
+        if (metaName === 'ashtide-version') {
+          foundVersionMeta = true;
+          if (metaContent.length === 0) {
+            errors.push('Empty content attribute on <meta name="ashtide-version">');
+          }
+        } else if (metaName === 'ashtide-commit' || metaName === 'ashtide-build-epoch') {
+          if (metaContent.length === 0) {
+            errors.push(`Empty content attribute on <meta name="${metaName}">`);
+          }
         }
       }
-    }
 
-    for (const attrName of ['src', 'href', 'poster'] as const) {
-      if (!attrs.has(attrName)) {
-        continue;
+      for (const attrName of ['src', 'href', 'poster'] as const) {
+        if (!attrs.has(attrName)) {
+          continue;
+        }
+        auditHtmlAttributeUrl(
+          tagName,
+          attrName,
+          attrs.get(attrName) ?? '',
+          attrs,
+          resolvedDist,
+          errors,
+        );
       }
-      auditHtmlAttributeUrl(
-        tagName,
-        attrName,
-        attrs.get(attrName) ?? '',
-        attrs,
-        resolvedDist,
-        errors,
-      );
-    }
 
-    if (attrs.has('srcset')) {
-      const candidates = parseSrcsetUrls(attrs.get('srcset') ?? '');
-      for (let c = 0; c < candidates.length; c += 1) {
-        auditHtmlAttributeUrl(tagName, 'srcset', candidates[c]!, attrs, resolvedDist, errors);
+      if (attrs.has('srcset')) {
+        const candidates = parseSrcsetUrls(attrs.get('srcset') ?? '');
+        for (let c = 0; c < candidates.length; c += 1) {
+          auditHtmlAttributeUrl(tagName, 'srcset', candidates[c]!, attrs, resolvedDist, errors);
+        }
       }
-    }
-
-    if (
-      tagName === 'script' ||
-      tagName === 'style' ||
-      tagName === 'title' ||
-      tagName === 'textarea'
-    ) {
-      const rawElement = consumeRawTextElement(rawHtml, tagName, pos);
-      pos = rawElement.endPos;
-      if (tagName === 'script') {
-        auditInlineScriptBody(rawElement.body, errors);
-      } else if (tagName === 'style') {
-        auditInlineStyleBody(rawElement.body, resolvedDist, errors);
+    },
+    onHtmlRawText(openTag, bodyStart, bodyEnd) {
+      if (openTag.tagName === 'style') {
+        auditInlineStyleBody(rawHtml.slice(bodyStart, bodyEnd), resolvedDist, errors);
       }
-    }
-  }
+    },
+    onHtmlScript(_openTag, bodyStart, bodyEnd) {
+      auditInlineScriptBody(rawHtml.slice(bodyStart, bodyEnd), errors);
+    },
+  });
 
   if (!foundVersionMeta) {
     errors.push('Missing required <meta name="ashtide-version" content="..."> tag in index.html');
@@ -752,33 +614,6 @@ export interface ExpectedHtmlIdentityMeta {
   readonly versionTag: string;
   readonly shortSha: string;
   readonly buildDateIso: string;
-}
-
-function findHtmlCommentEnd(html: string, lt: number): number {
-  const len = html.length;
-  // WHATWG HTML5 13.2.5.42–49: abrupt closing of empty comment <!--> and <!--->
-  if (html.startsWith('<!-->', lt)) {
-    return lt + 5;
-  }
-  if (html.startsWith('<!--->', lt)) {
-    return lt + 6;
-  }
-  let idx = lt + 4;
-  while (idx < len) {
-    const dashes = html.indexOf('--', idx);
-    if (dashes < 0) {
-      return len;
-    }
-    const next = html[dashes + 2];
-    if (next === '>') {
-      return dashes + 3;
-    }
-    if (next === '!' && html[dashes + 3] === '>') {
-      return dashes + 4;
-    }
-    idx = dashes + 1;
-  }
-  return len;
 }
 
 function decodeBasicHtmlEntities(value: string): string {
@@ -823,34 +658,13 @@ export function extractBuiltHtmlMetaTags(distDir: string): BuiltHtmlMetaTags {
   let buildEpoch: string | undefined;
   const conflicts: string[] = [];
 
-  let pos = 0;
-  const len = rawHtml.length;
-  while (pos < len) {
-    const lt = rawHtml.indexOf('<', pos);
-    if (lt < 0) {
-      break;
-    }
-    if (rawHtml.startsWith('<!--', lt)) {
-      pos = findHtmlCommentEnd(rawHtml, lt);
-      continue;
-    }
-    if (rawHtml.startsWith('<!', lt) || rawHtml.startsWith('<?', lt) || rawHtml.startsWith('</', lt)) {
-      const gt = rawHtml.indexOf('>', lt + 2);
-      pos = gt >= 0 ? gt + 1 : len;
-      continue;
-    }
-
-    const parsedTag = parseOpenTag(rawHtml, lt);
-    if (parsedTag === null) {
-      pos = lt + 1;
-      continue;
-    }
-    pos = parsedTag.endPos;
-    const { tagName, attrs } = parsedTag;
-
-    if (tagName === 'meta') {
-      const metaName = attrs.get('name')?.trim().toLowerCase();
-      const metaContent = decodeBasicHtmlEntities(attrs.get('content')?.trim() ?? '');
+  scanHtmlDocument(rawHtml, {
+    onOpenTag(openTag, inForeignContent) {
+      if (inForeignContent || openTag.tagName !== 'meta') {
+        return;
+      }
+      const metaName = openTag.attrs.get('name')?.trim().toLowerCase();
+      const metaContent = decodeBasicHtmlEntities(openTag.attrs.get('content')?.trim() ?? '');
       if (metaName === 'ashtide-version') {
         if (version !== undefined && version !== metaContent) {
           conflicts.push(`Conflicting duplicate <meta name="ashtide-version"> tags in index.html`);
@@ -869,18 +683,8 @@ export function extractBuiltHtmlMetaTags(distDir: string): BuiltHtmlMetaTags {
         }
         buildEpoch = metaContent;
       }
-    }
-
-    if (
-      tagName === 'script' ||
-      tagName === 'style' ||
-      tagName === 'title' ||
-      tagName === 'textarea'
-    ) {
-      const rawElement = consumeRawTextElement(rawHtml, tagName, pos);
-      pos = rawElement.endPos;
-    }
-  }
+    },
+  });
 
   return {
     ...(version !== undefined ? { version } : {}),

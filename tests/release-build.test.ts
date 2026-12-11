@@ -1199,6 +1199,90 @@ describe('vite.config.ts build hardening & determinism', () => {
     runInContext(padEncMatch![1]!, createContext(padEncCtx));
     expect(padEncCtx.__PAD_ENC__).toBe(3);
 
+    // [Audit R64 P1-1] WHATWG HTML5 bogus comments (<?..., <!..., non-alpha </..., non-foreign <![CDATA[...)
+    // and <plaintext> MUST NOT mutate visible text or crash OXC, while real <script> after bogus comments still minifies
+    for (const verbatimHtml of [
+      '<?note <script>var greeting = "a" + "b";</script> ?>',
+      '<!bogus <script>hello world</script>>',
+      '</1 <script>hello world</script>>',
+      '<![CDATA[<script>hello world</script>]]>',
+      '<plaintext><script>hello world</script>',
+    ]) {
+      expect(minifyInlineClassicScriptsInHtml(verbatimHtml)).toBe(verbatimHtml);
+    }
+    const afterBogusHtml = [
+      '<?pi <script>not js</script> ?>',
+      '<!bogus <script>not js</script>>',
+      '</1 <script>not js</script>>',
+      '</>',
+      '<script>',
+      '  var afterBogus = 4 + 5;',
+      '  window.__AFTER_BOGUS__ = afterBogus;',
+      '</script>',
+    ].join('\n');
+    const minAfterBogus = minifyInlineClassicScriptsInHtml(afterBogusHtml);
+    expect(minAfterBogus).toContain('<?pi <script>not js</script> ?>');
+    expect(minAfterBogus).toContain('<!bogus <script>not js</script>>');
+    expect(minAfterBogus).toContain('</1 <script>not js</script>>');
+    const afterBogusMatch = /<\/>\s*<script>([\s\S]*?)<\/script>$/.exec(minAfterBogus);
+    expect(afterBogusMatch).not.toBeNull();
+    expect(afterBogusMatch![1]!).not.toContain('\n');
+    const afterBogusCtx: Record<string, unknown> = {};
+    afterBogusCtx.window = afterBogusCtx;
+    runInContext(afterBogusMatch![1]!, createContext(afterBogusCtx));
+    expect(afterBogusCtx.__AFTER_BOGUS__).toBe(9);
+
+    // [Audit R65 P1/P2] <svg><plaintext> must NOT trigger HTML PLAINTEXT state; end-tag bare quotes
+    // (</div '>, </script ">) and leading '=' attribute names (<div ==">">) follow HTML5 §13.2.5.32-38;
+    // unclosed tags/scripts at EOF remain intact without throwing.
+    const svgPlaintextHtml = [
+      '<svg><plaintext></svg>',
+      '<script>',
+      '  var afterSvgPlaintext = 2 + 3;',
+      '  window.__AFTER_SVG_PT__ = afterSvgPlaintext;',
+      '</script>',
+    ].join('\n');
+    const minSvgPt = minifyInlineClassicScriptsInHtml(svgPlaintextHtml);
+    const svgPtMatch = /<\/svg>\s*<script>([\s\S]*?)<\/script>$/.exec(minSvgPt);
+    expect(svgPtMatch).not.toBeNull();
+    expect(svgPtMatch![1]!).not.toContain('\n');
+    const svgPtCtx: Record<string, unknown> = {};
+    svgPtCtx.window = svgPtCtx;
+    runInContext(svgPtMatch![1]!, createContext(svgPtCtx));
+    expect(svgPtCtx.__AFTER_SVG_PT__).toBe(5);
+
+    const bareQuoteCloseMinifyHtml = [
+      '<div></div \'><div =="><script>broken { js</script>">',
+      '<script>\n  var firstBare = 1 + 2;\n  window.__BARE1__ = firstBare;\n</script ">',
+      '<script>\n  var secondBare = 3 + 4;\n  window.__BARE2__ = secondBare;\n</script>',
+    ].join('\n');
+    const minBareQuote = minifyInlineClassicScriptsInHtml(bareQuoteCloseMinifyHtml);
+    expect(minBareQuote).toContain('<div =="><script>broken { js</script>">');
+    const afterEqAttr = minBareQuote.slice(minBareQuote.indexOf('</script>">') + '</script>">'.length);
+    const bareBodies = [...afterEqAttr.matchAll(/<script>([\s\S]*?)<\/script(?:\s*")?>/g)].map(
+      (m) => m[1]!,
+    );
+    expect(bareBodies).toHaveLength(2);
+    expect(bareBodies[0]).not.toContain('\n');
+    expect(bareBodies[1]).not.toContain('\n');
+    const bareCtx: Record<string, unknown> = {};
+    bareCtx.window = bareCtx;
+    runInContext(`${bareBodies[0]};${bareBodies[1]}`, createContext(bareCtx));
+    expect(bareCtx.__BARE1__).toBe(3);
+    expect(bareCtx.__BARE2__).toBe(7);
+
+    for (const unclosedEofHtml of [
+      '<div data-a="1"',
+      '</div data-a="1"',
+      '<script>\n  var unclosedClose = 1 + 2;\n</script ',
+      '<script>\n  var unclosedClose = 1 + 2;\n</script data-a=',
+      '<script>\n  var unclosedClose = 1 + 2;\n</script data-a="1',
+      '<script>\n  var unclosedClose = 1 + 2;\n</script data-a="1"',
+      '<script>\n  var unclosedAtEof = 1 + 2;\n  import("/assets/unclosed-eof.js");',
+    ]) {
+      expect(minifyInlineClassicScriptsInHtml(unclosedEofHtml)).toBe(unclosedEofHtml);
+    }
+
     // [Audit R57 P1-1] Classic-script grammar (module: false) preserves top-level var/function globals
     const classicGlobalsHtml = [
       '<script>',
@@ -2508,6 +2592,129 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(htmlEdgeErrors.some((e) => e.includes('../outside-srcset.js'))).toBe(true);
       expect(htmlEdgeErrors.some((e) => e.includes('./missing-sprite.png'))).toBe(true);
       expect(extractBuiltHtmlMetaTags(distDir).version).toBeUndefined();
+
+      // 9l. [Audit R64 P1-2] auditBuiltHtml & extractBuiltHtmlMetaTags MUST share HTML5 script-data
+      //     double-escaped states (<!-- <script></script> -->) and <svg>/<math> foreign self-closing awareness
+      writeFileSync(
+        join(distDir, 'index.html'),
+        [
+          '<!doctype html><html><head>',
+          '<meta name="ashtide-version" content="v0.1.0+00d4db5" />',
+          '<meta name="ashtide-commit" content="00d4db5" />',
+          '<meta name="ashtide-build-epoch" content="2026-12-07T00:00:00.000Z" />',
+          '<script>',
+          '  var s = "<!-- <script></script> -->";',
+          '  var fakeMeta = \'<meta name="ashtide-version" content="v9.9.9-spoof">\';',
+          '  import("/assets/double-escaped-leak.js");',
+          '</script>',
+          '<script type="module" src="./assets/index-abc.js"></script>',
+          '</head><body></body></html>',
+        ].join('\n'),
+        'utf8',
+      );
+      expect(
+        auditBuiltHtml(distDir).some((e) => e.includes('/assets/double-escaped-leak.js')),
+      ).toBe(true);
+      expect(
+        validateHtmlIdentityMeta(distDir, {
+          versionTag: 'v0.1.0+00d4db5',
+          shortSha: '00d4db5',
+          buildDateIso: '2026-12-07T00:00:00.000Z',
+        }),
+      ).toEqual([]);
+
+      writeFileSync(
+        join(distDir, 'index.html'),
+        [
+          '<!doctype html><html><head>',
+          '<meta name="ashtide-version" content="v0.1.0+00d4db5" />',
+          '<meta name="ashtide-commit" content="00d4db5" />',
+          '<meta name="ashtide-build-epoch" content="2026-12-07T00:00:00.000Z" />',
+          '</head><body>',
+          '<svg viewBox="0 0 16 16"><title/></svg>',
+          '<meta name="ashtide-version" content="v9.9.9-spoofed" />',
+          '<script type="module" src="/assets/unportable-after-svg-title.js"></script>',
+          '</body></html>',
+        ].join('\n'),
+        'utf8',
+      );
+      expect(
+        auditBuiltHtml(distDir).some((e) => e.includes('/assets/unportable-after-svg-title.js')),
+      ).toBe(true);
+      expect(
+        validateHtmlIdentityMeta(distDir, {
+          versionTag: 'v0.1.0+00d4db5',
+          shortSha: '00d4db5',
+          buildDateIso: '2026-12-07T00:00:00.000Z',
+        }).some((e) => e.includes('Conflicting duplicate')),
+      ).toBe(true);
+
+      // 9m. [Audit R65 P1/P2] Bare quotes in end tags (</div '>, </script ">, </title '>), leading '='
+      //     attribute names (<div ==">">), foreign <meta> isolation, <svg><script/>/<math><title/>, and
+      //     unclosed <script> at EOF must never blind auditBuiltHtml or extractBuiltHtmlMetaTags
+      writeFileSync(
+        join(distDir, 'index.html'),
+        [
+          '<!doctype html><html><head>',
+          '<svg><meta name="ashtide-version" content="v9.9.9-svg-only" /><script/></svg>',
+          '<math><title/></math>',
+          '</head><body>',
+          '<div></div \'><div =="><script src=\'/assets/inside-eq-attr.js\'></script>"><div =src="/assets/not-a-src.js"></div><script type="module" src="/assets/after-bare-div.js"></script>',
+          '<script>var ok = 1;</script "><script type="module" src="/assets/after-bare-script.js"></script>',
+          '<title>T</title \'><script type="module" src="/assets/after-bare-title.js"></script>',
+          '<script>import("/assets/unclosed-eof.js");',
+        ].join('\n'),
+        'utf8',
+      );
+      const r65AuditErrors = auditBuiltHtml(distDir);
+      expect(r65AuditErrors.some((e) => e.includes('Missing required <meta name="ashtide-version"'))).toBe(
+        true,
+      );
+      expect(r65AuditErrors.some((e) => e.includes('/assets/inside-eq-attr.js'))).toBe(false);
+      expect(r65AuditErrors.some((e) => e.includes('/assets/not-a-src.js'))).toBe(false);
+      expect(r65AuditErrors.some((e) => e.includes('/assets/after-bare-div.js'))).toBe(true);
+      expect(r65AuditErrors.some((e) => e.includes('/assets/after-bare-script.js'))).toBe(true);
+      expect(r65AuditErrors.some((e) => e.includes('/assets/after-bare-title.js'))).toBe(true);
+      expect(r65AuditErrors.some((e) => e.includes('/assets/unclosed-eof.js'))).toBe(true);
+      expect(extractBuiltHtmlMetaTags(distDir).version).toBeUndefined();
+
+      // Unclosed start tag at EOF (unclosed quote, closed quote, trailing space, trailing '=') MUST NOT emit a valid <meta>
+      for (const unclosedMetaHtml of [
+        '<!doctype html><html><head><meta name="ashtide-version" content="v0.1.0+unclosed',
+        '<!doctype html><html><head><meta name="ashtide-version" content="v0.1.0+unclosed"',
+        '<!doctype html><html><head><meta name="ashtide-version" content="v0.1.0+unclosed" ',
+        '<!doctype html><html><head><meta name="ashtide-version" content="v0.1.0+unclosed" data-x=',
+      ]) {
+        writeFileSync(join(distDir, 'index.html'), unclosedMetaHtml, 'utf8');
+        expect(
+          auditBuiltHtml(distDir).some((e) => e.includes('Missing required <meta name="ashtide-version"')),
+        ).toBe(true);
+        expect(extractBuiltHtmlMetaTags(distDir).version).toBeUndefined();
+      }
+
+      writeFileSync(
+        join(distDir, 'index.html'),
+        [
+          '<!doctype html><html><head>',
+          '<meta name="ashtide-version" content="v0.1.0+00d4db5" />',
+          '<meta name="ashtide-commit" content="00d4db5" />',
+          '<meta name="ashtide-build-epoch" content="2026-12-07T00:00:00.000Z" />',
+          '</head><body>',
+          '<svg><meta name="ashtide-version" content="v9.9.9-svg-spoof" /><script/></svg>',
+          '<math><title/></math>',
+          '<meta name="ashtide-version" content="v8.8.8-conflict" />',
+          '<script type="module" src="./assets/index-abc.js"></script>',
+          '</body></html>',
+        ].join('\n'),
+        'utf8',
+      );
+      expect(
+        validateHtmlIdentityMeta(distDir, {
+          versionTag: 'v0.1.0+00d4db5',
+          shortSha: '00d4db5',
+          buildDateIso: '2026-12-07T00:00:00.000Z',
+        }).some((e) => e.includes('Conflicting duplicate')),
+      ).toBe(true);
     });
   });
 
