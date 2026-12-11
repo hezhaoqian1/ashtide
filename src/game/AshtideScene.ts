@@ -33,6 +33,7 @@ import {
   SHOWCASE_NEXT_BTN,
   SHOWCASE_PREV_BTN,
   SHOWCASE_SWITCH_PULSE_DURATION_MS,
+  drawArmoryLockedTurretPreviewBadge,
   drawArmoryPreviewButton,
   drawArmoryUnlockPulse,
   drawSettlementMilestoneExtras,
@@ -47838,6 +47839,15 @@ export class AshtideScene extends Phaser.Scene {
         g.fillStyle(0xbae6fd, 1);
         g.fillRect(rect.x + 2, rect.y + 1.5, rect.w - 4, 2);
         drawArmoryNextTargetBar(g, rect.x + 10, rect.y + rect.h - 7, rect.w - 20, nextTargetRatio);
+      }
+      if (
+        !devCardsReadOnly &&
+        !entry.unlocked &&
+        !isAffordableLocked &&
+        this.stressTargetCount === 0 &&
+        !this.isDevJumpMode()
+      ) {
+        drawArmoryLockedTurretPreviewBadge(g, rect);
       }
 
       this.setTextIfChanged(

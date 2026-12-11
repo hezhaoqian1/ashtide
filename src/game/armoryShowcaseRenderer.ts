@@ -43,6 +43,8 @@ export const SETTLEMENT_MILESTONE_BAR: Rect = Object.freeze({ x: 100, y: 529, w:
 export const SETTLEMENT_RECAP_PANEL: Rect = Object.freeze({ x: 46, y: 726, w: 448, h: 66 });
 /** Right-aligned `试射当前炮` Armory trigger clearing divider (138), section title (32..280), and turret grid (190). */
 export const ARMORY_PREVIEW_BTN: Rect = Object.freeze({ x: 396, y: 142, w: 112, h: 34 });
+/** Square size of the locked-turret live-preview ▶ badge inside each 234x68 Armory turret slot. */
+export const ARMORY_LOCKED_PREVIEW_BADGE_SIZE = 24;
 /** Tactile celebratory Armory unlock pulse duration in milliseconds. */
 export const ARMORY_UNLOCK_PULSE_DURATION_MS = 420;
 /** Calm monotonic Showcase turret-switch chevron/switcher highlight duration in milliseconds. */
@@ -322,6 +324,46 @@ export function drawArmoryPreviewButton(g: GraphicsLike, flashEnabled: boolean, 
   g.fillStyle(lerpColorHex(0xf59e0b, 0xfbbf24, effFlash), lerp(0.9, 0.98, effFlash));
   g.fillRect(b.x + 3, b.y + 5, 2.5, b.h - 10);
   drawRectBorderFast(g, b.x, b.y, b.w, b.h, 1.5, c.armoryPreviewBorder, lerp(0.94, 1, effFlash));
+}
+
+/**
+ * Renders a compact cyan-trimmed live-preview `▶` badge on the right side of a locked,
+ * unaffordable Armory turret slot (zero-earcut, zero `strokePath`, zero-GC, WCAG >= 3.0:1).
+ */
+export function drawArmoryLockedTurretPreviewBadge(g: GraphicsLike, slotRect: Rect): void {
+  if (
+    !Number.isFinite(slotRect.x) ||
+    !Number.isFinite(slotRect.y) ||
+    !Number.isFinite(slotRect.w) ||
+    !Number.isFinite(slotRect.h) ||
+    !(slotRect.w > 0) ||
+    !(slotRect.h > 0)
+  ) {
+    return;
+  }
+  const size = ARMORY_LOCKED_PREVIEW_BADGE_SIZE;
+  const badgeX = slotRect.x + slotRect.w - 32;
+  const badgeY = slotRect.y + 20;
+  if (
+    !Number.isFinite(badgeX) ||
+    !Number.isFinite(badgeY) ||
+    !Number.isFinite(badgeX + size) ||
+    !Number.isFinite(badgeY + size) ||
+    badgeX < slotRect.x ||
+    badgeY < slotRect.y ||
+    badgeX + size > slotRect.x + slotRect.w ||
+    badgeY + size > slotRect.y + slotRect.h
+  ) {
+    return;
+  }
+  const c = ARMORY_SHOWCASE_COLORS;
+  g.fillStyle(c.armoryPreviewFill, 0.96);
+  g.fillRect(badgeX, badgeY, size, size);
+  drawRectBorderFast(g, badgeX, badgeY, size, size, 1, c.armoryPreviewBorder, 0.92);
+  const cx = badgeX + size * 0.5;
+  const cy = badgeY + size * 0.5;
+  g.fillStyle(0x7dd3fc, 1);
+  g.fillTriangle(cx - 4, cy - 5.5, cx + 5.5, cy, cx - 4, cy + 5.5);
 }
 
 /** Draws a 420ms celebratory border pulse around a newly unlocked Armory slot (`progress01` in `[0, 1)`). */
