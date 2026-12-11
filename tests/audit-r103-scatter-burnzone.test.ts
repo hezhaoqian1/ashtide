@@ -1089,7 +1089,24 @@ describe('R103-P1-4 [P1]: drawBurnZone strict internal 2-Pass & multi-zone passM
     const src = readFileSync(resolve(process.cwd(), 'src/render/turretVisuals.ts'), 'utf8');
     const burnStart = src.indexOf('export function drawBurnZone(');
     expect(burnStart).toBeGreaterThan(-1);
-    const burnSlice = src.slice(burnStart);
+    const bodyOpen = src.indexOf('{', burnStart);
+    expect(bodyOpen).toBeGreaterThan(burnStart);
+    let depth = 0;
+    let burnEnd = src.length;
+    for (let i = bodyOpen; i < src.length; i += 1) {
+      const ch = src[i];
+      if (ch === '{') {
+        depth += 1;
+      } else if (ch === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          burnEnd = i + 1;
+          break;
+        }
+      }
+    }
+    const burnSlice = src.slice(burnStart, burnEnd);
+    expect(burnSlice.endsWith('}')).toBe(true);
     expect(burnSlice).not.toMatch(/new\s+[A-Z]/);
     expect(burnSlice).not.toMatch(/\.\s*(strokePath|strokeRect|strokeCircle|fillCircle|arc|fillPath)\s*\(/);
     expect(burnSlice).not.toContain('resolveBurnZoneVisualTone(');

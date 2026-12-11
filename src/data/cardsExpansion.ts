@@ -2221,7 +2221,11 @@ export const BASE_CARD_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta
     oneLiner: getDynamicBaseOneLiner('chassis-kill-vent'),
     cardSummary: '击杀排热并在过热时缩锁，但常态自然散热变慢。',
     detailSummary: getDynamicBaseDetailSummary('chassis-kill-vent'),
-    synergyPartnerIds: ['chassis-gearshift-surge', 'chassis-furnace-overpressure'],
+    synergyPartnerIds: [
+      'chassis-gearshift-surge',
+      'chassis-redline-governor',
+      'chassis-furnace-overpressure',
+    ],
   },
   'survival-redline-adrenaline': {
     archetype: 'thermal',
@@ -2245,7 +2249,7 @@ export const BASE_CARD_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta
     oneLiner: getDynamicBaseOneLiner('ballistics-ricochet-edge'),
     cardSummary: '命中后弹向身旁灰者补出重击，但直接命中伤害大降。',
     detailSummary: getDynamicBaseDetailSummary('ballistics-ricochet-edge'),
-    synergyPartnerIds: ['tide-narrow-choke'],
+    synergyPartnerIds: ['tide-narrow-choke', 'ballistics-gravity-tether'],
   },
   'tide-blood-surge': {
     archetype: 'shield',
@@ -2293,7 +2297,12 @@ export const BASE_CARD_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta
     oneLiner: getDynamicBaseOneLiner('ballistics-gravity-tether'),
     cardSummary: '命中重度拖慢灰者推进，但失去击退且直伤略降。',
     detailSummary: getDynamicBaseDetailSummary('ballistics-gravity-tether'),
-    synergyPartnerIds: ['ballistics-ember-detonator', 'ballistics-arc-pylon-beacon', 'ballistics-resonance-crater'],
+    synergyPartnerIds: [
+      'ballistics-ember-detonator',
+      'ballistics-arc-pylon-beacon',
+      'ballistics-ricochet-edge',
+      'ballistics-resonance-crater',
+    ],
   },
   'ballistics-sniper-horizon': {
     archetype: 'pierce',
@@ -2514,7 +2523,11 @@ const EXPANSION_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta>> = {
     oneLiner: REDLINE_GOVERNOR.oneLiner,
     cardSummary: '压红线开火降热增贯穿，低于红线变弱且触顶即强锁。',
     detailSummary: buildExpansionCardDetailSummary(REDLINE_GOVERNOR),
-    synergyPartnerIds: ['chassis-gearshift-surge', 'ballistics-skewer-rupture'],
+    synergyPartnerIds: [
+      'chassis-gearshift-surge',
+      'ballistics-skewer-rupture',
+      'chassis-kill-vent',
+    ],
   },
   [SKEWER_RUPTURE.id]: {
     archetype: SKEWER_RUPTURE.archetype,
@@ -2612,6 +2625,7 @@ const EXPANSION_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta>> = {
     synergyPartnerIds: [
       'ballistics-arc-conductor',
       'ballistics-pain-shackle',
+      'ballistics-gravity-tether',
     ],
   },
   [QUENCH_DISCHARGE.id]: {
@@ -2694,7 +2708,25 @@ export const CARD_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta>> = 
 };
 
 export function getCardVisualMeta(cardId: string): CardVisualMeta | undefined {
-  return CARD_VISUAL_META_BY_ID[cardId] ?? BATCH3A_VISUAL_META_BY_ID[cardId] ?? BATCH3B_VISUAL_META_BY_ID[cardId] ?? BATCH4B1_VISUAL_META_BY_ID[cardId] ?? BATCH4B2_VISUAL_META_BY_ID[cardId] ?? BATCH4A1_VISUAL_META_BY_ID[cardId];
+  if (Object.prototype.hasOwnProperty.call(CARD_VISUAL_META_BY_ID, cardId)) {
+    return CARD_VISUAL_META_BY_ID[cardId];
+  }
+  if (Object.prototype.hasOwnProperty.call(BATCH3A_VISUAL_META_BY_ID, cardId)) {
+    return BATCH3A_VISUAL_META_BY_ID[cardId];
+  }
+  if (Object.prototype.hasOwnProperty.call(BATCH3B_VISUAL_META_BY_ID, cardId)) {
+    return BATCH3B_VISUAL_META_BY_ID[cardId];
+  }
+  if (Object.prototype.hasOwnProperty.call(BATCH4B1_VISUAL_META_BY_ID, cardId)) {
+    return BATCH4B1_VISUAL_META_BY_ID[cardId];
+  }
+  if (Object.prototype.hasOwnProperty.call(BATCH4B2_VISUAL_META_BY_ID, cardId)) {
+    return BATCH4B2_VISUAL_META_BY_ID[cardId];
+  }
+  if (Object.prototype.hasOwnProperty.call(BATCH4A1_VISUAL_META_BY_ID, cardId)) {
+    return BATCH4A1_VISUAL_META_BY_ID[cardId];
+  }
+  return undefined;
 }
 
 export function getActiveSynergyPartners(
@@ -2702,14 +2734,28 @@ export function getActiveSynergyPartners(
   appliedUpgrades: readonly string[],
 ): readonly string[] {
   const meta = getCardVisualMeta(cardId);
-  if (!meta || meta.synergyPartnerIds.length === 0 || appliedUpgrades.length === 0) {
+  if (!meta || appliedUpgrades.length === 0) {
     return [];
   }
   const active: string[] = [];
   for (let i = 0; i < meta.synergyPartnerIds.length; i += 1) {
     const partnerId = meta.synergyPartnerIds[i]!;
-    if (appliedUpgrades.includes(partnerId) && !active.includes(partnerId)) {
+    if (
+      partnerId !== cardId &&
+      appliedUpgrades.includes(partnerId) &&
+      !active.includes(partnerId)
+    ) {
       active.push(partnerId);
+    }
+  }
+  for (let j = 0; j < appliedUpgrades.length; j += 1) {
+    const ownedId = appliedUpgrades[j]!;
+    if (ownedId === cardId || active.includes(ownedId)) {
+      continue;
+    }
+    const ownedMeta = getCardVisualMeta(ownedId);
+    if (ownedMeta !== undefined && ownedMeta.synergyPartnerIds.includes(cardId)) {
+      active.push(ownedId);
     }
   }
   return active;

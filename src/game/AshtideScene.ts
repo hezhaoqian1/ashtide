@@ -1,8 +1,29 @@
 import Phaser from 'phaser';
-import { ProceduralSoundEngine, type AudioTelemetrySnapshot } from '../audio/index.ts';
+import {
+  AUDIO_PREFS_STORAGE_KEY,
+  BUNKER_CRITICAL_HP_THRESHOLD,
+  DEFAULT_AUDIO_PREFERENCES,
+  DEFAULT_MUSIC_VOLUME,
+  ProceduralSoundEngine,
+  formatAudioPrefsToast,
+  getBrowserAudioStorage,
+  loadAudioPreferences,
+  saveAudioPreferences,
+  stepMusicVolume,
+  type AudioPreferences,
+  type AudioTelemetrySnapshot,
+  type CardAudioCategory,
+  type CardAudioRarity,
+  type ClimaxOutroAct,
+  type MusicTelemetrySnapshot,
+  type PlayUpgradeSelectOptions,
+  type RunEndAudioOutcome,
+} from '../audio/index.ts';
 import { ASHLING_ELITE_AFFIX_BY_ID, type AshlingEliteAffixId } from '../data/ashlingsExpansion.ts';
+import { CARD_BY_ID } from '../data/cards.ts';
 import { EXPANSION_CARD_BY_ID } from '../data/cardsExpansion.ts';
 import { TIDEBRINGER_BY_ID } from '../data/tidebringers.ts';
+import { FIELD_TUNING_BY_ID } from '../data/tunings.ts';
 import { TURRET_BY_ID } from '../data/turrets.ts';
 import type { TidebringerId, TidebringerRuleOverride, TurretId } from '../data/types.ts';
 import {
@@ -16,6 +37,7 @@ import {
   MetaProgressionStore,
   computeMetaMilestones,
   getMetaBonusNextCost,
+  isCleanFreshAccount,
   type MetaBonusCatalogEntry,
   type MetaBonusId,
   type MetaCardCatalogEntry,
@@ -50,7 +72,6 @@ import {
   SETTLEMENT_ROLL_DURATION_MS,
   buildRunSettlementViewState,
   computeArmoryGuidanceView,
-  computeSettlementRollDisplay,
   computeShowcaseActionState,
   estimateCjk12PxWidth,
   formatArmoryCardTileSubtext,
@@ -71,6 +92,10 @@ import {
   type MutableOnboardingViewState,
   type OnboardingViewState,
 } from './onboardingFlow.ts';
+import {
+  OnboardingFunnelTracker,
+  type OnboardingFunnelSnapshot,
+} from './onboardingFunnel.ts';
 import {
   COMBAT_A11Y_TOAST_Y,
   DEFAULT_THROTTLE_HIGHLIGHT_RECT,
@@ -115,6 +140,7 @@ import {
   type TurretShowcaseRenderScratch,
   type TurretShowcaseRenderState,
 } from './turretShowcase.ts';
+import type { GraphicsLike } from '../render/turretVisuals.ts';
 import {
   ASHLING_DEBUT_CLEAR_Y,
   AshlingAuraCollapsePool,
@@ -147,6 +173,7 @@ import {
   DEFAULT_THROTTLE_CONTROLS_LAYOUT,
   DamageNumberPool,
   DenseDamageAggregator,
+  EARLY_TIDE_ASHLING_DEBUTS,
   FLARE_SKITTER_POUNCE_BACKING_ALPHA,
   FLARE_SKITTER_POUNCE_BACKING_HEX,
   FLARE_SKITTER_POUNCE_PULSE_HZ,
@@ -182,6 +209,7 @@ import {
   SCRAP_MOLTEN_COLOR,
   THROTTLE_SWITCH_FLASH_MS,
   TOP_HUD_EMERGENCE_SHADOW_BANDS,
+  applyFillStyleCached,
   classifyHordeEntityLod,
   computeBossVisualRadius,
   computeBossWalkInRenderY,
@@ -194,6 +222,7 @@ import {
   createAshencrownLawTelegraphToneScratch,
   createBulwarkAuraToneScratch,
   createEnragedVisualToneScratch,
+  createFillStyleBatchScratch,
   createHorizonHordeScratch,
   createThrottleRedlineScratch,
   createVolatileCoreToneScratch,
@@ -228,6 +257,7 @@ import {
   fillClippedTriangleCanvas2D,
   fillEnragedVisualTone,
   fillStarPolyFast,
+  fillThickLineBatched,
   fillVolatileCoreVisualTone,
   getEliteVisualMarker,
   getTurretFeelProfile,
@@ -236,6 +266,8 @@ import {
   quantizeAshWarderFlash,
   readOptionalTurretThrottle,
   resetAshencrownLawTelegraphState,
+  resetFillStyleBatch,
+  resolveEarlyAshlingDebutMaskBit,
   resolveHordeHitHitstopKind,
   resolveHordeKillHitstopKind,
   resolveSwarmLodStyle,
@@ -460,6 +492,7 @@ import {
   isBossEntering,
   isFlareSkitterPounceActive,
   isTurretHeatFlareVentReady,
+  mapCardCategory,
   replenishStressAshers,
   resolveAshlingDebutForTide,
   stepSim,
@@ -479,6 +512,7 @@ import {
   type TurretDelivery,
   type TurretState,
   type UpgradeChoiceView,
+  type UpgradePickedEvent,
   type VacuumSlipstreamLane,
 } from '../sim/index.ts';
 import {
@@ -962,16 +996,60 @@ function hasActiveSynergyPartner(cardId: string, appliedUpgrades: readonly strin
     return false;
   }
   const meta = getCardVisualMeta(cardId);
-  if (!meta) {
-    return false;
+  if (meta !== undefined && Array.isArray(meta.synergyPartnerIds)) {
+    const partners = meta.synergyPartnerIds;
+    for (let i = 0; i < partners.length; i += 1) {
+      const partnerId = partners[i]!;
+      for (let j = 0; j < appliedUpgrades.length; j += 1) {
+        const ownedId = appliedUpgrades[j]!;
+        if (ownedId !== cardId && ownedId === partnerId) {
+          return true;
+        }
+      }
+    }
   }
-  const partners = meta.synergyPartnerIds;
-  for (let i = 0; i < partners.length; i += 1) {
-    const partnerId = partners[i]!;
-    for (let j = 0; j < appliedUpgrades.length; j += 1) {
-      if (appliedUpgrades[j] === partnerId) {
+  for (let j = 0; j < appliedUpgrades.length; j += 1) {
+    const ownedId = appliedUpgrades[j]!;
+    if (ownedId === cardId) {
+      continue;
+    }
+    const ownedMeta = getCardVisualMeta(ownedId);
+    if (ownedMeta === undefined || !Array.isArray(ownedMeta.synergyPartnerIds)) {
+      continue;
+    }
+    const ownedPartners = ownedMeta.synergyPartnerIds;
+    for (let k = 0; k < ownedPartners.length; k += 1) {
+      if (ownedPartners[k] === cardId) {
         return true;
       }
+    }
+  }
+  return false;
+}
+
+function isOnboardingT3DraftActiveSim(sim: SimState): boolean {
+  return (
+    sim.enableOnboardingT3Draft === true ||
+    (sim.enableOnboardingT3Draft === undefined && sim.enableOnboardingT1Draft === true)
+  );
+}
+
+function hasActiveSameArchetypePartner(
+  cardId: string,
+  cardArchetype: VisualCardArchetype,
+  appliedUpgrades: readonly string[],
+): boolean {
+  if (appliedUpgrades.length === 0) {
+    return false;
+  }
+  for (let i = 0; i < appliedUpgrades.length; i += 1) {
+    const ownedId = appliedUpgrades[i]!;
+    if (ownedId === cardId) {
+      continue;
+    }
+    const ownedMeta = getCardVisualMeta(ownedId);
+    if (ownedMeta !== undefined && ownedMeta.archetype === cardArchetype) {
+      return true;
     }
   }
   return false;
@@ -1064,7 +1142,9 @@ interface AshtidePresentationTelemetry {
   readonly hitstopMs: number;
   readonly renderAlpha: number;
   readonly audioMuted: boolean;
+  readonly audioPrefs?: AudioPreferences;
   readonly audio: AudioTelemetrySnapshot;
+  readonly music?: MusicTelemetrySnapshot | undefined;
   readonly viewport: {
     readonly backingWidth: number;
     readonly backingHeight: number;
@@ -1130,12 +1210,43 @@ interface AshtidePresentationTelemetry {
   };
   readonly climaxOutroAct?: ClimaxVictoryOutroAct;
   readonly climaxOutroHoldingSettlement?: boolean;
+  readonly onboarding?: {
+    readonly disabled: boolean;
+    readonly completed: boolean;
+    readonly step: string;
+    readonly thermalRescueActive: boolean;
+    readonly stepTagVisible: boolean;
+    readonly stepTag: string;
+    readonly promptVisible: boolean;
+    readonly promptText: string;
+    readonly confirmVisible: boolean;
+    readonly confirmText: string;
+  };
+  readonly onboardingFunnel?: OnboardingFunnelSnapshot;
 }
 
 declare global {
   interface Window {
     __ashtideTelemetry?: (() => AshtidePresentationTelemetry) | undefined;
   }
+}
+
+interface MutableMusicStateScratch {
+  phase: SimPhase;
+  tide: number;
+  armoryOpen: boolean;
+  showcaseOpen: boolean;
+  bossWarningActive: boolean;
+  bossWarningProgress: number;
+  activeBossId: TidebringerId | string | null;
+  activeBossForm: 1 | 2 | 3;
+  activeBossHpRatio: number;
+  combatIntensity: number;
+  turretOverheated: boolean;
+  turretInRedline: boolean;
+  bunkerCritical: boolean;
+  climaxOutroAct: ClimaxOutroAct;
+  tabHidden: boolean;
 }
 
 interface UpgradeCardLayout {
@@ -1523,6 +1634,12 @@ interface UpgradeCardSlot {
   summaryLineSpacingApplied: number;
   summaryAppliedText: string;
   summaryAppliedCompact: boolean | null;
+  summaryLayoutText: string;
+  summaryLayoutCompact: boolean | null;
+  summaryLayoutAvailH: number;
+  summaryLayoutTextRes: number;
+  summaryLayoutFs: number;
+  summaryLayoutLs: number;
 }
 
 interface ArmorySlotTexts {
@@ -2934,26 +3051,60 @@ export function fillThickLineFast(
   }
   const dx = x1 - x0;
   const dy = y1 - y0;
-  const lenSq = dx * dx + dy * dy;
-  if (!(lenSq > 1e-9)) {
+  const len = Math.hypot(dx, dy);
+  if (!Number.isFinite(len) || !(len > 3.1622776601683795e-5)) {
     return false;
   }
+  const halfW = width * 0.5;
+  const nx = (-dy / len) * halfW;
+  const ny = (dx / len) * halfW;
+  const ax = x0 + nx;
+  const ay = y0 + ny;
+  const bx = x1 + nx;
+  const by = y1 + ny;
+  const cx = x1 - nx;
+  const cy = y1 - ny;
+  const ex = x0 - nx;
+  const ey = y0 - ny;
+  if (
+    !Number.isFinite(ax) ||
+    !Number.isFinite(ay) ||
+    !Number.isFinite(bx) ||
+    !Number.isFinite(by) ||
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(ex) ||
+    !Number.isFinite(ey)
+  ) {
+    return false;
+  }
+  if (clipBounds !== undefined) {
+    const qMinX = Math.min(ax, bx, cx, ex);
+    const qMaxX = Math.max(ax, bx, cx, ex);
+    const qMinY = Math.min(ay, by, cy, ey);
+    const qMaxY = Math.max(ay, by, cy, ey);
+    if (
+      qMaxX <= clipBounds.minX ||
+      qMinX >= clipBounds.maxX ||
+      qMaxY <= clipBounds.minY ||
+      qMinY >= clipBounds.maxY
+    ) {
+      return false;
+    }
+  }
   if (typeof g.fillTriangle === 'function') {
-    const invLen = (width * 0.5) / Math.sqrt(lenSq);
-    const nx = -dy * invLen;
-    const ny = dx * invLen;
     if (clipBounds !== undefined) {
       let styled = skipFillStyle;
       let drewAny = false;
       if (
         fillClippedStyledTriangleWebGL(
           g,
-          x0 + nx,
-          y0 + ny,
-          x1 + nx,
-          y1 + ny,
-          x1 - nx,
-          y1 - ny,
+          ax,
+          ay,
+          bx,
+          by,
+          cx,
+          cy,
           clipBounds.minX,
           clipBounds.maxX,
           clipBounds.minY,
@@ -2969,12 +3120,12 @@ export function fillThickLineFast(
       if (
         fillClippedStyledTriangleWebGL(
           g,
-          x0 + nx,
-          y0 + ny,
-          x1 - nx,
-          y1 - ny,
-          x0 - nx,
-          y0 - ny,
+          ax,
+          ay,
+          cx,
+          cy,
+          ex,
+          ey,
           clipBounds.minX,
           clipBounds.maxX,
           clipBounds.minY,
@@ -2991,24 +3142,21 @@ export function fillThickLineFast(
     if (!skipFillStyle) {
       g.fillStyle(color, alpha);
     }
-    g.fillTriangle(x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny);
-    g.fillTriangle(x0 + nx, y0 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny);
+    g.fillTriangle(ax, ay, bx, by, cx, cy);
+    g.fillTriangle(ax, ay, cx, cy, ex, ey);
     return true;
   }
   if (clipBounds !== undefined) {
-    const invLen = (width * 0.5) / Math.sqrt(lenSq);
-    const nx = -dy * invLen;
-    const ny = dx * invLen;
     return fillClippedStyledQuadCanvas2D(
       g,
-      x0 + nx,
-      y0 + ny,
-      x1 + nx,
-      y1 + ny,
-      x1 - nx,
-      y1 - ny,
-      x0 - nx,
-      y0 - ny,
+      ax,
+      ay,
+      bx,
+      by,
+      cx,
+      cy,
+      ex,
+      ey,
       clipBounds.minX,
       clipBounds.maxX,
       clipBounds.minY,
@@ -3585,7 +3733,10 @@ export function drawPrecomputedRingFast(
   const halfW = width * 0.5;
   const innerR = Math.max(0.5, r - halfW);
   const outerR = r + halfW;
-  const boundR = Math.max(innerR, outerR);
+  const isCanvasStrokeRing = typeof g.fillTriangle !== 'function' && !forceFilledCanvas2D;
+  const miterOuterR =
+    isCanvasStrokeRing && count >= 3 ? r + halfW / Math.cos(Math.PI / count) : outerR;
+  const boundR = Math.max(innerR, miterOuterR);
   let useClip = false;
   let minX = 0;
   let maxX = 0;
@@ -5406,7 +5557,7 @@ function boostHeatBoltAlpha(raw: number): number {
   return a * (1.72 - 0.72 * a);
 }
 
-function strokePolyArc(
+export function strokePolyArc(
   g: Phaser.GameObjects.Graphics,
   cx: number,
   cy: number,
@@ -6382,6 +6533,29 @@ export class AshtideScene extends Phaser.Scene {
   private soundEngine = new ProceduralSoundEngine();
   private soundEngineDisposed = false;
   private audioMuted = false;
+  private musicEnabled: boolean = DEFAULT_AUDIO_PREFERENCES.musicEnabled;
+  private musicVolume: number = DEFAULT_AUDIO_PREFERENCES.musicVolume;
+  private spatialPanEnabled: boolean = DEFAULT_AUDIO_PREFERENCES.spatialPanEnabled;
+  private windowBlurred = false;
+  private hasMusicAsherScan = false;
+  private syncAdaptiveMusicAllowAsherScan = true;
+  private readonly musicStateScratch: MutableMusicStateScratch = {
+    phase: 'combat',
+    tide: 1,
+    armoryOpen: false,
+    showcaseOpen: false,
+    bossWarningActive: false,
+    bossWarningProgress: 0,
+    activeBossId: null,
+    activeBossForm: 1,
+    activeBossHpRatio: 1,
+    combatIntensity: 0,
+    turretOverheated: false,
+    turretInRedline: false,
+    bunkerCritical: false,
+    climaxOutroAct: 'idle',
+    tabHidden: false,
+  };
   private viewportZoomX = 1;
   private viewportZoomY = 1;
   private textResolution = 2;
@@ -6421,6 +6595,7 @@ export class AshtideScene extends Phaser.Scene {
     }
   }
   private suppressLeftFireUntilRelease = false;
+  private suppressRightCoolUntilRelease = false;
   private pillPointerCaptured = false;
   private touchTracker: TouchInputTracker = new TouchInputTracker();
   private readonly touchMoveScratch = createTouchPointerMoveScratch();
@@ -6491,8 +6666,53 @@ export class AshtideScene extends Phaser.Scene {
     initialProgress: DEFAULT_ONBOARDING_PROGRESS,
     disabled: true,
   });
+  private onboardingFunnel = new OnboardingFunnelTracker({
+    isFreshProfile: false,
+    disabled: true,
+  });
+  private sessionStartedWithIncompleteOnboarding = false;
+  private sessionFunnelElapsedMs = 0;
+  private funnelRunStarted = false;
+  private funnelTideHullDamage = 0;
+  private funnelTideOverheats = 0;
+  private funnelLastDamageWasSpitter = false;
+  private funnelPendingDraftKind: TideDraftKind | null = null;
+  private funnelEarlyDangerCueReportedMask = 0;
+  private readonly funnelOfferCardIdsScratch: string[] = [];
   private readonly onboardingViewScratch: MutableOnboardingViewState =
     createOnboardingViewScratch();
+  private canvas2dTriTarget: Phaser.GameObjects.Graphics | null = null;
+  private readonly canvas2dTriGraphicsAdapter: GraphicsLike = {
+    fillStyle: (color: number, alpha?: number) => this.canvas2dTriTarget?.fillStyle(color, alpha),
+    lineStyle: (lineWidth: number, color: number, alpha?: number) =>
+      this.canvas2dTriTarget?.lineStyle(lineWidth, color, alpha),
+    fillRect: (x: number, y: number, width: number, height: number) =>
+      this.canvas2dTriTarget?.fillRect(x, y, width, height),
+    fillTriangle: (x0: number, y0: number, x1: number, y1: number, x2: number, y2: number) => {
+      const target = this.canvas2dTriTarget;
+      if (
+        target === null ||
+        typeof target.beginPath !== 'function' ||
+        typeof target.moveTo !== 'function' ||
+        typeof target.lineTo !== 'function' ||
+        typeof target.fillPath !== 'function'
+      ) {
+        return undefined;
+      }
+      target.beginPath();
+      target.moveTo(x0, y0);
+      target.lineTo(x1, y1);
+      target.lineTo(x2, y2);
+      if (typeof target.closePath === 'function') {
+        target.closePath();
+      }
+      return target.fillPath();
+    },
+    beginPath: () => this.canvas2dTriTarget?.beginPath(),
+    moveTo: (x: number, y: number) => this.canvas2dTriTarget?.moveTo(x, y),
+    lineTo: (x: number, y: number) => this.canvas2dTriTarget?.lineTo(x, y),
+    strokePath: () => this.canvas2dTriTarget?.strokePath(),
+  };
   private readonly onboardingViewInputScratch: {
     phase: SimPhase;
     isTouchMode: boolean;
@@ -6727,6 +6947,9 @@ export class AshtideScene extends Phaser.Scene {
   private cachedShowcaseRosterTurretId: TurretId | null = null;
   private hasSettledCurrentRun = false;
   private lastRunSettlement: RunAshSettlement | null = null;
+  private settledSupplyStripCount = 0;
+  private pendingFunnelFirstDefeatSupplyAsh = 0;
+  private pendingFunnelSupplyStripBaseline = 0;
   private lastFatalTurretHit: SettlementFatalCause | null = null;
   private settlementRollMs = 0;
   private settlementRollTickMs = 0;
@@ -7047,6 +7270,11 @@ export class AshtideScene extends Phaser.Scene {
   private upgradeInputLockMs = 0;
   private pendingCardIndex: number | null = null;
   private hoveredUpgradeIndex = -1;
+  private lastHoveredCardAudioIndex = -1;
+  private keyboardFocusedUpgradeIndex = -1;
+  private pendingPickedUpgradeChoice: UpgradeChoiceView | null = null;
+  private pendingPickedUpgradeDraftKind: TideDraftKind | null = null;
+  private runEndAudioPlayed = false;
   private accessibility: AccessibilitySettings = { ...DEFAULT_ACCESSIBILITY };
   private lastHeatSpecName = '';
   private lastHeatMode = '';
@@ -7301,6 +7529,7 @@ export class AshtideScene extends Phaser.Scene {
     armorMitigated: false,
   };
   private lastUpgradeOverlayValid = false;
+  private upgradeSummaryCacheDirty = false;
   private lastUpgradeOverlayTide = -1;
   private lastUpgradeOverlayDraftKind: TideDraftKind | null = null;
   private lastUpgradeOverlayLocked = -1;
@@ -7312,6 +7541,8 @@ export class AshtideScene extends Phaser.Scene {
   private lastUpgradeOverlayFlashKey = -1;
   private lastUpgradeOverlayAppliedCount = -1;
   private lastUpgradeOverlayLastAppliedId = '';
+  private lastUpgradeOverlaySynergyMask = -1;
+  private lastUpgradeOverlaySameArchMask = -1;
   private lastUpgradeOverlayRelicSheenTick = -1;
   private lastUpgradeOverlayObBannerVisible = false;
   private lastUpgradeOverlayObShowingConfirm = false;
@@ -7372,6 +7603,13 @@ export class AshtideScene extends Phaser.Scene {
   private preShieldedAegisShields = new Float64Array(64);
   private preShieldedAegisCount = 0;
   private shieldShatterSfxPlayedThisTick = false;
+  private preShieldedEntityIds = new Int32Array(64);
+  private preShieldedEntityIsBoss = new Uint8Array(64);
+  private preShieldedEntityShield = new Float32Array(64);
+  private preShieldedEntityBypassHit = new Uint8Array(64);
+  private preShieldedEntityCount = 0;
+  private bossPhaseChangedIds = new Int32Array(8);
+  private bossPhaseChangedCount = 0;
   private prePierceBlockShieldIds = new Int32Array(64);
   private prePierceBlockShieldXs = new Float32Array(64);
   private prePierceBlockShieldYs = new Float32Array(64);
@@ -7445,6 +7683,7 @@ export class AshtideScene extends Phaser.Scene {
   private throttledFxSpawnSeq = 0;
   private readonly ashlingDebutBanner = new AshlingDebutBannerController();
   private pendingDebutFallbackKind = '';
+  private pendingEarlyDebutFallbackMask = 0;
   private bannerSuppressedByDebut = false;
   private readonly bulwarkEmitterPool: ActiveBulwarkEmitter[] = [];
   private activeBulwarkEmitterCount = 0;
@@ -7704,6 +7943,20 @@ export class AshtideScene extends Phaser.Scene {
   private arcChainFxCursor = 0;
   private barrageBoltPool: BarrageBoltFxEntry[] = [];
   private barrageBoltCursor = 0;
+  private readonly fillStyleBatchScratch = createFillStyleBatchScratch();
+  private rapidProjCap = 128;
+  private rapidProjTailX = new Float64Array(128);
+  private rapidProjTailY = new Float64Array(128);
+  private rapidProjHeadX = new Float64Array(128);
+  private rapidProjHeadY = new Float64Array(128);
+  private rapidProjCoreTailX = new Float64Array(128);
+  private rapidProjCoreTailY = new Float64Array(128);
+  private rapidProjOuterW = new Float64Array(128);
+  private rapidProjOuterColor = new Uint32Array(128);
+  private rapidProjOuterAlpha = new Float64Array(128);
+  private rapidProjCoreW = new Float64Array(128);
+  private rapidProjCoreColor = new Uint32Array(128);
+  private rapidProjCoreAlpha = new Float64Array(128);
   private bossFlankCuePool: BossFlankCueFxEntry[] = [];
   private bossFlankCueCursor = 0;
   private bossInterruptRecoilTrails: BossInterruptRecoilTrailSlot[] = [];
@@ -7842,6 +8095,7 @@ export class AshtideScene extends Phaser.Scene {
     isHovered: boolean;
     isFieldTuning: boolean;
     hasSynergy: boolean;
+    hasSameArchetype: boolean;
     flashEnabled: boolean;
     flashIntensity: number;
     visualTimeMs: number;
@@ -7858,6 +8112,7 @@ export class AshtideScene extends Phaser.Scene {
     isHovered: false,
     isFieldTuning: false,
     hasSynergy: false,
+    hasSameArchetype: false,
     flashEnabled: true,
     flashIntensity: 1,
     visualTimeMs: 0,
@@ -8618,7 +8873,12 @@ export class AshtideScene extends Phaser.Scene {
         this.soundEngine = new ProceduralSoundEngine();
         this.soundEngineDisposed = false;
       }
-      this.soundEngine.setMuted(this.audioMuted);
+      this.windowBlurred = false;
+      this.hasMusicAsherScan = false;
+      this.applyAudioPreferences(
+        loadAudioPreferences(undefined, this.getAudioPreferencesSnapshot()),
+        false,
+      );
       this.readStressQueryConfig();
       this.stressQueryConfigRead = true;
       if (
@@ -8640,6 +8900,33 @@ export class AshtideScene extends Phaser.Scene {
       this.cachedMetaSaveFailedRevision = -1;
       this.unsubscribeMetaStore = store.subscribe((nextState) => {
         this.metaStoreRevision += 1;
+        const currentStripCount = store.getFirstDefeatSupplyStripCount();
+        const settlement = this.lastRunSettlement;
+        if (
+          settlement !== null &&
+          settlement.firstDefeatSupplyAsh !== undefined &&
+          settlement.firstDefeatSupplyAsh > 0 &&
+          currentStripCount > this.settledSupplyStripCount
+        ) {
+          const strippedSupply = settlement.firstDefeatSupplyAsh;
+          const { firstDefeatSupplyAsh: _stripped, ...restSettlement } = settlement;
+          this.lastRunSettlement = {
+            ...restSettlement,
+            totalAshEarned: Math.max(0, settlement.totalAshEarned - strippedSupply),
+            newAshBalance: Math.max(0, settlement.newAshBalance - strippedSupply),
+          };
+          this.settledSupplyStripCount = currentStripCount;
+          this.resetSettlementOverlayCache();
+        }
+        if (
+          this.pendingFunnelFirstDefeatSupplyAsh > 0 &&
+          currentStripCount > this.pendingFunnelSupplyStripBaseline
+        ) {
+          const strippedFunnelSupply = this.pendingFunnelFirstDefeatSupplyAsh;
+          this.pendingFunnelFirstDefeatSupplyAsh = 0;
+          this.pendingFunnelSupplyStripBaseline = currentStripCount;
+          this.onboardingFunnel?.reconcileStrippedFirstDefeatSupply(strippedFunnelSupply);
+        }
         if (
           !this.isMetaPersistenceDisabled() ||
           this.devTurretOverride !== null ||
@@ -8787,10 +9074,18 @@ export class AshtideScene extends Phaser.Scene {
       this.resetShowcaseActionCache();
       this.hasSettledCurrentRun = false;
       this.lastRunSettlement = null;
+      this.settledSupplyStripCount = 0;
+      this.pendingFunnelFirstDefeatSupplyAsh = 0;
+      this.pendingFunnelSupplyStripBaseline = 0;
       this.lastFatalTurretHit = null;
       this.settlementRollMs = 0;
       this.settlementRollTickMs = 0;
       this.settlementRollChimePlayed = false;
+      this.runEndAudioPlayed = false;
+      this.lastHoveredCardAudioIndex = -1;
+      this.keyboardFocusedUpgradeIndex = -1;
+      this.pendingPickedUpgradeChoice = null;
+      this.pendingPickedUpgradeDraftKind = null;
       this.resetSettlementOverlayCache();
       this.resetArmoryOverlayCache();
       this.resetPausedBackdropCache();
@@ -8836,12 +9131,46 @@ export class AshtideScene extends Phaser.Scene {
       this.touchTracker.resetAllPointers();
       this.clearPendingTouchModalTaps();
       const isMetaDisabled = this.isMetaPersistenceDisabled();
+      store.syncFromStorage();
+      const metaInitState = store.getState();
       this.onboardingFlow = new OnboardingFlowController({
         initialProgress: isMetaDisabled
           ? DEFAULT_ONBOARDING_PROGRESS
-          : store.getState().onboarding,
+          : metaInitState.onboarding,
         disabled: isMetaDisabled,
       });
+      const initSaveResult = store.getLastSaveResult();
+      const hasInitReadOrConflictError =
+        !initSaveResult.ok &&
+        initSaveResult.primarySaved !== true &&
+        initSaveResult.error !== 'no_storage';
+      this.onboardingFunnel = new OnboardingFunnelTracker({
+        isFreshProfile:
+          !isMetaDisabled &&
+          !hasInitReadOrConflictError &&
+          store.getLoadStatus() !== 'repaired_corrupt' &&
+          !store.wasRepairedFromCorruption() &&
+          !metaInitState.onboarding.completed &&
+          isCleanFreshAccount(metaInitState),
+        disabled: isMetaDisabled,
+      });
+      this.sessionStartedWithIncompleteOnboarding =
+        !isMetaDisabled &&
+        !hasInitReadOrConflictError &&
+        store.getLoadStatus() !== 'repaired_corrupt' &&
+        !store.wasRepairedFromCorruption() &&
+        !metaInitState.onboarding.completed &&
+        metaInitState.stats.runsCompleted === 0 &&
+        metaInitState.stats.bestTide === 0 &&
+        metaInitState.stats.victories === 0;
+      this.sessionFunnelElapsedMs = 0;
+      this.funnelRunStarted = false;
+      this.funnelTideHullDamage = 0;
+      this.funnelTideOverheats = 0;
+      this.funnelLastDamageWasSpitter = false;
+      this.funnelPendingDraftKind = null;
+      this.funnelEarlyDangerCueReportedMask = 0;
+      this.funnelOfferCardIdsScratch.length = 0;
 
       this.wasInThermalBrink = false;
       this.thermalBrinkAudioCooldownMs = 0;
@@ -8944,6 +9273,7 @@ export class AshtideScene extends Phaser.Scene {
     if (nextTextRes !== this.textResolution) {
       this.textResolution = nextTextRes;
       this.resetArmoryOverlayCache();
+      this.resetUpgradeOverlayCache(true);
       this.resetPausedBackdropCache();
       this.damageNumberRenderer?.setTextResolution(nextTextRes);
       for (let i = 0; i < this.managedTexts.length; i += 1) {
@@ -9173,6 +9503,7 @@ export class AshtideScene extends Phaser.Scene {
       Number.isFinite(delta) ? Math.max(0, delta) : FIXED_DT_MS,
       MAX_FRAME_DELTA_MS,
     );
+    this.sessionFunnelElapsedMs += rawDt;
     let wallSafeDt = rawDt;
     if (!Number.isFinite(time) || time < 0) {
       // Invalid or negative timestamp: fail closed on wall-clock strobe/shake budget.
@@ -9409,6 +9740,7 @@ export class AshtideScene extends Phaser.Scene {
         this.syncAccessibilityIconPills();
       }
       this.renderOverlays();
+      this.syncAdaptiveMusic();
       return;
     }
 
@@ -9420,7 +9752,7 @@ export class AshtideScene extends Phaser.Scene {
     if (!this.isMetaPersistenceDisabled()) {
       const bannerDeferred =
         shouldDeferOnboardingBanner(this.bannerTimerMs) ||
-        this.getAshlingDebutPlateBottomY() > 0 ||
+        this.isAshlingDebutBlockingTopSlot() ||
         this.isBossWarningBannerActive() ||
         this.sim.phase === 'boss_intro';
       if (this.onboardingFlow.step(rawDt, this.sim.phase, bannerDeferred)) {
@@ -9472,19 +9804,26 @@ export class AshtideScene extends Phaser.Scene {
           if (picked !== undefined) {
             const pickAimX = this.hasPreUpgradeAim ? this.preUpgradeAimX : this.aimX;
             const pickAimY = this.hasPreUpgradeAim ? this.preUpgradeAimY : this.aimY;
-            this.capturePreStepAsherSnapshots();
-            const events = stepSim(this.sim, {
-              aimX: pickAimX,
-              aimY: pickAimY,
-              holdFire: false,
-              selectedCardIndex: chosenIdx,
-            });
-            this.preStepEnteringBossRef = null;
-            this.preStepEnteringBossCount = 0;
-            this.preStepHadLivingBoss = false;
-            this.ensureAsherByIdIndex();
-            this.renderInterp.snap(this.sim);
-            this.consumeSimEvents(events);
+            try {
+              this.pendingPickedUpgradeChoice = picked;
+              this.pendingPickedUpgradeDraftKind = this.sim.activeDraftKind;
+              this.capturePreStepAsherSnapshots();
+              const events = stepSim(this.sim, {
+                aimX: pickAimX,
+                aimY: pickAimY,
+                holdFire: false,
+                selectedCardIndex: chosenIdx,
+              });
+              this.preStepEnteringBossRef = null;
+              this.preStepEnteringBossCount = 0;
+              this.preStepHadLivingBoss = false;
+              this.ensureAsherByIdIndex();
+              this.renderInterp.snap(this.sim);
+              this.consumeSimEvents(events);
+            } finally {
+              this.pendingPickedUpgradeChoice = null;
+              this.pendingPickedUpgradeDraftKind = null;
+            }
             this.seedHpTrails();
             this.resetHeatTrendTracker();
             this.accumulatorMs = 0;
@@ -9492,6 +9831,9 @@ export class AshtideScene extends Phaser.Scene {
             if (phaseAfterPick === 'upgrade') {
               this.enterUpgradePhase();
             } else if (phaseAfterPick === 'boss_intro') {
+              this.hoveredUpgradeIndex = -1;
+              this.lastHoveredCardAudioIndex = -1;
+              this.keyboardFocusedUpgradeIndex = -1;
               if (this.hasPreUpgradeAim) {
                 this.aimX = this.preUpgradeAimX;
                 this.aimY = this.preUpgradeAimY;
@@ -9500,6 +9842,9 @@ export class AshtideScene extends Phaser.Scene {
               this.syncA11yToastPosition();
               this.enterBossIntroPhase();
             } else {
+              this.hoveredUpgradeIndex = -1;
+              this.lastHoveredCardAudioIndex = -1;
+              this.keyboardFocusedUpgradeIndex = -1;
               if (this.hasPreUpgradeAim) {
                 this.aimX = this.preUpgradeAimX;
                 this.aimY = this.preUpgradeAimY;
@@ -9795,7 +10140,11 @@ export class AshtideScene extends Phaser.Scene {
           if (this.syncReticleChamberState(true, firedThisTick, true)) {
             pendingChamberReadyThisFrame = true;
           }
-          const triggeredHitstop = this.consumeSimEvents(events, overheatedBeforeTick);
+          const triggeredHitstop = this.consumeSimEvents(
+            events,
+            overheatedBeforeTick,
+            phaseBeforeTick,
+          );
           if (throttleDelta !== 0 && this.pendingThrottleDelta === 0) {
             const prevKnownTier = this.lastKnownThrottleTier;
             this.syncLastKnownThrottleTierToSim();
@@ -9806,6 +10155,7 @@ export class AshtideScene extends Phaser.Scene {
             }
           }
           this.detectAshlingShieldShatters();
+          this.syncOnboardingThermalRescueState();
           this.checkAshlingDebutEmergence();
           this.seedHpTrails();
           const phaseAfterTick = this.getSimPhase();
@@ -10059,6 +10409,148 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
     this.renderOverlays();
+    this.syncAdaptiveMusicAllowAsherScan = !this.frameHitstopFrozen && effDt > 0;
+    this.syncAdaptiveMusic();
+  }
+
+  private syncAdaptiveMusic(): void {
+    const allowAsherScan = this.syncAdaptiveMusicAllowAsherScan;
+    this.syncAdaptiveMusicAllowAsherScan = true;
+    const engine = this.soundEngine;
+    if (!this.sim || !engine || typeof engine.updateMusic !== 'function') {
+      return;
+    }
+
+    const sim = this.sim;
+    const scratch = this.musicStateScratch;
+    const tabHidden =
+      typeof document !== 'undefined' && document !== null && document.hidden === true;
+
+    const reuseFrozenAsherScan =
+      (!allowAsherScan && (this.hasMusicAsherScan || this.frameHitstopFrozen)) || this.armoryOpen;
+
+    let activeBoss: Asher | null = null;
+    let aliveCount = 0;
+    let closestThreat = 0;
+    if (!reuseFrozenAsherScan) {
+      const spanY = Math.max(1, DEFENSE_LINE_Y - TOP_ENGAGE_Y);
+      const ashers = sim.ashers;
+      for (let i = 0; i < ashers.length; i += 1) {
+        const a = ashers[i]!;
+        if (a.hp <= 0) {
+          continue;
+        }
+        aliveCount += 1;
+        if (activeBoss === null && a.isBoss) {
+          activeBoss = a;
+        }
+        const prox = clamp((a.y - TOP_ENGAGE_Y) / spanY, 0, 1);
+        if (prox > closestThreat) {
+          closestThreat = prox;
+        }
+      }
+      this.hasMusicAsherScan = true;
+    }
+
+    const bossWarn = this.bossPresentation.getState().warning;
+    const simWarnTicksLeft = sim.tideState.bossWarningTicksLeft;
+    const pendingBossWarn = bossWarn.warningActive && bossWarn.ticksUntilSpawn > 0;
+    const hasActiveBoss = reuseFrozenAsherScan ? scratch.activeBossId !== null : activeBoss !== null;
+    const bossWarningActive =
+      !hasActiveBoss && (pendingBossWarn || simWarnTicksLeft > 0);
+    let bossWarningProgress = 0;
+    if (bossWarningActive) {
+      if (pendingBossWarn && Number.isFinite(bossWarn.warningProgress)) {
+        bossWarningProgress = clamp(bossWarn.warningProgress, 0, 1);
+      } else if (Number.isFinite(simWarnTicksLeft) && simWarnTicksLeft > 0) {
+        bossWarningProgress = clamp(1 - simWarnTicksLeft / 120, 0, 1);
+      }
+    }
+
+    if (!reuseFrozenAsherScan) {
+      let activeBossId: TidebringerId | string | null = null;
+      let activeBossForm: 1 | 2 | 3 = 1;
+      let activeBossHpRatio = 1;
+
+      if (activeBoss !== null) {
+        if (activeBoss.tidebringerId !== undefined) {
+          activeBossId = activeBoss.tidebringerId;
+        } else if (
+          activeBoss.kind.startsWith('tidebringer-') ||
+          activeBoss.kind.startsWith('ash_warden_')
+        ) {
+          activeBossId = activeBoss.kind;
+        } else if (activeBoss.name.length > 0) {
+          activeBossId = activeBoss.name;
+        } else if (activeBoss.kind.length > 0) {
+          activeBossId = activeBoss.kind;
+        }
+        const rawForm = activeBoss.formIndex;
+        activeBossForm = !Number.isFinite(rawForm) || rawForm <= 1 ? 1 : rawForm >= 3 ? 3 : 2;
+        activeBossHpRatio = activeBoss.maxHp > 0 ? clamp(activeBoss.hp / activeBoss.maxHp, 0, 1) : 0;
+      } else if (bossWarningActive || sim.phase === 'boss_intro') {
+        const pending = sim.tideState.pendingSpawns;
+        for (let i = 0; i < pending.length; i += 1) {
+          const sp = pending[i]!.spec;
+          if (sp.isBoss) {
+            if (sp.tidebringerId !== undefined) {
+              activeBossId = sp.tidebringerId;
+            } else if (
+              sp.id.startsWith('tidebringer-') ||
+              sp.id.startsWith('ash_warden_')
+            ) {
+              activeBossId = sp.id;
+            } else if (sp.name.length > 0) {
+              activeBossId = sp.name;
+            } else if (sp.id.length > 0) {
+              activeBossId = sp.id;
+            }
+            break;
+          }
+        }
+        if (activeBossId === null && sim.tideState.bossWarningName.length > 0) {
+          activeBossId = sim.tideState.bossWarningName;
+        }
+      }
+
+      const crowdScore = clamp(aliveCount / 22, 0, 1);
+      const heatRatio =
+        sim.turret.spec.maxHeat > 0 ? clamp(sim.turret.heat / sim.turret.spec.maxHeat, 0, 1) : 0;
+      const hpDanger = sim.maxHp > 0 ? clamp(1 - sim.hp / sim.maxHp, 0, 1) : 0;
+      const combatIntensity = clamp(
+        crowdScore * 0.45 + closestThreat * 0.28 + heatRatio * 0.17 + hpDanger * 0.22,
+        0,
+        1,
+      );
+
+      scratch.activeBossId = activeBossId;
+      scratch.activeBossForm = activeBossForm;
+      scratch.activeBossHpRatio = activeBossHpRatio;
+      scratch.combatIntensity = combatIntensity;
+    }
+
+    const outroSnap = this.climaxVictoryOutro.getSnapshot();
+    const climaxOutroAct: ClimaxOutroAct =
+      sim.phase === 'victory' && outroSnap.active ? outroSnap.act : 'idle';
+
+    scratch.phase = sim.phase;
+    scratch.tide = sim.tide;
+    scratch.armoryOpen = this.armoryOpen;
+    scratch.showcaseOpen = this.turretShowcase.isOpen();
+    scratch.bossWarningActive = bossWarningActive;
+    scratch.bossWarningProgress = bossWarningProgress;
+    scratch.turretOverheated = sim.turret.overheated;
+    scratch.turretInRedline = Boolean(sim.turret.inRedlineZone && !sim.turret.overheated);
+    scratch.bunkerCritical =
+      Number.isFinite(sim.maxHp) &&
+      Number.isFinite(sim.hp) &&
+      sim.maxHp > 0 &&
+      sim.hp > 0 &&
+      sim.hp / sim.maxHp <= 0.25;
+    scratch.climaxOutroAct = climaxOutroAct;
+    scratch.tabHidden = tabHidden || this.windowBlurred;
+
+    engine.updateMusic(scratch);
   }
 
   private getSimPhase(): SimPhase {
@@ -10134,6 +10626,9 @@ export class AshtideScene extends Phaser.Scene {
     this.accumulatorMs = 0;
     this.discardPendingThrottleDelta();
     this.leftClickBuffered = false;
+    this.pointerDownLeft = false;
+    this.pointerDownRight = false;
+    this.onboardingFlow.resetManualCoolHold();
     this.hasPreUpgradeAim = false;
     this.heldDesktopAimPointerId = null;
     this.hordeSpecialFx.reset(true);
@@ -10146,10 +10641,13 @@ export class AshtideScene extends Phaser.Scene {
     this.resetAegisDeflectedBolts(true);
     this.ashlingDebutBanner.dismiss();
     this.pendingDebutFallbackKind = '';
+    this.pendingEarlyDebutFallbackMask = 0;
     this.bannerSuppressedByDebut = false;
     this.hideAshlingDebutLabels();
     this.preShieldedAegisCount = 0;
     this.shieldShatterSfxPlayedThisTick = false;
+    this.preShieldedEntityCount = 0;
+    this.bossPhaseChangedCount = 0;
     this.prePierceBlockShieldCount = 0;
     this.preStepNonBossCount = 0;
     this.clearMidTickDisplaced();
@@ -10394,6 +10892,8 @@ export class AshtideScene extends Phaser.Scene {
     this.renderInterp.snap(this.sim);
     this.leftClickBuffered = false;
     this.pointerDownLeft = false;
+    this.pointerDownRight = false;
+    this.onboardingFlow.resetManualCoolHold();
     this.bannerTimerMs = 0;
     this.bannerSubtitleText = '';
     this.bannerLabel.setVisible(false);
@@ -10422,10 +10922,13 @@ export class AshtideScene extends Phaser.Scene {
     this.resetAegisDeflectedBolts(true);
     this.ashlingDebutBanner.dismiss();
     this.pendingDebutFallbackKind = '';
+    this.pendingEarlyDebutFallbackMask = 0;
     this.bannerSuppressedByDebut = false;
     this.hideAshlingDebutLabels();
     this.preShieldedAegisCount = 0;
     this.shieldShatterSfxPlayedThisTick = false;
+    this.preShieldedEntityCount = 0;
+    this.bossPhaseChangedCount = 0;
     this.prePierceBlockShieldCount = 0;
     this.preStepNonBossCount = 0;
     this.clearMidTickDisplaced();
@@ -10506,7 +11009,192 @@ export class AshtideScene extends Phaser.Scene {
     this.hoveredUpgradeIndex = this.touchTracker.isTouchModeActive()
       ? -1
       : this.hitTestUpgradeCard(this.aimX, this.aimY);
+    this.lastHoveredCardAudioIndex = -1;
+    this.keyboardFocusedUpgradeIndex = -1;
     this.prevPhase = 'upgrade';
+    this.emitCardDealAudio();
+  }
+
+  private emitCardDealAudio(): void {
+    const choices = this.sim?.upgradeChoices;
+    const displayCount = choices ? Math.min(UPGRADE_CARD_COUNT, choices.length) : 0;
+    if (displayCount <= 0 || !choices) {
+      return;
+    }
+    const isFieldTuning =
+      this.sim.activeDraftKind === 'field_tuning' || choices[0]?.kind === 'field_tuning';
+    if (isFieldTuning) {
+      this.soundEngine.playCardDeal({
+        choiceCount: displayCount,
+        draftKind: 'field_tuning',
+      });
+      return;
+    }
+    let rank = 0;
+    for (let i = 0; i < displayCount; i += 1) {
+      const choice = choices[i];
+      if (!choice) {
+        continue;
+      }
+      const rarity = this.resolveUpgradeChoiceRarity(choice, false);
+      if (rarity === 'relic') {
+        rank = 2;
+        break;
+      }
+      if (rarity === 'rare' && rank < 1) {
+        rank = 1;
+      }
+    }
+    const highestRarity: CardAudioRarity =
+      rank === 2 ? 'relic' : rank === 1 ? 'rare' : 'common';
+    this.soundEngine.playCardDeal({
+      choiceCount: displayCount,
+      draftKind: 'rule_card',
+      highestRarity,
+    });
+  }
+
+  private syncCardHoverAudio(nextHoverIdx: number): void {
+    const choices = this.sim?.upgradeChoices;
+    const displayCount = choices ? Math.min(UPGRADE_CARD_COUNT, choices.length) : 0;
+    const clampedIdx =
+      nextHoverIdx >= 0 && nextHoverIdx < displayCount ? nextHoverIdx : -1;
+    if (clampedIdx === this.lastHoveredCardAudioIndex) {
+      return;
+    }
+    this.lastHoveredCardAudioIndex = clampedIdx;
+    if (clampedIdx < 0 || !choices) {
+      return;
+    }
+    const choice = choices[clampedIdx];
+    if (!choice) {
+      return;
+    }
+    const isFieldTuning =
+      this.sim.activeDraftKind === 'field_tuning' ||
+      choices[0]?.kind === 'field_tuning' ||
+      choice.kind === 'field_tuning';
+    const rarity: CardAudioRarity | undefined = isFieldTuning
+      ? undefined
+      : this.resolveUpgradeChoiceRarity(choice, false);
+    this.soundEngine.playCardHover(clampedIdx, rarity);
+  }
+
+  private moveUpgradeKeyboardFocus(delta: -1 | 1): void {
+    if (this.armoryOpen || this.sim?.phase !== 'upgrade') {
+      return;
+    }
+    const displayCount = Math.min(UPGRADE_CARD_COUNT, this.sim.upgradeChoices.length);
+    if (displayCount <= 0) {
+      return;
+    }
+    const baseIdx =
+      this.keyboardFocusedUpgradeIndex >= 0 && this.keyboardFocusedUpgradeIndex < displayCount
+        ? this.keyboardFocusedUpgradeIndex
+        : this.hoveredUpgradeIndex >= 0 && this.hoveredUpgradeIndex < displayCount
+          ? this.hoveredUpgradeIndex
+          : -1;
+    const nextIdx =
+      baseIdx === -1
+        ? delta > 0
+          ? 0
+          : displayCount - 1
+        : (baseIdx + delta + displayCount) % displayCount;
+    this.touchUpgradeDetailIndex = -1;
+    this.touchUpgradeLongPressTriggered = false;
+    this.keyboardFocusedUpgradeIndex = nextIdx;
+    this.hoveredUpgradeIndex = nextIdx;
+    this.syncCardHoverAudio(nextIdx);
+  }
+
+  private resolveActiveHoveredUpgradeIndex(displayCount: number, isTouchMode: boolean): number {
+    if (displayCount <= 0) {
+      return -1;
+    }
+    if (
+      this.keyboardFocusedUpgradeIndex >= 0 &&
+      this.keyboardFocusedUpgradeIndex < displayCount
+    ) {
+      return this.keyboardFocusedUpgradeIndex;
+    }
+    if (isTouchMode) {
+      return -1;
+    }
+    return this.hitTestUpgradeCard(this.aimX, this.aimY);
+  }
+
+  private resolveCardAudioCategory(rawCategory: string | undefined): CardAudioCategory | undefined {
+    if (!rawCategory) {
+      return undefined;
+    }
+    const trimmed = rawCategory.trim();
+    switch (trimmed) {
+      case '炮体改造':
+      case 'chassis':
+        return '炮体改造';
+      case '弹道附加':
+      case 'ballistics':
+        return '弹道附加';
+      case '生存':
+      case 'survival':
+        return '生存';
+      case '潮汐':
+      case 'tide':
+        return '潮汐';
+      case '野战整备':
+      case 'field_tuning':
+        return '野战整备';
+      default:
+        return undefined;
+    }
+  }
+
+  private resolveUpgradeSelectAudioOptions(ev: UpgradePickedEvent): PlayUpgradeSelectOptions {
+    let captured: UpgradeChoiceView | undefined =
+      this.pendingPickedUpgradeChoice !== null && this.pendingPickedUpgradeChoice.id === ev.cardId
+        ? this.pendingPickedUpgradeChoice
+        : undefined;
+    if (captured === undefined && this.sim !== undefined) {
+      const choices = this.sim.upgradeChoices;
+      for (let i = 0; i < choices.length; i += 1) {
+        const c = choices[i];
+        if (c !== undefined && c.id === ev.cardId) {
+          captured = c;
+          break;
+        }
+      }
+    }
+    const isFieldTuning =
+      ev.draftKind === 'field_tuning' ||
+      captured?.kind === 'field_tuning' ||
+      (ev.draftKind !== 'rule_card' && this.pendingPickedUpgradeDraftKind === 'field_tuning') ||
+      captured?.category === '野战整备' ||
+      Object.prototype.hasOwnProperty.call(FIELD_TUNING_BY_ID, ev.cardId);
+
+    if (isFieldTuning) {
+      return {
+        draftKind: 'field_tuning',
+        category: '野战整备',
+      };
+    }
+
+    const visualMeta = getCardVisualMeta(ev.cardId);
+    const cardDef = Object.prototype.hasOwnProperty.call(CARD_BY_ID, ev.cardId)
+      ? CARD_BY_ID[ev.cardId]
+      : Object.prototype.hasOwnProperty.call(EXPANSION_CARD_BY_ID, ev.cardId)
+        ? EXPANSION_CARD_BY_ID[ev.cardId]
+        : undefined;
+
+    const rawRarity = captured?.rarity ?? visualMeta?.rarity ?? cardDef?.rarity;
+    const rarity: CardAudioRarity =
+      rawRarity === 'relic' ? 'relic' : rawRarity === 'rare' ? 'rare' : 'common';
+    const category =
+      this.resolveCardAudioCategory(captured?.category) ??
+      (cardDef !== undefined ? mapCardCategory(cardDef.category) : undefined);
+
+    return category !== undefined
+      ? { draftKind: 'rule_card', rarity, category }
+      : { draftKind: 'rule_card', rarity };
   }
 
   private clearBossTrackingScratch(): void {
@@ -10649,6 +11337,8 @@ export class AshtideScene extends Phaser.Scene {
     }
     this.preShieldedAegisCount = 0;
     this.shieldShatterSfxPlayedThisTick = false;
+    this.preShieldedEntityCount = 0;
+    this.bossPhaseChangedCount = 0;
     this.prePierceBlockShieldCount = 0;
     this.preStepNonBossCount = 0;
     this.clearMidTickDisplaced();
@@ -10708,6 +11398,9 @@ export class AshtideScene extends Phaser.Scene {
             : 'standard';
         const safeBossShield = Number.isFinite(a.shield) && a.shield > 0 ? a.shield : 0;
         const safeBossMaxShield = Number.isFinite(a.maxShield) && a.maxShield > 0 ? a.maxShield : 0;
+        if (safeBossShield > 0) {
+          this.recordPreShieldedEntity(a.id, true, safeBossShield);
+        }
         let bossSnap = this.preStepAsherPool[poolIdx];
         if (bossSnap === undefined) {
           bossSnap = {
@@ -10760,18 +11453,25 @@ export class AshtideScene extends Phaser.Scene {
         continue;
       }
       this.recordPreStepNonBossSnap(a.id, a.x, a.y, a.radius, a.kind);
+      let trackedInAegisShatter = false;
       if (a.shield > 0 && a.maxShield > 0) {
         if (a.kind === 'cinder-brood') {
           this.recordPreShieldedAegisId(a.id, 1, true, a.shield);
+          trackedInAegisShatter = true;
         } else if (a.kind === 'ash-warder') {
           this.recordPreShieldedAegisId(a.id, 2, true, a.shield);
+          trackedInAegisShatter = true;
         } else if (
           a.kind === 'slag-aegis' ||
           a.kind === 'slag-carapace' ||
           a.eliteAffix !== undefined
         ) {
           this.recordPreShieldedAegisId(a.id, 0, true, a.shield);
+          trackedInAegisShatter = true;
         }
+      }
+      if (!trackedInAegisShatter && Number.isFinite(a.shield) && a.shield > 0) {
+        this.recordPreShieldedEntity(a.id, false, a.shield);
       }
       const isSpecialAsher =
         a.eliteAffix !== undefined ||
@@ -10859,6 +11559,10 @@ export class AshtideScene extends Phaser.Scene {
     this.preStepAsherCount = poolIdx;
   }
 
+  private setSpatialPanAtX(x: number): void {
+    this.soundEngine?.setNextVoicePanFromX?.(x);
+  }
+
   private detectAsherEnrageTransitions(): void {
     if (
       this.sim.phase === 'victory' ||
@@ -10887,6 +11591,7 @@ export class AshtideScene extends Phaser.Scene {
               break;
             }
           }
+          this.setSpatialPanAtX(a.x);
           this.soundEngine.playAsherEnrage();
         }
       }
@@ -10901,6 +11606,7 @@ export class AshtideScene extends Phaser.Scene {
           ((a.summonerBossId !== undefined && this.preStepAsherById.has(a.summonerBossId)) ||
             this.preStepHadLivingBoss);
         if (crossedRedZone || bossSummonedIntoRedZone) {
+          this.setSpatialPanAtX(a.x);
           this.soundEngine.playFlareSkitterPounce();
           pounceSfxPlayedThisTick = true;
         }
@@ -11456,42 +12162,165 @@ export class AshtideScene extends Phaser.Scene {
     }
     if (!this.shieldShatterSfxPlayedThisTick) {
       this.shieldShatterSfxPlayedThisTick = true;
+      this.setSpatialPanAtX(x);
       this.soundEngine.playAshlingShieldShatter();
     }
     return openedBright;
   }
 
+  private recordPreShieldedEntity(id: number, isBoss: boolean, shield: number): void {
+    if (typeof id !== 'number' || (id | 0) !== id) {
+      return;
+    }
+    const safeShield = Number.isFinite(shield) ? Math.max(0, shield) : 0;
+    if (safeShield <= 0) {
+      return;
+    }
+    const ids = this.preShieldedEntityIds;
+    const count = this.preShieldedEntityCount;
+    for (let i = 0; i < count; i += 1) {
+      if (ids[i] === id) {
+        if (isBoss) {
+          this.preShieldedEntityIsBoss[i] = 1;
+        }
+        this.preShieldedEntityShield[i] = safeShield;
+        this.preShieldedEntityBypassHit[i] = 0;
+        return;
+      }
+    }
+    if (count >= ids.length) {
+      const nextCap = ids.length * 2;
+      const nextIds = new Int32Array(nextCap);
+      const nextIsBoss = new Uint8Array(nextCap);
+      const nextShield = new Float32Array(nextCap);
+      const nextBypassHit = new Uint8Array(nextCap);
+      nextIds.set(ids);
+      nextIsBoss.set(this.preShieldedEntityIsBoss);
+      nextShield.set(this.preShieldedEntityShield);
+      nextBypassHit.set(this.preShieldedEntityBypassHit);
+      this.preShieldedEntityIds = nextIds;
+      this.preShieldedEntityIsBoss = nextIsBoss;
+      this.preShieldedEntityShield = nextShield;
+      this.preShieldedEntityBypassHit = nextBypassHit;
+    }
+    this.preShieldedEntityIds[count] = id;
+    this.preShieldedEntityIsBoss[count] = isBoss ? 1 : 0;
+    this.preShieldedEntityShield[count] = safeShield;
+    this.preShieldedEntityBypassHit[count] = 0;
+    this.preShieldedEntityCount = count + 1;
+  }
+
+  private findPreShieldedEntityIndex(id: number): number {
+    if (typeof id !== 'number' || (id | 0) !== id) {
+      return -1;
+    }
+    const ids = this.preShieldedEntityIds;
+    const count = this.preShieldedEntityCount;
+    for (let i = 0; i < count; i += 1) {
+      if (ids[i] === id) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  private removePreShieldedEntityAt(idx: number): void {
+    const lastIdx = this.preShieldedEntityCount - 1;
+    if (idx < 0 || idx > lastIdx) {
+      return;
+    }
+    if (idx !== lastIdx) {
+      this.preShieldedEntityIds[idx] = this.preShieldedEntityIds[lastIdx]!;
+      this.preShieldedEntityIsBoss[idx] = this.preShieldedEntityIsBoss[lastIdx]!;
+      this.preShieldedEntityShield[idx] = this.preShieldedEntityShield[lastIdx]!;
+      this.preShieldedEntityBypassHit[idx] = this.preShieldedEntityBypassHit[lastIdx]!;
+    }
+    this.preShieldedEntityCount = lastIdx;
+  }
+
+  private consumePreShieldedEntity(id: number): 0 | 1 | 2 {
+    const idx = this.findPreShieldedEntityIndex(id);
+    if (idx < 0) {
+      return 0;
+    }
+    const flag: 1 | 2 = this.preShieldedEntityIsBoss[idx] === 1 ? 2 : 1;
+    this.removePreShieldedEntityAt(idx);
+    return flag;
+  }
+
+  private hasBossPhaseChangedId(id: number): boolean {
+    if (typeof id !== 'number' || (id | 0) !== id) {
+      return false;
+    }
+    const ids = this.bossPhaseChangedIds;
+    const count = this.bossPhaseChangedCount;
+    for (let i = 0; i < count; i += 1) {
+      if (ids[i] === id) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private recordBossPhaseChangedId(id: number): void {
+    if (typeof id !== 'number' || (id | 0) !== id) {
+      return;
+    }
+    if (this.hasBossPhaseChangedId(id)) {
+      return;
+    }
+    if (this.bossPhaseChangedCount >= this.bossPhaseChangedIds.length) {
+      const next = new Int32Array(this.bossPhaseChangedIds.length * 2);
+      next.set(this.bossPhaseChangedIds);
+      this.bossPhaseChangedIds = next;
+    }
+    this.bossPhaseChangedIds[this.bossPhaseChangedCount] = id;
+    this.bossPhaseChangedCount += 1;
+  }
+
   private detectAshlingShieldShatters(): void {
     if (
-      this.preShieldedAegisCount === 0 ||
+      (this.preShieldedAegisCount === 0 && this.preShieldedEntityCount === 0) ||
       this.sim.phase === 'victory' ||
       this.sim.phase === 'defeat'
     ) {
       return;
     }
     const ashers = this.sim.ashers;
-    for (let i = 0; i < ashers.length && this.preShieldedAegisCount > 0; i += 1) {
+    for (
+      let i = 0;
+      i < ashers.length && (this.preShieldedAegisCount > 0 || this.preShieldedEntityCount > 0);
+      i += 1
+    ) {
       const a = ashers[i];
-      if (
-        !a ||
-        a.isBoss ||
-        a.maxShield <= 0 ||
-        (a.kind !== 'slag-aegis' &&
-          a.kind !== 'cinder-brood' &&
-          a.kind !== 'ash-warder' &&
-          a.kind !== 'slag-carapace' &&
-          a.eliteAffix === undefined) ||
-        a.shield > 0
-      ) {
+      if (!a || a.shield > 0) {
         continue;
       }
-      if (this.consumePreShieldedAegisId(a.id)) {
-        this.triggerAshlingShieldShatter(
-          a.x,
-          a.y,
-          a.radius,
-          this.lastConsumedShieldShatterVariant,
-        );
+      if (
+        this.preShieldedAegisCount > 0 &&
+        !a.isBoss &&
+        a.maxShield > 0 &&
+        (a.kind === 'slag-aegis' ||
+          a.kind === 'cinder-brood' ||
+          a.kind === 'ash-warder' ||
+          a.kind === 'slag-carapace' ||
+          a.eliteAffix !== undefined)
+      ) {
+        if (this.consumePreShieldedAegisId(a.id)) {
+          this.triggerAshlingShieldShatter(
+            a.x,
+            a.y,
+            a.radius,
+            this.lastConsumedShieldShatterVariant,
+          );
+        }
+      }
+      if (this.preShieldedEntityCount > 0 && (!a.isBoss || !this.hasBossPhaseChangedId(a.id))) {
+        const brokeKind = this.consumePreShieldedEntity(a.id);
+        if (brokeKind !== 0) {
+          this.setSpatialPanAtX(a.x);
+          this.soundEngine.playEnemyShieldBreak(brokeKind === 2);
+        }
       }
     }
   }
@@ -12252,7 +13081,9 @@ export class AshtideScene extends Phaser.Scene {
       this.touchUpgradeLongPressTriggered = false;
       return -1;
     }
-    if (!isTouchMode) {
+    const hasKeyboardFocus =
+      this.keyboardFocusedUpgradeIndex >= 0 && this.keyboardFocusedUpgradeIndex < displayCount;
+    if (!isTouchMode || hasKeyboardFocus) {
       this.touchUpgradeDetailIndex = -1;
       this.touchUpgradeLongPressTriggered = false;
       if (this.upgradeInputLockMs > 0) {
@@ -12370,11 +13201,15 @@ export class AshtideScene extends Phaser.Scene {
     if (
       this.armoryOpen ||
       this.isMetaPersistenceDisabled() ||
-      this.onboardingFlow.isDisabled() ||
-      this.onboardingFlow.isCompleted() ||
       !this.sim ||
       (this.sim.phase !== 'combat' && this.sim.phase !== 'intermission')
     ) {
+      return;
+    }
+    if (Number.isFinite(aimX) && Number.isFinite(aimY)) {
+      this.onboardingFunnel.recordAimMove(this.sessionFunnelElapsedMs);
+    }
+    if (this.onboardingFlow.isDisabled() || this.onboardingFlow.isCompleted()) {
       return;
     }
     if (this.onboardingFlow.recordAimMove(aimX, aimY) !== null) {
@@ -12489,6 +13324,7 @@ export class AshtideScene extends Phaser.Scene {
     this.heldDesktopAimPointerId = null;
     this.leftClickBuffered = false;
     this.suppressLeftFireUntilRelease = false;
+    this.suppressRightCoolUntilRelease = false;
     this.pillPointerCaptured = false;
     this.clearPendingTouchModalTaps();
     this.activePointerIds.clear();
@@ -12496,10 +13332,28 @@ export class AshtideScene extends Phaser.Scene {
     this.pendingWindowCancelDedupeCount = 0;
     this.lastPhaserCancelMs = Number.NEGATIVE_INFINITY;
     this.touchTracker.resetAllPointers();
+    this.onboardingFlow?.resetManualCoolHold();
     this.wheelDeltaAccum = 0;
     this.discardPendingThrottleDelta();
     this.resetManualCoolFeelState(true);
     this.input.keyboard?.resetKeys();
+  }
+
+  private resetManualCoolHoldIfReleased(): void {
+    const manualCoolHold = this.touchTracker.isCoolPadHeld() || this.pointerDownRight;
+    const leftHeld = this.pointerDownLeft || this.leftClickBuffered;
+    const manualPause = manualCoolHold || ((this.spaceKey?.isDown ?? false) && !leftHeld);
+    if (!manualPause) {
+      this.onboardingFlow?.resetManualCoolHold();
+    }
+  }
+
+  private resolveGraphicsLike(g: Phaser.GameObjects.Graphics): GraphicsLike {
+    if (typeof g.fillTriangle === 'function') {
+      return g;
+    }
+    this.canvas2dTriTarget = g;
+    return this.canvas2dTriGraphicsAdapter;
   }
 
   private resetHudThrottleCache(): void {
@@ -12577,8 +13431,13 @@ export class AshtideScene extends Phaser.Scene {
     const shakeActive = this.accessibility.shakeEnabled && this.accessibility.shakeIntensity > 0;
     const flashActive = this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
     const showDesktopKeys = !this.touchTracker.isTouchModeActive();
+    const audioKeyColor = this.audioMuted
+      ? '#8490a3'
+      : !this.musicEnabled || this.musicVolume <= 0
+        ? '#f2a649'
+        : '#9fb0c2';
     if (this.audioKeyLabel) {
-      this.setColorIfChanged(this.audioKeyLabel, this.audioMuted ? '#8490a3' : '#9fb0c2');
+      this.setColorIfChanged(this.audioKeyLabel, audioKeyColor);
       this.audioKeyLabel.setVisible(showDesktopKeys);
     }
     if (this.shakeKeyLabel) {
@@ -12591,14 +13450,139 @@ export class AshtideScene extends Phaser.Scene {
     }
   }
 
-  private toggleAudioMute(): void {
-    this.audioMuted = !this.audioMuted;
+  private getAudioPreferencesSnapshot(): AudioPreferences {
+    return {
+      muted: this.audioMuted,
+      musicEnabled: this.musicEnabled,
+      musicVolume: this.musicVolume,
+      spatialPanEnabled: this.spatialPanEnabled,
+    };
+  }
+
+  private unlockAudioIfUnmuted(): void {
     if (!this.audioMuted) {
       this.soundEngine.unlock();
     }
+  }
+
+  private applyAudioPreferences(prefs: AudioPreferences, syncHudColors: boolean): void {
+    this.audioMuted = prefs.muted;
+    this.musicEnabled = prefs.musicEnabled;
+    this.musicVolume = prefs.musicVolume;
+    this.spatialPanEnabled = prefs.spatialPanEnabled;
     this.soundEngine.setMuted(this.audioMuted);
+    if (!this.musicEnabled) {
+      this.soundEngine.setMusicEnabled?.(false);
+      this.soundEngine.setMusicVolume?.(this.musicVolume);
+    } else {
+      this.soundEngine.setMusicVolume?.(this.musicVolume);
+      this.soundEngine.setMusicEnabled?.(true);
+    }
+    this.soundEngine.setSpatialPanEnabled?.(this.spatialPanEnabled);
+    if (syncHudColors) {
+      this.syncAccessibilityKeyColors();
+      this.syncAccessibilityIconPills();
+    }
+  }
+
+  private syncAudioPreferencesFromStorage(): void {
+    const storage = getBrowserAudioStorage();
+    if (storage === null) {
+      return;
+    }
+    let raw: string | null;
+    try {
+      raw = storage.getItem(AUDIO_PREFS_STORAGE_KEY);
+    } catch {
+      return;
+    }
+    if (raw === null) {
+      this.applyAudioPreferences(DEFAULT_AUDIO_PREFERENCES, true);
+      return;
+    }
+    const singleReadStorage = {
+      getItem: (key: string): string | null => (key === AUDIO_PREFS_STORAGE_KEY ? raw : null),
+      setItem: (): void => undefined,
+    };
+    this.applyAudioPreferences(
+      loadAudioPreferences(singleReadStorage, this.getAudioPreferencesSnapshot()),
+      true,
+    );
+  }
+
+  private toggleAudioMute(): void {
+    this.windowBlurred = false;
+    this.audioMuted = !this.audioMuted;
+    this.soundEngine.setMuted(this.audioMuted);
+    if (!this.audioMuted) {
+      this.soundEngine.unlock();
+      this.soundEngine.playMixPreviewCue?.('master');
+    }
+    const snapshot = this.getAudioPreferencesSnapshot();
+    saveAudioPreferences(snapshot);
     this.syncAccessibilityKeyColors();
-    this.showA11yToast(this.audioMuted ? '音效 静音' : '音效 开启');
+    this.syncAccessibilityIconPills();
+    this.showA11yToast(formatAudioPrefsToast('master_mute', snapshot));
+  }
+
+  private toggleMusicMute(): void {
+    this.windowBlurred = false;
+    const effectivelyMuted = !this.musicEnabled || this.musicVolume <= 0;
+    if (effectivelyMuted) {
+      this.musicEnabled = true;
+      if (this.musicVolume <= 0) {
+        this.musicVolume = DEFAULT_MUSIC_VOLUME;
+      }
+      this.soundEngine.setMusicVolume?.(this.musicVolume);
+      this.soundEngine.setMusicEnabled?.(true);
+      if (!this.audioMuted && this.musicVolume > 0) {
+        this.soundEngine.unlock();
+        this.soundEngine.playMixPreviewCue?.('music', this.musicVolume);
+      }
+    } else {
+      this.musicEnabled = false;
+      this.soundEngine.setMusicEnabled?.(false);
+    }
+    const snapshot = this.getAudioPreferencesSnapshot();
+    saveAudioPreferences(snapshot);
+    this.syncAccessibilityKeyColors();
+    this.syncAccessibilityIconPills();
+    this.showA11yToast(formatAudioPrefsToast('music_mute', snapshot));
+  }
+
+  private adjustMusicVolume(direction: -1 | 1): void {
+    this.windowBlurred = false;
+    const nextVolume = stepMusicVolume(this.musicVolume, direction);
+    this.musicVolume = nextVolume;
+    if (direction > 0 && nextVolume > 0 && !this.musicEnabled) {
+      this.musicEnabled = true;
+    }
+    this.soundEngine.setMusicVolume?.(this.musicVolume);
+    this.soundEngine.setMusicEnabled?.(this.musicEnabled);
+    if (!this.audioMuted && this.musicEnabled && this.musicVolume > 0) {
+      this.soundEngine.unlock();
+      this.soundEngine.playMixPreviewCue?.('music', this.musicVolume);
+    }
+    const snapshot = this.getAudioPreferencesSnapshot();
+    saveAudioPreferences(snapshot);
+    this.syncAccessibilityKeyColors();
+    this.syncAccessibilityIconPills();
+    this.showA11yToast(formatAudioPrefsToast('music_volume', snapshot));
+  }
+
+  private toggleSpatialPan(): void {
+    this.windowBlurred = false;
+    this.spatialPanEnabled = !this.spatialPanEnabled;
+    this.soundEngine.setSpatialPanEnabled?.(this.spatialPanEnabled);
+    if (!this.audioMuted) {
+      this.soundEngine.unlock();
+      this.soundEngine.playMixPreviewCue?.(
+        this.spatialPanEnabled ? 'spatial_right' : 'spatial_left',
+      );
+    }
+    const snapshot = this.getAudioPreferencesSnapshot();
+    saveAudioPreferences(snapshot);
+    this.showA11yToast(formatAudioPrefsToast('spatial_pan', snapshot));
   }
 
   private cycleShakeAccessibility(): void {
@@ -13042,7 +14026,9 @@ export class AshtideScene extends Phaser.Scene {
         hitstopMs: this.hitstopController.remainingMs,
         renderAlpha: this.currentRenderAlpha,
         audioMuted: this.audioMuted,
+        audioPrefs: this.getAudioPreferencesSnapshot(),
         audio: this.soundEngine.getTelemetry(),
+        music: this.soundEngine.getMusicTelemetry?.(),
         viewport: {
           backingWidth: Math.round(WORLD_WIDTH * this.viewportZoomX),
           backingHeight: Math.round(WORLD_HEIGHT * this.viewportZoomY),
@@ -13119,6 +14105,19 @@ export class AshtideScene extends Phaser.Scene {
         })(),
         climaxOutroAct: this.climaxVictoryOutro.getSnapshot().act,
         climaxOutroHoldingSettlement: this.climaxVictoryOutro.isHoldingSettlement(),
+        onboarding: {
+          disabled: this.onboardingFlow.isDisabled(),
+          completed: this.onboardingFlow.isCompleted(),
+          step: this.onboardingFlow.getStep(),
+          thermalRescueActive: this.onboardingFlow.isThermalRescueActive(),
+          stepTagVisible: this.onboardingStepTagLabel?.visible === true,
+          stepTag: this.onboardingStepTagLabel?.text ?? '',
+          promptVisible: this.onboardingPromptLabel?.visible === true,
+          promptText: this.onboardingPromptLabel?.text ?? '',
+          confirmVisible: this.onboardingConfirmLabel?.visible === true,
+          confirmText: this.onboardingConfirmLabel?.text ?? '',
+        },
+        onboardingFunnel: this.onboardingFunnel.getSnapshot(),
       };
     };
 
@@ -13157,9 +14156,15 @@ export class AshtideScene extends Phaser.Scene {
     ) as { readonly removeCapture?: (keycodes: number | number[]) => unknown } | null | undefined;
     const registeredKeys: Array<Phaser.Input.Keyboard.Key> = [];
     const registeredKeyCodes: number[] = [];
-    const registerKey = (code: number): Phaser.Input.Keyboard.Key => {
-      const key = keyboard!.addKey(code);
-      if (registeredKeyCodes.indexOf(code) < 0) {
+    const registerKey = (
+      code: number,
+      enableCapture?: boolean,
+    ): Phaser.Input.Keyboard.Key => {
+      const key =
+        enableCapture === undefined
+          ? keyboard!.addKey(code)
+          : keyboard!.addKey(code, enableCapture);
+      if (enableCapture !== false && registeredKeyCodes.indexOf(code) < 0) {
         registeredKeyCodes.push(code);
       }
       if (key && registeredKeys.indexOf(key) < 0) {
@@ -13195,7 +14200,7 @@ export class AshtideScene extends Phaser.Scene {
         const binding = cardKeyBindings[i]!;
         const key = registerKey(binding.code);
         const onCardKeyDown = (_key?: unknown, event?: { readonly repeat?: boolean }): void => {
-          this.soundEngine.unlock();
+          this.unlockAudioIfUnmuted();
           if (this.armoryOpen) {
             if (event?.repeat === true || this.armoryInputLockMs > 0 || this.turretShowcase.isOpen()) {
               return;
@@ -13228,7 +14233,7 @@ export class AshtideScene extends Phaser.Scene {
         const binding = armoryExtraTurretBindings[i]!;
         const key = registerKey(binding.code);
         const onArmoryNumDown = (_key?: unknown, event?: { readonly repeat?: boolean }): void => {
-          this.soundEngine.unlock();
+          this.unlockAudioIfUnmuted();
           if (this.armoryOpen) {
             if (event?.repeat === true || this.armoryInputLockMs > 0 || this.turretShowcase.isOpen()) {
               return;
@@ -13249,7 +14254,7 @@ export class AshtideScene extends Phaser.Scene {
         if (event?.repeat === true || (this.armoryOpen && this.armoryInputLockMs > 0)) {
           return;
         }
-        this.soundEngine.unlock();
+        this.unlockAudioIfUnmuted();
         if (this.armoryOpen && this.turretShowcase.isOpen()) {
           this.closeTurretShowcase();
           return;
@@ -13269,7 +14274,7 @@ export class AshtideScene extends Phaser.Scene {
         if (event?.repeat === true || !this.armoryOpen || this.armoryInputLockMs > 0) {
           return;
         }
-        this.soundEngine.unlock();
+        this.unlockAudioIfUnmuted();
         if (this.turretShowcase.isOpen()) {
           this.closeTurretShowcase();
           return;
@@ -13309,8 +14314,16 @@ export class AshtideScene extends Phaser.Scene {
           } else if (isSpace && this.isActiveMidRunProgress()) {
             return;
           }
-          this.soundEngine.unlock();
+          this.unlockAudioIfUnmuted();
           this.requestArmoryLaunch(false);
+          return;
+        }
+        if (
+          this.sim?.phase === 'upgrade' &&
+          this.keyboardFocusedUpgradeIndex >= 0
+        ) {
+          this.unlockAudioIfUnmuted();
+          this.tryQueueUpgradeCard(this.keyboardFocusedUpgradeIndex);
           return;
         }
         if (
@@ -13318,7 +14331,7 @@ export class AshtideScene extends Phaser.Scene {
           this.climaxVictoryOutro.isHoldingSettlement()
         ) {
           if (this.endCooldownMs <= 0) {
-            this.soundEngine.unlock();
+            this.unlockAudioIfUnmuted();
             this.skipClimaxOutroToSettlement();
           }
           return;
@@ -13328,7 +14341,7 @@ export class AshtideScene extends Phaser.Scene {
           this.endCooldownMs <= 0 &&
           (this.sim?.phase === 'victory' || this.sim?.phase === 'defeat')
         ) {
-          this.soundEngine.unlock();
+          this.unlockAudioIfUnmuted();
           this.openArmoryFromSettlement();
         }
       };
@@ -13345,58 +14358,193 @@ export class AshtideScene extends Phaser.Scene {
         }
         handleConfirmKeyDown(true, event);
       };
+      const onSpaceKeyUp = (): void => {
+        this.resetManualCoolHoldIfReleased();
+      };
       armoryToggleKey.on('down', onArmoryToggleDown);
       armoryEscKey.on('down', onArmoryEscDown);
       armoryEnterKey.on('down', onEnterKeyDown);
       this.spaceKey?.on('down', onSpaceKeyDown);
+      this.spaceKey?.on('up', onSpaceKeyUp);
       keyDownCleanups.push(() => {
         armoryToggleKey.off('down', onArmoryToggleDown);
         armoryEscKey.off('down', onArmoryEscDown);
         armoryEnterKey.off('down', onEnterKeyDown);
         this.spaceKey?.off('down', onSpaceKeyDown);
+        this.spaceKey?.off('up', onSpaceKeyUp);
+      });
+
+      // Upgrade card Tab focus navigation (LEFT/RIGHT/A/D are registered once in bindShowcaseKeyboardInput
+      // and W/S/UP/DOWN are registered once in throttleAlt* below; enableCapture=false avoids WCAG 2.1.2 keyboard traps)
+      const upgradeTabKey = registerKey(keyCodes.TAB ?? 9, false);
+      const onUpgradeTabDown = (
+        _key?: unknown,
+        event?: {
+          readonly repeat?: boolean;
+          readonly shiftKey?: boolean;
+          readonly preventDefault?: () => void;
+        },
+      ): void => {
+        if (event?.repeat === true || this.armoryOpen || this.sim?.phase !== 'upgrade') {
+          return;
+        }
+        event?.preventDefault?.();
+        this.unlockAudioIfUnmuted();
+        this.moveUpgradeKeyboardFocus(event?.shiftKey === true ? -1 : 1);
+      };
+      upgradeTabKey.on('down', onUpgradeTabDown);
+      keyDownCleanups.push(() => {
+        upgradeTabKey.off('down', onUpgradeTabDown);
+      });
+
+      // Independent BGM & spatial controls ([N] mute toggle, '[' / ']' 6-step volume, '\' spatial pan toggle; registered before Q/E so E remains last key in bindInput)
+      const musicMuteKey = registerKey(keyCodes.N ?? 78, false);
+      const musicVolDownKey = registerKey(keyCodes.OPEN_BRACKET ?? 219, false);
+      const musicVolUpKey = registerKey(keyCodes.CLOSED_BRACKET ?? 221, false);
+      const spatialPanKey = registerKey(keyCodes.BACK_SLASH ?? 220, false);
+      const isIgnoredMixKeyEvent = (event?: {
+        readonly repeat?: boolean;
+        readonly ctrlKey?: boolean;
+        readonly metaKey?: boolean;
+        readonly altKey?: boolean;
+      }): boolean =>
+        event?.repeat === true ||
+        event?.ctrlKey === true ||
+        event?.metaKey === true ||
+        event?.altKey === true;
+      const onMusicMuteDown = (
+        _key?: unknown,
+        event?: {
+          readonly repeat?: boolean;
+          readonly ctrlKey?: boolean;
+          readonly metaKey?: boolean;
+          readonly altKey?: boolean;
+        },
+      ): void => {
+        if (isIgnoredMixKeyEvent(event)) {
+          return;
+        }
+        this.toggleMusicMute();
+      };
+      const onMusicVolDown = (
+        _key?: unknown,
+        event?: {
+          readonly repeat?: boolean;
+          readonly ctrlKey?: boolean;
+          readonly metaKey?: boolean;
+          readonly altKey?: boolean;
+          readonly shiftKey?: boolean;
+        },
+      ): void => {
+        if (isIgnoredMixKeyEvent(event) || event?.shiftKey === true) {
+          return;
+        }
+        this.adjustMusicVolume(-1);
+      };
+      const onMusicVolUp = (
+        _key?: unknown,
+        event?: {
+          readonly repeat?: boolean;
+          readonly ctrlKey?: boolean;
+          readonly metaKey?: boolean;
+          readonly altKey?: boolean;
+          readonly shiftKey?: boolean;
+        },
+      ): void => {
+        if (isIgnoredMixKeyEvent(event) || event?.shiftKey === true) {
+          return;
+        }
+        this.adjustMusicVolume(1);
+      };
+      const onSpatialPanDown = (
+        _key?: unknown,
+        event?: {
+          readonly repeat?: boolean;
+          readonly ctrlKey?: boolean;
+          readonly metaKey?: boolean;
+          readonly altKey?: boolean;
+          readonly shiftKey?: boolean;
+        },
+      ): void => {
+        if (isIgnoredMixKeyEvent(event) || event?.shiftKey === true) {
+          return;
+        }
+        this.toggleSpatialPan();
+      };
+      musicMuteKey.on('down', onMusicMuteDown);
+      musicVolDownKey.on('down', onMusicVolDown);
+      musicVolUpKey.on('down', onMusicVolUp);
+      spatialPanKey.on('down', onSpatialPanDown);
+      keyDownCleanups.push(() => {
+        musicMuteKey.off('down', onMusicMuteDown);
+        musicVolDownKey.off('down', onMusicVolDown);
+        musicVolUpKey.off('down', onMusicVolUp);
+        spatialPanKey.off('down', onSpatialPanDown);
       });
 
       // PC W/S, ArrowUp/ArrowDown & Q (-1) / E (+1) manual fire-rate throttle tier bindings
-      // (W/S/UP/DOWN registered before Q/E so E remains the last key registered in bindInput)
+      // (W/S/UP/DOWN also serve as upgrade card focus nav in upgrade phase with enableCapture=false;
+      // registered before Q/E so E remains the last key registered in bindInput)
       const onThrottleDown = (_key?: unknown, event?: { readonly repeat?: boolean }): void => {
         if (event?.repeat === true) {
           return;
         }
-        this.soundEngine.unlock();
+        this.unlockAudioIfUnmuted();
         this.queueThrottleDelta(-1);
       };
       const onThrottleUp = (_key?: unknown, event?: { readonly repeat?: boolean }): void => {
         if (event?.repeat === true) {
           return;
         }
-        this.soundEngine.unlock();
+        this.unlockAudioIfUnmuted();
         this.queueThrottleDelta(1);
       };
-      const throttleAltDownKeys = [
-        registerKey(keyCodes.S ?? 83),
-        registerKey(keyCodes.DOWN ?? 40),
-      ];
-      const throttleAltUpKeys = [
-        registerKey(keyCodes.W ?? 87),
-        registerKey(keyCodes.UP ?? 38),
-      ];
+      const makeAltThrottleOrUpgradeNavHandler = (
+        throttleDelta: -1 | 1,
+        upgradeNavDelta: -1 | 1,
+        preventDefaultInUpgrade: boolean,
+      ) => (
+        _key?: unknown,
+        event?: {
+          readonly repeat?: boolean;
+          readonly preventDefault?: () => void;
+        },
+      ): void => {
+        if (event?.repeat === true) {
+          return;
+        }
+        if (!this.armoryOpen && this.sim?.phase === 'upgrade') {
+          if (preventDefaultInUpgrade) {
+            event?.preventDefault?.();
+          }
+          this.unlockAudioIfUnmuted();
+          this.moveUpgradeKeyboardFocus(upgradeNavDelta);
+          return;
+        }
+        this.unlockAudioIfUnmuted();
+        this.queueThrottleDelta(throttleDelta);
+      };
+      const onAltThrottleDownS = makeAltThrottleOrUpgradeNavHandler(-1, 1, false);
+      const onAltThrottleDownArrow = makeAltThrottleOrUpgradeNavHandler(-1, 1, true);
+      const onAltThrottleUpW = makeAltThrottleOrUpgradeNavHandler(1, -1, false);
+      const onAltThrottleUpArrow = makeAltThrottleOrUpgradeNavHandler(1, -1, true);
+      const throttleAltDownKeyS = registerKey(keyCodes.S ?? 83, false);
+      const throttleAltDownKeyArrow = registerKey(keyCodes.DOWN ?? 40, false);
+      const throttleAltUpKeyW = registerKey(keyCodes.W ?? 87, false);
+      const throttleAltUpKeyArrow = registerKey(keyCodes.UP ?? 38, false);
       const throttleDownKey = registerKey(keyCodes.Q ?? 81);
       const throttleUpKey = registerKey(keyCodes.E ?? 69);
-      for (let i = 0; i < throttleAltDownKeys.length; i += 1) {
-        throttleAltDownKeys[i]!.on('down', onThrottleDown);
-      }
-      for (let i = 0; i < throttleAltUpKeys.length; i += 1) {
-        throttleAltUpKeys[i]!.on('down', onThrottleUp);
-      }
+      throttleAltDownKeyS.on('down', onAltThrottleDownS);
+      throttleAltDownKeyArrow.on('down', onAltThrottleDownArrow);
+      throttleAltUpKeyW.on('down', onAltThrottleUpW);
+      throttleAltUpKeyArrow.on('down', onAltThrottleUpArrow);
       throttleDownKey.on('down', onThrottleDown);
       throttleUpKey.on('down', onThrottleUp);
       keyDownCleanups.push(() => {
-        for (let i = 0; i < throttleAltDownKeys.length; i += 1) {
-          throttleAltDownKeys[i]!.off('down', onThrottleDown);
-        }
-        for (let i = 0; i < throttleAltUpKeys.length; i += 1) {
-          throttleAltUpKeys[i]!.off('down', onThrottleUp);
-        }
+        throttleAltDownKeyS.off('down', onAltThrottleDownS);
+        throttleAltDownKeyArrow.off('down', onAltThrottleDownArrow);
+        throttleAltUpKeyW.off('down', onAltThrottleUpW);
+        throttleAltUpKeyArrow.off('down', onAltThrottleUpArrow);
         throttleDownKey.off('down', onThrottleDown);
         throttleUpKey.off('down', onThrottleUp);
       });
@@ -13436,6 +14584,21 @@ export class AshtideScene extends Phaser.Scene {
         !this.touchTracker.hasActiveTouchPointer()
       ) {
         this.pillPointerCaptured = false;
+      }
+      this.resetManualCoolHoldIfReleased();
+    };
+
+    const captureUiPointerDown = (
+      pointerId: number,
+      x: number,
+      y: number,
+      wasTouch: boolean,
+      nowMs: number,
+    ): void => {
+      const wasCoolHeld = this.touchTracker.isCoolPadHeld();
+      this.touchTracker.onPointerDown({ pointerId, x, y, wasTouch, role: 'ui', nowMs });
+      if (wasCoolHeld && !this.touchTracker.isCoolPadHeld()) {
+        this.resetManualCoolHoldIfReleased();
       }
     };
 
@@ -13760,6 +14923,9 @@ export class AshtideScene extends Phaser.Scene {
       }
 
       if (this.armoryOpen) {
+        if (wasTouch && isDown) {
+          this.touchTracker.recordTouchActivity(nowMs);
+        }
         const useTouchHit = wasTouch || this.touchTracker.isTouchModeActive();
         if (this.turretShowcase.isOpen()) {
           if (!useTouchHit) {
@@ -13842,15 +15008,23 @@ export class AshtideScene extends Phaser.Scene {
       }
 
       if (this.sim?.phase === 'upgrade') {
+        if (wasTouch && isDown) {
+          this.touchTracker.recordTouchActivity(nowMs);
+        }
         if (!wasTouch && !pointer.leftButtonDown() && this.heldDesktopAimPointerId === pointerId) {
           this.heldDesktopAimPointerId = null;
         }
         if (!wasTouch && !this.touchTracker.isTouchModeActive()) {
           this.aimX = lx;
           this.aimY = ly;
-          this.hoveredUpgradeIndex = this.hitTestUpgradeCard(lx, ly);
+          this.keyboardFocusedUpgradeIndex = -1;
+          const nextHoverIdx = this.hitTestUpgradeCard(lx, ly);
+          this.hoveredUpgradeIndex = nextHoverIdx;
+          this.syncCardHoverAudio(nextHoverIdx);
         } else {
+          this.keyboardFocusedUpgradeIndex = -1;
           this.hoveredUpgradeIndex = -1;
+          this.lastHoveredCardAudioIndex = -1;
           if (wasTouch && this.touchUpgradeDownPointerId === pointerId) {
             if (!isDown) {
               if (
@@ -13912,6 +15086,9 @@ export class AshtideScene extends Phaser.Scene {
       }
 
       if (this.sim?.phase === 'victory' || this.sim?.phase === 'defeat') {
+        if (wasTouch && isDown) {
+          this.touchTracker.recordTouchActivity(nowMs);
+        }
         if (
           wasTouch &&
           this.touchSettlementDownPointerId !== null &&
@@ -14051,6 +15228,17 @@ export class AshtideScene extends Phaser.Scene {
         } else if (!this.touchTracker.isAimPointerActive() && !isDown) {
           this.pillPointerCaptured = false;
         }
+        if (!wasTouch) {
+          const rightDown = pointer.rightButtonDown();
+          if (!rightDown) {
+            this.suppressRightCoolUntilRelease = false;
+          }
+          this.pointerDownRight = rightDown && !this.suppressRightCoolUntilRelease;
+          if (this.pointerDownRight) {
+            this.leftClickBuffered = false;
+          }
+        }
+        this.resetManualCoolHoldIfReleased();
         return;
       }
 
@@ -14073,7 +15261,11 @@ export class AshtideScene extends Phaser.Scene {
       }
 
       if (!wasTouch) {
-        this.pointerDownRight = pointer.rightButtonDown();
+        const rightDown = pointer.rightButtonDown();
+        if (!rightDown) {
+          this.suppressRightCoolUntilRelease = false;
+        }
+        this.pointerDownRight = rightDown && !this.suppressRightCoolUntilRelease;
         if (this.pointerDownRight) {
           this.leftClickBuffered = false;
         }
@@ -14092,6 +15284,7 @@ export class AshtideScene extends Phaser.Scene {
         this.pointerDownLeft =
           this.touchTracker.isAimPointerActive() && !this.suppressLeftFireUntilRelease;
       }
+      this.resetManualCoolHoldIfReleased();
     };
 
     const handlePointerDown = (pointer: Phaser.Input.Pointer): void => {
@@ -14159,37 +15352,31 @@ export class AshtideScene extends Phaser.Scene {
         ly < 0 ||
         ly > WORLD_HEIGHT
       ) {
-        if (wasTouch) {
-          if (
-            this.touchShowcaseSwipePointerId !== null &&
-            this.touchShowcaseSwipePointerId !== pointerId
-          ) {
-            this.clearTouchShowcaseSwipe();
-          }
-          if (this.activePointerIds.size >= 32) {
-            this.activePointerIds.clear();
-          }
-          this.activePointerIds.add(pointerId);
-          this.pendingWindowCancelDedupeCount = 0;
-          if (touchId !== null) {
-            this.removeTouchIdentifierMapping(pointerId, null);
-            if (this.touchIdentifierToPointerId.size >= 32) {
-              this.touchIdentifierToPointerId.clear();
-            }
-            this.touchIdentifierToPointerId.set(touchId, pointerId);
-          }
-          const clampedX = Number.isFinite(lx) ? Math.max(0, Math.min(WORLD_WIDTH, lx)) : 0;
-          const clampedY = Number.isFinite(ly) ? Math.max(0, Math.min(WORLD_HEIGHT, ly)) : 0;
-          this.touchTracker.onPointerDown({
-            pointerId,
-            x: clampedX,
-            y: clampedY,
-            wasTouch: true,
-            role: 'ui',
-            nowMs,
-          });
+        if (
+          wasTouch &&
+          this.touchShowcaseSwipePointerId !== null &&
+          this.touchShowcaseSwipePointerId !== pointerId
+        ) {
+          this.clearTouchShowcaseSwipe();
         }
+        if (this.activePointerIds.size >= 32) {
+          this.activePointerIds.clear();
+        }
+        this.activePointerIds.add(pointerId);
+        this.pendingWindowCancelDedupeCount = 0;
+        if (wasTouch && touchId !== null) {
+          this.removeTouchIdentifierMapping(pointerId, null);
+          if (this.touchIdentifierToPointerId.size >= 32) {
+            this.touchIdentifierToPointerId.clear();
+          }
+          this.touchIdentifierToPointerId.set(touchId, pointerId);
+        }
+        const clampedX = Number.isFinite(lx) ? Math.max(0, Math.min(WORLD_WIDTH, lx)) : 0;
+        const clampedY = Number.isFinite(ly) ? Math.max(0, Math.min(WORLD_HEIGHT, ly)) : 0;
+        captureUiPointerDown(pointerId, clampedX, clampedY, wasTouch, nowMs);
         if (!this.touchTracker.isAimPointerActive()) {
+          this.pillPointerCaptured = true;
+          this.pointerDownLeft = false;
           this.leftClickBuffered = false;
         }
         return;
@@ -14208,18 +15395,28 @@ export class AshtideScene extends Phaser.Scene {
       }
       this.pendingWindowCancelDedupeCount = 0;
       const useTouchHit = wasTouch || this.touchTracker.isTouchModeActive();
-      this.soundEngine.unlock();
+      this.windowBlurred = false;
       const isRightClick =
         !wasTouch &&
         (pointer.button === 2 ||
           (pointer.rightButtonDown() && (pointer.button !== 0 || !pointer.leftButtonDown())));
       const isLeftClick = wasTouch || (!isRightClick && pointer.button === 0);
+      const isRightButtonPress =
+        !wasTouch &&
+        (pointer.button === 2 || (typeof pointer.button !== 'number' && pointer.rightButtonDown()));
+      const isLeftButtonPress =
+        wasTouch ||
+        pointer.button === 0 ||
+        (typeof pointer.button !== 'number' && !isRightButtonPress && pointer.leftButtonDown());
 
       // Accessibility pills remain interactive across all phases (including upgrade/end overlays)
       // without triggering card picks, restart, or interrupting active multi-touch aim.
-      if (isLeftClick) {
+      if (isLeftButtonPress) {
         const a11yPillIdx = this.hitTestAccessibilityPillIndex(lx, ly, useTouchHit);
         if (a11yPillIdx !== -1) {
+          if (a11yPillIdx !== 0) {
+            this.unlockAudioIfUnmuted();
+          }
           if (
             useTouchHit &&
             this.touchShowcaseSwipePointerId !== null &&
@@ -14227,7 +15424,7 @@ export class AshtideScene extends Phaser.Scene {
           ) {
             this.clearTouchShowcaseSwipe();
           }
-          this.touchTracker.onPointerDown({ pointerId, x: lx, y: ly, wasTouch, role: 'ui', nowMs });
+          captureUiPointerDown(pointerId, lx, ly, wasTouch, nowMs);
           if (useTouchHit) {
             if (
               this.touchA11yPillDownPointerId === null ||
@@ -14246,10 +15443,27 @@ export class AshtideScene extends Phaser.Scene {
             this.heldDesktopAimPointerId = null;
             this.pointerDownLeft = false;
             this.leftClickBuffered = false;
+            if (!wasTouch && pointer.rightButtonDown()) {
+              this.suppressRightCoolUntilRelease = true;
+              this.pointerDownRight = false;
+            }
           }
           return;
         }
+      } else if (isRightButtonPress && this.hitTestAccessibilityPillIndex(lx, ly, false) === 0) {
+        this.touchTracker.onPointerDown({ pointerId, x: lx, y: ly, wasTouch: false, role: 'ui', nowMs });
+        this.toggleMusicMute();
+        this.suppressRightCoolUntilRelease = true;
+        this.pointerDownRight = false;
+        if (!this.touchTracker.isAimPointerActive()) {
+          this.pillPointerCaptured = true;
+          this.heldDesktopAimPointerId = null;
+          this.pointerDownLeft = false;
+          this.leftClickBuffered = false;
+        }
+        return;
       }
+      this.unlockAudioIfUnmuted();
 
       // Armory overlay captures pointer interaction exclusively while open
       if (this.armoryOpen) {
@@ -14257,7 +15471,7 @@ export class AshtideScene extends Phaser.Scene {
           wasTouch &&
           this.touchTracker.hasActiveTouchPointer() &&
           !this.touchTracker.isTouchPointerTracked(pointerId);
-        this.touchTracker.onPointerDown({ pointerId, x: lx, y: ly, wasTouch, role: 'ui', nowMs });
+        captureUiPointerDown(pointerId, lx, ly, wasTouch, nowMs);
         if (isLeftClick) {
           this.suppressLeftFireUntilRelease = true;
           this.heldDesktopAimPointerId = null;
@@ -14361,7 +15575,7 @@ export class AshtideScene extends Phaser.Scene {
           ? hitTestTouchArmoryPill(lx, ly)
           : this.isPointInRect(lx, ly, ARMORY_PILL));
       if (hitArmoryPill) {
-        this.touchTracker.onPointerDown({ pointerId, x: lx, y: ly, wasTouch, role: 'ui', nowMs });
+        captureUiPointerDown(pointerId, lx, ly, wasTouch, nowMs);
         if (useTouchHit) {
           if (this.touchTracker.isAimPointerActive() || this.touchTracker.isCoolPadHeld()) {
             return;
@@ -14392,15 +15606,15 @@ export class AshtideScene extends Phaser.Scene {
       // Desktop RMB during combat/intermission still engages cool-vent immediately without locking aim to UI.
       if (isInBottomBarBand(ly)) {
         if (
-          !wasTouch &&
-          isRightClick &&
+          isRightButtonPress &&
           (this.sim?.phase === 'combat' || this.sim?.phase === 'intermission')
         ) {
+          this.suppressRightCoolUntilRelease = false;
           this.pointerDownRight = true;
           this.leftClickBuffered = false;
           return;
         }
-        this.touchTracker.onPointerDown({ pointerId, x: lx, y: ly, wasTouch, role: 'ui', nowMs });
+        captureUiPointerDown(pointerId, lx, ly, wasTouch, nowMs);
         if (
           isLeftClick &&
           (this.sim?.phase === 'combat' || this.sim?.phase === 'intermission') &&
@@ -14458,12 +15672,16 @@ export class AshtideScene extends Phaser.Scene {
           this.heldDesktopAimPointerId = null;
           this.pointerDownLeft = false;
           this.leftClickBuffered = false;
+          if (!wasTouch && pointer.rightButtonDown()) {
+            this.suppressRightCoolUntilRelease = true;
+            this.pointerDownRight = false;
+          }
         }
         return;
       }
 
       if (this.sim?.phase === 'upgrade') {
-        this.touchTracker.onPointerDown({ pointerId, x: lx, y: ly, wasTouch, role: 'ui', nowMs });
+        captureUiPointerDown(pointerId, lx, ly, wasTouch, nowMs);
         if (isLeftClick) {
           this.suppressLeftFireUntilRelease = true;
           this.heldDesktopAimPointerId = null;
@@ -14471,7 +15689,9 @@ export class AshtideScene extends Phaser.Scene {
           this.leftClickBuffered = false;
           const cardIdx = this.hitTestUpgradeCard(lx, ly);
           if (useTouchHit) {
+            this.keyboardFocusedUpgradeIndex = -1;
             this.hoveredUpgradeIndex = -1;
+            this.lastHoveredCardAudioIndex = -1;
             if (
               this.touchUpgradeDownPointerId !== null &&
               this.touchUpgradeDownPointerId !== pointerId
@@ -14497,9 +15717,17 @@ export class AshtideScene extends Phaser.Scene {
           } else {
             this.aimX = lx;
             this.aimY = ly;
+            this.keyboardFocusedUpgradeIndex = -1;
             this.hoveredUpgradeIndex = cardIdx;
             if (cardIdx !== -1) {
-              this.tryQueueUpgradeCard(cardIdx);
+              if (this.upgradeInputLockMs > 0) {
+                this.syncCardHoverAudio(cardIdx);
+              } else {
+                this.lastHoveredCardAudioIndex = cardIdx;
+                this.tryQueueUpgradeCard(cardIdx);
+              }
+            } else {
+              this.syncCardHoverAudio(-1);
             }
           }
         }
@@ -14507,7 +15735,7 @@ export class AshtideScene extends Phaser.Scene {
       }
 
       if (this.sim?.phase === 'victory' || this.sim?.phase === 'defeat') {
-        this.touchTracker.onPointerDown({ pointerId, x: lx, y: ly, wasTouch, role: 'ui', nowMs });
+        captureUiPointerDown(pointerId, lx, ly, wasTouch, nowMs);
         if (isLeftClick) {
           this.suppressLeftFireUntilRelease = true;
           this.heldDesktopAimPointerId = null;
@@ -14595,7 +15823,7 @@ export class AshtideScene extends Phaser.Scene {
       }
 
       if (this.sim?.phase === 'boss_intro') {
-        this.touchTracker.onPointerDown({ pointerId, x: lx, y: ly, wasTouch, role: 'ui', nowMs });
+        captureUiPointerDown(pointerId, lx, ly, wasTouch, nowMs);
         if (!this.touchTracker.isAimPointerActive()) {
           this.pillPointerCaptured = true;
           this.heldDesktopAimPointerId = null;
@@ -14609,15 +15837,15 @@ export class AshtideScene extends Phaser.Scene {
       // Desktop RMB during combat/intermission still engages cool-vent immediately without locking aim to UI.
       if (ly < 66) {
         if (
-          !wasTouch &&
-          isRightClick &&
+          isRightButtonPress &&
           (this.sim?.phase === 'combat' || this.sim?.phase === 'intermission')
         ) {
+          this.suppressRightCoolUntilRelease = false;
           this.pointerDownRight = true;
           this.leftClickBuffered = false;
           return;
         }
-        this.touchTracker.onPointerDown({ pointerId, x: lx, y: ly, wasTouch, role: 'ui', nowMs });
+        captureUiPointerDown(pointerId, lx, ly, wasTouch, nowMs);
         if (!this.touchTracker.isAimPointerActive()) {
           this.pillPointerCaptured = true;
           this.heldDesktopAimPointerId = null;
@@ -14631,6 +15859,9 @@ export class AshtideScene extends Phaser.Scene {
       if (isLeftClick && useTouchHit && hitTestTouchCoolPad(lx, ly, true)) {
         this.clearPendingTouchArmoryPillTap();
         this.touchTracker.onPointerDown({ pointerId, x: lx, y: ly, wasTouch, role: 'cool', nowMs });
+        if (!this.touchTracker.isAimPointerActive()) {
+          this.pointerDownLeft = false;
+        }
         this.leftClickBuffered = false;
         return;
       }
@@ -14639,7 +15870,7 @@ export class AshtideScene extends Phaser.Scene {
       // every legal defense-line touch aim has rawY <= 850 (aimY <= 808 = TOUCH_AIM_MAX_Y), so missed taps beside
       // Cool Pad / Armory pill or on the turret deck never snap aim downward or buffer fire.
       if (useTouchHit && ly > 850) {
-        this.touchTracker.onPointerDown({ pointerId, x: lx, y: ly, wasTouch, role: 'ui', nowMs });
+        captureUiPointerDown(pointerId, lx, ly, wasTouch, nowMs);
         if (!this.touchTracker.isAimPointerActive()) {
           this.pillPointerCaptured = true;
           this.heldDesktopAimPointerId = null;
@@ -14649,7 +15880,19 @@ export class AshtideScene extends Phaser.Scene {
         return;
       }
 
-      if (isRightClick) {
+      if (isRightButtonPress) {
+        if (this.touchTracker.isUiPointerCaptured(pointerId)) {
+          this.touchTracker.onPointerUp(pointerId, nowMs);
+        }
+        this.suppressRightCoolUntilRelease = false;
+        if (!this.touchTracker.isAimPointerActive()) {
+          this.pillPointerCaptured = false;
+        }
+        this.aimX = lx;
+        this.aimY = ly;
+        this.pointerDownRight = true;
+        this.leftClickBuffered = false;
+      } else if (isRightClick && !this.suppressRightCoolUntilRelease) {
         this.aimX = lx;
         this.aimY = ly;
         this.pointerDownRight = true;
@@ -14667,9 +15910,10 @@ export class AshtideScene extends Phaser.Scene {
         this.suppressLeftFireUntilRelease = false;
         this.heldDesktopAimPointerId = wasTouch ? null : pointerId;
         this.pointerDownLeft = true;
-        if (!wasTouch && pointer.rightButtonDown()) {
+        if (!wasTouch && pointer.rightButtonDown() && !this.suppressRightCoolUntilRelease) {
           this.pointerDownRight = true;
         }
+        this.resetManualCoolHoldIfReleased();
         const manualCoolPause =
           this.pointerDownRight ||
           this.touchTracker.isCoolPadHeld() ||
@@ -14983,7 +16227,11 @@ export class AshtideScene extends Phaser.Scene {
           if (!pointer.leftButtonDown() && this.heldDesktopAimPointerId === pointerId) {
             this.heldDesktopAimPointerId = null;
           }
-          this.pointerDownRight = pointer.rightButtonDown();
+          const rightDown = wasCanceled ? false : pointer.rightButtonDown();
+          if (!rightDown) {
+            this.suppressRightCoolUntilRelease = false;
+          }
+          this.pointerDownRight = rightDown && !this.suppressRightCoolUntilRelease;
         }
         this.pointerDownLeft = !this.suppressLeftFireUntilRelease;
       } else {
@@ -14997,11 +16245,18 @@ export class AshtideScene extends Phaser.Scene {
         if (wasCanceled) {
           this.heldDesktopAimPointerId = null;
           this.pointerDownLeft = false;
-          this.pointerDownRight = false;
+          if (!wasTouch) {
+            this.pointerDownRight = false;
+          }
           this.leftClickBuffered = false;
           this.suppressLeftFireUntilRelease = false;
+          this.suppressRightCoolUntilRelease = false;
         } else if (!wasTouch) {
-          this.pointerDownRight = pointer.rightButtonDown();
+          const rightDown = pointer.rightButtonDown();
+          if (!rightDown) {
+            this.suppressRightCoolUntilRelease = false;
+          }
+          this.pointerDownRight = rightDown && !this.suppressRightCoolUntilRelease;
           if (this.pointerDownRight || !allowModalConfirm) {
             this.leftClickBuffered = false;
           }
@@ -15021,6 +16276,7 @@ export class AshtideScene extends Phaser.Scene {
           this.pointerDownLeft = false;
         }
       }
+      this.resetManualCoolHoldIfReleased();
     };
 
     const handlePointerUp = (pointer: Phaser.Input.Pointer): void => {
@@ -15094,15 +16350,22 @@ export class AshtideScene extends Phaser.Scene {
         const pt = this.touchTracker.getLastAimPoint();
         this.aimX = pt.x;
         this.aimY = pt.y;
+        if (!wasTouch) {
+          this.pointerDownRight = false;
+        }
         this.pointerDownLeft = !this.suppressLeftFireUntilRelease;
       } else {
         this.pillPointerCaptured = false;
         this.heldDesktopAimPointerId = null;
         this.pointerDownLeft = false;
-        this.pointerDownRight = false;
+        if (!wasTouch) {
+          this.pointerDownRight = false;
+        }
         this.leftClickBuffered = false;
         this.suppressLeftFireUntilRelease = false;
+        this.suppressRightCoolUntilRelease = false;
       }
+      this.resetManualCoolHoldIfReleased();
     };
     const clearPointerButtons = (): void => {
       this.pillPointerCaptured = false;
@@ -15111,6 +16374,7 @@ export class AshtideScene extends Phaser.Scene {
       this.pointerDownRight = false;
       this.leftClickBuffered = false;
       this.suppressLeftFireUntilRelease = false;
+      this.suppressRightCoolUntilRelease = false;
       this.clearPendingTouchModalTaps();
       this.activePointerIds.clear();
       this.touchIdentifierToPointerId.clear();
@@ -15120,6 +16384,7 @@ export class AshtideScene extends Phaser.Scene {
       this.pendingWindowCancelDedupeCount = 0;
       this.lastPhaserCancelMs = Number.NEGATIVE_INFINITY;
       this.touchTracker.resetAllPointers();
+      this.resetManualCoolHoldIfReleased();
     };
     const handleGameOut = (_timeStamp?: number, event?: Event): void => {
       const pType = (event as { readonly pointerType?: string } | undefined)?.pointerType;
@@ -15133,6 +16398,7 @@ export class AshtideScene extends Phaser.Scene {
       }
       const nowMs = this.getMonotonicNowMs();
       this.pointerDownRight = false;
+      this.suppressRightCoolUntilRelease = false;
       for (const id of this.activePointerIds) {
         if (!this.touchTracker.isPointerSuppressed(id)) {
           this.activePointerIds.delete(id);
@@ -15156,6 +16422,15 @@ export class AshtideScene extends Phaser.Scene {
         this.pillPointerCaptured = false;
         this.suppressLeftFireUntilRelease = false;
       }
+      if (
+        !this.armoryOpen &&
+        this.sim?.phase === 'upgrade' &&
+        this.keyboardFocusedUpgradeIndex < 0
+      ) {
+        this.hoveredUpgradeIndex = -1;
+        this.lastHoveredCardAudioIndex = -1;
+      }
+      this.resetManualCoolHoldIfReleased();
     };
     const handleWindowTouchCancel = (event?: Event): void => {
       const nowMs = this.getMonotonicNowMs();
@@ -15241,14 +16516,16 @@ export class AshtideScene extends Phaser.Scene {
             this.aimX = pt.x;
             this.aimY = pt.y;
             this.pointerDownLeft = !this.suppressLeftFireUntilRelease;
+            this.resetManualCoolHoldIfReleased();
             return;
           }
           this.pillPointerCaptured = false;
           this.heldDesktopAimPointerId = null;
           this.pointerDownLeft = false;
-          this.pointerDownRight = false;
           this.leftClickBuffered = false;
           this.suppressLeftFireUntilRelease = false;
+          this.suppressRightCoolUntilRelease = false;
+          this.resetManualCoolHoldIfReleased();
           return;
         }
 
@@ -15270,6 +16547,7 @@ export class AshtideScene extends Phaser.Scene {
           this.touchTracker.hasActiveTouchPointer() ||
           this.pointerDownLeft ||
           this.pointerDownRight ||
+          this.suppressRightCoolUntilRelease ||
           this.leftClickBuffered ||
           this.overheatMisfireTapMs > 0 ||
           this.heldDesktopAimPointerId !== null ||
@@ -15300,6 +16578,7 @@ export class AshtideScene extends Phaser.Scene {
         this.touchTracker.hasActiveTouchPointer() ||
         this.pointerDownLeft ||
         this.pointerDownRight ||
+        this.suppressRightCoolUntilRelease ||
         this.leftClickBuffered ||
         this.overheatMisfireTapMs > 0 ||
         this.heldDesktopAimPointerId !== null ||
@@ -15340,6 +16619,7 @@ export class AshtideScene extends Phaser.Scene {
           return;
         }
         const wasKnownActive = this.activePointerIds.delete(rawId);
+        const wasTouchOwned = isTouchOwnedPointerId(rawId);
         const matchedHeldDesktopAim = this.heldDesktopAimPointerId === rawId;
         const matchedUpgrade = this.touchUpgradeDownPointerId === rawId;
         const matchedArmory = this.touchArmoryDownPointerId === rawId;
@@ -15423,15 +16703,23 @@ export class AshtideScene extends Phaser.Scene {
             const pt = this.touchTracker.getLastAimPoint();
             this.aimX = pt.x;
             this.aimY = pt.y;
+            if (pType !== 'touch' && !wasTouchOwned) {
+              this.pointerDownRight = false;
+            }
             this.pointerDownLeft = !this.suppressLeftFireUntilRelease;
+            this.resetManualCoolHoldIfReleased();
             return;
           }
           this.pillPointerCaptured = false;
           this.heldDesktopAimPointerId = null;
           this.pointerDownLeft = false;
-          this.pointerDownRight = false;
+          if (pType !== 'touch' && !wasTouchOwned) {
+            this.pointerDownRight = false;
+          }
           this.leftClickBuffered = false;
           this.suppressLeftFireUntilRelease = false;
+          this.suppressRightCoolUntilRelease = false;
+          this.resetManualCoolHoldIfReleased();
           return;
         }
 
@@ -15449,6 +16737,7 @@ export class AshtideScene extends Phaser.Scene {
           this.touchTracker.hasActiveTouchPointer() ||
           this.pointerDownLeft ||
           this.pointerDownRight ||
+          this.suppressRightCoolUntilRelease ||
           this.leftClickBuffered ||
           this.overheatMisfireTapMs > 0 ||
           this.heldDesktopAimPointerId !== null ||
@@ -15494,21 +16783,31 @@ export class AshtideScene extends Phaser.Scene {
         return;
       }
       if (this.sim?.phase === 'victory' && this.climaxVictoryOutro.isHoldingSettlement()) {
-        this.soundEngine.unlock();
+        this.unlockAudioIfUnmuted();
         this.skipClimaxOutroToSettlement();
         return;
       }
       if (this.sim?.phase === 'victory' || this.sim?.phase === 'defeat') {
-        this.soundEngine.unlock();
+        this.unlockAudioIfUnmuted();
         this.runSeed += 1;
         this.startNewRun(this.runSeed);
       }
     };
     const handleMuteToggleDown = (
       _key?: Phaser.Input.Keyboard.Key,
-      event?: { readonly repeat?: boolean },
+      event?: {
+        readonly repeat?: boolean;
+        readonly ctrlKey?: boolean;
+        readonly metaKey?: boolean;
+        readonly altKey?: boolean;
+      },
     ): void => {
-      if (event?.repeat === true) {
+      if (
+        event?.repeat === true ||
+        event?.ctrlKey === true ||
+        event?.metaKey === true ||
+        event?.altKey === true
+      ) {
         return;
       }
       this.toggleAudioMute();
@@ -15520,7 +16819,7 @@ export class AshtideScene extends Phaser.Scene {
       if (event?.repeat === true) {
         return;
       }
-      this.soundEngine.unlock();
+      this.unlockAudioIfUnmuted();
       this.cycleShakeAccessibility();
     };
     const handleFlashToggleDown = (
@@ -15530,7 +16829,7 @@ export class AshtideScene extends Phaser.Scene {
       if (event?.repeat === true) {
         return;
       }
-      this.soundEngine.unlock();
+      this.unlockAudioIfUnmuted();
       this.cycleFlashAccessibility();
     };
 
@@ -15548,14 +16847,38 @@ export class AshtideScene extends Phaser.Scene {
     const win = typeof window !== 'undefined' ? window : null;
     const doc = typeof document !== 'undefined' ? document : null;
     const handleBlur = (): void => {
+      this.windowBlurred = true;
       this.resetHeldInputs();
       this.clearTransientArmoryShowcasePulses();
+      this.soundEngine?.suspendMusic?.();
+    };
+    const handleFocus = (): void => {
+      this.windowBlurred = false;
     };
     const handleWindowStorage = (event?: Event): void => {
-      const key = (event as { readonly key?: string | null } | undefined)?.key;
+      const storageEvent = event as
+        | { readonly key?: string | null; readonly storageArea?: unknown }
+        | undefined;
+      const storageArea = storageEvent?.storageArea;
+      if (storageArea !== undefined && storageArea !== null) {
+        const local = getBrowserAudioStorage();
+        if (local === null || storageArea !== local) {
+          return;
+        }
+      }
+      const key = storageEvent?.key;
+      if (key === AUDIO_PREFS_STORAGE_KEY) {
+        this.syncAudioPreferencesFromStorage();
+        return;
+      }
+      if (key === null || key === undefined) {
+        this.syncAudioPreferencesFromStorage();
+        const store = this.getMetaStore();
+        store.syncFromStorage();
+        store.retryBackupMirror();
+        return;
+      }
       if (
-        key !== null &&
-        key !== undefined &&
         key !== META_SAVE_KEY &&
         key !== META_SAVE_BACKUP_KEY &&
         key !== META_SAVE_FUTURE_BACKUP_KEY
@@ -15571,14 +16894,57 @@ export class AshtideScene extends Phaser.Scene {
         this.resetHeldInputs();
         this.clearTransientArmoryShowcasePulses();
         this.soundEngine.pruneExpired?.();
+        this.soundEngine?.suspendMusic?.();
         return;
       }
       const store = this.getMetaStore();
       store.syncFromStorage();
       store.retryBackupMirror();
     };
+    const handleScenePause = (): void => {
+      this.resetHeldInputs();
+      this.soundEngine?.suspendMusic?.();
+    };
+    const pauseEvent = Phaser.Scenes.Events.PAUSE || 'pause';
     const handleAudioUnlock = (event?: Event): void => {
-      if ((event as { readonly repeat?: boolean } | undefined)?.repeat === true) {
+      const kbEvent = event as
+        | {
+            readonly repeat?: boolean;
+            readonly ctrlKey?: boolean;
+            readonly metaKey?: boolean;
+            readonly altKey?: boolean;
+            readonly key?: string;
+            readonly code?: string;
+          }
+        | undefined;
+      if (
+        kbEvent?.repeat === true ||
+        kbEvent?.ctrlKey === true ||
+        kbEvent?.metaKey === true ||
+        kbEvent?.altKey === true
+      ) {
+        return;
+      }
+      this.windowBlurred = false;
+      const code = kbEvent?.code;
+      const keyLower = typeof kbEvent?.key === 'string' ? kbEvent.key.toLowerCase() : '';
+      if (
+        this.audioMuted ||
+        code === 'KeyM' ||
+        code === 'KeyN' ||
+        code === 'BracketLeft' ||
+        code === 'BracketRight' ||
+        code === 'Backslash' ||
+        code === 'IntlBackslash' ||
+        keyLower === 'm' ||
+        keyLower === 'n' ||
+        keyLower === '[' ||
+        keyLower === ']' ||
+        keyLower === '\\' ||
+        keyLower === '|' ||
+        keyLower === '{' ||
+        keyLower === '}'
+      ) {
         return;
       }
       this.soundEngine.unlock();
@@ -15605,7 +16971,8 @@ export class AshtideScene extends Phaser.Scene {
         return;
       }
       wheelEvent.preventDefault();
-      this.soundEngine.unlock();
+      this.windowBlurred = false;
+      this.unlockAudioIfUnmuted();
       const nowMs = this.visualTimeMs;
       if (
         nowMs - this.lastWheelEventMs > 220 ||
@@ -15628,6 +16995,7 @@ export class AshtideScene extends Phaser.Scene {
     const canvas = this.game?.canvas ?? null;
     if (win && typeof win.addEventListener === 'function') {
       win.addEventListener('blur', handleBlur);
+      win.addEventListener('focus', handleFocus);
       win.addEventListener('storage', handleWindowStorage);
       win.addEventListener('pointercancel', handleWindowPointerCancel);
       win.addEventListener('touchcancel', handleWindowTouchCancel);
@@ -15644,6 +17012,7 @@ export class AshtideScene extends Phaser.Scene {
     this.cleanupInputListeners = () => {
       if (win && typeof win.removeEventListener === 'function') {
         win.removeEventListener('blur', handleBlur);
+        win.removeEventListener('focus', handleFocus);
         win.removeEventListener('storage', handleWindowStorage);
         win.removeEventListener('pointercancel', handleWindowPointerCancel);
         win.removeEventListener('touchcancel', handleWindowTouchCancel);
@@ -15723,6 +17092,7 @@ export class AshtideScene extends Phaser.Scene {
     let cleanedUp = false;
     const detachLifecycle = (): void => {
       this.runCleanupSafely(() => {
+        this.events?.off?.(pauseEvent, handleScenePause);
         this.events?.off?.(Phaser.Scenes.Events.SHUTDOWN, handleSceneShutdown);
         this.events?.off?.(Phaser.Scenes.Events.DESTROY, handleSceneDestroy);
       });
@@ -15792,6 +17162,8 @@ export class AshtideScene extends Phaser.Scene {
         });
         this.soundEngineDisposed = true;
       }
+      this.windowBlurred = false;
+      this.hasMusicAsherScan = false;
 
       this.pointerDownLeft = false;
       this.pointerDownRight = false;
@@ -15799,6 +17171,7 @@ export class AshtideScene extends Phaser.Scene {
       this.hasPreUpgradeAim = false;
       this.leftClickBuffered = false;
       this.suppressLeftFireUntilRelease = false;
+      this.suppressRightCoolUntilRelease = false;
       this.pillPointerCaptured = false;
       this.clearPendingTouchModalTaps();
       this.activePointerIds.clear();
@@ -15835,11 +17208,19 @@ export class AshtideScene extends Phaser.Scene {
       this.clearArmoryLockedPulse();
       this.hasSettledCurrentRun = false;
       this.lastRunSettlement = null;
+      this.settledSupplyStripCount = 0;
+      this.pendingFunnelFirstDefeatSupplyAsh = 0;
+      this.pendingFunnelSupplyStripBaseline = 0;
       this.lastFatalTurretHit = null;
       this.preStepNonBossKinds.fill('');
       this.settlementRollMs = 0;
       this.settlementRollTickMs = 0;
       this.settlementRollChimePlayed = false;
+      this.runEndAudioPlayed = false;
+      this.lastHoveredCardAudioIndex = -1;
+      this.keyboardFocusedUpgradeIndex = -1;
+      this.pendingPickedUpgradeChoice = null;
+      this.pendingPickedUpgradeDraftKind = null;
       this.resetSettlementOverlayCache();
       this.particles.length = 0;
       this.impactRings.length = 0;
@@ -16000,6 +17381,7 @@ export class AshtideScene extends Phaser.Scene {
       this.ashlingDebutBanner.reset();
       this.ashlingDebutBanner.setReducedMotion(this.isReducedMotionActive());
       this.pendingDebutFallbackKind = '';
+      this.pendingEarlyDebutFallbackMask = 0;
       this.bannerSuppressedByDebut = false;
       this.preShieldedAegisCount = 0;
       this.shieldShatterSfxPlayedThisTick = false;
@@ -16026,6 +17408,7 @@ export class AshtideScene extends Phaser.Scene {
       this.resetArmoryOverlayCache();
       this.resetPausedBackdropCache();
       this.resetLowHpWarningScratch();
+      this.canvas2dTriTarget = null;
       this.lastOverlayHadGraphics = false;
       this.overheatMisfireCooldownMs = 0;
       this.overheatMisfireTwitchMs = 0;
@@ -16070,6 +17453,15 @@ export class AshtideScene extends Phaser.Scene {
       this.wheelDeltaAccum = 0;
       this.lastWheelEventMs = -1000;
       this.throttleCacheVisualTimeMs = Number.NaN;
+      this.sessionStartedWithIncompleteOnboarding = false;
+      this.sessionFunnelElapsedMs = 0;
+      this.funnelRunStarted = false;
+      this.funnelTideHullDamage = 0;
+      this.funnelTideOverheats = 0;
+      this.funnelLastDamageWasSpitter = false;
+      this.funnelPendingDraftKind = null;
+      this.funnelEarlyDangerCueReportedMask = 0;
+      this.funnelOfferCardIdsScratch.length = 0;
       this.metaStore = null;
       this.stressQueryConfigRead = false;
     };
@@ -16083,6 +17475,7 @@ export class AshtideScene extends Phaser.Scene {
 
     this.detachSceneLifecycleListeners = detachLifecycle;
     this.cleanupSceneLifecycle = handleSceneShutdown;
+    this.events?.on?.(pauseEvent, handleScenePause);
     this.events?.once?.(Phaser.Scenes.Events.SHUTDOWN, handleSceneShutdown);
     this.events?.once?.(Phaser.Scenes.Events.DESTROY, handleSceneDestroy);
   }
@@ -16666,10 +18059,16 @@ export class AshtideScene extends Phaser.Scene {
     const isStressMode = this.stressTargetCount > 0;
     this.hasSettledCurrentRun = false;
     this.lastRunSettlement = null;
+    this.settledSupplyStripCount = 0;
     this.lastFatalTurretHit = null;
     this.settlementRollMs = 0;
     this.settlementRollTickMs = 0;
     this.settlementRollChimePlayed = false;
+    this.runEndAudioPlayed = false;
+    this.lastHoveredCardAudioIndex = -1;
+    this.keyboardFocusedUpgradeIndex = -1;
+    this.pendingPickedUpgradeChoice = null;
+    this.pendingPickedUpgradeDraftKind = null;
     this.resetSettlementOverlayCache();
     this.armoryOpen = false;
     this.armoryInputLockMs = 0;
@@ -16694,7 +18093,24 @@ export class AshtideScene extends Phaser.Scene {
     if (isStressMode) {
       this.sim = createStressSimState(seed, this.stressTargetCount);
     } else {
-      const metaOptions = this.getMetaStore().buildSimOptions();
+      const metaStore = this.getMetaStore();
+      const metaOptions = metaStore.buildSimOptions();
+      const metaState = metaStore.getState();
+      const onboardingDraftEligible =
+        !this.isMetaPersistenceDisabled() &&
+        metaStore.getLoadStatus() !== 'repaired_corrupt' &&
+        !metaStore.wasRepairedFromCorruption() &&
+        metaState.stats.victories === 0;
+      const enableOnboardingT1Draft =
+        onboardingDraftEligible &&
+        !metaState.onboarding.completed &&
+        !metaState.onboarding.pickedCard;
+      const enableOnboardingT3Draft =
+        onboardingDraftEligible &&
+        metaState.stats.bestTide <= 3 &&
+        (!metaState.onboarding.completed ||
+          metaState.stats.runsCompleted > 0 ||
+          this.sessionStartedWithIncompleteOnboarding);
       const cardsOverride =
         this.devCardsMode === 'all'
           ? ALL_IMPLEMENTED_UPGRADE_CARDS
@@ -16716,6 +18132,12 @@ export class AshtideScene extends Phaser.Scene {
       launchedTurretId = effectiveTurretOverride ?? metaOptions.turretId;
       const simOptions: CreateSimOptions = {
         ...metaOptions,
+        ...(enableOnboardingT1Draft ? { enableOnboardingT1Draft: true } : {}),
+        ...(enableOnboardingT3Draft
+          ? { enableOnboardingT3Draft: true }
+          : enableOnboardingT1Draft
+            ? { enableOnboardingT3Draft: false }
+            : {}),
         ...(effectiveTurretOverride !== null
           ? turretDefToCreateSimOptions(TURRET_BY_ID[effectiveTurretOverride], {
               damageBonusRatio: metaOptions.damageBonusRatio,
@@ -16742,6 +18164,18 @@ export class AshtideScene extends Phaser.Scene {
       };
       this.sim = createSimState(seed, simOptions);
     }
+    if (this.funnelRunStarted) {
+      this.onboardingFunnel.onNewRun();
+    } else {
+      this.funnelRunStarted = true;
+    }
+    this.funnelTideHullDamage = 0;
+    this.funnelTideOverheats = 0;
+    this.funnelLastDamageWasSpitter = false;
+    this.funnelPendingDraftKind = null;
+    this.funnelEarlyDangerCueReportedMask = 0;
+    this.funnelOfferCardIdsScratch.length = 0;
+    this.onboardingFunnel.onTideStart(this.sim.tide, this.sessionFunnelElapsedMs);
     const runStartLoadoutCue =
       isStressMode || this.isDevJumpMode()
         ? ''
@@ -16801,6 +18235,16 @@ export class AshtideScene extends Phaser.Scene {
     this.bossPresentation.reset();
     this.resetBossDeathFxState();
     this.resetClimaxVictoryOutroState();
+    this.hasMusicAsherScan = false;
+    this.soundEngine?.setSpatialBounds?.(this.sim.world.roadLeft, this.sim.world.roadRight);
+    this.soundEngine?.clearNextVoicePan?.();
+    this.soundEngine?.resetMusic?.();
+    if (
+      this.windowBlurred ||
+      (typeof document !== 'undefined' && document !== null && document.hidden === true)
+    ) {
+      this.soundEngine?.suspendMusic?.();
+    }
     this.hordeSpecialFx.reset(true);
     this.clearSplitBurstMeta();
     this.preStepAsherById.releaseReferences();
@@ -16920,10 +18364,13 @@ export class AshtideScene extends Phaser.Scene {
     this.ashlingDebutBanner.reset();
     this.ashlingDebutBanner.setReducedMotion(this.isReducedMotionActive());
     this.pendingDebutFallbackKind = '';
+    this.pendingEarlyDebutFallbackMask = 0;
     this.bannerSuppressedByDebut = false;
     this.hideAshlingDebutLabels();
     this.preShieldedAegisCount = 0;
     this.shieldShatterSfxPlayedThisTick = false;
+    this.preShieldedEntityCount = 0;
+    this.bossPhaseChangedCount = 0;
     this.prePierceBlockShieldCount = 0;
     this.preStepNonBossCount = 0;
     this.clearMidTickDisplaced();
@@ -16951,6 +18398,7 @@ export class AshtideScene extends Phaser.Scene {
     this.pointerDownRight = false;
     this.leftClickBuffered = false;
     this.suppressLeftFireUntilRelease = false;
+    this.suppressRightCoolUntilRelease = false;
     this.pillPointerCaptured = false;
     this.clearPendingTouchModalTaps();
     if (!preserveSuppressedPointers) {
@@ -17629,6 +19077,39 @@ export class AshtideScene extends Phaser.Scene {
     slot.lifeMs = BARRAGE_BOLT_FX_LIFE_MS;
   }
 
+  private ensureRapidProjScratchCapacity(needed: number): void {
+    if (needed <= this.rapidProjCap) {
+      return;
+    }
+    let nextCap = this.rapidProjCap;
+    while (nextCap < needed) {
+      nextCap *= 2;
+    }
+    const growF64 = (src: Float64Array): Float64Array<ArrayBuffer> => {
+      const dst = new Float64Array(nextCap);
+      dst.set(src);
+      return dst;
+    };
+    const growU32 = (src: Uint32Array): Uint32Array<ArrayBuffer> => {
+      const dst = new Uint32Array(nextCap);
+      dst.set(src);
+      return dst;
+    };
+    this.rapidProjTailX = growF64(this.rapidProjTailX);
+    this.rapidProjTailY = growF64(this.rapidProjTailY);
+    this.rapidProjHeadX = growF64(this.rapidProjHeadX);
+    this.rapidProjHeadY = growF64(this.rapidProjHeadY);
+    this.rapidProjCoreTailX = growF64(this.rapidProjCoreTailX);
+    this.rapidProjCoreTailY = growF64(this.rapidProjCoreTailY);
+    this.rapidProjOuterW = growF64(this.rapidProjOuterW);
+    this.rapidProjOuterColor = growU32(this.rapidProjOuterColor);
+    this.rapidProjOuterAlpha = growF64(this.rapidProjOuterAlpha);
+    this.rapidProjCoreW = growF64(this.rapidProjCoreW);
+    this.rapidProjCoreColor = growU32(this.rapidProjCoreColor);
+    this.rapidProjCoreAlpha = growF64(this.rapidProjCoreAlpha);
+    this.rapidProjCap = nextCap;
+  }
+
   private drawBarrageBolts(
     fx: Phaser.GameObjects.Graphics,
     flashVisible: boolean,
@@ -17641,11 +19122,25 @@ export class AshtideScene extends Phaser.Scene {
     const boltColor = flashVisible ? lerpColor(0xd99226, 0xfbbf24, fi) : 0xd99226;
     const boltBaseAlpha = 0.84 + 0.14 * fi;
     const boltClip = this.getBossHudClipBounds();
+    const drawBrightCore = flashVisible && fi > 0.005;
+    const batch = this.fillStyleBatchScratch;
     let drew = false;
-    // Pass 1: ALL barrage bolts' dark tail backings & dark head disk backings (zero GC, HUD-clipped)
+    resetFillStyleBatch(batch);
+    // Pass 1A (batched, HUD-clipped): all dark shaft backings (0x0d1015 @ 0.78*fade)
     for (let i = 0; i < this.barrageBoltPool.length; i += 1) {
       const b = this.barrageBoltPool[i]!;
-      if (!b.active) {
+      if (
+        !b.active ||
+        !Number.isFinite(b.elapsedMs) ||
+        b.elapsedMs < 0 ||
+        !Number.isFinite(b.lifeMs) ||
+        !(b.lifeMs > 0) ||
+        b.elapsedMs >= b.lifeMs ||
+        !Number.isFinite(b.sx) ||
+        !Number.isFinite(b.sy) ||
+        !Number.isFinite(b.tx) ||
+        !Number.isFinite(b.ty)
+      ) {
         continue;
       }
       const p = clamp(b.elapsedMs / Math.max(1, b.lifeMs), 0, 1);
@@ -17661,7 +19156,35 @@ export class AshtideScene extends Phaser.Scene {
       const hy = b.sy + dy * p;
       const tx = b.sx + dx * tailP;
       const ty = b.sy + dy * tailP;
-      fillThickLineFast(fx, tx, ty, hx, hy, 5.2, 0x0d1015, 0.78 * fade, boltClip);
+      fillThickLineBatched(fx, tx, ty, hx, hy, 5.2, 0x0d1015, 0.78 * fade, batch, boltClip);
+    }
+    if (!drew) {
+      return false;
+    }
+    // Pass 1B (batched, HUD-clipped): all dark head disk backings (0x0d1015 @ 0.82*fade)
+    for (let i = 0; i < this.barrageBoltPool.length; i += 1) {
+      const b = this.barrageBoltPool[i]!;
+      if (
+        !b.active ||
+        !Number.isFinite(b.elapsedMs) ||
+        b.elapsedMs < 0 ||
+        !Number.isFinite(b.lifeMs) ||
+        !(b.lifeMs > 0) ||
+        b.elapsedMs >= b.lifeMs ||
+        !Number.isFinite(b.sx) ||
+        !Number.isFinite(b.sy) ||
+        !Number.isFinite(b.tx) ||
+        !Number.isFinite(b.ty)
+      ) {
+        continue;
+      }
+      const p = clamp(b.elapsedMs / Math.max(1, b.lifeMs), 0, 1);
+      const fade = p < 0.72 ? 1 : clamp(1 - (p - 0.72) / 0.28, 0, 1);
+      if (fade <= 0.01) {
+        continue;
+      }
+      const hx = b.sx + (b.tx - b.sx) * p;
+      const hy = b.sy + (b.ty - b.sy) * p;
       // Gate Pass-1 r=5.4 backing octagon on exact foreground r=4.2 octagon intersection with boltClip
       // so corner clips never emit orphan dark slivers without a visible foreground head disk.
       const boltClampedX = clamp(hx, boltClip.minX, boltClip.maxX);
@@ -17674,16 +19197,34 @@ export class AshtideScene extends Phaser.Scene {
         boltDistX * 0.9238795 + boltDistY * 0.3826834 < 4.2 * 0.9238795 - 1e-4 &&
         boltDistX * 0.3826834 + boltDistY * 0.9238795 < 4.2 * 0.9238795 - 1e-4
       ) {
-        fillStyledPolyDisk(fx, hx, hy, 5.4, 8, 0x0d1015, 0.82 * fade, boltClip, false);
+        const backDiskAlpha = 0.82 * fade;
+        const alreadyStyled =
+          batch.hasStyle && batch.color === 0x0d1015 && batch.alpha === backDiskAlpha;
+        if (
+          fillStyledPolyDisk(fx, hx, hy, 5.4, 8, 0x0d1015, backDiskAlpha, boltClip, alreadyStyled) &&
+          !alreadyStyled
+        ) {
+          batch.hasStyle = true;
+          batch.color = 0x0d1015;
+          batch.alpha = backDiskAlpha;
+        }
       }
     }
-    if (!drew) {
-      return false;
-    }
-    // Pass 2: ALL barrage bolts' bright tails, yellow cores & bright head disks
+    // Pass 2 (batched, HUD-clipped): all luminous foreground shafts & head disks
     for (let i = 0; i < this.barrageBoltPool.length; i += 1) {
       const b = this.barrageBoltPool[i]!;
-      if (!b.active) {
+      if (
+        !b.active ||
+        !Number.isFinite(b.elapsedMs) ||
+        b.elapsedMs < 0 ||
+        !Number.isFinite(b.lifeMs) ||
+        !(b.lifeMs > 0) ||
+        b.elapsedMs >= b.lifeMs ||
+        !Number.isFinite(b.sx) ||
+        !Number.isFinite(b.sy) ||
+        !Number.isFinite(b.tx) ||
+        !Number.isFinite(b.ty)
+      ) {
         continue;
       }
       const p = clamp(b.elapsedMs / Math.max(1, b.lifeMs), 0, 1);
@@ -17699,9 +19240,47 @@ export class AshtideScene extends Phaser.Scene {
       const tx = b.sx + dx * tailP;
       const ty = b.sy + dy * tailP;
       const alpha = boltBaseAlpha * fade;
-      fillThickLineFast(fx, tx, ty, hx, hy, 3.0, boltColor, alpha, boltClip);
-      if (flashVisible && fi > 0.005) {
-        fillThickLineFast(
+      fillThickLineBatched(fx, tx, ty, hx, hy, 3.0, boltColor, alpha, batch, boltClip);
+      const alreadyStyled = batch.hasStyle && batch.color === boltColor && batch.alpha === alpha;
+      if (
+        fillStyledPolyDisk(fx, hx, hy, 4.2, 8, boltColor, alpha, boltClip, alreadyStyled) &&
+        !alreadyStyled
+      ) {
+        batch.hasStyle = true;
+        batch.color = boltColor;
+        batch.alpha = alpha;
+      }
+    }
+    if (drawBrightCore) {
+      for (let i = 0; i < this.barrageBoltPool.length; i += 1) {
+        const b = this.barrageBoltPool[i]!;
+        if (
+          !b.active ||
+          !Number.isFinite(b.elapsedMs) ||
+          b.elapsedMs < 0 ||
+          !Number.isFinite(b.lifeMs) ||
+          !(b.lifeMs > 0) ||
+          b.elapsedMs >= b.lifeMs ||
+          !Number.isFinite(b.sx) ||
+          !Number.isFinite(b.sy) ||
+          !Number.isFinite(b.tx) ||
+          !Number.isFinite(b.ty)
+        ) {
+          continue;
+        }
+        const p = clamp(b.elapsedMs / Math.max(1, b.lifeMs), 0, 1);
+        const tailP = Math.max(0, p - 0.34);
+        const fade = p < 0.72 ? 1 : clamp(1 - (p - 0.72) / 0.28, 0, 1);
+        if (fade <= 0.01) {
+          continue;
+        }
+        const dx = b.tx - b.sx;
+        const dy = b.ty - b.sy;
+        const hx = b.sx + dx * p;
+        const hy = b.sy + dy * p;
+        const tx = b.sx + dx * tailP;
+        const ty = b.sy + dy * tailP;
+        fillThickLineBatched(
           fx,
           tx + (hx - tx) * 0.35,
           ty + (hy - ty) * 0.35,
@@ -17710,10 +19289,10 @@ export class AshtideScene extends Phaser.Scene {
           1.6,
           0xfef08a,
           0.85 * fi * fade,
+          batch,
           boltClip,
         );
       }
-      fillStyledPolyDisk(fx, hx, hy, 4.2, 8, boltColor, alpha, boltClip, false);
     }
     return true;
   }
@@ -19393,6 +20972,7 @@ export class AshtideScene extends Phaser.Scene {
             prevPhase !== undefined &&
             (proj.bladePhase === 'hover' || proj.bladePhase === 'return')
           ) {
+            this.setSpatialPanAtX(proj.x);
             this.soundEngine.playBladeHoverOrReturn(proj.bladePhase);
           }
         }
@@ -19759,7 +21339,9 @@ export class AshtideScene extends Phaser.Scene {
   private consumeSimEvents(
     events: readonly SimEvent[],
     overheatedBeforeTick = false,
+    phaseBeforeTick?: SimPhase,
   ): boolean {
+    this.bossPhaseChangedCount = 0;
     if (events.length === 0) {
       this.tickBypassedShieldTargetCount = 0;
       this.clearPreStepProjectiles(false);
@@ -19789,13 +21371,17 @@ export class AshtideScene extends Phaser.Scene {
     this.suppressedBossAbilityAudioEventsScratch.length = 0;
     let triggeredHitstop = false;
     let hasUpgradePicked = false;
+    let hasHandledUpgradePickedAudio = false;
     let hasHandledChargeInterruptAudio = false;
     let chargeInterruptAudioRank: 0 | 1 | 2 | 3 = 0;
     let chargeInterruptAudioValue: number | undefined = undefined;
     let chargeInterruptAudioBackfireShield = 0;
+    let chargeInterruptAudioX = TURRET_X;
     let hasRunEnd = false;
+    let runEndOutcome: RunEndAudioOutcome | null = null;
     let hasBossPhaseChangeInBatch = false;
     let triggeredBossDeathThisTick = false;
+    let tookHullDamageThisTick = false;
     let tickHitConfirmKind: 0 | 1 | 2 | 3 | 4 | 5 = 0;
     let tickCounterplayBreakKind: 0 | 1 | 2 = 0;
     let enteredOverheatThisTick = false;
@@ -20803,6 +22389,7 @@ export class AshtideScene extends Phaser.Scene {
       } else if (ev.type === 'upgrade_picked') {
         hasUpgradePicked = true;
       } else if (ev.type === 'boss_phase_change') {
+        this.recordBossPhaseChangedId(ev.targetId);
         if (this.hitstopController.trigger('crit')) {
           triggeredHitstop = true;
         }
@@ -20979,6 +22566,7 @@ export class AshtideScene extends Phaser.Scene {
           break;
         }
         case 'hit': {
+          this.onboardingFunnel.recordHit(this.sessionFunnelElapsedMs);
           const liveAsher = this.findAsherById(ev.targetId);
           const killedAsher = killedEntities.get(ev.targetId);
           const killedThisTick = killedAsher !== undefined;
@@ -21156,6 +22744,32 @@ export class AshtideScene extends Phaser.Scene {
                   this.hordeSpecialFx.notifyExternalBrightBurst(340);
                 }
                 pendingBatchShatterHordeTargetId = ev.targetId;
+              }
+            }
+          }
+          if (this.preShieldedEntityCount > 0) {
+            const shieldIdx = this.findPreShieldedEntityIndex(ev.targetId);
+            if (shieldIdx >= 0) {
+              if (ev.bypassedShield === true) {
+                this.preShieldedEntityBypassHit[shieldIdx] = 1;
+              }
+              const shieldDmg =
+                Number.isFinite(ev.shieldDamage) && ev.shieldDamage > 0 ? ev.shieldDamage : 0;
+              const overflowedThroughShield =
+                ev.bypassedShield !== true && Number.isFinite(ev.hpDamage) && ev.hpDamage > 0;
+              let shieldBroken = overflowedThroughShield;
+              if (shieldDmg > 0) {
+                const remainingShield = this.preShieldedEntityShield[shieldIdx]! - shieldDmg;
+                this.preShieldedEntityShield[shieldIdx] = remainingShield;
+                if (remainingShield <= 1e-3) {
+                  shieldBroken = true;
+                }
+              }
+              if (shieldBroken) {
+                const isBossShield = this.preShieldedEntityIsBoss[shieldIdx] === 1;
+                this.removePreShieldedEntityAt(shieldIdx);
+                this.setSpatialPanAtX(entityX);
+                this.soundEngine.playEnemyShieldBreak(isBossShield);
               }
             }
           }
@@ -21348,6 +22962,7 @@ export class AshtideScene extends Phaser.Scene {
             sparkBurstsThisTick += 1;
           }
           if (isPierceBlockedHit) {
+            this.setSpatialPanAtX(ev.x);
             this.soundEngine.playShieldBlockClang();
             this.handledHitAudioEventsScratch.push(ev);
           }
@@ -21369,6 +22984,7 @@ export class AshtideScene extends Phaser.Scene {
           break;
         }
         case 'kill': {
+          this.onboardingFunnel.recordKill(this.sessionFunnelElapsedMs);
           tickHitConfirmKind = 5;
           this.hitFlashController.clearTarget(this.getEntityIdKey(ev.targetId));
           this.idStringCache.delete(ev.targetId);
@@ -21415,6 +23031,18 @@ export class AshtideScene extends Phaser.Scene {
                   this.hordeSpecialFx.notifyExternalBrightBurst(340);
                 }
                 pendingBatchShatterHordeTargetId = ev.targetId;
+              }
+            }
+          }
+          if (this.preShieldedEntityCount > 0) {
+            const shieldIdx = this.findPreShieldedEntityIndex(ev.targetId);
+            if (shieldIdx >= 0) {
+              const isBossShield = this.preShieldedEntityIsBoss[shieldIdx] === 1;
+              const hadBypassHit = this.preShieldedEntityBypassHit[shieldIdx] === 1;
+              this.removePreShieldedEntityAt(shieldIdx);
+              if (!hadBypassHit) {
+                this.setSpatialPanAtX(ev.x);
+                this.soundEngine.playEnemyShieldBreak(isBossShield);
               }
             }
           }
@@ -21519,8 +23147,10 @@ export class AshtideScene extends Phaser.Scene {
                 ev.kind === 'cinder-brood' || preSnap?.kind === 'cinder-brood',
               );
               if (ev.kind === 'cinder-brood') {
+                this.setSpatialPanAtX(ev.x);
                 this.soundEngine.playCinderBroodSplit();
               } else {
+                this.setSpatialPanAtX(ev.x);
                 this.soundEngine.playSplitterRupture();
               }
             }
@@ -21579,12 +23209,17 @@ export class AshtideScene extends Phaser.Scene {
               }
               if (!volatileDetonateSfxPlayedThisTick) {
                 volatileDetonateSfxPlayedThisTick = true;
+                this.setSpatialPanAtX(ev.x);
                 this.soundEngine.playVolatileDetonate();
               }
             }
             const debutMeta = resolveAshlingDebutForTide(this.sim.tide);
             if (debutMeta !== null && ev.kind === debutMeta.ashlingId) {
               this.pendingDebutFallbackKind = ev.kind;
+            }
+            const earlyBit = resolveEarlyAshlingDebutMaskBit(this.sim.tide, ev.kind);
+            if (earlyBit !== 0) {
+              this.pendingEarlyDebutFallbackMask |= earlyBit;
             }
           }
           if (pendingBatchShatterHordeTargetId === ev.targetId) {
@@ -21596,6 +23231,8 @@ export class AshtideScene extends Phaser.Scene {
         case 'overheat': {
           turretOverheatedForHeatSpike = ev.entered;
           if (ev.entered) {
+            this.funnelTideOverheats += 1;
+            this.onboardingFunnel.recordOverheat(this.sessionFunnelElapsedMs);
             enteredOverheatThisTick = true;
             this.reticleHitConfirmMs = 0;
             this.reticleHitConfirmKind = 0;
@@ -21631,16 +23268,51 @@ export class AshtideScene extends Phaser.Scene {
           break;
         }
         case 'throttle_change': {
-          if (this.lastKnownThrottleTier !== ev.tier) {
-            this.throttleSwitchFlashMs = 0;
-            if (ev.tier !== ev.prevTier) {
-              this.armReticleThrottleShiftCue(ev.tier > ev.prevTier ? 1 : -1);
-            }
+          const nextTierValid = Number.isInteger(ev.tier) && ev.tier >= 0 && ev.tier <= 3;
+          const rawPrevTier = ev.prevTier;
+          const prevTierValid =
+            rawPrevTier === undefined ||
+            (Number.isInteger(rawPrevTier) && rawPrevTier >= 0 && rawPrevTier <= 3);
+          if (!nextTierValid || !prevTierValid) {
+            break;
           }
+          const prevTier = rawPrevTier !== undefined ? rawPrevTier : this.lastKnownThrottleTier;
+          const isRealShift = prevTier !== null && ev.tier !== prevTier;
+          const effectivePhase = phaseBeforeTick ?? this.sim.phase;
+          const isLiveThrottlePhase =
+            effectivePhase === 'combat' || effectivePhase === 'intermission';
+          const tierChangedFromKnown = this.lastKnownThrottleTier !== ev.tier;
           this.lastKnownThrottleTier = ev.tier;
-          if (!this.onboardingFlow.isDisabled() && !this.onboardingFlow.isCompleted()) {
-            this.onboardingFlow.recordThrottleChange();
-            this.flushOnboardingPersistPatch();
+          if (isRealShift && isLiveThrottlePhase) {
+            if (tierChangedFromKnown) {
+              this.throttleSwitchFlashMs = 0;
+              this.armReticleThrottleShiftCue(ev.tier > prevTier ? 1 : -1);
+            }
+            this.onboardingFunnel.recordThrottleShift(
+              this.sessionFunnelElapsedMs,
+              ev.tier < prevTier,
+            );
+          }
+          if (!this.onboardingFlow.isDisabled()) {
+            if (!this.onboardingFlow.isCompleted() && isRealShift && isLiveThrottlePhase) {
+              this.onboardingFlow.recordThrottleChange();
+              this.flushOnboardingPersistPatch();
+            }
+            if (prevTier !== null && ev.tier < prevTier) {
+              const maxHeat = this.sim.turret.spec.maxHeat;
+              const heatRatio =
+                Number.isFinite(maxHeat) && maxHeat > 0 ? this.sim.turret.heat / maxHeat : 0;
+              const wasRescue = this.onboardingFlow.isThermalRescueActive();
+              const resolved = this.onboardingFlow.recordThrottleDown(
+                heatRatio,
+                this.sim.turret.overheated,
+                ev.tier,
+                effectivePhase,
+              );
+              if (wasRescue && resolved) {
+                this.onboardingFunnel.recordThermalRescueResolved(this.sessionFunnelElapsedMs);
+              }
+            }
           }
           break;
         }
@@ -21734,6 +23406,14 @@ export class AshtideScene extends Phaser.Scene {
           // and keep ranged spitter/barrage shots & overheat self-burn at a lighter flash peak (<= 0.45) than full physical breaches.
           // Only trigger full/light red breach flash & HP trail hold when hull damage was actually dealt.
           if (dealtHullDamage) {
+            tookHullDamageThisTick = true;
+            this.funnelTideHullDamage += ev.damage;
+            const attackerKind = livingAttacker?.kind ?? preSnap?.kind;
+            this.funnelLastDamageWasSpitter =
+              isRangedAttacker &&
+              !isBossAttacker &&
+              (attackerKind === 'ember-spitter' ||
+                (attackerKind === undefined && attackKind === 'spit'));
             if (this.breachFlashCooldownMs <= 0) {
               if (isSelfBurn || (isRangedAttacker && !isBossMelee)) {
                 this.breachFlashMs = 190;
@@ -21754,6 +23434,11 @@ export class AshtideScene extends Phaser.Scene {
           );
           if (isSelfBurn) {
             this.considerCustomShake(2.2, -Math.PI / 2, 130);
+            if (dealtHullDamage) {
+              this.soundEngine.playTurretHit('self_burn');
+              this.handledTurretHitAudioEventsScratch.push(ev);
+              handledTurretHitAudio = true;
+            }
           } else if (!isRangedAttacker) {
             if (dealtHullDamage) {
               this.considerShake('turret_hit', breachAngle);
@@ -21814,9 +23499,11 @@ export class AshtideScene extends Phaser.Scene {
                 }
               }
               if (preSnap.kind === 'flare-skitter') {
+                this.setSpatialPanAtX(ev.sourceX);
                 this.soundEngine.playFlareSkitterDetonate(detonateHeat > 0);
               } else if (!volatileDetonateSfxPlayedThisTick) {
                 volatileDetonateSfxPlayedThisTick = true;
+                this.setSpatialPanAtX(ev.sourceX);
                 this.soundEngine.playVolatileDetonate();
               }
               this.handledTurretHitAudioEventsScratch.push(ev);
@@ -21831,6 +23518,10 @@ export class AshtideScene extends Phaser.Scene {
               // Boss heavy melee strike at defense wall
               if (dealtHullDamage) {
                 this.considerShake('turret_hit', breachAngle);
+                this.setSpatialPanAtX(ev.sourceX);
+                this.soundEngine.playTurretHit('boss_melee');
+                this.handledTurretHitAudioEventsScratch.push(ev);
+                handledTurretHitAudio = true;
               } else {
                 this.considerCustomShake(2.1, breachAngle, 130);
               }
@@ -21861,6 +23552,10 @@ export class AshtideScene extends Phaser.Scene {
               // Boss ranged_barrage impact along defenseLineY (never triggers spitter acid FX/SFX)
               if (dealtHullDamage) {
                 this.considerCustomShake(2.8, breachAngle, 150);
+                this.setSpatialPanAtX(ev.sourceX);
+                this.soundEngine.playTurretHit('boss_barrage');
+                this.handledTurretHitAudioEventsScratch.push(ev);
+                handledTurretHitAudio = true;
               } else {
                 this.considerCustomShake(1.8, breachAngle, 130);
               }
@@ -21963,8 +23658,10 @@ export class AshtideScene extends Phaser.Scene {
                 }
               }
               if (isHeatHex) {
+                this.setSpatialPanAtX(ev.sourceX);
                 this.soundEngine.playHeatHexBolt();
               } else {
+                this.setSpatialPanAtX(ev.sourceX);
                 this.soundEngine.playSpitterAcidSpit();
               }
             }
@@ -22022,6 +23719,7 @@ export class AshtideScene extends Phaser.Scene {
               );
               barrierDeflectBurstsThisTick += 1;
             }
+            this.setSpatialPanAtX(ev.sourceX);
             this.soundEngine.playBarrierDeflect();
             if (!handledTurretHitAudio) {
               this.handledTurretHitAudioEventsScratch.push(ev);
@@ -22033,11 +23731,17 @@ export class AshtideScene extends Phaser.Scene {
           break;
         }
         case 'tide_start': {
+          this.funnelTideHullDamage = 0;
+          this.funnelTideOverheats = 0;
+          this.funnelLastDamageWasSpitter = false;
+          this.funnelPendingDraftKind = null;
+          this.onboardingFunnel.onTideStart(ev.tide, this.sessionFunnelElapsedMs);
           this.clearHeatFlareHudTagHold();
           this.ashlingDebutBanner.dismiss();
           this.hideAshlingDebutLabels();
           this.bannerSuppressedByDebut = false;
           this.pendingDebutFallbackKind = '';
+          this.pendingEarlyDebutFallbackMask = 0;
           if (ev.tide > 1) {
             this.resetBossDeathFxState();
             this.clearBossFlankCues(true);
@@ -22058,6 +23762,14 @@ export class AshtideScene extends Phaser.Scene {
           break;
         }
         case 'tide_clear': {
+          this.onboardingFunnel.onTideClear(
+            ev.tide,
+            this.sessionFunnelElapsedMs,
+            this.funnelTideHullDamage,
+            this.funnelTideOverheats,
+          );
+          this.pendingDebutFallbackKind = '';
+          this.pendingEarlyDebutFallbackMask = 0;
           if (this.ashlingDebutBanner.getViewState().active) {
             this.ashlingDebutBanner.dismiss();
             this.hideAshlingDebutLabels();
@@ -22074,9 +23786,49 @@ export class AshtideScene extends Phaser.Scene {
           break;
         }
         case 'upgrade_offered': {
+          if (ev.choices.length === 0) {
+            break;
+          }
+          const firstChoice = ev.choices[0];
+          const offerKind: TideDraftKind =
+            ev.draftKind ??
+            (firstChoice !== undefined &&
+            (firstChoice.kind === 'field_tuning' ||
+              Object.prototype.hasOwnProperty.call(FIELD_TUNING_BY_ID, firstChoice.id))
+              ? 'field_tuning'
+              : 'rule_card');
+          this.funnelPendingDraftKind = offerKind;
+          if (offerKind === 'rule_card') {
+            this.funnelOfferCardIdsScratch.length = 0;
+            for (let c = 0; c < ev.choices.length; c += 1) {
+              const choice = ev.choices[c];
+              if (choice !== undefined) {
+                this.funnelOfferCardIdsScratch.push(choice.id);
+              }
+            }
+            this.onboardingFunnel.onRuleCardDraftOffered(
+              ev.tide,
+              this.sessionFunnelElapsedMs,
+              this.funnelOfferCardIdsScratch,
+            );
+            this.funnelOfferCardIdsScratch.length = 0;
+          }
           break;
         }
         case 'upgrade_picked': {
+          const resolvedPickKind: TideDraftKind | null =
+            ev.draftKind ?? this.funnelPendingDraftKind ?? (this.sim?.activeDraftKind ?? null);
+          this.funnelPendingDraftKind = null;
+          if (
+            resolvedPickKind !== 'field_tuning' &&
+            !Object.prototype.hasOwnProperty.call(FIELD_TUNING_BY_ID, ev.cardId)
+          ) {
+            this.onboardingFunnel.onRuleCardPicked(
+              ev.tide,
+              this.sessionFunnelElapsedMs,
+              ev.cardId,
+            );
+          }
           if (!this.onboardingFlow.isDisabled() && !this.onboardingFlow.isCompleted()) {
             this.onboardingFlow.recordCardPicked();
             this.flushOnboardingPersistPatch();
@@ -22084,6 +23836,8 @@ export class AshtideScene extends Phaser.Scene {
           if (this.sim.phase !== 'victory' && this.sim.phase !== 'defeat') {
             this.showBanner(`已装配 · ${ev.cardName} · 第 ${this.sim.tide} 潮`, 1500);
           }
+          this.soundEngine.playUpgradeSelect(this.resolveUpgradeSelectAudioOptions(ev));
+          hasHandledUpgradePickedAudio = true;
           break;
         }
         case 'boss_warning': {
@@ -22099,6 +23853,13 @@ export class AshtideScene extends Phaser.Scene {
         }
         case 'boss_phase_change': {
           hasBossPhaseChangeInBatch = true;
+          this.recordBossPhaseChangedId(ev.targetId);
+          if (this.preShieldedEntityCount > 0) {
+            const shieldIdx = this.findPreShieldedEntityIndex(ev.targetId);
+            if (shieldIdx >= 0) {
+              this.removePreShieldedEntityAt(shieldIdx);
+            }
+          }
           this.bossHudNeedsPostStepResync = true;
           const phaseShieldGranted =
             Number.isFinite(ev.shieldGranted) && ev.shieldGranted > 0 ? ev.shieldGranted : 0;
@@ -22535,6 +24296,7 @@ export class AshtideScene extends Phaser.Scene {
                     Number.isFinite(ev.backfireShieldDamage) &&
                     ev.backfireShieldDamage > 0;
                   if (tetherShieldBackfired) {
+                    this.setSpatialPanAtX(ev.x);
                     this.soundEngine.playShieldBlockClang();
                   }
                   this.showBossCounterplayCallout(
@@ -22731,6 +24493,7 @@ export class AshtideScene extends Phaser.Scene {
               if (chargeAudioRank > chargeInterruptAudioRank) {
                 chargeInterruptAudioRank = chargeAudioRank;
                 chargeInterruptAudioValue = ev.value;
+                chargeInterruptAudioX = ev.x;
                 if (shieldShatterAudio) {
                   chargeInterruptAudioBackfireShield = shatterAudioShieldMagnitude;
                 }
@@ -22741,9 +24504,11 @@ export class AshtideScene extends Phaser.Scene {
               ) {
                 chargeInterruptAudioBackfireShield = shatterAudioShieldMagnitude;
                 chargeInterruptAudioValue = ev.value;
+                chargeInterruptAudioX = ev.x;
               }
               if (shieldBackfired) {
                 // Ranged-barrage 30% shield backfire payoff: shield-shatter outer ring + 8 radial cyan-gold shards + metallic clang SFX
+                this.setSpatialPanAtX(ev.x);
                 this.soundEngine.playShieldBlockClang();
                 const bossVisR = computeBossVisualRadius(
                   livingBoss?.radius ?? preStep?.radius ?? 46,
@@ -22959,6 +24724,7 @@ export class AshtideScene extends Phaser.Scene {
         case 'run_end': {
           hasRunEnd = true;
           this.soundEngine.pruneExpired?.();
+          runEndOutcome = ev.outcome;
           this.touchTracker.beginModalSession(this.getMonotonicNowMs());
           this.clearPendingTouchModalTaps();
           this.armoryPillLabel?.setVisible(false);
@@ -22980,6 +24746,19 @@ export class AshtideScene extends Phaser.Scene {
             outcome: ev.outcome,
             finalTide: ev.finalTide,
             kills: ev.kills,
+          });
+          const settlement = this.lastRunSettlement;
+          this.onboardingFunnel.onRunEnd({
+            outcome: ev.outcome,
+            finalTide: ev.finalTide,
+            elapsedMs: this.sessionFunnelElapsedMs,
+            overheatedAtDeath: this.sim.turret.overheated,
+            killedBySpitter: this.funnelLastDamageWasSpitter,
+            isBossTide:
+              this.sim.tideState.isBossTide === true ||
+              (ev.finalTide > 0 && ev.finalTide % 5 === 0),
+            ashEarned: settlement?.totalAshEarned ?? 0,
+            firstDefeatSupplyAsh: settlement?.firstDefeatSupplyAsh,
           });
           if (!alreadySettled) {
             this.settlementRollMs = 0;
@@ -23020,6 +24799,7 @@ export class AshtideScene extends Phaser.Scene {
           this.ashlingDebutBanner.dismiss();
           this.hideAshlingDebutLabels();
           this.pendingDebutFallbackKind = '';
+          this.pendingEarlyDebutFallbackMask = 0;
           this.bannerSuppressedByDebut = false;
           this.preShieldedAegisCount = 0;
           this.shieldShatterSfxPlayedThisTick = false;
@@ -23420,6 +25200,7 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     if (chargeInterruptAudioRank === 3) {
+      this.setSpatialPanAtX(chargeInterruptAudioX);
       this.soundEngine.playBossAbility(
         'charge_interrupt',
         'trigger',
@@ -23428,6 +25209,7 @@ export class AshtideScene extends Phaser.Scene {
         true,
       );
     } else if (chargeInterruptAudioRank === 2) {
+      this.setSpatialPanAtX(chargeInterruptAudioX);
       this.soundEngine.playBossAbility(
         'charge_interrupt',
         'trigger',
@@ -23436,10 +25218,33 @@ export class AshtideScene extends Phaser.Scene {
         true,
       );
     } else if (chargeInterruptAudioRank === 1) {
+      this.setSpatialPanAtX(chargeInterruptAudioX);
       this.soundEngine.playBossAbility('charge_interrupt', 'trigger');
     }
 
-    this.dispatchAudioEvents(events, hasUpgradePicked, hasHandledChargeInterruptAudio);
+    this.dispatchAudioEvents(
+      events,
+      hasUpgradePicked,
+      hasHandledChargeInterruptAudio,
+      hasHandledUpgradePickedAudio,
+    );
+    if (runEndOutcome !== null && !this.runEndAudioPlayed) {
+      this.runEndAudioPlayed = true;
+      this.soundEngine.playRunEnd(runEndOutcome);
+    } else if (
+      tookHullDamageThisTick &&
+      !hasRunEnd &&
+      !this.armoryOpen &&
+      !this.turretShowcase.isOpen() &&
+      this.sim.phase === 'combat' &&
+      this.sim.hp > 0 &&
+      this.sim.maxHp > 0
+    ) {
+      const hpRatio = this.sim.hp / this.sim.maxHp;
+      if (hpRatio > 0 && hpRatio <= BUNKER_CRITICAL_HP_THRESHOLD) {
+        this.soundEngine.playBunkerCriticalAlert?.(hpRatio);
+      }
+    }
     this.clearPreStepProjectiles(false);
     if (this.freshHpTrailIdsScratch.size > 0) {
       this.freshHpTrailIdsScratch.clear();
@@ -23952,6 +25757,7 @@ export class AshtideScene extends Phaser.Scene {
         }
       }
       if (snappedCount > 0 && nextCount > 0) {
+        this.setSpatialPanAtX(lastSnapX);
         this.soundEngine.playShieldBlockClang();
         this.considerCustomShake(1.6, Math.PI / 2, 90);
         const interruptHolding =
@@ -24952,6 +26758,7 @@ export class AshtideScene extends Phaser.Scene {
     events: readonly SimEvent[],
     hasUpgradePicked: boolean,
     hasHandledChargeInterruptAudio = false,
+    hasHandledUpgradePickedAudio = false,
   ): void {
     const filtered = this.filteredAudioEventsScratch;
     if (filtered.length > 0) {
@@ -24966,6 +26773,7 @@ export class AshtideScene extends Phaser.Scene {
     if (
       !hasUpgradePicked &&
       !hasHandledChargeInterruptAudio &&
+      !hasHandledUpgradePickedAudio &&
       !hasSuppressedTurretHits &&
       !hasSuppressedHits &&
       !hasSuppressedBossAbilities
@@ -24973,7 +26781,7 @@ export class AshtideScene extends Phaser.Scene {
       this.soundEngine.consumeSimEvents(events);
       return;
     }
-    // Suppress simultaneous tide_start chime on card pick, avoid double-triggering charge_interrupt SFX,
+    // Suppress simultaneous tide_start chime on card pick, avoid double-triggering upgrade_picked & charge_interrupt SFX,
     // suppress non-counterplay shield_tether break chimes (R64-D2: #14 Aegis breach / wall breach / phase shift),
     // skip generic playTurretHit() for events handled by bespoke barrier/spitter/heat-hex/volatile cues,
     // skip generic playHit() for pierce-blocked tower-shield impacts handled by playShieldBlockClang(),
@@ -24984,6 +26792,9 @@ export class AshtideScene extends Phaser.Scene {
         continue;
       }
       if (hasUpgradePicked && ev.type === 'tide_start') {
+        continue;
+      }
+      if (hasHandledUpgradePickedAudio && ev.type === 'upgrade_picked') {
         continue;
       }
       if (
@@ -25663,36 +27474,6 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
 
-    if (this.sim.phase === 'combat' || this.sim.phase === 'intermission') {
-      const bossWarn = this.bossPresentation.getState().warning;
-      const bossWarningActive = bossWarn.warningActive && bossWarn.bannerAlpha > 0.02;
-      const debutWasActive = this.ashlingDebutBanner.getViewState().active;
-      if (debutWasActive) {
-        this.ashlingDebutBanner.update(rawDtMs, this.isReducedMotionActive());
-        if (!this.ashlingDebutBanner.getViewState().active) {
-          this.hideAshlingDebutLabels();
-          if (this.bannerSuppressedByDebut) {
-            if (this.bannerTimerMs > 0 && !bossWarningActive) {
-              this.bannerLabel?.setVisible(true);
-            }
-            this.bannerSuppressedByDebut = false;
-          }
-          this.syncDamageNumberTopBound(this.bossBarBoundsApplied);
-        }
-      } else {
-        if (this.bannerSuppressedByDebut) {
-          if (this.bannerTimerMs > 0 && !bossWarningActive) {
-            this.bannerLabel?.setVisible(true);
-          }
-          this.bannerSuppressedByDebut = false;
-          this.syncDamageNumberTopBound(this.bossBarBoundsApplied);
-        }
-        if (this.bannerTimerMs <= 0) {
-          this.checkAshlingDebutEmergence();
-        }
-      }
-    }
-
     if (this.sweepCalloutTimerMs > 0) {
       this.sweepCalloutTimerMs = Math.max(0, this.sweepCalloutTimerMs - rawDtMs);
       const fade = this.sweepCalloutTimerMs < 240 ? this.sweepCalloutTimerMs / 240 : 1;
@@ -26199,19 +27980,47 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
     const redlineState = this.sampleThrottleRedlineState();
-    if (redlineState.hasSimThrottle) {
+    const rawSimThrottleTier = this.sim.turret.throttleTier;
+    const rawSimThrottleValid =
+      typeof rawSimThrottleTier === 'number' &&
+      Number.isInteger(rawSimThrottleTier) &&
+      rawSimThrottleTier >= 0 &&
+      rawSimThrottleTier <= 3;
+    if (redlineState.hasSimThrottle && rawSimThrottleValid) {
       if (this.lastKnownThrottleTier === null) {
         // Seed initial tier silently so starting at tier 0/2/3 does not trigger a spurious frame-1 click
         this.lastKnownThrottleTier = redlineState.tier;
       } else if (redlineState.tier !== this.lastKnownThrottleTier) {
         const prevTier = this.lastKnownThrottleTier;
         this.lastKnownThrottleTier = redlineState.tier;
-        this.throttleSwitchFlashMs = 0;
-        this.armReticleThrottleShiftCue(redlineState.tier > prevTier ? 1 : -1);
-        this.soundEngine.playThrottleChange(redlineState.tier, prevTier);
-        if (!this.onboardingFlow.isDisabled() && !this.onboardingFlow.isCompleted()) {
-          this.onboardingFlow.recordThrottleChange();
-          this.flushOnboardingPersistPatch();
+        const isLiveThrottlePhase =
+          this.sim.phase === 'combat' || this.sim.phase === 'intermission';
+        if (isLiveThrottlePhase) {
+          this.throttleSwitchFlashMs = 0;
+          this.armReticleThrottleShiftCue(redlineState.tier > prevTier ? 1 : -1);
+          this.soundEngine.playThrottleChange(redlineState.tier, prevTier);
+          this.onboardingFunnel.recordThrottleShift(
+            this.sessionFunnelElapsedMs,
+            redlineState.tier < prevTier,
+          );
+        }
+        if (!this.onboardingFlow.isDisabled()) {
+          if (!this.onboardingFlow.isCompleted() && isLiveThrottlePhase) {
+            this.onboardingFlow.recordThrottleChange();
+            this.flushOnboardingPersistPatch();
+          }
+          if (redlineState.tier < prevTier) {
+            const wasRescue = this.onboardingFlow.isThermalRescueActive();
+            const resolved = this.onboardingFlow.recordThrottleDown(
+              redlineState.heatRatio,
+              this.sim.turret.overheated,
+              redlineState.tier,
+              this.sim.phase,
+            );
+            if (wasRescue && resolved) {
+              this.onboardingFunnel.recordThermalRescueResolved(this.sessionFunnelElapsedMs);
+            }
+          }
         }
       }
     }
@@ -26246,6 +28055,66 @@ export class AshtideScene extends Phaser.Scene {
       (this.sim.phase === 'combat' || this.sim.phase === 'intermission')
     ) {
       this.soundEngine.playRedlineWarnPulse(redlineState.heatRatio);
+    }
+
+    if (!this.isMetaPersistenceDisabled() && !this.onboardingFlow.isDisabled()) {
+      const manualCoolHold = this.touchTracker.isCoolPadHeld() || this.pointerDownRight;
+      const leftHeld = this.pointerDownLeft || this.leftClickBuffered;
+      const manualPause = manualCoolHold || ((this.spaceKey?.isDown ?? false) && !leftHeld);
+      if (manualPause && this.sim.phase === 'combat' && !this.sim.turret.overheated) {
+        if (effDtMs > 0) {
+          const wasRescue = this.onboardingFlow.isThermalRescueActive();
+          const resolved = this.onboardingFlow.recordManualCoolHold(
+            effDtMs,
+            redlineState.heatRatio,
+            false,
+            this.sim.phase,
+          );
+          if (wasRescue && resolved) {
+            this.onboardingFunnel.recordThermalRescueResolved(this.sessionFunnelElapsedMs);
+          }
+        }
+      } else {
+        this.onboardingFlow.resetManualCoolHold();
+      }
+    }
+
+    if (this.sim.phase === 'combat' || this.sim.phase === 'intermission') {
+      const bossWarn = this.bossPresentation.getState().warning;
+      const bossWarningActive = bossWarn.warningActive && bossWarn.bannerAlpha > 0.02;
+      const debutWasActive = this.ashlingDebutBanner.getViewState().active;
+      if (debutWasActive) {
+        this.ashlingDebutBanner.update(rawDtMs, this.isReducedMotionActive());
+        const debutEndedThisFrame = !this.ashlingDebutBanner.getViewState().active;
+        if (debutEndedThisFrame) {
+          this.hideAshlingDebutLabels();
+          if (this.bannerSuppressedByDebut) {
+            if (this.bannerTimerMs > 0 && !bossWarningActive) {
+              this.bannerLabel?.setVisible(true);
+            }
+            this.bannerSuppressedByDebut = false;
+          }
+          this.syncDamageNumberTopBound(this.bossBarBoundsApplied);
+        }
+        this.syncOnboardingThermalRescueState();
+        if (debutEndedThisFrame && this.bannerTimerMs <= 0) {
+          this.checkAshlingDebutEmergence();
+        }
+      } else {
+        if (this.bannerSuppressedByDebut) {
+          if (this.bannerTimerMs > 0 && !bossWarningActive) {
+            this.bannerLabel?.setVisible(true);
+          }
+          this.bannerSuppressedByDebut = false;
+          this.syncDamageNumberTopBound(this.bossBarBoundsApplied);
+        }
+        this.syncOnboardingThermalRescueState();
+        if (this.bannerTimerMs <= 0) {
+          this.checkAshlingDebutEmergence();
+        }
+      }
+    } else {
+      this.syncOnboardingThermalRescueState();
     }
 
     // Overheat lockout "哑火" (misfire) feedback when player attempts to fire while jammed (pauses during hitstop freeze)
@@ -26450,7 +28319,13 @@ export class AshtideScene extends Phaser.Scene {
           continue;
         }
         p.elapsedMs += effDtMs;
-        if (p.elapsedMs >= p.lifeMs) {
+        if (
+          !Number.isFinite(p.lifeMs) ||
+          !(p.lifeMs > 0) ||
+          !Number.isFinite(p.elapsedMs) ||
+          !(p.elapsedMs >= 0) ||
+          p.elapsedMs >= p.lifeMs
+        ) {
           p.active = false;
           continue;
         }
@@ -26477,7 +28352,13 @@ export class AshtideScene extends Phaser.Scene {
           continue;
         }
         ring.elapsedMs += effDtMs;
-        if (ring.elapsedMs >= ring.lifeMs) {
+        if (
+          !Number.isFinite(ring.lifeMs) ||
+          !(ring.lifeMs > 0) ||
+          !Number.isFinite(ring.elapsedMs) ||
+          !(ring.elapsedMs >= 0) ||
+          ring.elapsedMs >= ring.lifeMs
+        ) {
           ring.active = false;
         }
       }
@@ -26488,7 +28369,13 @@ export class AshtideScene extends Phaser.Scene {
           continue;
         }
         band.elapsedMs += effDtMs;
-        if (band.elapsedMs >= band.lifeMs) {
+        if (
+          !Number.isFinite(band.lifeMs) ||
+          !(band.lifeMs > 0) ||
+          !Number.isFinite(band.elapsedMs) ||
+          !(band.elapsedMs >= 0) ||
+          band.elapsedMs >= band.lifeMs
+        ) {
           band.active = false;
         }
       }
@@ -26499,7 +28386,13 @@ export class AshtideScene extends Phaser.Scene {
           continue;
         }
         bolt.elapsedMs += effDtMs;
-        if (bolt.elapsedMs >= bolt.lifeMs) {
+        if (
+          !Number.isFinite(bolt.lifeMs) ||
+          !(bolt.lifeMs > 0) ||
+          !Number.isFinite(bolt.elapsedMs) ||
+          !(bolt.elapsedMs >= 0) ||
+          bolt.elapsedMs >= bolt.lifeMs
+        ) {
           bolt.active = false;
         }
       }
@@ -26510,7 +28403,13 @@ export class AshtideScene extends Phaser.Scene {
           continue;
         }
         cue.elapsedMs += effDtMs;
-        if (cue.elapsedMs >= cue.lifeMs) {
+        if (
+          !Number.isFinite(cue.lifeMs) ||
+          !(cue.lifeMs > 0) ||
+          !Number.isFinite(cue.elapsedMs) ||
+          !(cue.elapsedMs >= 0) ||
+          cue.elapsedMs >= cue.lifeMs
+        ) {
           cue.active = false;
           cue.bossId = -1;
         }
@@ -26522,7 +28421,13 @@ export class AshtideScene extends Phaser.Scene {
           continue;
         }
         trail.elapsedMs += effDtMs;
-        if (trail.elapsedMs >= trail.durationMs) {
+        if (
+          !Number.isFinite(trail.durationMs) ||
+          !(trail.durationMs > 0) ||
+          !Number.isFinite(trail.elapsedMs) ||
+          !(trail.elapsedMs >= 0) ||
+          trail.elapsedMs >= trail.durationMs
+        ) {
           trail.active = false;
         }
       }
@@ -26533,7 +28438,13 @@ export class AshtideScene extends Phaser.Scene {
           continue;
         }
         sweep.elapsedMs += effDtMs;
-        if (sweep.elapsedMs >= sweep.lifeMs) {
+        if (
+          !Number.isFinite(sweep.lifeMs) ||
+          !(sweep.lifeMs > 0) ||
+          !Number.isFinite(sweep.elapsedMs) ||
+          !(sweep.elapsedMs >= 0) ||
+          sweep.elapsedMs >= sweep.lifeMs
+        ) {
           sweep.active = false;
         }
       }
@@ -26544,7 +28455,12 @@ export class AshtideScene extends Phaser.Scene {
           continue;
         }
         entry.remainingMs -= effDtMs;
-        if (entry.remainingMs <= 0) {
+        if (
+          !Number.isFinite(entry.remainingMs) ||
+          !(entry.remainingMs > 0) ||
+          !Number.isFinite(entry.lifeMs) ||
+          !(entry.lifeMs > 0)
+        ) {
           entry.active = false;
           entry.remainingMs = 0;
         }
@@ -26556,7 +28472,12 @@ export class AshtideScene extends Phaser.Scene {
           continue;
         }
         entry.remainingMs -= effDtMs;
-        if (entry.remainingMs <= 0) {
+        if (
+          !Number.isFinite(entry.remainingMs) ||
+          !(entry.remainingMs > 0) ||
+          !Number.isFinite(entry.lifeMs) ||
+          !(entry.lifeMs > 0)
+        ) {
           entry.active = false;
           entry.remainingMs = 0;
         }
@@ -26568,7 +28489,12 @@ export class AshtideScene extends Phaser.Scene {
           continue;
         }
         entry.remainingMs -= effDtMs;
-        if (entry.remainingMs <= 0) {
+        if (
+          !Number.isFinite(entry.remainingMs) ||
+          !(entry.remainingMs > 0) ||
+          !Number.isFinite(entry.lifeMs) ||
+          !(entry.lifeMs > 0)
+        ) {
           entry.active = false;
           entry.remainingMs = 0;
         }
@@ -26580,7 +28506,12 @@ export class AshtideScene extends Phaser.Scene {
           continue;
         }
         entry.remainingMs -= effDtMs;
-        if (entry.remainingMs <= 0) {
+        if (
+          !Number.isFinite(entry.remainingMs) ||
+          !(entry.remainingMs > 0) ||
+          !Number.isFinite(entry.lifeMs) ||
+          !(entry.lifeMs > 0)
+        ) {
           entry.active = false;
           entry.remainingMs = 0;
         }
@@ -26592,7 +28523,12 @@ export class AshtideScene extends Phaser.Scene {
           continue;
         }
         entry.remainingMs -= effDtMs;
-        if (entry.remainingMs <= 0) {
+        if (
+          !Number.isFinite(entry.remainingMs) ||
+          !(entry.remainingMs > 0) ||
+          !Number.isFinite(entry.lifeMs) ||
+          !(entry.lifeMs > 0)
+        ) {
           entry.active = false;
           entry.remainingMs = 0;
         }
@@ -26604,7 +28540,12 @@ export class AshtideScene extends Phaser.Scene {
           continue;
         }
         entry.remainingMs -= effDtMs;
-        if (entry.remainingMs <= 0) {
+        if (
+          !Number.isFinite(entry.remainingMs) ||
+          !(entry.remainingMs > 0) ||
+          !Number.isFinite(entry.lifeMs) ||
+          !(entry.lifeMs > 0)
+        ) {
           entry.active = false;
           entry.remainingMs = 0;
         }
@@ -26616,7 +28557,12 @@ export class AshtideScene extends Phaser.Scene {
           continue;
         }
         entry.remainingMs -= effDtMs;
-        if (entry.remainingMs <= 0) {
+        if (
+          !Number.isFinite(entry.remainingMs) ||
+          !(entry.remainingMs > 0) ||
+          !Number.isFinite(entry.lifeMs) ||
+          !(entry.lifeMs > 0)
+        ) {
           entry.active = false;
           entry.remainingMs = 0;
         }
@@ -26626,46 +28572,46 @@ export class AshtideScene extends Phaser.Scene {
         const entry = this.furnaceBlastFxPool[i]!;
         if (!entry.active) continue;
         entry.remainingMs -= effDtMs;
-        if (entry.remainingMs <= 0) { entry.active = false; entry.remainingMs = 0; }
+        if (!Number.isFinite(entry.remainingMs) || !(entry.remainingMs > 0)) { entry.active = false; entry.remainingMs = 0; }
       }
 
       for (let i = 0; i < this.resonanceCraterFxPool.length; i += 1) {
         const entry = this.resonanceCraterFxPool[i]!;
         if (!entry.active) continue;
         entry.remainingMs -= effDtMs;
-        if (entry.remainingMs <= 0) { entry.active = false; entry.remainingMs = 0; }
+        if (!Number.isFinite(entry.remainingMs) || !(entry.remainingMs > 0)) { entry.active = false; entry.remainingMs = 0; }
       }
 
       for (let i = 0; i < this.capacitorStrikeFxPool.length; i += 1) {
         const entry = this.capacitorStrikeFxPool[i]!;
         if (!entry.active) continue;
         entry.remainingMs -= effDtMs;
-        if (entry.remainingMs <= 0) { entry.active = false; entry.remainingMs = 0; }
+        if (!Number.isFinite(entry.remainingMs) || !(entry.remainingMs > 0)) { entry.active = false; entry.remainingMs = 0; }
       }
 
       for (let i = 0; i < this.slagMineBlastFxPool.length; i += 1) {
         const entry = this.slagMineBlastFxPool[i]!;
         if (!entry.active) continue;
         entry.remainingMs -= effDtMs;
-        if (entry.remainingMs <= 0) { entry.active = false; entry.remainingMs = 0; }
+        if (!Number.isFinite(entry.remainingMs) || !(entry.remainingMs > 0)) { entry.active = false; entry.remainingMs = 0; }
       }
 
-      for (let i = 0; i < this.terminalExecutionFxPool.length; i += 1) { const e = this.terminalExecutionFxPool[i]!; if (!e.active) continue; e.remainingMs -= effDtMs; if (e.remainingMs <= 0) { e.active = false; e.refunded = false; e.remainingMs = 0; } }
-      for (let i = 0; i < this.cinderletDetonateFxPool.length; i += 1) { const e = this.cinderletDetonateFxPool[i]!; if (!e.active) continue; e.remainingMs -= effDtMs; if (e.remainingMs <= 0) { e.active = false; e.remainingMs = 0; } }
-      for (let i = 0; i < this.trenchSpikeFxPool.length; i += 1) { const e = this.trenchSpikeFxPool[i]!; if (!e.active) continue; e.remainingMs -= effDtMs; if (e.remainingMs <= 0) { e.active = false; e.remainingMs = 0; } }
-      for (let i = 0; i < this.slagContagionFxPool.length; i += 1) { const e = this.slagContagionFxPool[i]!; if (!e.active) continue; e.remainingMs -= effDtMs; if (e.remainingMs <= 0) { e.active = false; e.targetCount = 0; e.remainingMs = 0; } }
-      for (let i = 0; i < this.shredResonanceFxPool.length; i += 1) { const e = this.shredResonanceFxPool[i]!; if (!e.active) continue; e.remainingMs -= effDtMs; if (e.remainingMs <= 0) { e.active = false; e.remainingMs = 0; } }
+      for (let i = 0; i < this.terminalExecutionFxPool.length; i += 1) { const e = this.terminalExecutionFxPool[i]!; if (!e.active) continue; e.remainingMs -= effDtMs; if (!Number.isFinite(e.remainingMs) || !(e.remainingMs > 0)) { e.active = false; e.refunded = false; e.remainingMs = 0; } }
+      for (let i = 0; i < this.cinderletDetonateFxPool.length; i += 1) { const e = this.cinderletDetonateFxPool[i]!; if (!e.active) continue; e.remainingMs -= effDtMs; if (!Number.isFinite(e.remainingMs) || !(e.remainingMs > 0)) { e.active = false; e.remainingMs = 0; } }
+      for (let i = 0; i < this.trenchSpikeFxPool.length; i += 1) { const e = this.trenchSpikeFxPool[i]!; if (!e.active) continue; e.remainingMs -= effDtMs; if (!Number.isFinite(e.remainingMs) || !(e.remainingMs > 0)) { e.active = false; e.remainingMs = 0; } }
+      for (let i = 0; i < this.slagContagionFxPool.length; i += 1) { const e = this.slagContagionFxPool[i]!; if (!e.active) continue; e.remainingMs -= effDtMs; if (!Number.isFinite(e.remainingMs) || !(e.remainingMs > 0)) { e.active = false; e.targetCount = 0; e.remainingMs = 0; } }
+      for (let i = 0; i < this.shredResonanceFxPool.length; i += 1) { const e = this.shredResonanceFxPool[i]!; if (!e.active) continue; e.remainingMs -= effDtMs; if (!Number.isFinite(e.remainingMs) || !(e.remainingMs > 0)) { e.active = false; e.remainingMs = 0; } }
       let anyBulkheadFxActive = false;
-      for (let i = 0; i < this.emergencyBulkheadFxPool.length; i += 1) { const e = this.emergencyBulkheadFxPool[i]!; if (!e.active) continue; e.remainingMs -= effDtMs; if (e.remainingMs <= 0) { e.active = false; e.remainingMs = 0; } else { anyBulkheadFxActive = true; } }
-      for (let i = 0; i < this.volatileAshfallFxPool.length; i += 1) { const e = this.volatileAshfallFxPool[i]!; if (!e.active) continue; e.remainingMs -= effDtMs; if (e.remainingMs <= 0) { e.active = false; e.remainingMs = 0; } }
-      for (let i = 0; i < this.gravityBarricadeBlastFxPool.length; i += 1) { const e = this.gravityBarricadeBlastFxPool[i]!; if (!e.active) continue; e.remainingMs -= effDtMs; if (e.remainingMs <= 0) { e.active = false; e.remainingMs = 0; } }
-      for (let i = 0; i < this.shatterBreachFxPool.length; i += 1) { const e = this.shatterBreachFxPool[i]!; if (!e.active) continue; e.remainingMs -= effDtMs; if (e.remainingMs <= 0) { e.active = false; e.remainingMs = 0; } }
-      for (let i = 0; i < this.filamentSpawnFxPool.length; i += 1) { const e = this.filamentSpawnFxPool[i]!; if (!e.active) continue; e.remainingMs -= effDtMs; if (e.remainingMs <= 0) { e.active = false; e.remainingMs = 0; } }
+      for (let i = 0; i < this.emergencyBulkheadFxPool.length; i += 1) { const e = this.emergencyBulkheadFxPool[i]!; if (!e.active) continue; e.remainingMs -= effDtMs; if (!Number.isFinite(e.remainingMs) || !(e.remainingMs > 0)) { e.active = false; e.remainingMs = 0; } else { anyBulkheadFxActive = true; } }
+      for (let i = 0; i < this.volatileAshfallFxPool.length; i += 1) { const e = this.volatileAshfallFxPool[i]!; if (!e.active) continue; e.remainingMs -= effDtMs; if (!Number.isFinite(e.remainingMs) || !(e.remainingMs > 0)) { e.active = false; e.remainingMs = 0; } }
+      for (let i = 0; i < this.gravityBarricadeBlastFxPool.length; i += 1) { const e = this.gravityBarricadeBlastFxPool[i]!; if (!e.active) continue; e.remainingMs -= effDtMs; if (!Number.isFinite(e.remainingMs) || !(e.remainingMs > 0)) { e.active = false; e.remainingMs = 0; } }
+      for (let i = 0; i < this.shatterBreachFxPool.length; i += 1) { const e = this.shatterBreachFxPool[i]!; if (!e.active) continue; e.remainingMs -= effDtMs; if (!Number.isFinite(e.remainingMs) || !(e.remainingMs > 0)) { e.active = false; e.remainingMs = 0; } }
+      for (let i = 0; i < this.filamentSpawnFxPool.length; i += 1) { const e = this.filamentSpawnFxPool[i]!; if (!e.active) continue; e.remainingMs -= effDtMs; if (!Number.isFinite(e.remainingMs) || !(e.remainingMs > 0)) { e.active = false; e.remainingMs = 0; } }
       if (this.kilnDraftWindPulseMs > 0) {
-        this.kilnDraftWindPulseMs = Math.max(0, this.kilnDraftWindPulseMs - effDtMs);
+        this.kilnDraftWindPulseMs = Number.isFinite(this.kilnDraftWindPulseMs) ? Math.max(0, this.kilnDraftWindPulseMs - effDtMs) : 0;
       }
       if (this.thermalShieldPulseMs > 0) {
-        this.thermalShieldPulseMs = Math.max(0, this.thermalShieldPulseMs - effDtMs);
+        this.thermalShieldPulseMs = Number.isFinite(this.thermalShieldPulseMs) ? Math.max(0, this.thermalShieldPulseMs - effDtMs) : 0;
       }
       if (this.weldDroneLeftPulseMs > 0) this.weldDroneLeftPulseMs = Math.max(0, this.weldDroneLeftPulseMs - effDtMs);
       if (this.weldDroneRightPulseMs > 0) this.weldDroneRightPulseMs = Math.max(0, this.weldDroneRightPulseMs - effDtMs);
@@ -28059,6 +30005,12 @@ export class AshtideScene extends Phaser.Scene {
           summaryLineSpacingApplied: 5,
           summaryAppliedText: '',
           summaryAppliedCompact: null,
+          summaryLayoutText: '',
+          summaryLayoutCompact: null,
+          summaryLayoutAvailH: -1,
+          summaryLayoutTextRes: -1,
+          summaryLayoutFs: 14,
+          summaryLayoutLs: 5,
         });
       }
 
@@ -30265,11 +32217,43 @@ export class AshtideScene extends Phaser.Scene {
     if (projCount > 0) {
       hasPriorWorldFxOverlay = true;
       // Pass 1 (batched, zero-GC): emit all 0x0d1015 dark contrast backings & mortar ground shadows
-      // across ALL 6 turret deliveries strictly before any Pass-2 bright foregrounds (zero dark-bite).
-      // Inline rapid_stream bolts keep exact +2.0px @ 0.85 (redline +2.4px @ 0.90) backing geometry
-      // so worst-case Flash-OFF contrast over #4e5460 + 2x Warder & #bc8025 clears >= 4.0:1 (> 3.05:1).
-      const fastProjTri = typeof fx.fillTriangle === 'function';
-      let lastBackingAlpha = -1;
+      // across ALL 6 turret deliveries strictly before any Pass-2 outer sheaths and Pass-3 bright cores
+      // (zero dark-bite & zero neighbor sheath notching across crossing cores; collapses rapid_stream fillStyle
+      // switches from 120-180 -> 3-5 while keeping exact +2.0px @ 0.85 / redline +2.4px @ 0.90 backing geometry).
+      const batch = this.fillStyleBatchScratch;
+      resetFillStyleBatch(batch);
+      this.ensureRapidProjScratchCapacity(projCount);
+      const deployOuterColor = flashVisible
+        ? lerpColor(0x34b8a3, 0x4de0c8, worldFlashIntensity)
+        : 0x34b8a3;
+      const bouncedOuterColor = flashVisible
+        ? lerpColor(0x68c4e4, 0x7dd3fc, worldFlashIntensity)
+        : 0x68c4e4;
+      const redlineOuterColor = flashVisible ? 0xff451a : 0xe85a2b;
+      const deployOuterAlpha = flashVisible ? 0.86 + 0.1 * worldFlashIntensity : 0.86;
+      const bouncedOuterAlpha = flashVisible ? 0.84 + 0.12 * worldFlashIntensity : 0.84;
+      const normalOuterAlpha = flashVisible ? 0.74 + 0.14 * worldFlashIntensity : 0.74;
+      const deployCoreColor = flashVisible
+        ? lerpColor(0x63c7b5, 0xd8fff6, worldFlashIntensity)
+        : 0x63c7b5;
+      const bouncedCoreColor = flashVisible
+        ? lerpColor(0x7dd3fc, 0xe0f2fe, worldFlashIntensity)
+        : 0x7dd3fc;
+      const redlineCritCoreColor = flashVisible
+        ? lerpColor(0xfbbf24, 0xfffbeb, worldFlashIntensity)
+        : 0xfbbf24;
+      const redlineCoreColor = flashVisible
+        ? lerpColor(0xf59e0b, 0xfde047, worldFlashIntensity)
+        : 0xf59e0b;
+      const critCoreColor = flashVisible
+        ? lerpColor(0xeab308, 0xfef08a, worldFlashIntensity)
+        : 0xeab308;
+      const normalCoreColor = flashVisible
+        ? lerpColor(0xd9cbb5, 0xffffff, worldFlashIntensity)
+        : 0xd9cbb5;
+      const coreAlpha = flashVisible ? 0.82 + 0.16 * worldFlashIntensity : 0.82;
+      let rapidCount = 0;
+      let hasNonRapidProj = false;
       for (let i = 0; i < projCount; i += 1) {
         const p = this.sim.projectiles[i]!;
         const pos = this.renderInterp.getProjectilePos(p, renderAlpha, this.interpPosScratch);
@@ -30280,6 +32264,7 @@ export class AshtideScene extends Phaser.Scene {
           !isDeployableShot &&
           (typeof p.inRedline === 'boolean' ? p.inRedline : this.redlineProjectileIds.has(p.id));
         if (p.delivery !== undefined && p.delivery !== 'rapid_stream') {
+          hasNonRapidProj = true;
           drawDeliveryProjectile(
             fx,
             this.fillDeliveryProjScratch(p, px, py, isRedlineShot),
@@ -30291,7 +32276,7 @@ export class AshtideScene extends Phaser.Scene {
             worldReducedMotion,
             'backing',
           );
-          lastBackingAlpha = -1;
+          resetFillStyleBatch(batch);
           continue;
         }
         const speed = Math.hypot(p.vx, p.vy) || 1;
@@ -30332,172 +32317,125 @@ export class AshtideScene extends Phaser.Scene {
                 ? 6
                 : 4;
         const backingAlpha = isRedlineShot ? 0.9 : 0.85;
-        const reuseBackingStyle = fastProjTri && backingAlpha === lastBackingAlpha;
-        if (
-          fillThickLineFast(
+        fillThickLineBatched(
+          fx,
+          tailX,
+          tailY,
+          headX,
+          headY,
+          outerWidth + (isRedlineShot ? 2.4 : 2.0),
+          0x0d1015,
+          backingAlpha,
+          batch,
+          WORLD_PROJECTILE_CLIP_BOUNDS,
+        );
+        const idx = rapidCount;
+        rapidCount += 1;
+        this.rapidProjTailX[idx] = tailX;
+        this.rapidProjTailY[idx] = tailY;
+        this.rapidProjHeadX[idx] = headX;
+        this.rapidProjHeadY[idx] = headY;
+        const coreTailFactor = isRedlineShot ? 0.65 : 0.55;
+        this.rapidProjCoreTailX[idx] = px - nx * (tailLen * coreTailFactor);
+        this.rapidProjCoreTailY[idx] = py - ny * (tailLen * coreTailFactor);
+        this.rapidProjOuterW[idx] = outerWidth;
+        this.rapidProjOuterColor[idx] = isDeployableShot
+          ? deployOuterColor
+          : isBounced
+            ? bouncedOuterColor
+            : isRedlineShot
+              ? redlineOuterColor
+              : 0xfbbf24;
+        this.rapidProjOuterAlpha[idx] = isDeployableShot
+          ? deployOuterAlpha
+          : isBounced
+            ? bouncedOuterAlpha
+            : isRedlineShot
+              ? 0.86
+              : normalOuterAlpha;
+        this.rapidProjCoreW[idx] = isDeployableShot
+          ? 2.4
+          : isRedlineShot
+            ? p.isCrit
+              ? 4.6
+              : 3.8
+            : p.isCrit
+              ? 3.4
+              : isBounced
+                ? 2.8
+                : 2.4;
+        this.rapidProjCoreColor[idx] = isDeployableShot
+          ? deployCoreColor
+          : isBounced
+            ? bouncedCoreColor
+            : isRedlineShot
+              ? p.isCrit
+                ? redlineCritCoreColor
+                : redlineCoreColor
+              : p.isCrit
+                ? critCoreColor
+                : normalCoreColor;
+        this.rapidProjCoreAlpha[idx] = coreAlpha;
+      }
+
+      if (hasNonRapidProj) {
+        for (let i = 0; i < projCount; i += 1) {
+          const p = this.sim.projectiles[i]!;
+          if (p.delivery === undefined || p.delivery === 'rapid_stream') {
+            continue;
+          }
+          const pos = this.renderInterp.getProjectilePos(p, renderAlpha, this.interpPosScratch);
+          const isDeployableShot = p.isDeployableShot === true;
+          const isRedlineShot =
+            !isDeployableShot &&
+            (typeof p.inRedline === 'boolean' ? p.inRedline : this.redlineProjectileIds.has(p.id));
+          drawDeliveryProjectile(
             fx,
-            tailX,
-            tailY,
-            headX,
-            headY,
-            outerWidth + (isRedlineShot ? 2.4 : 2.0),
-            0x0d1015,
-            backingAlpha,
+            this.fillDeliveryProjScratch(p, pos.x, pos.y, isRedlineShot),
+            flashVisible,
+            worldFlashIntensity,
+            this.visualTimeMs,
             WORLD_PROJECTILE_CLIP_BOUNDS,
-            reuseBackingStyle,
-          ) &&
-          fastProjTri
-        ) {
-          lastBackingAlpha = backingAlpha;
+            p.delivery === 'delayed_mortar' ? WORLD_HIGHWAY_CLIP_BOUNDS : undefined,
+            worldReducedMotion,
+            'foreground',
+          );
+        }
+        resetFillStyleBatch(batch);
+      }
+
+      if (rapidCount > 0) {
+        // Pass 2 (batched): all rapid_stream outer tracer sheaths strictly before Pass-3 cores
+        for (let i = 0; i < rapidCount; i += 1) {
+          fillThickLineBatched(
+            fx,
+            this.rapidProjTailX[i]!,
+            this.rapidProjTailY[i]!,
+            this.rapidProjHeadX[i]!,
+            this.rapidProjHeadY[i]!,
+            this.rapidProjOuterW[i]!,
+            this.rapidProjOuterColor[i]!,
+            this.rapidProjOuterAlpha[i]!,
+            batch,
+            WORLD_PROJECTILE_CLIP_BOUNDS,
+          );
+        }
+        // Pass 3 (batched): all rapid_stream bright cores (zero sheath notching across crossing cores)
+        for (let i = 0; i < rapidCount; i += 1) {
+          fillThickLineBatched(
+            fx,
+            this.rapidProjCoreTailX[i]!,
+            this.rapidProjCoreTailY[i]!,
+            this.rapidProjHeadX[i]!,
+            this.rapidProjHeadY[i]!,
+            this.rapidProjCoreW[i]!,
+            this.rapidProjCoreColor[i]!,
+            this.rapidProjCoreAlpha[i]!,
+            batch,
+            WORLD_PROJECTILE_CLIP_BOUNDS,
+          );
         }
       }
-    }
-    for (let i = 0; i < projCount; i += 1) {
-      const p = this.sim.projectiles[i]!;
-      const pos = this.renderInterp.getProjectilePos(p, renderAlpha, this.interpPosScratch);
-      const px = pos.x;
-      const py = pos.y;
-      const isDeployableShot = p.isDeployableShot === true;
-      const isRedlineShot =
-        !isDeployableShot &&
-        (typeof p.inRedline === 'boolean' ? p.inRedline : this.redlineProjectileIds.has(p.id));
-      if (p.delivery !== undefined && p.delivery !== 'rapid_stream') {
-        drawDeliveryProjectile(
-          fx,
-          this.fillDeliveryProjScratch(p, px, py, isRedlineShot),
-          flashVisible,
-          worldFlashIntensity,
-          this.visualTimeMs,
-          WORLD_PROJECTILE_CLIP_BOUNDS,
-          p.delivery === 'delayed_mortar' ? WORLD_HIGHWAY_CLIP_BOUNDS : undefined,
-          worldReducedMotion,
-          'foreground',
-        );
-        continue;
-      }
-      const speed = Math.hypot(p.vx, p.vy) || 1;
-      const nx = p.vx / speed;
-      const ny = p.vy / speed;
-      const isBounced = p.bouncedCount > 0;
-      const tailLen = isDeployableShot
-        ? 20
-        : isRedlineShot
-          ? p.isCrit
-            ? 42
-            : isBounced
-              ? 36
-              : 34
-          : p.isCrit
-            ? 30
-            : isBounced
-              ? 28
-              : 22;
-      const tailX = px - nx * tailLen;
-      const tailY = py - ny * tailLen;
-
-      // Pass 2: Outer tracer glow + bright core head (2 quads, zero earcut / batchLine)
-      const tipR = (p.isCrit ? p.radius * 0.9 : p.radius * 0.7) * (isRedlineShot ? 1.25 : 1);
-      const headX = px + nx * tipR * 1.1;
-      const headY = py + ny * tipR * 1.1;
-      const outerColor = isDeployableShot
-        ? flashVisible
-          ? lerpColor(0x34b8a3, 0x4de0c8, worldFlashIntensity)
-          : 0x34b8a3
-        : isBounced
-          ? flashVisible
-            ? lerpColor(0x68c4e4, 0x7dd3fc, worldFlashIntensity)
-            : 0x68c4e4
-          : isRedlineShot
-            ? flashVisible
-              ? 0xff451a
-              : 0xe85a2b
-            : 0xfbbf24;
-      const outerWidth = isDeployableShot
-        ? 4.4
-        : isRedlineShot
-          ? p.isCrit
-            ? 8.6
-            : isBounced
-              ? 7.6
-              : 6.6
-          : isBounced
-            ? p.isCrit
-              ? 7
-              : 5.5
-            : p.isCrit
-              ? 6
-              : 4;
-      const outerAlpha = isDeployableShot
-        ? flashVisible
-          ? 0.86 + 0.1 * worldFlashIntensity
-          : 0.86
-        : isBounced
-          ? flashVisible
-            ? 0.84 + 0.12 * worldFlashIntensity
-            : 0.84
-          : isRedlineShot
-            ? 0.86
-            : flashVisible
-              ? 0.74 + 0.14 * worldFlashIntensity
-              : 0.74;
-      fillThickLineFast(
-        fx,
-        tailX,
-        tailY,
-        headX,
-        headY,
-        outerWidth,
-        outerColor,
-        outerAlpha,
-        WORLD_PROJECTILE_CLIP_BOUNDS,
-      );
-
-      const coreWidth = isDeployableShot
-        ? 2.4
-        : isRedlineShot
-          ? p.isCrit
-            ? 4.6
-            : 3.8
-          : p.isCrit
-            ? 3.4
-            : isBounced
-              ? 2.8
-              : 2.4;
-      const coreColor = isDeployableShot
-        ? flashVisible
-          ? lerpColor(0x63c7b5, 0xd8fff6, worldFlashIntensity)
-          : 0x63c7b5
-        : isBounced
-          ? flashVisible
-            ? lerpColor(0x7dd3fc, 0xe0f2fe, worldFlashIntensity)
-            : 0x7dd3fc
-          : isRedlineShot
-            ? p.isCrit
-              ? flashVisible
-                ? lerpColor(0xfbbf24, 0xfffbeb, worldFlashIntensity)
-                : 0xfbbf24
-              : flashVisible
-                ? lerpColor(0xf59e0b, 0xfde047, worldFlashIntensity)
-                : 0xf59e0b
-            : p.isCrit
-              ? flashVisible
-                ? lerpColor(0xeab308, 0xfef08a, worldFlashIntensity)
-                : 0xeab308
-              : flashVisible
-                ? lerpColor(0xd9cbb5, 0xffffff, worldFlashIntensity)
-                : 0xd9cbb5;
-      const coreAlpha = flashVisible ? 0.82 + 0.16 * worldFlashIntensity : 0.82;
-      fillThickLineFast(
-        fx,
-        px - nx * (tailLen * (isRedlineShot ? 0.65 : 0.55)),
-        py - ny * (tailLen * (isRedlineShot ? 0.65 : 0.55)),
-        headX,
-        headY,
-        coreWidth,
-        coreColor,
-        coreAlpha,
-        WORLD_PROJECTILE_CLIP_BOUNDS,
-      );
     }
     }
 
@@ -30505,7 +32443,18 @@ export class AshtideScene extends Phaser.Scene {
     const flashIntensity = worldFlashIntensity;
     for (let i = 0; i < this.blastBands.length; i += 1) {
       const band = this.blastBands[i]!;
-      if (!band.active) {
+      if (
+        !band.active ||
+        !Number.isFinite(band.elapsedMs) ||
+        band.elapsedMs < 0 ||
+        !Number.isFinite(band.lifeMs) ||
+        !(band.lifeMs > 0) ||
+        band.elapsedMs >= band.lifeMs ||
+        !Number.isFinite(band.leftX) ||
+        !Number.isFinite(band.rightX) ||
+        !Number.isFinite(band.startY) ||
+        !Number.isFinite(band.endY)
+      ) {
         continue;
       }
       hasPriorWorldFxOverlay = true;
@@ -30819,7 +32768,17 @@ export class AshtideScene extends Phaser.Scene {
     // Draw merged horde chain-sweep / ash-collapse fractures & smoke puffs
     for (let i = 0; i < this.chainSweeps.length; i += 1) {
       const sweep = this.chainSweeps[i]!;
-      if (!sweep.active) {
+      if (
+        !sweep.active ||
+        !Number.isFinite(sweep.elapsedMs) ||
+        sweep.elapsedMs < 0 ||
+        !Number.isFinite(sweep.lifeMs) ||
+        !(sweep.lifeMs > 0) ||
+        sweep.elapsedMs >= sweep.lifeMs ||
+        !Number.isFinite(sweep.x) ||
+        !Number.isFinite(sweep.y) ||
+        !Number.isFinite(sweep.spanRadius)
+      ) {
         continue;
       }
       hasPriorWorldFxOverlay = true;
@@ -30848,8 +32807,10 @@ export class AshtideScene extends Phaser.Scene {
           (sweepBright ? 0.74 + (peakOuterAlpha - 0.74) * sweepAlphaT : 0.14) * fade;
         if (typeof fx.fillTriangle === 'function') {
           if (sweepBright) {
+            const sweepBatch = this.fillStyleBatchScratch;
+            resetFillStyleBatch(sweepBatch);
             for (let p = 1; p < sweep.pointCount; p += 1) {
-              fillThickLineFast(
+              fillThickLineBatched(
                 fx,
                 sweep.xs[p - 1] ?? sweep.x,
                 sweep.ys[p - 1] ?? sweep.y,
@@ -30858,11 +32819,12 @@ export class AshtideScene extends Phaser.Scene {
                 outerWidth + 2.0,
                 0x0d1015,
                 0.88 * fade,
+                sweepBatch,
                 WORLD_HIGHWAY_CLIP_BOUNDS,
               );
             }
             for (let p = 1; p < sweep.pointCount; p += 1) {
-              fillThickLineFast(
+              fillThickLineBatched(
                 fx,
                 sweep.xs[p - 1] ?? sweep.x,
                 sweep.ys[p - 1] ?? sweep.y,
@@ -30871,6 +32833,7 @@ export class AshtideScene extends Phaser.Scene {
                 outerWidth,
                 outerColor,
                 outerAlpha,
+                sweepBatch,
                 WORLD_HIGHWAY_CLIP_BOUNDS,
               );
             }
@@ -30899,8 +32862,12 @@ export class AshtideScene extends Phaser.Scene {
           }
           if (sweepFlashVisible && flashIntensity > 0) {
             const innerAlpha = 0.72 * flashIntensity * fade;
+            const innerBatch = this.fillStyleBatchScratch;
+            if (!sweepBright) {
+              resetFillStyleBatch(innerBatch);
+            }
             for (let p = 1; p < sweep.pointCount; p += 1) {
-              fillThickLineFast(
+              fillThickLineBatched(
                 fx,
                 sweep.xs[p - 1] ?? sweep.x,
                 sweep.ys[p - 1] ?? sweep.y,
@@ -30909,6 +32876,7 @@ export class AshtideScene extends Phaser.Scene {
                 1.2,
                 0xfef3c7,
                 innerAlpha,
+                innerBatch,
                 WORLD_HIGHWAY_CLIP_BOUNDS,
               );
             }
@@ -30964,7 +32932,13 @@ export class AshtideScene extends Phaser.Scene {
     this.concussionOptScratch.clipBounds = WORLD_HIGHWAY_CLIP_BOUNDS;
     for (let i = 0; i < this.overkillRingFxPool.length; i += 1) {
       const entry = this.overkillRingFxPool[i]!;
-      if (!entry.active) {
+      if (
+        !entry.active ||
+        !Number.isFinite(entry.remainingMs) ||
+        !(entry.remainingMs > 0) ||
+        !Number.isFinite(entry.lifeMs) ||
+        !(entry.lifeMs > 0)
+      ) {
         continue;
       }
       hasPriorWorldFxOverlay = true;
@@ -30987,7 +32961,13 @@ export class AshtideScene extends Phaser.Scene {
     this.emberDetOptScratch.clipBounds = WORLD_HIGHWAY_CLIP_BOUNDS;
     for (let i = 0; i < this.emberBurstFxPool.length; i += 1) {
       const entry = this.emberBurstFxPool[i]!;
-      if (!entry.active) {
+      if (
+        !entry.active ||
+        !Number.isFinite(entry.remainingMs) ||
+        !(entry.remainingMs > 0) ||
+        !Number.isFinite(entry.lifeMs) ||
+        !(entry.lifeMs > 0)
+      ) {
         continue;
       }
       hasPriorWorldFxOverlay = true;
@@ -31011,7 +32991,13 @@ export class AshtideScene extends Phaser.Scene {
     this.bankshotOptScratch.clipBounds = WORLD_HIGHWAY_CLIP_BOUNDS;
     for (let i = 0; i < this.bankshotSparkFxPool.length; i += 1) {
       const entry = this.bankshotSparkFxPool[i]!;
-      if (!entry.active) {
+      if (
+        !entry.active ||
+        !Number.isFinite(entry.remainingMs) ||
+        !(entry.remainingMs > 0) ||
+        !Number.isFinite(entry.lifeMs) ||
+        !(entry.lifeMs > 0)
+      ) {
         continue;
       }
       hasPriorWorldFxOverlay = true;
@@ -31035,7 +33021,13 @@ export class AshtideScene extends Phaser.Scene {
     this.arcBoltOptScratch.clipBounds = WORLD_HIGHWAY_CLIP_BOUNDS;
     for (let i = 0; i < this.arcChainFxPool.length; i += 1) {
       const entry = this.arcChainFxPool[i]!;
-      if (!entry.active) {
+      if (
+        !entry.active ||
+        !Number.isFinite(entry.remainingMs) ||
+        !(entry.remainingMs > 0) ||
+        !Number.isFinite(entry.lifeMs) ||
+        !(entry.lifeMs > 0)
+      ) {
         continue;
       }
       hasPriorWorldFxOverlay = true;
@@ -31063,7 +33055,13 @@ export class AshtideScene extends Phaser.Scene {
     this.bulwarkOptScratch.clipBounds = WORLD_HIGHWAY_CLIP_BOUNDS;
     for (let i = 0; i < this.bulwarkSlamFxPool.length; i += 1) {
       const entry = this.bulwarkSlamFxPool[i]!;
-      if (!entry.active) {
+      if (
+        !entry.active ||
+        !Number.isFinite(entry.remainingMs) ||
+        !(entry.remainingMs > 0) ||
+        !Number.isFinite(entry.lifeMs) ||
+        !(entry.lifeMs > 0)
+      ) {
         continue;
       }
       hasPriorWorldFxOverlay = true;
@@ -31087,7 +33085,13 @@ export class AshtideScene extends Phaser.Scene {
     this.fuelAirOptScratch.clipBounds = WORLD_HIGHWAY_CLIP_BOUNDS;
     for (let i = 0; i < this.fuelAirFxPool.length; i += 1) {
       const entry = this.fuelAirFxPool[i]!;
-      if (!entry.active) {
+      if (
+        !entry.active ||
+        !Number.isFinite(entry.remainingMs) ||
+        !(entry.remainingMs > 0) ||
+        !Number.isFinite(entry.lifeMs) ||
+        !(entry.lifeMs > 0)
+      ) {
         continue;
       }
       hasPriorWorldFxOverlay = true;
@@ -31110,7 +33114,13 @@ export class AshtideScene extends Phaser.Scene {
     this.quenchOptScratch.clipBounds = WORLD_HIGHWAY_CLIP_BOUNDS;
     for (let i = 0; i < this.quenchConeFxPool.length; i += 1) {
       const entry = this.quenchConeFxPool[i]!;
-      if (!entry.active) {
+      if (
+        !entry.active ||
+        !Number.isFinite(entry.remainingMs) ||
+        !(entry.remainingMs > 0) ||
+        !Number.isFinite(entry.lifeMs) ||
+        !(entry.lifeMs > 0)
+      ) {
         continue;
       }
       hasPriorWorldFxOverlay = true;
@@ -31552,7 +33562,23 @@ export class AshtideScene extends Phaser.Scene {
     let hasActiveBrightSparks = false;
     for (let i = 0; i < this.particles.length; i += 1) {
       const p = this.particles[i]!;
-      if (!p.active) {
+      if (
+        !p.active ||
+        !Number.isFinite(p.x) ||
+        !Number.isFinite(p.y) ||
+        !Number.isFinite(p.vx) ||
+        !Number.isFinite(p.vy) ||
+        !Number.isFinite(p.size) ||
+        !(p.size > 0) ||
+        !Number.isFinite(p.alpha) ||
+        !(p.alpha > 0) ||
+        !Number.isFinite(p.color) ||
+        !Number.isFinite(p.elapsedMs) ||
+        p.elapsedMs < 0 ||
+        !Number.isFinite(p.lifeMs) ||
+        !(p.lifeMs > 0) ||
+        p.elapsedMs >= p.lifeMs
+      ) {
         continue;
       }
       if (p.bright !== false) {
@@ -31583,12 +33609,31 @@ export class AshtideScene extends Phaser.Scene {
     // Pass 1 onto fxGfx (depth 20) strictly AFTER prior fx overlays and strictly BEFORE Pass 2 sparks;
     // when fxGfx has zero prior overlays, end of worldGfx (depth 10 < fxGfx 20) produces the identical pixel stack.
     // Throttled (!bright) sparks remain strictly unbacked & calm.
+    const particleBatch = this.fillStyleBatchScratch;
     if (hasActiveBrightSparks) {
       const sparkBackGfx =
         hasPriorWorldFxOverlay || typeof g.fillTriangle !== 'function' ? fx : g;
+      resetFillStyleBatch(particleBatch);
       for (let i = 0; i < this.particles.length; i += 1) {
         const p = this.particles[i]!;
-        if (!p.active || p.kind !== 'spark' || p.bright === false) {
+        if (
+          !p.active ||
+          p.kind !== 'spark' ||
+          p.bright === false ||
+          !Number.isFinite(p.x) ||
+          !Number.isFinite(p.y) ||
+          !Number.isFinite(p.vx) ||
+          !Number.isFinite(p.vy) ||
+          !Number.isFinite(p.size) ||
+          !(p.size > 0) ||
+          !Number.isFinite(p.alpha) ||
+          !(p.alpha > 0) ||
+          !Number.isFinite(p.elapsedMs) ||
+          p.elapsedMs < 0 ||
+          !Number.isFinite(p.lifeMs) ||
+          !(p.lifeMs > 0) ||
+          p.elapsedMs >= p.lifeMs
+        ) {
           continue;
         }
         const speed = Math.hypot(p.vx, p.vy) || 1;
@@ -31596,7 +33641,7 @@ export class AshtideScene extends Phaser.Scene {
         const uy = p.vy / speed;
         const len = Math.max(4, p.size * 2.4);
         const backAlpha = clamp(p.alpha * 0.88, 0, 0.88);
-        fillThickLineFast(
+        fillThickLineBatched(
           sparkBackGfx,
           p.x,
           p.y,
@@ -31605,15 +33650,33 @@ export class AshtideScene extends Phaser.Scene {
           3.8,
           0x0d1015,
           backAlpha,
+          particleBatch,
           p.clipToHighway === true ? WORLD_HIGHWAY_CLIP_BOUNDS : WORLD_PROJECTILE_CLIP_BOUNDS,
         );
       }
     }
 
     // Pass 2: Draw foreground particles (sparks, shards, and overheat venting steam — zero-earcut / zero-batchLine)
+    resetFillStyleBatch(particleBatch);
     for (let i = 0; i < this.particles.length; i += 1) {
       const p = this.particles[i]!;
-      if (!p.active) {
+      if (
+        !p.active ||
+        !Number.isFinite(p.x) ||
+        !Number.isFinite(p.y) ||
+        !Number.isFinite(p.vx) ||
+        !Number.isFinite(p.vy) ||
+        !Number.isFinite(p.size) ||
+        !(p.size > 0) ||
+        !Number.isFinite(p.alpha) ||
+        !(p.alpha > 0) ||
+        !Number.isFinite(p.color) ||
+        !Number.isFinite(p.elapsedMs) ||
+        p.elapsedMs < 0 ||
+        !Number.isFinite(p.lifeMs) ||
+        !(p.lifeMs > 0) ||
+        p.elapsedMs >= p.lifeMs
+      ) {
         continue;
       }
       if (p.kind === 'spark') {
@@ -31738,7 +33801,7 @@ export class AshtideScene extends Phaser.Scene {
         const sy0 = sparkBright ? p.y : p.y + uy * 4;
         const sx1 = sparkBright ? p.x - dx : p.x + ux * (4 + len);
         const sy1 = sparkBright ? p.y - dy : p.y + uy * (4 + len);
-        fillThickLineFast(
+        fillThickLineBatched(
           fx,
           sx0,
           sy0,
@@ -31747,6 +33810,7 @@ export class AshtideScene extends Phaser.Scene {
           2,
           sparkColor,
           sparkAlpha,
+          particleBatch,
           p.clipToHighway === true ? WORLD_HIGHWAY_CLIP_BOUNDS : WORLD_PROJECTILE_CLIP_BOUNDS,
         );
       } else if (p.kind === 'steam') {
@@ -31766,11 +33830,14 @@ export class AshtideScene extends Phaser.Scene {
         const steamInnerPeakAlpha = isSootPuff ? 0.32 : 0.4;
         const steamInnerAlpha = p.alpha * (0.18 + (steamInnerPeakAlpha - 0.18) * flashIntensity);
         const steamInnerRadiusScale = 0.6 + 0.04 * flashIntensity;
-        fx.fillStyle(steamOuterColor, steamOuterAlpha);
+        applyFillStyleCached(fx, steamOuterColor, steamOuterAlpha, particleBatch);
         fillPolyDisk(fx, p.x, p.y, steamRadius, 16);
-        fx.fillStyle(steamInnerColor, steamInnerAlpha);
+        applyFillStyleCached(fx, steamInnerColor, steamInnerAlpha, particleBatch);
         fillPolyDisk(fx, p.x, p.y - steamRadius * 0.1, steamRadius * steamInnerRadiusScale, 12);
       } else {
+        if (!Number.isFinite(p.rotation)) {
+          continue;
+        }
         const half = p.size * 0.5;
         const cos = Math.cos(p.rotation);
         const sin = Math.sin(p.rotation);
@@ -31807,19 +33874,26 @@ export class AshtideScene extends Phaser.Scene {
             : isCyanTetherShard || isAmberDragShard
               ? p.alpha * (flashVisible ? 0.78 + 0.22 * flashIntensity : 0.78)
               : p.alpha;
-        fx.fillStyle(shardColor, shardAlpha);
-        fillQuadFast(
-          fx,
-          p.x - hc + hs,
-          p.y - hs - hc,
-          p.x + hc + hs,
-          p.y + hs - hc,
-          p.x + hc - hs,
-          p.y + hs + hc,
-          p.x - hc - hs,
-          p.y - hs + hc,
-          p.clipToHighway === true ? WORLD_HIGHWAY_CLIP_BOUNDS : WORLD_PROJECTILE_CLIP_BOUNDS,
-        );
+        const shardClip =
+          p.clipToHighway === true ? WORLD_HIGHWAY_CLIP_BOUNDS : WORLD_PROJECTILE_CLIP_BOUNDS;
+        const sx0 = p.x - hc + hs;
+        const sy0 = p.y - hs - hc;
+        const sx1 = p.x + hc + hs;
+        const sy1 = p.y + hs - hc;
+        const sx2 = p.x + hc - hs;
+        const sy2 = p.y + hs + hc;
+        const sx3 = p.x - hc - hs;
+        const sy3 = p.y - hs + hc;
+        if (
+          Math.max(sx0, sx1, sx2, sx3) <= shardClip.minX ||
+          Math.min(sx0, sx1, sx2, sx3) >= shardClip.maxX ||
+          Math.max(sy0, sy1, sy2, sy3) <= shardClip.minY ||
+          Math.min(sy0, sy1, sy2, sy3) >= shardClip.maxY
+        ) {
+          continue;
+        }
+        applyFillStyleCached(fx, shardColor, shardAlpha, particleBatch);
+        fillQuadFast(fx, sx0, sy0, sx1, sy1, sx2, sy2, sx3, sy3, shardClip);
       }
     }
 
@@ -38187,7 +40261,9 @@ export class AshtideScene extends Phaser.Scene {
             const rx = cx + r * 0.58;
             if (hasFastTri) {
               // [R38-4] Draw 0x0d1015@0.85 dark backing strictly BEFORE bright legs for WCAG >= 3.0:1 over wash/centerline/burn
-              fillThickLineFast(
+              const lungeBatch = this.fillStyleBatchScratch;
+              resetFillStyleBatch(lungeBatch);
+              fillThickLineBatched(
                 g,
                 lx,
                 topY,
@@ -38196,9 +40272,10 @@ export class AshtideScene extends Phaser.Scene {
                 chevBackWidth,
                 BOSS_RING_BACKING_COLOR,
                 BOSS_RING_BACKING_ALPHA,
+                lungeBatch,
                 bossHudClip,
               );
-              fillThickLineFast(
+              fillThickLineBatched(
                 g,
                 cx,
                 tipY,
@@ -38207,9 +40284,10 @@ export class AshtideScene extends Phaser.Scene {
                 chevBackWidth,
                 BOSS_RING_BACKING_COLOR,
                 BOSS_RING_BACKING_ALPHA,
+                lungeBatch,
                 bossHudClip,
               );
-              fillThickLineFast(
+              fillThickLineBatched(
                 g,
                 lx,
                 topY,
@@ -38218,9 +40296,10 @@ export class AshtideScene extends Phaser.Scene {
                 2.8,
                 chargeColor,
                 chevAlpha,
+                lungeBatch,
                 bossHudClip,
               );
-              fillThickLineFast(
+              fillThickLineBatched(
                 g,
                 cx,
                 tipY,
@@ -38229,6 +40308,7 @@ export class AshtideScene extends Phaser.Scene {
                 2.8,
                 chargeColor,
                 chevAlpha,
+                lungeBatch,
                 bossHudClip,
               );
             } else {
@@ -38349,6 +40429,9 @@ export class AshtideScene extends Phaser.Scene {
           const pinnedStartY = Math.max(bossHudClip.minY + 4, Math.min(cy - r * 0.55, defY - 44));
           const beamEndY = isWallPinnedBarrage ? defY - 2.5 : defY - 1.5;
           // [Commit #80A / R39-F3 #3] Pass-1 full-opacity (0.92) dark backings for sightline beams (0x0b0e14) so t=0..1 stays WCAG >= 3.0:1
+          // Batched across all 4 passes (36 -> <=4 fillStyle calls, preserving main's exact 4-pass order & clip geometry).
+          const barrageBatch = this.fillStyleBatchScratch;
+          resetFillStyleBatch(barrageBatch);
           for (let idx = 0; idx < barrageCount; idx += 1) {
             const b = barrageCount === 1 ? 0 : (idx / (barrageCount - 1)) * 2 - 1;
             const startX = isWallPinnedBarrage
@@ -38360,7 +40443,7 @@ export class AshtideScene extends Phaser.Scene {
               ? pinnedStartY
               : Math.min(cy + (Math.abs(b) < 0.01 ? r * 0.72 : r * 0.58), defY - 12);
             const targetX = clamp(cx + b * spreadSpanX, roadMinX, roadMaxX);
-            fillThickLineFast(
+            fillThickLineBatched(
               g,
               startX,
               startY,
@@ -38369,6 +40452,7 @@ export class AshtideScene extends Phaser.Scene {
               beamWidth + BOSS_RING_BACKING_EXTRA_W,
               0x0b0e14,
               BOSS_HIGH_CONTRAST_BACKING_ALPHA,
+              barrageBatch,
               bossHudClip,
             );
           }
@@ -38384,13 +40468,24 @@ export class AshtideScene extends Phaser.Scene {
               ? pinnedStartY
               : Math.min(cy + (Math.abs(b) < 0.01 ? r * 0.72 : r * 0.58), defY - 12);
             const targetX = clamp(cx + b * spreadSpanX, roadMinX, roadMaxX);
-            fillThickLineFast(g, startX, startY, targetX, beamEndY, beamWidth, barrageColor, beamAlpha, bossHudClip);
+            fillThickLineBatched(
+              g,
+              startX,
+              startY,
+              targetX,
+              beamEndY,
+              beamWidth,
+              barrageColor,
+              beamAlpha,
+              barrageBatch,
+              bossHudClip,
+            );
           }
           // Pass-3 lock-on crossbar 0x0d1015@0.92 dark backings flush above defenseLineY (strictly clipped <= 820)
           for (let idx = 0; idx < barrageCount; idx += 1) {
             const b = barrageCount === 1 ? 0 : (idx / (barrageCount - 1)) * 2 - 1;
             const targetX = clamp(cx + b * spreadSpanX, roadMinX, roadMaxX);
-            fillThickLineFast(
+            fillThickLineBatched(
               g,
               targetX - crossHalf - 1.1,
               defY - 1.3,
@@ -38399,9 +40494,10 @@ export class AshtideScene extends Phaser.Scene {
               2.6 + BOSS_RING_BACKING_EXTRA_W,
               BOSS_RING_BACKING_COLOR,
               BOSS_HIGH_CONTRAST_BACKING_ALPHA,
+              barrageBatch,
               bossHudClip,
             );
-            fillThickLineFast(
+            fillThickLineBatched(
               g,
               targetX,
               defY - 13.1,
@@ -38410,6 +40506,7 @@ export class AshtideScene extends Phaser.Scene {
               2.2 + BOSS_RING_BACKING_EXTRA_W,
               BOSS_RING_BACKING_COLOR,
               BOSS_HIGH_CONTRAST_BACKING_ALPHA,
+              barrageBatch,
               bossHudClip,
             );
           }
@@ -38417,8 +40514,30 @@ export class AshtideScene extends Phaser.Scene {
           for (let idx = 0; idx < barrageCount; idx += 1) {
             const b = barrageCount === 1 ? 0 : (idx / (barrageCount - 1)) * 2 - 1;
             const targetX = clamp(cx + b * spreadSpanX, roadMinX, roadMaxX);
-            fillThickLineFast(g, targetX - crossHalf, defY - 1.3, targetX + crossHalf, defY - 1.3, 2.6, barrageColor, arcAlpha, bossHudClip);
-            fillThickLineFast(g, targetX, defY - 12, targetX, defY, 2.2, barrageColor, arcAlpha, bossHudClip);
+            fillThickLineBatched(
+              g,
+              targetX - crossHalf,
+              defY - 1.3,
+              targetX + crossHalf,
+              defY - 1.3,
+              2.6,
+              barrageColor,
+              arcAlpha,
+              barrageBatch,
+              bossHudClip,
+            );
+            fillThickLineBatched(
+              g,
+              targetX,
+              defY - 12,
+              targetX,
+              defY,
+              2.2,
+              barrageColor,
+              arcAlpha,
+              barrageBatch,
+              bossHudClip,
+            );
           }
 
           // [Commit #73 + Commit #80A / R39-F3 #1] Defer T20 Ashencrown P2 Barrage Core-Exposed cue until AFTER Boss 0xfffdf7 hit-flash overlay
@@ -42004,8 +44123,7 @@ export class AshtideScene extends Phaser.Scene {
     // never pierces the Boss HP bar or Live Law Badge and stays aligned with renderWorld's reticleX
     if (
       !this.armoryOpen &&
-      (this.sim.phase === 'combat' || this.sim.phase === 'intermission') &&
-      hudFastPath
+      (this.sim.phase === 'combat' || this.sim.phase === 'intermission')
     ) {
       const aimFinger = this.touchTracker.getActiveAimFinger(this.touchFingerScratch);
       if (aimFinger !== null) {
@@ -42070,12 +44188,16 @@ export class AshtideScene extends Phaser.Scene {
             }
           }
         }
-        drawTouchAimTether(
-          g,
-          this.touchFingerScratch,
-          touchUiFlashEnabled,
-          touchUiFlashIntensity,
-        );
+        try {
+          drawTouchAimTether(
+            this.resolveGraphicsLike(g),
+            this.touchFingerScratch,
+            touchUiFlashEnabled,
+            touchUiFlashIntensity,
+          );
+        } finally {
+          this.canvas2dTriTarget = null;
+        }
       }
     }
 
@@ -42270,7 +44392,7 @@ export class AshtideScene extends Phaser.Scene {
       this.isMetaPersistenceDisabled() ||
       this.onboardingFlow.isDisabled() ||
       shouldDeferOnboardingBanner(this.bannerTimerMs) ||
-      this.getAshlingDebutPlateBottomY() > 0 ||
+      this.isAshlingDebutBlockingTopSlot() ||
       this.isBossWarningBannerActive()
     ) {
       return false;
@@ -42298,7 +44420,10 @@ export class AshtideScene extends Phaser.Scene {
     return view.bannerVisible || showingConfirm;
   }
 
-  private renderOnboardingHud(g: Phaser.GameObjects.Graphics, hudFastPath: boolean): void {
+  private renderOnboardingHud(
+    g: Phaser.GameObjects.Graphics,
+    hudFastPath = typeof g.fillTriangle === 'function',
+  ): void {
     if (
       this.armoryOpen ||
       this.sim.phase === 'boss_intro' ||
@@ -42341,7 +44466,7 @@ export class AshtideScene extends Phaser.Scene {
     const bossLawBadgeActive = bossBarActive && this.bossLawBadgeVisible;
     const deferBanner =
       shouldDeferOnboardingBanner(this.bannerTimerMs) ||
-      this.getAshlingDebutPlateBottomY() > 0 ||
+      this.isAshlingDebutBlockingTopSlot() ||
       this.isBossWarningBannerActive();
     const showRoadHint =
       hudFastPath &&
@@ -42366,7 +44491,11 @@ export class AshtideScene extends Phaser.Scene {
       cueIn.upgradeHighlightRect = undefined;
       cueIn.deferBanner = deferBanner;
       cueIn.showRoadHint = showRoadHint;
-      drawOnboardingCue(g, cueIn);
+      try {
+        drawOnboardingCue(this.resolveGraphicsLike(g), cueIn);
+      } finally {
+        this.canvas2dTriTarget = null;
+      }
     }
 
     let onboardingBottom = 0;
@@ -43178,8 +45307,7 @@ export class AshtideScene extends Phaser.Scene {
           boltTrailClip,
         );
         if (bolt.travelProgress < 1) {
-          fx.fillStyle(0x0d1015, trailBackAlpha);
-          fillPolyDisk(fx, bolt.headX, bolt.headY, 6.4, 8, boltTrailClip);
+          fillStyledPolyDisk(fx, bolt.headX, bolt.headY, 6.4, 8, 0x0d1015, trailBackAlpha, boltTrailClip, false);
         }
       }
       if (impactBright && bolt.impactAlpha > 0.01) {
@@ -43492,11 +45620,9 @@ export class AshtideScene extends Phaser.Scene {
           );
         }
         if (boltBright && bolt.travelProgress < 1) {
-          fx.fillStyle(drawBoltColor, drawTrailAlpha);
-          fillPolyDisk(fx, bolt.headX, bolt.headY, 4.4, 8, boltTrailClip);
+          fillStyledPolyDisk(fx, bolt.headX, bolt.headY, 4.4, 8, drawBoltColor, drawTrailAlpha, boltTrailClip, false);
           if (effFlash > 0 && bolt.coreAlpha > 0.01) {
-            fx.fillStyle(bolt.coreColor, bolt.coreAlpha);
-            fillPolyDisk(fx, bolt.headX, bolt.headY, 2.2, 6, boltTrailClip);
+            fillStyledPolyDisk(fx, bolt.headX, bolt.headY, 2.2, 6, bolt.coreColor, bolt.coreAlpha, boltTrailClip, false);
           }
         }
       }
@@ -44776,7 +46902,7 @@ export class AshtideScene extends Phaser.Scene {
       !this.onboardingFlow ||
       this.onboardingFlow.isDisabled() ||
       shouldDeferOnboardingBanner(this.bannerTimerMs) ||
-      this.getAshlingDebutPlateBottomY() > 0 ||
+      this.isAshlingDebutBlockingTopSlot() ||
       this.isBossWarningBannerActive()
     ) {
       return 0;
@@ -44809,6 +46935,87 @@ export class AshtideScene extends Phaser.Scene {
       bossBarVisible && this.bossLawBadgeVisible,
     );
     return rect.y + rect.h;
+  }
+
+  private syncOnboardingThermalRescueState(): void {
+    if (this.isMetaPersistenceDisabled() || this.onboardingFlow.isDisabled()) {
+      return;
+    }
+    const turret = this.sim.turret;
+    const maxHeat = turret.spec.maxHeat;
+    const heatRatio =
+      Number.isFinite(maxHeat) && maxHeat > 0 ? clamp(turret.heat / maxHeat, 0, 1) : 0;
+    const simThrottle = readOptionalTurretThrottle(turret, this.throttleReadScratch);
+    const tier = simThrottle?.throttleTier ?? 1;
+    const overheated = turret.overheated;
+
+    const debutActive = this.isAshlingDebutBlockingTopSlot();
+    const earlyDebutActive = debutActive && this.ashlingDebutBanner.isEarlyTideActive();
+    // Urgent T2-T3 overheat lockout rescue preempts active R3-A early-tide danger cues
+    // (never T6+ expansion debuts) so new players are never starved of cooldown guidance for 3.6s.
+    const deferForDebut = debutActive && !(earlyDebutActive && overheated && tier > 0);
+    const thermalBannerDeferred =
+      shouldDeferOnboardingBanner(this.bannerTimerMs) ||
+      deferForDebut ||
+      this.isBossWarningBannerActive();
+
+    const triggeredRescue = this.onboardingFlow.recordThermalState(
+      this.sim.tide,
+      heatRatio,
+      overheated,
+      tier,
+      this.sim.phase,
+      thermalBannerDeferred,
+    );
+    if (triggeredRescue) {
+      this.onboardingFunnel.recordThermalRescueShown(this.sessionFunnelElapsedMs);
+      if (earlyDebutActive) {
+        const requeuedId = this.ashlingDebutBanner.preemptEarlyTideBanner();
+        this.hideAshlingDebutLabels();
+        this.bannerSuppressedByDebut = false;
+        if (requeuedId !== null) {
+          const bit = resolveEarlyAshlingDebutMaskBit(this.sim.tide, requeuedId);
+          if (bit !== 0) {
+            this.pendingEarlyDebutFallbackMask |= bit;
+          }
+        }
+      }
+      this.syncDamageNumberTopBound(this.bossBarBoundsApplied);
+    }
+  }
+
+  private hasActiveCombatOnboardingBanner(): boolean {
+    if (
+      this.armoryOpen ||
+      this.isMetaPersistenceDisabled() ||
+      !this.onboardingFlow ||
+      this.onboardingFlow.isDisabled()
+    ) {
+      return false;
+    }
+    const phase = this.sim?.phase;
+    if (
+      phase === undefined ||
+      phase === 'boss_intro' ||
+      phase === 'upgrade' ||
+      phase === 'victory' ||
+      phase === 'defeat'
+    ) {
+      return false;
+    }
+    if (this.onboardingFlow.isThermalRescueActive()) {
+      return true;
+    }
+    const viewIn = this.onboardingViewInputScratch;
+    viewIn.phase = phase;
+    viewIn.isTouchMode = this.touchTracker.isTouchModeActive();
+    viewIn.visualTimeMs = this.visualTimeMs;
+    viewIn.flashEnabled = this.accessibility.flashEnabled;
+    viewIn.flashIntensity = this.accessibility.flashIntensity;
+    viewIn.reducedMotion = this.isReducedMotionActive();
+    const view = this.onboardingFlow.getViewState(viewIn, this.onboardingViewScratch);
+    const confirmAlpha = clamp(Number.isFinite(view.confirmAlpha) ? view.confirmAlpha : 0, 0, 1);
+    return view.bannerVisible || (confirmAlpha > 0.01 && view.confirmText.length > 0);
   }
 
   private computeNonBossBarSafeTopY(
@@ -44865,12 +47072,73 @@ export class AshtideScene extends Phaser.Scene {
     } else if (triggered) {
       this.pendingDebutFallbackKind = '';
     }
+    if (
+      !triggered &&
+      !this.ashlingDebutBanner.getViewState().active &&
+      !this.bossBarBoundsApplied &&
+      this.bossWarningPlateBottomY <= 0 &&
+      !this.hasActiveCombatOnboardingBanner()
+    ) {
+      const currentTide = Math.trunc(this.sim.tide);
+      triggered = this.ashlingDebutBanner.onEarlySpeciesEmerged(
+        this.sim.tide,
+        this.sim.ashers,
+        ASHLING_DEBUT_CLEAR_Y,
+        isStress,
+        reducedMotion,
+      );
+      if (triggered) {
+        const triggeredBit = resolveEarlyAshlingDebutMaskBit(
+          this.sim.tide,
+          this.ashlingDebutBanner.getViewState().ashlingId,
+        );
+        if (triggeredBit !== 0) {
+          this.pendingEarlyDebutFallbackMask &= ~triggeredBit;
+        }
+      } else if (this.pendingEarlyDebutFallbackMask !== 0 && Number.isFinite(currentTide)) {
+        for (let i = 0; i < EARLY_TIDE_ASHLING_DEBUTS.length; i += 1) {
+          const meta = EARLY_TIDE_ASHLING_DEBUTS[i]!;
+          if ((this.pendingEarlyDebutFallbackMask & meta.maskBit) === 0) {
+            continue;
+          }
+          if (currentTide > meta.maxTide) {
+            this.pendingEarlyDebutFallbackMask &= ~meta.maskBit;
+            continue;
+          }
+          if (currentTide < meta.minTide) {
+            continue;
+          }
+          this.pendingEarlyDebutFallbackMask &= ~meta.maskBit;
+          triggered = this.ashlingDebutBanner.onEarlySpeciesEngaged(
+            this.sim.tide,
+            meta.ashlingId,
+            isStress,
+            reducedMotion,
+          );
+          if (triggered) {
+            break;
+          }
+        }
+      }
+      if (triggered) {
+        const shownId = this.ashlingDebutBanner.getViewState().ashlingId;
+        const reportedBit = resolveEarlyAshlingDebutMaskBit(this.sim.tide, shownId);
+        if (reportedBit !== 0 && (this.funnelEarlyDangerCueReportedMask & reportedBit) === 0) {
+          this.funnelEarlyDangerCueReportedMask |= reportedBit;
+          this.onboardingFunnel.onEarlyDangerCueShown(
+            shownId,
+            this.sim.tide,
+            this.sessionFunnelElapsedMs,
+          );
+        }
+      }
+    }
     if (triggered) {
       this.syncDamageNumberTopBound(this.bossBarBoundsApplied);
     }
   }
 
-  private getAshlingDebutPlateBottomY(): number {
+  private isAshlingDebutBlockingTopSlot(): boolean {
     const phase = this.sim?.phase;
     if (
       phase === undefined ||
@@ -44881,10 +47149,17 @@ export class AshtideScene extends Phaser.Scene {
       this.bossBarBoundsApplied ||
       this.bossWarningPlateBottomY > 0
     ) {
+      return false;
+    }
+    return this.ashlingDebutBanner.getViewState().active;
+  }
+
+  private getAshlingDebutPlateBottomY(): number {
+    if (!this.isAshlingDebutBlockingTopSlot()) {
       return 0;
     }
     const view = this.ashlingDebutBanner.getViewState();
-    if (!view.active || view.alpha <= 0.01) {
+    if (view.alpha <= 0.01) {
       return 0;
     }
     return Math.max(120, Math.ceil(view.plateY + view.plateHeight));
@@ -45096,6 +47371,9 @@ export class AshtideScene extends Phaser.Scene {
       ext.halfWidth = visualRadius * 1.14;
       ext.topExtent = visualRadius * 1.06;
       ext.bottomExtent = visualRadius * (form === 3 ? 1.38 : 1.3);
+      if ((boss.shield ?? 0) > 0) {
+        ext.bottomExtent = Math.max(ext.bottomExtent, visualRadius * 1.08 + 11);
+      }
     } else if (isAshencrown) {
       const ringExt = form >= 2 ? visualRadius + 18 : visualRadius + 14;
       ext.halfWidth = Math.max(visualRadius * 1.14, ringExt);
@@ -47033,6 +49311,7 @@ export class AshtideScene extends Phaser.Scene {
   private computeAccessibilityPillsKey(): number {
     const touchBit = this.touchTracker.isTouchModeActive() ? 1 : 0;
     const audioMuted = this.audioMuted ? 1 : 0;
+    const bgmMutedOnly = !this.audioMuted && (!this.musicEnabled || this.musicVolume <= 0) ? 1 : 0;
     const shakeTier = this.resolveAccessibilityTier(
       this.accessibility.shakeEnabled,
       this.accessibility.shakeIntensity,
@@ -47041,7 +49320,7 @@ export class AshtideScene extends Phaser.Scene {
       this.accessibility.flashEnabled,
       this.accessibility.flashIntensity,
     );
-    return (touchBit << 5) | (audioMuted << 4) | (shakeTier << 2) | flashTier;
+    return (bgmMutedOnly << 6) | (touchBit << 5) | (audioMuted << 4) | (shakeTier << 2) | flashTier;
   }
 
   private syncAccessibilityIconPills(): void {
@@ -47061,6 +49340,7 @@ export class AshtideScene extends Phaser.Scene {
   private drawAccessibilityIconPills(g: Phaser.GameObjects.Graphics): void {
     const isTouchMode = this.touchTracker.isTouchModeActive();
     const audioMuted = this.audioMuted;
+    const bgmMutedOnly = !audioMuted && (!this.musicEnabled || this.musicVolume <= 0);
     const shakeTier = this.resolveAccessibilityTier(
       this.accessibility.shakeEnabled,
       this.accessibility.shakeIntensity,
@@ -47078,7 +49358,7 @@ export class AshtideScene extends Phaser.Scene {
     const audioIconColor = audioMuted ? 0x8490a3 : 0xf4efe6;
     g.fillStyle(0x181c23, 0.94);
     fillPolyRoundedRect(g, ax, ay, aw, ah, 6);
-    g.lineStyle(1.2, audioMuted ? 0x606c80 : 0x6a7380, 1);
+    g.lineStyle(1.2, audioMuted ? 0x606c80 : bgmMutedOnly ? 0x9c7440 : 0x6a7380, 1);
     strokePolyRoundedRect(g, ax, ay, aw, ah, 6);
 
     const acx = isTouchMode ? ax + aw * 0.5 - 1.5 : ax + 12.5;
@@ -47096,8 +49376,12 @@ export class AshtideScene extends Phaser.Scene {
     if (!audioMuted) {
       g.lineStyle(1.5, audioIconColor, 0.92);
       strokePolyArc(g, acx + 2.5, acy, 4.3, -Math.PI * 0.32, Math.PI * 0.32, 6);
-      g.lineStyle(1.4, audioIconColor, 0.72);
+      g.lineStyle(1.4, bgmMutedOnly ? 0x8490a3 : audioIconColor, bgmMutedOnly ? 0.38 : 0.72);
       strokePolyArc(g, acx + 2.5, acy, 7.2, -Math.PI * 0.34, Math.PI * 0.34, 6);
+      if (bgmMutedOnly) {
+        g.fillStyle(0xf2a649, 0.96);
+        fillPolyDisk(g, ax + aw - 5.5, ay + 5.5, 2.2, 8);
+      }
     } else {
       g.lineStyle(1.8, 0xf25c2a, 0.95);
       g.beginPath();
@@ -47258,7 +49542,7 @@ export class AshtideScene extends Phaser.Scene {
     h: number,
     chamfer: number,
     rarity: VisualCardRarity,
-    hasSynergy: boolean,
+    hasBuildLinkBadge: boolean,
     out: MutableUpgradeCardHeaderMetrics,
   ): void {
     const c = clamp(Number.isFinite(chamfer) ? chamfer : UPGRADE_CARD_CHAMFER, 0, Math.min(w, h) * 0.35);
@@ -47316,7 +49600,7 @@ export class AshtideScene extends Phaser.Scene {
     if (rarityPillW >= 18 && pillH >= 8) {
       out.rarityPillW = rarityPillW;
       out.rarityPillX = pillRightEdge - rarityPillW;
-      if (hasSynergy) {
+      if (hasBuildLinkBadge) {
         const synRightEdge = out.rarityPillX - 6;
         const availSynW = synRightEdge - pillLeftLimit;
         const synPillW = Math.min(clamp(w * 0.14, 38, 68), Math.max(0, availSynW));
@@ -47463,14 +49747,26 @@ export class AshtideScene extends Phaser.Scene {
     this.lastSettlementRecapFatalAttackKind = fp.fatalAttackKind;
   }
 
-  private resetUpgradeOverlayCache(): void {
-    this.touchUpgradeDetailIndex = -1;
+  private resetUpgradeOverlayCache(preserveTouchDetail = false): void {
+    if (!preserveTouchDetail) {
+      this.touchUpgradeDetailIndex = -1;
+    }
     this.upgradeDetailAppliedText = '';
     this.upgradeDetailAppliedCompact = null;
     for (let i = 0; i < this._upgradeCardSlots.length; i += 1) {
       const slot = this._upgradeCardSlots[i]!;
       slot.summaryAppliedText = '';
       slot.summaryAppliedCompact = null;
+    }
+    if (this.upgradeSummaryCacheDirty) {
+      for (let i = 0; i < this._upgradeCardSlots.length; i += 1) {
+        const slot = this._upgradeCardSlots[i]!;
+        slot.summaryLayoutText = '';
+        slot.summaryLayoutCompact = null;
+        slot.summaryLayoutAvailH = -1;
+        slot.summaryLayoutTextRes = -1;
+      }
+      this.upgradeSummaryCacheDirty = false;
     }
     if (!this.lastUpgradeOverlayValid) {
       return;
@@ -47487,6 +49783,8 @@ export class AshtideScene extends Phaser.Scene {
     this.lastUpgradeOverlayFlashKey = -1;
     this.lastUpgradeOverlayAppliedCount = -1;
     this.lastUpgradeOverlayLastAppliedId = '';
+    this.lastUpgradeOverlaySynergyMask = -1;
+    this.lastUpgradeOverlaySameArchMask = -1;
     this.lastUpgradeOverlayRelicSheenTick = -1;
     this.lastUpgradeOverlayObBannerVisible = false;
     this.lastUpgradeOverlayObShowingConfirm = false;
@@ -47547,6 +49845,8 @@ export class AshtideScene extends Phaser.Scene {
     const isTouchMode = this.touchTracker.isTouchModeActive();
 
     if (this.armoryOpen) {
+      this.lastHoveredCardAudioIndex = -1;
+      this.keyboardFocusedUpgradeIndex = -1;
       this.resetUpgradeOverlayCache();
       this.invalidateSettlementOverlayCacheIfDirty();
       const showcaseOpen = this.turretShowcase.isOpen();
@@ -47659,7 +49959,7 @@ export class AshtideScene extends Phaser.Scene {
       this.hideClimaxBannerLabels();
       const choices = this.sim.upgradeChoices;
       const displayCount = Math.min(UPGRADE_CARD_COUNT, choices.length);
-      const hovered = isTouchMode ? -1 : this.hitTestUpgradeCard(this.aimX, this.aimY);
+      const hovered = this.resolveActiveHoveredUpgradeIndex(displayCount, isTouchMode);
       const locked = this.upgradeInputLockMs > 0 ? 1 : 0;
       const uiFlashIntensity = this.getEffectiveUiFlashIntensity();
       const uiFlashEnabled = uiFlashIntensity > 0;
@@ -47731,6 +50031,32 @@ export class AshtideScene extends Phaser.Scene {
         appliedCount > 0 ? (this.sim.appliedUpgrades[appliedCount - 1] ?? '') : '';
       const pressedCardIdx =
         isTouchMode && this.upgradeInputLockMs <= 0 ? this.touchUpgradePressedCardIdx : -1;
+      let synergyMask = 0;
+      let sameArchMask = 0;
+      const onboardingT3SameArchEnabled =
+        !isFieldTuningDraft &&
+        this.sim.tide === 3 &&
+        isOnboardingT3DraftActiveSim(this.sim);
+      if (!isFieldTuningDraft) {
+        for (let i = 0; i < displayCount; i += 1) {
+          const c = choices[i];
+          if (!c || c.kind === 'field_tuning') {
+            continue;
+          }
+          if (hasActiveSynergyPartner(c.id, this.sim.appliedUpgrades)) {
+            synergyMask |= 1 << i;
+          } else if (
+            onboardingT3SameArchEnabled &&
+            hasActiveSameArchetypePartner(
+              c.id,
+              this.resolveUpgradeChoiceArchetype(c, false),
+              this.sim.appliedUpgrades,
+            )
+          ) {
+            sameArchMask |= 1 << i;
+          }
+        }
+      }
 
       let matchesCache =
         this.lastOverlayHadGraphics &&
@@ -47746,6 +50072,8 @@ export class AshtideScene extends Phaser.Scene {
         this.lastUpgradeOverlayFlashKey === flashKey &&
         this.lastUpgradeOverlayAppliedCount === appliedCount &&
         this.lastUpgradeOverlayLastAppliedId === lastAppliedId &&
+        this.lastUpgradeOverlaySynergyMask === synergyMask &&
+        this.lastUpgradeOverlaySameArchMask === sameArchMask &&
         this.lastUpgradeOverlayRelicSheenTick === relicSheenTick &&
         this.lastUpgradeOverlayObBannerVisible === obBannerVisible &&
         this.lastUpgradeOverlayObShowingConfirm === obShowingConfirm &&
@@ -47801,6 +50129,8 @@ export class AshtideScene extends Phaser.Scene {
       this.lastUpgradeOverlayFlashKey = flashKey;
       this.lastUpgradeOverlayAppliedCount = appliedCount;
       this.lastUpgradeOverlayLastAppliedId = lastAppliedId;
+      this.lastUpgradeOverlaySynergyMask = synergyMask;
+      this.lastUpgradeOverlaySameArchMask = sameArchMask;
       this.lastUpgradeOverlayRelicSheenTick = relicSheenTick;
       this.lastUpgradeOverlayObBannerVisible = obBannerVisible;
       this.lastUpgradeOverlayObShowingConfirm = obShowingConfirm;
@@ -47818,6 +50148,8 @@ export class AshtideScene extends Phaser.Scene {
       return;
     }
 
+    this.lastHoveredCardAudioIndex = -1;
+    this.keyboardFocusedUpgradeIndex = -1;
     this.resetUpgradeOverlayCache();
     this.hideUpgradeOverlayTexts();
 
@@ -47923,7 +50255,7 @@ export class AshtideScene extends Phaser.Scene {
         if (isClimaxAct3Active) {
           if (this.lastSettlementViewRef !== null) {
             g.clear();
-            this.renderEndOverlay(g, this.lastSettlementViewRef, saveFailed);
+            this.renderEndOverlay(g, this.lastSettlementViewRef, saveFailed, pressedSettlementTargetId);
             return;
           }
         } else {
@@ -47931,15 +50263,9 @@ export class AshtideScene extends Phaser.Scene {
         }
       }
 
-      const rawRoll = computeSettlementRollDisplay(
-        settlement,
-        finalTide,
-        finalKills,
-        this.settlementRollMs,
-        SETTLEMENT_ROLL_DURATION_MS,
-      );
-      const fastRollMatch =
+      const canCheckFastRoll =
         this.lastOverlayHadGraphics &&
+        this.lastSettlementViewRef !== null &&
         recapFingerprintMatch &&
         this.lastSettlementPhase === this.sim.phase &&
         this.lastSettlementStressMode === isMetaDisabled &&
@@ -47950,23 +50276,78 @@ export class AshtideScene extends Phaser.Scene {
         this.lastSettlementTouchMode === isTouchMode &&
         this.lastSettlementClimaxVictory === isClimaxVictory &&
         this.lastSettlementPressedTargetId === pressedSettlementTargetId &&
-        this.lastSettlementRollComplete === rawRoll.complete &&
-        this.lastSettlementRollTide === rawRoll.tideReached &&
-        this.lastSettlementRollKills === rawRoll.kills &&
-        this.lastSettlementRollAshEarned === rawRoll.ashEarned &&
-        (isMetaDisabled ||
-          (settlement !== null &&
-            this.lastSettlementViewRef !== null &&
-            this.lastSettlementViewRef.roll.targetAshBalance === rawRoll.targetAshBalance)) &&
-        this.lastSettlementRollAshBalance === rawRoll.ashBalance &&
         this.lastSettlementScrap === scrap &&
         this.lastSettlementScore === score &&
         this.lastSettlementElapsedTenths === elapsedTenths;
+      let fastRollMatch = false;
+      if (canCheckFastRoll) {
+        const cachedRoll = this.lastSettlementViewRef!.roll;
+        const safeDuration = SETTLEMENT_ROLL_DURATION_MS;
+        const rawElapsed = this.settlementRollMs;
+        const safeElapsed =
+          rawElapsed === Number.POSITIVE_INFINITY
+            ? safeDuration
+            : Number.isFinite(rawElapsed)
+              ? Math.min(safeDuration, Math.max(0, rawElapsed))
+              : 0;
+        const linearProgress =
+          safeDuration <= 0 ? 1 : Math.min(1, safeElapsed / safeDuration);
+        const rollComplete = safeDuration <= 0 || safeElapsed >= safeDuration;
+        const inv = 1 - linearProgress;
+        const easedProgress = rollComplete ? 1 : 1 - inv * inv;
+
+        const targetTide = Number.isFinite(finalTide)
+          ? Math.max(0, Math.round(finalTide))
+          : settlement !== null && Number.isFinite(settlement.finalTide)
+            ? Math.max(0, Math.round(settlement.finalTide))
+            : 0;
+        const targetKills = Number.isFinite(finalKills)
+          ? Math.max(0, Math.round(finalKills))
+          : settlement !== null && Number.isFinite(settlement.kills)
+            ? Math.max(0, Math.round(settlement.kills))
+            : 0;
+        const targetAshEarned =
+          settlement !== null && Number.isFinite(settlement.totalAshEarned)
+            ? Math.max(0, Math.round(settlement.totalAshEarned))
+            : 0;
+        const rollTide =
+          rollComplete || targetTide === 0
+            ? targetTide
+            : Math.min(targetTide, Math.floor(targetTide * easedProgress));
+        const rollKills =
+          rollComplete || targetKills === 0
+            ? targetKills
+            : Math.min(targetKills, Math.floor(targetKills * easedProgress));
+        const rollAshEarned =
+          rollComplete || targetAshEarned === 0
+            ? targetAshEarned
+            : Math.min(targetAshEarned, Math.floor(targetAshEarned * easedProgress));
+        const prevAsh = cachedRoll.previousAshBalance;
+        const targetAsh = cachedRoll.targetAshBalance;
+        let rollAshBalance: number;
+        if (rollComplete || prevAsh === targetAsh) {
+          rollAshBalance = targetAsh;
+        } else {
+          const delta = targetAsh - prevAsh;
+          const raw = prevAsh + delta * easedProgress;
+          rollAshBalance =
+            delta >= 0 ? Math.min(targetAsh, Math.floor(raw)) : Math.max(targetAsh, Math.ceil(raw));
+        }
+        fastRollMatch =
+          cachedRoll.targetTideReached === targetTide &&
+          cachedRoll.targetKills === targetKills &&
+          cachedRoll.targetAshEarned === targetAshEarned &&
+          this.lastSettlementRollComplete === rollComplete &&
+          this.lastSettlementRollTide === rollTide &&
+          this.lastSettlementRollKills === rollKills &&
+          this.lastSettlementRollAshEarned === rollAshEarned &&
+          this.lastSettlementRollAshBalance === rollAshBalance;
+      }
       if (fastRollMatch) {
         if (isClimaxAct3Active) {
           if (this.lastSettlementViewRef !== null) {
             g.clear();
-            this.renderEndOverlay(g, this.lastSettlementViewRef, saveFailed);
+            this.renderEndOverlay(g, this.lastSettlementViewRef, saveFailed, pressedSettlementTargetId);
             return;
           }
         } else {
@@ -48001,8 +50382,14 @@ export class AshtideScene extends Phaser.Scene {
       });
       const roll = view.roll;
       const hasNewBest = !isMetaDisabled && view.newBestBadgeText.length > 0 ? 1 : 0;
+      const rawFirstSupply = view.settlement?.firstDefeatSupplyAsh;
+      const hasFirstDefeatSupply =
+        !isMetaDisabled &&
+        rawFirstSupply !== undefined &&
+        Number.isFinite(rawFirstSupply) &&
+        Math.round(rawFirstSupply) > 0;
       const progressPct = Math.round(view.unlockProgressRatio * 100);
-      const endKey = `${this.sim.phase}|${isMetaDisabled ? 1 : 0}|${view.isClimaxVictory ? 1 : 0}|${roll.tideReached}|${roll.kills}|${roll.ashEarned}|${roll.ashBalance}|${roll.complete ? 1 : 0}|${scrap}|${score}|${elapsedTenths}|${hasNewBest}|${view.ashBreakdownText}|${view.unlockTeaserText}|${view.hasAffordableUnlock ? 1 : 0}|${progressPct}|${flashKey}|${saveFailed ? 1 : 0}|${isTouchMode ? 1 : 0}|${pressedSettlementTargetId ?? ''}|${view.recap?.visible ? 1 : 0}|${view.recap?.headlineTone ?? ''}|${view.recap?.headlineText ?? ''}|${view.recap?.buildLineText ?? ''}`;
+      const endKey = `${this.sim.phase}|${isMetaDisabled ? 1 : 0}|${view.isClimaxVictory ? 1 : 0}|${roll.tideReached}|${roll.kills}|${roll.ashEarned}|${roll.ashBalance}|${roll.complete ? 1 : 0}|${scrap}|${score}|${elapsedTenths}|${hasNewBest}|${hasFirstDefeatSupply ? 1 : 0}|${view.ashBreakdownText}|${view.unlockTeaserText}|${view.hasAffordableUnlock ? 1 : 0}|${progressPct}|${flashKey}|${saveFailed ? 1 : 0}|${isTouchMode ? 1 : 0}|${pressedSettlementTargetId ?? ''}|${view.recap?.visible ? 1 : 0}|${view.recap?.headlineTone ?? ''}|${view.recap?.headlineText ?? ''}|${view.recap?.buildLineText ?? ''}`;
       if (!isClimaxAct3Active && this.lastOverlayHadGraphics && endKey === this.lastEndOverlayKey) {
         this.syncSettlementOverlayCache(
           isMetaDisabled,
@@ -48084,12 +50471,15 @@ export class AshtideScene extends Phaser.Scene {
     this.upgradeSubHint.setAlpha(this.upgradeInputLockMs > 0 ? 0.55 : 0.95);
     this.upgradeSubHint.setVisible(true);
 
-    this.hoveredUpgradeIndex = isTouchMode ? -1 : this.hitTestUpgradeCard(this.aimX, this.aimY);
-    const activeHighlightIdx = isTouchMode
-      ? this.upgradeInputLockMs <= 0
-        ? this.touchUpgradePressedCardIdx
-        : -1
-      : this.hoveredUpgradeIndex;
+    this.hoveredUpgradeIndex = this.resolveActiveHoveredUpgradeIndex(displayCount, isTouchMode);
+    const hasKeyboardFocus =
+      this.keyboardFocusedUpgradeIndex >= 0 && this.keyboardFocusedUpgradeIndex < displayCount;
+    const activeHighlightIdx =
+      isTouchMode && !hasKeyboardFocus
+        ? this.upgradeInputLockMs <= 0
+          ? this.touchUpgradePressedCardIdx
+          : -1
+        : this.hoveredUpgradeIndex;
     const detailIdx = this.resolveUpgradeDetailIndex(
       displayCount,
       this.hoveredUpgradeIndex,
@@ -48111,6 +50501,7 @@ export class AshtideScene extends Phaser.Scene {
         slot.badgeText.setVisible(false);
         slot.categoryText.setVisible(false);
         slot.rarityText.setVisible(false);
+        slot.synergyText.setAlpha(1);
         slot.synergyText.setVisible(false);
         slot.titleText.setVisible(false);
         slot.oneLinerText.setVisible(false);
@@ -48131,6 +50522,13 @@ export class AshtideScene extends Phaser.Scene {
         !choiceIsFieldTuning && visualMeta !== undefined ? visualMeta.cardSummary : choice.summary;
       const hasSynergy =
         !choiceIsFieldTuning && hasActiveSynergyPartner(choice.id, this.sim.appliedUpgrades);
+      const hasSameArchetype =
+        !choiceIsFieldTuning &&
+        !hasSynergy &&
+        this.sim.tide === 3 &&
+        isOnboardingT3DraftActiveSim(this.sim) &&
+        hasActiveSameArchetypePartner(choice.id, archetype, this.sim.appliedUpgrades);
+      const hasBuildLinkBadge = hasSynergy || hasSameArchetype;
 
       if (slot.styledCompact !== layout.compact) {
         slot.badgeText.setFontSize(layout.badgeFontSize);
@@ -48162,6 +50560,7 @@ export class AshtideScene extends Phaser.Scene {
       chrome.isHovered = isHovered;
       chrome.isFieldTuning = choiceIsFieldTuning;
       chrome.hasSynergy = hasSynergy;
+      chrome.hasSameArchetype = hasSameArchetype;
       chrome.flashEnabled = flashEnabled;
       chrome.flashIntensity = flashIntensity;
       chrome.visualTimeMs = this.visualTimeMs;
@@ -48188,7 +50587,7 @@ export class AshtideScene extends Phaser.Scene {
         layout.cardH,
         UPGRADE_CARD_CHAMFER,
         rarity,
-        hasSynergy,
+        hasBuildLinkBadge,
         metrics,
       );
 
@@ -48234,14 +50633,16 @@ export class AshtideScene extends Phaser.Scene {
         slot.rarityText.setVisible(false);
       }
 
-      if (hasSynergy && metrics.synPillW >= 24) {
-        // Offset slightly right of the interlocking diamond link glyph at synPillX + 10
+      if (hasBuildLinkBadge && metrics.synPillW >= 24) {
+        // Offset slightly right of the diamond glyph at synPillX + 10
         const synTextCx = metrics.synPillX + 14 + (metrics.synPillW - 16) * 0.5;
         slot.synergyText.setPosition(synTextCx, metrics.headerCy);
-        this.setTextIfChanged(slot.synergyText, '协同');
+        this.setTextIfChanged(slot.synergyText, hasSynergy ? '协同' : '同系');
         this.setColorIfChanged(slot.synergyText, archStyle.textCss);
+        slot.synergyText.setAlpha(hasSynergy ? 1 : 0.82);
         slot.synergyText.setVisible(true);
       } else {
+        slot.synergyText.setAlpha(1);
         slot.synergyText.setVisible(false);
       }
 
@@ -48254,15 +50655,17 @@ export class AshtideScene extends Phaser.Scene {
       slot.oneLinerText.setVisible(false);
 
       slot.summaryText.setPosition(bodyTextX, cardY + summaryOffsetY);
+      const availSummaryH = Math.max(
+        36,
+        layout.cardH - layout.safeBottomInset - summaryOffsetY,
+      );
       if (
         slot.summaryAppliedText !== cardFaceSummary ||
         slot.summaryAppliedCompact !== layout.compact ||
+        slot.summaryLayoutAvailH !== availSummaryH ||
+        slot.summaryLayoutTextRes !== this.textResolution ||
         slot.summaryText.text !== cardFaceSummary
       ) {
-        const availSummaryH = Math.max(
-          36,
-          layout.cardH - layout.safeBottomInset - summaryOffsetY,
-        );
         // Estimate realistic CJK Canvas wrapped height (1.32x fontSize per line + lineSpacing);
         // all 30 real cards use <= 2-line cardSummary at crisp 14px/13px harmonious with the title.
         let summaryWidthUnits = 0;
@@ -48354,6 +50757,13 @@ export class AshtideScene extends Phaser.Scene {
         }
         slot.summaryAppliedText = cardFaceSummary;
         slot.summaryAppliedCompact = layout.compact;
+        slot.summaryLayoutText = cardFaceSummary;
+        slot.summaryLayoutCompact = layout.compact;
+        slot.summaryLayoutAvailH = availSummaryH;
+        slot.summaryLayoutTextRes = this.textResolution;
+        slot.summaryLayoutFs = targetSummaryFs;
+        slot.summaryLayoutLs = targetSummaryLs;
+        this.upgradeSummaryCacheDirty = true;
       }
       this.setColorIfChanged(slot.summaryText, isHovered ? '#f1f5f9' : '#dce4ee');
       slot.summaryText.setVisible(true);
@@ -48562,7 +50972,11 @@ export class AshtideScene extends Phaser.Scene {
         } else {
           cueIn.upgradeHighlightRect = undefined;
         }
-        drawOnboardingCue(g, cueIn);
+        try {
+          drawOnboardingCue(this.resolveGraphicsLike(g), cueIn);
+        } finally {
+          this.canvas2dTriTarget = null;
+        }
       }
     }
   }
@@ -48845,7 +51259,15 @@ export class AshtideScene extends Phaser.Scene {
       this.settlementBreakdownLabel.setAlpha(fadeAlpha).setVisible(true);
     } else if (!isMetaDisabled && view.ashBreakdownText.length > 0) {
       this.setTextIfChanged(this.settlementBreakdownLabel, view.ashBreakdownText);
-      this.setColorIfChanged(this.settlementBreakdownLabel, '#cbd5e1');
+      const rawFirstSupply = view.settlement?.firstDefeatSupplyAsh;
+      const hasFirstDefeatSupply =
+        rawFirstSupply !== undefined &&
+        Number.isFinite(rawFirstSupply) &&
+        Math.round(rawFirstSupply) > 0;
+      this.setColorIfChanged(
+        this.settlementBreakdownLabel,
+        hasFirstDefeatSupply ? '#fde68a' : '#cbd5e1',
+      );
       this.settlementBreakdownLabel.setAlpha(fadeAlpha).setVisible(true);
     } else {
       this.settlementBreakdownLabel.setVisible(false);
@@ -48962,7 +51384,20 @@ export class AshtideScene extends Phaser.Scene {
     this.hasSettledCurrentRun = true;
     this.settlementRollTickMs = 0;
     this.settlementRollChimePlayed = false;
-    this.lastRunSettlement = this.getMetaStore().settleRun(summary);
+    const store = this.getMetaStore();
+    this.lastRunSettlement = store.settleRun(summary, {
+      enableFirstDefeatSupply: true,
+    });
+    const stripCount = store.getFirstDefeatSupplyStripCount();
+    this.settledSupplyStripCount = stripCount;
+    if (
+      this.pendingFunnelFirstDefeatSupplyAsh === 0 &&
+      this.lastRunSettlement.firstDefeatSupplyAsh !== undefined &&
+      this.lastRunSettlement.firstDefeatSupplyAsh > 0
+    ) {
+      this.pendingFunnelFirstDefeatSupplyAsh = this.lastRunSettlement.firstDefeatSupplyAsh;
+      this.pendingFunnelSupplyStripBaseline = stripCount;
+    }
     this.pendingRunStartLoadoutChanges = this.pendingRunStartLoadoutChanges.filter(
       (entry) => !(entry.kind === 'upgrade_bonus' && entry.id === 'ash_salvage'),
     );
@@ -49261,30 +51696,45 @@ export class AshtideScene extends Phaser.Scene {
     const keyCodes = Phaser.Input.Keyboard.KeyCodes as Partial<
       typeof Phaser.Input.Keyboard.KeyCodes
     >;
-    const bindings: ReadonlyArray<{ readonly code: number; readonly delta: -1 | 1 }> = [
-      { code: keyCodes.LEFT ?? 37, delta: -1 },
-      { code: keyCodes.RIGHT ?? 39, delta: 1 },
+    const bindings: ReadonlyArray<{
+      readonly code: number;
+      readonly delta: -1 | 1;
+      readonly preventDefaultInUpgrade?: boolean;
+    }> = [
+      { code: keyCodes.LEFT ?? 37, delta: -1, preventDefaultInUpgrade: true },
+      { code: keyCodes.RIGHT ?? 39, delta: 1, preventDefaultInUpgrade: true },
       { code: keyCodes.A ?? 65, delta: -1 },
       { code: keyCodes.D ?? 68, delta: 1 },
     ];
     const cleanups: Array<() => void> = [];
     for (let i = 0; i < bindings.length; i += 1) {
       const binding = bindings[i]!;
-      const key = keyboard.addKey(binding.code);
+      const key = keyboard.addKey(binding.code, false);
       if (!key || typeof key.on !== 'function') {
         continue;
       }
-      const onShowcaseStepKeyDown = (_key?: unknown, event?: { readonly repeat?: boolean }): void => {
-        if (
-          event?.repeat === true ||
-          !this.armoryOpen ||
-          !this.turretShowcase.isOpen() ||
-          this.armoryInputLockMs > 0
-        ) {
+      const onShowcaseStepKeyDown = (
+        _key?: unknown,
+        event?: { readonly repeat?: boolean; readonly preventDefault?: () => void },
+      ): void => {
+        if (event?.repeat === true) {
           return;
         }
-        this.soundEngine.unlock();
-        this.stepTurretShowcase(binding.delta);
+        if (this.armoryOpen) {
+          if (!this.turretShowcase.isOpen() || this.armoryInputLockMs > 0) {
+            return;
+          }
+          this.unlockAudioIfUnmuted();
+          this.stepTurretShowcase(binding.delta);
+          return;
+        }
+        if (this.sim?.phase === 'upgrade') {
+          if (binding.preventDefaultInUpgrade) {
+            event?.preventDefault?.();
+          }
+          this.unlockAudioIfUnmuted();
+          this.moveUpgradeKeyboardFocus(binding.delta);
+        }
       };
       key.on('down', onShowcaseStepKeyDown);
       cleanups.push(() => {
@@ -49374,6 +51824,7 @@ export class AshtideScene extends Phaser.Scene {
     if (this.stressTargetCount > 0 || this.isDevJumpMode()) {
       return;
     }
+    const wasShowcaseOpen = this.turretShowcase.isOpen();
     this.touchArmoryDownPointerId = null;
     this.touchArmoryDownTargetId = null;
     this.touchArmoryPressedTargetId = null;
@@ -49403,6 +51854,9 @@ export class AshtideScene extends Phaser.Scene {
       coolRateBonusRatio,
     });
     this.resetArmoryOverlayCache();
+    if (!wasShowcaseOpen && this.turretShowcase.isOpen()) {
+      this.soundEngine.playArmoryAction('showcase_open');
+    }
   }
 
   private stepTurretShowcase(delta: -1 | 1): void {
@@ -49598,6 +52052,12 @@ export class AshtideScene extends Phaser.Scene {
         const res = store.purchaseTurret(turretId);
         const isMidRun = this.canResumeMidRunFromArmory();
         if (res.ok) {
+          this.onboardingFunnel.onArmoryPurchase(
+            this.sessionFunnelElapsedMs,
+            'turret',
+            turretId,
+            res.costSpent,
+          );
           this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
           this.recordPendingRunStartLoadoutChange({
             kind: 'unlock_turret',
@@ -49643,6 +52103,7 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private closeTurretShowcase(): void {
+    const wasShowcaseOpen = this.turretShowcase.isOpen();
     this.touchArmoryDownPointerId = null;
     this.touchArmoryDownTargetId = null;
     this.touchArmoryPressedTargetId = null;
@@ -49676,6 +52137,9 @@ export class AshtideScene extends Phaser.Scene {
     this.hideShowcaseOverlayTexts();
     this.resetShowcaseActionCache();
     this.resetArmoryOverlayCache();
+    if (wasShowcaseOpen) {
+      this.soundEngine.playArmoryAction('showcase_close');
+    }
   }
 
   private openArmoryFromSettlement(): void {
@@ -49748,6 +52212,7 @@ export class AshtideScene extends Phaser.Scene {
     this.hideBossHudLabels();
     this.hideAshlingDebutLabels();
     this.hideOnboardingCueLabels();
+    this.onboardingFlow.resetManualCoolHold();
     this.onboardingHintLabel?.setVisible(false);
     this.overheatReticleLabel?.setVisible(false);
     this.clearShowcaseInsufficientFeedback();
@@ -49759,8 +52224,10 @@ export class AshtideScene extends Phaser.Scene {
     this.resetShowcaseActionCache();
     this.resetArmoryOverlayCache();
     this.resetPausedBackdropCache();
+    const wasOpen = this.armoryOpen;
     this.breachFlashMs = 0;
     this.armoryOpen = true;
+    this.onboardingFunnel.onArmoryOpened(this.sessionFunnelElapsedMs);
     this.armoryInputLockMs = inputLockMs;
     this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
     this.armoryMidRunRestartArmed = false;
@@ -49795,9 +52262,13 @@ export class AshtideScene extends Phaser.Scene {
     this.hitstopController.reset();
     this.cameraShake.reset();
     this.cameras.main.setScroll(0, 0);
+    if (!wasOpen) {
+      this.soundEngine.playArmoryAction('open');
+    }
   }
 
   private closeArmoryResumeRun(fromPointerClick = false): void {
+    const wasOpen = this.armoryOpen;
     this.touchArmoryDownPointerId = null;
     this.touchArmoryDownTargetId = null;
     this.touchArmoryPressedTargetId = null;
@@ -49809,6 +52280,7 @@ export class AshtideScene extends Phaser.Scene {
     this.clearShowcaseSwitchPulse();
     this.turretShowcase.close();
     this.armoryOpen = false;
+    this.onboardingFlow.resetManualCoolHold();
     this.armoryInputLockMs = 0;
     this.armoryLoadoutChanged = false;
     this.armoryMidRunRestartArmed = false;
@@ -49829,6 +52301,9 @@ export class AshtideScene extends Phaser.Scene {
       this.suppressLeftFireUntilRelease = true;
       this.pillPointerCaptured = true;
     }
+    if (wasOpen) {
+      this.soundEngine.playArmoryAction('close');
+    }
   }
 
   private requestArmoryLaunch(fromPointerClick = false, bypassShowcaseAction = false): void {
@@ -49846,6 +52321,7 @@ export class AshtideScene extends Phaser.Scene {
       this.armoryInputLockMs = ARMORY_POINTER_INPUT_LOCK_MS;
       this.armoryNotice = ARMORY_MIDRUN_RESTART_CONFIRM_NOTICE;
       this.resetArmoryOverlayCache();
+      this.soundEngine.playArmoryAction('arm_restart');
       return;
     }
     this.closeArmoryAndLaunch(fromPointerClick);
@@ -49879,6 +52355,7 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private closeArmoryAndLaunch(fromPointerClick = false): void {
+    const wasOpen = this.armoryOpen;
     this.touchArmoryDownPointerId = null;
     this.touchArmoryDownTargetId = null;
     this.touchArmoryPressedTargetId = null;
@@ -49901,6 +52378,9 @@ export class AshtideScene extends Phaser.Scene {
     this.syncA11yToastPosition();
     this.hideArmoryOverlayTexts();
     this.hideShowcaseOverlayTexts();
+    if (wasOpen) {
+      this.soundEngine.playArmoryAction('close');
+    }
     if (fromPointerClick) {
       this.touchTracker.beginModalSession(this.getMonotonicNowMs());
     }
@@ -50057,6 +52537,7 @@ export class AshtideScene extends Phaser.Scene {
           this.clearArmoryLockedPulse();
           this.armoryNotice = ARMORY_DEV_TURRET_OVERRIDE_LOCKED_NOTICE;
           this.resetArmoryOverlayCache();
+          this.soundEngine.playArmoryAction('reject');
           return;
         }
         this.devCardsSelectedTurretId = entry.id;
@@ -50070,6 +52551,7 @@ export class AshtideScene extends Phaser.Scene {
         });
         this.resetArmoryOverlayCache();
         this.resetPausedBackdropCache();
+        this.soundEngine.playArmoryAction('equip');
         this.armoryNotice =
           isMidRun && this.armoryLoadoutChanged
             ? `已装配 ${entry.name} · 新装备/改装将于下局生效 · ${resumePrompt}`
@@ -50087,6 +52569,7 @@ export class AshtideScene extends Phaser.Scene {
         });
         this.resetArmoryOverlayCache();
         this.resetPausedBackdropCache();
+        this.soundEngine.playArmoryAction('equip');
         this.armoryNotice =
           isMidRun && this.armoryLoadoutChanged
             ? `已装配 ${entry.name} · 新装备/改装将于下局生效 · ${resumePrompt}`
@@ -50099,10 +52582,17 @@ export class AshtideScene extends Phaser.Scene {
       this.armoryMidRunRestartArmed = false;
       this.armoryNotice = ARMORY_DEV_CARDS_READONLY_NOTICE;
       this.resetArmoryOverlayCache();
+      this.soundEngine.playArmoryAction('reject');
       return;
     }
     const res = store.purchaseTurret(entry.id);
     if (res.ok) {
+      this.onboardingFunnel.onArmoryPurchase(
+        this.sessionFunnelElapsedMs,
+        'turret',
+        entry.id,
+        res.costSpent,
+      );
       this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
       this.recordPendingRunStartLoadoutChange({
         kind: 'unlock_turret',
@@ -50124,6 +52614,7 @@ export class AshtideScene extends Phaser.Scene {
         this.openTurretShowcase(entry.id, 'unlock');
         return;
       }
+      this.soundEngine.playArmoryAction('equip');
       this.armoryNotice = isMidRun
         ? `已解锁并装配 ${entry.name}（-${res.costSpent} 灰烬）· 新装备/改装将于下局生效`
         : this.formatPostSettlementPurchaseNotice(
@@ -50155,6 +52646,7 @@ export class AshtideScene extends Phaser.Scene {
             label: `${entry.name} · ${entry.subtitle}`,
             shortLabel: entry.name,
           });
+          this.soundEngine.playArmoryAction('equip');
           this.armoryNotice =
             isMidRun && this.armoryLoadoutChanged
               ? `已装配 ${entry.name} · 新装备/改装将于下局生效 · ${resumePrompt}`
@@ -50166,6 +52658,8 @@ export class AshtideScene extends Phaser.Scene {
       this.appendSaveFailureNoticeIfNeeded();
       if (fromPointer) {
         this.openTurretShowcase(entry.id, 'preview');
+      } else {
+        this.soundEngine.playArmoryAction('reject');
       }
       return;
     }
@@ -50220,10 +52714,17 @@ export class AshtideScene extends Phaser.Scene {
       this.armoryMidRunRestartArmed = false;
       this.armoryNotice = ARMORY_DEV_CARDS_READONLY_NOTICE;
       this.resetArmoryOverlayCache();
+      this.soundEngine.playArmoryAction('reject');
       return;
     }
     const res = this.getMetaStore().purchaseCard(entry.id);
     if (res.ok) {
+      this.onboardingFunnel.onArmoryPurchase(
+        this.sessionFunnelElapsedMs,
+        'card',
+        entry.id,
+        res.costSpent,
+      );
       this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
       this.recordPendingRunStartLoadoutChange({
         kind: 'unlock_card',
@@ -50319,6 +52820,7 @@ export class AshtideScene extends Phaser.Scene {
     if (entry.isMaxed || entry.nextCost === null) {
       this.clearArmoryLockedPulse();
       this.armoryNotice = `${entry.name} 已达最高等级`;
+      this.soundEngine.playArmoryAction('reject');
       this.appendSaveFailureNoticeIfNeeded();
       return;
     }
@@ -50326,11 +52828,18 @@ export class AshtideScene extends Phaser.Scene {
       this.armoryMidRunRestartArmed = false;
       this.armoryNotice = ARMORY_DEV_CARDS_READONLY_NOTICE;
       this.resetArmoryOverlayCache();
+      this.soundEngine.playArmoryAction('reject');
       return;
     }
     const isMidRun = this.canResumeMidRunFromArmory();
     const res = this.getMetaStore().purchaseBonus(entry.id);
     if (res.ok) {
+      this.onboardingFunnel.onArmoryPurchase(
+        this.sessionFunnelElapsedMs,
+        'bonus',
+        entry.id,
+        res.costSpent,
+      );
       const nextLevel = res.state.bonusLevels[entry.id];
       const nextTotalText = this.formatBonusValueForTotal(entry, nextLevel * entry.perLevelValue);
       this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
@@ -50355,12 +52864,14 @@ export class AshtideScene extends Phaser.Scene {
     } else if (res.reason === 'max_level') {
       this.clearArmoryLockedPulse();
       this.resetArmoryOverlayCache();
+      this.soundEngine.playArmoryAction('reject');
       this.armoryNotice = `${entry.name} 已达最高等级`;
     } else if (res.reason === 'insufficient_ash') {
       this.resetArmoryOverlayCache();
       const liveCost = getMetaBonusNextCost(entry.id, res.state.bonusLevels[entry.id]);
       if (liveCost === null) {
         this.clearArmoryLockedPulse();
+        this.soundEngine.playArmoryAction('reject');
         this.armoryNotice = `${entry.name} 已达最高等级`;
       } else {
         this.soundEngine.playOverheatLockedClick();

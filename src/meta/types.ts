@@ -85,6 +85,8 @@ export interface RunAshSettlement {
   readonly tideAsh: number;
   readonly killAsh: number;
   readonly victoryBonusAsh: number;
+  /** One-time Run-1 early-defeat top-up ensuring >= 20 Ash so a first Armory upgrade is immediately affordable. */
+  readonly firstDefeatSupplyAsh?: number;
   readonly salvageLevel: number;
   readonly salvageMultiplier: number;
   readonly totalAshEarned: number;
