@@ -2783,7 +2783,11 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         expect(s.worldGfx.strokePathCount).toBe(0);
         const troughTris = s.worldGfx.ops.filter((o) => o.op === 'tri' && o.color === 0x0b0e14);
         const rimTris = s.worldGfx.ops.filter((o) => o.op === 'tri' && o.color === 0x94a3b8);
-        const fillColor = a11y.flashEnabled && a11y.flashIntensity > 0 ? 0xfde047 : 0xd99226;
+        const fillColor = lerpColorMonotonic(
+          0xd99226,
+          0xfde047,
+          a11y.flashEnabled && Number.isFinite(a11y.flashIntensity) ? a11y.flashIntensity : 0,
+        );
         // Isolate arc fill triangles sitting along the prow arc radius (dist from (270, 260) >= r + 10)
         const r = 44;
         const fillTris = s.worldGfx.ops.filter((o) => {
@@ -3821,18 +3825,19 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
           }
 
           if (tc.isIronF1) {
-            const expectedRim = fi > 0 ? 0x7dd3fc : 0x5ea3cc;
+            const expectedHullRim = lerpColorMonotonic(0x5ea3cc, 0x7dd3fc, fi);
+            const expectedCrownRim = fi > 0 ? 0x7dd3fc : 0x5ea3cc;
             // Ironspine F1 hullStroke emits exact 11 fan tris anchored at y=260; crownStroke emits 3 closed 3-edge spikes * 2 tris = 18 tris
             const hullTris = s.worldGfx.ops.filter(
-              (o) => o.op === 'tri' && o.color === expectedRim && o.alpha === 1 && o.y === 260,
+              (o) => o.op === 'tri' && o.color === expectedHullRim && o.alpha === 1 && o.y === 260,
             );
             expect(hullTris.length, `${tc.label} fi=${fi} hullStroke`).toBe(11);
-            expect(blendedContrastRatio(expectedRim, 1, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+            expect(blendedContrastRatio(expectedHullRim, 1, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
             const crownTris = s.worldGfx.ops.filter(
-              (o) => o.op === 'tri' && o.color === expectedRim && Math.abs(o.alpha - 0.85) < 1e-4,
+              (o) => o.op === 'tri' && o.color === expectedCrownRim && Math.abs(o.alpha - 0.85) < 1e-4,
             );
             expect(crownTris.length, `${tc.label} fi=${fi} crownStroke`).toBe(18);
-            expect(blendedContrastRatio(expectedRim, 0.85, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
+            expect(blendedContrastRatio(expectedCrownRim, 0.85, BOSS_ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
             const expectedShieldColor = lerpColorMonotonic(0x5ea3cc, 0x7dd3fc, fi);
             const expectedShieldAlpha = 0.92 + 0.04 * fi;
             const shieldRimTris = s.worldGfx.ops.filter(
@@ -3848,7 +3853,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
           }
 
           if (tc.isVeilF1) {
-            const expectedVisorColor = fi > 0 ? 0xe0f2fe : 0x5ea3cc;
+            const expectedVisorColor = lerpColorMonotonic(0x5ea3cc, 0xe0f2fe, fi);
             const visorTris = s.worldGfx.ops.filter(
               (o) => o.op === 'tri' && o.color === expectedVisorColor && Math.abs(o.alpha - 0.98) < 1e-4,
             );
@@ -20279,7 +20284,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
         });
         const r = computeBossVisualRadius(bf3.radius);
         const furnaceR = r + 5.5;
-        const expectedGoldRim = fi > 0 ? 0xfde047 : 0xdcb93a;
+        const expectedGoldRim = lerpColorMonotonic(0xdcb93a, 0xfde047, fi);
 
         sGl.accessibility = a11y;
         s2d.accessibility = a11y;
@@ -22989,7 +22994,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
               Math.abs(o.alpha - 0.9) < 1e-4 &&
               Math.min(o.y!, o.y1!, o.y2!) > boss.y + 10,
           );
-          const rimColor = v.isCyan ? (fi > 0 ? 0x7dd3fc : 0x5cc2e2) : 0x94a3b8;
+          const rimColor = v.isCyan ? lerpColorMonotonic(0x5cc2e2, 0x7dd3fc, fi) : 0x94a3b8;
           const rimOuterTris = s.worldGfx.ops.filter(
             (o) =>
               o.op === 'tri' &&
@@ -23042,12 +23047,8 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
 
           // >=75% near-break perpendicular tip has dedicated 0x0d1015@0.88 dark backing strictly before foreground tip
           const expectedTipColor = v.isCyan
-            ? fi > 0
-              ? 0xbae6fd
-              : 0x7dd3fc
-            : fi > 0
-              ? 0xfef08a
-              : 0xe5c87b;
+            ? lerpColorMonotonic(0x7dd3fc, 0xbae6fd, fi)
+            : lerpColorMonotonic(0xe5c87b, 0xfef08a, fi);
           const tipTris = s.worldGfx.ops.filter(
             (o) => o.op === 'tri' && o.color === expectedTipColor && (o.y ?? 0) > boss.y + 40,
           );
