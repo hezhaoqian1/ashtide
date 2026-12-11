@@ -581,6 +581,7 @@ export interface ExpansionCardModifiers {
   emberBurnDurationTicks: number;
   emberBurnDps: number;
   emberHoldFireTicks: number;
+  emberOverheatHoldTicks: number;
   globalEmberChargeCount: number;
   /** Bounded (<=16 pairs = 32 ints) flat [volleyId, count] records capping multi-pellet ember plants per volley (zero-GC). */
   emberVolleyPlants: number[];

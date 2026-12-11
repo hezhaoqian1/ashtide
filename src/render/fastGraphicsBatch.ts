@@ -40,6 +40,12 @@ const MAX_SEG_CAPACITY = 262_144;
 const SHRINK_HIGH_WATERMARK_TRIS = 16_384;
 const SHRINK_LOW_USAGE_TRIS = 2_048;
 const SHRINK_RESET_TRIS = 4_096;
+const SHRINK_HIGH_WATERMARK_RUNS = 4_096;
+const SHRINK_LOW_USAGE_RUNS = 512;
+const SHRINK_RESET_RUNS = 1_024;
+const SHRINK_HIGH_WATERMARK_SEGS = 1_024;
+const SHRINK_LOW_USAGE_SEGS = 128;
+const SHRINK_RESET_SEGS = 256;
 const SHRINK_FRAME_THRESHOLD = 120;
 
 const SMALL_MIXED_MIN_TRIS = 16;
@@ -320,6 +326,8 @@ interface FastBatchState {
   canFastWrite: boolean;
 
   lowWatermarkFrames: number;
+  lowRunWatermarkFrames: number;
+  lowSegWatermarkFrames: number;
   destroyed: boolean;
 
   readonly calcMat: ScratchMatrix;
@@ -417,6 +425,8 @@ function createInitialState(): FastBatchState {
     canFastWrite: false,
 
     lowWatermarkFrames: 0,
+    lowRunWatermarkFrames: 0,
+    lowSegWatermarkFrames: 0,
     destroyed: false,
 
     calcMat: { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 },
@@ -1725,6 +1735,40 @@ export function installFastWebGLGraphicsBatch(gfx: unknown): boolean {
       state.lowWatermarkFrames = 0;
     }
 
+    if (state.runCapacity > SHRINK_HIGH_WATERMARK_RUNS) {
+      if (state.runCount < SHRINK_LOW_USAGE_RUNS) {
+        state.lowRunWatermarkFrames += 1;
+        if (state.lowRunWatermarkFrames >= SHRINK_FRAME_THRESHOLD) {
+          state.runTriEnd = new Int32Array(SHRINK_RESET_RUNS);
+          state.runColor = new Uint32Array(SHRINK_RESET_RUNS);
+          state.runAlpha = new Float64Array(SHRINK_RESET_RUNS);
+          state.runCapacity = SHRINK_RESET_RUNS;
+          state.lowRunWatermarkFrames = 0;
+        }
+      } else {
+        state.lowRunWatermarkFrames = 0;
+      }
+    } else {
+      state.lowRunWatermarkFrames = 0;
+    }
+
+    if (state.segCapacity > SHRINK_HIGH_WATERMARK_SEGS) {
+      if (state.segCount < SHRINK_LOW_USAGE_SEGS) {
+        state.lowSegWatermarkFrames += 1;
+        if (state.lowSegWatermarkFrames >= SHRINK_FRAME_THRESHOLD) {
+          state.segKind = new Uint8Array(SHRINK_RESET_SEGS);
+          state.segStart = new Int32Array(SHRINK_RESET_SEGS);
+          state.segEnd = new Int32Array(SHRINK_RESET_SEGS);
+          state.segCapacity = SHRINK_RESET_SEGS;
+          state.lowSegWatermarkFrames = 0;
+        }
+      } else {
+        state.lowSegWatermarkFrames = 0;
+      }
+    } else {
+      state.lowSegWatermarkFrames = 0;
+    }
+
     state.triCount = 0;
     state.runCount = 0;
     state.segCount = 0;
@@ -2518,6 +2562,9 @@ export function installFastWebGLGraphicsBatch(gfx: unknown): boolean {
               materializeRangeAndInvokeWebGL(s, segCount, renderer, legacyCamProxy, parentMatrix);
               break;
             }
+            if (typeof pipelines.preBatch === 'function') {
+              pipelines.preBatch(gfx);
+            }
             activePipeline = nextPipeline;
           }
           emitFastRunRange(
@@ -2529,6 +2576,12 @@ export function installFastWebGLGraphicsBatch(gfx: unknown): boolean {
             combinedAlpha,
           );
         } else {
+          if (activePipeline !== null) {
+            if (typeof pipelines.postBatch === 'function') {
+              pipelines.postBatch(gfx);
+            }
+            activePipeline = null;
+          }
           scratch.length = 0;
           let lastLegacySeg = s;
           for (let k = s; k < segCount; k += 1) {
@@ -2558,6 +2611,12 @@ export function installFastWebGLGraphicsBatch(gfx: unknown): boolean {
         }
       }
     } finally {
+      if (activePipeline !== null) {
+        if (typeof pipelines.postBatch === 'function') {
+          pipelines.postBatch(gfx);
+        }
+        activePipeline = null;
+      }
       legacyCamProxy.matrix = null;
       scratch.length = 0;
       gfx.commandBuffer = prevBuf;
@@ -2709,6 +2768,8 @@ export function installFastWebGLGraphicsBatch(gfx: unknown): boolean {
     state.mustMaterializeWebGL = false;
     state.canFastWrite = false;
     state.lowWatermarkFrames = 0;
+    state.lowRunWatermarkFrames = 0;
+    state.lowSegWatermarkFrames = 0;
     state.legacyCamera.matrix = null;
 
     if (origPreDestroy !== null) {

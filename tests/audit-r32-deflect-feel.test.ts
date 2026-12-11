@@ -8868,6 +8868,88 @@ describe('R32-A Barrier/Aegis Zero-Damage Deflect & Tower-Shield Pierce-Block Co
         expect(massDetEvs, 'Sub-case A3(iv): 30-tick cease-fire mass detonation must emit ember_detonate').toHaveLength(1);
         expect(massDetEvs[0]!.hitCount, 'Sub-case A3(iv): mass detonation must hit its own top-edge pushed-back carrier').toBeGreaterThanOrEqual(1);
         expect(massCarrier.hp, 'Sub-case A3(iv): top-edge pushed-back carrier must take mass detonation damage').toBeLessThan(400);
+
+        // (v) [Audit-eb49793 · P1] Off-corridor top-edge carrier (y=-40, detY + radiusPx <= TOP_ENGAGE_Y=74)
+        // must hit carrier on cease-fire mass detonation WITHOUT wasting a BurnZone slot off-screen!
+        const offCorridorCarrier: Asher = {
+          ...makeSlagAegis(3224, 270, -40, 0, 400),
+          radius: 14,
+          speed: 0,
+          vy: 0,
+          armor: 0,
+          emberChargeCount: 2,
+          emberChargeTicksLeft: 300,
+          emberLastAttachTick: -100,
+        };
+        s.sim.ashers = [offCorridorCarrier];
+        s.sim.burnZones.length = 0;
+        s.sim.expansionMods!.globalEmberChargeCount = 2;
+        s.sim.expansionMods!.emberHoldFireTicks = 29;
+        const evsOffCorridor: SimEvent[] = [];
+        stepTurretPostFireExpansion(
+          s.sim,
+          { aimX: 270, aimY: 400, holdFire: false },
+          false,
+          false,
+          false,
+          evsOffCorridor,
+          {
+            applyDamage: (_state, target, params) => {
+              target.hp = Math.max(0, target.hp - params.rawDamage);
+            },
+          },
+        );
+        expect(offCorridorCarrier.hp, 'Sub-case A3(v): off-corridor carrier still takes mass detonation damage').toBeLessThan(400);
+        expect(s.sim.burnZones.length, 'Sub-case A3(v): off-corridor detonation must NOT waste a burn zone slot above TOP_ENGAGE_Y').toBe(0);
+
+        // (vi) [Audit-eb49793 · P1] 29 ticks of accidental overheat (holdFire:true, overheated:true) followed by 1 tick
+        // of cease-fire right as overheat clears MUST NOT promote to a 1.0x cease-fire burst + burn zone!
+        const promoteCarrier: Asher = {
+          ...makeSlagAegis(3225, 270, 500, 0, 5000),
+          radius: 14,
+          speed: 0,
+          vy: 0,
+          armor: 0,
+          emberChargeCount: 2,
+          emberChargeTicksLeft: 300,
+          emberLastAttachTick: -100,
+        };
+        s.sim.ashers = [promoteCarrier];
+        s.sim.burnZones.length = 0;
+        s.sim.expansionMods!.globalEmberChargeCount = 2;
+        s.sim.expansionMods!.emberHoldFireTicks = 0;
+        s.sim.turret.overheated = true;
+        const evsOhPromote: SimEvent[] = [];
+        for (let t = 0; t < 29; t += 1) {
+          stepTurretPostFireExpansion(
+            s.sim,
+            { aimX: 270, aimY: 500, holdFire: true },
+            false,
+            true,
+            true,
+            evsOhPromote,
+            { applyDamage: () => {} },
+          );
+        }
+        // Tick 30: overheat just cleared while player releases fire for 1 tick -> must NOT promote 29 overheat ticks into a 1.0x cease-fire blast!
+        s.sim.turret.overheated = false;
+        stepTurretPostFireExpansion(
+          s.sim,
+          { aimX: 270, aimY: 500, holdFire: false },
+          false,
+          false,
+          true,
+          evsOhPromote,
+          { applyDamage: () => {} },
+        );
+        const promotedEvs = evsOhPromote.filter(
+          (e): e is Extract<SimEvent, { type: 'ember_detonate' }> => e.type === 'ember_detonate',
+        );
+        expect(
+          promotedEvs.length,
+          'Sub-case A3(vi): 29 accidental overheat ticks + 1 non-overheated cease-fire tick must NOT promote into a 1.0x cease-fire detonation',
+        ).toBe(0);
+        expect(s.sim.burnZones.length).toBe(0);
       }
 
       // Sub-case B: Lethal-hit ember transfer (findEmberTransferTarget) selects nearest neighbor

@@ -34,6 +34,7 @@ export interface BotControllerState {
   aegisTide: number;
   aegisForgedShots: number;
   aegisForgeCooldownUntilTick: number;
+  aegisForgeFlightTicks?: number;
   aegisForgedInTide: number;
   aegisBarrierBudget: number;
   aegisDischargeCooldownUntilTick: number;
@@ -428,6 +429,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       aegisTide: -1,
       aegisForgedShots: 0,
       aegisForgeCooldownUntilTick: -1000,
+      aegisForgeFlightTicks: 0,
       aegisForgedInTide: 0,
       aegisBarrierBudget: 14,
       aegisDischargeCooldownUntilTick: -1000,
@@ -1734,6 +1736,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         }
         controller.aegisForgedShots = 0;
         controller.aegisForgeCooldownUntilTick = -1000;
+        controller.aegisForgeFlightTicks = 0;
         controller.aegisForgedInTide = 0;
         const retentionCap = hasCard(appliedCardIds, 'survival-emergency-purge-shield') ? 36 : 24;
         controller.aegisBarrierBudget =
@@ -1758,6 +1761,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       controller.lastObservedHp = -1;
       controller.aegisForgedShots = 0;
       controller.aegisForgeCooldownUntilTick = -1000;
+      controller.aegisForgeFlightTicks = 0;
       controller.aegisForgedInTide = 0;
       controller.aegisBarrierBudget = 14;
       controller.aegisDischargeCooldownUntilTick = -1000;
@@ -1999,6 +2003,40 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
                 controller.aegisForgedInTide += realized;
               }
               controller.aegisForgeCooldownUntilTick = tick + 27;
+              if (turretId === 'cinderlob') {
+                controller.aegisForgeFlightTicks = 36;
+              } else {
+                const shotUseExplicitAim =
+                  hasExplicitAim &&
+                  (snapshot.aimY! < TURRET_Y ||
+                    (snapshot.aimY! === TURRET_Y && snapshot.aimX! !== TURRET_X) ||
+                    (maxEngageableDistPx < 0 && maxAnyAsherDistPx < 0));
+                if (shotUseExplicitAim || maxEngageableDistPx >= 0 || maxAnyAsherDistPx >= 0) {
+                  const shotTargetX = shotUseExplicitAim
+                    ? snapshot.aimX!
+                    : maxEngageableDistPx >= 0
+                      ? furthestEngageableSimX
+                      : furthestAnyAsherSimX;
+                  const shotTargetY = shotUseExplicitAim
+                    ? snapshot.aimY!
+                    : maxEngageableDistPx >= 0
+                      ? furthestEngageableSimY
+                      : furthestAnyAsherSimY;
+                  controller.aegisForgeFlightTicks = Math.min(
+                    48,
+                    Math.ceil(
+                      (Math.hypot(
+                        shotTargetX - TURRET_X,
+                        Math.max(0, TURRET_Y - shotTargetY),
+                      ) *
+                        60) /
+                        Math.max(400, BASE_PROJ_SPEED[turretId] ?? 1050),
+                    ) + 6,
+                  );
+                } else {
+                  controller.aegisForgeFlightTicks = 36;
+                }
+              }
             }
           }
         } else if (currentTier >= 2) {
@@ -2739,7 +2777,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     // travel along the Euclidean ray to the aimed/engageable target.
     const useExplicitForgeAim =
       hasExplicitAim &&
-      (snapshot.aimY! < TURRET_Y || (maxEngageableDistPx < 0 && maxAnyAsherDistPx < 0));
+      (snapshot.aimY! < TURRET_Y ||
+        (snapshot.aimY! === TURRET_Y && snapshot.aimX! !== TURRET_X) ||
+        (maxEngageableDistPx < 0 && maxAnyAsherDistPx < 0));
     const aegisForgeTargetX = useExplicitForgeAim
       ? snapshot.aimX!
       : maxEngageableDistPx >= 0
@@ -2750,16 +2790,11 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       : maxEngageableDistPx >= 0
         ? furthestEngageableSimY
         : furthestAnyAsherSimY;
-    const aegisForgeFlightTicks =
-      controller.aegisBarrierBudget < 10 &&
-      controller.aegisForgeCooldownUntilTick > 0 &&
-      (turretId === 'cinderlob' ||
-        useExplicitForgeAim ||
-        maxEngageableDistPx >= 0 ||
-        maxAnyAsherDistPx >= 0)
-        ? turretId === 'cinderlob'
-          ? 36
-          : Math.min(
+    const liveForgeFlightTicks =
+      turretId === 'cinderlob'
+        ? 36
+        : useExplicitForgeAim || maxEngageableDistPx >= 0 || maxAnyAsherDistPx >= 0
+          ? Math.min(
               48,
               Math.ceil(
                 (Math.hypot(
@@ -2770,6 +2805,18 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
                   Math.max(400, BASE_PROJ_SPEED[turretId] ?? 1050),
               ) + 6,
             )
+          : 36;
+    const latchedForgeFlightTicks =
+      typeof controller.aegisForgeFlightTicks === 'number' &&
+      Number.isFinite(controller.aegisForgeFlightTicks) &&
+      controller.aegisForgeFlightTicks > 0
+        ? controller.aegisForgeFlightTicks
+        : 0;
+    const aegisForgeFlightTicks =
+      controller.aegisBarrierBudget < 10 && controller.aegisForgeCooldownUntilTick > 0
+        ? latchedForgeFlightTicks > 0
+          ? latchedForgeFlightTicks
+          : liveForgeFlightTicks
         : 0;
     const aegisBarrierLanded =
       controller.aegisBarrierBudget >= 10 ||

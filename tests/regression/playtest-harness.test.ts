@@ -12998,6 +12998,236 @@ describe('Playtest Harness Regression Suite', () => {
         mixedNonEngageable.action,
         '[Audit-fb919e4 · P1] non-engageable fallback must select furthest Euclidean target (48t), not closest simY=850 (7t)',
       ).not.toBe('up');
+
+      // (9) [Audit-eb49793 · P2] Mid-flight empty ashers without explicit aim must NOT collapse aegisForgeFlightTicks to 0t,
+      // horizontal explicit aim (aimY === TURRET_Y = 860) is valid, and firing a Tier-0 forge shot latches shot-time flight ticks
+      // so mid-flight closer retargeting cannot retroactively shrink flight time!
+      const emptyAshersMidFlight = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 110,
+          tide: 10,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: [],
+          turret: { heat: 72, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
+        },
+        makeForgeCtrl(),
+        ['survival-aegis-discharge'],
+      );
+      expect(
+        emptyAshersMidFlight.action,
+        '[Audit-eb49793 · P2] empty ashers mid-flight without explicit aim must NOT collapse aegisForgeFlightTicks to 0t',
+      ).not.toBe('up');
+
+      // Shot-time latched flight ticks: fire 2nd Tier-0 forge shot at distant enemy (simY=100 -> 48t),
+      // then retarget closer (aimY=850 -> 7t live) at +10t -> must STILL hold for latched flight ticks!
+      const latchedCtrl = makeForgeCtrl();
+      latchedCtrl.lastSeenTick = 98;
+      latchedCtrl.lastObservedHp = 100;
+      latchedCtrl.aegisTide = 10;
+      latchedCtrl.aegisBarrierBudget = 2;
+      latchedCtrl.aegisForgedShots = 1;
+      latchedCtrl.aegisForgedInTide = 0;
+      latchedCtrl.aegisForgeCooldownUntilTick = -1000;
+      latchedCtrl.aegisForgeFlightTicks = 0;
+      latchedCtrl.lastShotTick = 80;
+      latchedCtrl.lastShotTier = 0;
+      const latchedFarTarget = makeAsher({ id: 9512, kind: 'slag-carapace', simX: 270, simY: 100 });
+      // Tick 99 baseline (heat=20, tier=0) -> Tick 100 barrel shot (heat=21.6, +1.6% delta triggers 2nd forge shot -> +4 barrier = 6, cooldown 127, latched flight 48t)
+      bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 99,
+          tide: 10,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          aimX: 270,
+          aimY: 100,
+          hasEngageable: true,
+          ashers: [latchedFarTarget],
+          turret: { heat: 20, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: false },
+        },
+        latchedCtrl,
+        ['survival-aegis-discharge'],
+      );
+      bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 100,
+          tide: 10,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          aimX: 270,
+          aimY: 100,
+          hasEngageable: true,
+          ashers: [latchedFarTarget],
+          turret: { heat: 21.6, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: false },
+        },
+        latchedCtrl,
+        ['survival-aegis-discharge'],
+      );
+      expect(latchedCtrl.aegisBarrierBudget).toBe(6);
+      expect(latchedCtrl.aegisForgeCooldownUntilTick).toBe(127);
+      // Tick 110 (+10t): retarget close (aimY=850 -> 7t live) at Tier 1 -> must NOT upshift early because shot-time flight was 48t!
+      const retargetClose = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 110,
+          tide: 10,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          aimX: 270,
+          aimY: 850,
+          hasEngageable: true,
+          ashers: [makeAsher({ id: 9513, kind: 'slag-carapace', simX: 270, simY: 850 })],
+          turret: { heat: 72, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
+        },
+        latchedCtrl,
+        ['survival-aegis-discharge'],
+      );
+      expect(
+        retargetClose.action,
+        '[Audit-eb49793 · P2] mid-flight closer retargeting must NOT shrink latched shot-time aegisForgeFlightTicks',
+      ).not.toBe('up');
+
+      // [Audit-R10A · P1] Off-axis horizontal explicit aim (aimX=40, aimY=860 = TURRET_Y -> 230px -> 20t) is valid;
+      // degenerate zero-vector aim (aimX=270, aimY=860 = turret origin) MUST fall back to target distance (48t), NOT 6t!
+      const horizCtrl = makeForgeCtrl();
+      horizCtrl.lastSeenTick = 98;
+      horizCtrl.lastObservedHp = 100;
+      horizCtrl.aegisTide = 10;
+      horizCtrl.aegisBarrierBudget = 2;
+      horizCtrl.aegisForgedShots = 1;
+      horizCtrl.aegisForgedInTide = 0;
+      horizCtrl.aegisForgeCooldownUntilTick = -1000;
+      horizCtrl.aegisForgeFlightTicks = 0;
+      horizCtrl.lastShotTick = 80;
+      horizCtrl.lastShotTier = 0;
+      bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 99,
+          tide: 10,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          aimX: 40,
+          aimY: 860,
+          hasEngageable: true,
+          ashers: [latchedFarTarget],
+          turret: { heat: 20, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: false },
+        },
+        horizCtrl,
+        ['survival-aegis-discharge'],
+      );
+      bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 100,
+          tide: 10,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          aimX: 40,
+          aimY: 860,
+          hasEngageable: true,
+          ashers: [latchedFarTarget],
+          turret: { heat: 21.6, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: false },
+        },
+        horizCtrl,
+        ['survival-aegis-discharge'],
+      );
+      expect(
+        horizCtrl.aegisForgeFlightTicks,
+        '[Audit-R10A · P1] off-axis horizontal explicit aim (40, 860) must compute 20t flight time',
+      ).toBe(20);
+
+      const zeroVecLive = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 110, // +10t: zero-vector aim (270, 860) clamps upward in engine.ts; must fall back to latchedFarTarget (48t), NOT 6t!
+          tide: 10,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          aimX: 270,
+          aimY: 860,
+          hasEngageable: true,
+          ashers: [latchedFarTarget],
+          turret: { heat: 72, maxHeat: 100, overheated: false, throttleTier: 1, inRedlineZone: true },
+        },
+        makeForgeCtrl(),
+        ['survival-aegis-discharge'],
+      );
+      expect(
+        zeroVecLive.action,
+        '[Audit-R10A · P1] degenerate zero-vector aim (270, 860) must fall back to target distance instead of collapsing to 6t',
+      ).not.toBe('up');
+
+      const zeroVecLatchCtrl = makeForgeCtrl();
+      zeroVecLatchCtrl.lastSeenTick = 98;
+      zeroVecLatchCtrl.lastObservedHp = 100;
+      zeroVecLatchCtrl.aegisTide = 10;
+      zeroVecLatchCtrl.aegisBarrierBudget = 2;
+      zeroVecLatchCtrl.aegisForgedShots = 1;
+      zeroVecLatchCtrl.aegisForgedInTide = 0;
+      zeroVecLatchCtrl.aegisForgeCooldownUntilTick = -1000;
+      zeroVecLatchCtrl.aegisForgeFlightTicks = 0;
+      zeroVecLatchCtrl.lastShotTick = 80;
+      zeroVecLatchCtrl.lastShotTier = 0;
+      bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 99,
+          tide: 10,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          aimX: 270,
+          aimY: 860,
+          hasEngageable: true,
+          ashers: [latchedFarTarget],
+          turret: { heat: 20, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: false },
+        },
+        zeroVecLatchCtrl,
+        ['survival-aegis-discharge'],
+      );
+      bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 100,
+          tide: 10,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          aimX: 270,
+          aimY: 860,
+          hasEngageable: true,
+          ashers: [latchedFarTarget],
+          turret: { heat: 21.6, maxHeat: 100, overheated: false, throttleTier: 0, inRedlineZone: false },
+        },
+        zeroVecLatchCtrl,
+        ['survival-aegis-discharge'],
+      );
+      expect(
+        zeroVecLatchCtrl.aegisForgeFlightTicks,
+        '[Audit-R10A · P1] shot-time latch with zero-vector aim (270, 860) must fall back to target distance (48t), NOT 6t',
+      ).toBe(48);
     });
   });
 });

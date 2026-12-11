@@ -10,11 +10,11 @@ import { PALETTE } from './palette';
 const PHASER_WEBGL_RENDERER_TYPE = 2;
 
 function isWebGLRendererScene(scene: Phaser.Scene): boolean {
-  const rendererType = (
-    scene as unknown as {
-      readonly game?: { readonly renderer?: { readonly type?: unknown } };
-    }
-  ).game?.renderer?.type;
+  const sceneLike = scene as unknown as {
+    readonly game?: { readonly renderer?: { readonly type?: unknown } };
+    readonly sys?: { readonly game?: { readonly renderer?: { readonly type?: unknown } } };
+  };
+  const rendererType = sceneLike.game?.renderer?.type ?? sceneLike.sys?.game?.renderer?.type;
   return typeof rendererType === 'number' && rendererType === PHASER_WEBGL_RENDERER_TYPE;
 }
 
@@ -132,8 +132,17 @@ function setPhaserTextResolutionFieldsOnly(
 const CRIT_BADGE_LOGICAL_W = 34;
 const CRIT_BADGE_LOGICAL_H = 14;
 const CRIT_BADGE_TEX_PREFIX = 'ashtide-crit-badge-r';
+const MAX_TIER_METRICS_CACHE_ENTRIES = 64;
 
-function ensureBakedCritBadgeTexture(scene: Phaser.Scene, resolution: number): string | null {
+interface BakedCritBadgeResult {
+  readonly key: string;
+  readonly created: boolean;
+}
+
+function ensureBakedCritBadgeTexture(
+  scene: Phaser.Scene,
+  resolution: number,
+): BakedCritBadgeResult | null {
   const textures = scene.textures as
     | {
         exists?: (key: string) => boolean;
@@ -157,7 +166,7 @@ function ensureBakedCritBadgeTexture(scene: Phaser.Scene, resolution: number): s
   }
   const key = `${CRIT_BADGE_TEX_PREFIX}${resolution}`;
   if (textures.exists(key)) {
-    return key;
+    return { key, created: false };
   }
   const canvasTex = textures.createCanvas(
     key,
@@ -178,7 +187,7 @@ function ensureBakedCritBadgeTexture(scene: Phaser.Scene, resolution: number): s
   ctx.textBaseline = 'middle';
   ctx.fillText('暴击', (CRIT_BADGE_LOGICAL_W * resolution) * 0.5, (CRIT_BADGE_LOGICAL_H * resolution) * 0.54);
   canvasTex?.refresh?.();
-  return key;
+  return { key, created: true };
 }
 
 function syncPhaserTextResolution(obj: Phaser.GameObjects.Text, resolution: number): void {
@@ -381,9 +390,10 @@ export class PhaserDamageNumberRenderer {
       this.critGfx = critGfx;
       critGfx.setDepth(38);
       this.installFastGraphicsOnWebGL();
-      this.bakedBadgeTexKey = ensureBakedCritBadgeTexture(scene, this.textResolution);
-      if (this.bakedBadgeTexKey !== null) {
-        this.ownedCritBadgeKeys.add(this.bakedBadgeTexKey);
+      const bakedBadge = ensureBakedCritBadgeTexture(scene, this.textResolution);
+      this.bakedBadgeTexKey = bakedBadge !== null ? bakedBadge.key : null;
+      if (bakedBadge !== null && bakedBadge.created) {
+        this.ownedCritBadgeKeys.add(bakedBadge.key);
       }
 
       for (let i = 0; i < prewarmCount; i += 1) {
@@ -435,7 +445,7 @@ export class PhaserDamageNumberRenderer {
       const measured = readTextMetrics(mainObj);
       if (measured !== undefined && measured.fontSize > 0) {
         resolvedMetrics = measured;
-        this.metricsCacheByTier[0].set(26, measured);
+        this.cacheTierMetrics(0, 26, measured);
       }
     }
 
@@ -572,13 +582,34 @@ export class PhaserDamageNumberRenderer {
     return installed;
   }
 
+  private cacheTierMetrics(
+    tierIdx: 0 | 1 | 2,
+    fontSizePx: number,
+    metrics: Phaser.Types.GameObjects.Text.TextMetrics,
+  ): void {
+    const map = this.metricsCacheByTier[tierIdx];
+    if (!map.has(fontSizePx) && map.size >= MAX_TIER_METRICS_CACHE_ENTRIES) {
+      const oldestKey = map.keys().next().value;
+      if (oldestKey !== undefined) {
+        map.delete(oldestKey);
+      }
+    }
+    map.set(fontSizePx, metrics);
+  }
+
   private syncBadgeResolution(badge: PooledCritBadge): void {
     if (badge.isBakedImage) {
       if (this.bakedBadgeTexKey === null || badge.appliedResolution === this.bakedBadgeTexRes) {
         return;
       }
+      const prevRes = badge.appliedResolution;
       (badge.obj as Phaser.GameObjects.Image).setTexture(this.bakedBadgeTexKey);
       badge.appliedResolution = this.bakedBadgeTexRes;
+      if (Number.isFinite(badge.lastScale) && prevRes > 0 && this.bakedBadgeTexRes > 0) {
+        const nextScale = (badge.lastScale * prevRes) / this.bakedBadgeTexRes;
+        badge.obj.setScale(nextScale);
+        badge.lastScale = nextScale;
+      }
       return;
     }
     if (badge.appliedResolution === this.textResolution) {
@@ -603,21 +634,25 @@ export class PhaserDamageNumberRenderer {
     this.sharedBadgeMetrics = undefined;
     if (this.bakedBadgeTexKey !== null) {
       const prevKey = this.bakedBadgeTexKey;
-      const nextKey = ensureBakedCritBadgeTexture(this.scene, next);
-      if (nextKey !== null) {
-        this.bakedBadgeTexKey = nextKey;
+      const nextBaked = ensureBakedCritBadgeTexture(this.scene, next);
+      if (nextBaked !== null) {
+        this.bakedBadgeTexKey = nextBaked.key;
         this.bakedBadgeTexRes = next;
-        this.ownedCritBadgeKeys.add(nextKey);
-        if (prevKey !== nextKey) {
-          // Retarget ALL pooled baked-image badges (cheap texture pointer swap, 0 GPU uploads)
-          // before removing the superseded CanvasTexture so no pooled sprite keeps a stale key.
+        if (nextBaked.created) {
+          this.ownedCritBadgeKeys.add(nextBaked.key);
+        }
+        if (prevKey !== nextBaked.key) {
+          // Retarget ALL pooled baked-image badges (cheap texture pointer swap + immediate scale preservation)
+          // before removing the superseded CanvasTexture so no pooled sprite keeps a stale key or wrong scale.
           for (let i = 0; i < this.critBadges.length; i += 1) {
             const badge = this.critBadges[i];
             if (badge && badge.isBakedImage) {
               this.syncBadgeResolution(badge);
             }
           }
-          this.removeCritBadgeTexture(prevKey);
+          if (this.ownedCritBadgeKeys.has(prevKey)) {
+            this.removeCritBadgeTexture(prevKey);
+          }
         }
       }
     }
@@ -1155,7 +1190,7 @@ export class PhaserDamageNumberRenderer {
         if (cachedMetrics === undefined) {
           const measured = readTextMetrics(obj);
           if (measured !== undefined && measured.fontSize > 0) {
-            tierMetrics.set(fontSizePx, measured);
+            this.cacheTierMetrics(tierIdx, fontSizePx, measured);
           }
         }
       } else {

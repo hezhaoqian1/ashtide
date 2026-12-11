@@ -562,6 +562,7 @@ export function hashSimState(state: SimState): string {
   h = hashInt32(h, em?.emberBurnDurationTicks ?? 0);
   h = hashFloat64(h, em?.emberBurnDps ?? 0);
   h = hashInt32(h, em?.emberHoldFireTicks ?? 0);
+  h = hashInt32(h, em?.emberOverheatHoldTicks ?? 0);
   h = hashInt32(h, em?.globalEmberChargeCount ?? 0);
   if (
     em !== undefined &&

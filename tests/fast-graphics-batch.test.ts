@@ -3832,4 +3832,107 @@ describe('fastGraphicsBatch', () => {
     }
     expect(seq).toEqual(['T', 'Z', 'T', 'Z', 'T', 'Z', 'T', 'Z', 'T', 'Z', 'T', 'F', 'F', 'F', 'F', 'F', 'F', 'F', 'F', 'F', 'F']);
   });
+
+  it('31. [Audit-eb49793 · P2] shrinks high-water run/seg buffers after 120 low-usage frames and brackets mixed SEG_FAST runs with preBatch/postBatch (including on throw)', () => {
+    // (a) Run & seg capacity shrink hysteresis
+    {
+      const gfx = createFakePhaserGraphics({});
+      installFastWebGLGraphicsBatch(gfx);
+      gfx.clear();
+      // Emit 6,000 alternating-color triangles (6,000 runs > 4096 watermark) and 1,200 alternating FAST/ZERO segments (> 1024 seg watermark)
+      for (let i = 0; i < 6000; i += 1) {
+        gfx.fillStyle(i % 2 === 0 ? 0xff0000 : 0x00ff00, 1);
+        gfx.fillTriangle(0, 0, 10, 0, 5, 10);
+        if (i < 600) {
+          gfx.fillRect(0, 0, 0, 4); // creates SEG_ZERO_RECT + next SEG_FAST -> 1200+ segs
+        }
+      }
+      const peakStats = getFastWebGLGraphicsBatchStats(gfx)!;
+      expect(peakStats.runCapacity).toBeGreaterThan(4096);
+      expect(peakStats.segCapacity).toBeGreaterThan(1024);
+
+      // 1 clear to finish spike frame + 120 consecutive low-usage frames trigger hysteresis shrink
+      for (let f = 0; f < 121; f += 1) {
+        gfx.clear();
+      }
+      const shrunkStats = getFastWebGLGraphicsBatchStats(gfx)!;
+      expect(
+        shrunkStats.runCapacity,
+        '[Audit-eb49793 · P2] runCapacity must shrink after 120 low-usage frames',
+      ).toBeLessThanOrEqual(1024);
+      expect(
+        shrunkStats.segCapacity,
+        '[Audit-eb49793 · P2] segCapacity must shrink after 120 low-usage frames',
+      ).toBeLessThanOrEqual(256);
+    }
+
+    // (b) Mixed FAST+LEGACY brackets SEG_FAST runs with balanced preBatch/postBatch (even on flush throw)
+    {
+      const pipe = createMockPipeline(256);
+      const renderer = createMockRenderer(pipe);
+      const cam = createMockCamera();
+      const gfx = createFakePhaserGraphics({ pipeline: pipe });
+      installFastWebGLGraphicsBatch(gfx);
+
+      gfx.clear();
+      gfx.lineStyle(2, 0xffffff, 1);
+      gfx.strokeTriangle(0, 0, 10, 0, 5, 10); // SEG_LEGACY
+      gfx.fillStyle(0x33aaff, 1);
+      for (let i = 0; i < 10; i += 1) {
+        gfx.fillRect(i * 12, 20, 10, 4); // 20 FAST tris
+      }
+      gfx.renderWebGL(renderer, gfx, cam);
+      expect(
+        renderer.pipelines.preBatch,
+        '[Audit-eb49793 · P2] mixed SEG_FAST must invoke pipelines.preBatch(gfx)',
+      ).toHaveBeenCalledTimes(1);
+      expect(
+        renderer.pipelines.postBatch,
+        '[Audit-eb49793 · P2] mixed SEG_FAST must invoke pipelines.postBatch(gfx)',
+      ).toHaveBeenCalledTimes(1);
+
+      // Verify postBatch is guaranteed via try/finally when emitFastRunRange throws inside mixed mode
+      const throwingPipe = createMockPipeline(6);
+      throwingPipe.flush = vi.fn(() => {
+        throw new Error('mixed flush boom');
+      });
+      const throwRenderer = createMockRenderer(throwingPipe);
+      const throwGfx = createFakePhaserGraphics({ pipeline: throwingPipe });
+      installFastWebGLGraphicsBatch(throwGfx);
+      throwGfx.clear();
+      throwGfx.lineStyle(2, 0xffffff, 1);
+      throwGfx.strokeTriangle(0, 0, 10, 0, 5, 10);
+      throwGfx.fillStyle(0x33aaff, 1);
+      for (let i = 0; i < 10; i += 1) {
+        throwGfx.fillRect(i * 12, 20, 10, 4);
+      }
+      expect(() => throwGfx.renderWebGL(throwRenderer, throwGfx, cam)).toThrow('mixed flush boom');
+      expect(throwRenderer.pipelines.preBatch).toHaveBeenCalledTimes(1);
+      expect(throwRenderer.pipelines.postBatch).toHaveBeenCalledTimes(1);
+
+      // [Audit-R10A · P1] If pipelines.preBatch throws in mixed mode, finally MUST NOT invoke an unpaired postBatch!
+      const preBatchPipe = createMockPipeline(256);
+      const preBatchRenderer = createMockRenderer(preBatchPipe);
+      preBatchRenderer.pipelines.preBatch = vi.fn(() => {
+        throw new Error('mixed preBatch boom');
+      });
+      const preBatchGfx = createFakePhaserGraphics({ pipeline: preBatchPipe });
+      installFastWebGLGraphicsBatch(preBatchGfx);
+      preBatchGfx.clear();
+      preBatchGfx.lineStyle(2, 0xffffff, 1);
+      preBatchGfx.strokeTriangle(0, 0, 10, 0, 5, 10);
+      preBatchGfx.fillStyle(0x33aaff, 1);
+      for (let i = 0; i < 10; i += 1) {
+        preBatchGfx.fillRect(i * 12, 20, 10, 4);
+      }
+      expect(() => preBatchGfx.renderWebGL(preBatchRenderer, preBatchGfx, cam)).toThrow(
+        'mixed preBatch boom',
+      );
+      expect(preBatchRenderer.pipelines.preBatch).toHaveBeenCalledTimes(1);
+      expect(
+        preBatchRenderer.pipelines.postBatch,
+        '[Audit-R10A · P1] throwing preBatch must NOT trigger an unpaired postBatch in finally',
+      ).toHaveBeenCalledTimes(0);
+    }
+  });
 });

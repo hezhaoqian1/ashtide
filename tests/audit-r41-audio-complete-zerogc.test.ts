@@ -3463,4 +3463,118 @@ describe('R38-A Complete Audio Zero-GC & Pierce Coalescing ([R41-J1] & [R41-J2])
     // 6. renderVoice noise: mute inside noise createBiquadFilter (1st filter of playVolatileDetonate noise layer after tones) -> 0 bufs
     verifyMidLayerAbort('render-noise-filter', 'filter', 1, 'mute', (e) => e.playVolatileDetonate(), 0x4eab06, 99, 99, 0);
   });
+
+  it('[Audit-eb49793 · P1] post-scheduling mute/stop inside AudioParam/filter callbacks aborts before connect() in playBossWarningHorn, playBossSpawn, and renderVoice', () => {
+    const verifyNoConnectAfterScheduleAbort = (
+      label: string,
+      hookTarget: 'hornGainRamp' | 'chordOscFreq' | 'toneOscFreq' | 'toneFilterFreq',
+      mode: 'mute' | 'stopAll',
+      trigger: (eng: ProceduralSoundEngine) => boolean,
+      seed: number,
+    ): void => {
+      const ctx = new CaptureAudioContext(44100);
+      const engine = new ProceduralSoundEngine({
+        contextFactory: () => ctx,
+        maxVoices: 6,
+        seed,
+      });
+      engine.unlock();
+      ctx.markGraphInitialized();
+      ctx.currentTime = 70.0;
+
+      let aborted = false;
+      let connectsAfterAbort = 0;
+      const fireAbort = () => {
+        if (aborted) return;
+        aborted = true;
+        if (mode === 'mute') {
+          engine.setMuted(true);
+        } else {
+          engine.stopAllVoices();
+        }
+      };
+
+      const wrapConnect = <T extends { connect(dest: unknown): unknown }>(node: T): T => {
+        const origConnect = node.connect.bind(node);
+        node.connect = ((dest: unknown) => {
+          if (aborted) {
+            connectsAfterAbort += 1;
+          }
+          return origConnect(dest);
+        }) as T['connect'];
+        return node;
+      };
+
+      let gainIdx = 0;
+      const origCreateGain = ctx.createGain.bind(ctx);
+      ctx.createGain = () => {
+        gainIdx += 1;
+        const g = wrapConnect(origCreateGain());
+        if (hookTarget === 'hornGainRamp' && gainIdx === 1) {
+          const origRamp = g.gain.linearRampToValueAtTime.bind(g.gain);
+          g.gain.linearRampToValueAtTime = (v: number, t: number) => {
+            origRamp(v, t);
+            fireAbort();
+          };
+        }
+        return g;
+      };
+
+      let oscIdx = 0;
+      const origCreateOsc = ctx.createOscillator.bind(ctx);
+      ctx.createOscillator = () => {
+        oscIdx += 1;
+        const osc = wrapConnect(origCreateOsc());
+        if (hookTarget === 'chordOscFreq' && oscIdx === 1) {
+          const origSet = osc.frequency.setValueAtTime.bind(osc.frequency);
+          osc.frequency.setValueAtTime = (v: number, t: number) => {
+            origSet(v, t);
+            fireAbort();
+          };
+        } else if (hookTarget === 'toneOscFreq' && oscIdx === 1) {
+          const origSet = osc.frequency.setValueAtTime.bind(osc.frequency);
+          osc.frequency.setValueAtTime = (v: number, t: number) => {
+            origSet(v, t);
+            fireAbort();
+          };
+        }
+        return osc;
+      };
+
+      let filterIdx = 0;
+      const origCreateFilter = ctx.createBiquadFilter.bind(ctx);
+      ctx.createBiquadFilter = () => {
+        filterIdx += 1;
+        const f = wrapConnect(origCreateFilter());
+        if (hookTarget === 'toneFilterFreq' && filterIdx === 1) {
+          const origSet = f.frequency.setValueAtTime.bind(f.frequency);
+          f.frequency.setValueAtTime = (v: number, t: number) => {
+            origSet(v, t);
+            fireAbort();
+          };
+        }
+        return f;
+      };
+
+      const nodesBefore = ctx.allVoiceNodes.length;
+      expect(trigger(engine), `${label} must return false`).toBe(false);
+      expect(aborted, `${label} hook must have fired`).toBe(true);
+      expect(
+        connectsAfterAbort,
+        `${label}: zero connect() calls permitted after ${mode} inside AudioParam scheduling`,
+      ).toBe(0);
+      expect(engine.getTelemetry().activeVoices).toBe(0);
+      for (let i = nodesBefore; i < ctx.allVoiceNodes.length; i += 1) {
+        expect(ctx.allVoiceNodes[i]!.disconnectCount).toBeGreaterThanOrEqual(1);
+      }
+      engine.dispose();
+    };
+
+    verifyNoConnectAfterScheduleAbort('horn-gain-ramp-mute', 'hornGainRamp', 'mute', (e) => e.playBossWarningHorn(1), 0xeb4901);
+    verifyNoConnectAfterScheduleAbort('horn-chord-osc-stop', 'chordOscFreq', 'stopAll', (e) => e.playBossWarningHorn(1), 0xeb4902);
+    verifyNoConnectAfterScheduleAbort('spawn-gain-ramp-mute', 'hornGainRamp', 'mute', (e) => e.playBossSpawn(1), 0xeb4903);
+    verifyNoConnectAfterScheduleAbort('spawn-chord-osc-stop', 'chordOscFreq', 'stopAll', (e) => e.playBossSpawn(1), 0xeb4904);
+    verifyNoConnectAfterScheduleAbort('render-tone-osc-mute', 'toneOscFreq', 'mute', (e) => e.playTurretHit(), 0xeb4905);
+    verifyNoConnectAfterScheduleAbort('render-tone-filter-stop', 'toneFilterFreq', 'stopAll', (e) => e.playFire('ashrain'), 0xeb4906);
+  });
 });

@@ -90,6 +90,7 @@ export function createDefaultExpansionCardModifiers(): ExpansionCardModifiers {
     emberBurnDurationTicks: 0,
     emberBurnDps: 0,
     emberHoldFireTicks: 0,
+    emberOverheatHoldTicks: 0,
     globalEmberChargeCount: 0,
     emberVolleyPlants: [],
     hasArcConductor: false,
@@ -1039,6 +1040,7 @@ export function applyExpansionCardEffect(
       );
       em.emberBurnDps = round2(sanitizeFinite(effect.burnDps, 10, 0, 1_000_000));
       em.emberHoldFireTicks = 0;
+      em.emberOverheatHoldTicks = 0;
       em.globalEmberChargeCount = 0;
       if (Array.isArray(em.emberVolleyPlants)) em.emberVolleyPlants.length = 0;
       else em.emberVolleyPlants = [];
@@ -1507,6 +1509,7 @@ export function onBeginTideExpansion(state: SimState, events: SimEvent[]): void 
   }
   if (em.hasEmberDetonator === true) {
     em.emberHoldFireTicks = 0;
+    em.emberOverheatHoldTicks = 0;
     em.globalEmberChargeCount = 0;
     if (Array.isArray(em.emberVolleyPlants)) em.emberVolleyPlants.length = 0;
     else em.emberVolleyPlants = [];
@@ -1605,6 +1608,7 @@ export function onLeaveCombatExpansion(state: SimState): void {
   }
   if (em.hasEmberDetonator === true) {
     em.emberHoldFireTicks = 0;
+    em.emberOverheatHoldTicks = 0;
     em.globalEmberChargeCount = 0;
     if (Array.isArray(em.emberVolleyPlants)) em.emberVolleyPlants.length = 0;
     else em.emberVolleyPlants = [];
@@ -2536,6 +2540,7 @@ function detonateEmberAtPosition(
     !isAutoOverload &&
     allowBurnZone &&
     state.phase === 'combat' &&
+    detY + radiusPx > TOP_ENGAGE_Y &&
     burnDurationTicks > 0 &&
     burnDps > 0 &&
     state.burnZones.length < EXPANSION_MAX_BURN_ZONES
@@ -2660,98 +2665,117 @@ export function stepTurretPostFireExpansion(
 
   // #36 埋信引燃栓: intentional cease-fire (holdFire:false && !overheated) for 30 ticks -> 100% mass detonation + 1.1s burn zones;
   // accidental overheat lasting 30 ticks -> 0.50x overload detonation with ZERO burn zones.
+  // Keep intentional cease-fire and accidental overheat counters strictly separate so neither mode can promote/downgrade into the other.
   if (em.hasEmberDetonator === true) {
     void overheatedBeforeThrottle;
-    if (
-      state.phase === 'combat' &&
-      !firedThisTick &&
-      (input.holdFire === false || state.turret.overheated)
-    ) {
-      const nextHold = Math.trunc(em.emberHoldFireTicks ?? 0) + 1;
-      em.emberHoldFireTicks = nextHold;
-      const requiredTicks = Math.max(1, Math.trunc(em.emberHoldFireDetonateTicks ?? 30));
-      if (nextHold >= requiredTicks && (em.globalEmberChargeCount ?? 0) > 0) {
-        const isOverheatOverload = state.turret.overheated === true;
+    const requiredTicks = Math.max(1, Math.trunc(em.emberHoldFireDetonateTicks ?? 30));
+    let triggerDetonation = false;
+    let isOverheatOverload = false;
+    if (state.phase === 'combat' && !firedThisTick) {
+      if (state.turret.overheated === true) {
+        em.emberHoldFireTicks = 0;
+        const nextOh = Math.trunc(em.emberOverheatHoldTicks ?? 0) + 1;
+        em.emberOverheatHoldTicks = nextOh;
+        if (nextOh >= requiredTicks && (em.globalEmberChargeCount ?? 0) > 0) {
+          triggerDetonation = true;
+          isOverheatOverload = true;
+        }
+      } else if (input.holdFire === false) {
+        em.emberOverheatHoldTicks = 0;
+        const nextHold = Math.trunc(em.emberHoldFireTicks ?? 0) + 1;
+        em.emberHoldFireTicks = nextHold;
+        if (nextHold >= requiredTicks && (em.globalEmberChargeCount ?? 0) > 0) {
+          triggerDetonation = true;
+          isOverheatOverload = false;
+        }
+      } else {
+        em.emberHoldFireTicks = 0;
+        em.emberOverheatHoldTicks = 0;
+      }
+    } else {
+      em.emberHoldFireTicks = 0;
+      em.emberOverheatHoldTicks = 0;
+    }
+
+    if (triggerDetonation) {
+      emberMassQueueScratch.length = 0;
+      emberMassXScratch.length = 0;
+      emberMassYScratch.length = 0;
+      emberMassChargesScratch.length = 0;
+      emberMassCarrierIdScratch.length = 0;
+      emberTargetBlastCountScratch.clear();
+      let anyKilled = false;
+      try {
+        const ashers = state.ashers;
+        for (let i = 0; i < ashers.length; i += 1) {
+          const a = ashers[i]!;
+          if (a.hp > 0 && (a.emberChargeCount ?? 0) > 0) {
+            emberMassQueueScratch.push(a);
+          }
+        }
+        if (emberMassQueueScratch.length > 1) {
+          emberMassQueueScratch.sort(compareAshersById);
+        }
+        // Snapshot all living carriers and clear charges up front so earlier blasts killing
+        // adjacent carriers do not erase their charges during synchronous mass detonation.
+        let totalDetonatedCharges = 0;
+        for (let i = 0; i < emberMassQueueScratch.length; i += 1) {
+          const carrier = emberMassQueueScratch[i]!;
+          const charges = Math.max(0, Math.trunc(carrier.emberChargeCount ?? 0));
+          if (charges <= 0) {
+            continue;
+          }
+          carrier.emberChargeCount = 0;
+          carrier.emberChargeTicksLeft = 0;
+          totalDetonatedCharges += charges;
+          emberMassXScratch.push(carrier.x);
+          emberMassYScratch.push(carrier.y);
+          emberMassChargesScratch.push(charges);
+          emberMassCarrierIdScratch.push(carrier.id);
+        }
+        if (totalDetonatedCharges > 0) {
+          em.globalEmberChargeCount = Math.max(
+            0,
+            Math.trunc(em.globalEmberChargeCount ?? 0) - totalDetonatedCharges,
+          );
+        }
+        let burnZonesSpawnedThisBurst = 0;
+        for (let i = 0; i < emberMassChargesScratch.length; i += 1) {
+          const zonesBefore = state.burnZones.length;
+          if (
+            detonateEmberAtPosition(
+              state,
+              emberMassXScratch[i]!,
+              emberMassYScratch[i]!,
+              emberMassChargesScratch[i]!,
+              events,
+              callbacks,
+              isOverheatOverload,
+              emberTargetBlastCountScratch,
+              burnZonesSpawnedThisBurst < EMBER_MAX_BURN_ZONES_PER_DETONATION,
+              emberMassCarrierIdScratch[i],
+            )
+          ) {
+            anyKilled = true;
+          }
+          if (state.burnZones.length > zonesBefore) {
+            burnZonesSpawnedThisBurst += 1;
+          }
+        }
+      } finally {
         emberMassQueueScratch.length = 0;
         emberMassXScratch.length = 0;
         emberMassYScratch.length = 0;
         emberMassChargesScratch.length = 0;
         emberMassCarrierIdScratch.length = 0;
         emberTargetBlastCountScratch.clear();
-        let anyKilled = false;
-        try {
-          const ashers = state.ashers;
-          for (let i = 0; i < ashers.length; i += 1) {
-            const a = ashers[i]!;
-            if (a.hp > 0 && (a.emberChargeCount ?? 0) > 0) {
-              emberMassQueueScratch.push(a);
-            }
-          }
-          if (emberMassQueueScratch.length > 1) {
-            emberMassQueueScratch.sort(compareAshersById);
-          }
-          // Snapshot all living carriers and clear charges up front so earlier blasts killing
-          // adjacent carriers do not erase their charges during synchronous mass detonation.
-          let totalDetonatedCharges = 0;
-          for (let i = 0; i < emberMassQueueScratch.length; i += 1) {
-            const carrier = emberMassQueueScratch[i]!;
-            const charges = Math.max(0, Math.trunc(carrier.emberChargeCount ?? 0));
-            if (charges <= 0) {
-              continue;
-            }
-            carrier.emberChargeCount = 0;
-            carrier.emberChargeTicksLeft = 0;
-            totalDetonatedCharges += charges;
-            emberMassXScratch.push(carrier.x);
-            emberMassYScratch.push(carrier.y);
-            emberMassChargesScratch.push(charges);
-            emberMassCarrierIdScratch.push(carrier.id);
-          }
-          if (totalDetonatedCharges > 0) {
-            em.globalEmberChargeCount = Math.max(
-              0,
-              Math.trunc(em.globalEmberChargeCount ?? 0) - totalDetonatedCharges,
-            );
-          }
-          let burnZonesSpawnedThisBurst = 0;
-          for (let i = 0; i < emberMassChargesScratch.length; i += 1) {
-            const zonesBefore = state.burnZones.length;
-            if (
-              detonateEmberAtPosition(
-                state,
-                emberMassXScratch[i]!,
-                emberMassYScratch[i]!,
-                emberMassChargesScratch[i]!,
-                events,
-                callbacks,
-                isOverheatOverload,
-                emberTargetBlastCountScratch,
-                burnZonesSpawnedThisBurst < EMBER_MAX_BURN_ZONES_PER_DETONATION,
-                emberMassCarrierIdScratch[i],
-              )
-            ) {
-              anyKilled = true;
-            }
-            if (state.burnZones.length > zonesBefore) {
-              burnZonesSpawnedThisBurst += 1;
-            }
-          }
-        } finally {
-          emberMassQueueScratch.length = 0;
-          emberMassXScratch.length = 0;
-          emberMassYScratch.length = 0;
-          emberMassChargesScratch.length = 0;
-          emberMassCarrierIdScratch.length = 0;
-          emberTargetBlastCountScratch.clear();
-        }
-        em.emberHoldFireTicks = 0;
-        if (anyKilled) {
-          compactDeadAshersInPlace(state);
-          pruneDeadPainShackles(state);
-        }
       }
-    } else {
       em.emberHoldFireTicks = 0;
+      em.emberOverheatHoldTicks = 0;
+      if (anyKilled) {
+        compactDeadAshersInPlace(state);
+        pruneDeadPainShackles(state);
+      }
     }
   }
 }

@@ -2699,6 +2699,10 @@ export class ProceduralSoundEngine {
         durationSec,
         0,
       );
+      if (!this.isSynthesisStillValid(runEpochBefore, stopEpochBefore)) {
+        this.abortVoiceSlot(voiceSlot, 0);
+        return false;
+      }
       hornFilter.connect(hornGain);
       hornGain.connect(voiceBus);
 
@@ -2714,6 +2718,10 @@ export class ProceduralSoundEngine {
         const clampedHz = safeFreqHz(voice.hz, this.getMaxFreqHz());
         osc.frequency.value = clampedHz;
         osc.frequency.setValueAtTime(clampedHz, now);
+        if (!this.isSynthesisStillValid(runEpochBefore, stopEpochBefore)) {
+          this.abortVoiceSlot(voiceSlot, 0);
+          return false;
+        }
         osc.connect(hornFilter);
       }
 
@@ -2844,6 +2852,10 @@ export class ProceduralSoundEngine {
         durationSec,
         sustainSec,
       );
+      if (!this.isSynthesisStillValid(runEpochBefore, stopEpochBefore)) {
+        this.abortVoiceSlot(voiceSlot, 0);
+        return false;
+      }
       hornFilter.connect(hornGain);
       hornGain.connect(voiceBus);
 
@@ -2859,6 +2871,10 @@ export class ProceduralSoundEngine {
         const clampedHz = safeFreqHz(hz, this.getMaxFreqHz());
         osc.frequency.value = clampedHz;
         osc.frequency.setValueAtTime(clampedHz, now);
+        if (!this.isSynthesisStillValid(runEpochBefore, stopEpochBefore)) {
+          this.abortVoiceSlot(voiceSlot, 0);
+          return false;
+        }
         osc.connect(hornFilter);
       }
 
@@ -5801,15 +5817,19 @@ export class ProceduralSoundEngine {
         voiceSlot.addOscillatorSource(osc, startTime, endTime + STOP_PAD_SEC);
         osc.type = tone.shape;
         this.scheduleFreqParam(osc.frequency, startTime, tone.durationSec, tone.startHz, tone.endHz);
+        if (!this.isSynthesisStillValid(runEpochBefore, stopEpochBefore)) {
+          this.abortVoiceSlot(voiceSlot, 0);
+          return false;
+        }
 
         if (toneFilter) {
+          const filter = ctx.createBiquadFilter();
+          voiceSlot.addNode(filter);
+          this.configureFilter(filter, toneFilter, startTime, tone.durationSec);
           if (!this.isSynthesisStillValid(runEpochBefore, stopEpochBefore)) {
             this.abortVoiceSlot(voiceSlot, 0);
             return false;
           }
-          const filter = ctx.createBiquadFilter();
-          voiceSlot.addNode(filter);
-          this.configureFilter(filter, toneFilter, startTime, tone.durationSec);
           osc.connect(filter);
           filter.connect(gainNode);
         } else {

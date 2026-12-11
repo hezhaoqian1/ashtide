@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type Phaser from 'phaser';
 import type { DamageNumberItem } from '../src/render/damageNumbers';
+import { getFastWebGLGraphicsBatchStats } from '../src/render/fastGraphicsBatch';
 import { PhaserDamageNumberRenderer } from '../src/render/phaserDamageNumbers';
 
 interface StubTextObj {
@@ -37,21 +38,29 @@ interface StubImageObj {
   textureKey: string;
   depth: number;
   visible: boolean;
+  scale: number;
   destroyed: boolean;
   setOrigin(): StubImageObj;
   setDepth(d: number): StubImageObj;
   setVisible(v: boolean): StubImageObj;
   setPosition(): StubImageObj;
   setRotation(): StubImageObj;
-  setScale(): StubImageObj;
+  setScale(s: number): StubImageObj;
   setAlpha(): StubImageObj;
   setTexture(k: string): StubImageObj;
   destroy(): void;
 }
 
-function makeMockGfx() {
+function makeMockGfx(webgl = false) {
   const g = {
     destroyed: false,
+    ...(webgl
+      ? {
+          commandBuffer: [] as number[],
+          renderWebGL() {},
+          preDestroy() {},
+        }
+      : {}),
     clear() { return g; },
     fillStyle() { return g; },
     fillRect() { return g; },
@@ -70,18 +79,24 @@ function makeMockGfx() {
 
 function createRendererMockScene(opts?: {
   withCanvasTexture?: boolean;
+  rendererType?: number;
+  sysGameOnly?: boolean;
+  preExistingTextures?: readonly string[];
   failDepthOnTextCall?: number;
   failDepthOnImageCall?: number;
 }) {
   const graphics: Array<ReturnType<typeof makeMockGfx>> = [];
   const texts: StubTextObj[] = [];
   const images: StubImageObj[] = [];
-  const textures = new Set<string>();
+  const textures = new Set<string>(opts?.preExistingTextures ?? []);
   let textCalls = 0;
   let imageCalls = 0;
+  const rendererType = opts?.rendererType ?? 1;
+  const gameRef = { renderer: { type: rendererType } };
 
   const scene = {
-    sys: { game: { renderer: { type: 1 } } },
+    ...(opts?.sysGameOnly ? {} : { game: gameRef }),
+    sys: { game: gameRef },
     textures: opts?.withCanvasTexture
       ? {
           exists(key: string) {
@@ -110,7 +125,7 @@ function createRendererMockScene(opts?: {
       : undefined,
     add: {
       graphics() {
-        const g = makeMockGfx();
+        const g = makeMockGfx(rendererType === 2);
         graphics.push(g);
         return g;
       },
@@ -128,9 +143,10 @@ function createRendererMockScene(opts?: {
         const callNo = textCalls;
         const res = style.resolution ?? 1;
         const fs = Number.parseFloat(style.fontSize ?? '26') || 26;
+        // Real Phaser 3.90 MeasureText.js measures CSS font metrics independent of text resolution
         const metrics = style.metrics
           ? { ...style.metrics }
-          : { ascent: fs * 0.8 * res, descent: fs * 0.2 * res, fontSize: fs * res };
+          : { ascent: fs * 0.8, descent: fs * 0.2, fontSize: fs };
         const obj: StubTextObj = {
           x,
           y,
@@ -159,11 +175,10 @@ function createRendererMockScene(opts?: {
                 obj.style.metrics = { ...payload.metrics };
               } else if (obj.style.metrics == null) {
                 const nextFs = Number.parseFloat(obj.style.fontSize) || 26;
-                const nextRes = obj.style.resolution || 1;
                 obj.style.metrics = {
-                  ascent: nextFs * 0.8 * nextRes,
-                  descent: nextFs * 0.2 * nextRes,
-                  fontSize: nextFs * nextRes,
+                  ascent: nextFs * 0.8,
+                  descent: nextFs * 0.2,
+                  fontSize: nextFs,
                 };
               }
             },
@@ -222,6 +237,7 @@ function createRendererMockScene(opts?: {
           textureKey: key,
           depth: 0,
           visible: true,
+          scale: 1,
           destroyed: false,
           setOrigin() {
             return img;
@@ -243,7 +259,8 @@ function createRendererMockScene(opts?: {
           setRotation() {
             return img;
           },
-          setScale() {
+          setScale(s: number) {
+            img.scale = s;
             return img;
           },
           setAlpha() {
@@ -445,6 +462,87 @@ describe('Commit B3c: On-Demand High-Water Pooling in PhaserDamageNumberRenderer
       expect(mock.texts).toHaveLength(1);
       expect(mock.images).toHaveLength(1);
       r.destroy();
+    }
+  });
+
+  it('[Audit-eb49793 · P1/P2] rescales visible baked crit badges immediately on setTextResolution without render(), caps metricsCacheByTier <= 64, preserves pre-existing textures on destroy(), and supports WebGL type=2 lazy growth', () => {
+    // 1. P1: Visible baked crit badge at res=2 (scale=1 -> obj.scale=0.5) must immediately rescale to 0.25 on setTextResolution(4) WITHOUT calling render()!
+    {
+      const mock = createRendererMockScene({ withCanvasTexture: true, rendererType: 2 });
+      const renderer = new PhaserDamageNumberRenderer(mock.scene, 8, 2, 2);
+      expect(
+        getFastWebGLGraphicsBatchStats(mock.graphics[0]),
+        '[Audit-R10A · P1] WebGL type=2 must actually install fastGraphicsBatch on baseGfx',
+      ).not.toBeNull();
+      expect(
+        getFastWebGLGraphicsBatchStats(mock.graphics[1]),
+        '[Audit-R10A · P1] WebGL type=2 must actually install fastGraphicsBatch on critGfx',
+      ).not.toBeNull();
+      renderer.render([makeItem(1, 'crit')]);
+      expect(mock.images[0]!.visible).toBe(true);
+      expect(mock.images[0]!.textureKey).toBe('ashtide-crit-badge-r2');
+      expect(mock.images[0]!.scale).toBeCloseTo(0.5, 6);
+
+      // Simulate Armory/pause resize: setTextResolution(4) runs with NO subsequent render()
+      renderer.setTextResolution(4);
+      expect(mock.images[0]!.textureKey).toBe('ashtide-crit-badge-r4');
+      expect(
+        mock.images[0]!.scale,
+        '[Audit-eb49793 · P1] baked crit badge must immediately rescale from 0.5 to 0.25 on res 2->4',
+      ).toBeCloseTo(0.25, 6);
+
+      // Lazy growth on WebGL type=2 after resize works cleanly and inherits res=4
+      renderer.render([makeItem(1, 'crit'), makeItem(2, 'crit'), makeItem(3, 'crit')]);
+      expect(mock.texts).toHaveLength(3);
+      expect(mock.images).toHaveLength(3);
+      expect(mock.images[2]!.textureKey).toBe('ashtide-crit-badge-r4');
+      expect(mock.images[2]!.scale).toBeCloseTo(0.25, 6);
+      renderer.destroy();
+    }
+
+    // 1b. P1: sys.game.renderer.type === 2 fallback (without top-level scene.game) must also detect WebGL & install fastGraphicsBatch
+    {
+      const sysOnlyMock = createRendererMockScene({ withCanvasTexture: true, rendererType: 2, sysGameOnly: true });
+      const sysOnlyRenderer = new PhaserDamageNumberRenderer(sysOnlyMock.scene, 4, 2, 1);
+      expect(
+        getFastWebGLGraphicsBatchStats(sysOnlyMock.graphics[0]),
+        '[Audit-R10A · P1] sys.game.renderer.type===2 fallback must install fastGraphicsBatch on baseGfx',
+      ).not.toBeNull();
+      expect(
+        getFastWebGLGraphicsBatchStats(sysOnlyMock.graphics[1]),
+        '[Audit-R10A · P1] sys.game.renderer.type===2 fallback must install fastGraphicsBatch on critGfx',
+      ).not.toBeNull();
+      sysOnlyRenderer.destroy();
+    }
+
+    // 2. P1: metricsCacheByTier must be bounded (<= 64 entries per tier) across 100 distinct fontSizePx values
+    {
+      const mock = createRendererMockScene({ withCanvasTexture: true });
+      const renderer = new PhaserDamageNumberRenderer(mock.scene, 4, 2, 2);
+      for (let i = 0; i < 100; i += 1) {
+        const item = { ...makeItem(100 + i, 'normal'), fontSizePx: 14 + i * 0.25 };
+        renderer.render([item]);
+      }
+      const caches = (renderer as unknown as { metricsCacheByTier: readonly Map<number, unknown>[] }).metricsCacheByTier;
+      expect(
+        caches[0]!.size,
+        '[Audit-eb49793 · P1] metricsCacheByTier[0] must be capped <= 64',
+      ).toBeLessThanOrEqual(64);
+      renderer.destroy();
+    }
+
+    // 3. P1: Pre-existing crit badge CanvasTexture in scene.textures must NOT be claimed/deleted on destroy()
+    {
+      const mock = createRendererMockScene({
+        withCanvasTexture: true,
+        preExistingTextures: ['ashtide-crit-badge-r2'],
+      });
+      const renderer = new PhaserDamageNumberRenderer(mock.scene, 4, 2, 2);
+      renderer.destroy();
+      expect(
+        mock.textures.has('ashtide-crit-badge-r2'),
+        '[Audit-eb49793 · P1] destroy() must NOT remove a pre-existing shared crit badge texture it did not create',
+      ).toBe(true);
     }
   });
 });
