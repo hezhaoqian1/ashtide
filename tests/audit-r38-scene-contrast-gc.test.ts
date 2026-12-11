@@ -1289,9 +1289,11 @@ describe('R38-B Scene & Turret Contrast + Zero-GC Audit Closure (R41-J3, R40-J3,
         drawTurretAimPreview(g, input);
         expect(g.triangles.length, `${delivery} overheated draws preview tris`).toBeGreaterThan(0);
 
-        // Pick the minimum-alpha rendered triangle (worst-case contrast, e.g. breach_scatter arc @ 0.76)
-        let worstTri = g.triangles[0]!;
-        for (const tri of g.triangles) {
+        // Pick the minimum-alpha foreground triangle (excluding 0x0d1015 dark backing pass)
+        const fgTris = g.triangles.filter((tri) => tri.color !== 0x0d1015);
+        expect(fgTris.length, `${delivery} overheated draws foreground preview tris`).toBeGreaterThan(0);
+        let worstTri = fgTris[0]!;
+        for (const tri of fgTris) {
           if (tri.alpha < worstTri.alpha) {
             worstTri = tri;
           }

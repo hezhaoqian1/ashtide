@@ -98,6 +98,7 @@ export class FeedbackPipeline {
   private currentAccessibility: AccessibilitySettings;
   private currentFeelConfig: FeelConfig;
   private currentRecoilOffset = 0;
+  private _resetGeneration = 0;
   private muzzleFlashCooldownMs = 0;
   private normalTraumaBudgetUsed = 0;
   private heavyTraumaBudgetUsed = 0;
@@ -209,6 +210,10 @@ export class FeedbackPipeline {
     return this.currentRecoilOffset;
   }
 
+  get resetGeneration(): number {
+    return this._resetGeneration;
+  }
+
   get overPenTrails(): readonly OverPenTrailSegment[] {
     const activeParticles = this.particles.getActiveView();
     const out = this.overPenTrailsScratch;
@@ -249,7 +254,11 @@ export class FeedbackPipeline {
 
   setAccessibility(partial: Partial<AccessibilitySettings>): void {
     this.currentAccessibility = normalizeAccessibility(partial, this.currentAccessibility);
-    if (!this.currentAccessibility.shakeEnabled || this.currentAccessibility.shakeIntensity <= 0) {
+    if (
+      !this.currentAccessibility.shakeEnabled ||
+      this.currentAccessibility.reducedMotion === true ||
+      this.currentAccessibility.shakeIntensity <= 0
+    ) {
       this.screenShake.reset();
     }
   }
@@ -270,6 +279,7 @@ export class FeedbackPipeline {
   private pushNormalTrauma(amount: number, dirX: number, dirY: number): void {
     if (
       !this.currentAccessibility.shakeEnabled ||
+      this.currentAccessibility.reducedMotion === true ||
       this.currentAccessibility.shakeIntensity <= 0 ||
       this.screenShake.refractoryRemainingMs > 0 ||
       !Number.isFinite(amount) ||
@@ -299,6 +309,7 @@ export class FeedbackPipeline {
   private pushHeavyTrauma(amount: number, dirX: number, dirY: number): void {
     if (
       !this.currentAccessibility.shakeEnabled ||
+      this.currentAccessibility.reducedMotion === true ||
       this.currentAccessibility.shakeIntensity <= 0 ||
       this.screenShake.refractoryRemainingMs > 0 ||
       !Number.isFinite(amount) ||
@@ -332,8 +343,12 @@ export class FeedbackPipeline {
 
     const killedInBatch = this.killedInBatchScratch;
     const killedIds = this.killedIdsArrayScratch;
-    killedInBatch.clear();
-    killedIds.length = 0;
+    if (killedInBatch.size > 0) {
+      killedInBatch.clear();
+    }
+    if (killedIds.length > 0) {
+      killedIds.length = 0;
+    }
     const shakeCfg = this.currentFeelConfig.screenShake;
 
     // Pass 1: resolve same-batch kills and escalated hitstop duration up front so damage numbers
@@ -380,9 +395,13 @@ export class FeedbackPipeline {
             0,
             MAX_RECOIL_OFFSET_PX,
           );
-          if (flashVisible && this.muzzleFlashCooldownMs <= 0) {
+          const hitFlashAllowsBright =
+            this.hitFlash.globalBrightCooldownRemainingMs <= 0 ||
+            this.hitFlash.isBrightBurstActiveThisTick;
+          if (flashVisible && this.muzzleFlashCooldownMs <= 0 && hitFlashAllowsBright) {
             this.particles.emitMuzzleFlash(event.x, event.y, event.angle, heavy);
             this.muzzleFlashCooldownMs = MUZZLE_FLASH_COOLDOWN_MS;
+            this.hitFlash.notifyExternalBrightBurst(MUZZLE_FLASH_COOLDOWN_MS, true);
           }
           const fireTrauma = heavy ? shakeCfg.fireTrauma * 1.35 : shakeCfg.fireTrauma;
           this.pushNormalTrauma(fireTrauma, -Math.cos(event.angle), -Math.sin(event.angle));
@@ -500,7 +519,20 @@ export class FeedbackPipeline {
           break;
         }
         case 'boss_ability': {
-          if (event.phase === 'trigger' && event.abilityKind !== 'summon') {
+          const isNonCounterplayTetherBreak =
+            event.abilityKind === 'shield_tether' &&
+            !(Number.isFinite(event.value) && (event.value ?? 0) > 0) &&
+            event.counterplayBreak !== true;
+          const isCounterplayHeatFlareVent =
+            event.abilityKind === 'heat_flare' &&
+            event.counterplayBreak === true &&
+            !(typeof event.value === 'number' && event.value > 0);
+          if (
+            event.phase === 'trigger' &&
+            event.abilityKind !== 'summon' &&
+            !isNonCounterplayTetherBreak &&
+            !isCounterplayHeatFlareVent
+          ) {
             this.pushNormalTrauma(0.32, 0, 1);
           }
           break;
@@ -520,8 +552,12 @@ export class FeedbackPipeline {
     for (let i = 0; i < killedIds.length; i += 1) {
       this.hitFlash.clearTarget(killedIds[i]!);
     }
-    killedInBatch.clear();
-    killedIds.length = 0;
+    if (killedInBatch.size > 0) {
+      killedInBatch.clear();
+    }
+    if (killedIds.length > 0) {
+      killedIds.length = 0;
+    }
   }
 
   /**
@@ -592,7 +628,9 @@ export class FeedbackPipeline {
     this.muzzleFlashCooldownMs = 0;
     this.normalTraumaBudgetUsed = 0;
     this.heavyTraumaBudgetUsed = 0;
-    this.killedInBatchScratch.clear();
+    if (this.killedInBatchScratch.size > 0) {
+      this.killedInBatchScratch.clear();
+    }
     this.killedIdsArrayScratch.length = 0;
     this.shakeScratch.offsetX = 0;
     this.shakeScratch.offsetY = 0;
@@ -600,5 +638,6 @@ export class FeedbackPipeline {
     this.stepResultScratch.frozen = false;
     this.stepResultScratch.effectiveDtMs = 0;
     this.stepResultScratch.shakeOffset = ZERO_SHAKE;
+    this._resetGeneration += 1;
   }
 }

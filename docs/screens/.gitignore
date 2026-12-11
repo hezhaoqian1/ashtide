@@ -1,0 +1,7 @@
+# Ignore ad-hoc playtest/self-audit captures by default.
+# Force-add curated before/after or keyframe evidence with:
+#   git add -f docs/screens/<file>.png
+*.png
+*.jpg
+*.jpeg
+*.webp

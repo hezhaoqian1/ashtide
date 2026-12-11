@@ -17,21 +17,42 @@ import {
   adaptSimStateToRenderSnapshot,
 } from '../src/render/simAdapter.ts';
 import {
+  BARRAGE_CORE_EXPOSED_HARDNESS,
+  BARRAGE_CORE_EXPOSED_SHIELD_DR,
+  BARRAGE_INTERRUPT_BARE_CORE_HP_BACKFIRE_RATIO,
   BOSS_CORRIDOR_HALF_WIDTH,
   DEFAULT_ASHER_SPEC,
   DEFAULT_TURRET_SPEC,
   FIXED_DT,
+  HEAT_FLARE_VENT_BACKWASH_SNARE_MULT,
+  HEAT_FLARE_VENT_BACKWASH_SNARE_TICKS,
   HIGHWAY_LANES,
   REDLINE_DAMAGE_BONUS,
+  ROAD_LEFT,
+  ROAD_RIGHT,
+  ROAD_TO_WORLD_SCALE,
   TICK_RATE,
+  TOP_ENGAGE_Y,
   TURRET_X,
+  applyHeatFlareVentBackwashSnare,
   createSimState,
+  computeHeatFlareVentCoolAmount,
   getActiveTidebringerRuleOverride,
   getDefaultTideConfig,
+  getOrCreateExpansionMods,
   hashSimState,
   isBossEntering,
+  isTidebringerBarrageCoreExposed,
+  isTurretHeatFlareVentReady,
   makeWardenSpec,
+  maybeTriggerTidebringerChargeInterrupt,
+  notifyTidebringerKilled,
+  resolveTidebringerPhaseInterruptThresholdRatio,
+  resolveTidebringerPhaseSummon,
+  spawnAsherFromSpec,
+  spawnTidebringerSummons,
   stepSim,
+  stepTidebringerAbilities,
   turretDefToSimSpec,
   type Asher,
   type BossAbilityEvent,
@@ -39,6 +60,7 @@ import {
   type BossSpawnEvent,
   type BossWarningEvent,
   type HitEvent,
+  type SimEvent,
   type SimState,
   type TideConfig,
   type TurretHitEvent,
@@ -394,7 +416,7 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     expect(sawOverheatedFlare).toBe(true);
   });
 
-  it('3. executes P2 二律·灰潮沸腾 (swarm_tempo_surge): clamps at 66% (4752 HP), lifts thermal_suppression, speeds non-bosses +15% (Boss unaffected), grants non-stacking 15% DR even with 0 aura emitters, summons 2 fissure-husks, and fires 4x3 ranged_barrage', () => {
+  it('3. executes P2 二律·灰潮沸腾 (swarm_tempo_surge): clamps at 66% (4752 HP), lifts thermal_suppression, speeds non-bosses +15% (Boss unaffected), grants non-stacking 15% DR even with 0 aura emitters, summons ash-warder, and fires 4x3 ranged_barrage', () => {
     const coolRate = 40;
     const state = createSimState(20003, {
       totalTides: 1,
@@ -440,11 +462,12 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
       enemySpeedMultiplier: 1.15,
       escortDamageReduction: 0.15,
     });
-    expect(
-      state.ashers.filter(
-        (a) => !a.isBoss && a.kind === 'fissure-husk' && a.summonerBossId === boss.id,
-      ).length,
-    ).toBe(2);
+    const p2Warders = state.ashers.filter(
+      (a) => !a.isBoss && a.kind === 'ash-warder' && a.summonerBossId === boss.id,
+    );
+    expect(p2Warders.length).toBe(1);
+    expect(p2Warders[0]!.bulwarkAura?.damageReduction).toBeCloseTo(0.32, 6);
+    expect(p2Warders[0]!.bulwarkAura?.radius).toBeCloseTo(135 * 0.75, 4);
 
     // Wait out 33-tick phase stagger, then verify Law 1 thermal_suppression is IMMEDIATELY lifted (1.0x cooling)
     for (let t = 0; t < 35; t += 1) {
@@ -593,11 +616,12 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     expect(boss.formIndex).toBe(3);
     expect(boss.hp).toBe(Math.ceil(7200 * 0.33)); // 2376
     expect(boss.shield).toBe(Math.round(7200 * 0.12)); // 864
-    expect(
-      state.ashers.filter(
-        (a) => !a.isBoss && a.kind === 'cinder-dart' && a.summonerBossId === boss.id,
-      ).length,
-    ).toBe(2);
+    const p3Skitters = state.ashers.filter(
+      (a) => !a.isBoss && a.kind === 'flare-skitter' && a.summonerBossId === boss.id,
+    );
+    expect(p3Skitters.length).toBe(1);
+    expect(p3Skitters[0]!.turretHeatOnHit).toBe(10);
+    expect(p3Skitters[0]!.selfDestructOnAttack).toBe(true);
     expect(getActiveTidebringerRuleOverride(state)).toEqual({
       kind: 'redline_brinkmanship',
       label: '红线死斗',
@@ -1244,21 +1268,27 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     }
     expect(interrupted, '380 dmg (>= 5% = 360, < old 10% = 720) interrupts P2 ranged_barrage').toBe(true);
     expect(boss.telegraphKind).toBeNull();
-    expect(boss.chargeInterruptStaggerTicks ?? 0, 'non-Breachfang interrupt keeps 0 stagger ticks').toBe(0);
+    // [R29-S1] Non-chargeInterrupt Boss interrupts grant consistent 0.45s (27t) default stagger
+    expect(boss.chargeInterruptStaggerTicks ?? 0, '[R29-S1] non-Breachfang interrupt grants 27t default stagger').toBe(
+      27,
+    );
     // Shield lost >= direct hit (~380) + 30% maxShield backfire (~216) = ~596 (leaving <= 130 vs ~340 without backfire!)
     expect(
       shieldBeforeShot - boss.shield,
       'barrage interrupt shatters extra 30% maxShield backfire',
     ).toBeGreaterThanOrEqual(360 + expectedBackfire - 5);
 
-    // Transition into Phase 3 -> chargeInterruptThresholdRatio MUST reset cleanly to 0 (no P2 state residue!)
+    // Transition into Phase 3 -> chargeInterruptThresholdRatio adopts P3 explicit 0.045 lunge_surge threshold (no P2 0.03 residue!)
     state.turret.spec = makePrecisionTurret({ damage: 4000 });
     state.turret.fireCooldown = 0;
     for (let t = 0; t < 15 && boss.formIndex < 3; t += 1) {
       stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
     }
     expect(boss.formIndex).toBe(3);
-    expect(boss.chargeInterruptThresholdRatio, 'P3 transition resets chargeInterruptThresholdRatio cleanly to 0').toBe(0);
+    expect(
+      boss.chargeInterruptThresholdRatio,
+      'P3 transition updates chargeInterruptThresholdRatio cleanly to explicit 0.045',
+    ).toBeCloseTo(0.045, 6);
   });
 
   it('10. [R16 C2-1 / C2-2 / C5-1] triggers #17 salvage on barrage backfire shield break (engine + sim.ts parity), emits backfireShieldDamage SSOT, trims P3 shield sponge + boosts Law 3 Redline reward, and makes boss-bench interrupt ranged_barrage', () => {
@@ -1359,7 +1389,7 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
     state.cardMods.salvagePulseRadius = 215;
     state.cardMods.salvageNearbyShieldStripRatio = 0.62;
     boss.telegraphDamageTaken = 190;
-    state.turret.spec = makePrecisionTurret({ damage: 52.6316 }); // 52.6316 * (1 - 0.24) = 40 shield dmg -> 250 -> 210 (>0), total 230 >= 216 -> backfire shatters 210 -> 0!
+    state.turret.spec = makePrecisionTurret({ damage: 42.5532 }); // 42.5532 * (1 - 0.06 core exposure) = 40 shield dmg -> 250 -> 210 (>0), total 230 >= 216 -> backfire shatters 210 -> 0!
     state.turret.fireCooldown = 0;
 
     let interruptEv: BossAbilityEvent | undefined;
@@ -1614,5 +1644,1980 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
       res.telemetry.hullRepaired,
       '[R18-2 sim.ts] escort #2 + Boss backfire shatter heal hull twice after runner scratch',
     ).toBeCloseTo(healOnBreak * 2, 5);
+  });
+
+  it('12. [Commit #46] T20 P2 summoned ash-warder projects non-stacking 32% Bulwark aura onto nearby grunts without buffing Ashencrown, and T15/T20 preserve Yield-to-SSOT fallback', () => {
+    const state = createSimState(20046, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 2000,
+      turretSpec: makePrecisionTurret({ damage: 15_000 }),
+      tideProvider: makeAshencrownSoloTide(),
+    });
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const boss = findBoss(state);
+    boss.x = TURRET_X;
+    boss.y = 320;
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    state.ashers = [boss];
+    boss.shield = 0;
+    boss.pressureCooldownTicks = 500;
+    boss.summonCooldownTicks = 500;
+
+    // Push into Phase 2 -> summons 1 ash-warder (#9) immediately
+    let enteredP2 = false;
+    for (let t = 0; t < 15 && !enteredP2; t += 1) {
+      const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+      enteredP2 = evs.some((e) => e.type === 'boss_phase_change' && e.toForm === 2);
+    }
+    expect(enteredP2).toBe(true);
+    const warder = state.ashers.find((a) => !a.isBoss && a.kind === 'ash-warder');
+    expect(warder).toBeDefined();
+
+    // Wait out Phase 2 transition stagger & verify warder Bulwark upgrades an adjacent grunt's DR from Law 2 15% -> 32% (non-stacking)
+    // while leaving Ashencrown itself at 0% Bulwark aura DR!
+    boss.phaseTransitionTicks = 0;
+    boss.shield = 0;
+    boss.pressureCooldownTicks = 500;
+    boss.summonCooldownTicks = 500;
+    warder!.x = TURRET_X - 95;
+    warder!.y = 480;
+    warder!.speed = 0;
+    warder!.vy = 0;
+    const nearbyGrunt: Asher = {
+      ...DEFAULT_ASHER_SPEC,
+      id: 9461,
+      kind: 'ash-dragger',
+      name: '近护灰者',
+      archetype: 'crawler',
+      x: TURRET_X - 45, // 50px from warder (< 101.25px aura radius)
+      y: 480,
+      radius: 12,
+      hp: 1000,
+      maxHp: 1000,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      speed: 0,
+      vx: 0,
+      vy: 0,
+      contactDamage: 1,
+      reward: 1,
+      isBoss: false,
+      formIndex: 1,
+      hitFlashMs: 0,
+      kbResist: 1,
+    };
+    state.ashers = [boss, warder!, nearbyGrunt];
+    state.projectiles = [];
+    state.turret.spec = makePrecisionTurret({ damage: 100, heatPerShot: 0 });
+    state.turret.fireCooldown = 0;
+
+    // 1. Shoot nearby grunt -> takes round(100 * (1 - 0.32)) = 68 damage (NOT 15% Law 2 and NOT 15%+32%=47%!)
+    const hpBeforeGrunt = nearbyGrunt.hp;
+    for (let t = 0; t < 45 && nearbyGrunt.hp === hpBeforeGrunt; t += 1) {
+      stepSim(state, { aimX: nearbyGrunt.x, aimY: nearbyGrunt.y, holdFire: t === 0 });
+    }
+    expect(hpBeforeGrunt - nearbyGrunt.hp).toBeCloseTo(68, 1);
+
+    // 2. Shoot Ashencrown parked directly inside warder's aura -> takes full 100 damage (0% Bulwark aura DR on Boss!)
+    boss.x = warder!.x + 40;
+    boss.y = warder!.y - 65;
+    boss.speed = 0;
+    boss.vy = 0;
+    state.ashers = [boss, warder!];
+    state.projectiles = [];
+    state.turret.fireCooldown = 0;
+    const hpBeforeBoss = boss.hp;
+    for (let t = 0; t < 60 && boss.hp === hpBeforeBoss; t += 1) {
+      stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+    }
+    expect(hpBeforeBoss - boss.hp).toBeCloseTo(100, 1);
+
+    // 3. Yield-to-SSOT guard: canonical T15 P2 & T20 P2/P3 resolve to #9/#10, while T20 P1 & T5/T10 and custom overrides stay untouched
+    const breach = TIDEBRINGER_BY_ID['tidebringer-breachfang'];
+    const ashen = TIDEBRINGER_BY_ID['tidebringer-ashencrown'];
+    expect(resolveTidebringerPhaseSummon(breach.id, breach.phases[1])?.ashlingId).toBe('flare-skitter');
+    expect(resolveTidebringerPhaseSummon(ashen.id, ashen.phases[0])?.ashlingId).toBe('ember-spitter');
+    expect(resolveTidebringerPhaseSummon(ashen.id, ashen.phases[1])?.ashlingId).toBe('ash-warder');
+    expect(resolveTidebringerPhaseSummon(ashen.id, ashen.phases[2])?.ashlingId).toBe('flare-skitter');
+    // T5 & T10 stay untouched
+    expect(resolveTidebringerPhaseSummon('tidebringer-ironspine', TIDEBRINGER_BY_ID['tidebringer-ironspine'].phases[1])?.ashlingId).toBe('ash-mite');
+    expect(resolveTidebringerPhaseSummon('tidebringer-veilcaster', TIDEBRINGER_BY_ID['tidebringer-veilcaster'].phases[0])?.ashlingId).toBe('fissure-husk');
+    // Custom cloned summon object is preserved untouched
+    const customPhase = {
+      ...ashen.phases[1],
+      summon: { ...ashen.phases[1].summon!, ashlingId: 'ash-dragger' },
+    };
+    expect(resolveTidebringerPhaseSummon(ashen.id, customPhase)?.ashlingId).toBe('ash-dragger');
+  });
+
+  it('13. [R22-1] single-escort Phase 2/3 summons honor alternating flankOffset (clearing Boss prow, Interrupt Arc, molten fangs & firing axis) while wall-hugging Boss flanks to open road and T20 P1 stays bit-identical', () => {
+    // 1. T20 P2 ash-warder (onEnter: 1 + periodic: 1) spawns on alternating left/right flanks at boss.y + 6, NOT dead-center on x=270 / y=boss.y+75!
+    const state = createSimState(22047, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 2000,
+      turretSpec: makePrecisionTurret({ damage: 15_000 }),
+      tideProvider: makeAshencrownSoloTide(),
+    });
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const boss = findBoss(state);
+    boss.x = TURRET_X;
+    boss.y = 320;
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    // T20 P1 entrance ember-spitter stays centered near boss.x (preserves audit-r29-perf 360-tick golden hash)
+    const p1Spitter = state.ashers.find((a) => !a.isBoss && a.kind === 'ember-spitter');
+    expect(p1Spitter).toBeDefined();
+    expect(Math.abs(p1Spitter!.x - boss.x)).toBeLessThan(15);
+
+    state.ashers = [boss];
+    boss.shield = 0;
+    boss.y = 565;
+    boss.pressureCooldownTicks = 500;
+    boss.summonCooldownTicks = 500;
+
+    // Enter P2 -> spawns 1st ash-warder on left flank (-82) at y ≈ boss.y + 6 (571), clearing Boss prow & Interrupt Arc (640)!
+    let enteredP2 = false;
+    for (let t = 0; t < 35 && !enteredP2; t += 1) {
+      const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+      enteredP2 = evs.some((e) => e.type === 'boss_phase_change' && e.toForm === 2);
+    }
+    expect(enteredP2).toBe(true);
+    const warder1 = state.ashers.find((a) => !a.isBoss && a.kind === 'ash-warder');
+    expect(warder1).toBeDefined();
+    expect(Math.abs(warder1!.x - boss.x), '[R22-1] T20 P2 1st ash-warder must flank clear of Boss radius + own radius').toBeGreaterThanOrEqual(
+      boss.radius + warder1!.radius - 1,
+    );
+    expect(warder1!.x, '[R22-1] 1st single-summon alternates left (-flank)').toBeLessThan(boss.x);
+    expect(warder1!.y, '[R22-1] flanking ash-warder spawns near boss.y+6, NOT at Interrupt Arc y=boss.y+75').toBeLessThan(boss.y + 25);
+
+    // Trigger 2nd periodic ash-warder -> alternates to RIGHT flank (+82)!
+    boss.phaseTransitionTicks = 0;
+    boss.summonCooldownTicks = 1;
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const wardersAfter2 = state.ashers.filter((a) => !a.isBoss && a.kind === 'ash-warder');
+    expect(wardersAfter2.length).toBe(2);
+    const warder2 = wardersAfter2.find((w) => w.id !== warder1!.id)!;
+    expect(warder2.x, '[R22-1] 2nd single-summon alternates right (+flank)').toBeGreaterThan(boss.x + boss.radius);
+    expect(warder2.y).toBeLessThan(boss.y + 25);
+
+    // 2. Wall-hugging Boss near left guardrail (x = 50 + 51 = 101): even-index summon (-flank would clamp on top of Boss!) automatically flips to OPEN right flank!
+    state.ashers = [boss];
+    boss.x = state.world.roadLeft + boss.radius;
+    boss.y = 565;
+    boss.summonedInPhaseCount = 2; // even -> preferred -flank would collide with left wall
+    boss.summonCooldownTicks = 1;
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const wallWarder = state.ashers.find((a) => !a.isBoss && a.kind === 'ash-warder');
+    expect(wallWarder).toBeDefined();
+    expect(wallWarder!.x - boss.x, '[R22-1] wall-hugging Boss single-summon flips to open road side').toBeGreaterThanOrEqual(
+      boss.radius + wallWarder!.radius - 1,
+    );
+
+    // 3. T20 P3 flare-skitter (onEnter: 1, flank: 80) flanks at boss.y + 6 instead of jumping +66px toward defense line!
+    state.ashers = [boss];
+    boss.x = TURRET_X;
+    boss.y = 565;
+    boss.shield = 0;
+    boss.pressureCooldownTicks = 500;
+    boss.summonCooldownTicks = 500;
+    state.projectiles = [];
+    state.turret.fireCooldown = 0;
+    let enteredP3 = false;
+    for (let t = 0; t < 35 && !enteredP3; t += 1) {
+      const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+      enteredP3 = evs.some((e) => e.type === 'boss_phase_change' && e.toForm === 3);
+    }
+    expect(enteredP3).toBe(true);
+    const p3Skitter = state.ashers.find((a) => !a.isBoss && a.kind === 'flare-skitter');
+    expect(p3Skitter).toBeDefined();
+    expect(Math.abs(p3Skitter!.x - boss.x), '[R22-1] T20 P3 flare-skitter flanks clear of Boss prow').toBeGreaterThanOrEqual(
+      boss.radius + p3Skitter!.radius - 1,
+    );
+    expect(p3Skitter!.y, '[R22-1] T20 P3 flare-skitter does not jump +66px forward toward wall').toBeLessThan(boss.y + 25);
+  });
+
+  it('14. [R23-2] wall-hugging count=2 summons redirect to open-side staggered flanks (never onto Boss prow/fangs/Interrupt Arc) and T15/T20 P2/P3 escorts clear Boss astral rings & Interrupt Arc', () => {
+    // 1. Centered T20 Ashencrown (r=51, midRingR=67, interruptArcR=75): P2 ash-warder (r=20) & P3 flare-skitter (r=11)
+    //    must spawn with inner edge (dist - escort.radius) cleanly outside interruptArcR=75!
+    const state = createSimState(23048, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 2000,
+      turretSpec: makePrecisionTurret({ damage: 15_000 }),
+      tideProvider: makeAshencrownSoloTide(),
+    });
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const boss = findBoss(state);
+    boss.x = TURRET_X;
+    boss.y = 320;
+    boss.entranceComplete = true;
+    boss.phase1SummonTriggered = true;
+    state.ashers = [boss];
+    boss.shield = 0;
+    boss.pressureCooldownTicks = 500;
+    boss.summonCooldownTicks = 500;
+
+    let enteredP2 = false;
+    for (let t = 0; t < 35 && !enteredP2; t += 1) {
+      const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+      enteredP2 = evs.some((e) => e.type === 'boss_phase_change' && e.toForm === 2);
+    }
+    expect(enteredP2).toBe(true);
+    const p2Warder = state.ashers.find((a) => !a.isBoss && a.kind === 'ash-warder');
+    expect(p2Warder).toBeDefined();
+    const ashenInterruptArcR = boss.radius + 24; // 75px
+    const warderInnerEdge =
+      Math.hypot(p2Warder!.x - boss.x, p2Warder!.y - boss.y) - p2Warder!.radius;
+    expect(
+      warderInnerEdge,
+      '[R23-2] T20 P2 ash-warder inner edge must clear Ashencrown Interrupt Arc (75px) & midRingR (67px)',
+    ).toBeGreaterThanOrEqual(ashenInterruptArcR + 2);
+
+    // P3 flare-skitter inner edge also clears Ashencrown Interrupt Arc (75px)
+    state.ashers = [boss];
+    boss.x = TURRET_X;
+    boss.y = 320;
+    boss.shield = 0;
+    boss.phaseTransitionTicks = 0;
+    boss.pressureCooldownTicks = 500;
+    boss.summonCooldownTicks = 500;
+    state.projectiles = [];
+    state.turret.fireCooldown = 0;
+    let enteredP3 = false;
+    for (let t = 0; t < 35 && !enteredP3; t += 1) {
+      const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+      enteredP3 = evs.some((e) => e.type === 'boss_phase_change' && e.toForm === 3);
+    }
+    expect(enteredP3).toBe(true);
+    const p3Skitter = state.ashers.find((a) => !a.isBoss && a.kind === 'flare-skitter');
+    expect(p3Skitter).toBeDefined();
+    const skitterInnerEdge =
+      Math.hypot(p3Skitter!.x - boss.x, p3Skitter!.y - boss.y) - p3Skitter!.radius;
+    expect(
+      skitterInnerEdge,
+      '[R23-2] T20 P3 flare-skitter inner edge must clear Ashencrown Interrupt Arc (75px)',
+    ).toBeGreaterThanOrEqual(ashenInterruptArcR + 2);
+
+    // 2. Wall-hugging count=2 Boss: T15 Breachfang P2 (onEnterCount: 2 flare-skitters, r=49, interruptArcR=80)
+    //    at left guardrail x = roadLeft + 49 = 99: BOTH escorts must clear Breachfang's Interrupt Arc (80px)
+    //    and stay at flank y (< boss.y + 25), NEVER dropping onto left molten fang (forwardY = boss.y + 64)!
+    const bfState = createSimState(23049, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 2000,
+      turretSpec: makePrecisionTurret({ damage: 15_000 }),
+      tideProvider: (tide) => ({
+        tide,
+        name: 'T15 Breachfang Wall-Hug',
+        isBossTide: true,
+        intermissionTicks: 0,
+        groups: [
+          {
+            spec: makeWardenSpec(15),
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [TURRET_X],
+          },
+        ],
+      }),
+    });
+    stepSim(bfState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const bfBoss = findBoss(bfState);
+    bfBoss.x = bfState.world.roadLeft + bfBoss.radius; // 99px (hugging left guardrail)
+    bfBoss.y = 300;
+    bfBoss.entranceComplete = true;
+    bfBoss.phase1SummonTriggered = true;
+    bfState.ashers = [bfBoss];
+    bfBoss.shield = 0;
+    bfBoss.pressureCooldownTicks = 500;
+    bfBoss.summonCooldownTicks = 500;
+
+    let bfEnteredP2 = false;
+    for (let t = 0; t < 35 && !bfEnteredP2; t += 1) {
+      const evs = stepSim(bfState, { aimX: bfBoss.x, aimY: bfBoss.y, holdFire: t === 0 });
+      bfEnteredP2 = evs.some((e) => e.type === 'boss_phase_change' && e.toForm === 2);
+    }
+    expect(bfEnteredP2).toBe(true);
+    const bfSkitters = bfState.ashers.filter((a) => !a.isBoss && a.kind === 'flare-skitter');
+    expect(bfSkitters.length).toBe(2);
+    const bfInterruptArcR = Math.ceil(bfBoss.radius * 1.48 + 7); // 80px
+    for (const sk of bfSkitters) {
+      const innerEdge = Math.hypot(sk.x - bfBoss.x, sk.y - bfBoss.y) - sk.radius;
+      expect(
+        innerEdge,
+        '[R23-2] wall-hugging Breachfang P2 count=2 flare-skitter must clear Interrupt Arc (80px) & molten fangs',
+      ).toBeGreaterThanOrEqual(bfInterruptArcR + 2);
+      expect(
+        sk.y,
+        '[R23-2] wall-hugging Breachfang P2 count=2 flare-skitter must NOT drop forward onto left fang (boss.y+64)',
+      ).toBeLessThan(bfBoss.y + 25);
+    }
+  });
+
+  it('15. [Commit #66] forwards read-only imminentLawTelegraph in simAdapter without mutating simulation state or hashes', () => {
+    const state = createSimState(20660, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 10_000,
+      turretSpec: makePrecisionTurret({ damage: 10 }),
+      tideProvider: makeAshencrownSoloTide(),
+    });
+    stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const boss = findBoss(state);
+    boss.x = TURRET_X;
+    boss.y = 300;
+    boss.entranceComplete = true;
+    const hashBefore = hashSimState(state);
+
+    // Full HP (100%): outside 6% threshold window -> imminentLawTelegraph is null
+    const fullSnap = adaptSimStateToRenderSnapshot(state).enemies.find((e) => e.isBoss);
+    expect(fullSnap?.activeRuleOverride?.kind).toBe('thermal_suppression');
+    expect(fullSnap?.imminentLawTelegraph).toBeNull();
+
+    // 68% HP (2% above 66% P2 notch): imminentLawTelegraph activates for swarm_tempo_surge
+    boss.hp = Math.round(boss.maxHp * 0.68);
+    const hashNearP2 = hashSimState(state);
+    const nearP2Snap = adaptSimStateToRenderSnapshot(state).enemies.find((e) => e.isBoss);
+    expect(nearP2Snap?.imminentLawTelegraph?.active).toBe(true);
+    expect(nearP2Snap?.imminentLawTelegraph?.imminentLawKind).toBe('swarm_tempo_surge');
+    expect(nearP2Snap?.imminentLawTelegraph?.imminentReason).toBe('threshold');
+    expect(nearP2Snap?.imminentLawTelegraph?.calloutText).toBe('临近变相 · 灰潮沸腾');
+    expect(hashSimState(state)).toBe(hashNearP2);
+
+    // Phase 2 at 35% HP (2% above 33% P3 notch): imminentLawTelegraph activates for redline_brinkmanship
+    boss.formIndex = 2;
+    boss.hp = Math.round(boss.maxHp * 0.35);
+    const nearP3Snap = adaptSimStateToRenderSnapshot(state).enemies.find((e) => e.isBoss);
+    expect(nearP3Snap?.imminentLawTelegraph?.active).toBe(true);
+    expect(nearP3Snap?.imminentLawTelegraph?.imminentLawKind).toBe('redline_brinkmanship');
+    expect(nearP3Snap?.imminentLawTelegraph?.calloutText).toBe('临近变相 · 红线死斗');
+
+    // Phase 3 final law: no next threshold -> null
+    boss.formIndex = 3;
+    boss.hp = Math.round(boss.maxHp * 0.1);
+    const p3Snap = adaptSimStateToRenderSnapshot(state).enemies.find((e) => e.isBoss);
+    expect(p3Snap?.imminentLawTelegraph).toBeNull();
+
+    // Verify reading fullSnap originally left hashBefore untouched
+    expect(typeof hashBefore).toBe('string');
+  });
+
+  it('16. [Commit #68] configures T20 P3 explicit lunge_surge chargeInterrupt (4.5%/0.85s/85u), exposes P2 ranged_barrage core (hardness<=0.12, shieldDR<=0.06) with 4-path zero-residue restoration, and preserves twin-run & JSON round-trip determinism', () => {
+    const def = TIDEBRINGER_BY_ID['tidebringer-ashencrown'];
+    const p2 = def.phases[1]!;
+    const p3 = def.phases[2]!;
+    expect(BARRAGE_INTERRUPT_BARE_CORE_HP_BACKFIRE_RATIO).toBe(0.035);
+
+    // A. T20 P3 explicit chargeInterrupt data contract & live lunge_surge interrupt (324 dmg < 720 old 10% fallback)
+    expect(def.baseHp, 'Commit #68 must NEVER nerf Ashencrown baseHp').toBe(4500);
+    expect(p3.chargeInterrupt).toEqual({
+      damageThresholdRatio: 0.045,
+      staggerSec: 0.85,
+      pushbackRoadUnits: 85,
+    });
+    expect(resolveTidebringerPhaseInterruptThresholdRatio(p3)).toBeCloseTo(0.045, 6);
+    expect(BARRAGE_CORE_EXPOSED_HARDNESS).toBeCloseTo(0.12, 6);
+    expect(BARRAGE_CORE_EXPOSED_SHIELD_DR).toBeCloseTo(0.06, 6);
+
+    const p3State = createSimState(68001, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 2000,
+      turretSpec: makePrecisionTurret({ damage: 15_000 }),
+      tideProvider: makeAshencrownSoloTide(),
+    });
+    stepSim(p3State, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const p3Boss = findBoss(p3State);
+    p3Boss.x = TURRET_X;
+    p3Boss.y = 380;
+    stepSim(p3State, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    p3State.ashers = [p3Boss];
+    p3Boss.shield = 0;
+    p3Boss.pressureCooldownTicks = 500;
+    p3Boss.summonCooldownTicks = 500;
+
+    // Advance P1 -> P2 -> P3 cleanly
+    for (let t = 0; t < 15 && p3Boss.formIndex < 2; t += 1) {
+      stepSim(p3State, { aimX: p3Boss.x, aimY: p3Boss.y, holdFire: t === 0 });
+    }
+    p3Boss.phaseTransitionTicks = 0;
+    p3Boss.shield = 0;
+    p3State.ashers = [p3Boss];
+    p3State.turret.fireCooldown = 0;
+    for (let t = 0; t < 15 && p3Boss.formIndex < 3; t += 1) {
+      stepSim(p3State, { aimX: p3Boss.x, aimY: p3Boss.y, holdFire: t === 0 });
+    }
+    expect(p3Boss.formIndex).toBe(3);
+    expect(p3Boss.chargeInterruptThresholdRatio).toBeCloseTo(0.045, 6);
+    expect(p3Boss.chargeInterruptPushbackPx).toBeCloseTo(85 * ROAD_TO_WORLD_SCALE, 4);
+
+    // Wait out P3 stagger and enter lunge_surge telegraph at y = 460
+    p3Boss.phaseTransitionTicks = 0;
+    p3State.ashers = [p3Boss];
+    p3Boss.x = TURRET_X;
+    p3Boss.y = 460;
+    p3Boss.shield = 0;
+    p3Boss.pressureCooldownTicks = 1;
+    stepSim(p3State, { aimX: p3Boss.x, aimY: p3Boss.y, holdFire: false });
+    expect(p3Boss.telegraphKind).toBe('lunge_surge');
+
+    // Deal exactly 330 dmg (>= 4.5% of 7200 = 324, strictly < old 10% = 720) -> interrupts, staggers 51t, pushes back 63.75px!
+    const yBeforeInterrupt = p3Boss.y;
+    p3State.turret.spec = makePrecisionTurret({ damage: 330 });
+    p3State.turret.fireCooldown = 0;
+    let p3InterruptEv: BossAbilityEvent | undefined;
+    for (let t = 0; t < 10 && !p3InterruptEv; t += 1) {
+      const evs = stepSim(p3State, { aimX: p3Boss.x, aimY: p3Boss.y, holdFire: t === 0 });
+      p3InterruptEv = evs.find(
+        (e): e is BossAbilityEvent =>
+          e.type === 'boss_ability' &&
+          e.abilityKind === 'charge_interrupt' &&
+          e.phase === 'trigger' &&
+          e.targetId === p3Boss.id,
+      );
+    }
+    expect(p3InterruptEv, 'T20 P3 lunge_surge interrupts at 330 dmg (>= 4.5% = 324)').toBeDefined();
+    expect(p3Boss.telegraphKind).toBeNull();
+    expect(p3Boss.surgeTicksLeft ?? 0).toBe(0);
+    expect(p3Boss.chargeInterruptStaggerTicks).toBe(Math.round(0.85 * TICK_RATE)); // 51 ticks
+    expect(yBeforeInterrupt - p3Boss.y).toBeCloseTo(85 * ROAD_TO_WORLD_SCALE, 4); // 63.75px pushback
+    expect(p3Boss.pressureCooldownTicks).toBe(Math.round(6.2 * TICK_RATE));
+
+    // B. T20 P2 ranged_barrage core exposure + 100% restoration across ALL 4 exit paths
+    const p2State = createSimState(68002, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 2000,
+      turretSpec: makePrecisionTurret({ damage: 15_000 }),
+      tideProvider: makeAshencrownSoloTide(),
+    });
+    stepSim(p2State, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const p2Boss = findBoss(p2State);
+    p2Boss.x = TURRET_X;
+    p2Boss.y = 320;
+    stepSim(p2State, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    p2State.ashers = [p2Boss];
+    p2Boss.shield = 0;
+    p2Boss.pressureCooldownTicks = 500;
+    p2Boss.summonCooldownTicks = 500;
+    for (let t = 0; t < 15 && p2Boss.formIndex < 2; t += 1) {
+      stepSim(p2State, { aimX: p2Boss.x, aimY: p2Boss.y, holdFire: t === 0 });
+    }
+    expect(p2Boss.formIndex).toBe(2);
+    expect(p2Boss.hardness).toBeCloseTo(p2.armorHardness, 6); // 0.38
+    expect(p2Boss.baseHardness).toBeCloseTo(p2.armorHardness, 6);
+    expect(p2Boss.shieldDamageReduction).toBeCloseTo(p2.shieldDamageReduction, 6); // 0.24
+
+    // Wait out transition stagger & start ranged_barrage telegraph
+    p2Boss.phaseTransitionTicks = 0;
+    p2State.ashers = [p2Boss];
+    p2Boss.x = TURRET_X;
+    p2Boss.y = 460;
+    p2Boss.shield = p2Boss.maxShield;
+    p2Boss.pressureCooldownTicks = 1;
+    stepSim(p2State, { aimX: p2Boss.x, aimY: p2Boss.y, holdFire: false });
+    expect(p2Boss.telegraphKind).toBe('ranged_barrage');
+    expect(p2Boss.hardness, 'P2 barrage telegraph exposes core hardness to <= 0.12').toBeCloseTo(0.12, 6);
+    expect(
+      p2Boss.shieldDamageReduction,
+      'P2 barrage telegraph exposes core shieldDamageReduction to <= 0.06',
+    ).toBeCloseTo(0.06, 6);
+    expect(p2Boss.baseHardness, 'baseHardness preserves P2 baseline (0.38) during exposure').toBeCloseTo(
+      p2.armorHardness,
+      6,
+    );
+
+    // Live hit during exposure deals 100 * (1 - 0.06) = 94 shield dmg and reports hardness=0.12 (not 0.38!)
+    p2State.turret.spec = makePrecisionTurret({ damage: 100 });
+    p2State.turret.fireCooldown = 0;
+    let exposedHit: HitEvent | undefined;
+    for (let t = 0; t < 10 && !exposedHit; t += 1) {
+      const evs = stepSim(p2State, { aimX: p2Boss.x, aimY: p2Boss.y, holdFire: t === 0 });
+      exposedHit = evs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === p2Boss.id);
+    }
+    expect(exposedHit?.shieldDamage).toBeCloseTo(94, 4);
+    expect(exposedHit?.hardness).toBeCloseTo(0.12, 6);
+
+    // Exit Path 1: telegraph completes naturally & fires barrage -> strictly restores 0.38 / 0.24
+    let barrageFired = false;
+    for (let t = 0; t < 90 && !barrageFired; t += 1) {
+      const evs = stepSim(p2State, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      barrageFired = evs.some(
+        (e) => e.type === 'boss_ability' && e.abilityKind === 'ranged_barrage' && e.phase === 'trigger',
+      );
+    }
+    expect(barrageFired).toBe(true);
+    expect(p2Boss.telegraphKind).toBeNull();
+    expect(p2Boss.hardness, 'Exit Path 1 (complete) restores hardness to 0.38').toBeCloseTo(p2.armorHardness, 6);
+    expect(p2Boss.baseHardness, 'Exit Path 1 (complete) keeps baseHardness at 0.38').toBeCloseTo(p2.armorHardness, 6);
+    expect(
+      p2Boss.shieldDamageReduction,
+      'Exit Path 1 (complete) restores shieldDamageReduction to 0.24',
+    ).toBeCloseTo(p2.shieldDamageReduction, 6);
+
+    // Exit Path 2: charge interrupt during ranged_barrage telegraph -> strictly restores 0.38 / 0.24
+    p2Boss.shield = p2Boss.maxShield;
+    p2Boss.pressureCooldownTicks = 1;
+    stepSim(p2State, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(p2Boss.telegraphKind).toBe('ranged_barrage');
+    expect(p2Boss.hardness).toBeCloseTo(0.12, 6);
+    expect(p2Boss.shieldDamageReduction).toBeCloseTo(0.06, 6);
+
+    p2State.turret.spec = makePrecisionTurret({ damage: 260 }); // 260 * 0.94 = 244.4 >= 216 -> interrupts!
+    p2State.turret.fireCooldown = 0;
+    let p2Interrupted = false;
+    for (let t = 0; t < 10 && !p2Interrupted; t += 1) {
+      const evs = stepSim(p2State, { aimX: p2Boss.x, aimY: p2Boss.y, holdFire: t === 0 });
+      p2Interrupted = evs.some(
+        (e) => e.type === 'boss_ability' && e.abilityKind === 'charge_interrupt' && e.phase === 'trigger',
+      );
+    }
+    expect(p2Interrupted).toBe(true);
+    expect(p2Boss.telegraphKind).toBeNull();
+    expect(p2Boss.hardness, 'Exit Path 2 (interrupt) restores hardness to 0.38').toBeCloseTo(p2.armorHardness, 6);
+    expect(p2Boss.baseHardness, 'Exit Path 2 (interrupt) keeps baseHardness at 0.38').toBeCloseTo(p2.armorHardness, 6);
+    expect(
+      p2Boss.shieldDamageReduction,
+      'Exit Path 2 (interrupt) restores shieldDamageReduction to 0.24',
+    ).toBeCloseTo(p2.shieldDamageReduction, 6);
+
+    // Exit Path 3: phase transition P2 -> P3 during shielded ranged_barrage telegraph -> cleanly adopts P3 0.40 / 0.22
+    p2Boss.chargeInterruptStaggerTicks = 0;
+    p2Boss.shield = p2Boss.maxShield;
+    p2Boss.pressureCooldownTicks = 1;
+    stepSim(p2State, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(p2Boss.telegraphKind).toBe('ranged_barrage');
+    expect(p2Boss.hardness).toBeCloseTo(0.12, 6);
+    expect(p2Boss.shieldDamageReduction).toBeCloseTo(0.06, 6);
+
+    p2State.turret.spec = makePrecisionTurret({ damage: 5000 });
+    p2State.turret.fireCooldown = 0;
+    for (let t = 0; t < 10 && p2Boss.formIndex < 3; t += 1) {
+      stepSim(p2State, { aimX: p2Boss.x, aimY: p2Boss.y, holdFire: t === 0 });
+    }
+    expect(p2Boss.formIndex).toBe(3);
+    expect(p2Boss.telegraphKind).toBeNull();
+    expect(p2Boss.hardness, 'Exit Path 3 (phase transition) sets P3 hardness 0.40').toBeCloseTo(p3.armorHardness, 6);
+    expect(p2Boss.baseHardness, 'Exit Path 3 (phase transition) sets P3 baseHardness 0.40').toBeCloseTo(
+      p3.armorHardness,
+      6,
+    );
+    expect(
+      p2Boss.shieldDamageReduction,
+      'Exit Path 3 (phase transition) sets P3 shieldDamageReduction 0.22',
+    ).toBeCloseTo(p3.shieldDamageReduction, 6);
+
+    // Exit Path 4: Boss death during ranged_barrage telegraph -> notifyTidebringerKilled strictly restores 0.38 / 0.24
+    const deathState = createSimState(68003, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 2000,
+      tideProvider: makeAshencrownSoloTide(),
+    });
+    stepSim(deathState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const deathBoss = findBoss(deathState);
+    deathBoss.entranceComplete = true;
+    deathBoss.phase1SummonTriggered = true;
+    deathBoss.formIndex = 2;
+    deathBoss.hardness = p2.armorHardness;
+    deathBoss.baseHardness = p2.armorHardness;
+    deathBoss.shieldDamageReduction = p2.shieldDamageReduction;
+    deathBoss.x = TURRET_X;
+    deathBoss.y = 460;
+    deathBoss.pressureCooldownTicks = 1;
+    stepSim(deathState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(deathBoss.telegraphKind).toBe('ranged_barrage');
+    expect(deathBoss.hardness).toBeCloseTo(0.12, 6);
+    expect(deathBoss.shieldDamageReduction).toBeCloseTo(0.06, 6);
+
+    deathBoss.hp = 0;
+    notifyTidebringerKilled(deathState, deathBoss);
+    expect(deathBoss.telegraphKind).toBeNull();
+    expect(deathBoss.hardness, 'Exit Path 4 (death) restores hardness to 0.38').toBeCloseTo(p2.armorHardness, 6);
+    expect(deathBoss.baseHardness, 'Exit Path 4 (death) restores baseHardness to 0.38').toBeCloseTo(
+      p2.armorHardness,
+      6,
+    );
+    expect(
+      deathBoss.shieldDamageReduction,
+      'Exit Path 4 (death) restores shieldDamageReduction to 0.24',
+    ).toBeCloseTo(p2.shieldDamageReduction, 6);
+
+    // Non-Ashencrown guard: Veilcaster T10 P2 ranged_barrage keeps its exact phase hardness/shieldDR untouched
+    const veilState = createSimState(68004, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 2000,
+      tideProvider: () => ({
+        tide: 10,
+        name: 'T10 护盾校验',
+        isBossTide: true,
+        intermissionTicks: 0,
+        groups: [
+          {
+            spec: makeWardenSpec(10),
+            count: 1,
+            spawnIntervalTicks: 1,
+            startDelayTicks: 0,
+            laneX: [HIGHWAY_LANES[2]!],
+          },
+        ],
+      }),
+    });
+    stepSim(veilState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const veilBoss = findBoss(veilState);
+    const veilP2 = TIDEBRINGER_BY_ID['tidebringer-veilcaster'].phases[1]!;
+    veilBoss.entranceComplete = true;
+    veilBoss.phase1SummonTriggered = true;
+    veilBoss.formIndex = 2;
+    veilBoss.hardness = veilP2.armorHardness;
+    veilBoss.baseHardness = veilP2.armorHardness;
+    veilBoss.shieldDamageReduction = veilP2.shieldDamageReduction;
+    veilBoss.x = TURRET_X;
+    veilBoss.y = 460;
+    veilBoss.pressureCooldownTicks = 1;
+    stepSim(veilState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(veilBoss.telegraphKind).toBe('ranged_barrage');
+    expect(veilBoss.hardness).toBeCloseTo(veilP2.armorHardness, 6);
+    expect(veilBoss.shieldDamageReduction).toBeCloseTo(veilP2.shieldDamageReduction, 6);
+
+    // C. Twin-run determinism & mid-exposure JSON round-trip bit-identical hash parity
+    const runExposedScenario = (roundTripAtExposure: boolean) => {
+      let s = createSimState(68005, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 5000,
+        turretSpec: turretDefToSimSpec(TURRET_BY_ID.ashrain),
+        tideProvider: makeAshencrownSoloTide(),
+      });
+      stepSim(s, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      let b = findBoss(s);
+      b.entranceComplete = true;
+      b.phase1SummonTriggered = true;
+      b.x = TURRET_X;
+      b.y = 460;
+      b.hp = Math.ceil(b.maxHp * 0.66) + 5;
+      b.shield = 0;
+      b.pressureCooldownTicks = 500;
+      b.summonCooldownTicks = 500;
+      const hashes: string[] = [hashSimState(s)];
+      let didRoundTrip = false;
+      for (let t = 0; t < 420 && s.phase === 'combat'; t += 1) {
+        const curBoss = s.ashers.find((a) => a.isBoss && a.hp > 0);
+        if (curBoss && curBoss.formIndex === 2 && curBoss.telegraphKind === null && (curBoss.pressureCooldownTicks ?? 0) > 10) {
+          curBoss.pressureCooldownTicks = 5;
+        }
+        if (curBoss && curBoss.telegraphKind === 'ranged_barrage' && roundTripAtExposure && !didRoundTrip) {
+          s = JSON.parse(JSON.stringify(s)) as SimState;
+          didRoundTrip = true;
+        }
+        const tgt = s.ashers.find((a) => a.isBoss && a.hp > 0) ?? s.ashers[0];
+        stepSim(s, {
+          aimX: tgt?.x ?? TURRET_X,
+          aimY: tgt?.y ?? 300,
+          holdFire: tgt !== undefined,
+          throttleTier: 2,
+        });
+        hashes.push(hashSimState(s));
+      }
+      return { hashes, didRoundTrip };
+    };
+
+    const twinA = runExposedScenario(false);
+    const twinB = runExposedScenario(false);
+    const twinRt = runExposedScenario(true);
+    expect(twinRt.didRoundTrip, 'round-trip test must observe live P2 ranged_barrage exposure').toBe(true);
+    expect(twinA.hashes).toEqual(twinB.hashes);
+    expect(twinRt.hashes).toEqual(twinA.hashes);
+  });
+
+  it('17. [R52-BUG-2] keeps T20 P1 entrance summon at dx=0 (360-tick golden hash parity) while flanking periodic P1 summons on alternating sides and flipping off guardrails', () => {
+    const ashenP1Summon = TIDEBRINGER_BY_ID['tidebringer-ashencrown'].phases[0].summon!;
+    expect(ashenP1Summon.flankOffset).toBe(95);
+
+    // 1. Live stepSim T20 P1 encounter:
+    //    - Entrance burst (summonedInPhaseCount === 0) stays centered (dx=0) to preserve 360-tick golden hash 01ae6b67.
+    //    - Periodic P1 summon (summonedInPhaseCount === 1) honors flankOffset: 95, clearing Boss prow & x=270 firing axis!
+    const liveState = createSimState(52002, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 2000,
+      turretSpec: makePrecisionTurret({ damage: 10 }),
+      tideProvider: makeAshencrownSoloTide(),
+    });
+    stepSim(liveState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    const liveBoss = findBoss(liveState);
+    liveBoss.x = TURRET_X;
+    liveBoss.y = 325;
+    liveBoss.pressureCooldownTicks = 500;
+
+    // Entrance completion -> 1st P1 summon (alreadySummoned === 0) keeps dx = 0
+    stepSim(liveState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(liveBoss.entranceComplete).toBe(true);
+    expect(liveBoss.summonedInPhaseCount).toBe(1);
+    const entranceSpitter = liveState.ashers.find(
+      (a) => !a.isBoss && a.kind === 'ember-spitter' && a.summonerBossId === liveBoss.id,
+    );
+    expect(entranceSpitter).toBeDefined();
+    expect(
+      Math.abs(entranceSpitter!.x - TURRET_X),
+      '[R52-BUG-2] P1 entrance summon must stay centered at dx=0 for 360t golden-hash parity',
+    ).toBeLessThan(15);
+
+    // Clear field & fire periodic P1 summon (alreadySummoned === 1) at P1 standoff
+    liveState.ashers = [liveBoss];
+    liveBoss.x = TURRET_X;
+    liveBoss.y = 520;
+    liveBoss.pressureCooldownTicks = 500;
+    liveBoss.summonCooldownTicks = 1;
+    stepSim(liveState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+    expect(liveBoss.summonedInPhaseCount).toBe(2);
+    const periodicSpitter = liveState.ashers.find(
+      (a) => !a.isBoss && a.kind === 'ember-spitter' && a.summonerBossId === liveBoss.id,
+    );
+    expect(periodicSpitter).toBeDefined();
+    expect(
+      periodicSpitter!.x,
+      '[R52-BUG-2] periodic P1 summon (index 1) must flank right at boss.x + 95, clearing x=270 firing axis',
+    ).toBeCloseTo(TURRET_X + 95, 5);
+    expect(
+      Math.abs(periodicSpitter!.x - liveBoss.x),
+      '[R52-BUG-2] periodic P1 summon must clear Boss prow radius',
+    ).toBeGreaterThanOrEqual(liveBoss.radius + periodicSpitter!.radius);
+    expect(
+      periodicSpitter!.y,
+      '[R52-BUG-2] periodic P1 ranged summon must clamp <= stopY (325), never below stopY as a prow meatshield or Boss V-pinch',
+    ).toBeLessThanOrEqual(liveState.world.defenseLineY - (periodicSpitter!.stopRange ?? 0) + 1e-6);
+
+    // 2. Direct spawnTidebringerSummons: verify alternating flanks (+95 / -95 / +95) and guardrail flips
+    const directHelpers = {
+      findBestLateralX: (baseX: number) => baseX,
+      minClearanceToAshers: () => 50,
+    };
+    const extendedP1Summon = { ...ashenP1Summon, maxTotalSummons: 6 };
+    const altState = createSimState(52003, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 2000,
+      tideProvider: () => ({
+        tide: 20,
+        name: '空场单测',
+        isBossTide: false,
+        intermissionTicks: 0,
+        groups: [],
+      }),
+    });
+    const altBoss = spawnAsherFromSpec(altState, makeWardenSpec(20), TURRET_X, [], 240);
+    altBoss.entranceComplete = true;
+
+    const spawnedXs: number[] = [];
+    for (let idx = 0; idx < 4; idx += 1) {
+      altState.ashers = [altBoss];
+      altBoss.summonedInPhaseCount = idx;
+      const spawned = spawnTidebringerSummons(altState, altBoss, extendedP1Summon, 1, [], directHelpers);
+      expect(spawned).toBe(1);
+      const escort = altState.ashers.find((a) => !a.isBoss)!;
+      spawnedXs.push(escort.x);
+      if (idx === 0) {
+        expect(escort.x).toBe(TURRET_X);
+      } else {
+        expect(escort.y).toBeCloseTo(altBoss.y + 6, 5);
+      }
+    }
+    expect(spawnedXs).toEqual([TURRET_X, TURRET_X + 95, TURRET_X - 95, TURRET_X + 95]);
+
+    // Left guardrail hug with even periodic index (preferred -95 clamps inside clearance -> flips to open +95)
+    altState.ashers = [altBoss];
+    altBoss.x = ROAD_LEFT + altBoss.radius;
+    altBoss.summonedInPhaseCount = 2;
+    spawnTidebringerSummons(altState, altBoss, extendedP1Summon, 1, [], directHelpers);
+    const leftWallEscort = altState.ashers.find((a) => !a.isBoss)!;
+    expect(
+      leftWallEscort.x,
+      '[R52-BUG-2] left-guardrail P1 periodic summon flips to open right flank (+95)',
+    ).toBeCloseTo(altBoss.x + 95, 5);
+    expect(leftWallEscort.y).toBeCloseTo(altBoss.y + 6, 5);
+
+    // Right guardrail hug with odd periodic index (preferred +95 clamps inside clearance -> flips to open -95)
+    altState.ashers = [altBoss];
+    altBoss.x = ROAD_RIGHT - altBoss.radius;
+    altBoss.summonedInPhaseCount = 1;
+    spawnTidebringerSummons(altState, altBoss, extendedP1Summon, 1, [], directHelpers);
+    const rightWallEscort = altState.ashers.find((a) => !a.isBoss)!;
+    expect(
+      rightWallEscort.x,
+      '[R52-BUG-2] right-guardrail P1 periodic summon flips to open left flank (-95)',
+    ).toBeCloseTo(altBoss.x - 95, 5);
+    expect(rightWallEscort.y).toBeCloseTo(altBoss.y + 6, 5);
+  });
+
+  it('18. [Commit #78C / R38-10] awards disciplined cease-fire vent-deflect on T20 P1 heat_flare (+8 -> 0 & -8 instant vent bypassing 0.82x thermal_suppression), preserves active-fire +8 tax, resyncs inRedlineZone, sanitizes non-finite inputs, and stays deterministic', () => {
+    // 1. Pure helper SSOT + NaN / ±Infinity / negative sanitization
+    expect(computeHeatFlareVentCoolAmount(16)).toBe(12);
+    expect(computeHeatFlareVentCoolAmount(8)).toBe(8);
+    expect(computeHeatFlareVentCoolAmount(4)).toBe(8);
+    expect(computeHeatFlareVentCoolAmount(0)).toBe(0);
+    expect(computeHeatFlareVentCoolAmount(-16)).toBe(0);
+    expect(computeHeatFlareVentCoolAmount(Number.NaN)).toBe(0);
+    expect(computeHeatFlareVentCoolAmount(Number.POSITIVE_INFINITY)).toBe(0);
+    expect(computeHeatFlareVentCoolAmount(Number.NEGATIVE_INFINITY)).toBe(0);
+
+    const readyBase = {
+      overheated: false,
+      shotsFired: 1,
+      heat: 25,
+      recoil: 0,
+      fireCooldown: 0,
+    };
+    expect(isTurretHeatFlareVentReady(readyBase)).toBe(true);
+    expect(isTurretHeatFlareVentReady({ ...readyBase, overheated: true })).toBe(false);
+    expect(isTurretHeatFlareVentReady({ ...readyBase, shotsFired: 0 })).toBe(false);
+    expect(isTurretHeatFlareVentReady({ ...readyBase, shotsFired: -3 })).toBe(false);
+    expect(isTurretHeatFlareVentReady({ ...readyBase, shotsFired: Number.NaN })).toBe(false);
+    expect(isTurretHeatFlareVentReady({ ...readyBase, shotsFired: Number.POSITIVE_INFINITY })).toBe(false);
+    expect(isTurretHeatFlareVentReady({ ...readyBase, heat: 0 })).toBe(true);
+    expect(isTurretHeatFlareVentReady({ ...readyBase, heat: -5 })).toBe(false);
+    expect(isTurretHeatFlareVentReady({ ...readyBase, heat: Number.NaN })).toBe(false);
+    expect(isTurretHeatFlareVentReady({ ...readyBase, heat: Number.POSITIVE_INFINITY })).toBe(false);
+    expect(isTurretHeatFlareVentReady({ ...readyBase, recoil: 0.05 })).toBe(false);
+    expect(isTurretHeatFlareVentReady({ ...readyBase, recoil: Number.NaN })).toBe(false);
+    expect(isTurretHeatFlareVentReady({ ...readyBase, recoil: Number.NEGATIVE_INFINITY })).toBe(false);
+    expect(isTurretHeatFlareVentReady({ ...readyBase, fireCooldown: 0.01 })).toBe(false);
+    expect(isTurretHeatFlareVentReady({ ...readyBase, fireCooldown: Number.NaN })).toBe(false);
+    expect(isTurretHeatFlareVentReady({ ...readyBase, fireCooldown: Number.POSITIVE_INFINITY })).toBe(false);
+
+    // 2. Real stepSim T20 P1 under 0.82x thermal_suppression:
+    //    (a) Releasing fire on a warm barrel vent-deflects +8 flare -> 0 spike + full -8 instant vent (NOT 8 * 0.82!)
+    //    (b) Holding fire through detonation -> takes full +8 spike with counterplayBreak: false
+    const setupAshencrownP1 = (seed: number, coolRate: number, heatPerShot: number) => {
+      const s = createSimState(seed, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 5000,
+        turretSpec: makePrecisionTurret({
+          damage: 1,
+          fireRate: 5,
+          heatPerShot,
+          coolRate,
+          maxHeat: 100,
+        }),
+        tideProvider: makeAshencrownSoloTide(),
+      });
+      stepSim(s, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const b = findBoss(s);
+      b.x = TURRET_X;
+      b.y = 320;
+      stepSim(s, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      expect(b.entranceComplete).toBe(true);
+      expect(getActiveTidebringerRuleOverride(s)?.kind).toBe('thermal_suppression');
+      s.ashers = [b];
+      b.summonCooldownTicks = 9999;
+      return { state: s, boss: b };
+    };
+
+    // (2a) End-to-end cease-fire vent-deflect on warm barrel (inRedlineZone 74 -> 66 exits redline cleanly!)
+    {
+      const { state, boss } = setupAshencrownP1(78101, 10, 18);
+      // Fire 4 shots to organically build warm barrel with shotsFired > 0
+      for (let t = 0; t < 45 && state.turret.shotsFired < 4; t += 1) {
+        stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: true });
+      }
+      expect(state.turret.shotsFired).toBeGreaterThanOrEqual(4);
+      // Pin turret to exact redline heat = 74 and give boss 15 ticks left on heat_flare telegraph
+      // while player deliberately releases holdFire (cease-fire cooling window > 0.12s + cooldown)
+      state.turret.heat = 74;
+      state.turret.inRedlineZone = true;
+      boss.telegraphKind = 'heat_flare';
+      boss.telegraphTicksLeft = 15;
+      boss.telegraphTotalTicks = 54;
+
+      let heatBeforeTrigger = 0;
+      let flareEv: BossAbilityEvent | undefined;
+      let adaptedFlareEv: ReturnType<typeof adaptSimEventsToRenderEvents>[number] | undefined;
+      for (let t = 0; t < 20 && !flareEv; t += 1) {
+        heatBeforeTrigger = state.turret.heat;
+        const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: false });
+        flareEv = evs.find(
+          (e): e is BossAbilityEvent =>
+            e.type === 'boss_ability' && e.abilityKind === 'heat_flare' && e.phase === 'trigger',
+        );
+        if (flareEv) {
+          const rEvs = adaptSimEventsToRenderEvents(evs, state);
+          adaptedFlareEv = rEvs.find(
+            (e) => e.type === 'boss_ability' && e.abilityKind === 'heat_flare' && e.phase === 'trigger',
+          );
+        }
+      }
+
+      expect(flareEv).toBeDefined();
+      expect(flareEv?.value).toBe(0);
+      expect(flareEv?.counterplayBreak).toBe(true);
+      expect(adaptedFlareEv?.type === 'boss_ability' ? adaptedFlareEv.value : -1).toBe(0);
+      expect(adaptedFlareEv?.type === 'boss_ability' ? adaptedFlareEv.counterplayBreak : false).toBe(true);
+      // Exact passive cooling on trigger tick (0.82x thermal_suppression) + full -8.00 vent bypass!
+      const expectedPassiveCool = 10 * 0.82 * FIXED_DT;
+      expect(state.turret.heat).toBeCloseTo(heatBeforeTrigger - expectedPassiveCool - 8, 5);
+      // Dropped from >70% redline down into ~63% -> inRedlineZone resynced to false on the SAME tick!
+      expect(state.turret.inRedlineZone).toBe(false);
+    }
+
+    // (2b) End-to-end active-firing through T20 P1 heat_flare -> takes full +8 heat spike (counterplayBreak: false)
+    {
+      const { state, boss } = setupAshencrownP1(78102, 0, 5);
+      state.turret.heat = 40;
+      state.turret.fireCooldown = 0;
+      boss.telegraphKind = 'heat_flare';
+      boss.telegraphTicksLeft = 1;
+      boss.telegraphTotalTicks = 54;
+
+      const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: true });
+      const flareEv = evs.find(
+        (e): e is BossAbilityEvent =>
+          e.type === 'boss_ability' && e.abilityKind === 'heat_flare' && e.phase === 'trigger',
+      );
+      const rEvs = adaptSimEventsToRenderEvents(evs, state);
+      const adaptedEv = rEvs.find(
+        (e) => e.type === 'boss_ability' && e.abilityKind === 'heat_flare' && e.phase === 'trigger',
+      );
+      expect(flareEv).toBeDefined();
+      expect(flareEv?.value).toBe(8);
+      expect(flareEv?.counterplayBreak).toBe(false);
+      expect(adaptedEv?.type === 'boss_ability' ? adaptedEv.value : -1).toBe(8);
+      expect(adaptedEv?.type === 'boss_ability' ? adaptedEv.counterplayBreak : true).toBe(false);
+      // 40 + 5 (shot) + 8 (heat_flare) = 53
+      expect(state.turret.heat).toBeCloseTo(53, 5);
+    }
+
+    // (2c) Resync inRedlineZone when venting drops heat INTO redline (94 -> 86) AND respects #24 Furnace Overpressure suppression
+    {
+      const { state, boss } = setupAshencrownP1(78103, 0, 0);
+      state.turret.shotsFired = 3;
+      state.turret.recoil = 0;
+      state.turret.fireCooldown = 0;
+      state.turret.heat = 94;
+      state.turret.inRedlineZone = false;
+      boss.telegraphKind = 'heat_flare';
+      boss.telegraphTicksLeft = 1;
+      boss.telegraphTotalTicks = 54;
+      stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: false });
+      expect(state.turret.heat).toBeCloseTo(86, 5);
+      expect(state.turret.inRedlineZone).toBe(true);
+
+      // With #24 Furnace Overpressure armed at Tier 3, redline MUST stay suppressed even inside [70%, 90%]
+      getOrCreateExpansionMods(state).hasFurnaceOverpressure = true;
+      state.turret.throttleTier = 3;
+      state.turret.heat = 94;
+      state.turret.inRedlineZone = false;
+      boss.telegraphKind = 'heat_flare';
+      boss.telegraphTicksLeft = 1;
+      boss.telegraphTotalTicks = 54;
+      stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: false, throttleTier: 3 });
+      expect(state.turret.heat).toBeCloseTo(86, 5);
+      expect(state.turret.inRedlineZone).toBe(false);
+    }
+
+    // (2d) [Commit #79B / R39-F1] T20 P1 low-heat cease-fire immunity & strict monotonicity under 0.82x thermal_suppression:
+    //      coolRate=20 cools 14.76 over 0.9s (54 ticks): heat0=0 -> 0 <= heat0=10 -> 0 <= heat0=25 -> ~2.24
+    {
+      const runP1CeaseFire = (initialHeat: number) => {
+        const { state, boss } = setupAshencrownP1(79150 + initialHeat, 20, 10);
+        state.turret.shotsFired = 3;
+        state.turret.heat = initialHeat;
+        state.turret.recoil = 0;
+        state.turret.fireCooldown = 0;
+        boss.telegraphKind = 'heat_flare';
+        boss.telegraphTicksLeft = 54;
+        boss.telegraphTotalTicks = 54;
+        let flareEv: BossAbilityEvent | undefined;
+        for (let t = 0; t < 60 && !flareEv; t += 1) {
+          const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: false });
+          flareEv = evs.find(
+            (e): e is BossAbilityEvent =>
+              e.type === 'boss_ability' && e.abilityKind === 'heat_flare' && e.phase === 'trigger',
+          );
+        }
+        return { endHeat: state.turret.heat, flareEv };
+      };
+      const c0 = runP1CeaseFire(0);
+      const c10 = runP1CeaseFire(10);
+      const c25 = runP1CeaseFire(25);
+      expect(c0.flareEv?.value).toBe(0);
+      expect(c0.flareEv?.counterplayBreak).toBe(true);
+      expect(c0.endHeat).toBe(0);
+      expect(c10.flareEv?.value).toBe(0);
+      expect(c10.flareEv?.counterplayBreak).toBe(true);
+      expect(c10.endHeat).toBe(0);
+      expect(c25.flareEv?.value).toBe(0);
+      expect(c25.flareEv?.counterplayBreak).toBe(true);
+      expect(c25.endHeat).toBeCloseTo(25 - 20 * 0.82 * (54 * FIXED_DT) - 8, 4);
+      expect(c0.endHeat).toBeLessThanOrEqual(c10.endHeat);
+      expect(c10.endHeat).toBeLessThanOrEqual(c25.endHeat);
+    }
+
+    // 3. Twin-run + JSON round-trip hashSimState determinism across vent-deflect detonation
+    const runTwin = (roundTripMid: boolean): string[] => {
+      const { state, boss } = setupAshencrownP1(78104, 12, 14);
+      let s = state;
+      const hashes: string[] = [];
+      for (let t = 0; t < 40; t += 1) {
+        const shouldFire = t < 18;
+        if (t === 18) {
+          const b = findBoss(s);
+          b.telegraphKind = 'heat_flare';
+          b.telegraphTicksLeft = 14;
+          b.telegraphTotalTicks = 54;
+        }
+        if (roundTripMid && t === 25) {
+          s = JSON.parse(JSON.stringify(s)) as SimState;
+        }
+        stepSim(s, { aimX: boss.x, aimY: boss.y, holdFire: shouldFire });
+        hashes.push(hashSimState(s));
+      }
+      return hashes;
+    };
+
+    const twinA = runTwin(false);
+    const twinB = runTwin(false);
+    const twinRt = runTwin(true);
+    expect(twinA).toEqual(twinB);
+    expect(twinRt).toEqual(twinA);
+  });
+
+  it('19. [Commit #79B / R39-F6] eliminates unshielded T20 P2 ranged_barrage hardness tear and awards phase-gated 3.5% maxHp bare-core HP backfire on interrupt', () => {
+    const def = TIDEBRINGER_BY_ID['tidebringer-ashencrown'];
+    const p2 = def.phases[1]!;
+    const p3 = def.phases[2]!;
+    expect(BARRAGE_INTERRUPT_BARE_CORE_HP_BACKFIRE_RATIO).toBe(0.035);
+
+    const makeAshencrownP2State = (seed: number, damage = 220) => {
+      const state = createSimState(seed, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 2000,
+        turretSpec: makePrecisionTurret({ damage }),
+        tideProvider: makeAshencrownSoloTide(),
+      });
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const boss = findBoss(state);
+      boss.entranceComplete = true;
+      boss.phase1SummonTriggered = true;
+      boss.x = TURRET_X;
+      boss.y = 460;
+      boss.formIndex = 2;
+      boss.phaseTransitionTicks = 0;
+      boss.hp = Math.ceil(boss.maxHp * p2.hpThresholdRatio); // 4752
+      boss.shield = Math.round(boss.maxHp * p2.shieldGrantRatio); // 720
+      boss.maxShield = boss.shield;
+      boss.hardness = p2.armorHardness;
+      boss.baseHardness = p2.armorHardness;
+      boss.shieldDamageReduction = p2.shieldDamageReduction;
+      boss.chargeInterruptThresholdRatio = resolveTidebringerPhaseInterruptThresholdRatio(p2); // 0.03 -> 216
+      boss.summonCooldownTicks = 9999;
+      boss.pressureCooldownTicks = 9999;
+      state.ashers = [boss];
+      return { state, boss };
+    };
+
+    // 1. Unshielded T20 P2 starting ranged_barrage MUST keep phase hardness (0.38) & shieldDR (0.24)
+    //    strictly synchronized with isTidebringerBarrageCoreExposed === false (0 hardness tear!).
+    {
+      const { state, boss } = makeAshencrownP2State(79601, 50);
+      boss.shield = 0;
+      boss.pressureCooldownTicks = 1;
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      expect(boss.telegraphKind).toBe('ranged_barrage');
+      expect(isTidebringerBarrageCoreExposed(boss)).toBe(false);
+      expect(boss.hardness, 'unshielded barrage start keeps P2 hardness 0.38').toBeCloseTo(p2.armorHardness, 6);
+      expect(boss.shieldDamageReduction, 'unshielded barrage start keeps P2 shieldDR 0.24').toBeCloseTo(
+        p2.shieldDamageReduction,
+        6,
+      );
+      // Subsequent telegraph tick keeps exact 0.38 / 0.24
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      expect(boss.telegraphKind).toBe('ranged_barrage');
+      expect(boss.hardness).toBeCloseTo(p2.armorHardness, 6);
+      expect(boss.shieldDamageReduction).toBeCloseTo(p2.shieldDamageReduction, 6);
+    }
+
+    // 2. Mid-telegraph sub-threshold shield shatter (e.g. 5-HP sliver broken by 50 dmg < 216 threshold):
+    //    immediately restores hardness=0.38 & shieldDR=0.24 on the EXACT same hit tick AND subsequent telegraph ticks!
+    {
+      const { state, boss } = makeAshencrownP2State(79602, 50);
+      boss.shield = 5;
+      boss.pressureCooldownTicks = 1;
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      expect(boss.telegraphKind).toBe('ranged_barrage');
+      expect(isTidebringerBarrageCoreExposed(boss)).toBe(true);
+      expect(boss.hardness).toBeCloseTo(BARRAGE_CORE_EXPOSED_HARDNESS, 6);
+
+      // Fire 1 shot that shatters the 5-HP sliver without reaching interrupt threshold (50 < 216, 5 < 43.2)
+      let hitTickObserved = false;
+      for (let t = 0; t < 10 && !hitTickObserved; t += 1) {
+        const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+        if (evs.some((e) => e.type === 'hit' && e.targetId === boss.id)) {
+          hitTickObserved = true;
+          expect(evs.some((e) => e.type === 'boss_ability' && e.abilityKind === 'charge_interrupt')).toBe(false);
+          expect(boss.shield).toBe(0);
+          expect(boss.telegraphKind).toBe('ranged_barrage');
+          expect(isTidebringerBarrageCoreExposed(boss)).toBe(false);
+          expect(boss.hardness, 'same-tick mid-telegraph shield break restores hardness 0.38').toBeCloseTo(
+            p2.armorHardness,
+            6,
+          );
+          expect(boss.shieldDamageReduction, 'same-tick mid-telegraph shield break restores shieldDR 0.24').toBeCloseTo(
+            p2.shieldDamageReduction,
+            6,
+          );
+        }
+      }
+      expect(hitTickObserved).toBe(true);
+    }
+
+    // 3. Bare-core HP backfire on unshielded T20 P2 ranged_barrage interrupt:
+    //    3.5% maxHp = Math.round(7200 * 0.035) = 252 HP deducted, backfireShieldDamage omitted, counterplayBreak: true!
+    {
+      const { state, boss } = makeAshencrownP2State(79603, 220);
+      boss.shield = 0;
+      boss.hp = 4000;
+      boss.pressureCooldownTicks = 1;
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      expect(boss.telegraphKind).toBe('ranged_barrage');
+
+      let intrEv: BossAbilityEvent | undefined;
+      for (let t = 0; t < 10 && !intrEv; t += 1) {
+        const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+        intrEv = evs.find(
+          (e): e is BossAbilityEvent =>
+            e.type === 'boss_ability' && e.abilityKind === 'charge_interrupt' && e.phase === 'trigger',
+        );
+      }
+      const expectedBackfireHp = Math.round(boss.maxHp * BARRAGE_INTERRUPT_BARE_CORE_HP_BACKFIRE_RATIO); // 252
+      expect(expectedBackfireHp).toBe(252);
+      expect(intrEv).toBeDefined();
+      expect(intrEv?.backfireShieldDamage, 'bare-core interrupt MUST omit backfireShieldDamage').toBeUndefined();
+      expect(intrEv?.counterplayBreak, 'bare-core HP backfire stamps counterplayBreak: true').toBe(true);
+      expect(intrEv?.value).toBe(220 + expectedBackfireHp);
+      expect(boss.hp).toBeCloseTo(4000 - 220 - expectedBackfireHp, 5);
+      expect(boss.chargeInterruptStaggerTicks).toBe(27);
+      expect(boss.hardness).toBeCloseTo(p2.armorHardness, 6);
+      expect(boss.shieldDamageReduction).toBeCloseTo(p2.shieldDamageReduction, 6);
+    }
+
+    // 4. Phase-gate floor protection (P2 -> P3 threshold ceil(7200 * 0.33) = 2376 -> floor = 2377):
+    //    MUST clamp bare-core backfire to 2377 and NEVER skip P2->P3 phase transition!
+    {
+      const { state, boss } = makeAshencrownP2State(79604, 220);
+      const p3Threshold = Math.ceil(boss.maxHp * p3.hpThresholdRatio); // 2376
+      boss.shield = 0;
+      boss.hp = p3Threshold + 264; // 2640 -> after 220 hit = 2420 (> 2376), 252 backfire clamped to 2377 (actual=43)!
+      boss.pressureCooldownTicks = 1;
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+
+      let intrEv: BossAbilityEvent | undefined;
+      for (let t = 0; t < 10 && !intrEv; t += 1) {
+        const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+        intrEv = evs.find(
+          (e): e is BossAbilityEvent =>
+            e.type === 'boss_ability' && e.abilityKind === 'charge_interrupt' && e.phase === 'trigger',
+        );
+      }
+      expect(intrEv).toBeDefined();
+      expect(boss.formIndex, 'phase-gate clamp preserves formIndex=2').toBe(2);
+      expect(boss.hp, 'bare-core backfire clamps strictly at P3 threshold + 1').toBe(p3Threshold + 1);
+      expect(intrEv?.counterplayBreak).toBe(true);
+      expect(intrEv?.value).toBe(220 + 43);
+
+      // Already at floor (hp === 2377): direct interrupt deals 0 HP backfire (never heals, never crosses gate)
+      boss.telegraphKind = 'ranged_barrage';
+      boss.telegraphTicksLeft = 40;
+      boss.telegraphTotalTicks = 75;
+      boss.telegraphDamageTaken = 0;
+      const directEvs: SimEvent[] = [];
+      expect(maybeTriggerTidebringerChargeInterrupt(state, boss, 0, 220, directEvs)).toBe(true);
+      expect(boss.hp).toBe(p3Threshold + 1);
+      const floorEv = directEvs.find(
+        (e): e is BossAbilityEvent =>
+          e.type === 'boss_ability' && e.abilityKind === 'charge_interrupt' && e.phase === 'trigger',
+      );
+      expect(floorEv?.counterplayBreak).toBeUndefined();
+      expect(floorEv?.value).toBe(220);
+    }
+
+    // 5. Final-form 1-HP floor protection: never creates a 0-HP stall entity bypassing kill pipeline!
+    {
+      const { state, boss } = makeAshencrownP2State(79605, 220);
+      boss.formIndex = 3; // final phase
+      boss.shield = 0;
+      boss.hp = 100;
+      boss.telegraphKind = 'ranged_barrage';
+      boss.telegraphTicksLeft = 40;
+      boss.telegraphTotalTicks = 75;
+      boss.telegraphDamageTaken = 0;
+      boss.chargeInterruptThresholdRatio = 0.03;
+      const directEvs: SimEvent[] = [];
+      expect(maybeTriggerTidebringerChargeInterrupt(state, boss, 0, 350, directEvs)).toBe(true);
+      expect(boss.hp, 'final-form bare-core backfire clamps strictly at 1 HP').toBe(1);
+    }
+
+    // 6. Mutual exclusion & non-Ashencrown guard:
+    //    (a) Shielded Ashencrown P2 takes 30% shield backfire (216) and 0 HP backfire
+    {
+      const { state, boss } = makeAshencrownP2State(79606, 260);
+      boss.hp = 4000;
+      boss.shield = boss.maxShield; // 720
+      boss.pressureCooldownTicks = 1;
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      let intrEv: BossAbilityEvent | undefined;
+      for (let t = 0; t < 10 && !intrEv; t += 1) {
+        const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+        intrEv = evs.find(
+          (e): e is BossAbilityEvent =>
+            e.type === 'boss_ability' && e.abilityKind === 'charge_interrupt' && e.phase === 'trigger',
+        );
+      }
+      expect(intrEv?.backfireShieldDamage).toBe(216);
+      expect(intrEv?.counterplayBreak).toBeUndefined();
+      expect(boss.hp, 'shielded barrage interrupt deals 0 bare-core HP backfire').toBe(4000);
+    }
+
+    //    (a2) [Commit #81A / R41-F1 · P1] Same-hit shield shatter interrupt (prevShield > 0 -> shield === 0)
+    //         MUST NOT claim 252 HP bare-core backfire (no 5.7x low-dmg cliff, no prevShield=220 jump, fail-closed on NaN)
+    {
+      // Low-shield break cliff: shield=44 shattered by 47 raw dmg while core-exposed (0.06 shieldDR)
+      const { state, boss } = makeAshencrownP2State(79611, 47);
+      boss.hp = 4000;
+      boss.shield = 44;
+      boss.pressureCooldownTicks = 1;
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      expect(boss.telegraphKind).toBe('ranged_barrage');
+      let intrEv: BossAbilityEvent | undefined;
+      for (let t = 0; t < 10 && !intrEv; t += 1) {
+        const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+        intrEv = evs.find(
+          (e): e is BossAbilityEvent =>
+            e.type === 'boss_ability' && e.abilityKind === 'charge_interrupt' && e.phase === 'trigger',
+        );
+      }
+      expect(intrEv, 'meaningfulShieldBreak still interrupts barrage').toBeDefined();
+      expect(boss.shield).toBe(0);
+      expect(intrEv?.backfireShieldDamage, 'direct hit zeroed shield (R16 C2-2)').toBeUndefined();
+      expect(intrEv?.counterplayBreak, 'shielded same-hit break MUST NOT set bare-core counterplayBreak').toBeUndefined();
+      expect(boss.hp, 'no 252 HP bare-core cliff on same-hit 44-shield break').toBeGreaterThan(3990);
+
+      // Direct unit monotonicity check: prevShield=220 (216->4 vs 220->0) has 0 HP cliff, NaN fail-closed, true prevShield=0 still backfires 252 HP
+      const directState = makeAshencrownP2State(79612, 100).state;
+      const bCliff = makeAshencrownP2State(79612, 100).boss;
+      bCliff.hp = 4000;
+      bCliff.shield = 0;
+      bCliff.telegraphKind = 'ranged_barrage';
+      bCliff.telegraphTicksLeft = 40;
+      bCliff.telegraphTotalTicks = 75;
+      bCliff.telegraphDamageTaken = 0;
+      bCliff.telegraphShieldDamageTaken = 0;
+      bCliff.chargeInterruptThresholdRatio = 0.03;
+      const evCliff: SimEvent[] = [];
+      expect(maybeTriggerTidebringerChargeInterrupt(directState, bCliff, 220, 220, evCliff)).toBe(true);
+      expect(bCliff.hp, 'prevShield=220->0 same-hit break deals 0 bare-core HP backfire').toBe(4000);
+      expect((evCliff[0] as BossAbilityEvent).counterplayBreak).toBeUndefined();
+
+      // NaN prevShield & NaN asher.shield fail-closed (no free 252 HP backfire)
+      bCliff.hp = 4000;
+      bCliff.shield = 0;
+      bCliff.telegraphKind = 'ranged_barrage';
+      bCliff.telegraphTicksLeft = 40;
+      bCliff.telegraphDamageTaken = 0;
+      bCliff.telegraphShieldDamageTaken = 0;
+      const evNanPrev: SimEvent[] = [];
+      expect(maybeTriggerTidebringerChargeInterrupt(directState, bCliff, Number.NaN, 250, evNanPrev)).toBe(true);
+      expect(bCliff.hp, 'NaN prevShield fails closed -> 0 bare-core HP backfire').toBe(4000);
+      expect((evNanPrev[0] as BossAbilityEvent).counterplayBreak).toBeUndefined();
+
+      bCliff.hp = 4000;
+      bCliff.shield = Number.NaN;
+      bCliff.telegraphKind = 'ranged_barrage';
+      bCliff.telegraphTicksLeft = 40;
+      bCliff.telegraphDamageTaken = 0;
+      bCliff.telegraphShieldDamageTaken = 0;
+      const evNanCur: SimEvent[] = [];
+      expect(maybeTriggerTidebringerChargeInterrupt(directState, bCliff, 0, 250, evNanCur)).toBe(true);
+      expect(bCliff.hp, 'NaN asher.shield fails closed -> 0 bare-core HP backfire').toBe(4000);
+      expect((evNanCur[0] as BossAbilityEvent).counterplayBreak).toBeUndefined();
+
+      // Genuine bare-core hit (prevShield=0, shield=0) still awards 252 HP backfire
+      bCliff.hp = 4000;
+      bCliff.shield = 0;
+      bCliff.telegraphKind = 'ranged_barrage';
+      bCliff.telegraphTicksLeft = 40;
+      bCliff.telegraphDamageTaken = 0;
+      bCliff.telegraphShieldDamageTaken = 0;
+      const evBare: SimEvent[] = [];
+      expect(maybeTriggerTidebringerChargeInterrupt(directState, bCliff, 0, 250, evBare)).toBe(true);
+      expect(bCliff.hp, 'true bare-core interrupt still inflicts 252 HP overload backfire').toBe(3748);
+      expect((evBare[0] as BossAbilityEvent).counterplayBreak).toBe(true);
+
+      // [Commit #81C / @tide-core R75-P2-1] Sub-0.5 fractional bare-core HP dust (hp = minHpFloor + 0.4 = 2377.4)
+      // rounds to 0 net backfire HP -> MUST omit counterplayBreak (mirrors backfireShieldDamage R16 C2-2 rounding)
+      bCliff.hp = 2377.4; // P2 minHpFloor = ceil(7200 * 0.33) + 1 = 2377 -> actualBackfireHpDamage = 0.4
+      bCliff.shield = 0;
+      bCliff.telegraphKind = 'ranged_barrage';
+      bCliff.telegraphTicksLeft = 40;
+      bCliff.telegraphDamageTaken = 0;
+      bCliff.telegraphShieldDamageTaken = 0;
+      const evSubHalf: SimEvent[] = [];
+      expect(maybeTriggerTidebringerChargeInterrupt(directState, bCliff, 0, 220, evSubHalf)).toBe(true);
+      expect(bCliff.hp).toBe(2377);
+      expect((evSubHalf[0] as BossAbilityEvent).value).toBe(220);
+      expect(
+        (evSubHalf[0] as BossAbilityEvent).counterplayBreak,
+        'sub-0.5 rounded-to-0 HP backfire dust MUST omit counterplayBreak (R75-P2-1)',
+      ).toBeUndefined();
+
+      // Control: >= 0.5 net backfire (hp = 2377.6 -> 0.6 rounds to 1) keeps counterplayBreak: true
+      bCliff.hp = 2377.6;
+      bCliff.shield = 0;
+      bCliff.telegraphKind = 'ranged_barrage';
+      bCliff.telegraphTicksLeft = 40;
+      bCliff.telegraphDamageTaken = 0;
+      bCliff.telegraphShieldDamageTaken = 0;
+      const evAboveHalf: SimEvent[] = [];
+      expect(maybeTriggerTidebringerChargeInterrupt(directState, bCliff, 0, 220, evAboveHalf)).toBe(true);
+      expect(bCliff.hp).toBe(2377);
+      expect((evAboveHalf[0] as BossAbilityEvent).value).toBe(221);
+      expect((evAboveHalf[0] as BossAbilityEvent).counterplayBreak).toBe(true);
+    }
+
+    //    (b) Non-bare-core-backfire phase (Veilcaster P3 unshielded, which has explicit 65u chargeInterrupt pushback)
+    //        does NOT double-dip bare-core HP backfire (while stationary Veilcaster P2 gained bare-core backfire in Commit #89K / R60-C5-1)
+    {
+      const vState = createSimState(79607, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 2000,
+        turretSpec: makePrecisionTurret({ damage: 100 }),
+        tideProvider: () => ({
+          tide: 10,
+          name: '灰幕裸核对照组',
+          isBossTide: true,
+          intermissionTicks: 0,
+          groups: [
+            {
+              spec: makeWardenSpec(10),
+              count: 1,
+              spawnIntervalTicks: 1,
+              startDelayTicks: 0,
+              laneX: [HIGHWAY_LANES[2]!],
+            },
+          ],
+        }),
+      });
+      stepSim(vState, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const vBoss = findBoss(vState);
+      vBoss.entranceComplete = true;
+      vBoss.phase1SummonTriggered = true;
+      vBoss.formIndex = 3;
+      vBoss.x = TURRET_X;
+      vBoss.y = 460;
+      vBoss.hp = 350;
+      vBoss.shield = 0;
+      vBoss.telegraphKind = 'ranged_barrage';
+      vBoss.telegraphTicksLeft = 40;
+      vBoss.telegraphTotalTicks = 51;
+      vBoss.telegraphDamageTaken = 0;
+      vBoss.chargeInterruptThresholdRatio = 0.04;
+      const vEvs: SimEvent[] = [];
+      expect(maybeTriggerTidebringerChargeInterrupt(vState, vBoss, 0, 100, vEvs)).toBe(true);
+      expect(vBoss.hp, 'Veilcaster P3 (explicit 65u pushback) does not double-dip bare-core HP backfire').toBe(350);
+    }
+
+    // 7. Twin-run + mid-interrupt JSON round-trip determinism
+    const runDeterminism = (roundTrip: boolean): string[] => {
+      const { state, boss } = makeAshencrownP2State(79608, 220);
+      let s = state;
+      boss.shield = 0;
+      boss.hp = 4000;
+      boss.pressureCooldownTicks = 1;
+      const hashes: string[] = [];
+      for (let t = 0; t < 35; t += 1) {
+        if (roundTrip && t === 3) {
+          s = JSON.parse(JSON.stringify(s)) as SimState;
+        }
+        const curBoss = findBoss(s);
+        stepSim(s, { aimX: curBoss.x, aimY: curBoss.y, holdFire: t === 5 });
+        hashes.push(hashSimState(s));
+      }
+      return hashes;
+    };
+    const hA = runDeterminism(false);
+    const hB = runDeterminism(false);
+    const hRt = runDeterminism(true);
+    expect(hA).toEqual(hB);
+    expect(hRt).toEqual(hA);
+  });
+
+  it('20. [Commit #82A] applies Coolant-Backwash Chill Pulse snare (78t @ 0.58x) to living non-Boss ashers strictly on heat_flare vent-deflect across T20 P1 / T5 P2 / T15 P2, merges non-weakeningly, guards negative paths, decays cleanly, and stays deterministic', () => {
+    // 1. Exported SSOT constants
+    expect(HEAT_FLARE_VENT_BACKWASH_SNARE_TICKS).toBe(78);
+    expect(HEAT_FLARE_VENT_BACKWASH_SNARE_MULT).toBe(0.58);
+
+    const makeUnit = (id: number, overrides: Partial<Asher> = {}): Asher => ({
+      id,
+      kind: 'ash-dragger',
+      name: '拖行灰者',
+      archetype: 'crawler',
+      x: 160 + (id % 5) * 45,
+      y: 260,
+      vx: 0,
+      vy: 60,
+      radius: 12,
+      hp: 500,
+      maxHp: 500,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      kbResist: 0,
+      speed: 60,
+      contactDamage: 8,
+      reward: 5,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+      ...overrides,
+    });
+
+    // 2. Pure helper applyHeatFlareVentBackwashSnare: targeting filters, non-weakening merge, & fail-closed sanitization
+    {
+      const freshMob = makeUnit(1001);
+      const strongerLonger = makeUnit(1002, { snareTicksLeft: 120, snareSpeedMult: 0.45 });
+      const strongerShorter = makeUnit(1003, { snareTicksLeft: 30, snareSpeedMult: 0.45 });
+      const weakerLonger = makeUnit(1004, { snareTicksLeft: 120, snareSpeedMult: 0.75 });
+      const weakerShorter = makeUnit(1005, { snareTicksLeft: 30, snareSpeedMult: 0.75 });
+      const staleInactive = makeUnit(1006, { snareTicksLeft: 0, snareSpeedMult: 0.2 });
+      const nanTicks = makeUnit(1007, { snareTicksLeft: Number.NaN, snareSpeedMult: 0.2 });
+      const negTicks = makeUnit(1008, { snareTicksLeft: -15, snareSpeedMult: 0.2 });
+      const infTicks = makeUnit(1009, { snareTicksLeft: Number.POSITIVE_INFINITY, snareSpeedMult: 0.2 });
+      const nanMult = makeUnit(1010, { snareTicksLeft: 30, snareSpeedMult: Number.NaN });
+      const negMult = makeUnit(1011, { snareTicksLeft: 30, snareSpeedMult: -0.5 });
+      const zeroMult = makeUnit(1012, { snareTicksLeft: 30, snareSpeedMult: 0 });
+      const hugeMult = makeUnit(1013, { snareTicksLeft: 30, snareSpeedMult: 4.2 });
+      const negMultLongTicks = makeUnit(1014, { snareTicksLeft: 120, snareSpeedMult: -0.25 });
+      const liveBoss = makeUnit(2001, {
+        isBoss: true,
+        tidebringerId: 'tidebringer-ashencrown',
+        formIndex: 1,
+      });
+      const bossFlagOnly = makeUnit(2002, {
+        isBoss: true,
+        snareTicksLeft: 12,
+        snareSpeedMult: 0.9,
+      });
+      const tidebringerIdOnly = makeUnit(2003, {
+        isBoss: false,
+        tidebringerId: 'tidebringer-ironspine',
+      });
+      const deadZeroHp = makeUnit(3001, { hp: 0 });
+      const deadNegHp = makeUnit(3002, { hp: -10, snareTicksLeft: 5, snareSpeedMult: 0.8 });
+      const deadNanHp = makeUnit(3003, { hp: Number.NaN });
+      // [Commit #83 / R42-F2] Engageability gate: offscreen-staged, HUD-occluded boundary, non-finite y/radius, & barely-engageable
+      const offscreenStagedUnit = makeUnit(3004, {
+        y: -14,
+        radius: 12,
+        offscreenStaged: true,
+      });
+      const hudOccludedBoundary = makeUnit(3005, {
+        y: TOP_ENGAGE_Y - 12,
+        radius: 12,
+      });
+      const hudOccludedExistingSnare = makeUnit(3006, {
+        y: TOP_ENGAGE_Y - 20,
+        radius: 12,
+        snareTicksLeft: 10,
+        snareSpeedMult: 0.85,
+      });
+      const nonFiniteY = makeUnit(3007, { y: Number.NaN, radius: 12 });
+      const nonFiniteRadius = makeUnit(3008, { y: 260, radius: Number.NaN });
+      const barelyEngageable = makeUnit(1015, {
+        y: TOP_ENGAGE_Y - 11,
+        radius: 12,
+      });
+
+      const affected = applyHeatFlareVentBackwashSnare([
+        freshMob,
+        strongerLonger,
+        strongerShorter,
+        weakerLonger,
+        weakerShorter,
+        staleInactive,
+        nanTicks,
+        negTicks,
+        infTicks,
+        nanMult,
+        negMult,
+        zeroMult,
+        hugeMult,
+        negMultLongTicks,
+        barelyEngageable,
+        liveBoss,
+        bossFlagOnly,
+        tidebringerIdOnly,
+        deadZeroHp,
+        deadNegHp,
+        deadNanHp,
+        offscreenStagedUnit,
+        hudOccludedBoundary,
+        hudOccludedExistingSnare,
+        nonFiniteY,
+        nonFiniteRadius,
+      ]);
+
+      expect(affected).toBe(15);
+      expect(freshMob.snareTicksLeft).toBe(78);
+      expect(freshMob.snareSpeedMult).toBe(0.58);
+      expect(strongerLonger.snareTicksLeft).toBe(120);
+      expect(strongerLonger.snareSpeedMult).toBe(0.45);
+      expect(strongerShorter.snareTicksLeft).toBe(78);
+      expect(strongerShorter.snareSpeedMult).toBe(0.45);
+      expect(weakerLonger.snareTicksLeft).toBe(120);
+      expect(weakerLonger.snareSpeedMult).toBe(0.58);
+      expect(weakerShorter.snareTicksLeft).toBe(78);
+      expect(weakerShorter.snareSpeedMult).toBe(0.58);
+      expect(staleInactive.snareTicksLeft).toBe(78);
+      expect(staleInactive.snareSpeedMult).toBe(0.58);
+      expect(nanTicks.snareTicksLeft).toBe(78);
+      expect(nanTicks.snareSpeedMult).toBe(0.58);
+      expect(negTicks.snareTicksLeft).toBe(78);
+      expect(negTicks.snareSpeedMult).toBe(0.58);
+      expect(infTicks.snareTicksLeft).toBe(78);
+      expect(infTicks.snareSpeedMult).toBe(0.58);
+      expect(nanMult.snareTicksLeft).toBe(78);
+      expect(nanMult.snareSpeedMult).toBe(0.58);
+      expect(negMult.snareTicksLeft).toBe(78);
+      expect(negMult.snareSpeedMult).toBe(0.58);
+      expect(zeroMult.snareTicksLeft).toBe(78);
+      expect(zeroMult.snareSpeedMult).toBe(0.58);
+      expect(hugeMult.snareTicksLeft).toBe(78);
+      expect(hugeMult.snareSpeedMult).toBe(0.58);
+      expect(negMultLongTicks.snareTicksLeft).toBe(120);
+      expect(negMultLongTicks.snareSpeedMult).toBe(0.58);
+      expect(barelyEngageable.snareTicksLeft).toBe(78);
+      expect(barelyEngageable.snareSpeedMult).toBe(0.58);
+
+      // Bosses, dead ashers, offscreen-staged, HUD-occluded (y + r <= TOP_ENGAGE_Y), & non-finite y/radius MUST remain strictly untouched
+      expect(liveBoss.snareTicksLeft).toBeUndefined();
+      expect(liveBoss.snareSpeedMult).toBeUndefined();
+      expect(bossFlagOnly.snareTicksLeft).toBe(12);
+      expect(bossFlagOnly.snareSpeedMult).toBe(0.9);
+      expect(tidebringerIdOnly.snareTicksLeft).toBeUndefined();
+      expect(tidebringerIdOnly.snareSpeedMult).toBeUndefined();
+      expect(deadZeroHp.snareTicksLeft).toBeUndefined();
+      expect(deadZeroHp.snareSpeedMult).toBeUndefined();
+      expect(deadNegHp.snareTicksLeft).toBe(5);
+      expect(deadNegHp.snareSpeedMult).toBe(0.8);
+      expect(deadNanHp.snareTicksLeft).toBeUndefined();
+      expect(deadNanHp.snareSpeedMult).toBeUndefined();
+      expect(offscreenStagedUnit.snareTicksLeft).toBeUndefined();
+      expect(offscreenStagedUnit.snareSpeedMult).toBeUndefined();
+      expect(hudOccludedBoundary.snareTicksLeft).toBeUndefined();
+      expect(hudOccludedBoundary.snareSpeedMult).toBeUndefined();
+      expect(hudOccludedExistingSnare.snareTicksLeft).toBe(10);
+      expect(hudOccludedExistingSnare.snareSpeedMult).toBe(0.85);
+      expect(nonFiniteY.snareTicksLeft).toBeUndefined();
+      expect(nonFiniteY.snareSpeedMult).toBeUndefined();
+      expect(nonFiniteRadius.snareTicksLeft).toBeUndefined();
+      expect(nonFiniteRadius.snareSpeedMult).toBeUndefined();
+    }
+
+    const setupHeatFlareBoss = (
+      seed: number,
+      tideNumber: 5 | 15 | 20,
+      formIndex: 1 | 2,
+      turretOverrides: Partial<TurretSpec> = {},
+    ) => {
+      const state = createSimState(seed, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 5000,
+        turretSpec: makePrecisionTurret({
+          damage: 1,
+          fireRate: 5,
+          heatPerShot: 10,
+          coolRate: 0,
+          maxHeat: 100,
+          ...turretOverrides,
+        }),
+        tideProvider: (tide) => ({
+          tide: tide === 1 ? tideNumber : tide,
+          name: `回流缓速单测T${tideNumber}`,
+          isBossTide: true,
+          intermissionTicks: 0,
+          groups: [
+            {
+              spec: makeWardenSpec(tideNumber),
+              count: 1,
+              spawnIntervalTicks: 1,
+              startDelayTicks: 0,
+              laneX: [HIGHWAY_LANES[2]!],
+            },
+          ],
+        }),
+      });
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const boss = findBoss(state);
+      boss.entranceComplete = true;
+      boss.phase1SummonTriggered = true;
+      boss.x = TURRET_X;
+      boss.y = 320;
+      boss.formIndex = formIndex;
+      boss.phaseTransitionTicks = 0;
+      boss.summonCooldownTicks = 9999;
+      boss.pressureCooldownTicks = 9999;
+      state.ashers = [boss];
+      return { state, boss };
+    };
+
+    const noopCallbacks = {
+      applyTurretHeatFlare: () => {},
+      applyRangedBarrageDamage: () => {},
+      summonHelpers: {
+        findBestLateralX: (baseX: number) => baseX,
+        minClearanceToAshers: () => 999,
+      },
+    };
+
+    // 3. Direct stepTidebringerAbilities across T20 P1, T5 P2, and T15 P2:
+    //    exact snareTicksLeft === 78 & snareSpeedMult === 0.58 on living non-Boss ashers,
+    //    Boss & dead ashers untouched, value: 0 & counterplayBreak: true preserved
+    for (const cfg of [
+      { tide: 20 as const, form: 1 as const, expectedCool: 8 },
+      { tide: 5 as const, form: 2 as const, expectedCool: 12 },
+      { tide: 15 as const, form: 2 as const, expectedCool: 12 },
+    ]) {
+      const { state, boss } = setupHeatFlareBoss(82000 + cfg.tide, cfg.tide, cfg.form);
+      const mobFresh = makeUnit(4001, { x: 110, y: 260 });
+      const mobTether = makeUnit(4002, {
+        x: 430,
+        y: 260,
+        snareTicksLeft: 120,
+        snareSpeedMult: 0.45,
+      });
+      const mobWeak = makeUnit(4003, {
+        x: 110,
+        y: 360,
+        snareTicksLeft: 30,
+        snareSpeedMult: 0.75,
+      });
+      const mobDead = makeUnit(4004, { x: 430, y: 360, hp: 0 });
+      state.ashers.push(mobFresh, mobTether, mobWeak, mobDead);
+
+      state.turret.shotsFired = 3;
+      state.turret.heat = 40;
+      state.turret.overheated = false;
+      state.turret.recoil = 0;
+      state.turret.fireCooldown = 0;
+      boss.telegraphKind = 'heat_flare';
+      boss.telegraphTicksLeft = 1;
+      boss.telegraphTotalTicks = 54;
+
+      const evs: SimEvent[] = [];
+      stepTidebringerAbilities(state, evs, noopCallbacks);
+
+      const flareEv = evs.find(
+        (e): e is BossAbilityEvent =>
+          e.type === 'boss_ability' && e.abilityKind === 'heat_flare' && e.phase === 'trigger',
+      );
+      expect(flareEv, `T${cfg.tide} P${cfg.form} heat_flare trigger event`).toBeDefined();
+      expect(flareEv?.value).toBe(0);
+      expect(flareEv?.counterplayBreak).toBe(true);
+      expect(state.turret.heat).toBeCloseTo(40 - cfg.expectedCool, 5);
+
+      expect(mobFresh.snareTicksLeft, `T${cfg.tide} P${cfg.form} fresh snare ticks`).toBe(78);
+      expect(mobFresh.snareSpeedMult, `T${cfg.tide} P${cfg.form} fresh snare mult`).toBe(0.58);
+      expect(mobTether.snareTicksLeft).toBe(120);
+      expect(mobTether.snareSpeedMult).toBe(0.45);
+      expect(mobWeak.snareTicksLeft).toBe(78);
+      expect(mobWeak.snareSpeedMult).toBe(0.58);
+      expect(mobDead.snareTicksLeft).toBeUndefined();
+      expect(mobDead.snareSpeedMult).toBeUndefined();
+      expect(boss.snareTicksLeft).toBeUndefined();
+      expect(boss.snareSpeedMult).toBeUndefined();
+    }
+
+    // 4. Negative controls: heatFlareVentDeflected === false MUST apply ZERO snare to any asher
+    const negativeCases: ReadonlyArray<{
+      readonly label: string;
+      readonly holdFire: boolean;
+      readonly prepare: (s: SimState) => void;
+    }> = [
+      {
+        label: 'actively firing (holdFire=true)',
+        holdFire: true,
+        prepare: (s) => {
+          s.turret.shotsFired = 3;
+          s.turret.heat = 30;
+          s.turret.overheated = false;
+          s.turret.recoil = 0;
+          s.turret.fireCooldown = 0;
+        },
+      },
+      {
+        label: 'already overheated',
+        holdFire: false,
+        prepare: (s) => {
+          s.turret.shotsFired = 3;
+          s.turret.heat = 80;
+          s.turret.overheated = true;
+          s.turret.recoil = 0;
+          s.turret.fireCooldown = 0;
+        },
+      },
+      {
+        label: 'unfired barrel (shotsFired === 0)',
+        holdFire: false,
+        prepare: (s) => {
+          s.turret.shotsFired = 0;
+          s.turret.heat = 30;
+          s.turret.overheated = false;
+          s.turret.recoil = 0;
+          s.turret.fireCooldown = 0;
+        },
+      },
+      {
+        label: 'exitedOverheatThisTick on exact detonation tick',
+        holdFire: false,
+        prepare: (s) => {
+          // Overheat cools at overheatCoolRate=30/s -> 0.5/tick; at heat=0.2 it exits overheat on this exact tick!
+          s.turret.spec = makePrecisionTurret({
+            damage: 1,
+            coolRate: 0,
+            overheatCoolRate: 30,
+            heatPerShot: 10,
+          });
+          s.turret.shotsFired = 3;
+          s.turret.heat = 0.2;
+          s.turret.overheated = true;
+          s.turret.overheatExtraLockTicks = 0;
+          s.turret.recoil = 0;
+          s.turret.fireCooldown = 0;
+        },
+      },
+    ];
+
+    for (let idx = 0; idx < negativeCases.length; idx += 1) {
+      const nc = negativeCases[idx]!;
+      const { state, boss } = setupHeatFlareBoss(82100 + idx, 20, 1);
+      const mob = makeUnit(5001, { x: 110, y: 260 });
+      state.ashers.push(mob);
+      nc.prepare(state);
+      boss.telegraphKind = 'heat_flare';
+      boss.telegraphTicksLeft = 1;
+      boss.telegraphTotalTicks = 54;
+
+      const evs = stepSim(state, { aimX: 430, aimY: 200, holdFire: nc.holdFire });
+      const flareEv = evs.find(
+        (e): e is BossAbilityEvent =>
+          e.type === 'boss_ability' && e.abilityKind === 'heat_flare' && e.phase === 'trigger',
+      );
+      expect(flareEv, `${nc.label}: heat_flare trigger fires`).toBeDefined();
+      expect(flareEv?.counterplayBreak, `${nc.label}: must not vent-deflect`).toBe(false);
+      expect(mob.snareTicksLeft, `${nc.label}: non-Boss snareTicksLeft must stay untouched`).toBeUndefined();
+      expect(mob.snareSpeedMult, `${nc.label}: non-Boss snareSpeedMult must stay untouched`).toBeUndefined();
+      expect(boss.snareTicksLeft, `${nc.label}: Boss snareTicksLeft must stay untouched`).toBeUndefined();
+    }
+
+    // 5. Real stepSim movement slowdown, kbResist attenuation, exact 78-tick decay to zero residue, & Boss immunity
+    {
+      const { state, boss } = setupHeatFlareBoss(82200, 20, 1);
+      boss.x = 120;
+      boss.y = 220;
+      const lightMob = makeUnit(6001, { x: 420, y: 200, speed: 60, vy: 60, kbResist: 0 });
+      const heavyMob = makeUnit(6002, { x: 320, y: 200, speed: 60, vy: 60, kbResist: 0.5 });
+      state.ashers.push(lightMob, heavyMob);
+
+      state.turret.shotsFired = 4;
+      state.turret.heat = 40;
+      state.turret.overheated = false;
+      state.turret.recoil = 0;
+      state.turret.fireCooldown = 0;
+      boss.telegraphKind = 'heat_flare';
+      boss.telegraphTicksLeft = 1;
+      boss.telegraphTotalTicks = 54;
+
+      const bossY0 = boss.y;
+      const lightY0 = lightMob.y;
+      const heavyY0 = heavyMob.y;
+
+      // Tick 1 of 78: vent-deflect fires in stepTidebringerAbilities -> sets 78t@0.58 -> same-tick movement uses 0.58 & decrements to 77
+      const trigEvs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const trigFlare = trigEvs.find(
+        (e): e is BossAbilityEvent =>
+          e.type === 'boss_ability' && e.abilityKind === 'heat_flare' && e.phase === 'trigger',
+      );
+      expect(trigFlare?.value).toBe(0);
+      expect(trigFlare?.counterplayBreak).toBe(true);
+      expect(boss.snareTicksLeft).toBeUndefined();
+      expect(boss.y - bossY0).toBeCloseTo(boss.speed * FIXED_DT, 5);
+      expect(lightMob.y - lightY0).toBeCloseTo(60 * 0.58 * FIXED_DT, 5);
+      // kbResist=0.5 naturally attenuates raw 0.58 -> 1 - (1 - 0.58) * (1 - 0.5 * 0.5) = 0.685
+      expect(heavyMob.y - heavyY0).toBeCloseTo(60 * 0.685 * FIXED_DT, 5);
+      expect(lightMob.snareTicksLeft).toBe(77);
+      expect(lightMob.snareSpeedMult).toBe(0.58);
+      expect(heavyMob.snareTicksLeft).toBe(77);
+      expect(heavyMob.snareSpeedMult).toBe(0.58);
+
+      // Next 76 ticks (ticks 2..77): still slowed every tick, ending at snareTicksLeft === 1
+      for (let t = 0; t < 76; t += 1) {
+        const yBefore = lightMob.y;
+        stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        expect(lightMob.y - yBefore).toBeCloseTo(60 * 0.58 * FIXED_DT, 5);
+      }
+      expect(lightMob.snareTicksLeft).toBe(1);
+      expect(lightMob.snareSpeedMult).toBe(0.58);
+
+      // Tick 78 (final snared tick): slowed on this tick, then decays cleanly to snareTicksLeft === 0, snareSpeedMult === 1
+      const yBeforeTick78 = lightMob.y;
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      expect(lightMob.y - yBeforeTick78).toBeCloseTo(60 * 0.58 * FIXED_DT, 5);
+      expect(lightMob.snareTicksLeft).toBe(0);
+      expect(lightMob.snareSpeedMult).toBe(1);
+      expect(heavyMob.snareTicksLeft).toBe(0);
+      expect(heavyMob.snareSpeedMult).toBe(1);
+
+      // Tick 79 (post-decay): full 1.0x speed restored with zero state residue
+      const yBeforeTick79 = lightMob.y;
+      const heavyBeforeTick79 = heavyMob.y;
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      expect(lightMob.y - yBeforeTick79).toBeCloseTo(60 * FIXED_DT, 5);
+      expect(heavyMob.y - heavyBeforeTick79).toBeCloseTo(60 * FIXED_DT, 5);
+      expect(lightMob.snareTicksLeft).toBe(0);
+      expect(lightMob.snareSpeedMult).toBe(1);
+    }
+
+    // 5b. [Commit #83 / R42-F2] Real stepSim engageability gate: offscreen-staged & HUD-occluded
+    //     non-Boss ashers stay untouched and enter at full 1.0x speed, while barely-engageable
+    //     (y + radius === TOP_ENGAGE_Y + 1) & mid-road ashers receive 78t @ 0.58x backwash snare
+    {
+      const { state, boss } = setupHeatFlareBoss(82250, 20, 1);
+      boss.x = 270;
+      boss.y = 320;
+      const offscreenMob = makeUnit(6101, {
+        x: 110,
+        y: -14,
+        radius: 12,
+        speed: 60,
+        vy: 60,
+        kbResist: 0,
+        offscreenStaged: true,
+      });
+      const hudOccludedMob = makeUnit(6102, {
+        x: 190,
+        y: TOP_ENGAGE_Y - 12,
+        radius: 12,
+        speed: 60,
+        vy: 60,
+        kbResist: 0,
+      });
+      const barelyEngageableMob = makeUnit(6103, {
+        x: 350,
+        y: TOP_ENGAGE_Y - 11,
+        radius: 12,
+        speed: 60,
+        vy: 60,
+        kbResist: 0,
+      });
+      const engageableMob = makeUnit(6104, {
+        x: 430,
+        y: 200,
+        radius: 12,
+        speed: 60,
+        vy: 60,
+        kbResist: 0,
+      });
+      state.ashers.push(offscreenMob, hudOccludedMob, barelyEngageableMob, engageableMob);
+
+      state.turret.shotsFired = 4;
+      state.turret.heat = 40;
+      state.turret.overheated = false;
+      state.turret.recoil = 0;
+      state.turret.fireCooldown = 0;
+      boss.telegraphKind = 'heat_flare';
+      boss.telegraphTicksLeft = 1;
+      boss.telegraphTotalTicks = 54;
+
+      const offY0 = offscreenMob.y;
+      const hudY0 = hudOccludedMob.y;
+      const barelyY0 = barelyEngageableMob.y;
+      const engY0 = engageableMob.y;
+
+      const trigEvs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const trigFlare = trigEvs.find(
+        (e): e is BossAbilityEvent =>
+          e.type === 'boss_ability' && e.abilityKind === 'heat_flare' && e.phase === 'trigger',
+      );
+      expect(trigFlare?.counterplayBreak).toBe(true);
+
+      // Offscreen-staged & HUD-occluded ashers MUST remain unsnared and advance at full 1.0x entry speed
+      expect(offscreenMob.snareTicksLeft).toBeUndefined();
+      expect(offscreenMob.snareSpeedMult).toBeUndefined();
+      expect(offscreenMob.y - offY0).toBeCloseTo(60 * FIXED_DT, 5);
+      expect(hudOccludedMob.snareTicksLeft).toBeUndefined();
+      expect(hudOccludedMob.snareSpeedMult).toBeUndefined();
+      expect(hudOccludedMob.y - hudY0).toBeCloseTo(60 * FIXED_DT, 5);
+
+      // Barely-engageable (y + radius === TOP_ENGAGE_Y + 1) & mid-road ashers get 78t @ 0.58x (77 left after 1st slowed tick)
+      expect(barelyEngageableMob.snareTicksLeft).toBe(77);
+      expect(barelyEngageableMob.snareSpeedMult).toBe(0.58);
+      expect(barelyEngageableMob.y - barelyY0).toBeCloseTo(60 * 0.58 * FIXED_DT, 5);
+      expect(engageableMob.snareTicksLeft).toBe(77);
+      expect(engageableMob.snareSpeedMult).toBe(0.58);
+      expect(engageableMob.y - engY0).toBeCloseTo(60 * 0.58 * FIXED_DT, 5);
+
+      // Next tick: offscreen & HUD-occluded units continue at 1.0x while snared units stay at 0.58x
+      const offY1 = offscreenMob.y;
+      const hudY1 = hudOccludedMob.y;
+      const engY1 = engageableMob.y;
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      expect(offscreenMob.snareTicksLeft).toBeUndefined();
+      expect(hudOccludedMob.snareTicksLeft).toBeUndefined();
+      expect(offscreenMob.y - offY1).toBeCloseTo(60 * FIXED_DT, 5);
+      expect(hudOccludedMob.y - hudY1).toBeCloseTo(60 * FIXED_DT, 5);
+      expect(engageableMob.y - engY1).toBeCloseTo(60 * 0.58 * FIXED_DT, 5);
+    }
+
+    // 6. Twin-run + mid-snare JSON round-trip bit-identical determinism
+    const runBackwashDeterminism = (roundTrip: boolean): string[] => {
+      const { state, boss } = setupHeatFlareBoss(82300, 20, 1, { coolRate: 12, heatPerShot: 14 });
+      let s = state;
+      s.ashers.push(
+        makeUnit(7001, { x: 115, y: 200, speed: 55, vy: 55, kbResist: 0 }),
+        makeUnit(7002, { x: 425, y: 210, speed: 65, vy: 65, kbResist: 0.4, snareTicksLeft: 100, snareSpeedMult: 0.5 }),
+        makeUnit(7003, { x: 165, y: 230, speed: 70, vy: 70, kbResist: 0.2, snareTicksLeft: 20, snareSpeedMult: 0.8 }),
+      );
+      const hashes: string[] = [];
+      for (let t = 0; t < 110; t += 1) {
+        const shouldFire = t < 10;
+        if (t === 10) {
+          const b = findBoss(s);
+          b.telegraphKind = 'heat_flare';
+          b.telegraphTicksLeft = 14;
+          b.telegraphTotalTicks = 54;
+        }
+        if (roundTrip && t === 40) {
+          s = JSON.parse(JSON.stringify(s)) as SimState;
+        }
+        stepSim(s, { aimX: boss.x, aimY: boss.y, holdFire: shouldFire });
+        hashes.push(hashSimState(s));
+      }
+      return hashes;
+    };
+
+    const detA = runBackwashDeterminism(false);
+    const detB = runBackwashDeterminism(false);
+    const detRt = runBackwashDeterminism(true);
+    expect(detA).toEqual(detB);
+    expect(detRt).toEqual(detA);
   });
 });

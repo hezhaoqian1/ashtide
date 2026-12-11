@@ -1,4 +1,9 @@
-import type { TidebringerDef, TidebringerId, TidebringerPresentation } from './types.ts';
+import type {
+  TidebringerDef,
+  TidebringerId,
+  TidebringerPresentation,
+  TidebringerSummonDef,
+} from './types.ts';
 
 /**
  * Tide 5 milestone Tidebringer: 铁脊执潮者 (Ironspine Tidebringer).
@@ -78,10 +83,15 @@ const IRONSPINE_TIDEBRINGER: TidebringerDef = {
       pressure: {
         kind: 'lunge_surge',
         intervalSec: 4.5,
-        telegraphSec: 0.75,
+        telegraphSec: 1.0,
         durationSec: 1.1,
         speedMultiplier: 2.2,
         surgeKnockbackResist: 0.95,
+      },
+      chargeInterrupt: {
+        damageThresholdRatio: 0.06,
+        staggerSec: 0.75,
+        pushbackRoadUnits: 70,
       },
     },
   ],
@@ -92,7 +102,7 @@ const IRONSPINE_TIDEBRINGER: TidebringerDef = {
  * Tests target-switching discipline and ranged crossfire control:
  *   Phase 1 (灰幕织盾): summons twin fissure-husk anchors linked by shield tether (-45% unshreddable DR until anchors fall).
  *   Phase 2 (交叉火力): halts at mid-road (380), calls ember-spitters, and fires telegraphed 3-bolt ranged barrages.
- *   Phase 3 (孤幕崩压): abandons standoff (stopRange 0) and advances steadily with cinder-dart flankers while firing heavier 3-bolt barrages.
+ *   Phase 3 (孤幕崩压): abandons standoff (stopRange 0) and advances steadily with cinder-dart flankers while firing heavier 3-bolt barrages with explicit chargeInterrupt (4% / 0.75s / 65u pushback).
  */
 const VEILCASTER_TIDEBRINGER: TidebringerDef = {
   id: 'tidebringer-veilcaster',
@@ -192,6 +202,11 @@ const VEILCASTER_TIDEBRINGER: TidebringerDef = {
         projectileCount: 3,
         damagePerHit: 3,
       },
+      chargeInterrupt: {
+        damageThresholdRatio: 0.04,
+        staggerSec: 0.75,
+        pushbackRoadUnits: 65,
+      },
     },
   ],
 };
@@ -201,7 +216,7 @@ const VEILCASTER_TIDEBRINGER: TidebringerDef = {
  * Endgame high-tempo skill check combining charge-interrupt burst and heat discipline:
  *   Phase 1 (锋牙突进): rapid 5.2s lunge_surge charges with cinder-dart flankers; hit 6% maxHp burst during 1.15s telegraph to interrupt, stagger 0.90s, and shove back 105u.
  *   Phase 2 (炽喉裂锋): halts at mid-close range (320), thins carapace to 5% shield (0.42 hardness), vents +16 heat_flare while spawning splitting fissure-husks.
- *   Phase 3 (终段碾壁): accelerates high-frequency 4.4s lunge_surges with raised 7% maxHp interrupt threshold (0.80s stagger, 90u pushback).
+ *   Phase 3 (终段碾壁): thermal-duel 4.4s lunge_surges — uninterrupted launch blasts +5 turret heat, while hitting 7% maxHp interrupt (0.80s stagger, 90u pushback) vents -7 turret heat and shatters 15% maxShield.
  */
 const BREACHFANG_TIDEBRINGER: TidebringerDef = {
   id: 'tidebringer-breachfang',
@@ -302,11 +317,14 @@ const BREACHFANG_TIDEBRINGER: TidebringerDef = {
         durationSec: 0.9,
         speedMultiplier: 2.25,
         surgeKnockbackResist: 0.96,
+        launchTurretHeatAdd: 5,
       },
       chargeInterrupt: {
         damageThresholdRatio: 0.07,
         staggerSec: 0.8,
         pushbackRoadUnits: 90,
+        counterplayTurretHeatCool: 7,
+        backfireShieldRatio: 0.15,
       },
     },
   ],
@@ -316,8 +334,8 @@ const BREACHFANG_TIDEBRINGER: TidebringerDef = {
  * Tide 20 Grand Climax Tidebringer: 终烬执潮者 (Ashencrown Tidebringer — 三律灰冠).
  * Three-law endgame culmination rewriting global combat rules on every phase transition:
  *   Phase 1 (一律·熄冷压膛): thermal_suppression slows passive cooling to 82% while venting +8 heat_flare and summoning ember-spitters.
- *   Phase 2 (二律·灰潮沸腾): swarm_tempo_surge accelerates all non-boss ashers +15% with 15% non-stacking escort DR under 4-bolt ranged_barrage and continuous fissure-husk reinforcements.
- *   Phase 3 (三律·红线死斗): redline_brinkmanship raises shot heat +18% while granting +50% damage at >=50% heat (2.175x stacked with redline) during relentless lunge_surges.
+ *   Phase 2 (二律·灰潮沸腾): swarm_tempo_surge accelerates all non-boss ashers +15% with 15% non-stacking escort DR under 4-bolt ranged_barrage (exposing its core during telegraph: hardness 0.38 -> 0.12, shieldDR 0.24 -> 0.06) and continuous fissure-husk reinforcements.
+ *   Phase 3 (三律·红线死斗): redline_brinkmanship raises shot heat +18% while granting +50% damage at >=50% heat (2.175x stacked with redline) during relentless lunge_surges with explicit chargeInterrupt (4.5% / 0.85s / 85u).
  */
 const ASHENCROWN_TIDEBRINGER: TidebringerDef = {
   id: 'tidebringer-ashencrown',
@@ -427,6 +445,11 @@ const ASHENCROWN_TIDEBRINGER: TidebringerDef = {
         speedMultiplier: 2.2,
         surgeKnockbackResist: 0.96,
       },
+      chargeInterrupt: {
+        damageThresholdRatio: 0.045,
+        staggerSec: 0.85,
+        pushbackRoadUnits: 85,
+      },
       ruleOverride: {
         kind: 'redline_brinkmanship',
         label: '红线死斗',
@@ -460,6 +483,47 @@ export const TIDEBRINGER_BY_TIDE: Readonly<Record<number, TidebringerDef>> = {
   [ASHENCROWN_TIDEBRINGER.tideNumber]: ASHENCROWN_TIDEBRINGER,
 };
 
+/**
+ * Yield-to-SSOT expansion escort upgrades for T15 Breachfang P2 and T20 Ashencrown P2/P3.
+ * Keeps base `TIDEBRINGERS` 100% compatible with core 6-species `ASHLINGS` validation bundles
+ * and offline 1D `tools/balance/sim.ts`, preserves Tide 20 P1 entrance `ember-spitter` parity
+ * (`tests/audit-r29-perf.test.ts` 360-tick golden hash & `tests/audit-r26-fixes.test.ts` T20 s=1018
+ * anti-stall invariant, since Tide 20 already spawns 7 native `#8 scorch-hexer`s in its tide),
+ * while live 2D `src/sim/` upgrades T15 P2 & T20 P2/P3 to `#9 ash-warder` and `#10 flare-skitter`.
+ */
+export const TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES: Readonly<
+  Partial<Record<TidebringerId, Readonly<Partial<Record<1 | 2 | 3, TidebringerSummonDef>>>>>
+> = {
+  'tidebringer-breachfang': {
+    2: {
+      ashlingId: 'flare-skitter',
+      onEnterCount: 2,
+      periodicCount: 1,
+      intervalSec: 7.5,
+      maxTotalSummons: 5,
+      flankOffset: 98,
+    },
+  },
+  'tidebringer-ashencrown': {
+    2: {
+      ashlingId: 'ash-warder',
+      onEnterCount: 1,
+      periodicCount: 1,
+      intervalSec: 11.5,
+      maxTotalSummons: 4,
+      flankOffset: 104,
+    },
+    3: {
+      ashlingId: 'flare-skitter',
+      onEnterCount: 1,
+      periodicCount: 1,
+      intervalSec: 8.5,
+      maxTotalSummons: 5,
+      flankOffset: 94,
+    },
+  },
+};
+
 export function getTidebringerPresentation(def: TidebringerDef): TidebringerPresentation {
   return {
     id: def.id,
@@ -470,4 +534,38 @@ export function getTidebringerPresentation(def: TidebringerDef): TidebringerPres
     phaseThresholds: [def.phases[1].hpThresholdRatio, def.phases[2].hpThresholdRatio],
     deathTier: def.deathTier ?? 'standard',
   };
+}
+
+/** Default pre-arrival Boss warning lead window in simulation ticks at 60Hz (120 ticks = 2.0s). */
+export const DEFAULT_BOSS_WARNING_LEAD_TICKS = 120;
+
+const WARNING_LEAD_TICKS_BY_ID: Record<string, number> = Object.create(null) as Record<
+  string,
+  number
+>;
+for (const def of TIDEBRINGERS) {
+  WARNING_LEAD_TICKS_BY_ID[def.id] = Math.min(
+    DEFAULT_BOSS_WARNING_LEAD_TICKS,
+    Math.max(1, Math.round(def.spawnDelaySec * 60)),
+  );
+}
+
+/**
+ * Pure-data SSOT warning lead window (in 60Hz ticks) shared by both sim (`src/sim/tide.ts`)
+ * and render (`src/render/bossPresentation.ts`, `src/render/tidebringerRegistry.ts`).
+ * Uses a null-prototype map + `hasOwnProperty` guard so prototype-chain keys (`toString`,
+ * `constructor`, `valueOf`, `hasOwnProperty`, `__proto__`) and unknown IDs safely return `120`.
+ */
+export function getTidebringerWarningLeadTicks(tidebringerId?: string): number {
+  if (
+    typeof tidebringerId === 'string' &&
+    tidebringerId.length > 0 &&
+    Object.prototype.hasOwnProperty.call(WARNING_LEAD_TICKS_BY_ID, tidebringerId)
+  ) {
+    const val = WARNING_LEAD_TICKS_BY_ID[tidebringerId];
+    if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+      return val;
+    }
+  }
+  return DEFAULT_BOSS_WARNING_LEAD_TICKS;
 }
