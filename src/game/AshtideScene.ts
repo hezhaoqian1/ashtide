@@ -1,6 +1,26 @@
 import Phaser from 'phaser';
-import { ProceduralSoundEngine, type AudioTelemetrySnapshot } from '../audio/index.ts';
+import {
+  AUDIO_PREFS_STORAGE_KEY,
+  BUNKER_CRITICAL_HP_THRESHOLD,
+  DEFAULT_AUDIO_PREFERENCES,
+  DEFAULT_MUSIC_VOLUME,
+  ProceduralSoundEngine,
+  formatAudioPrefsToast,
+  getBrowserAudioStorage,
+  loadAudioPreferences,
+  saveAudioPreferences,
+  stepMusicVolume,
+  type AudioPreferences,
+  type AudioTelemetrySnapshot,
+  type CardAudioCategory,
+  type CardAudioRarity,
+  type ClimaxOutroAct,
+  type MusicTelemetrySnapshot,
+  type PlayUpgradeSelectOptions,
+  type RunEndAudioOutcome,
+} from '../audio/index.ts';
 import { ASHLING_ELITE_AFFIX_BY_ID, type AshlingEliteAffixId } from '../data/ashlingsExpansion.ts';
+import { CARD_BY_ID } from '../data/cards.ts';
 import { EXPANSION_CARD_BY_ID } from '../data/cardsExpansion.ts';
 import { TIDEBRINGER_BY_ID } from '../data/tidebringers.ts';
 import { TURRET_BY_ID } from '../data/turrets.ts';
@@ -398,6 +418,7 @@ import {
   DEFENSE_LINE_Y,
   EXPANSION_HEAT_MULT_FLOOR,
   EXPANSION_IMPLEMENTED_CARDS,
+  FIELD_TUNING_BY_ID,
   FIXED_DT_MS,
   FLARE_SKITTER_POUNCE_MIN_Y,
   HEAT_FLARE_VENT_BACKWASH_SNARE_TICKS,
@@ -438,6 +459,7 @@ import {
   isBossEntering,
   isFlareSkitterPounceActive,
   isTurretHeatFlareVentReady,
+  mapCardCategory,
   replenishStressAshers,
   resolveAshlingDebutForTide,
   stepSim,
@@ -457,6 +479,7 @@ import {
   type TurretDelivery,
   type TurretState,
   type UpgradeChoiceView,
+  type UpgradePickedEvent,
   type VacuumSlipstreamLane,
 } from '../sim/index.ts';
 import {
@@ -1027,7 +1050,9 @@ interface AshtidePresentationTelemetry {
   readonly hitstopMs: number;
   readonly renderAlpha: number;
   readonly audioMuted: boolean;
+  readonly audioPrefs?: AudioPreferences;
   readonly audio: AudioTelemetrySnapshot;
+  readonly music?: MusicTelemetrySnapshot | undefined;
   readonly viewport: {
     readonly backingWidth: number;
     readonly backingHeight: number;
@@ -1099,6 +1124,24 @@ declare global {
   interface Window {
     __ashtideTelemetry?: (() => AshtidePresentationTelemetry) | undefined;
   }
+}
+
+interface MutableMusicStateScratch {
+  phase: SimPhase;
+  tide: number;
+  armoryOpen: boolean;
+  showcaseOpen: boolean;
+  bossWarningActive: boolean;
+  bossWarningProgress: number;
+  activeBossId: TidebringerId | string | null;
+  activeBossForm: 1 | 2 | 3;
+  activeBossHpRatio: number;
+  combatIntensity: number;
+  turretOverheated: boolean;
+  turretInRedline: boolean;
+  bunkerCritical: boolean;
+  climaxOutroAct: ClimaxOutroAct;
+  tabHidden: boolean;
 }
 
 interface UpgradeCardLayout {
@@ -6362,6 +6405,29 @@ export class AshtideScene extends Phaser.Scene {
   private soundEngine = new ProceduralSoundEngine();
   private soundEngineDisposed = false;
   private audioMuted = false;
+  private musicEnabled: boolean = DEFAULT_AUDIO_PREFERENCES.musicEnabled;
+  private musicVolume: number = DEFAULT_AUDIO_PREFERENCES.musicVolume;
+  private spatialPanEnabled: boolean = DEFAULT_AUDIO_PREFERENCES.spatialPanEnabled;
+  private windowBlurred = false;
+  private hasMusicAsherScan = false;
+  private syncAdaptiveMusicAllowAsherScan = true;
+  private readonly musicStateScratch: MutableMusicStateScratch = {
+    phase: 'combat',
+    tide: 1,
+    armoryOpen: false,
+    showcaseOpen: false,
+    bossWarningActive: false,
+    bossWarningProgress: 0,
+    activeBossId: null,
+    activeBossForm: 1,
+    activeBossHpRatio: 1,
+    combatIntensity: 0,
+    turretOverheated: false,
+    turretInRedline: false,
+    bunkerCritical: false,
+    climaxOutroAct: 'idle',
+    tabHidden: false,
+  };
   private viewportZoomX = 1;
   private viewportZoomY = 1;
   private textResolution = 2;
@@ -6401,6 +6467,7 @@ export class AshtideScene extends Phaser.Scene {
     }
   }
   private suppressLeftFireUntilRelease = false;
+  private suppressRightCoolUntilRelease = false;
   private pillPointerCaptured = false;
   private touchTracker: TouchInputTracker = new TouchInputTracker();
   private readonly touchMoveScratch = createTouchPointerMoveScratch();
@@ -7027,6 +7094,11 @@ export class AshtideScene extends Phaser.Scene {
   private upgradeInputLockMs = 0;
   private pendingCardIndex: number | null = null;
   private hoveredUpgradeIndex = -1;
+  private lastHoveredCardAudioIndex = -1;
+  private keyboardFocusedUpgradeIndex = -1;
+  private pendingPickedUpgradeChoice: UpgradeChoiceView | null = null;
+  private pendingPickedUpgradeDraftKind: TideDraftKind | null = null;
+  private runEndAudioPlayed = false;
   private accessibility: AccessibilitySettings = { ...DEFAULT_ACCESSIBILITY };
   private lastHeatSpecName = '';
   private lastHeatMode = '';
@@ -7352,6 +7424,13 @@ export class AshtideScene extends Phaser.Scene {
   private preShieldedAegisShields = new Float64Array(64);
   private preShieldedAegisCount = 0;
   private shieldShatterSfxPlayedThisTick = false;
+  private preShieldedEntityIds = new Int32Array(64);
+  private preShieldedEntityIsBoss = new Uint8Array(64);
+  private preShieldedEntityShield = new Float32Array(64);
+  private preShieldedEntityBypassHit = new Uint8Array(64);
+  private preShieldedEntityCount = 0;
+  private bossPhaseChangedIds = new Int32Array(8);
+  private bossPhaseChangedCount = 0;
   private prePierceBlockShieldIds = new Int32Array(64);
   private prePierceBlockShieldXs = new Float32Array(64);
   private prePierceBlockShieldYs = new Float32Array(64);
@@ -8505,7 +8584,12 @@ export class AshtideScene extends Phaser.Scene {
         this.soundEngine = new ProceduralSoundEngine();
         this.soundEngineDisposed = false;
       }
-      this.soundEngine.setMuted(this.audioMuted);
+      this.windowBlurred = false;
+      this.hasMusicAsherScan = false;
+      this.applyAudioPreferences(
+        loadAudioPreferences(undefined, this.getAudioPreferencesSnapshot()),
+        false,
+      );
       this.readStressQueryConfig();
       this.stressQueryConfigRead = true;
       if (
@@ -8678,6 +8762,11 @@ export class AshtideScene extends Phaser.Scene {
       this.settlementRollMs = 0;
       this.settlementRollTickMs = 0;
       this.settlementRollChimePlayed = false;
+      this.runEndAudioPlayed = false;
+      this.lastHoveredCardAudioIndex = -1;
+      this.keyboardFocusedUpgradeIndex = -1;
+      this.pendingPickedUpgradeChoice = null;
+      this.pendingPickedUpgradeDraftKind = null;
       this.resetSettlementOverlayCache();
       this.resetArmoryOverlayCache();
       this.resetPausedBackdropCache();
@@ -9296,6 +9385,7 @@ export class AshtideScene extends Phaser.Scene {
         this.syncAccessibilityIconPills();
       }
       this.renderOverlays();
+      this.syncAdaptiveMusic();
       return;
     }
 
@@ -9359,19 +9449,26 @@ export class AshtideScene extends Phaser.Scene {
           if (picked !== undefined) {
             const pickAimX = this.hasPreUpgradeAim ? this.preUpgradeAimX : this.aimX;
             const pickAimY = this.hasPreUpgradeAim ? this.preUpgradeAimY : this.aimY;
-            this.capturePreStepAsherSnapshots();
-            const events = stepSim(this.sim, {
-              aimX: pickAimX,
-              aimY: pickAimY,
-              holdFire: false,
-              selectedCardIndex: chosenIdx,
-            });
-            this.preStepEnteringBossRef = null;
-            this.preStepEnteringBossCount = 0;
-            this.preStepHadLivingBoss = false;
-            this.ensureAsherByIdIndex();
-            this.renderInterp.snap(this.sim);
-            this.consumeSimEvents(events);
+            try {
+              this.pendingPickedUpgradeChoice = picked;
+              this.pendingPickedUpgradeDraftKind = this.sim.activeDraftKind;
+              this.capturePreStepAsherSnapshots();
+              const events = stepSim(this.sim, {
+                aimX: pickAimX,
+                aimY: pickAimY,
+                holdFire: false,
+                selectedCardIndex: chosenIdx,
+              });
+              this.preStepEnteringBossRef = null;
+              this.preStepEnteringBossCount = 0;
+              this.preStepHadLivingBoss = false;
+              this.ensureAsherByIdIndex();
+              this.renderInterp.snap(this.sim);
+              this.consumeSimEvents(events);
+            } finally {
+              this.pendingPickedUpgradeChoice = null;
+              this.pendingPickedUpgradeDraftKind = null;
+            }
             this.seedHpTrails();
             this.resetHeatTrendTracker();
             this.accumulatorMs = 0;
@@ -9379,6 +9476,9 @@ export class AshtideScene extends Phaser.Scene {
             if (phaseAfterPick === 'upgrade') {
               this.enterUpgradePhase();
             } else if (phaseAfterPick === 'boss_intro') {
+              this.hoveredUpgradeIndex = -1;
+              this.lastHoveredCardAudioIndex = -1;
+              this.keyboardFocusedUpgradeIndex = -1;
               if (this.hasPreUpgradeAim) {
                 this.aimX = this.preUpgradeAimX;
                 this.aimY = this.preUpgradeAimY;
@@ -9387,6 +9487,9 @@ export class AshtideScene extends Phaser.Scene {
               this.syncA11yToastPosition();
               this.enterBossIntroPhase();
             } else {
+              this.hoveredUpgradeIndex = -1;
+              this.lastHoveredCardAudioIndex = -1;
+              this.keyboardFocusedUpgradeIndex = -1;
               if (this.hasPreUpgradeAim) {
                 this.aimX = this.preUpgradeAimX;
                 this.aimY = this.preUpgradeAimY;
@@ -9946,6 +10049,148 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
     this.renderOverlays();
+    this.syncAdaptiveMusicAllowAsherScan = !this.frameHitstopFrozen && effDt > 0;
+    this.syncAdaptiveMusic();
+  }
+
+  private syncAdaptiveMusic(): void {
+    const allowAsherScan = this.syncAdaptiveMusicAllowAsherScan;
+    this.syncAdaptiveMusicAllowAsherScan = true;
+    const engine = this.soundEngine;
+    if (!this.sim || !engine || typeof engine.updateMusic !== 'function') {
+      return;
+    }
+
+    const sim = this.sim;
+    const scratch = this.musicStateScratch;
+    const tabHidden =
+      typeof document !== 'undefined' && document !== null && document.hidden === true;
+
+    const reuseFrozenAsherScan =
+      (!allowAsherScan && (this.hasMusicAsherScan || this.frameHitstopFrozen)) || this.armoryOpen;
+
+    let activeBoss: Asher | null = null;
+    let aliveCount = 0;
+    let closestThreat = 0;
+    if (!reuseFrozenAsherScan) {
+      const spanY = Math.max(1, DEFENSE_LINE_Y - TOP_ENGAGE_Y);
+      const ashers = sim.ashers;
+      for (let i = 0; i < ashers.length; i += 1) {
+        const a = ashers[i]!;
+        if (a.hp <= 0) {
+          continue;
+        }
+        aliveCount += 1;
+        if (activeBoss === null && a.isBoss) {
+          activeBoss = a;
+        }
+        const prox = clamp((a.y - TOP_ENGAGE_Y) / spanY, 0, 1);
+        if (prox > closestThreat) {
+          closestThreat = prox;
+        }
+      }
+      this.hasMusicAsherScan = true;
+    }
+
+    const bossWarn = this.bossPresentation.getState().warning;
+    const simWarnTicksLeft = sim.tideState.bossWarningTicksLeft;
+    const pendingBossWarn = bossWarn.warningActive && bossWarn.ticksUntilSpawn > 0;
+    const hasActiveBoss = reuseFrozenAsherScan ? scratch.activeBossId !== null : activeBoss !== null;
+    const bossWarningActive =
+      !hasActiveBoss && (pendingBossWarn || simWarnTicksLeft > 0);
+    let bossWarningProgress = 0;
+    if (bossWarningActive) {
+      if (pendingBossWarn && Number.isFinite(bossWarn.warningProgress)) {
+        bossWarningProgress = clamp(bossWarn.warningProgress, 0, 1);
+      } else if (Number.isFinite(simWarnTicksLeft) && simWarnTicksLeft > 0) {
+        bossWarningProgress = clamp(1 - simWarnTicksLeft / 120, 0, 1);
+      }
+    }
+
+    if (!reuseFrozenAsherScan) {
+      let activeBossId: TidebringerId | string | null = null;
+      let activeBossForm: 1 | 2 | 3 = 1;
+      let activeBossHpRatio = 1;
+
+      if (activeBoss !== null) {
+        if (activeBoss.tidebringerId !== undefined) {
+          activeBossId = activeBoss.tidebringerId;
+        } else if (
+          activeBoss.kind.startsWith('tidebringer-') ||
+          activeBoss.kind.startsWith('ash_warden_')
+        ) {
+          activeBossId = activeBoss.kind;
+        } else if (activeBoss.name.length > 0) {
+          activeBossId = activeBoss.name;
+        } else if (activeBoss.kind.length > 0) {
+          activeBossId = activeBoss.kind;
+        }
+        const rawForm = activeBoss.formIndex;
+        activeBossForm = !Number.isFinite(rawForm) || rawForm <= 1 ? 1 : rawForm >= 3 ? 3 : 2;
+        activeBossHpRatio = activeBoss.maxHp > 0 ? clamp(activeBoss.hp / activeBoss.maxHp, 0, 1) : 0;
+      } else if (bossWarningActive || sim.phase === 'boss_intro') {
+        const pending = sim.tideState.pendingSpawns;
+        for (let i = 0; i < pending.length; i += 1) {
+          const sp = pending[i]!.spec;
+          if (sp.isBoss) {
+            if (sp.tidebringerId !== undefined) {
+              activeBossId = sp.tidebringerId;
+            } else if (
+              sp.id.startsWith('tidebringer-') ||
+              sp.id.startsWith('ash_warden_')
+            ) {
+              activeBossId = sp.id;
+            } else if (sp.name.length > 0) {
+              activeBossId = sp.name;
+            } else if (sp.id.length > 0) {
+              activeBossId = sp.id;
+            }
+            break;
+          }
+        }
+        if (activeBossId === null && sim.tideState.bossWarningName.length > 0) {
+          activeBossId = sim.tideState.bossWarningName;
+        }
+      }
+
+      const crowdScore = clamp(aliveCount / 22, 0, 1);
+      const heatRatio =
+        sim.turret.spec.maxHeat > 0 ? clamp(sim.turret.heat / sim.turret.spec.maxHeat, 0, 1) : 0;
+      const hpDanger = sim.maxHp > 0 ? clamp(1 - sim.hp / sim.maxHp, 0, 1) : 0;
+      const combatIntensity = clamp(
+        crowdScore * 0.45 + closestThreat * 0.28 + heatRatio * 0.17 + hpDanger * 0.22,
+        0,
+        1,
+      );
+
+      scratch.activeBossId = activeBossId;
+      scratch.activeBossForm = activeBossForm;
+      scratch.activeBossHpRatio = activeBossHpRatio;
+      scratch.combatIntensity = combatIntensity;
+    }
+
+    const outroSnap = this.climaxVictoryOutro.getSnapshot();
+    const climaxOutroAct: ClimaxOutroAct =
+      sim.phase === 'victory' && outroSnap.active ? outroSnap.act : 'idle';
+
+    scratch.phase = sim.phase;
+    scratch.tide = sim.tide;
+    scratch.armoryOpen = this.armoryOpen;
+    scratch.showcaseOpen = this.turretShowcase.isOpen();
+    scratch.bossWarningActive = bossWarningActive;
+    scratch.bossWarningProgress = bossWarningProgress;
+    scratch.turretOverheated = sim.turret.overheated;
+    scratch.turretInRedline = Boolean(sim.turret.inRedlineZone && !sim.turret.overheated);
+    scratch.bunkerCritical =
+      Number.isFinite(sim.maxHp) &&
+      Number.isFinite(sim.hp) &&
+      sim.maxHp > 0 &&
+      sim.hp > 0 &&
+      sim.hp / sim.maxHp <= 0.25;
+    scratch.climaxOutroAct = climaxOutroAct;
+    scratch.tabHidden = tabHidden || this.windowBlurred;
+
+    engine.updateMusic(scratch);
   }
 
   private getSimPhase(): SimPhase {
@@ -10037,6 +10282,8 @@ export class AshtideScene extends Phaser.Scene {
     this.hideAshlingDebutLabels();
     this.preShieldedAegisCount = 0;
     this.shieldShatterSfxPlayedThisTick = false;
+    this.preShieldedEntityCount = 0;
+    this.bossPhaseChangedCount = 0;
     this.prePierceBlockShieldCount = 0;
     this.preStepNonBossCount = 0;
     this.clearMidTickDisplaced();
@@ -10313,6 +10560,8 @@ export class AshtideScene extends Phaser.Scene {
     this.hideAshlingDebutLabels();
     this.preShieldedAegisCount = 0;
     this.shieldShatterSfxPlayedThisTick = false;
+    this.preShieldedEntityCount = 0;
+    this.bossPhaseChangedCount = 0;
     this.prePierceBlockShieldCount = 0;
     this.preStepNonBossCount = 0;
     this.clearMidTickDisplaced();
@@ -10393,7 +10642,192 @@ export class AshtideScene extends Phaser.Scene {
     this.hoveredUpgradeIndex = this.touchTracker.isTouchModeActive()
       ? -1
       : this.hitTestUpgradeCard(this.aimX, this.aimY);
+    this.lastHoveredCardAudioIndex = -1;
+    this.keyboardFocusedUpgradeIndex = -1;
     this.prevPhase = 'upgrade';
+    this.emitCardDealAudio();
+  }
+
+  private emitCardDealAudio(): void {
+    const choices = this.sim?.upgradeChoices;
+    const displayCount = choices ? Math.min(UPGRADE_CARD_COUNT, choices.length) : 0;
+    if (displayCount <= 0 || !choices) {
+      return;
+    }
+    const isFieldTuning =
+      this.sim.activeDraftKind === 'field_tuning' || choices[0]?.kind === 'field_tuning';
+    if (isFieldTuning) {
+      this.soundEngine.playCardDeal({
+        choiceCount: displayCount,
+        draftKind: 'field_tuning',
+      });
+      return;
+    }
+    let rank = 0;
+    for (let i = 0; i < displayCount; i += 1) {
+      const choice = choices[i];
+      if (!choice) {
+        continue;
+      }
+      const rarity = this.resolveUpgradeChoiceRarity(choice, false);
+      if (rarity === 'relic') {
+        rank = 2;
+        break;
+      }
+      if (rarity === 'rare' && rank < 1) {
+        rank = 1;
+      }
+    }
+    const highestRarity: CardAudioRarity =
+      rank === 2 ? 'relic' : rank === 1 ? 'rare' : 'common';
+    this.soundEngine.playCardDeal({
+      choiceCount: displayCount,
+      draftKind: 'rule_card',
+      highestRarity,
+    });
+  }
+
+  private syncCardHoverAudio(nextHoverIdx: number): void {
+    const choices = this.sim?.upgradeChoices;
+    const displayCount = choices ? Math.min(UPGRADE_CARD_COUNT, choices.length) : 0;
+    const clampedIdx =
+      nextHoverIdx >= 0 && nextHoverIdx < displayCount ? nextHoverIdx : -1;
+    if (clampedIdx === this.lastHoveredCardAudioIndex) {
+      return;
+    }
+    this.lastHoveredCardAudioIndex = clampedIdx;
+    if (clampedIdx < 0 || !choices) {
+      return;
+    }
+    const choice = choices[clampedIdx];
+    if (!choice) {
+      return;
+    }
+    const isFieldTuning =
+      this.sim.activeDraftKind === 'field_tuning' ||
+      choices[0]?.kind === 'field_tuning' ||
+      choice.kind === 'field_tuning';
+    const rarity: CardAudioRarity | undefined = isFieldTuning
+      ? undefined
+      : this.resolveUpgradeChoiceRarity(choice, false);
+    this.soundEngine.playCardHover(clampedIdx, rarity);
+  }
+
+  private moveUpgradeKeyboardFocus(delta: -1 | 1): void {
+    if (this.armoryOpen || this.sim?.phase !== 'upgrade') {
+      return;
+    }
+    const displayCount = Math.min(UPGRADE_CARD_COUNT, this.sim.upgradeChoices.length);
+    if (displayCount <= 0) {
+      return;
+    }
+    const baseIdx =
+      this.keyboardFocusedUpgradeIndex >= 0 && this.keyboardFocusedUpgradeIndex < displayCount
+        ? this.keyboardFocusedUpgradeIndex
+        : this.hoveredUpgradeIndex >= 0 && this.hoveredUpgradeIndex < displayCount
+          ? this.hoveredUpgradeIndex
+          : -1;
+    const nextIdx =
+      baseIdx === -1
+        ? delta > 0
+          ? 0
+          : displayCount - 1
+        : (baseIdx + delta + displayCount) % displayCount;
+    this.touchUpgradeDetailIndex = -1;
+    this.touchUpgradeLongPressTriggered = false;
+    this.keyboardFocusedUpgradeIndex = nextIdx;
+    this.hoveredUpgradeIndex = nextIdx;
+    this.syncCardHoverAudio(nextIdx);
+  }
+
+  private resolveActiveHoveredUpgradeIndex(displayCount: number, isTouchMode: boolean): number {
+    if (displayCount <= 0) {
+      return -1;
+    }
+    if (
+      this.keyboardFocusedUpgradeIndex >= 0 &&
+      this.keyboardFocusedUpgradeIndex < displayCount
+    ) {
+      return this.keyboardFocusedUpgradeIndex;
+    }
+    if (isTouchMode) {
+      return -1;
+    }
+    return this.hitTestUpgradeCard(this.aimX, this.aimY);
+  }
+
+  private resolveCardAudioCategory(rawCategory: string | undefined): CardAudioCategory | undefined {
+    if (!rawCategory) {
+      return undefined;
+    }
+    const trimmed = rawCategory.trim();
+    switch (trimmed) {
+      case '炮体改造':
+      case 'chassis':
+        return '炮体改造';
+      case '弹道附加':
+      case 'ballistics':
+        return '弹道附加';
+      case '生存':
+      case 'survival':
+        return '生存';
+      case '潮汐':
+      case 'tide':
+        return '潮汐';
+      case '野战整备':
+      case 'field_tuning':
+        return '野战整备';
+      default:
+        return undefined;
+    }
+  }
+
+  private resolveUpgradeSelectAudioOptions(ev: UpgradePickedEvent): PlayUpgradeSelectOptions {
+    let captured: UpgradeChoiceView | undefined =
+      this.pendingPickedUpgradeChoice !== null && this.pendingPickedUpgradeChoice.id === ev.cardId
+        ? this.pendingPickedUpgradeChoice
+        : undefined;
+    if (captured === undefined && this.sim !== undefined) {
+      const choices = this.sim.upgradeChoices;
+      for (let i = 0; i < choices.length; i += 1) {
+        const c = choices[i];
+        if (c !== undefined && c.id === ev.cardId) {
+          captured = c;
+          break;
+        }
+      }
+    }
+    const isFieldTuning =
+      ev.draftKind === 'field_tuning' ||
+      captured?.kind === 'field_tuning' ||
+      (ev.draftKind !== 'rule_card' && this.pendingPickedUpgradeDraftKind === 'field_tuning') ||
+      captured?.category === '野战整备' ||
+      Object.prototype.hasOwnProperty.call(FIELD_TUNING_BY_ID, ev.cardId);
+
+    if (isFieldTuning) {
+      return {
+        draftKind: 'field_tuning',
+        category: '野战整备',
+      };
+    }
+
+    const visualMeta = getCardVisualMeta(ev.cardId);
+    const cardDef = Object.prototype.hasOwnProperty.call(CARD_BY_ID, ev.cardId)
+      ? CARD_BY_ID[ev.cardId]
+      : Object.prototype.hasOwnProperty.call(EXPANSION_CARD_BY_ID, ev.cardId)
+        ? EXPANSION_CARD_BY_ID[ev.cardId]
+        : undefined;
+
+    const rawRarity = captured?.rarity ?? visualMeta?.rarity ?? cardDef?.rarity;
+    const rarity: CardAudioRarity =
+      rawRarity === 'relic' ? 'relic' : rawRarity === 'rare' ? 'rare' : 'common';
+    const category =
+      this.resolveCardAudioCategory(captured?.category) ??
+      (cardDef !== undefined ? mapCardCategory(cardDef.category) : undefined);
+
+    return category !== undefined
+      ? { draftKind: 'rule_card', rarity, category }
+      : { draftKind: 'rule_card', rarity };
   }
 
   private clearBossTrackingScratch(): void {
@@ -10536,6 +10970,8 @@ export class AshtideScene extends Phaser.Scene {
     }
     this.preShieldedAegisCount = 0;
     this.shieldShatterSfxPlayedThisTick = false;
+    this.preShieldedEntityCount = 0;
+    this.bossPhaseChangedCount = 0;
     this.prePierceBlockShieldCount = 0;
     this.preStepNonBossCount = 0;
     this.clearMidTickDisplaced();
@@ -10595,6 +11031,9 @@ export class AshtideScene extends Phaser.Scene {
             : 'standard';
         const safeBossShield = Number.isFinite(a.shield) && a.shield > 0 ? a.shield : 0;
         const safeBossMaxShield = Number.isFinite(a.maxShield) && a.maxShield > 0 ? a.maxShield : 0;
+        if (safeBossShield > 0) {
+          this.recordPreShieldedEntity(a.id, true, safeBossShield);
+        }
         let bossSnap = this.preStepAsherPool[poolIdx];
         if (bossSnap === undefined) {
           bossSnap = {
@@ -10647,18 +11086,25 @@ export class AshtideScene extends Phaser.Scene {
         continue;
       }
       this.recordPreStepNonBossSnap(a.id, a.x, a.y, a.radius, a.kind);
+      let trackedInAegisShatter = false;
       if (a.shield > 0 && a.maxShield > 0) {
         if (a.kind === 'cinder-brood') {
           this.recordPreShieldedAegisId(a.id, 1, true, a.shield);
+          trackedInAegisShatter = true;
         } else if (a.kind === 'ash-warder') {
           this.recordPreShieldedAegisId(a.id, 2, true, a.shield);
+          trackedInAegisShatter = true;
         } else if (
           a.kind === 'slag-aegis' ||
           a.kind === 'slag-carapace' ||
           a.eliteAffix !== undefined
         ) {
           this.recordPreShieldedAegisId(a.id, 0, true, a.shield);
+          trackedInAegisShatter = true;
         }
+      }
+      if (!trackedInAegisShatter && Number.isFinite(a.shield) && a.shield > 0) {
+        this.recordPreShieldedEntity(a.id, false, a.shield);
       }
       const isSpecialAsher =
         a.eliteAffix !== undefined ||
@@ -10746,6 +11192,10 @@ export class AshtideScene extends Phaser.Scene {
     this.preStepAsherCount = poolIdx;
   }
 
+  private setSpatialPanAtX(x: number): void {
+    this.soundEngine?.setNextVoicePanFromX?.(x);
+  }
+
   private detectAsherEnrageTransitions(): void {
     if (
       this.sim.phase === 'victory' ||
@@ -10774,6 +11224,7 @@ export class AshtideScene extends Phaser.Scene {
               break;
             }
           }
+          this.setSpatialPanAtX(a.x);
           this.soundEngine.playAsherEnrage();
         }
       }
@@ -10788,6 +11239,7 @@ export class AshtideScene extends Phaser.Scene {
           ((a.summonerBossId !== undefined && this.preStepAsherById.has(a.summonerBossId)) ||
             this.preStepHadLivingBoss);
         if (crossedRedZone || bossSummonedIntoRedZone) {
+          this.setSpatialPanAtX(a.x);
           this.soundEngine.playFlareSkitterPounce();
           pounceSfxPlayedThisTick = true;
         }
@@ -11343,42 +11795,165 @@ export class AshtideScene extends Phaser.Scene {
     }
     if (!this.shieldShatterSfxPlayedThisTick) {
       this.shieldShatterSfxPlayedThisTick = true;
+      this.setSpatialPanAtX(x);
       this.soundEngine.playAshlingShieldShatter();
     }
     return openedBright;
   }
 
+  private recordPreShieldedEntity(id: number, isBoss: boolean, shield: number): void {
+    if (typeof id !== 'number' || (id | 0) !== id) {
+      return;
+    }
+    const safeShield = Number.isFinite(shield) ? Math.max(0, shield) : 0;
+    if (safeShield <= 0) {
+      return;
+    }
+    const ids = this.preShieldedEntityIds;
+    const count = this.preShieldedEntityCount;
+    for (let i = 0; i < count; i += 1) {
+      if (ids[i] === id) {
+        if (isBoss) {
+          this.preShieldedEntityIsBoss[i] = 1;
+        }
+        this.preShieldedEntityShield[i] = safeShield;
+        this.preShieldedEntityBypassHit[i] = 0;
+        return;
+      }
+    }
+    if (count >= ids.length) {
+      const nextCap = ids.length * 2;
+      const nextIds = new Int32Array(nextCap);
+      const nextIsBoss = new Uint8Array(nextCap);
+      const nextShield = new Float32Array(nextCap);
+      const nextBypassHit = new Uint8Array(nextCap);
+      nextIds.set(ids);
+      nextIsBoss.set(this.preShieldedEntityIsBoss);
+      nextShield.set(this.preShieldedEntityShield);
+      nextBypassHit.set(this.preShieldedEntityBypassHit);
+      this.preShieldedEntityIds = nextIds;
+      this.preShieldedEntityIsBoss = nextIsBoss;
+      this.preShieldedEntityShield = nextShield;
+      this.preShieldedEntityBypassHit = nextBypassHit;
+    }
+    this.preShieldedEntityIds[count] = id;
+    this.preShieldedEntityIsBoss[count] = isBoss ? 1 : 0;
+    this.preShieldedEntityShield[count] = safeShield;
+    this.preShieldedEntityBypassHit[count] = 0;
+    this.preShieldedEntityCount = count + 1;
+  }
+
+  private findPreShieldedEntityIndex(id: number): number {
+    if (typeof id !== 'number' || (id | 0) !== id) {
+      return -1;
+    }
+    const ids = this.preShieldedEntityIds;
+    const count = this.preShieldedEntityCount;
+    for (let i = 0; i < count; i += 1) {
+      if (ids[i] === id) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  private removePreShieldedEntityAt(idx: number): void {
+    const lastIdx = this.preShieldedEntityCount - 1;
+    if (idx < 0 || idx > lastIdx) {
+      return;
+    }
+    if (idx !== lastIdx) {
+      this.preShieldedEntityIds[idx] = this.preShieldedEntityIds[lastIdx]!;
+      this.preShieldedEntityIsBoss[idx] = this.preShieldedEntityIsBoss[lastIdx]!;
+      this.preShieldedEntityShield[idx] = this.preShieldedEntityShield[lastIdx]!;
+      this.preShieldedEntityBypassHit[idx] = this.preShieldedEntityBypassHit[lastIdx]!;
+    }
+    this.preShieldedEntityCount = lastIdx;
+  }
+
+  private consumePreShieldedEntity(id: number): 0 | 1 | 2 {
+    const idx = this.findPreShieldedEntityIndex(id);
+    if (idx < 0) {
+      return 0;
+    }
+    const flag: 1 | 2 = this.preShieldedEntityIsBoss[idx] === 1 ? 2 : 1;
+    this.removePreShieldedEntityAt(idx);
+    return flag;
+  }
+
+  private hasBossPhaseChangedId(id: number): boolean {
+    if (typeof id !== 'number' || (id | 0) !== id) {
+      return false;
+    }
+    const ids = this.bossPhaseChangedIds;
+    const count = this.bossPhaseChangedCount;
+    for (let i = 0; i < count; i += 1) {
+      if (ids[i] === id) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private recordBossPhaseChangedId(id: number): void {
+    if (typeof id !== 'number' || (id | 0) !== id) {
+      return;
+    }
+    if (this.hasBossPhaseChangedId(id)) {
+      return;
+    }
+    if (this.bossPhaseChangedCount >= this.bossPhaseChangedIds.length) {
+      const next = new Int32Array(this.bossPhaseChangedIds.length * 2);
+      next.set(this.bossPhaseChangedIds);
+      this.bossPhaseChangedIds = next;
+    }
+    this.bossPhaseChangedIds[this.bossPhaseChangedCount] = id;
+    this.bossPhaseChangedCount += 1;
+  }
+
   private detectAshlingShieldShatters(): void {
     if (
-      this.preShieldedAegisCount === 0 ||
+      (this.preShieldedAegisCount === 0 && this.preShieldedEntityCount === 0) ||
       this.sim.phase === 'victory' ||
       this.sim.phase === 'defeat'
     ) {
       return;
     }
     const ashers = this.sim.ashers;
-    for (let i = 0; i < ashers.length && this.preShieldedAegisCount > 0; i += 1) {
+    for (
+      let i = 0;
+      i < ashers.length && (this.preShieldedAegisCount > 0 || this.preShieldedEntityCount > 0);
+      i += 1
+    ) {
       const a = ashers[i];
-      if (
-        !a ||
-        a.isBoss ||
-        a.maxShield <= 0 ||
-        (a.kind !== 'slag-aegis' &&
-          a.kind !== 'cinder-brood' &&
-          a.kind !== 'ash-warder' &&
-          a.kind !== 'slag-carapace' &&
-          a.eliteAffix === undefined) ||
-        a.shield > 0
-      ) {
+      if (!a || a.shield > 0) {
         continue;
       }
-      if (this.consumePreShieldedAegisId(a.id)) {
-        this.triggerAshlingShieldShatter(
-          a.x,
-          a.y,
-          a.radius,
-          this.lastConsumedShieldShatterVariant,
-        );
+      if (
+        this.preShieldedAegisCount > 0 &&
+        !a.isBoss &&
+        a.maxShield > 0 &&
+        (a.kind === 'slag-aegis' ||
+          a.kind === 'cinder-brood' ||
+          a.kind === 'ash-warder' ||
+          a.kind === 'slag-carapace' ||
+          a.eliteAffix !== undefined)
+      ) {
+        if (this.consumePreShieldedAegisId(a.id)) {
+          this.triggerAshlingShieldShatter(
+            a.x,
+            a.y,
+            a.radius,
+            this.lastConsumedShieldShatterVariant,
+          );
+        }
+      }
+      if (this.preShieldedEntityCount > 0 && (!a.isBoss || !this.hasBossPhaseChangedId(a.id))) {
+        const brokeKind = this.consumePreShieldedEntity(a.id);
+        if (brokeKind !== 0) {
+          this.setSpatialPanAtX(a.x);
+          this.soundEngine.playEnemyShieldBreak(brokeKind === 2);
+        }
       }
     }
   }
@@ -12139,7 +12714,9 @@ export class AshtideScene extends Phaser.Scene {
       this.touchUpgradeLongPressTriggered = false;
       return -1;
     }
-    if (!isTouchMode) {
+    const hasKeyboardFocus =
+      this.keyboardFocusedUpgradeIndex >= 0 && this.keyboardFocusedUpgradeIndex < displayCount;
+    if (!isTouchMode || hasKeyboardFocus) {
       this.touchUpgradeDetailIndex = -1;
       this.touchUpgradeLongPressTriggered = false;
       if (this.upgradeInputLockMs > 0) {
@@ -12376,6 +12953,7 @@ export class AshtideScene extends Phaser.Scene {
     this.heldDesktopAimPointerId = null;
     this.leftClickBuffered = false;
     this.suppressLeftFireUntilRelease = false;
+    this.suppressRightCoolUntilRelease = false;
     this.pillPointerCaptured = false;
     this.clearPendingTouchModalTaps();
     this.activePointerIds.clear();
@@ -12464,8 +13042,13 @@ export class AshtideScene extends Phaser.Scene {
     const shakeActive = this.accessibility.shakeEnabled && this.accessibility.shakeIntensity > 0;
     const flashActive = this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
     const showDesktopKeys = !this.touchTracker.isTouchModeActive();
+    const audioKeyColor = this.audioMuted
+      ? '#8490a3'
+      : !this.musicEnabled || this.musicVolume <= 0
+        ? '#f2a649'
+        : '#9fb0c2';
     if (this.audioKeyLabel) {
-      this.setColorIfChanged(this.audioKeyLabel, this.audioMuted ? '#8490a3' : '#9fb0c2');
+      this.setColorIfChanged(this.audioKeyLabel, audioKeyColor);
       this.audioKeyLabel.setVisible(showDesktopKeys);
     }
     if (this.shakeKeyLabel) {
@@ -12478,14 +13061,139 @@ export class AshtideScene extends Phaser.Scene {
     }
   }
 
-  private toggleAudioMute(): void {
-    this.audioMuted = !this.audioMuted;
+  private getAudioPreferencesSnapshot(): AudioPreferences {
+    return {
+      muted: this.audioMuted,
+      musicEnabled: this.musicEnabled,
+      musicVolume: this.musicVolume,
+      spatialPanEnabled: this.spatialPanEnabled,
+    };
+  }
+
+  private unlockAudioIfUnmuted(): void {
     if (!this.audioMuted) {
       this.soundEngine.unlock();
     }
+  }
+
+  private applyAudioPreferences(prefs: AudioPreferences, syncHudColors: boolean): void {
+    this.audioMuted = prefs.muted;
+    this.musicEnabled = prefs.musicEnabled;
+    this.musicVolume = prefs.musicVolume;
+    this.spatialPanEnabled = prefs.spatialPanEnabled;
     this.soundEngine.setMuted(this.audioMuted);
+    if (!this.musicEnabled) {
+      this.soundEngine.setMusicEnabled?.(false);
+      this.soundEngine.setMusicVolume?.(this.musicVolume);
+    } else {
+      this.soundEngine.setMusicVolume?.(this.musicVolume);
+      this.soundEngine.setMusicEnabled?.(true);
+    }
+    this.soundEngine.setSpatialPanEnabled?.(this.spatialPanEnabled);
+    if (syncHudColors) {
+      this.syncAccessibilityKeyColors();
+      this.syncAccessibilityIconPills();
+    }
+  }
+
+  private syncAudioPreferencesFromStorage(): void {
+    const storage = getBrowserAudioStorage();
+    if (storage === null) {
+      return;
+    }
+    let raw: string | null;
+    try {
+      raw = storage.getItem(AUDIO_PREFS_STORAGE_KEY);
+    } catch {
+      return;
+    }
+    if (raw === null) {
+      this.applyAudioPreferences(DEFAULT_AUDIO_PREFERENCES, true);
+      return;
+    }
+    const singleReadStorage = {
+      getItem: (key: string): string | null => (key === AUDIO_PREFS_STORAGE_KEY ? raw : null),
+      setItem: (): void => undefined,
+    };
+    this.applyAudioPreferences(
+      loadAudioPreferences(singleReadStorage, this.getAudioPreferencesSnapshot()),
+      true,
+    );
+  }
+
+  private toggleAudioMute(): void {
+    this.windowBlurred = false;
+    this.audioMuted = !this.audioMuted;
+    this.soundEngine.setMuted(this.audioMuted);
+    if (!this.audioMuted) {
+      this.soundEngine.unlock();
+      this.soundEngine.playMixPreviewCue?.('master');
+    }
+    const snapshot = this.getAudioPreferencesSnapshot();
+    saveAudioPreferences(snapshot);
     this.syncAccessibilityKeyColors();
-    this.showA11yToast(this.audioMuted ? '音效 静音' : '音效 开启');
+    this.syncAccessibilityIconPills();
+    this.showA11yToast(formatAudioPrefsToast('master_mute', snapshot));
+  }
+
+  private toggleMusicMute(): void {
+    this.windowBlurred = false;
+    const effectivelyMuted = !this.musicEnabled || this.musicVolume <= 0;
+    if (effectivelyMuted) {
+      this.musicEnabled = true;
+      if (this.musicVolume <= 0) {
+        this.musicVolume = DEFAULT_MUSIC_VOLUME;
+      }
+      this.soundEngine.setMusicVolume?.(this.musicVolume);
+      this.soundEngine.setMusicEnabled?.(true);
+      if (!this.audioMuted && this.musicVolume > 0) {
+        this.soundEngine.unlock();
+        this.soundEngine.playMixPreviewCue?.('music', this.musicVolume);
+      }
+    } else {
+      this.musicEnabled = false;
+      this.soundEngine.setMusicEnabled?.(false);
+    }
+    const snapshot = this.getAudioPreferencesSnapshot();
+    saveAudioPreferences(snapshot);
+    this.syncAccessibilityKeyColors();
+    this.syncAccessibilityIconPills();
+    this.showA11yToast(formatAudioPrefsToast('music_mute', snapshot));
+  }
+
+  private adjustMusicVolume(direction: -1 | 1): void {
+    this.windowBlurred = false;
+    const nextVolume = stepMusicVolume(this.musicVolume, direction);
+    this.musicVolume = nextVolume;
+    if (direction > 0 && nextVolume > 0 && !this.musicEnabled) {
+      this.musicEnabled = true;
+    }
+    this.soundEngine.setMusicVolume?.(this.musicVolume);
+    this.soundEngine.setMusicEnabled?.(this.musicEnabled);
+    if (!this.audioMuted && this.musicEnabled && this.musicVolume > 0) {
+      this.soundEngine.unlock();
+      this.soundEngine.playMixPreviewCue?.('music', this.musicVolume);
+    }
+    const snapshot = this.getAudioPreferencesSnapshot();
+    saveAudioPreferences(snapshot);
+    this.syncAccessibilityKeyColors();
+    this.syncAccessibilityIconPills();
+    this.showA11yToast(formatAudioPrefsToast('music_volume', snapshot));
+  }
+
+  private toggleSpatialPan(): void {
+    this.windowBlurred = false;
+    this.spatialPanEnabled = !this.spatialPanEnabled;
+    this.soundEngine.setSpatialPanEnabled?.(this.spatialPanEnabled);
+    if (!this.audioMuted) {
+      this.soundEngine.unlock();
+      this.soundEngine.playMixPreviewCue?.(
+        this.spatialPanEnabled ? 'spatial_right' : 'spatial_left',
+      );
+    }
+    const snapshot = this.getAudioPreferencesSnapshot();
+    saveAudioPreferences(snapshot);
+    this.showA11yToast(formatAudioPrefsToast('spatial_pan', snapshot));
   }
 
   private cycleShakeAccessibility(): void {
@@ -12929,7 +13637,9 @@ export class AshtideScene extends Phaser.Scene {
         hitstopMs: this.hitstopController.remainingMs,
         renderAlpha: this.currentRenderAlpha,
         audioMuted: this.audioMuted,
+        audioPrefs: this.getAudioPreferencesSnapshot(),
         audio: this.soundEngine.getTelemetry(),
+        music: this.soundEngine.getMusicTelemetry?.(),
         viewport: {
           backingWidth: Math.round(WORLD_WIDTH * this.viewportZoomX),
           backingHeight: Math.round(WORLD_HEIGHT * this.viewportZoomY),
@@ -13044,9 +13754,15 @@ export class AshtideScene extends Phaser.Scene {
     ) as { readonly removeCapture?: (keycodes: number | number[]) => unknown } | null | undefined;
     const registeredKeys: Array<Phaser.Input.Keyboard.Key> = [];
     const registeredKeyCodes: number[] = [];
-    const registerKey = (code: number): Phaser.Input.Keyboard.Key => {
-      const key = keyboard!.addKey(code);
-      if (registeredKeyCodes.indexOf(code) < 0) {
+    const registerKey = (
+      code: number,
+      enableCapture?: boolean,
+    ): Phaser.Input.Keyboard.Key => {
+      const key =
+        enableCapture === undefined
+          ? keyboard!.addKey(code)
+          : keyboard!.addKey(code, enableCapture);
+      if (enableCapture !== false && registeredKeyCodes.indexOf(code) < 0) {
         registeredKeyCodes.push(code);
       }
       if (key && registeredKeys.indexOf(key) < 0) {
@@ -13082,7 +13798,7 @@ export class AshtideScene extends Phaser.Scene {
         const binding = cardKeyBindings[i]!;
         const key = registerKey(binding.code);
         const onCardKeyDown = (_key?: unknown, event?: { readonly repeat?: boolean }): void => {
-          this.soundEngine.unlock();
+          this.unlockAudioIfUnmuted();
           if (this.armoryOpen) {
             if (event?.repeat === true || this.armoryInputLockMs > 0 || this.turretShowcase.isOpen()) {
               return;
@@ -13115,7 +13831,7 @@ export class AshtideScene extends Phaser.Scene {
         const binding = armoryExtraTurretBindings[i]!;
         const key = registerKey(binding.code);
         const onArmoryNumDown = (_key?: unknown, event?: { readonly repeat?: boolean }): void => {
-          this.soundEngine.unlock();
+          this.unlockAudioIfUnmuted();
           if (this.armoryOpen) {
             if (event?.repeat === true || this.armoryInputLockMs > 0 || this.turretShowcase.isOpen()) {
               return;
@@ -13136,7 +13852,7 @@ export class AshtideScene extends Phaser.Scene {
         if (event?.repeat === true || (this.armoryOpen && this.armoryInputLockMs > 0)) {
           return;
         }
-        this.soundEngine.unlock();
+        this.unlockAudioIfUnmuted();
         if (this.armoryOpen && this.turretShowcase.isOpen()) {
           this.closeTurretShowcase();
           return;
@@ -13156,7 +13872,7 @@ export class AshtideScene extends Phaser.Scene {
         if (event?.repeat === true || !this.armoryOpen || this.armoryInputLockMs > 0) {
           return;
         }
-        this.soundEngine.unlock();
+        this.unlockAudioIfUnmuted();
         if (this.turretShowcase.isOpen()) {
           this.closeTurretShowcase();
           return;
@@ -13196,8 +13912,16 @@ export class AshtideScene extends Phaser.Scene {
           } else if (isSpace && this.isActiveMidRunProgress()) {
             return;
           }
-          this.soundEngine.unlock();
+          this.unlockAudioIfUnmuted();
           this.requestArmoryLaunch(false);
+          return;
+        }
+        if (
+          this.sim?.phase === 'upgrade' &&
+          this.keyboardFocusedUpgradeIndex >= 0
+        ) {
+          this.unlockAudioIfUnmuted();
+          this.tryQueueUpgradeCard(this.keyboardFocusedUpgradeIndex);
           return;
         }
         if (
@@ -13205,7 +13929,7 @@ export class AshtideScene extends Phaser.Scene {
           this.climaxVictoryOutro.isHoldingSettlement()
         ) {
           if (this.endCooldownMs <= 0) {
-            this.soundEngine.unlock();
+            this.unlockAudioIfUnmuted();
             this.skipClimaxOutroToSettlement();
           }
           return;
@@ -13215,7 +13939,7 @@ export class AshtideScene extends Phaser.Scene {
           this.endCooldownMs <= 0 &&
           (this.sim?.phase === 'victory' || this.sim?.phase === 'defeat')
         ) {
-          this.soundEngine.unlock();
+          this.unlockAudioIfUnmuted();
           this.openArmoryFromSettlement();
         }
       };
@@ -13243,47 +13967,177 @@ export class AshtideScene extends Phaser.Scene {
         this.spaceKey?.off('down', onSpaceKeyDown);
       });
 
+      // Upgrade card Tab focus navigation (LEFT/RIGHT/A/D are registered once in bindShowcaseKeyboardInput
+      // and W/S/UP/DOWN are registered once in throttleAlt* below; enableCapture=false avoids WCAG 2.1.2 keyboard traps)
+      const upgradeTabKey = registerKey(keyCodes.TAB ?? 9, false);
+      const onUpgradeTabDown = (
+        _key?: unknown,
+        event?: {
+          readonly repeat?: boolean;
+          readonly shiftKey?: boolean;
+          readonly preventDefault?: () => void;
+        },
+      ): void => {
+        if (event?.repeat === true || this.armoryOpen || this.sim?.phase !== 'upgrade') {
+          return;
+        }
+        event?.preventDefault?.();
+        this.unlockAudioIfUnmuted();
+        this.moveUpgradeKeyboardFocus(event?.shiftKey === true ? -1 : 1);
+      };
+      upgradeTabKey.on('down', onUpgradeTabDown);
+      keyDownCleanups.push(() => {
+        upgradeTabKey.off('down', onUpgradeTabDown);
+      });
+
+      // Independent BGM & spatial controls ([N] mute toggle, '[' / ']' 6-step volume, '\' spatial pan toggle; registered before Q/E so E remains last key in bindInput)
+      const musicMuteKey = registerKey(keyCodes.N ?? 78, false);
+      const musicVolDownKey = registerKey(keyCodes.OPEN_BRACKET ?? 219, false);
+      const musicVolUpKey = registerKey(keyCodes.CLOSED_BRACKET ?? 221, false);
+      const spatialPanKey = registerKey(keyCodes.BACK_SLASH ?? 220, false);
+      const isIgnoredMixKeyEvent = (event?: {
+        readonly repeat?: boolean;
+        readonly ctrlKey?: boolean;
+        readonly metaKey?: boolean;
+        readonly altKey?: boolean;
+      }): boolean =>
+        event?.repeat === true ||
+        event?.ctrlKey === true ||
+        event?.metaKey === true ||
+        event?.altKey === true;
+      const onMusicMuteDown = (
+        _key?: unknown,
+        event?: {
+          readonly repeat?: boolean;
+          readonly ctrlKey?: boolean;
+          readonly metaKey?: boolean;
+          readonly altKey?: boolean;
+        },
+      ): void => {
+        if (isIgnoredMixKeyEvent(event)) {
+          return;
+        }
+        this.toggleMusicMute();
+      };
+      const onMusicVolDown = (
+        _key?: unknown,
+        event?: {
+          readonly repeat?: boolean;
+          readonly ctrlKey?: boolean;
+          readonly metaKey?: boolean;
+          readonly altKey?: boolean;
+          readonly shiftKey?: boolean;
+        },
+      ): void => {
+        if (isIgnoredMixKeyEvent(event) || event?.shiftKey === true) {
+          return;
+        }
+        this.adjustMusicVolume(-1);
+      };
+      const onMusicVolUp = (
+        _key?: unknown,
+        event?: {
+          readonly repeat?: boolean;
+          readonly ctrlKey?: boolean;
+          readonly metaKey?: boolean;
+          readonly altKey?: boolean;
+          readonly shiftKey?: boolean;
+        },
+      ): void => {
+        if (isIgnoredMixKeyEvent(event) || event?.shiftKey === true) {
+          return;
+        }
+        this.adjustMusicVolume(1);
+      };
+      const onSpatialPanDown = (
+        _key?: unknown,
+        event?: {
+          readonly repeat?: boolean;
+          readonly ctrlKey?: boolean;
+          readonly metaKey?: boolean;
+          readonly altKey?: boolean;
+          readonly shiftKey?: boolean;
+        },
+      ): void => {
+        if (isIgnoredMixKeyEvent(event) || event?.shiftKey === true) {
+          return;
+        }
+        this.toggleSpatialPan();
+      };
+      musicMuteKey.on('down', onMusicMuteDown);
+      musicVolDownKey.on('down', onMusicVolDown);
+      musicVolUpKey.on('down', onMusicVolUp);
+      spatialPanKey.on('down', onSpatialPanDown);
+      keyDownCleanups.push(() => {
+        musicMuteKey.off('down', onMusicMuteDown);
+        musicVolDownKey.off('down', onMusicVolDown);
+        musicVolUpKey.off('down', onMusicVolUp);
+        spatialPanKey.off('down', onSpatialPanDown);
+      });
+
       // PC W/S, ArrowUp/ArrowDown & Q (-1) / E (+1) manual fire-rate throttle tier bindings
-      // (W/S/UP/DOWN registered before Q/E so E remains the last key registered in bindInput)
+      // (W/S/UP/DOWN also serve as upgrade card focus nav in upgrade phase with enableCapture=false;
+      // registered before Q/E so E remains the last key registered in bindInput)
       const onThrottleDown = (_key?: unknown, event?: { readonly repeat?: boolean }): void => {
         if (event?.repeat === true) {
           return;
         }
-        this.soundEngine.unlock();
+        this.unlockAudioIfUnmuted();
         this.queueThrottleDelta(-1);
       };
       const onThrottleUp = (_key?: unknown, event?: { readonly repeat?: boolean }): void => {
         if (event?.repeat === true) {
           return;
         }
-        this.soundEngine.unlock();
+        this.unlockAudioIfUnmuted();
         this.queueThrottleDelta(1);
       };
-      const throttleAltDownKeys = [
-        registerKey(keyCodes.S ?? 83),
-        registerKey(keyCodes.DOWN ?? 40),
-      ];
-      const throttleAltUpKeys = [
-        registerKey(keyCodes.W ?? 87),
-        registerKey(keyCodes.UP ?? 38),
-      ];
+      const makeAltThrottleOrUpgradeNavHandler = (
+        throttleDelta: -1 | 1,
+        upgradeNavDelta: -1 | 1,
+        preventDefaultInUpgrade: boolean,
+      ) => (
+        _key?: unknown,
+        event?: {
+          readonly repeat?: boolean;
+          readonly preventDefault?: () => void;
+        },
+      ): void => {
+        if (event?.repeat === true) {
+          return;
+        }
+        if (!this.armoryOpen && this.sim?.phase === 'upgrade') {
+          if (preventDefaultInUpgrade) {
+            event?.preventDefault?.();
+          }
+          this.unlockAudioIfUnmuted();
+          this.moveUpgradeKeyboardFocus(upgradeNavDelta);
+          return;
+        }
+        this.unlockAudioIfUnmuted();
+        this.queueThrottleDelta(throttleDelta);
+      };
+      const onAltThrottleDownS = makeAltThrottleOrUpgradeNavHandler(-1, 1, false);
+      const onAltThrottleDownArrow = makeAltThrottleOrUpgradeNavHandler(-1, 1, true);
+      const onAltThrottleUpW = makeAltThrottleOrUpgradeNavHandler(1, -1, false);
+      const onAltThrottleUpArrow = makeAltThrottleOrUpgradeNavHandler(1, -1, true);
+      const throttleAltDownKeyS = registerKey(keyCodes.S ?? 83, false);
+      const throttleAltDownKeyArrow = registerKey(keyCodes.DOWN ?? 40, false);
+      const throttleAltUpKeyW = registerKey(keyCodes.W ?? 87, false);
+      const throttleAltUpKeyArrow = registerKey(keyCodes.UP ?? 38, false);
       const throttleDownKey = registerKey(keyCodes.Q ?? 81);
       const throttleUpKey = registerKey(keyCodes.E ?? 69);
-      for (let i = 0; i < throttleAltDownKeys.length; i += 1) {
-        throttleAltDownKeys[i]!.on('down', onThrottleDown);
-      }
-      for (let i = 0; i < throttleAltUpKeys.length; i += 1) {
-        throttleAltUpKeys[i]!.on('down', onThrottleUp);
-      }
+      throttleAltDownKeyS.on('down', onAltThrottleDownS);
+      throttleAltDownKeyArrow.on('down', onAltThrottleDownArrow);
+      throttleAltUpKeyW.on('down', onAltThrottleUpW);
+      throttleAltUpKeyArrow.on('down', onAltThrottleUpArrow);
       throttleDownKey.on('down', onThrottleDown);
       throttleUpKey.on('down', onThrottleUp);
       keyDownCleanups.push(() => {
-        for (let i = 0; i < throttleAltDownKeys.length; i += 1) {
-          throttleAltDownKeys[i]!.off('down', onThrottleDown);
-        }
-        for (let i = 0; i < throttleAltUpKeys.length; i += 1) {
-          throttleAltUpKeys[i]!.off('down', onThrottleUp);
-        }
+        throttleAltDownKeyS.off('down', onAltThrottleDownS);
+        throttleAltDownKeyArrow.off('down', onAltThrottleDownArrow);
+        throttleAltUpKeyW.off('down', onAltThrottleUpW);
+        throttleAltUpKeyArrow.off('down', onAltThrottleUpArrow);
         throttleDownKey.off('down', onThrottleDown);
         throttleUpKey.off('down', onThrottleUp);
       });
@@ -13735,9 +14589,14 @@ export class AshtideScene extends Phaser.Scene {
         if (!wasTouch && !this.touchTracker.isTouchModeActive()) {
           this.aimX = lx;
           this.aimY = ly;
-          this.hoveredUpgradeIndex = this.hitTestUpgradeCard(lx, ly);
+          this.keyboardFocusedUpgradeIndex = -1;
+          const nextHoverIdx = this.hitTestUpgradeCard(lx, ly);
+          this.hoveredUpgradeIndex = nextHoverIdx;
+          this.syncCardHoverAudio(nextHoverIdx);
         } else {
+          this.keyboardFocusedUpgradeIndex = -1;
           this.hoveredUpgradeIndex = -1;
+          this.lastHoveredCardAudioIndex = -1;
           if (wasTouch && this.touchUpgradeDownPointerId === pointerId) {
             if (!isDown) {
               if (
@@ -13933,6 +14792,10 @@ export class AshtideScene extends Phaser.Scene {
         this.touchTracker.isUiPointerCaptured(pointerId) ||
         this.touchTracker.isPointerSuppressed(pointerId)
       ) {
+        if (!wasTouch && !pointer.rightButtonDown()) {
+          this.suppressRightCoolUntilRelease = false;
+          this.pointerDownRight = false;
+        }
         if (wasTouch && !isDown) {
           releaseDroppedTouchPointer(pointer, pointerId, nowMs);
         } else if (!this.touchTracker.isAimPointerActive() && !isDown) {
@@ -13960,7 +14823,11 @@ export class AshtideScene extends Phaser.Scene {
       }
 
       if (!wasTouch) {
-        this.pointerDownRight = pointer.rightButtonDown();
+        const rightDown = pointer.rightButtonDown();
+        if (!rightDown) {
+          this.suppressRightCoolUntilRelease = false;
+        }
+        this.pointerDownRight = rightDown && !this.suppressRightCoolUntilRelease;
         if (this.pointerDownRight) {
           this.leftClickBuffered = false;
         }
@@ -14095,18 +14962,28 @@ export class AshtideScene extends Phaser.Scene {
       }
       this.pendingWindowCancelDedupeCount = 0;
       const useTouchHit = wasTouch || this.touchTracker.isTouchModeActive();
-      this.soundEngine.unlock();
+      this.windowBlurred = false;
       const isRightClick =
         !wasTouch &&
         (pointer.button === 2 ||
           (pointer.rightButtonDown() && (pointer.button !== 0 || !pointer.leftButtonDown())));
       const isLeftClick = wasTouch || (!isRightClick && pointer.button === 0);
+      const isRightButtonPress =
+        !wasTouch &&
+        (pointer.button === 2 || (typeof pointer.button !== 'number' && pointer.rightButtonDown()));
+      const isLeftButtonPress =
+        wasTouch ||
+        pointer.button === 0 ||
+        (typeof pointer.button !== 'number' && !isRightButtonPress && pointer.leftButtonDown());
 
       // Accessibility pills remain interactive across all phases (including upgrade/end overlays)
       // without triggering card picks, restart, or interrupting active multi-touch aim.
-      if (isLeftClick) {
+      if (isLeftButtonPress) {
         const a11yPillIdx = this.hitTestAccessibilityPillIndex(lx, ly, useTouchHit);
         if (a11yPillIdx !== -1) {
+          if (a11yPillIdx !== 0) {
+            this.unlockAudioIfUnmuted();
+          }
           if (
             useTouchHit &&
             this.touchShowcaseSwipePointerId !== null &&
@@ -14133,10 +15010,27 @@ export class AshtideScene extends Phaser.Scene {
             this.heldDesktopAimPointerId = null;
             this.pointerDownLeft = false;
             this.leftClickBuffered = false;
+            if (!wasTouch && pointer.rightButtonDown()) {
+              this.suppressRightCoolUntilRelease = true;
+              this.pointerDownRight = false;
+            }
           }
           return;
         }
+      } else if (isRightButtonPress && this.hitTestAccessibilityPillIndex(lx, ly, false) === 0) {
+        this.touchTracker.onPointerDown({ pointerId, x: lx, y: ly, wasTouch: false, role: 'ui', nowMs });
+        this.toggleMusicMute();
+        this.suppressRightCoolUntilRelease = true;
+        this.pointerDownRight = false;
+        if (!this.touchTracker.isAimPointerActive()) {
+          this.pillPointerCaptured = true;
+          this.heldDesktopAimPointerId = null;
+          this.pointerDownLeft = false;
+          this.leftClickBuffered = false;
+        }
+        return;
       }
+      this.unlockAudioIfUnmuted();
 
       // Armory overlay captures pointer interaction exclusively while open
       if (this.armoryOpen) {
@@ -14279,10 +15173,10 @@ export class AshtideScene extends Phaser.Scene {
       // Desktop RMB during combat/intermission still engages cool-vent immediately without locking aim to UI.
       if (isInBottomBarBand(ly)) {
         if (
-          !wasTouch &&
-          isRightClick &&
+          isRightButtonPress &&
           (this.sim?.phase === 'combat' || this.sim?.phase === 'intermission')
         ) {
+          this.suppressRightCoolUntilRelease = false;
           this.pointerDownRight = true;
           this.leftClickBuffered = false;
           return;
@@ -14345,6 +15239,10 @@ export class AshtideScene extends Phaser.Scene {
           this.heldDesktopAimPointerId = null;
           this.pointerDownLeft = false;
           this.leftClickBuffered = false;
+          if (!wasTouch && pointer.rightButtonDown()) {
+            this.suppressRightCoolUntilRelease = true;
+            this.pointerDownRight = false;
+          }
         }
         return;
       }
@@ -14358,7 +15256,9 @@ export class AshtideScene extends Phaser.Scene {
           this.leftClickBuffered = false;
           const cardIdx = this.hitTestUpgradeCard(lx, ly);
           if (useTouchHit) {
+            this.keyboardFocusedUpgradeIndex = -1;
             this.hoveredUpgradeIndex = -1;
+            this.lastHoveredCardAudioIndex = -1;
             if (
               this.touchUpgradeDownPointerId !== null &&
               this.touchUpgradeDownPointerId !== pointerId
@@ -14384,9 +15284,17 @@ export class AshtideScene extends Phaser.Scene {
           } else {
             this.aimX = lx;
             this.aimY = ly;
+            this.keyboardFocusedUpgradeIndex = -1;
             this.hoveredUpgradeIndex = cardIdx;
             if (cardIdx !== -1) {
-              this.tryQueueUpgradeCard(cardIdx);
+              if (this.upgradeInputLockMs > 0) {
+                this.syncCardHoverAudio(cardIdx);
+              } else {
+                this.lastHoveredCardAudioIndex = cardIdx;
+                this.tryQueueUpgradeCard(cardIdx);
+              }
+            } else {
+              this.syncCardHoverAudio(-1);
             }
           }
         }
@@ -14496,10 +15404,10 @@ export class AshtideScene extends Phaser.Scene {
       // Desktop RMB during combat/intermission still engages cool-vent immediately without locking aim to UI.
       if (ly < 66) {
         if (
-          !wasTouch &&
-          isRightClick &&
+          isRightButtonPress &&
           (this.sim?.phase === 'combat' || this.sim?.phase === 'intermission')
         ) {
+          this.suppressRightCoolUntilRelease = false;
           this.pointerDownRight = true;
           this.leftClickBuffered = false;
           return;
@@ -14536,7 +15444,19 @@ export class AshtideScene extends Phaser.Scene {
         return;
       }
 
-      if (isRightClick) {
+      if (isRightButtonPress) {
+        if (this.touchTracker.isUiPointerCaptured(pointerId)) {
+          this.touchTracker.onPointerUp(pointerId, nowMs);
+        }
+        this.suppressRightCoolUntilRelease = false;
+        if (!this.touchTracker.isAimPointerActive()) {
+          this.pillPointerCaptured = false;
+        }
+        this.aimX = lx;
+        this.aimY = ly;
+        this.pointerDownRight = true;
+        this.leftClickBuffered = false;
+      } else if (isRightClick && !this.suppressRightCoolUntilRelease) {
         this.aimX = lx;
         this.aimY = ly;
         this.pointerDownRight = true;
@@ -14554,7 +15474,7 @@ export class AshtideScene extends Phaser.Scene {
         this.suppressLeftFireUntilRelease = false;
         this.heldDesktopAimPointerId = wasTouch ? null : pointerId;
         this.pointerDownLeft = true;
-        if (!wasTouch && pointer.rightButtonDown()) {
+        if (!wasTouch && pointer.rightButtonDown() && !this.suppressRightCoolUntilRelease) {
           this.pointerDownRight = true;
         }
         const manualCoolPause =
@@ -14870,7 +15790,11 @@ export class AshtideScene extends Phaser.Scene {
           if (!pointer.leftButtonDown() && this.heldDesktopAimPointerId === pointerId) {
             this.heldDesktopAimPointerId = null;
           }
-          this.pointerDownRight = pointer.rightButtonDown();
+          const rightDown = pointer.rightButtonDown();
+          if (!rightDown) {
+            this.suppressRightCoolUntilRelease = false;
+          }
+          this.pointerDownRight = rightDown && !this.suppressRightCoolUntilRelease;
         }
         this.pointerDownLeft = !this.suppressLeftFireUntilRelease;
       } else {
@@ -14887,8 +15811,13 @@ export class AshtideScene extends Phaser.Scene {
           this.pointerDownRight = false;
           this.leftClickBuffered = false;
           this.suppressLeftFireUntilRelease = false;
+          this.suppressRightCoolUntilRelease = false;
         } else if (!wasTouch) {
-          this.pointerDownRight = pointer.rightButtonDown();
+          const rightDown = pointer.rightButtonDown();
+          if (!rightDown) {
+            this.suppressRightCoolUntilRelease = false;
+          }
+          this.pointerDownRight = rightDown && !this.suppressRightCoolUntilRelease;
           if (this.pointerDownRight || !allowModalConfirm) {
             this.leftClickBuffered = false;
           }
@@ -14989,6 +15918,7 @@ export class AshtideScene extends Phaser.Scene {
         this.pointerDownRight = false;
         this.leftClickBuffered = false;
         this.suppressLeftFireUntilRelease = false;
+        this.suppressRightCoolUntilRelease = false;
       }
     };
     const clearPointerButtons = (): void => {
@@ -14998,6 +15928,7 @@ export class AshtideScene extends Phaser.Scene {
       this.pointerDownRight = false;
       this.leftClickBuffered = false;
       this.suppressLeftFireUntilRelease = false;
+      this.suppressRightCoolUntilRelease = false;
       this.clearPendingTouchModalTaps();
       this.activePointerIds.clear();
       this.touchIdentifierToPointerId.clear();
@@ -15020,6 +15951,7 @@ export class AshtideScene extends Phaser.Scene {
       }
       const nowMs = this.getMonotonicNowMs();
       this.pointerDownRight = false;
+      this.suppressRightCoolUntilRelease = false;
       for (const id of this.activePointerIds) {
         if (!this.touchTracker.isPointerSuppressed(id)) {
           this.activePointerIds.delete(id);
@@ -15042,6 +15974,14 @@ export class AshtideScene extends Phaser.Scene {
         this.leftClickBuffered = false;
         this.pillPointerCaptured = false;
         this.suppressLeftFireUntilRelease = false;
+      }
+      if (
+        !this.armoryOpen &&
+        this.sim?.phase === 'upgrade' &&
+        this.keyboardFocusedUpgradeIndex < 0
+      ) {
+        this.hoveredUpgradeIndex = -1;
+        this.lastHoveredCardAudioIndex = -1;
       }
     };
     const handleWindowTouchCancel = (event?: Event): void => {
@@ -15136,6 +16076,7 @@ export class AshtideScene extends Phaser.Scene {
           this.pointerDownRight = false;
           this.leftClickBuffered = false;
           this.suppressLeftFireUntilRelease = false;
+          this.suppressRightCoolUntilRelease = false;
           return;
         }
 
@@ -15157,6 +16098,7 @@ export class AshtideScene extends Phaser.Scene {
           this.touchTracker.hasActiveTouchPointer() ||
           this.pointerDownLeft ||
           this.pointerDownRight ||
+          this.suppressRightCoolUntilRelease ||
           this.leftClickBuffered ||
           this.overheatMisfireTapMs > 0 ||
           this.heldDesktopAimPointerId !== null ||
@@ -15187,6 +16129,7 @@ export class AshtideScene extends Phaser.Scene {
         this.touchTracker.hasActiveTouchPointer() ||
         this.pointerDownLeft ||
         this.pointerDownRight ||
+        this.suppressRightCoolUntilRelease ||
         this.leftClickBuffered ||
         this.overheatMisfireTapMs > 0 ||
         this.heldDesktopAimPointerId !== null ||
@@ -15319,6 +16262,7 @@ export class AshtideScene extends Phaser.Scene {
           this.pointerDownRight = false;
           this.leftClickBuffered = false;
           this.suppressLeftFireUntilRelease = false;
+          this.suppressRightCoolUntilRelease = false;
           return;
         }
 
@@ -15336,6 +16280,7 @@ export class AshtideScene extends Phaser.Scene {
           this.touchTracker.hasActiveTouchPointer() ||
           this.pointerDownLeft ||
           this.pointerDownRight ||
+          this.suppressRightCoolUntilRelease ||
           this.leftClickBuffered ||
           this.overheatMisfireTapMs > 0 ||
           this.heldDesktopAimPointerId !== null ||
@@ -15381,21 +16326,31 @@ export class AshtideScene extends Phaser.Scene {
         return;
       }
       if (this.sim?.phase === 'victory' && this.climaxVictoryOutro.isHoldingSettlement()) {
-        this.soundEngine.unlock();
+        this.unlockAudioIfUnmuted();
         this.skipClimaxOutroToSettlement();
         return;
       }
       if (this.sim?.phase === 'victory' || this.sim?.phase === 'defeat') {
-        this.soundEngine.unlock();
+        this.unlockAudioIfUnmuted();
         this.runSeed += 1;
         this.startNewRun(this.runSeed);
       }
     };
     const handleMuteToggleDown = (
       _key?: Phaser.Input.Keyboard.Key,
-      event?: { readonly repeat?: boolean },
+      event?: {
+        readonly repeat?: boolean;
+        readonly ctrlKey?: boolean;
+        readonly metaKey?: boolean;
+        readonly altKey?: boolean;
+      },
     ): void => {
-      if (event?.repeat === true) {
+      if (
+        event?.repeat === true ||
+        event?.ctrlKey === true ||
+        event?.metaKey === true ||
+        event?.altKey === true
+      ) {
         return;
       }
       this.toggleAudioMute();
@@ -15407,7 +16362,7 @@ export class AshtideScene extends Phaser.Scene {
       if (event?.repeat === true) {
         return;
       }
-      this.soundEngine.unlock();
+      this.unlockAudioIfUnmuted();
       this.cycleShakeAccessibility();
     };
     const handleFlashToggleDown = (
@@ -15417,7 +16372,7 @@ export class AshtideScene extends Phaser.Scene {
       if (event?.repeat === true) {
         return;
       }
-      this.soundEngine.unlock();
+      this.unlockAudioIfUnmuted();
       this.cycleFlashAccessibility();
     };
 
@@ -15435,14 +16390,38 @@ export class AshtideScene extends Phaser.Scene {
     const win = typeof window !== 'undefined' ? window : null;
     const doc = typeof document !== 'undefined' ? document : null;
     const handleBlur = (): void => {
+      this.windowBlurred = true;
       this.resetHeldInputs();
       this.clearTransientArmoryShowcasePulses();
+      this.soundEngine?.suspendMusic?.();
+    };
+    const handleFocus = (): void => {
+      this.windowBlurred = false;
     };
     const handleWindowStorage = (event?: Event): void => {
-      const key = (event as { readonly key?: string | null } | undefined)?.key;
+      const storageEvent = event as
+        | { readonly key?: string | null; readonly storageArea?: unknown }
+        | undefined;
+      const storageArea = storageEvent?.storageArea;
+      if (storageArea !== undefined && storageArea !== null) {
+        const local = getBrowserAudioStorage();
+        if (local === null || storageArea !== local) {
+          return;
+        }
+      }
+      const key = storageEvent?.key;
+      if (key === AUDIO_PREFS_STORAGE_KEY) {
+        this.syncAudioPreferencesFromStorage();
+        return;
+      }
+      if (key === null || key === undefined) {
+        this.syncAudioPreferencesFromStorage();
+        const store = this.getMetaStore();
+        store.syncFromStorage();
+        store.retryBackupMirror();
+        return;
+      }
       if (
-        key !== null &&
-        key !== undefined &&
         key !== META_SAVE_KEY &&
         key !== META_SAVE_BACKUP_KEY &&
         key !== META_SAVE_FUTURE_BACKUP_KEY
@@ -15458,14 +16437,57 @@ export class AshtideScene extends Phaser.Scene {
         this.resetHeldInputs();
         this.clearTransientArmoryShowcasePulses();
         this.soundEngine.pruneExpired?.();
+        this.soundEngine?.suspendMusic?.();
         return;
       }
       const store = this.getMetaStore();
       store.syncFromStorage();
       store.retryBackupMirror();
     };
+    const handleScenePause = (): void => {
+      this.resetHeldInputs();
+      this.soundEngine?.suspendMusic?.();
+    };
+    const pauseEvent = Phaser.Scenes.Events.PAUSE || 'pause';
     const handleAudioUnlock = (event?: Event): void => {
-      if ((event as { readonly repeat?: boolean } | undefined)?.repeat === true) {
+      const kbEvent = event as
+        | {
+            readonly repeat?: boolean;
+            readonly ctrlKey?: boolean;
+            readonly metaKey?: boolean;
+            readonly altKey?: boolean;
+            readonly key?: string;
+            readonly code?: string;
+          }
+        | undefined;
+      if (
+        kbEvent?.repeat === true ||
+        kbEvent?.ctrlKey === true ||
+        kbEvent?.metaKey === true ||
+        kbEvent?.altKey === true
+      ) {
+        return;
+      }
+      this.windowBlurred = false;
+      const code = kbEvent?.code;
+      const keyLower = typeof kbEvent?.key === 'string' ? kbEvent.key.toLowerCase() : '';
+      if (
+        this.audioMuted ||
+        code === 'KeyM' ||
+        code === 'KeyN' ||
+        code === 'BracketLeft' ||
+        code === 'BracketRight' ||
+        code === 'Backslash' ||
+        code === 'IntlBackslash' ||
+        keyLower === 'm' ||
+        keyLower === 'n' ||
+        keyLower === '[' ||
+        keyLower === ']' ||
+        keyLower === '\\' ||
+        keyLower === '|' ||
+        keyLower === '{' ||
+        keyLower === '}'
+      ) {
         return;
       }
       this.soundEngine.unlock();
@@ -15492,7 +16514,8 @@ export class AshtideScene extends Phaser.Scene {
         return;
       }
       wheelEvent.preventDefault();
-      this.soundEngine.unlock();
+      this.windowBlurred = false;
+      this.unlockAudioIfUnmuted();
       const nowMs = this.visualTimeMs;
       if (
         nowMs - this.lastWheelEventMs > 220 ||
@@ -15515,6 +16538,7 @@ export class AshtideScene extends Phaser.Scene {
     const canvas = this.game?.canvas ?? null;
     if (win && typeof win.addEventListener === 'function') {
       win.addEventListener('blur', handleBlur);
+      win.addEventListener('focus', handleFocus);
       win.addEventListener('storage', handleWindowStorage);
       win.addEventListener('pointercancel', handleWindowPointerCancel);
       win.addEventListener('touchcancel', handleWindowTouchCancel);
@@ -15531,6 +16555,7 @@ export class AshtideScene extends Phaser.Scene {
     this.cleanupInputListeners = () => {
       if (win && typeof win.removeEventListener === 'function') {
         win.removeEventListener('blur', handleBlur);
+        win.removeEventListener('focus', handleFocus);
         win.removeEventListener('storage', handleWindowStorage);
         win.removeEventListener('pointercancel', handleWindowPointerCancel);
         win.removeEventListener('touchcancel', handleWindowTouchCancel);
@@ -15610,6 +16635,7 @@ export class AshtideScene extends Phaser.Scene {
     let cleanedUp = false;
     const detachLifecycle = (): void => {
       this.runCleanupSafely(() => {
+        this.events?.off?.(pauseEvent, handleScenePause);
         this.events?.off?.(Phaser.Scenes.Events.SHUTDOWN, handleSceneShutdown);
         this.events?.off?.(Phaser.Scenes.Events.DESTROY, handleSceneDestroy);
       });
@@ -15679,6 +16705,8 @@ export class AshtideScene extends Phaser.Scene {
         });
         this.soundEngineDisposed = true;
       }
+      this.windowBlurred = false;
+      this.hasMusicAsherScan = false;
 
       this.pointerDownLeft = false;
       this.pointerDownRight = false;
@@ -15686,6 +16714,7 @@ export class AshtideScene extends Phaser.Scene {
       this.hasPreUpgradeAim = false;
       this.leftClickBuffered = false;
       this.suppressLeftFireUntilRelease = false;
+      this.suppressRightCoolUntilRelease = false;
       this.pillPointerCaptured = false;
       this.clearPendingTouchModalTaps();
       this.activePointerIds.clear();
@@ -15727,6 +16756,11 @@ export class AshtideScene extends Phaser.Scene {
       this.settlementRollMs = 0;
       this.settlementRollTickMs = 0;
       this.settlementRollChimePlayed = false;
+      this.runEndAudioPlayed = false;
+      this.lastHoveredCardAudioIndex = -1;
+      this.keyboardFocusedUpgradeIndex = -1;
+      this.pendingPickedUpgradeChoice = null;
+      this.pendingPickedUpgradeDraftKind = null;
       this.resetSettlementOverlayCache();
       this.particles.length = 0;
       this.impactRings.length = 0;
@@ -15964,6 +16998,7 @@ export class AshtideScene extends Phaser.Scene {
 
     this.detachSceneLifecycleListeners = detachLifecycle;
     this.cleanupSceneLifecycle = handleSceneShutdown;
+    this.events?.on?.(pauseEvent, handleScenePause);
     this.events?.once?.(Phaser.Scenes.Events.SHUTDOWN, handleSceneShutdown);
     this.events?.once?.(Phaser.Scenes.Events.DESTROY, handleSceneDestroy);
   }
@@ -16551,6 +17586,11 @@ export class AshtideScene extends Phaser.Scene {
     this.settlementRollMs = 0;
     this.settlementRollTickMs = 0;
     this.settlementRollChimePlayed = false;
+    this.runEndAudioPlayed = false;
+    this.lastHoveredCardAudioIndex = -1;
+    this.keyboardFocusedUpgradeIndex = -1;
+    this.pendingPickedUpgradeChoice = null;
+    this.pendingPickedUpgradeDraftKind = null;
     this.resetSettlementOverlayCache();
     this.armoryOpen = false;
     this.armoryInputLockMs = 0;
@@ -16682,6 +17722,16 @@ export class AshtideScene extends Phaser.Scene {
     this.bossPresentation.reset();
     this.resetBossDeathFxState();
     this.resetClimaxVictoryOutroState();
+    this.hasMusicAsherScan = false;
+    this.soundEngine?.setSpatialBounds?.(this.sim.world.roadLeft, this.sim.world.roadRight);
+    this.soundEngine?.clearNextVoicePan?.();
+    this.soundEngine?.resetMusic?.();
+    if (
+      this.windowBlurred ||
+      (typeof document !== 'undefined' && document !== null && document.hidden === true)
+    ) {
+      this.soundEngine?.suspendMusic?.();
+    }
     this.hordeSpecialFx.reset(true);
     this.clearSplitBurstMeta();
     this.preStepAsherById.releaseReferences();
@@ -16805,6 +17855,8 @@ export class AshtideScene extends Phaser.Scene {
     this.hideAshlingDebutLabels();
     this.preShieldedAegisCount = 0;
     this.shieldShatterSfxPlayedThisTick = false;
+    this.preShieldedEntityCount = 0;
+    this.bossPhaseChangedCount = 0;
     this.prePierceBlockShieldCount = 0;
     this.preStepNonBossCount = 0;
     this.clearMidTickDisplaced();
@@ -16832,6 +17884,7 @@ export class AshtideScene extends Phaser.Scene {
     this.pointerDownRight = false;
     this.leftClickBuffered = false;
     this.suppressLeftFireUntilRelease = false;
+    this.suppressRightCoolUntilRelease = false;
     this.pillPointerCaptured = false;
     this.clearPendingTouchModalTaps();
     if (!preserveSuppressedPointers) {
@@ -19288,6 +20341,7 @@ export class AshtideScene extends Phaser.Scene {
             prevPhase !== undefined &&
             (proj.bladePhase === 'hover' || proj.bladePhase === 'return')
           ) {
+            this.setSpatialPanAtX(proj.x);
             this.soundEngine.playBladeHoverOrReturn(proj.bladePhase);
           }
         }
@@ -19655,6 +20709,7 @@ export class AshtideScene extends Phaser.Scene {
     events: readonly SimEvent[],
     overheatedBeforeTick = false,
   ): boolean {
+    this.bossPhaseChangedCount = 0;
     if (events.length === 0) {
       this.tickBypassedShieldTargetCount = 0;
       this.clearPreStepProjectiles(false);
@@ -19684,13 +20739,17 @@ export class AshtideScene extends Phaser.Scene {
     this.suppressedBossAbilityAudioEventsScratch.length = 0;
     let triggeredHitstop = false;
     let hasUpgradePicked = false;
+    let hasHandledUpgradePickedAudio = false;
     let hasHandledChargeInterruptAudio = false;
     let chargeInterruptAudioRank: 0 | 1 | 2 | 3 = 0;
     let chargeInterruptAudioValue: number | undefined = undefined;
     let chargeInterruptAudioBackfireShield = 0;
+    let chargeInterruptAudioX = TURRET_X;
     let hasRunEnd = false;
+    let runEndOutcome: RunEndAudioOutcome | null = null;
     let hasBossPhaseChangeInBatch = false;
     let triggeredBossDeathThisTick = false;
+    let tookHullDamageThisTick = false;
     let tickHitConfirmKind: 0 | 1 | 2 | 3 | 4 | 5 = 0;
     let tickCounterplayBreakKind: 0 | 1 | 2 = 0;
     let enteredOverheatThisTick = false;
@@ -20693,6 +21752,7 @@ export class AshtideScene extends Phaser.Scene {
       } else if (ev.type === 'upgrade_picked') {
         hasUpgradePicked = true;
       } else if (ev.type === 'boss_phase_change') {
+        this.recordBossPhaseChangedId(ev.targetId);
         if (this.hitstopController.trigger('crit')) {
           triggeredHitstop = true;
         }
@@ -21049,6 +22109,32 @@ export class AshtideScene extends Phaser.Scene {
               }
             }
           }
+          if (this.preShieldedEntityCount > 0) {
+            const shieldIdx = this.findPreShieldedEntityIndex(ev.targetId);
+            if (shieldIdx >= 0) {
+              if (ev.bypassedShield === true) {
+                this.preShieldedEntityBypassHit[shieldIdx] = 1;
+              }
+              const shieldDmg =
+                Number.isFinite(ev.shieldDamage) && ev.shieldDamage > 0 ? ev.shieldDamage : 0;
+              const overflowedThroughShield =
+                ev.bypassedShield !== true && Number.isFinite(ev.hpDamage) && ev.hpDamage > 0;
+              let shieldBroken = overflowedThroughShield;
+              if (shieldDmg > 0) {
+                const remainingShield = this.preShieldedEntityShield[shieldIdx]! - shieldDmg;
+                this.preShieldedEntityShield[shieldIdx] = remainingShield;
+                if (remainingShield <= 1e-3) {
+                  shieldBroken = true;
+                }
+              }
+              if (shieldBroken) {
+                const isBossShield = this.preShieldedEntityIsBoss[shieldIdx] === 1;
+                this.removePreShieldedEntityAt(shieldIdx);
+                this.setSpatialPanAtX(entityX);
+                this.soundEngine.playEnemyShieldBreak(isBossShield);
+              }
+            }
+          }
           const handoffIn = this.handoffInputScratch;
           handoffIn.hitstopMs = activeHitstopMs;
           handoffIn.flashDurationMs = flashDurationMs;
@@ -21238,6 +22324,7 @@ export class AshtideScene extends Phaser.Scene {
             sparkBurstsThisTick += 1;
           }
           if (isPierceBlockedHit) {
+            this.setSpatialPanAtX(ev.x);
             this.soundEngine.playShieldBlockClang();
             this.handledHitAudioEventsScratch.push(ev);
           }
@@ -21305,6 +22392,18 @@ export class AshtideScene extends Phaser.Scene {
                   this.hordeSpecialFx.notifyExternalBrightBurst(340);
                 }
                 pendingBatchShatterHordeTargetId = ev.targetId;
+              }
+            }
+          }
+          if (this.preShieldedEntityCount > 0) {
+            const shieldIdx = this.findPreShieldedEntityIndex(ev.targetId);
+            if (shieldIdx >= 0) {
+              const isBossShield = this.preShieldedEntityIsBoss[shieldIdx] === 1;
+              const hadBypassHit = this.preShieldedEntityBypassHit[shieldIdx] === 1;
+              this.removePreShieldedEntityAt(shieldIdx);
+              if (!hadBypassHit) {
+                this.setSpatialPanAtX(ev.x);
+                this.soundEngine.playEnemyShieldBreak(isBossShield);
               }
             }
           }
@@ -21409,8 +22508,10 @@ export class AshtideScene extends Phaser.Scene {
                 ev.kind === 'cinder-brood' || preSnap?.kind === 'cinder-brood',
               );
               if (ev.kind === 'cinder-brood') {
+                this.setSpatialPanAtX(ev.x);
                 this.soundEngine.playCinderBroodSplit();
               } else {
+                this.setSpatialPanAtX(ev.x);
                 this.soundEngine.playSplitterRupture();
               }
             }
@@ -21469,6 +22570,7 @@ export class AshtideScene extends Phaser.Scene {
               }
               if (!volatileDetonateSfxPlayedThisTick) {
                 volatileDetonateSfxPlayedThisTick = true;
+                this.setSpatialPanAtX(ev.x);
                 this.soundEngine.playVolatileDetonate();
               }
             }
@@ -21624,6 +22726,7 @@ export class AshtideScene extends Phaser.Scene {
           // and keep ranged spitter/barrage shots & overheat self-burn at a lighter flash peak (<= 0.45) than full physical breaches.
           // Only trigger full/light red breach flash & HP trail hold when hull damage was actually dealt.
           if (dealtHullDamage) {
+            tookHullDamageThisTick = true;
             if (this.breachFlashCooldownMs <= 0) {
               if (isSelfBurn || (isRangedAttacker && !isBossMelee)) {
                 this.breachFlashMs = 190;
@@ -21644,6 +22747,11 @@ export class AshtideScene extends Phaser.Scene {
           );
           if (isSelfBurn) {
             this.considerCustomShake(2.2, -Math.PI / 2, 130);
+            if (dealtHullDamage) {
+              this.soundEngine.playTurretHit('self_burn');
+              this.handledTurretHitAudioEventsScratch.push(ev);
+              handledTurretHitAudio = true;
+            }
           } else if (!isRangedAttacker) {
             if (dealtHullDamage) {
               this.considerShake('turret_hit', breachAngle);
@@ -21704,9 +22812,11 @@ export class AshtideScene extends Phaser.Scene {
                 }
               }
               if (preSnap.kind === 'flare-skitter') {
+                this.setSpatialPanAtX(ev.sourceX);
                 this.soundEngine.playFlareSkitterDetonate(detonateHeat > 0);
               } else if (!volatileDetonateSfxPlayedThisTick) {
                 volatileDetonateSfxPlayedThisTick = true;
+                this.setSpatialPanAtX(ev.sourceX);
                 this.soundEngine.playVolatileDetonate();
               }
               this.handledTurretHitAudioEventsScratch.push(ev);
@@ -21721,6 +22831,10 @@ export class AshtideScene extends Phaser.Scene {
               // Boss heavy melee strike at defense wall
               if (dealtHullDamage) {
                 this.considerShake('turret_hit', breachAngle);
+                this.setSpatialPanAtX(ev.sourceX);
+                this.soundEngine.playTurretHit('boss_melee');
+                this.handledTurretHitAudioEventsScratch.push(ev);
+                handledTurretHitAudio = true;
               } else {
                 this.considerCustomShake(2.1, breachAngle, 130);
               }
@@ -21751,6 +22865,10 @@ export class AshtideScene extends Phaser.Scene {
               // Boss ranged_barrage impact along defenseLineY (never triggers spitter acid FX/SFX)
               if (dealtHullDamage) {
                 this.considerCustomShake(2.8, breachAngle, 150);
+                this.setSpatialPanAtX(ev.sourceX);
+                this.soundEngine.playTurretHit('boss_barrage');
+                this.handledTurretHitAudioEventsScratch.push(ev);
+                handledTurretHitAudio = true;
               } else {
                 this.considerCustomShake(1.8, breachAngle, 130);
               }
@@ -21853,8 +22971,10 @@ export class AshtideScene extends Phaser.Scene {
                 }
               }
               if (isHeatHex) {
+                this.setSpatialPanAtX(ev.sourceX);
                 this.soundEngine.playHeatHexBolt();
               } else {
+                this.setSpatialPanAtX(ev.sourceX);
                 this.soundEngine.playSpitterAcidSpit();
               }
             }
@@ -21912,6 +23032,7 @@ export class AshtideScene extends Phaser.Scene {
               );
               barrierDeflectBurstsThisTick += 1;
             }
+            this.setSpatialPanAtX(ev.sourceX);
             this.soundEngine.playBarrierDeflect();
             if (!handledTurretHitAudio) {
               this.handledTurretHitAudioEventsScratch.push(ev);
@@ -21974,6 +23095,8 @@ export class AshtideScene extends Phaser.Scene {
           if (this.sim.phase !== 'victory' && this.sim.phase !== 'defeat') {
             this.showBanner(`已装配 · ${ev.cardName} · 第 ${this.sim.tide} 潮`, 1500);
           }
+          this.soundEngine.playUpgradeSelect(this.resolveUpgradeSelectAudioOptions(ev));
+          hasHandledUpgradePickedAudio = true;
           break;
         }
         case 'boss_warning': {
@@ -21989,6 +23112,13 @@ export class AshtideScene extends Phaser.Scene {
         }
         case 'boss_phase_change': {
           hasBossPhaseChangeInBatch = true;
+          this.recordBossPhaseChangedId(ev.targetId);
+          if (this.preShieldedEntityCount > 0) {
+            const shieldIdx = this.findPreShieldedEntityIndex(ev.targetId);
+            if (shieldIdx >= 0) {
+              this.removePreShieldedEntityAt(shieldIdx);
+            }
+          }
           this.bossHudNeedsPostStepResync = true;
           const phaseShieldGranted =
             Number.isFinite(ev.shieldGranted) && ev.shieldGranted > 0 ? ev.shieldGranted : 0;
@@ -22425,6 +23555,7 @@ export class AshtideScene extends Phaser.Scene {
                     Number.isFinite(ev.backfireShieldDamage) &&
                     ev.backfireShieldDamage > 0;
                   if (tetherShieldBackfired) {
+                    this.setSpatialPanAtX(ev.x);
                     this.soundEngine.playShieldBlockClang();
                   }
                   this.showBossCounterplayCallout(
@@ -22621,6 +23752,7 @@ export class AshtideScene extends Phaser.Scene {
               if (chargeAudioRank > chargeInterruptAudioRank) {
                 chargeInterruptAudioRank = chargeAudioRank;
                 chargeInterruptAudioValue = ev.value;
+                chargeInterruptAudioX = ev.x;
                 if (shieldShatterAudio) {
                   chargeInterruptAudioBackfireShield = shatterAudioShieldMagnitude;
                 }
@@ -22631,9 +23763,11 @@ export class AshtideScene extends Phaser.Scene {
               ) {
                 chargeInterruptAudioBackfireShield = shatterAudioShieldMagnitude;
                 chargeInterruptAudioValue = ev.value;
+                chargeInterruptAudioX = ev.x;
               }
               if (shieldBackfired) {
                 // Ranged-barrage 30% shield backfire payoff: shield-shatter outer ring + 8 radial cyan-gold shards + metallic clang SFX
+                this.setSpatialPanAtX(ev.x);
                 this.soundEngine.playShieldBlockClang();
                 const bossVisR = computeBossVisualRadius(
                   livingBoss?.radius ?? preStep?.radius ?? 46,
@@ -22849,6 +23983,7 @@ export class AshtideScene extends Phaser.Scene {
         case 'run_end': {
           hasRunEnd = true;
           this.soundEngine.pruneExpired?.();
+          runEndOutcome = ev.outcome;
           this.touchTracker.beginModalSession(this.getMonotonicNowMs());
           this.clearPendingTouchModalTaps();
           this.armoryPillLabel?.setVisible(false);
@@ -23251,6 +24386,7 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     if (chargeInterruptAudioRank === 3) {
+      this.setSpatialPanAtX(chargeInterruptAudioX);
       this.soundEngine.playBossAbility(
         'charge_interrupt',
         'trigger',
@@ -23259,6 +24395,7 @@ export class AshtideScene extends Phaser.Scene {
         true,
       );
     } else if (chargeInterruptAudioRank === 2) {
+      this.setSpatialPanAtX(chargeInterruptAudioX);
       this.soundEngine.playBossAbility(
         'charge_interrupt',
         'trigger',
@@ -23267,10 +24404,33 @@ export class AshtideScene extends Phaser.Scene {
         true,
       );
     } else if (chargeInterruptAudioRank === 1) {
+      this.setSpatialPanAtX(chargeInterruptAudioX);
       this.soundEngine.playBossAbility('charge_interrupt', 'trigger');
     }
 
-    this.dispatchAudioEvents(events, hasUpgradePicked, hasHandledChargeInterruptAudio);
+    this.dispatchAudioEvents(
+      events,
+      hasUpgradePicked,
+      hasHandledChargeInterruptAudio,
+      hasHandledUpgradePickedAudio,
+    );
+    if (runEndOutcome !== null && !this.runEndAudioPlayed) {
+      this.runEndAudioPlayed = true;
+      this.soundEngine.playRunEnd(runEndOutcome);
+    } else if (
+      tookHullDamageThisTick &&
+      !hasRunEnd &&
+      !this.armoryOpen &&
+      !this.turretShowcase.isOpen() &&
+      this.sim.phase === 'combat' &&
+      this.sim.hp > 0 &&
+      this.sim.maxHp > 0
+    ) {
+      const hpRatio = this.sim.hp / this.sim.maxHp;
+      if (hpRatio > 0 && hpRatio <= BUNKER_CRITICAL_HP_THRESHOLD) {
+        this.soundEngine.playBunkerCriticalAlert?.(hpRatio);
+      }
+    }
     this.clearPreStepProjectiles(false);
     if (this.freshHpTrailIdsScratch.size > 0) {
       this.freshHpTrailIdsScratch.clear();
@@ -23766,6 +24926,7 @@ export class AshtideScene extends Phaser.Scene {
         }
       }
       if (snappedCount > 0 && nextCount > 0) {
+        this.setSpatialPanAtX(lastSnapX);
         this.soundEngine.playShieldBlockClang();
         this.considerCustomShake(1.6, Math.PI / 2, 90);
         const interruptHolding =
@@ -24766,6 +25927,7 @@ export class AshtideScene extends Phaser.Scene {
     events: readonly SimEvent[],
     hasUpgradePicked: boolean,
     hasHandledChargeInterruptAudio = false,
+    hasHandledUpgradePickedAudio = false,
   ): void {
     const filtered = this.filteredAudioEventsScratch;
     if (filtered.length > 0) {
@@ -24780,6 +25942,7 @@ export class AshtideScene extends Phaser.Scene {
     if (
       !hasUpgradePicked &&
       !hasHandledChargeInterruptAudio &&
+      !hasHandledUpgradePickedAudio &&
       !hasSuppressedTurretHits &&
       !hasSuppressedHits &&
       !hasSuppressedBossAbilities
@@ -24787,7 +25950,7 @@ export class AshtideScene extends Phaser.Scene {
       this.soundEngine.consumeSimEvents(events);
       return;
     }
-    // Suppress simultaneous tide_start chime on card pick, avoid double-triggering charge_interrupt SFX,
+    // Suppress simultaneous tide_start chime on card pick, avoid double-triggering upgrade_picked & charge_interrupt SFX,
     // suppress non-counterplay shield_tether break chimes (R64-D2: #14 Aegis breach / wall breach / phase shift),
     // skip generic playTurretHit() for events handled by bespoke barrier/spitter/heat-hex/volatile cues,
     // skip generic playHit() for pierce-blocked tower-shield impacts handled by playShieldBlockClang(),
@@ -24798,6 +25961,9 @@ export class AshtideScene extends Phaser.Scene {
         continue;
       }
       if (hasUpgradePicked && ev.type === 'tide_start') {
+        continue;
+      }
+      if (hasHandledUpgradePickedAudio && ev.type === 'upgrade_picked') {
         continue;
       }
       if (
@@ -46800,6 +47966,7 @@ export class AshtideScene extends Phaser.Scene {
   private computeAccessibilityPillsKey(): number {
     const touchBit = this.touchTracker.isTouchModeActive() ? 1 : 0;
     const audioMuted = this.audioMuted ? 1 : 0;
+    const bgmMutedOnly = !this.audioMuted && (!this.musicEnabled || this.musicVolume <= 0) ? 1 : 0;
     const shakeTier = this.resolveAccessibilityTier(
       this.accessibility.shakeEnabled,
       this.accessibility.shakeIntensity,
@@ -46808,7 +47975,7 @@ export class AshtideScene extends Phaser.Scene {
       this.accessibility.flashEnabled,
       this.accessibility.flashIntensity,
     );
-    return (touchBit << 5) | (audioMuted << 4) | (shakeTier << 2) | flashTier;
+    return (bgmMutedOnly << 6) | (touchBit << 5) | (audioMuted << 4) | (shakeTier << 2) | flashTier;
   }
 
   private syncAccessibilityIconPills(): void {
@@ -46828,6 +47995,7 @@ export class AshtideScene extends Phaser.Scene {
   private drawAccessibilityIconPills(g: Phaser.GameObjects.Graphics): void {
     const isTouchMode = this.touchTracker.isTouchModeActive();
     const audioMuted = this.audioMuted;
+    const bgmMutedOnly = !audioMuted && (!this.musicEnabled || this.musicVolume <= 0);
     const shakeTier = this.resolveAccessibilityTier(
       this.accessibility.shakeEnabled,
       this.accessibility.shakeIntensity,
@@ -46845,7 +48013,7 @@ export class AshtideScene extends Phaser.Scene {
     const audioIconColor = audioMuted ? 0x8490a3 : 0xf4efe6;
     g.fillStyle(0x181c23, 0.94);
     fillPolyRoundedRect(g, ax, ay, aw, ah, 6);
-    g.lineStyle(1.2, audioMuted ? 0x606c80 : 0x6a7380, 1);
+    g.lineStyle(1.2, audioMuted ? 0x606c80 : bgmMutedOnly ? 0x9c7440 : 0x6a7380, 1);
     strokePolyRoundedRect(g, ax, ay, aw, ah, 6);
 
     const acx = isTouchMode ? ax + aw * 0.5 - 1.5 : ax + 12.5;
@@ -46863,8 +48031,12 @@ export class AshtideScene extends Phaser.Scene {
     if (!audioMuted) {
       g.lineStyle(1.5, audioIconColor, 0.92);
       strokePolyArc(g, acx + 2.5, acy, 4.3, -Math.PI * 0.32, Math.PI * 0.32, 6);
-      g.lineStyle(1.4, audioIconColor, 0.72);
+      g.lineStyle(1.4, bgmMutedOnly ? 0x8490a3 : audioIconColor, bgmMutedOnly ? 0.38 : 0.72);
       strokePolyArc(g, acx + 2.5, acy, 7.2, -Math.PI * 0.34, Math.PI * 0.34, 6);
+      if (bgmMutedOnly) {
+        g.fillStyle(0xf2a649, 0.96);
+        fillPolyDisk(g, ax + aw - 5.5, ay + 5.5, 2.2, 8);
+      }
     } else {
       g.lineStyle(1.8, 0xf25c2a, 0.95);
       g.beginPath();
@@ -47314,6 +48486,8 @@ export class AshtideScene extends Phaser.Scene {
     const isTouchMode = this.touchTracker.isTouchModeActive();
 
     if (this.armoryOpen) {
+      this.lastHoveredCardAudioIndex = -1;
+      this.keyboardFocusedUpgradeIndex = -1;
       this.resetUpgradeOverlayCache();
       this.invalidateSettlementOverlayCacheIfDirty();
       const showcaseOpen = this.turretShowcase.isOpen();
@@ -47426,7 +48600,7 @@ export class AshtideScene extends Phaser.Scene {
       this.hideClimaxBannerLabels();
       const choices = this.sim.upgradeChoices;
       const displayCount = Math.min(UPGRADE_CARD_COUNT, choices.length);
-      const hovered = isTouchMode ? -1 : this.hitTestUpgradeCard(this.aimX, this.aimY);
+      const hovered = this.resolveActiveHoveredUpgradeIndex(displayCount, isTouchMode);
       const locked = this.upgradeInputLockMs > 0 ? 1 : 0;
       const uiFlashIntensity = this.getEffectiveUiFlashIntensity();
       const uiFlashEnabled = uiFlashIntensity > 0;
@@ -47585,6 +48759,8 @@ export class AshtideScene extends Phaser.Scene {
       return;
     }
 
+    this.lastHoveredCardAudioIndex = -1;
+    this.keyboardFocusedUpgradeIndex = -1;
     this.resetUpgradeOverlayCache();
     this.hideUpgradeOverlayTexts();
 
@@ -47851,12 +49027,15 @@ export class AshtideScene extends Phaser.Scene {
     this.upgradeSubHint.setAlpha(this.upgradeInputLockMs > 0 ? 0.55 : 0.95);
     this.upgradeSubHint.setVisible(true);
 
-    this.hoveredUpgradeIndex = isTouchMode ? -1 : this.hitTestUpgradeCard(this.aimX, this.aimY);
-    const activeHighlightIdx = isTouchMode
-      ? this.upgradeInputLockMs <= 0
-        ? this.touchUpgradePressedCardIdx
-        : -1
-      : this.hoveredUpgradeIndex;
+    this.hoveredUpgradeIndex = this.resolveActiveHoveredUpgradeIndex(displayCount, isTouchMode);
+    const hasKeyboardFocus =
+      this.keyboardFocusedUpgradeIndex >= 0 && this.keyboardFocusedUpgradeIndex < displayCount;
+    const activeHighlightIdx =
+      isTouchMode && !hasKeyboardFocus
+        ? this.upgradeInputLockMs <= 0
+          ? this.touchUpgradePressedCardIdx
+          : -1
+        : this.hoveredUpgradeIndex;
     const detailIdx = this.resolveUpgradeDetailIndex(
       displayCount,
       this.hoveredUpgradeIndex,
@@ -49027,30 +50206,45 @@ export class AshtideScene extends Phaser.Scene {
     const keyCodes = Phaser.Input.Keyboard.KeyCodes as Partial<
       typeof Phaser.Input.Keyboard.KeyCodes
     >;
-    const bindings: ReadonlyArray<{ readonly code: number; readonly delta: -1 | 1 }> = [
-      { code: keyCodes.LEFT ?? 37, delta: -1 },
-      { code: keyCodes.RIGHT ?? 39, delta: 1 },
+    const bindings: ReadonlyArray<{
+      readonly code: number;
+      readonly delta: -1 | 1;
+      readonly preventDefaultInUpgrade?: boolean;
+    }> = [
+      { code: keyCodes.LEFT ?? 37, delta: -1, preventDefaultInUpgrade: true },
+      { code: keyCodes.RIGHT ?? 39, delta: 1, preventDefaultInUpgrade: true },
       { code: keyCodes.A ?? 65, delta: -1 },
       { code: keyCodes.D ?? 68, delta: 1 },
     ];
     const cleanups: Array<() => void> = [];
     for (let i = 0; i < bindings.length; i += 1) {
       const binding = bindings[i]!;
-      const key = keyboard.addKey(binding.code);
+      const key = keyboard.addKey(binding.code, false);
       if (!key || typeof key.on !== 'function') {
         continue;
       }
-      const onShowcaseStepKeyDown = (_key?: unknown, event?: { readonly repeat?: boolean }): void => {
-        if (
-          event?.repeat === true ||
-          !this.armoryOpen ||
-          !this.turretShowcase.isOpen() ||
-          this.armoryInputLockMs > 0
-        ) {
+      const onShowcaseStepKeyDown = (
+        _key?: unknown,
+        event?: { readonly repeat?: boolean; readonly preventDefault?: () => void },
+      ): void => {
+        if (event?.repeat === true) {
           return;
         }
-        this.soundEngine.unlock();
-        this.stepTurretShowcase(binding.delta);
+        if (this.armoryOpen) {
+          if (!this.turretShowcase.isOpen() || this.armoryInputLockMs > 0) {
+            return;
+          }
+          this.unlockAudioIfUnmuted();
+          this.stepTurretShowcase(binding.delta);
+          return;
+        }
+        if (this.sim?.phase === 'upgrade') {
+          if (binding.preventDefaultInUpgrade) {
+            event?.preventDefault?.();
+          }
+          this.unlockAudioIfUnmuted();
+          this.moveUpgradeKeyboardFocus(binding.delta);
+        }
       };
       key.on('down', onShowcaseStepKeyDown);
       cleanups.push(() => {
@@ -49140,6 +50334,7 @@ export class AshtideScene extends Phaser.Scene {
     if (this.stressTargetCount > 0 || this.isDevJumpMode()) {
       return;
     }
+    const wasShowcaseOpen = this.turretShowcase.isOpen();
     this.touchArmoryDownPointerId = null;
     this.touchArmoryDownTargetId = null;
     this.touchArmoryPressedTargetId = null;
@@ -49169,6 +50364,9 @@ export class AshtideScene extends Phaser.Scene {
       coolRateBonusRatio,
     });
     this.resetArmoryOverlayCache();
+    if (!wasShowcaseOpen && this.turretShowcase.isOpen()) {
+      this.soundEngine.playArmoryAction('showcase_open');
+    }
   }
 
   private stepTurretShowcase(delta: -1 | 1): void {
@@ -49409,6 +50607,7 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private closeTurretShowcase(): void {
+    const wasShowcaseOpen = this.turretShowcase.isOpen();
     this.touchArmoryDownPointerId = null;
     this.touchArmoryDownTargetId = null;
     this.touchArmoryPressedTargetId = null;
@@ -49442,6 +50641,9 @@ export class AshtideScene extends Phaser.Scene {
     this.hideShowcaseOverlayTexts();
     this.resetShowcaseActionCache();
     this.resetArmoryOverlayCache();
+    if (wasShowcaseOpen) {
+      this.soundEngine.playArmoryAction('showcase_close');
+    }
   }
 
   private openArmoryFromSettlement(): void {
@@ -49525,6 +50727,7 @@ export class AshtideScene extends Phaser.Scene {
     this.resetShowcaseActionCache();
     this.resetArmoryOverlayCache();
     this.resetPausedBackdropCache();
+    const wasOpen = this.armoryOpen;
     this.breachFlashMs = 0;
     this.armoryOpen = true;
     this.armoryInputLockMs = inputLockMs;
@@ -49561,9 +50764,13 @@ export class AshtideScene extends Phaser.Scene {
     this.hitstopController.reset();
     this.cameraShake.reset();
     this.cameras.main.setScroll(0, 0);
+    if (!wasOpen) {
+      this.soundEngine.playArmoryAction('open');
+    }
   }
 
   private closeArmoryResumeRun(fromPointerClick = false): void {
+    const wasOpen = this.armoryOpen;
     this.touchArmoryDownPointerId = null;
     this.touchArmoryDownTargetId = null;
     this.touchArmoryPressedTargetId = null;
@@ -49595,6 +50802,9 @@ export class AshtideScene extends Phaser.Scene {
       this.suppressLeftFireUntilRelease = true;
       this.pillPointerCaptured = true;
     }
+    if (wasOpen) {
+      this.soundEngine.playArmoryAction('close');
+    }
   }
 
   private requestArmoryLaunch(fromPointerClick = false, bypassShowcaseAction = false): void {
@@ -49612,6 +50822,7 @@ export class AshtideScene extends Phaser.Scene {
       this.armoryInputLockMs = ARMORY_POINTER_INPUT_LOCK_MS;
       this.armoryNotice = ARMORY_MIDRUN_RESTART_CONFIRM_NOTICE;
       this.resetArmoryOverlayCache();
+      this.soundEngine.playArmoryAction('arm_restart');
       return;
     }
     this.closeArmoryAndLaunch(fromPointerClick);
@@ -49645,6 +50856,7 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private closeArmoryAndLaunch(fromPointerClick = false): void {
+    const wasOpen = this.armoryOpen;
     this.touchArmoryDownPointerId = null;
     this.touchArmoryDownTargetId = null;
     this.touchArmoryPressedTargetId = null;
@@ -49667,6 +50879,9 @@ export class AshtideScene extends Phaser.Scene {
     this.syncA11yToastPosition();
     this.hideArmoryOverlayTexts();
     this.hideShowcaseOverlayTexts();
+    if (wasOpen) {
+      this.soundEngine.playArmoryAction('close');
+    }
     if (fromPointerClick) {
       this.touchTracker.beginModalSession(this.getMonotonicNowMs());
     }
@@ -49823,6 +51038,7 @@ export class AshtideScene extends Phaser.Scene {
           this.clearArmoryLockedPulse();
           this.armoryNotice = ARMORY_DEV_TURRET_OVERRIDE_LOCKED_NOTICE;
           this.resetArmoryOverlayCache();
+          this.soundEngine.playArmoryAction('reject');
           return;
         }
         this.devCardsSelectedTurretId = entry.id;
@@ -49836,6 +51052,7 @@ export class AshtideScene extends Phaser.Scene {
         });
         this.resetArmoryOverlayCache();
         this.resetPausedBackdropCache();
+        this.soundEngine.playArmoryAction('equip');
         this.armoryNotice =
           isMidRun && this.armoryLoadoutChanged
             ? `已装配 ${entry.name} · 新装备/改装将于下局生效 · ${resumePrompt}`
@@ -49853,6 +51070,7 @@ export class AshtideScene extends Phaser.Scene {
         });
         this.resetArmoryOverlayCache();
         this.resetPausedBackdropCache();
+        this.soundEngine.playArmoryAction('equip');
         this.armoryNotice =
           isMidRun && this.armoryLoadoutChanged
             ? `已装配 ${entry.name} · 新装备/改装将于下局生效 · ${resumePrompt}`
@@ -49865,6 +51083,7 @@ export class AshtideScene extends Phaser.Scene {
       this.armoryMidRunRestartArmed = false;
       this.armoryNotice = ARMORY_DEV_CARDS_READONLY_NOTICE;
       this.resetArmoryOverlayCache();
+      this.soundEngine.playArmoryAction('reject');
       return;
     }
     const res = store.purchaseTurret(entry.id);
@@ -49890,6 +51109,7 @@ export class AshtideScene extends Phaser.Scene {
         this.openTurretShowcase(entry.id, 'unlock');
         return;
       }
+      this.soundEngine.playArmoryAction('equip');
       this.armoryNotice = isMidRun
         ? `已解锁并装配 ${entry.name}（-${res.costSpent} 灰烬）· 新装备/改装将于下局生效`
         : this.formatPostSettlementPurchaseNotice(
@@ -49921,6 +51141,7 @@ export class AshtideScene extends Phaser.Scene {
             label: `${entry.name} · ${entry.subtitle}`,
             shortLabel: entry.name,
           });
+          this.soundEngine.playArmoryAction('equip');
           this.armoryNotice =
             isMidRun && this.armoryLoadoutChanged
               ? `已装配 ${entry.name} · 新装备/改装将于下局生效 · ${resumePrompt}`
@@ -49932,6 +51153,8 @@ export class AshtideScene extends Phaser.Scene {
       this.appendSaveFailureNoticeIfNeeded();
       if (fromPointer) {
         this.openTurretShowcase(entry.id, 'preview');
+      } else {
+        this.soundEngine.playArmoryAction('reject');
       }
       return;
     }
@@ -49986,6 +51209,7 @@ export class AshtideScene extends Phaser.Scene {
       this.armoryMidRunRestartArmed = false;
       this.armoryNotice = ARMORY_DEV_CARDS_READONLY_NOTICE;
       this.resetArmoryOverlayCache();
+      this.soundEngine.playArmoryAction('reject');
       return;
     }
     const res = this.getMetaStore().purchaseCard(entry.id);
@@ -50085,6 +51309,7 @@ export class AshtideScene extends Phaser.Scene {
     if (entry.isMaxed || entry.nextCost === null) {
       this.clearArmoryLockedPulse();
       this.armoryNotice = `${entry.name} 已达最高等级`;
+      this.soundEngine.playArmoryAction('reject');
       this.appendSaveFailureNoticeIfNeeded();
       return;
     }
@@ -50092,6 +51317,7 @@ export class AshtideScene extends Phaser.Scene {
       this.armoryMidRunRestartArmed = false;
       this.armoryNotice = ARMORY_DEV_CARDS_READONLY_NOTICE;
       this.resetArmoryOverlayCache();
+      this.soundEngine.playArmoryAction('reject');
       return;
     }
     const isMidRun = this.canResumeMidRunFromArmory();
@@ -50121,12 +51347,14 @@ export class AshtideScene extends Phaser.Scene {
     } else if (res.reason === 'max_level') {
       this.clearArmoryLockedPulse();
       this.resetArmoryOverlayCache();
+      this.soundEngine.playArmoryAction('reject');
       this.armoryNotice = `${entry.name} 已达最高等级`;
     } else if (res.reason === 'insufficient_ash') {
       this.resetArmoryOverlayCache();
       const liveCost = getMetaBonusNextCost(entry.id, res.state.bonusLevels[entry.id]);
       if (liveCost === null) {
         this.clearArmoryLockedPulse();
+        this.soundEngine.playArmoryAction('reject');
         this.armoryNotice = `${entry.name} 已达最高等级`;
       } else {
         this.soundEngine.playOverheatLockedClick();

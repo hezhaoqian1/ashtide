@@ -24,6 +24,8 @@ export type AudioWeaponKind =
 
 export type BladeAudioPhase = 'hover' | 'return';
 
+export type TurretHitAudioVariant = 'breach' | 'self_burn' | 'boss_melee' | 'boss_barrage';
+
 export type BossAudioProfile =
   | 'ironspine_horn'
   | 'molten_siren'
@@ -41,6 +43,9 @@ export interface AudioTelemetrySnapshot {
   readonly playedCount: number;
   readonly throttledCount: number;
   readonly settings: AudioSettings;
+  readonly peakActiveVoices?: number;
+  readonly preemptCount?: number;
+  readonly fadingVoices?: number;
 }
 
 export interface AudioParamLike {
@@ -99,6 +104,10 @@ export interface DynamicsCompressorNodeLike extends AudioNodeLike {
   readonly release: AudioParamLike;
 }
 
+export interface StereoPannerNodeLike extends AudioNodeLike {
+  readonly pan: AudioParamLike;
+}
+
 export interface AudioContextLike {
   readonly state: AudioContextStateLike;
   readonly currentTime: number;
@@ -116,14 +125,63 @@ export interface AudioContextLike {
   ): AudioBufferLike;
   createBufferSource(): AudioBufferSourceNodeLike;
   createDynamicsCompressor(): DynamicsCompressorNodeLike;
+  createStereoPanner?(): StereoPannerNodeLike;
 }
+
+export const DEFAULT_SPATIAL_ROAD_LEFT = 50;
+export const DEFAULT_SPATIAL_ROAD_RIGHT = 490;
+export const MAX_SPATIAL_PAN = 0.65;
+export const SPATIAL_PAN_DEADZONE = 0.02;
+
+export type HitImpactTier = 'light' | 'medium' | 'heavy';
+
+export const HIT_LIGHT_DAMAGE_CEILING = 24;
+export const HIT_HEAVY_DAMAGE_THRESHOLD = 50;
 
 export interface PlayHitSoundOptions {
   readonly isCrit: boolean;
   readonly armorMitigated: boolean;
   readonly hardness?: number | undefined;
   readonly piercedCount?: number | undefined;
+  readonly damage?: number | undefined;
+  readonly shieldDamage?: number | undefined;
+  readonly hpDamage?: number | undefined;
+  readonly bypassedShield?: boolean | undefined;
+  readonly impactTier?: HitImpactTier | undefined;
 }
+
+export type CardAudioRarity = 'common' | 'rare' | 'relic';
+
+export type CardAudioDraftKind = 'rule_card' | 'field_tuning';
+
+export type CardAudioCategory = '炮体改造' | '弹道附加' | '生存' | '潮汐' | '野战整备';
+
+export interface PlayCardDealOptions {
+  readonly choiceCount?: number | undefined;
+  readonly draftKind?: CardAudioDraftKind | undefined;
+  readonly highestRarity?: CardAudioRarity | undefined;
+}
+
+export interface PlayUpgradeSelectOptions {
+  readonly draftKind?: CardAudioDraftKind | undefined;
+  readonly rarity?: CardAudioRarity | undefined;
+  readonly category?: CardAudioCategory | undefined;
+}
+
+export type ArmoryAudioAction =
+  | 'open'
+  | 'close'
+  | 'equip'
+  | 'unlock_card'
+  | 'unlock_bonus'
+  | 'reject'
+  | 'arm_restart'
+  | 'showcase_open'
+  | 'showcase_close';
+
+export type RunEndAudioOutcome = 'victory' | 'defeat';
+
+export type MixPreviewCueKind = 'master' | 'music' | 'spatial_left' | 'spatial_right';
 
 export interface BossWarningEventLike {
   readonly type: 'boss_warning';
@@ -217,6 +275,9 @@ export function isTurretDelivery(value: unknown): value is TurretDelivery {
 }
 
 export function resolveTurretDelivery(weaponOrDelivery: string): TurretDelivery {
+  if (typeof weaponOrDelivery !== 'string') {
+    return 'rapid_stream';
+  }
   const normalized = weaponOrDelivery.trim().toLowerCase();
   switch (normalized) {
     case 'pierce_slug':
@@ -250,6 +311,9 @@ export function resolveTurretDelivery(weaponOrDelivery: string): TurretDelivery 
 }
 
 export function resolveAudioWeaponKind(weaponId: string): AudioWeaponKind {
+  if (typeof weaponId !== 'string') {
+    return 'autocannon';
+  }
   const normalized = weaponId.trim().toLowerCase();
   switch (normalized) {
     case 'ridgebreaker':
@@ -282,6 +346,25 @@ export function resolveAudioWeaponKind(weaponId: string): AudioWeaponKind {
   }
 }
 
+export function resolveHitImpactTier(
+  damage?: number,
+  explicitTier?: HitImpactTier,
+): HitImpactTier {
+  if (explicitTier === 'light' || explicitTier === 'medium' || explicitTier === 'heavy') {
+    return explicitTier;
+  }
+  if (damage === undefined || !Number.isFinite(damage) || damage <= 0) {
+    return 'medium';
+  }
+  if (damage < HIT_LIGHT_DAMAGE_CEILING) {
+    return 'light';
+  }
+  if (damage >= HIT_HEAVY_DAMAGE_THRESHOLD) {
+    return 'heavy';
+  }
+  return 'medium';
+}
+
 export function resolveBossAudioProfile(bossHint?: string | number): BossAudioProfile {
   if (typeof bossHint === 'number') {
     if (!Number.isFinite(bossHint) || bossHint <= 7) {
@@ -301,7 +384,9 @@ export function resolveBossAudioProfile(bossHint?: string | number): BossAudioPr
       normalized === 'finale_brass_choir' ||
       normalized === 'tidebringer-ashencrown' ||
       normalized === 'tidebringer-sovereign' ||
-      normalized.includes('终烬')
+      normalized === 'ash_warden_4' ||
+      normalized.includes('终烬') ||
+      normalized.includes('烬渊')
     ) {
       return 'finale_brass_choir';
     }
@@ -309,7 +394,9 @@ export function resolveBossAudioProfile(bossHint?: string | number): BossAudioPr
       normalized === 'abyss_drone' ||
       normalized === 'tidebringer-breachfang' ||
       normalized === 'tidebringer-abyssal' ||
-      normalized.includes('蚀壁')
+      normalized === 'ash_warden_3' ||
+      normalized.includes('蚀壁') ||
+      normalized.includes('蚀骨')
     ) {
       return 'abyss_drone';
     }
@@ -317,10 +404,51 @@ export function resolveBossAudioProfile(bossHint?: string | number): BossAudioPr
       normalized === 'molten_siren' ||
       normalized === 'tidebringer-veilcaster' ||
       normalized === 'tidebringer-slagcore' ||
-      normalized.includes('灰幕')
+      normalized === 'ash_warden_2' ||
+      normalized.includes('灰幕') ||
+      normalized.includes('焦铁')
     ) {
       return 'molten_siren';
     }
   }
   return 'ironspine_horn';
+}
+
+export function computeSpatialPan(
+  x: number,
+  roadLeft = DEFAULT_SPATIAL_ROAD_LEFT,
+  roadRight = DEFAULT_SPATIAL_ROAD_RIGHT,
+  maxPan = MAX_SPATIAL_PAN,
+): number {
+  if (
+    !Number.isFinite(x) ||
+    !Number.isFinite(roadLeft) ||
+    !Number.isFinite(roadRight) ||
+    !Number.isFinite(maxPan) ||
+    roadRight <= roadLeft ||
+    maxPan <= 0
+  ) {
+    return 0;
+  }
+  const clampedMaxPan = maxPan >= 1 ? 1 : maxPan;
+  let clampedNorm: number;
+  if (x <= roadLeft) {
+    clampedNorm = -1;
+  } else if (x >= roadRight) {
+    clampedNorm = 1;
+  } else {
+    const span = roadRight - roadLeft;
+    const rawNorm = Number.isFinite(span)
+      ? ((x - roadLeft) / span) * 2 - 1
+      : ((x * 0.5 - roadLeft * 0.5) / (roadRight * 0.5 - roadLeft * 0.5)) * 2 - 1;
+    if (!Number.isFinite(rawNorm)) {
+      return 0;
+    }
+    clampedNorm = rawNorm <= -1 ? -1 : rawNorm >= 1 ? 1 : rawNorm;
+  }
+  const pan = clampedNorm * clampedMaxPan;
+  if (!Number.isFinite(pan) || Math.abs(pan) < SPATIAL_PAN_DEADZONE) {
+    return 0;
+  }
+  return pan;
 }

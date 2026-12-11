@@ -12180,6 +12180,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       // Part B: Cold Boot in Desktop Mode + Live Desktop <-> Touch across Combat,
       //         Paused Armory (mode=1), and Steady Settlement (mode=2) backdrops
       // =========================================================================
+      win.localStorage = createMemoryStorage();
       win.matchMedia = (query: string) =>
         query === '(pointer: fine)' ? { matches: true } : { matches: false };
 
