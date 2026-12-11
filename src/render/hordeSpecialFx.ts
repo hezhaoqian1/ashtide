@@ -677,10 +677,10 @@ function resolveFlashIntensity(accessibility: AccessibilitySettings): number {
     return 0;
   }
   const raw = accessibility.flashIntensity;
-  if (!Number.isFinite(raw)) {
+  if (raw === undefined) {
     return DEFAULT_ACCESSIBILITY.flashIntensity;
   }
-  return clamp01(raw);
+  return Number.isFinite(raw) ? clamp01(raw) : 0;
 }
 
 function resolveEffectiveFlash(flashVisible: boolean, flashIntensity: number): number {

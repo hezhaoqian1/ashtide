@@ -1524,7 +1524,9 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
     const t25Boss = makeWardenSpec(25);
     expect(t25Boss.id).toBe('tidebringer-ironspine');
     expect(t25Boss.formIndex).toBe(1);
-    expect(t25Boss.maxHp).toBe(9635);
+    expect(t25Boss.maxHp).toBe(7351);
+    expect(t25Boss.reward).toBe(255);
+    expect(t25Boss.contactDamage).toBe(26);
 
     // Non-finite laneX entries are normalized to null inside buildTideState
     const sanitized = buildTideState({

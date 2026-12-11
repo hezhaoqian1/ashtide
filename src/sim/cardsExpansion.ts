@@ -5,6 +5,7 @@ import {
   BLADE_MAX_FLANK_ARC,
   BOSS_ENGAGE_Y,
   clampThrottleTier,
+  computeFlareSkitterPounceSpeedMult,
   DEFAULT_MAX_HP,
   DEFAULT_TURRET_SPEC,
   FIXED_DT,
@@ -6150,17 +6151,26 @@ function computeShoulderLeadIntercept(
   target: Asher,
   speed: number,
   world: SimState['world'],
+  lawNonBossSpeedMult = 1,
 ): void {
   const rx = target.x - originX;
   const ry = target.y - originY;
+  const isBossTarget = target.isBoss;
   const isStopped =
     (target.phaseTransitionTicks ?? 0) > 0 ||
     (target.chargeInterruptStaggerTicks ?? 0) > 0 ||
-    (!target.isBoss && (target.stunTicksLeft ?? 0) > 0);
+    (!isBossTarget && (target.stunTicksLeft ?? 0) > 0);
   const tvx = isStopped ? 0 : sanitizeFinite(target.vx, 0, -5_000, 5_000);
-  const tvy = isStopped
-    ? 0
-    : sanitizeFinite(target.vy, 0, -5_000, 5_000) * computeAsherSnareSpeedMult(target);
+  let tvy = 0;
+  if (!isStopped) {
+    const snareMult = computeAsherSnareSpeedMult(target);
+    const effectiveMoveMult = isBossTarget
+      ? snareMult
+      : snareMult *
+        clamp(sanitizeFinite(lawNonBossSpeedMult, 1, 1, 2.5), 1, 2.5) *
+        computeFlareSkitterPounceSpeedMult(target, world.defenseLineY);
+    tvy = sanitizeFinite(target.vy, 0, -5_000, 5_000) * effectiveMoveMult;
+  }
 
   let predX = target.x;
   let predY = target.y;
@@ -6194,19 +6204,25 @@ function computeShoulderLeadIntercept(
 
     if (tIntercept !== null && Number.isFinite(tIntercept)) {
       let tEffective = tIntercept;
+      const rawStopRange = sanitizeFinite(target.stopRange ?? 0, 0, 0, 10_000);
       const stopY =
-        (target.stopRange ?? 0) > 0
-          ? Math.min(world.defenseLineY, world.defenseLineY - target.stopRange!)
+        rawStopRange > 0
+          ? Math.min(world.defenseLineY, world.defenseLineY - rawStopRange)
           : world.defenseLineY;
-      if (tvy > 0 && target.y + tvy * tEffective > stopY) {
-        tEffective = Math.max(0, (stopY - target.y) / tvy);
+      // Never clamp backwards above target.y if a ranged/standoff unit was displaced past stopY.
+      const clampY = Math.min(world.defenseLineY, Math.max(target.y, stopY));
+      if (tvy > 0 && target.y + tvy * tEffective > clampY) {
+        tEffective = Math.max(0, (clampY - target.y) / tvy);
       }
-      predX = clamp(
-        target.x + tvx * tEffective,
-        world.roadLeft + target.radius,
-        world.roadRight - target.radius,
-      );
-      predY = Math.min(stopY, target.y + tvy * tEffective);
+      const safeR = sanitizeFinite(target.radius, 0, 0, 1_000);
+      const boundMinX = world.roadLeft + safeR;
+      const boundMaxX = world.roadRight - safeR;
+      const rawPredX = target.x + tvx * tEffective;
+      predX =
+        boundMinX <= boundMaxX
+          ? clamp(rawPredX, Math.min(target.x, boundMinX), Math.max(target.x, boundMaxX))
+          : rawPredX;
+      predY = Math.min(clampY, target.y + tvy * tEffective);
     }
   }
 
@@ -6283,6 +6299,7 @@ export function stepDeployablesExpansion(
   input: SimInput,
   events: SimEvent[],
   callbacks: ExpansionDamageCallbacks,
+  lawNonBossSpeedMult = 1,
 ): void {
   if (state.phase !== 'combat') {
     return;
@@ -6361,7 +6378,14 @@ export function stepDeployablesExpansion(
           if (target !== null) {
             d.actionCooldownTicks = shoulderIntervalTicks;
             em.shoulderAmmoCharges = Math.max(0, Math.trunc(em.shoulderAmmoCharges ?? 0) - 1);
-            computeShoulderLeadIntercept(d.x, d.y, target, SHOULDER_PROJECTILE_SPEED, state.world);
+            computeShoulderLeadIntercept(
+              d.x,
+              d.y,
+              target,
+              SHOULDER_PROJECTILE_SPEED,
+              state.world,
+              lawNonBossSpeedMult,
+            );
             const projId = state.nextEntityId;
             state.nextEntityId += 1;
             state.projectiles.push({

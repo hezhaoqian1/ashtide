@@ -1922,12 +1922,11 @@ export function maybeTriggerTidebringerChargeInterrupt(
         ? sanitizeFinite(phaseCi.pushbackRoadUnits, 0, 0, 300) * ROAD_TO_WORLD_SCALE
         : 0;
   const pushPx = sanitizeFinite(rawPushPx, 0, 0, maxPushPx);
-  if (pushPx > 0 && Number.isFinite(asher.y)) {
-    const bossHudBottom = hasTidebringerRuleOverride(asher) ? 130 : 108;
-    const safeRadius = sanitizeFinite(asher.radius, 0, 0, 500);
-    const minBossY = Math.max(BOSS_ENGAGE_Y, bossHudBottom + safeRadius);
-    const floorY = Math.min(asher.y, minBossY);
-    asher.y = Math.max(floorY, asher.y - pushPx);
+  if (pushPx > 0) {
+    const minBossY = getBossEngageY(asher);
+    const safeY = Number.isFinite(asher.y) ? asher.y : minBossY;
+    const floorY = Math.min(safeY, minBossY);
+    asher.y = Math.max(floorY, safeY - pushPx);
     onPushback?.(state, asher);
   }
 

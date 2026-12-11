@@ -1938,6 +1938,7 @@ function drawBarricadeStripFast(
   color: number,
   alpha: number,
   clipBounds?: TurretClipBounds,
+  alreadyStyled = false,
 ): boolean {
   const pts = posTable.length >> 1;
   if (
@@ -2038,7 +2039,8 @@ function drawBarricadeStripFast(
     let prevOutX = x0 + nx0 * outerOffsetPx;
     let prevOutY = y0 + ny0 * outerOffsetPx;
     if (useClip) {
-      let styled = false;
+      let styled = alreadyStyled;
+      let drewAny = false;
       for (let i = 1; i < pts; i += 1) {
         const px = cx + posTable[i * 2]! * r;
         const py = cy + posTable[i * 2 + 1]! * r;
@@ -2067,6 +2069,7 @@ function drawBarricadeStripFast(
           )
         ) {
           styled = true;
+          drewAny = true;
         }
         if (
           fillClippedStyledTriangleWebGL(
@@ -2087,15 +2090,18 @@ function drawBarricadeStripFast(
           )
         ) {
           styled = true;
+          drewAny = true;
         }
         prevInX = inX;
         prevInY = inY;
         prevOutX = outX;
         prevOutY = outY;
       }
-      return styled;
+      return drewAny;
     }
-    g.fillStyle(color, alpha);
+    if (!alreadyStyled) {
+      g.fillStyle(color, alpha);
+    }
     for (let i = 1; i < pts; i += 1) {
       const px = cx + posTable[i * 2]! * r;
       const py = cy + posTable[i * 2 + 1]! * r;
@@ -2167,7 +2173,8 @@ function drawBarricadeStripFast(
     let prevInY = y0 + ny0 * innerOffsetPx;
     let prevOutX = x0 + nx0 * outerOffsetPx;
     let prevOutY = y0 + ny0 * outerOffsetPx;
-    let styled = false;
+    let styled = alreadyStyled;
+    let drewAny = false;
     for (let i = 1; i < pts; i += 1) {
       const px = cx + posTable[i * 2]! * r;
       const py = cy + posTable[i * 2 + 1]! * r;
@@ -2198,13 +2205,14 @@ function drawBarricadeStripFast(
         )
       ) {
         styled = true;
+        drewAny = true;
       }
       prevInX = inX;
       prevInY = inY;
       prevOutX = outX;
       prevOutY = outY;
     }
-    return styled;
+    return drewAny;
   }
   const midOff = (innerOffsetPx + outerOffsetPx) * 0.5;
   const width = Math.max(1, Math.abs(outerOffsetPx - innerOffsetPx));
@@ -3809,7 +3817,8 @@ export function drawSlagAegisShieldHitFlash(
   r: number,
   alpha: number,
   clipBounds?: TurretClipBounds,
-): void {
+  alreadyStyled = false,
+): boolean {
   if (
     !Number.isFinite(cx) ||
     !Number.isFinite(cy) ||
@@ -3818,12 +3827,12 @@ export function drawSlagAegisShieldHitFlash(
     !Number.isFinite(alpha) ||
     alpha <= 0.01
   ) {
-    return;
+    return false;
   }
   if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
-    return;
+    return false;
   }
-  drawBarricadeStripFast(
+  return drawBarricadeStripFast(
     g,
     cx,
     cy,
@@ -3835,6 +3844,7 @@ export function drawSlagAegisShieldHitFlash(
     0xfffdf7,
     clamp01(alpha),
     clipBounds,
+    alreadyStyled,
   );
 }
 
@@ -7489,11 +7499,10 @@ export function drawCinderBroodDetailOverlay(
     asher.maxHp !== undefined && Number.isFinite(asher.maxHp) && asher.maxHp > 0
       ? asher.maxHp
       : 0;
-  const hpRatio =
-    maxHpSafe > 0 && asher.hp !== undefined && Number.isFinite(asher.hp)
-      ? clamp01(asher.hp / maxHpSafe)
-      : 1;
-  const imminentRupture = !hasShield && maxHpSafe > 0 && hpRatio <= 0.45;
+  const hpAlive =
+    asher.hp !== undefined && Number.isFinite(asher.hp) && asher.hp > 0;
+  const hpRatio = maxHpSafe > 0 && hpAlive ? clamp01(asher.hp! / maxHpSafe) : 1;
+  const imminentRupture = !hasShield && maxHpSafe > 0 && hpAlive && hpRatio <= 0.45;
   const resolvedPodCount = Number.isFinite(podCount) && Math.trunc(podCount) >= 3 ? 3 : 2;
   const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
   const qBroodFlash = quantizeAshWarderFlash(effFlash);
@@ -7985,7 +7994,8 @@ export function drawCinderBroodShieldHitFlash(
   r: number,
   alpha: number,
   clipBounds?: TurretClipBounds,
-): void {
+  alreadyStyled = false,
+): boolean {
   if (
     !Number.isFinite(cx) ||
     !Number.isFinite(cy) ||
@@ -7994,12 +8004,12 @@ export function drawCinderBroodShieldHitFlash(
     !Number.isFinite(alpha) ||
     alpha <= 0.01
   ) {
-    return;
+    return false;
   }
   if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
-    return;
+    return false;
   }
-  drawBarricadeStripFast(
+  return drawBarricadeStripFast(
     g,
     cx,
     cy,
@@ -8011,6 +8021,7 @@ export function drawCinderBroodShieldHitFlash(
     0xfffdf7,
     clamp01(alpha),
     clipBounds,
+    alreadyStyled,
   );
 }
 
@@ -8075,10 +8086,12 @@ export function drawCinderBroodShieldNonFlashCue(
 }
 
 /**
- * Pure read-only enraged visual state predicate for `#12 kiln-ram`, matching
- * `drawKilnRamDetailOverlay`'s fallback when `enraged` is omitted (`undefined`)
- * on a half-HP snapshot (`hp <= maxHp * 0.5`). Explicit `enraged: false` stays
- * calm; non-`kiln-ram` snapshots return `false`.
+ * Pure read-only enraged visual state predicate for `#12 kiln-ram`, shared across
+ * `drawKilnRamDetailOverlay`, `AshtideScene`, `CanvasRenderer`, and `simAdapter`.
+ * Explicit `enraged: true` returns `true` (preserving bare/explicit snapshots);
+ * explicit `enraged: false` stays calm; when `enraged` is omitted (`undefined`),
+ * falls back to alive half-HP (`0 < hp <= maxHp * 0.5`) so dead (`hp <= 0`) or
+ * non-finite snapshots fail closed to `false`. Non-`kiln-ram` snapshots return `false`.
  */
 export function isKilnRamVisualEnraged(
   asher: Pick<AshlingVisualSnapshot, 'kind' | 'enraged' | 'hp' | 'maxHp'>,
@@ -8094,6 +8107,7 @@ export function isKilnRamVisualEnraged(
       Number.isFinite(asher.hp) &&
       Number.isFinite(asher.maxHp) &&
       asher.maxHp > 0 &&
+      asher.hp > 0 &&
       asher.hp <= asher.maxHp * 0.5)
   );
 }
@@ -8183,15 +8197,7 @@ export function drawKilnRamDetailOverlay(
 
   const safeStride = Number.isFinite(stride) ? stride : 0;
   const cheekSway = clamp(safeStride * 0.08, -r * 0.08, r * 0.08) * 0.5;
-  const isEnraged =
-    asher.enraged === true ||
-    (asher.enraged === undefined &&
-      asher.hp !== undefined &&
-      asher.maxHp !== undefined &&
-      Number.isFinite(asher.hp) &&
-      Number.isFinite(asher.maxHp) &&
-      asher.maxHp > 0 &&
-      asher.hp <= asher.maxHp * 0.5);
+  const isEnraged = isKilnRamVisualEnraged(asher);
   const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
   const preEnrage = isEnraged ? 0 : computeKilnRamPreEnrageRatio(asher);
   const timeSec = Number.isFinite(visualTimeMs) ? visualTimeMs * 0.001 : 0;
@@ -8900,6 +8906,262 @@ export function drawFissionEliteImminentSplitTelegraph(
         midY,
         baseX,
         midY + fgArmH,
+        fgColor,
+        fgAlpha,
+        clipBounds,
+        pass1Styled,
+      )
+    ) {
+      pass1Styled = true;
+    }
+  }
+}
+
+export const BASTION_ELITE_SHIELD_CRACK_RATIO = 0.3;
+export const BASTION_ELITE_SHIELD_CRACK_PULSE_HZ = 1.8;
+export const BASTION_ELITE_SHIELD_CRACK_BACKING_HEX = 0x181014;
+export const BASTION_ELITE_SHIELD_CRACK_STEADY_HEX = SLAG_AEGIS_SHIELD_CRACK_STEADY_HEX;
+export const BASTION_ELITE_SHIELD_CRACK_FLASH_HEX = SLAG_AEGIS_SHIELD_CRACK_FLASH_HEX;
+
+const BASTION_ELITE_SHIELD_CRACK_ANGLE_RAD = (28 * Math.PI) / 180;
+const BASTION_ELITE_SHIELD_CRACK_SIN = Math.sin(BASTION_ELITE_SHIELD_CRACK_ANGLE_RAD);
+const BASTION_ELITE_SHIELD_CRACK_COS = Math.cos(BASTION_ELITE_SHIELD_CRACK_ANGLE_RAD);
+
+export interface BastionEliteShieldCrackSnapshot {
+  readonly kind?: string;
+  readonly eliteAffix?: AshlingEliteAffixId | string;
+  readonly shield: number;
+  readonly maxShield: number;
+  readonly hp?: number;
+  readonly isBoss?: boolean;
+  readonly archetype?: string;
+  readonly isWarden?: boolean;
+}
+
+/**
+ * Pure read-only SSOT predicate for non-`#7` Bastion Elite low-shield fracture telegraph
+ * (`Commit 35BL`): returns `true` iff a living non-Boss / non-Warden unit carrying
+ * `eliteAffix === 'bastion'` (excluding `#7 slag-aegis`, which renders dedicated barricade
+ * fractures via `isSlagAegisShieldCracking`) has `maxShield > 0 && 0 < shield <= maxShield * 0.30`.
+ * Fails closed on missing/non-finite `shield`/`maxShield`/`hp`, `hp <= 0`, `shield <= 0`,
+ * `maxShield <= 0`, non-bastion, `#7 slag-aegis`, or Boss/Warden snapshots.
+ */
+export function isBastionEliteShieldCracking(
+  asher: BastionEliteShieldCrackSnapshot,
+): boolean {
+  if (
+    asher.eliteAffix !== 'bastion' ||
+    asher.kind === 'slag-aegis' ||
+    asher.isBoss === true ||
+    asher.isWarden === true ||
+    asher.archetype === 'warden'
+  ) {
+    return false;
+  }
+  const shield = asher.shield;
+  const maxShield = asher.maxShield;
+  const hp = asher.hp;
+  if (
+    hp === undefined ||
+    !Number.isFinite(hp) ||
+    hp <= 0 ||
+    !Number.isFinite(shield) ||
+    !Number.isFinite(maxShield) ||
+    maxShield <= 0 ||
+    shield <= 0
+  ) {
+    return false;
+  }
+  return shield <= maxShield * BASTION_ELITE_SHIELD_CRACK_RATIO;
+}
+
+/**
+ * Pure zero-GC 2-Pass low-shield Bastion stress-fracture telegraph (`Commit 35BL`) synchronized
+ * across full-detail and `swarm_lod` for non-`#7` `bastion` elites (`E6 scorch-hexer-bastion`,
+ * `E11/E8 ash-dragger-bastion`, etc.):
+ * - Twin symmetric angular inward-biting fracture V-notches anchored on the front Bastion shield
+ *   arc at `±28°` from `+Y` prow, staying strictly inside the `[shieldRadius - 2.3, shieldRadius + 2.3]`
+ *   envelope so `E6 botClear = 29` is 100% preserved with 0.00px 2D SAT overlap against hulls,
+ *   prongs, sight-pip, eyes, crowns, and HP/shield bars across `r = 10..20`.
+ * - Pass-0 (`0x181014` deep obsidian backing, 4 tris) strictly before Pass-1 (`0xd99226 -> 0xfde68a`
+ *   fracture-amber/gold core matching `#7`, 4 tris = 8 tris total <= 10), WCAG `>= 6.0:1` across all
+ *   combat surfaces & Flash tiers, monotonic `1.8 Hz` (`<= 2.2 Hz`) non-negative `0.5 + 0.5*sin`
+ *   pulse, `0 Hz` freeze under `reducedMotion || !flashEnabled || flashIntensity <= 0`, smooth
+ *   `0% -> 1%` Flash ramp, lazy clip-styled via `fillStyledTriFast` (0 `strokePath`, 0 orphan / 0 dup `fillStyle`).
+ */
+export function drawBastionEliteShieldCrackOverlay(
+  g: AshlingVisualGraphicsLike,
+  cx: number,
+  shieldCy: number,
+  shieldRadius: number,
+  r: number,
+  flashEnabled: boolean,
+  flashIntensity: number,
+  timeMs: number,
+  clipBounds?: TurretClipBounds,
+  reducedMotion = false,
+): void {
+  if (
+    !Number.isFinite(cx) ||
+    !Number.isFinite(shieldCy) ||
+    !Number.isFinite(shieldRadius) ||
+    shieldRadius <= 0 ||
+    !Number.isFinite(r) ||
+    r <= 0
+  ) {
+    return;
+  }
+  if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
+    return;
+  }
+
+  const effFlash = resolveEffectiveFlash(flashEnabled, flashIntensity);
+  const safeTimeMs = Number.isFinite(timeMs) ? timeMs : 0;
+  const pulse01 =
+    effFlash > 0 && !reducedMotion
+      ? 0.5 + 0.5 * Math.sin(safeTimeMs * 0.001 * TWO_PI * BASTION_ELITE_SHIELD_CRACK_PULSE_HZ)
+      : 0;
+  const pulseScale = 1 + 0.14 * pulse01 * effFlash;
+  const pDepth = 0.2 * pulse01 * effFlash;
+
+  const fgHalfArc = Math.max(2.6, Math.min(4.0, r * 0.22)) * pulseScale;
+  const bkHalfArc = fgHalfArc + 1.25;
+  const fgDTheta = fgHalfArc / shieldRadius;
+  const bkDTheta = bkHalfArc / shieldRadius;
+
+  const fApexR = Math.max(0.5, shieldRadius - 0.45 - pDepth * 0.5);
+  const fNotchR = shieldRadius + 0.45 - pDepth * 0.2;
+  const fWingR = shieldRadius + 1.5 + pDepth * 0.35;
+
+  const bApexR = Math.max(0.5, fApexR - 0.75);
+  const bNotchR = fNotchR + 0.65;
+  const bWingR = Math.min(shieldRadius + 2.25, fWingR + 0.65);
+
+  const bkInnerAng = BASTION_ELITE_SHIELD_CRACK_ANGLE_RAD - bkDTheta;
+  const bkOuterAng = BASTION_ELITE_SHIELD_CRACK_ANGLE_RAD + bkDTheta;
+  const bSinIn = Math.sin(bkInnerAng);
+  const bCosIn = Math.cos(bkInnerAng);
+  const bSinOut = Math.sin(bkOuterAng);
+  const bCosOut = Math.cos(bkOuterAng);
+
+  if (clipBounds !== undefined) {
+    const maxSpanX = bWingR * Math.max(bSinOut, BASTION_ELITE_SHIELD_CRACK_SIN);
+    const minCrackY =
+      shieldCy + Math.min(bApexR * BASTION_ELITE_SHIELD_CRACK_COS, bWingR * bCosOut);
+    const maxCrackY = shieldCy + bWingR * bCosIn;
+    if (
+      cx + maxSpanX <= clipBounds.minX ||
+      cx - maxSpanX >= clipBounds.maxX ||
+      maxCrackY <= clipBounds.minY ||
+      minCrackY >= clipBounds.maxY
+    ) {
+      return;
+    }
+  }
+
+  const backAlpha = clamp(0.96 + 0.03 * effFlash, 0.96, 0.99);
+  const fgColor =
+    effFlash > 0
+      ? lerpColorHex(
+          BASTION_ELITE_SHIELD_CRACK_STEADY_HEX,
+          BASTION_ELITE_SHIELD_CRACK_FLASH_HEX,
+          effFlash,
+        )
+      : BASTION_ELITE_SHIELD_CRACK_STEADY_HEX;
+  const fgAlpha = clamp(0.96 + (0.02 + 0.02 * pulse01) * effFlash, 0.96, 1);
+
+  // Pass-0: Deep obsidian V-notch backing (strictly before Pass-1, lazy batched fillStyle)
+  let pass0Styled = false;
+  const bApexOffX = BASTION_ELITE_SHIELD_CRACK_SIN * bApexR;
+  const bApexY = shieldCy + BASTION_ELITE_SHIELD_CRACK_COS * bApexR;
+  const bNotchOffX = BASTION_ELITE_SHIELD_CRACK_SIN * bNotchR;
+  const bNotchY = shieldCy + BASTION_ELITE_SHIELD_CRACK_COS * bNotchR;
+  const bWLOffX = bSinIn * bWingR;
+  const bWLY = shieldCy + bCosIn * bWingR;
+  const bWROffX = bSinOut * bWingR;
+  const bWRY = shieldCy + bCosOut * bWingR;
+
+  for (let side = -1; side <= 1; side += 2) {
+    const apexX = cx + side * bApexOffX;
+    const notchX = cx + side * bNotchOffX;
+    if (
+      fillStyledTriFast(
+        g,
+        apexX,
+        bApexY,
+        cx + side * bWLOffX,
+        bWLY,
+        notchX,
+        bNotchY,
+        BASTION_ELITE_SHIELD_CRACK_BACKING_HEX,
+        backAlpha,
+        clipBounds,
+        pass0Styled,
+      )
+    ) {
+      pass0Styled = true;
+    }
+    if (
+      fillStyledTriFast(
+        g,
+        apexX,
+        bApexY,
+        notchX,
+        bNotchY,
+        cx + side * bWROffX,
+        bWRY,
+        BASTION_ELITE_SHIELD_CRACK_BACKING_HEX,
+        backAlpha,
+        clipBounds,
+        pass0Styled,
+      )
+    ) {
+      pass0Styled = true;
+    }
+  }
+
+  // Pass-1: Glowing fracture-amber/gold V-notch core (lazy batched fillStyle)
+  const fgInnerAng = BASTION_ELITE_SHIELD_CRACK_ANGLE_RAD - fgDTheta;
+  const fgOuterAng = BASTION_ELITE_SHIELD_CRACK_ANGLE_RAD + fgDTheta;
+  const fApexOffX = BASTION_ELITE_SHIELD_CRACK_SIN * fApexR;
+  const fApexY = shieldCy + BASTION_ELITE_SHIELD_CRACK_COS * fApexR;
+  const fNotchOffX = BASTION_ELITE_SHIELD_CRACK_SIN * fNotchR;
+  const fNotchY = shieldCy + BASTION_ELITE_SHIELD_CRACK_COS * fNotchR;
+  const fWLOffX = Math.sin(fgInnerAng) * fWingR;
+  const fWLY = shieldCy + Math.cos(fgInnerAng) * fWingR;
+  const fWROffX = Math.sin(fgOuterAng) * fWingR;
+  const fWRY = shieldCy + Math.cos(fgOuterAng) * fWingR;
+
+  let pass1Styled = false;
+  for (let side = -1; side <= 1; side += 2) {
+    const apexX = cx + side * fApexOffX;
+    const notchX = cx + side * fNotchOffX;
+    if (
+      fillStyledTriFast(
+        g,
+        apexX,
+        fApexY,
+        cx + side * fWLOffX,
+        fWLY,
+        notchX,
+        fNotchY,
+        fgColor,
+        fgAlpha,
+        clipBounds,
+        pass1Styled,
+      )
+    ) {
+      pass1Styled = true;
+    }
+    if (
+      fillStyledTriFast(
+        g,
+        apexX,
+        fApexY,
+        notchX,
+        fNotchY,
+        cx + side * fWROffX,
+        fWRY,
         fgColor,
         fgAlpha,
         clipBounds,

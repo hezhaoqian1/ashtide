@@ -564,7 +564,28 @@ export function resolveTidebringerPhaseSummon(
 const ENDLESS_BOSS_START_TIDE = 20;
 const ENDLESS_BOSS_BASE_HP_SCALE = 1.6;
 const ENDLESS_BOSS_GROWTH_PER_TIDE = 1.06;
+const ENDLESS_BOSS_REWARD_GROWTH_PER_TIDE = 1.03;
+const ENDLESS_BOSS_MAX_CONTACT_DAMAGE = 26;
 const ENDLESS_BOSS_MAX_HP_CAP = 1_000_000_000;
+const ENDLESS_BOSS_MAX_REWARD_CAP = 1_000_000;
+
+/**
+ * Computes a Tidebringer's total shield-adjusted Effective HP multiplier across all phases:
+ * `1 + sum_{phase}(clamp(phase.shieldGrantRatio, 0, 2) / max(0.1, 1 - clamp(phase.shieldDamageReduction, 0, 0.9)))`.
+ */
+export function computeTidebringerTotalEhpMultiplier(def: TidebringerDef): number {
+  let mult = 1;
+  for (let i = 0; i < def.phases.length; i += 1) {
+    const phase = def.phases[i]!;
+    const grantRatio = clamp(sanitizeFinite(phase.shieldGrantRatio, 0, 0, 2), 0, 2);
+    if (grantRatio <= 0) {
+      continue;
+    }
+    const shieldDr = clamp(sanitizeFinite(phase.shieldDamageReduction, 0, 0, 0.9), 0, 0.9);
+    mult += grantRatio / Math.max(0.1, 1 - shieldDr);
+  }
+  return mult;
+}
 
 /**
  * Resolves the registered Tidebringer for a Boss tide.
@@ -586,29 +607,33 @@ export function resolveTidebringerForTide(tideNumber: number): TidebringerDef | 
 }
 
 /**
- * Computes monotonic Endless Boss maxHp scaling strictly above T20 Ashencrown (`4500 * 1.6 = 7200`),
- * anchored at `max(def.baseHp, T20.baseHp)` and growing smoothly at `1.06^(tide - 20)` within finite bounds.
+ * Computes EHP-normalized monotonic Endless Boss `maxHp` anchored to T20 Ashencrown's
+ * Total EHP (`7200 * refEhpMult`) growing smoothly at `1.06^(tide - 20)` (`+33.82%` per 5 tides).
+ * Dividing target Total EHP by `computeTidebringerTotalEhpMultiplier(def)` keeps both raw `maxHp`
+ * and shield-adjusted Total EHP strictly monotonic across all T20..T100+ Boss tides without
+ * T25/T45 Ironspine `+75.4%` sawtooth cliffs.
  */
 export function computeEndlessTidebringerMaxHp(def: TidebringerDef, tideNumber: number): number {
   const tide = Math.max(1, Math.trunc(sanitizeFinite(tideNumber, 25, 1, 1_000)));
-  const climaxBaseHp = sanitizeFinite(
-    TIDEBRINGER_BY_TIDE[ENDLESS_BOSS_START_TIDE]?.baseHp ?? 4500,
-    4500,
-    1,
-    ENDLESS_BOSS_MAX_HP_CAP,
+  const refDef = TIDEBRINGER_BY_TIDE[ENDLESS_BOSS_START_TIDE];
+  const refBaseHp = sanitizeFinite(refDef?.baseHp ?? 4500, 4500, 1, ENDLESS_BOSS_MAX_HP_CAP);
+  const refHpScale = sanitizeFinite(
+    getTideHpScale(ENDLESS_BOSS_START_TIDE),
+    ENDLESS_BOSS_BASE_HP_SCALE,
+    0.1,
+    100,
   );
-  const anchorBaseHp = Math.max(
-    sanitizeFinite(def.baseHp, climaxBaseHp, 1, ENDLESS_BOSS_MAX_HP_CAP),
-    climaxBaseHp,
-  );
+  const refMaxHp = refBaseHp * refHpScale;
+  const refEhpMult = refDef !== undefined ? computeTidebringerTotalEhpMultiplier(refDef) : 1;
+  const defEhpMult = Math.max(1, computeTidebringerTotalEhpMultiplier(def));
   const endlessTides = Math.max(0, tide - ENDLESS_BOSS_START_TIDE);
-  const endlessScale =
-    ENDLESS_BOSS_BASE_HP_SCALE * Math.pow(ENDLESS_BOSS_GROWTH_PER_TIDE, endlessTides);
+  const targetTotalEhp =
+    refMaxHp * refEhpMult * Math.pow(ENDLESS_BOSS_GROWTH_PER_TIDE, endlessTides);
   return Math.max(
     1,
     Math.round(
       sanitizeFinite(
-        anchorBaseHp * endlessScale,
+        targetTotalEhp / defEhpMult,
         ENDLESS_BOSS_MAX_HP_CAP,
         1,
         ENDLESS_BOSS_MAX_HP_CAP,
@@ -617,17 +642,72 @@ export function computeEndlessTidebringerMaxHp(def: TidebringerDef, tideNumber: 
   );
 }
 
+/**
+ * Computes monotonic Endless Boss scrap reward anchored to T20 Ashencrown (`220`)
+ * growing smoothly at `1.03^(tide - 20)` so cycled T5/T10/T15 Bosses never drop
+ * below T20's reward (`220 -> 255 -> 296 -> 343 -> 397 -> ...`).
+ */
+export function computeEndlessTidebringerReward(def: TidebringerDef, tideNumber: number): number {
+  const tide = Math.max(1, Math.trunc(sanitizeFinite(tideNumber, 25, 1, 1_000)));
+  const baseReward = Math.trunc(sanitizeFinite(def.reward, 0, 0, ENDLESS_BOSS_MAX_REWARD_CAP));
+  if (tide <= ENDLESS_BOSS_START_TIDE) {
+    return baseReward;
+  }
+  const refReward = sanitizeFinite(
+    TIDEBRINGER_BY_TIDE[ENDLESS_BOSS_START_TIDE]?.reward ?? 220,
+    220,
+    1,
+    ENDLESS_BOSS_MAX_REWARD_CAP,
+  );
+  const endlessTides = tide - ENDLESS_BOSS_START_TIDE;
+  const scaledReward = Math.round(
+    sanitizeFinite(
+      refReward * Math.pow(ENDLESS_BOSS_REWARD_GROWTH_PER_TIDE, endlessTides),
+      ENDLESS_BOSS_MAX_REWARD_CAP,
+      1,
+      ENDLESS_BOSS_MAX_REWARD_CAP,
+    ),
+  );
+  return Math.max(baseReward, scaledReward);
+}
+
+/**
+ * Normalizes Endless Boss `contactDamage` into the T10/T15/T20 balanced band (`<= 26`)
+ * so cycled T25/T45 Ironspine (`35` at T5) avoids a `2.33x` spike over T20 Ashencrown (`15`)
+ * while preserving per-Boss contact identity (`26 / 26 / 24 / 15`).
+ */
+export function computeEndlessTidebringerContactDamage(def: TidebringerDef): number {
+  const baseContact = sanitizeFinite(def.contactDamage, 15, 0, 1_000_000);
+  return Math.min(baseContact, ENDLESS_BOSS_MAX_CONTACT_DAMAGE);
+}
+
 export function makeTidebringerSpec(
   def: TidebringerDef,
   hpScale = 1,
   maxHpOverride?: number,
+  endlessTide?: number,
 ): AsherSpec {
   const safeScale = sanitizeFinite(hpScale, 1, 0.1, 100);
   const phase1 = def.phases[0];
+  const isEndless =
+    endlessTide !== undefined &&
+    Number.isFinite(endlessTide) &&
+    Math.trunc(endlessTide) > ENDLESS_BOSS_START_TIDE;
+  const safeEndlessTide = isEndless
+    ? Math.trunc(sanitizeFinite(endlessTide, 25, 1, 1_000))
+    : 0;
   const maxHp =
     maxHpOverride !== undefined && Number.isFinite(maxHpOverride) && maxHpOverride > 0
       ? Math.max(1, Math.round(sanitizeFinite(maxHpOverride, 1, 1, ENDLESS_BOSS_MAX_HP_CAP)))
-      : Math.max(1, Math.round(def.baseHp * safeScale));
+      : isEndless
+        ? computeEndlessTidebringerMaxHp(def, safeEndlessTide)
+        : Math.max(1, Math.round(def.baseHp * safeScale));
+  const contactDamage = isEndless
+    ? computeEndlessTidebringerContactDamage(def)
+    : def.contactDamage;
+  const reward = isEndless
+    ? computeEndlessTidebringerReward(def, safeEndlessTide)
+    : def.reward;
   const maxShield =
     phase1.shieldGrantRatio > 0 ? Math.round(maxHp * phase1.shieldGrantRatio) : 0;
   const rawRadius = Number((def.bodyRadius * ROAD_TO_WORLD_SCALE).toFixed(4));
@@ -662,8 +742,8 @@ export function makeTidebringerSpec(
     armor: 0,
     speed: phase1.speed,
     radius,
-    contactDamage: def.contactDamage,
-    reward: def.reward,
+    contactDamage,
+    reward,
     isBoss: true,
     formIndex: phase1.phaseIndex,
     tidebringerId: def.id,
@@ -847,6 +927,7 @@ export function makeWardenSpec(tideNumber: number): AsherSpec {
       endlessDef,
       getTideHpScale(tide),
       computeEndlessTidebringerMaxHp(endlessDef, tide),
+      tide,
     );
   }
 

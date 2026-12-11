@@ -714,7 +714,13 @@ export function resolveThrottleRedlineState(
   }
 
   const shakeEnabled = input.shakeEnabled !== undefined ? Boolean(input.shakeEnabled) : true;
-  const shakeIntensity = clamp01(sanitizeFinite(input.shakeIntensity, 1));
+  const rawShakeIntensity = input.shakeIntensity;
+  const shakeIntensity =
+    rawShakeIntensity === undefined
+      ? 1
+      : Number.isFinite(rawShakeIntensity)
+        ? clamp01(rawShakeIntensity)
+        : 0;
   let turretJitterX = 0;
   let turretJitterY = 0;
   if (!reducedMotion && inDangerZone && !overheated && shakeEnabled && shakeIntensity > 0) {

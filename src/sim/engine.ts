@@ -94,6 +94,7 @@ import {
   TURRET_Y,
   clampThrottleTier,
   clearPendingBossArrivalIds,
+  computeFlareSkitterPounceSpeedMult,
   getThrottleTierSpec,
   hasPendingBossArrivalIds,
   isBossPendingPhase1ArrivalSync,
@@ -176,6 +177,7 @@ import type {
 
 export const MAX_BURN_ZONES = 16;
 export {
+  computeFlareSkitterPounceSpeedMult,
   FLARE_SKITTER_POUNCE_BASE_SPEED_MULT,
   FLARE_SKITTER_POUNCE_KB_RESIST_FLOOR,
   FLARE_SKITTER_POUNCE_MIN_Y,
@@ -183,25 +185,6 @@ export {
   isFlareSkitterPounceActive,
   resolveEffectiveKnockbackResist,
 };
-
-/**
- * Progressive red-zone fuse-ignition sprint multiplier for `#10 flare-skitter` (and E3 surge):
- * `1.00×` while `y < 600`, then accelerates smoothly from `1.05×` at `y = 600` to `1.35×` peak at `defenseLineY`.
- */
-export function computeFlareSkitterPounceSpeedMult(
-  asher: Pick<Asher, 'isBoss' | 'selfDestructOnAttack' | 'y'>,
-  defenseLineY: number,
-): number {
-  if (!isFlareSkitterPounceActive(asher)) {
-    return 1;
-  }
-  const span = Math.max(1, defenseLineY - FLARE_SKITTER_POUNCE_MIN_Y);
-  const progress = clamp((asher.y - FLARE_SKITTER_POUNCE_MIN_Y) / span, 0, 1);
-  return (
-    FLARE_SKITTER_POUNCE_BASE_SPEED_MULT +
-    (FLARE_SKITTER_POUNCE_SPEED_MULT - FLARE_SKITTER_POUNCE_BASE_SPEED_MULT) * progress
-  );
-}
 
 const FIRE_COOLDOWN_EPS = 1e-9;
 const MAX_SHOTS_PER_TICK = 4;
@@ -1296,8 +1279,8 @@ function ensurePackedMoverOnlyCache(): void {
       const oCount = collectSortedYBands(
         movingYBandHead,
         movingYBandNext,
-        yBandIdx(yA - maxSumR),
-        yBandIdx(yA + maxSumR),
+        yBandIdx(yA - maxSumR - 1e-9),
+        yBandIdx(yA + maxSumR + 1e-9),
         movingBandInnerScratch,
       );
       for (let obi = 0; obi < oCount; obi += 1) {
@@ -1362,8 +1345,8 @@ function ensureOuterStopMoverCache(roadLeft: number, roadRight: number): void {
       const oCount = collectSortedYBands(
         movingYBandHead,
         movingYBandNext,
-        yBandIdx(yA - maxOReq),
-        yBandIdx(yA + maxOReq),
+        yBandIdx(yA - maxOReq - 1e-9),
+        yBandIdx(yA + maxOReq + 1e-9),
         movingBandInnerScratch,
       );
       for (let obi = 0; obi < oCount; obi += 1) {
@@ -6912,11 +6895,26 @@ function fireTurretVolley(
   );
   const effectiveInRedline = inRedline && !expansionShotModsScratch.suppressRedlineDamageBonus;
   const redlineDamageMult = effectiveInRedline ? 1 + redlineBonus : 1;
+  const coldThreshold = sanitizeFinite(cm.coldBoreColdThreshold, 0, 0, 100);
+  const hotThreshold = sanitizeFinite(cm.coldBoreHotThreshold, 100, 0, 100);
+  const inColdBoreWindow = coldThreshold > 0 && shotHeatPct <= coldThreshold + 1e-6;
   const activeLaw = resolveActiveTidebringerRuleOverride(state);
   const lawHotQualifies =
     state.expansionMods?.hasCryoInversion === true
       ? heatRatioBeforeShot <= redlineMaxRatio + 1e-9
-      : heatRatioBeforeShot >= clamp(sanitizeFinite(activeLaw?.kind === 'redline_brinkmanship' ? activeLaw.heatThresholdRatio : 0.5, 0.5, 0, 1), 0, 1) - 1e-9;
+      : inColdBoreWindow ||
+        heatRatioBeforeShot >=
+          clamp(
+            sanitizeFinite(
+              activeLaw?.kind === 'redline_brinkmanship' ? activeLaw.heatThresholdRatio : 0.5,
+              0.5,
+              0,
+              1,
+            ),
+            0,
+            1,
+          ) -
+            1e-9;
   const lawHotDamageMult =
     activeLaw?.kind === 'redline_brinkmanship' &&
     !turret.overheated &&
@@ -6930,11 +6928,9 @@ function fireTurretVolley(
       ? clamp(sanitizeFinite(activeLaw.heatPerShotMultiplier, 1, 1, 2.5), 1, 2.5)
       : 1;
 
-  const coldThreshold = sanitizeFinite(cm.coldBoreColdThreshold, 0, 0, 100);
-  const hotThreshold = sanitizeFinite(cm.coldBoreHotThreshold, 100, 0, 100);
   let coldBoreDamageMult = 1;
   let projArmorShredBonus = 0;
-  if (coldThreshold > 0 && shotHeatPct <= coldThreshold + 1e-6) {
+  if (inColdBoreWindow) {
     coldBoreDamageMult = sanitizeFinite(cm.coldBoreColdDamageMult, 1, 0, 100);
     projArmorShredBonus = clamp(
       sanitizeFinite(cm.coldBoreColdArmorShredBonus, 0, 0, 1),
@@ -10896,8 +10892,8 @@ function clampStationarySepStep(
   if (stationaryLen > 1) {
     const maxReqS = (sr + statIndexMaxR) * 0.85;
     if (maxReqS > 0) {
-      const bMin = yBandIdx(sy - maxReqS);
-      const bMax = yBandIdx(sy + maxReqS);
+      const bMin = yBandIdx(sy - maxReqS - 1e-9);
+      const bMax = yBandIdx(sy + maxReqS + 1e-9);
       for (let b = bMin; b <= bMax; b += 1) {
         let k = statYBandHead[b]!;
         while (k !== -1) {
@@ -11235,8 +11231,8 @@ function separateStationaryRangedAshers(
               let bClearOfStat = bRoom >= neededDx - 1e-3;
               if (bClearOfStat) {
                 const bMaxStatR = b.radius + statIndexMaxR;
-                const sBMin = yBandIdx(b.y - bMaxStatR);
-                const sBMax = yBandIdx(b.y + bMaxStatR);
+                const sBMin = yBandIdx(b.y - bMaxStatR - 1e-9);
+                const sBMax = yBandIdx(b.y + bMaxStatR + 1e-9);
                 for (let sb = sBMin; sb <= sBMax && bClearOfStat; sb += 1) {
                   let k = statYBandHead[sb]!;
                   while (k !== -1) {
@@ -11270,8 +11266,8 @@ function separateStationaryRangedAshers(
               let aClearOfStat = aRoom >= neededDx - 1e-3;
               if (aClearOfStat) {
                 const aMaxStatR = a.radius + statIndexMaxR;
-                const sBMin = yBandIdx(a.y - aMaxStatR);
-                const sBMax = yBandIdx(a.y + aMaxStatR);
+                const sBMin = yBandIdx(a.y - aMaxStatR - 1e-9);
+                const sBMax = yBandIdx(a.y + aMaxStatR + 1e-9);
                 for (let sb = sBMin; sb <= sBMax && aClearOfStat; sb += 1) {
                   let k = statYBandHead[sb]!;
                   while (k !== -1) {
@@ -11456,8 +11452,8 @@ function computeStationaryPackedBound(
     const rawStatCount = collectSortedYBands(
       statYBandHead,
       statYBandNext,
-      yBandIdx(sy - maxStatBandR),
-      yBandIdx(sy + maxStatBandR),
+      yBandIdx(sy - maxStatBandR - 1e-9),
+      yBandIdx(sy + maxStatBandR + 1e-9),
       cachedOuterStatBandScratch,
     );
     let partStatLen = 0;
@@ -11480,8 +11476,8 @@ function computeStationaryPackedBound(
       cachedOuterBandMCount = collectSortedYBands(
         movingYBandHead,
         movingYBandNext,
-        yBandIdx(sy - (maxMR * 1.8 + 24)),
-        yBandIdx(sy + maxMR * 0.62),
+        yBandIdx(sy - (maxMR * 1.8 + 24) - 1e-9),
+        yBandIdx(sy + maxMR * 0.62 + 1e-9),
         movingBandOuterScratch,
       );
     } else {
@@ -11608,8 +11604,8 @@ function computeStationaryPackedBound(
           const oCount = collectSortedYBands(
             movingYBandHead,
             movingYBandNext,
-            yBandIdx(mY - omMaxR),
-            yBandIdx(mY + omMaxR),
+            yBandIdx(mY - omMaxR - 1e-9),
+            yBandIdx(mY + omMaxR + 1e-9),
             movingBandInnerScratch,
           );
           for (let obi = 0; obi < oCount; obi += 1) {
@@ -12009,8 +12005,8 @@ function computeMoverEffectiveOuterStopX(
       const oCount = collectSortedYBands(
         movingYBandHead,
         movingYBandNext,
-        yBandIdx(mY - maxOReq),
-        yBandIdx(mY + maxOReq),
+        yBandIdx(mY - maxOReq - 1e-9),
+        yBandIdx(mY + maxOReq + 1e-9),
         movingBandInnerScratch,
       );
       for (let obi = 0; obi < oCount; obi += 1) {
@@ -12050,8 +12046,8 @@ function computeMoverEffectiveOuterStopX(
     const sCount = collectSortedYBands(
       statYBandHead,
       statYBandNext,
-      yBandIdx(m.y - maxWReq),
-      yBandIdx(m.y + maxWReq),
+      yBandIdx(m.y - maxWReq - 1e-9),
+      yBandIdx(m.y + maxWReq + 1e-9),
       statBandScratch,
     );
     for (let si = 0; si < sCount; si += 1) {
@@ -12153,8 +12149,8 @@ function computeRailPinnedMoverDirectOverlapRoom(
     const sCount = collectSortedYBands(
       statYBandHead,
       statYBandNext,
-      yBandIdx(u.y - maxWR),
-      yBandIdx(u.y + maxWR),
+      yBandIdx(u.y - maxWR - 1e-9),
+      yBandIdx(u.y + maxWR + 1e-9),
       statBandScratch,
     );
     for (let si = 0; si < sCount; si += 1) {
@@ -12241,8 +12237,8 @@ function tryCompressStationaryChainForBoss(
   const source = stationary[sourceIdx]!;
   let chainLen = 0;
   const srcMaxReq68 = ((source.radius > 0 ? source.radius : 0) + statIndexMaxR) * 0.68;
-  const srcBMin = yBandIdx(source.y - srcMaxReq68);
-  const srcBMax = yBandIdx(source.y + srcMaxReq68);
+  const srcBMin = yBandIdx(source.y - srcMaxReq68 - 1e-9);
+  const srcBMax = yBandIdx(source.y + srcMaxReq68 + 1e-9);
   for (let b = srcBMin; b <= srcBMax; b += 1) {
     let wIdx = statYBandHead[b]!;
     while (wIdx !== -1) {
@@ -12285,8 +12281,8 @@ function tryCompressStationaryChainForBoss(
     head += 1;
     const u = stationary[uIdx]!;
     const uMaxReq68 = ((u.radius > 0 ? u.radius : 0) + statIndexMaxR) * 0.68;
-    const uBMin = yBandIdx(u.y - uMaxReq68);
-    const uBMax = yBandIdx(u.y + uMaxReq68);
+    const uBMin = yBandIdx(u.y - uMaxReq68 - 1e-9);
+    const uBMax = yBandIdx(u.y + uMaxReq68 + 1e-9);
     for (let b = uBMin; b <= uBMax; b += 1) {
       let wIdx = statYBandHead[b]!;
       while (wIdx !== -1) {
@@ -12341,8 +12337,8 @@ function tryCompressStationaryChainForBoss(
                   if (umdx - umReqDx < chainNeed - 1e-4) {
                     const mPushNeed = chainNeed - Math.max(0, umdx - umReqDx);
                     const maxMwReq = ((m.radius > 0 ? m.radius : 0) + statIndexMaxR) * 0.72;
-                    const sBMin = yBandIdx(m.y - maxMwReq);
-                    const sBMax = yBandIdx(m.y + maxMwReq);
+                    const sBMin = yBandIdx(m.y - maxMwReq - 1e-9);
+                    const sBMax = yBandIdx(m.y + maxMwReq + 1e-9);
                     for (let sb = sBMin; sb <= sBMax; sb += 1) {
                       let wIdx = statYBandHead[sb]!;
                       while (wIdx !== -1) {
@@ -12465,8 +12461,8 @@ function tryCompressStationaryChainForBoss(
               const sCount = collectSortedYBands(
                 statYBandHead,
                 statYBandNext,
-                yBandIdx(u.y - maxWR),
-                yBandIdx(u.y + maxWR),
+                yBandIdx(u.y - maxWR - 1e-9),
+                yBandIdx(u.y + maxWR + 1e-9),
                 statBandScratch,
               );
               for (let si = 0; si < sCount; si += 1) {
@@ -12556,8 +12552,8 @@ function tryCompressStationaryChainForBoss(
       const maxMReq =
         ((u.radius > 0 ? u.radius : 0) + movingNonBossMaxR) *
         (sourceDirectOverlap ? 0.60 : 0.72);
-      const mBMin = yBandIdx(u.y - maxMReq);
-      const mBMax = yBandIdx(u.y + maxMReq);
+      const mBMin = yBandIdx(u.y - maxMReq - 1e-9);
+      const mBMax = yBandIdx(u.y + maxMReq + 1e-9);
       for (let mb = mBMin; mb <= mBMax && step > 1e-6; mb += 1) {
         let mi = movingYBandHead[mb]!;
         while (mi !== -1) {
@@ -12636,8 +12632,8 @@ function tryCompressStationaryChainForBoss(
 
     // Clamp against every downstream stationary neighbor at partPackRatio (0.68 normal / 0.62 emergency) or 0.85 (immovable).
     const maxSReq = ((u.radius > 0 ? u.radius : 0) + statIndexMaxR) * 0.85;
-    const sBMin = yBandIdx(u.y - maxSReq);
-    const sBMax = yBandIdx(u.y + maxSReq);
+    const sBMin = yBandIdx(u.y - maxSReq - 1e-9);
+    const sBMax = yBandIdx(u.y + maxSReq + 1e-9);
     for (let sb = sBMin; sb <= sBMax && step > 1e-6; sb += 1) {
       let wIdx = statYBandHead[sb]!;
       while (wIdx !== -1) {
@@ -13032,8 +13028,8 @@ function partStationarySpittersForMovingBosses(
             const maxMReq =
               ((s.radius > 0 ? s.radius : 0) + movingNonBossMaxR) *
               (directOverlap ? 0.60 : 0.78);
-            const mBMin = yBandIdx(s.y - maxMReq);
-            const mBMax = yBandIdx(s.y + maxMReq);
+            const mBMin = yBandIdx(s.y - maxMReq - 1e-9);
+            const mBMax = yBandIdx(s.y + maxMReq + 1e-9);
             for (let mb = mBMin; mb <= mBMax && pushX > 1e-6; mb += 1) {
               let mi = movingYBandHead[mb]!;
               while (mi !== -1) {
@@ -13119,8 +13115,8 @@ function partStationarySpittersForMovingBosses(
           let minPartableRoom = pushX;
           let hasPartableBlocker = false;
           const maxSReq = ((s.radius > 0 ? s.radius : 0) + statIndexMaxR) * 0.85;
-          const sBMin = yBandIdx(s.y - maxSReq);
-          const sBMax = yBandIdx(s.y + maxSReq);
+          const sBMin = yBandIdx(s.y - maxSReq - 1e-9);
+          const sBMax = yBandIdx(s.y + maxSReq + 1e-9);
           for (let sb = sBMin; sb <= sBMax; sb += 1) {
             let k = statYBandHead[sb]!;
             while (k !== -1) {
@@ -13181,8 +13177,8 @@ function partStationarySpittersForMovingBosses(
         // Never let Boss-parting shove a stationary unit through or crushingly into a stationary neighbor
         if (pushX > 1e-6 && stationaryLen > 1) {
           const maxSReq = ((s.radius > 0 ? s.radius : 0) + statIndexMaxR) * 0.85;
-          const sBMin = yBandIdx(s.y - maxSReq);
-          const sBMax = yBandIdx(s.y + maxSReq);
+          const sBMin = yBandIdx(s.y - maxSReq - 1e-9);
+          const sBMax = yBandIdx(s.y + maxSReq + 1e-9);
           for (let sb = sBMin; sb <= sBMax && pushX > 1e-6; sb += 1) {
             let k = statYBandHead[sb]!;
             while (k !== -1) {
@@ -13290,8 +13286,8 @@ function computeStunnedUnitObstacleRoom(
     const clearRatio = directOverlap ? 0.72 : 0.78;
     const maxMReq = (u.radius + movingNonBossMaxR) * clearRatio;
     const maxWallPinApproachY = (u.radius + movingNonBossMaxR) * 1.15;
-    const mBMin = yBandIdx(u.y - maxWallPinApproachY);
-    const mBMax = yBandIdx(u.y + maxMReq);
+    const mBMin = yBandIdx(u.y - maxWallPinApproachY - 1e-9);
+    const mBMax = yBandIdx(u.y + maxMReq + 1e-9);
     for (let mb = mBMin; mb <= mBMax && room > 1e-6; mb += 1) {
       let mi = movingYBandHead[mb]!;
       while (mi !== -1) {
@@ -13350,8 +13346,8 @@ function clampStepAgainstStationaryNeighbors(
     return step > 1e-6 ? step : 0;
   }
   const maxSReq = (u.radius + statIndexMaxR) * 0.85;
-  const sBMin = yBandIdx(u.y - maxSReq);
-  const sBMax = yBandIdx(u.y + maxSReq);
+  const sBMin = yBandIdx(u.y - maxSReq - 1e-9);
+  const sBMax = yBandIdx(u.y + maxSReq + 1e-9);
   for (let sb = sBMin; sb <= sBMax && step > 1e-6; sb += 1) {
     let k = statYBandHead[sb]!;
     while (k !== -1) {
@@ -13413,8 +13409,8 @@ function tryCompressStunnedChainForBoss(
   const source = stationary[sourceIdx]!;
   let chainLen = 0;
   const seedMaxReq = (source.radius + statIndexMaxR) * 0.72;
-  const seedBMin = yBandIdx(source.y - seedMaxReq);
-  const seedBMax = yBandIdx(source.y + seedMaxReq);
+  const seedBMin = yBandIdx(source.y - seedMaxReq - 1e-9);
+  const seedBMax = yBandIdx(source.y + seedMaxReq + 1e-9);
   for (let b = seedBMin; b <= seedBMax; b += 1) {
     let wIdx = statYBandHead[b]!;
     while (wIdx !== -1) {
@@ -13456,8 +13452,8 @@ function tryCompressStunnedChainForBoss(
     head += 1;
     const u = stationary[uIdx]!;
     const uMaxReq = (u.radius + statIndexMaxR) * 0.72;
-    const uBMin = yBandIdx(u.y - uMaxReq);
-    const uBMax = yBandIdx(u.y + uMaxReq);
+    const uBMin = yBandIdx(u.y - uMaxReq - 1e-9);
+    const uBMax = yBandIdx(u.y + uMaxReq + 1e-9);
     for (let b = uBMin; b <= uBMax; b += 1) {
       let wIdx = statYBandHead[b]!;
       while (wIdx !== -1) {
@@ -13976,8 +13972,8 @@ function shuntStunnedStationaryForMovingBosses(
 
       if (nudgeStep > 1e-6 && stationaryLen > 0) {
         const maxSReq = (tb.radius + statIndexMaxR) * 0.85;
-        const sBMin = yBandIdx(clampedTbY - maxSReq);
-        const sBMax = yBandIdx(clampedTbY + maxSReq);
+        const sBMin = yBandIdx(clampedTbY - maxSReq - 1e-9);
+        const sBMax = yBandIdx(clampedTbY + maxSReq + 1e-9);
         for (let sb = sBMin; sb <= sBMax && nudgeStep > 1e-6; sb += 1) {
           let k = statYBandHead[sb]!;
           while (k !== -1) {
@@ -14007,8 +14003,8 @@ function shuntStunnedStationaryForMovingBosses(
 
       if (nudgeStep > 1e-6 && movingNonBossCount > 0) {
         const maxMReq = (tb.radius + movingNonBossMaxR) * 0.72;
-        const mBMin = yBandIdx(clampedTbY - maxMReq);
-        const mBMax = yBandIdx(clampedTbY + maxMReq);
+        const mBMin = yBandIdx(clampedTbY - maxMReq - 1e-9);
+        const mBMax = yBandIdx(clampedTbY + maxMReq + 1e-9);
         for (let mb = mBMin; mb <= mBMax && nudgeStep > 1e-6; mb += 1) {
           let mi = movingYBandHead[mb]!;
           while (mi !== -1) {
@@ -14227,8 +14223,8 @@ function tryShiftStationaryChain(
     // Collect colliding partable stationary neighbors into chain in strictly ascending wIdx order;
     // clamp strictly before immovable ones so avail shrinkage & BFS order match baseline bit-identically.
     const maxStatR = (u.radius > 0 ? u.radius : 0) + statIndexMaxR;
-    const sBMin = yBandIdx(u.y - maxStatR);
-    const sBMax = yBandIdx(u.y + maxStatR);
+    const sBMin = yBandIdx(u.y - maxStatR - 1e-9);
+    const sBMax = yBandIdx(u.y + maxStatR + 1e-9);
     const sCount = collectSortedYBands(
       statYBandHead,
       statYBandNext,
@@ -14336,8 +14332,8 @@ function partStationarySpittersForPocketedMovers(
     const sCount = collectSortedYBands(
       statYBandHead,
       statYBandNext,
-      yBandIdx(a.y - maxUMinDist * 0.25),
-      yBandIdx(a.y + maxUMinDist * 0.88),
+      yBandIdx(a.y - maxUMinDist * 0.25 - 1e-9),
+      yBandIdx(a.y + maxUMinDist * 0.88 + 1e-9),
       statBandScratch,
     );
     for (let si = 0; si < sCount; si += 1) {
@@ -14573,8 +14569,8 @@ function partPocketPinchedSpitters(
     let nearR = -1;
     let nearLX = -Infinity;
     let nearRX = Infinity;
-    const bMin = yBandIdx(ay);
-    const bMax = yBandIdx(ay + maxDy);
+    const bMin = yBandIdx(ay - 1e-9);
+    const bMax = yBandIdx(ay + maxDy + 1e-9);
     for (let b = bMin; b <= bMax; b += 1) {
       let sIdx = statYBandHead[b]!;
       while (sIdx !== -1) {
@@ -14728,8 +14724,8 @@ function rollbackStationaryShiftsForEquatorMoversSoA(
       ? collectSortedYBands(
           movingYBandHead,
           movingYBandNext,
-          yBandIdx(statMinY - maxNonBossBandY),
-          yBandIdx(statMaxY + maxNonBossBandY),
+          yBandIdx(statMinY - maxNonBossBandY - 1e-9),
+          yBandIdx(statMaxY + maxNonBossBandY + 1e-9),
           movingBandOuterScratch,
         )
       : 0;
@@ -14746,8 +14742,8 @@ function rollbackStationaryShiftsForEquatorMoversSoA(
       const bandY = 0.705 * (ar + statMaxR);
       if (ay + bandY < statMinY || ay - bandY > statMaxY) continue;
       const ax = mXScratch[mIdx]!;
-      const bMin = yBandIdx(ay - bandY);
-      const bMax = yBandIdx(ay + bandY);
+      const bMin = yBandIdx(ay - bandY - 1e-9);
+      const bMax = yBandIdx(ay + bandY + 1e-9);
       for (let b = bMin; b <= bMax; b += 1) {
         let sIdx = statYBandHead[b]!;
         while (sIdx !== -1) {
@@ -14810,8 +14806,8 @@ function rollbackStationaryShiftsForEquatorMoversSoA(
       let eqR = -1;
       let eqLX = -Infinity;
       let eqRX = Infinity;
-      const bMin = yBandIdx(ay - bandY);
-      const bMax = yBandIdx(ay + bandY);
+      const bMin = yBandIdx(ay - bandY - 1e-9);
+      const bMax = yBandIdx(ay + bandY + 1e-9);
       for (let b = bMin; b <= bMax; b += 1) {
         let sIdx = statYBandHead[b]!;
         while (sIdx !== -1) {
@@ -14954,8 +14950,8 @@ function rollbackStationaryShiftsForEquatorMoversSoA(
         const vy = statYScratch[vIdx]!;
         const vr = statRScratch[vIdx]!;
         const maxSpanR = vr + statMaxR;
-        const bMin = yBandIdx(vy - maxSpanR);
-        const bMax = yBandIdx(vy + maxSpanR);
+        const bMin = yBandIdx(vy - maxSpanR - 1e-9);
+        const bMax = yBandIdx(vy + maxSpanR + 1e-9);
         for (let b = bMin; b <= bMax; b += 1) {
           let wIdx = statYBandHead[b]!;
           while (wIdx !== -1) {
@@ -15001,8 +14997,8 @@ function rollbackStationaryShiftsForEquatorMoversSoA(
       const uy = statYScratch[uIdx]!;
       const ur = statRScratch[uIdx]!;
       const maxSpanR = ur + statMaxR;
-      const bMin = yBandIdx(uy - maxSpanR);
-      const bMax = yBandIdx(uy + maxSpanR);
+      const bMin = yBandIdx(uy - maxSpanR - 1e-9);
+      const bMax = yBandIdx(uy + maxSpanR + 1e-9);
       let fullyReverted = false;
       for (let b = bMin; b <= bMax && !fullyReverted; b += 1) {
         let vIdx = statYBandHead[b]!;
@@ -15329,8 +15325,8 @@ function precomputeStationaryClusters(
         const candCount = collectSortedYBands(
           statYBandHead,
           statYBandNext,
-          yBandIdx(u.y - maxCandidateDy),
-          yBandIdx(u.y + maxCandidateDy),
+          yBandIdx(u.y - maxCandidateDy - 1e-9),
+          yBandIdx(u.y + maxCandidateDy + 1e-9),
           statBandScratch,
         );
         for (let ci = 0; ci < candCount; ci += 1) {
@@ -20636,7 +20632,13 @@ export function stepSim(
           state.ashers.length > 0 ? collectActiveAuraEmitters(state) : false;
         beginDeferredKillVentPhase();
         try {
-          stepDeployablesExpansion(state, input, events, DEFAULT_EXPANSION_CALLBACKS);
+          stepDeployablesExpansion(
+            state,
+            input,
+            events,
+            DEFAULT_EXPANSION_CALLBACKS,
+            resolveLawNonBossSpeedMult(state),
+          );
         } finally {
           releaseActiveAuraEmitters(acquiredDeployableAuras);
         }

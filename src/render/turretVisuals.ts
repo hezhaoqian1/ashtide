@@ -6,6 +6,7 @@ export const TURRET_VISUALS_ASPHALT_HEX = 0x25282f;
 
 export type ReturningBladePhase = 'outbound' | 'hover' | 'return';
 export type DeliveryProjectilePassMode = 'both' | 'backing' | 'foreground';
+export type BurnZonePassMode = 'both' | 'backing' | 'foreground';
 
 /**
  * Minimal framework-light graphics surface structurally compatible with Phaser Graphics.
@@ -2272,6 +2273,11 @@ export function drawDeliveryProjectile(
  * Renders cinderlob's persistent ground scorch/burn zone with dark charred base,
  * WCAG-safe pulsing ember rim (>= 3.0:1 over #25282f, monotonic 0% <= 50% <= 100%),
  * and deterministic rising ember flecks — strictly zero arc/circle calls.
+ *
+ * `passMode` (`'both' | 'backing' | 'foreground'`, default `'both'`) enforces strict
+ * 2-Pass ordering (all dark crater bases, vein recesses, and rim backings strictly before
+ * any bright inner ember ring, glowing slag veins, outer/inner ember rims, sparks, or flecks)
+ * and lets multi-zone callers draw all zone backings before all zone foregrounds.
  */
 export function drawBurnZone(
   g: GraphicsLike,
@@ -2281,6 +2287,7 @@ export function drawBurnZone(
   timeMs: number,
   clipBounds?: TurretClipBounds,
   reducedMotion = false,
+  passMode: BurnZonePassMode = 'both',
 ): void {
   const x = finiteOr(zone.x, 0);
   const y = finiteOr(zone.y, 0);
@@ -2322,6 +2329,11 @@ export function drawBurnZone(
     activeClipEnabled = false;
   }
 
+  const prevPendingStyleActive = pendingStyleActive;
+  const prevPendingStyleColor = pendingStyleColor;
+  const prevPendingStyleAlpha = pendingStyleAlpha;
+  pendingStyleActive = false;
+
   try {
     const tone = fillBurnZoneVisualTone(
       burnZoneToneScratch,
@@ -2336,71 +2348,118 @@ export function drawBurnZone(
       return;
     }
 
+    const drawBacking = passMode !== 'foreground';
+    const drawForeground = passMode !== 'backing';
+
     const timeSec = reducedMotion ? 0 : finiteOr(timeMs, 0) * 0.001;
     const effFlash = effectiveFlash(flashVisible, flashIntensity);
+    const seedBase = x * 0.013 + y * 0.007;
+    const craterRot = (x * 0.017 + y * 0.011) % TWO_PI;
+
+    const maxVeinW = radius * 0.62;
+    const outerRimW = Math.min(3.2, radius * 0.45);
+    const outerBackW = Math.min(outerRimW + GROUND_CUE_BACKING_PAD_PX, radius * 0.72);
+    const outerRimR = Math.max(outerBackW * 0.5, radius - outerBackW * 0.5);
+    const innerRimW = Math.min(1.6, radius * 0.24);
+    const innerBackW = Math.min(innerRimW + GROUND_CUE_BACKING_PAD_PX, radius * 0.48);
+    const innerRimR = Math.min(radius * 0.86, Math.max(innerBackW * 0.5, radius - innerBackW * 0.5));
+
+    // Pass 1 (strict dark backing): crater char disks -> outer rim dark backing -> 4 slag vein dark recesses -> inner rim dark backing
+    if (drawBacking) {
+      // 1A. Dark charred scorch crater base (pure precomputed polygon triangle fan)
+      setPendingFillStyle(BURN_CHAR_OUTER, 0.56 * tone.fade);
+      fillPolyDisk(g, x, y, radius, UNIT_CIRCLE_16);
+      setPendingFillStyle(BURN_CHAR_INNER, 0.44 * tone.fade);
+      fillPolyDisk(g, x, y, radius * 0.72, UNIT_CIRCLE_12);
+
+      // 1B. Outer jagged ember rim 0x0d1015 dark backing ring
+      setPendingFillStyle(GROUND_CUE_BACKING_COLOR, GROUND_CUE_BACKING_ALPHA * tone.fade);
+      fillPolyRing(g, x, y, outerRimR, outerBackW, BURN_JAGGED_RING_16);
+
+      // 1C. Batched dark scorched fracture recess backing for all 4 kinked 2-segment slag veins
+      const recessAlpha = 0.86 * tone.fade;
+      if (recessAlpha > 0) {
+        setPendingFillStyle(BURN_CHAR_OUTER, recessAlpha);
+      }
+      for (let v = 0; v < BURN_ZONE_SLAG_VEIN_COUNT; v += 1) {
+        const off = v * 7;
+        const baseAngle = craterRot + BURN_SLAG_VEIN_TABLE[off]!;
+        const r0 = radius * BURN_SLAG_VEIN_TABLE[off + 1]!;
+        const r1 = radius * BURN_SLAG_VEIN_TABLE[off + 2]!;
+        const a1 = baseAngle + BURN_SLAG_VEIN_TABLE[off + 3]!;
+        const r2 = radius * BURN_SLAG_VEIN_TABLE[off + 4]!;
+        const a2 = baseAngle + BURN_SLAG_VEIN_TABLE[off + 5]!;
+        const coreW = Math.min(BURN_SLAG_VEIN_TABLE[off + 6]!, maxVeinW * 0.72);
+        const recessW1 = Math.min(coreW + 2.2, maxVeinW);
+        const recessW2 = Math.min(coreW + 1.8, maxVeinW);
+
+        const p0x = x + Math.cos(baseAngle) * r0;
+        const p0y = y + Math.sin(baseAngle) * r0;
+        const p1x = x + Math.cos(a1) * r1;
+        const p1y = y + Math.sin(a1) * r1;
+        const p2x = x + Math.cos(a2) * r2;
+        const p2y = y + Math.sin(a2) * r2;
+
+        BURN_SLAG_VEIN_SCRATCH[off] = p0x;
+        BURN_SLAG_VEIN_SCRATCH[off + 1] = p0y;
+        BURN_SLAG_VEIN_SCRATCH[off + 2] = p1x;
+        BURN_SLAG_VEIN_SCRATCH[off + 3] = p1y;
+        BURN_SLAG_VEIN_SCRATCH[off + 4] = p2x;
+        BURN_SLAG_VEIN_SCRATCH[off + 5] = p2y;
+        BURN_SLAG_VEIN_SCRATCH[off + 6] = coreW;
+
+        if (recessAlpha > 0) {
+          fillThickLineStyled(g, p0x, p0y, p1x, p1y, recessW1);
+          fillThickLineStyled(g, p1x, p1y, p2x, p2y, recessW2);
+        }
+      }
+
+      // 1D. Inner jagged ember rim 0x0d1015 dark backing ring
+      setPendingFillStyle(GROUND_CUE_BACKING_COLOR, GROUND_CUE_BACKING_ALPHA * tone.fade);
+      fillPolyRing(g, x, y, innerRimR, innerBackW, BURN_JAGGED_RING_16, 2);
+    }
+
+    if (!drawForeground) {
+      return;
+    }
+
+    // Pass 2 (strict bright foreground): inner molten ring -> slag vein cores/tips -> outer/inner ember rims -> sparks -> rising flecks
     const pulse01 =
       effFlash > 0 && !reducedMotion
         ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * BURN_ZONE_PULSE_HZ)
         : 0;
-    const seedBase = x * 0.013 + y * 0.007;
-    const craterRot = (x * 0.017 + y * 0.011) % TWO_PI;
-
-    // 1. Dark charred scorch crater base (pure precomputed polygon triangle fan)
-    g.fillStyle(BURN_CHAR_OUTER, 0.56 * tone.fade);
-    fillPolyDisk(g, x, y, radius, UNIT_CIRCLE_16);
-    g.fillStyle(BURN_CHAR_INNER, 0.44 * tone.fade);
-    fillPolyDisk(g, x, y, radius * 0.72, UNIT_CIRCLE_12);
 
     // 2. Soft warm molten-ember inner ring (r * 0.56, monotonic <= 0.14 Flash-OFF / <= 0.24 Flash-ON)
     const innerRingAlpha = clamp((0.14 + (0.06 + 0.04 * pulse01) * effFlash) * tone.fade, 0, 0.24);
     const innerRingW = Math.min(Math.max(2.4, radius * 0.085), radius * 0.44);
-    g.fillStyle(tone.rimColor, innerRingAlpha);
+    setPendingFillStyle(tone.rimColor, innerRingAlpha);
     fillPolyRing(g, x, y, radius * 0.56, innerRingW, UNIT_CIRCLE_16);
 
-    // 3. Four staggered asymmetric kinked 2-segment slag fracture veins (r * 0.15..0.68, strict 2-Pass with batched fillStyle)
-    const recessAlpha = 0.86 * tone.fade;
+    // 3. Batched glowing molten ember slag fracture vein inner cores & outer tips
     const veinCoreAlpha = tone.rimAlpha * 0.92;
     const veinTipAlpha = tone.rimAlpha * 0.86;
-    const maxVeinW = radius * 0.62;
-    // Pass 1: Batched dark scorched fracture recess backing (all 8 segments strictly before any bright core)
-    if (recessAlpha > 0) {
-      g.fillStyle(BURN_CHAR_OUTER, recessAlpha);
-    }
-    for (let v = 0; v < BURN_ZONE_SLAG_VEIN_COUNT; v += 1) {
-      const off = v * 7;
-      const baseAngle = craterRot + BURN_SLAG_VEIN_TABLE[off]!;
-      const r0 = radius * BURN_SLAG_VEIN_TABLE[off + 1]!;
-      const r1 = radius * BURN_SLAG_VEIN_TABLE[off + 2]!;
-      const a1 = baseAngle + BURN_SLAG_VEIN_TABLE[off + 3]!;
-      const r2 = radius * BURN_SLAG_VEIN_TABLE[off + 4]!;
-      const a2 = baseAngle + BURN_SLAG_VEIN_TABLE[off + 5]!;
-      const coreW = Math.min(BURN_SLAG_VEIN_TABLE[off + 6]!, maxVeinW * 0.72);
-      const recessW1 = Math.min(coreW + 2.2, maxVeinW);
-      const recessW2 = Math.min(coreW + 1.8, maxVeinW);
+    if (!drawBacking && (veinCoreAlpha > 0 || veinTipAlpha > 0)) {
+      for (let v = 0; v < BURN_ZONE_SLAG_VEIN_COUNT; v += 1) {
+        const off = v * 7;
+        const baseAngle = craterRot + BURN_SLAG_VEIN_TABLE[off]!;
+        const r0 = radius * BURN_SLAG_VEIN_TABLE[off + 1]!;
+        const r1 = radius * BURN_SLAG_VEIN_TABLE[off + 2]!;
+        const a1 = baseAngle + BURN_SLAG_VEIN_TABLE[off + 3]!;
+        const r2 = radius * BURN_SLAG_VEIN_TABLE[off + 4]!;
+        const a2 = baseAngle + BURN_SLAG_VEIN_TABLE[off + 5]!;
+        const coreW = Math.min(BURN_SLAG_VEIN_TABLE[off + 6]!, maxVeinW * 0.72);
 
-      const p0x = x + Math.cos(baseAngle) * r0;
-      const p0y = y + Math.sin(baseAngle) * r0;
-      const p1x = x + Math.cos(a1) * r1;
-      const p1y = y + Math.sin(a1) * r1;
-      const p2x = x + Math.cos(a2) * r2;
-      const p2y = y + Math.sin(a2) * r2;
-
-      BURN_SLAG_VEIN_SCRATCH[off] = p0x;
-      BURN_SLAG_VEIN_SCRATCH[off + 1] = p0y;
-      BURN_SLAG_VEIN_SCRATCH[off + 2] = p1x;
-      BURN_SLAG_VEIN_SCRATCH[off + 3] = p1y;
-      BURN_SLAG_VEIN_SCRATCH[off + 4] = p2x;
-      BURN_SLAG_VEIN_SCRATCH[off + 5] = p2y;
-      BURN_SLAG_VEIN_SCRATCH[off + 6] = coreW;
-
-      if (recessAlpha > 0) {
-        fillThickLineStyled(g, p0x, p0y, p1x, p1y, recessW1);
-        fillThickLineStyled(g, p1x, p1y, p2x, p2y, recessW2);
+        BURN_SLAG_VEIN_SCRATCH[off] = x + Math.cos(baseAngle) * r0;
+        BURN_SLAG_VEIN_SCRATCH[off + 1] = y + Math.sin(baseAngle) * r0;
+        BURN_SLAG_VEIN_SCRATCH[off + 2] = x + Math.cos(a1) * r1;
+        BURN_SLAG_VEIN_SCRATCH[off + 3] = y + Math.sin(a1) * r1;
+        BURN_SLAG_VEIN_SCRATCH[off + 4] = x + Math.cos(a2) * r2;
+        BURN_SLAG_VEIN_SCRATCH[off + 5] = y + Math.sin(a2) * r2;
+        BURN_SLAG_VEIN_SCRATCH[off + 6] = coreW;
       }
     }
-    // Pass 2: Batched glowing molten ember inner cores & outer tips
     if (veinCoreAlpha > 0) {
-      g.fillStyle(tone.rimColor, veinCoreAlpha);
+      setPendingFillStyle(tone.rimColor, veinCoreAlpha);
       for (let v = 0; v < BURN_ZONE_SLAG_VEIN_COUNT; v += 1) {
         const off = v * 7;
         fillThickLineStyled(
@@ -2414,7 +2473,7 @@ export function drawBurnZone(
       }
     }
     if (veinTipAlpha > 0) {
-      g.fillStyle(tone.fleckColor, veinTipAlpha);
+      setPendingFillStyle(tone.fleckColor, veinTipAlpha);
       for (let v = 0; v < BURN_ZONE_SLAG_VEIN_COUNT; v += 1) {
         const off = v * 7;
         fillThickLineStyled(
@@ -2428,23 +2487,10 @@ export function drawBurnZone(
       }
     }
 
-    // 4. Pulsing jagged WCAG-safe outer ember rim (bounded strictly inside radius for all radius > 0) + crackling inner ember highlights
-    const outerRimW = Math.min(3.2, radius * 0.45);
-    const outerBackW = Math.min(outerRimW + GROUND_CUE_BACKING_PAD_PX, radius * 0.72);
-    const outerRimR = Math.max(outerBackW * 0.5, radius - outerBackW * 0.5);
-    const innerRimW = Math.min(1.6, radius * 0.24);
-    const innerBackW = Math.min(innerRimW + GROUND_CUE_BACKING_PAD_PX, radius * 0.48);
-    const innerRimR = Math.min(radius * 0.86, Math.max(innerBackW * 0.5, radius - innerBackW * 0.5));
-
-    // Pass 1: Batched 0x0d1015 dark backing rings strictly underneath outer & inner ember rims
-    g.fillStyle(GROUND_CUE_BACKING_COLOR, GROUND_CUE_BACKING_ALPHA * tone.fade);
-    fillPolyRing(g, x, y, outerRimR, outerBackW, BURN_JAGGED_RING_16);
-    fillPolyRing(g, x, y, innerRimR, innerBackW, BURN_JAGGED_RING_16, 2);
-
-    // Pass 2: Foreground outer & inner ember rims
-    g.fillStyle(tone.rimColor, tone.rimAlpha);
+    // 4. Foreground pulsing jagged WCAG-safe outer ember rim + crackling inner ember highlights
+    setPendingFillStyle(tone.rimColor, tone.rimAlpha);
     fillPolyRing(g, x, y, outerRimR, outerRimW, BURN_JAGGED_RING_16);
-    g.fillStyle(tone.fleckColor, tone.rimAlpha * 0.84);
+    setPendingFillStyle(tone.fleckColor, tone.rimAlpha * 0.84);
     fillPolyRing(g, x, y, innerRimR, innerRimW, BURN_JAGGED_RING_16, 2);
 
     // 5. Five tiny orbiting/flickering ember sparks (< 2.0 Hz flicker, Flash-OFF steady, WCAG >= 3.0:1)
@@ -2471,7 +2517,7 @@ export function drawBurnZone(
       const sx = x + Math.cos(orbAngle) * orbR;
       const sy = y + Math.sin(orbAngle) * orbR * 0.88;
 
-      g.fillStyle(tone.fleckColor, sparkAlpha);
+      setPendingFillStyle(tone.fleckColor, sparkAlpha);
       fillQuad(
         g,
         sx,
@@ -2510,7 +2556,7 @@ export function drawBurnZone(
       );
       const fleckAlpha = tone.fleckAlpha * (0.92 + 0.08 * env);
 
-      g.fillStyle(tone.fleckColor, fleckAlpha);
+      setPendingFillStyle(tone.fleckColor, fleckAlpha);
       emitTriangle(
         g,
         fx,
@@ -2522,6 +2568,9 @@ export function drawBurnZone(
       );
     }
   } finally {
+    pendingStyleActive = prevPendingStyleActive;
+    pendingStyleColor = prevPendingStyleColor;
+    pendingStyleAlpha = prevPendingStyleAlpha;
     activeClipEnabled = prevClipEnabled;
     activeClipMinX = prevClipMinX;
     activeClipMaxX = prevClipMaxX;
