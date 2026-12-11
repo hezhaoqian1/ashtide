@@ -291,7 +291,7 @@ export function drawArmoryUnlockPulse(
     !Number.isFinite(progress01) || progress01 < 0 || progress01 >= 1 ||
     !Number.isFinite(rect.x) || !Number.isFinite(rect.y) || !Number.isFinite(rect.w) || !Number.isFinite(rect.h) ||
     !Number.isFinite(rect.x + rect.w) || !Number.isFinite(rect.y + rect.h) ||
-    !(rect.w > 0) || !(rect.h > 0)
+    !(rect.w > 0) || !(rect.h > 0) || !(rect.w * 0.5 > 0) || !(rect.h * 0.5 > 0)
   ) {
     return;
   }

@@ -2846,4 +2846,24 @@ describe('Retro audit regressions (P1-3, P2-4, P2-5)', () => {
       }
     }
   });
+
+  it('[Wave-23 P2] drawArmoryUnlockPulse suppresses orphan outer halo when subnormal w/h yields zero primary border thickness', () => {
+    const subnormalRects: readonly [string, Rect][] = [
+      ['subnormal w', { x: 0, y: 0, w: Number.MIN_VALUE, h: 40 }],
+      ['subnormal h', { x: 0, y: 0, w: 40, h: Number.MIN_VALUE }],
+      ['both subnormal', { x: 0, y: 0, w: Number.MIN_VALUE, h: Number.MIN_VALUE }],
+    ];
+    for (const [label, rect] of subnormalRects) {
+      const rec = createStrictRecorder();
+      drawArmoryUnlockPulse(rec.g, rect, 0.25, true, 1);
+      expect(rec.getNonFiniteArgs(), `${label}: 0 non-finite`).toBe(0);
+      expect(rec.getTotalCalls(), `${label}: 0 draw calls (no orphan halo)`).toBe(0);
+    }
+
+    // Control: normal finite rect with flashEnabled=true, flashIntensity=1 still emits primary rim + outer halo
+    const controlRec = createStrictRecorder();
+    drawArmoryUnlockPulse(controlRec.g, { x: 0, y: 0, w: 40, h: 40 }, 0.25, true, 1);
+    expect(controlRec.getNonFiniteArgs()).toBe(0);
+    expect(controlRec.rects.length).toBe(8);
+  });
 });
