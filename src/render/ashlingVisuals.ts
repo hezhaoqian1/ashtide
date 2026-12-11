@@ -3871,7 +3871,7 @@ export function drawScorchHexerDetailOverlay(
   if (approach > 0) {
     const approachPulse =
       effFlash > 0 && !reducedMotion
-        ? Math.sin(timeSec * TWO_PI * SCORCH_HEXER_APPROACH_PULSE_HZ)
+        ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * SCORCH_HEXER_APPROACH_PULSE_HZ)
         : 0;
     const pipPulseScale = 1 + 0.06 * approachPulse * effFlash;
     pipY = cy + r * (1.28 + 0.12 * (1 - approach));
