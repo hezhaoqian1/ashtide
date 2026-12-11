@@ -856,7 +856,7 @@ export class PhaserDamageNumberRenderer {
     }
     fillThickSegment(g, ox - c1, oy - s1, ox + c1, oy + s1, 2.8, COLOR_CRIT_GOLD, slashAlpha * 0.85);
     fillThickSegment(g, ox - c2, oy - s2, ox + c2, oy + s2, 2.4, COLOR_CRIT_ACCENT, slashAlpha * 0.82);
-    const safeFlash = clamp01(flashIntensity);
+    const safeFlash = Number.isFinite(flashIntensity) ? clamp01(flashIntensity) : 0;
     if (safeFlash > 0) {
       const coreAlpha = slashAlpha * safeFlash;
       fillThickSegment(
@@ -1375,7 +1375,7 @@ export class PhaserDamageNumberRenderer {
     }
     this.pendingExternalBrightCdMs = 0;
 
-    const safeFlashIntensity = clamp01(finiteOr(flashIntensity, 1));
+    const safeFlashIntensity = Number.isFinite(flashIntensity) ? clamp01(flashIntensity) : 0;
     this.baseGfx.clear();
     this.critGfx.clear();
 
