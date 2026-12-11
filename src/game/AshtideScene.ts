@@ -721,6 +721,8 @@ const BOSS_CORRIDOR_DAMAGE_MAX_Y = 584;
 const AUDIO_PILL = { x: TOUCH_AUDIO_PILL_LEFT_X, y: 917, w: 42, h: 32 } as const;
 const SHAKE_PILL = { x: 439, y: 917, w: 42, h: 32 } as const;
 const FLASH_PILL = { x: 488, y: 917, w: 42, h: 32 } as const;
+// Dims non-interactive left/center bottom combat controls while keeping >= 8px clear of AUDIO_PILL.x
+const MODAL_BOTTOM_COMBAT_VEIL_WIDTH = AUDIO_PILL.x - 8;
 const BOTTOM_BAR_A11Y_PILLS: readonly TouchRect[] = Object.freeze([
   AUDIO_PILL,
   SHAKE_PILL,
@@ -45078,6 +45080,15 @@ export class AshtideScene extends Phaser.Scene {
     }
   }
 
+  private drawModalBottomCombatVeil(g: Phaser.GameObjects.Graphics, alphaScale = 1): void {
+    const veilAlpha = 0.84 * clamp(Number.isFinite(alphaScale) ? alphaScale : 1, 0, 1);
+    if (veilAlpha <= 0.001) {
+      return;
+    }
+    g.fillStyle(0x07090d, veilAlpha);
+    g.fillRect(0, BOTTOM_BAR_TOP_Y, MODAL_BOTTOM_COMBAT_VEIL_WIDTH, WORLD_HEIGHT - BOTTOM_BAR_TOP_Y);
+  }
+
   private renderEndOverlay(
     g: Phaser.GameObjects.Graphics,
     precomputedView?: RunSettlementViewState | null,
@@ -45115,6 +45126,7 @@ export class AshtideScene extends Phaser.Scene {
     // Pure zero-earcut fillRect + drawRectTrimFast Settlement veil, optional Climax dawn glow + crest, card, milestone extras, and CTA buttons
     g.fillStyle(0x07090d, 0.78 * fadeAlpha);
     g.fillRect(0, 0, WORLD_WIDTH, BOTTOM_BAR_TOP_Y);
+    this.drawModalBottomCombatVeil(g, fadeAlpha);
 
     if (showClimaxSettlementVisuals && outroSnap.active && outroSnap.isClimax) {
       drawClimaxTideRecede(g, outroSnap, climaxA11y);
@@ -47200,6 +47212,7 @@ export class AshtideScene extends Phaser.Scene {
       g.fillStyle(0x07090d, 0.88);
       g.fillRect(0, 0, WORLD_WIDTH, 66);
     }
+    this.drawModalBottomCombatVeil(g, 1);
     drawTurretShowcaseModal(g, state, this.showcaseRenderOptsScratch);
 
     // Calm monotonic 360ms amber feedback rim on Showcase locked CTA (0 earcut, 0 strobe, 0 alloc, <= 2.94 Hz)
@@ -47457,6 +47470,7 @@ export class AshtideScene extends Phaser.Scene {
     const veilTopY = isFromEndScreen ? 0 : 66;
     g.fillStyle(0x07090d, 0.88);
     g.fillRect(0, veilTopY, WORLD_WIDTH, BOTTOM_BAR_TOP_Y - veilTopY);
+    this.drawModalBottomCombatVeil(g, 1);
 
     g.fillStyle(0x11151d, 0.98);
     g.fillRect(ARMORY_PANEL.x, ARMORY_PANEL.y, ARMORY_PANEL.w, ARMORY_PANEL.h);
