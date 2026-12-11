@@ -3301,3 +3301,103 @@ describe('Mobile viewport & pure-module contracts', () => {
     expect(validPromo.getLastAimPoint()).toEqual({ x: 310, y: 420 });
   });
 });
+
+describe('[Wave-18 P2-1] Cross-tab onboarding completion persistence', () => {
+  it('marks completed: true in pending persist patch when local unflushed progress merges with partial external progress to complete onboarding, while keeping 0 patch when external is already completed', () => {
+    // 1. Tab A has unflushed aimed + shiftedThrottle; Tab B syncs only pickedCard: true (completed: false)
+    const mergedCtrl = new OnboardingFlowController({
+      initialProgress: DEFAULT_ONBOARDING_PROGRESS,
+    });
+    mergedCtrl.recordAimMove(200, 400);
+    mergedCtrl.recordAimMove(200 + ONBOARDING_AIM_MOVE_THRESHOLD_PX, 400);
+    expect(mergedCtrl.recordHit(1)).toEqual({ aimed: true });
+    expect(mergedCtrl.recordThrottleChange()).toEqual({ shiftedThrottle: true });
+    expect(mergedCtrl.hasPendingPatch()).toBe(true);
+    expect(mergedCtrl.isCompleted()).toBe(false);
+
+    expect(
+      mergedCtrl.syncExternalProgress({
+        aimed: false,
+        shiftedThrottle: false,
+        pickedCard: true,
+        completed: false,
+      }),
+    ).toBe(true);
+    expect(mergedCtrl.isCompleted()).toBe(true);
+    expect(mergedCtrl.getStep()).toBe('done');
+    expect(mergedCtrl.hasPendingPatch()).toBe(true);
+    expect(mergedCtrl.consumePendingPatch()).toEqual({
+      aimed: true,
+      shiftedThrottle: true,
+      completed: true,
+    });
+    expect(mergedCtrl.consumePendingPatch()).toBeNull();
+
+    // 2. Local already had aimed + shiftedThrottle with 0 pending mask; partial external pickedCard completes onboarding -> persists completed: true
+    const alreadyFlushedCtrl = new OnboardingFlowController({
+      initialProgress: {
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: false,
+        completed: false,
+      },
+    });
+    expect(alreadyFlushedCtrl.hasPendingPatch()).toBe(false);
+    expect(
+      alreadyFlushedCtrl.syncExternalProgress({
+        aimed: false,
+        shiftedThrottle: false,
+        pickedCard: true,
+        completed: false,
+      }),
+    ).toBe(true);
+    expect(alreadyFlushedCtrl.isCompleted()).toBe(true);
+    expect(alreadyFlushedCtrl.consumePendingPatch()).toEqual({ completed: true });
+    expect(alreadyFlushedCtrl.consumePendingPatch()).toBeNull();
+
+    // 3. Negative guard A: external already reports completed: true -> pending patch clears to null
+    const externalDoneCtrl = new OnboardingFlowController({
+      initialProgress: DEFAULT_ONBOARDING_PROGRESS,
+    });
+    externalDoneCtrl.recordAimMove(200, 400);
+    externalDoneCtrl.recordAimMove(200 + ONBOARDING_AIM_MOVE_THRESHOLD_PX, 400);
+    externalDoneCtrl.recordHit(1);
+    externalDoneCtrl.recordThrottleChange();
+    expect(externalDoneCtrl.hasPendingPatch()).toBe(true);
+    expect(externalDoneCtrl.syncExternalProgress({ completed: true })).toBe(true);
+    expect(externalDoneCtrl.isCompleted()).toBe(true);
+    expect(externalDoneCtrl.hasPendingPatch()).toBe(false);
+    expect(externalDoneCtrl.consumePendingPatch()).toBeNull();
+
+    // 4. Negative guard B: external already has all 3 milestones satisfied -> 0 pending patch
+    const externalAllThreeCtrl = new OnboardingFlowController({
+      initialProgress: DEFAULT_ONBOARDING_PROGRESS,
+    });
+    externalAllThreeCtrl.recordAimMove(200, 400);
+    externalAllThreeCtrl.recordAimMove(200 + ONBOARDING_AIM_MOVE_THRESHOLD_PX, 400);
+    externalAllThreeCtrl.recordHit(1);
+    externalAllThreeCtrl.recordThrottleChange();
+    expect(
+      externalAllThreeCtrl.syncExternalProgress({
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: true,
+        completed: false,
+      }),
+    ).toBe(true);
+    expect(externalAllThreeCtrl.isCompleted()).toBe(true);
+    expect(externalAllThreeCtrl.hasPendingPatch()).toBe(false);
+    expect(externalAllThreeCtrl.consumePendingPatch()).toBeNull();
+
+    // 5. Negative guard C: already-completed controller with 0 pending mask ignores stale all-false snapshot (O(1) no-op)
+    expect(
+      externalDoneCtrl.syncExternalProgress({
+        aimed: false,
+        shiftedThrottle: false,
+        pickedCard: false,
+        completed: false,
+      }),
+    ).toBe(false);
+    expect(externalDoneCtrl.consumePendingPatch()).toBeNull();
+  });
+});

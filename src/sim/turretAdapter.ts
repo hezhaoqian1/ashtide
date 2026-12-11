@@ -1,5 +1,16 @@
-import { HEAT_MAX, type TurretDef, type TurretDelivery } from '../data/types.ts';
-import { DEFAULT_TIDE_CLEAR_REPAIR, DEFAULT_TURRET_SPEC } from './constants.ts';
+import {
+  HEAT_MAX,
+  RECOIL_TIERS,
+  TURRET_DELIVERIES,
+  type RecoilTier,
+  type TurretDef,
+  type TurretDelivery,
+} from '../data/types.ts';
+import {
+  DEFAULT_TIDE_CLEAR_REPAIR,
+  DEFAULT_TURRET_SPEC,
+  MIN_OVERHEAT_COOL_RATE,
+} from './constants.ts';
 import type { CreateSimOptions, TurretSpec } from './types.ts';
 
 export interface TurretSpecBonuses {
@@ -31,8 +42,10 @@ const MAX_PROJECTILE_COUNT = 64;
 const MAX_PIERCE = 1_000;
 const MAX_HEAT_PER_SHOT = 1_000_000;
 const MAX_COOL_RATE = 1_000_000;
-const MIN_OVERHEAT_COOL_RATE = 0.01;
 const MAX_OVERHEAT_COOL_RATE = 1_000_000;
+const MIN_POSITIVE_STAT = 0.01;
+const DEFAULT_TURRET_DELIVERY: TurretDelivery = DEFAULT_TURRET_SPEC.delivery ?? 'rapid_stream';
+const DEFAULT_RECOIL_TIER: RecoilTier = DEFAULT_TURRET_SPEC.feel?.recoilTier ?? 'medium';
 const MAX_KNOCKBACK = 10_000;
 const MAX_RANGE = 100_000;
 const MAX_PIERCE_DAMAGE_RAMP = 100;
@@ -57,7 +70,12 @@ function sanitizeNonNegativeFinite(value: number | undefined, fallback = 0): num
   return value === 0 ? 0 : value;
 }
 
-function scaleAndRound2(base: number, bonusRatio: number, max: number): number {
+function scaleAndRound2(
+  base: number,
+  bonusRatio: number,
+  max: number,
+  minPositive = 0,
+): number {
   if (base <= 0) {
     return 0;
   }
@@ -68,7 +86,25 @@ function scaleAndRound2(base: number, bonusRatio: number, max: number): number {
   if (!Number.isFinite(scaled) || scaled >= max) {
     return max;
   }
-  return Math.min(max, round2(scaled));
+  return Math.min(max, Math.max(minPositive, round2(scaled)));
+}
+
+function sanitizeTurretDelivery(value: unknown): TurretDelivery {
+  for (let i = 0; i < TURRET_DELIVERIES.length; i += 1) {
+    if (TURRET_DELIVERIES[i] === value) {
+      return TURRET_DELIVERIES[i]!;
+    }
+  }
+  return DEFAULT_TURRET_DELIVERY;
+}
+
+function sanitizeRecoilTier(value: unknown): RecoilTier {
+  for (let i = 0; i < RECOIL_TIERS.length; i += 1) {
+    if (RECOIL_TIERS[i] === value) {
+      return RECOIL_TIERS[i]!;
+    }
+  }
+  return DEFAULT_RECOIL_TIER;
 }
 
 function resolveProjectileRadius(delivery: TurretDelivery): number {
@@ -183,7 +219,13 @@ export function turretDefToSimSpec(
     MAX_BURN_DURATION_SEC,
     sanitizeNonNegativeFinite(def.stats.burnDurationSec, 0),
   );
-  const hitstopMs = Math.min(MAX_HITSTOP_MS, sanitizeNonNegativeFinite(def.feel.hitstopMs, 40));
+  const rawFeel =
+    def.feel !== null && typeof def.feel === 'object' && !Array.isArray(def.feel)
+      ? def.feel
+      : undefined;
+  const hitstopMs = Math.min(MAX_HITSTOP_MS, sanitizeNonNegativeFinite(rawFeel?.hitstopMs, 40));
+  const delivery = sanitizeTurretDelivery(def.delivery);
+  const recoilTier = sanitizeRecoilTier(rawFeel?.recoilTier);
 
   return {
     id: def.id,
@@ -192,23 +234,23 @@ export function turretDefToSimSpec(
       baseFireRate > 0
         ? Math.min(MAX_FIRE_RATE, Math.max(MIN_FIRE_RATE, baseFireRate))
         : DEFAULT_TURRET_SPEC.fireRate,
-    damage: scaleAndRound2(baseDamage, damageBonus, MAX_DAMAGE),
+    damage: scaleAndRound2(baseDamage, damageBonus, MAX_DAMAGE, MIN_POSITIVE_STAT),
     critChance,
     critMultiplier,
     projectileSpeed:
       baseSpeed > 0
         ? Math.min(MAX_PROJECTILE_SPEED, Math.max(MIN_PROJECTILE_SPEED, baseSpeed))
         : DEFAULT_TURRET_SPEC.projectileSpeed,
-    projectileRadius: resolveProjectileRadius(def.delivery),
+    projectileRadius: resolveProjectileRadius(delivery),
     spreadRad: Math.min(MAX_SPREAD_RAD, (baseSpreadDeg * Math.PI) / 180 / 2),
     projectileCount: baseCount,
     pierce: Math.min(MAX_PIERCE, Math.max(0, basePierce - 1)),
     maxHeat: HEAT_MAX,
     heatPerShot: baseHeatPerShot,
-    coolRate: scaleAndRound2(baseCool, coolBonus, MAX_COOL_RATE),
+    coolRate: scaleAndRound2(baseCool, coolBonus, MAX_COOL_RATE, MIN_POSITIVE_STAT),
     overheatCoolRate,
     overheatUnlockRatio: unlockRatio,
-    delivery: def.delivery,
+    delivery,
     knockback,
     heatSpreadRad: Math.min(MAX_SPREAD_RAD, (baseHeatSpreadDeg * Math.PI) / 180 / 2),
     range,
@@ -219,11 +261,14 @@ export function turretDefToSimSpec(
     fuseSec,
     blastRadius,
     returnDamageMult,
-    burnDps: baseBurnDps > 0 ? scaleAndRound2(baseBurnDps, damageBonus, MAX_BURN_DPS) : 0,
+    burnDps:
+      baseBurnDps > 0
+        ? scaleAndRound2(baseBurnDps, damageBonus, MAX_BURN_DPS, MIN_POSITIVE_STAT)
+        : 0,
     burnDurationSec,
     feel: {
       hitstopMs,
-      recoilTier: def.feel.recoilTier,
+      recoilTier,
     },
   };
 }

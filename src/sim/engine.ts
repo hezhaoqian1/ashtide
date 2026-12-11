@@ -57,6 +57,7 @@ import {
   MIN_AIM_ANGLE,
   MIN_BOSS_ENTRANCE_SPEED,
   MIN_MOVING_ASHER_SPEED,
+  MIN_OVERHEAT_COOL_RATE,
   PROJECTILE_DESPAWN_MARGIN,
   REDLINE_DAMAGE_BONUS,
   REDLINE_MAX_RATIO,
@@ -175,6 +176,18 @@ function isValidTurretDelivery(value: unknown): value is TurretDelivery {
 
 function isValidRecoilTier(value: unknown): value is RecoilTier {
   return value === 'light' || value === 'medium' || value === 'heavy';
+}
+
+function sanitizeOverheatCoolRate(value: number): number {
+  if (value === 0) {
+    return 0;
+  }
+  return sanitizeFinite(
+    value,
+    DEFAULT_TURRET_SPEC.overheatCoolRate,
+    MIN_OVERHEAT_COOL_RATE,
+    1_000_000,
+  );
 }
 
 function isAsherInvulnerable(asher: Asher): boolean {
@@ -1802,12 +1815,7 @@ function enterTurretOverheat(state: SimState, events: SimEvent[]): void {
     0,
     1,
   );
-  const overheatCoolRate = sanitizeFinite(
-    turret.spec.overheatCoolRate,
-    DEFAULT_TURRET_SPEC.overheatCoolRate,
-    0,
-    1_000_000,
-  );
+  const overheatCoolRate = sanitizeOverheatCoolRate(turret.spec.overheatCoolRate);
   const baseCoolSec =
     overheatCoolRate > 0 ? (maxHeat * Math.max(0, 1 - unlockRatio)) / overheatCoolRate : 0;
   const extraLockSec = sanitizeFinite(state.cardMods.overheatExtraLockSec, 0, 0, 1_000);
@@ -1920,12 +1928,7 @@ function applyKillHeatVent(
     1,
   );
   const unlockThreshold = maxHeat * unlockRatio;
-  const overheatCoolRate = sanitizeFinite(
-    turret.spec.overheatCoolRate,
-    DEFAULT_TURRET_SPEC.overheatCoolRate,
-    0,
-    1_000_000,
-  );
+  const overheatCoolRate = sanitizeOverheatCoolRate(turret.spec.overheatCoolRate);
   let extraLockTicks = Math.max(
     0,
     Math.trunc(sanitizeFinite(turret.overheatExtraLockTicks, 0, 0, 1_000_000)),
@@ -4958,12 +4961,7 @@ function stepTurret(
         turret.overheatExtraLockTicks = extraLockTicks - 1;
       } else {
         turret.overheatExtraLockTicks = 0;
-        const overheatCoolRate = sanitizeFinite(
-          spec.overheatCoolRate,
-          DEFAULT_TURRET_SPEC.overheatCoolRate,
-          0,
-          1_000_000,
-        );
+        const overheatCoolRate = sanitizeOverheatCoolRate(spec.overheatCoolRate);
         turret.heat = Math.max(0, currentHeat - overheatCoolRate * coolMult * FIXED_DT);
         const unlockThreshold =
           maxHeat *
@@ -14255,12 +14253,7 @@ function sanitizeTurretSpec(raw: TurretSpec): TurretSpec {
     maxHeat: sanitizeFinite(raw.maxHeat, DEFAULT_TURRET_SPEC.maxHeat, 0, 1_000_000),
     heatPerShot: sanitizeFinite(raw.heatPerShot, DEFAULT_TURRET_SPEC.heatPerShot, 0, 1_000_000),
     coolRate: sanitizeFinite(raw.coolRate, DEFAULT_TURRET_SPEC.coolRate, 0, 1_000_000),
-    overheatCoolRate: sanitizeFinite(
-      raw.overheatCoolRate,
-      DEFAULT_TURRET_SPEC.overheatCoolRate,
-      0,
-      1_000_000,
-    ),
+    overheatCoolRate: sanitizeOverheatCoolRate(raw.overheatCoolRate),
     overheatUnlockRatio: sanitizeFinite(
       raw.overheatUnlockRatio,
       DEFAULT_TURRET_SPEC.overheatUnlockRatio,
