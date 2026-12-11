@@ -480,12 +480,12 @@ function inspectAndMigrateMetaSave(
   let src: Record<string, unknown> = raw;
   let sourceVersion = 0;
 
+  const hasEnvelopeHeader =
+    envelopeVersion === undefined && (hasOwn(raw, 'v') || hasOwn(raw, 'checksum'));
+  let attemptedEnvelopeUnwrap = false;
   let unwrappedEnvelope = false;
-  if (
-    envelopeVersion === undefined &&
-    (hasOwn(raw, 'v') || hasOwn(raw, 'checksum')) &&
-    !hasRecognizedSaveFields(raw)
-  ) {
+  if (hasEnvelopeHeader && !hasRecognizedSaveFields(raw)) {
+    attemptedEnvelopeUnwrap = true;
     let candidatePayload: unknown;
     let candidateIsPlainObject = false;
     try {
@@ -743,6 +743,35 @@ function inspectAndMigrateMetaSave(
       onboarding = hasProgress
         ? { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true }
         : { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false };
+    }
+  }
+
+  if (!attemptedEnvelopeUnwrap && hasEnvelopeHeader && !salvagedAnyField && !anyExtraCard) {
+    let candidatePayload: unknown;
+    let candidateIsPlainObject = false;
+    try {
+      candidatePayload = hasOwn(raw, 'payload') ? raw.payload : undefined;
+      candidateIsPlainObject = isPlainObject(candidatePayload);
+    } catch {
+      candidatePayload = undefined;
+      candidateIsPlainObject = false;
+    }
+    if (candidateIsPlainObject) {
+      let rawV: unknown;
+      try {
+        rawV = hasOwn(raw, 'v') ? raw.v : undefined;
+      } catch {
+        rawV = undefined;
+      }
+      const unwrappedVersion = readVersionNumber(rawV, sourceVersion > 0 ? sourceVersion : -1);
+      const unwrappedResult = inspectAndMigrateMetaSave(candidatePayload, unwrappedVersion);
+      if (
+        unwrappedResult.salvagedAnyField ||
+        unwrappedResult.hasExtraCards ||
+        rawSelectedTurretId === null
+      ) {
+        return unwrappedResult;
+      }
     }
   }
 
@@ -1187,9 +1216,17 @@ function selectFutureArchivePayload(
     best = { raw: rawPrimary, info: primaryFuture };
   }
 
+  const primaryValidCurrentEnvelope = primaryFuture.isValidEnvelope && !primaryFuture.isFuture;
+  if (primaryValidCurrentEnvelope) {
+    recordVerifiedCurrentSchemaRaw(rawPrimary);
+  }
+  if (rawBackup !== rawPrimary && backupFuture.isValidEnvelope && !backupFuture.isFuture) {
+    recordVerifiedCurrentSchemaRaw(rawBackup);
+  }
+
   return {
     archivePayload: best !== null ? best.raw : null,
-    primaryValidCurrentEnvelope: primaryFuture.isValidEnvelope && !primaryFuture.isFuture,
+    primaryValidCurrentEnvelope,
   };
 }
 

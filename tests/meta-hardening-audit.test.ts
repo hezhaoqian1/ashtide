@@ -3484,3 +3484,376 @@ describe('Wave-16 / Wave-8 / Wave-17 Storage & Catalog Hardening Regression Suit
     expect(nullProtoMilestones.bonusLevelsEarned).toBe(3);
   });
 });
+
+describe('Wave-20 Deep Retro Audit Fixes (#1, #5, #6)', () => {
+  it('1. [Wave-20 #1 P1] unwraps envelope payload when outer only carries version/schemaVersion or invalid fields, while preserving outer valid fields with 0 payload reads and single-layer unwrap cap', () => {
+    const innerPayload = {
+      ash: 500,
+      totalAshEarned: 500,
+      selectedTurretId: 'ridgebreaker',
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+    };
+
+    // 1a. Valid checksummed envelopes with outer `schemaVersion: 2` or `version: 2` passed directly to migrateAndSanitizeMetaSave
+    const envWithSchemaVersion = {
+      v: META_SAVE_SCHEMA_VERSION,
+      schemaVersion: META_SAVE_SCHEMA_VERSION,
+      checksum: computeMetaChecksum(innerPayload),
+      payload: innerPayload,
+    };
+    const migratedSchemaEnv = migrateAndSanitizeMetaSave(envWithSchemaVersion);
+    expect(migratedSchemaEnv.ash).toBe(500);
+    expect(migratedSchemaEnv.selectedTurretId).toBe('ridgebreaker');
+    expect(migratedSchemaEnv.unlockedTurretIds).toContain('ridgebreaker');
+
+    const envWithLegacyVersion = {
+      v: META_SAVE_SCHEMA_VERSION,
+      version: META_SAVE_SCHEMA_VERSION,
+      checksum: computeMetaChecksum(innerPayload),
+      payload: innerPayload,
+    };
+    const migratedLegacyVersionEnv = migrateAndSanitizeMetaSave(envWithLegacyVersion);
+    expect(migratedLegacyVersionEnv.ash).toBe(500);
+    expect(migratedLegacyVersionEnv.selectedTurretId).toBe('ridgebreaker');
+    expect(migratedLegacyVersionEnv.unlockedTurretIds).toContain('ridgebreaker');
+
+    // 1b. Corrupted envelopes with outer `version: 2` or `ash: null` salvage inner payload cleanly
+    const corruptVersionEnvRaw = JSON.stringify({
+      v: META_SAVE_SCHEMA_VERSION,
+      version: META_SAVE_SCHEMA_VERSION,
+      checksum: 'bad-checksum',
+      payload: innerPayload,
+    });
+    const salvagedVersionEnv = salvageCorruptedMetaSavePair(corruptVersionEnvRaw, null);
+    expect(salvagedVersionEnv.salvagedAnyField).toBe(true);
+    expect(salvagedVersionEnv.sourceVersion).toBe(META_SAVE_SCHEMA_VERSION);
+    expect(salvagedVersionEnv.data.ash).toBe(500);
+    expect(salvagedVersionEnv.data.selectedTurretId).toBe('ridgebreaker');
+    expect(salvagedVersionEnv.data.unlockedTurretIds).toContain('ridgebreaker');
+
+    const corruptNullAshEnvRaw = JSON.stringify({
+      v: META_SAVE_SCHEMA_VERSION,
+      checksum: 'bad-checksum',
+      ash: null,
+      payload: innerPayload,
+    });
+    const salvagedNullAshEnv = salvageCorruptedMetaSavePair(corruptNullAshEnvRaw, null);
+    expect(salvagedNullAshEnv.salvagedAnyField).toBe(true);
+    expect(salvagedNullAshEnv.sourceVersion).toBe(META_SAVE_SCHEMA_VERSION);
+    expect(salvagedNullAshEnv.data.ash).toBe(500);
+    expect(salvagedNullAshEnv.data.selectedTurretId).toBe('ridgebreaker');
+    expect(salvagedNullAshEnv.data.unlockedTurretIds).toContain('ridgebreaker');
+
+    // Corrupted envelope with outer invalid `version` string must not drop `v: 2`; without `v` must fall back to inner schemaVersion
+    const corruptInvalidOuterVerRaw = JSON.stringify({
+      v: META_SAVE_SCHEMA_VERSION,
+      version: 'corrupt',
+      checksum: 'bad-checksum',
+      payload: innerPayload,
+    });
+    const salvagedInvalidOuterVer = salvageCorruptedMetaSavePair(corruptInvalidOuterVerRaw, null);
+    expect(salvagedInvalidOuterVer.salvagedAnyField).toBe(true);
+    expect(salvagedInvalidOuterVer.sourceVersion).toBe(META_SAVE_SCHEMA_VERSION);
+    expect(salvagedInvalidOuterVer.data.ash).toBe(500);
+
+    const corruptChecksumOnlyInnerVerRaw = JSON.stringify({
+      checksum: 'bad-checksum',
+      ash: null,
+      payload: { schemaVersion: META_SAVE_SCHEMA_VERSION, ...innerPayload },
+    });
+    const salvagedInnerVer = salvageCorruptedMetaSavePair(corruptChecksumOnlyInnerVerRaw, null);
+    expect(salvagedInnerVer.salvagedAnyField).toBe(true);
+    expect(salvagedInnerVer.sourceVersion).toBe(META_SAVE_SCHEMA_VERSION);
+    expect(salvagedInnerVer.data.ash).toBe(500);
+
+    // Single-layer unwrap cap: outer `version: 2` + nested envelope inside `payload` MUST NOT double-unwrap
+    const doubleNestedEnv = {
+      v: META_SAVE_SCHEMA_VERSION,
+      version: META_SAVE_SCHEMA_VERSION,
+      checksum: 'bad-checksum',
+      payload: {
+        v: 1,
+        checksum: 'nested-bad',
+        payload: { ash: 999, totalAshEarned: 999 },
+      },
+    };
+    expect(migrateAndSanitizeMetaSave(doubleNestedEnv).ash).toBe(0);
+
+    // 1c. Outer `version: 2` + revoked Proxy `payload` or throwing `payload`/`v` getter never throws
+    const revocablePayload = Proxy.revocable<Record<string, unknown>>(innerPayload, {});
+    revocablePayload.revoke();
+    expect(
+      migrateAndSanitizeMetaSave({
+        v: META_SAVE_SCHEMA_VERSION,
+        version: META_SAVE_SCHEMA_VERSION,
+        checksum: 'bad-checksum',
+        payload: revocablePayload.proxy,
+      }),
+    ).toEqual(createDefaultMetaSaveData());
+
+    const outerVersionThrowingPayload: Record<string, unknown> = {
+      v: META_SAVE_SCHEMA_VERSION,
+      version: META_SAVE_SCHEMA_VERSION,
+      checksum: 'bad-checksum',
+    };
+    Object.defineProperty(outerVersionThrowingPayload, 'payload', {
+      enumerable: true,
+      get() {
+        throw new Error('outer_version_payload_boom');
+      },
+    });
+    expect(migrateAndSanitizeMetaSave(outerVersionThrowingPayload)).toEqual(
+      createDefaultMetaSaveData(),
+    );
+
+    const outerVersionThrowingV: Record<string, unknown> = {
+      version: META_SAVE_SCHEMA_VERSION,
+      checksum: 'bad-checksum',
+      payload: innerPayload,
+    };
+    Object.defineProperty(outerVersionThrowingV, 'v', {
+      enumerable: true,
+      get() {
+        throw new Error('outer_version_v_boom');
+      },
+    });
+    const migratedThrowingV = migrateAndSanitizeMetaSave(outerVersionThrowingV);
+    expect(migratedThrowingV.ash).toBe(500);
+    expect(migratedThrowingV.selectedTurretId).toBe('ridgebreaker');
+
+    // 1d. Valid outer `ash: 500` + throwing `payload` getter STILL has `throwingPayloadReads === 0`
+    let throwingPayloadReads = 0;
+    const outerValidThrowingPayload: Record<string, unknown> = {
+      v: META_SAVE_SCHEMA_VERSION,
+      ash: 500,
+      totalAshEarned: 500,
+      selectedTurretId: 'ridgebreaker',
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+    };
+    Object.defineProperty(outerValidThrowingPayload, 'payload', {
+      enumerable: true,
+      get() {
+        throwingPayloadReads += 1;
+        throw new Error('should_never_read_payload');
+      },
+    });
+    const migratedValidOuter = migrateAndSanitizeMetaSave(outerValidThrowingPayload);
+    expect(throwingPayloadReads).toBe(0);
+    expect(migratedValidOuter.ash).toBe(500);
+    expect(migratedValidOuter.selectedTurretId).toBe('ridgebreaker');
+
+    // 1e. Wave-20 R1 P1: pure envelope whose payload is non-object or throws on 1st read MUST NOT read payload a 2nd time
+    for (const firstReadBehavior of ['null', 'throw'] as const) {
+      let purePayloadReads = 0;
+      const toctouPureEnv = new Proxy<Record<string, unknown>>(
+        { v: META_SAVE_SCHEMA_VERSION, checksum: 'tampered', payload: null },
+        {
+          get(target, prop, receiver) {
+            if (prop === 'payload') {
+              purePayloadReads += 1;
+              if (purePayloadReads === 1) {
+                if (firstReadBehavior === 'throw') {
+                  throw new Error('first_read_boom');
+                }
+                return null;
+              }
+              return { ash: 999, totalAshEarned: 999 };
+            }
+            return Reflect.get(target, prop, receiver);
+          },
+        },
+      );
+      const res = migrateAndSanitizeMetaSave(toctouPureEnv);
+      expect(purePayloadReads).toBe(1);
+      expect(res.ash).toBe(0);
+    }
+
+    // 1f. Additional R1 edges: raw.v = 0 + bad outer field, checksum-only + ash: null + double-nested cap, and outer rawSelectedTurretId preserved when inner payload is empty
+    const v0BadOuterRaw = JSON.stringify({
+      v: 0,
+      checksum: 'bad',
+      ash: null,
+      payload: innerPayload,
+    });
+    const salvagedV0 = salvageCorruptedMetaSavePair(v0BadOuterRaw, null);
+    expect(salvagedV0.salvagedAnyField).toBe(true);
+    expect(salvagedV0.sourceVersion).toBe(0);
+    expect(salvagedV0.data.ash).toBe(500);
+
+    const checksumOnlyDoubleNestedRaw = JSON.stringify({
+      checksum: 'bad',
+      ash: null,
+      payload: {
+        v: 2,
+        checksum: 'inner-bad',
+        payload: { ash: 999, totalAshEarned: 999 },
+      },
+    });
+    const salvagedDoubleCap = salvageCorruptedMetaSavePair(checksumOnlyDoubleNestedRaw, null);
+    expect(salvagedDoubleCap.salvagedAnyField).toBe(false);
+    expect(salvagedDoubleCap.data.ash).toBe(0);
+
+    const outerTurretOnlyEmptyInnerRaw = JSON.stringify({
+      v: META_SAVE_SCHEMA_VERSION,
+      checksum: 'bad',
+      selectedTurretId: 'ridgebreaker',
+      payload: {},
+    });
+    const backupWithUnlockedRidgebreakerRaw = JSON.stringify({
+      v: META_SAVE_SCHEMA_VERSION,
+      checksum: 'bad',
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+    });
+    const salvagedTurretPair = salvageCorruptedMetaSavePair(
+      outerTurretOnlyEmptyInnerRaw,
+      backupWithUnlockedRidgebreakerRaw,
+    );
+    expect(salvagedTurretPair.salvagedAnyField).toBe(true);
+    expect(salvagedTurretPair.data.selectedTurretId).toBe('ridgebreaker');
+  });
+
+  it('2. [Wave-20 #5 P2] backfills VERIFIED_CURRENT_SCHEMA_RAWS LRU in selectFutureArchivePayload so subsequent syncFromStorage / saveMetaSaveWithRaw hits 0 JSON.parse after eviction', () => {
+    const baseData = migrateAndSanitizeMetaSave({
+      ash: 340,
+      totalAshEarned: 340,
+      selectedTurretId: 'ridgebreaker',
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+    });
+    const prettyRaw = JSON.stringify(createMetaSaveEnvelope(baseData), null, 2);
+    const prevBackupData = migrateAndSanitizeMetaSave({
+      ash: 280,
+      totalAshEarned: 280,
+      selectedTurretId: 'ashrain',
+      unlockedTurretIds: ['ashrain'],
+    });
+    const distinctBackupRaw = JSON.stringify(createMetaSaveEnvelope(prevBackupData), null, 2);
+
+    const backing = createMemoryStorage({
+      [META_SAVE_KEY]: prettyRaw,
+      [META_SAVE_BACKUP_KEY]: distinctBackupRaw,
+    });
+    const quotaStorage: StorageLike = {
+      getItem: (k) => backing.getItem(k),
+      setItem: () => {
+        throw new DOMException('Quota exceeded', 'QuotaExceededError');
+      },
+      removeItem: (k) => backing.removeItem(k),
+    };
+
+    const store = new MetaProgressionStore(quotaStorage);
+    expect(store.getLoadStatus()).toBe('ok');
+    expect(store.getLastSaveResult()).toMatchObject({
+      ok: false,
+      primarySaved: true,
+      backupSaved: false,
+    });
+
+    // Evict both `prettyRaw` and `distinctBackupRaw` from the 32-slot LRU via 35 unrelated saves
+    const scratchStorage = createMemoryStorage();
+    for (let i = 0; i < 35; i += 1) {
+      const other = migrateAndSanitizeMetaSave({ ash: 2000 + i, totalAshEarned: 2000 + i });
+      expect(saveMetaSaveWithRaw(scratchStorage, other).result.ok).toBe(true);
+    }
+
+    // 1st syncFromStorage() after LRU eviction: misses LRU, parses & verifies both slots, and MUST backfill LRU
+    const firstParseSpy = vi.spyOn(JSON, 'parse');
+    expect(store.syncFromStorage()).toBe(false);
+    expect(firstParseSpy.mock.calls.length).toBeGreaterThanOrEqual(1);
+    expect(store.getLastSaveResult()).toMatchObject({
+      ok: false,
+      primarySaved: true,
+      backupSaved: false,
+    });
+    firstParseSpy.mockRestore();
+
+    // 2nd syncFromStorage() immediately after: both primary & distinct backup are now warm in LRU -> 0 JSON.parse
+    const secondParseSpy = vi.spyOn(JSON, 'parse');
+    expect(store.syncFromStorage()).toBe(false);
+    expect(secondParseSpy).toHaveBeenCalledTimes(0);
+    expect(store.getLastSaveResult()).toMatchObject({
+      ok: false,
+      primarySaved: true,
+      backupSaved: false,
+    });
+
+    // Direct saveMetaSaveWithRaw with knownCurrentRaw also hits 0 JSON.parse
+    const directRes = saveMetaSaveWithRaw(quotaStorage, baseData, {
+      knownCurrentRaw: prettyRaw,
+      skipPrimaryIfUnchanged: true,
+      existingPrimaryMatchesData: true,
+    });
+    expect(directRes.result).toMatchObject({
+      ok: false,
+      primarySaved: true,
+      backupSaved: false,
+    });
+    expect(secondParseSpy).toHaveBeenCalledTimes(0);
+    secondParseSpy.mockRestore();
+  });
+
+  it('3. [Wave-20 #6 P2] guards computeMetaMilestones against revoked Proxy bonusLevels and throwing bonus property traps while still ignoring array bonusLevels', () => {
+    const expectedTotalLevels = META_BONUSES.reduce((sum, def) => sum + def.maxLevel, 0);
+    const base = { ...createDefaultMetaSaveData(), ash: 25 };
+
+    // 3a. Revoked Proxy bonusLevels never throws and yields bonusLevelsEarned === 0
+    const revocableBonuses = Proxy.revocable(createDefaultMetaSaveData().bonusLevels, {});
+    revocableBonuses.revoke();
+    const revokedMilestones = computeMetaMilestones({
+      ...base,
+      bonusLevels: revocableBonuses.proxy,
+    });
+    expect(revokedMilestones.bonusLevelsEarned).toBe(0);
+    expect(revokedMilestones.bonusLevelsTotal).toBe(expectedTotalLevels);
+    expect(revokedMilestones.affordableCount).toBe(META_BONUSES.length);
+
+    // 3b. bonusLevels with throwing property getter degrades failing keys safely without throwing
+    const throwingGetterBonuses: Record<string, number> = {};
+    for (const def of META_BONUSES) {
+      Object.defineProperty(throwingGetterBonuses, def.id, {
+        enumerable: true,
+        get() {
+          throw new Error(`bonus_getter_boom_${def.id}`);
+        },
+      });
+    }
+    const throwingGetterMilestones = computeMetaMilestones({
+      ...base,
+      bonusLevels: throwingGetterBonuses as unknown as MetaSaveData['bonusLevels'],
+    });
+    expect(throwingGetterMilestones.bonusLevelsEarned).toBe(0);
+    expect(throwingGetterMilestones.bonusLevelsTotal).toBe(expectedTotalLevels);
+
+    // Proxy whose `getOwnPropertyDescriptor` trap throws also never throws
+    const throwingTrapBonuses = new Proxy(createDefaultMetaSaveData().bonusLevels, {
+      getOwnPropertyDescriptor() {
+        throw new Error('descriptor_trap_boom');
+      },
+    });
+    const throwingTrapMilestones = computeMetaMilestones({
+      ...base,
+      bonusLevels: throwingTrapBonuses,
+    });
+    expect(throwingTrapMilestones.bonusLevelsEarned).toBe(0);
+    expect(throwingTrapMilestones.bonusLevelsTotal).toBe(expectedTotalLevels);
+
+    // Throwing state.bonusLevels getter itself never throws
+    const throwingStateBonus = {
+      ...base,
+      get bonusLevels(): MetaSaveData['bonusLevels'] {
+        throw new Error('state_bonus_levels_boom');
+      },
+    } as MetaSaveData;
+    const throwingStateMilestones = computeMetaMilestones(throwingStateBonus);
+    expect(throwingStateMilestones.bonusLevelsEarned).toBe(0);
+    expect(throwingStateMilestones.bonusLevelsTotal).toBe(expectedTotalLevels);
+
+    // 3c. Array with own bonus property (`Object.assign([], { hull_reinforce: 3 })`) MUST still be ignored
+    const arrayBonuses = Object.assign([], { hull_reinforce: 3 });
+    const arrayMilestones = computeMetaMilestones({
+      ...base,
+      bonusLevels: arrayBonuses as unknown as MetaSaveData['bonusLevels'],
+    });
+    expect(arrayMilestones.bonusLevelsEarned).toBe(0);
+    expect(arrayMilestones.bonusLevelsTotal).toBe(expectedTotalLevels);
+  });
+});
