@@ -21017,7 +21017,7 @@ export class AshtideScene extends Phaser.Scene {
                   livingBoss === null &&
                   preStep === undefined &&
                   ev.counterplayBreak === true &&
-                  ev.kind === 'tidebringer-ashencrown');
+                  (ev.kind === 'tidebringer-ashencrown' || ev.kind === 'tidebringer-veilcaster'));
               const chargeAudioRank: 1 | 2 | 3 = shieldShatterAudio
                 ? 3
                 : bareCoreAudio
@@ -21200,7 +21200,7 @@ export class AshtideScene extends Phaser.Scene {
                   ? '破锋泄热!'
                   : shieldBackfired
                     ? '齐射反噬!'
-                    : bareCoreBackfired
+                    : bareCoreAudio
                       ? '裸核反噬!'
                       : isBarrageInterrupt
                         ? '齐射打断!'

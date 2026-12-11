@@ -275,6 +275,15 @@ function isBarrageCoreExposureBoss(asher: Pick<Asher, 'tidebringerId'>): boolean
   return asher.tidebringerId === 'tidebringer-ashencrown';
 }
 
+function isBarrageBareCoreBackfireBoss(
+  asher: Pick<Asher, 'tidebringerId' | 'formIndex'>,
+): boolean {
+  return (
+    isBarrageCoreExposureBoss(asher) ||
+    (asher.tidebringerId === 'tidebringer-veilcaster' && asher.formIndex === 2)
+  );
+}
+
 /**
  * [Commit #77A / R37-2] Zero-GC pure SSOT predicate: true ONLY when a live, shielded
  * `tidebringer-ashencrown` Boss (`Number.isFinite(shield) && shield > 0`) is actively
@@ -785,7 +794,9 @@ export function spawnTidebringerSummons(
 
   const escortSpec = makeSummonedAsherSpec(summon.ashlingId, getTideHpScale(state.tide));
   const flank = sanitizeFinite(summon.flankOffset, 65, 0, 220);
-  const hudBottom = hasTidebringerRuleOverride(boss) ? 132 : 108;
+  // [Commit #89K / R60-C3-1] Keep summoned escort top edges >= 12px below Boss HP bar (108 -> 120)
+  // and Law Badge (130 -> 142) to clear overhead escort bars with 0 golden-hash drift.
+  const hudBottom = hasTidebringerRuleOverride(boss) ? 140 : 118;
   const minY = Math.max(TOP_ENGAGE_Y, hudBottom) + escortSpec.radius + 2;
   const baseMaxY = Math.max(minY, state.world.defenseLineY - Math.max(escortSpec.radius + 8, 72));
   // [R52-BUG-2] Never spawn ranged escorts (stopRange > 0, e.g. ember-spitter at stopY=325)
@@ -1172,7 +1183,9 @@ function clearOverlappedAshersAfterBossRecoil(
     const roadLeft = world.roadLeft;
     const roadRight = world.roadRight;
     const defenseLineY = world.defenseLineY;
-    const hudBottom = hasTidebringerRuleOverride(boss) ? 132 : 108;
+    // [Commit #89K / R60-C3-1] Keep summoned escort top edges >= 12px below Boss HP bar (108 -> 120)
+    // and Law Badge (130 -> 142) to clear overhead escort bars with 0 golden-hash drift.
+    const hudBottom = hasTidebringerRuleOverride(boss) ? 140 : 118;
 
     helpers.beginPlacementBatch?.(summonOccupiedScratch, recoilOverlappedScratch.length);
 
@@ -1770,7 +1783,8 @@ export function maybeTriggerTidebringerChargeInterrupt(
   }
 
   // Interrupting a ranged_barrage channels misfired barrage energy back into the Boss's own barrier (30% maxShield shatter),
-  // or — for an unshielded / sub-meaningful-sliver T20 Ashencrown core interrupted at full damageThreshold — inflicts a phase-gated 3.5% maxHp overload backfire.
+  // or — for an unshielded / sub-meaningful-sliver T20 Ashencrown or T10 Veilcaster P2 core interrupted at full damageThreshold —
+  // inflicts a phase-gated 3.5% maxHp overload backfire.
   // Interrupting a lunge_surge with configured backfireShieldRatio shatters that fraction of Boss maxShield.
   let actualBackfireShieldDamage = 0;
   let actualBackfireHpDamage = 0;
@@ -1793,7 +1807,7 @@ export function maybeTriggerTidebringerChargeInterrupt(
         shieldBrokenByBackfire = shieldBeforeBackfire > 0 && asher.shield <= 0;
       }
     } else if (
-      isBarrageCoreExposureBoss(asher) &&
+      isBarrageBareCoreBackfireBoss(asher) &&
       Number.isFinite(prevShield) &&
       Number.isFinite(asher.shield) &&
       asher.shield <= 0 &&
@@ -1858,9 +1872,12 @@ export function maybeTriggerTidebringerChargeInterrupt(
     const rawCool = sanitizeFinite(phaseCi.counterplayTurretHeatCool, 0, 0, 40);
     if (rawCool > 0) {
       const currentHeat = sanitizeFinite(state.turret.heat, 0, 0, 1_000_000);
-      state.turret.heat = Math.max(0, currentHeat - Math.min(currentHeat, rawCool));
-      syncTurretRedlineZoneAfterVent(state);
-      turretHeatCooled = true;
+      const cooledAmount = Math.min(currentHeat, rawCool);
+      if (cooledAmount > 0) {
+        state.turret.heat = Math.max(0, currentHeat - cooledAmount);
+        syncTurretRedlineZoneAfterVent(state);
+        turretHeatCooled = true;
+      }
     }
   }
 
@@ -2406,6 +2423,26 @@ export function stepTidebringerAbilities(
               }
               if (state.hp <= 0) {
                 break;
+              }
+              // [R61-C2-1] If launch heat tripped #04 overheat_blast and knocked a wall-lunge
+              // Boss back off defenseLineY, restore march velocity & half-interval melee cooldown
+              // so the Boss neither stalls mid-air (vy = 0) nor carries an armed 0-cd wall slam.
+              if (
+                (isWallLungeBoss || willReachWallThisTick) &&
+                asher.hp > 0 &&
+                (asher.phaseTransitionTicks ?? 0) <= 0 &&
+                (asher.chargeInterruptStaggerTicks ?? 0) <= 0 &&
+                asher.y < state.world.defenseLineY - 1e-6
+              ) {
+                asher.vy = sanitizeFinite(asher.speed, 0, 0, 5_000);
+                const rawInterval = asher.meleeAttackIntervalTicks;
+                const safeMeleeInterval =
+                  rawInterval !== undefined && Number.isFinite(rawInterval) && rawInterval > 0
+                    ? Math.max(1, Math.min(1_000_000, Math.trunc(rawInterval)))
+                    : 120;
+                // Floor at >= 2 ticks pre-step so stepAshersAndBreaches's same-tick -1 decrement
+                // leaves post-step meleeAttackCooldownTicks >= 1 (zero same-tick/0-cd wall slam).
+                asher.meleeAttackCooldownTicks = Math.max(2, Math.round(safeMeleeInterval * 0.5));
               }
             }
           } else {

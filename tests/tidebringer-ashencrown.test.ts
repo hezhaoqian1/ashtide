@@ -2990,7 +2990,8 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
       expect((evAboveHalf[0] as BossAbilityEvent).counterplayBreak).toBe(true);
     }
 
-    //    (b) Non-Ashencrown (Veilcaster P2 unshielded) does NOT receive Ashencrown bare-core HP backfire
+    //    (b) Non-bare-core-backfire phase (Veilcaster P3 unshielded, which has explicit 65u chargeInterrupt pushback)
+    //        does NOT double-dip bare-core HP backfire (while stationary Veilcaster P2 gained bare-core backfire in Commit #89K / R60-C5-1)
     {
       const vState = createSimState(79607, {
         totalTides: 1,
@@ -3017,19 +3018,19 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
       const vBoss = findBoss(vState);
       vBoss.entranceComplete = true;
       vBoss.phase1SummonTriggered = true;
-      vBoss.formIndex = 2;
+      vBoss.formIndex = 3;
       vBoss.x = TURRET_X;
       vBoss.y = 460;
-      vBoss.hp = 700;
+      vBoss.hp = 350;
       vBoss.shield = 0;
       vBoss.telegraphKind = 'ranged_barrage';
       vBoss.telegraphTicksLeft = 40;
-      vBoss.telegraphTotalTicks = 57;
+      vBoss.telegraphTotalTicks = 51;
       vBoss.telegraphDamageTaken = 0;
       vBoss.chargeInterruptThresholdRatio = 0.04;
       const vEvs: SimEvent[] = [];
       expect(maybeTriggerTidebringerChargeInterrupt(vState, vBoss, 0, 100, vEvs)).toBe(true);
-      expect(vBoss.hp, 'Veilcaster P2 does not trigger Ashencrown bare-core HP backfire').toBe(700);
+      expect(vBoss.hp, 'Veilcaster P3 (explicit 65u pushback) does not double-dip bare-core HP backfire').toBe(350);
     }
 
     // 7. Twin-run + mid-interrupt JSON round-trip determinism
