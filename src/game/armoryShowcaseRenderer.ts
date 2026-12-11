@@ -45,6 +45,9 @@ export const SETTLEMENT_RECAP_PANEL: Rect = Object.freeze({ x: 46, y: 726, w: 44
 export const ARMORY_PREVIEW_BTN: Rect = Object.freeze({ x: 396, y: 142, w: 112, h: 34 });
 /** Square size of the locked-turret live-preview ▶ badge inside each 234x68 Armory turret slot. */
 export const ARMORY_LOCKED_PREVIEW_BADGE_SIZE = 24;
+/** Compact emerald owned-level checkmark badge dimensions inside each 234x68 Armory bonus slot. */
+export const ARMORY_OWNED_BONUS_BADGE_W = 20;
+export const ARMORY_OWNED_BONUS_BADGE_H = 16;
 /** Tactile celebratory Armory unlock pulse duration in milliseconds. */
 export const ARMORY_UNLOCK_PULSE_DURATION_MS = 420;
 /** Calm monotonic Showcase turret-switch chevron/switcher highlight duration in milliseconds. */
@@ -364,6 +367,47 @@ export function drawArmoryLockedTurretPreviewBadge(g: GraphicsLike, slotRect: Re
   const cy = badgeY + size * 0.5;
   g.fillStyle(0x7dd3fc, 1);
   g.fillTriangle(cx - 4, cy - 5.5, cx + 5.5, cy, cx - 4, cy + 5.5);
+}
+
+/**
+ * Renders a compact emerald `✓` badge in the top-right corner of an owned, non-maxed Armory bonus slot
+ * to disambiguate owned levels from an unowned cyan next-target slot (zero-earcut, zero `strokePath`, zero-GC).
+ */
+export function drawArmoryOwnedBonusBadge(g: GraphicsLike, slotRect: Rect): void {
+  if (
+    !Number.isFinite(slotRect.x) ||
+    !Number.isFinite(slotRect.y) ||
+    !Number.isFinite(slotRect.w) ||
+    !Number.isFinite(slotRect.h) ||
+    !(slotRect.w > 0) ||
+    !(slotRect.h > 0)
+  ) {
+    return;
+  }
+  const w = ARMORY_OWNED_BONUS_BADGE_W;
+  const h = ARMORY_OWNED_BONUS_BADGE_H;
+  const badgeX = slotRect.x + slotRect.w - 28;
+  const badgeY = slotRect.y + 8;
+  if (
+    !Number.isFinite(badgeX) ||
+    !Number.isFinite(badgeY) ||
+    !Number.isFinite(badgeX + w) ||
+    !Number.isFinite(badgeY + h) ||
+    badgeX < slotRect.x ||
+    badgeY < slotRect.y ||
+    badgeX + w > slotRect.x + slotRect.w ||
+    badgeY + h > slotRect.y + slotRect.h
+  ) {
+    return;
+  }
+  g.fillStyle(0x14291f, 0.98);
+  g.fillRect(badgeX, badgeY, w, h);
+  drawRectBorderFast(g, badgeX, badgeY, w, h, 1, 0x4ade80, 0.96);
+  const cx = badgeX + w * 0.5;
+  const cy = badgeY + h * 0.5;
+  g.fillStyle(0x86efac, 1);
+  fillQuad(g, cx - 5.1, cy + 0.8, cx - 3.9, cy - 0.4, cx - 1.2, cy + 2.2, cx - 1.2, cy + 4.7);
+  fillQuad(g, cx - 1.2, cy + 4.7, cx - 1.2, cy + 2.2, cx + 4.1, cy - 3.8, cx + 5.4, cy - 2.6);
 }
 
 /** Draws a 420ms celebratory border pulse around a newly unlocked Armory slot (`progress01` in `[0, 1)`). */
@@ -814,6 +858,19 @@ function isRenderableShowcaseProjectile(proj: DeliveryProjectileSnapshot): boole
   return true;
 }
 
+function drawShowcaseMutedLockIcon(g: GraphicsLike, btn: Rect): void {
+  const iconCx = btn.x + 22;
+  const cy = btn.y + btn.h * 0.5;
+  g.fillStyle(0x94a3b8, 0.95);
+  g.fillRect(iconCx - 3, cy - 7, 6, 2);
+  g.fillRect(iconCx - 3, cy - 5, 2, 4);
+  g.fillRect(iconCx + 1, cy - 5, 2, 4);
+  g.fillStyle(0xcbd5e1, 0.92);
+  g.fillRect(iconCx - 5, cy - 1, 10, 8);
+  g.fillStyle(0x1e293b, 1);
+  g.fillRect(iconCx - 1, cy + 1.5, 2, 3);
+}
+
 /**
  * Renders the complete live Turret Showcase modal in strict Painter's order.
  * Strictly zero-earcut, zero-`strokePath`, zero-GC, and WCAG / flash-monotonic.
@@ -988,5 +1045,8 @@ export function drawTurretShowcaseModal(
           ? c.launchDangerTrim
           : c.launchTrim;
   fillBoxWithBorder(g, SHOWCASE_LAUNCH_BTN, launchFill, 0.98, 2, launchTrim, 1);
+  if (tone === 'muted') {
+    drawShowcaseMutedLockIcon(g, SHOWCASE_LAUNCH_BTN);
+  }
   fillBoxWithBorder(g, SHOWCASE_CLOSE_BTN, c.closeFill, 0.98, 1.5, c.closeTrim, 1);
 }

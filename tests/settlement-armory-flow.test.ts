@@ -17,6 +17,8 @@ import {
   type StorageLike,
 } from '../src/meta/index.ts';
 import {
+  ARMORY_OWNED_BONUS_BADGE_H,
+  ARMORY_OWNED_BONUS_BADGE_W,
   ARMORY_PREVIEW_BTN,
   ARMORY_SHOWCASE_COLORS,
   SETTLEMENT_BREAKDOWN_Y,
@@ -18857,6 +18859,275 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
     } finally {
       win.location.search = prevSearch;
       win.localStorage = prevStorage;
+    }
+  });
+
+  it('80. [Wave-32H] Armory owned bonus renders emerald ✓ badge (disambiguating Lv.1/5 from unowned Lv.0/5 next target) and locked Showcase CTA renders geometric padlock with 0 earcut & 0 idle churn', () => {
+    type SlotRect = { readonly x: number; readonly y: number; readonly w: number; readonly h: number };
+    type Wave32HSceneAccess = Omit<SceneTestAccess, 'turretShowcase'> & {
+      armoryBonusSlots: ReadonlyArray<{
+        titleText: { x: number; text: string };
+        subText: { x: number; text: string };
+      }>;
+      showcaseLaunchLabel: {
+        text: string;
+        visible: boolean;
+        x: number;
+        y: number;
+      };
+      turretShowcase: {
+        isOpen: () => boolean;
+      };
+      getArmoryBonusSlotRect: (index: number) => SlotRect;
+      openTurretShowcase: (turretId: string, mode: 'unlock' | 'preview', applyLock?: boolean) => void;
+      closeTurretShowcase: () => void;
+    };
+
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+      matchMedia?: (query: string) => { matches: boolean };
+      innerWidth?: number;
+      navigator?: { maxTouchPoints?: number };
+    };
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+    const prevMatchMedia = win.matchMedia;
+    const prevInnerWidth = win.innerWidth;
+    const prevNavigator = win.navigator;
+
+    const rectContains = (outer: SlotRect, inner: SlotRect): boolean =>
+      inner.x >= outer.x &&
+      inner.y >= outer.y &&
+      inner.x + inner.w <= outer.x + outer.w &&
+      inner.y + inner.h <= outer.y + outer.h;
+
+    const getOwnedBadgeInBonusSlot = (gfx: SceneTestAccess['overlayGfx'], rect: SlotRect) => {
+      const bx = rect.x + rect.w - 28;
+      const by = rect.y + 8;
+      const badgeRect: SlotRect = {
+        x: bx,
+        y: by,
+        w: ARMORY_OWNED_BONUS_BADGE_W,
+        h: ARMORY_OWNED_BONUS_BADGE_H,
+      };
+      const bgBoxes = gfx.fillRects.filter(
+        (r) =>
+          r.x === bx &&
+          r.y === by &&
+          r.w === ARMORY_OWNED_BONUS_BADGE_W &&
+          r.h === ARMORY_OWNED_BONUS_BADGE_H &&
+          r.color === 0x14291f &&
+          Math.abs(r.alpha - 0.98) < 1e-4,
+      );
+      const borderRects = gfx.fillRects.filter(
+        (r) =>
+          r.color === 0x4ade80 &&
+          Math.abs(r.alpha - 0.96) < 1e-4 &&
+          rectContains(badgeRect, r),
+      );
+      const checkTris = gfx.fillTriangles.filter((t) => {
+        if (t.color !== 0x86efac || t.alpha !== 1) return false;
+        const minX = Math.min(t.x0, t.x1, t.x2);
+        const maxX = Math.max(t.x0, t.x1, t.x2);
+        const minY = Math.min(t.y0, t.y1, t.y2);
+        const maxY = Math.max(t.y0, t.y1, t.y2);
+        return minX >= bx + 4 && maxX <= bx + 16 && minY >= by + 3 && maxY <= by + 13;
+      });
+      return { bx, by, badgeRect, bgBoxes, borderRects, checkTris };
+    };
+
+    const getTopBeaconsInSlot = (gfx: SceneTestAccess['overlayGfx'], rect: SlotRect) =>
+      gfx.fillRects.filter(
+        (r) =>
+          r.color === 0xbae6fd &&
+          r.alpha === 1 &&
+          r.x === rect.x + 2 &&
+          r.y === rect.y + 1.5 &&
+          r.w === rect.w - 4 &&
+          r.h === 2,
+      );
+
+    const getShowcasePadlockRects = (gfx: SceneTestAccess['overlayGfx']) =>
+      gfx.fillRects.filter(
+        (r) =>
+          rectContains(SHOWCASE_LAUNCH_BTN, r) &&
+          r.x >= SHOWCASE_LAUNCH_BTN.x + 2 &&
+          r.x + r.w < SHOWCASE_LAUNCH_BTN.x + 36 &&
+          r.y >= SHOWCASE_LAUNCH_BTN.y + 2 &&
+          r.y + r.h <= SHOWCASE_LAUNCH_BTN.y + SHOWCASE_LAUNCH_BTN.h - 2,
+      );
+
+    const assertZeroEarcut = (gfx: SceneTestAccess['overlayGfx'], label: string): void => {
+      expect(gfx.fillPathCalls, `${label}: zero fillPath`).toBe(0);
+      expect(gfx.strokePathCalls, `${label}: zero strokePath`).toBe(0);
+      expect(gfx.strokeRectCalls, `${label}: zero strokeRect`).toBe(0);
+      expect(gfx.fillRoundedRectCalls, `${label}: zero fillRoundedRect`).toBe(0);
+      expect(gfx.strokeRoundedRectCalls, `${label}: zero strokeRoundedRect`).toBe(0);
+      expect(gfx.fillCircleCalls, `${label}: zero fillCircle`).toBe(0);
+      expect(gfx.arcCalls, `${label}: zero arc`).toBe(0);
+    };
+
+    try {
+      win.location.search = '';
+      win.localStorage = createMemoryStorage();
+      win.matchMedia = (query: string) => ({ matches: query === '(pointer: coarse)' });
+      win.innerWidth = 390;
+      win.navigator = { maxTouchPoints: 5 };
+
+      const scene = new AshtideScene();
+      // Exact post-first-unlock state: 1 Ash remaining, hull_reinforce Lv.1/5 owned, cooling_manifold Lv.0/5 is next target
+      scene.getMetaStore().resetForTesting({
+        ash: 1,
+        totalAshEarned: 21,
+        unlockedTurretIds: ['ashrain'],
+        selectedTurretId: 'ashrain',
+        bonusLevels: {
+          hull_reinforce: 1,
+          barrel_calibration: 0,
+          cooling_manifold: 0,
+          ash_salvage: 0,
+        },
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      scene.create();
+      const s = scene as unknown as Wave32HSceneAccess;
+
+      try {
+        s.sim.phase = 'defeat';
+        s.openArmory(0);
+        s.renderOverlays();
+        assertZeroEarcut(s.overlayGfx, 'post-first-unlock');
+
+        const bonus0Rect = s.getArmoryBonusSlotRect(0);
+        const bonus1Rect = s.getArmoryBonusSlotRect(1);
+        const bonus2Rect = s.getArmoryBonusSlotRect(2);
+        const bonus3Rect = s.getArmoryBonusSlotRect(3);
+
+        // Slot 0 (hull_reinforce Lv.1/5): emerald ✓ badge present, 0xbae6fd top beacon absent, existing cyan fill/rail intact
+        const badge0 = getOwnedBadgeInBonusSlot(s.overlayGfx, bonus0Rect);
+        expect(badge0.bgBoxes).toHaveLength(1);
+        expect(badge0.borderRects).toHaveLength(4);
+        expect(badge0.checkTris).toHaveLength(4);
+        expect(getTopBeaconsInSlot(s.overlayGfx, bonus0Rect)).toHaveLength(0);
+        expect(
+          s.overlayGfx.fillRects.some(
+            (r) =>
+              r.x === bonus0Rect.x &&
+              r.y === bonus0Rect.y &&
+              r.w === bonus0Rect.w &&
+              r.h === bonus0Rect.h &&
+              r.color === 0x14222b,
+          ),
+        ).toBe(true);
+        expect(
+          s.overlayGfx.fillRects.some(
+            (r) =>
+              r.x === bonus0Rect.x + 1.5 &&
+              r.y === bonus0Rect.y + 1.5 &&
+              r.w === 2 &&
+              r.h === bonus0Rect.h - 3 &&
+              r.color === 0x38bdf8,
+          ),
+        ).toBe(true);
+        // Title / subtext / pip clearance
+        const slot0TitleRight =
+          s.armoryBonusSlots[0]!.titleText.x +
+          estimateCjk12PxWidth(s.armoryBonusSlots[0]!.titleText.text) * (14 / 12);
+        expect(badge0.bx - slot0TitleRight).toBeGreaterThanOrEqual(43);
+        expect(bonus0Rect.y + 42 - (badge0.by + ARMORY_OWNED_BONUS_BADGE_H)).toBeGreaterThanOrEqual(10);
+        expect(bonus0Rect.y + 59 - (badge0.by + ARMORY_OWNED_BONUS_BADGE_H)).toBeGreaterThanOrEqual(30);
+
+        // Slot 2 (cooling_manifold Lv.0/5, unowned next target): exact 1 top beacon, ZERO emerald ✓ badge
+        expect(getTopBeaconsInSlot(s.overlayGfx, bonus2Rect)).toHaveLength(1);
+        const badge2 = getOwnedBadgeInBonusSlot(s.overlayGfx, bonus2Rect);
+        expect(badge2.bgBoxes).toHaveLength(0);
+        expect(badge2.borderRects).toHaveLength(0);
+        expect(badge2.checkTris).toHaveLength(0);
+
+        // Slots 1 & 3 (unowned Lv.0): ZERO emerald ✓ badge
+        for (const [idx, rect] of [
+          [1, bonus1Rect],
+          [3, bonus3Rect],
+        ] as const) {
+          const b = getOwnedBadgeInBonusSlot(s.overlayGfx, rect);
+          expect(b.bgBoxes, `unowned slot ${idx} bg`).toHaveLength(0);
+          expect(b.borderRects, `unowned slot ${idx} border`).toHaveLength(0);
+          expect(b.checkTris, `unowned slot ${idx} check`).toHaveLength(0);
+        }
+
+        // 0 steady-state idle redraws over 60 frames & 0 earcut calls
+        scene.update(1000, 16.67);
+        const clearsBeforeIdle = s.overlayGfx.clearCalls;
+        for (let f = 0; f < 60; f += 1) {
+          scene.update(1016.67 + f * 16.67, 16.67);
+        }
+        expect(s.overlayGfx.clearCalls).toBe(clearsBeforeIdle);
+        assertZeroEarcut(s.overlayGfx, 'armory-idle-60');
+
+        // Maxed (Lv.5/5) & unowned (Lv.0) slots render ZERO ✓ badge, while Lv.1..4 owned slots render ✓ badge
+        scene.getMetaStore().resetForTesting({
+          ash: 100,
+          totalAshEarned: 1500,
+          unlockedTurretIds: ['ashrain'],
+          selectedTurretId: 'ashrain',
+          bonusLevels: {
+            hull_reinforce: 5,
+            barrel_calibration: 1,
+            cooling_manifold: 5,
+            ash_salvage: 0,
+          },
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        s.renderOverlays();
+        assertZeroEarcut(s.overlayGfx, 'maxed-vs-owned');
+        expect(getOwnedBadgeInBonusSlot(s.overlayGfx, bonus0Rect).bgBoxes).toHaveLength(0);
+        expect(getOwnedBadgeInBonusSlot(s.overlayGfx, bonus0Rect).checkTris).toHaveLength(0);
+        expect(getOwnedBadgeInBonusSlot(s.overlayGfx, bonus2Rect).bgBoxes).toHaveLength(0);
+        expect(getOwnedBadgeInBonusSlot(s.overlayGfx, bonus3Rect).bgBoxes).toHaveLength(0);
+        // Slot 1 (Lv.1/5 owned & affordable at 100 Ash >= 98) DOES render the emerald ✓ badge over 0x221b11 fill
+        expect(getOwnedBadgeInBonusSlot(s.overlayGfx, bonus1Rect).bgBoxes).toHaveLength(1);
+        expect(getOwnedBadgeInBonusSlot(s.overlayGfx, bonus1Rect).borderRects).toHaveLength(4);
+        expect(getOwnedBadgeInBonusSlot(s.overlayGfx, bonus1Rect).checkTris).toHaveLength(4);
+
+        // --- Part 2: Showcase locked unaffordable (ridgebreaker at 8 Ash) renders padlock; unlocked (ashrain) renders 0 ---
+        scene.getMetaStore().resetForTesting({
+          ash: 8,
+          totalAshEarned: 8,
+          unlockedTurretIds: ['ashrain'],
+          selectedTurretId: 'ashrain',
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        s.openTurretShowcase('ridgebreaker', 'preview', false);
+        s.renderOverlays();
+        assertZeroEarcut(s.overlayGfx, 'showcase-locked-padlock');
+        expect(s.turretShowcase.isOpen()).toBe(true);
+        expect(s.showcaseLaunchLabel.text).toBe('还差 72 灰烬');
+
+        const lockedPadlock = getShowcasePadlockRects(s.overlayGfx);
+        expect(lockedPadlock).toHaveLength(5);
+        expect(lockedPadlock.filter((r) => r.color === 0x94a3b8)).toHaveLength(3);
+        expect(lockedPadlock.filter((r) => r.color === 0xcbd5e1)).toHaveLength(1);
+        expect(lockedPadlock.filter((r) => r.color === 0x1e293b)).toHaveLength(1);
+        // Padlock right edge clears centered 16px bold "还差 72 灰烬" label cleanly
+        const padlockRightX = Math.max(...lockedPadlock.map((r) => r.x + r.w));
+        const labelHalfW = estimateCjk12PxWidth(s.showcaseLaunchLabel.text) * (16 / 12) * 0.5;
+        expect(s.showcaseLaunchLabel.x - labelHalfW - padlockRightX).toBeGreaterThanOrEqual(20);
+
+        // Unlocked Showcase (ashrain) draws ZERO padlock rects
+        s.openTurretShowcase('ashrain', 'preview', false);
+        s.renderOverlays();
+        assertZeroEarcut(s.overlayGfx, 'showcase-unlocked-no-padlock');
+        expect(getShowcasePadlockRects(s.overlayGfx)).toHaveLength(0);
+      } finally {
+        s.events.emit('shutdown');
+      }
+    } finally {
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
+      win.matchMedia = prevMatchMedia;
+      win.innerWidth = prevInnerWidth;
+      win.navigator = prevNavigator;
     }
   });
 });
