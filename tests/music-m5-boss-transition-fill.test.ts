@@ -1664,10 +1664,65 @@ describe('M5.11: ProceduralMusicEngine Tidebringer Form-Escalation Musical Trans
         }
       }
 
-      expect(ctx.oscillators.filter(isBossFormFillOsc).length).toBeGreaterThanOrEqual(12);
+      expect(ctx.oscillators.filter(isBossFormFillOsc).length).toBe(16);
       expect(ctx.createBufferCalls).toBe(0);
       expect(ctx.violations).toEqual([]);
       assertAllVoiceEnvelopesValid(ctx);
+      engine.dispose();
+    });
+
+    it('[Red-Team Finding #2] delivers BOTH M5.11 escalation fill hits even when Form 2 -> 3 triggers on a dense Ashencrown downbeat (step 0) under redline + bunkerCritical', () => {
+      const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
+      const engine = new ProceduralMusicEngine({ musicVolume: 0.45, spatialPanEnabled: true, seed: 0x511d });
+      // Prime Ashencrown Form 2 with redline + bunkerCritical through bar 0 up to right before bar 1 step 0
+      const form2State = makeState({
+        phase: 'combat',
+        tide: 20,
+        activeBossId: 'tidebringer-ashencrown',
+        activeBossForm: 2,
+        activeBossHpRatio: 0.45,
+        turretInRedline: true,
+        bunkerCritical: true,
+      });
+      // Advance step-by-step until stepIndex === 0 (next lookahead update will schedule dense step 0 + step 1)
+      let t = 0;
+      let sawStep0Ready = false;
+      for (let i = 0; i < 80; i += 1) {
+        ctx.currentTime = t;
+        engine.update(ctx, masterGain, whiteBuf, pinkBuf, form2State, t);
+        const internal = engine as unknown as { stepIndex: number; nextStepTime: number };
+        if (i >= 10 && internal.stepIndex === 0) {
+          // Jump to right when step 0 enters lookaheadHorizon and escalate Form 2 -> Form 3 on the exact dense downbeat
+          t = Math.max(t + 0.01, internal.nextStepTime - 0.04);
+          sawStep0Ready = true;
+          break;
+        }
+        t += 0.04;
+      }
+      expect(sawStep0Ready).toBe(true);
+
+      const fillsBefore = ctx.oscillators.filter(isBossFormFillOsc).length;
+      ctx.currentTime = t;
+      engine.update(
+        ctx,
+        masterGain,
+        whiteBuf,
+        pinkBuf,
+        makeState({
+          phase: 'combat',
+          tide: 20,
+          activeBossId: 'tidebringer-ashencrown',
+          activeBossForm: 3,
+          activeBossHpRatio: 0.25,
+          turretInRedline: true,
+          bunkerCritical: true,
+        }),
+        t,
+      );
+      const fillsAdded = ctx.oscillators.filter(isBossFormFillOsc).length - fillsBefore;
+      expect(fillsAdded).toBe(2);
+      expect(engine.getTelemetry().activeMusicVoices).toBeLessThanOrEqual(MAX_MUSIC_VOICES);
+      expect(ctx.violations).toEqual([]);
       engine.dispose();
     });
 

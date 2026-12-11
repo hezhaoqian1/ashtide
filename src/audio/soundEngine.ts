@@ -416,12 +416,24 @@ const VOICE_CATEGORY_OTHER: VoiceCategory = 0;
 const VOICE_CATEGORY_FIRE: VoiceCategory = 1;
 const VOICE_CATEGORY_HIT: VoiceCategory = 2;
 
+interface MutableGainEnvelopeSlot {
+  gainNode: GainNodeLike | null;
+  startTime: number;
+  attackEnd: number;
+  sustainEnd: number;
+  expEnd: number;
+  endTime: number;
+  peakGain: number;
+}
+
 interface PooledVoiceRecord {
   readonly poolIndex: number;
   readonly nodes: AudioNodeLike[];
   readonly gainNodes: GainNodeLike[];
+  readonly gainEnvelopes: MutableGainEnvelopeSlot[];
   readonly scheduledSources: PooledSourceEntry[];
   readonly startedSources: AudioScheduledSourceNodeLike[];
+  envelopeCount: number;
   scheduledCount: number;
   remainingSources: number;
   generation: number;
@@ -823,10 +835,39 @@ function safeStopAt(
   }
 }
 
+function sampleScheduledGainEnvelope(env: MutableGainEnvelopeSlot, t: number): number {
+  if (!Number.isFinite(t) || t <= env.startTime || t >= env.endTime) {
+    return 0;
+  }
+  if (t < env.attackEnd) {
+    const span = env.attackEnd - env.startTime;
+    const ratio = span > 0 ? (t - env.startTime) / span : 1;
+    return env.peakGain * Math.max(0, Math.min(1, ratio));
+  }
+  if (t <= env.sustainEnd) {
+    return env.peakGain;
+  }
+  if (t < env.expEnd) {
+    const span = env.expEnd - env.sustainEnd;
+    if (span <= 0) {
+      return MIN_EXP_VALUE;
+    }
+    const ratio = Math.max(0, Math.min(1, (t - env.sustainEnd) / span));
+    return env.peakGain * Math.pow(MIN_EXP_VALUE / env.peakGain, ratio);
+  }
+  const tailSpan = env.endTime - env.expEnd;
+  if (tailSpan <= 0) {
+    return 0;
+  }
+  const tailRatio = Math.max(0, Math.min(1, (t - env.expEnd) / tailSpan));
+  return MIN_EXP_VALUE * (1 - tailRatio);
+}
+
 function rampGainNodeToZero(
   gainNode: GainNodeLike,
   fadeStart: number,
   fadeEnd: number,
+  env?: MutableGainEnvelopeSlot,
 ): boolean {
   const gainParam = gainNode.gain as AudioParamWithCancelAndHoldLike | undefined;
   if (
@@ -837,6 +878,20 @@ function rampGainNodeToZero(
     return false;
   }
   try {
+    // Unstarted future-offset layer: cancel future automation and clamp strictly to 0 (zero 0.0001 pop)
+    if (env !== undefined && env.startTime > fadeStart) {
+      if (
+        typeof gainParam.cancelScheduledValues !== 'function' ||
+        typeof gainParam.setValueAtTime !== 'function'
+      ) {
+        return false;
+      }
+      gainParam.cancelScheduledValues(fadeStart);
+      gainParam.setValueAtTime(0, fadeStart);
+      gainParam.value = 0;
+      return true;
+    }
+
     let held = false;
     if (typeof gainParam.cancelAndHoldAtTime === 'function') {
       try {
@@ -854,10 +909,13 @@ function rampGainNodeToZero(
         return false;
       }
       const rawCurrent = gainParam.value;
+      const sampled = env !== undefined ? sampleScheduledGainEnvelope(env, fadeStart) : 0;
       const anchor =
         Number.isFinite(rawCurrent) && rawCurrent > MIN_EXP_VALUE
           ? rawCurrent
-          : MIN_EXP_VALUE;
+          : sampled > MIN_EXP_VALUE
+            ? sampled
+            : MIN_EXP_VALUE;
       gainParam.cancelScheduledValues(fadeStart);
       gainParam.setValueAtTime(anchor, fadeStart);
     }
@@ -3988,6 +4046,8 @@ export class ProceduralSoundEngine {
         attackSec,
         durationSec,
         0,
+        record,
+        hornGain,
       );
       hornFilter.connect(hornGain);
       hornGain.connect(voiceBus);
@@ -4017,6 +4077,8 @@ export class ProceduralSoundEngine {
         attackSec,
         durationSec,
         0,
+        record,
+        airGain,
       );
 
       const airSource = ctx.createBufferSource();
@@ -4113,6 +4175,8 @@ export class ProceduralSoundEngine {
         attackSec,
         durationSec,
         sustainSec,
+        record,
+        hornGain,
       );
       hornFilter.connect(hornGain);
       hornGain.connect(voiceOutput);
@@ -4142,6 +4206,8 @@ export class ProceduralSoundEngine {
         attackSec,
         durationSec,
         sustainSec,
+        record,
+        noiseGain,
       );
 
       const noiseSource = ctx.createBufferSource();
@@ -8312,12 +8378,15 @@ export class ProceduralSoundEngine {
 
   private createPooledVoiceRecord(poolIndex: number): PooledVoiceRecord {
     const scheduledSources = new Array<PooledSourceEntry>(INITIAL_POOLED_SOURCE_CAPACITY);
+    const gainEnvelopes = new Array<MutableGainEnvelopeSlot>(INITIAL_POOLED_SOURCE_CAPACITY);
     const record: PooledVoiceRecord = {
       poolIndex,
       nodes: [],
       gainNodes: [],
+      gainEnvelopes,
       scheduledSources,
       startedSources: [],
+      envelopeCount: 0,
       scheduledCount: 0,
       remainingSources: 0,
       generation: 0,
@@ -8336,8 +8405,47 @@ export class ProceduralSoundEngine {
     };
     for (let i = 0; i < INITIAL_POOLED_SOURCE_CAPACITY; i += 1) {
       scheduledSources[i] = this.createPooledSourceEntry(record, i);
+      gainEnvelopes[i] = this.createPooledGainEnvelopeSlot();
     }
     return record;
+  }
+
+  private createPooledGainEnvelopeSlot(): MutableGainEnvelopeSlot {
+    return {
+      gainNode: null,
+      startTime: 0,
+      attackEnd: 0,
+      sustainEnd: 0,
+      expEnd: 0,
+      endTime: 0,
+      peakGain: 0,
+    };
+  }
+
+  private appendGainEnvelope(
+    record: PooledVoiceRecord,
+    gainNode: GainNodeLike,
+    startTime: number,
+    attackEnd: number,
+    sustainEnd: number,
+    expEnd: number,
+    endTime: number,
+    peakGain: number,
+  ): void {
+    const idx = record.envelopeCount;
+    const envelopes = record.gainEnvelopes;
+    while (envelopes.length <= idx) {
+      envelopes.push(this.createPooledGainEnvelopeSlot());
+    }
+    const env = envelopes[idx]!;
+    env.gainNode = gainNode;
+    env.startTime = startTime;
+    env.attackEnd = attackEnd;
+    env.sustainEnd = sustainEnd;
+    env.expEnd = expEnd;
+    env.endTime = endTime;
+    env.peakGain = peakGain;
+    record.envelopeCount = idx + 1;
   }
 
   private createPooledSourceEntry(
@@ -8442,6 +8550,7 @@ export class ProceduralSoundEngine {
     record.inUse = true;
     record.released = false;
     record.fadingOut = false;
+    record.envelopeCount = 0;
     record.scheduledCount = 0;
     record.remainingSources = 0;
     record.nodes.length = 0;
@@ -8465,6 +8574,14 @@ export class ProceduralSoundEngine {
     record.inUse = false;
     record.released = true;
     record.fadingOut = false;
+    const envelopes = record.gainEnvelopes;
+    for (let j = 0; j < record.envelopeCount; j += 1) {
+      const env = envelopes[j];
+      if (env !== undefined) {
+        env.gainNode = null;
+      }
+    }
+    record.envelopeCount = 0;
     record.scheduledCount = 0;
     record.remainingSources = 0;
     record.nodes.length = 0;
@@ -8636,6 +8753,14 @@ export class ProceduralSoundEngine {
       for (let j = 0; j < nodes.length; j += 1) {
         safeDisconnect(nodes[j]);
       }
+      const envelopes = record.gainEnvelopes;
+      for (let j = 0; j < envelopes.length; j += 1) {
+        const env = envelopes[j];
+        if (env !== undefined) {
+          env.gainNode = null;
+        }
+      }
+      record.envelopeCount = 0;
       record.scheduledCount = 0;
       record.remainingSources = 0;
       record.nodes.length = 0;
@@ -8751,10 +8876,25 @@ export class ProceduralSoundEngine {
     const recordGen = record.generation;
 
     const gainNodes = record.gainNodes;
+    const gainEnvelopes = record.gainEnvelopes;
+    const envelopeCount = record.envelopeCount;
     let rampedGainCount = 0;
     for (let i = 0; i < gainNodes.length; i += 1) {
       const gainNode = gainNodes[i];
-      if (gainNode !== undefined && rampGainNodeToZero(gainNode, fadeStart, fadeEnd)) {
+      let env: MutableGainEnvelopeSlot | undefined;
+      if (gainNode !== undefined) {
+        if (i < envelopeCount && gainEnvelopes[i]?.gainNode === gainNode) {
+          env = gainEnvelopes[i];
+        } else {
+          for (let j = 0; j < envelopeCount; j += 1) {
+            if (gainEnvelopes[j]?.gainNode === gainNode) {
+              env = gainEnvelopes[j];
+              break;
+            }
+          }
+        }
+      }
+      if (gainNode !== undefined && rampGainNodeToZero(gainNode, fadeStart, fadeEnd, env)) {
         rampedGainCount += 1;
       }
       if (
@@ -9031,6 +9171,8 @@ export class ProceduralSoundEngine {
     attackSec: number,
     totalDurationSec: number,
     sustainSec = 0,
+    outRecord?: PooledVoiceRecord,
+    gainNode?: GainNodeLike,
   ): number {
     const safeStart = sanitizeAudioTimeSec(startTime, MAX_SAFE_SCHEDULE_TIME_SEC);
     const finiteDuration = Number.isFinite(totalDurationSec) ? totalDurationSec : 0.05;
@@ -9055,6 +9197,19 @@ export class ProceduralSoundEngine {
     }
     gainParam.exponentialRampToValueAtTime(MIN_EXP_VALUE, expEnd);
     gainParam.linearRampToValueAtTime(0, endTime);
+
+    if (outRecord !== undefined && gainNode !== undefined) {
+      this.appendGainEnvelope(
+        outRecord,
+        gainNode,
+        safeStart,
+        attackEnd,
+        sustainEnd,
+        expEnd,
+        endTime,
+        safePeak,
+      );
+    }
 
     return endTime;
   }
@@ -9258,6 +9413,8 @@ export class ProceduralSoundEngine {
           tone.attackSec,
           tone.durationSec,
           tone.sustainSec ?? 0,
+          record,
+          gainNode,
         );
 
         if (tone.filter) {
@@ -9310,6 +9467,8 @@ export class ProceduralSoundEngine {
           noise.attackSec,
           noise.durationSec,
           noise.sustainSec ?? 0,
+          record,
+          gainNode,
         );
 
         source.connect(filter);

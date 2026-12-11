@@ -553,9 +553,13 @@ describe('M4.2 Click-Free Preemption Fade-Out, Category-Budget-Aware Preemption 
       expect(midSnap.fadingVoices).toBe(1);
       expect(midSnap.preemptCount).toBe(1);
 
-      // Both voice GainNodes received the exact R88-F4 5ms anti-click fade
+      // Both voice GainNodes received the exact R88-F4 5ms anti-click fade from TRUE live analytical amplitude (> 0.05, never snapped to 0.0001)
       assertClickFreeFadeEnvelope(voiceGains[0]!, fadeStart);
       assertClickFreeFadeEnvelope(voiceGains[1]!, fadeStart);
+      const liveAnchor0 = voiceGains[0]!.gain.ops[voiceGains[0]!.gain.ops.length - 2]!;
+      const liveAnchor1 = voiceGains[1]!.gain.ops[voiceGains[1]!.gain.ops.length - 2]!;
+      expect(liveAnchor0.value, 'active osc layer anchors at true analytical ADR gain (> 0.05)').toBeGreaterThan(0.05);
+      expect(liveAnchor1.value, 'active noise layer anchors at true analytical ADR gain (> 0.05)').toBeGreaterThan(0.05);
 
       // Both sources received scheduled stop at fadeStart + 0.006 (>= startTime) and stay connected during fade
       const osc = ctx.oscs[oscIdx]!;
@@ -592,9 +596,28 @@ describe('M4.2 Click-Free Preemption Fade-Out, Category-Budget-Aware Preemption 
       expect(engine.playBossClimaxDeath()).toBe(true);
       expect(ctx.sourceViolations).toEqual([]);
       expect(ctx.paramViolations).toEqual([]);
+      // Active layers receive 5ms anti-click fade; unstarted future-offset layers clamp cleanly to 0 without spurious 0.0001 spike
+      let activeClimaxCount = 0;
+      let futureClimaxCount = 0;
       for (const g of climaxGains) {
-        assertClickFreeFadeEnvelope(g, climaxFadeStart);
+        const firstSet = g.gain.ops[0]!;
+        if (firstSet.time > climaxFadeStart) {
+          futureClimaxCount += 1;
+          const ops = g.gain.ops;
+          const cancelOp = ops[ops.length - 2]!;
+          const zeroOp = ops[ops.length - 1]!;
+          expect(cancelOp.op).toBe('cancel');
+          expect(cancelOp.time).toBeCloseTo(climaxFadeStart, 5);
+          expect(zeroOp.op).toBe('set');
+          expect(zeroOp.time).toBeCloseTo(climaxFadeStart, 5);
+          expect(zeroOp.value).toBe(0);
+        } else {
+          activeClimaxCount += 1;
+          assertClickFreeFadeEnvelope(g, climaxFadeStart);
+        }
       }
+      expect(activeClimaxCount).toBeGreaterThan(0);
+      expect(futureClimaxCount).toBeGreaterThan(0);
       for (const o of climaxOscs) {
         expect(o.stoppedAt).toBeGreaterThanOrEqual(o.startedAt ?? 0);
       }
@@ -760,6 +783,8 @@ describe('M4.2 Click-Free Preemption Fade-Out, Category-Budget-Aware Preemption 
 
         for (const g of voiceGains) {
           assertClickFreeFadeEnvelope(g, fadeStart);
+          const anchor = g.gain.ops[g.gain.ops.length - 2]!;
+          expect(anchor.value).toBeGreaterThan(0.05);
         }
 
         ctx.advanceTime(0.01);
@@ -787,9 +812,20 @@ describe('M4.2 Click-Free Preemption Fade-Out, Category-Budget-Aware Preemption 
         for (const o of futureOscs) {
           expect(o.stoppedAt).toBeGreaterThanOrEqual(o.startedAt ?? 0);
         }
+        let futureGains = 0;
         for (const g of climaxGains) {
-          assertClickFreeFadeEnvelope(g, fadeStart);
+          const firstSet = g.gain.ops[0]!;
+          if (firstSet.time > fadeStart) {
+            futureGains += 1;
+            const ops = g.gain.ops;
+            expect(ops[ops.length - 2]!.op).toBe('cancel');
+            expect(ops[ops.length - 1]!.op).toBe('set');
+            expect(ops[ops.length - 1]!.value).toBe(0);
+          } else {
+            assertClickFreeFadeEnvelope(g, fadeStart);
+          }
         }
+        expect(futureGains).toBeGreaterThan(0);
 
         ctx.advanceTime(0.01);
         expect(engine.getTelemetry().fadingVoices).toBe(0);
@@ -861,6 +897,8 @@ describe('M4.2 Click-Free Preemption Fade-Out, Category-Budget-Aware Preemption 
         expect(engine.getTelemetry().fadingVoices).toBe(1);
         assertClickFreeFadeEnvelope(voiceGains[0]!, fadeStart);
         assertClickFreeFadeEnvelope(voiceGains[1]!, fadeStart);
+        expect(voiceGains[0]!.gain.ops[voiceGains[0]!.gain.ops.length - 2]!.value).toBeGreaterThan(0.05);
+        expect(voiceGains[1]!.gain.ops[voiceGains[1]!.gain.ops.length - 2]!.value).toBeGreaterThan(0.05);
 
         ctx.advanceTime(0.01);
         expect(engine.getTelemetry().fadingVoices).toBe(0);

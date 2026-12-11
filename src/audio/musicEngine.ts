@@ -444,6 +444,19 @@ function resolveApproachingBossRootHz(tide: number, activeBossId: TidebringerId 
     if (tide <= 17) {
       return 46.25;
     }
+    if (tide <= 20) {
+      return 36.7;
+    }
+    const cycle = (Math.floor(Math.trunc(tide) / 5) - 1) & 3;
+    if (cycle === 0) {
+      return 55.0;
+    }
+    if (cycle === 1) {
+      return 73.4;
+    }
+    if (cycle === 2) {
+      return 46.25;
+    }
     return 36.7;
   }
   return 55.0;
@@ -1128,7 +1141,8 @@ export class ProceduralMusicEngine {
     const intensity = clamp01(state.combatIntensity);
     const bossWarnProgress = clamp01(state.bossWarningProgress);
     const bossHpRatio = clamp01(state.activeBossHpRatio);
-    const clampedTide = clampFinite(state.tide, 1, 20, 1);
+    const sanitizedTide = clampFinite(state.tide, 1, 10000, 1);
+    const clampedTide = sanitizedTide > 20 ? 20 : sanitizedTide;
 
     let mode: MusicMode;
     let modeMixGain: number;
@@ -1328,7 +1342,20 @@ export class ProceduralMusicEngine {
       this.nextStepTime = safeNow + REANCHOR_LEAD_SEC;
     }
 
+    if (
+      mode === 'boss' &&
+      prevMode === 'boss' &&
+      !wasSuspended &&
+      wasPlaying &&
+      resolvedBossId !== null &&
+      prevBossId === resolvedBossId &&
+      resolvedBossForm > prevBossForm
+    ) {
+      this.triggerBossFormEscalationFill(resolvedBossId, resolvedBossForm, safeNow);
+    }
+
     const stepBossId = mode === 'boss_warning' ? bossId : resolvedBossId;
+    const stepTide = mode === 'boss_warning' ? sanitizedTide : clampedTide;
     let stepsScheduled = 0;
     while (this.nextStepTime < lookaheadHorizon && stepsScheduled < MAX_STEPS_PER_UPDATE) {
       const behindHalfStep = this.nextStepTime < safeNow - stepDurationSec * 0.5;
@@ -1339,7 +1366,7 @@ export class ProceduralMusicEngine {
         this.barIndex,
         stepTime,
         stepDurationSec,
-        clampedTide,
+        stepTide,
         intensity,
         bossWarnProgress,
         stepBossId,
@@ -1359,18 +1386,6 @@ export class ProceduralMusicEngine {
         this.barIndex += 1;
       }
       stepsScheduled += 1;
-    }
-
-    if (
-      mode === 'boss' &&
-      prevMode === 'boss' &&
-      !wasSuspended &&
-      wasPlaying &&
-      resolvedBossId !== null &&
-      prevBossId === resolvedBossId &&
-      resolvedBossForm > prevBossForm
-    ) {
-      this.triggerBossFormEscalationFill(resolvedBossId, resolvedBossForm, safeNow);
     }
 
     this.playing = true;
