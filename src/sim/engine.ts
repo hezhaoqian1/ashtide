@@ -6247,6 +6247,8 @@ function reaimRicochetsAfterKnockback(
         p.vy,
         speed,
         defenseLineY,
+        state.world.roadLeft,
+        state.world.roadRight,
       );
       p.vx = dir.nx * speed;
       p.vy = dir.ny * speed;
@@ -7769,6 +7771,8 @@ function computeRicochetDirection(
   projVy: number,
   speed: number,
   defenseLineY: number,
+  roadLeft?: number,
+  roadRight?: number,
 ): { readonly nx: number; readonly ny: number } {
   const rx = target.x - originX;
   const ry = target.y - originY;
@@ -7807,11 +7811,27 @@ function computeRicochetDirection(
 
     if (tIntercept !== null && Number.isFinite(tIntercept)) {
       let tEffective = tIntercept;
-      if (tvy > 0 && target.y + tvy * tEffective > defenseLineY) {
-        tEffective = Math.max(0, (defenseLineY - target.y) / tvy);
+      const rawStopRange = sanitizeFinite(target.stopRange ?? 0, 0, 0, 10_000);
+      const stopY =
+        rawStopRange > 0 ? Math.min(defenseLineY, defenseLineY - rawStopRange) : defenseLineY;
+      // Never clamp backwards above target.y if a ranged/standoff unit was displaced past stopY.
+      const clampY = Math.min(defenseLineY, Math.max(target.y, stopY));
+      if (tvy > 0 && target.y + tvy * tEffective > clampY) {
+        tEffective = Math.max(0, (clampY - target.y) / tvy);
       }
-      const predX = target.x + tvx * tEffective;
-      const predY = Math.min(defenseLineY, target.y + tvy * tEffective);
+      const rawPredX = target.x + tvx * tEffective;
+      let predX = rawPredX;
+      if (roadLeft !== undefined && roadRight !== undefined) {
+        const safeR = sanitizeFinite(target.radius, 0, 0, 1_000);
+        const boundMinX = roadLeft + safeR;
+        const boundMaxX = roadRight - safeR;
+        if (boundMinX <= boundMaxX) {
+          const minX = Math.min(target.x, boundMinX);
+          const maxX = Math.max(target.x, boundMaxX);
+          predX = clamp(rawPredX, minX, maxX);
+        }
+      }
+      const predY = Math.min(clampY, target.y + tvy * tEffective);
       aimDx = predX - originX;
       aimDy = predY - originY;
     }
@@ -8143,6 +8163,8 @@ function resolveRicochetVelocity(
     proj.vy,
     speed,
     state.world.defenseLineY,
+    state.world.roadLeft,
+    state.world.roadRight,
   );
   ricochetVelScratch.vx = nx * speed;
   ricochetVelScratch.vy = ny * speed;
@@ -9265,6 +9287,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             proj.vy,
             bounceSpeed,
             state.world.defenseLineY,
+            state.world.roadLeft,
+            state.world.roadRight,
           );
           const childId = state.nextEntityId;
           state.nextEntityId += 1;
@@ -10620,6 +10644,8 @@ function stepProjectilesAndDamageBody(state: SimState, events: SimEvent[]): void
             rProj.vy,
             rSpeed,
             defenseLineY,
+            state.world.roadLeft,
+            state.world.roadRight,
           );
           rProj.vx = dir.nx * rSpeed;
           rProj.vy = dir.ny * rSpeed;
