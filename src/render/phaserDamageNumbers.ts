@@ -1,5 +1,5 @@
 import type Phaser from 'phaser';
-import { DEFAULT_FEEL_CONFIG, clamp01, sanitizeDtMs } from './config';
+import { DEFAULT_FEEL_CONFIG, MAX_DAMAGE_NUMBERS_ACTIVE, clamp01, sanitizeDtMs } from './config';
 import type { DamageNumberItem, DamageNumberTier, PendingImpactSlash } from './damageNumbers';
 import { PALETTE } from './palette';
 
@@ -361,7 +361,10 @@ export class PhaserDamageNumberRenderer {
     textResolution = 2,
   ) {
     this.scene = scene;
-    this.capacity = Math.max(1, Math.floor(Number.isFinite(capacity) ? capacity : 64));
+    this.capacity = Math.max(
+      1,
+      Math.min(MAX_DAMAGE_NUMBERS_ACTIVE, Math.floor(Number.isFinite(capacity) ? capacity : 64)),
+    );
     const slashDecisionCap = Math.max(64, this.capacity * 2);
     this.slashDecisionIds = new Float64Array(slashDecisionCap).fill(-1);
     this.slashDecisionBright = new Uint8Array(slashDecisionCap);

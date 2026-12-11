@@ -481,11 +481,11 @@ function fillThickLine(
 ): void {
   const dx = x1 - x0;
   const dy = y1 - y0;
-  const lenSq = dx * dx + dy * dy;
-  if (!(lenSq > 1e-8) || !(width > 0) || !(alpha > 0)) {
+  const len = Math.hypot(dx, dy);
+  if (!Number.isFinite(len) || !(len > 1e-4) || !(width > 0) || !(alpha > 0)) {
     return;
   }
-  const invLen = (width * 0.5) / Math.sqrt(lenSq);
+  const invLen = (width * 0.5) / len;
   const nx = -dy * invLen;
   const ny = dx * invLen;
   g.fillStyle(color, alpha);
@@ -502,11 +502,11 @@ function fillThickLineStyled(
 ): void {
   const dx = x1 - x0;
   const dy = y1 - y0;
-  const lenSq = dx * dx + dy * dy;
-  if (!(lenSq > 1e-8) || !(width > 0)) {
+  const len = Math.hypot(dx, dy);
+  if (!Number.isFinite(len) || !(len > 1e-4) || !(width > 0)) {
     return;
   }
-  const invLen = (width * 0.5) / Math.sqrt(lenSq);
+  const invLen = (width * 0.5) / len;
   const nx = -dy * invLen;
   const ny = dx * invLen;
   fillQuad(g, x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny);
@@ -1246,7 +1246,7 @@ function drawReturningBladePreview(
   const chordX = turretX - apexX;
   const chordY = turretY - apexY;
   const chordLen = Math.hypot(chordX, chordY);
-  const midX = (minX + maxX) * 0.5;
+  const midX = minX * 0.5 + maxX * 0.5;
   const normalizedShots = Number.isFinite(shotsFired) ? Math.trunc(shotsFired) : 0;
   const flankSign =
     Math.abs(apexX - midX) > 10
@@ -2246,8 +2246,10 @@ export function drawTurretAimPreview(g: GraphicsLike, input: TurretAimPreviewInp
   const minX = Math.min(rawRoadLeft, rawRoadRight);
   const maxX = Math.max(rawRoadLeft, rawRoadRight);
 
-  const topEngageY = finiteOr(input.topEngageY, DEFAULT_TOP_ENGAGE_Y);
-  const defenseLineY = finiteOr(input.defenseLineY, DEFAULT_DEFENSE_LINE_Y);
+  const rawTopEngageY = finiteOr(input.topEngageY, DEFAULT_TOP_ENGAGE_Y);
+  const rawDefenseLineY = finiteOr(input.defenseLineY, DEFAULT_DEFENSE_LINE_Y);
+  const topEngageY = Math.min(rawTopEngageY, rawDefenseLineY);
+  const defenseLineY = Math.max(rawTopEngageY, rawDefenseLineY);
   const maxMortarZoneY = Math.max(topEngageY, defenseLineY - MORTAR_DEFENSE_MARGIN);
   const maxBladeZoneY = Math.max(topEngageY, defenseLineY - BLADE_DEFENSE_MARGIN);
   const maxCursorY = Math.max(topEngageY, defenseLineY - CURSOR_DEFENSE_MARGIN);

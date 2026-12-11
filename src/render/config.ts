@@ -234,7 +234,7 @@ function nonNegativeOr(value: number | undefined, fallback: number): number {
   return resolved < 0 ? 0 : resolved;
 }
 
-const MAX_DAMAGE_NUMBERS_ACTIVE = 512;
+export const MAX_DAMAGE_NUMBERS_ACTIVE = 512;
 const MAX_PARTICLES_BUDGET = 4096;
 const MAX_EVENT_PARTICLE_COUNT = 256;
 

@@ -538,6 +538,10 @@ function ensureKillFallbackCapacity(fb: AdapterKillFallback, id: number): void {
 
 function populateAdapterKillFallback(fb: AdapterKillFallback, simEvents: readonly SimEvent[]): void {
   fb.active = false;
+  if (fb.overflowUsed) {
+    fb.overflowAnchors.clear();
+    fb.overflowUsed = false;
+  }
   let stamped = false;
   let gen = fb.gen;
   let overflowCursor = 0;
@@ -958,7 +962,9 @@ export function adaptSimStateToRenderSnapshot(state: SimState): SimRenderWorldSn
       (asher.shieldTetherReduction ?? 0) > 0 &&
       shieldTetherCount > 0;
     const tbDef =
-      asher.isBoss && asher.tidebringerId !== undefined
+      asher.isBoss &&
+      typeof asher.tidebringerId === 'string' &&
+      Object.prototype.hasOwnProperty.call(TIDEBRINGER_BY_ID, asher.tidebringerId)
         ? TIDEBRINGER_BY_ID[asher.tidebringerId]
         : undefined;
     const activeRuleOverride =

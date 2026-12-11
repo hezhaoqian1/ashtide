@@ -3562,4 +3562,16 @@ describe('Quality Red-Team Reproduction Suite (震屏/光敏闪白/重叠/对比
     expect(Number.isFinite(sample.offsetY), '[R20-AUD-5] offsetY must stay finite').toBe(true);
     expect(Number.isFinite(sample.rotationRad), '[R20-AUD-5] rotationRad must stay finite').toBe(true);
   });
+
+  it('[R21-AUD-3] HitstopController.trigger rejects unknown kind without NaN-poisoning freeze or budget state', () => {
+    const hs = new HitstopController();
+    const bogusResult = hs.trigger('bogus' as unknown as Parameters<HitstopController['trigger']>[0]);
+    expect(bogusResult, '[R21-AUD-3] unknown HitstopKind must return false').toBe(false);
+    const step = hs.advance(16);
+    expect(step.frozen).toBe(false);
+    expect(step.freezeRemainingMs).toBe(0);
+    expect(step.effectiveDtMs).toBe(16);
+    // Subsequent valid trigger must still succeed (proving budgetRemainingMs was NOT poisoned with NaN)
+    expect(hs.trigger('kill')).toBe(true);
+  });
 });
