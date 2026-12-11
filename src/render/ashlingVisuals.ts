@@ -8634,6 +8634,220 @@ export const ASHLING_ELITE_AFFIX_PULSE_HZ = 1.5;
 export const ASHLING_ELITE_BACKING_HEX = 0x0d1015;
 export const ASHLING_ELITE_BACKING_ALPHA = 0.84;
 
+export const FISSION_IMMINENT_SPLIT_HP_RATIO = 0.4;
+export const FISSION_IMMINENT_SPLIT_PULSE_HZ = 2.0;
+export const FISSION_IMMINENT_SPLIT_BACKING_HEX = 0x181014;
+export const FISSION_IMMINENT_SPLIT_STEADY_HEX = 0xdcc05c;
+export const FISSION_IMMINENT_SPLIT_FLASH_HEX = 0xfff7d6;
+
+export interface FissionEliteImminentSplitSnapshot {
+  readonly eliteAffix?: AshlingEliteAffixId | string;
+  readonly hp?: number;
+  readonly maxHp?: number;
+  readonly shield: number;
+  readonly isBoss?: boolean;
+  readonly archetype?: string;
+  readonly isWarden?: boolean;
+}
+
+/**
+ * Pure read-only SSOT predicate for Fission Elite Imminent-Split telegraph (`Commit 35BJ`):
+ * returns `true` iff a non-Boss / non-Warden unit carrying `eliteAffix === 'fission'` has lost its
+ * shield (`shield <= 0`) AND dropped to `0 < hp / maxHp <= 0.40`. Fails closed on any non-finite,
+ * missing, dead, shielded, non-fission, or Boss/Warden snapshot.
+ */
+export function isFissionEliteImminentSplit(
+  asher: FissionEliteImminentSplitSnapshot,
+): boolean {
+  if (
+    asher.eliteAffix !== 'fission' ||
+    asher.isBoss === true ||
+    asher.isWarden === true ||
+    asher.archetype === 'warden'
+  ) {
+    return false;
+  }
+  const hp = asher.hp;
+  const maxHp = asher.maxHp;
+  const shield = asher.shield;
+  if (
+    hp === undefined ||
+    maxHp === undefined ||
+    !Number.isFinite(hp) ||
+    !Number.isFinite(maxHp) ||
+    !Number.isFinite(shield) ||
+    maxHp <= 0 ||
+    hp <= 0 ||
+    shield > 0
+  ) {
+    return false;
+  }
+  return hp / maxHp <= FISSION_IMMINENT_SPLIT_HP_RATIO;
+}
+
+/**
+ * Pure zero-GC 2-Pass shape-coded imminent-split wing-fissure telegraph (`Commit 35BJ`) shared
+ * across full-detail and `swarm_lod` for unshielded `<= 40%` HP fission elites:
+ * - Pass-0 (`0x181014` deep obsidian backing, 4 tris) strictly before Pass-1 (`0xdcc05c -> 0xfff7d6`
+ *   bright fracture-cream twin outward-pointing notched split-chevrons `◄` / `►`, 4 tris = 8 tris total <= 12).
+ * - Anchored cleanly onto the outer cleft of the bilateral fission wing-sigil with 0.00px 2D SAT
+ *   overlap against hulls, eyes, crowns, HP/shield bars, and calm fission diamonds across `r = 8..24`.
+ * - Non-negative monotonic `2.0 Hz` (`<= 2.2 Hz` WCAG 2.3.1 safe) pulse (`0.5 + 0.5*sin`), frozen at
+ *   `0 Hz` under `reducedMotion` or `Flash-OFF`, smooth `0% -> 1%` Flash ramp, WCAG `>= 6.0:1` vs backing,
+ *   lazy clip-styled via `fillStyledTriFast` (0 orphan / 0 duplicate `fillStyle`, 0 `strokePath`).
+ */
+export function drawFissionEliteImminentSplitTelegraph(
+  g: AshlingVisualGraphicsLike,
+  cx: number,
+  cy: number,
+  r: number,
+  flashEnabled: boolean,
+  flashIntensity: number,
+  timeMs: number,
+  clipBounds?: TurretClipBounds,
+  reducedMotion = false,
+): void {
+  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 0) {
+    return;
+  }
+  if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
+    return;
+  }
+
+  const effFlash = resolveEffectiveFlash(flashEnabled, flashIntensity);
+  const safeTimeMs = Number.isFinite(timeMs) ? timeMs : 0;
+  const pulse01 =
+    effFlash > 0 && !reducedMotion
+      ? 0.5 + 0.5 * Math.sin(safeTimeMs * 0.001 * TWO_PI * FISSION_IMMINENT_SPLIT_PULSE_HZ)
+      : 0;
+  const pulseScale = 1 + 0.18 * pulse01 * effFlash;
+  const pulseOutShift = 1.2 * pulse01 * effFlash;
+
+  const inX = r * 1.28 + 4.4;
+  const outX = r * 1.68 + 5.2;
+  const cellCenterOff = (inX + outX) * 0.5;
+  const halfW = (outX - inX) * 0.42;
+  const topY = cy - r - 2.2;
+  const botY = cy - r * 0.52;
+  const midY = (topY + botY) * 0.5;
+
+  const fgBaseX = cellCenterOff + halfW + 2.1 + pulseOutShift;
+  const fgLen = Math.max(3.6, Math.min(6.4, r * 0.3)) * pulseScale;
+  const fgTipX = fgBaseX + fgLen;
+  const fgNotchX = fgBaseX + fgLen * 0.38;
+  const fgArmH = Math.max(2.6, Math.min(5.2, r * 0.24)) * pulseScale;
+
+  const bkBaseX = fgBaseX - 1.95;
+  const bkTipX = fgTipX + 2.3;
+  const bkNotchX = fgNotchX - 1.95;
+  const bkArmH = fgArmH + 2.75;
+
+  if (
+    clipBounds !== undefined &&
+    (cx + bkTipX <= clipBounds.minX ||
+      cx - bkTipX >= clipBounds.maxX ||
+      midY + bkArmH <= clipBounds.minY ||
+      midY - bkArmH >= clipBounds.maxY)
+  ) {
+    return;
+  }
+
+  const backAlpha = clamp(0.9 + 0.06 * effFlash, 0.9, 0.96);
+  const fgColor =
+    effFlash > 0
+      ? lerpColorHex(
+          FISSION_IMMINENT_SPLIT_STEADY_HEX,
+          FISSION_IMMINENT_SPLIT_FLASH_HEX,
+          effFlash,
+        )
+      : FISSION_IMMINENT_SPLIT_STEADY_HEX;
+  const fgAlpha = clamp(0.95 + (0.025 + 0.025 * pulse01) * effFlash, 0.95, 1);
+
+  // Pass-0: Deep obsidian chevron backing (strictly before Pass-1, lazy batched fillStyle)
+  let pass0Styled = false;
+  for (let side = -1; side <= 1; side += 2) {
+    const tipX = cx + side * bkTipX;
+    const baseX = cx + side * bkBaseX;
+    const notchX = cx + side * bkNotchX;
+    if (
+      fillStyledTriFast(
+        g,
+        tipX,
+        midY,
+        baseX,
+        midY - bkArmH,
+        notchX,
+        midY,
+        FISSION_IMMINENT_SPLIT_BACKING_HEX,
+        backAlpha,
+        clipBounds,
+        pass0Styled,
+      )
+    ) {
+      pass0Styled = true;
+    }
+    if (
+      fillStyledTriFast(
+        g,
+        tipX,
+        midY,
+        notchX,
+        midY,
+        baseX,
+        midY + bkArmH,
+        FISSION_IMMINENT_SPLIT_BACKING_HEX,
+        backAlpha,
+        clipBounds,
+        pass0Styled,
+      )
+    ) {
+      pass0Styled = true;
+    }
+  }
+
+  // Pass-1: Bright pale-gold outward split-chevron core (lazy batched fillStyle)
+  let pass1Styled = false;
+  for (let side = -1; side <= 1; side += 2) {
+    const tipX = cx + side * fgTipX;
+    const baseX = cx + side * fgBaseX;
+    const notchX = cx + side * fgNotchX;
+    if (
+      fillStyledTriFast(
+        g,
+        tipX,
+        midY,
+        baseX,
+        midY - fgArmH,
+        notchX,
+        midY,
+        fgColor,
+        fgAlpha,
+        clipBounds,
+        pass1Styled,
+      )
+    ) {
+      pass1Styled = true;
+    }
+    if (
+      fillStyledTriFast(
+        g,
+        tipX,
+        midY,
+        notchX,
+        midY,
+        baseX,
+        midY + fgArmH,
+        fgColor,
+        fgAlpha,
+        clipBounds,
+        pass1Styled,
+      )
+    ) {
+      pass1Styled = true;
+    }
+  }
+}
+
 const eliteHasOwn = Object.prototype.hasOwnProperty;
 const AFFIX_MITER_SCRATCH = new Float64Array(12);
 
@@ -9013,6 +9227,7 @@ export function drawAshlingEliteAffixSigil(
   timeMs: number,
   clipBounds?: TurretClipBounds,
   reducedMotion = false,
+  fissionImminentSplit = false,
 ): void {
   if (
     !Number.isFinite(cx) ||
@@ -9024,13 +9239,16 @@ export function drawAshlingEliteAffixSigil(
   ) {
     return;
   }
+  const showFissionSplit = affixId === 'fission' && fissionImminentSplit;
   if (clipBounds !== undefined) {
     if (hasInvalidClipBounds(clipBounds)) {
       return;
     }
-    const maxSpanX = r * 1.75 + 7.5;
+    const maxSpanX = showFissionSplit ? r * 1.75 + 19.0 : r * 1.75 + 7.5;
     const minTopY = cy - r - 7.5;
-    const maxBotY = cy - r * 0.52 + 2.5;
+    const maxBotY = showFissionSplit
+      ? Math.max(cy - r * 0.52 + 2.5, (cy - r - 2.2 + (cy - r * 0.52)) * 0.5 + 9.5)
+      : cy - r * 0.52 + 2.5;
     if (
       cx + maxSpanX <= clipBounds.minX ||
       cx - maxSpanX >= clipBounds.maxX ||
@@ -9348,6 +9566,19 @@ export function drawAshlingEliteAffixSigil(
       ) {
         pass2Styled = true;
       }
+    }
+    if (showFissionSplit) {
+      drawFissionEliteImminentSplitTelegraph(
+        g,
+        cx,
+        cy,
+        r,
+        flashEnabled,
+        flashIntensity,
+        safeTimeMs,
+        clipBounds,
+        reducedMotion,
+      );
     }
     return;
   }
