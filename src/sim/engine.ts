@@ -3945,6 +3945,8 @@ function applyDamageToAsher(
       debuffedShieldDr > 0 ? clamp(debuffedShieldDr * (1 - armorShred), 0, 0.95) : 0;
     const isRegularShieldAttack =
       params.isDot !== true &&
+      params.fromOverheatBlast !== true &&
+      (params.shrapnelDepth ?? 0) <= 0 &&
       (params.damageSource === undefined ||
         params.damageSource === 'direct_projectile' ||
         params.damageSource === 'returning_blade' ||

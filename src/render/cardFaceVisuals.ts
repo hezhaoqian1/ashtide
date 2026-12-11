@@ -9274,7 +9274,12 @@ export function drawKilnDraftWindOverlay(
   const pulse01 = rm ? 0 : 0.5 + 0.5 * Math.sin(timeSec * 1.4 * TWO_PI);
   const scroll01 = rm ? 0 : ((timeSec * 0.85) % 1 + 1) % 1;
   const onsetBoost =
-    opts.onsetProgress !== undefined && Number.isFinite(opts.onsetProgress) && opts.onsetProgress > 0 && opts.onsetProgress < 1
+    !rm &&
+    effFlash > 0 &&
+    opts.onsetProgress !== undefined &&
+    Number.isFinite(opts.onsetProgress) &&
+    opts.onsetProgress > 0 &&
+    opts.onsetProgress < 1
       ? Math.sin(clamp01(opts.onsetProgress) * Math.PI)
       : 0;
   const flashPulse = clamp01(effFlash * (0.85 + 0.15 * pulse01));
@@ -9325,8 +9330,8 @@ export function drawKilnDraftWindOverlay(
   // Translucent edge heat wash (<= 0.14 alpha) underneath Pass-0 dark backing
   const washAlpha = visFade * lerp(0.06, 0.14, effFlash);
   const washColor = lerpColorHex(0x6e3210, 0xb8561c, effFlash);
-  fillClippedQuad(g, x0, y0, x0 + edgeWashW, y0, x0 + edgeWashW, y1, x0, y1, hasClip, loX, hiX, loY, hiY, washColor, washAlpha, false);
-  fillClippedQuad(g, x1 - edgeWashW, y0, x1, y0, x1, y1, x1 - edgeWashW, y1, hasClip, loX, hiX, loY, hiY, washColor, washAlpha, true);
+  const washStyle = fillClippedQuad(g, x0, y0, x0 + edgeWashW, y0, x0 + edgeWashW, y1, x0, y1, hasClip, loX, hiX, loY, hiY, washColor, washAlpha, false);
+  fillClippedQuad(g, x1 - edgeWashW, y0, x1, y0, x1, y1, x1 - edgeWashW, y1, hasClip, loX, hiX, loY, hiY, washColor, washAlpha, washStyle);
 
   // Pass 0: Unified +2.0px 0x0d1015 dark backing strictly before foreground rails & wind chevrons
   const backAlpha = visFade * lerp(0.72, 0.78, effFlash);
@@ -9403,22 +9408,29 @@ export function drawRailCorridorTracks(
     tieSegs = appendClippedSeg(BATCH4A_SEG_SCRATCH, tieSegs, opts.rightRailX - tieHalf, ty, opts.rightRailX + tieHalf, ty, hasClip, loX, hiX, loY, hiY);
   }
 
-  // Pass 0: Unified +2.0px 0x0d1015 dark backing strictly before ties & steel rails
+  let mutSegs = 0;
+  if (opts.mutualActive === true) {
+    const midY = (y0 + y1) * 0.5;
+    mutSegs = appendClippedSeg(BATCH2A_SEG_SCRATCH, mutSegs, opts.leftRailX + gaugeHalf + 3, midY - 22, opts.leftRailX + gaugeHalf + 3, midY + 22, hasClip, loX, hiX, loY, hiY);
+    mutSegs = appendClippedSeg(BATCH2A_SEG_SCRATCH, mutSegs, opts.rightRailX - gaugeHalf - 3, midY - 22, opts.rightRailX - gaugeHalf - 3, midY + 22, hasClip, loX, hiX, loY, hiY);
+  }
+
+  // Pass 0: Unified +2.0px 0x0d1015 dark backing strictly before ties, steel rails & optional mutual-DR ticks
   const backAlpha = lerp(0.58, 0.68, effFlash);
   const railW = lerp(1.7, 2.3, effFlash);
   const tieW = lerp(1.5, 2.0, effFlash);
+  const mutW = lerp(1.8, 2.4, effFlash);
   let backStyle = strokeScratchSegs(g, BATCH4A_SEG_SCRATCH, tieSegs, tieW + 2.0, 0x0d1015, backAlpha, opts.bounds, false);
-  strokeScratchSegs(g, BATCH4A_RAIL_SCRATCH, railSegs, railW + 2.0, 0x0d1015, backAlpha, opts.bounds, backStyle);
+  backStyle = strokeScratchSegs(g, BATCH4A_RAIL_SCRATCH, railSegs, railW + 2.0, 0x0d1015, backAlpha, opts.bounds, backStyle);
+  if (mutSegs > 0) {
+    strokeScratchSegs(g, BATCH2A_SEG_SCRATCH, mutSegs, mutW + 2.0, 0x0d1015, backAlpha, opts.bounds, backStyle);
+  }
 
   // Pass 1: Sleeper crossties, twin steel corridor rails & optional mutual-DR indicator ticks
   strokeScratchSegs(g, BATCH4A_SEG_SCRATCH, tieSegs, tieW, tieColor, lerp(0.62, 0.78, effFlash), opts.bounds);
   strokeScratchSegs(g, BATCH4A_RAIL_SCRATCH, railSegs, railW, railColor, lerp(0.76, 0.92, effFlash), opts.bounds);
-  if (opts.mutualActive === true) {
-    let mutSegs = 0;
-    const midY = (y0 + y1) * 0.5;
-    mutSegs = appendClippedSeg(BATCH2A_SEG_SCRATCH, mutSegs, opts.leftRailX + gaugeHalf + 3, midY - 22, opts.leftRailX + gaugeHalf + 3, midY + 22, hasClip, loX, hiX, loY, hiY);
-    mutSegs = appendClippedSeg(BATCH2A_SEG_SCRATCH, mutSegs, opts.rightRailX - gaugeHalf - 3, midY - 22, opts.rightRailX - gaugeHalf - 3, midY + 22, hasClip, loX, hiX, loY, hiY);
-    strokeScratchSegs(g, BATCH2A_SEG_SCRATCH, mutSegs, lerp(1.8, 2.4, effFlash), mutualColor, lerp(0.76, 0.94, effFlash), opts.bounds);
+  if (mutSegs > 0) {
+    strokeScratchSegs(g, BATCH2A_SEG_SCRATCH, mutSegs, mutW, mutualColor, lerp(0.76, 0.94, effFlash), opts.bounds);
   }
 }
 
@@ -9730,6 +9742,8 @@ export function drawFilamentSpawnPulse(
 
   const hasClip = loadClipScratch(opts.bounds);
   const loX = CARD_CLIP_SCRATCH.minX, hiX = CARD_CLIP_SCRATCH.maxX, loY = CARD_CLIP_SCRATCH.minY, hiY = CARD_CLIP_SCRATCH.maxY;
+  const endAIn = !hasClip || (opts.x1 >= loX && opts.x1 <= hiX && opts.y1 >= loY && opts.y1 <= hiY);
+  const endBIn = !hasClip || (opts.x2 >= loX && opts.x2 <= hiX && opts.y2 >= loY && opts.y2 <= hiY);
   let sx = opts.x1;
   let sy = opts.y1;
   let ex = opts.x2;
@@ -9755,8 +9769,8 @@ export function drawFilamentSpawnPulse(
     const throttledAlpha = visFade * lerp(0.044, 0.050, effFlash) * clamp01(alphaScale / 0.24);
     const throtW = lerp(1.6, 2.2, effFlash) * (0.55 + 0.45 * fade);
     drawSegmentQuadFast(g, sx, sy, ex, ey, throtW, cyanOff, throttledAlpha, opts.bounds);
-    drawRingOutlineFromTableFast(g, DIAMOND_UNIT_4, sx, sy, nodeR, throtW, cyanOff, throttledAlpha, opts.bounds);
-    drawRingOutlineFromTableFast(g, DIAMOND_UNIT_4, ex, ey, nodeR, throtW, cyanOff, throttledAlpha, opts.bounds);
+    if (endAIn) drawRingOutlineFromTableFast(g, DIAMOND_UNIT_4, sx, sy, nodeR, throtW, cyanOff, throttledAlpha, opts.bounds);
+    if (endBIn) drawRingOutlineFromTableFast(g, DIAMOND_UNIT_4, ex, ey, nodeR, throtW, cyanOff, throttledAlpha, opts.bounds);
     return;
   }
 
@@ -9766,13 +9780,13 @@ export function drawFilamentSpawnPulse(
 
   // Pass 0: Dark backing
   drawSegmentQuadFast(g, sx, sy, ex, ey, beamW + 2.0, 0x0d1015, backAlpha, opts.bounds);
-  drawRingOutlineFromTableFast(g, DIAMOND_UNIT_4, sx, sy, nodeR, ringW + 2.0, 0x0d1015, backAlpha, opts.bounds);
-  drawRingOutlineFromTableFast(g, DIAMOND_UNIT_4, ex, ey, nodeR, ringW + 2.0, 0x0d1015, backAlpha, opts.bounds);
+  if (endAIn) drawRingOutlineFromTableFast(g, DIAMOND_UNIT_4, sx, sy, nodeR, ringW + 2.0, 0x0d1015, backAlpha, opts.bounds);
+  if (endBIn) drawRingOutlineFromTableFast(g, DIAMOND_UNIT_4, ex, ey, nodeR, ringW + 2.0, 0x0d1015, backAlpha, opts.bounds);
 
-  // Pass 1: Cyan snap-in beam + amber/cyan endpoint burst diamonds
+  // Pass 1: Cyan snap-in beam + amber/cyan endpoint burst diamonds (only for unclipped true anchors)
   drawSegmentQuadFast(g, sx, sy, ex, ey, beamW, cyanColor, visFade * lerp(0.86, 0.98, effFlash), opts.bounds);
-  drawRingOutlineFromTableFast(g, DIAMOND_UNIT_4, sx, sy, nodeR, ringW, amberColor, visFade * lerp(0.86, 0.98, effFlash), opts.bounds);
-  drawRingOutlineFromTableFast(g, DIAMOND_UNIT_4, ex, ey, nodeR, ringW, amberColor, visFade * lerp(0.86, 0.98, effFlash), opts.bounds);
+  if (endAIn) drawRingOutlineFromTableFast(g, DIAMOND_UNIT_4, sx, sy, nodeR, ringW, amberColor, visFade * lerp(0.86, 0.98, effFlash), opts.bounds);
+  if (endBIn) drawRingOutlineFromTableFast(g, DIAMOND_UNIT_4, ex, ey, nodeR, ringW, amberColor, visFade * lerp(0.86, 0.98, effFlash), opts.bounds);
 }
 
 /** #51 熔壳铸盾炉: subtle industrial slag-plate barrier sheen & +12% cooling vents around turret/defense line when ventBarrierHp > 0, clipped to bounds. */

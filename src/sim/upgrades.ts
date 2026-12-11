@@ -419,6 +419,8 @@ const SLAG_CONTAGION_STATUS_SOURCE_CARD_IDS: readonly string[] = [
   'ballistics-arc-conductor',
   'ballistics-shred-resonance',
   'ballistics-slag-mine-stake',
+  'tide-kiln-draft-bellows',
+  'chassis-twin-beam-filament',
 ];
 
 function hasBuildStatusSource(state: SimState, ctx: SimDraftContext): boolean {

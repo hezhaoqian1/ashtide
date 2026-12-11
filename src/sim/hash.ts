@@ -316,8 +316,8 @@ export function hashSimState(state: SimState): string {
     if (a.filamentLastHitTick !== undefined && a.filamentLastHitTick >= 0) {
       h = hashInt32(hashInt32(h, 0x4a83), a.filamentLastHitTick);
     }
-    if (a.scorchBurnFromZone !== undefined) {
-      h = hashInt32(hashInt32(h, 0x4a84), a.scorchBurnFromZone ? 1 : 2);
+    if (a.scorchBurnFromZone === false) {
+      h = hashTaggedBool(h, 0x4a84, true);
     }
   }
 

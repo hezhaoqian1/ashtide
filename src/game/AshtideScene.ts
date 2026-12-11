@@ -27198,7 +27198,43 @@ export class AshtideScene extends Phaser.Scene {
       rc.topY = WORLD_HIGHWAY_CLIP_BOUNDS.minY;
       rc.bottomY = WORLD_HIGHWAY_CLIP_BOUNDS.maxY;
       rc.halfJitterPx = typeof resEm.railCorridorHalfJitterPx === 'number' && Number.isFinite(resEm.railCorridorHalfJitterPx) ? resEm.railCorridorHalfJitterPx : 23;
-      rc.mutualActive = false;
+      let railMutualActive = false;
+      const railAshers = this.sim.ashers;
+      if (railAshers.length >= 2) {
+        const railCenterX = (this.sim.world.roadLeft + this.sim.world.roadRight) * 0.5;
+        const railYBand = typeof resEm.railCorridorYBandPx === 'number' && Number.isFinite(resEm.railCorridorYBandPx) && resEm.railCorridorYBandPx > 0
+          ? resEm.railCorridorYBandPx
+          : 60;
+        const railTick = this.sim.tick;
+        for (let i = 0; i < railAshers.length && !railMutualActive; i += 1) {
+          const a = railAshers[i]!;
+          if (
+            a.hp <= 0 ||
+            a.isBoss ||
+            a.tidebringerId !== undefined ||
+            (a.phaseTransitionTicks ?? 0) > 0 ||
+            (a.isOffspring === true && a.offspringSpawnTick === railTick) ||
+            a.y + a.radius <= TOP_ENGAGE_Y
+          ) continue;
+          const aLeft = a.x < railCenterX;
+          for (let j = i + 1; j < railAshers.length; j += 1) {
+            const b = railAshers[j]!;
+            if (
+              b.hp <= 0 ||
+              b.isBoss ||
+              b.tidebringerId !== undefined ||
+              (b.phaseTransitionTicks ?? 0) > 0 ||
+              (b.isOffspring === true && b.offspringSpawnTick === railTick) ||
+              b.y + b.radius <= TOP_ENGAGE_Y
+            ) continue;
+            if ((b.x < railCenterX) !== aLeft && Math.abs(a.x - b.x) >= 60 - 1e-9 && Math.abs(a.y - b.y) <= railYBand + 1e-9) {
+              railMutualActive = true;
+              break;
+            }
+          }
+        }
+      }
+      rc.mutualActive = railMutualActive;
       rc.flashEnabled = flashVisible;
       rc.flashIntensity = worldFlashIntensity;
       rc.bounds = WORLD_HIGHWAY_CLIP_BOUNDS;

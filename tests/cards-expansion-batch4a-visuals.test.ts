@@ -554,7 +554,7 @@ interface SceneInternals {
   shatterBreachFxPool: Array<{ active: boolean; remainingMs: number; dirAngle: number; lengthPx: number; bright: boolean }>;
   filamentSpawnFxPool: Array<{ active: boolean; remainingMs: number; x1: number; y1: number; x2: number; y2: number; bright: boolean }>;
   kilnDraftOptScratch: { flashEnabled: boolean; flashIntensity: number; timeSec: number; reducedMotion: boolean };
-  railCorridorOptScratch: { leftRailX: number; rightRailX: number; flashEnabled: boolean; flashIntensity: number };
+  railCorridorOptScratch: { leftRailX: number; rightRailX: number; mutualActive: boolean; flashEnabled: boolean; flashIntensity: number };
   electricFilamentOptScratch: { flashEnabled: boolean; flashIntensity: number; timeSec: number; reducedMotion: boolean };
   slagPlateOptScratch: { flashEnabled: boolean; flashIntensity: number; timeSec: number; reducedMotion: boolean; barrierRatio: number };
   consumeSimEvents: (events: readonly SimEvent[]) => boolean;
@@ -1080,5 +1080,102 @@ describe('Batch 4A AshtideScene battlefield & card-face visual integration', () 
     expect(s.overlayGfx.triangles.length).toBeGreaterThan(20);
 
     scene.events.emit('shutdown');
+  });
+
+  it('[30f2208f #3/#4 P1 & #5/#6 P2] closes left-clipped wash fillStyle leak, live #34 mutualActive + Pass-0 backing, RM/Flash-OFF onsetBoost gate, and spawn-pulse border artifact', () => {
+    // #3 P1: Left edge wash clipped out -> right wash MUST still emit explicit wash fillStyle (0x6e3210, alpha <= 0.14), never inherit stale fillStyle!
+    const spyWash = new UnitGraphicsSpy(true);
+    spyWash.fillStyle(0xff00ff, 1.0); // stale bright color & full alpha
+    drawKilnDraftWindOverlay(spyWash, {
+      active: true,
+      leftX: ROAD_LEFT,
+      rightX: ROAD_RIGHT,
+      topY: TOP_ENGAGE_Y,
+      bottomY: DEFENSE_LINE_Y,
+      activeRatio: 0.8,
+      onsetProgress: 0,
+      timeSec: 0,
+      reducedMotion: true,
+      flashEnabled: false,
+      flashIntensity: 0,
+      bounds: { minX: ROAD_LEFT + 60, maxX: ROAD_RIGHT, minY: TOP_ENGAGE_Y, maxY: DEFENSE_LINE_Y },
+    });
+    expect(spyWash.ops.some((t) => t.color === 0xff00ff)).toBe(false);
+    expect(spyWash.ops.some((t) => t.color === 0x6e3210 && t.alpha <= 0.141)).toBe(true);
+
+    // #5 P2: Direct drawKilnDraftWindOverlay under reducedMotion: true or flashEnabled: false MUST ignore onsetProgress
+    const spyRm0 = new UnitGraphicsSpy(true);
+    const spyRmHalf = new UnitGraphicsSpy(true);
+    const baseKilnOpts = {
+      active: true,
+      leftX: ROAD_LEFT,
+      rightX: ROAD_RIGHT,
+      topY: TOP_ENGAGE_Y,
+      bottomY: DEFENSE_LINE_Y,
+      activeRatio: 0.8,
+      timeSec: 0,
+      reducedMotion: true,
+      flashEnabled: true,
+      flashIntensity: 1,
+      bounds: { minX: ROAD_LEFT, maxX: ROAD_RIGHT, minY: TOP_ENGAGE_Y, maxY: DEFENSE_LINE_Y },
+    };
+    drawKilnDraftWindOverlay(spyRm0, { ...baseKilnOpts, onsetProgress: 0 });
+    drawKilnDraftWindOverlay(spyRmHalf, { ...baseKilnOpts, onsetProgress: 0.5 });
+    expect(spyRmHalf.ops).toEqual(spyRm0.ops);
+
+    // #4 P1 (unit): drawRailCorridorTracks with mutualActive: true emits Pass-0 0x0d1015 dark backing before mutualColor
+    const spyMut = new UnitGraphicsSpy(true);
+    drawRailCorridorTracks(spyMut, {
+      leftRailX: 175,
+      rightRailX: 365,
+      topY: TOP_ENGAGE_Y,
+      bottomY: DEFENSE_LINE_Y,
+      halfJitterPx: 23,
+      mutualActive: true,
+      flashEnabled: false,
+      flashIntensity: 0,
+      bounds: { minX: ROAD_LEFT, maxX: ROAD_RIGHT, minY: TOP_ENGAGE_Y, maxY: DEFENSE_LINE_Y },
+    });
+    const mutTris = spyMut.ops.filter((t) => t.color === 0xd49c48);
+    expect(mutTris.length).toBeGreaterThan(0);
+    const firstMutIdx = spyMut.ops.findIndex((t) => t.color === 0xd49c48);
+    const darkAtMutPos = spyMut.ops
+      .slice(0, firstMutIdx)
+      .some((t) => t.color === 0x0d1015 && t.vertices.length >= 3 && Math.abs((t.vertices[0]!.x + t.vertices[1]!.x + t.vertices[2]!.x) / 3 - (175 + 23 * 0.56 + 3)) < 6);
+    expect(darkAtMutPos).toBe(true);
+
+    // #4 P1 (scene): AshtideScene computes live rc.mutualActive = true when opposite-rail non-Boss pair exists within yBand
+    const scene = mountScene('?cards=expansion&turret=ridgebreaker');
+    const s = asInternals(scene);
+    s.sim.phase = 'combat';
+    s.sim.tick = 100;
+    const emMut = s.sim.expansionMods!;
+    emMut.hasRailCorridorProtocol = true;
+    emMut.railCorridorLeftX = 175;
+    emMut.railCorridorRightX = 365;
+    emMut.railCorridorYBandPx = 60;
+    s.sim.ashers = [
+      { id: 1, kind: 'ash-dragger', name: 'a', archetype: 'crawler', x: 175, y: 380, vx: 0, vy: 20, radius: 12, hp: 100, maxHp: 100, shield: 0, maxShield: 0, armor: 0, hardness: 0, speed: 20, contactDamage: 10, reward: 5, isBoss: false, formIndex: 0, hitFlashMs: 0 },
+      { id: 2, kind: 'ash-dragger', name: 'b', archetype: 'crawler', x: 365, y: 390, vx: 0, vy: 20, radius: 12, hp: 100, maxHp: 100, shield: 0, maxShield: 0, armor: 0, hardness: 0, speed: 20, contactDamage: 10, reward: 5, isBoss: false, formIndex: 0, hitFlashMs: 0 },
+    ];
+    s.worldGfx.resetStats();
+    s.renderWorld(1);
+    expect(s.railCorridorOptScratch.mutualActive).toBe(true);
+    scene.events.emit('shutdown');
+
+    // #6 P2: drawFilamentSpawnPulse MUST NOT fabricate endpoint burst diamonds on clip border when both endpoints lie outside clip bounds
+    const spyPulse = new UnitGraphicsSpy(true);
+    drawFilamentSpawnPulse(spyPulse, {
+      x1: ROAD_LEFT - 80,
+      y1: 380,
+      x2: ROAD_RIGHT + 80,
+      y2: 380,
+      progress: 0.25,
+      flashEnabled: false,
+      flashIntensity: 0,
+      bounds: { minX: ROAD_LEFT, maxX: ROAD_RIGHT, minY: TOP_ENGAGE_Y, maxY: DEFENSE_LINE_Y },
+    });
+    expect(spyPulse.ops.some((t) => t.color === 0x3ec8e8)).toBe(true); // clipped center beam drawn
+    expect(spyPulse.ops.some((t) => t.color === 0xe89c38)).toBe(false); // ZERO fabricated amber border diamonds!
   });
 });

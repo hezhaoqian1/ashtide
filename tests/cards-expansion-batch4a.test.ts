@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   ALL_UPGRADE_CARDS,
+  BATCH4A1_CARD_BY_ID,
   BATCH4A1_EXPANSION_CARDS,
   BATCH4A1_VISUAL_META_BY_ID,
   EXPANSION_UPGRADE_CARDS,
@@ -681,5 +682,59 @@ describe('Batch 4A Staged Cards (#27, #34, #40, #47, #51)', () => {
     stepMany(fullHp, 180);
     expect(fullHp.hp).toBe(fullHp.maxHp - 20);
     expect(fullHp.cardMods.ventBarrierHp).toBeGreaterThan(2);
+  });
+
+  it('[30f2208f #1 P1] #45 2-hop zone burn contagion preserves BurnZone deduplication (no 2x BurnZone DPS) and keeps scorchBurnFromZone undefined when #27 is unowned', () => {
+    const state = createCombatState(4201, 'ridgebreaker');
+    expect(applyUpgradeCard(state, 'ballistics-ember-detonator', ALL_UPGRADE_CARDS)).toBe(true);
+    expect(applyUpgradeCard(state, 'ballistics-slag-contagion', ALL_UPGRADE_CARDS)).toBe(true);
+    state.turret.spec = { ...state.turret.spec, damage: 200, critChance: 0, spreadRad: 0, projectileSpeed: 30_000, pierce: 0, knockback: 0 };
+
+    // Hop 1: A dies inside a 30 DPS BurnZone -> spreads zone burn to B outside the zone
+    const mobA = injectAsher(state, { x: 200, y: 400, hp: 10, maxHp: 100, armor: 0, speed: 0, vy: 0 });
+    injectAsher(state, { x: 260, y: 400, hp: 10, maxHp: 100, armor: 0, speed: 0, vy: 0 });
+    const mobC = injectAsher(state, { x: 320, y: 400, hp: 600, maxHp: 600, armor: 0, speed: 0, vy: 0 });
+    state.burnZones.push({ id: 8801, x: 200, y: 400, radius: 30, dps: 30, armorShred: 0, remainingTicks: 120, maxTicks: 120, createdAtTick: 0 });
+    state.burnZones.push({ id: 8802, x: 320, y: 400, radius: 30, dps: 30, armorShred: 0, remainingTicks: 120, maxTicks: 120, createdAtTick: 0 });
+
+    // Kill A (hop 1 spreads to B, blight kills B -> hop 2 spreads to C inside BurnZone #8802!)
+    stepSim(state, { holdFire: true, aimX: mobA.x, aimY: mobA.y, throttleTier: 1 });
+    expect(mobC.scorchBurnTicksLeft ?? 0).toBeGreaterThan(0);
+    // Pre-Batch-4 build without #27 MUST NOT pollute scorchBurnFromZone (keeps hash & dedup invariant)
+    expect(mobC.scorchBurnFromZone).toBeUndefined();
+    // Over 60 ticks inside 30 DPS BurnZone, C MUST take ~30 damage (deduped), NOT ~60 (2x BurnZone double-dip)!
+    const hpBefore = mobC.hp;
+    stepMany(state, 60);
+    expect(hpBefore - mobC.hp).toBeLessThan(36);
+    expect(hpBefore - mobC.hp).toBeGreaterThan(24);
+  });
+
+  it('[30f2208f #7 P2] #40 excludes native overheat blast & corpse shrapnel from 86% shield penalty, #54 lists #51 conflict, and #27 copy clarifies 14.0s calm interval', () => {
+    // 1. Native overheat blast (#04) MUST deal full 100% shield damage (not 86%) when #40 is owned
+    const ohState = createCombatState(4202, 'ridgebreaker');
+    expect(applyUpgradeCard(ohState, 'chassis-overheat-blast', ALL_UPGRADE_CARDS)).toBe(true);
+    expect(applyUpgradeCard(ohState, 'ballistics-shatter-breach-charge', BATCH4A1_EXPANSION_CARDS)).toBe(true);
+    const shMob = injectAsher(ohState, { x: 270, y: 740, hp: 500, maxHp: 500, shield: 300, maxShield: 300, armor: 0, speed: 0, vy: 0 });
+    ohState.turret.heat = ohState.turret.spec.maxHeat - 1;
+    stepSim(ohState, { holdFire: true, aimX: 120, aimY: 200, throttleTier: 3 });
+    const ohBlastDmg = ohState.cardMods.overheatBlastDamage;
+    expect(300 - shMob.shield).toBeCloseTo(ohBlastDmg, 1);
+
+    // 2. Native corpse shrapnel (#10) MUST deal full 100% shield damage (not 86%)
+    const shrapState = createCombatState(4203, 'ridgebreaker');
+    expect(applyUpgradeCard(shrapState, 'ballistics-shrapnel-deathburst', ALL_UPGRADE_CARDS)).toBe(true);
+    expect(applyUpgradeCard(shrapState, 'ballistics-shatter-breach-charge', BATCH4A1_EXPANSION_CARDS)).toBe(true);
+    shrapState.turret.spec = { ...shrapState.turret.spec, damage: 100, critChance: 0, spreadRad: 0, projectileSpeed: 30_000, pierce: 0, knockback: 0 };
+    const dyingMob = injectAsher(shrapState, { x: 270, y: 400, hp: 10, maxHp: 400, armor: 0, speed: 0, vy: 0 });
+    const nearbyShield = injectAsher(shrapState, { x: 295, y: 400, hp: 500, maxHp: 500, shield: 300, maxShield: 300, armor: 0, speed: 0, vy: 0 });
+    stepSim(shrapState, { holdFire: true, aimX: dyingMob.x, aimY: dyingMob.y, throttleTier: 1 });
+    const expectedShrap = 400 * shrapState.cardMods.corpseShrapnelMaxHpRatio;
+    expect(300 - nearbyShield.shield).toBeCloseTo(expectedShrap, 1);
+
+    // 3. #54 copy documents conflict with #51 熔壳铸盾炉, and #27 copy clarifies 14.0s interval
+    const card27 = BATCH4A1_CARD_BY_ID['tide-kiln-draft-bellows']!;
+    expect(card27.ruleHook.ruleChangeSummary).toContain('间隔 14.0 秒');
+    expect(getCardVisualMeta(card27.id)!.detailSummary).toContain('间隔 14 秒');
+    expect(getCardVisualMeta('survival-thermal-shield-capacitor')!.detailSummary).toContain('熔壳铸盾炉');
   });
 });

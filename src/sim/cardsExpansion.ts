@@ -8577,9 +8577,7 @@ export function stepAsherScorchBurnsExpansion(state: SimState, events: SimEvent[
       const a = scorchBurnTargetsScratch[i]!;
       if (!isAsherEngageable(a, state.tick) || (a.scorchBurnTicksLeft ?? 0) <= 0) continue;
       const dps = sanitizeFinite(a.scorchBurnDps ?? 0, 0, 0, 1_000_000);
-      const dedupWithZone =
-        a.scorchBurnFromZone === true ||
-        (a.scorchBurnFromZone === undefined && state.expansionMods?.hasKilnDraftBellows !== true);
+      const dedupWithZone = a.scorchBurnFromZone !== false;
       const inZone = dedupWithZone ? queryBestActiveBurnZoneAtAsher(state, a) : false;
       const effectiveDps = Math.max(0, dps - (inZone ? burnZoneQueryDpsScratch : 0));
       if (effectiveDps > 0) invokeExpansionApplyDamage(callbacks, state, a, effectiveDps * FIXED_DT, clamp(sanitizeFinite(a.scorchBurnArmorShred ?? 0.35, 0.35, 0, 1), 0, 1), a.x, a.y, -Math.PI / 2, 'slag_contagion', events, 2, undefined, true);
@@ -8681,8 +8679,9 @@ function handleSlagContagionOnKill(
   const burnDps = hasBurn ? Math.max(sanitizeFinite(deadAsher.scorchBurnDps ?? 0, 0, 0, 1_000_000), inBurnZone ? burnZoneQueryDpsScratch : 0) : 0;
   const burnShred = hasBurn ? Math.max(clamp(sanitizeFinite(deadAsher.scorchBurnArmorShred ?? 0, 0, 0, 1), 0, 1), inBurnZone ? burnZoneQueryShredScratch : 0.35) : 0.35;
   const deadDirectBurnActive = (deadAsher.scorchBurnTicksLeft ?? 0) > 0 && deadAsher.scorchBurnFromZone === false;
-  const spreadBurnFromZone =
-    inBurnZone && (!deadDirectBurnActive || burnZoneQueryDpsScratch > sanitizeFinite(deadAsher.scorchBurnDps ?? 0, 0, 0, 1_000_000) + 1e-9);
+  const spreadDirectBurn =
+    deadDirectBurnActive &&
+    (!inBurnZone || sanitizeFinite(deadAsher.scorchBurnDps ?? 0, 0, 0, 1_000_000) >= burnZoneQueryDpsScratch - 1e-9);
   const maxArcDur = em.arcAnchorDurationTicks > 0 ? Math.trunc(em.arcAnchorDurationTicks) : 270;
   const arcDur = hasArc ? Math.min(maxArcDur, Math.max(1, deadArcTicks)) : 0;
   const emberDur = hasEmber ? Math.min(180, Math.max(1, deadEmberTicks > 0 ? deadEmberTicks : 180)) : 0;
@@ -8764,7 +8763,7 @@ function handleSlagContagionOnKill(
           target.scorchBurnDps = Math.max(curDps, burnDps);
           target.scorchBurnArmorShred = curTicks > 0 && Number.isFinite(target.scorchBurnArmorShred) && target.scorchBurnArmorShred! >= 0 ? Math.max(target.scorchBurnArmorShred!, burnShred) : burnShred;
           const targetHadDirectBurn = curTicks > 0 && target.scorchBurnFromZone === false && curDps >= burnDps - 1e-9;
-          target.scorchBurnFromZone = targetHadDirectBurn ? false : spreadBurnFromZone;
+          target.scorchBurnFromZone = targetHadDirectBurn || spreadDirectBurn ? false : undefined;
         }
         if (hasArc) applyContagionArcAnchor(state, target, arcDur);
         if (hasEmber && curChainDepth === 1) applyContagionEmberCharge(state, target, emberDur);
