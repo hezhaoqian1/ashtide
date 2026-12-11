@@ -185,8 +185,9 @@ declare module 'node:http' {
     listen(port: number, hostname?: string, listeningListener?: () => void): this;
     close(callback?: (err?: Error) => void): this;
     closeAllConnections?(): void;
-    address(): { readonly port: number; readonly address: string } | string | null;
+    address(): { readonly port: number; readonly address: string; readonly family: string } | string | null;
     once(event: 'error', listener: (err: Error) => void): this;
+    once(event: 'listening', listener: () => void): this;
   }
 
   export function createServer(

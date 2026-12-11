@@ -1104,8 +1104,8 @@ export class ScrapDebrisPool {
     const maxX = this.roadBounds.right - SCRAP_ROAD_MARGIN_X;
     const minY = this.roadBounds.top + SCRAP_ROAD_MARGIN_TOP;
     const maxY = this.roadBounds.bottom - SCRAP_ROAD_MARGIN_BOTTOM;
-    const centerX = (this.roadBounds.left + this.roadBounds.right) * 0.5;
-    const centerY = (this.roadBounds.top + this.roadBounds.bottom) * 0.5;
+    const centerX = this.roadBounds.left * 0.5 + this.roadBounds.right * 0.5;
+    const centerY = this.roadBounds.top * 0.5 + this.roadBounds.bottom * 0.5;
 
     const safeOriginX = Number.isFinite(originX) ? originX : centerX;
     const safeOriginY = Number.isFinite(originY) ? originY : centerY;
@@ -1227,7 +1227,7 @@ export class ScrapDebrisPool {
   }
 
   update(dtMs: number): void {
-    const dt = sanitizeDtMs(dtMs);
+    const dt = Math.min(sanitizeDtMs(dtMs), 60_000);
     if (dt === 0 || this.activeCount === 0) {
       return;
     }
@@ -1236,8 +1236,8 @@ export class ScrapDebrisPool {
     const maxX = this.roadBounds.right - SCRAP_ROAD_MARGIN_X;
     const minY = this.roadBounds.top + SCRAP_ROAD_MARGIN_TOP;
     const maxY = this.roadBounds.bottom - SCRAP_ROAD_MARGIN_BOTTOM;
-    const centerX = (this.roadBounds.left + this.roadBounds.right) * 0.5;
-    const centerY = (this.roadBounds.top + this.roadBounds.bottom) * 0.5;
+    const centerX = this.roadBounds.left * 0.5 + this.roadBounds.right * 0.5;
+    const centerY = this.roadBounds.top * 0.5 + this.roadBounds.bottom * 0.5;
 
     let remaining = dt;
     while (remaining > 0) {
@@ -1247,6 +1247,7 @@ export class ScrapDebrisPool {
       const airDamp = Math.exp(-SCRAP_AIR_DRAG_PER_SEC * subDtSec);
       const groundDamp = Math.exp(-SCRAP_GROUND_FRICTION_PER_SEC * subDtSec);
       const spinDamp = Math.exp(-SCRAP_SPIN_FRICTION_PER_SEC * subDtSec);
+      let anyActive = false;
 
       for (let i = 0; i < BOSS_DEATH_POOL_SCRAP_CAPACITY; i += 1) {
         const m = this.meta[i];
@@ -1262,6 +1263,7 @@ export class ScrapDebrisPool {
           slot.heatRatio = 0;
           continue;
         }
+        anyActive = true;
 
         if (!slot.settled) {
           slot.x += slot.vx * subDtSec;
@@ -1343,6 +1345,9 @@ export class ScrapDebrisPool {
           const fadeProgress = clamp01((slot.elapsedMs - m.fadeStartMs) / fadeSpan);
           slot.alpha = Math.pow(1 - fadeProgress, 1.15);
         }
+      }
+      if (!anyActive) {
+        break;
       }
     }
 
@@ -1525,8 +1530,8 @@ export class BossDeathFxController {
     sanitizeRoadBounds(roadBounds, this.roadBounds);
     const safeA11y = normalizeAccessibility(accessibility, DEFAULT_ACCESSIBILITY);
 
-    const centerX = (this.roadBounds.left + this.roadBounds.right) * 0.5;
-    const centerY = (this.roadBounds.top + this.roadBounds.bottom) * 0.5;
+    const centerX = this.roadBounds.left * 0.5 + this.roadBounds.right * 0.5;
+    const centerY = this.roadBounds.top * 0.5 + this.roadBounds.bottom * 0.5;
     const safeX = Number.isFinite(x) ? x : centerX;
     const safeY = Number.isFinite(y) ? y : centerY;
     const safeRadius =
@@ -1796,7 +1801,7 @@ export class BossDeathFxController {
       return fb;
     }
 
-    const dt = sanitizeDtMs(dtMs);
+    const dt = Math.min(sanitizeDtMs(dtMs), 60_000);
     const flashIntensity = clamp01(accessibility.flashIntensity);
     const flashAllowed = accessibility.flashEnabled && flashIntensity > 0;
     const shakeIntensity = clamp01(accessibility.shakeIntensity);
@@ -2194,8 +2199,8 @@ export class BossDeathFxController {
     const maxX = this.roadBounds.right - 8;
     const minY = this.roadBounds.top + 8;
     const maxY = this.roadBounds.bottom - 12;
-    const centerX = (this.roadBounds.left + this.roadBounds.right) * 0.5;
-    const centerY = (this.roadBounds.top + this.roadBounds.bottom) * 0.5;
+    const centerX = this.roadBounds.left * 0.5 + this.roadBounds.right * 0.5;
+    const centerY = this.roadBounds.top * 0.5 + this.roadBounds.bottom * 0.5;
     const spreadRadius = Math.max(12, this.originVisualRadius * 0.65);
 
     for (let k = 0; k < stage.smokeCount; k += 1) {
@@ -2358,8 +2363,8 @@ export class BossDeathFxController {
     const maxX = this.roadBounds.right - 8;
     const minY = this.roadBounds.top + 8;
     const maxY = this.roadBounds.bottom - 12;
-    const centerX = (this.roadBounds.left + this.roadBounds.right) * 0.5;
-    const centerY = (this.roadBounds.top + this.roadBounds.bottom) * 0.5;
+    const centerX = this.roadBounds.left * 0.5 + this.roadBounds.right * 0.5;
+    const centerY = this.roadBounds.top * 0.5 + this.roadBounds.bottom * 0.5;
 
     for (let i = 0; i < BOSS_DEATH_POOL_SMOKE_CAPACITY; i += 1) {
       const m = this.smokeMeta[i];

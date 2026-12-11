@@ -4381,10 +4381,30 @@ export class ProceduralSoundEngine {
       return this.playBossHeatFlareDeflect();
     }
 
+    const hasOwnCooldown = Object.prototype.hasOwnProperty.call(
+      BOSS_ABILITY_COOLDOWN_MS,
+      abilityKind,
+    );
+    if (!hasOwnCooldown) {
+      return false;
+    }
     const abilityCooldown = BOSS_ABILITY_COOLDOWN_MS[abilityKind];
-    const throttleMs = abilityCooldown?.[phase] ?? 100;
+    const throttleMs =
+      abilityCooldown !== undefined && Object.prototype.hasOwnProperty.call(abilityCooldown, phase)
+        ? abilityCooldown[phase]
+        : 100;
+    const hasOwnThrottleKey = Object.prototype.hasOwnProperty.call(
+      BOSS_ABILITY_THROTTLE_KEYS,
+      abilityKind,
+    );
+    const abilityThrottleKeys = hasOwnThrottleKey
+      ? BOSS_ABILITY_THROTTLE_KEYS[abilityKind]
+      : undefined;
     const throttleKey =
-      BOSS_ABILITY_THROTTLE_KEYS[abilityKind]?.[phase] ?? 'boss_ability:unknown';
+      abilityThrottleKeys !== undefined &&
+      Object.prototype.hasOwnProperty.call(abilityThrottleKeys, phase)
+        ? abilityThrottleKeys[phase]
+        : 'boss_ability:unknown';
     const priority: VoicePriority =
       phase === 'trigger' ? (abilityKind === 'rule_override' ? 4 : 3) : 2;
     const slot = this.prepareVoiceSlot(throttleKey, throttleMs, priority, true);
@@ -4623,8 +4643,11 @@ export class ProceduralSoundEngine {
         return this.renderVoice(this.tonesViews[1], this.noisesViews[0], slot);
       }
 
-      default:
+      default: {
+        this.preparedSlotScratch.preemptCandidate = null;
+        this.preparedSlotScratch.preemptCandidateGeneration = 0;
         return false;
+      }
     }
   }
 

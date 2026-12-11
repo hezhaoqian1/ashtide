@@ -119,6 +119,12 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
       quench?.kind === 'quench_discharge_cone' ? Math.round(quench.cooldownSec * 60) : 288,
     quenchRecoveryTicks:
       quench?.kind === 'quench_discharge_cone' ? Math.round(quench.recoveryDurationSec * 60) : 42,
+    quenchRangePx:
+      quench?.kind === 'quench_discharge_cone'
+        ? quench.rangeRoadUnits * ROAD_TO_WORLD_SCALE
+        : 340 * ROAD_TO_WORLD_SCALE,
+    quenchConeHalfAngleDeg:
+      quench?.kind === 'quench_discharge_cone' ? quench.coneHalfAngleDeg : 12,
     fuelAirHeatMult:
       fuelAir?.kind === 'scorch_fuel_air_blast' ? fuelAir.heatPerShotMultiplier : 1.08,
     fuelAirBlastRadiusMult:
@@ -138,7 +144,7 @@ export function readLiveBotCardConstants(): Required<BotCardConstants> {
     slagMineMortarFuseAddSec:
       slagMine?.kind === 'slag_mine_stake_deploy' ? slagMine.mortarFuseAddSec : 0,
     vacuumSlipstreamHeatMult:
-      vacuumSlip?.kind === 'vacuum_slipstream_lane' ? vacuumSlip.heatPerShotMultiplier : 1.12,
+      vacuumSlip?.kind === 'vacuum_slipstream_lane' ? vacuumSlip.heatPerShotMultiplier : 1.06,
     coldBoreColdThreshold:
       coldBore?.kind === 'cold_bore_burst' ? coldBore.coldThreshold : 28,
     coldBoreHotThreshold:

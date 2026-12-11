@@ -16584,6 +16584,83 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
     expect(topDataSalvaged.data.totalAshEarned).toBe(120);
   });
 
+  it('[R13-AUD-5] recognizes Batch 3A/3B canonical cards in meta catalog & salvage even behind 300 junk IDs', () => {
+    expect(
+      isValidMetaCardId('chassis-cryo-inversion-core'),
+      '[R13-AUD-5] Batch 3A #26 must be recognized by isValidMetaCardId',
+    ).toBe(true);
+    expect(
+      isValidMetaCardId('survival-emergency-bulkhead'),
+      '[R13-AUD-5] Batch 3B #53 must be recognized by isValidMetaCardId',
+    ).toBe(true);
+
+    const junkIds = Array.from({ length: 300 }, (_, idx) => `unknown-future-card-${idx}`);
+    const salvageOnly3AB = salvageCorruptedMetaSavePair(
+      JSON.stringify({
+        unlockedCardIds: [...junkIds, 'chassis-cryo-inversion-core', 'survival-emergency-bulkhead'],
+      }),
+      null,
+    );
+    expect(
+      salvageOnly3AB.salvagedAnyField,
+      '[R13-AUD-5] Batch 3A/3B cards alone must count as known canonical cards for salvage',
+    ).toBe(true);
+    expect(salvageOnly3AB.data.unlockedCardIds).toContain('chassis-cryo-inversion-core');
+    expect(salvageOnly3AB.data.unlockedCardIds).toContain('survival-emergency-bulkhead');
+  });
+
+  it('[R19-AUD-3] getMetaBonusNextCost returns null cleanly for unknown or Object.prototype bonus IDs', () => {
+    expect(getMetaBonusNextCost(META_BONUSES[0]!.id, 0)).toBe(META_BONUSES[0]!.costs[0]);
+    for (const badId of ['bogus', 'toString', 'constructor', '__proto__']) {
+      expect(() => getMetaBonusNextCost(badId as unknown as MetaBonusId, 0)).not.toThrow();
+      expect(getMetaBonusNextCost(badId as unknown as MetaBonusId, 0)).toBeNull();
+    }
+  });
+
+  it('[R23-AUD-5b] turretDefToSimSpec and turretDefToCreateSimOptions cap projectileCount, pierce, numeric stats, and clearHealAmount', () => {
+    const extremeDef = {
+      ...TURRET_BY_ID.ashrain,
+      stats: {
+        ...TURRET_BY_ID.ashrain.stats,
+        projectileCount: 1e9,
+        pierce: 1e9,
+        fireRate: 1e308,
+        projectileSpeed: 1e308,
+        heatPerShot: 1e308,
+        critMultiplier: 1e308,
+        knockback: 1e308,
+        range: 1e308,
+        optimalRangeMax: 1e308,
+        pierceDamageRamp: 1e308,
+        fuseSec: 1e308,
+        blastRadius: 1e308,
+        returnDamageMult: 1e308,
+        burnDurationSec: 1e308,
+      },
+      hull: {
+        ...TURRET_BY_ID.ashrain.hull,
+        tideClearRepair: 1e308,
+      },
+      feel: {
+        ...TURRET_BY_ID.ashrain.feel,
+        hitstopMs: 1e308,
+      },
+    };
+    const opts = turretDefToCreateSimOptions(extremeDef);
+    expect(opts.turretSpec.projectileCount).toBeLessThanOrEqual(64);
+    expect(opts.turretSpec.pierce).toBeLessThanOrEqual(1_000);
+    expect(opts.turretSpec.fireRate).toBeLessThanOrEqual(1_000_000);
+    expect(opts.turretSpec.projectileSpeed).toBeLessThanOrEqual(1_000_000);
+    expect(opts.turretSpec.heatPerShot).toBeLessThanOrEqual(1_000_000);
+    expect(opts.turretSpec.critMultiplier).toBeLessThanOrEqual(1_000_000);
+    expect(opts.turretSpec.knockback).toBeLessThanOrEqual(1_000_000);
+    expect(opts.turretSpec.range).toBeLessThanOrEqual(1_000_000);
+    expect(opts.turretSpec.optimalRangeMax).toBeLessThanOrEqual(1_000_000);
+    expect(opts.turretSpec.blastRadius).toBeLessThanOrEqual(1_000_000);
+    expect(opts.turretSpec.burnDurationSec).toBeLessThanOrEqual(1_000_000);
+    expect(opts.clearHealAmount).toBeLessThanOrEqual(1_000_000);
+  });
+
   it('Wave-29A R16-A-1 [P1]: truncated-turret older primary against newer 3rd-turret .bak adopts .bak ash & selection (including Tide-6 +150/-300) while 3-turret pure switch still preserves primary', () => {
     const olderTruncatedPrimaryRaw = JSON.stringify({
       v: 2,

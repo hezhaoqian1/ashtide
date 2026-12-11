@@ -20111,6 +20111,17 @@ export class AshtideScene extends Phaser.Scene {
   private isTurretInCryoInversionBand(): boolean {
     const turret = this.sim.turret;
     if (turret.overheated) return false;
+    const em = this.sim.expansionMods;
+    const effectiveTier = clampThrottleTier(turret.throttleTier);
+    if (
+      em?.hasFurnaceOverpressure === true &&
+      (effectiveTier === 3 ||
+        (em.furnaceOverpressureArmed === true &&
+          Number.isFinite(em.furnaceStacks) &&
+          em.furnaceStacks > 0))
+    ) {
+      return false;
+    }
     const maxHeat = Number.isFinite(turret.spec.maxHeat) && turret.spec.maxHeat > 0 ? turret.spec.maxHeat : 100;
     const heatRatio = clamp((Number.isFinite(turret.heat) ? turret.heat : 0) / maxHeat, 0, 1);
     const minRatio = Number.isFinite(turret.redlineMinRatio) ? clamp(turret.redlineMinRatio, 0, 1) : 0.1;
@@ -39518,8 +39529,10 @@ export class AshtideScene extends Phaser.Scene {
             const maxHeat = Math.max(1, simTurret.spec.maxHeat);
             const emGov = this.sim.expansionMods;
             const overheatCap =
-              emGov?.hasRedlineGovernor === true && Number.isFinite(emGov.redlineGovForcedOverheatRatio)
-                ? clamp(emGov.redlineGovForcedOverheatRatio, 0.1, 1)
+              emGov?.hasRedlineGovernor === true
+                ? Number.isFinite(emGov.redlineGovForcedOverheatRatio)
+                  ? clamp(emGov.redlineGovForcedOverheatRatio, 0.1, 1)
+                  : 0.9
                 : 1;
             if (flareHeatAdd > 0 && (simTurret.heat + flareHeatAdd) / maxHeat >= overheatCap - 1e-4) {
               // [R19-1 / R19-2] Place overheat-danger ring cleanly outside BOTH the shrinking amber ring (max r+31.25)
@@ -43371,8 +43384,10 @@ export class AshtideScene extends Phaser.Scene {
             g.fillRect(surgeX, heatBarY, surgeW, heatBarH);
             const emGov = this.sim.expansionMods;
             const hudOverheatCap =
-              emGov?.hasRedlineGovernor === true && Number.isFinite(emGov.redlineGovForcedOverheatRatio)
-                ? clamp(emGov.redlineGovForcedOverheatRatio, 0.1, 1)
+              emGov?.hasRedlineGovernor === true
+                ? Number.isFinite(emGov.redlineGovForcedOverheatRatio)
+                  ? clamp(emGov.redlineGovForcedOverheatRatio, 0.1, 1)
+                  : 0.9
                 : 1;
             if (projRatio >= hudOverheatCap - 1e-4) {
               const capX = heatBarX + heatBarW * Math.min(projRatio, hudOverheatCap);

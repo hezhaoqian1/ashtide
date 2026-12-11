@@ -20,6 +20,7 @@ import {
   ALL_CARD_BY_ID,
   ALL_IMPLEMENTED_UPGRADE_CARDS,
   DEFENSE_LINE_Y,
+  EXPANSION_HEAT_MULT_FLOOR,
   EXPANSION_IMPLEMENTED_CARDS,
   MAX_AIM_ANGLE,
   MIN_AIM_ANGLE,
@@ -32,6 +33,7 @@ import {
   applyUpgradeCard,
   createSimState,
   getActiveSynergyPartners,
+  getActiveTidebringerRuleOverride,
   getCardVisualMeta,
   getThrottleTierSpec,
   hasActiveNegativeStatusExpansion,
@@ -80,13 +82,12 @@ const IDLE_AIM_Y = 260;
 const GUARDRAIL_MIN_SLOPE = 0.18;
 const MAX_TICKS_PER_TIDE = 180 * TICK_RATE;
 const QUENCH_DEFAULT_MIN_HEAT_RATIO = 0.6;
-const QUENCH_DEFAULT_RANGE_ROAD_UNITS = 340;
-const QUENCH_DEFAULT_HALF_ANGLE_DEG = 12;
-const QUENCH_DEFAULT_MAX_VENT_HEAT = 22;
+const QUENCH_DEFAULT_RANGE_ROAD_UNITS = 420;
+const QUENCH_DEFAULT_HALF_ANGLE_DEG = 20;
+const QUENCH_DEFAULT_MAX_VENT_HEAT = 16;
 const FUEL_AIR_DEFAULT_ARMING_GRACE_TICKS = 15;
 const SHACKLE_DEFAULT_LINK_TIMEOUT_TICKS = 150;
 const SHACKLE_DEFAULT_LINK_MAX_DIST_ROAD_UNITS = 240;
-const CASING_BYPASS_SPRINTER_OVERRIDE_Y = 580;
 const RESONANCE_ANCHOR_RADIUS_PX = 80 * ROAD_TO_WORLD_SCALE;
 const SLAG_MINE_EMPOWERED_RADIUS_PX = 115 * ROAD_TO_WORLD_SCALE;
 const SLAG_MINE_FLICK_COOLDOWN_TICKS = 16;
@@ -254,12 +255,14 @@ export interface ExpansionBotState {
   cachedAimY: number;
   cachedHasTarget: boolean;
   cachedHasUrgent: boolean;
+  cachedAlertMask: number;
   cachedTargetProtected: boolean;
   emberDetonateHoldTicksLeft: number;
   ventBarrierHoldActive: boolean;
   shoulderPauseTicks: number;
   lastPylonShotTick: number;
   lastSlagMineShotTick: number;
+  deployableAimShotsFired: number;
   slagBleedHoldTicksLeft: number;
   slagVentCooldownTicks: number;
 }
@@ -422,6 +425,9 @@ interface TurretBaselineRecord {
 }
 
 function clamp(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) {
+    return value === Number.POSITIVE_INFINITY ? max : min;
+  }
   if (value < min) {
     return min;
   }
@@ -478,22 +484,32 @@ export function createExpansionBotState(): ExpansionBotState {
     cachedAimY: IDLE_AIM_Y,
     cachedHasTarget: false,
     cachedHasUrgent: false,
+    cachedAlertMask: 0,
     cachedTargetProtected: false,
     emberDetonateHoldTicksLeft: 0,
     ventBarrierHoldActive: false,
     shoulderPauseTicks: 0,
     lastPylonShotTick: -PYLON_RELAY_SHOOT_COOLDOWN_TICKS - 1,
     lastSlagMineShotTick: -SLAG_MINE_FLICK_COOLDOWN_TICKS - 1,
+    deployableAimShotsFired: -1,
     slagBleedHoldTicksLeft: 0,
     slagVentCooldownTicks: 0,
   };
 }
 
 function isAsherEngageable(state: SimState, asher: Asher): boolean {
-  if (asher.hp <= 0) {
+  if (!(asher.hp > 0)) {
     return false;
   }
-  if (asher.y + asher.radius <= TOP_ENGAGE_Y) {
+  if (
+    !Number.isFinite(asher.x) ||
+    !Number.isFinite(asher.y) ||
+    !Number.isFinite(asher.radius) ||
+    asher.radius < 0
+  ) {
+    return false;
+  }
+  if (!(asher.y + asher.radius > TOP_ENGAGE_Y)) {
     return false;
   }
   if (asher.isBoss) {
@@ -515,7 +531,7 @@ function isAsherEngageable(state: SimState, asher: Asher): boolean {
       (state.expansionMods?.guardrailMaxWallBounces ?? 0) > 0
         ? Math.max(1, state.expansionMods?.guardrailBankedRangeMult ?? 1.0)
         : 1;
-    if (dist > specRange * rangeBoost + hitAllowance + asher.radius) {
+    if (!(dist <= specRange * rangeBoost + hitAllowance + asher.radius)) {
       return false;
     }
   }
@@ -620,12 +636,20 @@ function findBestShootablePylon(
   let bestNearby = 0;
   for (let i = 0; i < deployables.length; i += 1) {
     const d = deployables[i]!;
-    if (d.kind !== 'arc_pylon' || d.remainingTicks <= 0 || d.relayCooldownTicks > 0) {
+    if (
+      d.kind !== 'arc_pylon' ||
+      !(d.remainingTicks > 0) ||
+      !(d.relayCooldownTicks <= 0) ||
+      !Number.isFinite(d.x) ||
+      !Number.isFinite(d.y) ||
+      !Number.isFinite(d.radius) ||
+      d.radius < 0
+    ) {
       continue;
     }
     if (specRange > 0) {
       const dist = Math.hypot(d.x - state.turret.x, d.y - state.turret.y);
-      if (dist > specRange + d.radius) {
+      if (!(dist <= specRange + d.radius)) {
         continue;
       }
     }
@@ -674,54 +698,69 @@ function computeGuardrailBankAim(
     return null;
   }
 
+  if (!Number.isFinite(target.x) || !Number.isFinite(target.y)) {
+    return null;
+  }
   const wallX = target.x < TURRET_X ? ROAD_LEFT : ROAD_RIGHT;
   const tx = state.turret.x;
   const ty = state.turret.y;
-  const projSpeed = Math.max(200, state.turret.spec.projectileSpeed);
+  if (!Number.isFinite(tx) || !Number.isFinite(ty)) {
+    return null;
+  }
+  const rawSpeed = state.turret.spec.projectileSpeed;
+  const projSpeed = Number.isFinite(rawSpeed) ? Math.max(200, rawSpeed) : 200;
 
   // First-pass mirror distance to estimate travel lead for moving ashers
   const rawMirrorX = 2 * wallX - target.x;
   const rawDist = Math.hypot(rawMirrorX - tx, target.y - ty);
-  const leadSec = clamp(rawDist / projSpeed, 0, 0.45);
-  const leadX = clamp(target.x + target.vx * leadSec, ROAD_LEFT + 14, ROAD_RIGHT - 14);
-  const leadY = clamp(target.y + target.vy * leadSec, TOP_ENGAGE_Y + 24, DEFENSE_LINE_Y - 30);
+  const leadSec = Number.isFinite(rawDist) ? clamp(rawDist / projSpeed, 0, 0.45) : 0;
+  const vx = Number.isFinite(target.vx) ? target.vx : 0;
+  const vy = Number.isFinite(target.vy) ? target.vy : 0;
+  const rawLeadX = target.x + vx * leadSec;
+  const rawLeadY = target.y + vy * leadSec;
+  const leadX = clamp(Number.isFinite(rawLeadX) ? rawLeadX : target.x, ROAD_LEFT + 14, ROAD_RIGHT - 14);
+  const leadY = clamp(Number.isFinite(rawLeadY) ? rawLeadY : target.y, TOP_ENGAGE_Y + 24, DEFENSE_LINE_Y - 30);
 
   const mirrorX = 2 * wallX - leadX;
   const dx = mirrorX - tx;
   const dy = leadY - ty;
-  if (dy >= -24 || Math.abs(dx) < 1e-6) {
+  if (!(dy < -24) || !(Math.abs(dx) >= 1e-6)) {
     return null;
   }
 
   const tWall = (wallX - tx) / dx;
-  if (tWall <= 0.05 || tWall >= 0.98) {
+  if (!(tWall > 0.05 && tWall < 0.98)) {
     return null;
   }
   const wallY = ty + dy * tWall;
-  if (wallY < TOP_ENGAGE_Y + 12 || wallY > DEFENSE_LINE_Y - 12) {
+  if (!(wallY >= TOP_ENGAGE_Y + 12 && wallY <= DEFENSE_LINE_Y - 12)) {
     return null;
   }
 
   const segDx = wallX - tx;
   const segDy = wallY - ty;
-  if (-segDy < Math.abs(segDx) * GUARDRAIL_MIN_SLOPE) {
+  if (!(-segDy >= Math.abs(segDx) * GUARDRAIL_MIN_SLOPE)) {
     return null;
   }
 
   const angle = Math.atan2(segDy, segDx);
-  if (angle < MIN_AIM_ANGLE + 0.04 || angle > MAX_AIM_ANGLE - 0.04) {
+  if (!(angle >= MIN_AIM_ANGLE + 0.04 && angle <= MAX_AIM_ANGLE - 0.04)) {
     return null;
   }
 
   const totalDist = Math.hypot(dx, dy);
   const specRange = state.turret.spec.range ?? 0;
-  if (specRange > 0) {
-    const bankedRangeMult = state.expansionMods?.guardrailBankedRangeMult ?? 1.0;
-    if (totalDist > specRange * bankedRangeMult - 12) {
+  if (Number.isFinite(specRange) && specRange > 0) {
+    const rawBankMult = state.expansionMods?.guardrailBankedRangeMult ?? 1.0;
+    const bankedRangeMult = Number.isFinite(rawBankMult) && rawBankMult > 0 ? rawBankMult : 1.0;
+    if (!(totalDist <= specRange * bankedRangeMult - 12)) {
       return null;
     }
   }
 
+  if (!Number.isFinite(wallX) || !Number.isFinite(wallY)) {
+    return null;
+  }
   return { aimX: wallX, aimY: wallY };
 }
 
@@ -829,8 +868,18 @@ function findBestShootableSlagMine(state: SimState): DeployableEntity | null {
   let bestNearby = 0;
   for (let i = 0; i < deployables.length; i += 1) {
     const d = deployables[i]!;
-    if (d.kind !== 'slag_mine_stake' || d.remainingTicks <= 0 || d.actionCooldownTicks > 0) continue;
-    if (specRange > 0 && Math.hypot(d.x - state.turret.x, d.y - state.turret.y) > specRange + d.radius) continue;
+    if (
+      d.kind !== 'slag_mine_stake' ||
+      !(d.remainingTicks > 0) ||
+      !(d.actionCooldownTicks <= 0) ||
+      !Number.isFinite(d.x) ||
+      !Number.isFinite(d.y) ||
+      !Number.isFinite(d.radius) ||
+      d.radius < 0
+    ) {
+      continue;
+    }
+    if (specRange > 0 && !(Math.hypot(d.x - state.turret.x, d.y - state.turret.y) <= specRange + d.radius)) continue;
     const nearby = countEnemiesNearPoint(state, d.x, d.y, SLAG_MINE_EMPOWERED_RADIUS_PX);
     if (nearby > bestNearby || (nearby > 0 && nearby === bestNearby && best !== null && (d.y > best.y || (d.y === best.y && d.id < best.id)))) {
       bestNearby = nearby;
@@ -1586,6 +1635,7 @@ function selectPrimaryTarget(
   readonly target: Asher | null;
   readonly hasUrgent: boolean;
   readonly targetProtected: boolean;
+  readonly blockDeployableOverride: boolean;
 } {
   const ashers = state.ashers;
   const em = state.expansionMods;
@@ -1666,18 +1716,23 @@ function selectPrimaryTarget(
 
   const hasUrgent = bestUrgent !== null;
 
-  // Priority 1: Boss telegraphing lunge_surge (interrupt)
-  if (engageableBoss !== null && engageableBoss.telegraphKind === 'lunge_surge') {
+  // Priority 1: Boss telegraphing lunge_surge or ranged_barrage (interrupt)
+  if (
+    engageableBoss !== null &&
+    (engageableBoss.telegraphKind === 'lunge_surge' ||
+      engageableBoss.telegraphKind === 'ranged_barrage')
+  ) {
     return {
       target: engageableBoss,
       hasUrgent: true,
       targetProtected: isProtected(engageableBoss),
+      blockDeployableOverride: true,
     };
   }
 
   // #52 Trench Baffle: ranged barrage deals 1.45x -> interrupt boss ranged_barrage immediately
   if (prioritizeRanged && engageableBoss !== null && engageableBoss.telegraphKind === 'ranged_barrage') {
-    return { target: engageableBoss, hasUrgent: true, targetProtected: isProtected(engageableBoss) };
+    return { target: engageableBoss, hasUrgent: true, targetProtected: isProtected(engageableBoss), blockDeployableOverride: true };
   }
 
   // Priority 2: Active shield-tether escorts
@@ -1696,13 +1751,14 @@ function selectPrimaryTarget(
         target: bestEscort,
         hasUrgent,
         targetProtected: isProtected(bestEscort),
+        blockDeployableOverride: true,
       };
     }
   }
 
   // #52 Trench Baffle: strongly prioritize backline ranged spitters/hexers before non-critical melee threats
   if (prioritizeRanged && bestTrenchRanged !== null && (bestUrgent === null || bestUrgent.y < CRITICAL_BREACH_Y)) {
-    return { target: bestTrenchRanged, hasUrgent, targetProtected: isProtected(bestTrenchRanged) };
+    return { target: bestTrenchRanged, hasUrgent, targetProtected: isProtected(bestTrenchRanged), blockDeployableOverride: true };
   }
 
   // Priority 3: Urgent near-defense-line threats
@@ -1711,6 +1767,7 @@ function selectPrimaryTarget(
       target: bestUrgent,
       hasUrgent: true,
       targetProtected: isProtected(bestUrgent),
+      blockDeployableOverride: true,
     };
   }
 
@@ -1728,6 +1785,7 @@ function selectPrimaryTarget(
       target: contagionPick.target,
       hasUrgent: false,
       targetProtected: isProtected(contagionPick.target),
+      blockDeployableOverride: false,
     };
   }
   const shredPick =
@@ -1737,10 +1795,11 @@ function selectPrimaryTarget(
       target: shredPick.target,
       hasUrgent: false,
       targetProtected: isProtected(shredPick.target),
+      blockDeployableOverride: false,
     };
   }
 
-  // Priority 4: High-impact card tactical targets (#37 armed burn zone, #43 pain shackle, #42 arc web, #38 resonance anchor, #31 protected bypass/pierce lineup, #28 skewer)
+  // Priority 4: High-impact card tactical targets (#37 armed burn zone, #43 pain shackle, #42 arc web, #38 resonance anchor, #31 protected bypass/pierce lineup, #24 furnace armed cluster, #30 vacuum lane, #44 capacitor weave, #28 skewer)
   if (
     bestSpitter === null &&
     bestSprinter === null &&
@@ -1752,6 +1811,7 @@ function selectPrimaryTarget(
         target: fuelAirTarget,
         hasUrgent: false,
         targetProtected: isProtected(fuelAirTarget),
+        blockDeployableOverride: false,
       };
     }
 
@@ -1761,6 +1821,7 @@ function selectPrimaryTarget(
         target: shackleTarget,
         hasUrgent: false,
         targetProtected: isProtected(shackleTarget),
+        blockDeployableOverride: false,
       };
     }
 
@@ -1770,106 +1831,111 @@ function selectPrimaryTarget(
         target: arcTarget,
         hasUrgent: false,
         targetProtected: isProtected(arcTarget),
+        blockDeployableOverride: false,
       };
     }
-  }
 
-  const resonanceTarget = findResonanceAnchorTarget(state);
-  if (resonanceTarget !== null) return { target: resonanceTarget, hasUrgent: false, targetProtected: isProtected(resonanceTarget) };
-
-  if (
-    prioritizeProtected &&
-    bestSpitter === null &&
-    (closestThreat === null || closestThreat.y < 600) &&
-    (bestSprinter === null || bestSprinter.y < CASING_BYPASS_SPRINTER_OVERRIDE_Y)
-  ) {
-    const bypassLineupTarget = findCasingBypassAlignedTarget(state);
-    if (bypassLineupTarget !== null) {
+    const resonanceTarget = findResonanceAnchorTarget(state);
+    if (resonanceTarget !== null) {
       return {
-        target: bypassLineupTarget,
+        target: resonanceTarget,
         hasUrgent: false,
-        targetProtected: true,
+        targetProtected: isProtected(resonanceTarget),
+        blockDeployableOverride: false,
       };
     }
-    if (bestShielded !== null) {
+
+    if (prioritizeProtected) {
+      const bypassLineupTarget = findCasingBypassAlignedTarget(state);
+      if (bypassLineupTarget !== null) {
+        return {
+          target: bypassLineupTarget,
+          hasUrgent: false,
+          targetProtected: true,
+          blockDeployableOverride: false,
+        };
+      }
+      if (bestShielded !== null) {
+        return {
+          target: bestShielded,
+          hasUrgent: false,
+          targetProtected: true,
+          blockDeployableOverride: false,
+        };
+      }
+      if (bestArmored !== null) {
+        return {
+          target: bestArmored,
+          hasUrgent: false,
+          targetProtected: true,
+          blockDeployableOverride: false,
+        };
+      }
+    }
+
+    const furnaceTarget = findFurnaceArmedClusterTarget(state);
+    if (furnaceTarget !== null) {
       return {
-        target: bestShielded,
+        target: furnaceTarget,
         hasUrgent: false,
-        targetProtected: true,
+        targetProtected: isProtected(furnaceTarget),
+        blockDeployableOverride: false,
       };
     }
-    if (bestArmored !== null) {
+
+    const vacuumTarget = findVacuumLaneTarget(state);
+    if (vacuumTarget !== null) {
       return {
-        target: bestArmored,
+        target: vacuumTarget,
         hasUrgent: false,
-        targetProtected: true,
+        targetProtected: isProtected(vacuumTarget),
+        blockDeployableOverride: false,
       };
     }
-  }
 
-  const furnaceTarget = findFurnaceArmedClusterTarget(state);
-  if (furnaceTarget !== null) {
-    return {
-      target: furnaceTarget,
-      hasUrgent: false,
-      targetProtected: isProtected(furnaceTarget),
-    };
-  }
-
-  const vacuumTarget = findVacuumLaneTarget(state);
-  if (vacuumTarget !== null && bestSprinter === null && bestSpitter === null) {
-    return {
-      target: vacuumTarget,
-      hasUrgent: false,
-      targetProtected: isProtected(vacuumTarget),
-    };
-  }
-
-  // #44 蓄荷五击雷: weave to a distinct engageable target for +2 charge (3-hit lightning cadence)
-  if (
-    em?.hasCapacitorStrike === true &&
-    (em.capacitorCooldownTicks ?? 0) <= 0 &&
-    (em.capacitorLastTargetId ?? 0) > 0 &&
-    bestSprinter === null &&
-    bestSpitter === null
-  ) {
-    let bestDistinct: Asher | null = null;
-    for (let i = 0; i < ashers.length; i += 1) {
-      const a = ashers[i]!;
-      if (!isAsherEngageable(state, a) || a.id === em.capacitorLastTargetId) continue;
-      if (bestDistinct === null || compareNearWall(a, bestDistinct) < 0) bestDistinct = a;
+    // #44 蓄荷五击雷: weave to a distinct engageable target for +2 charge (3-hit lightning cadence)
+    if (
+      em?.hasCapacitorStrike === true &&
+      (em.capacitorCooldownTicks ?? 0) <= 0 &&
+      (em.capacitorLastTargetId ?? 0) > 0
+    ) {
+      let bestDistinct: Asher | null = null;
+      for (let i = 0; i < ashers.length; i += 1) {
+        const a = ashers[i]!;
+        if (!isAsherEngageable(state, a) || a.id === em.capacitorLastTargetId) continue;
+        if (bestDistinct === null || compareNearWall(a, bestDistinct) < 0) bestDistinct = a;
+      }
+      if (bestDistinct !== null) {
+        return {
+          target: bestDistinct,
+          hasUrgent: false,
+          targetProtected: isProtected(bestDistinct),
+          blockDeployableOverride: false,
+        };
+      }
     }
-    if (bestDistinct !== null) {
-      return {
-        target: bestDistinct,
-        hasUrgent: false,
-        targetProtected: isProtected(bestDistinct),
-      };
-    }
-  }
 
-  const skewerTarget = findSkewerAlignedTarget(state);
-  if (
-    skewerTarget !== null &&
-    bestSprinter === null &&
-    bestSpitter === null &&
-    (closestThreat === null || closestThreat.y < 560)
-  ) {
-    return {
-      target: skewerTarget,
-      hasUrgent: false,
-      targetProtected: isProtected(skewerTarget),
-    };
+    if (closestThreat === null || closestThreat.y < 560) {
+      const skewerTarget = findSkewerAlignedTarget(state);
+      if (skewerTarget !== null) {
+        return {
+          target: skewerTarget,
+          hasUrgent: false,
+          targetProtected: isProtected(skewerTarget),
+          blockDeployableOverride: false,
+        };
+      }
+    }
   }
 
   // #33 Terminal Execution, #32 Choke-Bore Sabot & #39 Cluster Cinderlets column/cluster aiming
   if (bestSprinter === null && bestSpitter === null && (closestThreat === null || closestThreat.y < 580)) {
     const terminalTarget = findTerminalExecutionTarget(state);
-    if (terminalTarget !== null) return { target: terminalTarget, hasUrgent: false, targetProtected: isProtected(terminalTarget) };
+    if (terminalTarget !== null) return { target: terminalTarget, hasUrgent: false, targetProtected: isProtected(terminalTarget), blockDeployableOverride: false };
     const chokeTarget = findChokeBoreAlignedTarget(state, turretId);
-    if (chokeTarget !== null) return { target: chokeTarget, hasUrgent: false, targetProtected: isProtected(chokeTarget) };
+    if (chokeTarget !== null) return { target: chokeTarget, hasUrgent: false, targetProtected: isProtected(chokeTarget), blockDeployableOverride: false };
     const clusterTarget = findClusterCinderletTarget(state);
-    if (clusterTarget !== null) return { target: clusterTarget, hasUrgent: false, targetProtected: isProtected(clusterTarget) };
+    if (clusterTarget !== null) return { target: clusterTarget, hasUrgent: false, targetProtected: isProtected(clusterTarget), blockDeployableOverride: false };
   }
 
   // Priority 5: Fast sprinters, ranged spitters, engageable boss, or closest threat
@@ -1878,6 +1944,7 @@ function selectPrimaryTarget(
       target: bestSprinter,
       hasUrgent: false,
       targetProtected: isProtected(bestSprinter),
+      blockDeployableOverride: true,
     };
   }
   if (bestSpitter !== null) {
@@ -1885,6 +1952,7 @@ function selectPrimaryTarget(
       target: bestSpitter,
       hasUrgent: false,
       targetProtected: isProtected(bestSpitter),
+      blockDeployableOverride: true,
     };
   }
   if (contagionPick !== null) {
@@ -1892,6 +1960,7 @@ function selectPrimaryTarget(
       target: contagionPick.target,
       hasUrgent: false,
       targetProtected: isProtected(contagionPick.target),
+      blockDeployableOverride: false,
     };
   }
   if (shredPick !== null) {
@@ -1899,6 +1968,7 @@ function selectPrimaryTarget(
       target: shredPick.target,
       hasUrgent: false,
       targetProtected: isProtected(shredPick.target),
+      blockDeployableOverride: false,
     };
   }
   if (engageableBoss !== null) {
@@ -1906,12 +1976,14 @@ function selectPrimaryTarget(
       target: engageableBoss,
       hasUrgent: false,
       targetProtected: isProtected(engageableBoss),
+      blockDeployableOverride: engageableBoss.shield > 0,
     };
   }
   return {
     target: closestThreat,
     hasUrgent: false,
     targetProtected: isProtected(closestThreat),
+    blockDeployableOverride: false,
   };
 }
 
@@ -1941,12 +2013,24 @@ function predictNextShotHeat(
   const turret = state.turret;
   const maxHeat = turret.spec.maxHeat;
   const heatRatio = maxHeat > 0 ? turret.heat / maxHeat : 0;
-  let mult = getThrottleTierSpec(tier).heatPerShotMult;
+  let baseMult = getThrottleTierSpec(tier).heatPerShotMult;
 
-  const missingPct =
-    state.maxHp > 0 ? Math.max(0, (state.maxHp - state.hp) / state.maxHp) * 10 : 0;
-  mult *= 1 + missingPct * state.cardMods.missingHpHeatPer10Pct;
+  const safeMaxHp = Number.isFinite(state.maxHp) && state.maxHp > 0 ? state.maxHp : 0;
+  const safeHp = Number.isFinite(state.hp) ? clamp(state.hp, 0, safeMaxHp) : 0;
+  const missingPct = safeMaxHp > 0 ? clamp(((safeMaxHp - safeHp) / safeMaxHp) * 10, 0, 10) : 0;
+  const missingHeatBonus = Number.isFinite(state.cardMods.missingHpHeatPer10Pct)
+    ? Math.max(0, state.cardMods.missingHpHeatPer10Pct)
+    : 0;
+  baseMult *= 1 + missingPct * missingHeatBonus;
 
+  const activeLaw = getActiveTidebringerRuleOverride(state);
+  const lawHeatPerShotMult =
+    activeLaw?.kind === 'redline_brinkmanship' && Number.isFinite(activeLaw.heatPerShotMultiplier)
+      ? clamp(activeLaw.heatPerShotMultiplier, 1, 2.5)
+      : 1;
+  baseMult *= lawHeatPerShotMult;
+
+  let expansionHeatMult = 1;
   if (em !== undefined && em.hasGearshiftSurge === true) {
     const surgeActive =
       willTriggerGearshiftSurge ||
@@ -1956,22 +2040,46 @@ function predictNextShotHeat(
         ((em.gearshiftSurgeWindowTicks ?? 0) > 0 ||
           (em.gearshiftSurgeShotsUsed ?? 0) < (em.gearshiftMinShots ?? 1)));
     if (surgeActive) {
-      mult *= em.gearshiftSurgeHeatMult ?? 0.65;
+      const surgeMult =
+        typeof em.gearshiftSurgeHeatMult === 'number' && Number.isFinite(em.gearshiftSurgeHeatMult)
+          ? clamp(em.gearshiftSurgeHeatMult, 0.05, 10)
+          : 0.65;
+      expansionHeatMult *= surgeMult;
     } else if (
-      (em.sameTierFiringTicks ?? 0) >= (em.gearshiftStaleThresholdTicks ?? 132)
+      (em.sameTierFiringTicks ?? 0) >= (em.gearshiftStaleThresholdTicks ?? 108)
     ) {
-      mult *= em.gearshiftStaleHeatMult ?? 1.3;
+      const staleMult =
+        typeof em.gearshiftStaleHeatMult === 'number' && Number.isFinite(em.gearshiftStaleHeatMult)
+          ? clamp(em.gearshiftStaleHeatMult, 1, 10)
+          : 1.35;
+      expansionHeatMult *= staleMult;
     }
   }
 
   if (
     em !== undefined &&
     em.hasRedlineGovernor === true &&
-    !turret.overheated &&
-    heatRatio >= turret.redlineMinRatio - 1e-9 &&
-    heatRatio < (em.redlineGovForcedOverheatRatio ?? 0.9) - 1e-9
+    !turret.overheated
   ) {
-    mult *= em.redlineGovHeatMult ?? EXPANSION_BOT_FALLBACK_DEFAULTS.redlineGovHeatMult;
+    const safeRedlineGovCap =
+      typeof em.redlineGovForcedOverheatRatio === 'number' &&
+      Number.isFinite(em.redlineGovForcedOverheatRatio)
+        ? clamp(em.redlineGovForcedOverheatRatio, 0.1, 1)
+        : 0.9;
+    if (
+      heatRatio >= turret.redlineMinRatio - 1e-9 &&
+      heatRatio < safeRedlineGovCap - 1e-9
+    ) {
+      const govMult =
+        typeof em.redlineGovHeatMult === 'number' && Number.isFinite(em.redlineGovHeatMult)
+          ? clamp(em.redlineGovHeatMult, 0, 10)
+          : EXPANSION_BOT_FALLBACK_DEFAULTS.redlineGovHeatMult;
+      expansionHeatMult *= govMult;
+    }
+  }
+
+  if (Number.isNaN(expansionHeatMult) || expansionHeatMult < EXPANSION_HEAT_MULT_FLOOR) {
+    expansionHeatMult = EXPANSION_HEAT_MULT_FLOOR;
   }
 
   if (
@@ -1980,10 +2088,15 @@ function predictNextShotHeat(
     Array.isArray(state.painShackles) &&
     state.painShackles.length > 0
   ) {
-    mult *= em.shackleActiveHeatMult ?? 1.12;
+    const shackleMult =
+      typeof em.shackleActiveHeatMult === 'number' && Number.isFinite(em.shackleActiveHeatMult)
+        ? clamp(em.shackleActiveHeatMult, 1, 10)
+        : 1.12;
+    expansionHeatMult *= shackleMult;
   }
 
-  return turret.spec.heatPerShot * mult;
+  const rawHeatPerShot = Number.isFinite(turret.spec.heatPerShot) ? Math.max(0, turret.spec.heatPerShot) : 0;
+  return rawHeatPerShot * baseMult * expansionHeatMult;
 }
 
 /**
@@ -2005,7 +2118,9 @@ export function chooseExpansionBotInput(
       botState.slagVentCooldownTicks = 0;
       botState.cachedHasTarget = false;
       botState.cachedHasUrgent = false;
+      botState.cachedAlertMask = 0;
       botState.cachedTargetProtected = false;
+      botState.deployableAimShotsFired = -1;
     }
     return {
       aimX: TURRET_X,
@@ -2060,22 +2175,35 @@ export function chooseExpansionBotInput(
     quenchCooldownTicks <= 0 &&
     heatRatio >= quenchMinHeat - 1e-9;
 
-  // Single-pass live battlefield scan for closest threat depth, boss heat_flare telegraph & #25 band pack
+  // Single-pass live battlefield scan for closest threat depth, boss telegraphs, active boss tethers & #25 band pack
   let maxEnemyY = Number.NEGATIVE_INFINITY;
   let bossHeatFlare = false;
+  let bossUrgentTelegraph = false;
+  let bossHasActiveTether = false;
   let slagBandEnemyCount = 0;
   let slagLethalBreach = false;
   for (let i = 0; i < state.ashers.length; i += 1) {
     const a = state.ashers[i]!;
-    if (a.hp <= 0) {
+    if (!(a.hp > 0)) {
       continue;
     }
-    if (a.isBoss && a.telegraphKind === 'heat_flare') {
-      bossHeatFlare = true;
+    if (a.isBoss) {
+      if (a.telegraphKind === 'heat_flare') {
+        bossHeatFlare = true;
+      }
+      if ((a.activeTetherCount ?? 0) > 0) {
+        bossHasActiveTether = true;
+      }
     }
     if (isAsherEngageable(state, a)) {
       if (a.y > maxEnemyY) {
         maxEnemyY = a.y;
+      }
+      if (
+        a.isBoss &&
+        (a.telegraphKind === 'lunge_surge' || a.telegraphKind === 'ranged_barrage')
+      ) {
+        bossUrgentTelegraph = true;
       }
       if (hasSlagBleed) {
         if (a.y >= slagBandTopY) {
@@ -2092,13 +2220,25 @@ export function chooseExpansionBotInput(
     }
   }
 
-  // Target acquisition (recalculated every 5 ticks or immediately on empty/populated transition)
+  // 4-bit rising-edge danger mask so sustained y in [600, 670) or Boss shield tethers keep the 5-tick cache
+  // while newly-appearing threats (danger depth, urgent line, boss interrupt telegraph, or boss tether) invalidate immediately
+  const alertMask =
+    (maxEnemyY >= PYLON_AIM_DANGER_Y ? 1 : 0) |
+    (bossUrgentTelegraph ? 2 : 0) |
+    (bossHasActiveTether ? 4 : 0) |
+    (maxEnemyY >= URGENT_NEAR_LINE_Y ? 8 : 0);
+
+  // Target acquisition (recalculated every 5 ticks, on empty/populated transition,
+  // immediately on rising-edge threat emergence, or immediately once a queued #56/#57 deployable shot actually fires)
   const shouldRecalc =
     botState === null ||
     state.tick - botState.lastRecalcTick >= BOT_RECALC_INTERVAL_TICKS ||
     state.tick < botState.lastRecalcTick ||
     (botState.cachedHasTarget && state.ashers.length === 0) ||
-    (!botState.cachedHasTarget && state.ashers.length > 0);
+    (!botState.cachedHasTarget && state.ashers.length > 0) ||
+    (alertMask & ~botState.cachedAlertMask) !== 0 ||
+    (botState.deployableAimShotsFired >= 0 &&
+      (turret.shotsFired > botState.deployableAimShotsFired || state.deployables.length === 0));
 
   let aimX = botState !== null ? botState.cachedAimX : TURRET_X;
   let aimY = botState !== null ? botState.cachedAimY : IDLE_AIM_Y;
@@ -2123,6 +2263,7 @@ export function chooseExpansionBotInput(
     const lastStakeTick = botState !== null ? botState.lastSlagMineShotTick : -999;
     const imminentThreat =
       hasUrgent ||
+      selection.blockDeployableOverride ||
       maxEnemyY >= PYLON_AIM_DANGER_Y ||
       (primary !== null && primary.y >= CRITICAL_BREACH_Y);
     const canFireAtPylonSoon =
@@ -2166,13 +2307,23 @@ export function chooseExpansionBotInput(
         if (banked !== null) {
           aimX = banked.aimX;
           aimY = banked.aimY;
-        } else if (turret.spec.delivery === 'delayed_mortar') {
-          const fuseSec = turret.spec.fuseSec ?? 0.5;
-          aimX = clamp(primary.x + primary.vx * fuseSec, ROAD_LEFT + 12, ROAD_RIGHT - 12);
-          aimY = clamp(primary.y + primary.vy * fuseSec, TOP_ENGAGE_Y + 20, DEFENSE_LINE_Y - 12);
         } else {
-          aimX = clamp(primary.x, ROAD_LEFT + 8, ROAD_RIGHT - 8);
-          aimY = clamp(primary.y, TOP_ENGAGE_Y + 12, DEFENSE_LINE_Y - 8);
+          const px = Number.isFinite(primary.x) ? primary.x : TURRET_X;
+          const py = Number.isFinite(primary.y) ? primary.y : IDLE_AIM_Y;
+          if (turret.spec.delivery === 'delayed_mortar') {
+            const rawFuse = turret.spec.fuseSec;
+            const fuseSec =
+              rawFuse !== undefined && Number.isFinite(rawFuse) && rawFuse >= 0 ? rawFuse : 0.5;
+            const vx = Number.isFinite(primary.vx) ? primary.vx : 0;
+            const vy = Number.isFinite(primary.vy) ? primary.vy : 0;
+            const leadX = px + vx * fuseSec;
+            const leadY = py + vy * fuseSec;
+            aimX = clamp(Number.isFinite(leadX) ? leadX : px, ROAD_LEFT + 12, ROAD_RIGHT - 12);
+            aimY = clamp(Number.isFinite(leadY) ? leadY : py, TOP_ENGAGE_Y + 20, DEFENSE_LINE_Y - 12);
+          } else {
+            aimX = clamp(px, ROAD_LEFT + 8, ROAD_RIGHT - 8);
+            aimY = clamp(py, TOP_ENGAGE_Y + 12, DEFENSE_LINE_Y - 8);
+          }
         }
       } else {
         hasTarget = false;
@@ -2183,13 +2334,21 @@ export function chooseExpansionBotInput(
     }
 
     if (botState !== null) {
-      botState.lastRecalcTick = state.tick;
       botState.cachedAimX = aimX;
       botState.cachedAimY = aimY;
       botState.cachedHasTarget = hasTarget;
       botState.cachedHasUrgent = hasUrgent;
+      botState.cachedAlertMask = alertMask;
       botState.cachedTargetProtected = targetProtected;
+      botState.deployableAimShotsFired = -1;
+      // Do not lock 5-tick cache onto a #56/#57 deployable unless holdFire stays true at exit;
+      // if a downstream heat/pause guard returns holdFire:false, next tick recalculates fresh.
+      botState.lastRecalcTick = aimedAtPylon
+        ? state.tick - BOT_RECALC_INTERVAL_TICKS
+        : state.tick;
     }
+  } else if (botState !== null) {
+    botState.cachedAlertMask &= alertMask;
   }
 
   if (!hasTarget) {
@@ -2594,7 +2753,7 @@ export function chooseExpansionBotInput(
   }
 
   // #21 Gearshift Surge: actively shift tier only when surge cooldown is ready, surge is inactive,
-  // and not locked inside #23's 0.55x quench recovery span
+  // and not locked inside #23's 0.45x quench recovery span
   // (predictNextShotHeat already accounts for gearshiftStaleHeatMult)
   let willTriggerGearshiftSurge = false;
   if (hasGearshift && !turret.overheated && !quenchInRecovery && !furnacePushOverheat && em !== undefined) {
@@ -2668,8 +2827,13 @@ export function chooseExpansionBotInput(
     }
   }
   if (holdFire && !furnacePushOverheat && maxHeat > 0 && turret.spec.heatPerShot > 0 && !turret.overheated) {
+    const safeGovCap =
+      typeof em?.redlineGovForcedOverheatRatio === 'number' &&
+      Number.isFinite(em.redlineGovForcedOverheatRatio)
+        ? clamp(em.redlineGovForcedOverheatRatio, 0.1, 1)
+        : 0.9;
     const hardLimitRatio = hasRedlineGov
-      ? Math.min(0.885, (em?.redlineGovForcedOverheatRatio ?? 0.9) - 0.015)
+      ? Math.min(0.885, safeGovCap - 0.015)
       : hasWeldDroneBay || hasChokeBore
         ? 0.9
         : hasEmergencyBulkhead && em?.bulkheadCoolPenaltyActive === true && !bulkheadInvulnActive
@@ -2678,13 +2842,27 @@ export function chooseExpansionBotInput(
             ? 0.92
             : 0.96;
     const hardLimitHeat = maxHeat * hardLimitRatio;
+    const safeQuenchMax =
+      typeof em?.quenchMaxVentHeat === 'number' && Number.isFinite(em.quenchMaxVentHeat)
+        ? Math.max(0, em.quenchMaxVentHeat)
+        : QUENCH_DEFAULT_MAX_VENT_HEAT;
+    const safeQuenchMin =
+      typeof em?.quenchMinVentHeat === 'number' && Number.isFinite(em.quenchMinVentHeat)
+        ? Math.max(0, em.quenchMinVentHeat)
+        : 10;
     const expectedQuenchVent = willTriggerQuench
-      ? Math.min(heat, Math.min(em?.quenchMaxVentHeat ?? QUENCH_DEFAULT_MAX_VENT_HEAT, Math.max(em?.quenchMinVentHeat ?? 10, Math.max(0, heat - maxHeat * 0.45) * 0.72)))
+      ? Math.min(
+          heat,
+          Math.min(
+            safeQuenchMax,
+            Math.max(safeQuenchMin, Math.max(0, heat - maxHeat * 0.45) * 0.72),
+          ),
+        )
       : 0;
     const effectiveHeat = Math.max(0, heat - expectedQuenchVent);
 
     let predicted = predictNextShotHeat(state, tier, willTriggerGearshiftSurge);
-    while (tier > 0 && effectiveHeat + predicted >= hardLimitHeat) {
+    while (tier > 0 && !(effectiveHeat + predicted < hardLimitHeat)) {
       const lower = (tier - 1) as ThrottleTier;
       const lowerTriggersSurge =
         hasGearshift &&
@@ -2695,7 +2873,7 @@ export function chooseExpansionBotInput(
       predicted = predictNextShotHeat(state, tier, willTriggerGearshiftSurge);
     }
 
-    if (hasRedlineGov && effectiveHeat + predicted >= hardLimitHeat) {
+    if (hasRedlineGov && !(effectiveHeat + predicted < hardLimitHeat)) {
       holdFire = false;
       tier = 0;
     } else if (hasWeldDroneBay && effectiveHeat + predicted >= maxHeat * 0.95) {
@@ -2706,7 +2884,7 @@ export function chooseExpansionBotInput(
       tier = 0;
     } else if (
       (hasShoulder || (hasEmber && (em?.globalEmberChargeCount ?? 0) > 0)) &&
-      effectiveHeat + predicted >= maxHeat * 0.98
+      !(effectiveHeat + predicted < maxHeat * 0.98)
     ) {
       // #55 stops unloading and #36 only triggers weak 0.50x no-burn overload during overheat: release fire before crossing 100% heat
       holdFire = false;
@@ -2718,10 +2896,14 @@ export function chooseExpansionBotInput(
   }
 
   if (holdFire && aimedAtPylonThisTick && botState !== null) {
+    botState.lastRecalcTick = state.tick;
     botState.lastPylonShotTick = state.tick;
+    botState.deployableAimShotsFired = turret.shotsFired;
   }
   if (holdFire && aimedAtStakeThisTick && botState !== null) {
+    botState.lastRecalcTick = state.tick;
     botState.lastSlagMineShotTick = state.tick;
+    botState.deployableAimShotsFired = turret.shotsFired;
   }
 
   return {
@@ -4257,7 +4439,7 @@ export function runSynergyEval(options: {
     const avgSynergyEventsPerRun =
       runsCount > 0 ? round4(totalSynergyEvents / runsCount) : 0;
 
-    const cardEventsPerRun: Record<string, number> = {};
+    const cardEventsPerRun: Record<string, number> = Object.create(null) as Record<string, number>;
     for (let c = 0; c < preset.cardIds.length; c += 1) {
       const cid = preset.cardIds[c]!;
       cardEventsPerRun[cid] =

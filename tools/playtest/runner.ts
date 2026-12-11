@@ -720,7 +720,10 @@ export function buildPerfByTide(
   const tideKeys = Object.keys(combatFrameWorkByTide ?? {}).sort((a, b) => Number(a) - Number(b));
   for (let i = 0; i < tideKeys.length; i += 1) {
     const key = tideKeys[i]!;
-    const samples = combatFrameWorkByTide?.[key] ?? [];
+    const samples =
+      combatFrameWorkByTide && Object.prototype.hasOwnProperty.call(combatFrameWorkByTide, key)
+        ? (combatFrameWorkByTide[key] ?? [])
+        : [];
     if (samples.length === 0) {
       continue;
     }
