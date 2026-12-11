@@ -12792,4 +12792,264 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       win.localStorage = prevStorage;
     }
   });
+
+  it('71. [Wave-31I] Passes reducedMotion through showcaseRenderOptsScratch in renderTurretShowcaseOverlay() across tidereel & cinderlob, freezes sawblade spin over 120ms under prefers-reduced-motion: reduce, and live-recovers on toggle', () => {
+    interface Wave31IShowcaseAccess extends SceneTestAccess {
+      turretShowcase: {
+        open(
+          turretId: string,
+          mode: 'unlock' | 'preview',
+          bonuses?: { damageBonusRatio?: number; coolRateBonusRatio?: number },
+        ): void;
+        stepInto(dtMs: number, out: unknown[]): unknown[];
+        isOpen(): boolean;
+        close(): void;
+      };
+      showcaseCuesScratch: unknown[];
+      showcaseRenderOptsScratch: {
+        flashEnabled: boolean;
+        flashIntensity: number;
+        visualTimeMs: number;
+        reducedMotion?: boolean;
+      };
+      renderTurretShowcaseOverlay(g: StubGfxView): void;
+    }
+
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+      matchMedia?: (query: string) => unknown;
+    };
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+    const prevMatchMedia = win.matchMedia;
+
+    let reducedMotionMatches = true;
+    const mqlListeners = new Set<(ev: { matches: boolean }) => void>();
+
+    const extractBladeToothTipModAngles = (
+      tris: StubGfxView['fillTriangles'],
+      proj: {
+        readonly x: number;
+        readonly y: number;
+        readonly radius: number;
+        readonly bladePhase?: string;
+      },
+    ): number[] => {
+      const isHotPhase = proj.bladePhase === 'hover' || proj.bladePhase === 'return';
+      const bladeR = Math.max(9.5, proj.radius * (isHotPhase ? 1.24 : 1.05));
+      const toothOuterR = bladeR + (isHotPhase ? 5.2 : 3.8);
+      const quarterTurn = Math.PI * 0.5;
+      const angles: number[] = [];
+      for (const tri of tris) {
+        if (tri.color === 0x0d1015) {
+          continue;
+        }
+        const tipDist = Math.hypot(tri.x1 - proj.x, tri.y1 - proj.y);
+        if (Math.abs(tipDist - toothOuterR) <= 0.35) {
+          const rawAngle = Math.atan2(tri.y1 - proj.y, tri.x1 - proj.x);
+          const modAngle = ((rawAngle % quarterTurn) + quarterTurn) % quarterTurn;
+          angles.push(modAngle);
+        }
+      }
+      return angles;
+    };
+
+    try {
+      win.location.search = '';
+      win.localStorage = createMemoryStorage();
+      win.matchMedia = (query: string) => {
+        if (query === '(prefers-reduced-motion: reduce)') {
+          return {
+            get matches() {
+              return reducedMotionMatches;
+            },
+            addEventListener: (_type: string, fn: (ev: { matches: boolean }) => void) => {
+              mqlListeners.add(fn);
+            },
+            removeEventListener: (_type: string, fn: (ev: { matches: boolean }) => void) => {
+              mqlListeners.delete(fn);
+            },
+          };
+        }
+        return { matches: false };
+      };
+
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        ash: 0,
+        unlockedTurretIds: ['ashrain', 'tidereel', 'cinderlob'],
+        selectedTurretId: 'tidereel',
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      scene.create();
+      const s = scene as unknown as Wave31IShowcaseAccess;
+
+      try {
+        expect(s.isReducedMotionActive()).toBe(true);
+        s.armoryOpen = true;
+
+        // 1. Open tidereel Showcase under prefers-reduced-motion: reduce -> step until returning_blade is active
+        s.turretShowcase.open('tidereel', 'preview', {
+          damageBonusRatio: 0,
+          coolRateBonusRatio: 0,
+        });
+        for (let step = 0; step < 30; step += 1) {
+          s.turretShowcase.stepInto(20, s.showcaseCuesScratch);
+          if (scene.getTurretShowcaseState().projectiles.some((p) => p.delivery === 'returning_blade')) {
+            break;
+          }
+        }
+        const bladeBefore = scene
+          .getTurretShowcaseState()
+          .projectiles.find((p) => p.delivery === 'returning_blade');
+        expect(bladeBefore).toBeDefined();
+        const elapsedBefore = scene.getTurretShowcaseState().elapsedMs;
+
+        s.overlayGfx.clear();
+        s.renderTurretShowcaseOverlay(s.overlayGfx);
+        expect(s.showcaseRenderOptsScratch.reducedMotion).toBe(true);
+        const anglesBefore = extractBladeToothTipModAngles(s.overlayGfx.fillTriangles, bladeBefore!);
+        expect(anglesBefore.length).toBe(4);
+        for (const a of anglesBefore) {
+          expect(a).toBeCloseTo(0.22, 4);
+        }
+
+        // Advance tidereel showcase by 120ms -> sawblade tooth geometry angle stays strictly constant (zero spin)
+        for (let step = 0; step < 6; step += 1) {
+          s.turretShowcase.stepInto(20, s.showcaseCuesScratch);
+        }
+        const bladeAfter = scene
+          .getTurretShowcaseState()
+          .projectiles.find((p) => p.delivery === 'returning_blade');
+        expect(bladeAfter).toBeDefined();
+        expect(scene.getTurretShowcaseState().elapsedMs).toBeGreaterThanOrEqual(elapsedBefore + 120);
+
+        s.overlayGfx.clear();
+        s.renderTurretShowcaseOverlay(s.overlayGfx);
+        expect(s.showcaseRenderOptsScratch.reducedMotion).toBe(true);
+        const anglesAfter = extractBladeToothTipModAngles(s.overlayGfx.fillTriangles, bladeAfter!);
+        expect(anglesAfter.length).toBe(4);
+        for (let i = 0; i < 4; i += 1) {
+          expect(anglesAfter[i]).toBeCloseTo(anglesBefore[i]!, 4);
+          expect(anglesAfter[i]).toBeCloseTo(0.22, 4);
+        }
+
+        // 2. Open cinderlob Showcase under prefers-reduced-motion: reduce -> reducedMotion === true is passed
+        //    and burnZone orbiting ember sparks stay frozen across 120ms elapsedMs advance
+        s.turretShowcase.open('cinderlob', 'preview', {
+          damageBonusRatio: 0,
+          coolRateBonusRatio: 0,
+        });
+        for (let step = 0; step < 80; step += 1) {
+          s.turretShowcase.stepInto(25, s.showcaseCuesScratch);
+          if (scene.getTurretShowcaseState().burnZones.length > 0) {
+            break;
+          }
+        }
+        const burnZoneBefore = scene.getTurretShowcaseState().burnZones[0];
+        expect(burnZoneBefore).toBeDefined();
+        const extractBurnOrbitTris = (
+          tris: StubGfxView['fillTriangles'],
+          zone: { readonly x: number; readonly y: number; readonly radius: number },
+        ) =>
+          tris.filter(
+            (t) =>
+              t.color === 0xf4a644 &&
+              Math.abs(t.alpha - 0.72) < 1e-4 &&
+              Math.hypot(t.x0 - zone.x, t.y0 - zone.y) <= zone.radius + 8,
+          );
+        s.overlayGfx.clear();
+        s.renderTurretShowcaseOverlay(s.overlayGfx);
+        expect(s.showcaseRenderOptsScratch.reducedMotion).toBe(true);
+        const burnOrbitBefore = extractBurnOrbitTris(s.overlayGfx.fillTriangles, burnZoneBefore!);
+        expect(burnOrbitBefore.length).toBe(10);
+
+        for (let step = 0; step < 6; step += 1) {
+          s.turretShowcase.stepInto(20, s.showcaseCuesScratch);
+        }
+        const burnZoneAfter = scene
+          .getTurretShowcaseState()
+          .burnZones.find(
+            (z) => Math.abs(z.x - burnZoneBefore!.x) < 1e-3 && Math.abs(z.y - burnZoneBefore!.y) < 1e-3,
+          );
+        expect(burnZoneAfter).toBeDefined();
+        s.overlayGfx.clear();
+        s.renderTurretShowcaseOverlay(s.overlayGfx);
+        expect(s.showcaseRenderOptsScratch.reducedMotion).toBe(true);
+        const burnOrbitAfter = extractBurnOrbitTris(s.overlayGfx.fillTriangles, burnZoneAfter!);
+        expect(burnOrbitAfter).toEqual(burnOrbitBefore);
+
+        // 3. Live toggle prefers-reduced-motion OFF while Showcase is open -> immediately propagates reducedMotion === false
+        //    and tidereel sawblade resumes spinning across 120ms (non-vacuous proof)
+        s.turretShowcase.open('tidereel', 'preview', {
+          damageBonusRatio: 0,
+          coolRateBonusRatio: 0,
+        });
+        for (let step = 0; step < 30; step += 1) {
+          s.turretShowcase.stepInto(20, s.showcaseCuesScratch);
+          if (scene.getTurretShowcaseState().projectiles.some((p) => p.delivery === 'returning_blade')) {
+            break;
+          }
+        }
+        reducedMotionMatches = false;
+        for (const fn of mqlListeners) {
+          fn({ matches: false });
+        }
+        expect(s.isReducedMotionActive()).toBe(false);
+
+        const normalBladeBefore = scene
+          .getTurretShowcaseState()
+          .projectiles.find((p) => p.delivery === 'returning_blade');
+        expect(normalBladeBefore).toBeDefined();
+        s.renderOverlays();
+        expect(s.showcaseRenderOptsScratch.reducedMotion).toBe(false);
+        const normalAnglesBefore = extractBladeToothTipModAngles(
+          s.overlayGfx.fillTriangles,
+          normalBladeBefore!,
+        );
+        expect(normalAnglesBefore.length).toBe(4);
+
+        for (let step = 0; step < 6; step += 1) {
+          s.turretShowcase.stepInto(20, s.showcaseCuesScratch);
+        }
+        const normalBladeAfter = scene
+          .getTurretShowcaseState()
+          .projectiles.find((p) => p.delivery === 'returning_blade');
+        expect(normalBladeAfter).toBeDefined();
+        s.renderOverlays();
+        expect(s.showcaseRenderOptsScratch.reducedMotion).toBe(false);
+        const normalAnglesAfter = extractBladeToothTipModAngles(
+          s.overlayGfx.fillTriangles,
+          normalBladeAfter!,
+        );
+        expect(normalAnglesAfter.length).toBe(4);
+        const angleDelta = Math.abs(normalAnglesAfter[0]! - normalAnglesBefore[0]!);
+        expect(angleDelta).toBeGreaterThan(0.05);
+
+        // Live toggle prefers-reduced-motion BACK ON while Showcase stays open -> immediately freezes sawblade again
+        reducedMotionMatches = true;
+        for (const fn of mqlListeners) {
+          fn({ matches: true });
+        }
+        expect(s.isReducedMotionActive()).toBe(true);
+        s.renderOverlays();
+        expect(s.showcaseRenderOptsScratch.reducedMotion).toBe(true);
+        const refrozenAngles = extractBladeToothTipModAngles(
+          s.overlayGfx.fillTriangles,
+          normalBladeAfter!,
+        );
+        expect(refrozenAngles.length).toBe(4);
+        for (const a of refrozenAngles) {
+          expect(a).toBeCloseTo(0.22, 4);
+        }
+      } finally {
+        s.events.emit('shutdown');
+      }
+    } finally {
+      win.matchMedia = prevMatchMedia;
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
+    }
+  });
 });

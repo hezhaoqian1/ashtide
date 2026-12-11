@@ -2025,9 +2025,19 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       });
       sLaser.worldGfx.clear();
       sLaser.drawAsher(sLaser.worldGfx, veilBarrageAtWall, 270, defY, 1, 'elite');
-      // Backing laser rails (0x0b0e14) connect (startX, startY) -> (targetX, defY); startY must be clamped <= defY - 12
-      const laserRailOps = sLaser.worldGfx.ops.filter((o) => o.op === 'tri' && o.color === 0x0b0e14);
+      // Backing laser rails (0x0b0e14 @ BOSS_HIGH_CONTRAST_BACKING_ALPHA=0.92) connect (startX, startY) -> (targetX, defY); startY must be clamped <= defY - 12
+      // [Commit #89E] Wall-pinned Charge-Interrupt Progress Arc trough (0x0b0e14 @ 0.90) now flips upward above cy instead of clipping invisible below defY.
+      const laserRailOps = sLaser.worldGfx.ops.filter(
+        (o) =>
+          o.op === 'tri' &&
+          o.color === 0x0b0e14 &&
+          Math.abs(o.alpha - BOSS_HIGH_CONTRAST_BACKING_ALPHA) < 1e-4,
+      );
       expect(laserRailOps.length).toBe(6);
+      const flippedArcTroughOps = sLaser.worldGfx.ops.filter(
+        (o) => o.op === 'tri' && o.color === 0x0b0e14 && Math.abs(o.alpha - 0.9) < 1e-4,
+      );
+      expect(flippedArcTroughOps.length).toBe(32);
       for (const tri of laserRailOps) {
         const maxTriY = Math.max(tri.y!, tri.y1!, tri.y2!);
         const minTriY = Math.min(tri.y!, tri.y1!, tri.y2!);
@@ -2402,8 +2412,8 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       expect(breach.visualRadiusMultiplier).toBe(1.12);
       expect(breach.defaultNotches).toEqual([0.65, 0.3]);
 
-      // Tier 3 warning/hitstop/ashfall/5-stage death pool counts (46 scrap / 18 smoke)
-      expect(breach.warning.warningLeadTicks).toBe(tier3.warning.warningLeadTicks);
+      // SSOT warning lead ticks (120 = 2.0s sim-render lockstep) & Tier 3 hitstop/ashfall/5-stage death pool counts (46 scrap / 18 smoke)
+      expect(breach.warning.warningLeadTicks).toBe(120);
       expect(breach.warning.pulseHz).toBe(tier3.warning.pulseHz);
       expect(breach.warning.pulseHz).toBeLessThan(2.0);
       expect(breach.warning.doubleCorridorRails).toBe(true);
