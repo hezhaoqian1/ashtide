@@ -762,6 +762,45 @@ export function computeHitFlashMs(hardness: number): number {
   return Math.round(BASE_HIT_FLASH_MS * (1 - clamped * HIT_FLASH_HARDNESS_FACTOR));
 }
 
+/**
+ * Resolves the elite schedule lookup key for a tide number.
+ * - Non-finite or `tide < ASHLING_ELITE_DEBUT_TIDE` (`< 10`): `undefined`.
+ * - Explicit own keys in `schedule` (all authored T10..T20 schedules and caller overrides):
+ *   exact truncated tide key (100% bit-identical for all `tide <= 20`).
+ * - Endless Mode (`tide > 20`):
+ *   - Boss tides (`tide % 5 === 0`, e.g. T25, T30): `undefined` (zero elites, matching T10/T15/T20).
+ *   - Non-Boss tides (`tide % 5 !== 0`): deterministically cycles across mature schedules
+ *     `16, 17, 18, 19` (`16 + ((tide - 21) % 5)`), covering all 12 elite variants (`E1..E12`)
+ *     and all 4 affixes (`surge`, `bastion`, `fission`, `scorch-wake`).
+ */
+export function resolveExpansionEliteScheduleKey(
+  tideNumber: number,
+  schedule: Readonly<
+    Record<number, readonly AshlingEliteTideSchedule[]>
+  > = EXPANSION_ELITE_SCHEDULE,
+): number | undefined {
+  if (!Number.isFinite(tideNumber)) {
+    return undefined;
+  }
+  const tide = Math.trunc(tideNumber);
+  if (tide < ASHLING_ELITE_DEBUT_TIDE) {
+    return undefined;
+  }
+  if (Object.prototype.hasOwnProperty.call(schedule, tide)) {
+    return tide;
+  }
+  if (tide > 20) {
+    if (tide % 5 === 0) {
+      return undefined;
+    }
+    const cycleKey = 16 + ((tide - 21) % 5);
+    if (Object.prototype.hasOwnProperty.call(schedule, cycleKey)) {
+      return cycleKey;
+    }
+  }
+  return undefined;
+}
+
 export function resolveExpansionEliteSpawnGroups(
   tideNumber: number,
   baseGroups: readonly TideSpawnGroup[],
@@ -774,10 +813,11 @@ export function resolveExpansionEliteSpawnGroups(
     return baseGroups;
   }
   const tide = Math.trunc(tideNumber);
-  if (tide < ASHLING_ELITE_DEBUT_TIDE) {
+  const scheduleKey = resolveExpansionEliteScheduleKey(tide, schedule);
+  if (scheduleKey === undefined) {
     return baseGroups;
   }
-  const entries = schedule[tide];
+  const entries = schedule[scheduleKey];
   if (entries === undefined || entries.length === 0) {
     return baseGroups;
   }
