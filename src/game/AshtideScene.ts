@@ -27825,7 +27825,7 @@ export class AshtideScene extends Phaser.Scene {
             TURRET_X,
             sightlineTargetY,
             sl.chargeRatio,
-            this.accessibility.flashEnabled,
+            flashVisible,
             worldFlashIntensity,
             this.visualTimeMs,
             groundReducedMotion,
@@ -27859,7 +27859,7 @@ export class AshtideScene extends Phaser.Scene {
               TURRET_X,
               sightlineTargetY,
               sl.chargeRatio,
-              this.accessibility.flashEnabled,
+              flashVisible,
               worldFlashIntensity,
               this.visualTimeMs,
               groundReducedMotion,
@@ -27893,7 +27893,7 @@ export class AshtideScene extends Phaser.Scene {
               TURRET_X,
               sightlineTargetY,
               sl.chargeRatio,
-              this.accessibility.flashEnabled,
+              flashVisible,
               worldFlashIntensity,
               this.visualTimeMs,
               groundReducedMotion,
@@ -33998,8 +33998,15 @@ export class AshtideScene extends Phaser.Scene {
         if (controlledFlash.active) {
           const whiteAlpha = clamp(controlledFlash.alpha, 0, 0.94);
           if (whiteAlpha > 0.01) {
-            g.fillStyle(0xfffdf7, whiteAlpha);
-            fillConvexPolyFan(g, HULL_VERTS_SCRATCH, lodVertCount, bodyClip);
+            fillStyledConvexPolyFast(
+              g,
+              HULL_VERTS_SCRATCH,
+              lodVertCount,
+              0xfffdf7,
+              whiteAlpha,
+              bodyClip,
+              false,
+            );
           }
           if (controlledFlash.nonFlashCueAlpha > 0.01) {
             const rawCueAlpha = clamp(controlledFlash.nonFlashCueAlpha, 0, 1);
@@ -34128,15 +34135,41 @@ export class AshtideScene extends Phaser.Scene {
               : isSwarmBroodSh
                 ? 0x9c48c4
                 : 0x1d78a8;
-            g.fillStyle(0x0d1015, 0.84);
-            fillClippedRectFast(g, shX - 2.5, shY - 2, shW + 5, shH + 3, overlayClip);
-            g.fillStyle(shBorderColor, shBorderAlpha);
-            fillClippedRectFast(g, shX - 1.5, shY - 1, shW + 3, shH + 2, overlayClip);
-            g.fillStyle(shTroughColor, 1);
-            fillClippedRectFast(g, shX, shY, shW, shH, overlayClip);
+            fillStyledClippedRectFast(
+              g,
+              shX - 2.5,
+              shY - 2,
+              shW + 5,
+              shH + 3,
+              0x0d1015,
+              0.84,
+              overlayClip,
+              false,
+            );
+            fillStyledClippedRectFast(
+              g,
+              shX - 1.5,
+              shY - 1,
+              shW + 3,
+              shH + 2,
+              shBorderColor,
+              shBorderAlpha,
+              overlayClip,
+              false,
+            );
+            fillStyledClippedRectFast(g, shX, shY, shW, shH, shTroughColor, 1, overlayClip, false);
             if (shRatio > 0) {
-              g.fillStyle(shFillColor, 1);
-              fillClippedRectFast(g, shX, shY, shW * shRatio, shH, overlayClip);
+              fillStyledClippedRectFast(
+                g,
+                shX,
+                shY,
+                shW * shRatio,
+                shH,
+                shFillColor,
+                1,
+                overlayClip,
+                false,
+              );
             }
           }
         }
@@ -37560,7 +37593,6 @@ export class AshtideScene extends Phaser.Scene {
         const largeCap = isWarden || r >= 32 ? 0.65 : 0.94;
         const whiteAlpha = clamp(controlledFlash.alpha, 0, largeCap);
         if (whiteAlpha > 0.01) {
-          g.fillStyle(0xfffdf7, whiteAlpha);
           if (
             (isArmored && asher.kind === 'slag-aegis') ||
             asher.kind === 'ash-warder' ||
@@ -37568,15 +37600,25 @@ export class AshtideScene extends Phaser.Scene {
             asher.kind === 'flare-skitter' ||
             asher.kind === 'kiln-ram'
           ) {
-            fillConvexPolyFan(g, HULL_VERTS_SCRATCH, vCount, bodyClip);
+            const hullFlashStyled = fillStyledConvexPolyFast(
+              g,
+              HULL_VERTS_SCRATCH,
+              vCount,
+              0xfffdf7,
+              whiteAlpha,
+              bodyClip,
+              false,
+            );
             if (asher.kind === 'slag-aegis' && asher.shield > 0) {
-              drawSlagAegisShieldHitFlash(g, cx, cy, r, whiteAlpha, bodyClip);
+              drawSlagAegisShieldHitFlash(g, cx, cy, r, whiteAlpha, bodyClip, hullFlashStyled);
             } else if (asher.kind === 'cinder-brood' && asher.shield > 0) {
-              drawCinderBroodShieldHitFlash(g, cx, cy, r, whiteAlpha, bodyClip);
+              drawCinderBroodShieldHitFlash(g, cx, cy, r, whiteAlpha, bodyClip, hullFlashStyled);
             }
           } else if (asher.kind === 'scorch-hexer' || asher.isBoss) {
+            g.fillStyle(0xfffdf7, whiteAlpha);
             fillStarPolyFast(g, cx, cy, HULL_VERTS_SCRATCH, vCount, bodyClip);
           } else {
+            g.fillStyle(0xfffdf7, whiteAlpha);
             fillTriangleFan(
               g,
               cx,
@@ -37889,15 +37931,43 @@ export class AshtideScene extends Phaser.Scene {
             ? 0x9c48c4
             : 0x1d78a8;
       if (!isWarden) {
-        g.fillStyle(0x0d1015, 0.84);
-        fillClippedRectFast(g, shX - 2.5, shY - 2, shW + 5, shH + 3, overlayClip);
+        fillStyledClippedRectFast(
+          g,
+          shX - 2.5,
+          shY - 2,
+          shW + 5,
+          shH + 3,
+          0x0d1015,
+          0.84,
+          overlayClip,
+          false,
+        );
       }
-      g.fillStyle(shBorderColor, shBorderAlpha);
-      fillClippedRectFast(g, shX - 1.5, shY - 1, shW + 3, shH + 2, overlayClip);
-      g.fillStyle(shTroughColor, 1);
-      fillClippedRectFast(g, shX, shY, shW, shH, overlayClip);
-      g.fillStyle(shFillColor, 1);
-      fillClippedRectFast(g, shX, shY, shW * shRatio, shH, overlayClip);
+      fillStyledClippedRectFast(
+        g,
+        shX - 1.5,
+        shY - 1,
+        shW + 3,
+        shH + 2,
+        shBorderColor,
+        shBorderAlpha,
+        overlayClip,
+        false,
+      );
+      fillStyledClippedRectFast(g, shX, shY, shW, shH, shTroughColor, 1, overlayClip, false);
+      if (shRatio > 0) {
+        fillStyledClippedRectFast(
+          g,
+          shX,
+          shY,
+          shW * shRatio,
+          shH,
+          shFillColor,
+          1,
+          overlayClip,
+          false,
+        );
+      }
     }
   }
 

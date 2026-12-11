@@ -1870,6 +1870,7 @@ function drawBarricadeStripFast(
   color: number,
   alpha: number,
   clipBounds?: TurretClipBounds,
+  alreadyStyled = false,
 ): boolean {
   const pts = posTable.length >> 1;
   if (
@@ -1970,7 +1971,8 @@ function drawBarricadeStripFast(
     let prevOutX = x0 + nx0 * outerOffsetPx;
     let prevOutY = y0 + ny0 * outerOffsetPx;
     if (useClip) {
-      let styled = false;
+      let styled = alreadyStyled;
+      let drewAny = false;
       for (let i = 1; i < pts; i += 1) {
         const px = cx + posTable[i * 2]! * r;
         const py = cy + posTable[i * 2 + 1]! * r;
@@ -1999,6 +2001,7 @@ function drawBarricadeStripFast(
           )
         ) {
           styled = true;
+          drewAny = true;
         }
         if (
           fillClippedStyledTriangleWebGL(
@@ -2019,15 +2022,18 @@ function drawBarricadeStripFast(
           )
         ) {
           styled = true;
+          drewAny = true;
         }
         prevInX = inX;
         prevInY = inY;
         prevOutX = outX;
         prevOutY = outY;
       }
-      return styled;
+      return drewAny;
     }
-    g.fillStyle(color, alpha);
+    if (!alreadyStyled) {
+      g.fillStyle(color, alpha);
+    }
     for (let i = 1; i < pts; i += 1) {
       const px = cx + posTable[i * 2]! * r;
       const py = cy + posTable[i * 2 + 1]! * r;
@@ -2099,7 +2105,8 @@ function drawBarricadeStripFast(
     let prevInY = y0 + ny0 * innerOffsetPx;
     let prevOutX = x0 + nx0 * outerOffsetPx;
     let prevOutY = y0 + ny0 * outerOffsetPx;
-    let styled = false;
+    let styled = alreadyStyled;
+    let drewAny = false;
     for (let i = 1; i < pts; i += 1) {
       const px = cx + posTable[i * 2]! * r;
       const py = cy + posTable[i * 2 + 1]! * r;
@@ -2130,13 +2137,14 @@ function drawBarricadeStripFast(
         )
       ) {
         styled = true;
+        drewAny = true;
       }
       prevInX = inX;
       prevInY = inY;
       prevOutX = outX;
       prevOutY = outY;
     }
-    return styled;
+    return drewAny;
   }
   const midOff = (innerOffsetPx + outerOffsetPx) * 0.5;
   const width = Math.max(1, Math.abs(outerOffsetPx - innerOffsetPx));
@@ -3746,7 +3754,8 @@ export function drawSlagAegisShieldHitFlash(
   r: number,
   alpha: number,
   clipBounds?: TurretClipBounds,
-): void {
+  alreadyStyled = false,
+): boolean {
   if (
     !Number.isFinite(cx) ||
     !Number.isFinite(cy) ||
@@ -3755,12 +3764,12 @@ export function drawSlagAegisShieldHitFlash(
     !Number.isFinite(alpha) ||
     alpha <= 0.01
   ) {
-    return;
+    return false;
   }
   if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
-    return;
+    return false;
   }
-  drawBarricadeStripFast(
+  return drawBarricadeStripFast(
     g,
     cx,
     cy,
@@ -3772,6 +3781,7 @@ export function drawSlagAegisShieldHitFlash(
     0xfffdf7,
     clamp01(alpha),
     clipBounds,
+    alreadyStyled,
   );
 }
 
@@ -7921,7 +7931,8 @@ export function drawCinderBroodShieldHitFlash(
   r: number,
   alpha: number,
   clipBounds?: TurretClipBounds,
-): void {
+  alreadyStyled = false,
+): boolean {
   if (
     !Number.isFinite(cx) ||
     !Number.isFinite(cy) ||
@@ -7930,12 +7941,12 @@ export function drawCinderBroodShieldHitFlash(
     !Number.isFinite(alpha) ||
     alpha <= 0.01
   ) {
-    return;
+    return false;
   }
   if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
-    return;
+    return false;
   }
-  drawBarricadeStripFast(
+  return drawBarricadeStripFast(
     g,
     cx,
     cy,
@@ -7947,6 +7958,7 @@ export function drawCinderBroodShieldHitFlash(
     0xfffdf7,
     clamp01(alpha),
     clipBounds,
+    alreadyStyled,
   );
 }
 

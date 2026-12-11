@@ -86559,4 +86559,713 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
       }
     });
   });
+
+  describe('114. Commit 35BI-A-ShieldBarAndHitFlashDedup — Shielded #7/#11 Hit-Flash Dedup, Lazy Shield Bar + shRatio>0 Guard & #8 Sightline flashVisible Parity', () => {
+    interface StyleEntry114 {
+      color: number;
+      alpha: number;
+      draws: number;
+    }
+
+    class StyleTrackerWebGL114 implements AshlingVisualGraphicsLike {
+      public color = 0;
+      public alpha = 1;
+      public seq = 0;
+      public strokePathCount = 0;
+      public readonly styles: StyleEntry114[] = [];
+      public readonly triangles: Array<{
+        order: number;
+        color: number;
+        alpha: number;
+        x0: number;
+        y0: number;
+        x1: number;
+        y1: number;
+        x2: number;
+        y2: number;
+      }> = [];
+      public readonly rects: Array<{
+        order: number;
+        color: number;
+        alpha: number;
+        x: number;
+        y: number;
+        w: number;
+        h: number;
+      }> = [];
+
+      public fillStyle(color: number, alpha = 1): this {
+        this.color = color;
+        this.alpha = alpha;
+        this.styles.push({ color, alpha, draws: 0 });
+        return this;
+      }
+      public lineStyle(_w: number, _c: number, _a = 1): this {
+        return this;
+      }
+      public fillTriangle(
+        x0: number,
+        y0: number,
+        x1: number,
+        y1: number,
+        x2: number,
+        y2: number,
+      ): this {
+        const cur = this.styles[this.styles.length - 1];
+        if (cur) cur.draws += 1;
+        this.triangles.push({
+          order: this.seq++,
+          color: this.color,
+          alpha: this.alpha,
+          x0,
+          y0,
+          x1,
+          y1,
+          x2,
+          y2,
+        });
+        return this;
+      }
+      public fillRect(x: number, y: number, w: number, h: number): this {
+        const cur = this.styles[this.styles.length - 1];
+        if (cur) cur.draws += 1;
+        this.rects.push({
+          order: this.seq++,
+          color: this.color,
+          alpha: this.alpha,
+          x,
+          y,
+          w,
+          h,
+        });
+        return this;
+      }
+      public strokeRect(_x: number, _y: number, _w: number, _h: number): this {
+        return this;
+      }
+      public beginPath(): this {
+        return this;
+      }
+      public moveTo(_x: number, _y: number): this {
+        return this;
+      }
+      public lineTo(_x: number, _y: number): this {
+        return this;
+      }
+      public closePath(): this {
+        return this;
+      }
+      public fillPath(): this {
+        const cur = this.styles[this.styles.length - 1];
+        if (cur) cur.draws += 1;
+        return this;
+      }
+      public strokePath(): this {
+        this.strokePathCount += 1;
+        return this;
+      }
+      public clear(): void {
+        this.color = 0;
+        this.alpha = 1;
+        this.seq = 0;
+        this.strokePathCount = 0;
+        this.styles.length = 0;
+        this.triangles.length = 0;
+        this.rects.length = 0;
+      }
+    }
+
+    class StyleTrackerCanvas2D114 implements AshlingVisualGraphicsLike {
+      public color = 0;
+      public alpha = 1;
+      public seq = 0;
+      public strokePathCount = 0;
+      public readonly styles: StyleEntry114[] = [];
+      public readonly polys: Array<{
+        order: number;
+        color: number;
+        alpha: number;
+        pts: Array<[number, number]>;
+      }> = [];
+      public readonly rects: Array<{
+        order: number;
+        color: number;
+        alpha: number;
+        x: number;
+        y: number;
+        w: number;
+        h: number;
+      }> = [];
+      private currentPath: Array<[number, number]> = [];
+
+      public fillStyle(color: number, alpha = 1): this {
+        this.color = color;
+        this.alpha = alpha;
+        this.styles.push({ color, alpha, draws: 0 });
+        return this;
+      }
+      public lineStyle(_w: number, _c: number, _a = 1): this {
+        return this;
+      }
+      public fillRect(x: number, y: number, w: number, h: number): this {
+        const cur = this.styles[this.styles.length - 1];
+        if (cur) cur.draws += 1;
+        this.rects.push({
+          order: this.seq++,
+          color: this.color,
+          alpha: this.alpha,
+          x,
+          y,
+          w,
+          h,
+        });
+        return this;
+      }
+      public strokeRect(_x: number, _y: number, _w: number, _h: number): this {
+        return this;
+      }
+      public beginPath(): this {
+        this.currentPath = [];
+        return this;
+      }
+      public moveTo(x: number, y: number): this {
+        this.currentPath.push([x, y]);
+        return this;
+      }
+      public lineTo(x: number, y: number): this {
+        this.currentPath.push([x, y]);
+        return this;
+      }
+      public closePath(): this {
+        return this;
+      }
+      public fillPath(): this {
+        const cur = this.styles[this.styles.length - 1];
+        if (cur) cur.draws += 1;
+        this.polys.push({
+          order: this.seq++,
+          color: this.color,
+          alpha: this.alpha,
+          pts: this.currentPath.slice(),
+        });
+        this.currentPath = [];
+        return this;
+      }
+      public strokePath(): this {
+        this.strokePathCount += 1;
+        return this;
+      }
+      public clear(): void {
+        this.color = 0;
+        this.alpha = 1;
+        this.seq = 0;
+        this.strokePathCount = 0;
+        this.styles.length = 0;
+        this.polys.length = 0;
+        this.rects.length = 0;
+        this.currentPath = [];
+      }
+    }
+
+    const findOrphans114 = (styles: readonly StyleEntry114[]): StyleEntry114[] =>
+      styles.filter((st) => st.draws === 0);
+
+    const findConsecutiveDups114 = (styles: readonly StyleEntry114[]): number[] => {
+      const dups: number[] = [];
+      for (let i = 1; i < styles.length; i += 1) {
+        const prev = styles[i - 1]!;
+        const cur = styles[i]!;
+        if (prev.color === cur.color && Math.abs(prev.alpha - cur.alpha) < 1e-9) {
+          dups.push(i);
+        }
+      }
+      return dups;
+    };
+
+    const makeShieldedUnit114 = (
+      kind: 'slag-aegis' | 'cinder-brood' | 'ash-warder' | 'scorch-hexer',
+      overrides: Partial<Asher> = {},
+    ): Asher => {
+      const spec = makeDataAsherSpec(kind, 1);
+      return {
+        id: 11401,
+        kind,
+        archetype: spec.archetype,
+        name: spec.name,
+        x: 270,
+        y: 340,
+        vx: 0,
+        vy: 0,
+        speed: spec.speed,
+        radius: spec.radius,
+        hp: spec.maxHp,
+        maxHp: spec.maxHp,
+        armor: spec.armor ?? 0,
+        shield: spec.maxShield ?? 60,
+        maxShield: spec.maxShield ?? 60,
+        hardness: spec.hardness ?? 0.5,
+        kbResist: spec.kbResist ?? 0.3,
+        contactDamage: spec.contactDamage,
+        reward: spec.reward,
+        formIndex: 0,
+        hitFlashMs: 0,
+        isBoss: false,
+        ...overrides,
+      };
+    };
+
+    it('114.1 [38ba0750 #2 · P1]: Shielded #7 slag-aegis & #11 cinder-brood hit-flash dedup emits 0 consecutive duplicate fillStyle(0xfffdf7, whiteAlpha) when hull+shield are visible, 0 orphan fillStyle when hull clips above bodyClip.minY while protruding shield still draws white flash (WebGL & Canvas2D), and preserves bit-identical unclipped geometry', () => {
+      const wgl = new StyleTrackerWebGL114();
+      const c2d = new StyleTrackerCanvas2D114();
+      const bossClip = { minX: ROAD_LEFT, maxX: ROAD_RIGHT, minY: 110, maxY: DEFENSE_LINE_Y };
+
+      // Part A: Direct helper contract on drawSlagAegisShieldHitFlash & drawCinderBroodShieldHitFlash
+      const helperCases = [
+        { name: '#7 slag-aegis', fn: drawSlagAegisShieldHitFlash, r: 20, partialCy: 88, clipOutCy: 50 },
+        { name: '#11 cinder-brood', fn: drawCinderBroodShieldHitFlash, r: 18, partialCy: 91, clipOutCy: 55 },
+      ] as const;
+
+      for (const hc of helperCases) {
+        // Unclipped WebGL: alreadyStyled=false vs alreadyStyled=true -> identical triangles, 1 vs 0 fillStyle, both return true
+        wgl.clear();
+        const unclipStyledRet = hc.fn(wgl, 270, 340, hc.r, 0.85, undefined, false);
+        expect(unclipStyledRet, `${hc.name} unclipped alreadyStyled=false returns true`).toBe(true);
+        expect(wgl.styles, `${hc.name} unclipped alreadyStyled=false emits 1 fillStyle`).toHaveLength(1);
+        expect(wgl.styles[0]!.color).toBe(0xfffdf7);
+        const baselineTris = wgl.triangles.map((t) => [t.x0, t.y0, t.x1, t.y1, t.x2, t.y2]);
+
+        wgl.clear();
+        wgl.color = 0xfffdf7;
+        wgl.alpha = 0.85;
+        const unclipSkipRet = hc.fn(wgl, 270, 340, hc.r, 0.85, undefined, true);
+        expect(unclipSkipRet, `${hc.name} unclipped alreadyStyled=true returns true`).toBe(true);
+        expect(wgl.styles, `${hc.name} unclipped alreadyStyled=true skips redundant fillStyle`).toHaveLength(0);
+        expect(wgl.triangles.map((t) => [t.x0, t.y0, t.x1, t.y1, t.x2, t.y2])).toEqual(baselineTris);
+
+        // Partial clip (WebGL + Canvas2D): alreadyStyled=false sets fillStyle once; alreadyStyled=true sets 0 fillStyle; both return true
+        wgl.clear();
+        expect(hc.fn(wgl, 270, hc.partialCy, hc.r, 0.85, bossClip, false)).toBe(true);
+        expect(wgl.styles).toHaveLength(1);
+        expect(findOrphans114(wgl.styles)).toEqual([]);
+        const partialWglTris = wgl.triangles.map((t) => [t.x0, t.y0, t.x1, t.y1, t.x2, t.y2]);
+        expect(partialWglTris.length, `${hc.name} partial WGL draws protruding shield`).toBeGreaterThan(0);
+
+        wgl.clear();
+        expect(hc.fn(wgl, 270, hc.partialCy, hc.r, 0.85, bossClip, true)).toBe(true);
+        expect(wgl.styles, `${hc.name} partial WGL alreadyStyled=true skips fillStyle`).toHaveLength(0);
+        expect(wgl.triangles.map((t) => [t.x0, t.y0, t.x1, t.y1, t.x2, t.y2])).toEqual(partialWglTris);
+
+        c2d.clear();
+        expect(hc.fn(c2d, 270, hc.partialCy, hc.r, 0.85, bossClip, false)).toBe(true);
+        expect(c2d.styles).toHaveLength(1);
+        expect(findOrphans114(c2d.styles)).toEqual([]);
+        const partialC2dPolys = c2d.polys.map((p) => p.pts);
+        expect(partialC2dPolys.length, `${hc.name} partial C2D draws protruding shield`).toBeGreaterThan(0);
+
+        c2d.clear();
+        expect(hc.fn(c2d, 270, hc.partialCy, hc.r, 0.85, bossClip, true)).toBe(true);
+        expect(c2d.styles, `${hc.name} partial C2D alreadyStyled=true skips fillStyle`).toHaveLength(0);
+        expect(c2d.polys.map((p) => p.pts)).toEqual(partialC2dPolys);
+
+        // Completely clipped out above bodyClip.minY: returns false, 0 fillStyle, 0 draws for BOTH alreadyStyled=false and true
+        for (const alreadyStyled of [false, true] as const) {
+          wgl.clear();
+          expect(hc.fn(wgl, 270, hc.clipOutCy, hc.r, 0.85, bossClip, alreadyStyled)).toBe(false);
+          expect(wgl.styles).toHaveLength(0);
+          expect(wgl.triangles).toHaveLength(0);
+
+          c2d.clear();
+          expect(hc.fn(c2d, 270, hc.clipOutCy, hc.r, 0.85, bossClip, alreadyStyled)).toBe(false);
+          expect(c2d.styles).toHaveLength(0);
+          expect(c2d.polys).toHaveLength(0);
+        }
+      }
+
+      // Part B: Full AshtideScene.drawAsher integration for shielded #7 & #11 (visible, hull-clipped/prow-visible, fully clipped, and swarm_lod clipped)
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe & {
+        bossBarBoundsApplied: boolean;
+        bossLawBadgeVisible: boolean;
+        prefersReducedMotion: boolean;
+        getEntityIdKey(id: number): string;
+      };
+      try {
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.sim.phase = 'combat';
+        s.visualTimeMs = 240;
+        s.prefersReducedMotion = false;
+        s.accessibility = {
+          ...s.accessibility,
+          flashEnabled: true,
+          flashIntensity: 1.0,
+          reducedMotion: false,
+        } as SceneProbe['accessibility'];
+
+        const units: Array<{
+          label: string;
+          unit: Asher;
+          hullClippedCy: number;
+          fullyClippedCy: number;
+        }> = [
+          {
+            label: '#7 slag-aegis shielded',
+            unit: makeShieldedUnit114('slag-aegis', {
+              id: 11411,
+              radius: 20,
+              shield: 90,
+              maxShield: 90,
+            }),
+            hullClippedCy: 88,
+            fullyClippedCy: 55,
+          },
+          {
+            label: '#11 cinder-brood shielded',
+            unit: makeShieldedUnit114('cinder-brood', {
+              id: 11412,
+              radius: 18,
+              shield: 65,
+              maxShield: 65,
+            }),
+            hullClippedCy: 91,
+            fullyClippedCy: 55,
+          },
+        ];
+
+        for (const entry of units) {
+          const key = s.getEntityIdKey(entry.unit.id);
+          s.hitFlashController.trigger(key, 0.95, true);
+          s.sim.ashers = [entry.unit];
+
+          // 1. Mid-road (cy=340): both hull and protruding shield visible -> 0 consecutive dup fillStyle(0xfffdf7, whiteAlpha)
+          s.bossBarBoundsApplied = false;
+          s.bossLawBadgeVisible = false;
+          entry.unit.y = 340;
+          wgl.clear();
+          s.drawAsher(wgl as unknown as RecordingWebGLGraphics, entry.unit, 270, 340, 10, 'standard');
+          expect(wgl.strokePathCount, `${entry.label} visible WGL: 0 strokePath`).toBe(0);
+          expect(findOrphans114(wgl.styles), `${entry.label} visible WGL: 0 orphans`).toEqual([]);
+          expect(findConsecutiveDups114(wgl.styles), `${entry.label} visible WGL: 0 consecutive dup fillStyle`).toEqual([]);
+          const whiteWglStylesVisible = wgl.styles.filter((st) => st.color === 0xfffdf7);
+          expect(whiteWglStylesVisible, `${entry.label} visible WGL: single batched 0xfffdf7 hit-flash fillStyle`).toHaveLength(1);
+          expect(whiteWglStylesVisible[0]!.draws, `${entry.label} visible WGL: hull+shield white tris`).toBeGreaterThan(8);
+
+          c2d.clear();
+          s.drawAsher(c2d as unknown as RecordingWebGLGraphics, entry.unit, 270, 340, 10, 'standard');
+          expect(c2d.strokePathCount, `${entry.label} visible C2D: 0 strokePath`).toBe(0);
+          expect(findOrphans114(c2d.styles), `${entry.label} visible C2D: 0 orphans`).toEqual([]);
+          expect(findConsecutiveDups114(c2d.styles), `${entry.label} visible C2D: 0 consecutive dup fillStyle`).toEqual([]);
+          const whiteC2dStylesVisible = c2d.styles.filter((st) => st.color === 0xfffdf7);
+          expect(whiteC2dStylesVisible, `${entry.label} visible C2D: single batched 0xfffdf7 hit-flash fillStyle`).toHaveLength(1);
+          expect(whiteC2dStylesVisible[0]!.draws, `${entry.label} visible C2D: hull+shield white polys`).toBeGreaterThan(1);
+
+          // 2. Hull completely clipped above bodyClip.minY=110 while protruding shield prow is visible:
+          //    0 orphan fillStyle, 0 consecutive dup, AND shield prow still sets fillStyle(0xfffdf7, whiteAlpha) and draws!
+          s.bossBarBoundsApplied = true;
+          s.bossLawBadgeVisible = false;
+          entry.unit.y = entry.hullClippedCy;
+          wgl.clear();
+          s.drawAsher(wgl as unknown as RecordingWebGLGraphics, entry.unit, 270, entry.hullClippedCy, 10, 'standard');
+          expect(wgl.strokePathCount, `${entry.label} hull-clipped WGL: 0 strokePath`).toBe(0);
+          expect(findOrphans114(wgl.styles), `${entry.label} hull-clipped WGL: 0 orphans`).toEqual([]);
+          expect(findConsecutiveDups114(wgl.styles), `${entry.label} hull-clipped WGL: 0 dups`).toEqual([]);
+          const whiteWglStylesClipped = wgl.styles.filter((st) => st.color === 0xfffdf7);
+          expect(whiteWglStylesClipped, `${entry.label} hull-clipped WGL: protruding shield still flashes white once`).toHaveLength(1);
+          expect(whiteWglStylesClipped[0]!.draws, `${entry.label} hull-clipped WGL: >0 shield white tris`).toBeGreaterThan(0);
+          for (const tri of wgl.triangles) {
+            if (tri.color === 0xfffdf7) {
+              expect(tri.y0).toBeGreaterThanOrEqual(110 - 1e-6);
+              expect(tri.y1).toBeGreaterThanOrEqual(110 - 1e-6);
+              expect(tri.y2).toBeGreaterThanOrEqual(110 - 1e-6);
+            }
+          }
+
+          c2d.clear();
+          s.drawAsher(c2d as unknown as RecordingWebGLGraphics, entry.unit, 270, entry.hullClippedCy, 10, 'standard');
+          expect(c2d.strokePathCount, `${entry.label} hull-clipped C2D: 0 strokePath`).toBe(0);
+          expect(findOrphans114(c2d.styles), `${entry.label} hull-clipped C2D: 0 orphans`).toEqual([]);
+          expect(findConsecutiveDups114(c2d.styles), `${entry.label} hull-clipped C2D: 0 dups`).toEqual([]);
+          const whiteC2dStylesClipped = c2d.styles.filter((st) => st.color === 0xfffdf7);
+          expect(whiteC2dStylesClipped, `${entry.label} hull-clipped C2D: protruding shield still flashes white once`).toHaveLength(1);
+          expect(whiteC2dStylesClipped[0]!.draws, `${entry.label} hull-clipped C2D: >0 shield white polys`).toBeGreaterThan(0);
+          for (const poly of c2d.polys) {
+            if (poly.color === 0xfffdf7) {
+              for (const [, py] of poly.pts) {
+                expect(py).toBeGreaterThanOrEqual(110 - 1e-6);
+              }
+            }
+          }
+
+          // 3. Both hull + shield completely above bodyClip.minY=110 (full-detail & swarm_lod): 0 orphan fillStyle & 0 white flash styles
+          entry.unit.y = entry.fullyClippedCy;
+          wgl.clear();
+          s.drawAsher(wgl as unknown as RecordingWebGLGraphics, entry.unit, 270, entry.fullyClippedCy, 10, 'standard');
+          expect(findOrphans114(wgl.styles), `${entry.label} full-clip standard WGL: 0 orphans`).toEqual([]);
+          expect(wgl.styles.filter((st) => st.color === 0xfffdf7)).toHaveLength(0);
+
+          wgl.clear();
+          s.drawAsher(wgl as unknown as RecordingWebGLGraphics, entry.unit, 270, entry.fullyClippedCy, 150, 'swarm_lod');
+          expect(wgl.strokePathCount, `${entry.label} full-clip swarm_lod WGL: 0 strokePath`).toBe(0);
+          expect(findOrphans114(wgl.styles), `${entry.label} full-clip swarm_lod WGL: 0 orphans`).toEqual([]);
+          expect(wgl.styles.filter((st) => st.color === 0xfffdf7)).toHaveLength(0);
+
+          c2d.clear();
+          s.drawAsher(c2d as unknown as RecordingWebGLGraphics, entry.unit, 270, entry.fullyClippedCy, 150, 'swarm_lod');
+          expect(findOrphans114(c2d.styles), `${entry.label} full-clip swarm_lod C2D: 0 orphans`).toEqual([]);
+          expect(c2d.styles.filter((st) => st.color === 0xfffdf7)).toHaveLength(0);
+
+          s.hitFlashController.clearTarget(key);
+        }
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('114.2 [5b6ab3f5 #2 · P2 & Hygiene]: Shield bar uses lazy fillStyledClippedRectFast + shRatio > 0 guard in BOTH swarm_lod & full-detail (0 orphan fillStyle on top/bottom clip & shRatio===0), AND drawScorchHexerThermalSightline receives flashVisible parity', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as Omit<SceneProbe, 'drawAsher'> & {
+        bossBarBoundsApplied: boolean;
+        bossLawBadgeVisible: boolean;
+        prefersReducedMotion: boolean;
+        ashlingDebutBanner: AshlingDebutBannerController;
+        getAshlingDebutPlateBottomY(): number;
+        renderWorld(renderAlpha: number): void;
+        drawAsher(
+          g: RecordingWebGLGraphics,
+          asher: Asher,
+          renderX?: number,
+          renderY?: number,
+          activeCount?: number,
+          lodTier?: 'swarm_lod' | 'standard' | 'elite',
+          skipGroundAura?: boolean,
+        ): void;
+      };
+      const wgl = new StyleTrackerWebGL114();
+      const c2d = new StyleTrackerCanvas2D114();
+
+      try {
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.sim.phase = 'combat';
+        s.visualTimeMs = 240;
+        s.prefersReducedMotion = false;
+        s.accessibility = {
+          ...s.accessibility,
+          flashEnabled: true,
+          flashIntensity: 1.0,
+          reducedMotion: false,
+        } as SceneProbe['accessibility'];
+
+        // Part A: Top-clipped shield bar (shY + shH <= overlayClip.minY) on full-detail Boss under debut plate
+        const bossSpec = makeDataAsherSpec('ash-dragger', 1);
+        const bossUnit: Asher = {
+          id: 11420,
+          kind: 'tidebringer-veilcaster',
+          tidebringerId: 'tidebringer-veilcaster',
+          archetype: 'warden',
+          name: 'Veilcaster',
+          x: 270,
+          y: 160,
+          vx: 0,
+          vy: 0,
+          speed: 14,
+          radius: 17.6,
+          hp: 4000,
+          maxHp: 4000,
+          armor: 10,
+          shield: 1200,
+          maxShield: 1200,
+          hardness: 0.7,
+          kbResist: 1,
+          contactDamage: bossSpec.contactDamage,
+          reward: 500,
+          formIndex: 1,
+          hitFlashMs: 0,
+          isBoss: true,
+        };
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        s.ashlingDebutBanner.reset();
+        const debutTriggerUnit = makeShieldedUnit114('slag-aegis', { id: 11421, y: 160, radius: 20 });
+        s.ashlingDebutBanner.onSpeciesEmerged(6, [debutTriggerUnit], ASHLING_DEBUT_CLEAR_Y, false, false);
+        s.ashlingDebutBanner.update(ASHLING_DEBUT_FADE_IN_MS + 40);
+        expect(s.getAshlingDebutPlateBottomY(), 'T6 debut banner active so overlayClip.minY >= 115').toBeGreaterThanOrEqual(115);
+        s.sim.ashers = [bossUnit];
+
+        wgl.clear();
+        s.drawAsher(wgl as unknown as RecordingWebGLGraphics, bossUnit, 270, 160, 1, 'elite', true);
+        expect(wgl.strokePathCount, 'top-clipped Boss shield bar WGL: 0 strokePath').toBe(0);
+        expect(findOrphans114(wgl.styles), 'top-clipped Boss shield bar WGL: 0 orphan fillStyle').toEqual([]);
+        expect(wgl.styles.filter((st) => st.color === 0x0c1f2e), 'top-clipped Boss shield bar WGL: 0 shield trough style emitted').toHaveLength(0);
+        expect(wgl.rects.filter((rc) => rc.color === 0x38bdf8 || rc.color === 0x0c1f2e), 'top-clipped Boss shield bar WGL: 0 shield trough/fill rects emitted').toHaveLength(0);
+
+        c2d.clear();
+        s.drawAsher(c2d as unknown as RecordingWebGLGraphics, bossUnit, 270, 160, 1, 'elite', true);
+        expect(findOrphans114(c2d.styles), 'top-clipped Boss shield bar C2D: 0 orphan fillStyle').toEqual([]);
+        expect(c2d.styles.filter((st) => st.color === 0x0c1f2e), 'top-clipped Boss shield bar C2D: 0 shield trough style emitted').toHaveLength(0);
+        expect(c2d.rects.filter((rc) => rc.color === 0x38bdf8 || rc.color === 0x0c1f2e), 'top-clipped Boss shield bar C2D: 0 shield trough/fill rects emitted').toHaveLength(0);
+        s.ashlingDebutBanner.reset();
+
+        // Part B: Bottom-clipped shield bar (shY >= overlayClip.maxY=DEFENSE_LINE_Y & partial sliver) in BOTH swarm_lod & full-detail
+        const clipKinds = ['slag-aegis', 'ash-warder', 'cinder-brood'] as const;
+        for (const kind of clipKinds) {
+          for (const lod of ['swarm_lod', 'standard'] as const) {
+            const activeCnt = lod === 'swarm_lod' ? 150 : 10;
+            for (const clipY of [855, 860] as const) {
+              const unit = makeShieldedUnit114(kind, {
+                id: 11430,
+                y: clipY,
+                radius: 14,
+                hp: 50,
+                maxHp: 100,
+                shield: 50,
+                maxShield: 100,
+              });
+              s.sim.ashers = [unit];
+              wgl.clear();
+              s.drawAsher(wgl as unknown as RecordingWebGLGraphics, unit, 270, clipY, activeCnt, lod);
+              expect(wgl.strokePathCount, `${kind} ${lod} y=${clipY} WGL: 0 strokePath`).toBe(0);
+              expect(findOrphans114(wgl.styles), `${kind} ${lod} y=${clipY} WGL: 0 orphan fillStyle`).toEqual([]);
+              expect(findConsecutiveDups114(wgl.styles), `${kind} ${lod} y=${clipY} WGL: 0 dup fillStyle`).toEqual([]);
+
+              c2d.clear();
+              s.drawAsher(c2d as unknown as RecordingWebGLGraphics, unit, 270, clipY, activeCnt, lod);
+              expect(findOrphans114(c2d.styles), `${kind} ${lod} y=${clipY} C2D: 0 orphan fillStyle`).toEqual([]);
+              expect(findConsecutiveDups114(c2d.styles), `${kind} ${lod} y=${clipY} C2D: 0 dup fillStyle`).toEqual([]);
+            }
+          }
+        }
+
+        // Part C: shRatio === 0 guard (shield = Number.MIN_VALUE, maxShield = 1000 => hasShield===true, shRatio===0)
+        //         in BOTH full-detail and swarm_lod -> 0 orphan fillStyle and shield fill color NOT emitted
+        const shFillByKind = {
+          'slag-aegis': 0x1d78a8,
+          'ash-warder': 0x158075,
+          'cinder-brood': 0x9c48c4,
+        } as const;
+        for (const kind of clipKinds) {
+          for (const lod of ['standard', 'swarm_lod'] as const) {
+            const activeCnt = lod === 'swarm_lod' ? 150 : 10;
+            const zeroRatioUnit = makeShieldedUnit114(kind, {
+              id: 11440,
+              y: 340,
+              hp: 50,
+              maxHp: 100,
+              shield: Number.MIN_VALUE,
+              maxShield: 1000,
+            });
+            s.sim.ashers = [zeroRatioUnit];
+
+            wgl.clear();
+            s.drawAsher(wgl as unknown as RecordingWebGLGraphics, zeroRatioUnit, 270, 340, activeCnt, lod);
+            expect(wgl.strokePathCount, `${kind} ${lod} shRatio=0 WGL: 0 strokePath`).toBe(0);
+            expect(findOrphans114(wgl.styles), `${kind} ${lod} shRatio=0 WGL: 0 orphan fillStyle`).toEqual([]);
+            expect(
+              wgl.styles.filter((st) => st.color === shFillByKind[kind]),
+              `${kind} ${lod} shRatio=0 WGL: shield fill style skipped`,
+            ).toHaveLength(0);
+
+            c2d.clear();
+            s.drawAsher(c2d as unknown as RecordingWebGLGraphics, zeroRatioUnit, 270, 340, activeCnt, lod);
+            expect(findOrphans114(c2d.styles), `${kind} ${lod} shRatio=0 C2D: 0 orphan fillStyle`).toEqual([]);
+            expect(
+              c2d.styles.filter((st) => st.color === shFillByKind[kind]),
+              `${kind} ${lod} shRatio=0 C2D: shield fill style skipped`,
+            ).toHaveLength(0);
+
+            // Unclipped normal ratio (0.6) still emits exact shield fill rect
+            const normalUnit = makeShieldedUnit114(kind, {
+              id: 11441,
+              y: 340,
+              hp: 50,
+              maxHp: 100,
+              shield: 60,
+              maxShield: 100,
+            });
+            s.sim.ashers = [normalUnit];
+            wgl.clear();
+            s.drawAsher(wgl as unknown as RecordingWebGLGraphics, normalUnit, 270, 340, activeCnt, lod);
+            expect(findOrphans114(wgl.styles), `${kind} ${lod} shRatio=0.6 WGL: 0 orphan fillStyle`).toEqual([]);
+            expect(
+              wgl.rects.filter((rc) => rc.color === shFillByKind[kind]),
+              `${kind} ${lod} shRatio=0.6 WGL: draws 1 shield fill rect`,
+            ).toHaveLength(1);
+          }
+        }
+
+        // Part D: drawScorchHexerThermalSightline flashVisible parity (source + runtime under flashEnabled=true, flashIntensity=0)
+        const sceneSrc = readFileSync(resolve(process.cwd(), 'src/game/AshtideScene.ts'), 'utf8');
+        const sightlineCalls = [
+          ...sceneSrc.matchAll(/drawScorchHexerThermalSightline\(([\s\S]*?)\);/g),
+        ];
+        expect(sightlineCalls.length, 'AshtideScene has all 3 drawScorchHexerThermalSightline call sites').toBe(3);
+        for (const [idx, m] of sightlineCalls.entries()) {
+          const argList = m[1]!;
+          expect(
+            argList.includes('this.accessibility.flashEnabled'),
+            `drawScorchHexerThermalSightline call #${idx + 1} must not pass raw this.accessibility.flashEnabled`,
+          ).toBe(false);
+          expect(
+            argList.includes('flashVisible'),
+            `drawScorchHexerThermalSightline call #${idx + 1} must pass flashVisible`,
+          ).toBe(true);
+        }
+
+        // Runtime parity in renderWorld (solo #8 sightline AND unified 2-Pass #9 + #8) under flashEnabled=true, flashIntensity=0 vs flashEnabled=false, flashIntensity=0
+        const chargingHexer = makeShieldedUnit114('scorch-hexer', {
+          id: 11450,
+          x: 240,
+          y: 420,
+          vy: 0,
+          shield: 0,
+          maxShield: 0,
+          stopRange: 405,
+          rangedCooldownTicks: 10,
+          rangedAttackIntervalTicks: 159,
+        });
+        const warderEmitter = makeShieldedUnit114('ash-warder', {
+          id: 11451,
+          x: 310,
+          y: 360,
+          vy: 0,
+          bulwarkAura: { radius: 96, damageReduction: 0.35 },
+        });
+        for (const [label, roster] of [
+          ['solo #8 sightline', [chargingHexer]],
+          ['2-Pass #9 + #8', [warderEmitter, chargingHexer]],
+        ] as const) {
+          s.sim.ashers = [...roster];
+          s.accessibility = {
+            ...s.accessibility,
+            flashEnabled: true,
+            flashIntensity: 0,
+            reducedMotion: false,
+          } as SceneProbe['accessibility'];
+          const gOnZero = new StyleTrackerWebGL114();
+          s.worldGfx = gOnZero as unknown as RecordingWebGLGraphics;
+          s.renderWorld(1);
+
+          s.accessibility = {
+            ...s.accessibility,
+            flashEnabled: false,
+            flashIntensity: 0,
+            reducedMotion: false,
+          } as SceneProbe['accessibility'];
+          const gOffZero = new StyleTrackerWebGL114();
+          s.worldGfx = gOffZero as unknown as RecordingWebGLGraphics;
+          s.renderWorld(1);
+
+          expect(gOnZero.strokePathCount, `${label} flashOn/int=0: 0 strokePath`).toBe(0);
+          expect(gOnZero.triangles, `${label} flashOn/int=0 matches flashOff/int=0 bit-identically`).toEqual(
+            gOffZero.triangles,
+          );
+        }
+      } finally {
+        s.ashlingDebutBanner.reset();
+        s.events.emit('shutdown');
+      }
+    });
+  });
 });
