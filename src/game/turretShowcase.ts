@@ -427,8 +427,8 @@ const DUMMY_FORMATIONS: Readonly<Record<TurretDelivery, readonly DummyBlueprint[
       { x: cx + 48, y: 370, maxHp: 210 },
     ],
     delayed_mortar: [
-      { x: cx - 26, y: 320, maxHp: 115 },
-      { x: cx + 24, y: 316, maxHp: 115 },
+      { x: cx - 26, y: 304, maxHp: 115 },
+      { x: cx + 24, y: 300, maxHp: 115 },
       { x: cx - 16, y: 352, maxHp: 115 },
       { x: cx + 22, y: 348, maxHp: 115 },
     ],
