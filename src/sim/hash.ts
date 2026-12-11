@@ -1003,6 +1003,7 @@ export function hashSimState(state: SimState): string {
       h = hashOptFloat(h, 0x4b36, em.stormPylonChainDamage);
       h = hashOptFloat(h, 0x4b37, em.stormPylonChainArmorShred);
       h = hashOptFloat(h, 0x4b38, em.stormPylonHeatVentOnKill);
+      h = hashTaggedInt(h, 0x4b39, em.stormPylonCooldownTicks ?? 0);
     }
     if (em.hasThermalShieldCapacitor === true) {
       h = hashTaggedBool(h, 0x4b42, true);
@@ -1015,6 +1016,10 @@ export function hashSimState(state: SimState): string {
       h = hashOptFloat(h, 0x4b49, em.thermalShieldCancelHeatRatio);
       h = hashOptFloat(h, 0x4b4a, em.thermalShieldPassiveCoolMult);
       h = hashTaggedInt(h, 0x4b4b, em.thermalShieldTimerTicks ?? 0);
+      h = hashOptFloat(h, 0x4b4c, em.thermalShieldMaxRegenPerTide);
+      h = hashOptFloat(h, 0x4b4d, em.thermalShieldRegenUsedInTide);
+      h = hashOptInt(h, 0x4b4e, em.thermalShieldMaxCancelsPerTide);
+      h = hashTaggedInt(h, 0x4b4f, em.thermalShieldCancelsUsedInTide ?? 0);
     }
     // Batch 4B-2 staged modifiers (strictly guarded on card ownership -> zero impact on baseline & Batch 1-3 hashes)
     if (em.hasThermalSinkTower === true) {

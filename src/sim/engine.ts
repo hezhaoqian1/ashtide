@@ -2064,7 +2064,17 @@ function enterTurretOverheat(state: SimState, events: SimEvent[]): void {
   triggerOverheatBlast(state, events);
 
   if (thermalCap.active && thermalCap.consumed > 0 && thermalCap.cutTicks > 0 && turret.overheated) {
-    let remTicks = thermalCap.cutTicks;
+    // Cap partial (< cancelThreshold) lock reduction to <= 65% of total lock & keep heat strictly above unlockThreshold
+    // so partial buyout NEVER instant-unlocks on the same tick or outperforms full >= 40 shield cancellation.
+    const totalInitialLockSec = sanitizeFinite(
+      turret.overheatCycleInitialLockSec ?? 0,
+      0,
+      0,
+      1_000_000_000,
+    );
+    const maxPartialCutSec = Math.max(0, totalInitialLockSec * 0.65);
+    const clampedCutSec = Math.min(thermalCap.cutSec, maxPartialCutSec);
+    let remTicks = Math.max(0, Math.round(clampedCutSec * TICK_RATE));
     let curExtra = Math.max(
       0,
       Math.trunc(sanitizeFinite(turret.overheatExtraLockTicks, 0, 0, 1_000_000)),
@@ -2076,35 +2086,19 @@ function enterTurretOverheat(state: SimState, events: SimEvent[]): void {
       turret.overheatExtraLockTicks = curExtra;
     }
     const unlockThreshold = maxHeat * unlockRatio;
+    const minPartialHeat = Math.min(maxHeat, unlockThreshold + Math.max(1, maxHeat * 0.08));
     if (remTicks > 0 && overheatCoolRate > 0) {
       const heatCut = overheatCoolRate * (remTicks * FIXED_DT);
-      turret.heat = Math.max(unlockThreshold, turret.heat - heatCut);
+      turret.heat = Math.max(minPartialHeat, turret.heat - heatCut);
     }
-    turret.overheatCycleInitialLockSec = Math.max(
-      0,
-      sanitizeFinite(turret.overheatCycleInitialLockSec ?? 0, 0, 0, 1_000_000_000) -
-        thermalCap.cutSec,
-    );
-    if (turret.overheatExtraLockTicks <= 0 && turret.heat <= unlockThreshold + 1e-9) {
-      turret.overheatExtraLockTicks = 0;
-      turret.overheated = false;
-      turret.overheatCycleInitialLockSec = 0;
-      turret.overheatCycleLockCutUsedSec = 0;
-      turret.fireCooldown = 0;
-      turret.fireCooldownTier = clampThrottleTier(turret.throttleTier);
-      events.push({
-        type: 'overheat',
-        tick: state.tick,
-        entered: false,
-      });
-    }
+    turret.overheatCycleInitialLockSec = Math.max(0, totalInitialLockSec - clampedCutSec);
     syncTurretThrottleDerived(turret, state);
     events.push({
       type: 'thermal_shield_capacitor',
       tick: state.tick,
       barrierConsumed: thermalCap.consumed,
       cancelledOverheat: false,
-      lockCutSec: thermalCap.cutSec,
+      lockCutSec: Math.round(clampedCutSec * 10_000) / 10_000,
       resultingHeat: turret.heat,
     });
   }
@@ -7647,7 +7641,7 @@ function stepTurret(
     const expCoolMult = computeExpansionPassiveCoolMult(state);
     const thermalSinkFlatCool = getThermalSinkBonusCoolRateExpansion(state);
     effectivePassiveCoolRate =
-      coolRate * tuningCoolMult * coolMult * lawCoolMult * expCoolMult + thermalSinkFlatCool;
+      (coolRate * tuningCoolMult * coolMult + thermalSinkFlatCool) * lawCoolMult * expCoolMult;
     turret.heat = Math.max(0, currentHeat - effectivePassiveCoolRate * FIXED_DT);
   }
 
@@ -7817,6 +7811,8 @@ function computeEffectiveSnareMult(
     | 'barricadeSlowTicksLeft'
     | 'barricadeSlowSpeedMult'
     | 'isBoss'
+    | 'selfDestructOnAttack'
+    | 'y'
     | 'kbResist'
     | 'hardness'
   >,
@@ -7866,7 +7862,9 @@ function computeEffectiveSnareMult(
       0.01,
       1,
     );
-    const effBarMult = asher.isBoss === true ? 1 - (1 - rawBarMult) * 0.5 : rawBarMult;
+    const barKbResist = resolveEffectiveKnockbackResist(asher);
+    const bossAdjusted = asher.isBoss === true ? 1 - (1 - rawBarMult) * 0.5 : rawBarMult;
+    const effBarMult = 1 - (1 - bossAdjusted) * (1 - 0.5 * barKbResist);
     mult = Math.min(mult, effBarMult);
   }
   return mult;

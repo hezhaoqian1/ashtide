@@ -434,7 +434,6 @@ export type DeployableKind =
   | 'shoulder_autocannon'
   | 'arc_pylon'
   | 'slag_mine_stake'
-  | 'thermal_sink'
   | 'thermal_sink_tower'
   | 'weld_drone'
   | 'gravity_barricade';
@@ -881,11 +880,14 @@ export interface ExpansionCardModifiers {
   stormPylonMinExtraTide?: number; stormPylonSpitterRangeBonusRoadUnits?: number;
   stormPylonChainMaxHops?: number; stormPylonChainDamage?: number;
   stormPylonChainArmorShred?: number; stormPylonHeatVentOnKill?: number;
+  stormPylonCooldownTicks?: number;
   hasThermalShieldCapacitor?: boolean; thermalShieldTideStart?: number;
   thermalShieldIntervalTicks?: number; thermalShieldPeriodicGrant?: number;
   thermalShieldCap?: number; thermalShieldLockCutPerShieldSec?: number;
   thermalShieldCancelThreshold?: number; thermalShieldCancelHeatRatio?: number;
   thermalShieldPassiveCoolMult?: number; thermalShieldTimerTicks?: number;
+  thermalShieldMaxRegenPerTide?: number; thermalShieldRegenUsedInTide?: number;
+  thermalShieldMaxCancelsPerTide?: number; thermalShieldCancelsUsedInTide?: number;
   // Batch 4B-2 staged optional fields (all undefined when unowned -> zero impact on baseline/Batch 1-3 hashes)
   hasThermalSinkTower?: boolean; thermalSinkHeatThresholdRatio?: number;
   thermalSinkCooldownResetTicks?: number; thermalSinkCooldownTicks?: number;
