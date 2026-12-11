@@ -6,6 +6,10 @@
 
 import { isExecutedDirectly, setCliExitCode } from './cli-utils.ts';
 import {
+  BURN_SOURCE_EFFECT_KINDS,
+  STATUS_SOURCE_EFFECT_KINDS,
+} from '../../src/data/draft.ts';
+import {
   ASHLING_ARCHETYPES,
   CARD_CATEGORIES,
   CARD_RARITIES,
@@ -1592,7 +1596,8 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             const oeRec = oe as Readonly<Record<string, unknown>>;
             const oeKind = oeRec['kind'];
             return (
-              (oeKind === 'ember_detonator_charges' || oeKind === 'slag_mine_stake_deploy') &&
+              typeof oeKind === 'string' &&
+              BURN_SOURCE_EFFECT_KINDS.has(oeKind) &&
               isFiniteNum(oeRec['burnDurationSec']) &&
               (oeRec['burnDurationSec'] as number) > 0 &&
               isFiniteNum(oeRec['burnDps']) &&
@@ -1620,16 +1625,6 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           t.stats.burnDps > 0,
       );
       const forwardConflicts = new Set(policy.conflictsWithCardIds ?? []);
-      const statusSourceKinds = new Set([
-        'impact_snare_anchor',
-        'quench_discharge_cone',
-        'slag_bleed_heat_band',
-        'skewer_rupture_ramp',
-        'ember_detonator_charges',
-        'arc_conductor_web',
-        'shred_resonance_arc',
-        'slag_mine_stake_deploy',
-      ]);
       const allStatusCandidates: readonly {
         readonly id: string;
         readonly draftPolicy: UpgradeCardDef['draftPolicy'];
@@ -1649,7 +1644,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           other.ruleHook.effects.some((oe) => {
             if (oe === null || typeof oe !== 'object') return false;
             const oeKind = (oe as Readonly<Record<string, unknown>>)['kind'];
-            return typeof oeKind === 'string' && statusSourceKinds.has(oeKind);
+            return typeof oeKind === 'string' && STATUS_SOURCE_EFFECT_KINDS.has(oeKind);
           }) &&
           eligibleTurrets.some((t) => !(other.draftPolicy.excludedTurrets ?? []).includes(t.id)),
       );
@@ -4423,8 +4418,10 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             const oeBurnDur = oeRec['burnDurationSec'];
             const oeBurnDps = oeRec['burnDps'];
             if (
-              (oeKind === 'ember_detonator_charges' ||
-                (oeKind === 'slag_mine_stake_deploy' && isFiniteNum(oeBurnDps) && oeBurnDps > 0)) &&
+              typeof oeKind === 'string' &&
+              BURN_SOURCE_EFFECT_KINDS.has(oeKind) &&
+              isFiniteNum(oeBurnDps) &&
+              oeBurnDps > 0 &&
               isFiniteNum(oeBurnDur) &&
               oeBurnDur > 0
             ) {
@@ -5900,7 +5897,8 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
               const oeRec = oe as unknown as Readonly<Record<string, unknown>>;
               const oeKind = oeRec['kind'];
               return (
-                (oeKind === 'ember_detonator_charges' || oeKind === 'slag_mine_stake_deploy') &&
+                typeof oeKind === 'string' &&
+                BURN_SOURCE_EFFECT_KINDS.has(oeKind) &&
                 isFiniteNum(oeRec['burnDurationSec']) &&
                 (oeRec['burnDurationSec'] as number) > 0 &&
                 isFiniteNum(oeRec['burnDps']) &&
@@ -5927,16 +5925,6 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             t.stats.burnDps > 0,
         );
         const forwardConflicts = new Set(policy.conflictsWithCardIds ?? []);
-        const statusSourceKinds = new Set([
-          'impact_snare_anchor',
-          'quench_discharge_cone',
-          'slag_bleed_heat_band',
-          'skewer_rupture_ramp',
-          'ember_detonator_charges',
-          'arc_conductor_web',
-          'shred_resonance_arc',
-          'slag_mine_stake_deploy',
-        ]);
         const allStatusCandidates: readonly {
           readonly id: string;
           readonly draftPolicy: UpgradeCardDef['draftPolicy'];
@@ -5956,7 +5944,7 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             other.ruleHook.effects.some((oe) => {
               if (oe === null || typeof oe !== 'object') return false;
               const oeKind = (oe as Readonly<Record<string, unknown>>)['kind'];
-              return typeof oeKind === 'string' && statusSourceKinds.has(oeKind);
+              return typeof oeKind === 'string' && STATUS_SOURCE_EFFECT_KINDS.has(oeKind);
             }) &&
             eligibleTurrets.some((t) => !(other.draftPolicy.excludedTurrets ?? []).includes(t.id)),
         );
@@ -6035,7 +6023,10 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
     }
   }
 
-  const allCardById = new Map<string, { readonly draftPolicy: UpgradeCardDef['draftPolicy']; readonly rarity: string }>();
+  const allCardById = new Map<
+    string,
+    { readonly id: string; readonly name: string; readonly draftPolicy: UpgradeCardDef['draftPolicy']; readonly rarity: string }
+  >();
   for (const c of bundle.cards) {
     allCardById.set(c.id, c);
   }
@@ -7335,7 +7326,8 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           !isFiniteNum(qEff.maxVentHeat) ||
           !isFiniteNum(qEff.minVentHeat) ||
           !isFiniteNum(qEff.recoveryDurationSec) ||
-          !isFiniteNum(qEff.coolTierFireRateMultiplier)
+          !isFiniteNum(qEff.coolTierFireRateMultiplier) ||
+          qEff.coolTierFireRateMultiplier <= 0
         ) {
           continue;
         }
@@ -7364,10 +7356,18 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
           for (let tick = 0; tick < 120 * 60; tick += 1) {
             if (ventCd > 0) ventCd = Math.max(0, ventCd - dt);
             if (recTimer > 0) recTimer = Math.max(0, recTimer - dt);
-            const frMult = recTimer > 0 ? qEff.coolTierFireRateMultiplier : 1;
-            const period = 1 / (t.stats.fireRate * frMult);
             if (fireCd > 0) fireCd -= dt;
-            // [Commit 5U R2 P1-2] Mirror live src/sim/cardsExpansion.ts:2754-2769 trigger threshold (HEAT_MAX * minHeatRatio) & quench formula; fire vent right before next shot would breach forcedOh
+            const applyQuenchVent = (): void => {
+              const ventedHeat = Math.min(
+                heat,
+                Math.min(qEff.maxVentHeat, Math.max(qEff.minVentHeat, Math.max(0, heat - HEAT_MAX * 0.45) * 0.72)),
+              );
+              heat = Math.max(0, heat - ventedHeat);
+              ventCd = qEff.cooldownSec;
+              recTimer = qEff.recoveryDurationSec;
+            };
+            // [Commit 5U R2 P1-2 / Commit 5V R39-SYS-3] Mirror live trigger threshold (HEAT_MAX * minHeatRatio) & quench formula;
+            // fire vent before next shot would breach forcedOh, refresh shot period AFTER recTimer updates, and also check post-shot peak heat before cooling.
             const nextShotHeat =
               heat + t.stats.heatPerShot * (heat >= redlineLo ? govEff.redlineHeatMultiplier : 1) * minGrossHeatFactor;
             if (
@@ -7376,23 +7376,24 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
               heat >= triggerHeat - 1e-9 &&
               nextShotHeat >= forcedOh - 1e-9
             ) {
-              const ventedHeat = Math.min(
-                heat,
-                Math.min(qEff.maxVentHeat, Math.max(qEff.minVentHeat, Math.max(0, heat - HEAT_MAX * 0.45) * 0.72)),
-              );
-              heat = Math.max(0, heat - ventedHeat);
-              ventCd = qEff.cooldownSec;
-              recTimer = qEff.recoveryDurationSec;
+              applyQuenchVent();
             }
             let safety = 0;
             while (fireCd <= 1e-9 && safety < 8) {
+              const curFrMult = recTimer > 0 ? qEff.coolTierFireRateMultiplier : 1;
+              const curPeriod = 1 / (t.stats.fireRate * curFrMult);
               const hMult = heat >= redlineLo ? govEff.redlineHeatMultiplier : 1;
               heat += t.stats.heatPerShot * hMult * minGrossHeatFactor;
-              fireCd += period;
+              fireCd += curPeriod;
               safety += 1;
               if (heat >= forcedOh - 1e-9) {
                 ohTick = tick;
                 break;
+              }
+              const nextAfterShot =
+                heat + t.stats.heatPerShot * (heat >= redlineLo ? govEff.redlineHeatMultiplier : 1) * minGrossHeatFactor;
+              if (ventCd <= 1e-9 && heat >= triggerHeat - 1e-9 && nextAfterShot >= forcedOh - 1e-9) {
+                applyQuenchVent();
               }
             }
             if (ohTick >= 0) break;
@@ -7512,6 +7513,50 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
     }
   }
 
+  // [Commit 5V / R39-SYS-2] Expansion conflict-copy completeness monitor (ruleHook summary + optional hover cardVisualMeta.detailSummary)
+  if (expansionCardMap.size > 0) {
+    const ruleOmissions: string[] = [];
+    const detailOmissions: string[] = [];
+    for (const expCard of expansionCardMap.values()) {
+      const partnerNames: string[] = [];
+      const seenPartners = new Set<string>();
+      for (const other of allCardById.values()) {
+        if (other.id === expCard.id || seenPartners.has(other.id)) continue;
+        const hasConflict =
+          (conflictPairsByCard.get(expCard.id)?.has(other.id) ?? false) ||
+          (isNonEmptyString(expCard.draftPolicy.exclusiveGroup) &&
+            other.draftPolicy.exclusiveGroup === expCard.draftPolicy.exclusiveGroup);
+        if (hasConflict && isNonEmptyString(other.name)) {
+          seenPartners.add(other.id);
+          partnerNames.push(other.name);
+        }
+      }
+      if (partnerNames.length === 0) continue;
+      const ruleText = `${expCard.ruleHook.ruleChangeSummary ?? ''} ${expCard.ruleHook.tradeoffSummary ?? ''}`;
+      const missingRule = partnerNames.filter((name) => !ruleText.includes(name));
+      if (missingRule.length > 0) {
+        ruleOmissions.push(`${expCard.id}(missing: ${missingRule.join('/')})`);
+      }
+      const meta = bundle.cardVisualMeta?.[expCard.id];
+      if (meta !== undefined && meta !== null && isNonEmptyString(meta.detailSummary)) {
+        const missingDetail = partnerNames.filter((name) => !meta.detailSummary.includes(name));
+        if (missingDetail.length > 0) {
+          detailOmissions.push(`${expCard.id}(missing: ${missingDetail.join('/')})`);
+        }
+      }
+    }
+    if (ruleOmissions.length > 0 || detailOmissions.length > 0) {
+      const parts: string[] = [];
+      if (ruleOmissions.length > 0) {
+        parts.push(`ruleHook summary omissions (${ruleOmissions.length}): [${ruleOmissions.join('; ')}]`);
+      }
+      if (detailOmissions.length > 0) {
+        parts.push(`hover detailSummary omissions (${detailOmissions.length}): [${detailOmissions.join('; ')}]`);
+      }
+      warnings.push(`expansion conflict-copy omissions: ${parts.join('; ')}`);
+    }
+  }
+
   if (bundle.cardVisualMeta !== undefined) {
     for (const id of allCardById.keys()) {
       if (bundle.cardVisualMeta[id] === undefined) {
@@ -7522,6 +7567,10 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
       const cardRef = allCardById.get(cardId);
       if (cardRef === undefined) {
         errors.push(`cardVisualMeta[${cardId}]: orphan entry for unknown card id`);
+        continue;
+      }
+      if (meta === undefined || meta === null || typeof meta !== 'object') {
+        errors.push(`cardVisualMeta[${cardId}]: entry must be a non-null object`);
         continue;
       }
       if (!inList(CARD_ARCHETYPES, meta.archetype)) {
@@ -8414,6 +8463,54 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
   };
 }
 
+export interface StagedExpansionCardsModuleLike {
+  readonly EXPANSION_UPGRADE_CARDS: readonly ExpansionUpgradeCardDef[];
+  readonly BATCH3A_EXPANSION_CARDS?: readonly ExpansionUpgradeCardDef[];
+  readonly BATCH3B_EXPANSION_CARDS?: readonly ExpansionUpgradeCardDef[];
+  readonly BATCH4A_EXPANSION_CARDS?: readonly ExpansionUpgradeCardDef[];
+  readonly BATCH4B_EXPANSION_CARDS?: readonly ExpansionUpgradeCardDef[];
+  readonly CARD_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta>>;
+  readonly BATCH3A_VISUAL_META_BY_ID?: Readonly<Record<string, CardVisualMeta>>;
+  readonly BATCH3B_VISUAL_META_BY_ID?: Readonly<Record<string, CardVisualMeta>>;
+  readonly BATCH4A_VISUAL_META_BY_ID?: Readonly<Record<string, CardVisualMeta>>;
+  readonly BATCH4B_VISUAL_META_BY_ID?: Readonly<Record<string, CardVisualMeta>>;
+}
+
+/**
+ * [R27-P1-5 / R28-D1 / Commit 5V R39-SYS-4]
+ * Collects live EXPANSION_UPGRADE_CARDS plus any staged Batch 3A/3B/4A/4B expansion cards & visual meta
+ * deduped by ID (live promoted definitions always take precedence over staged copies).
+ */
+export function collectStagedExpansionBundle(cardsExp: StagedExpansionCardsModuleLike): {
+  readonly expansionCards: readonly ExpansionUpgradeCardDef[];
+  readonly cardVisualMeta: Readonly<Record<string, CardVisualMeta>>;
+} {
+  const expCardSeen = new Set(cardsExp.EXPANSION_UPGRADE_CARDS.map((c) => c.id));
+  const combinedExpansionCards: ExpansionUpgradeCardDef[] = [...cardsExp.EXPANSION_UPGRADE_CARDS];
+  for (const c of [
+    ...(cardsExp.BATCH3A_EXPANSION_CARDS ?? []),
+    ...(cardsExp.BATCH3B_EXPANSION_CARDS ?? []),
+    ...(cardsExp.BATCH4A_EXPANSION_CARDS ?? []),
+    ...(cardsExp.BATCH4B_EXPANSION_CARDS ?? []),
+  ]) {
+    if (!expCardSeen.has(c.id)) {
+      expCardSeen.add(c.id);
+      combinedExpansionCards.push(c);
+    }
+  }
+  const combinedVisualMeta: Readonly<Record<string, CardVisualMeta>> = {
+    ...(cardsExp.BATCH4B_VISUAL_META_BY_ID ?? {}),
+    ...(cardsExp.BATCH4A_VISUAL_META_BY_ID ?? {}),
+    ...(cardsExp.BATCH3B_VISUAL_META_BY_ID ?? {}),
+    ...(cardsExp.BATCH3A_VISUAL_META_BY_ID ?? {}),
+    ...cardsExp.CARD_VISUAL_META_BY_ID,
+  };
+  return {
+    expansionCards: combinedExpansionCards,
+    cardVisualMeta: combinedVisualMeta,
+  };
+}
+
 async function runCli(): Promise<void> {
   const [data, tidebringersData, cardsExp, ashlingsExp] = await Promise.all([
     import('../../src/data/index.ts'),
@@ -8421,20 +8518,8 @@ async function runCli(): Promise<void> {
     import('../../src/data/cardsExpansion.ts'),
     import('../../src/data/ashlingsExpansion.ts'),
   ]);
-  // [R27-P1-5 / R28-D1] Include staged BATCH3A + BATCH3B expansion cards & visual meta (deduped by ID for seamless post-promotion parity)
-  const expCardSeen = new Set(cardsExp.EXPANSION_UPGRADE_CARDS.map((c) => c.id));
-  const combinedExpansionCards: ExpansionUpgradeCardDef[] = [...cardsExp.EXPANSION_UPGRADE_CARDS];
-  for (const c of [...(cardsExp.BATCH3A_EXPANSION_CARDS ?? []), ...(cardsExp.BATCH3B_EXPANSION_CARDS ?? [])]) {
-    if (!expCardSeen.has(c.id)) {
-      expCardSeen.add(c.id);
-      combinedExpansionCards.push(c);
-    }
-  }
-  const combinedVisualMeta: Readonly<Record<string, CardVisualMeta>> = {
-    ...(cardsExp.BATCH3B_VISUAL_META_BY_ID ?? {}),
-    ...(cardsExp.BATCH3A_VISUAL_META_BY_ID ?? {}),
-    ...cardsExp.CARD_VISUAL_META_BY_ID,
-  };
+  const { expansionCards: combinedExpansionCards, cardVisualMeta: combinedVisualMeta } =
+    collectStagedExpansionBundle(cardsExp);
   const result = validateGameData({
     turrets: data.TURRETS,
     cards: data.UPGRADE_CARDS,

@@ -1310,14 +1310,17 @@ describe('R93+R94+R95+R96 AshtideScene A11y / reducedMotion / Backdrop / HUD Red
         s.bossBarBoundsApplied = true;
         s.isBossOnboardingBannerActive();
         expect(recordedRm.length, 'site 2 (isBossOnboardingBannerActive) invoked getViewState').toBe(afterSite1 + 1);
+        const afterSite2 = recordedRm.length;
 
-        // Site 3: renderOnboardingHud
+        // Site 3: renderOnboardingHud (with Wave-31H syncDamageNumberTopBound nested lookup)
         s.renderOnboardingHud(s.hudGfx, true);
-        expect(recordedRm.length, 'site 3 (renderOnboardingHud) invoked getViewState').toBe(afterSite1 + 2);
+        expect(recordedRm.length, 'site 3 (renderOnboardingHud) invoked getViewState').toBeGreaterThanOrEqual(afterSite2 + 1);
+        const afterSite3 = recordedRm.length;
 
         // Site 4: getCombatOnboardingBannerBottomY
         s.getCombatOnboardingBannerBottomY(true);
-        expect(recordedRm.length, 'site 4 (getCombatOnboardingBannerBottomY) invoked getViewState').toBe(afterSite1 + 3);
+        expect(recordedRm.length, 'site 4 (getCombatOnboardingBannerBottomY) invoked getViewState').toBe(afterSite3 + 1);
+        const afterSite4 = recordedRm.length;
 
         // Sites 5 & 6: renderOverlays (upgrade cache check) + renderUpgradeOverlay
         const choice: UpgradeChoiceView = {
@@ -1331,7 +1334,7 @@ describe('R93+R94+R95+R96 AshtideScene A11y / reducedMotion / Backdrop / HUD Red
         s.sim.phase = 'upgrade';
         s.sim.upgradeChoices = [choice];
         s.renderOverlays();
-        expect(recordedRm.length, 'sites 5 & 6 (upgrade overlays) invoked getViewState').toBeGreaterThanOrEqual(afterSite1 + 5);
+        expect(recordedRm.length, 'sites 5 & 6 (upgrade overlays) invoked getViewState').toBeGreaterThanOrEqual(afterSite4 + 2);
 
         return [...recordedRm];
       };

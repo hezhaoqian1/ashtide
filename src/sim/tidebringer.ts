@@ -2073,6 +2073,19 @@ export function stepTidebringerAbilities(
         }
       }
 
+      // [R57-C5-1] Clear standoff once all shield-tether anchors in the phase have been summoned
+      // and eliminated so Veilcaster P1 marches down to threaten the defense line instead of
+      // parking at 0 DPS indefinitely; transitionTidebringerPhase restores nextPhase.stopRange on P1->P2.
+      if (
+        phase.shieldTether !== undefined &&
+        resolvedSummon !== undefined &&
+        (asher.summonedInPhaseCount ?? 0) >= resolvedSummon.maxTotalSummons &&
+        (asher.activeTetherCount ?? 0) === 0 &&
+        (asher.stopRange ?? 0) > 0
+      ) {
+        asher.stopRange = 0;
+      }
+
       // Brief stagger pause on the exact tick a charge_interrupt fires (no invulnerability)
       if (wasChargeInterruptedThisTick(events, state.tick, asher.id)) {
         asher.vy = 0;
@@ -2214,7 +2227,9 @@ export function stepTidebringerAbilities(
           asher.kbResist = phase.knockbackResist;
           const nextCd = Math.max(0, (asher.pressureCooldownTicks ?? 0) - 1);
           asher.pressureCooldownTicks = nextCd;
-          if (nextCd <= 0 && asher.y < state.world.defenseLineY - 2) {
+          // [R57-C5-2] Allow lunge_surge telegraphs at defenseLineY so wall-pinned Bosses still
+          // brace (vy=0) and keep chargeInterrupt burst + 70u-105u wall pushback alive.
+          if (nextCd <= 0) {
             const totalTicks = Math.max(1, Math.round(pressure.telegraphSec * TICK_RATE));
             asher.telegraphKind = 'lunge_surge';
             asher.telegraphTicksLeft = totalTicks;
@@ -2242,6 +2257,8 @@ export function stepTidebringerAbilities(
         const rangeWorld = pressure.range * ROAD_TO_WORLD_SCALE;
         const barrageWallLimitY = state.world.defenseLineY - 2;
         const safeAdvanceStepY = sanitizeFinite(asher.speed, 0, 0, 5_000) * FIXED_DT;
+        const isWallMeleeBarrageBoss =
+          (asher.stopRange ?? 0) <= 0 && asher.y >= state.world.defenseLineY - 1e-6;
         if (asher.telegraphKind === 'ranged_barrage') {
           const nextTele = Math.max(0, (asher.telegraphTicksLeft ?? 0) - 1);
           asher.telegraphTicksLeft = nextTele;
@@ -2252,10 +2269,23 @@ export function stepTidebringerAbilities(
             asher.telegraphDamageTaken = 0;
             asher.telegraphShieldDamageTaken = 0;
             restoreTidebringerPhaseDefenseStats(asher, phase);
-            if (
-              ((asher.stopRange ?? 0) > 0 || asher.y < barrageWallLimitY) &&
-              state.world.defenseLineY - asher.y <= rangeWorld + 1e-6
-            ) {
+            // [R57-C5-2] Allow ranged_barrage completion at wall (y >= barrageWallLimitY) whenever
+            // within rangeWorld so wall-pinned stopRange:0 barrage Bosses (Veilcaster P3) retain
+            // their repeatable chargeInterrupt + pushback loop while keeping #89A approach bracing.
+            if (state.world.defenseLineY - asher.y <= rangeWorld + 1e-6) {
+              if (
+                isWallMeleeBarrageBoss ||
+                ((asher.stopRange ?? 0) <= 0 &&
+                  asher.y + safeAdvanceStepY >= state.world.defenseLineY - 1e-6)
+              ) {
+                // Hold melee off on the barrage trigger tick so wall-pinned stopRange:0 Bosses
+                // never double-dip melee + barrage on the same tick.
+                asher.meleeAttackCooldownTicks = Math.max(
+                  2,
+                  Math.trunc(sanitizeFinite(asher.meleeAttackCooldownTicks ?? 1, 1, 0, 1_000_000)) +
+                    1,
+                );
+              }
               asher.pressureCooldownTicks = Math.max(
                 1,
                 Math.round(pressure.intervalSec * TICK_RATE),
@@ -2288,14 +2318,22 @@ export function stepTidebringerAbilities(
               );
             }
           } else {
-            // [R54-C5-2] Stop-range-0 barrage bosses (Veilcaster P3) keep marching mid-road during
-            // telegraph, but brace before defenseLineY - 2 so a started telegraph never walks onto
-            // the defense line mid-charge and silently self-aborts at completion.
+            // [R54-C5-2 / R57-C5-2] Stop-range-0 barrage bosses (Veilcaster P3) keep marching
+            // mid-road during telegraph, but approach-brace before defenseLineY - 2 so a mid-road
+            // telegraph never steps into melee contact before firing; once parked at defenseLineY,
+            // hold melee cooldown so wall barrages never double-dip with contact strikes.
             if (
               (asher.stopRange ?? 0) <= 0 &&
               asher.y + safeAdvanceStepY >= barrageWallLimitY - 1e-6
             ) {
               asher.vy = 0;
+            }
+            if (isWallMeleeBarrageBoss) {
+              asher.meleeAttackCooldownTicks = Math.max(
+                2,
+                Math.trunc(sanitizeFinite(asher.meleeAttackCooldownTicks ?? 1, 1, 0, 1_000_000)) +
+                  1,
+              );
             }
             applyBarrageCoreExposure(asher, phase);
           }
@@ -2304,7 +2342,6 @@ export function stepTidebringerAbilities(
           asher.pressureCooldownTicks = nextCd;
           if (
             nextCd <= 0 &&
-            ((asher.stopRange ?? 0) > 0 || asher.y < barrageWallLimitY) &&
             state.world.defenseLineY - asher.y <= rangeWorld + 1e-6
           ) {
             const totalTicks = Math.max(1, Math.round(pressure.telegraphSec * TICK_RATE));
@@ -2318,6 +2355,13 @@ export function stepTidebringerAbilities(
               asher.y + safeAdvanceStepY >= barrageWallLimitY - 1e-6
             ) {
               asher.vy = 0;
+            }
+            if (isWallMeleeBarrageBoss) {
+              asher.meleeAttackCooldownTicks = Math.max(
+                2,
+                Math.trunc(sanitizeFinite(asher.meleeAttackCooldownTicks ?? 1, 1, 0, 1_000_000)) +
+                  1,
+              );
             }
             applyBarrageCoreExposure(asher, phase);
             events.push({

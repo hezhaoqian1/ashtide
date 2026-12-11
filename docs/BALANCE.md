@@ -1261,3 +1261,13 @@ node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=ace
 > 5. **`[R37-SYS-3]` `#46 shred_resonance_arc` 精确 60Hz 离散冷却步进**（`tools/balance/validate.ts`）：替换连续近似公式为 `cdTicks = round(cooldownSec × 60)` 600-tick T2/T3 离散步进，如实揭露 `ashrain` `42.6%`（T2）/ `51.4%`（T3）与 `mawbore 48.4%` 陷阱；
 > 6. **`[R37-SYS-2]` `tools/balance/draft-audit.ts` 合法发牌槽归一化冲突压制诊断与 Markdown 输出**：零 RNG 扰动（`3bff820e` / `b747dea6` / `8ebfc052` 逐位不变）按每卡实际合法发牌槽归一化 `peerStarvedCards`，20 卡基线 `0` 误报（最低 `0.809×`），50 卡精准孤立 `#26 (0.640×)` 与 `#59 (0.670×)` 并渲染至 `formatDraftAuditMarkdown`；
 > 7. **`[R38-SYS-4]` `docs/CODEX.md` 符号锚定防行号漂移**：将 `#15`/`#26` 对 `src/sim/engine.ts` 的硬编码行号升级为符号锚定（`isBulkheadInvulnerableExpansion` / `tryTriggerEmergencyBulkheadExpansion` / `hasCryoInversion`）并加入回归检验。
+
+---
+
+## 30. Commit 5V：`R39-SYS-1..4` 单源烧灼/异常集合、扩编冲突文案守卫、`#22+#23` 射后峰值刷新与 Batch 4 (`50→60`) 预备
+
+> 范围：零数值改动、零 RNG/模拟轨迹扰动（`src/data/draft.ts` 仅导出既有常量），严格先红后绿（`RED_5V_EXIT=1` → `64/64 PASS`）闭环真机 60Hz 50 卡全盘深审（798 局）与 `Commit 5U R2 P2` 识别的全部 4 项系统组可落地改进：
+> 1. **`[R39-SYS-1]` 单一真源消除 `validate.ts` 5 处硬编码分叉**：从 `src/data/draft.ts` 导出 `BURN_SOURCE_EFFECT_KINDS` 与 `STATUS_SOURCE_EFFECT_KINDS` 并在 `tools/balance/validate.ts` 5 处全部复用（含 `scorch_fuel_air_blast` 跨卡灼烧时长校验），杜绝 Batch 4 (`50→60`) 新增灼烧/异常源卡时发牌与校验器漂移；
+> 2. **`[R39-SYS-2]` 扩编冲突文案完备性守卫**：在 `validateGameData` 新增合并告警 `expansion conflict-copy omissions:`（20 卡核心池 `0` 告警，50 卡实时池 `0 errors / 14 warnings`），检查每张扩编卡的显式双向 `conflictsWithCardIds` 与共享 `exclusiveGroup` 伙伴名是否均写入 `ruleChangeSummary / tradeoffSummary`，并在传入 `cardVisualMeta` 时同步检查悬停 `detailSummary`（实时捕获 8 张扩编卡 `ruleHook` 漏写与 11 张悬停 `detailSummary` 漏写）；
+> 3. **`[R39-SYS-3 / Commit 5U R2 P2]` `#22 + #23` 60Hz 悬停循环射后峰值与同帧周期刷新**：修正 `validate.ts` `#22+#23` 60Hz 循环在触发泄压后实时重算 `curPeriod` 并在每次开火后立即按峰值热量判定泄压窗口（中间档 `minHeatRatio=0.85` 完整捕获全部 3 门 `#22` 合法炮 `ashrain/ashlance/tidereel(Inf)`，修复此前漏检 `ashlance`/`tidereel` 的窗口死角，而 `0.90/0.95` 仍保持 0 误报）；
+> 4. **`[R39-SYS-4]` Batch 4 (`50 → 60`) 校验与发牌审计无缝预备**：在 `tools/balance/validate.ts` 抽出导出 `collectStagedExpansionBundle`（自动按 ID 去重合入可选 `BATCH4A/4B_EXPANSION_CARDS` 与 `BATCH4A/4B_VISUAL_META_BY_ID`，实时已晋升定义恒优先），并在 `tools/balance/draft-audit.ts` 新增导出 `resolveAuditCliPoolCards` 与 `--pool=staged60`（同步修正过时 `40-card` JSDoc，既有指纹 `3bff820e` / `b747dea6` / `8ebfc052` 零漂移）。

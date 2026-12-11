@@ -874,7 +874,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     }
   });
 
-  it('[Commit #6 P2-Class3] Ironspine Phase 3 parked at defenseLineY suppresses zero-distance lunge_surge and resumes once knocked back', () => {
+  it('[Commit #6 P2-Class3 / Commit #89D R57-C5-2] Ironspine Phase 3 parked at defenseLineY keeps lunge_surge telegraphs alive for chargeInterrupt wall pushback and still triggers cleanly off-wall', () => {
     const ironspineSpec = makeWardenSpec(5);
     const state = createSimState(603, {
       maxHp: 500,
@@ -905,13 +905,25 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
       }
     }
 
-    expect(parkedSurgeEvents.length).toBe(0);
-    expect(boss.telegraphKind).toBeNull();
-    expect(boss.surgeTicksLeft).toBe(0);
+    // [R57-C5-2] Wall-pinned lunge_surge Bosses still telegraph & complete surge cleanly so players can
+    // charge_interrupt and push them 70u upward off the defense line instead of losing counterplay forever.
+    expect(
+      parkedSurgeEvents.some(
+        (e) => e.type === 'boss_ability' && e.abilityKind === 'lunge_surge' && e.phase === 'telegraph',
+      ),
+    ).toBe(true);
+    expect(
+      parkedSurgeEvents.some(
+        (e) => e.type === 'boss_ability' && e.abilityKind === 'lunge_surge' && e.phase === 'trigger',
+      ),
+    ).toBe(true);
     expect(boss.y).toBe(DEFENSE_LINE_Y);
 
-    // Once knocked back off defenseLineY, Ironspine immediately initiates lunge_surge again
+    // Once knocked back off defenseLineY with cooldown ready, Ironspine also initiates lunge_surge cleanly
     boss.y = DEFENSE_LINE_Y - 40;
+    boss.telegraphKind = null;
+    boss.surgeTicksLeft = 0;
+    boss.pressureCooldownTicks = 1;
     let resumedTelegraph = false;
     for (let t = 0; t < 5; t += 1) {
       const evs = stepSim(state, IDLE_INPUT);
@@ -1475,7 +1487,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     }
   });
 
-  it('[R3 P1-2] populates TurretHitEvent.attackKind on breach/spit/melee/barrage and suppresses Phase 3 point-blank ranged_barrage stacking at defenseLineY', () => {
+  it('[R3 P1-2 / Commit #89D R57-C5-2] populates TurretHitEvent.attackKind on breach/spit/melee/barrage and keeps Phase 3 ranged_barrage telegraph & completion alive at defenseLineY', () => {
     const state = createSimState(703, {
       maxHp: 500,
       enableUpgrades: false,
@@ -1531,11 +1543,13 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
       expect(barrageHit.attackKind).toBe('barrage');
     }
 
-    // 4) Veilcaster Phase 3 parked at defenseLineY: melee fires with attackKind: 'melee', ranged_barrage is suppressed
+    // 4) [R57-C5-2] Veilcaster Phase 3 parked at defenseLineY:
+    //    melee fires with attackKind: 'melee' between barrages, while wall ranged_barrage pauses melee
+    //    during telegraph/trigger (no double-dip) and keeps 4% chargeInterrupt + 65u wall pushback alive
     boss.y = DEFENSE_LINE_Y;
     boss.telegraphKind = null;
     boss.telegraphTicksLeft = 0;
-    boss.pressureCooldownTicks = 1;
+    boss.pressureCooldownTicks = 999;
     boss.meleeAttackCooldownTicks = 1;
 
     const meleeEvs = stepSim(state, IDLE_INPUT);
@@ -1545,21 +1559,36 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
       expect(meleeHit.attackKind).toBe('melee');
     }
 
-    let parkedBarrageEvents = 0;
+    boss.pressureCooldownTicks = 1;
+    boss.meleeAttackCooldownTicks = 1;
+    const barrageStartEvs = stepSim(state, IDLE_INPUT);
+    expect(boss.telegraphKind).toBe('ranged_barrage');
+    expect(
+      barrageStartEvs.some(
+        (e) => e.type === 'turret_hit' && e.targetId === boss.id && e.attackKind === 'melee',
+      ),
+    ).toBe(false);
+
+    let parkedBarrageTriggers = 0;
     for (let t = 0; t < 120; t += 1) {
       boss.meleeAttackCooldownTicks = 999;
       const evs = stepSim(state, IDLE_INPUT);
       for (const ev of evs) {
-        if (ev.type === 'boss_ability' && ev.abilityKind === 'ranged_barrage') {
-          parkedBarrageEvents += 1;
+        if (
+          ev.type === 'boss_ability' &&
+          ev.abilityKind === 'ranged_barrage' &&
+          ev.phase === 'trigger'
+        ) {
+          parkedBarrageTriggers += 1;
         }
       }
     }
-    expect(parkedBarrageEvents).toBe(0);
-    expect(boss.telegraphKind).toBeNull();
+    expect(parkedBarrageTriggers).toBeGreaterThanOrEqual(1);
 
-    // 5) Once knocked back off defenseLineY, Veilcaster cleanly resumes ranged_barrage
+    // 5) Once knocked back off defenseLineY with cooldown ready, Veilcaster cleanly initiates ranged_barrage
     boss.y = DEFENSE_LINE_Y - 40;
+    boss.telegraphKind = null;
+    boss.pressureCooldownTicks = 1;
     let resumedBarrage = false;
     for (let t = 0; t < 5; t += 1) {
       const evs = stepSim(state, IDLE_INPUT);
@@ -1577,24 +1606,26 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     }
     expect(resumedBarrage).toBe(true);
 
-    // 6) In-flight ranged_barrage telegraph that walks onto defenseLineY before completion cancels without firing 'barrage'
+    // 6) [R57-C5-2] In-flight ranged_barrage telegraph at defenseLineY completes and fires 'barrage' instead of silently aborting
     boss.telegraphKind = 'ranged_barrage';
     boss.telegraphTicksLeft = 1;
     boss.telegraphTotalTicks = 51;
     boss.y = DEFENSE_LINE_Y;
     boss.meleeAttackCooldownTicks = 999;
-    const hpBeforeArrivalCancel = state.hp;
+    const hpBeforeArrival = state.hp;
     const arrivalEvs = stepSim(state, IDLE_INPUT);
-    expect(state.hp).toBe(hpBeforeArrivalCancel);
+    expect(state.hp).toBe(hpBeforeArrival - 9);
     expect(
       arrivalEvs.some(
         (e) =>
-          (e.type === 'boss_ability' &&
-            e.abilityKind === 'ranged_barrage' &&
-            e.phase === 'trigger') ||
-          (e.type === 'turret_hit' && e.attackKind === 'barrage'),
+          e.type === 'boss_ability' &&
+          e.abilityKind === 'ranged_barrage' &&
+          e.phase === 'trigger',
       ),
-    ).toBe(false);
+    ).toBe(true);
+    expect(
+      arrivalEvs.some((e) => e.type === 'turret_hit' && e.attackKind === 'barrage'),
+    ).toBe(true);
     expect(boss.telegraphKind).toBeNull();
   });
 

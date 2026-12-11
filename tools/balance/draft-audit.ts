@@ -19,7 +19,7 @@ import type { GameDataBundle } from './validate.ts';
 
 export interface DraftAuditOptions {
   readonly data: GameDataBundle;
-  /** Optional card catalog override (e.g. full 40-card ALL_UPGRADE_CARDS pool). Defaults to data.cards. */
+  /** Optional card catalog override (e.g. full 50-card ALL_UPGRADE_CARDS or staged 60-card pool). Defaults to data.cards. */
   readonly cards?: readonly DraftableCardDef[];
   /** Number of draft offers simulated per turret. Default 500. */
   readonly offersPerTurret?: number;
@@ -521,10 +521,49 @@ export function formatDraftAuditMarkdown(report: DraftAuditReport, elapsedMs?: n
   return lines.join('\n');
 }
 
-function parseCliArgs(argv: readonly string[]): { offers: number; seed: number; pool: 'base' | 'all' | 'staged50' } {
+export type DraftAuditCliPool = 'base' | 'all' | 'staged50' | 'staged60';
+
+export interface AuditCardsExpansionModuleLike {
+  readonly ALL_UPGRADE_CARDS: readonly DraftableCardDef[];
+  readonly BATCH3A_EXPANSION_CARDS?: readonly DraftableCardDef[];
+  readonly BATCH3B_EXPANSION_CARDS?: readonly DraftableCardDef[];
+  readonly BATCH4A_EXPANSION_CARDS?: readonly DraftableCardDef[];
+  readonly BATCH4B_EXPANSION_CARDS?: readonly DraftableCardDef[];
+}
+
+export function resolveAuditCliPoolCards(
+  pool: DraftAuditCliPool,
+  cardsModule: AuditCardsExpansionModuleLike | undefined,
+): readonly DraftableCardDef[] | undefined {
+  if (pool === 'base' || cardsModule === undefined) return undefined;
+  if (pool === 'all') return cardsModule.ALL_UPGRADE_CARDS;
+  const merged = new Map<string, DraftableCardDef>();
+  const batches: readonly DraftableCardDef[] =
+    pool === 'staged60'
+      ? [
+          ...cardsModule.ALL_UPGRADE_CARDS,
+          ...(cardsModule.BATCH3A_EXPANSION_CARDS ?? []),
+          ...(cardsModule.BATCH3B_EXPANSION_CARDS ?? []),
+          ...(cardsModule.BATCH4A_EXPANSION_CARDS ?? []),
+          ...(cardsModule.BATCH4B_EXPANSION_CARDS ?? []),
+        ]
+      : [
+          ...cardsModule.ALL_UPGRADE_CARDS,
+          ...(cardsModule.BATCH3A_EXPANSION_CARDS ?? []),
+          ...(cardsModule.BATCH3B_EXPANSION_CARDS ?? []),
+        ];
+  for (const c of batches) {
+    if (!merged.has(c.id)) {
+      merged.set(c.id, c);
+    }
+  }
+  return [...merged.values()];
+}
+
+function parseCliArgs(argv: readonly string[]): { offers: number; seed: number; pool: DraftAuditCliPool } {
   let offers = 500;
   let seed = 20261129;
-  let pool: 'base' | 'all' | 'staged50' = 'base';
+  let pool: DraftAuditCliPool = 'base';
 
   for (const arg of argv) {
     if (arg.startsWith('--offers=')) {
@@ -543,8 +582,10 @@ function parseCliArgs(argv: readonly string[]): { offers: number; seed: number; 
       seed = Math.trunc(val);
     } else if (arg.startsWith('--pool=')) {
       const raw = arg.slice('--pool='.length);
-      if (raw !== 'all' && raw !== 'base' && raw !== 'staged50') {
-        throw new Error(`Invalid --pool value: ${arg} (expected --pool=base, --pool=all, or --pool=staged50)`);
+      if (raw !== 'all' && raw !== 'base' && raw !== 'staged50' && raw !== 'staged60') {
+        throw new Error(
+          `Invalid --pool value: ${arg} (expected --pool=base, --pool=all, --pool=staged50, or --pool=staged60)`,
+        );
       }
       pool = raw;
     }
@@ -557,20 +598,7 @@ async function runCli(): Promise<void> {
   const args = parseCliArgs(getCliArgs());
   const dataModule = await import('../../src/data/index.ts');
   const cardsModule = args.pool !== 'base' ? await import('../../src/data/cardsExpansion.ts') : undefined;
-  let cliCards: readonly DraftableCardDef[] | undefined;
-  if (args.pool === 'all') {
-    cliCards = cardsModule?.ALL_UPGRADE_CARDS;
-  } else if (args.pool === 'staged50' && cardsModule !== undefined) {
-    const merged = new Map<string, DraftableCardDef>();
-    for (const c of [
-      ...cardsModule.ALL_UPGRADE_CARDS,
-      ...cardsModule.BATCH3A_EXPANSION_CARDS,
-      ...cardsModule.BATCH3B_EXPANSION_CARDS,
-    ]) {
-      merged.set(c.id, c);
-    }
-    cliCards = [...merged.values()];
-  }
+  const cliCards = resolveAuditCliPoolCards(args.pool, cardsModule);
   const data: GameDataBundle = {
     turrets: dataModule.TURRETS,
     cards: dataModule.UPGRADE_CARDS,

@@ -162,6 +162,7 @@ export interface BotThrottleInput {
     readonly throttleTier: number;
     readonly inRedlineZone: boolean;
     readonly shotsFired?: number;
+    readonly ventBarrierHp?: number;
   } | null;
 }
 
@@ -1209,11 +1210,14 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     return !a.isBoss && isSurgeEliteAsher(a) && a.shield > 0;
   }
 
-  // [R51-1] #45 ballistics-slag-contagion negative-status detection on telemetry snapshots
+  // [R51-1 / R58-3] #45 ballistics-slag-contagion negative-status detection on telemetry snapshots:
+  // authoritative boolean a.hasNegativeStatus (live 9-source hasActiveNegativeStatusExpansion) wins
+  // directly (including false); legacy field probes run only when undefined on legacy snapshots.
   function hasObservedNegativeStatus(a: TelemetryAsherSnapshot): boolean {
+    if (typeof a.hasNegativeStatus === 'boolean') {
+      return a.hasNegativeStatus;
+    }
     const ext = a as TelemetryAsherSnapshot & {
-      readonly hasNegativeStatus?: unknown;
-      readonly snareTicksLeft?: unknown;
       readonly quenchSlowTicksLeft?: unknown;
       readonly slagBleedSlowTicksLeft?: unknown;
       readonly ruptureMarkTicksLeft?: unknown;
@@ -1222,11 +1226,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       readonly emberChargeCount?: unknown;
       readonly shredResonanceTicksLeft?: unknown;
     };
-    if (ext.hasNegativeStatus === true) {
-      return true;
-    }
     return (
-      (typeof ext.snareTicksLeft === 'number' && ext.snareTicksLeft > 0) ||
+      (typeof a.snareTicksLeft === 'number' && a.snareTicksLeft > 0) ||
       (typeof ext.quenchSlowTicksLeft === 'number' && ext.quenchSlowTicksLeft > 0) ||
       (typeof ext.slagBleedSlowTicksLeft === 'number' && ext.slagBleedSlowTicksLeft > 0) ||
       (typeof ext.ruptureMarkTicksLeft === 'number' && ext.ruptureMarkTicksLeft > 0) ||
@@ -1237,19 +1238,17 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     );
   }
 
-  // [R51-1 / R52-2e / Commit Q10A] #46 ballistics-shred-resonance shielded or armored (live effective hardness >= 0.40) classifier
+  // [R51-1 / R52-2e / Commit Q10A / R58-3] #46 ballistics-shred-resonance shielded or armored (live effective hardness >= 0.40) classifier
   function isShredResonanceTarget(a: TelemetryAsherSnapshot): boolean {
     if (a.shield > 0) {
       return true;
     }
-    const ext = a as TelemetryAsherSnapshot & {
-      readonly effectiveHardness?: unknown;
-      readonly hardness?: unknown;
-      readonly eliteAffix?: unknown;
-    };
-    if (typeof ext.effectiveHardness === 'number' && Number.isFinite(ext.effectiveHardness)) {
-      return ext.effectiveHardness >= 0.4 - 1e-9;
+    if (typeof a.effectiveHardness === 'number' && Number.isFinite(a.effectiveHardness)) {
+      return a.effectiveHardness >= 0.4 - 1e-9;
     }
+    const ext = a as TelemetryAsherSnapshot & {
+      readonly hardness?: unknown;
+    };
     if (typeof ext.hardness === 'number' && Number.isFinite(ext.hardness)) {
       return ext.hardness >= 0.4 - 1e-9;
     }
@@ -1264,7 +1263,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     ) {
       return true;
     }
-    return ext.eliteAffix === 'bastion' || (typeof a.name === 'string' && a.name.indexOf('磐甲') >= 0);
+    return a.eliteAffix === 'bastion' || (typeof a.name === 'string' && a.name.indexOf('磐甲') >= 0);
   }
 
   function isExposedSlagAegis(a: TelemetryAsherSnapshot): boolean {
@@ -3196,12 +3195,22 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     const hasGearshiftSurge = hasCard(appliedCardIds, 'chassis-gearshift-surge');
     const hasQuenchDischarge = hasCard(appliedCardIds, 'chassis-quench-discharge');
     const hasAegisDischarge = hasCard(appliedCardIds, 'survival-aegis-discharge');
+    const rawVentBarrierHp = turret.ventBarrierHp;
+    const hasLiveVentBarrier =
+      typeof rawVentBarrierHp === 'number' && Number.isFinite(rawVentBarrierHp);
+    const liveVentBarrierHp = hasLiveVentBarrier ? Math.max(0, rawVentBarrierHp) : null;
+    const ventBarrierAlreadyFull = liveVentBarrierHp !== null && liveVentBarrierHp >= 36 - 1e-9;
+    const isNewAegisTide = currentTide !== null && controller.aegisTide !== currentTide;
+    const preSyncAegisBarrierBudget = isNewAegisTide
+      ? (liveVentBarrierHp ?? controller.aegisBarrierBudget)
+      : controller.aegisBarrierBudget;
 
-    // [R39-2 / R40-2 / R47-A / Commit Q8] Mirror live #49 survival-aegis-discharge: tideStartShield=14 with cross-tide carryover
-    // up to 24 (36 with #16 purge), in-tide barrier cap AEGIS_MIN_MAX_BARRIER (36 in Q8), 0.45s (27t) forge cooldown, maxShieldForgedPerTide=36,
-    // shieldCostPerTrigger=4 (AEGIS_SHIELD_COST), 0.30s (18t) discharge interval, and 24t (0.40s) / 4-shot empowered window.
+    // [R39-2 / R40-2 / R47-A / R56-4 / Commit Q8] Mirror live #49 survival-aegis-discharge:
+    // when live turret.ventBarrierHp is present, sync controller.aegisBarrierBudget directly each tick
+    // (authoritative breach absorption, shared #16/#49/#50/#59 pool & landed hits); fall back to heuristic
+    // carryover/HP-drop estimation only when turret.ventBarrierHp is omitted (legacy snapshots).
     if (hasAegisDischarge) {
-      if (currentTide !== null && controller.aegisTide !== currentTide) {
+      if (isNewAegisTide) {
         const prevAegisTide = controller.aegisTide;
         const hasPurge = hasCard(appliedCardIds, 'survival-emergency-purge-shield');
         controller.aegisTide = currentTide;
@@ -3209,22 +3218,33 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         controller.aegisForgeCooldownUntilTick = -1000;
         controller.aegisForgedInTide = 0;
         controller.aegisBarrierBudget =
-          prevAegisTide >= 0
-            ? Math.min(
-                Math.max(controller.aegisBarrierBudget, 14),
-                Math.min(AEGIS_MIN_MAX_BARRIER, hasPurge ? 36 : 24),
-              )
-            : Math.min(14, AEGIS_MIN_MAX_BARRIER);
+          liveVentBarrierHp !== null
+            ? liveVentBarrierHp
+            : prevAegisTide >= 0
+              ? Math.min(
+                  Math.max(controller.aegisBarrierBudget, 14),
+                  Math.min(AEGIS_MIN_MAX_BARRIER, hasPurge ? 36 : 24),
+                )
+              : Math.min(14, AEGIS_MIN_MAX_BARRIER);
         controller.aegisDischargeCooldownUntilTick = -1000;
         controller.aegisEmpoweredEndTick = -1000;
         controller.aegisEmpoweredShotsLeft = 0;
         controller.lastObservedHp =
           typeof snapshot.hp === 'number' && Number.isFinite(snapshot.hp) ? snapshot.hp : -1;
-      } else if (typeof snapshot.hp === 'number' && Number.isFinite(snapshot.hp)) {
-        if (controller.lastObservedHp >= 0 && snapshot.hp < controller.lastObservedHp - 0.01) {
-          controller.aegisBarrierBudget = 0;
+      } else {
+        if (liveVentBarrierHp !== null) {
+          controller.aegisBarrierBudget = liveVentBarrierHp;
         }
-        controller.lastObservedHp = snapshot.hp;
+        if (typeof snapshot.hp === 'number' && Number.isFinite(snapshot.hp)) {
+          if (
+            liveVentBarrierHp === null &&
+            controller.lastObservedHp >= 0 &&
+            snapshot.hp < controller.lastObservedHp - 0.01
+          ) {
+            controller.aegisBarrierBudget = 0;
+          }
+          controller.lastObservedHp = snapshot.hp;
+        }
       }
       if (turret.overheated) {
         controller.aegisForgedShots = 0;
@@ -3242,7 +3262,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       controller.aegisForgedShots = 0;
       controller.aegisForgeCooldownUntilTick = -1000;
       controller.aegisForgedInTide = 0;
-      controller.aegisBarrierBudget = 14;
+      controller.aegisBarrierBudget = liveVentBarrierHp !== null ? liveVentBarrierHp : 14;
       controller.aegisDischargeCooldownUntilTick = -1000;
       controller.aegisEmpoweredEndTick = -1000;
       controller.aegisEmpoweredShotsLeft = 0;
@@ -3784,28 +3804,41 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
             if (controller.aegisForgedInTide < 36 && tick >= controller.aegisForgeCooldownUntilTick) {
               controller.aegisForgedShots += 1;
               if (controller.aegisForgedShots >= 2 && controller.aegisForgedShots % 2 === 0) {
-                const refill = Math.min(4, 36 - controller.aegisForgedInTide);
-                const nextBudget = Math.min(AEGIS_MIN_MAX_BARRIER, controller.aegisBarrierBudget + refill);
-                const realized = Math.max(0, nextBudget - controller.aegisBarrierBudget);
-                controller.aegisBarrierBudget = nextBudget;
-                controller.aegisForgedInTide += realized;
+                if (liveVentBarrierHp === null) {
+                  const refill = Math.min(4, 36 - controller.aegisForgedInTide);
+                  const nextBudget = Math.min(
+                    AEGIS_MIN_MAX_BARRIER,
+                    controller.aegisBarrierBudget + refill,
+                  );
+                  const realized = Math.max(0, nextBudget - controller.aegisBarrierBudget);
+                  controller.aegisBarrierBudget = nextBudget;
+                  controller.aegisForgedInTide += realized;
+                }
                 controller.aegisForgeCooldownUntilTick = tick + 27;
               }
             }
           } else if (currentTier >= 2) {
+            const aegisDischargeReadyForShot =
+              liveVentBarrierHp !== null
+                ? (preSyncAegisBarrierBudget >= AEGIS_SHIELD_COST - 1e-9 &&
+                    liveVentBarrierHp <= preSyncAegisBarrierBudget - AEGIS_SHIELD_COST + 1e-9) ||
+                  liveVentBarrierHp >= AEGIS_SHIELD_COST - 1e-9
+                : controller.aegisBarrierBudget >= AEGIS_SHIELD_COST - 1e-9;
             if (tick <= controller.aegisEmpoweredEndTick && controller.aegisEmpoweredShotsLeft > 0) {
               controller.aegisEmpoweredShotsLeft -= 1;
               if (controller.aegisEmpoweredShotsLeft === 0) {
                 controller.aegisForgedShots %= 2;
               }
             } else if (
-              controller.aegisBarrierBudget >= AEGIS_SHIELD_COST &&
+              aegisDischargeReadyForShot &&
               tick >= controller.aegisDischargeCooldownUntilTick
             ) {
-              controller.aegisBarrierBudget = Math.max(
-                0,
-                controller.aegisBarrierBudget - AEGIS_SHIELD_COST,
-              );
+              if (liveVentBarrierHp === null) {
+                controller.aegisBarrierBudget = Math.max(
+                  0,
+                  controller.aegisBarrierBudget - AEGIS_SHIELD_COST,
+                );
+              }
               controller.aegisDischargeCooldownUntilTick = tick + 18;
               // [R41-A4] stepExpansionTickTimers decrements aegisEmpoweredRemainingTicks BEFORE stepTurret fires,
               // so Shot 1 at tick T empowers T+1..T+23 and expires on tick T+24.
@@ -4097,6 +4130,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     // break #07/#26 thermal discipline, break R73-D1/R76-D1 heat_flare cease-fire vent-deflect, or prematurely
     // release an active prior throttle RMB hold — honoring !hasBossInterruptTelegraph, maxAsherSimY < WALL_BREACH_BYPASS_Y,
     // and each branch's active-path abort conditions consistently.
+    const ventBarrierFullDuringActiveCycle =
+      controller.ventBarrierCycleActive && ventBarrierAlreadyFull;
     const holdFireDuringHitstop =
       !turret.overheated &&
       (holdFireAtT0 ||
@@ -4104,6 +4139,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
           currentTier > 0 &&
           heatRatio + nextShotCurrentCliffGuard + flareMargin >= overheatLimit - 0.025) ||
         (controller.ventBarrierCycleActive &&
+          !ventBarrierAlreadyFull &&
           !hasBossInterruptTelegraph &&
           maxAsherSimY < 600 &&
           !hasHeatFlareTelegraph &&
@@ -4124,17 +4160,33 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
           maxAsherSimY < 700) ||
         (controller.lastThrottleHoldFire &&
           !hasBossInterruptTelegraph &&
-          maxAsherSimY < WALL_BREACH_BYPASS_Y));
+          maxAsherSimY < WALL_BREACH_BYPASS_Y &&
+          !ventBarrierFullDuringActiveCycle));
 
     // Hitstop guard: never emit Q/E while frozen (prevents duplicate stacked shifts),
     // while synchronizing dwell state on hitstop RMB engagement/release transitions.
     if (Number.isFinite(snapshot.hitstopMs) && snapshot.hitstopMs > 0) {
+      const ventBarrierReleasedOnHitstop =
+        policy === 'tactical' && ventBarrierFullDuringActiveCycle;
+      if (ventBarrierReleasedOnHitstop) {
+        controller.ventBarrierCycleActive = false;
+        if (!turret.overheated && heatRatio <= 0.48 + 1e-9) {
+          controller.ventBarrierArmed = false;
+          controller.lastVentBarrierTick = tick;
+          if (currentTide !== null) {
+            controller.ventBarrierGrantedTide = currentTide;
+          }
+        }
+      }
       const hitstopHoldFire = policy === 'tactical' && holdFireDuringHitstop;
       const shouldInitHitstopDwell = hitstopHoldFire && !controller.lastThrottleHoldFire;
       const shouldClearHitstopDwell =
         !hitstopHoldFire &&
         controller.lastThrottleHoldFire &&
-        (turret.overheated || hasBossInterruptTelegraph || maxAsherSimY >= WALL_BREACH_BYPASS_Y);
+        (turret.overheated ||
+          hasBossInterruptTelegraph ||
+          maxAsherSimY >= WALL_BREACH_BYPASS_Y ||
+          ventBarrierReleasedOnHitstop);
       const preserveDwellState = !(shouldInitHitstopDwell || shouldClearHitstopDwell);
       return finish('none', hitstopHoldFire, preserveDwellState, shouldClearHitstopDwell);
     }
@@ -4341,6 +4393,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       if (
         controller.ventBarrierArmed &&
         !grantAlreadyUsedThisTide &&
+        !ventBarrierAlreadyFull &&
         !controller.ventBarrierCycleActive &&
         (hurtVentWindow || quietVentWindow) &&
         heatRatio >= 0.56 &&
@@ -4352,7 +4405,16 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         controller.ventBarrierCycleActive = true;
       }
       if (controller.ventBarrierCycleActive) {
-        if (
+        if (heatRatio <= 0.47 || (ventBarrierAlreadyFull && heatRatio <= 0.48 + 1e-9)) {
+          controller.ventBarrierCycleActive = false;
+          controller.ventBarrierArmed = false;
+          controller.lastVentBarrierTick = tick;
+          if (currentTide !== null) {
+            controller.ventBarrierGrantedTide = currentTide;
+          }
+        } else if (ventBarrierAlreadyFull) {
+          controller.ventBarrierCycleActive = false;
+        } else if (
           maxAsherSimY >= 600 ||
           hasHeatFlareTelegraph ||
           hasBossInterruptTelegraph ||
@@ -4360,13 +4422,6 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
         ) {
           controller.ventBarrierCycleActive = false;
           controller.lastVentBarrierTick = Math.max(controller.lastVentBarrierTick, tick - 360);
-        } else if (heatRatio <= 0.47) {
-          controller.ventBarrierCycleActive = false;
-          controller.ventBarrierArmed = false;
-          controller.lastVentBarrierTick = tick;
-          if (currentTide !== null) {
-            controller.ventBarrierGrantedTide = currentTide;
-          }
         } else {
           if (currentTier > 1 && canEmitShift && !isBlockedByShiftDwell('down')) {
             controller.lastThrottleTick = tick;
@@ -5031,7 +5086,8 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       controller.aegisEmpoweredShotsLeft > 0 && tick <= controller.aegisEmpoweredEndTick;
     const holdTier2ForAegisDischarge =
       hasAegisDischarge &&
-      ((controller.aegisForgedShots >= 2 && controller.aegisBarrierBudget >= AEGIS_SHIELD_COST) ||
+      ((controller.aegisForgedShots >= 2 &&
+        controller.aegisBarrierBudget >= AEGIS_SHIELD_COST - 1e-9) ||
         hasActiveAegisEmpoweredWindow) &&
       currentTier === 2 &&
       heatRatio + nextShotCurrent + flareMargin < overheatLimit - aegisHoldBuf;
@@ -5246,7 +5302,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       (hasActiveAegisEmpoweredWindow
         ? aegisEmpoweredTicksLeft > worstT2WaitTicks + 2
         : controller.aegisForgedShots >= 2 &&
-          controller.aegisBarrierBudget >= AEGIS_SHIELD_COST &&
+          controller.aegisBarrierBudget >= AEGIS_SHIELD_COST - 1e-9 &&
           tick + worstT2WaitTicks >= controller.aegisDischargeCooldownUntilTick) &&
       heatRatio < 0.81 &&
       postSurchargeHeatT2 + nextShot2ForAegis + flareMargin < overheatLimit - aegisUpshiftBuf;
@@ -5309,13 +5365,14 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       hasBossInterruptTelegraph ? 0.84 : hasRedlineGov ? 0.77 : 0.79,
       tier1CeilingResume,
     );
-    // [R40-2 / R47-A / R54-3] #49 forges +4 shield on projectile HIT (~30-41t after T0 fire at upper road);
-    // when the latest T0 forge is what crossed >= AEGIS_SHIELD_COST (budget in [cost, cost + 4)), hold Tier 0
-    // while comfortably inside Redline (>0.73) until the T0 bullet lands before T0->T1->T2.
+    // [R40-2 / R47-A / R54-3 / R56-4] #49 forges +4 shield on projectile HIT (~30-41t after T0 fire at upper road);
+    // when live turret.ventBarrierHp is already >= AEGIS_SHIELD_COST, shield is banked so never blind-wait in T0;
+    // otherwise (legacy heuristic mode) hold T0 briefly while inside Redline (>0.73) until the T0 bullet lands.
     const waitAegisForgeLandingInT0 =
       hasAegisDischarge &&
+      !(liveVentBarrierHp !== null && liveVentBarrierHp >= AEGIS_SHIELD_COST - 1e-9) &&
       controller.aegisForgedShots >= 2 &&
-      controller.aegisBarrierBudget >= AEGIS_SHIELD_COST &&
+      controller.aegisBarrierBudget >= AEGIS_SHIELD_COST - 1e-9 &&
       controller.aegisBarrierBudget < AEGIS_SHIELD_COST + 4 &&
       tick < controller.aegisForgeCooldownUntilTick + 14 &&
       heatRatio > 0.73 &&
@@ -5335,7 +5392,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
       hasAegisDischarge &&
       (hasActiveAegisEmpoweredWindow ||
         (controller.aegisForgedShots >= 2 &&
-          controller.aegisBarrierBudget >= AEGIS_SHIELD_COST &&
+          controller.aegisBarrierBudget >= AEGIS_SHIELD_COST - 1e-9 &&
           !waitAegisForgeLandingInT0));
     if (
       currentTier === 0 &&
