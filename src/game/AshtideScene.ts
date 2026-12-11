@@ -30751,23 +30751,10 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
 
-    // Draw ranged ember-spitter acid bolts, Boss ranged_barrage energy bolts & fissure-husk split bursts
-    if (this.hordeSpecialFx.isActive()) {
-      hasPriorWorldFxOverlay = true;
-      this.drawHordeSpecialFx(fx, flashVisible);
-    }
-    if (!this.armoryOpen) {
-      if (this.drawBarrageBolts(fx, flashVisible, worldFlashIntensity)) {
-        hasPriorWorldFxOverlay = true;
-      }
-      if (this.drawBossFlankCues(fx, flashVisible, worldFlashIntensity)) {
-        hasPriorWorldFxOverlay = true;
-      }
-    }
-    if (this.aegisDeflectedBoltActiveCount > 0) {
-      hasPriorWorldFxOverlay = true;
-      this.drawAegisDeflectedBolts(fx, flashVisible);
-    }
+    // [Commit 35BK / Audit 3f5680e2 #3] Draw decorative Ashling shield-shatter & #9 aura-collapse pools
+    // (preserving strict cross-pool 2-Pass: ALL 0x0d1015 dark backings before ALL foregrounds) STRICTLY BEFORE
+    // live ranged bolts, Boss barrage bolts, Boss flank cues, and Aegis-deflected bolts so decorative dark
+    // backings never occlude lethal Boss projectiles or flank arrival telegraphs on Tide 10/15/20.
     const shatterPoolActive = this.ashlingShatterPool.isActive();
     const collapsePoolActive = this.ashlingAuraCollapsePool.isActive();
     if (shatterPoolActive || collapsePoolActive) {
@@ -30822,6 +30809,24 @@ export class AshtideScene extends Phaser.Scene {
           'both',
         );
       }
+    }
+
+    // Draw ranged ember-spitter acid bolts, Boss ranged_barrage energy bolts & fissure-husk split bursts
+    if (this.hordeSpecialFx.isActive()) {
+      hasPriorWorldFxOverlay = true;
+      this.drawHordeSpecialFx(fx, flashVisible);
+    }
+    if (!this.armoryOpen) {
+      if (this.drawBarrageBolts(fx, flashVisible, worldFlashIntensity)) {
+        hasPriorWorldFxOverlay = true;
+      }
+      if (this.drawBossFlankCues(fx, flashVisible, worldFlashIntensity)) {
+        hasPriorWorldFxOverlay = true;
+      }
+    }
+    if (this.aegisDeflectedBoltActiveCount > 0) {
+      hasPriorWorldFxOverlay = true;
+      this.drawAegisDeflectedBolts(fx, flashVisible);
     }
 
     // Pre-count active throttled sparks & shards and detect active bright sparks in one zero-GC scalar loop
@@ -34413,6 +34418,7 @@ export class AshtideScene extends Phaser.Scene {
               Number.isFinite(asher.maxHp) &&
               asher.maxHp > 0 &&
               Number.isFinite(asher.hp) &&
+              asher.hp > 0 &&
               asher.hp / asher.maxHp <= 0.45;
             const podOuterColor =
               asherFlashIntensity > 0

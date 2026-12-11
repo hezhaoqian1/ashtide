@@ -7426,11 +7426,10 @@ export function drawCinderBroodDetailOverlay(
     asher.maxHp !== undefined && Number.isFinite(asher.maxHp) && asher.maxHp > 0
       ? asher.maxHp
       : 0;
-  const hpRatio =
-    maxHpSafe > 0 && asher.hp !== undefined && Number.isFinite(asher.hp)
-      ? clamp01(asher.hp / maxHpSafe)
-      : 1;
-  const imminentRupture = !hasShield && maxHpSafe > 0 && hpRatio <= 0.45;
+  const hpAlive =
+    asher.hp !== undefined && Number.isFinite(asher.hp) && asher.hp > 0;
+  const hpRatio = maxHpSafe > 0 && hpAlive ? clamp01(asher.hp! / maxHpSafe) : 1;
+  const imminentRupture = !hasShield && maxHpSafe > 0 && hpAlive && hpRatio <= 0.45;
   const resolvedPodCount = Number.isFinite(podCount) && Math.trunc(podCount) >= 3 ? 3 : 2;
   const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
   const qBroodFlash = quantizeAshWarderFlash(effFlash);
@@ -8012,10 +8011,12 @@ export function drawCinderBroodShieldNonFlashCue(
 }
 
 /**
- * Pure read-only enraged visual state predicate for `#12 kiln-ram`, matching
- * `drawKilnRamDetailOverlay`'s fallback when `enraged` is omitted (`undefined`)
- * on a half-HP snapshot (`hp <= maxHp * 0.5`). Explicit `enraged: false` stays
- * calm; non-`kiln-ram` snapshots return `false`.
+ * Pure read-only enraged visual state predicate for `#12 kiln-ram`, shared across
+ * `drawKilnRamDetailOverlay`, `AshtideScene`, `CanvasRenderer`, and `simAdapter`.
+ * Explicit `enraged: true` returns `true` (preserving bare/explicit snapshots);
+ * explicit `enraged: false` stays calm; when `enraged` is omitted (`undefined`),
+ * falls back to alive half-HP (`0 < hp <= maxHp * 0.5`) so dead (`hp <= 0`) or
+ * non-finite snapshots fail closed to `false`. Non-`kiln-ram` snapshots return `false`.
  */
 export function isKilnRamVisualEnraged(
   asher: Pick<AshlingVisualSnapshot, 'kind' | 'enraged' | 'hp' | 'maxHp'>,
@@ -8031,6 +8032,7 @@ export function isKilnRamVisualEnraged(
       Number.isFinite(asher.hp) &&
       Number.isFinite(asher.maxHp) &&
       asher.maxHp > 0 &&
+      asher.hp > 0 &&
       asher.hp <= asher.maxHp * 0.5)
   );
 }
@@ -8120,15 +8122,7 @@ export function drawKilnRamDetailOverlay(
 
   const safeStride = Number.isFinite(stride) ? stride : 0;
   const cheekSway = clamp(safeStride * 0.08, -r * 0.08, r * 0.08) * 0.5;
-  const isEnraged =
-    asher.enraged === true ||
-    (asher.enraged === undefined &&
-      asher.hp !== undefined &&
-      asher.maxHp !== undefined &&
-      Number.isFinite(asher.hp) &&
-      Number.isFinite(asher.maxHp) &&
-      asher.maxHp > 0 &&
-      asher.hp <= asher.maxHp * 0.5);
+  const isEnraged = isKilnRamVisualEnraged(asher);
   const effFlash = resolveEffectiveFlash(flashVisible, flashIntensity);
   const preEnrage = isEnraged ? 0 : computeKilnRamPreEnrageRatio(asher);
   const timeSec = Number.isFinite(visualTimeMs) ? visualTimeMs * 0.001 : 0;
