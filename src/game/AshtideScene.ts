@@ -281,7 +281,6 @@ import {
   ASH_WARDER_CRIT_VOID_HEX,
   KILN_RAM_PRE_ENRAGE_PULSE_HZ,
   SCORCH_HEXER_APPROACH_MIN_RATIO,
-  SCORCH_HEXER_APPROACH_PULSE_HZ,
   SCORCH_HEXER_FLASH_CORE_HEX,
   SCORCH_HEXER_STEADY_HEX,
   SLAG_AEGIS_SHIELD_CRACK_FLASH_HEX,
@@ -290,12 +289,15 @@ import {
   computeFlareSkitterPounceArcOuterRadius,
   computeKilnRamPreEnrageRatio,
   computeScorchHexerApproachRatio,
+  computeScorchHexerSightPipGeometry,
+  computeScorchHexerUnshieldedBelowBarOffset,
   fillClippedStyledTriangleWebGL,
   fillStyledConvexPolyFast,
   fillStyledQuadFast as fillAshlingStyledQuadFast,
   isAshWarderCriticalAuraUnstable,
   isKilnRamVisualEnraged,
   isSlagAegisShieldCracking,
+  type MutableScorchHexerSightPipGeometry,
 } from '../render/ashlingVisuals.ts';
 import {
   DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS,
@@ -1589,6 +1591,10 @@ function computeAsherBelowBarOffset(
       return Math.max(12, Math.ceil(shieldRadius + r * 0.08 - r + 4.5));
     }
   }
+  if (kind === 'scorch-hexer') {
+    // [35AZ-R2] Clear unshielded #8 forward sight-pip backing bottom by >= +1.5px across all r (shielded E6 uses dorsal cradle & preserves botClear=29)
+    return computeScorchHexerUnshieldedBelowBarOffset(r);
+  }
   return kind === 'kiln-ram' ? 10 : 8;
 }
 
@@ -1873,6 +1879,13 @@ const UNIT_CIRCLE_CACHE = new Map<number, Float32Array>();
 const HULL_VERTS_SCRATCH = new Float64Array(24);
 const CARAPACE_VERTS_SCRATCH = new Float64Array(12);
 const HEXER_PIP_VERTS_SCRATCH = new Float64Array(8);
+const HEXER_PIP_GEOM_SCRATCH: MutableScorchHexerSightPipGeometry = {
+  pipY: 0,
+  pipRx: 0,
+  pipRy: 0,
+  bkRx: 0,
+  bkRy: 0,
+};
 const SCENE_DISK_SCRATCH = new Float64Array(64);
 
 function buildUnitArcTable(startA: number, endA: number, segs: number): Float32Array {
@@ -2615,10 +2628,67 @@ function fillStyledQuadFast(
     return false;
   }
   if (typeof g.fillTriangle === 'function') {
+    if (clipBounds !== undefined) {
+      if (
+        !Number.isFinite(clipBounds.minX) ||
+        !Number.isFinite(clipBounds.maxX) ||
+        !Number.isFinite(clipBounds.minY) ||
+        !Number.isFinite(clipBounds.maxY) ||
+        !(clipBounds.minX < clipBounds.maxX) ||
+        !(clipBounds.minY < clipBounds.maxY)
+      ) {
+        return false;
+      }
+      let styled = alreadyStyled;
+      let drewAny = false;
+      if (
+        fillClippedStyledTriangleWebGL(
+          g,
+          x0,
+          y0,
+          x1,
+          y1,
+          x2,
+          y2,
+          clipBounds.minX,
+          clipBounds.maxX,
+          clipBounds.minY,
+          clipBounds.maxY,
+          color,
+          alpha,
+          styled,
+        )
+      ) {
+        styled = true;
+        drewAny = true;
+      }
+      if (
+        fillClippedStyledTriangleWebGL(
+          g,
+          x0,
+          y0,
+          x2,
+          y2,
+          x3,
+          y3,
+          clipBounds.minX,
+          clipBounds.maxX,
+          clipBounds.minY,
+          clipBounds.maxY,
+          color,
+          alpha,
+          styled,
+        )
+      ) {
+        drewAny = true;
+      }
+      return drewAny;
+    }
     if (!alreadyStyled) {
       g.fillStyle(color, alpha);
     }
-    fillQuadFast(g, x0, y0, x1, y1, x2, y2, x3, y3, clipBounds);
+    g.fillTriangle(x0, y0, x1, y1, x2, y2);
+    g.fillTriangle(x0, y0, x2, y2, x3, y3);
     return true;
   }
   if (clipBounds !== undefined) {
@@ -31943,11 +32013,14 @@ export class AshtideScene extends Phaser.Scene {
       const rb = ro + 1.6;
       const isKilnRamLod = asher.kind === 'kiln-ram';
       const isScorchHexerLod = asher.kind === 'scorch-hexer';
+      const hexerShieldedLod = isScorchHexerLod && Number.isFinite(asher.shield) && asher.shield > 0;
       let hexerChargeLod = 0;
       let hexerApproachLod = 0;
       let hexerPipY = 0;
       let hexerPipRx = 0;
       let hexerPipRy = 0;
+      let hexerPipBkRx = 0;
+      let hexerPipBkRy = 0;
       if (isScorchHexerLod) {
         hexerChargeLod = computeScorchHexerChargeRatio(asher, this.sim.world.defenseLineY);
         if (hexerChargeLod <= 0.01) {
@@ -31958,22 +32031,22 @@ export class AshtideScene extends Phaser.Scene {
           );
           if (rawHexerApproachLod > SCORCH_HEXER_APPROACH_MIN_RATIO) {
             hexerApproachLod = rawHexerApproachLod;
-            const approachPulseLod =
-              asherFlashIntensity > 0 && !this.isReducedMotionActive()
-                ? 0.5 +
-                  0.5 *
-                    Math.sin(
-                      (Number.isFinite(this.visualTimeMs) ? this.visualTimeMs : 0) *
-                        0.001 *
-                        Math.PI *
-                        2 *
-                        SCORCH_HEXER_APPROACH_PULSE_HZ,
-                    )
-                : 0;
-            const pipScaleLod = 1 + 0.06 * approachPulseLod * asherFlashIntensity;
-            hexerPipY = cy + r * (1.28 + 0.12 * (1 - hexerApproachLod));
-            hexerPipRx = Math.max(2.0, r * (0.14 + 0.08 * hexerApproachLod)) * pipScaleLod;
-            hexerPipRy = Math.max(2.6, r * (0.19 + 0.09 * hexerApproachLod)) * pipScaleLod;
+            const pipGeomLod = computeScorchHexerSightPipGeometry(
+              cy,
+              r,
+              hexerApproachLod,
+              asherFlashIntensity,
+              this.visualTimeMs,
+              this.isReducedMotionActive(),
+              hexerShieldedLod,
+              true,
+              HEXER_PIP_GEOM_SCRATCH,
+            );
+            hexerPipY = pipGeomLod.pipY;
+            hexerPipRx = pipGeomLod.pipRx;
+            hexerPipRy = pipGeomLod.pipRy;
+            hexerPipBkRx = pipGeomLod.bkRx;
+            hexerPipBkRy = pipGeomLod.bkRy;
           }
         }
       }
@@ -32062,9 +32135,9 @@ export class AshtideScene extends Phaser.Scene {
           HULL_VERTS_SCRATCH[8] = cx - rb * 0.96;
           HULL_VERTS_SCRATCH[9] = cy + rb * 0.14;
           if (isScorchHexerLod && hexerApproachLod > 0) {
-            // [Commit 35AY / R96-P1-3] Emit #8 hull Pass-0 backing AND approach sight-pip Pass-1
-            // 0x0d1015 @ 0.84 dark contour backing STRICTLY BEFORE hull stroke & fill so the bright
-            // prow stroke sits cleanly ON TOP of the sight-pip backing (0 duplicate & 0 orphan fillStyle).
+            // [Commit 35AY / R96-P1-3 + 35AZ-R3] Emit #8 hull Pass-0 backing; for UNSHIELDED #8 also emit
+            // forward sight-pip Pass-1 0x0d1015@0.84 dark contour STRICTLY BEFORE hull stroke & fill.
+            // Shielded E6 sits inside dark hullFill so its interior backing emits after hullFill before fg pip.
             const hullBackStyled = fillStyledConvexPolyFast(
               g,
               HULL_VERTS_SCRATCH,
@@ -32074,25 +32147,25 @@ export class AshtideScene extends Phaser.Scene {
               bodyClip,
               false,
             );
-            const bkRx = hexerPipRx + 1.6;
-            const bkRy = hexerPipRy + 1.6;
-            HEXER_PIP_VERTS_SCRATCH[0] = cx;
-            HEXER_PIP_VERTS_SCRATCH[1] = hexerPipY - bkRy;
-            HEXER_PIP_VERTS_SCRATCH[2] = cx + bkRx;
-            HEXER_PIP_VERTS_SCRATCH[3] = hexerPipY;
-            HEXER_PIP_VERTS_SCRATCH[4] = cx;
-            HEXER_PIP_VERTS_SCRATCH[5] = hexerPipY + bkRy;
-            HEXER_PIP_VERTS_SCRATCH[6] = cx - bkRx;
-            HEXER_PIP_VERTS_SCRATCH[7] = hexerPipY;
-            fillStyledConvexPolyFast(
-              g,
-              HEXER_PIP_VERTS_SCRATCH,
-              4,
-              0x0d1015,
-              0.84,
-              bodyClip,
-              hullBackStyled,
-            );
+            if (!hexerShieldedLod) {
+              HEXER_PIP_VERTS_SCRATCH[0] = cx;
+              HEXER_PIP_VERTS_SCRATCH[1] = hexerPipY - hexerPipBkRy;
+              HEXER_PIP_VERTS_SCRATCH[2] = cx + hexerPipBkRx;
+              HEXER_PIP_VERTS_SCRATCH[3] = hexerPipY;
+              HEXER_PIP_VERTS_SCRATCH[4] = cx;
+              HEXER_PIP_VERTS_SCRATCH[5] = hexerPipY + hexerPipBkRy;
+              HEXER_PIP_VERTS_SCRATCH[6] = cx - hexerPipBkRx;
+              HEXER_PIP_VERTS_SCRATCH[7] = hexerPipY;
+              fillStyledConvexPolyFast(
+                g,
+                HEXER_PIP_VERTS_SCRATCH,
+                4,
+                0x0d1015,
+                0.84,
+                bodyClip,
+                hullBackStyled,
+              );
+            }
           } else {
             if (asher.kind === 'flare-skitter') {
               g.fillStyle(0x1b1f27, 0.94);
@@ -32206,25 +32279,33 @@ export class AshtideScene extends Phaser.Scene {
           const ramBevelAlpha = ramEnraged
             ? clamp(0.92 + 0.08 * asherFlashIntensity, 0.92, 1)
             : clamp(0.9 + 0.08 * asherFlashIntensity, 0.9, 0.98);
-          // Blunt dark cast-iron prow bar (+1.6px past bevel bottom) + bevel edge
-          g.fillStyle(KILN_RAM_PROW_BACK_HEX, 0.96);
-          fillClippedRectFast(
-            g,
-            cx - r * 0.72 - 1.2,
-            cy + r * 0.72,
-            r * 1.44 + 2.4,
-            r * 0.16 + 4.0,
-            bodyClip,
-          );
-          g.fillStyle(ramBevelColor, ramBevelAlpha);
-          fillClippedRectFast(
-            g,
-            cx - r * 0.68,
-            cy + r * 0.88,
-            r * 1.36,
-            2.4,
-            bodyClip,
-          );
+          // Blunt dark cast-iron prow bar (+1.6px past bevel bottom) + bevel edge (AABB clip-guarded: 0 orphan fillStyle)
+          const prowBackX = cx - r * 0.72 - 1.2;
+          const prowBackY = cy + r * 0.72;
+          const prowBackW = r * 1.44 + 2.4;
+          const prowBackH = r * 0.16 + 4.0;
+          if (
+            prowBackX + prowBackW > bodyClip.minX &&
+            prowBackX < bodyClip.maxX &&
+            prowBackY + prowBackH > bodyClip.minY &&
+            prowBackY < bodyClip.maxY
+          ) {
+            g.fillStyle(KILN_RAM_PROW_BACK_HEX, 0.96);
+            fillClippedRectFast(g, prowBackX, prowBackY, prowBackW, prowBackH, bodyClip);
+          }
+          const prowBevelX = cx - r * 0.68;
+          const prowBevelY = cy + r * 0.88;
+          const prowBevelW = r * 1.36;
+          const prowBevelH = 2.4;
+          const prowBevelVisible =
+            prowBevelX + prowBevelW > bodyClip.minX &&
+            prowBevelX < bodyClip.maxX &&
+            prowBevelY + prowBevelH > bodyClip.minY &&
+            prowBevelY < bodyClip.maxY;
+          if (prowBevelVisible) {
+            g.fillStyle(ramBevelColor, ramBevelAlpha);
+            fillClippedRectFast(g, prowBevelX, prowBevelY, prowBevelW, prowBevelH, bodyClip);
+          }
           // Flash-modulated horizontal furnace grate bars (flares brighter incandescent orange-gold when enraged)
           const grateW = r * (ramEnraged ? 1.12 : 1.0);
           const grateH = Math.max(2.2, r * (ramEnraged ? 0.16 : 0.13));
@@ -32246,23 +32327,25 @@ export class AshtideScene extends Phaser.Scene {
           const grateAlpha = ramEnraged
             ? clamp(0.92 + 0.08 * asherFlashIntensity, 0.92, 1)
             : clamp(0.9 + 0.08 * asherFlashIntensity, 0.9, 0.98);
-          g.fillStyle(grateColor, grateAlpha);
-          fillClippedRectFast(
-            g,
-            cx - grateW * 0.5,
-            cy - r * 0.42,
-            grateW,
-            grateH,
-            bodyClip,
-          );
-          fillClippedRectFast(
-            g,
-            cx - grateW * 0.5,
-            cy - r * 0.12,
-            grateW,
-            grateH,
-            bodyClip,
-          );
+          const grateX = cx - grateW * 0.5;
+          const grateY0 = cy - r * 0.42;
+          const grateY1 = cy - r * 0.12;
+          if (
+            grateX + grateW > bodyClip.minX &&
+            grateX < bodyClip.maxX &&
+            ((grateY0 + grateH > bodyClip.minY && grateY0 < bodyClip.maxY) ||
+              (grateY1 + grateH > bodyClip.minY && grateY1 < bodyClip.maxY))
+          ) {
+            if (
+              !prowBevelVisible ||
+              grateColor !== ramBevelColor ||
+              grateAlpha !== ramBevelAlpha
+            ) {
+              g.fillStyle(grateColor, grateAlpha);
+            }
+            fillClippedRectFast(g, grateX, grateY0, grateW, grateH, bodyClip);
+            fillClippedRectFast(g, grateX, grateY1, grateW, grateH, bodyClip);
+          }
           if (ramEnraged) {
             const coreColor =
               asherFlashIntensity > 0
@@ -32274,23 +32357,19 @@ export class AshtideScene extends Phaser.Scene {
                 : KILN_RAM_GRATE_ENRAGED_CORE_STEADY_HEX;
             const coreW = grateW * 0.68;
             const coreH = Math.max(1.2, grateH * 0.48);
-            g.fillStyle(coreColor, grateAlpha);
-            fillClippedRectFast(
-              g,
-              cx - coreW * 0.5,
-              cy - r * 0.42 + (grateH - coreH) * 0.5,
-              coreW,
-              coreH,
-              bodyClip,
-            );
-            fillClippedRectFast(
-              g,
-              cx - coreW * 0.5,
-              cy - r * 0.12 + (grateH - coreH) * 0.5,
-              coreW,
-              coreH,
-              bodyClip,
-            );
+            const coreX = cx - coreW * 0.5;
+            const coreY0 = cy - r * 0.42 + (grateH - coreH) * 0.5;
+            const coreY1 = cy - r * 0.12 + (grateH - coreH) * 0.5;
+            if (
+              coreX + coreW > bodyClip.minX &&
+              coreX < bodyClip.maxX &&
+              ((coreY0 + coreH > bodyClip.minY && coreY0 < bodyClip.maxY) ||
+                (coreY1 + coreH > bodyClip.minY && coreY1 < bodyClip.maxY))
+            ) {
+              g.fillStyle(coreColor, grateAlpha);
+              fillClippedRectFast(g, coreX, coreY0, coreW, coreH, bodyClip);
+              fillClippedRectFast(g, coreX, coreY1, coreW, coreH, bodyClip);
+            }
           } else {
             const ramPreEnrage = computeKilnRamPreEnrageRatio(asher);
             if (ramPreEnrage > 0.01) {
@@ -32925,6 +33004,33 @@ export class AshtideScene extends Phaser.Scene {
               );
             }
             if (
+              hexerShieldedLod &&
+              cx + hexerPipBkRx > bodyClip.minX &&
+              cx - hexerPipBkRx < bodyClip.maxX &&
+              hexerPipY + hexerPipBkRy > bodyClip.minY &&
+              hexerPipY - hexerPipBkRy < bodyClip.maxY
+            ) {
+              // [Commit 35AZ-R3] Shielded E6 interior dorsal sight-pip dark backing strictly AFTER hullFill
+              // and immediately BEFORE foreground pip (visible dark contour, 0 orphan / 0 dup fillStyle).
+              HEXER_PIP_VERTS_SCRATCH[0] = cx;
+              HEXER_PIP_VERTS_SCRATCH[1] = hexerPipY - hexerPipBkRy;
+              HEXER_PIP_VERTS_SCRATCH[2] = cx + hexerPipBkRx;
+              HEXER_PIP_VERTS_SCRATCH[3] = hexerPipY;
+              HEXER_PIP_VERTS_SCRATCH[4] = cx;
+              HEXER_PIP_VERTS_SCRATCH[5] = hexerPipY + hexerPipBkRy;
+              HEXER_PIP_VERTS_SCRATCH[6] = cx - hexerPipBkRx;
+              HEXER_PIP_VERTS_SCRATCH[7] = hexerPipY;
+              fillStyledConvexPolyFast(
+                g,
+                HEXER_PIP_VERTS_SCRATCH,
+                4,
+                0x0d1015,
+                0.84,
+                bodyClip,
+                false,
+              );
+            }
+            if (
               cx + hexerPipRx > bodyClip.minX &&
               cx - hexerPipRx < bodyClip.maxX &&
               hexerPipY + hexerPipRy > bodyClip.minY &&
@@ -32958,8 +33064,17 @@ export class AshtideScene extends Phaser.Scene {
               );
             }
           } else {
-            g.fillStyle(lodAccentColor, 0.95);
-            fillClippedRectFast(g, cx - sacSize * 0.5, cy - r * 0.32, sacSize, sacSize, bodyClip);
+            const idleSacX = cx - sacSize * 0.5;
+            const idleSacY = cy - r * 0.32;
+            if (
+              idleSacX + sacSize > bodyClip.minX &&
+              idleSacX < bodyClip.maxX &&
+              idleSacY + sacSize > bodyClip.minY &&
+              idleSacY < bodyClip.maxY
+            ) {
+              g.fillStyle(lodAccentColor, 0.95);
+              fillClippedRectFast(g, idleSacX, idleSacY, sacSize, sacSize, bodyClip);
+            }
           }
         } else {
           const sacSize = Math.max(3, r * 0.34);
@@ -33172,13 +33287,10 @@ export class AshtideScene extends Phaser.Scene {
           const pipR = 2.0;
           const wingOffX = 4.2;
           const wingR = 1.25;
-          // Pass-1 dark contour backing (0x0d1015 @ 0.59) before colored triad pips (batched WebGL + lazy Canvas2D 0 phantom fillStyle)
+          // Pass-1 dark contour backing (0x0d1015 @ 0.59) before colored triad pips (lazy WebGL & Canvas2D: 0 orphan fillStyle)
           const pipBackR = pipR + 1.0;
           const wingBackR = wingR + 0.9;
-          let pipBackStyled = hasFastTri;
-          if (pipBackStyled) {
-            g.fillStyle(0x0d1015, 0.59);
-          }
+          let pipBackStyled = false;
           pipBackStyled =
             fillStyledQuadFast(
               g,
@@ -33226,10 +33338,7 @@ export class AshtideScene extends Phaser.Scene {
             overlayClip,
             pipBackStyled,
           );
-          let pipFgStyled = hasFastTri;
-          if (pipFgStyled) {
-            g.fillStyle(crestColor, crestAlpha);
-          }
+          let pipFgStyled = false;
           pipFgStyled =
             fillStyledQuadFast(
               g,
@@ -33282,10 +33391,7 @@ export class AshtideScene extends Phaser.Scene {
           const chevY = outerTopY - 5.5;
           const chevColor = bTone.memberRimColor;
           const chevAlpha = clamp(0.76 + (bTone.memberRimAlpha - 0.62) * 0.75, 0.76, 0.96);
-          let chevBackStyled = hasFastTri;
-          if (chevBackStyled) {
-            g.fillStyle(0x0d1015, 0.59);
-          }
+          let chevBackStyled = false;
           chevBackStyled =
             fillThickLineFast(
               g,
@@ -33311,10 +33417,7 @@ export class AshtideScene extends Phaser.Scene {
             overlayClip,
             chevBackStyled,
           );
-          let chevFgStyled = hasFastTri;
-          if (chevFgStyled) {
-            g.fillStyle(chevColor, chevAlpha);
-          }
+          let chevFgStyled = false;
           chevFgStyled =
             fillThickLineFast(
               g,
@@ -33351,18 +33454,12 @@ export class AshtideScene extends Phaser.Scene {
         const chevW = Math.max(3.2, r * 0.42);
         const apexY = cy - r - 5.55;
         const baseY = apexY + 1.55;
-        let lawBackStyled = hasFastTri;
-        if (lawBackStyled) {
-          g.fillStyle(0x0d1015, 0.59);
-        }
+        let lawBackStyled = false;
         lawBackStyled =
           fillThickLineFast(g, cx - chevW, baseY, cx, apexY, 3.2, 0x0d1015, 0.59, overlayClip, lawBackStyled) ||
           lawBackStyled;
         fillThickLineFast(g, cx, apexY, cx + chevW, baseY, 3.2, 0x0d1015, 0.59, overlayClip, lawBackStyled);
-        let lawFgStyled = hasFastTri;
-        if (lawFgStyled) {
-          g.fillStyle(lawColor, lawAlpha);
-        }
+        let lawFgStyled = false;
         lawFgStyled =
           fillThickLineFast(g, cx - chevW, baseY, cx, apexY, 1.6, lawColor, lawAlpha, overlayClip, lawFgStyled) ||
           lawFgStyled;
@@ -33438,17 +33535,13 @@ export class AshtideScene extends Phaser.Scene {
           false,
           swarmHasShield,
           this.barLayoutScratch,
-          swarmHasShield
-            ? computeAsherBelowBarOffset(
-                asher.kind,
-                r,
-                false,
-                true,
-                swarmIsHeavyFrontShield,
-              )
-            : isKilnRamLod
-              ? 10
-              : 8,
+          computeAsherBelowBarOffset(
+            asher.kind,
+            r,
+            false,
+            swarmHasShield,
+            swarmIsHeavyFrontShield,
+          ),
           barSafeTopY,
         );
         if (barLayout.visible) {
@@ -33825,11 +33918,8 @@ export class AshtideScene extends Phaser.Scene {
         }
       }
       const wakeBackAlpha = Math.min(0.88, Math.max(0.8, wakeAlpha * 0.92));
-      // Pass 1: 0x0d1015 dark contour backing behind both speed-wake chevrons (batched fillStyle: 4 -> 1; lazy Canvas2D 0 phantom fillStyle; WCAG >= 3.05:1 over #bc8025 & 2x Warder ON)
-      let wakeBackStyled = hasFastTri;
-      if (wakeBackStyled) {
-        g.fillStyle(0x0d1015, wakeBackAlpha);
-      }
+      // Pass 1: 0x0d1015 dark contour backing behind both speed-wake chevrons (lazy WebGL & Canvas2D: 0 orphan fillStyle; WCAG >= 3.05:1 over #bc8025 & 2x Warder ON)
+      let wakeBackStyled = false;
       for (let w = 0; w < 2; w += 1) {
         const wy = wakeBaseY - w * 9;
         const wScale = w === 0 ? 1 : 0.76;
@@ -33861,11 +33951,8 @@ export class AshtideScene extends Phaser.Scene {
             wakeBackStyled,
           ) || wakeBackStyled;
       }
-      // Pass 2: colored amber/gold speed-wake chevrons (batched fillStyle: 4 -> 1; lazy Canvas2D 0 phantom fillStyle)
-      let wakeFgStyled = hasFastTri;
-      if (wakeFgStyled) {
-        g.fillStyle(wakeColor, wakeAlpha);
-      }
+      // Pass 2: colored amber/gold speed-wake chevrons (lazy WebGL & Canvas2D: 0 orphan fillStyle)
+      let wakeFgStyled = false;
       for (let w = 0; w < 2; w += 1) {
         const wy = wakeBaseY - w * 9;
         const wScale = w === 0 ? 1 : 0.76;
@@ -42086,13 +42173,13 @@ export class AshtideScene extends Phaser.Scene {
     const barSafeTopY = isEnragedNonBoss
       ? Math.max(baseBarSafeTopY, overlayMinY + 16)
       : baseBarSafeTopY;
-    const belowOffsetPx = isSwarmLod
-      ? hasShield
-        ? computeAsherBelowBarOffset(a.kind, r, false, true, isHeavyFrontShield)
-        : a.kind === 'kiln-ram'
-          ? 10
-          : 8
-      : computeAsherBelowBarOffset(a.kind, r, isWarden, hasShield, isHeavyFrontShield);
+    const belowOffsetPx = computeAsherBelowBarOffset(
+      a.kind,
+      r,
+      isSwarmLod ? false : isWarden,
+      hasShield,
+      isHeavyFrontShield,
+    );
     const barLayout = computeAsherBarLayout(
       ry,
       r,
