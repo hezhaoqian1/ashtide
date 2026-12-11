@@ -198,6 +198,7 @@ import {
   SLAG_AEGIS_SHIELD_CRACK_RATIO,
   SLAG_AEGIS_SHIELD_CRACK_STEADY_HEX,
   isSlagAegisShieldCracking,
+  isKilnRamVisualEnraged,
 } from '../src/render/ashlingVisuals.ts';
 import {
   BULWARK_AURA_PULSE_HZ,
@@ -78911,6 +78912,834 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
       } finally {
         s.bossBarBoundsApplied = false;
         s.bossLawBadgeVisible = false;
+        s.prefersReducedMotion = false;
+        s.events.emit('shutdown');
+      }
+    });
+  });
+
+  describe('107. Commit 35BC-Audit19LodParityAndOrphanFillStyle — #12 kiln-ram enraged===undefined LOD parity & #11 cinder-brood zero clipped orphan/dup fillStyle', () => {
+    interface StyleEntry107 {
+      readonly order: number;
+      readonly color: number;
+      readonly alpha: number;
+      draws: number;
+    }
+    interface Tri107 {
+      readonly order: number;
+      readonly color: number;
+      readonly alpha: number;
+      readonly x0: number;
+      readonly y0: number;
+      readonly x1: number;
+      readonly y1: number;
+      readonly x2: number;
+      readonly y2: number;
+    }
+    interface Poly107 {
+      readonly order: number;
+      readonly color: number;
+      readonly alpha: number;
+      readonly pts: ReadonlyArray<readonly [number, number]>;
+    }
+    interface Rect107 {
+      readonly order: number;
+      readonly color: number;
+      readonly alpha: number;
+      readonly x: number;
+      readonly y: number;
+      readonly w: number;
+      readonly h: number;
+    }
+
+    class StyleOrderWebGL107 implements AshlingVisualGraphicsLike {
+      public color = 0;
+      public alpha = 1;
+      public seq = 0;
+      public strokePathCount = 0;
+      public readonly styles: StyleEntry107[] = [];
+      public readonly triangles: Tri107[] = [];
+      public readonly rects: Rect107[] = [];
+
+      public fillStyle(color: number, alpha = 1): this {
+        this.color = color;
+        this.alpha = alpha;
+        this.styles.push({ order: this.seq++, color, alpha, draws: 0 });
+        return this;
+      }
+      public lineStyle(): this {
+        return this;
+      }
+      public fillRect(x: number, y: number, w: number, h: number): this {
+        const cur = this.styles[this.styles.length - 1];
+        if (cur) cur.draws += 1;
+        this.rects.push({ order: this.seq++, color: this.color, alpha: this.alpha, x, y, w, h });
+        return this;
+      }
+      public strokeRect(): this {
+        return this;
+      }
+      public fillTriangle(
+        x0: number,
+        y0: number,
+        x1: number,
+        y1: number,
+        x2: number,
+        y2: number,
+      ): this {
+        const cur = this.styles[this.styles.length - 1];
+        if (cur) cur.draws += 1;
+        this.triangles.push({
+          order: this.seq++,
+          color: this.color,
+          alpha: this.alpha,
+          x0,
+          y0,
+          x1,
+          y1,
+          x2,
+          y2,
+        });
+        return this;
+      }
+      public beginPath(): this {
+        return this;
+      }
+      public moveTo(): this {
+        return this;
+      }
+      public lineTo(): this {
+        return this;
+      }
+      public closePath(): this {
+        return this;
+      }
+      public fillPath(): this {
+        const cur = this.styles[this.styles.length - 1];
+        if (cur) cur.draws += 1;
+        return this;
+      }
+      public strokePath(): this {
+        this.strokePathCount += 1;
+        return this;
+      }
+      public clear(): void {
+        this.color = 0;
+        this.alpha = 1;
+        this.seq = 0;
+        this.strokePathCount = 0;
+        this.styles.length = 0;
+        this.triangles.length = 0;
+        this.rects.length = 0;
+      }
+    }
+
+    class StyleOrderCanvas2D107 implements AshlingVisualGraphicsLike {
+      public color = 0;
+      public alpha = 1;
+      public seq = 0;
+      public strokePathCount = 0;
+      public readonly styles: StyleEntry107[] = [];
+      public readonly polys: Poly107[] = [];
+      public readonly rects: Rect107[] = [];
+      private currentPath: Array<readonly [number, number]> = [];
+
+      public fillStyle(color: number, alpha = 1): this {
+        this.color = color;
+        this.alpha = alpha;
+        this.styles.push({ order: this.seq++, color, alpha, draws: 0 });
+        return this;
+      }
+      public lineStyle(): this {
+        return this;
+      }
+      public fillRect(x: number, y: number, w: number, h: number): this {
+        const cur = this.styles[this.styles.length - 1];
+        if (cur) cur.draws += 1;
+        this.rects.push({ order: this.seq++, color: this.color, alpha: this.alpha, x, y, w, h });
+        return this;
+      }
+      public strokeRect(): this {
+        return this;
+      }
+      public beginPath(): this {
+        this.currentPath = [];
+        return this;
+      }
+      public moveTo(x: number, y: number): this {
+        this.currentPath.push([x, y]);
+        return this;
+      }
+      public lineTo(x: number, y: number): this {
+        this.currentPath.push([x, y]);
+        return this;
+      }
+      public closePath(): this {
+        return this;
+      }
+      public fillPath(): this {
+        const cur = this.styles[this.styles.length - 1];
+        if (cur) cur.draws += 1;
+        this.polys.push({
+          order: this.seq++,
+          color: this.color,
+          alpha: this.alpha,
+          pts: this.currentPath.slice(),
+        });
+        this.currentPath = [];
+        return this;
+      }
+      public strokePath(): this {
+        this.strokePathCount += 1;
+        return this;
+      }
+      public clear(): void {
+        this.color = 0;
+        this.alpha = 1;
+        this.seq = 0;
+        this.strokePathCount = 0;
+        this.styles.length = 0;
+        this.polys.length = 0;
+        this.rects.length = 0;
+        this.currentPath = [];
+      }
+    }
+
+    const ROAD_CLIP_107 = {
+      minX: ROAD_LEFT,
+      maxX: ROAD_RIGHT,
+      minY: TOP_ENGAGE_Y,
+      maxY: DEFENSE_LINE_Y,
+    } as const;
+
+    const findOrphanStyles107 = (styles: readonly StyleEntry107[]): StyleEntry107[] =>
+      styles.filter((st) => st.draws === 0);
+
+    const findConsecutiveDupStyles107 = (styles: readonly StyleEntry107[]): number[] => {
+      const dups: number[] = [];
+      for (let i = 1; i < styles.length; i += 1) {
+        const prev = styles[i - 1]!;
+        const cur = styles[i]!;
+        if (prev.color === cur.color && Math.abs(prev.alpha - cur.alpha) < 1e-9) {
+          dups.push(i);
+        }
+      }
+      return dups;
+    };
+
+    const makeKilnRam107 = (overrides: Partial<Asher> = {}): Asher => ({
+      id: 10701,
+      kind: 'kiln-ram',
+      name: '焦炉撞角',
+      archetype: 'crawler',
+      x: 270,
+      y: 360,
+      vx: 0,
+      vy: 30,
+      speed: 30,
+      radius: 18,
+      hp: 130,
+      maxHp: 260,
+      armor: 0,
+      shield: 0,
+      maxShield: 0,
+      hardness: 0.7,
+      contactDamage: 12,
+      reward: 30,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+      ...overrides,
+    });
+
+    const makeCinderBrood107 = (overrides: Partial<Asher> = {}): Asher => ({
+      id: 10702,
+      kind: 'cinder-brood',
+      name: '余烬母巢',
+      archetype: 'splitter',
+      x: 270,
+      y: 360,
+      vx: 0,
+      vy: 26,
+      speed: 26,
+      radius: 16,
+      hp: 165,
+      maxHp: 165,
+      armor: 0,
+      shield: 60,
+      maxShield: 60,
+      hardness: 0.55,
+      contactDamage: 8,
+      reward: 28,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+      ...overrides,
+    });
+
+    it('107.1 [Finding #2 · P2]: #12 kiln-ram enraged===undefined fallback parity across standard & swarm_lod (hp<=0.5*maxHp renders enraged; explicit enraged:false stays calm; hp>0.5*maxHp stays calm/pre-enrage)', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe & {
+        bossBarBoundsApplied: boolean;
+        bossLawBadgeVisible: boolean;
+        prefersReducedMotion: boolean;
+        activeLaw2TempoSurge: boolean;
+      };
+      try {
+        const wgl = new StyleOrderWebGL107();
+        const c2d = new StyleOrderCanvas2D107();
+        s.worldGfx = wgl as unknown as RecordingWebGLGraphics;
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        s.activeLaw2TempoSurge = false;
+        s.prefersReducedMotion = false;
+        s.visualTimeMs = 139;
+
+        for (const [fOn, fInt] of [
+          [false, 0],
+          [true, 1.0],
+        ] as const) {
+          s.accessibility = {
+            ...s.accessibility,
+            flashEnabled: fOn,
+            flashIntensity: fInt,
+            reducedMotion: false,
+          } as SceneProbe['accessibility'];
+
+          const expectedRimEnraged = fOn ? KILN_RAM_RIM_ENRAGED_FLASH_HEX : KILN_RAM_RIM_ENRAGED_STEADY_HEX;
+          const expectedRimCalm = fOn ? KILN_RAM_RIM_CALM_FLASH_HEX : KILN_RAM_RIM_CALM_STEADY_HEX;
+          const expectedBevelEnraged = fOn
+            ? KILN_RAM_PROW_BEVEL_ENRAGED_FLASH_HEX
+            : KILN_RAM_PROW_BEVEL_ENRAGED_STEADY_HEX;
+          const expectedBevelCalm = fOn
+            ? KILN_RAM_PROW_BEVEL_CALM_FLASH_HEX
+            : KILN_RAM_PROW_BEVEL_CALM_STEADY_HEX;
+          const expectedCoreEnraged = fOn
+            ? KILN_RAM_GRATE_ENRAGED_CORE_FLASH_HEX
+            : KILN_RAM_GRATE_ENRAGED_CORE_STEADY_HEX;
+          const expectedEyeEnraged = fOn ? KILN_RAM_EYE_ENRAGED_FLASH_HEX : KILN_RAM_EYE_ENRAGED_STEADY_HEX;
+          const expectedEyeCalm = fOn ? KILN_RAM_EYE_CALM_FLASH_HEX : KILN_RAM_EYE_CALM_STEADY_HEX;
+
+          // A. Reference enraged:true vs enraged:undefined at hp <= 0.5*maxHp in swarm_lod (100% bit-identical!)
+          const ramExplicitEnraged = makeKilnRam107({ hp: 130, maxHp: 260, enraged: true });
+          const ramUndefined50 = makeKilnRam107({ hp: 130, maxHp: 260, enraged: undefined });
+          const ramUndefinedLow = makeKilnRam107({ hp: 80, maxHp: 260, enraged: undefined });
+
+          wgl.clear();
+          s.drawAsher(wgl as unknown as RecordingWebGLGraphics, ramExplicitEnraged, 270, 360, 150, 'swarm_lod');
+          const lodEnragedRefTris = wgl.triangles.slice();
+          const lodEnragedRefRects = wgl.rects.slice();
+          expect(lodEnragedRefTris.some((t) => t.color === KILN_RAM_HULL_ENRAGED_HEX)).toBe(true);
+          expect(lodEnragedRefTris.some((t) => t.color === expectedRimEnraged)).toBe(true);
+          expect(
+            lodEnragedRefRects.filter((rc) => rc.color === expectedCoreEnraged && rc.y < 360),
+          ).toHaveLength(2);
+          expect(
+            lodEnragedRefRects.filter(
+              (rc) => rc.color === expectedEyeEnraged && Math.abs(rc.y - (360 + 18 * 0.2)) < 0.5,
+            ),
+          ).toHaveLength(2);
+          expect(
+            lodEnragedRefRects.some(
+              (rc) => rc.color === expectedBevelEnraged && Math.abs(rc.y - (360 + 18 * 0.88)) < 0.5,
+            ),
+          ).toBe(true);
+
+          for (const [label, snap, refEnraged] of [
+            ['undefined@50%', ramUndefined50, ramExplicitEnraged],
+            ['undefined@31%', ramUndefinedLow, makeKilnRam107({ hp: 80, maxHp: 260, enraged: true })],
+          ] as const) {
+            wgl.clear();
+            s.drawAsher(wgl as unknown as RecordingWebGLGraphics, refEnraged, 270, 360, 150, 'swarm_lod');
+            const refTris = wgl.triangles.slice();
+            const refRects = wgl.rects.slice();
+
+            wgl.clear();
+            s.drawAsher(wgl as unknown as RecordingWebGLGraphics, snap, 270, 360, 150, 'swarm_lod');
+            expect(wgl.triangles, `swarm_lod ${label} f=${fInt} tris match enraged:true`).toEqual(refTris);
+            expect(wgl.rects, `swarm_lod ${label} f=${fInt} rects match enraged:true`).toEqual(refRects);
+
+            // Standard full-detail also renders enraged hull fill, rim, bevel, 3 core bars (6 tris), and eyes
+            wgl.clear();
+            s.drawAsher(wgl as unknown as RecordingWebGLGraphics, snap, 270, 360, 10, 'standard');
+            expect(wgl.triangles.some((t) => t.color === KILN_RAM_HULL_ENRAGED_HEX), `standard ${label} hullFill enraged`).toBe(true);
+            expect(wgl.triangles.some((t) => t.color === expectedRimEnraged), `standard ${label} hullStroke enraged`).toBe(true);
+            expect(wgl.triangles.some((t) => t.color === expectedBevelEnraged), `standard ${label} prowBevel enraged`).toBe(true);
+            expect(
+              wgl.triangles.filter(
+                (t) =>
+                  t.color === expectedCoreEnraged &&
+                  Math.min(t.y0, t.y1, t.y2) > 360 - 18 * 0.55 &&
+                  Math.max(t.y0, t.y1, t.y2) < 360 + 18 * 0.6,
+              ),
+              `standard ${label} 6 core grate tris`,
+            ).toHaveLength(6);
+            expect(
+              wgl.rects.filter((rc) => rc.color === expectedEyeEnraged && rc.y >= 360 - 18),
+              `standard ${label} 2 enraged eyes`,
+            ).toHaveLength(2);
+
+            // Canvas2D swarm_lod parity
+            c2d.clear();
+            s.drawAsher(c2d as unknown as RecordingWebGLGraphics, snap, 270, 360, 150, 'swarm_lod');
+            expect(c2d.polys.some((p) => p.color === KILN_RAM_HULL_ENRAGED_HEX), `C2D swarm_lod ${label} hullFill enraged`).toBe(true);
+            expect(c2d.polys.some((p) => p.color === expectedRimEnraged), `C2D swarm_lod ${label} hullStroke enraged`).toBe(true);
+            expect(
+              c2d.rects.filter((rc) => rc.color === expectedCoreEnraged && rc.y < 360),
+              `C2D swarm_lod ${label} 2 core bars`,
+            ).toHaveLength(2);
+          }
+
+          // B. Explicit enraged:false at hp <= 0.5*maxHp stays strictly calm in BOTH standard & swarm_lod
+          const ramCalmFull = makeKilnRam107({ hp: 260, maxHp: 260, enraged: false });
+          const ramExplicitFalse50 = makeKilnRam107({ hp: 130, maxHp: 260, enraged: false });
+          const ramUndefinedFull = makeKilnRam107({ hp: 260, maxHp: 260, enraged: undefined });
+
+          for (const lod of ['swarm_lod', 'standard'] as const) {
+            const activeCount = lod === 'swarm_lod' ? 150 : 10;
+            wgl.clear();
+            s.drawAsher(wgl as unknown as RecordingWebGLGraphics, ramCalmFull, 270, 360, activeCount, lod);
+            const calmTris = wgl.triangles.slice();
+            const calmBodyRects = wgl.rects.filter((rc) => rc.y >= 360 - 18);
+            expect(calmTris.some((t) => t.color === KILN_RAM_HULL_CALM_HEX)).toBe(true);
+            expect(calmTris.some((t) => t.color === expectedRimCalm)).toBe(true);
+            expect(calmTris.some((t) => t.color === KILN_RAM_HULL_ENRAGED_HEX)).toBe(false);
+
+            for (const [label, snap] of [
+              ['explicit enraged:false @ 50%', ramExplicitFalse50],
+              ['undefined @ 100%', ramUndefinedFull],
+            ] as const) {
+              wgl.clear();
+              s.drawAsher(wgl as unknown as RecordingWebGLGraphics, snap, 270, 360, activeCount, lod);
+              expect(wgl.triangles, `${lod} ${label} f=${fInt} stays calm tris`).toEqual(calmTris);
+              expect(
+                wgl.rects.filter((rc) => rc.y >= 360 - 18),
+                `${lod} ${label} f=${fInt} stays calm body rects`,
+              ).toEqual(calmBodyRects);
+              expect(wgl.rects.some((rc) => rc.color === expectedEyeCalm)).toBe(true);
+              if (lod === 'swarm_lod') {
+                expect(wgl.rects.some((rc) => rc.color === expectedBevelCalm)).toBe(true);
+                expect(
+                  wgl.rects.filter((rc) => rc.color === expectedCoreEnraged && rc.y < 360),
+                ).toHaveLength(0);
+              }
+            }
+          }
+
+          // C. hp > 0.5*maxHp in pre-enrage band (57.7%) with enraged:undefined matches enraged:false (pre-enrage, NOT enraged!)
+          const ramPreExplicitFalse = makeKilnRam107({ hp: 150, maxHp: 260, enraged: false });
+          const ramPreUndefined = makeKilnRam107({ hp: 150, maxHp: 260, enraged: undefined });
+          for (const lod of ['swarm_lod', 'standard'] as const) {
+            const activeCount = lod === 'swarm_lod' ? 150 : 10;
+            wgl.clear();
+            s.drawAsher(wgl as unknown as RecordingWebGLGraphics, ramPreExplicitFalse, 270, 360, activeCount, lod);
+            const preRefTris = wgl.triangles.slice();
+            const preRefRects = wgl.rects.slice();
+
+            wgl.clear();
+            s.drawAsher(wgl as unknown as RecordingWebGLGraphics, ramPreUndefined, 270, 360, activeCount, lod);
+            expect(wgl.triangles, `${lod} pre-enrage undefined matches enraged:false tris`).toEqual(preRefTris);
+            expect(wgl.rects, `${lod} pre-enrage undefined matches enraged:false rects`).toEqual(preRefRects);
+            expect(wgl.triangles.some((t) => t.color === KILN_RAM_HULL_CALM_HEX)).toBe(true);
+            expect(wgl.triangles.some((t) => t.color === KILN_RAM_HULL_ENRAGED_HEX)).toBe(false);
+          }
+
+          // D. Non-kiln-ram species with enraged:undefined & hp <= 50% does NOT spuriously flip to enraged in swarm_lod
+          const crawlerLow = makeKilnRam107({
+            id: 10703,
+            kind: 'ash-crawler',
+            name: '灰烬爬行者',
+            archetype: 'crawler',
+            hp: 10,
+            maxHp: 100,
+            enraged: undefined,
+          });
+          const crawlerLowFalse = { ...crawlerLow, enraged: false };
+          wgl.clear();
+          s.drawAsher(wgl as unknown as RecordingWebGLGraphics, crawlerLowFalse, 270, 360, 150, 'swarm_lod');
+          const crawlerRefTris = wgl.triangles.slice();
+          const crawlerRefRects = wgl.rects.slice();
+          wgl.clear();
+          s.drawAsher(wgl as unknown as RecordingWebGLGraphics, crawlerLow, 270, 360, 150, 'swarm_lod');
+          expect(wgl.triangles).toEqual(crawlerRefTris);
+          expect(wgl.rects).toEqual(crawlerRefRects);
+        }
+      } finally {
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        s.activeLaw2TempoSurge = false;
+        s.prefersReducedMotion = false;
+        s.events.emit('shutdown');
+      }
+
+      expect(isKilnRamVisualEnraged({ kind: 'kiln-ram', enraged: true, hp: 260, maxHp: 260 })).toBe(true);
+      expect(isKilnRamVisualEnraged({ kind: 'kiln-ram', enraged: undefined, hp: 130, maxHp: 260 })).toBe(true);
+      expect(isKilnRamVisualEnraged({ kind: 'kiln-ram', enraged: undefined, hp: 80, maxHp: 260 })).toBe(true);
+      expect(isKilnRamVisualEnraged({ kind: 'kiln-ram', enraged: undefined, hp: 0, maxHp: 260 })).toBe(true);
+      expect(isKilnRamVisualEnraged({ kind: 'kiln-ram', enraged: false, hp: 130, maxHp: 260 })).toBe(false);
+      expect(isKilnRamVisualEnraged({ kind: 'kiln-ram', enraged: false, hp: 10, maxHp: 260 })).toBe(false);
+      expect(isKilnRamVisualEnraged({ kind: 'kiln-ram', enraged: undefined, hp: 130.01, maxHp: 260 })).toBe(false);
+      expect(isKilnRamVisualEnraged({ kind: 'kiln-ram', enraged: undefined, hp: 260, maxHp: 260 })).toBe(false);
+      expect(isKilnRamVisualEnraged({ kind: 'kiln-ram', enraged: undefined })).toBe(false);
+      expect(isKilnRamVisualEnraged({ kind: 'kiln-ram', enraged: undefined, hp: 50, maxHp: 0 })).toBe(false);
+      expect(isKilnRamVisualEnraged({ kind: 'kiln-ram', enraged: undefined, hp: 50, maxHp: -10 })).toBe(false);
+      expect(isKilnRamVisualEnraged({ kind: 'kiln-ram', enraged: undefined, hp: Number.NaN, maxHp: 260 })).toBe(false);
+      expect(isKilnRamVisualEnraged({ kind: 'kiln-ram', enraged: undefined, hp: 50, maxHp: Number.NaN })).toBe(false);
+      expect(isKilnRamVisualEnraged({ kind: 'cinder-brood', enraged: true, hp: 10, maxHp: 100 })).toBe(false);
+      expect(isKilnRamVisualEnraged({ kind: 'ash-crawler', enraged: undefined, hp: 10, maxHp: 100 })).toBe(false);
+    });
+
+    it('107.2 [R108 + Finding #3 · P2]: #11 cinder-brood full-detail drawCinderBroodDetailOverlay AND swarm_lod emit 0 orphan fillStyle, 0 consecutive dup fillStyle, 0 strokePath across sweeping partial clipBounds (top/bottom/left/right/corner-graze/U-hollow) on WebGL & Canvas2D with 100% unclipped baseline parity', () => {
+      const wgl = new StyleOrderWebGL107();
+      const c2d = new StyleOrderCanvas2D107();
+
+      const fullStates = [
+        ['shielded', { kind: 'cinder-brood', shield: 60, maxShield: 60, hp: 165, maxHp: 165 }],
+        ['broken-calm', { kind: 'cinder-brood', shield: 0, maxShield: 60, hp: 165, maxHp: 165 }],
+        ['broken-imminent', { kind: 'cinder-brood', shield: 0, maxShield: 60, hp: 74, maxHp: 165 }],
+      ] as const;
+
+      // Part A: Full-detail drawCinderBroodDetailOverlay
+      // A1. Unclipped baseline parity (ROAD_CLIP_107 & undefined clipBounds) on WebGL & Canvas2D
+      const cx = 270;
+      const cy = 360;
+      const r = 16;
+      for (const [sLabel, snap] of fullStates) {
+        for (const pods of [2, 3] as const) {
+          const expectedTris =
+            sLabel === 'shielded'
+              ? pods === 3
+                ? 32
+                : 28
+              : sLabel === 'broken-calm'
+                ? pods === 3
+                  ? 20
+                  : 16
+                : pods === 3
+                  ? 28
+                  : 24;
+          for (const [fOn, fInt] of [
+            [false, 0],
+            [true, 0.5],
+            [true, 1.0],
+          ] as const) {
+            wgl.clear();
+            drawCinderBroodDetailOverlay(wgl, snap, cx, cy, r, 0, pods, fOn, fInt, 156, ROAD_CLIP_107, false);
+            expect(wgl.strokePathCount, `Full WGL ${sLabel} p=${pods} f=${fInt}: 0 strokePath`).toBe(0);
+            expect(wgl.triangles, `Full WGL ${sLabel} p=${pods} f=${fInt}: exact tris`).toHaveLength(expectedTris);
+            expect(wgl.rects, `Full WGL ${sLabel} p=${pods} f=${fInt}: 3 rects`).toHaveLength(3);
+            expect(findOrphanStyles107(wgl.styles), `Full WGL ${sLabel} p=${pods} f=${fInt}: 0 orphan`).toEqual([]);
+            expect(findConsecutiveDupStyles107(wgl.styles), `Full WGL ${sLabel} p=${pods} f=${fInt}: 0 dup`).toEqual([]);
+            const clipTris = wgl.triangles.slice();
+            const clipRects = wgl.rects.slice();
+
+            // Unclipped (clipBounds=undefined) must match mid-road ROAD_CLIP_107 triangles & rects
+            wgl.clear();
+            drawCinderBroodDetailOverlay(wgl, snap, cx, cy, r, 0, pods, fOn, fInt, 156, undefined, false);
+            expect(wgl.strokePathCount).toBe(0);
+            expect(wgl.triangles, `Full WGL unclipped===midClip ${sLabel} p=${pods} f=${fInt}`).toEqual(clipTris);
+            expect(wgl.rects).toHaveLength(clipRects.length);
+            for (let ri = 0; ri < clipRects.length; ri += 1) {
+              expect(wgl.rects[ri]!.order).toBe(clipRects[ri]!.order);
+              expect(wgl.rects[ri]!.color).toBe(clipRects[ri]!.color);
+              expect(wgl.rects[ri]!.alpha).toBe(clipRects[ri]!.alpha);
+              expect(wgl.rects[ri]!.x).toBeCloseTo(clipRects[ri]!.x, 9);
+              expect(wgl.rects[ri]!.y).toBeCloseTo(clipRects[ri]!.y, 9);
+              expect(wgl.rects[ri]!.w).toBeCloseTo(clipRects[ri]!.w, 9);
+              expect(wgl.rects[ri]!.h).toBeCloseTo(clipRects[ri]!.h, 9);
+            }
+            expect(findOrphanStyles107(wgl.styles)).toEqual([]);
+            expect(findConsecutiveDupStyles107(wgl.styles)).toEqual([]);
+
+            // Canvas2D both clipped and unclipped: 0 strokePath, 0 orphan, 0 dup
+            for (const cb of [ROAD_CLIP_107, undefined] as const) {
+              c2d.clear();
+              drawCinderBroodDetailOverlay(c2d, snap, cx, cy, r, 0, pods, fOn, fInt, 156, cb, false);
+              expect(c2d.strokePathCount, `Full C2D ${sLabel} p=${pods} f=${fInt} cb=${cb ? 'clip' : 'undef'}: 0 strokePath`).toBe(0);
+              expect(c2d.rects).toHaveLength(3);
+              expect(findOrphanStyles107(c2d.styles), `Full C2D ${sLabel} p=${pods} f=${fInt}: 0 orphan`).toEqual([]);
+              expect(findConsecutiveDupStyles107(c2d.styles), `Full C2D ${sLabel} p=${pods} f=${fInt}: 0 dup`).toEqual([]);
+            }
+          }
+        }
+      }
+
+      // A2. Sweeping partial clipBounds (top/bottom/left/right sweeps + diagonal corner-graze + prow U-hollow + eye gap)
+      const fullClipCases: Array<readonly [string, { minX: number; maxX: number; minY: number; maxY: number }]> = [];
+      for (let dy = -24; dy <= 24; dy += 4) {
+        fullClipCases.push([`top minY=${cy + dy}`, { minX: ROAD_LEFT, maxX: ROAD_RIGHT, minY: cy + dy, maxY: DEFENSE_LINE_Y }]);
+        fullClipCases.push([`bottom maxY=${cy + dy}`, { minX: ROAD_LEFT, maxX: ROAD_RIGHT, minY: TOP_ENGAGE_Y, maxY: cy + dy }]);
+      }
+      for (let dx = -24; dx <= 24; dx += 4) {
+        fullClipCases.push([`left minX=${cx + dx}`, { minX: cx + dx, maxX: ROAD_RIGHT, minY: TOP_ENGAGE_Y, maxY: DEFENSE_LINE_Y }]);
+        fullClipCases.push([`right maxX=${cx + dx}`, { minX: ROAD_LEFT, maxX: cx + dx, minY: TOP_ENGAGE_Y, maxY: DEFENSE_LINE_Y }]);
+      }
+      // Targeted geometric corner-graze & hollow traps
+      fullClipCases.push(
+        // Diagonal rupture fissure empty top-right AABB corner (left fissure runs from (cx-6.4, cy-3.84) to (cx, cy+3.52))
+        ['rupture diagonal corner-graze', { minX: cx - 1.2, maxX: cx - 0.1, minY: cy - 3.6, maxY: cy - 2.4 }],
+        // Left pod rotated diamond empty corner (leftPodX = cx - 8.64, leftPodY = cy - 2.24, podR ~ 4.3..5.3)
+        ['pod diamond corner-graze', { minX: cx - 5.2, maxX: cx - 3.9, minY: cy + 1.1, maxY: cy + 2.4 }],
+        // Curved prow U-hollow (inside prow AABB minLocalY = cy + 0.42*r - 5.8*1.5, but well above prow strip at cy + 1.04*r)
+        ['prow U-hollow interior', { minX: cx - 2, maxX: cx + 2, minY: cy + r * 0.45, maxY: cy + r * 0.72 }],
+        // Narrow vertical strip strictly between the twin eyes (eyes at cx +/- 0.34r = +/- 5.44, halfW = 1.76 -> gap [-3.68, +3.68])
+        ['narrow gap between twin eyes', { minX: cx - 1.0, maxX: cx + 1.0, minY: cy + r * 0.35, maxY: cy + r * 0.58 }],
+        // Corner graze inside entry AABB (maxReach = r*1.35 + 7 = 28.6) outside every primitive
+        ['entry AABB empty corner', { minX: cx + r * 1.15, maxX: cx + r * 1.32, minY: cy - r * 1.32, maxY: cy - r * 0.9 }],
+        // Boss HUD 110 / Law badge 131 / TOP_ENGAGE_Y / DEFENSE_LINE_Y clips
+        ['top-engage 74 straddle', { minX: ROAD_LEFT, maxX: ROAD_RIGHT, minY: 74, maxY: DEFENSE_LINE_Y }],
+        ['boss-hud 110 straddle', { minX: ROAD_LEFT, maxX: ROAD_RIGHT, minY: 110, maxY: DEFENSE_LINE_Y }],
+        ['law-badge 131 straddle', { minX: ROAD_LEFT, maxX: ROAD_RIGHT, minY: 131, maxY: DEFENSE_LINE_Y }],
+      );
+
+      for (const [sLabel, snap] of fullStates) {
+        for (const pods of [2, 3] as const) {
+          for (const [fOn, fInt] of [
+            [false, 0],
+            [true, 1.0],
+          ] as const) {
+            for (const [cLabel, clip] of fullClipCases) {
+              const drawY =
+                cLabel === 'top-engage 74 straddle'
+                  ? 74 - 2
+                  : cLabel === 'boss-hud 110 straddle'
+                    ? 110 - 2
+                    : cLabel === 'law-badge 131 straddle'
+                      ? 131 - 2
+                      : cy;
+
+              wgl.clear();
+              drawCinderBroodDetailOverlay(wgl, snap, cx, drawY, r, 0, pods, fOn, fInt, 156, clip, false);
+              expect(wgl.strokePathCount, `Full WGL ${sLabel} p=${pods} f=${fInt} ${cLabel}: 0 strokePath`).toBe(0);
+              expect(findOrphanStyles107(wgl.styles), `Full WGL ${sLabel} p=${pods} f=${fInt} ${cLabel}: 0 orphan`).toEqual([]);
+              expect(findConsecutiveDupStyles107(wgl.styles), `Full WGL ${sLabel} p=${pods} f=${fInt} ${cLabel}: 0 dup`).toEqual([]);
+              for (const t of wgl.triangles) {
+                for (const vx of [t.x0, t.x1, t.x2]) {
+                  expect(vx).toBeGreaterThanOrEqual(clip.minX - 1e-6);
+                  expect(vx).toBeLessThanOrEqual(clip.maxX + 1e-6);
+                }
+                for (const vy of [t.y0, t.y1, t.y2]) {
+                  expect(vy).toBeGreaterThanOrEqual(clip.minY - 1e-6);
+                  expect(vy).toBeLessThanOrEqual(clip.maxY + 1e-6);
+                }
+              }
+              for (const rc of wgl.rects) {
+                expect(rc.x).toBeGreaterThanOrEqual(clip.minX - 1e-6);
+                expect(rc.x + rc.w).toBeLessThanOrEqual(clip.maxX + 1e-6);
+                expect(rc.y).toBeGreaterThanOrEqual(clip.minY - 1e-6);
+                expect(rc.y + rc.h).toBeLessThanOrEqual(clip.maxY + 1e-6);
+              }
+
+              c2d.clear();
+              drawCinderBroodDetailOverlay(c2d, snap, cx, drawY, r, 0, pods, fOn, fInt, 156, clip, false);
+              expect(c2d.strokePathCount, `Full C2D ${sLabel} p=${pods} f=${fInt} ${cLabel}: 0 strokePath`).toBe(0);
+              expect(findOrphanStyles107(c2d.styles), `Full C2D ${sLabel} p=${pods} f=${fInt} ${cLabel}: 0 orphan`).toEqual([]);
+              expect(findConsecutiveDupStyles107(c2d.styles), `Full C2D ${sLabel} p=${pods} f=${fInt} ${cLabel}: 0 dup`).toEqual([]);
+              for (const p of c2d.polys) {
+                for (const [vx, vy] of p.pts) {
+                  expect(vx).toBeGreaterThanOrEqual(clip.minX - 1e-6);
+                  expect(vx).toBeLessThanOrEqual(clip.maxX + 1e-6);
+                  expect(vy).toBeGreaterThanOrEqual(clip.minY - 1e-6);
+                  expect(vy).toBeLessThanOrEqual(clip.maxY + 1e-6);
+                }
+              }
+              for (const rc of c2d.rects) {
+                expect(rc.x).toBeGreaterThanOrEqual(clip.minX - 1e-6);
+                expect(rc.x + rc.w).toBeLessThanOrEqual(clip.maxX + 1e-6);
+                expect(rc.y).toBeGreaterThanOrEqual(clip.minY - 1e-6);
+                expect(rc.y + rc.h).toBeLessThanOrEqual(clip.maxY + 1e-6);
+              }
+            }
+          }
+        }
+      }
+
+      // Part B: AshtideScene swarm_lod #11 cinder-brood (shielded, broken calm, broken imminent-rupture)
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe & {
+        bossBarBoundsApplied: boolean;
+        bossLawBadgeVisible: boolean;
+        prefersReducedMotion: boolean;
+        activeLaw2TempoSurge: boolean;
+      };
+      try {
+        s.worldGfx = wgl as unknown as RecordingWebGLGraphics;
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        s.activeLaw2TempoSurge = false;
+        s.prefersReducedMotion = false;
+        s.visualTimeMs = 156;
+
+        const lodStates = [
+          ['shielded', makeCinderBrood107({ shield: 60, maxShield: 60, hp: 165, maxHp: 165 })],
+          ['broken-calm', makeCinderBrood107({ shield: 0, maxShield: 60, hp: 165, maxHp: 165 })],
+          ['broken-imminent', makeCinderBrood107({ shield: 0, maxShield: 60, hp: 74, maxHp: 165 })],
+        ] as const;
+
+        // Track every fillStyle color emitted by the isCinderBroodLod block (plus 0x0d1015@0.86 Pass-1 backing)
+        const isBroodDetailStyle = (st: StyleEntry107): boolean =>
+          st.color === CINDER_BROOD_SHIELD_BACK_HEX ||
+          st.color === CINDER_BROOD_SHIELD_STEADY_HEX ||
+          st.color === CINDER_BROOD_SHIELD_FLASH_HEX ||
+          st.color === CINDER_BROOD_POD_BROKEN_STEADY_HEX ||
+          st.color === CINDER_BROOD_POD_BROKEN_FLASH_HEX ||
+          st.color === CINDER_BROOD_POD_CORE_STEADY_HEX ||
+          st.color === CINDER_BROOD_POD_CORE_FLASH_HEX ||
+          st.color === 0xf59e0b ||
+          st.color === 0xfef08a ||
+          (st.color === 0x0d1015 && Math.abs(st.alpha - 0.86) < 1e-6);
+
+        // B1. Unclipped mid-road baseline parity for all 3 swarm_lod states
+        for (const [sLabel, unit] of lodStates) {
+          for (const [fOn, fInt] of [
+            [false, 0],
+            [true, 1.0],
+          ] as const) {
+            s.accessibility = {
+              ...s.accessibility,
+              flashEnabled: fOn,
+              flashIntensity: fInt,
+              reducedMotion: false,
+            } as SceneProbe['accessibility'];
+
+            wgl.clear();
+            s.drawAsher(wgl as unknown as RecordingWebGLGraphics, unit, 270, 360, 150, 'swarm_lod');
+            expect(wgl.strokePathCount, `LOD WGL mid ${sLabel} f=${fInt}: 0 strokePath`).toBe(0);
+            expect(findOrphanStyles107(wgl.styles), `LOD WGL mid ${sLabel} f=${fInt}: 0 orphan`).toEqual([]);
+            expect(findConsecutiveDupStyles107(wgl.styles), `LOD WGL mid ${sLabel} f=${fInt}: 0 dup`).toEqual([]);
+            const bodyRects = wgl.rects.filter((rc) => rc.y >= 360 - 16);
+            if (sLabel === 'shielded') {
+              expect(wgl.triangles).toHaveLength(9);
+              expect(bodyRects).toHaveLength(6);
+            } else if (sLabel === 'broken-calm') {
+              expect(wgl.triangles).toHaveLength(13);
+              expect(bodyRects).toHaveLength(3);
+            } else {
+              expect(wgl.triangles).toHaveLength(23);
+              expect(bodyRects).toHaveLength(3);
+              // Pass-1 backing (0x0d1015@0.86) strictly precedes Pass-2 foregrounds
+              const backOrders = wgl.triangles
+                .filter((t) => t.color === 0x0d1015 && Math.abs(t.alpha - 0.86) < 1e-6)
+                .map((t) => t.order);
+              const fgOrders = wgl.triangles
+                .filter((t) => t.color === 0xf59e0b || t.color === 0xfef08a || t.color === CINDER_BROOD_POD_BROKEN_STEADY_HEX || t.color === CINDER_BROOD_POD_BROKEN_FLASH_HEX)
+                .map((t) => t.order);
+              expect(backOrders).toHaveLength(6);
+              expect(fgOrders).toHaveLength(8);
+              expect(Math.max(...backOrders)).toBeLessThan(Math.min(...fgOrders));
+            }
+
+            c2d.clear();
+            s.drawAsher(c2d as unknown as RecordingWebGLGraphics, unit, 270, 360, 150, 'swarm_lod');
+            expect(c2d.strokePathCount, `LOD C2D mid ${sLabel} f=${fInt}: 0 strokePath`).toBe(0);
+            expect(findOrphanStyles107(c2d.styles), `LOD C2D mid ${sLabel} f=${fInt}: 0 orphan`).toEqual([]);
+            expect(findConsecutiveDupStyles107(c2d.styles), `LOD C2D mid ${sLabel} f=${fInt}: 0 dup`).toEqual([]);
+          }
+        }
+
+        // B2. Sweeping partial-clip placements across ROAD_LEFT, ROAD_RIGHT, TOP_ENGAGE_Y (74),
+        //     Boss HUD (110), Law Badge (131), DEFENSE_LINE_Y (820), and diagonal corner-grazes
+        const lodClipPlacements: Array<readonly [string, number, number, number, boolean, boolean]> = [
+          // Top edge sweep across TOP_ENGAGE_Y (74)
+          ...[-18, -14, -10, -6, -3, 0, 3, 6, 10, 14].map(
+            (dy) => [`top-74 dy=${dy}`, 270, TOP_ENGAGE_Y + dy, TOP_ENGAGE_Y, false, false] as const,
+          ),
+          // Boss HUD 110 & Law Badge 131 top clips
+          ['boss-110 shielded/pod clip', 270, 110 - 6, 110, true, false],
+          ['boss-110 bottom-only', 270, 110 - 12, 110, true, false],
+          ['law-131 shielded/pod clip', 270, 131 - 6, 131, true, true],
+          ['law-131 bottom-only', 270, 131 - 12, 131, true, true],
+          // Bottom edge sweep across DEFENSE_LINE_Y (820)
+          ...[-16, -12, -8, -4, 0, 4, 8, 12, 16].map(
+            (dy) => [`bot-820 dy=${dy}`, 270, DEFENSE_LINE_Y + dy, TOP_ENGAGE_Y, false, false] as const,
+          ),
+          // Left & right border sweeps
+          ...[-14, -10, -6, -3, 0, 4].map(
+            (dx) => [`left dx=${dx}`, ROAD_LEFT + dx, 360, TOP_ENGAGE_Y, false, false] as const,
+          ),
+          ...[-4, 0, 3, 6, 10, 14].map(
+            (dx) => [`right dx=${dx}`, ROAD_RIGHT + dx, 360, TOP_ENGAGE_Y, false, false] as const,
+          ),
+          // Diagonal corner-grazes where combined diamond/V-fissure AABB overlaps bodyClip but rotated primitives miss!
+          ['top-left corner-graze A', ROAD_LEFT - 5.5, TOP_ENGAGE_Y - 3.0, TOP_ENGAGE_Y, false, false],
+          ['top-left corner-graze B', ROAD_LEFT - 4.5, TOP_ENGAGE_Y + 4.5, TOP_ENGAGE_Y, false, false],
+          ['top-right corner-graze', ROAD_RIGHT + 5.5, TOP_ENGAGE_Y - 3.0, TOP_ENGAGE_Y, false, false],
+          ['bottom-left corner-graze A', ROAD_LEFT - 5.5, DEFENSE_LINE_Y + 5.5, TOP_ENGAGE_Y, false, false],
+          ['bottom-left corner-graze B', ROAD_LEFT - 6.5, DEFENSE_LINE_Y + 2.5, TOP_ENGAGE_Y, false, false],
+          ['bottom-right corner-graze', ROAD_RIGHT + 5.5, DEFENSE_LINE_Y + 5.5, TOP_ENGAGE_Y, false, false],
+        ];
+
+        for (const [sLabel, baseUnit] of lodStates) {
+          for (const [fOn, fInt] of [
+            [false, 0],
+            [true, 1.0],
+          ] as const) {
+            s.accessibility = {
+              ...s.accessibility,
+              flashEnabled: fOn,
+              flashIntensity: fInt,
+              reducedMotion: false,
+            } as SceneProbe['accessibility'];
+
+            for (const [cLabel, ex, ey, clipMinY, bossBar, lawVis] of lodClipPlacements) {
+              s.bossBarBoundsApplied = bossBar;
+              s.bossLawBadgeVisible = lawVis;
+              const unit: Asher = { ...baseUnit, x: ex, y: ey };
+
+              wgl.clear();
+              s.drawAsher(wgl as unknown as RecordingWebGLGraphics, unit, ex, ey, 150, 'swarm_lod');
+              expect(wgl.strokePathCount, `LOD WGL ${sLabel} f=${fInt} ${cLabel}: 0 strokePath`).toBe(0);
+              expect(
+                findConsecutiveDupStyles107(wgl.styles),
+                `LOD WGL ${sLabel} f=${fInt} ${cLabel}: 0 dup fillStyle`,
+              ).toEqual([]);
+              expect(
+                wgl.styles.filter((st) => isBroodDetailStyle(st) && st.draws === 0),
+                `LOD WGL ${sLabel} f=${fInt} ${cLabel}: 0 orphan #11 detail fillStyle`,
+              ).toEqual([]);
+              for (const t of wgl.triangles) {
+                for (const vx of [t.x0, t.x1, t.x2]) {
+                  expect(vx).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-6);
+                  expect(vx).toBeLessThanOrEqual(ROAD_RIGHT + 1e-6);
+                }
+                for (const vy of [t.y0, t.y1, t.y2]) {
+                  expect(vy).toBeGreaterThanOrEqual(clipMinY - 1e-6);
+                  expect(vy).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-6);
+                }
+              }
+
+              c2d.clear();
+              s.drawAsher(c2d as unknown as RecordingWebGLGraphics, unit, ex, ey, 150, 'swarm_lod');
+              expect(c2d.strokePathCount, `LOD C2D ${sLabel} f=${fInt} ${cLabel}: 0 strokePath`).toBe(0);
+              expect(
+                findConsecutiveDupStyles107(c2d.styles),
+                `LOD C2D ${sLabel} f=${fInt} ${cLabel}: 0 dup fillStyle`,
+              ).toEqual([]);
+              expect(
+                c2d.styles.filter((st) => isBroodDetailStyle(st) && st.draws === 0),
+                `LOD C2D ${sLabel} f=${fInt} ${cLabel}: 0 orphan #11 detail fillStyle`,
+              ).toEqual([]);
+              for (const p of c2d.polys) {
+                for (const [vx, vy] of p.pts) {
+                  expect(vx).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-6);
+                  expect(vx).toBeLessThanOrEqual(ROAD_RIGHT + 1e-6);
+                  expect(vy).toBeGreaterThanOrEqual(clipMinY - 1e-6);
+                  expect(vy).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-6);
+                }
+              }
+            }
+          }
+        }
+      } finally {
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        s.activeLaw2TempoSurge = false;
         s.prefersReducedMotion = false;
         s.events.emit('shutdown');
       }
