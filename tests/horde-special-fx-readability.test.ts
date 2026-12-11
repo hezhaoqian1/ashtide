@@ -1467,9 +1467,11 @@ describe('P1-3 Part 2: Non-Boss Hostile FX & Telegraph Dark-Backed Readability U
       expect(() => s.drawHordeSpecialFx(wgBadCol, true)).not.toThrow();
       expect(wgBadCol.nonFiniteStyleCalls, 'A-3: WebGL NaN slot colors must emit 0 non-finite styles').toBe(0);
       expect(wgBadCol.triangles.filter((t) => !Number.isFinite(t.color)).length).toBe(0);
+      assertZeroDraws(wgBadCol, 'F5: WebGL NaN slot colors must emit 0 orphan black backings or floating diamonds');
       const c2dBadCol = createCanvas2DFallbackGraphics();
       expect(() => s.drawHordeSpecialFx(c2dBadCol, true)).not.toThrow();
       expect(c2dBadCol.nonFiniteStyleCalls, 'A-3: Canvas2D NaN slot colors must emit 0 non-finite styles').toBe(0);
+      assertZeroDraws(c2dBadCol, 'F5: Canvas2D NaN slot colors must emit 0 orphan black backings or floating diamonds');
 
       // 4 (R1 P1-1): Channel 3 Volatile Detonation MUST paint ALL 0x0d1015 dark backing (outer ring + heat ring + 6 shards)
       // strictly BEFORE ANY foreground ring or shard at both t=0ms and t=160ms (zero ring notching or radial overwrite)

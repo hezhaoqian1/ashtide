@@ -5,6 +5,7 @@ import {
   DEFAULT_ACCESSIBILITY,
   createTurretMuzzleFlashScratch,
   drawTurretMuzzleFlash,
+  getTurretFeelProfile,
   getTurretMuzzleTipAxial,
   type AccessibilitySettings,
   type MuzzleFlashGraphicsLike,
@@ -1188,7 +1189,10 @@ describe('P2-6 Six-Turret Bespoke Muzzle Flash Silhouette Grammar', () => {
 
         const outerTris = s.fxGfx.triangles.filter((t) => t.color === 0xf59e0b);
         expect(outerTris.length, `${turretId} (${def.delivery}) outer muzzle tris`).toBeGreaterThanOrEqual(2);
-        liveMetrics.set(turretId, measureLocalGeometry(outerTris, TURRET_X, TURRET_Y - 34, -Math.PI / 2));
+        liveMetrics.set(
+          turretId,
+          measureLocalGeometry(outerTris, s.muzzleFlashOptScratch.x, s.muzzleFlashOptScratch.y, -Math.PI / 2),
+        );
       }
 
       const ashrain = liveMetrics.get('ashrain')!;
@@ -1447,6 +1451,192 @@ describe('P2-6 Six-Turret Bespoke Muzzle Flash Silhouette Grammar', () => {
         triggerActiveFlash();
         s.events.emit('shutdown');
         expect(s.muzzleFlash.remainingMs, '#2 shutdown cleanup must clear active muzzleFlash').toBe(0);
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('[Strict Audit F1 & F2] tracks live rendered barrel tip across recoil/renderAlpha/overheat/aim-sweep, snapshots fire delivery, and aligns Canvas2D barrel/hot-aura/muzzle flash', () => {
+      interface F1F2SceneAccess {
+        sim: SimState;
+        worldGfx: InstanceType<typeof RecordedGraphics>;
+        fxGfx: InstanceType<typeof RecordedGraphics>;
+        accessibility: AccessibilitySettings;
+        muzzleFlash: {
+          x: number;
+          y: number;
+          angle: number;
+          remainingMs: number;
+          totalMs: number;
+          inRedline: boolean;
+          bright: boolean;
+          delivery?: TurretDelivery;
+        };
+        muzzleFlashBrightCooldownMs: number;
+        muzzleFlashOptScratch: TurretMuzzleFlashOptions;
+        consumeSimEvents: (events: readonly Record<string, unknown>[]) => void;
+        openArmory: (inputLockMs?: number) => void;
+        drawTurret: (
+          g: unknown,
+          fx: unknown,
+          angle: number,
+          recoil: number,
+        ) => void;
+        events: { emit: (ev: string) => void };
+      }
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as F1F2SceneAccess;
+      try {
+        s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1.0 };
+
+        // F1A: Real fire with sim.turret.recoil = 1, then render at mid-frame sub-tick recoil=0.25,
+        // overheat retract (overheated=true, recoil=0), and rotated aim sweep (-PI/2 + 0.35).
+        // Muzzle flash origin MUST stay welded to the live rendered barrel tip (never buried inside barrel or detached).
+        for (const turretId of ['ridgebreaker', 'ashlance', 'mawbore', 'cinderlob', 'tidereel', 'ashrain'] as const) {
+          const def = TURRET_BY_ID[turretId];
+          s.sim.turret.spec = turretDefToSimSpec(def);
+          s.sim.turret.x = TURRET_X;
+          s.sim.turret.y = TURRET_Y;
+          s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.4;
+          s.sim.turret.overheated = false;
+          s.sim.turret.recoil = 1; // real post-fire sim state
+          s.muzzleFlashBrightCooldownMs = 0;
+          s.consumeSimEvents([
+            {
+              type: 'fire',
+              muzzleX: TURRET_X,
+              muzzleY: TURRET_Y - 34,
+              angle: -Math.PI / 2,
+              heatRatio: 0.4,
+              inRedline: false,
+              delivery: def.delivery,
+            },
+          ]);
+          expect(s.muzzleFlash.delivery, `F1 ${turretId} snapshots fire delivery`).toBe(def.delivery);
+
+          // Sub-tick renderAlpha=0.25 -> recoil=0.25 (smaller than sim.turret.recoil=1)
+          const feelMult = getTurretFeelProfile(def.delivery).recoilImpulsePx / 10;
+          const expectedSubTickRecoilPx = def.delivery !== 'rapid_stream' ? 0.25 * 7.5 * feelMult : 0.25 * 7.5;
+          const expectedSubTickTip = getTurretMuzzleTipAxial(def.delivery, expectedSubTickRecoilPx);
+          s.worldGfx.clear();
+          s.fxGfx.clear();
+          s.drawTurret(s.worldGfx, s.fxGfx, -Math.PI / 2, 0.25);
+          expect(
+            TURRET_Y - s.muzzleFlashOptScratch.y,
+            `F1 ${turretId} sub-tick recoil=0.25 tracks live barrel tip (${expectedSubTickTip.toFixed(2)}px)`,
+          ).toBeCloseTo(expectedSubTickTip, 2);
+          expect(s.muzzleFlashOptScratch.x).toBeCloseTo(TURRET_X, 2);
+
+          // Overheat retract (+4.5px barrel retraction while flash is still live)
+          s.sim.turret.overheated = true;
+          s.sim.turret.heat = s.sim.turret.spec.maxHeat;
+          const expectedOverheatTip = getTurretMuzzleTipAxial(def.delivery, 4.5);
+          s.worldGfx.clear();
+          s.fxGfx.clear();
+          s.drawTurret(s.worldGfx, s.fxGfx, -Math.PI / 2, 0);
+          expect(
+            TURRET_Y - s.muzzleFlashOptScratch.y,
+            `F1 ${turretId} overheat retract tracks retracted barrel tip (${expectedOverheatTip.toFixed(2)}px)`,
+          ).toBeCloseTo(expectedOverheatTip, 2);
+
+          // Live aim sweep (-PI/2 + 0.35): flash angle & origin rotate cleanly with rendered barrel
+          s.sim.turret.overheated = false;
+          s.sim.turret.heat = 0;
+          const sweepAngle = -Math.PI / 2 + 0.35;
+          const expectedSweepTip = getTurretMuzzleTipAxial(def.delivery, 0);
+          s.worldGfx.clear();
+          s.fxGfx.clear();
+          s.drawTurret(s.worldGfx, s.fxGfx, sweepAngle, 0);
+          expect(s.muzzleFlashOptScratch.angle, `F1 ${turretId} aim sweep updates flash angle`).toBeCloseTo(sweepAngle, 4);
+          expect(s.muzzleFlashOptScratch.x).toBeCloseTo(TURRET_X + Math.cos(sweepAngle) * expectedSweepTip, 2);
+          expect(s.muzzleFlashOptScratch.y).toBeCloseTo(TURRET_Y + Math.sin(sweepAngle) * expectedSweepTip, 2);
+        }
+
+        // F1B: Delivery snapshot survives spec swap & clears on openArmory()
+        s.sim.turret.spec = turretDefToSimSpec(TURRET_BY_ID.ridgebreaker);
+        s.sim.turret.recoil = 0;
+        s.consumeSimEvents([
+          {
+            type: 'fire',
+            muzzleX: TURRET_X,
+            muzzleY: TURRET_Y - 34,
+            angle: -Math.PI / 2,
+            heatRatio: 0.3,
+            inRedline: false,
+            delivery: 'pierce_slug',
+          },
+        ]);
+        s.sim.turret.spec = turretDefToSimSpec(TURRET_BY_ID.ashrain);
+        s.worldGfx.clear();
+        s.fxGfx.clear();
+        s.drawTurret(s.worldGfx, s.fxGfx, -Math.PI / 2, 0);
+        expect(s.muzzleFlashOptScratch.delivery, 'F1 delivery snapshot retained during active flash').toBe('pierce_slug');
+        s.openArmory();
+        expect(s.muzzleFlash.delivery, 'F1 openArmory clears delivery snapshot').toBeUndefined();
+
+        // F2: Canvas2D fallback (no fillTriangle) draws legacy 36px barrel -> both muzzle flash AND hot-aura MUST align to legacy barrel (zero +17.5..20.5px gap)
+        class Canvas2DSceneGfx extends Canvas2DRecordingGfx {
+          public setDepth(): this { return this; }
+          public setScrollFactor(): this { return this; }
+          public clear(): this {
+            this.polys = [];
+            this.fillCalls = [];
+            this.strokePathCalls = 0;
+            return this;
+          }
+          public fillRect(): this { return this; }
+          public strokeRect(): this { return this; }
+          public fillCircle(): this { return this; }
+          public strokeCircle(): this { return this; }
+          public lineStyle(): this { return this; }
+        }
+
+        s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1.0, shakeEnabled: false };
+        for (const turretId of ['ashlance', 'ridgebreaker', 'mawbore'] as const) {
+          const def = TURRET_BY_ID[turretId];
+          s.sim.turret.spec = turretDefToSimSpec(def);
+          s.sim.turret.x = TURRET_X;
+          s.sim.turret.y = TURRET_Y;
+          s.sim.turret.overheated = false;
+          s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.93; // inDangerZone -> triggers barrelHotAuraAlpha > 0.01 across all turrets
+          s.sim.turret.recoil = 0;
+          s.muzzleFlash = {
+            x: TURRET_X,
+            y: TURRET_Y - 53.5,
+            angle: -Math.PI / 2,
+            remainingMs: 52,
+            totalMs: 52,
+            inRedline: true,
+            bright: true,
+            delivery: def.delivery,
+          };
+          const c2dWorld = new Canvas2DSceneGfx();
+          const c2dFx = new Canvas2DSceneGfx();
+          s.drawTurret(c2dWorld, c2dFx, -Math.PI / 2, 0);
+
+          // Canvas2D legacy barrel ends at barrelEnd + 2 = 36px at recoil=0
+          const actualC2dAxial = TURRET_Y - s.muzzleFlashOptScratch.y;
+          expect(
+            actualC2dAxial,
+            `F2 Canvas2D ${turretId} muzzle flash must anchor to legacy 36px barrel tip (not bespoke ${getTurretMuzzleTipAxial(def.delivery, 0)}px)`,
+          ).toBeCloseTo(36, 2);
+
+          // Hot-aura sheath (0xff4d1f) on Canvas2D worldGfx must hug legacy barrel (auraEnd = barrelEnd - 3 = 31px, never 49px floating ahead!)
+          const auraPolys = c2dWorld.polys.filter((p) => p.color === 0xff4d1f);
+          expect(auraPolys.length, `F2 Canvas2D ${turretId} emits hot-aura sheath`).toBeGreaterThan(0);
+          let maxAuraAxial = -Infinity;
+          for (const poly of auraPolys) {
+            for (const pt of poly.points) {
+              maxAuraAxial = Math.max(maxAuraAxial, TURRET_Y - pt.y);
+            }
+          }
+          expect(
+            maxAuraAxial,
+            `F2 Canvas2D ${turretId} hot-aura maxAxial (${maxAuraAxial.toFixed(2)}) must stay <= 31.5px (within legacy 36px barrel)`,
+          ).toBeLessThanOrEqual(31.5);
+        }
       } finally {
         s.events.emit('shutdown');
       }

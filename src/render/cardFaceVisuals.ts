@@ -2753,12 +2753,13 @@ function drawRingOutlineFromTableFast(
   const loY = hasClip ? Math.min(bounds.minY, bounds.maxY) : -Infinity;
   const hiY = hasClip ? Math.max(bounds.minY, bounds.maxY) : Infinity;
 
+  const rOut = innerAligned ? r : r + width * 0.5;
+  const rIn = Math.max(0.25, innerAligned ? r - width : r - width * 0.5);
+  if (rOut <= rIn + 1e-6) {
+    return;
+  }
+
   if (typeof g.fillTriangle === 'function') {
-    const rOut = innerAligned ? r : r + width * 0.5;
-    const rIn = Math.max(0.25, innerAligned ? r - width : r - width * 0.5);
-    if (rOut <= rIn + 1e-6) {
-      return;
-    }
     if (hasClip && (cx + rOut < loX || cx - rOut > hiX || cy + rOut < loY || cy - rOut > hiY)) {
       return;
     }
@@ -2792,19 +2793,21 @@ function drawRingOutlineFromTableFast(
     return;
   }
 
+  const strokeR = innerAligned ? (rOut + rIn) * 0.5 : r;
+  const strokeW = innerAligned ? rOut - rIn : width;
   if (!hasClip) {
-    g.lineStyle(width, color, alpha);
+    g.lineStyle(strokeW, color, alpha);
     g.beginPath();
-    g.moveTo(cx + table[0]! * r, cy + table[1]! * r);
+    g.moveTo(cx + table[0]! * strokeR, cy + table[1]! * strokeR);
     for (let i = 1; i < count; i += 1) {
-      g.lineTo(cx + table[i * 2]! * r, cy + table[i * 2 + 1]! * r);
+      g.lineTo(cx + table[i * 2]! * strokeR, cy + table[i * 2 + 1]! * strokeR);
     }
     g.closePath();
     g.strokePath();
     return;
   }
 
-  const halfW = width * 0.5;
+  const halfW = strokeW * 0.5;
   const cLoX = loX + halfW;
   const cHiX = hiX - halfW;
   const cLoY = loY + halfW;
@@ -2815,10 +2818,10 @@ function drawRingOutlineFromTableFast(
   let drew = false;
   for (let i = 0; i < count; i += 1) {
     const next = i + 1 < count ? i + 1 : 0;
-    const x0 = cx + table[i * 2]! * r;
-    const y0 = cy + table[i * 2 + 1]! * r;
-    const x1 = cx + table[next * 2]! * r;
-    const y1 = cy + table[next * 2 + 1]! * r;
+    const x0 = cx + table[i * 2]! * strokeR;
+    const y0 = cy + table[i * 2 + 1]! * strokeR;
+    const x1 = cx + table[next * 2]! * strokeR;
+    const y1 = cy + table[next * 2 + 1]! * strokeR;
     if (clipSegmentToRect(x0, y0, x1, y1, cLoX, cHiX, cLoY, cHiY)) {
       const cx0 = CLIP_SEG_SCRATCH[0]!;
       const cy0 = CLIP_SEG_SCRATCH[1]!;
@@ -2826,7 +2829,7 @@ function drawRingOutlineFromTableFast(
       const cy1 = CLIP_SEG_SCRATCH[3]!;
       if (Math.hypot(cx1 - cx0, cy1 - cy0) > 1e-6) {
         if (!drew) {
-          g.lineStyle(width, color, alpha);
+          g.lineStyle(strokeW, color, alpha);
           g.beginPath();
           drew = true;
         }
@@ -2902,12 +2905,13 @@ function drawArcOutlineFast(
   const loY = hasClip ? Math.min(bounds.minY, bounds.maxY) : -Infinity;
   const hiY = hasClip ? Math.max(bounds.minY, bounds.maxY) : Infinity;
 
+  const rOut = innerAligned ? r : r + width * 0.5;
+  const rIn = Math.max(0.25, innerAligned ? r - width : r - width * 0.5);
+  if (rOut <= rIn + 1e-6) {
+    return;
+  }
+
   if (typeof g.fillTriangle === 'function') {
-    const rOut = innerAligned ? r : r + width * 0.5;
-    const rIn = Math.max(0.25, innerAligned ? r - width : r - width * 0.5);
-    if (rOut <= rIn + 1e-6) {
-      return;
-    }
     if (hasClip && (cx + rOut < loX || cx - rOut > hiX || cy + rOut < loY || cy - rOut > hiY)) {
       return;
     }
@@ -2947,7 +2951,9 @@ function drawArcOutlineFast(
     return;
   }
 
-  strokeClippedPolyArc(g, cx, cy, r, startAngle, endAngle, count, bounds, width, color, alpha);
+  const strokeR = innerAligned ? (rOut + rIn) * 0.5 : r;
+  const strokeW = innerAligned ? rOut - rIn : width;
+  strokeClippedPolyArc(g, cx, cy, strokeR, startAngle, endAngle, count, bounds, strokeW, color, alpha);
 }
 
 function emitRadialRibbonFast(

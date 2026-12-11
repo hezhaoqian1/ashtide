@@ -2151,7 +2151,7 @@ export function drawBurnZone(
  * mouth (and `escalating_lance`'s spearhead tip clears its 3rd glowing capacitor ring).
  */
 export function getTurretMuzzleTipAxial(delivery: TurretDelivery, recoilPx = 0): number {
-  const safeRecoil = Number.isFinite(recoilPx) ? clamp(recoilPx, 0, 14) : 0;
+  const safeRecoil = Number.isFinite(recoilPx) ? clamp(recoilPx, -4, 18) : 0;
   let baseTip: number;
   switch (delivery) {
     case 'pierce_slug':

@@ -1081,6 +1081,7 @@ interface MuzzleFlash {
   totalMs: number;
   inRedline: boolean;
   bright: boolean;
+  delivery?: TurretDelivery;
 }
 
 export interface AsherBarLayout {
@@ -5485,6 +5486,7 @@ export class AshtideScene extends Phaser.Scene {
     this.muzzleFlash.remainingMs = 0;
     this.muzzleFlash.inRedline = false;
     this.muzzleFlash.bright = true;
+    this.muzzleFlash.delivery = undefined;
     fillTransientFxCongestionProfile(0, this.transientFxCongestionScratch);
     for (let i = 0; i < this.particles.length; i += 1) {
       const p = this.particles[i]!;
@@ -9303,6 +9305,7 @@ export class AshtideScene extends Phaser.Scene {
       this.muzzleFlash.remainingMs = 0;
       this.muzzleFlash.inRedline = false;
       this.muzzleFlash.bright = true;
+      this.muzzleFlash.delivery = undefined;
       this.prevHeatRatioForRedline = 0;
       this.resetUpgradeOverlayCache();
       this.resetArmoryOverlayCache();
@@ -9640,6 +9643,7 @@ export class AshtideScene extends Phaser.Scene {
     this.muzzleFlash.remainingMs = 0;
     this.muzzleFlash.inRedline = false;
     this.muzzleFlash.bright = true;
+    this.muzzleFlash.delivery = undefined;
     this.clearHpTrailMap();
     this.resetAsherByIdIndex(true);
     this.ensureAsherByIdIndex();
@@ -12353,6 +12357,7 @@ export class AshtideScene extends Phaser.Scene {
           this.muzzleFlash.angle = ev.angle;
           this.muzzleFlash.remainingMs = 52;
           this.muzzleFlash.totalMs = 52;
+          this.muzzleFlash.delivery = fireDelivery;
           this.muzzleFlash.inRedline =
             typeof ev.inRedline === 'boolean'
               ? ev.inRedline
@@ -22702,17 +22707,25 @@ export class AshtideScene extends Phaser.Scene {
           const spreadSpanX = barrageCount > 3 ? 52 : 36;
           const crossbarBackAlpha = 0.86;
           const crossHorizY = defY - 2.4;
+          const crossHalf = 8 + teleProgress * 5;
+          // Pass 1: Paint ALL dark beam & crossbar backings strictly before ANY foreground beam or crossbar
+          // so overlapping crossbars near road walls or barrageCount >= 6 never self-notch adjacent amber locks.
           for (let idx = 0; idx < barrageCount; idx += 1) {
             const b = barrageCount === 1 ? 0 : (idx / (barrageCount - 1)) * 2 - 1;
             const startX = cx + b * r * 0.58;
             const startY = Math.min(cy + (Math.abs(b) < 0.01 ? r * 0.72 : r * 0.58), defY - 12);
             const targetX = clamp(cx + b * spreadSpanX, roadMinX, roadMaxX);
             fillThickLineFast(g, startX, startY, targetX, defY - 1.5, beamWidth + 1.8, 0x0b0e14, beamAlpha * 0.55, WORLD_HIGHWAY_CLIP_BOUNDS);
-            fillThickLineFast(g, startX, startY, targetX, defY - 1.5, beamWidth, barrageColor, beamAlpha, WORLD_HIGHWAY_CLIP_BOUNDS);
-            // Dark-backed lock-on crossbar sitting flush inside defenseLineY (4.8px/4.4px 0x0d1015@0.86 backing before 2.6px/2.2px amber; CR >= 4.34:1 over #bc8025, zero bleed past y=820)
-            const crossHalf = 8 + teleProgress * 5;
             fillThickLineFast(g, targetX - crossHalf, crossHorizY, targetX + crossHalf, crossHorizY, 4.8, 0x0d1015, crossbarBackAlpha, WORLD_HIGHWAY_CLIP_BOUNDS);
             fillThickLineFast(g, targetX, defY - 12, targetX, defY, 4.4, 0x0d1015, crossbarBackAlpha, WORLD_HIGHWAY_CLIP_BOUNDS);
+          }
+          // Pass 2: Paint ALL foreground beams & lock-on crossbars cleanly on top of dark backing (CR >= 4.34:1 over #bc8025, zero bleed past y=820)
+          for (let idx = 0; idx < barrageCount; idx += 1) {
+            const b = barrageCount === 1 ? 0 : (idx / (barrageCount - 1)) * 2 - 1;
+            const startX = cx + b * r * 0.58;
+            const startY = Math.min(cy + (Math.abs(b) < 0.01 ? r * 0.72 : r * 0.58), defY - 12);
+            const targetX = clamp(cx + b * spreadSpanX, roadMinX, roadMaxX);
+            fillThickLineFast(g, startX, startY, targetX, defY - 1.5, beamWidth, barrageColor, beamAlpha, WORLD_HIGHWAY_CLIP_BOUNDS);
             fillThickLineFast(g, targetX - crossHalf, crossHorizY, targetX + crossHalf, crossHorizY, 2.6, barrageColor, arcAlpha, WORLD_HIGHWAY_CLIP_BOUNDS);
             fillThickLineFast(g, targetX, defY - 12, targetX, defY, 2.2, barrageColor, arcAlpha, WORLD_HIGHWAY_CLIP_BOUNDS);
           }
@@ -24221,13 +24234,17 @@ export class AshtideScene extends Phaser.Scene {
           misfireTwitchPx
         : totalRetract;
 
+    const renderedBarrelDelivery: TurretDelivery = turretFastPath ? turretDelivery : 'rapid_stream';
+    const renderedBarrelRecoil = turretFastPath ? scaledRecoil : totalRetract;
+
     // Fiery red-orange outer barrel heat aura sheath on worldGfx BEHIND barrel silhouette & outside r=15 turret cap,
-    // tailored per turret delivery so slender needles (escalating_lance) never wear a 22.4px floating slab.
+    // tailored per rendered barrel profile so slender needles (escalating_lance) never wear a 22.4px floating slab
+    // and Canvas2D legacy barrels never wear a floating ahead sheath.
     if (redlineState.barrelHotAuraAlpha > 0.01) {
       let auraStart: number;
       let auraEnd: number;
       let auraHalfW: number;
-      switch (turretDelivery) {
+      switch (renderedBarrelDelivery) {
         case 'escalating_lance': {
           const s = 5 - scaledRecoil;
           auraStart = Math.max(14, s + 1);
@@ -24425,21 +24442,24 @@ export class AshtideScene extends Phaser.Scene {
     g.fillStyle(redlineState.turretLedColor, 1);
     fillPolyDisk(g, ledX, ledY, turret.overheated ? 4.0 : 3.4, 8);
 
-    // Bespoke 6-turret muzzle flash silhouette (respects flashEnabled / flashIntensity / <3 Hz anti-strobe cap; amplified in Redline)
+    // Bespoke 6-turret muzzle flash silhouette (tracks live rendered barrel tip, recoil, overheat retract & aim sweep;
+    // respects flashEnabled / flashIntensity / <3 Hz anti-strobe cap; amplified in Redline)
     if (this.muzzleFlash.remainingMs > 0 && this.muzzleFlash.totalMs > 0) {
       const t = this.muzzleFlash.remainingMs / this.muzzleFlash.totalMs;
+      const flashDelivery = this.muzzleFlash.delivery ?? turretDelivery;
+      const flashFeel = getTurretFeelProfile(flashDelivery);
       const tierScale =
-        turretFeel.recoilTier === 'heavy' ? 1.24 : turretFeel.recoilTier === 'medium' ? 1.08 : 1;
+        flashFeel.recoilTier === 'heavy' ? 1.24 : flashFeel.recoilTier === 'medium' ? 1.08 : 1;
       const inRedline = Boolean(this.muzzleFlash.inRedline);
       const rlScale = (inRedline ? 1.32 : 1) * tierScale;
       const opt = this.muzzleFlashOptScratch;
-      const fallbackTipAxial = getTurretMuzzleTipAxial(turretDelivery, scaledRecoil);
-      opt.x = Number.isFinite(this.muzzleFlash.x) ? this.muzzleFlash.x : tx + cos * fallbackTipAxial;
-      opt.y = Number.isFinite(this.muzzleFlash.y) ? this.muzzleFlash.y : ty + sin * fallbackTipAxial;
-      opt.angle = Number.isFinite(this.muzzleFlash.angle) ? this.muzzleFlash.angle : renderAngle;
+      const liveTipAxial = getTurretMuzzleTipAxial(renderedBarrelDelivery, renderedBarrelRecoil);
+      opt.x = tx + cos * liveTipAxial;
+      opt.y = ty + sin * liveTipAxial;
+      opt.angle = renderAngle;
       opt.progress = t;
       opt.scale = rlScale;
-      opt.delivery = turretDelivery;
+      opt.delivery = flashDelivery;
       opt.inRedline = inRedline;
       opt.flashVisible = flashVisible;
       opt.flashIntensity = flashVisible ? this.accessibility.flashIntensity : 0;
@@ -25699,16 +25719,24 @@ export class AshtideScene extends Phaser.Scene {
         hasImpact && allowBacking
           ? Math.max(isHeatBolt ? drawImpactAlpha * 0.72 : 0, clamp(bolt.impactAlpha * 1.32, 0, 0.95))
           : 0;
+      const hasFiniteBoltColor = Number.isFinite(bolt.boltColor);
+      const hasFiniteCoreColor = Number.isFinite(bolt.coreColor);
+      const showCoreTrail =
+        flashVisible &&
+        hasFiniteCoreColor &&
+        Number.isFinite(bolt.coreAlpha) &&
+        bolt.coreAlpha > 0.01;
       const hasValidImpactRadius = hasImpact && Number.isFinite(bolt.impactRadius) && bolt.impactRadius > 0;
-      const showHeatDiamond = isHeatBolt && hasValidImpactRadius;
+      const showHeatDiamond = isHeatBolt && hasValidImpactRadius && hasFiniteBoltColor;
       const diamondR = showHeatDiamond ? Math.max(5, bolt.impactRadius * 0.62) : 0;
       const tx = bolt.targetX;
       const ty = bolt.targetY;
 
       // Pass 1 (bright only — omitted on !bright throttled repeats so bare/2x dark halos never violate WCAG SC 2.3.1 ΔL < 0.09 over #bc8025):
-      // Paint ALL 0x0d1015 dark backing (muzzle + trail + head + impact ring + 4 heat-diamond edges) strictly BEFORE ANY foreground
+      // Paint ALL 0x0d1015 dark backing (muzzle + trail + head + impact ring + 4 heat-diamond edges) strictly BEFORE ANY foreground,
+      // gated on finite foreground colors so corrupted color slots never emit orphan black silhouettes.
       if (allowBacking) {
-        if (hasMuzzle && muzzleBackAlpha > 0) {
+        if (hasMuzzle && hasFiniteBoltColor && muzzleBackAlpha > 0) {
           drawPrecomputedRingFast(
             fx,
             bolt.sourceX,
@@ -25721,7 +25749,7 @@ export class AshtideScene extends Phaser.Scene {
             WORLD_HIGHWAY_CLIP_BOUNDS,
           );
         }
-        if (hasTrail && trailBackAlpha > 0) {
+        if (hasTrail && (hasFiniteBoltColor || showCoreTrail) && trailBackAlpha > 0) {
           fillThickLineFast(
             fx,
             bolt.tailX,
@@ -25738,7 +25766,7 @@ export class AshtideScene extends Phaser.Scene {
             fillPolyDisk(fx, bolt.headX, bolt.headY, 5.8, 8, WORLD_HIGHWAY_CLIP_BOUNDS);
           }
         }
-        if (hasImpact && impactBackAlpha > 0) {
+        if (hasImpact && hasFiniteBoltColor && impactBackAlpha > 0) {
           drawPrecomputedRingFast(
             fx,
             tx,
@@ -25800,8 +25828,6 @@ export class AshtideScene extends Phaser.Scene {
       }
 
       // Pass 2: Paint ALL foreground cleanly on top of dark backing (zero muzzle notching or trail-vs-impact overwrite)
-      const hasFiniteBoltColor = Number.isFinite(bolt.boltColor);
-      const hasFiniteCoreColor = Number.isFinite(bolt.coreColor);
       if (hasMuzzle && hasFiniteBoltColor) {
         drawPrecomputedRingFast(
           fx,
@@ -25833,12 +25859,7 @@ export class AshtideScene extends Phaser.Scene {
             fillPolyDisk(fx, bolt.headX, bolt.headY, 4.4, 8, WORLD_HIGHWAY_CLIP_BOUNDS);
           }
         }
-        if (
-          flashVisible &&
-          hasFiniteCoreColor &&
-          Number.isFinite(bolt.coreAlpha) &&
-          bolt.coreAlpha > 0.01
-        ) {
+        if (showCoreTrail) {
           fillThickLineFast(
             fx,
             bolt.tailX + (bolt.headX - bolt.tailX) * 0.35,
@@ -25932,47 +25953,58 @@ export class AshtideScene extends Phaser.Scene {
       if (!burst || !Number.isFinite(burst.alpha) || burst.alpha <= 0.01) {
         continue;
       }
-      // Paint dark backing only on bright (non-throttled) bursts so throttled !bright stays ΔL < 0.09 over #bc8025
+      const hasFiniteRingColor = Number.isFinite(burst.ringColor);
+      const hasFiniteFilamentColor = Number.isFinite(burst.filamentColor);
+      // Paint dark backing only on bright (non-throttled) bursts so throttled !bright stays ΔL < 0.09 over #bc8025,
+      // and gate on finite foreground colors so corrupted slots emit 0 orphan black silhouettes.
       if (burst.bright) {
         const splitBackAlpha = clamp(burst.alpha * 1.32, 0, 0.95);
         // Paint dark backing (4.6px ring + 4.4px filaments) strictly before foreground so filaments never notch the ring
+        if (hasFiniteRingColor) {
+          drawPrecomputedRingFast(
+            fx,
+            burst.x,
+            burst.y,
+            burst.ringRadius,
+            14,
+            4.6,
+            0x0d1015,
+            splitBackAlpha,
+            WORLD_HIGHWAY_CLIP_BOUNDS,
+          );
+        }
+        if (hasFiniteFilamentColor) {
+          fillThickLineFast(fx, burst.x, burst.y, burst.f0x, burst.f0y, 4.4, 0x0d1015, splitBackAlpha, WORLD_HIGHWAY_CLIP_BOUNDS);
+          if (burst.splitCount !== 2) {
+            fillThickLineFast(fx, burst.x, burst.y, burst.f1x, burst.f1y, 4.4, 0x0d1015, splitBackAlpha, WORLD_HIGHWAY_CLIP_BOUNDS);
+          }
+          fillThickLineFast(fx, burst.x, burst.y, burst.f2x, burst.f2y, 4.4, 0x0d1015, splitBackAlpha, WORLD_HIGHWAY_CLIP_BOUNDS);
+        }
+      }
+
+      if (hasFiniteRingColor) {
         drawPrecomputedRingFast(
           fx,
           burst.x,
           burst.y,
           burst.ringRadius,
           14,
-          4.6,
-          0x0d1015,
-          splitBackAlpha,
+          2.6,
+          burst.ringColor,
+          burst.alpha,
           WORLD_HIGHWAY_CLIP_BOUNDS,
         );
-        fillThickLineFast(fx, burst.x, burst.y, burst.f0x, burst.f0y, 4.4, 0x0d1015, splitBackAlpha, WORLD_HIGHWAY_CLIP_BOUNDS);
+      }
+      if (hasFiniteFilamentColor) {
+        fillThickLineFast(fx, burst.x, burst.y, burst.f0x, burst.f0y, 2.4, burst.filamentColor, burst.alpha, WORLD_HIGHWAY_CLIP_BOUNDS);
         if (burst.splitCount !== 2) {
-          fillThickLineFast(fx, burst.x, burst.y, burst.f1x, burst.f1y, 4.4, 0x0d1015, splitBackAlpha, WORLD_HIGHWAY_CLIP_BOUNDS);
+          fillThickLineFast(fx, burst.x, burst.y, burst.f1x, burst.f1y, 2.4, burst.filamentColor, burst.alpha, WORLD_HIGHWAY_CLIP_BOUNDS);
         }
-        fillThickLineFast(fx, burst.x, burst.y, burst.f2x, burst.f2y, 4.4, 0x0d1015, splitBackAlpha, WORLD_HIGHWAY_CLIP_BOUNDS);
+        fillThickLineFast(fx, burst.x, burst.y, burst.f2x, burst.f2y, 2.4, burst.filamentColor, burst.alpha, WORLD_HIGHWAY_CLIP_BOUNDS);
       }
-
-      drawPrecomputedRingFast(
-        fx,
-        burst.x,
-        burst.y,
-        burst.ringRadius,
-        14,
-        2.6,
-        burst.ringColor,
-        burst.alpha,
-        WORLD_HIGHWAY_CLIP_BOUNDS,
-      );
-      fillThickLineFast(fx, burst.x, burst.y, burst.f0x, burst.f0y, 2.4, burst.filamentColor, burst.alpha, WORLD_HIGHWAY_CLIP_BOUNDS);
-      if (burst.splitCount !== 2) {
-        fillThickLineFast(fx, burst.x, burst.y, burst.f1x, burst.f1y, 2.4, burst.filamentColor, burst.alpha, WORLD_HIGHWAY_CLIP_BOUNDS);
-      }
-      fillThickLineFast(fx, burst.x, burst.y, burst.f2x, burst.f2y, 2.4, burst.filamentColor, burst.alpha, WORLD_HIGHWAY_CLIP_BOUNDS);
       if (
         flashVisible &&
-        Number.isFinite(burst.filamentColor) &&
+        hasFiniteFilamentColor &&
         Number.isFinite(burst.coreAlpha) &&
         burst.coreAlpha > 0.01 &&
         Number.isFinite(burst.x) &&
@@ -25992,30 +26024,37 @@ export class AshtideScene extends Phaser.Scene {
       if (!det || !Number.isFinite(det.alpha) || det.alpha <= 0.01) {
         continue;
       }
+      const hasFiniteRingColor = Number.isFinite(det.ringColor);
+      const hasFiniteHeatRingColor = Number.isFinite(det.heatRingColor);
       const hasHeatSpikeRing =
-        det.hasHeatSpike && Number.isFinite(det.heatAlpha) && det.heatAlpha > 0.01;
+        det.hasHeatSpike &&
+        hasFiniteHeatRingColor &&
+        Number.isFinite(det.heatAlpha) &&
+        det.heatAlpha > 0.01;
       const hasValidShard = Number.isFinite(det.ringRadius) && det.ringRadius > 0;
       const shardOuter = hasValidShard ? det.ringRadius * 1.12 : 0;
       const shardInner = hasValidShard
         ? Math.min(shardOuter * 0.5, Math.max(3, det.ringRadius * 0.45))
         : 0;
-      const drawShards = hasValidShard && shardOuter > shardInner;
       const shardColor = hasHeatSpikeRing ? det.heatRingColor : det.ringColor;
+      const drawShards = hasValidShard && shardOuter > shardInner && Number.isFinite(shardColor);
 
       // Pass 1 (bright only): Paint ALL 0x0d1015 dark backing (outer ring + optional heat ring + all 6 shards) strictly before foreground
       if (det.bright) {
         const backingAlpha = clamp(det.alpha * 1.32, 0, 0.95);
-        drawPrecomputedRingFast(
-          fx,
-          det.x,
-          det.y,
-          det.ringRadius,
-          16,
-          4.8,
-          0x0d1015,
-          backingAlpha,
-          WORLD_HIGHWAY_CLIP_BOUNDS,
-        );
+        if (hasFiniteRingColor) {
+          drawPrecomputedRingFast(
+            fx,
+            det.x,
+            det.y,
+            det.ringRadius,
+            16,
+            4.8,
+            0x0d1015,
+            backingAlpha,
+            WORLD_HIGHWAY_CLIP_BOUNDS,
+          );
+        }
         if (hasHeatSpikeRing) {
           drawPrecomputedRingFast(
             fx,
@@ -26049,17 +26088,19 @@ export class AshtideScene extends Phaser.Scene {
       }
 
       // Pass 2: Paint ALL foreground rings & shards cleanly on top of dark backing (zero ring notching or radial overwrite)
-      drawPrecomputedRingFast(
-        fx,
-        det.x,
-        det.y,
-        det.ringRadius,
-        16,
-        2.8,
-        det.ringColor,
-        det.alpha,
-        WORLD_HIGHWAY_CLIP_BOUNDS,
-      );
+      if (hasFiniteRingColor) {
+        drawPrecomputedRingFast(
+          fx,
+          det.x,
+          det.y,
+          det.ringRadius,
+          16,
+          2.8,
+          det.ringColor,
+          det.alpha,
+          WORLD_HIGHWAY_CLIP_BOUNDS,
+        );
+      }
       if (hasHeatSpikeRing) {
         drawPrecomputedRingFast(
           fx,
@@ -26092,7 +26133,7 @@ export class AshtideScene extends Phaser.Scene {
       }
       if (
         flashVisible &&
-        Number.isFinite(det.heatRingColor) &&
+        hasFiniteHeatRingColor &&
         Number.isFinite(det.coreAlpha) &&
         det.coreAlpha > 0.01 &&
         Number.isFinite(det.x) &&
@@ -26112,7 +26153,10 @@ export class AshtideScene extends Phaser.Scene {
       if (!pulse || !Number.isFinite(pulse.alpha) || pulse.alpha <= 0.01) {
         continue;
       }
+      const hasFiniteRingColor = Number.isFinite(pulse.ringColor);
+      const hasFiniteSparkColor = Number.isFinite(pulse.sparkColor);
       const hasValidVents =
+        hasFiniteSparkColor &&
         Number.isFinite(pulse.radius) &&
         pulse.radius > 0 &&
         Number.isFinite(pulse.sparkDist) &&
@@ -26123,17 +26167,19 @@ export class AshtideScene extends Phaser.Scene {
       if (pulse.bright) {
         const enrageBackAlpha = clamp(pulse.alpha * 1.32, 0, 0.95);
         // Paint dark backing (4.6px ring + all 4 4.4px vents) strictly before foreground so vents never notch the ring
-        drawPrecomputedRingFast(
-          fx,
-          pulse.x,
-          pulse.y,
-          pulse.ringRadius,
-          16,
-          4.6,
-          0x0d1015,
-          enrageBackAlpha,
-          WORLD_HIGHWAY_CLIP_BOUNDS,
-        );
+        if (hasFiniteRingColor) {
+          drawPrecomputedRingFast(
+            fx,
+            pulse.x,
+            pulse.y,
+            pulse.ringRadius,
+            16,
+            4.6,
+            0x0d1015,
+            enrageBackAlpha,
+            WORLD_HIGHWAY_CLIP_BOUNDS,
+          );
+        }
         if (hasValidVents) {
           for (let v = 0; v < 4; v += 1) {
             const ux = ENRAGE_VENT_DIRS_4[v * 2]!;
@@ -26152,17 +26198,19 @@ export class AshtideScene extends Phaser.Scene {
           }
         }
       }
-      drawPrecomputedRingFast(
-        fx,
-        pulse.x,
-        pulse.y,
-        pulse.ringRadius,
-        16,
-        2.6,
-        pulse.ringColor,
-        pulse.alpha,
-        WORLD_HIGHWAY_CLIP_BOUNDS,
-      );
+      if (hasFiniteRingColor) {
+        drawPrecomputedRingFast(
+          fx,
+          pulse.x,
+          pulse.y,
+          pulse.ringRadius,
+          16,
+          2.6,
+          pulse.ringColor,
+          pulse.alpha,
+          WORLD_HIGHWAY_CLIP_BOUNDS,
+        );
+      }
       if (hasValidVents) {
         for (let v = 0; v < 4; v += 1) {
           const ux = ENRAGE_VENT_DIRS_4[v * 2]!;
@@ -26182,7 +26230,7 @@ export class AshtideScene extends Phaser.Scene {
       }
       if (
         flashVisible &&
-        Number.isFinite(pulse.sparkColor) &&
+        hasFiniteSparkColor &&
         Number.isFinite(pulse.coreAlpha) &&
         pulse.coreAlpha > 0.01 &&
         Number.isFinite(pulse.x) &&
@@ -29943,6 +29991,7 @@ export class AshtideScene extends Phaser.Scene {
     this.muzzleFlash.remainingMs = 0;
     this.muzzleFlash.inRedline = false;
     this.muzzleFlash.bright = true;
+    this.muzzleFlash.delivery = undefined;
     this.armoryOpen = true;
     this.armoryInputLockMs = inputLockMs;
     this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();

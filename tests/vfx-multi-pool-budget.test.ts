@@ -17,6 +17,7 @@ import {
   drawConcussionShockRing,
   drawEmberDetonationBurst,
   drawFuelAirDetonation,
+  drawResonanceCraterFx,
   type ClipBoundsRect,
   type ProceduralGraphicsLike,
 } from '../src/render/cardFaceVisuals.ts';
@@ -47,6 +48,7 @@ interface RecordedCanvasOp {
   readonly alpha: number;
   readonly lineWidth: number;
   readonly pointCount: number;
+  readonly points?: ReadonlyArray<readonly [number, number]>;
 }
 
 class WebGLRecordingGraphics implements ProceduralGraphicsLike {
@@ -288,6 +290,7 @@ class Canvas2DRecordingGraphics implements ProceduralGraphicsLike {
         alpha: this.lineAlpha,
         lineWidth: this.lineWidth,
         pointCount: this.pathXs.length,
+        points: this.pathXs.map((px, i) => [px, this.pathYs[i]!] as const),
       });
     }
     return this;
@@ -2075,6 +2078,109 @@ describe('P0-2 Unified Multi-Pool Transient VFX Congestion & Density Budget', ()
       expect(s.fuelAirFxPool[1]!.active, 'A-2: NaN fuelAir expires on update()').toBe(false);
       } finally {
         s.events.emit('shutdown');
+      }
+    });
+
+    it('[Strict Audit F4] Canvas2D drawRingOutlineFromTableFast & drawArcOutlineFast respect innerAligned=true so drawFuelAirDetonation & drawResonanceCraterFx stay strictly inside radiusPx', () => {
+      const cx = 270;
+      const cy = 420;
+      const radiusPx = 48;
+      const bounds: ClipBoundsRect = {
+        minX: ROAD_LEFT,
+        maxX: ROAD_RIGHT,
+        minY: TOP_ENGAGE_Y,
+        maxY: DEFENSE_LINE_Y,
+      };
+
+      // 1. drawFuelAirDetonation exercises drawArcOutlineFast(..., innerAligned=true) at high progress (outerR -> radiusPx)
+      for (const clip of [undefined, bounds] as const) {
+        for (const progress of [0.85, 0.95]) {
+          const gl = new WebGLRecordingGraphics();
+          const c2d = new Canvas2DRecordingGraphics();
+          const opts = {
+            flashEnabled: true,
+            flashIntensity: 1,
+            alphaScale: 1,
+            clipBounds: clip,
+            strokeWidthScale: 1,
+          };
+          drawFuelAirDetonation(gl, cx, cy, radiusPx, progress, opts);
+          drawFuelAirDetonation(c2d, cx, cy, radiusPx, progress, opts);
+
+          expect(gl.triangles.length, `F4 WebGL fuelAir progress=${progress} emits tris`).toBeGreaterThan(0);
+          const strokeOps = c2d.ops.filter((op) => op.kind === 'strokePath');
+          expect(strokeOps.length, `F4 Canvas2D fuelAir progress=${progress} clip=${Boolean(clip)} emits strokePath`).toBeGreaterThan(0);
+
+          for (const t of gl.triangles) {
+            for (const [vx, vy] of [
+              [t.x0, t.y0],
+              [t.x1, t.y1],
+              [t.x2, t.y2],
+            ] as const) {
+              expect(Math.hypot(vx - cx, vy - cy)).toBeLessThanOrEqual(radiusPx + 1e-3);
+            }
+          }
+
+          for (const op of strokeOps) {
+            const halfW = op.lineWidth * 0.5;
+            const maxRadial = Math.max(
+              ...(op.points ?? []).map(([px, py]) => Math.hypot(px - cx, py - cy) + halfW),
+            );
+            expect(
+              maxRadial,
+              `F4 Canvas2D fuelAir progress=${progress} clip=${Boolean(clip)} lw=${op.lineWidth}: outer radial ink ${maxRadial.toFixed(2)}px must stay <= radiusPx=${radiusPx}px`,
+            ).toBeLessThanOrEqual(radiusPx + 1e-3);
+          }
+        }
+      }
+
+      // 2. drawResonanceCraterFx (mode='anchor' -> outerR === radiusPx) exercises drawRingOutlineFromTableFast(..., innerAligned=true)
+      for (const clip of [undefined, bounds] as const) {
+        const gl = new WebGLRecordingGraphics();
+        const c2d = new Canvas2DRecordingGraphics();
+        const craterOpts = {
+          x: cx,
+          y: cy,
+          radiusPx,
+          progress: 0.25,
+          stacks: 3,
+          mode: 'anchor' as const,
+          flashEnabled: true,
+          flashIntensity: 1,
+          bounds: clip,
+        };
+        drawResonanceCraterFx(gl, craterOpts);
+        drawResonanceCraterFx(c2d, craterOpts);
+        const strokeOps = c2d.ops.filter((op) => op.kind === 'strokePath');
+        expect(strokeOps.length, `F4 Canvas2D resonanceCrater clip=${Boolean(clip)} emits strokePath`).toBeGreaterThan(0);
+        for (const op of strokeOps) {
+          const halfW = op.lineWidth * 0.5;
+          const maxRadial = Math.max(
+            ...(op.points ?? []).map(([px, py]) => Math.hypot(px - cx, py - cy) + halfW),
+          );
+          expect(
+            maxRadial,
+            `F4 Canvas2D resonanceCrater clip=${Boolean(clip)} lw=${op.lineWidth}: outer radial ink ${maxRadial.toFixed(2)}px must stay <= radiusPx=${radiusPx}px`,
+          ).toBeLessThanOrEqual(radiusPx + 1e-3);
+        }
+      }
+
+      // 3. Edge-clipped near ROAD_LEFT: outer ink respects BOTH clipBounds AND radiusPx
+      const edgeCx = ROAD_LEFT + 14;
+      const edgeC2d = new Canvas2DRecordingGraphics();
+      drawFuelAirDetonation(edgeC2d, edgeCx, cy, radiusPx, 0.9, {
+        flashEnabled: true,
+        flashIntensity: 1,
+        alphaScale: 1,
+        clipBounds: bounds,
+        strokeWidthScale: 1,
+      });
+      const edgeStrokes = edgeC2d.ops.filter((op) => op.kind === 'strokePath');
+      expect(edgeStrokes.length).toBeGreaterThan(0);
+      for (const op of edgeStrokes) {
+        const halfW = op.lineWidth * 0.5;
+        expect(op.minX - halfW, 'F4 edge-clipped Canvas2D stays >= ROAD_LEFT').toBeGreaterThanOrEqual(ROAD_LEFT - 1e-3);
+        expect(op.maxX + halfW - edgeCx, 'F4 edge-clipped Canvas2D stays <= radiusPx').toBeLessThanOrEqual(radiusPx + 1e-3);
       }
     });
   });

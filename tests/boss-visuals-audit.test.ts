@@ -1340,6 +1340,7 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
           (o) =>
             o.op === 'tri' &&
             o.color !== 0x0b0e14 &&
+            o.color !== 0x0d1015 &&
             ((o.y !== undefined && Math.abs(o.y - defY) <= 4) ||
               (o.y1 !== undefined && Math.abs(o.y1 - defY) <= 4) ||
               (o.y2 !== undefined && Math.abs(o.y2 - defY) <= 4)),
@@ -10206,6 +10207,71 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       for (const py of s.worldGfx.pathYs) {
         expect(py, 'Canvas2D lunge_surge chevron & dorsal spike Y >= TOP_ENGAGE_Y').toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
         expect(py, 'Canvas2D lunge_surge chevron & dorsal spike Y <= DEFENSE_LINE_Y').toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+      }
+    });
+
+    it('3. [Strict Audit F6] paints ALL ranged_barrage dark beam & crossbar backings strictly before ANY foreground beam or crossbar (zero overlapping self-notching)', () => {
+      const s = attachSceneMocks(new AshtideScene(), true);
+      s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+
+      const cases: ReadonlyArray<{ label: string; boss: Asher }> = [
+        {
+          label: 'left-wall clamped veilcaster',
+          boss: makeVeilcasterAsher({
+            id: 4411,
+            formIndex: 3,
+            x: ROAD_LEFT + 22,
+            y: 360,
+            shield: 0,
+            maxShield: 0,
+            telegraphKind: 'ranged_barrage',
+            telegraphTicksLeft: 24,
+            telegraphTotalTicks: 48,
+          }),
+        },
+        {
+          label: 'dense 6-bolt ashencrown center',
+          boss: makeAshencrownAsher({
+            id: 4412,
+            formIndex: 3,
+            x: 270,
+            y: 360,
+            shield: 0,
+            maxShield: 0,
+            telegraphKind: 'ranged_barrage',
+            telegraphTicksLeft: 20,
+            telegraphTotalTicks: 48,
+          }),
+        },
+      ];
+
+      for (const tc of cases) {
+        s.worldGfx.clear();
+        s.drawAsher(s.worldGfx, tc.boss, tc.boss.x, tc.boss.y, 1, 'elite');
+        expect(s.worldGfx.strokePathCount, `F6 ${tc.label}: WebGL 0 strokePath`).toBe(0);
+
+        const darkOrders: number[] = [];
+        const fgOrders: number[] = [];
+        for (let idx = 0; idx < s.worldGfx.ops.length; idx += 1) {
+          const op = s.worldGfx.ops[idx]!;
+          if (op.op !== 'tri') continue;
+          const maxY = Math.max(op.y ?? -999, op.y1 ?? -999, op.y2 ?? -999);
+          // Isolate barrage beam tips & lock-on crossbars near DEFENSE_LINE_Y (far below Boss body at y=360)
+          if (maxY < DEFENSE_LINE_Y - 16) continue;
+          if (op.color === 0x0b0e14 || op.color === 0x0d1015) {
+            darkOrders.push(idx);
+          } else {
+            fgOrders.push(idx);
+          }
+        }
+        expect(darkOrders.length, `F6 ${tc.label}: emits barrage dark-backing tris`).toBeGreaterThanOrEqual(12);
+        expect(fgOrders.length, `F6 ${tc.label}: emits barrage foreground tris`).toBeGreaterThanOrEqual(12);
+        const lastDark = Math.max(...darkOrders);
+        const firstFg = Math.min(...fgOrders);
+        expect(
+          lastDark,
+          `F6 ${tc.label}: ALL dark beam & crossbar backings (last=${lastDark}) MUST precede ALL foreground beams & crossbars (first=${firstFg})`,
+        ).toBeLessThan(firstFg);
       }
     });
   });
