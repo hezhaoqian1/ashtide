@@ -21626,6 +21626,401 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
       }
     }
   });
+
+  it('[Wave-31J] P1 retryPrimaryHeal() slow path mirrors missing/stale .bak after external primary restore (while protecting un-archived future .bak, guarding double-writes, and preserving Wave-20A/31I failure debounce)', () => {
+    const makeV2Raw = (overrides: Parameters<typeof migrateAndSanitizeMetaSave>[0]): string =>
+      JSON.stringify(createMetaSaveEnvelope(migrateAndSanitizeMetaSave(overrides)));
+
+    const makeFutureEnvelopeRaw = (
+      version: number,
+      ash: number,
+      relic: string,
+    ): string => {
+      const payload = {
+        ...migrateAndSanitizeMetaSave({ ash, totalAshEarned: ash }),
+        schemaVersion: version,
+        futureRelic: relic,
+      };
+      return JSON.stringify({
+        v: version,
+        checksum: computeMetaChecksum(payload),
+        payload,
+      });
+    };
+
+    // =========================================================================
+    // (a) [P1] retryPrimaryHeal() slow path follow-up .bak mirror
+    // =========================================================================
+
+    // (a1) pendingPrimaryHeal === true + lastSaveResult.ok === false (missing primary + failed write)
+    //      -> external restores identical-state valid primary and deletes .bak
+    //      -> writable restored, store.retryBackupMirror() MUST return true, mirror .bak === primary,
+    //         restore getLastSaveResult().ok === true, and notify subscribers once!
+    {
+      const backing = createMemoryStorage();
+      saveMetaSave(backing, migrateAndSanitizeMetaSave({ ash: 140, totalAshEarned: 140 }));
+      const healthy140Raw = backing.getItem(META_SAVE_KEY)!;
+
+      let failWrites = false;
+      const store = new MetaProgressionStore({
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (failWrites) {
+            throw new DOMException('Quota exceeded on primary heal', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      });
+
+      // Missing primary + valid .bak -> syncFromStorage() arms pendingPrimaryHeal; failed retry sets ok === false
+      backing.removeItem(META_SAVE_KEY);
+      expect(store.syncFromStorage()).toBe(false);
+      failWrites = true;
+      expect(store.retryBackupMirror()).toBe(false);
+      expect(store.getLastSaveResult().ok).toBe(false);
+      expect(store.getLastSaveResult().primarySaved).toBe(false);
+
+      // External tab writes identical-state valid primary and deletes .bak
+      backing.setItem(META_SAVE_KEY, healthy140Raw);
+      backing.removeItem(META_SAVE_BACKUP_KEY);
+      failWrites = false;
+
+      let notifyCount = 0;
+      const unsub = store.subscribe(() => {
+        notifyCount += 1;
+      });
+      try {
+        expect(store.retryBackupMirror()).toBe(true);
+        expect(backing.getItem(META_SAVE_KEY)).toBe(healthy140Raw);
+        expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(healthy140Raw);
+        expect(store.getLastSaveResult().ok).toBe(true);
+        expect(notifyCount).toBe(1);
+        expect(store.retryBackupMirror()).toBe(false);
+      } finally {
+        unsub();
+      }
+    }
+
+    // (a1-stale) Same scenario when external restores identical-state valid primary while .bak is stale v2
+    {
+      const backing = createMemoryStorage();
+      saveMetaSave(backing, migrateAndSanitizeMetaSave({ ash: 140, totalAshEarned: 140 }));
+      const healthy140Raw = backing.getItem(META_SAVE_KEY)!;
+      const stale100Raw = makeV2Raw({ ash: 100, totalAshEarned: 100 });
+
+      let failWrites = false;
+      const store = new MetaProgressionStore({
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (failWrites) {
+            throw new DOMException('Quota exceeded on primary heal', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      });
+
+      backing.removeItem(META_SAVE_KEY);
+      expect(store.syncFromStorage()).toBe(false);
+      failWrites = true;
+      expect(store.retryBackupMirror()).toBe(false);
+      expect(store.getLastSaveResult().ok).toBe(false);
+
+      backing.setItem(META_SAVE_KEY, healthy140Raw);
+      backing.setItem(META_SAVE_BACKUP_KEY, stale100Raw);
+      failWrites = false;
+
+      let notifyCount = 0;
+      const unsub = store.subscribe(() => {
+        notifyCount += 1;
+      });
+      try {
+        expect(store.retryBackupMirror()).toBe(true);
+        expect(backing.getItem(META_SAVE_KEY)).toBe(healthy140Raw);
+        expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(healthy140Raw);
+        expect(store.getLastSaveResult().ok).toBe(true);
+        expect(notifyCount).toBe(1);
+        expect(store.retryBackupMirror()).toBe(false);
+      } finally {
+        unsub();
+      }
+    }
+
+    // (a2) External writes strictly newer valid primary (no .bak) while pendingPrimaryHeal === true + ok === false
+    //      -> syncs newer state (sync.synced === true) AND immediately mirrors .bak === primary AND ok === true!
+    {
+      const backing = createMemoryStorage();
+      saveMetaSave(backing, migrateAndSanitizeMetaSave({ ash: 140, totalAshEarned: 140 }));
+      const newer240Raw = makeV2Raw({ ash: 240, totalAshEarned: 240 });
+
+      let failWrites = false;
+      const store = new MetaProgressionStore({
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (failWrites) {
+            throw new DOMException('Quota exceeded on primary heal', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      });
+
+      backing.removeItem(META_SAVE_KEY);
+      expect(store.syncFromStorage()).toBe(false);
+      failWrites = true;
+      expect(store.retryBackupMirror()).toBe(false);
+      expect(store.getLastSaveResult().ok).toBe(false);
+
+      backing.setItem(META_SAVE_KEY, newer240Raw);
+      backing.removeItem(META_SAVE_BACKUP_KEY);
+      failWrites = false;
+
+      let notifyCount = 0;
+      const unsub = store.subscribe(() => {
+        notifyCount += 1;
+      });
+      try {
+        expect(store.retryBackupMirror()).toBe(true);
+        expect(store.getState().ash).toBe(240);
+        expect(backing.getItem(META_SAVE_KEY)).toBe(newer240Raw);
+        expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(newer240Raw);
+        expect(store.getLastSaveResult().ok).toBe(true);
+        expect(notifyCount).toBe(1);
+        expect(store.retryBackupMirror()).toBe(false);
+      } finally {
+        unsub();
+      }
+    }
+
+    // (a3) Negative control: external restores identical valid v2 primary while .bak holds an UN-ARCHIVED
+    //      future v99 save (no future.bak) -> retryBackupMirror() MUST perform 0 writes and return false!
+    {
+      const backing = createMemoryStorage();
+      saveMetaSave(backing, migrateAndSanitizeMetaSave({ ash: 140, totalAshEarned: 140 }));
+      const healthy140Raw = backing.getItem(META_SAVE_KEY)!;
+      const v99Raw = makeFutureEnvelopeRaw(99, 999, 'ash-crown');
+
+      let failWrites = false;
+      let writeCount = 0;
+      const store = new MetaProgressionStore({
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          writeCount += 1;
+          if (failWrites) {
+            throw new DOMException('Quota exceeded on primary heal', 'QuotaExceededError');
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      });
+
+      backing.removeItem(META_SAVE_KEY);
+      expect(store.syncFromStorage()).toBe(false);
+      failWrites = true;
+      expect(store.retryBackupMirror()).toBe(false);
+      expect(store.getLastSaveResult().ok).toBe(false);
+
+      backing.setItem(META_SAVE_KEY, healthy140Raw);
+      backing.setItem(META_SAVE_BACKUP_KEY, v99Raw);
+      failWrites = false;
+      writeCount = 0;
+
+      expect(store.retryBackupMirror()).toBe(false);
+      expect(writeCount).toBe(0);
+      expect(backing.getItem(META_SAVE_KEY)).toBe(healthy140Raw);
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(v99Raw);
+      expect(backing.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBeNull();
+      expect(store.getLastSaveResult().ok).toBe(false);
+      expect(store.getLastSaveResult().primarySaved).toBe(true);
+      expect(store.getLastSaveResult().backupSaved).toBe(false);
+
+      // Once external archives v99Raw into future.bak, retryBackupMirror() completes cleanly
+      backing.setItem(META_SAVE_FUTURE_BACKUP_KEY, v99Raw);
+      expect(store.retryBackupMirror()).toBe(true);
+      expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(healthy140Raw);
+      expect(store.getLastSaveResult().ok).toBe(true);
+    }
+
+    // (a4) Guard check: retryPrimaryHeal() slow path calling performPrimaryHealWrite(false) where
+    //      primary succeeds and .bak fails MUST NOT synchronously double-write .bak!
+    {
+      const backing = createMemoryStorage();
+      saveMetaSave(backing, migrateAndSanitizeMetaSave({ ash: 140, totalAshEarned: 140 }));
+      const healthy140Raw = backing.getItem(META_SAVE_KEY)!;
+
+      let blockBak = false;
+      let bakWriteAttempts = 0;
+      const store = new MetaProgressionStore({
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (k === META_SAVE_BACKUP_KEY) {
+            bakWriteAttempts += 1;
+            if (blockBak) {
+              throw new DOMException('Backup quota exceeded', 'QuotaExceededError');
+            }
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      });
+
+      backing.setItem(META_SAVE_KEY, '{broken1');
+      expect(store.syncFromStorage()).toBe(false);
+      backing.setItem(META_SAVE_KEY, '{broken2');
+      blockBak = true;
+      bakWriteAttempts = 0;
+
+      expect(store.retryBackupMirror()).toBe(false);
+      expect(bakWriteAttempts).toBe(1);
+      expect(backing.getItem(META_SAVE_KEY)).toBe(healthy140Raw);
+      expect(store.getLastSaveResult().ok).toBe(false);
+      expect(store.getLastSaveResult().primarySaved).toBe(true);
+      expect(store.getLastSaveResult().backupSaved).toBe(false);
+    }
+
+    // =========================================================================
+    // (b) Slow-path failure contract controls (Wave-20A debounce + Wave-31I)
+    //     When ok stays false and only .error changes ('err_1' -> 'QuotaExceededError'),
+    //     retryBackupMirror() updates .error, returns false, and emits 0 spurious
+    //     subscriber notifications / revision bumps; once writable, heals cleanly!
+    // =========================================================================
+
+    // (b1) retryBackupMirror() slow path (rawPrimary !== targetRaw): reformatted identical primary + .bak error change
+    {
+      const backing = createMemoryStorage();
+      saveMetaSave(backing, migrateAndSanitizeMetaSave({ ash: 100, totalAshEarned: 100 }));
+
+      let bakErrorMode: 'err_1' | 'quota' | 'none' = 'err_1';
+      const store = new MetaProgressionStore({
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (k === META_SAVE_BACKUP_KEY) {
+            if (bakErrorMode === 'err_1') {
+              throw new Error('err_1');
+            }
+            if (bakErrorMode === 'quota') {
+              throw new DOMException('Backup quota exceeded', 'QuotaExceededError');
+            }
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      });
+
+      store.settleRun({ outcome: 'defeat', finalTide: 4, kills: 25 });
+      expect(store.getLastSaveResult()).toEqual({
+        ok: false,
+        error: 'err_1',
+        primarySaved: true,
+        backupSaved: false,
+      });
+      const settledRaw = backing.getItem(META_SAVE_KEY)!;
+
+      let notifyCount = 0;
+      const unsub = store.subscribe(() => {
+        notifyCount += 1;
+      });
+      try {
+        const rev0 = store.revision;
+        const prettyPrimary1 = JSON.stringify(JSON.parse(settledRaw), null, 2);
+        expect(prettyPrimary1).not.toBe(settledRaw);
+        backing.setItem(META_SAVE_KEY, prettyPrimary1);
+        backing.removeItem(META_SAVE_BACKUP_KEY);
+        bakErrorMode = 'quota';
+
+        expect(store.retryBackupMirror()).toBe(false);
+        expect(store.getLastSaveResult().ok).toBe(false);
+        expect(store.getLastSaveResult().primarySaved).toBe(true);
+        expect(store.getLastSaveResult().backupSaved).toBe(false);
+        expect(store.getLastSaveResult().error).toContain('QuotaExceededError');
+        expect(notifyCount).toBe(0);
+        expect(store.revision).toBe(rev0);
+
+        // Once writable -> mirrors .bak cleanly, restores ok:true, and notifies once
+        bakErrorMode = 'none';
+        expect(store.retryBackupMirror()).toBe(true);
+        expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(prettyPrimary1);
+        expect(store.getLastSaveResult().ok).toBe(true);
+        expect(notifyCount).toBe(1);
+        expect(store.revision).toBe(rev0 + 1);
+      } finally {
+        unsub();
+      }
+    }
+
+    // (b2) retryPrimaryHeal() slow path: pendingPrimaryHeal === true + error === 'err_1'
+    //      -> external restores primary and removes .bak -> follow-up .bak write throws 'QuotaExceededError'
+    //      -> returns false (Wave-31I), updates .error, 0 spurious notifications (Wave-20A);
+    //      once writable -> mirrors .bak === primary, restores ok:true, and notifies once!
+    {
+      const backing = createMemoryStorage();
+      saveMetaSave(backing, migrateAndSanitizeMetaSave({ ash: 100, totalAshEarned: 100 }));
+
+      let bakErrorMode: 'err_1' | 'quota' | 'none' = 'err_1';
+      const store = new MetaProgressionStore({
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (k === META_SAVE_BACKUP_KEY) {
+            if (bakErrorMode === 'err_1') {
+              throw new Error('err_1');
+            }
+            if (bakErrorMode === 'quota') {
+              throw new DOMException('Backup quota exceeded', 'QuotaExceededError');
+            }
+          }
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      });
+
+      store.settleRun({ outcome: 'defeat', finalTide: 4, kills: 25 });
+      expect(store.getLastSaveResult().error).toBe('err_1');
+      const settledRaw = backing.getItem(META_SAVE_KEY)!;
+
+      // Delete primary + match .bak -> syncFromStorage() arms pendingPrimaryHeal while keeping error === 'err_1'
+      backing.removeItem(META_SAVE_KEY);
+      backing.setItem(META_SAVE_BACKUP_KEY, settledRaw);
+      expect(store.syncFromStorage()).toBe(false);
+      expect(store.getLastSaveResult()).toEqual({
+        ok: false,
+        error: 'err_1',
+        primarySaved: true,
+        backupSaved: false,
+      });
+
+      let notifyCount = 0;
+      const unsub = store.subscribe(() => {
+        notifyCount += 1;
+      });
+      try {
+        const rev0 = store.revision;
+        backing.setItem(META_SAVE_KEY, settledRaw);
+        backing.removeItem(META_SAVE_BACKUP_KEY);
+        bakErrorMode = 'quota';
+
+        expect(store.retryBackupMirror()).toBe(false);
+        expect(store.getLastSaveResult().ok).toBe(false);
+        expect(store.getLastSaveResult().primarySaved).toBe(true);
+        expect(store.getLastSaveResult().backupSaved).toBe(false);
+        expect(store.getLastSaveResult().error).toContain('QuotaExceededError');
+        expect(notifyCount).toBe(0);
+        expect(store.revision).toBe(rev0);
+
+        // Once writable -> heals .bak cleanly, restores ok:true, and notifies once
+        bakErrorMode = 'none';
+        expect(store.retryBackupMirror()).toBe(true);
+        expect(backing.getItem(META_SAVE_KEY)).toBe(settledRaw);
+        expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(settledRaw);
+        expect(store.getLastSaveResult().ok).toBe(true);
+        expect(notifyCount).toBe(1);
+        expect(store.revision).toBe(rev0 + 1);
+        expect(store.retryBackupMirror()).toBe(false);
+      } finally {
+        unsub();
+      }
+    }
+  });
 });
 
 // Compile-time check that every MetaBonusId exists in META_BONUS_BY_ID

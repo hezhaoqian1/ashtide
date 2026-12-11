@@ -1284,3 +1284,13 @@ node tools/balance/sim.ts --runs=1000 --seed=20261129 --profile=ace
 > 2. **`[R40-SYS-2]` `#22 + #02` 1 档红线无限悬停守卫**（`tools/balance/validate.ts`）：补齐 `#22` 中和整备散热但不中和 `#02` `10.5/s` 击杀排热的 0 整备跨卡检查，精准捕获 `tidereel(Inf)`（`-2.84/s` 净冷，超 `8/s` 净冷盈余或 `< 0.70×` 红线产热硬 `[ERR]`）；
 > 3. **`[R40-SYS-3]` `#46` 60Hz 离散冷却复用 `src/sim/constants.ts` `THROTTLE_TIERS` 单一真源**（`tools/balance/validate.ts`）：修复 T2 射速误填产热倍率 `1.2` 的漂移（切换为实机 `THROTTLE_TIERS[2].fireRateMult = 1.28` 与 `THROTTLE_TIERS[3].fireRateMult = 1.55`，`ashrain` T2 回本精确对齐至 `42.9%/51.4%`）；
 > 4. **`[R40-SYS-4]` `docs/CODEX.md` 顶栏与总览诚实同步**：顶栏同步至 `Round 22–40 / Commit 5A–5W`，总览如实记录 `0 errors / 17 warnings`（1 条核心 `#04` 供弹/跨卡过热周期监测 + 16 条扩编卡监测）。
+
+---
+
+## 32. Commit 5X：`R41-SYS-1,3,4` + `5W-R1-P2` `#04+#06` 赌注过热周期、`#21+#02`/`#32+#02` 1 档续航与 `#22` 池化热容单源收口
+
+> 范围：零改动 `src/data/` 与 `sim.ts`（对跨组金标与模拟轨迹零扰动），严格先红后绿（`RED_5X_EXIT=1` → `66/66 PASS`）闭环独立严审 `R41` 全部校验器真缺陷与 `Commit 5W R1` 非阻塞 P2 细节：
+> 1. **`[R41-T1]` `#04 overheat_blast` 补齐 `#06 tide-blood-surge`（`+22%` 洁净通关增伤）60Hz 过热周期守卫**：捕获 `tidereel` 实时 `tide-blood-surge(87.09)` 与 `tide-blood-surge+5xtuning-feed-servo(89.38)` 告警，极端 `+35%` 赌注增伤（`96.37 > 95`）直接硬报错；
+> 2. **`[R41-T3]` `#02 kill_heat_vent` 跨卡 1 档续航守卫（`#21+#02` & `#32+#02`）**：新增 `cross-card gearshift+kill-vent:`（捕获 `cinderlob`/`mawbore`/`tidereel` 0 整备 `Inf` 及 `ridgebreaker`/`ashlance` 超 38s，5/6 炮越线，净冷盈余 `> 6/s` 硬报错）与 `cross-card choke+kill-vent:`（捕获 `mawbore` 首穿退热 `56.9s / 86.7s`，退热回退至 `0.14` 触发 0 整备 `> 120s` / 池化 `Inf` 直接硬报错）；
+> 3. **`[R41-T4]` `#22+#02` 与 `#22+#23` 计入池化 `maxCoolHeatCapBonus`（`+10` 热容）+ `constants.ts` 单一真源扩展**：修复 `#22+#02` 漏算 `+10` 热容导致 `redlineHeatMultiplier=0.857` 时 `ashlance`（实测 `40.4s > 38s` vs 误算 `36.8s`）漏网的问题，并将 `validate.ts` 核心过热周期/红线/节流守卫统一迁移至 `src/sim/constants.ts`（`THROTTLE_TIERS` / `REDLINE_MIN_RATIO` / `DEFAULT_TURRET_SPEC`）；
+> 4. **`[5W-R1-P2]` 诊断精度打磨**：`#24/#04` 多效果条件标签改为拼接（`@${condTags.join('+')}`）并补齐 `overheatLockCutSec > 0` 门控与 `postTriggerCoolMultiplier` 传播；`#22+#02` 区分 `cooling surplus > 8/s` 与 `redlineHeatMultiplier < 0.70` 报错文案。`docs/CODEX.md` 同步更新至 `Round 22–41 / Commit 5A–5X / 19 warnings`。
