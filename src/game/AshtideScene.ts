@@ -1846,6 +1846,69 @@ export function lerpColorMonotonic(c1: number, c2: number, t: number): number {
   return ((r << 16) | (g << 8) | b) >>> 0;
 }
 
+const MONOTONIC_CSS_LUT_STEPS = 20;
+
+function buildMonotonicCssColorLut(
+  offCss: string,
+  onCss: string,
+  offHex: number,
+  onHex: number,
+): readonly string[] {
+  const r1 = (offHex >>> 16) & 0xff;
+  const g1 = (offHex >>> 8) & 0xff;
+  const b1 = offHex & 0xff;
+  const r2 = (onHex >>> 16) & 0xff;
+  const g2 = (onHex >>> 8) & 0xff;
+  const b2 = onHex & 0xff;
+  const allChannelsRising = r2 >= r1 && g2 >= g1 && b2 >= b1;
+  const lut: string[] = new Array<string>(MONOTONIC_CSS_LUT_STEPS + 1);
+  lut[0] = offCss;
+  lut[MONOTONIC_CSS_LUT_STEPS] = onCss;
+  for (let i = 1; i < MONOTONIC_CSS_LUT_STEPS; i += 1) {
+    const t = i / MONOTONIC_CSS_LUT_STEPS;
+    const hex = allChannelsRising
+      ? lerpColor(offHex, onHex, t)
+      : lerpColorMonotonic(offHex, onHex, t);
+    lut[i] = `#${hex.toString(16).padStart(6, '0')}`;
+  }
+  return Object.freeze(lut);
+}
+
+function sampleMonotonicCssLut(lut: readonly string[], t: number): string {
+  if (!Number.isFinite(t) || t <= 0) {
+    return lut[0]!;
+  }
+  if (t >= 1) {
+    return lut[MONOTONIC_CSS_LUT_STEPS]!;
+  }
+  return lut[Math.round(t * MONOTONIC_CSS_LUT_STEPS)]!;
+}
+
+const BOSS_PHASE_SUB_CSS_LUT = buildMonotonicCssColorLut(
+  '#e5c87b',
+  '#fde68a',
+  0xe5c87b,
+  0xfde68a,
+);
+const CLIMAX_BANNER_TITLE_CSS_LUT = buildMonotonicCssColorLut(
+  '#e6b644',
+  '#fef08a',
+  0xe6b644,
+  0xfef08a,
+);
+const CLIMAX_SUBTITLE_CSS_LUT = buildMonotonicCssColorLut(
+  '#d9a441',
+  '#fde68a',
+  0xd9a441,
+  0xfde68a,
+);
+const SETTLEMENT_CLIMAX_TITLE_CSS_LUT = buildMonotonicCssColorLut(
+  '#e6b644',
+  '#fde047',
+  0xe6b644,
+  0xfde047,
+);
+
 /**
  * Smoothly transitions ultra-white spark alpha from 0.87 (0% ochre) -> 0.64 (50% R8-2 cap) -> 0.67 (100%)
  * with positive derivative into u = 1 and synchronized 12-step color/alpha progression so float and
@@ -38773,6 +38836,9 @@ export class AshtideScene extends Phaser.Scene {
       g.strokeRect(hpBarX, hpBarY, hpBarW, hpBarH);
     }
 
+    const uiFi = this.getEffectiveUiFlashIntensity();
+    const uiFlashVisible = uiFi > 0;
+
     // #49 / #16 Live ventBarrierHp teal-cyan shield overlay strip on top-right defense HP bar (pure fillRect, Flash-OFF monotonic)
     if (hudBarrierHp > 0) {
       const rawHudBarrierMax = this.sim.cardMods.ventBarrierMax;
@@ -38782,17 +38848,8 @@ export class AshtideScene extends Phaser.Scene {
           : Math.max(1, hudBarrierHp);
       const hudBarrierRatio = clamp(hudBarrierHp / Math.max(1, hudBarrierMax), 0, 1);
       const shieldFillW = clamp(Math.max(3, hpBarW * hudBarrierRatio), 3, hpBarW);
-      const shieldFlashVisible =
-        this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
-      const shieldFlashScale = shieldFlashVisible
-        ? clamp(this.accessibility.flashIntensity, 0, 1)
-        : 0;
-      const shieldColor = shieldFlashVisible
-        ? lerpColor(0x2dd4bf, 0x5eead4, shieldFlashScale)
-        : 0x2dd4bf;
-      const shieldCapColor = shieldFlashVisible
-        ? lerpColor(0x45d6c1, 0x99f6e4, shieldFlashScale)
-        : 0x45d6c1;
+      const shieldColor = uiFlashVisible ? lerpColor(0x2dd4bf, 0x5eead4, uiFi) : 0x2dd4bf;
+      const shieldCapColor = uiFlashVisible ? lerpColor(0x45d6c1, 0x99f6e4, uiFi) : 0x45d6c1;
       // Recessed dark backing rail (0x1f242d @ 1.0) beneath shield strip, bottom hairline & right cap
       // isolates teal shield cues from bright #d9cbb5 / #f25c2a HP fill (WCAG >= 7.0:1) strictly inside HP bar
       const backCapX = Math.max(hpBarX, hpBarX + shieldFillW - 2.5);
@@ -38802,11 +38859,11 @@ export class AshtideScene extends Phaser.Scene {
       g.fillRect(hpBarX, hpBarY + hpBarH - 1.5, shieldFillW, 1.5);
       g.fillRect(backCapX, hpBarY, backCapW, hpBarH);
 
-      g.fillStyle(shieldColor, 0.9 + 0.1 * shieldFlashScale);
+      g.fillStyle(shieldColor, 0.9 + 0.1 * uiFi);
       g.fillRect(hpBarX, hpBarY, shieldFillW, 3);
-      g.fillStyle(shieldColor, 0.9 + 0.1 * shieldFlashScale);
+      g.fillStyle(shieldColor, 0.9 + 0.1 * uiFi);
       g.fillRect(hpBarX, hpBarY + hpBarH - 1, shieldFillW, 1);
-      g.fillStyle(shieldCapColor, 0.92 + 0.08 * shieldFlashScale);
+      g.fillStyle(shieldCapColor, 0.92 + 0.08 * uiFi);
       g.fillRect(hpBarX + shieldFillW - 1.5, hpBarY, 1.5, hpBarH);
     }
 
@@ -38946,15 +39003,11 @@ export class AshtideScene extends Phaser.Scene {
         ) {
           const cooledRatio = clamp((this.sim.turret.heat - ventCool) / maxHeat, 0, heatRatio);
           if (heatRatio > cooledRatio + 0.001) {
-            const hudFlashVis =
-              this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
-            const hudFi = hudFlashVis ? clamp(this.accessibility.flashIntensity, 0, 1) : 0;
-            const surgePulse =
-              hudFlashVis && !hudReducedMotion
-                ? 0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS)
-                : 0;
-            const ventColor = hudFlashVis ? lerpColor(0x5ea3cc, 0x7dd3fc, hudFi) : 0x5ea3cc;
-            const ventAlpha = 0.86 + 0.12 * hudFi * (0.4 + 0.6 * surgePulse);
+            const surgePulse = uiFlashVisible
+              ? 0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS)
+              : 0;
+            const ventColor = uiFlashVisible ? lerpColor(0x5ea3cc, 0x7dd3fc, uiFi) : 0x5ea3cc;
+            const ventAlpha = 0.86 + 0.12 * uiFi * (0.4 + 0.6 * surgePulse);
             const ventEndX = heatBarX + heatBarW * heatRatio;
             const ventW = Math.min(
               Math.max(2, ventEndX - heatBarX),
@@ -38965,24 +39018,20 @@ export class AshtideScene extends Phaser.Scene {
             g.fillRect(ventX - 1, heatBarY - 1, ventW + 2, heatBarH + 2);
             g.fillStyle(ventColor, ventAlpha);
             g.fillRect(ventX, heatBarY, ventW, heatBarH);
-            const ventTickColor = hudFlashVis ? lerpColor(0x7dd3fc, 0xbae6fd, hudFi) : 0x7dd3fc;
+            const ventTickColor = uiFlashVisible ? lerpColor(0x7dd3fc, 0xbae6fd, uiFi) : 0x7dd3fc;
             g.fillStyle(BOSS_RING_BACKING_COLOR, BOSS_HIGH_CONTRAST_BACKING_ALPHA);
             g.fillRect(ventX - 2, heatBarY - 3, 4, heatBarH + 6);
-            g.fillStyle(ventTickColor, 0.9 + 0.1 * hudFi);
+            g.fillStyle(ventTickColor, 0.9 + 0.1 * uiFi);
             g.fillRect(ventX - 1, heatBarY - 2.5, 2, heatBarH + 5);
           }
         } else if (heatRatio < 0.999) {
           const projRatio = clamp((this.sim.turret.heat + flareHeatAdd) / maxHeat, heatRatio, 1);
           if (projRatio > heatRatio + 0.005) {
-            const hudFlashVis =
-              this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
-            const hudFi = hudFlashVis ? clamp(this.accessibility.flashIntensity, 0, 1) : 0;
-            const surgePulse =
-              hudFlashVis && !hudReducedMotion
-                ? 0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS)
-                : 0;
-            const surgeColor = hudFlashVis ? lerpColor(0xf59e0b, 0xfbbf24, hudFi) : 0xf59e0b;
-            const surgeAlpha = 0.86 + 0.12 * hudFi * (0.4 + 0.6 * surgePulse);
+            const surgePulse = uiFlashVisible
+              ? 0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS)
+              : 0;
+            const surgeColor = uiFlashVisible ? lerpColor(0xf59e0b, 0xfbbf24, uiFi) : 0xf59e0b;
+            const surgeAlpha = 0.86 + 0.12 * uiFi * (0.4 + 0.6 * surgePulse);
             const surgeX = heatBarX + heatBarW * heatRatio;
             const surgeW = Math.max(2, heatBarW * (projRatio - heatRatio));
             g.fillStyle(surgeColor, surgeAlpha);
@@ -38994,8 +39043,8 @@ export class AshtideScene extends Phaser.Scene {
                 : 1;
             if (projRatio >= hudOverheatCap - 1e-4) {
               const capX = heatBarX + heatBarW * Math.min(projRatio, hudOverheatCap);
-              const capColor = hudFlashVis ? lerpColor(0xf4685e, 0xfda4af, hudFi) : 0xf4685e;
-              g.fillStyle(capColor, 0.9 + 0.1 * hudFi);
+              const capColor = uiFlashVisible ? lerpColor(0xf4685e, 0xfda4af, uiFi) : 0xf4685e;
+              g.fillStyle(capColor, 0.9 + 0.1 * uiFi);
               g.fillRect(capX - 1.2, heatBarY - 2.5, 2.4, heatBarH + 5);
             }
           }
@@ -39052,18 +39101,9 @@ export class AshtideScene extends Phaser.Scene {
       if (govLockRatio < 0.999) {
         const govLockX = heatBarX + heatBarW * govLockRatio;
         const govLockedW = Math.max(2, heatBarX + heatBarW - govLockX);
-        const hudFlashVisible =
-          this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
-        const hudFlashScale = hudFlashVisible ? clamp(this.accessibility.flashIntensity, 0, 1) : 0;
-        const lockRailColor = hudFlashVisible
-          ? lerpColor(0xf26d6d, 0xfca5a5, hudFlashScale)
-          : 0xf26d6d;
-        const lockHatchColor = hudFlashVisible
-          ? lerpColor(0xf48446, 0xff9a62, hudFlashScale)
-          : 0xf48446;
-        const lockMarkerColor = hudFlashVisible
-          ? lerpColor(0xf4685e, 0xfda4af, hudFlashScale)
-          : 0xf4685e;
+        const lockRailColor = uiFlashVisible ? lerpColor(0xf26d6d, 0xfca5a5, uiFi) : 0xf26d6d;
+        const lockHatchColor = uiFlashVisible ? lerpColor(0xf48446, 0xff9a62, uiFi) : 0xf48446;
+        const lockMarkerColor = uiFlashVisible ? lerpColor(0xf4685e, 0xfda4af, uiFi) : 0xf4685e;
 
         // Recessed dark-crimson locked cap deadzone [90%, 100%] (darkened 0x3b1018 core inside 0x5c1922 frame)
         g.fillStyle(0x5c1922, 0.94);
@@ -39072,7 +39112,7 @@ export class AshtideScene extends Phaser.Scene {
         g.fillRect(govLockX, heatBarY + 0.5, govLockedW, Math.max(1, heatBarH - 1));
 
         // 3 crimson-amber hazard hatch stripes inside locked band
-        g.fillStyle(lockHatchColor, 0.9 + 0.1 * hudFlashScale);
+        g.fillStyle(lockHatchColor, 0.9 + 0.1 * uiFi);
         const hatchSpan = Math.max(0, govLockedW - 5);
         for (let h = 0; h < 3; h += 1) {
           const hx = govLockX + 2.5 + (hatchSpan * h) / 2.5;
@@ -39082,13 +39122,13 @@ export class AshtideScene extends Phaser.Scene {
         }
 
         // Crisp top, bottom, and right lock border rails
-        g.fillStyle(lockRailColor, 0.9 + 0.1 * hudFlashScale);
+        g.fillStyle(lockRailColor, 0.9 + 0.1 * uiFi);
         g.fillRect(govLockX, heatBarY - 1.5, govLockedW, 1.5);
         g.fillRect(govLockX, heatBarY + heatBarH, govLockedW, 1.5);
         g.fillRect(heatBarX + heatBarW - 1.5, heatBarY - 1.5, 1.5, heatBarH + 3);
 
         // Bold 90% hard-lock vertical stop post + downward warning chevron
-        g.fillStyle(lockMarkerColor, 0.92 + 0.08 * hudFlashScale);
+        g.fillStyle(lockMarkerColor, 0.92 + 0.08 * uiFi);
         g.fillRect(govLockX - 1.1, heatBarY - 3.5, 2.2, heatBarH + 7);
         if (hudFastPath) {
           g.fillTriangle(
@@ -39159,8 +39199,8 @@ export class AshtideScene extends Phaser.Scene {
     // Armory pill touch rect (x<=112), turret bunker + shake (x>=220), bottom bar (906), and armoryOpen.
     if (this.sim.phase === 'combat' && !this.armoryOpen && hudEm !== undefined) {
       const pipOpts = this.expansionPipHudScratch;
-      pipOpts.flashEnabled = this.accessibility.flashEnabled;
-      pipOpts.flashIntensity = this.accessibility.flashIntensity;
+      pipOpts.flashEnabled = uiFlashVisible;
+      pipOpts.flashIntensity = uiFi;
       if (hudEm.hasFurnaceOverpressure === true) {
         pipOpts.kind = 'furnace';
         pipOpts.x = 136;
@@ -39373,9 +39413,6 @@ export class AshtideScene extends Phaser.Scene {
         }
 
         if (turret.overheated) {
-          const hudFlashVisible =
-            this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
-          const hudFlashIntensity = hudFlashVisible ? this.accessibility.flashIntensity : 0;
           const heatRatio =
             turret.spec.maxHeat > 0 ? clamp(turret.heat / turret.spec.maxHeat, 0, 1) : 0;
           const unlockRatio = clamp(turret.spec.overheatUnlockRatio, 0, 0.99);
@@ -39384,15 +39421,11 @@ export class AshtideScene extends Phaser.Scene {
             0,
             1,
           );
-          const pulse =
-            hudFlashVisible && !hudReducedMotion
-              ? (0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS)) *
-                hudFlashIntensity
-              : 0;
-          const lockCrossColor = hudFlashVisible
-            ? lerpColor(0xe66a6a, 0xff7a7a, hudFlashIntensity)
-            : 0xe66a6a;
-          const lockCrossAlpha = hudFlashVisible ? 0.86 + 0.12 * hudFlashIntensity : 0.86;
+          const pulse = uiFlashVisible
+            ? (0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS)) * uiFi
+            : 0;
+          const lockCrossColor = uiFlashVisible ? lerpColor(0xe66a6a, 0xff7a7a, uiFi) : 0xe66a6a;
+          const lockCrossAlpha = 0.86 + 0.12 * uiFi;
           if (hudFastPath) {
             drawPrecomputedRingFast(g, hudRx, hudRy, 18, 24, 5, 0x090b10, 0.88);
             if (coolProgress > 0.004) {
@@ -39725,10 +39758,12 @@ export class AshtideScene extends Phaser.Scene {
     }
     if (this.bossPhaseSubLabel) {
       if (hasSub) {
-        const subFlashVis =
-          this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
+        const uiFi = this.getEffectiveUiFlashIntensity();
         this.setTextIfChanged(this.bossPhaseSubLabel, this.bannerSubtitleText);
-        this.setColorIfChanged(this.bossPhaseSubLabel, subFlashVis ? '#fde68a' : '#e5c87b');
+        this.setColorIfChanged(
+          this.bossPhaseSubLabel,
+          sampleMonotonicCssLut(BOSS_PHASE_SUB_CSS_LUT, uiFi),
+        );
         const subY = bannerY + 23;
         if (this.bossPhaseSubLabel.y !== subY) {
           this.bossPhaseSubLabel.setPosition(WORLD_WIDTH / 2, subY);
@@ -41672,13 +41707,11 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     const layout = DEFAULT_THROTTLE_CONTROLS_LAYOUT;
+    const uiFi = this.getEffectiveUiFlashIntensity();
+    const uiFlashVisible = uiFi > 0;
     const switchActive = this.throttleSwitchFlashMs < THROTTLE_SWITCH_FLASH_MS;
     const borderColor = switchActive ? state.turretTierColor : 0x6a7380;
-    const switchRimAlpha = switchActive
-      ? this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0
-        ? clamp(0.84 + 0.16 * this.accessibility.flashIntensity, 0.84, 1)
-        : 0.82
-      : 1;
+    const switchRimAlpha = switchActive ? clamp(0.82 + 0.18 * uiFi, 0.82, 1) : 1;
     const throttlePressed = this.touchThrottleDownPointerId !== null && !this.armoryOpen;
     const downPressed = throttlePressed && this.touchThrottleDownDir === 'down';
     const badgePressed = throttlePressed && this.touchThrottleDownDir === 'cycle';
@@ -41708,6 +41741,11 @@ export class AshtideScene extends Phaser.Scene {
     g.fillRect(layout.down.x + layout.down.w * 0.5 - 6, layout.down.y + layout.down.h * 0.5 - 1.2, 12, 2.4);
 
     // Center 4-pip tier readout badge (unlit pips 0x606c80 = 3.35:1 over #141820; pressed unlit 0x8896ad >= 3.44:1 over #1e2634 + 14% tier tint)
+    const badgeSwitchFlashAlpha =
+      uiFlashVisible && Number.isFinite(state.switchFlashAlpha)
+        ? clamp(state.switchFlashAlpha, 0, 0.65)
+        : 0;
+    const switchFlashNorm = badgeSwitchFlashAlpha / 0.65;
     g.fillStyle(badgePressed ? 0x1e2634 : 0x141820, badgePressed ? 0.98 : 0.94);
     g.fillRect(layout.badge.x, layout.badge.y, layout.badge.w, layout.badge.h);
     if (badgePressed) {
@@ -41715,8 +41753,8 @@ export class AshtideScene extends Phaser.Scene {
       g.fillRect(layout.badge.x, layout.badge.y, layout.badge.w, layout.badge.h);
       g.fillStyle(state.turretTierColor, 0.92);
       g.fillRect(layout.badge.x + 2, layout.badge.y + 2, layout.badge.w - 4, 2);
-    } else if (state.switchFlashAlpha > 0.01) {
-      g.fillStyle(state.turretTierColor, state.switchFlashAlpha * 0.32);
+    } else if (badgeSwitchFlashAlpha > 0) {
+      g.fillStyle(state.turretTierColor, badgeSwitchFlashAlpha * 0.32);
       g.fillRect(layout.badge.x, layout.badge.y, layout.badge.w, layout.badge.h);
     }
     drawRectTrimFast(
@@ -41727,7 +41765,7 @@ export class AshtideScene extends Phaser.Scene {
       layout.badge.h,
       badgePressed ? 2 : 1.2,
       state.turretTierColor,
-      badgePressed || state.switchFlashAlpha > 0.01 ? 1 : 0.78,
+      badgePressed ? 1 : clamp(0.78 + 0.22 * switchFlashNorm, 0.78, 1),
     );
     const pipW = 7;
     const pipGap = 2.5;
@@ -41802,9 +41840,6 @@ export class AshtideScene extends Phaser.Scene {
         (spanTicks > 0 || shotsUsed < minShots);
       const staleActive = !surgeApplies && sameTierTicks >= staleThreshold;
 
-      const gsFlashVisible =
-        this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
-      const gsFlashScale = gsFlashVisible ? clamp(this.accessibility.flashIntensity, 0, 1) : 0;
       const barX = layout.up.x + layout.up.w + 2.5;
       const barY = layout.up.y;
       const barW = 5;
@@ -41821,14 +41856,10 @@ export class AshtideScene extends Phaser.Scene {
           maxShots,
         );
         const surgeOffensive = gsEm.gearshiftSurgeOriginTier !== 4;
-        const surgeCyan = gsFlashVisible
-          ? lerpColor(0x22b8cf, 0x38e8ff, gsFlashScale)
-          : 0x22b8cf;
-        const surgeGold = gsFlashVisible
-          ? lerpColor(0xd9a438, 0xfde047, gsFlashScale)
-          : 0xd9a438;
+        const surgeCyan = uiFlashVisible ? lerpColor(0x22b8cf, 0x38e8ff, uiFi) : 0x22b8cf;
+        const surgeGold = uiFlashVisible ? lerpColor(0xd9a438, 0xfde047, uiFi) : 0xd9a438;
         const surgeMutedCyan = 0x3b8ea5;
-        const surgeAlpha = surgeOffensive ? 0.88 + 0.12 * gsFlashScale : 0.72;
+        const surgeAlpha = surgeOffensive ? 0.88 + 0.12 * uiFi : 0.72;
 
         // Vertical surge-shot stack beside '+' button
         g.fillStyle(0x141820, 0.94);
@@ -41865,13 +41896,9 @@ export class AshtideScene extends Phaser.Scene {
           g.fillRect(capX + 10, capY + 0.5, capW - 20, capH - 1);
         }
       } else if (staleActive) {
-        const staleCrimson = gsFlashVisible
-          ? lerpColor(0xd94832, 0xff6840, gsFlashScale)
-          : 0xd94832;
-        const staleOrange = gsFlashVisible
-          ? lerpColor(0xd97324, 0xfb923c, gsFlashScale)
-          : 0xd97324;
-        const staleAlpha = 0.86 + 0.14 * gsFlashScale;
+        const staleCrimson = uiFlashVisible ? lerpColor(0xd94832, 0xff6840, uiFi) : 0xd94832;
+        const staleOrange = uiFlashVisible ? lerpColor(0xd97324, 0xfb923c, uiFi) : 0xd97324;
+        const staleAlpha = 0.86 + 0.14 * uiFi;
 
         // Crimson-orange stale-tax warning bar beside '+' button + cap bar above throttle badge
         g.fillStyle(staleCrimson, staleAlpha);
@@ -44900,19 +44927,19 @@ export class AshtideScene extends Phaser.Scene {
         if (outroSnap.act === 'tide_recede') {
           this.lastOverlayHadGraphics = true;
           g.clear();
-          const uiFlashIntensity = this.getEffectiveUiFlashIntensity();
-          const flashVisible = uiFlashIntensity > 0;
+          const uiFi = this.getEffectiveUiFlashIntensity();
+          const flashVisible = uiFi > 0;
           drawClimaxTideRecede(
             g,
             outroSnap,
-            this.syncClimaxFlashA11yScratch(flashVisible, uiFlashIntensity),
+            this.syncClimaxFlashA11yScratch(flashVisible, uiFi),
           );
           if (outroSnap.banner.visible && outroSnap.banner.alpha > 0.01) {
             if (this.climaxBannerTitleLabel) {
               this.setTextIfChanged(this.climaxBannerTitleLabel, outroSnap.banner.title);
               this.setColorIfChanged(
                 this.climaxBannerTitleLabel,
-                flashVisible ? '#fef08a' : '#e6b644',
+                sampleMonotonicCssLut(CLIMAX_BANNER_TITLE_CSS_LUT, uiFi),
               );
               this.climaxBannerTitleLabel
                 .setPosition(outroSnap.banner.titleX, outroSnap.banner.titleY)
@@ -44923,7 +44950,7 @@ export class AshtideScene extends Phaser.Scene {
               this.setTextIfChanged(this.climaxBannerSubLabel, outroSnap.banner.subtitle);
               this.setColorIfChanged(
                 this.climaxBannerSubLabel,
-                flashVisible ? '#fde68a' : '#d9a441',
+                sampleMonotonicCssLut(CLIMAX_SUBTITLE_CSS_LUT, uiFi),
               );
               this.climaxBannerSubLabel
                 .setPosition(outroSnap.banner.subtitleX, outroSnap.banner.subtitleY)
@@ -45556,9 +45583,9 @@ export class AshtideScene extends Phaser.Scene {
       showClimaxSettlementVisuals && outroSnap.active && outroSnap.isClimax
         ? clamp(outroSnap.settlementBackdropAlpha, 0, 1)
         : 1;
-    const flashIntensity = this.getEffectiveUiFlashIntensity();
-    const flashVisible = flashIntensity > 0;
-    const climaxA11y = this.syncClimaxFlashA11yScratch(flashVisible, flashIntensity);
+    const uiFi = this.getEffectiveUiFlashIntensity();
+    const flashVisible = uiFi > 0;
+    const climaxA11y = this.syncClimaxFlashA11yScratch(flashVisible, uiFi);
 
     // Pure zero-earcut fillRect + drawRectTrimFast Settlement veil, optional Climax dawn glow + crest, card, milestone extras, and CTA buttons
     g.fillStyle(0x07090d, 0.78 * fadeAlpha);
@@ -45579,7 +45606,7 @@ export class AshtideScene extends Phaser.Scene {
         crestIn.alpha = crestAlpha;
         crestIn.visualTimeMs = this.visualTimeMs;
         crestIn.flashEnabled = flashVisible;
-        crestIn.flashIntensity = flashIntensity;
+        crestIn.flashIntensity = uiFi;
         crestIn.reducedMotion = this.isReducedMotionActive();
         crestIn.accessibility = this.accessibility;
         drawClimaxVictoryCrest(g, crestIn);
@@ -45589,9 +45616,7 @@ export class AshtideScene extends Phaser.Scene {
     g.fillStyle(0x161922, 0.96 * fadeAlpha);
     g.fillRect(46, SETTLEMENT_CARD_Y, WORLD_WIDTH - 92, SETTLEMENT_CARD_H);
     const outerBorderColor = showClimaxSettlementVisuals
-      ? flashVisible
-        ? lerpColor(0xd99226, 0xfbbf24, flashIntensity)
-        : 0xd99226
+      ? lerpColorMonotonic(0xd99226, 0xfbbf24, uiFi)
       : isVictory
         ? 0xfbbf24
         : 0xef4444;
@@ -45607,10 +45632,8 @@ export class AshtideScene extends Phaser.Scene {
     );
     if (showClimaxSettlementVisuals) {
       // Molten-gold inner double border & beveled corner accents (strictly fillRect, zero strokeRect)
-      const innerGoldColor = flashVisible
-        ? lerpColor(0xd99226, 0xfde047, flashIntensity)
-        : 0xd99226;
-      const innerGoldAlpha = (flashVisible ? 0.88 : 0.8) * fadeAlpha;
+      const innerGoldColor = flashVisible ? lerpColor(0xd99226, 0xfde047, uiFi) : 0xd99226;
+      const innerGoldAlpha = (0.8 + 0.08 * uiFi) * fadeAlpha;
       drawRectTrimFast(
         g,
         51,
@@ -45636,7 +45659,7 @@ export class AshtideScene extends Phaser.Scene {
       msIn.unlockProgressRatio = !isMetaDisabled ? view.unlockProgressRatio : 0;
       msIn.showMilestoneBar = !isMetaDisabled && view.unlockTeaserText.length > 0;
       msIn.flashEnabled = flashVisible;
-      msIn.flashIntensity = flashIntensity;
+      msIn.flashIntensity = uiFi;
       msIn.visualTimeMs = roll.complete ? 0 : this.settlementRollMs;
       msIn.fadeAlpha = fadeAlpha;
       msIn.reducedMotion = this.isReducedMotionActive();
@@ -45757,9 +45780,7 @@ export class AshtideScene extends Phaser.Scene {
     this.setColorIfChanged(
       this.overlayTitle,
       showClimaxSettlementVisuals
-        ? flashVisible
-          ? '#fde047'
-          : '#e6b644'
+        ? sampleMonotonicCssLut(SETTLEMENT_CLIMAX_TITLE_CSS_LUT, uiFi)
         : isVictory
           ? '#fde047'
           : '#f87171',
@@ -45771,7 +45792,7 @@ export class AshtideScene extends Phaser.Scene {
         this.setTextIfChanged(this.settlementClimaxSubtitleLabel, resolvedSubtitleText);
         this.setColorIfChanged(
           this.settlementClimaxSubtitleLabel,
-          flashVisible ? '#fde68a' : '#d9a441',
+          sampleMonotonicCssLut(CLIMAX_SUBTITLE_CSS_LUT, uiFi),
         );
         this.settlementClimaxSubtitleLabel
           .setPosition(WORLD_WIDTH / 2, SETTLEMENT_CLIMAX_SUBTITLE_Y)
