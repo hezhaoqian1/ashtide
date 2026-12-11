@@ -254,7 +254,7 @@ describe('Commit #89D — R57 Audit Sim & Presentation Fixes', () => {
       readonly burstDamage: number;
       readonly expectedPushbackPx: number;
       readonly expectedStaggerTicks: number;
-      readonly expectedSurgeKbResist: number;
+      readonly expectedPhaseKbResist: number;
     }> = [
       {
         label: 'T5 Ironspine P3',
@@ -263,7 +263,7 @@ describe('Commit #89D — R57 Audit Sim & Presentation Fixes', () => {
         burstDamage: 60, // threshold = ceil(560 * 0.06) = 34
         expectedPushbackPx: 70 * ROAD_TO_WORLD_SCALE, // 52.5
         expectedStaggerTicks: Math.round(0.75 * TICK_RATE), // 45
-        expectedSurgeKbResist: 0.95,
+        expectedPhaseKbResist: 0.75,
       },
       {
         label: 'T15 Breachfang P1',
@@ -272,7 +272,7 @@ describe('Commit #89D — R57 Audit Sim & Presentation Fixes', () => {
         burstDamage: 200, // threshold = ceil(2100 * 0.06) = 126
         expectedPushbackPx: 105 * ROAD_TO_WORLD_SCALE, // 78.75
         expectedStaggerTicks: Math.round(0.9 * TICK_RATE), // 54
-        expectedSurgeKbResist: 0.94,
+        expectedPhaseKbResist: 0.85,
       },
       {
         label: 'T15 Breachfang P3',
@@ -281,7 +281,7 @@ describe('Commit #89D — R57 Audit Sim & Presentation Fixes', () => {
         burstDamage: 220, // threshold = ceil(2100 * 0.07) = 147
         expectedPushbackPx: 90 * ROAD_TO_WORLD_SCALE, // 67.5
         expectedStaggerTicks: Math.round(0.8 * TICK_RATE), // 48
-        expectedSurgeKbResist: 0.96,
+        expectedPhaseKbResist: 0.86,
       },
       {
         label: 'T20 Ashencrown P3',
@@ -290,7 +290,7 @@ describe('Commit #89D — R57 Audit Sim & Presentation Fixes', () => {
         burstDamage: 450, // threshold = ceil(7200 * 0.045) = 324
         expectedPushbackPx: 85 * ROAD_TO_WORLD_SCALE, // 63.75
         expectedStaggerTicks: Math.round(0.85 * TICK_RATE), // 51
-        expectedSurgeKbResist: 0.96,
+        expectedPhaseKbResist: 0.92,
       },
     ];
 
@@ -333,26 +333,50 @@ describe('Commit #89D — R57 Audit Sim & Presentation Fixes', () => {
         expect(boss.chargeInterruptStaggerTicks).toBeGreaterThanOrEqual(c.expectedStaggerTicks - 1);
         expect(boss.chargeInterruptStaggerTicks).toBeLessThanOrEqual(c.expectedStaggerTicks);
 
-        // B. Un-interrupted lunge_surge at defenseLineY completes cleanly into surgeTicksLeft + surgeKbResist, then restores cooldown
+        // B. [R58-C5-1] Un-interrupted lunge_surge at defenseLineY holds melee during telegraph,
+        //    then completes into a real wall-ram contact slam (surgeTicksLeft=0, phase kbResist, immediate melee hit)
         const { state: uState, boss: uBoss } = setupBossPhaseState(c.tide, c.phase, 57201 + i * 2, 1);
         uBoss.y = DEFENSE_LINE_Y;
         uBoss.pressureCooldownTicks = 1;
-        stepSim(uState, IDLE_INPUT);
+        uBoss.meleeAttackCooldownTicks = 1;
+        const hpBeforeWallRam = uState.hp;
+        const initWallEvs = stepSim(uState, IDLE_INPUT);
         expect(uBoss.telegraphKind).toBe('lunge_surge');
+        expect(
+          initWallEvs.some(
+            (e) => e.type === 'turret_hit' && e.targetId === uBoss.id && e.attackKind === 'melee',
+          ),
+          `${c.label} must hold melee on wall lunge_surge initiate tick`,
+        ).toBe(false);
 
         const teleTotal = uBoss.telegraphTotalTicks ?? 60;
         let triggerEv: BossAbilityEvent | undefined;
+        let wallRamHit: TurretHitEvent | undefined;
+        let meleeDuringTele = 0;
         for (let t = 0; t < teleTotal + 5 && !triggerEv; t += 1) {
-          uBoss.meleeAttackCooldownTicks = 9999;
           const evs = stepSim(uState, IDLE_INPUT);
-          triggerEv ??= evs.find(
+          const trig = evs.find(
             (e): e is BossAbilityEvent =>
               e.type === 'boss_ability' && e.abilityKind === 'lunge_surge' && e.phase === 'trigger',
           );
+          const melee = evs.find(
+            (e): e is TurretHitEvent =>
+              e.type === 'turret_hit' && e.targetId === uBoss.id && e.attackKind === 'melee',
+          );
+          if (trig) {
+            triggerEv = trig;
+            wallRamHit = melee;
+          } else if (melee) {
+            meleeDuringTele += 1;
+          }
         }
+        expect(meleeDuringTele, `${c.label} must deal 0 melee hits while bracing in telegraph`).toBe(0);
         expect(triggerEv, `${c.label} un-interrupted wall lunge_surge must emit trigger`).toBeDefined();
-        expect(uBoss.kbResist).toBeCloseTo(c.expectedSurgeKbResist, 4);
-        expect(uBoss.surgeTicksLeft).toBeGreaterThan(0);
+        expect(wallRamHit, `${c.label} un-interrupted wall lunge_surge must deal real wall-ram hit`).toBeDefined();
+        expect(wallRamHit?.damage).toBe(uBoss.contactDamage);
+        expect(uState.hp).toBe(hpBeforeWallRam - uBoss.contactDamage);
+        expect(uBoss.kbResist).toBeCloseTo(c.expectedPhaseKbResist, 4);
+        expect(uBoss.surgeTicksLeft).toBe(0);
       }
     });
 
