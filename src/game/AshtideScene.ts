@@ -6272,6 +6272,7 @@ export class AshtideScene extends Phaser.Scene {
     isTouchMode: boolean;
     switchPulseDir: -1 | 0 | 1;
     switchPulseRatio: number;
+    reducedMotion: boolean;
   } = {
     flashEnabled: true,
     flashIntensity: 1,
@@ -6286,6 +6287,7 @@ export class AshtideScene extends Phaser.Scene {
     isTouchMode: false,
     switchPulseDir: 0,
     switchPulseRatio: 0,
+    reducedMotion: false,
   };
   private readonly showcaseHitAudioScratch = {
     isCrit: false,
@@ -46990,6 +46992,7 @@ export class AshtideScene extends Phaser.Scene {
     this.showcaseRenderOptsScratch.switchPulseRatio = switchPulseActive
       ? clamp(this.showcaseSwitchPulseMs / SHOWCASE_SWITCH_PULSE_DURATION_MS, 0, 1) * effFlash
       : 0;
+    this.showcaseRenderOptsScratch.reducedMotion = this.isReducedMotionActive();
     if (this.sim?.phase === 'victory' || this.sim?.phase === 'defeat') {
       g.fillStyle(0x07090d, 0.88);
       g.fillRect(0, 0, WORLD_WIDTH, 66);

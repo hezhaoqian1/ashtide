@@ -451,7 +451,6 @@ export class MetaProgressionStore {
       rawPair.primaryRaw !== this.lastSyncedRaw ||
       rawPair.backupRaw !== this.lastSyncedBackupRaw
     ) {
-      const prevRevision = this.stateRevision;
       const sync = this.syncExternalStorage();
       let attemptedFlush = false;
       let flushedStatusChanged = false;
@@ -478,7 +477,13 @@ export class MetaProgressionStore {
       ) {
         this.commitSyncedStateOnly();
       }
-      return sync.synced || healed || this.stateRevision !== prevRevision;
+      const flushedOk = attemptedFlush && this.lastSaveResult.ok;
+      return (
+        sync.synced ||
+        healed ||
+        flushedOk ||
+        (sync.saveStatusChanged === true && this.lastSaveResult.ok)
+      );
     }
 
     return this.performPrimaryHealWrite(true).healed;
@@ -527,7 +532,6 @@ export class MetaProgressionStore {
     const rawPrimary = rawPair.primaryRaw;
     const rawBackup = rawPair.backupRaw;
     if (rawPrimary !== targetRaw) {
-      const prevRevision = this.stateRevision;
       const sync = this.syncExternalStorage();
       let attemptedFlush = false;
       let flushedStatusChanged = false;
@@ -578,7 +582,13 @@ export class MetaProgressionStore {
       ) {
         this.commitSyncedStateOnly();
       }
-      return sync.synced || mirrored || this.stateRevision !== prevRevision;
+      const flushedOk = attemptedFlush && this.lastSaveResult.ok;
+      return (
+        sync.synced ||
+        mirrored ||
+        flushedOk ||
+        (sync.saveStatusChanged === true && this.lastSaveResult.ok)
+      );
     }
 
     return this.tryMirrorBackupRaw(targetRaw, rawBackup, true);
