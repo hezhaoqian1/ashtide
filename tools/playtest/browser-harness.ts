@@ -2509,12 +2509,18 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       lastTelemetry ??
       (typeof window.__ashtideTelemetry === 'function' ? window.__ashtideTelemetry() : null);
     const endWall = endPhaseEnteredWallMs ?? finishedWallMs ?? realPerfNow();
-    const startWall = measuredStartWallMs ?? warmupResumeWallMs ?? firstTelemetryWallMs;
+    // [R65-2] When measuredFrames === 0 (e.g., defeat/victory before warmup completes or on the
+    // first post-warmup frame), wallDurationMs MUST be strictly 0 instead of falling back to
+    // firstTelemetryWallMs (which would attribute warmup wall time to a zero-measured-frame run).
+    const startWall =
+      measuredFrames > 0
+        ? (measuredStartWallMs ?? warmupResumeWallMs ?? firstTelemetryWallMs)
+        : null;
     const rawWallMs = startWall !== null ? Math.max(0, endWall - startWall) : 0;
     const effectivePauseMs = frozeFromLastActive
       ? screenshotPauseMsAtLastActive
       : totalScreenshotPauseMs;
-    const wallDurationMs = Math.max(0, rawWallMs - effectivePauseMs);
+    const wallDurationMs = measuredFrames > 0 ? Math.max(0, rawWallMs - effectivePauseMs) : 0;
 
     const tideTimeline = Array.from(tideTimelineMap.values())
       .sort((a, b) => a.tide - b.tide)
