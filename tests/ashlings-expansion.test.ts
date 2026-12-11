@@ -214,6 +214,14 @@ import {
   BASTION_ELITE_SHIELD_CRACK_FLASH_HEX,
   isBastionEliteShieldCracking,
   drawBastionEliteShieldCrackOverlay,
+  computeFlareSkitterPounceArcOuterRadius,
+  SURGE_ELITE_RUSH_MIN_Y,
+  SURGE_ELITE_RUSH_PULSE_HZ,
+  SURGE_ELITE_RUSH_BACKING_HEX,
+  SURGE_ELITE_RUSH_STEADY_HEX,
+  SURGE_ELITE_RUSH_FLASH_HEX,
+  isSurgeEliteRedZoneRushing,
+  drawSurgeEliteRushWakeOverlay,
 } from '../src/render/ashlingVisuals.ts';
 import {
   BULWARK_AURA_PULSE_HZ,
@@ -54706,10 +54714,17 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         const ramNear = makeUnit63(63302, 'kiln-ram', 'crawler', 18, 270, 620, {
           eliteAffix: 'scorch-wake',
         });
-        const ramSurgeNear = makeUnit63(63303, 'kiln-ram', 'crawler', 18, 270, 620, {
-          eliteAffix: 'surge',
+        const ramBastionNear = makeUnit63(63303, 'kiln-ram', 'crawler', 18, 270, 620, {
+          eliteAffix: 'bastion',
+          shield: 60,
+          maxShield: 60,
         });
-        const ramSurgeHigh = makeUnit63(63304, 'kiln-ram', 'crawler', 18, 270, 400, {
+        const ramBastionHigh = makeUnit63(63304, 'kiln-ram', 'crawler', 18, 270, 400, {
+          eliteAffix: 'bastion',
+          shield: 60,
+          maxShield: 60,
+        });
+        const ramSurgeNear = makeUnit63(63305, 'kiln-ram', 'crawler', 18, 270, 620, {
           eliteAffix: 'surge',
         });
 
@@ -54729,15 +54744,28 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
             `${lod}: scorch-wake y=620 >= 560 emits +6 interior thermal-core pulse tris`,
           ).toBe(6);
 
-          // Non-scorch-wake elite emits 0 extra tris at y=620 vs y=400
+          // Non-scorch-wake calm elite (bastion) emits 0 extra tris at y=620 vs y=400,
+          // and surge elite at y=620 emits 0 scorch-wake interior vermilion core pulse tris (only its own 35BO outer slipstream wake)
           s.worldGfx.clear();
-          s.drawAsher(s.worldGfx, ramSurgeHigh, 270, 400, lod === 'swarm_lod' ? 120 : 1, lod);
-          const surgeHighTris = s.worldGfx.triangles.length;
+          s.drawAsher(s.worldGfx, ramBastionHigh, 270, 400, lod === 'swarm_lod' ? 120 : 1, lod);
+          const bastionHighTris = s.worldGfx.triangles.length;
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, ramBastionNear, 270, 620, lod === 'swarm_lod' ? 120 : 1, lod);
+          expect(
+            s.worldGfx.triangles.length - bastionHighTris,
+            `${lod}: calm bastion elite at y=620 emits 0 scorch-wake near-zone pulse tris`,
+          ).toBe(0);
           s.worldGfx.clear();
           s.drawAsher(s.worldGfx, ramSurgeNear, 270, 620, lod === 'swarm_lod' ? 120 : 1, lod);
+          const surgeInteriorScorchTris = s.worldGfx.triangles.filter(
+            (t) =>
+              t.color === 0xff734e &&
+              Math.abs((t.x0 + t.x1 + t.x2) / 3 - 270) < 18 * 0.6 &&
+              Math.abs((t.y0 + t.y1 + t.y2) / 3 - 620) < 18 * 0.6,
+          );
           expect(
-            s.worldGfx.triangles.length - surgeHighTris,
-            `${lod}: surge elite at y=620 emits 0 near-zone pulse tris`,
+            surgeInteriorScorchTris.length,
+            `${lod}: surge elite at y=620 emits 0 scorch-wake interior thermal-core pulse tris`,
           ).toBe(0);
 
           // Verify strict interior bounding box (zero overlap with HP bar <= cy-r-7.5, Bulwark crown < cy-r*0.86, or outer affix sigils |dx| >= r*1.13)
@@ -88985,6 +89013,1088 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         s.bossBarBoundsApplied = false;
         s.bossLawBadgeVisible = false;
         s.ashlingDebutBanner.reset();
+        s.events.emit('shutdown');
+      }
+    });
+  });
+
+  describe('119. Commit 35BO-SurgeEliteRedZoneSprintTelegraph — Surge Elite Red-Zone (y >= 480) Twin Bilateral Slipstream Wake Telegraph (Full-Detail + swarm_lod Parity)', () => {
+    interface StyleEntry119 {
+      color: number;
+      alpha: number;
+      draws: number;
+    }
+    interface Tri119 {
+      order: number;
+      color: number;
+      alpha: number;
+      x0: number;
+      y0: number;
+      x1: number;
+      y1: number;
+      x2: number;
+      y2: number;
+    }
+    interface Rect119 {
+      order: number;
+      color: number;
+      alpha: number;
+      x: number;
+      y: number;
+      w: number;
+      h: number;
+    }
+    interface Poly119 {
+      order: number;
+      color: number;
+      alpha: number;
+      pts: Array<[number, number]>;
+    }
+
+    class StyleTrackerWebGL119 implements AshlingVisualGraphicsLike {
+      public color = 0;
+      public alpha = 1;
+      public seq = 0;
+      public strokePathCount = 0;
+      public readonly styles: StyleEntry119[] = [];
+      public readonly triangles: Tri119[] = [];
+      public readonly rects: Rect119[] = [];
+
+      public fillStyle(color: number, alpha = 1): this {
+        this.color = color;
+        this.alpha = alpha;
+        this.styles.push({ color, alpha, draws: 0 });
+        return this;
+      }
+      public lineStyle(_w: number, _c: number, _a = 1): this {
+        return this;
+      }
+      public fillTriangle(
+        x0: number,
+        y0: number,
+        x1: number,
+        y1: number,
+        x2: number,
+        y2: number,
+      ): this {
+        const cur = this.styles[this.styles.length - 1];
+        if (cur) cur.draws += 1;
+        this.triangles.push({
+          order: this.seq++,
+          color: this.color,
+          alpha: this.alpha,
+          x0,
+          y0,
+          x1,
+          y1,
+          x2,
+          y2,
+        });
+        return this;
+      }
+      public fillRect(x: number, y: number, w: number, h: number): this {
+        const cur = this.styles[this.styles.length - 1];
+        if (cur) cur.draws += 1;
+        this.rects.push({
+          order: this.seq++,
+          color: this.color,
+          alpha: this.alpha,
+          x,
+          y,
+          w,
+          h,
+        });
+        return this;
+      }
+      public strokeRect(_x: number, _y: number, _w: number, _h: number): this {
+        return this;
+      }
+      public beginPath(): this {
+        return this;
+      }
+      public moveTo(_x: number, _y: number): this {
+        return this;
+      }
+      public lineTo(_x: number, _y: number): this {
+        return this;
+      }
+      public closePath(): this {
+        return this;
+      }
+      public fillPath(): this {
+        const cur = this.styles[this.styles.length - 1];
+        if (cur) cur.draws += 1;
+        return this;
+      }
+      public strokePath(): this {
+        this.strokePathCount += 1;
+        return this;
+      }
+      public clear(): void {
+        this.color = 0;
+        this.alpha = 1;
+        this.seq = 0;
+        this.strokePathCount = 0;
+        this.styles.length = 0;
+        this.triangles.length = 0;
+        this.rects.length = 0;
+      }
+    }
+
+    class StyleTrackerCanvas2D119 implements AshlingVisualGraphicsLike {
+      public color = 0;
+      public alpha = 1;
+      public seq = 0;
+      public strokePathCount = 0;
+      public readonly styles: StyleEntry119[] = [];
+      public readonly polys: Poly119[] = [];
+      public readonly rects: Rect119[] = [];
+      private currentPath: Array<[number, number]> = [];
+
+      public fillStyle(color: number, alpha = 1): this {
+        this.color = color;
+        this.alpha = alpha;
+        this.styles.push({ color, alpha, draws: 0 });
+        return this;
+      }
+      public lineStyle(_w: number, _c: number, _a = 1): this {
+        return this;
+      }
+      public fillRect(x: number, y: number, w: number, h: number): this {
+        const cur = this.styles[this.styles.length - 1];
+        if (cur) cur.draws += 1;
+        this.rects.push({
+          order: this.seq++,
+          color: this.color,
+          alpha: this.alpha,
+          x,
+          y,
+          w,
+          h,
+        });
+        return this;
+      }
+      public strokeRect(_x: number, _y: number, _w: number, _h: number): this {
+        return this;
+      }
+      public beginPath(): this {
+        this.currentPath = [];
+        return this;
+      }
+      public moveTo(x: number, y: number): this {
+        this.currentPath.push([x, y]);
+        return this;
+      }
+      public lineTo(x: number, y: number): this {
+        this.currentPath.push([x, y]);
+        return this;
+      }
+      public closePath(): this {
+        return this;
+      }
+      public fillPath(): this {
+        const cur = this.styles[this.styles.length - 1];
+        if (cur) cur.draws += 1;
+        this.polys.push({
+          order: this.seq++,
+          color: this.color,
+          alpha: this.alpha,
+          pts: this.currentPath.slice(),
+        });
+        this.currentPath = [];
+        return this;
+      }
+      public strokePath(): this {
+        this.strokePathCount += 1;
+        return this;
+      }
+      public clear(): void {
+        this.color = 0;
+        this.alpha = 1;
+        this.seq = 0;
+        this.strokePathCount = 0;
+        this.styles.length = 0;
+        this.polys.length = 0;
+        this.rects.length = 0;
+        this.currentPath = [];
+      }
+    }
+
+    type Pt2_119 = readonly [number, number];
+    type Rgb3_119 = readonly [number, number, number];
+
+    const findOrphans119 = (styles: readonly StyleEntry119[]): StyleEntry119[] =>
+      styles.filter((st) => st.draws === 0);
+
+    const findConsecutiveDups119 = (styles: readonly StyleEntry119[]): number[] => {
+      const dups: number[] = [];
+      for (let i = 1; i < styles.length; i += 1) {
+        const prev = styles[i - 1]!;
+        const cur = styles[i]!;
+        if (prev.color === cur.color && Math.abs(prev.alpha - cur.alpha) < 1e-9) {
+          dups.push(i);
+        }
+      }
+      return dups;
+    };
+
+    const hexToRgb119 = (hex: number): Rgb3_119 => [
+      (hex >>> 16) & 0xff,
+      (hex >>> 8) & 0xff,
+      hex & 0xff,
+    ];
+    const rgbLum119 = (rgb: Rgb3_119): number =>
+      0.2126 * srgbToLinear(rgb[0]) +
+      0.7152 * srgbToLinear(rgb[1]) +
+      0.0722 * srgbToLinear(rgb[2]);
+    const blendFloat119 = (fgHex: number, alpha: number, bg: Rgb3_119): Rgb3_119 => {
+      const a = Math.max(0, Math.min(1, alpha));
+      const [fr, fg, fb] = hexToRgb119(fgHex);
+      return [
+        fr * a + bg[0] * (1 - a),
+        fg * a + bg[1] * (1 - a),
+        fb * a + bg[2] * (1 - a),
+      ];
+    };
+    const blend8Bit119 = (fgHex: number, alpha: number, bg: Rgb3_119): Rgb3_119 => {
+      const f = blendFloat119(fgHex, alpha, bg);
+      return [Math.round(f[0]), Math.round(f[1]), Math.round(f[2])];
+    };
+    const crRgb119 = (a: Rgb3_119, b: Rgb3_119): number => {
+      const l1 = rgbLum119(a);
+      const l2 = rgbLum119(b);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+
+    const ptSegDist119 = (p: Pt2_119, a: Pt2_119, b: Pt2_119): number => {
+      const dx = b[0] - a[0];
+      const dy = b[1] - a[1];
+      const l2 = dx * dx + dy * dy;
+      if (l2 < 1e-12) return Math.hypot(p[0] - a[0], p[1] - a[1]);
+      const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2));
+      return Math.hypot(p[0] - (a[0] + t * dx), p[1] - (a[1] + t * dy));
+    };
+
+    const satOverlap119 = (polyA: readonly Pt2_119[], polyB: readonly Pt2_119[]): boolean => {
+      for (const poly of [polyA, polyB]) {
+        for (let i = 0; i < poly.length; i += 1) {
+          const a = poly[i]!;
+          const b = poly[(i + 1) % poly.length]!;
+          const nx = -(b[1] - a[1]);
+          const ny = b[0] - a[0];
+          if (nx * nx + ny * ny < 1e-12) continue;
+          let minA = Number.POSITIVE_INFINITY;
+          let maxA = Number.NEGATIVE_INFINITY;
+          for (const v of polyA) {
+            const d = v[0] * nx + v[1] * ny;
+            if (d < minA) minA = d;
+            if (d > maxA) maxA = d;
+          }
+          let minB = Number.POSITIVE_INFINITY;
+          let maxB = Number.NEGATIVE_INFINITY;
+          for (const v of polyB) {
+            const d = v[0] * nx + v[1] * ny;
+            if (d < minB) minB = d;
+            if (d > maxB) maxB = d;
+          }
+          if (maxA <= minB + 1e-6 || maxB <= minA + 1e-6) {
+            return false;
+          }
+        }
+      }
+      return true;
+    };
+
+    const polyDist119 = (polyA: readonly Pt2_119[], polyB: readonly Pt2_119[]): number => {
+      if (satOverlap119(polyA, polyB)) return 0;
+      let minD = Number.POSITIVE_INFINITY;
+      for (const p of polyA) {
+        for (let i = 0; i < polyB.length; i += 1) {
+          minD = Math.min(minD, ptSegDist119(p, polyB[i]!, polyB[(i + 1) % polyB.length]!));
+        }
+      }
+      for (const p of polyB) {
+        for (let i = 0; i < polyA.length; i += 1) {
+          minD = Math.min(minD, ptSegDist119(p, polyA[i]!, polyA[(i + 1) % polyA.length]!));
+        }
+      }
+      return minD;
+    };
+
+    const rectPoly119 = (x: number, y: number, w: number, h: number): Pt2_119[] => [
+      [x, y],
+      [x + w, y],
+      [x + w, y + h],
+      [x, y + h],
+    ];
+
+    const segQuad119 = (x0: number, y0: number, x1: number, y1: number, w: number): Pt2_119[] => {
+      const dx = x1 - x0;
+      const dy = y1 - y0;
+      const len = Math.hypot(dx, dy);
+      const nx = (-dy / len) * (w * 0.5);
+      const ny = (dx / len) * (w * 0.5);
+      return [
+        [x0 + nx, y0 + ny],
+        [x1 + nx, y1 + ny],
+        [x1 - nx, y1 - ny],
+        [x0 - nx, y0 - ny],
+      ];
+    };
+
+    const countDarkAfterBright119 = (
+      items: ReadonlyArray<{ order: number; color: number }>,
+      darkHex: number,
+    ): number => {
+      let seenBright = false;
+      let violations = 0;
+      for (const it of items) {
+        if (it.color === darkHex) {
+          if (seenBright) violations += 1;
+        } else {
+          seenBright = true;
+        }
+      }
+      return violations;
+    };
+
+    const assertClippedInBounds119 = (
+      wgl: StyleTrackerWebGL119,
+      c2d: StyleTrackerCanvas2D119,
+      clip: { minX: number; maxX: number; minY: number; maxY: number },
+      tag: string,
+    ) => {
+      for (const t of wgl.triangles) {
+        for (const vx of [t.x0, t.x1, t.x2]) {
+          expect(vx, `${tag} WGL tri x`).toBeGreaterThanOrEqual(clip.minX - 1e-6);
+          expect(vx, `${tag} WGL tri x`).toBeLessThanOrEqual(clip.maxX + 1e-6);
+        }
+        for (const vy of [t.y0, t.y1, t.y2]) {
+          expect(vy, `${tag} WGL tri y`).toBeGreaterThanOrEqual(clip.minY - 1e-6);
+          expect(vy, `${tag} WGL tri y`).toBeLessThanOrEqual(clip.maxY + 1e-6);
+        }
+      }
+      for (const p of c2d.polys) {
+        for (const [vx, vy] of p.pts) {
+          expect(vx, `${tag} C2D poly x`).toBeGreaterThanOrEqual(clip.minX - 1e-6);
+          expect(vx, `${tag} C2D poly x`).toBeLessThanOrEqual(clip.maxX + 1e-6);
+          expect(vy, `${tag} C2D poly y`).toBeGreaterThanOrEqual(clip.minY - 1e-6);
+          expect(vy, `${tag} C2D poly y`).toBeLessThanOrEqual(clip.maxY + 1e-6);
+        }
+      }
+    };
+
+    it('119.1: isSurgeEliteRedZoneRushing fail-closed matrix + drawSurgeEliteRushWakeOverlay <=8 tris, strict 2-Pass (0 darkAfterBright), >=1.0px 0-SAT clearance across r=10/11/14/15/20 vs surge sigil/hulls/wings/E3 pounce arc/bars/crowns, WCAG >=5.5:1, Flash-OFF rawL<=0.55, 0Hz RM/Flash-OFF, partial & diagonal corner-graze clip hygiene', () => {
+      expect(SURGE_ELITE_RUSH_MIN_Y).toBe(480);
+      expect(SURGE_ELITE_RUSH_PULSE_HZ).toBe(2.0);
+      expect(SURGE_ELITE_RUSH_PULSE_HZ).toBeLessThanOrEqual(2.2);
+      expect(SURGE_ELITE_RUSH_BACKING_HEX).toBe(0x181014);
+      const steadyRawL = rgbLum119(hexToRgb119(SURGE_ELITE_RUSH_STEADY_HEX));
+      const flashRawL = rgbLum119(hexToRgb119(SURGE_ELITE_RUSH_FLASH_HEX));
+      expect(steadyRawL, 'Flash-OFF steady rawL <= 0.55').toBeLessThanOrEqual(0.55);
+      expect(flashRawL, 'Flash peak brighter than steady').toBeGreaterThan(steadyRawL);
+      expect(
+        crRgb119(hexToRgb119(SURGE_ELITE_RUSH_STEADY_HEX), hexToRgb119(SURGE_ELITE_RUSH_BACKING_HEX)),
+        'Steady WCAG CR vs 0x181014 >= 5.5:1',
+      ).toBeGreaterThanOrEqual(5.5);
+
+      // A. Fail-closed predicate boundary matrix
+      expect(isSurgeEliteRedZoneRushing({ eliteAffix: 'surge', hp: 10, y: 479.9 })).toBe(false);
+      expect(isSurgeEliteRedZoneRushing({ eliteAffix: 'surge', hp: 10, y: 480 })).toBe(true);
+      expect(isSurgeEliteRedZoneRushing({ eliteAffix: 'surge', hp: 0.01, y: 520 })).toBe(true);
+      expect(isSurgeEliteRedZoneRushing({ eliteAffix: 'surge', hp: 10, y: 640 })).toBe(true);
+      expect(isSurgeEliteRedZoneRushing({ eliteAffix: 'surge', hp: 0, y: 520 })).toBe(false);
+      expect(isSurgeEliteRedZoneRushing({ eliteAffix: 'surge', hp: -5, y: 520 })).toBe(false);
+      expect(isSurgeEliteRedZoneRushing({ eliteAffix: 'surge', hp: Number.NaN, y: 520 })).toBe(false);
+      expect(isSurgeEliteRedZoneRushing({ eliteAffix: 'surge', hp: Number.POSITIVE_INFINITY, y: 520 })).toBe(false);
+      expect(isSurgeEliteRedZoneRushing({ eliteAffix: 'surge', hp: Number.NEGATIVE_INFINITY, y: 520 })).toBe(false);
+      expect(isSurgeEliteRedZoneRushing({ eliteAffix: 'surge', hp: 10, y: Number.NaN })).toBe(false);
+      expect(isSurgeEliteRedZoneRushing({ eliteAffix: 'surge', hp: 10, y: Number.POSITIVE_INFINITY })).toBe(false);
+      expect(isSurgeEliteRedZoneRushing({ eliteAffix: 'surge', hp: 10, y: Number.NEGATIVE_INFINITY })).toBe(false);
+      for (const nonSurge of ['bastion', 'fission', 'scorch-wake', '', null, undefined] as const) {
+        expect(
+          isSurgeEliteRedZoneRushing({ eliteAffix: nonSurge, hp: 50, y: 520 }),
+          `non-surge affix=${String(nonSurge)} -> false`,
+        ).toBe(false);
+      }
+      expect(isSurgeEliteRedZoneRushing({ eliteAffix: 'surge', hp: 50, y: 520, isBoss: true })).toBe(false);
+      expect(isSurgeEliteRedZoneRushing({ eliteAffix: 'surge', hp: 50, y: 520, isWarden: true })).toBe(false);
+      expect(isSurgeEliteRedZoneRushing({ eliteAffix: 'surge', hp: 50, y: 520, archetype: 'warden' })).toBe(false);
+
+      for (const species of ['flare-skitter', 'ash-warder', 'fissure-husk', 'slag-carapace'] as const) {
+        const spec = applyEliteAffixToSpec(makeDataAsherSpec(species, 1), 'surge', 14);
+        expect(isSurgeEliteRedZoneRushing({ eliteAffix: spec.eliteAffix, hp: spec.maxHp, y: 480 })).toBe(true);
+        expect(isSurgeEliteRedZoneRushing({ eliteAffix: spec.eliteAffix, hp: spec.maxHp, y: 479.9 })).toBe(false);
+        expect(isSurgeEliteRedZoneRushing({ eliteAffix: spec.eliteAffix, hp: 0, y: 520 })).toBe(false);
+      }
+
+      // B. Invalid input guards -> 0 tris, 0 fillStyle, 0 strokePath
+      const wgl = new StyleTrackerWebGL119();
+      const c2d = new StyleTrackerCanvas2D119();
+      const ROAD_CLIP_119 = { minX: ROAD_LEFT, maxX: ROAD_RIGHT, minY: TOP_ENGAGE_Y, maxY: DEFENSE_LINE_Y };
+      drawSurgeEliteRushWakeOverlay(wgl, Number.NaN, 520, 14, true, 1, 0, ROAD_CLIP_119);
+      drawSurgeEliteRushWakeOverlay(wgl, 270, Number.POSITIVE_INFINITY, 14, true, 1, 0, ROAD_CLIP_119);
+      drawSurgeEliteRushWakeOverlay(wgl, 270, 520, 0, true, 1, 0, ROAD_CLIP_119);
+      drawSurgeEliteRushWakeOverlay(wgl, 270, 520, -10, true, 1, 0, ROAD_CLIP_119);
+      drawSurgeEliteRushWakeOverlay(wgl, 270, 520, 14, true, 1, 0, { minX: 300, maxX: 200, minY: 100, maxY: 640 });
+      expect(wgl.triangles).toHaveLength(0);
+      expect(wgl.styles).toHaveLength(0);
+      expect(wgl.strokePathCount).toBe(0);
+
+      // C. Triangle budget (<= 8), strict 2-Pass ordering (0 darkAfterBright), 0 strokePath, <=2 fillStyle
+      const periodMs = 1000 / SURGE_ELITE_RUSH_PULSE_HZ;
+      const peakMs = periodMs * 0.25;
+      const troughMs = periodMs * 0.75;
+
+      wgl.clear();
+      c2d.clear();
+      drawSurgeEliteRushWakeOverlay(wgl, 270, 520, 14, true, 1, peakMs, ROAD_CLIP_119, false);
+      drawSurgeEliteRushWakeOverlay(c2d, 270, 520, 14, true, 1, peakMs, ROAD_CLIP_119, false);
+      expect(wgl.strokePathCount).toBe(0);
+      expect(c2d.strokePathCount).toBe(0);
+      expect(wgl.triangles.length, 'surge rush wake tri budget <= 8').toBeLessThanOrEqual(8);
+      expect(wgl.triangles.length).toBe(8);
+      expect(c2d.polys.length).toBe(8);
+      expect(wgl.styles.length).toBe(2);
+      expect(c2d.styles.length).toBe(2);
+      expect(findOrphans119(wgl.styles)).toEqual([]);
+      expect(findConsecutiveDups119(wgl.styles)).toEqual([]);
+      expect(findOrphans119(c2d.styles)).toEqual([]);
+      expect(findConsecutiveDups119(c2d.styles)).toEqual([]);
+      expect(countDarkAfterBright119(wgl.triangles, SURGE_ELITE_RUSH_BACKING_HEX)).toBe(0);
+      expect(countDarkAfterBright119(c2d.polys, SURGE_ELITE_RUSH_BACKING_HEX)).toBe(0);
+      const pass1Tris = wgl.triangles.filter((t) => t.color === SURGE_ELITE_RUSH_BACKING_HEX);
+      const pass2Tris = wgl.triangles.filter((t) => t.color === SURGE_ELITE_RUSH_FLASH_HEX);
+      expect(pass1Tris).toHaveLength(4);
+      expect(pass2Tris).toHaveLength(4);
+      expect(Math.max(...pass1Tris.map((t) => t.order))).toBeLessThan(Math.min(...pass2Tris.map((t) => t.order)));
+
+      // D. WCAG >= 5.5:1 across 8 combat surfaces x 8 Flash tiers (float & 8-bit), monotonic Flash progression, anti-strobe |ΔL| < 0.08
+      const warder2x = blendFloat119(
+        ASH_WARDER_FLASH_TEAL_HEX,
+        ASH_WARDER_AURA_MAX_FILL_ALPHA,
+        blendFloat119(ASH_WARDER_FLASH_TEAL_HEX, ASH_WARDER_AURA_MAX_FILL_ALPHA, hexToRgb119(0x333845)),
+      );
+      const SURFACES_119: ReadonlyArray<readonly [string, Rgb3_119]> = [
+        ['#25282f(asphalt)', hexToRgb119(0x25282f)],
+        ['#333845(road-mid)', hexToRgb119(0x333845)],
+        ['#464b56(road-edge)', hexToRgb119(0x464b56)],
+        ['2xWarderON', warder2x],
+        ['#bc8025(hazard)', hexToRgb119(0xbc8025)],
+        ['#f97316(flame)', hexToRgb119(0xf97316)],
+        ['#7dd3fc(shield-rim)', hexToRgb119(0x7dd3fc)],
+        ['#fff7d6(bright-proj)', hexToRgb119(0xfff7d6)],
+      ];
+      const FLASH_TIERS_119: ReadonlyArray<readonly [boolean, number]> = [
+        [false, 0],
+        [true, 0.01],
+        [true, 0.05],
+        [true, 0.1],
+        [true, 0.25],
+        [true, 0.5],
+        [true, 0.75],
+        [true, 1.0],
+      ];
+
+      wgl.clear();
+      drawSurgeEliteRushWakeOverlay(wgl, 270, 520, 14, true, 1, troughMs, ROAD_CLIP_119, false);
+      const bkTrough = wgl.triangles[0]!;
+      const fgTrough = wgl.triangles[4]!;
+      wgl.clear();
+      drawSurgeEliteRushWakeOverlay(wgl, 270, 520, 14, true, 1, peakMs, ROAD_CLIP_119, false);
+      const bkPeak = wgl.triangles[0]!;
+      const fgPeak = wgl.triangles[4]!;
+      for (const [sName, bgRgb] of SURFACES_119) {
+        const lT = rgbLum119(blendFloat119(fgTrough.color, fgTrough.alpha, blendFloat119(bkTrough.color, bkTrough.alpha, bgRgb)));
+        const lP = rgbLum119(blendFloat119(fgPeak.color, fgPeak.alpha, blendFloat119(bkPeak.color, bkPeak.alpha, bgRgb)));
+        expect(Math.abs(lP - lT), `anti-strobe |ΔL| over ${sName}`).toBeLessThan(0.08);
+      }
+
+      const prevLumBySurf = new Map<string, number>();
+      let lumAt0 = 0;
+      let lumAt1Pct = 0;
+      for (const [fOn, fInt] of FLASH_TIERS_119) {
+        wgl.clear();
+        drawSurgeEliteRushWakeOverlay(wgl, 270, 520, 14, fOn, fInt, peakMs, ROAD_CLIP_119, false);
+        const bk = wgl.triangles[0]!;
+        const fg = wgl.triangles[4]!;
+        if (!fOn) {
+          expect(fg.color).toBe(SURGE_ELITE_RUSH_STEADY_HEX);
+          expect(rgbLum119(hexToRgb119(fg.color))).toBeLessThanOrEqual(0.55);
+        }
+        for (const [sName, bgRgb] of SURFACES_119) {
+          const bkF = blendFloat119(bk.color, bk.alpha, bgRgb);
+          const fgF = blendFloat119(fg.color, fg.alpha, bkF);
+          const crF = crRgb119(fgF, bkF);
+          const bk8 = blend8Bit119(bk.color, bk.alpha, bgRgb);
+          const fg8 = blend8Bit119(fg.color, fg.alpha, bk8);
+          const cr8 = crRgb119(fg8, bk8);
+          expect(crF, `float WCAG CR over ${sName} @f=${fOn ? fInt : 0}`).toBeGreaterThanOrEqual(5.5);
+          expect(cr8, `8-bit WCAG CR over ${sName} @f=${fOn ? fInt : 0}`).toBeGreaterThanOrEqual(5.5);
+          const lumF = rgbLum119(fgF);
+          const prev = prevLumBySurf.get(sName);
+          if (prev !== undefined) {
+            expect(lumF, `monotonic lum over ${sName} @f=${fInt}`).toBeGreaterThanOrEqual(prev - 1e-12);
+          }
+          prevLumBySurf.set(sName, lumF);
+          if (sName === '#25282f(asphalt)') {
+            if (!fOn) lumAt0 = lumF;
+            else if (Math.abs(fInt - 0.01) < 1e-9) lumAt1Pct = lumF;
+          }
+        }
+      }
+      expect(Math.abs(lumAt1Pct - lumAt0), 'smooth 0%->1% lum step').toBeLessThan(0.01);
+
+      // E. 8-phase monotonic 2.0Hz pulse + 0Hz invariance under reducedMotion, flashEnabled=false, flashIntensity<=0
+      const eightPhasesMs = Array.from({ length: 8 }, (_, k) => (k * periodMs) / 8);
+      const triArea119 = (t: Tri119): number =>
+        Math.abs((t.x1 - t.x0) * (t.y2 - t.y0) - (t.x2 - t.x0) * (t.y1 - t.y0)) * 0.5;
+
+      wgl.clear();
+      drawSurgeEliteRushWakeOverlay(wgl, 270, 520, 14, false, 0, 0, ROAD_CLIP_119, false);
+      const flashOffRef = structuredClone(wgl.triangles);
+      const baseFgArea = flashOffRef.slice(4).reduce((acc, t) => acc + triArea119(t), 0);
+
+      wgl.clear();
+      drawSurgeEliteRushWakeOverlay(wgl, 270, 520, 14, true, 0, 0, ROAD_CLIP_119, false);
+      const zeroIntensityRef = structuredClone(wgl.triangles);
+      expect(zeroIntensityRef).toEqual(flashOffRef);
+
+      wgl.clear();
+      drawSurgeEliteRushWakeOverlay(wgl, 270, 520, 14, true, 1, 0, ROAD_CLIP_119, true);
+      const reducedMotionRef = structuredClone(wgl.triangles);
+
+      const pulseSamples: Array<{ pulse01: number; fgArea: number; alpha: number }> = [];
+      for (const tMs of eightPhasesMs) {
+        wgl.clear();
+        drawSurgeEliteRushWakeOverlay(wgl, 270, 520, 14, false, 0, tMs, ROAD_CLIP_119, false);
+        expect(wgl.triangles, `Flash-OFF 0Hz @t=${tMs}`).toEqual(flashOffRef);
+
+        wgl.clear();
+        drawSurgeEliteRushWakeOverlay(wgl, 270, 520, 14, true, 0, tMs, ROAD_CLIP_119, false);
+        expect(wgl.triangles, `flashIntensity=0 0Hz @t=${tMs}`).toEqual(zeroIntensityRef);
+
+        wgl.clear();
+        drawSurgeEliteRushWakeOverlay(wgl, 270, 520, 14, true, 1, tMs, ROAD_CLIP_119, true);
+        expect(wgl.triangles, `reducedMotion 0Hz @t=${tMs}`).toEqual(reducedMotionRef);
+
+        wgl.clear();
+        drawSurgeEliteRushWakeOverlay(wgl, 270, 520, 14, true, 1, tMs, ROAD_CLIP_119, false);
+        const fgT = wgl.triangles.slice(4);
+        const fgArea = fgT.reduce((acc, t) => acc + triArea119(t), 0);
+        expect(fgArea, `non-shrinking fgArea @t=${tMs}`).toBeGreaterThanOrEqual(baseFgArea - 1e-9);
+        const p01 = 0.5 + 0.5 * Math.sin(tMs * 0.001 * Math.PI * 2 * SURGE_ELITE_RUSH_PULSE_HZ);
+        pulseSamples.push({ pulse01: p01, fgArea, alpha: fgT[0]!.alpha });
+      }
+      const sortedSamples = [...pulseSamples].sort((a, b) => a.pulse01 - b.pulse01);
+      for (let i = 1; i < sortedSamples.length; i += 1) {
+        expect(sortedSamples[i]!.fgArea).toBeGreaterThanOrEqual(sortedSamples[i - 1]!.fgArea - 1e-9);
+        expect(sortedSamples[i]!.alpha).toBeGreaterThanOrEqual(sortedSamples[i - 1]!.alpha - 1e-9);
+      }
+      expect(sortedSamples[sortedSamples.length - 1]!.fgArea).toBeGreaterThan(sortedSamples[0]!.fgArea * 1.2);
+
+      // F. Exact 2D SAT 0-overlap AND >= 1.0px Euclidean clearance across ALL 4 surge elites & radii (r=10, 11, 14, 15, 20)
+      //    vs live surge shoulder sigil (incl. backing cap), all 4 hulls & wings, E3 pounce arc (unshielded & shielded),
+      //    overhead HP/shield bars & Bulwark/Law-2 crowns!
+      const cx = 270;
+      const cy = 520;
+      for (const r of [10, 11, 14, 15, 20]) {
+        const obs: Array<readonly [string, Pt2_119[]]> = [];
+
+        // Live surge bilateral shoulder sigil (BOTH Pass-1 backing + capPad AND Pass-2 foreground)
+        wgl.clear();
+        drawAshlingEliteAffixSigil(wgl, cx, cy, r, 'surge', true, 1, peakMs, ROAD_CLIP_119, false, false);
+        expect(wgl.triangles.length).toBeGreaterThan(0);
+        for (let si = 0; si < wgl.triangles.length; si += 1) {
+          const st = wgl.triangles[si]!;
+          obs.push([
+            `SURGE_SIGIL_TRI_${si}`,
+            [
+              [st.x0, st.y0],
+              [st.x1, st.y1],
+              [st.x2, st.y2],
+            ],
+          ]);
+        }
+
+        // Overhead HP + Shield bars & Bulwark/Law-2 crowns
+        const barW = Math.max(36, r * 2.25);
+        obs.push(['OVERHEAD_HP_SHIELD_BAR', rectPoly119(cx - barW / 2 - 2.5, cy - r - 24, barW + 5, 16.5)]);
+        obs.push(['CROWN_BAND', rectPoly119(cx - r * 1.1 - 1, cy - r - 9.0, r * 2.2 + 2, 7.5)]);
+        for (let i = 0; i < 6; i += 1) {
+          const a0 = -0.82 * Math.PI + (0.64 * Math.PI * i) / 6;
+          const a1 = -0.82 * Math.PI + (0.64 * Math.PI * (i + 1)) / 6;
+          obs.push([
+            'LAW2_RIM',
+            segQuad119(
+              cx + Math.cos(a0) * (r + 4.5),
+              cy + Math.sin(a0) * (r + 4.5),
+              cx + Math.cos(a1) * (r + 4.5),
+              cy + Math.sin(a1) * (r + 4.5),
+              2.6,
+            ),
+          ]);
+        }
+
+        // E3 flare-skitter hull + rear vent + pounce arc (unshielded & shielded via computeFlareSkitterPounceArcOuterRadius)
+        const rFs = r + 3.0;
+        for (const sway of [-rFs * 0.08, rFs * 0.08]) {
+          obs.push([
+            'E3_FLARE_SKITTER_HULL',
+            [
+              [cx - rFs * 0.34, cy - rFs * 0.92],
+              [cx + rFs * 0.34, cy - rFs * 0.92],
+              [cx + rFs * 1.08, cy - rFs * 0.44 + sway],
+              [cx + rFs * 1.18, cy + rFs * 0.2 + sway],
+              [cx + rFs * 0.56, cy + rFs * 0.86],
+              [cx - rFs * 0.56, cy + rFs * 0.86],
+              [cx - rFs * 1.18, cy + rFs * 0.2 - sway],
+              [cx - rFs * 1.08, cy - rFs * 0.44 - sway],
+            ],
+          ]);
+        }
+        obs.push(['E3_REAR_VENT', rectPoly119(cx - r * 0.3 - 1.2, cy - r - 5.9, r * 0.6 + 2.4, 6.5)]);
+        for (const hasShield of [false, true]) {
+          const pOuterR = computeFlareSkitterPounceArcOuterRadius(r, hasShield);
+          const pCenterR = pOuterR - 1.9;
+          const pAngles = [5, 9, 29.25, 49.5, 69.75, 90, 110.25, 130.5, 150.75, 171, 175].map(
+            (deg) => (deg * Math.PI) / 180,
+          );
+          for (let i = 0; i < pAngles.length - 1; i += 1) {
+            obs.push([
+              `E3_POUNCE_ARC_${hasShield ? 'SH' : 'UNSH'}`,
+              segQuad119(
+                cx + Math.cos(pAngles[i]!) * pCenterR,
+                cy + Math.sin(pAngles[i]!) * pCenterR,
+                cx + Math.cos(pAngles[i + 1]!) * pCenterR,
+                cy + Math.sin(pAngles[i + 1]!) * pCenterR,
+                3.8,
+              ),
+            ]);
+          }
+        }
+
+        // E4 ash-warder hull + wings + emitter tips + front shield arc
+        const rAw = r + 3.6;
+        const swayAw = r * 0.08;
+        obs.push([
+          'E4_ASH_WARDER_HULL',
+          [
+            [cx, cy - rAw * 0.94],
+            [cx + rAw * 0.62, cy - rAw * 0.66],
+            [cx + rAw * 0.94, cy - rAw * 0.12],
+            [cx + rAw * 0.72, cy + rAw * 0.56],
+            [cx, cy + rAw * 1.12],
+            [cx - rAw * 0.72, cy + rAw * 0.56],
+            [cx - rAw * 0.94, cy - rAw * 0.12],
+            [cx - rAw * 0.62, cy - rAw * 0.66],
+          ],
+        ]);
+        const tipBackR = Math.min(r * 0.2, Math.max(2.2, r * 0.13)) + 1.4;
+        for (const side of [-1, 1]) {
+          for (const sw of [-swayAw, swayAw]) {
+            obs.push([
+              'E4_WARDER_WING_BK',
+              [
+                [cx + side * r * 0.78, cy - r * 0.36 + sw],
+                [cx + side * (r * 1.26 + 2.4), cy - r * 0.22 - 1.2 + sw],
+                [cx + side * (r * 1.16 + 2.4), cy + r * 0.26 + 1.4 + sw],
+                [cx + side * r * 0.72, cy + r * 0.32 + sw],
+              ],
+            ]);
+            const tx = cx + side * r * 1.24;
+            const ty = cy - r * 0.04 + sw;
+            obs.push([
+              'E4_WARDER_TIP_BK',
+              [
+                [tx, ty - tipBackR],
+                [tx + tipBackR, ty],
+                [tx, ty + tipBackR],
+                [tx - tipBackR, ty],
+              ],
+            ]);
+          }
+        }
+
+        // E7 fissure-husk hull + E8 slag-carapace hull, shoulder armor pads & elite brackets + shield arc + swarm_lod hull
+        const rFh = r + 2;
+        obs.push([
+          'E7_FISSURE_HUSK_HULL',
+          [
+            [cx - rFh * 0.72, cy - rFh * 0.88],
+            [cx + rFh * 0.72, cy - rFh * 0.88],
+            [cx + rFh * 0.98, cy - rFh * 0.16 + 0.9],
+            [cx + rFh * 0.78, cy + rFh * 0.94 + 1.3],
+            [cx, cy + rFh * 1.14],
+            [cx - rFh * 0.78, cy + rFh * 0.94 + 1.3],
+            [cx - rFh * 0.98, cy - rFh * 0.16 + 0.9],
+          ],
+        ]);
+        const rSc = r + 2;
+        obs.push([
+          'E8_SLAG_CARAPACE_HULL',
+          [
+            [cx - rSc * 0.72, cy - rSc * 0.92],
+            [cx + rSc * 0.72, cy - rSc * 0.92],
+            [cx + rSc * 1.12, cy - rSc * 0.34 + 0.6],
+            [cx + rSc * 1.04, cy + rSc * 0.44 + 0.6],
+            [cx + rSc * 0.46, cy + rSc * 1.02],
+            [cx, cy + rSc * 1.12],
+            [cx - rSc * 0.46, cy + rSc * 1.02],
+            [cx - rSc * 1.04, cy + rSc * 0.44 + 0.6],
+            [cx - rSc * 1.12, cy - rSc * 0.34 + 0.6],
+          ],
+        ]);
+        obs.push(['E8_PAD_L', rectPoly119(cx - r * 1.08 - 1.2, cy - r * 0.38 - 1.8, r * 0.28 + 2.4, r * 0.84 + 3.6)]);
+        obs.push(['E8_PAD_R', rectPoly119(cx + r * 0.8 - 1.2, cy - r * 0.38 - 1.8, r * 0.28 + 2.4, r * 0.84 + 3.6)]);
+        const b = r * 1.18 * 0.96;
+        const arm = Math.max(5, r * 1.18 * 0.34);
+        for (const side of [-1, 1]) {
+          obs.push(['ELITE_BRACKET', segQuad119(cx + side * b, cy - b + arm, cx + side * b, cy - b, 3.8)]);
+          obs.push(['ELITE_BRACKET', segQuad119(cx + side * b, cy - b, cx + side * (b - arm), cy - b, 3.8)]);
+          obs.push(['ELITE_BRACKET', segQuad119(cx + side * b, cy + b - arm, cx + side * b, cy + b, 3.8)]);
+          obs.push(['ELITE_BRACKET', segQuad119(cx + side * b, cy + b, cx + side * (b - arm), cy + b, 3.8)]);
+        }
+        const sr = r + 5;
+        const scy = cy + r * 0.08;
+        for (let i = 0; i < 6; i += 1) {
+          const a0 = 0.2 * Math.PI + (0.6 * Math.PI * i) / 6;
+          const a1 = 0.2 * Math.PI + (0.6 * Math.PI * (i + 1)) / 6;
+          obs.push([
+            'SHIELD_ARC',
+            segQuad119(
+              cx + Math.cos(a0) * sr,
+              scy + Math.sin(a0) * sr,
+              cx + Math.cos(a1) * sr,
+              scy + Math.sin(a1) * sr,
+              4.6,
+            ),
+          ]);
+        }
+        const rb = r + 3.4;
+        obs.push([
+          'SWARM_LOD_HULL',
+          [
+            [cx - rb * 0.72, cy - rb * 0.82],
+            [cx + rb * 0.72, cy - rb * 0.82],
+            [cx + rb * 0.96, cy + rb * 0.14],
+            [cx, cy + rb * 1.14],
+            [cx - rb * 0.96, cy + rb * 0.14],
+          ],
+        ]);
+
+        for (const tMs of [troughMs, peakMs]) {
+          wgl.clear();
+          drawSurgeEliteRushWakeOverlay(wgl, cx, cy, r, true, 1, tMs, ROAD_CLIP_119, false);
+          expect(wgl.triangles, `r=${r} t=${tMs} emits 8 tris`).toHaveLength(8);
+          for (const tri of wgl.triangles) {
+            const triPoly: Pt2_119[] = [
+              [tri.x0, tri.y0],
+              [tri.x1, tri.y1],
+              [tri.x2, tri.y2],
+            ];
+            for (const [obsName, obsPoly] of obs) {
+              expect(satOverlap119(triPoly, obsPoly), `0-SAT failed r=${r} t=${tMs} vs ${obsName}`).toBe(false);
+              expect(polyDist119(triPoly, obsPoly), `>=1.0px clearance failed r=${r} t=${tMs} vs ${obsName}`).toBeGreaterThanOrEqual(1.0);
+            }
+          }
+          // Verify >= 1.0px perpendicular dark backing margin around foreground right flank
+          const bkR0 = wgl.triangles[2]!;
+          const bkR1 = wgl.triangles[3]!;
+          const fgR0 = wgl.triangles[6]!;
+          const fgR1 = wgl.triangles[7]!;
+          const bkEdges: ReadonlyArray<readonly [Pt2_119, Pt2_119]> = [
+            [[bkR0.x0, bkR0.y0], [bkR0.x1, bkR0.y1]],
+            [[bkR0.x1, bkR0.y1], [bkR0.x2, bkR0.y2]],
+            [[bkR1.x1, bkR1.y1], [bkR1.x2, bkR1.y2]],
+            [[bkR1.x2, bkR1.y2], [bkR1.x0, bkR1.y0]],
+          ];
+          const fgVerts: readonly Pt2_119[] = [
+            [fgR0.x0, fgR0.y0],
+            [fgR0.x1, fgR0.y1],
+            [fgR0.x2, fgR0.y2],
+            [fgR1.x2, fgR1.y2],
+          ];
+          for (const fv of fgVerts) {
+            for (const [ea, eb] of bkEdges) {
+              expect(ptSegDist119(fv, ea, eb), `>=1.0px dark backing contour r=${r}`).toBeGreaterThanOrEqual(1.0);
+            }
+          }
+        }
+      }
+
+      // G. Clip hygiene matrix (full, partial, backing-only sliver, diagonal corner-graze miss, full cull) on WebGL & Canvas2D
+      wgl.clear();
+      drawSurgeEliteRushWakeOverlay(wgl, cx, cy, 14, true, 1, peakMs, ROAD_CLIP_119, false);
+      const rRightBk = wgl.triangles[3]!;
+      const rMidY = (rRightBk.y0 + rRightBk.y2) * 0.5;
+      const rMaxX = Math.max(rRightBk.x0, rRightBk.x1, rRightBk.x2);
+      const rMaxY = Math.max(rRightBk.y0, rRightBk.y1, rRightBk.y2);
+      const rMinY = Math.min(rRightBk.y0, rRightBk.y1, rRightBk.y2);
+      const clipSlices: ReadonlyArray<readonly [string, { minX: number; maxX: number; minY: number; maxY: number }]> = [
+        ['full-in', ROAD_CLIP_119],
+        ['top-half-clip', { minX: ROAD_LEFT, maxX: ROAD_RIGHT, minY: rMidY, maxY: DEFENSE_LINE_Y }],
+        ['bottom-half-clip', { minX: ROAD_LEFT, maxX: ROAD_RIGHT, minY: TOP_ENGAGE_Y, maxY: rMidY }],
+        ['backing-only-bottom-sliver', { minX: ROAD_LEFT, maxX: ROAD_RIGHT, minY: rMaxY - 1.0, maxY: DEFENSE_LINE_Y }],
+        ['right-flank-only', { minX: cx + 2, maxX: ROAD_RIGHT, minY: TOP_ENGAGE_Y, maxY: DEFENSE_LINE_Y }],
+        ['left-flank-only', { minX: ROAD_LEFT, maxX: cx - 2, minY: TOP_ENGAGE_Y, maxY: DEFENSE_LINE_Y }],
+        ['diagonal-corner-graze-miss', { minX: rMaxX - 1.5, maxX: rMaxX + 2.0, minY: rMaxY - 1.5, maxY: rMaxY + 2.0 }],
+        ['diagonal-top-notch-graze-miss', { minX: cx + 38.0, maxX: cx + 41.0, minY: rMinY - 1.0, maxY: rMinY + 1.2 }],
+        ['fully-above-cull', { minX: ROAD_LEFT, maxX: ROAD_RIGHT, minY: cy + 20, maxY: DEFENSE_LINE_Y }],
+        ['fully-left-cull', { minX: ROAD_LEFT, maxX: cx - 60, minY: TOP_ENGAGE_Y, maxY: DEFENSE_LINE_Y }],
+      ];
+      for (const [label, clip] of clipSlices) {
+        wgl.clear();
+        c2d.clear();
+        drawSurgeEliteRushWakeOverlay(wgl, cx, cy, 14, true, 1, peakMs, clip, false);
+        drawSurgeEliteRushWakeOverlay(c2d, cx, cy, 14, true, 1, peakMs, clip, false);
+        expect(wgl.strokePathCount, `WGL ${label}: 0 strokePath`).toBe(0);
+        expect(c2d.strokePathCount, `C2D ${label}: 0 strokePath`).toBe(0);
+        expect(findOrphans119(wgl.styles), `WGL ${label}: 0 orphan fillStyle`).toEqual([]);
+        expect(findConsecutiveDups119(wgl.styles), `WGL ${label}: 0 dup fillStyle`).toEqual([]);
+        expect(findOrphans119(c2d.styles), `C2D ${label}: 0 orphan fillStyle`).toEqual([]);
+        expect(findConsecutiveDups119(c2d.styles), `C2D ${label}: 0 dup fillStyle`).toEqual([]);
+        expect(countDarkAfterBright119(wgl.triangles, SURGE_ELITE_RUSH_BACKING_HEX), `WGL ${label}: 0 darkAfterBright`).toBe(0);
+        expect(countDarkAfterBright119(c2d.polys, SURGE_ELITE_RUSH_BACKING_HEX), `C2D ${label}: 0 darkAfterBright`).toBe(0);
+        assertClippedInBounds119(wgl, c2d, clip, label);
+      }
+      // Confirm diagonal corner-graze-miss genuinely emits 0 styles & 0 tris (lazy clip guard!)
+      wgl.clear();
+      c2d.clear();
+      const diagMissClip = { minX: rMaxX - 1.5, maxX: rMaxX + 2.0, minY: rMaxY - 1.5, maxY: rMaxY + 2.0 };
+      drawSurgeEliteRushWakeOverlay(wgl, cx, cy, 14, true, 1, peakMs, diagMissClip, false);
+      drawSurgeEliteRushWakeOverlay(c2d, cx, cy, 14, true, 1, peakMs, diagMissClip, false);
+      expect(wgl.triangles).toHaveLength(0);
+      expect(wgl.styles).toHaveLength(0);
+      expect(c2d.polys).toHaveLength(0);
+      expect(c2d.styles).toHaveLength(0);
+    });
+
+    it('119.2: AshtideScene.ts full-detail & swarm_lod live parity for E3 flare-skitter-surge, E4 ash-warder-surge, E7 fissure-husk-surge & E8 slag-carapace-surge (y=520 emits +8 wake tris; y=420 / hp=0 / non-surge / Boss emit 0; 0Hz RM & Flash-OFF; partial clip 0 orphan/dup fillStyle)', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe & {
+        bossBarBoundsApplied: boolean;
+        bossLawBadgeVisible: boolean;
+        activeLaw2TempoSurge: boolean;
+        prefersReducedMotion: boolean;
+        visualTimeMs: number;
+      };
+
+      const makeSurgeUnit119 = (
+        species: 'flare-skitter' | 'ash-warder' | 'fissure-husk' | 'slag-carapace',
+        affix: 'surge' | 'bastion' | 'scorch-wake' | undefined,
+        overrides: Partial<Asher> = {},
+      ): Asher => {
+        const baseSpec = makeDataAsherSpec(species, 1);
+        const spec = affix !== undefined ? applyEliteAffixToSpec(baseSpec, affix, 14) : baseSpec;
+        return {
+          id: 119100,
+          kind: species,
+          archetype: spec.archetype,
+          name: spec.name,
+          x: 270,
+          y: 520,
+          vx: 0,
+          vy: spec.speed,
+          speed: spec.speed,
+          radius: spec.radius,
+          hp: spec.maxHp,
+          maxHp: spec.maxHp,
+          armor: spec.armor,
+          shield: spec.maxShield,
+          maxShield: spec.maxShield,
+          hardness: spec.hardness ?? 0.2,
+          kbResist: spec.kbResist ?? 0.1,
+          contactDamage: spec.contactDamage,
+          reward: spec.reward,
+          formIndex: 0,
+          hitFlashMs: 0,
+          isBoss: false,
+          eliteAffix: spec.eliteAffix,
+          selfDestructOnAttack: spec.selfDestructOnAttack,
+          bulwarkAura: spec.bulwarkAura,
+          splitIntoId: spec.splitIntoId,
+          splitCount: spec.splitCount,
+          ...overrides,
+        };
+      };
+
+      const wgl = new StyleTrackerWebGL119();
+      const c2d = new StyleTrackerCanvas2D119();
+      const periodMs = 1000 / SURGE_ELITE_RUSH_PULSE_HZ;
+      const peakMs = periodMs * 0.25;
+
+      try {
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.sim.phase = 'combat';
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        s.activeLaw2TempoSurge = false;
+        s.prefersReducedMotion = false;
+        s.visualTimeMs = peakMs;
+        s.accessibility = {
+          ...s.accessibility,
+          flashEnabled: true,
+          flashIntensity: 1.0,
+          reducedMotion: false,
+        } as SceneProbe['accessibility'];
+
+        // A. All 4 surge elites in BOTH full-detail ('elite') AND 'swarm_lod' on WebGL & Canvas2D
+        for (const species of ['flare-skitter', 'ash-warder', 'fissure-husk', 'slag-carapace'] as const) {
+          for (const lod of ['elite', 'swarm_lod'] as const) {
+            const activeCount = lod === 'swarm_lod' ? 140 : 12;
+            const rushingUnit = makeSurgeUnit119(species, 'surge', { y: 520 });
+            const calmUnit = makeSurgeUnit119(species, 'surge', { y: 420 });
+            const deadUnit = makeSurgeUnit119(species, 'surge', { y: 520, hp: 0 });
+            const nonSurgeUnit = makeSurgeUnit119(species, 'scorch-wake', { y: 520 });
+
+            wgl.clear();
+            c2d.clear();
+            s.sim.ashers = [rushingUnit];
+            s.drawAsher(wgl as unknown as RecordingWebGLGraphics, rushingUnit, 270, 520, activeCount, lod);
+            s.drawAsher(c2d as unknown as RecordingWebGLGraphics, rushingUnit, 270, 520, activeCount, lod);
+
+            expect(wgl.strokePathCount, `${species} ${lod} WGL 0 strokePath`).toBe(0);
+            expect(c2d.strokePathCount, `${species} ${lod} C2D 0 strokePath`).toBe(0);
+            expect(findOrphans119(wgl.styles), `${species} ${lod} WGL 0 orphan`).toEqual([]);
+            expect(findConsecutiveDups119(wgl.styles), `${species} ${lod} WGL 0 dup`).toEqual([]);
+            expect(findOrphans119(c2d.styles), `${species} ${lod} C2D 0 orphan`).toEqual([]);
+            expect(findConsecutiveDups119(c2d.styles), `${species} ${lod} C2D 0 dup`).toEqual([]);
+
+            const bkTris = wgl.triangles.filter((t) => t.color === SURGE_ELITE_RUSH_BACKING_HEX);
+            const fgTris = wgl.triangles.filter((t) => t.color === SURGE_ELITE_RUSH_FLASH_HEX);
+            expect(bkTris, `${species} ${lod} emits 4 obsidian wake backing tris`).toHaveLength(4);
+            expect(fgTris, `${species} ${lod} emits 4 rose-coral wake fg tris`).toHaveLength(4);
+            expect(
+              Math.max(...bkTris.map((t) => t.order)),
+              `${species} ${lod} Pass-1 backing strictly before Pass-2 fg`,
+            ).toBeLessThan(Math.min(...fgTris.map((t) => t.order)));
+
+            const bkPolys = c2d.polys.filter((p) => p.color === SURGE_ELITE_RUSH_BACKING_HEX);
+            const fgPolys = c2d.polys.filter((p) => p.color === SURGE_ELITE_RUSH_FLASH_HEX);
+            expect(bkPolys, `${species} ${lod} C2D emits 4 backing polys`).toHaveLength(4);
+            expect(fgPolys, `${species} ${lod} C2D emits 4 fg polys`).toHaveLength(4);
+            expect(Math.max(...bkPolys.map((p) => p.order))).toBeLessThan(Math.min(...fgPolys.map((p) => p.order)));
+
+            // Calm y=420 (< 480) emits 0 wake tris and exact -8 tri delta vs y=520
+            const rushingTriCount = wgl.triangles.length;
+            wgl.clear();
+            s.sim.ashers = [calmUnit];
+            s.drawAsher(wgl as unknown as RecordingWebGLGraphics, calmUnit, 270, 420, activeCount, lod);
+            expect(wgl.triangles.some((t) => t.color === SURGE_ELITE_RUSH_BACKING_HEX)).toBe(false);
+            expect(wgl.triangles.some((t) => t.color === SURGE_ELITE_RUSH_FLASH_HEX)).toBe(false);
+            expect(rushingTriCount - wgl.triangles.length, `${species} ${lod} exact +8 tri delta y=520 vs y=420`).toBe(8);
+
+            // Dead (hp=0), non-surge & Boss snapshots at y=520 emit 0 wake tris
+            const bossSurgeUnit = makeSurgeUnit119(species, 'surge', { y: 520, isBoss: true });
+            for (const negUnit of [deadUnit, nonSurgeUnit, bossSurgeUnit]) {
+              wgl.clear();
+              s.sim.ashers = [negUnit];
+              s.drawAsher(wgl as unknown as RecordingWebGLGraphics, negUnit, 270, 520, activeCount, lod);
+              expect(wgl.triangles.some((t) => t.color === SURGE_ELITE_RUSH_BACKING_HEX)).toBe(false);
+              expect(wgl.triangles.some((t) => t.color === SURGE_ELITE_RUSH_FLASH_HEX)).toBe(false);
+            }
+          }
+        }
+
+        // B. 0Hz freeze under Flash-OFF and reducedMotion=true in BOTH full-detail and swarm_lod
+        const normalizeWakeRelX119 = (tris: readonly Tri119[]) => {
+          const midX = (tris[0]!.x0 + tris[2]!.x0) * 0.5;
+          return tris.map((t) => ({
+            color: t.color,
+            alpha: t.alpha,
+            dx0: Number((t.x0 - midX).toFixed(9)),
+            y0: Number(t.y0.toFixed(9)),
+            dx1: Number((t.x1 - midX).toFixed(9)),
+            y1: Number(t.y1.toFixed(9)),
+            dx2: Number((t.x2 - midX).toFixed(9)),
+            y2: Number(t.y2.toFixed(9)),
+          }));
+        };
+        const e3Rush = makeSurgeUnit119('flare-skitter', 'surge', { y: 520 });
+        s.sim.ashers = [e3Rush];
+        for (const lod of ['elite', 'swarm_lod'] as const) {
+          const activeCount = lod === 'swarm_lod' ? 140 : 12;
+          s.accessibility = { ...s.accessibility, flashEnabled: false, flashIntensity: 0, reducedMotion: false } as SceneProbe['accessibility'];
+          s.visualTimeMs = 0;
+          wgl.clear();
+          s.drawAsher(wgl as unknown as RecordingWebGLGraphics, e3Rush, 270, 520, activeCount, lod);
+          const offBk0 = wgl.triangles.filter((t) => t.color === SURGE_ELITE_RUSH_BACKING_HEX);
+          const offFg0 = wgl.triangles.filter((t) => t.color === SURGE_ELITE_RUSH_STEADY_HEX);
+          expect(offBk0).toHaveLength(4);
+          expect(offFg0).toHaveLength(4);
+          for (const tMs of [peakMs, periodMs * 0.5, periodMs * 0.75]) {
+            s.visualTimeMs = tMs;
+            wgl.clear();
+            s.drawAsher(wgl as unknown as RecordingWebGLGraphics, e3Rush, 270, 520, activeCount, lod);
+            const curBk = wgl.triangles.filter((t) => t.color === SURGE_ELITE_RUSH_BACKING_HEX);
+            const curFg = wgl.triangles.filter((t) => t.color === SURGE_ELITE_RUSH_STEADY_HEX);
+            if (lod === 'swarm_lod') {
+              expect(curBk).toEqual(offBk0);
+              expect(curFg).toEqual(offFg0);
+            } else {
+              // Full-detail elite has locomotion stride sway on cx when reducedMotion=false; wake geometry relative to cx & color/alpha stay strictly 0Hz frozen
+              expect(normalizeWakeRelX119(curBk)).toEqual(normalizeWakeRelX119(offBk0));
+              expect(normalizeWakeRelX119(curFg)).toEqual(normalizeWakeRelX119(offFg0));
+            }
+          }
+
+          s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1.0, reducedMotion: true } as SceneProbe['accessibility'];
+          s.visualTimeMs = 0;
+          wgl.clear();
+          s.drawAsher(wgl as unknown as RecordingWebGLGraphics, e3Rush, 270, 520, activeCount, lod);
+          const rmBk0 = wgl.triangles.filter((t) => t.color === SURGE_ELITE_RUSH_BACKING_HEX);
+          const rmFg0 = wgl.triangles.filter((t) => t.color === SURGE_ELITE_RUSH_FLASH_HEX);
+          expect(rmBk0).toHaveLength(4);
+          expect(rmFg0).toHaveLength(4);
+          for (const tMs of [peakMs, periodMs * 0.5, periodMs * 0.75]) {
+            s.visualTimeMs = tMs;
+            wgl.clear();
+            s.drawAsher(wgl as unknown as RecordingWebGLGraphics, e3Rush, 270, 520, activeCount, lod);
+            expect(wgl.triangles.filter((t) => t.color === SURGE_ELITE_RUSH_BACKING_HEX)).toEqual(rmBk0);
+            expect(wgl.triangles.filter((t) => t.color === SURGE_ELITE_RUSH_FLASH_HEX)).toEqual(rmFg0);
+          }
+        }
+
+        // C. Partial-clip edge slices (left/right road edge, defense line bottom slice, near-detonation y=620) -> 0 orphan/dup fillStyle, 0 strokePath
+        s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1.0, reducedMotion: false } as SceneProbe['accessibility'];
+        s.visualTimeMs = peakMs;
+        const partialCases: ReadonlyArray<{
+          label: string;
+          species: 'flare-skitter' | 'ash-warder' | 'fissure-husk' | 'slag-carapace';
+          cx: number;
+          cy: number;
+          lod: 'elite' | 'swarm_lod';
+        }> = [
+          { label: 'E3 elite near-detonation y=620', species: 'flare-skitter', cx: 270, cy: 620, lod: 'elite' },
+          { label: 'E3 swarm_lod near-detonation y=620', species: 'flare-skitter', cx: 270, cy: 620, lod: 'swarm_lod' },
+          { label: 'E4 elite left road edge clip', species: 'ash-warder', cx: ROAD_LEFT + 14, cy: 520, lod: 'elite' },
+          { label: 'E4 swarm_lod right road edge clip', species: 'ash-warder', cx: ROAD_RIGHT - 14, cy: 520, lod: 'swarm_lod' },
+          { label: 'E7 elite left road edge clip', species: 'fissure-husk', cx: ROAD_LEFT + 10, cy: 540, lod: 'elite' },
+          { label: 'E8 swarm_lod defense line clip', species: 'slag-carapace', cx: 270, cy: DEFENSE_LINE_Y - 4, lod: 'swarm_lod' },
+        ];
+        for (const tc of partialCases) {
+          const u = makeSurgeUnit119(tc.species, 'surge', { x: tc.cx, y: tc.cy });
+          s.sim.ashers = [u];
+          const activeCount = tc.lod === 'swarm_lod' ? 140 : 12;
+          wgl.clear();
+          c2d.clear();
+          s.drawAsher(wgl as unknown as RecordingWebGLGraphics, u, tc.cx, tc.cy, activeCount, tc.lod);
+          s.drawAsher(c2d as unknown as RecordingWebGLGraphics, u, tc.cx, tc.cy, activeCount, tc.lod);
+          expect(wgl.strokePathCount, `WGL ${tc.label}: 0 strokePath`).toBe(0);
+          expect(c2d.strokePathCount, `C2D ${tc.label}: 0 strokePath`).toBe(0);
+          expect(findOrphans119(wgl.styles), `WGL ${tc.label}: 0 orphan`).toEqual([]);
+          expect(findConsecutiveDups119(wgl.styles), `WGL ${tc.label}: 0 dup`).toEqual([]);
+          expect(findOrphans119(c2d.styles), `C2D ${tc.label}: 0 orphan`).toEqual([]);
+          expect(findConsecutiveDups119(c2d.styles), `C2D ${tc.label}: 0 dup`).toEqual([]);
+        }
+      } finally {
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        s.activeLaw2TempoSurge = false;
+        s.prefersReducedMotion = false;
         s.events.emit('shutdown');
       }
     });

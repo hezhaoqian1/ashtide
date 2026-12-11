@@ -326,6 +326,7 @@ import {
   computeScorchHexerSightPipGeometry,
   computeScorchHexerUnshieldedBelowBarOffset,
   drawBastionEliteShieldCrackOverlay,
+  drawSurgeEliteRushWakeOverlay,
   fillClippedStyledTriangleWebGL,
   fillStyledConvexPolyFast,
   fillStyledQuadFast as fillAshlingStyledQuadFast,
@@ -334,6 +335,7 @@ import {
   isFissionEliteImminentSplit,
   isKilnRamVisualEnraged,
   isSlagAegisShieldCracking,
+  isSurgeEliteRedZoneRushing,
   type MutableScorchHexerSightPipGeometry,
 } from '../render/ashlingVisuals.ts';
 import { installFastWebGLGraphicsBatch } from '../render/fastGraphicsBatch.ts';
@@ -37241,6 +37243,27 @@ export class AshtideScene extends Phaser.Scene {
           this.isReducedMotionActive(),
         );
       }
+      if (!isWarden && isSurgeEliteRedZoneRushing(asher)) {
+        const surgeClip = this.eliteAffixClipScratch;
+        surgeClip.minX = overlayClip.minX;
+        surgeClip.maxX = overlayClip.maxX;
+        surgeClip.minY =
+          onboardingBottomY > 0
+            ? Math.max(overlayClip.minY, onboardingBottomY + 2)
+            : overlayClip.minY;
+        surgeClip.maxY = overlayClip.maxY;
+        drawSurgeEliteRushWakeOverlay(
+          g,
+          cx,
+          cy,
+          r,
+          flashVisible,
+          asherFlashIntensity,
+          this.visualTimeMs,
+          surgeClip,
+          this.isReducedMotionActive(),
+        );
+      }
       const lodBulwarkSource = !isWarden ? this.classifyBulwarkProtectionSource(asher) : 0;
       if (lodBulwarkSource !== 0) {
         const bTone = this.bulwarkToneScratch;
@@ -40798,6 +40821,28 @@ export class AshtideScene extends Phaser.Scene {
         asherFlashIntensity,
         this.visualTimeMs,
         bodyClip,
+        this.isReducedMotionActive(),
+      );
+    }
+
+    if (!isWarden && isSurgeEliteRedZoneRushing(asher)) {
+      const surgeClip = this.eliteAffixClipScratch;
+      surgeClip.minX = overlayClip.minX;
+      surgeClip.maxX = overlayClip.maxX;
+      surgeClip.minY =
+        onboardingBottomY > 0
+          ? Math.max(overlayClip.minY, onboardingBottomY + 2)
+          : overlayClip.minY;
+      surgeClip.maxY = overlayClip.maxY;
+      drawSurgeEliteRushWakeOverlay(
+        g,
+        cx,
+        cy,
+        r,
+        flashVisible,
+        asherFlashIntensity,
+        this.visualTimeMs,
+        surgeClip,
         this.isReducedMotionActive(),
       );
     }
