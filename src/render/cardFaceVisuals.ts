@@ -491,6 +491,90 @@ export interface GravityBarricadeBlastOptions {
   readonly alphaScale?: number | undefined;
 }
 
+export interface KilnDraftWindOverlayOptions {
+  readonly active: boolean;
+  readonly leftX: number;
+  readonly rightX: number;
+  readonly topY: number;
+  readonly bottomY: number;
+  readonly activeRatio: number;
+  readonly onsetProgress?: number | undefined;
+  readonly timeSec?: number | undefined;
+  readonly flashEnabled: boolean;
+  readonly flashIntensity: number;
+  readonly reducedMotion?: boolean | undefined;
+  readonly bounds?: ClipBoundsRect | undefined;
+  readonly alphaScale?: number | undefined;
+}
+
+export interface RailCorridorTracksOptions {
+  readonly leftRailX: number;
+  readonly rightRailX: number;
+  readonly topY: number;
+  readonly bottomY: number;
+  readonly halfJitterPx?: number | undefined;
+  readonly mutualActive?: boolean | undefined;
+  readonly flashEnabled: boolean;
+  readonly flashIntensity: number;
+  readonly bounds?: ClipBoundsRect | undefined;
+  readonly alphaScale?: number | undefined;
+}
+
+export interface ShatterBreachConeOptions {
+  readonly x: number;
+  readonly y: number;
+  readonly dirAngle: number;
+  readonly lengthPx: number;
+  readonly halfAngleRad: number;
+  readonly progress: number;
+  readonly flashEnabled: boolean;
+  readonly flashIntensity: number;
+  readonly seed?: number | undefined;
+  readonly bounds?: ClipBoundsRect | undefined;
+  readonly alphaScale?: number | undefined;
+}
+
+export interface ElectricFilamentOptions {
+  readonly x1: number;
+  readonly y1: number;
+  readonly x2: number;
+  readonly y2: number;
+  readonly remainingRatio: number;
+  readonly timeSec?: number | undefined;
+  readonly seed?: number | undefined;
+  readonly flashEnabled: boolean;
+  readonly flashIntensity: number;
+  readonly reducedMotion?: boolean | undefined;
+  readonly bounds?: ClipBoundsRect | undefined;
+  readonly alphaScale?: number | undefined;
+}
+
+export interface FilamentSpawnPulseOptions {
+  readonly x1: number;
+  readonly y1: number;
+  readonly x2: number;
+  readonly y2: number;
+  readonly progress: number;
+  readonly flashEnabled: boolean;
+  readonly flashIntensity: number;
+  readonly bounds?: ClipBoundsRect | undefined;
+  readonly alphaScale?: number | undefined;
+}
+
+export interface SlagPlateBarrierCueOptions {
+  readonly x: number;
+  readonly y: number;
+  readonly radiusPx: number;
+  readonly barrierRatio: number;
+  readonly defenseLineY?: number | undefined;
+  readonly timeSec?: number | undefined;
+  readonly flashEnabled: boolean;
+  readonly flashIntensity: number;
+  readonly reducedMotion?: boolean | undefined;
+  readonly bounds?: ClipBoundsRect | undefined;
+  readonly alphaScale?: number | undefined;
+}
+
 /** Industrial wasteland dark-steel card surfaces (docs/CARDS.md §1.1–1.2). */
 export const CARD_SURFACE_COLORS = Object.freeze({
   base: 0x14171d,
@@ -738,6 +822,8 @@ const CARD_CLIP_SCRATCH: { minX: number; maxX: number; minY: number; maxY: numbe
 const BATCH2B_SEG_SCRATCH = new Float64Array(96); // Up to 24 clipped line segments [x0, y0, x1, y1, ...]
 const BATCH2B_BOLT_SCRATCH_XY = new Float64Array(26); // Up to 13 polyline / polygon vertices [x, y, ...]
 const CONTAGION_TARGETS_SCRATCH = new Float64Array(6); // Up to 3 contagion link target endpoints [x, y, ...]
+const BATCH4A_SEG_SCRATCH = new Float64Array(192); // Up to 48 clipped line segments [x0, y0, x1, y1, ...]
+const BATCH4A_RAIL_SCRATCH = new Float64Array(64); // Up to 16 clipped rail segments [x0, y0, x1, y1, ...]
 const STAKE_DIAG_UNIT = new Float64Array([
   Math.SQRT1_2, Math.SQRT1_2,
   -Math.SQRT1_2, Math.SQRT1_2,
@@ -1945,6 +2031,176 @@ export function drawBatch4bCardEmblem(
 }
 
 // ---------------------------------------------------------------------------
+// Batch 4A Procedural Card-Face Emblems (#27, #34, #40, #47, #51)
+// ---------------------------------------------------------------------------
+
+export const BATCH4A_CARD_EMBLEM_IDS = Object.freeze([
+  'tide-kiln-draft-bellows',
+  'tide-rail-corridor-protocol',
+  'ballistics-shatter-breach-charge',
+  'chassis-twin-beam-filament',
+  'survival-slag-plate-converter',
+] as const);
+
+export type Batch4aCardEmblemId = (typeof BATCH4A_CARD_EMBLEM_IDS)[number];
+
+export function isBatch4aCardEmblemId(cardId: string): cardId is Batch4aCardEmblemId {
+  return (
+    cardId === 'tide-kiln-draft-bellows' ||
+    cardId === 'tide-rail-corridor-protocol' ||
+    cardId === 'ballistics-shatter-breach-charge' ||
+    cardId === 'chassis-twin-beam-filament' ||
+    cardId === 'survival-slag-plate-converter'
+  );
+}
+
+/**
+ * Procedural industrial vector emblems for the 5 Batch 4A expansion cards.
+ * Keeps all vertices strictly inside [cx - size/2, cx + size/2] x [cy - size/2, cy + size/2]
+ * with zero per-frame allocations and zero strokePath/arc/roundedRect in WebGL fast path.
+ */
+export function drawBatch4aCardEmblem(
+  g: ProceduralGraphicsLike,
+  cardId: string,
+  cx: number,
+  cy: number,
+  size: number,
+  colorHex: number,
+): boolean {
+  if (
+    !isBatch4aCardEmblemId(cardId) ||
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(size) ||
+    size <= 0
+  ) {
+    return false;
+  }
+  const safeColor = Number.isFinite(colorHex) ? Math.trunc(colorHex) & 0xffffff : 0xd9cbb5;
+  const r = size * 0.46;
+  const strokeW = clamp(size * 0.085, 1.3, 2.5);
+  const thinW = Math.max(1.0, strokeW * 0.65);
+
+  switch (cardId) {
+    case 'tide-kiln-draft-bellows': {
+      // #27 灰窑鼓风潮: kiln bellows nozzle housing + twin sweeping rightward heat-wind chevrons + ember diamond
+      g.fillStyle(safeColor, 0.90);
+      g.fillRect(cx - 0.86 * r, cy - 0.44 * r, 0.34 * r, 0.88 * r);
+      g.fillStyle(safeColor, 0.34);
+      fillConvexQuad(
+        g,
+        cx - 0.52 * r, cy - 0.36 * r,
+        cx - 0.14 * r, cy - 0.22 * r,
+        cx - 0.14 * r, cy + 0.22 * r,
+        cx - 0.52 * r, cy + 0.36 * r,
+      );
+
+      let segs = pushCardSeg(0, cx - 0.52 * r, cy - 0.36 * r, cx - 0.14 * r, cy - 0.22 * r);
+      segs = pushCardSeg(segs, cx - 0.52 * r, cy + 0.36 * r, cx - 0.14 * r, cy + 0.22 * r);
+      // Two sweeping wind-draft chevrons
+      segs = pushCardSeg(segs, cx + 0.02 * r, cy - 0.62 * r, cx + 0.36 * r, cy);
+      segs = pushCardSeg(segs, cx + 0.02 * r, cy + 0.62 * r, cx + 0.36 * r, cy);
+      segs = pushCardSeg(segs, cx + 0.44 * r, cy - 0.72 * r, cx + 0.84 * r, cy);
+      segs = pushCardSeg(segs, cx + 0.44 * r, cy + 0.72 * r, cx + 0.84 * r, cy);
+      strokeScratchSegs(g, CARD_SEG_SCRATCH, segs, thinW * 1.05, safeColor, 0.96);
+
+      g.fillStyle(safeColor, 0.98);
+      fillDiamond(g, cx + 0.08 * r, cy, 0.18 * r, 0.18 * r);
+      return true;
+    }
+
+    case 'tide-rail-corridor-protocol': {
+      // #34 铁轨双渠令: twin vertical steel rail tracks + 3 horizontal crossties + central mutual-guard diamond
+      g.fillStyle(safeColor, 0.94);
+      g.fillRect(cx - 0.68 * r, cy - 0.88 * r, 0.22 * r, 1.76 * r);
+      g.fillRect(cx + 0.46 * r, cy - 0.88 * r, 0.22 * r, 1.76 * r);
+
+      let segs = pushCardSeg(0, cx - 0.86 * r, cy - 0.52 * r, cx + 0.86 * r, cy - 0.52 * r);
+      segs = pushCardSeg(segs, cx - 0.86 * r, cy, cx + 0.86 * r, cy);
+      segs = pushCardSeg(segs, cx - 0.86 * r, cy + 0.52 * r, cx + 0.86 * r, cy + 0.52 * r);
+      strokeScratchSegs(g, CARD_SEG_SCRATCH, segs, thinW, safeColor, 0.88);
+
+      g.fillStyle(safeColor, 0.98);
+      fillDiamond(g, cx, cy, 0.28 * r, 0.28 * r);
+      return true;
+    }
+
+    case 'ballistics-shatter-breach-charge': {
+      // #40 破盾定向装药: fractured lower-left shield arc + directional outward shatter cone + 3 blast rays
+      if (typeof g.fillTriangle === 'function') {
+        g.fillStyle(safeColor, 0.24);
+        g.fillTriangle(
+          cx - 0.40 * r, cy + 0.40 * r,
+          cx + 0.26 * r, cy - 0.86 * r,
+          cx + 0.86 * r, cy - 0.26 * r,
+        );
+      }
+      // Breached shield plate arc at lower-left
+      let segs = pushCardSeg(0, cx - 0.78 * r, cy + 0.06 * r, cx - 0.44 * r, cy + 0.44 * r);
+      segs = pushCardSeg(segs, cx - 0.44 * r, cy + 0.44 * r, cx - 0.06 * r, cy + 0.78 * r);
+      // Directional shatter cone rails + central pierce jet
+      segs = pushCardSeg(segs, cx - 0.36 * r, cy + 0.36 * r, cx + 0.26 * r, cy - 0.86 * r);
+      segs = pushCardSeg(segs, cx - 0.36 * r, cy + 0.36 * r, cx + 0.86 * r, cy - 0.26 * r);
+      segs = pushCardSeg(segs, cx - 0.26 * r, cy + 0.26 * r, cx + 0.72 * r, cy - 0.72 * r);
+      // Leading shatter arc ticks
+      segs = pushCardSeg(segs, cx + 0.26 * r, cy - 0.86 * r, cx + 0.60 * r, cy - 0.60 * r);
+      segs = pushCardSeg(segs, cx + 0.60 * r, cy - 0.60 * r, cx + 0.86 * r, cy - 0.26 * r);
+      strokeScratchSegs(g, CARD_SEG_SCRATCH, segs, thinW * 1.05, safeColor, 0.96);
+
+      g.fillStyle(safeColor, 0.98);
+      fillDiamond(g, cx - 0.38 * r, cy + 0.38 * r, 0.20 * r, 0.20 * r);
+      return true;
+    }
+
+    case 'chassis-twin-beam-filament': {
+      // #47 跨发弧丝: two offset impact anchor nodes connected by taut filament wire + high-voltage crackle polyline
+      const ax = cx - 0.64 * r;
+      const ay = cy + 0.52 * r;
+      const bx = cx + 0.64 * r;
+      const by = cy - 0.52 * r;
+
+      let segs = pushCardSeg(0, ax, ay, bx, by);
+      strokeScratchSegs(g, CARD_SEG_SCRATCH, segs, thinW * 0.85, safeColor, 0.55);
+
+      CARD_POLY_SCRATCH[0] = ax; CARD_POLY_SCRATCH[1] = ay;
+      CARD_POLY_SCRATCH[2] = cx - 0.34 * r; CARD_POLY_SCRATCH[3] = cy - 0.04 * r;
+      CARD_POLY_SCRATCH[4] = cx - 0.02 * r; CARD_POLY_SCRATCH[5] = cy + 0.28 * r;
+      CARD_POLY_SCRATCH[6] = cx + 0.16 * r; CARD_POLY_SCRATCH[7] = cy - 0.36 * r;
+      CARD_POLY_SCRATCH[8] = cx + 0.38 * r; CARD_POLY_SCRATCH[9] = cy - 0.08 * r;
+      CARD_POLY_SCRATCH[10] = bx; CARD_POLY_SCRATCH[11] = by;
+      drawPolylineFast(g, CARD_POLY_SCRATCH, 6, strokeW * 0.95, safeColor, 0.98);
+
+      g.fillStyle(safeColor, 0.98);
+      fillDiamond(g, ax, ay, 0.24 * r, 0.24 * r);
+      fillDiamond(g, bx, by, 0.24 * r, 0.24 * r);
+      fillDiamond(g, cx, cy, 0.16 * r, 0.16 * r);
+      return true;
+    }
+
+    case 'survival-slag-plate-converter': {
+      // #51 熔壳铸盾炉: armored shield frame + twin cast slag plates + upward conversion chevron + cooling core diamond
+      g.fillStyle(safeColor, 0.22);
+      fillConvexTablePoly(g, ICON_SHIELD_POLY, cx, cy, r);
+      drawTableStrokeFast(g, ICON_SHIELD_POLY, cx, cy, r, true, strokeW, safeColor, 1);
+
+      // Twin cast slag armor bars
+      g.fillStyle(safeColor, 0.90);
+      g.fillRect(cx - 0.38 * r, cy - 0.30 * r, 0.76 * r, 0.18 * r);
+      g.fillRect(cx - 0.32 * r, cy + 0.20 * r, 0.64 * r, 0.16 * r);
+
+      // Upward repair-to-barrier conversion chevron
+      let segs = pushCardSeg(0, cx - 0.24 * r, cy + 0.10 * r, cx, cy - 0.10 * r);
+      segs = pushCardSeg(segs, cx, cy - 0.10 * r, cx + 0.24 * r, cy + 0.10 * r);
+      strokeScratchSegs(g, CARD_SEG_SCRATCH, segs, thinW * 1.05, safeColor, 0.96);
+
+      g.fillStyle(safeColor, 0.98);
+      fillDiamond(g, cx, cy - 0.52 * r, 0.16 * r, 0.14 * r);
+      return true;
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Upgrade Card Chrome Renderer (M2 3-Choice Card Face Architecture)
 // ---------------------------------------------------------------------------
 
@@ -2341,7 +2597,8 @@ export function drawUpgradeCardChrome(
     }
     if (
       params.cardId === undefined ||
-      !drawBatch4bCardEmblem(g, params.cardId, iconCx, headerCy, iconSize, arch.borderHex)
+      (!drawBatch4bCardEmblem(g, params.cardId, iconCx, headerCy, iconSize, arch.borderHex) &&
+        !drawBatch4aCardEmblem(g, params.cardId, iconCx, headerCy, iconSize, arch.borderHex))
     ) {
       drawArchetypeVectorIcon(g, arch.id, iconCx, headerCy, iconSize, arch.borderHex);
     }
@@ -8973,5 +9230,641 @@ export function drawGravityBarricadeBlast(
   drawArcOutlineFast(g, opts.x, opts.y, outerR, phase, phase + TWO_PI, 14, outerW, ringColor, visFade * lerp(0.88, 0.98, effFlash), opts.bounds, true);
   drawArcOutlineFast(g, opts.x, opts.y, innerR, phase + Math.PI / 6, phase + Math.PI / 6 + TWO_PI, 8, innerW, shardColor, visFade * lerp(0.86, 0.96, effFlash), opts.bounds);
   strokeScratchSegs(g, BATCH2B_SEG_SCRATCH, shardSegs, shardW, shardColor, visFade * lerp(0.88, 0.99, effFlash), opts.bounds);
+}
+
+// ---------------------------------------------------------------------------
+// Batch 4A Procedural Battlefield Visualizers (#27, #34, #40, #47, #51)
+// ---------------------------------------------------------------------------
+
+/** #27 灰窑鼓风潮: sweeping amber/heat wind chevrons & edge streaks along left/right highway edges, 0Hz static under reducedMotion, clipped to bounds. */
+export function drawKilnDraftWindOverlay(
+  g: ProceduralGraphicsLike,
+  opts: KilnDraftWindOverlayOptions,
+): void {
+  if (
+    !opts.active ||
+    !Number.isFinite(opts.leftX) ||
+    !Number.isFinite(opts.rightX) ||
+    !Number.isFinite(opts.topY) ||
+    !Number.isFinite(opts.bottomY) ||
+    !Number.isFinite(opts.activeRatio)
+  ) {
+    return;
+  }
+  const x0 = Math.min(opts.leftX, opts.rightX);
+  const x1 = Math.max(opts.leftX, opts.rightX);
+  const y0 = Math.min(opts.topY, opts.bottomY);
+  const y1 = Math.max(opts.topY, opts.bottomY);
+  const spanX = x1 - x0;
+  const spanY = y1 - y0;
+  if (spanX <= 16 || spanY <= 24) return;
+
+  const rem = clamp01(opts.activeRatio);
+  const alphaScale = resolveAlphaScale(opts.alphaScale);
+  if (rem <= 0.001 || alphaScale <= 0.001) return;
+
+  const hasClip = loadClipScratch(opts.bounds);
+  const loX = CARD_CLIP_SCRATCH.minX, hiX = CARD_CLIP_SCRATCH.maxX, loY = CARD_CLIP_SCRATCH.minY, hiY = CARD_CLIP_SCRATCH.maxY;
+  if (hasClip && (x1 < loX || x0 > hiX || y1 < loY || y0 > hiY)) return;
+
+  const visFade = rem >= 0.15 ? 1 : 1 - (1 - rem / 0.15) * (1 - rem / 0.15);
+  const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
+  const rm = opts.reducedMotion === true;
+  const timeSec = rm ? 0 : (opts.timeSec !== undefined && Number.isFinite(opts.timeSec) ? opts.timeSec : 0);
+  const pulse01 = rm ? 0 : 0.5 + 0.5 * Math.sin(timeSec * 1.4 * TWO_PI);
+  const scroll01 = rm ? 0 : ((timeSec * 0.85) % 1 + 1) % 1;
+  const onsetBoost =
+    opts.onsetProgress !== undefined && Number.isFinite(opts.onsetProgress) && opts.onsetProgress > 0 && opts.onsetProgress < 1
+      ? Math.sin(clamp01(opts.onsetProgress) * Math.PI)
+      : 0;
+  const flashPulse = clamp01(effFlash * (0.85 + 0.15 * pulse01));
+
+  // Monotonic kiln-heat amber palette (Flash-OFF rawL < 0.55; CR >= 6.1:1 over Pass-0)
+  const edgeOffColor = 0xd97a2e;
+  const edgeColor = lerpColorHex(edgeOffColor, 0xffc468, effFlash);
+  const chevColor = lerpColorHex(0xe48e38, 0xffe296, flashPulse);
+
+  if (alphaScale < 0.99) {
+    const throttledAlpha = visFade * lerp(0.044, 0.050, effFlash) * clamp01(alphaScale / 0.24);
+    const railW = lerp(1.6, 2.2, effFlash);
+    let throtSegs = 0;
+    throtSegs = appendClippedSeg(BATCH4A_RAIL_SCRATCH, throtSegs, x0 + 6, y0 + 8, x0 + 6, y1 - 8, hasClip, loX, hiX, loY, hiY);
+    throtSegs = appendClippedSeg(BATCH4A_RAIL_SCRATCH, throtSegs, x1 - 6, y0 + 8, x1 - 6, y1 - 8, hasClip, loX, hiX, loY, hiY);
+    strokeScratchSegs(g, BATCH4A_RAIL_SCRATCH, throtSegs, railW, edgeOffColor, throttledAlpha, opts.bounds);
+    return;
+  }
+
+  const edgeInset = Math.min(10, spanX * 0.06);
+  const edgeWashW = Math.min(20, spanX * 0.10);
+  const chevCount = 4;
+  const laneSpan = Math.max(40, spanY - 28);
+  const stepY = laneSpan / chevCount;
+  const chevOutX = edgeInset + 3;
+  const chevInX = edgeInset + 14 + onsetBoost * 4;
+  const chevDropY = 12;
+
+  let railSegs = 0;
+  railSegs = appendClippedSeg(BATCH4A_RAIL_SCRATCH, railSegs, x0 + edgeInset, y0 + 8, x0 + edgeInset, y1 - 8, hasClip, loX, hiX, loY, hiY);
+  railSegs = appendClippedSeg(BATCH4A_RAIL_SCRATCH, railSegs, x1 - edgeInset, y0 + 8, x1 - edgeInset, y1 - 8, hasClip, loX, hiX, loY, hiY);
+
+  let windSegs = 0;
+  for (let i = 0; i < chevCount; i += 1) {
+    const rawOff = ((i + scroll01) / chevCount) * laneSpan;
+    const cy = y0 + 16 + (rawOff % laneSpan);
+    // Left edge inward-sweeping heat chevron & diagonal draft streak
+    windSegs = appendClippedSeg(BATCH4A_SEG_SCRATCH, windSegs, x0 + chevOutX, cy - chevDropY, x0 + chevInX, cy, hasClip, loX, hiX, loY, hiY);
+    windSegs = appendClippedSeg(BATCH4A_SEG_SCRATCH, windSegs, x0 + chevOutX, cy + chevDropY, x0 + chevInX, cy, hasClip, loX, hiX, loY, hiY);
+    windSegs = appendClippedSeg(BATCH4A_SEG_SCRATCH, windSegs, x0 + chevInX + 6, cy - 8, x0 + chevInX + 14, cy + 10, hasClip, loX, hiX, loY, hiY);
+    // Right edge inward-sweeping heat chevron & diagonal draft streak
+    windSegs = appendClippedSeg(BATCH4A_SEG_SCRATCH, windSegs, x1 - chevOutX, cy - chevDropY, x1 - chevInX, cy, hasClip, loX, hiX, loY, hiY);
+    windSegs = appendClippedSeg(BATCH4A_SEG_SCRATCH, windSegs, x1 - chevOutX, cy + chevDropY, x1 - chevInX, cy, hasClip, loX, hiX, loY, hiY);
+    windSegs = appendClippedSeg(BATCH4A_SEG_SCRATCH, windSegs, x1 - chevInX - 6, cy - 8, x1 - chevInX - 14, cy + 10, hasClip, loX, hiX, loY, hiY);
+  }
+  if (stepY < 1) return;
+
+  // Translucent edge heat wash (<= 0.14 alpha) underneath Pass-0 dark backing
+  const washAlpha = visFade * lerp(0.06, 0.14, effFlash);
+  const washColor = lerpColorHex(0x6e3210, 0xb8561c, effFlash);
+  fillClippedQuad(g, x0, y0, x0 + edgeWashW, y0, x0 + edgeWashW, y1, x0, y1, hasClip, loX, hiX, loY, hiY, washColor, washAlpha, false);
+  fillClippedQuad(g, x1 - edgeWashW, y0, x1, y0, x1, y1, x1 - edgeWashW, y1, hasClip, loX, hiX, loY, hiY, washColor, washAlpha, true);
+
+  // Pass 0: Unified +2.0px 0x0d1015 dark backing strictly before foreground rails & wind chevrons
+  const backAlpha = visFade * lerp(0.72, 0.78, effFlash);
+  const railW = lerp(1.8, 2.6, effFlash);
+  const windW = lerp(1.7, 2.5, effFlash) * (1 + 0.15 * onsetBoost);
+  let backStyle = strokeScratchSegs(g, BATCH4A_RAIL_SCRATCH, railSegs, railW + 2.0, 0x0d1015, backAlpha, opts.bounds, false);
+  strokeScratchSegs(g, BATCH4A_SEG_SCRATCH, windSegs, windW + 2.0, 0x0d1015, backAlpha, opts.bounds, backStyle);
+
+  // Pass 1: Foreground highway-edge thermal draft rails & sweeping wind chevrons
+  strokeScratchSegs(g, BATCH4A_RAIL_SCRATCH, railSegs, railW, edgeColor, visFade * lerp(0.80, 0.94, effFlash), opts.bounds);
+  strokeScratchSegs(g, BATCH4A_SEG_SCRATCH, windSegs, windW, chevColor, visFade * lerp(0.84, 0.98, effFlash), opts.bounds);
+}
+
+/** #34 铁轨双渠令: subtle twin industrial rail tracks on highway at leftRailX & rightRailX, clipped to bounds. */
+export function drawRailCorridorTracks(
+  g: ProceduralGraphicsLike,
+  opts: RailCorridorTracksOptions,
+): void {
+  if (
+    !Number.isFinite(opts.leftRailX) ||
+    !Number.isFinite(opts.rightRailX) ||
+    !Number.isFinite(opts.topY) ||
+    !Number.isFinite(opts.bottomY)
+  ) {
+    return;
+  }
+  const y0 = Math.min(opts.topY, opts.bottomY);
+  const y1 = Math.max(opts.topY, opts.bottomY);
+  if (y1 - y0 <= 16) return;
+
+  const alphaScale = resolveAlphaScale(opts.alphaScale);
+  if (alphaScale <= 0.001) return;
+
+  const hasClip = loadClipScratch(opts.bounds);
+  const loX = CARD_CLIP_SCRATCH.minX, hiX = CARD_CLIP_SCRATCH.maxX, loY = CARD_CLIP_SCRATCH.minY, hiY = CARD_CLIP_SCRATCH.maxY;
+  const jitter = opts.halfJitterPx !== undefined && Number.isFinite(opts.halfJitterPx) && opts.halfJitterPx >= 0
+    ? opts.halfJitterPx
+    : 23;
+  const gaugeHalf = clamp(jitter * 0.56, 7, 15);
+  const tieHalf = gaugeHalf + 4;
+  const minTrackX = Math.min(opts.leftRailX, opts.rightRailX) - tieHalf;
+  const maxTrackX = Math.max(opts.leftRailX, opts.rightRailX) + tieHalf;
+  if (hasClip && (maxTrackX < loX || minTrackX > hiX || y1 < loY || y0 > hiY)) return;
+
+  const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
+  const railOffColor = 0x6e8fa8;
+  const railColor = lerpColorHex(railOffColor, 0xa8cee8, effFlash);
+  const tieColor = lerpColorHex(0x5c6878, 0x8697ad, effFlash);
+  const mutualColor = lerpColorHex(0xd49c48, 0xffe08a, effFlash);
+
+  if (alphaScale < 0.99) {
+    const throttledAlpha = lerp(0.044, 0.050, effFlash) * clamp01(alphaScale / 0.24);
+    let throtSegs = 0;
+    throtSegs = appendClippedSeg(BATCH4A_RAIL_SCRATCH, throtSegs, opts.leftRailX - gaugeHalf, y0, opts.leftRailX - gaugeHalf, y1, hasClip, loX, hiX, loY, hiY);
+    throtSegs = appendClippedSeg(BATCH4A_RAIL_SCRATCH, throtSegs, opts.leftRailX + gaugeHalf, y0, opts.leftRailX + gaugeHalf, y1, hasClip, loX, hiX, loY, hiY);
+    throtSegs = appendClippedSeg(BATCH4A_RAIL_SCRATCH, throtSegs, opts.rightRailX - gaugeHalf, y0, opts.rightRailX - gaugeHalf, y1, hasClip, loX, hiX, loY, hiY);
+    throtSegs = appendClippedSeg(BATCH4A_RAIL_SCRATCH, throtSegs, opts.rightRailX + gaugeHalf, y0, opts.rightRailX + gaugeHalf, y1, hasClip, loX, hiX, loY, hiY);
+    strokeScratchSegs(g, BATCH4A_RAIL_SCRATCH, throtSegs, lerp(1.5, 2.0, effFlash), railOffColor, throttledAlpha, opts.bounds);
+    return;
+  }
+
+  let railSegs = 0;
+  railSegs = appendClippedSeg(BATCH4A_RAIL_SCRATCH, railSegs, opts.leftRailX - gaugeHalf, y0 + 6, opts.leftRailX - gaugeHalf, y1 - 6, hasClip, loX, hiX, loY, hiY);
+  railSegs = appendClippedSeg(BATCH4A_RAIL_SCRATCH, railSegs, opts.leftRailX + gaugeHalf, y0 + 6, opts.leftRailX + gaugeHalf, y1 - 6, hasClip, loX, hiX, loY, hiY);
+  railSegs = appendClippedSeg(BATCH4A_RAIL_SCRATCH, railSegs, opts.rightRailX - gaugeHalf, y0 + 6, opts.rightRailX - gaugeHalf, y1 - 6, hasClip, loX, hiX, loY, hiY);
+  railSegs = appendClippedSeg(BATCH4A_RAIL_SCRATCH, railSegs, opts.rightRailX + gaugeHalf, y0 + 6, opts.rightRailX + gaugeHalf, y1 - 6, hasClip, loX, hiX, loY, hiY);
+
+  let tieSegs = 0;
+  const tieCount = clamp(Math.floor((y1 - y0 - 24) / 48), 4, 16);
+  const tieStep = (y1 - y0 - 24) / Math.max(1, tieCount);
+  for (let i = 0; i <= tieCount; i += 1) {
+    const ty = y0 + 12 + i * tieStep;
+    tieSegs = appendClippedSeg(BATCH4A_SEG_SCRATCH, tieSegs, opts.leftRailX - tieHalf, ty, opts.leftRailX + tieHalf, ty, hasClip, loX, hiX, loY, hiY);
+    tieSegs = appendClippedSeg(BATCH4A_SEG_SCRATCH, tieSegs, opts.rightRailX - tieHalf, ty, opts.rightRailX + tieHalf, ty, hasClip, loX, hiX, loY, hiY);
+  }
+
+  // Pass 0: Unified +2.0px 0x0d1015 dark backing strictly before ties & steel rails
+  const backAlpha = lerp(0.58, 0.68, effFlash);
+  const railW = lerp(1.7, 2.3, effFlash);
+  const tieW = lerp(1.5, 2.0, effFlash);
+  let backStyle = strokeScratchSegs(g, BATCH4A_SEG_SCRATCH, tieSegs, tieW + 2.0, 0x0d1015, backAlpha, opts.bounds, false);
+  strokeScratchSegs(g, BATCH4A_RAIL_SCRATCH, railSegs, railW + 2.0, 0x0d1015, backAlpha, opts.bounds, backStyle);
+
+  // Pass 1: Sleeper crossties, twin steel corridor rails & optional mutual-DR indicator ticks
+  strokeScratchSegs(g, BATCH4A_SEG_SCRATCH, tieSegs, tieW, tieColor, lerp(0.62, 0.78, effFlash), opts.bounds);
+  strokeScratchSegs(g, BATCH4A_RAIL_SCRATCH, railSegs, railW, railColor, lerp(0.76, 0.92, effFlash), opts.bounds);
+  if (opts.mutualActive === true) {
+    let mutSegs = 0;
+    const midY = (y0 + y1) * 0.5;
+    mutSegs = appendClippedSeg(BATCH2A_SEG_SCRATCH, mutSegs, opts.leftRailX + gaugeHalf + 3, midY - 22, opts.leftRailX + gaugeHalf + 3, midY + 22, hasClip, loX, hiX, loY, hiY);
+    mutSegs = appendClippedSeg(BATCH2A_SEG_SCRATCH, mutSegs, opts.rightRailX - gaugeHalf - 3, midY - 22, opts.rightRailX - gaugeHalf - 3, midY + 22, hasClip, loX, hiX, loY, hiY);
+    strokeScratchSegs(g, BATCH2A_SEG_SCRATCH, mutSegs, lerp(1.8, 2.4, effFlash), mutualColor, lerp(0.76, 0.94, effFlash), opts.bounds);
+  }
+}
+
+/** #40 破盾定向装药: crisp directional amber/cyan shatter cone away from turret on shield break, clipped to bounds. */
+export function drawShatterBreachCone(
+  g: ProceduralGraphicsLike,
+  opts: ShatterBreachConeOptions,
+): void {
+  if (
+    !Number.isFinite(opts.x) ||
+    !Number.isFinite(opts.y) ||
+    !Number.isFinite(opts.dirAngle) ||
+    !Number.isFinite(opts.lengthPx) ||
+    opts.lengthPx <= 0 ||
+    !Number.isFinite(opts.halfAngleRad) ||
+    opts.halfAngleRad <= 0 ||
+    !Number.isFinite(opts.progress)
+  ) {
+    return;
+  }
+  const t = clamp01(opts.progress);
+  const fade = 1 - t;
+  const alphaScale = resolveAlphaScale(opts.alphaScale);
+  if (fade <= 0.001 || alphaScale <= 0.001) return;
+
+  const visFade = 1 - t * t;
+  const easeOut = 1 - fade * fade;
+  const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
+  const halfAngle = clamp(opts.halfAngleRad, 0.01, Math.PI * 0.99);
+  const safeSeed = opts.seed !== undefined && Number.isFinite(opts.seed) ? Math.trunc(opts.seed) : 0;
+
+  const hasClip = loadClipScratch(opts.bounds);
+  const loX = CARD_CLIP_SCRATCH.minX, hiX = CARD_CLIP_SCRATCH.maxX, loY = CARD_CLIP_SCRATCH.minY, hiY = CARD_CLIP_SCRATCH.maxY;
+
+  const curRange = Math.min(opts.lengthPx, Math.max(Math.min(8, opts.lengthPx), opts.lengthPx * (0.30 + 0.70 * easeOut)));
+  const nearR = curRange * 0.08;
+  const midFrontR = curRange * 0.60;
+  const startAngle = opts.dirAngle - halfAngle;
+  const endAngle = opts.dirAngle + halfAngle;
+
+  // Monotonic amber/cyan shatter palette (Flash-OFF rawL < 0.55; CR >= 7.5:1 over Pass-0)
+  const amberOffColor = 0xe49238;
+  const amberColor = lerpColorHex(amberOffColor, 0xffd478, effFlash);
+  const cyanColor = lerpColorHex(0x4cc4dc, 0xaaf6ff, effFlash);
+  const bedColor = lerpColorHex(0x4a2f14, 0x8a5820, effFlash);
+
+  if (alphaScale < 0.99) {
+    const throttledAlpha = visFade * lerp(0.048, 0.054, effFlash) * clamp01(alphaScale / 0.24);
+    const throtArcW = Math.min(curRange * 0.45, lerp(1.8, 2.5, effFlash) * (0.55 + 0.45 * fade));
+    drawArcOutlineFast(g, opts.x, opts.y, curRange, startAngle, endAngle, 6, throtArcW, amberOffColor, throttledAlpha, opts.bounds, true);
+    const railEndR = curRange > 0.25 + 1e-6 ? Math.max(0.25, curRange - throtArcW) * Math.cos(halfAngle / 6) : 0;
+    if (railEndR > nearR + 1e-3) {
+      const throtRailW = lerp(1.4, 2.0, effFlash) * (0.55 + 0.45 * fade);
+      if (typeof g.fillTriangle === 'function') {
+        const rs = emitRadialRibbonFast(g, opts.x, opts.y, startAngle, nearR, railEndR, 0, throtRailW, startAngle, opts.dirAngle, hasClip, loX, hiX, loY, hiY, amberOffColor, throttledAlpha, false);
+        emitRadialRibbonFast(g, opts.x, opts.y, endAngle, nearR, railEndR, throtRailW, 0, opts.dirAngle, endAngle, hasClip, loX, hiX, loY, hiY, amberOffColor, throttledAlpha, rs);
+      } else {
+        let segs = 0;
+        segs = appendClippedSeg(BATCH2A_SEG_SCRATCH, segs, opts.x + Math.cos(startAngle) * nearR, opts.y + Math.sin(startAngle) * nearR, opts.x + Math.cos(startAngle) * railEndR, opts.y + Math.sin(startAngle) * railEndR, hasClip, loX, hiX, loY, hiY);
+        segs = appendClippedSeg(BATCH2A_SEG_SCRATCH, segs, opts.x + Math.cos(endAngle) * nearR, opts.y + Math.sin(endAngle) * nearR, opts.x + Math.cos(endAngle) * railEndR, opts.y + Math.sin(endAngle) * railEndR, hasClip, loX, hiX, loY, hiY);
+        strokeScratchSegs(g, BATCH2A_SEG_SCRATCH, segs, throtRailW, amberOffColor, throttledAlpha, opts.bounds);
+      }
+    }
+    return;
+  }
+
+  // 1. Translucent clipped directional shatter plume wedge (<= 0.24 alpha) underneath Pass-0
+  const sliceCount = clamp(Math.ceil((halfAngle * 2) / (Math.PI * 0.35)), 2, 6);
+  const sliceStep = (halfAngle * 2) / sliceCount;
+  const plumeAlpha = visFade * lerp(0.14, 0.24, effFlash);
+  let plumeStyleSet = false;
+  for (let s = 0; s < sliceCount; s += 1) {
+    const a0 = startAngle + s * sliceStep;
+    const a1 = startAngle + (s + 1) * sliceStep;
+    const ca0 = Math.cos(a0), sa0 = Math.sin(a0);
+    const ca1 = Math.cos(a1), sa1 = Math.sin(a1);
+    POLY_CLIP_BUF_A[0] = opts.x + ca0 * nearR; POLY_CLIP_BUF_A[1] = opts.y + sa0 * nearR;
+    POLY_CLIP_BUF_A[2] = opts.x + ca0 * curRange; POLY_CLIP_BUF_A[3] = opts.y + sa0 * curRange;
+    POLY_CLIP_BUF_A[4] = opts.x + ca1 * curRange; POLY_CLIP_BUF_A[5] = opts.y + sa1 * curRange;
+    POLY_CLIP_BUF_A[6] = opts.x + ca1 * nearR; POLY_CLIP_BUF_A[7] = opts.y + sa1 * nearR;
+    if (fillClippedConvexPolyInBufA(g, 4, hasClip, loX, hiX, loY, hiY, bedColor, plumeAlpha, plumeStyleSet)) {
+      plumeStyleSet = true;
+    }
+  }
+
+  const backAlpha = visFade * lerp(0.75, 0.78, effFlash);
+  const railW = lerp(1.8, 2.6, effFlash) * (0.55 + 0.45 * fade);
+  const leadArcW = lerp(2.5, 3.6, effFlash) * (0.55 + 0.45 * fade);
+  const midArcW = lerp(1.6, 2.4, effFlash) * (0.52 + 0.48 * fade);
+  const jetW = lerp(1.6, 2.4, effFlash) * (0.55 + 0.45 * fade);
+  const innerOffset = halfAngle * 0.40;
+
+  // Pass 0: Unified +2.0px 0x0d1015 dark backing strictly before rails, arcs, jets & shrapnel shards
+  if (typeof g.fillTriangle === 'function') {
+    let bs = false;
+    bs = emitRadialRibbonFast(g, opts.x, opts.y, startAngle, nearR, curRange, 0, railW + 2.0, startAngle, endAngle, hasClip, loX, hiX, loY, hiY, 0x0d1015, backAlpha, bs);
+    bs = emitRadialRibbonFast(g, opts.x, opts.y, endAngle, nearR, curRange, railW + 2.0, 0, startAngle, endAngle, hasClip, loX, hiX, loY, hiY, 0x0d1015, backAlpha, bs);
+    const hbj = (jetW + 2.0) * 0.5;
+    bs = emitRadialRibbonFast(g, opts.x, opts.y, opts.dirAngle, nearR, curRange * 0.94, hbj, hbj, startAngle, endAngle, hasClip, loX, hiX, loY, hiY, 0x0d1015, backAlpha, bs);
+    bs = emitRadialRibbonFast(g, opts.x, opts.y, opts.dirAngle - innerOffset, curRange * 0.18, curRange * 0.82, hbj, hbj, startAngle, endAngle, hasClip, loX, hiX, loY, hiY, 0x0d1015, backAlpha, bs);
+    emitRadialRibbonFast(g, opts.x, opts.y, opts.dirAngle + innerOffset, curRange * 0.18, curRange * 0.82, hbj, hbj, startAngle, endAngle, hasClip, loX, hiX, loY, hiY, 0x0d1015, backAlpha, bs);
+  } else {
+    let backSegs = 0;
+    backSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, backSegs, opts.x + Math.cos(startAngle) * nearR, opts.y + Math.sin(startAngle) * nearR, opts.x + Math.cos(startAngle) * curRange, opts.y + Math.sin(startAngle) * curRange, hasClip, loX, hiX, loY, hiY);
+    backSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, backSegs, opts.x + Math.cos(endAngle) * nearR, opts.y + Math.sin(endAngle) * nearR, opts.x + Math.cos(endAngle) * curRange, opts.y + Math.sin(endAngle) * curRange, hasClip, loX, hiX, loY, hiY);
+    backSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, backSegs, opts.x + Math.cos(opts.dirAngle) * nearR, opts.y + Math.sin(opts.dirAngle) * nearR, opts.x + Math.cos(opts.dirAngle) * (curRange * 0.94), opts.y + Math.sin(opts.dirAngle) * (curRange * 0.94), hasClip, loX, hiX, loY, hiY);
+    backSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, backSegs, opts.x + Math.cos(opts.dirAngle - innerOffset) * (curRange * 0.18), opts.y + Math.sin(opts.dirAngle - innerOffset) * (curRange * 0.18), opts.x + Math.cos(opts.dirAngle - innerOffset) * (curRange * 0.82), opts.y + Math.sin(opts.dirAngle - innerOffset) * (curRange * 0.82), hasClip, loX, hiX, loY, hiY);
+    backSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, backSegs, opts.x + Math.cos(opts.dirAngle + innerOffset) * (curRange * 0.18), opts.y + Math.sin(opts.dirAngle + innerOffset) * (curRange * 0.18), opts.x + Math.cos(opts.dirAngle + innerOffset) * (curRange * 0.82), opts.y + Math.sin(opts.dirAngle + innerOffset) * (curRange * 0.82), hasClip, loX, hiX, loY, hiY);
+    strokeScratchSegs(g, BATCH2B_SEG_SCRATCH, backSegs, railW + 2.0, 0x0d1015, backAlpha, opts.bounds);
+  }
+  drawArcOutlineFast(g, opts.x, opts.y, curRange, startAngle, endAngle, 6, leadArcW + 2.0, 0x0d1015, backAlpha, opts.bounds, true);
+  drawArcOutlineFast(g, opts.x, opts.y, midFrontR, startAngle + halfAngle * 0.08, endAngle - halfAngle * 0.08, 5, Math.min(midArcW + 2.0, Math.max(0.5, (curRange - midFrontR) * 2)), 0x0d1015, backAlpha, opts.bounds);
+
+  let backShardStyle = false;
+  for (let i = 0; i < 4; i += 1) {
+    const rDist = curRange * clamp(QUENCH_SHARD_SPEC[i * 3]! + (safeSeed !== 0 ? deterministicSignedUnit(safeSeed, i * 17 + 3) * 0.05 : 0), 0.28, 0.90);
+    const angOff = halfAngle * clamp(QUENCH_SHARD_SPEC[i * 3 + 1]! + (safeSeed !== 0 ? deterministicSignedUnit(safeSeed, i * 29 + 7) * 0.10 : 0), -0.68, 0.68);
+    const sx = opts.x + Math.cos(opts.dirAngle + angOff) * rDist;
+    const sy = opts.y + Math.sin(opts.dirAngle + angOff) * rDist;
+    const wallSinDist = rDist * Math.sin(Math.max(0.01, halfAngle - Math.abs(angOff)));
+    const shardR = Math.min(3.2 * (0.50 + 0.50 * fade), Math.max(0.8, wallSinDist * 0.85), Math.max(0, curRange - rDist));
+    if (shardR <= 0.5) continue;
+    const backShardR = Math.min(shardR + 1.0, Math.max(shardR, wallSinDist * 0.96), Math.max(shardR, curRange - rDist));
+    if (!hasClip || isDiamondVisibleInRect(sx, sy, shardR, shardR, loX, hiX, loY, hiY)) {
+      if (!backShardStyle) { g.fillStyle(0x0d1015, backAlpha); backShardStyle = true; }
+      if (hasClip) fillClippedDiamondRect(g, sx, sy, backShardR, backShardR, loX, hiX, loY, hiY);
+      else fillDiamond(g, sx, sy, backShardR, backShardR);
+    }
+  }
+
+  // Pass 1: Amber outer rails & lead shock arc + cyan inner shield-shatter arc, directional jets & diamond shards
+  const amberAlpha = visFade * lerp(0.88, 0.98, effFlash);
+  const cyanAlpha = visFade * lerp(0.86, 0.99, effFlash);
+  if (typeof g.fillTriangle === 'function') {
+    let rs = false;
+    rs = emitRadialRibbonFast(g, opts.x, opts.y, startAngle, nearR, curRange, 0, railW, startAngle, endAngle, hasClip, loX, hiX, loY, hiY, amberColor, amberAlpha, rs);
+    emitRadialRibbonFast(g, opts.x, opts.y, endAngle, nearR, curRange, railW, 0, startAngle, endAngle, hasClip, loX, hiX, loY, hiY, amberColor, amberAlpha, rs);
+    const hj = jetW * 0.5;
+    let js = false;
+    js = emitRadialRibbonFast(g, opts.x, opts.y, opts.dirAngle, nearR, curRange * 0.94, hj, hj, startAngle, endAngle, hasClip, loX, hiX, loY, hiY, cyanColor, cyanAlpha, js);
+    js = emitRadialRibbonFast(g, opts.x, opts.y, opts.dirAngle - innerOffset, curRange * 0.18, curRange * 0.82, hj, hj, startAngle, endAngle, hasClip, loX, hiX, loY, hiY, cyanColor, cyanAlpha, js);
+    emitRadialRibbonFast(g, opts.x, opts.y, opts.dirAngle + innerOffset, curRange * 0.18, curRange * 0.82, hj, hj, startAngle, endAngle, hasClip, loX, hiX, loY, hiY, cyanColor, cyanAlpha, js);
+  } else {
+    let railSegs = 0;
+    railSegs = appendClippedSeg(BATCH2A_SEG_SCRATCH, railSegs, opts.x + Math.cos(startAngle) * nearR, opts.y + Math.sin(startAngle) * nearR, opts.x + Math.cos(startAngle) * curRange, opts.y + Math.sin(startAngle) * curRange, hasClip, loX, hiX, loY, hiY);
+    railSegs = appendClippedSeg(BATCH2A_SEG_SCRATCH, railSegs, opts.x + Math.cos(endAngle) * nearR, opts.y + Math.sin(endAngle) * nearR, opts.x + Math.cos(endAngle) * curRange, opts.y + Math.sin(endAngle) * curRange, hasClip, loX, hiX, loY, hiY);
+    strokeScratchSegs(g, BATCH2A_SEG_SCRATCH, railSegs, railW, amberColor, amberAlpha, opts.bounds);
+    let jetSegs = 0;
+    jetSegs = appendClippedSeg(BATCH2A_SEG_SCRATCH, jetSegs, opts.x + Math.cos(opts.dirAngle) * nearR, opts.y + Math.sin(opts.dirAngle) * nearR, opts.x + Math.cos(opts.dirAngle) * (curRange * 0.94), opts.y + Math.sin(opts.dirAngle) * (curRange * 0.94), hasClip, loX, hiX, loY, hiY);
+    jetSegs = appendClippedSeg(BATCH2A_SEG_SCRATCH, jetSegs, opts.x + Math.cos(opts.dirAngle - innerOffset) * (curRange * 0.18), opts.y + Math.sin(opts.dirAngle - innerOffset) * (curRange * 0.18), opts.x + Math.cos(opts.dirAngle - innerOffset) * (curRange * 0.82), opts.y + Math.sin(opts.dirAngle - innerOffset) * (curRange * 0.82), hasClip, loX, hiX, loY, hiY);
+    jetSegs = appendClippedSeg(BATCH2A_SEG_SCRATCH, jetSegs, opts.x + Math.cos(opts.dirAngle + innerOffset) * (curRange * 0.18), opts.y + Math.sin(opts.dirAngle + innerOffset) * (curRange * 0.18), opts.x + Math.cos(opts.dirAngle + innerOffset) * (curRange * 0.82), opts.y + Math.sin(opts.dirAngle + innerOffset) * (curRange * 0.82), hasClip, loX, hiX, loY, hiY);
+    strokeScratchSegs(g, BATCH2A_SEG_SCRATCH, jetSegs, jetW, cyanColor, cyanAlpha, opts.bounds);
+  }
+  drawArcOutlineFast(g, opts.x, opts.y, curRange, startAngle, endAngle, 6, leadArcW, amberColor, amberAlpha, opts.bounds, true);
+  drawArcOutlineFast(g, opts.x, opts.y, midFrontR, startAngle + halfAngle * 0.08, endAngle - halfAngle * 0.08, 5, midArcW, cyanColor, cyanAlpha, opts.bounds);
+
+  let fgShardStyle = false;
+  for (let i = 0; i < 4; i += 1) {
+    const rDist = curRange * clamp(QUENCH_SHARD_SPEC[i * 3]! + (safeSeed !== 0 ? deterministicSignedUnit(safeSeed, i * 17 + 3) * 0.05 : 0), 0.28, 0.90);
+    const angOff = halfAngle * clamp(QUENCH_SHARD_SPEC[i * 3 + 1]! + (safeSeed !== 0 ? deterministicSignedUnit(safeSeed, i * 29 + 7) * 0.10 : 0), -0.68, 0.68);
+    const sx = opts.x + Math.cos(opts.dirAngle + angOff) * rDist;
+    const sy = opts.y + Math.sin(opts.dirAngle + angOff) * rDist;
+    const wallSinDist = rDist * Math.sin(Math.max(0.01, halfAngle - Math.abs(angOff)));
+    const shardR = Math.min(3.2 * (0.50 + 0.50 * fade), Math.max(0.8, wallSinDist * 0.85), Math.max(0, curRange - rDist));
+    if (shardR <= 0.5) continue;
+    if (!hasClip || isDiamondVisibleInRect(sx, sy, shardR, shardR, loX, hiX, loY, hiY)) {
+      if (!fgShardStyle) { g.fillStyle(amberColor, cyanAlpha); fgShardStyle = true; }
+      if (hasClip) fillClippedDiamondRect(g, sx, sy, shardR, shardR, loX, hiX, loY, hiY);
+      else fillDiamond(g, sx, sy, shardR, shardR);
+    }
+  }
+}
+
+/** #47 跨发弧丝: taut high-voltage cyan/amber filament wire with subtle crackle nodes; static clean wire under reducedMotion, clipped to bounds. */
+export function drawElectricFilament(
+  g: ProceduralGraphicsLike,
+  opts: ElectricFilamentOptions,
+): void {
+  if (
+    !Number.isFinite(opts.x1) ||
+    !Number.isFinite(opts.y1) ||
+    !Number.isFinite(opts.x2) ||
+    !Number.isFinite(opts.y2) ||
+    !Number.isFinite(opts.remainingRatio)
+  ) {
+    return;
+  }
+  const rem = clamp01(opts.remainingRatio);
+  const alphaScale = resolveAlphaScale(opts.alphaScale);
+  if (rem <= 0.001 || alphaScale <= 0.001) return;
+
+  const hasClip = loadClipScratch(opts.bounds);
+  const loX = CARD_CLIP_SCRATCH.minX, hiX = CARD_CLIP_SCRATCH.maxX, loY = CARD_CLIP_SCRATCH.minY, hiY = CARD_CLIP_SCRATCH.maxY;
+  const endAIn = !hasClip || (opts.x1 >= loX && opts.x1 <= hiX && opts.y1 >= loY && opts.y1 <= hiY);
+  const endBIn = !hasClip || (opts.x2 >= loX && opts.x2 <= hiX && opts.y2 >= loY && opts.y2 <= hiY);
+
+  let sx = opts.x1;
+  let sy = opts.y1;
+  let ex = opts.x2;
+  let ey = opts.y2;
+  if (hasClip) {
+    if (!clipSegmentToRect(sx, sy, ex, ey, loX, hiX, loY, hiY)) return;
+    sx = CLIP_SEG_SCRATCH[0]!;
+    sy = CLIP_SEG_SCRATCH[1]!;
+    ex = CLIP_SEG_SCRATCH[2]!;
+    ey = CLIP_SEG_SCRATCH[3]!;
+  }
+  const dx = ex - sx;
+  const dy = ey - sy;
+  const dist = Math.hypot(dx, dy);
+  if (dist <= 1e-3) return;
+
+  const visFade = rem >= 0.2 ? 1 : 1 - (1 - rem * 5) * (1 - rem * 5);
+  const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
+  const rm = opts.reducedMotion === true;
+  const timeSec = rm ? 0 : (opts.timeSec !== undefined && Number.isFinite(opts.timeSec) ? opts.timeSec : 0);
+  const pulse01 = rm ? 0 : 0.5 + 0.5 * Math.sin(timeSec * 1.65 * TWO_PI);
+  const flashPulse = clamp01(effFlash * (0.85 + 0.15 * pulse01));
+  const safeSeed = opts.seed !== undefined && Number.isFinite(opts.seed) ? Math.trunc(opts.seed) : 47;
+
+  // Monotonic cyan/amber high-voltage filament palette (Flash-OFF rawL < 0.55; CR >= 7.9:1 over Pass-0)
+  const wireOffColor = 0x3ec8e8;
+  const wireColor = lerpColorHex(wireOffColor, 0xa2f6ff, flashPulse);
+  const amberColor = lerpColorHex(0xe89c38, 0xffe48a, flashPulse);
+
+  if (alphaScale < 0.99) {
+    const throttledAlpha = visFade * lerp(0.044, 0.050, effFlash) * clamp01(alphaScale / 0.24);
+    drawSegmentQuadFast(g, sx, sy, ex, ey, lerp(1.6, 2.2, effFlash), wireOffColor, throttledAlpha, opts.bounds);
+    return;
+  }
+
+  const nx = -dy / dist;
+  const ny = dx / dist;
+  const segCount = clamp(Math.round(dist / 24), 3, 8);
+  const crackleAmp = Math.min(5.2, Math.max(2.0, dist * 0.045));
+  const phaseSign = rm ? 1 : ((Math.floor(timeSec * 2.5) & 1) === 0 ? 1 : -1);
+
+  SHACKLE_SCRATCH_XY[0] = sx;
+  SHACKLE_SCRATCH_XY[1] = sy;
+  for (let i = 1; i < segCount; i += 1) {
+    const u = i / segCount;
+    const env = Math.sin(u * Math.PI);
+    const det = deterministicSignedUnit(safeSeed, i * 19 + 5);
+    const alt = ((i & 1) === 0 ? 1 : -1) * phaseSign;
+    let vx = sx + dx * u + nx * (alt * 0.65 + det * 0.35) * crackleAmp * env;
+    let vy = sy + dy * u + ny * (alt * 0.65 + det * 0.35) * crackleAmp * env;
+    if (hasClip) {
+      vx = clamp(vx, loX, hiX);
+      vy = clamp(vy, loY, hiY);
+    }
+    SHACKLE_SCRATCH_XY[i * 2] = vx;
+    SHACKLE_SCRATCH_XY[i * 2 + 1] = vy;
+  }
+  SHACKLE_SCRATCH_XY[segCount * 2] = ex;
+  SHACKLE_SCRATCH_XY[segCount * 2 + 1] = ey;
+
+  const wireW = lerp(1.9, 2.7, effFlash);
+  const crackleW = lerp(1.3, 1.9, effFlash);
+  const backAlpha = visFade * lerp(0.75, 0.80, effFlash);
+  const anchorR = 4.2;
+  const nodeR = 2.6;
+  const m1x = lerp(sx, ex, 0.33);
+  const m1y = lerp(sy, ey, 0.33);
+  const m2x = lerp(sx, ex, 0.67);
+  const m2y = lerp(sy, ey, 0.67);
+
+  // Pass 0: Unified +2.0px wire/crackle & +1.0px anchor/node 0x0d1015 dark backing strictly before Pass 1
+  drawSegmentQuadFast(g, sx, sy, ex, ey, wireW + 2.0, 0x0d1015, backAlpha, opts.bounds);
+  drawPolylineFast(g, SHACKLE_SCRATCH_XY, segCount + 1, crackleW + 1.8, 0x0d1015, backAlpha, opts.bounds);
+  let backDiamStyle = false;
+  if (endAIn) backDiamStyle = fillClippedCenteredDiamond(g, sx, sy, anchorR + 1.0, hasClip, loX, hiX, loY, hiY, 0x0d1015, backAlpha, backDiamStyle);
+  if (endBIn) backDiamStyle = fillClippedCenteredDiamond(g, ex, ey, anchorR + 1.0, hasClip, loX, hiX, loY, hiY, 0x0d1015, backAlpha, backDiamStyle);
+  backDiamStyle = fillClippedCenteredDiamond(g, m1x, m1y, nodeR + 1.0, hasClip, loX, hiX, loY, hiY, 0x0d1015, backAlpha, backDiamStyle);
+  fillClippedCenteredDiamond(g, m2x, m2y, nodeR + 1.0, hasClip, loX, hiX, loY, hiY, 0x0d1015, backAlpha, backDiamStyle);
+
+  // Pass 1: Taut cyan filament wire, amber crackle arc, endpoint anchors & mid-span crackle nodes
+  const wireAlpha = visFade * lerp(0.86, 0.98, effFlash);
+  const crackleAlpha = visFade * lerp(0.84, 0.96, effFlash);
+  drawSegmentQuadFast(g, sx, sy, ex, ey, wireW, wireColor, wireAlpha, opts.bounds);
+  drawPolylineFast(g, SHACKLE_SCRATCH_XY, segCount + 1, crackleW, amberColor, crackleAlpha, opts.bounds);
+
+  let amberDiamStyle = false;
+  if (endAIn) amberDiamStyle = fillClippedCenteredDiamond(g, sx, sy, anchorR, hasClip, loX, hiX, loY, hiY, amberColor, wireAlpha, amberDiamStyle);
+  if (endBIn) fillClippedCenteredDiamond(g, ex, ey, anchorR, hasClip, loX, hiX, loY, hiY, amberColor, wireAlpha, amberDiamStyle);
+
+  let cyanDiamStyle = false;
+  cyanDiamStyle = fillClippedCenteredDiamond(g, m1x, m1y, nodeR, hasClip, loX, hiX, loY, hiY, wireColor, crackleAlpha, cyanDiamStyle);
+  fillClippedCenteredDiamond(g, m2x, m2y, nodeR, hasClip, loX, hiX, loY, hiY, wireColor, crackleAlpha, cyanDiamStyle);
+}
+
+/** #47 跨发弧丝: transient snap-in burst pulse on filament_spawn event, clipped to bounds. */
+export function drawFilamentSpawnPulse(
+  g: ProceduralGraphicsLike,
+  opts: FilamentSpawnPulseOptions,
+): void {
+  if (
+    !Number.isFinite(opts.x1) ||
+    !Number.isFinite(opts.y1) ||
+    !Number.isFinite(opts.x2) ||
+    !Number.isFinite(opts.y2) ||
+    !Number.isFinite(opts.progress)
+  ) {
+    return;
+  }
+  const t = clamp01(opts.progress);
+  const fade = 1 - t;
+  const alphaScale = resolveAlphaScale(opts.alphaScale);
+  if (fade <= 0.001 || alphaScale <= 0.001) return;
+
+  const hasClip = loadClipScratch(opts.bounds);
+  const loX = CARD_CLIP_SCRATCH.minX, hiX = CARD_CLIP_SCRATCH.maxX, loY = CARD_CLIP_SCRATCH.minY, hiY = CARD_CLIP_SCRATCH.maxY;
+  let sx = opts.x1;
+  let sy = opts.y1;
+  let ex = opts.x2;
+  let ey = opts.y2;
+  if (hasClip) {
+    if (!clipSegmentToRect(sx, sy, ex, ey, loX, hiX, loY, hiY)) return;
+    sx = CLIP_SEG_SCRATCH[0]!;
+    sy = CLIP_SEG_SCRATCH[1]!;
+    ex = CLIP_SEG_SCRATCH[2]!;
+    ey = CLIP_SEG_SCRATCH[3]!;
+  }
+
+  const visFade = 1 - t * t;
+  const easeOut = 1 - fade * fade;
+  const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
+  const nodeR = 6 + 12 * easeOut;
+
+  const cyanOff = 0x3ec8e8;
+  const cyanColor = lerpColorHex(cyanOff, 0xa8f8ff, effFlash);
+  const amberColor = lerpColorHex(0xe89c38, 0xffe68e, effFlash);
+
+  if (alphaScale < 0.99) {
+    const throttledAlpha = visFade * lerp(0.044, 0.050, effFlash) * clamp01(alphaScale / 0.24);
+    const throtW = lerp(1.6, 2.2, effFlash) * (0.55 + 0.45 * fade);
+    drawSegmentQuadFast(g, sx, sy, ex, ey, throtW, cyanOff, throttledAlpha, opts.bounds);
+    drawRingOutlineFromTableFast(g, DIAMOND_UNIT_4, sx, sy, nodeR, throtW, cyanOff, throttledAlpha, opts.bounds);
+    drawRingOutlineFromTableFast(g, DIAMOND_UNIT_4, ex, ey, nodeR, throtW, cyanOff, throttledAlpha, opts.bounds);
+    return;
+  }
+
+  const backAlpha = visFade * lerp(0.75, 0.78, effFlash);
+  const ringW = lerp(1.8, 2.6, effFlash) * (0.55 + 0.45 * fade);
+  const beamW = lerp(2.2, 3.2, effFlash) * (0.55 + 0.45 * fade);
+
+  // Pass 0: Dark backing
+  drawSegmentQuadFast(g, sx, sy, ex, ey, beamW + 2.0, 0x0d1015, backAlpha, opts.bounds);
+  drawRingOutlineFromTableFast(g, DIAMOND_UNIT_4, sx, sy, nodeR, ringW + 2.0, 0x0d1015, backAlpha, opts.bounds);
+  drawRingOutlineFromTableFast(g, DIAMOND_UNIT_4, ex, ey, nodeR, ringW + 2.0, 0x0d1015, backAlpha, opts.bounds);
+
+  // Pass 1: Cyan snap-in beam + amber/cyan endpoint burst diamonds
+  drawSegmentQuadFast(g, sx, sy, ex, ey, beamW, cyanColor, visFade * lerp(0.86, 0.98, effFlash), opts.bounds);
+  drawRingOutlineFromTableFast(g, DIAMOND_UNIT_4, sx, sy, nodeR, ringW, amberColor, visFade * lerp(0.86, 0.98, effFlash), opts.bounds);
+  drawRingOutlineFromTableFast(g, DIAMOND_UNIT_4, ex, ey, nodeR, ringW, amberColor, visFade * lerp(0.86, 0.98, effFlash), opts.bounds);
+}
+
+/** #51 熔壳铸盾炉: subtle industrial slag-plate barrier sheen & +12% cooling vents around turret/defense line when ventBarrierHp > 0, clipped to bounds. */
+export function drawSlagPlateBarrierCue(
+  g: ProceduralGraphicsLike,
+  opts: SlagPlateBarrierCueOptions,
+): void {
+  if (
+    !Number.isFinite(opts.x) ||
+    !Number.isFinite(opts.y) ||
+    !Number.isFinite(opts.radiusPx) ||
+    opts.radiusPx <= 0 ||
+    !Number.isFinite(opts.barrierRatio)
+  ) {
+    return;
+  }
+  const barrierRatio = clamp01(opts.barrierRatio);
+  const alphaScale = resolveAlphaScale(opts.alphaScale);
+  if (barrierRatio <= 0.001 || alphaScale <= 0.001) return;
+
+  const hasClip = loadClipScratch(opts.bounds);
+  const loX = CARD_CLIP_SCRATCH.minX, hiX = CARD_CLIP_SCRATCH.maxX, loY = CARD_CLIP_SCRATCH.minY, hiY = CARD_CLIP_SCRATCH.maxY;
+  const r = opts.radiusPx;
+  if (hasClip && (opts.x + r * 1.6 < loX || opts.x - r * 1.6 > hiX || opts.y + r * 1.6 < loY || opts.y - r * 1.6 > hiY)) {
+    return;
+  }
+
+  const effFlash = resolveEffectiveFlash(opts.flashEnabled, opts.flashIntensity);
+  const rm = opts.reducedMotion === true;
+  const timeSec = rm ? 0 : (opts.timeSec !== undefined && Number.isFinite(opts.timeSec) ? opts.timeSec : 0);
+  const pulse01 = rm ? 0 : 0.5 + 0.5 * Math.sin(timeSec * 1.25 * TWO_PI);
+  const flashPulse = clamp01(effFlash * (0.85 + 0.15 * pulse01));
+
+  // Monotonic forged slag-bronze + active cooling cyan palette (Flash-OFF rawL < 0.55; CR >= 7.1:1 over Pass-0)
+  const plateOffColor = 0xd88e3e;
+  const plateColor = lerpColorHex(plateOffColor, 0xffd078, effFlash);
+  const coolColor = lerpColorHex(0x4cc4c8, 0xa2fafc, flashPulse);
+
+  if (alphaScale < 0.99) {
+    const throttledAlpha = lerp(0.044, 0.050, effFlash) * clamp01(alphaScale / 0.24);
+    drawRingOutlineFromTableFast(g, UNIT_CIRCLE_8, opts.x, opts.y, r, lerp(1.6, 2.2, effFlash), plateOffColor, throttledAlpha, opts.bounds, true);
+    return;
+  }
+
+  // 4 chamfered industrial slag-plate brackets around turret chassis
+  let plateSegs = 0;
+  for (let i = 0; i < 4; i += 1) {
+    const baseA = (i * Math.PI) / 2 + Math.PI / 4;
+    const a0 = baseA - 0.34;
+    const a1 = baseA + 0.34;
+    plateSegs = appendClippedSeg(
+      BATCH4A_RAIL_SCRATCH,
+      plateSegs,
+      opts.x + Math.cos(a0) * r,
+      opts.y + Math.sin(a0) * r,
+      opts.x + Math.cos(a1) * r,
+      opts.y + Math.sin(a1) * r,
+      hasClip, loX, hiX, loY, hiY,
+    );
+  }
+  const hasDefLine =
+    opts.defenseLineY !== undefined &&
+    Number.isFinite(opts.defenseLineY) &&
+    (!hasClip || (opts.defenseLineY >= loY + 2 && opts.defenseLineY <= hiY - 2));
+  if (hasDefLine) {
+    const defY = opts.defenseLineY!;
+    const wingIn = r * 0.92;
+    const wingOut = r * 1.48;
+    plateSegs = appendClippedSeg(BATCH4A_RAIL_SCRATCH, plateSegs, opts.x - wingOut, defY, opts.x - wingIn, defY, hasClip, loX, hiX, loY, hiY);
+    plateSegs = appendClippedSeg(BATCH4A_RAIL_SCRATCH, plateSegs, opts.x + wingIn, defY, opts.x + wingOut, defY, hasClip, loX, hiX, loY, hiY);
+  }
+
+  // Twin flanking +12% shielded-cooling vent chevrons
+  let coolSegs = 0;
+  const ventXOff = r * 1.12;
+  const ventH = 5.5;
+  const ventTipOff = 4.5 + (rm ? 0 : 1.5 * pulse01 * effFlash);
+  coolSegs = appendClippedSeg(BATCH4A_SEG_SCRATCH, coolSegs, opts.x - ventXOff, opts.y - ventH, opts.x - ventXOff - ventTipOff, opts.y, hasClip, loX, hiX, loY, hiY);
+  coolSegs = appendClippedSeg(BATCH4A_SEG_SCRATCH, coolSegs, opts.x - ventXOff, opts.y + ventH, opts.x - ventXOff - ventTipOff, opts.y, hasClip, loX, hiX, loY, hiY);
+  coolSegs = appendClippedSeg(BATCH4A_SEG_SCRATCH, coolSegs, opts.x + ventXOff, opts.y - ventH, opts.x + ventXOff + ventTipOff, opts.y, hasClip, loX, hiX, loY, hiY);
+  coolSegs = appendClippedSeg(BATCH4A_SEG_SCRATCH, coolSegs, opts.x + ventXOff, opts.y + ventH, opts.x + ventXOff + ventTipOff, opts.y, hasClip, loX, hiX, loY, hiY);
+
+  // Pass 0: Unified +2.0px 0x0d1015 dark backing strictly before foreground slag plates & cooling vents
+  const backAlpha = lerp(0.75, 0.80, effFlash);
+  const plateW = lerp(2.0, 2.8, effFlash);
+  const coolW = lerp(1.6, 2.3, effFlash);
+  let backStyle = strokeScratchSegs(g, BATCH4A_RAIL_SCRATCH, plateSegs, plateW + 2.0, 0x0d1015, backAlpha, opts.bounds, false);
+  strokeScratchSegs(g, BATCH4A_SEG_SCRATCH, coolSegs, coolW + 2.0, 0x0d1015, backAlpha, opts.bounds, backStyle);
+
+  // Pass 1: Forged slag-plate armor brackets + cool cyan +12% cooling vents
+  const fgAlpha = clamp01(lerp(0.76 + 0.14 * barrierRatio, 0.90 + 0.08 * barrierRatio, effFlash));
+  strokeScratchSegs(g, BATCH4A_RAIL_SCRATCH, plateSegs, plateW, plateColor, fgAlpha, opts.bounds);
+  strokeScratchSegs(g, BATCH4A_SEG_SCRATCH, coolSegs, coolW, coolColor, fgAlpha, opts.bounds);
 }
 

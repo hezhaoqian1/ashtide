@@ -306,21 +306,27 @@ import {
   drawClusterCinderletMine,
   drawConcussionShockRing,
   drawCryoInversionHalo,
+  drawElectricFilament,
   drawEmberDetonationBurst,
   drawEmergencyBulkheadShutter,
   drawExpansionCombatPipStrip,
+  drawFilamentSpawnPulse,
   drawFuelAirDetonation,
   drawFurnaceOverpressureBlast,
   drawGravityBarricadeBlast,
   drawGravityBarricadeUnit,
   drawGuardrailBankshotSpark,
+  drawKilnDraftWindOverlay,
   drawPainShackleTether,
   drawQuenchCryoCone,
+  drawRailCorridorTracks,
   drawResonanceCraterFx,
+  drawShatterBreachCone,
   drawShredResonanceArc,
   drawSlagBleedHeatBand,
   drawSlagContagionLinkBurst,
   drawSlagMineStake,
+  drawSlagPlateBarrierCue,
   drawTerminalExecutionSlash,
   drawThermalShieldCapacitorPulse,
   drawThermalSinkTower,
@@ -346,22 +352,28 @@ import {
   type ConcussionRingOptions,
   type CryoInversionHaloOptions,
   type DeployableDrawOptions,
+  type ElectricFilamentOptions,
   type EmberDetonationOptions,
   type EmergencyBulkheadShutterOptions,
   type ExpansionCombatPipKind,
   type ExpansionCombatPipStripOptions,
+  type FilamentSpawnPulseOptions,
   type FuelAirDetonationOptions,
   type FurnaceOverpressureBlastOptions,
   type GravityBarricadeBlastOptions,
   type GravityBarricadeUnitOptions,
+  type KilnDraftWindOverlayOptions,
   type PainShackleTetherOptions,
   type QuenchCryoConeOptions,
+  type RailCorridorTracksOptions,
   type ResonanceCraterFxOptions,
   type ResonanceCraterMode,
+  type ShatterBreachConeOptions,
   type ShredResonanceArcOptions,
   type SlagBleedHeatBandOptions,
   type SlagContagionLinkBurstOptions,
   type SlagMineStakeOptions,
+  type SlagPlateBarrierCueOptions,
   type TerminalExecutionSlashOptions,
   type ThermalShieldCapacitorPulseOptions,
   type ThermalSinkTowerOptions,
@@ -683,6 +695,9 @@ const EXPANSION_OWNER_EMERGENCY_BULKHEAD = 1 << 15;
 const EXPANSION_OWNER_VOLATILE_ASHFALL = 1 << 16;
 const EXPANSION_OWNER_THERMAL_SHIELD = 1 << 17;
 const EXPANSION_OWNER_GRAVITY_BARRICADE = 1 << 18;
+const EXPANSION_OWNER_KILN_DRAFT = 1 << 19;
+const EXPANSION_OWNER_SHATTER_BREACH = 1 << 20;
+const EXPANSION_OWNER_FILAMENT = 1 << 21;
 const MAX_TERMINAL_EXECUTION_FX = 12, TERMINAL_EXECUTION_FX_LIFE_MS = 260;
 const MAX_CINDERLET_DETONATE_FX = 16, CINDERLET_DETONATE_FX_LIFE_MS = 280, CINDERLET_ARMED_RADIUS_PX = 13;
 const MAX_TRENCH_SPIKE_FX = 6, TRENCH_SPIKE_FX_LIFE_MS = 340, TRENCH_SPIKE_DEFAULT_RADIUS_PX = 160 * ROAD_TO_WORLD_SCALE;
@@ -700,6 +715,10 @@ const THERMAL_SHIELD_PULSE_MS = 420;
 const THERMAL_SINK_PULSE_INTERVAL_TICKS = 15, THERMAL_SINK_DEFAULT_AURA_RADIUS_PX = 95 * ROAD_TO_WORLD_SCALE;
 const MAX_GRAVITY_BARRICADE_BLAST_FX = 8, GRAVITY_BARRICADE_BLAST_FX_LIFE_MS = 320, GRAVITY_BARRICADE_DEFAULT_FUNNEL_RADIUS_PX = 150 * ROAD_TO_WORLD_SCALE, GRAVITY_BARRICADE_DEFAULT_BLAST_RADIUS_PX = 110 * ROAD_TO_WORLD_SCALE;
 const BATCH4B_BRIGHT_COOLDOWN_MS = 340, BATCH4B_THROTTLED_ALPHA_SCALE = 0.24;
+const KILN_DRAFT_WIND_PULSE_MS = 420, KILN_DRAFT_DEFAULT_DURATION_TICKS = 270;
+const MAX_SHATTER_BREACH_FX = 10, SHATTER_BREACH_FX_LIFE_MS = 300, SHATTER_BREACH_DEFAULT_LEN_PX = 170 * ROAD_TO_WORLD_SCALE, SHATTER_BREACH_DEFAULT_HALF_ANGLE_RAD = (27.5 * Math.PI) / 180;
+const MAX_FILAMENT_SPAWN_FX = 6, FILAMENT_SPAWN_FX_LIFE_MS = 280;
+const BATCH4A_BRIGHT_COOLDOWN_MS = 340, BATCH4A_THROTTLED_ALPHA_SCALE = 0.24;
 const DEFAULT_PAIN_SHACKLE_BREAK_DIST_ROAD_UNITS = 300;
 const AEGIS_DISCHARGE_FLASH_MS = 220;
 // WCAG 2.1 SC 2.3.1: clamp bright shield-discharge shock rings & Aegis deflected bolts to <= 2.94 Hz (< 3 Hz)
@@ -1335,6 +1354,14 @@ interface VolatileAshfallFxEntry {
 interface GravityBarricadeBlastFxEntry {
   active: boolean; x: number; y: number; radiusPx: number; side: -1 | 1;
   seed: number; bright: boolean; remainingMs: number; lifeMs: number;
+}
+interface ShatterBreachFxEntry {
+  active: boolean; x: number; y: number; dirAngle: number; lengthPx: number; halfAngleRad: number;
+  seed: number; bright: boolean; remainingMs: number; lifeMs: number;
+}
+interface FilamentSpawnFxEntry {
+  active: boolean; x1: number; y1: number; x2: number; y2: number;
+  bright: boolean; remainingMs: number; lifeMs: number;
 }
 
 interface ImpactRing {
@@ -7258,6 +7285,15 @@ export class AshtideScene extends Phaser.Scene {
   private gravityBarricadeBlastFxPool: GravityBarricadeBlastFxEntry[] = [];
   private gravityBarricadeBlastFxCursor = 0;
   private gravityBarricadeBrightCooldownMs = 0;
+  private kilnDraftWindPulseMs = 0;
+  private kilnDraftWindPulseBright = false;
+  private kilnDraftWindBrightCooldownMs = 0;
+  private shatterBreachFxPool: ShatterBreachFxEntry[] = [];
+  private shatterBreachFxCursor = 0;
+  private shatterBreachBrightCooldownMs = 0;
+  private filamentSpawnFxPool: FilamentSpawnFxEntry[] = [];
+  private filamentSpawnFxCursor = 0;
+  private filamentSpawnBrightCooldownMs = 0;
   private lastReticleX = TURRET_X;
   private lastReticleY = 300;
   private lastReticleColor = 0xe2e8f0;
@@ -7717,6 +7753,48 @@ export class AshtideScene extends Phaser.Scene {
   } = {
     x: 0, y: 0, radiusPx: GRAVITY_BARRICADE_DEFAULT_BLAST_RADIUS_PX, side: -1, progress: 0,
     flashEnabled: true, flashIntensity: 1, seed: 0, bounds: WORLD_HIGHWAY_CLIP_BOUNDS, alphaScale: 1,
+  };
+  private readonly kilnDraftOptScratch: {
+    active: boolean; leftX: number; rightX: number; topY: number; bottomY: number; activeRatio: number; onsetProgress: number;
+    timeSec: number; flashEnabled: boolean; flashIntensity: number; reducedMotion: boolean; bounds: ClipBoundsRect; alphaScale: number;
+  } = {
+    active: true, leftX: ROAD_LEFT, rightX: ROAD_RIGHT, topY: TOP_ENGAGE_Y, bottomY: DEFENSE_LINE_Y, activeRatio: 1, onsetProgress: 0,
+    timeSec: 0, flashEnabled: true, flashIntensity: 1, reducedMotion: false, bounds: WORLD_HIGHWAY_CLIP_BOUNDS, alphaScale: 1,
+  };
+  private readonly railCorridorOptScratch: {
+    leftRailX: number; rightRailX: number; topY: number; bottomY: number; halfJitterPx: number; mutualActive: boolean;
+    flashEnabled: boolean; flashIntensity: number; bounds: ClipBoundsRect; alphaScale: number;
+  } = {
+    leftRailX: 175, rightRailX: 365, topY: TOP_ENGAGE_Y, bottomY: DEFENSE_LINE_Y, halfJitterPx: 23, mutualActive: false,
+    flashEnabled: true, flashIntensity: 1, bounds: WORLD_HIGHWAY_CLIP_BOUNDS, alphaScale: 1,
+  };
+  private readonly shatterBreachOptScratch: {
+    x: number; y: number; dirAngle: number; lengthPx: number; halfAngleRad: number; progress: number;
+    flashEnabled: boolean; flashIntensity: number; seed: number; bounds: ClipBoundsRect; alphaScale: number;
+  } = {
+    x: 0, y: 0, dirAngle: -Math.PI * 0.5, lengthPx: SHATTER_BREACH_DEFAULT_LEN_PX, halfAngleRad: SHATTER_BREACH_DEFAULT_HALF_ANGLE_RAD, progress: 0,
+    flashEnabled: true, flashIntensity: 1, seed: 0, bounds: WORLD_HIGHWAY_CLIP_BOUNDS, alphaScale: 1,
+  };
+  private readonly electricFilamentOptScratch: {
+    x1: number; y1: number; x2: number; y2: number; remainingRatio: number;
+    timeSec: number; seed: number; flashEnabled: boolean; flashIntensity: number; reducedMotion: boolean; bounds: ClipBoundsRect; alphaScale: number;
+  } = {
+    x1: 0, y1: 0, x2: 0, y2: 0, remainingRatio: 1,
+    timeSec: 0, seed: 47, flashEnabled: true, flashIntensity: 1, reducedMotion: false, bounds: WORLD_HIGHWAY_CLIP_BOUNDS, alphaScale: 1,
+  };
+  private readonly filamentSpawnOptScratch: {
+    x1: number; y1: number; x2: number; y2: number; progress: number;
+    flashEnabled: boolean; flashIntensity: number; bounds: ClipBoundsRect; alphaScale: number;
+  } = {
+    x1: 0, y1: 0, x2: 0, y2: 0, progress: 0,
+    flashEnabled: true, flashIntensity: 1, bounds: WORLD_HIGHWAY_CLIP_BOUNDS, alphaScale: 1,
+  };
+  private readonly slagPlateOptScratch: {
+    x: number; y: number; radiusPx: number; barrierRatio: number; defenseLineY: number;
+    timeSec: number; flashEnabled: boolean; flashIntensity: number; reducedMotion: boolean; bounds: ClipBoundsRect; alphaScale: number;
+  } = {
+    x: TURRET_X, y: TURRET_Y, radiusPx: 32.5, barrierRatio: 1, defenseLineY: DEFENSE_LINE_Y,
+    timeSec: 0, flashEnabled: true, flashIntensity: 1, reducedMotion: false, bounds: WORLD_PROJECTILE_CLIP_BOUNDS, alphaScale: 1,
   };
   private readonly bankshotAimClipScratch: {
     minX: number;
@@ -14516,6 +14594,9 @@ export class AshtideScene extends Phaser.Scene {
       this.volatileAshfallFxPool.length = 0; this.volatileAshfallFxCursor = 0; this.volatileAshfallBrightCooldownMs = 0;
       this.thermalShieldPulseMs = 0; this.thermalShieldPulseCancelled = false; this.thermalShieldPulseBright = false; this.thermalShieldBrightCooldownMs = 0;
       this.gravityBarricadeBlastFxPool.length = 0; this.gravityBarricadeBlastFxCursor = 0; this.gravityBarricadeBrightCooldownMs = 0;
+      this.kilnDraftWindPulseMs = 0; this.kilnDraftWindPulseBright = false; this.kilnDraftWindBrightCooldownMs = 0;
+      this.shatterBreachFxPool.length = 0; this.shatterBreachFxCursor = 0; this.shatterBreachBrightCooldownMs = 0;
+      this.filamentSpawnFxPool.length = 0; this.filamentSpawnFxCursor = 0; this.filamentSpawnBrightCooldownMs = 0;
       this.lastReticleValid = false;
       this.lastReticleRecoilKickPx = 0;
 
@@ -15805,6 +15886,17 @@ export class AshtideScene extends Phaser.Scene {
     for (let i = 0; i < MAX_GRAVITY_BARRICADE_BLAST_FX; i += 1) {
       this.gravityBarricadeBlastFxPool.push({ active: false, x: 0, y: 0, radiusPx: GRAVITY_BARRICADE_DEFAULT_BLAST_RADIUS_PX, side: -1, seed: 0, bright: false, remainingMs: 0, lifeMs: GRAVITY_BARRICADE_BLAST_FX_LIFE_MS });
     }
+    this.kilnDraftWindPulseMs = 0; this.kilnDraftWindPulseBright = false; this.kilnDraftWindBrightCooldownMs = 0;
+    this.shatterBreachBrightCooldownMs = 0;
+    this.shatterBreachFxPool = []; this.shatterBreachFxCursor = 0;
+    for (let i = 0; i < MAX_SHATTER_BREACH_FX; i += 1) {
+      this.shatterBreachFxPool.push({ active: false, x: 0, y: 0, dirAngle: -Math.PI * 0.5, lengthPx: SHATTER_BREACH_DEFAULT_LEN_PX, halfAngleRad: SHATTER_BREACH_DEFAULT_HALF_ANGLE_RAD, seed: 0, bright: false, remainingMs: 0, lifeMs: SHATTER_BREACH_FX_LIFE_MS });
+    }
+    this.filamentSpawnBrightCooldownMs = 0;
+    this.filamentSpawnFxPool = []; this.filamentSpawnFxCursor = 0;
+    for (let i = 0; i < MAX_FILAMENT_SPAWN_FX; i += 1) {
+      this.filamentSpawnFxPool.push({ active: false, x1: 0, y1: 0, x2: 0, y2: 0, bright: false, remainingMs: 0, lifeMs: FILAMENT_SPAWN_FX_LIFE_MS });
+    }
 
     this.barrageBoltPool = [];
     this.barrageBoltCursor = 0;
@@ -16059,6 +16151,21 @@ export class AshtideScene extends Phaser.Scene {
       ? preserveStrobeCooldown(this.gravityBarricadeBrightCooldownMs, BATCH4B_BRIGHT_COOLDOWN_MS)
       : 0;
     for (let i = 0; i < this.gravityBarricadeBlastFxPool.length; i += 1) { const e = this.gravityBarricadeBlastFxPool[i]!; e.active = false; e.bright = false; e.remainingMs = 0; }
+    this.kilnDraftWindPulseMs = 0;
+    this.kilnDraftWindPulseBright = false;
+    this.kilnDraftWindBrightCooldownMs = preserveCooldown
+      ? preserveStrobeCooldown(this.kilnDraftWindBrightCooldownMs, BATCH4A_BRIGHT_COOLDOWN_MS)
+      : 0;
+    this.shatterBreachFxCursor = 0;
+    this.shatterBreachBrightCooldownMs = preserveCooldown
+      ? preserveStrobeCooldown(this.shatterBreachBrightCooldownMs, BATCH4A_BRIGHT_COOLDOWN_MS)
+      : 0;
+    for (let i = 0; i < this.shatterBreachFxPool.length; i += 1) { const e = this.shatterBreachFxPool[i]!; e.active = false; e.bright = false; e.remainingMs = 0; }
+    this.filamentSpawnFxCursor = 0;
+    this.filamentSpawnBrightCooldownMs = preserveCooldown
+      ? preserveStrobeCooldown(this.filamentSpawnBrightCooldownMs, BATCH4A_BRIGHT_COOLDOWN_MS)
+      : 0;
+    for (let i = 0; i < this.filamentSpawnFxPool.length; i += 1) { const e = this.filamentSpawnFxPool[i]!; e.active = false; e.bright = false; e.remainingMs = 0; }
   }
 
   private spawnBarrageBoltFx(sx: number, sy: number, tx: number, ty: number): void {
@@ -17337,6 +17444,36 @@ export class AshtideScene extends Phaser.Scene {
     target.side = side; target.bright = bright;
     target.seed = (Math.imul(Math.trunc(tick) | 0, 73856093) ^ Math.imul(Math.trunc(y * 37) | 0, 83492791) ^ Math.imul(this.gravityBarricadeBlastFxCursor | 0, 2654435761)) >>> 0;
     target.remainingMs = GRAVITY_BARRICADE_BLAST_FX_LIFE_MS; target.lifeMs = GRAVITY_BARRICADE_BLAST_FX_LIFE_MS;
+  }
+
+  private spawnShatterBreachConeFx(
+    x: number, y: number, dirAngle: number, lengthPx: number, halfAngleRad: number, tick: number, bright: boolean,
+  ): void {
+    const len = this.shatterBreachFxPool.length;
+    if (len === 0 || !Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(dirAngle)) return;
+    const slotIdx = this.selectExpansionFxSlotIndex(this.shatterBreachFxPool, this.shatterBreachFxCursor, bright);
+    const target = this.shatterBreachFxPool[slotIdx]!;
+    this.shatterBreachFxCursor = (slotIdx + 1) % len;
+    target.active = true; target.x = x; target.y = y;
+    target.dirAngle = dirAngle;
+    target.lengthPx = Math.max(24, Number.isFinite(lengthPx) && lengthPx > 0 ? lengthPx : SHATTER_BREACH_DEFAULT_LEN_PX);
+    target.halfAngleRad = Number.isFinite(halfAngleRad) && halfAngleRad > 0 ? halfAngleRad : SHATTER_BREACH_DEFAULT_HALF_ANGLE_RAD;
+    target.bright = bright;
+    target.seed = (Math.imul(Math.trunc(tick) | 0, 73856093) ^ Math.imul(Math.trunc(x * 29) | 0, 19349663) ^ Math.imul(this.shatterBreachFxCursor | 0, 2654435761)) >>> 0;
+    target.remainingMs = SHATTER_BREACH_FX_LIFE_MS; target.lifeMs = SHATTER_BREACH_FX_LIFE_MS;
+  }
+
+  private spawnFilamentSpawnFx(
+    x1: number, y1: number, x2: number, y2: number, bright: boolean,
+  ): void {
+    const len = this.filamentSpawnFxPool.length;
+    if (len === 0 || !Number.isFinite(x1) || !Number.isFinite(y1) || !Number.isFinite(x2) || !Number.isFinite(y2)) return;
+    const slotIdx = this.selectExpansionFxSlotIndex(this.filamentSpawnFxPool, this.filamentSpawnFxCursor, bright);
+    const target = this.filamentSpawnFxPool[slotIdx]!;
+    this.filamentSpawnFxCursor = (slotIdx + 1) % len;
+    target.active = true; target.x1 = x1; target.y1 = y1; target.x2 = x2; target.y2 = y2;
+    target.bright = bright;
+    target.remainingMs = FILAMENT_SPAWN_FX_LIFE_MS; target.lifeMs = FILAMENT_SPAWN_FX_LIFE_MS;
   }
 
   private spawnChainSweep(cluster: KillClusterOutput): void {
@@ -19041,13 +19178,16 @@ export class AshtideScene extends Phaser.Scene {
         ev0?.type === 'trench_spike' ||
         ev0?.type === 'slag_contagion' ||
         ev0?.type === 'volatile_ashfall_blast' ||
-        ev0?.type === 'gravity_barricade_blast'
+        ev0?.type === 'gravity_barricade_blast' ||
+        ev0?.type === 'shatter_breach_cone'
       ) {
         const displacesTargets =
           ev0.type === 'furnace_blast' ||
           ev0.type === 'resonance_crater' ||
+          ev0.type === 'shatter_breach_cone' ||
           (ev0.type === 'slag_mine_detonate' && ev0.empowered === true);
-        this.recordPrePierceBlockShieldsNear(ev0.x, ev0.y, ev0.radiusPx + 30);
+        const blastRadiusPx = ev0.type === 'shatter_breach_cone' ? ev0.lengthPx : ev0.radiusPx;
+        this.recordPrePierceBlockShieldsNear(ev0.x, ev0.y, blastRadiusPx + 30);
         if (typeof ev0.eventSpan === 'number' && Number.isFinite(ev0.eventSpan)) {
           const startIdx = Math.max(0, i - Math.max(0, Math.trunc(ev0.eventSpan)));
           for (let j = startIdx; j < i; j += 1) {
@@ -19060,7 +19200,7 @@ export class AshtideScene extends Phaser.Scene {
         } else {
           // Synthetic fallback strictly when eventSpan === undefined
           const blastLimit = Math.max(0, Math.trunc(ev0.type === 'slag_contagion' ? ev0.targetCount : ev0.hitCount));
-          const blastReachSq = (ev0.radiusPx + 64) * (ev0.radiusPx + 64);
+          const blastReachSq = (blastRadiusPx + 64) * (blastRadiusPx + 64);
           let marked = 0;
           let lowestMarkedIdx = i;
           for (let j = i - 1; j > lastSectionBoundaryIdx && marked < blastLimit; j -= 1) {
@@ -21519,6 +21659,37 @@ export class AshtideScene extends Phaser.Scene {
           this.spawnGravityBarricadeBlastFx(ev.x, ev.y, ev.radiusPx, ev.side, ev.tick, barBright);
           break;
         }
+        case 'kiln_draft_wind': {
+          if (ev.active) {
+            const windBright = this.acquireExpansionBright(this.kilnDraftWindBrightCooldownMs, ev.tick, EXPANSION_OWNER_KILN_DRAFT);
+            if (windBright) {
+              this.kilnDraftWindBrightCooldownMs = BATCH4A_BRIGHT_COOLDOWN_MS;
+              this.kilnDraftWindPulseMs = KILN_DRAFT_WIND_PULSE_MS;
+              this.kilnDraftWindPulseBright = true;
+            } else if (this.kilnDraftWindPulseMs <= 0) {
+              this.kilnDraftWindPulseMs = KILN_DRAFT_WIND_PULSE_MS;
+              this.kilnDraftWindPulseBright = false;
+            }
+          } else {
+            this.kilnDraftWindPulseMs = 0;
+            this.kilnDraftWindPulseBright = false;
+          }
+          break;
+        }
+        case 'shatter_breach_cone': {
+          if (this.shatterBreachFxPool.length === 0 || !Number.isFinite(ev.x) || !Number.isFinite(ev.y) || !Number.isFinite(ev.dirAngle)) break;
+          const breachBright = this.acquireExpansionBright(this.shatterBreachBrightCooldownMs, ev.tick, EXPANSION_OWNER_SHATTER_BREACH);
+          if (breachBright) this.shatterBreachBrightCooldownMs = BATCH4A_BRIGHT_COOLDOWN_MS;
+          this.spawnShatterBreachConeFx(ev.x, ev.y, ev.dirAngle, ev.lengthPx, ev.halfAngleRad, ev.tick, breachBright);
+          break;
+        }
+        case 'filament_spawn': {
+          if (this.filamentSpawnFxPool.length === 0 || !Number.isFinite(ev.x1) || !Number.isFinite(ev.y1) || !Number.isFinite(ev.x2) || !Number.isFinite(ev.y2)) break;
+          const filBright = this.acquireExpansionBright(this.filamentSpawnBrightCooldownMs, ev.tick, EXPANSION_OWNER_FILAMENT);
+          if (filBright) this.filamentSpawnBrightCooldownMs = BATCH4A_BRIGHT_COOLDOWN_MS;
+          this.spawnFilamentSpawnFx(ev.x1, ev.y1, ev.x2, ev.y2, filBright);
+          break;
+        }
       }
     }
 
@@ -21702,6 +21873,9 @@ export class AshtideScene extends Phaser.Scene {
     if ((mask & EXPANSION_OWNER_VOLATILE_ASHFALL) !== 0 && this.volatileAshfallBrightCooldownMs > 0) return true;
     if ((mask & EXPANSION_OWNER_THERMAL_SHIELD) !== 0 && this.thermalShieldBrightCooldownMs > 0) return true;
     if ((mask & EXPANSION_OWNER_GRAVITY_BARRICADE) !== 0 && this.gravityBarricadeBrightCooldownMs > 0) return true;
+    if ((mask & EXPANSION_OWNER_KILN_DRAFT) !== 0 && this.kilnDraftWindBrightCooldownMs > 0) return true;
+    if ((mask & EXPANSION_OWNER_SHATTER_BREACH) !== 0 && this.shatterBreachBrightCooldownMs > 0) return true;
+    if ((mask & EXPANSION_OWNER_FILAMENT) !== 0 && this.filamentSpawnBrightCooldownMs > 0) return true;
     return false;
   }
 
@@ -21958,6 +22132,8 @@ export class AshtideScene extends Phaser.Scene {
       for (let i = 0; i < this.emergencyBulkheadFxPool.length; i += 1) { const e = this.emergencyBulkheadFxPool[i]!; if (e.active && !e.bright && e.remainingMs > 0) total += 1; }
       for (let i = 0; i < this.volatileAshfallFxPool.length; i += 1) { const e = this.volatileAshfallFxPool[i]!; if (e.active && !e.bright && e.remainingMs / Math.max(1, e.lifeMs) > 0.01) total += 1; }
       for (let i = 0; i < this.gravityBarricadeBlastFxPool.length; i += 1) { const e = this.gravityBarricadeBlastFxPool[i]!; if (e.active && !e.bright && e.remainingMs / Math.max(1, e.lifeMs) > 0.01) total += 1; }
+      for (let i = 0; i < this.shatterBreachFxPool.length; i += 1) { const e = this.shatterBreachFxPool[i]!; if (e.active && !e.bright && e.remainingMs / Math.max(1, e.lifeMs) > 0.01) total += 1; }
+      for (let i = 0; i < this.filamentSpawnFxPool.length; i += 1) { const e = this.filamentSpawnFxPool[i]!; if (e.active && !e.bright && e.remainingMs / Math.max(1, e.lifeMs) > 0.01) total += 1; }
     }
     if (
       this.thermalShieldPulseMs > 0 &&
@@ -24043,6 +24219,9 @@ export class AshtideScene extends Phaser.Scene {
       if (this.volatileAshfallBrightCooldownMs > 0) this.volatileAshfallBrightCooldownMs = Math.max(0, this.volatileAshfallBrightCooldownMs - poolStrobeDecayMs);
       if (this.thermalShieldBrightCooldownMs > 0) this.thermalShieldBrightCooldownMs = Math.max(0, this.thermalShieldBrightCooldownMs - poolStrobeDecayMs);
       if (this.gravityBarricadeBrightCooldownMs > 0) this.gravityBarricadeBrightCooldownMs = Math.max(0, this.gravityBarricadeBrightCooldownMs - poolStrobeDecayMs);
+      if (this.kilnDraftWindBrightCooldownMs > 0) this.kilnDraftWindBrightCooldownMs = Math.max(0, this.kilnDraftWindBrightCooldownMs - poolStrobeDecayMs);
+      if (this.shatterBreachBrightCooldownMs > 0) this.shatterBreachBrightCooldownMs = Math.max(0, this.shatterBreachBrightCooldownMs - poolStrobeDecayMs);
+      if (this.filamentSpawnBrightCooldownMs > 0) this.filamentSpawnBrightCooldownMs = Math.max(0, this.filamentSpawnBrightCooldownMs - poolStrobeDecayMs);
       this.aegisDeflectedBoltClockMs += poolStrobeDecayMs;
       if (this.aegisDeflectedBoltBrightCooldownMs > 0) {
         this.aegisDeflectedBoltBrightCooldownMs = Math.max(
@@ -24822,6 +25001,11 @@ export class AshtideScene extends Phaser.Scene {
       for (let i = 0; i < this.emergencyBulkheadFxPool.length; i += 1) { const e = this.emergencyBulkheadFxPool[i]!; if (!e.active) continue; e.remainingMs -= effDtMs; if (e.remainingMs <= 0) { e.active = false; e.remainingMs = 0; } else { anyBulkheadFxActive = true; } }
       for (let i = 0; i < this.volatileAshfallFxPool.length; i += 1) { const e = this.volatileAshfallFxPool[i]!; if (!e.active) continue; e.remainingMs -= effDtMs; if (e.remainingMs <= 0) { e.active = false; e.remainingMs = 0; } }
       for (let i = 0; i < this.gravityBarricadeBlastFxPool.length; i += 1) { const e = this.gravityBarricadeBlastFxPool[i]!; if (!e.active) continue; e.remainingMs -= effDtMs; if (e.remainingMs <= 0) { e.active = false; e.remainingMs = 0; } }
+      for (let i = 0; i < this.shatterBreachFxPool.length; i += 1) { const e = this.shatterBreachFxPool[i]!; if (!e.active) continue; e.remainingMs -= effDtMs; if (e.remainingMs <= 0) { e.active = false; e.remainingMs = 0; } }
+      for (let i = 0; i < this.filamentSpawnFxPool.length; i += 1) { const e = this.filamentSpawnFxPool[i]!; if (!e.active) continue; e.remainingMs -= effDtMs; if (e.remainingMs <= 0) { e.active = false; e.remainingMs = 0; } }
+      if (this.kilnDraftWindPulseMs > 0) {
+        this.kilnDraftWindPulseMs = Math.max(0, this.kilnDraftWindPulseMs - effDtMs);
+      }
       if (this.thermalShieldPulseMs > 0) {
         this.thermalShieldPulseMs = Math.max(0, this.thermalShieldPulseMs - effDtMs);
       }
@@ -27005,8 +27189,45 @@ export class AshtideScene extends Phaser.Scene {
       this.renderCoolantBackwashSweep(g, flashVisible, worldFlashIntensity, bossBarActive);
     }
 
-    // Batch 2B ground overlays (#30 vacuum slipstream lanes & #38 live resonance anchor reticle)
+    // Batch 4A ground overlays (#34 rail corridor tracks, #27 kiln draft bellows edge wind)
     const resEm = this.sim.expansionMods;
+    if (this.sim.phase === 'combat' && !this.armoryOpen && resEm?.hasRailCorridorProtocol === true) {
+      const rc = this.railCorridorOptScratch;
+      rc.leftRailX = typeof resEm.railCorridorLeftX === 'number' && Number.isFinite(resEm.railCorridorLeftX) ? resEm.railCorridorLeftX : 175;
+      rc.rightRailX = typeof resEm.railCorridorRightX === 'number' && Number.isFinite(resEm.railCorridorRightX) ? resEm.railCorridorRightX : 365;
+      rc.topY = WORLD_HIGHWAY_CLIP_BOUNDS.minY;
+      rc.bottomY = WORLD_HIGHWAY_CLIP_BOUNDS.maxY;
+      rc.halfJitterPx = typeof resEm.railCorridorHalfJitterPx === 'number' && Number.isFinite(resEm.railCorridorHalfJitterPx) ? resEm.railCorridorHalfJitterPx : 23;
+      rc.mutualActive = false;
+      rc.flashEnabled = flashVisible;
+      rc.flashIntensity = worldFlashIntensity;
+      rc.bounds = WORLD_HIGHWAY_CLIP_BOUNDS;
+      rc.alphaScale = 1;
+      drawRailCorridorTracks(g, rc as RailCorridorTracksOptions);
+    }
+    const kilnActiveTicks = Math.max(0, Math.trunc(resEm?.kilnDraftActiveTicks ?? 0));
+    if (this.sim.phase === 'combat' && !this.armoryOpen && (kilnActiveTicks > 0 || this.kilnDraftWindPulseMs > 0)) {
+      const kilnDurTicks = Math.max(1, Math.trunc(resEm?.kilnDraftDurationTicks ?? KILN_DRAFT_DEFAULT_DURATION_TICKS));
+      const kd = this.kilnDraftOptScratch;
+      kd.active = true;
+      kd.leftX = WORLD_HIGHWAY_CLIP_BOUNDS.minX;
+      kd.rightX = WORLD_HIGHWAY_CLIP_BOUNDS.maxX;
+      kd.topY = WORLD_HIGHWAY_CLIP_BOUNDS.minY;
+      kd.bottomY = WORLD_HIGHWAY_CLIP_BOUNDS.maxY;
+      kd.activeRatio = kilnActiveTicks > 0 ? clamp(kilnActiveTicks / kilnDurTicks, 0, 1) : clamp(this.kilnDraftWindPulseMs / KILN_DRAFT_WIND_PULSE_MS, 0, 1);
+      kd.onsetProgress = this.kilnDraftWindPulseMs > 0 && this.kilnDraftWindPulseBright && flashVisible && !worldReducedMotion
+        ? clamp(1 - this.kilnDraftWindPulseMs / KILN_DRAFT_WIND_PULSE_MS, 0, 1)
+        : 0;
+      kd.timeSec = worldReducedMotion ? 0 : this.visualTimeMs * 0.001;
+      kd.flashEnabled = flashVisible;
+      kd.flashIntensity = worldFlashIntensity;
+      kd.reducedMotion = worldReducedMotion;
+      kd.bounds = WORLD_HIGHWAY_CLIP_BOUNDS;
+      kd.alphaScale = 1;
+      drawKilnDraftWindOverlay(g, kd as KilnDraftWindOverlayOptions);
+    }
+
+    // Batch 2B ground overlays (#30 vacuum slipstream lanes & #38 live resonance anchor reticle)
     let hasActiveBulkheadPoolFx = false;
     for (let i = 0; i < this.emergencyBulkheadFxPool.length; i += 1) {
       if (this.emergencyBulkheadFxPool[i]!.active) { hasActiveBulkheadPoolFx = true; break; }
@@ -27254,6 +27475,27 @@ export class AshtideScene extends Phaser.Scene {
       const targetDroneCount = Math.max(1, Math.min(2, Math.trunc(typeof rawDroneCount === 'number' && Number.isFinite(rawDroneCount) ? rawDroneCount : 2)));
       this.renderWeldDrone(g, WELD_DRONE_DEFAULT_LEFT_X, WELD_DRONE_DEFAULT_Y, WELD_DRONE_DEFAULT_RADIUS_PX, -1, turret.x, turret.y, weldTier0Boosted, flashVisible, worldFlashIntensity);
       if (targetDroneCount >= 2) this.renderWeldDrone(g, WELD_DRONE_DEFAULT_RIGHT_X, WELD_DRONE_DEFAULT_Y, WELD_DRONE_DEFAULT_RADIUS_PX, 1, turret.x, turret.y, weldTier0Boosted, flashVisible, worldFlashIntensity);
+    }
+
+    // Batch 4A #47 twin-beam electric filaments (strictly beneath ashers & projectiles)
+    const filaments = this.sim.filaments;
+    if (this.sim.phase === 'combat' && !this.armoryOpen && Array.isArray(filaments) && filaments.length > 0) {
+      const fl = this.electricFilamentOptScratch;
+      fl.timeSec = worldReducedMotion ? 0 : this.visualTimeMs * 0.001;
+      fl.flashEnabled = flashVisible;
+      fl.flashIntensity = worldFlashIntensity;
+      fl.reducedMotion = worldReducedMotion;
+      fl.bounds = WORLD_HIGHWAY_CLIP_BOUNDS;
+      fl.alphaScale = 1;
+      for (let i = 0; i < filaments.length; i += 1) {
+        const fil = filaments[i]!;
+        if (!Number.isFinite(fil.remainingTicks) || fil.remainingTicks <= 0) continue;
+        const maxT = Number.isFinite(fil.maxTicks) && fil.maxTicks > 0 ? fil.maxTicks : 1;
+        fl.x1 = fil.x1; fl.y1 = fil.y1; fl.x2 = fil.x2; fl.y2 = fil.y2;
+        fl.remainingRatio = clamp(fil.remainingTicks / maxT, 0, 1);
+        fl.seed = fil.id;
+        drawElectricFilament(g, fl as ElectricFilamentOptions);
+      }
     }
 
     // Batch 3A live armed #39 cluster cinderlet micro-mines (strictly beneath ashers & projectiles)
@@ -29259,6 +29501,29 @@ export class AshtideScene extends Phaser.Scene {
         gb.flashEnabled = allowBright; gb.flashIntensity = allowBright ? flashIntensity : 0;
         gb.alphaScale = e.bright ? 1 : BATCH4B_THROTTLED_ALPHA_SCALE * expansionThrottledInv;
         drawGravityBarricadeBlast(fx, gb as GravityBarricadeBlastOptions);
+      }
+      // Batch 4A expansion transient FX pools (#40 shatter breach cone, #47 filament spawn pulse)
+      const sb = this.shatterBreachOptScratch; sb.bounds = WORLD_HIGHWAY_CLIP_BOUNDS;
+      for (let i = 0; i < this.shatterBreachFxPool.length; i += 1) {
+        const e = this.shatterBreachFxPool[i]!; if (!e.active) continue;
+        hasPriorWorldFxOverlay = true;
+        const allowBright = e.bright && b3bSteadyFlash;
+        sb.x = e.x; sb.y = e.y; sb.dirAngle = e.dirAngle; sb.lengthPx = e.lengthPx; sb.halfAngleRad = e.halfAngleRad; sb.seed = e.seed;
+        sb.progress = clamp(1 - e.remainingMs / Math.max(1, e.lifeMs), 0, 1);
+        sb.flashEnabled = allowBright; sb.flashIntensity = allowBright ? flashIntensity : 0;
+        sb.alphaScale = e.bright ? 1 : BATCH4A_THROTTLED_ALPHA_SCALE * expansionThrottledInv;
+        drawShatterBreachCone(fx, sb as ShatterBreachConeOptions);
+      }
+      const fs = this.filamentSpawnOptScratch; fs.bounds = WORLD_HIGHWAY_CLIP_BOUNDS;
+      for (let i = 0; i < this.filamentSpawnFxPool.length; i += 1) {
+        const e = this.filamentSpawnFxPool[i]!; if (!e.active) continue;
+        hasPriorWorldFxOverlay = true;
+        const allowBright = e.bright && b3bSteadyFlash;
+        fs.x1 = e.x1; fs.y1 = e.y1; fs.x2 = e.x2; fs.y2 = e.y2;
+        fs.progress = clamp(1 - e.remainingMs / Math.max(1, e.lifeMs), 0, 1);
+        fs.flashEnabled = allowBright; fs.flashIntensity = allowBright ? flashIntensity : 0;
+        fs.alphaScale = e.bright ? 1 : BATCH4A_THROTTLED_ALPHA_SCALE * expansionThrottledInv;
+        drawFilamentSpawnPulse(fx, fs as FilamentSpawnPulseOptions);
       }
     }
 
@@ -37852,6 +38117,23 @@ export class AshtideScene extends Phaser.Scene {
       } else {
         g.lineStyle(2.2, shieldRingColor, shieldRingAlpha);
         strokePolyRing(g, tx, ty, 28.2, 20);
+      }
+      // #51 熔壳铸盾炉: subtle industrial slag-plate barrier sheen & +12% cooling vents when hasSlagPlateConverter && ventBarrierHp > 0
+      if (em?.hasSlagPlateConverter === true) {
+        const sp = this.slagPlateOptScratch;
+        const turretRm = this.isReducedMotionActive();
+        sp.x = tx;
+        sp.y = ty;
+        sp.radiusPx = 32.5;
+        sp.barrierRatio = chassisBarrierRatio;
+        sp.defenseLineY = this.sim.world.defenseLineY;
+        sp.timeSec = turretRm ? 0 : this.visualTimeMs * 0.001;
+        sp.flashEnabled = flashVisible;
+        sp.flashIntensity = turretFlashScale;
+        sp.reducedMotion = turretRm;
+        sp.bounds = WORLD_PROJECTILE_CLIP_BOUNDS;
+        sp.alphaScale = 1;
+        drawSlagPlateBarrierCue(g, sp as SlagPlateBarrierCueOptions);
       }
     } else if (em?.hasAegisDischarge === true) {
       const vulnRimColor = flashVisible
