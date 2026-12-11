@@ -16,6 +16,7 @@ export interface BotControllerState {
   cooldownHighTier: number;
   lastObservedTier: number;
   hadHeatFlarePrevTick: boolean;
+  hadBreachfangP3LungePrevTick: boolean;
   ventBarrierCycleActive: boolean;
   lastVentBarrierTick: number;
   ventBarrierGrantedTide: number;
@@ -1109,6 +1110,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       cooldownHighTier: -1,
       lastObservedTier: 1,
       hadHeatFlarePrevTick: false,
+      hadBreachfangP3LungePrevTick: false,
       ventBarrierCycleActive: false,
       lastVentBarrierTick: -1000,
       ventBarrierGrantedTide: -1,
@@ -1435,7 +1437,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       readonly chargeInterruptStaggerTicks?: unknown;
       readonly stunTicksLeft?: unknown;
     };
-    // [R65-3] Mirror src/sim/engine.ts:7808-7811 & 19552-19558: immobilized/staggered/phase-transition
+    // [R65-3] Mirror src/sim/engine.ts:7815-7818 & 19568-19574: immobilized/staggered/phase-transition
     // units (and non-Boss stunned units) have vy = 0.
     if (
       (typeof ext.phaseTransitionTicks === 'number' && ext.phaseTransitionTicks > 0) ||
@@ -1444,7 +1446,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     ) {
       return 0;
     }
-    // [R65-3] Mirror src/sim/tidebringer.ts:2412, 2438, 2527-2536: Boss bracing during lunge_surge
+    // [R65-3] Mirror src/sim/tidebringer.ts:2449, 2475, 2564-2573: Boss bracing during lunge_surge
     // telegraph, wall-pinned at defenseLineY (>= 818), or parked at standoff stopY has vy = 0.
     if (
       a.isBoss &&
@@ -1523,7 +1525,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       }
     }
     // [R54-4 / R65-3] #11 ballistics-gravity-tether only snares targets that have actually been hit
-    // (explicit snareTicksLeft > 0, damaged HP, or damaged shield); apply exact engine.ts:7769-7778 formula
+    // (explicit snareTicksLeft > 0, damaged HP, or damaged shield); apply exact engine.ts:7774-7783 formula
     // 1 - (1 - rawSnareMult) * (1 - 0.5 * effectiveKbResist) with SSOT GRAVITY_TETHER_SLOW_MULT (0.35)
     // and #282 R109-1 red-zone flare-skitter kbResist >= 0.60 floor.
     if (
@@ -1571,7 +1573,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     return countCard(appliedCardIds, cardId) > 0;
   }
 
-  // [R64-1] Mirror src/sim/cardsExpansion.ts:8337-8360 computeEffectiveMissingTenPctForAdrenaline:
+  // [R64-1] Mirror src/sim/cardsExpansion.ts:8363-8386 computeEffectiveMissingTenPctForAdrenaline:
   // when #03 survival-redline-adrenaline pairs with an expansion barrier engine (#49/#50/#59) and
   // ventBarrierHp > 0, count active barrier toward effective vitality (effectiveHp = min(maxHp, hp + ventBarrierHp)).
   function computeAdrenalineMissingHpRatio(
@@ -3188,6 +3190,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     const turret = snapshot.turret;
     if (!turret || !(turret.maxHeat > 0)) {
       controller.lastLiveVentBarrierHp = -1;
+      controller.hadBreachfangP3LungePrevTick = false;
       return { action: 'none', holdFire: false, safeCeiling: 0.89 };
     }
 
@@ -3211,6 +3214,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     let heatFlareTelegraphTicksLeft: number | null = null;
     let hasActiveHeavyHeatFlareBoss = false;
     let hasBossInterruptTelegraph = false;
+    let hasBreachfangP3LungeHeat = false;
     let hasUrgentCloseSpecial = false;
     let hasCasingBypassTarget = false;
     let imminentHexerCount = 0;
@@ -3335,6 +3339,20 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
         ) {
           hasBossInterruptTelegraph = true;
         }
+        // [R66-1] Tide 15 Breachfang P3 lunge_surge (src/data/tidebringers.ts:313-321,
+        // src/sim/tidebringer.ts:2415-2426) unconditionally fires applyTurretHeatFlare(state, 5, events)
+        // on launch if the 7% HP chargeInterrupt fails (zero cease-fire counterplay).
+        if (
+          a.isBoss &&
+          a.hp > 0 &&
+          !a.invulnerable &&
+          a.formIndex === 3 &&
+          (a.kind === 'tidebringer-breachfang' ||
+            (typeof a.name === 'string' && a.name.indexOf('蚀壁') >= 0)) &&
+          a.telegraphKind === 'lunge_surge'
+        ) {
+          hasBreachfangP3LungeHeat = true;
+        }
         // [R31-1 / R41-A2 / R46-4 / R47-B3] Account for non-telegraphed heat-on-hit ashers:
         // #8 scorch-hexer (+9 at stopY=415) only when near stop/cast range (simY>=400, capped to 2 simultaneous casts
         // with parked casting hexers at simY>=412 prioritized regardless of snapshot array order), and #10 flare-skitter
@@ -3433,6 +3451,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       controller.lastThrottleTick = -1000;
       controller.lastHoldFire = false;
       controller.heatFlareStartTick = -1000;
+      controller.hadBreachfangP3LungePrevTick = false;
       controller.prevNearScorchWakeIds = [];
       controller.prevNearScorchWakeYs = [];
       controller.slagBleedCoolCycleActive = false;
@@ -3467,6 +3486,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     const prevHoldFire = controller.lastHoldFire;
     const prevObservedTier = controller.lastObservedTier;
     const prevHadHeatFlare = controller.hadHeatFlarePrevTick;
+    const prevHadBreachfangP3Lunge = controller.hadBreachfangP3LungePrevTick;
     const prevSeenTick = controller.lastSeenTick;
     const isHitstopNow = Number.isFinite(snapshot.hitstopMs) && snapshot.hitstopMs > 0;
     const tickDelta =
@@ -3889,13 +3909,15 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       hasConfirmedBarrelShot &&
       maxNonBossSimY < 640 &&
       heatFlareRemTicks > ventCeaseFireWindow;
-    const bossFlareMargin = hasHeatFlareTelegraph
-      ? guaranteedEarlyFlareVent
-        ? 0
-        : hasHeavyHeatFlareTelegraph
-          ? 0.18
-          : 0.1
-      : preFlareReserve;
+    const breachfangLungeHeatMargin = hasBreachfangP3LungeHeat ? 5 / maxHeatSafe + 0.015 : 0;
+    const bossFlareMargin =
+      (hasHeatFlareTelegraph
+        ? guaranteedEarlyFlareVent
+          ? 0
+          : hasHeavyHeatFlareTelegraph
+            ? 0.18
+            : 0.1
+        : preFlareReserve) + breachfangLungeHeatMargin;
     const asherHeatThreat = imminentAsherThreat + approachingAsherThreat;
     const imminentAsherMargin =
       imminentAsherThreat > 0 ? Math.min(0.3, imminentAsherThreat + 0.025) : 0;
@@ -3968,10 +3990,15 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       false,
       preShotVentBarrierForAdrenaline,
     );
-    // [R40-3 / R49-11] heat_flare only adds external turret heat (+8/+16) on the exact trigger tick when the
-    // telegraph ends (src/sim/tidebringer.ts:996-1020); keep barrel-shot detection active during the 54t windup.
-    // Prefer exact turret.shotsFired delta when exposed, else use tickDelta-compensated heat-gain heuristic.
+    // [R40-3 / R49-11 / R66-1] heat_flare (+8/+16) and Breachfang P3 lunge_surge (+5) only add external
+    // turret heat on the exact trigger tick when the telegraph ends (src/sim/tidebringer.ts:2264-2280, 2415-2426);
+    // keep barrel-shot detection active during windup. Prefer exact turret.shotsFired delta when exposed, else
+    // use tickDelta-compensated heat-gain heuristic.
     const heatFlareTriggeredThisTick = prevHadHeatFlare && !hasHeatFlareTelegraph;
+    const breachfangLungeHeatTriggeredThisTick =
+      prevHadBreachfangP3Lunge && !hasBreachfangP3LungeHeat;
+    const externalBossHeatTriggeredThisTick =
+      heatFlareTriggeredThisTick || breachfangLungeHeatTriggeredThisTick;
     const rawShotsFired =
       typeof turret.shotsFired === 'number' &&
       Number.isFinite(turret.shotsFired) &&
@@ -4083,7 +4110,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       const heuristicDetected =
         prevHeatRatio >= 0 &&
         (!prevHoldFire || canDetectRisingHoldShot) &&
-        !heatFlareTriggeredThisTick &&
+        !externalBossHeatTriggeredThisTick &&
         ((currentTier <= prevObservedTier &&
           adjustedHeatDelta >= minBarrelDelta &&
           adjustedHeatDelta <= maxBarrelDelta &&
@@ -4187,6 +4214,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     controller.lastHeatRatio = heatRatio;
     controller.lastObservedTier = currentTier;
     controller.hadHeatFlarePrevTick = hasHeatFlareTelegraph;
+    controller.hadBreachfangP3LungePrevTick = hasBreachfangP3LungeHeat;
     controller.prevNearScorchWakeIds = nextNearScorchWakeIds;
     controller.prevNearScorchWakeYs = nextNearScorchWakeYs;
     controller.lastLiveVentBarrierHp = liveVentBarrierHp !== null ? liveVentBarrierHp : -1;
@@ -4241,8 +4269,10 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       true,
       effectiveVentBarrierForAdrenaline,
     );
-    const hasColdBoreActive =
-      hasCard(appliedCardIds, 'chassis-cold-bore-chamber') && ashencrownForm !== 3;
+    // [#304 Core Slice J] #07 chassis-cold-bore-chamber cold shots (shotHeatPct <= coldThreshold)
+    // also qualify for Ashencrown P3 Law 3 (+50%, src/sim/engine.ts:6889-6914 -> 1.49 * 1.50 = 2.235x + 35% shred
+    // vs Redline 1.45 * 1.50 * 0.73 = 1.58775x), so preserve cold-bore discipline in P3 too.
+    const hasColdBoreActive = hasCard(appliedCardIds, 'chassis-cold-bore-chamber');
     const coldBoreColdRatio = COLD_BORE_COLD_THRESHOLD / 100;
     const coldBoreHotRatio = COLD_BORE_HOT_THRESHOLD / 100;
     const coldBoreTarget = coldBoreColdRatio - 0.006;
@@ -4793,7 +4823,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
     const imminentExternalHeat =
       (hasHeatFlareTelegraph && !guaranteedEarlyFlareVent
         ? (hasHeavyHeatFlareTelegraph ? 16 : 8) / maxHeatSafe
-        : 0) + imminentAsherThreat;
+        : 0) +
+      (hasBreachfangP3LungeHeat ? 5 / maxHeatSafe : 0) +
+      imminentAsherThreat;
 
     // [R47-B4 / R48-A2 / R52-7 / R51-A R2 BLK-4] Human-plausible throttle dwell (hoisted above #16 purge vent
     // so every throttle shift path enforces the >=4t opposite-direction motor floor): >= 12 ticks (200ms) for
@@ -5133,12 +5165,14 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       ticksSinceShot < safeMidReloadWindow &&
       (!hasHeatFlareTelegraph || guaranteedEarlyFlareVent) &&
       !prevHadHeatFlare &&
+      !prevHadBreachfangP3Lunge &&
       effectiveImminentFloor === 0 &&
       heatRatio + flareMargin < overheatLimit - 0.02;
 
-    // [R28-D1.1 / R31-2 / R35-6 / R36-5 / R37-4 / R39-3 / R46-5 / R51-2 / R52-11 / Commit 5M] Cold-bore-chamber (<=28% heat = 1.49x dmg
-    // + 35% shred, >48% heat = 0.73x, 0.92x passiveCool). Bypass during Ashencrown P3 Law 3 (+50% on 9a33893:
-    // Redline 1.45*1.50*0.73 = 1.58775x > 1.49x per shot plus unthrottled fire rate).
+    // [R28-D1.1 / R31-2 / R35-6 / R36-5 / R37-4 / R39-3 / R46-5 / R51-2 / R52-11 / Commit 5M / #304]
+    // Cold-bore-chamber (<=28% heat = 1.49x dmg + 35% shred, >48% heat = 0.73x, 0.92x passiveCool).
+    // Keep active during Ashencrown P3 Law 3 (#304 Core Slice J: cold shots <=coldThreshold qualify
+    // for Law 3 +50% -> 1.49 * 1.50 = 2.235x + 35% shred, strictly beating Redline 1.58775x).
     if (hasColdBoreActive) {
       const coldTarget = coldBoreTarget;
       const coldBoreT1DownThreshold = Math.min(
@@ -5405,6 +5439,7 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstants): BotPol
       tick >= controller.quenchCooldownUntilTick &&
       (hasRedlineGov || !hasEnemyInQuenchCone) &&
       !hasHeatFlareTelegraph &&
+      !(hasBreachfangP3LungeHeat && heatRatio + imminentExternalHeat >= overheatLimit - 0.025) &&
       asherHeatMargin === 0;
 
     const rescaledT2RemReloadTicks = Math.ceil(

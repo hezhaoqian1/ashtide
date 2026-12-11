@@ -3432,10 +3432,27 @@ describe('Batch 3B expansion cards (#25, #32, #45, #46, #53)', () => {
   });
 
   it('[Q10M] covers #17 dynamic maxHealPerTide copy, #59 maxHullRepairPerTide=6 + 9 conflicts, #25 回膛后 oneLiner, and zero conflict-copy omissions', () => {
-    // 1. [R44-4b] #17 armor_break_salvage_surge dynamic oneLiner (<= 28) & detailSummary (<= 165)
+    // 1. [R44-4b / Commit 6B] #17 armor_break_salvage_surge dynamic oneLiner (<= 28) & detailSummary (<= 165)
     const base17 = CARD_BY_ID['tide-armor-salvage-bounty']!;
-    const uncappedOneLiner = buildBaseCardOneLiner(base17);
-    const uncappedDetail = buildBaseCardDetailSummary(base17);
+    const liveOneLiner = buildBaseCardOneLiner(base17);
+    const liveDetail = buildBaseCardDetailSummary(base17);
+    expect(liveOneLiner.length).toBeLessThanOrEqual(28);
+    expect(liveOneLiner).toContain('(限12)');
+    expect(liveDetail.length).toBeLessThanOrEqual(165);
+    expect(liveDetail).toContain('单潮上限 12');
+    expect(liveDetail).toContain('破壳穿芯弹');
+
+    const uncapped17 = {
+      ...base17,
+      ruleHook: {
+        ...base17.ruleHook,
+        effects: base17.ruleHook.effects.map((e) =>
+          e.kind === 'armor_break_salvage_surge' ? { ...e, maxHealPerTide: undefined } : e,
+        ),
+      },
+    };
+    const uncappedOneLiner = buildBaseCardOneLiner(uncapped17);
+    const uncappedDetail = buildBaseCardDetailSummary(uncapped17);
     expect(uncappedOneLiner.length).toBeLessThanOrEqual(28);
     expect(uncappedOneLiner).toContain('耐久');
     expect(uncappedOneLiner).not.toContain('(限');

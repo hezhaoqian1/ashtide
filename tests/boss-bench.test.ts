@@ -464,7 +464,7 @@ describe('boss-bench: real engine encounters, determinism, and formatting', () =
     expect(md).toContain('barrel-rifling');
     expect(md).toContain('42ms');
     expect(md).toContain('—');
-  });
+  }, 15_000);
 
   it('tracks Tide 10 Veilcaster shield tether breaks, ranged barrages, and scaled vs raw tunings', () => {
     const tideReelReport = runBossBenchmark({

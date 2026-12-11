@@ -843,14 +843,46 @@ function setActiveBossWarning(s: SceneInternals, slideOffsetY: number): void {
   warn.tideNumber = 20;
 }
 
+function sameRecordedOp(a: RecordedOp, b: RecordedOp): boolean {
+  return (
+    a.kind === b.kind &&
+    a.color === b.color &&
+    a.alpha === b.alpha &&
+    a.minX === b.minX &&
+    a.maxX === b.maxX &&
+    a.minY === b.minY &&
+    a.maxY === b.maxY
+  );
+}
+
 function captureGhostReticleOps(s: SceneInternals): readonly RecordedOp[] {
   s.lastReticleValid = false;
   s.renderHud();
-  const baseCount = s.hudGfx.ops.length;
+  const baseOps = s.hudGfx.ops.slice();
 
   s.lastReticleValid = true;
   s.renderHud();
-  return s.hudGfx.ops.slice(baseCount);
+  const fullOps = s.hudGfx.ops;
+
+  let prefixLen = 0;
+  const maxPrefix = Math.min(baseOps.length, fullOps.length);
+  while (prefixLen < maxPrefix && sameRecordedOp(baseOps[prefixLen]!, fullOps[prefixLen]!)) {
+    prefixLen += 1;
+  }
+
+  let suffixLen = 0;
+  const maxSuffix = Math.min(baseOps.length - prefixLen, fullOps.length - prefixLen);
+  while (
+    suffixLen < maxSuffix &&
+    sameRecordedOp(
+      baseOps[baseOps.length - 1 - suffixLen]!,
+      fullOps[fullOps.length - 1 - suffixLen]!,
+    )
+  ) {
+    suffixLen += 1;
+  }
+
+  return fullOps.slice(prefixLen, fullOps.length - suffixLen);
 }
 
 afterEach(() => {

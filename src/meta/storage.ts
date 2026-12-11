@@ -2726,6 +2726,7 @@ export interface MetaLoadWithRawResult {
   readonly loadResult: MetaLoadResult;
   readonly primaryRaw: string | null;
   readonly backupRaw: string | null;
+  readonly primaryReadFailed?: boolean;
 }
 
 export function loadMetaSaveWithRaw(
@@ -2748,6 +2749,7 @@ export function loadMetaSaveWithRaw(
       },
       primaryRaw: null,
       backupRaw: null,
+      primaryReadFailed: true,
     };
   }
 
@@ -2815,6 +2817,7 @@ export function loadMetaSaveWithRaw(
             },
       primaryRaw: null,
       backupRaw: null,
+      ...(!primaryRead.ok ? { primaryReadFailed: true } : {}),
     };
   }
 
@@ -3155,6 +3158,7 @@ export function loadMetaSaveWithRaw(
         },
         primaryRaw: nextPrimaryRaw,
         backupRaw: nextBackupRaw,
+        ...(!primaryRead.ok ? { primaryReadFailed: true } : {}),
       };
     }
     if (
@@ -3219,6 +3223,7 @@ export function loadMetaSaveWithRaw(
           },
           primaryRaw: nextPrimaryRaw,
           backupRaw: nextBackupRaw,
+          ...(!primaryRead.ok ? { primaryReadFailed: true } : {}),
         };
       }
     }
@@ -3244,6 +3249,7 @@ export function loadMetaSaveWithRaw(
     },
     primaryRaw: nextPrimaryRaw,
     backupRaw: nextBackupRaw,
+    ...(!primaryRead.ok ? { primaryReadFailed: true } : {}),
   };
 }
 

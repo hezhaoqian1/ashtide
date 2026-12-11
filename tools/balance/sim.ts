@@ -3744,7 +3744,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
     const triggerArmorBreakSalvageSim = (source: ActiveEnemy, depth: number): void => {
       telemetry.armorSalvagePulses += 1;
       if (mods.salvageHullHealOnBreak > 0 && hp > 0) {
-        // [Commit 6B / #288 Core Slice H] Mirror src/sim/engine.ts:3474-3494 realized per-tide heal budget (0 consumed at full HP)
+        // [Commit 6B / #288 Core Slice H] Mirror src/sim/engine.ts:3465-3484 realized per-tide heal budget (0 consumed at full HP)
         const maxPerTide = mods.salvageHullHealMaxPerTide;
         const allowedHeal =
           maxPerTide > 0
@@ -5365,17 +5365,11 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
             activeTidebringer !== undefined &&
             activeTidebringer.alive &&
             isWithinTurretRange(activeTidebringer, turret.stats.range);
-          // Under Ashencrown P3 Law 3 (+50% hot bonus), Redline (1.45*1.50*0.73 = 1.588x) beats cold-bore neutral;
-          // otherwise stay in cold-bore cycling (<25% snaps + Tier-0 cooling-while-firing, never entering >52% 0.73x penalty;
-          // if manual_vent_barrier is also owned, coldOnlyMode's needsBarrierClimb handles the single-tide barrier arm cleanly).
-          const law3RedlineOverride =
-            activeTidebringer !== undefined &&
-            activeTidebringer.alive &&
-            activeTidebringer.tidebringer?.phases[activeTidebringer.tbPhaseIdx]?.ruleOverride
-              ?.kind === 'redline_brinkmanship';
+          // [Commit 6C / #304 Core Slice J] Under Ashencrown P3 Law 3 (+50% bonus), #07 cold-bore window (<= coldThreshold)
+          // now qualifies directly for Law 3 (1.49 * 1.50 = 2.235x + 35% shred, strictly beating Redline 1.45*1.50*0.73 = 1.588x),
+          // so stay in cold-bore cycling instead of abandoning to Redline.
           const coldOnlyMode =
             mods.hasColdBore &&
-            !law3RedlineOverride &&
             !(profile === 'ace' && mods.hasMissingHpOverdrive && missingRatio > 0.25);
           // Tier 3 (1.9x heat / 1.55x FR = 0.816 DPS/heat) is reserved by ace for shockwaves and cold-start urgency (<45-50% heat)
           // Never fire Tier 3 inside 70%-90% Redline (bleeds heat >90% and loses +45% Redline damage!)
@@ -5932,11 +5926,18 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
               REDLINE_MAX_RATIO,
             );
             const redlineDamageMult = inRedline ? 1 + REDLINE_DAMAGE_BONUS : 1;
+            const shotHeatPctForColdBore = mods.hasColdBore ? toHeatPct(heat) : 0;
+            // [Commit 6C / #304 Core Slice J] Mirror src/sim/engine.ts:6889-6914:
+            // #07 cold-bore window (<= coldThreshold + 1e-6) also qualifies for T20 P3 redline_brinkmanship (+50%).
+            const inColdBoreWindow =
+              mods.hasColdBore &&
+              mods.coldBoreColdThreshold > 0 &&
+              shotHeatPctForColdBore <= mods.coldBoreColdThreshold + 1e-6;
             const lawHotDamageMult =
               shotLawHotDamageBonus > 0 &&
               overheatLockTimer <= 0 &&
               effectiveHeatMax > 0 &&
-              heat / effectiveHeatMax >= shotLawRedlineThresholdRatio - 1e-9
+              (inColdBoreWindow || heat / effectiveHeatMax >= shotLawRedlineThresholdRatio - 1e-9)
                 ? 1 + shotLawHotDamageBonus
                 : 1;
             const baseShotDamageMult =
@@ -5953,13 +5954,12 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
 
             let coldBoreShotMult = 1;
             if (mods.hasColdBore) {
-              const shotHeatPct = toHeatPct(heat);
-              if (shotHeatPct <= mods.coldBoreColdThreshold + 1e-6) {
+              if (inColdBoreWindow) {
                 coldBoreShotMult = mods.coldBoreColdDamageMult;
                 shotDamageMult *= coldBoreShotMult;
                 shotArmorShred = Math.min(1, shotArmorShred + mods.coldBoreColdArmorShredBonus);
                 telemetry.coldBoreShots += 1;
-              } else if (shotHeatPct > mods.coldBoreHotThreshold + 1e-6) {
+              } else if (shotHeatPctForColdBore > mods.coldBoreHotThreshold + 1e-6) {
                 coldBoreShotMult = mods.coldBoreHotDamageMult;
                 shotDamageMult *= coldBoreShotMult;
               }

@@ -19673,4 +19673,85 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       win.navigator = prevNavigator;
     }
   });
+
+  it('81. [Wave-32I] Mid-run Showcase [Enter] unlocks affordable locked turret in-place while preserving active SimState, keeping [Space] and unlocked-turret [Enter] blocked', () => {
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      ash: 100,
+      totalAshEarned: 100,
+      unlockedTurretIds: ['ashrain'],
+      selectedTurretId: 'ashrain',
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    try {
+      // Establish active mid-run progress (kills >= 1 -> isActiveMidRunProgress() === true)
+      s.sim.phase = 'combat';
+      s.sim.tide = 2;
+      s.sim.kills = 8;
+      const midRunSim = s.sim;
+
+      // Open Armory mid-run and enter Showcase preview on locked affordable ridgebreaker (cost 80 <= 100 Ash)
+      s.keysByCode.get(72)?.emit('down', {}, { repeat: false }); // [H]
+      expect(s.armoryOpen).toBe(true);
+      expect(s.armoryInputLockMs).toBe(0);
+      leftClick(
+        s,
+        ARMORY_PREVIEW_BTN.x + ARMORY_PREVIEW_BTN.w * 0.5,
+        ARMORY_PREVIEW_BTN.y + ARMORY_PREVIEW_BTN.h * 0.5,
+      ); // opens preview Showcase on ashrain
+      leftClick(
+        s,
+        SHOWCASE_NEXT_BTN.x + SHOWCASE_NEXT_BTN.w * 0.5,
+        SHOWCASE_NEXT_BTN.y + SHOWCASE_NEXT_BTN.h * 0.5,
+      ); // steps preview Showcase to locked affordable ridgebreaker
+      scene.update(1000, 16.67);
+      expect(scene.getTurretShowcaseState().open).toBe(true);
+      expect(scene.getTurretShowcaseState().turretDef?.id).toBe('ridgebreaker');
+      expect(scene.getTurretShowcaseState().mode).toBe('preview');
+      expect(s.showcaseLaunchLabel.text).toBe('解锁并试射 (-80)');
+
+      // [Space] MUST stay blocked even on unlockable mid-run Showcase CTA
+      s.keysByCode.get(32)?.emit('down', {}, { repeat: false });
+      expect(scene.getMetaStore().getState().unlockedTurretIds).toEqual(['ashrain']);
+      expect(scene.getMetaStore().getState().ash).toBe(100);
+      expect(s.sim).toBe(midRunSim);
+      expect(s.armoryOpen).toBe(true);
+
+      // [Enter] unlocks ridgebreaker in-place without abandoning mid-run SimState!
+      s.keysByCode.get(13)?.emit('down', {}, { repeat: false });
+      scene.update(1050, 16.67);
+      expect(scene.getMetaStore().getState().unlockedTurretIds).toContain('ridgebreaker');
+      expect(scene.getMetaStore().getState().selectedTurretId).toBe('ridgebreaker');
+      expect(scene.getMetaStore().getState().ash).toBe(20);
+      expect(s.sim).toBe(midRunSim);
+      expect(s.armoryOpen).toBe(true);
+      expect(scene.getTurretShowcaseState().open).toBe(true);
+      expect(scene.getTurretShowcaseState().mode).toBe('unlock');
+      expect(scene.getTurretShowcaseState().turretDef?.id).toBe('ridgebreaker');
+      expect(s.armoryMidRunRestartArmed).toBe(false);
+
+      // Wait for unlock showcase entry lock (180ms) to expire; ridgebreaker is now unlocked ('launch' CTA)
+      advanceMs(scene, 220, 50);
+      expect(s.armoryInputLockMs).toBe(0);
+      expect(s.showcaseLaunchLabel.text).toBe('放弃重开');
+
+      // Pressing [Enter] on unlocked/launchable turret mid-run MUST remain blocked (neither arms nor abandons run!)
+      s.keysByCode.get(13)?.emit('down', {}, { repeat: false });
+      expect(s.sim).toBe(midRunSim);
+      expect(s.armoryOpen).toBe(true);
+      expect(scene.getTurretShowcaseState().open).toBe(true);
+      expect(s.armoryMidRunRestartArmed).toBe(false);
+
+      // Pressing [Space] also stays blocked
+      s.keysByCode.get(32)?.emit('down', {}, { repeat: false });
+      expect(s.sim).toBe(midRunSim);
+      expect(s.armoryOpen).toBe(true);
+      expect(s.armoryMidRunRestartArmed).toBe(false);
+    } finally {
+      s.events.emit('shutdown');
+    }
+  });
 });

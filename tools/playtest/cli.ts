@@ -112,9 +112,9 @@ export function formatCliUsage(): string {
     `  --warmup-frames=<int>          Unmeasured warmup frames (default: 0 normal, ${DEFAULT_STRESS_WARMUP_FRAMES} stress)`,
     '  --ticks-per-frame=<1..3>       Virtual ticks per rAF frame (default: 1)',
     '  --pace=<fast|uncapped|vsync>   Chrome rAF pacing (default: fast normal, uncapped stress)',
-    '  --viewport=<WxH>               Viewport dimensions (default: 1280x720)',
-    '  --dpr=<number>                 Device scale factor 0.5..4 (default: 1)',
-    '  --mobile[=<true|false>]        Enable CDP mobile viewport & touch emulation (default: false)',
+    '  --viewport=<WxH>               Viewport dimensions (default: 1280x720; 390x844 with --mobile)',
+    '  --dpr=<number>                 Device scale factor 0.5..4 (default: 1; 3 with --mobile)',
+    '  --mobile[=<true|false>]        Enable CDP mobile viewport & touch emulation (default: false; defaults viewport to 390x844 and dpr to 3)',
     '  --screenshot-dir=<dir>         Directory to save key-moment PNG screenshots',
     '  --out=<json-path>              Write structured JSON report to file',
     '  --verify-determinism           Run two isolated Chrome sessions & assert identical gameplay',
@@ -201,6 +201,8 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
   let viewportHeight = 720;
   let dpr = 1;
   let mobile = false;
+  let explicitViewport = false;
+  let explicitDpr = false;
   let screenshotDir: string | undefined;
   let outPath: string | undefined;
   let verifyDeterminism = false;
@@ -365,10 +367,12 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
         const vp = parseViewportArg(consumeValue().trim());
         viewportWidth = vp.width;
         viewportHeight = vp.height;
+        explicitViewport = true;
         break;
       }
       case '--dpr': {
         dpr = parseDprArg(consumeValue().trim());
+        explicitDpr = true;
         break;
       }
       case '--mobile': {
@@ -413,6 +417,16 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
     throw new Error(
       '--no-hitstop cannot be combined with --mode=normal (AshtideScene ignores ?nohitstop in normal mode)',
     );
+  }
+  // [R67-4] Apply standard mobile portrait viewport & DPR defaults when --mobile is active unless explicitly overridden
+  if (mobile) {
+    if (!explicitViewport) {
+      viewportWidth = 390;
+      viewportHeight = 844;
+    }
+    if (!explicitDpr) {
+      dpr = 3;
+    }
   }
 
   return {

@@ -24962,6 +24962,349 @@ describe('Salvage & partial-onboarding preservation (Wave-31P)', () => {
   });
 });
 
+describe('RecoverFromReadError future-backup symmetry (Wave-31Q)', () => {
+  it('[Wave-31Q] recovers cleanly when own boot-loaded future backup is already healed or primary corruption mutates during transient future.bak SecurityError without weakening conflict negative controls', () => {
+    const v3Base = migrateAndSanitizeMetaSave({
+      ash: 444,
+      totalAshEarned: 500,
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      selectedTurretId: 'ridgebreaker',
+      stats: { runsCompleted: 5, victories: 1, bestTide: 10, totalKills: 300 },
+    });
+    const v3PayloadA = {
+      ...v3Base,
+      schemaVersion: 3,
+      v3Relics: ['sun-prism'],
+    };
+    const v3EnvRaw = JSON.stringify({
+      v: 3,
+      checksum: computeMetaChecksum(v3PayloadA),
+      payload: v3PayloadA,
+    });
+    const v3PayloadB = {
+      ...v3Base,
+      schemaVersion: 3,
+      ash: 777,
+      totalAshEarned: 900,
+      v3Relics: ['sun-prism', 'void-lens'],
+    };
+    const v3EnvRawB = JSON.stringify({
+      v: 3,
+      checksum: computeMetaChecksum(v3PayloadB),
+      payload: v3PayloadB,
+    });
+    const v3UnenvRaw = JSON.stringify({
+      ...migrateAndSanitizeMetaSave({
+        ash: 555,
+        totalAshEarned: 555,
+        unlockedTurretIds: ['ashrain', 'mawbore'],
+        selectedTurretId: 'mawbore',
+      }),
+      schemaVersion: 3,
+      v3Relic: 'ember-core',
+    });
+    const v3UnenvRawB = JSON.stringify({
+      ...migrateAndSanitizeMetaSave({
+        ash: 666,
+        totalAshEarned: 666,
+        unlockedTurretIds: ['ashrain', 'mawbore'],
+        selectedTurretId: 'mawbore',
+      }),
+      schemaVersion: 3,
+      v3Relic: 'storm-core',
+    });
+
+    // 1. Case A (already healed by Tab B): boot from { primary: null | '{corrupt}' | v3UnenvRaw, backup: v3EnvRaw }
+    //    and { primary: null, backup: v3UnenvRaw } with transient future.bak SecurityError;
+    //    Tab B heals META_SAVE_KEY to the exact boot backup; lift SecurityError -> recovers cleanly (ok: true, 0 writes)
+    const caseAScenarios = [
+      { label: 'null+v3Env', initialPrimary: null, backupRaw: v3EnvRaw, expectedAsh: 444 },
+      { label: 'corrupt+v3Env', initialPrimary: '{corrupt-boot', backupRaw: v3EnvRaw, expectedAsh: 444 },
+      { label: 'v3Unenv+v3Env', initialPrimary: v3UnenvRaw, backupRaw: v3EnvRaw, expectedAsh: 444 },
+      { label: 'null+v3Unenv', initialPrimary: null, backupRaw: v3UnenvRaw, expectedAsh: 555 },
+    ] as const;
+
+    for (const scenario of caseAScenarios) {
+      const backing = createMemoryStorage(
+        scenario.initialPrimary === null
+          ? { [META_SAVE_BACKUP_KEY]: scenario.backupRaw }
+          : { [META_SAVE_KEY]: scenario.initialPrimary, [META_SAVE_BACKUP_KEY]: scenario.backupRaw },
+      );
+      let failFutureRead = true;
+      let writes = 0;
+      const store = new MetaProgressionStore({
+        getItem: (k) => {
+          if (failFutureRead && k === META_SAVE_FUTURE_BACKUP_KEY) {
+            throw new DOMException('Transient future.bak lock', 'SecurityError');
+          }
+          return backing.getItem(k);
+        },
+        setItem: (k, v) => {
+          writes += 1;
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      });
+
+      expect(store.getLoadStatus(), scenario.label).toBe('recovered_from_backup');
+      expect(store.getState().ash, scenario.label).toBe(scenario.expectedAsh);
+      expect(store.getLastSaveResult().ok, scenario.label).toBe(false);
+      expect(store.getLastSaveResult().primarySaved, scenario.label).toBe(false);
+      expect(store.getLastSaveResult().backupSaved, scenario.label).toBe(true);
+      expect(store.getLastSaveResult().error, scenario.label).toContain('SecurityError');
+      expect(writes, scenario.label).toBe(0);
+
+      // Tab B heals META_SAVE_KEY to the exact future save Tab A booted from
+      backing.setItem(META_SAVE_KEY, scenario.backupRaw);
+
+      let notifications = 0;
+      const unsub = store.subscribe(() => {
+        notifications += 1;
+      });
+      const rev0 = store.revision;
+      const parseSpy = vi.spyOn(JSON, 'parse');
+      try {
+        failFutureRead = false;
+        writes = 0;
+        expect(store.syncFromStorage(), scenario.label).toBe(false);
+        expect(writes, scenario.label).toBe(0);
+        expect(store.getLastSaveResult(), scenario.label).toEqual({ ok: true });
+        expect(store.revision, scenario.label).toBe(rev0 + 1);
+        expect(notifications, scenario.label).toBe(1);
+        expect(backing.getItem(META_SAVE_KEY), scenario.label).toBe(scenario.backupRaw);
+        expect(backing.getItem(META_SAVE_BACKUP_KEY), scenario.label).toBe(scenario.backupRaw);
+
+        // Already healed -> retryBackupMirror() is a 0-write no-op returning false
+        expect(store.retryBackupMirror(), scenario.label).toBe(false);
+        expect(writes, scenario.label).toBe(0);
+
+        // Next syncFromStorage() is strictly O(1) zero-parse
+        parseSpy.mockClear();
+        expect(store.syncFromStorage(), scenario.label).toBe(false);
+        expect(parseSpy, scenario.label).not.toHaveBeenCalled();
+        expect(writes, scenario.label).toBe(0);
+      } finally {
+        parseSpy.mockRestore();
+        unsub();
+      }
+
+      // Subsequent settleRun() persists cleanly and archives future save into future.bak
+      const settled = store.settleRun({ outcome: 'defeat', finalTide: 4, kills: 25 });
+      expect(store.getLastSaveResult(), scenario.label).toEqual({
+        ok: true,
+        primarySaved: true,
+        backupSaved: true,
+      });
+      expect(backing.getItem(META_SAVE_FUTURE_BACKUP_KEY), scenario.label).toBe(scenario.backupRaw);
+      expect(backing.getItem(META_SAVE_BACKUP_KEY), scenario.label).toBe(
+        backing.getItem(META_SAVE_KEY),
+      );
+      expect(loadMetaSave(backing, { readOnly: true }).data.ash, scenario.label).toBe(
+        scenario.expectedAsh + settled.totalAshEarned,
+      );
+    }
+
+    // 2. Case A with queued pendingMutations: boot { primary: null, backup: v3EnvRaw } with future.bak
+    //    SecurityError, queue settleRun(), Tab B heals META_SAVE_KEY = v3EnvRaw, lift SecurityError ->
+    //    syncFromStorage() flushes queued mutation cleanly and archives v3EnvRaw to future.bak
+    {
+      const backing = createMemoryStorage({ [META_SAVE_BACKUP_KEY]: v3EnvRaw });
+      let failFutureRead = true;
+      let writes = 0;
+      const store = new MetaProgressionStore({
+        getItem: (k) => {
+          if (failFutureRead && k === META_SAVE_FUTURE_BACKUP_KEY) {
+            throw new DOMException('Transient future.bak lock', 'SecurityError');
+          }
+          return backing.getItem(k);
+        },
+        setItem: (k, v) => {
+          writes += 1;
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      });
+
+      const settled = store.settleRun({ outcome: 'defeat', finalTide: 5, kills: 40 });
+      expect(writes).toBe(0);
+      expect(store.getLastSaveResult().ok).toBe(false);
+      expect(store.getLastSaveResult().error).toContain('SecurityError');
+
+      // Tab B heals primary to exact v3EnvRaw before SecurityError clears
+      backing.setItem(META_SAVE_KEY, v3EnvRaw);
+
+      let notifications = 0;
+      const unsub = store.subscribe(() => {
+        notifications += 1;
+      });
+      const rev0 = store.revision;
+      try {
+        failFutureRead = false;
+        expect(store.syncFromStorage()).toBe(false);
+        expect(store.getLastSaveResult()).toEqual({
+          ok: true,
+          primarySaved: true,
+          backupSaved: true,
+        });
+        expect(store.revision).toBe(rev0 + 1);
+        expect(notifications).toBe(1);
+        expect(backing.getItem(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v3EnvRaw);
+        expect(backing.getItem(META_SAVE_BACKUP_KEY)).toBe(backing.getItem(META_SAVE_KEY));
+        expect(loadMetaSave(backing, { readOnly: true }).data.ash).toBe(
+          444 + settled.totalAshEarned,
+        );
+        expect(store.retryBackupMirror()).toBe(false);
+      } finally {
+        unsub();
+      }
+    }
+
+    // 3. Case B (mutated corrupt primary: null -> '{corrupt-mutated}' and '{corrupt-1}' -> '{corrupt-2}',
+    //    plus un-enveloped .bak null -> '{corrupt-mutated}'): syncFromStorage() clears readError and arms
+    //    pendingFuturePrimaryRestoreRaw without future_version_conflict; retryBackupMirror() restores verbatim
+    const caseBScenarios = [
+      {
+        label: 'null->corrupt+v3Env',
+        initialPrimary: null,
+        mutatedPrimary: '{corrupt-mutated',
+        backupRaw: v3EnvRaw,
+      },
+      {
+        label: 'corrupt1->corrupt2+v3Env',
+        initialPrimary: '{corrupt-1',
+        mutatedPrimary: '{corrupt-2',
+        backupRaw: v3EnvRaw,
+      },
+      {
+        label: 'null->corrupt+v3Unenv',
+        initialPrimary: null,
+        mutatedPrimary: '{corrupt-unenv-mutated',
+        backupRaw: v3UnenvRaw,
+      },
+    ] as const;
+
+    for (const scenario of caseBScenarios) {
+      const backing = createMemoryStorage(
+        scenario.initialPrimary === null
+          ? { [META_SAVE_BACKUP_KEY]: scenario.backupRaw }
+          : { [META_SAVE_KEY]: scenario.initialPrimary, [META_SAVE_BACKUP_KEY]: scenario.backupRaw },
+      );
+      let failFutureRead = true;
+      let writes = 0;
+      const store = new MetaProgressionStore({
+        getItem: (k) => {
+          if (failFutureRead && k === META_SAVE_FUTURE_BACKUP_KEY) {
+            throw new DOMException('Transient future.bak lock', 'SecurityError');
+          }
+          return backing.getItem(k);
+        },
+        setItem: (k, v) => {
+          writes += 1;
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      });
+
+      backing.setItem(META_SAVE_KEY, scenario.mutatedPrimary);
+      failFutureRead = false;
+      writes = 0;
+      expect(store.syncFromStorage(), scenario.label).toBe(false);
+      expect(writes, scenario.label).toBe(0);
+      expect(store.getLastSaveResult().error ?? '', scenario.label).not.toContain(
+        'future_version_conflict',
+      );
+      expect(store.getLastSaveResult(), scenario.label).toEqual({
+        ok: false,
+        error: 'storage_write_failed',
+        primarySaved: false,
+        backupSaved: true,
+      });
+
+      expect(store.retryBackupMirror(), scenario.label).toBe(true);
+      expect(writes, scenario.label).toBe(1);
+      expect(backing.getItem(META_SAVE_KEY), scenario.label).toBe(scenario.backupRaw);
+      expect(backing.getItem(META_SAVE_BACKUP_KEY), scenario.label).toBe(scenario.backupRaw);
+      expect(store.getLastSaveResult(), scenario.label).toEqual({ ok: true });
+      expect(store.retryBackupMirror(), scenario.label).toBe(false);
+    }
+
+    // 4. Negative controls:
+    //    (4a) Different enveloped v3EnvRawB primary written while future.bak throws -> future_version_conflict
+    //    (4b) Newly-appeared un-enveloped v3UnenvRawB primary (when lastSyncedRaw === null) -> future_version_conflict
+    //    (4c) Boot primary itself threw SecurityError (even when primary matches .bak) -> future_version_conflict
+    const negativeExternalScenarios = [
+      { label: 'diff-v3EnvRawB', externalPrimary: v3EnvRawB },
+      { label: 'new-v3UnenvRawB', externalPrimary: v3UnenvRawB },
+    ] as const;
+
+    for (const scenario of negativeExternalScenarios) {
+      const backing = createMemoryStorage({ [META_SAVE_BACKUP_KEY]: v3EnvRaw });
+      let failFutureRead = true;
+      let writes = 0;
+      const store = new MetaProgressionStore({
+        getItem: (k) => {
+          if (failFutureRead && k === META_SAVE_FUTURE_BACKUP_KEY) {
+            throw new DOMException('Transient future.bak lock', 'SecurityError');
+          }
+          return backing.getItem(k);
+        },
+        setItem: (k, v) => {
+          writes += 1;
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      });
+
+      backing.setItem(META_SAVE_KEY, scenario.externalPrimary);
+      failFutureRead = false;
+      writes = 0;
+      expect(store.syncFromStorage(), scenario.label).toBe(false);
+      expect(writes, scenario.label).toBe(0);
+      expect(store.getLastSaveResult().ok, scenario.label).toBe(false);
+      expect(store.getLastSaveResult().error, scenario.label).toContain('future_version_conflict');
+      expect(store.retryBackupMirror(), scenario.label).toBe(false);
+      expect(writes, scenario.label).toBe(0);
+
+      store.settleRun({ outcome: 'defeat', finalTide: 4, kills: 25 });
+      expect(writes, scenario.label).toBe(0);
+      expect(store.getLastSaveResult().error, scenario.label).toContain('future_version_conflict');
+      expect(backing.getItem(META_SAVE_KEY), scenario.label).toBe(scenario.externalPrimary);
+      expect(backing.getItem(META_SAVE_BACKUP_KEY), scenario.label).toBe(v3EnvRaw);
+    }
+
+    for (const raw of [v3EnvRaw, v3UnenvRaw] as const) {
+      const backing = createMemoryStorage({
+        [META_SAVE_KEY]: raw,
+        [META_SAVE_BACKUP_KEY]: raw,
+      });
+      let failPrimaryRead = true;
+      let writes = 0;
+      const store = new MetaProgressionStore({
+        getItem: (k) => {
+          if (failPrimaryRead && k === META_SAVE_KEY) {
+            throw new DOMException('Primary read blocked', 'SecurityError');
+          }
+          return backing.getItem(k);
+        },
+        setItem: (k, v) => {
+          writes += 1;
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      });
+
+      failPrimaryRead = false;
+      writes = 0;
+      expect(store.syncFromStorage()).toBe(false);
+      expect(writes).toBe(0);
+      expect(store.getLastSaveResult().ok).toBe(false);
+      expect(store.getLastSaveResult().error).toContain('future_version_conflict');
+      expect(store.retryBackupMirror()).toBe(false);
+      expect(writes).toBe(0);
+    }
+  });
+});
+
 // Compile-time check that every MetaBonusId exists in META_BONUS_BY_ID
 const _bonusCoverageCheck: readonly MetaBonusId[] = [
   'hull_reinforce',

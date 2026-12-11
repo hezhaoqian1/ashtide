@@ -323,6 +323,10 @@ function isValidOwnStartTide(obj: unknown, key: string): boolean {
   );
 }
 
+function isValidUnlockedCount(value: unknown): boolean {
+  return value === null || isValidNonNegativeInt(value);
+}
+
 function isValidChromeFramePace(value: unknown): value is ChromeFramePace {
   return value === 'fast' || value === 'uncapped' || value === 'vsync';
 }
@@ -1508,15 +1512,16 @@ export function validateCoreSingleRunProvenance(
     }
   }
 
-  // [R52-4c / R60-8] Core perf stats & perfByTide validation (own-property reads)
+  // [R52-4c / R60-8 / R65-2] Core perf stats & perfByTide validation (own-property reads)
+  const allowZeroWallDuration = validPerfMeasuredFrames && rawPerfMeasuredFrames === 0;
   const ownWallDurationMs = readOwnField(p, 'wallDurationMs');
   const validWallDuration =
     typeof ownWallDurationMs === 'number' &&
     Number.isFinite(ownWallDurationMs) &&
-    ownWallDurationMs > 0;
+    (allowZeroWallDuration ? ownWallDurationMs >= 0 : ownWallDurationMs > 0);
   if (!validWallDuration) {
     issues.push(
-      `${label}: performance.wallDurationMs=${formatSafeValue(ownWallDurationMs)} (must be finite > 0)`,
+      `${label}: performance.wallDurationMs=${formatSafeValue(ownWallDurationMs)} (must be finite ${allowZeroWallDuration ? '>= 0' : '> 0'})`,
     );
   }
   const ownCombatWallDurationMs = readOwnField(p, 'combatWallDurationMs');
@@ -1549,7 +1554,8 @@ export function validateCoreSingleRunProvenance(
       `${label}: performance.effectiveFps=${formatSafeValue(ownEffectiveFps)} (must be finite ${requirePositiveEffectiveFps ? '> 0 when measuredFrames > 0' : '>= 0'})`,
     );
   } else if (validWallDuration && validPerfMeasuredFrames) {
-    const rawExpectedEffectiveFps = (rawPerfMeasuredFrames * 1000) / ownWallDurationMs;
+    const rawExpectedEffectiveFps =
+      ownWallDurationMs > 0 ? (rawPerfMeasuredFrames * 1000) / ownWallDurationMs : 0;
     const expectedEffectiveFps = Number.isFinite(rawExpectedEffectiveFps)
       ? roundMetric(rawExpectedEffectiveFps, 2)
       : Number.POSITIVE_INFINITY;
@@ -1776,6 +1782,12 @@ export function validateCoreSingleRunProvenance(
       );
     }
     const scanLen = Math.min(rawCombatLongTasks.length, maxCombatLongTasksCap);
+    const ownRequestedStartTide = readOwnField(g, 'requestedStartTide');
+    const rawEffectiveStartTide = ownStartTide ?? ownRequestedStartTide ?? null;
+    const validEffectiveStartTide =
+      typeof rawEffectiveStartTide === 'number' &&
+      Number.isSafeInteger(rawEffectiveStartTide) &&
+      rawEffectiveStartTide >= 2;
     let allEntriesValid = true;
     let maxEntryDurationMs = 0;
     for (let lti = 0; lti < scanLen; lti += 1) {
@@ -1822,12 +1834,6 @@ export function validateCoreSingleRunProvenance(
         );
         entryInvalid = true;
       }
-      const ownRequestedStartTide = readOwnField(g, 'requestedStartTide');
-      const rawEffectiveStartTide = ownStartTide ?? ownRequestedStartTide ?? null;
-      const validEffectiveStartTide =
-        typeof rawEffectiveStartTide === 'number' &&
-        Number.isSafeInteger(rawEffectiveStartTide) &&
-        rawEffectiveStartTide >= 2;
       const entryFrame = readOwnField(entry, 'frame');
       if (
         typeof entryFrame !== 'number' ||
@@ -2064,14 +2070,15 @@ export function validateCoreSingleRunProvenance(
   );
   issues.push(...simActiveFrameWorkIssues);
 
-  // [R55-4 / R60-7 / R60-8 / R63-6] Validate rafDtMs and combatRafDtMs while respecting legitimate real-browser
-  // interval drops (measured frame 1 baseline, mid-run screenshot pauses, and combat segment transitions),
+  // [R55-4 / R60-7 / R60-8 / R63-6 / R67-5] Validate rafDtMs and combatRafDtMs while respecting legitimate real-browser
+  // interval drops (measured frame 1 baseline, mid-run screenshot pauses, and combat segment transitions across up to 1000 endless tides),
   // plus combatRafDtMs ⊆ rafDtMs subset bounds, work/rAF-sum <= wallDurationMs bounds, and rAF-max vs work-min ordering.
+  const MAX_ENDLESS_TIDE_CAP = 1000;
   const rawPerfByTide: unknown = readOwnField(p, 'perfByTide');
   let activePerfTideCount = 0;
   if (isPlainObject(rawPerfByTide)) {
     const perfKeys = Object.keys(rawPerfByTide);
-    for (let i = 0; i < perfKeys.length && activePerfTideCount < 50; i += 1) {
+    for (let i = 0; i < perfKeys.length && activePerfTideCount < MAX_ENDLESS_TIDE_CAP; i += 1) {
       const tideKey = perfKeys[i]!;
       if (!/^[1-9]\d*$/.test(tideKey)) {
         continue;
@@ -2133,7 +2140,7 @@ export function validateCoreSingleRunProvenance(
   let activeTimelineTides = 0;
   const ownTideTimeline = readOwnField(g, 'tideTimeline');
   if (Array.isArray(ownTideTimeline)) {
-    const maxTimelineScan = Math.min(ownTideTimeline.length, 50);
+    const maxTimelineScan = Math.min(ownTideTimeline.length, MAX_ENDLESS_TIDE_CAP);
     for (let i = 0; i < maxTimelineScan; i += 1) {
       if (
         !Object.prototype.hasOwnProperty.call(ownTideTimeline, i) ||
@@ -2152,7 +2159,7 @@ export function validateCoreSingleRunProvenance(
   }
   const observedActiveTides = Math.max(activeTimelineTides, activePerfTideCount);
   const cappedFinalTide =
-    validFinalTide ? Math.min(ownFinalTide, 25) : null;
+    validFinalTide ? Math.min(ownFinalTide, MAX_ENDLESS_TIDE_CAP) : null;
   const maxTidesUpper =
     observedActiveTides > 0
       ? cappedFinalTide !== null
@@ -2161,7 +2168,7 @@ export function validateCoreSingleRunProvenance(
       : (cappedFinalTide ?? 1);
   const ownUpgradesPickedCount = readOwnField(g, 'upgradesPickedCount');
   const boundedUpgradeDrops = isValidNonNegativeInt(ownUpgradesPickedCount)
-    ? Math.min(ownUpgradesPickedCount, Math.max(1, maxTidesUpper) * 2, 40)
+    ? Math.min(ownUpgradesPickedCount, Math.max(1, maxTidesUpper) * 2, MAX_ENDLESS_TIDE_CAP * 2)
     : 0;
   const maxCombatRafDrops =
     ownMode === 'stress'
@@ -3389,6 +3396,13 @@ export function evaluateComparableMultiRunSpread(
     if (badAppliedUpgradesReason !== null) {
       issues.push(`run[${i}]: gameplay.appliedUpgrades ${badAppliedUpgradesReason}`);
     }
+    const hasOwnUnlockedCount = hasOwnField(rGameplay, 'unlockedCardCount');
+    const ownUnlockedCount = readOwnField(rGameplay, 'unlockedCardCount');
+    if (!hasOwnUnlockedCount || !isValidUnlockedCount(ownUnlockedCount)) {
+      issues.push(
+        `run[${i}]: gameplay.unlockedCardCount=${hasOwnUnlockedCount ? formatSafeValue(ownUnlockedCount) : '<missing>'} (must be null or finite non-negative integer)`,
+      );
+    }
 
     const cfw = readOwnField(rPerf, 'combatFrameWorkMs');
     const cfwOwnCount = readOwnField(cfw, 'count');
@@ -3621,11 +3635,18 @@ export function evaluateComparableMultiRunSpread(
         readOwnField(base.gameplay, 'startTide') ?? null,
         readOwnField(cur.gameplay, 'startTide') ?? null,
       );
-      checkField(
-        'gameplay.unlockedCardCount',
-        readOwnField(base.gameplay, 'unlockedCardCount') ?? null,
-        readOwnField(cur.gameplay, 'unlockedCardCount') ?? null,
-      );
+      const baseHasUnlockedCount = hasOwnField(base.gameplay, 'unlockedCardCount');
+      const curHasUnlockedCount = hasOwnField(cur.gameplay, 'unlockedCardCount');
+      const baseUnlockedCount = readOwnField(base.gameplay, 'unlockedCardCount');
+      const curUnlockedCount = readOwnField(cur.gameplay, 'unlockedCardCount');
+      if (
+        baseHasUnlockedCount &&
+        curHasUnlockedCount &&
+        isValidUnlockedCount(baseUnlockedCount) &&
+        isValidUnlockedCount(curUnlockedCount)
+      ) {
+        checkField('gameplay.unlockedCardCount', baseUnlockedCount, curUnlockedCount);
+      }
       checkField(
         'environment.gameTreeHash',
         readOwnField(base.environment, 'gameTreeHash'),
@@ -4596,6 +4617,7 @@ export function compareDeterminism(
   const g2Obj = g2 as unknown as Record<string, unknown>;
 
   const isFiniteNumber = (v: unknown): boolean => typeof v === 'number' && Number.isFinite(v);
+  const isPosFinite = (v: unknown): boolean => typeof v === 'number' && Number.isFinite(v) && v > 0;
   const isPositiveInt = (v: unknown): boolean => isValidNonNegativeInt(v) && v >= 1;
   const isUnitRatio = (v: unknown): boolean =>
     typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1;
@@ -4893,6 +4915,74 @@ export function compareDeterminism(
         field: check.field,
         run1: v1,
         run2: v2,
+      });
+    }
+  }
+
+  // [R67-4] Strict own-property & domain parity check on environment.viewport (blocks desktop vs --mobile / DPR mixups)
+  const leftHasViewport = hasOwnField(e1Obj, 'viewport');
+  const rightHasViewport = hasOwnField(e2Obj, 'viewport');
+  const rawVp1 = leftHasViewport ? readOwnField(e1Obj, 'viewport') : undefined;
+  const rawVp2 = rightHasViewport ? readOwnField(e2Obj, 'viewport') : undefined;
+  const vp1 = isPlainObject(rawVp1) ? rawVp1 : null;
+  const vp2 = isPlainObject(rawVp2) ? rawVp2 : null;
+  if (vp1 === null || vp2 === null) {
+    mismatches.push({
+      field: 'environment.viewport',
+      run1: vp1 !== null ? vp1 : leftHasViewport ? `<invalid:${formatSafeValue(rawVp1)}>` : '<missing>',
+      run2: vp2 !== null ? vp2 : rightHasViewport ? `<invalid:${formatSafeValue(rawVp2)}>` : '<missing>',
+    });
+  } else {
+    const viewportNumKeys = [
+      'width',
+      'height',
+      'dpr',
+      'backingWidth',
+      'backingHeight',
+      'textResolution',
+    ] as const;
+    for (let vi = 0; vi < viewportNumKeys.length; vi += 1) {
+      const key = viewportNumKeys[vi]!;
+      const field = `environment.viewport.${key}`;
+      const leftHasOwn = hasOwnField(vp1, key);
+      const rightHasOwn = hasOwnField(vp2, key);
+      if (!leftHasOwn || !rightHasOwn) {
+        mismatches.push({
+          field,
+          run1: leftHasOwn ? readOwnField(vp1, key) : '<missing>',
+          run2: rightHasOwn ? readOwnField(vp2, key) : '<missing>',
+        });
+        continue;
+      }
+      const v1 = readOwnField(vp1, key);
+      const v2 = readOwnField(vp2, key);
+      const v1Valid = isPosFinite(v1);
+      const v2Valid = isPosFinite(v2);
+      if (!v1Valid || !v2Valid) {
+        mismatches.push({
+          field,
+          run1: v1Valid ? v1 : `<invalid:${formatSafeValue(v1)}>`,
+          run2: v2Valid ? v2 : `<invalid:${formatSafeValue(v2)}>`,
+        });
+        continue;
+      }
+      if (v1 !== v2) {
+        mismatches.push({ field, run1: v1, run2: v2 });
+      }
+    }
+    const vp1Mobile = readOwnViewportMobile(vp1);
+    const vp2Mobile = readOwnViewportMobile(vp2);
+    if (!vp1Mobile.valid || !vp2Mobile.valid) {
+      mismatches.push({
+        field: 'environment.viewport.mobile',
+        run1: vp1Mobile.valid ? vp1Mobile.value : `<invalid:${formatSafeValue(vp1Mobile.raw)}>`,
+        run2: vp2Mobile.valid ? vp2Mobile.value : `<invalid:${formatSafeValue(vp2Mobile.raw)}>`,
+      });
+    } else if (vp1Mobile.value !== vp2Mobile.value) {
+      mismatches.push({
+        field: 'environment.viewport.mobile',
+        run1: vp1Mobile.value,
+        run2: vp2Mobile.value,
       });
     }
   }
@@ -5333,7 +5423,6 @@ export function evaluatePolicyPairGate(
   const tactHasUnlockedCount = hasOwnField(t, 'unlockedCardCount');
   const dumbUnlockedCount = readOwnField(d, 'unlockedCardCount');
   const tactUnlockedCount = readOwnField(t, 'unlockedCardCount');
-  const isValidUnlockedCount = (v: unknown): boolean => v === null || isValidNonNegativeInt(v);
   if (
     typeof dumbUnlockAllCards !== 'boolean' ||
     typeof tactUnlockAllCards !== 'boolean' ||
@@ -6010,7 +6099,7 @@ export function validatePlaytestDocHonesty(
   const throttleContextPattern =
     /(?:切档|换档|升档|降档|反弹|回弹|滞档|锁档|省热|急射|超频|(?<![0-9])[0-3]\s*档)/;
   const tideMentionPattern =
-    /(?:(?<![A-Za-z0-9_])T(20|1\d|[1-9])\s*([-–~～至]|→|->)\s*T?(20|1\d|[1-9])(?![A-Za-z0-9_=%])|第\s*(20|1\d|[1-9])\s*([-–~～至]|→|->)\s*(20|1\d|[1-9])\s*潮|(?<![A-Za-z0-9_])[Tt][Ii][Dd][Ee][\s-]*(20|1\d|[1-9])\s*([-–~～至]|→|->)\s*(?:[Tt][Ii][Dd][Ee][\s-]*|T)?(20|1\d|[1-9])(?![A-Za-z0-9_=%])|(?<![A-Za-z0-9_])(?<![A-Za-z0-9_]-)T(20|1\d|[1-9])(?![A-Za-z0-9_=%])|第\s*(20|1\d|[1-9])\s*潮|(?<![A-Za-z0-9_])[Tt][Ii][Dd][Ee][\s-]*(20|1\d|[1-9])(?![A-Za-z0-9_=%]))/g;
+    /(?:(?<![A-Za-z0-9_])T(1000|[1-9]\d{0,2})\s*([-–~～至]|→|->)\s*T?(1000|[1-9]\d{0,2})(?![A-Za-z0-9_=%])|第\s*(1000|[1-9]\d{0,2})\s*([-–~～至]|→|->)\s*(1000|[1-9]\d{0,2})\s*潮|(?<![A-Za-z0-9_])[Tt][Ii][Dd][Ee][\s-]*(1000|[1-9]\d{0,2})\s*([-–~～至]|→|->)\s*(?:[Tt][Ii][Dd][Ee][\s-]*|T)?(1000|[1-9]\d{0,2})(?![A-Za-z0-9_=%])|(?<![A-Za-z0-9_])(?<![A-Za-z0-9_]-)T(1000|[1-9]\d{0,2})(?![A-Za-z0-9_=%])|第\s*(1000|[1-9]\d{0,2})\s*潮|(?<![A-Za-z0-9_])[Tt][Ii][Dd][Ee][\s-]*(1000|[1-9]\d{0,2})(?![A-Za-z0-9_=%]))/g;
   const scopeUnits = splitHonestyScopeUnits(markdown);
   for (let ui = 0; ui < scopeUnits.length; ui += 1) {
     const unitForDebut = stripInlineMarkdownFormatting(
@@ -6053,7 +6142,7 @@ export function validatePlaytestDocHonesty(
         } else {
           tideNum = Number(single);
         }
-        if (Number.isInteger(tideNum) && tideNum >= 1 && tideNum <= 20) {
+        if (Number.isInteger(tideNum) && tideNum >= 1 && tideNum <= 1000) {
           const startIdx = tm.index ?? 0;
           tides.push({ idx: startIdx, end: startIdx + tm[0].length, tide: tideNum, raw: tm[0] });
         }

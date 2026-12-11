@@ -4128,7 +4128,7 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
       '[R12-AUD-4] NaN boss.radius during charge_interrupt must not poison valid finite boss.y',
     ).toBe(true);
 
-    // NaN boss.y must skip pushback & never invoke onPushback callback
+    // NaN boss.y self-heals to finite minBossY via getBossEngageY(asher) during pushback (main behavior)
     ciBoss.y = Number.NaN;
     ciBoss.radius = 40;
     ciBoss.telegraphKind = 'lunge_surge';
@@ -4140,7 +4140,8 @@ describe('Tide 20 Tidebringer #4: 终烬执潮者 (tidebringer-ashencrown)', () 
       pushbackCalls += 1;
     });
     expect(triggered2).toBe(true);
-    expect(pushbackCalls, '[R12-AUD-4] NaN boss.y must skip pushback callback').toBe(0);
+    expect(Number.isFinite(ciBoss.y), '[R12-AUD-4] NaN boss.y self-heals to finite minBossY').toBe(true);
+    expect(pushbackCalls).toBe(1);
 
     // Fallback (no phaseCi) with NaN chargeInterruptStaggerTicks must yield finite DEFAULT_INTERRUPT_STAGGER_TICKS
     ciBoss.tidebringerId = undefined;
