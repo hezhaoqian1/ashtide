@@ -1,6 +1,8 @@
 import {
+  KILN_RAM_PRE_ENRAGE_PULSE_HZ,
   SCORCH_HEXER_APPROACH_MIN_RATIO,
   SCORCH_HEXER_APPROACH_PULSE_HZ,
+  computeKilnRamPreEnrageRatio,
   computeScorchHexerApproachRatio,
 } from './ashlingVisuals';
 import { clamp, clamp01, sanitizeDtMs } from './config';
@@ -65,6 +67,24 @@ const SCORCH_HEXER_APPROACH_SCRATCH: MutableScorchHexerApproachScratch = {
   vy: undefined,
   stopRange: undefined,
   stunTicksLeft: undefined,
+};
+
+interface MutableKilnRamPreEnrageScratch {
+  kind: string;
+  shield: number;
+  maxShield: number;
+  hp: number | undefined;
+  maxHp: number | undefined;
+  enraged: boolean | undefined;
+}
+
+const KILN_RAM_PRE_ENRAGE_SCRATCH: MutableKilnRamPreEnrageScratch = {
+  kind: 'kiln-ram',
+  shield: 0,
+  maxShield: 0,
+  hp: undefined,
+  maxHp: undefined,
+  enraged: undefined,
 };
 
 const DAMAGE_TIER_PASS_ORDER: readonly DamageNumberItem['tier'][] = ['armored', 'normal', 'crit'];
@@ -2118,6 +2138,16 @@ function drawExpansionSpeciesDetails(
 
   if (species === 'kiln-ram') {
     const isEnraged = enemy.enraged === true;
+    let preEnrage = 0;
+    if (!isEnraged) {
+      KILN_RAM_PRE_ENRAGE_SCRATCH.kind = 'kiln-ram';
+      KILN_RAM_PRE_ENRAGE_SCRATCH.shield = enemy.shield;
+      KILN_RAM_PRE_ENRAGE_SCRATCH.maxShield = enemy.maxShield;
+      KILN_RAM_PRE_ENRAGE_SCRATCH.hp = enemy.hp;
+      KILN_RAM_PRE_ENRAGE_SCRATCH.maxHp = enemy.maxHp;
+      KILN_RAM_PRE_ENRAGE_SCRATCH.enraged = false;
+      preEnrage = computeKilnRamPreEnrageRatio(KILN_RAM_PRE_ENRAGE_SCRATCH);
+    }
     const hasBastionShield = Number.isFinite(enemy.shield) && enemy.shield > 0;
 
     // Dark cast-iron blast-furnace chamber recess
@@ -2186,6 +2216,20 @@ function drawExpansionSpeciesDetails(
       ctx.fillStyle = colors.kilnEnraged;
       ctx.fillRect(-r * 0.85, -r * 0.52, r * 0.22, r * 0.18);
       ctx.fillRect(-r * 0.85, r * 0.34, r * 0.22, r * 0.18);
+    } else if (preEnrage > 0.01) {
+      // Pre-boil anticipation (50% < hp/maxHp <= 65%, !enraged): widening molten inner core on middle gX1 grate
+      const safeTimeSec = Number.isFinite(elapsedMs) ? elapsedMs * 0.001 : 0;
+      const prePulse01 =
+        safeFlash > 0 && !reducedMotion
+          ? 0.5 + 0.5 * Math.sin(safeTimeSec * TWO_PI * KILN_RAM_PRE_ENRAGE_PULSE_HZ)
+          : 0;
+      const preCoreHalfY =
+        grateHalfY * (0.36 + 0.22 * preEnrage) * (1 + 0.04 * prePulse01 * safeFlash);
+      const preCoreW = Math.max(2.0, grateW * (0.38 + 0.08 * preEnrage));
+      ctx.globalAlpha = clamp(0.88 + (0.06 + 0.04 * prePulse01) * safeFlash, 0.88, 0.98);
+      ctx.fillStyle = colors.kilnEnragedCore;
+      ctx.fillRect(gX1 - preCoreW * 0.5, -preCoreHalfY, preCoreW, preCoreHalfY * 2);
+      ctx.globalAlpha = brightAlpha;
     }
 
     if (hasBastionShield) {

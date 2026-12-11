@@ -1,3 +1,4 @@
+import { lerpHexRgbMonotonic } from './bossPresentation';
 import { clamp, clamp01 } from './config';
 import type { AccessibilitySettings } from './config';
 import type { HitstopKind } from './hitstop';
@@ -539,10 +540,10 @@ export function resolveThrottleRedlineState(
     zone = 'cool';
   }
 
-  const flashIntensity = clamp01(sanitizeFinite(accessibility.flashIntensity, 1));
-  const flashVisible = Boolean(accessibility.flashEnabled) && flashIntensity > 0;
-  const effFlash = flashVisible ? flashIntensity : 0;
   const reducedMotion = accessibility.reducedMotion === true;
+  const flashIntensity = clamp01(sanitizeFinite(accessibility.flashIntensity, 1));
+  const flashVisible = !reducedMotion && Boolean(accessibility.flashEnabled) && flashIntensity > 0;
+  const effFlash = flashVisible ? flashIntensity : 0;
   const timeSec = sanitizeFinite(input.visualTimeMs, 0) * 0.001;
 
   const barFillColor = resolveBarFillColor(zone);
@@ -550,7 +551,7 @@ export function resolveThrottleRedlineState(
   let redlineBracketColor: number;
   let redlineBracketAlpha: number;
   if (inRedlineZone) {
-    redlineBracketColor = lerpHexColor(
+    redlineBracketColor = lerpHexRgbMonotonic(
       BRACKET_COLOR_ACTIVE_STEADY,
       BRACKET_COLOR_ACTIVE_FLASH,
       effFlash,
@@ -565,7 +566,7 @@ export function resolveThrottleRedlineState(
   }
 
   const redlinePulse =
-    !reducedMotion && flashVisible && (inRedlineZone || inDangerZone || overheated)
+    flashVisible && (inRedlineZone || inDangerZone || overheated)
       ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * REDLINE_PULSE_HZ)
       : 0;
 
@@ -596,14 +597,11 @@ export function resolveThrottleRedlineState(
 
   let overdriveShimmerAlpha = 0;
   if (hasSimThrottle && tier === 3 && !overheated && flashVisible) {
-    const shimmerPulse = reducedMotion
-      ? 0
-      : 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * OVERDRIVE_SHIMMER_HZ);
+    const shimmerPulse = 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * OVERDRIVE_SHIMMER_HZ);
     overdriveShimmerAlpha = clamp(
-      (OVERDRIVE_SHIMMER_BASE_ALPHA + OVERDRIVE_SHIMMER_SWING_ALPHA * shimmerPulse) *
-        flashIntensity,
+      (OVERDRIVE_SHIMMER_BASE_ALPHA + OVERDRIVE_SHIMMER_SWING_ALPHA * shimmerPulse) * effFlash,
       0,
-      OVERDRIVE_SHIMMER_MAX_ALPHA * flashIntensity,
+      OVERDRIVE_SHIMMER_MAX_ALPHA * effFlash,
     );
   }
 
@@ -660,7 +658,7 @@ export function resolveThrottleRedlineState(
       : 0;
 
   const dangerUrgentPulse =
-    !reducedMotion && flashVisible && inDangerZone && !overheated
+    flashVisible && inDangerZone && !overheated
       ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * DANGER_URGENT_PULSE_HZ)
       : 0;
 
