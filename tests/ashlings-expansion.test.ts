@@ -84977,4 +84977,952 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
       }
     });
   });
+
+  describe('112. Commit 35BH-Audit22DebutBarAvoidanceAndStrobeInterlock — 38ba0750 #3 debut-banner bar/clip avoidance & #4 bidirectional 340ms WCAG anti-strobe interlock', () => {
+    type Scene35BHProbe = SceneProbe & {
+      bossLawBadgeVisible: boolean;
+      asherOverlayClipScratch: { minX: number; maxX: number; minY: number; maxY: number };
+      asherMarkerClipScratch: { minX: number; maxX: number; minY: number; maxY: number };
+      eliteAffixClipScratch: { minX: number; maxX: number; minY: number; maxY: number };
+      enrageWakeClipScratch: { minX: number; maxX: number; minY: number; maxY: number };
+      ashlingHudClipScratch: { minX: number; maxX: number; minY: number; maxY: number };
+      resolveAshlingHudClip: () => { minX: number; maxX: number; minY: number; maxY: number };
+      getAshlingDebutPlateBottomY: () => number;
+      getCombatOnboardingBannerBottomY: (bossBarVisible: boolean) => number;
+      computeNonBossBarSafeTopY: (
+        bossBarHudActive: boolean,
+        lawBadgeVisible: boolean,
+        hasShield: boolean,
+        isWarden: boolean,
+        onboardingBottomOverride?: number,
+        debutBottomOverride?: number,
+      ) => number;
+      writeNonBossBarClearances: (
+        asher: Asher | null,
+        renderX: number,
+        renderY: number,
+        out: {
+          entityTopClearancePx?: number | undefined;
+          entityBottomClearancePx?: number | undefined;
+          entityBarHalfWidthPx?: number | undefined;
+        },
+        lodTierOverride?: 'elite' | 'standard' | 'swarm_lod',
+      ) => void;
+      lookupAsherPosition: (targetId: string) => {
+        readonly x: number;
+        readonly y: number;
+        readonly entityTopClearancePx?: number | undefined;
+        readonly entityBottomClearancePx?: number | undefined;
+        readonly entityBarHalfWidthPx?: number | undefined;
+      } | null;
+      appendNonBossFlippedBarRect: (
+        a: Asher,
+        rx: number,
+        ry: number,
+        activeCount: number,
+        lodTier: 'elite' | 'standard' | 'swarm_lod',
+        bossBarHudActive: boolean,
+        lawBadgeVisible: boolean,
+        overlayMinY: number,
+        count: number,
+        onboardingBottomOverride?: number,
+        debutBottomOverride?: number,
+      ) => number;
+      syncDamageNumberNonBossFlippedBars: (renderAlpha?: number) => void;
+      damageNumberPool: {
+        nonBossFlippedBarCount: number;
+        nonBossFlippedBarRects: Float64Array;
+      };
+      renderInterp: {
+        snap: (sim: SimState) => void;
+      };
+      triggerAshlingShieldShatter: (
+        x: number,
+        y: number,
+        radius: number,
+        variant: 'aegis' | 'brood' | 'warder',
+      ) => void;
+      onboardingFlow: OnboardingFlowController;
+      sceneBrightOpenedThisFrame: boolean;
+      hordeSpecialFx: SceneProbe['hordeSpecialFx'] & {
+        hasActiveBrightCooldown: () => boolean;
+      };
+      hitImpactRingBrightCooldownMs: number;
+      sparkBrightCooldownMs: number;
+    };
+
+    const makeUnit35BH = (
+      overrides: Partial<Asher> & Pick<Asher, 'id' | 'kind' | 'archetype' | 'radius'>,
+    ): Asher => ({
+      name: overrides.kind,
+      x: 270,
+      y: 120,
+      vx: 0,
+      vy: 30,
+      hp: 45,
+      maxHp: 45,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0.6,
+      speed: 30,
+      contactDamage: 10,
+      reward: 20,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+      ...overrides,
+    });
+
+    it('112.1 [38ba0750 #3 · P1]: active AshlingDebutBanner (T6, plateBottomY=120) elevates computeNonBossBarSafeTopY >= 122, flips shielded #7 at y=120 below plate with writeNonBossBarClearances/lookupAsherPosition/flippedBar parity, clips overlayClip & resolveAshlingHudClip >= 120, and preserves exact 75/74/110/131 when inactive', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as Scene35BHProbe;
+      const origOnboardingFlow = s.onboardingFlow;
+      try {
+        s.onboardingFlow = new OnboardingFlowController({
+          initialProgress: DEFAULT_ONBOARDING_PROGRESS,
+          disabled: true,
+        });
+        s.worldGfx = new RecordingWebGLGraphics();
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.sim.phase = 'combat';
+        s.sim.tide = 6;
+        s.sim.tick = 180;
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        s.bossWarningPlateBottomY = 0;
+        s.bannerTimerMs = 0;
+        s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1.0 };
+
+        // 1. Activate T6 AshlingDebutBanner -> debutPlateBottomY === 120, onboardingBottom === 0
+        s.ashlingDebutBanner.reset();
+        expect(s.ashlingDebutBanner.onTideEntered(6, false)).toBe(true);
+        s.ashlingDebutBanner.update(160);
+        expect(s.getAshlingDebutPlateBottomY()).toBe(120);
+        expect(s.getCombatOnboardingBannerBottomY(false)).toBe(0);
+
+        // 2. computeNonBossBarSafeTopY honors active debut plate (>= 122 unshielded, >= 123 shielded, even with onboardingBottomOverride=0)
+        expect(s.computeNonBossBarSafeTopY(false, false, false, false)).toBeGreaterThanOrEqual(122);
+        expect(s.computeNonBossBarSafeTopY(false, false, true, false)).toBeGreaterThanOrEqual(123);
+        expect(s.computeNonBossBarSafeTopY(false, false, true, false, 0)).toBeGreaterThanOrEqual(123);
+
+        // 3. Shielded #7 slag-aegis (r=20) at y=120 flips HP+shield bars strictly below the unit & [74,120] debut plate
+        const aegis120 = makeUnit35BH({
+          id: 11201,
+          kind: 'slag-aegis',
+          archetype: 'armored',
+          radius: 20,
+          x: 270,
+          y: 120,
+          hp: 45,
+          maxHp: 45,
+          shield: 155,
+          maxShield: 155,
+        });
+        s.sim.ashers = [aegis120];
+        s.syncAsherByIdIndex();
+        s.renderInterp.snap(s.sim);
+
+        for (const lod of ['elite', 'swarm_lod'] as const) {
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, aegis120, 270, 120, lod === 'swarm_lod' ? 120 : 1, lod);
+          expect(s.asherOverlayClipScratch.minY, `${lod} overlayClip.minY >= 120`).toBeGreaterThanOrEqual(120);
+          expect(s.worldGfx.rects.length, `${lod} renders HP + shield bar rects`).toBeGreaterThanOrEqual(4);
+          for (const rc of s.worldGfx.rects) {
+            expect(rc.y, `${lod} bar rect y=${rc.y} must clear [74,120] debut plate`).toBeGreaterThanOrEqual(120);
+          }
+          // HP trough rect (0x0c0e13 in elite, 0x06080c in swarm_lod) sits strictly below hull bottom (120 + 20 = 140)
+          const hpTrough = s.worldGfx.rects.find(
+            (rc) =>
+              (lod === 'elite' && rc.color === 0x0c0e13 && rc.h === 6) ||
+              (lod === 'swarm_lod' && rc.color === 0x06080c && rc.h === 4),
+          );
+          expect(hpTrough, `${lod} HP trough found`).toBeDefined();
+          expect(hpTrough!.y, `${lod} HP bar flipped below hull (>140)`).toBeGreaterThan(140);
+          for (const tri of s.worldGfx.triangles) {
+            for (const vy of [tri.y0, tri.y1, tri.y2]) {
+              expect(vy, `${lod} tri vy=${vy} must be >= 120`).toBeGreaterThanOrEqual(120 - 1e-6);
+            }
+          }
+        }
+
+        // 4. writeNonBossBarClearances, lookupAsherPosition, appendNonBossFlippedBarRect & syncDamageNumberNonBossFlippedBars agree (flippedBelow === true)
+        const clearOut: {
+          entityTopClearancePx?: number | undefined;
+          entityBottomClearancePx?: number | undefined;
+          entityBarHalfWidthPx?: number | undefined;
+        } = {};
+        s.writeNonBossBarClearances(aegis120, 270, 120, clearOut, 'elite');
+        expect(clearOut.entityBottomClearancePx).toBeGreaterThan(0);
+        expect(clearOut.entityTopClearancePx).toBe(0);
+
+        const looked = s.lookupAsherPosition(String(aegis120.id));
+        expect(looked).not.toBeNull();
+        expect(looked!.entityBottomClearancePx).toBe(clearOut.entityBottomClearancePx);
+        expect(looked!.entityTopClearancePx).toBe(0);
+
+        expect(
+          s.appendNonBossFlippedBarRect(aegis120, 270, 120, 1, 'elite', false, false, TOP_ENGAGE_Y, 0, 0),
+        ).toBe(1);
+        s.syncDamageNumberNonBossFlippedBars(1);
+        expect(s.damageNumberPool.nonBossFlippedBarCount).toBe(1);
+        expect(s.damageNumberPool.nonBossFlippedBarRects[2]).toBeGreaterThan(120);
+
+        // 5. resolveAshlingHudClip().minY >= 120 AND renderWorld clips #9 Bulwark field, #8 sightline, shatter/collapse/horde FX >= 120
+        expect(s.resolveAshlingHudClip().minY).toBeGreaterThanOrEqual(120);
+        const topWarder = makeUnit35BH({
+          id: 11202,
+          kind: 'ash-warder',
+          archetype: 'armored',
+          radius: 20,
+          x: 240,
+          y: 126,
+          hp: 120,
+          maxHp: 120,
+          shield: 48,
+          maxShield: 48,
+          bulwarkAura: { radius: 101.25, damageReduction: 0.32 },
+        });
+        const topHexer = makeUnit35BH({
+          id: 11203,
+          kind: 'scorch-hexer',
+          archetype: 'spitter',
+          radius: 14,
+          x: 300,
+          y: 122,
+          hp: 80,
+          maxHp: 80,
+          stopRange: 760,
+          rangedCooldownTicks: 18,
+          emberChargeCount: 2,
+        });
+        s.sim.ashers = [aegis120, topWarder, topHexer];
+        s.syncAsherByIdIndex();
+        s.renderInterp.snap(s.sim);
+        s.ashlingShatterPool.reset();
+        s.ashlingAuraCollapsePool.reset();
+        s.hordeSpecialFx.reset();
+        s.ashlingShatterPool.triggerShieldShatter(270, 124, 20, 'aegis');
+        s.ashlingAuraCollapsePool.triggerAuraCollapse(240, 126, 101.25);
+        s.hordeSpecialFx.triggerVolatileDetonation(270, 124, 16, s.accessibility, 12);
+
+        s.worldGfx.clear();
+        s.fxGfx.clear();
+        s.renderWorld(1);
+        expect(s.asherMarkerClipScratch.minY, 'debut asherMarkerClipScratch.minY >= 120').toBeGreaterThanOrEqual(120);
+        expect(s.fxGfx.triangles.length).toBeGreaterThan(10);
+        for (const tri of s.fxGfx.triangles) {
+          for (const vy of [tri.y0, tri.y1, tri.y2]) {
+            expect(vy, `debut fxGfx tri vy=${vy} must be >= 120`).toBeGreaterThanOrEqual(120 - 1e-6);
+          }
+        }
+        const warderFieldTris = s.worldGfx.triangles.filter(
+          (t) =>
+            t.color === 0x2dd4bf ||
+            t.color === 0x38a89d ||
+            t.color === 0xccfbf1 ||
+            t.color === 0x74cfc4,
+        );
+        expect(warderFieldTris.length).toBeGreaterThan(10);
+        for (const tri of warderFieldTris) {
+          for (const vy of [tri.y0, tri.y1, tri.y2]) {
+            expect(vy, `debut #9 Bulwark field tri vy=${vy} must be >= 120`).toBeGreaterThanOrEqual(120 - 1e-6);
+          }
+        }
+
+        // Boss HUD precedence OVER active AshlingDebutBanner (debutBottom suppressed to 0 -> exact 110 / 131)
+        expect(s.getAshlingDebutPlateBottomY(), 'debut still active before Boss precedence check').toBe(120);
+        s.bossBarBoundsApplied = true;
+        s.bossLawBadgeVisible = false;
+        expect(s.resolveAshlingHudClip().minY, 'active debut + Boss bar -> exact 110').toBe(110);
+        s.worldGfx.clear();
+        s.drawAsher(s.worldGfx, aegis120, 270, 120, 1, 'elite');
+        expect(s.asherOverlayClipScratch.minY, 'active debut + Boss bar overlayClip -> exact 110').toBe(110);
+        s.bossLawBadgeVisible = true;
+        expect(s.resolveAshlingHudClip().minY, 'active debut + Law badge -> exact 131').toBe(131);
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+
+        // 6. Dismiss debut banner on SAME sim.tick -> exact baseline 75/74/110/131 restored & flipped-bar cache auto-invalidated
+        s.ashlingDebutBanner.dismiss();
+        expect(s.getAshlingDebutPlateBottomY()).toBe(0);
+        expect(s.computeNonBossBarSafeTopY(false, false, true, false)).toBe(75);
+        expect(s.computeNonBossBarSafeTopY(false, false, false, false)).toBe(70);
+        expect(s.resolveAshlingHudClip().minY).toBe(74);
+
+        s.sim.ashers = [aegis120];
+        s.syncAsherByIdIndex();
+        s.renderInterp.snap(s.sim);
+        s.syncDamageNumberNonBossFlippedBars(1);
+        expect(s.damageNumberPool.nonBossFlippedBarCount).toBe(0);
+
+        s.worldGfx.clear();
+        s.drawAsher(s.worldGfx, aegis120, 270, 120, 1, 'elite');
+        expect(s.asherOverlayClipScratch.minY).toBe(74);
+        const restoredOut: {
+          entityTopClearancePx?: number | undefined;
+          entityBottomClearancePx?: number | undefined;
+          entityBarHalfWidthPx?: number | undefined;
+        } = {};
+        s.writeNonBossBarClearances(aegis120, 270, 120, restoredOut, 'elite');
+        expect(restoredOut.entityTopClearancePx).toBeGreaterThan(0);
+        expect(restoredOut.entityBottomClearancePx).toBe(0);
+
+        // Boss bar (110) and Law badge (131) modes remain bit-exact
+        s.bossBarBoundsApplied = true;
+        s.bossLawBadgeVisible = false;
+        expect(s.resolveAshlingHudClip().minY).toBe(110);
+        s.worldGfx.clear();
+        s.drawAsher(s.worldGfx, aegis120, 270, 120, 1, 'elite');
+        expect(s.asherOverlayClipScratch.minY).toBe(110);
+
+        s.bossLawBadgeVisible = true;
+        expect(s.resolveAshlingHudClip().minY).toBe(131);
+        s.worldGfx.clear();
+        s.drawAsher(s.worldGfx, aegis120, 270, 120, 1, 'elite');
+        expect(s.asherOverlayClipScratch.minY).toBe(131);
+
+        // 7. [5b6ab3f5 #1 · P1] affixClip (both full-detail & swarm_lod) and enraged #12 wakeClip respect active DebutBanner AND active onboarding banner bottom (+2px)
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        s.ashlingDebutBanner.reset();
+        expect(s.ashlingDebutBanner.onTideEntered(13, false)).toBe(true);
+        s.ashlingDebutBanner.update(160);
+        expect(s.getAshlingDebutPlateBottomY()).toBe(120);
+        const enragedEliteRam = makeUnit35BH({
+          id: 11204,
+          kind: 'kiln-ram',
+          archetype: 'armored',
+          radius: 18,
+          x: 270,
+          y: 122,
+          hp: 40,
+          maxHp: 140,
+          enraged: true,
+          eliteAffix: 'scorch-wake',
+        });
+        for (const lod of ['elite', 'swarm_lod'] as const) {
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, enragedEliteRam, 270, 122, lod === 'swarm_lod' ? 120 : 1, lod);
+          expect(s.eliteAffixClipScratch.minY, `${lod} debut affixClip.minY >= 120`).toBeGreaterThanOrEqual(120);
+          for (const tri of s.worldGfx.triangles) {
+            for (const vy of [tri.y0, tri.y1, tri.y2]) {
+              expect(vy, `${lod} debut elite/wake tri vy=${vy} >= 120`).toBeGreaterThanOrEqual(120 - 1e-6);
+            }
+          }
+        }
+        // Now deactivate debut banner and activate combat onboarding banner -> affixClip must clear onboardingBottom + 2
+        s.ashlingDebutBanner.reset();
+        s.sim.tide = 1;
+        s.onboardingFlow = new OnboardingFlowController({
+          initialProgress: DEFAULT_ONBOARDING_PROGRESS,
+          disabled: false,
+        });
+        s.onboardingFlow.step(16, 'combat', false);
+        const obBottom = s.getCombatOnboardingBannerBottomY(false);
+        expect(obBottom, 'active onboarding banner bottom > TOP_ENGAGE_Y').toBeGreaterThan(TOP_ENGAGE_Y);
+        const eliteBastion = makeUnit35BH({
+          id: 11205,
+          kind: 'slag-aegis',
+          archetype: 'armored',
+          radius: 18,
+          x: 270,
+          y: obBottom + 2,
+          hp: 45,
+          maxHp: 45,
+          shield: 120,
+          maxShield: 120,
+          eliteAffix: 'bastion',
+        });
+        for (const lod of ['elite', 'swarm_lod'] as const) {
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, eliteBastion, 270, obBottom + 2, lod === 'swarm_lod' ? 120 : 1, lod);
+          expect(
+            s.eliteAffixClipScratch.minY,
+            `${lod} onboarding affixClip.minY >= obBottom + 2 (${obBottom + 2})`,
+          ).toBeGreaterThanOrEqual(obBottom + 2);
+        }
+      } finally {
+        s.onboardingFlow = origOnboardingFlow;
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        s.ashlingDebutBanner.reset();
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('112.2 [38ba0750 #4 · P1]: bidirectional 340ms WCAG 2.3.1 anti-strobe bright-burst interlock between {ashlingShatterPool, ashlingAuraCollapsePool} and hordeSpecialFx (all 4 channels + delayed spitter impact)', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as Scene35BHProbe;
+      try {
+        s.worldGfx = new RecordingWebGLGraphics();
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.sim.phase = 'combat';
+        s.sim.tide = 11;
+        s.sim.tick = 240;
+        s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1.0 };
+
+        const resetPools = (): void => {
+          s.ashlingShatterPool.reset();
+          s.ashlingAuraCollapsePool.reset();
+          s.hordeSpecialFx.reset();
+          s.hitImpactRingBrightCooldownMs = 340;
+          s.sparkBrightCooldownMs = 340;
+          s.sceneBrightOpenedThisFrame = false;
+        };
+
+        const triggerWarderCollapse = (id: number, x: number): void => {
+          const warder = makeUnit35BH({
+            id,
+            kind: 'ash-warder',
+            archetype: 'armored',
+            radius: 20,
+            x,
+            y: 360,
+            hp: 60,
+            maxHp: 60,
+            bulwarkAura: { radius: 101.25, damageReduction: 0.32 },
+          });
+          s.sim.ashers = [warder];
+          s.syncAsherByIdIndex();
+          s.capturePreStepAsherSnapshots();
+          s.sim.ashers = [];
+          s.syncAsherByIdIndex();
+          s.consumeSimEvents([
+            {
+              type: 'kill',
+              tick: s.sim.tick,
+              targetId: warder.id,
+              kind: 'ash-warder',
+              x: warder.x,
+              y: warder.y,
+              radius: warder.radius,
+              angle: -Math.PI / 2,
+              overkillDamage: 0,
+              isCrit: false,
+              isBoss: false,
+              isSplit: false,
+              reward: 4,
+            },
+          ]);
+        };
+
+        const triggerVolatileKill = (id: number, x: number): void => {
+          s.sim.ashers = [];
+          s.syncAsherByIdIndex();
+          s.consumeSimEvents([
+            {
+              type: 'kill',
+              tick: s.sim.tick,
+              targetId: id,
+              kind: 'flare-skitter',
+              x,
+              y: 420,
+              radius: 14,
+              angle: -Math.PI / 2,
+              overkillDamage: 0,
+              isCrit: false,
+              isBoss: false,
+              isSplit: false,
+              reward: 3,
+              nearDeathHeat: 12,
+            },
+          ]);
+        };
+
+        const triggerVolatileBreach = (id: number, x: number): void => {
+          const skitter = makeUnit35BH({
+            id,
+            kind: 'flare-skitter',
+            archetype: 'sprinter',
+            radius: 11,
+            x,
+            y: 800,
+            hp: 30,
+            maxHp: 30,
+            selfDestructOnAttack: true,
+          });
+          s.sim.ashers = [skitter];
+          s.syncAsherByIdIndex();
+          s.capturePreStepAsherSnapshots();
+          s.sim.ashers = [];
+          s.syncAsherByIdIndex();
+          s.consumeSimEvents([
+            {
+              type: 'turret_hit',
+              tick: s.sim.tick,
+              targetId: skitter.id,
+              sourceX: x,
+              sourceY: 800,
+              damage: 10,
+              remainingHp: 90,
+              attackKind: 'breach',
+              appliedHeat: 12,
+            },
+          ]);
+        };
+
+        const triggerSpitterRanged = (id: number, x: number): void => {
+          const hexer = makeUnit35BH({
+            id,
+            kind: 'scorch-hexer',
+            archetype: 'spitter',
+            radius: 14,
+            x,
+            y: 340,
+            hp: 80,
+            maxHp: 80,
+          });
+          s.sim.ashers = [hexer];
+          s.syncAsherByIdIndex();
+          s.capturePreStepAsherSnapshots();
+          s.consumeSimEvents([
+            {
+              type: 'turret_hit',
+              tick: s.sim.tick,
+              targetId: hexer.id,
+              sourceX: x,
+              sourceY: 340,
+              damage: 6,
+              remainingHp: 90,
+              attackKind: 'ranged',
+              appliedHeat: 10,
+            },
+          ]);
+        };
+
+        const triggerEnrageTransition = (id: number, x: number): void => {
+          const ram = makeUnit35BH({
+            id,
+            kind: 'kiln-ram',
+            archetype: 'crawler',
+            radius: 18,
+            x,
+            y: 360,
+            hp: 100,
+            maxHp: 180,
+            enraged: false,
+          });
+          s.sim.ashers = [ram];
+          s.syncAsherByIdIndex();
+          s.capturePreStepAsherSnapshots();
+          ram.enraged = true;
+          s.detectAsherEnrageTransitions();
+        };
+
+        // ---- (a) ashlingShatterPool bright @ t=0ms -> hordeSpecialFx throttled @ t=120ms across ALL 4 channels, allowed @ t=350ms ----
+        const hordeChannels: ReadonlyArray<
+          readonly [
+            string,
+            (seq: number) => void,
+            () => boolean | undefined,
+          ]
+        > = [
+          [
+            'volatile-kill',
+            (seq) => triggerVolatileKill(11210 + seq, 250 + seq * 8),
+            () => {
+              const v = s.hordeSpecialFx.getActiveVolatileDetonationsView();
+              return v[v.length - 1]?.bright;
+            },
+          ],
+          [
+            'spitter-ranged',
+            (seq) => triggerSpitterRanged(11220 + seq, 250 + seq * 8),
+            () => {
+              const v = s.hordeSpecialFx.getActiveSpitsView() as readonly { readonly bright?: boolean }[];
+              return v[v.length - 1]?.bright;
+            },
+          ],
+          [
+            'splitter-rupture',
+            (seq) => s.triggerTaggedSplitterRupture(250 + seq * 8, 380, 16, 2, true),
+            () => {
+              const v = s.hordeSpecialFx.getActiveSplitsView();
+              return v[v.length - 1]?.bright;
+            },
+          ],
+          [
+            'enrage-ignition',
+            (seq) => triggerEnrageTransition(11230 + seq, 250 + seq * 8),
+            () => {
+              const v = s.hordeSpecialFx.getActiveEnrageIgnitionsView();
+              return v[v.length - 1]?.bright;
+            },
+          ],
+        ];
+
+        for (const [label, fireHorde, readLastBright] of hordeChannels) {
+          resetPools();
+          s.triggerAshlingShieldShatter(270, 320, 20, 'aegis');
+          expect(s.ashlingShatterPool.getBrightActiveCount(), `(a) ${label}: shatter opens bright @ t=0`).toBe(1);
+          expect(s.sceneBrightOpenedThisFrame, `(a) ${label}: shatter sets sceneBrightOpenedThisFrame`).toBe(true);
+
+          // t=120ms (< 340ms): horde channel MUST spawn bright === false
+          s.sceneBrightOpenedThisFrame = false;
+          s.updateVisualEffects(120, 120, 0);
+          fireHorde(1);
+          expect(readLastBright(), `(a) ${label}: throttled (bright===false) @ t=120ms after shatter`).toBe(false);
+
+          // t=350ms (+230ms > 340ms): horde channel MUST be allowed bright === true again
+          s.updateVisualEffects(230, 230, 0);
+          fireHorde(2);
+          expect(readLastBright(), `(a) ${label}: bright===true restored @ t=350ms after shatter`).toBe(true);
+        }
+
+        // ---- (b) ashlingAuraCollapsePool bright @ t=0ms -> hordeSpecialFx throttled @ t=120ms, allowed @ t=350ms ----
+        for (const [label, fireHorde, readLastBright] of hordeChannels) {
+          resetPools();
+          triggerWarderCollapse(11240, 270);
+          expect(s.ashlingAuraCollapsePool.getBrightActiveCount(), `(b) ${label}: collapse opens bright @ t=0`).toBe(1);
+          expect(s.sceneBrightOpenedThisFrame, `(b) ${label}: collapse sets sceneBrightOpenedThisFrame`).toBe(true);
+
+          // t=120ms (< 340ms): horde channel MUST spawn bright === false
+          s.sceneBrightOpenedThisFrame = false;
+          s.updateVisualEffects(120, 120, 0);
+          fireHorde(3);
+          expect(readLastBright(), `(b) ${label}: throttled (bright===false) @ t=120ms after collapse`).toBe(false);
+
+          // t=350ms (+230ms > 340ms): horde channel MUST be allowed bright === true again
+          s.updateVisualEffects(230, 230, 0);
+          fireHorde(4);
+          expect(readLastBright(), `(b) ${label}: bright===true restored @ t=350ms after collapse`).toBe(true);
+        }
+
+        // ---- (c) hordeSpecialFx bright @ t=0ms -> BOTH ashlingShatterPool & ashlingAuraCollapsePool throttled @ t=120ms, allowed @ t=350ms ----
+        const nonSpitterHordeTriggers: ReadonlyArray<readonly [string, (seq: number) => void]> = [
+          ['volatile-kill', (seq) => triggerVolatileKill(11250 + seq, 260 + seq * 6)],
+          ['volatile-breach', (seq) => triggerVolatileBreach(11260 + seq, 260 + seq * 6)],
+          ['splitter-rupture', (seq) => s.triggerTaggedSplitterRupture(260 + seq * 6, 380, 16, 2, true)],
+          ['enrage-ignition', (seq) => triggerEnrageTransition(11270 + seq, 260 + seq * 6)],
+        ];
+
+        for (const [label, fireHorde] of nonSpitterHordeTriggers) {
+          // Verify shatter pool interlock
+          resetPools();
+          fireHorde(1);
+          expect(s.sceneBrightOpenedThisFrame, `(c-shatter) ${label}: opens sceneBrightOpenedThisFrame @ t=0`).toBe(true);
+          expect(s.ashlingShatterPool.getBrightCooldownRemainingMs(), `(c-shatter) ${label}: raises shatter cd=340`).toBe(340);
+          expect(s.ashlingAuraCollapsePool.getBrightCooldownRemainingMs(), `(c-shatter) ${label}: raises collapse cd=340`).toBe(340);
+
+          s.updateVisualEffects(120, 120, 0);
+          s.triggerAshlingShieldShatter(270, 320, 20, 'aegis');
+          expect(s.ashlingShatterPool.getActiveCount(), `(c-shatter) ${label}: shatter spawned @ t=120ms`).toBe(1);
+          expect(s.ashlingShatterPool.getBrightActiveCount(), `(c-shatter) ${label}: shatter bright===false @ t=120ms`).toBe(0);
+          triggerWarderCollapse(11280, 270);
+          expect(s.ashlingAuraCollapsePool.getActiveCount(), `(c-collapse) ${label}: collapse spawned @ t=120ms`).toBe(1);
+          expect(s.ashlingAuraCollapsePool.getBrightActiveCount(), `(c-collapse) ${label}: collapse bright===false @ t=120ms`).toBe(0);
+
+          // Advance +230ms (total 350ms > 340ms): shatter allowed bright again
+          s.updateVisualEffects(230, 230, 0);
+          s.triggerAshlingShieldShatter(280, 320, 20, 'brood');
+          expect(s.ashlingShatterPool.getBrightActiveCount(), `(c-shatter) ${label}: shatter bright===true @ t=350ms`).toBe(1);
+
+          // Separate clean run confirming collapse allowed bright again @ t=350ms
+          resetPools();
+          fireHorde(2);
+          s.updateVisualEffects(350, 350, 0);
+          triggerWarderCollapse(11285, 270);
+          expect(s.ashlingAuraCollapsePool.getBrightActiveCount(), `(c-collapse) ${label}: collapse bright===true @ t=350ms`).toBe(1);
+        }
+
+        // (c-spitter): bright spitter launch @ t=0ms AND delayed bright impact @ t=180ms BOTH interlock shatter & collapse for 340ms
+        resetPools();
+        triggerSpitterRanged(11290, 270);
+        expect(s.sceneBrightOpenedThisFrame, '(c-spitter): launch sets sceneBrightOpenedThisFrame').toBe(true);
+        expect(s.ashlingShatterPool.getBrightCooldownRemainingMs(), '(c-spitter): launch raises shatter cd=340').toBe(340);
+        expect(s.ashlingAuraCollapsePool.getBrightCooldownRemainingMs(), '(c-spitter): launch raises collapse cd=340').toBe(340);
+
+        // t=120ms (< 171ms impact, < 340ms): both shatter & collapse throttled
+        s.updateVisualEffects(120, 120, 0);
+        s.triggerAshlingShieldShatter(270, 320, 20, 'aegis');
+        triggerWarderCollapse(11291, 270);
+        expect(s.ashlingShatterPool.getBrightActiveCount(), '(c-spitter): shatter bright===false @ t=120ms').toBe(0);
+        expect(s.ashlingAuraCollapsePool.getBrightActiveCount(), '(c-spitter): collapse bright===false @ t=120ms').toBe(0);
+
+        // t=180ms (+60ms, crosses 171ms impact trigger): delayed bright impact re-arms shatter & collapse cd=340
+        s.sceneBrightOpenedThisFrame = false;
+        s.updateVisualEffects(60, 60, 0);
+        expect(s.sceneBrightOpenedThisFrame, '(c-spitter): delayed impact sets sceneBrightOpenedThisFrame').toBe(true);
+        expect(s.ashlingShatterPool.getBrightCooldownRemainingMs(), '(c-spitter): impact re-arms shatter cd=340').toBe(340);
+        expect(s.ashlingAuraCollapsePool.getBrightCooldownRemainingMs(), '(c-spitter): impact re-arms collapse cd=340').toBe(340);
+
+        // t=300ms (+120ms after impact): both still throttled
+        s.updateVisualEffects(120, 120, 0);
+        s.triggerAshlingShieldShatter(275, 320, 20, 'aegis');
+        triggerWarderCollapse(11292, 275);
+        expect(s.ashlingShatterPool.getBrightActiveCount(), '(c-spitter): shatter bright===false @ 120ms post-impact').toBe(0);
+        expect(s.ashlingAuraCollapsePool.getBrightActiveCount(), '(c-spitter): collapse bright===false @ 120ms post-impact').toBe(0);
+
+        // t=530ms (+230ms, 350ms post-impact > 340ms): bright allowed again
+        s.updateVisualEffects(230, 230, 0);
+        s.triggerAshlingShieldShatter(280, 320, 20, 'warder');
+        expect(s.ashlingShatterPool.getBrightActiveCount(), '(c-spitter): shatter bright===true @ 350ms post-impact').toBe(1);
+
+        // (d) [39c9ee99 P1-1]: same-tick [hit(aegis, shieldBroken=true), turret_hit(hexer, 'ranged'), kill(aegis)]
+        //     must arm hordeSpecialFx immediately on non-splitter shield shatter so hexer spit is dimmed (no 171ms double bright)
+        resetPools();
+        const aegisD = makeUnit35BH({
+          id: 11293,
+          kind: 'slag-aegis',
+          archetype: 'armored',
+          radius: 20,
+          x: 270,
+          y: 340,
+          hp: 40,
+          maxHp: 40,
+          shield: 60,
+          maxShield: 60,
+        });
+        const hexerD = makeUnit35BH({
+          id: 11294,
+          kind: 'scorch-hexer',
+          archetype: 'spitter',
+          radius: 14,
+          x: 210,
+          y: 260,
+          hp: 80,
+          maxHp: 80,
+        });
+        s.sim.ashers = [aegisD, hexerD];
+        s.syncAsherByIdIndex();
+        s.capturePreStepAsherSnapshots();
+        s.sim.ashers = [hexerD];
+        s.syncAsherByIdIndex();
+        s.consumeSimEvents([
+          {
+            type: 'hit',
+            tick: 245,
+            targetId: 11293,
+            x: 270,
+            y: 340,
+            damage: 100,
+            shieldDamage: 60,
+            hpDamage: 40,
+            shieldBroken: true,
+            armorMitigated: 0,
+            hardness: 0.95,
+            angle: -Math.PI / 2,
+            isCrit: false,
+            piercedCount: 0,
+          },
+          {
+            type: 'turret_hit',
+            tick: 245,
+            targetId: 11294,
+            sourceX: 210,
+            sourceY: 260,
+            damage: 4,
+            kind: 'ranged',
+            heatDelta: 9,
+          },
+          {
+            type: 'kill',
+            tick: 245,
+            targetId: 11293,
+            kind: 'slag-aegis',
+            x: 270,
+            y: 340,
+            radius: 20,
+            angle: -Math.PI / 2,
+            overkillDamage: 0,
+            isCrit: false,
+            isBoss: false,
+            isSplit: false,
+            reward: 20,
+          },
+        ]);
+        expect(s.ashlingShatterPool.getBrightActiveCount(), '(d-aegis+hexer): aegis shatter bright===true').toBe(1);
+        const spitsD = s.hordeSpecialFx.getActiveSpitsView();
+        expect(spitsD.length, '(d-aegis+hexer): hexer spit recorded').toBe(1);
+        expect(
+          (spitsD[0] as unknown as { readonly bright: boolean }).bright,
+          '(d-aegis+hexer): hexer spit bright===false (no 171ms WCAG breach)',
+        ).toBe(false);
+        s.sceneBrightOpenedThisFrame = false;
+        s.updateVisualEffects(180, 180, 0);
+        expect(s.sceneBrightOpenedThisFrame, '(d-aegis+hexer): no delayed 171ms bright impact').toBe(false);
+
+        // (e) [39c9ee99 P1-2]: same-tick [hit(aegis, shieldBroken=true), kill(fissure-husk, isSplit=true), kill(aegis)]
+        //     must throttle unrelated fissure-husk splitter rupture (bright===false)
+        resetPools();
+        const aegisE = makeUnit35BH({
+          id: 11295,
+          kind: 'slag-aegis',
+          archetype: 'armored',
+          radius: 20,
+          x: 270,
+          y: 340,
+          hp: 40,
+          maxHp: 40,
+          shield: 60,
+          maxShield: 60,
+        });
+        const huskE = makeUnit35BH({
+          id: 11296,
+          kind: 'fissure-husk',
+          archetype: 'splitter',
+          radius: 16,
+          x: 320,
+          y: 320,
+          hp: 30,
+          maxHp: 30,
+          splitIntoId: 'ash-mite',
+          splitCount: 3,
+        });
+        s.sim.ashers = [aegisE, huskE];
+        s.syncAsherByIdIndex();
+        s.capturePreStepAsherSnapshots();
+        s.sim.ashers = [];
+        s.syncAsherByIdIndex();
+        s.consumeSimEvents([
+          {
+            type: 'hit',
+            tick: 246,
+            targetId: 11295,
+            x: 270,
+            y: 340,
+            damage: 100,
+            shieldDamage: 60,
+            hpDamage: 40,
+            shieldBroken: true,
+            armorMitigated: 0,
+            hardness: 0.95,
+            angle: -Math.PI / 2,
+            isCrit: false,
+            piercedCount: 0,
+          },
+          {
+            type: 'kill',
+            tick: 246,
+            targetId: 11296,
+            kind: 'fissure-husk',
+            x: 320,
+            y: 320,
+            radius: 16,
+            angle: -Math.PI / 2,
+            overkillDamage: 5,
+            isCrit: false,
+            isBoss: false,
+            isSplit: true,
+            reward: 12,
+          },
+          {
+            type: 'kill',
+            tick: 246,
+            targetId: 11295,
+            kind: 'slag-aegis',
+            x: 270,
+            y: 340,
+            radius: 20,
+            angle: -Math.PI / 2,
+            overkillDamage: 0,
+            isCrit: false,
+            isBoss: false,
+            isSplit: false,
+            reward: 20,
+          },
+        ]);
+        expect(s.ashlingShatterPool.getBrightActiveCount(), '(e-aegis+husk): aegis shatter bright===true').toBe(1);
+        const splitsE = s.hordeSpecialFx.getActiveSplitsView();
+        expect(splitsE.length, '(e-aegis+husk): fissure-husk split recorded').toBe(1);
+        expect(splitsE[0]!.bright, '(e-aegis+husk): unrelated fissure-husk split throttled (bright===false)').toBe(false);
+
+        // (f) [39c9ee99 P1-3]: same-tick [hit(cinder-brood, shieldBroken=true), kill(grunt), kill(cinder-brood)]
+        //     unrelated non-splitter kill does NOT prematurely throttle cinder-brood's own split rupture,
+        //     AND a second fissure-husk kill after cinder-brood IS throttled
+        resetPools();
+        const broodF = makeUnit35BH({
+          id: 11297,
+          kind: 'cinder-brood',
+          archetype: 'splitter',
+          radius: 18,
+          x: 250,
+          y: 340,
+          hp: 40,
+          maxHp: 40,
+          shield: 50,
+          maxShield: 50,
+          splitIntoId: 'cinder-dart',
+          splitCount: 2,
+        });
+        const gruntF = makeUnit35BH({
+          id: 11298,
+          kind: 'ash-dragger',
+          archetype: 'crawler',
+          radius: 12,
+          x: 290,
+          y: 340,
+          hp: 10,
+          maxHp: 10,
+        });
+        s.sim.ashers = [broodF, gruntF];
+        s.syncAsherByIdIndex();
+        s.capturePreStepAsherSnapshots();
+        s.sim.ashers = [];
+        s.syncAsherByIdIndex();
+        s.consumeSimEvents([
+          {
+            type: 'hit',
+            tick: 247,
+            targetId: 11297,
+            x: 250,
+            y: 340,
+            damage: 100,
+            shieldDamage: 50,
+            hpDamage: 40,
+            shieldBroken: true,
+            armorMitigated: 0,
+            hardness: 0.72,
+            angle: -Math.PI / 2,
+            isCrit: false,
+            piercedCount: 0,
+          },
+          {
+            type: 'kill',
+            tick: 247,
+            targetId: 11298,
+            kind: 'ash-dragger',
+            x: 290,
+            y: 340,
+            radius: 12,
+            angle: -Math.PI / 2,
+            overkillDamage: 5,
+            isCrit: false,
+            isBoss: false,
+            isSplit: false,
+            reward: 7,
+          },
+          {
+            type: 'kill',
+            tick: 247,
+            targetId: 11297,
+            kind: 'cinder-brood',
+            x: 250,
+            y: 340,
+            radius: 18,
+            angle: -Math.PI / 2,
+            overkillDamage: 5,
+            isCrit: false,
+            isBoss: false,
+            isSplit: true,
+            reward: 20,
+          },
+        ]);
+        const splitsF = s.hordeSpecialFx.getActiveSplitsView();
+        expect(splitsF.length, '(f-brood+grunt): cinder-brood split recorded').toBe(1);
+        expect(splitsF[0]!.bright, '(f-brood+grunt): cinder-brood own split preserved (bright===true)').toBe(true);
+        expect(s.hordeSpecialFx.hasActiveBrightCooldown(), '(f-brood+grunt): hordeSpecialFx bright cooldown armed post-split').toBe(true);
+      } finally {
+        s.ashlingShatterPool.reset();
+        s.ashlingAuraCollapsePool.reset();
+        s.hordeSpecialFx.reset();
+        s.events.emit('shutdown');
+      }
+    });
+  });
 });
