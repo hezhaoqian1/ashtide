@@ -1650,7 +1650,7 @@ describe('P3-7 AshtideScene live renderWorld parity & fillStyle batching reducti
 
     // P2-1 & P3-3: Live particles loop must NEVER draw ghost geometry with stale spark color on NaN shard/steam,
     // and off-highway shards must NOT emit avoidable fillStyle switches!
-    const { s, fxGfx } = createSceneHarness(false);
+    const { s, worldGfx, fxGfx } = createSceneHarness(false);
     try {
       const fx = fxGfx as WebGLRecordingGraphics;
       s.renderWorld(1);
@@ -1728,9 +1728,68 @@ describe('P3-7 AshtideScene live renderWorld parity & fillStyle batching reducti
       offShard.priority = 1;
       offShard.clipToHighway = true;
 
+      // Slot 4 ([Audit P2-4]): NaN-color bright spark alongside valid bright spark (must emit 0 orphan dark backing bars!)
+      const badSpark = s.particles[4]!;
+      badSpark.active = true;
+      badSpark.kind = 'spark';
+      badSpark.x = 240;
+      badSpark.y = 360;
+      badSpark.vx = 100;
+      badSpark.vy = -80;
+      badSpark.size = 4;
+      badSpark.color = Number.NaN;
+      badSpark.alpha = 0.8;
+      badSpark.elapsedMs = 20;
+      badSpark.lifeMs = 200;
+      badSpark.rotation = 0;
+      badSpark.vRot = 0;
+      badSpark.priority = 1;
+      badSpark.clipToHighway = true;
+      (badSpark as unknown as { bright?: boolean }).bright = true;
+
+      // Slot 5 ([Audit P3]): overflowing rotated shard (x=1e308, size=1.7e308 -> sx1=+Infinity, sx3=-1.14e307 straddling clip; must emit 0 orphan fillStyle!)
+      const hugeShard = s.particles[5]!;
+      hugeShard.active = true;
+      hugeShard.kind = 'shard';
+      hugeShard.x = 1e308;
+      hugeShard.y = 380;
+      hugeShard.vx = 0;
+      hugeShard.vy = 0;
+      hugeShard.size = 1.7e308;
+      hugeShard.color = 0x38bdf8;
+      hugeShard.alpha = 0.9;
+      hugeShard.elapsedMs = 10;
+      hugeShard.lifeMs = 200;
+      hugeShard.rotation = 0.4;
+      hugeShard.vRot = 0;
+      hugeShard.priority = 1;
+      hugeShard.clipToHighway = true;
+
+      // Also verify [Audit P2-6]: minimal Canvas2D graphics surface omitting optional closePath still renders via fillThickLineBatched
+      let minimalFillPaths = 0;
+      const minimalC2d = {
+        fillStyle: () => {},
+        beginPath: () => {},
+        moveTo: () => {},
+        lineTo: () => {},
+        fillPath: () => { minimalFillPaths += 1; },
+      };
+      const minBatch = createFillStyleBatchScratch();
+      expect(
+        fillThickLineBatched(minimalC2d, 120, 200, 320, 200, 4, 0xfbbf24, 0.9, minBatch, HIGHWAY_CLIP),
+        'P2-6: fillThickLineBatched supports Canvas2D surfaces omitting optional closePath',
+      ).toBe(true);
+      expect(minimalFillPaths).toBe(1);
+
+      const wg = worldGfx as WebGLRecordingGraphics;
       s.renderWorld(1);
       expect(fx.nanCount).toBe(0);
-      expect(fx.fillStyleCalls.length - baseCalls, 'P2-1/P3-3: only valid spark emits fillStyle (1)').toBe(1);
+      expect(wg.nanCount).toBe(0);
+      const sparkBackTris = [...wg.triangles, ...fx.triangles].filter(
+        (t) => t.color === 0x0d1015 && Math.abs(t.alpha - 0.8 * 0.88) < 1e-4,
+      );
+      expect(sparkBackTris.length, 'P2-4: only 1 valid bright spark emits dark backing (2 tris, 0 orphan for NaN-color spark)').toBe(2);
+      expect(fx.fillStyleCalls.length - baseCalls, 'P2-1/P3-3/P3: only valid spark emits fillStyle (1)').toBe(1);
       expect(fx.triangles.length - baseTris, 'P2-1/P3-3: only valid spark emits 2 triangles (0 ghost shard/steam)').toBe(2);
     } finally {
       s.events.emit('shutdown');
@@ -1831,9 +1890,18 @@ describe('P3-7 AshtideScene live renderWorld parity & fillStyle batching reducti
       expect(boltG.fillStyleCalls.length, 'Audit #6: 6 simultaneous barrage bolts batch to <= 5 fillStyle calls instead of 30').toBeLessThanOrEqual(5);
       const boltBackTris = boltG.triangles.filter((t) => t.color === 0x0d1015);
       const boltFgTris = boltG.triangles.filter((t) => t.color !== 0x0d1015);
+      const boltCoreTris = boltG.triangles.filter((t) => t.color === 0xfef08a);
+      // 6-bolt volley: 12 fg shaft tris + 36 fg head octagon tris share boltColor (0xfbbf24); head octagons must cap core endpoints (P1-2)
+      const boltHeadTris = boltG.triangles.filter((t) => t.color === 0xfbbf24).slice(12);
       expect(Math.max(...boltBackTris.map((t) => t.order)), 'Audit #6: all drawBarrageBolts backings precede all foregrounds').toBeLessThan(
         Math.min(...boltFgTris.map((t) => t.order)),
       );
+      expect(boltCoreTris.length, '6 bolts emit 12 bright core tris').toBe(12);
+      expect(boltHeadTris.length, '6 bolts emit 36 head octagon tris').toBe(36);
+      expect(
+        Math.max(...boltCoreTris.map((t) => t.order)),
+        'P1-2: drawBarrageBolts bright cores (0xfef08a) must paint strictly BEFORE head octagons so head caps core cleanly',
+      ).toBeLessThan(Math.min(...boltHeadTris.map((t) => t.order)));
 
       // 4. Audit #6 P2: Off-highway hordeSpecialFx spit bolt head emits 0 fillStyle calls
       s.hordeSpecialFx.reset();
@@ -1922,6 +1990,51 @@ describe('P3-7 AshtideScene live renderWorld parity & fillStyle batching reducti
       expect(fx.nanCount, 'corrupted NaN/Infinity projectiles emit 0 NaN').toBe(0);
       expect(fx.fillStyleCalls.length - baseCalls, 'corrupted/off-highway projectiles emit 0 extra fillStyle').toBe(0);
       expect(fx.triangles.length - baseTris, 'corrupted/off-highway projectiles emit 0 triangles').toBe(0);
+
+      // 4b. [Audit P1-3] Mixed delivery: deployable rapid_stream pellets MUST paint strictly BEFORE hero deliveries (e.g., delayed_mortar / pierce_slug)
+      // and all dark backings across both deliveries strictly precede all foregrounds.
+      s.sim.projectiles = [
+        {
+          ...normalShots[0]!,
+          id: 7101,
+          x: 270,
+          y: 440,
+          isDeployableShot: true,
+          delivery: undefined,
+        },
+        {
+          ...normalShots[0]!,
+          id: 7102,
+          x: 270,
+          y: 440,
+          radius: 9,
+          delivery: 'delayed_mortar',
+          mortarTargetX: 270,
+          mortarTargetY: 320,
+          mortarStartX: 270,
+          mortarStartY: 740,
+          mortarFlightTicks: 30,
+          mortarTotalTicks: 60,
+        },
+      ] as unknown as SimState['projectiles'];
+      s.renderWorld(1);
+      expect(fx.nanCount, 'P1-3 mixed delivery emits 0 NaN').toBe(0);
+      // Deployable rapid_stream core uses 0xd8fff6 (Flash-ON 100%); mortar shell foreground uses amber/orange > 0x0d1015
+      const deployCoreTris = fx.triangles.filter((t) => t.color === 0xd8fff6);
+      const mortarFgTris = fx.triangles.filter(
+        (t) =>
+          t.color !== 0x0d1015 &&
+          t.color !== 0x4de0c8 &&
+          t.color !== 0xd8fff6 &&
+          t.order >= baseTris &&
+          Math.max(t.y0, t.y1, t.y2) < 620,
+      );
+      expect(deployCoreTris.length, 'P1-3 deployable rapid_stream core emitted').toBe(2);
+      expect(mortarFgTris.length, 'P1-3 hero delayed_mortar foreground emitted').toBeGreaterThan(0);
+      expect(
+        Math.max(...deployCoreTris.map((t) => t.order)),
+        'P1-3: minor deployable rapid_stream foreground must paint strictly BEFORE hero delayed_mortar foreground',
+      ).toBeLessThan(Math.min(...mortarFgTris.map((t) => t.order)));
     } finally {
       s.events.emit('shutdown');
     }
