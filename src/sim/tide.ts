@@ -5,6 +5,7 @@ import {
 } from '../data/ashlingsExpansion.ts';
 import type { AnyUpgradeCardDef } from '../data/cardsExpansion.ts';
 import {
+  TIDEBRINGERS,
   TIDEBRINGER_BY_ID,
   TIDEBRINGER_BY_TIDE,
   TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES,
@@ -507,10 +508,73 @@ export function resolveTidebringerPhaseSummon(
   return phase.summon;
 }
 
-export function makeTidebringerSpec(def: TidebringerDef, hpScale = 1): AsherSpec {
+const ENDLESS_BOSS_START_TIDE = 20;
+const ENDLESS_BOSS_BASE_HP_SCALE = 1.6;
+const ENDLESS_BOSS_GROWTH_PER_TIDE = 1.06;
+const ENDLESS_BOSS_MAX_HP_CAP = 1_000_000_000;
+
+/**
+ * Resolves the registered Tidebringer for a Boss tide.
+ * T1..T20 resolve strictly via `TIDEBRINGER_BY_TIDE` (zero drift).
+ * Endless Boss tides (`tide > 20 && tide % 5 === 0`) cycle deterministically through `TIDEBRINGERS`:
+ * T25 -> Ironspine, T30 -> Veilcaster, T35 -> Breachfang, T40 -> Ashencrown, T45 -> Ironspine, ...
+ */
+export function resolveTidebringerForTide(tideNumber: number): TidebringerDef | undefined {
+  const tide = Math.max(1, Math.trunc(sanitizeFinite(tideNumber, 5, 1, 1_000)));
+  const direct = TIDEBRINGER_BY_TIDE[tide];
+  if (direct !== undefined) {
+    return direct;
+  }
+  if (tide > ENDLESS_BOSS_START_TIDE && tide % 5 === 0 && TIDEBRINGERS.length > 0) {
+    const cycleIndex = (Math.floor(tide / 5) - 1) % TIDEBRINGERS.length;
+    return TIDEBRINGERS[cycleIndex];
+  }
+  return undefined;
+}
+
+/**
+ * Computes monotonic Endless Boss maxHp scaling strictly above T20 Ashencrown (`4500 * 1.6 = 7200`),
+ * anchored at `max(def.baseHp, T20.baseHp)` and growing smoothly at `1.06^(tide - 20)` within finite bounds.
+ */
+export function computeEndlessTidebringerMaxHp(def: TidebringerDef, tideNumber: number): number {
+  const tide = Math.max(1, Math.trunc(sanitizeFinite(tideNumber, 25, 1, 1_000)));
+  const climaxBaseHp = sanitizeFinite(
+    TIDEBRINGER_BY_TIDE[ENDLESS_BOSS_START_TIDE]?.baseHp ?? 4500,
+    4500,
+    1,
+    ENDLESS_BOSS_MAX_HP_CAP,
+  );
+  const anchorBaseHp = Math.max(
+    sanitizeFinite(def.baseHp, climaxBaseHp, 1, ENDLESS_BOSS_MAX_HP_CAP),
+    climaxBaseHp,
+  );
+  const endlessTides = Math.max(0, tide - ENDLESS_BOSS_START_TIDE);
+  const endlessScale =
+    ENDLESS_BOSS_BASE_HP_SCALE * Math.pow(ENDLESS_BOSS_GROWTH_PER_TIDE, endlessTides);
+  return Math.max(
+    1,
+    Math.round(
+      sanitizeFinite(
+        anchorBaseHp * endlessScale,
+        ENDLESS_BOSS_MAX_HP_CAP,
+        1,
+        ENDLESS_BOSS_MAX_HP_CAP,
+      ),
+    ),
+  );
+}
+
+export function makeTidebringerSpec(
+  def: TidebringerDef,
+  hpScale = 1,
+  maxHpOverride?: number,
+): AsherSpec {
   const safeScale = sanitizeFinite(hpScale, 1, 0.1, 100);
   const phase1 = def.phases[0];
-  const maxHp = Math.max(1, Math.round(def.baseHp * safeScale));
+  const maxHp =
+    maxHpOverride !== undefined && Number.isFinite(maxHpOverride) && maxHpOverride > 0
+      ? Math.max(1, Math.round(sanitizeFinite(maxHpOverride, 1, 1, ENDLESS_BOSS_MAX_HP_CAP)))
+      : Math.max(1, Math.round(def.baseHp * safeScale));
   const maxShield =
     phase1.shieldGrantRatio > 0 ? Math.round(maxHp * phase1.shieldGrantRatio) : 0;
   const rawRadius = Number((def.bodyRadius * ROAD_TO_WORLD_SCALE).toFixed(4));
@@ -697,9 +761,18 @@ export function makeSummonedAsherSpec(ashlingId: string, hpScale = 1): AsherSpec
 
 export function makeWardenSpec(tideNumber: number): AsherSpec {
   const tide = Math.max(1, Math.trunc(sanitizeFinite(tideNumber, 5, 1, 1_000)));
-  const tidebringerDef = TIDEBRINGER_BY_TIDE[tide];
-  if (tidebringerDef !== undefined) {
-    return makeTidebringerSpec(tidebringerDef, getTideHpScale(tide));
+  const directDef = TIDEBRINGER_BY_TIDE[tide];
+  if (directDef !== undefined) {
+    return makeTidebringerSpec(directDef, getTideHpScale(tide));
+  }
+
+  const endlessDef = resolveTidebringerForTide(tide);
+  if (endlessDef !== undefined) {
+    return makeTidebringerSpec(
+      endlessDef,
+      getTideHpScale(tide),
+      computeEndlessTidebringerMaxHp(endlessDef, tide),
+    );
   }
 
   const formIndex = Math.max(1, Math.min(4, Math.floor(tide / 5)));
@@ -1291,6 +1364,9 @@ export function getDefaultTideConfig(tideNumber: number): TideConfig {
     withElites === baseSimGroups ? baseSimGroups : [...withElites];
 
   if (isBossTide) {
+    // [Commit #89L] Authored T1..T20 Boss tides use canonical Tidebringer spawnDelaySec;
+    // Endless Boss tides (T25+) retain 90-tick (1.5s) entrance delay so they enter cleanly
+    // ahead of #7..#12 expansion groups (>= 120t / 2.0s, tests/ashlings-expansion.test.ts 111.2).
     const tidebringerDef = TIDEBRINGER_BY_TIDE[tide];
     const wardenDelayTicks =
       tidebringerDef !== undefined

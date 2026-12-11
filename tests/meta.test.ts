@@ -26,6 +26,7 @@ import {
   computeMetaMilestones,
   createDefaultMetaSaveData,
   createMetaSaveEnvelope,
+  getMetaBonusNextCost,
   inspectExternalMetaSave,
   isFutureBackupAlreadyArchivedOrSuperseded,
   isValidMetaCardId,
@@ -23217,6 +23218,80 @@ describe('Audit #3: Multi-tab stale-state save overwrite protection', () => {
       expect(store.getLastSaveResult().ok).toBe(true);
       expect(store.retryBackupMirror()).toBe(false);
     }
+  });
+});
+
+describe('Catalog safety & -0 normalization (Wave-31M)', () => {
+  it('[Wave-31M] getMetaBonusNextCost guards own properties safely and calculateRunAshSettlement normalizes -0 via clampInt', () => {
+    // 1. Prototype / unknown / non-string IDs return null without throwing
+    expect(getMetaBonusNextCost('toString' as MetaBonusId, 0)).toBeNull();
+    expect(getMetaBonusNextCost('__proto__' as MetaBonusId, 0)).toBeNull();
+    expect(getMetaBonusNextCost('constructor' as MetaBonusId, 0)).toBeNull();
+    expect(getMetaBonusNextCost('unknown_bonus' as MetaBonusId, 0)).toBeNull();
+    expect(getMetaBonusNextCost(null as unknown as MetaBonusId, 0)).toBeNull();
+    expect(getMetaBonusNextCost(undefined as unknown as MetaBonusId, 0)).toBeNull();
+
+    // Valid bonus IDs keep exact costs and return null at/above maxLevel
+    expect(getMetaBonusNextCost('hull_reinforce', 0)).toBe(META_BONUS_BY_ID.hull_reinforce.costs[0]);
+    expect(getMetaBonusNextCost('hull_reinforce', 4)).toBe(META_BONUS_BY_ID.hull_reinforce.costs[4]);
+    expect(getMetaBonusNextCost('hull_reinforce', 5)).toBeNull();
+    expect(getMetaBonusNextCost('ash_salvage', -5)).toBe(META_BONUS_BY_ID.ash_salvage.costs[0]);
+    expect(getMetaBonusNextCost('ash_salvage', 4)).toBeNull();
+
+    // Non-finite levels (NaN / ±Infinity) fail-closed to level 0 via clampInt(!Number.isFinite -> safeMin);
+    // finite levels >= maxLevel return null
+    expect(getMetaBonusNextCost('hull_reinforce', Number.NaN)).toBe(
+      META_BONUS_BY_ID.hull_reinforce.costs[0],
+    );
+    expect(getMetaBonusNextCost('hull_reinforce', Number.NEGATIVE_INFINITY)).toBe(
+      META_BONUS_BY_ID.hull_reinforce.costs[0],
+    );
+    expect(getMetaBonusNextCost('hull_reinforce', Number.POSITIVE_INFINITY)).toBe(
+      META_BONUS_BY_ID.hull_reinforce.costs[0],
+    );
+    expect(getMetaBonusNextCost('hull_reinforce', Number.MAX_SAFE_INTEGER)).toBeNull();
+
+    // 2. -0 / -0.5 inputs never leak -0 out of calculateRunAshSettlement
+    const zeroSettlement = calculateRunAshSettlement(
+      { outcome: 'defeat', finalTide: -0, kills: -0.5 },
+      -0,
+      -0,
+      -0,
+    );
+    const zeroFields = [
+      zeroSettlement.finalTide,
+      zeroSettlement.kills,
+      zeroSettlement.tideAsh,
+      zeroSettlement.killAsh,
+      zeroSettlement.victoryBonusAsh,
+      zeroSettlement.salvageLevel,
+      zeroSettlement.prevBestTide,
+      zeroSettlement.newBestTide,
+      zeroSettlement.previousAsh,
+      zeroSettlement.totalAshEarned,
+      zeroSettlement.newAshBalance,
+    ];
+    for (const val of zeroFields) {
+      expect(Object.is(val, -0)).toBe(false);
+      expect(Object.is(val, 0)).toBe(true);
+    }
+
+    // Victory with -0 finalTide & -0.5 kills also produces strictly +0 without -0 leakage
+    const zeroVictory = calculateRunAshSettlement(
+      { outcome: 'victory', finalTide: -0, kills: -0.5 },
+      -0,
+      -0,
+      -0,
+    );
+    expect(Object.is(zeroVictory.finalTide, 0)).toBe(true);
+    expect(Object.is(zeroVictory.kills, 0)).toBe(true);
+    expect(Object.is(zeroVictory.tideAsh, 0)).toBe(true);
+    expect(Object.is(zeroVictory.killAsh, 0)).toBe(true);
+    expect(Object.is(zeroVictory.salvageLevel, 0)).toBe(true);
+    expect(Object.is(zeroVictory.prevBestTide, 0)).toBe(true);
+    expect(Object.is(zeroVictory.previousAsh, 0)).toBe(true);
+    expect(zeroVictory.totalAshEarned).toBe(75);
+    expect(zeroVictory.newAshBalance).toBe(75);
   });
 });
 

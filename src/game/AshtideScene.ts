@@ -296,6 +296,7 @@ import {
   fillStyledConvexPolyFast,
   fillStyledQuadFast as fillAshlingStyledQuadFast,
   isAshWarderCriticalAuraUnstable,
+  isFissionEliteImminentSplit,
   isKilnRamVisualEnraged,
   isSlagAegisShieldCracking,
   type MutableScorchHexerSightPipGeometry,
@@ -21017,7 +21018,7 @@ export class AshtideScene extends Phaser.Scene {
                   livingBoss === null &&
                   preStep === undefined &&
                   ev.counterplayBreak === true &&
-                  ev.kind === 'tidebringer-ashencrown');
+                  (ev.kind === 'tidebringer-ashencrown' || ev.kind === 'tidebringer-veilcaster'));
               const chargeAudioRank: 1 | 2 | 3 = shieldShatterAudio
                 ? 3
                 : bareCoreAudio
@@ -21200,7 +21201,7 @@ export class AshtideScene extends Phaser.Scene {
                   ? '破锋泄热!'
                   : shieldBackfired
                     ? '齐射反噬!'
-                    : bareCoreBackfired
+                    : bareCoreAudio
                       ? '裸核反噬!'
                       : isBarrageInterrupt
                         ? '齐射打断!'
@@ -33583,6 +33584,7 @@ export class AshtideScene extends Phaser.Scene {
           this.visualTimeMs,
           affixClip,
           this.isReducedMotionActive(),
+          isFissionEliteImminentSplit(asher),
         );
       }
 
@@ -36379,8 +36381,30 @@ export class AshtideScene extends Phaser.Scene {
       fillConvexPolyFan(g, CARAPACE_VERTS_SCRATCH, 5, bodyClip);
 
       // Glowing dorsal fissure lines + 2 or 3 pod blisters foreshadowing exact split count (including tide-split-harvest)
-      fillThickLineFast(g, cx - r * 0.44, cy - r * 0.34, cx, cy + r * 0.04, 1.8, 0xc084fc, 0.92, bodyClip);
-      fillThickLineFast(g, cx, cy + r * 0.04, cx + r * 0.44, cy - r * 0.34, 1.8, 0xc084fc, 0.92, bodyClip);
+      const fissureLineStyled = fillThickLineFast(
+        g,
+        cx - r * 0.44,
+        cy - r * 0.34,
+        cx,
+        cy + r * 0.04,
+        1.8,
+        0xc084fc,
+        0.92,
+        bodyClip,
+        false,
+      );
+      fillThickLineFast(
+        g,
+        cx,
+        cy + r * 0.04,
+        cx + r * 0.44,
+        cy - r * 0.34,
+        1.8,
+        0xc084fc,
+        0.92,
+        bodyClip,
+        fissureLineStyled,
+      );
       const podR = Math.max(2.4, r * 0.16);
       const rawExtraOffspring = this.sim?.cardMods?.splitterExtraOffspring;
       const extraOffspring =
@@ -37067,6 +37091,7 @@ export class AshtideScene extends Phaser.Scene {
         this.visualTimeMs,
         affixClip,
         this.isReducedMotionActive(),
+        isFissionEliteImminentSplit(asher),
       );
     }
 

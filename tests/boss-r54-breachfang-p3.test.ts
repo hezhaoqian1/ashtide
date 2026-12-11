@@ -813,7 +813,16 @@ describe('Commit #90A [R54-C5-3] — T15 Breachfang P3 Thermal-Duel Lunge', () =
       sweepCalloutBossKind: string | null;
       capturePreStepAsherSnapshots: () => void;
       consumeSimEvents: (events: readonly SimEvent[]) => boolean;
-      soundEngine: { dispose: () => void };
+      soundEngine: {
+        dispose: () => void;
+        playBossAbility: (
+          abilityKind: string,
+          phase: string,
+          value?: number,
+          backfireShieldDamage?: number,
+          counterplayBreak?: boolean,
+        ) => void;
+      };
     };
     s.sim.phase = 'combat';
 
@@ -987,6 +996,37 @@ describe('Commit #90A [R54-C5-3] — T15 Breachfang P3 Thermal-Duel Lunge', () =
         expect(s.sweepCalloutLabel.text, `fallback ${barrageKind} shieldBackfired keeps 齐射反噬!`).toBe(
           '齐射反噬!',
         );
+
+        // [89K R2 P2 #2] Fallback bare-core overload (no backfireShieldDamage, counterplayBreak: true)
+        // MUST route BOTH Ashencrown and Veilcaster P2 to 裸核反噬! and bare_core_backfire audio (rank 2).
+        resetCallout();
+        const abilityAudioSpy = vi.spyOn(s.soundEngine, 'playBossAbility');
+        s.consumeSimEvents([
+          {
+            type: 'boss_ability',
+            tick: 585,
+            targetId: 90195,
+            kind: barrageKind,
+            abilityKind: 'charge_interrupt',
+            phase: 'trigger',
+            x: 270,
+            y: 360,
+            value: 140,
+            counterplayBreak: true,
+          } as SimEvent,
+        ]);
+        expect(
+          s.sweepCalloutLabel.text,
+          `fallback ${barrageKind} bare-core overload routes to 裸核反噬!`,
+        ).toBe('裸核反噬!');
+        expect(abilityAudioSpy).toHaveBeenCalledWith(
+          'charge_interrupt',
+          'trigger',
+          140,
+          undefined,
+          true,
+        );
+        abilityAudioSpy.mockRestore();
       }
 
       resetCallout();
