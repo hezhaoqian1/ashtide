@@ -434,7 +434,9 @@ function hasBuildStatusSource(state: SimState, ctx: SimDraftContext): boolean {
     em?.hasEmberDetonator === true ||
     em?.hasArcConductor === true ||
     em?.hasShredResonance === true ||
-    em?.hasSlagMineStake === true
+    em?.hasSlagMineStake === true ||
+    em?.hasKilnDraftBellows === true ||
+    em?.hasTwinBeamFilament === true
   ) {
     return true;
   }
@@ -530,6 +532,7 @@ function buildSimDraftContext(
     hasNativeSpecBurn ||
     state.expansionMods?.hasEmberDetonator === true ||
     state.expansionMods?.hasSlagMineStake === true ||
+    state.expansionMods?.hasKilnDraftBellows === true ||
     hasBuildBurnSource(turretId, ownedStacks, catalog, ownedCardIds);
 
   return {

@@ -317,6 +317,7 @@ export interface Asher {
   scorchBurnTicksLeft?: number;
   scorchBurnDps?: number;
   scorchBurnArmorShred?: number;
+  scorchBurnFromZone?: boolean;
   shredResonanceTicksLeft?: number;
   shredResonanceReduction?: number;
   barrageCoreExposureHardnessDelta?: number;
@@ -937,6 +938,7 @@ export interface ExpansionCardModifiers {
   filamentSameSpotDamageMult?: number;
   filamentLastHitX?: number; filamentLastHitY?: number;
   filamentLastHitTick?: number; filamentLastVolleyId?: number; filamentLastVolleyPenalized?: boolean;
+  filamentPrevHitX?: number; filamentPrevHitY?: number; filamentPrevHitTick?: number;
   hasSlagPlateConverter?: boolean; slagPlateConversionMult?: number;
   slagPlateBarrierCapRatio?: number; slagPlateMaxBarrierPerTide?: number;
   slagPlateBarrierConvertedInTide?: number; slagPlateShieldCoolMult?: number;

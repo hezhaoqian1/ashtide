@@ -2416,6 +2416,9 @@ export function applyExpansionCardEffect(
       em.filamentLastHitTick = -999;
       em.filamentLastVolleyId = 0;
       em.filamentLastVolleyPenalized = false;
+      em.filamentPrevHitX = 0;
+      em.filamentPrevHitY = 0;
+      em.filamentPrevHitTick = -999;
       break;
     }
 
@@ -3973,10 +3976,6 @@ export function stepTurretPostFireExpansion(
     !turret.overheated
   ) {
     stepThermalShieldCapacitorRecharge(state, em);
-  }
-  // #27 灰窑鼓风潮: periodic 14.0s calm / 4.5s kiln draft wind cycle
-  if (em.hasKilnDraftBellows === true && state.phase === 'combat') {
-    stepKilnDraftBellowsExpansion(state, em, events);
   }
   // #47 跨发弧丝: step & pulse active electric filaments
   if (state.phase === 'combat' && Array.isArray(state.filaments) && state.filaments.length > 0) {
@@ -6062,13 +6061,21 @@ export function onMainHitAsherExpansion(
     ) {
       applyKilnDraftBurnOnHit(state, em, asher);
     }
-    // #47 跨发弧丝: record first hit per volley & stretch electric filament between consecutive spaced volleys
+    // #47 跨发弧丝: record first hit per volley (distinguishing tidereel return pass) & stretch electric filament between spaced passes
     if (
       em.hasTwinBeamFilament === true &&
       state.phase === 'combat' &&
       (clampedAppliedDamage === undefined || clampedAppliedDamage > 0)
     ) {
-      handleTwinBeamFilamentHit(state, em, impactX, impactY, volleyId, events);
+      handleTwinBeamFilamentHit(
+        state,
+        em,
+        impactX,
+        impactY,
+        volleyId,
+        events,
+        sourceProjectile?.bladePhase === 'return',
+      );
     }
   }
 }
@@ -8562,7 +8569,7 @@ export function stepAsherScorchBurnsExpansion(state: SimState, events: SimEvent[
         // [R48-C2-1] Invulnerable Boss phase transition still expires scorch burn countdown without applying damage
         const nextTicks = Math.max(0, Math.trunc(a.scorchBurnTicksLeft!) - 1);
         a.scorchBurnTicksLeft = nextTicks;
-        if (nextTicks <= 0) { a.scorchBurnDps = 0; a.scorchBurnArmorShred = 0; }
+        if (nextTicks <= 0) { a.scorchBurnDps = 0; a.scorchBurnArmorShred = 0; a.scorchBurnFromZone = undefined; }
       }
     }
     if (scorchBurnTargetsScratch.length > 1) scorchBurnTargetsScratch.sort(compareAshersById);
@@ -8570,14 +8577,17 @@ export function stepAsherScorchBurnsExpansion(state: SimState, events: SimEvent[
       const a = scorchBurnTargetsScratch[i]!;
       if (!isAsherEngageable(a, state.tick) || (a.scorchBurnTicksLeft ?? 0) <= 0) continue;
       const dps = sanitizeFinite(a.scorchBurnDps ?? 0, 0, 0, 1_000_000);
-      const inZone = queryBestActiveBurnZoneAtAsher(state, a);
+      const dedupWithZone =
+        a.scorchBurnFromZone === true ||
+        (a.scorchBurnFromZone === undefined && state.expansionMods?.hasKilnDraftBellows !== true);
+      const inZone = dedupWithZone ? queryBestActiveBurnZoneAtAsher(state, a) : false;
       const effectiveDps = Math.max(0, dps - (inZone ? burnZoneQueryDpsScratch : 0));
       if (effectiveDps > 0) invokeExpansionApplyDamage(callbacks, state, a, effectiveDps * FIXED_DT, clamp(sanitizeFinite(a.scorchBurnArmorShred ?? 0.35, 0.35, 0, 1), 0, 1), a.x, a.y, -Math.PI / 2, 'slag_contagion', events, 2, undefined, true);
       if (a.hp <= 0) anyKilled = true;
       else {
         const nextTicks = Math.max(0, Math.trunc(a.scorchBurnTicksLeft!) - 1);
         a.scorchBurnTicksLeft = nextTicks;
-        if (nextTicks <= 0) { a.scorchBurnDps = 0; a.scorchBurnArmorShred = 0; }
+        if (nextTicks <= 0) { a.scorchBurnDps = 0; a.scorchBurnArmorShred = 0; a.scorchBurnFromZone = undefined; }
       }
     }
   } finally { scorchBurnTargetsScratch.length = 0; }
@@ -8632,10 +8642,11 @@ function handleSlagContagionOnKill(
     return;
   }
   const hasSnare = (deadAsher.snareTicksLeft ?? 0) > 0; const hasQuench = (deadAsher.quenchSlowTicksLeft ?? 0) > 0;
-  const hasSlagSlow = (deadAsher.slagBleedSlowTicksLeft ?? 0) > 0; const hasRupture = (deadAsher.ruptureMarkTicksLeft ?? 0) > 0;
+  const hasSlagSlow = (deadAsher.slagBleedSlowTicksLeft ?? 0) > 0; const hasFilamentSlow = (deadAsher.filamentSlowTicksLeft ?? 0) > 0;
+  const hasRupture = (deadAsher.ruptureMarkTicksLeft ?? 0) > 0;
   const inBurnZone = queryBestActiveBurnZoneAtAsher(state, deadAsher); const hasBurn = (deadAsher.scorchBurnTicksLeft ?? 0) > 0 || inBurnZone;
   const hasArc = deadArcTicks > 0; const hasEmber = deadEmberCount > 0; const hasShredDebuff = (deadAsher.shredResonanceTicksLeft ?? 0) > 0;
-  if (!hasSnare && !hasQuench && !hasSlagSlow && !hasRupture && !hasBurn && !hasArc && !hasEmber && !hasShredDebuff) return;
+  if (!hasSnare && !hasQuench && !hasSlagSlow && !hasFilamentSlow && !hasRupture && !hasBurn && !hasArc && !hasEmber && !hasShredDebuff) return;
 
   const depthIdx = slagContagionChainDepth;
   const targets = contagionTargetsScratch[depthIdx]!; const distSqBuf = contagionDistSqScratch[depthIdx]!;
@@ -8655,6 +8666,9 @@ function handleSlagContagionOnKill(
   const quenchMult = hasQuench ? clamp(sanitizeFinite(deadAsher.quenchSlowSpeedMult ?? em.quenchSlowSpeedMult, 0.62, 0.05, 1), 0.05, 1) : 1;
   const slagSlowDur = hasSlagSlow ? Math.min(90, Math.max(1, Math.trunc(deadAsher.slagBleedSlowTicksLeft ?? 0))) : 0;
   const slagSlowMult = hasSlagSlow ? clamp(sanitizeFinite(deadAsher.slagBleedSlowSpeedMult ?? em.slagBleedSlowSpeedMult ?? SLAG_BLEED_CFG.slowSpeedMultiplier, SLAG_BLEED_CFG.slowSpeedMultiplier, 0.1, 1), 0.1, 1) : 1;
+  const maxFilamentSlowDur = Math.max(1, Math.trunc(em.filamentPulseIntervalTicks ?? Math.round(TWIN_BEAM_CFG.pulseIntervalSec * TICK_RATE)) + 5);
+  const filamentSlowDur = hasFilamentSlow ? Math.min(maxFilamentSlowDur, Math.max(1, Math.trunc(deadAsher.filamentSlowTicksLeft ?? 0))) : 0;
+  const filamentSlowMult = hasFilamentSlow ? clamp(sanitizeFinite(deadAsher.filamentSlowSpeedMult ?? em.filamentSlowSpeedMult ?? TWIN_BEAM_CFG.slowSpeedMultiplier, TWIN_BEAM_CFG.slowSpeedMultiplier, 0.1, 1), 0.1, 1) : 1;
   const maxRuptureDur = em.skewerRuptureDurationTicks > 0 ? Math.trunc(em.skewerRuptureDurationTicks) : 240;
   const ruptureDur = hasRupture ? Math.min(maxRuptureDur, Math.max(1, Math.trunc(deadAsher.ruptureMarkTicksLeft ?? 0))) : 0;
   const ruptureBonus = hasRupture ? clamp(sanitizeFinite(deadAsher.ruptureBonusRatio ?? em.skewerRuptureIncomingBonus, 0.18, 0, 10), 0, 10) : 0;
@@ -8666,6 +8680,9 @@ function handleSlagContagionOnKill(
     : 0;
   const burnDps = hasBurn ? Math.max(sanitizeFinite(deadAsher.scorchBurnDps ?? 0, 0, 0, 1_000_000), inBurnZone ? burnZoneQueryDpsScratch : 0) : 0;
   const burnShred = hasBurn ? Math.max(clamp(sanitizeFinite(deadAsher.scorchBurnArmorShred ?? 0, 0, 0, 1), 0, 1), inBurnZone ? burnZoneQueryShredScratch : 0.35) : 0.35;
+  const deadDirectBurnActive = (deadAsher.scorchBurnTicksLeft ?? 0) > 0 && deadAsher.scorchBurnFromZone === false;
+  const spreadBurnFromZone =
+    inBurnZone && (!deadDirectBurnActive || burnZoneQueryDpsScratch > sanitizeFinite(deadAsher.scorchBurnDps ?? 0, 0, 0, 1_000_000) + 1e-9);
   const maxArcDur = em.arcAnchorDurationTicks > 0 ? Math.trunc(em.arcAnchorDurationTicks) : 270;
   const arcDur = hasArc ? Math.min(maxArcDur, Math.max(1, deadArcTicks)) : 0;
   const emberDur = hasEmber ? Math.min(180, Math.max(1, deadEmberTicks > 0 ? deadEmberTicks : 180)) : 0;
@@ -8726,6 +8743,15 @@ function handleSlagContagionOnKill(
             target.slagBleedSlowSpeedMult = curTicks > 0 && Number.isFinite(target.slagBleedSlowSpeedMult) && target.slagBleedSlowSpeedMult! > 0 ? Math.min(target.slagBleedSlowSpeedMult!, slagSlowMult) : slagSlowMult;
           }
         }
+        if (hasFilamentSlow) {
+          const isBossTarget = target.isBoss || target.tidebringerId !== undefined;
+          const appliedFilamentSlowDur = isBossTarget ? Math.floor(filamentSlowDur * 0.5) : filamentSlowDur;
+          if (appliedFilamentSlowDur > 0) {
+            const curTicks = Number.isFinite(target.filamentSlowTicksLeft) && target.filamentSlowTicksLeft! > 0 ? target.filamentSlowTicksLeft! : 0;
+            target.filamentSlowTicksLeft = Math.max(curTicks, appliedFilamentSlowDur);
+            target.filamentSlowSpeedMult = curTicks > 0 && Number.isFinite(target.filamentSlowSpeedMult) && target.filamentSlowSpeedMult! > 0 ? Math.min(target.filamentSlowSpeedMult!, filamentSlowMult) : filamentSlowMult;
+          }
+        }
         if (hasRupture) {
           const curTicks = Number.isFinite(target.ruptureMarkTicksLeft) && target.ruptureMarkTicksLeft! > 0 ? target.ruptureMarkTicksLeft! : 0;
           target.ruptureMarkTicksLeft = Math.max(curTicks, ruptureDur);
@@ -8733,9 +8759,12 @@ function handleSlagContagionOnKill(
         }
         if (hasBurn && burnDps > 0) {
           const curTicks = Number.isFinite(target.scorchBurnTicksLeft) && target.scorchBurnTicksLeft! > 0 ? target.scorchBurnTicksLeft! : 0;
+          const curDps = curTicks > 0 && Number.isFinite(target.scorchBurnDps) && target.scorchBurnDps! > 0 ? target.scorchBurnDps! : 0;
           target.scorchBurnTicksLeft = Math.max(curTicks, burnDur);
-          target.scorchBurnDps = curTicks > 0 && Number.isFinite(target.scorchBurnDps) && target.scorchBurnDps! > 0 ? Math.max(target.scorchBurnDps!, burnDps) : burnDps;
+          target.scorchBurnDps = Math.max(curDps, burnDps);
           target.scorchBurnArmorShred = curTicks > 0 && Number.isFinite(target.scorchBurnArmorShred) && target.scorchBurnArmorShred! >= 0 ? Math.max(target.scorchBurnArmorShred!, burnShred) : burnShred;
+          const targetHadDirectBurn = curTicks > 0 && target.scorchBurnFromZone === false && curDps >= burnDps - 1e-9;
+          target.scorchBurnFromZone = targetHadDirectBurn ? false : spreadBurnFromZone;
         }
         if (hasArc) applyContagionArcAnchor(state, target, arcDur);
         if (hasEmber && curChainDepth === 1) applyContagionEmberCharge(state, target, emberDur);
@@ -10212,6 +10241,9 @@ function resetBatch4ACombatState(
     em.filamentLastHitTick = -999;
     em.filamentLastVolleyId = 0;
     em.filamentLastVolleyPenalized = false;
+    em.filamentPrevHitX = 0;
+    em.filamentPrevHitY = 0;
+    em.filamentPrevHitTick = -999;
   }
   if (em.hasSlagPlateConverter === true && isBeginTide) {
     em.slagPlateBarrierConvertedInTide = 0;
@@ -10234,11 +10266,14 @@ function resetBatch4ACombatState(
   }
 }
 
-function stepKilnDraftBellowsExpansion(
+export function stepKilnDraftBellowsExpansion(
   state: SimState,
-  em: ExpansionCardModifiers,
   events: SimEvent[],
 ): void {
+  const em = state.expansionMods;
+  if (em === undefined || em.hasKilnDraftBellows !== true || state.phase !== 'combat') {
+    return;
+  }
   const activeTicks = Math.max(0, Math.trunc(em.kilnDraftActiveTicks ?? 0));
   if (activeTicks > 0) {
     const nextActive = activeTicks - 1;
@@ -10367,12 +10402,14 @@ function applyKilnDraftBurnOnHit(
     target.scorchBurnDps = burnDps;
     target.scorchBurnArmorShred = burnShred;
     target.scorchBurnTicksLeft = Math.max(curTicks, burnTicks);
+    target.scorchBurnFromZone = false;
   } else if (Math.abs(burnDps - curDps) <= 1e-9) {
     target.scorchBurnArmorShred = Math.max(
       clamp(sanitizeFinite(target.scorchBurnArmorShred ?? 0, 0, 0, 1), 0, 1),
       burnShred,
     );
     target.scorchBurnTicksLeft = Math.max(curTicks, burnTicks);
+    target.scorchBurnFromZone = false;
   }
 }
 
@@ -10457,10 +10494,29 @@ export function resolveRailCorridorSpawnXExpansion(
   const primaryMin = useLeft ? leftMin : rightMin;
   const primaryMax = useLeft ? leftMax : rightMax;
   const primaryX = primaryMin + t * Math.max(0, primaryMax - primaryMin);
-  if (hasExplicitLane) {
-    return clamp(primaryX, primaryMin, primaryMax);
-  }
   const primaryClear = evaluateEntryBandMinClearance(state, primaryX, spawnY, radius);
+  if (hasExplicitLane) {
+    if (primaryClear >= 2) {
+      return clamp(primaryX, primaryMin, primaryMax);
+    }
+    let bestExplicitX = primaryX;
+    let bestExplicitClear = primaryClear;
+    const e0 = primaryMin;
+    const e1 = (primaryMin + primaryMax) * 0.5;
+    const e2 = primaryMax;
+    for (let i = 0; i < 3; i += 1) {
+      const cx = i === 0 ? e0 : i === 1 ? e1 : e2;
+      const clear = evaluateEntryBandMinClearance(state, cx, spawnY, radius);
+      if (clear > bestExplicitClear + 1e-6) {
+        bestExplicitClear = clear;
+        bestExplicitX = cx;
+        if (bestExplicitClear >= 2) {
+          break;
+        }
+      }
+    }
+    return clamp(bestExplicitX, primaryMin, primaryMax);
+  }
   if (primaryClear >= 2) {
     return clamp(primaryX, primaryMin, primaryMax);
   }
@@ -10544,7 +10600,11 @@ export function computeRailCorridorMutualDrExpansion(
       continue;
     }
     const otherLeft = other.x < centerX;
-    if (otherLeft !== myLeft && Math.abs(other.y - asher.y) <= yBandPx + 1e-9) {
+    if (
+      otherLeft !== myLeft &&
+      Math.abs(other.x - asher.x) >= 60 - 1e-9 &&
+      Math.abs(other.y - asher.y) <= yBandPx + 1e-9
+    ) {
       return dr;
     }
   }
@@ -10711,6 +10771,7 @@ export function onAsherShieldBrokenExpansion(
     }
     if (kbPx > 0 && shatterBreachSurvivedScratch.length > 0) {
       callbacks.applyImmediateKnockback?.(state, shatterBreachSurvivedScratch, kbPx);
+      callbacks.syncGridAdditions?.();
     }
   } finally {
     shatterBreachTargetsScratch.length = 0;
@@ -10743,6 +10804,7 @@ export function computeTwinBeamSameSpotDamageMultExpansion(
   hitY: number,
   volleyId: number,
   isRicochetShot: boolean,
+  isReturningBladeReturn = false,
 ): number {
   const em = state.expansionMods;
   if (em === undefined || em.hasTwinBeamFilament !== true || isRicochetShot) {
@@ -10758,19 +10820,20 @@ export function computeTwinBeamSameSpotDamageMultExpansion(
     0.1,
     2,
   );
+  const passKey = volleyId > 0 ? (isReturningBladeReturn ? -volleyId : volleyId) : 0;
   const lastVolleyId = Math.trunc(em.filamentLastVolleyId ?? 0);
-  if (volleyId > 0 && volleyId === lastVolleyId) {
-    return em.filamentLastVolleyPenalized === true ? sameSpotMult : 1;
-  }
-  const lastTick = Math.trunc(em.filamentLastHitTick ?? -999);
-  if (lastTick < 0) {
+  const usePrevAnchor = passKey !== 0 && passKey === lastVolleyId;
+  const refTick = Math.trunc(
+    usePrevAnchor ? (em.filamentPrevHitTick ?? -999) : (em.filamentLastHitTick ?? -999),
+  );
+  if (refTick < 0) {
     return 1;
   }
   const windowTicks = Math.max(
     1,
     Math.trunc(em.filamentWindowTicks ?? Math.round(TWIN_BEAM_CFG.windowSec * TICK_RATE)),
   );
-  if (state.tick - lastTick > windowTicks) {
+  if (state.tick - refTick > windowTicks) {
     return 1;
   }
   const minDistPx =
@@ -10780,8 +10843,10 @@ export function computeTwinBeamSameSpotDamageMultExpansion(
       1,
       5_000,
     ) * ROAD_TO_WORLD_SCALE;
-  const dx = hitX - (em.filamentLastHitX ?? 0);
-  const dy = hitY - (em.filamentLastHitY ?? 0);
+  const refX = usePrevAnchor ? (em.filamentPrevHitX ?? 0) : (em.filamentLastHitX ?? 0);
+  const refY = usePrevAnchor ? (em.filamentPrevHitY ?? 0) : (em.filamentLastHitY ?? 0);
+  const dx = hitX - refX;
+  const dy = hitY - refY;
   return dx * dx + dy * dy < minDistPx * minDistPx - 1e-9 ? sameSpotMult : 1;
 }
 
@@ -10792,13 +10857,15 @@ function handleTwinBeamFilamentHit(
   hitY: number,
   volleyId: number,
   events: SimEvent[],
+  isReturningBladeReturn = false,
 ): void {
+  const passKey = volleyId > 0 ? (isReturningBladeReturn ? -volleyId : volleyId) : 0;
   const lastVolleyId = Math.trunc(em.filamentLastVolleyId ?? 0);
   const lastTick = Math.trunc(em.filamentLastHitTick ?? -999);
-  if (volleyId > 0 && volleyId === lastVolleyId) {
+  if (passKey !== 0 && passKey === lastVolleyId) {
     return;
   }
-  if (volleyId <= 0 && lastTick === state.tick) {
+  if (passKey === 0 && lastTick === state.tick) {
     return;
   }
   const windowTicks = Math.max(
@@ -10821,9 +10888,9 @@ function handleTwinBeamFilamentHit(
     ) * ROAD_TO_WORLD_SCALE;
 
   let penalized = false;
+  const prevX = em.filamentLastHitX ?? 0;
+  const prevY = em.filamentLastHitY ?? 0;
   if (lastTick >= 0 && state.tick - lastTick <= windowTicks) {
-    const prevX = em.filamentLastHitX ?? 0;
-    const prevY = em.filamentLastHitY ?? 0;
     const dx = hitX - prevX;
     const dy = hitY - prevY;
     const distSq = dx * dx + dy * dy;
@@ -10877,10 +10944,13 @@ function handleTwinBeamFilamentHit(
     }
   }
 
+  em.filamentPrevHitX = prevX;
+  em.filamentPrevHitY = prevY;
+  em.filamentPrevHitTick = lastTick;
   em.filamentLastHitX = round2(hitX);
   em.filamentLastHitY = round2(hitY);
   em.filamentLastHitTick = state.tick;
-  em.filamentLastVolleyId = volleyId > 0 ? volleyId : 0;
+  em.filamentLastVolleyId = passKey;
   em.filamentLastVolleyPenalized = penalized;
 }
 

@@ -316,6 +316,9 @@ export function hashSimState(state: SimState): string {
     if (a.filamentLastHitTick !== undefined && a.filamentLastHitTick >= 0) {
       h = hashInt32(hashInt32(h, 0x4a83), a.filamentLastHitTick);
     }
+    if (a.scorchBurnFromZone !== undefined) {
+      h = hashInt32(hashInt32(h, 0x4a84), a.scorchBurnFromZone ? 1 : 2);
+    }
   }
 
   h = hashInt32(h, state.projectiles.length);
@@ -1116,6 +1119,9 @@ export function hashSimState(state: SimState): string {
       h = hashTaggedInt(h, 0x4a4e, em.filamentLastHitTick ?? -999, -999);
       h = hashTaggedInt(h, 0x4a4f, em.filamentLastVolleyId ?? 0);
       h = hashTaggedBool(h, 0x4a50, em.filamentLastVolleyPenalized === true);
+      h = hashTaggedFloat(h, 0x4a58, em.filamentPrevHitX ?? 0);
+      h = hashTaggedFloat(h, 0x4a59, em.filamentPrevHitY ?? 0);
+      h = hashTaggedInt(h, 0x4a5a, em.filamentPrevHitTick ?? -999, -999);
     }
     if (em.hasSlagPlateConverter === true) {
       h = hashTaggedBool(h, 0x4a51, true);

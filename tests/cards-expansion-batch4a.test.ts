@@ -508,4 +508,178 @@ describe('Batch 4A Staged Cards (#27, #34, #40, #47, #51)', () => {
     const hRoundTrip = runWithAll(90);
     expect(hRoundTrip).toBe(hDirect);
   });
+
+  it('[a21ba25e #1 P0 & #2 P1] #40 compacts cone kills during projectile sweep, excludes non-regular sources from 86% shield penalty, and fires on Boss tether shield break', () => {
+    const state = createCombatState(4101, 'ridgebreaker');
+    expect(applyUpgradeCard(state, 'ballistics-shatter-breach-charge', BATCH4A1_EXPANSION_CARDS)).toBe(true);
+    state.turret.spec = { ...state.turret.spec, damage: 100, critChance: 0, spreadRad: 0, pierce: 0, knockback: 0 };
+
+    // Front target survives shield break (hp=500, shield=50); behind target dies from #40 cone (hp=40, shield=0)
+    const front = injectAsher(state, { x: 270, y: 420, hp: 500, maxHp: 500, shield: 50, maxShield: 100, armor: 0, speed: 0, vy: 0 });
+    const fragileBehind = injectAsher(state, { x: 270, y: 340, hp: 40, maxHp: 40, shield: 0, maxShield: 0, armor: 0, speed: 0, vy: 0 });
+    let sawCone = false;
+    for (let t = 0; t < 25; t += 1) {
+      const evs = stepSim(state, { holdFire: true, aimX: front.x, aimY: front.y, throttleTier: 1 });
+      if (evs.some((e) => e.type === 'shatter_breach_cone')) {
+        sawCone = true;
+        break;
+      }
+    }
+    expect(sawCone).toBe(true);
+    // P0 check: killed corpse MUST be compacted immediately out of state.ashers!
+    expect(state.ashers.some((a) => a.id === fragileBehind.id)).toBe(false);
+    expect(state.ashers.every((a) => a.hp > 0)).toBe(true);
+
+    // P1 check: non-regular sources (e.g. #40's own shatter_breach_cone and BurnZone DoT) MUST NOT suffer the 86% shield penalty!
+    const state2 = createCombatState(4102, 'ridgebreaker');
+    expect(applyUpgradeCard(state2, 'ballistics-shatter-breach-charge', BATCH4A1_EXPANSION_CARDS)).toBe(true);
+    state2.turret.spec = { ...state2.turret.spec, damage: 100, critChance: 0, spreadRad: 0, pierce: 0, knockback: 0 };
+    const front2 = injectAsher(state2, { x: 270, y: 420, hp: 500, maxHp: 500, shield: 50, maxShield: 100, armor: 0, speed: 0, vy: 0 });
+    const shieldedBehind = injectAsher(state2, { x: 270, y: 340, hp: 500, maxHp: 500, shield: 200, maxShield: 200, armor: 0, speed: 0, vy: 0 });
+    for (let t = 0; t < 25; t += 1) {
+      const evs = stepSim(state2, { holdFire: true, aimX: front2.x, aimY: front2.y, throttleTier: 1 });
+      if (evs.some((e) => e.type === 'shatter_breach_cone')) break;
+    }
+    // Cone damage = 85 -> full 85 shield damage (NOT 85 * 0.86 = 73.1)!
+    expect(200 - shieldedBehind.shield).toBeCloseTo(85, 1);
+
+    // P1 check: BurnZone DoT also deals full 100% shield damage (not 86%)
+    const state3 = createCombatState(4103, 'ridgebreaker');
+    expect(applyUpgradeCard(state3, 'ballistics-shatter-breach-charge', BATCH4A1_EXPANSION_CARDS)).toBe(true);
+    const burnMob = injectAsher(state3, { x: 270, y: 360, hp: 500, maxHp: 500, shield: 200, maxShield: 200, armor: 0, speed: 0, vy: 0 });
+    state3.burnZones.push({ id: 9991, x: 270, y: 360, radius: 60, dps: 60, armorShred: 0, remainingTicks: 60, maxTicks: 60, createdAtTick: 0 });
+    stepMany(state3, 60);
+    expect(200 - burnMob.shield).toBeCloseTo(60, 1);
+
+    // P1 check: killing a Boss tether escort that collapses the Boss's shield MUST also fire #40 shatter_breach_cone!
+    const state4 = createCombatState(4110, 'ridgebreaker');
+    expect(applyUpgradeCard(state4, 'ballistics-shatter-breach-charge', BATCH4A1_EXPANSION_CARDS)).toBe(true);
+    state4.turret.spec = { ...state4.turret.spec, damage: 500, critChance: 0, spreadRad: 0, projectileSpeed: 30_000, pierce: 0, knockback: 0 };
+    const boss = injectAsher(state4, {
+      x: 270, y: 340, hp: 3000, maxHp: 3000, shield: 25, maxShield: 120,
+      isBoss: true, entranceComplete: true, tidebringerId: 'tidebringer-ironspine',
+      activeTetherCount: 1, shieldTetherReduction: 0.35,
+      speed: 0, vy: 0,
+    });
+    const escort = injectAsher(state4, {
+      x: 340, y: 420, hp: 20, maxHp: 20, shield: 0, maxShield: 0,
+      speed: 0, vy: 0, summonerBossId: boss.id,
+    });
+    const behindBoss = injectAsher(state4, { x: 270, y: 260, hp: 500, maxHp: 500, armor: 0, speed: 0, vy: 0 });
+    const evsTether = stepSim(state4, { holdFire: true, aimX: escort.x, aimY: escort.y, throttleTier: 1 });
+    expect(boss.shield).toBe(0);
+    expect(evsTether.some((e) => e.type === 'shatter_breach_cone' && e.targetId === boss.id)).toBe(true);
+    expect(behindBoss.hp).toBeLessThan(500);
+  });
+
+  it('[a21ba25e #3 P1] #27 scorch burn ticks independently inside a BurnZone and stays synchronized on the final wind tick', () => {
+    const state = createCombatState(4104, 'ridgebreaker');
+    expect(applyUpgradeCard(state, 'tide-kiln-draft-bellows', BATCH4A1_EXPANSION_CARDS)).toBe(true);
+    // Activate kiln wind with 1 tick left to verify final-tick fire + impact sync
+    state.expansionMods!.kilnDraftCooldownTicks = 0;
+    state.expansionMods!.kilnDraftActiveTicks = 1;
+    state.turret.spec = { ...state.turret.spec, damage: 20, critChance: 0, spreadRad: 0, projectileSpeed: 50_000, knockback: 0 };
+    const mob = injectAsher(state, { x: 270, y: 360, hp: 600, maxHp: 600, armor: 0, speed: 0, vy: 0 });
+    // Fire on final wind tick (instant hit projectile): MUST apply #27 scorch burn on impact!
+    stepSim(state, { holdFire: true, aimX: mob.x, aimY: mob.y, throttleTier: 1 });
+    expect(mob.scorchBurnTicksLeft ?? 0).toBeGreaterThan(100);
+
+    // Place a 30 DPS BurnZone right on mob: BOTH BurnZone (30 DPS) AND #27 scorch burn (22 DPS) must tick (~52 dmg over 60t)!
+    state.burnZones.push({ id: 9992, x: mob.x, y: mob.y, radius: 60, dps: 30, armorShred: 0, remainingTicks: 60, maxTicks: 60, createdAtTick: state.tick });
+    const hpBefore = mob.hp;
+    stepMany(state, 60);
+    expect(hpBefore - mob.hp).toBeGreaterThan(48);
+  });
+
+  it('[a21ba25e #4 P1] #47 evaluates same-spot penalty per hit against previous volley anchor (no multi-pellet leak), links tidereel return pass, and #45 contagion spreads filament slow', () => {
+    const state = createCombatState(4105, 'mawbore');
+    expect(applyUpgradeCard(state, 'chassis-twin-beam-filament', BATCH4A1_EXPANSION_CARDS)).toBe(true);
+    state.turret.spec = { ...state.turret.spec, damage: 50, critChance: 0, spreadRad: 0.111, heatSpreadRad: 0, projectileCount: 2, projectileSpeed: 30_000, knockback: 0, optimalRangeMax: 2000, farRangeDamageMult: 1 };
+    // Prime previous volley anchor (volley #1) at (270, 500); advance shotsFired so next volley is #2
+    state.turret.shotsFired = 1;
+    state.expansionMods!.filamentLastHitX = 270;
+    state.expansionMods!.filamentLastHitY = 500;
+    state.expansionMods!.filamentLastHitTick = state.tick;
+    state.expansionMods!.filamentLastVolleyId = 1;
+
+    // Two targets in the next volley: one AT the previous anchor (270, 500 -> same-spot 0.80x) and one FAR (350, 500 -> 80px away, 1.00x)
+    const sameSpotMob = injectAsher(state, { x: 270, y: 500, hp: 500, maxHp: 500, armor: 0, speed: 0, vy: 0, radius: 22 });
+    const farMob = injectAsher(state, { x: 350, y: 500, hp: 500, maxHp: 500, armor: 0, speed: 0, vy: 0, radius: 22 });
+    // Aim between them so the two pellets hit both mobs in the same volley
+    const evs = stepSim(state, { holdFire: true, aimX: 310, aimY: 500, throttleTier: 1 });
+    const sameHit = evs.find((e) => e.type === 'hit' && e.targetId === sameSpotMob.id);
+    const farHit = evs.find((e) => e.type === 'hit' && e.targetId === farMob.id);
+    expect(sameHit && sameHit.type === 'hit' ? sameHit.damage : 0).toBeCloseTo(40, 1);
+    expect(farHit && farHit.type === 'hit' ? farHit.damage : 0).toBeCloseTo(50, 1);
+
+    // tidereel outbound + return leg carry distinct pass keys so return pass stretches a filament
+    const reelState = createCombatState(4109, 'tidereel');
+    expect(applyUpgradeCard(reelState, 'chassis-twin-beam-filament', BATCH4A1_EXPANSION_CARDS)).toBe(true);
+    reelState.turret.spec = { ...reelState.turret.spec, damage: 40, critChance: 0, spreadRad: 0, knockback: 0 };
+    const outMob = injectAsher(reelState, { x: 270, y: 520, hp: 25, maxHp: 25, armor: 0, speed: 0, vy: 0, radius: 20 });
+    let injectedReturnMob = false;
+    let sawReelFilament = false;
+    for (let t = 0; t < 180; t += 1) {
+      const rEvs = stepSim(reelState, { holdFire: t === 0, aimX: outMob.x, aimY: outMob.y, throttleTier: 1 });
+      const blade = reelState.projectiles[0];
+      if (!injectedReturnMob && blade && blade.bladePhase === 'return') {
+        injectAsher(reelState, { x: 270, y: 630, hp: 600, maxHp: 600, armor: 0, speed: 0, vy: 0, radius: 22 });
+        injectedReturnMob = true;
+      }
+      if (rEvs.some((e) => e.type === 'filament_spawn')) {
+        sawReelFilament = true;
+        break;
+      }
+    }
+    expect(injectedReturnMob).toBe(true);
+    expect(sawReelFilament).toBe(true);
+
+    // #45 contagion spreads #47 filamentSlowTicksLeft on kill
+    const contState = createCombatState(4106, 'ridgebreaker');
+    expect(applyUpgradeCard(contState, 'chassis-twin-beam-filament', BATCH4A1_EXPANSION_CARDS)).toBe(true);
+    expect(applyUpgradeCard(contState, 'ballistics-slag-contagion', [...ALL_UPGRADE_CARDS, ...BATCH4A1_EXPANSION_CARDS])).toBe(true);
+    contState.turret.spec = { ...contState.turret.spec, damage: 200, critChance: 0, spreadRad: 0, projectileSpeed: 30_000, pierce: 0, knockback: 0 };
+    const dying = injectAsher(contState, { x: 270, y: 400, hp: 10, maxHp: 100, speed: 0, vy: 0, filamentSlowTicksLeft: 20, filamentSlowSpeedMult: 0.75 });
+    const neighbor = injectAsher(contState, { x: 300, y: 400, hp: 500, maxHp: 500, speed: 0, vy: 0 });
+    stepSim(contState, { holdFire: true, aimX: dying.x, aimY: dying.y, throttleTier: 1 });
+    expect(neighbor.filamentSlowTicksLeft ?? 0).toBeGreaterThan(0);
+  });
+
+  it('[a21ba25e #5 P1] #34 mutual DR requires real dual-rail horizontal separation (>= 60px) so center-stacked mobs do not retain 22% DR', () => {
+    const state = createCombatState(4107, 'ridgebreaker');
+    expect(applyUpgradeCard(state, 'tide-rail-corridor-protocol', BATCH4A1_EXPANSION_CARDS)).toBe(true);
+    state.turret.spec = { ...state.turret.spec, damage: 100, critChance: 0, spreadRad: 0, projectileSpeed: 30_000, pierce: 0, knockback: 0 };
+    // Funneled shoulder-to-shoulder at center (x=268 and x=272 -> dx=4px < 60px) MUST NOT get 22% dual-rail DR!
+    const leftCenter = injectAsher(state, { x: 268, y: 380, hp: 500, maxHp: 500, armor: 0, speed: 0, vy: 0 });
+    injectAsher(state, { x: 272, y: 380, hp: 500, maxHp: 500, armor: 0, speed: 0, vy: 0 });
+    const evs = stepSim(state, { holdFire: true, aimX: leftCenter.x, aimY: leftCenter.y, throttleTier: 1 });
+    const h = evs.find((e) => e.type === 'hit' && e.targetId === leftCenter.id);
+    expect(h && h.type === 'hit' ? h.damage : 0).toBeCloseTo(100, 1);
+  });
+
+  it('[a21ba25e #6 P1] #51 conflicts with #16/#49/#50 barrier engines and does not let #14 farm barrier at full hull HP', () => {
+    const pool = [...ALL_UPGRADE_CARDS, ...BATCH4A1_EXPANSION_CARDS];
+    for (const conflictId of ['survival-emergency-purge-shield', 'survival-aegis-discharge', 'survival-kinetic-bulwark-slam']) {
+      const s = createCombatState(4108, 'ridgebreaker');
+      expect(applyUpgradeCard(s, 'survival-slag-plate-converter', pool)).toBe(true);
+      expect(applyUpgradeCard(s, conflictId, pool)).toBe(false);
+    }
+    // #14 field repair MUST NOT farm barrier when hull HP is already full (100/100)
+    const fullHp = createCombatState(4109, 'ridgebreaker');
+    expect(applyUpgradeCard(fullHp, 'survival-slag-plate-converter', pool)).toBe(true);
+    expect(applyUpgradeCard(fullHp, 'survival-recoil-bulwark', pool)).toBe(true);
+    injectAsher(fullHp, { x: 270, y: 400, hp: 5000, maxHp: 5000, speed: 0, vy: 0 });
+    stepSim(fullHp, { holdFire: true, aimX: 270, aimY: 400, throttleTier: 1 }); // arm hasFiredInTide
+    fullHp.cardMods.ventBarrierHp = 0;
+    fullHp.hp = fullHp.maxHp;
+    stepMany(fullHp, 180);
+    expect(fullHp.cardMods.ventBarrierHp).toBe(0);
+
+    // When hull IS damaged (80/100), #14 converts to 1.8x barrier (0 HP healed!)
+    fullHp.hp = fullHp.maxHp - 20;
+    fullHp.cardMods.fieldRepairHoldTicks = 0;
+    stepMany(fullHp, 180);
+    expect(fullHp.hp).toBe(fullHp.maxHp - 20);
+    expect(fullHp.cardMods.ventBarrierHp).toBeGreaterThan(2);
+  });
 });

@@ -60,6 +60,7 @@ import {
   stepDeployablesExpansion,
   stepExpansionTickTimers,
   stepGravityBarricadePullExpansion,
+  stepKilnDraftBellowsExpansion,
   stepTurretPostFireExpansion,
   stepVacuumSlipstreamPullExpansion,
   triggerTrenchBaffleSpikesExpansion,
@@ -2342,6 +2343,9 @@ function applyImmediateExpansionKnockback(
   if (kbCount > 0) {
     try {
       applySafeKnockbackBatch(state, expansionImmediateKbPool, false, kbCount);
+      if (projGridActive) {
+        projGridDisplaced = true;
+      }
     } finally {
       for (let i = 0; i < kbCount; i += 1) {
         expansionImmediateKbPool[i]!.asher = null as unknown as Asher;
@@ -2396,6 +2400,9 @@ function applyImmediateCustomExpansionKnockback(
   if (kbCount > 0) {
     try {
       applySafeKnockbackBatch(state, expansionImmediateKbPool, clampBehindWallEdge, kbCount);
+      if (projGridActive) {
+        projGridDisplaced = true;
+      }
     } finally {
       for (let i = 0; i < kbCount; i += 1) {
         expansionImmediateKbPool[i]!.asher = null as unknown as Asher;
@@ -3832,6 +3839,13 @@ function handleBossTetherShieldBroken(
 ): void {
   if (!isShieldBreakSuppressedExpansion(state)) {
     triggerArmorBreakSalvage(state, boss, events, 0);
+    onAsherShieldBrokenExpansion(
+      state,
+      boss,
+      0,
+      events,
+      activeProjExpansionCallbacks ?? DEFAULT_EXPANSION_CALLBACKS,
+    );
   }
 }
 
@@ -3929,7 +3943,16 @@ function applyDamageToAsher(
     const debuffedShieldDr = shredResDebuff > 0 ? clamp(rawShieldDr * (1 - shredResDebuff), 0, 0.95) : rawShieldDr;
     const effectiveShieldDr =
       debuffedShieldDr > 0 ? clamp(debuffedShieldDr * (1 - armorShred), 0, 0.95) : 0;
-    const shieldEffMult = getShatterBreachShieldEfficiencyMultExpansion(state);
+    const isRegularShieldAttack =
+      params.isDot !== true &&
+      (params.damageSource === undefined ||
+        params.damageSource === 'direct_projectile' ||
+        params.damageSource === 'returning_blade' ||
+        params.damageSource === 'mortar_direct' ||
+        params.damageSource === 'counter_salvo');
+    const shieldEffMult = isRegularShieldAttack
+      ? getShatterBreachShieldEfficiencyMultExpansion(state)
+      : 1;
     if (applyCasingBypass) {
       const baseBypassRatio = clamp(sanitizeFinite(em.casingBypassRatio ?? 0.48, 0.48, 0, 1), 0, 1);
       const isTowerShield = asher.shieldBlocksPierce === true;
@@ -4038,7 +4061,13 @@ function applyDamageToAsher(
 
   if (shieldBroken && !isShieldBreakSuppressedExpansion(state)) {
     triggerArmorBreakSalvage(state, asher, events, 0);
-    onAsherShieldBrokenExpansion(state, asher, params.shrapnelDepth ?? 0, events, DEFAULT_EXPANSION_CALLBACKS);
+    onAsherShieldBrokenExpansion(
+      state,
+      asher,
+      params.shrapnelDepth ?? 0,
+      events,
+      activeProjExpansionCallbacks ?? DEFAULT_EXPANSION_CALLBACKS,
+    );
   }
 
   if (pendingTransition !== null) {
@@ -4079,7 +4108,13 @@ function applyDamageToAsher(
         !isShieldBreakSuppressedExpansion(state)
       ) {
         triggerArmorBreakSalvage(state, asher, events, 0);
-        onAsherShieldBrokenExpansion(state, asher, 0, events, DEFAULT_EXPANSION_CALLBACKS);
+        onAsherShieldBrokenExpansion(
+          state,
+          asher,
+          0,
+          events,
+          activeProjExpansionCallbacks ?? DEFAULT_EXPANSION_CALLBACKS,
+        );
       }
     }
   }
@@ -7773,7 +7808,7 @@ function stepTurret(
         Math.round(prevActiveSec * repairPerSec * 100);
       const deltaHp = deltaCents > 0 ? deltaCents / 100 : 0;
       const slagPlateActive = state.expansionMods?.hasSlagPlateConverter === true;
-      if (deltaHp > 0 && state.hp > 0 && (slagPlateActive || state.hp < state.maxHp)) {
+      if (deltaHp > 0 && state.hp > 0 && state.hp < state.maxHp) {
         const safeMaxHp = sanitizeFinite(state.maxHp, DEFAULT_MAX_HP, 1, 1_000_000_000);
         const maxPerTide = sanitizeFinite(cm.fieldRepairMaxPerTide ?? 0, 0, 0, 1_000_000);
         const usedInTide = sanitizeFinite(cm.fieldRepairUsedInTide ?? 0, 0, 0, 1_000_000);
@@ -8564,6 +8599,7 @@ function resolveProjectileImpact(
       hitY,
       volleyId,
       isRicochetShot,
+      isReturningBladeReturn,
     );
   }
   dmg *= computeVacuumBossDamageMult(state, asher, isRicochetShot, _piercedCount);
@@ -20738,6 +20774,7 @@ export function stepSim(
       if (pendingScorchWakeDeathHeat > 0) {
         flushScorchWakeNearDeathHeat(state, events);
       }
+      stepKilnDraftBellowsExpansion(state, events);
     }
 
     const spawnerCorridorActive = isStepBossCorridorActive(state);

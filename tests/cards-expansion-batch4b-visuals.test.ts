@@ -1104,4 +1104,25 @@ describe('Batch 4B AshtideScene battlefield & card-face visual integration', () 
 
     scene.events.emit('shutdown');
   });
+
+  it('[a21ba25e #7 P1] drawThermalSinkTower does not leak 0.46/0.42 fillStyle alpha onto Pass-0 0.78..0.90 backings or 0.60..0.86 cardinal aura ticks', () => {
+    const spy = new UnitGraphicsSpy(true);
+    drawThermalSinkTower(spy, {
+      x: 270,
+      y: 420,
+      radiusPx: 16,
+      auraRadiusPx: 71.25,
+      remainingRatio: 0.75,
+      timeSec: 0,
+      reducedMotion: true,
+      flashEnabled: false,
+      flashIntensity: 0,
+      bounds: { minX: ROAD_LEFT, maxX: ROAD_RIGHT, minY: TOP_ENGAGE_Y, maxY: DEFENSE_LINE_Y },
+    });
+    const backOps = spy.ops.filter((op) => op.color === 0x0d1015);
+    expect(backOps.some((op) => op.alpha >= 0.89)).toBe(true); // octagonal base Pass-0 backing must be 0.90, not leaked 0.46!
+    expect(backOps.some((op) => op.alpha >= 0.77 && op.alpha < 0.86)).toBe(true); // life ring / fins backing must be 0.78..0.84!
+    const auraColorOps = spy.ops.filter((op) => op.color === 0xd86e34);
+    expect(auraColorOps.some((op) => op.alpha >= 0.59)).toBe(true); // 4 cardinal aura ticks must be 0.60, not leaked 0.42!
+  });
 });

@@ -8654,15 +8654,16 @@ export function drawThermalSinkTower(
   finSegs = appendClippedSeg(BATCH2B_SEG_SCRATCH, finSegs, opts.x, opts.y - r * 0.68, opts.x, opts.y + r * 0.68, hasClip, loX, hiX, loY, hiY);
 
   // Pass 0: Dark backing for 95u aura ring, cardinal ticks, life ring, octagonal furnace base & radiator fins
-  let backStyle = drawRingOutlineFromTableFast(g, UNIT_CIRCLE_24, opts.x, opts.y, auraR, auraW + 1.8, 0x0d1015, lerp(0.46, 0.56, effFlash), opts.bounds, true, false);
-  backStyle = strokeScratchSegs(g, BATCH2A_SEG_SCRATCH, auraTickSegs, auraW + 2.0, 0x0d1015, lerp(0.56, 0.68, effFlash), opts.bounds, backStyle);
-  backStyle = drawRingOutlineFromTableFast(g, UNIT_CIRCLE_16, opts.x, opts.y, lifeRingR, lifeW + 2.0, 0x0d1015, backAlpha, opts.bounds, false, backStyle);
-  backStyle = fillClippedOctagon(g, opts.x, opts.y, r + 1.6, Math.PI / 8, hasClip, loX, hiX, loY, hiY, 0x0d1015, 0.90, backStyle);
-  strokeScratchSegs(g, BATCH2B_SEG_SCRATCH, finSegs, finW + 2.0, 0x0d1015, backAlpha, opts.bounds, backStyle);
+  // Pass initialStyleSet = false whenever alpha changes so WebGL never reuses an earlier dim alpha across distinct layers.
+  drawRingOutlineFromTableFast(g, UNIT_CIRCLE_24, opts.x, opts.y, auraR, auraW + 1.8, 0x0d1015, lerp(0.46, 0.56, effFlash), opts.bounds, true, false);
+  strokeScratchSegs(g, BATCH2A_SEG_SCRATCH, auraTickSegs, auraW + 2.0, 0x0d1015, lerp(0.56, 0.68, effFlash), opts.bounds, false);
+  drawRingOutlineFromTableFast(g, UNIT_CIRCLE_16, opts.x, opts.y, lifeRingR, lifeW + 2.0, 0x0d1015, backAlpha, opts.bounds, false, false);
+  fillClippedOctagon(g, opts.x, opts.y, r + 1.6, Math.PI / 8, hasClip, loX, hiX, loY, hiY, 0x0d1015, 0.90, false);
+  strokeScratchSegs(g, BATCH2B_SEG_SCRATCH, finSegs, finW + 2.0, 0x0d1015, backAlpha, opts.bounds, false);
 
-  // Pass 1a: Clipped 95u thermal burn aura ring & 4 cardinal ticks
-  const auraFgStyle = drawRingOutlineFromTableFast(g, UNIT_CIRCLE_24, opts.x, opts.y, auraR, auraW, auraColor, auraAlpha, opts.bounds, true, false);
-  strokeScratchSegs(g, BATCH2A_SEG_SCRATCH, auraTickSegs, auraW + 0.3, auraColor, lerp(0.60, 0.86, effFlash), opts.bounds, auraFgStyle);
+  // Pass 1a: Clipped 95u thermal burn aura ring & 4 cardinal ticks (distinct alpha -> do NOT share fillStyle flag)
+  drawRingOutlineFromTableFast(g, UNIT_CIRCLE_24, opts.x, opts.y, auraR, auraW, auraColor, auraAlpha, opts.bounds, true, false);
+  strokeScratchSegs(g, BATCH2A_SEG_SCRATCH, auraTickSegs, auraW + 0.3, auraColor, lerp(0.60, 0.86, effFlash), opts.bounds, false);
 
   // Pass 1b: Remaining-lifetime track & progress arc
   drawRingOutlineFromTableFast(g, UNIT_CIRCLE_16, opts.x, opts.y, lifeRingR, 1.8, 0x6a7485, 0.94, opts.bounds);
