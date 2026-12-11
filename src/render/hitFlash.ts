@@ -4,7 +4,7 @@ import {
   clamp01,
   normalizeFeelConfig,
   resolveHitFlashDurationMs,
-  sanitizeDtMs,
+  sanitizeCooldownDtMs,
 } from './config';
 import type { AccessibilitySettings, HitFlashConfig } from './config';
 
@@ -221,7 +221,7 @@ export class HitFlashController {
   }
 
   update(dtMs: number): void {
-    const dt = sanitizeDtMs(dtMs);
+    const dt = sanitizeCooldownDtMs(dtMs);
     if (dt === 0) {
       return;
     }

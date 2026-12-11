@@ -1929,4 +1929,92 @@ describe('[M2-2] Canvas2D Breach-Strip strokePath === 0 Parity & Telegraph Reada
 
     s.events.emit('shutdown');
   });
+
+  it('12. [Audit R15-1 & R15-5] sanitizes updateVisualEffects dtMs (protecting all 11 scene WCAG cooldowns, NaN deadlock, and overheat steam cap) and guards drawTurret visualTimeMs against NaN/Infinity', () => {
+    const { s, c2dWorld, c2dFx } = createHarness();
+    const sAny = s as unknown as {
+      sim: { phase: string; turret: { overheated: boolean; x: number; y: number } };
+      breachFlashCooldownMs: number;
+      redlineEnterCooldownMs: number;
+      muzzleFlashBrightCooldownMs: number;
+      arcChainBrightCooldownMs: number;
+      bankshotBrightCooldownMs: number;
+      overkillBrightCooldownMs: number;
+      emberBurstBrightCooldownMs: number;
+      fuelAirBrightCooldownMs: number;
+      hitImpactRingBrightCooldownMs: number;
+      chainSweepBrightCooldownMs: number;
+      aegisDischargeBrightCooldownMs: number;
+      overheatMisfireCooldownMs: number;
+      heavyFireShakeCooldownMs: number;
+      overheatSteamTimerMs: number;
+      particles: Array<{ active: boolean; kind: string }>;
+      emitOverheatSteam(): void;
+      updateVisualEffects(rawDtMs: number, effDtMs: number, frozenDtMs: number): void;
+      drawTurret(g: unknown, fx: unknown, angle: number, recoil: number): void;
+    };
+
+    const cdKeys = [
+      'breachFlashCooldownMs',
+      'redlineEnterCooldownMs',
+      'muzzleFlashBrightCooldownMs',
+      'arcChainBrightCooldownMs',
+      'bankshotBrightCooldownMs',
+      'overkillBrightCooldownMs',
+      'emberBurstBrightCooldownMs',
+      'fuelAirBrightCooldownMs',
+      'hitImpactRingBrightCooldownMs',
+      'chainSweepBrightCooldownMs',
+      'aegisDischargeBrightCooldownMs',
+    ] as const;
+
+    const armAll = () => {
+      for (const k of cdKeys) {
+        sAny[k] = 340;
+      }
+      sAny.overheatMisfireCooldownMs = 240;
+      sAny.heavyFireShakeCooldownMs = 220;
+    };
+
+    // 1. R15-1a: rawDtMs & effDtMs = 1e308 / MAX_VALUE / NaN / -500 must NOT wipe, NaN-lock, or inflate any cooldown
+    sAny.sim.phase = 'combat';
+    sAny.sim.turret.overheated = true;
+    for (const badDt of [1e6 + 1, 1e308, Number.MAX_VALUE, Number.NaN, -500]) {
+      armAll();
+      sAny.updateVisualEffects(badDt, 0, 0);
+      for (const k of cdKeys) {
+        expect(sAny[k], `R15-1: ${k} preserved on rawDtMs=${badDt}`).toBe(340);
+      }
+      sAny.updateVisualEffects(0, badDt, 0);
+      expect(sAny.overheatMisfireCooldownMs, `R15-1: overheatMisfireCooldownMs preserved on effDtMs=${badDt}`).toBe(240);
+      expect(sAny.heavyFireShakeCooldownMs, `R15-1: heavyFireShakeCooldownMs preserved on effDtMs=${badDt}`).toBe(220);
+    }
+
+    // 2. R15-1b: overheat steam loop caps emissions per frame (<= 4 bursts) even on huge valid effDtMs,
+    //    and returns immediately with 0 bursts on corrupted effDtMs = 1e308 / Infinity (no P0 infinite loop hang!)
+    sAny.sim.phase = 'combat';
+    sAny.sim.turret.overheated = true;
+    const steamSpy = vi.spyOn(sAny, 'emitOverheatSteam');
+    sAny.overheatSteamTimerMs = 0;
+    sAny.updateVisualEffects(16, 1e308, 0);
+    sAny.updateVisualEffects(16, Number.POSITIVE_INFINITY, 0);
+    expect(steamSpy, 'R15-1: corrupted effDtMs=1e308/Infinity emits 0 steam bursts without hanging').toHaveBeenCalledTimes(0);
+
+    sAny.updateVisualEffects(16, 10_000, 0);
+    expect(steamSpy, 'R15-1: valid large effDtMs caps overheat steam loop to 4 bursts/frame').toHaveBeenCalledTimes(4);
+    steamSpy.mockRestore();
+
+    // 3. R15-5: drawTurret with overheated=true & visualTimeMs = NaN / Infinity / 1e308 must emit 0 nonFiniteArgs
+    s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+    for (const badTime of [Number.NaN, Number.POSITIVE_INFINITY, 1e308]) {
+      s.visualTimeMs = badTime;
+      c2dWorld.clear();
+      c2dFx.clear();
+      sAny.drawTurret(c2dWorld, c2dFx, -Math.PI / 2, 0);
+      expect(c2dWorld.nonFiniteArgs, `R15-5: worldGfx nonFiniteArgs=0 at visualTimeMs=${badTime}`).toBe(0);
+      expect(c2dFx.nonFiniteArgs, `R15-5: fxGfx nonFiniteArgs=0 at visualTimeMs=${badTime}`).toBe(0);
+    }
+
+    s.events.emit('shutdown');
+  });
 });

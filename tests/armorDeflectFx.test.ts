@@ -874,6 +874,98 @@ describe('ArmorDeflectFxPool', () => {
       expect(wgOff.fillStyleCalls).toBe(0);
       expect(c2dOff.shapes).toHaveLength(0);
       expect(c2dOff.fillStyleCalls).toBe(0);
+
+      // [R15-4a] Near-edge slot whose conservative AABB overlaps clipBounds (x=10, impactAngle=0)
+      // yet every geometric primitive clips to 0 vertices MUST emit 0 shapes AND 0 fillStyle calls!
+      pool.clear();
+      expect(
+        pool.trigger(
+          makeInput({
+            x: 10,
+            y: 420,
+            impactAngle: 0,
+            hardness: 0.9,
+            armorMitigatedRatio: 0.6,
+            isCrit: true,
+          }),
+        ),
+      ).toBe(true);
+      const wgNear = new RecordingArmorGraphics('webgl');
+      const c2dNear = new RecordingArmorGraphics('canvas2d');
+      pool.render(wgNear, HIGHWAY_BOUNDS, DEFAULT_ACCESSIBILITY);
+      pool.render(c2dNear, HIGHWAY_BOUNDS, DEFAULT_ACCESSIBILITY);
+      expect(wgNear.shapes).toHaveLength(0);
+      expect(wgNear.fillStyleCalls).toBe(0);
+      expect(c2dNear.shapes).toHaveLength(0);
+      expect(c2dNear.fillStyleCalls).toBe(0);
+
+      // [R15-4b] High-coordinate boundary parity: x=999_998 must NOT split-tear between WebGL & Canvas2D,
+      // and valid x=999_000 renders identical visible coverage on both WebGL and Canvas2D.
+      pool.clear();
+      const nearCapBounds: ArmorDeflectClipBounds = {
+        minX: 999_900,
+        maxX: 1_000_000,
+        minY: 0,
+        maxY: 800,
+      };
+      const acceptedNear1e6 = pool.trigger(
+        makeInput({
+          x: 999_998,
+          y: 420,
+          impactAngle: -Math.PI * 0.5,
+          hardness: 0.9,
+          armorMitigatedRatio: 0.6,
+          isCrit: true,
+        }),
+      );
+      const wgCap = new RecordingArmorGraphics('webgl');
+      const c2dCap = new RecordingArmorGraphics('canvas2d');
+      pool.render(wgCap, nearCapBounds, DEFAULT_ACCESSIBILITY);
+      pool.render(c2dCap, nearCapBounds, DEFAULT_ACCESSIBILITY);
+      expect(acceptedNear1e6).toBe(false);
+      expect(wgCap.shapes.length).toBe(0);
+      expect(c2dCap.shapes.length).toBe(0);
+
+      // Valid max-headroom coordinate x=999_000 straddling clipBounds maxX=999_002 produces
+      // non-zero, identical clipped color/alpha layers and in-bounds vertices on both WebGL and Canvas2D.
+      pool.clear();
+      const straddleHighBounds: ArmorDeflectClipBounds = {
+        minX: 998_900,
+        maxX: 999_002,
+        minY: 0,
+        maxY: 800,
+      };
+      expect(
+        pool.trigger(
+          makeInput({
+            x: 999_000,
+            y: 420,
+            impactAngle: -Math.PI * 0.5,
+            hardness: 0.9,
+            armorMitigatedRatio: 0.6,
+            isCrit: true,
+          }),
+        ),
+      ).toBe(true);
+      const wgHigh = new RecordingArmorGraphics('webgl');
+      const c2dHigh = new RecordingArmorGraphics('canvas2d');
+      pool.render(wgHigh, straddleHighBounds, DEFAULT_ACCESSIBILITY);
+      pool.render(c2dHigh, straddleHighBounds, DEFAULT_ACCESSIBILITY);
+      expect(wgHigh.shapes.length).toBeGreaterThan(0);
+      expect(c2dHigh.shapes.length).toBeGreaterThan(0);
+      expect(wgHigh.fillStyleCalls).toBe(c2dHigh.fillStyleCalls);
+      const wgHighColors = new Set(wgHigh.shapes.map((s) => s.color));
+      const c2dHighColors = new Set(c2dHigh.shapes.map((s) => s.color));
+      expect(wgHighColors).toEqual(c2dHighColors);
+      expect(wgHighColors.has(ARMOR_DEFLECT_CRIT_CORE_FLASH_HEX)).toBe(true);
+      for (const sh of [...wgHigh.shapes, ...c2dHigh.shapes]) {
+        for (const v of sh.vertices) {
+          expect(v.x).toBeGreaterThanOrEqual(straddleHighBounds.minX - 1e-4);
+          expect(v.x).toBeLessThanOrEqual(straddleHighBounds.maxX + 1e-4);
+          expect(v.y).toBeGreaterThanOrEqual(straddleHighBounds.minY - 1e-4);
+          expect(v.y).toBeLessThanOrEqual(straddleHighBounds.maxY + 1e-4);
+        }
+      }
     });
   });
 

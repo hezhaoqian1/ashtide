@@ -7,7 +7,6 @@ import {
   normalizeFeelConfig,
   resolveHitFlashDurationMs,
   sanitizeCooldownDtMs,
-  sanitizeDtMs,
 } from './config';
 import type { AccessibilitySettings, FeelConfig, PartialFeelConfig } from './config';
 import type { RenderRoadBounds, RenderSimEvent, WeaponKind } from './contracts';
@@ -529,8 +528,7 @@ export class FeedbackPipeline {
    * Zero-GC variant of `step(dtMs)` that writes step outputs into a caller-owned scratch record.
    */
   stepInto(dtMs: number, out: MutableFeedbackStepResult): FeedbackStepResult {
-    const dt = sanitizeDtMs(dtMs);
-    const cooldownDt = sanitizeCooldownDtMs(dtMs);
+    const dt = sanitizeCooldownDtMs(dtMs);
     const hitstopStep = this.hitstop.advanceInto(dt, this.hitstopStepScratch);
     const effDt = hitstopStep.effectiveDtMs;
     const frozenDt = Math.max(0, dt - effDt);
@@ -538,25 +536,23 @@ export class FeedbackPipeline {
     // Hit flash, normal-trauma leaky bucket, and damage-number reveal countdowns advance in real
     // time so 32ms armored flashes stay accurate, sustained combat trauma stays bounded, and
     // numbers emerge right as hitstop ends ("停 → 亮 → 数字").
-    // Cooldown & trauma-budget windows use sanitizeCooldownDtMs (<= 1e6) so dtMs = 1e308 cannot wipe
-    // the 340ms WCAG 2.1 SC 2.3.1 muzzle-flash gate or trauma rate limiters.
+    // Unified sanitizeCooldownDtMs (<= 1e6) guarantees dtMs = 1e308 cannot bypass the 340ms WCAG
+    // muzzle-flash gate, trauma limiters, hitstop freeze, or prematurely reveal pending numbers.
     if (dt > 0) {
       this.hitFlash.update(dt);
-    }
-    if (cooldownDt > 0) {
       if (this.muzzleFlashCooldownMs > 0) {
-        this.muzzleFlashCooldownMs = Math.max(0, this.muzzleFlashCooldownMs - cooldownDt);
+        this.muzzleFlashCooldownMs = Math.max(0, this.muzzleFlashCooldownMs - dt);
       }
       if (this.normalTraumaBudgetUsed > 0) {
         this.normalTraumaBudgetUsed = Math.max(
           0,
-          this.normalTraumaBudgetUsed - (MAX_NORMAL_TRAUMA_PER_SEC * cooldownDt) / 1000,
+          this.normalTraumaBudgetUsed - (MAX_NORMAL_TRAUMA_PER_SEC * dt) / 1000,
         );
       }
       if (this.heavyTraumaBudgetUsed > 0) {
         this.heavyTraumaBudgetUsed = Math.max(
           0,
-          this.heavyTraumaBudgetUsed - (MAX_HEAVY_TRAUMA_PER_SEC * cooldownDt) / 1000,
+          this.heavyTraumaBudgetUsed - (MAX_HEAVY_TRAUMA_PER_SEC * dt) / 1000,
         );
       }
     }

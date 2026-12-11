@@ -1191,4 +1191,57 @@ describe('[M5-1] Armor Deflect Ricochet & Glance Scene Integration', () => {
     expect(s.armorDeflectFxPool.isActive(), 'shutdown clears pool').toBe(false);
     expect(s.armorDeflectFxPool.getBrightCooldownRemainingMs()).toBe(0);
   });
+
+  it('6. [Audit R15-3] triggers ArmorDeflectFxPool even when 8 unarmored hits precede armored hits in the same tick, while capping armored triggers independently at 7 per tick', () => {
+    const { s } = createHarness();
+    s.sim.phase = 'combat';
+
+    const events: HitEvent[] = [];
+    for (let i = 0; i < 8; i += 1) {
+      events.push(
+        makeHitEvent({
+          targetId: 7100 + i,
+          x: 140 + i * 20,
+          y: 360,
+          damage: 25,
+          armorMitigated: 0,
+          hardness: 0.1,
+        }),
+      );
+    }
+    // 3 armored elite hits AFTER sparkBurstsThisTick has already saturated 7!
+    for (let j = 0; j < 3; j += 1) {
+      events.push(
+        makeHitEvent({
+          targetId: 7990 + j,
+          x: 240 + j * 30,
+          y: 340,
+          damage: 14,
+          armorMitigated: 18,
+          hardness: 0.9,
+          isCrit: j === 0,
+        }),
+      );
+    }
+
+    s.consumeSimEvents(events);
+    expect(
+      s.armorDeflectFxPool.getActiveCount(),
+      'R15-3: 3 armored hits after 8 unarmored hits in same tick must NOT be starved by sparkBurstsThisTick < 7',
+    ).toBe(3);
+
+    // 8 unarmored + 10 armored hits in one tick still cap armored cues independently at 7
+    s.armorDeflectFxPool.clear();
+    const floodEvents: HitEvent[] = [];
+    for (let i = 0; i < 8; i += 1) {
+      floodEvents.push(makeHitEvent({ targetId: 8100 + i, x: 140 + i * 20, armorMitigated: 0 }));
+    }
+    for (let j = 0; j < 10; j += 1) {
+      floodEvents.push(makeHitEvent({ targetId: 8200 + j, x: 140 + j * 24, armorMitigated: 15 }));
+    }
+    s.consumeSimEvents(floodEvents);
+    expect(s.armorDeflectFxPool.getActiveCount()).toBe(7);
+
+    s.events.emit('shutdown');
+  });
 });

@@ -3,7 +3,7 @@ import {
   clamp,
   clamp01,
   normalizeFeelConfig,
-  sanitizeDtMs,
+  sanitizeCooldownDtMs,
 } from './config';
 import type { HitstopConfig } from './config';
 
@@ -260,7 +260,7 @@ export class HitstopController {
     dtMs: number,
     out: { frozen: boolean; freezeRemainingMs: number; effectiveDtMs: number },
   ): HitstopStepResult {
-    const dt = sanitizeDtMs(dtMs);
+    const dt = sanitizeCooldownDtMs(dtMs);
 
     if (this.freezeRemainingMs <= 0) {
       this.cooldownSinceFreezeEndMs += dt;

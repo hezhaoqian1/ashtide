@@ -254,7 +254,10 @@ function hasInvalidBoundsScalars(
   );
 }
 
-function hasInvalidClipBounds(clipBounds: TurretClipBounds): boolean {
+function hasInvalidClipBounds(clipBounds: TurretClipBounds | null | undefined): boolean {
+  if (!clipBounds) {
+    return true;
+  }
   return hasInvalidBoundsScalars(
     clipBounds.minX,
     clipBounds.maxX,
@@ -1986,6 +1989,8 @@ export function drawSlagAegisDetailOverlay(
   clipBounds?: TurretClipBounds,
 ): void {
   if (
+    !g ||
+    !asher ||
     !Number.isFinite(r) ||
     r <= 0 ||
     r > MAX_SAFE_ASHLING_RADIUS ||
@@ -2185,6 +2190,7 @@ export function drawSlagAegisShieldHitFlash(
   clipBounds?: TurretClipBounds,
 ): void {
   if (
+    !g ||
     !isSafeAshlingCoord(cx) ||
     !isSafeAshlingCoord(cy) ||
     !Number.isFinite(r) ||
@@ -2227,6 +2233,7 @@ export function drawSlagAegisShieldNonFlashCue(
   clipBounds?: TurretClipBounds,
 ): void {
   if (
+    !g ||
     !isSafeAshlingCoord(cx) ||
     !isSafeAshlingCoord(cy) ||
     !Number.isFinite(r) ||
@@ -2292,6 +2299,7 @@ export function drawScorchHexerDetailOverlay(
   clipBounds?: TurretClipBounds,
 ): void {
   if (
+    !g ||
     !Number.isFinite(r) ||
     r <= 0 ||
     r > MAX_SAFE_ASHLING_RADIUS ||
@@ -2602,7 +2610,7 @@ export class AshlingShieldShatterPool {
     flashIntensity: number,
     clipBounds?: TurretClipBounds,
   ): void {
-    if (this.activeCount <= 0) {
+    if (!g || this.activeCount <= 0) {
       return;
     }
     if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
@@ -2806,6 +2814,7 @@ export function drawAshWarderBulwarkField(
   clipBounds?: TurretClipBounds,
 ): void {
   if (
+    !g ||
     !Number.isFinite(cx) ||
     !Number.isFinite(cy) ||
     !Number.isFinite(auraR) ||
@@ -2910,6 +2919,7 @@ export function drawAshWarderDetailOverlay(
   clipBounds?: TurretClipBounds,
 ): void {
   if (
+    !g ||
     !Number.isFinite(cx) ||
     !Number.isFinite(cy) ||
     !Number.isFinite(r) ||
@@ -3280,7 +3290,7 @@ export class AshlingAuraCollapsePool {
     flashIntensity: number,
     clipBounds?: TurretClipBounds,
   ): void {
-    if (this.activeCount <= 0) {
+    if (!g || this.activeCount <= 0) {
       return;
     }
     if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
@@ -3412,6 +3422,7 @@ export function drawFlareSkitterDetailOverlay(
   clipBounds?: TurretClipBounds,
 ): void {
   if (
+    !g ||
     !Number.isFinite(cx) ||
     !Number.isFinite(cy) ||
     !Number.isFinite(r) ||

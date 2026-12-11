@@ -9,17 +9,11 @@ import {
   clamp,
   clamp01,
   lerp,
+  resolveSafeIntensity01,
   type AccessibilitySettings,
 } from './config';
-import {
-  fillClippedConvexPolyCanvas2D,
-  type AshlingVisualGraphicsLike,
-} from './ashlingVisuals';
-import {
-  fillClippedTriangle,
-  type GraphicsLike,
-  type TurretClipBounds,
-} from './turretVisuals';
+import type { AshlingVisualGraphicsLike } from './ashlingVisuals';
+import type { GraphicsLike, TurretClipBounds } from './turretVisuals';
 
 // ---------------------------------------------------------------------------
 // Exported Constants
@@ -128,7 +122,8 @@ interface MutableArmorDeflectSlot {
 // Pre-allocated Scratch Buffers & Static Lookup Tables (Zero-GC)
 // ---------------------------------------------------------------------------
 
-const MAX_SAFE_COORD_ABS = 1e6;
+const MAX_SAFE_COORD_ABS = 999_000;
+const MAX_SAFE_BOUNDS_ABS = 1e6;
 const MAX_SAFE_DT_MS = 1e6;
 const MIN_DRAW_FADE = 0.005;
 
@@ -152,8 +147,58 @@ const NEEDLE_THIRD_PI_OFFSETS = new Float64Array([
   0.365, 0.472, 0.37, 0.468, 0.375, 0.475, 0.368, 0.47,
 ]);
 
-/** Reusable 4-vertex scratch buffer for Canvas2D convex-polygon clipping (Zero-GC). */
-const CANVAS_QUAD_SCRATCH = new Float64Array(8);
+/** Reusable 8-vertex scratch buffers for exact Sutherland-Hodgman quad clipping (Zero-GC, WebGL/Canvas2D identical). */
+const CLIP_BUF_A = new Float64Array(16);
+const CLIP_BUF_B = new Float64Array(16);
+
+/** Module-local lazy style commitment state for current render pass (Zero-GC). */
+let activePassColor = 0;
+let activePassAlpha = 0;
+let activePassStyleApplied = false;
+
+function beginLazyPassStyle(color: number, alpha: number): void {
+  activePassColor = color;
+  activePassAlpha = alpha;
+  activePassStyleApplied = false;
+}
+
+function clipPolyHalfPlane(
+  src: Float64Array,
+  srcCount: number,
+  dst: Float64Array,
+  edge: 0 | 1 | 2 | 3,
+  bound: number,
+): number {
+  let outCount = 0;
+  let ax = src[(srcCount - 1) * 2]!;
+  let ay = src[(srcCount - 1) * 2 + 1]!;
+  let aIn =
+    edge === 0 ? ax >= bound : edge === 1 ? ax <= bound : edge === 2 ? ay >= bound : ay <= bound;
+  for (let i = 0; i < srcCount; i += 1) {
+    const bx = src[i * 2]!;
+    const by = src[i * 2 + 1]!;
+    const bIn =
+      edge === 0 ? bx >= bound : edge === 1 ? bx <= bound : edge === 2 ? by >= bound : by <= bound;
+    if (aIn !== bIn) {
+      const denom = edge < 2 ? bx - ax : by - ay;
+      if (Math.abs(denom) > 1e-12) {
+        const t = edge < 2 ? (bound - ax) / denom : (bound - ay) / denom;
+        dst[outCount * 2] = edge < 2 ? bound : ax + (bx - ax) * t;
+        dst[outCount * 2 + 1] = edge < 2 ? ay + (by - ay) * t : bound;
+        outCount += 1;
+      }
+    }
+    if (bIn) {
+      dst[outCount * 2] = bx;
+      dst[outCount * 2 + 1] = by;
+      outCount += 1;
+    }
+    ax = bx;
+    ay = by;
+    aIn = bIn;
+  }
+  return outCount;
+}
 
 // ---------------------------------------------------------------------------
 // Internal Pure Validation, Color & Geometry Helpers
@@ -178,17 +223,10 @@ function sanitizeSafeDtMs(dtMs: number): number {
 export function resolveArmorDeflectFlash(
   accessibility: AccessibilitySettings | null | undefined,
 ): number {
-  if (
-    accessibility === null ||
-    accessibility === undefined ||
-    !accessibility.flashEnabled ||
-    !Number.isFinite(accessibility.flashIntensity) ||
-    accessibility.flashIntensity <= 0 ||
-    accessibility.flashIntensity > MAX_SAFE_COORD_ABS
-  ) {
+  if (accessibility === null || accessibility === undefined) {
     return 0;
   }
-  return clamp01(accessibility.flashIntensity);
+  return resolveSafeIntensity01(Boolean(accessibility.flashEnabled), accessibility.flashIntensity);
 }
 
 function isValidClipBounds(
@@ -201,10 +239,10 @@ function isValidClipBounds(
     Number.isFinite(bounds.maxX) &&
     Number.isFinite(bounds.minY) &&
     Number.isFinite(bounds.maxY) &&
-    Math.abs(bounds.minX) <= MAX_SAFE_COORD_ABS &&
-    Math.abs(bounds.maxX) <= MAX_SAFE_COORD_ABS &&
-    Math.abs(bounds.minY) <= MAX_SAFE_COORD_ABS &&
-    Math.abs(bounds.maxY) <= MAX_SAFE_COORD_ABS &&
+    Math.abs(bounds.minX) <= MAX_SAFE_BOUNDS_ABS &&
+    Math.abs(bounds.maxX) <= MAX_SAFE_BOUNDS_ABS &&
+    Math.abs(bounds.minY) <= MAX_SAFE_BOUNDS_ABS &&
+    Math.abs(bounds.maxY) <= MAX_SAFE_BOUNDS_ABS &&
     bounds.minX < bounds.maxX &&
     bounds.minY < bounds.maxY
   );
@@ -243,25 +281,95 @@ function fillClippedQuad(
   x3: number,
   y3: number,
 ): void {
-  if (fastWebGL) {
-    const wg = g as GraphicsLike;
-    const minX = clipBounds.minX;
-    const maxX = clipBounds.maxX;
-    const minY = clipBounds.minY;
-    const maxY = clipBounds.maxY;
-    fillClippedTriangle(wg, x0, y0, x1, y1, x2, y2, minX, maxX, minY, maxY);
-    fillClippedTriangle(wg, x0, y0, x2, y2, x3, y3, minX, maxX, minY, maxY);
+  const minX = clipBounds.minX;
+  const maxX = clipBounds.maxX;
+  const minY = clipBounds.minY;
+  const maxY = clipBounds.maxY;
+
+  // Fast AABB reject before polygon clipping
+  if (
+    (x0 <= minX && x1 <= minX && x2 <= minX && x3 <= minX) ||
+    (x0 >= maxX && x1 >= maxX && x2 >= maxX && x3 >= maxX) ||
+    (y0 <= minY && y1 <= minY && y2 <= minY && y3 <= minY) ||
+    (y0 >= maxY && y1 >= maxY && y2 >= maxY && y3 >= maxY)
+  ) {
     return;
   }
-  CANVAS_QUAD_SCRATCH[0] = x0;
-  CANVAS_QUAD_SCRATCH[1] = y0;
-  CANVAS_QUAD_SCRATCH[2] = x1;
-  CANVAS_QUAD_SCRATCH[3] = y1;
-  CANVAS_QUAD_SCRATCH[4] = x2;
-  CANVAS_QUAD_SCRATCH[5] = y2;
-  CANVAS_QUAD_SCRATCH[6] = x3;
-  CANVAS_QUAD_SCRATCH[7] = y3;
-  fillClippedConvexPolyCanvas2D(g, CANVAS_QUAD_SCRATCH, 4, clipBounds);
+
+  // Exact Sutherland-Hodgman convex-quad clipping (shared identically by WebGL & Canvas2D)
+  CLIP_BUF_A[0] = x0;
+  CLIP_BUF_A[1] = y0;
+  CLIP_BUF_A[2] = x1;
+  CLIP_BUF_A[3] = y1;
+  CLIP_BUF_A[4] = x2;
+  CLIP_BUF_A[5] = y2;
+  CLIP_BUF_A[6] = x3;
+  CLIP_BUF_A[7] = y3;
+
+  let count = clipPolyHalfPlane(CLIP_BUF_A, 4, CLIP_BUF_B, 0, minX);
+  if (count < 3) {
+    return;
+  }
+  count = clipPolyHalfPlane(CLIP_BUF_B, count, CLIP_BUF_A, 1, maxX);
+  if (count < 3) {
+    return;
+  }
+  count = clipPolyHalfPlane(CLIP_BUF_A, count, CLIP_BUF_B, 2, minY);
+  if (count < 3) {
+    return;
+  }
+  count = clipPolyHalfPlane(CLIP_BUF_B, count, CLIP_BUF_A, 3, maxY);
+  if (count < 3) {
+    return;
+  }
+
+  // Reject degenerate zero-area slivers along boundary edges
+  const p0x = CLIP_BUF_A[0]!;
+  const p0y = CLIP_BUF_A[1]!;
+  let area2 = 0;
+  for (let i = 1; i < count - 1; i += 1) {
+    const ax = CLIP_BUF_A[i * 2]! - p0x;
+    const ay = CLIP_BUF_A[i * 2 + 1]! - p0y;
+    const bx = CLIP_BUF_A[(i + 1) * 2]! - p0x;
+    const by = CLIP_BUF_A[(i + 1) * 2 + 1]! - p0y;
+    area2 += ax * by - ay * bx;
+  }
+  if (!(Math.abs(area2) > 1e-6)) {
+    return;
+  }
+
+  if (!fastWebGL && (typeof g.closePath !== 'function' || typeof g.fillPath !== 'function')) {
+    return;
+  }
+
+  // Lazy pass-level fillStyle: committed only once a clipped polygon is genuinely visible
+  if (!activePassStyleApplied) {
+    g.fillStyle(activePassColor, activePassAlpha);
+    activePassStyleApplied = true;
+  }
+
+  if (fastWebGL) {
+    const wg = g as GraphicsLike;
+    for (let i = 1; i < count - 1; i += 1) {
+      wg.fillTriangle(
+        p0x,
+        p0y,
+        CLIP_BUF_A[i * 2]!,
+        CLIP_BUF_A[i * 2 + 1]!,
+        CLIP_BUF_A[(i + 1) * 2]!,
+        CLIP_BUF_A[(i + 1) * 2 + 1]!,
+      );
+    }
+    return;
+  }
+
+  g.beginPath();
+  g.moveTo(p0x, p0y);
+  for (let i = 1; i < count; i += 1) {
+    g.lineTo(CLIP_BUF_A[i * 2]!, CLIP_BUF_A[i * 2 + 1]!);
+  }
+  g.closePath!();
+  g.fillPath!();
 }
 
 /**
@@ -730,7 +838,7 @@ export class ArmorDeflectFxPool {
 
       // 1. Dark backing pass (chevron + 2..3 tangent needles + optional crit core).
       if (backingAlpha > MIN_DRAW_FADE) {
-        g.fillStyle(ARMOR_DEFLECT_BACKING_HEX, backingAlpha);
+        beginLazyPassStyle(ARMOR_DEFLECT_BACKING_HEX, backingAlpha);
         drawGlanceChevron(
           g,
           fastWebGL,
@@ -814,7 +922,7 @@ export class ArmorDeflectFxPool {
         const steelColor =
           slotFlashT > 0 ? lerpColorHex(steadySteel, flashSteel, slotFlashT) : steadySteel;
 
-        g.fillStyle(steelColor, steelAlpha);
+        beginLazyPassStyle(steelColor, steelAlpha);
         drawGlanceChevron(
           g,
           fastWebGL,
@@ -883,7 +991,7 @@ export class ArmorDeflectFxPool {
               )
             : ARMOR_DEFLECT_CRIT_CORE_STEADY_HEX;
 
-        g.fillStyle(critColor, critAlpha);
+        beginLazyPassStyle(critColor, critAlpha);
         drawRicochetNeedle(
           g,
           fastWebGL,

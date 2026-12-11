@@ -171,6 +171,7 @@ import {
   resolveThrottleRedlineState,
   resolveTurretHitstopTimings,
   sampleEmberSpitterTelegraphInto,
+  sanitizeCooldownDtMs,
   shouldDrawEntityHealthBar,
   writeExpansionAshlingHullVerts,
   type AccessibilitySettings,
@@ -11169,6 +11170,7 @@ export class AshtideScene extends Phaser.Scene {
     const activeRuleOverride = getActiveTidebringerRuleOverride(this.sim);
     const activeRuleOverrideKind = activeRuleOverride?.kind;
     let sparkBurstsThisTick = 0;
+    let armorDeflectsThisTick = 0;
     let critImpactRingsThisTick = 0;
     let barrierDeflectBurstsThisTick = 0;
     const activeRecoilTier = this.resolveActiveTurretRecoilTier();
@@ -12383,6 +12385,33 @@ export class AshtideScene extends Phaser.Scene {
           }
           this.hitBatchView.push(hitSlot);
 
+          // Armor-mitigated metallic ricochet feedback runs on its own per-tick cap (< 7) + 18-slot bounded
+          // ring pool + 340ms bright cooldown (decoupled from generic sparkBurstsThisTick < 7 so unarmored
+          // horde/AoE hits never starve armored ricochet cues; explicitly skips shield-pierce-blocked hits).
+          if (
+            armorDeflectsThisTick < 7 &&
+            !isPierceBlockedHit &&
+            Number.isFinite(ev.armorMitigated) &&
+            ev.armorMitigated > 0 &&
+            ev.armorMitigated <= 1e6
+          ) {
+            const safeDamage =
+              Number.isFinite(ev.damage) && ev.damage >= 0 && ev.damage <= 1e6 ? ev.damage : 0;
+            const armorHitTotal = safeDamage + ev.armorMitigated;
+            const deflectIn = this.armorDeflectInputScratch;
+            deflectIn.x = ev.x;
+            deflectIn.y = ev.y;
+            deflectIn.impactAngle = ev.angle;
+            deflectIn.hardness = ev.hardness;
+            deflectIn.isCrit = ev.isCrit;
+            deflectIn.isRedline = isRedlineHit;
+            deflectIn.armorMitigatedRatio =
+              armorHitTotal > 0 ? ev.armorMitigated / armorHitTotal : 0.5;
+            if (this.armorDeflectFxPool.trigger(deflectIn)) {
+              armorDeflectsThisTick += 1;
+            }
+          }
+
           // Hard-cap total hit-spark emissions per tick (even on 25-crit AoE blasts) so particle pool never floods
           if (sparkBurstsThisTick < 7) {
             if (isPierceBlockedHit) {
@@ -12428,25 +12457,6 @@ export class AshtideScene extends Phaser.Scene {
                 isLaw3BossCounterHit,
                 activeRecoilTier,
               );
-              if (
-                Number.isFinite(ev.armorMitigated) &&
-                ev.armorMitigated > 0 &&
-                ev.armorMitigated <= 1e6
-              ) {
-                const safeDamage =
-                  Number.isFinite(ev.damage) && ev.damage >= 0 && ev.damage <= 1e6 ? ev.damage : 0;
-                const armorHitTotal = safeDamage + ev.armorMitigated;
-                const deflectIn = this.armorDeflectInputScratch;
-                deflectIn.x = ev.x;
-                deflectIn.y = ev.y;
-                deflectIn.impactAngle = ev.angle;
-                deflectIn.hardness = ev.hardness;
-                deflectIn.isCrit = ev.isCrit;
-                deflectIn.isRedline = isRedlineHit;
-                deflectIn.armorMitigatedRatio =
-                  armorHitTotal > 0 ? ev.armorMitigated / armorHitTotal : 0.5;
-                this.armorDeflectFxPool.trigger(deflectIn);
-              }
               if (sparkBurstsThisTick < 5 && (isLaw3BossCounterHit || isRedlineHit)) {
                 const critRadiusBonus =
                   activeRecoilTier === 'heavy' ? 4 : activeRecoilTier === 'medium' ? 2 : 0;
@@ -15107,6 +15117,9 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private updateVisualEffects(rawDtMs: number, effDtMs: number, frozenDtMs: number): void {
+    rawDtMs = sanitizeCooldownDtMs(rawDtMs);
+    effDtMs = sanitizeCooldownDtMs(effDtMs);
+    frozenDtMs = sanitizeCooldownDtMs(frozenDtMs);
     const effDtSec = effDtMs / 1000;
 
     if (this.muzzleFlash.remainingMs > 0) {
@@ -15457,15 +15470,22 @@ export class AshtideScene extends Phaser.Scene {
         this.aliveIdScratch.clear();
       }
 
-      // Continuous venting steam while barrel is overheated
+      // Continuous venting steam while barrel is overheated (capped <= 4 bursts/frame against huge dtMs hangs/floods)
       if (
         this.sim.turret.overheated &&
         (this.sim.phase === 'combat' || this.sim.phase === 'intermission')
       ) {
-        this.overheatSteamTimerMs += effDtMs;
-        while (this.overheatSteamTimerMs >= OVERHEAT_STEAM_INTERVAL_MS) {
+        const baseSteamTimer =
+          Number.isFinite(this.overheatSteamTimerMs) && this.overheatSteamTimerMs >= 0
+            ? this.overheatSteamTimerMs
+            : 0;
+        const maxFrameSteamTimer = OVERHEAT_STEAM_INTERVAL_MS * 4;
+        this.overheatSteamTimerMs = Math.min(baseSteamTimer + effDtMs, maxFrameSteamTimer);
+        let steamBursts = 0;
+        while (this.overheatSteamTimerMs >= OVERHEAT_STEAM_INTERVAL_MS && steamBursts < 4) {
           this.overheatSteamTimerMs -= OVERHEAT_STEAM_INTERVAL_MS;
           this.emitOverheatSteam();
+          steamBursts += 1;
         }
       }
 
@@ -22837,9 +22857,13 @@ export class AshtideScene extends Phaser.Scene {
     const safeTurretFlash = this.resolveSafeFlashIntensity();
     const flashVisible = safeTurretFlash > 0;
     // WCAG 2.1 SC 2.3.1: cap saturated red overheat pulse strictly below 2.0 Hz (1.83 Hz) and scale amplitude by flashIntensity
+    const safeTurretTimeMs =
+      Number.isFinite(this.visualTimeMs) && Math.abs(this.visualTimeMs) <= 1e12
+        ? this.visualTimeMs
+        : 0;
     const hotPulse =
       turret.overheated && flashVisible
-        ? (0.5 + 0.5 * Math.sin(this.visualTimeMs * OVERHEAT_PULSE_RAD_PER_MS)) *
+        ? (0.5 + 0.5 * Math.sin(safeTurretTimeMs * OVERHEAT_PULSE_RAD_PER_MS)) *
           safeTurretFlash
         : 0;
 

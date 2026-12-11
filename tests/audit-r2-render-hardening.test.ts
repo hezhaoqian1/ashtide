@@ -58,6 +58,7 @@ import {
   FeedbackPipeline,
   HORDE_BRIGHT_COOLDOWN_MS,
   HitFlashController,
+  HitstopController,
   HordeSpecialFxController,
   KNOCKBACK_BRIGHT_FLASH_COOLDOWN_MS,
   KnockbackAfterimagePool,
@@ -180,16 +181,24 @@ describe('Audit R2 Render Hardening (P1-2, P1-4, P2-2)', () => {
     expect(sAfterMax.alpha).toBeLessThan(0.45);
     expect(sAfterMax.nonFlashCueAlpha).toBeGreaterThan(0);
 
-    // Case 3: Maps prune cleanly after huge dtMs without leaking old target keys
+    // Case 3: Corrupted >1e6 dtMs (1e18 / 1e308) must NOT bypass 340ms strobe gate, while valid
+    // large idle steps (60_000 / 1e6) prune all Maps cleanly to 0 without leaking old target keys.
     for (let i = 0; i < 64; i += 1) {
       ctrl.trigger(`leak-${i}`, 0.2, false);
     }
-    ctrl.update(1e18);
     const internal = ctrl as unknown as {
       entries: Map<string, unknown>;
       lastTriggerMs: Map<string, number>;
       lastBrightFlashMs: Map<string, number>;
     };
+    ctrl.update(1e18);
+    expect(internal.lastBrightFlashMs.size).toBeGreaterThan(0);
+    // Advance 16ms (next real frame < 340ms): single-target strobe gate MUST still suppress bright flash
+    ctrl.update(16);
+    ctrl.trigger('leak-0', 0.2, false);
+    expect(ctrl.getFlashState('leak-0', DEFAULT_ACCESSIBILITY).alpha).toBeLessThan(0.45);
+
+    ctrl.update(60_000);
     expect(internal.entries.size).toBe(0);
     expect(internal.lastTriggerMs.size).toBe(0);
     expect(internal.lastBrightFlashMs.size).toBe(0);
@@ -2440,8 +2449,14 @@ describe('Audit R2 Render Hardening (P1-2, P1-4, P2-2)', () => {
           .filter((p) => p.kind === 'muzzle_flash').length;
         expect(initialMuzzles, 'first shot emits muzzle flash').toBeGreaterThan(0);
 
-        // Huge dtMs expires existing visual particles via dt, but MUST NOT wipe 340ms muzzle cooldown!
+        // Huge dtMs fails closed (0ms) so it MUST NOT wipe 340ms muzzle cooldown;
+        // then genuinely step 120ms (< 340ms) to expire the first burst while 220ms cooldown remains.
         pipe.step(hugeDt);
+        pipe.step(120);
+        expect(
+          pipe.particles.getActiveView().filter((p) => p.kind === 'muzzle_flash').length,
+          'first muzzle flash burst expires after 120ms',
+        ).toBe(0);
         pipe.ingest([fireEvent]);
         const afterHugeMuzzles = pipe.particles
           .getActiveView()
@@ -2451,8 +2466,8 @@ describe('Audit R2 Render Hardening (P1-2, P1-4, P2-2)', () => {
           `FeedbackPipeline step(${hugeDt}) must NOT bypass 340ms muzzle flash cooldown`,
         ).toBe(0);
 
-        // Genuine 340ms drain restores muzzle flash emission
-        pipe.step(340);
+        // Genuine remaining 220ms drain (total 340ms) restores muzzle flash emission
+        pipe.step(220);
         pipe.ingest([fireEvent]);
         const restoredMuzzles = pipe.particles
           .getActiveView()
@@ -2631,6 +2646,160 @@ describe('Audit R2 Render Hardening (P1-2, P1-4, P2-2)', () => {
         drawAshWarderDetailOverlay(spyOverlay.g, warderSnap, 270, 360, 18, 0, true, 1, t);
         expect(spyOverlay.fills, `drawAshWarderDetailOverlay t=${t}`).toEqual(spyOverlayBase.fills);
       }
+    });
+  });
+
+  describe('Audit R15 HitFlash/Hitstop Cooldown & AshlingVisuals Null Hardening (R15-2, R15-6)', () => {
+    it('[R15-2] blocks dtMs = 1e6+1 / 1e308 / MAX_VALUE bypass of HitFlashController 340ms strobe gate and HitstopController 135ms/s freeze budget', () => {
+      const hugeDts = [1e6 + 1, 1e18, 1e308, Number.MAX_VALUE] as const;
+
+      // 1. HitFlashController: single-target and global 8-slot 340ms strobe gate survive huge dtMs
+      for (const hugeDt of hugeDts) {
+        const hf = new HitFlashController();
+        hf.trigger('e1', 0.5, false);
+        const first = hf.getFlashState('e1', DEFAULT_ACCESSIBILITY);
+        expect(first.active).toBe(true);
+        expect(first.alpha).toBeGreaterThan(0.5);
+
+        // Corrupted hugeDt fails closed (0ms), then next real frame (+16ms < 340ms) MUST stay strobe-suppressed
+        hf.update(hugeDt);
+        hf.update(16);
+        hf.trigger('e1', 0.5, false);
+        const second = hf.getFlashState('e1', DEFAULT_ACCESSIBILITY);
+        expect(second.active).toBe(true);
+        expect(
+          second.alpha,
+          `HitFlashController update(${hugeDt}) must NOT bypass 340ms single-target strobe gate`,
+        ).toBeLessThan(0.45);
+        expect(second.nonFlashCueAlpha).toBeGreaterThan(0);
+
+        // Genuine 340ms elapsed restores full bright flash
+        hf.update(340);
+        hf.trigger('e1', 0.5, false);
+        const restored = hf.getFlashState('e1', DEFAULT_ACCESSIBILITY);
+        expect(restored.alpha).toBeGreaterThan(0.5);
+      }
+
+      // 2. HitstopController: freeze remaining, 45/90ms refractory cooldown, and 135ms/s budget survive huge dtMs
+      const scratch = { frozen: false, freezeRemainingMs: 0, effectiveDtMs: 0 };
+      for (const hugeDt of hugeDts) {
+        const hs = new HitstopController();
+        const triggered = hs.trigger('kill');
+        expect(triggered).toBe(true);
+        const remBefore = hs.remainingMs;
+        expect(remBefore).toBeGreaterThan(0);
+
+        const step = hs.advanceInto(hugeDt, scratch);
+        expect(
+          step.frozen,
+          `HitstopController advanceInto(${hugeDt}) must NOT wipe active freeze`,
+        ).toBe(true);
+        expect(step.freezeRemainingMs).toBe(remBefore);
+        expect(step.effectiveDtMs).toBe(0);
+
+        // After legitimate freeze expiry, hugeDt must NOT bypass 45ms/90ms post-freeze cooldown
+        hs.advanceInto(remBefore, scratch);
+        expect(hs.isFrozen).toBe(false);
+        hs.advanceInto(hugeDt, scratch);
+        expect(
+          hs.trigger('normal'),
+          `HitstopController advanceInto(${hugeDt}) must NOT bypass post-freeze refractory cooldown`,
+        ).toBe(false);
+      }
+
+      // 3. [R15-2-REG] FeedbackPipeline.stepInto must NOT tear "停 → 亮 → 数字" handoff on dtMs = 1e308 / MAX_VALUE
+      for (const hugeDt of hugeDts) {
+        const pipe = new FeedbackPipeline();
+        pipe.ingest([
+          {
+            type: 'hit',
+            targetId: 'e-crit',
+            x: 270,
+            y: 400,
+            damage: 80,
+            shieldDamage: 0,
+            hpDamage: 80,
+            piercedCount: 0,
+            angle: -Math.PI / 2,
+            isCrit: true,
+            hardness: 0.5,
+            armorMitigated: false,
+          },
+        ]);
+        expect(pipe.hitstop.isFrozen).toBe(true);
+        expect(pipe.damageNumbers.getPendingCount()).toBe(1);
+        expect(pipe.damageNumbers.getActiveCount()).toBe(0);
+
+        const stepRes = pipe.step(hugeDt);
+        expect(stepRes.frozen, `FeedbackPipeline step(${hugeDt}) stays frozen`).toBe(true);
+        expect(stepRes.effectiveDtMs).toBe(0);
+        expect(
+          pipe.damageNumbers.getPendingCount(),
+          `FeedbackPipeline step(${hugeDt}) must NOT prematurely reveal pending damage numbers during hitstop freeze`,
+        ).toBe(1);
+        expect(pipe.damageNumbers.getActiveCount()).toBe(0);
+      }
+    });
+
+    it('[R15-6] fails closed without TypeError when g = null or clipBounds = null across all ashlingVisuals draw exports', () => {
+      const makeSpy = () => {
+        const g = {
+          fillStyle() { return g; },
+          lineStyle() { return g; },
+          fillRect() { return g; },
+          fillTriangle() { return g; },
+          beginPath() { return g; },
+          moveTo() { return g; },
+          lineTo() { return g; },
+          closePath() { return g; },
+          fillPath() { return g; },
+          strokePath() { return g; },
+        };
+        return g;
+      };
+      const spy = makeSpy();
+      const nullG = null as unknown as typeof spy;
+      const nullBounds = null as unknown as { minX: number; maxX: number; minY: number; maxY: number };
+      const validBounds = { minX: 50, maxX: 490, minY: 74, maxY: 820 };
+      const snap = {
+        id: 1,
+        kind: 'slag-aegis' as const,
+        archetype: 'armored' as const,
+        radius: 20,
+        hp: 100,
+        maxHp: 100,
+        shield: 40,
+        maxShield: 40,
+        isBoss: false,
+      };
+
+      const shatterPool = new AshlingShieldShatterPool();
+      shatterPool.triggerShieldShatter(270, 360, 20);
+      const auraPool = new AshlingAuraCollapsePool();
+      auraPool.triggerAuraCollapse(270, 360, 96);
+
+      // clipBounds = null must fail-closed with zero throws
+      expect(() => drawSlagAegisDetailOverlay(spy, snap, 270, 360, 20, 0, true, 1, 0, nullBounds)).not.toThrow();
+      expect(() => drawSlagAegisShieldHitFlash(spy, 270, 360, 20, 0.8, nullBounds)).not.toThrow();
+      expect(() => drawSlagAegisShieldNonFlashCue(spy, 270, 360, 20, 0.8, nullBounds)).not.toThrow();
+      expect(() => drawScorchHexerDetailOverlay(spy, snap, 270, 360, 20, 0, 0.5, true, 1, 0, nullBounds)).not.toThrow();
+      expect(() => shatterPool.draw(spy, true, 1, nullBounds)).not.toThrow();
+      expect(() => drawAshWarderBulwarkField(spy, 270, 360, 96, true, 1, 0, nullBounds)).not.toThrow();
+      expect(() => drawAshWarderDetailOverlay(spy, snap, 270, 360, 20, 0, true, 1, 0, nullBounds)).not.toThrow();
+      expect(() => auraPool.draw(spy, true, 1, nullBounds)).not.toThrow();
+      expect(() => drawFlareSkitterDetailOverlay(spy, 270, 360, 18, true, 1, 0, nullBounds)).not.toThrow();
+
+      // g = null (and asher = null on SlagAegis) must fail-closed with zero throws
+      expect(() => drawSlagAegisDetailOverlay(nullG, snap, 270, 360, 20, 0, true, 1, 0, validBounds)).not.toThrow();
+      expect(() => drawSlagAegisDetailOverlay(spy, null as unknown as typeof snap, 270, 360, 20, 0, true, 1, 0, validBounds)).not.toThrow();
+      expect(() => drawSlagAegisShieldHitFlash(nullG, 270, 360, 20, 0.8, validBounds)).not.toThrow();
+      expect(() => drawSlagAegisShieldNonFlashCue(nullG, 270, 360, 20, 0.8, validBounds)).not.toThrow();
+      expect(() => drawScorchHexerDetailOverlay(nullG, snap, 270, 360, 20, 0, 0.5, true, 1, 0, validBounds)).not.toThrow();
+      expect(() => shatterPool.draw(nullG, true, 1, validBounds)).not.toThrow();
+      expect(() => drawAshWarderBulwarkField(nullG, 270, 360, 96, true, 1, 0, validBounds)).not.toThrow();
+      expect(() => drawAshWarderDetailOverlay(nullG, snap, 270, 360, 20, 0, true, 1, 0, validBounds)).not.toThrow();
+      expect(() => auraPool.draw(nullG, true, 1, validBounds)).not.toThrow();
+      expect(() => drawFlareSkitterDetailOverlay(nullG, 270, 360, 18, true, 1, 0, validBounds)).not.toThrow();
     });
   });
 });
