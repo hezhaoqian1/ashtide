@@ -292,10 +292,12 @@ import {
   computeScorchHexerApproachRatio,
   computeScorchHexerSightPipGeometry,
   computeScorchHexerUnshieldedBelowBarOffset,
+  drawBastionEliteShieldCrackOverlay,
   fillClippedStyledTriangleWebGL,
   fillStyledConvexPolyFast,
   fillStyledQuadFast as fillAshlingStyledQuadFast,
   isAshWarderCriticalAuraUnstable,
+  isBastionEliteShieldCracking,
   isFissionEliteImminentSplit,
   isKilnRamVisualEnraged,
   isSlagAegisShieldCracking,
@@ -33752,6 +33754,26 @@ export class AshtideScene extends Phaser.Scene {
           lodEyesVisible,
         );
       }
+      if (asher.kind !== 'cinder-brood' && isBastionEliteShieldCracking(asher)) {
+        const lodHeavyFrontShield =
+          !isWarden && asher.maxShield > 0 && asher.maxShield >= asher.maxHp * 3;
+        const crackShieldCy = lodHeavyFrontShield ? cy + r * 0.1 : cy + r * 0.08;
+        const crackShieldR = lodHeavyFrontShield
+          ? r + 5.5
+          : computeNonBossShieldArcRadius(asher.kind, r);
+        drawBastionEliteShieldCrackOverlay(
+          g,
+          cx,
+          crackShieldCy,
+          crackShieldR,
+          r,
+          flashVisible,
+          asherFlashIntensity,
+          this.visualTimeMs,
+          lodHeavyFrontShield ? bodyClip : overlayClip,
+          this.isReducedMotionActive(),
+        );
+      }
       if (
         !isWarden &&
         asher.eliteAffix === 'scorch-wake' &&
@@ -37174,6 +37196,20 @@ export class AshtideScene extends Phaser.Scene {
           bodyClip,
           false,
         );
+        if (isBastionEliteShieldCracking(asher)) {
+          drawBastionEliteShieldCrackOverlay(
+            g,
+            cx,
+            slabCy,
+            slabR,
+            r,
+            flashVisible,
+            asherFlashIntensity,
+            this.visualTimeMs,
+            bodyClip,
+            this.isReducedMotionActive(),
+          );
+        }
       } else {
         const shieldRadius = isWarden ? r + 7 : computeNonBossShieldArcRadius(asher.kind, r);
         const shieldCy = cy + r * 0.08;
@@ -37240,6 +37276,20 @@ export class AshtideScene extends Phaser.Scene {
           shieldRimAlpha,
           shieldClip,
         );
+        if (isBastionEliteShieldCracking(asher)) {
+          drawBastionEliteShieldCrackOverlay(
+            g,
+            cx,
+            shieldCy,
+            shieldRadius,
+            r,
+            flashVisible,
+            asherFlashIntensity,
+            this.visualTimeMs,
+            shieldClip,
+            this.isReducedMotionActive(),
+          );
+        }
       }
     }
 
