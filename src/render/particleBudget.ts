@@ -475,7 +475,7 @@ export class ParticleBudgetPool {
   }
 
   update(dtMs: number): void {
-    const dt = sanitizeDtMs(dtMs);
+    const dt = Math.min(sanitizeDtMs(dtMs), 60_000);
     if (dt === 0 || this.activeCount === 0) {
       return;
     }

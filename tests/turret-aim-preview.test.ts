@@ -774,5 +774,27 @@ describe('Turret Aim Preview & Reticle Feel Renderer', () => {
       expect(gSpan.forbiddenCalls).toEqual([]);
       gSpan.assertAllFinite();
     }
+
+    // [R25-AUD-3] delayed_mortar huge +/-1e308 road & blastRadius exercises clipSegToRect without NaN leak
+    // Include slight horizontal offset (aimX: 1e-3) so tiny |dx| overflows (roadBound - x0) / dx to +/-Infinity
+    for (const aimX of [0, 1e-3] as const) {
+      const gMortarHuge = new RecordingGraphics();
+      drawTurretAimPreview(
+        gMortarHuge,
+        makeInput('delayed_mortar', {
+          roadLeft: -1e308,
+          roadRight: 1e308,
+          turretX: 0,
+          turretY: 820,
+          aimX,
+          aimY: 300,
+          range: 1e308,
+          blastRadius: 1e308,
+        }),
+      );
+      expect(gMortarHuge.forbiddenCalls).toEqual([]);
+      expect(gMortarHuge.triangles.length).toBeGreaterThan(0);
+      gMortarHuge.assertAllFinite();
+    }
   });
 });

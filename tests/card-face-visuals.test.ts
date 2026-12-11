@@ -6737,4 +6737,54 @@ describe('4. Commit Q4 Contrast Fixes (R71-F1 #43 Pain Shackle & R71-F2 #56/#42)
     expect(gZeroCount.ops.length).toBe(0);
     expect(gOmit.ops.length).toBeGreaterThan(0);
   });
+
+  it('[R23-AUD-3] fails closed (0 ops) when clipBounds/bounds is explicitly provided with non-finite edges while keeping undefined unclipped', () => {
+    const badClip = { minX: Number.NaN, maxX: 490, minY: 74, maxY: 820 };
+    const infClip = { minX: 50, maxX: Number.POSITIVE_INFINITY, minY: 74, maxY: 820 };
+    for (const bad of [badClip, infClip] as const) {
+      const gArc = new RecordingMockGraphics(true);
+      drawArcChainBolt(gArc, 100, 200, 400, 500, {
+        viaPylon: false,
+        alpha: 0.9,
+        flashEnabled: true,
+        flashIntensity: 0.5,
+        seed: 42,
+        clipBounds: bad,
+      });
+      expect(gArc.ops.length, '[R23-AUD-3] drawArcChainBolt with non-finite clipBounds must emit 0 ops').toBe(0);
+
+      const gMarker = new RecordingMockGraphics(true);
+      drawAsherExpansionMarkers(
+        gMarker,
+        270,
+        400,
+        18,
+        { ruptureActive: true, emberCharges: 2, arcAnchorActive: true },
+        { flashEnabled: true, flashIntensity: 0.5, clipBounds: bad },
+      );
+      expect(gMarker.ops.length, '[R23-AUD-3] drawAsherExpansionMarkers with non-finite clipBounds must emit 0 ops').toBe(0);
+
+      const gRing = new RecordingMockGraphics(true);
+      drawConcussionShockRing(gRing, 270, 400, 80, 0.4, {
+        flashEnabled: true,
+        flashIntensity: 0.5,
+        clipBounds: bad,
+      });
+      expect(gRing.ops.length, '[R23-AUD-3] drawConcussionShockRing with non-finite clipBounds must emit 0 ops').toBe(0);
+
+      const gCrater = new RecordingMockGraphics(true);
+      drawResonanceCraterFx(gCrater, {
+        x: 270,
+        y: 420,
+        radiusPx: 60,
+        mode: 'anchor',
+        stacks: 1,
+        progress: 0.2,
+        flashEnabled: false,
+        flashIntensity: 0,
+        bounds: bad,
+      });
+      expect(gCrater.ops.length, '[R23-AUD-3] drawResonanceCraterFx with non-finite bounds must emit 0 ops').toBe(0);
+    }
+  });
 });

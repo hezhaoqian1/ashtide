@@ -412,9 +412,10 @@ export function normalizeFeelConfig(
         0,
         MAX_EVENT_PARTICLE_COUNT,
       ),
-      killRingLifetimeMs: Math.max(
-        16,
+      killRingLifetimeMs: clamp(
         finiteOr(pt?.killRingLifetimeMs, base.particles.killRingLifetimeMs),
+        16,
+        60_000,
       ),
       killShardsCount: positiveIntOr(
         pt?.killShardsCount,
@@ -428,13 +429,15 @@ export function normalizeFeelConfig(
         0,
         MAX_EVENT_PARTICLE_COUNT,
       ),
-      killShardsLifetimeMs: Math.max(
-        16,
+      killShardsLifetimeMs: clamp(
         finiteOr(pt?.killShardsLifetimeMs, base.particles.killShardsLifetimeMs),
-      ),
-      overPenTrailLifetimeMs: Math.max(
         16,
+        60_000,
+      ),
+      overPenTrailLifetimeMs: clamp(
         finiteOr(pt?.overPenTrailLifetimeMs, base.particles.overPenTrailLifetimeMs),
+        16,
+        60_000,
       ),
     },
   };

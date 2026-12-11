@@ -526,8 +526,23 @@ function clipSegToRect(
   minY: number,
   maxY: number,
 ): boolean {
+  if (
+    !Number.isFinite(x0) ||
+    !Number.isFinite(y0) ||
+    !Number.isFinite(x1) ||
+    !Number.isFinite(y1) ||
+    !Number.isFinite(minX) ||
+    !Number.isFinite(maxX) ||
+    !Number.isFinite(minY) ||
+    !Number.isFinite(maxY)
+  ) {
+    return false;
+  }
   const dx = x1 - x0;
   const dy = y1 - y0;
+  if (!Number.isFinite(dx) || !Number.isFinite(dy)) {
+    return false;
+  }
   let t0 = 0;
   let t1 = 1;
 
@@ -538,6 +553,9 @@ function clipSegToRect(
   } else {
     const tLeft = (minX - x0) / dx;
     const tRight = (maxX - x0) / dx;
+    if (!Number.isFinite(tLeft) || !Number.isFinite(tRight)) {
+      return false;
+    }
     if (dx < 0) {
       if (tLeft < t1) t1 = tLeft;
       if (tRight > t0) t0 = tRight;
@@ -557,6 +575,9 @@ function clipSegToRect(
   } else {
     const tTop = (minY - y0) / dy;
     const tBot = (maxY - y0) / dy;
+    if (!Number.isFinite(tTop) || !Number.isFinite(tBot)) {
+      return false;
+    }
     if (dy < 0) {
       if (tTop < t1) t1 = tTop;
       if (tBot > t0) t0 = tBot;
@@ -573,7 +594,16 @@ function clipSegToRect(
   const cy0 = y0 + dy * t0;
   const cx1 = x0 + dx * t1;
   const cy1 = y0 + dy * t1;
-  if ((cx1 - cx0) * (cx1 - cx0) + (cy1 - cy0) * (cy1 - cy0) < 0.25) {
+  if (
+    !Number.isFinite(cx0) ||
+    !Number.isFinite(cy0) ||
+    !Number.isFinite(cx1) ||
+    !Number.isFinite(cy1)
+  ) {
+    return false;
+  }
+  const clippedLen = Math.hypot(cx1 - cx0, cy1 - cy0);
+  if (!Number.isFinite(clippedLen) || clippedLen < 0.5) {
     return false;
   }
   clipSegX0 = cx0;

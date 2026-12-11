@@ -1393,4 +1393,63 @@ describe('R61 Canvas2D & SimAdapter Fixes', () => {
     expect(snap.enemies[0]?.activeRuleOverride).toBeNull();
     expect(snap.enemies[0]?.deathTier).toBeUndefined();
   });
+
+  it('[R23-AUD-1] CanvasRenderer guards unknown/prototype enemy.kind, non-finite slag-aegis shield, and huge road midpoint overflow', () => {
+    const pipe = new FeedbackPipeline({
+      accessibility: { flashEnabled: false, flashIntensity: 0, shakeEnabled: false, shakeIntensity: 0 },
+    });
+    const renderer = new CanvasRenderer();
+
+    // 1. Unknown and Object.prototype enemy.kind must NOT throw TypeError or pass undefined fillStyle
+    for (const badKind of ['unknown-kind', 'toString', 'constructor'] as const) {
+      const spy = createClipAwareCanvasSpy();
+      const badEnemy = makeEnemy({ id: `bad-${badKind}`, kind: badKind as unknown as EnemyArchetype });
+      expect(() =>
+        renderer.render(spy.ctx, makeWorldSnapshot([badEnemy]), pipe, {
+          showMinimalHud: false,
+          showAimReticle: false,
+          showEnemyBars: false,
+          dtMs: 16,
+        }),
+      ).not.toThrow();
+      expect(spy.getSaveDepth()).toBe(0);
+      expect(spy.getNanCalls()).toBe(0);
+      expect(spy.ops.every((op) => typeof op.color === 'string' && op.color.length > 0)).toBe(true);
+    }
+
+    // 2. slag-aegis with shield = +Infinity must match shattered amber rim (NOT cyan aegis rim)
+    const infAegis = makeEnemy({
+      id: 'inf-aegis',
+      kind: 'armored',
+      species: 'slag-aegis',
+      shield: Number.POSITIVE_INFINITY,
+      maxShield: 155,
+    });
+    const zeroAegis = makeEnemy({
+      id: 'zero-aegis',
+      kind: 'armored',
+      species: 'slag-aegis',
+      shield: 0,
+      maxShield: 155,
+    });
+    const infOps = renderEnemyOps(infAegis, pipe).enemyOps.map((o) => ({ op: o.op, color: o.color }));
+    const zeroOps = renderEnemyOps(zeroAegis, pipe).enemyOps.map((o) => ({ op: o.op, color: o.color }));
+    expect(infOps).toEqual(zeroOps);
+
+    // 3. Huge finite road coordinates (1e308..1.5e308) must NOT produce non-finite midpoint calls
+    for (const orientation of ['vertical', 'horizontal'] as const) {
+      const spy = createClipAwareCanvasSpy();
+      const hugeSnap: RenderWorldSnapshot = {
+        ...makeWorldSnapshot([]),
+        road: { left: 1e308, right: 1.5e308, top: 1e308, bottom: 1.5e308, orientation },
+      };
+      renderer.render(spy.ctx, hugeSnap, pipe, {
+        showMinimalHud: false,
+        showAimReticle: false,
+        showEnemyBars: false,
+        dtMs: 16,
+      });
+      expect(spy.getNanCalls(), `[R23-AUD-1] ${orientation} huge road midpoint must stay finite`).toBe(0);
+    }
+  });
 });

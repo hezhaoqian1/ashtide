@@ -3574,4 +3574,35 @@ describe('Quality Red-Team Reproduction Suite (震屏/光敏闪白/重叠/对比
     // Subsequent valid trigger must still succeed (proving budgetRemainingMs was NOT poisoned with NaN)
     expect(hs.trigger('kill')).toBe(true);
   });
+
+  it('[R23-AUD-5a] bounds particle lifetimes in normalizeFeelConfig and clamps ParticleBudgetPool.update dtMs so huge dt never overflows coords/angle', () => {
+    const cfg = normalizeFeelConfig({
+      particles: {
+        killRingLifetimeMs: 1e308,
+        killShardsLifetimeMs: 1e308,
+        overPenTrailLifetimeMs: 1e308,
+      },
+    });
+    expect(cfg.particles.killRingLifetimeMs).toBeLessThanOrEqual(60_000);
+    expect(cfg.particles.killShardsLifetimeMs).toBeLessThanOrEqual(60_000);
+    expect(cfg.particles.overPenTrailLifetimeMs).toBeLessThanOrEqual(60_000);
+
+    // ParticleBudgetPool normalizes constructor lifetimes to <= 60_000 ms and clamps update(dtMs) to <= 60_000 ms
+    const rawPool = new ParticleBudgetPool({
+      ...DEFAULT_FEEL_CONFIG.particles,
+      killShardsLifetimeMs: 1e308,
+      killRingLifetimeMs: 1e308,
+    });
+    rawPool.emitKillBurst(270, 360, 16, 0);
+    rawPool.update(59_999);
+    const activeBeforeExpiry = rawPool.getActive();
+    expect(activeBeforeExpiry.length).toBeGreaterThan(0);
+    for (const p of activeBeforeExpiry) {
+      expect(Number.isFinite(p.x), '[R23-AUD-5a] particle x must remain finite').toBe(true);
+      expect(Number.isFinite(p.y), '[R23-AUD-5a] particle y must remain finite').toBe(true);
+      expect(Number.isFinite(p.angle), '[R23-AUD-5a] particle angle must remain finite').toBe(true);
+    }
+    rawPool.update(1e307);
+    expect(rawPool.getActive()).toHaveLength(0);
+  });
 });

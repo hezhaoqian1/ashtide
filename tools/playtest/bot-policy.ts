@@ -1221,7 +1221,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     maxHp: number | null | undefined,
     currentHeatRatio = -1,
   ): number {
-    let fireRate = BASE_FIRE_RATE[turretId] ?? 2.0;
+    let fireRate = Object.prototype.hasOwnProperty.call(BASE_FIRE_RATE, turretId)
+      ? BASE_FIRE_RATE[turretId]!
+      : 2.0;
     if (hasCard(appliedCardIds, 'chassis-charge-capacitor')) {
       fireRate *= CHARGE_CAP_FR_MULT;
     }
@@ -1270,7 +1272,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     gearshiftHeatMult?: number,
     includePainShackleTax = true,
   ): number {
-    let heatPerShot = BASE_HEAT_PER_SHOT[turretId] ?? 12.0;
+    let heatPerShot = Object.prototype.hasOwnProperty.call(BASE_HEAT_PER_SHOT, turretId)
+      ? BASE_HEAT_PER_SHOT[turretId]!
+      : 12.0;
     if (hasCard(appliedCardIds, 'chassis-charge-capacitor')) {
       heatPerShot *= CHARGE_CAP_HEAT_MULT;
     }
@@ -2801,7 +2805,9 @@ export function createBotPolicyRuntime(cardConstants?: BotCardConstantsInput): B
     const effectiveTierRateMult = (tier: number): number =>
       hasQuenchDischarge && (tier === 0 || tick < controller.quenchRecoveryEndTick)
         ? QUENCH_COOL_FR_MULT
-        : (TIER_RATE_MULT[tier] ?? 1.0);
+        : Number.isInteger(tier) && tier >= 0 && tier < TIER_RATE_MULT.length
+          ? TIER_RATE_MULT[tier]!
+          : 1.0;
 
     // [R31-2 / R33-6 / R39-1 / R41-1 / R47-B5] Mirror src/sim/cardsExpansion.ts:2598-2607 & 3227-3236 #21 chassis-gearshift-surge timers
     // (156t cooldown, 48t surge window, 108t sameTierFiringTicks stale-tier tax with 30t hold-release decay)

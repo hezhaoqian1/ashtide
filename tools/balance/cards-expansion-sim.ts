@@ -3553,7 +3553,7 @@ export function runSynergyEval(options: {
     const avgSynergyEventsPerRun =
       runsCount > 0 ? round4(totalSynergyEvents / runsCount) : 0;
 
-    const cardEventsPerRun: Record<string, number> = {};
+    const cardEventsPerRun: Record<string, number> = Object.create(null) as Record<string, number>;
     for (let c = 0; c < preset.cardIds.length; c += 1) {
       const cid = preset.cardIds[c]!;
       cardEventsPerRun[cid] =
@@ -3634,7 +3634,10 @@ export function evaluateHealthAlerts(
     const cardId = cardOrder[i]!;
     const d = draftById.get(cardId);
     const s = soloById.get(cardId);
-    const cardName = d?.name ?? s?.name ?? ALL_CARD_BY_ID[cardId]?.name ?? cardId;
+    const knownCardName = Object.prototype.hasOwnProperty.call(ALL_CARD_BY_ID, cardId)
+      ? ALL_CARD_BY_ID[cardId]?.name
+      : undefined;
+    const cardName = d?.name ?? s?.name ?? knownCardName ?? cardId;
 
     const deadReasons: string[] = [];
     if (
