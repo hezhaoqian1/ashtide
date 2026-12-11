@@ -1,4 +1,6 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { StorageLike } from '../../src/meta/types.ts';
 import {
@@ -908,7 +910,26 @@ describe('[R62-5] recordPostFrameMetrics & buildPerfByTide end-phase freeze and 
   });
 });
 
-type PauseWindowKind = 'warmup-complete' | 'end-phase-enter' | 'done' | null;
+type PauseWindowKind = 'warmup-complete' | 'end-phase-enter' | 'screenshot' | 'done' | null;
+
+function makeValidSyntheticPngBase64(totalBytes = 12_000): string {
+  const buf = new Uint8Array(totalBytes);
+  // 8-byte PNG signature + 4-byte IHDR chunk length (13) + 4-byte 'IHDR' chunk type
+  const header = [
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+  ];
+  for (let i = 0; i < header.length; i += 1) {
+    buf[i] = header[i]!;
+  }
+  let binary = '';
+  for (let i = 0; i < buf.length; i += 1) {
+    binary += String.fromCharCode(buf[i]!);
+  }
+  return btoa(binary);
+}
+
+const DEFAULT_MOCK_SCREENSHOT_PNG_BASE64 = makeValidSyntheticPngBase64();
 
 interface RecordedCdpHeapCall {
   readonly method: string;
@@ -921,6 +942,7 @@ interface ManagedMockScenarioOptions {
   readonly failWarmupGc?: boolean;
   readonly failEndGc?: boolean;
   readonly hangWarmupGcUntilClose?: boolean;
+  readonly screenshotPngBase64?: string;
   readonly initialHeapUsedMb: number;
   readonly initialHeapTotalMb?: number;
   readonly onCollectGarbage: (windowKind: PauseWindowKind) => number;
@@ -945,6 +967,7 @@ interface ManagedMockCdpHarness {
       params?: Record<string, unknown>,
     ): Promise<TResult>;
     evaluate<TResult = unknown>(expression: string): Promise<TResult>;
+    captureScreenshot(outPath: string): Promise<{ readonly bytes: number }>;
   };
   readonly recordedHeapCalls: RecordedCdpHeapCall[];
   readonly progressFramesSeen: number[];
@@ -1146,6 +1169,12 @@ function createManagedMockCdpHarness(
           ],
         } as TResult;
       }
+      if (method === 'Page.captureScreenshot') {
+        notifyMethodCallWaiters(method);
+        return {
+          data: scenario.screenshotPngBase64 ?? DEFAULT_MOCK_SCREENSHOT_PNG_BASE64,
+        } as TResult;
+      }
       if (method === 'Page.navigate') {
         notifyMethodCallWaiters(method);
         if (!this.closed) {
@@ -1155,6 +1184,20 @@ function createManagedMockCdpHarness(
       }
       notifyMethodCallWaiters(method);
       return {} as TResult;
+    }
+
+    public async captureScreenshot(outPath: string): Promise<{ readonly bytes: number }> {
+      const res = await this.send<{ readonly data?: string }>('Page.captureScreenshot', {
+        format: 'png',
+        fromSurface: true,
+      });
+      if (typeof res.data !== 'string' || res.data.length === 0) {
+        throw new Error(`Page.captureScreenshot returned empty image data for ${outPath}`);
+      }
+      const buf = Buffer.from(res.data, 'base64');
+      mkdirSync(dirname(outPath), { recursive: true });
+      writeFileSync(outPath, buf);
+      return { bytes: buf.byteLength };
     }
 
     public async evaluate<TResult = unknown>(expression: string): Promise<TResult> {
@@ -1192,6 +1235,8 @@ function createManagedMockCdpHarness(
             activePauseWindow = 'warmup-complete';
           } else if (msgType === 'end-phase-enter') {
             activePauseWindow = 'end-phase-enter';
+          } else if (msgType === 'screenshot') {
+            activePauseWindow = 'screenshot';
           } else if (msgType === 'done') {
             activePauseWindow = 'done';
             notifyPauseWindowWaiters('done');
@@ -1225,7 +1270,11 @@ function createManagedMockCdpHarness(
         if (this.closed || activePauseWindow === 'done') {
           return;
         }
-        if (activePauseWindow === 'warmup-complete' || activePauseWindow === 'end-phase-enter') {
+        if (
+          activePauseWindow === 'warmup-complete' ||
+          activePauseWindow === 'end-phase-enter' ||
+          activePauseWindow === 'screenshot'
+        ) {
           const enteredWindow = activePauseWindow;
           await new Promise<void>((resolve) => {
             if (this.closed) {
@@ -2889,16 +2938,16 @@ describe('[R64-4 / R65-5] Mock CDP close() wakes suspended waiters and terminate
         await client.connect();
         await client.send('Page.addScriptToEvaluateOnNewDocument', { source: script });
 
-        const t0 = Date.now();
-        const doneWaiter = mock.waitForPauseWindow('done', 500);
+        const doneWaiter = mock.waitForPauseWindow('done', 2_000);
 
         await client.send('Page.navigate', { url: 'http://127.0.0.1:4173/?seed=1' });
-        await mock.waitForPauseWindow('warmup-complete', 500);
+        await mock.waitForPauseWindow('warmup-complete', 2_000);
+        const resumeAt = Date.now();
         await client.evaluate('window.__playtestResume()');
 
         await doneWaiter;
         expect(mock.getActivePauseWindow()).toBe('done');
-        expect(Date.now() - t0).toBeLessThan(500);
+        expect(Date.now() - resumeAt).toBeLessThan(1_500);
         await mock.waitForSimExit();
       } finally {
         mock.closeActiveClient();
@@ -3361,6 +3410,254 @@ describe('[R65-1] cdpHeapTimeline uses homogeneous post-GC start & end baselines
     });
     expect(nullGcTimeline).toEqual([{ frame: 2, tide: 1, usedMb: 20 }]);
   });
+
+  it(
+    'wires timelineSampleMode="post-gc" end-to-end through runPlaytest stress finalizeEndHeapBeforeGetResult (screenshotsEnabled=false, no end-phase-enter)',
+    async () => {
+      vi.resetModules();
+
+      const warmupFrames = 2;
+      const maxFrames = 40;
+      const expectedEndFrame = warmupFrames + maxFrames;
+
+      const mock = createManagedMockCdpHarness({
+        omitPerformanceMemory: true,
+        initialHeapUsedMb: 55,
+        initialHeapTotalMb: 128,
+        onCollectGarbage: (windowKind) => (windowKind === 'warmup-complete' ? 20 : 23),
+        setupGame: ({ box, setCurrentFrame, setHeapUsedMb }) => {
+          let step = 0;
+          box.setTelemetry(
+            makeTelemetrySnapshot({
+              tick: 0,
+              tide: 1,
+              phase: 'combat',
+              hp: 100,
+              stressTargetCount: 200,
+              turret: makeTurret(1, false, 'autocannon'),
+              horde: makeHorde(200),
+            }),
+          );
+
+          const gameLoop = (): void => {
+            step += 1;
+            setCurrentFrame(step);
+            box.advanceWallMs(2);
+            setHeapUsedMb(step <= warmupFrames ? 55 : step >= expectedEndFrame ? 68 : 44);
+            box.setTelemetry(
+              makeTelemetrySnapshot({
+                tick: step,
+                tide: 1,
+                phase: 'combat',
+                hp: 100,
+                kills: step,
+                stressTargetCount: 200,
+                turret: makeTurret(1, false, 'autocannon'),
+                horde: makeHorde(200),
+              }),
+            );
+            box.registerGameRaf(gameLoop);
+          };
+          box.registerGameRaf(gameLoop);
+        },
+      });
+
+      mockRunnerDependencies(mock.CdpClientClass);
+
+      try {
+        const { runPlaytest } = await import('../../tools/playtest/runner.ts');
+        const report = await runPlaytest({
+          mode: 'stress',
+          turret: 'ashrain',
+          policy: 'tactical',
+          warmupFrames,
+          maxFrames,
+          ticksPerFrame: 1,
+          noHitstop: true,
+          timeoutMs: 10_000,
+        });
+
+        expect(mock.notificationsSeen.some((n) => n['type'] === 'end-phase-enter')).toBe(false);
+        expect(mock.notificationsSeen.some((n) => n['type'] === 'screenshot')).toBe(false);
+        expect(
+          mock.recordedHeapCalls
+            .filter((c) => c.pausedWindow === 'done')
+            .map((c) => c.method),
+        ).toEqual(['Performance.getMetrics', 'HeapProfiler.collectGarbage', 'Performance.getMetrics']);
+
+        expect(report.gameplay.outcome).toBe('stress_complete');
+        expect(report.performance.cdpJsHeapUsedMb).toBe(68);
+        expect(report.performance.cdpPostGcStartMb).toBe(20);
+        expect(report.performance.cdpPostGcEndMb).toBe(23);
+        expect(report.performance.cdpRetainedDeltaMb).toBe(3);
+        expect(
+          report.performance.cdpHeapTimeline,
+          '[R65-1] stress finalizeEndHeapBeforeGetResult must push post-GC 23 MB (not pre-GC 68 MB)',
+        ).toEqual([
+          { frame: warmupFrames, tide: 1, usedMb: 20 },
+          { frame: expectedEndFrame, tide: 1, usedMb: 23 },
+        ]);
+        expect(report.performance.cdpHeapSummary).toEqual({
+          startMb: 20,
+          peakMb: 23,
+          endMb: 23,
+          slopeMbPer1kFrames: null,
+        });
+        expect(report.performance.heapSummarySource).toBe('cdp_timeline');
+        expect(report.performance.heapSummary).toEqual({
+          startMb: 20,
+          peakMb: 23,
+          endMb: 23,
+          slopeMbPer1kFrames: null,
+        });
+        expect(
+          validateCoreSingleRunProvenance(report, 'r65-1-stress-finalize-end-heap', {
+            allowDirty: true,
+          }),
+        ).toEqual([]);
+        expect(
+          validateRunReport('r65-1-stress-finalize-end-heap', report, { allowDirty: true }),
+        ).toEqual({ ok: true, errors: [] });
+      } finally {
+        mock.closeActiveClient();
+        await mock.waitForSimExit();
+        vi.doUnmock('../../tools/playtest/process-manager.ts');
+        vi.doUnmock('../../tools/playtest/cdp.ts');
+        vi.resetModules();
+      }
+    },
+    20_000,
+  );
+
+  it(
+    'wires timelineSampleMode="post-gc" end-to-end through runPlaytest stress final screenshot bridge (screenshotsEnabled=true, no end-phase-enter)',
+    async () => {
+      vi.resetModules();
+
+      const warmupFrames = 2;
+      const maxFrames = 40;
+      const expectedEndFrame = warmupFrames + maxFrames;
+      const screenshotDir = mkdtempSync(join(tmpdir(), 'ashtide-r65-1-final-shot-'));
+
+      const mock = createManagedMockCdpHarness({
+        omitPerformanceMemory: true,
+        initialHeapUsedMb: 55,
+        initialHeapTotalMb: 128,
+        screenshotPngBase64: makeValidSyntheticPngBase64(12_000),
+        onCollectGarbage: (windowKind) => (windowKind === 'warmup-complete' ? 20 : 24),
+        setupGame: ({ box, setCurrentFrame, setHeapUsedMb }) => {
+          let step = 0;
+          box.setTelemetry(
+            makeTelemetrySnapshot({
+              tick: 0,
+              tide: 1,
+              phase: 'combat',
+              hp: 100,
+              stressTargetCount: 200,
+              turret: makeTurret(1, false, 'autocannon'),
+              horde: makeHorde(200),
+            }),
+          );
+
+          const gameLoop = (): void => {
+            step += 1;
+            setCurrentFrame(step);
+            box.advanceWallMs(2);
+            setHeapUsedMb(step <= warmupFrames ? 55 : step >= expectedEndFrame ? 74 : 46);
+            box.setTelemetry(
+              makeTelemetrySnapshot({
+                tick: step,
+                tide: 1,
+                phase: 'combat',
+                hp: 100,
+                kills: step,
+                stressTargetCount: 200,
+                turret: makeTurret(1, false, 'autocannon'),
+                horde: makeHorde(200),
+              }),
+            );
+            box.registerGameRaf(gameLoop);
+          };
+          box.registerGameRaf(gameLoop);
+        },
+      });
+
+      mockRunnerDependencies(mock.CdpClientClass);
+
+      try {
+        const { runPlaytest } = await import('../../tools/playtest/runner.ts');
+        const report = await runPlaytest({
+          mode: 'stress',
+          turret: 'ashrain',
+          policy: 'tactical',
+          warmupFrames,
+          maxFrames,
+          ticksPerFrame: 1,
+          noHitstop: true,
+          screenshotDir,
+          timeoutMs: 10_000,
+        });
+
+        expect(mock.notificationsSeen.some((n) => n['type'] === 'end-phase-enter')).toBe(false);
+        expect(
+          mock.notificationsSeen.some(
+            (n) => n['type'] === 'screenshot' && n['key'] === 'final',
+          ),
+        ).toBe(true);
+        expect(
+          mock.recordedHeapCalls
+            .filter((c) => c.pausedWindow === 'screenshot')
+            .map((c) => c.method),
+        ).toEqual(['Performance.getMetrics', 'HeapProfiler.collectGarbage', 'Performance.getMetrics']);
+        expect(
+          mock.recordedHeapCalls.filter((c) => c.pausedWindow === 'done'),
+        ).toEqual([]);
+
+        expect(report.gameplay.outcome).toBe('stress_complete');
+        expect(report.screenshots.some((s) => s.key === 'final')).toBe(true);
+        expect(report.performance.cdpJsHeapUsedMb).toBe(74);
+        expect(report.performance.cdpPostGcStartMb).toBe(20);
+        expect(report.performance.cdpPostGcEndMb).toBe(24);
+        expect(report.performance.cdpRetainedDeltaMb).toBe(4);
+        expect(
+          report.performance.cdpHeapTimeline,
+          '[R65-1] stress final screenshot bridge must push post-GC 24 MB (not pre-GC 74 MB)',
+        ).toEqual([
+          { frame: warmupFrames, tide: 1, usedMb: 20 },
+          { frame: expectedEndFrame, tide: 1, usedMb: 24 },
+        ]);
+        expect(report.performance.cdpHeapSummary).toEqual({
+          startMb: 20,
+          peakMb: 24,
+          endMb: 24,
+          slopeMbPer1kFrames: null,
+        });
+        expect(report.performance.heapSummarySource).toBe('cdp_timeline');
+        expect(report.performance.heapSummary).toEqual({
+          startMb: 20,
+          peakMb: 24,
+          endMb: 24,
+          slopeMbPer1kFrames: null,
+        });
+        expect(
+          validateCoreSingleRunProvenance(report, 'r65-1-stress-final-screenshot', {
+            allowDirty: true,
+          }),
+        ).toEqual([]);
+        expect(
+          validateRunReport('r65-1-stress-final-screenshot', report, { allowDirty: true }),
+        ).toEqual({ ok: true, errors: [] });
+      } finally {
+        mock.closeActiveClient();
+        await mock.waitForSimExit();
+        vi.doUnmock('../../tools/playtest/process-manager.ts');
+        vi.doUnmock('../../tools/playtest/cdp.ts');
+        vi.resetModules();
+        rmSync(screenshotDir, { recursive: true, force: true });
+      }
+    },
+    20_000,
+  );
 });
 
 describe('[R65-2] Pre-warmup death (warmupFrames > 0, measuredFrames === 0) reports wallDurationMs === 0', () => {

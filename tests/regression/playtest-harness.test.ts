@@ -237,7 +237,7 @@ function makeSampleRunReport(overrides?: {
     offeredCardIds: {},
     unrecognizedAshlingKinds: [],
     unrecognizedOfferedCardIds: [],
-    peakConcurrentByTide: { '1': 12, '5': 18 },
+    peakConcurrentByTide: { '1': 12 },
     tideTimeline: [
       {
         tide: 1,
@@ -281,6 +281,19 @@ function makeSampleRunReport(overrides?: {
     defaultWallDurationMs,
     Math.max(gameplay.combatFrames > 0 ? gameplay.combatFrames * 2 + 500 : 0, 11800),
   );
+  const effectiveShotStartTide =
+    typeof gameplay.startTide === 'number' &&
+    Number.isSafeInteger(gameplay.startTide) &&
+    gameplay.startTide >= 2
+      ? gameplay.startTide
+      : 1;
+  const effectiveFinalShotTide = Math.max(gameplay.finalTide, effectiveShotStartTide);
+  const effectiveFinalShotPhase =
+    gameplay.outcome === 'defeat'
+      ? 'defeat'
+      : gameplay.outcome === 'victory'
+        ? 'victory'
+        : 'combat';
   return {
     schemaVersion: 1,
     timestampIso: '2026-11-30T00:00:00.000Z',
@@ -372,11 +385,11 @@ function makeSampleRunReport(overrides?: {
       cdpPostGcStartMb: 38,
       cdpPostGcStartFrame: 0,
       cdpPostGcEndMb: 39,
-      cdpPostGcEndFrame: 32000,
+      cdpPostGcEndFrame: gameplay.renderedFrames,
       cdpRetainedDeltaMb: 1,
       cdpHeapTimeline: [
-        { frame: 600, tide: 1, usedMb: 40 },
-        { frame: 1200, tide: 1, usedMb: 41 },
+        { frame: 0, tide: effectiveShotStartTide, usedMb: 38 },
+        { frame: gameplay.renderedFrames, tide: effectiveFinalShotTide, usedMb: 39 },
       ],
       heapSummarySource: 'performance_memory',
       heapSummary: {
@@ -386,9 +399,9 @@ function makeSampleRunReport(overrides?: {
         slopeMbPer1kFrames: null,
       },
       cdpHeapSummary: {
-        startMb: 40,
-        peakMb: 41,
-        endMb: 41,
+        startMb: 38,
+        peakMb: 39,
+        endMb: 39,
         slopeMbPer1kFrames: null,
       },
     },
@@ -396,11 +409,20 @@ function makeSampleRunReport(overrides?: {
       {
         key: 'early-combat',
         path: 'D:\\learn-data\\.tmp\\early-combat.png',
-        frame: 180,
-        tick: 180,
-        tide: 1,
+        frame: Math.min(180, gameplay.renderedFrames),
+        tick: Math.min(180, gameplay.finalTick),
+        tide: effectiveShotStartTide,
         phase: 'combat',
         bytes: 48_000,
+      },
+      {
+        key: 'final',
+        path: 'D:\\learn-data\\.tmp\\final.png',
+        frame: gameplay.renderedFrames,
+        tick: gameplay.finalTick,
+        tide: effectiveFinalShotTide,
+        phase: effectiveFinalShotPhase,
+        bytes: 52_000,
       },
     ],
     consoleErrors: overrides?.consoleErrors ?? [],
