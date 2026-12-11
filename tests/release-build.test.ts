@@ -54,8 +54,11 @@ import {
   DEFAULT_PHASER_MODE,
   DEFAULT_SERVER_PORT,
   PHASER_SLIM_ANIMATION_MANAGER,
+  PHASER_SLIM_ARRAY_UTILS,
+  PHASER_SLIM_CACHE_MANAGER,
   PHASER_SLIM_CAMERA_EFFECTS,
   PHASER_SLIM_COMPONENTS_INDEX,
+  PHASER_SLIM_DATA_MANAGER,
   PHASER_SLIM_DEBUG_HEADER,
   PHASER_SLIM_DEFINES,
   PHASER_SLIM_DEVICE_AUDIO,
@@ -64,10 +67,15 @@ import {
   PHASER_SLIM_ENTRY,
   PHASER_SLIM_FX_STUB,
   PHASER_SLIM_GENERATE_TEXTURE_STUB,
+  PHASER_SLIM_GEOM_CIRCLE,
+  PHASER_SLIM_GEOM_ELLIPSE,
+  PHASER_SLIM_GEOM_TRIANGLE,
+  PHASER_SLIM_KEY_COMBO,
   PHASER_SLIM_MASK,
   PHASER_SLIM_MATH,
   PHASER_SLIM_MATRIX4,
   PHASER_SLIM_PIPELINE_MANAGER,
+  PHASER_SLIM_SNAPSHOT_STUB,
   PHASER_SLIM_TEXTURE_PARSERS,
   resolveBasePath,
   resolvePhaserMode,
@@ -308,6 +316,14 @@ describe('vite.config.ts build hardening & determinism', () => {
       expect(phaserGroup.test.test('D:\\repo\\tools\\release\\phaser-slim-debug-header.cjs')).toBe(true);
       expect(phaserGroup.test.test('/repo/tools/release/phaser-slim-components-index.cjs?commonjs-proxy')).toBe(true);
       expect(phaserGroup.test.test('D:\\repo\\tools\\release\\phaser-slim-mask.cjs')).toBe(true);
+      expect(phaserGroup.test.test('/repo/tools/release/phaser-slim-array-utils.cjs?commonjs-proxy')).toBe(true);
+      expect(phaserGroup.test.test('D:\\repo\\tools\\release\\phaser-slim-data-manager.cjs')).toBe(true);
+      expect(phaserGroup.test.test('/repo/tools/release/phaser-slim-cache-manager.cjs')).toBe(true);
+      expect(phaserGroup.test.test('D:\\repo\\tools\\release\\phaser-slim-key-combo.cjs')).toBe(true);
+      expect(phaserGroup.test.test('/repo/tools/release/phaser-slim-snapshot-stub.cjs')).toBe(true);
+      expect(phaserGroup.test.test('D:\\repo\\tools\\release\\phaser-slim-geom-circle.cjs')).toBe(true);
+      expect(phaserGroup.test.test('/repo/tools/release/phaser-slim-geom-ellipse.cjs')).toBe(true);
+      expect(phaserGroup.test.test('D:\\repo\\tools\\release\\phaser-slim-geom-triangle.cjs')).toBe(true);
       expect(phaserGroup.test.test('/repo/tools/release/other.js')).toBe(false);
       expect(phaserGroup.test.test('/repo/src/game/AshtideScene.ts')).toBe(false);
     }
@@ -418,6 +434,14 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(existsSync(PHASER_SLIM_DEBUG_HEADER)).toBe(true);
     expect(existsSync(PHASER_SLIM_COMPONENTS_INDEX)).toBe(true);
     expect(existsSync(PHASER_SLIM_MASK)).toBe(true);
+    expect(existsSync(PHASER_SLIM_ARRAY_UTILS)).toBe(true);
+    expect(existsSync(PHASER_SLIM_DATA_MANAGER)).toBe(true);
+    expect(existsSync(PHASER_SLIM_CACHE_MANAGER)).toBe(true);
+    expect(existsSync(PHASER_SLIM_KEY_COMBO)).toBe(true);
+    expect(existsSync(PHASER_SLIM_SNAPSHOT_STUB)).toBe(true);
+    expect(existsSync(PHASER_SLIM_GEOM_CIRCLE)).toBe(true);
+    expect(existsSync(PHASER_SLIM_GEOM_ELLIPSE)).toBe(true);
+    expect(existsSync(PHASER_SLIM_GEOM_TRIANGLE)).toBe(true);
     const slimPluginNames = (slimCfg.plugins ?? []).map((p) =>
       p && typeof p === 'object' && !Array.isArray(p) && 'name' in p ? p.name : undefined,
     );
@@ -744,6 +768,70 @@ describe('vite.config.ts build hardening & determinism', () => {
         'D:/repo/node_modules/phaser/src/display/mask/Mask.js',
       ],
       [
+        '../utils/array::D:/repo/node_modules/phaser/src/structs/List.js',
+        'D:/repo/node_modules/phaser/src/utils/array/index.js',
+      ],
+      [
+        '../../utils/array::D:/repo/node_modules/phaser/src/gameobjects/components/Depth.js',
+        'D:/repo/node_modules/phaser/src/utils/array/index.js',
+      ],
+      [
+        '../data/DataManager::D:/repo/node_modules/phaser/src/core/Game.js',
+        'D:/repo/node_modules/phaser/src/data/DataManager.js',
+      ],
+      [
+        '../cache/CacheManager::D:/repo/node_modules/phaser/src/core/Game.js',
+        'D:/repo/node_modules/phaser/src/cache/CacheManager.js',
+      ],
+      [
+        './combo/KeyCombo::D:/repo/node_modules/phaser/src/input/keyboard/KeyboardPlugin.js',
+        'D:/repo/node_modules/phaser/src/input/keyboard/combo/KeyCombo.js',
+      ],
+      [
+        '../snapshot/WebGLSnapshot::D:/repo/node_modules/phaser/src/renderer/webgl/WebGLRenderer.js',
+        'D:/repo/node_modules/phaser/src/renderer/snapshot/WebGLSnapshot.js',
+      ],
+      [
+        '../snapshot/CanvasSnapshot::D:/repo/node_modules/phaser/src/renderer/canvas/CanvasRenderer.js',
+        'D:/repo/node_modules/phaser/src/renderer/snapshot/CanvasSnapshot.js',
+      ],
+      [
+        '../geom/circle/Circle::D:/repo/node_modules/phaser/src/input/InputPlugin.js',
+        'D:/repo/node_modules/phaser/src/geom/circle/Circle.js',
+      ],
+      [
+        '../geom/circle/Contains::D:/repo/node_modules/phaser/src/input/InputPlugin.js',
+        'D:/repo/node_modules/phaser/src/geom/circle/Contains.js',
+      ],
+      [
+        '../../geom/ellipse/Ellipse::D:/repo/node_modules/phaser/src/gameobjects/graphics/Graphics.js',
+        'D:/repo/node_modules/phaser/src/geom/ellipse/Ellipse.js',
+      ],
+      [
+        '../geom/ellipse/Contains::D:/repo/node_modules/phaser/src/input/InputPlugin.js',
+        'D:/repo/node_modules/phaser/src/geom/ellipse/Contains.js',
+      ],
+      [
+        '../geom/triangle/Triangle::D:/repo/node_modules/phaser/src/input/InputPlugin.js',
+        'D:/repo/node_modules/phaser/src/geom/triangle/Triangle.js',
+      ],
+      [
+        '../geom/triangle/Contains::D:/repo/node_modules/phaser/src/input/InputPlugin.js',
+        'D:/repo/node_modules/phaser/src/geom/triangle/Contains.js',
+      ],
+      [
+        '../geom/rectangle/Contains::D:/repo/node_modules/phaser/src/input/InputPlugin.js',
+        'D:/repo/node_modules/phaser/src/geom/rectangle/Contains.js',
+      ],
+      [
+        './Ellipse::D:/repo/node_modules/phaser/src/gameobjects/shape/ellipse/index.js',
+        'D:/repo/node_modules/phaser/src/gameobjects/shape/ellipse/Ellipse.js',
+      ],
+      [
+        './Triangle::D:/repo/node_modules/phaser/src/gameobjects/shape/triangle/index.js',
+        'D:/repo/node_modules/phaser/src/gameobjects/shape/triangle/Triangle.js',
+      ],
+      [
         './fx::D:/repo/node_modules/phaser/src/phaser.js',
         'D:/repo/node_modules/phaser/src/fx/index.js',
       ],
@@ -856,6 +944,56 @@ describe('vite.config.ts build hardening & determinism', () => {
     ).toBe(resolve(customRoot, 'tools/release/phaser-slim-mask.cjs'));
     expect(
       await invokeResolve('./Mask', 'D:/repo/node_modules/phaser/src/display/mask/index.js'),
+    ).toBeNull();
+    // Round-4A Batch 2 intercepts & non-collision checks
+    expect(
+      await invokeResolve('../utils/array', 'D:/repo/node_modules/phaser/src/structs/List.js'),
+    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-array-utils.cjs'));
+    expect(
+      await invokeResolve('../../utils/array', 'D:/repo/node_modules/phaser/src/gameobjects/components/Depth.js'),
+    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-array-utils.cjs'));
+    expect(
+      await invokeResolve('../data/DataManager', 'D:/repo/node_modules/phaser/src/core/Game.js'),
+    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-data-manager.cjs'));
+    expect(
+      await invokeResolve('../cache/CacheManager', 'D:/repo/node_modules/phaser/src/core/Game.js'),
+    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-cache-manager.cjs'));
+    expect(
+      await invokeResolve('./combo/KeyCombo', 'D:/repo/node_modules/phaser/src/input/keyboard/KeyboardPlugin.js'),
+    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-key-combo.cjs'));
+    expect(
+      await invokeResolve('../snapshot/WebGLSnapshot', 'D:/repo/node_modules/phaser/src/renderer/webgl/WebGLRenderer.js'),
+    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-snapshot-stub.cjs'));
+    expect(
+      await invokeResolve('../snapshot/CanvasSnapshot', 'D:/repo/node_modules/phaser/src/renderer/canvas/CanvasRenderer.js'),
+    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-snapshot-stub.cjs'));
+    expect(
+      await invokeResolve('../geom/circle/Circle', 'D:/repo/node_modules/phaser/src/input/InputPlugin.js'),
+    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-geom-circle.cjs'));
+    expect(
+      await invokeResolve('../geom/circle/Contains', 'D:/repo/node_modules/phaser/src/input/InputPlugin.js'),
+    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-geom-circle.cjs'));
+    expect(
+      await invokeResolve('../../geom/ellipse/Ellipse', 'D:/repo/node_modules/phaser/src/gameobjects/graphics/Graphics.js'),
+    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-geom-ellipse.cjs'));
+    expect(
+      await invokeResolve('../geom/ellipse/Contains', 'D:/repo/node_modules/phaser/src/input/InputPlugin.js'),
+    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-geom-ellipse.cjs'));
+    expect(
+      await invokeResolve('../geom/triangle/Triangle', 'D:/repo/node_modules/phaser/src/input/InputPlugin.js'),
+    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-geom-triangle.cjs'));
+    expect(
+      await invokeResolve('../geom/triangle/Contains', 'D:/repo/node_modules/phaser/src/input/InputPlugin.js'),
+    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-geom-triangle.cjs'));
+    // Unrelated Rectangle.Contains and Shape Ellipse/Triangle MUST NOT collide
+    expect(
+      await invokeResolve('../geom/rectangle/Contains', 'D:/repo/node_modules/phaser/src/input/InputPlugin.js'),
+    ).toBeNull();
+    expect(
+      await invokeResolve('./Ellipse', 'D:/repo/node_modules/phaser/src/gameobjects/shape/ellipse/index.js'),
+    ).toBeNull();
+    expect(
+      await invokeResolve('./Triangle', 'D:/repo/node_modules/phaser/src/gameobjects/shape/triangle/index.js'),
     ).toBeNull();
     // Unrelated / lowercase ./fx / non-Phaser / missing-importer paths must short-circuit cleanly
     const callsBeforePassthrough = resolveCalls;
@@ -1641,6 +1779,167 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(slimComponents.Texture).toEqual({});
     expect(slimComponents.Mask).toBe(slimMask);
     expect(slimComponents.FX).toEqual({ __fxStub: true });
+
+    // Round-4A Batch 2 VM contract tests (Utils.Array, DataManager, CacheManager, KeyCombo, Snapshot, Geom Circle/Ellipse/Triangle)
+    const arrayRequires: string[] = [];
+    const slimArrayUtils = runCjsStub(PHASER_SLIM_ARRAY_UTILS, (id) => {
+      arrayRequires.push(id);
+      expect(existsSync(resolve(CONFIG_ROOT, 'node_modules', id)), `missing Phaser array helper: ${id}`).toBe(true);
+      return { __arrayHelper: id };
+    }) as Record<string, unknown>;
+    expect(Object.keys(slimArrayUtils).sort()).toEqual([
+      'Add',
+      'AddAt',
+      'BringToTop',
+      'CountAllMatching',
+      'GetAll',
+      'GetFirst',
+      'GetRandom',
+      'MoveAbove',
+      'MoveBelow',
+      'MoveDown',
+      'MoveTo',
+      'MoveUp',
+      'Remove',
+      'RemoveAt',
+      'RemoveBetween',
+      'Replace',
+      'SendToBack',
+      'SetAll',
+      'Shuffle',
+      'Swap',
+    ]);
+    expect(arrayRequires.some((r) => r.includes('/matrix'))).toBe(false);
+    expect(arrayRequires.some((r) => r.includes('SortByDigits'))).toBe(false);
+
+    const SlimDataManager = runCjsStub(PHASER_SLIM_DATA_MANAGER) as new (
+      parent: Record<string, unknown>,
+      ev?: Record<string, unknown>,
+    ) => {
+      parent: unknown;
+      events: unknown;
+      list: Record<string, unknown>;
+      values: Record<string, unknown>;
+      _frozen: boolean;
+      freeze: boolean;
+      count: number;
+      get(k: unknown): unknown;
+      getAll(): Record<string, unknown>;
+      query(): Record<string, unknown>;
+      has(k: string): boolean;
+      each(): unknown;
+      set(): void;
+      inc(): void;
+      toggle(): void;
+      merge(): void;
+      pop(): void;
+      remove(): void;
+      setFreeze(v: boolean): unknown;
+      reset(): unknown;
+      destroy(): void;
+    };
+    let dmDestroyCb: (() => void) | null = null;
+    const dmOffEvents: string[] = [];
+    const dmEmitter = {
+      once: (ev: string, fn: () => void) => {
+        if (ev === 'destroy') dmDestroyCb = fn;
+      },
+      off: (ev: string) => {
+        dmOffEvents.push(ev);
+      },
+    };
+    const dmParent = { id: 'game' };
+    const dm = new SlimDataManager(dmParent, dmEmitter);
+    expect(dm.parent).toBe(dmParent);
+    expect(dm.events).toBe(dmEmitter);
+    expect(dm.list).toEqual({});
+    expect(dm.values).toEqual({});
+    expect(dm.count).toBe(0);
+    expect(dm.freeze).toBe(false);
+    dm.freeze = true;
+    expect(dm._frozen).toBe(true);
+    expect(dm.setFreeze(false)).toBe(dm);
+    expect(dm.freeze).toBe(false);
+    expect(dm.get('gold')).toBeUndefined();
+    expect(dm.get(['a', 'b'])).toEqual([]);
+    expect(dm.getAll()).toEqual({});
+    expect(dm.query()).toEqual({});
+    expect(dm.has('gold')).toBe(false);
+    expect(dm.each()).toBe(dm);
+    for (const mName of ['set', 'inc', 'toggle', 'merge', 'pop', 'remove'] as const) {
+      expect(() => dm[mName]()).toThrow(
+        new RegExp(`Data\\.DataManager\\.${mName}[\\s\\S]*ASHTIDE_PHASER_MODE=slim[\\s\\S]*ASHTIDE_PHASER_MODE=full`),
+      );
+    }
+    expect(dmDestroyCb).not.toBeNull();
+    dm.destroy();
+    expect(dm.parent).toBeNull();
+    expect(dmOffEvents).toEqual(['changedata', 'setdata', 'removedata', 'destroy']);
+
+    const SlimCacheManager = runCjsStub(PHASER_SLIM_CACHE_MANAGER) as new (
+      game: Record<string, unknown>,
+    ) => Record<string, unknown> & {
+      addCustom(k: string): void;
+      destroy(): void;
+    };
+    let cmDestroyCb: (() => void) | null = null;
+    const cmGame = {
+      events: {
+        once: (ev: string, fn: () => void) => {
+          if (ev === 'destroy') cmDestroyCb = fn;
+        },
+      },
+    };
+    const cm = new SlimCacheManager(cmGame);
+    const expectedCacheSlots = [
+      'binary',
+      'bitmapFont',
+      'json',
+      'physics',
+      'shader',
+      'audio',
+      'video',
+      'text',
+      'html',
+      'obj',
+      'tilemap',
+      'xml',
+    ] as const;
+    for (const slot of expectedCacheSlots) {
+      const c = cm[slot] as {
+        has(k: string): boolean;
+        exists(k: string): boolean;
+        get(k: string): unknown;
+        getKeys(): string[];
+        add(): void;
+        remove(): void;
+      };
+      expect(c.has('x')).toBe(false);
+      expect(c.exists('x')).toBe(false);
+      expect(c.get('x')).toBeUndefined();
+      expect(c.getKeys()).toEqual([]);
+      expect(() => c.add()).toThrow(/Cache\.BaseCache\.add[\s\S]*ASHTIDE_PHASER_MODE=full/);
+      expect(() => c.remove()).toThrow(/Cache\.BaseCache\.remove[\s\S]*ASHTIDE_PHASER_MODE=full/);
+    }
+    expect(() => cm.addCustom('foo')).toThrow(/Cache\.CacheManager\.addCustom[\s\S]*ASHTIDE_PHASER_MODE=full/);
+    expect(cmDestroyCb).not.toBeNull();
+    cm.destroy();
+    for (const slot of expectedCacheSlots) {
+      expect(cm[slot]).toBeNull();
+    }
+    expect(cm.custom).toBeNull();
+    expect(cm.game).toBeNull();
+
+    const SlimKeyCombo = runCjsStub(PHASER_SLIM_KEY_COMBO) as new () => unknown;
+    expect(() => new SlimKeyCombo()).toThrow(/Input\.Keyboard\.KeyCombo[\s\S]*ASHTIDE_PHASER_MODE=full/);
+    const SlimSnapshot = runCjsStub(PHASER_SLIM_SNAPSHOT_STUB) as () => unknown;
+    expect(() => SlimSnapshot()).toThrow(/Renderer\.Snapshot[\s\S]*ASHTIDE_PHASER_MODE=full/);
+    const SlimGeomCircle = runCjsStub(PHASER_SLIM_GEOM_CIRCLE) as new () => unknown;
+    expect(() => new SlimGeomCircle()).toThrow(/Geom\.Circle[\s\S]*ASHTIDE_PHASER_MODE=full/);
+    const SlimGeomEllipse = runCjsStub(PHASER_SLIM_GEOM_ELLIPSE) as new () => unknown;
+    expect(() => new SlimGeomEllipse()).toThrow(/Geom\.Ellipse[\s\S]*ASHTIDE_PHASER_MODE=full/);
+    const SlimGeomTriangle = runCjsStub(PHASER_SLIM_GEOM_TRIANGLE) as new () => unknown;
+    expect(() => new SlimGeomTriangle()).toThrow(/Geom\.Triangle[\s\S]*ASHTIDE_PHASER_MODE=full/);
   });
 
   it('minifies classic inline <script> blocks in built HTML safely without corrupting comments, non-JS scripts, or HTML5 script closers', () => {
@@ -3729,11 +4028,13 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       for (const chunk of [phaserChunk!, simChunk!, renderChunk!, indexChunk!]) {
         expect(chunk.bytes, `chunk ${chunk.relativePath} exceeded 1024 KiB ceiling`).toBeLessThan(1024 * 1024);
       }
-      // Phaser Slim Round-4A Batch 1: pruned FX/Utility pipelines, atlas parsers, DynamicTexture,
+      // Phaser Slim Round-4A Batch 2: pruned FX/Utility pipelines, atlas parsers, DynamicTexture,
       // GenerateTexture, AnimationManager, math 3D/easing, Camera2D effects, Matrix4/Vector3 3D,
-      // Device Video/Audio/DebugHeader, PathFollower/Texture & BitmapMask/GeometryMask keep phaser-engine < 384 KiB
-      expect(phaserChunk!.bytes, `phaser-engine ${phaserChunk!.relativePath} exceeded Round-4A 384 KiB ceiling`).toBeLessThan(
-        384 * 1024,
+      // Device Video/Audio/DebugHeader, PathFollower/Texture, BitmapMask/GeometryMask, Utils.Array
+      // matrix/unused helpers, DataManager, CacheManager, KeyCombo, Snapshot & Geom Circle/Ellipse/Triangle
+      // keep phaser-engine < 360 KiB
+      expect(phaserChunk!.bytes, `phaser-engine ${phaserChunk!.relativePath} exceeded Round-4A Batch 2 360 KiB ceiling`).toBeLessThan(
+        360 * 1024,
       );
       const builtPhaserCode = readFileSync(join(outDir, phaserChunk!.relativePath), 'utf8');
       expect(builtPhaserCode).toContain('ASHTIDE_PHASER_MODE=slim');
@@ -3746,10 +4047,17 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(builtPhaserCode).toContain('Cameras.Scene2D.Effects.');
       expect(builtPhaserCode).toContain('Math.Matrix4.');
       expect(builtPhaserCode).toContain('GameObjects.Components.Mask.');
+      expect(builtPhaserCode).toContain('Data.DataManager.');
+      expect(builtPhaserCode).toContain('CacheManager.addCustom');
+      expect(builtPhaserCode).toContain('Input.Keyboard.KeyCombo');
+      expect(builtPhaserCode).toContain('Renderer.Snapshot');
+      expect(builtPhaserCode).toContain('Geom.Circle');
+      expect(builtPhaserCode).toContain('Geom.Ellipse');
+      expect(builtPhaserCode).toContain('Geom.Triangle');
       expect(builtPhaserCode).not.toContain('SHADER_NAME BLOOM_FS');
       expect(builtPhaserCode).not.toContain('SHADER_NAME GLOW_FS');
       expect(builtPhaserCode).not.toContain('uMainSampler2');
-      // Phaser Slim Round-3A/3B & Round-4A Batch 1 pruned markers
+      // Phaser Slim Round-3A/3B & Round-4A Batch 1+2 pruned markers
       expect(builtPhaserCode).not.toContain('Invalid Texture Atlas XML');
       expect(builtPhaserCode).not.toContain('batchDrawFrame');
       expect(builtPhaserCode).not.toContain('#9D9D9D');
@@ -3766,6 +4074,15 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(builtPhaserCode).not.toContain('setBitmap');
       expect(builtPhaserCode).not.toContain('setShape');
       expect(builtPhaserCode).not.toContain('HTML5 Audio');
+      expect(builtPhaserCode).not.toContain('rotateLeft');
+      expect(builtPhaserCode).not.toContain('rotateRight');
+      expect(builtPhaserCode).not.toContain('CHANGE_DATA_KEY');
+      expect(builtPhaserCode).not.toContain('resetOnWrongKey');
+      expect(builtPhaserCode).not.toContain('maxKeyDelay');
+      expect(builtPhaserCode).not.toContain('.readPixels(');
+      expect(builtPhaserCode).not.toContain('diameter');
+      expect(builtPhaserCode).not.toContain('getMajorRadius');
+      expect(builtPhaserCode).not.toContain('getMinorRadius');
 
       // Verify ASHTIDE_PHASER_MODE=full escape hatch builds cleanly with larger stock Phaser engine chunk
       const fullOutDir = join(tmpDir, 'dist-full-fallback');
@@ -3803,6 +4120,15 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(builtFullPhaserCode).toContain('setBitmap');
       expect(builtFullPhaserCode).toContain('setShape');
       expect(builtFullPhaserCode).toContain('HTML5 Audio');
+      expect(builtFullPhaserCode).toContain('rotateLeft');
+      expect(builtFullPhaserCode).toContain('rotateRight');
+      expect(builtFullPhaserCode).toContain('CHANGE_DATA_KEY');
+      expect(builtFullPhaserCode).toContain('resetOnWrongKey');
+      expect(builtFullPhaserCode).toContain('maxKeyDelay');
+      expect(builtFullPhaserCode).toContain('.readPixels(');
+      expect(builtFullPhaserCode).toContain('diameter');
+      expect(builtFullPhaserCode).toContain('getMajorRadius');
+      expect(builtFullPhaserCode).toContain('getMinorRadius');
 
       // Verify actual built HTML contains deterministic meta tags, minified inline boot script, & only relative asset URLs
       const builtHtml = readFileSync(join(outDir, 'index.html'), 'utf8');
@@ -3933,6 +4259,15 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(allDepsBody).not.toContain('setBitmap');
       expect(allDepsBody).not.toContain('setShape');
       expect(allDepsBody).not.toContain('HTML5 Audio');
+      expect(allDepsBody).not.toContain('rotateLeft');
+      expect(allDepsBody).not.toContain('rotateRight');
+      expect(allDepsBody).not.toContain('CHANGE_DATA_KEY');
+      expect(allDepsBody).not.toContain('resetOnWrongKey');
+      expect(allDepsBody).not.toContain('maxKeyDelay');
+      expect(allDepsBody).not.toContain('.readPixels(');
+      expect(allDepsBody).not.toContain('diameter');
+      expect(allDepsBody).not.toContain('getMajorRadius');
+      expect(allDepsBody).not.toContain('getMinorRadius');
       expect(allDepsBody).toContain('ASHTIDE_PHASER_MODE=slim');
       expect(allDepsBody).toContain('PipelineManager.');
       expect(allDepsBody).toContain('FX.');
@@ -3943,6 +4278,13 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(allDepsBody).toContain('Cameras.Scene2D.Effects.');
       expect(allDepsBody).toContain('Math.Matrix4.');
       expect(allDepsBody).toContain('GameObjects.Components.Mask.');
+      expect(allDepsBody).toContain('Data.DataManager.');
+      expect(allDepsBody).toContain('CacheManager.addCustom');
+      expect(allDepsBody).toContain('Input.Keyboard.KeyCombo');
+      expect(allDepsBody).toContain('Renderer.Snapshot');
+      expect(allDepsBody).toContain('Geom.Circle');
+      expect(allDepsBody).toContain('Geom.Ellipse');
+      expect(allDepsBody).toContain('Geom.Triangle');
     } finally {
       await server?.close();
       rmSync(cacheDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
