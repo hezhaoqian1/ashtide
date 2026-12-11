@@ -1,0 +1,2239 @@
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { Agent as HttpAgent, request as httpRequest } from 'node:http';
+import { gunzipSync } from 'node:zlib';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { deflateRawSync } from 'node:zlib';
+import { describe, expect, it } from 'vitest';
+import {
+  assertSafeChangelogWritePath,
+  classifyCommit,
+  parseChangelogCliArgs,
+  parseGitLogOutput,
+  readGitCommits,
+  renderChangelogMarkdown,
+  renderReleaseNotesMarkdown,
+  runChangelogCli,
+  validateGitRef,
+} from '../tools/release/changelog.ts';
+import {
+  discoverReleaseGateTestFiles,
+  formatReleasePipelineReport,
+  parseReleaseCliArgs,
+  runReleaseCli,
+  runReleasePipeline,
+} from '../tools/release/cli.ts';
+import {
+  assembleReleasePackage,
+  BUILD_INFO_FILENAME,
+  CHECKSUMS_FILENAME,
+  formatChecksumsFile,
+  KNOWN_ISSUES_FILENAME,
+  parseChecksumsFile,
+  PLAYABLE_README_FILENAME,
+  RELEASE_NOTES_FILENAME,
+  verifyDirectoryChecksums,
+} from '../tools/release/package.ts';
+import { computeInventoryManifestSha256 } from '../tools/release/repro.ts';
+import { resolveBuildIdentity } from '../tools/release/version.ts';
+import {
+  BOOT_SHELL_DISMISSED_SNIPPET,
+  clientAcceptsGzip,
+  createChromeStderrTracker,
+  findLatestReleaseZip,
+  isExpectedJsBundleUrl,
+  isLeakedSameOriginSubpathRequest,
+  normalizeVerifySubpath,
+  parseDevToolsEndpoint,
+  parseVerifyCliArgs,
+  resolveChromeExecutable,
+  resolveStaticRequestFile,
+  runVerifyCli,
+  startStaticReleaseServer,
+  verifyReleaseArtifact,
+} from '../tools/release/verify.ts';
+import {
+  crc32,
+  createDeterministicZip,
+  epochSecToDosDateTimeUtc,
+  extractZipSafe,
+  normalizeZipEntryPath,
+  readZipEntries,
+} from '../tools/release/zip.ts';
+import { CONFIG_ROOT } from '../vite.config.ts';
+
+const TEXT_ENCODER = new TextEncoder();
+
+function withTempDir<T>(prefix: string, fn: (dir: string) => T): T {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  try {
+    return fn(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
+  }
+}
+
+async function withTempDirAsync<T>(prefix: string, fn: (dir: string) => Promise<T>): Promise<T> {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  try {
+    return await fn(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
+  }
+}
+
+function runGitIn(
+  repoDir: string,
+  args: readonly string[],
+  extraEnv?: Readonly<Record<string, string>>,
+): string {
+  const cleanEnv: NodeJS.ProcessEnv = { ...process.env };
+  for (const key of Object.keys(cleanEnv)) {
+    if (key.toUpperCase().startsWith('GIT_')) {
+      delete cleanEnv[key];
+    }
+  }
+  if (extraEnv !== undefined) {
+    Object.assign(cleanEnv, extraEnv);
+  }
+  const res = spawnSync('git', ['-C', repoDir, ...args], {
+    cwd: repoDir,
+    env: cleanEnv,
+    encoding: 'utf8',
+    stdio: 'pipe',
+    windowsHide: true,
+    timeout: 10_000,
+  });
+  if (res.error !== undefined || res.status !== 0) {
+    throw new Error(
+      `git ${args.join(' ')} failed in ${repoDir}: status=${String(res.status)} stderr=${String(res.stderr ?? '')}`,
+    );
+  }
+  return typeof res.stdout === 'string' ? res.stdout.trim() : '';
+}
+
+function makeFakeDist(distDir: string, versionTag: string, shortSha: string, epochIso: string): void {
+  mkdirSync(join(distDir, 'assets'), { recursive: true });
+  writeFileSync(join(distDir, 'assets', 'index-abc123.js'), 'console.log("ashtide");\n', 'utf8');
+  writeFileSync(
+    join(distDir, 'index.html'),
+    [
+      '<!doctype html>',
+      '<html><head>',
+      `<meta name="ashtide-version" content="${versionTag}">`,
+      `<meta name="ashtide-commit" content="${shortSha}">`,
+      `<meta name="ashtide-build-epoch" content="${epochIso}">`,
+      '<script type="module" src="./assets/index-abc123.js"></script>',
+      '</head><body><div id="app"></div></body></html>',
+    ].join('\n'),
+    'utf8',
+  );
+}
+
+describe('tools/release/zip.ts deterministic PKZIP writer & safe reader', () => {
+  it('computes exact IEEE 802.3 CRC-32 and UTC MS-DOS date/time boundaries', () => {
+    expect(crc32(new Uint8Array(0))).toBe(0x00000000);
+    expect(crc32(TEXT_ENCODER.encode('123456789'))).toBe(0xcbf43926);
+
+    // Pre-1980 clamps to 1980-01-01T00:00:00Z
+    const minDos = epochSecToDosDateTimeUtc(0);
+    expect(minDos.dosDate).toBe((0 << 9) | (1 << 5) | 1);
+    expect(minDos.dosTime).toBe(0);
+
+    // Exact UTC components: 2026-12-07T03:15:31Z -> seconds rounded down to 30 (15 * 2)
+    const sampleEpoch = Math.floor(Date.UTC(2026, 11, 7, 3, 15, 31) / 1000);
+    const sampleDos = epochSecToDosDateTimeUtc(sampleEpoch);
+    expect(sampleDos.dosDate).toBe(((2026 - 1980) << 9) | (12 << 5) | 7);
+    expect(sampleDos.dosTime).toBe((3 << 11) | (15 << 5) | 15);
+  });
+
+  it('produces 100% byte-identical ZIP archives independent of input order and round-trips STORE + DEFLATE entries', () => {
+    const compressible = TEXT_ENCODER.encode('Ashtide deterministic release payload!\n'.repeat(120));
+    const tiny = TEXT_ENCODER.encode('hi');
+    const empty = new Uint8Array(0);
+    const fixedEpoch = Math.floor(Date.UTC(2026, 11, 7, 12, 0, 0) / 1000);
+
+    const zipA = createDeterministicZip(
+      [
+        { path: 'assets/app.js', data: compressible },
+        { path: 'index.html', data: tiny },
+        { path: 'empty.txt', data: empty },
+      ],
+      { mtimeEpochSec: fixedEpoch },
+    );
+    const zipB = createDeterministicZip(
+      [
+        { path: 'empty.txt', data: empty },
+        { path: 'index.html', data: tiny },
+        { path: 'assets/app.js', data: compressible },
+      ],
+      { mtimeEpochSec: fixedEpoch },
+    );
+
+    expect(zipA).toEqual(zipB);
+
+    const entries = readZipEntries(zipA);
+    expect(entries.map((e) => e.path)).toEqual(['assets/app.js', 'empty.txt', 'index.html']);
+    expect(entries[0]?.compressionMethod).toBe(8); // DEFLATE
+    expect(entries[0]?.compressedBytes).toBeLessThan(compressible.byteLength);
+    expect(entries[0]?.data).toEqual(compressible);
+    expect(entries[1]?.compressionMethod).toBe(0); // STORE for empty
+    expect(entries[1]?.data).toEqual(empty);
+    expect(entries[2]?.compressionMethod).toBe(0); // STORE when deflate is not smaller
+    expect(entries[2]?.data).toEqual(tiny);
+  });
+
+  it('rejects unsafe paths, duplicates, corrupted CRC-32, Zip Slip, symlinks, and zip-bomb limits', () => {
+    expect(() => normalizeZipEntryPath('')).toThrow();
+    expect(() => normalizeZipEntryPath('/etc/passwd')).toThrow();
+    expect(() => normalizeZipEntryPath('../evil.txt')).toThrow();
+    expect(() => normalizeZipEntryPath('a/../b.txt')).toThrow();
+    expect(() => normalizeZipEntryPath('a\\b.txt')).toThrow();
+    expect(() => normalizeZipEntryPath('C:/evil.txt')).toThrow();
+    expect(() => normalizeZipEntryPath('assets/CON.txt')).toThrow();
+    expect(() => normalizeZipEntryPath('assets/CON .txt')).toThrow();
+    expect(() => normalizeZipEntryPath('assets/index.html:$DATA')).toThrow();
+    expect(() => normalizeZipEntryPath('assets/trailing ')).toThrow();
+    expect(() => normalizeZipEntryPath('assets/trailing.')).toThrow();
+
+    expect(() =>
+      createDeterministicZip([
+        { path: 'README.txt', data: TEXT_ENCODER.encode('a') },
+        { path: 'readme.txt', data: TEXT_ENCODER.encode('b') },
+      ]),
+    ).toThrow(/Duplicate or case-colliding/);
+
+    expect(() =>
+      createDeterministicZip([
+        { path: 'assets', data: TEXT_ENCODER.encode('file') },
+        { path: 'assets/app.js', data: TEXT_ENCODER.encode('js') },
+      ]),
+    ).toThrow(/collides between file and directory/);
+
+    // Corrupted payload triggers CRC-32 failure
+    const validZip = createDeterministicZip(
+      [{ path: 'hello.txt', data: TEXT_ENCODER.encode('hello world') }],
+      { mtimeEpochSec: 1_700_000_000, compressionLevel: 0 },
+    );
+    const tamperedCrcZip = validZip.slice();
+    // Payload starts at 30 + "hello.txt".length (9) = 39
+    tamperedCrcZip[39] = (tamperedCrcZip[39]! ^ 0xff) & 0xff;
+    expect(() => readZipEntries(tamperedCrcZip)).toThrow(/CRC-32 mismatch/);
+
+    // Crafted Zip Slip entry ("../evil.t") rewritten in both LFH and CD must be rejected
+    const zipSlipBytes = validZip.slice();
+    const evilName = TEXT_ENCODER.encode('../evil.t'); // same length 9 as "hello.txt"
+    zipSlipBytes.set(evilName, 30); // Local File Header filename
+    const cdOffset = new DataView(zipSlipBytes.buffer).getUint32(zipSlipBytes.byteLength - 6, true);
+    zipSlipBytes.set(evilName, cdOffset + 46); // Central Directory filename
+    expect(() => readZipEntries(zipSlipBytes)).toThrow(/invalid or traversal segment/);
+
+    // Crafted UNIX symlink entry (both Linux hostOs=3 and macOS hostOs=19) & Windows reparse point rejected
+    const symlinkZip = validZip.slice();
+    new DataView(symlinkZip.buffer).setUint32(cdOffset + 38, (0o120777 << 16) >>> 0, true);
+    expect(() => readZipEntries(symlinkZip)).toThrow(/Forbidden symlink entry/);
+
+    const macSymlinkZip = validZip.slice();
+    const macView = new DataView(macSymlinkZip.buffer);
+    macView.setUint16(cdOffset + 4, (19 << 8) | 20, true); // macOS Darwin hostOs=19
+    macView.setUint32(cdOffset + 38, (0o120777 << 16) >>> 0, true);
+    expect(() => readZipEntries(macSymlinkZip)).toThrow(/Forbidden symlink entry/);
+
+    const winReparseZip = validZip.slice();
+    const winView = new DataView(winReparseZip.buffer);
+    winView.setUint16(cdOffset + 4, (10 << 8) | 20, true); // NTFS hostOs=10
+    winView.setUint32(cdOffset + 38, 0x0400, true);
+    expect(() => readZipEntries(winReparseZip)).toThrow(/Forbidden Windows reparse-point/);
+
+    // Central Directory trailing-record smuggling (cdSize spans 2 records while totalEntries=1) rejected
+    const twoEntryZip = createDeterministicZip(
+      [
+        { path: 'a.txt', data: TEXT_ENCODER.encode('a') },
+        { path: 'b.txt', data: TEXT_ENCODER.encode('b') },
+      ],
+      { mtimeEpochSec: 1_700_000_000, compressionLevel: 0 },
+    );
+    const smuggledZip = twoEntryZip.slice();
+    const smuggleView = new DataView(smuggledZip.buffer);
+    const smuggleEocd = smuggledZip.byteLength - 22;
+    smuggleView.setUint16(smuggleEocd + 8, 1, true);
+    smuggleView.setUint16(smuggleEocd + 10, 1, true);
+    expect(() => readZipEntries(smuggledZip)).toThrow(/Central Directory length mismatch/);
+
+    // Zip bomb budget limit & forged small uncompressedSize header enforced during inflation
+    const bigPayload = TEXT_ENCODER.encode('A'.repeat(20_000));
+    const bombZip = createDeterministicZip([{ path: 'big.txt', data: bigPayload }]);
+    expect(() => readZipEntries(bombZip, { maxTotalUncompressedBytes: 4096 })).toThrow(
+      /extraction size limit exceeded/,
+    );
+    const forgedBombZip = bombZip.slice();
+    const forgedView = new DataView(forgedBombZip.buffer);
+    const forgedCd = forgedView.getUint32(forgedBombZip.byteLength - 6, true);
+    forgedView.setUint32(22, 10, true); // LFH forged uncompressed size = 10
+    forgedView.setUint32(forgedCd + 24, 10, true); // CD forged uncompressed size = 10
+    expect(() => readZipEntries(forgedBombZip)).toThrow(/Failed to inflate ZIP entry/);
+
+    // Safe extraction verifies files & refuses symlink destination or symlink ancestor inside destination
+    withTempDir('ashtide-rel-zip-ext-', (dir) => {
+      const targetDir = join(dir, 'out');
+      const extracted = extractZipSafe(validZip, targetDir);
+      expect(extracted).toHaveLength(1);
+      expect(readFileSync(join(targetDir, 'hello.txt'), 'utf8')).toBe('hello world');
+
+      const linkDest = join(dir, 'link-dest');
+      symlinkSync(targetDir, linkDest, process.platform === 'win32' ? 'junction' : 'dir');
+      expect(() => extractZipSafe(validZip, linkDest)).toThrow(
+        /Refusing to extract ZIP into non-directory or symlink/,
+      );
+
+      // Pre-existing junction inside destination matching nested ZIP entry directory is blocked before mkdir/write
+      const nestedZip = createDeterministicZip([
+        { path: 'sub/nested/pwn.txt', data: TEXT_ENCODER.encode('nope') },
+      ]);
+      const poisonDest = join(dir, 'poison');
+      const outside = join(dir, 'outside');
+      mkdirSync(poisonDest, { recursive: true });
+      mkdirSync(outside, { recursive: true });
+      symlinkSync(outside, join(poisonDest, 'sub'), process.platform === 'win32' ? 'junction' : 'dir');
+      expect(() => extractZipSafe(nestedZip, poisonDest)).toThrow(
+        /collides with symlink or non-directory/,
+      );
+      expect(existsSync(join(outside, 'nested'))).toBe(false);
+    });
+  });
+});
+
+describe('tools/release/changelog.ts deterministic git categorization & rendering', () => {
+  it('validates git refs strictly and classifies commit subjects into release categories', () => {
+    expect(validateGitRef('HEAD', 'to')).toBe('HEAD');
+    expect(validateGitRef('v0.1.0', 'from')).toBe('v0.1.0');
+    expect(() => validateGitRef('--exec=calc', 'from')).toThrow(/Invalid git from ref/);
+    expect(() => validateGitRef('a..b', 'from')).toThrow(/Invalid git from ref/);
+    expect(() => validateGitRef('HEAD@{0}', 'to')).toThrow(/Invalid git to ref/);
+
+    expect(classifyCommit('feat(release): add deterministic zip packager')).toBe('release');
+    expect(classifyCommit('feat(boss): add Tide 5 Ironspine lunge')).toBe('boss');
+    expect(classifyCommit('feat(ashlings): add cinder brood behavior')).toBe('ashling');
+    expect(classifyCommit('feat(cards): add Batch 3B synergy')).toBe('cards');
+    expect(classifyCommit('feat(sim): add throttle cooling curve')).toBe('core');
+    expect(classifyCommit('perf(render): eliminate WebGL strokePath')).toBe('visuals');
+    expect(classifyCommit('chore(balance): tune Tide 6 economy')).toBe('balance');
+    expect(classifyCommit('fix(touch,sim): release dropped pointerup')).toBe('fixes');
+    expect(classifyCommit('misc cleanup')).toBe('other');
+
+    const parsed = parseGitLogOutput(
+      `${'a'.repeat(40)}\x1faaaaaaa\x1f1700000000\x1ffix(cards): preserve | pipes & "quotes"\x1e`,
+    );
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0]?.subject).toBe('fix(cards): preserve | pipes & "quotes"');
+    expect(parsed[0]?.category).toBe('cards');
+  });
+
+  it('reads isolated git ranges and renders deterministic release notes & changelog markdown', () => {
+    withTempDir('ashtide-rel-chg-', (repoDir) => {
+      runGitIn(repoDir, ['init', '-b', 'main']);
+      writeFileSync(join(repoDir, 'package.json'), JSON.stringify({ version: '0.1.0' }), 'utf8');
+      writeFileSync(join(repoDir, 'a.txt'), '1\n', 'utf8');
+      runGitIn(repoDir, ['add', '.']);
+      const commit = (msg: string, epochSec: number): string => {
+        runGitIn(
+          repoDir,
+          [
+            '-c',
+            'user.name=Test',
+            '-c',
+            'user.email=test@ashtide.local',
+            '-c',
+            'commit.gpgsign=false',
+            'commit',
+            '-m',
+            msg,
+          ],
+          {
+            GIT_AUTHOR_DATE: `${epochSec} +0000`,
+            GIT_COMMITTER_DATE: `${epochSec} +0000`,
+          },
+        );
+        return runGitIn(repoDir, ['rev-parse', 'HEAD']);
+      };
+
+      const c1 = commit('feat(sim): initial core engine', 1_730_000_000);
+      // Configure core.abbrev=12 and forge a raw leading-dash tag ref to verify determinism & safety
+      runGitIn(repoDir, ['config', 'core.abbrev', '12']);
+      mkdirSync(join(repoDir, '.git', 'refs', 'tags'), { recursive: true });
+      writeFileSync(join(repoDir, '.git', 'refs', 'tags', '-n0'), `${c1}\n`, 'utf8');
+      writeFileSync(join(repoDir, 'a.txt'), '2\n', 'utf8');
+      runGitIn(repoDir, ['add', '.']);
+      commit('feat(release): add subpath base and build:verify', 1_730_003_600);
+      writeFileSync(join(repoDir, 'a.txt'), '3\n', 'utf8');
+      runGitIn(repoDir, ['add', '.']);
+      commit('fix(boss): clamp entrance engage depth', 1_730_007_200);
+
+      // Auto-discovered unsafe leading-dash tag "-n0" must be ignored safely
+      const autoRange = readGitCommits(repoDir, { toRef: 'HEAD' });
+      expect(autoRange.available).toBe(true);
+      expect(autoRange.fromRef).toBeNull();
+      expect(autoRange.commits).toHaveLength(3);
+      // Even with core.abbrev=12, shortSha MUST remain deterministic 7 chars
+      expect(autoRange.commits.every((c) => c.shortSha.length === 7)).toBe(true);
+
+      const range = readGitCommits(repoDir, { fromRef: c1, toRef: 'HEAD' });
+      expect(range.available).toBe(true);
+      expect(range.commits).toHaveLength(2);
+      expect(range.commits.map((c) => c.category)).toEqual(['boss', 'release']);
+      expect(range.commits.every((c) => c.shortSha.length === 7)).toBe(true);
+
+      const identity = resolveBuildIdentity(repoDir, { env: {} });
+      const notes1 = renderReleaseNotesMarkdown({ identity, commitRange: range });
+      const notes2 = renderReleaseNotesMarkdown({ identity, commitRange: range });
+      expect(notes1).toBe(notes2);
+      expect(notes1).toContain('### 执潮者与首领（1）');
+      expect(notes1).toContain('### 构建、发布与交付（1）');
+
+      const changelog = renderChangelogMarkdown({ identity, commitRange: range });
+      expect(changelog).toContain(`## [${identity.versionTag}]`);
+      expect(changelog).toContain('fix(boss): clamp entrance engage depth');
+    });
+  });
+});
+
+describe('tools/release/package.ts & verify.ts deterministic packaging, checksums & HTTP verification', () => {
+  it('formatChecksumsFile / parseChecksumsFile / verifyDirectoryChecksums detects tampering, missing, and extra files', () => {
+    withTempDir('ashtide-rel-chk-', (dir) => {
+      mkdirSync(join(dir, 'assets'), { recursive: true });
+      const html = '<html>ok</html>';
+      const js = 'console.log(1);';
+      writeFileSync(join(dir, 'index.html'), html, 'utf8');
+      writeFileSync(join(dir, 'assets', 'app.js'), js, 'utf8');
+
+      const manifest = formatChecksumsFile([
+        { relativePath: 'index.html', sha256: createHash('sha256').update(html).digest('hex') },
+        { relativePath: 'assets/app.js', sha256: createHash('sha256').update(js).digest('hex') },
+      ]);
+      expect(parseChecksumsFile(manifest).map((e) => e.relativePath)).toEqual([
+        'assets/app.js',
+        'index.html',
+      ]);
+      writeFileSync(join(dir, CHECKSUMS_FILENAME), manifest, 'utf8');
+
+      // 1. Clean directory passes
+      const passRes = verifyDirectoryChecksums(dir);
+      expect(passRes.ok).toBe(true);
+      expect(passRes.verifiedCount).toBe(2);
+
+      // 2. Extra unlisted file fails
+      writeFileSync(join(dir, 'sneaky.txt'), 'unlisted', 'utf8');
+      const extraRes = verifyDirectoryChecksums(dir);
+      expect(extraRes.ok).toBe(false);
+      expect(extraRes.extra).toEqual(['sneaky.txt']);
+      rmSync(join(dir, 'sneaky.txt'));
+
+      // 3. Modified byte fails
+      writeFileSync(join(dir, 'assets', 'app.js'), 'console.log(2);', 'utf8');
+      const tamperRes = verifyDirectoryChecksums(dir);
+      expect(tamperRes.ok).toBe(false);
+      expect(tamperRes.mismatches.map((m) => m.relativePath)).toEqual(['assets/app.js']);
+
+      // 4. Missing file fails
+      rmSync(join(dir, 'index.html'));
+      const missingRes = verifyDirectoryChecksums(dir);
+      expect(missingRes.ok).toBe(false);
+      expect(missingRes.missing).toEqual(['index.html']);
+
+      // 5. Malformed & unsafe lines rejected
+      expect(() => parseChecksumsFile('not-a-hash  index.html\n')).toThrow(/Invalid CHECKSUMS/);
+      expect(() => parseChecksumsFile(`${'a'.repeat(64)}  ../evil.js\n`)).toThrow(/Unsafe path/);
+    });
+  });
+
+  it('assembleReleasePackage produces 100% SHA-256 byte-identical unpacked dirs and .zip across independent runs and verifies cleanly', async () => {
+    await withTempDirAsync('ashtide-rel-pkg-e2e-', async (repoDir) => {
+      runGitIn(repoDir, ['init', '-b', 'main']);
+      writeFileSync(
+        join(repoDir, 'package.json'),
+        JSON.stringify({ name: 'ashtide', version: '0.1.0' }),
+        'utf8',
+      );
+      mkdirSync(join(repoDir, 'docs'), { recursive: true });
+      writeFileSync(
+        join(repoDir, 'docs', KNOWN_ISSUES_FILENAME),
+        '# Known Issues\n\n- Documented test issue.\n',
+        'utf8',
+      );
+      runGitIn(repoDir, ['add', '.']);
+      runGitIn(
+        repoDir,
+        [
+          '-c',
+          'user.name=Test',
+          '-c',
+          'user.email=test@ashtide.local',
+          '-c',
+          'commit.gpgsign=false',
+          'commit',
+          '-m',
+          'feat(release): seed fixture repo',
+        ],
+        {
+          GIT_AUTHOR_DATE: '1740000000 +0000',
+          GIT_COMMITTER_DATE: '1740000000 +0000',
+        },
+      );
+
+      const identity = resolveBuildIdentity(repoDir, { env: {} });
+      const distDir = join(repoDir, 'dist');
+      makeFakeDist(distDir, identity.versionTag, identity.git.shortSha, identity.buildDateIso);
+
+      const relOut1 = join(repoDir, 'release-a');
+      const relOut2 = join(repoDir, 'release-b');
+
+      const pkg1 = assembleReleasePackage(repoDir, {
+        distDir,
+        releaseDir: relOut1,
+        identity,
+      });
+      const pkg2 = assembleReleasePackage(repoDir, {
+        distDir,
+        releaseDir: relOut2,
+        identity,
+      });
+
+      // Determinism: ZIP archive bytes & SHA-256 must be 100% identical
+      expect(pkg1.zipSha256).toBe(pkg2.zipSha256);
+      expect(pkg1.zipBytes).toBe(pkg2.zipBytes);
+      expect(readFileSync(pkg1.zipPath)).toEqual(readFileSync(pkg2.zipPath));
+
+      // Required deliverable files present at stage root & ZIP root
+      for (const reqFile of [
+        'index.html',
+        'assets/index-abc123.js',
+        BUILD_INFO_FILENAME,
+        CHECKSUMS_FILENAME,
+        RELEASE_NOTES_FILENAME,
+        KNOWN_ISSUES_FILENAME,
+        PLAYABLE_README_FILENAME,
+      ]) {
+        expect(existsSync(join(pkg1.stageDir, reqFile)), `Missing ${reqFile}`).toBe(true);
+      }
+      expect(readFileSync(join(pkg1.stageDir, KNOWN_ISSUES_FILENAME), 'utf8')).toContain(
+        'Documented test issue.',
+      );
+
+      // ZIP entries put index.html at archive root (itch.io compatible)
+      const zipEntries = readZipEntries(readFileSync(pkg1.zipPath));
+      expect(zipEntries.some((e) => e.path === 'index.html')).toBe(true);
+      expect(zipEntries.some((e) => e.path === 'assets/index-abc123.js')).toBe(true);
+      expect(zipEntries.some((e) => e.path === CHECKSUMS_FILENAME)).toBe(true);
+
+      // Overlapping stageDir & distDir rejected
+      const overlapReleaseDir = join(repoDir, 'release-overlap');
+      const overlapDistDir = join(overlapReleaseDir, identity.artifactSlug);
+      makeFakeDist(overlapDistDir, identity.versionTag, identity.git.shortSha, identity.buildDateIso);
+      expect(() =>
+        assembleReleasePackage(repoDir, {
+          distDir: overlapDistDir,
+          releaseDir: overlapReleaseDir,
+          identity,
+        }),
+      ).toThrow(/must not overlap/);
+
+      // Malicious caller-supplied artifactSlug traversal or reserved name rejected before any rmSync/write
+      expect(() =>
+        assembleReleasePackage(repoDir, {
+          distDir,
+          releaseDir: relOut1,
+          identity: { ...identity, artifactSlug: '../escape' },
+        }),
+      ).toThrow(/Unsafe artifactSlug/);
+      expect(() =>
+        assembleReleasePackage(repoDir, {
+          distDir,
+          releaseDir: relOut1,
+          identity: { ...identity, artifactSlug: 'CON' },
+        }),
+      ).toThrow(/Unsafe artifactSlug/);
+
+      // Collision between dist artifact and reserved release metadata file rejected
+      const collidingDist = join(repoDir, 'dist-collide');
+      makeFakeDist(collidingDist, identity.versionTag, identity.git.shortSha, identity.buildDateIso);
+      writeFileSync(join(collidingDist, 'readme.txt'), 'conflict', 'utf8');
+      expect(() =>
+        assembleReleasePackage(repoDir, {
+          distDir: collidingDist,
+          releaseDir: relOut1,
+          identity,
+        }),
+      ).toThrow(/collides with reserved release metadata file/);
+
+      // verifyReleaseArtifact (archive mode, skipBrowser) passes on clean zip
+      const verifyOk = await verifyReleaseArtifact({
+        zipPath: pkg1.zipPath,
+        skipBrowser: true,
+      });
+      expect(verifyOk.ok).toBe(true);
+      expect(verifyOk.zipSha256Verified).toBe(true);
+      expect(verifyOk.checksumsOk).toBe(true);
+      expect(verifyOk.htmlAuditErrors).toEqual([]);
+      expect(verifyOk.buildInfo?.versionTag).toBe(identity.versionTag);
+
+      // Sidecar .sha256 filename mismatch fails even when hash matches
+      writeFileSync(pkg1.zipSha256Path, `${pkg1.zipSha256}  different-archive.zip\n`, 'utf8');
+      const verifyWrongSidecarName = await verifyReleaseArtifact({
+        zipPath: pkg1.zipPath,
+        skipBrowser: true,
+      });
+      expect(verifyWrongSidecarName.ok).toBe(false);
+      expect(verifyWrongSidecarName.zipSha256Verified).toBe(false);
+
+      // Tampering ZIP sidecar .sha256 hash fails verification
+      writeFileSync(pkg1.zipSha256Path, `${'0'.repeat(64)}  ${pkg1.zipFileName}\n`, 'utf8');
+      const verifyBadSidecar = await verifyReleaseArtifact({
+        zipPath: pkg1.zipPath,
+        skipBrowser: true,
+      });
+      expect(verifyBadSidecar.ok).toBe(false);
+      expect(verifyBadSidecar.zipSha256Verified).toBe(false);
+
+      // Malformed build-info.json (files: [null] and missing git) fails cleanly without TypeError
+      const malformedDir = join(repoDir, 'malformed-pkg');
+      mkdirSync(join(malformedDir, 'assets'), { recursive: true });
+      writeFileSync(join(malformedDir, 'index.html'), readFileSync(join(distDir, 'index.html')));
+      writeFileSync(
+        join(malformedDir, 'assets', 'index-abc123.js'),
+        readFileSync(join(distDir, 'assets', 'index-abc123.js')),
+      );
+      writeFileSync(
+        join(malformedDir, BUILD_INFO_FILENAME),
+        JSON.stringify({ schemaVersion: 1, versionTag: 'v0.1.0', files: [null] }),
+        'utf8',
+      );
+      const verifyMalformed = await verifyReleaseArtifact({
+        dirPath: malformedDir,
+        skipBrowser: true,
+      });
+      expect(verifyMalformed.ok).toBe(false);
+      expect(verifyMalformed.buildInfo).toBeNull();
+      expect(verifyMalformed.errors.some((e) => e.includes('files[0] must be an object'))).toBe(
+        true,
+      );
+
+      // Tampering a file inside unpacked directory fails directory verification
+      writeFileSync(join(pkg2.stageDir, 'README.txt'), 'tampered\n', 'utf8');
+      const verifyTamperedDir = await verifyReleaseArtifact({
+        dirPath: pkg2.stageDir,
+        skipBrowser: true,
+      });
+      expect(verifyTamperedDir.ok).toBe(false);
+      expect(verifyTamperedDir.checksumsOk).toBe(false);
+    });
+  });
+
+  it('static release server serves root and subpath cleanly, redirects missing trailing slash, and blocks traversal', async () => {
+    await withTempDirAsync('ashtide-rel-http-', async (rootDir) => {
+      const pkgDir = join(rootDir, 'pkg');
+      mkdirSync(join(pkgDir, 'assets'), { recursive: true });
+      writeFileSync(join(pkgDir, 'index.html'), '<h1>Ashtide</h1>', 'utf8');
+      writeFileSync(join(pkgDir, 'assets', 'app.js'), 'export const x = 1;', 'utf8');
+      writeFileSync(join(rootDir, 'secret.txt'), 'top-secret', 'utf8');
+
+      expect(normalizeVerifySubpath('ashtide-playtest')).toBe('/ashtide-playtest/');
+      expect(() => normalizeVerifySubpath('.')).toThrow(/Invalid verify subpath/);
+      expect(() => normalizeVerifySubpath('/./')).toThrow(/Invalid verify subpath/);
+      expect(() => normalizeVerifySubpath('/../escape/')).toThrow(/Invalid verify subpath/);
+
+      expect(resolveStaticRequestFile(pkgDir, '/ashtide-playtest?seed=1', '/ashtide-playtest/')).toEqual({
+        status: 301,
+        location: '/ashtide-playtest/?seed=1',
+      });
+      expect(resolveStaticRequestFile(pkgDir, '/%2e%2e/secret.txt', '/ashtide-playtest/')).toEqual({
+        status: 403,
+      });
+      expect(resolveStaticRequestFile(pkgDir, '/assets\\app.js', '/ashtide-playtest/')).toEqual({
+        status: 403,
+      });
+
+      const server = await startStaticReleaseServer(pkgDir, 0, '/ashtide-playtest/');
+      try {
+        const base = `http://127.0.0.1:${server.port}`;
+
+        const rootRes = await fetch(`${base}/`);
+        expect(rootRes.status).toBe(200);
+        expect(await rootRes.text()).toBe('<h1>Ashtide</h1>');
+
+        const subAssetRes = await fetch(`${base}/ashtide-playtest/assets/app.js`);
+        expect(subAssetRes.status).toBe(200);
+        expect(subAssetRes.headers.get('content-type')).toContain('text/javascript');
+        expect(await subAssetRes.text()).toBe('export const x = 1;');
+
+        const redirectRes = await fetch(`${base}/ashtide-playtest?seed=7`, { redirect: 'manual' });
+        expect(redirectRes.status).toBe(301);
+        expect(redirectRes.headers.get('location')).toBe('/ashtide-playtest/?seed=7');
+
+        // Encoded backslash traversal is sent verbatim by fetch and rejected with 403
+        const backslashRes = await fetch(`${base}/assets/%5capp.js`);
+        expect(backslashRes.status).toBe(403);
+
+        // Even if fetch normalizes %2e%2e before dispatch, outside secret.txt is never leaked
+        const travRes = await fetch(`${base}/%2e%2e/secret.txt`);
+        expect(travRes.status).toBeGreaterThanOrEqual(400);
+        expect(await travRes.text()).not.toContain('top-secret');
+
+        const missingRes = await fetch(`${base}/does-not-exist.js`);
+        expect(missingRes.status).toBe(404);
+
+        const postRes = await fetch(`${base}/`, { method: 'POST' });
+        expect(postRes.status).toBe(405);
+      } finally {
+        await server.close();
+      }
+    });
+  });
+
+  it('parses CLI flags accurately for release, verify, and changelog commands and discovers gate test files', () => {
+    expect(parseReleaseCliArgs([])).toMatchObject({
+      help: false,
+      json: false,
+      skipChecks: false,
+      noRepro: false,
+      noBudget: false,
+      precompress: false,
+      smoke: false,
+      port: 16819,
+      subpath: '/ashtide-playtest/',
+    });
+    expect(
+      parseReleaseCliArgs([
+        '--tag=v0.2.0',
+        '--smoke',
+        '--no-budget',
+        '--port=16819',
+        '--out-dir=release-tmp',
+      ]),
+    ).toMatchObject({
+      tag: 'v0.2.0',
+      smoke: true,
+      noBudget: true,
+      port: 16819,
+      releaseDir: 'release-tmp',
+    });
+    expect(
+      parseReleaseCliArgs(['--baseline=prev/build-info.json', '--precompress', '--out-dir=release-tmp']),
+    ).toMatchObject({
+      noBudget: false,
+      precompress: true,
+      baselinePath: 'prev/build-info.json',
+      releaseDir: 'release-tmp',
+    });
+    expect(
+      parseReleaseCliArgs(['--baseline', 'prev/build-info.json']),
+    ).toMatchObject({
+      noBudget: false,
+      baselinePath: 'prev/build-info.json',
+    });
+    expect(() => parseReleaseCliArgs(['--no-budget', '--baseline=prev/build-info.json'])).toThrow(
+      /Cannot combine --no-budget with --baseline/,
+    );
+    expect(() => parseReleaseCliArgs(['--baseline'])).toThrow(/Missing value for flag --baseline/);
+    expect(() => parseReleaseCliArgs(['--baseline', '--smoke'])).toThrow(
+      /Missing value for flag --baseline/,
+    );
+    expect(() => parseReleaseCliArgs(['--baseline='])).toThrow(
+      /Missing value for flag --baseline/,
+    );
+    expect(() => parseReleaseCliArgs(['--port=0'])).toThrow(/Invalid --port/);
+    expect(() => parseReleaseCliArgs(['--tag=../evil'])).toThrow(/Invalid release tag/);
+    expect(() => parseReleaseCliArgs(['--from=--exec=bad'])).toThrow(/Invalid git from ref/);
+    expect(() => parseReleaseCliArgs(['--unknown'])).toThrow(/Unknown CLI argument/);
+
+    expect(parseVerifyCliArgs(['--zip=release/a.zip', '--skip-browser', '--json'])).toMatchObject({
+      zipPath: 'release/a.zip',
+      skipBrowser: true,
+      json: true,
+    });
+    expect(() => parseVerifyCliArgs(['--zip=a.zip', '--dir=a'])).toThrow(/Cannot combine/);
+
+    expect(parseChangelogCliArgs(['--mode=changelog', '--max-commits=25'])).toMatchObject({
+      mode: 'changelog',
+      maxCommits: 25,
+    });
+    expect(() => parseChangelogCliArgs(['--mode=bad'])).toThrow(/Invalid --mode/);
+    expect(() => parseChangelogCliArgs(['--from=--exec=bad'])).toThrow(/Invalid git from ref/);
+    expect(() => parseChangelogCliArgs(['--to=--upload-pack=bad'])).toThrow(/Invalid git to ref/);
+
+    const gateTests = discoverReleaseGateTestFiles(CONFIG_ROOT);
+    expect(gateTests).toContain('tests/determinism.test.ts');
+    expect(gateTests).toContain('tests/architecture.test.ts');
+    expect(gateTests).toContain('tests/release-bench.test.ts');
+    expect(gateTests).toContain('tests/release-budget.test.ts');
+    expect(gateTests).toContain('tests/release-build.test.ts');
+    expect(gateTests).toContain('tests/release-package.test.ts');
+    expect(gateTests).toContain('tests/release-precompress.test.ts');
+  });
+
+  it('[DEF-12] zip.ts rejects unpaired UTF-16 surrogates, accepts DEFLATE empty dirs, and avoids creating destDir on bad archive', () => {
+    // [DEF-12a] Unpaired UTF-16 surrogates must be rejected in ZIP paths while valid emoji pairs succeed
+    expect(normalizeZipEntryPath('assets/🚀-ok.txt')).toBe('assets/🚀-ok.txt');
+    expect(() => normalizeZipEntryPath('a\uD800.txt')).toThrow(/surrogate/i);
+    expect(() => normalizeZipEntryPath('a\uDC00.txt')).toThrow(/surrogate/i);
+    expect(() =>
+      createDeterministicZip([
+        { path: 'a\uD800.txt', data: new Uint8Array(0) },
+        { path: 'a\uD801.txt', data: new Uint8Array(0) },
+      ]),
+    ).toThrow(/surrogate/i);
+
+    // [DEF-12b] Valid external ZIP with DEFLATE-compressed empty directory entry (method=8, comp=2: 0x03 0x00)
+    {
+      const dirName = TEXT_ENCODER.encode('assets/');
+      const dirPayload = new Uint8Array([0x03, 0x00]); // valid empty raw DEFLATE stream
+      const fileName = TEXT_ENCODER.encode('assets/app.js');
+      const fileData = TEXT_ENCODER.encode('export const ok = 1;');
+      const fileCrc = crc32(fileData);
+
+      const lfh1Len = 30 + dirName.byteLength + dirPayload.byteLength;
+      const lfh2Len = 30 + fileName.byteLength + fileData.byteLength;
+      const cd1Len = 46 + dirName.byteLength;
+      const cd2Len = 46 + fileName.byteLength;
+      const cdOffset = lfh1Len + lfh2Len;
+      const cdSize = cd1Len + cd2Len;
+      const buf = new Uint8Array(cdOffset + cdSize + 22);
+      const dv = new DataView(buf.buffer);
+
+      // LFH 1: assets/ (DEFLATE, comp=2, uncomp=0)
+      let p = 0;
+      dv.setUint32(p, 0x04034b50, true);
+      dv.setUint16(p + 4, 20, true);
+      dv.setUint16(p + 6, 0x0800, true);
+      dv.setUint16(p + 8, 8, true); // DEFLATE
+      dv.setUint32(p + 14, 0, true);
+      dv.setUint32(p + 18, dirPayload.byteLength, true);
+      dv.setUint32(p + 22, 0, true);
+      dv.setUint16(p + 26, dirName.byteLength, true);
+      buf.set(dirName, p + 30);
+      buf.set(dirPayload, p + 30 + dirName.byteLength);
+      p += lfh1Len;
+
+      // LFH 2: assets/app.js (STORE)
+      const lfh2Offset = p;
+      dv.setUint32(p, 0x04034b50, true);
+      dv.setUint16(p + 4, 20, true);
+      dv.setUint16(p + 6, 0x0800, true);
+      dv.setUint16(p + 8, 0, true);
+      dv.setUint32(p + 14, fileCrc, true);
+      dv.setUint32(p + 18, fileData.byteLength, true);
+      dv.setUint32(p + 22, fileData.byteLength, true);
+      dv.setUint16(p + 26, fileName.byteLength, true);
+      buf.set(fileName, p + 30);
+      buf.set(fileData, p + 30 + fileName.byteLength);
+      p += lfh2Len;
+
+      // CD 1: assets/
+      dv.setUint32(p, 0x02014b50, true);
+      dv.setUint16(p + 4, (3 << 8) | 20, true);
+      dv.setUint16(p + 6, 20, true);
+      dv.setUint16(p + 8, 0x0800, true);
+      dv.setUint16(p + 10, 8, true);
+      dv.setUint32(p + 16, 0, true);
+      dv.setUint32(p + 20, dirPayload.byteLength, true);
+      dv.setUint32(p + 24, 0, true);
+      dv.setUint16(p + 28, dirName.byteLength, true);
+      dv.setUint32(p + 38, (0o040755 << 16) >>> 0, true);
+      dv.setUint32(p + 42, 0, true);
+      buf.set(dirName, p + 46);
+      p += cd1Len;
+
+      // CD 2: assets/app.js
+      dv.setUint32(p, 0x02014b50, true);
+      dv.setUint16(p + 4, (3 << 8) | 20, true);
+      dv.setUint16(p + 6, 20, true);
+      dv.setUint16(p + 8, 0x0800, true);
+      dv.setUint16(p + 10, 0, true);
+      dv.setUint32(p + 16, fileCrc, true);
+      dv.setUint32(p + 20, fileData.byteLength, true);
+      dv.setUint32(p + 24, fileData.byteLength, true);
+      dv.setUint16(p + 28, fileName.byteLength, true);
+      dv.setUint32(p + 38, (0o100644 << 16) >>> 0, true);
+      dv.setUint32(p + 42, lfh2Offset, true);
+      buf.set(fileName, p + 46);
+      p += cd2Len;
+
+      // EOCD
+      dv.setUint32(p, 0x06054b50, true);
+      dv.setUint16(p + 8, 2, true);
+      dv.setUint16(p + 10, 2, true);
+      dv.setUint32(p + 12, cdSize, true);
+      dv.setUint32(p + 16, cdOffset, true);
+
+      const entries = readZipEntries(buf);
+      expect(entries.map((e) => e.path)).toEqual(['assets/app.js']);
+      expect(entries[0]?.data).toEqual(fileData);
+
+      // STORE directory with non-zero CRC or LFH/CD mismatch must be rejected
+      const badStoreDir = new Uint8Array(buf);
+      const badStoreDv = new DataView(badStoreDir.buffer);
+      // Convert dir entry to STORE (method=0, compSize=0) with bogus non-zero CRC=1
+      badStoreDv.setUint16(8, 0, true);
+      badStoreDv.setUint32(14, 1, true);
+      badStoreDv.setUint32(18, 0, true);
+      badStoreDv.setUint16(cdOffset + 10, 0, true);
+      badStoreDv.setUint32(cdOffset + 16, 1, true);
+      badStoreDv.setUint32(cdOffset + 20, 0, true);
+      expect(() => readZipEntries(badStoreDir)).toThrow(/Invalid CRC-32 on directory entry/);
+
+      const desyncStoreDir = new Uint8Array(buf);
+      const desyncStoreDv = new DataView(desyncStoreDir.buffer);
+      // STORE dir with CRC=0 and comp=0, but LFH name mutated to "x/xxxx/" != CD "assets/"
+      desyncStoreDv.setUint16(8, 0, true);
+      desyncStoreDv.setUint32(18, 0, true);
+      desyncStoreDir.set(TEXT_ENCODER.encode('x/xxxx/'), 30);
+      desyncStoreDv.setUint16(cdOffset + 10, 0, true);
+      desyncStoreDv.setUint32(cdOffset + 20, 0, true);
+      expect(() => readZipEntries(desyncStoreDir)).toThrow(/Local\/Central header mismatch for directory/);
+
+      // DEFLATE directory inflating to non-empty bytes (even with uncomp=0) must be rejected
+      const sneakyPayload = deflateRawSync(TEXT_ENCODER.encode('xy'));
+      const sLfh1Len = 30 + dirName.byteLength + sneakyPayload.byteLength;
+      const sCdOffset = sLfh1Len;
+      const sCdLen = 46 + dirName.byteLength;
+      const sneakyBuf = new Uint8Array(sCdOffset + sCdLen + 22);
+      const sDv = new DataView(sneakyBuf.buffer);
+      sDv.setUint32(0, 0x04034b50, true);
+      sDv.setUint16(4, 20, true);
+      sDv.setUint16(6, 0x0800, true);
+      sDv.setUint16(8, 8, true);
+      sDv.setUint32(14, 0, true);
+      sDv.setUint32(18, sneakyPayload.byteLength, true);
+      sDv.setUint32(22, 0, true);
+      sDv.setUint16(26, dirName.byteLength, true);
+      sneakyBuf.set(dirName, 30);
+      sneakyBuf.set(sneakyPayload, 30 + dirName.byteLength);
+      sDv.setUint32(sCdOffset, 0x02014b50, true);
+      sDv.setUint16(sCdOffset + 4, (3 << 8) | 20, true);
+      sDv.setUint16(sCdOffset + 6, 20, true);
+      sDv.setUint16(sCdOffset + 8, 0x0800, true);
+      sDv.setUint16(sCdOffset + 10, 8, true);
+      sDv.setUint32(sCdOffset + 16, 0, true);
+      sDv.setUint32(sCdOffset + 20, sneakyPayload.byteLength, true);
+      sDv.setUint32(sCdOffset + 24, 0, true);
+      sDv.setUint16(sCdOffset + 28, dirName.byteLength, true);
+      sDv.setUint32(sCdOffset + 38, (0o040755 << 16) >>> 0, true);
+      sDv.setUint32(sCdOffset + 42, 0, true);
+      sneakyBuf.set(dirName, sCdOffset + 46);
+      const sEocd = sCdOffset + sCdLen;
+      sDv.setUint32(sEocd, 0x06054b50, true);
+      sDv.setUint16(sEocd + 8, 1, true);
+      sDv.setUint16(sEocd + 10, 1, true);
+      sDv.setUint32(sEocd + 12, sCdLen, true);
+      sDv.setUint32(sEocd + 16, sCdOffset, true);
+      expect(() => readZipEntries(sneakyBuf)).toThrow(
+        /Failed to inflate ZIP directory entry|Invalid non-empty directory entry/,
+      );
+
+      // Directory-mode entry missing trailing "/" and trailing "/" carrying regular-file UNIX mode must be rejected
+      const dirModeNoSlash = new Uint8Array(buf);
+      const dirNoSlashDv = new DataView(dirModeNoSlash.buffer);
+      // Entry 2 ("assets/app.js") given UNIX directory mode 0o040755 without trailing "/"
+      dirNoSlashDv.setUint32(cdOffset + cd1Len + 38, (0o040755 << 16) >>> 0, true);
+      expect(() => readZipEntries(dirModeNoSlash)).toThrow(/directory-mode entry.*missing trailing/);
+
+      const dirPathRegMode = new Uint8Array(buf);
+      const dirRegDv = new DataView(dirPathRegMode.buffer);
+      // Entry 1 ("assets/") given UNIX regular-file mode 0o100644
+      dirRegDv.setUint32(cdOffset + 38, (0o100644 << 16) >>> 0, true);
+      expect(() => readZipEntries(dirPathRegMode)).toThrow(/directory path.*regular-file UNIX mode/);
+
+      // Entry 2 ("assets/app.js") given Windows/NTFS DOS directory attr 0x10 (hostOs=10) without trailing "/"
+      const dosDirNoSlash = new Uint8Array(buf);
+      const dosDirDv = new DataView(dosDirNoSlash.buffer);
+      dosDirDv.setUint16(cdOffset + cd1Len + 4, (10 << 8) | 20, true);
+      dosDirDv.setUint32(cdOffset + cd1Len + 38, 0x10, true);
+      expect(() => readZipEntries(dosDirNoSlash)).toThrow(/directory-mode entry.*missing trailing/);
+    }
+
+    // [DEF-12c] extractZipSafe must not create destDir when archive validation fails
+    withTempDir('ashtide-rel-zip-atomic-', (dir) => {
+      const neverCreate = join(dir, 'should-not-exist');
+      expect(() => extractZipSafe(new Uint8Array([1, 2, 3]), neverCreate)).toThrow(
+        /Invalid ZIP archive/,
+      );
+      expect(existsSync(neverCreate)).toBe(false);
+    });
+  });
+
+  it('[DEF-01 & DEF-02] changelog.ts supports SemVer "+" tags and fails fast on nonexistent explicit toRef', () => {
+    withTempDir('ashtide-rel-audit-chg-', (repoDir) => {
+      runGitIn(repoDir, ['init', '-b', 'main']);
+      writeFileSync(
+        join(repoDir, 'package.json'),
+        JSON.stringify({ name: 'ashtide', version: '0.1.0' }),
+        'utf8',
+      );
+
+      // Unborn repo with default toRef gracefully returns unavailable
+      const unborn = readGitCommits(repoDir);
+      expect(unborn.available).toBe(false);
+      expect(unborn.commits).toEqual([]);
+
+      const commit = (file: string, content: string, msg: string, epochSec: number): void => {
+        writeFileSync(join(repoDir, file), content, 'utf8');
+        runGitIn(repoDir, ['add', '.']);
+        runGitIn(
+          repoDir,
+          [
+            '-c',
+            'user.name=Test',
+            '-c',
+            'user.email=test@ashtide.local',
+            '-c',
+            'commit.gpgsign=false',
+            'commit',
+            '-m',
+            msg,
+          ],
+          {
+            GIT_AUTHOR_DATE: `${epochSec} +0000`,
+            GIT_COMMITTER_DATE: `${epochSec} +0000`,
+          },
+        );
+      };
+
+      commit('a.txt', '1\n', 'feat(sim): first commit', 1_740_000_000);
+      runGitIn(repoDir, ['tag', 'v0.1.0+rc1']);
+      commit('a.txt', '2\n', 'feat(release): second commit', 1_740_003_600);
+
+      // DEF-01: "+" SemVer tag accepted by validateGitRef & auto-discovered by readGitCommits
+      expect(validateGitRef('v0.1.0+rc1', 'from')).toBe('v0.1.0+rc1');
+      const autoSincePlusTag = readGitCommits(repoDir, { toRef: 'HEAD' });
+      expect(autoSincePlusTag.available).toBe(true);
+      expect(autoSincePlusTag.fromRef).toBe('v0.1.0+rc1');
+      expect(autoSincePlusTag.commits).toHaveLength(1);
+      expect(autoSincePlusTag.commits[0]?.subject).toBe('feat(release): second commit');
+
+      // DEF-02: Nonexistent explicit toRef throws instead of silently returning empty commits
+      expect(() => readGitCommits(repoDir, { toRef: 'v9.9.9-does-not-exist' })).toThrow(
+        /Failed to resolve git to-ref/,
+      );
+
+      // DEF-07: runChangelogCli writes markdown file cleanly
+      const notesOut = join(repoDir, 'out', 'NOTES.md');
+      expect(runChangelogCli(['--mode=release-notes', `--write=${notesOut}`], repoDir)).toBe(0);
+      expect(readFileSync(notesOut, 'utf8')).toContain('feat(release): second commit');
+
+      // [Audit e576ecf1 P2-1] runChangelogCli --write MUST reject directories, trailing slashes,
+      // file-as-parent, leaf symlinks/junctions, and parent symlink/junction traversal (both new & existing target)!
+      const existingDir = join(repoDir, 'existing-dir');
+      mkdirSync(existingDir, { recursive: true });
+      expect(() =>
+        runChangelogCli(['--mode=release-notes', `--write=${existingDir}`], repoDir),
+      ).toThrow(/Invalid --write path/i);
+
+      expect(() =>
+        runChangelogCli(['--mode=release-notes', '--write=notes-dir/'], repoDir),
+      ).toThrow(/Invalid --write path/i);
+      expect(existsSync(join(repoDir, 'notes-dir'))).toBe(false);
+
+      // [Audit 91f022d9 P2] Trailing "." / ".." segments and bare Windows drive specs MUST be rejected before resolve()
+      expect(() =>
+        runChangelogCli(['--mode=release-notes', '--write=notes-dir/.'], repoDir),
+      ).toThrow(/Invalid --write path/i);
+      expect(existsSync(join(repoDir, 'notes-dir'))).toBe(false);
+
+      const plainFile = join(repoDir, 'plain.txt');
+      writeFileSync(plainFile, 'not a dir', 'utf8');
+      expect(() =>
+        runChangelogCli(['--mode=release-notes', '--write=plain.txt/NOTES.md'], repoDir),
+      ).toThrow(/Invalid --write path/i);
+      expect(() =>
+        runChangelogCli(['--mode=release-notes', '--write=plain.txt/.'], repoDir),
+      ).toThrow(/Invalid --write path/i);
+      expect(() =>
+        runChangelogCli(['--mode=release-notes', '--write=plain.txt/sub/..'], repoDir),
+      ).toThrow(/Invalid --write path/i);
+      expect(readFileSync(plainFile, 'utf8')).toBe('not a dir');
+      if (process.platform === 'win32') {
+        expect(() =>
+          runChangelogCli(['--mode=release-notes', '--write=Q:'], repoDir),
+        ).toThrow(/Invalid --write path/i);
+      }
+      // [Audit R47 P1 & R49 P1/P2] Drive-relative paths, device/verbatim prefixes, NUL/control chars,
+      // colons/NTFS ADS streams, and Windows reserved device names must fail fast with distinct reasons
+      for (const [unsafeWrite, reasonPattern] of [
+        ['C:notes.md', /drive-relative/i],
+        ['D:sub\\notes.md', /drive-relative/i],
+        ['\\\\?\\C:\\tmp\\notes.md', /device or verbatim/i],
+        ['\\\\.\\pipe\\notes.md', /device or verbatim/i],
+        ['//?/D:/notes.md', /device or verbatim/i],
+        ['notes\0.md', /control characters/i],
+        ['notes\r.md', /control characters/i],
+        ['NUL', /reserved device/i],
+        ['CON.md', /reserved device/i],
+        ['CON .md', /reserved device/i],
+        ['sub/LPT1.md', /reserved device/i],
+        ['COM1/notes.md', /reserved device/i],
+        ['COM0.md', /reserved device/i],
+        ['sub/LPT0.md', /reserved device/i],
+        ['NUL:', /colon|alternate data stream|reserved device/i],
+        ['CON:notes.md', /colon|alternate data stream|reserved device/i],
+        ['notes.md:stream', /colon|alternate data stream/i],
+        ['plain.txt:ads', /colon|alternate data stream/i],
+      ] as const) {
+        expect(
+          () => runChangelogCli(['--mode=release-notes', `--write=${unsafeWrite}`], repoDir),
+          `expected reject for ${JSON.stringify(unsafeWrite)}`,
+        ).toThrow(/Invalid --write path/i);
+        expect(
+          () => runChangelogCli(['--mode=release-notes', `--write=${unsafeWrite}`], repoDir),
+          `expected reason ${reasonPattern} for ${JSON.stringify(unsafeWrite)}`,
+        ).toThrow(reasonPattern);
+      }
+      expect(runChangelogCli(['--mode=release-notes', '--write=CONTEST.md'], repoDir)).toBe(0);
+
+      // [Audit R57 P2-1] POSIX ambientBaseDir containing ':' or 'aux' must NOT break valid relative/in-base writes on non-Windows,
+      // while user-supplied colons/reserved devices are still blocked on all OSes and ambient hazards remain blocked on win32
+      expect(() =>
+        assertSafeChangelogWritePath('NOTES.md', '/builds/org:ashtide', 'linux'),
+      ).not.toThrow();
+      expect(() =>
+        assertSafeChangelogWritePath('NOTES.md', '/tmp/aux/ashtide', 'linux'),
+      ).not.toThrow();
+      expect(() =>
+        assertSafeChangelogWritePath(
+          join(resolve('/builds/org:ashtide'), 'NOTES.md'),
+          '/builds/org:ashtide',
+          'linux',
+        ),
+      ).not.toThrow();
+      expect(() =>
+        assertSafeChangelogWritePath('plain.txt:ads', '/builds/org:ashtide', 'linux'),
+      ).toThrow(/colon|alternate data stream/i);
+      expect(() =>
+        assertSafeChangelogWritePath('sub/CON/../safe.md', '/tmp/aux/ashtide', 'linux'),
+      ).toThrow(/reserved device/i);
+      expect(() =>
+        assertSafeChangelogWritePath('../NUL', '/tmp/aux/ashtide', 'linux'),
+      ).toThrow(/reserved device/i);
+      // [Audit R62] Leaf target filename equal to ambientBaseDir or an ancestor containing ':' / reserved device MUST still be rejected
+      expect(() =>
+        assertSafeChangelogWritePath(
+          resolve('/builds/org:ashtide'),
+          '/builds/org:ashtide',
+          'linux',
+        ),
+      ).toThrow(/colon|alternate data stream/i);
+      expect(() =>
+        assertSafeChangelogWritePath(resolve('/tmp/aux'), '/tmp/aux/ashtide', 'linux'),
+      ).toThrow(/reserved device/i);
+      expect(() =>
+        assertSafeChangelogWritePath('NOTES.md', '/builds/org:ashtide', 'win32'),
+      ).toThrow(/colon|alternate data stream/i);
+      expect(() =>
+        assertSafeChangelogWritePath('NOTES.md', '/tmp/aux/ashtide', 'win32'),
+      ).toThrow(/reserved device/i);
+
+      // Unprivileged Windows junction / POSIX dir-symlink parent & leaf tests
+      withTempDir('ashtide-rel-chg-outside-', (outsideDir) => {
+        const outsideExisting = join(outsideDir, 'EXISTING.md');
+        writeFileSync(outsideExisting, 'ORIGINAL_SECRET', 'utf8');
+        const linkPath = join(repoDir, 'out-link');
+        symlinkSync(outsideDir, linkPath, process.platform === 'win32' ? 'junction' : 'dir');
+
+        // Leaf junction
+        expect(() =>
+          runChangelogCli(['--mode=release-notes', '--write=out-link'], repoDir),
+        ).toThrow(/Invalid --write path/i);
+
+        // Parent junction with nonexistent target leaf
+        expect(() =>
+          runChangelogCli(['--mode=release-notes', '--write=out-link/NEW_NOTES.md'], repoDir),
+        ).toThrow(/Invalid --write path/i);
+        expect(existsSync(join(outsideDir, 'NEW_NOTES.md'))).toBe(false);
+
+        // Parent junction with existing target regular file
+        expect(() =>
+          runChangelogCli(['--mode=release-notes', '--write=out-link/EXISTING.md'], repoDir),
+        ).toThrow(/Invalid --write path/i);
+        expect(readFileSync(outsideExisting, 'utf8')).toBe('ORIGINAL_SECRET');
+      });
+    });
+  });
+
+  it('[DEF-03, DEF-04, DEF-08, DEF-11, DEF-13] package/verify enforce symlink integrity, meta parity, reserved subdirs, completeness & uppercase checksums', async () => {
+    // [DEF-13b] parseChecksumsFile accepts standard uppercase SHA-256 digests and normalizes to lowercase
+    expect(parseChecksumsFile(`${'A'.repeat(64)}  index.html\n`)).toEqual([
+      { relativePath: 'index.html', sha256: 'a'.repeat(64) },
+    ]);
+
+    await withTempDirAsync('ashtide-rel-audit-pkg-', async (repoDir) => {
+      runGitIn(repoDir, ['init', '-b', 'main']);
+      writeFileSync(
+        join(repoDir, 'package.json'),
+        JSON.stringify({ name: 'ashtide', version: '0.1.0' }),
+        'utf8',
+      );
+      runGitIn(repoDir, ['add', '.']);
+      runGitIn(
+        repoDir,
+        [
+          '-c',
+          'user.name=Test',
+          '-c',
+          'user.email=test@ashtide.local',
+          '-c',
+          'commit.gpgsign=false',
+          'commit',
+          '-m',
+          'feat(release): seed audit pkg repo',
+        ],
+        {
+          GIT_AUTHOR_DATE: '1740000000 +0000',
+          GIT_COMMITTER_DATE: '1740000000 +0000',
+        },
+      );
+
+      const identity = resolveBuildIdentity(repoDir, { env: {} });
+      const distDir = join(repoDir, 'dist');
+      makeFakeDist(distDir, identity.versionTag, identity.git.shortSha, identity.buildDateIso);
+
+      // [DEF-08] Subdirectory colliding with reserved metadata filename rejected before touching stageDir
+      const dirCollideDist = join(repoDir, 'dist-dir-collide');
+      makeFakeDist(dirCollideDist, identity.versionTag, identity.git.shortSha, identity.buildDateIso);
+      mkdirSync(join(dirCollideDist, 'README.txt'), { recursive: true });
+      writeFileSync(join(dirCollideDist, 'README.txt', 'nested.txt'), 'boom', 'utf8');
+      expect(() =>
+        assembleReleasePackage(repoDir, {
+          distDir: dirCollideDist,
+          releaseDir: join(repoDir, 'rel-dir-collide'),
+          identity,
+        }),
+      ).toThrow(/collides with reserved release metadata/);
+
+      // [DEF-08b] Canonical symlink/junction overlap between stageDir and distDir must be rejected BEFORE wiping distDir
+      withTempDir('ashtide-rel-canon-overlap-', (extRoot) => {
+        const realRelBase = join(extRoot, 'real-root', 'work', 'release');
+        const realOverlapDist = join(realRelBase, identity.artifactSlug);
+        makeFakeDist(realOverlapDist, identity.versionTag, identity.git.shortSha, identity.buildDateIso);
+        const linkRoot = join(extRoot, 'link-root');
+        symlinkSync(
+          join(extRoot, 'real-root'),
+          linkRoot,
+          process.platform === 'win32' ? 'junction' : 'dir',
+        );
+        expect(() =>
+          assembleReleasePackage(repoDir, {
+            distDir: realOverlapDist,
+            releaseDir: join(linkRoot, 'work', 'release'),
+            identity,
+          }),
+        ).toThrow(/must not overlap dist directory/);
+        // distDir files must remain intact (not wiped!)
+        expect(existsSync(join(realOverlapDist, 'index.html'))).toBe(true);
+      });
+
+      // [DEF-04a] assembleReleasePackage rejects index.html meta mismatch vs identity/releaseTagOverride
+      expect(() =>
+        assembleReleasePackage(repoDir, {
+          distDir,
+          releaseDir: join(repoDir, 'rel-tag-drift'),
+          releaseTagOverride: 'v9.9.9',
+        }),
+      ).toThrow(/meta\[name="ashtide-version"\] mismatch/);
+
+      // Assemble clean package for downstream verification tests
+      const releaseDir = join(repoDir, 'rel-clean');
+      const pkg = assembleReleasePackage(repoDir, { distDir, releaseDir, identity });
+
+      // [DEF-13b] Uppercase .zip.sha256 sidecar passes verifyReleaseArtifact
+      writeFileSync(
+        pkg.zipSha256Path,
+        `${pkg.zipSha256.toUpperCase()}  ${pkg.zipFileName}\n`,
+        'utf8',
+      );
+      const upperSidecarRes = await verifyReleaseArtifact({
+        zipPath: pkg.zipPath,
+        skipBrowser: true,
+      });
+      expect(upperSidecarRes.ok).toBe(true);
+      expect(upperSidecarRes.zipSha256Verified).toBe(true);
+
+      // [DEF-07] findLatestReleaseZip & runVerifyCli & resolveChromeExecutable
+      expect(findLatestReleaseZip(releaseDir)).toBe(pkg.zipPath);
+      expect(findLatestReleaseZip(join(repoDir, 'no-such-release-dir'))).toBeNull();
+      expect(
+        await runVerifyCli([`--zip=${pkg.zipPath}`, '--skip-browser', '--json'], repoDir),
+      ).toBe(0);
+      expect(() => resolveChromeExecutable(join(repoDir, 'missing-chrome.exe'))).toThrow(
+        /Explicit Chrome executable not found/,
+      );
+
+      // [DEF-03] Rogue symlink/junction planted inside package directory fails checksum & artifact verification
+      const outsideSecret = join(repoDir, 'outside-secret');
+      mkdirSync(outsideSecret, { recursive: true });
+      writeFileSync(join(outsideSecret, 'leak.txt'), 'secret', 'utf8');
+      const rogueLink = join(pkg.stageDir, 'rogue-link');
+      symlinkSync(outsideSecret, rogueLink, process.platform === 'win32' ? 'junction' : 'dir');
+      const linkChk = verifyDirectoryChecksums(pkg.stageDir);
+      expect(linkChk.ok).toBe(false);
+      expect(linkChk.errors.some((e) => e.includes('rogue-link'))).toBe(true);
+      const linkVerify = await verifyReleaseArtifact({ dirPath: pkg.stageDir, skipBrowser: true });
+      expect(linkVerify.ok).toBe(false);
+      rmSync(rogueLink, { recursive: true, force: true });
+
+      // [DEF-03] Symlink inside dist/ is rejected before packaging
+      const symlinkDist = join(repoDir, 'dist-with-link');
+      makeFakeDist(symlinkDist, identity.versionTag, identity.git.shortSha, identity.buildDateIso);
+      symlinkSync(
+        outsideSecret,
+        join(symlinkDist, 'assets', 'linked-dir'),
+        process.platform === 'win32' ? 'junction' : 'dir',
+      );
+      expect(() =>
+        assembleReleasePackage(repoDir, {
+          distDir: symlinkDist,
+          releaseDir: join(repoDir, 'rel-symlink-dist'),
+          identity,
+        }),
+      ).toThrow(/symlinks or special files/);
+
+      // [DEF-03] Symlink/junction CHECKSUMS.sha256 pointing outside package directory is unconditionally rejected (works unprivileged on Windows via junction)
+      const linkedManifestDir = join(repoDir, 'pkg-linked-checksums');
+      mkdirSync(linkedManifestDir, { recursive: true });
+      writeFileSync(join(linkedManifestDir, 'index.html'), '<html></html>', 'utf8');
+      symlinkSync(
+        outsideSecret,
+        join(linkedManifestDir, CHECKSUMS_FILENAME),
+        process.platform === 'win32' ? 'junction' : 'dir',
+      );
+      const junctionManifestRes = verifyDirectoryChecksums(linkedManifestDir);
+      expect(junctionManifestRes.ok).toBe(false);
+      expect(junctionManifestRes.errors.some((e) => e.includes('Unsafe symlink'))).toBe(true);
+
+      // Case-mismatched checksum manifest filename (e.g. lowercase checksums.sha256 on Windows NTFS) must fail deterministically
+      const wrongCaseManifestDir = join(repoDir, 'pkg-lowercase-checksums');
+      mkdirSync(wrongCaseManifestDir, { recursive: true });
+      writeFileSync(join(wrongCaseManifestDir, 'index.html'), '<html></html>', 'utf8');
+      writeFileSync(
+        join(wrongCaseManifestDir, CHECKSUMS_FILENAME.toLowerCase()),
+        formatChecksumsFile([
+          {
+            relativePath: 'index.html',
+            sha256: createHash('sha256').update('<html></html>', 'utf8').digest('hex'),
+          },
+        ]),
+        'utf8',
+      );
+      const wrongCaseRes = verifyDirectoryChecksums(wrongCaseManifestDir);
+      expect(wrongCaseRes.ok).toBe(false);
+      expect(wrongCaseRes.errors.some((e) => e.includes('Missing checksum manifest'))).toBe(true);
+
+      // parseChecksumsFile rejects Windows drive prefixes and ASCII control chars
+      expect(() => parseChecksumsFile(`${'a'.repeat(64)}  C:/Windows/win.ini\n`)).toThrow(
+        /Unsafe path in CHECKSUMS\.sha256/,
+      );
+      expect(() => parseChecksumsFile(`${'a'.repeat(64)}  bad\x07path.js\n`)).toThrow(
+        /Unsafe path in CHECKSUMS\.sha256/,
+      );
+
+      // Invalid checksumsFileName values (including drive-relative Windows paths) must be rejected deterministically
+      for (const badName of [
+        '',
+        '.',
+        '..',
+        '../CHECKSUMS.sha256',
+        'sub/CHECKSUMS.sha256',
+        'C:CHECKSUMS.sha256',
+      ]) {
+        const badNameRes = verifyDirectoryChecksums(pkg.stageDir, badName);
+        expect(badNameRes.ok).toBe(false);
+        expect(badNameRes.errors.some((e) => e.includes('Invalid checksum manifest filename'))).toBe(
+          true,
+        );
+      }
+
+      // [DEF-10 & DEF-13a] Pure URL prefix / origin / port-80 normalization / >16 KiB Chrome stderr DevTools endpoint tracker
+      expect(
+        isExpectedJsBundleUrl(
+          'http://127.0.0.1:16819/assets/index-abc.js?v=1',
+          'http://127.0.0.1:16819/assets/',
+        ),
+      ).toBe(true);
+      expect(
+        isExpectedJsBundleUrl(
+          'http://127.0.0.1/ashtide-playtest/assets/chunk.mjs',
+          'http://127.0.0.1:80/ashtide-playtest/assets/',
+        ),
+      ).toBe(true);
+      expect(
+        isExpectedJsBundleUrl(
+          'http://127.0.0.1:16819/assets/style.css',
+          'http://127.0.0.1:16819/assets/',
+        ),
+      ).toBe(false);
+      // Finding #1 parity: non-trailing-slash prefix must NOT match sibling directory, and blob:/opaque origins must NOT false-positive
+      expect(
+        isExpectedJsBundleUrl(
+          'http://127.0.0.1:16819/assets-evil/app.js',
+          'http://127.0.0.1:16819/assets',
+        ),
+      ).toBe(false);
+      expect(
+        isLeakedSameOriginSubpathRequest(
+          'blob:http://127.0.0.1:16819/550e8400-e29b-41d4-a716-446655440000',
+          'http://127.0.0.1:16819',
+          'http://127.0.0.1:16819/ashtide-playtest/',
+        ),
+      ).toBe(false);
+      expect(
+        isLeakedSameOriginSubpathRequest(
+          'data:text/plain,hi',
+          'about:blank',
+          'about:blank',
+        ),
+      ).toBe(false);
+      expect(
+        isLeakedSameOriginSubpathRequest(
+          'http://127.0.0.1:16819/ashtide-playtest-other/app.js',
+          'http://127.0.0.1:16819',
+          'http://127.0.0.1:16819/ashtide-playtest',
+        ),
+      ).toBe(true);
+      expect(
+        isLeakedSameOriginSubpathRequest(
+          'http://127.0.0.1:16819/assets/leak.js',
+          'http://127.0.0.1:16819',
+          'http://127.0.0.1:16819/ashtide-playtest/',
+        ),
+      ).toBe(true);
+      expect(
+        isLeakedSameOriginSubpathRequest(
+          'http://127.0.0.1/ashtide-playtest/assets/app.js',
+          'http://127.0.0.1:80',
+          'http://127.0.0.1:80/ashtide-playtest/',
+        ),
+      ).toBe(false);
+      expect(
+        isLeakedSameOriginSubpathRequest(
+          'http://127.0.0.1/assets/leak-port80.js',
+          'http://127.0.0.1:80',
+          'http://127.0.0.1:80/ashtide-playtest/',
+        ),
+      ).toBe(true);
+      expect(
+        isLeakedSameOriginSubpathRequest(
+          'http://127.0.0.1:16819/assets/other.js',
+          'http://127.0.0.1:1681',
+          'http://127.0.0.1:1681/ashtide-playtest/',
+        ),
+      ).toBe(false);
+      expect(
+        parseDevToolsEndpoint('DevTools listening on ws://[::1]:9222/devtools/browser/abc'),
+      ).toEqual({ host: '[::1]', port: 9222 });
+      expect(
+        parseDevToolsEndpoint('DevTools listening on ws://127.0.0.1:45123/devtools/browser/abc'),
+      ).toEqual({ host: '127.0.0.1', port: 45123 });
+      expect(parseDevToolsEndpoint('unrelated stderr output')).toBeNull();
+
+      // Chrome stderr tracker finds DevTools endpoint even after >24 KiB noise, invalid-port poisoning (99999), and split across chunk boundaries
+      const tracker = createChromeStderrTracker(16_384);
+      expect(tracker.push('X'.repeat(24_000))).toBeNull();
+      expect(tracker.push('DevTools listening on ws://127.0.0.1:99999/devtools/browser/bad\n')).toBeNull();
+      expect(tracker.push('DevTools listening on ws://127.0.0.1:')).toBeNull();
+      expect(tracker.push('51234/devtools/browser/xyz\n')).toEqual({
+        host: '127.0.0.1',
+        port: 51234,
+      });
+      expect(tracker.getTail().length).toBeLessThanOrEqual(16_384);
+
+      // Finding #8: resolveStaticRequestFile strips #fragment before ?query, rejects CRLF query with 400, and normalizes subpath without trailing slash
+      expect(
+        resolveStaticRequestFile(pkg.stageDir, '/ashtide-playtest#frag?injected=1', '/ashtide-playtest/'),
+      ).toEqual({ status: 301, location: '/ashtide-playtest/' });
+      expect(
+        resolveStaticRequestFile(pkg.stageDir, '/ashtide-playtest?x=1\r\nSet-Cookie: a=1', '/ashtide-playtest/'),
+      ).toEqual({ status: 400 });
+      expect(
+        resolveStaticRequestFile(pkg.stageDir, '/ashtide-playtes', '/ashtide-playtest'),
+      ).toEqual({ status: 404 });
+      expect(
+        resolveStaticRequestFile(pkg.stageDir, '/ashtide-playtest-other/index.html', '/ashtide-playtest'),
+      ).toEqual({ status: 404 });
+
+      // runVerifyCli --json emits valid structured JSON for BOTH passing ZIP and corrupt ZIP (exit 1)
+      const corruptZipPath = join(repoDir, 'corrupt-playable.zip');
+      writeFileSync(corruptZipPath, new Uint8Array([1, 2, 3, 4]), 'utf8');
+      const capturedLogs: string[] = [];
+      const origConsoleLog = console.log;
+      console.log = (...args: unknown[]) => {
+        capturedLogs.push(args.map(String).join(' '));
+      };
+      let okVerifyExit = 1;
+      let corruptVerifyExit = 0;
+      try {
+        okVerifyExit = await runVerifyCli([`--zip=${pkg.zipPath}`, '--skip-browser', '--json'], repoDir);
+        const okParsed = JSON.parse(capturedLogs.join('\n')) as { readonly ok: boolean; readonly checksumsOk: boolean };
+        expect(okParsed.ok).toBe(true);
+        expect(okParsed.checksumsOk).toBe(true);
+
+        capturedLogs.length = 0;
+        corruptVerifyExit = await runVerifyCli([`--zip=${corruptZipPath}`, '--skip-browser', '--json'], repoDir);
+      } finally {
+        console.log = origConsoleLog;
+      }
+      expect(okVerifyExit).toBe(0);
+      expect(corruptVerifyExit).toBe(1);
+      const corruptParsed = JSON.parse(capturedLogs.join('\n')) as {
+        readonly ok: boolean;
+        readonly errors: readonly string[];
+      };
+      expect(corruptParsed.ok).toBe(false);
+      expect(corruptParsed.errors.some((e) => e.includes('ZIP extraction failed'))).toBe(true);
+
+      // [DEF-04b] Offline verifyReleaseArtifact catches index.html meta drift vs build-info.json
+      const metaDriftDir = join(repoDir, 'pkg-meta-drift');
+      mkdirSync(join(metaDriftDir, 'assets'), { recursive: true });
+      const driftedHtml = [
+        '<!doctype html><html><head>',
+        '<meta name="ashtide-version" content="v0.0.1+wrong00">',
+        `<meta name="ashtide-commit" content="${identity.git.shortSha}">`,
+        `<meta name="ashtide-build-epoch" content="${identity.buildDateIso}">`,
+        '<script type="module" src="./assets/index-abc123.js"></script>',
+        '</head><body><div id="app"></div></body></html>',
+      ].join('\n');
+      const jsContent = 'console.log("ashtide");\n';
+      writeFileSync(join(metaDriftDir, 'index.html'), driftedHtml, 'utf8');
+      writeFileSync(join(metaDriftDir, 'assets', 'index-abc123.js'), jsContent, 'utf8');
+      const driftHtmlSha = createHash('sha256').update(driftedHtml, 'utf8').digest('hex');
+      const driftJsSha = createHash('sha256').update(jsContent, 'utf8').digest('hex');
+      const driftFiles = [
+        { relativePath: 'assets/index-abc123.js', bytes: TEXT_ENCODER.encode(jsContent).byteLength, gzipBytes: 0, sha256: driftJsSha },
+        { relativePath: 'index.html', bytes: TEXT_ENCODER.encode(driftedHtml).byteLength, gzipBytes: 0, sha256: driftHtmlSha },
+      ];
+      const driftBuildInfo = {
+        ...pkg.buildInfo,
+        distTotalBytes: driftFiles[0]!.bytes + driftFiles[1]!.bytes,
+        distTotalGzipBytes: 0,
+        distManifestSha256: computeInventoryManifestSha256(driftFiles),
+        files: driftFiles.map((f) => ({ path: f.relativePath, bytes: f.bytes, gzipBytes: 0, sha256: f.sha256 })),
+      };
+      const driftBuildInfoText = `${JSON.stringify(driftBuildInfo, null, 2)}\n`;
+      writeFileSync(join(metaDriftDir, BUILD_INFO_FILENAME), driftBuildInfoText, 'utf8');
+      writeFileSync(
+        join(metaDriftDir, CHECKSUMS_FILENAME),
+        formatChecksumsFile([
+          { relativePath: 'assets/index-abc123.js', sha256: driftJsSha },
+          { relativePath: BUILD_INFO_FILENAME, sha256: createHash('sha256').update(driftBuildInfoText, 'utf8').digest('hex') },
+          { relativePath: 'index.html', sha256: driftHtmlSha },
+        ]),
+        'utf8',
+      );
+      const driftVerify = await verifyReleaseArtifact({ dirPath: metaDriftDir, skipBrowser: true });
+      expect(driftVerify.ok).toBe(false);
+      expect(driftVerify.errors.some((e) => e.includes('ashtide-version'))).toBe(true);
+
+      // [DEF-11] build-info.json omitting a dist file present in package directory fails verification
+      const omittedDir = join(repoDir, 'pkg-omitted-file');
+      mkdirSync(join(omittedDir, 'assets'), { recursive: true });
+      const cleanHtml = readFileSync(join(distDir, 'index.html'), 'utf8');
+      writeFileSync(join(omittedDir, 'index.html'), cleanHtml, 'utf8');
+      writeFileSync(join(omittedDir, 'assets', 'index-abc123.js'), jsContent, 'utf8');
+      writeFileSync(join(omittedDir, 'assets', 'untracked.js'), 'console.log("unlisted");\n', 'utf8');
+      const cleanHtmlSha = createHash('sha256').update(cleanHtml, 'utf8').digest('hex');
+      const untrackedSha = createHash('sha256').update('console.log("unlisted");\n', 'utf8').digest('hex');
+      const partialFiles = [
+        { relativePath: 'assets/index-abc123.js', bytes: TEXT_ENCODER.encode(jsContent).byteLength, gzipBytes: 0, sha256: driftJsSha },
+        { relativePath: 'index.html', bytes: TEXT_ENCODER.encode(cleanHtml).byteLength, gzipBytes: 0, sha256: cleanHtmlSha },
+      ];
+      const partialBuildInfo = {
+        ...pkg.buildInfo,
+        distTotalBytes: partialFiles[0]!.bytes + partialFiles[1]!.bytes,
+        distTotalGzipBytes: 0,
+        distManifestSha256: computeInventoryManifestSha256(partialFiles),
+        files: partialFiles.map((f) => ({ path: f.relativePath, bytes: f.bytes, gzipBytes: 0, sha256: f.sha256 })),
+      };
+      const partialBuildInfoText = `${JSON.stringify(partialBuildInfo, null, 2)}\n`;
+      writeFileSync(join(omittedDir, BUILD_INFO_FILENAME), partialBuildInfoText, 'utf8');
+      writeFileSync(
+        join(omittedDir, CHECKSUMS_FILENAME),
+        formatChecksumsFile([
+          { relativePath: 'assets/index-abc123.js', sha256: driftJsSha },
+          { relativePath: 'assets/untracked.js', sha256: untrackedSha },
+          { relativePath: BUILD_INFO_FILENAME, sha256: createHash('sha256').update(partialBuildInfoText, 'utf8').digest('hex') },
+          { relativePath: 'index.html', sha256: cleanHtmlSha },
+        ]),
+        'utf8',
+      );
+      const omittedVerify = await verifyReleaseArtifact({ dirPath: omittedDir, skipBrowser: true });
+      expect(omittedVerify.ok).toBe(false);
+      expect(omittedVerify.errors.some((e) => e.includes('assets/untracked.js'))).toBe(true);
+
+      // [DEF-11b] Subdirectory named after a reserved metadata file (e.g. KNOWN_ISSUES.md/injected.js) must NOT bypass build-info.json completeness
+      const reservedSubdirPkg = join(repoDir, 'pkg-reserved-subdir-bypass');
+      mkdirSync(join(reservedSubdirPkg, 'assets'), { recursive: true });
+      mkdirSync(join(reservedSubdirPkg, KNOWN_ISSUES_FILENAME), { recursive: true });
+      writeFileSync(join(reservedSubdirPkg, 'index.html'), cleanHtml, 'utf8');
+      writeFileSync(join(reservedSubdirPkg, 'assets', 'index-abc123.js'), jsContent, 'utf8');
+      const injectedJs = 'console.log("injected");\n';
+      writeFileSync(join(reservedSubdirPkg, KNOWN_ISSUES_FILENAME, 'injected.js'), injectedJs, 'utf8');
+      const injectedSha = createHash('sha256').update(injectedJs, 'utf8').digest('hex');
+      writeFileSync(join(reservedSubdirPkg, BUILD_INFO_FILENAME), partialBuildInfoText, 'utf8');
+      writeFileSync(
+        join(reservedSubdirPkg, CHECKSUMS_FILENAME),
+        formatChecksumsFile([
+          { relativePath: 'assets/index-abc123.js', sha256: driftJsSha },
+          { relativePath: BUILD_INFO_FILENAME, sha256: createHash('sha256').update(partialBuildInfoText, 'utf8').digest('hex') },
+          { relativePath: 'index.html', sha256: cleanHtmlSha },
+          { relativePath: `${KNOWN_ISSUES_FILENAME}/injected.js`, sha256: injectedSha },
+        ]),
+        'utf8',
+      );
+      const reservedSubdirVerify = await verifyReleaseArtifact({
+        dirPath: reservedSubdirPkg,
+        skipBrowser: true,
+      });
+      expect(reservedSubdirVerify.ok).toBe(false);
+      expect(
+        reservedSubdirVerify.errors.some((e) =>
+          e.includes(`${KNOWN_ISSUES_FILENAME}/injected.js`),
+        ),
+      ).toBe(true);
+
+      // Case-mismatched path in build-info.json must fail identically on Windows (NTFS) and POSIX
+      const caseMismatchDir = join(repoDir, 'pkg-case-mismatch');
+      mkdirSync(join(caseMismatchDir, 'assets'), { recursive: true });
+      writeFileSync(join(caseMismatchDir, 'index.html'), cleanHtml, 'utf8');
+      writeFileSync(join(caseMismatchDir, 'assets', 'index-abc123.js'), jsContent, 'utf8');
+      const caseWrongFiles = [
+        { relativePath: 'assets/Index-abc123.js', bytes: TEXT_ENCODER.encode(jsContent).byteLength, gzipBytes: 0, sha256: driftJsSha },
+        { relativePath: 'index.html', bytes: TEXT_ENCODER.encode(cleanHtml).byteLength, gzipBytes: 0, sha256: cleanHtmlSha },
+      ];
+      const caseWrongBuildInfo = {
+        ...pkg.buildInfo,
+        distTotalBytes: caseWrongFiles[0]!.bytes + caseWrongFiles[1]!.bytes,
+        distTotalGzipBytes: 0,
+        distManifestSha256: computeInventoryManifestSha256(caseWrongFiles),
+        files: caseWrongFiles.map((f) => ({ path: f.relativePath, bytes: f.bytes, gzipBytes: 0, sha256: f.sha256 })),
+      };
+      const caseWrongBuildInfoText = `${JSON.stringify(caseWrongBuildInfo, null, 2)}\n`;
+      writeFileSync(join(caseMismatchDir, BUILD_INFO_FILENAME), caseWrongBuildInfoText, 'utf8');
+      writeFileSync(
+        join(caseMismatchDir, CHECKSUMS_FILENAME),
+        formatChecksumsFile([
+          { relativePath: 'assets/index-abc123.js', sha256: driftJsSha },
+          { relativePath: BUILD_INFO_FILENAME, sha256: createHash('sha256').update(caseWrongBuildInfoText, 'utf8').digest('hex') },
+          { relativePath: 'index.html', sha256: cleanHtmlSha },
+        ]),
+        'utf8',
+      );
+      const caseMismatchVerify = await verifyReleaseArtifact({
+        dirPath: caseMismatchDir,
+        skipBrowser: true,
+      });
+      expect(caseMismatchVerify.ok).toBe(false);
+      expect(caseMismatchVerify.errors.some((e) => e.includes('case mismatch'))).toBe(true);
+
+      // build-info.json drive-prefix path & lowercase BUILD-INFO.JSON without CHECKSUMS.sha256 must fail deterministically
+      const drivePathDir = join(repoDir, 'pkg-drive-path');
+      mkdirSync(drivePathDir, { recursive: true });
+      writeFileSync(join(drivePathDir, 'index.html'), cleanHtml, 'utf8');
+      writeFileSync(
+        join(drivePathDir, BUILD_INFO_FILENAME),
+        JSON.stringify({
+          ...pkg.buildInfo,
+          files: [{ path: 'C:/Windows/win.ini', bytes: 1, gzipBytes: 0, sha256: 'a'.repeat(64) }],
+        }),
+        'utf8',
+      );
+      const drivePathVerify = await verifyReleaseArtifact({ dirPath: drivePathDir, skipBrowser: true });
+      expect(drivePathVerify.ok).toBe(false);
+      expect(drivePathVerify.errors.some((e) => e.includes('unsafe file path'))).toBe(true);
+
+      const upperBuildInfoDir = join(repoDir, 'pkg-upper-build-info');
+      mkdirSync(upperBuildInfoDir, { recursive: true });
+      writeFileSync(join(upperBuildInfoDir, 'index.html'), cleanHtml, 'utf8');
+      writeFileSync(join(upperBuildInfoDir, 'BUILD-INFO.JSON'), partialBuildInfoText, 'utf8');
+      const upperBuildInfoVerify = await verifyReleaseArtifact({
+        dirPath: upperBuildInfoDir,
+        skipBrowser: true,
+      });
+      expect(upperBuildInfoVerify.ok).toBe(false);
+      expect(
+        upperBuildInfoVerify.errors.some((e) => e.includes(`Missing ${BUILD_INFO_FILENAME}`)),
+      ).toBe(true);
+    });
+  });
+
+  it('[DEF-05 & DEF-07] runReleasePipeline handles build exceptions cleanly in --json mode & raw HTTP server enforces 403/400/HEAD', async () => {
+    await withTempDirAsync('ashtide-rel-audit-cli-', async (repoDir) => {
+      writeFileSync(
+        join(repoDir, 'package.json'),
+        JSON.stringify({ name: 'ashtide', version: '0.1.0' }),
+        'utf8',
+      );
+
+      // [DEF-05] runReleasePipeline catches verifyReproducibleBuild throws & emits structured JSON in CLI
+      const badDistReport = await runReleasePipeline(
+        repoDir,
+        parseReleaseCliArgs(['--skip-checks', '--dist-dir=src']),
+      );
+      expect(badDistReport.ok).toBe(false);
+      expect(badDistReport.gates.at(-1)?.name).toBe('reproducible-build');
+      expect(badDistReport.gates.at(-1)?.ok).toBe(false);
+      expect(badDistReport.errors.some((e) => e.includes('protected repository path'))).toBe(true);
+      expect(formatReleasePipelineReport(badDistReport)).toContain('FAIL');
+
+      const cliBadJson = spawnSync(
+        process.execPath,
+        [resolve(CONFIG_ROOT, 'tools/release/cli.ts'), '--skip-checks', '--dist-dir=src', '--json'],
+        {
+          cwd: CONFIG_ROOT,
+          encoding: 'utf8',
+          stdio: 'pipe',
+          windowsHide: true,
+          timeout: 30_000,
+        },
+      );
+      expect(cliBadJson.status).toBe(1);
+      const parsedBadJson = JSON.parse(String(cliBadJson.stdout ?? '')) as {
+        readonly ok: boolean;
+        readonly errors: readonly string[];
+      };
+      expect(parsedBadJson.ok).toBe(false);
+      expect(parsedBadJson.errors.some((e) => e.includes('protected repository path'))).toBe(true);
+
+      // runReleaseCli --json catches argument parse errors & emits structured JSON on stdout
+      const cliArgLogs: string[] = [];
+      const origCliLog = console.log;
+      console.log = (...args: unknown[]) => {
+        cliArgLogs.push(args.map(String).join(' '));
+      };
+      let badPortExit = 0;
+      try {
+        badPortExit = await runReleaseCli(['--port=0', '--json'], repoDir);
+      } finally {
+        console.log = origCliLog;
+      }
+      expect(badPortExit).toBe(1);
+      const parsedBadPort = JSON.parse(cliArgLogs.join('\n')) as {
+        readonly ok: boolean;
+        readonly errors: readonly string[];
+      };
+      expect(parsedBadPort.ok).toBe(false);
+      expect(parsedBadPort.errors.some((e) => e.includes('Invalid --port'))).toBe(true);
+    });
+
+    // [DEF-07] Raw wire-level HTTP check (bypassing WHATWG fetch URL normalization) asserts exact 403, HEAD 200 + content-length, malformed URI 400, subpath index 200
+    await withTempDirAsync('ashtide-rel-http-raw-', async (rootDir) => {
+      const pkgDir = join(rootDir, 'pkg');
+      mkdirSync(join(pkgDir, 'assets'), { recursive: true });
+      writeFileSync(join(pkgDir, 'index.html'), '<h1>Ashtide</h1>', 'utf8');
+      writeFileSync(join(rootDir, 'secret.txt'), 'top-secret', 'utf8');
+
+      const rawReq = (
+        port: number,
+        method: string,
+        rawPath: string,
+      ): Promise<{
+        readonly statusCode: number;
+        readonly headers: Readonly<Record<string, string | readonly string[] | undefined>>;
+        readonly body: string;
+      }> =>
+        new Promise((resolveReq, rejectReq) => {
+          const req = httpRequest(
+            { host: '127.0.0.1', port, method, path: rawPath },
+            (res) => {
+              let body = '';
+              res.on('data', (chunk) => {
+                body += typeof chunk === 'string' ? chunk : new TextDecoder().decode(chunk);
+              });
+              res.once('end', () =>
+                resolveReq({ statusCode: res.statusCode ?? 0, headers: res.headers, body }),
+              );
+              res.once('error', rejectReq);
+            },
+          );
+          req.once('error', rejectReq);
+          req.end();
+        });
+
+      const server = await startStaticReleaseServer(pkgDir, 0, '/ashtide-playtest/');
+      try {
+        const rawTrav = await rawReq(server.port, 'GET', '/%2e%2e/secret.txt');
+        expect(rawTrav.statusCode).toBe(403);
+        expect(rawTrav.body).not.toContain('top-secret');
+
+        const badPercent = await rawReq(server.port, 'GET', '/%E0%A4%A');
+        expect(badPercent.statusCode).toBe(400);
+
+        const headRoot = await rawReq(server.port, 'HEAD', '/');
+        expect(headRoot.statusCode).toBe(200);
+        expect(headRoot.body).toBe('');
+        expect(headRoot.headers['content-length']).toBe(
+          String(TEXT_ENCODER.encode('<h1>Ashtide</h1>').byteLength),
+        );
+
+        const headMissing = await rawReq(server.port, 'HEAD', '/does-not-exist.js');
+        expect(headMissing.statusCode).toBe(404);
+        expect(headMissing.body).toBe('');
+
+        const subIndex = await rawReq(server.port, 'GET', '/ashtide-playtest/');
+        expect(subIndex.statusCode).toBe(200);
+        expect(subIndex.body).toBe('<h1>Ashtide</h1>');
+        // Finding #3a: 200 responses must NOT hardcode connection: close so keep-alive / multi-chunk benchmarks reuse sockets
+        expect(subIndex.headers['connection']).not.toBe('close');
+
+        const keepAliveAgent = new HttpAgent({ keepAlive: true, maxSockets: 1 });
+        try {
+          const kaReq = (path: string) =>
+            new Promise<{ status: number; connHeader: string | undefined; reusedSocket: boolean }>(
+              (resKa, rejKa) => {
+                const r = httpRequest(
+                  { host: '127.0.0.1', port: server.port, method: 'GET', path, agent: keepAliveAgent },
+                  (resp) => {
+                    resp.resume();
+                    resp.once('end', () =>
+                      resKa({
+                        status: resp.statusCode ?? 0,
+                        connHeader:
+                          typeof resp.headers['connection'] === 'string'
+                            ? resp.headers['connection']
+                            : undefined,
+                        reusedSocket: r.reusedSocket,
+                      }),
+                    );
+                    resp.once('error', rejKa);
+                  },
+                );
+                r.once('error', rejKa);
+                r.end();
+              },
+            );
+          const firstKa = await kaReq('/');
+          const secondKa = await kaReq('/ashtide-playtest/');
+          expect(firstKa.status).toBe(200);
+          expect(secondKa.status).toBe(200);
+          expect(firstKa.connHeader).not.toBe('close');
+          expect(secondKa.reusedSocket).toBe(true);
+        } finally {
+          keepAliveAgent.destroy();
+        }
+      } finally {
+        await server.close();
+      }
+
+      // Finding #3b: optional gzip compression compresses JS/HTML when Accept-Encoding allows gzip, honors gzip;q=0, and serves accurate HEAD content-length
+      const largeJs = `export const payload = ${JSON.stringify('ashtide-compressible-'.repeat(400))};\n`;
+      writeFileSync(join(pkgDir, 'assets', 'bundle.js'), largeJs, 'utf8');
+      const gzipServer = await (
+        startStaticReleaseServer as (
+          dir: string,
+          port: number,
+          subpath: string,
+          opts?: { readonly enableGzip?: boolean },
+        ) => ReturnType<typeof startStaticReleaseServer>
+      )(pkgDir, 0, '/ashtide-playtest/', { enableGzip: true });
+      try {
+        const rawBufReq = (method: string, path: string, acceptEncoding?: string) =>
+          new Promise<{
+            statusCode: number;
+            headers: Readonly<Record<string, string | readonly string[] | undefined>>;
+            buf: Uint8Array;
+          }>((resBuf, rejBuf) => {
+            const headers: Record<string, string> = {};
+            if (acceptEncoding !== undefined) {
+              headers['accept-encoding'] = acceptEncoding;
+            }
+            const req = httpRequest(
+              { host: '127.0.0.1', port: gzipServer.port, method, path, headers },
+              (res) => {
+                const chunks: Uint8Array[] = [];
+                res.on('data', (c: Uint8Array | string) =>
+                  chunks.push(typeof c === 'string' ? TEXT_ENCODER.encode(c) : new Uint8Array(c)),
+                );
+                res.once('end', () => {
+                  const totalLen = chunks.reduce((s, ch) => s + ch.byteLength, 0);
+                  const merged = new Uint8Array(totalLen);
+                  let offset = 0;
+                  for (const ch of chunks) {
+                    merged.set(ch, offset);
+                    offset += ch.byteLength;
+                  }
+                  resBuf({
+                    statusCode: res.statusCode ?? 0,
+                    headers: res.headers,
+                    buf: merged,
+                  });
+                });
+                res.once('error', rejBuf);
+              },
+            );
+            req.once('error', rejBuf);
+            req.end();
+          });
+
+        const gzGet = await rawBufReq('GET', '/assets/bundle.js', 'gzip, deflate, br');
+        expect(gzGet.statusCode).toBe(200);
+        expect(gzGet.headers['content-encoding']).toBe('gzip');
+        expect(String(gzGet.headers['vary'] ?? '').toLowerCase()).toContain('accept-encoding');
+        expect(gzGet.buf.byteLength).toBeLessThan(TEXT_ENCODER.encode(largeJs).byteLength / 3);
+        expect(new TextDecoder().decode(gunzipSync(gzGet.buf))).toBe(largeJs);
+
+        const gzHead = await rawBufReq('HEAD', '/assets/bundle.js', 'gzip');
+        expect(gzHead.statusCode).toBe(200);
+        expect(gzHead.headers['content-encoding']).toBe('gzip');
+        expect(gzHead.headers['content-length']).toBe(String(gzGet.buf.byteLength));
+        expect(gzHead.buf.byteLength).toBe(0);
+
+        const qZeroGet = await rawBufReq('GET', '/assets/bundle.js', 'gzip;q=0, identity');
+        expect(qZeroGet.statusCode).toBe(200);
+        expect(qZeroGet.headers['content-encoding']).toBeUndefined();
+        expect(new TextDecoder().decode(qZeroGet.buf)).toBe(largeJs);
+      } finally {
+        await gzipServer.close();
+      }
+
+      // [R2-5] RFC 9110 §12.4.2 strict qvalue unit tests for clientAcceptsGzip
+      expect(clientAcceptsGzip(undefined)).toBe(false);
+      expect(clientAcceptsGzip('')).toBe(false);
+      expect(clientAcceptsGzip('gzip;q=0, *')).toBe(false);
+      expect(clientAcceptsGzip('*;q=1')).toBe(true);
+      expect(clientAcceptsGzip('*;q=0')).toBe(false);
+      expect(clientAcceptsGzip('x-gzip;q=0.5')).toBe(true);
+      expect(clientAcceptsGzip('gzip;q=, *')).toBe(true);
+      expect(clientAcceptsGzip('gzip; q = 0')).toBe(false);
+      expect(clientAcceptsGzip('gzip;q=0x1')).toBe(false);
+      expect(clientAcceptsGzip('gzip;q=0b1')).toBe(false);
+      expect(clientAcceptsGzip('gzip;q=1e-2')).toBe(false);
+      expect(clientAcceptsGzip('gzip;q=1.5')).toBe(false);
+      expect(clientAcceptsGzip(['deflate', 'gzip;q=0.5'])).toBe(true);
+      expect(BOOT_SHELL_DISMISSED_SNIPPET).toContain("pointerEvents === 'none'");
+    });
+
+    // Finding #6: verifyReleaseArtifact rejects empty/whitespace dirPath/zipPath, invalid port/browserTimeoutMs, and runVerifyCli resolves relative --chrome-path against projectRoot
+    await withTempDirAsync('ashtide-rel-verify-validate-', async (rootDir) => {
+      await expect(verifyReleaseArtifact({ dirPath: '', skipBrowser: true })).rejects.toThrow(
+        /Invalid dirPath/i,
+      );
+      await expect(verifyReleaseArtifact({ dirPath: '   ', skipBrowser: true })).rejects.toThrow(
+        /Invalid dirPath/i,
+      );
+      await expect(verifyReleaseArtifact({ zipPath: ' \t ', skipBrowser: true })).rejects.toThrow(
+        /Invalid zipPath/i,
+      );
+      await expect(
+        verifyReleaseArtifact({ dirPath: rootDir, port: -1, skipBrowser: true }),
+      ).rejects.toThrow(/Invalid port/i);
+      await expect(
+        verifyReleaseArtifact({ dirPath: rootDir, port: 70_000, skipBrowser: true }),
+      ).rejects.toThrow(/Invalid port/i);
+      await expect(
+        verifyReleaseArtifact({ dirPath: rootDir, browserTimeoutMs: 0, skipBrowser: true }),
+      ).rejects.toThrow(/Invalid browserTimeoutMs/i);
+      await expect(
+        verifyReleaseArtifact({ dirPath: rootDir, browserTimeoutMs: Number.NaN, skipBrowser: true }),
+      ).rejects.toThrow(/Invalid browserTimeoutMs/i);
+
+      const pkgDir = join(rootDir, 'pkg');
+      mkdirSync(join(pkgDir, 'assets'), { recursive: true });
+      const html = '<!doctype html><html><head><meta name="ashtide-version" content="v0.1.0+abc1234"></head><body></body></html>';
+      writeFileSync(join(pkgDir, 'index.html'), html, 'utf8');
+      const captured: string[] = [];
+      const origLog = console.log;
+      console.log = (...a: unknown[]) => captured.push(a.map(String).join(' '));
+      let code = 0;
+      try {
+        code = await runVerifyCli(
+          ['--dir=pkg', '--chrome-path=./bin/missing-chrome', '--json'],
+          rootDir,
+        );
+      } finally {
+        console.log = origLog;
+      }
+      expect(code).toBe(1);
+      const parsed = JSON.parse(captured.join('\n')) as { errors: string[] };
+      const expectedChrome = resolve(rootDir, './bin/missing-chrome');
+      expect(parsed.errors.some((e) => e.includes(expectedChrome))).toBe(true);
+    });
+  });
+
+  // Finding #2: release browser smoke gate MUST fail if #boot-loader remains visible over a mounted #app canvas
+  it('verifyReleaseArtifact fails browser smoke check when #boot-loader stays visible over mounted #app canvas', async () => {
+    await withTempDirAsync('ashtide-rel-stuck-loader-', async (repoDir) => {
+      writeFileSync(
+        join(repoDir, 'package.json'),
+        JSON.stringify({ name: 'ashtide', version: '0.1.0' }),
+        'utf8',
+      );
+      const identity = resolveBuildIdentity(repoDir, {
+        env: { SOURCE_DATE_EPOCH: '1740000000' },
+      });
+      const distDir = join(repoDir, 'dist');
+      mkdirSync(join(distDir, 'assets'), { recursive: true });
+
+      const buildPayload = JSON.stringify({
+        version: identity.versionTag,
+        packageVersion: identity.packageVersion,
+        commit: identity.git.commitSha,
+        shortCommit: identity.git.shortSha,
+        branch: identity.git.branch,
+        dirty: identity.git.dirty,
+        buildEpoch: identity.buildDateIso,
+      });
+      const jsBody = [
+        'const app = document.getElementById("app");',
+        'const c = document.createElement("canvas");',
+        'c.width = 540; c.height = 960;',
+        'app.appendChild(c);',
+      ].join('\n');
+      const htmlBody = [
+        '<!doctype html><html><head>',
+        `<meta name="ashtide-version" content="${identity.versionTag}">`,
+        `<meta name="ashtide-commit" content="${identity.git.shortSha}">`,
+        `<meta name="ashtide-build-epoch" content="${identity.buildDateIso}">`,
+        `<script>Object.defineProperty(window,"__ASHTIDE_BUILD__",{value:Object.freeze(${buildPayload}),writable:false,configurable:false,enumerable:true});</script>`,
+        '<script type="module" src="./assets/index-stuck.js"></script>',
+        '</head><body>',
+        '<div id="app"></div>',
+        '<div id="boot-loader" style="position:fixed;inset:0;z-index:20;opacity:1;display:flex">STUCK</div>',
+        '</body></html>',
+      ].join('\n');
+      writeFileSync(join(distDir, 'index.html'), htmlBody, 'utf8');
+      writeFileSync(join(distDir, 'assets', 'index-stuck.js'), jsBody, 'utf8');
+
+      const pkg = assembleReleasePackage(repoDir, {
+        distDir,
+        releaseDir: join(repoDir, 'release'),
+        identity,
+      });
+
+      const report = await verifyReleaseArtifact({
+        dirPath: pkg.stageDir,
+        port: 0,
+        skipBrowser: false,
+        browserTimeoutMs: 6_000,
+      });
+      expect(report.ok).toBe(false);
+      expect(report.browserRoutes.length).toBeGreaterThanOrEqual(1);
+      expect(report.browserRoutes[0]?.canvasReady).toBe(true);
+      expect(report.errors.some((e) => e.includes('#boot-loader'))).toBe(true);
+    });
+  }, 45_000);
+
+  // [Audit Findings #1-#4] Full runtime coverage of cli.ts Gate #5 (size-budget):
+  //   1. Preloads --baseline BEFORE Gate #4 deletes stageDir (same-slug self-baseline stays intact and reports real delta)
+  //   2. Fails fast on nonexistent/corrupt --baseline BEFORE running build/package gates
+  //   3. Enforces budget violations with budgetReport populated, smokeReport null, exit code 1, and baseline chunk diffs rendered on both PASS & FAIL
+  //   4. Honors --no-budget by skipping Gate #5 cleanly
+  it('runReleasePipeline executes Gate #5 size-budget cleanly with same-slug baseline snapshot, fail-fast baseline validation, violation diff rendering, and --no-budget', async () => {
+    await withTempDirAsync('ashtide-rel-gate5-', async (fixtureRoot) => {
+      writeFileSync(
+        join(fixtureRoot, 'package.json'),
+        JSON.stringify({ name: 'ashtide-gate5-fixture', version: '0.1.0', type: 'module' }),
+        'utf8',
+      );
+      const fakeViteDir = join(fixtureRoot, 'node_modules', 'vite', 'bin');
+      mkdirSync(fakeViteDir, { recursive: true });
+      writeFileSync(
+        join(fixtureRoot, 'node_modules', 'vite', 'package.json'),
+        JSON.stringify({ name: 'vite', version: '8.4.0' }),
+        'utf8',
+      );
+      writeFileSync(
+        join(fakeViteDir, 'vite.js'),
+        [
+          "import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';",
+          "import { join, resolve } from 'node:path';",
+          "const args = process.argv.slice(2);",
+          "const outIdx = args.indexOf('--outDir');",
+          "const outDir = outIdx >= 0 && args[outIdx + 1] ? resolve(args[outIdx + 1]) : resolve(process.cwd(), 'dist');",
+          "const spec = JSON.parse(readFileSync(join(process.cwd(), 'fixture-build-spec.json'), 'utf8'));",
+          "mkdirSync(join(outDir, 'assets'), { recursive: true });",
+          "for (const [rel, body] of Object.entries(spec.assets)) {",
+          "  writeFileSync(join(outDir, rel), String(body), 'utf8');",
+          "}",
+          "const html = [",
+          "  '<!doctype html><html><head>',",
+          "  '<meta name=\"ashtide-version\" content=\"' + spec.versionTag + '\" />',",
+          "  '<meta name=\"ashtide-commit\" content=\"' + spec.shortSha + '\" />',",
+          "  '<meta name=\"ashtide-build-epoch\" content=\"' + spec.buildDateIso + '\" />',",
+          "  '<script type=\"module\" src=\"./' + spec.entryAsset + '\"></script>',",
+          "  '</head><body><div id=\"app\"></div></body></html>',",
+          "].join('');",
+          "writeFileSync(join(outDir, 'index.html'), html, 'utf8');",
+        ].join('\n'),
+        'utf8',
+      );
+
+      const identity = resolveBuildIdentity(fixtureRoot, {
+        releaseTagOverride: 'v0.1.0-test1',
+      });
+      const writeBuildSpec = (extraSimBytes: number, omitPhaser = false): void => {
+        const assets: Record<string, string> = {
+          'assets/index-Ab12Cd34.js': 'export const entry = "ok";\n',
+          'assets/game-sim-Ef56Gh78.js': `export const sim = "${'S'.repeat(extraSimBytes)}";\n`,
+          'assets/game-render-Ij90Kl12.js': 'export const render = "ok";\n',
+        };
+        if (!omitPhaser) {
+          assets['assets/phaser-engine-Mn34Op56.js'] = 'export const phaser = "slim";\n';
+        }
+        writeFileSync(
+          join(fixtureRoot, 'fixture-build-spec.json'),
+          JSON.stringify({
+            versionTag: identity.versionTag,
+            shortSha: identity.git.shortSha,
+            buildDateIso: identity.buildDateIso,
+            entryAsset: 'assets/index-Ab12Cd34.js',
+            assets,
+          }),
+          'utf8',
+        );
+      };
+
+      // 1) Initial clean run produces baseline build-info.json inside release/<slug>/
+      writeBuildSpec(20);
+      const firstArgs = parseReleaseCliArgs([
+        '--skip-checks',
+        '--no-repro',
+        '--tag=v0.1.0-test1',
+      ]);
+      const firstReport = await runReleasePipeline(fixtureRoot, firstArgs);
+      expect(firstReport.ok).toBe(true);
+      expect(firstReport.budgetReport?.ok).toBe(true);
+      expect(firstReport.packageResult).not.toBeNull();
+      const sameSlugBaselineRel = `release/${firstReport.packageResult!.identity.artifactSlug}/${BUILD_INFO_FILENAME}`;
+      expect(existsSync(join(fixtureRoot, sameSlugBaselineRel))).toBe(true);
+
+      // 2) Second run grows game-sim by +500 bytes AND passes --baseline pointing INSIDE the same stageDir!
+      //    Preloading before Gate #4 MUST preserve the old baseline rather than clobbering it into a 0 B self-diff.
+      writeBuildSpec(520);
+      const secondArgs = parseReleaseCliArgs([
+        '--skip-checks',
+        '--no-repro',
+        '--tag=v0.1.0-test1',
+        `--baseline=${sameSlugBaselineRel}`,
+      ]);
+      const secondReport = await runReleasePipeline(fixtureRoot, secondArgs);
+      expect(secondReport.ok).toBe(true);
+      expect(secondReport.budgetReport?.ok).toBe(true);
+      expect(secondReport.budgetReport?.baseline?.deltaTotalRawBytes).toBe(500);
+      const simChunkDelta = secondReport.budgetReport?.baseline?.chunks.find(
+        (c) => c.group === 'assets/game-sim-*.js',
+      );
+      expect(simChunkDelta?.deltaBytes).toBe(500);
+      const passText = formatReleasePipelineReport(secondReport);
+      expect(passText).toContain('[PASS] size-budget');
+      expect(passText).toContain('baseline:');
+      expect(passText).toContain('assets/game-sim-*.js');
+      expect(passText).toContain('+500 B');
+
+      // 3) Budget violation run (missing required phaser-engine chunk) with --baseline MUST fail Gate #5,
+      //    keep packageResult & budgetReport, skip browser-smoke (null), AND still render baseline chunk diffs!
+      writeBuildSpec(520, true);
+      const failArgs = parseReleaseCliArgs([
+        '--skip-checks',
+        '--no-repro',
+        '--tag=v0.1.0-test1',
+        `--baseline=${sameSlugBaselineRel}`,
+      ]);
+      const failReport = await runReleasePipeline(fixtureRoot, failArgs);
+      expect(failReport.ok).toBe(false);
+      expect(failReport.packageResult).not.toBeNull();
+      expect(failReport.budgetReport?.ok).toBe(false);
+      expect(failReport.smokeReport).toBeNull();
+      expect(failReport.errors.some((e) => e.startsWith('Budget:'))).toBe(true);
+      const failText = formatReleasePipelineReport(failReport);
+      expect(failText).toContain('[FAIL] size-budget');
+      expect(failText).toContain('baseline:');
+      expect(failText).toContain('assets/phaser-engine-*.js');
+
+      // 4) Nonexistent --baseline MUST fail fast BEFORE running build/package gates!
+      const badBaselineArgs = parseReleaseCliArgs([
+        '--skip-checks',
+        '--no-repro',
+        '--tag=v0.1.0-test1',
+        '--baseline=release/does-not-exist/build-info.json',
+      ]);
+      const badBaselineReport = await runReleasePipeline(fixtureRoot, badBaselineArgs);
+      expect(badBaselineReport.ok).toBe(false);
+      expect(badBaselineReport.reproReport).toBeNull();
+      expect(badBaselineReport.packageResult).toBeNull();
+      expect(badBaselineReport.gates.some((g) => g.name === 'size-budget' && !g.ok)).toBe(true);
+      expect(badBaselineReport.errors.some((e) => /not found/i.test(e))).toBe(true);
+
+      // 5) --no-budget skips Gate #5 cleanly even when required chunks are omitted
+      const skipBudgetArgs = parseReleaseCliArgs([
+        '--skip-checks',
+        '--no-repro',
+        '--tag=v0.1.0-test1',
+        '--no-budget',
+      ]);
+      const skipBudgetReport = await runReleasePipeline(fixtureRoot, skipBudgetArgs);
+      expect(skipBudgetReport.ok).toBe(true);
+      expect(skipBudgetReport.budgetReport).toBeNull();
+      expect(
+        skipBudgetReport.gates.some((g) => g.name === 'size-budget' && g.skipped && g.ok),
+      ).toBe(true);
+
+      // 6) [3ca048a4 P3] Programmatic conflict (noBudget + baselinePath) rejects immediately,
+      //    and whitespace-only programmatic baselinePath fails fast with Invalid baselinePath
+      await expect(
+        runReleasePipeline(fixtureRoot, {
+          ...skipBudgetArgs,
+          baselinePath: sameSlugBaselineRel,
+        }),
+      ).rejects.toThrow(/Cannot combine --no-budget with --baseline/);
+
+      const blankBaselineReport = await runReleasePipeline(fixtureRoot, {
+        ...firstArgs,
+        baselinePath: '   ',
+      });
+      expect(blankBaselineReport.ok).toBe(false);
+      expect(blankBaselineReport.reproReport).toBeNull();
+      expect(blankBaselineReport.errors.some((e) => /Invalid baselinePath/i.test(e))).toBe(true);
+
+      // 7) [Audit Finding #6 & P3 #1] runReleasePipeline --precompress emits .gz/.br sidecars,
+      //    uses DEFAULT_PRECOMPRESSED_MAX_ZIP_BYTES when sidecars > 0, and verifies cleanly via verifyReleaseArtifact
+      writeBuildSpec(800);
+      const precompressArgs = parseReleaseCliArgs([
+        '--skip-checks',
+        '--no-repro',
+        '--precompress',
+        '--tag=v0.1.0-test1',
+      ]);
+      const precompressReport = await runReleasePipeline(fixtureRoot, precompressArgs);
+      expect(precompressReport.ok).toBe(true);
+      expect(precompressReport.packageResult?.precompressSummary.enabled).toBe(true);
+      expect(precompressReport.packageResult?.precompressSummary.sidecars.length).toBeGreaterThan(0);
+      expect(precompressReport.budgetReport?.limits.maxZipBytes).toBe(2_400 * 1024);
+      const precompVerify = await verifyReleaseArtifact({
+        zipPath: precompressReport.packageResult!.zipPath,
+        skipBrowser: true,
+      });
+      expect(precompVerify.ok).toBe(true);
+
+      // 8) [Audit e576ecf1 P3-2] assertWritableRegularFilePath rejects directory/junction at zipPath BEFORE wiping existing stageDir
+      const guardRelDir = join(fixtureRoot, 'rel-zip-guard');
+      const guardStageDir = join(guardRelDir, identity.artifactSlug);
+      const guardSentinel = join(guardStageDir, 'keep-me.txt');
+      mkdirSync(guardStageDir, { recursive: true });
+      writeFileSync(guardSentinel, 'preserve', 'utf8');
+      mkdirSync(join(guardRelDir, `${identity.artifactSlug}-playable.zip`), { recursive: true });
+      expect(() =>
+        assembleReleasePackage(fixtureRoot, {
+          distDir: join(fixtureRoot, 'dist'),
+          releaseDir: guardRelDir,
+          identity,
+        }),
+      ).toThrow(/Refusing to overwrite symlink or non-regular file/);
+      expect(existsSync(guardSentinel)).toBe(true);
+    });
+  }, 30_000);
+});

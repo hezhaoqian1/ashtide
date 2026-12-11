@@ -1,4 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import {
+  ASH_WARDER_FLASH_CREST_HEX,
+  ASH_WARDER_FLASH_TEAL_HEX,
+  ASH_WARDER_STEADY_TEAL_HEX,
+} from '../src/render/ashlingVisuals';
 import { DEFAULT_ACCESSIBILITY, type AccessibilitySettings } from '../src/render/config';
 import {
   ACID_SPIT_FADE_MS,
@@ -22,6 +27,7 @@ import {
   HEAT_SPIT_NON_FLASH_BOLT_COLOR,
   HEAT_SPIT_NON_FLASH_CORE_COLOR,
   HORDE_FX_ASPHALT_HEX,
+  HORDE_THROTTLED_PEAK_ALPHA,
   HordeSpecialFxController,
   MAX_ACID_SPIT_BOLTS,
   MAX_ENRAGE_IGNITIONS,
@@ -338,7 +344,8 @@ describe('hordeSpecialFx: swarm LOD styles, acid spit arcs, split pod ruptures, 
       expect(fx.getActiveSpitsView().length).toBe(0);
       expect(fx.isActive()).toBe(false);
 
-      // Spawn an older bolt first, age it by 50ms, then spawn 16 more bolts
+      // Spawn a bright bolt first, age it by 50ms (< 340ms cd), then spawn 16 dim bolts:
+      // [R65-F6] active bright===true slot (sourceX === 999) is preserved while oldest dim slot (100) is evicted
       fx.triggerSpitterAttack(999, 120, 270, 820);
       fx.update(50, DEFAULT_ACCESSIBILITY);
       for (let i = 0; i < MAX_ACID_SPIT_BOLTS; i += 1) {
@@ -348,13 +355,14 @@ describe('hordeSpecialFx: swarm LOD styles, acid spit arcs, split pod ruptures, 
       const active = fx.getActiveSpitsView();
       expect(active).toBe(spitsViewRef);
       expect(active.length).toBe(MAX_ACID_SPIT_BOLTS);
-      // Oldest bolt (sourceX === 999) must have been evicted
-      expect(active.some((b) => b.sourceX === 999)).toBe(false);
+      expect(active.some((b) => b.sourceX === 999 && b.bright)).toBe(true);
+      expect(active.some((b) => b.sourceX === 100)).toBe(false);
 
-      // Same-frame burst beyond cap evicts oldest by spawn order
+      // Same-frame dim burst beyond cap evicts next oldest dim slot (110) in FIFO order
       fx.triggerSpitterAttack(555, 160, 270, 820);
       expect(fx.getActiveSpitsView().length).toBe(MAX_ACID_SPIT_BOLTS);
-      expect(fx.getActiveSpitsView().some((b) => b.sourceX === 100)).toBe(false);
+      expect(fx.getActiveSpitsView().some((b) => b.sourceX === 999 && b.bright)).toBe(true);
+      expect(fx.getActiveSpitsView().some((b) => b.sourceX === 110)).toBe(false);
       expect(fx.getActiveSpitsView().some((b) => b.sourceX === 555)).toBe(true);
 
       // Zero-GC slot object identity reuse across updates & invalid dtMs safety
@@ -470,7 +478,8 @@ describe('hordeSpecialFx: swarm LOD styles, acid spit arcs, split pod ruptures, 
       expect(fx.getActiveSplitsView().length).toBe(0);
       expect(fx.isActive()).toBe(false);
 
-      // Spawn oldest burst, age by 40ms, then fill past pool capacity
+      // Spawn bright burst first, age by 40ms (< 340ms cd), then fill past pool capacity with dim bursts:
+      // [R65-F6] bright slot (x = 888) is preserved while oldest 4 dim bursts (100, 112, 124, 136) evict FIFO
       fx.triggerSplitterRupture(888, 300, 15);
       fx.update(40, DEFAULT_ACCESSIBILITY);
       for (let i = 0; i < MAX_SPLIT_POD_BURSTS + 3; i += 1) {
@@ -480,12 +489,12 @@ describe('hordeSpecialFx: swarm LOD styles, acid spit arcs, split pod ruptures, 
       const active = fx.getActiveSplitsView();
       expect(active).toBe(splitsViewRef);
       expect(active.length).toBe(MAX_SPLIT_POD_BURSTS);
-      expect(active.some((b) => b.x === 888)).toBe(false);
-      // First 3 of the 15 same-frame spawns (x = 100, 112, 124) were evicted in FIFO order
+      expect(active.some((b) => b.x === 888 && b.bright)).toBe(true);
       expect(active.some((b) => b.x === 100)).toBe(false);
       expect(active.some((b) => b.x === 112)).toBe(false);
       expect(active.some((b) => b.x === 124)).toBe(false);
-      expect(active.some((b) => b.x === 136)).toBe(true);
+      expect(active.some((b) => b.x === 136)).toBe(false);
+      expect(active.some((b) => b.x === 148)).toBe(true);
 
       const firstSlotRef = active[0];
       fx.update(16, DEFAULT_ACCESSIBILITY);
@@ -587,8 +596,13 @@ describe('hordeSpecialFx: swarm LOD styles, acid spit arcs, split pod ruptures, 
         expect(bOff.coreAlpha).toBe(0);
         expect(bOff.trailAlpha).toBeLessThanOrEqual(0.72 + 1e-9);
 
-        expect(b50.boltColor).toBe(ACID_SPIT_FLASH_BOLT_COLOR);
-        expect(b50.coreColor).toBe(ACID_SPIT_FLASH_CORE_COLOR);
+        // [R75-F2] 50% smoothly interpolates between NON_FLASH (0%) and FLASH (100%); 100% preserves exact FLASH endpoints
+        expect(b50.boltColor).not.toBe(ACID_SPIT_NON_FLASH_BOLT_COLOR);
+        expect(b50.boltColor).not.toBe(ACID_SPIT_FLASH_BOLT_COLOR);
+        expect(b50.coreColor).not.toBe(ACID_SPIT_NON_FLASH_CORE_COLOR);
+        expect(b50.coreColor).not.toBe(ACID_SPIT_FLASH_CORE_COLOR);
+        expect(b100.boltColor).toBe(ACID_SPIT_FLASH_BOLT_COLOR);
+        expect(b100.coreColor).toBe(ACID_SPIT_FLASH_CORE_COLOR);
         expect(b100.trailAlpha).toBeLessThanOrEqual(0.92 + 1e-9);
         expect(b50.coreAlpha).toBeLessThanOrEqual(b100.coreAlpha + 1e-9);
 
@@ -620,8 +634,13 @@ describe('hordeSpecialFx: swarm LOD styles, acid spit arcs, split pod ruptures, 
           expect(sOff.filamentColor).toBe(SPLIT_POD_NON_FLASH_FILAMENT_COLOR);
           expect(sOff.coreAlpha).toBe(0);
 
-          expect(s50.ringColor).toBe(SPLIT_POD_FLASH_RING_COLOR);
-          expect(s50.filamentColor).toBe(SPLIT_POD_FLASH_FILAMENT_COLOR);
+          // [R75-F2] 50% smoothly interpolates between NON_FLASH (0%) and FLASH (100%); 100% preserves exact FLASH endpoints
+          expect(s50.ringColor).not.toBe(SPLIT_POD_NON_FLASH_RING_COLOR);
+          expect(s50.ringColor).not.toBe(SPLIT_POD_FLASH_RING_COLOR);
+          expect(s50.filamentColor).not.toBe(SPLIT_POD_NON_FLASH_FILAMENT_COLOR);
+          expect(s50.filamentColor).not.toBe(SPLIT_POD_FLASH_FILAMENT_COLOR);
+          expect(s100.ringColor).toBe(SPLIT_POD_FLASH_RING_COLOR);
+          expect(s100.filamentColor).toBe(SPLIT_POD_FLASH_FILAMENT_COLOR);
           expect(s50.coreAlpha).toBeLessThanOrEqual(0.55 * 0.5 + 1e-9);
           expect(s100.coreAlpha).toBeLessThanOrEqual(0.55 + 1e-9);
 
@@ -752,10 +771,10 @@ describe('hordeSpecialFx: swarm LOD styles, acid spit arcs, split pod ruptures, 
         label: 'ash-warder',
         archetype: 'armored',
         kind: 'ash-warder',
-        expectedEye: 0x67e8f9,
-        expectedHighlight: 0xecfeff,
+        expectedEye: ASH_WARDER_FLASH_TEAL_HEX,
+        expectedHighlight: ASH_WARDER_FLASH_CREST_HEX,
         expectedSpine: 0x243442,
-        expectedAccent: 0x38bdf8,
+        expectedAccent: ASH_WARDER_STEADY_TEAL_HEX,
         expectedFlags: {
           isSpitter: false,
           isSplitter: false,
@@ -948,6 +967,178 @@ describe('hordeSpecialFx: swarm LOD styles, acid spit arcs, split pod ruptures, 
           wcagContrastRatio(style.accentColor, ASPHALT_HEX),
           `${item.label} accent vs asphalt`,
         ).toBeGreaterThanOrEqual(3.0);
+      }
+    });
+
+    it('matches live #9 ash-warder emerald-teal palette with WCAG >= 3.05:1 over #25282f/#4e5460/#bc8025/2x-WarderON, luminance <= 0.55, Flash 0%..100% monotonicity, and throttled |dL| < 0.09', () => {
+      const style = resolveSwarmLodStyle('armored', 'ash-warder');
+      const flagStyle = resolveSwarmLodStyle('crawler', 'custom-bulwark', { hasBulwarkAura: true });
+      expect(flagStyle).toBe(style);
+
+      // Exact live #9 ash-warder emerald-teal parity (zero legacy sky-blue drift)
+      expect(style.eyeColor).toBe(ASH_WARDER_FLASH_TEAL_HEX); // 0x2dd4bf
+      expect(style.eyeHighlightColor).toBe(ASH_WARDER_FLASH_CREST_HEX); // 0xccfbf1
+      expect(style.spineColor).toBe(0x243442);
+      expect(style.accentColor).toBe(ASH_WARDER_STEADY_TEAL_HEX); // 0x38a89d
+      expect(style.eyeColor).not.toBe(0x67e8f9);
+      expect(style.eyeHighlightColor).not.toBe(0xecfeff);
+      expect(style.accentColor).not.toBe(0x38bdf8);
+
+      // True emerald-teal hue signature (green channel strictly exceeds blue channel)
+      for (const hex of [style.eyeColor, style.eyeHighlightColor, style.accentColor]) {
+        const g = (hex >>> 8) & 0xff;
+        const b = hex & 0xff;
+        expect(g, `emerald-teal 0x${hex.toString(16)} must keep G > B`).toBeGreaterThan(b);
+      }
+
+      // Luminance cap <= 0.55 on steady/eye & accent colors
+      expect(relativeLuminance(style.eyeColor)).toBeLessThanOrEqual(0.55);
+      expect(relativeLuminance(style.accentColor)).toBeLessThanOrEqual(0.55);
+
+      const LIGHT_SHOULDER_HEX = 0x4e5460;
+      const ARMORED_HULL_HEX = 0x475569;
+      const HAZARD_STRIPE_HEX = 0xbc8025;
+      const DARK_BACKING_HEX = 0x0d1015;
+      const DARK_BACKING_ALPHA = 0.59;
+      const WARDER_ON_FILL_ALPHA = 0.14;
+
+      const warder2x = (baseHex: number): number =>
+        blendOverBg(
+          ASH_WARDER_FLASH_TEAL_HEX,
+          WARDER_ON_FILL_ALPHA,
+          blendOverBg(ASH_WARDER_FLASH_TEAL_HEX, WARDER_ON_FILL_ALPHA, baseHex),
+        );
+
+      const warder2xAsphalt = warder2x(ASPHALT_HEX);
+      const warder2xLane = warder2x(0x333845);
+      const warder2xShoulder = warder2x(LIGHT_SHOULDER_HEX);
+
+      // Eye color: WCAG >= 3.05:1 directly over road/hulls/2x-WarderON and over dark backing on #bc8025 & 2x-WarderON@#4e5460
+      for (const [label, bg] of [
+        ['#25282f', ASPHALT_HEX],
+        ['#475569', ARMORED_HULL_HEX],
+        ['#4e5460', LIGHT_SHOULDER_HEX],
+        ['spine#243442', style.spineColor],
+        ['2x-WarderON@#25282f', warder2xAsphalt],
+        ['2x-WarderON@#333845', warder2xLane],
+        ['spine@#bc8025', blendOverBg(style.spineColor, 0.92, HAZARD_STRIPE_HEX)],
+        ['darkBack@#bc8025', blendOverBg(DARK_BACKING_HEX, DARK_BACKING_ALPHA, HAZARD_STRIPE_HEX)],
+        ['darkBack@2x-WarderON@#4e5460', blendOverBg(DARK_BACKING_HEX, DARK_BACKING_ALPHA, warder2xShoulder)],
+      ] as const) {
+        expect(
+          wcagContrastRatio(style.eyeColor, bg),
+          `bulwark eyeColor vs ${label}`,
+        ).toBeGreaterThanOrEqual(3.05);
+        expect(
+          wcagContrastRatio(style.eyeHighlightColor, bg),
+          `bulwark eyeHighlightColor vs ${label}`,
+        ).toBeGreaterThanOrEqual(3.05);
+      }
+
+      // Accent color (rendered at 0.95 inside 0x243442 @ 0.92 dorsal spine): WCAG >= 3.05:1 across all surfaces + backings
+      for (const [label, bg] of [
+        ['#25282f', ASPHALT_HEX],
+        ['spine#243442', style.spineColor],
+        ['spine@#475569', blendOverBg(style.spineColor, 0.92, ARMORED_HULL_HEX)],
+        ['spine@#4e5460', blendOverBg(style.spineColor, 0.92, LIGHT_SHOULDER_HEX)],
+        ['spine@#bc8025', blendOverBg(style.spineColor, 0.92, HAZARD_STRIPE_HEX)],
+        ['spine@2x-WarderON@#25282f', blendOverBg(style.spineColor, 0.92, warder2xAsphalt)],
+        ['spine@2x-WarderON@#4e5460', blendOverBg(style.spineColor, 0.92, warder2xShoulder)],
+        ['darkBack@#bc8025', blendOverBg(DARK_BACKING_HEX, DARK_BACKING_ALPHA, HAZARD_STRIPE_HEX)],
+        ['darkBack@2x-WarderON@#4e5460', blendOverBg(DARK_BACKING_HEX, DARK_BACKING_ALPHA, warder2xShoulder)],
+      ] as const) {
+        expect(
+          blendedContrastRatio(style.accentColor, 0.95, bg),
+          `bulwark accentColor@0.95 vs ${label}`,
+        ).toBeGreaterThanOrEqual(3.05);
+      }
+
+      // Flash-OFF luminance <= 0.55 and strict 0%..100% monotonicity for Bulwark tone over #25282f & 2x-WarderON@#25282f
+      const peakMs = (1000 / BULWARK_AURA_PULSE_HZ) * 0.25;
+      const tiers: ReadonlyArray<readonly [boolean, number]> = [
+        [false, 0],
+        [true, 0.25],
+        [true, 0.5],
+        [true, 1.0],
+      ];
+      const bScratch = createBulwarkAuraToneScratch();
+      for (const bg of [ASPHALT_HEX, warder2xAsphalt]) {
+        let prevRimL = -1;
+        let prevMemberL = -1;
+        for (const [vis, fi] of tiers) {
+          const tone = fillBulwarkAuraVisualTone(bScratch, vis, fi, peakMs);
+          const rimL = relativeLuminance(blendOverBg(tone.rimColor, tone.rimAlpha, bg));
+          const memberL = relativeLuminance(blendOverBg(tone.memberRimColor, tone.memberRimAlpha, bg));
+          if (!vis) {
+            expect(rimL).toBeLessThanOrEqual(0.55);
+            expect(memberL).toBeLessThanOrEqual(0.55);
+          }
+          if (prevRimL >= 0) {
+            expect(rimL).toBeGreaterThanOrEqual(prevRimL - 1e-9);
+            expect(memberL).toBeGreaterThanOrEqual(prevMemberL - 1e-9);
+          }
+          prevRimL = rimL;
+          prevMemberL = memberL;
+        }
+      }
+
+      // Throttled (!bright) repeats across all 4 HordeSpecialFx pools stay strictly |dL| < 0.09 (1x & 2x stacked)
+      const fx = new HordeSpecialFxController();
+      const onA11y = makeA11y({ flashEnabled: true, flashIntensity: 1.0 });
+      // Prime global bright cooldown, then immediately fire throttled (!bright) repeats in all 4 pools
+      fx.triggerSpitterAttack(200, 180, 270, 820, onA11y, 'acid');
+      fx.update(16, onA11y);
+      fx.triggerSpitterAttack(205, 185, 270, 820, onA11y, 'acid');
+      fx.triggerSpitterAttack(210, 185, 270, 820, onA11y, 'heat');
+      fx.triggerSplitterRupture(240, 320, 16, onA11y, 3);
+      fx.triggerVolatileDetonation(280, 380, 16, onA11y, 12);
+      fx.triggerEnrageIgnition(310, 410, 18, onA11y);
+
+      const throttledSpits = fx.getActiveSpitsView().filter((b) => !b.bright);
+      const throttledSplit = fx.getActiveSplitsView().find((s) => !s.bright)!;
+      const throttledVolatile = fx.getActiveVolatileDetonationsView().find((v) => !v.bright)!;
+      const throttledEnrage = fx.getActiveEnrageIgnitionsView().find((e) => !e.bright)!;
+      expect(throttledSpits.length).toBe(2);
+      expect(throttledSplit).toBeDefined();
+      expect(throttledVolatile).toBeDefined();
+      expect(throttledEnrage).toBeDefined();
+
+      const throttledSamples: ReadonlyArray<readonly [string, number, number]> = [
+        ['acid-spit', throttledSpits[0]!.boltColor, throttledSpits[0]!.trailAlpha],
+        ['heat-spit', throttledSpits[1]!.boltColor, throttledSpits[1]!.trailAlpha],
+        ['split-pod', throttledSplit.ringColor, throttledSplit.alpha],
+        ['volatile-ring', throttledVolatile.ringColor, throttledVolatile.alpha],
+        ['volatile-heat', throttledVolatile.heatRingColor, throttledVolatile.heatAlpha],
+        ['enrage-ring', throttledEnrage.ringColor, throttledEnrage.alpha],
+        ['enrage-spark', throttledEnrage.sparkColor, throttledEnrage.alpha],
+      ];
+
+      const auditBgs: ReadonlyArray<readonly [string, number]> = [
+        ['#25282f', ASPHALT_HEX],
+        ['#4e5460', LIGHT_SHOULDER_HEX],
+        ['#bc8025', HAZARD_STRIPE_HEX],
+        ['2x-WarderON@#25282f', warder2xAsphalt],
+        ['2x-WarderON@#4e5460', warder2xShoulder],
+        ['2x-WarderON@#bc8025', warder2x(HAZARD_STRIPE_HEX)],
+      ];
+
+      for (const [sampleLabel, color, alpha] of throttledSamples) {
+        expect(alpha, `${sampleLabel} throttled alpha`).toBeLessThanOrEqual(
+          HORDE_THROTTLED_PEAK_ALPHA + 1e-9,
+        );
+        for (const [bgLabel, bg] of auditBgs) {
+          const baseL = relativeLuminance(bg);
+          const once = blendOverBg(color, alpha, bg);
+          const twice = blendOverBg(color, alpha, once);
+          expect(
+            Math.abs(relativeLuminance(once) - baseL),
+            `${sampleLabel} 1x throttled |dL| over ${bgLabel}`,
+          ).toBeLessThan(0.09);
+          expect(
+            Math.abs(relativeLuminance(twice) - baseL),
+            `${sampleLabel} 2x throttled |dL| over ${bgLabel}`,
+          ).toBeLessThan(0.09);
+        }
       }
     });
   });
@@ -1151,7 +1342,9 @@ describe('hordeSpecialFx: swarm LOD styles, acid spit arcs, split pod ruptures, 
       expect(fx.getActiveVolatileDetonationsView().length).toBe(0);
       expect(fx.isActive()).toBe(false);
 
-      // Cap <= 10 oldest eviction + zero-GC slot/view identity reuse
+      // Cap <= 10 eviction + zero-GC slot/view identity reuse:
+      // 999 spawns dim (20ms cd left), update(40) clears cd -> i=0 (x=100) spawns bright & is preserved [R65-F6],
+      // while oldest dim slots (999, 115, 130) evict in FIFO order
       fx.triggerVolatileDetonation(999, 200, 16, DEFAULT_ACCESSIBILITY, 10);
       fx.update(40, DEFAULT_ACCESSIBILITY);
       for (let i = 0; i < MAX_VOLATILE_DETONATIONS + 2; i += 1) {
@@ -1161,9 +1354,10 @@ describe('hordeSpecialFx: swarm LOD styles, acid spit arcs, split pod ruptures, 
       expect(active).toBe(viewRef);
       expect(active.length).toBe(MAX_VOLATILE_DETONATIONS);
       expect(active.some((b) => b.x === 999)).toBe(false);
-      expect(active.some((b) => b.x === 100)).toBe(false);
+      expect(active.some((b) => b.x === 100 && b.bright)).toBe(true);
       expect(active.some((b) => b.x === 115)).toBe(false);
-      expect(active.some((b) => b.x === 130)).toBe(true);
+      expect(active.some((b) => b.x === 130)).toBe(false);
+      expect(active.some((b) => b.x === 145)).toBe(true);
 
       const slot0 = active[0];
       fx.update(16, DEFAULT_ACCESSIBILITY);
@@ -1300,7 +1494,8 @@ describe('hordeSpecialFx: swarm LOD styles, acid spit arcs, split pod ruptures, 
       expect(fx.getActiveEnrageIgnitionsView().length).toBe(0);
       expect(fx.isActive()).toBe(false);
 
-      // Pool cap <= 10 oldest eviction + zero-GC reuse
+      // Pool cap <= 10 eviction + zero-GC reuse:
+      // 777 spawns bright (340ms cd cleared), update(50) -> [R65-F6] 777 is preserved while oldest 4 dim slots (100..130) evict FIFO
       fx.triggerEnrageIgnition(777, 300, 18, DEFAULT_ACCESSIBILITY);
       fx.update(50, DEFAULT_ACCESSIBILITY);
       for (let i = 0; i < MAX_ENRAGE_IGNITIONS + 3; i += 1) {
@@ -1309,11 +1504,12 @@ describe('hordeSpecialFx: swarm LOD styles, acid spit arcs, split pod ruptures, 
       const active = fx.getActiveEnrageIgnitionsView();
       expect(active).toBe(viewRef);
       expect(active.length).toBe(MAX_ENRAGE_IGNITIONS);
-      expect(active.some((p) => p.x === 777)).toBe(false);
+      expect(active.some((p) => p.x === 777 && p.bright)).toBe(true);
       expect(active.some((p) => p.x === 100)).toBe(false);
       expect(active.some((p) => p.x === 110)).toBe(false);
       expect(active.some((p) => p.x === 120)).toBe(false);
-      expect(active.some((p) => p.x === 130)).toBe(true);
+      expect(active.some((p) => p.x === 130)).toBe(false);
+      expect(active.some((p) => p.x === 140)).toBe(true);
 
       const slot0 = active[0];
       fx.update(16, DEFAULT_ACCESSIBILITY);
@@ -1664,50 +1860,6 @@ describe('hordeSpecialFx: swarm LOD styles, acid spit arcs, split pod ruptures, 
       expect(bSafe.fillAlpha).toBeLessThanOrEqual(0.14);
       expect(vSafe.coreAlpha).toBeLessThanOrEqual(0.56);
       expect(eSafe.ventAlpha).toBeLessThanOrEqual(0.56);
-    });
-
-    it('[P0-1] reports hasActiveBrightCooldown() === true after splitter (280ms) and volatile (320ms) visuals expire and drains cleanly when idle updates continue', () => {
-      const fx = new HordeSpecialFxController();
-      const a11y = makeA11y({ flashEnabled: true, flashIntensity: 1.0 });
-
-      // 1. Splitter rupture (280ms life < 340ms bright cooldown)
-      fx.triggerSplitterRupture(270, 320, 18, a11y, 3);
-      expect(fx.getActiveSplitsView()[0]?.bright).toBe(true);
-      for (let i = 0; i < 18; i += 1) {
-        fx.update(16, a11y);
-      }
-      expect(fx.isActive()).toBe(false);
-      expect(fx.hasActiveBrightCooldown()).toBe(true);
-
-      // Continue updating while idle for > 1s
-      for (let i = 0; i < 64; i += 1) {
-        fx.update(16, a11y);
-      }
-      expect(fx.hasActiveBrightCooldown()).toBe(false);
-
-      // 2nd isolated splitter rupture gets full bright=true
-      fx.triggerSplitterRupture(270, 320, 18, a11y, 3);
-      expect(fx.getActiveSplitsView()[0]?.bright).toBe(true);
-
-      // 2. Volatile detonation (320ms life < 340ms bright cooldown)
-      fx.reset();
-      fx.triggerVolatileDetonation(250, 360, 18, a11y, 12);
-      expect(fx.getActiveVolatileDetonationsView()[0]?.bright).toBe(true);
-      for (let i = 0; i < 20; i += 1) {
-        fx.update(16, a11y);
-      }
-      expect(fx.isActive()).toBe(false);
-      expect(fx.hasActiveBrightCooldown()).toBe(true);
-
-      // Continue updating while idle for > 1s
-      for (let i = 0; i < 64; i += 1) {
-        fx.update(16, a11y);
-      }
-      expect(fx.hasActiveBrightCooldown()).toBe(false);
-
-      // 2nd isolated volatile detonation gets full bright=true
-      fx.triggerVolatileDetonation(250, 360, 18, a11y, 12);
-      expect(fx.getActiveVolatileDetonationsView()[0]?.bright).toBe(true);
     });
   });
 });

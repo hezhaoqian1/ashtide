@@ -5,17 +5,34 @@
 
 import {
   ASHLING_DEBUT_BY_TIDE,
+  ASHLING_ELITE_AFFIX_BY_ID,
+  ASHLING_ELITE_DEBUT_TIDE,
+  ASHLING_ELITE_HARDNESS_CAP,
   EXPANSION_ASHLING_BY_ID,
   EXPANSION_TIDE_REPLACEMENTS,
+  resolveExpansionEliteVariant,
   type AshlingDebutMeta,
+  type AshlingEliteAffixId,
 } from '../data/ashlingsExpansion.ts';
 import { ASHLING_BY_ID } from '../data/enemies.ts';
+import { TIDES } from '../data/tides.ts';
 import type { TideSpawnGroup as DataTideSpawnGroup } from '../data/types.ts';
-import { DEFENSE_LINE_Y, TICK_RATE } from './constants.ts';
+import {
+  ARMOR_HARDNESS_SCALE,
+  DEFENSE_LINE_Y,
+  SHIELD_HARDNESS_BONUS,
+  TICK_RATE,
+} from './constants.ts';
 import type { SimAshlingDef } from './tide.ts';
-import type { Asher } from './types.ts';
+import type { Asher, AsherSpec } from './types.ts';
 
 export type { AshlingDebutMeta } from '../data/ashlingsExpansion.ts';
+
+/**
+ * Global live-entity ceiling enforced by fission elite death-spawns so chained splits
+ * never exceed the 240-entity stress budget.
+ */
+export const MAX_TOTAL_ASHERS = 240;
 
 function clampUnit(value: number): number {
   if (!Number.isFinite(value) || value <= 0) {
@@ -135,25 +152,78 @@ export function computeAshlingEffectiveHardness(
 }
 
 /**
+ * Resolves the `EXPANSION_TIDE_REPLACEMENTS` lookup key for a tide number.
+ * - Non-finite tides: `undefined`.
+ * - Explicit own keys in `EXPANSION_TIDE_REPLACEMENTS` (authored T6..T20 and synthetic overrides):
+ *   exact truncated tide key (100% bit-identical for all `tide <= 20`).
+ * - Endless Mode (`tide > 20`): falls back to key `20` so all 6 expansion species (`#7..#12`)
+ *   continue pairing cleanly with `TIDES[19]` (`Tide 20`) on every Endless tide (`21..1000`).
+ */
+export function resolveExpansionTideReplacementKey(tideNumber: number): number | undefined {
+  if (!Number.isFinite(tideNumber)) {
+    return undefined;
+  }
+  const tide = Math.trunc(tideNumber);
+  if (hasOwn.call(EXPANSION_TIDE_REPLACEMENTS, tide)) {
+    return tide;
+  }
+  if (tide > 20 && hasOwn.call(EXPANSION_TIDE_REPLACEMENTS, 20)) {
+    return 20;
+  }
+  return undefined;
+}
+
+/**
+ * Resolves the non-Boss Endless pacing reference key in `EXPANSION_TIDE_REPLACEMENTS` (`16..19`)
+ * whose `startDelaySec` / `intervalSec` cadence matches `EXPANSION_ELITE_SCHEDULE[16..19]`.
+ * - Non-finite tides, authored tides (`tide <= 20`), explicit own replacement overrides, and
+ *   Endless Boss tides (`tide % 5 === 0`, which keep T20 Boss-entrance `2.0..4.6s` clearance):
+ *   returns `undefined` (100% bit-identical for all `tide <= 20` and Boss Endless tides).
+ * - Endless non-Boss tides (`tide > 20 && tide % 5 !== 0`) falling back to key `20`:
+ *   returns `16 + ((tide - 21) % 5)` when that own key exists in `EXPANSION_TIDE_REPLACEMENTS`.
+ */
+export function resolveEndlessNonBossPacingKey(tideNumber: number): number | undefined {
+  if (!Number.isFinite(tideNumber)) {
+    return undefined;
+  }
+  const tide = Math.trunc(tideNumber);
+  if (
+    tide <= 20 ||
+    tide % 5 === 0 ||
+    hasOwn.call(EXPANSION_TIDE_REPLACEMENTS, tide) ||
+    !hasOwn.call(EXPANSION_TIDE_REPLACEMENTS, 20)
+  ) {
+    return undefined;
+  }
+  const cycleKey = 16 + ((tide - 21) % 5);
+  return hasOwn.call(EXPANSION_TIDE_REPLACEMENTS, cycleKey) ? cycleKey : undefined;
+}
+
+/**
  * Applies expansion tide spawn-group replacements deterministically (pure function).
  * Per-species Yield-to-SSOT guard:
  * - Only positive finite `count` entries in `baseGroups` mark a species as already present (zero-count
  *   or non-finite stubs never block injection and are omitted from resolved output).
- * - If every valid group in `rule.addGroups` is already present in `baseGroups`, returns `baseGroups`
- *   untouched by exact reference identity.
- * - If only SOME expansion species in `rule.addGroups` / `rule.introducedIds` are already present
- *   (incremental multi-species SSOT merge on T8–T20), adds ONLY unmerged groups (zero duplication),
- *   shields already-present expansion species from deduction, and scales `reduceCounts` proportionally
- *   to the remaining unmerged spawn volume with strict positive-integer count guarantees.
+ * - If every valid expansion species in `rule.addGroups` (entries belonging to
+ *   `EXPANSION_ASHLING_BY_ID` or `rule.introducedIds`) is already present in `baseGroups`,
+ *   returns `baseGroups` untouched by exact reference identity — even when `rule.addGroups`
+ *   carries an extra non-expansion helper host slot (e.g. Commit E12 `ash-mite: 1` on
+ *   T11/14/16/17).
+ * - If only SOME expansion species in `rule.addGroups` are already present (incremental
+ *   multi-species SSOT merge on T8–T20, including carryover species not in `introducedIds`),
+ *   adds ONLY unmerged groups (zero duplication), shields already-present expansion species
+ *   from deduction, and scales `reduceCounts` proportionally to the remaining unmerged spawn
+ *   volume with strict positive-integer count guarantees.
  */
 export function resolveExpansionTideSpawnGroups(
   tideNumber: number,
   baseGroups: readonly DataTideSpawnGroup[],
 ): readonly DataTideSpawnGroup[] {
-  if (!Number.isFinite(tideNumber)) {
+  const ruleKey = resolveExpansionTideReplacementKey(tideNumber);
+  if (ruleKey === undefined) {
     return baseGroups;
   }
-  const rule = EXPANSION_TIDE_REPLACEMENTS[Math.trunc(tideNumber)];
+  const rule = EXPANSION_TIDE_REPLACEMENTS[ruleKey];
   if (rule === undefined) {
     return baseGroups;
   }
@@ -179,10 +249,39 @@ export function resolveExpansionTideSpawnGroups(
     }
   }
 
+  const pacingKey = resolveEndlessNonBossPacingKey(tideNumber);
+  const pacingRule = pacingKey !== undefined ? EXPANSION_TIDE_REPLACEMENTS[pacingKey] : undefined;
+  let pacingById: Record<string, DataTideSpawnGroup> | undefined;
+  if (pacingRule !== undefined) {
+    pacingById = Object.create(null) as Record<string, DataTideSpawnGroup>;
+    for (let i = 0; i < pacingRule.addGroups.length; i += 1) {
+      const pg = pacingRule.addGroups[i]!;
+      if (
+        !hasOwn.call(pacingById, pg.ashlingId) &&
+        Number.isFinite(pg.startDelaySec) &&
+        pg.startDelaySec >= 0 &&
+        Number.isFinite(pg.intervalSec) &&
+        pg.intervalSec > 0
+      ) {
+        pacingById[pg.ashlingId] = pg;
+      }
+    }
+  }
+
+  // Per-species filtering of rule.addGroups. Also track expansion species separately from
+  // non-expansion helper host slots (e.g. Commit E12 ash-mite:1 on T11/14/16/17) so full
+  // expansion SSOT merges yield by exact reference without double-deducting base species
+  // [AUD8-05], pre-existing non-expansion helper species never trigger false partial-merge
+  // under-deduction [f98a6b61 DEF-3], and partial multi-species merges with carryover
+  // expansion addGroups still inject the remaining unmerged expansion species.
   const filteredAddGroups: DataTideSpawnGroup[] = [];
   const seenAddIds: Record<string, true> = {};
   let totalRuleAddCount = 0;
   let filteredAddCount = 0;
+  let totalExpansionAddGroups = 0;
+  let unmergedExpansionAddGroups = 0;
+  let totalExpansionAddCount = 0;
+  let filteredExpansionAddCount = 0;
   for (let i = 0; i < rule.addGroups.length; i += 1) {
     const added = rule.addGroups[i]!;
     if (!Number.isFinite(added.count) || added.count <= 0) {
@@ -194,26 +293,61 @@ export function resolveExpansionTideSpawnGroups(
     }
     seenAddIds[added.ashlingId] = true;
     totalRuleAddCount += addCount;
+    const isExpansionAddSpecies =
+      hasOwn.call(EXPANSION_ASHLING_BY_ID, added.ashlingId) ||
+      hasOwn.call(seenIntroduced, added.ashlingId);
+    if (isExpansionAddSpecies) {
+      totalExpansionAddGroups += 1;
+      totalExpansionAddCount += addCount;
+    }
     if (!hasOwn.call(presentIds, added.ashlingId)) {
+      const pacingGroup =
+        pacingById !== undefined && hasOwn.call(pacingById, added.ashlingId)
+          ? pacingById[added.ashlingId]
+          : undefined;
+      const nextStartDelaySec =
+        pacingGroup !== undefined ? pacingGroup.startDelaySec : added.startDelaySec;
+      const nextIntervalSec =
+        pacingGroup !== undefined ? pacingGroup.intervalSec : added.intervalSec;
+      const unchanged =
+        addCount === added.count &&
+        nextStartDelaySec === added.startDelaySec &&
+        nextIntervalSec === added.intervalSec;
       filteredAddGroups.push(
-        addCount === added.count
+        unchanged
           ? added
           : {
               ...added,
               count: addCount,
+              startDelaySec: nextStartDelaySec,
+              intervalSec: nextIntervalSec,
             },
       );
       filteredAddCount += addCount;
+      if (isExpansionAddSpecies) {
+        unmergedExpansionAddGroups += 1;
+        filteredExpansionAddCount += addCount;
+      }
     }
   }
 
-  if (filteredAddGroups.length === 0) {
+  if (
+    filteredAddGroups.length === 0 ||
+    (totalExpansionAddGroups > 0 && unmergedExpansionAddGroups === 0)
+  ) {
     return baseGroups;
   }
 
-  const isPartialMerge = alreadyPresentIntroduced > 0 || filteredAddCount < totalRuleAddCount;
+  const ratioTotalAddCount =
+    totalExpansionAddGroups > 0 ? totalExpansionAddCount : totalRuleAddCount;
+  const ratioFilteredAddCount =
+    totalExpansionAddGroups > 0 ? filteredExpansionAddCount : filteredAddCount;
+  const isPartialMerge =
+    alreadyPresentIntroduced > 0 || ratioFilteredAddCount < ratioTotalAddCount;
   const reduceRatio =
-    isPartialMerge && totalRuleAddCount > 0 ? clampUnit(filteredAddCount / totalRuleAddCount) : 1;
+    isPartialMerge && ratioTotalAddCount > 0
+      ? clampUnit(ratioFilteredAddCount / ratioTotalAddCount)
+      : 1;
 
   const remainingReduce: Record<string, number> = {};
   const matchingGroupCounts: Record<string, number> = {};
@@ -316,7 +450,8 @@ export function resolveExpansionTideSpawnGroups(
     }
   }
 
-  const resolved: DataTideSpawnGroup[] = [];
+  const nextCounts = new Int32Array(baseGroups.length);
+  let hasOverflow = false;
   for (let i = 0; i < baseGroups.length; i += 1) {
     const group = baseGroups[i]!;
     const safeCount =
@@ -328,28 +463,84 @@ export function resolveExpansionTideSpawnGroups(
     const toReduce = hasOwn.call(remainingReduce, id) ? remainingReduce[id]! : 0;
     if (toReduce > 0) {
       const remainingMatches = Math.max(1, matchingGroupCounts[id] ?? 1);
-      // Distribute deductions evenly across twin symmetric spawn groups (e.g. T15-T20 twin ash-dragger)
+      // Pass 1: distribute deductions evenly across twin symmetric spawn groups (e.g. T15-T20 twin ash-dragger)
       const fairShare = Math.ceil(toReduce / remainingMatches);
       const deducted = Math.min(safeCount, fairShare);
-      remainingReduce[id] = toReduce - deducted;
+      const nextRemaining = toReduce - deducted;
+      remainingReduce[id] = nextRemaining;
       matchingGroupCounts[id] = remainingMatches - 1;
-      const nextCount = safeCount - deducted;
-      if (nextCount > 0) {
-        resolved.push({
-          ...group,
-          count: nextCount,
-        });
+      nextCounts[i] = safeCount - deducted;
+      if (remainingMatches - 1 === 0 && nextRemaining > 0) {
+        hasOverflow = true;
       }
     } else {
-      resolved.push(
-        safeCount === group.count
-          ? group
-          : {
-              ...group,
-              count: safeCount,
-            },
-      );
+      nextCounts[i] = safeCount;
     }
+  }
+
+  // Pass 2+: deterministic overflow sweep runs ONLY when a smaller trailing group exhausted
+  // before absorbing its fairShare, eliminating deduction underflow on asymmetric group sizes.
+  while (hasOverflow) {
+    hasOverflow = false;
+    const overflowKeys = Object.keys(remainingReduce);
+    for (let k = 0; k < overflowKeys.length; k += 1) {
+      matchingGroupCounts[overflowKeys[k]!] = 0;
+    }
+    for (let i = 0; i < baseGroups.length; i += 1) {
+      const remCount = nextCounts[i]!;
+      if (remCount <= 0) {
+        continue;
+      }
+      const id = baseGroups[i]!.ashlingId;
+      if (hasOwn.call(remainingReduce, id) && remainingReduce[id]! > 0) {
+        matchingGroupCounts[id] = (matchingGroupCounts[id] ?? 0) + 1;
+      }
+    }
+    let madeProgress = false;
+    for (let i = 0; i < baseGroups.length; i += 1) {
+      const remCount = nextCounts[i]!;
+      if (remCount <= 0) {
+        continue;
+      }
+      const id = baseGroups[i]!.ashlingId;
+      const toReduce = hasOwn.call(remainingReduce, id) ? remainingReduce[id]! : 0;
+      if (toReduce <= 0) {
+        continue;
+      }
+      const remainingMatches = Math.max(1, matchingGroupCounts[id] ?? 1);
+      const fairShare = Math.ceil(toReduce / remainingMatches);
+      const extra = Math.min(remCount, fairShare);
+      if (extra > 0) {
+        nextCounts[i] = remCount - extra;
+        const nextRemaining = toReduce - extra;
+        remainingReduce[id] = nextRemaining;
+        matchingGroupCounts[id] = remainingMatches - 1;
+        madeProgress = true;
+        if (remainingMatches - 1 === 0 && nextRemaining > 0) {
+          hasOverflow = true;
+        }
+      }
+    }
+    if (!madeProgress) {
+      break;
+    }
+  }
+
+  const resolved: DataTideSpawnGroup[] = [];
+  for (let i = 0; i < baseGroups.length; i += 1) {
+    const nextCount = nextCounts[i]!;
+    if (nextCount <= 0) {
+      continue;
+    }
+    const group = baseGroups[i]!;
+    resolved.push(
+      nextCount === group.count
+        ? group
+        : {
+            ...group,
+            count: nextCount,
+          },
+    );
   }
 
   for (let i = 0; i < filteredAddGroups.length; i += 1) {
@@ -389,6 +580,7 @@ export type ScorchHexerChargeSnapshot = Pick<
 > & {
   readonly archetype?: Asher['archetype'];
   readonly hp?: number;
+  readonly stunTicksLeft?: number;
 };
 
 /**
@@ -403,6 +595,13 @@ export function computeScorchHexerChargeRatio(
     return 0;
   }
   if (asher.hp !== undefined && (!Number.isFinite(asher.hp) || asher.hp <= 0)) {
+    return 0;
+  }
+  if (
+    asher.stunTicksLeft !== undefined &&
+    Number.isFinite(asher.stunTicksLeft) &&
+    asher.stunTicksLeft > 0
+  ) {
     return 0;
   }
   const isHeatSpitter =
@@ -453,11 +652,19 @@ export function isHeatRangedChargingBraced(
     readonly stopRange?: number;
     readonly rangedAttackIntervalTicks?: number;
     readonly rangedCooldownTicks?: number;
+    readonly stunTicksLeft?: number;
     readonly y: number;
   },
   defenseLineY: number,
 ): boolean {
   if (asher.isBoss) {
+    return false;
+  }
+  if (
+    asher.stunTicksLeft !== undefined &&
+    Number.isFinite(asher.stunTicksLeft) &&
+    asher.stunTicksLeft > 0
+  ) {
     return false;
   }
   const heatOnHit = asher.turretHeatOnHit;
@@ -509,4 +716,233 @@ export function clampRangedReentryCooldown(
       ? Math.trunc(minTelegraphTicks)
       : 0;
   return Math.max(safeCurrent, Math.min(safeInterval, safeMin));
+}
+
+/**
+ * Runtime type guard for canonical T10+ Ashling elite affix IDs.
+ */
+export function isValidEliteAffixId(affixId: unknown): affixId is AshlingEliteAffixId {
+  return typeof affixId === 'string' && hasOwn.call(ASHLING_ELITE_AFFIX_BY_ID, affixId);
+}
+
+function resolveTideHpScaleForAffix(tideNumber: number | undefined): number {
+  if (tideNumber === undefined || !Number.isFinite(tideNumber)) {
+    return 1;
+  }
+  const tide = Math.max(1, Math.min(1_000, Math.trunc(tideNumber)));
+  for (let i = 0; i < TIDES.length; i += 1) {
+    const entry = TIDES[i]!;
+    if (entry.tideNumber === tide) {
+      return Number.isFinite(entry.hpScale) && entry.hpScale > 0
+        ? Math.min(100, Math.max(0.1, entry.hpScale))
+        : 1;
+    }
+  }
+  if (tide > 20) {
+    return 1.6 + (tide - 20) * 0.08;
+  }
+  return 1;
+}
+
+/**
+ * Single source of truth for T10+ elite affix tide gating:
+ * - T1–T9 (and any non-finite tide): false for all affixes.
+ * - T10: allows `'scorch-wake'` only, and STRICTLY rejects shield-scaling affixes
+ *   (`'surge'`, `'bastion'`, `'fission'`) to preserve the T10 zero-armored redline.
+ * - T11+: allows all 4 affixes.
+ */
+export function isEliteAffixAllowedOnTide(
+  affixId: AshlingEliteAffixId,
+  tideNumber: number,
+): boolean {
+  if (!Number.isFinite(tideNumber) || !isValidEliteAffixId(affixId)) {
+    return false;
+  }
+  const tide = Math.trunc(tideNumber);
+  if (tide < ASHLING_ELITE_DEBUT_TIDE) {
+    return false;
+  }
+  const affix = ASHLING_ELITE_AFFIX_BY_ID[affixId];
+  return tide >= affix.minTide;
+}
+
+/**
+ * Pure deterministic transformer that applies a T10+ elite affix onto a non-Boss `AsherSpec`.
+ * - Rejects Boss / Tidebringer specs, invalid affix IDs, already-affixed specs (no double-stack),
+ *   `'scorch-wake'` on ranged `stopRange > 0` species (`#4 ember-spitter`, `#8 scorch-hexer`),
+ *   and disallowed tides (e.g. T1–T9 or shield-scaling affixes on T10) by returning `spec` unchanged by reference.
+ * - Sanitizes all core and optional numeric fields so corrupted `NaN`/`Infinity`/negative inputs
+ *   cannot leak through even on fields untouched by the active affix.
+ * - Enforces `'bastion'` real `armorShred`-interactive shield DR (1.3x shield on shielded species,
+ *   preserving `#7 slag-aegis` `isGlassCoreHeavyShield`; ablative plating shield `max(52, 80% HP)`
+ *   with `50%` DR on unshielded species) and strictly non-downgrading hardness (`base >= 0.85` kept).
+ * - Scales existing shields cleanly whenever an affix sets `shieldMultiplier` (`'bastion'` 1.3x,
+ *   `'surge'` 1.2x, `'fission'` 1.2x on shielded species while leaving unshielded units at 0 shield).
+ * - Applies non-downgrading `kbResistFloor` (`'scorch-wake'` 0.25, `'surge'` 0.35, `'bastion'` 0.75),
+ *   optional tide-scaled `hpFloorAtBaseScale` (`'scorch-wake'` 32, leaving heavy units untouched),
+ *   and optional `rewardFloor` (`'fission'` 7, lifting `#2 ash-mite` `3 -> 7` for exact 1:1 scrap parity
+ *   while leaving higher-reward hosts like `#11 cinder-brood` and `#4 ember-spitter` untouched).
+ * - Leaves `turretHeatOnHit` untouched on the spec so `'scorch-wake'` applies SSOT `breachHeatBonus`
+ *   (`+12`) strictly on contact breach and `nearDeathHeatBonus` (`+8`) on near-zone combat kills
+ *   (`y >= nearDeathMinY`) without ever double-dipping ranged spit heat on synthetic fixtures.
+ */
+export function applyEliteAffixToSpec(
+  spec: AsherSpec,
+  affixId: AshlingEliteAffixId,
+  tideNumber?: number,
+): AsherSpec {
+  if (spec.isBoss || spec.tidebringerId !== undefined || spec.eliteAffix !== undefined) {
+    return spec;
+  }
+  if (!isValidEliteAffixId(affixId)) {
+    return spec;
+  }
+  if (tideNumber !== undefined && !isEliteAffixAllowedOnTide(affixId, tideNumber)) {
+    return spec;
+  }
+  if (
+    affixId === 'scorch-wake' &&
+    Number.isFinite(spec.stopRange) &&
+    (spec.stopRange ?? 0) > 0
+  ) {
+    return spec;
+  }
+
+  const affix = ASHLING_ELITE_AFFIX_BY_ID[affixId];
+  const {
+    kbResist: rawKbResist,
+    hardness: rawHardness,
+    shieldDamageReduction: rawShieldDr,
+    unshieldedHardness: rawUnshieldedHardness,
+    ...restSpec
+  } = spec;
+
+  const baseMaxHp = Number.isFinite(spec.maxHp) && spec.maxHp > 0 ? spec.maxHp : 1;
+  const hpMult = Number.isFinite(affix.hpMultiplier) && affix.hpMultiplier > 0 ? affix.hpMultiplier : 1;
+  let maxHp = Math.max(1, Math.round(baseMaxHp * hpMult));
+  if (
+    affix.hpFloorAtBaseScale !== undefined &&
+    Number.isFinite(affix.hpFloorAtBaseScale) &&
+    affix.hpFloorAtBaseScale > 0
+  ) {
+    const scaledFloor = Math.max(
+      1,
+      Math.round(affix.hpFloorAtBaseScale * resolveTideHpScaleForAffix(tideNumber)),
+    );
+    if (scaledFloor > maxHp) {
+      maxHp = scaledFloor;
+    }
+  }
+
+  const baseMaxShield = Number.isFinite(spec.maxShield) && spec.maxShield > 0 ? spec.maxShield : 0;
+  let maxShield = baseMaxShield;
+  if (baseMaxShield > 0) {
+    if (
+      affix.shieldMultiplier !== undefined &&
+      Number.isFinite(affix.shieldMultiplier) &&
+      affix.shieldMultiplier > 0
+    ) {
+      maxShield = Math.max(1, Math.round(baseMaxShield * affix.shieldMultiplier));
+    }
+  } else if (
+    affix.grantShieldHpRatio !== undefined &&
+    Number.isFinite(affix.grantShieldHpRatio) &&
+    affix.grantShieldHpRatio > 0
+  ) {
+    const minGrant =
+      affix.grantShieldMin !== undefined &&
+      Number.isFinite(affix.grantShieldMin) &&
+      affix.grantShieldMin > 0
+        ? Math.round(affix.grantShieldMin)
+        : 1;
+    maxShield = Math.max(minGrant, Math.round(maxHp * affix.grantShieldHpRatio));
+  }
+
+  const armor = Number.isFinite(spec.armor) && spec.armor > 0 ? spec.armor : 0;
+  const radius =
+    Number.isFinite(spec.radius) && spec.radius > 0 ? Math.min(200, Math.max(1, spec.radius)) : 12;
+  const contactDamage =
+    Number.isFinite(spec.contactDamage) && spec.contactDamage >= 0 ? spec.contactDamage : 0;
+  const baseReward = Number.isFinite(spec.reward) && spec.reward >= 0 ? Math.trunc(spec.reward) : 0;
+  const reward =
+    affix.rewardFloor !== undefined &&
+    Number.isFinite(affix.rewardFloor) &&
+    affix.rewardFloor > 0
+      ? Math.max(baseReward, Math.min(1_000_000, Math.round(affix.rewardFloor)))
+      : baseReward;
+
+  let speed = Number.isFinite(spec.speed) && spec.speed >= 0 ? spec.speed : 0;
+  if (
+    affix.speedMultiplier !== undefined &&
+    Number.isFinite(affix.speedMultiplier) &&
+    affix.speedMultiplier > 0 &&
+    speed > 0
+  ) {
+    speed = Number((speed * affix.speedMultiplier).toFixed(2));
+  }
+
+  let kbResist: number | undefined =
+    rawKbResist !== undefined && Number.isFinite(rawKbResist) ? clampUnit(rawKbResist) : undefined;
+  if (affix.kbResistFloor !== undefined && Number.isFinite(affix.kbResistFloor)) {
+    kbResist = Math.max(kbResist ?? 0, clampUnit(affix.kbResistFloor));
+  }
+
+  let shieldDamageReduction: number | undefined =
+    rawShieldDr !== undefined && Number.isFinite(rawShieldDr)
+      ? Math.min(0.95, Math.max(0, rawShieldDr))
+      : undefined;
+  if (
+    affix.shieldDamageReductionFloor !== undefined &&
+    Number.isFinite(affix.shieldDamageReductionFloor)
+  ) {
+    const drFloor = Math.min(0.95, Math.max(0, affix.shieldDamageReductionFloor));
+    shieldDamageReduction = Math.max(shieldDamageReduction ?? 0, drFloor);
+  }
+
+  let hardness: number | undefined =
+    rawHardness !== undefined && Number.isFinite(rawHardness) ? clampUnit(rawHardness) : undefined;
+  if (affix.hardnessBonus !== undefined && Number.isFinite(affix.hardnessBonus)) {
+    let baseHardness: number;
+    if (hardness !== undefined) {
+      baseHardness = hardness;
+    } else {
+      const armorH = armor > 0 ? armor / (armor + ARMOR_HARDNESS_SCALE) : 0;
+      const shieldH = baseMaxShield > 0 ? SHIELD_HARDNESS_BONUS : 0;
+      baseHardness = clampUnit(1 - (1 - armorH) * (1 - shieldH));
+    }
+    hardness =
+      baseHardness >= ASHLING_ELITE_HARDNESS_CAP
+        ? baseHardness
+        : Number(
+            Math.min(ASHLING_ELITE_HARDNESS_CAP, Math.max(0, baseHardness + affix.hardnessBonus)).toFixed(
+              4,
+            ),
+          );
+  }
+
+  const unshieldedHardness: number | undefined =
+    rawUnshieldedHardness !== undefined && Number.isFinite(rawUnshieldedHardness)
+      ? clampUnit(rawUnshieldedHardness)
+      : undefined;
+
+  const registeredVariant = resolveExpansionEliteVariant(spec.id, affixId);
+  const eliteName =
+    registeredVariant !== undefined ? registeredVariant.name : `${affix.name}·${spec.name}`;
+
+  return {
+    ...restSpec,
+    name: eliteName,
+    maxHp,
+    maxShield,
+    armor,
+    speed,
+    radius,
+    contactDamage,
+    reward,
+    ...(kbResist !== undefined ? { kbResist } : {}),
+    ...(hardness !== undefined ? { hardness } : {}),
+    ...(shieldDamageReduction !== undefined ? { shieldDamageReduction } : {}),
+    ...(unshieldedHardness !== undefined ? { unshieldedHardness } : {}),
+    eliteAffix: affixId,
+  };
 }

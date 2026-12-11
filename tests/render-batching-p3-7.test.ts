@@ -693,7 +693,6 @@ interface SceneInternals {
   visualTimeMs: number;
   worldGfx: WebGLRecordingGraphics | Canvas2DRecordingGraphics;
   fxGfx: WebGLRecordingGraphics | Canvas2DRecordingGraphics;
-  reticleGfx: WebGLRecordingGraphics | Canvas2DRecordingGraphics;
   hudGfx: WebGLRecordingGraphics | Canvas2DRecordingGraphics;
   particles: ParticleSlot[];
   chainSweeps: ChainSweepSlot[];
@@ -797,15 +796,12 @@ function createSceneHarness(useCanvas2D = false) {
   const s = scene as unknown as SceneInternals;
   const worldGfx = useCanvas2D ? new Canvas2DRecordingGraphics() : new WebGLRecordingGraphics();
   const fxGfx = useCanvas2D ? new Canvas2DRecordingGraphics() : new WebGLRecordingGraphics();
-  const reticleGfx = useCanvas2D ? new Canvas2DRecordingGraphics() : new WebGLRecordingGraphics();
   const hudGfx = useCanvas2D ? new Canvas2DRecordingGraphics() : new WebGLRecordingGraphics();
   worldGfx.setDepth(s.worldGfx.depth);
   fxGfx.setDepth(s.fxGfx.depth);
-  reticleGfx.setDepth(s.reticleGfx.depth);
   hudGfx.setDepth(s.hudGfx.depth);
   s.worldGfx = worldGfx;
   s.fxGfx = fxGfx;
-  s.reticleGfx = reticleGfx;
   s.hudGfx = hudGfx;
   s.sim.phase = 'combat';
   s.sim.ashers = [];
@@ -1306,8 +1302,8 @@ describe('P3-7 AshtideScene live renderWorld parity & fillStyle batching reducti
       }
 
       // 2. Multi-segment chainSweep (6 points = 5 segments, Flash-ON):
-      // Before: 1 cloud + 5 outer + 5 inner = 11 fillStyle calls.
-      // After:  1 cloud + 1 outer + 1 inner = 3 fillStyle calls (8 saved!).
+      // Before: 1 cloud + 5 dark + 5 outer + 5 inner = 16 fillStyle calls.
+      // After:  1 cloud + 1 dark + 1 outer + 1 inner = 4 fillStyle calls (12 saved!).
       const sweep = s.chainSweeps[0]!;
       sweep.active = true;
       sweep.tier = 'collapse';
@@ -1335,7 +1331,7 @@ describe('P3-7 AshtideScene live renderWorld parity & fillStyle batching reducti
       expect(fx.strokePathCount).toBe(0);
       expect(fx.nanCount).toBe(0);
       const chainSweepAddedFillStyles = fx.fillStyleCalls.length - baselineFxFillStyles;
-      expect(chainSweepAddedFillStyles).toBe(3);
+      expect(chainSweepAddedFillStyles).toBe(4);
       // Verify all 5 outer + 5 inner segments still emitted (10 tris each) and ALL outer precede ALL inner (P3-1)
       const outerSweepTris = fx.triangles.filter((t) => t.color === 0xfbbf24);
       const innerSweepTris = fx.triangles.filter((t) => t.color === 0xfef3c7);
@@ -1347,56 +1343,47 @@ describe('P3-7 AshtideScene live renderWorld parity & fillStyle batching reducti
       sweep.active = false;
 
       // 3. drawHordeSpecialFx (heat diamond + 3-way split + volatile detonation + kiln-ram enrage)
+      // Verify Global Pass-1 (dark backing) strictly precedes Global Pass-2 (foreground) on each bright channel.
       const a11y: AccessibilitySettings = {
         ...DEFAULT_ACCESSIBILITY,
         flashEnabled: true,
         flashIntensity: 1,
       };
-      s.hordeSpecialFx.reset();
-      s.hordeSpecialFx.triggerSpitterAttack(270, 360, 270, 560, a11y, 'heat');
-      s.hordeSpecialFx.update(175, a11y); // impact phase so 4-segment heat diamond renders
-      s.hordeSpecialFx.triggerSplitterRupture(200, 400, 16, a11y, 3);
-      s.hordeSpecialFx.triggerVolatileDetonation(340, 420, 36, a11y, 12);
-      s.hordeSpecialFx.triggerEnrageIgnition(270, 310, 18, a11y);
-
-      const hordeFx = new WebGLRecordingGraphics();
-      s.drawHordeSpecialFx(hordeFx, true);
-      expect(hordeFx.strokePathCount).toBe(0);
-      expect(hordeFx.nanCount).toBe(0);
-
-      // Exact fillStyle breakdown:
-      // - Heat impact: 1 outer back ring + 1 (4 diamond back segs, was 4) + 1 outer fg ring + 1 (4 diamond fg segs, was 4) = 4 (was 10, 6 saved)
-      // - 3-way split: 1 back ring + 1 (3 back filaments, was 3) + 1 fg ring + 1 (3 fg filaments, was 3) + 1 core disk = 5 (was 9, 4 saved)
-      // - Volatile det w/ heat ring: 1 outer back ring + 1 heat back ring + 1 (6 back shards, was 6) + 1 outer fg ring + 1 heat fg ring + 1 (6 fg shards, was 6) + 1 core disk = 7 (was 17, 10 saved)
-      // - Kiln-ram enrage: 1 back ring + 1 (4 back vents, was 4) + 1 fg ring + 1 (4 fg vents, was 4) + 1 core disk = 5 (was 11, 6 saved)
-      // Total: 21 (was 47, 26 fillStyle switches eliminated — 55.3% reduction!)
-      // (Note: if spit bolt still has trailAlpha > 0.01, trail+head adds 3 instead of 6.)
-      const activeSpit = s.hordeSpecialFx.getActiveSpitsView()[0]!;
-      const expectedSpitExtra =
-        (activeSpit && Number.isFinite(activeSpit.muzzleAlpha) && activeSpit.muzzleAlpha > 0.01 ? 2 : 0) +
-        (activeSpit && Number.isFinite(activeSpit.trailAlpha) && activeSpit.trailAlpha > 0.01 ? 3 : 0);
-      expect(hordeFx.fillStyleCalls.length).toBe(21 + expectedSpitExtra);
-
-      // Verify backing-before-foreground painter order preserved for every single special FX element (P3-1):
-      // within each spatially separated sub-effect (split x~200, enrage x~270 y~310, volatile x~340, heat impact x~270 y~560),
-      // ALL 0x0d1015 dark backing triangles strictly precede ALL foreground triangles!
-      const subRegions: ReadonlyArray<{ label: string; pred: (cx: number, cy: number) => boolean }> = [
-        { label: 'split', pred: (cx) => cx < 235 },
-        { label: 'volatile', pred: (cx) => cx > 305 },
-        { label: 'enrage', pred: (cx, cy) => cx >= 235 && cx <= 305 && cy < 430 },
-        { label: 'heat-impact', pred: (cx, cy) => cx >= 235 && cx <= 305 && cy >= 430 },
+      const hordeChannels: ReadonlyArray<{ label: string; trigger: () => void }> = [
+        {
+          label: 'heat-impact',
+          trigger: () => {
+            s.hordeSpecialFx.triggerSpitterAttack(270, 360, 270, 560, a11y, 'heat');
+            s.hordeSpecialFx.update(175, a11y);
+          },
+        },
+        {
+          label: 'split',
+          trigger: () => s.hordeSpecialFx.triggerSplitterRupture(200, 400, 16, a11y, 3),
+        },
+        {
+          label: 'volatile',
+          trigger: () => s.hordeSpecialFx.triggerVolatileDetonation(340, 420, 36, a11y, 12),
+        },
+        {
+          label: 'enrage',
+          trigger: () => s.hordeSpecialFx.triggerEnrageIgnition(270, 310, 18, a11y),
+        },
       ];
-      for (const reg of subRegions) {
-        const regTris = hordeFx.triangles.filter((t) =>
-          reg.pred((t.x0 + t.x1 + t.x2) / 3, (t.y0 + t.y1 + t.y2) / 3),
-        );
-        const regBack = regTris.filter((t) => t.color === 0x0d1015);
-        const regFg = regTris.filter((t) => t.color !== 0x0d1015);
-        expect(regBack.length, `P3-1 ${reg.label} emits dark backing tris`).toBeGreaterThan(0);
-        expect(regFg.length, `P3-1 ${reg.label} emits foreground tris`).toBeGreaterThan(0);
+      for (const ch of hordeChannels) {
+        s.hordeSpecialFx.reset();
+        ch.trigger();
+        const hordeFx = new WebGLRecordingGraphics();
+        s.drawHordeSpecialFx(hordeFx, true);
+        expect(hordeFx.strokePathCount, `P3-1 ${ch.label} 0 strokePath`).toBe(0);
+        expect(hordeFx.nanCount, `P3-1 ${ch.label} 0 NaN`).toBe(0);
+        const regBack = hordeFx.triangles.filter((t) => t.color === 0x0d1015);
+        const regFg = hordeFx.triangles.filter((t) => t.color !== 0x0d1015);
+        expect(regBack.length, `P3-1 ${ch.label} emits dark backing tris`).toBeGreaterThan(0);
+        expect(regFg.length, `P3-1 ${ch.label} emits foreground tris`).toBeGreaterThan(0);
         expect(
           Math.max(...regBack.map((t) => t.order)),
-          `P3-1 ${reg.label}: all dark backing precedes all foreground`,
+          `P3-1 ${ch.label}: all dark backing precedes all foreground`,
         ).toBeLessThan(Math.min(...regFg.map((t) => t.order)));
       }
 
@@ -1407,6 +1394,7 @@ describe('P3-7 AshtideScene live renderWorld parity & fillStyle batching reducti
         x: 270,
         y: 260,
         radius: 38,
+        speed: 65,
         formIndex: 3,
         telegraphKind: 'lunge_surge',
         telegraphTicksLeft: 25,
@@ -1419,36 +1407,34 @@ describe('P3-7 AshtideScene live renderWorld parity & fillStyle batching reducti
 
       const rBoss = computeBossVisualRadius(boss.radius);
       const interruptArcR = rBoss + 24;
-      const lungeBackStyleCalls = bossG.fillStyleCalls.filter(
-        (c) => c.color === 0x0d1015 && Math.abs(c.alpha - 0.86) < 1e-9,
-      );
-      // All 3 chevrons x 2 arms = 6 backing segments emitted under strictly 1 fillStyle(0x0d1015, 0.86)!
-      expect(lungeBackStyleCalls).toHaveLength(1);
-
+      // [R38-4] main uses BOSS_RING_BACKING_ALPHA = 0.85; batched per-chevron reduces 12 fillStyle switches -> <= 6
       const chevronBackTris = bossG.triangles.filter(
         (t) =>
           t.color === 0x0d1015 &&
-          Math.abs(t.alpha - 0.86) < 1e-9 &&
+          Math.abs(t.alpha - 0.85) < 1e-4 &&
           Math.min(t.y0, t.y1, t.y2) >= boss.y + interruptArcR + 7,
       );
       // 3 chevrons x 2 arms x 2 tris = 12 backing triangles
       expect(chevronBackTris).toHaveLength(12);
 
-      // All 6 foreground arms (12 triangles) paint strictly AFTER the last backing triangle
+      const minBackOrder = Math.min(...chevronBackTris.map((t) => t.order));
       const maxBackOrder = Math.max(...chevronBackTris.map((t) => t.order));
       const chevronFgTris = bossG.triangles.filter(
         (t) =>
           t.color !== 0x0d1015 &&
-          t.order > maxBackOrder &&
+          t.order > minBackOrder &&
           Math.min(t.y0, t.y1, t.y2) >= boss.y + interruptArcR + 7,
       );
       expect(chevronFgTris).toHaveLength(12);
-      // And foreground fillStyle switches across the 6 arms <= 3 (at most 1 per chevron instead of 6)
-      const fgStyleCallsAfterBack = bossG.fillStyleCalls.filter(
-        (c) => c.order > maxBackOrder && c.order < Math.max(...chevronFgTris.map((t) => t.order)),
+      const maxFgOrder = Math.max(...chevronFgTris.map((t) => t.order));
+      // Total fillStyle switches across all 3 chevrons (12 arm draws) <= 6 (2 per chevron instead of 4 per chevron!)
+      const chevronStyleCalls = bossG.fillStyleCalls.filter(
+        (c) => c.order >= minBackOrder - 1 && c.order < maxFgOrder,
       );
-      expect(fgStyleCallsAfterBack.length).toBeGreaterThanOrEqual(1);
-      expect(fgStyleCallsAfterBack.length).toBeLessThanOrEqual(3);
+      expect(chevronStyleCalls.length).toBeGreaterThanOrEqual(2);
+      expect(chevronStyleCalls.length).toBeLessThanOrEqual(6);
+      expect(minBackOrder).toBeLessThan(Math.min(...chevronFgTris.map((t) => t.order)));
+      expect(maxBackOrder).toBeLessThan(maxFgOrder);
 
       // 5. Combined stress renderWorld frame (180 swarm_lod + 60 sparks + chainSweep + hordeSpecialFx + lunge_surge boss)
       const stressAshers: Asher[] = [boss];
@@ -1810,10 +1796,16 @@ describe('P3-7 AshtideScene live renderWorld parity & fillStyle batching reducti
         (c) => c.order >= minBarrageOrder - 1 && c.order <= maxBarrageOrder,
       );
       expect(barrageStyleCalls.length, 'Audit #6: 6-bolt ranged_barrage uses <= 4 batched fillStyle switches instead of 36').toBeLessThanOrEqual(4);
-      const backTris = barrageTris.filter((t) => t.color === 0x0b0e14 || t.color === 0x0d1015);
+      const beamBackTris = barrageTris.filter((t) => t.color === 0x0b0e14);
+      const crossbarBackTris = barrageTris.filter((t) => t.color === 0x0d1015);
       const fgTris = barrageTris.filter((t) => t.color !== 0x0b0e14 && t.color !== 0x0d1015);
-      expect(Math.max(...backTris.map((t) => t.order)), 'Audit #6: all ranged_barrage backings precede all foregrounds').toBeLessThan(
+      expect(beamBackTris.length, 'ranged_barrage emits beam dark backings').toBeGreaterThanOrEqual(6);
+      expect(crossbarBackTris.length, 'ranged_barrage emits crossbar dark backings').toBeGreaterThanOrEqual(12);
+      expect(Math.max(...beamBackTris.map((t) => t.order)), 'Pass 1 beam backings precede all foregrounds').toBeLessThan(
         Math.min(...fgTris.map((t) => t.order)),
+      );
+      expect(Math.max(...crossbarBackTris.map((t) => t.order)), 'Pass 3 crossbar backings precede Pass 4 crossbar foregrounds').toBeLessThan(
+        Math.max(...fgTris.map((t) => t.order)),
       );
 
       // 3. Audit #6 P2: 6-bolt simultaneous drawBarrageBolts volley batches to <= 5 fillStyle switches (down from 30!)
@@ -1866,7 +1858,7 @@ describe('P3-7 AshtideScene live renderWorld parity & fillStyle batching reducti
       const baseCalls = fx.fillStyleCalls.length;
       const baseTris = fx.triangles.length;
 
-      // 2. 60 homogeneous normal rapid_stream shots: 120 fillStyle -> 2 fillStyle (outer sheath + bright core)!
+      // 2. 60 homogeneous normal rapid_stream shots: 180 fillStyle -> 3 fillStyle (dark backing + outer sheath + bright core)!
       const normalShots = [];
       for (let i = 0; i < 60; i += 1) {
         normalShots.push({
@@ -1889,8 +1881,8 @@ describe('P3-7 AshtideScene live renderWorld parity & fillStyle batching reducti
       s.renderWorld(1);
       expect(fx.nanCount).toBe(0);
       expect(fx.strokePathCount).toBe(0);
-      expect(fx.triangles.length - baseTris, '60 normal shots emit 60*(2 outer + 2 core) = 240 tris').toBe(240);
-      expect(fx.fillStyleCalls.length - baseCalls, '60 normal rapid_stream shots collapse 120 fillStyle -> 2').toBe(2);
+      expect(fx.triangles.length - baseTris, '60 normal shots emit 60*(2 dark + 2 outer + 2 core) = 360 tris').toBe(360);
+      expect(fx.fillStyleCalls.length - baseCalls, '60 normal rapid_stream shots collapse 180 fillStyle -> 3').toBe(3);
 
       // 3. 60 redline rapid_stream shots: 180 fillStyle -> 3 fillStyle, AND ALL dark casings (0x0d1015) strictly before ALL outer sheaths (0xff451a) strictly before ALL bright cores (0xfde047)!
       const redlineShots = normalShots.map((p, idx) => ({
@@ -1934,10 +1926,14 @@ describe('P3-7 AshtideScene live renderWorld parity & fillStyle batching reducti
       s.events.emit('shutdown');
     }
 
-    // 5. Canvas2D parity + >128 capacity growth (160 shots, zero crash, 0 strokePath, 0 NaN)
+    // 5. Canvas2D parity + >128 capacity growth (160 shots, zero crash, 0 projectile strokePath, 0 NaN)
     const { s: s2d, fxGfx: fx2dGfx } = createSceneHarness(true);
     try {
       const fx2d = fx2dGfx as Canvas2DRecordingGraphics;
+      s2d.sim.projectiles = [];
+      s2d.renderWorld(1);
+      const base2dStrokePaths = fx2d.ops.filter((o) => o.kind === 'strokePath').length;
+      const base2dFillPaths = fx2d.ops.filter((o) => o.kind === 'fillPath').length;
       const manyShots = [];
       for (let i = 0; i < 160; i += 1) {
         manyShots.push({
@@ -1959,8 +1955,13 @@ describe('P3-7 AshtideScene live renderWorld parity & fillStyle batching reducti
       s2d.sim.projectiles = manyShots as unknown as SimState['projectiles'];
       s2d.renderWorld(1);
       expect(fx2d.nanCount).toBe(0);
-      expect(fx2d.ops.filter((o) => o.kind === 'strokePath')).toHaveLength(0);
-      expect(fx2d.ops.filter((o) => o.kind === 'fillPath').length).toBeGreaterThanOrEqual(160 * 2);
+      expect(
+        fx2d.ops.filter((o) => o.kind === 'strokePath').length - base2dStrokePaths,
+        'rapid_stream Canvas2D emits 0 extra strokePath ops',
+      ).toBe(0);
+      expect(
+        fx2d.ops.filter((o) => o.kind === 'fillPath').length - base2dFillPaths,
+      ).toBeGreaterThanOrEqual(160 * 3);
     } finally {
       s2d.events.emit('shutdown');
     }

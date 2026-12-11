@@ -40,7 +40,6 @@ class R26SceneMockGraphics {
   lineAlpha = 1;
   triangles: RecordedTri[] = [];
   fillRects: RecordedFillRect[] = [];
-  fillPathCalls = 0;
   strokePathCalls = 0;
   depth = 0;
 
@@ -76,7 +75,6 @@ class R26SceneMockGraphics {
   clear(): this {
     this.triangles.length = 0;
     this.fillRects.length = 0;
-    this.fillPathCalls = 0;
     this.strokePathCalls = 0;
     return this;
   }
@@ -131,7 +129,6 @@ class R26SceneMockGraphics {
     return this;
   }
   fillPath(): this {
-    this.fillPathCalls += 1;
     return this;
   }
   strokePath(): this {
@@ -356,7 +353,6 @@ interface R26SceneAccess {
   sim: SimState;
   worldGfx: R26SceneMockGraphics;
   fxGfx: R26SceneMockGraphics;
-  reticleGfx: R26SceneMockGraphics;
   hudGfx: R26SceneMockGraphics;
   accessibility: AccessibilitySettings;
   aimX: number;
@@ -447,15 +443,13 @@ function createSceneHarness(fxFastTriangle = true) {
   const s = scene as unknown as R26SceneAccess;
   const worldGfx = new R26SceneMockGraphics(true);
   const fxGfx = new R26SceneMockGraphics(fxFastTriangle);
-  const reticleGfx = new R26SceneMockGraphics(fxFastTriangle);
   const hudGfx = new R26SceneMockGraphics(true);
   scene.create();
   s.worldGfx = worldGfx;
   s.fxGfx = fxGfx;
-  s.reticleGfx = reticleGfx;
   s.hudGfx = hudGfx;
   s.sim.phase = 'combat';
-  return { scene, s, worldGfx, fxGfx, reticleGfx, hudGfx };
+  return { scene, s, worldGfx, fxGfx, hudGfx };
 }
 
 function countSweepOverlaps(
@@ -633,12 +627,8 @@ describe('R26 Visual Polish — Scene Combat Fixes (#1 ImpactRing Clip, #3a Swee
       }
     }
 
-    // 3. Headless fallback (no fillTriangle on fxGfx / reticleGfx) stays safe and does not throw
-    const {
-      s: headlessScene,
-      fxGfx: headlessFx,
-      reticleGfx: headlessReticle,
-    } = createSceneHarness(false);
+    // 3. Headless fallback (no fillTriangle on fxGfx) stays safe and does not throw
+    const { s: headlessScene, fxGfx: headlessFx } = createSceneHarness(false);
     headlessScene.sim.ashers = [];
     headlessScene.sim.projectiles = [];
     headlessScene.impactRings[0]!.active = true;
@@ -649,10 +639,8 @@ describe('R26 Visual Polish — Scene Combat Fixes (#1 ImpactRing Clip, #3a Swee
     headlessScene.impactRings[0]!.elapsedMs = 180;
     headlessScene.impactRings[0]!.lifeMs = 280;
     headlessFx.clear();
-    headlessReticle.clear();
     expect(() => headlessScene.renderWorld(1)).not.toThrow();
-    expect(headlessFx.fillPathCalls).toBeGreaterThan(0);
-    expect(headlessReticle.strokePathCalls).toBeGreaterThan(0);
+    expect(headlessFx.strokePathCalls).toBeGreaterThan(0);
   });
 
   it('[R26-2 / R25-6(a)] Coalesces relocateSweepCalloutFromPopups to <= 1 call per frame across updateVisualEffects + renderWorld + renderHud and full scene.update() while keeping 0 popup overlaps', () => {
@@ -805,7 +793,7 @@ describe('R26 Visual Polish — Scene Combat Fixes (#1 ImpactRing Clip, #3a Swee
   });
 
   it('[R26-3] Keeps reticle (+) and all 6 turret aim previews strictly below Boss HP bar bottom (y >= 110, zero bleed into y=66..108) when Boss HP bar is visible', () => {
-    const { s, worldGfx, fxGfx, reticleGfx } = createSceneHarness(true);
+    const { s, worldGfx, fxGfx } = createSceneHarness(true);
     s.sim.ashers = [];
     s.sim.tideState.pendingSpawns = [];
     s.sim.projectiles = [];
@@ -840,25 +828,24 @@ describe('R26 Visual Polish — Scene Combat Fixes (#1 ImpactRing Clip, #3a Swee
 
         worldGfx.clear();
         fxGfx.clear();
-        reticleGfx.clear();
         s.renderWorld(1);
 
         const ctx = `delivery=${delivery} overheated=${overheated}`;
 
-        // 1. Reticle geometry on reticleGfx (ring triangles + crosshair fillRects + overheat ring) must stay strictly >= 110
-        const upperReticleTris = reticleGfx.triangles.filter(
+        // 1. Reticle geometry on fxGfx (ring triangles + crosshair fillRects + overheat ring) must stay strictly >= 110
+        const upperFxTris = fxGfx.triangles.filter(
           (t) => Math.min(t.y0, t.y1, t.y2) < 300,
         );
-        expect(upperReticleTris.length, `${ctx}: reticle ring triangles emitted`).toBeGreaterThan(0);
-        for (const tri of upperReticleTris) {
+        expect(upperFxTris.length, `${ctx}: reticle ring triangles emitted`).toBeGreaterThan(0);
+        for (const tri of upperFxTris) {
           for (const vy of [tri.y0, tri.y1, tri.y2]) {
             expect(vy, `${ctx}: reticle tri y=${vy} >= 110 (Boss HP bar bottom is 108)`).toBeGreaterThanOrEqual(110);
           }
         }
 
-        const upperReticleRects = reticleGfx.fillRects.filter((r) => r.y < 300);
-        expect(upperReticleRects.length, `${ctx}: reticle crosshair tick rects emitted`).toBeGreaterThan(0);
-        for (const rect of upperReticleRects) {
+        const upperFxRects = fxGfx.fillRects.filter((r) => r.y < 300);
+        expect(upperFxRects.length, `${ctx}: reticle crosshair tick rects emitted`).toBeGreaterThan(0);
+        for (const rect of upperFxRects) {
           expect(rect.y, `${ctx}: reticle tick y=${rect.y} >= 110 (Boss HP bar bottom is 108)`).toBeGreaterThanOrEqual(110);
         }
 
@@ -885,10 +872,9 @@ describe('R26 Visual Polish — Scene Combat Fixes (#1 ImpactRing Clip, #3a Swee
     s.sim.turret.overheated = false;
     s.sim.turret.heat = 0;
     fxGfx.clear();
-    reticleGfx.clear();
     s.renderWorld(1);
     const hiddenMinReticleY = Math.min(
-      ...reticleGfx.triangles.filter((t) => Math.min(t.y0, t.y1, t.y2) < 300).flatMap((t) => [t.y0, t.y1, t.y2]),
+      ...fxGfx.triangles.filter((t) => Math.min(t.y0, t.y1, t.y2) < 300).flatMap((t) => [t.y0, t.y1, t.y2]),
     );
     expect(hiddenMinReticleY).toBeLessThan(100);
   });
@@ -1046,6 +1032,7 @@ describe('R26 Visual Polish — Scene Combat Fixes (#1 ImpactRing Clip, #3a Swee
         fxGfx.clear();
         s.renderWorld(1);
         const tri = fxGfx.triangles.find((t) => {
+          if (t.color === 0x0d1015) return false;
           const cx = (t.x0 + t.x1 + t.x2) / 3;
           const cy = (t.y0 + t.y1 + t.y2) / 3;
           return Math.abs(cx - 270) < 25 && Math.abs(cy - 360) < 25;
@@ -1085,6 +1072,7 @@ describe('R26 Visual Polish — Scene Combat Fixes (#1 ImpactRing Clip, #3a Swee
       fxGfx.clear();
       s.renderWorld(1);
       const tri = fxGfx.triangles.find((t) => {
+        if (t.color === 0x0d1015) return false;
         const cx = (t.x0 + t.x1 + t.x2) / 3;
         const cy = (t.y0 + t.y1 + t.y2) / 3;
         return Math.hypot(cx - 270, cy - 360) <= 40;
@@ -1361,6 +1349,7 @@ describe('R26 Visual Polish — Scene Combat Fixes (#1 ImpactRing Clip, #3a Swee
         fxGfx.clear();
         s.renderWorld(1);
         const tri = fxGfx.triangles.find((t) => {
+          if (t.color === 0x0d1015) return false;
           const cx = (t.x0 + t.x1 + t.x2) / 3;
           const cy = (t.y0 + t.y1 + t.y2) / 3;
           return Math.abs(cx - 270) < 25 && Math.abs(cy - 360) < 25;
@@ -1406,6 +1395,7 @@ describe('R26 Visual Polish — Scene Combat Fixes (#1 ImpactRing Clip, #3a Swee
       fxGfx.clear();
       s.renderWorld(1);
       const tri = fxGfx.triangles.find((t) => {
+        if (t.color === 0x0d1015) return false;
         const cx = (t.x0 + t.x1 + t.x2) / 3;
         const cy = (t.y0 + t.y1 + t.y2) / 3;
         return Math.hypot(cx - 270, cy - 360) <= 40;

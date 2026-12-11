@@ -1,12 +1,17 @@
 import type Phaser from 'phaser';
-import { DEFAULT_FEEL_CONFIG, clamp01 } from './config';
+import { DEFAULT_FEEL_CONFIG, clamp01, sanitizeDtMs } from './config';
 import type { DamageNumberItem, DamageNumberTier, PendingImpactSlash } from './damageNumbers';
 import { PALETTE } from './palette';
+
+/** WCAG 2.1 SC 2.3.1 refractory cooldown (340 ms => <= 2.94 Hz < 3.0 Hz) for transient impact slashes & normal baselines. */
+export const DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS = 340;
 
 const NUMBER_FONT_FAMILY =
   '"Bahnschrift", "DIN Alternate", "Segoe UI", "Microsoft YaHei", system-ui, sans-serif';
 
 const TIER_RENDER_ORDER: readonly DamageNumberTier[] = ['armored', 'normal', 'crit'];
+const TIER_OVERFLOW_ORDER: readonly DamageNumberTier[] = ['crit', 'normal', 'armored'];
+const EMPTY_SLASHES: readonly PendingImpactSlash[] = Object.freeze([]);
 
 function parseHexColor(hex: string): number {
   const normalized = hex.startsWith('#') ? hex.slice(1) : hex;
@@ -61,6 +66,12 @@ function resolveFontSizeStr(fontSizePx: number): string {
 }
 
 type TierIndex = 0 | 1 | 2;
+type BaseGfxPass = 'both' | 'backing' | 'foreground';
+
+const BASE_OP_SLASH = 0;
+const BASE_OP_ARMORED = 1;
+const BASE_OP_BASELINE = 2;
+const BASE_OP_STRIDE = 7;
 
 function tierToIndex(tier: DamageNumberTier): TierIndex {
   return tier === 'crit' ? 2 : tier === 'armored' ? 1 : 0;
@@ -70,6 +81,8 @@ interface PooledMainText {
   readonly obj: Phaser.GameObjects.Text;
   readonly stylePayload: Phaser.Types.GameObjects.Text.TextStyle;
   boundItemId: number | null;
+  seenGen: number;
+  pendingTier: TierIndex;
   text: string;
   lastTier: TierIndex;
   lastFontSizePx: number;
@@ -83,6 +96,9 @@ interface PooledMainText {
   lastRotation: number;
   lastScale: number;
   lastAlpha: number;
+  lastAgeMs: number;
+  brightBaseline: boolean;
+  baselineEvaluated: boolean;
 }
 
 type CritBadgeDisplayObj = Phaser.GameObjects.Text | Phaser.GameObjects.Image;
@@ -91,6 +107,7 @@ interface PooledCritBadge {
   readonly obj: CritBadgeDisplayObj;
   readonly isBakedImage: boolean;
   boundItemId: number | null;
+  seenGen: number;
   appliedResolution: number;
   visible: boolean;
   lastX: number;
@@ -314,8 +331,21 @@ export class PhaserDamageNumberRenderer {
   private readonly critBadges: PooledCritBadge[];
   private readonly mainSlotById = new Map<number, number>();
   private readonly badgeSlotById = new Map<number, number>();
-  private readonly seenIds = new Set<number>();
-  private readonly seenCritIds = new Set<number>();
+  private readonly slashDecisionIds: Float64Array;
+  private readonly slashDecisionBright: Uint8Array;
+  private readonly slashDecisionSeenGen: Uint32Array;
+  private slashDecisionCount = 0;
+  private slashDecisionCursor = 0;
+  private baseOpKinds: Uint8Array;
+  private baseOpData: Float64Array;
+  private baseOpCount = 0;
+  private renderFrameGen = 0;
+  private globalBrightCdMs = 0;
+  private pendingExternalBrightCdMs = 0;
+  private globalBrightBurstOpenedThisFrame = false;
+  private critSlashBrightCdMs = 0;
+  private normalBaselineBrightCdMs = 0;
+  private lastSceneTimeNow = Number.NaN;
   private readonly metricsCacheByTier: readonly [
     Map<number, Phaser.Types.GameObjects.Text.TextMetrics>,
     Map<number, Phaser.Types.GameObjects.Text.TextMetrics>,
@@ -341,6 +371,12 @@ export class PhaserDamageNumberRenderer {
   ) {
     this.scene = scene;
     this.capacity = Math.max(1, Math.floor(Number.isFinite(capacity) ? capacity : 64));
+    const slashDecisionCap = Math.max(64, this.capacity * 2);
+    this.slashDecisionIds = new Float64Array(slashDecisionCap).fill(-1);
+    this.slashDecisionBright = new Uint8Array(slashDecisionCap);
+    this.slashDecisionSeenGen = new Uint32Array(slashDecisionCap);
+    this.baseOpKinds = new Uint8Array(slashDecisionCap);
+    this.baseOpData = new Float64Array(slashDecisionCap * BASE_OP_STRIDE);
     this.textResolution = Math.max(
       1,
       Math.min(4, Math.round(Number.isFinite(textResolution) ? textResolution : 2)),
@@ -402,6 +438,8 @@ export class PhaserDamageNumberRenderer {
         obj: mainObj,
         stylePayload: slotStylePayload,
         boundItemId: null,
+        seenGen: 0,
+        pendingTier: 0,
         text: '',
         lastTier: 0,
         lastFontSizePx: 26,
@@ -415,6 +453,9 @@ export class PhaserDamageNumberRenderer {
         lastRotation: Number.NaN,
         lastScale: Number.NaN,
         lastAlpha: Number.NaN,
+        lastAgeMs: Number.NaN,
+        brightBaseline: false,
+        baselineEvaluated: false,
       });
 
       if (this.bakedBadgeTexKey !== null) {
@@ -427,6 +468,7 @@ export class PhaserDamageNumberRenderer {
           obj: badgeImg,
           isBakedImage: true,
           boundItemId: null,
+          seenGen: 0,
           appliedResolution: this.textResolution,
           visible: false,
           lastX: Number.NaN,
@@ -461,6 +503,7 @@ export class PhaserDamageNumberRenderer {
           obj: badgeObj,
           isBakedImage: false,
           boundItemId: null,
+          seenGen: 0,
           appliedResolution: this.textResolution,
           visible: false,
           lastX: Number.NaN,
@@ -587,7 +630,7 @@ export class PhaserDamageNumberRenderer {
       }
     }
 
-    const chosenIdx =
+    let chosenIdx =
       exactMatchIdx !== -1
         ? exactMatchIdx
         : emptyStyleMatchIdx !== -1
@@ -597,6 +640,45 @@ export class PhaserDamageNumberRenderer {
             : emptyFreeIdx !== -1
               ? emptyFreeIdx
               : firstFreeIdx;
+    if (chosenIdx === -1 && tierIdx !== 1) {
+      // Pool saturated by surviving lower-priority items: crit evicts armored then normal; normal evicts armored
+      let armoredVictimIdx = -1;
+      let armoredVictimAge = Number.NEGATIVE_INFINITY;
+      let normalVictimIdx = -1;
+      let normalVictimAge = Number.NEGATIVE_INFINITY;
+      for (let i = 0; i < this.mainTexts.length; i += 1) {
+        const candidate = this.mainTexts[i];
+        if (!candidate || candidate.boundItemId === null) {
+          continue;
+        }
+        const age = Number.isFinite(candidate.lastAgeMs)
+          ? candidate.lastAgeMs
+          : Number.NEGATIVE_INFINITY;
+        if (candidate.pendingTier === 1) {
+          if (armoredVictimIdx === -1 || age > armoredVictimAge) {
+            armoredVictimIdx = i;
+            armoredVictimAge = age;
+          }
+        } else if (tierIdx === 2 && candidate.pendingTier === 0) {
+          if (normalVictimIdx === -1 || age > normalVictimAge) {
+            normalVictimIdx = i;
+            normalVictimAge = age;
+          }
+        }
+      }
+      const victimIdx = armoredVictimIdx !== -1 ? armoredVictimIdx : normalVictimIdx;
+      if (victimIdx !== -1) {
+        const victim = this.mainTexts[victimIdx];
+        if (victim && victim.boundItemId !== null) {
+          this.mainSlotById.delete(victim.boundItemId);
+          victim.boundItemId = null;
+          victim.lastAgeMs = Number.NaN;
+          victim.brightBaseline = false;
+          victim.baselineEvaluated = false;
+          chosenIdx = victimIdx;
+        }
+      }
+    }
     if (chosenIdx === -1) {
       return null;
     }
@@ -605,6 +687,8 @@ export class PhaserDamageNumberRenderer {
       return null;
     }
     chosen.boundItemId = itemId;
+    chosen.seenGen = this.renderFrameGen;
+    chosen.pendingTier = tierIdx;
     this.mainSlotById.set(itemId, chosenIdx);
     if (chosen.appliedResolution !== this.textResolution) {
       const willRedraw =
@@ -632,12 +716,168 @@ export class PhaserDamageNumberRenderer {
       const candidate = this.critBadges[i];
       if (candidate && candidate.boundItemId === null) {
         candidate.boundItemId = itemId;
+        candidate.seenGen = this.renderFrameGen;
         this.badgeSlotById.set(itemId, i);
         this.syncBadgeResolution(candidate);
         return candidate;
       }
     }
     return null;
+  }
+
+  private reserveBaseOpSlot(kind: number): number {
+    const idx = this.baseOpCount;
+    const cap = this.baseOpKinds.length;
+    if (idx >= cap) {
+      const nextCap = Math.max(cap * 2, idx + 16);
+      const nextKinds = new Uint8Array(nextCap);
+      nextKinds.set(this.baseOpKinds);
+      this.baseOpKinds = nextKinds;
+      const nextData = new Float64Array(nextCap * BASE_OP_STRIDE);
+      nextData.set(this.baseOpData);
+      this.baseOpData = nextData;
+    }
+    this.baseOpKinds[idx] = kind;
+    this.baseOpCount = idx + 1;
+    return idx * BASE_OP_STRIDE;
+  }
+
+  private enqueueBaseSlash(ox: number, oy: number, cx: number, cy: number, slashAlpha: number): void {
+    const off = this.reserveBaseOpSlot(BASE_OP_SLASH);
+    const data = this.baseOpData;
+    data[off] = ox;
+    data[off + 1] = oy;
+    data[off + 2] = cx;
+    data[off + 3] = cy;
+    data[off + 4] = slashAlpha;
+  }
+
+  private enqueueBaseArmored(
+    textLen: number,
+    fontSizePx: number,
+    cx: number,
+    cy: number,
+    scale: number,
+    alpha: number,
+  ): void {
+    const off = this.reserveBaseOpSlot(BASE_OP_ARMORED);
+    const data = this.baseOpData;
+    data[off] = textLen;
+    data[off + 1] = fontSizePx;
+    data[off + 2] = cx;
+    data[off + 3] = cy;
+    data[off + 4] = scale;
+    data[off + 5] = alpha;
+  }
+
+  private enqueueBaseNormalBaseline(
+    textLen: number,
+    fontSizePx: number,
+    ageMs: number,
+    cx: number,
+    cy: number,
+    scale: number,
+    alpha: number,
+  ): void {
+    if (!Number.isFinite(ageMs) || ageMs < 0 || ageMs >= 100) {
+      return;
+    }
+    if (clamp01(1 - ageMs / 100) * alpha <= 0.01) {
+      return;
+    }
+    const off = this.reserveBaseOpSlot(BASE_OP_BASELINE);
+    const data = this.baseOpData;
+    data[off] = textLen;
+    data[off + 1] = fontSizePx;
+    data[off + 2] = ageMs;
+    data[off + 3] = cx;
+    data[off + 4] = cy;
+    data[off + 5] = scale;
+    data[off + 6] = alpha;
+  }
+
+  private flushBaseGfx(safeFlashIntensity: number): void {
+    const count = this.baseOpCount;
+    if (count === 0) {
+      return;
+    }
+    const kinds = this.baseOpKinds;
+    const data = this.baseOpData;
+    // Pass 1: Paint ALL dark COLOR_STROKE (0x0E1116) backings across all queued baseGfx ops
+    for (let i = 0; i < count; i += 1) {
+      const kind = kinds[i]!;
+      const off = i * BASE_OP_STRIDE;
+      if (kind === BASE_OP_SLASH) {
+        this.drawCritImpactSlash(
+          data[off]!,
+          data[off + 1]!,
+          data[off + 2]!,
+          data[off + 3]!,
+          data[off + 4]!,
+          safeFlashIntensity,
+          'backing',
+        );
+      } else if (kind === BASE_OP_ARMORED) {
+        this.drawArmoredAccent(
+          data[off]!,
+          data[off + 1]!,
+          data[off + 2]!,
+          data[off + 3]!,
+          data[off + 4]!,
+          data[off + 5]!,
+          'backing',
+        );
+      } else {
+        this.drawNormalBaseline(
+          data[off]!,
+          data[off + 1]!,
+          data[off + 2]!,
+          data[off + 3]!,
+          data[off + 4]!,
+          data[off + 5]!,
+          data[off + 6]!,
+          'backing',
+        );
+      }
+    }
+    // Pass 2: Paint ALL bright foregrounds strictly after ALL Pass-1 dark backings
+    for (let i = 0; i < count; i += 1) {
+      const kind = kinds[i]!;
+      const off = i * BASE_OP_STRIDE;
+      if (kind === BASE_OP_SLASH) {
+        this.drawCritImpactSlash(
+          data[off]!,
+          data[off + 1]!,
+          data[off + 2]!,
+          data[off + 3]!,
+          data[off + 4]!,
+          safeFlashIntensity,
+          'foreground',
+        );
+      } else if (kind === BASE_OP_ARMORED) {
+        this.drawArmoredAccent(
+          data[off]!,
+          data[off + 1]!,
+          data[off + 2]!,
+          data[off + 3]!,
+          data[off + 4]!,
+          data[off + 5]!,
+          'foreground',
+        );
+      } else {
+        this.drawNormalBaseline(
+          data[off]!,
+          data[off + 1]!,
+          data[off + 2]!,
+          data[off + 3]!,
+          data[off + 4]!,
+          data[off + 5]!,
+          data[off + 6]!,
+          'foreground',
+        );
+      }
+    }
+    this.baseOpCount = 0;
   }
 
   private drawArmoredAccent(
@@ -647,6 +887,7 @@ export class PhaserDamageNumberRenderer {
     cy: number,
     scale: number,
     alpha: number,
+    pass: BaseGfxPass = 'both',
   ): void {
     const g = this.baseGfx;
     const numHalfW = Math.max(12, textLen * fontSizePx * 0.31);
@@ -655,46 +896,50 @@ export class PhaserDamageNumberRenderer {
     const slashSkew = 2.6 * scale;
     const gap = 4.2 * scale;
 
-    fillThickSegment(
-      g,
-      baseX - gap - slashSkew,
-      cy + slashH,
-      baseX - gap + slashSkew,
-      cy - slashH,
-      3.6 * scale,
-      COLOR_STROKE,
-      alpha * 0.9,
-    );
-    fillThickSegment(
-      g,
-      baseX - slashSkew,
-      cy + slashH,
-      baseX + slashSkew,
-      cy - slashH,
-      3.6 * scale,
-      COLOR_STROKE,
-      alpha * 0.9,
-    );
-    fillThickSegment(
-      g,
-      baseX - gap - slashSkew,
-      cy + slashH,
-      baseX - gap + slashSkew,
-      cy - slashH,
-      2.0 * scale,
-      COLOR_ARMORED_TICK,
-      alpha * 0.95,
-    );
-    fillThickSegment(
-      g,
-      baseX - slashSkew,
-      cy + slashH,
-      baseX + slashSkew,
-      cy - slashH,
-      2.0 * scale,
-      COLOR_ARMORED_TICK,
-      alpha * 0.95,
-    );
+    if (pass !== 'foreground') {
+      fillThickSegment(
+        g,
+        baseX - gap - slashSkew,
+        cy + slashH,
+        baseX - gap + slashSkew,
+        cy - slashH,
+        3.6 * scale,
+        COLOR_STROKE,
+        alpha * 0.9,
+      );
+      fillThickSegment(
+        g,
+        baseX - slashSkew,
+        cy + slashH,
+        baseX + slashSkew,
+        cy - slashH,
+        3.6 * scale,
+        COLOR_STROKE,
+        alpha * 0.9,
+      );
+    }
+    if (pass !== 'backing') {
+      fillThickSegment(
+        g,
+        baseX - gap - slashSkew,
+        cy + slashH,
+        baseX - gap + slashSkew,
+        cy - slashH,
+        2.0 * scale,
+        COLOR_ARMORED_TICK,
+        alpha * 0.95,
+      );
+      fillThickSegment(
+        g,
+        baseX - slashSkew,
+        cy + slashH,
+        baseX + slashSkew,
+        cy - slashH,
+        2.0 * scale,
+        COLOR_ARMORED_TICK,
+        alpha * 0.95,
+      );
+    }
   }
 
   private drawNormalBaseline(
@@ -705,6 +950,7 @@ export class PhaserDamageNumberRenderer {
     cy: number,
     scale: number,
     alpha: number,
+    pass: BaseGfxPass = 'both',
   ): void {
     if (!Number.isFinite(ageMs) || ageMs < 0 || ageMs >= 100) {
       return;
@@ -718,15 +964,23 @@ export class PhaserDamageNumberRenderer {
     const lineY = cy + fontSizePx * 0.54 * scale;
 
     if (typeof g.fillRect === 'function') {
-      g.fillStyle(COLOR_STROKE, baseAlpha * 0.85);
-      g.fillRect(cx - halfLineW, lineY - 1.7, halfLineW * 2, 3.4);
-      g.fillStyle(COLOR_NORMAL_FILL, baseAlpha * 0.95);
-      g.fillRect(cx - halfLineW, lineY - 1, halfLineW * 2, 2);
+      if (pass !== 'foreground') {
+        g.fillStyle(COLOR_STROKE, baseAlpha * 0.85);
+        g.fillRect(cx - halfLineW, lineY - 1.7, halfLineW * 2, 3.4);
+      }
+      if (pass !== 'backing') {
+        g.fillStyle(COLOR_NORMAL_FILL, baseAlpha * 0.95);
+        g.fillRect(cx - halfLineW, lineY - 1, halfLineW * 2, 2);
+      }
       return;
     }
 
-    fillThickSegment(g, cx - halfLineW, lineY, cx + halfLineW, lineY, 3.4, COLOR_STROKE, baseAlpha * 0.85);
-    fillThickSegment(g, cx - halfLineW, lineY, cx + halfLineW, lineY, 2, COLOR_NORMAL_FILL, baseAlpha * 0.95);
+    if (pass !== 'foreground') {
+      fillThickSegment(g, cx - halfLineW, lineY, cx + halfLineW, lineY, 3.4, COLOR_STROKE, baseAlpha * 0.85);
+    }
+    if (pass !== 'backing') {
+      fillThickSegment(g, cx - halfLineW, lineY, cx + halfLineW, lineY, 2, COLOR_NORMAL_FILL, baseAlpha * 0.95);
+    }
   }
 
   private drawCritImpactSlash(
@@ -736,6 +990,7 @@ export class PhaserDamageNumberRenderer {
     cy: number,
     slashAlpha: number,
     flashIntensity = 1,
+    pass: BaseGfxPass = 'both',
   ): void {
     if (slashAlpha <= 0.01) {
       return;
@@ -745,17 +1000,19 @@ export class PhaserDamageNumberRenderer {
     const guideDx = cx - ox;
     const guideDy = cy - oy;
     const guideDist = Math.hypot(guideDx, guideDy);
-    const backAlpha = slashAlpha * 0.88;
-    if (guideDist > 6) {
+    const hasGuide = guideDist > 6;
+    let gx0 = 0;
+    let gy0 = 0;
+    let gx1 = 0;
+    let gy1 = 0;
+    if (hasGuide) {
       const leadLen = Math.min(10, guideDist * 0.38);
       const ux = guideDx / guideDist;
       const uy = guideDy / guideDist;
-      const gx0 = ox + ux * 3;
-      const gy0 = oy + uy * 3;
-      const gx1 = ox + ux * (3 + leadLen);
-      const gy1 = oy + uy * (3 + leadLen);
-      fillThickSegment(g, gx0, gy0, gx1, gy1, 3.8, COLOR_STROKE, backAlpha);
-      fillThickSegment(g, gx0, gy0, gx1, gy1, 1.8, COLOR_CRIT_ACCENT, slashAlpha * 0.78);
+      gx0 = ox + ux * 3;
+      gy0 = oy + uy * 3;
+      gx1 = ox + ux * (3 + leadLen);
+      gy1 = oy + uy * (3 + leadLen);
     }
 
     // Compact diagonal X-fracture at struck entity edge (precomputed trig constants)
@@ -764,35 +1021,102 @@ export class PhaserDamageNumberRenderer {
     const c2 = 6.0582; // cos(0.92) * 10
     const s2 = 7.956; // sin(0.92) * 10
 
-    // Paint both dark backing arms before colored arms so arm 2 backing never cuts across gold arm 1
-    fillThickSegment(g, ox - c1, oy - s1, ox + c1, oy + s1, 4.8, COLOR_STROKE, backAlpha);
-    fillThickSegment(g, ox - c2, oy - s2, ox + c2, oy + s2, 4.4, COLOR_STROKE, backAlpha);
-    fillThickSegment(g, ox - c1, oy - s1, ox + c1, oy + s1, 2.8, COLOR_CRIT_GOLD, slashAlpha * 0.85);
-    fillThickSegment(g, ox - c2, oy - s2, ox + c2, oy + s2, 2.4, COLOR_CRIT_ACCENT, slashAlpha * 0.82);
-    const safeFlash = clamp01(flashIntensity);
-    if (safeFlash > 0) {
-      const coreAlpha = slashAlpha * safeFlash;
-      fillThickSegment(
-        g,
-        ox - c1 * 0.85,
-        oy - s1 * 0.85,
-        ox + c1 * 0.85,
-        oy + s1 * 0.85,
-        1.3,
-        COLOR_CRIT_SPARK_CORE,
-        coreAlpha,
-      );
-      fillThickSegment(
-        g,
-        ox - c2 * 0.85,
-        oy - s2 * 0.85,
-        ox + c2 * 0.85,
-        oy + s2 * 0.85,
-        1.3,
-        COLOR_CRIT_SPARK_CORE,
-        coreAlpha,
-      );
+    // Pass 1: Paint ALL dark COLOR_STROKE backings (optional lead-in guide + both X-slash arms)
+    // strictly before ANY bright foreground so arm backings never slice over the orange guide line
+    if (pass !== 'foreground') {
+      const backAlpha = slashAlpha * 0.88;
+      if (hasGuide) {
+        fillThickSegment(g, gx0, gy0, gx1, gy1, 3.8, COLOR_STROKE, backAlpha);
+      }
+      fillThickSegment(g, ox - c1, oy - s1, ox + c1, oy + s1, 4.8, COLOR_STROKE, backAlpha);
+      fillThickSegment(g, ox - c2, oy - s2, ox + c2, oy + s2, 4.4, COLOR_STROKE, backAlpha);
     }
+
+    // Pass 2: Paint ALL bright foregrounds (optional lead-in guide + gold arm 1 + accent arm 2 + optional spark cores)
+    if (pass !== 'backing') {
+      if (hasGuide) {
+        fillThickSegment(g, gx0, gy0, gx1, gy1, 1.8, COLOR_CRIT_ACCENT, slashAlpha * 0.78);
+      }
+      fillThickSegment(g, ox - c1, oy - s1, ox + c1, oy + s1, 2.8, COLOR_CRIT_GOLD, slashAlpha * 0.85);
+      fillThickSegment(g, ox - c2, oy - s2, ox + c2, oy + s2, 2.4, COLOR_CRIT_ACCENT, slashAlpha * 0.82);
+      const safeFlash = Number.isFinite(flashIntensity) ? clamp01(flashIntensity) : 0;
+      if (safeFlash > 0) {
+        const coreAlpha = slashAlpha * safeFlash;
+        fillThickSegment(
+          g,
+          ox - c1 * 0.85,
+          oy - s1 * 0.85,
+          ox + c1 * 0.85,
+          oy + s1 * 0.85,
+          1.3,
+          COLOR_CRIT_SPARK_CORE,
+          coreAlpha,
+        );
+        fillThickSegment(
+          g,
+          ox - c2 * 0.85,
+          oy - s2 * 0.85,
+          ox + c2 * 0.85,
+          oy + s2 * 0.85,
+          1.3,
+          COLOR_CRIT_SPARK_CORE,
+          coreAlpha,
+        );
+      }
+    }
+  }
+
+  private markSlashDecisionSeen(itemId: number, frameGen: number): void {
+    const count = this.slashDecisionCount;
+    if (count === 0) {
+      return;
+    }
+    const ids = this.slashDecisionIds;
+    for (let i = 0; i < count; i += 1) {
+      if (ids[i] === itemId) {
+        this.slashDecisionSeenGen[i] = frameGen;
+        return;
+      }
+    }
+  }
+
+  private consumeGlobalBrightBurst(): boolean {
+    if (this.globalBrightBurstOpenedThisFrame) {
+      return true;
+    }
+    if (this.globalBrightCdMs > 0) {
+      return false;
+    }
+    this.globalBrightCdMs = DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS;
+    this.globalBrightBurstOpenedThisFrame = true;
+    return true;
+  }
+
+  private resolveCritSlashBright(itemId: number): boolean {
+    const frameGen = this.renderFrameGen;
+    for (let i = 0; i < this.slashDecisionCount; i += 1) {
+      if (this.slashDecisionIds[i] === itemId) {
+        this.slashDecisionSeenGen[i] = frameGen;
+        return this.slashDecisionBright[i] === 1;
+      }
+    }
+    const isBright = this.critSlashBrightCdMs <= 0 && this.consumeGlobalBrightBurst();
+    if (isBright) {
+      this.critSlashBrightCdMs = DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS;
+    }
+    const cap = this.slashDecisionIds.length;
+    let writeIdx: number;
+    if (this.slashDecisionCount < cap) {
+      writeIdx = this.slashDecisionCount;
+      this.slashDecisionCount += 1;
+    } else {
+      writeIdx = this.slashDecisionCursor;
+      this.slashDecisionCursor = (this.slashDecisionCursor + 1) % cap;
+    }
+    this.slashDecisionIds[writeIdx] = itemId;
+    this.slashDecisionBright[writeIdx] = isBright ? 1 : 0;
+    this.slashDecisionSeenGen[writeIdx] = frameGen;
+    return isBright;
   }
 
   private drawCritBackdrop(
@@ -805,7 +1129,6 @@ export class PhaserDamageNumberRenderer {
     tiltRad: number,
     badgeSlot: PooledCritBadge,
     outTextPos: Point2D,
-    flashIntensity: number,
   ): void {
     const g = this.critGfx;
     const buf = this.polyScratch;
@@ -817,17 +1140,49 @@ export class PhaserDamageNumberRenderer {
     const halfW = plateW * 0.5;
     const halfH = plateH * 0.5;
 
-    // 1. Entity-edge X-impact slash on baseGfx
+    // 1. Entity-edge X-impact slash queued for pool-level 2-Pass baseGfx flush (gated by >= 340ms bright refractory cooldown)
     const slashAlpha = clamp01(finiteOr(item.slashAlpha, 0)) * alpha;
-    if (slashAlpha > 0.01) {
+    if (slashAlpha > 0.01 && this.resolveCritSlashBright(item.id)) {
       const ox = finiteOr(item.originX, cx);
       const oy = finiteOr(item.originY, cy);
-      this.drawCritImpactSlash(ox, oy, cx, cy, slashAlpha, flashIntensity);
+      this.enqueueBaseSlash(ox, oy, cx, cy, slashAlpha);
     }
 
-    // 2. Slim translucent 45-degree chamfered obsidian plate (#120D0A, 0.72 alpha)
+    // 2. Strict 2-Pass crit plate + corner gleams + protruding '暴击' tab:
+    //    Pass 1 paints ALL #0E1116 dark contours/backings and #120D0A obsidian plate fill
+    //    BEFORE Pass 2 paints ANY #FFE066 gold or #FF6B2B orange foregrounds (zero cutouts, zero strokePath).
     const cSmall = 4;
     const cBig = 7.5;
+    const borderW = Math.max(1.5, 1.8 * Math.min(scale, 1.25));
+    const plateBackPad = Math.max(2.0, (borderW * 0.5 + 1.0) / scale);
+    const chamferPad = plateBackPad * (2 - Math.SQRT2);
+    const oHalfW = halfW + plateBackPad;
+    const oHalfH = halfH + plateBackPad;
+    const oCSmall = cSmall + chamferPad;
+    const oCBig = cBig + chamferPad;
+    const hasFastTri = typeof g.fillTriangle === 'function';
+
+    // Pass 1A: +2.0px expanded #0E1116 fill-only outer plate dark contour (WCAG >= 3.05:1)
+    buf[0] = -oHalfW + oCSmall;
+    buf[1] = -oHalfH;
+    buf[2] = oHalfW - oCBig;
+    buf[3] = -oHalfH;
+    buf[4] = oHalfW;
+    buf[5] = -oHalfH + oCBig;
+    buf[6] = oHalfW;
+    buf[7] = oHalfH - oCSmall;
+    buf[8] = oHalfW - oCSmall;
+    buf[9] = oHalfH;
+    buf[10] = -oHalfW + oCBig;
+    buf[11] = oHalfH;
+    buf[12] = -oHalfW;
+    buf[13] = oHalfH - oCBig;
+    buf[14] = -oHalfW;
+    buf[15] = -oHalfH + oCSmall;
+    g.fillStyle(COLOR_STROKE, 0.9 * alpha);
+    fillFlatPolyFan(g, cx, cy, cos, sin, scale, buf, 8, this.ptA, this.ptB);
+
+    // Pass 1B: Slim translucent 45-degree chamfered obsidian plate fill (#120D0A, 0.72 alpha)
     buf[0] = -halfW + cSmall;
     buf[1] = -halfH;
     buf[2] = halfW - cBig;
@@ -845,9 +1200,8 @@ export class PhaserDamageNumberRenderer {
     buf[14] = -halfW;
     buf[15] = -halfH + cSmall;
 
-    const borderW = Math.max(1.5, 1.8 * Math.min(scale, 1.25));
-    if (typeof g.fillTriangle === 'function') {
-      const proj = this.projScratch;
+    const proj = this.projScratch;
+    if (hasFastTri) {
       for (let i = 0; i < 8; i += 1) {
         const sx = buf[i * 2]! * scale;
         const sy = buf[i * 2 + 1]! * scale;
@@ -855,7 +1209,7 @@ export class PhaserDamageNumberRenderer {
         proj[i * 2 + 1] = cy + sx * sin + sy * cos;
       }
 
-      // Plate fill via 6 convex triangles (already projected once)
+      // Plate fill via 6 convex triangles (projected once into projScratch, reused in Pass 2)
       g.fillStyle(COLOR_CRIT_PLATE_BG, 0.72 * alpha);
       const p0x = proj[0]!;
       const p0y = proj[1]!;
@@ -869,8 +1223,48 @@ export class PhaserDamageNumberRenderer {
           proj[(i + 1) * 2 + 1]!,
         );
       }
+    } else {
+      g.fillStyle(COLOR_CRIT_PLATE_BG, 0.72 * alpha);
+      fillFlatPolyFan(g, cx, cy, cos, sin, scale, buf, 8, this.ptA, this.ptB);
+    }
 
-      // Outer scorching gold border (#FFE066) under a single fillStyle call
+    // Pass 1C: Diagonal corner gleam dark backings (WCAG >= 4.1:1 over Bulwark aura)
+    const gleamBackAlpha = alpha * 0.88;
+    projectLocal(cx, cy, halfW - 3.5, -halfH + 3.5, cos, sin, scale, this.ptA);
+    projectLocal(cx, cy, halfW + 4.5, -halfH - 3, cos, sin, scale, this.ptB);
+    const trX0 = this.ptA.x;
+    const trY0 = this.ptA.y;
+    const trX1 = this.ptB.x;
+    const trY1 = this.ptB.y;
+    fillThickSegment(g, trX0, trY0, trX1, trY1, 3.6, COLOR_STROKE, gleamBackAlpha);
+
+    projectLocal(cx, cy, -halfW + 3.5, halfH - 3.5, cos, sin, scale, this.ptA);
+    projectLocal(cx, cy, -halfW - 4.5, halfH + 3, cos, sin, scale, this.ptB);
+    const blX0 = this.ptA.x;
+    const blY0 = this.ptA.y;
+    const blX1 = this.ptB.x;
+    const blY1 = this.ptB.y;
+    fillThickSegment(g, blX0, blY0, blX1, blY1, 3.6, COLOR_STROKE, gleamBackAlpha);
+
+    // Pass 1D: Protruding '暴击' tab +2.0px expanded #0E1116 fill-only outer dark contour
+    const tabLeft = -halfW + 3;
+    const tabRight = -halfW + 39;
+    const tabTop = -halfH - 11;
+    const tabBottom = -halfH + 1.5;
+    const tabBackPad = Math.max(2.0, 1.7 / scale);
+    buf[0] = tabLeft + 3 - tabBackPad;
+    buf[1] = tabTop - tabBackPad;
+    buf[2] = tabRight + tabBackPad;
+    buf[3] = tabTop - tabBackPad;
+    buf[4] = tabRight - 3 + tabBackPad;
+    buf[5] = tabBottom + tabBackPad;
+    buf[6] = tabLeft - tabBackPad;
+    buf[7] = tabBottom + tabBackPad;
+    g.fillStyle(COLOR_STROKE, 0.9 * alpha);
+    fillFlatPolyFan(g, cx, cy, cos, sin, scale, buf, 4, this.ptA, this.ptB);
+
+    // Pass 2A: Outer scorching gold border (#FFE066) strictly after all Pass-1 dark backings
+    if (hasFastTri) {
       const halfBorder = borderW * 0.5;
       g.fillStyle(COLOR_CRIT_GOLD, alpha);
       for (let i = 0; i < 8; i += 1) {
@@ -892,14 +1286,28 @@ export class PhaserDamageNumberRenderer {
         g.fillTriangle(x0 + nx, y0 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny);
       }
     } else {
-      g.fillStyle(COLOR_CRIT_PLATE_BG, 0.72 * alpha);
-      fillFlatPolyFan(g, cx, cy, cos, sin, scale, buf, 8, this.ptA, this.ptB);
+      buf[0] = -halfW + cSmall;
+      buf[1] = -halfH;
+      buf[2] = halfW - cBig;
+      buf[3] = -halfH;
+      buf[4] = halfW;
+      buf[5] = -halfH + cBig;
+      buf[6] = halfW;
+      buf[7] = halfH - cSmall;
+      buf[8] = halfW - cSmall;
+      buf[9] = halfH;
+      buf[10] = -halfW + cBig;
+      buf[11] = halfH;
+      buf[12] = -halfW;
+      buf[13] = halfH - cBig;
+      buf[14] = -halfW;
+      buf[15] = -halfH + cSmall;
       g.lineStyle(borderW, COLOR_CRIT_GOLD, alpha);
       traceFlatPoly(g, cx, cy, cos, sin, scale, buf, 8, this.ptScratch);
       g.strokePath();
     }
 
-    // Left 2.8px incandescent orange energy bar (#FF6B2B)
+    // Pass 2B: Left 2.8px incandescent orange energy bar (#FF6B2B)
     buf[0] = -halfW + 2.5;
     buf[1] = -halfH + 4.5;
     buf[2] = -halfW + 5.3;
@@ -911,23 +1319,11 @@ export class PhaserDamageNumberRenderer {
     g.fillStyle(COLOR_CRIT_ACCENT, alpha);
     fillFlatPolyFan(g, cx, cy, cos, sin, scale, buf, 4, this.ptA, this.ptB);
 
-    // Crisp diagonal corner gleams with dark backing (compact, zero clutter, WCAG >= 4.1:1 over Bulwark aura)
-    const gleamBackAlpha = alpha * 0.88;
-    projectLocal(cx, cy, halfW - 3.5, -halfH + 3.5, cos, sin, scale, this.ptA);
-    projectLocal(cx, cy, halfW + 4.5, -halfH - 3, cos, sin, scale, this.ptB);
-    fillThickSegment(g, this.ptA.x, this.ptA.y, this.ptB.x, this.ptB.y, 3.6, COLOR_STROKE, gleamBackAlpha);
-    fillThickSegment(g, this.ptA.x, this.ptA.y, this.ptB.x, this.ptB.y, 1.6, COLOR_CRIT_GOLD, alpha * 0.88);
+    // Pass 2C: Crisp diagonal corner gleam foreground strokes
+    fillThickSegment(g, trX0, trY0, trX1, trY1, 1.6, COLOR_CRIT_GOLD, alpha * 0.88);
+    fillThickSegment(g, blX0, blY0, blX1, blY1, 1.6, COLOR_CRIT_ACCENT, alpha * 0.88);
 
-    projectLocal(cx, cy, -halfW + 3.5, halfH - 3.5, cos, sin, scale, this.ptA);
-    projectLocal(cx, cy, -halfW - 4.5, halfH + 3, cos, sin, scale, this.ptB);
-    fillThickSegment(g, this.ptA.x, this.ptA.y, this.ptB.x, this.ptB.y, 3.6, COLOR_STROKE, gleamBackAlpha);
-    fillThickSegment(g, this.ptA.x, this.ptA.y, this.ptB.x, this.ptB.y, 1.6, COLOR_CRIT_ACCENT, alpha * 0.88);
-
-    // 3. Top-left slanted '暴击' orange-red micro-tab + gold top edge (WCAG AA dark ink)
-    const tabLeft = -halfW + 3;
-    const tabRight = -halfW + 39;
-    const tabTop = -halfH - 11;
-    const tabBottom = -halfH + 1.5;
+    // Pass 2D: Top-left slanted '暴击' orange-red micro-tab + gold top edge (WCAG AA dark ink)
     buf[0] = tabLeft + 3;
     buf[1] = tabTop;
     buf[2] = tabRight;
@@ -1070,43 +1466,149 @@ export class PhaserDamageNumberRenderer {
 
   render(
     items: readonly DamageNumberItem[],
-    pendingSlashes: readonly PendingImpactSlash[] = [],
+    pendingSlashes: readonly PendingImpactSlash[] = EMPTY_SLASHES,
     flashIntensity = 1,
+    dtMs?: number,
   ): void {
     if (this.destroyed) {
       return;
     }
 
-    const safeFlashIntensity = clamp01(finiteOr(flashIntensity, 1));
+    this.globalBrightBurstOpenedThisFrame = false;
+    this.renderFrameGen = (this.renderFrameGen + 1) >>> 0;
+    if (this.renderFrameGen === 0) {
+      this.renderFrameGen = 1;
+      for (let i = 0; i < this.mainTexts.length; i += 1) {
+        const slot = this.mainTexts[i];
+        if (slot) {
+          slot.seenGen = 0;
+        }
+      }
+      for (let i = 0; i < this.critBadges.length; i += 1) {
+        const badge = this.critBadges[i];
+        if (badge) {
+          badge.seenGen = 0;
+        }
+      }
+      this.slashDecisionSeenGen.fill(0);
+    }
+    const frameGen = this.renderFrameGen;
+
+    // Advance shared + per-channel >= 340ms bright refractory cooldowns (explicit dtMs -> monotonic scene.time.now -> surviving item ageMs delta)
+    const sceneTimeNow = (this.scene as unknown as { time?: { now?: number } }).time?.now;
+    const hasFiniteSceneTime = typeof sceneTimeNow === 'number' && Number.isFinite(sceneTimeNow);
+    const hasLastSceneTime = Number.isFinite(this.lastSceneTimeNow);
+    const isBackwardsSceneClock =
+      hasFiniteSceneTime && hasLastSceneTime && sceneTimeNow < this.lastSceneTimeNow;
+    let sceneDt = 0;
+    if (hasFiniteSceneTime) {
+      if (hasLastSceneTime) {
+        if (sceneTimeNow > this.lastSceneTimeNow) {
+          sceneDt = sceneTimeNow - this.lastSceneTimeNow;
+          this.lastSceneTimeNow = sceneTimeNow;
+        }
+      } else {
+        this.lastSceneTimeNow = sceneTimeNow;
+      }
+    }
+
+    let frameDt = 0;
+    if (dtMs !== undefined) {
+      // Authoritative explicit dtMs: zero/negative/non-finite fail closed with NO scene.time.now or ageMs fallthrough
+      frameDt = sanitizeDtMs(dtMs);
+    } else if (sceneDt > 0) {
+      frameDt = sceneDt;
+    } else if (!isBackwardsSceneClock && this.mainSlotById.size > 0) {
+      for (let i = 0; i < items.length; i += 1) {
+        const item = items[i];
+        if (!item) {
+          continue;
+        }
+        const idx = this.mainSlotById.get(item.id);
+        if (idx === undefined) {
+          continue;
+        }
+        const existingSlot = this.mainTexts[idx];
+        if (
+          existingSlot &&
+          Number.isFinite(existingSlot.lastAgeMs) &&
+          Number.isFinite(item.ageMs) &&
+          item.ageMs > existingSlot.lastAgeMs
+        ) {
+          const delta = item.ageMs - existingSlot.lastAgeMs;
+          if (delta > frameDt) {
+            frameDt = delta;
+          }
+        }
+      }
+    }
+    if (frameDt > 0) {
+      if (this.globalBrightCdMs > 0) {
+        this.globalBrightCdMs = Math.max(0, this.globalBrightCdMs - frameDt);
+      }
+      if (this.critSlashBrightCdMs > 0) {
+        this.critSlashBrightCdMs = Math.max(0, this.critSlashBrightCdMs - frameDt);
+      }
+      if (this.normalBaselineBrightCdMs > 0) {
+        this.normalBaselineBrightCdMs = Math.max(0, this.normalBaselineBrightCdMs - frameDt);
+      }
+    }
+    if (this.pendingExternalBrightCdMs > this.globalBrightCdMs) {
+      this.globalBrightCdMs = this.pendingExternalBrightCdMs;
+    }
+    this.pendingExternalBrightCdMs = 0;
+
+    const safeFlashIntensity = Number.isFinite(flashIntensity) ? clamp01(flashIntensity) : 0;
     this.baseGfx.clear();
     this.critGfx.clear();
+    this.baseOpCount = 0;
 
-    // Render immediate frame-0 crit X-slashes during the freeze/flash beat before plates burst
+    // Queue immediate frame-0 crit X-slashes for pool-level 2-Pass baseGfx flush
+    // (gated by >= 340ms bright refractory cooldown; active bright slashes finish uninterrupted)
     for (let i = 0; i < pendingSlashes.length; i += 1) {
       const slash = pendingSlashes[i];
       if (!slash) {
         continue;
       }
-      this.drawCritImpactSlash(
-        finiteOr(slash.originX, 0),
-        finiteOr(slash.originY, 0),
-        finiteOr(slash.targetX, 0),
-        finiteOr(slash.targetY, 0),
-        clamp01(finiteOr(slash.alpha, 1)),
-        safeFlashIntensity,
-      );
+      const slashAlpha = clamp01(finiteOr(slash.alpha, 1));
+      if (slashAlpha > 0.01) {
+        if (this.resolveCritSlashBright(slash.id)) {
+          this.enqueueBaseSlash(
+            finiteOr(slash.originX, 0),
+            finiteOr(slash.originY, 0),
+            finiteOr(slash.targetX, 0),
+            finiteOr(slash.targetY, 0),
+            slashAlpha,
+          );
+        }
+      } else {
+        this.markSlashDecisionSeen(slash.id, frameGen);
+      }
     }
 
-    // Pass 1: release only slots whose bound item id expired (or left crit tier for badges)
-    this.seenIds.clear();
-    this.seenCritIds.clear();
+    // Pass 1: stamp seenGen on surviving slots/badges/slashes and release expired ones (zero Set GC)
     for (let i = 0; i < items.length; i += 1) {
       const item = items[i];
-      if (item) {
-        this.seenIds.add(item.id);
-        if (item.tier === 'crit') {
-          this.seenCritIds.add(item.id);
+      if (!item) {
+        continue;
+      }
+      const mainIdx = this.mainSlotById.get(item.id);
+      if (mainIdx !== undefined) {
+        const existingSlot = this.mainTexts[mainIdx];
+        if (existingSlot) {
+          existingSlot.seenGen = frameGen;
+          existingSlot.pendingTier = tierToIndex(item.tier);
         }
+      }
+      if (item.tier === 'crit') {
+        const badgeIdx = this.badgeSlotById.get(item.id);
+        if (badgeIdx !== undefined) {
+          const existingBadge = this.critBadges[badgeIdx];
+          if (existingBadge) {
+            existingBadge.seenGen = frameGen;
+          }
+        }
+        this.markSlashDecisionSeen(item.id, frameGen);
       }
     }
 
@@ -1117,8 +1619,13 @@ export class PhaserDamageNumberRenderer {
           continue;
         }
         const id = slot.boundItemId;
-        if (id !== null && !this.seenIds.has(id)) {
+        if (id !== null && slot.seenGen !== frameGen) {
           slot.boundItemId = null;
+          slot.seenGen = 0;
+          slot.pendingTier = 0;
+          slot.lastAgeMs = Number.NaN;
+          slot.brightBaseline = false;
+          slot.baselineEvaluated = false;
           if (slot.visible) {
             slot.obj.setVisible(false);
             slot.visible = false;
@@ -1135,8 +1642,9 @@ export class PhaserDamageNumberRenderer {
           continue;
         }
         const id = badge.boundItemId;
-        if (id !== null && !this.seenCritIds.has(id)) {
+        if (id !== null && badge.seenGen !== frameGen) {
           badge.boundItemId = null;
+          badge.seenGen = 0;
           if (badge.visible) {
             badge.obj.setVisible(false);
             badge.visible = false;
@@ -1146,16 +1654,17 @@ export class PhaserDamageNumberRenderer {
       }
     }
 
-    // Pass 2: render in armored -> normal -> crit order using stable id-bound slots
-    for (let t = 0; t < TIER_RENDER_ORDER.length; t += 1) {
-      const targetTier = TIER_RENDER_ORDER[t];
+    // Pass 2: render using stable id-bound slots; prioritize crit -> normal -> armored when saturated
+    const tierOrder = items.length > this.capacity ? TIER_OVERFLOW_ORDER : TIER_RENDER_ORDER;
+    for (let t = 0; t < tierOrder.length; t += 1) {
+      const targetTier = tierOrder[t];
       for (let i = 0; i < items.length; i += 1) {
         const item = items[i];
         if (!item || item.tier !== targetTier) {
           continue;
         }
 
-        const fontSizePx = Math.max(8, finiteOr(item.fontSizePx, 26));
+        const fontSizePx = Math.min(48, Math.max(8, Math.round(finiteOr(item.fontSizePx, 26))));
         const slot = this.acquireMainSlot(
           item.id,
           item.tier,
@@ -1170,19 +1679,37 @@ export class PhaserDamageNumberRenderer {
 
         const cx = finiteOr(item.x, 0);
         const cy = finiteOr(item.y, 0);
-        const scale = Math.max(0.5, finiteOr(item.scale, 1));
+        const scale = Math.min(2.5, Math.max(0.5, finiteOr(item.scale, 1)));
         const alpha = clamp01(finiteOr(item.alpha, 1));
         const tiltRad = finiteOr(item.tiltRad, 0);
         const ageMs = finiteOr(item.ageMs, 0);
+        slot.lastAgeMs = ageMs;
 
         let textX = cx;
         let textY = cy;
 
         if (item.tier === 'armored') {
-          this.drawArmoredAccent(item.text.length, fontSizePx, cx, cy, scale, alpha);
+          this.enqueueBaseArmored(item.text.length, fontSizePx, cx, cy, scale, alpha);
           textX = cx + 4 * scale;
         } else if (item.tier === 'normal') {
-          this.drawNormalBaseline(item.text.length, fontSizePx, ageMs, cx, cy, scale, alpha);
+          if (
+            !slot.baselineEvaluated &&
+            ageMs >= 0 &&
+            ageMs < 100 &&
+            clamp01(1 - ageMs / 100) * alpha > 0.01
+          ) {
+            slot.baselineEvaluated = true;
+            const isBright = this.normalBaselineBrightCdMs <= 0 && this.consumeGlobalBrightBurst();
+            if (isBright) {
+              slot.brightBaseline = true;
+              this.normalBaselineBrightCdMs = DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS;
+            } else {
+              slot.brightBaseline = false;
+            }
+          }
+          if (slot.brightBaseline) {
+            this.enqueueBaseNormalBaseline(item.text.length, fontSizePx, ageMs, cx, cy, scale, alpha);
+          }
         } else {
           const badge = this.acquireCritBadge(item.id);
           if (badge) {
@@ -1196,7 +1723,6 @@ export class PhaserDamageNumberRenderer {
               tiltRad,
               badge,
               this.ptTextOut,
-              safeFlashIntensity,
             );
             textX = this.ptTextOut.x;
             textY = this.ptTextOut.y;
@@ -1228,6 +1754,153 @@ export class PhaserDamageNumberRenderer {
         }
       }
     }
+
+    // Flush ALL queued baseGfx ops in strict pool-level 2-Pass (Pass 1 dark COLOR_STROKE -> Pass 2 bright foregrounds)
+    this.flushBaseGfx(safeFlashIntensity);
+
+    // Prune expired crit slash decisions in-place (zero allocations) so tracked IDs stay bounded to active crits
+    let k = 0;
+    while (k < this.slashDecisionCount) {
+      if (this.slashDecisionSeenGen[k] === frameGen) {
+        k += 1;
+      } else {
+        this.slashDecisionCount -= 1;
+        if (k < this.slashDecisionCount) {
+          this.slashDecisionIds[k] = this.slashDecisionIds[this.slashDecisionCount]!;
+          this.slashDecisionBright[k] = this.slashDecisionBright[this.slashDecisionCount]!;
+          this.slashDecisionSeenGen[k] = this.slashDecisionSeenGen[this.slashDecisionCount]!;
+        }
+        this.slashDecisionIds[this.slashDecisionCount] = -1;
+        this.slashDecisionBright[this.slashDecisionCount] = 0;
+        this.slashDecisionSeenGen[this.slashDecisionCount] = 0;
+      }
+    }
+  }
+
+  notifyExternalBrightBurst(cooldownMs = DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS): void {
+    if (this.destroyed) {
+      return;
+    }
+    const safeCooldown =
+      Number.isFinite(cooldownMs) && cooldownMs > 0
+        ? Math.min(DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS, cooldownMs)
+        : 0;
+    if (safeCooldown > this.pendingExternalBrightCdMs) {
+      this.pendingExternalBrightCdMs = safeCooldown;
+    }
+  }
+
+  get globalBrightCooldownRemainingMs(): number {
+    return Math.max(this.globalBrightCdMs, this.pendingExternalBrightCdMs);
+  }
+
+  get openedBrightBurstThisFrame(): boolean {
+    return this.globalBrightBurstOpenedThisFrame;
+  }
+
+  /**
+   * Drains active bright refractory timers by a validated wall-clock dt without
+   * issuing any draw calls (used when non-combat steady settlement frames skip render()).
+   */
+  decayBrightCooldowns(dtMs: number): void {
+    if (this.destroyed || !Number.isFinite(dtMs) || dtMs <= 0) {
+      return;
+    }
+    const safePending =
+      Number.isFinite(this.pendingExternalBrightCdMs) && this.pendingExternalBrightCdMs > 0
+        ? this.pendingExternalBrightCdMs
+        : 0;
+    if (!Number.isFinite(this.globalBrightCdMs) || safePending > this.globalBrightCdMs) {
+      this.globalBrightCdMs = safePending;
+    }
+    this.pendingExternalBrightCdMs = 0;
+    if (this.globalBrightCdMs > 0) {
+      this.globalBrightCdMs = Math.max(0, this.globalBrightCdMs - dtMs);
+    } else if (this.globalBrightCdMs < 0) {
+      this.globalBrightCdMs = 0;
+    }
+    if (!Number.isFinite(this.critSlashBrightCdMs) || this.critSlashBrightCdMs < 0) {
+      this.critSlashBrightCdMs = 0;
+    } else if (this.critSlashBrightCdMs > 0) {
+      this.critSlashBrightCdMs = Math.max(0, this.critSlashBrightCdMs - dtMs);
+    }
+    if (!Number.isFinite(this.normalBaselineBrightCdMs) || this.normalBaselineBrightCdMs < 0) {
+      this.normalBaselineBrightCdMs = 0;
+    } else if (this.normalBaselineBrightCdMs > 0) {
+      this.normalBaselineBrightCdMs = Math.max(0, this.normalBaselineBrightCdMs - dtMs);
+    }
+  }
+
+  clear(preserveCooldown = false): void {
+    if (this.destroyed) {
+      return;
+    }
+    this.baseGfx.clear();
+    this.critGfx.clear();
+    if (preserveCooldown) {
+      const mergedGlobal = Math.max(
+        Number.isFinite(this.globalBrightCdMs) && this.globalBrightCdMs > 0
+          ? this.globalBrightCdMs
+          : 0,
+        Number.isFinite(this.pendingExternalBrightCdMs) && this.pendingExternalBrightCdMs > 0
+          ? this.pendingExternalBrightCdMs
+          : 0,
+      );
+      this.globalBrightCdMs = Math.min(mergedGlobal, DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS);
+      this.pendingExternalBrightCdMs = 0;
+      this.critSlashBrightCdMs =
+        Number.isFinite(this.critSlashBrightCdMs) && this.critSlashBrightCdMs > 0
+          ? Math.min(this.critSlashBrightCdMs, DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS)
+          : 0;
+      this.normalBaselineBrightCdMs =
+        Number.isFinite(this.normalBaselineBrightCdMs) && this.normalBaselineBrightCdMs > 0
+          ? Math.min(this.normalBaselineBrightCdMs, DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS)
+          : 0;
+    } else {
+      this.globalBrightCdMs = 0;
+      this.pendingExternalBrightCdMs = 0;
+      this.critSlashBrightCdMs = 0;
+      this.normalBaselineBrightCdMs = 0;
+    }
+    this.globalBrightBurstOpenedThisFrame = false;
+    this.lastSceneTimeNow = Number.NaN;
+    this.renderFrameGen = 0;
+    this.slashDecisionIds.fill(-1);
+    this.slashDecisionBright.fill(0);
+    this.slashDecisionSeenGen.fill(0);
+    this.slashDecisionCount = 0;
+    this.slashDecisionCursor = 0;
+    this.baseOpCount = 0;
+    this.mainSlotById.clear();
+    this.badgeSlotById.clear();
+    for (let i = 0; i < this.mainTexts.length; i += 1) {
+      const slot = this.mainTexts[i];
+      if (!slot) {
+        continue;
+      }
+      slot.boundItemId = null;
+      slot.seenGen = 0;
+      slot.pendingTier = 0;
+      slot.lastAgeMs = Number.NaN;
+      slot.brightBaseline = false;
+      slot.baselineEvaluated = false;
+      if (slot.visible) {
+        slot.obj.setVisible(false);
+        slot.visible = false;
+      }
+    }
+    for (let i = 0; i < this.critBadges.length; i += 1) {
+      const badge = this.critBadges[i];
+      if (!badge) {
+        continue;
+      }
+      badge.boundItemId = null;
+      badge.seenGen = 0;
+      if (badge.visible) {
+        badge.obj.setVisible(false);
+        badge.visible = false;
+      }
+    }
   }
 
   private removeCritBadgeTexture(key: string): void {
@@ -1247,10 +1920,21 @@ export class PhaserDamageNumberRenderer {
       return;
     }
     this.destroyed = true;
+    this.globalBrightCdMs = 0;
+    this.pendingExternalBrightCdMs = 0;
+    this.globalBrightBurstOpenedThisFrame = false;
+    this.critSlashBrightCdMs = 0;
+    this.normalBaselineBrightCdMs = 0;
+    this.lastSceneTimeNow = Number.NaN;
+    this.renderFrameGen = 0;
+    this.slashDecisionIds.fill(-1);
+    this.slashDecisionBright.fill(0);
+    this.slashDecisionSeenGen.fill(0);
+    this.slashDecisionCount = 0;
+    this.slashDecisionCursor = 0;
+    this.baseOpCount = 0;
     this.mainSlotById.clear();
     this.badgeSlotById.clear();
-    this.seenIds.clear();
-    this.seenCritIds.clear();
     this.metricsCacheByTier[0].clear();
     this.metricsCacheByTier[1].clear();
     this.metricsCacheByTier[2].clear();

@@ -474,7 +474,6 @@ interface R33SceneAccess {
   sim: SimState;
   worldGfx: R33MockGraphics;
   fxGfx: R33MockGraphics;
-  reticleGfx: R33MockGraphics;
   hudGfx: R33MockGraphics;
   accessibility: AccessibilitySettings;
   aimX: number;
@@ -519,7 +518,6 @@ function createHarness(): {
   readonly s: R33SceneAccess;
   readonly worldGfx: R33MockGraphics;
   readonly fxGfx: R33MockGraphics;
-  readonly reticleGfx: R33MockGraphics;
   readonly hudGfx: R33MockGraphics;
 } {
   const scene = new AshtideScene();
@@ -527,11 +525,9 @@ function createHarness(): {
   const s = scene as unknown as R33SceneAccess;
   const worldGfx = new R33MockGraphics();
   const fxGfx = new R33MockGraphics();
-  const reticleGfx = new R33MockGraphics();
   const hudGfx = new R33MockGraphics();
   s.worldGfx = worldGfx;
   s.fxGfx = fxGfx;
-  s.reticleGfx = reticleGfx;
   s.hudGfx = hudGfx;
   s.sim.phase = 'combat';
   s.sim.ashers = [];
@@ -541,7 +537,7 @@ function createHarness(): {
   s.armoryOpen = false;
   s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1.0 };
   s.renderInterp.snap(s.sim);
-  return { scene, s, worldGfx, fxGfx, reticleGfx, hudGfx };
+  return { scene, s, worldGfx, fxGfx, hudGfx };
 }
 
 function makeTestAsher(overrides: Partial<Asher> = {}): Asher {
@@ -683,22 +679,24 @@ describe('R33-A Scene Quality Audit Regressions (R35-1..R35-10)', () => {
     expect(s.arcChainFxPool).toBe(initialPoolRef);
     expect(s.arcChainFxPool.length).toBe(initialPoolLen);
 
-    // 4. Lifecycle resets clear cooldown & burst state cleanly
+    // 4. [R68-P1-1] Live transitions preserve active cooldown while clearing burst state; shutdown clears both
     s.enterUpgradePhase();
-    expect(s.arcChainBrightCooldownMs).toBe(0);
+    expect(s.arcChainBrightCooldownMs).toBe(340);
     expect(s.arcChainBrightBurstTick).toBe(-1);
     expect(s.arcChainBrightBurstState).toBe(false);
 
     s.sim.phase = 'combat';
+    s.arcChainBrightCooldownMs = 0;
     s.consumeSimEvents([{ type: 'arc_chain', tick: 40, fromX: 200, fromY: 400, toX: 300, toY: 360, viaPylon: false, damage: 10 }]);
     s.freezeEndPhaseVisuals('victory');
-    expect(s.arcChainBrightCooldownMs).toBe(0);
+    expect(s.arcChainBrightCooldownMs).toBe(340);
     expect(s.arcChainBrightBurstTick).toBe(-1);
 
     s.sim.phase = 'combat';
+    s.arcChainBrightCooldownMs = 0;
     s.consumeSimEvents([{ type: 'arc_chain', tick: 45, fromX: 200, fromY: 400, toX: 300, toY: 360, viaPylon: false, damage: 10 }]);
     s.startNewRun(777);
-    expect(s.arcChainBrightCooldownMs).toBe(0);
+    expect(s.arcChainBrightCooldownMs).toBe(340);
     expect(s.arcChainBrightBurstTick).toBe(-1);
 
     s.sim.phase = 'combat';
@@ -735,10 +733,10 @@ describe('R33-A Scene Quality Audit Regressions (R35-1..R35-10)', () => {
 
     fxGfx.clear();
     s.renderWorld(1);
-    // Throttled discharge renders steady Flash-OFF rings (0x38d9c4 / 0xeab34c / 0x5ee0bd) with ZERO Flash-ON peak strobe
+    // Throttled discharge renders ONLY single calm outerTeal ring (0x38d9c4) with ZERO innerGold/muzzleTeal overlap or Flash-ON peak strobe (R44-J2)
     expect(fxGfx.triangles.some((t) => t.color === 0x38d9c4)).toBe(true);
-    expect(fxGfx.triangles.some((t) => t.color === 0xeab34c)).toBe(true);
-    expect(fxGfx.triangles.some((t) => t.color === 0x5ee0bd)).toBe(true);
+    expect(fxGfx.triangles.some((t) => t.color === 0xeab34c)).toBe(false);
+    expect(fxGfx.triangles.some((t) => t.color === 0x5ee0bd)).toBe(false);
     expect(fxGfx.triangles.some((t) => t.color === 0x7efce8)).toBe(false);
     expect(fxGfx.triangles.some((t) => t.color === 0xfde047)).toBe(false);
 
@@ -750,21 +748,23 @@ describe('R33-A Scene Quality Audit Regressions (R35-1..R35-10)', () => {
     s.consumeSimEvents([{ type: 'shield_discharge', tick: 34, shieldSpent: 6, shieldRemaining: 6 }]);
     expect(s.aegisDischargeFlashBright).toBe(true);
 
-    // 4. Lifecycle resets
+    // 4. [R68-P1-1] Live transitions preserve active cooldown while clearing active flash; shutdown zeroes both
     s.enterUpgradePhase();
-    expect(s.aegisDischargeBrightCooldownMs).toBe(0);
+    expect(s.aegisDischargeBrightCooldownMs).toBe(340);
     expect(s.aegisDischargeFlashBright).toBe(false);
 
     s.sim.phase = 'combat';
+    s.aegisDischargeBrightCooldownMs = 0;
     s.consumeSimEvents([{ type: 'shield_discharge', tick: 40, shieldSpent: 6, shieldRemaining: 6 }]);
     s.freezeEndPhaseVisuals('defeat');
-    expect(s.aegisDischargeBrightCooldownMs).toBe(0);
+    expect(s.aegisDischargeBrightCooldownMs).toBe(340);
     expect(s.aegisDischargeFlashBright).toBe(false);
 
     s.sim.phase = 'combat';
+    s.aegisDischargeBrightCooldownMs = 0;
     s.consumeSimEvents([{ type: 'shield_discharge', tick: 45, shieldSpent: 6, shieldRemaining: 6 }]);
     s.startNewRun(999);
-    expect(s.aegisDischargeBrightCooldownMs).toBe(0);
+    expect(s.aegisDischargeBrightCooldownMs).toBe(340);
     expect(s.aegisDischargeFlashBright).toBe(false);
 
     s.sim.phase = 'combat';
@@ -1223,7 +1223,7 @@ describe('R33-A Scene Quality Audit Regressions (R35-1..R35-10)', () => {
   });
 
   it('[R35-8 · P1 · Cat 3] extends aim sightline across full upper highway, keeps reticle clear of Top HUD & Onboarding Banner along renderAimAngle, and renders HUD reticle over Boss Warning plate', () => {
-    const { s, worldGfx, fxGfx, reticleGfx, hudGfx } = createHarness();
+    const { s, worldGfx, fxGfx, hudGfx } = createHarness();
     const ashrainSpec = turretDefToCreateSimOptions(TURRET_BY_ID.ashrain).turretSpec;
     s.sim.turret.spec = { ...ashrainSpec };
     s.sim.turret.overheated = false;
@@ -1270,9 +1270,8 @@ describe('R33-A Scene Quality Audit Regressions (R35-1..R35-10)', () => {
     s.sim.turret.aimAngle = topAimAngle;
     s.renderInterp.snap(s.sim);
     fxGfx.clear();
-    reticleGfx.clear();
     s.renderWorld(1);
-    const topReticle = extractReticleCenter(reticleGfx);
+    const topReticle = extractReticleCenter(fxGfx);
     expect(topReticle.y, 'reticle clears opaque top HUD y=0..66').toBeGreaterThanOrEqual(85);
     expect(perpDistToRay(topReticle.x, topReticle.y, s.sim.turret.x, s.sim.turret.y, topAimAngle)).toBeLessThanOrEqual(1e-4);
 
@@ -1288,9 +1287,8 @@ describe('R33-A Scene Quality Audit Regressions (R35-1..R35-10)', () => {
     s.sim.turret.aimAngle = obAimAngle;
     s.renderInterp.snap(s.sim);
     fxGfx.clear();
-    reticleGfx.clear();
     s.renderWorld(1);
-    const obReticle = extractReticleCenter(reticleGfx);
+    const obReticle = extractReticleCenter(fxGfx);
     expect(obReticle.y, 'reticle clears onboarding banner (y=74..104) at y >= 124').toBeGreaterThanOrEqual(124);
     expect(perpDistToRay(obReticle.x, obReticle.y, s.sim.turret.x, s.sim.turret.y, obAimAngle)).toBeLessThanOrEqual(1e-4);
 

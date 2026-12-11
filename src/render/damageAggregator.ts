@@ -1,12 +1,12 @@
 import { clamp, sanitizeDtMs } from './config';
 import type { RenderRoadBounds } from './contracts';
+import { MAX_ENTITY_BAR_CLEARANCE_PX } from './damageNumbers';
 import type { DamageNumberSpawnParams } from './damageNumbers';
 
 export const MAX_BUCKETS = 32;
 
 const MAX_RAW_STAGING = 32;
 const BADGE_CACHE_LIMIT = 64;
-const LARGE_ENTITY_RADIUS_PX = 30;
 // Sustained-horde saturation backpressure: keeps <= ~16 popups & <= ~6 crit plates on screen
 // so the 200-entity horde behind them stays clearly readable with zero overlaps & 100% damage conservation.
 const SATURATED_ACTIVE_THRESHOLD = 19;
@@ -17,6 +17,8 @@ const COLD_START_CRIT_THROTTLE_ACTIVE = 6;
 const CRIT_SURGE_WINDOW_MS = 155;
 const CRIT_LOAD_DECAY_MS = 180;
 const MAX_CRIT_SLOTS_WHEN_BUSY = 2;
+const MAX_CLUSTER_ANCHOR_RADIUS_PX = 28;
+const BOSS_ANCHOR_RADIUS_THRESHOLD_PX = 30;
 const EMPTY_AGGREGATED_OUTPUT: readonly AggregatedDamageSpawn[] = Object.freeze([]);
 
 const TIER_CRIT = 0;
@@ -60,6 +62,9 @@ interface MutableAggregatedDamageSpawn {
   entityX: number | undefined;
   entityY: number | undefined;
   entityRadius: number | undefined;
+  entityTopClearancePx: number | undefined;
+  entityBottomClearancePx: number | undefined;
+  entityBarHalfWidthPx: number | undefined;
   bounds: RenderRoadBounds | null | undefined;
   revealDelayMs: number | undefined;
   hitCount: number;
@@ -78,6 +83,9 @@ interface MutableRawHit {
   entityX: number | undefined;
   entityY: number | undefined;
   entityRadius: number | undefined;
+  entityTopClearancePx: number | undefined;
+  entityBottomClearancePx: number | undefined;
+  entityBarHalfWidthPx: number | undefined;
   bounds: RenderRoadBounds | null | undefined;
   revealDelayMs: number | undefined;
 }
@@ -85,6 +93,7 @@ interface MutableRawHit {
 interface ClusterBucket {
   active: boolean;
   tier: TierCode;
+  isBossScale: boolean;
   damageSum: number;
   weightedX: number;
   weightedY: number;
@@ -95,6 +104,12 @@ interface ClusterBucket {
   entityX: number | undefined;
   entityY: number | undefined;
   entityRadius: number | undefined;
+  entityTopClearancePx: number | undefined;
+  entityBottomClearancePx: number | undefined;
+  entityBarHalfWidthPx: number | undefined;
+  entityWeightSum: number;
+  entityWeightedX: number;
+  entityWeightedY: number;
   bounds: RenderRoadBounds | null | undefined;
   revealDelayMs: number | undefined;
   hasRevealDelay: boolean;
@@ -103,7 +118,6 @@ interface ClusterBucket {
   redlineDamageSum: number;
   firstOrder: number;
   kept: boolean;
-  hasBossHit: boolean;
 }
 
 const BADGE_CACHE: readonly string[] = (() => {
@@ -192,6 +206,30 @@ function sanitizeOptionalRadius(value: number | undefined): number | undefined {
   return value !== undefined && Number.isFinite(value) ? Math.max(0, value) : undefined;
 }
 
+function sanitizeOptionalBarClearance(value: number | undefined): number | undefined {
+  if (value === undefined || !Number.isFinite(value) || value <= 0) {
+    return undefined;
+  }
+  return value > MAX_ENTITY_BAR_CLEARANCE_PX ? MAX_ENTITY_BAR_CLEARANCE_PX : value;
+}
+
+function maxOptionalClearance(
+  current: number | undefined,
+  incoming: number | undefined,
+): number | undefined {
+  if (incoming === undefined) {
+    return current;
+  }
+  if (current === undefined) {
+    return incoming;
+  }
+  return incoming > current ? incoming : current;
+}
+
+function isBossScaleRadius(entityRadius: number | undefined): boolean {
+  return entityRadius !== undefined && entityRadius >= BOSS_ANCHOR_RADIUS_THRESHOLD_PX;
+}
+
 function sanitizeOptionalDelay(value: number | undefined): number | undefined {
   return value !== undefined && Number.isFinite(value) ? Math.max(0, value) : undefined;
 }
@@ -208,6 +246,9 @@ function createEmptyOutputItem(): MutableAggregatedDamageSpawn {
     entityX: undefined,
     entityY: undefined,
     entityRadius: undefined,
+    entityTopClearancePx: undefined,
+    entityBottomClearancePx: undefined,
+    entityBarHalfWidthPx: undefined,
     bounds: undefined,
     revealDelayMs: undefined,
     hitCount: 1,
@@ -228,6 +269,9 @@ function createEmptyRawHit(): MutableRawHit {
     entityX: undefined,
     entityY: undefined,
     entityRadius: undefined,
+    entityTopClearancePx: undefined,
+    entityBottomClearancePx: undefined,
+    entityBarHalfWidthPx: undefined,
     bounds: undefined,
     revealDelayMs: undefined,
   };
@@ -237,6 +281,7 @@ function createEmptyBucket(): ClusterBucket {
   return {
     active: false,
     tier: TIER_NORMAL,
+    isBossScale: false,
     damageSum: 0,
     weightedX: 0,
     weightedY: 0,
@@ -247,6 +292,12 @@ function createEmptyBucket(): ClusterBucket {
     entityX: undefined,
     entityY: undefined,
     entityRadius: undefined,
+    entityTopClearancePx: undefined,
+    entityBottomClearancePx: undefined,
+    entityBarHalfWidthPx: undefined,
+    entityWeightSum: 0,
+    entityWeightedX: 0,
+    entityWeightedY: 0,
     bounds: undefined,
     revealDelayMs: undefined,
     hasRevealDelay: false,
@@ -255,13 +306,13 @@ function createEmptyBucket(): ClusterBucket {
     redlineDamageSum: 0,
     firstOrder: 0,
     kept: false,
-    hasBossHit: false,
   };
 }
 
 function clearBucket(bucket: ClusterBucket): void {
   bucket.active = false;
   bucket.tier = TIER_NORMAL;
+  bucket.isBossScale = false;
   bucket.damageSum = 0;
   bucket.weightedX = 0;
   bucket.weightedY = 0;
@@ -272,6 +323,12 @@ function clearBucket(bucket: ClusterBucket): void {
   bucket.entityX = undefined;
   bucket.entityY = undefined;
   bucket.entityRadius = undefined;
+  bucket.entityTopClearancePx = undefined;
+  bucket.entityBottomClearancePx = undefined;
+  bucket.entityBarHalfWidthPx = undefined;
+  bucket.entityWeightSum = 0;
+  bucket.entityWeightedX = 0;
+  bucket.entityWeightedY = 0;
   bucket.bounds = undefined;
   bucket.revealDelayMs = undefined;
   bucket.hasRevealDelay = false;
@@ -280,7 +337,6 @@ function clearBucket(bucket: ClusterBucket): void {
   bucket.redlineDamageSum = 0;
   bucket.firstOrder = 0;
   bucket.kept = false;
-  bucket.hasBossHit = false;
 }
 
 function clearRawHit(raw: MutableRawHit): void {
@@ -294,6 +350,9 @@ function clearRawHit(raw: MutableRawHit): void {
   raw.entityX = undefined;
   raw.entityY = undefined;
   raw.entityRadius = undefined;
+  raw.entityTopClearancePx = undefined;
+  raw.entityBottomClearancePx = undefined;
+  raw.entityBarHalfWidthPx = undefined;
   raw.bounds = undefined;
   raw.revealDelayMs = undefined;
 }
@@ -310,12 +369,17 @@ function initBucketFromHit(
   entityX: number | undefined,
   entityY: number | undefined,
   entityRadius: number | undefined,
+  entityTopClearancePx: number | undefined,
+  entityBottomClearancePx: number | undefined,
+  entityBarHalfWidthPx: number | undefined,
   bounds: RenderRoadBounds | null | undefined,
   revealDelayMs: number | undefined,
   order: number,
 ): void {
+  const isBossScale = isBossScaleRadius(entityRadius);
   bucket.active = true;
   bucket.tier = resolveTier(isCrit, armorMitigated);
+  bucket.isBossScale = isBossScale;
   bucket.damageSum = damage;
   bucket.weightedX = x * damage;
   bucket.weightedY = y * damage;
@@ -326,6 +390,18 @@ function initBucketFromHit(
   bucket.entityX = entityX;
   bucket.entityY = entityY;
   bucket.entityRadius = entityRadius;
+  bucket.entityTopClearancePx = isBossScale ? undefined : entityTopClearancePx;
+  bucket.entityBottomClearancePx = isBossScale ? undefined : entityBottomClearancePx;
+  bucket.entityBarHalfWidthPx = isBossScale ? undefined : entityBarHalfWidthPx;
+  if (entityX !== undefined && entityY !== undefined) {
+    bucket.entityWeightSum = damage;
+    bucket.entityWeightedX = entityX * damage;
+    bucket.entityWeightedY = entityY * damage;
+  } else {
+    bucket.entityWeightSum = 0;
+    bucket.entityWeightedX = 0;
+    bucket.entityWeightedY = 0;
+  }
   bucket.bounds = bounds;
   bucket.revealDelayMs = revealDelayMs;
   bucket.hasRevealDelay = revealDelayMs !== undefined;
@@ -334,68 +410,6 @@ function initBucketFromHit(
   bucket.redlineDamageSum = isRedline ? damage : 0;
   bucket.firstOrder = order;
   bucket.kept = false;
-  bucket.hasBossHit = entityRadius !== undefined && entityRadius >= LARGE_ENTITY_RADIUS_PX;
-}
-
-function retainMixedTargetBossAnchor(
-  bucket: ClusterBucket,
-  otherX: number | undefined,
-  otherY: number | undefined,
-  otherRadius: number | undefined,
-  clusterRadiusPx: number,
-): void {
-  bucket.targetId = undefined;
-  const cx = bucket.centroidX;
-  const cy = bucket.centroidY;
-
-  const ax = bucket.entityX;
-  const ay = bucket.entityY;
-  const ar = bucket.entityRadius;
-  let aInRange = false;
-  let aDistSq = Number.POSITIVE_INFINITY;
-  if (ax !== undefined && ay !== undefined && ar !== undefined && ar >= LARGE_ENTITY_RADIUS_PX) {
-    const dx = cx - ax;
-    const dy = cy - ay;
-    aDistSq = dx * dx + dy * dy;
-    const maxDist = ar + clusterRadiusPx + 40;
-    aInRange = aDistSq <= maxDist * maxDist;
-  }
-
-  let bInRange = false;
-  let bDistSq = Number.POSITIVE_INFINITY;
-  if (
-    otherX !== undefined &&
-    otherY !== undefined &&
-    otherRadius !== undefined &&
-    otherRadius >= LARGE_ENTITY_RADIUS_PX
-  ) {
-    const dx = cx - otherX;
-    const dy = cy - otherY;
-    bDistSq = dx * dx + dy * dy;
-    const maxDist = otherRadius + clusterRadiusPx + 40;
-    bInRange = bDistSq <= maxDist * maxDist;
-  }
-
-  if (aInRange && bInRange) {
-    if (otherRadius! > ar! || (otherRadius! === ar! && bDistSq < aDistSq)) {
-      bucket.entityX = otherX;
-      bucket.entityY = otherY;
-      bucket.entityRadius = otherRadius;
-    }
-    return;
-  }
-  if (aInRange) {
-    return;
-  }
-  if (bInRange) {
-    bucket.entityX = otherX;
-    bucket.entityY = otherY;
-    bucket.entityRadius = otherRadius;
-    return;
-  }
-  bucket.entityX = undefined;
-  bucket.entityY = undefined;
-  bucket.entityRadius = undefined;
 }
 
 function addHitToBucket(
@@ -408,9 +422,11 @@ function addHitToBucket(
   entityX: number | undefined,
   entityY: number | undefined,
   entityRadius: number | undefined,
+  entityTopClearancePx: number | undefined,
+  entityBottomClearancePx: number | undefined,
+  entityBarHalfWidthPx: number | undefined,
   bounds: RenderRoadBounds | null | undefined,
   revealDelayMs: number | undefined,
-  clusterRadiusPx: number,
 ): void {
   if (isRedline) {
     bucket.redlineDamageSum += damage;
@@ -436,20 +452,78 @@ function addHitToBucket(
   }
 
   bucket.hitCount += 1;
-  if (entityRadius !== undefined && entityRadius >= LARGE_ENTITY_RADIUS_PX) {
-    bucket.hasBossHit = true;
-  }
 
   if (bucket.targetId !== undefined && bucket.targetId === targetId) {
     if (entityX !== undefined && entityY !== undefined) {
       bucket.entityX = entityX;
       bucket.entityY = entityY;
-      if (entityRadius !== undefined) {
-        bucket.entityRadius = entityRadius;
-      }
+      bucket.entityWeightSum = nextDamage;
+      bucket.entityWeightedX = entityX * nextDamage;
+      bucket.entityWeightedY = entityY * nextDamage;
+    }
+    if (entityRadius !== undefined) {
+      bucket.entityRadius =
+        bucket.entityRadius !== undefined
+          ? Math.max(bucket.entityRadius, entityRadius)
+          : entityRadius;
     }
   } else {
-    retainMixedTargetBossAnchor(bucket, entityX, entityY, entityRadius, clusterRadiusPx);
+    bucket.targetId = undefined;
+    if (entityX !== undefined && entityY !== undefined) {
+      const nextEntityWeight = bucket.entityWeightSum + damage;
+      const nextEntityWeightedX = bucket.entityWeightedX + entityX * damage;
+      const nextEntityWeightedY = bucket.entityWeightedY + entityY * damage;
+      bucket.entityWeightSum = nextEntityWeight;
+      bucket.entityWeightedX = nextEntityWeightedX;
+      bucket.entityWeightedY = nextEntityWeightedY;
+      const ex = nextEntityWeightedX / nextEntityWeight;
+      const ey = nextEntityWeightedY / nextEntityWeight;
+      if (Number.isFinite(ex) && Number.isFinite(ey)) {
+        bucket.entityX = ex;
+        bucket.entityY = ey;
+      } else {
+        const ratio = damage / nextEntityWeight;
+        bucket.entityX =
+          bucket.entityX !== undefined
+            ? bucket.entityX + (entityX - bucket.entityX) * ratio
+            : entityX;
+        bucket.entityY =
+          bucket.entityY !== undefined
+            ? bucket.entityY + (entityY - bucket.entityY) * ratio
+            : entityY;
+      }
+    }
+    const rawMaxR =
+      entityRadius !== undefined
+        ? bucket.entityRadius !== undefined
+          ? Math.max(bucket.entityRadius, entityRadius)
+          : entityRadius
+        : bucket.entityRadius;
+    bucket.entityRadius =
+      rawMaxR !== undefined
+        ? bucket.isBossScale
+          ? rawMaxR
+          : Math.min(MAX_CLUSTER_ANCHOR_RADIUS_PX, rawMaxR)
+        : undefined;
+  }
+
+  if (bucket.isBossScale) {
+    bucket.entityTopClearancePx = undefined;
+    bucket.entityBottomClearancePx = undefined;
+    bucket.entityBarHalfWidthPx = undefined;
+  } else {
+    bucket.entityTopClearancePx = maxOptionalClearance(
+      bucket.entityTopClearancePx,
+      entityTopClearancePx,
+    );
+    bucket.entityBottomClearancePx = maxOptionalClearance(
+      bucket.entityBottomClearancePx,
+      entityBottomClearancePx,
+    );
+    bucket.entityBarHalfWidthPx = maxOptionalClearance(
+      bucket.entityBarHalfWidthPx,
+      entityBarHalfWidthPx,
+    );
   }
 
   if (bucket.bounds === undefined && bounds !== undefined) {
@@ -468,11 +542,7 @@ function addHitToBucket(
   }
 }
 
-function mergeBucketInto(
-  target: ClusterBucket,
-  source: ClusterBucket,
-  clusterRadiusPx: number,
-): void {
+function mergeBucketInto(target: ClusterBucket, source: ClusterBucket): void {
   const prevDamage = target.damageSum;
   const nextDamage = prevDamage + source.damageSum;
   const nextWeightedX = target.weightedX + source.weightedX;
@@ -495,24 +565,78 @@ function mergeBucketInto(
   target.hitCount += source.hitCount;
   target.redlineDamageSum += source.redlineDamageSum;
   target.isRedline = target.redlineDamageSum >= nextDamage * 0.5;
-  target.hasBossHit = target.hasBossHit || source.hasBossHit;
 
-  if (target.targetId === undefined || target.targetId !== source.targetId) {
-    retainMixedTargetBossAnchor(
-      target,
-      source.entityX,
-      source.entityY,
-      source.entityRadius,
-      clusterRadiusPx,
+  if (target.targetId !== undefined && target.targetId === source.targetId) {
+    if (source.entityX !== undefined && source.entityY !== undefined) {
+      target.entityX = source.entityX;
+      target.entityY = source.entityY;
+      target.entityWeightSum = nextDamage;
+      target.entityWeightedX = source.entityX * nextDamage;
+      target.entityWeightedY = source.entityY * nextDamage;
+    }
+    if (source.entityRadius !== undefined) {
+      target.entityRadius =
+        target.entityRadius !== undefined
+          ? Math.max(target.entityRadius, source.entityRadius)
+          : source.entityRadius;
+    }
+  } else {
+    target.targetId = undefined;
+    if (source.entityWeightSum > 0) {
+      const nextEntityWeight = target.entityWeightSum + source.entityWeightSum;
+      const nextEntityWeightedX = target.entityWeightedX + source.entityWeightedX;
+      const nextEntityWeightedY = target.entityWeightedY + source.entityWeightedY;
+      target.entityWeightSum = nextEntityWeight;
+      target.entityWeightedX = nextEntityWeightedX;
+      target.entityWeightedY = nextEntityWeightedY;
+      const ex = nextEntityWeightedX / nextEntityWeight;
+      const ey = nextEntityWeightedY / nextEntityWeight;
+      if (Number.isFinite(ex) && Number.isFinite(ey)) {
+        target.entityX = ex;
+        target.entityY = ey;
+      } else if (source.entityX !== undefined && source.entityY !== undefined) {
+        const ratio = source.entityWeightSum / nextEntityWeight;
+        target.entityX =
+          target.entityX !== undefined
+            ? target.entityX + (source.entityX - target.entityX) * ratio
+            : source.entityX;
+        target.entityY =
+          target.entityY !== undefined
+            ? target.entityY + (source.entityY - target.entityY) * ratio
+            : source.entityY;
+      }
+    }
+    const rawMaxR =
+      source.entityRadius !== undefined
+        ? target.entityRadius !== undefined
+          ? Math.max(target.entityRadius, source.entityRadius)
+          : source.entityRadius
+        : target.entityRadius;
+    target.entityRadius =
+      rawMaxR !== undefined
+        ? target.isBossScale
+          ? rawMaxR
+          : Math.min(MAX_CLUSTER_ANCHOR_RADIUS_PX, rawMaxR)
+        : undefined;
+  }
+
+  if (target.isBossScale) {
+    target.entityTopClearancePx = undefined;
+    target.entityBottomClearancePx = undefined;
+    target.entityBarHalfWidthPx = undefined;
+  } else {
+    target.entityTopClearancePx = maxOptionalClearance(
+      target.entityTopClearancePx,
+      source.entityTopClearancePx,
     );
-  } else if (
-    target.entityX === undefined &&
-    source.entityX !== undefined &&
-    source.entityY !== undefined
-  ) {
-    target.entityX = source.entityX;
-    target.entityY = source.entityY;
-    target.entityRadius = source.entityRadius;
+    target.entityBottomClearancePx = maxOptionalClearance(
+      target.entityBottomClearancePx,
+      source.entityBottomClearancePx,
+    );
+    target.entityBarHalfWidthPx = maxOptionalClearance(
+      target.entityBarHalfWidthPx,
+      source.entityBarHalfWidthPx,
+    );
   }
 
   if (target.bounds === undefined && source.bounds !== undefined) {
@@ -586,6 +710,9 @@ function copyBucketToOutput(bucket: ClusterBucket, out: MutableAggregatedDamageS
   out.entityX = bucket.entityX;
   out.entityY = bucket.entityY;
   out.entityRadius = bucket.entityRadius;
+  out.entityTopClearancePx = bucket.isBossScale ? undefined : bucket.entityTopClearancePx;
+  out.entityBottomClearancePx = bucket.isBossScale ? undefined : bucket.entityBottomClearancePx;
+  out.entityBarHalfWidthPx = bucket.isBossScale ? undefined : bucket.entityBarHalfWidthPx;
   out.bounds = bucket.bounds;
   out.revealDelayMs = bucket.hasRevealDelay ? bucket.revealDelayMs : undefined;
   out.hitCount = bucket.hitCount;
@@ -597,6 +724,8 @@ function copySanitizedParamsToOutput(
   hit: DamageNumberSpawnParams,
   out: MutableAggregatedDamageSpawn,
 ): void {
+  const entityRadius = sanitizeOptionalRadius(hit.entityRadius);
+  const hitIsBoss = isBossScaleRadius(entityRadius);
   out.x = Number.isFinite(hit.x) ? hit.x : 0;
   out.y = Number.isFinite(hit.y) ? hit.y : 0;
   out.damage = hit.damage;
@@ -606,7 +735,16 @@ function copySanitizedParamsToOutput(
   out.targetId = sanitizeTargetId(hit.targetId);
   out.entityX = sanitizeOptionalCoord(hit.entityX);
   out.entityY = sanitizeOptionalCoord(hit.entityY);
-  out.entityRadius = sanitizeOptionalRadius(hit.entityRadius);
+  out.entityRadius = entityRadius;
+  out.entityTopClearancePx = hitIsBoss
+    ? undefined
+    : sanitizeOptionalBarClearance(hit.entityTopClearancePx);
+  out.entityBottomClearancePx = hitIsBoss
+    ? undefined
+    : sanitizeOptionalBarClearance(hit.entityBottomClearancePx);
+  out.entityBarHalfWidthPx = hitIsBoss
+    ? undefined
+    : sanitizeOptionalBarClearance(hit.entityBarHalfWidthPx);
   out.bounds = hit.bounds;
   out.revealDelayMs = sanitizeOptionalDelay(hit.revealDelayMs);
   out.hitCount = 1;
@@ -625,6 +763,9 @@ function copyRawHitToOutput(raw: MutableRawHit, out: MutableAggregatedDamageSpaw
   out.entityX = raw.entityX;
   out.entityY = raw.entityY;
   out.entityRadius = raw.entityRadius;
+  out.entityTopClearancePx = raw.entityTopClearancePx;
+  out.entityBottomClearancePx = raw.entityBottomClearancePx;
+  out.entityBarHalfWidthPx = raw.entityBarHalfWidthPx;
   out.bounds = raw.bounds;
   out.revealDelayMs = raw.revealDelayMs;
   out.hitCount = 1;
@@ -756,6 +897,8 @@ export class DenseDamageAggregator {
       if (!hit || !Number.isFinite(hit.damage) || hit.damage <= 0) {
         continue;
       }
+      const entityRadius = sanitizeOptionalRadius(hit.entityRadius);
+      const hitIsBoss = isBossScaleRadius(entityRadius);
       bucketCount = this.ingestIntoBucketPool(
         this.batchBuckets,
         bucketCount,
@@ -768,7 +911,10 @@ export class DenseDamageAggregator {
         sanitizeTargetId(hit.targetId),
         sanitizeOptionalCoord(hit.entityX),
         sanitizeOptionalCoord(hit.entityY),
-        sanitizeOptionalRadius(hit.entityRadius),
+        entityRadius,
+        hitIsBoss ? undefined : sanitizeOptionalBarClearance(hit.entityTopClearancePx),
+        hitIsBoss ? undefined : sanitizeOptionalBarClearance(hit.entityBottomClearancePx),
+        hitIsBoss ? undefined : sanitizeOptionalBarClearance(hit.entityBarHalfWidthPx),
         hit.bounds,
         sanitizeOptionalDelay(hit.revealDelayMs),
         orderSeq,
@@ -809,6 +955,16 @@ export class DenseDamageAggregator {
     const entityX = sanitizeOptionalCoord(hit.entityX);
     const entityY = sanitizeOptionalCoord(hit.entityY);
     const entityRadius = sanitizeOptionalRadius(hit.entityRadius);
+    const hitIsBoss = isBossScaleRadius(entityRadius);
+    const entityTopClearancePx = hitIsBoss
+      ? undefined
+      : sanitizeOptionalBarClearance(hit.entityTopClearancePx);
+    const entityBottomClearancePx = hitIsBoss
+      ? undefined
+      : sanitizeOptionalBarClearance(hit.entityBottomClearancePx);
+    const entityBarHalfWidthPx = hitIsBoss
+      ? undefined
+      : sanitizeOptionalBarClearance(hit.entityBarHalfWidthPx);
     const bounds = hit.bounds;
     const revealDelayMs = sanitizeOptionalDelay(hit.revealDelayMs);
 
@@ -827,6 +983,9 @@ export class DenseDamageAggregator {
           raw.entityX = entityX;
           raw.entityY = entityY;
           raw.entityRadius = entityRadius;
+          raw.entityTopClearancePx = entityTopClearancePx;
+          raw.entityBottomClearancePx = entityBottomClearancePx;
+          raw.entityBarHalfWidthPx = entityBarHalfWidthPx;
           raw.bounds = bounds;
           raw.revealDelayMs = revealDelayMs;
           this.pendingRawCount = nextCount;
@@ -854,6 +1013,9 @@ export class DenseDamageAggregator {
       entityX,
       entityY,
       entityRadius,
+      entityTopClearancePx,
+      entityBottomClearancePx,
+      entityBarHalfWidthPx,
       bounds,
       revealDelayMs,
       this.pendingOrderSeq,
@@ -1036,6 +1198,9 @@ export class DenseDamageAggregator {
         raw.entityX,
         raw.entityY,
         raw.entityRadius,
+        raw.entityTopClearancePx,
+        raw.entityBottomClearancePx,
+        raw.entityBarHalfWidthPx,
         raw.bounds,
         raw.revealDelayMs,
         this.pendingOrderSeq,
@@ -1070,39 +1235,34 @@ export class DenseDamageAggregator {
     entityX: number | undefined,
     entityY: number | undefined,
     entityRadius: number | undefined,
+    entityTopClearancePx: number | undefined,
+    entityBottomClearancePx: number | undefined,
+    entityBarHalfWidthPx: number | undefined,
     bounds: RenderRoadBounds | null | undefined,
     revealDelayMs: number | undefined,
     orderSeq: number,
     radiusSq: number,
   ): number {
     const tier = resolveTier(isCrit, armorMitigated);
-    const isBossHit = entityRadius !== undefined && entityRadius >= LARGE_ENTITY_RADIUS_PX;
-    const clusterRadiusPx = this.currentConfig.clusterRadiusPx;
+    const hitIsBoss = isBossScaleRadius(entityRadius);
     let bestInRadiusIdx = -1;
     let bestInRadiusDistSq = Number.POSITIVE_INFINITY;
-    let bestSameTierSameBossIdx = -1;
-    let bestSameTierSameBossDistSq = Number.POSITIVE_INFINITY;
     let bestSameTierIdx = -1;
     let bestSameTierDistSq = Number.POSITIVE_INFINITY;
 
     for (let i = 0; i < bucketCount; i += 1) {
       const bucket = buckets[i];
-      if (!bucket || !bucket.active || bucket.tier !== tier) {
+      if (!bucket || !bucket.active || bucket.tier !== tier || bucket.isBossScale !== hitIsBoss) {
         continue;
       }
       const dx = x - bucket.centroidX;
       const dy = y - bucket.centroidY;
       const distSq = dx * dx + dy * dy;
-      const sameBoss = bucket.hasBossHit === isBossHit;
       if (distSq < bestSameTierDistSq) {
         bestSameTierDistSq = distSq;
         bestSameTierIdx = i;
       }
-      if (sameBoss && distSq < bestSameTierSameBossDistSq) {
-        bestSameTierSameBossDistSq = distSq;
-        bestSameTierSameBossIdx = i;
-      }
-      if (sameBoss && distSq <= radiusSq && distSq < bestInRadiusDistSq) {
+      if (distSq <= radiusSq && distSq < bestInRadiusDistSq) {
         bestInRadiusDistSq = distSq;
         bestInRadiusIdx = i;
       }
@@ -1121,9 +1281,11 @@ export class DenseDamageAggregator {
           entityX,
           entityY,
           entityRadius,
+          entityTopClearancePx,
+          entityBottomClearancePx,
+          entityBarHalfWidthPx,
           bounds,
           revealDelayMs,
-          clusterRadiusPx,
         );
       }
       return bucketCount;
@@ -1144,6 +1306,9 @@ export class DenseDamageAggregator {
           entityX,
           entityY,
           entityRadius,
+          entityTopClearancePx,
+          entityBottomClearancePx,
+          entityBarHalfWidthPx,
           bounds,
           revealDelayMs,
           orderSeq,
@@ -1152,11 +1317,9 @@ export class DenseDamageAggregator {
       }
     }
 
-    // Pool is full (MAX_BUCKETS): fold into nearest same-tier bucket (preferring same Boss class).
-    const fullTargetIdx =
-      bestSameTierSameBossIdx !== -1 ? bestSameTierSameBossIdx : bestSameTierIdx;
-    if (fullTargetIdx !== -1) {
-      const target = buckets[fullTargetIdx];
+    // Pool is full (MAX_BUCKETS): fold into nearest same-tier bucket if one exists.
+    if (bestSameTierIdx !== -1) {
+      const target = buckets[bestSameTierIdx];
       if (target) {
         addHitToBucket(
           target,
@@ -1168,9 +1331,11 @@ export class DenseDamageAggregator {
           entityX,
           entityY,
           entityRadius,
+          entityTopClearancePx,
+          entityBottomClearancePx,
+          entityBarHalfWidthPx,
           bounds,
           revealDelayMs,
-          clusterRadiusPx,
         );
       }
       return bucketCount;
@@ -1194,6 +1359,9 @@ export class DenseDamageAggregator {
           entityX,
           entityY,
           entityRadius,
+          entityTopClearancePx,
+          entityBottomClearancePx,
+          entityBarHalfWidthPx,
           bounds,
           revealDelayMs,
           orderSeq,
@@ -1204,12 +1372,15 @@ export class DenseDamageAggregator {
   }
 
   private compactClosestSameTierPair(buckets: ClusterBucket[], bucketCount: number): number {
-    let bestNonCritSameBossA = -1;
-    let bestNonCritSameBossB = -1;
-    let bestNonCritSameBossDistSq = Number.POSITIVE_INFINITY;
+    let bestEscortNonCritA = -1;
+    let bestEscortNonCritB = -1;
+    let bestEscortNonCritDistSq = Number.POSITIVE_INFINITY;
     let bestNonCritA = -1;
     let bestNonCritB = -1;
     let bestNonCritDistSq = Number.POSITIVE_INFINITY;
+    let bestEscortAnyA = -1;
+    let bestEscortAnyB = -1;
+    let bestEscortAnyDistSq = Number.POSITIVE_INFINITY;
     let bestAnyA = -1;
     let bestAnyB = -1;
     let bestAnyDistSq = Number.POSITIVE_INFINITY;
@@ -1221,7 +1392,7 @@ export class DenseDamageAggregator {
       }
       for (let j = i + 1; j < bucketCount; j += 1) {
         const b = buckets[j];
-        if (!b || !b.active || b.tier !== a.tier) {
+        if (!b || !b.active || b.tier !== a.tier || b.isBossScale !== a.isBossScale) {
           continue;
         }
         const dx = a.centroidX - b.centroidX;
@@ -1232,33 +1403,40 @@ export class DenseDamageAggregator {
           bestAnyA = i;
           bestAnyB = j;
         }
-        if (a.tier !== TIER_CRIT) {
-          if (distSq < bestNonCritDistSq) {
-            bestNonCritDistSq = distSq;
-            bestNonCritA = i;
-            bestNonCritB = j;
-          }
-          if (a.hasBossHit === b.hasBossHit && distSq < bestNonCritSameBossDistSq) {
-            bestNonCritSameBossDistSq = distSq;
-            bestNonCritSameBossA = i;
-            bestNonCritSameBossB = j;
-          }
+        if (!a.isBossScale && distSq < bestEscortAnyDistSq) {
+          bestEscortAnyDistSq = distSq;
+          bestEscortAnyA = i;
+          bestEscortAnyB = j;
+        }
+        if (a.tier !== TIER_CRIT && distSq < bestNonCritDistSq) {
+          bestNonCritDistSq = distSq;
+          bestNonCritA = i;
+          bestNonCritB = j;
+        }
+        if (!a.isBossScale && a.tier !== TIER_CRIT && distSq < bestEscortNonCritDistSq) {
+          bestEscortNonCritDistSq = distSq;
+          bestEscortNonCritA = i;
+          bestEscortNonCritB = j;
         }
       }
     }
 
     const keepIdx =
-      bestNonCritSameBossA !== -1
-        ? bestNonCritSameBossA
+      bestEscortNonCritA !== -1
+        ? bestEscortNonCritA
         : bestNonCritA !== -1
           ? bestNonCritA
-          : bestAnyA;
+          : bestEscortAnyA !== -1
+            ? bestEscortAnyA
+            : bestAnyA;
     const dropIdx =
-      bestNonCritSameBossB !== -1
-        ? bestNonCritSameBossB
+      bestEscortNonCritB !== -1
+        ? bestEscortNonCritB
         : bestNonCritB !== -1
           ? bestNonCritB
-          : bestAnyB;
+          : bestEscortAnyB !== -1
+            ? bestEscortAnyB
+            : bestAnyB;
     if (keepIdx === -1 || dropIdx === -1) {
       return -1;
     }
@@ -1267,7 +1445,7 @@ export class DenseDamageAggregator {
     if (!keepBucket || !dropBucket) {
       return -1;
     }
-    mergeBucketInto(keepBucket, dropBucket, this.currentConfig.clusterRadiusPx);
+    mergeBucketInto(keepBucket, dropBucket);
     clearBucket(dropBucket);
     return dropIdx;
   }
@@ -1311,15 +1489,40 @@ export class DenseDamageAggregator {
           : cap;
 
     let critBucketTotal = 0;
-    if (critSlotLimit < cap) {
-      for (let i = 0; i < bucketCount; i += 1) {
-        if (buckets[i]?.tier === TIER_CRIT) {
-          critBucketTotal += 1;
-        }
+    let presentClassMask = 0;
+    for (let i = 0; i < bucketCount; i += 1) {
+      const b = buckets[i];
+      if (!b || !b.active) {
+        continue;
+      }
+      if (b.tier === TIER_CRIT) {
+        critBucketTotal += 1;
+      }
+      presentClassMask |= 1 << ((b.isBossScale ? 3 : 0) + b.tier);
+    }
+    const hasNonBossBucket = (presentClassMask & 0b000111) !== 0;
+    const hasBossBucket = (presentClassMask & 0b111000) !== 0;
+    const hasMixedScale = hasBossBucket && hasNonBossBucket;
+    const hasMixedCrits =
+      (presentClassMask & (1 << TIER_CRIT)) !== 0 &&
+      (presentClassMask & (1 << (3 + TIER_CRIT))) !== 0;
+    let distinctClassCount = 0;
+    for (let bit = 0; bit < 6; bit += 1) {
+      if ((presentClassMask & (1 << bit)) !== 0) {
+        distinctClassCount += 1;
       }
     }
+    // Preserve Boss-vs-Escort scale isolation under busy/saturated backpressure while strictly
+    // respecting configured maxEmitPerFlush (baseCap).
+    const effectiveCap = hasMixedScale
+      ? Math.min(baseCap, Math.max(cap, distinctClassCount))
+      : cap;
+    const effectiveCritSlotLimit =
+      hasMixedCrits && effectiveCap >= 2
+        ? Math.min(effectiveCap, Math.max(critSlotLimit, 2))
+        : critSlotLimit;
 
-    if (bucketCount <= cap && critBucketTotal <= critSlotLimit) {
+    if (bucketCount <= effectiveCap && critBucketTotal <= effectiveCritSlotLimit) {
       for (let i = 0; i < bucketCount; i += 1) {
         const idx = sortIndices[i];
         const bucket = idx !== undefined ? buckets[idx] : undefined;
@@ -1343,40 +1546,72 @@ export class DenseDamageAggregator {
     const keptIndices = this.keptIndicesScratch;
     keptIndices.length = 0;
 
-    let hasCritKept = false;
-    let hasNormalKept = false;
-    let hasArmoredKept = false;
+    let keptClassMask = 0;
     let keptCritCount = 0;
 
-    // Pass 1: reserve at least one kept slot per present tier (crit -> normal -> armored)
-    // so every tier stays pure and never dilutes into another tier during overflow folding.
-    for (let i = 0; i < bucketCount && keptIndices.length < cap; i += 1) {
+    // Pass 1a: when both Boss and non-Boss buckets are present and effectiveCap >= 2,
+    // guarantee at least one kept Boss bucket and one kept non-Boss bucket first so
+    // overflow folding never merges Boss hits into escort clusters (or vice versa).
+    if (hasMixedScale && effectiveCap >= 2) {
+      let hasKeptBoss = false;
+      let hasKeptNonBoss = false;
+      for (let i = 0; i < bucketCount && (!hasKeptBoss || !hasKeptNonBoss); i += 1) {
+        const idx = sortIndices[i];
+        if (idx === undefined) {
+          continue;
+        }
+        const bucket = buckets[idx];
+        if (!bucket || !bucket.active) {
+          continue;
+        }
+        if (bucket.isBossScale && !hasKeptBoss) {
+          bucket.kept = true;
+          hasKeptBoss = true;
+          keptClassMask |= 1 << (3 + bucket.tier);
+          if (bucket.tier === TIER_CRIT) {
+            keptCritCount += 1;
+          }
+          keptIndices.push(idx);
+        } else if (!bucket.isBossScale && !hasKeptNonBoss) {
+          bucket.kept = true;
+          hasKeptNonBoss = true;
+          keptClassMask |= 1 << bucket.tier;
+          if (bucket.tier === TIER_CRIT) {
+            keptCritCount += 1;
+          }
+          keptIndices.push(idx);
+        }
+      }
+    }
+
+    // Pass 1b: reserve at least one kept slot per present (scale, tier) class
+    // (crit -> normal -> armored) so every tier and Boss/escort scale stays pure.
+    for (let i = 0; i < bucketCount && keptIndices.length < effectiveCap; i += 1) {
       const idx = sortIndices[i];
       if (idx === undefined) {
         continue;
       }
       const bucket = buckets[idx];
-      if (!bucket) {
+      if (!bucket || !bucket.active || bucket.kept) {
         continue;
       }
-      if (bucket.tier === TIER_CRIT && !hasCritKept) {
-        bucket.kept = true;
-        hasCritKept = true;
-        keptCritCount += 1;
-        keptIndices.push(idx);
-      } else if (bucket.tier === TIER_NORMAL && !hasNormalKept) {
-        bucket.kept = true;
-        hasNormalKept = true;
-        keptIndices.push(idx);
-      } else if (bucket.tier === TIER_ARMORED && !hasArmoredKept) {
-        bucket.kept = true;
-        hasArmoredKept = true;
-        keptIndices.push(idx);
+      const classBit = 1 << ((bucket.isBossScale ? 3 : 0) + bucket.tier);
+      if ((keptClassMask & classBit) !== 0) {
+        continue;
       }
+      if (bucket.tier === TIER_CRIT && keptCritCount >= effectiveCritSlotLimit) {
+        continue;
+      }
+      bucket.kept = true;
+      keptClassMask |= classBit;
+      if (bucket.tier === TIER_CRIT) {
+        keptCritCount += 1;
+      }
+      keptIndices.push(idx);
     }
 
-    // Pass 2: fill remaining emission budget prioritizing crits (up to critSlotLimit when busy) then normals/armored.
-    for (let i = 0; i < bucketCount && keptIndices.length < cap; i += 1) {
+    // Pass 2: fill remaining emission budget prioritizing crits (up to effectiveCritSlotLimit when busy) then normals/armored.
+    for (let i = 0; i < bucketCount && keptIndices.length < effectiveCap; i += 1) {
       const idx = sortIndices[i];
       if (idx === undefined) {
         continue;
@@ -1385,7 +1620,7 @@ export class DenseDamageAggregator {
       if (!bucket || bucket.kept) {
         continue;
       }
-      if (bucket.tier === TIER_CRIT && keptCritCount >= critSlotLimit) {
+      if (bucket.tier === TIER_CRIT && keptCritCount >= effectiveCritSlotLimit) {
         continue;
       }
       bucket.kept = true;
@@ -1395,16 +1630,19 @@ export class DenseDamageAggregator {
       keptIndices.push(idx);
     }
 
-    // Pass 3: fold overflow buckets into the nearest kept bucket of the same tier
-    // (preferring same Boss class first; 100% damage conservation, deterministic tie-breaking).
-    const clusterRadiusPx = this.currentConfig.clusterRadiusPx;
+    // Pass 3: fold overflow buckets into the nearest kept bucket of the same scale & tier
+    // (100% damage conservation, Boss/escort isolation, deterministic tie-breaking).
     for (let i = 0; i < bucketCount; i += 1) {
       const overflow = buckets[i];
       if (!overflow || !overflow.active || overflow.kept) {
         continue;
       }
-      let bestSameTierSameBossIdx = -1;
-      let bestSameTierSameBossDistSq = Number.POSITIVE_INFINITY;
+      let bestSameScaleTierIdx = -1;
+      let bestSameScaleTierDistSq = Number.POSITIVE_INFINITY;
+      let bestSameScaleNonCritIdx = -1;
+      let bestSameScaleNonCritDistSq = Number.POSITIVE_INFINITY;
+      let bestSameScaleAnyIdx = -1;
+      let bestSameScaleAnyDistSq = Number.POSITIVE_INFINITY;
       let bestSameTierIdx = -1;
       let bestSameTierDistSq = Number.POSITIVE_INFINITY;
       let bestNonCritFallbackIdx = -1;
@@ -1425,15 +1663,23 @@ export class DenseDamageAggregator {
         const dy = overflow.centroidY - kept.centroidY;
         const distSq = dx * dx + dy * dy;
 
-        if (kept.tier === overflow.tier) {
-          if (kept.hasBossHit === overflow.hasBossHit && distSq < bestSameTierSameBossDistSq) {
-            bestSameTierSameBossDistSq = distSq;
-            bestSameTierSameBossIdx = keptIdx;
+        if (kept.isBossScale === overflow.isBossScale) {
+          if (kept.tier === overflow.tier && distSq < bestSameScaleTierDistSq) {
+            bestSameScaleTierDistSq = distSq;
+            bestSameScaleTierIdx = keptIdx;
           }
-          if (distSq < bestSameTierDistSq) {
-            bestSameTierDistSq = distSq;
-            bestSameTierIdx = keptIdx;
+          if (kept.tier !== TIER_CRIT && distSq < bestSameScaleNonCritDistSq) {
+            bestSameScaleNonCritDistSq = distSq;
+            bestSameScaleNonCritIdx = keptIdx;
           }
+          if (distSq < bestSameScaleAnyDistSq) {
+            bestSameScaleAnyDistSq = distSq;
+            bestSameScaleAnyIdx = keptIdx;
+          }
+        }
+        if (kept.tier === overflow.tier && distSq < bestSameTierDistSq) {
+          bestSameTierDistSq = distSq;
+          bestSameTierIdx = keptIdx;
         }
         if (kept.tier !== TIER_CRIT && distSq < bestNonCritFallbackDistSq) {
           bestNonCritFallbackDistSq = distSq;
@@ -1446,16 +1692,20 @@ export class DenseDamageAggregator {
       }
 
       const targetIdx =
-        bestSameTierSameBossIdx !== -1
-          ? bestSameTierSameBossIdx
-          : bestSameTierIdx !== -1
-            ? bestSameTierIdx
-            : bestNonCritFallbackIdx !== -1
-              ? bestNonCritFallbackIdx
-              : bestAnyFallbackIdx;
+        bestSameScaleTierIdx !== -1
+          ? bestSameScaleTierIdx
+          : bestSameScaleNonCritIdx !== -1
+            ? bestSameScaleNonCritIdx
+            : bestSameScaleAnyIdx !== -1
+              ? bestSameScaleAnyIdx
+              : bestSameTierIdx !== -1
+                ? bestSameTierIdx
+                : bestNonCritFallbackIdx !== -1
+                  ? bestNonCritFallbackIdx
+                  : bestAnyFallbackIdx;
       const target = targetIdx !== -1 ? buckets[targetIdx] : undefined;
       if (target) {
-        mergeBucketInto(target, overflow, clusterRadiusPx);
+        mergeBucketInto(target, overflow);
       }
       overflow.active = false;
     }

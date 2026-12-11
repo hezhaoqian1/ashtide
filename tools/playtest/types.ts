@@ -35,6 +35,7 @@ export interface PlaytestRunOptions {
   readonly viewportWidth: number;
   readonly viewportHeight: number;
   readonly dpr: number;
+  readonly mobile: boolean;
   readonly screenshotDir?: string;
   readonly port: number;
   readonly chromePath?: string;
@@ -58,10 +59,15 @@ export interface TelemetryAsherSnapshot {
   readonly maxHp: number;
   readonly shield: number;
   readonly telegraphKind: string | null;
+  readonly telegraphTicksLeft?: number;
+  readonly eliteAffix?: string | null;
+  readonly snareTicksLeft?: number;
   readonly flashing: boolean;
   readonly invulnerable?: boolean;
   readonly summonerBossId?: number | null;
   readonly shieldTetherActive?: boolean;
+  readonly effectiveHardness?: number;
+  readonly hasNegativeStatus?: boolean;
 }
 
 export interface TelemetryUpgradeChoice {
@@ -88,7 +94,7 @@ export interface TelemetrySnapshot {
   };
   readonly ashers: readonly TelemetryAsherSnapshot[];
   readonly projectilesCount: number;
-  readonly stressTargetCount: number;
+  readonly stressTargetCount?: number;
   readonly damageNumbers: readonly unknown[];
   readonly pendingDamageNumbers: number;
   readonly damageOverlaps: number;
@@ -116,6 +122,8 @@ export interface TelemetrySnapshot {
     readonly deathFxActive: boolean;
   };
   readonly turret: {
+    readonly id?: string;
+    readonly shotsFired?: number;
     readonly heat: number;
     readonly maxHeat: number;
     readonly overheated: boolean;
@@ -123,6 +131,7 @@ export interface TelemetrySnapshot {
     readonly throttleLabel: string;
     readonly inRedlineZone: boolean;
     readonly redlineDamageBonus: number;
+    readonly ventBarrierHp?: number;
   };
   readonly meta: {
     readonly ash: number;
@@ -275,6 +284,7 @@ export interface PlaytestEnvironmentInfo {
     readonly width: number;
     readonly height: number;
     readonly dpr: number;
+    readonly mobile?: boolean;
     readonly backingWidth: number | null;
     readonly backingHeight: number | null;
     readonly textResolution: number | null;
@@ -297,7 +307,8 @@ export interface PlaytestConsoleError {
 export interface PlaytestGameplayMetrics {
   readonly outcome: PlaytestOutcome;
   readonly turretId: TurretId;
-  readonly simTurretId: string;
+  readonly simTurretId: string | null;
+  readonly stressTargetCount?: number | null;
   readonly policy: BotPolicyName;
   readonly requestedSeed: number;
   readonly seed: number | null;
@@ -474,6 +485,8 @@ export interface HarnessResultPayload {
   readonly renderedFrames: number;
   readonly warmupFrames: number;
   readonly measuredFrames: number;
+  readonly simTurretId?: string | null;
+  readonly stressTargetCount?: number | null;
   readonly reportedSeed: number | null;
   readonly reportedStartTide: number | null;
   readonly finalTide: number;

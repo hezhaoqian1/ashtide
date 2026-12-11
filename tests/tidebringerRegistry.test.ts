@@ -55,6 +55,40 @@ function blendOverBg(fgHex: number, alpha: number, bgHex: number): number {
   return ((r << 16) | (g << 8) | b) >>> 0;
 }
 
+function compositedLuminanceOverBg(fgHex: number, alpha: number, bgHex: number): number {
+  const a = Math.max(0, Math.min(1, alpha));
+  const r = ((fgHex >>> 16) & 0xff) * a + ((bgHex >>> 16) & 0xff) * (1 - a);
+  const g = ((fgHex >>> 8) & 0xff) * a + ((bgHex >>> 8) & 0xff) * (1 - a);
+  const b = (fgHex & 0xff) * a + (bgHex & 0xff) * (1 - a);
+  return (
+    0.2126 * srgbChannelToLinear(r) +
+    0.7152 * srgbChannelToLinear(g) +
+    0.0722 * srgbChannelToLinear(b)
+  );
+}
+
+function layeredCompositedLuminanceOverBg(
+  ringHex: number,
+  ringAlpha: number,
+  coreHex: number,
+  fillAlpha: number,
+  bgHex: number,
+): number {
+  const ra = Math.max(0, Math.min(1, ringAlpha));
+  const fa = Math.max(0, Math.min(1, fillAlpha));
+  const rr = ((ringHex >>> 16) & 0xff) * ra + ((bgHex >>> 16) & 0xff) * (1 - ra);
+  const rg = ((ringHex >>> 8) & 0xff) * ra + ((bgHex >>> 8) & 0xff) * (1 - ra);
+  const rb = (ringHex & 0xff) * ra + (bgHex & 0xff) * (1 - ra);
+  const cr = ((coreHex >>> 16) & 0xff) * fa + rr * (1 - fa);
+  const cg = ((coreHex >>> 8) & 0xff) * fa + rg * (1 - fa);
+  const cb = (coreHex & 0xff) * fa + rb * (1 - fa);
+  return (
+    0.2126 * srgbChannelToLinear(cr) +
+    0.7152 * srgbChannelToLinear(cg) +
+    0.0722 * srgbChannelToLinear(cb)
+  );
+}
+
 function wcagContrastRatio(fgHex: number, bgHex: number): number {
   const l1 = relativeLuminance(fgHex);
   const l2 = relativeLuminance(bgHex);
@@ -697,6 +731,220 @@ describe('tidebringerRegistry: 4-tier Tidebringer presentation registry & abilit
       expect(
         blendedContrastRatio(clampedLow.ringColor, clampedLow.ringAlpha, TIDEBRINGER_ASPHALT_HEX),
       ).toBeGreaterThanOrEqual(3.0);
+    });
+
+    it('ramps ring/core/accent colors continuously across 0%..100% (101 steps) for all 9 presets with zero 0%->1% cliff, monotonic luminance, WCAG >= 3.0:1, and zero-GC scratch reuse', () => {
+      const allNinePresets: readonly string[] = [
+        ...KNOWN_BOSS_ABILITY_KINDS,
+        'future_unknown_ability',
+      ];
+      expect(allNinePresets.length).toBe(9);
+
+      const samplePairs: ReadonlyArray<readonly [number, number]> = [
+        [0, 0],
+        [0.5, 0.5],
+        [1, 1],
+      ];
+
+      const scratch = createBossAbilityTelegraphScratch();
+      const scratchSteadyRef = createBossAbilityTelegraphScratch();
+      const scratchFlashRef = createBossAbilityTelegraphScratch();
+
+      for (const kind of allNinePresets) {
+        const steadyEndpoint = resolveBossAbilityVisual(kind, 0.5, 0.5, false, 1, scratchSteadyRef);
+        const steadyRing = steadyEndpoint.ringColor;
+        const steadyCore = steadyEndpoint.coreColor;
+        const steadyAccent = steadyEndpoint.accentColor;
+
+        const flashEndpoint = resolveBossAbilityVisual(kind, 0.5, 0.5, true, 1, scratchFlashRef);
+        const flashRing = flashEndpoint.ringColor;
+        const flashCore = flashEndpoint.coreColor;
+        const flashAccent = flashEndpoint.accentColor;
+
+        // Every preset has distinct steady vs flash colors to interpolate smoothly across 0%..100%
+        expect(flashRing, `${kind} distinct ring endpoints`).not.toBe(steadyRing);
+        expect(flashCore, `${kind} distinct core endpoints`).not.toBe(steadyCore);
+        expect(flashAccent, `${kind} distinct accent endpoints`).not.toBe(steadyAccent);
+
+        // Verify NaN / out-of-range flashIntensity safely resolves to exact endpoints
+        const nanFlash = resolveBossAbilityVisual(kind, 0.5, 0.5, true, Number.NaN, scratch);
+        expect(nanFlash).toBe(scratch);
+        expect(nanFlash.ringColor).toBe(flashRing);
+        expect(nanFlash.coreColor).toBe(flashCore);
+        expect(nanFlash.accentColor).toBe(flashAccent);
+
+        const negFlash = resolveBossAbilityVisual(kind, 0.5, 0.5, true, -0.5, scratch);
+        expect(negFlash).toBe(scratch);
+        expect(negFlash.ringColor).toBe(steadyRing);
+        expect(negFlash.coreColor).toBe(steadyCore);
+        expect(negFlash.accentColor).toBe(steadyAccent);
+
+        const highFlash = resolveBossAbilityVisual(kind, 0.5, 0.5, true, 2.5, scratch);
+        expect(highFlash).toBe(scratch);
+        expect(highFlash.ringColor).toBe(flashRing);
+        expect(highFlash.coreColor).toBe(flashCore);
+        expect(highFlash.accentColor).toBe(flashAccent);
+
+        for (const [progress, pulse01] of samplePairs) {
+          let prevRawRingLum = -1;
+          let prevRawCoreLum = -1;
+          let prevRawAccentLum = -1;
+          let prevCompRingLum = -1;
+          let prevCompCoreLum = -1;
+          let prevCompAccentLum = -1;
+          let prevLayeredLum = -1;
+
+          for (let step = 0; step <= 100; step += 1) {
+            const intensity = step / 100;
+            const v = resolveBossAbilityVisual(kind, progress, pulse01, true, intensity, scratch);
+
+            // Zero-GC contract: mutates caller scratch in place, returning exact same reference
+            expect(v).toBe(scratch);
+
+            // Exact endpoints at 0% and 100%
+            if (step === 0) {
+              expect(v.isSteady, `${kind} step=0 steady`).toBe(true);
+              expect(v.ringColor, `${kind} step=0 ring`).toBe(steadyRing);
+              expect(v.coreColor, `${kind} step=0 core`).toBe(steadyCore);
+              expect(v.accentColor, `${kind} step=0 accent`).toBe(steadyAccent);
+            } else if (step === 100) {
+              expect(v.isSteady, `${kind} step=100 flash`).toBe(false);
+              expect(v.ringColor, `${kind} step=100 ring`).toBe(flashRing);
+              expect(v.coreColor, `${kind} step=100 core`).toBe(flashCore);
+              expect(v.accentColor, `${kind} step=100 accent`).toBe(flashAccent);
+            } else if (step === 1) {
+              // Must NOT jump immediately to 100% flash colors on the 0% -> 1% step
+              expect(v.ringColor, `${kind} step=1 ring not 100% cliff`).not.toBe(flashRing);
+              expect(v.coreColor, `${kind} step=1 core not 100% cliff`).not.toBe(flashCore);
+              expect(v.accentColor, `${kind} step=1 accent not 100% cliff`).not.toBe(flashAccent);
+            } else if (step === 50) {
+              // Midpoint must be strictly intermediate (not flat across 1%..100%)
+              expect(v.ringColor, `${kind} step=50 ring != steady`).not.toBe(steadyRing);
+              expect(v.ringColor, `${kind} step=50 ring != flash`).not.toBe(flashRing);
+              expect(v.coreColor, `${kind} step=50 core != steady`).not.toBe(steadyCore);
+              expect(v.coreColor, `${kind} step=50 core != flash`).not.toBe(flashCore);
+              expect(v.accentColor, `${kind} step=50 accent != steady`).not.toBe(steadyAccent);
+              expect(v.accentColor, `${kind} step=50 accent != flash`).not.toBe(flashAccent);
+            }
+
+            // WCAG 1.4.11 >= 3.0:1 contrast over #25282f asphalt at every step
+            const ctx = `${kind} p=${progress} pulse=${pulse01} step=${step}%`;
+            const ringBlended = blendOverBg(v.ringColor, v.ringAlpha, TIDEBRINGER_ASPHALT_HEX);
+            const coreBlended = blendOverBg(v.coreColor, v.fillAlpha, TIDEBRINGER_ASPHALT_HEX);
+            const accentBlended = blendOverBg(
+              v.accentColor,
+              v.accentAlpha,
+              TIDEBRINGER_ASPHALT_HEX,
+            );
+            const layeredBlended = blendOverBg(v.coreColor, v.fillAlpha, ringBlended);
+
+            expect(
+              wcagContrastRatio(ringBlended, TIDEBRINGER_ASPHALT_HEX),
+              `${ctx} ring WCAG`,
+            ).toBeGreaterThanOrEqual(3.0);
+            expect(
+              wcagContrastRatio(coreBlended, TIDEBRINGER_ASPHALT_HEX),
+              `${ctx} core WCAG`,
+            ).toBeGreaterThanOrEqual(3.0);
+            expect(
+              wcagContrastRatio(accentBlended, TIDEBRINGER_ASPHALT_HEX),
+              `${ctx} accent WCAG`,
+            ).toBeGreaterThanOrEqual(3.0);
+            expect(
+              wcagContrastRatio(layeredBlended, TIDEBRINGER_ASPHALT_HEX),
+              `${ctx} layered WCAG`,
+            ).toBeGreaterThanOrEqual(3.0);
+
+            const rawRingLum = relativeLuminance(v.ringColor);
+            const rawCoreLum = relativeLuminance(v.coreColor);
+            const rawAccentLum = relativeLuminance(v.accentColor);
+            const compRingLum = compositedLuminanceOverBg(
+              v.ringColor,
+              v.ringAlpha,
+              TIDEBRINGER_ASPHALT_HEX,
+            );
+            const compCoreLum = compositedLuminanceOverBg(
+              v.coreColor,
+              v.fillAlpha,
+              TIDEBRINGER_ASPHALT_HEX,
+            );
+            const compAccentLum = compositedLuminanceOverBg(
+              v.accentColor,
+              v.accentAlpha,
+              TIDEBRINGER_ASPHALT_HEX,
+            );
+            const layeredLum = layeredCompositedLuminanceOverBg(
+              v.ringColor,
+              v.ringAlpha,
+              v.coreColor,
+              v.fillAlpha,
+              TIDEBRINGER_ASPHALT_HEX,
+            );
+
+            if (step > 0) {
+              // Monotonically non-decreasing luminance across 0%..100%
+              expect(rawRingLum, `${ctx} raw ring monotonic`).toBeGreaterThanOrEqual(
+                prevRawRingLum - 1e-12,
+              );
+              expect(rawCoreLum, `${ctx} raw core monotonic`).toBeGreaterThanOrEqual(
+                prevRawCoreLum - 1e-12,
+              );
+              expect(rawAccentLum, `${ctx} raw accent monotonic`).toBeGreaterThanOrEqual(
+                prevRawAccentLum - 1e-12,
+              );
+              expect(compRingLum, `${ctx} comp ring monotonic`).toBeGreaterThanOrEqual(
+                prevCompRingLum - 1e-12,
+              );
+              expect(compCoreLum, `${ctx} comp core monotonic`).toBeGreaterThanOrEqual(
+                prevCompCoreLum - 1e-12,
+              );
+              expect(compAccentLum, `${ctx} comp accent monotonic`).toBeGreaterThanOrEqual(
+                prevCompAccentLum - 1e-12,
+              );
+              expect(layeredLum, `${ctx} layered monotonic`).toBeGreaterThanOrEqual(
+                prevLayeredLum - 1e-12,
+              );
+
+              // Adjacent 1% step luminance delta must stay small (zero 0%->1% binary cliff)
+              const maxStepDelta = step === 1 ? 0.005 : 0.015;
+              expect(rawRingLum - prevRawRingLum, `${ctx} raw ring step delta`).toBeLessThanOrEqual(
+                maxStepDelta,
+              );
+              expect(rawCoreLum - prevRawCoreLum, `${ctx} raw core step delta`).toBeLessThanOrEqual(
+                maxStepDelta,
+              );
+              expect(
+                rawAccentLum - prevRawAccentLum,
+                `${ctx} raw accent step delta`,
+              ).toBeLessThanOrEqual(maxStepDelta);
+              expect(
+                compRingLum - prevCompRingLum,
+                `${ctx} comp ring step delta`,
+              ).toBeLessThanOrEqual(maxStepDelta);
+              expect(
+                compCoreLum - prevCompCoreLum,
+                `${ctx} comp core step delta`,
+              ).toBeLessThanOrEqual(maxStepDelta);
+              expect(
+                compAccentLum - prevCompAccentLum,
+                `${ctx} comp accent step delta`,
+              ).toBeLessThanOrEqual(maxStepDelta);
+              expect(
+                layeredLum - prevLayeredLum,
+                `${ctx} layered step delta`,
+              ).toBeLessThanOrEqual(maxStepDelta);
+            }
+
+            prevRawRingLum = rawRingLum;
+            prevRawCoreLum = rawCoreLum;
+            prevRawAccentLum = rawAccentLum;
+            prevCompRingLum = compRingLum;
+            prevCompCoreLum = compCoreLum;
+            prevCompAccentLum = compAccentLum;
+            prevLayeredLum = layeredLum;
+          }
+        }
+      }
     });
   });
 });

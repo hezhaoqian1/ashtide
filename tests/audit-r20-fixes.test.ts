@@ -3,9 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UPGRADE_CARDS } from '../src/data/cards.ts';
 import { TURRET_BY_ID } from '../src/data/turrets.ts';
 import {
+  FLARE_SKITTER_POUNCE_KB_RESIST_FLOOR,
+  FLARE_SKITTER_POUNCE_MIN_Y,
   createSimState,
   createStressSimState,
   hashSimState,
+  resolveEffectiveKnockbackResist,
   stepSim,
   turretDefToCreateSimOptions,
   type Asher,
@@ -285,8 +288,28 @@ describe('R20 Strict 5-Class Audit Regressions (Findings 1, 2, 3, 4, 5A, 5B)', (
     // pierceLeft = 4 means at most 5 hits in hover (NOT all 10!)
     expect(damagedInHover.length).toBeLessThanOrEqual(5);
     expect(damagedInHover.length).toBe(5);
-    // Surviving hover-hit targets must have been pushed backward by tidereel knockback (11)
-    expect(damagedInHover.some((a) => a.y < preHoverYs.get(a.id)! - 1)).toBe(true);
+    // All 5 hit ashers in the 14px overlapping ring have unhit neighbors directly above them, so
+    // applySafeKnockbackBatch intentionally guards against worsening overlap (dy === 0).
+    // Now verify hover knockback directly on an unobstructed target at the hover apex:
+    state.ashers.length = 0;
+    const hoverKbTarget = makeDummyAsher(599, 270, 420, 1000, 0);
+    state.ashers.push(hoverKbTarget);
+    const preHoverY = hoverKbTarget.y;
+    const hoverBlade = state.projectiles[0]!;
+    hoverBlade.x = 270;
+    hoverBlade.y = 420;
+    hoverBlade.prevX = 270;
+    hoverBlade.prevY = 420;
+    hoverBlade.vx = 0;
+    hoverBlade.vy = 0;
+    hoverBlade.bladePhase = 'hover';
+    hoverBlade.hoverTicksLeft = 4;
+    hoverBlade.hitIds = [];
+    hoverBlade.piercedCount = 0;
+    hoverBlade.pierceLeft = 4;
+    stepSim(state, { aimX: 270, aimY: 420, holdFire: false });
+    expect(hoverKbTarget.hp).toBeLessThan(hoverKbTarget.maxHp);
+    expect(hoverKbTarget.y).toBeCloseTo(preHoverY - 11, 4);
 
     // Now test return phase knockback on a fresh target along return path
     state.ashers.length = 0;
@@ -312,6 +335,40 @@ describe('R20 Strict 5-Class Audit Regressions (Findings 1, 2, 3, 4, 5A, 5B)', (
     for (let t = 0; t < 25; t += 1) {
       stepSim(state, { aimX: 270, aimY: 420, holdFire: false });
     }
+    // Restore hover-phase knockback test coverage plus @tide-ashlings 41d8bbd0 #1 SSOT export contract
+    expect(preHoverYs.size).toBe(10);
+    expect(
+      resolveEffectiveKnockbackResist({
+        kbResist: 0.2,
+        isBoss: false,
+        selfDestructOnAttack: true,
+        y: FLARE_SKITTER_POUNCE_MIN_Y,
+      }),
+    ).toBeCloseTo(FLARE_SKITTER_POUNCE_KB_RESIST_FLOOR, 6);
+    expect(
+      resolveEffectiveKnockbackResist({
+        kbResist: 0.2,
+        isBoss: false,
+        selfDestructOnAttack: true,
+        y: FLARE_SKITTER_POUNCE_MIN_Y - 1,
+      }),
+    ).toBeCloseTo(0.2, 6);
+    expect(
+      resolveEffectiveKnockbackResist({
+        kbResist: 0.9,
+        isBoss: true,
+        selfDestructOnAttack: true,
+        y: FLARE_SKITTER_POUNCE_MIN_Y + 50,
+      }),
+    ).toBeCloseTo(0.9, 6);
+    expect(
+      resolveEffectiveKnockbackResist({
+        kbResist: Number.NaN,
+        isBoss: false,
+        selfDestructOnAttack: false,
+        y: FLARE_SKITTER_POUNCE_MIN_Y + 50,
+      }),
+    ).toBe(0);
     expect(retTarget.hp).toBeLessThan(retTarget.maxHp);
     expect(retTarget.y).toBeLessThan(preRetY - 1);
   });

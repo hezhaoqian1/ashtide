@@ -300,9 +300,9 @@ describe('R40-B Closure: [R44-J3 Part A · P1] 340ms HordeSpecialFx Strobe Gates
       expect(repeat100.coreAlpha).toBe(0);
       expect(repeat100.boltColor).toBe(expectedNonFlashBolt);
       expect(repeat100.coreColor).toBe(expectedNonFlashCore);
-      expect(repeat100.trailAlpha).toBeGreaterThan(0.15);
-      expect(repeat100.trailAlpha).toBeLessThanOrEqual(0.24 + 1e-9);
-      expect(repeat100.muzzleAlpha).toBeLessThanOrEqual(0.24 + 1e-9);
+      expect(repeat100.trailAlpha).toBeGreaterThan(0.1);
+      expect(repeat100.trailAlpha).toBeLessThanOrEqual(0.14 + 1e-9);
+      expect(repeat100.muzzleAlpha).toBeLessThanOrEqual(0.14 + 1e-9);
       assertThrottledDeltaL(`${variant}Spit#2@100ms.trail`, repeat100.boltColor, repeat100.trailAlpha, 0.72);
       assertThrottledDeltaL(`${variant}Spit#2@100ms.muzzle`, repeat100.boltColor, repeat100.muzzleAlpha);
 
@@ -323,8 +323,8 @@ describe('R40-B Closure: [R44-J3 Part A · P1] 340ms HordeSpecialFx Strobe Gates
 
       // Advance repeat100 to impact onset (elapsed 171ms -> total 271ms < 340ms): impact ring also stays ΔL < 0.09 (incl. 1.32x dark backing)
       fx.update(SPIT_IMPACT_ONSET_MS - 100, flashOn100);
-      expect(repeat100.impactAlpha).toBeGreaterThan(0.15);
-      expect(repeat100.impactAlpha).toBeLessThanOrEqual(0.24 + 1e-9);
+      expect(repeat100.impactAlpha).toBeGreaterThan(0.1);
+      expect(repeat100.impactAlpha).toBeLessThanOrEqual(0.14 + 1e-9);
       assertThrottledDeltaL(`${variant}Spit#2.impact@171ms`, repeat100.boltColor, repeat100.impactAlpha, 1.32);
 
       // Advance remaining 69ms (total 340ms elapsed): cooldown expires cleanly -> next trigger re-arms bright === true!
@@ -363,8 +363,8 @@ describe('R40-B Closure: [R44-J3 Part A · P1] 340ms HordeSpecialFx Strobe Gates
       expect(repeat100.coreAlpha).toBe(0);
       expect(repeat100.ringColor).toBe(SPLIT_POD_NON_FLASH_RING_COLOR);
       expect(repeat100.filamentColor).toBe(SPLIT_POD_NON_FLASH_FILAMENT_COLOR);
-      expect(repeat100.alpha).toBeGreaterThan(0.15);
-      expect(repeat100.alpha).toBeLessThanOrEqual(0.24 + 1e-9);
+      expect(repeat100.alpha).toBeGreaterThan(0.1);
+      expect(repeat100.alpha).toBeLessThanOrEqual(0.14 + 1e-9);
       assertThrottledDeltaL(`split(${splitCount})#2@100ms.ring`, repeat100.ringColor, repeat100.alpha);
 
       fx.update(100, flashOn100);
@@ -429,12 +429,12 @@ describe('R40-B Closure: [R44-J3 Part A · P1] 340ms HordeSpecialFx Strobe Gates
       expect(repeat100.coreAlpha).toBe(0);
       expect(repeat100.ringColor).toBe(VOLATILE_DETONATE_NON_FLASH_RING_COLOR);
       expect(repeat100.heatRingColor).toBe(VOLATILE_DETONATE_NON_FLASH_HEAT_RING_COLOR);
-      expect(repeat100.alpha).toBeGreaterThan(0.15);
-      expect(repeat100.alpha).toBeLessThanOrEqual(0.24 + 1e-9);
+      expect(repeat100.alpha).toBeGreaterThan(0.1);
+      expect(repeat100.alpha).toBeLessThanOrEqual(0.14 + 1e-9);
       assertThrottledDeltaL(`volatile(heat=${heatAdded})#2.ring`, repeat100.ringColor, repeat100.alpha, 1.32);
       if (heatAdded > 0) {
-        expect(repeat100.heatAlpha).toBeGreaterThan(0.15);
-        expect(repeat100.heatAlpha).toBeLessThanOrEqual(0.24 + 1e-9);
+        // [R86-F3] Throttled (!bright) volatile detonation suppresses secondary heat ring (single outer ring amortized cross-pool by drawHordeSpecialFx)
+        expect(repeat100.heatAlpha).toBe(0);
         assertThrottledDeltaL(
           `volatile(heat=${heatAdded})#2.heatRing`,
           repeat100.heatRingColor,
@@ -503,8 +503,8 @@ describe('R40-B Closure: [R44-J3 Part A · P1] 340ms HordeSpecialFx Strobe Gates
     expect(repeat100.coreAlpha).toBe(0);
     expect(repeat100.ringColor).toBe(ENRAGE_IGNITION_NON_FLASH_RING_COLOR);
     expect(repeat100.sparkColor).toBe(ENRAGE_IGNITION_NON_FLASH_SPARK_COLOR);
-    expect(repeat100.alpha).toBeGreaterThan(0.15);
-    expect(repeat100.alpha).toBeLessThanOrEqual(0.24 + 1e-9);
+    expect(repeat100.alpha).toBeGreaterThan(0.1);
+    expect(repeat100.alpha).toBeLessThanOrEqual(0.14 + 1e-9);
     assertThrottledDeltaL('enrage#2@100ms.ring', repeat100.ringColor, repeat100.alpha);
     assertThrottledDeltaL('enrage#2@100ms.spark', repeat100.sparkColor, repeat100.alpha);
 

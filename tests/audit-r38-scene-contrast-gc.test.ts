@@ -556,7 +556,6 @@ interface R38SceneAccess {
   sim: SimState;
   worldGfx: R38MockGraphics;
   fxGfx: R38MockGraphics;
-  reticleGfx: R38MockGraphics;
   hudGfx: R38MockGraphics;
   accessibility: AccessibilitySettings;
   aimX: number;
@@ -611,7 +610,6 @@ function createSceneHarness(): {
   s: R38SceneAccess;
   worldGfx: R38MockGraphics;
   fxGfx: R38MockGraphics;
-  reticleGfx: R38MockGraphics;
   hudGfx: R38MockGraphics;
 } {
   const scene = new AshtideScene();
@@ -619,11 +617,9 @@ function createSceneHarness(): {
   const s = scene as unknown as R38SceneAccess;
   const worldGfx = new R38MockGraphics();
   const fxGfx = new R38MockGraphics();
-  const reticleGfx = new R38MockGraphics();
   const hudGfx = new R38MockGraphics();
   s.worldGfx = worldGfx;
   s.fxGfx = fxGfx;
-  s.reticleGfx = reticleGfx;
   s.hudGfx = hudGfx;
   s.sim.phase = 'combat';
   s.sim.ashers = [];
@@ -636,7 +632,7 @@ function createSceneHarness(): {
   s.aimX = 270;
   s.aimY = 420;
   s.renderInterp.snap(s.sim);
-  return { scene, s, worldGfx, fxGfx, reticleGfx, hudGfx };
+  return { scene, s, worldGfx, fxGfx, hudGfx };
 }
 
 function makeDummyAsher(id: number, x: number, y: number, isBoss = false): Asher {
@@ -735,14 +731,14 @@ describe('R38-B Scene & Turret Contrast + Zero-GC Audit Closure (R41-J3, R40-J3,
   // 1. [R41-J3 · P1] Overheat reticle inner lock-X cross contrast
   // -------------------------------------------------------------------------
   it('[R41-J3 · P1] overheat reticle inner lock-X draws 4.0px dark backing (0x090b10 @ 0.92) beneath lock-X strokes on BOTH WebGL and Canvas2D with >= 4.5:1 effective CR over bare + 1x/2x Bulwark aura', () => {
-    const { s, fxGfx, reticleGfx, hudGfx } = createSceneHarness();
+    const { s, fxGfx, hudGfx } = createSceneHarness();
     s.sim.turret.overheated = true;
     s.sim.turret.heat = s.sim.turret.spec.maxHeat;
     s.aimX = 270;
     s.aimY = 400;
     s.renderInterp.snap(s.sim);
 
-    // 1A. WebGL triangle-line path (world reticle on reticleGfx)
+    // 1A. WebGL triangle-line path (world reticle)
     const webglSamples: ToneSample[] = [];
     for (const tier of FLASH_TIERS) {
       s.accessibility = {
@@ -751,10 +747,9 @@ describe('R38-B Scene & Turret Contrast + Zero-GC Audit Closure (R41-J3, R40-J3,
         flashIntensity: tier.flashIntensity,
       };
       fxGfx.clear();
-      reticleGfx.clear();
       s.renderWorld(1);
 
-      const centerTris = reticleGfx.triangles.filter((t) => {
+      const centerTris = fxGfx.triangles.filter((t) => {
         const cx = (t.x0 + t.x1 + t.x2) / 3;
         const cy = (t.y0 + t.y1 + t.y2) / 3;
         return Math.hypot(cx - 270, cy - 400) < 6;
@@ -797,9 +792,9 @@ describe('R38-B Scene & Turret Contrast + Zero-GC Audit Closure (R41-J3, R40-J3,
       MIN_LOCK_X_CR,
     );
 
-    // 1B. Canvas2D fallback path (world reticle on reticleGfx)
+    // 1B. Canvas2D fallback path (world reticle)
     const canvasGfx = makeCanvas2DFallbackGraphics();
-    s.reticleGfx = canvasGfx;
+    s.fxGfx = canvasGfx;
     const c2dSamples: ToneSample[] = [];
     for (const tier of FLASH_TIERS) {
       s.accessibility = {
@@ -841,7 +836,7 @@ describe('R38-B Scene & Turret Contrast + Zero-GC Audit Closure (R41-J3, R40-J3,
     );
 
     // 1C. HUD ghost overheat reticle over active Boss Warning banner (WebGL)
-    s.reticleGfx = reticleGfx;
+    s.fxGfx = fxGfx;
     s.aimX = 270;
     s.aimY = 250;
     const warn = s.bossPresentation.getState().warning;
@@ -850,7 +845,6 @@ describe('R38-B Scene & Turret Contrast + Zero-GC Audit Closure (R41-J3, R40-J3,
     warn.bannerSlideOffsetY = 0;
     s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: false, flashIntensity: 0 };
     fxGfx.clear();
-    reticleGfx.clear();
     hudGfx.clear();
     s.renderWorld(1);
     s.renderHud();
@@ -1295,9 +1289,11 @@ describe('R38-B Scene & Turret Contrast + Zero-GC Audit Closure (R41-J3, R40-J3,
         drawTurretAimPreview(g, input);
         expect(g.triangles.length, `${delivery} overheated draws preview tris`).toBeGreaterThan(0);
 
-        // Pick the minimum-alpha rendered triangle (worst-case contrast, e.g. breach_scatter arc @ 0.76)
-        let worstTri = g.triangles[0]!;
-        for (const tri of g.triangles) {
+        // Pick the minimum-alpha foreground triangle (excluding 0x0d1015 dark backing pass)
+        const fgTris = g.triangles.filter((tri) => tri.color !== 0x0d1015);
+        expect(fgTris.length, `${delivery} overheated draws foreground preview tris`).toBeGreaterThan(0);
+        let worstTri = fgTris[0]!;
+        for (const tri of fgTris) {
           if (tri.alpha < worstTri.alpha) {
             worstTri = tri;
           }

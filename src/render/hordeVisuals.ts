@@ -751,31 +751,23 @@ export function shouldDrawEntityHealthBar(
   lodTier: EntityLodTier,
   activeCount: number,
 ): boolean {
-  if (entity.isBoss || entity.enraged === true) {
+  if (
+    lodTier === 'elite' ||
+    entity.isBoss ||
+    isEliteArchetype(entity.archetype) ||
+    sanitizeNonNegative(entity.shield) > 0
+  ) {
     return true;
   }
 
   const safeMaxHp = sanitizeNonNegative(entity.maxHp);
   const safeHp = sanitizeFinite(entity.hp, safeMaxHp);
-  const safeMaxShield = sanitizeNonNegative(entity.maxShield);
-  const safeShield = sanitizeFinite(entity.shield, safeMaxShield);
   const safeCount = sanitizeNonNegative(activeCount);
 
-  const hpDamaged = safeMaxHp > 0 && safeHp < safeMaxHp;
-  const shieldDamaged = safeMaxShield > 0 && safeShield < safeMaxShield;
-  const isDamaged = hpDamaged || shieldDamaged;
-
-  if (lodTier === 'elite' || isEliteArchetype(entity.archetype) || safeShield > 0) {
-    return isDamaged || safeCount < DENSE_ELITE_HP_BAR_DECLUTTER_THRESHOLD;
-  }
-
   if (lodTier === 'standard') {
-    return isDamaged || safeCount < DENSE_HORDE_HP_BAR_DECLUTTER_THRESHOLD;
+    return safeHp < safeMaxHp || safeCount < DENSE_HORDE_HP_BAR_DECLUTTER_THRESHOLD;
   }
 
   const safeY = sanitizeFinite(entity.y, 0);
-  return (
-    safeY >= SWARM_LOD_HP_BAR_MIN_Y &&
-    ((safeMaxHp > 0 && safeHp < safeMaxHp * 0.99) || shieldDamaged)
-  );
+  return safeMaxHp > 0 && safeHp < safeMaxHp * 0.99 && safeY >= SWARM_LOD_HP_BAR_MIN_Y;
 }

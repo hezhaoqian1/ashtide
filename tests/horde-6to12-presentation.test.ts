@@ -522,12 +522,15 @@ interface SceneAccess {
   bulwarkEmitterPool: Array<{ id: number; radius: number }>;
   activeBulwarkEmitterCount: number;
   particles: Array<{ active: boolean; kind: string; color: number; alpha: number; x: number; y: number }>;
+  sparkBrightCooldownMs: number;
   tickPendingShakeMag: number;
   soundEngine: {
     playSplitterRupture: () => boolean;
+    playCinderBroodSplit: () => boolean;
     playSpitterAcidSpit: () => boolean;
     playHeatHexBolt: () => boolean;
     playVolatileDetonate: () => boolean;
+    playFlareSkitterDetonate: (hasHeatSpike?: boolean) => boolean;
     playAsherEnrage: () => boolean;
   };
   cameraShake: {
@@ -635,6 +638,7 @@ describe('6->12 Ashling In-Run Combat Presentation & Rapid-Stream Edge Clamping'
   it('1. Generalized Splitter Rupture: cinder-brood triggers 2-way split (skips middle filament), fissure-husk triggers 3-way, custom splitIntoId works via pre-step snapshot', () => {
     const { scene, s } = createMockScene();
     const ruptureAudioSpy = vi.spyOn(s.soundEngine, 'playSplitterRupture');
+    const cinderSplitAudioSpy = vi.spyOn(s.soundEngine, 'playCinderBroodSplit');
 
     // Run real sim through AshtideScene.update() killing a cinder-brood (splitCount=2)
     const broodSpec = makeAsherSpecFromDef(CINDER_BROOD_DEF);
@@ -665,20 +669,18 @@ describe('6->12 Ashling In-Run Combat Presentation & Rapid-Stream Edge Clamping'
       }
     }
     expect(killedBrood).toBe(true);
-    expect(ruptureAudioSpy).toHaveBeenCalledTimes(1);
+    expect(cinderSplitAudioSpy).toHaveBeenCalledTimes(1);
     const twoWay = s.hordeSpecialFx.getActiveSplitsView()[0]!;
     expect(twoWay.splitCount).toBe(2);
 
-    // Render 2-way vs 3-way dark-backed rupture bursts via drawHordeSpecialFx -> 2-way omits middle f1 filament (2 backing + 2 fg = 4 fewer triangles)
+    // Render 2-way vs 3-way rupture bursts via drawHordeSpecialFx -> 2-way omits middle f1 filament (2 fewer triangles)
     s.fxGfx.clear();
     s.drawHordeSpecialFx(s.fxGfx, true);
     expect(s.fxGfx.strokePathCount).toBe(0);
     const twoWayTriCount = s.fxGfx.triangles.length;
-    const twoWayBackTriCount = s.fxGfx.triangles.filter((t) => t.color === 0x0d1015).length;
-    const twoWayFgTriCount = twoWayTriCount - twoWayBackTriCount;
     expect(twoWayTriCount).toBeGreaterThan(10);
 
-    // Trigger 3-way fissure-husk rupture and verify exact +4 triangles (+2 backing +2 fg) from the 3rd dark-backed filament
+    // Trigger 3-way fissure-husk rupture and verify exact +2 triangles from the 3rd filament
     s.hordeSpecialFx.reset();
     s.sim.ashers = [
       makeAsher(901, 270, 320, {
@@ -710,11 +712,7 @@ describe('6->12 Ashling In-Run Combat Presentation & Rapid-Stream Edge Clamping'
     s.fxGfx.clear();
     s.drawHordeSpecialFx(s.fxGfx, true);
     expect(s.fxGfx.strokePathCount).toBe(0);
-    const threeWayBackTriCount = s.fxGfx.triangles.filter((t) => t.color === 0x0d1015).length;
-    const threeWayFgTriCount = s.fxGfx.triangles.length - threeWayBackTriCount;
-    expect(threeWayBackTriCount).toBe(twoWayBackTriCount + 2);
-    expect(threeWayFgTriCount).toBe(twoWayFgTriCount + 2);
-    expect(s.fxGfx.triangles.length).toBe(twoWayTriCount + 4);
+    expect(s.fxGfx.triangles.length).toBe(twoWayTriCount + 2);
 
     // Custom species name with splitIntoId & splitCount=2 works strictly via pre-step snapshot
     s.hordeSpecialFx.reset();
@@ -815,6 +813,7 @@ describe('6->12 Ashling In-Run Combat Presentation & Rapid-Stream Edge Clamping'
     // Flash-OFF spawn emits canonical 0xfb923c launch droplets that remap live to muted amber 0xd98632 (WCAG 3.16:1 over #25282f) & non-flash heat bolt color
     for (const p of s.particles) p.active = false;
     s.hordeSpecialFx.reset();
+    s.sparkBrightCooldownMs = 0;
     s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: false, flashIntensity: 0 };
     hexer.rangedCooldownTicks = 1;
     scene.update(60, FIXED_DT_MS);
@@ -851,9 +850,9 @@ describe('6->12 Ashling In-Run Combat Presentation & Rapid-Stream Edge Clamping'
     s.events.emit('shutdown');
   });
 
-  it('3. Volatile Self-Destruct (flare-skitter): triggers detonation FX + playVolatileDetonate without stacking shakes, renders dual rings + ember shards + pulsing dorsal core', () => {
+  it('3. Volatile Self-Destruct (flare-skitter): triggers detonation FX + playFlareSkitterDetonate without stacking shakes, renders dual rings + ember shards + pulsing dorsal core', () => {
     const { scene, s } = createMockScene();
-    const detonateAudioSpy = vi.spyOn(s.soundEngine, 'playVolatileDetonate');
+    const detonateAudioSpy = vi.spyOn(s.soundEngine, 'playFlareSkitterDetonate');
     const shakeSpy = vi.spyOn(s.cameraShake, 'addImpulse');
 
     const skitterSpec = makeAsherSpecFromDef(FLARE_SKITTER_DEF);
@@ -1026,10 +1025,8 @@ describe('6->12 Ashling In-Run Combat Presentation & Rapid-Stream Edge Clamping'
       s.drawHordeSpecialFx(s.fxGfx, fOn && fInt > 0);
       expect(s.fxGfx.strokePathCount).toBe(0);
       expect(s.fxGfx.triangles.length).toBeGreaterThan(20);
-      const darkBackingTris = s.fxGfx.triangles.filter((t) => t.color === 0x0d1015);
       const primaryTris = s.fxGfx.triangles.filter((t) => t.alpha >= 0.55 && t.color !== 0x0d1015);
       const coreGlowTris = s.fxGfx.triangles.filter((t) => t.alpha < 0.55 && t.color !== 0x0d1015);
-      expect(darkBackingTris.length).toBeGreaterThanOrEqual(40);
       expect(primaryTris.length).toBeGreaterThanOrEqual(24);
       if (!fOn) {
         expect(s.hordeSpecialFx.getActiveEnrageIgnitionsView()[0]!.ringColor).toBe(
@@ -1066,7 +1063,7 @@ describe('6->12 Ashling In-Run Combat Presentation & Rapid-Stream Edge Clamping'
       s.worldGfx.clear();
       s.drawAsher(s.worldGfx, ram, 270, 360, 1, 'standard');
       expect(s.worldGfx.strokePathCount).toBe(0);
-      const wakeTris = s.worldGfx.triangles.filter((t) => (t.y0 + t.y1 + t.y2) / 3 < 360 - ram.radius * 1.05);
+      const wakeTris = s.worldGfx.triangles.filter((t) => (t.y0 + t.y1 + t.y2) / 3 < 360 - ram.radius * 1.05 && t.color !== 0x0d1015);
       expect(wakeTris.length).toBeGreaterThanOrEqual(8); // 2 chevrons * 2 arms * 2 tris
       for (const wt of wakeTris) {
         expect(contrastRatioHex(wt.color, wt.alpha, ASPHALT_HEX)).toBeGreaterThanOrEqual(3.0);
@@ -1246,7 +1243,7 @@ describe('6->12 Ashling In-Run Combat Presentation & Rapid-Stream Edge Clamping'
     // swarm_lod routes all capability flags cleanly with zero strokePath
     const lodCases: ReadonlyArray<{ readonly asher: Asher; readonly expectedEye: number }> = [
       { asher: makeAsher(701, 200, 200, { kind: 'kiln-ram', archetype: 'crawler', enraged: true }), expectedEye: 0xfde047 },
-      { asher: makeAsher(702, 220, 200, { kind: 'custom-warder', archetype: 'armored', bulwarkAura: { radius: 90, damageReduction: 0.3 } }), expectedEye: 0x67e8f9 },
+      { asher: makeAsher(702, 220, 200, { kind: 'custom-warder', archetype: 'armored', bulwarkAura: { radius: 90, damageReduction: 0.3 } }), expectedEye: 0x2dd4bf },
       { asher: makeAsher(703, 240, 200, { kind: 'custom-skitter', archetype: 'sprinter', selfDestructOnAttack: true }), expectedEye: 0xfdba74 },
       { asher: makeAsher(704, 260, 200, { kind: 'custom-hexer', archetype: 'spitter', turretHeatOnHit: 9 }), expectedEye: 0xfb923c },
       { asher: makeAsher(705, 280, 200, { kind: 'slag-aegis', archetype: 'armored', shield: 150, maxShield: 190 }), expectedEye: 0xfde68a },
@@ -1386,10 +1383,12 @@ describe('6->12 Ashling In-Run Combat Presentation & Rapid-Stream Edge Clamping'
             const aimAngle = Math.atan2(aimY - DEFENSE_LINE_Y, edgeX - TURRET_X);
             drawTurretAimPreview(g, baseInput({ aimX: edgeX, aimY, aimAngle, heatRatio, overheated }));
             expect(g.strokePathCount).toBe(0);
+            const fgTris = g.triangles.filter((t) => t.color !== 0x0d1015);
             if (edgeX === TURRET_X && aimY === 380) {
-              expect(g.triangles.length).toBe(12);
+              expect(fgTris.length).toBe(12);
+              expect(g.triangles.length).toBe(24);
             } else {
-              expect(g.triangles.length).toBeGreaterThanOrEqual(6);
+              expect(fgTris.length).toBeGreaterThanOrEqual(6);
             }
 
             const minClearR = overheated ? 21.3 : 13.3;
