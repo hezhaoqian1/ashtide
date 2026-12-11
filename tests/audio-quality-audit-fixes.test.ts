@@ -1446,4 +1446,63 @@ describe('Quality Audit Regression Reproduction & Fixes (Recent Audio Commits)',
     expect(engine.getTelemetry().activeVoices).toBe(1);
     engine.dispose();
   });
+
+  it('[Red-Team Finding #5] cycles Endless Boss T25+ audio profiles and approaching boss_warning music roots across all 4 Tidebringers', () => {
+    // T1..T20 preserve exact legacy thresholds
+    expect(resolveBossAudioProfile(5)).toBe('ironspine_horn');
+    expect(resolveBossAudioProfile(10)).toBe('molten_siren');
+    expect(resolveBossAudioProfile(15)).toBe('abyss_drone');
+    expect(resolveBossAudioProfile(20)).toBe('finale_brass_choir');
+
+    // Endless Boss T25+ cycle deterministically matching src/sim/tide.ts resolveTidebringerForTide:
+    // T25 -> Ironspine, T30 -> Veilcaster, T35 -> Breachfang, T40 -> Ashencrown, T45 -> Ironspine
+    expect(resolveBossAudioProfile(25)).toBe('ironspine_horn');
+    expect(resolveBossAudioProfile(30)).toBe('molten_siren');
+    expect(resolveBossAudioProfile(35)).toBe('abyss_drone');
+    expect(resolveBossAudioProfile(40)).toBe('finale_brass_choir');
+    expect(resolveBossAudioProfile(45)).toBe('ironspine_horn');
+    expect(resolveBossAudioProfile(50)).toBe('molten_siren');
+    expect(resolveBossAudioProfile(55)).toBe('abyss_drone');
+    expect(resolveBossAudioProfile(60)).toBe('finale_brass_choir');
+
+    // ProceduralSoundEngine.updateMusic() in boss_warning mode with activeBossId=null cycles root frequencies for T25..T40
+    const expectedRoots: readonly { readonly tide: number; readonly rootHz: number }[] = [
+      { tide: 25, rootHz: 55.0 },
+      { tide: 30, rootHz: 73.4 },
+      { tide: 35, rootHz: 46.25 },
+      { tide: 40, rootHz: 36.7 },
+    ];
+    for (const tc of expectedRoots) {
+      const { ctx, engine } = createHarness(8);
+      ctx.currentTime = 1.0;
+      const oscBefore = ctx.oscs.length;
+      engine.updateMusic(
+        {
+          phase: 'combat',
+          tide: tc.tide,
+          armoryOpen: false,
+          showcaseOpen: false,
+          bossWarningActive: true,
+          bossWarningProgress: 0.4,
+          activeBossId: null,
+          activeBossForm: 1,
+          activeBossHpRatio: 1,
+          combatIntensity: 0.5,
+          turretOverheated: false,
+          turretInRedline: false,
+          bunkerCritical: false,
+          climaxOutroAct: 'idle',
+          tabHidden: false,
+        },
+        1.0,
+      );
+      const sawOscs = ctx.oscs.slice(oscBefore).filter((o) => o.type === 'sawtooth');
+      expect(sawOscs.length, `tide=${tc.tide} spawned warning pulse`).toBeGreaterThan(0);
+      expect(sawOscs[0]!.frequency.value, `tide=${tc.tide} approaching boss rootHz`).toBeCloseTo(
+        tc.rootHz,
+        1,
+      );
+      engine.dispose();
+    }
+  });
 });

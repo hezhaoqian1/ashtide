@@ -8820,6 +8820,7 @@ export class AshtideScene extends Phaser.Scene {
     this.pendingFrameShakeDurationMs = 150;
     this.pendingFrameShakeSuppressed = false;
     this.pendingFrameShakeFromBossDeath = false;
+    let simSteppedThisFrame = false;
 
     try {
       this.updateVisualEffects(rawDt, effDt, frozenDt, wallSafeDt, safeBufferDtMs);
@@ -8848,6 +8849,7 @@ export class AshtideScene extends Phaser.Scene {
                 holdFire: false,
                 selectedCardIndex: chosenIdx,
               });
+              simSteppedThisFrame = true;
               this.preStepEnteringBossRef = null;
               this.preStepEnteringBossCount = 0;
               this.preStepHadLivingBoss = false;
@@ -9094,6 +9096,7 @@ export class AshtideScene extends Phaser.Scene {
           this.hadRedlineProjectileInFlight = hadRedlineLive;
           this.capturePreStepAsherSnapshots();
           const events = stepSim(this.sim, simInput);
+          simSteppedThisFrame = true;
           this.detectBossEntranceCompletions();
           this.detectAsherEnrageTransitions();
           this.syncRedlineProjectiles(inRedlineBeforeTick, true, law3HotBeforeTick);
@@ -9438,8 +9441,29 @@ export class AshtideScene extends Phaser.Scene {
       }
     }
     this.renderOverlays();
-    this.syncAdaptiveMusicAllowAsherScan = !this.frameHitstopFrozen && effDt > 0;
+    this.syncAdaptiveMusicAllowAsherScan =
+      simSteppedThisFrame || (!this.frameHitstopFrozen && effDt > 0);
     this.syncAdaptiveMusic();
+  }
+
+  private resetMusicStateScratch(): void {
+    this.hasMusicAsherScan = false;
+    const scratch = this.musicStateScratch;
+    scratch.phase = 'combat';
+    scratch.tide = 1;
+    scratch.armoryOpen = false;
+    scratch.showcaseOpen = false;
+    scratch.bossWarningActive = false;
+    scratch.bossWarningProgress = 0;
+    scratch.activeBossId = null;
+    scratch.activeBossForm = 1;
+    scratch.activeBossHpRatio = 1;
+    scratch.combatIntensity = 0;
+    scratch.turretOverheated = false;
+    scratch.turretInRedline = false;
+    scratch.bunkerCritical = false;
+    scratch.climaxOutroAct = 'idle';
+    scratch.tabHidden = false;
   }
 
   private syncAdaptiveMusic(): void {
@@ -9492,7 +9516,8 @@ export class AshtideScene extends Phaser.Scene {
       if (pendingBossWarn && Number.isFinite(bossWarn.warningProgress)) {
         bossWarningProgress = clamp(bossWarn.warningProgress, 0, 1);
       } else if (Number.isFinite(simWarnTicksLeft) && simWarnTicksLeft > 0) {
-        bossWarningProgress = clamp(1 - simWarnTicksLeft / 120, 0, 1);
+        const warnTotalTicks = sim.tide > 20 ? 90 : 120;
+        bossWarningProgress = clamp(1 - simWarnTicksLeft / warnTotalTicks, 0, 1);
       }
     }
 
@@ -13903,11 +13928,15 @@ export class AshtideScene extends Phaser.Scene {
           return;
         }
       } else if (isRightButtonPress && this.hitTestAccessibilityPillIndex(lx, ly, false) === 0) {
-        this.touchTracker.onPointerDown({ pointerId, x: lx, y: ly, wasTouch: false, role: 'ui', nowMs });
+        const keepLiveDesktopAim =
+          !wasTouch && this.touchTracker.isAimPointerActive() && pointer.leftButtonDown();
+        if (!keepLiveDesktopAim) {
+          this.touchTracker.onPointerDown({ pointerId, x: lx, y: ly, wasTouch: false, role: 'ui', nowMs });
+        }
         this.toggleMusicMute();
         this.suppressRightCoolUntilRelease = true;
         this.pointerDownRight = false;
-        if (!this.touchTracker.isAimPointerActive()) {
+        if (!keepLiveDesktopAim && !this.touchTracker.isAimPointerActive()) {
           this.pillPointerCaptured = true;
           this.heldDesktopAimPointerId = null;
           this.pointerDownLeft = false;
@@ -14061,7 +14090,13 @@ export class AshtideScene extends Phaser.Scene {
           isRightButtonPress &&
           (this.sim?.phase === 'combat' || this.sim?.phase === 'intermission')
         ) {
+          if (this.touchTracker.isUiPointerCaptured(pointerId)) {
+            this.touchTracker.onPointerUp(pointerId, nowMs);
+          }
           this.suppressRightCoolUntilRelease = false;
+          if (!this.touchTracker.isAimPointerActive()) {
+            this.pillPointerCaptured = false;
+          }
           this.pointerDownRight = true;
           this.leftClickBuffered = false;
           return;
@@ -14292,7 +14327,13 @@ export class AshtideScene extends Phaser.Scene {
           isRightButtonPress &&
           (this.sim?.phase === 'combat' || this.sim?.phase === 'intermission')
         ) {
+          if (this.touchTracker.isUiPointerCaptured(pointerId)) {
+            this.touchTracker.onPointerUp(pointerId, nowMs);
+          }
           this.suppressRightCoolUntilRelease = false;
+          if (!this.touchTracker.isAimPointerActive()) {
+            this.pillPointerCaptured = false;
+          }
           this.pointerDownRight = true;
           this.leftClickBuffered = false;
           return;
@@ -15511,7 +15552,7 @@ export class AshtideScene extends Phaser.Scene {
         this.soundEngineDisposed = true;
       }
       this.windowBlurred = false;
-      this.hasMusicAsherScan = false;
+      this.resetMusicStateScratch();
 
       this.pointerDownLeft = false;
       this.pointerDownRight = false;
@@ -16452,7 +16493,7 @@ export class AshtideScene extends Phaser.Scene {
     this.bossPresentation.reset();
     this.resetBossDeathFxState();
     this.resetClimaxVictoryOutroState();
-    this.hasMusicAsherScan = false;
+    this.resetMusicStateScratch();
     this.soundEngine?.setSpatialBounds?.(this.sim.world.roadLeft, this.sim.world.roadRight);
     this.soundEngine?.clearNextVoicePan?.();
     this.soundEngine?.resetMusic?.();

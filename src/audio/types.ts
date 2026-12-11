@@ -376,6 +376,19 @@ export function resolveBossAudioProfile(bossHint?: string | number): BossAudioPr
     if (bossHint <= 17) {
       return 'abyss_drone';
     }
+    if (bossHint <= 20) {
+      return 'finale_brass_choir';
+    }
+    const cycle = (Math.floor(Math.trunc(bossHint) / 5) - 1) & 3;
+    if (cycle === 0) {
+      return 'ironspine_horn';
+    }
+    if (cycle === 1) {
+      return 'molten_siren';
+    }
+    if (cycle === 2) {
+      return 'abyss_drone';
+    }
     return 'finale_brass_choir';
   }
   if (typeof bossHint === 'string' && bossHint.length > 0) {
