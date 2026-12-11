@@ -254,6 +254,14 @@ export type TidebringerRuleOverride =
 - **三律（`1.18×` 单发产热 + `>=50%` 热 `+50%` 伤）**：
   - `断脊` `0 省热` 毛产热 `10.06/s`（净 **`-10.44/s`**）、`1 标准` 毛产热 `34.41/s`（净 `+13.91/s`），玩家可在 `70%` 升 `1` 档打爆发、逼近 `88%` 降 `0` 档缓落，实现高技巧“红线冲浪”吃满 **`2.175×`** 终局增伤。
 
+### 4.5 无尽首领潮（T25+ 执潮者循环单调缩放 · Commit #89L）
+
+- **闭环 `@tide-ashlings be99919b #4 [P1]`**：修复无尽首领潮（`tide > 20 && tide % 5 === 0`）因 `TIDEBRINGER_BY_TIDE[tide]` 未命中而回退至未缩放旧 `ash_warden_4`（`1740 HP / 470` 盾，较 T20 骤降 `-75.8%` 且无三阶段/律令/召唤）的断崖。
+- **循环与缩放公式（`src/sim/tide.ts`: `resolveTidebringerForTide` / `computeEndlessTidebringerMaxHp`）**：
+  - `T1..T20` 严格沿用 `TIDEBRINGER_BY_TIDE[tide]`（**0 黄金哈希漂移**）；非首领潮（`tide % 5 !== 0`）保持旧 `ash_warden_*` 兜底；
+  - 无尽首领潮按 `TIDEBRINGERS[(Math.floor(tide / 5) - 1) % 4]` 确定性循环（**T25 铁脊 → T30 灰幕 → T35 蚀壁 → T40 终烬 → T45 铁脊…**），以 `max(def.baseHp, T20.baseHp) = 4500` 为基准乘 `1.6 × 1.06^(tide - 20)` 单调缩放并按 `phase1.shieldGrantRatio` 等比计算 P1 护盾（P2/P3 护盾与破招阈值由 `transitionTidebringerPhase` 自动按 `maxHp` 比例换算，随从按 `getTideHpScale(state.tide)` 同步成长），且无尽首领潮保持 `90t`（`1.5s`）入场延迟以确保先于 `#7..#12` 扩编怪（`>= 120t`）清道进场：
+    - **T25 铁脊**：`9,635 HP` / P1 `2,698` 盾；**T30 灰幕**：`12,894 HP` / P1 `2,063` 盾；**T35 蚀壁**：`17,255 HP` / P1 `2,416` 盾；**T40 终烬**：`23,091 HP` / P1 `924` 盾（`> 9.6×` T40 `#7 slag-aegis` 等效血量）；**T45 铁脊**：`30,901 HP` / P1 `8,652` 盾。
+
 ---
 
 ## 5. 随从物种 12/12 全灰者实装映射与侧翼部署规范

@@ -225,7 +225,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
   });
 
   it('[P0-1b] Knockback off wall smoothly ticks Boss melee cooldown without instant double-hit and fallback Warden resumes march', () => {
-    const wardenSpec = makeWardenSpec(25);
+    const wardenSpec = makeWardenSpec(24);
     expect(wardenSpec.isBoss).toBe(true);
     expect(wardenSpec.tidebringerId).toBeUndefined();
     expect(wardenSpec.attackCooldownSec).toBe(2.0);
@@ -233,7 +233,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     const state = createSimState(402, {
       maxHp: 500,
       enableUpgrades: false,
-      tideProvider: makeSingleGroupProvider(wardenSpec, 25, true, TURRET_X),
+      tideProvider: makeSingleGroupProvider(wardenSpec, 24, true, TURRET_X),
     });
 
     stepSim(state, IDLE_INPUT);
@@ -1930,7 +1930,10 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
       }
     }
     expect(interrupted).toBe(true);
-    expect(interruptVal).toBe(halfPlusShot * 2);
+    // [Commit #89K / R60-C5-1] Unshielded stationary Veilcaster P2 barrage interrupt also inflicts
+    // 3.5% maxHp bare-core overload backfire (+40 HP on T10 maxHp=1140).
+    const expectedVeilP2BareCoreBackfire = Math.round(vBoss.maxHp * 0.035);
+    expect(interruptVal).toBe(halfPlusShot * 2 + expectedVeilP2BareCoreBackfire);
     expect(vBoss.telegraphKind).toBeNull();
     expect(vBoss.telegraphTicksLeft).toBe(0);
     expect(vBoss.telegraphTotalTicks).toBe(0);
@@ -4234,19 +4237,19 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     const ashEscorts = ashSummonState.ashers.filter((a) => !a.isBoss && a.summonerBossId === ashBoss.id);
     expect(ashEscorts.length).toBe(2);
     for (const esc of ashEscorts) {
-      expect(esc.y).toBeGreaterThanOrEqual(146);
-      expect(esc.y).toBeGreaterThanOrEqual(Math.max(TOP_ENGAGE_Y, 132) + esc.radius + 2);
-      expect(esc.y - esc.radius).toBeGreaterThan(129); // Completely clear of Law Badge y=109..129
+      expect(esc.y).toBeGreaterThanOrEqual(154);
+      expect(esc.y).toBeGreaterThanOrEqual(Math.max(TOP_ENGAGE_Y, 140) + esc.radius + 2);
+      expect(esc.y - esc.radius).toBeGreaterThan(141); // Completely clear of Law Badge y=109..129 (+12px margin)
     }
 
-    // Non-law Boss (Veilcaster P2 ember-spitter) keeps exact unchanged 108+r+2=124 floor
-    // [R29-S3] Position Boss at y=188 (124 + 46 + 14 + 4) so rawRearY === 124 without penetrating Boss hitbox
+    // Non-law Boss (Veilcaster P2 ember-spitter) uses Commit #89K [R60-C3-1] 118+r+2=134 floor (+12px below y=108 bar)
+    // [R29-S3] Position Boss at y=198 (134 + 46 + 14 + 4) so rawRearY === 134 without penetrating Boss hitbox
     const veilSummonState = createSimState(2206, {
       maxHp: 500,
       enableUpgrades: false,
       tideProvider: makeEmptyHoldProvider(),
     });
-    const veilBoss = spawnAsherFromSpec(veilSummonState, makeWardenSpec(10), TURRET_X, [], 188);
+    const veilBoss = spawnAsherFromSpec(veilSummonState, makeWardenSpec(10), TURRET_X, [], 198);
     veilBoss.entranceComplete = true;
     expect(hasTidebringerRuleOverride(veilBoss)).toBe(false);
     const veilSpawned = spawnTidebringerSummons(
@@ -4269,7 +4272,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     );
     expect(veilSpawned).toBe(1);
     const veilEscort = veilSummonState.ashers.find((a) => !a.isBoss && a.summonerBossId === veilBoss.id)!;
-    expect(veilEscort.y).toBe(Math.max(TOP_ENGAGE_Y, 108) + veilEscort.radius + 2);
+    expect(veilEscort.y).toBe(Math.max(TOP_ENGAGE_Y, 118) + veilEscort.radius + 2);
 
     // 2. Knockback floor (src/sim/engine.ts): engaged Ashencrown at y=185 clamps >= max(BOSS_ENGAGE_Y, 130 + radius),
     //    already-higher Ashencrown at y=155 is never pushed forward, and non-law Breachfang keeps 108 + radius = 157.
