@@ -534,7 +534,6 @@ function buildSimDraftContext(
     hasNativeSpecBurn ||
     state.expansionMods?.hasEmberDetonator === true ||
     state.expansionMods?.hasSlagMineStake === true ||
-    state.expansionMods?.hasKilnDraftBellows === true ||
     hasBuildBurnSource(turretId, ownedStacks, catalog, ownedCardIds);
 
   return {

@@ -248,7 +248,7 @@ describe('Batch 4B-1 staged expansion cards (#41, #48, #54)', () => {
   // #41 tide-volatile-ashfall (硝灰爆燃潮)
   // =========================================================================
   describe('#41 tide-volatile-ashfall', () => {
-    it('excludes mawbore and marks every 6th non-mite non-boss spawn with 1.25x HP and 1.15x speed while skipping mites, offspring, and bosses', () => {
+    it('excludes mawbore and marks every 7th non-mite non-boss spawn with 1.25x HP and 1.15x speed while skipping mites, offspring, and bosses', () => {
       const mawSim = initSim(
         createSimState(4101, {
           ...turretDefToCreateSimOptions(TURRET_BY_ID.mawbore),
@@ -269,14 +269,14 @@ describe('Batch 4B-1 staged expansion cards (#41, #48, #54)', () => {
       const bossSpec = { ...DEFAULT_ASHER_SPEC, id: 'tidebringer-test', maxHp: 500, speed: 30, isBoss: true };
       const events: SimEvent[] = [];
 
-      // Spawns 1..5: not marked
-      for (let i = 0; i < 5; i += 1) {
+      // Spawns 1..6: not marked
+      for (let i = 0; i < 6; i += 1) {
         const a = spawnAsherFromSpec(sim, crawlerSpec, TURRET_X, events, 300);
         expect(a.isVolatileAshfall).toBeUndefined();
         expect(a.maxHp).toBe(100);
         expect(a.speed).toBe(50);
       }
-      expect(sim.expansionMods?.volatileAshfallSpawnCounter).toBe(5);
+      expect(sim.expansionMods?.volatileAshfallSpawnCounter).toBe(6);
 
       // Mite, split-offspring, and boss MUST be skipped and not increment counter
       const mite = spawnAsherFromSpec(sim, miteSpec, TURRET_X, events, 300);
@@ -287,37 +287,37 @@ describe('Batch 4B-1 staged expansion cards (#41, #48, #54)', () => {
       const boss = spawnAsherFromSpec(sim, bossSpec, TURRET_X, events, 300);
       expect(boss.isVolatileAshfall).toBeUndefined();
       expect(boss.maxHp).toBe(500);
-      expect(sim.expansionMods?.volatileAshfallSpawnCounter).toBe(5);
-
-      // 6th eligible spawn -> marked volatile with 1.25x maxHp, hp=maxHp, 1.15x speed & vy
-      const hBefore6 = hashSimState(sim);
-      const sixth = spawnAsherFromSpec(sim, crawlerSpec, TURRET_X, events, 300);
-      expect(sixth.isVolatileAshfall).toBe(true);
-      expect(sixth.maxHp).toBe(125);
-      expect(sixth.hp).toBe(125);
-      expect(sixth.speed).toBeCloseTo(57.5, 4);
-      expect(sixth.vy).toBeCloseTo(57.5, 4);
       expect(sim.expansionMods?.volatileAshfallSpawnCounter).toBe(6);
-      expect(hashSimState(sim)).not.toBe(hBefore6);
 
-      // Spawns 7..11 unmarked, 12th marked
-      for (let i = 0; i < 5; i += 1) {
+      // 7th eligible spawn -> marked volatile with 1.25x maxHp, hp=maxHp, 1.15x speed & vy
+      const hBefore7 = hashSimState(sim);
+      const seventh = spawnAsherFromSpec(sim, crawlerSpec, TURRET_X, events, 300);
+      expect(seventh.isVolatileAshfall).toBe(true);
+      expect(seventh.maxHp).toBe(125);
+      expect(seventh.hp).toBe(125);
+      expect(seventh.speed).toBeCloseTo(57.5, 4);
+      expect(seventh.vy).toBeCloseTo(57.5, 4);
+      expect(sim.expansionMods?.volatileAshfallSpawnCounter).toBe(7);
+      expect(hashSimState(sim)).not.toBe(hBefore7);
+
+      // Spawns 8..13 unmarked, 14th marked
+      for (let i = 0; i < 6; i += 1) {
         expect(spawnAsherFromSpec(sim, crawlerSpec, TURRET_X, events, 300).isVolatileAshfall).toBeUndefined();
       }
-      const twelfth = spawnAsherFromSpec(sim, crawlerSpec, TURRET_X, events, 300);
-      expect(twelfth.isVolatileAshfall).toBe(true);
-      expect(sim.expansionMods?.volatileAshfallSpawnCounter).toBe(12);
+      const fourteenth = spawnAsherFromSpec(sim, crawlerSpec, TURRET_X, events, 300);
+      expect(fourteenth.isVolatileAshfall).toBe(true);
+      expect(sim.expansionMods?.volatileAshfallSpawnCounter).toBe(14);
 
       // Conditional hash sensitivity on volatile flag and counter
       const hMarked = hashSimState(sim);
-      twelfth.isVolatileAshfall = false;
+      fourteenth.isVolatileAshfall = false;
       const hFalse = hashSimState(sim);
-      twelfth.isVolatileAshfall = undefined;
+      fourteenth.isVolatileAshfall = undefined;
       expect(hashSimState(sim)).toBe(hFalse);
       expect(hMarked).not.toBe(hFalse);
     });
 
-    it('far kill (>150u from defense line) detonates 95u (71.25px) AoE for 72*(1+tuning) dmg with 35% shred, shrapnelDepth=2, and safe chain detonation', () => {
+    it('far kill (>150u from defense line) detonates 85u (63.75px) AoE for 54*(1+tuning) dmg with 25% shred, shrapnelDepth=2, and safe chain detonation', () => {
       const sim = makeSim(
         4103,
         { damage: 50, fireRate: 10, pierce: 0, projectileSpeed: 40_000, knockback: 0, coolRate: 100 },
@@ -335,22 +335,22 @@ describe('Batch 4B-1 staged expansion cards (#41, #48, #54)', () => {
       expect(tuningMult).toBeCloseTo(1.07, 4);
 
       const farY = 400; // DEFENSE_LINE_Y (820) - 400 = 420px > 112.5px
-      const blastRadiusPx = 95 * ROAD_TO_WORLD_SCALE; // 71.25px
+      const blastRadiusPx = 85 * ROAD_TO_WORLD_SCALE; // 63.75px
 
       const volatile = makeAsher({
         id: 501, x: TURRET_X, y: farY, hp: 20, maxHp: 125, isVolatileAshfall: true,
       });
-      // Armored neighbor inside 71.25px + 14px = 85.25px (dist = 60px)
+      // Armored neighbor inside 63.75px + 14px = 77.75px (dist = 68px, outside #10 corpse shrapnel radius)
       const armoredNeighbor = makeAsher({
-        id: 502, x: TURRET_X + 60, y: farY, hp: 500, maxHp: 500, armor: 100, hardness: 0.8,
+        id: 502, x: TURRET_X + 68, y: farY, hp: 500, maxHp: 500, armor: 100, hardness: 0.8,
       });
       // Fragile neighbor inside radius that dies to AoE (shrapnelDepth=2 must NOT cascade to bystander!)
       const fragileNeighbor = makeAsher({
-        id: 503, x: TURRET_X - 60, y: farY, hp: 10, maxHp: 200,
+        id: 503, x: TURRET_X - 55, y: farY, hp: 10, maxHp: 200,
       });
-      // Bystander right next to fragileNeighbor, outside volatile's 95u radius (dist from volatile = 105 > 85.25, dist from fragile = 45px)
+      // Bystander right next to fragileNeighbor, outside volatile's 85u radius (dist from volatile = 95 > 77.75, dist from fragile = 40px)
       const outsideBystander = makeAsher({
-        id: 504, x: TURRET_X - 105, y: farY, hp: 300, maxHp: 300,
+        id: 504, x: TURRET_X - 95, y: farY, hp: 300, maxHp: 300,
       });
       sim.ashers.push(volatile, armoredNeighbor, fragileNeighbor, outsideBystander);
 
@@ -362,15 +362,15 @@ describe('Batch 4B-1 staged expansion cards (#41, #48, #54)', () => {
       expect(blastEv).toBeDefined();
       expect(blastEv!.hitTurret).toBe(false);
       expect(blastEv!.radiusPx).toBeCloseTo(blastRadiusPx, 2);
-      expect(blastEv!.damage).toBeCloseTo(72 * tuningMult, 1);
+      expect(blastEv!.damage).toBeCloseTo(54 * tuningMult, 1);
       expect(blastEv!.hitCount).toBe(2);
 
       // Turret took ZERO damage from far kill
       expect(sim.hp).toBe(hpBefore);
 
-      // Verify exact 35% armor shred on armoredNeighbor (armor=100, effectiveArmor = 100 * (1 - 0.35) = 65)
+      // Verify exact 25% armor shred on armoredNeighbor (armor=100, effectiveArmor = 100 * (1 - 0.25) = 75)
       const expectedDmg =
-        (72 * tuningMult) * (ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + 100 * (1 - 0.35)));
+        (54 * tuningMult) * (ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + 100 * (1 - 0.25)));
       const neighborHit = evs.find((e): e is HitEvent => e.type === 'hit' && e.targetId === 502);
       expect(neighborHit).toBeDefined();
       expect(neighborHit!.isCrit).toBe(false);
@@ -389,18 +389,18 @@ describe('Batch 4B-1 staged expansion cards (#41, #48, #54)', () => {
       );
       expect(applyUpgradeCard(chainSim, 'tide-volatile-ashfall')).toBe(true);
       const vA = makeAsher({ id: 601, x: TURRET_X, y: 400, hp: 20, maxHp: 125, isVolatileAshfall: true });
-      const vB = makeAsher({ id: 602, x: TURRET_X + 60, y: 400, hp: 50, maxHp: 125, isVolatileAshfall: true });
-      const vC = makeAsher({ id: 603, x: TURRET_X + 115, y: 400, hp: 300, maxHp: 300 });
+      const vB = makeAsher({ id: 602, x: TURRET_X + 55, y: 400, hp: 50, maxHp: 125, isVolatileAshfall: true });
+      const vC = makeAsher({ id: 603, x: TURRET_X + 105, y: 400, hp: 300, maxHp: 300 });
       chainSim.ashers.push(vA, vB, vC);
       const chainEvs = stepSim(chainSim, { aimX: TURRET_X, aimY: 400, holdFire: true });
       const blasts = chainEvs.filter((e): e is VolatileAshfallBlastEvent => e.type === 'volatile_ashfall_blast');
       expect(blasts.length).toBe(2);
       expect(vA.hp).toBeLessThanOrEqual(0);
       expect(vB.hp).toBeLessThanOrEqual(0);
-      // 19c2610b hardening: hop 1 decays 0.75x (72 * 0.75 = 54)
-      expect(vC.hp).toBeCloseTo(300 - 72 * 0.75, 1);
+      // 19c2610b hardening: hop 1 decays 0.75x (54 * 0.75 = 40.5)
+      expect(vC.hp).toBeCloseTo(300 - 54 * 0.75, 1);
 
-      // 19c2610b P1 regression: <=4 detonations per trigger, Boss cap 2*72*(1+tuning)=144, secondary hop NEVER self-damages turret
+      // 19c2610b P1 regression: <=4 detonations per trigger, Boss cap 2*54*(1+tuning)=108, secondary hop NEVER self-damages turret
       const capSim = makeSim(
         4110,
         { damage: 50, fireRate: 10, pierce: 0, projectileSpeed: 40_000, knockback: 0, coolRate: 100 },
@@ -418,9 +418,9 @@ describe('Batch 4B-1 staged expansion cards (#41, #48, #54)', () => {
       const capEvs = stepSim(capSim, { aimX: TURRET_X - 36, aimY: 430, holdFire: true });
       const capBlasts = capEvs.filter((e): e is VolatileAshfallBlastEvent => e.type === 'volatile_ashfall_blast');
       expect(capBlasts.length).toBeLessThanOrEqual(4);
-      expect(5000 - boss.hp).toBeLessThanOrEqual(144 + 0.01);
+      expect(5000 - boss.hp).toBeLessThanOrEqual(108 + 0.01);
 
-      // Far kill chaining into a near-line volatile asher MUST NOT inflict 24 self-damage on turret
+      // Far kill chaining into a near-line volatile asher MUST NOT inflict 26 self-damage on turret
       const safeSim = makeSim(
         4111,
         { damage: 50, fireRate: 10, pierce: 0, projectileSpeed: 40_000, knockback: 0, coolRate: 100 },
@@ -429,7 +429,7 @@ describe('Batch 4B-1 staged expansion cards (#41, #48, #54)', () => {
       );
       expect(applyUpgradeCard(safeSim, 'tide-volatile-ashfall')).toBe(true);
       const farV = makeAsher({ id: 631, x: TURRET_X, y: DEFENSE_LINE_Y - 130, hp: 20, maxHp: 125, isVolatileAshfall: true });
-      const nearV = makeAsher({ id: 632, x: TURRET_X + 45, y: DEFENSE_LINE_Y - 75, hp: 20, maxHp: 125, isVolatileAshfall: true });
+      const nearV = makeAsher({ id: 632, x: TURRET_X + 40, y: DEFENSE_LINE_Y - 80, hp: 20, maxHp: 125, isVolatileAshfall: true });
       safeSim.ashers.push(farV, nearV);
       stepSim(safeSim, { aimX: TURRET_X, aimY: farV.y, holdFire: true });
       expect(farV.hp).toBeLessThanOrEqual(0);
@@ -437,8 +437,8 @@ describe('Batch 4B-1 staged expansion cards (#41, #48, #54)', () => {
       expect(safeSim.hp).toBe(100);
     });
 
-    it('near kill (<=150u = 112.5px) and breach deal 24 external blast damage routed through barrier, #14 ablation, and #53 emergency bulkhead', () => {
-      // 1. Exact boundary y = DEFENSE_LINE_Y - 112.5 (150u) -> near-line blast hits turret for 24 (absorbed by barrier first)
+    it('near kill (<=150u = 112.5px) and breach deal 26 external blast damage routed through barrier, #14 ablation, and #53 emergency bulkhead', () => {
+      // 1. Exact boundary y = DEFENSE_LINE_Y - 112.5 (150u) -> near-line blast hits turret for 26 (absorbed by barrier first)
       const simNear = makeSim(
         4105,
         { damage: 50, fireRate: 10, pierce: 0, projectileSpeed: 12_000, knockback: 0, coolRate: 100 },
@@ -461,10 +461,10 @@ describe('Batch 4B-1 staged expansion cards (#41, #48, #54)', () => {
       const nearEvs = stepSim(simNear, { aimX: TURRET_X, aimY: nearBoundary.y, holdFire: true });
       const nearBlast = nearEvs.find((e): e is VolatileAshfallBlastEvent => e.type === 'volatile_ashfall_blast');
       expect(nearBlast?.hitTurret).toBe(true);
-      expect(nearBlast?.damage).toBe(24);
-      // 15 absorbed by barrier, remaining 9 hit hull (100 -> 91); neighbor untouched (no far AoE!)
+      expect(nearBlast?.damage).toBe(26);
+      // 15 absorbed by barrier, remaining 11 hit hull (100 -> 89); neighbor untouched (no far AoE!)
       expect(simNear.cardMods.ventBarrierHp).toBe(0);
-      expect(simNear.hp).toBe(91);
+      expect(simNear.hp).toBe(89);
       expect(nearbyAsher.hp).toBe(300);
 
       // 2. #14 ablation plate (aegisReady) blocks near-line volatile kill blast completely
@@ -525,13 +525,13 @@ describe('Batch 4B-1 staged expansion cards (#41, #48, #54)', () => {
       const breachEvs = stepSim(simBreach, { aimX: TURRET_X, aimY: 200, holdFire: false });
       const breachBlast = breachEvs.find((e): e is VolatileAshfallBlastEvent => e.type === 'volatile_ashfall_blast' && e.hitTurret);
       expect(breachBlast).toBeDefined();
-      expect(breachBlast!.damage).toBe(24);
-      // 5 contact + 24 volatile = 29 total; 10 absorbed by barrier -> 19 hull loss (100 -> 81)
+      expect(breachBlast!.damage).toBe(26);
+      // 5 contact + 26 volatile = 31 total; 10 absorbed by barrier -> 21 hull loss (100 -> 79)
       expect(simBreach.cardMods.ventBarrierHp).toBe(0);
-      expect(simBreach.hp).toBe(81);
+      expect(simBreach.hp).toBe(79);
 
       // 861d38c6 #2 P1 regression: with #52 trench baffle (0.72x melee), breach contact is reduced (10 -> 7.2)
-      // while volatile blast remains full non-melee 24 (identical to <=150u kill), and incomingMult scales event damage!
+      // while volatile blast remains full non-melee 26 (identical to <=150u kill), and incomingMult scales event damage!
       const simBaffleBreach = makeSim(4109, {}, 3, 100);
       expect(applyUpgradeCard(simBaffleBreach, 'tide-volatile-ashfall')).toBe(true);
       expect(applyUpgradeCard(simBaffleBreach, 'survival-trench-baffle')).toBe(true);
@@ -551,9 +551,9 @@ describe('Batch 4B-1 staged expansion cards (#41, #48, #54)', () => {
       );
       const baffleEvs = stepSim(simBaffleBreach, { aimX: TURRET_X, aimY: 200, holdFire: false });
       const baffleBlast = baffleEvs.find((e): e is VolatileAshfallBlastEvent => e.type === 'volatile_ashfall_blast' && e.hitTurret);
-      expect(baffleBlast?.damage).toBeCloseTo(36, 2); // 24 * 1.5 scaled!
-      // Breach melee: 10 * 1.5 * 0.72 = 10.8; Volatile non-melee blast: 24 * 1.5 = 36 -> total 46.8 (100 - 46.8 = 53.2)
-      expect(simBaffleBreach.hp).toBeCloseTo(100 - 10.8 - 36, 1);
+      expect(baffleBlast?.damage).toBeCloseTo(39, 2); // 26 * 1.5 scaled!
+      // Breach melee: 10 * 1.5 * 0.72 = 10.8; Volatile non-melee blast: 26 * 1.5 = 39 -> total 49.8 (100 - 49.8 = 50.2)
+      expect(simBaffleBreach.hp).toBeCloseTo(100 - 10.8 - 39, 1);
     });
   });
 
@@ -629,7 +629,7 @@ describe('Batch 4B-1 staged expansion cards (#41, #48, #54)', () => {
       expect(Math.hypot(halfRoad, TURRET_Y - stopY)).toBeLessThan(tightSim.turret.spec.range!);
     });
 
-    it('triggers non-recursive 4-hop 42*(1+tuning) dmg 35% shred highway storm chain + 8 heat vent on spitter and boss-escort kills', () => {
+    it('triggers non-recursive 3-hop 30*(1+tuning) dmg 25% shred highway storm chain + 6 heat vent on spitter and boss-escort kills', () => {
       const sim = makeSim(
         4820,
         { damage: 60, fireRate: 10, pierce: 0, projectileSpeed: 14_000, knockback: 0, coolRate: 0, heatPerShot: 0 },
@@ -643,7 +643,7 @@ describe('Batch 4B-1 staged expansion cards (#41, #48, #54)', () => {
       const tuningMult = 1 + sim.cardMods.tuningDamageBonus;
       expect(tuningMult).toBeCloseTo(1.07, 4);
 
-      // Place target spitter + 5 alive enemies across the highway (including another fragile spitter to verify non-recursion!)
+      // Place target spitter + 4 alive enemies across the highway (including another fragile spitter to verify non-recursion!)
       const spitter = makeAsher({
         id: 801, kind: 'ember-spitter', archetype: 'spitter', x: TURRET_X, y: 650, hp: 30, maxHp: 30,
       });
@@ -651,8 +651,7 @@ describe('Batch 4B-1 staged expansion cards (#41, #48, #54)', () => {
         makeAsher({ id: 802, x: TURRET_X, y: 580, hp: 500, maxHp: 500, armor: 100, hardness: 0.8 }), // hop 1 (armored)
         makeAsher({ id: 803, kind: 'ember-spitter', archetype: 'spitter', x: TURRET_X, y: 510, hp: 20, maxHp: 30 }), // hop 2 (dies -> MUST NOT recurse!)
         makeAsher({ id: 804, x: TURRET_X, y: 440, hp: 500, maxHp: 500 }), // hop 3
-        makeAsher({ id: 805, x: TURRET_X, y: 370, hp: 500, maxHp: 500 }), // hop 4
-        makeAsher({ id: 806, x: TURRET_X, y: 300, hp: 500, maxHp: 500 }), // 5th -> untouched!
+        makeAsher({ id: 805, x: TURRET_X, y: 370, hp: 500, maxHp: 500 }), // 4th -> untouched!
       ];
       sim.ashers.push(spitter, ...chainTargets);
       sim.turret.heat = 50;
@@ -661,19 +660,18 @@ describe('Batch 4B-1 staged expansion cards (#41, #48, #54)', () => {
       const arcs = evs.filter(
         (e): e is ArcChainEvent => e.type === 'arc_chain' && e.arcSource === 'storm_pylon',
       );
-      expect(arcs.length).toBe(4);
-      // Heat vented exactly once (-8: 50 -> 42), proving hop 2 killing spitter 803 did NOT recurse!
-      expect(sim.turret.heat).toBeCloseTo(42, 4);
+      expect(arcs.length).toBe(3);
+      // Heat vented exactly once (-6: 50 -> 44), proving hop 2 killing spitter 803 did NOT recurse!
+      expect(sim.turret.heat).toBeCloseTo(44, 4);
 
-      // Verify hop 0 exact 35% armor shred damage & 0.90x per-hop decay across hops 2 and 3
+      // Verify hop 0 exact 25% armor shred damage & 0.90x per-hop decay across hop 2
       const expectedArmoredDmg =
-        (42 * tuningMult) * (ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + 100 * (1 - 0.35)));
+        (30 * tuningMult) * (ARMOR_MITIGATION_SCALE / (ARMOR_MITIGATION_SCALE + 100 * (1 - 0.25)));
       expect(500 - chainTargets[0]!.hp).toBeCloseTo(expectedArmoredDmg, 1);
       expect(chainTargets[1]!.hp).toBeLessThanOrEqual(0);
-      expect(500 - chainTargets[2]!.hp).toBeCloseTo(42 * Math.pow(0.9, 2) * tuningMult, 1);
-      expect(500 - chainTargets[3]!.hp).toBeCloseTo(42 * Math.pow(0.9, 3) * tuningMult, 1);
-      // 5th enemy untouched (max 4 hops + no recursion!)
-      expect(chainTargets[4]!.hp).toBe(500);
+      expect(500 - chainTargets[2]!.hp).toBeCloseTo(30 * Math.pow(0.9, 2) * tuningMult, 1);
+      // 4th enemy untouched (max 3 hops + no recursion!)
+      expect(chainTargets[3]!.hp).toBe(500);
       // 0.45s (27t) internal cooldown armed
       expect(sim.expansionMods?.stormPylonCooldownTicks).toBe(27);
 
@@ -735,8 +733,8 @@ describe('Batch 4B-1 staged expansion cards (#41, #48, #54)', () => {
         (e): e is ArcChainEvent => e.type === 'arc_chain' && e.arcSource === 'storm_pylon',
       );
       expect(escortArcs.length).toBe(1);
-      expect(boss.hp).toBeCloseTo(2000 - 42, 1);
-      expect(escortSim.turret.heat).toBeCloseTo(12, 4);
+      expect(boss.hp).toBeCloseTo(2000 - 30, 1);
+      expect(escortSim.turret.heat).toBeCloseTo(14, 4);
 
       // Regular non-spitter, non-escort crawler kill does NOT trigger storm chain or heat vent
       const normSim = makeSim(
@@ -841,11 +839,16 @@ describe('Batch 4B-1 staged expansion cards (#41, #48, #54)', () => {
       stepActive(sim, 600);
       expect(sim.cardMods.ventBarrierHp).toBe(40);
 
+      // [f284f719 #3 P0] beginTide MUST preserve banked barrier > 30 (e.g. 50 -> 50) up to 60 cap, and floor up barrier < 30 (5 -> 30)
+      sim.cardMods.ventBarrierHp = 50;
+      beginTide(sim, 2, [], emptyTideProvider);
+      expect(sim.cardMods.ventBarrierHp).toBe(50);
+
       // beginTide resets timer, per-tide caps, and floors up barrier to 30
       sim.expansionMods!.thermalShieldTimerTicks = 250;
       sim.expansionMods!.thermalShieldCancelsUsedInTide = 2;
       sim.cardMods.ventBarrierHp = 5;
-      beginTide(sim, 2, [], emptyTideProvider);
+      beginTide(sim, 3, [], emptyTideProvider);
       expect(sim.expansionMods?.thermalShieldTimerTicks).toBe(0);
       expect(sim.expansionMods?.thermalShieldRegenUsedInTide).toBe(0);
       expect(sim.expansionMods?.thermalShieldCancelsUsedInTide).toBe(0);

@@ -428,6 +428,8 @@ import {
   getActiveTidebringerRuleOverrideFromAshers,
   getCardVisualMeta,
   getEffectiveTurretBlastRadius,
+  getKilnDraftForcedHeatPerSecExpansion,
+  getThermalSinkBonusCoolRateExpansion,
   getThrottleTierSpec,
   hasActiveNegativeStatusExpansion,
   hasActivePainShackle,
@@ -710,7 +712,7 @@ const MAX_EMERGENCY_BULKHEAD_FX = 4, EMERGENCY_BULKHEAD_FX_LIFE_MS = 480, EMERGE
 const SLAG_BLEED_BAND_SMOOTH_MS = 180, SLAG_BLEED_DEFAULT_DELAY_TICKS = Math.max(1, Math.round(0.15 * TICK_RATE));
 const SLAG_BLEED_DEFAULT_DEPTH_PX = 280 * ROAD_TO_WORLD_SCALE, EMERGENCY_BULKHEAD_DEFAULT_INVULN_TICKS = Math.max(1, Math.round(2.2 * TICK_RATE));
 const BATCH3B_BRIGHT_COOLDOWN_MS = 340, BATCH3B_THROTTLED_ALPHA_SCALE = 0.24;
-const MAX_VOLATILE_ASHFALL_FX = 12, VOLATILE_ASHFALL_FX_LIFE_MS = 300, VOLATILE_ASHFALL_DEFAULT_RADIUS_PX = 95 * ROAD_TO_WORLD_SCALE;
+const MAX_VOLATILE_ASHFALL_FX = 12, VOLATILE_ASHFALL_FX_LIFE_MS = 300, VOLATILE_ASHFALL_DEFAULT_RADIUS_PX = 85 * ROAD_TO_WORLD_SCALE;
 const THERMAL_SHIELD_PULSE_MS = 420;
 const THERMAL_SINK_PULSE_INTERVAL_TICKS = 15, THERMAL_SINK_DEFAULT_AURA_RADIUS_PX = 95 * ROAD_TO_WORLD_SCALE;
 const MAX_GRAVITY_BARRICADE_BLAST_FX = 8, GRAVITY_BARRICADE_BLAST_FX_LIFE_MS = 320, GRAVITY_BARRICADE_DEFAULT_FUNNEL_RADIUS_PX = 150 * ROAD_TO_WORLD_SCALE, GRAVITY_BARRICADE_DEFAULT_BLAST_RADIUS_PX = 110 * ROAD_TO_WORLD_SCALE;
@@ -41527,10 +41529,12 @@ export class AshtideScene extends Phaser.Scene {
       1_000_000,
     );
     const expansionCoolMult = computeExpansionPassiveCoolMult(this.sim, true);
-    return (
-      effectiveFireRate * effectiveHeatPerShot -
-      baseCoolRate * tuningCoolMult * lawCoolMult * expansionCoolMult
-    );
+    const thermalSinkFlatCool = getThermalSinkBonusCoolRateExpansion(this.sim);
+    const kilnForcedHeatPerSec = getKilnDraftForcedHeatPerSecExpansion(this.sim);
+    const effectivePassiveCool =
+      baseCoolRate * tuningCoolMult * lawCoolMult * expansionCoolMult +
+      thermalSinkFlatCool * lawCoolMult * Math.min(1, expansionCoolMult);
+    return effectiveFireRate * effectiveHeatPerShot + kilnForcedHeatPerSec - effectivePassiveCool;
   }
 
   private sampleReticleThermalMetrics(): {

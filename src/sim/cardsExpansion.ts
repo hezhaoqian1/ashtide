@@ -304,7 +304,21 @@ export function getCrossTideBarrierRetentionCap(state: SimState): number {
     const slagCap = Math.max(1, Math.round(safeMaxHp * ratio));
     cap = Math.max(cap, slagCap);
   }
-  if (cm.hasManualVentBarrier || em?.hasWeldDroneBay === true || em?.hasSlagPlateConverter === true) {
+  if (em?.hasThermalShieldCapacitor === true) {
+    const cap54 = sanitizeFinite(
+      em.thermalShieldCap ?? THERMAL_SHIELD_CFG.shieldCap,
+      THERMAL_SHIELD_CFG.shieldCap,
+      1,
+      1_000_000,
+    );
+    cap = Math.max(cap, cap54);
+  }
+  if (
+    cm.hasManualVentBarrier ||
+    em?.hasWeldDroneBay === true ||
+    em?.hasSlagPlateConverter === true ||
+    em?.hasThermalShieldCapacitor === true
+  ) {
     return Math.min(sanitizeFinite(cm.ventBarrierMax, cap, 0, 1_000_000), cap);
   }
   return cap;
@@ -3253,7 +3267,7 @@ export function computeExpansionPassiveCoolMult(state: SimState, forContinuousFi
     return baseMult;
   }
   const tuningCoolBonus = sanitizeFinite(state.cardMods.tuningCoolRateBonus, 0, 0, 100);
-  if (!(tuningCoolBonus > 0)) {
+  if (!(tuningCoolBonus > 0) && !(baseMult > 1)) {
     return baseMult;
   }
   const maxHeat = sanitizeFinite(
@@ -3281,7 +3295,8 @@ export function computeExpansionPassiveCoolMult(state: SimState, forContinuousFi
     1,
   );
   if (heatRatio >= redlineMinRatio - 1e-9 && heatRatio < forcedRatio - 1e-9) {
-    return (1 / (1 + tuningCoolBonus)) * baseMult;
+    // #22 locks passive cooling strictly to base coolRate inside Redline (neutralizing tuning cooling AND >1x cooling boosts such as #51)
+    return (1 / (1 + tuningCoolBonus)) * Math.min(1, baseMult);
   }
   return baseMult;
 }
@@ -9724,6 +9739,18 @@ export function getThermalSinkBonusCoolRateExpansion(state: SimState): number {
     state.turret.overheated
   ) {
     return 0;
+  }
+  // #22 chassis-redline-governor locks passive cooling strictly to base coolRate inside Redline
+  if (em.hasRedlineGovernor === true) {
+    const maxHeat = sanitizeFinite(state.turret.spec.maxHeat, DEFAULT_TURRET_SPEC.maxHeat, 0, 1_000_000);
+    if (maxHeat > 0) {
+      const heatRatio = clamp(sanitizeFinite(state.turret.heat, 0, 0, maxHeat) / maxHeat, 0, 1);
+      const redlineMinRatio = clamp(sanitizeFinite(state.turret.redlineMinRatio, REDLINE_MIN_RATIO, 0, 1), 0, 1);
+      const forcedRatio = clamp(sanitizeFinite(em.redlineGovForcedOverheatRatio ?? 0.9, 0.9, 0.1, 1), 0.1, 1);
+      if (heatRatio >= redlineMinRatio - 1e-9 && heatRatio < forcedRatio - 1e-9) {
+        return 0;
+      }
+    }
   }
   const deployables = state.deployables;
   if (!Array.isArray(deployables) || deployables.length === 0) {

@@ -9369,7 +9369,7 @@ export function drawRailCorridorTracks(
   const loX = CARD_CLIP_SCRATCH.minX, hiX = CARD_CLIP_SCRATCH.maxX, loY = CARD_CLIP_SCRATCH.minY, hiY = CARD_CLIP_SCRATCH.maxY;
   const jitter = opts.halfJitterPx !== undefined && Number.isFinite(opts.halfJitterPx) && opts.halfJitterPx >= 0
     ? opts.halfJitterPx
-    : 23;
+    : 12;
   const gaugeHalf = clamp(jitter * 0.56, 7, 15);
   const tieHalf = gaugeHalf + 4;
   const minTrackX = Math.min(opts.leftRailX, opts.rightRailX) - tieHalf;

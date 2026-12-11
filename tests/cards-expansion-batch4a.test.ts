@@ -4,6 +4,9 @@ import {
   BATCH4A1_CARD_BY_ID,
   BATCH4A1_EXPANSION_CARDS,
   BATCH4A1_VISUAL_META_BY_ID,
+  BATCH4B1_CARD_BY_ID,
+  BATCH4B1_EXPANSION_CARDS,
+  BATCH4B2_EXPANSION_CARDS,
   EXPANSION_UPGRADE_CARDS,
   getCardVisualMeta,
 } from '../src/data/cardsExpansion.ts';
@@ -411,7 +414,7 @@ describe('Batch 4A Staged Cards (#27, #34, #40, #47, #51)', () => {
     midMob.y = 400;
     const midHpBefore = midMob.hp;
     stepMany(state, 3);
-    expect(midHpBefore - midMob.hp).toBeCloseTo(15, 1);
+    expect(midHpBefore - midMob.hp).toBeCloseTo(11, 1);
     expect(midMob.filamentSlowTicksLeft ?? 0).toBeGreaterThan(0);
 
     state.filaments!.push({
@@ -481,7 +484,7 @@ describe('Batch 4A Staged Cards (#27, #34, #40, #47, #51)', () => {
     stepMany(coolSlag, 60);
     const baseCooled = 50 - coolBaseline.turret.heat;
     const slagCooled = 50 - coolSlag.turret.heat;
-    expect(slagCooled / baseCooled).toBeCloseTo(1.12, 2);
+    expect(slagCooled / baseCooled).toBeCloseTo(1.06, 2);
 
     // Field tuning hull_repair heals at 50% only
     const hullRepairTuning = FIELD_TUNINGS.find((t) => t.effect.kind === 'hull_repair')!;
@@ -759,5 +762,83 @@ describe('Batch 4A Staged Cards (#27, #34, #40, #47, #51)', () => {
     expect(card27.ruleHook.ruleChangeSummary).toContain('间隔 10.0 秒');
     expect(getCardVisualMeta(card27.id)!.detailSummary).toContain('间隔 10 秒');
     expect(getCardVisualMeta('survival-thermal-shield-capacitor')!.detailSummary).toContain('熔壳铸盾炉');
+  });
+
+  it('[f284f719 #1 P0 / #2 P0 / #6 P1 / #7 P2] closes #27 burn-source leak, #22+#58+#51 cooling lock & Tier-1 net-heat positive, #25 wind parity, and conflict/copy guards', () => {
+    const fullPool = [...ALL_UPGRADE_CARDS, ...BATCH4A1_EXPANSION_CARDS, ...BATCH4B1_EXPANSION_CARDS, ...BATCH4B2_EXPANSION_CARDS];
+
+    // #1 [P0]: #27 kiln-draft-bellows applies scorchBurn DoT (NOT BurnZone) -> MUST NOT unlock #37 scorch-fuel-air on non-cinderlob!
+    const burnGateState = createCombatState(4301, 'ridgebreaker');
+    burnGateState.tide = 5;
+    expect(applyUpgradeCard(burnGateState, 'tide-kiln-draft-bellows', fullPool)).toBe(true);
+    expect(applyUpgradeCard(burnGateState, 'ballistics-scorch-fuel-air', fullPool)).toBe(false);
+    // #27 MUST still unlock #45 slag-contagion as a status source
+    expect(applyUpgradeCard(burnGateState, 'ballistics-slag-contagion', fullPool)).toBe(true);
+
+    // #2 [P0]: #22 Redline locks passive cooling strictly to base coolRate (blocks BOTH #58 flat cool AND #51 >1x boost!)
+    const lockState = createCombatState(4302, 'tidereel');
+    expect(applyUpgradeCard(lockState, 'chassis-redline-governor', fullPool)).toBe(true);
+    expect(applyUpgradeCard(lockState, 'chassis-thermal-sink-tower', fullPool)).toBe(true);
+    expect(applyUpgradeCard(lockState, 'survival-slag-plate-converter', fullPool)).toBe(true);
+    lockState.cardMods.ventBarrierMax = 80;
+    lockState.cardMods.ventBarrierHp = 50;
+    // Deploy 2 thermal sink towers
+    for (let k = 0; k < 2; k += 1) {
+      lockState.expansionMods!.thermalSinkCooldownTicks = 0;
+      lockState.turret.heat = lockState.turret.spec.maxHeat * 0.78;
+      stepSim(lockState, IDLE_INPUT);
+    }
+    expect(lockState.deployables.filter((d) => d.kind === 'thermal_sink_tower').length).toBe(2);
+    // Inside Redline (0.78 * maxHeat): passive cooling MUST equal base coolRate (20.2 / 60), NOT (20.2 + 3.0) * 1.12 / 60!
+    const baseCool = lockState.turret.spec.coolRate;
+    const redlineHeat = lockState.turret.spec.maxHeat * 0.78;
+    lockState.turret.heat = redlineHeat;
+    stepSim(lockState, IDLE_INPUT);
+    expect(redlineHeat - lockState.turret.heat).toBeCloseTo(baseCool / 60, 4);
+
+    // #2 [P0]: Even WITHOUT #22, #58 (2 towers) + #51 (shielded) MUST stay strictly Net-Heat Positive at bare Tier-1 across ALL 6 turrets!
+    for (const tid of ['ridgebreaker', 'ashrain', 'cinderlob', 'mawbore', 'ashlance', 'tidereel'] as const) {
+      const s = createCombatState(4310, tid);
+      expect(applyUpgradeCard(s, 'chassis-thermal-sink-tower', fullPool)).toBe(true);
+      expect(applyUpgradeCard(s, 'survival-slag-plate-converter', fullPool)).toBe(true);
+      s.cardMods.ventBarrierMax = 80;
+      s.cardMods.ventBarrierHp = 50;
+      for (let k = 0; k < 2; k += 1) {
+        s.expansionMods!.thermalSinkCooldownTicks = 0;
+        s.turret.heat = s.turret.spec.maxHeat * 0.78;
+        stepSim(s, IDLE_INPUT);
+      }
+      const h0 = s.turret.spec.maxHeat * 0.5;
+      s.turret.heat = h0;
+      stepSim(s, IDLE_INPUT);
+      const effectiveCoolPerSec = (h0 - s.turret.heat) * 60;
+      const tier1HeatPerSec = s.turret.spec.fireRate * s.turret.spec.heatPerShot;
+      expect(tier1HeatPerSec - effectiveCoolPerSec, `${tid} #58(2)+#51 bare Tier-1 net heat must be > 0`).toBeGreaterThan(0.2);
+    }
+
+    // #6 [P1]: #25 slag-bleed-cooler scorch band DPS during #27 kiln wind MUST NOT silently drop by -9 DPS
+    const sNoWind = createCombatState(4320, 'ridgebreaker');
+    const sWithWind = createCombatState(4320, 'ridgebreaker');
+    expect(applyUpgradeCard(sNoWind, 'chassis-slag-bleed-cooler', fullPool)).toBe(true);
+    expect(applyUpgradeCard(sWithWind, 'chassis-slag-bleed-cooler', fullPool)).toBe(true);
+    expect(applyUpgradeCard(sWithWind, 'tide-kiln-draft-bellows', fullPool)).toBe(true);
+    const m1 = injectAsher(sNoWind, { x: 270, y: 740, hp: 500, maxHp: 500, armor: 0, speed: 0, vy: 0 });
+    const m2 = injectAsher(sWithWind, { x: 270, y: 740, hp: 500, maxHp: 500, armor: 0, speed: 0, vy: 0 });
+    sNoWind.turret.heat = 60;
+    sWithWind.turret.heat = 60;
+    sWithWind.expansionMods!.kilnDraftCooldownTicks = 0;
+    sWithWind.expansionMods!.kilnDraftActiveTicks = 300;
+    stepMany(sNoWind, 60);
+    stepMany(sWithWind, 60);
+    expect(500 - m2.hp).toBeCloseTo(500 - m1.hp, 1);
+
+    // #7 [P2]: #34 exclusiveGroup='corridor_geometry', #54 symmetric #51 conflict, #41 Boss cap copy
+    const card34 = BATCH4A1_CARD_BY_ID['tide-rail-corridor-protocol']!;
+    expect(card34.draftPolicy.exclusiveGroup).toBe('corridor_geometry');
+    const card54 = BATCH4B1_CARD_BY_ID['survival-thermal-shield-capacitor']!;
+    expect(card54.draftPolicy.conflictsWithCardIds).toContain('survival-slag-plate-converter');
+    const card41 = BATCH4B1_CARD_BY_ID['tide-volatile-ashfall']!;
+    expect(card41.ruleHook.ruleChangeSummary).toContain('2 倍');
+    expect(getCardVisualMeta(card41.id)!.detailSummary).toContain('2 倍');
   });
 });

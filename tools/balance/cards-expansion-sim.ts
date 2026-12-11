@@ -69,6 +69,7 @@ export const DEAD_CARD_SOLO_TIDE_LIFT_THRESHOLD = -1.0;
 export const AUTO_PICK_MIN_OFFERS = 3;
 export const AUTO_PICK_RATE_THRESHOLD = 0.78;
 export const AUTO_PICK_SOLO_WIN_LIFT_THRESHOLD = 0.35;
+export const AUTO_PICK_SOLO_TIDE_LIFT_THRESHOLD = 4.0;
 
 const DEFAULT_MODE: ExpansionEvalMode = 'all';
 const DEFAULT_RUNS = 36;
@@ -1788,7 +1789,7 @@ function selectPrimaryTarget(
     };
   }
 
-  // Batch 4 tactical targeting (strictly gated on owning Batch 4 cards -> 0 drift on 50-card pool)
+  // Batch 4 high-priority hazard targeting (strictly gated on owning Batch 4 cards -> 0 drift on 50-card pool)
   const safeForBatch4Chain =
     bestSpitter === null &&
     (closestThreat === null || closestThreat.y < 600) &&
@@ -1812,74 +1813,8 @@ function selectPrimaryTarget(
     }
   }
   if (em?.hasStormPylonSurge === true && bestSpitter !== null) {
-    // #48 Storm Pylon Surge: prioritize spitters early to pop 4-hop storm chains + heat vent
+    // #48 Storm Pylon Surge: prioritize spitters early to pop 3-hop storm chains + heat vent
     return { target: bestSpitter, hasUrgent: false, targetProtected: isProtected(bestSpitter) };
-  }
-  if (safeForBatch4Chain && em?.hasShatterBreachCharge === true) {
-    // #40 Shatter Breach Charge: prioritize shielded enemies with live targets behind them in the 70-deg rear cone (never ignoring spitters/sprinters!)
-    let bestShatter: Asher | null = null;
-    let bestShatterBehind = 0;
-    const coneLenPx = (em.shatterBreachConeLengthRoadUnits ?? 210) * ROAD_TO_WORLD_SCALE;
-    for (let i = 0; i < state.ashers.length; i += 1) {
-      const a = state.ashers[i]!;
-      if (!isAsherEngageable(state, a) || a.shield <= 0) continue;
-      let behind = 0;
-      for (let j = 0; j < state.ashers.length; j += 1) {
-        const b = state.ashers[j]!;
-        if (b.id === a.id || !isAsherEngageable(state, b) || b.y > a.y) continue;
-        if (Math.hypot(b.x - a.x, b.y - a.y) <= coneLenPx) behind += 1;
-      }
-      if (behind > bestShatterBehind || (behind === bestShatterBehind && bestShatter !== null && a.y > bestShatter.y)) {
-        bestShatterBehind = behind;
-        bestShatter = a;
-      }
-    }
-    if (bestShatter !== null && bestShatterBehind >= 1) {
-      return { target: bestShatter, hasUrgent: false, targetProtected: true };
-    }
-  }
-  if (safeForBatch4Chain && em?.hasTwinBeamFilament === true && (em.filamentLastHitTick ?? -999) >= 0) {
-    // #47 Twin Beam Filament: weave aim points 40-220u from last hit anchor to stretch electric filaments & dodge 80% same-spot tax
-    const windowTicks = em.filamentWindowTicks ?? Math.round(1.2 * TICK_RATE);
-    if (state.tick - (em.filamentLastHitTick ?? -999) <= windowTicks) {
-      const minDistPx = (em.filamentMinDistRoadUnits ?? 40) * ROAD_TO_WORLD_SCALE;
-      const maxDistPx = (em.filamentMaxDistRoadUnits ?? 220) * ROAD_TO_WORLD_SCALE;
-      const lastX = em.filamentLastHitX ?? TURRET_X;
-      const lastY = em.filamentLastHitY ?? 360;
-      let bestPair: Asher | null = null;
-      let bestPairY = Number.NEGATIVE_INFINITY;
-      for (let i = 0; i < state.ashers.length; i += 1) {
-        const a = state.ashers[i]!;
-        if (!isAsherEngageable(state, a)) continue;
-        const d = Math.hypot(a.x - lastX, a.y - lastY);
-        if (d >= minDistPx + 4 && d <= maxDistPx - 4 && a.y > bestPairY) {
-          bestPairY = a.y;
-          bestPair = a;
-        }
-      }
-      if (bestPair !== null) {
-        return { target: bestPair, hasUrgent: false, targetProtected: isProtected(bestPair) };
-      }
-    }
-  }
-  if (safeForBatch4Chain && em?.hasRailCorridorProtocol === true && state.ashers.length >= 2) {
-    // #34 Rail Corridor: focus the more threatened rail side first to collapse 12% dual-rail mutual DR (never ignoring spitters/sprinters!)
-    const centerX = (ROAD_LEFT + ROAD_RIGHT) * 0.5;
-    let leftLead: Asher | null = null;
-    let rightLead: Asher | null = null;
-    for (let i = 0; i < state.ashers.length; i += 1) {
-      const a = state.ashers[i]!;
-      if (!isAsherEngageable(state, a) || a.isBoss) continue;
-      if (a.x < centerX) {
-        if (leftLead === null || a.y > leftLead.y) leftLead = a;
-      } else if (rightLead === null || a.y > rightLead.y) {
-        rightLead = a;
-      }
-    }
-    if (leftLead !== null && rightLead !== null) {
-      const pick = leftLead.y >= rightLead.y ? leftLead : rightLead;
-      return { target: pick, hasUrgent: false, targetProtected: isProtected(pick) };
-    }
   }
 
   // #45 Slag Contagion & #46 Shred Resonance: gated against backline spitters & near-line threats (y >= 600);
@@ -2038,6 +1973,71 @@ function selectPrimaryTarget(
     if (chokeTarget !== null) return { target: chokeTarget, hasUrgent: false, targetProtected: isProtected(chokeTarget) };
     const clusterTarget = findClusterCinderletTarget(state);
     if (clusterTarget !== null) return { target: clusterTarget, hasUrgent: false, targetProtected: isProtected(clusterTarget) };
+  }
+
+  // Batch 4 secondary combo targeting (placed below #45/#46 and Priority-4 combos so #34/#40/#47 never preempt critical chains)
+  if (safeForBatch4Chain && em?.hasShatterBreachCharge === true) {
+    let bestShatter: Asher | null = null;
+    let bestShatterBehind = 0;
+    const coneLenPx = (em.shatterBreachConeLengthRoadUnits ?? 210) * ROAD_TO_WORLD_SCALE;
+    for (let i = 0; i < state.ashers.length; i += 1) {
+      const a = state.ashers[i]!;
+      if (!isAsherEngageable(state, a) || a.shield <= 0) continue;
+      let behind = 0;
+      for (let j = 0; j < state.ashers.length; j += 1) {
+        const b = state.ashers[j]!;
+        if (b.id === a.id || !isAsherEngageable(state, b) || b.y > a.y) continue;
+        if (Math.hypot(b.x - a.x, b.y - a.y) <= coneLenPx) behind += 1;
+      }
+      if (behind > bestShatterBehind || (behind === bestShatterBehind && bestShatter !== null && a.y > bestShatter.y)) {
+        bestShatterBehind = behind;
+        bestShatter = a;
+      }
+    }
+    if (bestShatter !== null && bestShatterBehind >= 1) {
+      return { target: bestShatter, hasUrgent: false, targetProtected: true };
+    }
+  }
+  if (safeForBatch4Chain && em?.hasTwinBeamFilament === true && (em.filamentLastHitTick ?? -999) >= 0) {
+    const windowTicks = em.filamentWindowTicks ?? Math.round(1.2 * TICK_RATE);
+    if (state.tick - (em.filamentLastHitTick ?? -999) <= windowTicks) {
+      const minDistPx = (em.filamentMinDistRoadUnits ?? 40) * ROAD_TO_WORLD_SCALE;
+      const maxDistPx = (em.filamentMaxDistRoadUnits ?? 220) * ROAD_TO_WORLD_SCALE;
+      const lastX = em.filamentLastHitX ?? TURRET_X;
+      const lastY = em.filamentLastHitY ?? 360;
+      let bestPair: Asher | null = null;
+      let bestPairY = Number.NEGATIVE_INFINITY;
+      for (let i = 0; i < state.ashers.length; i += 1) {
+        const a = state.ashers[i]!;
+        if (!isAsherEngageable(state, a)) continue;
+        const d = Math.hypot(a.x - lastX, a.y - lastY);
+        if (d >= minDistPx + 4 && d <= maxDistPx - 4 && a.y > bestPairY) {
+          bestPairY = a.y;
+          bestPair = a;
+        }
+      }
+      if (bestPair !== null) {
+        return { target: bestPair, hasUrgent: false, targetProtected: isProtected(bestPair) };
+      }
+    }
+  }
+  if (safeForBatch4Chain && em?.hasRailCorridorProtocol === true && state.ashers.length >= 2) {
+    const centerX = (ROAD_LEFT + ROAD_RIGHT) * 0.5;
+    let leftLead: Asher | null = null;
+    let rightLead: Asher | null = null;
+    for (let i = 0; i < state.ashers.length; i += 1) {
+      const a = state.ashers[i]!;
+      if (!isAsherEngageable(state, a) || a.isBoss) continue;
+      if (a.x < centerX) {
+        if (leftLead === null || a.y > leftLead.y) leftLead = a;
+      } else if (rightLead === null || a.y > rightLead.y) {
+        rightLead = a;
+      }
+    }
+    if (leftLead !== null && rightLead !== null) {
+      const pick = leftLead.y >= rightLead.y ? leftLead : rightLead;
+      return { target: pick, hasUrgent: false, targetProtected: isProtected(pick) };
+    }
   }
 
   // Priority 5: Fast sprinters, ranged spitters, engageable boss, or closest threat
@@ -2603,25 +2603,14 @@ export function chooseExpansionBotInput(
   const criticalBreach = maxEnemyY >= CRITICAL_BREACH_Y;
   let tier: ThrottleTier;
   const kilnWindActive = em?.hasKilnDraftBellows === true && (em.kilnDraftActiveTicks ?? 0) > 0;
-  const kilnWindImminent =
-    em?.hasKilnDraftBellows === true &&
-    !kilnWindActive &&
-    (em.kilnDraftCooldownTicks ?? 999) <= 90 &&
-    heatRatio > 0.62 &&
-    !hasUrgent;
   const thermalShieldBuyoutReady =
     em?.hasThermalShieldCapacitor === true &&
     state.cardMods.ventBarrierHp >= (em.thermalShieldCancelThreshold ?? 40) &&
     (em.thermalShieldCancelsUsedInTide ?? 0) < (em.thermalShieldMaxCancelsPerTide ?? 2);
+  const thermalShieldPushingBuyout = thermalShieldBuyoutReady && criticalBreach && !turret.overheated;
   if (bossHeatFlare && heatRatio > (hasRedlineGov ? 0.58 : 0.65)) {
     tier = 0;
-  } else if (kilnWindImminent && !turret.overheated) {
-    // #27 Kiln Draft Bellows: vent down slightly right before 5s wind so ambient +6/s heat lifts into Redline cleanly
-    tier = 0;
-  } else if (kilnWindActive && !turret.overheated && heatRatio < 0.78) {
-    // #27 Kiln Draft Bellows: ride Redline cleanly during wind without pushing into overheat lock
-    tier = heatRatio < 0.56 ? 2 : 1;
-  } else if (thermalShieldBuyoutReady && criticalBreach && !turret.overheated) {
+  } else if (thermalShieldPushingBuyout) {
     // #54 Thermal Shield Capacitor: safely push Tier 3 during breach knowing overheat buyout resets heat with 0 lock
     tier = 3;
   } else if (bulkheadInvulnActive && !turret.overheated) {
@@ -2769,8 +2758,8 @@ export function chooseExpansionBotInput(
       tier = 0;
     }
   } else {
-    const coolDropRatio = quenchOnCooldown ? 0.91 : 0.86;
-    if (heatRatio < 0.7) {
+    const coolDropRatio = kilnWindActive ? 0.84 : quenchOnCooldown ? 0.91 : 0.86;
+    if (heatRatio < (kilnWindActive ? 0.74 : 0.7)) {
       tier = hasFurnace ? 2 : 3;
     } else if (heatRatio < 0.78) {
       tier = 2;
@@ -2855,7 +2844,7 @@ export function chooseExpansionBotInput(
       }
     }
   }
-  if (holdFire && !furnacePushOverheat && maxHeat > 0 && turret.spec.heatPerShot > 0 && !turret.overheated) {
+  if (holdFire && !furnacePushOverheat && !thermalShieldPushingBuyout && maxHeat > 0 && turret.spec.heatPerShot > 0 && !turret.overheated) {
     const hardLimitRatio = hasRedlineGov
       ? Math.min(0.885, (em?.redlineGovForcedOverheatRatio ?? 0.9) - 0.015)
       : hasWeldDroneBay || hasChokeBore
@@ -3164,7 +3153,9 @@ function scoreRuleCardTurretAffinity(
         (emCur?.hasEmberDetonator === true ? 1 : 0) +
         (emCur?.hasArcConductor === true ? 1 : 0) +
         (emCur?.hasShredResonance === true ? 1 : 0) +
-        (emCur?.hasSlagMineStake === true ? 1 : 0);
+        (emCur?.hasSlagMineStake === true ? 1 : 0) +
+        (emCur?.hasKilnDraftBellows === true ? 1 : 0) +
+        (emCur?.hasTwinBeamFilament === true ? 1 : 0);
       affinity += (statusSources >= 2 ? 0.75 : statusSources === 1 ? 0.35 : -0.65) + (stats.burnDurationSec > 0 || hitThroughput >= 4 ? 0.15 : 0);
       break;
     }
@@ -3214,6 +3205,48 @@ function scoreRuleCardTurretAffinity(
       if (state.expansionMods?.hasRedlineGovernor === true) {
         affinity -= 1.5;
       }
+      break;
+    case 'tide-volatile-ashfall':
+      affinity += stats.range >= 900 ? 0.35 : -0.1;
+      if (state.cardMods.aegisRechargeSec > 0 || state.cardMods.longRangeFarDamageMult > 1) affinity += 0.25;
+      break;
+    case 'tide-storm-pylon-surge':
+      affinity += stats.range >= 900 ? 0.3 : -0.15;
+      if (state.expansionMods?.hasArcConductor === true || state.cardMods.killHeatRefundMaxPerSec > 0) affinity += 0.25;
+      break;
+    case 'survival-thermal-shield-capacitor':
+      affinity += stats.overheatLockSec >= 4.5 ? 0.3 : 0.1;
+      if (state.expansionMods?.hasGearshiftSurge === true || state.cardMods.aegisRechargeSec > 0) affinity += 0.25;
+      break;
+    case 'chassis-thermal-sink-tower':
+      affinity += state.turret.spec.coolRate <= 21 ? 0.25 : 0.1;
+      if (state.expansionMods?.hasRedlineGovernor === true) affinity -= 0.45;
+      if (state.expansionMods?.hasGearshiftSurge === true || state.cardMods.snareDurationSec > 0) affinity += 0.25;
+      break;
+    case 'tide-gravity-barricade-rig':
+      affinity += (stats.pierce >= 2 || stats.burnDurationSec > 0) ? 0.35 : 0.05;
+      if (state.expansionMods?.hasSkewerRupture === true || state.expansionMods?.hasSlagMineStake === true) affinity += 0.3;
+      break;
+    case 'tide-kiln-draft-bellows':
+      affinity += stats.critChance >= 0.12 ? 0.3 : 0.05;
+      if (state.expansionMods?.hasSlagContagion === true || state.cardMods.killHeatRefundMaxPerSec > 0) affinity += 0.35;
+      break;
+    case 'tide-rail-corridor-protocol':
+      affinity += stats.pierce >= 2 ? 0.4 : -0.2;
+      if (state.expansionMods?.hasSkewerRupture === true || state.expansionMods?.hasTerminalExecution === true) affinity += 0.3;
+      break;
+    case 'ballistics-shatter-breach-charge':
+      affinity += (stats.armorShred >= 0.45 || stats.pierce >= 2) ? 0.25 : 0.05;
+      if (state.cardMods.salvageNearbyShieldStripRatio > 0 || state.expansionMods?.hasShredResonance === true) affinity += 0.35;
+      break;
+    case 'chassis-twin-beam-filament':
+      affinity += stats.fireRate >= 1.5 ? 0.3 : 0.1;
+      if (state.expansionMods?.hasSlagContagion === true || state.cardMods.snareDurationSec > 0) affinity += 0.3;
+      break;
+    case 'survival-slag-plate-converter':
+      affinity += hpRatio < 0.85 ? 0.15 : 0.25;
+      if (state.cardMods.fieldRepairPerSec > 0 || state.cardMods.salvageHullHealOnBreak > 0) affinity += 0.35;
+      if (state.expansionMods?.hasRedlineGovernor === true) affinity -= 0.2;
       break;
     default:
       break;
@@ -3906,11 +3939,22 @@ export function executeSimRun(params: {
     }
     if (unreadyIds.size === 0) return false;
     const emptyStacks = new Map<string, number>();
+    const hasStagedBatch4StatusSource = (ids: ReadonlySet<string>): boolean =>
+      ids.has('tide-kiln-draft-bellows') || ids.has('chassis-twin-beam-filament');
     const missingBurn = needBurn && !hasBuildBurnSource(tid, emptyStacks, pool, ownedSet);
-    const missingStatus = needStatus && !hasBuildStatusSource(tid, emptyStacks, pool, ownedSet);
+    const missingStatus =
+      needStatus &&
+      !hasBuildStatusSource(tid, emptyStacks, pool, ownedSet) &&
+      !hasStagedBatch4StatusSource(ownedSet);
     if (!missingBurn && !missingStatus) return false;
     if (missingBurn && !hasBuildBurnSource(tid, emptyStacks, pool, unreadyIds)) return false;
-    if (missingStatus && !hasBuildStatusSource(tid, emptyStacks, pool, unreadyIds)) return false;
+    if (
+      missingStatus &&
+      !hasBuildStatusSource(tid, emptyStacks, pool, unreadyIds) &&
+      !hasStagedBatch4StatusSource(unreadyIds)
+    ) {
+      return false;
+    }
     return true;
   };
 
@@ -4474,6 +4518,7 @@ export function runSynergyEval(options: {
           enableUpgrades: false,
           includeExpansionCards: true,
           startingCardIds: preset.cardIds,
+          deferMinTide: true,
         });
 
         runsCount += 1;
@@ -4624,6 +4669,11 @@ export function evaluateHealthAlerts(
     if (s !== undefined && s.runs > 0 && s.soloWinLift > AUTO_PICK_SOLO_WIN_LIFT_THRESHOLD) {
       autoPickReasons.push(
         `soloWinLift=+${(s.soloWinLift * 100).toFixed(1)}% > +35%`,
+      );
+    }
+    if (s !== undefined && s.runs > 0 && s.soloTideLift > AUTO_PICK_SOLO_TIDE_LIFT_THRESHOLD) {
+      autoPickReasons.push(
+        `soloTideLift=+${s.soloTideLift.toFixed(2)} > +${AUTO_PICK_SOLO_TIDE_LIFT_THRESHOLD.toFixed(1)}`,
       );
     }
     if (autoPickReasons.length > 0) {

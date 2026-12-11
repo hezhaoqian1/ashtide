@@ -1178,4 +1178,53 @@ describe('Batch 4A AshtideScene battlefield & card-face visual integration', () 
     expect(spyPulse.ops.some((t) => t.color === 0x3ec8e8)).toBe(true); // clipped center beam drawn
     expect(spyPulse.ops.some((t) => t.color === 0xe89c38)).toBe(false); // ZERO fabricated amber border diamonds!
   });
+
+  it('[f284f719 #6 P1 & #7 P2] AshtideScene computeEffectiveNetHeatPerSec reflects #27 ambient heat & #58 sink cooling, and drawRailCorridorTracks defaults halfJitterPx=12', () => {
+    // #7 P2: drawRailCorridorTracks default halfJitterPx === 12 (gaugeHalf = clamp(12*0.56, 7, 15) = 7, NOT 23*0.56 = 12.88!)
+    const spyDef = new UnitGraphicsSpy(true);
+    drawRailCorridorTracks(spyDef, {
+      leftRailX: 175,
+      rightRailX: 365,
+      topY: 120,
+      bottomY: 780,
+      mutualActive: false,
+      flashEnabled: false,
+      flashIntensity: 0,
+      bounds: { minX: ROAD_LEFT, maxX: ROAD_RIGHT, minY: TOP_ENGAGE_Y, maxY: DEFENSE_LINE_Y },
+    });
+    const leftRailXs = spyDef.ops
+      .filter((t) => t.color === 0x6e8fa8 && t.vertices.length >= 3)
+      .map((t) => (t.vertices[0]!.x + t.vertices[1]!.x + t.vertices[2]!.x) / 3)
+      .filter((x) => x < 240);
+    expect(leftRailXs.length).toBeGreaterThan(0);
+    const maxOffsetFromCenter = Math.max(...leftRailXs.map((x) => Math.abs(x - 175)));
+    expect(maxOffsetFromCenter).toBeLessThan(9.5); // 7 + half-thickness (~1.1) < 9.5 (old 23 gave ~12.88!)
+
+    // #6 P1: AshtideScene.computeEffectiveNetHeatPerSec reflects #27 (+6.0/s) and #58 thermal sink cooling!
+    const scene = mountScene('?cards=expansion&turret=ridgebreaker');
+    const s = asInternals(scene) as unknown as {
+      sim: ReturnType<typeof asInternals>['sim'];
+      computeEffectiveNetHeatPerSec: () => number;
+    };
+    s.sim.phase = 'combat';
+    const baseNet = s.computeEffectiveNetHeatPerSec();
+    s.sim.expansionMods!.hasKilnDraftBellows = true;
+    s.sim.expansionMods!.kilnDraftActiveTicks = 180;
+    s.sim.expansionMods!.kilnDraftForcedHeatPerSec = 6.0;
+    const withKiln = s.computeEffectiveNetHeatPerSec();
+    expect(withKiln - baseNet).toBeCloseTo(6.0, 2);
+    s.sim.expansionMods!.kilnDraftActiveTicks = 0;
+
+    s.sim.expansionMods!.hasThermalSinkTower = true;
+    s.sim.expansionMods!.thermalSinkBonusCoolPerSecPerTower = 1.2;
+    s.sim.expansionMods!.thermalSinkMaxActiveTowers = 2;
+    s.sim.deployables.push({
+      id: 9901, kind: 'thermal_sink_tower', x: 270, y: 600, radius: 16,
+      permanent: false, remainingTicks: 600, maxTicks: 720, actionCooldownTicks: 15,
+      relayCooldownTicks: 0, hp: 0, maxHp: 0, createdAtTick: 1, side: 0,
+    });
+    const withTower = s.computeEffectiveNetHeatPerSec();
+    expect(baseNet - withTower).toBeCloseTo(1.2, 2);
+    scene.events.emit('shutdown');
+  });
 });

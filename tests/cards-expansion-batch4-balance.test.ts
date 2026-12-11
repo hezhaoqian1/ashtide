@@ -2,9 +2,14 @@ import { describe, expect, it } from 'vitest';
 import {
   BATCH4_EXPANSION_CARDS,
   BATCH4_SYNERGY_PRESETS,
+  chooseExpansionBotInput,
+  createExpansionBotState,
+  evaluateHealthAlerts,
+  executeSimRun,
   runSoloEval,
   runSynergyEval,
 } from '../tools/balance/cards-expansion-sim.ts';
+import { createSimState, turretDefToCreateSimOptions, applyUpgradeCard } from '../src/sim/index.ts';
 import { TURRET_BY_ID } from '../src/data/turrets.ts';
 import { CARD_BY_ID } from '../src/data/cards.ts';
 import {
@@ -106,4 +111,67 @@ describe('Batch 4 60Hz tactical bot & benchmark (#27/#34/#40/#41/#47/#48/#51/#54
       expect(p.avgSynergyEventsPerRun, `preset ${p.id} emits combat triggers`).toBeGreaterThan(0);
     }
   }, 30_000);
+
+  it('[f284f719 #5 P1] enforces soloTideLift AUTO_PICK alert, #54 breach buyout exemption, and deferred minTide / Batch 4 status-source unblock', () => {
+    // 1. evaluateHealthAlerts MUST flag AUTO_PICK when soloTideLift > 4.0 even with soloWinLift === 0
+    const alerts = evaluateHealthAlerts(null, {
+      runsPerTurret: 2,
+      maxTides: 20,
+      baseSeed: 1,
+      fingerprintHash: 'test',
+      cards: [
+        {
+          cardId: 'tide-volatile-ashfall',
+          name: '硝灰爆燃潮',
+          archetype: 'blast',
+          rarity: 'relic',
+          eligibleTurrets: ['ridgebreaker'],
+          runs: 2,
+          baselineAvgTide: 8,
+          cardAvgTide: 13,
+          soloTideLift: 5.0,
+          baselineWinRate: 0,
+          cardWinRate: 0,
+          soloWinLift: 0,
+          triggerEventsPerRun: 100,
+          totalTriggerEvents: 200,
+        },
+      ],
+    });
+    expect(alerts.some((a) => a.kind === 'AUTO_PICK' && a.cardId === 'tide-volatile-ashfall')).toBe(true);
+
+    // 2. #54 thermal-shield-capacitor bot MUST NOT throttle down to Tier 0 during criticalBreach when buyout (>=40 barrier) is ready
+    const sim = createSimState(4501, {
+      ...turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker),
+      enableUpgrades: false,
+      startTide: 5,
+    });
+    const fullPool = [...Object.values(CARD_BY_ID), ...Object.values(EXPANSION_CARD_BY_ID), ...BATCH4_EXPANSION_CARDS];
+    expect(applyUpgradeCard(sim, 'survival-thermal-shield-capacitor', fullPool)).toBe(true);
+    sim.cardMods.ventBarrierHp = 50;
+    sim.turret.heat = sim.turret.spec.maxHeat * 0.97;
+    sim.ashers.push({
+      id: 9001, kind: 'ash-dragger', name: 'ash-dragger', archetype: 'crawler', x: 270, y: 760,
+      vx: 0, vy: 50, speed: 50, radius: 14, hp: 200, maxHp: 200, shield: 0, maxShield: 0,
+      armor: 0, hardness: 0, kbResist: 0, contactDamage: 12, reward: 5,
+      isBoss: false, formIndex: 0, hitFlashMs: 0,
+    });
+    const bot = createExpansionBotState();
+    const input = chooseExpansionBotInput(sim, 'ridgebreaker', bot);
+    expect(input.holdFire).toBe(true);
+    expect(input.throttleTier).toBe(3);
+
+    // 3. Deferred status-source unblock MUST allow #45 slag-contagion paired with staged #27 kiln-draft-bellows on ridgebreaker
+    expect(() =>
+      executeSimRun({
+        turretDef: TURRET_BY_ID.ridgebreaker,
+        seed: 4502,
+        maxTides: 5,
+        enableUpgrades: false,
+        includeExpansionCards: true,
+        startingCardIds: ['ballistics-slag-contagion', 'tide-kiln-draft-bellows'],
+        deferMinTide: true,
+      }),
+    ).not.toThrow();
+  }, 20_000);
 });

@@ -210,7 +210,7 @@ describe('Batch 4B-2 staged expansion cards (#58, #60)', () => {
     expect(c60.rarity).toBe('relic');
     expect(c60.draftPolicy.minTide).toBe(3);
     expect(c60.draftPolicy.powerBudget).toBe(7);
-    expect(c60.draftPolicy.excludedTurrets).toEqual([]);
+    expect(c60.draftPolicy.excludedTurrets).toEqual(['mawbore']);
 
     // Zero `as any` in modified files
     for (const rel of [
@@ -226,7 +226,7 @@ describe('Batch 4B-2 staged expansion cards (#58, #60)', () => {
     }
   });
 
-  it('#58 chassis-thermal-sink-tower cuts maxHeat to 0.88x, spawns at >=72% heat with 9s CD & 2-tower cap, adds +2.0/+1.0/s law-scaled cooling, burns 95u for 18/s (25% shred, tuning-scaled), conflicts with #26, and cleans up on tide transition', () => {
+  it('#58 chassis-thermal-sink-tower cuts maxHeat to 0.85x, spawns at >=72% heat with 9s CD & 2-tower cap, adds +1.2/+0.6/s law-scaled cooling, burns 95u for 12/s (25% shred, tuning-scaled), conflicts with #26, and cleans up on tide transition', () => {
     const s = makeSim(
       482101,
       {
@@ -241,17 +241,17 @@ describe('Batch 4B-2 staged expansion cards (#58, #60)', () => {
     s.turret.heat = 95;
     expect(applyUpgradeCard(s, 'chassis-thermal-sink-tower')).toBe(true);
 
-    // 1. maxHeat permanently reduced by 12% (100 -> 88) & current heat clamped <= 88
-    expect(s.turret.spec.maxHeat).toBeCloseTo(88, 4);
-    expect(s.turret.heat).toBe(88);
+    // 1. maxHeat permanently reduced by 15% (100 -> 85) & current heat clamped <= 85
+    expect(s.turret.spec.maxHeat).toBeCloseTo(85, 4);
+    expect(s.turret.heat).toBe(85);
 
-    // Below 72% threshold (60/88 = 68.18%) MUST NOT spawn
-    s.turret.heat = 60;
+    // Below 72% threshold (55/85 = 64.7%) MUST NOT spawn
+    s.turret.heat = 55;
     stepSim(s, { aimX: TURRET_X, aimY: 200, holdFire: false });
     expect(s.deployables.length).toBe(0);
 
-    // 2. Crossing >= 72% (63.36) during combat fire spawns 1 thermal_sink_tower at 320u (240px) along aim
-    s.turret.heat = 65; // +10 -> 75 (85.2% >= 72%, < 100% not overheated)
+    // 2. Crossing >= 72% (61.2) during combat fire spawns 1 thermal_sink_tower at 320u (240px) along aim
+    s.turret.heat = 63; // +10 -> 73 (85.9% >= 72%, < 100% not overheated)
     s.turret.fireCooldown = 0;
     const evs1 = stepSim(s, { aimX: TURRET_X, aimY: 100, holdFire: true, throttleTier: 1 });
     const spawn1 = evs1.find(
@@ -277,17 +277,17 @@ describe('Batch 4B-2 staged expansion cards (#58, #60)', () => {
     expect(clampedTower.y).toBeGreaterThanOrEqual(180);
     expect(clampedTower.y).toBeLessThanOrEqual(740);
 
-    // 3. Verify +2.0/s cooling for 1 tower & diminishing +3.0/s for 2 towers, scaled by lawCoolMult!
+    // 3. Verify +1.2/s cooling for 1 tower & diminishing +1.8/s for 2 towers, scaled by lawCoolMult!
     s.turret.heat = 50;
     stepSim(s, { aimX: TURRET_X, aimY: 100, holdFire: false });
-    expect(50 - s.turret.heat).toBeCloseTo((18 + 2.0) / 60, 4);
+    expect(50 - s.turret.heat).toBeCloseTo((18 + 1.2) / 60, 4);
 
     // Expansion cooling penalty (#53 bulkheadCoolPenaltyActive = 0.65x) scales thermalSinkFlatCool too (19c2610b P1 fix)
     expect(applyUpgradeCard(s, 'survival-emergency-bulkhead')).toBe(true);
     s.expansionMods!.bulkheadCoolPenaltyActive = true;
     s.turret.heat = 50;
     stepSim(s, { aimX: TURRET_X, aimY: 100, holdFire: false });
-    expect(50 - s.turret.heat).toBeCloseTo((18 + 2.0) * 0.65 / 60, 4);
+    expect(50 - s.turret.heat).toBeCloseTo((18 + 1.2) * 0.65 / 60, 4);
     s.expansionMods!.bulkheadCoolPenaltyActive = false;
 
     // 4. Cooldown blocks spawn for full 540 ticks (9.0s); on tick 540 (after CD reaches 0), 2nd tower spawns
@@ -305,10 +305,10 @@ describe('Batch 4B-2 staged expansion cards (#58, #60)', () => {
     expect(towers2.length).toBe(2);
     expect(s.expansionMods?.thermalSinkCooldownTicks).toBe(540);
 
-    // 2 towers => diminishing +2.0 + +1.0 = +3.0/s passive cooling
+    // 2 towers => diminishing +1.2 + +0.6 = +1.8/s passive cooling
     s.turret.heat = 50;
     stepSim(s, { aimX: TURRET_X, aimY: 100, holdFire: false });
-    expect(50 - s.turret.heat).toBeCloseTo((18 + 3.0) / 60, 4);
+    expect(50 - s.turret.heat).toBeCloseTo((18 + 1.8) / 60, 4);
 
     // Overheated => zero bonus tower cooling (uses overheatCoolRate only)
     s.turret.overheated = true;
@@ -337,7 +337,7 @@ describe('Batch 4B-2 staged expansion cards (#58, #60)', () => {
     expect(capSim.deployables.filter((d) => d.kind === 'shoulder_autocannon').length).toBe(2);
     expect(capSim.deployables.length).toBeLessThanOrEqual(MAX_DEPLOYABLES);
 
-    // 6. Burn aura: 95u (71.25px) radius, 18 点/秒 (4.5 dmg every 15 ticks), 25% shred, tuning-scaled, non-crit, 12.0s (720t) lifetime
+    // 6. Burn aura: 95u (71.25px) radius, 12 点/秒 (3 dmg every 15 ticks), 25% shred, tuning-scaled, non-crit, 12.0s (720t) lifetime
     const auraSim = makeSim(482104, { maxHeat: 100, coolRate: 18, damage: 10 });
     expect(applyUpgradeCard(auraSim, 'chassis-thermal-sink-tower')).toBe(true);
     auraSim.turret.heat = 75;
@@ -358,9 +358,9 @@ describe('Batch 4B-2 staged expansion cards (#58, #60)', () => {
     const unarmoredHits = auraEvs.filter((e): e is HitEvent => e.type === 'hit' && e.targetId === 581);
     expect(unarmoredHits.length).toBe(4); // 4 pulses in 60 ticks (0.25s each)
     expect(unarmoredHits.every((h) => h.isCrit === false)).toBe(true);
-    expect(500 - unarmoredIn.hp).toBeCloseTo(18, 2); // exact 18 点/秒
-    // Armor 50 with 25% shred => effArmor = 37.5 => mult = 50 / (50 + 37.5) = 50 / 87.5 = 4/7 => 18 * 4/7 = 10.286
-    expect(500 - armoredIn.hp).toBeCloseTo(18 * (50 / 87.5), 1);
+    expect(500 - unarmoredIn.hp).toBeCloseTo(12, 2); // exact 12 点/秒
+    // Armor 50 with 25% shred => effArmor = 37.5 => mult = 50 / (50 + 37.5) = 50 / 87.5 = 4/7 => 12 * 4/7 = 6.857
+    expect(500 - armoredIn.hp).toBeCloseTo(12 * (50 / 87.5), 1);
     expect(outside.hp).toBe(500);
 
     // Tuning damage bonus scales aura damage cleanly
@@ -370,7 +370,7 @@ describe('Batch 4B-2 staged expansion cards (#58, #60)', () => {
       stepSim(auraSim, { aimX: TURRET_X, aimY: 100, holdFire: false });
     }
     expect(hpBeforeTuning - unarmoredIn.hp).toBeCloseTo(
-      18 * (1 + auraSim.cardMods.tuningDamageBonus),
+      12 * (1 + auraSim.cardMods.tuningDamageBonus),
       1,
     );
 
@@ -405,7 +405,7 @@ describe('Batch 4B-2 staged expansion cards (#58, #60)', () => {
     shrapSim.turret.heat = 75;
     stepSim(shrapSim, { aimX: TURRET_X, aimY: 100, holdFire: false });
     const shrapTower = shrapSim.deployables.find((d) => d.kind === 'thermal_sink_tower')!;
-    const dyingTarget = makeAsher({ id: 590, x: shrapTower.x + 50, y: shrapTower.y, hp: 4, maxHp: 500 });
+    const dyingTarget = makeAsher({ id: 590, x: shrapTower.x + 50, y: shrapTower.y, hp: 2, maxHp: 500 });
     const shrapWitness = makeAsher({ id: 591, x: shrapTower.x + 115, y: shrapTower.y, hp: 500, maxHp: 500 }); // outside 71.25+14 aura, inside shrapnel range of dyingTarget
     shrapSim.ashers.push(dyingTarget, shrapWitness);
     for (let t = 0; t < 16; t += 1) {
@@ -434,8 +434,8 @@ describe('Batch 4B-2 staged expansion cards (#58, #60)', () => {
     expect(ohSim.expansionMods?.thermalSinkCooldownTicks).toBe(0);
   });
 
-  it('#60 tide-gravity-barricade-rig scales spawned enemy HP & shield by 1.10x, spawns 2 barricades at (160,480)/(380,480), covers full road width with kbResist-scaled slow & funnel, isolates deployable slots, chews down into 85-dmg 110u 40%-shred blast -> 16.0s rebuild, and lets spitter projectiles pass unblocked', () => {
-    // 1. Spawn vitality scaling 1.10x for both non-boss & boss (0 effect when unowned)
+  it('#60 tide-gravity-barricade-rig scales spawned enemy HP & shield by 1.04x, spawns 2 barricades at (160,480)/(380,480), covers full road width with kbResist-scaled slow & funnel, isolates deployable slots, chews down into 125-dmg 110u 40%-shred blast -> 10.0s rebuild, and lets spitter projectiles pass unblocked', () => {
+    // 1. Spawn vitality scaling 1.04x for both non-boss & boss (0 effect when unowned)
     const baseSpawnSim = makeSim(482200);
     const rigSim = makeSim(482201);
     expect(applyUpgradeCard(rigSim, 'tide-gravity-barricade-rig')).toBe(true);
@@ -449,13 +449,13 @@ describe('Batch 4B-2 staged expansion cards (#58, #60)', () => {
     expect(rightBar).toBeDefined();
     expect(leftBar.x).toBe(160);
     expect(leftBar.y).toBe(480);
-    expect(leftBar.hp).toBe(95);
-    expect(leftBar.maxHp).toBe(95);
+    expect(leftBar.hp).toBe(85);
+    expect(leftBar.maxHp).toBe(85);
     expect(leftBar.radius).toBe(18);
     expect(rightBar.x).toBe(380);
     expect(rightBar.y).toBe(480);
-    expect(rightBar.hp).toBe(95);
-    expect(rightBar.maxHp).toBe(95);
+    expect(rightBar.hp).toBe(85);
+    expect(rightBar.maxHp).toBe(85);
 
     const gruntSpec = { ...DEFAULT_ASHER_SPEC, maxHp: 200, maxShield: 100 };
     const bossSpec = { ...DEFAULT_ASHER_SPEC, maxHp: 2000, maxShield: 500, isBoss: true };
@@ -464,12 +464,12 @@ describe('Batch 4B-2 staged expansion cards (#58, #60)', () => {
     const rigBoss = spawnAsherFromSpec(rigSim, bossSpec, 270, [], 250);
     expect(baseGrunt.maxHp).toBe(200);
     expect(baseGrunt.maxShield).toBe(100);
-    expect(rigGrunt.maxHp).toBe(220);
-    expect(rigGrunt.hp).toBe(220);
-    expect(rigGrunt.maxShield).toBe(110);
-    expect(rigGrunt.shield).toBe(110);
-    expect(rigBoss.maxHp).toBe(2200);
-    expect(rigBoss.maxShield).toBe(550);
+    expect(rigGrunt.maxHp).toBe(208);
+    expect(rigGrunt.hp).toBe(208);
+    expect(rigGrunt.maxShield).toBe(104);
+    expect(rigGrunt.shield).toBe(104);
+    expect(rigBoss.maxHp).toBe(2080);
+    expect(rigBoss.maxShield).toBe(520);
 
     // 2. Funnel field: 150u (112.5px > 110px half-span) covers 100% of road width with ZERO center/wall gap;
     //    inner-chute & past-barricade enemies pull toward centerX=270, while outer-wing enemies above y=480 funnel INTO wing barricades so chew-down naturally happens!
@@ -502,24 +502,24 @@ describe('Batch 4B-2 staged expansion cards (#58, #60)', () => {
     fieldSim.ashers.push(inLeftChute, inRightChute, atWallEdge, atCenterline, kbResistAsher, strongSnared, bossInField, farAsher);
 
     stepSim(fieldSim, { aimX: TURRET_X, aimY: 100, holdFire: false });
-    // Non-boss slowed to 0.52x => 60 * 0.52 / 60 = 0.52 px/tick
-    expect(inLeftChute.y - 440).toBeCloseTo(0.52, 3);
-    expect(inRightChute.y - 440).toBeCloseTo(0.52, 3);
+    // Non-boss slowed to 0.48x => 60 * 0.48 / 60 = 0.48 px/tick
+    expect(inLeftChute.y - 440).toBeCloseTo(0.48, 3);
+    expect(inRightChute.y - 440).toBeCloseTo(0.48, 3);
     // Wall edge (x=64) AND centerline (x=270) BOTH covered with ZERO gap (112.5px > 110px)!
-    expect(atWallEdge.y - 480).toBeCloseTo(0.52, 3);
-    expect(atCenterline.y - 480).toBeCloseTo(0.52, 3);
+    expect(atWallEdge.y - 480).toBeCloseTo(0.48, 3);
+    expect(atCenterline.y - 480).toBeCloseTo(0.48, 3);
     // Outer-wing enemy at wall edge pulls inward toward left barricade (160)
     expect(atWallEdge.x - 64).toBeCloseTo(65 / 60, 3);
-    // kbResist=0.6 scales BOTH slow (1 - 0.48*(1-0.3)=0.664) AND pull (65*(1-0.3)/60)
-    expect(kbResistAsher.y - 535).toBeCloseTo(0.664, 3);
+    // kbResist=0.6 scales BOTH slow (1 - 0.52*(1-0.3)=0.636) AND pull (65*(1-0.3)/60)
+    expect(kbResistAsher.y - 535).toBeCloseTo(0.636, 3);
     expect(kbResistAsher.x - 205).toBeCloseTo((65 * 0.7) / 60, 3);
     // Inner-chute enemies pull toward center x = 270 by 65 / 60 px/tick
     expect(inLeftChute.x - 205).toBeCloseTo(65 / 60, 3);
     expect(335 - inRightChute.x).toBeCloseTo(65 / 60, 3);
-    // Stronger snare (0.40x) is NOT weakened by 0.52x barricade slow
+    // Stronger snare (0.40x) is NOT weakened by 0.48x barricade slow
     expect(strongSnared.y - 535).toBeCloseTo(0.4, 3);
-    // Boss takes half slow penalty (0.76x) AND is immune to lateral pull
-    expect(bossInField.y - 535).toBeCloseTo(0.76, 3);
+    // Boss takes half slow penalty (0.74x) AND is immune to lateral pull
+    expect(bossInField.y - 535).toBeCloseTo(0.74, 3);
     expect(bossInField.x).toBe(380);
     // Far asher unaffected
     expect(farAsher.y - 300).toBeCloseTo(1.0, 3);
@@ -552,8 +552,8 @@ describe('Batch 4B-2 staged expansion cards (#58, #60)', () => {
     const liveChewSim = makeSim(482210);
     expect(applyUpgradeCard(liveChewSim, 'tide-gravity-barricade-rig')).toBe(true);
     liveChewSim.ashers.push(
-      makeAsher({ id: 641, x: 115, y: 390, speed: 36, vy: 36, hp: 600, maxHp: 600, contactDamage: 30 }),
-      makeAsher({ id: 642, x: 155, y: 390, speed: 36, vy: 36, hp: 600, maxHp: 600, contactDamage: 30 }),
+      makeAsher({ id: 641, x: 115, y: 390, speed: 36, vy: 36, hp: 600, maxHp: 600, contactDamage: 36 }),
+      makeAsher({ id: 642, x: 155, y: 390, speed: 36, vy: 36, hp: 600, maxHp: 600, contactDamage: 36 }),
     );
     let sawNaturalBlast = false;
     for (let t = 0; t < 360; t += 1) {
@@ -565,13 +565,13 @@ describe('Batch 4B-2 staged expansion cards (#58, #60)', () => {
     }
     expect(sawNaturalBlast).toBe(true);
 
-    // 3. Chew-down -> Shatter Blast (85 dmg * (1+tuning), 110u = 82.5px, 40% shred) -> 16.0s (960 ticks) rebuild
+    // 3. Chew-down -> Shatter Blast (125 dmg * (1+tuning), 110u = 82.5px, 40% shred) -> 10.0s (600 ticks) rebuild
     const chewSim = makeSim(482203);
     expect(applyUpgradeCard(chewSim, 'tide-gravity-barricade-rig')).toBe(true);
     applyFieldTuning(chewSim, 'tuning-barrel-rifling'); // +12% tuningDamageBonus
-    const expectedBlastDmg = Math.round(85 * (1 + chewSim.cardMods.tuningDamageBonus) * 100) / 100;
+    const expectedBlastDmg = Math.round(125 * (1 + chewSim.cardMods.tuningDamageBonus) * 100) / 100;
 
-    // Place a heavy chewer directly on left barricade (160, 480) with contactDamage 40 -> 20 dmg per 30t bite (5 bites = 100 >= 95)
+    // Place a heavy chewer directly on left barricade (160, 480) with contactDamage 40 -> 20 dmg per 30t bite (5 bites = 100 >= 85)
     const chewer = makeAsher({
       id: 610,
       x: 160,
@@ -606,7 +606,7 @@ describe('Batch 4B-2 staged expansion cards (#58, #60)', () => {
 
     let blastEvent: GravityBarricadeBlastEvent | undefined;
     let shatterTick = -1;
-    for (let t = 0; t < 200; t += 1) {
+    for (let t = 0; t < 240; t += 1) {
       chewer.x = 160;
       chewer.y = 480;
       blastVictimArmored.x = 160;
@@ -631,22 +631,22 @@ describe('Batch 4B-2 staged expansion cards (#58, #60)', () => {
     expect(500 - blastVictimArmored.hp).toBeCloseTo(expectedBlastDmg * (50 / 80), 1);
     expect(blastOutside.hp).toBe(500);
 
-    // Left barricade removed, right barricade still intact, rebuild timer = 960 ticks (16.0s)
+    // Left barricade removed, right barricade still intact, rebuild timer = 600 ticks (10.0s)
     expect(chewSim.deployables.filter((d) => d.kind === 'gravity_barricade').length).toBe(1);
     expect(chewSim.deployables.find((d) => d.side === 1)).toBeDefined();
-    expect(chewSim.expansionMods?.gravityBarricadeLeftRebuildTicks).toBe(960);
+    expect(chewSim.expansionMods?.gravityBarricadeLeftRebuildTicks).toBe(600);
 
-    // Remove chewer so rebuilt barricade stays intact, step 959 ticks -> still rebuilding
+    // Remove chewer so rebuilt barricade stays intact, step 599 ticks -> still rebuilding
     chewSim.ashers.length = 0;
-    for (let t = 0; t < 959; t += 1) {
+    for (let t = 0; t < 599; t += 1) {
       stepSim(chewSim, { aimX: TURRET_X, aimY: 100, holdFire: false });
     }
     expect(chewSim.deployables.filter((d) => d.kind === 'gravity_barricade').length).toBe(1);
     expect(chewSim.expansionMods?.gravityBarricadeLeftRebuildTicks).toBe(1);
 
-    // Tick 960 -> left barricade deterministically rebuilds at (160, 480) with 95 HP!
+    // Tick 600 -> left barricade deterministically rebuilds at (160, 480) with 85 HP!
     const rebuildEvs = stepSim(chewSim, { aimX: TURRET_X, aimY: 100, holdFire: false });
-    expect(chewSim.tick - shatterTick).toBe(960);
+    expect(chewSim.tick - shatterTick).toBe(600);
     const rebuildSpawn = rebuildEvs.find(
       (e): e is DeployableSpawnEvent =>
         e.type === 'deployable_spawn' && e.kind === 'gravity_barricade',
@@ -658,7 +658,7 @@ describe('Batch 4B-2 staged expansion cards (#58, #60)', () => {
       (d) => d.kind === 'gravity_barricade' && d.side === -1,
     )!;
     expect(rebuiltLeft).toBeDefined();
-    expect(rebuiltLeft.hp).toBe(95);
+    expect(rebuiltLeft.hp).toBe(85);
     expect(chewSim.expansionMods?.gravityBarricadeLeftRebuildTicks).toBe(0);
 
     // 4. Ranged spitter projectiles pass through barricades unblocked (full damage to turret, 0 damage to barricade)
@@ -689,7 +689,7 @@ describe('Batch 4B-2 staged expansion cards (#58, #60)', () => {
     expect(spitSim.hp).toBe(986);
     expect(
       spitSim.deployables.find((d) => d.kind === 'gravity_barricade' && d.side === -1)!.hp,
-    ).toBe(95);
+    ).toBe(85);
 
     // 5. Acquiring outside combat waits until tide start; tide start spawns fresh 95 HP barricades and resets rebuild timers
     const interSim = makeSim(482205);

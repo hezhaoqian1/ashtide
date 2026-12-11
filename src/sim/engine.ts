@@ -7704,11 +7704,14 @@ function stepTurret(
           : 1;
       const expCoolMult = computeExpansionPassiveCoolMult(state);
       const thermalSinkFlatCool = getThermalSinkBonusCoolRateExpansion(state);
+      // #58 flat cooling scales with lawCoolMult and cooling penalties (expCoolMult <= 1), never amplified by >1x boosts like #51
       const rawPassiveCoolRate =
-        (coolRate * tuningCoolMult * coolMult + thermalSinkFlatCool) * lawCoolMult * expCoolMult;
+        coolRate * tuningCoolMult * coolMult * lawCoolMult * expCoolMult +
+        thermalSinkFlatCool * lawCoolMult * Math.min(1, expCoolMult);
       if (kilnForcedHeatPerSec > 0) {
         if (currentHeat > 0) {
-          effectivePassiveCoolRate = Math.max(0, rawPassiveCoolRate - kilnForcedHeatPerSec);
+          // Preserve true passive cool rate for #25 slag-bleed-cooler without silent kiln-wind DPS reduction
+          effectivePassiveCoolRate = rawPassiveCoolRate;
         }
         // #27 灰窑鼓风潮: ambient draft continuously injects +kilnForcedHeatPerSec alongside passive cooling
         // (never hard-pauses cooling into unavoidable lock and never leaves a phantom 0.1 heat floor at idle 0)
