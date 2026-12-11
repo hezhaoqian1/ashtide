@@ -12,6 +12,7 @@ import {
 import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { brotliDecompressSync, gunzipSync, gzipSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { parseReleaseCliArgs, runReleasePipeline } from '../tools/release/cli.ts';
@@ -456,6 +457,58 @@ describe('tools/release/precompress.ts deterministic .gz/.br sidecars & Brotli s
         expect(bytesEqual(gzOut!.data, expectedFreshGz)).toBe(true);
         expect(bytesEqual(gunzipSync(gzOut!.data), htmlBytes)).toBe(true);
       }
+
+      // [Audit R57 P2-2] Precomputed item.sha256 avoids redundant SHA-256 hashing while keeping
+      // strict payload verification safe against stale/poisoned digests, malformed hex, and non-zero byteOffset subarrays
+      const syntheticSha = 'a'.repeat(64);
+      const syntheticKey = buildGzipCacheKey('index.html', syntheticSha);
+      const precomputedHitRes = generatePrecompressedSidecars(
+        [{ relativePath: 'index.html', data: htmlBytes, sha256: syntheticSha.toUpperCase() }],
+        { reuseGzipBuffers: new Map([[syntheticKey, origCachedSnapshot]]) },
+      );
+      expect(precomputedHitRes.gzipReusedCount).toBe(1);
+
+      const poisonedSha = 'b'.repeat(64);
+      const poisonedKey = buildGzipCacheKey('index.html', poisonedSha);
+      const otherGz = new Uint8Array(gzipSync(new TextEncoder().encode('other payload '.repeat(30)), { level: 9 }));
+      const poisonedRes = generatePrecompressedSidecars(
+        [{ relativePath: 'index.html', data: htmlBytes, sha256: poisonedSha }],
+        { reuseGzipBuffers: new Map([[poisonedKey, otherGz]]) },
+      );
+      expect(poisonedRes.gzipReusedCount).toBe(0);
+      expect(
+        bytesEqual(
+          gunzipSync(poisonedRes.sidecars.find((s) => s.encoding === 'gzip')!.data),
+          htmlBytes,
+        ),
+      ).toBe(true);
+
+      const malformedShaRes = generatePrecompressedSidecars(
+        [{ relativePath: 'index.html', data: htmlBytes, sha256: 'not-a-valid-hex-sha' }],
+        { reuseGzipBuffers: capturedBuffers },
+      );
+      expect(malformedShaRes.gzipReusedCount).toBe(1);
+
+      const paddedBacking = new Uint8Array(htmlBytes.byteLength + 2);
+      paddedBacking[0] = 0x55;
+      paddedBacking.set(htmlBytes, 1);
+      paddedBacking[paddedBacking.byteLength - 1] = 0xaa;
+      const htmlSubarray = paddedBacking.subarray(1, 1 + htmlBytes.byteLength);
+      expect(htmlSubarray.byteOffset).toBe(1);
+      const subarrayHitRes = generatePrecompressedSidecars(
+        [{ relativePath: 'index.html', data: htmlSubarray }],
+        { reuseGzipBuffers: capturedBuffers },
+      );
+      expect(subarrayHitRes.gzipReusedCount).toBe(1);
+      const flippedSubBacking = new Uint8Array(paddedBacking);
+      flippedSubBacking[1] = (flippedSubBacking[1]! ^ 0x01) & 0xff;
+      const flippedSubarray = flippedSubBacking.subarray(1, 1 + htmlBytes.byteLength);
+      const flippedSubKey = buildGzipCacheKey('index.html', createHash('sha256').update(flippedSubarray).digest('hex'));
+      const subarrayMismatchRes = generatePrecompressedSidecars(
+        [{ relativePath: 'index.html', data: flippedSubarray }],
+        { reuseGzipBuffers: new Map([[flippedSubKey, origCachedSnapshot]]) },
+      );
+      expect(subarrayMismatchRes.gzipReusedCount).toBe(0);
 
       // [Audit e576ecf1 P3-2] Verify zip.ts ALREADY_COMPRESSED_EXTENSIONS STORE fast-path:
       // .br/.gz/.png use STORE (0) while .js/.html and files inside a .gz-named dir use DEFLATE (8)
@@ -1091,20 +1144,21 @@ describe('tools/release/precompress.ts deterministic .gz/.br sidecars & Brotli s
     });
   });
 
-  it('[Audit R47 P2-1] runReleasePipeline --precompress reuses Gate #3 L9 gzip buffers in Gate #4 with zero redundant L9 pass', async () => {
+  it('[Audit R47 P2-1 & R57 P2-2] runReleasePipeline --precompress reuses Gate #3 L9 gzip buffers across default 2-run repro with zero redundant L9 pass', async () => {
+    const configRoot = resolve(fileURLToPath(new URL('..', import.meta.url)));
     await withTempDirAsync('ashtide-rel-cli-precomp-reuse-', async (tmpDir) => {
       const distOut = join(tmpDir, 'dist');
       const relOut = join(tmpDir, 'release');
       const args = parseReleaseCliArgs([
         '--skip-checks',
-        '--no-repro',
         '--no-budget',
         '--precompress',
         `--dist-dir=${distOut}`,
         `--out-dir=${relOut}`,
       ]);
-      const report = await runReleasePipeline(resolve('.'), args);
+      const report = await runReleasePipeline(configRoot, args);
       expect(report.ok, `pipeline errors: ${report.errors.join('; ')}`).toBe(true);
+      expect(report.reproReport?.runs).toBe(2);
       expect(report.packageResult).not.toBeNull();
       const preSummary = report.packageResult!.precompressSummary;
       expect(preSummary.enabled).toBe(true);

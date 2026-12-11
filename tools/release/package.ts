@@ -24,6 +24,7 @@ import {
   stripSidecarBuffers,
   type GeneratedSidecar,
   type PrecompressedSidecarEntry,
+  type PrecompressInputEntry,
   type PrecompressSummary,
 } from './precompress.ts';
 import {
@@ -752,14 +753,14 @@ export function assembleReleasePackage(
   };
 
   if (options.precompress === true && distBufferMap !== null) {
-    const preInputs: { readonly relativePath: string; readonly data: Uint8Array }[] = [];
+    const preInputs: PrecompressInputEntry[] = [];
     for (let i = 0; i < distInventory.length; i += 1) {
       const entry = distInventory[i]!;
       const rawBytes = distBufferMap.get(entry.relativePath);
       if (rawBytes === undefined) {
         throw new Error(`Missing buffered dist content for precompression: "${entry.relativePath}"`);
       }
-      preInputs.push({ relativePath: entry.relativePath, data: rawBytes });
+      preInputs.push({ relativePath: entry.relativePath, data: rawBytes, sha256: entry.sha256 });
     }
     const generated = generatePrecompressedSidecars(preInputs, {
       ...(options.reuseGzipBuffers !== undefined

@@ -23,6 +23,12 @@ declare namespace NodeJS {
 
 declare var process: NodeJS.Process;
 
+declare module 'node:buffer' {
+  export const Buffer: {
+    compare(buf1: Uint8Array, buf2: Uint8Array): number;
+  };
+}
+
 declare module 'node:child_process' {
   export interface SpawnOptions {
     cwd?: string;

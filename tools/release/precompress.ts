@@ -1,4 +1,5 @@
 /// <reference path="./node-env.d.ts" />
+import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { extname } from 'node:path';
 import {
@@ -52,7 +53,10 @@ export interface PrecompressSummary {
 export interface PrecompressInputEntry {
   readonly relativePath: string;
   readonly data: Uint8Array;
+  readonly sha256?: string;
 }
+
+const SHA256_HEX_REGEX = /^[0-9a-f]{64}$/i;
 
 export interface GeneratePrecompressedSidecarsOptions {
   readonly gzipLevel?: number;
@@ -129,12 +133,7 @@ function isReusableL9GzipBuffer(candidate: Uint8Array, rawData: Uint8Array): boo
     if (inflated.byteLength !== rawData.byteLength) {
       return false;
     }
-    for (let i = 0; i < rawData.byteLength; i += 1) {
-      if (inflated[i] !== rawData[i]) {
-        return false;
-      }
-    }
-    return true;
+    return Buffer.compare(inflated, rawData) === 0;
   } catch {
     return false;
   }
@@ -201,7 +200,7 @@ export function generatePrecompressedSidecars(
 
   const existingLower = new Set<string>();
   const existingDirsLower = new Set<string>();
-  const normalizedInputs: { readonly relativePath: string; readonly data: Uint8Array }[] = [];
+  const normalizedInputs: PrecompressInputEntry[] = [];
   for (let i = 0; i < entries.length; i += 1) {
     const item = entries[i]!;
     const relPath = item.relativePath.replace(/\\/g, '/');
@@ -227,7 +226,11 @@ export function generatePrecompressedSidecars(
       existingDirsLower.add(dirKey);
     }
     existingLower.add(foldKey);
-    normalizedInputs.push({ relativePath: relPath, data: item.data });
+    normalizedInputs.push({
+      relativePath: relPath,
+      data: item.data,
+      ...(item.sha256 !== undefined ? { sha256: item.sha256 } : {}),
+    });
   }
 
   normalizedInputs.sort((a, b) => compareCodePoint(a.relativePath, b.relativePath));
@@ -273,10 +276,14 @@ export function generatePrecompressedSidecars(
     }
 
     let gzData: Uint8Array;
-    const cachedGz =
-      reuseGzipBuffers !== undefined
-        ? reuseGzipBuffers.get(buildGzipCacheKey(item.relativePath, sha256Hex(item.data)))
-        : undefined;
+    let cachedGz: Uint8Array | undefined;
+    if (reuseGzipBuffers !== undefined) {
+      const rawSha256 =
+        item.sha256 !== undefined && SHA256_HEX_REGEX.test(item.sha256)
+          ? item.sha256.toLowerCase()
+          : sha256Hex(item.data);
+      cachedGz = reuseGzipBuffers.get(buildGzipCacheKey(item.relativePath, rawSha256));
+    }
     if (cachedGz !== undefined && isReusableL9GzipBuffer(cachedGz, item.data)) {
       gzData = normalizeDeterministicGzipHeader(cachedGz);
       gzipReusedCount += 1;
