@@ -248,6 +248,7 @@ export class OnboardingFunnelTracker {
 
   // R2-A first rule-card draft funnel
   private activeDraftOfferedMs: number | null = null;
+  private activeDraftTide: number | null = null;
   private firstDraftOfferedMs: number | null = null;
   private firstDraftPickedMs: number | null = null;
   private firstDraftDecisionMs: number | null = null;
@@ -309,6 +310,7 @@ export class OnboardingFunnelTracker {
     this.currentRunThermalRescueResolvedCount = 0;
     this.currentRunOutcome = null;
     this.activeDraftOfferedMs = null;
+    this.activeDraftTide = null;
     resetEarlyTideSlot(this.earlyTideSlots[0]);
     resetEarlyTideSlot(this.earlyTideSlots[1]);
     resetEarlyTideSlot(this.earlyTideSlots[2]);
@@ -433,6 +435,7 @@ export class OnboardingFunnelTracker {
       return;
     }
     this.activeDraftOfferedMs = null;
+    this.activeDraftTide = null;
     if (safeTide > this.currentRunHighestTide) {
       this.currentRunHighestTide = safeTide;
     }
@@ -497,8 +500,9 @@ export class OnboardingFunnelTracker {
       this.currentRunHighestTide = safeTide;
     }
     const safeMs = sanitizeNonNegNumber(elapsedMs);
-    if (this.activeDraftOfferedMs === null) {
+    if (this.activeDraftOfferedMs === null || this.activeDraftTide !== safeTide) {
       this.activeDraftOfferedMs = safeMs;
+      this.activeDraftTide = safeTide;
     }
     if (this.firstDraftOfferedMs !== null || this.firstDraftPickedMs !== null) {
       return;
@@ -524,13 +528,16 @@ export class OnboardingFunnelTracker {
       this.currentRunHighestTide = safeTide;
     }
     const offeredMs = this.activeDraftOfferedMs;
+    const offeredTide = this.activeDraftTide;
     this.activeDraftOfferedMs = null;
+    this.activeDraftTide = null;
     if (this.firstDraftPickedMs !== null) {
       return;
     }
     const safeMs = sanitizeNonNegNumber(elapsedMs);
     this.firstDraftPickedMs = safeMs;
-    this.firstDraftDecisionMs = offeredMs !== null ? Math.max(0, safeMs - offeredMs) : null;
+    this.firstDraftDecisionMs =
+      offeredMs !== null && offeredTide === safeTide ? Math.max(0, safeMs - offeredMs) : null;
     const trimmedId = typeof cardId === 'string' ? cardId.trim() : '';
     this.firstDraftPickedCardId = trimmedId.length > 0 ? trimmedId : null;
   }

@@ -2172,6 +2172,135 @@ describe('Pure settlement presentation contract (src/game/settlementFlow.ts)', (
     expect(danglingEllipsis.endsWith('……')).toBe(false);
   });
 
+  it('[Audit a1f7b94b P2] never emits standalone ellipsis hints for quoted summaries, clamps maxWidthPx < 11 safely, and completes +Infinity elapsedMs across 0/NaN/+Infinity durations', () => {
+    // 1. Quoted / punctuation-leading fallback summaries never emit '10灰 · …' or '10灰 · 不适断脊 · …'
+    const quotedNoExcl = formatArmoryCardTileSubtext({
+      id: 'future-quoted-card',
+      cost: 10,
+      unlocked: false,
+      summary: '「过热」超长补充说明文字',
+      maxWidthPx: 65,
+    });
+    expect(quotedNoExcl).toBe('10灰');
+    expect(quotedNoExcl).not.toContain('· …');
+    expect(estimateCjk11PxWidth(quotedNoExcl)).toBeLessThanOrEqual(65);
+
+    const ellipsisOnlyNoExcl = formatArmoryCardTileSubtext({
+      id: 'future-ellipsis-only',
+      cost: 10,
+      unlocked: false,
+      summary: '…',
+    });
+    expect(ellipsisOnlyNoExcl).toBe('10灰');
+
+    const quotedWithExcl = formatArmoryCardTileSubtext({
+      id: 'future-quoted-excl-card',
+      cost: 10,
+      unlocked: false,
+      excludedTurrets: ['ridgebreaker'],
+      summary: '「《【超长补充说明文字】》」',
+      maxWidthPx: 149,
+    });
+    expect(quotedWithExcl).toBe('10灰 · 不适断脊');
+    expect(quotedWithExcl).not.toContain('· …');
+    expect(estimateCjk11PxWidth(quotedWithExcl)).toBeLessThanOrEqual(149);
+
+    const ellipsisOnlyWithExcl = formatArmoryCardTileSubtext({
+      id: 'future-ellipsis-excl-only',
+      cost: 10,
+      unlocked: false,
+      excludedTurrets: ['ridgebreaker'],
+      summary: '…',
+    });
+    expect(ellipsisOnlyWithExcl).toBe('10灰 · 不适断脊');
+
+    // 2. Ultra-narrow maxWidthPx < 11 returns '' without overflowing an 11px '…', while maxWidthPx === 11 allows '…'
+    for (const tinyWidth of [0.5, 5, 10, 10.9] as const) {
+      const unlockedTiny = formatArmoryCardTileSubtext({
+        id: 'future-tiny',
+        cost: 10,
+        unlocked: true,
+        summary: '炽焰弹幕',
+        maxWidthPx: tinyWidth,
+      });
+      const lockedTiny = formatArmoryCardTileSubtext({
+        id: 'future-tiny',
+        cost: 10,
+        unlocked: false,
+        summary: '炽焰弹幕',
+        maxWidthPx: tinyWidth,
+      });
+      const exclTiny = formatArmoryCardTileSubtext({
+        id: 'future-tiny',
+        cost: 10,
+        unlocked: false,
+        excludedTurrets: ['ridgebreaker'],
+        summary: '炽焰弹幕',
+        maxWidthPx: tinyWidth,
+      });
+      expect(unlockedTiny).toBe('');
+      expect(lockedTiny).toBe('');
+      expect(exclTiny).toBe('');
+      expect(estimateCjk11PxWidth(unlockedTiny)).toBeLessThanOrEqual(tinyWidth);
+      expect(estimateCjk11PxWidth(lockedTiny)).toBeLessThanOrEqual(tinyWidth);
+      expect(estimateCjk11PxWidth(exclTiny)).toBeLessThanOrEqual(tinyWidth);
+    }
+    expect(
+      formatArmoryCardTileSubtext({
+        id: 'future-tiny',
+        cost: 10,
+        unlocked: false,
+        summary: '炽焰弹幕',
+        maxWidthPx: 11,
+      }),
+    ).toBe('…');
+
+    // 3. elapsedMs === +Infinity across durationMs: 0 | NaN | +Infinity resolves cleanly to finite complete roll
+    for (const [dur, expectedDur] of [
+      [0, 0],
+      [Number.NaN, SETTLEMENT_ROLL_DURATION_MS],
+      [Number.POSITIVE_INFINITY, SETTLEMENT_ROLL_DURATION_MS],
+    ] as const) {
+      const roll = computeSettlementRollDisplay(
+        sampleSettlement,
+        8,
+        120,
+        Number.POSITIVE_INFINITY,
+        dur,
+      );
+      expect(roll.complete).toBe(true);
+      expect(roll.linearProgress).toBe(1);
+      expect(roll.easedProgress).toBe(1);
+      expect(roll.tideReached).toBe(8);
+      expect(roll.kills).toBe(120);
+      expect(roll.ashEarned).toBe(108);
+      expect(roll.ashBalance).toBe(158);
+
+      const view = buildRunSettlementViewState({
+        active: true,
+        isStressMode: false,
+        outcome: 'defeat',
+        tideReached: 8,
+        kills: 120,
+        scrap: 300,
+        score: 1800,
+        runDurationMs: 65_000,
+        settlement: sampleSettlement,
+        elapsedMs: Number.POSITIVE_INFINITY,
+        durationMs: dur,
+      });
+      expect(Number.isFinite(view.durationMs)).toBe(true);
+      expect(Number.isFinite(view.elapsedMs)).toBe(true);
+      expect(view.durationMs).toBe(expectedDur);
+      expect(view.elapsedMs).toBe(expectedDur);
+      expect(view.roll.complete).toBe(true);
+      expect(view.roll.tideReached).toBe(8);
+      expect(view.roll.kills).toBe(120);
+      expect(view.roll.ashEarned).toBe(108);
+      expect(view.roll.ashBalance).toBe(158);
+    }
+  });
+
   it('caps extreme finite counts in computeArmoryGuidanceView and ignores stale midRunChanged when isFromEndScreen is true', () => {
     const baseGuidance: ArmoryGuidanceInput = {
       affordableTurrets: 0,

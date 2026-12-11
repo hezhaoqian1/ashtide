@@ -390,7 +390,7 @@ export function formatArmoryCardTileSubtext(input: ArmoryCardTileSubtextInput): 
     const remainingTenths = maxWidthTenths - estimateCjk11PxTenths(prefixWithSep);
     if (fallbackClause.length > 0 && remainingTenths >= 440) {
       const fittedHint = fitTextToWidthTenths(fallbackClause, remainingTenths);
-      if (fittedHint.length > 0) {
+      if (fittedHint.length > 0 && fittedHint !== '…') {
         return `${prefixWithSep}${fittedHint}`;
       }
     }
@@ -411,7 +411,7 @@ export function formatArmoryCardTileSubtext(input: ArmoryCardTileSubtextInput): 
     return fitTextToWidthTenths(costPrefix, maxWidthTenths);
   }
   const fittedHint = fitTextToWidthTenths(fallbackClause, remainingTenths);
-  return fittedHint.length > 0
+  return fittedHint.length > 0 && fittedHint !== '…'
     ? `${prefixWithSep}${fittedHint}`
     : fitTextToWidthTenths(costPrefix, maxWidthTenths);
 }
@@ -592,7 +592,7 @@ export function buildRunSettlementViewState(
       }
     } else if (input.liveAshBalance !== undefined && Number.isFinite(input.liveAshBalance)) {
       const baseTargetBal = targetAshBalance;
-      const liveBal = sanitizeNonNegInt(input.liveAshBalance, baseTargetBal);
+      const liveBal = sanitizeNonNegInt(input.liveAshBalance);
       if (liveBal !== baseTargetBal) {
         hasExternalLiveSync = true;
         targetAshBalance = liveBal;

@@ -1211,6 +1211,35 @@ describe('OnboardingFunnelTracker (R5-A)', () => {
     expect(afterValidOffer.firstDraftPickedCardId).toBe('ok-2');
   });
 
+  it('[Audit c8aff527 #3] isolates active draft decision latency across tides even without intervening onTideStart', () => {
+    // 1. offer(1) -> offer(3) -> pick(3) without intervening onTideStart:
+    //    firstDraftOfferedMs stays locked to Tide 1, while firstDraftDecisionMs uses Tide 3's offer.
+    const crossTideOffer = new OnboardingFunnelTracker({ isFreshProfile: true });
+    crossTideOffer.onRuleCardDraftOffered(1, 15000, ['c1', 'c2', 'c3']);
+    crossTideOffer.onRuleCardDraftOffered(3, 45000, ['c4', 'c5']);
+    // Same-tide duplicate offer on Tide 3 (including fractional tide truncating to 3) keeps Tide 3's first offer ms
+    crossTideOffer.onRuleCardDraftOffered(3.8, 46400, ['c4', 'c5']);
+    crossTideOffer.onRuleCardPicked(3, 47200, 'c5');
+    const crossTideOfferSnap = crossTideOffer.getSnapshot();
+    expect(crossTideOfferSnap.firstDraftOfferedMs).toBe(15000);
+    expect(crossTideOfferSnap.firstDraftCardCount).toBe(3);
+    expect(crossTideOfferSnap.firstDraftPickedMs).toBe(47200);
+    expect(crossTideOfferSnap.firstDraftDecisionMs).toBe(2200);
+    expect(crossTideOfferSnap.firstDraftPickedCardId).toBe('c5');
+
+    // 2. offer(1) -> pick(3) without intervening onTideStart or Tide 3 offer:
+    //    orphan pick on Tide 3 never pairs against skipped Tide 1 offer (decisionMs === null).
+    const crossTideOrphan = new OnboardingFunnelTracker({ isFreshProfile: true });
+    crossTideOrphan.onRuleCardDraftOffered(1, 15000, ['c1', 'c2']);
+    crossTideOrphan.onRuleCardPicked(3, 48000, 'c2');
+    const crossTideOrphanSnap = crossTideOrphan.getSnapshot();
+    expect(crossTideOrphanSnap.firstDraftOfferedMs).toBe(15000);
+    expect(crossTideOrphanSnap.firstDraftCardCount).toBe(2);
+    expect(crossTideOrphanSnap.firstDraftPickedMs).toBe(48000);
+    expect(crossTideOrphanSnap.firstDraftDecisionMs).toBeNull();
+    expect(crossTideOrphanSnap.firstDraftPickedCardId).toBe('c2');
+  });
+
   it('maintains strict source isolation (no Phaser, DOM, storage, implicit clocks, randomness, or forbidden terms)', () => {
     const sourcePath = resolve(process.cwd(), 'src', 'game', 'onboardingFunnel.ts');
     const source = readFileSync(sourcePath, 'utf8');
