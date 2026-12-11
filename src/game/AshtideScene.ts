@@ -751,6 +751,10 @@ const WORLD_PROJECTILE_CLIP_BOUNDS: TurretClipBounds = Object.freeze({
 const BOSS_CORRIDOR_DAMAGE_HALF_W = 58;
 const BOSS_CORRIDOR_DAMAGE_MAX_Y = 584;
 const AUDIO_PILL = { x: TOUCH_AUDIO_PILL_LEFT_X, y: 917, w: 42, h: 32 } as const;
+const AUDIO_PILL_HOVER_HINT_Y = 894;
+const AUDIO_PILL_HOVER_HINT_ACTIVE = '左键 静音 · 右键 关音乐 · [ ] 音量 · \\ 声像';
+const AUDIO_PILL_HOVER_HINT_BGM_MUTED = '左键 全静音 · 右键 开音乐 · [ ] 音量 · \\ 声像';
+const AUDIO_PILL_HOVER_HINT_MASTER_MUTED = '左键 开音效 · 右键 切音乐 · [ ] 音量 · \\ 声像';
 const SHAKE_PILL = { x: 439, y: 917, w: 42, h: 32 } as const;
 const FLASH_PILL = { x: 488, y: 917, w: 42, h: 32 } as const;
 // Dims non-interactive left/center bottom combat controls while keeping >= 8px clear of AUDIO_PILL.x
@@ -6460,6 +6464,7 @@ export class AshtideScene extends Phaser.Scene {
   private flashKeyLabel!: Phaser.GameObjects.Text;
   private onboardingHintLabel!: Phaser.GameObjects.Text;
   private a11yToastLabel!: Phaser.GameObjects.Text;
+  private audioPillHoverHintLabel?: Phaser.GameObjects.Text;
   private bannerLabel!: Phaser.GameObjects.Text;
   private bossPhaseSubLabel?: Phaser.GameObjects.Text;
   private bannerSubtitleText = '';
@@ -6696,6 +6701,7 @@ export class AshtideScene extends Phaser.Scene {
   private onboardingHintMs = 0;
   private hasShownOnboardingHint = false;
   private a11yToastMs = 0;
+  private audioPillHovered = false;
   private breachFlashMs = 0;
   private breachFlashTotalMs = 260;
   private breachFlashCooldownMs = 0;
@@ -8183,6 +8189,7 @@ export class AshtideScene extends Phaser.Scene {
       this.soundEngineDisposed = false;
     }
     this.windowBlurred = false;
+    this.audioPillHovered = false;
     this.hasMusicAsherScan = false;
     this.applyAudioPreferences(
       loadAudioPreferences(undefined, this.getAudioPreferencesSnapshot()),
@@ -8697,6 +8704,7 @@ export class AshtideScene extends Phaser.Scene {
         this.a11yToastLabel.setAlpha(fade);
         if (this.a11yToastMs <= 0) {
           this.a11yToastLabel.setVisible(false);
+          this.syncAudioPillHoverHint();
         }
       }
       if (this.turretShowcase.isOpen()) {
@@ -10082,6 +10090,10 @@ export class AshtideScene extends Phaser.Scene {
     this.touchUpgradeLongPressTriggered = false;
     this.keyboardFocusedUpgradeIndex = nextIdx;
     this.hoveredUpgradeIndex = nextIdx;
+    if (this.audioPillHovered) {
+      this.audioPillHovered = false;
+      this.syncAudioPillHoverHint();
+    }
     this.syncCardHoverAudio(nextIdx);
   }
 
@@ -11914,6 +11926,8 @@ export class AshtideScene extends Phaser.Scene {
   }
 
   private resetHeldInputs(): void {
+    this.audioPillHovered = false;
+    this.syncAudioPillHoverHint();
     this.pointerDownLeft = false;
     this.pointerDownRight = false;
     this.heldDesktopAimPointerId = null;
@@ -11967,6 +11981,31 @@ export class AshtideScene extends Phaser.Scene {
     this.a11yToastLabel.setAlpha(1);
     this.a11yToastLabel.setVisible(true);
     this.a11yToastMs = A11Y_TOAST_MS;
+    this.syncAudioPillHoverHint();
+  }
+
+  private syncAudioPillHoverHint(): void {
+    const label = this.audioPillHoverHintLabel;
+    if (!label) {
+      return;
+    }
+    const visible =
+      this.audioPillHovered &&
+      this.a11yToastMs <= 0 &&
+      !this.touchTracker.isTouchModeActive() &&
+      !this.windowBlurred &&
+      !(!this.armoryOpen && this.sim?.phase === 'upgrade' && this.keyboardFocusedUpgradeIndex >= 0);
+    if (!visible) {
+      label.setVisible(false);
+      return;
+    }
+    const hintText = this.audioMuted
+      ? AUDIO_PILL_HOVER_HINT_MASTER_MUTED
+      : !this.musicEnabled || this.musicVolume <= 0
+        ? AUDIO_PILL_HOVER_HINT_BGM_MUTED
+        : AUDIO_PILL_HOVER_HINT_ACTIVE;
+    this.setTextIfChanged(label, hintText);
+    label.setVisible(true);
   }
 
   private isPointInRect(
@@ -12059,6 +12098,7 @@ export class AshtideScene extends Phaser.Scene {
     if (syncHudColors) {
       this.syncAccessibilityKeyColors();
       this.syncAccessibilityIconPills();
+      this.syncAudioPillHoverHint();
     }
   }
 
@@ -13348,7 +13388,20 @@ export class AshtideScene extends Phaser.Scene {
         }
       }
       if (!wasTouch && isTouchOwnedPointerId(pointerId)) {
+        if (this.audioPillHovered) {
+          this.audioPillHovered = false;
+          this.syncAudioPillHoverHint();
+        }
         return;
+      }
+
+      if (wasTouch || this.touchTracker.isTouchModeActive() || this.windowBlurred) {
+        this.audioPillHovered = false;
+        this.syncAudioPillHoverHint();
+      } else {
+        this.audioPillHovered =
+          !isDown && this.hitTestAccessibilityPillIndex(lx, ly, false) === 0;
+        this.syncAudioPillHoverHint();
       }
 
       if (
@@ -13499,7 +13552,11 @@ export class AshtideScene extends Phaser.Scene {
         if (!wasTouch && !this.touchTracker.isTouchModeActive()) {
           this.aimX = lx;
           this.aimY = ly;
+          const hadKeyboardFocus = this.keyboardFocusedUpgradeIndex >= 0;
           this.keyboardFocusedUpgradeIndex = -1;
+          if (hadKeyboardFocus && this.audioPillHovered) {
+            this.syncAudioPillHoverHint();
+          }
           const nextHoverIdx = this.hitTestUpgradeCard(lx, ly);
           this.hoveredUpgradeIndex = nextHoverIdx;
           this.syncCardHoverAudio(nextHoverIdx);
@@ -13763,6 +13820,8 @@ export class AshtideScene extends Phaser.Scene {
       const wasTouch = this.isTouchPointer(pointer);
       const pointerId = this.getPointerId(pointer);
       const touchId = wasTouch ? this.getTouchIdentifier(pointer) : null;
+      this.audioPillHovered = false;
+      this.syncAudioPillHoverHint();
       if (wasTouch) {
         reconcileOrphanedTouchPointers(pointer, pointerId, nowMs);
       }
@@ -14779,6 +14838,10 @@ export class AshtideScene extends Phaser.Scene {
       if (!wasTouch && isTouchOwnedPointerId(pointerId)) {
         return;
       }
+      if (this.audioPillHovered) {
+        this.audioPillHovered = false;
+        this.syncAudioPillHoverHint();
+      }
       const wasKnownActive = this.activePointerIds.delete(pointerId);
       if (!wasTouch && this.touchTracker.isTouchModeActive() && !wasKnownActive && !wasSuppressed) {
         if (this.heldDesktopAimPointerId === pointerId) {
@@ -14848,6 +14911,8 @@ export class AshtideScene extends Phaser.Scene {
       }
     };
     const clearPointerButtons = (): void => {
+      this.audioPillHovered = false;
+      this.syncAudioPillHoverHint();
       this.pillPointerCaptured = false;
       this.heldDesktopAimPointerId = null;
       this.pointerDownLeft = false;
@@ -14876,6 +14941,8 @@ export class AshtideScene extends Phaser.Scene {
         return;
       }
       const nowMs = this.getMonotonicNowMs();
+      this.audioPillHovered = false;
+      this.syncAudioPillHoverHint();
       this.pointerDownRight = false;
       this.suppressRightCoolUntilRelease = false;
       for (const id of this.activePointerIds) {
@@ -15094,6 +15161,10 @@ export class AshtideScene extends Phaser.Scene {
           (this.touchTracker.isTouchModeActive() || hasPendingTouchTap())
         ) {
           return;
+        }
+        if (this.audioPillHovered) {
+          this.audioPillHovered = false;
+          this.syncAudioPillHoverHint();
         }
         const wasKnownActive = this.activePointerIds.delete(rawId);
         const matchedHeldDesktopAim = this.heldDesktopAimPointerId === rawId;
@@ -15544,6 +15615,8 @@ export class AshtideScene extends Phaser.Scene {
       this.armoryShowcasePulseCooldownMs = 0;
       this.resetShowcaseActionCache();
       this.damageNumberRenderer?.destroy();
+      this.audioPillHovered = false;
+      this.syncAudioPillHoverHint();
       this.hideAshlingDebutLabels();
       this.resetClimaxVictoryOutroState();
       this.destroySceneDisplayObjects();
@@ -15633,6 +15706,7 @@ export class AshtideScene extends Phaser.Scene {
       this.bannerSubtitleText = '';
       this.bossPhaseSubLabel = undefined;
       this.onboardingRoadHintLabel = undefined;
+      this.audioPillHoverHintLabel = undefined;
       this.expansionBrightCooldownMs = 0;
       this.externalExpansionBrightLockMs = 0;
       this.expansionBrightBurstTick = -1;
@@ -16447,6 +16521,8 @@ export class AshtideScene extends Phaser.Scene {
     this.pendingRunStartLoadoutChanges = [];
     this.activeRunTurretId = launchedTurretId;
     this.syncA11yToastPosition();
+    this.audioPillHovered = false;
+    this.syncAudioPillHoverHint();
     this.accumulatorMs = 0;
     this.currentRenderAlpha = 1;
     const turretHitstopBaseMs = getTurretFeelProfile(
@@ -25143,6 +25219,7 @@ export class AshtideScene extends Phaser.Scene {
       this.a11yToastLabel.setAlpha(fade);
       if (this.a11yToastMs <= 0) {
         this.a11yToastLabel.setVisible(false);
+        this.syncAudioPillHoverHint();
       }
     }
 
@@ -26695,6 +26772,25 @@ export class AshtideScene extends Phaser.Scene {
       stroke: '#0d1015',
       strokeThickness: 2,
     })
+      .setOrigin(1, 0.5)
+      .setDepth(66)
+      .setScrollFactor(0)
+      .setVisible(false);
+
+    this.audioPillHoverHintLabel = this.createManagedText(
+      WORLD_WIDTH - 14,
+      AUDIO_PILL_HOVER_HINT_Y,
+      '',
+      {
+        fontFamily,
+        fontSize: '10px',
+        color: '#cbd5e1',
+        stroke: '#090b10',
+        strokeThickness: 3,
+        backgroundColor: 'rgba(17, 22, 31, 0.9)',
+        padding: { x: 6, y: 2 },
+      },
+    )
       .setOrigin(1, 0.5)
       .setDepth(66)
       .setScrollFactor(0)
