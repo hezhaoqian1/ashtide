@@ -1858,6 +1858,7 @@ export function computeUltraWhiteSparkAlphaScale(
 const UNIT_CIRCLE_CACHE = new Map<number, Float32Array>();
 const HULL_VERTS_SCRATCH = new Float64Array(24);
 const CARAPACE_VERTS_SCRATCH = new Float64Array(12);
+const HEXER_PIP_VERTS_SCRATCH = new Float64Array(8);
 const SCENE_DISK_SCRATCH = new Float64Array(64);
 
 function buildUnitArcTable(startA: number, endA: number, segs: number): Float32Array {
@@ -6133,12 +6134,14 @@ export class AshtideScene extends Phaser.Scene {
     visualTimeMs: number;
     flashEnabled: boolean;
     flashIntensity: number;
+    reducedMotion: boolean;
   } = {
     phase: 'combat',
     isTouchMode: false,
     visualTimeMs: 0,
     flashEnabled: true,
     flashIntensity: 1,
+    reducedMotion: false,
   };
   private readonly onboardingCueRenderScratch: {
     view: OnboardingViewState;
@@ -6272,6 +6275,7 @@ export class AshtideScene extends Phaser.Scene {
     isTouchMode: boolean;
     switchPulseDir: -1 | 0 | 1;
     switchPulseRatio: number;
+    reducedMotion: boolean;
   } = {
     flashEnabled: true,
     flashIntensity: 1,
@@ -6286,6 +6290,7 @@ export class AshtideScene extends Phaser.Scene {
     isTouchMode: false,
     switchPulseDir: 0,
     switchPulseRatio: 0,
+    reducedMotion: false,
   };
   private readonly showcaseHitAudioScratch = {
     isCrit: false,
@@ -6397,6 +6402,7 @@ export class AshtideScene extends Phaser.Scene {
     flashIntensity: 1,
     visualTimeMs: 0,
     fadeAlpha: 1,
+    reducedMotion: false,
   };
   private armoryPillLabel!: Phaser.GameObjects.Text;
   private armoryHeaderTitle!: Phaser.GameObjects.Text;
@@ -6744,6 +6750,7 @@ export class AshtideScene extends Phaser.Scene {
   private lastPausedBackdropKills = -1;
   private lastPausedBackdropMuted = false;
   private lastPausedBackdropFlash = -1;
+  private lastPausedBackdropRawFlash = -1;
   private lastPausedBackdropShake = -1;
   private lastPausedBackdropA11yPillsKey = -1;
   private lastPausedBackdropMetaRevision = -1;
@@ -7040,6 +7047,7 @@ export class AshtideScene extends Phaser.Scene {
     flashVisible: boolean;
     flashIntensity: number;
     timeMs: number;
+    reducedMotion: boolean;
   } = {
     delivery: 'rapid_stream',
     turretX: TURRET_X,
@@ -7064,6 +7072,7 @@ export class AshtideScene extends Phaser.Scene {
     flashVisible: true,
     flashIntensity: 1,
     timeMs: 0,
+    reducedMotion: false,
   };
   private readonly simInputScratch: {
     aimX: number;
@@ -7220,6 +7229,7 @@ export class AshtideScene extends Phaser.Scene {
     flashEnabled: boolean;
     flashIntensity: number;
     visualTimeMs: number;
+    reducedMotion: boolean;
   } = {
     x: UPGRADE_CARD_X,
     y: UPGRADE_CARD_START_Y,
@@ -7234,6 +7244,7 @@ export class AshtideScene extends Phaser.Scene {
     flashEnabled: true,
     flashIntensity: 1,
     visualTimeMs: 0,
+    reducedMotion: false,
   };
   private readonly upgradeCardHeaderMetricsScratch: MutableUpgradeCardHeaderMetrics = {
     headerH: 35,
@@ -8435,6 +8446,10 @@ export class AshtideScene extends Phaser.Scene {
         }
       }
       const backdropFlash = this.getEffectiveUiFlashIntensity();
+      const backdropRawFlash =
+        this.accessibility.flashEnabled && Number.isFinite(this.accessibility.flashIntensity)
+          ? clamp(this.accessibility.flashIntensity, 0, 1)
+          : 0;
       const backdropShake =
         this.accessibility.shakeEnabled &&
         !this.isReducedMotionActive() &&
@@ -8447,6 +8462,7 @@ export class AshtideScene extends Phaser.Scene {
         this.lastPausedBackdropPhase !== this.sim.phase ||
         this.lastPausedBackdropMuted !== this.audioMuted ||
         this.lastPausedBackdropFlash !== backdropFlash ||
+        this.lastPausedBackdropRawFlash !== backdropRawFlash ||
         this.lastPausedBackdropShake !== backdropShake ||
         this.lastPausedBackdropMetaRevision !== this.metaStoreRevision
       ) {
@@ -8456,6 +8472,7 @@ export class AshtideScene extends Phaser.Scene {
         this.lastPausedBackdropKills = -1;
         this.lastPausedBackdropMuted = this.audioMuted;
         this.lastPausedBackdropFlash = backdropFlash;
+        this.lastPausedBackdropRawFlash = backdropRawFlash;
         this.lastPausedBackdropShake = backdropShake;
         this.lastPausedBackdropA11yPillsKey = backdropA11yPillsKey;
         this.lastPausedBackdropMetaRevision = this.metaStoreRevision;
@@ -9046,6 +9063,8 @@ export class AshtideScene extends Phaser.Scene {
     const shakeSuspended = hitstopStep.frozen || this.hitstopController.isFrozen;
     this.frameHitstopFrozen = shakeSuspended;
     this.applyCameraShake(wallSafeDt, shakeSuspended || wallSafeDt <= 0);
+    const targetHpRatio =
+      this.sim.maxHp > 0 ? clamp(this.sim.hp / this.sim.maxHp, 0, 1) : 0;
     const isSteadyPostRollSettlement =
       (phaseNow === 'victory' || phaseNow === 'defeat') &&
       !holdingClimaxOutroNow &&
@@ -9054,9 +9073,17 @@ export class AshtideScene extends Phaser.Scene {
       this.breachFlashMs <= 0 &&
       this.bannerTimerMs <= 0 &&
       this.a11yToastMs <= 0 &&
-      !this.bossDeathFx.isActive();
+      !this.bossDeathFx.isActive() &&
+      (!this.damageNumberPool ||
+        (this.damageNumberPool.getActiveCount() === 0 &&
+          this.damageNumberPool.getPendingCount() === 0)) &&
+      this.defenseHpTrailRatio <= targetHpRatio + 1e-3;
     if (isSteadyPostRollSettlement) {
       const backdropFlash = this.getEffectiveUiFlashIntensity();
+      const backdropRawFlash =
+        this.accessibility.flashEnabled && Number.isFinite(this.accessibility.flashIntensity)
+          ? clamp(this.accessibility.flashIntensity, 0, 1)
+          : 0;
       const backdropShake =
         this.accessibility.shakeEnabled &&
         !this.isReducedMotionActive() &&
@@ -9071,6 +9098,7 @@ export class AshtideScene extends Phaser.Scene {
         this.lastPausedBackdropKills !== this.sim.kills ||
         this.lastPausedBackdropMuted !== this.audioMuted ||
         this.lastPausedBackdropFlash !== backdropFlash ||
+        this.lastPausedBackdropRawFlash !== backdropRawFlash ||
         this.lastPausedBackdropShake !== backdropShake
       ) {
         this.lastPausedBackdropMode = 2;
@@ -9079,6 +9107,7 @@ export class AshtideScene extends Phaser.Scene {
         this.lastPausedBackdropKills = this.sim.kills;
         this.lastPausedBackdropMuted = this.audioMuted;
         this.lastPausedBackdropFlash = backdropFlash;
+        this.lastPausedBackdropRawFlash = backdropRawFlash;
         this.lastPausedBackdropShake = backdropShake;
         this.lastPausedBackdropA11yPillsKey = backdropA11yPillsKey;
         this.renderWorld(this.currentRenderAlpha);
@@ -26464,6 +26493,7 @@ export class AshtideScene extends Phaser.Scene {
         reticleX = clamp(turret.x + aimDirX * projT, 0, WORLD_WIDTH);
       }
     }
+    const worldReducedMotion = this.isReducedMotionActive();
     if (
       previewDelivery !== undefined &&
       !this.armoryOpen &&
@@ -26501,6 +26531,7 @@ export class AshtideScene extends Phaser.Scene {
       prev.flashVisible = flashVisible;
       prev.flashIntensity = flashVisible ? this.accessibility.flashIntensity : 0;
       prev.timeMs = this.visualTimeMs;
+      prev.reducedMotion = worldReducedMotion;
       drawTurretAimPreview(g, prev as TurretAimPreviewInput);
     }
 
@@ -26713,6 +26744,7 @@ export class AshtideScene extends Phaser.Scene {
           worldFlashIntensity,
           this.visualTimeMs,
           WORLD_HIGHWAY_CLIP_BOUNDS,
+          worldReducedMotion,
         );
       }
     }
@@ -26738,7 +26770,6 @@ export class AshtideScene extends Phaser.Scene {
     }
 
     // Batch 2B ground overlays (#30 vacuum slipstream lanes & #38 live resonance anchor reticle)
-    const worldReducedMotion = this.isReducedMotionActive();
     const resEm = this.sim.expansionMods;
     let hasActiveBulkheadPoolFx = false;
     for (let i = 0; i < this.emergencyBulkheadFxPool.length; i += 1) {
@@ -27870,6 +27901,7 @@ export class AshtideScene extends Phaser.Scene {
           this.visualTimeMs,
           WORLD_PROJECTILE_CLIP_BOUNDS,
           p.delivery === 'delayed_mortar' ? WORLD_HIGHWAY_CLIP_BOUNDS : undefined,
+          worldReducedMotion,
         );
         continue;
       }
@@ -30091,6 +30123,7 @@ export class AshtideScene extends Phaser.Scene {
           viewIn.visualTimeMs = this.visualTimeMs;
           viewIn.flashEnabled = this.accessibility.flashEnabled;
           viewIn.flashIntensity = this.accessibility.flashIntensity;
+          viewIn.reducedMotion = worldReducedMotion;
           const view = this.onboardingFlow.getViewState(viewIn, this.onboardingViewScratch);
           roadHintVisibleNow = view.active && view.cueTarget === 'road_aim';
         }
@@ -30195,13 +30228,15 @@ export class AshtideScene extends Phaser.Scene {
         if (this.overheatUnlockReticleMs > 0 && this.sim.phase === 'combat' && !this.armoryOpen) {
           const progress = 1 - clamp(this.overheatUnlockReticleMs / OVERHEAT_UNLOCK_RETICLE_MS, 0, 1);
           const snapEase = 1 - (1 - progress) * (1 - progress);
-          const ringR = 18 - 7.5 * snapEase;
+          const reducedMotion = this.isReducedMotionActive();
+          const ringR = reducedMotion ? 13 : 18 - 7.5 * snapEase;
           const fade = 1 - progress * progress;
           if (fade > 0.01) {
-            const unlockColor = flashVisible
-              ? lerpColor(0x5ea3cc, 0x7dd3fc, flashIntensity)
-              : 0x5ea3cc;
-            const unlockAlpha = (flashVisible ? 0.84 + 0.14 * flashIntensity : 0.84) * fade;
+            const calmUnlock = !flashVisible || reducedMotion;
+            const unlockColor = calmUnlock
+              ? 0x5ea3cc
+              : lerpColor(0x5ea3cc, 0x7dd3fc, flashIntensity);
+            const unlockAlpha = (calmUnlock ? 0.84 : 0.84 + 0.14 * flashIntensity) * fade;
             if (fxFastPath) {
               drawPrecomputedRingFast(
                 fx,
@@ -31868,6 +31903,41 @@ export class AshtideScene extends Phaser.Scene {
       const ro = r + 1.8;
       const rb = ro + 1.6;
       const isKilnRamLod = asher.kind === 'kiln-ram';
+      const isScorchHexerLod = asher.kind === 'scorch-hexer';
+      let hexerChargeLod = 0;
+      let hexerApproachLod = 0;
+      let hexerPipY = 0;
+      let hexerPipRx = 0;
+      let hexerPipRy = 0;
+      if (isScorchHexerLod) {
+        hexerChargeLod = computeScorchHexerChargeRatio(asher, this.sim.world.defenseLineY);
+        if (hexerChargeLod <= 0.01) {
+          const rawHexerApproachLod = computeScorchHexerApproachRatio(
+            asher,
+            hexerChargeLod,
+            this.sim.world.defenseLineY,
+          );
+          if (rawHexerApproachLod > SCORCH_HEXER_APPROACH_MIN_RATIO) {
+            hexerApproachLod = rawHexerApproachLod;
+            const approachPulseLod =
+              asherFlashIntensity > 0 && !this.isReducedMotionActive()
+                ? 0.5 +
+                  0.5 *
+                    Math.sin(
+                      (Number.isFinite(this.visualTimeMs) ? this.visualTimeMs : 0) *
+                        0.001 *
+                        Math.PI *
+                        2 *
+                        SCORCH_HEXER_APPROACH_PULSE_HZ,
+                    )
+                : 0;
+            const pipScaleLod = 1 + 0.06 * approachPulseLod * asherFlashIntensity;
+            hexerPipY = cy + r * (1.28 + 0.12 * (1 - hexerApproachLod));
+            hexerPipRx = Math.max(2.0, r * (0.14 + 0.08 * hexerApproachLod)) * pipScaleLod;
+            hexerPipRy = Math.max(2.6, r * (0.19 + 0.09 * hexerApproachLod)) * pipScaleLod;
+          }
+        }
+      }
       const lodVertCount = isKilnRamLod ? 6 : isMite ? 4 : 5;
       if (isKilnRamLod) {
         // Distinct 6-vert strictly convex CW blunt square-nosed anvil wedge for #12 kiln-ram
@@ -31952,12 +32022,46 @@ export class AshtideScene extends Phaser.Scene {
           HULL_VERTS_SCRATCH[7] = cy + rb * 1.14;
           HULL_VERTS_SCRATCH[8] = cx - rb * 0.96;
           HULL_VERTS_SCRATCH[9] = cy + rb * 0.14;
-          if (asher.kind === 'flare-skitter') {
-            g.fillStyle(0x1b1f27, 0.94);
+          if (isScorchHexerLod && hexerApproachLod > 0) {
+            // [Commit 35AY / R96-P1-3] Emit #8 hull Pass-0 backing AND approach sight-pip Pass-1
+            // 0x0d1015 @ 0.84 dark contour backing STRICTLY BEFORE hull stroke & fill so the bright
+            // prow stroke sits cleanly ON TOP of the sight-pip backing (0 duplicate & 0 orphan fillStyle).
+            const hullBackStyled = fillStyledConvexPolyFast(
+              g,
+              HULL_VERTS_SCRATCH,
+              5,
+              0x0d1015,
+              0.84,
+              bodyClip,
+              false,
+            );
+            const bkRx = hexerPipRx + 1.6;
+            const bkRy = hexerPipRy + 1.6;
+            HEXER_PIP_VERTS_SCRATCH[0] = cx;
+            HEXER_PIP_VERTS_SCRATCH[1] = hexerPipY - bkRy;
+            HEXER_PIP_VERTS_SCRATCH[2] = cx + bkRx;
+            HEXER_PIP_VERTS_SCRATCH[3] = hexerPipY;
+            HEXER_PIP_VERTS_SCRATCH[4] = cx;
+            HEXER_PIP_VERTS_SCRATCH[5] = hexerPipY + bkRy;
+            HEXER_PIP_VERTS_SCRATCH[6] = cx - bkRx;
+            HEXER_PIP_VERTS_SCRATCH[7] = hexerPipY;
+            fillStyledConvexPolyFast(
+              g,
+              HEXER_PIP_VERTS_SCRATCH,
+              4,
+              0x0d1015,
+              0.84,
+              bodyClip,
+              hullBackStyled,
+            );
           } else {
-            g.fillStyle(0x0d1015, 0.84);
+            if (asher.kind === 'flare-skitter') {
+              g.fillStyle(0x1b1f27, 0.94);
+            } else {
+              g.fillStyle(0x0d1015, 0.84);
+            }
+            fillConvexPolyFan(g, HULL_VERTS_SCRATCH, 5, bodyClip);
           }
-          fillConvexPolyFan(g, HULL_VERTS_SCRATCH, 5, bodyClip);
         }
         HULL_VERTS_SCRATCH[0] = cx - ro * 0.72;
         HULL_VERTS_SCRATCH[1] = cy - ro * 0.82;
@@ -31969,8 +32073,12 @@ export class AshtideScene extends Phaser.Scene {
         HULL_VERTS_SCRATCH[7] = cy + ro * 1.14;
         HULL_VERTS_SCRATCH[8] = cx - ro * 0.96;
         HULL_VERTS_SCRATCH[9] = cy + ro * 0.14;
-        g.fillStyle(hullStroke, 1);
-        fillConvexPolyFan(g, HULL_VERTS_SCRATCH, 5, bodyClip);
+        if (isScorchHexerLod && hexerApproachLod > 0) {
+          fillStyledConvexPolyFast(g, HULL_VERTS_SCRATCH, 5, hullStroke, 1, bodyClip, false);
+        } else {
+          g.fillStyle(hullStroke, 1);
+          fillConvexPolyFan(g, HULL_VERTS_SCRATCH, 5, bodyClip);
+        }
 
         HULL_VERTS_SCRATCH[0] = cx - r * 0.72;
         HULL_VERTS_SCRATCH[1] = cy - r * 0.82;
@@ -31982,8 +32090,12 @@ export class AshtideScene extends Phaser.Scene {
         HULL_VERTS_SCRATCH[7] = cy + r * 1.14;
         HULL_VERTS_SCRATCH[8] = cx - r * 0.96;
         HULL_VERTS_SCRATCH[9] = cy + r * 0.14;
-        g.fillStyle(hullFill, 1);
-        fillConvexPolyFan(g, HULL_VERTS_SCRATCH, 5, bodyClip);
+        if (isScorchHexerLod && hexerApproachLod > 0) {
+          fillStyledConvexPolyFast(g, HULL_VERTS_SCRATCH, 5, hullFill, 1, bodyClip, false);
+        } else {
+          g.fillStyle(hullFill, 1);
+          fillConvexPolyFan(g, HULL_VERTS_SCRATCH, 5, bodyClip);
+        }
       }
 
       // Alive swarm-LOD eyes + dark dorsal spine + 6->12 species/state cues (pure fillRect/fillTriangle, zero strokePath)
@@ -31998,7 +32110,6 @@ export class AshtideScene extends Phaser.Scene {
       const lodStyle = resolveSwarmLodStyle(asher.archetype, asher.kind, lodFlags);
       const isAshWarderLod = asher.kind === 'ash-warder';
       const isSlagAegisLod = asher.kind === 'slag-aegis';
-      const isScorchHexerLod = asher.kind === 'scorch-hexer';
       const isFlareSkitterLod = asher.kind === 'flare-skitter';
       const isCinderBroodLod = asher.kind === 'cinder-brood';
       const spineW = Math.max(3, r * 0.42);
@@ -32572,20 +32683,6 @@ export class AshtideScene extends Phaser.Scene {
             }
           }
         } else if (isScorchHexerLod) {
-          const hexerChargeLod = computeScorchHexerChargeRatio(
-            asher,
-            this.sim.world.defenseLineY,
-          );
-          const rawHexerApproachLod =
-            hexerChargeLod <= 0.01
-              ? computeScorchHexerApproachRatio(
-                  asher,
-                  hexerChargeLod,
-                  this.sim.world.defenseLineY,
-                )
-              : 0;
-          const hexerApproachLod =
-            rawHexerApproachLod > SCORCH_HEXER_APPROACH_MIN_RATIO ? rawHexerApproachLod : 0;
           const sacSize = Math.max(3, r * 0.34);
           const lodAccentColor =
             asherFlashIntensity > 0
@@ -32643,51 +32740,9 @@ export class AshtideScene extends Phaser.Scene {
               bodyClip,
             );
           } else if (hexerApproachLod > 0) {
-            // [Commit 35AU] Approaching-to-brace swarm_lod parity with Commit 35AR:
-            // Strict 2-Pass (Pass-1 0x0d1015@0.84 calibration sight-pip backing strictly before Pass-2 expanded dorsal sac & foreground pip),
-            // reducedMotion/Flash-OFF 0 Hz freeze, zero strokePath, zero GC, strict bodyClip.
-            const approachPulseLod =
-              asherFlashIntensity > 0 && !this.isReducedMotionActive()
-                ? Math.sin(
-                    (Number.isFinite(this.visualTimeMs) ? this.visualTimeMs : 0) *
-                      0.001 *
-                      Math.PI *
-                      2 *
-                      SCORCH_HEXER_APPROACH_PULSE_HZ,
-                  )
-                : 0;
-            const pipScaleLod = 1 + 0.06 * approachPulseLod * asherFlashIntensity;
-            const pipY = cy + r * (1.28 + 0.12 * (1 - hexerApproachLod));
-            const pipRx = Math.max(2.0, r * (0.14 + 0.08 * hexerApproachLod)) * pipScaleLod;
-            const pipRy = Math.max(2.6, r * (0.19 + 0.09 * hexerApproachLod)) * pipScaleLod;
-            const bkRx = pipRx + 1.6;
-            const bkRy = pipRy + 1.6;
-
-            // Pass 1: flash-invariant 0x0d1015 @ 0.84 dark contour backing strictly BEFORE all Pass-2 foregrounds
-            if (
-              cx + bkRx > bodyClip.minX &&
-              cx - bkRx < bodyClip.maxX &&
-              pipY + bkRy > bodyClip.minY &&
-              pipY - bkRy < bodyClip.maxY
-            ) {
-              fillStyledQuadFast(
-                g,
-                cx,
-                pipY - bkRy,
-                cx + bkRx,
-                pipY,
-                cx,
-                pipY + bkRy,
-                cx - bkRx,
-                pipY,
-                0x0d1015,
-                0.84,
-                bodyClip,
-                false,
-              );
-            }
-
-            // Pass 2: subtly expanded dorsal sac (+16% * approach, centered on idle sac) + foreground calibration sight-pip diamond
+            // [Commit 35AU / 35AY] Approaching-to-brace swarm_lod parity:
+            // Pass-1 0x0d1015@0.84 calibration sight-pip backing was emitted during Pass-0 hull backing
+            // strictly BEFORE hull stroke & fill; Pass-2 emits expanded dorsal sac (+16% * approach) & foreground pip.
             const approachSacSize = sacSize * (1 + 0.16 * hexerApproachLod);
             const approachSacX = cx - approachSacSize * 0.5;
             const approachSacY = cy - r * 0.32 - (approachSacSize - sacSize) * 0.5;
@@ -32708,10 +32763,10 @@ export class AshtideScene extends Phaser.Scene {
               );
             }
             if (
-              cx + pipRx > bodyClip.minX &&
-              cx - pipRx < bodyClip.maxX &&
-              pipY + pipRy > bodyClip.minY &&
-              pipY - pipRy < bodyClip.maxY
+              cx + hexerPipRx > bodyClip.minX &&
+              cx - hexerPipRx < bodyClip.maxX &&
+              hexerPipY + hexerPipRy > bodyClip.minY &&
+              hexerPipY - hexerPipRy < bodyClip.maxY
             ) {
               const hexerCoreColor =
                 asherFlashIntensity > 0
@@ -32722,16 +32777,18 @@ export class AshtideScene extends Phaser.Scene {
                     )
                   : SCORCH_HEXER_STEADY_HEX;
               const hexerCoreAlpha = clamp(0.92 + 0.06 * asherFlashIntensity, 0.92, 0.98);
-              fillStyledQuadFast(
+              HEXER_PIP_VERTS_SCRATCH[0] = cx;
+              HEXER_PIP_VERTS_SCRATCH[1] = hexerPipY - hexerPipRy;
+              HEXER_PIP_VERTS_SCRATCH[2] = cx + hexerPipRx;
+              HEXER_PIP_VERTS_SCRATCH[3] = hexerPipY;
+              HEXER_PIP_VERTS_SCRATCH[4] = cx;
+              HEXER_PIP_VERTS_SCRATCH[5] = hexerPipY + hexerPipRy;
+              HEXER_PIP_VERTS_SCRATCH[6] = cx - hexerPipRx;
+              HEXER_PIP_VERTS_SCRATCH[7] = hexerPipY;
+              fillStyledConvexPolyFast(
                 g,
-                cx,
-                pipY - pipRy,
-                cx + pipRx,
-                pipY,
-                cx,
-                pipY + pipRy,
-                cx - pipRx,
-                pipY,
+                HEXER_PIP_VERTS_SCRATCH,
+                4,
                 hexerCoreColor,
                 hexerCoreAlpha,
                 bodyClip,
@@ -38436,14 +38493,12 @@ export class AshtideScene extends Phaser.Scene {
 
     // Active redline indicator: crisp steady border around 70%..90% zone (pure fillRect, zero strokeRect)
     if (redlineState.inRedlineZone) {
-      const flashVisibleNow =
-        this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
       const borderColor = hasCryoHudCue
         ? cryoBracketColor
-        : flashVisibleNow ? 0xfbbf24 : redlineState.redlineBracketColor;
+        : lerpColorMonotonic(0xd99226, 0xfbbf24, cryoFlashFi);
       const borderAlpha = hasCryoHudCue
         ? 0.78 + 0.04 * cryoFlashFi
-        : flashVisibleNow ? 0.82 : 0.78;
+        : 0.78 + 0.04 * resolveMonotonicAlphaT(0xd99226, 0xfbbf24, cryoFlashFi);
       g.fillStyle(borderColor, borderAlpha);
       g.fillRect(rlMinX - 1, heatBarY - 2, rlWidth + 2, 1.5);
       g.fillRect(rlMinX - 1, heatBarY + heatBarH + 0.5, rlWidth + 2, 1.5);
@@ -38922,6 +38977,7 @@ export class AshtideScene extends Phaser.Scene {
     viewIn.visualTimeMs = this.visualTimeMs;
     viewIn.flashEnabled = this.accessibility.flashEnabled;
     viewIn.flashIntensity = this.accessibility.flashIntensity;
+    viewIn.reducedMotion = this.isReducedMotionActive();
     const view = this.onboardingFlow.getViewState(viewIn, this.onboardingViewScratch);
     const confirmAlpha = clamp(Number.isFinite(view.confirmAlpha) ? view.confirmAlpha : 0, 0, 1);
     const showingConfirm = confirmAlpha > 0.01 && view.confirmText.length > 0;
@@ -38953,6 +39009,7 @@ export class AshtideScene extends Phaser.Scene {
     viewIn.visualTimeMs = this.visualTimeMs;
     viewIn.flashEnabled = uiFlashEnabled;
     viewIn.flashIntensity = uiFlashIntensity;
+    viewIn.reducedMotion = this.isReducedMotionActive();
     const view = this.onboardingFlow.getViewState(viewIn, this.onboardingViewScratch);
 
     const confirmAlpha = clamp(Number.isFinite(view.confirmAlpha) ? view.confirmAlpha : 0, 0, 1);
@@ -41375,6 +41432,7 @@ export class AshtideScene extends Phaser.Scene {
     viewIn.visualTimeMs = this.visualTimeMs;
     viewIn.flashEnabled = this.accessibility.flashEnabled;
     viewIn.flashIntensity = this.accessibility.flashIntensity;
+    viewIn.reducedMotion = this.isReducedMotionActive();
     const view = this.onboardingFlow.getViewState(viewIn, this.onboardingViewScratch);
     const confirmAlpha = clamp(Number.isFinite(view.confirmAlpha) ? view.confirmAlpha : 0, 0, 1);
     const showingConfirm = confirmAlpha > 0.01 && view.confirmText.length > 0;
@@ -42972,7 +43030,7 @@ export class AshtideScene extends Phaser.Scene {
           g.fillRect(bx, by + bh - 4, bw, 4);
           g.fillStyle(0x06080c, a);
           g.fillRect(bx, by + bh - 4, bw, 1);
-          const barFi = flashVisible ? flashIntensity : 0;
+          const barFi = flashVisible && !reducedMotion ? flashIntensity : 0;
           const hudStaggerAlphaT = resolveMonotonicAlphaT(0xd99226, 0xfbbf24, barFi);
           const hudStaggerColor = lerpColorMonotonic(0xd99226, 0xfbbf24, barFi);
           const hudStaggerAlpha = (0.84 + 0.14 * hudStaggerAlphaT) * a;
@@ -42994,7 +43052,7 @@ export class AshtideScene extends Phaser.Scene {
         g.fillRect(bx, by + bh - 4, bw, 4);
         g.fillStyle(0x06080c, a);
         g.fillRect(bx, by + bh - 4, bw, 1);
-        const barFi = flashVisible ? flashIntensity : 0;
+        const barFi = flashVisible && !reducedMotion ? flashIntensity : 0;
         const teleBaseColor =
           telegraphTagCode === 1
             ? 0xd97706
@@ -44027,6 +44085,7 @@ export class AshtideScene extends Phaser.Scene {
     this.lastPausedBackdropKills = -1;
     this.lastPausedBackdropMuted = false;
     this.lastPausedBackdropFlash = -1;
+    this.lastPausedBackdropRawFlash = -1;
     this.lastPausedBackdropShake = -1;
     this.lastPausedBackdropA11yPillsKey = -1;
     this.lastPausedBackdropMetaRevision = -1;
@@ -44129,6 +44188,7 @@ export class AshtideScene extends Phaser.Scene {
       const locked = this.upgradeInputLockMs > 0 ? 1 : 0;
       const uiFlashIntensity = this.getEffectiveUiFlashIntensity();
       const uiFlashEnabled = uiFlashIntensity > 0;
+      const upgradeReducedMotion = this.isReducedMotionActive();
       const flashVisible = uiFlashEnabled;
       const flashKey = uiFlashEnabled ? Math.max(1, Math.round(uiFlashIntensity * 100)) : 0;
       const isOnboardingDisabled = this.isMetaPersistenceDisabled();
@@ -44148,6 +44208,7 @@ export class AshtideScene extends Phaser.Scene {
         viewIn.visualTimeMs = this.visualTimeMs;
         viewIn.flashEnabled = uiFlashEnabled;
         viewIn.flashIntensity = uiFlashIntensity;
+        viewIn.reducedMotion = upgradeReducedMotion;
         const view = this.onboardingFlow.getViewState(viewIn, this.onboardingViewScratch);
         const confirmAlpha = clamp(
           Number.isFinite(view.confirmAlpha) ? view.confirmAlpha : 0,
@@ -44185,9 +44246,11 @@ export class AshtideScene extends Phaser.Scene {
           }
         }
       }
-      // Quantize relic breathing sheen to ~12Hz ONLY when Flash is ON; strictly 0 redraws when Flash is OFF.
+      // Quantize relic breathing sheen to ~12Hz ONLY when Flash is ON and reducedMotion is OFF; strictly 0 redraws otherwise.
       const relicSheenTick =
-        hasRelicChoice && flashVisible ? Math.floor(this.visualTimeMs / 83) : 0;
+        hasRelicChoice && flashVisible && !upgradeReducedMotion
+          ? Math.floor(this.visualTimeMs / 83)
+          : 0;
       const appliedCount = this.sim.appliedUpgrades.length;
       const lastAppliedId =
         appliedCount > 0 ? (this.sim.appliedUpgrades[appliedCount - 1] ?? '') : '';
@@ -44550,6 +44613,7 @@ export class AshtideScene extends Phaser.Scene {
 
     const flashIntensity = this.getEffectiveUiFlashIntensity();
     const flashEnabled = flashIntensity > 0;
+    const upgradeReducedMotion = this.isReducedMotionActive();
     const summaryTiers = layout.compact
       ? UPGRADE_SUMMARY_COMPACT_TIERS
       : UPGRADE_SUMMARY_STANDARD_TIERS;
@@ -44653,6 +44717,7 @@ export class AshtideScene extends Phaser.Scene {
       chrome.flashEnabled = flashEnabled;
       chrome.flashIntensity = flashIntensity;
       chrome.visualTimeMs = this.visualTimeMs;
+      chrome.reducedMotion = upgradeReducedMotion;
       drawUpgradeCardChrome(g, chrome as UpgradeCardChromeParams);
       if (typeof g.fillTriangle !== 'function') {
         // Canvas-only Graphics fallback: crisp chamfered contour bevel along flush 8px left stripe
@@ -44871,6 +44936,7 @@ export class AshtideScene extends Phaser.Scene {
       viewIn.visualTimeMs = this.visualTimeMs;
       viewIn.flashEnabled = flashEnabled;
       viewIn.flashIntensity = flashIntensity;
+      viewIn.reducedMotion = upgradeReducedMotion;
       const view = this.onboardingFlow.getViewState(viewIn, this.onboardingViewScratch);
       const confirmAlpha = clamp(Number.isFinite(view.confirmAlpha) ? view.confirmAlpha : 0, 0, 1);
       const showingConfirm = confirmAlpha > 0.01 && view.confirmText.length > 0;
@@ -45011,6 +45077,7 @@ export class AshtideScene extends Phaser.Scene {
       msIn.flashIntensity = flashIntensity;
       msIn.visualTimeMs = roll.complete ? 0 : this.settlementRollMs;
       msIn.fadeAlpha = fadeAlpha;
+      msIn.reducedMotion = this.isReducedMotionActive();
       drawSettlementMilestoneExtras(g, msIn);
     }
 
@@ -47015,6 +47082,7 @@ export class AshtideScene extends Phaser.Scene {
     this.showcaseRenderOptsScratch.switchPulseRatio = switchPulseActive
       ? clamp(this.showcaseSwitchPulseMs / SHOWCASE_SWITCH_PULSE_DURATION_MS, 0, 1) * effFlash
       : 0;
+    this.showcaseRenderOptsScratch.reducedMotion = this.isReducedMotionActive();
     if (this.sim?.phase === 'victory' || this.sim?.phase === 'defeat') {
       g.fillStyle(0x07090d, 0.88);
       g.fillRect(0, 0, WORLD_WIDTH, 66);

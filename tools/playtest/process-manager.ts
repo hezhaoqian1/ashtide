@@ -225,16 +225,23 @@ export function killProcessTree(pid: number | undefined): void {
 
 export async function waitForPortClosed(port: number, timeoutMs = 5_000): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    // Use >= 1_000ms socket timeout so transient event-loop pauses under parallel worker load
-    // never misclassify a still-listening localhost socket as closed (connect/ECONNREFUSED still <1ms).
-    const listening = await isPortListening(port, '127.0.0.1', 1_000);
-    if (!listening) {
+  while (true) {
+    const remainingMs = deadline - Date.now();
+    if (!(remainingMs > 0)) {
+      return false;
+    }
+    // [R62-2] Only treat explicit socket error (state === 'closed') as closed; keep polling on
+    // both 'listening' and 'timeout' while clamping each probe timeout to remaining budget.
+    const state = await probeTcpPortState(port, '127.0.0.1', Math.min(1_000, remainingMs));
+    if (state === 'closed') {
       return true;
     }
-    await sleep(100);
+    const sleepRemainingMs = deadline - Date.now();
+    if (!(sleepRemainingMs > 0)) {
+      return false;
+    }
+    await sleep(Math.min(100, sleepRemainingMs));
   }
-  return false;
 }
 
 function normalizeComparablePath(pathValue: string): string {
@@ -470,9 +477,10 @@ export async function ensureViteServer(
         throw createAbortError(signal);
       }
       let portClosedDuringWarmup = false;
-      if (!probe.ok && probe.status === 503) {
-        // [R60-5] Allow a bounded grace window symmetric with early-exit when a preexisting
-        // same-root sibling has just bound the port and is still warming up (HTTP 503).
+      if (!probe.ok && (probe.status === 503 || probe.status === 0)) {
+        // [R60-5][R62-3] Allow a bounded grace window symmetric with early-exit when a preexisting
+        // same-root sibling is warming up (HTTP 503) or encountered a transient/TOCTOU failure
+        // (HTTP status 0: port just closed or initial response stalled).
         const pollResult = await pollWarmingQaServer({
           port,
           baseUrl,

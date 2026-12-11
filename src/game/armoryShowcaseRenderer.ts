@@ -1,7 +1,7 @@
 import type { TurretDelivery } from '../data/types.ts';
 import {
   TURRET_VISUALS_ASPHALT_HEX, drawBurnZone, drawDeliveryProjectile, drawTurretBarrelProfile,
-  type GraphicsLike, type TurretClipBounds,
+  type DeliveryProjectileSnapshot, type GraphicsLike, type TurretClipBounds,
 } from '../render/turretVisuals.ts';
 import type { SettlementRecapHeadlineTone } from './settlementFlow.ts';
 import {
@@ -613,6 +613,30 @@ function drawShowcaseRosterStrip(
   }
 }
 
+function isRenderableShowcaseProjectile(proj: DeliveryProjectileSnapshot): boolean {
+  if (
+    !Number.isFinite(proj.x) || !Number.isFinite(proj.y) ||
+    !Number.isFinite(proj.vx) || !Number.isFinite(proj.vy) ||
+    !Number.isFinite(proj.radius) || !(proj.radius > 0) || proj.radius > 64
+  ) return false;
+  if (proj.x < LANE_LEFT || proj.x > LANE_RIGHT || proj.y < LANE_TOP || proj.y > LANE_BOTTOM) return false;
+  if (
+    (proj.targetX !== undefined && (!Number.isFinite(proj.targetX) || proj.targetX < LANE_LEFT || proj.targetX > LANE_RIGHT)) ||
+    (proj.targetY !== undefined && (!Number.isFinite(proj.targetY) || proj.targetY < LANE_TOP || proj.targetY > LANE_BOTTOM)) ||
+    (proj.blastRadius !== undefined && (!Number.isFinite(proj.blastRadius) || !(proj.blastRadius > 0) || proj.blastRadius > 160))
+  ) return false;
+  const isMortar =
+    proj.delivery === 'delayed_mortar' ||
+    (proj.delivery === undefined && proj.weaponId !== undefined && isMortarWeaponId(proj.weaponId));
+  if (isMortar) {
+    const tx = proj.targetX ?? proj.x;
+    const ty = proj.targetY ?? proj.y;
+    const reach = Math.max(12, proj.blastRadius ?? Math.max(proj.radius * 3, 52)) + 4;
+    if (tx - reach < LANE_LEFT || tx + reach > LANE_RIGHT || ty - reach < LANE_TOP || ty + reach > LANE_BOTTOM) return false;
+  }
+  return true;
+}
+
 /**
  * Renders the complete live Turret Showcase modal in strict Painter's order.
  * Strictly zero-earcut, zero-`strokePath`, zero-GC, and WCAG / flash-monotonic.
@@ -685,29 +709,29 @@ export function drawTurretShowcaseModal(
   }
   drawShowcaseDummies(g, state, effFlash);
   drawShowcaseTurretAndMuzzle(g, state, flashVisible, effFlash);
-  for (let i = 0; i < state.projectiles.length; i += 1) {
-    const proj = state.projectiles[i]!;
-    if (
-      !Number.isFinite(proj.x) || !Number.isFinite(proj.y) ||
-      !Number.isFinite(proj.vx) || !Number.isFinite(proj.vy) ||
-      !Number.isFinite(proj.radius) || !(proj.radius > 0) || proj.radius > 64
-    ) continue;
-    if (proj.x < LANE_LEFT || proj.x > LANE_RIGHT || proj.y < LANE_TOP || proj.y > LANE_BOTTOM) continue;
-    if (
-      (proj.targetX !== undefined && (!Number.isFinite(proj.targetX) || proj.targetX < LANE_LEFT || proj.targetX > LANE_RIGHT)) ||
-      (proj.targetY !== undefined && (!Number.isFinite(proj.targetY) || proj.targetY < LANE_TOP || proj.targetY > LANE_BOTTOM)) ||
-      (proj.blastRadius !== undefined && (!Number.isFinite(proj.blastRadius) || !(proj.blastRadius > 0) || proj.blastRadius > 160))
-    ) continue;
-    const isMortar =
-      proj.delivery === 'delayed_mortar' ||
-      (proj.delivery === undefined && proj.weaponId !== undefined && isMortarWeaponId(proj.weaponId));
-    if (isMortar) {
-      const tx = proj.targetX ?? proj.x;
-      const ty = proj.targetY ?? proj.y;
-      const reach = Math.max(12, proj.blastRadius ?? Math.max(proj.radius * 3, 52)) + 4;
-      if (tx - reach < LANE_LEFT || tx + reach > LANE_RIGHT || ty - reach < LANE_TOP || ty + reach > LANE_BOTTOM) continue;
+  const projCount = state.projectiles.length;
+  if (projCount === 1) {
+    const proj = state.projectiles[0]!;
+    if (isRenderableShowcaseProjectile(proj)) {
+      drawDeliveryProjectile(
+        g, proj, flashVisible, effFlash, elapsedMs, SHOWCASE_LANE_CLIP_BOUNDS, undefined, reducedMotion, 'both',
+      );
     }
-    drawDeliveryProjectile(g, proj, flashVisible, effFlash, elapsedMs, SHOWCASE_LANE_CLIP_BOUNDS, undefined, reducedMotion);
+  } else if (projCount > 1) {
+    for (let i = 0; i < projCount; i += 1) {
+      const proj = state.projectiles[i]!;
+      if (!isRenderableShowcaseProjectile(proj)) continue;
+      drawDeliveryProjectile(
+        g, proj, flashVisible, effFlash, elapsedMs, SHOWCASE_LANE_CLIP_BOUNDS, undefined, reducedMotion, 'backing',
+      );
+    }
+    for (let i = 0; i < projCount; i += 1) {
+      const proj = state.projectiles[i]!;
+      if (!isRenderableShowcaseProjectile(proj)) continue;
+      drawDeliveryProjectile(
+        g, proj, flashVisible, effFlash, elapsedMs, SHOWCASE_LANE_CLIP_BOUNDS, undefined, reducedMotion, 'foreground',
+      );
+    }
   }
 
   // 8. Impact/blast rings (12-gon triangle-strip ring) & sparks (fillRect chips)
