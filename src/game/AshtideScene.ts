@@ -7411,6 +7411,12 @@ export class AshtideScene extends Phaser.Scene {
   private arcChainFxCursor = 0;
   private barrageBoltPool: BarrageBoltFxEntry[] = [];
   private barrageBoltCursor = 0;
+  private barrageBoltScratchCap = MAX_BARRAGE_BOLT_FX;
+  private barrageBoltScratchTx = new Float64Array(MAX_BARRAGE_BOLT_FX);
+  private barrageBoltScratchTy = new Float64Array(MAX_BARRAGE_BOLT_FX);
+  private barrageBoltScratchHx = new Float64Array(MAX_BARRAGE_BOLT_FX);
+  private barrageBoltScratchHy = new Float64Array(MAX_BARRAGE_BOLT_FX);
+  private barrageBoltScratchFade = new Float64Array(MAX_BARRAGE_BOLT_FX);
   private readonly fillStyleBatchScratch = createFillStyleBatchScratch();
   private rapidProjCap = 128;
   private rapidProjTailX = new Float64Array(128);
@@ -16406,6 +16412,56 @@ export class AshtideScene extends Phaser.Scene {
     flashVisible: boolean,
     flashIntensity: number,
   ): boolean {
+    const poolLen = this.barrageBoltPool.length;
+    if (poolLen > this.barrageBoltScratchCap) {
+      let nextCap = this.barrageBoltScratchCap;
+      while (nextCap < poolLen) {
+        nextCap *= 2;
+      }
+      this.barrageBoltScratchCap = nextCap;
+      this.barrageBoltScratchTx = new Float64Array(nextCap);
+      this.barrageBoltScratchTy = new Float64Array(nextCap);
+      this.barrageBoltScratchHx = new Float64Array(nextCap);
+      this.barrageBoltScratchHy = new Float64Array(nextCap);
+      this.barrageBoltScratchFade = new Float64Array(nextCap);
+    }
+
+    let validCount = 0;
+    for (let i = 0; i < poolLen; i += 1) {
+      const b = this.barrageBoltPool[i]!;
+      if (
+        !b.active ||
+        !Number.isFinite(b.elapsedMs) ||
+        b.elapsedMs < 0 ||
+        !Number.isFinite(b.lifeMs) ||
+        !(b.lifeMs > 0) ||
+        b.elapsedMs >= b.lifeMs ||
+        !Number.isFinite(b.sx) ||
+        !Number.isFinite(b.sy) ||
+        !Number.isFinite(b.tx) ||
+        !Number.isFinite(b.ty)
+      ) {
+        continue;
+      }
+      const p = clamp(b.elapsedMs / Math.max(1, b.lifeMs), 0, 1);
+      const fade = p < 0.72 ? 1 : clamp(1 - (p - 0.72) / 0.28, 0, 1);
+      if (fade <= 0.01) {
+        continue;
+      }
+      const tailP = Math.max(0, p - 0.34);
+      const dx = b.tx - b.sx;
+      const dy = b.ty - b.sy;
+      this.barrageBoltScratchTx[validCount] = b.sx + dx * tailP;
+      this.barrageBoltScratchTy[validCount] = b.sy + dy * tailP;
+      this.barrageBoltScratchHx[validCount] = b.sx + dx * p;
+      this.barrageBoltScratchHy[validCount] = b.sy + dy * p;
+      this.barrageBoltScratchFade[validCount] = fade;
+      validCount += 1;
+    }
+    if (validCount === 0) {
+      return false;
+    }
+
     const fi =
       flashVisible && Number.isFinite(flashIntensity) && flashIntensity > 0
         ? clamp(flashIntensity, 0, 1)
@@ -16415,67 +16471,28 @@ export class AshtideScene extends Phaser.Scene {
     const boltClip = this.getBossHudClipBounds();
     const drawBrightCore = flashVisible && fi > 0.005;
     const batch = this.fillStyleBatchScratch;
-    let drew = false;
     resetFillStyleBatch(batch);
+
     // Pass 1A (batched, HUD-clipped): all dark shaft backings (0x0d1015 @ 0.78*fade)
-    for (let i = 0; i < this.barrageBoltPool.length; i += 1) {
-      const b = this.barrageBoltPool[i]!;
-      if (
-        !b.active ||
-        !Number.isFinite(b.elapsedMs) ||
-        b.elapsedMs < 0 ||
-        !Number.isFinite(b.lifeMs) ||
-        !(b.lifeMs > 0) ||
-        b.elapsedMs >= b.lifeMs ||
-        !Number.isFinite(b.sx) ||
-        !Number.isFinite(b.sy) ||
-        !Number.isFinite(b.tx) ||
-        !Number.isFinite(b.ty)
-      ) {
-        continue;
-      }
-      const p = clamp(b.elapsedMs / Math.max(1, b.lifeMs), 0, 1);
-      const tailP = Math.max(0, p - 0.34);
-      const fade = p < 0.72 ? 1 : clamp(1 - (p - 0.72) / 0.28, 0, 1);
-      if (fade <= 0.01) {
-        continue;
-      }
-      drew = true;
-      const dx = b.tx - b.sx;
-      const dy = b.ty - b.sy;
-      const hx = b.sx + dx * p;
-      const hy = b.sy + dy * p;
-      const tx = b.sx + dx * tailP;
-      const ty = b.sy + dy * tailP;
-      fillThickLineBatched(fx, tx, ty, hx, hy, 5.2, 0x0d1015, 0.78 * fade, batch, boltClip);
+    for (let i = 0; i < validCount; i += 1) {
+      fillThickLineBatched(
+        fx,
+        this.barrageBoltScratchTx[i]!,
+        this.barrageBoltScratchTy[i]!,
+        this.barrageBoltScratchHx[i]!,
+        this.barrageBoltScratchHy[i]!,
+        5.2,
+        0x0d1015,
+        0.78 * this.barrageBoltScratchFade[i]!,
+        batch,
+        boltClip,
+      );
     }
-    if (!drew) {
-      return false;
-    }
+
     // Pass 1B (batched, HUD-clipped): all dark head disk backings (0x0d1015 @ 0.82*fade)
-    for (let i = 0; i < this.barrageBoltPool.length; i += 1) {
-      const b = this.barrageBoltPool[i]!;
-      if (
-        !b.active ||
-        !Number.isFinite(b.elapsedMs) ||
-        b.elapsedMs < 0 ||
-        !Number.isFinite(b.lifeMs) ||
-        !(b.lifeMs > 0) ||
-        b.elapsedMs >= b.lifeMs ||
-        !Number.isFinite(b.sx) ||
-        !Number.isFinite(b.sy) ||
-        !Number.isFinite(b.tx) ||
-        !Number.isFinite(b.ty)
-      ) {
-        continue;
-      }
-      const p = clamp(b.elapsedMs / Math.max(1, b.lifeMs), 0, 1);
-      const fade = p < 0.72 ? 1 : clamp(1 - (p - 0.72) / 0.28, 0, 1);
-      if (fade <= 0.01) {
-        continue;
-      }
-      const hx = b.sx + (b.tx - b.sx) * p;
-      const hy = b.sy + (b.ty - b.sy) * p;
+    for (let i = 0; i < validCount; i += 1) {
+      const hx = this.barrageBoltScratchHx[i]!;
+      const hy = this.barrageBoltScratchHy[i]!;
       // Gate Pass-1 r=5.4 backing octagon on exact foreground r=4.2 octagon intersection with boltClip
       // so corner clips never emit orphan dark slivers without a visible foreground head disk.
       const boltClampedX = clamp(hx, boltClip.minX, boltClip.maxX);
@@ -16488,7 +16505,7 @@ export class AshtideScene extends Phaser.Scene {
         boltDistX * 0.9238795 + boltDistY * 0.3826834 < 4.2 * 0.9238795 - 1e-4 &&
         boltDistX * 0.3826834 + boltDistY * 0.9238795 < 4.2 * 0.9238795 - 1e-4
       ) {
-        const backDiskAlpha = 0.82 * fade;
+        const backDiskAlpha = 0.82 * this.barrageBoltScratchFade[i]!;
         const alreadyStyled =
           batch.hasStyle && batch.color === 0x0d1015 && batch.alpha === backDiskAlpha;
         if (
@@ -16501,76 +16518,30 @@ export class AshtideScene extends Phaser.Scene {
         }
       }
     }
-    // Pass 2 (batched, HUD-clipped): all luminous foreground shafts & head disks
-    for (let i = 0; i < this.barrageBoltPool.length; i += 1) {
-      const b = this.barrageBoltPool[i]!;
-      if (
-        !b.active ||
-        !Number.isFinite(b.elapsedMs) ||
-        b.elapsedMs < 0 ||
-        !Number.isFinite(b.lifeMs) ||
-        !(b.lifeMs > 0) ||
-        b.elapsedMs >= b.lifeMs ||
-        !Number.isFinite(b.sx) ||
-        !Number.isFinite(b.sy) ||
-        !Number.isFinite(b.tx) ||
-        !Number.isFinite(b.ty)
-      ) {
-        continue;
-      }
-      const p = clamp(b.elapsedMs / Math.max(1, b.lifeMs), 0, 1);
-      const tailP = Math.max(0, p - 0.34);
-      const fade = p < 0.72 ? 1 : clamp(1 - (p - 0.72) / 0.28, 0, 1);
-      if (fade <= 0.01) {
-        continue;
-      }
-      const dx = b.tx - b.sx;
-      const dy = b.ty - b.sy;
-      const hx = b.sx + dx * p;
-      const hy = b.sy + dy * p;
-      const tx = b.sx + dx * tailP;
-      const ty = b.sy + dy * tailP;
-      const alpha = boltBaseAlpha * fade;
-      fillThickLineBatched(fx, tx, ty, hx, hy, 3.0, boltColor, alpha, batch, boltClip);
-      const alreadyStyled = batch.hasStyle && batch.color === boltColor && batch.alpha === alpha;
-      if (
-        fillStyledPolyDisk(fx, hx, hy, 4.2, 8, boltColor, alpha, boltClip, alreadyStyled) &&
-        !alreadyStyled
-      ) {
-        batch.hasStyle = true;
-        batch.color = boltColor;
-        batch.alpha = alpha;
-      }
+
+    // Pass 2A (batched, HUD-clipped): all luminous foreground shafts (boltColor)
+    for (let i = 0; i < validCount; i += 1) {
+      fillThickLineBatched(
+        fx,
+        this.barrageBoltScratchTx[i]!,
+        this.barrageBoltScratchTy[i]!,
+        this.barrageBoltScratchHx[i]!,
+        this.barrageBoltScratchHy[i]!,
+        3.0,
+        boltColor,
+        boltBaseAlpha * this.barrageBoltScratchFade[i]!,
+        batch,
+        boltClip,
+      );
     }
+
+    // Pass 2B (batched, HUD-clipped): all bright cores (0xfef08a) strictly BEFORE Pass 2C head octagons
     if (drawBrightCore) {
-      for (let i = 0; i < this.barrageBoltPool.length; i += 1) {
-        const b = this.barrageBoltPool[i]!;
-        if (
-          !b.active ||
-          !Number.isFinite(b.elapsedMs) ||
-          b.elapsedMs < 0 ||
-          !Number.isFinite(b.lifeMs) ||
-          !(b.lifeMs > 0) ||
-          b.elapsedMs >= b.lifeMs ||
-          !Number.isFinite(b.sx) ||
-          !Number.isFinite(b.sy) ||
-          !Number.isFinite(b.tx) ||
-          !Number.isFinite(b.ty)
-        ) {
-          continue;
-        }
-        const p = clamp(b.elapsedMs / Math.max(1, b.lifeMs), 0, 1);
-        const tailP = Math.max(0, p - 0.34);
-        const fade = p < 0.72 ? 1 : clamp(1 - (p - 0.72) / 0.28, 0, 1);
-        if (fade <= 0.01) {
-          continue;
-        }
-        const dx = b.tx - b.sx;
-        const dy = b.ty - b.sy;
-        const hx = b.sx + dx * p;
-        const hy = b.sy + dy * p;
-        const tx = b.sx + dx * tailP;
-        const ty = b.sy + dy * tailP;
+      for (let i = 0; i < validCount; i += 1) {
+        const tx = this.barrageBoltScratchTx[i]!;
+        const ty = this.barrageBoltScratchTy[i]!;
+        const hx = this.barrageBoltScratchHx[i]!;
+        const hy = this.barrageBoltScratchHy[i]!;
         fillThickLineBatched(
           fx,
           tx + (hx - tx) * 0.35,
@@ -16579,10 +16550,34 @@ export class AshtideScene extends Phaser.Scene {
           hy,
           1.6,
           0xfef08a,
-          0.85 * fi * fade,
+          0.85 * fi * this.barrageBoltScratchFade[i]!,
           batch,
           boltClip,
         );
+      }
+    }
+
+    // Pass 2C (batched, HUD-clipped): all luminous foreground head octagons (boltColor) capping shaft + bright core
+    for (let i = 0; i < validCount; i += 1) {
+      const alpha = boltBaseAlpha * this.barrageBoltScratchFade[i]!;
+      const alreadyStyled = batch.hasStyle && batch.color === boltColor && batch.alpha === alpha;
+      if (
+        fillStyledPolyDisk(
+          fx,
+          this.barrageBoltScratchHx[i]!,
+          this.barrageBoltScratchHy[i]!,
+          4.2,
+          8,
+          boltColor,
+          alpha,
+          boltClip,
+          alreadyStyled,
+        ) &&
+        !alreadyStyled
+      ) {
+        batch.hasStyle = true;
+        batch.color = boltColor;
+        batch.alpha = alpha;
       }
     }
     return true;
@@ -16692,7 +16687,14 @@ export class AshtideScene extends Phaser.Scene {
     // Pass 1 (strict 2-Pass, zero GC): draw ALL e.bright 0x0d1015 dark backings & count active !bright throttled cues
     for (let i = 0; i < this.bossFlankCuePool.length; i += 1) {
       const e = this.bossFlankCuePool[i]!;
-      if (!e.active) {
+      if (
+        !e.active ||
+        !Number.isFinite(e.elapsedMs) ||
+        e.elapsedMs < 0 ||
+        !Number.isFinite(e.lifeMs) ||
+        !(e.lifeMs > 0) ||
+        e.elapsedMs >= e.lifeMs
+      ) {
         continue;
       }
       const p = clamp(e.elapsedMs / Math.max(1, e.lifeMs), 0, 1);
@@ -16748,7 +16750,14 @@ export class AshtideScene extends Phaser.Scene {
     // Pass 2: draw ALL bright & throttled foreground arcs, head disks & landing rings
     for (let i = 0; i < this.bossFlankCuePool.length; i += 1) {
       const e = this.bossFlankCuePool[i]!;
-      if (!e.active) {
+      if (
+        !e.active ||
+        !Number.isFinite(e.elapsedMs) ||
+        e.elapsedMs < 0 ||
+        !Number.isFinite(e.lifeMs) ||
+        !(e.lifeMs > 0) ||
+        e.elapsedMs >= e.lifeMs
+      ) {
         continue;
       }
       const p = clamp(e.elapsedMs / Math.max(1, e.lifeMs), 0, 1);
@@ -16906,7 +16915,15 @@ export class AshtideScene extends Phaser.Scene {
       const slot = this.bossInterruptRecoilTrails[i]!;
       if (
         !slot.active ||
-        slot.durationMs <= 0 ||
+        !Number.isFinite(slot.x) ||
+        !Number.isFinite(slot.radius) ||
+        !(slot.radius > 0) ||
+        !Number.isFinite(slot.fromY) ||
+        !Number.isFinite(slot.toY) ||
+        !Number.isFinite(slot.durationMs) ||
+        !(slot.durationMs > 0) ||
+        !Number.isFinite(slot.elapsedMs) ||
+        slot.elapsedMs < 0 ||
         slot.elapsedMs >= slot.durationMs ||
         slot.fromY - slot.toY < BOSS_INTERRUPT_RECOIL_MIN_PUSHBACK_PX
       ) {
@@ -25376,37 +25393,37 @@ export class AshtideScene extends Phaser.Scene {
         const entry = this.furnaceBlastFxPool[i]!;
         if (!entry.active) continue;
         entry.remainingMs -= effDtMs;
-        if (!Number.isFinite(entry.remainingMs) || !(entry.remainingMs > 0)) { entry.active = false; entry.remainingMs = 0; }
+        if (!Number.isFinite(entry.remainingMs) || !(entry.remainingMs > 0) || !Number.isFinite(entry.lifeMs) || !(entry.lifeMs > 0)) { entry.active = false; entry.remainingMs = 0; }
       }
 
       for (let i = 0; i < this.resonanceCraterFxPool.length; i += 1) {
         const entry = this.resonanceCraterFxPool[i]!;
         if (!entry.active) continue;
         entry.remainingMs -= effDtMs;
-        if (!Number.isFinite(entry.remainingMs) || !(entry.remainingMs > 0)) { entry.active = false; entry.remainingMs = 0; }
+        if (!Number.isFinite(entry.remainingMs) || !(entry.remainingMs > 0) || !Number.isFinite(entry.lifeMs) || !(entry.lifeMs > 0)) { entry.active = false; entry.remainingMs = 0; }
       }
 
       for (let i = 0; i < this.capacitorStrikeFxPool.length; i += 1) {
         const entry = this.capacitorStrikeFxPool[i]!;
         if (!entry.active) continue;
         entry.remainingMs -= effDtMs;
-        if (!Number.isFinite(entry.remainingMs) || !(entry.remainingMs > 0)) { entry.active = false; entry.remainingMs = 0; }
+        if (!Number.isFinite(entry.remainingMs) || !(entry.remainingMs > 0) || !Number.isFinite(entry.lifeMs) || !(entry.lifeMs > 0)) { entry.active = false; entry.remainingMs = 0; }
       }
 
       for (let i = 0; i < this.slagMineBlastFxPool.length; i += 1) {
         const entry = this.slagMineBlastFxPool[i]!;
         if (!entry.active) continue;
         entry.remainingMs -= effDtMs;
-        if (!Number.isFinite(entry.remainingMs) || !(entry.remainingMs > 0)) { entry.active = false; entry.remainingMs = 0; }
+        if (!Number.isFinite(entry.remainingMs) || !(entry.remainingMs > 0) || !Number.isFinite(entry.lifeMs) || !(entry.lifeMs > 0)) { entry.active = false; entry.remainingMs = 0; }
       }
 
-      for (let i = 0; i < this.terminalExecutionFxPool.length; i += 1) { const e = this.terminalExecutionFxPool[i]!; if (!e.active) continue; e.remainingMs -= effDtMs; if (!Number.isFinite(e.remainingMs) || !(e.remainingMs > 0)) { e.active = false; e.refunded = false; e.remainingMs = 0; } }
-      for (let i = 0; i < this.cinderletDetonateFxPool.length; i += 1) { const e = this.cinderletDetonateFxPool[i]!; if (!e.active) continue; e.remainingMs -= effDtMs; if (!Number.isFinite(e.remainingMs) || !(e.remainingMs > 0)) { e.active = false; e.remainingMs = 0; } }
-      for (let i = 0; i < this.trenchSpikeFxPool.length; i += 1) { const e = this.trenchSpikeFxPool[i]!; if (!e.active) continue; e.remainingMs -= effDtMs; if (!Number.isFinite(e.remainingMs) || !(e.remainingMs > 0)) { e.active = false; e.remainingMs = 0; } }
-      for (let i = 0; i < this.slagContagionFxPool.length; i += 1) { const e = this.slagContagionFxPool[i]!; if (!e.active) continue; e.remainingMs -= effDtMs; if (!Number.isFinite(e.remainingMs) || !(e.remainingMs > 0)) { e.active = false; e.targetCount = 0; e.remainingMs = 0; } }
-      for (let i = 0; i < this.shredResonanceFxPool.length; i += 1) { const e = this.shredResonanceFxPool[i]!; if (!e.active) continue; e.remainingMs -= effDtMs; if (!Number.isFinite(e.remainingMs) || !(e.remainingMs > 0)) { e.active = false; e.remainingMs = 0; } }
+      for (let i = 0; i < this.terminalExecutionFxPool.length; i += 1) { const e = this.terminalExecutionFxPool[i]!; if (!e.active) continue; e.remainingMs -= effDtMs; if (!Number.isFinite(e.remainingMs) || !(e.remainingMs > 0) || !Number.isFinite(e.lifeMs) || !(e.lifeMs > 0)) { e.active = false; e.refunded = false; e.remainingMs = 0; } }
+      for (let i = 0; i < this.cinderletDetonateFxPool.length; i += 1) { const e = this.cinderletDetonateFxPool[i]!; if (!e.active) continue; e.remainingMs -= effDtMs; if (!Number.isFinite(e.remainingMs) || !(e.remainingMs > 0) || !Number.isFinite(e.lifeMs) || !(e.lifeMs > 0)) { e.active = false; e.remainingMs = 0; } }
+      for (let i = 0; i < this.trenchSpikeFxPool.length; i += 1) { const e = this.trenchSpikeFxPool[i]!; if (!e.active) continue; e.remainingMs -= effDtMs; if (!Number.isFinite(e.remainingMs) || !(e.remainingMs > 0) || !Number.isFinite(e.lifeMs) || !(e.lifeMs > 0)) { e.active = false; e.remainingMs = 0; } }
+      for (let i = 0; i < this.slagContagionFxPool.length; i += 1) { const e = this.slagContagionFxPool[i]!; if (!e.active) continue; e.remainingMs -= effDtMs; if (!Number.isFinite(e.remainingMs) || !(e.remainingMs > 0) || !Number.isFinite(e.lifeMs) || !(e.lifeMs > 0)) { e.active = false; e.targetCount = 0; e.remainingMs = 0; } }
+      for (let i = 0; i < this.shredResonanceFxPool.length; i += 1) { const e = this.shredResonanceFxPool[i]!; if (!e.active) continue; e.remainingMs -= effDtMs; if (!Number.isFinite(e.remainingMs) || !(e.remainingMs > 0) || !Number.isFinite(e.lifeMs) || !(e.lifeMs > 0)) { e.active = false; e.remainingMs = 0; } }
       let anyBulkheadFxActive = false;
-      for (let i = 0; i < this.emergencyBulkheadFxPool.length; i += 1) { const e = this.emergencyBulkheadFxPool[i]!; if (!e.active) continue; e.remainingMs -= effDtMs; if (!Number.isFinite(e.remainingMs) || !(e.remainingMs > 0)) { e.active = false; e.remainingMs = 0; } else { anyBulkheadFxActive = true; } }
+      for (let i = 0; i < this.emergencyBulkheadFxPool.length; i += 1) { const e = this.emergencyBulkheadFxPool[i]!; if (!e.active) continue; e.remainingMs -= effDtMs; if (!Number.isFinite(e.remainingMs) || !(e.remainingMs > 0) || !Number.isFinite(e.lifeMs) || !(e.lifeMs > 0)) { e.active = false; e.remainingMs = 0; } else { anyBulkheadFxActive = true; } }
       if (this.weldDroneLeftPulseMs > 0) this.weldDroneLeftPulseMs = Math.max(0, this.weldDroneLeftPulseMs - effDtMs);
       if (this.weldDroneRightPulseMs > 0) this.weldDroneRightPulseMs = Math.max(0, this.weldDroneRightPulseMs - effDtMs);
       const b3aEm = this.sim.expansionMods;
@@ -28796,32 +28813,8 @@ export class AshtideScene extends Phaser.Scene {
         this.rapidProjCoreAlpha[idx] = coreAlpha;
       }
 
-      if (hasNonRapidProj) {
-        for (let i = 0; i < projCount; i += 1) {
-          const p = this.sim.projectiles[i]!;
-          if (p.delivery === undefined || p.delivery === 'rapid_stream') {
-            continue;
-          }
-          const pos = this.renderInterp.getProjectilePos(p, renderAlpha, this.interpPosScratch);
-          const isDeployableShot = p.isDeployableShot === true;
-          const isRedlineShot =
-            !isDeployableShot &&
-            (typeof p.inRedline === 'boolean' ? p.inRedline : this.redlineProjectileIds.has(p.id));
-          drawDeliveryProjectile(
-            fx,
-            this.fillDeliveryProjScratch(p, pos.x, pos.y, isRedlineShot),
-            flashVisible,
-            worldFlashIntensity,
-            this.visualTimeMs,
-            WORLD_PROJECTILE_CLIP_BOUNDS,
-            p.delivery === 'delayed_mortar' ? WORLD_HIGHWAY_CLIP_BOUNDS : undefined,
-            worldReducedMotion,
-            'foreground',
-          );
-        }
-        resetFillStyleBatch(batch);
-      }
-
+      // Paint batched rapid_stream foregrounds strictly BEFORE hero delivery foregrounds
+      // (so deployable/rapid pellets never occlude hero delayed_mortar / pierce_slug / returning_blade / escalating_lance).
       if (rapidCount > 0) {
         // Pass 2 (batched): all rapid_stream outer tracer sheaths strictly before Pass-3 cores
         for (let i = 0; i < rapidCount; i += 1) {
@@ -28853,6 +28846,32 @@ export class AshtideScene extends Phaser.Scene {
             WORLD_PROJECTILE_CLIP_BOUNDS,
           );
         }
+      }
+
+      if (hasNonRapidProj) {
+        for (let i = 0; i < projCount; i += 1) {
+          const p = this.sim.projectiles[i]!;
+          if (p.delivery === undefined || p.delivery === 'rapid_stream') {
+            continue;
+          }
+          const pos = this.renderInterp.getProjectilePos(p, renderAlpha, this.interpPosScratch);
+          const isDeployableShot = p.isDeployableShot === true;
+          const isRedlineShot =
+            !isDeployableShot &&
+            (typeof p.inRedline === 'boolean' ? p.inRedline : this.redlineProjectileIds.has(p.id));
+          drawDeliveryProjectile(
+            fx,
+            this.fillDeliveryProjScratch(p, pos.x, pos.y, isRedlineShot),
+            flashVisible,
+            worldFlashIntensity,
+            this.visualTimeMs,
+            WORLD_PROJECTILE_CLIP_BOUNDS,
+            p.delivery === 'delayed_mortar' ? WORLD_HIGHWAY_CLIP_BOUNDS : undefined,
+            worldReducedMotion,
+            'foreground',
+          );
+        }
+        resetFillStyleBatch(batch);
       }
     }
     }
@@ -29062,7 +29081,14 @@ export class AshtideScene extends Phaser.Scene {
       hasPriorWorldFxOverlay || typeof g.fillTriangle !== 'function' ? fx : g;
     for (let i = 0; i < this.impactRings.length; i += 1) {
       const ring = this.impactRings[i]!;
-      if (!ring.active) {
+      if (
+        !ring.active ||
+        !Number.isFinite(ring.elapsedMs) ||
+        ring.elapsedMs < 0 ||
+        !Number.isFinite(ring.lifeMs) ||
+        !(ring.lifeMs > 0) ||
+        ring.elapsedMs >= ring.lifeMs
+      ) {
         continue;
       }
       hasActiveImpactRings = true;
@@ -29092,7 +29118,14 @@ export class AshtideScene extends Phaser.Scene {
       // Pass 2: Draw foreground impact blast rings strictly above Pass 1 dark backings
       for (let i = 0; i < this.impactRings.length; i += 1) {
         const ring = this.impactRings[i]!;
-        if (!ring.active) {
+        if (
+          !ring.active ||
+          !Number.isFinite(ring.elapsedMs) ||
+          ring.elapsedMs < 0 ||
+          !Number.isFinite(ring.lifeMs) ||
+          !(ring.lifeMs > 0) ||
+          ring.elapsedMs >= ring.lifeMs
+        ) {
           continue;
         }
         const t = clamp(ring.elapsedMs / Math.max(1, ring.lifeMs), 0, 1);
@@ -29568,7 +29601,7 @@ export class AshtideScene extends Phaser.Scene {
     this.furnaceOptScratch.bounds = WORLD_HIGHWAY_CLIP_BOUNDS;
     for (let i = 0; i < this.furnaceBlastFxPool.length; i += 1) {
       const entry = this.furnaceBlastFxPool[i]!;
-      if (!entry.active) continue;
+      if (!entry.active || !Number.isFinite(entry.remainingMs) || !(entry.remainingMs > 0) || !Number.isFinite(entry.lifeMs) || !(entry.lifeMs > 0)) continue;
       const progress = clamp(1 - entry.remainingMs / Math.max(1, entry.lifeMs), 0, 1);
       if (!entry.bright) {
         const fade = 1 - progress;
@@ -29611,7 +29644,7 @@ export class AshtideScene extends Phaser.Scene {
     this.resonanceOptScratch.bounds = WORLD_HIGHWAY_CLIP_BOUNDS;
     for (let i = 0; i < this.resonanceCraterFxPool.length; i += 1) {
       const entry = this.resonanceCraterFxPool[i]!;
-      if (!entry.active) continue;
+      if (!entry.active || !Number.isFinite(entry.remainingMs) || !(entry.remainingMs > 0) || !Number.isFinite(entry.lifeMs) || !(entry.lifeMs > 0)) continue;
       const progress = clamp(1 - entry.remainingMs / Math.max(1, entry.lifeMs), 0, 1);
       if (!entry.bright) {
         const fade = 1 - progress;
@@ -29651,7 +29684,7 @@ export class AshtideScene extends Phaser.Scene {
     this.capacitorOptScratch.bounds = WORLD_HIGHWAY_CLIP_BOUNDS;
     for (let i = 0; i < this.capacitorStrikeFxPool.length; i += 1) {
       const entry = this.capacitorStrikeFxPool[i]!;
-      if (!entry.active) continue;
+      if (!entry.active || !Number.isFinite(entry.remainingMs) || !(entry.remainingMs > 0) || !Number.isFinite(entry.lifeMs) || !(entry.lifeMs > 0)) continue;
       const progress = clamp(1 - entry.remainingMs / Math.max(1, entry.lifeMs), 0, 1);
       if (!entry.bright) {
         const fade = 1 - progress;
@@ -29691,7 +29724,7 @@ export class AshtideScene extends Phaser.Scene {
 
     for (let i = 0; i < this.slagMineBlastFxPool.length; i += 1) {
       const entry = this.slagMineBlastFxPool[i]!;
-      if (!entry.active) continue;
+      if (!entry.active || !Number.isFinite(entry.remainingMs) || !(entry.remainingMs > 0) || !Number.isFinite(entry.lifeMs) || !(entry.lifeMs > 0)) continue;
       const t = clamp(1 - entry.remainingMs / Math.max(1, entry.lifeMs), 0, 1);
       const fade = 1 - t;
       if (fade <= 0.001 || !Number.isFinite(entry.radiusPx) || entry.radiusPx <= 0) continue;
@@ -29780,7 +29813,7 @@ export class AshtideScene extends Phaser.Scene {
     if (this.sim.phase === 'combat' && !this.armoryOpen) {
       const s = this.terminalExecutionOptScratch; s.bounds = WORLD_HIGHWAY_CLIP_BOUNDS;
       for (let i = 0; i < this.terminalExecutionFxPool.length; i += 1) {
-        const e = this.terminalExecutionFxPool[i]!; if (!e.active) continue;
+        const e = this.terminalExecutionFxPool[i]!; if (!e.active || !Number.isFinite(e.remainingMs) || !(e.remainingMs > 0) || !Number.isFinite(e.lifeMs) || !(e.lifeMs > 0)) continue;
         hasPriorWorldFxOverlay = true;
         const allowBright = e.bright && b3bSteadyFlash;
         s.x = e.x; s.y = e.y; s.radiusPx = e.radiusPx; s.angleRad = e.angleRad; s.refunded = e.refunded; s.seed = e.seed;
@@ -29791,7 +29824,7 @@ export class AshtideScene extends Phaser.Scene {
       }
       const d = this.cinderletMineOptScratch; d.mode = 'detonate'; d.fuseRatio = 0; d.bounds = WORLD_HIGHWAY_CLIP_BOUNDS;
       for (let i = 0; i < this.cinderletDetonateFxPool.length; i += 1) {
-        const e = this.cinderletDetonateFxPool[i]!; if (!e.active) continue;
+        const e = this.cinderletDetonateFxPool[i]!; if (!e.active || !Number.isFinite(e.remainingMs) || !(e.remainingMs > 0) || !Number.isFinite(e.lifeMs) || !(e.lifeMs > 0)) continue;
         hasPriorWorldFxOverlay = true;
         const allowBright = e.bright && b3bSteadyFlash;
         d.x = e.x; d.y = e.y; d.radiusPx = e.radiusPx; d.seed = e.seed;
@@ -29802,7 +29835,7 @@ export class AshtideScene extends Phaser.Scene {
       }
       const k = this.trenchSpikeOptScratch; k.bounds = WORLD_HIGHWAY_CLIP_BOUNDS;
       for (let i = 0; i < this.trenchSpikeFxPool.length; i += 1) {
-        const e = this.trenchSpikeFxPool[i]!; if (!e.active) continue;
+        const e = this.trenchSpikeFxPool[i]!; if (!e.active || !Number.isFinite(e.remainingMs) || !(e.remainingMs > 0) || !Number.isFinite(e.lifeMs) || !(e.lifeMs > 0)) continue;
         hasPriorWorldFxOverlay = true;
         const allowBright = e.bright && b3bSteadyFlash;
         k.x = e.x; k.y = e.y; k.radiusPx = e.radiusPx;
@@ -29814,7 +29847,7 @@ export class AshtideScene extends Phaser.Scene {
       // Batch 3B expansion transient FX pools (#45 slag contagion link burst, #46 shred resonance arc, #53 emergency bulkhead slam)
       const sc = this.slagContagionOptScratch; sc.bounds = WORLD_HIGHWAY_CLIP_BOUNDS;
       for (let i = 0; i < this.slagContagionFxPool.length; i += 1) {
-        const e = this.slagContagionFxPool[i]!; if (!e.active) continue;
+        const e = this.slagContagionFxPool[i]!; if (!e.active || !Number.isFinite(e.remainingMs) || !(e.remainingMs > 0) || !Number.isFinite(e.lifeMs) || !(e.lifeMs > 0)) continue;
         hasPriorWorldFxOverlay = true;
         const allowBright = e.bright && b3bSteadyFlash;
         sc.x = e.x; sc.y = e.y; sc.radiusPx = e.radiusPx; sc.targetCount = e.targetCount;
@@ -29826,7 +29859,7 @@ export class AshtideScene extends Phaser.Scene {
       }
       const sr = this.shredResonanceOptScratch; sr.impactRadiusPx = SHRED_RESONANCE_IMPACT_RADIUS_PX; sr.bounds = WORLD_HIGHWAY_CLIP_BOUNDS;
       for (let i = 0; i < this.shredResonanceFxPool.length; i += 1) {
-        const e = this.shredResonanceFxPool[i]!; if (!e.active) continue;
+        const e = this.shredResonanceFxPool[i]!; if (!e.active || !Number.isFinite(e.remainingMs) || !(e.remainingMs > 0) || !Number.isFinite(e.lifeMs) || !(e.lifeMs > 0)) continue;
         hasPriorWorldFxOverlay = true;
         const allowBright = e.bright && b3bSteadyFlash;
         sr.fromX = e.fromX; sr.fromY = e.fromY; sr.toX = e.toX; sr.toY = e.toY; sr.shredRatio = e.shredRatio; sr.seed = e.seed;
@@ -29840,7 +29873,7 @@ export class AshtideScene extends Phaser.Scene {
       eb.y = b3bDefenseY; eb.heightPx = EMERGENCY_BULKHEAD_HEIGHT_PX; eb.active = true;
       eb.timeSec = b3bReducedMotion ? 0 : this.visualTimeMs * 0.001; eb.bounds = WORLD_HIGHWAY_CLIP_BOUNDS;
       for (let i = 0; i < this.emergencyBulkheadFxPool.length; i += 1) {
-        const e = this.emergencyBulkheadFxPool[i]!; if (!e.active) continue;
+        const e = this.emergencyBulkheadFxPool[i]!; if (!e.active || !Number.isFinite(e.remainingMs) || !(e.remainingMs > 0) || !Number.isFinite(e.lifeMs) || !(e.lifeMs > 0)) continue;
         hasPriorWorldFxOverlay = true;
         const allowBright = e.bright && b3bSteadyFlash;
         const liveLeft = resEm?.hasEmergencyBulkhead === true && Number.isFinite(resEm.bulkheadInvulnTicksLeft) && resEm.bulkheadInvulnTicksLeft! > 0 ? resEm.bulkheadInvulnTicksLeft! : 0;
@@ -29997,6 +30030,7 @@ export class AshtideScene extends Phaser.Scene {
           !(p.size > 0) ||
           !Number.isFinite(p.alpha) ||
           !(p.alpha > 0) ||
+          !Number.isFinite(p.color) ||
           !Number.isFinite(p.elapsedMs) ||
           p.elapsedMs < 0 ||
           !Number.isFinite(p.lifeMs) ||
@@ -30254,6 +30288,14 @@ export class AshtideScene extends Phaser.Scene {
         const sx3 = p.x - hc - hs;
         const sy3 = p.y - hs + hc;
         if (
+          !Number.isFinite(sx0) ||
+          !Number.isFinite(sy0) ||
+          !Number.isFinite(sx1) ||
+          !Number.isFinite(sy1) ||
+          !Number.isFinite(sx2) ||
+          !Number.isFinite(sy2) ||
+          !Number.isFinite(sx3) ||
+          !Number.isFinite(sy3) ||
           Math.max(sx0, sx1, sx2, sx3) <= shardClip.minX ||
           Math.min(sx0, sx1, sx2, sx3) >= shardClip.maxX ||
           Math.max(sy0, sy1, sy2, sy3) <= shardClip.minY ||
@@ -43215,7 +43257,7 @@ export class AshtideScene extends Phaser.Scene {
       ext.halfWidth = visualRadius * 1.14;
       ext.topExtent = visualRadius * 1.06;
       ext.bottomExtent = visualRadius * (form === 3 ? 1.38 : 1.3);
-      if ((boss.shield ?? 0) > 0) {
+      if (Number.isFinite(boss.shield) && boss.shield! > 0) {
         ext.bottomExtent = Math.max(ext.bottomExtent, visualRadius * 1.08 + 11);
       }
     } else if (isAshencrown) {

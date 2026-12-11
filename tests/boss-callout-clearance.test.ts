@@ -251,8 +251,8 @@ describe('Breachfang front-shield silhouette clearance & resolveSwarmLodHullOutl
       const spy = vi.spyOn(s.damageNumberPool, 'setBossSilhouetteExclusion');
       s.sim.phase = 'combat';
 
-      // Form 1 Breachfang WITH active shield at r=34 (visualRadius=34):
-      // 1.30 * 34 = 44.2px < front shield outer edge 1.08 * 34 + 10.1 = 46.82px.
+      // Form 1 Breachfang WITH active shield at r=44 (visualRadius=44):
+      // 1.30 * 44 = 57.2px < front shield outer edge 1.08 * 44 + 11 = 58.52px (+1.32px expansion).
       const shieldedF1 = {
         id: 901,
         kind: 'tidebringer-breachfang',
@@ -264,7 +264,7 @@ describe('Breachfang front-shield silhouette clearance & resolveSwarmLodHullOutl
         y: 360,
         vx: 0,
         vy: 0,
-        radius: 34,
+        radius: 44,
         hp: 800,
         maxHp: 1000,
         shield: 180,
@@ -274,16 +274,20 @@ describe('Breachfang front-shield silhouette clearance & resolveSwarmLodHullOutl
       s.syncDamageNumberBossSilhouette(1, shieldedF1);
 
       expect(spy).toHaveBeenCalledTimes(1);
-      const visR = computeBossVisualRadius(34);
+      const visR = computeBossVisualRadius(44);
       const extF1Shield = spy.mock.calls[0]![3]!;
-      expect(extF1Shield.bottomExtent).toBeGreaterThanOrEqual(visR * 1.08 + 11 - 1e-6);
+      expect(visR).toBe(44);
+      expect(extF1Shield.bottomExtent).toBeCloseTo(visR * 1.08 + 11, 6);
+      expect(extF1Shield.bottomExtent).toBeGreaterThan(visR * 1.3);
 
-      // Form 1 Breachfang WITHOUT shield stays at main's canonical 1.30 * visualRadius
-      spy.mockClear();
-      const unshieldedF1 = { ...shieldedF1, shield: 0 } as unknown as Asher;
-      s.syncDamageNumberBossSilhouette(1, unshieldedF1);
-      expect(spy).toHaveBeenCalledTimes(1);
-      expect(spy.mock.calls[0]![3]!.bottomExtent).toBeCloseTo(visR * 1.3, 6);
+      // Form 1 Breachfang WITHOUT shield (or non-finite +Infinity / NaN shield) stays at main's canonical 1.30 * visualRadius
+      for (const badShield of [0, Number.POSITIVE_INFINITY, Number.NaN]) {
+        spy.mockClear();
+        const unshieldedF1 = { ...shieldedF1, shield: badShield } as unknown as Asher;
+        s.syncDamageNumberBossSilhouette(1, unshieldedF1);
+        expect(spy).toHaveBeenCalledTimes(1);
+        expect(spy.mock.calls[0]![3]!.bottomExtent).toBeCloseTo(visR * 1.3, 6);
+      }
 
       // Form 3 Breachfang keeps full 1.38 * visualRadius jaw/fang clearance
       spy.mockClear();

@@ -3141,7 +3141,12 @@ export function drawTurretMuzzleFlash(
     !Number.isFinite(mx + maxReach) ||
     !Number.isFinite(mx - maxReach) ||
     !Number.isFinite(my + maxReach) ||
-    !Number.isFinite(my - maxReach)
+    !Number.isFinite(my - maxReach) ||
+    (useClip &&
+      (mx + maxReach <= cMinX ||
+        mx - maxReach >= cMaxX ||
+        my + maxReach <= cMinY ||
+        my - maxReach >= cMaxY))
   ) {
     return;
   }

@@ -5773,12 +5773,13 @@ export function drawFuelAirDetonation(
     }
   } else {
     let streakSegs = 0;
+    const fgStreakMaxR = Math.max(streakInnerR, outerR - (isBright ? (streakW + 2.0) * 0.5 : streakW * 0.5));
     for (let i = 0; i < streakCount; i += 1) {
       const jitter = safeSeed !== 0 ? deterministicSignedUnit(safeSeed, i * 17 + 11) * 0.08 : 0;
       const a = phase + i * streakStep + jitter;
       const ca = Math.cos(a);
       const sa = Math.sin(a);
-      const streakOuterR = outerR * ((i & 1) === 0 ? 0.98 : 0.90);
+      const streakOuterR = Math.min(outerR * ((i & 1) === 0 ? 0.98 : 0.90), fgStreakMaxR);
       streakSegs = appendClippedSeg(
         BATCH2A_SEG_SCRATCH,
         streakSegs,

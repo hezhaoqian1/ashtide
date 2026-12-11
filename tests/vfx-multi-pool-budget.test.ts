@@ -1268,6 +1268,8 @@ describe('P0-2 Unified Multi-Pool Transient VFX Congestion & Density Budget', ()
       };
 
       // 1. drawFuelAirDetonation exercises drawArcOutlineFast(..., innerAligned=true) at high progress (outerR -> radiusPx)
+      // Including small radiusPx=24 ([Audit P2-5]) where Canvas2D foreground & backing streaks must both stay <= radiusPx & backing >= fg
+      for (const testRadius of [48, 24] as const) {
       for (const clip of [undefined, bounds] as const) {
         for (const progress of [0.85, 0.95]) {
           const gl = new WebGLRecordingGraphics();
@@ -1279,12 +1281,12 @@ describe('P0-2 Unified Multi-Pool Transient VFX Congestion & Density Budget', ()
             clipBounds: clip,
             strokeWidthScale: 1,
           };
-          drawFuelAirDetonation(gl, cx, cy, radiusPx, progress, opts);
-          drawFuelAirDetonation(c2d, cx, cy, radiusPx, progress, opts);
+          drawFuelAirDetonation(gl, cx, cy, testRadius, progress, opts);
+          drawFuelAirDetonation(c2d, cx, cy, testRadius, progress, opts);
 
-          expect(gl.triangles.length, `F4 WebGL fuelAir progress=${progress} emits tris`).toBeGreaterThan(0);
+          expect(gl.triangles.length, `F4 WebGL fuelAir r=${testRadius} progress=${progress} emits tris`).toBeGreaterThan(0);
           const strokeOps = c2d.ops.filter((op) => op.kind === 'strokePath');
-          expect(strokeOps.length, `F4 Canvas2D fuelAir progress=${progress} clip=${Boolean(clip)} emits strokePath`).toBeGreaterThan(0);
+          expect(strokeOps.length, `F4 Canvas2D fuelAir r=${testRadius} progress=${progress} clip=${Boolean(clip)} emits strokePath`).toBeGreaterThan(0);
 
           for (const t of gl.triangles) {
             for (const [vx, vy] of [
@@ -1292,7 +1294,7 @@ describe('P0-2 Unified Multi-Pool Transient VFX Congestion & Density Budget', ()
               [t.x1, t.y1],
               [t.x2, t.y2],
             ] as const) {
-              expect(Math.hypot(vx - cx, vy - cy)).toBeLessThanOrEqual(radiusPx + 1e-3);
+              expect(Math.hypot(vx - cx, vy - cy)).toBeLessThanOrEqual(testRadius + 1e-3);
             }
           }
 
@@ -1303,10 +1305,22 @@ describe('P0-2 Unified Multi-Pool Transient VFX Congestion & Density Budget', ()
             );
             expect(
               maxRadial,
-              `F4 Canvas2D fuelAir progress=${progress} clip=${Boolean(clip)} lw=${op.lineWidth}: outer radial ink ${maxRadial.toFixed(2)}px must stay <= radiusPx=${radiusPx}px`,
-            ).toBeLessThanOrEqual(radiusPx + 1e-3);
+              `F4 Canvas2D fuelAir r=${testRadius} progress=${progress} clip=${Boolean(clip)} lw=${op.lineWidth}: outer radial ink ${maxRadial.toFixed(2)}px must stay <= radiusPx=${testRadius}px`,
+            ).toBeLessThanOrEqual(testRadius + 1e-3);
+          }
+
+          // [Audit P2-5] On Canvas2D, dark streak backing endpoint must reach >= foreground streak endpoint (zero unbacked bright tips)
+          const streakOps = strokeOps.filter((op) => (op.points?.length ?? 0) === 12);
+          if (streakOps.length >= 2) {
+            const backStreakMaxR = Math.max(...(streakOps[0]!.points ?? []).map(([px, py]) => Math.hypot(px - cx, py - cy)));
+            const fgStreakMaxR = Math.max(...(streakOps[streakOps.length - 1]!.points ?? []).map(([px, py]) => Math.hypot(px - cx, py - cy)));
+            expect(
+              backStreakMaxR,
+              `P2-5 Canvas2D fuelAir r=${testRadius} progress=${progress}: dark backing streak radius (${backStreakMaxR.toFixed(2)}) must cover foreground streak (${fgStreakMaxR.toFixed(2)})`,
+            ).toBeGreaterThanOrEqual(fgStreakMaxR - 1e-3);
           }
         }
+      }
       }
 
       // 2. drawResonanceCraterFx (mode='anchor' -> outerR === radiusPx) exercises drawRingOutlineFromTableFast(..., innerAligned=true)
@@ -1439,6 +1453,71 @@ describe('P0-2 Unified Multi-Pool Transient VFX Congestion & Density Budget', ()
         expect(band.active, 'Audit #1 P0: blastBands (-100, 0) expires immediately').toBe(false);
         expect(bolt.active, 'Audit #1 P0: barrageBoltPool (-100, 0) expires immediately').toBe(false);
         expect(sweep.active, 'Audit #1 P0: chainSweeps (-100, 0) expires immediately').toBe(false);
+
+        // 3. [Audit P1-1] All remaining 13 FX pools (impactRings, 10 Batch 2B/3A/3B pools, bossFlankCuePool, bossInterruptRecoilTrails):
+        // pre-update() renderWorld MUST emit 0 ghost draws & 0 NaN, and update(16, 16) MUST expire invalid lifeMs/durationMs immediately!
+        const ext24 = s as unknown as {
+          impactRings: Array<{ active: boolean; x: number; y: number; startRadius: number; endRadius: number; color: number; alpha: number; bright: boolean; elapsedMs: number; lifeMs: number }>;
+          bossFlankCuePool: Array<{ active: boolean; sx: number; sy: number; cx: number; cy: number; tx: number; ty: number; targetRadius: number; bright: boolean; elapsedMs: number; lifeMs: number }>;
+          bossInterruptRecoilTrails: Array<{ active: boolean; x: number; fromY: number; toY: number; radius: number; accentHex: number; elapsedMs: number; durationMs: number }>;
+          furnaceBlastFxPool: Array<{ active: boolean; x: number; y: number; radiusPx: number; stacks: number; bright: boolean; seed: number; remainingMs: number; lifeMs: number }>;
+          resonanceCraterFxPool: Array<{ active: boolean; x: number; y: number; radiusPx: number; bright: boolean; seed: number; remainingMs: number; lifeMs: number }>;
+          capacitorStrikeFxPool: Array<{ active: boolean; x: number; y: number; groundRadiusPx: number; bright: boolean; seed: number; remainingMs: number; lifeMs: number }>;
+          slagMineBlastFxPool: Array<{ active: boolean; x: number; y: number; radiusPx: number; empowered: boolean; bright: boolean; seed: number; remainingMs: number; lifeMs: number }>;
+          terminalExecutionFxPool: Array<{ active: boolean; x: number; y: number; radiusPx: number; angleRad: number; refunded: boolean; bright: boolean; seed: number; remainingMs: number; lifeMs: number }>;
+          cinderletDetonateFxPool: Array<{ active: boolean; x: number; y: number; radiusPx: number; bright: boolean; seed: number; remainingMs: number; lifeMs: number }>;
+          trenchSpikeFxPool: Array<{ active: boolean; x: number; y: number; radiusPx: number; bright: boolean; seed: number; remainingMs: number; lifeMs: number }>;
+          slagContagionFxPool: Array<{ active: boolean; x: number; y: number; radiusPx: number; targetCount: number; t0x: number; t0y: number; t1x: number; t1y: number; t2x: number; t2y: number; bright: boolean; seed: number; remainingMs: number; lifeMs: number }>;
+          shredResonanceFxPool: Array<{ active: boolean; fromX: number; fromY: number; toX: number; toY: number; shredRatio: number; bright: boolean; seed: number; remainingMs: number; lifeMs: number }>;
+          emergencyBulkheadFxPool: Array<{ active: boolean; invulnTicks: number; bright: boolean; remainingMs: number; lifeMs: number }>;
+        };
+        const ir = ext24.impactRings[0]!;
+        ir.active = true; ir.x = 270; ir.y = 400; ir.startRadius = 12; ir.endRadius = 40; ir.color = 0xfbbf24; ir.alpha = 0.9; ir.bright = true; ir.elapsedMs = 0; ir.lifeMs = 0;
+        const fc = ext24.bossFlankCuePool[0]!;
+        fc.active = true; fc.sx = 200; fc.sy = 260; fc.cx = 240; fc.cy = 300; fc.tx = 320; fc.ty = 360; fc.targetRadius = 16; fc.bright = true; fc.elapsedMs = 0; fc.lifeMs = Number.POSITIVE_INFINITY;
+        const rt = ext24.bossInterruptRecoilTrails[0]!;
+        rt.active = true; rt.x = 270; rt.fromY = 500; rt.toY = 420; rt.radius = 40; rt.accentHex = 0x7dd3fc; rt.elapsedMs = Number.NaN; rt.durationMs = 220;
+        const fn = ext24.furnaceBlastFxPool[0]!;
+        fn.active = true; fn.x = 270; fn.y = 400; fn.radiusPx = 48; fn.stacks = 2; fn.bright = true; fn.seed = 1; fn.remainingMs = 100; fn.lifeMs = 0;
+        const rc = ext24.resonanceCraterFxPool[0]!;
+        rc.active = true; rc.x = 270; rc.y = 400; rc.radiusPx = 48; rc.bright = true; rc.seed = 1; rc.remainingMs = 100; rc.lifeMs = Number.NaN;
+        const cs = ext24.capacitorStrikeFxPool[0]!;
+        cs.active = true; cs.x = 270; cs.y = 400; cs.groundRadiusPx = 42; cs.bright = true; cs.seed = 1; cs.remainingMs = 100; cs.lifeMs = Number.POSITIVE_INFINITY;
+        const sm = ext24.slagMineBlastFxPool[0]!;
+        sm.active = true; sm.x = 270; sm.y = 400; sm.radiusPx = 44; sm.empowered = true; sm.bright = true; sm.seed = 1; sm.remainingMs = 100; sm.lifeMs = 0;
+        const te = ext24.terminalExecutionFxPool[0]!;
+        te.active = true; te.x = 270; te.y = 400; te.radiusPx = 36; te.angleRad = 0; te.refunded = false; te.bright = true; te.seed = 1; te.remainingMs = 100; te.lifeMs = 0;
+        const cd = ext24.cinderletDetonateFxPool[0]!;
+        cd.active = true; cd.x = 270; cd.y = 400; cd.radiusPx = 36; cd.bright = true; cd.seed = 1; cd.remainingMs = 100; cd.lifeMs = Number.NaN;
+        const ts = ext24.trenchSpikeFxPool[0]!;
+        ts.active = true; ts.x = 270; ts.y = 400; ts.radiusPx = 36; ts.bright = true; ts.seed = 1; ts.remainingMs = 100; ts.lifeMs = Number.POSITIVE_INFINITY;
+        const sc = ext24.slagContagionFxPool[0]!;
+        sc.active = true; sc.x = 270; sc.y = 400; sc.radiusPx = 36; sc.targetCount = 1; sc.t0x = 290; sc.t0y = 420; sc.t1x = 0; sc.t1y = 0; sc.t2x = 0; sc.t2y = 0; sc.bright = true; sc.seed = 1; sc.remainingMs = 100; sc.lifeMs = 0;
+        const sr = ext24.shredResonanceFxPool[0]!;
+        sr.active = true; sr.fromX = 240; sr.fromY = 400; sr.toX = 300; sr.toY = 400; sr.shredRatio = 0.5; sr.bright = true; sr.seed = 1; sr.remainingMs = 100; sr.lifeMs = 0;
+        const eb = ext24.emergencyBulkheadFxPool[0]!;
+        eb.active = true; eb.invulnTicks = 30; eb.bright = true; eb.remainingMs = 100; eb.lifeMs = Number.POSITIVE_INFINITY;
+
+        glFx.clear();
+        s.renderWorld(1);
+        expect(glFx.nanCount, 'P1-1: all 13 remaining pools emit 0 NaN pre-update()').toBe(0);
+        expect(glFx.fillStyleCount - baseFillCalls, 'P1-1: all 13 invalid pools emit 0 extra fillStyle pre-update()').toBe(0);
+        expect(glFx.triangles.length - baseTris, 'P1-1: all 13 invalid pools emit 0 ghost triangles pre-update()').toBe(0);
+
+        s.update(16, 16);
+        expect(ir.active, 'P1-1: impactRings lifeMs=0 expires').toBe(false);
+        expect(fc.active, 'P1-1: bossFlankCuePool lifeMs=+Inf expires').toBe(false);
+        expect(rt.active, 'P1-1: bossInterruptRecoilTrails elapsedMs=NaN expires').toBe(false);
+        expect(fn.active, 'P1-1: furnaceBlastFxPool lifeMs=0 expires').toBe(false);
+        expect(rc.active, 'P1-1: resonanceCraterFxPool lifeMs=NaN expires').toBe(false);
+        expect(cs.active, 'P1-1: capacitorStrikeFxPool lifeMs=+Inf expires').toBe(false);
+        expect(sm.active, 'P1-1: slagMineBlastFxPool lifeMs=0 expires').toBe(false);
+        expect(te.active, 'P1-1: terminalExecutionFxPool lifeMs=0 expires').toBe(false);
+        expect(cd.active, 'P1-1: cinderletDetonateFxPool lifeMs=NaN expires').toBe(false);
+        expect(ts.active, 'P1-1: trenchSpikeFxPool lifeMs=+Inf expires').toBe(false);
+        expect(sc.active, 'P1-1: slagContagionFxPool lifeMs=0 expires').toBe(false);
+        expect(sr.active, 'P1-1: shredResonanceFxPool lifeMs=0 expires').toBe(false);
+        expect(eb.active, 'P1-1: emergencyBulkheadFxPool lifeMs=+Inf expires').toBe(false);
       } finally {
         s.events.emit('shutdown');
       }
