@@ -1393,6 +1393,33 @@ describe('M5.4-A Zero-GC Audible Mix Preview Cue (playMixPreviewCue)', () => {
       engClosed.setSpatialPanEnabled(false);
       expect(closedPanner.pan.ops.length).toBe(opsBeforeClosed);
       engClosed.dispose();
+
+      // (d) [R5.10 Audit P2-5] setMusicVolume(0.2) while async unlock() is in flight updates latched pendingPreviewLevel from stale 0.8 to 0.2
+      let resolveVolSync!: () => void;
+      const ctxVol = new PreviewMockAudioContext(48000);
+      ctxVol.state = 'suspended';
+      ctxVol.resume = () =>
+        new Promise<void>((res) => {
+          resolveVolSync = () => {
+            ctxVol.state = 'running';
+            res();
+          };
+        });
+      const engVol = new ProceduralSoundEngine({ contextFactory: () => ctxVol });
+      engVol.unlock();
+      expect(engVol.playMixPreviewCue('music', 0.8)).toBe(false);
+      // Cross-tab storage sync updates music volume to 0.2 before resume() resolves
+      engVol.setMusicVolume(0.2);
+      const gainsBeforeFlush = ctxVol.gains.length;
+      resolveVolSync();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(ctxVol.oscs.length).toBe(2);
+      const flushedPeak = Math.max(
+        ...ctxVol.gains[gainsBeforeFlush]!.gain.ops.map((op) => op.value),
+      );
+      expect(flushedPeak).toBeCloseTo(0.076 * (0.25 + 0.75 * 0.2), 4);
+      engVol.dispose();
     }
   });
 

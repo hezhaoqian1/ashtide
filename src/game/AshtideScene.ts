@@ -1,6 +1,7 @@
 import Phaser from 'phaser';
 import {
   AUDIO_PREFS_STORAGE_KEY,
+  BUNKER_CRITICAL_HP_THRESHOLD,
   DEFAULT_AUDIO_PREFERENCES,
   DEFAULT_MUSIC_VOLUME,
   ProceduralSoundEngine,
@@ -636,6 +637,7 @@ interface MutableMusicStateScratch {
   activeBossHpRatio: number;
   combatIntensity: number;
   turretOverheated: boolean;
+  turretInRedline: boolean;
   climaxOutroAct: ClimaxOutroAct;
   tabHidden: boolean;
 }
@@ -3177,6 +3179,7 @@ export class AshtideScene extends Phaser.Scene {
     activeBossHpRatio: 1,
     combatIntensity: 0,
     turretOverheated: false,
+    turretInRedline: false,
     climaxOutroAct: 'idle',
     tabHidden: false,
   };
@@ -5229,6 +5232,7 @@ export class AshtideScene extends Phaser.Scene {
     scratch.activeBossHpRatio = activeBossHpRatio;
     scratch.combatIntensity = combatIntensity;
     scratch.turretOverheated = sim.turret.overheated;
+    scratch.turretInRedline = Boolean(sim.turret.inRedlineZone && !sim.turret.overheated);
     scratch.climaxOutroAct = climaxOutroAct;
     scratch.tabHidden = tabHidden || this.windowBlurred;
 
@@ -11565,6 +11569,7 @@ export class AshtideScene extends Phaser.Scene {
     let runEndOutcome: RunEndAudioOutcome | null = null;
     let hasBossPhaseChangeInBatch = false;
     let triggeredBossDeathThisTick = false;
+    let tookHullDamageThisTick = false;
     const activeRuleOverride = getActiveTidebringerRuleOverride(this.sim);
     const activeRuleOverrideKind = activeRuleOverride?.kind;
     let sparkBurstsThisTick = 0;
@@ -13097,6 +13102,7 @@ export class AshtideScene extends Phaser.Scene {
           // and keep ranged spitter/barrage shots & overheat self-burn at a lighter flash peak (<= 0.45) than full physical breaches.
           // Only trigger full/light red breach flash & HP trail hold when hull damage was actually dealt.
           if (dealtHullDamage) {
+            tookHullDamageThisTick = true;
             if (this.breachFlashCooldownMs <= 0) {
               if (isSelfBurn || (isRangedAttacker && !isBossMelee)) {
                 this.breachFlashMs = 190;
@@ -14043,6 +14049,19 @@ export class AshtideScene extends Phaser.Scene {
     if (runEndOutcome !== null && !this.runEndAudioPlayed) {
       this.runEndAudioPlayed = true;
       this.soundEngine.playRunEnd(runEndOutcome);
+    } else if (
+      tookHullDamageThisTick &&
+      !hasRunEnd &&
+      !this.armoryOpen &&
+      !this.turretShowcase.isOpen() &&
+      this.sim.phase === 'combat' &&
+      this.sim.hp > 0 &&
+      this.sim.maxHp > 0
+    ) {
+      const hpRatio = this.sim.hp / this.sim.maxHp;
+      if (hpRatio > 0 && hpRatio <= BUNKER_CRITICAL_HP_THRESHOLD) {
+        this.soundEngine.playBunkerCriticalAlert?.(hpRatio);
+      }
     }
     this.clearPreStepProjectiles(false);
     if (this.freshHpTrailIdsScratch.size > 0) {

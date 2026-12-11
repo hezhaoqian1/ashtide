@@ -339,6 +339,9 @@ export const CARD_HOVER_THROTTLE_MS = 45;
 export const ARMORY_ACTION_THROTTLE_MS = 55;
 export const RUN_END_THROTTLE_MS = 220;
 export const MIX_PREVIEW_THROTTLE_MS = 80;
+export const BUNKER_CRITICAL_ALERT_THROTTLE_MS = 1400;
+export const BUNKER_CRITICAL_HP_THRESHOLD = 0.3;
+export const BUNKER_LAST_STAND_HP_THRESHOLD = 0.15;
 const MIX_PREVIEW_SPATIAL_PAN = 0.55;
 const THROTTLE_TIER_PITCH_HZ: readonly [number, number, number, number] = [380, 510, 660, 840];
 
@@ -913,6 +916,7 @@ export class ProceduralSoundEngine {
   private pendingPreviewKind: MixPreviewCueKind | null = null;
   private pendingPreviewLevel = 1;
   private pendingPreviewToken = 0;
+  private lastBunkerAlertTier: 0 | 1 | 2 = 0;
   private disposed = false;
   private playedCount = 0;
   private throttledCount = 0;
@@ -1368,6 +1372,8 @@ export class ProceduralSoundEngine {
       if (this.pendingPreviewKind === 'music') {
         this.clearPendingMixPreviewCue();
       }
+    } else if (this.pendingPreviewKind === 'music') {
+      this.pendingPreviewLevel = this.musicVolume;
     }
     if (this.musicEngine !== null) {
       this.musicEngine.setVolume(this.musicVolume);
@@ -5060,6 +5066,64 @@ export class ProceduralSoundEngine {
     return this.renderVoice(this.tonesViews[2], this.noisesViews[0], slot);
   }
 
+  playBunkerCriticalAlert(hpRatio = 0.25): boolean {
+    this.nextVoicePan = 0;
+    if (
+      typeof hpRatio !== 'number' ||
+      !Number.isFinite(hpRatio) ||
+      hpRatio <= 0 ||
+      hpRatio > BUNKER_CRITICAL_HP_THRESHOLD
+    ) {
+      return false;
+    }
+
+    if (!this.canSynthesize()) {
+      return false;
+    }
+
+    const tier: 1 | 2 = hpRatio <= BUNKER_LAST_STAND_HP_THRESHOLD ? 2 : 1;
+    const nowMs = this.getSafeCurrentTime() * 1000;
+    const prevMs = this.lastPlayedMs.get('bunker:critical_alert');
+    const isEscalation =
+      tier === 2 &&
+      this.lastBunkerAlertTier === 1 &&
+      prevMs !== undefined &&
+      nowMs >= prevMs &&
+      nowMs - prevMs < BUNKER_CRITICAL_ALERT_THROTTLE_MS;
+    const effectiveThrottleMs = isEscalation ? 0 : BUNKER_CRITICAL_ALERT_THROTTLE_MS;
+    const slot = this.prepareVoiceSlot(
+      'bunker:critical_alert',
+      effectiveThrottleMs,
+      3,
+      true,
+    );
+    if (!slot) {
+      return false;
+    }
+
+    let played: boolean;
+    if (tier === 2) {
+      // Crimson Last-Stand: tight sub thump + urgent rising double klaxon pulse
+      this.setScratchTone(0, 'sine', 92, 44, 0.13, 0.002, 0.115, 0);
+      this.setScratchTone(1, 'triangle', 370, 349.23, 0.095, 0.003, 0.082, 0.008);
+      this.setScratchToneFilter(1, 'lowpass', 1180, 640, 1.4);
+      this.setScratchTone(2, 'triangle', 440, 370, 0.11, 0.003, 0.088, 0.125);
+      this.setScratchToneFilter(2, 'lowpass', 1320, 700, 1.5);
+      played = this.renderVoice(this.tonesViews[3], this.noisesViews[0], slot);
+    } else {
+      // Amber Critical: warm sub pulse + filtered warning tone
+      this.setScratchTone(0, 'sine', 84, 42, 0.15, 0.003, 0.095, 0);
+      this.setScratchTone(1, 'triangle', 330, 293.66, 0.13, 0.004, 0.068, 0.012);
+      this.setScratchToneFilter(1, 'lowpass', 920, 520, 1.2);
+      played = this.renderVoice(this.tonesViews[2], this.noisesViews[0], slot);
+    }
+    if (played) {
+      this.lastPlayedMs.set('bunker:critical_alert', slot.nowMs);
+      this.lastBunkerAlertTier = tier;
+    }
+    return played;
+  }
+
   playThrottleChange(tier: number, prevTier?: number): boolean {
     this.nextVoicePan = 0;
     if (!this.canSynthesize()) {
@@ -6251,6 +6315,7 @@ export class ProceduralSoundEngine {
     this.isUnlocked = false;
     this.unlockAttemptToken += 1;
     this.resumeInFlightToken = 0;
+    this.lastBunkerAlertTier = 0;
     this.clearPendingMixPreviewCue();
 
     for (let i = this.activeVoiceHandles.length - 1; i >= 0; i -= 1) {
@@ -6652,6 +6717,7 @@ export class ProceduralSoundEngine {
   private syncAudioClock(nowSec: number, reanchorMasterGain = true): void {
     if (nowSec < this.lastObservedTimeSec) {
       this.lastPlayedMs.clear();
+      this.lastBunkerAlertTier = 0;
       this.musicHeavyDuckUntilSec = 0;
       this.musicHeavyDuckRawUntilSec = 0;
       this.lastMasterRampStartTime = nowSec;

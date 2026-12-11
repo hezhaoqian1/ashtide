@@ -1802,6 +1802,80 @@ describe('M3.3 Adaptive Music Integration & R2 Polish', () => {
       scene.events.emit('shutdown');
     });
 
+    it('[M5.6-B] threads zero-GC turretInRedline from AshtideScene.syncAdaptiveMusic() into ProceduralMusicEngine (lifted cutoff + shimmers; overheat overrides)', () => {
+      const { scene, s, audioCtx, soundEngine } = createLiveSceneHarness();
+
+      let lastInput: MusicStateInput | null = null;
+      const observedRefs: MusicStateInput[] = [];
+      const origUpdate = soundEngine.updateMusic.bind(soundEngine);
+      vi.spyOn(soundEngine, 'updateMusic').mockImplementation((state, nowSec) => {
+        observedRefs.push(state);
+        lastInput = { ...state };
+        origUpdate(state, nowSec);
+      });
+
+      s.sim.phase = 'combat';
+      s.sim.tide = 8;
+      s.sim.hp = s.sim.maxHp;
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.5;
+      s.sim.turret.overheated = false;
+      s.sim.turret.inRedlineZone = false;
+      s.sim.ashers = [makeNormalAsher(1, 300), makeNormalAsher(2, 340)];
+
+      // 1. Baseline non-redline combat (50% heat < 70% redline threshold)
+      audioCtx.currentTime = 1.0;
+      scene.update(0, 16);
+      expect(lastInput!.turretInRedline).toBe(false);
+      const musicFilter = audioCtx.filters[0]!;
+      const baselineFilterHz = musicFilter.frequency.value;
+      // Non-redline combat MUST emit 0 redline shimmer bandpass filters (Q = 2.2)
+      const baselineRedlineShimmers = audioCtx.filters.filter(
+        (f) => f.type === 'bandpass' && Math.abs(f.Q.value - 2.2) < 0.05,
+      );
+      expect(baselineRedlineShimmers.length).toBe(0);
+
+      // 2. Enter real 70%~90% redline sweet spot (82% heat -> real stepSim derives inRedlineZone = true WITHOUT manual override)
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.82;
+      s.sim.turret.inRedlineZone = false;
+      audioCtx.currentTime = 1.25;
+      scene.update(16, 16);
+      expect(s.sim.turret.inRedlineZone).toBe(true);
+      expect(lastInput!.turretInRedline).toBe(true);
+      // Filter lifts significantly above baseline (+14% redline lift on top of intensity cutoff)
+      expect(musicFilter.frequency.value).toBeGreaterThan(baselineFilterHz * 1.13);
+
+      // Step through one bar while riding 82% redline heat to verify redline bandpass (Q = 2.2) shimmers spawn end-to-end
+      const oscBeforeRedlineRun = audioCtx.oscillators.length;
+      const fltBeforeRedlineRun = audioCtx.filters.length;
+      for (let step = 1; step <= 20; step += 1) {
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.82;
+        audioCtx.currentTime = 1.25 + step * 0.1;
+        scene.update(16 + step * 16, 16);
+      }
+      const newRedlineShimmerFilters = audioCtx.filters
+        .slice(fltBeforeRedlineRun)
+        .filter((f) => f.type === 'bandpass' && Math.abs(f.Q.value - 2.2) < 0.05);
+      expect(audioCtx.oscillators.length).toBeGreaterThan(oscBeforeRedlineRun);
+      expect(newRedlineShimmerFilters.length).toBeGreaterThan(0);
+
+      // 3. Overheat overrides redline even if inRedlineZone remains true
+      s.sim.turret.overheated = true;
+      s.sim.turret.inRedlineZone = true;
+      audioCtx.currentTime = 3.5;
+      scene.update(400, 16);
+      expect(lastInput!.turretOverheated).toBe(true);
+      expect(lastInput!.turretInRedline).toBe(false);
+      expect(musicFilter.frequency.value).toBeCloseTo(480, 0);
+
+      // 4. Zero-GC verification: every single updateMusic call reused the exact same scratch object reference
+      expect(observedRefs.length).toBeGreaterThan(10);
+      for (let i = 1; i < observedRefs.length; i += 1) {
+        expect(observedRefs[i]).toBe(observedRefs[0]);
+      }
+
+      scene.events.emit('shutdown');
+    });
+
     it('maps boss_warning, all 4 Tidebringer Bosses x Forms 1/2/3, Endless Wardens, and bossHpRatio', () => {
       const { scene, s, audioCtx, soundEngine } = createLiveSceneHarness();
 

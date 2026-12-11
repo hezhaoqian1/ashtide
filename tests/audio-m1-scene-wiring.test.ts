@@ -2922,4 +2922,267 @@ describe('M1.1 Combat Audio Wiring, Enemy/Boss Shield-Break Wiring & Turret-Hit 
       wired.s.events.emit('shutdown');
     }
   });
+
+  it('[M5.7-B] wires hull-damaging turret_hit events at <=30% HP to playBunkerCriticalAlert(hpRatio) without disturbing panned hits, Aegis blocks, or fatal run_end', () => {
+    const wired = createWiredScene(0x57b01);
+    const alertSpy = vi.spyOn(wired.engine, 'playBunkerCriticalAlert');
+    const runEndSpy = vi.spyOn(wired.engine, 'playRunEnd');
+    const turretHitSpy = vi.spyOn(wired.engine, 'playTurretHit');
+
+    try {
+      wired.s.sim.maxHp = 100;
+
+      // 1. Healthy bunker (70/100 > 30%) taking hull damage -> silent (no critical alert)
+      wired.s.sim.hp = 70;
+      wired.s.consumeSimEvents([
+        {
+          type: 'turret_hit',
+          tick: 10,
+          targetId: 901,
+          damage: 10,
+          remainingHp: 70,
+          sourceX: 270,
+          sourceY: DEFENSE_LINE_Y,
+          attackKind: 'breach',
+        },
+      ]);
+      expect(alertSpy).not.toHaveBeenCalled();
+
+      // 2. Aegis-blocked hit (damage = 0) while already at 24% HP -> NO critical alert
+      wired.s.sim.hp = 24;
+      wired.audioCtx.currentTime += 1.6;
+      wired.s.consumeSimEvents([
+        {
+          type: 'turret_hit',
+          tick: 11,
+          targetId: 902,
+          damage: 0,
+          remainingHp: 24,
+          sourceX: 270,
+          sourceY: DEFENSE_LINE_Y,
+          attackKind: 'breach',
+          blockedByAegis: true,
+        },
+      ]);
+      expect(alertSpy).not.toHaveBeenCalled();
+
+      // 3. Hull-damaging breach at 26% HP -> Amber Critical alert fires ONCE (even with 2 breaches in same tick)
+      wired.s.sim.hp = 26;
+      wired.audioCtx.currentTime += 1.6;
+      wired.s.consumeSimEvents([
+        {
+          type: 'turret_hit',
+          tick: 12,
+          targetId: 903,
+          damage: 6,
+          remainingHp: 26,
+          sourceX: 270,
+          sourceY: DEFENSE_LINE_Y,
+          attackKind: 'breach',
+        },
+        {
+          type: 'turret_hit',
+          tick: 12,
+          targetId: 904,
+          damage: 6,
+          remainingHp: 26,
+          sourceX: 290,
+          sourceY: DEFENSE_LINE_Y,
+          attackKind: 'breach',
+        },
+      ]);
+      expect(alertSpy).toHaveBeenCalledTimes(1);
+      expect(alertSpy).toHaveBeenCalledWith(0.26);
+
+      // 4. Boss melee on far left (x = 92) at 12% HP -> boss_melee keeps its left pan (< -0.4) AND Crimson alert fires centered afterward!
+      alertSpy.mockClear();
+      turretHitSpy.mockClear();
+      wired.s.sim.hp = 12;
+      wired.s.sim.ashers = [
+        makeAsher(905, 'tidebringer-ironspine', { isBoss: true, x: 92, y: DEFENSE_LINE_Y }),
+      ];
+      wired.s.capturePreStepAsherSnapshots();
+      wired.audioCtx.currentTime += 1.6;
+      const pStart = wired.audioCtx.panners.length;
+      wired.s.consumeSimEvents([
+        {
+          type: 'turret_hit',
+          tick: 13,
+          targetId: 905,
+          damage: 14,
+          remainingHp: 12,
+          sourceX: 92,
+          sourceY: DEFENSE_LINE_Y,
+          attackKind: 'melee',
+        },
+      ]);
+      expect(turretHitSpy).toHaveBeenCalledWith('boss_melee');
+      expect(alertSpy).toHaveBeenCalledTimes(1);
+      expect(alertSpy).toHaveBeenCalledWith(0.12);
+      expect(turretHitSpy.mock.invocationCallOrder[0]!).toBeLessThan(
+        alertSpy.mock.invocationCallOrder[0]!,
+      );
+      const newPanners = wired.audioCtx.panners.slice(pStart);
+      expect(newPanners.length).toBe(1);
+      expect(newPanners[0]!.pan.value).toBeLessThan(-0.4);
+
+      // 5. Fatal hit with run_end('defeat') -> playRunEnd('defeat') owns death, NO critical alert
+      alertSpy.mockClear();
+      runEndSpy.mockClear();
+      wired.s.sim.hp = 0;
+      wired.s.sim.phase = 'defeat';
+      wired.audioCtx.currentTime += 1.6;
+      wired.s.consumeSimEvents([
+        {
+          type: 'turret_hit',
+          tick: 14,
+          targetId: 906,
+          damage: 12,
+          remainingHp: 0,
+          sourceX: 270,
+          sourceY: DEFENSE_LINE_Y,
+          attackKind: 'breach',
+        },
+        {
+          type: 'run_end',
+          tick: 14,
+          outcome: 'defeat',
+          finalTide: 5,
+          kills: 40,
+          score: 500,
+        },
+      ]);
+      expect(runEndSpy).toHaveBeenCalledWith('defeat');
+      expect(alertSpy).not.toHaveBeenCalled();
+
+      // 6. Armory open suppresses critical alert even on synthetic hull hit at 12% HP
+      wired.s.sim.phase = 'combat';
+      wired.s.sim.hp = 12;
+      (wired.s as unknown as { armoryOpen: boolean }).armoryOpen = true;
+      wired.audioCtx.currentTime += 1.6;
+      wired.s.consumeSimEvents([
+        {
+          type: 'turret_hit',
+          tick: 15,
+          targetId: 907,
+          damage: 5,
+          remainingHp: 12,
+          sourceX: 270,
+          sourceY: DEFENSE_LINE_Y,
+          attackKind: 'breach',
+        },
+      ]);
+      expect(alertSpy).not.toHaveBeenCalled();
+
+      // 7. [R5.10 Audit P1-2 & P2-4] Non-combat phases (upgrade, intermission, boss_intro, victory),
+      //    turretShowcase open, maxHp === 0, and repeat run_end with runEndAudioPlayed === true MUST suppress alert;
+      //    exact upper boundary hpRatio === 0.30 (30/100) in combat MUST fire!
+      (wired.s as unknown as { armoryOpen: boolean }).armoryOpen = false;
+      for (const nonCombatPhase of ['upgrade', 'intermission', 'boss_intro', 'victory'] as const) {
+        wired.s.sim.phase = nonCombatPhase;
+        wired.s.sim.hp = 15;
+        wired.s.sim.maxHp = 100;
+        wired.audioCtx.currentTime += 1.6;
+        wired.s.consumeSimEvents([
+          {
+            type: 'turret_hit',
+            tick: 16,
+            targetId: 908,
+            damage: 5,
+            remainingHp: 15,
+            sourceX: 270,
+            sourceY: DEFENSE_LINE_Y,
+            attackKind: 'breach',
+          },
+        ]);
+        expect(alertSpy, `suppressed in phase=${nonCombatPhase}`).not.toHaveBeenCalled();
+      }
+
+      // turretShowcase open suppresses alert
+      wired.s.sim.phase = 'combat';
+      wired.s.sim.hp = 15;
+      (wired.s as unknown as { turretShowcase: { open(id: string): void; close(): void } }).turretShowcase.open('ashrain');
+      wired.audioCtx.currentTime += 1.6;
+      wired.s.consumeSimEvents([
+        {
+          type: 'turret_hit',
+          tick: 17,
+          targetId: 909,
+          damage: 5,
+          remainingHp: 15,
+          sourceX: 270,
+          sourceY: DEFENSE_LINE_Y,
+          attackKind: 'breach',
+        },
+      ]);
+      expect(alertSpy).not.toHaveBeenCalled();
+      (wired.s as unknown as { turretShowcase: { close(): void } }).turretShowcase.close();
+
+      // maxHp === 0 safe guard
+      wired.s.sim.maxHp = 0;
+      wired.s.sim.hp = 10;
+      wired.audioCtx.currentTime += 1.6;
+      wired.s.consumeSimEvents([
+        {
+          type: 'turret_hit',
+          tick: 18,
+          targetId: 910,
+          damage: 5,
+          remainingHp: 10,
+          sourceX: 270,
+          sourceY: DEFENSE_LINE_Y,
+          attackKind: 'breach',
+        },
+      ]);
+      expect(alertSpy).not.toHaveBeenCalled();
+
+      // Same-tick run_end when runEndAudioPlayed is ALREADY true MUST still suppress alert
+      wired.s.sim.maxHp = 100;
+      wired.s.sim.hp = 15;
+      wired.audioCtx.currentTime += 1.6;
+      wired.s.consumeSimEvents([
+        {
+          type: 'turret_hit',
+          tick: 19,
+          targetId: 911,
+          damage: 5,
+          remainingHp: 15,
+          sourceX: 270,
+          sourceY: DEFENSE_LINE_Y,
+          attackKind: 'breach',
+        },
+        {
+          type: 'run_end',
+          tick: 19,
+          outcome: 'defeat',
+          finalTide: 5,
+          kills: 40,
+          score: 500,
+        },
+      ]);
+      expect(alertSpy).not.toHaveBeenCalled();
+
+      // Exact upper boundary hpRatio === 0.30 (30/100) in combat fires playBunkerCriticalAlert(0.3)
+      wired.s.sim.phase = 'combat';
+      wired.s.sim.maxHp = 100;
+      wired.s.sim.hp = 30;
+      wired.audioCtx.currentTime += 1.6;
+      wired.s.consumeSimEvents([
+        {
+          type: 'turret_hit',
+          tick: 20,
+          targetId: 912,
+          damage: 5,
+          remainingHp: 30,
+          sourceX: 270,
+          sourceY: DEFENSE_LINE_Y,
+          attackKind: 'breach',
+        },
+      ]);
+      expect(alertSpy).toHaveBeenCalledTimes(1);
+      expect(alertSpy).toHaveBeenCalledWith(0.3);
+    } finally {
+      wired.s.events.emit('shutdown');
+    }
+  });
 });
