@@ -710,13 +710,13 @@ const MAX_EMERGENCY_BULKHEAD_FX = 4, EMERGENCY_BULKHEAD_FX_LIFE_MS = 480, EMERGE
 const SLAG_BLEED_BAND_SMOOTH_MS = 180, SLAG_BLEED_DEFAULT_DELAY_TICKS = Math.max(1, Math.round(0.15 * TICK_RATE));
 const SLAG_BLEED_DEFAULT_DEPTH_PX = 280 * ROAD_TO_WORLD_SCALE, EMERGENCY_BULKHEAD_DEFAULT_INVULN_TICKS = Math.max(1, Math.round(2.2 * TICK_RATE));
 const BATCH3B_BRIGHT_COOLDOWN_MS = 340, BATCH3B_THROTTLED_ALPHA_SCALE = 0.24;
-const MAX_VOLATILE_ASHFALL_FX = 12, VOLATILE_ASHFALL_FX_LIFE_MS = 300, VOLATILE_ASHFALL_DEFAULT_RADIUS_PX = 125 * ROAD_TO_WORLD_SCALE;
+const MAX_VOLATILE_ASHFALL_FX = 12, VOLATILE_ASHFALL_FX_LIFE_MS = 300, VOLATILE_ASHFALL_DEFAULT_RADIUS_PX = 95 * ROAD_TO_WORLD_SCALE;
 const THERMAL_SHIELD_PULSE_MS = 420;
 const THERMAL_SINK_PULSE_INTERVAL_TICKS = 15, THERMAL_SINK_DEFAULT_AURA_RADIUS_PX = 95 * ROAD_TO_WORLD_SCALE;
 const MAX_GRAVITY_BARRICADE_BLAST_FX = 8, GRAVITY_BARRICADE_BLAST_FX_LIFE_MS = 320, GRAVITY_BARRICADE_DEFAULT_FUNNEL_RADIUS_PX = 150 * ROAD_TO_WORLD_SCALE, GRAVITY_BARRICADE_DEFAULT_BLAST_RADIUS_PX = 110 * ROAD_TO_WORLD_SCALE;
 const BATCH4B_BRIGHT_COOLDOWN_MS = 340, BATCH4B_THROTTLED_ALPHA_SCALE = 0.24;
-const KILN_DRAFT_WIND_PULSE_MS = 420, KILN_DRAFT_DEFAULT_DURATION_TICKS = 270;
-const MAX_SHATTER_BREACH_FX = 10, SHATTER_BREACH_FX_LIFE_MS = 300, SHATTER_BREACH_DEFAULT_LEN_PX = 170 * ROAD_TO_WORLD_SCALE, SHATTER_BREACH_DEFAULT_HALF_ANGLE_RAD = (27.5 * Math.PI) / 180;
+const KILN_DRAFT_WIND_PULSE_MS = 420, KILN_DRAFT_DEFAULT_DURATION_TICKS = 300;
+const MAX_SHATTER_BREACH_FX = 10, SHATTER_BREACH_FX_LIFE_MS = 300, SHATTER_BREACH_DEFAULT_LEN_PX = 210 * ROAD_TO_WORLD_SCALE, SHATTER_BREACH_DEFAULT_HALF_ANGLE_RAD = (35 * Math.PI) / 180;
 const MAX_FILAMENT_SPAWN_FX = 6, FILAMENT_SPAWN_FX_LIFE_MS = 280;
 const BATCH4A_BRIGHT_COOLDOWN_MS = 340, BATCH4A_THROTTLED_ALPHA_SCALE = 0.24;
 const DEFAULT_PAIN_SHACKLE_BREAK_DIST_ROAD_UNITS = 300;
@@ -27197,14 +27197,14 @@ export class AshtideScene extends Phaser.Scene {
       rc.rightRailX = typeof resEm.railCorridorRightX === 'number' && Number.isFinite(resEm.railCorridorRightX) ? resEm.railCorridorRightX : 365;
       rc.topY = WORLD_HIGHWAY_CLIP_BOUNDS.minY;
       rc.bottomY = WORLD_HIGHWAY_CLIP_BOUNDS.maxY;
-      rc.halfJitterPx = typeof resEm.railCorridorHalfJitterPx === 'number' && Number.isFinite(resEm.railCorridorHalfJitterPx) ? resEm.railCorridorHalfJitterPx : 23;
+      rc.halfJitterPx = typeof resEm.railCorridorHalfJitterPx === 'number' && Number.isFinite(resEm.railCorridorHalfJitterPx) ? resEm.railCorridorHalfJitterPx : 12;
       let railMutualActive = false;
       const railAshers = this.sim.ashers;
       if (railAshers.length >= 2) {
         const railCenterX = (this.sim.world.roadLeft + this.sim.world.roadRight) * 0.5;
         const railYBand = typeof resEm.railCorridorYBandPx === 'number' && Number.isFinite(resEm.railCorridorYBandPx) && resEm.railCorridorYBandPx > 0
           ? resEm.railCorridorYBandPx
-          : 60;
+          : 36;
         const railTick = this.sim.tick;
         for (let i = 0; i < railAshers.length && !railMutualActive; i += 1) {
           const a = railAshers[i]!;

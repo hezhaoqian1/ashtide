@@ -148,37 +148,52 @@ describe('Batch 4A Staged Cards (#27, #34, #40, #47, #51)', () => {
     expect(a.expansionMods).toBeUndefined();
   });
 
-  it('#27 灰窑鼓风潮: triggers 4.5s kiln wind after 14.0s, forces +5/s heat, boosts non-Boss speed 1.10x, applies scorch burn & +0.40 crit mult', () => {
+  it('#27 灰窑鼓风潮: triggers 5.0s kiln wind after 10.0s, injects +6.0/s ambient heat alongside passive cooling, boosts non-Boss speed 1.08x, applies scorch burn & +0.55 crit mult', () => {
     const state = createCombatState(4027, 'ridgebreaker');
     expect(applyUpgradeCard(state, 'tide-kiln-draft-bellows', BATCH4A1_EXPANSION_CARDS)).toBe(true);
     const em = state.expansionMods!;
     expect(em.hasKilnDraftBellows).toBe(true);
-    expect(em.kilnDraftCooldownTicks).toBe(840);
+    expect(em.kilnDraftCooldownTicks).toBe(600);
     expect(em.kilnDraftActiveTicks).toBe(0);
 
-    // Run 839 calm ticks: wind not active yet
-    stepMany(state, 839);
+    // Run 599 calm ticks: wind not active yet
+    stepMany(state, 599);
     expect(em.kilnDraftActiveTicks).toBe(0);
     expect(state.turret.heat).toBe(0);
 
-    // Tick 840 activates kiln wind (270 ticks = 4.50s)
+    // Tick 600 activates kiln wind (300 ticks = 5.00s)
     const startEvs = stepSim(state, IDLE_INPUT);
-    expect(startEvs.some((e) => e.type === 'kiln_draft_wind' && e.active === true && e.durationTicks === 270)).toBe(true);
-    expect(em.kilnDraftActiveTicks).toBe(270);
+    expect(startEvs.some((e) => e.type === 'kiln_draft_wind' && e.active === true && e.durationTicks === 300)).toBe(true);
+    expect(em.kilnDraftActiveTicks).toBe(300);
 
-    // Place a non-Boss crawler and a Boss to verify 1.10x speed ONLY affects non-Boss
+    // Place a non-Boss crawler and a Boss to verify 1.08x speed ONLY affects non-Boss
     const crawler = injectAsher(state, { x: 180, y: 200, speed: 60, vy: 60, hp: 500, maxHp: 500 });
     const boss = injectAsher(state, { x: 360, y: 200, speed: 60, vy: 60, hp: 5000, maxHp: 5000, isBoss: true, entranceComplete: true });
     const crawlerY0 = crawler.y;
     const bossY0 = boss.y;
 
-    // Step 120 ticks (2.0s) idle during kiln wind -> forced heat should be exactly 10.0 (2.0 * 5.0)
-    stepMany(state, 120);
-    expect(state.turret.heat).toBeCloseTo(10.0, 4);
-    expect(crawler.y - crawlerY0).toBeCloseTo(120 * (60 * 1.10) / 60, 2);
+    // Idle at 0 heat during kiln wind stays at 0 (no phantom 0.1 heat floor when coolRate > 6.0)
+    stepMany(state, 30);
+    expect(state.turret.heat).toBe(0);
+
+    // At 50 heat idle during kiln wind, +6.0/s ambient heat offsets passive cooling cleanly over 60 ticks (1.0s)
+    const coolRate = state.turret.spec.coolRate;
+    state.turret.heat = 50;
+    stepMany(state, 60);
+    expect(state.turret.heat).toBeCloseTo(50 - (coolRate - 6.0), 4);
+
+    // With suppressed cooling (coolRate=2 < 6.0), ambient wind actively raises heat at +4.0/s
+    const savedCoolRate = state.turret.spec.coolRate;
+    state.turret.spec = { ...state.turret.spec, coolRate: 2 };
+    const heatBeforeSuppressed = state.turret.heat;
+    stepMany(state, 30);
+    expect(state.turret.heat - heatBeforeSuppressed).toBeCloseTo(2.0, 4);
+    state.turret.spec = { ...state.turret.spec, coolRate: savedCoolRate };
+
+    expect(crawler.y - crawlerY0).toBeCloseTo(120 * (60 * 1.08) / 60, 2);
     expect(boss.y - bossY0).toBeCloseTo(120 * 60 / 60, 2);
 
-    // Fire during active kiln wind at hitTarget -> applies 2.0s 22 dps scorch burn & +0.40 crit mult
+    // Fire during active kiln wind at hitTarget -> applies 2.50s 34 dps scorch burn & +0.55 crit mult
     const hitTarget = injectAsher(state, { x: 270, y: 360, speed: 0, vy: 0, hp: 600, maxHp: 600, armor: 0 });
     state.turret.spec = { ...state.turret.spec, critChance: 1.0, critMultiplier: 1.5, damage: 20, spreadRad: 0 };
     let sawCritDmg = 0;
@@ -191,19 +206,19 @@ describe('Batch 4A Staged Cards (#27, #34, #40, #47, #51)', () => {
       }
       if (sawCritDmg > 0) break;
     }
-    // Base critMultiplier 1.5 + #27 0.40 = 1.90x -> 20 * 1.90 = 38 damage!
-    expect(sawCritDmg).toBeCloseTo(38, 1);
-    expect(hitTarget.scorchBurnTicksLeft ?? 0).toBeGreaterThan(100);
-    expect(hitTarget.scorchBurnDps).toBeCloseTo(22, 2);
+    // Base critMultiplier 1.5 + #27 0.55 = 2.05x -> 20 * 2.05 = 41 damage!
+    expect(sawCritDmg).toBeCloseTo(41, 1);
+    expect(hitTarget.scorchBurnTicksLeft ?? 0).toBeGreaterThan(130);
+    expect(hitTarget.scorchBurnDps).toBeCloseTo(34, 2);
 
     // Verify scorch burn ticks down HP even WITHOUT #45 slag-contagion owned
     const hpAfterHit = hitTarget.hp;
     stepMany(state, 60);
-    expect(hitTarget.hp).toBeLessThan(hpAfterHit - 18);
+    expect(hitTarget.hp).toBeLessThan(hpAfterHit - 28);
 
     // Finish remaining wind ticks and verify wind turns off cleanly
     let sawEnd = false;
-    for (let t = 0; t < 120; t += 1) {
+    for (let t = 0; t < 150; t += 1) {
       const evs = stepSim(state, IDLE_INPUT);
       if (evs.some((e) => e.type === 'kiln_draft_wind' && e.active === false)) {
         sawEnd = true;
@@ -212,10 +227,10 @@ describe('Batch 4A Staged Cards (#27, #34, #40, #47, #51)', () => {
     }
     expect(sawEnd).toBe(true);
     expect(em.kilnDraftActiveTicks).toBe(0);
-    expect(em.kilnDraftCooldownTicks).toBe(840);
+    expect(em.kilnDraftCooldownTicks).toBe(600);
   });
 
-  it('#34 铁轨双渠令: compresses non-Boss spawns onto left/right rails (175±23 / 365±23) and applies 22% mutual DR only when opposite rail has live peer within 80u (60px)', () => {
+  it('#34 铁轨双渠令: compresses non-Boss spawns onto left/right rails (175±12 / 365±12) and applies 12% mutual DR only when opposite rail has live peer within 48u (36px)', () => {
     const tideWithSwarm: TideConfig = {
       tide: 1,
       name: 'Rail Test',
@@ -245,13 +260,21 @@ describe('Batch 4A Staged Cards (#27, #34, #40, #47, #51)', () => {
       tideProvider: makeStaticTideProvider(tideWithSwarm),
     });
     expect(applyUpgradeCard(state, 'tide-rail-corridor-protocol', BATCH4A1_EXPANSION_CARDS)).toBe(true);
-    stepMany(state, 180);
-    expect(state.ashers.length).toBeGreaterThanOrEqual(12);
+    const seenSpawnX = new Map<number, number>();
+    for (let t = 0; t < 180; t += 1) {
+      stepSim(state, IDLE_INPUT);
+      for (const a of state.ashers) {
+        if (!seenSpawnX.has(a.id)) {
+          seenSpawnX.set(a.id, a.x);
+        }
+      }
+    }
+    expect(seenSpawnX.size).toBeGreaterThanOrEqual(12);
     let leftCount = 0;
     let rightCount = 0;
-    for (const a of state.ashers) {
-      const inLeft = a.x >= 175 - 23 - 1e-6 && a.x <= 175 + 23 + 1e-6;
-      const inRight = a.x >= 365 - 23 - 1e-6 && a.x <= 365 + 23 + 1e-6;
+    for (const spawnX of seenSpawnX.values()) {
+      const inLeft = spawnX >= 175 - 12 - 1e-6 && spawnX <= 175 + 12 + 1e-6;
+      const inRight = spawnX >= 365 - 12 - 1e-6 && spawnX <= 365 + 12 + 1e-6;
       expect(inLeft || inRight).toBe(true);
       if (inLeft) leftCount += 1;
       if (inRight) rightCount += 1;
@@ -259,7 +282,7 @@ describe('Batch 4A Staged Cards (#27, #34, #40, #47, #51)', () => {
     expect(leftCount).toBeGreaterThan(0);
     expect(rightCount).toBeGreaterThan(0);
 
-    // Test mutual 22% DR vs broken DR when opposite rail peer is > 60px away
+    // Test mutual 12% DR vs broken DR when opposite rail peer is > 36px away
     const drState = createCombatState(4035, 'ridgebreaker');
     expect(applyUpgradeCard(drState, 'tide-rail-corridor-protocol', BATCH4A1_EXPANSION_CARDS)).toBe(true);
     drState.turret.spec = { ...drState.turret.spec, damage: 100, critChance: 0, spreadRad: 0, fireRate: 2 };
@@ -275,9 +298,9 @@ describe('Batch 4A Staged Cards (#27, #34, #40, #47, #51)', () => {
         break;
       }
     }
-    expect(pairedDmg).toBeCloseTo(78, 1);
+    expect(pairedDmg).toBeCloseTo(88, 1);
 
-    // Move opposite rail peer outside 60px band -> DR disappears, full 100 damage!
+    // Move opposite rail peer outside 36px band -> DR disappears, full 100 damage!
     rightPeer.y = 480;
     drState.turret.fireCooldown = 0;
     let soloDmg = 0;
@@ -292,10 +315,10 @@ describe('Batch 4A Staged Cards (#27, #34, #40, #47, #51)', () => {
     expect(soloDmg).toBeCloseTo(100, 1);
   });
 
-  it('#40 破盾定向装药: reduces shield damage efficiency to 86% and blasts a 55° 170u cone behind broken shield without recursion', () => {
+  it('#40 破盾定向装药: reduces shield damage efficiency to 94% and blasts a 70° 210u cone behind broken shield without recursion', () => {
     const state = createCombatState(4040, 'ridgebreaker');
     expect(applyUpgradeCard(state, 'ballistics-shatter-breach-charge', BATCH4A1_EXPANSION_CARDS)).toBe(true);
-    state.turret.spec = { ...state.turret.spec, damage: 100, critChance: 0, spreadRad: 0, pierce: 0 };
+    state.turret.spec = { ...state.turret.spec, damage: 100, critChance: 0, spreadRad: 0, pierce: 0, knockback: 0 };
 
     const frontShielded = injectAsher(state, {
       x: 270, y: 420, hp: 300, maxHp: 300, shield: 100, maxShield: 100, armor: 0, speed: 0, vy: 0,
@@ -307,7 +330,7 @@ describe('Batch 4A Staged Cards (#27, #34, #40, #47, #51)', () => {
       x: 370, y: 420, hp: 300, maxHp: 300, shield: 0, maxShield: 0, armor: 0, speed: 0, vy: 0,
     });
 
-    // Shot 1: takes 86 shield dmg (no break yet)
+    // Shot 1: takes 94 shield dmg (no break yet)
     let shot1Hit = false;
     for (let t = 0; t < 25; t += 1) {
       const evs = stepSim(state, { holdFire: true, aimX: frontShielded.x, aimY: frontShielded.y, throttleTier: 1 });
@@ -317,10 +340,10 @@ describe('Batch 4A Staged Cards (#27, #34, #40, #47, #51)', () => {
       }
     }
     expect(shot1Hit).toBe(true);
-    expect(frontShielded.shield).toBeCloseTo(14, 1);
+    expect(frontShielded.shield).toBeCloseTo(6, 1);
     expect(behindTarget.shield).toBe(100);
 
-    // Shot 2: shatters remaining 14 shield -> triggers shatter_breach_cone (85 dmg), breaks behindTarget's shield -> ZERO recursion!
+    // Shot 2: shatters remaining 6 shield -> triggers shatter_breach_cone (140 dmg), breaks behindTarget's shield -> ZERO recursion!
     behindTarget.shield = 20;
     const farBehind = injectAsher(state, { x: 270, y: 220, hp: 300, maxHp: 300, speed: 0, vy: 0 });
     const behindYBefore = behindTarget.y;
@@ -331,7 +354,7 @@ describe('Batch 4A Staged Cards (#27, #34, #40, #47, #51)', () => {
       for (const e of evs) {
         if (e.type === 'shatter_breach_cone') {
           coneEvents += 1;
-          expect(e.damage).toBeCloseTo(85, 1);
+          expect(e.damage).toBeCloseTo(140, 1);
           expect(e.hitCount).toBe(1);
         }
       }
@@ -388,7 +411,7 @@ describe('Batch 4A Staged Cards (#27, #34, #40, #47, #51)', () => {
     midMob.y = 400;
     const midHpBefore = midMob.hp;
     stepMany(state, 3);
-    expect(midHpBefore - midMob.hp).toBeCloseTo(24, 1);
+    expect(midHpBefore - midMob.hp).toBeCloseTo(15, 1);
     expect(midMob.filamentSlowTicksLeft ?? 0).toBeGreaterThan(0);
 
     state.filaments!.push({
@@ -541,8 +564,8 @@ describe('Batch 4A Staged Cards (#27, #34, #40, #47, #51)', () => {
       const evs = stepSim(state2, { holdFire: true, aimX: front2.x, aimY: front2.y, throttleTier: 1 });
       if (evs.some((e) => e.type === 'shatter_breach_cone')) break;
     }
-    // Cone damage = 85 -> full 85 shield damage (NOT 85 * 0.86 = 73.1)!
-    expect(200 - shieldedBehind.shield).toBeCloseTo(85, 1);
+    // Cone damage = 140 -> full 140 shield damage (NOT 140 * 0.94 = 131.6)!
+    expect(200 - shieldedBehind.shield).toBeCloseTo(140, 1);
 
     // P1 check: BurnZone DoT also deals full 100% shield damage (not 86%)
     const state3 = createCombatState(4103, 'ridgebreaker');
@@ -709,8 +732,8 @@ describe('Batch 4A Staged Cards (#27, #34, #40, #47, #51)', () => {
     expect(hpBefore - mobC.hp).toBeGreaterThan(24);
   });
 
-  it('[30f2208f #7 P2] #40 excludes native overheat blast & corpse shrapnel from 86% shield penalty, #54 lists #51 conflict, and #27 copy clarifies 14.0s calm interval', () => {
-    // 1. Native overheat blast (#04) MUST deal full 100% shield damage (not 86%) when #40 is owned
+  it('[30f2208f #7 P2] #40 excludes native overheat blast & corpse shrapnel from 94% shield penalty, #54 lists #51 conflict, and #27 copy clarifies 10.0s calm interval', () => {
+    // 1. Native overheat blast (#04) MUST deal full 100% shield damage (not 94%) when #40 is owned
     const ohState = createCombatState(4202, 'ridgebreaker');
     expect(applyUpgradeCard(ohState, 'chassis-overheat-blast', ALL_UPGRADE_CARDS)).toBe(true);
     expect(applyUpgradeCard(ohState, 'ballistics-shatter-breach-charge', BATCH4A1_EXPANSION_CARDS)).toBe(true);
@@ -720,7 +743,7 @@ describe('Batch 4A Staged Cards (#27, #34, #40, #47, #51)', () => {
     const ohBlastDmg = ohState.cardMods.overheatBlastDamage;
     expect(300 - shMob.shield).toBeCloseTo(ohBlastDmg, 1);
 
-    // 2. Native corpse shrapnel (#10) MUST deal full 100% shield damage (not 86%)
+    // 2. Native corpse shrapnel (#10) MUST deal full 100% shield damage (not 94%)
     const shrapState = createCombatState(4203, 'ridgebreaker');
     expect(applyUpgradeCard(shrapState, 'ballistics-shrapnel-deathburst', ALL_UPGRADE_CARDS)).toBe(true);
     expect(applyUpgradeCard(shrapState, 'ballistics-shatter-breach-charge', BATCH4A1_EXPANSION_CARDS)).toBe(true);
@@ -731,10 +754,10 @@ describe('Batch 4A Staged Cards (#27, #34, #40, #47, #51)', () => {
     const expectedShrap = 400 * shrapState.cardMods.corpseShrapnelMaxHpRatio;
     expect(300 - nearbyShield.shield).toBeCloseTo(expectedShrap, 1);
 
-    // 3. #54 copy documents conflict with #51 熔壳铸盾炉, and #27 copy clarifies 14.0s interval
+    // 3. #54 copy documents conflict with #51 熔壳铸盾炉, and #27 copy clarifies 10.0s interval
     const card27 = BATCH4A1_CARD_BY_ID['tide-kiln-draft-bellows']!;
-    expect(card27.ruleHook.ruleChangeSummary).toContain('间隔 14.0 秒');
-    expect(getCardVisualMeta(card27.id)!.detailSummary).toContain('间隔 14 秒');
+    expect(card27.ruleHook.ruleChangeSummary).toContain('间隔 10.0 秒');
+    expect(getCardVisualMeta(card27.id)!.detailSummary).toContain('间隔 10 秒');
     expect(getCardVisualMeta('survival-thermal-shield-capacitor')!.detailSummary).toContain('熔壳铸盾炉');
   });
 });

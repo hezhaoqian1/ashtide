@@ -13,6 +13,12 @@ import {
   BATCH3A_EXPANSION_CARDS,
   BATCH3B_CARD_BY_ID,
   BATCH3B_EXPANSION_CARDS,
+  BATCH4A1_CARD_BY_ID,
+  BATCH4A1_EXPANSION_CARDS,
+  BATCH4B1_CARD_BY_ID,
+  BATCH4B1_EXPANSION_CARDS,
+  BATCH4B2_CARD_BY_ID,
+  BATCH4B2_EXPANSION_CARDS,
 } from '../../src/data/cardsExpansion.ts';
 import { TURRETS, TURRET_BY_ID, TURRET_IDS, hasBuildBurnSource, hasBuildStatusSource } from '../../src/data/index.ts';
 import type { TurretDef, TurretId } from '../../src/data/index.ts';
@@ -238,14 +244,82 @@ export const EXPANSION_SYNERGY_PRESETS: readonly SynergyPresetDef[] = [
 /** Backward-compatible alias exporting the full expansion synergy preset list. */
 export const BATCH1_SYNERGY_PRESETS: readonly SynergyPresetDef[] = EXPANSION_SYNERGY_PRESETS;
 
+export const BATCH4_EXPANSION_CARDS: readonly AnyUpgradeCardDef[] = [
+  ...BATCH4B1_EXPANSION_CARDS,
+  ...BATCH4B2_EXPANSION_CARDS,
+  ...BATCH4A1_EXPANSION_CARDS,
+];
+
+/** Staged Batch 4 synergy presets covering all 10 Batch 4 cards (#27/#34/#40/#41/#47/#48/#51/#54/#58/#60). */
+export const BATCH4_SYNERGY_PRESETS: readonly SynergyPresetDef[] = [
+  {
+    id: 'kiln-draft-contagion',
+    name: '鼓风灰疫导炉 (#27+#45+#58)',
+    cardIds: [
+      'tide-kiln-draft-bellows',
+      'ballistics-slag-contagion',
+      'chassis-thermal-sink-tower',
+    ],
+    turrets: ['ridgebreaker', 'ashlance', 'tidereel'],
+  },
+  {
+    id: 'rail-shatter-skewer',
+    name: '双渠破盾贯脊 (#34+#40+#28)',
+    cardIds: [
+      'tide-rail-corridor-protocol',
+      'ballistics-shatter-breach-charge',
+      'ballistics-skewer-rupture',
+    ],
+    turrets: ['ridgebreaker', 'ashlance', 'tidereel'],
+  },
+  {
+    id: 'filament-barricade-storm',
+    name: '弧丝磁阻雷暴 (#47+#60+#48)',
+    cardIds: [
+      'chassis-twin-beam-filament',
+      'tide-gravity-barricade-rig',
+      'tide-storm-pylon-surge',
+    ],
+    turrets: ['ridgebreaker', 'ashlance', 'cinderlob', 'tidereel'],
+  },
+  {
+    id: 'ashfall-capacitor-thermal',
+    name: '硝灰稳盾导炉 (#41+#54+#58)',
+    cardIds: [
+      'tide-volatile-ashfall',
+      'survival-thermal-shield-capacitor',
+      'chassis-thermal-sink-tower',
+    ],
+    turrets: ['ridgebreaker', 'ashrain', 'ashlance', 'tidereel'],
+  },
+  {
+    id: 'slag-plate-salvage-baffle',
+    name: '熔壳破甲战壕 (#51+#17+#52)',
+    cardIds: [
+      'survival-slag-plate-converter',
+      'tide-armor-salvage-bounty',
+      'survival-trench-baffle',
+    ],
+    turrets: ['ridgebreaker', 'ashrain', 'mawbore', 'tidereel'],
+  },
+];
+
 const STAGED_AND_IMPLEMENTED_CARDS: readonly AnyUpgradeCardDef[] = [
   ...ALL_IMPLEMENTED_UPGRADE_CARDS,
   ...BATCH3A_EXPANSION_CARDS.filter((c) => ALL_CARD_BY_ID[c.id] === undefined),
   ...BATCH3B_EXPANSION_CARDS.filter((c) => ALL_CARD_BY_ID[c.id] === undefined),
+  ...BATCH4_EXPANSION_CARDS.filter((c) => ALL_CARD_BY_ID[c.id] === undefined),
 ];
 
 function getKnownCardById(cardId: string): AnyUpgradeCardDef | undefined {
-  return ALL_CARD_BY_ID[cardId] ?? BATCH3A_CARD_BY_ID[cardId] ?? BATCH3B_CARD_BY_ID[cardId];
+  return (
+    ALL_CARD_BY_ID[cardId] ??
+    BATCH3A_CARD_BY_ID[cardId] ??
+    BATCH3B_CARD_BY_ID[cardId] ??
+    BATCH4A1_CARD_BY_ID[cardId] ??
+    BATCH4B1_CARD_BY_ID[cardId] ??
+    BATCH4B2_CARD_BY_ID[cardId]
+  );
 }
 
 export interface ExpansionBotState {
@@ -1714,6 +1788,100 @@ function selectPrimaryTarget(
     };
   }
 
+  // Batch 4 tactical targeting (strictly gated on owning Batch 4 cards -> 0 drift on 50-card pool)
+  const safeForBatch4Chain =
+    bestSpitter === null &&
+    (closestThreat === null || closestThreat.y < 600) &&
+    (bestSprinter === null || bestSprinter.y < 600);
+  if (em?.hasVolatileAshfall === true && bestSpitter === null && (bestSprinter === null || bestSprinter.y < 620)) {
+    // #41 Volatile Ashfall: snipe nitro-marked ashers safely far from the wall before they enter 150u near-blast zone
+    let bestNitro: Asher | null = null;
+    let bestNitroScore = Number.NEGATIVE_INFINITY;
+    const safeLineY = DEFENSE_LINE_Y - 115;
+    for (let i = 0; i < state.ashers.length; i += 1) {
+      const a = state.ashers[i]!;
+      if (!isAsherEngageable(state, a) || a.isVolatileAshfall !== true || a.y >= safeLineY) continue;
+      const sc = a.y - a.hp * 0.15;
+      if (sc > bestNitroScore) {
+        bestNitroScore = sc;
+        bestNitro = a;
+      }
+    }
+    if (bestNitro !== null) {
+      return { target: bestNitro, hasUrgent: false, targetProtected: isProtected(bestNitro) };
+    }
+  }
+  if (em?.hasStormPylonSurge === true && bestSpitter !== null) {
+    // #48 Storm Pylon Surge: prioritize spitters early to pop 4-hop storm chains + heat vent
+    return { target: bestSpitter, hasUrgent: false, targetProtected: isProtected(bestSpitter) };
+  }
+  if (safeForBatch4Chain && em?.hasShatterBreachCharge === true) {
+    // #40 Shatter Breach Charge: prioritize shielded enemies with live targets behind them in the 70-deg rear cone (never ignoring spitters/sprinters!)
+    let bestShatter: Asher | null = null;
+    let bestShatterBehind = 0;
+    const coneLenPx = (em.shatterBreachConeLengthRoadUnits ?? 210) * ROAD_TO_WORLD_SCALE;
+    for (let i = 0; i < state.ashers.length; i += 1) {
+      const a = state.ashers[i]!;
+      if (!isAsherEngageable(state, a) || a.shield <= 0) continue;
+      let behind = 0;
+      for (let j = 0; j < state.ashers.length; j += 1) {
+        const b = state.ashers[j]!;
+        if (b.id === a.id || !isAsherEngageable(state, b) || b.y > a.y) continue;
+        if (Math.hypot(b.x - a.x, b.y - a.y) <= coneLenPx) behind += 1;
+      }
+      if (behind > bestShatterBehind || (behind === bestShatterBehind && bestShatter !== null && a.y > bestShatter.y)) {
+        bestShatterBehind = behind;
+        bestShatter = a;
+      }
+    }
+    if (bestShatter !== null && bestShatterBehind >= 1) {
+      return { target: bestShatter, hasUrgent: false, targetProtected: true };
+    }
+  }
+  if (safeForBatch4Chain && em?.hasTwinBeamFilament === true && (em.filamentLastHitTick ?? -999) >= 0) {
+    // #47 Twin Beam Filament: weave aim points 40-220u from last hit anchor to stretch electric filaments & dodge 80% same-spot tax
+    const windowTicks = em.filamentWindowTicks ?? Math.round(1.2 * TICK_RATE);
+    if (state.tick - (em.filamentLastHitTick ?? -999) <= windowTicks) {
+      const minDistPx = (em.filamentMinDistRoadUnits ?? 40) * ROAD_TO_WORLD_SCALE;
+      const maxDistPx = (em.filamentMaxDistRoadUnits ?? 220) * ROAD_TO_WORLD_SCALE;
+      const lastX = em.filamentLastHitX ?? TURRET_X;
+      const lastY = em.filamentLastHitY ?? 360;
+      let bestPair: Asher | null = null;
+      let bestPairY = Number.NEGATIVE_INFINITY;
+      for (let i = 0; i < state.ashers.length; i += 1) {
+        const a = state.ashers[i]!;
+        if (!isAsherEngageable(state, a)) continue;
+        const d = Math.hypot(a.x - lastX, a.y - lastY);
+        if (d >= minDistPx + 4 && d <= maxDistPx - 4 && a.y > bestPairY) {
+          bestPairY = a.y;
+          bestPair = a;
+        }
+      }
+      if (bestPair !== null) {
+        return { target: bestPair, hasUrgent: false, targetProtected: isProtected(bestPair) };
+      }
+    }
+  }
+  if (safeForBatch4Chain && em?.hasRailCorridorProtocol === true && state.ashers.length >= 2) {
+    // #34 Rail Corridor: focus the more threatened rail side first to collapse 12% dual-rail mutual DR (never ignoring spitters/sprinters!)
+    const centerX = (ROAD_LEFT + ROAD_RIGHT) * 0.5;
+    let leftLead: Asher | null = null;
+    let rightLead: Asher | null = null;
+    for (let i = 0; i < state.ashers.length; i += 1) {
+      const a = state.ashers[i]!;
+      if (!isAsherEngageable(state, a) || a.isBoss) continue;
+      if (a.x < centerX) {
+        if (leftLead === null || a.y > leftLead.y) leftLead = a;
+      } else if (rightLead === null || a.y > rightLead.y) {
+        rightLead = a;
+      }
+    }
+    if (leftLead !== null && rightLead !== null) {
+      const pick = leftLead.y >= rightLead.y ? leftLead : rightLead;
+      return { target: pick, hasUrgent: false, targetProtected: isProtected(pick) };
+    }
+  }
+
   // #45 Slag Contagion & #46 Shred Resonance: gated against backline spitters & near-line threats (y >= 600);
   // prioritize neighbor-bearing contagion carriers (#45 totalN > 0) and multi-arc shred targets (#46 nearby > 0)
   // ahead of Priority-4 combos, deferring isolated #45/#46 targets until after multi-arc & Priority-4 targets.
@@ -2434,8 +2602,28 @@ export function chooseExpansionBotInput(
     (furnaceStacksNow >= 1 || (em?.furnaceHeatAccum ?? 0) > 0 || heatRatio < 0.35);
   const criticalBreach = maxEnemyY >= CRITICAL_BREACH_Y;
   let tier: ThrottleTier;
+  const kilnWindActive = em?.hasKilnDraftBellows === true && (em.kilnDraftActiveTicks ?? 0) > 0;
+  const kilnWindImminent =
+    em?.hasKilnDraftBellows === true &&
+    !kilnWindActive &&
+    (em.kilnDraftCooldownTicks ?? 999) <= 90 &&
+    heatRatio > 0.62 &&
+    !hasUrgent;
+  const thermalShieldBuyoutReady =
+    em?.hasThermalShieldCapacitor === true &&
+    state.cardMods.ventBarrierHp >= (em.thermalShieldCancelThreshold ?? 40) &&
+    (em.thermalShieldCancelsUsedInTide ?? 0) < (em.thermalShieldMaxCancelsPerTide ?? 2);
   if (bossHeatFlare && heatRatio > (hasRedlineGov ? 0.58 : 0.65)) {
     tier = 0;
+  } else if (kilnWindImminent && !turret.overheated) {
+    // #27 Kiln Draft Bellows: vent down slightly right before 5s wind so ambient +6/s heat lifts into Redline cleanly
+    tier = 0;
+  } else if (kilnWindActive && !turret.overheated && heatRatio < 0.78) {
+    // #27 Kiln Draft Bellows: ride Redline cleanly during wind without pushing into overheat lock
+    tier = heatRatio < 0.56 ? 2 : 1;
+  } else if (thermalShieldBuyoutReady && criticalBreach && !turret.overheated) {
+    // #54 Thermal Shield Capacitor: safely push Tier 3 during breach knowing overheat buyout resets heat with 0 lock
+    tier = 3;
   } else if (bulkheadInvulnActive && !turret.overheated) {
     // #53 Emergency Bulkhead: capitalize on 2.2s invuln + 1.25x fire rate with aggressive throttle
     if (hasCryoInversion) {
@@ -3144,6 +3332,7 @@ function recordCardTriggerEvents(
   prevMaxShackleId: number,
   prevMaxVacuumLaneId: number,
   prevSlagBleedActive: boolean,
+  prevSlagPlateConverted: number,
   ownedSet: ReadonlySet<string>,
   counts: Map<string, number>,
 ): void {
@@ -3194,6 +3383,31 @@ function recordCardTriggerEvents(
   const hasTrenchBaffle = ownedSet.has('survival-trench-baffle');
   const hasEmergencyBulkhead = ownedSet.has('survival-emergency-bulkhead');
   const hasWeldDroneBay = ownedSet.has('survival-weld-drone-bay');
+  const hasKilnDraft = ownedSet.has('tide-kiln-draft-bellows');
+  const hasRailCorridor = ownedSet.has('tide-rail-corridor-protocol');
+  const hasShatterBreach = ownedSet.has('ballistics-shatter-breach-charge');
+  const hasTwinBeamFilament = ownedSet.has('chassis-twin-beam-filament');
+  const hasSlagPlate = ownedSet.has('survival-slag-plate-converter');
+  const hasVolatileAshfall = ownedSet.has('tide-volatile-ashfall');
+  const hasStormPylon = ownedSet.has('tide-storm-pylon-surge');
+  const hasThermalShield = ownedSet.has('survival-thermal-shield-capacitor');
+  const hasThermalSink = ownedSet.has('chassis-thermal-sink-tower');
+  const hasGravityBarricade = ownedSet.has('tide-gravity-barricade-rig');
+
+  if (hasSlagPlate) {
+    const curConverted = em?.slagPlateBarrierConvertedInTide ?? 0;
+    if (curConverted > prevSlagPlateConverted + 1e-6) {
+      incrementMap(counts, 'survival-slag-plate-converter', 1);
+    } else if (state.tide !== prevTide && cm.ventBarrierHp > prevVentBarrierHp + 0.5) {
+      incrementMap(counts, 'survival-slag-plate-converter', 1);
+    }
+  }
+  if (hasThermalShield && state.tide === prevTide && cm.ventBarrierHp > prevVentBarrierHp + 0.5) {
+    incrementMap(counts, 'survival-thermal-shield-capacitor', 1);
+  }
+  if (hasRailCorridor && state.phase === 'combat' && state.tide !== prevTide) {
+    incrementMap(counts, 'tide-rail-corridor-protocol', 1);
+  }
 
   if (hasSlagBleed && !prevSlagBleedActive && em?.slagBleedActive === true) {
     incrementMap(counts, 'chassis-slag-bleed-cooler', 1);
@@ -3314,6 +3528,10 @@ function recordCardTriggerEvents(
           if (hasShredResonance) {
             incrementMap(counts, 'ballistics-shred-resonance', 1);
           }
+        } else if (source === 'storm_pylon') {
+          if (hasStormPylon) {
+            incrementMap(counts, 'tide-storm-pylon-surge', 1);
+          }
         }
         break;
       }
@@ -3332,6 +3550,10 @@ function recordCardTriggerEvents(
       case 'deployable_spawn':
         if (hasPylon && ev.kind === 'arc_pylon') {
           incrementMap(counts, 'ballistics-arc-pylon-beacon', 1);
+        } else if (hasThermalSink && ev.kind === 'thermal_sink_tower') {
+          incrementMap(counts, 'chassis-thermal-sink-tower', 1);
+        } else if (hasGravityBarricade && ev.kind === 'gravity_barricade') {
+          incrementMap(counts, 'tide-gravity-barricade-rig', 1);
         }
         break;
       case 'quench_cone':
@@ -3372,6 +3594,24 @@ function recordCardTriggerEvents(
         break;
       case 'emergency_bulkhead':
         if (hasEmergencyBulkhead) incrementMap(counts, 'survival-emergency-bulkhead', 1);
+        break;
+      case 'kiln_draft_wind':
+        if (hasKilnDraft && ev.active === true) incrementMap(counts, 'tide-kiln-draft-bellows', 1);
+        break;
+      case 'shatter_breach_cone':
+        if (hasShatterBreach) incrementMap(counts, 'ballistics-shatter-breach-charge', 1);
+        break;
+      case 'filament_spawn':
+        if (hasTwinBeamFilament) incrementMap(counts, 'chassis-twin-beam-filament', 1);
+        break;
+      case 'volatile_ashfall_blast':
+        if (hasVolatileAshfall) incrementMap(counts, 'tide-volatile-ashfall', 1);
+        break;
+      case 'thermal_shield_capacitor':
+        if (hasThermalShield) incrementMap(counts, 'survival-thermal-shield-capacitor', 1);
+        break;
+      case 'gravity_barricade_blast':
+        if (hasGravityBarricade) incrementMap(counts, 'tide-gravity-barricade-rig', 1);
         break;
       default:
         break;
@@ -3415,6 +3655,7 @@ export function stepSimWithCardTelemetry(
   }
   const trackSlagBleed = ownedSet.has('chassis-slag-bleed-cooler');
   const prevSlagBleedActive = trackSlagBleed && state.expansionMods?.slagBleedActive === true;
+  const prevSlagPlateConverted = state.expansionMods?.slagPlateBarrierConvertedInTide ?? 0;
   terminalDepthScratch.mask = 0;
   terminalDepthScratch.largeDepth = -1;
   if (ownedSet.has('ballistics-terminal-execution') && state.expansionMods?.hasTerminalExecution === true) {
@@ -3435,13 +3676,18 @@ export function stepSimWithCardTelemetry(
     trackVacuumLane && Array.isArray(state.vacuumLanes) && state.vacuumLanes.length > 0;
   const slagBleedActivated =
     trackSlagBleed && !prevSlagBleedActive && state.expansionMods?.slagBleedActive === true;
+  const batch4StateDelta =
+    state.tide !== prevTide ||
+    state.cardMods.ventBarrierHp > prevVentBarrierHp + 0.5 ||
+    (state.expansionMods?.slagPlateBarrierConvertedInTide ?? 0) > prevSlagPlateConverted + 1e-6;
   if (
     ownedSet.size > 0 &&
     (events.length > 0 ||
       (prevPhase === 'combat' && prevVentArmed) ||
       shackleCountIncreased ||
       hasActiveVacuumLanes ||
-      slagBleedActivated)
+      slagBleedActivated ||
+      batch4StateDelta)
   ) {
     recordCardTriggerEvents(
       state,
@@ -3455,6 +3701,7 @@ export function stepSimWithCardTelemetry(
       prevMaxShackleId,
       prevMaxVacuumLaneId,
       prevSlagBleedActive,
+      prevSlagPlateConverted,
       ownedSet,
       counts,
     );
@@ -4176,10 +4423,12 @@ export function runSynergyEval(options: {
   readonly runsPerTurret: number;
   readonly maxTides: number;
   readonly baseSeed: number;
+  readonly presets?: readonly SynergyPresetDef[];
 }): SynergyEvalReport {
+  const activePresets = options.presets ?? EXPANSION_SYNERGY_PRESETS;
   const uniqueTurretIds = new Set<TurretId>();
-  for (let i = 0; i < EXPANSION_SYNERGY_PRESETS.length; i += 1) {
-    const preset = EXPANSION_SYNERGY_PRESETS[i]!;
+  for (let i = 0; i < activePresets.length; i += 1) {
+    const preset = activePresets[i]!;
     for (let j = 0; j < preset.turrets.length; j += 1) {
       uniqueTurretIds.add(preset.turrets[j]!);
     }
@@ -4198,8 +4447,8 @@ export function runSynergyEval(options: {
     `synergy-v1|rpt=${options.runsPerTurret}|maxTides=${options.maxTides}|seed=${options.baseSeed}`,
   ];
 
-  for (let pIdx = 0; pIdx < EXPANSION_SYNERGY_PRESETS.length; pIdx += 1) {
-    const preset = EXPANSION_SYNERGY_PRESETS[pIdx]!;
+  for (let pIdx = 0; pIdx < activePresets.length; pIdx += 1) {
+    const preset = activePresets[pIdx]!;
     let runsCount = 0;
     let baseTideSum = 0;
     let baseWins = 0;

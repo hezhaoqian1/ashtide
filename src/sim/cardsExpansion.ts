@@ -596,7 +596,7 @@ const THERMAL_SHIELD_CFG = readBatch4B1Effect('survival-thermal-shield-capacitor
 const MAX_VOLATILE_DETONATIONS_PER_TRIGGER = 4;
 const VOLATILE_CASCADE_HOP_DECAY = 0.75;
 const VOLATILE_CASCADE_MIN_MULT = 0.5;
-const VOLATILE_BOSS_DAMAGE_CAP_BASE = 280;
+const VOLATILE_BOSS_DAMAGE_CAP_MULT = 2;
 const STORM_PYLON_COOLDOWN_TICKS = 27;
 const STORM_PYLON_HOP_DECAY = 0.9;
 const volatileQueueScratch: Asher[] = [];
@@ -9112,7 +9112,7 @@ function handleVolatileAshfallOnKill(
     );
     const tuningMult = 1 + Math.max(0, sanitizeFinite(state.cardMods.tuningDamageBonus, 0, 0, 100));
     const blastDmgBase = round2(baseBlastDmg * tuningMult);
-    const bossDmgCap = round2(VOLATILE_BOSS_DAMAGE_CAP_BASE * tuningMult);
+    const bossDmgCap = round2(baseBlastDmg * VOLATILE_BOSS_DAMAGE_CAP_MULT * tuningMult);
     let bossDmgApplied = 0;
 
     let qIdx = 0;

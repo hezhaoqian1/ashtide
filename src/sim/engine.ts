@@ -7692,13 +7692,7 @@ function stepTurret(
     }
   } else {
     const kilnForcedHeatPerSec = getKilnDraftForcedHeatPerSecExpansion(state);
-    if (kilnForcedHeatPerSec > 0) {
-      // #27 灰窑鼓风潮: during active 4.5s kiln draft wind, pause passive cooling and force +5.0/s heat (can trigger redline & overheat)
-      turret.heat = Math.min(maxHeat, currentHeat + kilnForcedHeatPerSec * FIXED_DT);
-      if (shouldTriggerOverheatExpansion(state, maxHeat)) {
-        enterTurretOverheat(state, events);
-      }
-    } else if (currentHeat > 0) {
+    if (currentHeat > 0 || kilnForcedHeatPerSec > 0) {
       // Net-Heat rule: passive cooling runs continuously every non-overheated tick, including while firing.
       // Ashencrown Phase 1 thermal_suppression slows passive cooling ONLY (never extends overheat lock recovery).
       const coolRate = sanitizeFinite(spec.coolRate, DEFAULT_TURRET_SPEC.coolRate, 0, 1_000_000);
@@ -7710,9 +7704,26 @@ function stepTurret(
           : 1;
       const expCoolMult = computeExpansionPassiveCoolMult(state);
       const thermalSinkFlatCool = getThermalSinkBonusCoolRateExpansion(state);
-      effectivePassiveCoolRate =
+      const rawPassiveCoolRate =
         (coolRate * tuningCoolMult * coolMult + thermalSinkFlatCool) * lawCoolMult * expCoolMult;
-      turret.heat = Math.max(0, currentHeat - effectivePassiveCoolRate * FIXED_DT);
+      if (kilnForcedHeatPerSec > 0) {
+        if (currentHeat > 0) {
+          effectivePassiveCoolRate = Math.max(0, rawPassiveCoolRate - kilnForcedHeatPerSec);
+        }
+        // #27 灰窑鼓风潮: ambient draft continuously injects +kilnForcedHeatPerSec alongside passive cooling
+        // (never hard-pauses cooling into unavoidable lock and never leaves a phantom 0.1 heat floor at idle 0)
+        turret.heat = clamp(
+          currentHeat + (kilnForcedHeatPerSec - rawPassiveCoolRate) * FIXED_DT,
+          0,
+          maxHeat,
+        );
+        if (shouldTriggerOverheatExpansion(state, maxHeat)) {
+          enterTurretOverheat(state, events);
+        }
+      } else {
+        effectivePassiveCoolRate = rawPassiveCoolRate;
+        turret.heat = Math.max(0, currentHeat - effectivePassiveCoolRate * FIXED_DT);
+      }
     }
   }
 

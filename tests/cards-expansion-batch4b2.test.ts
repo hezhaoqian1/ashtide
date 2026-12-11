@@ -226,7 +226,7 @@ describe('Batch 4B-2 staged expansion cards (#58, #60)', () => {
     }
   });
 
-  it('#58 chassis-thermal-sink-tower cuts maxHeat to 0.88x, spawns at >=72% heat with 9s CD & 2-tower cap, adds +2.4/+1.2/s law-scaled cooling, burns 95u for 24/s (25% shred, tuning-scaled), conflicts with #26, and cleans up on tide transition', () => {
+  it('#58 chassis-thermal-sink-tower cuts maxHeat to 0.88x, spawns at >=72% heat with 9s CD & 2-tower cap, adds +2.0/+1.0/s law-scaled cooling, burns 95u for 18/s (25% shred, tuning-scaled), conflicts with #26, and cleans up on tide transition', () => {
     const s = makeSim(
       482101,
       {
@@ -277,17 +277,17 @@ describe('Batch 4B-2 staged expansion cards (#58, #60)', () => {
     expect(clampedTower.y).toBeGreaterThanOrEqual(180);
     expect(clampedTower.y).toBeLessThanOrEqual(740);
 
-    // 3. Verify +2.4/s cooling for 1 tower & diminishing +3.6/s for 2 towers, scaled by lawCoolMult!
+    // 3. Verify +2.0/s cooling for 1 tower & diminishing +3.0/s for 2 towers, scaled by lawCoolMult!
     s.turret.heat = 50;
     stepSim(s, { aimX: TURRET_X, aimY: 100, holdFire: false });
-    expect(50 - s.turret.heat).toBeCloseTo((18 + 2.4) / 60, 4);
+    expect(50 - s.turret.heat).toBeCloseTo((18 + 2.0) / 60, 4);
 
     // Expansion cooling penalty (#53 bulkheadCoolPenaltyActive = 0.65x) scales thermalSinkFlatCool too (19c2610b P1 fix)
     expect(applyUpgradeCard(s, 'survival-emergency-bulkhead')).toBe(true);
     s.expansionMods!.bulkheadCoolPenaltyActive = true;
     s.turret.heat = 50;
     stepSim(s, { aimX: TURRET_X, aimY: 100, holdFire: false });
-    expect(50 - s.turret.heat).toBeCloseTo((18 + 2.4) * 0.65 / 60, 4);
+    expect(50 - s.turret.heat).toBeCloseTo((18 + 2.0) * 0.65 / 60, 4);
     s.expansionMods!.bulkheadCoolPenaltyActive = false;
 
     // 4. Cooldown blocks spawn for full 540 ticks (9.0s); on tick 540 (after CD reaches 0), 2nd tower spawns
@@ -305,10 +305,10 @@ describe('Batch 4B-2 staged expansion cards (#58, #60)', () => {
     expect(towers2.length).toBe(2);
     expect(s.expansionMods?.thermalSinkCooldownTicks).toBe(540);
 
-    // 2 towers => diminishing +2.4 + +1.2 = +3.6/s passive cooling
+    // 2 towers => diminishing +2.0 + +1.0 = +3.0/s passive cooling
     s.turret.heat = 50;
     stepSim(s, { aimX: TURRET_X, aimY: 100, holdFire: false });
-    expect(50 - s.turret.heat).toBeCloseTo((18 + 3.6) / 60, 4);
+    expect(50 - s.turret.heat).toBeCloseTo((18 + 3.0) / 60, 4);
 
     // Overheated => zero bonus tower cooling (uses overheatCoolRate only)
     s.turret.overheated = true;
@@ -337,7 +337,7 @@ describe('Batch 4B-2 staged expansion cards (#58, #60)', () => {
     expect(capSim.deployables.filter((d) => d.kind === 'shoulder_autocannon').length).toBe(2);
     expect(capSim.deployables.length).toBeLessThanOrEqual(MAX_DEPLOYABLES);
 
-    // 6. Burn aura: 95u (71.25px) radius, 24 点/秒 (6 dmg every 15 ticks), 25% shred, tuning-scaled, non-crit, 12.0s (720t) lifetime
+    // 6. Burn aura: 95u (71.25px) radius, 18 点/秒 (4.5 dmg every 15 ticks), 25% shred, tuning-scaled, non-crit, 12.0s (720t) lifetime
     const auraSim = makeSim(482104, { maxHeat: 100, coolRate: 18, damage: 10 });
     expect(applyUpgradeCard(auraSim, 'chassis-thermal-sink-tower')).toBe(true);
     auraSim.turret.heat = 75;
@@ -358,9 +358,9 @@ describe('Batch 4B-2 staged expansion cards (#58, #60)', () => {
     const unarmoredHits = auraEvs.filter((e): e is HitEvent => e.type === 'hit' && e.targetId === 581);
     expect(unarmoredHits.length).toBe(4); // 4 pulses in 60 ticks (0.25s each)
     expect(unarmoredHits.every((h) => h.isCrit === false)).toBe(true);
-    expect(500 - unarmoredIn.hp).toBeCloseTo(24, 2); // exact 24 点/秒
-    // Armor 50 with 25% shred => effArmor = 37.5 => mult = 50 / (50 + 37.5) = 50 / 87.5 = 4/7 => 24 * 4/7 = 13.714
-    expect(500 - armoredIn.hp).toBeCloseTo(24 * (50 / 87.5), 1);
+    expect(500 - unarmoredIn.hp).toBeCloseTo(18, 2); // exact 18 点/秒
+    // Armor 50 with 25% shred => effArmor = 37.5 => mult = 50 / (50 + 37.5) = 50 / 87.5 = 4/7 => 18 * 4/7 = 10.286
+    expect(500 - armoredIn.hp).toBeCloseTo(18 * (50 / 87.5), 1);
     expect(outside.hp).toBe(500);
 
     // Tuning damage bonus scales aura damage cleanly
@@ -370,7 +370,7 @@ describe('Batch 4B-2 staged expansion cards (#58, #60)', () => {
       stepSim(auraSim, { aimX: TURRET_X, aimY: 100, holdFire: false });
     }
     expect(hpBeforeTuning - unarmoredIn.hp).toBeCloseTo(
-      24 * (1 + auraSim.cardMods.tuningDamageBonus),
+      18 * (1 + auraSim.cardMods.tuningDamageBonus),
       1,
     );
 
@@ -405,7 +405,7 @@ describe('Batch 4B-2 staged expansion cards (#58, #60)', () => {
     shrapSim.turret.heat = 75;
     stepSim(shrapSim, { aimX: TURRET_X, aimY: 100, holdFire: false });
     const shrapTower = shrapSim.deployables.find((d) => d.kind === 'thermal_sink_tower')!;
-    const dyingTarget = makeAsher({ id: 590, x: shrapTower.x + 50, y: shrapTower.y, hp: 5, maxHp: 500 });
+    const dyingTarget = makeAsher({ id: 590, x: shrapTower.x + 50, y: shrapTower.y, hp: 4, maxHp: 500 });
     const shrapWitness = makeAsher({ id: 591, x: shrapTower.x + 115, y: shrapTower.y, hp: 500, maxHp: 500 }); // outside 71.25+14 aura, inside shrapnel range of dyingTarget
     shrapSim.ashers.push(dyingTarget, shrapWitness);
     for (let t = 0; t < 16; t += 1) {
