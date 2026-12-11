@@ -10965,4 +10965,152 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       s.events.emit('shutdown');
     }
   });
+
+  it('58. [Audit 0b6aa45f P1-3] non-touch pointercancel & window pointercancel clear held RMB, computeHoldFire lockout & manualCoolHoldMs while touch aim stays active (touch cancel preserves RMB)', () => {
+    const makeRmb = (
+      id: number,
+      pointerType = 'mouse',
+      isDown = true,
+      wasCanceled = false,
+    ): PointerStub => ({
+      id,
+      x: 270,
+      y: 420,
+      button: 2,
+      wasTouch: false,
+      wasCanceled,
+      pointerType,
+      event: { pointerId: id, pointerType },
+      isDown,
+      leftButtonDown: () => false,
+      rightButtonDown: () => isDown,
+    });
+
+    const runCase = (
+      label: string,
+      cancel: (s: SceneTestAccess) => void,
+      expectRmbCleared: boolean,
+    ): void => {
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+      });
+      scene.create();
+      const s = scene as unknown as SceneTestAccess;
+
+      s.bannerTimerMs = 0;
+      s.sim.ashers.length = 0;
+      s.sim.tide = 2;
+      s.sim.phase = 'combat';
+      s.sim.turret.throttleTier = 2;
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.92;
+      s.sim.turret.overheated = false;
+      scene.update(50, 50);
+      expect(s.onboardingFlow.isThermalRescueActive(), `${label}: rescue armed`).toBe(true);
+
+      // Hold desktop RMB (id=61) + active touch aim finger (id=62) + secondary touch finger (id=63)
+      s.input.emit('pointerdown', makeRmb(61, 'mouse', true));
+      s.input.emit('pointerdown', makePointer(62, 270, 500, true, true, 62));
+      s.input.emit('pointerdown', makePointer(63, 220, 520, true, true, 63));
+      expect(s.pointerDownRight, `${label}: RMB held`).toBe(true);
+      expect(s.touchTracker.isAimPointerActive(), `${label}: touch aim held`).toBe(true);
+      expect(s.computeHoldFire(), `${label}: RMB suppresses fire`).toBe(false);
+
+      // Accumulate 180ms (< 250ms cool-hold threshold) while RMB is held
+      let t = 100;
+      for (const dt of [50, 50, 50, 30]) {
+        s.sim.ashers.length = 0;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+        s.sim.turret.overheated = false;
+        scene.update(t, dt);
+        t += dt;
+      }
+      expect(s.onboardingFlow.isThermalRescueActive(), `${label}: still active at 180ms`).toBe(true);
+
+      // Trigger cancel while touch aim finger (id=62) remains active
+      cancel(s);
+      expect(s.touchTracker.isAimPointerActive(), `${label}: aim stays active`).toBe(true);
+      expect(s.pointerDownRight, `${label}: pointerDownRight`).toBe(!expectRmbCleared);
+      expect(s.computeHoldFire(), `${label}: computeHoldFire unlocked iff RMB cleared`).toBe(
+        expectRmbCleared,
+      );
+
+      if (expectRmbCleared) {
+        // Engage Touch Cool Pad on the SAME frame (while touch aim finger 62 stays held):
+        // holding 100ms MUST NOT resolve rescue (proves stale 180ms RMB hold was truly wiped!),
+        // and holding +150ms more (250ms fresh cool hold) MUST genuinely resolve rescue (non-tautological!)
+        const coolX = TOUCH_COOL_PAD_RECT.x + TOUCH_COOL_PAD_RECT.w * 0.5;
+        const coolY = TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h * 0.5;
+        s.input.emit('pointerdown', makePointer(65, coolX, coolY, true, true, 65));
+        expect(s.touchTracker.isCoolPadHeld(), `${label}: Touch Cool Pad engaged`).toBe(true);
+        for (const dt of [50, 50]) {
+          s.sim.ashers.length = 0;
+          s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+          s.sim.turret.overheated = false;
+          scene.update(t, dt);
+          t += dt;
+        }
+        expect(
+          s.onboardingFlow.isThermalRescueActive(),
+          `${label}: 100ms fresh cool hold after cancel MUST NOT falsely resolve rescue`,
+        ).toBe(true);
+        for (const dt of [50, 50, 50]) {
+          s.sim.ashers.length = 0;
+          s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+          s.sim.turret.overheated = false;
+          scene.update(t, dt);
+          t += dt;
+        }
+        expect(
+          s.onboardingFlow.isThermalRescueActive(),
+          `${label}: +150ms (250ms fresh cool hold) MUST resolve rescue`,
+        ).toBe(false);
+      } else {
+        // Touch cancel preserved independent desktop RMB -> holding 100ms more (280ms total) resolves cleanly
+        for (const dt of [50, 50]) {
+          s.sim.ashers.length = 0;
+          s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+          s.sim.turret.overheated = false;
+          scene.update(t, dt);
+          t += dt;
+        }
+        expect(
+          s.onboardingFlow.isThermalRescueActive(),
+          `${label}: preserved RMB resolves after 280ms total`,
+        ).toBe(false);
+      }
+      s.events.emit('shutdown');
+    };
+
+    // Touch cancels (Phaser & window, including empty pointerType on touch-owned pointerId) MUST preserve independently held desktop RMB
+    runCase(
+      'phaser touch pointercancel',
+      (s) => s.input.emit('pointercancel', makePointer(63, 220, 520, true, false, 63, true)),
+      false,
+    );
+    runCase(
+      'window touch pointercancel',
+      () => emitWindowEvent('pointercancel', { pointerType: 'touch', pointerId: 63 }),
+      false,
+    );
+    runCase(
+      'window empty-pointerType touch-owned pointercancel',
+      () => emitWindowEvent('pointercancel', { pointerType: '', pointerId: 63 }),
+      false,
+    );
+
+    // Non-touch cancels (Phaser & window mouse/pen/empty) MUST clear held RMB & manualCoolHoldMs even while touch aim stays active
+    runCase(
+      'phaser mouse pointercancel',
+      (s) => s.input.emit('pointercancel', makeRmb(61, 'mouse', false, true)),
+      true,
+    );
+    for (const pointerType of ['mouse', 'pen', ''] as const) {
+      runCase(
+        `window ${pointerType || 'empty'} pointercancel`,
+        () => emitWindowEvent('pointercancel', { pointerType, pointerId: 61 }),
+        true,
+      );
+    }
+  });
 });

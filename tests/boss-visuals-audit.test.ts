@@ -167,6 +167,8 @@ interface FillPathRecord {
   readonly minY: number;
   readonly maxY: number;
   readonly vertCount: number;
+  readonly xs: readonly number[];
+  readonly ys: readonly number[];
   readonly color: number;
   readonly alpha: number;
 }
@@ -303,6 +305,8 @@ class AuditMockGraphics {
         minY,
         maxY,
         vertCount: Math.min(this.curPathXs.length, this.curPathYs.length),
+        xs: [...this.curPathXs],
+        ys: [...this.curPathYs],
         color: this.lastFillColor,
         alpha: this.lastFillAlpha,
       });
@@ -10572,57 +10576,262 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       expect(s.worldGfx.pathYs.length).toBeGreaterThan(0);
       assertCanvas2DClipped('Breachfang F3 lunging at DEFENSE_LINE_Y');
 
-      // 4F-2. [Audit 4dc33ccc P2-4] Breachfang concave fang root MUST split along internal diagonal (bx1,by1)-(bx2,by2)
-      // on BOTH WebGL and Canvas2D (no convex fill across concave bay P0=(bx0,by0) <-> P2=(tx,ty)!)
+      // 4F-2. [Audit 4dc33ccc P2-4 & 0b6aa45f P2-6] Breachfang concave fang root + molten outer blade:
+      // Split strictly along internal diagonal (bx1,by1)-(bx2,by2) with ZERO duplicate (bx1,by1)-(tx,ty)-(bx2,by2) overdraw
+      // across ALL 3 forms (Form 1/2/3) on BOTH WebGL and Canvas2D, plus exact clipped vertex/bounds parity across DEFENSE_LINE_Y!
       const sWebGL = attachSceneMocks(new AshtideScene(), true);
       sWebGL.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
-      sWebGL.bossPresentation.update(
-        { tide: 15, tideTick: 300, pendingSpawns: [], activeBoss: breachF2 },
-        16,
-        sWebGL.accessibility,
-      );
-      sWebGL.worldGfx.clear();
-      sWebGL.drawAsher(sWebGL.worldGfx, breachF2, 270, 340, 1, 'elite');
-      const fangRootBandMinY = 340 + rBreach * 0.35;
-      const webglFangRootTris = sWebGL.worldGfx.ops.filter(
-        (op) =>
-          op.op === 'tri' &&
-          op.color === 0x2e120e &&
-          Math.abs(op.alpha - 1) < 1e-4 &&
-          Math.min(op.y!, op.y1!, op.y2!) >= fangRootBandMinY,
-      );
-      expect(
-        webglFangRootTris.length,
-        'WebGL Breachfang F2 fang root emits 4 triangles (2 per side along internal diagonal bx1-bx2)',
-      ).toBe(4);
-      for (const tri of webglFangRootTris) {
-        const minY = Math.min(tri.y!, tri.y1!, tri.y2!);
-        const maxY = Math.max(tri.y!, tri.y1!, tri.y2!);
-        // Old concave fillQuadFast split along external diagonal P0-P2 (y=340+0.38r to y=340+1.30r -> span 0.92r)!
-        // Internal diagonal split yields (P0,P1,P3) spanning 0.48r and (P1,P2,P3) spanning 0.74r — NEVER containing both P0 and P2!
-        expect(
-          maxY - minY,
-          'WebGL concave fang root triangle must not span external diagonal P0->P2 (0.92*r)',
-        ).toBeLessThan(rBreach * 0.8);
-      }
+      sWebGL.visualTimeMs = s.visualTimeMs;
+      const fangFormSpecs = [
+        { formIndex: 1 as const, id: 4431, plateFill: 0x261510, fangOuterColor: 0xfb923c, fangFlare: 0.86, fangTipSpread: 0.34, fangTipYMult: 1.3 },
+        { formIndex: 2 as const, id: 4432, plateFill: 0x2e120e, fangOuterColor: 0xff8a3d, fangFlare: 1.14, fangTipSpread: 0.68, fangTipYMult: 1.3 },
+        { formIndex: 3 as const, id: 4433, plateFill: 0x360d0d, fangOuterColor: 0xfde047, fangFlare: 1.06, fangTipSpread: 0.48, fangTipYMult: 1.38 },
+      ] as const;
 
-      // Canvas2D emits matching 4 clipped 3-vertex triangles (2 per side) for Breachfang F2 fang root
-      s.worldGfx.clear();
-      s.drawAsher(s.worldGfx, breachF2, 270, 340, 1, 'elite');
-      assertCanvas2DClipped('Breachfang F2 interior concave fang root');
-      const c2dFangRootPaths = s.worldGfx.fillPaths.filter(
-        (fp) =>
-          fp.color === 0x2e120e &&
-          Math.abs(fp.alpha - 1) < 1e-4 &&
-          fp.minY >= fangRootBandMinY,
-      );
-      expect(
-        c2dFangRootPaths.length,
-        'Canvas2D Breachfang F2 fang root emits 4 clipped triangles matching WebGL internal diagonal split',
-      ).toBe(4);
-      for (const fp of c2dFangRootPaths) {
-        expect(fp.vertCount, 'Each unclipped Canvas2D fang root half is a 3-vertex triangle').toBe(3);
-        expect(fp.maxY - fp.minY).toBeLessThan(rBreach * 0.8);
+      const hasVertex = (pts: ReadonlyArray<readonly [number, number]>, px: number, py: number): boolean =>
+        pts.some(([x, y]) => Math.abs(x - px) < 1e-4 && Math.abs(y - py) < 1e-4);
+
+      const dedupeSortedVerts = (pts: ReadonlyArray<readonly [number, number]>): Array<readonly [number, number]> => {
+        const out: Array<readonly [number, number]> = [];
+        for (const [x, y] of pts) {
+          if (!hasVertex(out, x, y)) {
+            out.push([x, y]);
+          }
+        }
+        out.sort((a, b) => (Math.abs(a[0] - b[0]) > 1e-4 ? a[0] - b[0] : a[1] - b[1]));
+        return out;
+      };
+
+      const computeVertBounds = (pts: ReadonlyArray<readonly [number, number]>) => {
+        let minX = Number.POSITIVE_INFINITY;
+        let maxX = Number.NEGATIVE_INFINITY;
+        let minY = Number.POSITIVE_INFINITY;
+        let maxY = Number.NEGATIVE_INFINITY;
+        for (const [x, y] of pts) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+        return { minX, maxX, minY, maxY };
+      };
+
+      for (const spec of fangFormSpecs) {
+        const bfForm = makeBreachfangAsher({
+          id: spec.id,
+          formIndex: spec.formIndex,
+          shield: 0,
+          maxShield: 0,
+        });
+        const rForm = computeBossVisualRadius(bfForm.radius);
+        const strideForm = Math.sin(s.visualTimeMs * 0.011 + bfForm.id * 1.7) * 1.8;
+        const cxForm = 270 + strideForm * 0.38;
+        sWebGL.bossPresentation.update(
+          { tide: 15, tideTick: 300, pendingSpawns: [], activeBoss: bfForm },
+          16,
+          sWebGL.accessibility,
+        );
+        s.bossPresentation.update(
+          { tide: 15, tideTick: 300, pendingSpawns: [], activeBoss: bfForm },
+          16,
+          s.accessibility,
+        );
+
+        // (a) Unclipped interior check: 1 plateFill root tri + 1 fangOuterColor outer tri per side, sharing exact internal diagonal (bx1,by1)-(bx2,by2)
+        const cyInterior = 340;
+        const rootBandMinY = cyInterior + rForm * 0.35;
+        const outerBandMinY = cyInterior + rForm * 0.5;
+        sWebGL.worldGfx.clear();
+        sWebGL.drawAsher(sWebGL.worldGfx, bfForm, 270, cyInterior, 1, 'elite');
+        s.worldGfx.clear();
+        s.drawAsher(s.worldGfx, bfForm, 270, cyInterior, 1, 'elite');
+        assertCanvas2DClipped(`Breachfang F${spec.formIndex} interior concave fang`);
+
+        const webglRootTris = sWebGL.worldGfx.ops.filter(
+          (op) =>
+            op.op === 'tri' &&
+            op.color === spec.plateFill &&
+            Math.abs(op.alpha - 1) < 1e-4 &&
+            Math.min(op.y!, op.y1!, op.y2!) >= rootBandMinY,
+        );
+        const webglOuterTris = sWebGL.worldGfx.ops.filter(
+          (op) =>
+            op.op === 'tri' &&
+            op.color === spec.fangOuterColor &&
+            Math.abs(op.alpha - 1) < 1e-4 &&
+            Math.min(op.y!, op.y1!, op.y2!) >= outerBandMinY,
+        );
+        const c2dRootPaths = s.worldGfx.fillPaths.filter(
+          (fp) => fp.color === spec.plateFill && Math.abs(fp.alpha - 1) < 1e-4 && fp.minY >= rootBandMinY,
+        );
+        const c2dOuterPaths = s.worldGfx.fillPaths.filter(
+          (fp) => fp.color === spec.fangOuterColor && Math.abs(fp.alpha - 1) < 1e-4 && fp.minY >= outerBandMinY,
+        );
+
+        expect(
+          webglRootTris.length,
+          `WebGL Breachfang F${spec.formIndex}: exactly 2 plateFill root tris (1 per side, zero duplicate tip overdraw)`,
+        ).toBe(2);
+        expect(
+          webglOuterTris.length,
+          `WebGL Breachfang F${spec.formIndex}: exactly 2 fangOuterColor outer blade tris (1 per side @ alpha 1)`,
+        ).toBe(2);
+        expect(
+          c2dRootPaths.length,
+          `Canvas2D Breachfang F${spec.formIndex}: exactly 2 plateFill root paths (1 per side, zero duplicate tip overdraw)`,
+        ).toBe(2);
+        expect(
+          c2dOuterPaths.length,
+          `Canvas2D Breachfang F${spec.formIndex}: exactly 2 fangOuterColor outer blade paths (1 per side @ alpha 1)`,
+        ).toBe(2);
+
+        for (let idx = 0; idx < 2; idx += 1) {
+          const side = idx === 0 ? -1 : 1;
+          const bx0 = cxForm + side * rForm * 0.44;
+          const by0 = cyInterior + rForm * 0.38;
+          const bx1 = cxForm + side * rForm * spec.fangFlare;
+          const by1 = cyInterior + rForm * 0.56;
+          const tx = cxForm + side * rForm * spec.fangTipSpread;
+          const ty = cyInterior + rForm * spec.fangTipYMult;
+          const bx2 = cxForm + side * rForm * (spec.fangTipSpread + 0.14);
+          const by2 = cyInterior + rForm * 0.86;
+
+          const wRoot = webglRootTris[idx]!;
+          const wOuter = webglOuterTris[idx]!;
+          const cRoot = c2dRootPaths[idx]!;
+          const cOuter = c2dOuterPaths[idx]!;
+          const wRootPts: ReadonlyArray<readonly [number, number]> = [
+            [wRoot.x!, wRoot.y!],
+            [wRoot.x1!, wRoot.y1!],
+            [wRoot.x2!, wRoot.y2!],
+          ];
+          const wOuterPts: ReadonlyArray<readonly [number, number]> = [
+            [wOuter.x!, wOuter.y!],
+            [wOuter.x1!, wOuter.y1!],
+            [wOuter.x2!, wOuter.y2!],
+          ];
+          const cRootPts: ReadonlyArray<readonly [number, number]> = cRoot.xs.map((x, i) => [x, cRoot.ys[i]!]);
+          const cOuterPts: ReadonlyArray<readonly [number, number]> = cOuter.xs.map((x, i) => [x, cOuter.ys[i]!]);
+
+          expect(cRoot.vertCount, `Canvas2D F${spec.formIndex} side=${side} root is 3-vertex tri`).toBe(3);
+          expect(cOuter.vertCount, `Canvas2D F${spec.formIndex} side=${side} outer blade is 3-vertex tri`).toBe(3);
+
+          // Root triangle = (bx0,by0)-(bx1,by1)-(bx2,by2) ONLY (never pairs (bx0,by0) with tip (tx,ty))
+          for (const [label, pts] of [
+            ['WebGL', wRootPts],
+            ['Canvas2D', cRootPts],
+          ] as const) {
+            expect(hasVertex(pts, bx0, by0), `${label} F${spec.formIndex} side=${side} root has (bx0,by0)`).toBe(true);
+            expect(hasVertex(pts, bx1, by1), `${label} F${spec.formIndex} side=${side} root has diagonal (bx1,by1)`).toBe(true);
+            expect(hasVertex(pts, bx2, by2), `${label} F${spec.formIndex} side=${side} root has diagonal (bx2,by2)`).toBe(true);
+            expect(hasVertex(pts, tx, ty), `${label} F${spec.formIndex} side=${side} root must NEVER pair (bx0,by0) with (tx,ty)`).toBe(false);
+          }
+          // Outer blade triangle = (bx1,by1)-(tx,ty)-(bx2,by2) ONLY (shares exact internal diagonal, never includes (bx0,by0))
+          for (const [label, pts] of [
+            ['WebGL', wOuterPts],
+            ['Canvas2D', cOuterPts],
+          ] as const) {
+            expect(hasVertex(pts, bx1, by1), `${label} F${spec.formIndex} side=${side} outer has diagonal (bx1,by1)`).toBe(true);
+            expect(hasVertex(pts, tx, ty), `${label} F${spec.formIndex} side=${side} outer has tip (tx,ty)`).toBe(true);
+            expect(hasVertex(pts, bx2, by2), `${label} F${spec.formIndex} side=${side} outer has diagonal (bx2,by2)`).toBe(true);
+            expect(hasVertex(pts, bx0, by0), `${label} F${spec.formIndex} side=${side} outer must NEVER include (bx0,by0)`).toBe(false);
+          }
+        }
+
+        // (b) Lunge clipping across DEFENSE_LINE_Y: verify WebGL vs Canvas2D clipped vertex & bounds parity
+        // Pose 1 (cy = DEFENSE_LINE_Y - 0.95*r): root unclipped (3 verts), outer blade clipped to 4-vert trapezoid at DEFENSE_LINE_Y
+        // Pose 2 (cy = DEFENSE_LINE_Y - 0.72*r): root clipped to 4-vert trapezoid, outer blade clipped to 3-vert triangle at DEFENSE_LINE_Y
+        const lungePoses = [
+          { label: 'outer-trapezoid', cy: DEFENSE_LINE_Y - rForm * 0.95, expectedRootVerts: 3, expectedOuterVerts: 4 },
+          { label: 'root-trapezoid-outer-tri', cy: DEFENSE_LINE_Y - rForm * 0.72, expectedRootVerts: 4, expectedOuterVerts: 3 },
+        ] as const;
+
+        for (const pose of lungePoses) {
+          const lungeRootBandMinY = pose.cy + rForm * 0.35;
+          const lungeOuterBandMinY = pose.cy + rForm * 0.5;
+          sWebGL.worldGfx.clear();
+          sWebGL.drawAsher(sWebGL.worldGfx, bfForm, 270, pose.cy, 1, 'elite');
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, bfForm, 270, pose.cy, 1, 'elite');
+          assertCanvas2DClipped(`Breachfang F${spec.formIndex} lunge ${pose.label} across DEFENSE_LINE_Y`);
+
+          const wRootClipTris = sWebGL.worldGfx.ops.filter(
+            (op) =>
+              op.op === 'tri' &&
+              op.color === spec.plateFill &&
+              Math.abs(op.alpha - 1) < 1e-4 &&
+              Math.min(op.y!, op.y1!, op.y2!) >= lungeRootBandMinY,
+          );
+          const wOuterClipTris = sWebGL.worldGfx.ops.filter(
+            (op) =>
+              op.op === 'tri' &&
+              op.color === spec.fangOuterColor &&
+              Math.abs(op.alpha - 1) < 1e-4 &&
+              Math.min(op.y!, op.y1!, op.y2!) >= lungeOuterBandMinY &&
+              (Math.max(op.x!, op.x1!, op.x2!) < cxForm - rForm * 0.25 ||
+                Math.min(op.x!, op.x1!, op.x2!) > cxForm + rForm * 0.25),
+          );
+          const cRootClipPaths = s.worldGfx.fillPaths.filter(
+            (fp) => fp.color === spec.plateFill && Math.abs(fp.alpha - 1) < 1e-4 && fp.minY >= lungeRootBandMinY,
+          );
+          const cOuterClipPaths = s.worldGfx.fillPaths.filter(
+            (fp) =>
+              fp.color === spec.fangOuterColor &&
+              Math.abs(fp.alpha - 1) < 1e-4 &&
+              fp.minY >= lungeOuterBandMinY &&
+              (fp.maxX < cxForm - rForm * 0.25 || fp.minX > cxForm + rForm * 0.25),
+          );
+
+          expect(cRootClipPaths.length, `F${spec.formIndex} ${pose.label} Canvas2D emits 2 clipped root paths`).toBe(2);
+          expect(cOuterClipPaths.length, `F${spec.formIndex} ${pose.label} Canvas2D emits 2 clipped outer paths`).toBe(2);
+          expect(
+            wRootClipTris.length,
+            `F${spec.formIndex} ${pose.label} WebGL fans ${pose.expectedRootVerts}-vert root into ${2 * (pose.expectedRootVerts - 2)} tris`,
+          ).toBe(2 * (pose.expectedRootVerts - 2));
+          expect(
+            wOuterClipTris.length,
+            `F${spec.formIndex} ${pose.label} WebGL fans ${pose.expectedOuterVerts}-vert outer into ${2 * (pose.expectedOuterVerts - 2)} tris`,
+          ).toBe(2 * (pose.expectedOuterVerts - 2));
+
+          for (const [partLabel, wTris, cPaths, expectedVerts, mustTouchDefLine] of [
+            ['root', wRootClipTris, cRootClipPaths, pose.expectedRootVerts, pose.expectedRootVerts === 4],
+            ['outer', wOuterClipTris, cOuterClipPaths, pose.expectedOuterVerts, true],
+          ] as const) {
+            for (let idx = 0; idx < 2; idx += 1) {
+              const side = idx === 0 ? -1 : 1;
+              const cPath = cPaths[idx]!;
+              expect(cPath.vertCount, `F${spec.formIndex} ${pose.label} ${partLabel} side=${side} Canvas2D vertCount`).toBe(expectedVerts);
+              const sideWTris = wTris.filter((op) => {
+                const midX = (op.x! + op.x1! + op.x2!) / 3;
+                return side < 0 ? midX < cxForm : midX > cxForm;
+              });
+              expect(sideWTris.length, `F${spec.formIndex} ${pose.label} ${partLabel} side=${side} WebGL fan tri count`).toBe(expectedVerts - 2);
+              const wVerts = dedupeSortedVerts(
+                sideWTris.flatMap((op): ReadonlyArray<readonly [number, number]> => [
+                  [op.x!, op.y!],
+                  [op.x1!, op.y1!],
+                  [op.x2!, op.y2!],
+                ]),
+              );
+              const cVerts = dedupeSortedVerts(cPath.xs.map((x, i): readonly [number, number] => [x, cPath.ys[i]!]));
+              expect(wVerts.length, `F${spec.formIndex} ${pose.label} ${partLabel} side=${side} WebGL clipped vert count`).toBe(expectedVerts);
+              expect(cVerts.length, `F${spec.formIndex} ${pose.label} ${partLabel} side=${side} Canvas2D clipped vert count`).toBe(expectedVerts);
+              for (let vi = 0; vi < expectedVerts; vi += 1) {
+                expect(wVerts[vi]![0], `F${spec.formIndex} ${pose.label} ${partLabel} side=${side} v${vi}.x parity`).toBeCloseTo(cVerts[vi]![0], 4);
+                expect(wVerts[vi]![1], `F${spec.formIndex} ${pose.label} ${partLabel} side=${side} v${vi}.y parity`).toBeCloseTo(cVerts[vi]![1], 4);
+              }
+              const wBounds = computeVertBounds(wVerts);
+              expect(wBounds.minX).toBeCloseTo(cPath.minX, 4);
+              expect(wBounds.maxX).toBeCloseTo(cPath.maxX, 4);
+              expect(wBounds.minY).toBeCloseTo(cPath.minY, 4);
+              expect(wBounds.maxY).toBeCloseTo(cPath.maxY, 4);
+              expect(wBounds.maxY).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+              if (mustTouchDefLine) {
+                expect(wBounds.maxY, `F${spec.formIndex} ${pose.label} ${partLabel} side=${side} clipped flush to DEFENSE_LINE_Y`).toBeCloseTo(DEFENSE_LINE_Y, 4);
+              }
+            }
+          }
+        }
       }
 
       // 4G. [bc5cb97 P1-2c] Ironspine Form 3 top-edge dorsal crown spikes (cy = TOP_ENGAGE_Y + r*1.15 -> spTipY < TOP_ENGAGE_Y):

@@ -8367,6 +8367,9 @@ export class AshtideScene extends Phaser.Scene {
         const pt = this.touchTracker.getLastAimPoint();
         this.aimX = pt.x;
         this.aimY = pt.y;
+        if (!wasTouch) {
+          this.pointerDownRight = false;
+        }
         this.pointerDownLeft = !this.suppressLeftFireUntilRelease;
       } else {
         this.pillPointerCaptured = false;
@@ -8593,6 +8596,7 @@ export class AshtideScene extends Phaser.Scene {
           return;
         }
         const wasKnownActive = this.activePointerIds.delete(rawId);
+        const wasTouchOwned = isTouchOwnedPointerId(rawId);
         const matchedUpgrade = this.touchUpgradeDownPointerId === rawId;
         const matchedArmory = this.touchArmoryDownPointerId === rawId;
         const matchedShowcaseAim = this.touchShowcaseAimPointerId === rawId;
@@ -8660,6 +8664,9 @@ export class AshtideScene extends Phaser.Scene {
             const pt = this.touchTracker.getLastAimPoint();
             this.aimX = pt.x;
             this.aimY = pt.y;
+            if (pType !== 'touch' && !wasTouchOwned) {
+              this.pointerDownRight = false;
+            }
             this.pointerDownLeft = !this.suppressLeftFireUntilRelease;
             this.resetManualCoolHoldIfReleased();
             return;
@@ -20550,7 +20557,7 @@ export class AshtideScene extends Phaser.Scene {
           const ty = fangTipY;
           const bx2 = cx + side * r * (fangTipSpread + 0.14);
           const by2 = cy + r * 0.86;
-          // Dark forged iron fang root (concave at bx2,by2 -> split strictly along internal diagonal bx1-bx2 for WebGL/Canvas2D parity)
+          // Dark forged iron fang root + molten outer/inner blade (concave at bx2,by2 -> split strictly along internal diagonal bx1-bx2 for WebGL/Canvas2D parity; zero duplicate tip overdraw)
           const minX = WORLD_HIGHWAY_CLIP_BOUNDS.minX;
           const maxX = WORLD_HIGHWAY_CLIP_BOUNDS.maxX;
           const minY = WORLD_HIGHWAY_CLIP_BOUNDS.minY;
@@ -20560,15 +20567,13 @@ export class AshtideScene extends Phaser.Scene {
           g.fillStyle(plateFill, 1);
           if (hasFastTri) {
             fillClippedTriangle(g, bx0, by0, bx1, by1, bx2, by2, minX, maxX, minY, maxY);
-            fillClippedTriangle(g, bx1, by1, tx, ty, bx2, by2, minX, maxX, minY, maxY);
-            g.fillStyle(fangOuterColor, 0.94);
+            g.fillStyle(fangOuterColor, 1);
             fillClippedTriangle(g, bx1, by1, tx, ty, bx2, by2, minX, maxX, minY, maxY);
             g.fillStyle(fangInnerColor, 0.88);
             fillClippedTriangle(g, fangMidX, fangMidY, tx, ty, bx2, by2, minX, maxX, minY, maxY);
           } else {
             fillClippedTriangleCanvas2D(g, bx0, by0, bx1, by1, bx2, by2, minX, maxX, minY, maxY);
-            fillClippedTriangleCanvas2D(g, bx1, by1, tx, ty, bx2, by2, minX, maxX, minY, maxY);
-            g.fillStyle(fangOuterColor, 0.94);
+            g.fillStyle(fangOuterColor, 1);
             fillClippedTriangleCanvas2D(g, bx1, by1, tx, ty, bx2, by2, minX, maxX, minY, maxY);
             g.fillStyle(fangInnerColor, 0.88);
             fillClippedTriangleCanvas2D(g, fangMidX, fangMidY, tx, ty, bx2, by2, minX, maxX, minY, maxY);
