@@ -1432,6 +1432,8 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
       'salvagePulseRadius',
       'salvageNearbyShieldStripRatio',
       'salvageHullHealOnBreak',
+      'salvageHullHealMaxPerTide',
+      'salvageHullHealUsedInTide',
       'splitterExtraOffspring',
       'splitterExtraPerTide',
       'splitterMinExtraTide',
@@ -1441,7 +1443,7 @@ describe('system rule-rewriting cards, post-clear pause flow, and determinism', 
       'offspringHarvestStacks',
     ];
     expect(cardModKeys.length).toBe(Object.keys(base.cardMods).length);
-    expect(cardModKeys.length).toBe(96);
+    expect(cardModKeys.length).toBe(98);
     for (const key of cardModKeys) {
       mutateAndCompare((s) => {
         const current = s.cardMods[key];

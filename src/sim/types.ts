@@ -578,6 +578,10 @@ export interface CardModifiers {
   salvagePulseRadius: number;
   salvageNearbyShieldStripRatio: number;
   salvageHullHealOnBreak: number;
+  /** Per-tide cap on realized hull HP healed by #17 armor_break_salvage_surge (0 = uncapped). */
+  salvageHullHealMaxPerTide: number;
+  /** Realized hull HP healed by #17 armor_break_salvage_surge so far during the current tide. */
+  salvageHullHealUsedInTide: number;
   splitterExtraOffspring: number;
   splitterExtraPerTide: number;
   splitterMinExtraTide: number;
