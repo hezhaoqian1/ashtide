@@ -13082,8 +13082,23 @@ export class AshtideScene extends Phaser.Scene {
             return;
           }
           if (this.turretShowcase.isOpen()) {
-            if (isSpace || this.isActiveMidRunProgress()) {
+            if (isSpace) {
               return;
+            }
+            if (this.isActiveMidRunProgress()) {
+              const renderState = this.turretShowcase.fillRenderState(this.showcaseRenderScratch);
+              if (!renderState.open || renderState.turretDef === null) {
+                return;
+              }
+              const actionState = this.getShowcaseActionState(
+                renderState.turretDef.id,
+                renderState.mode,
+                true,
+                this.armoryMidRunRestartArmed,
+              );
+              if (actionState.actionKind !== 'unlock') {
+                return;
+              }
             }
           } else if (isSpace && this.isActiveMidRunProgress()) {
             return;
@@ -41487,7 +41502,7 @@ export class AshtideScene extends Phaser.Scene {
       this.sim?.phase === 'combat';
     // During upgrade phase, renderUpgradeOverlay() owns drawing the onboarding cue above the dark veil
     // on overlayGfx so we skip duplicate 60Hz hudGfx geometry while still syncing depth-66 text labels.
-    if (hudFastPath && this.sim.phase !== 'upgrade') {
+    if (this.sim.phase !== 'upgrade') {
       const cueIn = this.onboardingCueRenderScratch;
       cueIn.view = view;
       cueIn.bossBarActive = bossBarActive;
@@ -45171,6 +45186,11 @@ export class AshtideScene extends Phaser.Scene {
       this.hideAshlingDebutLabels();
       return;
     }
+    if (this.armoryOpen) {
+      this.hideBossHudLabels();
+      this.hideAshlingDebutLabels();
+      return;
+    }
 
     const reducedMotion = this.isReducedMotionActive();
     const { warning, bar } = this.bossPresentation.getState();
@@ -47619,8 +47639,7 @@ export class AshtideScene extends Phaser.Scene {
     if (
       !this.isMetaPersistenceDisabled() &&
       !this.onboardingFlow.isDisabled() &&
-      !shouldDeferOnboardingBanner(this.bannerTimerMs) &&
-      typeof g.fillTriangle === 'function'
+      !shouldDeferOnboardingBanner(this.bannerTimerMs)
     ) {
       const viewIn = this.onboardingViewInputScratch;
       viewIn.phase = 'upgrade';
@@ -48836,6 +48855,8 @@ export class AshtideScene extends Phaser.Scene {
     this.sweepCalloutIsBossPriority = false;
     this.sweepCalloutBossKind = null;
     this.sweepCalloutLabel?.setVisible(false);
+    this.hideBossHudLabels();
+    this.hideAshlingDebutLabels();
     this.hideOnboardingCueLabels();
     this.onboardingHintLabel?.setVisible(false);
     this.overheatReticleLabel?.setVisible(false);
