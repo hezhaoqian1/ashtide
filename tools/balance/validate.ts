@@ -6258,7 +6258,10 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
 
   if (bundle.cardVisualMeta !== undefined) {
     for (const id of allCardById.keys()) {
-      if (bundle.cardVisualMeta[id] === undefined) {
+      if (
+        !Object.prototype.hasOwnProperty.call(bundle.cardVisualMeta, id) ||
+        bundle.cardVisualMeta[id] === undefined
+      ) {
         errors.push(`cardVisualMeta: missing visual meta entry for card "${id}"`);
       }
     }

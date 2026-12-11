@@ -6,6 +6,7 @@ import { CARD_BY_ID } from '../src/data/cards.ts';
 import {
   ALL_UPGRADE_CARDS,
   BASE_CARD_VISUAL_META_BY_ID,
+  BATCH3A_EXPANSION_CARDS,
   CARD_VISUAL_META_BY_ID,
   EXPANSION_CARD_BY_ID,
   getActiveSynergyPartners,
@@ -16,6 +17,11 @@ import { TIDEBRINGER_BY_ID } from '../src/data/tidebringers.ts';
 import { computeContrastRatio } from '../src/render/cardFaceVisuals.ts';
 import * as simModule from '../src/sim/index.ts';
 import { makeTidebringerSpec } from '../src/sim/tide.ts';
+import {
+  getCryoHotFireRateMultExpansion,
+  getEffectiveEmberAttachCooldownTicks,
+  isAsherEngageable,
+} from '../src/sim/cardsExpansion.ts';
 import {
   applyExpansionConditionalDamageSoftCap,
   applyFieldTuning,
@@ -6343,5 +6349,46 @@ describe('Audit (6eb7ff97) Q3 Sim, Balance, Copy & Bot-Loop Regression Suite', (
     fb31.ashers = [sh];
     stepAndCollect(fb31, 20, (t) => ({ aimX: TURRET_X, aimY: 500, holdFire: t === 0 }));
     expect(500 - sh.hp).toBeCloseTo(28, 1);
+  });
+
+  it('[R24-AUD-1 / R25-AUD-4] guards prototype tidebringerId in isAsherEngageable, NaN overrides in cryo/ember helpers, and bounds estimateDiscrete60HzTicksPerProc iterations', () => {
+    const protoBoss = makeTestAsher({
+      id: 66001,
+      x: TURRET_X,
+      y: 80,
+      hp: 1000,
+      maxHp: 1000,
+      radius: 40,
+      isBoss: true,
+      formIndex: 1,
+      entranceComplete: false,
+      tidebringerId: 'toString' as unknown as Asher['tidebringerId'],
+    });
+    expect(() => isAsherEngageable(protoBoss, 10)).not.toThrow();
+
+    // [R25-AUD-4a] getCryoHotFireRateMultExpansion must not leak NaN on non-finite heatRatioOverride
+    const cryoSim = createSimState(66002, { upgradeCards: BATCH3A_EXPANSION_CARDS });
+    cryoSim.tide = 10;
+    expect(applyUpgradeCard(cryoSim, 'chassis-cryo-inversion-core', BATCH3A_EXPANSION_CARDS)).toBe(true);
+    expect(getCryoHotFireRateMultExpansion(cryoSim, 0.95)).toBeLessThan(1);
+    const cryoNan = getCryoHotFireRateMultExpansion(cryoSim, Number.NaN);
+    expect(Number.isFinite(cryoNan)).toBe(true);
+    expect(cryoNan).toBe(1);
+
+    // [R25-AUD-4b] getEffectiveEmberAttachCooldownTicks must not leak NaN when emberAttachCooldownTicks is NaN
+    const emberSim = makeQ3Sim(66003, {});
+    expect(applyUpgradeCard(emberSim, 'ballistics-ember-detonator')).toBe(true);
+    emberSim.expansionMods!.emberAttachCooldownTicks = Number.NaN;
+    const emberCd = getEffectiveEmberAttachCooldownTicks(emberSim);
+    expect(Number.isFinite(emberCd) && emberCd >= 1).toBe(true);
+
+    // [R25-AUD-4c] getChargeReleaseCooldownProcNorm with huge procCooldownTicks=60_000 must stay O(1)-fast and finite
+    const chargeSim = makeQ3Sim(66004, { fireRate: 12 }, 'ashrain');
+    expect(applyUpgradeCard(chargeSim, 'chassis-charge-capacitor')).toBe(true);
+    const t0 = performance.now();
+    const norm = getChargeReleaseCooldownProcNorm(chargeSim, 60_000);
+    const elapsedMs = performance.now() - t0;
+    expect(Number.isFinite(norm) && norm > 0 && norm <= 1).toBe(true);
+    expect(elapsedMs).toBeLessThan(20);
   });
 });

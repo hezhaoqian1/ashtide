@@ -728,8 +728,10 @@ export function getOverheatCoolRateMultExpansion(state: SimState): number {
 export function getCryoHotFireRateMultExpansion(state: SimState, heatRatioOverride?: number): number {
   const em = state.expansionMods;
   if (em === undefined || em.hasCryoInversion !== true) return 1;
-  let ratio = heatRatioOverride;
-  if (ratio === undefined) {
+  let ratio: number;
+  if (heatRatioOverride !== undefined) {
+    ratio = clamp(sanitizeFinite(heatRatioOverride, 0, 0, 1), 0, 1);
+  } else {
     const maxHeat = sanitizeFinite(state.turret.spec.maxHeat, DEFAULT_TURRET_SPEC.maxHeat, 0, 1_000_000);
     ratio = maxHeat > 0 ? clamp(sanitizeFinite(state.turret.heat, 0, 0, 1_000_000) / maxHeat, 0, 1) : 0;
   }
@@ -926,8 +928,12 @@ function getUninflatedVolleyBaseDamage(state: SimState): number {
 
 const CHARGE_PROC_NORM_SAMPLES = 48;
 const CHARGE_PROC_NORM_EPS = 1e-9;
+const CHARGE_PROC_NORM_MAX_TICKS = 4_096;
 
 function estimateDiscrete60HzTicksPerProc(fireRate: number, cdTicks: number): number {
+  if (!Number.isFinite(fireRate) || fireRate <= 0) {
+    return Math.max(1, cdTicks);
+  }
   const shotPeriod = 1 / fireRate;
   // Fast O(1) shortcut for non-CD-saturated turrets (e.g., mawbore/ashlance):
   // when shotPeriod >= (cdTicks + 1) * FIXED_DT, every shot is strictly >= cdTicks integer ticks apart.
@@ -939,7 +945,10 @@ function estimateDiscrete60HzTicksPerProc(fireRate: number, cdTicks: number): nu
   let lastProcTick = -cdTicks;
   let firstProcTick = -1;
   let procs = 0;
-  const maxTicks = Math.max(256, (cdTicks + 2) * (CHARGE_PROC_NORM_SAMPLES + 4) * 3);
+  const maxTicks = Math.min(
+    CHARGE_PROC_NORM_MAX_TICKS,
+    Math.max(256, (cdTicks + 2) * (CHARGE_PROC_NORM_SAMPLES + 4) * 3),
+  );
   while (procs < CHARGE_PROC_NORM_SAMPLES && tick < maxTicks) {
     if (cd > 0) {
       cd -= FIXED_DT;
@@ -1025,7 +1034,10 @@ export function getChargeReleaseCooldownProcNorm(
 
 export function getEffectiveEmberAttachCooldownTicks(state: SimState): number {
   const em = state.expansionMods;
-  const floorTicks = Math.max(1, Math.trunc(em?.emberAttachCooldownTicks ?? 15));
+  const floorTicks = Math.max(
+    1,
+    Math.trunc(sanitizeFinite(em?.emberAttachCooldownTicks ?? 15, 15, 1, 60_000)),
+  );
   const floorSec = floorTicks / TICK_RATE;
   const fireRate = Math.max(
     0.1,
@@ -1042,7 +1054,10 @@ function isAsherInvulnerable(asher: Asher): boolean {
       ? Math.max(0, Math.min(200, asher.radius))
       : 0;
     let hasRuleOverride = false;
-    if (asher.tidebringerId !== undefined) {
+    if (
+      typeof asher.tidebringerId === 'string' &&
+      Object.prototype.hasOwnProperty.call(TIDEBRINGER_BY_ID, asher.tidebringerId)
+    ) {
       const def = TIDEBRINGER_BY_ID[asher.tidebringerId];
       const phaseIdx = (asher.formIndex ?? 1) - 1;
       hasRuleOverride = def?.phases[phaseIdx]?.ruleOverride !== undefined;

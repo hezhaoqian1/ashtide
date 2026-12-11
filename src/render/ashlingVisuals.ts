@@ -353,6 +353,24 @@ function clampBetween(value: number, a: number, b: number): number {
   return a <= b ? clamp(value, a, b) : clamp(value, b, a);
 }
 
+function safeEdgeT(bound: number, p: number, c: number): number {
+  const denom = c - p;
+  if (Number.isFinite(denom)) {
+    const num = bound - p;
+    if (Number.isFinite(num)) {
+      return clamp01(num / denom);
+    }
+    return clamp01((bound * 0.5 - p * 0.5) / (denom * 0.5));
+  }
+  return clamp01((bound * 0.5 - p * 0.5) / (c * 0.5 - p * 0.5));
+}
+
+function safeEdgeLerp(p: number, c: number, t: number): number {
+  const diff = c - p;
+  const v = Number.isFinite(diff) ? p + diff * t : p * (1 - t) + c * t;
+  return clampBetween(v, p, c);
+}
+
 function clipPolyMinX(
   inBuf: Float64Array,
   inCount: number,
@@ -369,18 +387,18 @@ function clipPolyMinX(
     const cIn = cx >= boundX;
     if (cIn) {
       if (!pIn && cx > boundX) {
-        const t = clamp01((boundX - px) / (cx - px));
+        const t = safeEdgeT(boundX, px, cx);
         outBuf[outCount * 2] = boundX;
-        outBuf[outCount * 2 + 1] = clampBetween(py + (cy - py) * t, py, cy);
+        outBuf[outCount * 2 + 1] = safeEdgeLerp(py, cy, t);
         outCount += 1;
       }
       outBuf[outCount * 2] = cx;
       outBuf[outCount * 2 + 1] = cy;
       outCount += 1;
     } else if (pIn && px > boundX) {
-      const t = clamp01((boundX - px) / (cx - px));
+      const t = safeEdgeT(boundX, px, cx);
       outBuf[outCount * 2] = boundX;
-      outBuf[outCount * 2 + 1] = clampBetween(py + (cy - py) * t, py, cy);
+      outBuf[outCount * 2 + 1] = safeEdgeLerp(py, cy, t);
       outCount += 1;
     }
     px = cx;
@@ -406,18 +424,18 @@ function clipPolyMaxX(
     const cIn = cx <= boundX;
     if (cIn) {
       if (!pIn && cx < boundX) {
-        const t = clamp01((boundX - px) / (cx - px));
+        const t = safeEdgeT(boundX, px, cx);
         outBuf[outCount * 2] = boundX;
-        outBuf[outCount * 2 + 1] = clampBetween(py + (cy - py) * t, py, cy);
+        outBuf[outCount * 2 + 1] = safeEdgeLerp(py, cy, t);
         outCount += 1;
       }
       outBuf[outCount * 2] = cx;
       outBuf[outCount * 2 + 1] = cy;
       outCount += 1;
     } else if (pIn && px < boundX) {
-      const t = clamp01((boundX - px) / (cx - px));
+      const t = safeEdgeT(boundX, px, cx);
       outBuf[outCount * 2] = boundX;
-      outBuf[outCount * 2 + 1] = clampBetween(py + (cy - py) * t, py, cy);
+      outBuf[outCount * 2 + 1] = safeEdgeLerp(py, cy, t);
       outCount += 1;
     }
     px = cx;
@@ -443,8 +461,8 @@ function clipPolyMinY(
     const cIn = cy >= boundY;
     if (cIn) {
       if (!pIn && cy > boundY) {
-        const t = clamp01((boundY - py) / (cy - py));
-        outBuf[outCount * 2] = clampBetween(px + (cx - px) * t, px, cx);
+        const t = safeEdgeT(boundY, py, cy);
+        outBuf[outCount * 2] = safeEdgeLerp(px, cx, t);
         outBuf[outCount * 2 + 1] = boundY;
         outCount += 1;
       }
@@ -452,8 +470,8 @@ function clipPolyMinY(
       outBuf[outCount * 2 + 1] = cy;
       outCount += 1;
     } else if (pIn && py > boundY) {
-      const t = clamp01((boundY - py) / (cy - py));
-      outBuf[outCount * 2] = clampBetween(px + (cx - px) * t, px, cx);
+      const t = safeEdgeT(boundY, py, cy);
+      outBuf[outCount * 2] = safeEdgeLerp(px, cx, t);
       outBuf[outCount * 2 + 1] = boundY;
       outCount += 1;
     }
@@ -480,8 +498,8 @@ function clipPolyMaxY(
     const cIn = cy <= boundY;
     if (cIn) {
       if (!pIn && cy < boundY) {
-        const t = clamp01((boundY - py) / (cy - py));
-        outBuf[outCount * 2] = clampBetween(px + (cx - px) * t, px, cx);
+        const t = safeEdgeT(boundY, py, cy);
+        outBuf[outCount * 2] = safeEdgeLerp(px, cx, t);
         outBuf[outCount * 2 + 1] = boundY;
         outCount += 1;
       }
@@ -489,8 +507,8 @@ function clipPolyMaxY(
       outBuf[outCount * 2 + 1] = cy;
       outCount += 1;
     } else if (pIn && py < boundY) {
-      const t = clamp01((boundY - py) / (cy - py));
-      outBuf[outCount * 2] = clampBetween(px + (cx - px) * t, px, cx);
+      const t = safeEdgeT(boundY, py, cy);
+      outBuf[outCount * 2] = safeEdgeLerp(px, cx, t);
       outBuf[outCount * 2 + 1] = boundY;
       outCount += 1;
     }
@@ -1467,14 +1485,27 @@ export function fillThickLineFast(
   }
   const dx = x1 - x0;
   const dy = y1 - y0;
-  const lenSq = dx * dx + dy * dy;
-  if (!(lenSq > 1e-9)) {
+  const len = Math.hypot(dx, dy);
+  let nx: number;
+  let ny: number;
+  if (Number.isFinite(len) && len > 3.1622776601683795e-5) {
+    const invLen = (width * 0.5) / len;
+    nx = -dy * invLen;
+    ny = dx * invLen;
+  } else if (!Number.isFinite(len)) {
+    const halfDx = x1 * 0.5 - x0 * 0.5;
+    const halfDy = y1 * 0.5 - y0 * 0.5;
+    const halfLen = Math.hypot(halfDx, halfDy);
+    if (!Number.isFinite(halfLen) || !(halfLen > 0)) {
+      return false;
+    }
+    const invHalfLen = (width * 0.5) / halfLen;
+    nx = -halfDy * invHalfLen;
+    ny = halfDx * invHalfLen;
+  } else {
     return false;
   }
   if (isFastTriangleGraphics(g)) {
-    const invLen = (width * 0.5) / Math.sqrt(lenSq);
-    const nx = -dy * invLen;
-    const ny = dx * invLen;
     const ax = x0 + nx;
     const ay = y0 + ny;
     const bx = x1 + nx;
@@ -1483,6 +1514,18 @@ export function fillThickLineFast(
     const cy = y1 - ny;
     const ex = x0 - nx;
     const ey = y0 - ny;
+    if (
+      !Number.isFinite(ax) ||
+      !Number.isFinite(ay) ||
+      !Number.isFinite(bx) ||
+      !Number.isFinite(by) ||
+      !Number.isFinite(cx) ||
+      !Number.isFinite(cy) ||
+      !Number.isFinite(ex) ||
+      !Number.isFinite(ey)
+    ) {
+      return false;
+    }
     if (!skipFillStyle) {
       g.fillStyle(color, alpha);
     }
@@ -1490,19 +1533,36 @@ export function fillThickLineFast(
     return true;
   }
   if (clipBounds !== undefined) {
-    const invLen = (width * 0.5) / Math.sqrt(lenSq);
-    const nx = -dy * invLen;
-    const ny = dx * invLen;
+    const ax = x0 + nx;
+    const ay = y0 + ny;
+    const bx = x1 + nx;
+    const by = y1 + ny;
+    const cx = x1 - nx;
+    const cy = y1 - ny;
+    const ex = x0 - nx;
+    const ey = y0 - ny;
+    if (
+      !Number.isFinite(ax) ||
+      !Number.isFinite(ay) ||
+      !Number.isFinite(bx) ||
+      !Number.isFinite(by) ||
+      !Number.isFinite(cx) ||
+      !Number.isFinite(cy) ||
+      !Number.isFinite(ex) ||
+      !Number.isFinite(ey)
+    ) {
+      return false;
+    }
     return fillClippedStyledQuadCanvas2D(
       g,
-      x0 + nx,
-      y0 + ny,
-      x1 + nx,
-      y1 + ny,
-      x1 - nx,
-      y1 - ny,
-      x0 - nx,
-      y0 - ny,
+      ax,
+      ay,
+      bx,
+      by,
+      cx,
+      cy,
+      ex,
+      ey,
       clipBounds.minX,
       clipBounds.maxX,
       clipBounds.minY,
@@ -2118,16 +2178,13 @@ export function writeExpansionAshlingHullVerts(
   stride: number,
   out: Float64Array,
 ): number {
+  if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 0) {
+    return 0;
+  }
   const safeStride = Number.isFinite(stride) ? stride : 0;
 
   if (asher.kind === 'kiln-ram') {
-    if (
-      !Number.isFinite(cx) ||
-      !Number.isFinite(cy) ||
-      !Number.isFinite(r) ||
-      r <= 0 ||
-      out.length < 16
-    ) {
+    if (out.length < 16) {
       return 0;
     }
     // Kiln-Ram (#12): 8-vert strictly convex CW blunt anvil battering-ram hull (KILN_RAM_HULL_UNIT_8)
@@ -2153,13 +2210,7 @@ export function writeExpansionAshlingHullVerts(
   }
 
   if (asher.kind === 'cinder-brood') {
-    if (
-      !Number.isFinite(cx) ||
-      !Number.isFinite(cy) ||
-      !Number.isFinite(r) ||
-      r <= 0 ||
-      out.length < 16
-    ) {
+    if (out.length < 16) {
       return 0;
     }
     // Cinder-Brood (#11): broad 8-vert strictly convex CW twin-incubator heavy brood hull (2.48r x 1.84r)
@@ -2184,13 +2235,7 @@ export function writeExpansionAshlingHullVerts(
   }
 
   if (asher.kind === 'flare-skitter') {
-    if (
-      !Number.isFinite(cx) ||
-      !Number.isFinite(cy) ||
-      !Number.isFinite(r) ||
-      r <= 0 ||
-      out.length < 16
-    ) {
+    if (out.length < 16) {
       return 0;
     }
     // Flare-Skitter (#10): wide 8-vert strictly convex CW bulbous powder-sac beetle silhouette (2.36r x 1.78r)
@@ -2215,7 +2260,7 @@ export function writeExpansionAshlingHullVerts(
   }
 
   if (asher.kind === 'ash-warder') {
-    if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 0) {
+    if (out.length < 16) {
       return 0;
     }
     // Ash-Warder (#9): tall faceted 8-vert strictly convex CW diamond beacon-altar monolith (1.88r x 2.06r)
@@ -2240,6 +2285,9 @@ export function writeExpansionAshlingHullVerts(
   }
 
   if (asher.kind === 'scorch-hexer') {
+    if (out.length < 22) {
+      return 0;
+    }
     // Scorch-Hexer: narrow elongated triple-prong tuning-fork silhouette (1.44r x 2.16r, 11 star-CW verts)
     out[0] = cx - r * 0.5;
     out[1] = cy - r * 0.96;
@@ -2271,6 +2319,9 @@ export function writeExpansionAshlingHullVerts(
   }
 
   if (asher.shield > 0) {
+    if (out.length < 12) {
+      return 0;
+    }
     // Shielded Slag-Aegis: broad flat-prow hexagonal bastion chassis (width = 2.40r, 6 strictly convex clockwise verts)
     out[0] = cx - r * 0.92;
     out[1] = cy - r * 0.86;
@@ -2285,6 +2336,10 @@ export function writeExpansionAshlingHullVerts(
     out[10] = cx - r * 1.2;
     out[11] = cy - r * 0.16 - safeStride * 0.18;
     return 6;
+  }
+
+  if (out.length < 16) {
+    return 0;
   }
 
   // Unshielded Slag-Aegis: dramatically contracted fragile inner endoskeleton (8 convex verts)

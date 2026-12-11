@@ -28,8 +28,14 @@ import {
 import {
   applyEliteAffixToSpec,
   computeAshlingEffectiveHardness,
+  computeScorchHexerChargeRatio,
   isHeatRangedChargingBraced,
 } from '../src/sim/ashlings.ts';
+import {
+  hasTidebringerRuleOverride,
+  resolveTidebringerPhaseSummon,
+  spawnAsherFromSpec,
+} from '../src/sim/tide.ts';
 
 const SLAG_AEGIS_DEF: SimAshlingDef = {
   id: 'slag-aegis',
@@ -853,5 +859,54 @@ describe('Mainline 1: 6->12 Ashling core sim mechanics', () => {
     });
     expect(rangedBadCd.stopRange).toBeGreaterThan(0);
     expect(rangedBadCd.attackCooldownSec).toBeUndefined();
+  });
+
+  it('[R24-AUD-1 / R24-AUD-6] guards prototype tidebringerId in tide.ts and non-finite turretHeatOnHit in computeScorchHexerChargeRatio', () => {
+    const protoId = 'toString' as unknown as Asher['tidebringerId'];
+    expect(() =>
+      hasTidebringerRuleOverride({ isBoss: true, tidebringerId: protoId, formIndex: 1 }),
+    ).not.toThrow();
+    expect(
+      hasTidebringerRuleOverride({ isBoss: true, tidebringerId: protoId, formIndex: 1 }),
+    ).toBe(false);
+
+    const customSummon = {
+      ashlingId: 'ash-mite',
+      onEnterCount: 2,
+      periodicCount: 1,
+      intervalSec: 8,
+      maxTotalSummons: 6,
+      flankOffset: 40,
+    };
+    expect(() =>
+      resolveTidebringerPhaseSummon(protoId, { phaseIndex: 1, summon: customSummon }),
+    ).not.toThrow();
+    expect(
+      resolveTidebringerPhaseSummon(protoId, { phaseIndex: 1, summon: customSummon }),
+    ).toBe(customSummon);
+
+    const sim = createSimState(24001);
+    const protoBossSpec: AsherSpec = {
+      ...DEFAULT_ASHER_SPEC,
+      id: 'tidebringer-ironspine',
+      isBoss: true,
+      tidebringerId: protoId,
+    };
+    expect(() => spawnAsherFromSpec(sim, protoBossSpec, TURRET_X, [])).not.toThrow();
+
+    // [R24-AUD-6] Non-finite turretHeatOnHit (+Infinity) must NOT treat a generic spitter as a heat spitter
+    const infHeatSpitter = {
+      kind: 'ember-spitter',
+      archetype: 'spitter' as const,
+      isBoss: false,
+      turretHeatOnHit: Number.POSITIVE_INFINITY,
+      stopRange: 200,
+      rangedCooldownTicks: 10,
+      rangedAttackIntervalTicks: 60,
+      y: DEFENSE_LINE_Y - 190,
+      hp: 80,
+    };
+    expect(isHeatRangedChargingBraced(infHeatSpitter, DEFENSE_LINE_Y)).toBe(false);
+    expect(computeScorchHexerChargeRatio(infHeatSpitter, DEFENSE_LINE_Y)).toBe(0);
   });
 });

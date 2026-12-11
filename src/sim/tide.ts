@@ -399,13 +399,21 @@ export interface FastForwardTideOptions {
   readonly fieldTunings?: readonly FieldTuningDef[];
 }
 
+function resolveTidebringerDef(
+  id: TidebringerId | undefined,
+): TidebringerDef | undefined {
+  return typeof id === 'string' && Object.prototype.hasOwnProperty.call(TIDEBRINGER_BY_ID, id)
+    ? TIDEBRINGER_BY_ID[id]
+    : undefined;
+}
+
 export function hasTidebringerRuleOverride(
   asher: Pick<Asher, 'isBoss'> & Partial<Pick<Asher, 'tidebringerId' | 'formIndex'>>,
 ): boolean {
   if (!asher.isBoss || asher.tidebringerId === undefined) {
     return false;
   }
-  const def = TIDEBRINGER_BY_ID[asher.tidebringerId];
+  const def = resolveTidebringerDef(asher.tidebringerId);
   const phaseIdx = (asher.formIndex ?? 1) - 1;
   return def?.phases[phaseIdx]?.ruleOverride !== undefined;
 }
@@ -528,9 +536,19 @@ export function resolveTidebringerPhaseSummon(
     return undefined;
   }
   if (tidebringerId !== undefined) {
-    const canonicalPhase = TIDEBRINGER_BY_ID[tidebringerId]?.phases[phase.phaseIndex - 1];
+    const canonicalPhase = resolveTidebringerDef(tidebringerId)?.phases[phase.phaseIndex - 1];
     if (canonicalPhase?.summon === phase.summon) {
-      const override = TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES[tidebringerId]?.[phase.phaseIndex];
+      const overrideByPhase = Object.prototype.hasOwnProperty.call(
+        TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES,
+        tidebringerId,
+      )
+        ? TIDEBRINGER_EXPANSION_SUMMON_OVERRIDES[tidebringerId]
+        : undefined;
+      const override =
+        overrideByPhase !== undefined &&
+        Object.prototype.hasOwnProperty.call(overrideByPhase, phase.phaseIndex)
+          ? overrideByPhase[phase.phaseIndex]
+          : undefined;
       if (override !== undefined && resolveAshlingDefById(override.ashlingId) !== undefined) {
         return override;
       }
@@ -1621,7 +1639,7 @@ export function spawnAsherFromSpec(
     asher.activeTetherCount = 0;
     asher.phase1SummonTriggered = false;
 
-    const def = TIDEBRINGER_BY_ID[spec.tidebringerId];
+    const def = resolveTidebringerDef(spec.tidebringerId);
     const phase1 = def?.phases[0];
     const openingLead =
       def?.id === 'tidebringer-breachfang' || def?.id === 'tidebringer-ashencrown' ? 0.35 : 1;

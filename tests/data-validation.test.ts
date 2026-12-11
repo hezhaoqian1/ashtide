@@ -22,6 +22,8 @@ import {
   BATCH3B_VISUAL_META_BY_ID,
   CARD_VISUAL_META_BY_ID,
   EXPANSION_UPGRADE_CARDS,
+  getActiveSynergyPartners,
+  getCardVisualMeta,
 } from '../src/data/cardsExpansion.ts';
 import type { ExpansionUpgradeCardDef } from '../src/data/cardsExpansion.ts';
 import {
@@ -9163,5 +9165,31 @@ describe('Ashtide game data validation', () => {
     expect(fromMap).toHaveLength(1);
     expect(fromPlainObj).toHaveLength(1);
     expect(fromPlainObj[0]?.id).toBe('toString');
+  });
+
+  it('[R24-AUD-2] guards Object.prototype keys in getCardVisualMeta, getActiveSynergyPartners, and validateGameData cardVisualMeta check', () => {
+    for (const protoKey of ['toString', 'constructor', '__proto__', 'valueOf'] as const) {
+      expect(getCardVisualMeta(protoKey)).toBeUndefined();
+      expect(() =>
+        getActiveSynergyPartners(protoKey, ['chassis-quench-discharge']),
+      ).not.toThrow();
+      expect(getActiveSynergyPartners(protoKey, ['chassis-quench-discharge'])).toEqual([]);
+    }
+
+    // A custom card whose id collides with Object.prototype ('toString') must NOT pass missing cardVisualMeta validation
+    const bundle = cloneBundle();
+    const protoCard = {
+      ...bundle.cards[0]!,
+      id: 'toString',
+      name: '原型测试卡',
+    };
+    const res = validateGameData({
+      ...bundle,
+      cards: [...bundle.cards, protoCard],
+      cardVisualMeta: { ...CARD_VISUAL_META_BY_ID },
+    });
+    expect(
+      res.errors.some((e) => e.includes('cardVisualMeta: missing visual meta entry for card "toString"')),
+    ).toBe(true);
   });
 });

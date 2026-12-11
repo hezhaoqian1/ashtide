@@ -284,10 +284,14 @@ function fillNormalizedRoadBounds(
   ) {
     return null;
   }
-  const left = Math.min(bounds.left, bounds.right);
-  const right = Math.max(bounds.left, bounds.right);
-  const top = Math.min(bounds.top, bounds.bottom);
-  const bottom = Math.max(bounds.top, bounds.bottom);
+  const clampedLeft = clampDamageCoord(bounds.left);
+  const clampedRight = clampDamageCoord(bounds.right);
+  const clampedTop = clampDamageCoord(bounds.top);
+  const clampedBottom = clampDamageCoord(bounds.bottom);
+  const left = Math.min(clampedLeft, clampedRight);
+  const right = Math.max(clampedLeft, clampedRight);
+  const top = Math.min(clampedTop, clampedBottom);
+  const bottom = Math.max(clampedTop, clampedBottom);
   out.left = left;
   out.right = right;
   out.top = top;
@@ -345,7 +349,7 @@ function fillSafeRect(
     out.minX = rawMinX;
     out.maxX = rawMaxX;
   } else {
-    const midX = (bounds.left + bounds.right) * 0.5;
+    const midX = bounds.left * 0.5 + bounds.right * 0.5;
     out.minX = midX;
     out.maxX = midX;
   }

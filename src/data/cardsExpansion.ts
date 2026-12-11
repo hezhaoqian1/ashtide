@@ -81,7 +81,9 @@ export function buildBaseCardOneLiner(card: UpgradeCardDef): string {
 }
 
 function getDynamicBaseOneLiner(cardId: string): string {
-  const card = CARD_BY_ID[cardId];
+  const card = Object.prototype.hasOwnProperty.call(CARD_BY_ID, cardId)
+    ? CARD_BY_ID[cardId]
+    : undefined;
   return card ? buildBaseCardOneLiner(card) : '';
 }
 
@@ -188,7 +190,9 @@ export function buildBaseCardDetailSummary(card: UpgradeCardDef): string {
 }
 
 function getDynamicBaseDetailSummary(cardId: string): string {
-  const card = CARD_BY_ID[cardId];
+  const card = Object.prototype.hasOwnProperty.call(CARD_BY_ID, cardId)
+    ? CARD_BY_ID[cardId]
+    : undefined;
   return card ? buildBaseCardDetailSummary(card) : '';
 }
 
@@ -2213,7 +2217,19 @@ export const BATCH3B_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta>>
 };
 
 export function getCardVisualMeta(cardId: string): CardVisualMeta | undefined {
-  return CARD_VISUAL_META_BY_ID[cardId] ?? BATCH3A_VISUAL_META_BY_ID[cardId] ?? BATCH3B_VISUAL_META_BY_ID[cardId];
+  if (typeof cardId !== 'string') {
+    return undefined;
+  }
+  if (Object.prototype.hasOwnProperty.call(CARD_VISUAL_META_BY_ID, cardId)) {
+    return CARD_VISUAL_META_BY_ID[cardId];
+  }
+  if (Object.prototype.hasOwnProperty.call(BATCH3A_VISUAL_META_BY_ID, cardId)) {
+    return BATCH3A_VISUAL_META_BY_ID[cardId];
+  }
+  if (Object.prototype.hasOwnProperty.call(BATCH3B_VISUAL_META_BY_ID, cardId)) {
+    return BATCH3B_VISUAL_META_BY_ID[cardId];
+  }
+  return undefined;
 }
 
 export function getActiveSynergyPartners(

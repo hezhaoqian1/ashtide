@@ -436,7 +436,10 @@ export function computeScorchHexerChargeRatio(
   }
   const isHeatSpitter =
     asher.kind === 'scorch-hexer' ||
-    (asher.archetype === 'spitter' && (asher.turretHeatOnHit ?? 0) > 0);
+    (asher.archetype === 'spitter' &&
+      asher.turretHeatOnHit !== undefined &&
+      Number.isFinite(asher.turretHeatOnHit) &&
+      asher.turretHeatOnHit > 0);
   if (!isHeatSpitter) {
     return 0;
   }
