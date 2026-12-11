@@ -8201,6 +8201,8 @@ export class AshtideScene extends Phaser.Scene {
               );
             }
             this.throttleCacheVisualTimeMs = Number.NaN;
+            this.resetUpgradeOverlayCache();
+            this.resetArmoryOverlayCache();
             this.resetSettlementOverlayCache();
             this.resetPausedBackdropCache();
           };
@@ -14467,6 +14469,7 @@ export class AshtideScene extends Phaser.Scene {
       this.cleanupViewportListeners = null;
       this.cleanupReducedMotionListener?.();
       this.cleanupReducedMotionListener = null;
+      this.prefersReducedMotion = false;
       this.cleanupTelemetry?.();
       this.cleanupTelemetry = null;
       this.unsubscribeMetaStore?.();
@@ -14678,6 +14681,7 @@ export class AshtideScene extends Phaser.Scene {
       this.damageNumberPool?.clearBossSilhouetteExclusion();
       this.clearDamageNumberNonBossFlippedBars();
       this.bossPresentation.reset();
+      this.bossPresentation.syncAccessibility(this.syncBossA11yScratch());
       this.resetBossDeathFxState();
       this.hordeSpecialFx.reset();
       this.ashlingShatterPool.reset();
@@ -14728,7 +14732,6 @@ export class AshtideScene extends Phaser.Scene {
       this.reticleThermalVisualBrinkCooldownMs = 0;
       this.resetReticleChamberState();
       this.resetReticleCounterplayBreakState();
-      this.prefersReducedMotion = false;
       this.heavyFireShakeCooldownMs = 0;
       this.heavyFireShakeLastDelivery = '';
       this.seenProjectileIds.clear();
