@@ -71,6 +71,8 @@ export interface RenderEnemySnapshot {
   readonly bulwarkAuraRadius?: number;
   readonly enraged?: boolean;
   readonly chargeRatio?: number;
+  readonly stopRange?: number;
+  readonly stunTicksLeft?: number;
   readonly selfDestructOnAttack?: boolean;
   readonly shieldBlocksPierce?: boolean;
   readonly phaseTransitionActive?: boolean;
@@ -99,6 +101,7 @@ export interface RenderWorldSnapshot {
   readonly elapsedMs: number;
   readonly width: number;
   readonly height: number;
+  readonly defenseLineY?: number;
   readonly road: RenderRoadBounds;
   readonly phase: BattlePhase;
   readonly tide: number;

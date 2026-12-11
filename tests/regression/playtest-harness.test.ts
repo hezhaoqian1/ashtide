@@ -26306,4 +26306,1341 @@ describe('Playtest Harness Regression Suite', () => {
       ).toBe(false);
     });
   });
+
+  describe('49. R58-3 / R56-4 / R56-7 Live Telemetry Wiring (hasNegativeStatus, effectiveHardness, ventBarrierHp & FIXED_DT_MS - 1e-9)', () => {
+    const liveConsts = readLiveBotCardConstants();
+    const bot = createBotPolicyRuntime(liveConsts);
+
+    it('[R58-3] wires live hasNegativeStatus (authoritative true/false vs undefined fallback) & effectiveHardness (>= 0.4 vs < 0.4) with blank-VM parity', () => {
+      // (a) #45 authoritative hasNegativeStatus=true (even with zero legacy fields) beats closer clean target
+      const cleanCloserRight: TelemetryAsherSnapshot = {
+        ...makeAsher({ id: 9001, kind: 'ash-dragger', simX: TURRET_X + 90, simY: 460, hp: 120, maxHp: 120 }),
+        hasNegativeStatus: false,
+        snareTicksLeft: 0,
+      };
+      const statusFurtherLeft: TelemetryAsherSnapshot = {
+        ...makeAsher({ id: 9002, kind: 'ash-dragger', simX: TURRET_X - 90, simY: 420, hp: 120, maxHp: 120 }),
+        hasNegativeStatus: true,
+        snareTicksLeft: 0,
+      };
+      expect(
+        bot.decideAim('tactical', 'ashrain', [statusFurtherLeft, cleanCloserRight], ['ballistics-slag-contagion']).aimX,
+        '[R58-3] #45 must prioritize authoritative hasNegativeStatus=true even without legacy fields',
+      ).toBeLessThan(TURRET_X - 20);
+
+      // (b) #45 authoritative hasNegativeStatus=false MUST override legacy probe fields (snareTicksLeft > 0)
+      const falseStatusWithLegacyLeft: TelemetryAsherSnapshot = {
+        ...makeAsher({ id: 9003, kind: 'ash-dragger', simX: TURRET_X - 90, simY: 420, hp: 120, maxHp: 120 }),
+        hasNegativeStatus: false,
+        snareTicksLeft: 30,
+      };
+      expect(
+        bot.decideAim(
+          'tactical',
+          'ashrain',
+          [falseStatusWithLegacyLeft, cleanCloserRight],
+          ['ballistics-slag-contagion'],
+        ).aimX,
+        '[R58-3] #45 authoritative hasNegativeStatus=false must override legacy snareTicksLeft > 0 and aim closer right target',
+      ).toBeGreaterThan(TURRET_X + 20);
+
+      // (c) #45 legacy fallback when hasNegativeStatus is undefined: snareTicksLeft > 0 still triggers priority
+      const legacySnaredLeft: TelemetryAsherSnapshot = {
+        ...makeAsher({ id: 9004, kind: 'ash-dragger', simX: TURRET_X - 90, simY: 420, hp: 120, maxHp: 120 }),
+        snareTicksLeft: 30,
+      };
+      const legacyCleanRight: TelemetryAsherSnapshot = makeAsher({
+        id: 9005,
+        kind: 'ash-dragger',
+        simX: TURRET_X + 90,
+        simY: 460,
+        hp: 120,
+        maxHp: 120,
+      });
+      expect(
+        bot.decideAim('tactical', 'ashrain', [legacySnaredLeft, legacyCleanRight], ['ballistics-slag-contagion']).aimX,
+        '[R58-3] #45 legacy snapshot (hasNegativeStatus=undefined) must keep snareTicksLeft fallback',
+      ).toBeLessThan(TURRET_X - 20);
+
+      // (d) #46 strongly typed effectiveHardness: broken-shield slag-carapace (effectiveHardness=0.25 < 0.4)
+      //     must NOT trigger armored priority over closer soft target, while effectiveHardness=0.40 boundary DOES.
+      const brokenShieldCarapaceFarLeft: TelemetryAsherSnapshot = {
+        ...makeAsher({
+          id: 9006,
+          kind: 'slag-carapace',
+          simX: TURRET_X - 90,
+          simY: 420,
+          hp: 200,
+          maxHp: 200,
+          shield: 0,
+        }),
+        effectiveHardness: 0.25,
+      };
+      const closerSoftRight: TelemetryAsherSnapshot = {
+        ...makeAsher({
+          id: 9007,
+          kind: 'ash-dragger',
+          simX: TURRET_X + 90,
+          simY: 460,
+          hp: 200,
+          maxHp: 200,
+          shield: 0,
+        }),
+        effectiveHardness: 0.1,
+      };
+      expect(
+        bot.decideAim(
+          'tactical',
+          'ashrain',
+          [brokenShieldCarapaceFarLeft, closerSoftRight],
+          ['ballistics-shred-resonance'],
+        ).aimX,
+        '[R58-3] #46 must NOT misclassify unshielded slag-carapace with live effectiveHardness=0.25 (< 0.40) as armored',
+      ).toBeGreaterThan(TURRET_X + 20);
+
+      const thresholdArmoredFarLeft: TelemetryAsherSnapshot = {
+        ...makeAsher({
+          id: 9008,
+          kind: 'ash-dragger',
+          simX: TURRET_X - 90,
+          simY: 420,
+          hp: 200,
+          maxHp: 200,
+          shield: 0,
+        }),
+        effectiveHardness: 0.4,
+      };
+      const brokenShieldCarapaceCloserRight: TelemetryAsherSnapshot = {
+        ...makeAsher({
+          id: 9009,
+          kind: 'slag-carapace',
+          simX: TURRET_X + 90,
+          simY: 460,
+          hp: 200,
+          maxHp: 200,
+          shield: 0,
+        }),
+        effectiveHardness: 0.25,
+      };
+      expect(
+        bot.decideAim(
+          'tactical',
+          'ashrain',
+          [thresholdArmoredFarLeft, brokenShieldCarapaceCloserRight],
+          ['ballistics-shred-resonance'],
+        ).aimX,
+        '[R58-3] #46 must treat effectiveHardness=0.40 as armored over closer effectiveHardness=0.25 target',
+      ).toBeLessThan(TURRET_X - 20);
+
+      // Legacy fallback when effectiveHardness is undefined: kind='slag-carapace' still triggers #46
+      const legacyCarapaceFarLeft: TelemetryAsherSnapshot = makeAsher({
+        id: 9010,
+        kind: 'slag-carapace',
+        simX: TURRET_X - 90,
+        simY: 420,
+        hp: 200,
+        maxHp: 200,
+        shield: 0,
+      });
+      expect(
+        bot.decideAim('tactical', 'ashrain', [legacyCarapaceFarLeft, legacyCleanRight], ['ballistics-shred-resonance'])
+          .aimX,
+        '[R58-3] #46 legacy snapshot (effectiveHardness=undefined) must keep kind fallback',
+      ).toBeLessThan(TURRET_X - 20);
+
+      // (d2) Non-finite effectiveHardness (NaN) falls back to kind heuristic ('slag-carapace' armored)
+      const nanHardnessCarapaceFarLeft: TelemetryAsherSnapshot = {
+        ...makeAsher({
+          id: 9011,
+          kind: 'slag-carapace',
+          simX: TURRET_X - 90,
+          simY: 420,
+          hp: 200,
+          maxHp: 200,
+          shield: 0,
+        }),
+        effectiveHardness: Number.NaN,
+      };
+      expect(
+        bot.decideAim('tactical', 'ashrain', [nanHardnessCarapaceFarLeft, closerSoftRight], []).aimX,
+        '[R58-3] baseline without #46 must aim closer soft right over NaN-hardness carapace',
+      ).toBeGreaterThan(TURRET_X + 20);
+      expect(
+        bot.decideAim(
+          'tactical',
+          'ashrain',
+          [nanHardnessCarapaceFarLeft, closerSoftRight],
+          ['ballistics-shred-resonance'],
+        ).aimX,
+        '[R58-3] #46 non-finite effectiveHardness=NaN must fall back to kind heuristic (slag-carapace)',
+      ).toBeLessThan(TURRET_X - 20);
+
+      // (d3) Shielded target with low effectiveHardness (shield > 0 && effectiveHardness=0.1) still triggers #46
+      const shieldedSoftFarLeft: TelemetryAsherSnapshot = {
+        ...makeAsher({
+          id: 9012,
+          kind: 'ash-dragger',
+          simX: TURRET_X - 90,
+          simY: 420,
+          hp: 200,
+          maxHp: 200,
+          shield: 20,
+        }),
+        effectiveHardness: 0.1,
+      };
+      expect(
+        bot.decideAim('tactical', 'ashrain', [shieldedSoftFarLeft, closerSoftRight], []).aimX,
+        '[R58-3] baseline without #46 must aim closer unshielded right target',
+      ).toBeGreaterThan(TURRET_X + 20);
+      expect(
+        bot.decideAim(
+          'tactical',
+          'ashrain',
+          [shieldedSoftFarLeft, closerSoftRight],
+          ['ballistics-shred-resonance'],
+        ).aimX,
+        '[R58-3] #46 shield > 0 must take precedence even when live effectiveHardness=0.1 (< 0.40)',
+      ).toBeLessThan(TURRET_X - 20);
+
+      // (e) Blank-VM zero-closure parity
+      const vmFactory = new Script(`(${createBotPolicyRuntime.toString()})`).runInContext(
+        createContext({}),
+      ) as typeof createBotPolicyRuntime;
+      const vmBot = vmFactory(liveConsts);
+      expect(
+        vmBot.decideAim(
+          'tactical',
+          'ashrain',
+          [falseStatusWithLegacyLeft, cleanCloserRight],
+          ['ballistics-slag-contagion'],
+        ).aimX,
+      ).toBeGreaterThan(TURRET_X + 20);
+      expect(
+        vmBot.decideAim(
+          'tactical',
+          'ashrain',
+          [statusFurtherLeft, cleanCloserRight],
+          ['ballistics-slag-contagion'],
+        ).aimX,
+      ).toBeLessThan(TURRET_X - 20);
+      expect(
+        vmBot.decideAim(
+          'tactical',
+          'ashrain',
+          [thresholdArmoredFarLeft, brokenShieldCarapaceCloserRight],
+          ['ballistics-shred-resonance'],
+        ).aimX,
+      ).toBeLessThan(TURRET_X - 20);
+      expect(
+        vmBot.decideAim(
+          'tactical',
+          'ashrain',
+          [brokenShieldCarapaceFarLeft, closerSoftRight],
+          ['ballistics-shred-resonance'],
+        ).aimX,
+      ).toBeGreaterThan(TURRET_X + 20);
+      expect(
+        vmBot.decideAim(
+          'tactical',
+          'ashrain',
+          [nanHardnessCarapaceFarLeft, closerSoftRight],
+          ['ballistics-shred-resonance'],
+        ).aimX,
+      ).toBeLessThan(TURRET_X - 20);
+      expect(
+        vmBot.decideAim(
+          'tactical',
+          'ashrain',
+          [shieldedSoftFarLeft, closerSoftRight],
+          ['ballistics-shred-resonance'],
+        ).aimX,
+      ).toBeLessThan(TURRET_X - 20);
+    });
+
+    it('[R56-4] wires live turret.ventBarrierHp into #49 aegis-discharge (budget sync & waitAegisForgeLandingInT0 bypass) and #16 manual_vent_barrier (36-cap skip) while preserving legacy undefined fallback', () => {
+      const quietTarget = [
+        makeAsher({ id: 9101, kind: 'slag-carapace', simX: TURRET_X, simY: 320, hp: 400, maxHp: 400 }),
+      ];
+
+      // (a) #49 live ventBarrierHp sync: breach wipes shield to 0 (with zero HP loss) -> budget clears to 0,
+      //     blocking phantom T1->T2 upshift; in-flight T0 forge shot does NOT heuristically add +4;
+      //     shared shield pool gain (e.g. #16/#50 -> 20) syncs immediately; T2 4->0 discharge enters empowered window.
+      const aegisCtrl = bot.createControllerState();
+      aegisCtrl.aegisTide = 10;
+      aegisCtrl.aegisBarrierBudget = 14;
+      aegisCtrl.aegisForgedShots = 2;
+      aegisCtrl.lastObservedHp = 100;
+      aegisCtrl.lastObservedTier = 1;
+      aegisCtrl.lastHeatRatio = 0.74;
+      aegisCtrl.lastShotsFired = 10;
+      aegisCtrl.lastSeenTick = 199;
+      const breachDrainDec = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 200,
+          tide: 10,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: quietTarget,
+          turret: {
+            heat: 74,
+            maxHeat: 100,
+            overheated: false,
+            throttleTier: 1,
+            inRedlineZone: true,
+            shotsFired: 10,
+            ventBarrierHp: 0,
+          },
+        },
+        aegisCtrl,
+        ['survival-aegis-discharge'],
+      );
+      expect(
+        aegisCtrl.aegisBarrierBudget,
+        '[R56-4] live ventBarrierHp=0 must sync aegisBarrierBudget to 0 even without HP drop',
+      ).toBe(0);
+      expect(
+        breachDrainDec.action,
+        '[R56-4] #49 must NOT emit phantom T1->T2 upshift when live ventBarrierHp=0',
+      ).toBe('none');
+
+      // In-flight T0 2nd forge shot while live ventBarrierHp is still 0: must NOT heuristically add +4
+      aegisCtrl.aegisForgedShots = 1;
+      aegisCtrl.aegisForgeCooldownUntilTick = -1000;
+      aegisCtrl.lastObservedTier = 0;
+      aegisCtrl.lastHeatRatio = 0.6;
+      bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 205,
+          tide: 10,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: quietTarget,
+          turret: {
+            heat: 62,
+            maxHeat: 100,
+            overheated: false,
+            throttleTier: 0,
+            inRedlineZone: false,
+            shotsFired: 11,
+            ventBarrierHp: 0,
+          },
+        },
+        aegisCtrl,
+        ['survival-aegis-discharge'],
+      );
+      expect(aegisCtrl.aegisForgedShots).toBe(2);
+      expect(
+        aegisCtrl.aegisBarrierBudget,
+        '[R56-4] live ventBarrierHp=0 must NOT be overwritten by heuristic +4 while T0 bullet is in flight',
+      ).toBe(0);
+
+      // Shared barrier pool gain (#16/#50/#59 -> 20): syncs directly without waiting for T0 hits
+      bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 210,
+          tide: 10,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: quietTarget,
+          turret: {
+            heat: 72,
+            maxHeat: 100,
+            overheated: false,
+            throttleTier: 1,
+            inRedlineZone: true,
+            shotsFired: 11,
+            ventBarrierHp: 20,
+          },
+        },
+        aegisCtrl,
+        ['survival-aegis-discharge'],
+      );
+      expect(aegisCtrl.aegisBarrierBudget).toBe(20);
+
+      // T2 discharge shot spending exact AEGIS_SHIELD_COST (4 -> 0 on fire tick): budget syncs to 0 AND
+      // empowered 3-shot / 24t follow-up window is entered so Tier 2 holds instead of aborting early.
+      const spendCtrl = bot.createControllerState();
+      spendCtrl.aegisTide = 10;
+      spendCtrl.aegisBarrierBudget = liveConsts.aegisShieldCost;
+      spendCtrl.aegisForgedShots = 2;
+      spendCtrl.lastObservedTier = 2;
+      spendCtrl.lastHeatRatio = 0.72;
+      spendCtrl.lastShotsFired = 20;
+      spendCtrl.lastSeenTick = 249;
+      bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 250,
+          tide: 10,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: quietTarget,
+          turret: {
+            heat: 75,
+            maxHeat: 100,
+            overheated: false,
+            throttleTier: 2,
+            inRedlineZone: true,
+            shotsFired: 21,
+            ventBarrierHp: 0,
+          },
+        },
+        spendCtrl,
+        ['survival-aegis-discharge'],
+      );
+      expect(spendCtrl.aegisBarrierBudget).toBe(0);
+      expect(
+        spendCtrl.aegisEmpoweredShotsLeft,
+        '[R56-4] T2 discharge spending 4->0 live barrier must still enter 3-shot empowered follow-up window',
+      ).toBe(3);
+      expect(spendCtrl.aegisEmpoweredEndTick).toBe(273);
+
+      // (b) waitAegisForgeLandingInT0: bypassed immediately when live ventBarrierHp >= aegisShieldCost,
+      //     while legacy ventBarrierHp=undefined keeps waiting in T0.
+      const makeWaitCtrl = () => {
+        const c = bot.createControllerState();
+        c.aegisTide = 10;
+        c.aegisForgedShots = 2;
+        c.aegisBarrierBudget = liveConsts.aegisShieldCost;
+        c.aegisForgeCooldownUntilTick = 227;
+        c.lastObservedTier = 0;
+        c.lastHeatRatio = 0.745;
+        c.lastSeenTick = 209;
+        return c;
+      };
+      const liveWaitCtrl = makeWaitCtrl();
+      const liveWaitDec = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 210,
+          tide: 10,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: quietTarget,
+          turret: {
+            heat: 74.5,
+            maxHeat: 100,
+            overheated: false,
+            throttleTier: 0,
+            inRedlineZone: true,
+            ventBarrierHp: liveConsts.aegisShieldCost,
+          },
+        },
+        liveWaitCtrl,
+        ['survival-aegis-discharge'],
+      );
+      expect(
+        liveWaitDec.action,
+        '[R56-4] waitAegisForgeLandingInT0 must return false and upshift T0->T1 when live ventBarrierHp >= aegisShieldCost',
+      ).toBe('up');
+
+      const legacyWaitCtrl = makeWaitCtrl();
+      const legacyWaitDec = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 210,
+          tide: 10,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: quietTarget,
+          turret: {
+            heat: 74.5,
+            maxHeat: 100,
+            overheated: false,
+            throttleTier: 0,
+            inRedlineZone: true,
+          },
+        },
+        legacyWaitCtrl,
+        ['survival-aegis-discharge'],
+      );
+      expect(
+        legacyWaitDec.action,
+        '[R56-4] legacy snapshot (ventBarrierHp=undefined) must preserve waitAegisForgeLandingInT0 hold in T0',
+      ).toBe('none');
+
+      // (c) #16 manualVentForBarrier: skip when live ventBarrierHp >= 36, vent normally when ventBarrierHp=0,
+      //     and keep legacy undefined behavior (full 2-tick hitstop & <=48% completion state machine covered below).
+      const makeArmedPurgeCtrl = () => {
+        const c = bot.createControllerState();
+        c.lastVentTide = 6;
+        c.ventBarrierArmed = true;
+        c.ventBarrierCycleActive = false;
+        c.ventBarrierGrantedTide = -1;
+        c.lastVentBarrierTick = -1000;
+        c.lastObservedTier = 1;
+        c.lastHeatRatio = 0.62;
+        c.lastShotsFired = 10;
+        c.lastSeenTick = 299;
+        return c;
+      };
+
+      // External full-shield skip (never entered cycle) -> subsequent drop to 20 immediately enters #16 vent
+      const fullShieldCtrl = makeArmedPurgeCtrl();
+      const fullShieldDec = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 300,
+          tide: 6,
+          hitstopMs: 0,
+          hp: 70,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: quietTarget,
+          turret: {
+            heat: 62,
+            maxHeat: 100,
+            overheated: false,
+            throttleTier: 1,
+            inRedlineZone: false,
+            shotsFired: 10,
+            ventBarrierHp: 36,
+          },
+        },
+        fullShieldCtrl,
+        ['survival-emergency-purge-shield'],
+      );
+      expect(
+        fullShieldDec.holdFire,
+        '[R56-4] #16 must skip manualVentForBarrier when live ventBarrierHp >= 36 (no DPS waste)',
+      ).toBe(false);
+      expect(fullShieldCtrl.ventBarrierCycleActive).toBe(false);
+      expect(fullShieldCtrl.ventBarrierArmed).toBe(true);
+      expect(fullShieldCtrl.ventBarrierGrantedTide).toBe(-1);
+
+      const postSkipDropDec = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 305,
+          tide: 6,
+          hitstopMs: 0,
+          hp: 70,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: quietTarget,
+          turret: {
+            heat: 60,
+            maxHeat: 100,
+            overheated: false,
+            throttleTier: 1,
+            inRedlineZone: false,
+            shotsFired: 10,
+            ventBarrierHp: 20,
+          },
+        },
+        fullShieldCtrl,
+        ['survival-emergency-purge-shield'],
+      );
+      expect(
+        postSkipDropDec.holdFire,
+        '[R56-4] #16 skipped at 36 must immediately enter vent when barrier later drops to 20',
+      ).toBe(true);
+      expect(fullShieldCtrl.ventBarrierCycleActive).toBe(true);
+
+      // Live ventBarrierHp=0 still vents normally
+      const emptyShieldCtrl = makeArmedPurgeCtrl();
+      const emptyShieldDec = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 300,
+          tide: 6,
+          hitstopMs: 0,
+          hp: 70,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: quietTarget,
+          turret: {
+            heat: 62,
+            maxHeat: 100,
+            overheated: false,
+            throttleTier: 1,
+            inRedlineZone: false,
+            ventBarrierHp: 0,
+          },
+        },
+        emptyShieldCtrl,
+        ['survival-emergency-purge-shield'],
+      );
+      expect(
+        emptyShieldDec.holdFire,
+        '[R56-4] #16 must vent normally when live ventBarrierHp=0',
+      ).toBe(true);
+      expect(emptyShieldCtrl.ventBarrierCycleActive).toBe(true);
+
+      // Legacy ventBarrierHp=undefined keeps 100% original venting behavior
+      const legacyPurgeCtrl = makeArmedPurgeCtrl();
+      const legacyPurgeDec = bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 300,
+          tide: 6,
+          hitstopMs: 0,
+          hp: 70,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: quietTarget,
+          turret: {
+            heat: 62,
+            maxHeat: 100,
+            overheated: false,
+            throttleTier: 1,
+            inRedlineZone: false,
+          },
+        },
+        legacyPurgeCtrl,
+        ['survival-emergency-purge-shield'],
+      );
+      expect(
+        legacyPurgeDec.holdFire,
+        '[R56-4] #16 legacy snapshot (ventBarrierHp=undefined) must keep venting behavior',
+      ).toBe(true);
+      expect(legacyPurgeCtrl.ventBarrierCycleActive).toBe(true);
+
+      // (d) Blank-VM zero-closure parity
+      const vmFactory = new Script(`(${createBotPolicyRuntime.toString()})`).runInContext(
+        createContext({}),
+      ) as typeof createBotPolicyRuntime;
+      const vmBot = vmFactory(liveConsts);
+      const vmAegisCtrl = vmBot.createControllerState();
+      vmAegisCtrl.aegisTide = 10;
+      vmAegisCtrl.aegisBarrierBudget = 14;
+      vmAegisCtrl.aegisForgedShots = 2;
+      vmAegisCtrl.lastObservedTier = 1;
+      vmAegisCtrl.lastHeatRatio = 0.74;
+      vmAegisCtrl.lastSeenTick = 199;
+      const vmBreachDec = vmBot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 200,
+          tide: 10,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: quietTarget,
+          turret: {
+            heat: 74,
+            maxHeat: 100,
+            overheated: false,
+            throttleTier: 1,
+            inRedlineZone: true,
+            ventBarrierHp: 0,
+          },
+        },
+        vmAegisCtrl,
+        ['survival-aegis-discharge'],
+      );
+      expect(vmAegisCtrl.aegisBarrierBudget).toBe(0);
+      expect(vmBreachDec.action).toBe('none');
+
+      const vmPurgeCtrl = vmBot.createControllerState();
+      vmPurgeCtrl.lastVentTide = 6;
+      vmPurgeCtrl.ventBarrierArmed = true;
+      vmPurgeCtrl.lastVentBarrierTick = -1000;
+      vmPurgeCtrl.lastObservedTier = 1;
+      vmPurgeCtrl.lastHeatRatio = 0.62;
+      vmPurgeCtrl.lastSeenTick = 299;
+      expect(
+        vmBot.decideThrottleAction(
+          'tactical',
+          'ashrain',
+          {
+            tick: 300,
+            tide: 6,
+            hitstopMs: 0,
+            hp: 70,
+            maxHp: 100,
+            hasEngageable: true,
+            ashers: quietTarget,
+            turret: {
+              heat: 62,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              ventBarrierHp: 36,
+            },
+          },
+          vmPurgeCtrl,
+          ['survival-emergency-purge-shield'],
+        ).holdFire,
+      ).toBe(false);
+    });
+
+    it('[R56-4 / R2 P1#1] records #16 normal vent completion (20 -> 36 at heat <= 48%, active & hitstop) and blocks same-tide double-vent', () => {
+      const quietTarget = [
+        makeAsher({ id: 9111, kind: 'slag-carapace', simX: TURRET_X, simY: 320, hp: 400, maxHp: 400 }),
+      ];
+      const makeArmedPurgeCtrl = () => {
+        const c = bot.createControllerState();
+        c.lastVentTide = 6;
+        c.ventBarrierArmed = true;
+        c.ventBarrierCycleActive = false;
+        c.ventBarrierGrantedTide = -1;
+        c.lastVentBarrierTick = -1000;
+        c.lastObservedTier = 1;
+        c.lastHeatRatio = 0.62;
+        c.lastShotsFired = 10;
+        c.lastSeenTick = 299;
+        return c;
+      };
+
+      for (const completionHeat of [47.5, 48] as const) {
+        for (const hitstopMs of [0, 24] as const) {
+          const completeCtrl = makeArmedPurgeCtrl();
+          const enterDec = bot.decideThrottleAction(
+            'tactical',
+            'ashrain',
+            {
+              tick: 300,
+              tide: 6,
+              hitstopMs: 0,
+              hp: 70,
+              maxHp: 100,
+              hasEngageable: true,
+              ashers: quietTarget,
+              turret: {
+                heat: 62,
+                maxHeat: 100,
+                overheated: false,
+                throttleTier: 1,
+                inRedlineZone: false,
+                shotsFired: 10,
+                ventBarrierHp: 20,
+              },
+            },
+            completeCtrl,
+            ['survival-emergency-purge-shield'],
+          );
+          expect(enterDec.holdFire).toBe(true);
+          expect(completeCtrl.ventBarrierCycleActive).toBe(true);
+          expect(completeCtrl.lastThrottleHoldFire).toBe(true);
+
+          const doneDec = bot.decideThrottleAction(
+            'tactical',
+            'ashrain',
+            {
+              tick: 330,
+              tide: 6,
+              hitstopMs,
+              hp: 70,
+              maxHp: 100,
+              hasEngageable: true,
+              ashers: quietTarget,
+              turret: {
+                heat: completionHeat,
+                maxHeat: 100,
+                overheated: false,
+                throttleTier: 1,
+                inRedlineZone: false,
+                shotsFired: 10,
+                ventBarrierHp: 36,
+              },
+            },
+            completeCtrl,
+            ['survival-emergency-purge-shield'],
+          );
+          const tag = `heat=${completionHeat}, hitstopMs=${hitstopMs}`;
+          expect(doneDec.holdFire, `[R56-4] #16 normal completion (${tag}) must release RMB`).toBe(false);
+          expect(
+            completeCtrl.ventBarrierCycleActive,
+            `[R56-4] #16 normal completion (${tag}) must clear ventBarrierCycleActive`,
+          ).toBe(false);
+          expect(
+            completeCtrl.ventBarrierArmed,
+            `[R56-4] #16 normal completion (${tag}) must clear ventBarrierArmed`,
+          ).toBe(false);
+          expect(
+            completeCtrl.ventBarrierGrantedTide,
+            `[R56-4] #16 normal completion (${tag}) must latch ventBarrierGrantedTide=6`,
+          ).toBe(6);
+          expect(
+            completeCtrl.lastVentBarrierTick,
+            `[R56-4] #16 normal completion (${tag}) must record lastVentBarrierTick=330`,
+          ).toBe(330);
+          expect(
+            completeCtrl.lastThrottleHoldFire,
+            `[R56-4] #16 normal completion (${tag}) must clear lastThrottleHoldFire dwell`,
+          ).toBe(false);
+          expect(
+            completeCtrl.holdFireStartTick,
+            `[R56-4] #16 normal completion (${tag}) must reset holdFireStartTick`,
+          ).toBe(-1000);
+
+          // Same tide (tide=6): barrier drops back to 20 and barrel shot re-arms heat >= 55% (even well past 600t cooldown) ->
+          // MUST NEVER double-vent within the same tide!
+          const dropAfterGrantDec = bot.decideThrottleAction(
+            'tactical',
+            'ashrain',
+            {
+              tick: 340,
+              tide: 6,
+              hitstopMs: 0,
+              hp: 70,
+              maxHp: 100,
+              hasEngageable: true,
+              ashers: quietTarget,
+              turret: {
+                heat: 62,
+                maxHeat: 100,
+                overheated: false,
+                throttleTier: 1,
+                inRedlineZone: false,
+                shotsFired: 11,
+                ventBarrierHp: 20,
+              },
+            },
+            completeCtrl,
+            ['survival-emergency-purge-shield'],
+          );
+          expect(
+            dropAfterGrantDec.holdFire,
+            `[R56-4] #16 after completion (${tag}) must NOT double-vent when barrier drops to 20`,
+          ).toBe(false);
+          expect(completeCtrl.ventBarrierCycleActive).toBe(false);
+
+          const lateSameTideDec = bot.decideThrottleAction(
+            'tactical',
+            'ashrain',
+            {
+              tick: 980,
+              tide: 6,
+              hitstopMs: 0,
+              hp: 70,
+              maxHp: 100,
+              hasEngageable: true,
+              ashers: quietTarget,
+              turret: {
+                heat: 62,
+                maxHeat: 100,
+                overheated: false,
+                throttleTier: 1,
+                inRedlineZone: false,
+                shotsFired: 12,
+                ventBarrierHp: 20,
+              },
+            },
+            completeCtrl,
+            ['survival-emergency-purge-shield'],
+          );
+          expect(
+            lateSameTideDec.holdFire,
+            `[R56-4] #16 after completion (${tag}) must NEVER double-vent later in same tide even past 600t cooldown`,
+          ).toBe(false);
+          expect(completeCtrl.ventBarrierCycleActive).toBe(false);
+        }
+      }
+
+      // Blank-VM 2-tick hitstop completion parity (20 -> 36 at heat=48, hitstopMs=24)
+      const vmFactory = new Script(`(${createBotPolicyRuntime.toString()})`).runInContext(
+        createContext({}),
+      ) as typeof createBotPolicyRuntime;
+      const vmBot = vmFactory(liveConsts);
+      const vmDoneCtrl = vmBot.createControllerState();
+      vmDoneCtrl.lastVentTide = 6;
+      vmDoneCtrl.ventBarrierArmed = true;
+      vmDoneCtrl.lastVentBarrierTick = -1000;
+      vmDoneCtrl.lastObservedTier = 1;
+      vmDoneCtrl.lastHeatRatio = 0.62;
+      vmDoneCtrl.lastSeenTick = 299;
+      expect(
+        vmBot.decideThrottleAction(
+          'tactical',
+          'ashrain',
+          {
+            tick: 300,
+            tide: 6,
+            hitstopMs: 0,
+            hp: 70,
+            maxHp: 100,
+            hasEngageable: true,
+            ashers: quietTarget,
+            turret: {
+              heat: 62,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              ventBarrierHp: 20,
+            },
+          },
+          vmDoneCtrl,
+          ['survival-emergency-purge-shield'],
+        ).holdFire,
+      ).toBe(true);
+      const vmHitstopDoneDec = vmBot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 330,
+          tide: 6,
+          hitstopMs: 24,
+          hp: 70,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: quietTarget,
+          turret: {
+            heat: 48,
+            maxHeat: 100,
+            overheated: false,
+            throttleTier: 1,
+            inRedlineZone: false,
+            ventBarrierHp: 36,
+          },
+        },
+        vmDoneCtrl,
+        ['survival-emergency-purge-shield'],
+      );
+      expect(vmHitstopDoneDec.holdFire).toBe(false);
+      expect(vmDoneCtrl.ventBarrierCycleActive).toBe(false);
+      expect(vmDoneCtrl.ventBarrierArmed).toBe(false);
+      expect(vmDoneCtrl.ventBarrierGrantedTide).toBe(6);
+      expect(vmDoneCtrl.lastVentBarrierTick).toBe(330);
+      expect(vmDoneCtrl.lastThrottleHoldFire).toBe(false);
+    });
+
+    it('[R56-4 / R2 P1#2] releases #16 on real 2-tick external full-shield exit (active & hitstopMs=24), cleans dwell, and re-vents when barrier drops to 20', () => {
+      const quietTarget = [
+        makeAsher({ id: 9112, kind: 'slag-carapace', simX: TURRET_X, simY: 320, hp: 400, maxHp: 400 }),
+      ];
+      const makeArmedPurgeCtrl = () => {
+        const c = bot.createControllerState();
+        c.lastVentTide = 6;
+        c.ventBarrierArmed = true;
+        c.ventBarrierCycleActive = false;
+        c.ventBarrierGrantedTide = -1;
+        c.lastVentBarrierTick = -1000;
+        c.lastObservedTier = 1;
+        c.lastHeatRatio = 0.62;
+        c.lastShotsFired = 10;
+        c.lastSeenTick = 299;
+        return c;
+      };
+
+      for (const hitstopMs of [0, 24] as const) {
+        const earlyExitCtrl = makeArmedPurgeCtrl();
+        const enterDec = bot.decideThrottleAction(
+          'tactical',
+          'ashrain',
+          {
+            tick: 300,
+            tide: 6,
+            hitstopMs: 0,
+            hp: 70,
+            maxHp: 100,
+            hasEngageable: true,
+            ashers: quietTarget,
+            turret: {
+              heat: 62,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              shotsFired: 10,
+              ventBarrierHp: 0,
+            },
+          },
+          earlyExitCtrl,
+          ['survival-emergency-purge-shield'],
+        );
+        expect(enterDec.holdFire).toBe(true);
+        expect(earlyExitCtrl.ventBarrierCycleActive).toBe(true);
+        expect(earlyExitCtrl.lastThrottleHoldFire).toBe(true);
+        expect(earlyExitCtrl.holdFireStartTick).toBe(300);
+
+        const releaseDec = bot.decideThrottleAction(
+          'tactical',
+          'ashrain',
+          {
+            tick: 305,
+            tide: 6,
+            hitstopMs,
+            hp: 70,
+            maxHp: 100,
+            hasEngageable: true,
+            ashers: quietTarget,
+            turret: {
+              heat: 58,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              shotsFired: 10,
+              ventBarrierHp: 36,
+            },
+          },
+          earlyExitCtrl,
+          ['survival-emergency-purge-shield'],
+        );
+        expect(
+          releaseDec.holdFire,
+          `[R56-4] #16 real 2-tick external full-shield exit (hitstopMs=${hitstopMs}) must release RMB`,
+        ).toBe(false);
+        expect(
+          earlyExitCtrl.ventBarrierCycleActive,
+          `[R56-4] #16 external full-shield exit (hitstopMs=${hitstopMs}) must clear ventBarrierCycleActive`,
+        ).toBe(false);
+        expect(
+          earlyExitCtrl.ventBarrierGrantedTide,
+          `[R56-4] #16 external full-shield exit (hitstopMs=${hitstopMs}) must NOT lock ventBarrierGrantedTide`,
+        ).toBe(-1);
+        expect(
+          earlyExitCtrl.ventBarrierArmed,
+          `[R56-4] #16 external full-shield exit (hitstopMs=${hitstopMs}) must preserve ventBarrierArmed=true`,
+        ).toBe(true);
+        expect(
+          earlyExitCtrl.lastThrottleHoldFire,
+          `[R56-4] #16 external full-shield exit (hitstopMs=${hitstopMs}) must clear lastThrottleHoldFire dwell`,
+        ).toBe(false);
+        expect(
+          earlyExitCtrl.holdFireStartTick,
+          `[R56-4] #16 external full-shield exit (hitstopMs=${hitstopMs}) must reset holdFireStartTick`,
+        ).toBe(-1000);
+        expect(earlyExitCtrl.holdFireStartHeatRatio).toBe(-1);
+        expect(earlyExitCtrl.holdFireStartMaxAsherSimY).toBe(-1);
+
+        if (hitstopMs > 0) {
+          // Subsequent hitstop tick must stay released (no phantom RMB re-hold from residual dwell)
+          const nextHitstopDec = bot.decideThrottleAction(
+            'tactical',
+            'ashrain',
+            {
+              tick: 306,
+              tide: 6,
+              hitstopMs: 12,
+              hp: 70,
+              maxHp: 100,
+              hasEngageable: true,
+              ashers: quietTarget,
+              turret: {
+                heat: 58,
+                maxHeat: 100,
+                overheated: false,
+                throttleTier: 1,
+                inRedlineZone: false,
+                shotsFired: 10,
+                ventBarrierHp: 36,
+              },
+            },
+            earlyExitCtrl,
+            ['survival-emergency-purge-shield'],
+          );
+          expect(
+            nextHitstopDec.holdFire,
+            '[R56-4] subsequent hitstop frame after #16 release must NOT re-engage phantom RMB hold',
+          ).toBe(false);
+        }
+
+        // Shield drops to 20 shortly after external early exit -> immediately re-enters #16 vent
+        const reenterDec = bot.decideThrottleAction(
+          'tactical',
+          'ashrain',
+          {
+            tick: 310,
+            tide: 6,
+            hitstopMs: 0,
+            hp: 70,
+            maxHp: 100,
+            hasEngageable: true,
+            ashers: quietTarget,
+            turret: {
+              heat: 58,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: false,
+              shotsFired: 10,
+              ventBarrierHp: 20,
+            },
+          },
+          earlyExitCtrl,
+          ['survival-emergency-purge-shield'],
+        );
+        expect(
+          reenterDec.holdFire,
+          `[R56-4] #16 after external full-shield exit (hitstopMs=${hitstopMs}) must re-enter vent when barrier drops to 20`,
+        ).toBe(true);
+        expect(earlyExitCtrl.ventBarrierCycleActive).toBe(true);
+      }
+    });
+
+    it('[R56-4 / R2 Nit#4] applies unified - 1e-9 float tolerance across #49 aegisBarrierBudget >= AEGIS_SHIELD_COST comparisons', () => {
+      const quietTarget = [
+        makeAsher({ id: 9113, kind: 'slag-carapace', simX: TURRET_X, simY: 320, hp: 400, maxHp: 400 }),
+      ];
+      const epsBudget = liveConsts.aegisShieldCost - 5e-10;
+
+      // (a) wantAegisT2Upshift
+      const epsUpshiftCtrl = bot.createControllerState();
+      epsUpshiftCtrl.aegisTide = 10;
+      epsUpshiftCtrl.aegisForgedShots = 2;
+      epsUpshiftCtrl.aegisBarrierBudget = epsBudget;
+      epsUpshiftCtrl.lastObservedTier = 1;
+      epsUpshiftCtrl.lastHeatRatio = 0.72;
+      epsUpshiftCtrl.lastSeenTick = 259;
+      expect(
+        bot.decideThrottleAction(
+          'tactical',
+          'ashrain',
+          {
+            tick: 260,
+            tide: 10,
+            hitstopMs: 0,
+            hp: 100,
+            maxHp: 100,
+            hasEngageable: true,
+            ashers: quietTarget,
+            turret: {
+              heat: 72,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 1,
+              inRedlineZone: true,
+              ventBarrierHp: epsBudget,
+            },
+          },
+          epsUpshiftCtrl,
+          ['survival-aegis-discharge'],
+        ).action,
+        '[R56-4] #49 wantAegisT2Upshift must honor - 1e-9 epsilon at aegisShieldCost - 5e-10',
+      ).toBe('up');
+
+      // (b) holdTier2ForAegisDischarge
+      const epsHoldT2Ctrl = bot.createControllerState();
+      epsHoldT2Ctrl.aegisTide = 10;
+      epsHoldT2Ctrl.aegisForgedShots = 2;
+      epsHoldT2Ctrl.aegisBarrierBudget = epsBudget;
+      epsHoldT2Ctrl.lastObservedTier = 2;
+      epsHoldT2Ctrl.lastHeatRatio = 0.82;
+      epsHoldT2Ctrl.lastSeenTick = 269;
+      expect(
+        bot.decideThrottleAction(
+          'tactical',
+          'ashrain',
+          {
+            tick: 270,
+            tide: 10,
+            hitstopMs: 0,
+            hp: 100,
+            maxHp: 100,
+            hasEngageable: true,
+            ashers: quietTarget,
+            turret: {
+              heat: 82,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 2,
+              inRedlineZone: true,
+              ventBarrierHp: epsBudget,
+            },
+          },
+          epsHoldT2Ctrl,
+          ['survival-aegis-discharge'],
+        ).action,
+        '[R56-4] #49 holdTier2ForAegisDischarge must honor - 1e-9 epsilon at aegisShieldCost - 5e-10',
+      ).toBe('none');
+
+      // (c) legacy T2 discharge shot readiness
+      const epsLegacyShotCtrl = bot.createControllerState();
+      epsLegacyShotCtrl.aegisTide = 10;
+      epsLegacyShotCtrl.aegisForgedShots = 2;
+      epsLegacyShotCtrl.aegisBarrierBudget = epsBudget;
+      epsLegacyShotCtrl.lastObservedTier = 2;
+      epsLegacyShotCtrl.lastHeatRatio = 0.72;
+      epsLegacyShotCtrl.lastShotsFired = 30;
+      epsLegacyShotCtrl.lastSeenTick = 279;
+      bot.decideThrottleAction(
+        'tactical',
+        'ashrain',
+        {
+          tick: 280,
+          tide: 10,
+          hitstopMs: 0,
+          hp: 100,
+          maxHp: 100,
+          hasEngageable: true,
+          ashers: quietTarget,
+          turret: {
+            heat: 75,
+            maxHeat: 100,
+            overheated: false,
+            throttleTier: 2,
+            inRedlineZone: true,
+            shotsFired: 31,
+          },
+        },
+        epsLegacyShotCtrl,
+        ['survival-aegis-discharge'],
+      );
+      expect(
+        epsLegacyShotCtrl.aegisEmpoweredShotsLeft,
+        '[R56-4] #49 legacy T2 shot discharge must honor - 1e-9 epsilon at aegisShieldCost - 5e-10',
+      ).toBe(3);
+
+      // (d) legacy waitAegisForgeLandingInT0 & aegisReadyInT0
+      const epsWaitCtrl = bot.createControllerState();
+      epsWaitCtrl.aegisTide = 10;
+      epsWaitCtrl.aegisForgedShots = 2;
+      epsWaitCtrl.aegisBarrierBudget = epsBudget;
+      epsWaitCtrl.aegisForgeCooldownUntilTick = 227;
+      epsWaitCtrl.lastObservedTier = 0;
+      epsWaitCtrl.lastHeatRatio = 0.745;
+      epsWaitCtrl.lastSeenTick = 209;
+      expect(
+        bot.decideThrottleAction(
+          'tactical',
+          'ashrain',
+          {
+            tick: 210,
+            tide: 10,
+            hitstopMs: 0,
+            hp: 100,
+            maxHp: 100,
+            hasEngageable: true,
+            ashers: quietTarget,
+            turret: {
+              heat: 74.5,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 0,
+              inRedlineZone: true,
+            },
+          },
+          epsWaitCtrl,
+          ['survival-aegis-discharge'],
+        ).action,
+        '[R56-4] #49 legacy waitAegisForgeLandingInT0 must honor - 1e-9 epsilon at aegisShieldCost - 5e-10',
+      ).toBe('none');
+
+      // (e) aegisReadyInT0 emergency opposite-shift dwell bypass (elapsed=5t >= 4t motor floor, < 10t normal dwell)
+      const epsReadyT0Ctrl = bot.createControllerState();
+      epsReadyT0Ctrl.aegisTide = 10;
+      epsReadyT0Ctrl.aegisForgedShots = 2;
+      epsReadyT0Ctrl.aegisBarrierBudget = epsBudget;
+      epsReadyT0Ctrl.lastShiftAction = 'down';
+      epsReadyT0Ctrl.lastThrottleTick = 200;
+      epsReadyT0Ctrl.lastObservedTier = 0;
+      epsReadyT0Ctrl.lastHeatRatio = 0.68;
+      epsReadyT0Ctrl.lastSeenTick = 204;
+      expect(
+        bot.decideThrottleAction(
+          'tactical',
+          'ashrain',
+          {
+            tick: 205,
+            tide: 10,
+            hitstopMs: 0,
+            hp: 100,
+            maxHp: 100,
+            hasEngageable: true,
+            ashers: quietTarget,
+            turret: {
+              heat: 68,
+              maxHeat: 100,
+              overheated: false,
+              throttleTier: 0,
+              inRedlineZone: false,
+              ventBarrierHp: epsBudget,
+            },
+          },
+          epsReadyT0Ctrl,
+          ['survival-aegis-discharge'],
+        ).action,
+        '[R56-4] #49 aegisReadyInT0 must honor - 1e-9 epsilon at aegisShieldCost - 5e-10',
+      ).toBe('up');
+    });
+
+    it('[R56-7 / #194] guards FIXED_DT_MS - 1e-9 accumulator boundary across 20 consecutive delta=50 frames and computeVirtualNowMs(step, 3) contract aligned with AshtideScene', () => {
+      // (a) Verify live AshtideScene accumulator loop & constants alignment
+      expect(FIXED_DT_MS).toBe(1000 / 60);
+      const sceneSource = readFileSync(resolve(getProjectRoot(), 'src/game/AshtideScene.ts'), 'utf8');
+      expect(sceneSource).toContain('const MAX_TICKS_PER_FRAME = 4;');
+      expect(sceneSource).toContain(
+        'while (this.accumulatorMs >= FIXED_DT_MS - 1e-9 && ticksRan < MAX_TICKS_PER_FRAME)',
+      );
+      expect(sceneSource).toContain(
+        'this.accumulatorMs = Math.max(0, this.accumulatorMs - FIXED_DT_MS);',
+      );
+
+      // (b) Prove why - 1e-9 is required: IEEE-754 (50 - 2 * FIXED_DT_MS) < FIXED_DT_MS drops frame 1 to 2 ticks
+      const MAX_TICKS_PER_FRAME = 4;
+      let strictAcc = 50;
+      let strictTicks = 0;
+      while (strictAcc >= FIXED_DT_MS && strictTicks < MAX_TICKS_PER_FRAME) {
+        strictAcc -= FIXED_DT_MS;
+        strictTicks += 1;
+      }
+      expect(strictTicks, 'without -1e-9 epsilon, delta=50 underflows to 2 ticks on frame 1').toBe(2);
+      expect(strictAcc).toBeGreaterThan(16.6);
+
+      // (c) With AshtideScene's FIXED_DT_MS - 1e-9 guard, 20 consecutive delta=50 frames hold strictly
+      //     ticksRan === 3 and accumulatorMs === 0 on every frame (zero 2/4 oscillation).
+      let accumulatorMs = 0;
+      let totalTicks = 0;
+      for (let frame = 0; frame < 20; frame += 1) {
+        accumulatorMs += 50;
+        let ticksRan = 0;
+        while (accumulatorMs >= FIXED_DT_MS - 1e-9 && ticksRan < MAX_TICKS_PER_FRAME) {
+          accumulatorMs = Math.max(0, accumulatorMs - FIXED_DT_MS);
+          ticksRan += 1;
+        }
+        expect(ticksRan, `frame ${frame} with delta=50 must run strictly 3 ticks`).toBe(3);
+        expect(accumulatorMs, `frame ${frame} with delta=50 must leave accumulatorMs === 0`).toBe(0);
+        totalTicks += ticksRan;
+      }
+      expect(totalTicks).toBe(60);
+
+      // (d) Verify computeVirtualNowMs(stepIndex, 3) step contract matches 3 * FIXED_DT_MS + 1e-6
+      //     and drives AshtideScene's FIXED_DT_MS - 1e-9 loop to strictly 3 ticks/frame across 1,000 frames.
+      let prevNow = computeVirtualNowMs(0, 3);
+      let virtualAcc = 0;
+      for (let step = 1; step <= 1_000; step += 1) {
+        const now = computeVirtualNowMs(step, 3);
+        const stepDelta = now - prevNow;
+        prevNow = now;
+        expect(Math.abs(stepDelta - (3 * FIXED_DT_MS + 1e-6))).toBeLessThan(1e-9);
+        virtualAcc += stepDelta;
+        let ticksRan = 0;
+        while (virtualAcc >= FIXED_DT_MS - 1e-9 && ticksRan < MAX_TICKS_PER_FRAME) {
+          virtualAcc = Math.max(0, virtualAcc - FIXED_DT_MS);
+          ticksRan += 1;
+        }
+        expect(ticksRan, `virtual tpf=3 step ${step} must execute strictly 3 ticks`).toBe(3);
+      }
+
+      // (e) Compile-time contract check on TelemetrySnapshot.turret live fields (shotsFired & ventBarrierHp)
+      const liveTurretFields: Pick<TelemetrySnapshot['turret'], 'shotsFired' | 'ventBarrierHp'> = {
+        shotsFired: 42,
+        ventBarrierHp: 20,
+      };
+      expect(liveTurretFields.shotsFired).toBe(42);
+      expect(liveTurretFields.ventBarrierHp).toBe(20);
+    });
+  });
 });

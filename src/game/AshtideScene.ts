@@ -46994,6 +46994,10 @@ export class AshtideScene extends Phaser.Scene {
     this.showcaseRenderOptsScratch.switchPulseRatio = switchPulseActive
       ? clamp(this.showcaseSwitchPulseMs / SHOWCASE_SWITCH_PULSE_DURATION_MS, 0, 1) * effFlash
       : 0;
+    if (this.sim?.phase === 'victory' || this.sim?.phase === 'defeat') {
+      g.fillStyle(0x07090d, 0.88);
+      g.fillRect(0, 0, WORLD_WIDTH, 66);
+    }
     drawTurretShowcaseModal(g, state, this.showcaseRenderOptsScratch);
 
     // Calm monotonic 360ms amber feedback rim on Showcase locked CTA (0 earcut, 0 strobe, 0 alloc, <= 2.94 Hz)
@@ -47246,8 +47250,11 @@ export class AshtideScene extends Phaser.Scene {
 
   private renderArmoryOverlay(g: Phaser.GameObjects.Graphics): void {
     // Pure zero-earcut fillRect + drawRectTrimFast industrial Armory panel
+    const isFromEndScreen =
+      this.sim?.phase === 'victory' || this.sim?.phase === 'defeat';
+    const veilTopY = isFromEndScreen ? 0 : 66;
     g.fillStyle(0x07090d, 0.88);
-    g.fillRect(0, 66, WORLD_WIDTH, BOTTOM_BAR_TOP_Y - 66);
+    g.fillRect(0, veilTopY, WORLD_WIDTH, BOTTOM_BAR_TOP_Y - veilTopY);
 
     g.fillStyle(0x11151d, 0.98);
     g.fillRect(ARMORY_PANEL.x, ARMORY_PANEL.y, ARMORY_PANEL.w, ARMORY_PANEL.h);
@@ -47277,8 +47284,6 @@ export class AshtideScene extends Phaser.Scene {
     }
     this.armoryHeaderAsh.setVisible(true);
 
-    const isFromEndScreen =
-      this.sim?.phase === 'victory' || this.sim?.phase === 'defeat';
     const midRunChanged = !isFromEndScreen && this.hasMidRunLoadoutChanged();
     const activeMidRunProgress = this.isActiveMidRunProgress();
     const isTouchMode = this.touchTracker.isTouchModeActive();
@@ -47439,6 +47444,8 @@ export class AshtideScene extends Phaser.Scene {
       } else if (isNextTarget) {
         g.fillStyle(0x38bdf8, 1);
         g.fillRect(rect.x + 1.5, rect.y + 1.5, 2, rect.h - 3);
+        g.fillStyle(0xbae6fd, 1);
+        g.fillRect(rect.x + 2, rect.y + 1.5, rect.w - 4, 2);
         drawArmoryNextTargetBar(g, rect.x + 10, rect.y + rect.h - 7, rect.w - 20, nextTargetRatio);
       }
 
@@ -47547,6 +47554,8 @@ export class AshtideScene extends Phaser.Scene {
       } else if (isNextTarget) {
         g.fillStyle(0x38bdf8, 1);
         g.fillRect(rect.x + 1.5, rect.y + 1.5, 2, rect.h - 3);
+        g.fillStyle(0xbae6fd, 1);
+        g.fillRect(rect.x + 2, rect.y + 1.5, rect.w - 4, 2);
         drawArmoryNextTargetBar(g, rect.x + 10, rect.y + rect.h - 6, rect.w - 20, nextTargetRatio);
       }
 
@@ -47634,6 +47643,10 @@ export class AshtideScene extends Phaser.Scene {
       } else if (isBonusCyan) {
         g.fillStyle(0x38bdf8, 1);
         g.fillRect(rect.x + 1.5, rect.y + 1.5, 2, rect.h - 3);
+        if (isNextTarget) {
+          g.fillStyle(0xbae6fd, 1);
+          g.fillRect(rect.x + 2, rect.y + 1.5, rect.w - 4, 2);
+        }
       }
 
       // Segmented level progress pip bar along bottom edge (y = sy+59..62, 7.5px clear below subText, 0 earcut)

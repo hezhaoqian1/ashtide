@@ -1,3 +1,8 @@
+import {
+  SCORCH_HEXER_APPROACH_MIN_RATIO,
+  SCORCH_HEXER_APPROACH_PULSE_HZ,
+  computeScorchHexerApproachRatio,
+} from './ashlingVisuals';
 import { clamp, clamp01, sanitizeDtMs } from './config';
 import type {
   AshlingEliteAffixId,
@@ -36,6 +41,30 @@ const CANVAS_ZERO_SHAKE: MutableShakeSample = {
   offsetX: 0,
   offsetY: 0,
   rotationRad: 0,
+};
+
+interface MutableScorchHexerApproachScratch {
+  kind: string;
+  shield: number;
+  maxShield: number;
+  hp: number | undefined;
+  maxHp: number | undefined;
+  y: number | undefined;
+  vy: number | undefined;
+  stopRange: number | undefined;
+  stunTicksLeft: number | undefined;
+}
+
+const SCORCH_HEXER_APPROACH_SCRATCH: MutableScorchHexerApproachScratch = {
+  kind: 'scorch-hexer',
+  shield: 0,
+  maxShield: 0,
+  hp: undefined,
+  maxHp: undefined,
+  y: undefined,
+  vy: undefined,
+  stopRange: undefined,
+  stunTicksLeft: undefined,
 };
 
 const DAMAGE_TIER_PASS_ORDER: readonly DamageNumberItem['tier'][] = ['armored', 'normal', 'crit'];
@@ -1482,6 +1511,9 @@ function drawExpansionSpeciesDetails(
   r: number,
   safeFlash: number,
   colors: FlashPaletteCache,
+  elapsedMs = 0,
+  reducedMotion = false,
+  defenseLineY?: number,
 ): void {
   const species = enemy.species;
   const accentAlpha = clamp(0.88 + 0.12 * safeFlash, 0, 1);
@@ -1618,6 +1650,26 @@ function drawExpansionSpeciesDetails(
       enemy.chargeRatio !== undefined && Number.isFinite(enemy.chargeRatio)
         ? clamp01(enemy.chargeRatio)
         : 0;
+    let approach = 0;
+    if (charge <= 0.01 && enemy.stopRange !== undefined) {
+      SCORCH_HEXER_APPROACH_SCRATCH.kind = 'scorch-hexer';
+      SCORCH_HEXER_APPROACH_SCRATCH.shield = enemy.shield;
+      SCORCH_HEXER_APPROACH_SCRATCH.maxShield = enemy.maxShield;
+      SCORCH_HEXER_APPROACH_SCRATCH.hp = enemy.hp;
+      SCORCH_HEXER_APPROACH_SCRATCH.maxHp = enemy.maxHp;
+      SCORCH_HEXER_APPROACH_SCRATCH.y = enemy.y;
+      SCORCH_HEXER_APPROACH_SCRATCH.vy = enemy.vy;
+      SCORCH_HEXER_APPROACH_SCRATCH.stopRange = enemy.stopRange;
+      SCORCH_HEXER_APPROACH_SCRATCH.stunTicksLeft = enemy.stunTicksLeft;
+      const rawApproach = computeScorchHexerApproachRatio(
+        SCORCH_HEXER_APPROACH_SCRATCH,
+        charge,
+        defenseLineY,
+      );
+      if (rawApproach > SCORCH_HEXER_APPROACH_MIN_RATIO) {
+        approach = rawApproach;
+      }
+    }
     const hasBastionShield = Number.isFinite(enemy.shield) && enemy.shield > 0;
 
     // Dark iron backplate + twin rear smokestack housings
@@ -1629,15 +1681,29 @@ function drawExpansionSpeciesDetails(
     ctx.fillRect(-r * 0.94, r * 0.42, r * 0.52, r * 0.26);
 
     ctx.save();
-    const ventX = -r * 0.96 - 2.0 * charge;
-    const ventW = 2.6 + 2.0 * charge;
-    const sacR = Math.max(3.8, r * 0.32) * (1 + 0.42 * charge);
+    const ventX = -r * 0.96 - 2.0 * charge - 1.1 * approach;
+    const ventW = 2.6 + 2.0 * charge + 0.9 * approach;
+    const sacR = Math.max(3.8, r * 0.32) * (1 + 0.42 * charge + 0.16 * approach);
     const muzzleX = r * 0.92;
     const chargeRingR = Math.max(3.5, r * (0.58 - 0.24 * charge));
     const chargeLineW = 1.8 + 1.4 * charge;
+    let pipX = 0;
+    let pipRx = 0;
+    let pipRy = 0;
+    if (approach > 0) {
+      const safeTimeSec = Number.isFinite(elapsedMs) ? elapsedMs * 0.001 : 0;
+      const approachPulse01 =
+        safeFlash > 0 && !reducedMotion
+          ? 0.5 + 0.5 * Math.sin(safeTimeSec * TWO_PI * SCORCH_HEXER_APPROACH_PULSE_HZ)
+          : 0;
+      const pipPulseScale = 1 + 0.06 * approachPulse01 * safeFlash;
+      pipX = r * (1.28 + 0.12 * (1 - approach));
+      pipRx = Math.max(2.6, r * (0.19 + 0.09 * approach)) * pipPulseScale;
+      pipRy = Math.max(2.0, r * (0.14 + 0.08 * approach)) * pipPulseScale;
+    }
 
     // Pass 1: All #0E1116/#0D1015 dark backings strictly BEFORE bright foregrounds
-    // (rear smokestack vent lips + triple-prong conduits + dorsal sac + pre-fire charge ring & muzzle orb + Bastion shield arc)
+    // (rear smokestack vent lips + triple-prong conduits + dorsal sac + pre-fire charge ring & muzzle orb OR approach sight-pip + Bastion shield arc)
     ctx.globalAlpha = SPECIES_BACKING_ALPHA;
     ctx.fillStyle = PALETTE.damageNumber.stroke;
     ctx.strokeStyle = PALETTE.damageNumber.stroke;
@@ -1667,6 +1733,10 @@ function drawExpansionSpeciesDetails(
       ctx.beginPath();
       ctx.arc(r * 1.16, 0, 3.4 + 2.2 * charge, 0, Math.PI * 2);
       ctx.fill();
+    } else if (approach > 0) {
+      const bkRx = pipRx + 1.6;
+      const bkRy = pipRy + 1.6;
+      fillCanvasQuad(ctx, pipX + bkRx, 0, pipX, bkRy, pipX - bkRx, 0, pipX, -bkRy);
     }
 
     if (hasBastionShield) {
@@ -1720,6 +1790,16 @@ function drawExpansionSpeciesDetails(
       ctx.beginPath();
       ctx.arc(r * 1.16, 0, 2.0 + 2.0 * charge, 0, Math.PI * 2);
       ctx.fill();
+    } else if (approach > 0) {
+      ctx.globalAlpha = accentAlpha;
+      ctx.fillStyle = colors.amberAccent;
+      fillCanvasQuad(ctx, pipX + pipRx, 0, pipX, pipRy, pipX - pipRx, 0, pipX, -pipRy);
+
+      const coreRx = pipRx * 0.52;
+      const coreRy = pipRy * 0.52;
+      ctx.globalAlpha = brightAlpha;
+      ctx.fillStyle = colors.amberCore;
+      fillCanvasQuad(ctx, pipX + coreRx, 0, pipX, coreRy, pipX - coreRx, 0, pipX, -coreRy);
     }
 
     if (hasBastionShield) {
@@ -2171,11 +2251,23 @@ function drawEnemyDetails(
   enemy: RenderEnemySnapshot,
   r: number,
   flashIntensity = 1,
+  elapsedMs = 0,
+  reducedMotion = false,
+  defenseLineY?: number,
 ): void {
   const safeFlash = clamp01(flashIntensity);
   const colors = syncFlashPaletteCache(safeFlash);
   if (isExpansionAshlingSpecies(enemy.species)) {
-    drawExpansionSpeciesDetails(ctx, enemy, r, safeFlash, colors);
+    drawExpansionSpeciesDetails(
+      ctx,
+      enemy,
+      r,
+      safeFlash,
+      colors,
+      elapsedMs,
+      reducedMotion,
+      defenseLineY,
+    );
     return;
   }
 
@@ -2913,6 +3005,7 @@ function drawEnemy(
   elapsedMs = 0,
   strobeGate?: CanvasStrobeGate,
   reducedMotion = false,
+  defenseLineY?: number,
 ): void {
   const ex = finiteOr(enemy.x, 0);
   const ey = finiteOr(enemy.y, 0);
@@ -3021,7 +3114,7 @@ function drawEnemy(
     ctx.restore();
   }
 
-  drawEnemyDetails(ctx, enemy, r, safeFlash);
+  drawEnemyDetails(ctx, enemy, r, safeFlash, elapsedMs, reducedMotion, defenseLineY);
   ctx.restore();
 
   const safeHp = finiteOr(enemy.hp, 0);
@@ -5576,6 +5669,8 @@ export class CanvasRenderer implements CanvasStrobeGate {
     drawEnemyGroundAuras(ctx, snapshot.enemies, road, snapshot.turret, effectiveFlashIntensity);
 
     const safeElapsedMs = finiteOr(snapshot.elapsedMs, 0);
+    const defenseLineY =
+      road.orientation === 'horizontal' ? Number.NaN : snapshot.defenseLineY;
     for (let i = 0; i < snapshot.enemies.length; i += 1) {
       drawEnemy(
         ctx,
@@ -5587,6 +5682,7 @@ export class CanvasRenderer implements CanvasStrobeGate {
         safeElapsedMs,
         this,
         reducedMotion,
+        defenseLineY,
       );
     }
 

@@ -1,4 +1,5 @@
 import type {
+  Asher,
   AsherSpec,
   ThrottleTier,
   ThrottleTierSpec,
@@ -224,4 +225,39 @@ export function hasPendingBossArrivalIds(): boolean {
 
 export function clearPendingBossArrivalIds(): void {
   pendingBossArrivalCount = 0;
+}
+
+export const FLARE_SKITTER_POUNCE_MIN_Y = 600;
+export const FLARE_SKITTER_POUNCE_KB_RESIST_FLOOR = 0.6;
+export const FLARE_SKITTER_POUNCE_BASE_SPEED_MULT = 1.05;
+export const FLARE_SKITTER_POUNCE_SPEED_MULT = 1.35;
+
+/**
+ * Pure stateless predicate for `#10 flare-skitter` (and E3 `flare-skitter-surge`) red-zone pounce:
+ * active strictly for non-Boss self-destruct units once `y >= FLARE_SKITTER_POUNCE_MIN_Y` (600).
+ */
+export function isFlareSkitterPounceActive(
+  asher: Pick<Asher, 'isBoss' | 'selfDestructOnAttack' | 'y'>,
+): boolean {
+  return (
+    !asher.isBoss &&
+    asher.selfDestructOnAttack === true &&
+    Number.isFinite(asher.y) &&
+    asher.y >= FLARE_SKITTER_POUNCE_MIN_Y
+  );
+}
+
+/**
+ * Resolves effective knockback & soft-control resist including `#10 flare-skitter` red-zone `0.60` floor.
+ * Lives in leaf `constants.ts` (and re-exported by `engine.ts`) so `engine.ts` and `cardsExpansion.ts`
+ * share one SSOT without circular ESM initialization.
+ */
+export function resolveEffectiveKnockbackResist(
+  asher: Pick<Asher, 'kbResist' | 'isBoss' | 'selfDestructOnAttack' | 'y'>,
+): number {
+  const raw = asher.kbResist ?? 0;
+  const baseResist = Number.isFinite(raw) ? (raw < 0 ? 0 : raw > 1 ? 1 : raw) : 0;
+  return isFlareSkitterPounceActive(asher)
+    ? Math.max(baseResist, FLARE_SKITTER_POUNCE_KB_RESIST_FLOOR)
+    : baseResist;
 }
