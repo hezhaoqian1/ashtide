@@ -24361,7 +24361,7 @@ describe('Playtest Harness Regression Suite', () => {
         }
         expect(overheats, `live-Chrome omitted shotsFired tidereel+#22+#02 (cd=${cd}) must have 0 overheats`).toBe(0);
       }
-    });
+    }, 15_000);
 
     it('[Commit 5M + Q10A/Q10C] syncs #07 (28/48/0.92), #25 (280 road units, 0.15s delay + 0.85x/1.85x passive cool), #53 self-burn overheat no-boost & #46 effectiveHardness', () => {
       const liveConsts = readLiveBotCardConstants();

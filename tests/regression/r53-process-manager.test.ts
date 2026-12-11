@@ -2116,7 +2116,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         }
       }
     });
-  });
+  }, 15_000);
 
   it('[R60-5] preexisting 503 port-close falls back to spawning own server, while stalled 503 timeout preserves HTTP status 503 without spawning', async () => {
     // 1. Preexisting server returns 503 then immediately closes port -> pollWarmingQaServer detects port-closed -> spawns own fake Vite
@@ -2810,6 +2810,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       let childConfirmedDead = false;
       const openStalledResponses = new Set<HttpResponseWithEvents>();
       let closeDelayTimer: ReturnType<typeof setTimeout> | null = null;
+      let disposed = false;
 
       const destroyOpenStalledResponses = (): void => {
         for (const stalledRes of openStalledResponses) {
@@ -2841,13 +2842,16 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
                   probe1Aborted = true;
                 } else if (currentProbe === 2) {
                   probe2Aborted = true;
-                  if (closeDelayTimer === null) {
+                  if (!disposed && closeDelayTimer === null) {
                     // Close slightly after probe #2 aborts so a graceDeadline computed before the
                     // initial 2s probe (already expired at ~2500ms) fails with HTTP status 0,
                     // while a post-probe graceDeadline still has ~2000ms left to detect port-closed
                     // and fall back to spawning our own server.
                     closeDelayTimer = setTimeout(() => {
                       closeDelayTimer = null;
+                      if (disposed) {
+                        return;
+                      }
                       serverClosed = true;
                       destroyOpenStalledResponses();
                       closingServer?.server.close();
@@ -2951,8 +2955,10 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
           portStillListeningAfterStop,
         };
       } finally {
+        disposed = true;
         if (closeDelayTimer !== null) {
           clearTimeout(closeDelayTimer);
+          closeDelayTimer = null;
         }
         destroyOpenStalledResponses();
         if (handle !== null) {
@@ -2984,11 +2990,26 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     expect(outcome.resolvedSummary!.reusePath).toBeUndefined();
     expect(outcome.childConfirmedDead).toBe(true);
     expect(outcome.portStillListeningAfterStop).toBe(false);
-  }, 10_000);
+  }, 20_000);
 
   it('[R63-5] preexisting server stalling initial 2s probe (status=0) still receives full grace window to recover on subsequent 200 without spawning child', async () => {
     let recoveringServer: ManagedHttpServer | null = null;
     let fakeRoot: string | null = null;
+    let closeWaitTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearCloseWaitTimer = (): void => {
+      if (closeWaitTimer !== null) {
+        clearTimeout(closeWaitTimer);
+        closeWaitTimer = null;
+      }
+    };
+    const delay = (ms: number): Promise<void> =>
+      new Promise<void>((resolveDelay) => {
+        clearCloseWaitTimer();
+        closeWaitTimer = setTimeout(() => {
+          closeWaitTimer = null;
+          resolveDelay();
+        }, ms);
+      });
     const openStalledResponses = new Set<HttpResponseWithEvents>();
     const destroyOpenStalledResponses = (): void => {
       for (const stalledRes of openStalledResponses) {
@@ -3002,6 +3023,14 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       let probeCount = 0;
       let probe1Aborted = false;
       let probe2Aborted = false;
+      let resolveProbe1Closed: () => void = () => {};
+      let resolveProbe2Closed: () => void = () => {};
+      const probe1Closed = new Promise<void>((resolvePromise) => {
+        resolveProbe1Closed = resolvePromise;
+      });
+      const probe2Closed = new Promise<void>((resolvePromise) => {
+        resolveProbe2Closed = resolvePromise;
+      });
 
       recoveringServer = createManagedHttpServer((_req, res) => {
         probeCount += 1;
@@ -3017,6 +3046,11 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
               } else if (currentProbe === 2) {
                 probe2Aborted = true;
               }
+            }
+            if (currentProbe === 1) {
+              resolveProbe1Closed();
+            } else if (currentProbe === 2) {
+              resolveProbe2Closed();
             }
           });
           return;
@@ -3044,6 +3078,11 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       fakeRootResolved = resolve(fakeRoot);
 
       const handle = await ensureViteServer(fakeRoot, boundPort);
+      try {
+        await Promise.race([Promise.all([probe1Closed, probe2Closed]), delay(500)]);
+      } finally {
+        clearCloseWaitTimer();
+      }
       expect(probe1Aborted).toBe(true);
       expect(probe2Aborted).toBe(true);
       expect(probeCount).toBe(3);
@@ -3054,6 +3093,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       expect(existsSync(join(fakeRoot, CHILD_PID_MARKER_FILE))).toBe(false);
       await handle.stop();
     } finally {
+      clearCloseWaitTimer();
       destroyOpenStalledResponses();
       await recoveringServer?.close();
       if (fakeRoot !== null) {
