@@ -11,6 +11,7 @@ import type {
   SimPhase,
   SimState,
 } from '../sim/types';
+import { isKilnRamVisualEnraged } from './ashlingVisuals';
 import {
   createAshencrownLawTelegraphScratch,
   fillAshencrownLawTelegraph,
@@ -1027,7 +1028,17 @@ export function adaptSimStateToRenderSnapshot(state: SimState): SimRenderWorldSn
     slot.surgeActive = surgeActive || asher.isBoss ? surgeActive : undefined;
     slot.escortAuraRadius = escortAuraRadius > 0 || asher.isBoss ? escortAuraRadius : undefined;
     slot.bulwarkAuraRadius = bulwarkAuraRadius > 0 ? bulwarkAuraRadius : undefined;
-    slot.enraged = asher.enraged === true ? true : undefined;
+    slot.enraged =
+      asher.enraged === true
+        ? true
+        : asher.enraged === false
+          ? false
+          : asher.kind === 'kiln-ram' &&
+              Number.isFinite(asher.hp) &&
+              asher.hp > 0 &&
+              isKilnRamVisualEnraged(asher)
+            ? true
+            : undefined;
     slot.chargeRatio = rawChargeRatio > 0 ? rawChargeRatio : undefined;
     slot.stopRange =
       asher.stopRange !== undefined && Number.isFinite(asher.stopRange) && asher.stopRange > 0
