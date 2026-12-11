@@ -4,9 +4,17 @@ import {
   clamp01,
   lerp,
   normalizeAccessibility,
+  resolveSafeIntensity01,
   sanitizeDtMs,
   type AccessibilitySettings,
 } from './config';
+
+const FAIL_CLOSED_ACCESSIBILITY: AccessibilitySettings = Object.freeze({
+  shakeEnabled: false,
+  shakeIntensity: 0,
+  flashEnabled: false,
+  flashIntensity: 0,
+});
 
 /** Heavy impactful hitstop duration on Boss kill (clearly heavier than regular 56ms kill). */
 export const BOSS_KILL_HITSTOP_MS = 115;
@@ -1328,7 +1336,10 @@ export class BossDeathFxController {
   ): void {
     this.reset();
     sanitizeRoadBounds(roadBounds, this.roadBounds);
-    const safeA11y = normalizeAccessibility(accessibility, DEFAULT_ACCESSIBILITY);
+    const safeA11y =
+      accessibility != null
+        ? normalizeAccessibility(accessibility, DEFAULT_ACCESSIBILITY)
+        : FAIL_CLOSED_ACCESSIBILITY;
 
     const centerX = this.roadBounds.left + (this.roadBounds.right - this.roadBounds.left) * 0.5;
     const centerY = this.roadBounds.top + (this.roadBounds.bottom - this.roadBounds.top) * 0.5;
@@ -1523,17 +1534,13 @@ export class BossDeathFxController {
 
     const dt = Math.min(sanitizeDtMs(dtMs), MAX_SEQUENCE_ELAPSED_MS);
     const flashIntensity =
-      accessibility.flashEnabled &&
-      Number.isFinite(accessibility.flashIntensity) &&
-      accessibility.flashIntensity > 0
-        ? clamp01(accessibility.flashIntensity)
+      accessibility != null
+        ? resolveSafeIntensity01(accessibility.flashEnabled, accessibility.flashIntensity)
         : 0;
     const flashAllowed = flashIntensity > 0;
     const shakeIntensity =
-      accessibility.shakeEnabled &&
-      Number.isFinite(accessibility.shakeIntensity) &&
-      accessibility.shakeIntensity > 0
-        ? clamp01(accessibility.shakeIntensity)
+      accessibility != null
+        ? resolveSafeIntensity01(accessibility.shakeEnabled, accessibility.shakeIntensity)
         : 0;
     const shakeAllowed = shakeIntensity > 0;
 
@@ -1629,10 +1636,8 @@ export class BossDeathFxController {
     }
 
     const flashIntensity =
-      accessibility.flashEnabled &&
-      Number.isFinite(accessibility.flashIntensity) &&
-      accessibility.flashIntensity > 0
-        ? clamp01(accessibility.flashIntensity)
+      accessibility != null
+        ? resolveSafeIntensity01(accessibility.flashEnabled, accessibility.flashIntensity)
         : 0;
     const flashAllowed = flashIntensity > 0;
 
@@ -1839,10 +1844,8 @@ export class BossDeathFxController {
     accessibility: AccessibilitySettings,
   ): void {
     const flashIntensity =
-      accessibility.flashEnabled &&
-      Number.isFinite(accessibility.flashIntensity) &&
-      accessibility.flashIntensity > 0
-        ? clamp01(accessibility.flashIntensity)
+      accessibility != null
+        ? resolveSafeIntensity01(accessibility.flashEnabled, accessibility.flashIntensity)
         : 0;
     const flashAllowed = flashIntensity > 0;
 

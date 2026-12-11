@@ -2,6 +2,7 @@ import {
   clamp,
   clamp01,
   lerp,
+  resolveSafeIntensity01,
   sanitizeDtMs,
   type AccessibilitySettings,
 } from './config';
@@ -367,29 +368,32 @@ function resolveSafeFlashIntensity(raw: number | undefined): number {
   if (raw === undefined) {
     return 1;
   }
-  return Number.isFinite(raw) && raw > 0 ? clamp01(raw) : 0;
+  return resolveSafeIntensity01(true, raw);
 }
 
-function resolveFlashFactor(accessibility?: Partial<ClimaxFlashAccessibility>): number {
-  if (!accessibility) {
+function resolveFlashFactor(accessibility?: Partial<ClimaxFlashAccessibility> | null): number {
+  if (accessibility === undefined) {
     return 1;
   }
-  if (accessibility.flashEnabled === false) {
+  if (accessibility === null || accessibility.flashEnabled === false) {
     return 0;
   }
   return resolveSafeFlashIntensity(accessibility.flashIntensity);
 }
 
-function resolveCrestFlashFactor(input?: ClimaxVictoryCrestInput): number {
-  if (!input) {
+function resolveCrestFlashFactor(input?: ClimaxVictoryCrestInput | null): number {
+  if (input === undefined) {
     return 1;
+  }
+  if (input === null) {
+    return 0;
   }
   const hasExplicitEnabled = typeof input.flashEnabled === 'boolean';
   const hasExplicitIntensity = input.flashIntensity !== undefined;
   if (hasExplicitEnabled || hasExplicitIntensity) {
     const enabled = hasExplicitEnabled
       ? input.flashEnabled
-      : input.accessibility?.flashEnabled !== false;
+      : input.accessibility !== null && input.accessibility?.flashEnabled !== false;
     if (!enabled) {
       return 0;
     }

@@ -225,6 +225,16 @@ export function sanitizeDtMs(dtMs: number): number {
   return dtMs;
 }
 
+/** Upper bound for single-frame WCAG 2.1 SC 2.3.1 bright-flash cooldown advancement (prevents 1e308 bypass). */
+export const MAX_SAFE_COOLDOWN_DT_MS = 1e6;
+
+export function sanitizeCooldownDtMs(dtMs: number): number {
+  if (!Number.isFinite(dtMs) || dtMs <= 0 || dtMs > MAX_SAFE_COOLDOWN_DT_MS) {
+    return 0;
+  }
+  return dtMs;
+}
+
 function finiteOr(value: number | undefined, fallback: number): number {
   return value !== undefined && Number.isFinite(value) ? value : fallback;
 }
@@ -241,8 +251,14 @@ function positiveIntOr(value: number | undefined, fallback: number, min = 1): nu
 
 const MAX_SAFE_INTENSITY = 1e6;
 
+export function resolveSafeIntensity01(enabled: boolean, raw: number): number {
+  return !enabled || !Number.isFinite(raw) || raw <= 0 || raw > MAX_SAFE_INTENSITY
+    ? 0
+    : clamp01(raw);
+}
+
 function safeIntensity01(value: number): number {
-  return Number.isFinite(value) && value > 0 && value <= MAX_SAFE_INTENSITY ? clamp01(value) : 0;
+  return resolveSafeIntensity01(true, value);
 }
 
 export function normalizeAccessibility(

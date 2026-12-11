@@ -43,17 +43,28 @@ vi.mock('phaser', () => {
 import {
   ASHLING_DEBUT_PLATE_BASE_Y,
   ASHLING_DEBUT_PLATE_HEIGHT,
+  ASHLING_FX_BRIGHT_COOLDOWN_MS,
+  ASHLING_FX_THROTTLED_ALPHA_SCALE,
+  ASH_WARDER_FLASH_TEAL_HEX,
+  ASH_WARDER_STEADY_TEAL_HEX,
   AshlingAuraCollapsePool,
   AshlingDebutBannerController,
   AshlingShieldShatterPool,
   BossDeathFxController,
   BossPresentationController,
+  ClimaxVictoryOutroController,
   DEFAULT_ACCESSIBILITY,
   DamageNumberPool,
+  HORDE_BRIGHT_COOLDOWN_MS,
   HitFlashController,
   HordeSpecialFxController,
+  KNOCKBACK_BRIGHT_FLASH_COOLDOWN_MS,
   KnockbackAfterimagePool,
+  MAX_SAFE_COOLDOWN_DT_MS,
   ParticleBudgetPool,
+  SHIELD_SHATTER_FLASH_EDGE_COLOR,
+  SHIELD_SHATTER_LIFE_MS,
+  SHIELD_SHATTER_STEADY_EDGE_COLOR,
   ScreenShakeController,
   computeHorizonHordeState,
   createBulwarkAuraToneScratch,
@@ -61,6 +72,8 @@ import {
   drawAshWarderDetailOverlay,
   drawAshlingDebutBannerPlate,
   drawBurnZone,
+  drawClimaxTideRecede,
+  drawClimaxVictoryCrest,
   drawDeliveryProjectile,
   drawFlareSkitterDetailOverlay,
   drawScorchHexerDetailOverlay,
@@ -77,7 +90,9 @@ import {
   fillStarPolyFast,
   fillThickLineFast,
   normalizeAccessibility,
+  resolveSafeIntensity01,
   resolveThrottleRedlineState,
+  sanitizeCooldownDtMs,
   writeExpansionAshlingHullVerts,
 } from '../src/render/index';
 import {
@@ -1818,6 +1833,467 @@ describe('Audit R2 Render Hardening (P1-2, P1-4, P2-2)', () => {
       });
       expect(recNullAcc.getNonFiniteCalls()).toBe(0);
       expect(recNullAcc.tris).toEqual(recFlashOff.tris);
+    });
+  });
+
+  describe('[Audit R13] Pure Render Layer P1 Hardening Suite (R13-NEW-1, R13-NEW-2)', () => {
+    function makeR13GraphicsSpy() {
+      const fills: Array<{ color: number; alpha: number }> = [];
+      const rects: Array<{ x: number; y: number; w: number; h: number; color: number; alpha: number }> = [];
+      const tris: Array<{ coords: number[]; color: number; alpha: number }> = [];
+      let currentColor = 0;
+      let currentAlpha = 1;
+      let nonFiniteCalls = 0;
+      const checkArgs = (args: number[]) => {
+        for (const a of args) {
+          if (!Number.isFinite(a)) nonFiniteCalls += 1;
+        }
+      };
+      const g = {
+        fillStyle: (color: number, alpha = 1) => {
+          checkArgs([color, alpha]);
+          currentColor = color;
+          currentAlpha = alpha;
+          fills.push({ color, alpha });
+        },
+        lineStyle: (w: number, color: number, alpha = 1) => {
+          checkArgs([w, color, alpha]);
+        },
+        fillRect: (x: number, y: number, w: number, h: number) => {
+          checkArgs([x, y, w, h]);
+          rects.push({ x, y, w, h, color: currentColor, alpha: currentAlpha });
+        },
+        fillTriangle: (x0: number, y0: number, x1: number, y1: number, x2: number, y2: number) => {
+          checkArgs([x0, y0, x1, y1, x2, y2]);
+          tris.push({ coords: [x0, y0, x1, y1, x2, y2], color: currentColor, alpha: currentAlpha });
+        },
+        beginPath: () => {},
+        moveTo: (x: number, y: number) => {
+          checkArgs([x, y]);
+        },
+        lineTo: (x: number, y: number) => {
+          checkArgs([x, y]);
+        },
+        closePath: () => {},
+        fillPath: () => {},
+        strokePath: () => {},
+      };
+      return { g, fills, rects, tris, getNonFiniteCalls: () => nonFiniteCalls };
+    }
+
+    it('[R13-NEW-1a] exports resolveSafeIntensity01 & sanitizeCooldownDtMs helpers with <= 1e6 circuit breaker and 2.5 -> 1.0 clamp', () => {
+      expect(MAX_SAFE_COOLDOWN_DT_MS, 'MAX_SAFE_COOLDOWN_DT_MS === 1e6').toBe(1e6);
+
+      expect(resolveSafeIntensity01(false, 1)).toBe(0);
+      expect(resolveSafeIntensity01(true, 0)).toBe(0);
+      expect(resolveSafeIntensity01(true, -0.5)).toBe(0);
+      expect(resolveSafeIntensity01(true, Number.NaN)).toBe(0);
+      expect(resolveSafeIntensity01(true, Number.POSITIVE_INFINITY)).toBe(0);
+      expect(resolveSafeIntensity01(true, Number.NEGATIVE_INFINITY)).toBe(0);
+      expect(resolveSafeIntensity01(true, 1e6 + 1)).toBe(0);
+      expect(resolveSafeIntensity01(true, 1e308)).toBe(0);
+      expect(resolveSafeIntensity01(true, Number.MAX_VALUE)).toBe(0);
+      expect(resolveSafeIntensity01(true, 0.35)).toBeCloseTo(0.35, 6);
+      expect(resolveSafeIntensity01(true, 1)).toBe(1);
+      expect(resolveSafeIntensity01(true, 2.5)).toBe(1);
+      expect(resolveSafeIntensity01(true, 1e6)).toBe(1);
+
+      expect(sanitizeCooldownDtMs(Number.NaN)).toBe(0);
+      expect(sanitizeCooldownDtMs(Number.POSITIVE_INFINITY)).toBe(0);
+      expect(sanitizeCooldownDtMs(Number.NEGATIVE_INFINITY)).toBe(0);
+      expect(sanitizeCooldownDtMs(0)).toBe(0);
+      expect(sanitizeCooldownDtMs(-16)).toBe(0);
+      expect(sanitizeCooldownDtMs(1e6 + 1)).toBe(0);
+      expect(sanitizeCooldownDtMs(1e308)).toBe(0);
+      expect(sanitizeCooldownDtMs(Number.MAX_VALUE)).toBe(0);
+      expect(sanitizeCooldownDtMs(16)).toBe(16);
+      expect(sanitizeCooldownDtMs(340)).toBe(340);
+      expect(sanitizeCooldownDtMs(1e6)).toBe(1e6);
+    });
+
+    it('[R13-NEW-1b] enforces <= 1e6 circuit breaker, preserves 2.5 -> 1.0 clamp, and guards null accessibility in bossDeathFx, bossPresentation, victoryOutro, and hordeVisuals', () => {
+      const extremes = [1e308, Number.MAX_VALUE] as const;
+      const roadBounds = { left: 50, right: 490, top: 74, bottom: 820 };
+
+      // 1. bossDeathFx.ts: eliminates Stage-0 Flash-OFF -> Frame-1 100% Flash-ON tearing & guards null accessibility
+      for (const extreme of extremes) {
+        const fx = new BossDeathFxController();
+        const extA11y = {
+          shakeEnabled: true,
+          shakeIntensity: extreme,
+          flashEnabled: true,
+          flashIntensity: extreme,
+        };
+        fx.triggerBossDeath(270, 380, 44, roadBounds, 101, extA11y);
+        // Stage 0 blast at trigger time must already be Flash-OFF
+        expect(fx.getActiveExplosionsView()[0]!.flashAlpha, `bossDeathFx Stage0 flash=${extreme}`).toBe(0);
+
+        // Frame 1 update must stay Flash-OFF & Shake-OFF (zero cross-frame tearing)
+        const fb1 = fx.update(16, extA11y);
+        expect(fb1.coreGlowAlpha, `bossDeathFx update(16) coreGlowAlpha flash=${extreme}`).toBe(0);
+        expect(fb1.shakeImpulse, `bossDeathFx update(16) shakeImpulse shake=${extreme}`).toBe(0);
+        expect(fx.getActiveExplosionsView()[0]!.flashAlpha, `bossDeathFx update(16) blast flash=${extreme}`).toBe(0);
+
+        // syncAccessibility must stay Flash-OFF
+        const fbSync = fx.syncAccessibility(extA11y);
+        expect(fbSync.coreGlowAlpha, `bossDeathFx syncAccessibility coreGlowAlpha flash=${extreme}`).toBe(0);
+
+        // Crossing Stage 1 (triggerAtMs=135) must also spawn detonation visuals Flash-OFF & Shake-OFF
+        const fbStage1 = fx.update(150, extA11y);
+        expect(fbStage1.coreGlowAlpha, `bossDeathFx Stage1 coreGlowAlpha flash=${extreme}`).toBe(0);
+        expect(fbStage1.shakeImpulse, `bossDeathFx Stage1 shakeImpulse shake=${extreme}`).toBe(0);
+        for (const blast of fx.getActiveExplosionsView()) {
+          expect(blast.flashAlpha, `bossDeathFx Stage1 active blast flash=${extreme}`).toBe(0);
+        }
+      }
+
+      // bossDeathFx null accessibility must NOT throw TypeError and must fail closed
+      const fxNull = new BossDeathFxController();
+      expect(() => fxNull.triggerBossDeath(270, 380, 44, roadBounds, 102, null as never)).not.toThrow();
+      let fbNullUpdate: ReturnType<BossDeathFxController['update']> | undefined;
+      expect(() => {
+        fbNullUpdate = fxNull.update(16, null as never);
+      }).not.toThrow();
+      expect(fbNullUpdate!.coreGlowAlpha, 'bossDeathFx update(16, null) coreGlowAlpha').toBe(0);
+      expect(fbNullUpdate!.shakeImpulse, 'bossDeathFx update(16, null) shakeImpulse').toBe(0);
+      expect(() => {
+        fbNullUpdate = fxNull.update(150, null as never);
+      }).not.toThrow();
+      expect(fbNullUpdate!.coreGlowAlpha, 'bossDeathFx update(150, null) coreGlowAlpha').toBe(0);
+      expect(fbNullUpdate!.shakeImpulse, 'bossDeathFx update(150, null) shakeImpulse').toBe(0);
+      let fbNullSync: ReturnType<BossDeathFxController['syncAccessibility']> | undefined;
+      expect(() => {
+        fbNullSync = fxNull.syncAccessibility(null as never);
+      }).not.toThrow();
+      expect(fbNullSync!.coreGlowAlpha, 'bossDeathFx syncAccessibility(null) coreGlowAlpha').toBe(0);
+
+      // bossDeathFx mild 2.5 still clamps gently to 1.0
+      const fxMild = new BossDeathFxController();
+      const fxOne = new BossDeathFxController();
+      const mildA11y = { shakeEnabled: true, shakeIntensity: 2.5, flashEnabled: true, flashIntensity: 2.5 };
+      fxMild.triggerBossDeath(270, 380, 44, roadBounds, 103, mildA11y);
+      fxOne.triggerBossDeath(270, 380, 44, roadBounds, 103, DEFAULT_ACCESSIBILITY);
+      const fbMild = fxMild.update(16, mildA11y);
+      const fbOne = fxOne.update(16, DEFAULT_ACCESSIBILITY);
+      expect(fbMild.coreGlowAlpha, 'bossDeathFx mild 2.5 matches 1.0').toBeCloseTo(fbOne.coreGlowAlpha, 6);
+      expect(fbMild.shakeImpulse, 'bossDeathFx mild shake 2.5 matches 1.0').toBeCloseTo(fbOne.shakeImpulse, 6);
+
+      // 2. bossPresentation.ts: <= 1e6 circuit breaker, null accessibility guard, and mild 2.5 -> 1.0 clamp
+      const bossWarnInput = {
+        tide: 5,
+        tideTick: 60,
+        pendingSpawns: [
+          {
+            spawnAtTick: 120,
+            laneX: 270,
+            spec: { isBoss: true, name: '铁脊重械', tidebringerId: 'ironspine-warden' },
+          },
+        ],
+        activeBoss: null,
+        roadLeft: 50,
+        roadRight: 490,
+        visualTimeMs: 1000,
+      };
+      const bossActiveInput = {
+        ...bossWarnInput,
+        tideTick: 125,
+        pendingSpawns: [],
+        activeBoss: {
+          id: 1,
+          name: '铁脊重械',
+          x: 270,
+          y: 220,
+          radius: 28.5,
+          hp: 600,
+          maxHp: 1000,
+          shield: 0,
+          maxShield: 0,
+          formIndex: 1,
+          tidebringerId: 'ironspine-warden',
+        },
+      };
+      for (const extreme of extremes) {
+        const bp = new BossPresentationController();
+        const extA11y = { flashEnabled: true, flashIntensity: extreme };
+        const stUpdate = bp.update(bossWarnInput, 16.67, extA11y);
+        expect(stUpdate.warning.edgeIsSteady, `bossPresentation update flash=${extreme}`).toBe(true);
+        const stSync = bp.syncAccessibility(extA11y);
+        expect(stSync.warning.edgeIsSteady, `bossPresentation syncAccessibility flash=${extreme}`).toBe(true);
+        bp.update(bossActiveInput, 16.67, extA11y);
+        const barShift = bp.onPhaseChange(1, 2, extA11y, 'ironspine-warden');
+        expect(barShift.phaseFlashIsSteady, `bossPresentation onPhaseChange flash=${extreme}`).toBe(true);
+      }
+      const bpNull = new BossPresentationController();
+      expect(() => {
+        const st = bpNull.update(bossWarnInput, 16.67, null as never);
+        expect(st.warning.edgeIsSteady, 'bossPresentation update(null) fails closed').toBe(true);
+      }).not.toThrow();
+      expect(() => {
+        const st = bpNull.syncAccessibility(null as never);
+        expect(st.warning.edgeIsSteady, 'bossPresentation syncAccessibility(null) fails closed').toBe(true);
+      }).not.toThrow();
+      bpNull.update(bossActiveInput, 16.67, null as never);
+      expect(() => {
+        const bar = bpNull.onPhaseChange(1, 2, null as never, 'ironspine-warden');
+        expect(bar.phaseFlashIsSteady, 'bossPresentation onPhaseChange(null) fails closed').toBe(true);
+      }).not.toThrow();
+      const bpMild = new BossPresentationController();
+      const stMild = bpMild.update(bossWarnInput, 16.67, { flashEnabled: true, flashIntensity: 2.5 });
+      expect(stMild.warning.edgeIsSteady, 'bossPresentation mild 2.5 stays Flash-ON').toBe(false);
+
+      // 3. victoryOutro.ts: <= 1e6 circuit breaker, null accessibility guard, and mild 2.5 -> 1.0 clamp
+      for (const extreme of extremes) {
+        const vo = new ClimaxVictoryOutroController();
+        vo.start(true);
+        const snapExt = vo.update(2000, { flashEnabled: true, flashIntensity: extreme });
+        expect(snapExt.flashFactor, `victoryOutro update flash=${extreme}`).toBe(0);
+
+        const voOn = new ClimaxVictoryOutroController();
+        voOn.start(true);
+        const snapOn = voOn.update(2000, { flashEnabled: true, flashIntensity: 1 });
+        const spyOff = makeR13GraphicsSpy();
+        const spyExt = makeR13GraphicsSpy();
+        drawClimaxTideRecede(spyOff.g, snapOn, { flashEnabled: false, flashIntensity: 0 });
+        drawClimaxTideRecede(spyExt.g, snapOn, { flashEnabled: true, flashIntensity: extreme });
+        expect(spyExt.fills, `drawClimaxTideRecede flash=${extreme} matches Flash-OFF`).toEqual(spyOff.fills);
+
+        const crestOff = makeR13GraphicsSpy();
+        const crestExt = makeR13GraphicsSpy();
+        drawClimaxVictoryCrest(crestOff.g, { flashEnabled: false, flashIntensity: 0, visualTimeMs: 400 });
+        drawClimaxVictoryCrest(crestExt.g, { flashEnabled: true, flashIntensity: extreme, visualTimeMs: 400 });
+        expect(crestExt.fills, `drawClimaxVictoryCrest flash=${extreme} matches Flash-OFF`).toEqual(crestOff.fills);
+      }
+      const voNull = new ClimaxVictoryOutroController();
+      voNull.start(true);
+      const snapNull = voNull.update(2000, null as never);
+      expect(snapNull.flashFactor, 'victoryOutro update(null) fails closed to 0').toBe(0);
+      const spyRecedeOff = makeR13GraphicsSpy();
+      const spyRecedeNull = makeR13GraphicsSpy();
+      const voRef = new ClimaxVictoryOutroController();
+      voRef.start(true);
+      const snapRefOn = voRef.update(2000, { flashEnabled: true, flashIntensity: 1 });
+      drawClimaxTideRecede(spyRecedeOff.g, snapRefOn, { flashEnabled: false, flashIntensity: 0 });
+      drawClimaxTideRecede(spyRecedeNull.g, snapRefOn, null as never);
+      expect(spyRecedeNull.fills, 'drawClimaxTideRecede(null) matches Flash-OFF').toEqual(spyRecedeOff.fills);
+      const spyCrestOff = makeR13GraphicsSpy();
+      const spyCrestNull = makeR13GraphicsSpy();
+      drawClimaxVictoryCrest(spyCrestOff.g, { flashEnabled: false, flashIntensity: 0, visualTimeMs: 400 });
+      drawClimaxVictoryCrest(spyCrestNull.g, { accessibility: null as never, visualTimeMs: 400 });
+      expect(spyCrestNull.fills, 'drawClimaxVictoryCrest({ accessibility: null }) matches Flash-OFF').toEqual(
+        spyCrestOff.fills,
+      );
+      const voMild = new ClimaxVictoryOutroController();
+      voMild.start(true);
+      expect(voMild.update(2000, { flashEnabled: true, flashIntensity: 2.5 }).flashFactor).toBe(1);
+
+      // 4. hordeVisuals.ts: <= 1e6 circuit breaker, null input guard, and mild 2.5 -> 1.0 clamp
+      const baseHorizon = {
+        remainingReserve: 40,
+        farFieldActiveCount: 18,
+        visualTimeMs: 400,
+        roadLeft: 50,
+        roadRight: 490,
+        horizonY: 66,
+      };
+      const horizonOff = computeHorizonHordeState({ ...baseHorizon, flashEnabled: false, flashIntensity: 0 });
+      const offEyes = horizonOff.silhouettes.slice(0, horizonOff.silhouetteCount).map((s) => s.eyeGlowAlpha);
+      for (const extreme of extremes) {
+        const horizonExt = computeHorizonHordeState({ ...baseHorizon, flashEnabled: true, flashIntensity: extreme });
+        const extEyes = horizonExt.silhouettes.slice(0, horizonExt.silhouetteCount).map((s) => s.eyeGlowAlpha);
+        expect(extEyes, `computeHorizonHordeState flash=${extreme} matches Flash-OFF`).toEqual(offEyes);
+      }
+      expect(() => {
+        const nullState = computeHorizonHordeState(null as never);
+        expect(nullState.pressure, 'computeHorizonHordeState(null) pressure === 0').toBe(0);
+        expect(nullState.silhouetteCount, 'computeHorizonHordeState(null) silhouetteCount === 0').toBe(0);
+      }).not.toThrow();
+      const horizonOne = computeHorizonHordeState({ ...baseHorizon, flashEnabled: true, flashIntensity: 1 });
+      const horizonMild = computeHorizonHordeState({ ...baseHorizon, flashEnabled: true, flashIntensity: 2.5 });
+      expect(
+        horizonMild.silhouettes.slice(0, horizonMild.silhouetteCount).map((s) => s.eyeGlowAlpha),
+        'computeHorizonHordeState mild 2.5 matches 1.0',
+      ).toEqual(horizonOne.silhouettes.slice(0, horizonOne.silhouetteCount).map((s) => s.eyeGlowAlpha));
+    });
+
+    it('[R13-NEW-2] protects all 4 WCAG 2.1 SC 2.3.1 340ms bright-flash cooldown pools from dtMs = 1e308 / MAX_VALUE bypass and active-state wipe', () => {
+      const hugeDts = [1e308, Number.MAX_VALUE] as const;
+
+      // 1. KnockbackAfterimagePool (src/render/knockbackFeedback.ts)
+      for (const hugeDt of hugeDts) {
+        const kb = new KnockbackAfterimagePool();
+        expect(
+          kb.recordKnockback({
+            fromX: 270,
+            fromY: 420,
+            toX: 270,
+            toY: 380,
+            radius: 16,
+            isCrit: true,
+            tick: 1,
+          }),
+        ).toBe(true);
+        expect(kb.brightCooldownRemainingMs).toBe(KNOCKBACK_BRIGHT_FLASH_COOLDOWN_MS);
+        expect(kb.activeCount).toBe(1);
+
+        kb.tickBrightCooldown(hugeDt);
+        expect(kb.brightCooldownRemainingMs, `Knockback tickBrightCooldown(${hugeDt}) preserves 340ms`).toBe(
+          KNOCKBACK_BRIGHT_FLASH_COOLDOWN_MS,
+        );
+
+        kb.update(hugeDt);
+        expect(kb.brightCooldownRemainingMs, `Knockback update(${hugeDt}) preserves 340ms`).toBe(
+          KNOCKBACK_BRIGHT_FLASH_COOLDOWN_MS,
+        );
+        expect(kb.activeCount, `Knockback update(${hugeDt}) does not wipe active slot`).toBe(1);
+
+        // Next knockback on a new tick MUST remain throttled (cooldown NOT bypassed)
+        kb.recordKnockback({
+          fromX: 260,
+          fromY: 420,
+          toX: 260,
+          toY: 380,
+          radius: 16,
+          isCrit: true,
+          tick: 2,
+        });
+        expect(kb.brightCooldownRemainingMs).toBe(KNOCKBACK_BRIGHT_FLASH_COOLDOWN_MS);
+
+        // Genuine 340ms drain still works cleanly
+        kb.tickBrightCooldown(KNOCKBACK_BRIGHT_FLASH_COOLDOWN_MS);
+        expect(kb.brightCooldownRemainingMs).toBe(0);
+      }
+
+      // 2. HordeSpecialFxController (src/render/hordeSpecialFx.ts — all 4 sub-pools)
+      for (const hugeDt of hugeDts) {
+        const hfx = new HordeSpecialFxController();
+        hfx.triggerSpitterAttack(270, 320, 270, 780, DEFAULT_ACCESSIBILITY);
+        hfx.triggerSplitterRupture(270, 360, 18, DEFAULT_ACCESSIBILITY);
+        hfx.triggerVolatileDetonation(270, 400, 48, DEFAULT_ACCESSIBILITY, 0);
+        hfx.triggerEnrageIgnition(270, 440, 24, DEFAULT_ACCESSIBILITY);
+        expect(hfx.getActiveSpitsView()[0]!.bright).toBe(true);
+        expect(hfx.getActiveSplitsView()[0]!.bright).toBe(true);
+        expect(hfx.getActiveVolatileDetonationsView()[0]!.bright).toBe(true);
+        expect(hfx.getActiveEnrageIgnitionsView()[0]!.bright).toBe(true);
+
+        hfx.tickBrightCooldowns(hugeDt);
+        hfx.update(hugeDt, DEFAULT_ACCESSIBILITY);
+
+        // Active slots MUST NOT be wiped by extreme dtMs
+        expect(hfx.isActive(), `HordeSpecialFx update(${hugeDt}) keeps active slots`).toBe(true);
+        expect(hfx.getActiveSpitsView().length).toBe(1);
+        expect(hfx.getActiveSplitsView().length).toBe(1);
+        expect(hfx.getActiveVolatileDetonationsView().length).toBe(1);
+        expect(hfx.getActiveEnrageIgnitionsView().length).toBe(1);
+
+        // Second wave of triggers MUST still be throttled (bright === false) across all 4 sub-pools
+        hfx.triggerSpitterAttack(250, 320, 250, 780, DEFAULT_ACCESSIBILITY);
+        hfx.triggerSplitterRupture(250, 360, 18, DEFAULT_ACCESSIBILITY);
+        hfx.triggerVolatileDetonation(250, 400, 48, DEFAULT_ACCESSIBILITY, 0);
+        hfx.triggerEnrageIgnition(250, 440, 24, DEFAULT_ACCESSIBILITY);
+        expect(
+          hfx.getActiveSpitsView().filter((s) => s.bright).length,
+          `HordeSpecialFx spit 2nd burst throttled after dt=${hugeDt}`,
+        ).toBe(1);
+        expect(
+          hfx.getActiveSplitsView().filter((s) => s.bright).length,
+          `HordeSpecialFx split 2nd burst throttled after dt=${hugeDt}`,
+        ).toBe(1);
+        expect(
+          hfx.getActiveVolatileDetonationsView().filter((s) => s.bright).length,
+          `HordeSpecialFx volatile 2nd burst throttled after dt=${hugeDt}`,
+        ).toBe(1);
+        expect(
+          hfx.getActiveEnrageIgnitionsView().filter((s) => s.bright).length,
+          `HordeSpecialFx enrage 2nd burst throttled after dt=${hugeDt}`,
+        ).toBe(1);
+
+        // Genuine 340ms drain re-enables bright on 3rd burst
+        hfx.tickBrightCooldowns(HORDE_BRIGHT_COOLDOWN_MS);
+        hfx.triggerVolatileDetonation(230, 400, 48, DEFAULT_ACCESSIBILITY, 0);
+        expect(hfx.getActiveVolatileDetonationsView().filter((s) => s.bright).length).toBe(2);
+      }
+
+      // 3. AshlingShieldShatterPool (src/render/ashlingVisuals.ts)
+      for (const hugeDt of hugeDts) {
+        const shatter = new AshlingShieldShatterPool();
+        shatter.triggerShieldShatter(270, 360, 18);
+        expect(shatter.getActiveCount()).toBe(1);
+
+        shatter.tickBrightCooldown(hugeDt);
+        shatter.update(hugeDt);
+        expect(shatter.getActiveCount(), `AshlingShieldShatterPool update(${hugeDt}) keeps active slot`).toBe(1);
+
+        // Expire slot #1 without advancing cooldown so we can inspect slot #2 draw cleanly
+        shatter.update(SHIELD_SHATTER_LIFE_MS, false);
+        expect(shatter.getActiveCount()).toBe(0);
+
+        // Slot #2 MUST still be throttled (steady edge color, throttled alpha, zero flash edge color)
+        shatter.triggerShieldShatter(270, 360, 18);
+        const throttledSpy = makeR13GraphicsSpy();
+        shatter.draw(throttledSpy.g, true, 1);
+        expect(
+          throttledSpy.fills.some((f) => f.color === SHIELD_SHATTER_FLASH_EDGE_COLOR),
+          `AshlingShieldShatterPool 2nd burst after dt=${hugeDt} must NOT flash bright`,
+        ).toBe(false);
+        expect(
+          throttledSpy.fills.some((f) => f.color === SHIELD_SHATTER_STEADY_EDGE_COLOR),
+          `AshlingShieldShatterPool 2nd burst after dt=${hugeDt} uses steady edge color`,
+        ).toBe(true);
+        const maxThrottledAlpha = Math.max(...throttledSpy.fills.map((f) => f.alpha));
+        expect(maxThrottledAlpha).toBeLessThanOrEqual(0.92 * ASHLING_FX_THROTTLED_ALPHA_SCALE + 1e-6);
+        const maxEdgeAlpha = Math.max(
+          ...throttledSpy.fills
+            .filter((f) => f.color === SHIELD_SHATTER_STEADY_EDGE_COLOR)
+            .map((f) => f.alpha),
+        );
+        expect(maxEdgeAlpha).toBeLessThanOrEqual(0.84 * ASHLING_FX_THROTTLED_ALPHA_SCALE + 1e-6);
+
+        // Genuine 340ms drain restores full bright flash on slot #3
+        shatter.update(SHIELD_SHATTER_LIFE_MS, false);
+        shatter.tickBrightCooldown(ASHLING_FX_BRIGHT_COOLDOWN_MS);
+        shatter.triggerShieldShatter(270, 360, 18);
+        const brightSpy = makeR13GraphicsSpy();
+        shatter.draw(brightSpy.g, true, 1);
+        expect(brightSpy.fills.some((f) => f.color === SHIELD_SHATTER_FLASH_EDGE_COLOR)).toBe(true);
+      }
+
+      // 4. AshlingAuraCollapsePool (src/render/ashlingVisuals.ts)
+      for (const hugeDt of hugeDts) {
+        const collapse = new AshlingAuraCollapsePool();
+        collapse.triggerAuraCollapse(270, 360, 96);
+        expect(collapse.getActiveCount()).toBe(1);
+
+        collapse.tickBrightCooldown(hugeDt);
+        collapse.update(hugeDt);
+        expect(collapse.getActiveCount(), `AshlingAuraCollapsePool update(${hugeDt}) keeps active slot`).toBe(1);
+
+        // Expire slot #1 without advancing cooldown so we can inspect slot #2 draw cleanly
+        collapse.update(300, false);
+        expect(collapse.getActiveCount()).toBe(0);
+
+        // Slot #2 MUST still be throttled (steady teal color, throttled alpha, zero flash teal)
+        collapse.triggerAuraCollapse(270, 360, 96);
+        const throttledSpy = makeR13GraphicsSpy();
+        collapse.draw(throttledSpy.g, true, 1);
+        expect(
+          throttledSpy.fills.some((f) => f.color === ASH_WARDER_FLASH_TEAL_HEX),
+          `AshlingAuraCollapsePool 2nd burst after dt=${hugeDt} must NOT flash bright`,
+        ).toBe(false);
+        expect(
+          throttledSpy.fills.some((f) => f.color === ASH_WARDER_STEADY_TEAL_HEX),
+          `AshlingAuraCollapsePool 2nd burst after dt=${hugeDt} uses steady teal`,
+        ).toBe(true);
+        const maxThrottledAlpha = Math.max(...throttledSpy.fills.map((f) => f.alpha));
+        expect(maxThrottledAlpha).toBeLessThanOrEqual(0.88 * ASHLING_FX_THROTTLED_ALPHA_SCALE + 1e-6);
+
+        // Genuine 340ms drain restores full bright flash on slot #3
+        collapse.update(300, false);
+        collapse.tickBrightCooldown(ASHLING_FX_BRIGHT_COOLDOWN_MS);
+        collapse.triggerAuraCollapse(270, 360, 96);
+        const brightSpy = makeR13GraphicsSpy();
+        collapse.draw(brightSpy.g, true, 1);
+        expect(brightSpy.fills.some((f) => f.color === ASH_WARDER_FLASH_TEAL_HEX)).toBe(true);
+      }
     });
   });
 });

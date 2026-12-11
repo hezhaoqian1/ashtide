@@ -1079,6 +1079,114 @@ describe('M2-1 rangedTelegraph unit tests', () => {
     expect(measuredHz).toBeLessThan(2.0);
   });
 
+  it('[Audit R13-NEW-3] scales sacPulseScale smoothly across flashIntensity 0 -> 0.01 -> 1.0 and fails closed on |visualTimeMs| > 1e12', () => {
+    const state: EmberSpitterTelegraphState = {
+      active: true,
+      chargeRatio: 0.9,
+      imminent: true,
+      ticksRemaining: 4,
+    };
+
+    // Peak phase of 1.5Hz sine wave: sin(0.1666667 * 2*pi * 1.5) === sin(pi/2) === 1.0 => pulse01 === 1.0
+    const peakTimeMs = 1000 / (4 * EMBER_SPITTER_PULSE_HZ);
+
+    const measureSacWidth = (mode: 'webgl' | 'canvas2d', flashIntensity: number): number => {
+      const g = new UnitMockGraphics(mode);
+      drawEmberSpitterTelegraph(g, 270, 325, 14, state, peakTimeMs, HIGHWAY_CLIP, {
+        shakeEnabled: false,
+        shakeIntensity: 0,
+        flashEnabled: flashIntensity > 0,
+        flashIntensity,
+      });
+      // Extract the 2nd non-backing foreground pass (sac octagon) cleanly regardless of interpolated hex color
+      const passes: Array<{ color: number; shapes: RecordedShape[] }> = [];
+      for (const s of g.shapes) {
+        if (s.color === EMBER_SPITTER_BACKING_HEX) {
+          continue;
+        }
+        const prev = passes[passes.length - 1];
+        if (!prev || prev.color !== s.color) {
+          passes.push({ color: s.color, shapes: [s] });
+        } else {
+          prev.shapes.push(s);
+        }
+      }
+      expect(passes.length).toBe(3); // [bracket, sac, imminent]
+      let minX = Number.POSITIVE_INFINITY;
+      let maxX = Number.NEGATIVE_INFINITY;
+      for (const sh of passes[1]!.shapes) {
+        for (const v of sh.vertices) {
+          if (v.x < minX) minX = v.x;
+          if (v.x > maxX) maxX = v.x;
+        }
+      }
+      return maxX - minX;
+    };
+
+    for (const mode of ['webgl', 'canvas2d'] as const) {
+      const levels = [0, 0.01, 0.25, 0.5, 0.75, 1.0] as const;
+      const widths = levels.map((lvl) => measureSacWidth(mode, lvl));
+
+      // Must be strictly monotonic without jumping to 100% swell at flashIntensity = 0.01
+      for (let i = 1; i < widths.length; i += 1) {
+        expect(
+          widths[i]!,
+          `${mode} sac width at flashIntensity=${levels[i]} > ${levels[i - 1]}`,
+        ).toBeGreaterThan(widths[i - 1]!);
+      }
+      const fullDelta = widths[widths.length - 1]! - widths[0]!;
+      expect(fullDelta).toBeGreaterThan(0);
+      const tinyRatio = (widths[1]! - widths[0]!) / fullDelta;
+      const halfRatio = (widths[3]! - widths[0]!) / fullDelta;
+      expect(
+        tinyRatio,
+        `${mode} flashIntensity=0.01 sac swell ratio must stay ~1% (not jump to 100%)`,
+      ).toBeCloseTo(0.01, 3);
+      expect(halfRatio, `${mode} flashIntensity=0.50 sac swell ratio must sit at ~50%`).toBeCloseTo(
+        0.5,
+        3,
+      );
+
+      // Extreme |visualTimeMs| > 1e12 must fail closed deterministically to safeTimeSec = 0 (matching visualTimeMs = 0)
+      const gZero = new UnitMockGraphics(mode);
+      drawEmberSpitterTelegraph(gZero, 270, 325, 14, state, 0, HIGHWAY_CLIP, DEFAULT_ACCESSIBILITY);
+
+      for (const extremeTime of [
+        1e12 + 167,
+        -(1e12 + 167),
+        1e15 + 167,
+        1e308,
+        -1e308,
+        Number.MAX_VALUE,
+        -Number.MAX_VALUE,
+      ]) {
+        const gExt = new UnitMockGraphics(mode);
+        drawEmberSpitterTelegraph(
+          gExt,
+          270,
+          325,
+          14,
+          state,
+          extremeTime,
+          HIGHWAY_CLIP,
+          DEFAULT_ACCESSIBILITY,
+        );
+        expect(gExt.nonFiniteCount, `${mode} visualTimeMs=${extremeTime} nonFinite`).toBe(0);
+        expect(gExt.strokePathCalls, `${mode} visualTimeMs=${extremeTime} strokePath`).toBe(0);
+        expect(
+          gExt.shapes,
+          `${mode} visualTimeMs=${extremeTime} must fail closed identically to visualTimeMs=0`,
+        ).toEqual(gZero.shapes);
+      }
+
+      // Boundary |visualTimeMs| <= 1e12 still renders safely with 0 NaN
+      const gBoundary = new UnitMockGraphics(mode);
+      drawEmberSpitterTelegraph(gBoundary, 270, 325, 14, state, 1e12, HIGHWAY_CLIP, DEFAULT_ACCESSIBILITY);
+      expect(gBoundary.shapes.length).toBeGreaterThan(0);
+      expect(gBoundary.nonFiniteCount).toBe(0);
+    }
+  });
+
   it('guards NaN, ±Infinity, negative, and huge finite (1e308 / MAX_VALUE) inputs cleanly with 0 draw calls and 0 NaN vertices', () => {
     const scratch = createEmberSpitterTelegraphScratch();
     const badNumbers = [

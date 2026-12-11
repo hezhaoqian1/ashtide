@@ -1,6 +1,12 @@
 import { TIDEBRINGER_BY_ID } from '../data/tidebringers';
 import type { TidebringerId } from '../data/types';
-import { clamp, clamp01, sanitizeDtMs, type AccessibilitySettings } from './config';
+import {
+  clamp,
+  clamp01,
+  resolveSafeIntensity01,
+  sanitizeDtMs,
+  type AccessibilitySettings,
+} from './config';
 import { getTidebringerFormProfile, getTidebringerVisualBundle } from './tidebringerRegistry';
 
 /** Fixed simulation tick rate (Hz) used to align warning lead ticks with seconds. */
@@ -379,9 +385,9 @@ function resolveSafeFlashIntensity(
   defaultWhenUndefined: number,
 ): number {
   if (value === undefined) {
-    return clamp01(defaultWhenUndefined);
+    return resolveSafeIntensity01(true, defaultWhenUndefined);
   }
-  return Number.isFinite(value) && value > 0 ? clamp01(value) : 0;
+  return resolveSafeIntensity01(true, value);
 }
 
 function fract(value: number): number {
@@ -913,8 +919,9 @@ export class BossPresentationController {
    * accessibility changes while paused, in Armory, or during hitstop (zero allocations).
    */
   syncAccessibility(accessibility: BossFlashAccessibility): BossPresentationState {
-    const flashEnabled = accessibility.flashEnabled;
-    const safeIntensity = resolveSafeFlashIntensity(accessibility.flashIntensity, 1);
+    const flashEnabled = accessibility != null && Boolean(accessibility.flashEnabled);
+    const safeIntensity =
+      accessibility != null ? resolveSafeFlashIntensity(accessibility.flashIntensity, 1) : 0;
     const flashIntensity = flashEnabled ? safeIntensity : 0;
     const flashVisible = flashEnabled && flashIntensity > 0;
     this.lastFlashEnabled = flashEnabled;
@@ -977,11 +984,12 @@ export class BossPresentationController {
       this.lastBossTidebringerId = tidebringerId;
     }
 
-    const flashEnabled = accessibility?.flashEnabled ?? this.lastFlashEnabled;
-    const safeIntensity = resolveSafeFlashIntensity(
-      accessibility?.flashIntensity,
-      this.lastFlashIntensity,
-    );
+    const flashEnabled =
+      accessibility === null ? false : (accessibility?.flashEnabled ?? this.lastFlashEnabled);
+    const safeIntensity =
+      accessibility === null
+        ? 0
+        : resolveSafeFlashIntensity(accessibility?.flashIntensity, this.lastFlashIntensity);
     const flashIntensity = flashEnabled ? safeIntensity : 0;
     this.lastFlashEnabled = flashEnabled;
     this.lastFlashIntensity = safeIntensity;
@@ -1042,11 +1050,16 @@ export class BossPresentationController {
     this.lastVisualTimeMs = hasVisualTime ? (input.visualTimeMs as number) : null;
     this.elapsedMs = addFiniteMs(this.elapsedMs, effectiveDtMs);
 
-    const flashEnabled = accessibility?.flashEnabled ?? input.flashEnabled ?? true;
+    const flashEnabled =
+      accessibility === null
+        ? false
+        : (accessibility?.flashEnabled ?? input.flashEnabled ?? true);
     const rawFlashIntensity =
-      accessibility?.flashIntensity !== undefined
-        ? accessibility.flashIntensity
-        : input.flashIntensity;
+      accessibility === null
+        ? 0
+        : accessibility?.flashIntensity !== undefined
+          ? accessibility.flashIntensity
+          : input.flashIntensity;
     const safeIntensity = resolveSafeFlashIntensity(rawFlashIntensity, 1);
     const flashIntensity = flashEnabled ? safeIntensity : 0;
     const flashVisible = flashEnabled && flashIntensity > 0;

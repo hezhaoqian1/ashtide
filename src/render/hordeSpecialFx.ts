@@ -3,7 +3,7 @@ import {
   clamp,
   clamp01,
   lerp,
-  sanitizeDtMs,
+  sanitizeCooldownDtMs,
   type AccessibilitySettings,
 } from './config';
 
@@ -1122,7 +1122,7 @@ export class HordeSpecialFxController {
    * so cooldowns keep draining even when pools are empty or during hitstop freeze (zero GC).
    */
   tickBrightCooldowns(dtMs: number): void {
-    const dt = sanitizeDtMs(dtMs);
+    const dt = sanitizeCooldownDtMs(dtMs);
     if (dt <= 0) {
       return;
     }
@@ -1145,7 +1145,7 @@ export class HordeSpecialFxController {
     accessibility: AccessibilitySettings = DEFAULT_ACCESSIBILITY,
     tickCooldowns = true,
   ): void {
-    const dt = sanitizeDtMs(dtMs);
+    const dt = sanitizeCooldownDtMs(dtMs);
     if (tickCooldowns && dt > 0) {
       this.tickBrightCooldowns(dt);
     }

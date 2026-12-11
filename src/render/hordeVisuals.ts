@@ -1,4 +1,4 @@
-import { clamp, clamp01 } from './config';
+import { clamp, clamp01, resolveSafeIntensity01 } from './config';
 
 export const ASPHALT_BASE_HEX = 0x25282f;
 export const DEFAULT_ROAD_LEFT = 50;
@@ -223,6 +223,28 @@ export function computeHorizonHordeState(
     ensureScratchCapacity(state);
   }
 
+  if (input == null) {
+    state.pressure = 0;
+    state.hazeAlpha = 0;
+    state.dustPuffCount = 0;
+    state.silhouetteCount = 0;
+    for (let i = 0; i < MAX_HORIZON_DUST_PUFFS; i += 1) {
+      const puff = state.dustPuffs[i];
+      if (puff) {
+        puff.alpha = 0;
+      }
+    }
+    for (let i = 0; i < MAX_HORIZON_SILHOUETTES; i += 1) {
+      const silhouette = state.silhouettes[i];
+      if (silhouette) {
+        silhouette.fillAlpha = 0;
+        silhouette.rimAlpha = 0;
+        silhouette.eyeGlowAlpha = 0;
+      }
+    }
+    return state;
+  }
+
   const reserve = sanitizeNonNegative(input.remainingReserve);
   const farActive = sanitizeNonNegative(input.farFieldActiveCount);
   const timeSec = sanitizeFinite(input.visualTimeMs, 0) * 0.001;
@@ -238,10 +260,7 @@ export function computeHorizonHordeState(
   const horizonY = Math.abs(rawHorizonY) <= 1e6 ? rawHorizonY : DEFAULT_HORIZON_Y;
 
   const flashEnabled = Boolean(input.flashEnabled);
-  const flashIntensity =
-    flashEnabled && Number.isFinite(input.flashIntensity) && input.flashIntensity > 0
-      ? clamp01(input.flashIntensity)
-      : 0;
+  const flashIntensity = resolveSafeIntensity01(flashEnabled, input.flashIntensity);
 
   const pressure = computeHorizonPressure(reserve, farActive);
   state.pressure = pressure;

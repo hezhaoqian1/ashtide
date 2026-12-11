@@ -9,6 +9,7 @@ import {
   clamp,
   clamp01,
   lerp,
+  sanitizeCooldownDtMs,
   sanitizeDtMs,
   type AccessibilitySettings,
 } from './config';
@@ -624,7 +625,7 @@ export class KnockbackAfterimagePool {
    * so cooldown keeps draining even during hitstop freeze or when zero slots are active.
    */
   public tickBrightCooldown(dtMs: number): void {
-    const dt = sanitizeDtMs(dtMs);
+    const dt = sanitizeCooldownDtMs(dtMs);
     if (dt <= 0 || this.brightCooldownMs <= 0) {
       return;
     }
@@ -636,7 +637,7 @@ export class KnockbackAfterimagePool {
   }
 
   public update(dtMs: number, tickCooldown = true): void {
-    const dt = sanitizeDtMs(dtMs);
+    const dt = sanitizeCooldownDtMs(dtMs);
     if (dt <= 0) {
       return;
     }

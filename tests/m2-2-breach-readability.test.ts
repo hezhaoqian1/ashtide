@@ -1791,4 +1791,77 @@ describe('[M2-2] Canvas2D Breach-Strip strokePath === 0 Parity & Telegraph Reada
 
     s.events.emit('shutdown');
   });
+
+  it('10. [Audit R13 P2] Canvas2D Boss dorsal crown spikes use exact fillClippedTriangleCanvas2D (no clamped-vertex distortion) and emit 0 strokePath with WebGL parity', () => {
+    const { s, c2dWorld } = createHarness();
+    // Both generic Warden Boss (!isIronspine) and Ironspine Form 1 route through the dorsal crown spike branch.
+    // With radius=28.5 (rVis = computeBossVisualRadius(28.5) ≈ 49), placing cx at x=69.5 puts left spike s=-1
+    // right across ROAD_LEFT=50 (x0 < 50, x1 ≈ 48.9 < 50, x2 ≈ 56.2 > 50).
+    // Legacy per-vertex clamp produced a vertical fake edge at x=50 reaching y1 AND called g.strokePath() 3 times!
+    const edgeWarden: Asher = {
+      id: 9601,
+      kind: 'tide-warden',
+      archetype: 'warden',
+      name: '灰潮守望者',
+      x: 69.5,
+      y: 260,
+      vx: 0,
+      vy: 0,
+      speed: 24,
+      radius: 28.5,
+      hp: 800,
+      maxHp: 1000,
+      armor: 20,
+      shield: 0,
+      maxShield: 0,
+      hardness: 0.9,
+      contactDamage: 40,
+      reward: 200,
+      isBoss: true,
+      formIndex: 1,
+      hitFlashMs: 0,
+    };
+    const edgeIronspine: Asher = {
+      ...edgeWarden,
+      id: 9602,
+      kind: 'tidebringer-ironspine',
+      name: '铁脊执潮者',
+      tidebringerId: 'tidebringer-ironspine',
+    };
+
+    s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: false, flashIntensity: 0 };
+    s.visualTimeMs = 0;
+
+    for (const boss of [edgeWarden, edgeIronspine]) {
+      c2dWorld.clear();
+      s.drawAsher(c2dWorld, boss, boss.x, boss.y, 1, 'elite');
+      expect(c2dWorld.strokePathCalls, `R13 P2: ${boss.kind} wall-edge Canvas2D emits 0 strokePath`).toBe(0);
+      expect(c2dWorld.nonFiniteArgs).toBe(0);
+
+      // Crown spikes: 0x1e293b (Ironspine Form 1) / 0x3f0c0c (generic Warden Form 1)
+      const crownFillHex = boss.kind === 'tidebringer-ironspine' ? 0x1e293b : 0x3f0c0c;
+      const crownPolys = c2dWorld.fillPolys.filter((p) => p.color === crownFillHex);
+      expect(crownPolys.length, `R13 P2: ${boss.kind} draws visible crown polys`).toBeGreaterThanOrEqual(2);
+      // Find true unclipped tip Y from the center/right crown spikes (strictly inside road, x > 60)
+      let unclippedTipY = Number.POSITIVE_INFINITY;
+      for (const poly of crownPolys) {
+        for (const [vx, vy] of poly.points) {
+          expect(vx).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+          expect(vx).toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+          expect(vy).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
+          expect(vy).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+          if (vx > ROAD_LEFT + 5 && vy < unclippedTipY) {
+            unclippedTipY = vy;
+          }
+        }
+      }
+      // Verify the straddling left spike clipped at x=ROAD_LEFT does NOT have a distorted vertex flattened up to unclippedTipY
+      const hasFakeClampedTipAtWall = crownPolys.some((p) =>
+        p.points.some(([vx, vy]) => Math.abs(vx - ROAD_LEFT) < 0.05 && Math.abs(vy - unclippedTipY) < 0.5),
+      );
+      expect(hasFakeClampedTipAtWall, `R13 P2: ${boss.kind} has no distorted clamped tip at x=ROAD_LEFT`).toBe(false);
+    }
+
+    s.events.emit('shutdown');
+  });
 });

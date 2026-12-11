@@ -4,7 +4,7 @@
  * zero per-frame allocations, WCAG 1.4.11 (>= 3.0:1 vs #25282f), WCAG 2.1 SC 2.3.1 (< 2.0 Hz).
  */
 
-import { clamp, clamp01, sanitizeDtMs } from './config';
+import { clamp, clamp01, sanitizeCooldownDtMs } from './config';
 import {
   VOLATILE_CORE_PULSE_HZ,
   createVolatileCoreToneScratch,
@@ -2565,7 +2565,7 @@ export class AshlingShieldShatterPool {
    * so cooldown keeps draining even during hitstop freeze or when zero slots are active.
    */
   public tickBrightCooldown(dtMs: number): void {
-    const dt = sanitizeDtMs(dtMs);
+    const dt = sanitizeCooldownDtMs(dtMs);
     if (dt <= 0 || this.brightCooldownMs <= 0) {
       return;
     }
@@ -2573,7 +2573,7 @@ export class AshlingShieldShatterPool {
   }
 
   public update(effDtMs: number, tickCooldown = true): void {
-    const dt = sanitizeDtMs(effDtMs);
+    const dt = sanitizeCooldownDtMs(effDtMs);
     if (tickCooldown && dt > 0 && this.brightCooldownMs > 0) {
       this.brightCooldownMs = Math.max(0, this.brightCooldownMs - dt);
     }
@@ -3244,7 +3244,7 @@ export class AshlingAuraCollapsePool {
    * so cooldown keeps draining even during hitstop freeze or when zero slots are active.
    */
   public tickBrightCooldown(dtMs: number): void {
-    const dt = sanitizeDtMs(dtMs);
+    const dt = sanitizeCooldownDtMs(dtMs);
     if (dt <= 0 || this.brightCooldownMs <= 0) {
       return;
     }
@@ -3252,7 +3252,7 @@ export class AshlingAuraCollapsePool {
   }
 
   public update(effDtMs: number, tickCooldown = true): void {
-    const dt = sanitizeDtMs(effDtMs);
+    const dt = sanitizeCooldownDtMs(effDtMs);
     if (tickCooldown && dt > 0 && this.brightCooldownMs > 0) {
       this.brightCooldownMs = Math.max(0, this.brightCooldownMs - dt);
     }

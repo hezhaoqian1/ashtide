@@ -21271,18 +21271,19 @@ export class AshtideScene extends Phaser.Scene {
               ? 0xf59e0b
               : 0xf97316;
 
-        // Top dorsal crown spikes (heavier steel crown in Form 1, flared molten horns in Forms 2-3)
+        // Top dorsal crown spikes (heavier steel crown in Form 1, flared molten horns in Forms 2-3;
+        // WebGL & Canvas2D both use exact highway-clipped triangles + Ironspine-only outline, zero strokePath)
         const crownLift = isIronspine && wardenForm === 3 ? 1.28 : 1.2;
         for (let s = -1; s <= 1; s += 1) {
           const sx = cx + s * r * 0.42;
+          const x0 = sx - r * 0.15;
+          const y0 = cy - r * 0.86;
+          const x1 = sx;
+          const y1 = cy - r * crownLift;
+          const x2 = sx + r * 0.15;
+          const y2 = cy - r * 0.86;
+          g.fillStyle(crownFill, 1);
           if (hasFastTri) {
-            const x0 = sx - r * 0.15;
-            const y0 = cy - r * 0.86;
-            const x1 = sx;
-            const y1 = cy - r * crownLift;
-            const x2 = sx + r * 0.15;
-            const y2 = cy - r * 0.86;
-            g.fillStyle(crownFill, 1);
             fillClippedTriangle(
               g,
               x0,
@@ -21296,33 +21297,29 @@ export class AshtideScene extends Phaser.Scene {
               WORLD_HIGHWAY_CLIP_BOUNDS.minY,
               WORLD_HIGHWAY_CLIP_BOUNDS.maxY,
             );
-            if (isIronspine) {
-              CARAPACE_VERTS_SCRATCH[0] = x0;
-              CARAPACE_VERTS_SCRATCH[1] = y0;
-              CARAPACE_VERTS_SCRATCH[2] = x1;
-              CARAPACE_VERTS_SCRATCH[3] = y1;
-              CARAPACE_VERTS_SCRATCH[4] = x2;
-              CARAPACE_VERTS_SCRATCH[5] = y2;
-              strokeClosedPolyFast(g, CARAPACE_VERTS_SCRATCH, 3, 1.5, crownStroke, 0.85, WORLD_HIGHWAY_CLIP_BOUNDS);
-            }
           } else {
-            const clipMinX = WORLD_HIGHWAY_CLIP_BOUNDS.minX;
-            const clipMaxX = WORLD_HIGHWAY_CLIP_BOUNDS.maxX;
-            const clipMinY = WORLD_HIGHWAY_CLIP_BOUNDS.minY;
-            const clipMaxY = WORLD_HIGHWAY_CLIP_BOUNDS.maxY;
-            const spBaseY = cy - r * 0.86;
-            const spTipY = cy - r * crownLift;
-            if (spBaseY > clipMinY && spTipY < clipMaxY && sx + r * 0.15 > clipMinX && sx - r * 0.15 < clipMaxX) {
-              g.fillStyle(crownFill, 1);
-              g.lineStyle(1.5, crownStroke, 0.85);
-              g.beginPath();
-              g.moveTo(clamp(sx - r * 0.15, clipMinX, clipMaxX), clamp(spBaseY, clipMinY, clipMaxY));
-              g.lineTo(clamp(sx, clipMinX, clipMaxX), clamp(spTipY, clipMinY, clipMaxY));
-              g.lineTo(clamp(sx + r * 0.15, clipMinX, clipMaxX), clamp(spBaseY, clipMinY, clipMaxY));
-              g.closePath();
-              g.fillPath();
-              g.strokePath();
-            }
+            fillClippedTriangleCanvas2D(
+              g,
+              x0,
+              y0,
+              x1,
+              y1,
+              x2,
+              y2,
+              WORLD_HIGHWAY_CLIP_BOUNDS.minX,
+              WORLD_HIGHWAY_CLIP_BOUNDS.maxX,
+              WORLD_HIGHWAY_CLIP_BOUNDS.minY,
+              WORLD_HIGHWAY_CLIP_BOUNDS.maxY,
+            );
+          }
+          if (isIronspine) {
+            CARAPACE_VERTS_SCRATCH[0] = x0;
+            CARAPACE_VERTS_SCRATCH[1] = y0;
+            CARAPACE_VERTS_SCRATCH[2] = x1;
+            CARAPACE_VERTS_SCRATCH[3] = y1;
+            CARAPACE_VERTS_SCRATCH[4] = x2;
+            CARAPACE_VERTS_SCRATCH[5] = y2;
+            strokeClosedPolyFast(g, CARAPACE_VERTS_SCRATCH, 3, 1.5, crownStroke, 0.85, WORLD_HIGHWAY_CLIP_BOUNDS);
           }
         }
 

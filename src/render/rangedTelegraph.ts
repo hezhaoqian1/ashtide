@@ -415,12 +415,15 @@ export function drawEmberSpitterTelegraph(
 
   const fastWebGL = isFastWebGLGraphics(g);
   const flashT = resolveEffectiveFlash(accessibility);
-  const safeTimeSec = Number.isFinite(visualTimeMs) ? (visualTimeMs * 0.001) % 600 : 0;
+  const safeTimeSec =
+    Number.isFinite(visualTimeMs) && Math.abs(visualTimeMs) <= 1e12
+      ? (visualTimeMs * 0.001) % 600
+      : 0;
   // Smooth 1.5 Hz (< 2.0 Hz WCAG safe) breathing factor in [0, 1]; strictly 0 (steady geometry) when Flash-OFF
   const pulse01 =
     flashT > 0 ? 0.5 + 0.5 * Math.sin(safeTimeSec * TWO_PI * EMBER_SPITTER_PULSE_HZ) : 0;
-  // Modulate sac swell only (steady luminance when Flash-OFF to avoid luminance strobing)
-  const sacPulseScale = 1 + pulse01 * (0.06 + 0.06 * charge);
+  // Modulate sac swell proportionally by flashT (steady geometry at 0 and smooth ramp 0 -> 1)
+  const sacPulseScale = 1 + pulse01 * flashT * (0.06 + 0.06 * charge);
 
   const bracketColor =
     flashT > 0
