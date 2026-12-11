@@ -189,7 +189,9 @@ describe('R30-B1 Pure-Module Quality & Zero-GC Audit Regressions', () => {
 
         expect(st.alpha).toBeGreaterThanOrEqual(prevAlpha - 1e-9);
         expect(st.nonFlashCueAlpha).toBeLessThanOrEqual(prevCue + 1e-9);
-        expect(st.nonFlashCueAlpha).toBeCloseTo(expectedBaseCue * (1 - intensity), 8);
+        const expectedCue =
+          cfg.maxAlpha * intensity <= 0.01 ? expectedBaseCue : expectedBaseCue * (1 - intensity);
+        expect(st.nonFlashCueAlpha).toBeCloseTo(expectedCue, 8);
 
         // Zero invisibility cliff: at least one channel clears scene 0.01 draw cutoff with strong visibility
         const visibleAlpha = Math.max(
@@ -211,36 +213,43 @@ describe('R30-B1 Pure-Module Quality & Zero-GC Audit Regressions', () => {
       expect(half.alpha).toBeCloseTo(full.alpha * 0.5, 8);
       expect(half.nonFlashCueAlpha).toBeCloseTo(expectedBaseCue * 0.5, 8);
 
-      // At t=0, flashIntensity = 0.01 keeps nonFlashCueAlpha > 0.70 (zero invisibility cliff!)
+      // At t=0, flashIntensity = 0.01 keeps full 0% nonFlashCueAlpha baseline (zero invisibility cliff & zero 0%->1% dip!)
       if (stepDt === 0) {
         const onePct = flash.getFlashState('target-soft', makeA11y(true, 0.01));
         expect(onePct.alpha).toBeLessThan(0.01);
         expect(onePct.nonFlashCueAlpha).toBeGreaterThan(0.70);
-        expect(onePct.nonFlashCueAlpha).toBeCloseTo(cfg.nonFlashCueAlpha * 0.99, 8);
+        expect(onePct.nonFlashCueAlpha).toBeCloseTo(cfg.nonFlashCueAlpha, 8);
       }
     }
 
-    // Suppressed strobe (rapid repeat within 340ms) keeps full nonFlashCueAlpha across ALL intensities
+    // Suppressed strobe (rapid repeat within 340ms) caps nonFlashCueAlpha <= 0.16 (WCAG 2.3.1) consistently across ALL intensities
     const rapid = new HitFlashController();
     rapid.trigger('boss-1', 0.8, true);
     rapid.update(16);
     rapid.trigger('boss-1', 0.8, true); // rapid repeat -> suppressedStrobe = true
     const supOff = rapid.getFlashState('boss-1', makeA11y(false, 0));
+    expect(supOff.suppressedStrobe).toBe(true);
+    expect(supOff.nonFlashCueAlpha).toBeGreaterThan(0.01);
+    expect(supOff.nonFlashCueAlpha).toBeLessThanOrEqual(0.16);
     for (const intensity of intensities) {
       const sup = rapid.getFlashState('boss-1', makeA11y(true, intensity));
+      expect(sup.suppressedStrobe).toBe(true);
       expect(sup.nonFlashCueAlpha).toBeCloseTo(supOff.nonFlashCueAlpha, 8);
-      expect(sup.nonFlashCueAlpha).toBeCloseTo(cfg.nonFlashCueAlpha, 8);
+      expect(sup.nonFlashCueAlpha).toBeLessThanOrEqual(0.16);
     }
 
-    // Horde bright saturation (> 8 concurrent bright targets) also keeps full nonFlashCueAlpha
+    // Horde bright saturation (> 8 concurrent bright targets) also enforces suppressed strobe cap <= 0.16
     const horde = new HitFlashController();
     for (let i = 0; i < 10; i += 1) {
       horde.trigger(`mob-${i}`, 0.2, false);
     }
     const satFull = horde.getFlashState('mob-9', makeA11y(true, 1.0));
     const satHalf = horde.getFlashState('mob-9', makeA11y(true, 0.5));
-    expect(satFull.nonFlashCueAlpha).toBeCloseTo(cfg.nonFlashCueAlpha, 8);
-    expect(satHalf.nonFlashCueAlpha).toBeCloseTo(cfg.nonFlashCueAlpha, 8);
+    expect(satFull.suppressedStrobe).toBe(true);
+    expect(satHalf.suppressedStrobe).toBe(true);
+    expect(satFull.nonFlashCueAlpha).toBeCloseTo(satHalf.nonFlashCueAlpha, 8);
+    expect(satFull.nonFlashCueAlpha).toBeLessThanOrEqual(0.16);
+    expect(satFull.nonFlashCueAlpha).toBeGreaterThan(0.01);
   });
 
   it('[R30-F2 · P1 · Cat 4 掉帧/60Hz GC] RenderInterpolationTracker makes 0 Map iterator / inline closure allocations across 60Hz entity churn + clear(), pools TrackedVec2, and preserves exact interpolation', () => {

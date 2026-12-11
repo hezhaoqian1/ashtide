@@ -96,12 +96,16 @@ declare module 'node:crypto' {
 }
 
 declare module 'node:fs' {
+  export interface Stats {
+    isDirectory(): boolean;
+  }
   export function existsSync(path: string): boolean;
   export function mkdirSync(path: string, options?: { recursive?: boolean }): string | undefined;
   export function mkdtempSync(prefix: string): string;
   export function readdirSync(path: string): string[];
   export function readFileSync(path: string): Uint8Array;
   export function readFileSync(path: string, encoding: 'utf8'): string;
+  export function statSync(path: string): Stats;
   export function writeFileSync(path: string, data: string | Uint8Array, encoding?: 'utf8'): void;
   export function rmSync(
     path: string,
@@ -187,4 +191,18 @@ declare module 'node:path' {
 
 declare module 'node:url' {
   export function fileURLToPath(url: string | URL): string;
+}
+
+declare module 'node:vm' {
+  export interface Context {
+    readonly [key: string]: unknown;
+  }
+
+  export function createContext(contextObject?: Record<string, unknown>): Context;
+
+  export class Script {
+    constructor(code: string);
+    runInContext(contextifiedObject: Context): unknown;
+    runInNewContext(contextObject?: Record<string, unknown>): unknown;
+  }
 }

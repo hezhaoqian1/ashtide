@@ -640,6 +640,7 @@ function clearTransientParticles(s: ArmorDeflectSceneAccess): void {
   for (let i = 0; i < s.impactRings.length; i += 1) {
     s.impactRings[i]!.active = false;
   }
+  (s as unknown as { reticleHitConfirmMs: number }).reticleHitConfirmMs = 0;
 }
 
 describe('[M5-1] Armor Deflect Ricochet & Glance Scene Integration', () => {

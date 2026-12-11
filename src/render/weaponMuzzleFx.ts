@@ -1,9 +1,10 @@
 /**
  * Pure, zero-GC, framework-agnostic differentiated muzzle-flash renderer for all 6 turret deliveries.
  * Zero engine/DOM/nondeterministic imports, zero stroked path calls on WebGL triangle-batch or
- * 2D path-fill backends, exact Sutherland-Hodgman clipping to clipBounds, WCAG 1.4.11
- * (>= 3.19:1 vs #333845 at Flash-OFF onset), strictly monotonic Flash-OFF..ON luminance,
- * and WCAG 2.1 SC 2.3.1 single-layer <= 0.35 alpha cap (DeltaL < 0.085 < 0.09) on throttled repeats.
+ * 2D path-fill backends, exact Sutherland-Hodgman clipping to clipBounds, Pass-1 0x0d1015 dark
+ * backing (0.88..0.90), WCAG 1.4.11 (>= 3.19:1 vs #333845 at Flash-OFF onset & >= 3.05:1 over
+ * #bc8025), strictly monotonic 101-step Flash-OFF..ON luminance (R75-F3 + R83-F1), and WCAG 2.1
+ * SC 2.3.1 unbacked 10-gon <= 0.14 alpha cap (R74-F4) on 340ms-throttled repeats.
  */
 
 import type { RecoilTier, TurretDelivery } from '../data/types';
@@ -19,11 +20,14 @@ import type { TurretClipBounds } from './turretVisuals';
 // Exported Constants
 // ---------------------------------------------------------------------------
 
+/** Pass-1 dark contrast backing hex behind bright muzzle flashes (0.88 @ 0% -> 0.90 @ 100%). */
+export const WEAPON_MUZZLE_BACKING_HEX = 0x0d1015;
+
 /** Bright Flash-ON outer plume color in normal thermal band (amber). */
 export const WEAPON_MUZZLE_OUTER_NORMAL_FLASH_HEX = 0xf59e0b;
 
-/** Bright Flash-ON outer plume color in Redline thermal band (molten orange-crimson). */
-export const WEAPON_MUZZLE_OUTER_REDLINE_FLASH_HEX = 0xff6b2b;
+/** Bright Flash-ON outer plume color in Redline thermal band (molten orange, monotonic over 0xe87a38). */
+export const WEAPON_MUZZLE_OUTER_REDLINE_FLASH_HEX = 0xff8c3a;
 
 /** Bright Flash-ON inner core color in normal thermal band (pure white). */
 export const WEAPON_MUZZLE_CORE_NORMAL_FLASH_HEX = 0xffffff;
@@ -37,8 +41,8 @@ export const WEAPON_MUZZLE_EMBER_NORMAL_HEX = 0xd99226;
 /** Steady Flash-OFF / throttled ember color in Redline band (WCAG >= 3.20:1 vs #333845 @ 0.82). */
 export const WEAPON_MUZZLE_EMBER_REDLINE_HEX = 0xe87a38;
 
-/** WCAG 2.1 SC 2.3.1 alpha ceiling on 340ms-throttled (!bright) repeats (DeltaL < 0.085 < 0.09). */
-export const WEAPON_MUZZLE_THROTTLED_MAX_ALPHA = 0.35;
+/** WCAG 2.1 SC 2.3.1 alpha ceiling on 340ms-throttled (!bright) repeats (R74-F4: |ΔL| < 0.085 even stacked with acid). */
+export const WEAPON_MUZZLE_THROTTLED_MAX_ALPHA = 0.14;
 
 // ---------------------------------------------------------------------------
 // Exported Types
@@ -102,15 +106,190 @@ const SIN_14 = Math.sin(ANGLE_14_RAD);
 const CLIP_BUF_A = new Float64Array(16);
 const CLIP_BUF_B = new Float64Array(16);
 
+/** Reusable 16-vertex scratch buffers for clipped 8-gon cores and 10-gon throttled disks (Zero-GC). */
+const POLY_CLIP_A = new Float64Array(32);
+const POLY_CLIP_B = new Float64Array(32);
+
+/** Reusable 4-vertex local quad padding scratch buffers (Zero-GC). */
+const PAD_X_SCRATCH = new Float64Array(4);
+const PAD_Y_SCRATCH = new Float64Array(4);
+const PAD_NX_SCRATCH = new Float64Array(4);
+const PAD_NY_SCRATCH = new Float64Array(4);
+
+/** Precomputed unit 10-gon table for unbacked throttled (!bright) ember disks (Zero-GC). */
+const UNIT_DISK_10 = new Float64Array(20);
+for (let i = 0; i < 10; i += 1) {
+  const a = (i / 10) * Math.PI * 2;
+  UNIT_DISK_10[i * 2] = Math.cos(a);
+  UNIT_DISK_10[i * 2 + 1] = Math.sin(a);
+}
+
 /** Module-local lazy style commitment state for current render pass (Zero-GC). */
 let activePassColor = 0;
 let activePassAlpha = 0;
 let activePassStyleApplied = false;
 
-function beginLazyPassStyle(color: number, alpha: number): void {
+/** Module-local active backing expansion (px) applied by `fillLocalQuad` during Pass-1 dark backing. */
+let activeQuadPadPx = 0;
+
+function beginLazyPassStyle(color: number, alpha: number, quadPadPx = 0): void {
   activePassColor = color;
   activePassAlpha = alpha;
   activePassStyleApplied = false;
+  activeQuadPadPx = quadPadPx;
+}
+
+// ---------------------------------------------------------------------------
+// Monotonic Color Ramp Helpers (Synchronized with AshtideScene R83-F1, Zero-GC)
+// ---------------------------------------------------------------------------
+
+function srgbByteToLinear(byte: number): number {
+  const s = byte / 255;
+  return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+}
+
+function linearToSrgbByte(v: number): number {
+  if (!Number.isFinite(v) || v <= 0) {
+    return 0;
+  }
+  const c = v >= 1 ? 1 : v;
+  const s = c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
+  return Math.round(s * 255);
+}
+
+function resolveMonotonicSteps(c1: number, c2: number): number {
+  const r1 = (c1 >>> 16) & 0xff;
+  const g1 = (c1 >>> 8) & 0xff;
+  const b1 = c1 & 0xff;
+  const r2 = (c2 >>> 16) & 0xff;
+  const g2 = (c2 >>> 8) & 0xff;
+  const b2 = c2 & 0xff;
+  const dr = r2 - r1;
+  const dg = g2 - g1;
+  const db = b2 - b1;
+  if (dg < 0) {
+    const gDrops = -dg;
+    return gDrops === 1 ? 12 : Math.max(8, gDrops);
+  }
+  if (dr < 0) {
+    return dg > 0 ? Math.min(16, Math.max(8, Math.floor(dg / 3))) : 1;
+  }
+  if (db < 0) {
+    return dg > 0 ? Math.min(20, Math.max(10, Math.floor(dg / 2))) : 1;
+  }
+  if (b1 < 108 || b2 < 108) {
+    return 24;
+  }
+  return 0;
+}
+
+function quantizeRampStep(t: number, steps: number): number {
+  if (!Number.isFinite(t) || t <= 0) {
+    return 0;
+  }
+  if (t >= 1) {
+    return 1;
+  }
+  return steps > 0 ? Math.round(t * steps) / steps : t;
+}
+
+function resolveMuzzleMonotonicAlphaT(c1: number, c2: number, t: number): number {
+  if (!Number.isFinite(t) || t <= 0) {
+    return 0;
+  }
+  if (t >= 1) {
+    return 1;
+  }
+  return quantizeRampStep(t, resolveMonotonicSteps(c1 >>> 0, c2 >>> 0));
+}
+
+function lerpHexRgb(c1: number, c2: number, t: number): number {
+  const k = clamp01(t);
+  const r1 = (c1 >>> 16) & 0xff;
+  const g1 = (c1 >>> 8) & 0xff;
+  const b1 = c1 & 0xff;
+  const r2 = (c2 >>> 16) & 0xff;
+  const g2 = (c2 >>> 8) & 0xff;
+  const b2 = c2 & 0xff;
+  return (
+    ((Math.round(r1 + (r2 - r1) * k) << 16) |
+      (Math.round(g1 + (g2 - g1) * k) << 8) |
+      Math.round(b1 + (b2 - b1) * k)) >>>
+    0
+  );
+}
+
+function lerpHexMonotonic(c1: number, c2: number, t: number): number {
+  const base = c1 >>> 0;
+  const target = c2 >>> 0;
+  const k = clamp01(t);
+  if (k <= 0) {
+    return base;
+  }
+  if (k >= 1) {
+    return target;
+  }
+  const r1 = (base >>> 16) & 0xff;
+  const g1 = (base >>> 8) & 0xff;
+  const b1 = base & 0xff;
+  const r2 = (target >>> 16) & 0xff;
+  const g2 = (target >>> 8) & 0xff;
+  const b2 = target & 0xff;
+  const steps = resolveMonotonicSteps(base, target);
+  const frac = quantizeRampStep(k, steps);
+  if (frac <= 0) {
+    return base;
+  }
+  if (frac >= 1) {
+    return target;
+  }
+  if (r2 >= r1 && g2 >= g1 && b2 >= b1) {
+    return (
+      ((Math.round(r1 + (r2 - r1) * frac) << 16) |
+        (Math.round(g1 + (g2 - g1) * frac) << 8) |
+        Math.round(b1 + (b2 - b1) * frac)) >>>
+      0
+    );
+  }
+  const lr1 = srgbByteToLinear(r1);
+  const lg1 = srgbByteToLinear(g1);
+  const lb1 = srgbByteToLinear(b1);
+  const lr2 = srgbByteToLinear(r2);
+  const lg2 = srgbByteToLinear(g2);
+  const lb2 = srgbByteToLinear(b2);
+  const l1 = 0.2126 * lr1 + 0.7152 * lg1 + 0.0722 * lb1;
+  const l2 = 0.2126 * lr2 + 0.7152 * lg2 + 0.0722 * lb2;
+  if (l2 <= l1) {
+    return lerpHexRgb(base, target, k);
+  }
+  const lTarget = l1 + (l2 - l1) * frac;
+  const rCap = r2 > r1 ? 0.2126 * (lr2 - lr1) : 0;
+  const gCap = g2 > g1 ? 0.7152 * (lg2 - lg1) : 0;
+  if (rCap >= gCap && r2 > r1) {
+    const g =
+      g2 < g1 && g1 - g2 === 1
+        ? Math.round(frac * steps) >= Math.ceil(steps * 0.5)
+          ? g2
+          : g1
+        : Math.round(g1 + (g2 - g1) * frac);
+    const b = Math.round(b1 + (b2 - b1) * frac);
+    const needR = (lTarget - 0.7152 * srgbByteToLinear(g) - 0.0722 * srgbByteToLinear(b)) / 0.2126;
+    const r = clamp(linearToSrgbByte(needR), r1, r2);
+    return ((r << 16) | (g << 8) | b) >>> 0;
+  }
+  if (g2 > g1) {
+    const kDec = Math.pow(frac, 1.35);
+    const r = Math.round(r1 + (r2 - r1) * (r2 < r1 ? kDec : frac));
+    const b = Math.round(b1 + (b2 - b1) * (b2 < b1 ? kDec : frac));
+    const needG = (lTarget - 0.2126 * srgbByteToLinear(r) - 0.0722 * srgbByteToLinear(b)) / 0.7152;
+    const g = clamp(linearToSrgbByte(needG), g1, g2);
+    return ((r << 16) | (g << 8) | b) >>> 0;
+  }
+  const r = Math.round(r1 + (r2 - r1) * frac);
+  const g = Math.round(g1 + (g2 - g1) * frac);
+  const needB = (lTarget - 0.2126 * srgbByteToLinear(r) - 0.7152 * srgbByteToLinear(g)) / 0.0722;
+  const b = clamp(linearToSrgbByte(needB), b1, b2);
+  return ((r << 16) | (g << 8) | b) >>> 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -306,8 +485,127 @@ function fillQuad(
 }
 
 /**
+ * Submits a convex polygon already populated in `POLY_CLIP_A[0..vertCount*2-1]` through
+ * exact Sutherland-Hodgman clipping and lazy pass-level fillStyle commitment (Zero-GC).
+ */
+function fillPolyInScratchA(
+  g: WeaponMuzzleGraphicsLike,
+  fastWebGL: boolean,
+  clipBounds: WeaponMuzzleClipBounds | undefined,
+  vertCount: number,
+): void {
+  let count = vertCount;
+  if (count < 3) {
+    return;
+  }
+  if (clipBounds !== undefined) {
+    const minX = clipBounds.minX;
+    const maxX = clipBounds.maxX;
+    const minY = clipBounds.minY;
+    const maxY = clipBounds.maxY;
+
+    let polyMinX = Number.POSITIVE_INFINITY;
+    let polyMaxX = Number.NEGATIVE_INFINITY;
+    let polyMinY = Number.POSITIVE_INFINITY;
+    let polyMaxY = Number.NEGATIVE_INFINITY;
+    for (let i = 0; i < count; i += 1) {
+      const vx = POLY_CLIP_A[i * 2]!;
+      const vy = POLY_CLIP_A[i * 2 + 1]!;
+      if (vx < polyMinX) polyMinX = vx;
+      if (vx > polyMaxX) polyMaxX = vx;
+      if (vy < polyMinY) polyMinY = vy;
+      if (vy > polyMaxY) polyMaxY = vy;
+    }
+    if (polyMaxX <= minX || polyMinX >= maxX || polyMaxY <= minY || polyMinY >= maxY) {
+      return;
+    }
+    if (polyMinX < minX || polyMaxX > maxX || polyMinY < minY || polyMaxY > maxY) {
+      count = clipPolyHalfPlane(POLY_CLIP_A, count, POLY_CLIP_B, 0, minX);
+      if (count < 3) return;
+      count = clipPolyHalfPlane(POLY_CLIP_B, count, POLY_CLIP_A, 1, maxX);
+      if (count < 3) return;
+      count = clipPolyHalfPlane(POLY_CLIP_A, count, POLY_CLIP_B, 2, minY);
+      if (count < 3) return;
+      count = clipPolyHalfPlane(POLY_CLIP_B, count, POLY_CLIP_A, 3, maxY);
+      if (count < 3) return;
+
+      for (let i = 0; i < count; i += 1) {
+        const ix = i * 2;
+        POLY_CLIP_A[ix] = clamp(POLY_CLIP_A[ix]!, minX, maxX);
+        POLY_CLIP_A[ix + 1] = clamp(POLY_CLIP_A[ix + 1]!, minY, maxY);
+      }
+    }
+  }
+
+  const p0x = POLY_CLIP_A[0]!;
+  const p0y = POLY_CLIP_A[1]!;
+  let area2 = 0;
+  for (let i = 1; i < count - 1; i += 1) {
+    const ax = POLY_CLIP_A[i * 2]! - p0x;
+    const ay = POLY_CLIP_A[i * 2 + 1]! - p0y;
+    const bx = POLY_CLIP_A[(i + 1) * 2]! - p0x;
+    const by = POLY_CLIP_A[(i + 1) * 2 + 1]! - p0y;
+    area2 += ax * by - ay * bx;
+  }
+  if (!(Math.abs(area2) > 1e-6)) {
+    return;
+  }
+
+  if (!activePassStyleApplied) {
+    g.fillStyle(activePassColor, activePassAlpha);
+    activePassStyleApplied = true;
+  }
+
+  if (fastWebGL) {
+    for (let i = 1; i < count - 1; i += 1) {
+      g.fillTriangle!(
+        p0x,
+        p0y,
+        POLY_CLIP_A[i * 2]!,
+        POLY_CLIP_A[i * 2 + 1]!,
+        POLY_CLIP_A[(i + 1) * 2]!,
+        POLY_CLIP_A[(i + 1) * 2 + 1]!,
+      );
+    }
+    return;
+  }
+
+  g.beginPath();
+  g.moveTo(p0x, p0y);
+  for (let i = 1; i < count; i += 1) {
+    g.lineTo(POLY_CLIP_A[i * 2]!, POLY_CLIP_A[i * 2 + 1]!);
+  }
+  g.closePath!();
+  g.fillPath!();
+}
+
+/**
+ * Draws a convex 10-gon ember disk (exact 8 triangles on WebGL, 1 convex polygon on 2D path-fill)
+ * centered at `(cx, cy)` with radius `radius` through the shared zero-GC clipping pipeline.
+ */
+function fillWorldDisk10(
+  g: WeaponMuzzleGraphicsLike,
+  fastWebGL: boolean,
+  clipBounds: WeaponMuzzleClipBounds | undefined,
+  cx: number,
+  cy: number,
+  radius: number,
+): void {
+  if (!(radius > 1e-4)) {
+    return;
+  }
+  for (let i = 0; i < 10; i += 1) {
+    const ix = i * 2;
+    POLY_CLIP_A[ix] = cx + UNIT_DISK_10[ix]! * radius;
+    POLY_CLIP_A[ix + 1] = cy + UNIT_DISK_10[ix + 1]! * radius;
+  }
+  fillPolyInScratchA(g, fastWebGL, clipBounds, 10);
+}
+
+/**
  * Transforms a convex quad in muzzle-local `(forward, lateral)` coordinates into world space
- * and submits it through the shared zero-GC clipping pipeline.
+ * and submits it through the shared zero-GC clipping pipeline. When `activeQuadPadPx > 0`,
+ * expands each edge strictly outward by `activeQuadPadPx` (clamped miter <= 2x) for Pass-1 backing.
  */
 function fillLocalQuad(
   g: WeaponMuzzleGraphicsLike,
@@ -328,6 +626,88 @@ function fillLocalQuad(
   f3: number,
   l3: number,
 ): void {
+  if (activeQuadPadPx > 0) {
+    const pad = activeQuadPadPx;
+    PAD_X_SCRATCH[0] = f0;
+    PAD_Y_SCRATCH[0] = l0;
+    PAD_X_SCRATCH[1] = f1;
+    PAD_Y_SCRATCH[1] = l1;
+    PAD_X_SCRATCH[2] = f2;
+    PAD_Y_SCRATCH[2] = l2;
+    PAD_X_SCRATCH[3] = f3;
+    PAD_Y_SCRATCH[3] = l3;
+    const area2 =
+      (f1 - f0) * (l2 - l0) -
+      (l1 - l0) * (f2 - f0) +
+      (f2 - f0) * (l3 - l0) -
+      (l2 - l0) * (f3 - f0);
+    if (!(Math.abs(area2) > 1e-6)) {
+      return;
+    }
+    const orient = area2 > 0 ? 1 : -1;
+    for (let i = 0; i < 4; i += 1) {
+      const j = (i + 1) & 3;
+      const dx = PAD_X_SCRATCH[j]! - PAD_X_SCRATCH[i]!;
+      const dy = PAD_Y_SCRATCH[j]! - PAD_Y_SCRATCH[i]!;
+      const len = Math.hypot(dx, dy);
+      if (len > 1e-9) {
+        PAD_NX_SCRATCH[i] = (orient * dy) / len;
+        PAD_NY_SCRATCH[i] = (-orient * dx) / len;
+      } else {
+        PAD_NX_SCRATCH[i] = 0;
+        PAD_NY_SCRATCH[i] = 0;
+      }
+    }
+    for (let i = 0; i < 4; i += 1) {
+      const p = (i + 3) & 3;
+      const nxP = PAD_NX_SCRATCH[p]!;
+      const nyP = PAD_NY_SCRATCH[p]!;
+      const nxN = PAD_NX_SCRATCH[i]!;
+      const nyN = PAD_NY_SCRATCH[i]!;
+      const bx = nxP + nxN;
+      const by = nyP + nyN;
+      const denom = 1 + nxP * nxN + nyP * nyN;
+      let ox: number;
+      let oy: number;
+      if (denom > 1e-4) {
+        ox = (pad * bx) / denom;
+        oy = (pad * by) / denom;
+        const mLen = Math.hypot(ox, oy);
+        const maxMiter = pad * 2.5;
+        if (mLen > maxMiter) {
+          const scale = maxMiter / mLen;
+          ox *= scale;
+          oy *= scale;
+        }
+      } else {
+        const bLen = Math.hypot(bx, by);
+        if (bLen > 1e-6) {
+          ox = (pad * 2.5 * bx) / bLen;
+          oy = (pad * 2.5 * by) / bLen;
+        } else {
+          ox = pad * nxN;
+          oy = pad * nyN;
+        }
+      }
+      PAD_X_SCRATCH[i] = PAD_X_SCRATCH[i]! + ox;
+      PAD_Y_SCRATCH[i] = PAD_Y_SCRATCH[i]! + oy;
+    }
+    fillQuad(
+      g,
+      fastWebGL,
+      clipBounds,
+      mx + cos * PAD_X_SCRATCH[0]! + perpX * PAD_Y_SCRATCH[0]!,
+      my + sin * PAD_X_SCRATCH[0]! + perpY * PAD_Y_SCRATCH[0]!,
+      mx + cos * PAD_X_SCRATCH[1]! + perpX * PAD_Y_SCRATCH[1]!,
+      my + sin * PAD_X_SCRATCH[1]! + perpY * PAD_Y_SCRATCH[1]!,
+      mx + cos * PAD_X_SCRATCH[2]! + perpX * PAD_Y_SCRATCH[2]!,
+      my + sin * PAD_X_SCRATCH[2]! + perpY * PAD_Y_SCRATCH[2]!,
+      mx + cos * PAD_X_SCRATCH[3]! + perpX * PAD_Y_SCRATCH[3]!,
+      my + sin * PAD_X_SCRATCH[3]! + perpY * PAD_Y_SCRATCH[3]!,
+    );
+    return;
+  }
+
   fillQuad(
     g,
     fastWebGL,
@@ -341,6 +721,51 @@ function fillLocalQuad(
     mx + cos * f3 + perpX * l3,
     my + sin * f3 + perpY * l3,
   );
+}
+
+/**
+ * Submits a smooth convex 8-vertex kite in muzzle-local `(forward, lateral)` coordinates
+ * (exact 6 WebGL triangles, 1 convex polygon on 2D path-fill, zero self-overlap).
+ */
+function fillLocalOctagonKite(
+  g: WeaponMuzzleGraphicsLike,
+  fastWebGL: boolean,
+  clipBounds: WeaponMuzzleClipBounds | undefined,
+  mx: number,
+  my: number,
+  cos: number,
+  sin: number,
+  perpX: number,
+  perpY: number,
+  tailF: number,
+  shoulderF: number,
+  tipF: number,
+  centerL: number,
+  halfW: number,
+): void {
+  const fA = tailF + (shoulderF - tailF) * 0.45;
+  const fB = shoulderF + (tipF - shoulderF) * 0.45;
+  const wA = halfW * 0.68;
+  const wB = halfW * 0.62;
+
+  POLY_CLIP_A[0] = mx + cos * tailF + perpX * centerL;
+  POLY_CLIP_A[1] = my + sin * tailF + perpY * centerL;
+  POLY_CLIP_A[2] = mx + cos * fA + perpX * (centerL + wA);
+  POLY_CLIP_A[3] = my + sin * fA + perpY * (centerL + wA);
+  POLY_CLIP_A[4] = mx + cos * shoulderF + perpX * (centerL + halfW);
+  POLY_CLIP_A[5] = my + sin * shoulderF + perpY * (centerL + halfW);
+  POLY_CLIP_A[6] = mx + cos * fB + perpX * (centerL + wB);
+  POLY_CLIP_A[7] = my + sin * fB + perpY * (centerL + wB);
+  POLY_CLIP_A[8] = mx + cos * tipF + perpX * centerL;
+  POLY_CLIP_A[9] = my + sin * tipF + perpY * centerL;
+  POLY_CLIP_A[10] = mx + cos * fB + perpX * (centerL - wB);
+  POLY_CLIP_A[11] = my + sin * fB + perpY * (centerL - wB);
+  POLY_CLIP_A[12] = mx + cos * shoulderF + perpX * (centerL - halfW);
+  POLY_CLIP_A[13] = my + sin * shoulderF + perpY * (centerL - halfW);
+  POLY_CLIP_A[14] = mx + cos * fA + perpX * (centerL - wA);
+  POLY_CLIP_A[15] = my + sin * fA + perpY * (centerL - wA);
+
+  fillPolyInScratchA(g, fastWebGL, clipBounds, 8);
 }
 
 /**
@@ -853,7 +1278,7 @@ function drawWeaponCoreGeometry(
 ): void {
   switch (delivery) {
     case 'pierce_slug': {
-      fillLocalQuad(
+      fillLocalOctagonKite(
         g,
         fastWebGL,
         clipBounds,
@@ -864,20 +1289,17 @@ function drawWeaponCoreGeometry(
         perpX,
         perpY,
         -0.08 * side,
-        0,
         0.2 * tip,
-        0.26 * side,
         0.76 * tip,
         0,
-        0.2 * tip,
-        -0.26 * side,
+        0.26 * side,
       );
       return;
     }
 
     case 'rapid_stream': {
       const off = seqSign * 0.06 * side;
-      fillLocalQuad(
+      fillLocalOctagonKite(
         g,
         fastWebGL,
         clipBounds,
@@ -888,13 +1310,10 @@ function drawWeaponCoreGeometry(
         perpX,
         perpY,
         -0.05 * side,
-        off,
         0.16 * tip,
-        off + 0.13 * side,
         0.44 * tip,
         off,
-        0.16 * tip,
-        off - 0.13 * side,
+        0.13 * side,
       );
       return;
     }
@@ -984,7 +1403,7 @@ function drawWeaponCoreGeometry(
     }
 
     case 'escalating_lance': {
-      fillLocalQuad(
+      fillLocalOctagonKite(
         g,
         fastWebGL,
         clipBounds,
@@ -995,13 +1414,10 @@ function drawWeaponCoreGeometry(
         perpX,
         perpY,
         -0.08 * side,
-        0,
         0.24 * tip,
-        0.15 * side,
         0.96 * tip,
         0,
-        0.24 * tip,
-        -0.15 * side,
+        0.15 * side,
       );
       return;
     }
@@ -1046,195 +1462,6 @@ function drawWeaponCoreGeometry(
           -0.22 * side,
           0.28 * tip,
           -0.28 * side,
-        );
-      }
-      return;
-    }
-
-    default: {
-      const _exhaustive: never = delivery;
-      void _exhaustive;
-    }
-  }
-}
-
-/**
- * Emits a strictly single-layer, zero-self-overlap compact ember quad for 340ms cooldown-throttled
- * repeats (`!bright`), preventing double-alpha stacking from exceeding DeltaL < 0.085 < 0.09.
- */
-function drawWeaponThrottledGeometry(
-  g: WeaponMuzzleGraphicsLike,
-  fastWebGL: boolean,
-  clipBounds: WeaponMuzzleClipBounds | undefined,
-  delivery: TurretDelivery,
-  mx: number,
-  my: number,
-  cos: number,
-  sin: number,
-  perpX: number,
-  perpY: number,
-  tip: number,
-  side: number,
-  rlScale: number,
-  seqSign: 1 | -1,
-): void {
-  switch (delivery) {
-    case 'pierce_slug': {
-      fillLocalQuad(
-        g,
-        fastWebGL,
-        clipBounds,
-        mx,
-        my,
-        cos,
-        sin,
-        perpX,
-        perpY,
-        -1.8 * rlScale,
-        0,
-        0.18 * tip,
-        0.34 * side,
-        0.78 * tip,
-        0,
-        0.18 * tip,
-        -0.34 * side,
-      );
-      return;
-    }
-
-    case 'rapid_stream': {
-      const off = seqSign * 2.0 * rlScale;
-      fillLocalQuad(
-        g,
-        fastWebGL,
-        clipBounds,
-        mx,
-        my,
-        cos,
-        sin,
-        perpX,
-        perpY,
-        -1.0 * rlScale,
-        off,
-        0.16 * tip,
-        off + 0.16 * side,
-        0.48 * tip,
-        off,
-        0.16 * tip,
-        off - 0.16 * side,
-      );
-      return;
-    }
-
-    case 'delayed_mortar': {
-      fillLocalQuad(
-        g,
-        fastWebGL,
-        clipBounds,
-        mx,
-        my,
-        cos,
-        sin,
-        perpX,
-        perpY,
-        -0.14 * side,
-        -0.42 * side,
-        0.5 * tip,
-        -0.64 * side,
-        0.5 * tip,
-        0.64 * side,
-        -0.14 * side,
-        0.42 * side,
-      );
-      return;
-    }
-
-    case 'breach_scatter': {
-      fillLocalQuad(
-        g,
-        fastWebGL,
-        clipBounds,
-        mx,
-        my,
-        cos,
-        sin,
-        perpX,
-        perpY,
-        -0.12 * side,
-        -0.24 * side,
-        0.56 * tip,
-        -0.66 * side,
-        0.56 * tip,
-        0.66 * side,
-        -0.12 * side,
-        0.24 * side,
-      );
-      return;
-    }
-
-    case 'escalating_lance': {
-      fillLocalQuad(
-        g,
-        fastWebGL,
-        clipBounds,
-        mx,
-        my,
-        cos,
-        sin,
-        perpX,
-        perpY,
-        -0.14 * side,
-        0,
-        0.22 * tip,
-        0.2 * side,
-        0.92 * tip,
-        0,
-        0.22 * tip,
-        -0.2 * side,
-      );
-      return;
-    }
-
-    case 'returning_blade': {
-      if (seqSign === 1) {
-        fillLocalQuad(
-          g,
-          fastWebGL,
-          clipBounds,
-          mx,
-          my,
-          cos,
-          sin,
-          perpX,
-          perpY,
-          -0.12 * side,
-          -0.16 * side,
-          0.26 * tip,
-          0.42 * side,
-          0.64 * tip,
-          0.28 * side,
-          0.28 * tip,
-          -0.02 * side,
-        );
-      } else {
-        fillLocalQuad(
-          g,
-          fastWebGL,
-          clipBounds,
-          mx,
-          my,
-          cos,
-          sin,
-          perpX,
-          perpY,
-          -0.12 * side,
-          0.16 * side,
-          0.28 * tip,
-          0.02 * side,
-          0.64 * tip,
-          -0.28 * side,
-          0.26 * tip,
-          -0.42 * side,
         );
       }
       return;
@@ -1376,14 +1603,23 @@ export function drawWeaponMuzzleFlash(
   const baseSide = (8 * fade + 3) * rlScale;
   const flashT = resolveWeaponMuzzleFlashIntensity(accessibility);
 
-  if (bright && flashT > 0) {
-    // Bright + Flash-ON: outer flame layer + tailored luminous inner core
-    const outerColor = inRedline
-      ? WEAPON_MUZZLE_OUTER_REDLINE_FLASH_HEX
-      : WEAPON_MUZZLE_OUTER_NORMAL_FLASH_HEX;
-    const outerAlpha = (inRedline ? 0.88 + 0.08 * flashT : 0.72 + 0.24 * flashT) * fade;
-    if (outerAlpha > 0) {
-      beginLazyPassStyle(outerColor, outerAlpha);
+  if (bright) {
+    // [R75-F3 + R83-F1] Smooth 0%..100% ramp across backing (0.88->0.90), outer plume,
+    // geometry scale (0.84->1.00), and luminous core (0->0.96) with zero 0%->1% cliff.
+    const muzzleMonoT = inRedline
+      ? flashT
+      : resolveMuzzleMonotonicAlphaT(
+          WEAPON_MUZZLE_EMBER_NORMAL_HEX,
+          WEAPON_MUZZLE_OUTER_NORMAL_FLASH_HEX,
+          flashT,
+        );
+    const modeScale =
+      FLASH_OFF_STEADY_GEOM_SCALE + (1 - FLASH_OFF_STEADY_GEOM_SCALE) * flashT;
+
+    // Pass 1: +2px 0x0d1015 dark contrast backing (0.88 @ 0% -> 0.90 @ 100%, WCAG >= 3.05:1 over #bc8025 & #181c23..#333845)
+    const backAlpha = (0.88 + 0.02 * muzzleMonoT) * fade;
+    if (backAlpha > 0) {
+      beginLazyPassStyle(WEAPON_MUZZLE_BACKING_HEX, backAlpha, 2);
       drawWeaponOuterGeometry(
         g,
         fastWebGL,
@@ -1398,18 +1634,27 @@ export function drawWeaponMuzzleFlash(
         baseTip,
         baseSide,
         rlScale,
-        1.0,
+        modeScale,
         seqSign,
       );
     }
 
-    const coreColor = inRedline
-      ? WEAPON_MUZZLE_CORE_REDLINE_FLASH_HEX
-      : WEAPON_MUZZLE_CORE_NORMAL_FLASH_HEX;
-    const coreAlpha = (0.52 + 0.44 * flashT) * fade;
-    if (coreAlpha > 0) {
-      beginLazyPassStyle(coreColor, coreAlpha);
-      drawWeaponCoreGeometry(
+    // Pass 2: Monotonic outer flame plume (0xd99226@0.76 -> 0xf59e0b@0.96 normal; 0xe87a38@0.82 -> 0xff8c3a@0.96 Redline)
+    const outerColor = inRedline
+      ? flashT > 0
+        ? lerpHexRgb(WEAPON_MUZZLE_EMBER_REDLINE_HEX, WEAPON_MUZZLE_OUTER_REDLINE_FLASH_HEX, flashT)
+        : WEAPON_MUZZLE_EMBER_REDLINE_HEX
+      : flashT > 0
+        ? lerpHexMonotonic(
+            WEAPON_MUZZLE_EMBER_NORMAL_HEX,
+            WEAPON_MUZZLE_OUTER_NORMAL_FLASH_HEX,
+            flashT,
+          )
+        : WEAPON_MUZZLE_EMBER_NORMAL_HEX;
+    const outerAlpha = (inRedline ? 0.82 + 0.14 * flashT : 0.76 + 0.2 * muzzleMonoT) * fade;
+    if (outerAlpha > 0) {
+      beginLazyPassStyle(outerColor, outerAlpha, 0);
+      drawWeaponOuterGeometry(
         g,
         fastWebGL,
         validatedClip,
@@ -1422,61 +1667,48 @@ export function drawWeaponMuzzleFlash(
         perpY,
         baseTip,
         baseSide,
+        rlScale,
+        modeScale,
         seqSign,
       );
+    }
+
+    // Pass 3: Luminous white / Redline-gold inner core scaling continuously from 0 -> 0.96 * fade
+    if (flashT > 0) {
+      const coreColor = inRedline
+        ? WEAPON_MUZZLE_CORE_REDLINE_FLASH_HEX
+        : WEAPON_MUZZLE_CORE_NORMAL_FLASH_HEX;
+      const coreAlpha = 0.96 * flashT * fade;
+      if (coreAlpha > 0) {
+        beginLazyPassStyle(coreColor, coreAlpha, 0);
+        drawWeaponCoreGeometry(
+          g,
+          fastWebGL,
+          validatedClip,
+          delivery,
+          mx,
+          my,
+          cos,
+          sin,
+          perpX,
+          perpY,
+          baseTip,
+          baseSide,
+          seqSign,
+        );
+      }
     }
     return;
   }
 
+  // [R74-F4] 340ms cooldown-throttled rapid repeat (!bright): unbacked 10-gon ember disk <= 0.14
   const emberColor = inRedline
     ? WEAPON_MUZZLE_EMBER_REDLINE_HEX
     : WEAPON_MUZZLE_EMBER_NORMAL_HEX;
-
-  if (bright) {
-    // Flash-OFF unthrottled steady plume: WCAG >= 3.19:1 vs #333845, zero white/gold core
-    const steadyAlpha = (inRedline ? 0.82 : 0.76) * fade;
-    if (steadyAlpha > 0) {
-      beginLazyPassStyle(emberColor, steadyAlpha);
-      drawWeaponOuterGeometry(
-        g,
-        fastWebGL,
-        validatedClip,
-        delivery,
-        mx,
-        my,
-        cos,
-        sin,
-        perpX,
-        perpY,
-        baseTip,
-        baseSide,
-        rlScale,
-        FLASH_OFF_STEADY_GEOM_SCALE,
-        seqSign,
-      );
-    }
-    return;
-  }
-
-  // 340ms cooldown-throttled rapid repeat (!bright): single compact non-overlapping ember <= 0.35
   const throttledAlpha = WEAPON_MUZZLE_THROTTLED_MAX_ALPHA * fade;
   if (throttledAlpha > 0) {
-    beginLazyPassStyle(emberColor, throttledAlpha);
-    drawWeaponThrottledGeometry(
-      g,
-      fastWebGL,
-      validatedClip,
-      delivery,
-      mx,
-      my,
-      cos,
-      sin,
-      perpX,
-      perpY,
-      baseTip,
-      baseSide,
-      rlScale,
-      seqSign,
-    );
+    const emberRadius = (4 * fade + 2) * rlScale;
+    beginLazyPassStyle(emberColor, throttledAlpha, 0);
+    fillWorldDisk10(g, fastWebGL, validatedClip, mx + cos * 5, my + sin * 5, emberRadius);
   }
 }

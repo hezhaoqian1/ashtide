@@ -6,6 +6,7 @@ import type { AshlingVisualGraphicsLike } from '../src/render/ashlingVisuals';
 import { DEFAULT_ACCESSIBILITY, type AccessibilitySettings } from '../src/render/config';
 import type { GraphicsLike } from '../src/render/turretVisuals';
 import {
+  WEAPON_MUZZLE_BACKING_HEX,
   WEAPON_MUZZLE_CORE_NORMAL_FLASH_HEX,
   WEAPON_MUZZLE_CORE_REDLINE_FLASH_HEX,
   WEAPON_MUZZLE_EMBER_NORMAL_HEX,
@@ -607,8 +608,12 @@ describe('weaponMuzzleFx', () => {
         drawWeaponMuzzleFlash(gOn, input, HIGHWAY_BOUNDS, DEFAULT_ACCESSIBILITY);
         drawWeaponMuzzleFlash(gOff, input, HIGHWAY_BOUNDS, flashOff);
 
-        expect(gOff.shapes.length).toBeGreaterThan(0);
-        expect(gOff.shapes.every((s) => s.color === WEAPON_MUZZLE_EMBER_NORMAL_HEX)).toBe(true);
+        const offBack = gOff.shapes.filter((s) => s.color === WEAPON_MUZZLE_BACKING_HEX);
+        const offOuter = gOff.shapes.filter((s) => s.color !== WEAPON_MUZZLE_BACKING_HEX);
+        expect(offOuter.length).toBeGreaterThan(0);
+        expect(offBack.length).toBe(offOuter.length);
+        expect(offBack[0]!.alpha).toBeCloseTo(0.88, 6);
+        expect(offOuter.every((s) => s.color === WEAPON_MUZZLE_EMBER_NORMAL_HEX)).toBe(true);
         expect(
           gOff.shapes.some(
             (s) =>
@@ -618,20 +623,20 @@ describe('weaponMuzzleFx', () => {
         ).toBe(false);
 
         const onOuter = gOn.shapes.filter((s) => s.color === WEAPON_MUZZLE_OUTER_NORMAL_FLASH_HEX);
-        expect(gOff.shapes.length).toBe(onOuter.length);
+        expect(offOuter.length).toBe(onOuter.length);
         // Flash-OFF steady silhouette is more restrained than Flash-ON outer
-        expect(totalArea(gOff.shapes)).toBeLessThan(totalArea(onOuter));
+        expect(totalArea(offOuter)).toBeLessThan(totalArea(onOuter));
 
-        // Zero internal overlap in Flash-OFF steady shapes
-        for (let i = 0; i < gOff.shapes.length; i += 1) {
-          for (let j = i + 1; j < gOff.shapes.length; j += 1) {
+        // Zero internal overlap in Flash-OFF steady outer shapes
+        for (let i = 0; i < offOuter.length; i += 1) {
+          for (let j = i + 1; j < offOuter.length; j += 1) {
             expect(
-              polygonsStrictlyOverlap(gOff.shapes[i]!.vertices, gOff.shapes[j]!.vertices),
+              polygonsStrictlyOverlap(offOuter[i]!.vertices, offOuter[j]!.vertices),
             ).toBe(false);
           }
         }
 
-        offAspects.push(measureLocalFootprint(gOff.shapes, input.x, input.y, input.angle).aspectRatio);
+        offAspects.push(measureLocalFootprint(offOuter, input.x, input.y, input.angle).aspectRatio);
       }
 
       // All 6 Flash-OFF silhouettes remain geometrically distinct
@@ -743,7 +748,7 @@ describe('weaponMuzzleFx', () => {
         expect(p2d.fillStyleCalls, `${delivery} near-edge p2d 0 fillStyle`).toBe(0);
       }
 
-      // Partial-layer clip: escalating_lance tip enters clipBounds while shorter core stays outside => only 1 fillStyle call (no orphaned core fillStyle)
+      // Partial-layer clip: escalating_lance tip + backing enter clipBounds while shorter core stays outside => exact 2 fillStyle calls (no orphaned core fillStyle)
       const wgTipOnly = new RecordingMuzzleGraphics('webgl');
       const p2dTipOnly = new RecordingMuzzleGraphics('path2d');
       const tipOnlyInput = makeInput({
@@ -759,11 +764,15 @@ describe('weaponMuzzleFx', () => {
       drawWeaponMuzzleFlash(wgTipOnly, tipOnlyInput, HIGHWAY_BOUNDS, DEFAULT_ACCESSIBILITY);
       drawWeaponMuzzleFlash(p2dTipOnly, tipOnlyInput, HIGHWAY_BOUNDS, DEFAULT_ACCESSIBILITY);
       expect(wgTipOnly.shapes.length).toBeGreaterThan(0);
-      expect(wgTipOnly.fillStyleCalls).toBe(1);
-      expect(p2dTipOnly.fillStyleCalls).toBe(1);
-      expect(wgTipOnly.shapes.every((s) => s.color === WEAPON_MUZZLE_OUTER_NORMAL_FLASH_HEX)).toBe(
-        true,
-      );
+      expect(wgTipOnly.fillStyleCalls).toBe(2);
+      expect(p2dTipOnly.fillStyleCalls).toBe(2);
+      expect(
+        wgTipOnly.shapes.every(
+          (s) =>
+            s.color === WEAPON_MUZZLE_BACKING_HEX ||
+            s.color === WEAPON_MUZZLE_OUTER_NORMAL_FLASH_HEX,
+        ),
+      ).toBe(true);
       assertVerticesInsideClip(wgTipOnly.shapes, HIGHWAY_BOUNDS, 'tip-only wg');
       assertVerticesInsideClip(p2dTipOnly.shapes, HIGHWAY_BOUNDS, 'tip-only p2d');
 
@@ -788,13 +797,14 @@ describe('weaponMuzzleFx', () => {
 
   describe('3. WCAG 1.4.11 contrast, strict float & 8-bit Flash monotonicity, & WCAG 2.1 SC 2.3.1 throttled cap', () => {
     it('exports exact canonical color & throttled alpha constants', () => {
+      expect(WEAPON_MUZZLE_BACKING_HEX).toBe(0x0d1015);
       expect(WEAPON_MUZZLE_OUTER_NORMAL_FLASH_HEX).toBe(0xf59e0b);
-      expect(WEAPON_MUZZLE_OUTER_REDLINE_FLASH_HEX).toBe(0xff6b2b);
+      expect(WEAPON_MUZZLE_OUTER_REDLINE_FLASH_HEX).toBe(0xff8c3a);
       expect(WEAPON_MUZZLE_CORE_NORMAL_FLASH_HEX).toBe(0xffffff);
       expect(WEAPON_MUZZLE_CORE_REDLINE_FLASH_HEX).toBe(0xfde047);
       expect(WEAPON_MUZZLE_EMBER_NORMAL_HEX).toBe(0xd99226);
       expect(WEAPON_MUZZLE_EMBER_REDLINE_HEX).toBe(0xe87a38);
-      expect(WEAPON_MUZZLE_THROTTLED_MAX_ALPHA).toBe(0.35);
+      expect(WEAPON_MUZZLE_THROTTLED_MAX_ALPHA).toBe(0.14);
     });
 
     it('clears WCAG 1.4.11 >= 3.19:1 vs #333845 at Flash-OFF onset and maintains strict 0%..100% luminance monotonicity (float + 8-bit) with exact 0.96 peak', () => {
@@ -820,19 +830,27 @@ describe('weaponMuzzleFx', () => {
                 HIGHWAY_BOUNDS,
                 makeAccessibility(tier.flashEnabled, tier.flashIntensity),
               );
-              const expectedOuter =
-                tier.flashEnabled && tier.flashIntensity > 0
-                  ? inRedline
-                    ? WEAPON_MUZZLE_OUTER_REDLINE_FLASH_HEX
-                    : WEAPON_MUZZLE_OUTER_NORMAL_FLASH_HEX
-                  : inRedline
-                    ? WEAPON_MUZZLE_EMBER_REDLINE_HEX
-                    : WEAPON_MUZZLE_EMBER_NORMAL_HEX;
-              const outerTri = g.shapes.find((s) => s.color === expectedOuter);
+              const outerTri = g.shapes.find(
+                (s) =>
+                  s.color !== WEAPON_MUZZLE_BACKING_HEX &&
+                  s.color !== WEAPON_MUZZLE_CORE_NORMAL_FLASH_HEX &&
+                  s.color !== WEAPON_MUZZLE_CORE_REDLINE_FLASH_HEX,
+              );
               expect(
                 outerTri,
                 `${delivery} redline=${inRedline} t=${t} ${tier.label} outer`,
               ).toBeDefined();
+              if (!tier.flashEnabled || tier.flashIntensity <= 0) {
+                expect(outerTri!.color).toBe(
+                  inRedline ? WEAPON_MUZZLE_EMBER_REDLINE_HEX : WEAPON_MUZZLE_EMBER_NORMAL_HEX,
+                );
+              } else if (tier.flashIntensity >= 1) {
+                expect(outerTri!.color).toBe(
+                  inRedline
+                    ? WEAPON_MUZZLE_OUTER_REDLINE_FLASH_HEX
+                    : WEAPON_MUZZLE_OUTER_NORMAL_FLASH_HEX,
+                );
+              }
 
               if (tier.flashEnabled && tier.flashIntensity > 0) {
                 const expectedCore = inRedline
@@ -843,7 +861,7 @@ describe('weaponMuzzleFx', () => {
                   coreTri,
                   `${delivery} redline=${inRedline} t=${t} ${tier.label} core`,
                 ).toBeDefined();
-                expect(coreTri!.alpha).toBeCloseTo((0.52 + 0.44 * tier.flashIntensity) * t, 6);
+                expect(coreTri!.alpha).toBeCloseTo(0.96 * tier.flashIntensity * t, 6);
               } else {
                 expect(
                   g.shapes.some(
@@ -925,16 +943,16 @@ describe('weaponMuzzleFx', () => {
               ? WEAPON_MUZZLE_EMBER_REDLINE_HEX
               : WEAPON_MUZZLE_EMBER_NORMAL_HEX;
 
-            // Strictly single convex polygon => mathematically 0 self-overlap (no double-alpha DeltaL spike)
+            // Strictly single unbacked convex 10-gon => mathematically 0 self-overlap (exact 8 tris on WebGL, 1 poly on Path2D)
             expect(gPath.shapes, `${delivery} throttled single path poly`).toHaveLength(1);
-            expect(gWebGL.shapes, `${delivery} throttled single quad = 2 tris`).toHaveLength(2);
+            expect(gWebGL.shapes, `${delivery} throttled 10-gon = 8 tris`).toHaveLength(8);
             expect(gPath.fillStyleCalls).toBe(1);
             expect(gWebGL.fillStyleCalls).toBe(1);
 
             for (const s of [...gPath.shapes, ...gWebGL.shapes]) {
               expect(s.color).toBe(expectedColor);
               expect(s.alpha).toBeCloseTo(WEAPON_MUZZLE_THROTTLED_MAX_ALPHA, 6);
-              expect(s.alpha).toBeLessThanOrEqual(0.35 + 1e-9);
+              expect(s.alpha).toBeLessThanOrEqual(0.14 + 1e-9);
               for (const surf of DARK_SURFACES) {
                 const dL = directDeltaLum(s.color, s.alpha, surf.hex);
                 expect(

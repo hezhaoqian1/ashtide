@@ -20,6 +20,7 @@ import {
   ONBOARDING_BANNER_LAW_BADGE_Y,
   ONBOARDING_BANNER_RECT,
   ONBOARDING_ROAD_GUIDE_Y,
+  ONBOARDING_ROAD_HINT_RECT,
   ONBOARDING_TOUCH_COLORS,
 } from '../src/game/onboardingTouchRenderer.ts';
 import {
@@ -30,7 +31,12 @@ import {
 } from '../src/game/touchControls.ts';
 import {
   META_SAVE_BACKUP_KEY,
+  META_SAVE_FUTURE_BACKUP_KEY,
   META_SAVE_KEY,
+  STARTER_CARD_IDS,
+  computeMetaChecksum,
+  createDefaultMetaSaveData,
+  createMetaSaveEnvelope,
   migrateAndSanitizeMetaSave,
   saveMetaSave,
   type StorageLike,
@@ -41,10 +47,11 @@ import {
   ROAD_LEFT,
   ROAD_RIGHT,
   TOP_ENGAGE_Y,
+  TURRET_X,
   WORLD_WIDTH,
 } from '../src/sim/constants.ts';
 import { getOrCreateExpansionMods } from '../src/sim/cardsExpansion.ts';
-import type { SimState } from '../src/sim/index.ts';
+import type { Asher, SimState } from '../src/sim/index.ts';
 
 function createMemoryStorage(): StorageLike {
   const map = new Map<string, string>();
@@ -60,7 +67,10 @@ function createMemoryStorage(): StorageLike {
 }
 
 // ---- Lightweight Phaser mock tracking fillRect, fillTriangle, earcut, setText & pointer listeners ----
-const { MockSceneBase } = vi.hoisted(() => {
+const { MockSceneBase, stepSimHookRef } = vi.hoisted(() => {
+  const stepSimHookRef: {
+    afterStep: ((state: SimState) => void) | null;
+  } = { afterStep: null };
   type Listener = (...args: unknown[]) => void;
 
   class Emitter {
@@ -127,6 +137,7 @@ const { MockSceneBase } = vi.hoisted(() => {
       color: number;
       alpha: number;
     }> = [];
+    public pathPoints: Array<{ x: number; y: number }> = [];
     public clearCalls = 0;
     public totalFillRectCalls = 0;
     public fillTriangleCalls = 0;
@@ -150,6 +161,7 @@ const { MockSceneBase } = vi.hoisted(() => {
       this.clearCalls += 1;
       this.fillRects.length = 0;
       this.fillTriangles.length = 0;
+      this.pathPoints.length = 0;
       this.fillTriangleCalls = 0;
       this.fillPathCalls = 0;
       this.strokePathCalls = 0;
@@ -226,10 +238,12 @@ const { MockSceneBase } = vi.hoisted(() => {
     public beginPath(): this {
       return this;
     }
-    public moveTo(): this {
+    public moveTo(x = 0, y = 0): this {
+      this.pathPoints.push({ x, y });
       return this;
     }
-    public lineTo(): this {
+    public lineTo(x = 0, y = 0): this {
+      this.pathPoints.push({ x, y });
       return this;
     }
     public closePath(): this {
@@ -445,7 +459,19 @@ const { MockSceneBase } = vi.hoisted(() => {
     };
   }
 
-  return { MockSceneBase };
+  return { MockSceneBase, stepSimHookRef };
+});
+
+vi.mock('../src/sim/index.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/sim/index.ts')>();
+  return {
+    ...actual,
+    stepSim: (...args: Parameters<typeof actual.stepSim>): ReturnType<typeof actual.stepSim> => {
+      const events = actual.stepSim(...args);
+      stepSimHookRef.afterStep?.(args[0]);
+      return events;
+    },
+  };
 });
 
 vi.mock('phaser', () => ({
@@ -489,6 +515,8 @@ import {
   AshtideScene,
   SETTLEMENT_CTA_BTN,
   SETTLEMENT_QUICK_RESTART_BTN,
+  computeOverheatReticleLabelY,
+  type OverheatReticleLabelLayoutParams,
 } from '../src/game/AshtideScene.ts';
 
 interface StubTextView {
@@ -512,6 +540,7 @@ interface StubTextView {
 }
 
 interface StubGfxView {
+  clear(): unknown;
   clearCalls: number;
   totalFillRectCalls: number;
   fillTriangleCalls: number;
@@ -526,6 +555,7 @@ interface StubGfxView {
     color: number;
     alpha: number;
   }>;
+  pathPoints: Array<{ x: number; y: number }>;
   fillPathCalls: number;
   strokePathCalls: number;
   fillRoundedRectCalls: number;
@@ -536,8 +566,11 @@ interface StubGfxView {
 
 interface SceneTestAccess {
   sim: SimState;
+  prevPhase: string;
   aimX: number;
   aimY: number;
+  hasPreUpgradeAim: boolean;
+  heldDesktopAimPointerId: number | null;
   pointerDownLeft: boolean;
   pointerDownRight: boolean;
   leftClickBuffered: boolean;
@@ -569,6 +602,7 @@ interface SceneTestAccess {
   touchArmoryPillDownPointerId: number | null;
   touchA11yPillDownPointerId: number | null;
   touchThrottleDownPointerId: number | null;
+  touchThrottleDownDir: 'down' | 'up' | 'cycle' | null;
   pendingThrottleDelta: number;
   touchSettlementDownPointerId: number | null;
   touchSettlementDownX: number;
@@ -589,6 +623,12 @@ interface SceneTestAccess {
   damageNumberTopBound: number;
   damageNumberPool: {
     readonly bounds: { readonly top: number } | null;
+    readonly nonBossFlippedBarCount: number;
+    readonly nonBossFlippedBarRects: Float64Array;
+  };
+  visualTimeMs: number;
+  renderInterp: {
+    snap(state: SimState): void;
   };
   ashlingDebutBanner: {
     onTideEntered(tide: number, isBossActive: boolean): boolean;
@@ -619,6 +659,7 @@ interface SceneTestAccess {
     isTouchPointerTracked(id: number): boolean;
     beginModalSession(nowMs?: number): void;
     getAimPointerId(): number | null;
+    getActiveAimFinger(): unknown;
   };
   onboardingFlow: {
     getStep(): string;
@@ -647,10 +688,15 @@ interface SceneTestAccess {
   onboardingStepTagLabel: StubTextView;
   onboardingPromptLabel: StubTextView;
   onboardingConfirmLabel: StubTextView;
+  onboardingRoadHintLabel?: StubTextView;
   onboardingHintLabel: StubTextView;
   a11yToastLabel: StubTextView;
+  audioKeyLabel: StubTextView;
+  shakeKeyLabel: StubTextView;
+  flashKeyLabel: StubTextView;
   sweepCalloutLabel: StubTextView;
   heatStatusLabel: StubTextView;
+  redlineBadgeLabel: StubTextView;
   armoryPillLabel: StubTextView;
   armoryNoticeLabel: StubTextView;
   armorySectionTurrets: StubTextView;
@@ -679,8 +725,18 @@ interface SceneTestAccess {
   settlementQuickRestartLabel: StubTextView;
   overlayStats: StubTextView;
   overlayHint: StubTextView;
+  worldGfx: StubGfxView;
   hudGfx: StubGfxView;
+  a11yPillsGfx: StubGfxView;
   overlayGfx: StubGfxView;
+  lastA11yPillsKey: number;
+  lastPausedBackdropMode: number;
+  lastPausedBackdropA11yPillsKey: number;
+  computeAccessibilityPillsKey(): number;
+  toggleAudioMute(): void;
+  cycleShakeAccessibility(): void;
+  cycleFlashAccessibility(): void;
+  closeArmoryResumeRun(preserve?: boolean): void;
   computeHoldFire(): boolean;
   consumeSimEvents(events: readonly unknown[]): boolean;
   enterUpgradePhase(): void;
@@ -689,10 +745,14 @@ interface SceneTestAccess {
   openTurretShowcase(turretId: string, mode: 'unlock' | 'preview'): void;
   toggleArmory(): void;
   isArmoryPillVisible(): boolean;
+  isReducedMotionActive(): boolean;
+  getEffectiveUiFlashIntensity(): number;
   getArmoryTurretSlotRect(index: number): { x: number; y: number; w: number; h: number };
   getArmoryCardSlotRect(index: number): { x: number; y: number; w: number; h: number };
   getArmoryBonusSlotRect(index: number): { x: number; y: number; w: number; h: number };
   startNewRun(seed: number, preserveSuppressedPointers?: boolean): void;
+  hideOnboardingCueLabels(): void;
+  renderOnboardingHud(g: StubGfxView, hudFastPath: boolean): void;
   isBossOnboardingBannerActive(): boolean;
   getCombatOnboardingBannerBottomY(bossBarVisible: boolean): number;
   syncDamageNumberTopBound(
@@ -709,6 +769,26 @@ interface SceneTestAccess {
   renderWorld(alpha: number): void;
   renderHud(): void;
   renderOverlays(): void;
+  drawAsher(
+    g: StubGfxView,
+    asher: Asher,
+    renderX: number,
+    renderY: number,
+    activeCount: number,
+    lodTier: 'standard' | 'elite' | 'swarm_lod',
+  ): void;
+  writeNonBossBarClearances(
+    asher: Asher | null,
+    renderX: number,
+    renderY: number,
+    out: {
+      entityTopClearancePx?: number | undefined;
+      entityBottomClearancePx?: number | undefined;
+      entityBarHalfWidthPx?: number | undefined;
+    },
+    lodTierOverride?: 'standard' | 'elite' | 'swarm_lod',
+  ): void;
+  syncDamageNumberNonBossFlippedBars(renderAlpha?: number): void;
 }
 
 interface PointerStub {
@@ -1461,7 +1541,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(s.onboardingConfirmLabel.visible).toBe(false);
     expect(s.onboardingPromptLabel.visible).toBe(true);
     expect(s.onboardingStepTagLabel.text).toBe('2/3');
-    expect(s.onboardingPromptLabel.text).toBe('点下方 -/+ 换档 · 红线区 +45%伤');
+    expect(s.onboardingPromptLabel.text).toBe('轻点档位或-/+换档 · 红线 +45%伤');
 
     // Emit throttle_change -> Step 2 completes & persists shiftedThrottle=true immediately (confirm toast active for 1100ms)
     s.consumeSimEvents([{ type: 'throttle_change', tick: 20, tier: 2, prevTier: 1 }]);
@@ -1610,20 +1690,33 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(s.overlayHint.style.wordWrap?.width).toBe(428);
 
     // Open Armory in desktop mode -> verify all 4 unlockable meta rule cards use formatArmoryCardTileSubtext (0 ellipsis!)
-    const glassExclNames: string[] = [];
-    for (const tid of CARD_BY_ID['tide-glass-bounty']?.draftPolicy.excludedTurrets ?? []) {
-      const name = TURRET_BY_ID[tid]?.name;
-      if (name && !glassExclNames.includes(name)) {
-        glassExclNames.push(name);
+    const formatExpectedExclTag = (
+      excludedTurrets?: readonly (keyof typeof TURRET_BY_ID)[],
+    ): string => {
+      if (!excludedTurrets || excludedTurrets.length === 0) {
+        return '';
       }
-    }
-    const glassExclTag = `不适${glassExclNames.join('/')}`;
+      const names: string[] = [];
+      for (const tid of excludedTurrets) {
+        const name = TURRET_BY_ID[tid]?.name;
+        if (name && !names.includes(name)) {
+          names.push(name);
+        }
+      }
+      return names.length > 0 ? `不适${names.join('/')}` : '';
+    };
+    const coldBoreExclTag = formatExpectedExclTag(
+      CARD_BY_ID['chassis-cold-bore-chamber']?.draftPolicy.excludedTurrets,
+    );
+    const glassExclTag = formatExpectedExclTag(
+      CARD_BY_ID['tide-glass-bounty']?.draftPolicy.excludedTurrets,
+    );
     expect(glassExclTag).toContain('不适断脊');
 
     s.keysByCode.get(72)?.emit('down', {}, { repeat: false });
     scene.update(100, 16.67);
     expect(s.armoryCardSlots.map((slot) => slot.subText.text)).toEqual([
-      '65灰 · 冷枪首弹增伤',
+      coldBoreExclTag ? `65灰 · ${coldBoreExclTag} · 冷枪首弹增伤` : '65灰 · 冷枪首弹增伤',
       '75灰 · 停火缓慢修墙',
       '85灰 · 不适余烬 · 击杀溅射爆炸',
       `95灰 · ${glassExclTag} · 脆皮高回报`,
@@ -1996,12 +2089,12 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
           r.w === ONBOARDING_BANNER_RECT.w,
       ),
     ).toBe(false);
-    // Spatial road_aim chevrons STILL render at ONBOARDING_ROAD_GUIDE_Y with zero earcut
+    // Spatial road_aim chevrons (2 Pass-0 dark backing + 2 fg) STILL render at ONBOARDING_ROAD_GUIDE_Y with zero earcut
     const roadAimChevrons = ds.hudGfx.fillTriangles.filter(
       (t) => t.y0 === ONBOARDING_ROAD_GUIDE_Y,
     );
-    expect(ds.hudGfx.fillTriangles.length).toBeGreaterThanOrEqual(2);
-    expect(roadAimChevrons.length).toBe(2);
+    expect(ds.hudGfx.fillTriangles.length).toBeGreaterThanOrEqual(4);
+    expect(roadAimChevrons.length).toBe(4);
     expect(ds.hudGfx.fillRoundedRectCalls).toBe(0);
     expect(ds.hudGfx.strokeRoundedRectCalls).toBe(0);
     expect(ds.hudGfx.fillCircleCalls).toBe(0);
@@ -3610,12 +3703,12 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(s.damageNumberPool.bounds?.top).toBe(140);
     s.bannerTimerMs = 0;
 
-    // 5. Deferred via debutBottom > 0 (Ashling Debut banner on non-Boss Tide 6): onboarding returns 0 -> debut floor >= 132
+    // 5. Deferred via debutBottom > 0 (Ashling Debut banner on non-Boss Tide 6): onboarding returns 0 -> debut floor >= 128 (plateBottom <= 120 after #167 R86-F7b + 8px clearance)
     s.syncDamageNumberTopBound(false, 0, false);
     expect(s.ashlingDebutBanner.onTideEntered(6, false)).toBe(true);
     expect(s.getCombatOnboardingBannerBottomY(false)).toBe(0);
     s.syncDamageNumberTopBound(false, 0, false);
-    expect(s.damageNumberTopBound).toBeGreaterThanOrEqual(132);
+    expect(s.damageNumberTopBound).toBeGreaterThanOrEqual(128);
     s.ashlingDebutBanner.dismiss();
     // Dismissing debut restores active onboarding clearance cleanly (110)
     s.syncDamageNumberTopBound(false, 0, false);
@@ -5969,7 +6062,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       expect(s.touchUpgradeDetailIndex).toBe(-1);
       expect(s.upgradeDetailTitle.visible).toBe(false);
 
-      // 2. 4-choice compact layout: Card 0 [204..348], 12px gap (348..360), Card 1 [360..504].
+      // 2. 4-choice compact layout: Card 0 [201..345], 10px gap (345..355), Card 1 [355..499].
       // Start near bottom of Card 0 (y=344) and slide 10px into the gap (y=354).
       s.sim.upgradeChoices = makeRuleChoices(4);
       s.enterUpgradePhase();
@@ -5996,16 +6089,16 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       expect(s.touchUpgradeDetailIndex).toBe(-1);
       expect(s.upgradeDetailTitle.visible).toBe(false);
 
-      // 3. Intentional long-press ON Card 0 (>= 320ms before sliding 15px off) keeps Card 0 detail open without picking
+      // 3. Intentional long-press ON Card 0 (>= 320ms before sliding 15px off into inter-card gap) keeps Card 0 detail open without picking
       fakeNow = 3000;
-      s.input.emit('pointerdown', makePointer(33, 270, 344, true, true));
+      s.input.emit('pointerdown', makePointer(33, 270, 339, true, true));
       fakeNow = 3380; // 380ms >= 320ms while still on Card 0
       s.renderOverlays();
       expect(s.touchUpgradeDetailIndex).toBe(0);
       expect(s.upgradeDetailTitle.visible).toBe(true);
 
-      s.input.emit('pointermove', makePointer(33, 270, 359, true, true));
-      s.input.emit('pointerup', makePointer(33, 270, 359, true, false));
+      s.input.emit('pointermove', makePointer(33, 270, 354, true, true));
+      s.input.emit('pointerup', makePointer(33, 270, 354, true, false));
       s.renderOverlays();
       expect(s.pendingCardIndex).toBeNull();
       expect(s.touchUpgradeDetailIndex).toBe(0);
@@ -7084,12 +7177,13 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     sC.input.emit('pointercancel', makePointer(0, 270, 500, false, false, 2));
     expect(sC.climaxVictoryOutro.isHoldingSettlement()).toBe(true);
     expect(sC.touchSettlementDownPointerId).toBe(2);
-    // Swipe > 28px clears pending tap live; dragging back inside 28px & lifting STILL must NOT skip!
+    // Swipe > 28px disarms pending tap live while keeping pointer lock until release; dragging back inside 28px & lifting STILL must NOT skip!
     sC.input.emit('pointermove', makePointer(2, 310, 500, true, true));
-    expect(sC.touchSettlementDownPointerId).toBeNull();
+    expect(sC.touchSettlementDownPointerId).toBe(2);
     expect(sC.touchSettlementDownTargetId).toBeNull();
     sC.input.emit('pointermove', makePointer(2, 270, 500, true, true));
     sC.input.emit('pointerup', makePointer(2, 270, 500, true, false));
+    expect(sC.touchSettlementDownPointerId).toBeNull();
     expect(sC.climaxVictoryOutro.isHoldingSettlement()).toBe(true);
 
     // 2. pointercancel, wasCanceled:true pointerup, pointerupoutside, window touchcancel, window pointercancel, and blur all abort cleanly!
@@ -7664,6 +7758,5757 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       sDev.events.emit('shutdown');
     } finally {
       winLoc.search = prevSearch;
+    }
+  });
+
+  it('43. [Cold-Boot Road Hint Pill] Frame-0 mobile/desktop deferred Step 1 shows onboardingRoadHintLabel with zero duplicate banner, hides immediately on banner expiry / Step 1 completion / modals / veteran / dev query modes', () => {
+    const win = (globalThis as Record<string, unknown>).window as Record<string, unknown>;
+    const winLoc = win.location as { search: string };
+    const savedMatchMedia = win.matchMedia;
+    const savedInnerWidth = win.innerWidth;
+    const savedNavigator = win.navigator;
+    const savedSearch = winLoc.search;
+
+    const pillRectsOf = (gfx: StubGfxView) =>
+      gfx.fillRects.filter(
+        (r) =>
+          r.x >= ONBOARDING_ROAD_HINT_RECT.x - 1e-6 &&
+          r.y >= ONBOARDING_ROAD_HINT_RECT.y - 1e-6 &&
+          r.x + r.w <= ONBOARDING_ROAD_HINT_RECT.x + ONBOARDING_ROAD_HINT_RECT.w + 1e-6 &&
+          r.y + r.h <= ONBOARDING_ROAD_HINT_RECT.y + ONBOARDING_ROAD_HINT_RECT.h + 1e-6,
+      );
+
+    try {
+      // 1. Frame-0 mobile coarse-pointer boot (390x844) with opening bannerTimerMs > 0
+      win.matchMedia = (query: string) => ({ matches: query === '(pointer: coarse)' });
+      win.innerWidth = 390;
+      win.navigator = { maxTouchPoints: 5 };
+      winLoc.search = '';
+
+      const mobileScene = new AshtideScene();
+      mobileScene.create();
+      const ms = mobileScene as unknown as SceneTestAccess;
+
+      expect(ms.touchTracker.isTouchModeActive()).toBe(true);
+      expect(ms.bannerTimerMs).toBeGreaterThan(0);
+      expect(ms.onboardingFlow.getStep()).toBe('aim');
+      expect(ms.onboardingRoadHintLabel).toBeDefined();
+      expect(ms.onboardingRoadHintLabel!.x).toBe(270);
+      expect(ms.onboardingRoadHintLabel!.y).toBe(510);
+      expect(ms.onboardingRoadHintLabel!.y).toBe(
+        ONBOARDING_ROAD_HINT_RECT.y + ONBOARDING_ROAD_HINT_RECT.h * 0.5,
+      );
+      expect(ms.onboardingRoadHintLabel!.depth).toBe(49);
+      expect(ms.onboardingRoadHintLabel!.fontSizePx).toBe(12);
+      expect(ms.onboardingRoadHintLabel!.style.color).toBe('#f8fafc');
+      expect(ms.onboardingRoadHintLabel!.visible).toBe(false);
+
+      ms.renderHud();
+      expect(ms.onboardingPromptLabel.visible).toBe(false);
+      expect(ms.onboardingStepTagLabel.visible).toBe(false);
+      expect(ms.onboardingConfirmLabel.visible).toBe(false);
+      expect(ms.onboardingRoadHintLabel!.visible).toBe(true);
+      expect(ms.onboardingRoadHintLabel!.text).toBe('按住拖动瞄准开火');
+      expect(measure12px(ms.onboardingRoadHintLabel!.text)).toBeLessThanOrEqual(
+        ONBOARDING_ROAD_HINT_RECT.w - 14,
+      );
+      const mobileHintRects = pillRectsOf(ms.hudGfx);
+      expect(mobileHintRects).toHaveLength(5);
+      expect(mobileHintRects[0]).toMatchObject({
+        ...ONBOARDING_ROAD_HINT_RECT,
+        color: ONBOARDING_TOUCH_COLORS.bannerFill,
+        alpha: 0.92,
+      });
+      expect(ms.hudGfx.fillPathCalls).toBe(0);
+      expect(ms.hudGfx.strokePathCalls).toBe(0);
+      expect(ms.hudGfx.fillRoundedRectCalls).toBe(0);
+      expect(ms.hudGfx.strokeRoundedRectCalls).toBe(0);
+
+      // Zero text churn on steady re-render
+      const callsAfterFrame0 = ms.onboardingRoadHintLabel!.setTextCalls;
+      ms.renderHud();
+      expect(ms.onboardingRoadHintLabel!.setTextCalls).toBe(callsAfterFrame0);
+
+      // hideOnboardingCueLabels() hides onboardingRoadHintLabel immediately
+      ms.hideOnboardingCueLabels();
+      expect(ms.onboardingRoadHintLabel!.visible).toBe(false);
+      ms.renderHud();
+      expect(ms.onboardingRoadHintLabel!.visible).toBe(true);
+
+      // Opening Armory hides onboardingRoadHintLabel immediately and keeps it hidden
+      ms.openArmory(0);
+      expect(ms.onboardingRoadHintLabel!.visible).toBe(false);
+      ms.renderHud();
+      expect(ms.onboardingRoadHintLabel!.visible).toBe(false);
+      expect(pillRectsOf(ms.hudGfx)).toHaveLength(0);
+      ms.armoryOpen = false;
+      ms.renderHud();
+      expect(ms.onboardingRoadHintLabel!.visible).toBe(true);
+
+      // Non-combat live phases (intermission / boss_intro) with bannerTimerMs > 0 + Step 1 active hide BOTH label and pill (zero empty textless box!)
+      for (const nonCombatPhase of ['intermission', 'boss_intro'] as const) {
+        ms.sim.phase = nonCombatPhase;
+        expect(ms.bannerTimerMs).toBeGreaterThan(0);
+        expect(ms.onboardingFlow.getStep()).toBe('aim');
+        ms.renderHud();
+        expect(ms.onboardingRoadHintLabel!.visible).toBe(false);
+        expect(pillRectsOf(ms.hudGfx)).toHaveLength(0);
+      }
+      ms.sim.phase = 'combat';
+      // !hudFastPath must also keep onboardingRoadHintLabel hidden (zero bare text without pill!)
+      ms.hudGfx.clear();
+      ms.renderOnboardingHud(ms.hudGfx, false);
+      expect(ms.onboardingRoadHintLabel!.visible).toBe(false);
+      expect(pillRectsOf(ms.hudGfx)).toHaveLength(0);
+      ms.renderHud();
+      expect(ms.onboardingRoadHintLabel!.visible).toBe(true);
+      expect(pillRectsOf(ms.hudGfx)).toHaveLength(5);
+
+      // When bannerTimerMs expires (deferBanner = false), road hint hides & top Step 1 banner takes over (zero duplicates!)
+      ms.bannerTimerMs = 0;
+      ms.renderHud();
+      expect(ms.onboardingRoadHintLabel!.visible).toBe(false);
+      expect(pillRectsOf(ms.hudGfx)).toHaveLength(0);
+      expect(ms.onboardingStepTagLabel.visible).toBe(true);
+      expect(ms.onboardingPromptLabel.visible).toBe(true);
+
+      // Entering Upgrade & Settlement keeps onboardingRoadHintLabel hidden
+      ms.sim.phase = 'upgrade';
+      ms.sim.upgradeChoices = [
+        { id: 'c1', name: '测试卡', category: '炮体改造', summary: '说明', kind: 'rule_card' },
+      ];
+      ms.enterUpgradePhase();
+      ms.renderHud();
+      expect(ms.onboardingRoadHintLabel!.visible).toBe(false);
+
+      ms.sim.phase = 'defeat';
+      ms.bannerTimerMs = 1000;
+      ms.renderHud();
+      expect(ms.onboardingRoadHintLabel!.visible).toBe(false);
+      ms.events.emit('shutdown');
+      expect(ms.onboardingRoadHintLabel).toBeUndefined();
+
+      // 2. Completing Step 1 (drag aim + hit) WHILE bannerTimerMs > 0 hides road hint immediately!
+      const aimScene = new AshtideScene();
+      aimScene.create();
+      const as = aimScene as unknown as SceneTestAccess;
+      expect(as.bannerTimerMs).toBeGreaterThan(0);
+      as.renderHud();
+      expect(as.onboardingRoadHintLabel!.visible).toBe(true);
+
+      as.input.emit('pointerdown', makePointer(1, 200, 480, true, true, 41));
+      as.input.emit('pointermove', makePointer(1, 290, 480, true, true, 41));
+      as.consumeSimEvents([
+        {
+          type: 'hit',
+          tick: 12,
+          targetId: 1,
+          x: 270,
+          y: 300,
+          damage: 15,
+          hpDamage: 15,
+          shieldDamage: 0,
+          armorMitigated: 0,
+          hardness: 0,
+          isCrit: false,
+          angle: -Math.PI / 2,
+        },
+      ]);
+      expect(as.onboardingFlow.getStep()).toBe('throttle_redline');
+      expect(as.bannerTimerMs).toBeGreaterThan(0);
+      as.renderHud();
+      expect(as.onboardingRoadHintLabel!.visible).toBe(false);
+      expect(pillRectsOf(as.hudGfx)).toHaveLength(0);
+      as.events.emit('shutdown');
+
+      // 3. Desktop mode boot (bannerTimerMs > 0) shows crisp desktop hint inside 170px pill
+      win.matchMedia = (query: string) => ({ matches: query === '(pointer: fine)' });
+      win.innerWidth = 1280;
+      win.navigator = { maxTouchPoints: 0 };
+
+      const desktopScene = new AshtideScene();
+      desktopScene.getMetaStore().resetForTesting({
+        onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+      });
+      desktopScene.create();
+      const ds = desktopScene as unknown as SceneTestAccess;
+      expect(ds.touchTracker.isTouchModeActive()).toBe(false);
+      expect(ds.onboardingFlow.getStep()).toBe('aim');
+      expect(ds.bannerTimerMs).toBeGreaterThan(0);
+      ds.renderHud();
+      expect(ds.onboardingPromptLabel.visible).toBe(false);
+      expect(ds.onboardingRoadHintLabel!.visible).toBe(true);
+      expect(ds.onboardingRoadHintLabel!.y).toBe(510);
+      expect(ds.onboardingRoadHintLabel!.text).toBe('移动瞄准 · 自动开火');
+      expect(measure12px(ds.onboardingRoadHintLabel!.text)).toBeLessThanOrEqual(
+        ONBOARDING_ROAD_HINT_RECT.w - 14,
+      );
+      expect(pillRectsOf(ds.hudGfx)).toHaveLength(5);
+      ds.events.emit('shutdown');
+
+      // 4. Veteran save (onboarding.completed = true) keeps road hint hidden during bannerTimerMs > 0
+      const vetScene = new AshtideScene();
+      vetScene.getMetaStore().resetForTesting({
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      vetScene.create();
+      const vs = vetScene as unknown as SceneTestAccess;
+      expect(vs.bannerTimerMs).toBeGreaterThan(0);
+      vs.renderHud();
+      expect(vs.onboardingRoadHintLabel!.visible).toBe(false);
+      expect(pillRectsOf(vs.hudGfx)).toHaveLength(0);
+      vs.events.emit('shutdown');
+
+      // 5. Dev query modes (?tide=3 and ?cards=all) keep road hint hidden even on a fresh save during bannerTimerMs > 0
+      for (const query of ['?tide=3', '?cards=all'] as const) {
+        winLoc.search = query;
+        const devScene = new AshtideScene();
+        devScene.getMetaStore().resetForTesting({
+          onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+        });
+        devScene.create();
+        const q = devScene as unknown as SceneTestAccess;
+        expect(q.bannerTimerMs).toBeGreaterThan(0);
+        q.renderHud();
+        expect(q.onboardingRoadHintLabel!.visible).toBe(false);
+        expect(pillRectsOf(q.hudGfx)).toHaveLength(0);
+        q.events.emit('shutdown');
+      }
+    } finally {
+      winLoc.search = savedSearch;
+      if (savedMatchMedia === undefined) {
+        delete win.matchMedia;
+      } else {
+        win.matchMedia = savedMatchMedia;
+      }
+      if (savedInnerWidth === undefined) {
+        delete win.innerWidth;
+      } else {
+        win.innerWidth = savedInnerWidth;
+      }
+      if (savedNavigator === undefined) {
+        delete win.navigator;
+      } else {
+        win.navigator = savedNavigator;
+      }
+    }
+  });
+
+  it('44. [Wave-12 BUG-3] Dropped touch pointerup (!isDown on pointermove) in A11y pill, Throttle [-]/[+], and Combat/Intermission branches cleans activePointerIds & touchIdentifierToPointerId', () => {
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      ash: 0,
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+    const sInternals = s as unknown as {
+      activePointerIds: Set<number>;
+      touchIdentifierToPointerId: Map<number, number>;
+    };
+
+    // 1. A11y [M] pill dropped touch pointerup (!isDown) releases activePointerIds & touchIdentifierToPointerId
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(1, 412, 933, true, true, 101, false, 1));
+    expect(sInternals.activePointerIds.has(101)).toBe(true);
+    expect(sInternals.touchIdentifierToPointerId.get(1)).toBe(101);
+    s.input.emit('pointermove', makePointer(1, 412, 933, true, false, 101, false, 1));
+    expect(s.touchA11yPillDownPointerId).toBeNull();
+    expect(sInternals.activePointerIds.has(101)).toBe(false);
+    expect(sInternals.touchIdentifierToPointerId.has(1)).toBe(false);
+
+    // 2. Bottom-bar Throttle [+] dropped touch pointerup (!isDown) releases activePointerIds & touchIdentifierToPointerId
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(2, 353, 950, true, true, 102, false, 2));
+    expect(sInternals.activePointerIds.has(102)).toBe(true);
+    expect(sInternals.touchIdentifierToPointerId.get(2)).toBe(102);
+    s.input.emit('pointermove', makePointer(2, 353, 950, true, false, 102, false, 2));
+    expect(s.touchThrottleDownPointerId).toBeNull();
+    expect(sInternals.activePointerIds.has(102)).toBe(false);
+    expect(sInternals.touchIdentifierToPointerId.has(2)).toBe(false);
+
+    // 3. Combat highway aim dropped touch pointerup (!isDown) releases activePointerIds & touchIdentifierToPointerId
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(3, 270, 480, true, true, 103, false, 3));
+    expect(sInternals.activePointerIds.has(103)).toBe(true);
+    expect(sInternals.touchIdentifierToPointerId.get(3)).toBe(103);
+    s.input.emit('pointermove', makePointer(3, 270, 480, true, false, 103, false, 3));
+    expect(s.touchTracker.isAimPointerActive()).toBe(false);
+    expect(sInternals.activePointerIds.has(103)).toBe(false);
+    expect(sInternals.touchIdentifierToPointerId.has(3)).toBe(false);
+
+    // 4. Combat UI-captured pointer (Top HUD y=20) dropped touch pointerup (!isDown) releases activePointerIds & touchIdentifierToPointerId
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(4, 270, 20, true, true, 104, false, 4));
+    expect(sInternals.activePointerIds.has(104)).toBe(true);
+    expect(sInternals.touchIdentifierToPointerId.get(4)).toBe(104);
+    s.input.emit('pointermove', makePointer(4, 270, 20, true, false, 104, false, 4));
+    expect(sInternals.activePointerIds.has(104)).toBe(false);
+    expect(sInternals.touchIdentifierToPointerId.has(4)).toBe(false);
+
+    // 5. Combat Armory pill dropped touch pointerup (!isDown) releases activePointerIds & touchIdentifierToPointerId
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makePointer(5, 55, 866, true, true, 105, false, 5));
+    expect(sInternals.activePointerIds.has(105)).toBe(true);
+    expect(sInternals.touchIdentifierToPointerId.get(5)).toBe(105);
+    s.input.emit('pointermove', makePointer(5, 55, 866, true, false, 105, false, 5));
+    expect(s.touchArmoryPillDownPointerId).toBeNull();
+    expect(sInternals.activePointerIds.has(105)).toBe(false);
+    expect(sInternals.touchIdentifierToPointerId.has(5)).toBe(false);
+
+    s.events.emit('shutdown');
+  });
+
+  it('45. [Wave-13 BUG-5.1] Upgrade Overlay & Climax Victory Outro >28px swipe-cancel keeps DownPointerId locked while held so a concurrent 2nd finger cannot pick a card or skip Climax Outro', () => {
+    // --- Part A: Upgrade Overlay ---
+    const sceneUpg = new AshtideScene();
+    sceneUpg.getMetaStore().resetForTesting({
+      ash: 0,
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    sceneUpg.create();
+    const sU = sceneUpg as unknown as SceneTestAccess;
+
+    // Activate touch mode & enter Upgrade phase
+    sU.input.emit('pointerdown', makePointer(1, 270, 480, true, true));
+    sU.input.emit('pointerup', makePointer(1, 270, 480, true, false));
+    sU.sim.phase = 'upgrade';
+    sU.sim.activeDraftKind = 'rule_card';
+    sU.sim.upgradeChoices = [
+      { id: 'chassis-kill-vent', name: '杀烬急冷', category: '炮体改造', summary: '击杀排热', kind: 'rule_card' },
+      { id: 'ballistics-ricochet-edge', name: '跳弹刃', category: '弹道附加', summary: '护栏跳弹', kind: 'rule_card' },
+      { id: 'survival-redline-adrenaline', name: '红线肾上腺', category: '生存', summary: '红线增伤', kind: 'rule_card' },
+    ];
+    sU.enterUpgradePhase();
+    advanceMs(sceneUpg, 520, 50);
+
+    // Finger #1 presses Card 0 (y=216..380) and drags >28px while STILL DOWN (isDown=true)
+    nowClockMs += 40;
+    sU.input.emit('pointerdown', makePointer(11, 270, 280, true, true, 11));
+    expect(sU.touchUpgradeDownPointerId).toBe(11);
+    expect(sU.touchUpgradePressedCardIdx).toBe(0);
+    sU.input.emit('pointermove', makePointer(11, 330, 280, true, true, 11)); // +60px > 28px while held!
+    expect(sU.touchUpgradeDownPointerId).toBe(11); // MUST stay locked while Finger #1 is held!
+    expect(sU.touchUpgradePressedCardIdx).toBe(-1);
+
+    // Concurrent Finger #2 taps & releases Card 1 (y=398..562) while Finger #1 is still held -> MUST NOT pick Card 1!
+    sU.input.emit('pointerdown', makePointer(12, 270, 460, true, true, 12));
+    sU.input.emit('pointerup', makePointer(12, 270, 460, true, false, 12));
+    expect(sU.pendingCardIndex).toBeNull();
+    expect(sU.touchUpgradeDownPointerId).toBe(11);
+
+    // Finger #1 drifts back onto Card 0 and lifts -> MUST NOT pick Card 0 or pop detail, and releases lock cleanly!
+    sU.input.emit('pointermove', makePointer(11, 270, 280, true, true, 11));
+    expect(sU.touchUpgradePressedCardIdx).toBe(-1);
+    sU.input.emit('pointerup', makePointer(11, 270, 280, true, false, 11));
+    expect(sU.pendingCardIndex).toBeNull();
+    expect(sU.touchUpgradeDetailIndex).toBe(-1);
+    expect(sU.touchUpgradeDownPointerId).toBeNull();
+
+    // Dropped pointerup (!isDown) after >28px drag ALSO releases lock so Finger #3 can pick Card 1 cleanly!
+    nowClockMs += 40;
+    sU.input.emit('pointerdown', makePointer(13, 270, 280, true, true, 13));
+    sU.input.emit('pointermove', makePointer(13, 330, 280, true, true, 13));
+    expect(sU.touchUpgradeDownPointerId).toBe(13);
+    sU.input.emit('pointermove', makePointer(13, 330, 280, true, false, 13)); // dropped pointerup
+    expect(sU.touchUpgradeDownPointerId).toBeNull();
+    nowClockMs += 40;
+    sU.input.emit('pointerdown', makePointer(14, 270, 460, true, true, 14));
+    sU.input.emit('pointerup', makePointer(14, 270, 460, true, false, 14));
+    expect(sU.pendingCardIndex).toBe(1);
+    sU.events.emit('shutdown');
+
+    // --- Part B: Climax Victory Outro ---
+    const sceneClimax = new AshtideScene();
+    sceneClimax.getMetaStore().resetForTesting({
+      ash: 0,
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    sceneClimax.create();
+    const sC = sceneClimax as unknown as SceneTestAccess;
+
+    sC.input.emit('pointerdown', makePointer(1, 270, 480, true, true));
+    sC.input.emit('pointerup', makePointer(1, 270, 480, true, false));
+    sC.sim.phase = 'victory';
+    sC.consumeSimEvents([
+      {
+        type: 'kill',
+        tick: 9000,
+        targetId: 999,
+        kind: 'tidebringer-ashencrown',
+        x: 270,
+        y: 260,
+        radius: 42,
+        isBoss: true,
+        overkillDamage: 25,
+        angle: -Math.PI * 0.5,
+        isCrit: true,
+      },
+      { type: 'run_end', tick: 9000, outcome: 'victory', finalTide: 20, kills: 420, score: 18000 },
+    ]);
+    advanceMs(sceneClimax, 700, 50);
+    expect(sC.climaxVictoryOutro.isHoldingSettlement()).toBe(true);
+    expect(sC.endCooldownMs).toBeLessThanOrEqual(0);
+
+    // Finger #1 presses during Climax Outro and slides >28px while STILL DOWN (isDown=true)
+    nowClockMs += 40;
+    sC.input.emit('pointerdown', makePointer(21, 270, 500, true, true, 21));
+    expect(sC.touchSettlementDownPointerId).toBe(21);
+    expect(sC.touchSettlementDownTargetId).toBe('climax_skip');
+    sC.input.emit('pointermove', makePointer(21, 330, 500, true, true, 21)); // +60px > 28px while held!
+    expect(sC.touchSettlementDownPointerId).toBe(21); // MUST stay locked while Finger #1 is held!
+    expect(sC.touchSettlementDownTargetId).toBeNull();
+
+    // Concurrent Finger #2 taps & releases while Finger #1 is still held -> MUST NOT skip Climax Outro!
+    sC.input.emit('pointerdown', makePointer(22, 200, 500, true, true, 22));
+    sC.input.emit('pointerup', makePointer(22, 200, 500, true, false, 22));
+    expect(sC.climaxVictoryOutro.isHoldingSettlement()).toBe(true);
+    expect(sC.touchSettlementDownPointerId).toBe(21);
+
+    // Finger #1 drifts back within 28px and lifts -> MUST NOT skip, and releases lock cleanly!
+    sC.input.emit('pointermove', makePointer(21, 270, 500, true, true, 21));
+    sC.input.emit('pointerup', makePointer(21, 270, 500, true, false, 21));
+    expect(sC.climaxVictoryOutro.isHoldingSettlement()).toBe(true);
+    expect(sC.touchSettlementDownPointerId).toBeNull();
+
+    // Dropped pointerup (!isDown) after >28px drag ALSO releases lock so Finger #4 can skip cleanly!
+    nowClockMs += 40;
+    sC.input.emit('pointerdown', makePointer(23, 270, 500, true, true, 23));
+    sC.input.emit('pointermove', makePointer(23, 330, 500, true, true, 23));
+    expect(sC.touchSettlementDownPointerId).toBe(23);
+    sC.input.emit('pointermove', makePointer(23, 330, 500, true, false, 23)); // dropped pointerup
+    expect(sC.touchSettlementDownPointerId).toBeNull();
+    nowClockMs += 40;
+    sC.input.emit('pointerdown', makePointer(24, 270, 500, true, true, 24));
+    sC.input.emit('pointerup', makePointer(24, 270, 500, true, false, 24));
+    expect(sC.climaxVictoryOutro.isHoldingSettlement()).toBe(false);
+    sC.events.emit('shutdown');
+  });
+
+  it('46. [Wave-15C BUG-C1 Test A] TouchEvent.touches (length === 1) recovers from dropped pointerup with incrementing pointerId across Upgrade, Armory/Showcase, Settlement/Climax Outro, and bottom-bar Throttle/[M]', () => {
+    type TouchEventPointerStub = Omit<PointerStub, 'event'> & {
+      event?: {
+        readonly pointerId?: number;
+        readonly pointerType?: string;
+        readonly touches?: ReadonlyArray<{ readonly identifier?: number }>;
+      };
+    };
+    const makeTouchEventPointer = (
+      id: number,
+      x: number,
+      y: number,
+      isDown: boolean,
+      touchIdentifier: number,
+      touches: ReadonlyArray<{ readonly identifier?: number }>,
+    ): TouchEventPointerStub => ({
+      ...makePointer(id, x, y, true, isDown, id, false, touchIdentifier),
+      event: {
+        pointerId: id,
+        pointerType: 'touch',
+        touches,
+      },
+    });
+
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      ash: 200,
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+    advanceMs(scene, 1600, 50);
+
+    // 1) Upgrade phase: Finger #1 (pointerId=1, identifier=101) presses Card 0 & drops pointerup;
+    //    Finger #2 (pointerId=2, touches=[{ identifier: 102 }]) cleanly purges 1 and picks Card 1 on pointerup!
+    s.sim.phase = 'upgrade';
+    s.sim.activeDraftKind = 'rule_card';
+    s.sim.upgradeChoices = [
+      { id: 'chassis-kill-vent', name: '杀烬急冷', category: '炮体改造', summary: '击杀排热', kind: 'rule_card' },
+      { id: 'ballistics-ricochet-edge', name: '跳弹刃', category: '弹道附加', summary: '护栏跳弹', kind: 'rule_card' },
+      { id: 'survival-redline-adrenaline', name: '红线肾上腺', category: '生存', summary: '红线增伤', kind: 'rule_card' },
+    ];
+    s.enterUpgradePhase();
+    advanceMs(scene, 520, 50);
+
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makeTouchEventPointer(1, 270, 280, true, 101, [{ identifier: 101 }]));
+    expect(s.touchUpgradeDownPointerId).toBe(1);
+    expect(s.touchUpgradePressedCardIdx).toBe(0);
+    expect(s.activePointerIds.has(1)).toBe(true);
+    expect(s.touchIdentifierToPointerId.get(101)).toBe(1);
+
+    // Dropped pointerup on Finger #1 -> Finger #2 taps Card 1 with touches.length === 1
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makeTouchEventPointer(2, 270, 460, true, 102, [{ identifier: 102 }]));
+    expect(s.touchUpgradeDownPointerId).toBe(2);
+    expect(s.touchUpgradePressedCardIdx).toBe(1);
+    expect(s.activePointerIds.has(1)).toBe(false);
+    expect(s.touchIdentifierToPointerId.has(101)).toBe(false);
+    expect(s.touchTracker.isUiPointerCaptured(1)).toBe(false);
+
+    s.input.emit('pointerup', makeTouchEventPointer(2, 270, 460, false, 102, []));
+    expect(s.pendingCardIndex).toBe(1);
+    expect(s.touchUpgradeDownPointerId).toBeNull();
+    expect(s.touchTracker.hasActiveTouchPointer()).toBe(false);
+    expect(s.activePointerIds.size).toBe(0);
+
+    // Mouse fallback works cleanly once Finger #2 releases (no leaked hasPendingTouchTap)
+    s.sim.phase = 'combat';
+    s.pendingCardIndex = null;
+    nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 50;
+    s.input.emit('pointermove', makePointer(0, 270, 420, false, false, 900));
+    expect(s.touchTracker.isTouchModeActive()).toBe(false);
+
+    // 2) Armory tile, Showcase lane aim, & Armory [H] pill recovery
+    // 2a) Armory [H] pill dropped pointerup on pointerId=1 -> pointerId=2 opens Armory cleanly
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makeTouchEventPointer(1, 55, 866, true, 101, [{ identifier: 101 }]));
+    expect(s.touchArmoryPillDownPointerId).toBe(1);
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makeTouchEventPointer(2, 55, 866, true, 102, [{ identifier: 102 }]));
+    expect(s.touchArmoryPillDownPointerId).toBe(2);
+    s.input.emit('pointerup', makeTouchEventPointer(2, 55, 866, false, 102, []));
+    expect(s.armoryOpen).toBe(true);
+    expect(s.touchArmoryPillDownPointerId).toBeNull();
+    s.armoryInputLockMs = 0;
+
+    // 2b) Armory bonus:0 tile dropped pointerup on pointerId=1 -> pointerId=2 buys upgrade cleanly
+    const ashBeforeArmory = scene.getMetaStore().getState().ash;
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makeTouchEventPointer(1, 147, 634, true, 101, [{ identifier: 101 }]));
+    expect(s.touchArmoryDownPointerId).toBe(1);
+    expect(s.touchArmoryDownTargetId).toBe('bonus:0');
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makeTouchEventPointer(2, 147, 634, true, 102, [{ identifier: 102 }]));
+    expect(s.touchArmoryDownPointerId).toBe(2);
+    expect(s.touchArmoryPressedTargetId).toBe('bonus:0');
+    s.input.emit('pointerup', makeTouchEventPointer(2, 147, 634, false, 102, []));
+    expect(scene.getMetaStore().getState().ash).toBeLessThan(ashBeforeArmory);
+    expect(s.touchArmoryDownPointerId).toBeNull();
+
+    // 2c) Showcase lane aim dropped pointerup on pointerId=1 -> pointerId=2 taps Close button cleanly
+    s.openTurretShowcase('ridgebreaker', 'preview');
+    s.armoryInputLockMs = 0;
+    expect(scene.getTurretShowcaseState().open).toBe(true);
+    const laneX = SHOWCASE_LANE_RECT.x + SHOWCASE_LANE_RECT.w * 0.5;
+    const laneY = SHOWCASE_LANE_RECT.y + SHOWCASE_LANE_RECT.h * 0.5;
+    const closeX = SHOWCASE_CLOSE_BTN.x + SHOWCASE_CLOSE_BTN.w * 0.5;
+    const closeY = SHOWCASE_CLOSE_BTN.y + SHOWCASE_CLOSE_BTN.h * 0.5;
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makeTouchEventPointer(1, laneX, laneY, true, 101, [{ identifier: 101 }]));
+    expect(s.touchShowcaseAimPointerId).toBe(1);
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makeTouchEventPointer(2, closeX, closeY, true, 102, [{ identifier: 102 }]));
+    expect(s.touchShowcaseAimPointerId).toBeNull();
+    expect(s.touchArmoryDownPointerId).toBe(2);
+    s.input.emit('pointerup', makeTouchEventPointer(2, closeX, closeY, false, 102, []));
+    expect(scene.getTurretShowcaseState().open).toBe(false);
+    expect(s.touchArmoryDownPointerId).toBeNull();
+    (s as unknown as { closeArmoryResumeRun: (fromPointer?: boolean) => void }).closeArmoryResumeRun(false);
+    expect(s.armoryOpen).toBe(false);
+
+    // 3) Bottom-bar Throttle [-]/[+] & [M] accessibility pill recovery
+    // 3a) Throttle [+] dropped pointerup on pointerId=1 -> pointerId=2 shifts throttle cleanly
+    s.pendingThrottleDelta = 0;
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makeTouchEventPointer(1, 353, 950, true, 101, [{ identifier: 101 }]));
+    expect(s.touchThrottleDownPointerId).toBe(1);
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makeTouchEventPointer(2, 353, 950, true, 102, [{ identifier: 102 }]));
+    expect(s.touchThrottleDownPointerId).toBe(2);
+    s.input.emit('pointerup', makeTouchEventPointer(2, 353, 950, false, 102, []));
+    expect(s.pendingThrottleDelta).toBe(1);
+    expect(s.touchThrottleDownPointerId).toBeNull();
+
+    // 3b) [M] accessibility pill dropped pointerup on pointerId=1 -> pointerId=2 toggles mute cleanly
+    const mutedBefore = s.audioMuted;
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makeTouchEventPointer(1, 412, 933, true, 101, [{ identifier: 101 }]));
+    expect(s.touchA11yPillDownPointerId).toBe(1);
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makeTouchEventPointer(2, 412, 933, true, 102, [{ identifier: 102 }]));
+    expect(s.touchA11yPillDownPointerId).toBe(2);
+    s.input.emit('pointerup', makeTouchEventPointer(2, 412, 933, false, 102, []));
+    expect(s.audioMuted).toBe(!mutedBefore);
+    expect(s.touchA11yPillDownPointerId).toBeNull();
+
+    // 4) Settlement CTA & Climax Victory Outro recovery
+    // 4a) Normal Settlement CTA dropped pointerup on pointerId=1 -> pointerId=2 opens Armory cleanly
+    s.sim.phase = 'defeat';
+    s.consumeSimEvents([{ type: 'run_end', tick: 300, outcome: 'defeat', finalTide: 4, kills: 100, score: 1200 }]);
+    advanceMs(scene, 360, 60);
+    const ctaX = SETTLEMENT_CTA_BTN.x + SETTLEMENT_CTA_BTN.w * 0.5;
+    const ctaY = SETTLEMENT_CTA_BTN.y + SETTLEMENT_CTA_BTN.h * 0.5;
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makeTouchEventPointer(1, ctaX, ctaY, true, 101, [{ identifier: 101 }]));
+    expect(s.touchSettlementDownPointerId).toBe(1);
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makeTouchEventPointer(2, ctaX, ctaY, true, 102, [{ identifier: 102 }]));
+    expect(s.touchSettlementDownPointerId).toBe(2);
+    s.input.emit('pointerup', makeTouchEventPointer(2, ctaX, ctaY, false, 102, []));
+    expect(s.armoryOpen).toBe(true);
+    expect(s.touchSettlementDownPointerId).toBeNull();
+    s.events.emit('shutdown');
+
+    // 4b) Climax Victory Outro dropped pointerup on pointerId=1 -> pointerId=2 skips Climax Outro cleanly
+    const sceneClimax = new AshtideScene();
+    sceneClimax.getMetaStore().resetForTesting({
+      ash: 0,
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    sceneClimax.create();
+    const sC = sceneClimax as unknown as SceneTestAccess;
+    sC.sim.phase = 'victory';
+    sC.consumeSimEvents([
+      {
+        type: 'kill',
+        tick: 9000,
+        targetId: 999,
+        kind: 'tidebringer-ashencrown',
+        x: 270,
+        y: 260,
+        radius: 42,
+        isBoss: true,
+        overkillDamage: 25,
+        angle: -Math.PI * 0.5,
+        isCrit: true,
+      },
+      { type: 'run_end', tick: 9000, outcome: 'victory', finalTide: 20, kills: 420, score: 18000 },
+    ]);
+    advanceMs(sceneClimax, 700, 50);
+    expect(sC.climaxVictoryOutro.isHoldingSettlement()).toBe(true);
+    nowClockMs += 40;
+    sC.input.emit('pointerdown', makeTouchEventPointer(1, 270, 500, true, 101, [{ identifier: 101 }]));
+    expect(sC.touchSettlementDownPointerId).toBe(1);
+    expect(sC.touchSettlementDownTargetId).toBe('climax_skip');
+    nowClockMs += 40;
+    sC.input.emit('pointerdown', makeTouchEventPointer(2, 270, 500, true, 102, [{ identifier: 102 }]));
+    expect(sC.touchSettlementDownPointerId).toBe(2);
+    sC.input.emit('pointerup', makeTouchEventPointer(2, 270, 500, false, 102, []));
+    expect(sC.climaxVictoryOutro.isHoldingSettlement()).toBe(false);
+    expect(sC.touchSettlementDownPointerId).toBeNull();
+    sC.events.emit('shutdown');
+  });
+
+  it('47. [Wave-15C BUG-C1 Test B] Phaser PointerEvent input.manager.pointers path (no .touches) purges orphaned non-down pointerId and recovers cleanly', () => {
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      ash: 200,
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+    const inputWithManager = s.input as unknown as {
+      manager?: {
+        pointers: Array<{
+          readonly id: number;
+          readonly isDown: boolean;
+          readonly wasTouch: boolean;
+          readonly pointerType: string;
+          readonly event?: { readonly pointerId?: number; readonly pointerType?: string };
+        }>;
+      };
+    };
+    advanceMs(scene, 1600, 50);
+
+    // 1) Upgrade phase via PointerEvent (no touches property) + manager.pointers
+    s.sim.phase = 'upgrade';
+    s.sim.activeDraftKind = 'rule_card';
+    s.sim.upgradeChoices = [
+      { id: 'chassis-kill-vent', name: '杀烬急冷', category: '炮体改造', summary: '击杀排热', kind: 'rule_card' },
+      { id: 'ballistics-ricochet-edge', name: '跳弹刃', category: '弹道附加', summary: '护栏跳弹', kind: 'rule_card' },
+      { id: 'survival-redline-adrenaline', name: '红线肾上腺', category: '生存', summary: '红线增伤', kind: 'rule_card' },
+    ];
+    s.enterUpgradePhase();
+    advanceMs(scene, 520, 50);
+
+    nowClockMs += 40;
+    inputWithManager.manager = {
+      pointers: [{ id: 1, isDown: true, wasTouch: true, pointerType: 'touch' }],
+    };
+    s.input.emit('pointerdown', makePointer(1, 270, 280, true, true, 1));
+    expect(s.touchUpgradeDownPointerId).toBe(1);
+    expect(s.touchUpgradePressedCardIdx).toBe(0);
+
+    // Dropped pointerup on pointerId=1; manager.pointers now reports only pointerId=2 as isDown:true
+    nowClockMs += 40;
+    inputWithManager.manager = {
+      pointers: [
+        { id: 1, isDown: false, wasTouch: true, pointerType: 'touch' },
+        { id: 2, isDown: true, wasTouch: true, pointerType: 'touch' },
+      ],
+    };
+    s.input.emit('pointerdown', makePointer(2, 270, 460, true, true, 2));
+    expect(s.touchUpgradeDownPointerId).toBe(2);
+    expect(s.touchUpgradePressedCardIdx).toBe(1);
+    expect(s.activePointerIds.has(1)).toBe(false);
+    expect(s.touchTracker.isUiPointerCaptured(1)).toBe(false);
+    inputWithManager.manager = { pointers: [] };
+    s.input.emit('pointerup', makePointer(2, 270, 460, true, false, 2));
+    expect(s.pendingCardIndex).toBe(1);
+    expect(s.touchUpgradeDownPointerId).toBeNull();
+    expect(s.touchTracker.hasActiveTouchPointer()).toBe(false);
+
+    // 2) Armory & Showcase via PointerEvent + manager.pointers
+    s.sim.phase = 'combat';
+    s.pendingCardIndex = null;
+    s.openArmory(0);
+    s.openTurretShowcase('ridgebreaker', 'preview');
+    s.armoryInputLockMs = 0;
+    const laneX = SHOWCASE_LANE_RECT.x + SHOWCASE_LANE_RECT.w * 0.5;
+    const laneY = SHOWCASE_LANE_RECT.y + SHOWCASE_LANE_RECT.h * 0.5;
+    const closeX = SHOWCASE_CLOSE_BTN.x + SHOWCASE_CLOSE_BTN.w * 0.5;
+    const closeY = SHOWCASE_CLOSE_BTN.y + SHOWCASE_CLOSE_BTN.h * 0.5;
+
+    nowClockMs += 40;
+    inputWithManager.manager = {
+      pointers: [{ id: 11, isDown: true, wasTouch: true, pointerType: 'touch' }],
+    };
+    s.input.emit('pointerdown', makePointer(11, laneX, laneY, true, true, 11));
+    expect(s.touchShowcaseAimPointerId).toBe(11);
+
+    nowClockMs += 40;
+    inputWithManager.manager = {
+      pointers: [{ id: 12, isDown: true, wasTouch: true, pointerType: 'touch' }],
+    };
+    s.input.emit('pointerdown', makePointer(12, closeX, closeY, true, true, 12));
+    expect(s.touchShowcaseAimPointerId).toBeNull();
+    expect(s.touchArmoryDownPointerId).toBe(12);
+    s.input.emit('pointerup', makePointer(12, closeX, closeY, true, false, 12));
+    expect(scene.getTurretShowcaseState().open).toBe(false);
+
+    // 3) Settlement CTA via PointerEvent + manager.pointers (including Phaser slot recycling where slot id=1 now carries event.pointerId=22)
+    (s as unknown as { closeArmoryResumeRun: (fromPointer?: boolean) => void }).closeArmoryResumeRun(false);
+    s.sim.phase = 'defeat';
+    s.consumeSimEvents([{ type: 'run_end', tick: 300, outcome: 'defeat', finalTide: 4, kills: 100, score: 1200 }]);
+    advanceMs(scene, 360, 60);
+    const ctaX = SETTLEMENT_CTA_BTN.x + SETTLEMENT_CTA_BTN.w * 0.5;
+    const ctaY = SETTLEMENT_CTA_BTN.y + SETTLEMENT_CTA_BTN.h * 0.5;
+
+    nowClockMs += 40;
+    inputWithManager.manager = {
+      pointers: [
+        {
+          id: 1,
+          isDown: true,
+          wasTouch: true,
+          pointerType: 'touch',
+          event: { pointerId: 21, pointerType: 'touch' },
+        },
+      ],
+    };
+    s.input.emit('pointerdown', makePointer(1, ctaX, ctaY, true, true, 21));
+    expect(s.touchSettlementDownPointerId).toBe(21);
+
+    nowClockMs += 40;
+    inputWithManager.manager = {
+      pointers: [
+        {
+          id: 1,
+          isDown: true,
+          wasTouch: true,
+          pointerType: 'touch',
+          event: { pointerId: 22, pointerType: 'touch' },
+        },
+      ],
+    };
+    s.input.emit('pointerdown', makePointer(1, ctaX, ctaY, true, true, 22));
+    expect(s.touchSettlementDownPointerId).toBe(22);
+    s.input.emit('pointerup', makePointer(1, ctaX, ctaY, true, false, 22));
+    expect(s.armoryOpen).toBe(true);
+    expect(s.touchSettlementDownPointerId).toBeNull();
+
+    // Mouse exit after quiet interval confirms zero leaked touch pointers
+    nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 50;
+    s.input.emit('pointermove', makePointer(0, 270, 420, false, false, 901));
+    expect(s.touchTracker.isTouchModeActive()).toBe(false);
+    s.events.emit('shutdown');
+  });
+
+  it('48. [Wave-15C BUG-C1 Test C] True concurrent 2-finger guard MUST STILL HOLD under TouchEvent (touches.length === 2), PointerEvent (both isDown === true), and legacy unit-test mocks (no touches / no manager.pointers)', () => {
+    type TouchEventPointerStub = Omit<PointerStub, 'event'> & {
+      event?: {
+        readonly pointerId?: number;
+        readonly pointerType?: string;
+        readonly touches?: ReadonlyArray<{ readonly identifier?: number }>;
+      };
+    };
+    const makeTouchEventPointer = (
+      id: number,
+      x: number,
+      y: number,
+      isDown: boolean,
+      touchIdentifier: number,
+      touches: ReadonlyArray<{ readonly identifier?: number }>,
+    ): TouchEventPointerStub => ({
+      ...makePointer(id, x, y, true, isDown, id, false, touchIdentifier),
+      event: {
+        pointerId: id,
+        pointerType: 'touch',
+        touches,
+      },
+    });
+
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      ash: 200,
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+    const inputWithManager = s.input as unknown as {
+      manager?: {
+        pointers: Array<{
+          readonly id: number;
+          readonly isDown: boolean;
+          readonly wasTouch: boolean;
+          readonly pointerType: string;
+          readonly event?: { readonly pointerId?: number; readonly pointerType?: string };
+        }>;
+      };
+    };
+    advanceMs(scene, 1600, 50);
+
+    // --- 1) TouchEvent with touches.length === 2: Finger #2 MUST STILL BE BLOCKED! ---
+    s.sim.phase = 'upgrade';
+    s.sim.activeDraftKind = 'rule_card';
+    s.sim.upgradeChoices = [
+      { id: 'chassis-kill-vent', name: '杀烬急冷', category: '炮体改造', summary: '击杀排热', kind: 'rule_card' },
+      { id: 'ballistics-ricochet-edge', name: '跳弹刃', category: '弹道附加', summary: '护栏跳弹', kind: 'rule_card' },
+      { id: 'survival-redline-adrenaline', name: '红线肾上腺', category: '生存', summary: '红线增伤', kind: 'rule_card' },
+    ];
+    s.enterUpgradePhase();
+    advanceMs(scene, 520, 50);
+
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makeTouchEventPointer(1, 270, 280, true, 101, [{ identifier: 101 }]));
+    expect(s.touchUpgradeDownPointerId).toBe(1);
+    s.input.emit(
+      'pointerdown',
+      makeTouchEventPointer(2, 270, 460, true, 102, [{ identifier: 101 }, { identifier: 102 }]),
+    );
+    s.input.emit('pointerup', makeTouchEventPointer(2, 270, 460, false, 102, [{ identifier: 101 }]));
+    expect(s.pendingCardIndex).toBeNull();
+    expect(s.touchUpgradeDownPointerId).toBe(1);
+    s.input.emit('pointercancel', makeTouchEventPointer(1, 270, 280, false, 101, []));
+    expect(s.touchUpgradeDownPointerId).toBeNull();
+
+    // Armory target under touches.length === 2 -> Finger #2 MUST STILL BE BLOCKED!
+    s.sim.phase = 'combat';
+    s.openArmory(0);
+    const ashBefore = scene.getMetaStore().getState().ash;
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makeTouchEventPointer(1, 147, 634, true, 101, [{ identifier: 101 }]));
+    expect(s.touchArmoryDownPointerId).toBe(1);
+    s.input.emit(
+      'pointerdown',
+      makeTouchEventPointer(2, 147, 634, true, 102, [{ identifier: 101 }, { identifier: 102 }]),
+    );
+    s.input.emit('pointerup', makeTouchEventPointer(2, 147, 634, false, 102, [{ identifier: 101 }]));
+    expect(scene.getMetaStore().getState().ash).toBe(ashBefore);
+    expect(s.touchArmoryDownPointerId).toBe(1);
+    s.input.emit('pointercancel', makeTouchEventPointer(1, 147, 634, false, 101, []));
+    (s as unknown as { closeArmoryResumeRun: (fromPointer?: boolean) => void }).closeArmoryResumeRun(false);
+
+    // Settlement CTA under touches.length === 2 -> Finger #2 MUST STILL BE BLOCKED!
+    s.sim.phase = 'defeat';
+    s.consumeSimEvents([{ type: 'run_end', tick: 300, outcome: 'defeat', finalTide: 4, kills: 100, score: 1200 }]);
+    advanceMs(scene, 360, 60);
+    const ctaX = SETTLEMENT_CTA_BTN.x + SETTLEMENT_CTA_BTN.w * 0.5;
+    const ctaY = SETTLEMENT_CTA_BTN.y + SETTLEMENT_CTA_BTN.h * 0.5;
+    nowClockMs += 40;
+    s.input.emit('pointerdown', makeTouchEventPointer(1, ctaX, ctaY, true, 101, [{ identifier: 101 }]));
+    expect(s.touchSettlementDownPointerId).toBe(1);
+    s.input.emit(
+      'pointerdown',
+      makeTouchEventPointer(2, ctaX, ctaY, true, 102, [{ identifier: 101 }, { identifier: 102 }]),
+    );
+    s.input.emit('pointerup', makeTouchEventPointer(2, ctaX, ctaY, false, 102, [{ identifier: 101 }]));
+    expect(s.armoryOpen).toBe(false);
+    expect(s.touchSettlementDownPointerId).toBe(1);
+    s.input.emit('pointercancel', makeTouchEventPointer(1, ctaX, ctaY, false, 101, []));
+
+    // --- 2) PointerEvent with input.manager.pointers having BOTH 1 & 2 isDown === true -> Finger #2 BLOCKED! ---
+    s.sim.phase = 'upgrade';
+    s.enterUpgradePhase();
+    advanceMs(scene, 520, 50);
+    nowClockMs += 40;
+    inputWithManager.manager = {
+      pointers: [{ id: 1, isDown: true, wasTouch: true, pointerType: 'touch' }],
+    };
+    s.input.emit('pointerdown', makePointer(1, 270, 280, true, true, 1));
+    expect(s.touchUpgradeDownPointerId).toBe(1);
+    inputWithManager.manager = {
+      pointers: [
+        { id: 1, isDown: true, wasTouch: true, pointerType: 'touch' },
+        { id: 2, isDown: true, wasTouch: true, pointerType: 'touch' },
+      ],
+    };
+    s.input.emit('pointerdown', makePointer(2, 270, 460, true, true, 2));
+    s.input.emit('pointerup', makePointer(2, 270, 460, true, false, 2));
+    expect(s.pendingCardIndex).toBeNull();
+    expect(s.touchUpgradeDownPointerId).toBe(1);
+    s.input.emit('pointercancel', makePointer(1, 270, 280, true, false, 1));
+
+    // --- 3) Legacy mock (no event.touches AND manager.pointers absent/empty/all-up) -> NEVER purge Finger #1! ---
+    for (const mockMgr of [
+      undefined,
+      { pointers: [] },
+      { pointers: [{ id: 1, isDown: false, wasTouch: true, pointerType: 'touch' }] },
+    ]) {
+      inputWithManager.manager = mockMgr;
+      nowClockMs += 40;
+      s.input.emit('pointerdown', makePointer(1, 270, 280, true, true, 1));
+      expect(s.touchUpgradeDownPointerId).toBe(1);
+      s.input.emit('pointerdown', makePointer(2, 270, 460, true, true, 2));
+      s.input.emit('pointerup', makePointer(2, 270, 460, true, false, 2));
+      expect(s.pendingCardIndex).toBeNull();
+      expect(s.touchUpgradeDownPointerId).toBe(1);
+      s.input.emit('pointercancel', makePointer(1, 270, 280, true, false, 1));
+    }
+
+    s.events.emit('shutdown');
+  });
+
+  it('49. [Wave-15C R1 P1-1 / P1-2 / P2-3] Hybrid mouse+touch preserves live RMB/LMB, Case 1b multi-touch handoff syncs aimX/aimY & clears pointerDownLeft/coolPad, and Case 2 mouse-only manager.pointers never purges live touch', () => {
+    type TouchEventPointerStub = Omit<PointerStub, 'event'> & {
+      event?: {
+        readonly pointerId?: number;
+        readonly pointerType?: string;
+        readonly touches?: ReadonlyArray<{ readonly identifier?: number }>;
+      };
+    };
+    const makeTouchEv = (
+      id: number,
+      x: number,
+      y: number,
+      isDown: boolean,
+      touchIdentifier: number,
+      touches: ReadonlyArray<{ readonly identifier?: number }>,
+    ): TouchEventPointerStub => ({
+      ...makePointer(id, x, y, true, isDown, id, false, touchIdentifier),
+      event: { pointerId: id, pointerType: 'touch', touches },
+    });
+
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      ash: 0,
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess & {
+      pointerDownLeft: boolean;
+      pointerDownRight: boolean;
+      activePointerIds: Set<number>;
+      suppressLeftFireUntilRelease: boolean;
+      aimX: number;
+      aimY: number;
+    };
+
+    // --- 1) P1-1a: Hybrid RMB held + touch tap (touches.length === 1) -> releasing RMB MUST NOT jam pointerDownRight=true! ---
+    const rmbDown: PointerStub = {
+      id: 0,
+      x: 270,
+      y: 480,
+      button: 2,
+      wasTouch: false,
+      wasCanceled: false,
+      pointerType: 'mouse',
+      isDown: true,
+      leftButtonDown: () => false,
+      rightButtonDown: () => true,
+    };
+    const rmbUp: PointerStub = {
+      ...rmbDown,
+      isDown: false,
+      rightButtonDown: () => false,
+    };
+    s.input.emit('pointerdown', rmbDown);
+    expect(s.pointerDownRight).toBe(true);
+    expect(s.activePointerIds.has(0)).toBe(true);
+
+    // Concurrent single touch tap on [M] pill (405, 933) with touches.length === 1
+    s.input.emit('pointerdown', makeTouchEv(1, 405, 933, true, 101, [{ identifier: 101 }]));
+    expect(s.activePointerIds.has(0)).toBe(true); // Live mouse MUST NOT be deleted!
+    s.input.emit('pointerup', makeTouchEv(1, 405, 933, false, 101, []));
+
+    // Release RMB -> pointerDownRight MUST clear back to false (never jammed!)
+    s.input.emit('pointerup', rmbUp);
+    expect(s.pointerDownRight).toBe(false);
+
+    // --- 1b) P1-1b: Hybrid LMB aim held + touch tap on [M] (touches.length === 1) -> preserves live mouse aim & pointerDownLeft! ---
+    nowClockMs += 600;
+    s.input.emit('pointermove', makePointer(0, 220, 420, false, false)); // exit touch mode after quiet window
+    s.input.emit('pointerdown', makePointer(0, 220, 420, false, true));
+    expect(s.pointerDownLeft).toBe(true);
+    expect(s.touchTracker.getAimPointerId()).toBe(0);
+    s.input.emit('pointerdown', makeTouchEv(2, 405, 933, true, 102, [{ identifier: 102 }]));
+    expect(s.touchTracker.getAimPointerId()).toBe(0);
+    expect(s.pointerDownLeft).toBe(true);
+    s.input.emit('pointerup', makeTouchEv(2, 405, 933, false, 102, []));
+    s.input.emit('pointerup', makePointer(0, 220, 420, false, false));
+    expect(s.pointerDownLeft).toBe(false);
+
+    // --- 2A) P1-2b: Case 1b (touches.length === 2) secondary aim promotion immediately syncs aimX/aimY ---
+    s.input.emit('pointerdown', makeTouchEv(10, 140, 500, true, 201, [{ identifier: 201 }]));
+    s.input.emit(
+      'pointerdown',
+      makeTouchEv(11, 400, 400, true, 202, [{ identifier: 201 }, { identifier: 202 }]),
+    );
+    expect(s.touchTracker.getAimPointerId()).toBe(10);
+    expect(s.aimX).toBe(140);
+    // Finger #1 (201) drops pointerup; Finger #3 (203) taps [M] pill with touches=[202, 203]
+    s.input.emit(
+      'pointerdown',
+      makeTouchEv(12, 405, 933, true, 203, [{ identifier: 202 }, { identifier: 203 }]),
+    );
+    expect(s.touchTracker.getAimPointerId()).toBe(11);
+    expect(s.aimX).toBe(400);
+    expect(s.aimY).toBe(400 + TOUCH_AIM_OFFSET_Y);
+    expect(s.pointerDownLeft).toBe(true);
+    s.input.emit('pointerup', makeTouchEv(12, 405, 933, false, 203, [{ identifier: 202 }]));
+    s.input.emit('pointerup', makeTouchEv(11, 400, 400, false, 202, []));
+
+    // --- 2B) P1-2a: Orphaned primary aim purged while Finger #2 holds Top HUD -> pointerDownLeft clears to false! ---
+    s.input.emit('pointerdown', makeTouchEv(20, 270, 500, true, 301, [{ identifier: 301 }]));
+    s.input.emit(
+      'pointerdown',
+      makeTouchEv(21, 120, 20, true, 302, [{ identifier: 301 }, { identifier: 302 }]),
+    );
+    expect(s.pointerDownLeft).toBe(true);
+    // Finger #1 (301) drops pointerup; Finger #3 (303) touches off-canvas letterbox (y=-40) with touches=[302, 303]
+    s.input.emit(
+      'pointerdown',
+      makeTouchEv(22, 270, -40, true, 303, [{ identifier: 302 }, { identifier: 303 }]),
+    );
+    expect(s.touchTracker.isAimPointerActive()).toBe(false);
+    expect(s.pointerDownLeft).toBe(false);
+    s.input.emit('pointerup', makeTouchEv(22, 270, -40, false, 303, [{ identifier: 302 }]));
+    s.input.emit('pointerup', makeTouchEv(21, 120, 20, false, 302, []));
+
+    // --- 2C) Case 1b orphaned Cool Pad finger purged while Finger #1 keeps aiming ---
+    s.input.emit('pointerdown', makeTouchEv(30, 220, 500, true, 401, [{ identifier: 401 }]));
+    const coolX = TOUCH_COOL_PAD_RECT.x + TOUCH_COOL_PAD_RECT.w * 0.5;
+    const coolY = TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h * 0.5;
+    s.input.emit(
+      'pointerdown',
+      makeTouchEv(31, coolX, coolY, true, 402, [{ identifier: 401 }, { identifier: 402 }]),
+    );
+    expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+    // Cool Pad finger (402) drops pointerup; Finger #3 (403) taps [M] with touches=[401, 403]
+    s.input.emit(
+      'pointerdown',
+      makeTouchEv(32, 405, 933, true, 403, [{ identifier: 401 }, { identifier: 403 }]),
+    );
+    expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+    expect(s.touchTracker.getAimPointerId()).toBe(30);
+    expect(s.pointerDownLeft).toBe(true);
+    s.input.emit('pointerup', makeTouchEv(32, 405, 933, false, 403, [{ identifier: 401 }]));
+    s.input.emit('pointerup', makeTouchEv(30, 220, 500, false, 401, []));
+
+    // --- 3) P2-3: Case 2 mouse-only manager.pointers MUST NOT trigger touch purge & break 2-finger Upgrade guard! ---
+    s.sim.phase = 'upgrade';
+    s.sim.activeDraftKind = 'rule_card';
+    s.sim.upgradeChoices = [
+      { id: 'chassis-kill-vent', name: '杀烬急冷', category: '炮体改造', summary: '击杀排热', kind: 'rule_card' },
+      { id: 'ballistics-ricochet-edge', name: '跳弹刃', category: '弹道附加', summary: '护栏跳弹', kind: 'rule_card' },
+      { id: 'survival-redline-adrenaline', name: '红线肾上腺', category: '生存', summary: '红线增伤', kind: 'rule_card' },
+    ];
+    s.enterUpgradePhase();
+    advanceMs(scene, 520, 50);
+
+    const inputWithManager = s.input as typeof s.input & {
+      manager?: {
+        pointers: ReadonlyArray<{
+          readonly id: number;
+          readonly isDown: boolean;
+          readonly wasTouch: boolean;
+          readonly pointerType: string;
+        }>;
+      };
+    };
+    inputWithManager.manager = {
+      pointers: [{ id: 0, isDown: true, wasTouch: false, pointerType: 'mouse' }],
+    };
+    s.input.emit('pointerdown', makePointer(41, 270, 280, true, true, 41));
+    expect(s.touchUpgradeDownPointerId).toBe(41);
+    s.input.emit('pointerdown', makePointer(42, 270, 460, true, true, 42));
+    s.input.emit('pointerup', makePointer(42, 270, 460, true, false, 42));
+    expect(s.pendingCardIndex).toBeNull();
+    expect(s.touchUpgradeDownPointerId).toBe(41);
+
+    s.events.emit('shutdown');
+  });
+
+  it('50. [Wave-20B Bug 1 P1] Discarded pendingThrottleDelta previews (Armory, upgrade, defeat/victory, blur, early-victory stepSim skip) NEVER fire backwards playThrottleChange audio or phantom Onboarding Step-2 completion, while real committed shifts still succeed', () => {
+    const storage = (
+      (globalThis as Record<string, unknown>).window as { localStorage: StorageLike }
+    ).localStorage;
+    saveMetaSave(storage, {
+      ...createDefaultMetaSaveData(),
+      onboarding: {
+        completed: false,
+        aimed: true,
+        shiftedThrottle: false,
+        pickedCard: false,
+      },
+    });
+
+    const scene = new AshtideScene();
+    scene.create();
+
+    type Bug1Access = SceneTestAccess & {
+      lastKnownThrottleTier: number | null;
+      throttleSwitchFlashMs: number;
+      accumulatorMs: number;
+      hitstopController: {
+        trigger(kind: string, durationMs?: number): boolean;
+        readonly isFrozen: boolean;
+      };
+      soundEngine: {
+        playThrottleChange(tier: number, prevTier?: number): boolean;
+        consumeSimEvents(events: readonly unknown[]): void;
+      };
+      onboardingFlow: SceneTestAccess['onboardingFlow'] & {
+        getProgressSnapshot(): {
+          readonly completed: boolean;
+          readonly aimed: boolean;
+          readonly shiftedThrottle: boolean;
+          readonly pickedCard: boolean;
+        };
+      };
+      closeArmoryResumeRun(fromPointerClick?: boolean): void;
+      updateVisualEffects(rawDtMs: number, effDtMs: number, frozenDtMs?: number, wallSafeDtMs?: number): void;
+    };
+
+    const s = scene as unknown as Bug1Access;
+    const playThrottleSpy = vi.spyOn(s.soundEngine, 'playThrottleChange');
+    const consumeAudioSpy = vi.spyOn(s.soundEngine, 'consumeSimEvents');
+
+    const readPersistedShiftedThrottle = (): boolean => {
+      const raw = storage.getItem(META_SAVE_KEY);
+      if (!raw) {
+        return false;
+      }
+      const parsed = migrateAndSanitizeMetaSave(JSON.parse(raw));
+      return parsed.onboarding.shiftedThrottle;
+    };
+
+    try {
+      // Seed combat at Tier 1 cleanly (no initial click, onboarding Step 2 still pending)
+      s.sim.phase = 'combat';
+      s.sim.turret.throttleTier = 1;
+      s.sim.turret.heat = 0;
+      s.sim.turret.overheated = false;
+      nowClockMs += 20;
+      scene.update(nowClockMs, 16.67);
+      playThrottleSpy.mockClear();
+      consumeAudioSpy.mockClear();
+      expect(s.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(false);
+      expect(readPersistedShiftedThrottle()).toBe(false);
+
+      // (a) Queue upshift via [E] during hitstop freeze, then discard via openArmory() -> closeArmoryResumeRun()
+      expect(s.hitstopController.trigger('boss_kill', 60)).toBe(true);
+      s.keysByCode.get(69)?.emit('down', {}, { repeat: false });
+      expect(s.pendingThrottleDelta).toBe(1);
+      nowClockMs += 10;
+      scene.update(nowClockMs, 10);
+      expect(s.sim.turret.throttleTier).toBe(1);
+
+      s.openArmory(0);
+      expect(s.pendingThrottleDelta).toBe(0);
+      expect(s.lastKnownThrottleTier).toBe(1);
+      s.closeArmoryResumeRun(false);
+      nowClockMs += 20;
+      scene.update(nowClockMs, 16.67);
+      expect(s.sim.turret.throttleTier).toBe(1);
+      expect(playThrottleSpy).toHaveBeenCalledTimes(0);
+      expect(s.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(false);
+      expect(readPersistedShiftedThrottle()).toBe(false);
+
+      // (b) Queue upshift via [W] during 120Hz sub-tick (dt=8ms, ticksRan=0), then transition to 'upgrade' BEFORE stepSim()
+      s.keysByCode.get(87)?.emit('down', {}, { repeat: false });
+      expect(s.pendingThrottleDelta).toBe(1);
+      nowClockMs += 8;
+      scene.update(nowClockMs, 8);
+      expect(s.sim.turret.throttleTier).toBe(1);
+
+      s.sim.phase = 'upgrade';
+      nowClockMs += 17;
+      scene.update(nowClockMs, 16.67);
+      expect(s.pendingThrottleDelta).toBe(0);
+      expect(s.lastKnownThrottleTier).toBe(1);
+      expect(playThrottleSpy).toHaveBeenCalledTimes(0);
+      expect(s.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(false);
+      expect(readPersistedShiftedThrottle()).toBe(false);
+
+      // (c) Queue upshift via [E] during 120Hz sub-tick, then run ends into 'defeat' BEFORE stepSim() runs!
+      //     updateVisualEffects() MUST NOT fire backwards playThrottleChange(1, 2) or phantom shiftedThrottle: true!
+      s.sim.phase = 'combat';
+      s.sim.turret.throttleTier = 1;
+      nowClockMs += 20;
+      scene.update(nowClockMs, 16.67);
+      playThrottleSpy.mockClear();
+
+      s.keysByCode.get(69)?.emit('down', {}, { repeat: false });
+      expect(s.pendingThrottleDelta).toBe(1);
+      nowClockMs += 8;
+      scene.update(nowClockMs, 8);
+      expect(s.sim.turret.throttleTier).toBe(1);
+
+      s.sim.phase = 'defeat';
+      nowClockMs += 17;
+      scene.update(nowClockMs, 16.67);
+      expect(s.pendingThrottleDelta).toBe(0);
+      expect(s.lastKnownThrottleTier).toBe(1);
+      expect(playThrottleSpy).toHaveBeenCalledTimes(0);
+      expect(s.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(false);
+      expect(readPersistedShiftedThrottle()).toBe(false);
+
+      // (d) Queue upshift via [E] during 120Hz sub-tick, then window 'blur' -> resetHeldInputs() discards it cleanly!
+      s.startNewRun(20262001, false);
+      s.sim.phase = 'combat';
+      s.sim.turret.throttleTier = 1;
+      s.sim.turret.heat = 0;
+      nowClockMs += 20;
+      scene.update(nowClockMs, 16.67);
+      playThrottleSpy.mockClear();
+
+      s.keysByCode.get(69)?.emit('down', {}, { repeat: false });
+      expect(s.pendingThrottleDelta).toBe(1);
+      nowClockMs += 8;
+      scene.update(nowClockMs, 8);
+      emitWindowEvent('blur');
+      expect(s.pendingThrottleDelta).toBe(0);
+      expect(s.lastKnownThrottleTier).toBe(1);
+      nowClockMs += 17;
+      scene.update(nowClockMs, 16.67);
+      expect(s.sim.turret.throttleTier).toBe(1);
+      expect(playThrottleSpy).toHaveBeenCalledTimes(0);
+      expect(s.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(false);
+      expect(readPersistedShiftedThrottle()).toBe(false);
+
+      // (e) Final-tide burn-zone finalizedEarlyVictory skips stepTurret() after pendingThrottleDelta was handed to stepSim:
+      //     lastKnownThrottleTier MUST resync to committed tier 1 so subsequent updateVisualEffects() fires 0 backwards audio & 0 phantom onboarding!
+      //     Use totalTides=1, tide=1, kills=0 so recordRunEnded() veteran heuristic (finalTide>=2||kills>=10) does not mask phantom Step-2!
+      s.sim.phase = 'combat';
+      s.sim.totalTides = 1;
+      s.sim.tide = 1;
+      s.sim.kills = 0;
+      s.sim.tideState.pendingSpawns.length = 0;
+      s.sim.ashers.length = 0;
+      s.sim.burnZones.length = 0;
+      s.sim.ashers.push({
+        id: 9001,
+        kind: 'crawler',
+        name: '灰爬',
+        archetype: 'crawler',
+        x: 270,
+        y: 360,
+        vx: 0,
+        vy: 0,
+        radius: 14,
+        hp: 1,
+        maxHp: 10,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0,
+        speed: 0,
+        contactDamage: 1,
+        reward: 1,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+        kbResist: 0,
+      });
+      s.sim.burnZones.push({
+        id: 9101,
+        x: 270,
+        y: 360,
+        radius: 80,
+        dps: 600,
+        remainingTicks: 30,
+        maxTicks: 30,
+      });
+      s.sim.turret.throttleTier = 1;
+      s.keysByCode.get(69)?.emit('down', {}, { repeat: false });
+      expect(s.pendingThrottleDelta).toBe(1);
+      // Tick 1: burn zone kills final-tide asher -> finalizedEarlyVictory skips stepTurret (throttleTier remains 1)
+      nowClockMs += 20;
+      scene.update(nowClockMs, 20);
+      expect(s.sim.phase).toBe('victory');
+      expect(s.sim.turret.throttleTier).toBe(1);
+      expect(s.lastKnownThrottleTier).toBe(1);
+      expect(Number.isFinite(s.sim.score)).toBe(true);
+      expect(Number.isFinite(s.sim.scrap)).toBe(true);
+      // Tick 2: updateVisualEffects() on victory MUST NOT fire backwards playThrottleChange(1, 2) or phantom Step-2!
+      nowClockMs += 20;
+      scene.update(nowClockMs, 20);
+      expect(playThrottleSpy).toHaveBeenCalledTimes(0);
+      expect(s.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(false);
+      expect(readPersistedShiftedThrottle()).toBe(false);
+
+      // (f) Real committed shift via [E] + stepSim STILL advances Onboarding Step 2, persists to localStorage, and dispatches correct audio once!
+      s.startNewRun(20262002, false);
+      s.sim.phase = 'combat';
+      s.sim.turret.throttleTier = 1;
+      s.sim.turret.heat = 0;
+      nowClockMs += 20;
+      scene.update(nowClockMs, 16.67);
+      playThrottleSpy.mockClear();
+      consumeAudioSpy.mockClear();
+
+      s.keysByCode.get(69)?.emit('down', {}, { repeat: false });
+      nowClockMs += 20;
+      scene.update(nowClockMs, 20);
+      expect(s.sim.turret.throttleTier).toBe(2);
+      const committedThrottleEvents = consumeAudioSpy.mock.calls
+        .flatMap((c) => c[0] as Array<{ type?: string; tier?: number; prevTier?: number }>)
+        .filter((e) => e?.type === 'throttle_change');
+      expect(committedThrottleEvents).toHaveLength(1);
+      expect(committedThrottleEvents[0]).toMatchObject({ type: 'throttle_change', tier: 2, prevTier: 1 });
+      expect(playThrottleSpy).toHaveBeenCalledTimes(0); // audio routed once via soundEngine.consumeSimEvents
+      expect(s.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(true);
+      expect(readPersistedShiftedThrottle()).toBe(true);
+    } finally {
+      playThrottleSpy.mockRestore();
+      consumeAudioSpy.mockRestore();
+      scene.events.emit('shutdown');
+    }
+  });
+
+  it('51. [Wave-20B Bug 2 P1] Bunker dead-zone touches (y=851..900 outside Cool Pad & Armory pill) capture strictly as ui without aim snap, buffered fire, or overheat, while rawY=850 still aims legally', () => {
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      ash: 100,
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess & { leftClickBufferMs: number };
+
+    // Enter touch mode at a known highway aim point (270, 500 -> aim 270, 458)
+    s.input.emit('pointerdown', makePointer(1, 270, 500, true, true));
+    s.input.emit('pointerup', makePointer(1, 270, 500, true, false));
+    s.leftClickBuffered = false;
+    s.sim.phase = 'combat';
+    s.sim.turret.heat = 0;
+    s.sim.turret.overheated = false;
+    s.sim.turret.fireCooldown = 0;
+    const shotsBefore = s.sim.turret.shotsFired;
+    expect(s.touchTracker.isTouchModeActive()).toBe(true);
+    expect(s.aimX).toBe(270);
+    expect(s.aimY).toBe(458);
+
+    // Every bunker dead-zone coordinate in y=851..900 outside TOUCH_ARMORY_PILL_HIT_RECT (8..112) & TOUCH_COOL_PAD_HIT_RECT (414..532)
+    // MUST capture strictly as 'ui' (NEVER set pointerDownLeft, leftClickBufferMs, aimX/aimY, or fire!)
+    for (const [pid, x, y, label] of [
+      [10, 410, 875, '4px left of Cool Pad'],
+      [11, 270, 875, 'turret deck center'],
+      [12, 116, 875, '4px right of Armory pill'],
+      [13, 413, 851, '1px left of Cool Pad top edge'],
+      [14, 113, 851, '1px right of Armory pill top edge'],
+      [15, 4, 875, 'left bunker margin'],
+      [16, 536, 875, 'right bunker margin'],
+    ] as const) {
+      nowClockMs += 20;
+      s.input.emit('pointerdown', makePointer(pid, x, y, true, true));
+      expect(s.touchTracker.isUiPointerCaptured(pid), `${label}: captured as ui`).toBe(true);
+      expect(s.touchTracker.isAimPointerActive(), `${label}: aim not active`).toBe(false);
+      expect(s.touchTracker.isCoolPadHeld(), `${label}: cool pad not held`).toBe(false);
+      expect(s.pointerDownLeft, `${label}: pointerDownLeft false`).toBe(false);
+      expect(s.leftClickBuffered, `${label}: leftClickBuffered false`).toBe(false);
+      expect(s.leftClickBufferMs, `${label}: leftClickBufferMs 0`).toBe(0);
+      expect(s.aimX, `${label}: aimX unchanged`).toBe(270);
+      expect(s.aimY, `${label}: aimY unchanged`).toBe(458);
+      expect(s.computeHoldFire(), `${label}: computeHoldFire false`).toBe(false);
+
+      // Stepping sim while held in bunker dead-zone MUST NOT fire or add heat!
+      nowClockMs += 20;
+      scene.update(nowClockMs, 20);
+      expect(s.sim.turret.shotsFired, `${label}: zero misfired shots`).toBe(shotsBefore);
+      expect(s.sim.turret.heat, `${label}: zero misfire heat`).toBe(0);
+
+      s.input.emit('pointerup', makePointer(pid, x, y, true, false));
+      expect(s.touchTracker.isUiPointerCaptured(pid), `${label}: ui released`).toBe(false);
+      expect(s.pillPointerCaptured, `${label}: pillPointerCaptured cleared`).toBe(false);
+    }
+
+    // Multi-touch safety: Finger #1 holds highway aim (220, 480 -> aim 220, 438) while Finger #2 misses Cool Pad at (410, 875)
+    nowClockMs += 20;
+    s.input.emit('pointerdown', makePointer(20, 220, 480, true, true));
+    expect(s.touchTracker.getAimPointerId()).toBe(20);
+    expect(s.aimX).toBe(220);
+    expect(s.aimY).toBe(438);
+    expect(s.pointerDownLeft).toBe(true);
+    s.input.emit('pointerdown', makePointer(21, 410, 875, true, true));
+    expect(s.touchTracker.isUiPointerCaptured(21)).toBe(true);
+    expect(s.touchTracker.getAimPointerId()).toBe(20);
+    expect(s.aimX).toBe(220);
+    expect(s.aimY).toBe(438);
+    expect(s.pointerDownLeft).toBe(true);
+    s.input.emit('pointerup', makePointer(21, 410, 875, true, false));
+    s.input.emit('pointerup', makePointer(20, 220, 480, true, false));
+
+    // Legal defense-line ceiling rawY = 850 STILL aims cleanly (aimY = 808 = TOUCH_AIM_MAX_Y)!
+    for (const [pid, x] of [
+      [30, 116],
+      [31, 270],
+      [32, 410],
+    ] as const) {
+      nowClockMs += 20;
+      s.input.emit('pointerdown', makePointer(pid, x, 850, true, true));
+      expect(s.touchTracker.isAimPointerActive()).toBe(true);
+      expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+      expect(s.aimX).toBe(x);
+      expect(s.aimY).toBe(808);
+      expect(s.pointerDownLeft).toBe(true);
+      s.input.emit('pointerup', makePointer(pid, x, 850, true, false));
+    }
+
+    s.events.emit('shutdown');
+  });
+
+  it('52. [Wave-21B] Center throttle badge one-tap 4-tier cycling (1->2->3->0->1), Onboarding Step-2 instant clear, tactile press highlight (zero earcut), drag-off/cancel/modal discard guards, and multi-touch aim independence', () => {
+    const storage = (
+      (globalThis as Record<string, unknown>).window as { localStorage: StorageLike }
+    ).localStorage;
+    saveMetaSave(storage, {
+      ...createDefaultMetaSaveData(),
+      onboarding: {
+        completed: false,
+        aimed: true,
+        shiftedThrottle: false,
+        pickedCard: false,
+      },
+    });
+
+    const scene = new AshtideScene();
+    scene.create();
+
+    type Wave21BAccess = SceneTestAccess & {
+      lastKnownThrottleTier: number | null;
+      throttleSwitchFlashMs: number;
+      reticleThrottleShiftMs: number;
+      reticleThrottleShiftDir: -1 | 0 | 1;
+      accumulatorMs: number;
+      hitstopController: {
+        trigger(kind: string, durationMs?: number): boolean;
+        readonly isFrozen: boolean;
+      };
+      soundEngine: {
+        playThrottleChange(tier: number, prevTier?: number): boolean;
+        consumeSimEvents(events: readonly unknown[]): void;
+      };
+      onboardingFlow: SceneTestAccess['onboardingFlow'] & {
+        getProgressSnapshot(): {
+          readonly completed: boolean;
+          readonly aimed: boolean;
+          readonly shiftedThrottle: boolean;
+          readonly pickedCard: boolean;
+        };
+      };
+      sampleThrottleRedlineState(): {
+        readonly tier: number;
+        readonly tierLabel: string;
+      };
+      closeArmoryResumeRun(fromPointerClick?: boolean): void;
+    };
+
+    const s = scene as unknown as Wave21BAccess;
+    const playThrottleSpy = vi.spyOn(s.soundEngine, 'playThrottleChange');
+    const consumeAudioSpy = vi.spyOn(s.soundEngine, 'consumeSimEvents');
+
+    const stepOneTick = (): void => {
+      nowClockMs += 20;
+      scene.update(nowClockMs, 20);
+    };
+
+    const readPersistedShiftedThrottle = (): boolean => {
+      const raw = storage.getItem(META_SAVE_KEY);
+      if (!raw) {
+        return false;
+      }
+      return migrateAndSanitizeMetaSave(JSON.parse(raw)).onboarding.shiftedThrottle;
+    };
+
+    try {
+      // Advance past intro banner so combat sim steps normally at Tier 1 (标准)
+      advanceMs(scene, 1600, 50);
+      s.sim.phase = 'combat';
+      s.sim.turret.throttleTier = 1;
+      s.sim.turret.heat = 0;
+      s.sim.turret.overheated = false;
+      stepOneTick();
+      playThrottleSpy.mockClear();
+      consumeAudioSpy.mockClear();
+      expect(s.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(false);
+      expect(readPersistedShiftedThrottle()).toBe(false);
+
+      const badge = DEFAULT_THROTTLE_CONTROLS_LAYOUT.badge;
+      const badgeCx = badge.x + badge.w * 0.5; // 311
+      const badgeCy = badge.y + badge.h * 0.5; // 933
+
+      // 1. Touch tap #1 on center [标准] (311, 933):
+      //    pointerdown arms 'cycle' (does NOT shift yet) & renders tactile press highlight with zero earcut
+      nowClockMs += 40;
+      s.input.emit('pointerdown', makePointer(1, badgeCx, badgeCy, true, true));
+      expect(s.touchThrottleDownPointerId).toBe(1);
+      expect(s.touchThrottleDownDir).toBe('cycle');
+      expect(s.pendingThrottleDelta).toBe(0);
+      stepOneTick();
+      expect(s.sim.turret.throttleTier).toBe(1);
+
+      // Verify tactile pressed highlight rendered cleanly inside badge bounds with zero earcut/strokePath
+      const pressedBadgeFill = s.hudGfx.fillRects.find(
+        (r) =>
+          r.x === badge.x &&
+          r.y === badge.y &&
+          r.w === badge.w &&
+          r.h === badge.h &&
+          r.color === 0x1e2634,
+      );
+      expect(pressedBadgeFill).toBeDefined();
+      expect(s.hudGfx.strokePathCalls).toBe(0);
+      expect(s.hudGfx.fillPathCalls).toBe(0);
+      expect(s.hudGfx.fillRoundedRectCalls).toBe(0);
+      expect(s.hudGfx.strokeRoundedRectCalls).toBe(0);
+
+      // Clean pointerup inside badge touch rect confirms 1 -> 2 (标准 -> 急射), clearing Onboarding Step 2!
+      s.input.emit('pointerup', makePointer(1, badgeCx + 4, badgeCy + 6, true, false));
+      expect(s.touchThrottleDownPointerId).toBeNull();
+      expect(s.touchThrottleDownDir).toBeNull();
+      expect(s.pendingThrottleDelta).toBe(1);
+      stepOneTick();
+      expect(s.sim.turret.throttleTier).toBe(2);
+      expect(s.sampleThrottleRedlineState().tierLabel).toBe('急射');
+      expect(s.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(true);
+      expect(readPersistedShiftedThrottle()).toBe(true);
+      const idleBadgeFillAfterRelease = s.hudGfx.fillRects.find(
+        (r) =>
+          r.x === badge.x &&
+          r.y === badge.y &&
+          r.w === badge.w &&
+          r.h === badge.h &&
+          r.color === 0x1e2634,
+      );
+      expect(idleBadgeFillAfterRelease).toBeUndefined();
+
+      // 2. Touch tap #2 on badge: 2 -> 3 (急射 -> 超频)
+      nowClockMs += 40;
+      s.input.emit('pointerdown', makePointer(2, badgeCx, 955, true, true));
+      expect(s.touchThrottleDownDir).toBe('cycle');
+      s.input.emit('pointerup', makePointer(2, badgeCx, 955, true, false));
+      expect(s.pendingThrottleDelta).toBe(1);
+      stepOneTick();
+      expect(s.sim.turret.throttleTier).toBe(3);
+      expect(s.sampleThrottleRedlineState().tierLabel).toBe('超频');
+
+      // 3. Touch tap #3 on badge at Tier 3 (超频): single-tick vent 3 -> 0 (delta = -3),
+      //    immediate HUD preview even during hitstop freeze, then single throttle_change(0, 3) event!
+      consumeAudioSpy.mockClear();
+      playThrottleSpy.mockClear();
+      expect(s.hitstopController.trigger('boss_kill', 60)).toBe(true);
+      nowClockMs += 40;
+      s.input.emit('pointerdown', makePointer(3, badgeCx, 910, true, true));
+      s.input.emit('pointerup', makePointer(3, badgeCx, 910, true, false));
+      expect(s.pendingThrottleDelta).toBe(-3);
+      expect(s.lastKnownThrottleTier).toBe(0);
+      nowClockMs += 16;
+      scene.update(nowClockMs, 16);
+      expect(s.hitstopController.isFrozen).toBe(true);
+      expect(s.sim.turret.throttleTier).toBe(3); // sim still frozen during hitstop
+      expect(s.sampleThrottleRedlineState().tier).toBe(0); // HUD immediately previews 省热!
+      expect(s.sampleThrottleRedlineState().tierLabel).toBe('省热');
+
+      // Release hitstop -> sim commits 3 -> 0 in a SINGLE tick with exact throttle_change { tier: 0, prevTier: 3 }
+      nowClockMs += 60;
+      scene.update(nowClockMs, 60);
+      expect(s.hitstopController.isFrozen).toBe(false);
+      expect(s.sim.turret.throttleTier).toBe(0);
+      expect(s.sampleThrottleRedlineState().tierLabel).toBe('省热');
+      const ventEvents = consumeAudioSpy.mock.calls
+        .flatMap((c) => c[0] as Array<{ type?: string; tier?: number; prevTier?: number }>)
+        .filter((e) => e?.type === 'throttle_change');
+      expect(ventEvents).toHaveLength(1);
+      expect(ventEvents[0]).toMatchObject({ type: 'throttle_change', tier: 0, prevTier: 3 });
+      expect(playThrottleSpy).toHaveBeenCalledTimes(0);
+
+      // 4. Touch tap #4 on badge: 0 -> 1 (省热 -> 标准) completes full 1->2->3->0->1 cycle!
+      nowClockMs += 40;
+      s.input.emit('pointerdown', makePointer(4, badgeCx, badgeCy, true, true));
+      s.input.emit('pointerup', makePointer(4, badgeCx, badgeCy, true, false));
+      expect(s.pendingThrottleDelta).toBe(1);
+      stepOneTick();
+      expect(s.sim.turret.throttleTier).toBe(1);
+      expect(s.sampleThrottleRedlineState().tierLabel).toBe('标准');
+
+      // 5. Discarded -3 vent preview (Armory opens during 120Hz sub-tick before commit) fires ZERO backwards audio and clears R64-D6 reticle shift cue!
+      s.sim.turret.throttleTier = 3;
+      stepOneTick();
+      s.accumulatorMs = 0;
+      playThrottleSpy.mockClear();
+      nowClockMs += 40;
+      s.input.emit('pointerdown', makePointer(5, badgeCx, badgeCy, true, true));
+      s.input.emit('pointerup', makePointer(5, badgeCx, badgeCy, true, false));
+      expect(s.pendingThrottleDelta).toBe(-3);
+      expect(s.lastKnownThrottleTier).toBe(0);
+      expect(s.reticleThrottleShiftMs).toBeGreaterThan(0);
+      expect(s.reticleThrottleShiftDir).toBe(-1);
+      nowClockMs += 8;
+      scene.update(nowClockMs, 8);
+      expect(s.sim.turret.throttleTier).toBe(3);
+      expect(s.sampleThrottleRedlineState().tier).toBe(0);
+      s.openArmory(0);
+      expect(s.pendingThrottleDelta).toBe(0);
+      expect(s.lastKnownThrottleTier).toBe(3);
+      expect(s.reticleThrottleShiftMs).toBe(0);
+      expect(s.reticleThrottleShiftDir).toBe(0);
+      s.closeArmoryResumeRun(false);
+      stepOneTick();
+      expect(s.sim.turret.throttleTier).toBe(3);
+      expect(s.reticleThrottleShiftMs).toBe(0);
+      expect(s.reticleThrottleShiftDir).toBe(0);
+      expect(playThrottleSpy).toHaveBeenCalledTimes(0);
+
+      // 5b. Rapid sub-tick double-tap on badge (1 -> 2 -> 3 before stepSim runs) reads live previewed tier accurately
+      s.sim.turret.throttleTier = 1;
+      stepOneTick();
+      s.accumulatorMs = 0;
+      nowClockMs += 40;
+      s.input.emit('pointerdown', makePointer(51, badgeCx, badgeCy, true, true));
+      s.input.emit('pointerup', makePointer(51, badgeCx, badgeCy, true, false));
+      expect(s.pendingThrottleDelta).toBe(1);
+      nowClockMs += 4;
+      scene.update(nowClockMs, 4);
+      expect(s.sim.turret.throttleTier).toBe(1);
+      expect(s.sampleThrottleRedlineState().tier).toBe(2);
+      s.input.emit('pointerdown', makePointer(52, badgeCx, badgeCy, true, true));
+      s.input.emit('pointerup', makePointer(52, badgeCx, badgeCy, true, false));
+      expect(s.pendingThrottleDelta).toBe(2);
+      stepOneTick();
+      expect(s.sim.turret.throttleTier).toBe(3);
+
+      // 5c. Tactile press highlight renders cleanly on [-] and [+] with zero earcut and clears on release
+      const downRect = DEFAULT_THROTTLE_CONTROLS_LAYOUT.down;
+      const upRect = DEFAULT_THROTTLE_CONTROLS_LAYOUT.up;
+      nowClockMs += 40;
+      s.input.emit('pointerdown', makePointer(53, downRect.x + 10, downRect.y + 10, true, true));
+      expect(s.touchThrottleDownDir).toBe('down');
+      stepOneTick();
+      expect(
+        s.hudGfx.fillRects.some(
+          (r) =>
+            r.x === downRect.x &&
+            r.y === downRect.y &&
+            r.w === downRect.w &&
+            r.h === downRect.h &&
+            r.color === 0x222a36,
+        ),
+      ).toBe(true);
+      expect(s.hudGfx.strokePathCalls).toBe(0);
+      expect(s.hudGfx.fillPathCalls).toBe(0);
+      s.input.emit('pointerup', makePointer(53, downRect.x + 10, downRect.y + 10, true, false));
+      stepOneTick();
+      expect(s.sim.turret.throttleTier).toBe(2);
+      nowClockMs += 40;
+      s.input.emit('pointerdown', makePointer(54, upRect.x + 10, upRect.y + 10, true, true));
+      expect(s.touchThrottleDownDir).toBe('up');
+      stepOneTick();
+      expect(
+        s.hudGfx.fillRects.some(
+          (r) =>
+            r.x === upRect.x &&
+            r.y === upRect.y &&
+            r.w === upRect.w &&
+            r.h === upRect.h &&
+            r.color === 0x222a36,
+        ),
+      ).toBe(true);
+      expect(s.hudGfx.strokePathCalls).toBe(0);
+      s.input.emit('pointerup', makePointer(54, upRect.x + 10, upRect.y + 10, true, false));
+      stepOneTick();
+      expect(s.sim.turret.throttleTier).toBe(3);
+
+      // 6. Drag-off cancellation rules match [-]/[+]:
+      //    6a. Slight finger jitter inside left half of visible badge (badgeCx -> 295) stays armed,
+      //        while horizontal drag off badge into real inter-pill dead-zone (289) and back -> cancelled!
+      s.sim.turret.throttleTier = 1;
+      stepOneTick();
+      nowClockMs += 40;
+      s.input.emit('pointerdown', makePointer(6, badgeCx, badgeCy, true, true));
+      expect(s.touchThrottleDownDir).toBe('cycle');
+      s.input.emit('pointermove', makePointer(6, 295, badgeCy, true, true));
+      expect(s.touchThrottleDownPointerId).toBe(6);
+      expect(s.touchThrottleDownDir).toBe('cycle');
+      s.input.emit('pointermove', makePointer(6, 289, badgeCy, true, true));
+      expect(s.touchThrottleDownPointerId).toBeNull();
+      expect(s.touchThrottleDownDir).toBeNull();
+      s.input.emit('pointermove', makePointer(6, badgeCx, badgeCy, true, true));
+      s.input.emit('pointerup', makePointer(6, badgeCx, badgeCy, true, false));
+      expect(s.pendingThrottleDelta).toBe(0);
+
+      //    6b. Vertical drag above badge touch rect (y=880) and back -> cancelled!
+      nowClockMs += 40;
+      s.input.emit('pointerdown', makePointer(7, badgeCx, badgeCy, true, true));
+      s.input.emit('pointermove', makePointer(7, badgeCx, 880, true, true));
+      expect(s.touchThrottleDownPointerId).toBeNull();
+      s.input.emit('pointermove', makePointer(7, badgeCx, badgeCy, true, true));
+      s.input.emit('pointerup', makePointer(7, badgeCx, badgeCy, true, false));
+      expect(s.pendingThrottleDelta).toBe(0);
+
+      //    6c. Travel > TOUCH_UPGRADE_TAP_MAX_MOVE_PX (28px) while staying inside badge touch rect (910 -> 955 = 45px) -> cancelled!
+      nowClockMs += 40;
+      s.input.emit('pointerdown', makePointer(8, badgeCx, 910, true, true));
+      s.input.emit('pointermove', makePointer(8, badgeCx, 955, true, true));
+      expect(s.touchThrottleDownPointerId).toBeNull();
+      s.input.emit('pointerup', makePointer(8, badgeCx, 955, true, false));
+      expect(s.pendingThrottleDelta).toBe(0);
+
+      //    6d. Cancel/blur/modal interruption guards clear 'cycle' cleanly with 0 shift
+      nowClockMs += 20;
+      s.input.emit('pointerdown', makePointer(9, badgeCx, badgeCy, true, true));
+      s.input.emit('pointercancel', makePointer(9, badgeCx, badgeCy, true, false));
+      expect(s.touchThrottleDownDir).toBeNull();
+      expect(s.pendingThrottleDelta).toBe(0);
+
+      nowClockMs += 20;
+      s.input.emit('pointerdown', makePointer(10, badgeCx, badgeCy, true, true));
+      emitWindowEvent('blur');
+      expect(s.touchThrottleDownPointerId).toBeNull();
+      expect(s.touchThrottleDownDir).toBeNull();
+      s.input.emit('pointerup', makePointer(10, badgeCx, badgeCy, true, false));
+      expect(s.pendingThrottleDelta).toBe(0);
+
+      nowClockMs += 20;
+      s.input.emit('pointerdown', makePointer(11, badgeCx, badgeCy, true, true));
+      s.openArmory(0);
+      expect(s.touchThrottleDownPointerId).toBeNull();
+      expect(s.touchThrottleDownDir).toBeNull();
+      s.closeArmoryResumeRun(false);
+      s.input.emit('pointerup', makePointer(11, badgeCx, badgeCy, true, false));
+      expect(s.pendingThrottleDelta).toBe(0);
+
+      // 7. Multi-touch independence + single-finger throttle lock:
+      //    Finger #1 holds highway aim (260, 500 -> aim 260, 458) while Finger #2 taps badge -> aim & fire uninterrupted!
+      nowClockMs += 40;
+      s.input.emit('pointerdown', makePointer(20, 260, 500, true, true));
+      expect(s.touchTracker.getAimPointerId()).toBe(20);
+      expect(s.aimX).toBe(260);
+      expect(s.aimY).toBe(458);
+      expect(s.pointerDownLeft).toBe(true);
+
+      s.input.emit('pointerdown', makePointer(21, badgeCx, badgeCy, true, true));
+      // Finger #3 brushing [+] while Finger #2 holds badge is blocked by single-finger lock
+      s.input.emit('pointerdown', makePointer(22, 353, badgeCy, true, true));
+      s.input.emit('pointerup', makePointer(22, 353, badgeCy, true, false));
+      expect(s.pendingThrottleDelta).toBe(0);
+      s.input.emit('pointerup', makePointer(21, badgeCx, badgeCy, true, false));
+      expect(s.pendingThrottleDelta).toBe(1);
+      expect(s.touchTracker.getAimPointerId()).toBe(20);
+      expect(s.aimX).toBe(260);
+      expect(s.aimY).toBe(458);
+      expect(s.pointerDownLeft).toBe(true);
+      stepOneTick();
+      expect(s.sim.turret.throttleTier).toBe(2);
+      s.input.emit('pointerup', makePointer(20, 260, 500, true, false));
+
+      // 8. Desktop mouse click on badge (after quiet window exits touch mode) cycles immediately on pointerdown!
+      nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 100;
+      s.sim.turret.throttleTier = 1;
+      stepOneTick();
+      s.input.emit('pointerdown', makePointer(0, badgeCx, badgeCy, false, true));
+      expect(s.touchTracker.isTouchModeActive()).toBe(false);
+      expect(s.touchThrottleDownPointerId).toBeNull();
+      expect(s.pendingThrottleDelta).toBe(1); // immediate on mouse down
+      s.input.emit('pointerup', makePointer(0, badgeCx, badgeCy, false, false));
+      stepOneTick();
+      expect(s.sim.turret.throttleTier).toBe(2);
+
+      // Mouse clicks continue cycling 2 -> 3 -> 0 -> 1 cleanly
+      s.input.emit('pointerdown', makePointer(0, badgeCx, badgeCy, false, true));
+      s.input.emit('pointerup', makePointer(0, badgeCx, badgeCy, false, false));
+      stepOneTick();
+      expect(s.sim.turret.throttleTier).toBe(3);
+
+      s.input.emit('pointerdown', makePointer(0, badgeCx, badgeCy, false, true));
+      s.input.emit('pointerup', makePointer(0, badgeCx, badgeCy, false, false));
+      stepOneTick();
+      expect(s.sim.turret.throttleTier).toBe(0);
+
+      s.input.emit('pointerdown', makePointer(0, badgeCx, badgeCy, false, true));
+      s.input.emit('pointerup', makePointer(0, badgeCx, badgeCy, false, false));
+      stepOneTick();
+      expect(s.sim.turret.throttleTier).toBe(1);
+    } finally {
+      playThrottleSpy.mockRestore();
+      consumeAudioSpy.mockRestore();
+      scene.events.emit('shutdown');
+    }
+  });
+
+  it('53. [Wave-21C R5 BUG-4] overheatReticleLabel clears Step-1 deferred ONBOARDING_ROAD_HINT_RECT (y=498..522) on Frame 0 and across pure layout sweeps without colliding with Boss/warning/callout/reticle', () => {
+    const roadHintCenterX = ONBOARDING_ROAD_HINT_RECT.x + ONBOARDING_ROAD_HINT_RECT.w * 0.5; // 270
+    const roadHintCenterY = ONBOARDING_ROAD_HINT_RECT.y + ONBOARDING_ROAD_HINT_RECT.h * 0.5; // 510
+    const ROAD_HINT_CLEAR_PX = 24; // 12px half-height of 24px pill + 10px label half-height + 2px gap
+
+    // --- Part A: Live AshtideScene Frame-0 Step-1 deferred road-hint + overheat clearance ---
+    const win = (globalThis as Record<string, unknown>).window as Record<string, unknown>;
+    const winLoc = win.location as { search: string };
+    const savedMatchMedia = win.matchMedia;
+    const savedInnerWidth = win.innerWidth;
+    const savedNavigator = win.navigator;
+    const savedSearch = winLoc.search;
+
+    try {
+      win.matchMedia = (query: string) => ({ matches: query === '(pointer: coarse)' });
+      win.innerWidth = 390;
+      win.navigator = { maxTouchPoints: 5 };
+      winLoc.search = '';
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneTestAccess;
+
+      // Cold-boot Frame 0: bannerTimerMs > 0 defers top banner; onboardingRoadHintLabel.visible is still false BEFORE update()!
+      expect(s.bannerTimerMs).toBeGreaterThan(0);
+      expect(s.onboardingFlow.getStep()).toBe('aim');
+      expect(s.onboardingRoadHintLabel).toBeDefined();
+      expect(s.onboardingRoadHintLabel!.visible).toBe(false);
+
+      // Overheat at the exact R5 BUG-4 repro coordinate (x=270, y=482 -> naive labelY = 482+28 = 510 directly under 498..522 pill!)
+      s.sim.turret.overheated = true;
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat;
+      s.aimX = roadHintCenterX;
+      s.aimY = 482;
+
+      // Single Frame-0 update() executes renderWorld() BEFORE renderHud()/renderOnboardingHud()!
+      nowClockMs += 16;
+      scene.update(nowClockMs, 16);
+      expect(s.onboardingRoadHintLabel!.visible).toBe(true);
+      expect(s.overheatReticleLabel.visible).toBe(true);
+      expect(Math.abs(s.overheatReticleLabel.y - roadHintCenterY)).toBeGreaterThanOrEqual(
+        ROAD_HINT_CLEAR_PX,
+      );
+      expect(Math.abs(s.overheatReticleLabel.y - 482)).toBeGreaterThanOrEqual(24);
+      // Label vertical footprint (half-height ~10px) strictly clears ONBOARDING_ROAD_HINT_RECT (498..522)
+      expect(
+        s.overheatReticleLabel.y + 10 < ONBOARDING_ROAD_HINT_RECT.y ||
+          s.overheatReticleLabel.y - 10 >
+            ONBOARDING_ROAD_HINT_RECT.y + ONBOARDING_ROAD_HINT_RECT.h,
+      ).toBe(true);
+
+      // Sweep reticleY = 440..560 across center and left/right edges of ONBOARDING_ROAD_HINT_RECT (x=185, 270, 355)
+      for (const aimX of [185, 270, 355] as const) {
+        for (let aimY = 440; aimY <= 560; aimY += 2) {
+          s.sim.turret.overheated = true;
+          s.sim.turret.heat = s.sim.turret.spec.maxHeat;
+          s.aimX = aimX;
+          s.aimY = aimY;
+          s.renderWorld(1);
+          expect(s.overheatReticleLabel.visible).toBe(true);
+          expect(
+            Math.abs(s.overheatReticleLabel.y - roadHintCenterY),
+            `aim=(${aimX},${aimY}) -> labelY=${s.overheatReticleLabel.y}`,
+          ).toBeGreaterThanOrEqual(ROAD_HINT_CLEAR_PX);
+          expect(
+            Math.abs(s.overheatReticleLabel.y - aimY),
+            `aim=(${aimX},${aimY}) -> labelY=${s.overheatReticleLabel.y}`,
+          ).toBeGreaterThanOrEqual(24);
+        }
+      }
+
+      // Horizontally clear of road hint (|110 - 270| = 160 >= 130): does NOT dodge unnecessarily
+      s.sim.turret.overheated = true;
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat;
+      s.aimX = 110;
+      s.aimY = 482;
+      s.renderWorld(1);
+      expect(s.overheatReticleLabel.y).toBe(510);
+
+      // When opening tide banner expires (bannerTimerMs = 0), road hint hides on that EXACT frame with 0-frame stale dodge lag!
+      s.bannerTimerMs = 0;
+      s.aimX = roadHintCenterX;
+      s.aimY = 482;
+      s.renderWorld(1);
+      expect(s.overheatReticleLabel.y).toBe(510);
+      s.renderHud();
+      expect(s.onboardingRoadHintLabel!.visible).toBe(false);
+
+      // Frame 0 of AshlingDebutBanner during Step 1 combat re-defers top banner & shows road hint -> dodges immediately on Frame 0!
+      expect(s.ashlingDebutBanner.onTideEntered(6, false)).toBe(true);
+      expect(s.onboardingRoadHintLabel!.visible).toBe(false); // still false before Frame 0 update()!
+      s.sim.turret.overheated = true;
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat;
+      s.aimX = roadHintCenterX;
+      s.aimY = 482;
+      nowClockMs += 16;
+      scene.update(nowClockMs, 16);
+      expect(s.onboardingRoadHintLabel!.visible).toBe(true);
+      expect(s.overheatReticleLabel.visible).toBe(true);
+      expect(Math.abs(s.overheatReticleLabel.y - roadHintCenterY)).toBeGreaterThanOrEqual(
+        ROAD_HINT_CLEAR_PX,
+      );
+      expect(Math.abs(s.overheatReticleLabel.y - 482)).toBeGreaterThanOrEqual(24);
+      s.ashlingDebutBanner.dismiss();
+
+      scene.events.emit('shutdown');
+    } finally {
+      win.matchMedia = savedMatchMedia;
+      win.innerWidth = savedInnerWidth;
+      win.navigator = savedNavigator;
+      winLoc.search = savedSearch;
+    }
+
+    // --- Part B: Pure computeOverheatReticleLabelY sweep with roadHintActive ---
+    const base: OverheatReticleLabelLayoutParams = {
+      reticleX: 270,
+      reticleY: 482,
+      labelHalfW: 40,
+      minY: 124,
+      maxY: DEFENSE_LINE_Y - 6,
+      bossMaxY: DEFENSE_LINE_Y - 18,
+      bossWarnVisible: false,
+      warnAvoidTop: 202,
+      hintActive: false,
+      hintY: 772,
+      calloutActive: false,
+      calloutX: 270,
+      calloutY: 454,
+      calloutHalfW: 52,
+      bossActive: false,
+      bossX: 270,
+      bossY: 470,
+      bossVisualRadius: 48,
+    };
+
+    // Omitting roadHintActive or passing roadHintActive: false preserves exact backwards-compatible default (482 + 28 = 510)
+    expect(computeOverheatReticleLabelY(base)).toBe(510);
+    expect(
+      computeOverheatReticleLabelY({
+        ...base,
+        roadHintActive: false,
+        roadHintY: roadHintCenterY,
+      }),
+    ).toBe(510);
+
+    // 1px resolution sweep across reticleY=440..560 with roadHintActive: true
+    for (let reticleY = 440; reticleY <= 560; reticleY += 1) {
+      const y = computeOverheatReticleLabelY({
+        ...base,
+        reticleY,
+        roadHintActive: true,
+        roadHintY: roadHintCenterY,
+      });
+      expect(y).toBeGreaterThanOrEqual(base.minY);
+      expect(y).toBeLessThanOrEqual(base.maxY);
+      expect(Math.abs(y - roadHintCenterY), `reticleY=${reticleY} -> y=${y}`).toBeGreaterThanOrEqual(
+        ROAD_HINT_CLEAR_PX,
+      );
+      expect(Math.abs(y - reticleY), `reticleY=${reticleY} -> y=${y}`).toBeGreaterThanOrEqual(24);
+    }
+
+    // Exhaustive pure sweep across reticleY=440..560 x Boss x warning x callout x hint
+    const calloutYs = [454, 484, 510, 536, 560] as const;
+    const bossYs = [320, 470, 510, 560] as const;
+    let violations = 0;
+    const samples: string[] = [];
+
+    for (let reticleY = 440; reticleY <= 560; reticleY += 4) {
+      for (const bossWarnVisible of [false, true] as const) {
+        for (const hintActive of [false, true] as const) {
+          for (const calloutActive of [false, true] as const) {
+            const cYs = calloutActive ? calloutYs : ([454] as const);
+            for (const calloutY of cYs) {
+              for (const bossActive of [false, true] as const) {
+                const bYs = bossActive ? bossYs : ([470] as const);
+                for (const bossY of bYs) {
+                  const params: OverheatReticleLabelLayoutParams = {
+                    ...base,
+                    reticleY,
+                    bossWarnVisible,
+                    hintActive,
+                    calloutActive,
+                    calloutY,
+                    bossActive,
+                    bossY,
+                    roadHintActive: true,
+                    roadHintY: roadHintCenterY,
+                  };
+                  const y = computeOverheatReticleLabelY(params);
+                  const bossTop = bossY - base.bossVisualRadius - 16;
+                  const bossBot = bossY + base.bossVisualRadius + 16;
+                  const calloutClear = bossActive ? 24 : 22;
+                  const badBounds = !Number.isFinite(y) || y < base.minY || y > base.maxY;
+                  const badRoadHint = Math.abs(y - roadHintCenterY) < ROAD_HINT_CLEAR_PX;
+                  const badWarn = bossWarnVisible && y > base.warnAvoidTop && y < 298;
+                  const badHint = hintActive && Math.abs(y - base.hintY) < 22;
+                  const badCallout = calloutActive && Math.abs(y - calloutY) < calloutClear;
+                  const badBoss = bossActive && y > bossTop && y < bossBot;
+                  const badReticle = Math.abs(y - reticleY) < 24;
+                  if (
+                    badBounds ||
+                    badRoadHint ||
+                    badWarn ||
+                    badHint ||
+                    badCallout ||
+                    badBoss ||
+                    badReticle
+                  ) {
+                    violations += 1;
+                    if (samples.length < 8) {
+                      samples.push(
+                        `reticleY=${reticleY} warn=${bossWarnVisible} hint=${hintActive} callout=${calloutActive ? calloutY : 'off'} boss=${bossActive ? bossY : 'off'} -> y=${y} [bounds=${badBounds} road=${badRoadHint} warn=${badWarn} hint=${badHint} callout=${badCallout} boss=${badBoss} reticle=${badReticle}]`,
+                      );
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    expect({ violations, samples }).toEqual({ violations: 0, samples: [] });
+  });
+
+  it('54. [Wave-23C BUG-R7A-2] Read-only persistence modes (?tide=N & ?stress=N) honor unlocked turret equip across Armory UI, Showcase action/roster, storage sync, and next-run launch while preserving ?turret=X override precedence', () => {
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+    };
+    const prevSearch = win.location.search;
+
+    interface R7A2Access extends SceneTestAccess {
+      devCardsSelectedTurretId: string | null;
+      getSelectedArmoryTurretId(): string;
+      getShowcaseActionState(
+        turretId: string,
+        mode: 'unlock' | 'preview',
+        activeMidRunProgress: boolean,
+        restartArmed: boolean,
+      ): { readonly actionKind: string; readonly launchLabel: string };
+      handleArmoryTurretAction(index: number, fromPointer?: boolean): void;
+      handleShowcaseLaunchAction(fromPointerClick: boolean): void;
+      turretShowcase: {
+        open(
+          turretId: string,
+          mode: 'unlock' | 'preview',
+          bonuses?: { damageBonusRatio?: number; coolRateBonusRatio?: number },
+        ): void;
+        isOpen(): boolean;
+        close(): void;
+      };
+      showcaseRenderOptsScratch: {
+        activeTurretIndex: number;
+        equippedTurretIndex: number;
+      };
+    }
+
+    const seedStorage = (unlockedTurretIds: string[], selectedTurretId: string, ash = 300) => {
+      const seeded = migrateAndSanitizeMetaSave({
+        ash,
+        unlockedTurretIds,
+        selectedTurretId,
+        unlockedCardIds: [],
+        bonusLevels: {
+          hull_reinforce: 0,
+          barrel_calibration: 0,
+          cooling_manifold: 0,
+          ash_salvage: 0,
+        },
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      saveMetaSave(win.localStorage, seeded);
+    };
+
+    try {
+      // --- Part A: ?tide=5 read-only mode (devCardsMode === null, devTurretOverride === null) ---
+      win.location.search = '?tide=5';
+      seedStorage(['ashrain', 'ridgebreaker'], 'ashrain', 300);
+      const beforeRaw = win.localStorage.getItem(META_SAVE_KEY);
+      const setItemSpy = vi.spyOn(win.localStorage, 'setItem');
+
+      const tideScene = new AshtideScene();
+      tideScene.create();
+      const ts = tideScene as unknown as R7A2Access;
+
+      expect(ts.sim.tide).toBe(5);
+      expect(ts.sim.turret.spec.id).toBe('ashrain');
+      expect(ts.getSelectedArmoryTurretId()).toBe('ashrain');
+
+      // 1. Equip unlocked turret via Armory tile action -> Armory UI, Showcase CTA, Showcase roster all reflect ridgebreaker
+      ts.armoryOpen = true;
+      ts.handleArmoryTurretAction(1, true);
+      expect(ts.getSelectedArmoryTurretId()).toBe('ridgebreaker');
+
+      ts.renderOverlays();
+      expect(ts.armoryTurretSlots[1]!.subText.text).toBe('已装配出战');
+
+      expect(ts.getShowcaseActionState('ridgebreaker', 'preview', false, false).actionKind).toBe(
+        'launch',
+      );
+      expect(ts.getShowcaseActionState('ashrain', 'preview', false, false).actionKind).toBe(
+        'equip_and_launch',
+      );
+
+      ts.turretShowcase.open('ridgebreaker', 'preview', {
+        damageBonusRatio: 0,
+        coolRateBonusRatio: 0,
+      });
+      ts.renderOverlays();
+      expect(ts.showcaseRenderOptsScratch.equippedTurretIndex).toBe(1);
+      ts.turretShowcase.close();
+
+      // 2. External storage sync (ridgebreaker stays unlocked) MUST NOT wipe read-only turret selection
+      setItemSpy.mockRestore();
+      seedStorage(['ashrain', 'ridgebreaker'], 'ashrain', 360);
+      const setItemSpy2 = vi.spyOn(win.localStorage, 'setItem');
+      const revBeforeSync = ts.metaStoreRevision;
+      tideScene.getMetaStore().syncFromStorage();
+      expect(ts.metaStoreRevision).toBeGreaterThan(revBeforeSync);
+      expect(ts.getSelectedArmoryTurretId()).toBe('ridgebreaker');
+
+      // 3. Starting next run in ?tide=5 MUST launch with equipped ridgebreaker (not silently fall back to ashrain!)
+      ts.startNewRun(101);
+      expect(ts.sim.turret.spec.id).toBe('ridgebreaker');
+      expect(ts.sim.tide).toBe(5);
+
+      // 4. Showcase equip_and_launch switches back to ashrain and launches next run with ashrain
+      ts.armoryOpen = true;
+      ts.armoryMidRunRestartArmed = true;
+      ts.turretShowcase.open('ashrain', 'preview', {
+        damageBonusRatio: 0,
+        coolRateBonusRatio: 0,
+      });
+      expect(ts.getShowcaseActionState('ashrain', 'preview', true, true).actionKind).toBe(
+        'equip_and_launch',
+      );
+      ts.handleShowcaseLaunchAction(false);
+      expect(ts.armoryOpen).toBe(false);
+      expect(ts.sim.turret.spec.id).toBe('ashrain');
+
+      // 5. Equip ridgebreaker again, then store reset revokes ridgebreaker -> subscribe cleanly clears read-only selection
+      ts.armoryOpen = true;
+      ts.handleArmoryTurretAction(1, true);
+      expect(ts.getSelectedArmoryTurretId()).toBe('ridgebreaker');
+      tideScene.getMetaStore().resetForTesting({
+        ash: 360,
+        unlockedTurretIds: ['ashrain'],
+        selectedTurretId: 'ashrain',
+      });
+      expect(ts.getSelectedArmoryTurretId()).toBe('ashrain');
+      expect(ts.devCardsSelectedTurretId).toBeNull();
+      expect(setItemSpy2).not.toHaveBeenCalled();
+      setItemSpy2.mockRestore();
+      ts.events.emit('shutdown');
+
+      // Restore original storage for stress & turret-override checks
+      win.localStorage.setItem(META_SAVE_KEY, beforeRaw!);
+
+      // --- Part B: ?stress=50 read-only mode honors unlocked turret equip in Armory/Showcase UI & across storage sync ---
+      win.location.search = '?stress=50';
+      seedStorage(['ashrain', 'ridgebreaker'], 'ashrain', 300);
+      const stressSpy = vi.spyOn(win.localStorage, 'setItem');
+
+      const stressScene = new AshtideScene();
+      stressScene.create();
+      const ss = stressScene as unknown as R7A2Access;
+
+      ss.armoryOpen = true;
+      ss.handleArmoryTurretAction(1, true);
+      expect(ss.getSelectedArmoryTurretId()).toBe('ridgebreaker');
+      expect(ss.getShowcaseActionState('ridgebreaker', 'preview', false, false).actionKind).toBe(
+        'launch',
+      );
+      ss.turretShowcase.open('ridgebreaker', 'preview', {
+        damageBonusRatio: 0,
+        coolRateBonusRatio: 0,
+      });
+      ss.renderOverlays();
+      expect(ss.showcaseRenderOptsScratch.equippedTurretIndex).toBe(1);
+      ss.turretShowcase.close();
+
+      expect(stressSpy).not.toHaveBeenCalled();
+      stressSpy.mockRestore();
+      ss.events.emit('shutdown');
+
+      // --- Part C: Explicit ?turret=ashlance preserves strict devTurretOverride precedence over read-only equip ---
+      win.location.search = '?tide=5&turret=ashlance';
+      seedStorage(['ashrain', 'ridgebreaker', 'ashlance'], 'ashrain', 300);
+      const overrideSpy = vi.spyOn(win.localStorage, 'setItem');
+
+      const overrideScene = new AshtideScene();
+      overrideScene.create();
+      const os = overrideScene as unknown as R7A2Access;
+
+      expect(os.sim.turret.spec.id).toBe('ashlance');
+      os.armoryOpen = true;
+      os.handleArmoryTurretAction(1, true);
+      os.startNewRun(202);
+      expect(os.sim.turret.spec.id).toBe('ashlance');
+      expect(overrideSpy).not.toHaveBeenCalled();
+      overrideSpy.mockRestore();
+      os.events.emit('shutdown');
+    } finally {
+      win.location.search = prevSearch;
+    }
+  });
+
+  it('55. [Wave-23C R7B-02] Onboarding Step 1/2 defers cleanly during Boss warning banner (bossWarnTakingTop) and suppresses all onboarding cues & dead throttle highlight during boss_intro while freezing onboarding timers', () => {
+    interface R7B02Access extends SceneTestAccess {
+      bossPresentation: {
+        getState(): {
+          warning: { warningActive: boolean; bannerAlpha: number };
+        };
+      };
+      updateVisualEffects(rawDtMs: number, effDtMs: number, frozenDtMs: number): void;
+    }
+
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+    });
+    scene.create();
+    const s = scene as unknown as R7B02Access;
+
+    // Advance past opening tide banner -> Step 1 top banner visible
+    advanceMs(scene, 1600, 50);
+    expect(s.bannerTimerMs).toBe(0);
+    expect(s.onboardingFlow.getStep()).toBe('aim');
+    expect(s.onboardingStepTagLabel.visible).toBe(true);
+    expect(s.onboardingPromptLabel.visible).toBe(true);
+
+    // --- Part A: Trigger live Boss warning banner (bossWarnTakingTop) during combat ---
+    const triggerBossWarning = () => {
+      s.sim.phase = 'combat';
+      s.sim.tide = 5;
+      s.sim.tideState.tideTick = 90;
+      s.sim.tideState.pendingSpawns = [
+        {
+          spawnAtTick: 180,
+          laneX: 270,
+          spec: {
+            id: 'tidebringer-ironspine',
+            name: '铁脊执潮者',
+            archetype: 'warden',
+            maxHp: 780,
+            maxShield: 240,
+            armor: 18,
+            speed: 38,
+            radius: 44,
+            contactDamage: 50,
+            reward: 120,
+            isBoss: true,
+            formIndex: 1,
+            tidebringerId: 'tidebringer-ironspine',
+          },
+        },
+      ];
+      s.updateVisualEffects(120, 120, 0);
+    };
+
+    triggerBossWarning();
+    const warnState = s.bossPresentation.getState().warning;
+    expect(warnState.warningActive).toBe(true);
+    expect(warnState.bannerAlpha).toBeGreaterThan(0.02);
+
+    // 1. Step 1 top banner defers cleanly while Boss warning banner owns top corridor (0% overlap)
+    s.renderHud();
+    expect(s.onboardingStepTagLabel.visible).toBe(false);
+    expect(s.onboardingPromptLabel.visible).toBe(false);
+    expect(s.onboardingConfirmLabel.visible).toBe(false);
+    expect(s.isBossOnboardingBannerActive()).toBe(false);
+    expect(s.getCombatOnboardingBannerBottomY(false)).toBe(0);
+    // Deferred Step-1 road hint pill stays clear at y=510 & overheat reticle label dodges it
+    expect(s.onboardingRoadHintLabel!.visible).toBe(true);
+    s.sim.turret.overheated = true;
+    s.sim.turret.heat = s.sim.turret.spec.maxHeat;
+    s.aimX = 270;
+    s.aimY = 510;
+    s.renderWorld(1);
+    expect(Math.abs(s.overheatReticleLabel.y - 510)).toBeGreaterThanOrEqual(22);
+    s.sim.turret.overheated = false;
+    s.sim.turret.heat = 0;
+
+    // 2. Complete Step 1 -> enters Step 2 with active ✓ 瞄准就绪 confirm toast; Boss warning defers BOTH banner AND confirm timer!
+    s.onboardingFlow.recordAimMove(180, 420);
+    s.onboardingFlow.recordAimMove(310, 420);
+    s.onboardingFlow.recordHit(1);
+    expect(s.onboardingFlow.getStep()).toBe('throttle_redline');
+    const confirmBeforeWait = s.onboardingFlow.getViewState({
+      phase: 'combat',
+      isTouchMode: false,
+      visualTimeMs: 0,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(confirmBeforeWait.confirmAlpha).toBe(1);
+
+    // Tick > ONBOARDING_CONFIRM_STEP_MS (1100ms) while Boss warning stays active -> confirm toast stays frozen!
+    for (let i = 0; i < 15; i += 1) {
+      s.sim.tideState.tideTick = 90;
+      s.sim.phase = 'combat';
+      scene.update(2000 + i * 100, 100);
+    }
+    expect(s.bossPresentation.getState().warning.warningActive).toBe(true);
+    expect(s.onboardingStepTagLabel.visible).toBe(false);
+    expect(s.onboardingPromptLabel.visible).toBe(false);
+    expect(s.onboardingConfirmLabel.visible).toBe(false);
+    const confirmAfterWarnWait = s.onboardingFlow.getViewState({
+      phase: 'combat',
+      isTouchMode: false,
+      visualTimeMs: 0,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(confirmAfterWarnWait.confirmAlpha).toBe(1);
+
+    // --- Part B: boss_intro phase suppresses ALL onboarding cues (Step 1 & Step 2) and dead throttle highlight ---
+    // Clear Boss warning so only sim.phase === 'boss_intro' is active
+    s.sim.tideState.pendingSpawns = [];
+    s.updateVisualEffects(400, 400, 0);
+    expect(s.bossPresentation.getState().warning.warningActive).toBe(false);
+
+    // 1. Step 2 during boss_intro: zero labels, zero banner, zero pulsing throttle bracket or downward indicator!
+    s.sim.phase = 'boss_intro';
+    s.bannerTimerMs = 0;
+    s.hudGfx.clear();
+    s.renderOnboardingHud(s.hudGfx, true);
+    expect(s.onboardingStepTagLabel.visible).toBe(false);
+    expect(s.onboardingPromptLabel.visible).toBe(false);
+    expect(s.onboardingConfirmLabel.visible).toBe(false);
+    expect(s.onboardingRoadHintLabel!.visible).toBe(false);
+    expect(s.hudGfx.fillRects).toHaveLength(0);
+    expect(s.hudGfx.fillTriangleCalls).toBe(0);
+    expect(s.isBossOnboardingBannerActive()).toBe(false);
+    expect(s.getCombatOnboardingBannerBottomY(true)).toBe(0);
+
+    // Full renderHud() in boss_intro also leaves all onboarding labels hidden
+    s.renderHud();
+    expect(s.onboardingStepTagLabel.visible).toBe(false);
+    expect(s.onboardingPromptLabel.visible).toBe(false);
+    expect(s.onboardingConfirmLabel.visible).toBe(false);
+
+    // Confirm timer also stays frozen across boss_intro ticks
+    for (let i = 0; i < 15; i += 1) {
+      s.sim.phase = 'boss_intro';
+      scene.update(4000 + i * 100, 100);
+    }
+    const confirmAfterIntroWait = s.onboardingFlow.getViewState({
+      phase: 'combat',
+      isTouchMode: false,
+      visualTimeMs: 0,
+      flashEnabled: true,
+      flashIntensity: 1,
+    });
+    expect(confirmAfterIntroWait.confirmAlpha).toBe(1);
+
+    // 2. Returning to combat cleanly resumes Step 2 onboarding banner & throttle highlight
+    s.sim.phase = 'combat';
+    s.hudGfx.clear();
+    s.renderOnboardingHud(s.hudGfx, true);
+    expect(s.onboardingStepTagLabel.visible).toBe(true);
+    expect(s.hudGfx.fillRects.length).toBeGreaterThan(0);
+    expect(s.hudGfx.fillTriangleCalls).toBeGreaterThan(0);
+
+    s.events.emit('shutdown');
+
+    // 3. Fresh Step 1 (aim) during boss_intro also draws zero banners, zero aim chevrons, zero road hint
+    const step1Scene = new AshtideScene();
+    step1Scene.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+    });
+    step1Scene.create();
+    const s1 = step1Scene as unknown as R7B02Access;
+    s1.bannerTimerMs = 0;
+    s1.sim.phase = 'boss_intro';
+    s1.hudGfx.clear();
+    s1.renderOnboardingHud(s1.hudGfx, true);
+    expect(s1.onboardingStepTagLabel.visible).toBe(false);
+    expect(s1.onboardingPromptLabel.visible).toBe(false);
+    expect(s1.onboardingRoadHintLabel!.visible).toBe(false);
+    expect(s1.hudGfx.fillRects).toHaveLength(0);
+    expect(s1.hudGfx.fillTriangleCalls).toBe(0);
+    s1.events.emit('shutdown');
+  });
+
+  it('56. [Wave-23C R7B-03] Desktop onboardingHintLabel (y=772) and its micro-pill backdrop hide immediately on openArmory(), stay hidden across updateVisualEffects/renderHud while armoryOpen, and restore cleanly on resume', () => {
+    interface R7B03Access extends SceneTestAccess {
+      onboardingHintMs: number;
+      closeArmoryResumeRun(fromPointerClick?: boolean): void;
+      updateVisualEffects(rawDtMs: number, effDtMs: number, frozenDtMs: number): void;
+    }
+
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as R7B03Access;
+
+    const hintBackdropRects = () =>
+      s.hudGfx.fillRects.filter((r) => r.y === 762 && r.h === 20 && r.color === 0x0d1015);
+
+    // 1. Fresh desktop boot preserves legacy PC hint & micro-pill backdrop contract
+    expect(s.touchTracker.isTouchModeActive()).toBe(false);
+    expect(s.onboardingHintMs).toBeGreaterThan(0);
+    expect(s.onboardingHintLabel.visible).toBe(true);
+    s.renderHud();
+    expect(hintBackdropRects()).toHaveLength(1);
+
+    // 2. openArmory() immediately hides onboardingHintLabel (zero bleed-through on Armory panel)
+    s.openArmory(0);
+    expect(s.armoryOpen).toBe(true);
+    expect(s.onboardingHintLabel.visible).toBe(false);
+
+    // 3. renderHud() while armoryOpen draws ZERO micro-pill backdrop at y=762 and keeps label hidden
+    s.renderHud();
+    expect(s.onboardingHintLabel.visible).toBe(false);
+    expect(hintBackdropRects()).toHaveLength(0);
+
+    // 4. updateVisualEffects() while armoryOpen with onboardingHintMs > 0 MUST NOT resurrect label
+    expect(s.onboardingHintMs).toBeGreaterThan(0);
+    s.updateVisualEffects(16.67, 16.67, 0);
+    expect(s.onboardingHintLabel.visible).toBe(false);
+
+    // 5. Resuming run via closeArmoryResumeRun() while onboardingHintMs > 0 restores BOTH label and backdrop cleanly
+    s.closeArmoryResumeRun(false);
+    expect(s.armoryOpen).toBe(false);
+    s.renderHud();
+    expect(hintBackdropRects()).toHaveLength(1);
+    expect(s.onboardingHintLabel.visible).toBe(true);
+
+    s.events.emit('shutdown');
+  });
+
+  it('57. [Wave-24B BUG-R8B-01] Overheat cooldown ring, lock cross, unlock snap ring & overheatReticleLabel hide immediately on openArmory(), stay suppressed across armoryOpen update()/renderWorld() (while preserving calm base reticle ring), and restore cleanly on closeArmoryResumeRun()', () => {
+    interface R8B01Access extends SceneTestAccess {
+      fxGfx: StubGfxView;
+      lastReticleX: number;
+      lastReticleY: number;
+      lastReticleColor: number;
+      overheatUnlockReticleMs: number;
+      closeArmoryResumeRun(fromPointerClick?: boolean): void;
+    }
+
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      ash: 100,
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as R8B01Access;
+
+    const classifyReticleFx = () => {
+      const rx = s.lastReticleX;
+      const ry = s.lastReticleY;
+      const outerRing: StubGfxView['fillTriangles'] = [];
+      const lockCross: StubGfxView['fillTriangles'] = [];
+      const baseRing: StubGfxView['fillTriangles'] = [];
+      for (const t of s.fxGfx.fillTriangles) {
+        const cx = (t.x0 + t.x1 + t.x2) / 3;
+        const cy = (t.y0 + t.y1 + t.y2) / 3;
+        const d = Math.hypot(cx - rx, cy - ry);
+        if (d >= 13.5 && d <= 22.0) {
+          outerRing.push(t);
+        } else if (d < 7.0) {
+          lockCross.push(t);
+        } else if (d >= 8.2 && d <= 11.8 && t.color === s.lastReticleColor) {
+          baseRing.push(t);
+        }
+      }
+      return { outerRing, lockCross, baseRing };
+    };
+
+    try {
+      // 1. Overheated combat renders red r=18 cooldown ring, inner lock cross & visible overheatReticleLabel
+      s.sim.phase = 'combat';
+      s.sim.ashers = [];
+      s.sim.projectiles = [];
+      s.bannerTimerMs = 0;
+      s.aimX = 270;
+      s.aimY = 360;
+      s.sim.turret.overheated = true;
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+      s.fxGfx.clear();
+      s.renderWorld(1);
+      expect(s.overheatReticleLabel.visible).toBe(true);
+      expect(s.overheatReticleLabel.text).toContain('待冷');
+      const combatFx = classifyReticleFx();
+      expect(combatFx.outerRing.length).toBeGreaterThan(0);
+      expect(combatFx.lockCross.length).toBeGreaterThan(0);
+      expect(combatFx.baseRing.length).toBeGreaterThan(0);
+      expect(combatFx.baseRing[0]!.alpha).toBeCloseTo(0.94, 5);
+
+      // 2. openArmory() immediately hides overheatReticleLabel BEFORE any renderWorld() frame
+      s.openArmory(0);
+      expect(s.armoryOpen).toBe(true);
+      expect(s.overheatReticleLabel.visible).toBe(false);
+
+      // 3. First paused Armory frame via scene.update() executes renderWorld(1) while sim.phase === 'combat':
+      //    MUST keep overheatReticleLabel hidden & draw ZERO outer overheat ring / inner lock cross,
+      //    while preserving calm base reticle ring (alpha === 0.88) per core-reticle-thermal-arc contract.
+      nowClockMs += 16.67;
+      s.fxGfx.clear();
+      scene.update(nowClockMs, 16.67);
+      expect(s.overheatReticleLabel.visible).toBe(false);
+      const armoryFx = classifyReticleFx();
+      expect(armoryFx.outerRing).toHaveLength(0);
+      expect(armoryFx.lockCross).toHaveLength(0);
+      expect(armoryFx.baseRing.length).toBeGreaterThan(0);
+      expect(armoryFx.baseRing[0]!.alpha).toBeCloseTo(0.88, 5);
+
+      // 4. Opening Turret Showcase while still overheated also keeps overheatReticleLabel & overheat ring/cross suppressed
+      s.openTurretShowcase('ashrain', 'preview');
+      nowClockMs += 16.67;
+      s.fxGfx.clear();
+      scene.update(nowClockMs, 16.67);
+      expect(s.overheatReticleLabel.visible).toBe(false);
+      s.fxGfx.clear();
+      s.renderWorld(1);
+      expect(s.overheatReticleLabel.visible).toBe(false);
+      const showcaseFx = classifyReticleFx();
+      expect(showcaseFx.outerRing).toHaveLength(0);
+      expect(showcaseFx.lockCross).toHaveLength(0);
+
+      // 5. Overheat-unlock snap ring also stays suppressed while armoryOpen === true
+      s.sim.turret.overheated = false;
+      s.overheatUnlockReticleMs = 120;
+      s.fxGfx.clear();
+      s.renderWorld(1);
+      expect(s.overheatReticleLabel.visible).toBe(false);
+      expect(classifyReticleFx().outerRing).toHaveLength(0);
+      s.overheatUnlockReticleMs = 0;
+
+      // 6. Resuming run via closeArmoryResumeRun() cleanly restores overheat ring, lock cross & overheatReticleLabel
+      s.sim.turret.overheated = true;
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+      s.closeArmoryResumeRun(false);
+      expect(s.armoryOpen).toBe(false);
+      s.fxGfx.clear();
+      s.renderWorld(1);
+      expect(s.overheatReticleLabel.visible).toBe(true);
+      expect(s.overheatReticleLabel.text).toContain('待冷');
+      const resumedFx = classifyReticleFx();
+      expect(resumedFx.outerRing.length).toBeGreaterThan(0);
+      expect(resumedFx.lockCross.length).toBeGreaterThan(0);
+      expect(resumedFx.baseRing[0]!.alpha).toBeCloseTo(0.94, 5);
+    } finally {
+      s.events.emit('shutdown');
+    }
+  });
+
+  it('58. [Wave-24B BUG-R8B-02] Touch Armory pill multi-touch guard honors isCoolPadHeld() in both finger orderings (Cool-held + Armory tap ignored; Armory-down + Cool-down cancels pending Armory tap while keeping Cool held), and clean single-finger tap opens Armory after Cool release or >28px Cool drag-off', () => {
+    interface R8B02Access extends SceneTestAccess {
+      closeArmoryResumeRun(fromPointerClick?: boolean): void;
+    }
+
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      ash: 100,
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as R8B02Access;
+
+    const coolX = TOUCH_COOL_PAD_RECT.x + TOUCH_COOL_PAD_RECT.w * 0.5;
+    const coolY = TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h * 0.5;
+    const armoryX = TOUCH_ARMORY_PILL_HIT_RECT.x + 42;
+    const armoryY = TOUCH_ARMORY_PILL_HIT_RECT.y + 19;
+
+    try {
+      // 1. Ordering A: Finger #1 holds [按住散热] -> Finger #2 grazes/taps [军械库] pill ->
+      //    MUST NOT arm pending Armory tap, MUST NOT open Armory on release, and MUST keep Hold-to-Cool active!
+      s.input.emit('pointerdown', makePointer(1, coolX, coolY, true, true));
+      expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+      expect(s.computeHoldFire()).toBe(false);
+
+      nowClockMs += 20;
+      s.input.emit('pointerdown', makePointer(2, armoryX, armoryY, true, true));
+      expect(s.armoryOpen).toBe(false);
+      expect(s.touchArmoryPillDownPointerId).toBeNull();
+      expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+
+      nowClockMs += 15;
+      s.input.emit('pointermove', makePointer(2, armoryX + 2, armoryY + 1, true, true));
+      s.input.emit('pointerup', makePointer(2, armoryX + 2, armoryY + 1, true, false));
+      expect(s.armoryOpen).toBe(false);
+      expect(s.touchArmoryPillDownPointerId).toBeNull();
+      expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+      expect(s.computeHoldFire()).toBe(false);
+
+      // Release Finger #1 from Cool Pad
+      s.input.emit('pointerup', makePointer(1, coolX, coolY, true, false));
+      expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+
+      // 2. Ordering B1: Finger #3 presses [军械库] pill -> Finger #4 presses [按住散热] ->
+      //    Cool Pad pointerdown MUST cancel pending Armory tap; Finger #3 release MUST NOT open Armory while Cool stays held!
+      nowClockMs += 30;
+      s.input.emit('pointerdown', makePointer(3, armoryX, armoryY, true, true));
+      expect(s.touchArmoryPillDownPointerId).toBe(3);
+      expect(s.armoryOpen).toBe(false);
+
+      nowClockMs += 15;
+      s.input.emit('pointerdown', makePointer(4, coolX, coolY, true, true));
+      expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+      expect(s.touchArmoryPillDownPointerId).toBeNull();
+
+      nowClockMs += 15;
+      s.input.emit('pointermove', makePointer(3, armoryX + 1, armoryY, true, true));
+      s.input.emit('pointerup', makePointer(3, armoryX + 1, armoryY, true, false));
+      expect(s.armoryOpen).toBe(false);
+      expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+
+      s.input.emit('pointerup', makePointer(4, coolX, coolY, true, false));
+      expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+
+      // 3. Ordering B2: Finger #5 presses [军械库] -> Finger #6 presses Cool Pad -> Finger #6 releases Cool Pad ->
+      //    Finger #5 releases [军械库] -> STILL MUST NOT open Armory (pending tap was cleared when Cool Pad engaged!)
+      nowClockMs += 30;
+      s.input.emit('pointerdown', makePointer(5, armoryX, armoryY, true, true));
+      expect(s.touchArmoryPillDownPointerId).toBe(5);
+      nowClockMs += 15;
+      s.input.emit('pointerdown', makePointer(6, coolX, coolY, true, true));
+      expect(s.touchArmoryPillDownPointerId).toBeNull();
+      expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+      nowClockMs += 15;
+      s.input.emit('pointerup', makePointer(6, coolX, coolY, true, false));
+      expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+      nowClockMs += 15;
+      s.input.emit('pointerup', makePointer(5, armoryX, armoryY, true, false));
+      expect(s.armoryOpen).toBe(false);
+
+      // 4. Positive path A: After Cool Pad release, a clean single-finger tap on [军械库] pill opens Armory cleanly
+      nowClockMs += 30;
+      s.input.emit('pointerdown', makePointer(7, armoryX, armoryY, true, true));
+      expect(s.touchArmoryPillDownPointerId).toBe(7);
+      expect(s.armoryOpen).toBe(false);
+      nowClockMs += 20;
+      s.input.emit('pointerup', makePointer(7, armoryX + 1, armoryY + 1, true, false));
+      expect(s.armoryOpen).toBe(true);
+
+      // Resume combat for drag-off Cool Pad test
+      s.closeArmoryResumeRun(false);
+      expect(s.armoryOpen).toBe(false);
+
+      // 5. Positive path B: Dragging Cool Pad finger off pad past 28px slop (Wave-23B) ends Cool Pad hold,
+      //    allowing a subsequent clean tap on [军械库] pill to open Armory cleanly!
+      nowClockMs += 30;
+      s.input.emit('pointerdown', makePointer(8, coolX, coolY, true, true));
+      expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+      nowClockMs += 15;
+      // Drag well outside TOUCH_COOL_PAD_HIT_RECT (414..532, 851..905) + 28px slop
+      s.input.emit('pointermove', makePointer(8, coolX - 120, coolY - 80, true, true));
+      expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+
+      nowClockMs += 20;
+      s.input.emit('pointerdown', makePointer(9, armoryX, armoryY, true, true));
+      expect(s.touchArmoryPillDownPointerId).toBe(9);
+      nowClockMs += 15;
+      s.input.emit('pointerup', makePointer(9, armoryX, armoryY, true, false));
+      expect(s.armoryOpen).toBe(true);
+
+      s.input.emit('pointerup', makePointer(8, coolX - 120, coolY - 80, true, false));
+    } finally {
+      s.events.emit('shutdown');
+    }
+  });
+
+  it('59. [Wave-24B BUG-R8A-4] window storage event for META_SAVE_FUTURE_BACKUP_KEY, META_SAVE_BACKUP_KEY & null invokes syncFromStorage() + retryBackupMirror() to heal .bak and clear stale 保存失败 UI while ignoring unrelated keys', () => {
+    const backing = new Map<string, string>();
+    let failBackupWrites = false;
+    let failFutureWrites = false;
+    const flakyStorage: StorageLike = {
+      getItem: (k) => backing.get(k) ?? null,
+      setItem: (k, v) => {
+        if (k === META_SAVE_BACKUP_KEY && failBackupWrites) {
+          throw new Error('QuotaExceededError: backup full');
+        }
+        if (k === META_SAVE_FUTURE_BACKUP_KEY && failFutureWrites) {
+          throw new Error('QuotaExceededError: future archive full');
+        }
+        backing.set(k, v);
+      },
+      removeItem: (k) => {
+        backing.delete(k);
+      },
+    };
+
+    const win = (globalThis as Record<string, unknown>).window as {
+      localStorage: StorageLike;
+    };
+    win.localStorage = flakyStorage;
+
+    // Build valid current v2 primary + valid enveloped v99 future-schema .bak
+    const liveV2Str = JSON.stringify(
+      createMetaSaveEnvelope(
+        migrateAndSanitizeMetaSave({
+          ash: 200,
+          totalAshEarned: 200,
+          unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+          selectedTurretId: 'ashrain',
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        }),
+      ),
+    );
+    const v99Payload = {
+      schemaVersion: 99,
+      ash: 500,
+      totalAshEarned: 1200,
+      selectedTurretId: 'ridgebreaker',
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      unlockedCardIds: [...STARTER_CARD_IDS, 'v99-quantum-card'],
+      bonusLevels: { hull_reinforce: 2, barrel_calibration: 1, cooling_manifold: 0, ash_salvage: 0 },
+      stats: { runsCompleted: 5, victories: 2, bestTide: 20, totalKills: 900 },
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      futureRelics: ['sun-core'],
+    };
+    const v99EnvStr = JSON.stringify({
+      v: 99,
+      checksum: computeMetaChecksum(v99Payload),
+      payload: v99Payload,
+    });
+
+    backing.set(META_SAVE_KEY, liveV2Str);
+    backing.set(META_SAVE_BACKUP_KEY, v99EnvStr);
+    failFutureWrites = true;
+
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+    const store = scene.getMetaStore();
+    const syncSpy = vi.spyOn(store, 'syncFromStorage');
+    const retrySpy = vi.spyOn(store, 'retryBackupMirror');
+
+    try {
+      // 1. Initial boot kept primarySaved:true, backupSaved:false because archiving v99 .bak threw QuotaExceededError
+      expect(store.getLastSaveResult().ok).toBe(false);
+      expect(store.getLastSaveResult().primarySaved).toBe(true);
+      expect(store.getLastSaveResult().backupSaved).toBe(false);
+      expect(backing.get(META_SAVE_BACKUP_KEY)).toBe(v99EnvStr);
+
+      s.openArmory(0);
+      s.renderOverlays();
+      expect(s.armoryHeaderAsh.text).toContain('保存失败');
+      syncSpy.mockClear();
+      retrySpy.mockClear();
+
+      // 2. Unrelated storage key MUST be ignored (0 syncFromStorage, 0 retryBackupMirror)
+      emitWindowEvent('storage', { key: 'unrelated.other.key' });
+      expect(syncSpy).not.toHaveBeenCalled();
+      expect(retrySpy).not.toHaveBeenCalled();
+      expect(store.getLastSaveResult().ok).toBe(false);
+
+      // 3. Side-by-side visible Window B archives v99 into META_SAVE_FUTURE_BACKUP_KEY and emits storage event:
+      //    Tab A MUST call syncFromStorage() + retryBackupMirror(), heal .bak to liveV2Str, and clear "保存失败" UI!
+      failFutureWrites = false;
+      backing.set(META_SAVE_FUTURE_BACKUP_KEY, v99EnvStr);
+      emitWindowEvent('storage', { key: META_SAVE_FUTURE_BACKUP_KEY });
+      expect(syncSpy).toHaveBeenCalledTimes(1);
+      expect(retrySpy).toHaveBeenCalledTimes(1);
+      expect(backing.get(META_SAVE_BACKUP_KEY)).toBe(liveV2Str);
+      expect(backing.get(META_SAVE_FUTURE_BACKUP_KEY)).toBe(v99EnvStr);
+      expect(store.getLastSaveResult().ok).toBe(true);
+      s.renderOverlays();
+      expect(s.armoryHeaderAsh.text).toContain('200');
+      expect(s.armoryHeaderAsh.text).not.toContain('保存失败');
+
+      // 4. Backup-only write failure followed by META_SAVE_BACKUP_KEY storage event heals .bak and clears "保存失败"
+      syncSpy.mockClear();
+      retrySpy.mockClear();
+      failBackupWrites = true;
+      store.selectTurret('ridgebreaker');
+      expect(store.getLastSaveResult().ok).toBe(false);
+      expect(store.getLastSaveResult().primarySaved).toBe(true);
+      expect(store.getLastSaveResult().backupSaved).toBe(false);
+      expect(backing.get(META_SAVE_BACKUP_KEY)).not.toBe(backing.get(META_SAVE_KEY));
+      s.renderOverlays();
+      expect(s.armoryHeaderAsh.text).toContain('保存失败');
+
+      failBackupWrites = false;
+      emitWindowEvent('storage', { key: META_SAVE_BACKUP_KEY });
+      expect(syncSpy).toHaveBeenCalledTimes(1);
+      expect(retrySpy).toHaveBeenCalledTimes(1);
+      expect(backing.get(META_SAVE_BACKUP_KEY)).toBe(backing.get(META_SAVE_KEY));
+      expect(store.getLastSaveResult().ok).toBe(true);
+      s.renderOverlays();
+      expect(s.armoryHeaderAsh.text).not.toContain('保存失败');
+
+      // 5. Backup-only write failure followed by key:null (Storage.clear broadcast) heals .bak and clears "保存失败"
+      syncSpy.mockClear();
+      retrySpy.mockClear();
+      failBackupWrites = true;
+      store.selectTurret('ashrain');
+      expect(store.getLastSaveResult().ok).toBe(false);
+      expect(store.getLastSaveResult().primarySaved).toBe(true);
+      expect(store.getLastSaveResult().backupSaved).toBe(false);
+      s.renderOverlays();
+      expect(s.armoryHeaderAsh.text).toContain('保存失败');
+
+      failBackupWrites = false;
+      emitWindowEvent('storage', { key: null });
+      expect(syncSpy).toHaveBeenCalledTimes(1);
+      expect(retrySpy).toHaveBeenCalledTimes(1);
+      expect(backing.get(META_SAVE_BACKUP_KEY)).toBe(backing.get(META_SAVE_KEY));
+      expect(store.getLastSaveResult().ok).toBe(true);
+      s.renderOverlays();
+      expect(s.armoryHeaderAsh.text).not.toContain('保存失败');
+    } finally {
+      syncSpy.mockRestore();
+      retrySpy.mockRestore();
+      s.events.emit('shutdown');
+    }
+  });
+
+  it('60. [Wave-24E R9 BUG-R9-01] Read-only modes with explicit ?turret=X override (?cards=all&turret=ashrain & ?tide=5&turret=ashrain) show overridden turret in Armory/Showcase, reject turret switch without fake equip notice or pending loadout change, guard reconcilePendingRunStartLoadoutChanges, and launch overridden turret with 0 fake equip cue', () => {
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+      __ashtideTelemetry?: () => {
+        turret: { id: string };
+        meta: { selectedTurretId: string };
+      };
+    };
+    const prevSearch = win.location.search;
+    const prevRaw = win.localStorage.getItem(META_SAVE_KEY);
+
+    interface PendingLoadoutChangeView {
+      readonly kind: 'upgrade_bonus' | 'unlock_card' | 'unlock_turret' | 'equip_turret';
+      readonly id: string;
+      readonly label: string;
+      readonly shortLabel: string;
+    }
+
+    interface R901Access extends SceneTestAccess {
+      devCardsSelectedTurretId: string | null;
+      armoryLockedPulseMs: number;
+      bannerSubtitleText: string;
+      pendingRunStartLoadoutChanges: PendingLoadoutChangeView[];
+      showcaseHintLabel: StubTextView;
+      getSelectedArmoryTurretId(): string;
+      getShowcaseActionState(
+        turretId: string,
+        mode: 'unlock' | 'preview',
+        activeMidRunProgress: boolean,
+        restartArmed: boolean,
+      ): { readonly actionKind: string; readonly launchLabel: string };
+      handleArmoryTurretAction(index: number, fromPointer?: boolean): void;
+      handleShowcaseLaunchAction(fromPointerClick: boolean): void;
+      reconcilePendingRunStartLoadoutChanges(
+        metaState: ReturnType<ReturnType<AshtideScene['getMetaStore']>['getState']>,
+        launchedTurretId?: string,
+      ): PendingLoadoutChangeView[];
+      turretShowcase: {
+        open(
+          turretId: string,
+          mode: 'unlock' | 'preview',
+          bonuses?: { damageBonusRatio?: number; coolRateBonusRatio?: number },
+        ): void;
+        isOpen(): boolean;
+        close(): void;
+      };
+      showcaseRenderOptsScratch: {
+        activeTurretIndex: number;
+        equippedTurretIndex: number;
+      };
+    }
+
+    const EXPECTED_LOCKED_NOTICE = '当前已锁定指定测试炮型，无法切换装配';
+    const estimateNoticeWidthPx = (text: string): number => {
+      let width = 0;
+      for (let i = 0; i < text.length; i += 1) {
+        width += text.charCodeAt(i) > 0xff ? 12 : 6.8;
+      }
+      return width;
+    };
+
+    const seedStorage = (unlockedTurretIds: string[], selectedTurretId: string, ash = 300) => {
+      const seeded = migrateAndSanitizeMetaSave({
+        ash,
+        unlockedTurretIds,
+        selectedTurretId,
+        unlockedCardIds: [],
+        bonusLevels: {
+          hull_reinforce: 0,
+          barrel_calibration: 0,
+          cooling_manifold: 0,
+          ash_salvage: 0,
+        },
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      saveMetaSave(win.localStorage, seeded);
+    };
+
+    try {
+      // --- Part A: ?cards=all&turret=ashrain while storage has ridgebreaker unlocked & selected ---
+      seedStorage(['ashrain', 'ridgebreaker'], 'ridgebreaker', 300);
+      win.location.search = '?cards=all&turret=ashrain';
+      const setItemSpyA = vi.spyOn(win.localStorage, 'setItem');
+
+      const cardsScene = new AshtideScene();
+      cardsScene.create();
+      const cs = cardsScene as unknown as R901Access;
+
+      try {
+        // 1. Active sim & Armory selection both reflect URL override 'ashrain' (NOT storage 'ridgebreaker')
+        expect(cs.sim.turret.spec.id).toBe('ashrain');
+        expect(cs.getSelectedArmoryTurretId()).toBe('ashrain');
+        expect(win.__ashtideTelemetry?.().turret.id).toBe('ashrain');
+        expect(win.__ashtideTelemetry?.().meta.selectedTurretId).toBe('ridgebreaker');
+
+        // 2. Armory overlay highlights slot 0 (ashrain) as equipped, NOT slot 1 (ridgebreaker)
+        cs.armoryOpen = true;
+        cs.renderOverlays();
+        expect(cs.armoryTurretSlots[0]!.subText.text).toBe('已装配出战');
+        expect(cs.armoryTurretSlots[1]!.subText.text).not.toBe('已装配出战');
+
+        // 3. Showcase action state & roster pips reflect overridden 'ashrain' as equipped
+        expect(cs.getShowcaseActionState('ashrain', 'preview', false, false).actionKind).toBe(
+          'launch',
+        );
+        expect(cs.getShowcaseActionState('ridgebreaker', 'preview', false, false).actionKind).toBe(
+          'equip_and_launch',
+        );
+        cs.turretShowcase.open('ridgebreaker', 'preview', {
+          damageBonusRatio: 0,
+          coolRateBonusRatio: 0,
+        });
+        cs.renderOverlays();
+        expect(cs.showcaseRenderOptsScratch.activeTurretIndex).toBe(1);
+        expect(cs.showcaseRenderOptsScratch.equippedTurretIndex).toBe(0);
+        cs.turretShowcase.close();
+
+        // 4. Armory tile click on unlocked non-override turret (ridgebreaker) shows locked-override notice,
+        //    clears locked pulse, writes ZERO devCardsSelectedTurretId, ZERO pendingRunStartLoadoutChanges, and NO fake "已装配"
+        cs.armoryLockedPulseMs = 200;
+        cs.handleArmoryTurretAction(1, true);
+        expect(cs.devCardsSelectedTurretId).toBeNull();
+        expect(cs.armoryLockedPulseMs).toBe(0);
+        expect(cs.armoryNotice).toBe(EXPECTED_LOCKED_NOTICE);
+        expect(cs.armoryNotice).not.toContain('已装配');
+        expect(estimateNoticeWidthPx(cs.armoryNotice)).toBeLessThanOrEqual(448);
+        expect(cs.pendingRunStartLoadoutChanges).toHaveLength(0);
+        cs.renderOverlays();
+        expect(cs.armoryNoticeLabel.text).toBe(EXPECTED_LOCKED_NOTICE);
+        expect(cs.armoryNoticeLabel.style.color).toBe('#fca5a5');
+
+        // 5. Showcase equip_and_launch on unlocked non-override turret (ridgebreaker) rejects cleanly
+        //    without faking equip, without pending loadout change, and without launching wrong turret
+        cs.armoryNotice = '';
+        cs.armoryLockedPulseMs = 200;
+        cs.turretShowcase.open('ridgebreaker', 'preview', {
+          damageBonusRatio: 0,
+          coolRateBonusRatio: 0,
+        });
+        const prevSeed = cs.sim.seed;
+        cs.handleShowcaseLaunchAction(true);
+        expect(cs.armoryOpen).toBe(true);
+        expect(cs.turretShowcase.isOpen()).toBe(true);
+        expect(cs.sim.seed).toBe(prevSeed);
+        expect(cs.devCardsSelectedTurretId).toBeNull();
+        expect(cs.armoryLockedPulseMs).toBe(0);
+        expect(cs.armoryNotice).toBe(EXPECTED_LOCKED_NOTICE);
+        expect(cs.armoryNotice).not.toContain('已装配');
+        expect(cs.pendingRunStartLoadoutChanges).toHaveLength(0);
+        cs.renderOverlays();
+        expect(cs.showcaseHintLabel.text).toBe(EXPECTED_LOCKED_NOTICE);
+        cs.turretShowcase.close();
+
+        // 6. reconcilePendingRunStartLoadoutChanges defense-in-depth drops non-launched equip_turret entries
+        cs.pendingRunStartLoadoutChanges = [
+          {
+            kind: 'equip_turret',
+            id: 'ridgebreaker',
+            label: '脊破者 · 中程穿甲',
+            shortLabel: '脊破者',
+          },
+        ];
+        expect(
+          cs.reconcilePendingRunStartLoadoutChanges(cardsScene.getMetaStore().getState()),
+        ).toEqual([]);
+
+        // 7. startNewRun() launches overridden 'ashrain' with 0 fake equip cue and 0 storage writes
+        cs.startNewRun(303);
+        expect(cs.sim.turret.spec.id).toBe('ashrain');
+        expect(cs.pendingRunStartLoadoutChanges).toHaveLength(0);
+        expect(cs.bannerSubtitleText).toBe('');
+        expect(setItemSpyA).not.toHaveBeenCalled();
+      } finally {
+        setItemSpyA.mockRestore();
+        cs.events.emit('shutdown');
+      }
+
+      // --- Part B: ?tide=5&turret=ashrain (mid-run active progress) also rejects non-override equip without arming restart or faking equip ---
+      seedStorage(['ashrain', 'ridgebreaker'], 'ridgebreaker', 300);
+      win.location.search = '?tide=5&turret=ashrain';
+      const setItemSpyB = vi.spyOn(win.localStorage, 'setItem');
+
+      const tideScene = new AshtideScene();
+      tideScene.create();
+      const ts = tideScene as unknown as R901Access;
+
+      try {
+        expect(ts.sim.tide).toBe(5);
+        expect(ts.sim.turret.spec.id).toBe('ashrain');
+        expect(ts.getSelectedArmoryTurretId()).toBe('ashrain');
+
+        ts.armoryOpen = true;
+        ts.handleArmoryTurretAction(1, true);
+        expect(ts.devCardsSelectedTurretId).toBeNull();
+        expect(ts.armoryNotice).toBe(EXPECTED_LOCKED_NOTICE);
+        expect(ts.armoryNotice).not.toContain('已装配');
+        expect(ts.pendingRunStartLoadoutChanges).toHaveLength(0);
+
+        ts.armoryNotice = '';
+        ts.turretShowcase.open('ridgebreaker', 'preview', {
+          damageBonusRatio: 0,
+          coolRateBonusRatio: 0,
+        });
+        ts.handleShowcaseLaunchAction(true);
+        expect(ts.armoryMidRunRestartArmed).toBe(false);
+        expect(ts.armoryOpen).toBe(true);
+        expect(ts.turretShowcase.isOpen()).toBe(true);
+        expect(ts.devCardsSelectedTurretId).toBeNull();
+        expect(ts.armoryNotice).toBe(EXPECTED_LOCKED_NOTICE);
+        expect(ts.pendingRunStartLoadoutChanges).toHaveLength(0);
+        ts.turretShowcase.close();
+
+        ts.startNewRun(404);
+        expect(ts.sim.turret.spec.id).toBe('ashrain');
+        expect(ts.bannerSubtitleText).toBe('');
+        expect(setItemSpyB).not.toHaveBeenCalled();
+      } finally {
+        setItemSpyB.mockRestore();
+        ts.events.emit('shutdown');
+      }
+    } finally {
+      win.location.search = prevSearch;
+      if (prevRaw !== null) {
+        win.localStorage.setItem(META_SAVE_KEY, prevRaw);
+      } else {
+        win.localStorage.removeItem(META_SAVE_KEY);
+      }
+    }
+  });
+
+  it('61. [Wave-25B R10-B BUG-R10B-02] Multi-touch window touchcancel with matchedAny && unmatchedFiniteCount > 0 falls back to clearPointerButtons() so unmapped aim/cool touches never leak stuck held while exact deduped cancels preserve surviving finger', () => {
+    class MockTouchEvent {}
+    (globalThis as Record<string, unknown>).TouchEvent = MockTouchEvent;
+
+    try {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneTestAccess;
+      advanceMs(scene, 1600, 50);
+
+      // 1. Unmapped Aim (no Touch.identifier recorded) + mapped Cool Pad (identifier=302):
+      //    window touchcancel reports BOTH mapped 302 AND unmapped 901 with 0 dedupe credits -> MUST NOT leave Aim stuck held!
+      s.input.emit('pointerdown', makePointer(1, 270, 460, true, true));
+      s.input.emit(
+        'pointerdown',
+        makePointer(
+          2,
+          TOUCH_COOL_PAD_RECT.x + 30,
+          TOUCH_COOL_PAD_RECT.y + 20,
+          true,
+          true,
+          undefined,
+          false,
+          302,
+        ),
+      );
+      expect(s.touchTracker.isAimPointerActive()).toBe(true);
+      expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+      expect(s.pointerDownLeft).toBe(true);
+      expect(s.touchIdentifierToPointerId.get(302)).toBe(2);
+
+      emitWindowEvent('touchcancel', {
+        changedTouches: [{ identifier: 302 }, { identifier: 901 }],
+      });
+      expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+      expect(s.touchTracker.isAimPointerActive()).toBe(false);
+      expect(s.touchTracker.hasActiveTouchPointer()).toBe(false);
+      expect(s.pointerDownLeft).toBe(false);
+      expect(s.computeHoldFire()).toBe(false);
+      expect(s.activePointerIds.size).toBe(0);
+      expect(s.touchIdentifierToPointerId.size).toBe(0);
+      expect(s.touchTracker.isTouchModeActive()).toBe(true);
+
+      // 2. Mapped Aim (identifier=303) + unmapped Cool Pad (no Touch.identifier):
+      //    window touchcancel reports BOTH mapped 303 AND unmapped 902 -> MUST NOT leave Cool Pad stuck held!
+      nowClockMs += 150;
+      s.input.emit('pointerdown', makePointer(1, 270, 460, true, true, undefined, false, 303));
+      s.input.emit(
+        'pointerdown',
+        makePointer(2, TOUCH_COOL_PAD_RECT.x + 30, TOUCH_COOL_PAD_RECT.y + 20, true, true),
+      );
+      expect(s.touchTracker.isAimPointerActive()).toBe(true);
+      expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+
+      emitWindowEvent('touchcancel', {
+        changedTouches: [{ identifier: 303 }, { identifier: 902 }],
+      });
+      expect(s.touchTracker.isAimPointerActive()).toBe(false);
+      expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+      expect(s.touchTracker.hasActiveTouchPointer()).toBe(false);
+      expect(s.pointerDownLeft).toBe(false);
+
+      // 3. Partial dedupe (1 Phaser dedupe credit, but 2 unmatched + 1 matched in same touchcancel):
+      //    After consuming 1 dedupe credit, unmatchedFiniteCount === 1 still remains -> MUST clearPointerButtons()!
+      nowClockMs += 150;
+      s.input.emit('pointerdown', makePointer(1, 270, 460, true, true));
+      s.input.emit(
+        'pointerdown',
+        makePointer(
+          2,
+          TOUCH_COOL_PAD_RECT.x + 30,
+          TOUCH_COOL_PAD_RECT.y + 20,
+          true,
+          true,
+          undefined,
+          false,
+          304,
+        ),
+      );
+      s.input.emit('pointerdown', makePointer(3, 210, 420, true, true, undefined, false, 305));
+      // Phaser cancels Finger #3 (305) first -> pendingWindowCancelDedupeCount = 1
+      s.input.emit('pointerup', makePointer(3, 210, 420, true, false, undefined, true, 305));
+      // Window touchcancel reports 304 (matched), 305 (deduped), AND 999 (still unmatched!)
+      emitWindowEvent('touchcancel', {
+        changedTouches: [{ identifier: 304 }, { identifier: 305 }, { identifier: 999 }],
+      });
+      expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+      expect(s.touchTracker.isAimPointerActive()).toBe(false);
+      expect(s.pointerDownLeft).toBe(false);
+
+      // 4. Control: exact dedupe (1 Phaser dedupe credit + 1 matched + 1 deduped -> unmatchedFiniteCount === 0)
+      //    STILL preserves surviving mapped Aim finger!
+      nowClockMs += 150;
+      s.input.emit('pointerdown', makePointer(1, 270, 460, true, true, undefined, false, 310));
+      s.input.emit(
+        'pointerdown',
+        makePointer(
+          2,
+          TOUCH_COOL_PAD_RECT.x + 30,
+          TOUCH_COOL_PAD_RECT.y + 20,
+          true,
+          true,
+          undefined,
+          false,
+          311,
+        ),
+      );
+      s.input.emit('pointerdown', makePointer(3, 210, 420, true, true, undefined, false, 312));
+      s.input.emit(
+        'pointerup',
+        makePointer(
+          2,
+          TOUCH_COOL_PAD_RECT.x + 30,
+          TOUCH_COOL_PAD_RECT.y + 20,
+          true,
+          false,
+          undefined,
+          true,
+          311,
+        ),
+      );
+      emitWindowEvent('touchcancel', {
+        changedTouches: [{ identifier: 311 }, { identifier: 312 }],
+      });
+      expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+      expect(s.activePointerIds.has(3)).toBe(false);
+      expect(s.touchTracker.getAimPointerId()).toBe(1);
+      expect(s.touchTracker.isAimPointerActive()).toBe(true);
+      expect(s.pointerDownLeft).toBe(true);
+
+      s.events.emit('shutdown');
+    } finally {
+      delete (globalThis as Record<string, unknown>).TouchEvent;
+    }
+  });
+
+  it('62. [Wave-25B R10-B BUG-R10B-01] Upgrade card long-press detail panel clears on >28px drag-off, lift on another card, pointerupoutside, pointercancel, window touchcancel, and window pointercancel while keeping normal valid long-press open', () => {
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    s.sim.phase = 'upgrade';
+    s.sim.activeDraftKind = 'rule_card';
+    s.sim.upgradeChoices = UPGRADE_CARDS.slice(0, 3).map((card) => ({
+      id: card.id,
+      name: card.name,
+      category: '规则卡',
+      summary: card.ruleHook.ruleChangeSummary,
+      kind: 'rule_card' as const,
+    }));
+    s.enterUpgradePhase();
+    s.upgradeInputLockMs = 0;
+    s.renderOverlays();
+
+    let fakeNow = 1000;
+    const perfSpy = vi.spyOn(performance, 'now').mockImplementation(() => fakeNow);
+    try {
+      // 3-choice layout: Card 0 [216..380], gap (380..398), Card 1 [398..562], Card 2 [562..726]
+
+      // 1. Drag-off > 28px after long-press already triggered (>= 320ms) clears detail immediately and stays cleared on release
+      s.pendingCardIndex = null;
+      s.input.emit('pointerdown', makePointer(51, 270, 290, true, true));
+      fakeNow = 1380;
+      s.renderOverlays();
+      expect(s.touchUpgradeLongPressTriggered).toBe(true);
+      expect(s.touchUpgradeDetailIndex).toBe(0);
+      expect(s.upgradeDetailTitle.visible).toBe(true);
+
+      s.input.emit('pointermove', makePointer(51, 270, 340, true, true)); // 50px > 28px
+      s.renderOverlays();
+      expect(s.touchUpgradeDetailIndex).toBe(-1);
+      expect(s.upgradeDetailTitle.visible).toBe(false);
+
+      // Drifting back onto Card 0 and lifting must neither pick nor reopen detail
+      s.input.emit('pointermove', makePointer(51, 270, 290, true, true));
+      s.input.emit('pointerup', makePointer(51, 270, 290, true, false));
+      s.renderOverlays();
+      expect(s.pendingCardIndex).toBeNull();
+      expect(s.touchUpgradeDetailIndex).toBe(-1);
+      expect(s.upgradeDetailTitle.visible).toBe(false);
+
+      // 2a. Slide <= 28px onto ANOTHER card (Card 0 bottom y=376 -> Card 1 top y=400, 24px) and lift clears detail
+      fakeNow = 2000;
+      s.input.emit('pointerdown', makePointer(52, 270, 376, true, true));
+      fakeNow = 2380;
+      s.renderOverlays();
+      expect(s.touchUpgradeDetailIndex).toBe(0);
+      expect(s.upgradeDetailTitle.visible).toBe(true);
+
+      s.input.emit('pointermove', makePointer(52, 270, 400, true, true));
+      s.input.emit('pointerup', makePointer(52, 270, 400, true, false));
+      s.renderOverlays();
+      expect(s.pendingCardIndex).toBeNull();
+      expect(s.touchUpgradeDetailIndex).toBe(-1);
+      expect(s.upgradeDetailTitle.visible).toBe(false);
+
+      // 2b. Direct lift on another card without intervening pointermove also clears detail
+      fakeNow = 2600;
+      s.input.emit('pointerdown', makePointer(53, 270, 376, true, true));
+      fakeNow = 2980;
+      s.renderOverlays();
+      expect(s.touchUpgradeDetailIndex).toBe(0);
+      s.input.emit('pointerup', makePointer(53, 270, 400, true, false));
+      s.renderOverlays();
+      expect(s.pendingCardIndex).toBeNull();
+      expect(s.touchUpgradeDetailIndex).toBe(-1);
+      expect(s.upgradeDetailTitle.visible).toBe(false);
+
+      // 3. pointerupoutside (allowModalConfirm === false) clears detail even at same coords
+      fakeNow = 3200;
+      s.input.emit('pointerdown', makePointer(54, 270, 290, true, true));
+      fakeNow = 3580;
+      s.renderOverlays();
+      expect(s.touchUpgradeDetailIndex).toBe(0);
+      s.input.emit('pointerupoutside', makePointer(54, 270, 290, true, false));
+      s.renderOverlays();
+      expect(s.pendingCardIndex).toBeNull();
+      expect(s.touchUpgradeDetailIndex).toBe(-1);
+      expect(s.upgradeDetailTitle.visible).toBe(false);
+
+      // 4. Phaser pointercancel clears detail
+      fakeNow = 4000;
+      s.input.emit('pointerdown', makePointer(55, 270, 480, true, true));
+      fakeNow = 4380;
+      s.renderOverlays();
+      expect(s.touchUpgradeDetailIndex).toBe(1);
+      s.input.emit('pointercancel', makePointer(55, 270, 480, true, false, undefined, true));
+      s.renderOverlays();
+      expect(s.touchUpgradeDetailIndex).toBe(-1);
+      expect(s.upgradeDetailTitle.visible).toBe(false);
+
+      // 5. window touchcancel (exact matched Touch.identifier) clears detail
+      fakeNow = 5000;
+      s.input.emit('pointerdown', makePointer(56, 270, 480, true, true, undefined, false, 501));
+      fakeNow = 5380;
+      s.renderOverlays();
+      expect(s.touchUpgradeDetailIndex).toBe(1);
+      emitWindowEvent('touchcancel', { changedTouches: [{ identifier: 501 }] });
+      s.renderOverlays();
+      expect(s.touchUpgradeDetailIndex).toBe(-1);
+      expect(s.upgradeDetailTitle.visible).toBe(false);
+
+      // 6. window pointercancel (exact matched pointerId, TouchEvent absent) clears detail
+      fakeNow = 6000;
+      s.input.emit('pointerdown', makePointer(57, 270, 660, true, true, 57));
+      fakeNow = 6380;
+      s.renderOverlays();
+      expect(s.touchUpgradeDetailIndex).toBe(2);
+      emitWindowEvent('pointercancel', { pointerId: 57, pointerType: 'touch' });
+      s.renderOverlays();
+      expect(s.touchUpgradeDetailIndex).toBe(-1);
+      expect(s.upgradeDetailTitle.visible).toBe(false);
+
+      // 7. Control: normal valid long-press (>= 320ms held & released within <= 28px on same card) STILL stays open,
+      //    and a later cancelled short press (< 320ms) on another card does NOT falsely close it
+      fakeNow = 7000;
+      s.input.emit('pointerdown', makePointer(58, 270, 290, true, true));
+      fakeNow = 7380;
+      s.renderOverlays();
+      expect(s.touchUpgradeDetailIndex).toBe(0);
+      s.input.emit('pointerup', makePointer(58, 270, 298, true, false)); // 8px <= 28px, same Card 0
+      s.renderOverlays();
+      expect(s.pendingCardIndex).toBeNull();
+      expect(s.touchUpgradeDetailIndex).toBe(0);
+      expect(s.upgradeDetailTitle.visible).toBe(true);
+
+      fakeNow = 7600;
+      s.input.emit('pointerdown', makePointer(59, 270, 480, true, true));
+      fakeNow = 7700; // 100ms < 320ms
+      s.input.emit('pointercancel', makePointer(59, 270, 480, true, false, undefined, true));
+      s.renderOverlays();
+      expect(s.touchUpgradeDetailIndex).toBe(0);
+      expect(s.upgradeDetailTitle.visible).toBe(true);
+    } finally {
+      perfSpy.mockRestore();
+    }
+
+    s.events.emit('shutdown');
+  });
+
+  it('63. [Wave-25B R10-B BUG-R10B-03] Mid-run Armory turret equip uses touch-native 轻点返回战斗 in touch mode (normal, read-only ?cards=all, already_unlocked sync race, and saveFailed <= 448px) while preserving [Esc] / [H] 返回战斗 on desktop', () => {
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+    };
+    const prevSearch = win.location.search;
+    const prevRaw = win.localStorage.getItem(META_SAVE_KEY);
+
+    interface R10B03Access extends SceneTestAccess {
+      openArmory(inputLockMs?: number): void;
+      handleArmoryTurretAction(index: number, fromPointer?: boolean): void;
+    }
+
+    const estimateNoticeWidthPx = (text: string): number => {
+      let width = 0;
+      for (let i = 0; i < text.length; i += 1) {
+        width += text.charCodeAt(i) > 0xff ? 12 : 6.8;
+      }
+      return width;
+    };
+
+    const seedStorage = (unlockedTurretIds: string[], selectedTurretId: string, ash = 300) => {
+      const seeded = migrateAndSanitizeMetaSave({
+        ash,
+        unlockedTurretIds,
+        selectedTurretId,
+        unlockedCardIds: [],
+        bonusLevels: {
+          hull_reinforce: 0,
+          barrel_calibration: 0,
+          cooling_manifold: 0,
+          ash_salvage: 0,
+        },
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      saveMetaSave(win.localStorage, seeded);
+    };
+
+    try {
+      // --- Part A: Normal mid-run equip in Touch Mode + saveFailed width check ---
+      seedStorage(['ashrain', 'ridgebreaker'], 'ashrain', 300);
+      win.location.search = '';
+      const touchScene = new AshtideScene();
+      touchScene.create();
+      const ts = touchScene as unknown as R10B03Access;
+      try {
+        advanceMs(touchScene, 1600, 50);
+        // Activate touch mode via combat touch tap
+        ts.input.emit('pointerdown', makePointer(61, 270, 460, true, true));
+        ts.input.emit('pointerup', makePointer(61, 270, 460, true, false));
+        expect(ts.touchTracker.isTouchModeActive()).toBe(true);
+
+        ts.openArmory(0);
+        ts.handleArmoryTurretAction(1, true);
+        expect(ts.armoryNotice).toBe('已装配 断脊 · 新装备/改装将于下局生效 · 轻点返回战斗');
+        expect(ts.armoryNotice).not.toContain('[Esc]');
+        expect(ts.armoryNotice).not.toContain('[H]');
+        expect(estimateNoticeWidthPx(ts.armoryNotice)).toBeLessThanOrEqual(448);
+        ts.renderOverlays();
+        expect(ts.armoryNoticeLabel.text).toBe(
+          '已装配 断脊 · 新装备/改装将于下局生效 · 轻点返回战斗',
+        );
+
+        // Save failure in Touch Mode still fits <= 448px and contains zero desktop keybinds
+        ts.handleArmoryTurretAction(0, true); // switch back to ashrain while storage healthy
+        const failSpy = vi.spyOn(win.localStorage, 'setItem').mockImplementation(() => {
+          throw new Error('QuotaExceededError');
+        });
+        try {
+          ts.handleArmoryTurretAction(1, true);
+          expect(ts.armoryNotice).toContain('已装配 断脊');
+          expect(ts.armoryNotice).toContain('⚠ 未能写入存档');
+          expect(ts.armoryNotice).not.toContain('[Esc]');
+          expect(ts.armoryNotice).not.toContain('[H]');
+          expect(estimateNoticeWidthPx(ts.armoryNotice)).toBeLessThanOrEqual(448);
+        } finally {
+          failSpy.mockRestore();
+        }
+      } finally {
+        ts.events.emit('shutdown');
+      }
+
+      // --- Part B: Read-only ?cards=all mid-run equip in Touch Mode (line 38473) ---
+      seedStorage(['ashrain', 'ridgebreaker'], 'ashrain', 300);
+      win.location.search = '?cards=all';
+      const readOnlyScene = new AshtideScene();
+      readOnlyScene.create();
+      const rs = readOnlyScene as unknown as R10B03Access;
+      try {
+        advanceMs(readOnlyScene, 200, 50);
+        rs.input.emit('pointerdown', makePointer(62, 270, 460, true, true));
+        rs.input.emit('pointerup', makePointer(62, 270, 460, true, false));
+        expect(rs.touchTracker.isTouchModeActive()).toBe(true);
+
+        rs.openArmory(0);
+        rs.handleArmoryTurretAction(1, true);
+        expect(rs.armoryNotice).toBe('已装配 断脊 · 新装备/改装将于下局生效 · 轻点返回战斗');
+        expect(rs.armoryNotice).not.toContain('[Esc]');
+        expect(rs.armoryNotice).not.toContain('[H]');
+        expect(estimateNoticeWidthPx(rs.armoryNotice)).toBeLessThanOrEqual(448);
+      } finally {
+        rs.events.emit('shutdown');
+      }
+
+      // --- Part C: Cross-tab already_unlocked race mid-run equip in Touch Mode (line 38560) ---
+      seedStorage(['ashrain'], 'ashrain', 300);
+      win.location.search = '';
+      const raceScene = new AshtideScene();
+      raceScene.create();
+      const rcs = raceScene as unknown as R10B03Access;
+      try {
+        advanceMs(raceScene, 1600, 50);
+        rcs.input.emit('pointerdown', makePointer(63, 270, 460, true, true));
+        rcs.input.emit('pointerup', makePointer(63, 270, 460, true, false));
+        expect(rcs.touchTracker.isTouchModeActive()).toBe(true);
+
+        rcs.openArmory(0);
+        const store = raceScene.getMetaStore();
+        const origGetSnapshot = store.getCatalogSnapshot.bind(store);
+        const snapSpy = vi.spyOn(store, 'getCatalogSnapshot').mockImplementationOnce(() => {
+          const snap = origGetSnapshot();
+          // Simulate external tab unlocking ridgebreaker AFTER snapshot read, BEFORE purchaseTurret runs
+          seedStorage(['ashrain', 'ridgebreaker'], 'ashrain', 300);
+          return snap;
+        });
+        try {
+          rcs.handleArmoryTurretAction(1, true);
+        } finally {
+          snapSpy.mockRestore();
+        }
+        expect(rcs.armoryNotice).toBe('已装配 断脊 · 新装备/改装将于下局生效 · 轻点返回战斗');
+        expect(rcs.armoryNotice).not.toContain('[Esc]');
+        expect(rcs.armoryNotice).not.toContain('[H]');
+        expect(estimateNoticeWidthPx(rcs.armoryNotice)).toBeLessThanOrEqual(448);
+      } finally {
+        rcs.events.emit('shutdown');
+      }
+
+      // --- Part D: Desktop mode parity STILL shows [Esc] / [H] 返回战斗 (normal + read-only ?cards=all) ---
+      seedStorage(['ashrain', 'ridgebreaker'], 'ashrain', 300);
+      win.location.search = '';
+      const desktopScene = new AshtideScene();
+      desktopScene.create();
+      const ds = desktopScene as unknown as R10B03Access;
+      try {
+        advanceMs(desktopScene, 1600, 50);
+        expect(ds.touchTracker.isTouchModeActive()).toBe(false);
+        ds.openArmory(0);
+        ds.handleArmoryTurretAction(1, true);
+        expect(ds.armoryNotice).toBe('已装配 断脊 · 新装备/改装将于下局生效 · [Esc] / [H] 返回战斗');
+      } finally {
+        ds.events.emit('shutdown');
+      }
+
+      seedStorage(['ashrain', 'ridgebreaker'], 'ashrain', 300);
+      win.location.search = '?cards=all';
+      const desktopReadOnlyScene = new AshtideScene();
+      desktopReadOnlyScene.create();
+      const drs = desktopReadOnlyScene as unknown as R10B03Access;
+      try {
+        advanceMs(desktopReadOnlyScene, 200, 50);
+        expect(drs.touchTracker.isTouchModeActive()).toBe(false);
+        drs.openArmory(0);
+        drs.handleArmoryTurretAction(1, true);
+        expect(drs.armoryNotice).toBe(
+          '已装配 断脊 · 新装备/改装将于下局生效 · [Esc] / [H] 返回战斗',
+        );
+      } finally {
+        drs.events.emit('shutdown');
+      }
+    } finally {
+      win.location.search = prevSearch;
+      if (prevRaw !== null) {
+        win.localStorage.setItem(META_SAVE_KEY, prevRaw);
+      } else {
+        win.localStorage.removeItem(META_SAVE_KEY);
+      }
+    }
+  });
+
+  it('64. [Wave-26D R13-B-3] Desktop onboardingHintLabel and y=762 micro-pill backdrop hide during phase === boss_intro and restore cleanly when returning to phase === combat', () => {
+    interface R13B3Access extends SceneTestAccess {
+      onboardingHintMs: number;
+      updateVisualEffects(rawDtMs: number, effDtMs: number, frozenDtMs: number): void;
+    }
+
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as R13B3Access;
+
+    const hintBackdropRects = () =>
+      s.hudGfx.fillRects.filter((r) => r.y === 762 && r.h === 20);
+
+    try {
+      // 1. Fresh desktop Tide 1 boot (phase === 'combat') keeps onboardingHintLabel visible + backdrop drawn
+      expect(s.touchTracker.isTouchModeActive()).toBe(false);
+      expect(s.sim.phase).toBe('combat');
+      expect(s.onboardingHintMs).toBeGreaterThan(0);
+      expect(s.onboardingHintLabel.visible).toBe(true);
+      s.renderHud();
+      expect(hintBackdropRects().some((r) => r.color === 0x0d1015)).toBe(true);
+
+      // 2. Entering boss_intro with onboardingHintMs > 0 hides label & omits y=762, h=20 backdrop
+      s.sim.phase = 'boss_intro';
+      s.renderHud();
+      expect(s.onboardingHintLabel.visible).toBe(false);
+      expect(hintBackdropRects()).toHaveLength(0);
+
+      // 3. updateVisualEffects during boss_intro with onboardingHintMs > 0 must not resurrect label
+      expect(s.onboardingHintMs).toBeGreaterThan(0);
+      s.updateVisualEffects(16.67, 16.67, 0);
+      expect(s.onboardingHintLabel.visible).toBe(false);
+      s.renderHud();
+      expect(s.onboardingHintLabel.visible).toBe(false);
+      expect(hintBackdropRects()).toHaveLength(0);
+
+      // 4. Returning to combat with onboardingHintMs > 0 restores label and micro-pill backdrop
+      expect(s.onboardingHintMs).toBeGreaterThan(0);
+      s.sim.phase = 'combat';
+      s.renderHud();
+      expect(s.onboardingHintLabel.visible).toBe(true);
+      expect(hintBackdropRects().some((r) => r.color === 0x0d1015)).toBe(true);
+    } finally {
+      s.events.emit('shutdown');
+    }
+  });
+
+  it('65. [Wave-27B R14-B-1] boss_intro hides touch coolPadLabel/drawTouchCoolPad, blocks phantom cool/aim/onboarding pointerdown capture with 0 leaked pointers, suppresses pre-held combat pointers, and restores cleanly on combat', () => {
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    const coolPadRects = () =>
+      s.hudGfx.fillRects.filter(
+        (r) =>
+          r.x === TOUCH_COOL_PAD_RECT.x &&
+          r.y === TOUCH_COOL_PAD_RECT.y &&
+          r.w === TOUCH_COOL_PAD_RECT.w &&
+          r.h === TOUCH_COOL_PAD_RECT.h,
+      );
+
+    try {
+      // 1. Activate touch mode via bottom-bar deadzone tap without touching aim/onboarding
+      s.input.emit('pointerdown', makePointer(20, 270, 940, true, true, 20, false, 100));
+      s.input.emit('pointerup', makePointer(20, 270, 940, true, false, 20, false, 100));
+      expect(s.touchTracker.isTouchModeActive()).toBe(true);
+      expect(s.activePointerIds.size).toBe(0);
+      expect(s.onboardingFlow.getStep()).toBe('aim');
+
+      // In combat, cool pad label + rect render normally
+      s.renderHud();
+      expect(s.coolPadLabel.visible).toBe(true);
+      expect(coolPadRects().length).toBeGreaterThan(0);
+
+      // 2. Entering boss_intro hides coolPadLabel and omits drawTouchCoolPad rect
+      s.sim.phase = 'boss_intro';
+      s.renderHud();
+      expect(s.coolPadLabel.visible).toBe(false);
+      expect(coolPadRects()).toHaveLength(0);
+
+      // 3. Touch pointerdown inside TOUCH_COOL_PAD_HIT_RECT (470, 875) during boss_intro
+      //    must NOT capture cool or aim, and leaves 0 leaked pointers after pointerup/pointercancel
+      s.input.emit('pointerdown', makePointer(21, 470, 875, true, true, 21, false, 101));
+      expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+      expect(s.touchTracker.isAimPointerActive()).toBe(false);
+      expect(s.touchTracker.isUiPointerCaptured(21)).toBe(true);
+      expect(s.pointerDownLeft).toBe(false);
+      expect(s.leftClickBuffered).toBe(false);
+      s.input.emit('pointerup', makePointer(21, 470, 875, true, false, 21, false, 101));
+      expect(s.activePointerIds.size).toBe(0);
+      expect(s.touchIdentifierToPointerId.size).toBe(0);
+      expect(s.touchTracker.hasActiveTouchPointer()).toBe(false);
+      expect(s.touchTracker.isUiPointerCaptured(21)).toBe(false);
+      expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+      expect(s.pillPointerCaptured).toBe(false);
+
+      // pointercancel cleanup inside cool-pad hit rect during boss_intro
+      s.input.emit('pointerdown', makePointer(22, 470, 875, true, true, 22, false, 102));
+      expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+      s.input.emit('pointercancel', makePointer(22, 470, 875, true, false, 22, true, 102));
+      expect(s.activePointerIds.size).toBe(0);
+      expect(s.touchIdentifierToPointerId.size).toBe(0);
+      expect(s.touchTracker.hasActiveTouchPointer()).toBe(false);
+      expect(s.touchTracker.isUiPointerCaptured(22)).toBe(false);
+
+      // 4. Touch pointerdown + drag on playfield road (270, 400) during boss_intro
+      //    must NOT bind aim, set pointerDownLeft, mutate aim, or advance hidden Step 1 onboarding
+      s.onboardingFlow.recordHit(1);
+      const aimBeforeX = s.aimX;
+      const aimBeforeY = s.aimY;
+      s.input.emit('pointerdown', makePointer(23, 270, 400, true, true, 23, false, 103));
+      expect(s.touchTracker.getAimPointerId()).toBeNull();
+      expect(s.touchTracker.isAimPointerActive()).toBe(false);
+      expect(s.touchTracker.isUiPointerCaptured(23)).toBe(true);
+      expect(s.pointerDownLeft).toBe(false);
+      expect(s.leftClickBuffered).toBe(false);
+      expect(s.aimX).toBe(aimBeforeX);
+      expect(s.aimY).toBe(aimBeforeY);
+
+      s.input.emit('pointermove', makePointer(23, 150, 400, true, true, 23, false, 103));
+      s.input.emit('pointermove', makePointer(23, 390, 400, true, true, 23, false, 103));
+      expect(s.touchTracker.isAimPointerActive()).toBe(false);
+      expect(s.pointerDownLeft).toBe(false);
+      expect(s.aimX).toBe(aimBeforeX);
+      expect(s.aimY).toBe(aimBeforeY);
+      expect(s.onboardingFlow.getStep()).toBe('aim');
+
+      s.input.emit('pointerup', makePointer(23, 390, 400, true, false, 23, false, 103));
+      expect(s.activePointerIds.size).toBe(0);
+      expect(s.touchIdentifierToPointerId.size).toBe(0);
+      expect(s.touchTracker.hasActiveTouchPointer()).toBe(false);
+      expect(s.touchTracker.isUiPointerCaptured(23)).toBe(false);
+      expect(s.pillPointerCaptured).toBe(false);
+
+      // 5. Visible Armory pill remains interactive during boss_intro
+      const armoryTapX = TOUCH_ARMORY_PILL_HIT_RECT.x + TOUCH_ARMORY_PILL_HIT_RECT.w * 0.5;
+      const armoryTapY = TOUCH_ARMORY_PILL_HIT_RECT.y + TOUCH_ARMORY_PILL_HIT_RECT.h * 0.5;
+      s.input.emit('pointerdown', makePointer(28, armoryTapX, armoryTapY, true, true, 28, false, 108));
+      expect(s.touchArmoryPillDownPointerId).toBe(28);
+      s.input.emit('pointerup', makePointer(28, armoryTapX, armoryTapY, true, false, 28, false, 108));
+      expect(s.armoryOpen).toBe(true);
+      s.armoryOpen = false;
+      expect(s.activePointerIds.size).toBe(0);
+
+      // 6. Pre-held aim + cool pad pointers from combat are safely suppressed on entering boss_intro via update()
+      s.sim.phase = 'combat';
+      scene.update(1000, 16);
+      s.input.emit('pointerdown', makePointer(24, 270, 400, true, true, 24, false, 104));
+      s.input.emit('pointerdown', makePointer(25, 470, 875, true, true, 25, false, 105));
+      expect(s.touchTracker.isAimPointerActive()).toBe(true);
+      expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+
+      s.sim.phase = 'boss_intro';
+      scene.update(1016, 16);
+      expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+      expect(s.touchTracker.isAimPointerActive()).toBe(false);
+      expect(s.pointerDownLeft).toBe(false);
+      expect(s.leftClickBuffered).toBe(false);
+      expect(s.coolPadLabel.visible).toBe(false);
+
+      s.input.emit('pointerup', makePointer(24, 270, 400, true, false, 24, false, 104));
+      s.input.emit('pointerup', makePointer(25, 470, 875, true, false, 25, false, 105));
+      expect(s.activePointerIds.size).toBe(0);
+      expect(s.touchIdentifierToPointerId.size).toBe(0);
+      expect(s.touchTracker.hasActiveTouchPointer()).toBe(false);
+      expect(s.touchTracker.isPointerSuppressed(24)).toBe(false);
+      expect(s.touchTracker.isPointerSuppressed(25)).toBe(false);
+
+      // 6b. Real fixed-step stepSim transition ('combat' -> 'boss_intro') INSIDE scene.update()
+      //     while Finger #1 (aim) + Finger #2 (cool pad) are actively held must immediately
+      //     suppress pre-held pointers, hide coolPadLabel, allow Armory pill tap, and leak 0 pointers.
+      s.sim.phase = 'combat';
+      scene.update(1050, 20);
+      expect(s.prevPhase).toBe('combat');
+      expect(s.coolPadLabel.visible).toBe(true);
+      s.input.emit('pointerdown', makePointer(29, 270, 400, true, true, 29, false, 109));
+      s.input.emit('pointerdown', makePointer(30, 470, 875, true, true, 30, false, 110));
+      expect(s.touchTracker.isAimPointerActive()).toBe(true);
+      expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+      expect(s.pointerDownLeft).toBe(true);
+
+      let combatToBossIntroTicks = 0;
+      stepSimHookRef.afterStep = (st) => {
+        combatToBossIntroTicks += 1;
+        st.phase = 'boss_intro';
+      };
+      scene.update(1070, 20);
+      stepSimHookRef.afterStep = null;
+
+      expect(combatToBossIntroTicks).toBeGreaterThan(0);
+      expect(s.sim.phase).toBe('boss_intro');
+      expect(s.prevPhase).toBe('boss_intro');
+      expect(s.touchTracker.isAimPointerActive()).toBe(false);
+      expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+      expect(s.pointerDownLeft).toBe(false);
+      expect(s.leftClickBuffered).toBe(false);
+      expect(s.heldDesktopAimPointerId).toBeNull();
+      expect(s.coolPadLabel.visible).toBe(false);
+      expect(s.touchTracker.isPointerSuppressed(29)).toBe(true);
+      expect(s.touchTracker.isPointerSuppressed(30)).toBe(true);
+
+      // Tapping Armory pill during boss_intro while Finger #1 & Finger #2 remain held must NOT be blocked
+      s.input.emit('pointerdown', makePointer(31, armoryTapX, armoryTapY, true, true, 31, false, 111));
+      expect(s.touchArmoryPillDownPointerId).toBe(31);
+      s.input.emit('pointerup', makePointer(31, armoryTapX, armoryTapY, true, false, 31, false, 111));
+      expect(s.armoryOpen).toBe(true);
+      s.armoryOpen = false;
+
+      // Releasing pre-held Finger #1 & Finger #2 leaves 0 leaked pointers
+      s.input.emit('pointerup', makePointer(29, 270, 400, true, false, 29, false, 109));
+      s.input.emit('pointerup', makePointer(30, 470, 875, true, false, 30, false, 110));
+      expect(s.activePointerIds.size).toBe(0);
+      expect(s.touchIdentifierToPointerId.size).toBe(0);
+      expect(s.touchTracker.hasActiveTouchPointer()).toBe(false);
+      expect(s.touchTracker.isPointerSuppressed(29)).toBe(false);
+      expect(s.touchTracker.isPointerSuppressed(30)).toBe(false);
+
+      // 6c. Real upgrade card-pick stepSim transition ('upgrade' -> 'boss_intro') INSIDE scene.update()
+      //     (1) Touch Finger #1 & Finger #2 actively held while picking card -> suppresses pointers,
+      //         restores preUpgradeAim, syncs a11y toast, clears pending throttle, keeps Armory tappable, leaks 0 pointers.
+      s.sim.phase = 'combat';
+      s.aimX = 215;
+      s.aimY = 365;
+      scene.update(1100, 20);
+      s.sim.phase = 'upgrade';
+      s.sim.activeDraftKind = 'rule_card';
+      s.sim.upgradeChoices = [
+        {
+          id: 'chassis-kill-vent',
+          name: '杀烬急冷',
+          category: '炮体改造',
+          summary: '击杀排热',
+          kind: 'rule_card',
+        },
+      ];
+      scene.update(1120, 20);
+      expect(s.prevPhase).toBe('upgrade');
+      expect(s.hasPreUpgradeAim).toBe(true);
+      expect(s.a11yToastLabel.y).toBe(118);
+
+      s.aimX = 410;
+      s.aimY = 520;
+      s.pendingThrottleDelta = 1;
+      s.input.emit('pointerdown', makePointer(32, 270, 400, true, true, 32, false, 112));
+      s.input.emit('pointerdown', makePointer(33, 470, 875, true, true, 33, false, 113));
+      expect(s.touchTracker.isUiPointerCaptured(32)).toBe(true);
+      expect(s.touchTracker.isUiPointerCaptured(33)).toBe(true);
+      expect(s.activePointerIds.size).toBe(2);
+
+      let upgradeToBossIntroPicks = 0;
+      s.pendingCardIndex = 0;
+      stepSimHookRef.afterStep = (st) => {
+        upgradeToBossIntroPicks += 1;
+        st.phase = 'boss_intro';
+      };
+      scene.update(1140, 20);
+      stepSimHookRef.afterStep = null;
+
+      expect(upgradeToBossIntroPicks).toBe(1);
+      expect(s.sim.phase).toBe('boss_intro');
+      expect(s.prevPhase).toBe('boss_intro');
+      expect(s.hasPreUpgradeAim).toBe(false);
+      expect(s.aimX).toBe(215);
+      expect(s.aimY).toBe(365);
+      expect(s.a11yToastLabel.y).toBe(COMBAT_A11Y_TOAST_Y);
+      expect(s.pendingThrottleDelta).toBe(0);
+      expect(s.touchTracker.isAimPointerActive()).toBe(false);
+      expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+      expect(s.touchTracker.isUiPointerCaptured(32)).toBe(false);
+      expect(s.touchTracker.isUiPointerCaptured(33)).toBe(false);
+      expect(s.touchTracker.isPointerSuppressed(32)).toBe(true);
+      expect(s.touchTracker.isPointerSuppressed(33)).toBe(true);
+      expect(s.pointerDownLeft).toBe(false);
+      expect(s.leftClickBuffered).toBe(false);
+      expect(s.heldDesktopAimPointerId).toBeNull();
+      expect(s.coolPadLabel.visible).toBe(false);
+
+      // Tapping Armory pill during boss_intro after upgrade pick opens Armory cleanly
+      s.input.emit('pointerdown', makePointer(34, armoryTapX, armoryTapY, true, true, 34, false, 114));
+      expect(s.touchArmoryPillDownPointerId).toBe(34);
+      s.input.emit('pointerup', makePointer(34, armoryTapX, armoryTapY, true, false, 34, false, 114));
+      expect(s.armoryOpen).toBe(true);
+      s.armoryOpen = false;
+
+      // Releasing pre-held Finger #1 & Finger #2 leaves 0 leaked pointers
+      s.input.emit('pointerup', makePointer(32, 270, 400, true, false, 32, false, 112));
+      s.input.emit('pointerup', makePointer(33, 470, 875, true, false, 33, false, 113));
+      expect(s.activePointerIds.size).toBe(0);
+      expect(s.touchIdentifierToPointerId.size).toBe(0);
+      expect(s.touchTracker.hasActiveTouchPointer()).toBe(false);
+      expect(s.touchTracker.isPointerSuppressed(32)).toBe(false);
+      expect(s.touchTracker.isPointerSuppressed(33)).toBe(false);
+
+      //     (2) Desktop held-LMB across upgrade keyboard pick into boss_intro must NOT re-enable
+      //         pointerDownLeft or aim via hasPreUpgradeAim!
+      nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 100;
+      s.sim.phase = 'combat';
+      scene.update(1200, 20);
+      s.input.emit('pointermove', makePointer(35, 225, 375, false, false));
+      expect(s.touchTracker.isTouchModeActive()).toBe(false);
+      s.input.emit('pointerdown', makePointer(35, 225, 375, false, true));
+      expect(s.heldDesktopAimPointerId).toBe(35);
+      expect(s.pointerDownLeft).toBe(true);
+
+      s.sim.phase = 'upgrade';
+      s.sim.activeDraftKind = 'rule_card';
+      s.sim.upgradeChoices = [
+        {
+          id: 'chassis-kill-vent',
+          name: '杀烬急冷',
+          category: '炮体改造',
+          summary: '击杀排热',
+          kind: 'rule_card',
+        },
+      ];
+      scene.update(1220, 20);
+      expect(s.hasPreUpgradeAim).toBe(true);
+      expect(s.heldDesktopAimPointerId).toBe(35);
+      expect(s.suppressLeftFireUntilRelease).toBe(false);
+
+      s.aimX = 420;
+      s.aimY = 530;
+      s.pendingCardIndex = 0;
+      stepSimHookRef.afterStep = (st) => {
+        st.phase = 'boss_intro';
+      };
+      scene.update(1240, 20);
+      stepSimHookRef.afterStep = null;
+
+      expect(s.sim.phase).toBe('boss_intro');
+      expect(s.hasPreUpgradeAim).toBe(false);
+      expect(s.aimX).toBe(225);
+      expect(s.aimY).toBe(375);
+      expect(s.heldDesktopAimPointerId).toBeNull();
+      expect(s.pointerDownLeft).toBe(false);
+      expect(s.touchTracker.isAimPointerActive()).toBe(false);
+      expect(s.a11yToastLabel.y).toBe(COMBAT_A11Y_TOAST_Y);
+      s.input.emit('pointerup', makePointer(35, 225, 375, false, false));
+      expect(s.activePointerIds.size).toBe(0);
+
+      // Re-activate touch mode for Step 7
+      s.input.emit('pointerdown', makePointer(36, 270, 940, true, true, 36, false, 116));
+      s.input.emit('pointerup', makePointer(36, 270, 940, true, false, 36, false, 116));
+      expect(s.touchTracker.isTouchModeActive()).toBe(true);
+
+      // 7. Returning to combat restores coolPadLabel.visible === true, cool-pad rect, and normal cool/aim input
+      s.sim.phase = 'combat';
+      s.renderHud();
+      expect(s.coolPadLabel.visible).toBe(true);
+      expect(coolPadRects().length).toBeGreaterThan(0);
+
+      s.input.emit('pointerdown', makePointer(26, 470, 875, true, true, 26, false, 106));
+      expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+      s.input.emit('pointerup', makePointer(26, 470, 875, true, false, 26, false, 106));
+      expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+      expect(s.activePointerIds.size).toBe(0);
+
+      s.input.emit('pointerdown', makePointer(27, 270, 400, true, true, 27, false, 107));
+      expect(s.touchTracker.getAimPointerId()).toBe(27);
+      expect(s.touchTracker.isAimPointerActive()).toBe(true);
+      expect(s.pointerDownLeft).toBe(true);
+      s.input.emit('pointerup', makePointer(27, 270, 400, true, false, 27, false, 107));
+      expect(s.touchTracker.isAimPointerActive()).toBe(false);
+      expect(s.pointerDownLeft).toBe(false);
+      expect(s.activePointerIds.size).toBe(0);
+    } finally {
+      stepSimHookRef.afterStep = null;
+      s.events.emit('shutdown');
+    }
+  });
+
+  it('66. [Wave-30B] Onboarding confirmation toast paints non-duplicated "完成" badge pill alongside "✓ ..." confirm label across aim, throttle, and card completion', () => {
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+    try {
+      s.bannerTimerMs = 0;
+
+      // Step 1 active: step tag shows '1/3'
+      s.renderHud();
+      expect(s.onboardingStepTagLabel.visible).toBe(true);
+      expect(s.onboardingStepTagLabel.text).toBe('1/3');
+
+      // Complete Step 1 (touch drag >= 48px + hit) -> confirm toast shows '✓ 瞄准就绪' with non-duplicated '完成' badge pill
+      s.input.emit('pointerdown', makePointer(1, 200, 480, true, true));
+      s.input.emit('pointermove', makePointer(1, 290, 480, true, true));
+      s.input.emit('pointerup', makePointer(1, 290, 480, true, false));
+      s.consumeSimEvents([
+        {
+          type: 'hit',
+          tick: 10,
+          targetId: 1,
+          x: 270,
+          y: 300,
+          damage: 15,
+          hpDamage: 15,
+          shieldDamage: 0,
+          armorMitigated: 0,
+          hardness: 0,
+          isCrit: false,
+          angle: -Math.PI / 2,
+        },
+      ]);
+      s.renderHud();
+      expect(s.onboardingConfirmLabel.visible).toBe(true);
+      expect(s.onboardingConfirmLabel.text).toBe('✓ 瞄准就绪');
+      expect(s.onboardingStepTagLabel.visible).toBe(true);
+      expect(s.onboardingStepTagLabel.text).toBe('完成');
+      expect(s.onboardingStepTagLabel.text).not.toContain('✓');
+
+      // Advance past 1100ms Step 1 confirm toast -> Step 2 active shows '2/3'
+      advanceMs(scene, 1200, 50);
+      expect(s.onboardingStepTagLabel.text).toBe('2/3');
+
+      // Complete Step 2 (throttle shift) -> confirm toast shows '✓ 控温掌握' with '完成' badge pill
+      s.consumeSimEvents([{ type: 'throttle_change', tick: 20, tier: 2, prevTier: 1 }]);
+      s.renderHud();
+      expect(s.onboardingConfirmLabel.visible).toBe(true);
+      expect(s.onboardingConfirmLabel.text).toBe('✓ 控温掌握');
+      expect(s.onboardingStepTagLabel.text).toBe('完成');
+      expect(s.onboardingStepTagLabel.text).not.toContain('✓');
+
+      // Also verify Step 2 confirm toast remains non-duplicated when entering upgrade phase mid-toast
+      s.sim.phase = 'upgrade';
+      s.sim.upgradeChoices = [
+        { id: 'c1', name: '测试卡', category: '炮体改造', summary: '说明', kind: 'rule_card' },
+      ];
+      s.enterUpgradePhase();
+      s.renderHud();
+      expect(s.onboardingConfirmLabel.visible).toBe(true);
+      expect(s.onboardingConfirmLabel.text).toBe('✓ 控温掌握');
+      expect(s.onboardingStepTagLabel.text).toBe('完成');
+      expect(s.onboardingStepTagLabel.text).not.toContain('✓');
+
+      // Advance past confirm toast -> Step 3 active shows '3/3'
+      advanceMs(scene, 1200, 50);
+      expect(s.onboardingStepTagLabel.text).toBe('3/3');
+
+      // Complete Step 3 (pick upgrade card) -> confirm toast shows '✓ 上手完成' with '完成' badge pill
+      s.onboardingFlow.recordCardPicked();
+      s.sim.phase = 'combat';
+      s.bannerTimerMs = 0;
+      s.renderHud();
+      expect(s.onboardingConfirmLabel.visible).toBe(true);
+      expect(s.onboardingConfirmLabel.text).toBe('✓ 上手完成');
+      expect(s.onboardingStepTagLabel.text).toBe('完成');
+      expect(s.onboardingStepTagLabel.text).not.toContain('✓');
+    } finally {
+      s.events.emit('shutdown');
+    }
+  });
+
+  it('67. [Wave-30A] Freezes Onboarding mid-highway aim-guide oscillation and holds banner/throttle rims steady under boot and live OS prefers-reduced-motion: reduce', () => {
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+      matchMedia?: (query: string) => unknown;
+    };
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+    const prevMatchMedia = win.matchMedia;
+
+    type RmOnboardingScene = SceneTestAccess & {
+      prefersReducedMotion: boolean;
+      visualTimeMs: number;
+    };
+
+    const getAimChevronTriangles = (s: RmOnboardingScene) =>
+      s.hudGfx.fillTriangles.filter(
+        (t) =>
+          Math.abs(t.y0 - ONBOARDING_ROAD_GUIDE_Y) < 0.01 &&
+          Math.abs(t.y1 - (ONBOARDING_ROAD_GUIDE_Y - 8)) < 0.01 &&
+          Math.abs(t.y2 - (ONBOARDING_ROAD_GUIDE_Y + 8)) < 0.01,
+      );
+
+    const getBannerTopBorder = (s: RmOnboardingScene) =>
+      s.hudGfx.fillRects.find(
+        (r) =>
+          r.x === ONBOARDING_BANNER_RECT.x &&
+          r.y === ONBOARDING_BANNER_RECT.y &&
+          r.w === ONBOARDING_BANNER_RECT.w &&
+          r.h === 1.5,
+      );
+
+    const getThrottleTopBorder = (s: RmOnboardingScene) =>
+      s.hudGfx.fillRects.find(
+        (r) =>
+          r.x === DEFAULT_THROTTLE_HIGHLIGHT_RECT.x &&
+          r.y === DEFAULT_THROTTLE_HIGHLIGHT_RECT.y &&
+          r.w === DEFAULT_THROTTLE_HIGHLIGHT_RECT.w &&
+          r.h === 2,
+      );
+
+    try {
+      win.location.search = '';
+      win.localStorage = createMemoryStorage();
+
+      // 1. Boot with OS prefers-reduced-motion: reduce === true -> aim-guide chevrons pinned at TURRET_X & steady colors
+      win.matchMedia = (query: string) =>
+        query === '(prefers-reduced-motion: reduce)' ? { matches: true } : { matches: false };
+
+      const bootScene = new AshtideScene();
+      bootScene.getMetaStore().resetForTesting({
+        onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+      });
+      bootScene.create();
+      const sb = bootScene as unknown as RmOnboardingScene;
+      try {
+        expect(sb.prefersReducedMotion).toBe(true);
+        sb.accessibility.flashEnabled = true;
+        sb.accessibility.flashIntensity = 1;
+        sb.bannerTimerMs = 0;
+        sb.sim.phase = 'combat';
+
+        for (const t of [294, 882]) {
+          sb.visualTimeMs = t;
+          sb.renderHud();
+          const chevrons = getAimChevronTriangles(sb);
+          expect(chevrons).toHaveLength(2);
+          const leftTip = Math.min(chevrons[0]!.x0, chevrons[1]!.x0);
+          const rightTip = Math.max(chevrons[0]!.x0, chevrons[1]!.x0);
+          expect((leftTip + rightTip) * 0.5).toBeCloseTo(TURRET_X, 6);
+          expect(chevrons[0]!.color).toBe(ONBOARDING_TOUCH_COLORS.aimChevronSteady);
+          expect(chevrons[0]!.alpha).toBeCloseTo(0.84, 6);
+
+          const bannerBorder = getBannerTopBorder(sb);
+          expect(bannerBorder).toBeDefined();
+          expect(bannerBorder!.color).toBe(ONBOARDING_TOUCH_COLORS.bannerBorderAmberSteady);
+          expect(bannerBorder!.alpha).toBeCloseTo(0.88, 6);
+        }
+      } finally {
+        sb.events.emit('shutdown');
+      }
+
+      // 2. Live OS matchMedia toggle (false -> true -> false) across Step 1 (road_aim) & Step 2 (throttle_bar)
+      const mqlListeners = new Set<(event?: { readonly matches?: boolean }) => void>();
+      const fakeMql = {
+        matches: false,
+        addEventListener: (type: string, fn: (event?: { readonly matches?: boolean }) => void) => {
+          if (type === 'change') {
+            mqlListeners.add(fn);
+          }
+        },
+        removeEventListener: (
+          type: string,
+          fn: (event?: { readonly matches?: boolean }) => void,
+        ) => {
+          if (type === 'change') {
+            mqlListeners.delete(fn);
+          }
+        },
+      };
+      const emitReducedMotionChange = (matches: boolean): void => {
+        fakeMql.matches = matches;
+        for (const fn of [...mqlListeners]) {
+          fn({ matches });
+        }
+      };
+
+      win.matchMedia = (query: string) =>
+        query === '(prefers-reduced-motion: reduce)' ? fakeMql : { matches: false };
+
+      const liveScene = new AshtideScene();
+      liveScene.getMetaStore().resetForTesting({
+        onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+      });
+      liveScene.create();
+      const sl = liveScene as unknown as RmOnboardingScene;
+      try {
+        sl.accessibility.flashEnabled = true;
+        sl.accessibility.flashIntensity = 1;
+        sl.bannerTimerMs = 0;
+        sl.sim.phase = 'combat';
+
+        // With OS reducedMotion OFF at 0.75Hz aim-guide sine peak (t=294ms), chevrons oscillate off-center and banner pulses
+        sl.visualTimeMs = 294;
+        sl.renderHud();
+        const movingChevrons = getAimChevronTriangles(sl);
+        expect(movingChevrons).toHaveLength(2);
+        const movingCenter =
+          (Math.min(movingChevrons[0]!.x0, movingChevrons[1]!.x0) +
+            Math.max(movingChevrons[0]!.x0, movingChevrons[1]!.x0)) *
+          0.5;
+        expect(Math.abs(movingCenter - TURRET_X)).toBeGreaterThan(40);
+        const pulsingBanner = getBannerTopBorder(sl);
+        expect(pulsingBanner).toBeDefined();
+        expect(pulsingBanner!.color).not.toBe(ONBOARDING_TOUCH_COLORS.bannerBorderAmberSteady);
+
+        // Toggle OS reducedMotion ON live -> chevrons immediately snap to TURRET_X & stay frozen across phases
+        emitReducedMotionChange(true);
+        for (const t of [294, 882]) {
+          sl.visualTimeMs = t;
+          sl.renderHud();
+          const frozenChevrons = getAimChevronTriangles(sl);
+          expect(frozenChevrons).toHaveLength(2);
+          const frozenCenter =
+            (Math.min(frozenChevrons[0]!.x0, frozenChevrons[1]!.x0) +
+              Math.max(frozenChevrons[0]!.x0, frozenChevrons[1]!.x0)) *
+            0.5;
+          expect(frozenCenter).toBeCloseTo(TURRET_X, 6);
+          expect(frozenChevrons[0]!.color).toBe(ONBOARDING_TOUCH_COLORS.aimChevronSteady);
+          const steadyBanner = getBannerTopBorder(sl);
+          expect(steadyBanner).toBeDefined();
+          expect(steadyBanner!.color).toBe(ONBOARDING_TOUCH_COLORS.bannerBorderAmberSteady);
+          expect(steadyBanner!.alpha).toBeCloseTo(0.88, 6);
+        }
+
+        // Advance to Step 2 (throttle_redline): throttle rim & banner stay steady under reducedMotion,
+        // and immediately resume pulsing when OS reducedMotion toggles back OFF
+        sl.onboardingFlow.recordAimMove(180, 320);
+        sl.onboardingFlow.recordAimMove(340, 320);
+        sl.onboardingFlow.recordHit(1);
+        sl.onboardingFlow.step(2000, 'combat', false); // clear Step 1 confirm toast so Step 2 banner + throttle rim draw
+        expect(sl.onboardingFlow.getStep()).toBe('throttle_redline');
+
+        for (const t of [166, 500]) {
+          sl.visualTimeMs = t;
+          sl.renderHud();
+          const throttleSteady = getThrottleTopBorder(sl);
+          expect(throttleSteady).toBeDefined();
+          expect(throttleSteady!.color).toBe(ONBOARDING_TOUCH_COLORS.throttleBracketSteady);
+          expect(throttleSteady!.alpha).toBeCloseTo(0.88, 6);
+          const bannerSteady = getBannerTopBorder(sl);
+          expect(bannerSteady).toBeDefined();
+          expect(bannerSteady!.color).toBe(ONBOARDING_TOUCH_COLORS.bannerBorderAmberSteady);
+          expect(bannerSteady!.alpha).toBeCloseTo(0.88, 6);
+        }
+
+        emitReducedMotionChange(false);
+        sl.visualTimeMs = 166;
+        sl.renderHud();
+        const throttleFlash = getThrottleTopBorder(sl);
+        expect(throttleFlash).toBeDefined();
+        expect(throttleFlash!.color).not.toBe(ONBOARDING_TOUCH_COLORS.throttleBracketSteady);
+        expect(throttleFlash!.alpha).toBeGreaterThan(0.89);
+      } finally {
+        sl.events.emit('shutdown');
+      }
+      expect(mqlListeners.size).toBe(0);
+    } finally {
+      win.matchMedia = prevMatchMedia;
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
+    }
+  });
+
+  it('68. [Wave-31E] Hides desktop keycaps on Touch Upgrade Draft cards ([1]..[4]) & Bottom-Bar a11y pills (M/V/B) with centered touch icons, live Desktop<->Touch cache invalidation, and zero idle redraws', () => {
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+      matchMedia?: (query: string) => unknown;
+    };
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+    const prevMatchMedia = win.matchMedia;
+
+    const AUDIO_PILL = { x: 390, y: 917, w: 42, h: 32 };
+    const SHAKE_PILL = { x: 439, y: 917, w: 42, h: 32 };
+    const FLASH_PILL = { x: 488, y: 917, w: 42, h: 32 };
+
+    const assertA11yPillIcons = (
+      gfx: StubGfxView,
+      mode: 'desktop' | 'touch',
+      audioMuted: boolean,
+    ): void => {
+      // Zero earcut primitives
+      expect(gfx.fillRoundedRectCalls).toBe(0);
+      expect(gfx.strokeRoundedRectCalls).toBe(0);
+      expect(gfx.fillCircleCalls).toBe(0);
+      expect(gfx.arcCalls).toBe(0);
+
+      // 0. Audio speaker body rect: fillRect(acx - 7, ay + 13, 4, 6)
+      const expectedAcx =
+        mode === 'touch' ? AUDIO_PILL.x + AUDIO_PILL.w * 0.5 - 1.5 : AUDIO_PILL.x + 12.5;
+      const speakerBody = gfx.fillRects.find(
+        (r) =>
+          r.x >= AUDIO_PILL.x &&
+          r.x + r.w <= AUDIO_PILL.x + AUDIO_PILL.w &&
+          r.w === 4 &&
+          r.h === 6 &&
+          r.y === AUDIO_PILL.y + 13,
+      );
+      expect(speakerBody).toBeDefined();
+      expect(speakerBody!.x).toBeCloseTo(expectedAcx - 7, 5);
+      if (mode === 'touch') {
+        // Icon span [acx - 7 .. acx + 9.7] -> [402.5 .. 419.2] symmetrically centered inside [390 .. 432]
+        const leftPad = speakerBody!.x - AUDIO_PILL.x;
+        const rightPad = AUDIO_PILL.x + AUDIO_PILL.w - (expectedAcx + 9.7);
+        expect(Math.abs(leftPad - rightPad)).toBeLessThanOrEqual(0.5);
+      }
+      if (audioMuted) {
+        const slashStart = gfx.pathPoints.find(
+          (p) =>
+            Math.abs(p.x - (expectedAcx - 8)) < 0.01 &&
+            Math.abs(p.y - (AUDIO_PILL.y + 16 + 7)) < 0.01,
+        );
+        const slashEnd = gfx.pathPoints.find(
+          (p) =>
+            Math.abs(p.x - (expectedAcx + 9)) < 0.01 &&
+            Math.abs(p.y - (AUDIO_PILL.y + 16 - 7)) < 0.01,
+        );
+        expect(slashStart).toBeDefined();
+        expect(slashEnd).toBeDefined();
+        if (mode === 'touch') {
+          const slashMid = (slashStart!.x + slashEnd!.x) * 0.5;
+          expect(Math.abs(slashMid - (AUDIO_PILL.x + AUDIO_PILL.w * 0.5))).toBeLessThanOrEqual(1.1);
+        }
+      }
+
+      // 1. Shake diamond + 2 intensity pips: fillRect(scx - 5 + p * 6, sy + 24, 4, 2.2)
+      const expectedScx = mode === 'touch' ? SHAKE_PILL.x + SHAKE_PILL.w * 0.5 : SHAKE_PILL.x + 15;
+      const shakePips = gfx.fillRects.filter(
+        (r) =>
+          r.x >= SHAKE_PILL.x &&
+          r.x + r.w <= SHAKE_PILL.x + SHAKE_PILL.w &&
+          r.y === SHAKE_PILL.y + 24 &&
+          r.w === 4 &&
+          Math.abs(r.h - 2.2) < 0.01,
+      );
+      expect(shakePips).toHaveLength(2);
+      expect(shakePips[0]!.x).toBeCloseTo(expectedScx - 5, 5);
+      expect(shakePips[1]!.x).toBeCloseTo(expectedScx + 1, 5);
+      const diamondTop = gfx.pathPoints.find(
+        (p) =>
+          Math.abs(p.x - expectedScx) < 0.01 &&
+          Math.abs(p.y - (SHAKE_PILL.y + 13 - 4.5)) < 0.01,
+      );
+      expect(diamondTop).toBeDefined();
+
+      // 2. Flash 8-vertex starburst + 2 intensity pips: fillRect(fcx - 5 + p * 6, fy + 24, 4, 2.2)
+      const expectedFcx = mode === 'touch' ? FLASH_PILL.x + FLASH_PILL.w * 0.5 : FLASH_PILL.x + 15;
+      const flashPips = gfx.fillRects.filter(
+        (r) =>
+          r.x >= FLASH_PILL.x &&
+          r.x + r.w <= FLASH_PILL.x + FLASH_PILL.w &&
+          r.y === FLASH_PILL.y + 24 &&
+          r.w === 4 &&
+          Math.abs(r.h - 2.2) < 0.01,
+      );
+      expect(flashPips).toHaveLength(2);
+      expect(flashPips[0]!.x).toBeCloseTo(expectedFcx - 5, 5);
+      expect(flashPips[1]!.x).toBeCloseTo(expectedFcx + 1, 5);
+      const starburstRight = gfx.pathPoints.find(
+        (p) =>
+          Math.abs(p.x - (expectedFcx + 7)) < 0.01 &&
+          Math.abs(p.y - (FLASH_PILL.y + 13)) < 0.01,
+      );
+      const starburstLeft = gfx.pathPoints.find(
+        (p) =>
+          Math.abs(p.x - (expectedFcx - 7)) < 0.01 &&
+          Math.abs(p.y - (FLASH_PILL.y + 13)) < 0.01,
+      );
+      expect(starburstRight).toBeDefined();
+      expect(starburstLeft).toBeDefined();
+    };
+
+    try {
+      win.location.search = '';
+      win.localStorage = createMemoryStorage();
+
+      // =========================================================================
+      // Part A: Cold Boot in Touch Mode (coarse pointer, no fine pointer)
+      // =========================================================================
+      win.matchMedia = (query: string) =>
+        query === '(pointer: coarse)' ? { matches: true } : { matches: false };
+
+      const touchBootScene = new AshtideScene();
+      touchBootScene.getMetaStore().resetForTesting({
+        ash: 100,
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      touchBootScene.create();
+      const st = touchBootScene as unknown as SceneTestAccess;
+      try {
+        expect(st.touchTracker.isTouchModeActive()).toBe(true);
+
+        // Immediately hidden on Frame 0 right after create() (before any toggle or pointer input!)
+        expect(st.audioKeyLabel.visible).toBe(false);
+        expect(st.shakeKeyLabel.visible).toBe(false);
+        expect(st.flashKeyLabel.visible).toBe(false);
+        expect(st.computeAccessibilityPillsKey()).toBe((1 << 5) | 10);
+
+        // Frame 0 renderHud draws centered touch icons inside [AUDIO_PILL, SHAKE_PILL, FLASH_PILL]
+        st.renderHud();
+        expect(st.audioKeyLabel.visible).toBe(false);
+        expect(st.shakeKeyLabel.visible).toBe(false);
+        expect(st.flashKeyLabel.visible).toBe(false);
+        assertA11yPillIcons(st.a11yPillsGfx, 'touch', false);
+
+        // Repeated steady frames do ZERO idle redraws on a11yPillsGfx
+        const touchSteadyClears = st.a11yPillsGfx.clearCalls;
+        for (let f = 0; f < 6; f += 1) {
+          st.renderHud();
+        }
+        expect(st.a11yPillsGfx.clearCalls).toBe(touchSteadyClears);
+
+        // Toggling Audio / Shake / Flash in Touch Mode keeps M/V/B hidden & redraws centered muted slash cleanly
+        st.toggleAudioMute();
+        expect(st.audioKeyLabel.visible).toBe(false);
+        expect(st.shakeKeyLabel.visible).toBe(false);
+        expect(st.flashKeyLabel.visible).toBe(false);
+        st.renderHud();
+        expect(st.a11yPillsGfx.clearCalls).toBe(touchSteadyClears + 1);
+        assertA11yPillIcons(st.a11yPillsGfx, 'touch', true);
+
+        st.cycleShakeAccessibility();
+        st.cycleFlashAccessibility();
+        expect(st.audioKeyLabel.visible).toBe(false);
+        expect(st.shakeKeyLabel.visible).toBe(false);
+        expect(st.flashKeyLabel.visible).toBe(false);
+        st.renderHud();
+        expect(st.audioKeyLabel.visible).toBe(false);
+        expect(st.shakeKeyLabel.visible).toBe(false);
+        expect(st.flashKeyLabel.visible).toBe(false);
+        assertA11yPillIcons(st.a11yPillsGfx, 'touch', true);
+
+        // --- Upgrade Draft in Touch Mode: 3-card standard & 4-card 催潮赌注 + live Touch <-> Desktop switch ---
+        const threeChoices = [
+          {
+            id: 'chassis-kill-vent',
+            name: '杀烬急冷',
+            category: '炮体改造',
+            summary: '击杀排热',
+            kind: 'rule_card' as const,
+          },
+          {
+            id: 'ballistics-prism-split',
+            name: '三棱折裂',
+            category: '弹道附加',
+            summary: '分裂折射',
+            kind: 'rule_card' as const,
+          },
+          {
+            id: 'survival-reactive-counterbarrage',
+            name: '反制齐射',
+            category: '生存',
+            summary: '受击反制',
+            kind: 'rule_card' as const,
+            rarity: 'relic' as const,
+          },
+        ];
+        const fourChoices = [
+          ...threeChoices,
+          {
+            id: 'tide-surge-gambit',
+            name: '催潮赌注',
+            category: '潮汐规则',
+            summary: '高风险回报',
+            kind: 'rule_card' as const,
+          },
+        ];
+
+        for (const batch of [threeChoices, fourChoices]) {
+          const isFourCard = batch.length === 4;
+          const expectedBadgeX = isFourCard ? 48 + 46 : 48 + 48; // 94 (4-card) / 96 (3-card)
+          const minIconRightEdge = isFourCard ? 84.8 : 88.1;
+
+          // Ensure Touch Mode active before opening batch
+          nowClockMs += 40;
+          st.input.emit('pointerdown', makePointer(1, 270, 480, true, true));
+          st.input.emit('pointerup', makePointer(1, 270, 480, true, false));
+          expect(st.touchTracker.isTouchModeActive()).toBe(true);
+
+          st.sim.phase = 'upgrade';
+          st.sim.activeDraftKind = 'rule_card';
+          st.sim.upgradeChoices = batch;
+          st.enterUpgradePhase();
+          st.renderOverlays();
+
+          const touchCatXs: number[] = [];
+          for (let i = 0; i < batch.length; i += 1) {
+            const slot = st.upgradeCardSlots[i]!;
+            expect(slot.badgeText.visible).toBe(false);
+            expect(slot.categoryText.visible).toBe(true);
+            expect(slot.categoryText.x).toBe(expectedBadgeX);
+            expect(slot.categoryText.x).toBeGreaterThan(minIconRightEdge);
+            touchCatXs.push(slot.categoryText.x);
+          }
+
+          // Steady frames in Touch Upgrade Draft do 0 overlayGfx redraws
+          const touchUpgradeClears = st.overlayGfx.clearCalls;
+          st.renderOverlays();
+          st.renderOverlays();
+          expect(st.overlayGfx.clearCalls).toBe(touchUpgradeClears);
+
+          // Live switch Touch -> Desktop while Upgrade Draft stays open
+          nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 60;
+          st.input.emit('pointermove', makePointer(0, 270, 120, false, false));
+          expect(st.touchTracker.isTouchModeActive()).toBe(false);
+          st.renderOverlays();
+          expect(st.overlayGfx.clearCalls).toBe(touchUpgradeClears + 1);
+
+          for (let i = 0; i < batch.length; i += 1) {
+            const slot = st.upgradeCardSlots[i]!;
+            expect(slot.badgeText.visible).toBe(true);
+            expect(slot.badgeText.text).toBe(`[${i + 1}]`);
+            expect(slot.categoryText.visible).toBe(true);
+            expect(slot.categoryText.x - touchCatXs[i]!).toBeGreaterThanOrEqual(28);
+          }
+
+          // Live switch Desktop -> Touch while Upgrade Draft stays open
+          const desktopUpgradeClears = st.overlayGfx.clearCalls;
+          nowClockMs += 40;
+          st.input.emit('pointerdown', makePointer(2, 20, 120, true, true));
+          st.input.emit('pointerup', makePointer(2, 20, 120, true, false));
+          expect(st.touchTracker.isTouchModeActive()).toBe(true);
+          st.renderOverlays();
+          expect(st.overlayGfx.clearCalls).toBe(desktopUpgradeClears + 1);
+
+          for (let i = 0; i < batch.length; i += 1) {
+            const slot = st.upgradeCardSlots[i]!;
+            expect(slot.badgeText.visible).toBe(false);
+            expect(slot.categoryText.visible).toBe(true);
+            expect(slot.categoryText.x).toBe(touchCatXs[i]!);
+          }
+        }
+      } finally {
+        st.events.emit('shutdown');
+      }
+
+      // =========================================================================
+      // Part B: Cold Boot in Desktop Mode + Live Desktop <-> Touch across Combat,
+      //         Paused Armory (mode=1), and Steady Settlement (mode=2) backdrops
+      // =========================================================================
+      win.matchMedia = (query: string) =>
+        query === '(pointer: fine)' ? { matches: true } : { matches: false };
+
+      const desktopScene = new AshtideScene();
+      desktopScene.getMetaStore().resetForTesting({
+        ash: 100,
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      desktopScene.create();
+      const sd = desktopScene as unknown as SceneTestAccess;
+      try {
+        expect(sd.touchTracker.isTouchModeActive()).toBe(false);
+        expect(sd.audioKeyLabel.visible).toBe(true);
+        expect(sd.shakeKeyLabel.visible).toBe(true);
+        expect(sd.flashKeyLabel.visible).toBe(true);
+        expect(sd.computeAccessibilityPillsKey()).toBe(10);
+
+        // Frame 0 desktop HUD renders exact desktop icon offsets
+        sd.bannerTimerMs = 0;
+        sd.renderHud();
+        expect(sd.lastA11yPillsKey).toBe(10);
+        assertA11yPillIcons(sd.a11yPillsGfx, 'desktop', false);
+
+        // Toggling Audio / Shake / Flash in Desktop Mode preserves label visibility === true
+        sd.toggleAudioMute();
+        sd.cycleShakeAccessibility();
+        sd.cycleFlashAccessibility();
+        expect(sd.audioKeyLabel.visible).toBe(true);
+        expect(sd.shakeKeyLabel.visible).toBe(true);
+        expect(sd.flashKeyLabel.visible).toBe(true);
+        sd.renderHud();
+        assertA11yPillIcons(sd.a11yPillsGfx, 'desktop', true);
+        // Restore defaults (unmuted, shake 100%, flash 100% -> key === 10)
+        sd.toggleAudioMute();
+        sd.cycleShakeAccessibility();
+        sd.cycleShakeAccessibility();
+        sd.cycleFlashAccessibility();
+        sd.cycleFlashAccessibility();
+        sd.renderHud();
+        expect(sd.computeAccessibilityPillsKey()).toBe(10);
+        expect(sd.lastA11yPillsKey).toBe(10);
+
+        // 1. Live Desktop -> Touch -> Desktop in Combat
+        nowClockMs += 40;
+        sd.input.emit('pointerdown', makePointer(1, 270, 480, true, true));
+        sd.input.emit('pointerup', makePointer(1, 270, 480, true, false));
+        expect(sd.touchTracker.isTouchModeActive()).toBe(true);
+        expect(sd.computeAccessibilityPillsKey()).toBe(42);
+        desktopScene.update(1016, 16);
+        expect(sd.lastA11yPillsKey).toBe(42);
+        expect(sd.audioKeyLabel.visible).toBe(false);
+        expect(sd.shakeKeyLabel.visible).toBe(false);
+        expect(sd.flashKeyLabel.visible).toBe(false);
+        assertA11yPillIcons(sd.a11yPillsGfx, 'touch', false);
+
+        nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 60;
+        sd.input.emit('pointermove', makePointer(0, 270, 480, false, false));
+        expect(sd.touchTracker.isTouchModeActive()).toBe(false);
+        expect(sd.computeAccessibilityPillsKey()).toBe(10);
+        desktopScene.update(1032, 16);
+        expect(sd.lastA11yPillsKey).toBe(10);
+        expect(sd.audioKeyLabel.visible).toBe(true);
+        expect(sd.shakeKeyLabel.visible).toBe(true);
+        expect(sd.flashKeyLabel.visible).toBe(true);
+        assertA11yPillIcons(sd.a11yPillsGfx, 'desktop', false);
+
+        // 2. Live Desktop -> Touch -> Desktop in Paused Armory (lastPausedBackdropMode === 1)
+        sd.openArmory(0);
+        desktopScene.update(1048, 16);
+        expect(sd.lastPausedBackdropMode).toBe(1);
+        expect(sd.lastPausedBackdropA11yPillsKey).toBe(10);
+        const armorySteadyA11yClears = sd.a11yPillsGfx.clearCalls;
+        const armorySteadyHudClears = sd.hudGfx.clearCalls;
+        desktopScene.update(1064, 16);
+        expect(sd.hudGfx.clearCalls).toBe(armorySteadyHudClears);
+        expect(sd.a11yPillsGfx.clearCalls).toBe(armorySteadyA11yClears);
+
+        // Switch Desktop -> Touch while Armory is paused: invalidates backdrop cache cleanly!
+        nowClockMs += 40;
+        sd.input.emit('pointerdown', makePointer(2, 20, 120, true, true));
+        sd.input.emit('pointerup', makePointer(2, 20, 120, true, false));
+        expect(sd.touchTracker.isTouchModeActive()).toBe(true);
+        desktopScene.update(1080, 16);
+        expect(sd.lastPausedBackdropA11yPillsKey).toBe(42);
+        expect(sd.lastA11yPillsKey).toBe(42);
+        expect(sd.a11yPillsGfx.clearCalls).toBe(armorySteadyA11yClears + 1);
+        expect(sd.audioKeyLabel.visible).toBe(false);
+        expect(sd.shakeKeyLabel.visible).toBe(false);
+        expect(sd.flashKeyLabel.visible).toBe(false);
+        assertA11yPillIcons(sd.a11yPillsGfx, 'touch', false);
+
+        // Steady Armory touch frames stay at 0 redraws
+        const armoryTouchHudClears = sd.hudGfx.clearCalls;
+        desktopScene.update(1096, 16);
+        expect(sd.hudGfx.clearCalls).toBe(armoryTouchHudClears);
+        expect(sd.a11yPillsGfx.clearCalls).toBe(armorySteadyA11yClears + 1);
+
+        // Switch Touch -> Desktop while Armory is paused: restores M/V/B & desktop offsets cleanly!
+        nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 60;
+        sd.input.emit('pointermove', makePointer(0, 20, 120, false, false));
+        expect(sd.touchTracker.isTouchModeActive()).toBe(false);
+        desktopScene.update(1112, 16);
+        expect(sd.lastPausedBackdropA11yPillsKey).toBe(10);
+        expect(sd.lastA11yPillsKey).toBe(10);
+        expect(sd.a11yPillsGfx.clearCalls).toBe(armorySteadyA11yClears + 2);
+        expect(sd.audioKeyLabel.visible).toBe(true);
+        expect(sd.shakeKeyLabel.visible).toBe(true);
+        expect(sd.flashKeyLabel.visible).toBe(true);
+        assertA11yPillIcons(sd.a11yPillsGfx, 'desktop', false);
+
+        // 3. Live Desktop -> Touch -> Desktop in Steady Post-Roll Settlement (lastPausedBackdropMode === 2)
+        sd.closeArmoryResumeRun(false);
+        sd.sim.phase = 'defeat';
+        sd.consumeSimEvents([
+          { type: 'run_end', tick: 200, outcome: 'defeat', finalTide: 3, kills: 15, score: 300 },
+        ]);
+        sd.settlementRollMs = 2000;
+        sd.endCooldownMs = 0;
+        sd.bannerTimerMs = 0;
+        desktopScene.update(1128, 16);
+        // Clear any remaining a11y toast so steady post-roll Settlement activates
+        if (sd.lastPausedBackdropMode !== 2) {
+          advanceMs(desktopScene, 2200, 100);
+        }
+        expect(sd.lastPausedBackdropMode).toBe(2);
+        expect(sd.lastPausedBackdropA11yPillsKey).toBe(10);
+        const settlementSteadyHudClears = sd.hudGfx.clearCalls;
+        const settlementSteadyA11yClears = sd.a11yPillsGfx.clearCalls;
+        desktopScene.update(3400, 16);
+        expect(sd.hudGfx.clearCalls).toBe(settlementSteadyHudClears);
+        expect(sd.a11yPillsGfx.clearCalls).toBe(settlementSteadyA11yClears);
+
+        // Switch Desktop -> Touch on steady Settlement
+        nowClockMs += 40;
+        sd.input.emit('pointerdown', makePointer(3, 20, 120, true, true));
+        sd.input.emit('pointerup', makePointer(3, 20, 120, true, false));
+        expect(sd.touchTracker.isTouchModeActive()).toBe(true);
+        desktopScene.update(3416, 16);
+        expect(sd.lastPausedBackdropMode).toBe(2);
+        expect(sd.lastPausedBackdropA11yPillsKey).toBe(42);
+        expect(sd.lastA11yPillsKey).toBe(42);
+        expect(sd.a11yPillsGfx.clearCalls).toBe(settlementSteadyA11yClears + 1);
+        expect(sd.audioKeyLabel.visible).toBe(false);
+        expect(sd.shakeKeyLabel.visible).toBe(false);
+        expect(sd.flashKeyLabel.visible).toBe(false);
+        assertA11yPillIcons(sd.a11yPillsGfx, 'touch', false);
+
+        // Steady Settlement touch frames stay at 0 redraws
+        const settlementTouchHudClears = sd.hudGfx.clearCalls;
+        desktopScene.update(3432, 16);
+        expect(sd.hudGfx.clearCalls).toBe(settlementTouchHudClears);
+        expect(sd.a11yPillsGfx.clearCalls).toBe(settlementSteadyA11yClears + 1);
+
+        // Switch Touch -> Desktop on steady Settlement
+        nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 60;
+        sd.input.emit('pointermove', makePointer(0, 20, 120, false, false));
+        expect(sd.touchTracker.isTouchModeActive()).toBe(false);
+        desktopScene.update(3448, 16);
+        expect(sd.lastPausedBackdropMode).toBe(2);
+        expect(sd.lastPausedBackdropA11yPillsKey).toBe(10);
+        expect(sd.lastA11yPillsKey).toBe(10);
+        expect(sd.a11yPillsGfx.clearCalls).toBe(settlementSteadyA11yClears + 2);
+        expect(sd.audioKeyLabel.visible).toBe(true);
+        expect(sd.shakeKeyLabel.visible).toBe(true);
+        expect(sd.flashKeyLabel.visible).toBe(true);
+        assertA11yPillIcons(sd.a11yPillsGfx, 'desktop', false);
+      } finally {
+        sd.events.emit('shutdown');
+      }
+    } finally {
+      win.matchMedia = prevMatchMedia;
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
+    }
+  });
+
+  it('69. [Wave-31G] Enforces prefers-reduced-motion via getEffectiveUiFlashIntensity() on Touch Cool Pad & Touch Aim Tether (steady low-stimulus colors under reduce, full peak flash when normal)', () => {
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+      matchMedia?: (query: string) => unknown;
+    };
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+    const prevMatchMedia = win.matchMedia;
+
+    let reducedMotionMatches = true;
+    const mqlListeners = new Set<(ev: { matches: boolean }) => void>();
+
+    try {
+      win.location.search = '';
+      win.localStorage = createMemoryStorage();
+      win.matchMedia = (query: string) => {
+        if (query === '(pointer: coarse)') {
+          return { matches: true };
+        }
+        if (query === '(prefers-reduced-motion: reduce)') {
+          return {
+            get matches() {
+              return reducedMotionMatches;
+            },
+            addEventListener: (_type: string, fn: (ev: { matches: boolean }) => void) => {
+              mqlListeners.add(fn);
+            },
+            removeEventListener: (_type: string, fn: (ev: { matches: boolean }) => void) => {
+              mqlListeners.delete(fn);
+            },
+          };
+        }
+        return { matches: false };
+      };
+
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        ash: 0,
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      scene.create();
+      const s = scene as unknown as SceneTestAccess;
+
+      try {
+        expect(s.touchTracker.isTouchModeActive()).toBe(true);
+        expect(s.accessibility.flashEnabled).toBe(true);
+        expect(s.accessibility.flashIntensity).toBe(1);
+        expect(s.isReducedMotionActive()).toBe(true);
+        expect(s.getEffectiveUiFlashIntensity()).toBe(0);
+
+        // Engage touch aim finger on road + hold-to-cool pad simultaneously (multi-touch)
+        const coolCx = TOUCH_COOL_PAD_RECT.x + TOUCH_COOL_PAD_RECT.w * 0.5;
+        const coolCy = TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h * 0.5;
+        nowClockMs += 40;
+        s.input.emit('pointerdown', makePointer(1, 270, 480, true, true));
+        s.input.emit('pointerdown', makePointer(2, coolCx, coolCy, true, true));
+        expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+        expect(s.touchTracker.getActiveAimFinger()).not.toBeNull();
+
+        // 1. Under prefers-reduced-motion: reduce -> cool pad active border uses steady 0x7dd3fc (NOT peak 0xbae6fd)
+        //    and touch aim tether diamond uses steady 0x7cc7e8 (NOT peak 0xbae6fd)
+        s.renderHud();
+        const reducedActiveBorders = s.hudGfx.fillRects.filter(
+          (r) =>
+            r.x === TOUCH_COOL_PAD_RECT.x &&
+            r.y === TOUCH_COOL_PAD_RECT.y &&
+            r.w === TOUCH_COOL_PAD_RECT.w &&
+            r.h === 2,
+        );
+        expect(reducedActiveBorders.length).toBeGreaterThanOrEqual(1);
+        expect(reducedActiveBorders[0]!.color).toBe(0x7dd3fc);
+        expect(reducedActiveBorders[0]!.alpha).toBeCloseTo(0.9, 5);
+
+        const reducedTetherTris = s.hudGfx.fillTriangles.filter(
+          (t) => t.color === 0x7cc7e8 || t.color === 0xbae6fd,
+        );
+        expect(reducedTetherTris.length).toBeGreaterThanOrEqual(2);
+        expect(reducedTetherTris.every((t) => t.color === 0x7cc7e8)).toBe(true);
+        expect(reducedTetherTris.every((t) => Math.abs(t.alpha - 0.68) < 1e-4)).toBe(true);
+
+        // 2. Overheated (cool pad released) under reducedMotion -> steady 0xfca5a5 border (NOT peak 0xfee2e2)
+        s.input.emit('pointerup', makePointer(2, coolCx, coolCy, true, false));
+        expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+        s.sim.turret.overheated = true;
+        s.renderHud();
+        const reducedOverheatBorders = s.hudGfx.fillRects.filter(
+          (r) =>
+            r.x === TOUCH_COOL_PAD_RECT.x &&
+            r.y === TOUCH_COOL_PAD_RECT.y &&
+            r.w === TOUCH_COOL_PAD_RECT.w &&
+            r.h === 2,
+        );
+        expect(reducedOverheatBorders.length).toBeGreaterThanOrEqual(1);
+        expect(reducedOverheatBorders[0]!.color).toBe(0xfca5a5);
+        expect(reducedOverheatBorders[0]!.alpha).toBeCloseTo(0.88, 5);
+
+        // 3. Live toggle prefers-reduced-motion -> false: restores full peak flash colors (0xbae6fd / 0xfee2e2)
+        reducedMotionMatches = false;
+        for (const fn of mqlListeners) {
+          fn({ matches: false });
+        }
+        expect(s.isReducedMotionActive()).toBe(false);
+        expect(s.getEffectiveUiFlashIntensity()).toBe(1);
+
+        s.renderHud();
+        const normalOverheatBorders = s.hudGfx.fillRects.filter(
+          (r) =>
+            r.x === TOUCH_COOL_PAD_RECT.x &&
+            r.y === TOUCH_COOL_PAD_RECT.y &&
+            r.w === TOUCH_COOL_PAD_RECT.w &&
+            r.h === 2,
+        );
+        expect(normalOverheatBorders.length).toBeGreaterThanOrEqual(1);
+        expect(normalOverheatBorders[0]!.color).toBe(0xfee2e2);
+        expect(normalOverheatBorders[0]!.alpha).toBeCloseTo(1, 5);
+
+        s.sim.turret.overheated = false;
+        s.input.emit('pointerdown', makePointer(3, coolCx, coolCy, true, true));
+        expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+        s.renderHud();
+        const normalActiveBorders = s.hudGfx.fillRects.filter(
+          (r) =>
+            r.x === TOUCH_COOL_PAD_RECT.x &&
+            r.y === TOUCH_COOL_PAD_RECT.y &&
+            r.w === TOUCH_COOL_PAD_RECT.w &&
+            r.h === 2,
+        );
+        expect(normalActiveBorders.length).toBeGreaterThanOrEqual(1);
+        expect(normalActiveBorders[0]!.color).toBe(0xbae6fd);
+        expect(normalActiveBorders[0]!.alpha).toBeCloseTo(1, 5);
+
+        const normalTetherTris = s.hudGfx.fillTriangles.filter(
+          (t) => t.color === 0x7cc7e8 || t.color === 0xbae6fd,
+        );
+        expect(normalTetherTris.length).toBeGreaterThanOrEqual(2);
+        expect(normalTetherTris.every((t) => t.color === 0xbae6fd)).toBe(true);
+        expect(normalTetherTris.every((t) => Math.abs(t.alpha - 0.92) < 1e-4)).toBe(true);
+      } finally {
+        s.events.emit('shutdown');
+      }
+    } finally {
+      win.matchMedia = prevMatchMedia;
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
+    }
+  });
+
+  it('70. [Wave-31H] Syncs damageNumberTopBound & non-Boss HP bar clearance across onboarding banner/confirm transitions, eliminates 60Hz cryo .replace() GC, and aligns touch cool-pad micro heat bar with #26 cryo-inversion', () => {
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+      matchMedia?: (query: string) => unknown;
+    };
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+    const prevMatchMedia = win.matchMedia;
+
+    const makeInjuredAsher = (overrides: {
+      id: number;
+      x: number;
+      y: number;
+      radius: number;
+      archetype?: Asher['archetype'];
+      shield?: number;
+      maxShield?: number;
+      isBoss?: boolean;
+    }): Asher => ({
+      id: overrides.id,
+      kind: 'ash-crawler',
+      archetype: overrides.archetype ?? 'crawler',
+      name: '灰者',
+      x: overrides.x,
+      y: overrides.y,
+      vx: 0,
+      vy: 0,
+      radius: overrides.radius,
+      hp: 30,
+      maxHp: 60,
+      shield: overrides.shield ?? 0,
+      maxShield: overrides.maxShield ?? 0,
+      armor: 0,
+      speed: 48,
+      hardness: 0,
+      hitFlashMs: 0,
+      contactDamage: 10,
+      reward: 8,
+      isBoss: overrides.isBoss ?? false,
+      formIndex: 1,
+    });
+
+    try {
+      win.location.search = '';
+      win.localStorage = createMemoryStorage();
+      win.matchMedia = (query: string) => ({
+        matches: query === '(pointer: coarse)',
+      });
+
+      // ---- (a) Cat-4: Blank Tide-1 onboarding banner/confirm top-bound sync + non-Boss HP bar clearance ----
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneTestAccess;
+
+      try {
+        expect(s.sim.tide).toBe(1);
+        expect(s.sim.phase).toBe('combat');
+        expect(s.bossBarBoundsApplied).toBe(false);
+        expect(s.onboardingFlow.isDisabled()).toBe(false);
+        expect(s.onboardingFlow.getStep()).toBe('aim');
+
+        // Start from clean baseline damageNumberTopBound = 66 (banner deferred & hidden, no Boss/Debut)
+        s.bannerTimerMs = 100;
+        s.bannerLabel.visible = false;
+        s.syncDamageNumberTopBound(false, 0, false);
+        expect(s.damageNumberTopBound).toBe(TOP_ENGAGE_Y - 8);
+
+        // Advance bannerTimerMs to 0 WITHOUT firing any Boss/Debut event -> renderOnboardingHud() alone must raise top bound >= 110
+        s.bannerTimerMs = 0;
+        s.renderOnboardingHud(s.hudGfx, true);
+
+        // Step 1 banner (y=74..104) is now visible -> damageNumberTopBound must be >= 110
+        expect(s.onboardingPromptLabel.visible).toBe(true);
+        expect(s.damageNumberTopBound).toBeGreaterThanOrEqual(110);
+        expect(s.damageNumberPool.bounds?.top).toBeGreaterThanOrEqual(110);
+
+        // Full renderHud() also keeps top bound >= 110
+        s.renderHud();
+        expect(s.damageNumberTopBound).toBeGreaterThanOrEqual(110);
+
+        const bannerBottomY = ONBOARDING_BANNER_RECT.y + ONBOARDING_BANNER_RECT.h; // 104
+
+        // Non-Boss injured ashers:
+        // - y=86 (r=9, armored): behind banner (77..95) -> culled (undefined) instead of leaking barY=103 into banner
+        // - y=90 (r=9, armored): peeking below banner -> clamped to barY=107.5 > 104 in both full-detail & swarm_lod
+        // - y=100 (r=11, crawler full-detail): flips from overhead 74 -> below 119 > 104, and restores overhead when hidden
+        // - y=110 (r=11, shielded crawler in swarm_lod): flips from overhead 84 -> below > 104, and restores overhead when hidden
+        // - y=130 (r=11, shielded crawler, ry-r=119 > 114): verifies flipped-bar quickRejectTopY honors onboardingBottom!
+        const behindBannerAsher = makeInjuredAsher({
+          id: 7001,
+          x: 240,
+          y: 86,
+          radius: 9,
+          archetype: 'armored',
+        });
+        const peekBannerAsher = makeInjuredAsher({
+          id: 7005,
+          x: 250,
+          y: 90,
+          radius: 9,
+          archetype: 'armored',
+        });
+        const midBandAsher = makeInjuredAsher({
+          id: 7002,
+          x: 260,
+          y: 100,
+          radius: 11,
+        });
+        const midSwarmShieldedAsher = makeInjuredAsher({
+          id: 7004,
+          x: 280,
+          y: 110,
+          radius: 11,
+          shield: 20,
+          maxShield: 20,
+        });
+        const deepShieldedAsher = makeInjuredAsher({
+          id: 7006,
+          x: 320,
+          y: 130,
+          radius: 11,
+          shield: 20,
+          maxShield: 20,
+        });
+        // Non-tracked Boss at y=138 (r=14 -> visual radius 44, overheadBarY=74, overheadTopEdge=72.5 in [70..106))
+        // must remain unaffected by non-Boss onboarding offset (would flip to 190 if wrongly offset to 106)
+        const nonTrackedBoss = makeInjuredAsher({
+          id: 7003,
+          x: 300,
+          y: 138,
+          radius: 14,
+          isBoss: true,
+        });
+
+        const extractFullBarY = (asher: Asher): number | undefined => {
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, asher, asher.x, asher.y, 1, 'standard');
+          const expectedH = asher.isBoss ? 8 : 6;
+          return s.worldGfx.fillRects.find((r) => r.color === 0x0c0e13 && r.h === expectedH)?.y;
+        };
+        const extractSwarmBarY = (asher: Asher): number | undefined => {
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, asher, asher.x, asher.y, 80, 'swarm_lod');
+          return s.worldGfx.fillRects.find((r) => r.color === 0x06080c && r.h === 4)?.y;
+        };
+
+        // Banner visible: occluded unit culled (no bar inside banner), peeking & mid-band units clear y=104 in BOTH full-detail & swarm_lod
+        expect(extractFullBarY(behindBannerAsher)).toBeUndefined();
+        expect(extractSwarmBarY(behindBannerAsher)).toBeUndefined();
+
+        const peekFullBarVisible = extractFullBarY(peekBannerAsher);
+        const peekSwarmBarVisible = extractSwarmBarY(peekBannerAsher);
+        expect(peekFullBarVisible).toBe(107.5);
+        expect(peekSwarmBarVisible).toBe(107.5);
+
+        const midFullBarVisible = extractFullBarY(midBandAsher);
+        const midSwarmBarVisible = extractSwarmBarY(midSwarmShieldedAsher);
+        expect(midFullBarVisible).toBeDefined();
+        expect(midSwarmBarVisible).toBeDefined();
+        expect(midFullBarVisible!).toBeGreaterThan(bannerBottomY);
+        expect(midSwarmBarVisible!).toBeGreaterThan(bannerBottomY);
+
+        // Boss bar unaffected by non-Boss onboarding banner safeTopY (stays overhead at 138-44-20 = 74)
+        expect(extractFullBarY(nonTrackedBoss)).toBe(74);
+
+        // writeNonBossBarClearances reports flipped-below clearance while banner is visible
+        const clearOut: {
+          entityTopClearancePx?: number | undefined;
+          entityBottomClearancePx?: number | undefined;
+          entityBarHalfWidthPx?: number | undefined;
+        } = {};
+        s.sim.ashers = [midBandAsher, deepShieldedAsher];
+        s.renderInterp.snap(s.sim);
+        s.writeNonBossBarClearances(midBandAsher, midBandAsher.x, midBandAsher.y, clearOut, 'standard');
+        expect(clearOut.entityBottomClearancePx).toBeGreaterThan(0);
+        expect(clearOut.entityTopClearancePx).toBe(0);
+
+        // appendNonBossFlippedBarRect / syncDamageNumberNonBossFlippedBars records BOTH flipped rects below y=104 (including deepShieldedAsher with ry-r=119 > 114)
+        s.syncDamageNumberNonBossFlippedBars(1);
+        expect(s.damageNumberPool.nonBossFlippedBarCount).toBe(2);
+        expect(s.damageNumberPool.nonBossFlippedBarRects[2]).toBeGreaterThan(bannerBottomY);
+        expect(s.damageNumberPool.nonBossFlippedBarRects[6]).toBeGreaterThan(bannerBottomY);
+
+        // Complete Step 1 -> Step 2 -> complete Step 2 via redline so '完成 ✓ 控温掌握' confirm toast shows (bannerVisible=false, showingConfirm=true)
+        s.onboardingFlow.recordAimMove(200, 480);
+        s.onboardingFlow.recordAimMove(270, 480);
+        s.onboardingFlow.recordHit(1);
+        s.onboardingFlow.recordRedlineEntered();
+        s.renderHud();
+        expect(s.onboardingConfirmLabel.visible).toBe(true);
+        expect(s.onboardingConfirmLabel.text).toBe('✓ 控温掌握');
+        expect(s.damageNumberTopBound).toBeGreaterThanOrEqual(110);
+        expect(s.damageNumberPool.bounds?.top).toBeGreaterThanOrEqual(110);
+
+        // Expire confirm toast WITHOUT Boss/Debut/Tide banner events -> damageNumberTopBound drops back to TOP_ENGAGE_Y - 8 = 66
+        s.onboardingFlow.step(1500, 'combat', false);
+        s.renderHud();
+        expect(s.onboardingConfirmLabel.visible).toBe(false);
+        expect(s.onboardingPromptLabel.visible).toBe(false);
+        expect(s.damageNumberTopBound).toBe(TOP_ENGAGE_Y - 8);
+        expect(s.damageNumberPool.bounds?.top).toBe(TOP_ENGAGE_Y - 8);
+
+        // Same sim.tick: nonBossFlippedBarCache MUST auto-invalidate on onboardingBottom 104 -> 0!
+        s.syncDamageNumberNonBossFlippedBars(1);
+        expect(s.damageNumberPool.nonBossFlippedBarCount).toBe(0);
+
+        // Mid-band non-Boss ashers restore overhead bars (74 < 100, 84 < 110) in both full-detail & swarm_lod + writeNonBossBarClearances
+        const midFullBarHidden = extractFullBarY(midBandAsher);
+        const midSwarmBarHidden = extractSwarmBarY(midSwarmShieldedAsher);
+        expect(midFullBarHidden).toBe(74);
+        expect(midSwarmBarHidden).toBe(84);
+        s.writeNonBossBarClearances(midBandAsher, midBandAsher.x, midBandAsher.y, clearOut, 'standard');
+        expect(clearOut.entityTopClearancePx).toBeGreaterThan(0);
+        expect(clearOut.entityBottomClearancePx).toBe(0);
+
+        // ---- (b) Cat-6: #26 cryo-inversion zero 60Hz .replace() GC in renderHud() ----
+        const em = getOrCreateExpansionMods(s.sim);
+        em.hasCryoInversion = true;
+        s.sim.turret.redlineMinRatio = 0.1;
+        s.sim.turret.redlineMaxRatio = 0.35;
+        s.sim.turret.overheated = false;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.22;
+        s.sim.turret.inRedlineZone = true;
+
+        // First frame transitions into cryo badge -> performs at most 1 replace and displays '淬冷'
+        const replaceSpy = vi.spyOn(String.prototype, 'replace');
+        try {
+          s.renderHud();
+          expect(s.redlineBadgeLabel.visible).toBe(true);
+          expect(s.redlineBadgeLabel.text).toContain('淬冷');
+          expect(s.redlineBadgeLabel.text).not.toContain('红线');
+          const warmupReplaceCalls = replaceSpy.mock.calls.length;
+          expect(warmupReplaceCalls).toBeLessThanOrEqual(1);
+
+          // 60 steady-state frames at 60Hz must execute 0 String.prototype.replace calls
+          replaceSpy.mockClear();
+          for (let f = 0; f < 60; f += 1) {
+            s.visualTimeMs += 16.67;
+            s.renderHud();
+          }
+          expect(replaceSpy).toHaveBeenCalledTimes(0);
+          expect(s.redlineBadgeLabel.text).toContain('淬冷');
+        } finally {
+          replaceSpy.mockRestore();
+        }
+
+        // ---- (c) Cat-6 / Cat-5: Touch Cool Pad micro heat bar honors #26 cryo-inversion ----
+        expect(s.touchTracker.isTouchModeActive()).toBe(true);
+        const stripX = TOUCH_COOL_PAD_RECT.x + 6;
+        const stripY = TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h - 8;
+        const stripW = TOUCH_COOL_PAD_RECT.w - 12;
+
+        const readRenderedCoolPadHeatColor = (): number | undefined => {
+          s.renderHud();
+          return s.hudGfx.fillRects.find(
+            (r) =>
+              r.x === stripX &&
+              r.y === stripY &&
+              r.h === 4 &&
+              r.color !== ONBOARDING_TOUCH_COLORS.coolPadHeatTrough &&
+              r.w <= stripW,
+          )?.color;
+        };
+
+        // 22% cryo sweet spot -> ice-cyan 0x38bdf8 (NOT amber redline)
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.22;
+        s.sim.turret.inRedlineZone = true;
+        s.sim.turret.overheated = false;
+        const cryoSweetColor = readRenderedCoolPadHeatColor();
+        expect(cryoSweetColor).toBe(0x38bdf8);
+        expect(cryoSweetColor).not.toBe(ONBOARDING_TOUCH_COLORS.coolPadHeatRedline);
+
+        // 78% hot (outside cryo sweet spot) -> normal heat color, NOT amber redline 0xf59e0b
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.78;
+        s.sim.turret.inRedlineZone = false;
+        s.sim.turret.overheated = false;
+        const cryoHotColor = readRenderedCoolPadHeatColor();
+        expect(cryoHotColor).toBe(ONBOARDING_TOUCH_COLORS.coolPadHeatNormal);
+        expect(cryoHotColor).not.toBe(ONBOARDING_TOUCH_COLORS.coolPadHeatRedline);
+      } finally {
+        s.events.emit('shutdown');
+      }
+    } finally {
+      win.matchMedia = prevMatchMedia;
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
+    }
+  });
+
+  it('71. [Wave-31I] Passes reducedMotion through showcaseRenderOptsScratch in renderTurretShowcaseOverlay() across tidereel & cinderlob, freezes sawblade spin over 120ms under prefers-reduced-motion: reduce, and live-recovers on toggle', () => {
+    interface Wave31IShowcaseAccess extends SceneTestAccess {
+      turretShowcase: {
+        open(
+          turretId: string,
+          mode: 'unlock' | 'preview',
+          bonuses?: { damageBonusRatio?: number; coolRateBonusRatio?: number },
+        ): void;
+        stepInto(dtMs: number, out: unknown[]): unknown[];
+        isOpen(): boolean;
+        close(): void;
+      };
+      showcaseCuesScratch: unknown[];
+      showcaseRenderOptsScratch: {
+        flashEnabled: boolean;
+        flashIntensity: number;
+        visualTimeMs: number;
+        reducedMotion?: boolean;
+      };
+      renderTurretShowcaseOverlay(g: StubGfxView): void;
+    }
+
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+      matchMedia?: (query: string) => unknown;
+    };
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+    const prevMatchMedia = win.matchMedia;
+
+    let reducedMotionMatches = true;
+    const mqlListeners = new Set<(ev: { matches: boolean }) => void>();
+
+    const extractBladeToothTipModAngles = (
+      tris: StubGfxView['fillTriangles'],
+      proj: {
+        readonly x: number;
+        readonly y: number;
+        readonly radius: number;
+        readonly bladePhase?: string;
+      },
+    ): number[] => {
+      const isHotPhase = proj.bladePhase === 'hover' || proj.bladePhase === 'return';
+      const bladeR = Math.max(9.5, proj.radius * (isHotPhase ? 1.24 : 1.05));
+      const toothOuterR = bladeR + (isHotPhase ? 5.2 : 3.8);
+      const quarterTurn = Math.PI * 0.5;
+      const angles: number[] = [];
+      for (const tri of tris) {
+        if (tri.color === 0x0d1015) {
+          continue;
+        }
+        const tipDist = Math.hypot(tri.x1 - proj.x, tri.y1 - proj.y);
+        if (Math.abs(tipDist - toothOuterR) <= 0.35) {
+          const rawAngle = Math.atan2(tri.y1 - proj.y, tri.x1 - proj.x);
+          const modAngle = ((rawAngle % quarterTurn) + quarterTurn) % quarterTurn;
+          angles.push(modAngle);
+        }
+      }
+      return angles;
+    };
+
+    try {
+      win.location.search = '';
+      win.localStorage = createMemoryStorage();
+      win.matchMedia = (query: string) => {
+        if (query === '(prefers-reduced-motion: reduce)') {
+          return {
+            get matches() {
+              return reducedMotionMatches;
+            },
+            addEventListener: (_type: string, fn: (ev: { matches: boolean }) => void) => {
+              mqlListeners.add(fn);
+            },
+            removeEventListener: (_type: string, fn: (ev: { matches: boolean }) => void) => {
+              mqlListeners.delete(fn);
+            },
+          };
+        }
+        return { matches: false };
+      };
+
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        ash: 0,
+        unlockedTurretIds: ['ashrain', 'tidereel', 'cinderlob'],
+        selectedTurretId: 'tidereel',
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      scene.create();
+      const s = scene as unknown as Wave31IShowcaseAccess;
+
+      try {
+        expect(s.isReducedMotionActive()).toBe(true);
+        s.armoryOpen = true;
+
+        // 1. Open tidereel Showcase under prefers-reduced-motion: reduce -> step until returning_blade is active
+        s.turretShowcase.open('tidereel', 'preview', {
+          damageBonusRatio: 0,
+          coolRateBonusRatio: 0,
+        });
+        for (let step = 0; step < 30; step += 1) {
+          s.turretShowcase.stepInto(20, s.showcaseCuesScratch);
+          if (scene.getTurretShowcaseState().projectiles.some((p) => p.delivery === 'returning_blade')) {
+            break;
+          }
+        }
+        const bladeBefore = scene
+          .getTurretShowcaseState()
+          .projectiles.find((p) => p.delivery === 'returning_blade');
+        expect(bladeBefore).toBeDefined();
+        const elapsedBefore = scene.getTurretShowcaseState().elapsedMs;
+
+        s.overlayGfx.clear();
+        s.renderTurretShowcaseOverlay(s.overlayGfx);
+        expect(s.showcaseRenderOptsScratch.reducedMotion).toBe(true);
+        const anglesBefore = extractBladeToothTipModAngles(s.overlayGfx.fillTriangles, bladeBefore!);
+        expect(anglesBefore.length).toBe(4);
+        for (const a of anglesBefore) {
+          expect(a).toBeCloseTo(0.22, 4);
+        }
+
+        // Advance tidereel showcase by 120ms -> sawblade tooth geometry angle stays strictly constant (zero spin)
+        for (let step = 0; step < 6; step += 1) {
+          s.turretShowcase.stepInto(20, s.showcaseCuesScratch);
+        }
+        const bladeAfter = scene
+          .getTurretShowcaseState()
+          .projectiles.find((p) => p.delivery === 'returning_blade');
+        expect(bladeAfter).toBeDefined();
+        expect(scene.getTurretShowcaseState().elapsedMs).toBeGreaterThanOrEqual(elapsedBefore + 120);
+
+        s.overlayGfx.clear();
+        s.renderTurretShowcaseOverlay(s.overlayGfx);
+        expect(s.showcaseRenderOptsScratch.reducedMotion).toBe(true);
+        const anglesAfter = extractBladeToothTipModAngles(s.overlayGfx.fillTriangles, bladeAfter!);
+        expect(anglesAfter.length).toBe(4);
+        for (let i = 0; i < 4; i += 1) {
+          expect(anglesAfter[i]).toBeCloseTo(anglesBefore[i]!, 4);
+          expect(anglesAfter[i]).toBeCloseTo(0.22, 4);
+        }
+
+        // 2. Open cinderlob Showcase under prefers-reduced-motion: reduce -> reducedMotion === true is passed
+        //    and burnZone orbiting ember sparks stay frozen across 120ms elapsedMs advance
+        s.turretShowcase.open('cinderlob', 'preview', {
+          damageBonusRatio: 0,
+          coolRateBonusRatio: 0,
+        });
+        for (let step = 0; step < 80; step += 1) {
+          s.turretShowcase.stepInto(25, s.showcaseCuesScratch);
+          if (scene.getTurretShowcaseState().burnZones.length > 0) {
+            break;
+          }
+        }
+        const burnZoneBefore = scene.getTurretShowcaseState().burnZones[0];
+        expect(burnZoneBefore).toBeDefined();
+        const extractBurnOrbitTris = (
+          tris: StubGfxView['fillTriangles'],
+          zone: { readonly x: number; readonly y: number; readonly radius: number },
+        ) =>
+          tris.filter(
+            (t) =>
+              t.color === 0xf4a644 &&
+              Math.abs(t.alpha - 0.72) < 1e-4 &&
+              Math.hypot(t.x0 - zone.x, t.y0 - zone.y) <= zone.radius + 8,
+          );
+        s.overlayGfx.clear();
+        s.renderTurretShowcaseOverlay(s.overlayGfx);
+        expect(s.showcaseRenderOptsScratch.reducedMotion).toBe(true);
+        const burnOrbitBefore = extractBurnOrbitTris(s.overlayGfx.fillTriangles, burnZoneBefore!);
+        expect(burnOrbitBefore.length).toBe(10);
+
+        for (let step = 0; step < 6; step += 1) {
+          s.turretShowcase.stepInto(20, s.showcaseCuesScratch);
+        }
+        const burnZoneAfter = scene
+          .getTurretShowcaseState()
+          .burnZones.find(
+            (z) => Math.abs(z.x - burnZoneBefore!.x) < 1e-3 && Math.abs(z.y - burnZoneBefore!.y) < 1e-3,
+          );
+        expect(burnZoneAfter).toBeDefined();
+        s.overlayGfx.clear();
+        s.renderTurretShowcaseOverlay(s.overlayGfx);
+        expect(s.showcaseRenderOptsScratch.reducedMotion).toBe(true);
+        const burnOrbitAfter = extractBurnOrbitTris(s.overlayGfx.fillTriangles, burnZoneAfter!);
+        expect(burnOrbitAfter).toEqual(burnOrbitBefore);
+
+        // 3. Live toggle prefers-reduced-motion OFF while Showcase is open -> immediately propagates reducedMotion === false
+        //    and tidereel sawblade resumes spinning across 120ms (non-vacuous proof)
+        s.turretShowcase.open('tidereel', 'preview', {
+          damageBonusRatio: 0,
+          coolRateBonusRatio: 0,
+        });
+        for (let step = 0; step < 30; step += 1) {
+          s.turretShowcase.stepInto(20, s.showcaseCuesScratch);
+          if (scene.getTurretShowcaseState().projectiles.some((p) => p.delivery === 'returning_blade')) {
+            break;
+          }
+        }
+        reducedMotionMatches = false;
+        for (const fn of mqlListeners) {
+          fn({ matches: false });
+        }
+        expect(s.isReducedMotionActive()).toBe(false);
+
+        const normalBladeBefore = scene
+          .getTurretShowcaseState()
+          .projectiles.find((p) => p.delivery === 'returning_blade');
+        expect(normalBladeBefore).toBeDefined();
+        s.renderOverlays();
+        expect(s.showcaseRenderOptsScratch.reducedMotion).toBe(false);
+        const normalAnglesBefore = extractBladeToothTipModAngles(
+          s.overlayGfx.fillTriangles,
+          normalBladeBefore!,
+        );
+        expect(normalAnglesBefore.length).toBe(4);
+
+        for (let step = 0; step < 6; step += 1) {
+          s.turretShowcase.stepInto(20, s.showcaseCuesScratch);
+        }
+        const normalBladeAfter = scene
+          .getTurretShowcaseState()
+          .projectiles.find((p) => p.delivery === 'returning_blade');
+        expect(normalBladeAfter).toBeDefined();
+        s.renderOverlays();
+        expect(s.showcaseRenderOptsScratch.reducedMotion).toBe(false);
+        const normalAnglesAfter = extractBladeToothTipModAngles(
+          s.overlayGfx.fillTriangles,
+          normalBladeAfter!,
+        );
+        expect(normalAnglesAfter.length).toBe(4);
+        const angleDelta = Math.abs(normalAnglesAfter[0]! - normalAnglesBefore[0]!);
+        expect(angleDelta).toBeGreaterThan(0.05);
+
+        // Live toggle prefers-reduced-motion BACK ON while Showcase stays open -> immediately freezes sawblade again
+        reducedMotionMatches = true;
+        for (const fn of mqlListeners) {
+          fn({ matches: true });
+        }
+        expect(s.isReducedMotionActive()).toBe(true);
+        s.renderOverlays();
+        expect(s.showcaseRenderOptsScratch.reducedMotion).toBe(true);
+        const refrozenAngles = extractBladeToothTipModAngles(
+          s.overlayGfx.fillTriangles,
+          normalBladeAfter!,
+        );
+        expect(refrozenAngles.length).toBe(4);
+        for (const a of refrozenAngles) {
+          expect(a).toBeCloseTo(0.22, 4);
+        }
+      } finally {
+        s.events.emit('shutdown');
+      }
+    } finally {
+      win.matchMedia = prevMatchMedia;
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
+    }
+  });
+
+  it('72. [Wave-31K] Aligns enraged non-Boss (kiln-ram) speed-wake clip, HP bar safeTopY, appendNonBossFlippedBarRect & writeNonBossBarClearances with active onboarding banner (y=104 -> minY>=106) while keeping onboardingBottom===0 bit-identical', () => {
+    interface Wave31KSceneAccess extends SceneTestAccess {
+      drawAsher(
+        g: StubGfxView,
+        asher: Asher,
+        renderX?: number,
+        renderY?: number,
+        activeCount?: number,
+        lodTier?: 'elite' | 'standard' | 'swarm_lod',
+      ): void;
+      appendNonBossFlippedBarRect(
+        a: Asher,
+        rx: number,
+        ry: number,
+        activeCount: number,
+        lodTier: 'elite' | 'standard' | 'swarm_lod',
+        bossBarHudActive: boolean,
+        lawBadgeVisible: boolean,
+        overlayMinY: number,
+        count: number,
+        onboardingBottomOverride?: number,
+      ): number;
+      writeNonBossBarClearances(
+        asher: Asher | null,
+        renderX: number,
+        renderY: number,
+        out: {
+          entityTopClearancePx?: number | undefined;
+          entityBottomClearancePx?: number | undefined;
+          entityBarHalfWidthPx?: number | undefined;
+        },
+        lodTierOverride?: 'elite' | 'standard' | 'swarm_lod',
+      ): void;
+      syncDamageNumberNonBossFlippedBars(renderAlpha?: number): void;
+      getCombatOnboardingBannerBottomY(bossBarVisible: boolean): number;
+    }
+
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+    };
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+
+    const makeEnragedKilnRam = (id: number, x: number, y: number): Asher =>
+      ({
+        id,
+        kind: 'kiln-ram',
+        archetype: 'armored',
+        x,
+        y,
+        vx: 0,
+        vy: 60,
+        radius: 18,
+        hp: 40,
+        maxHp: 120,
+        shield: 0,
+        maxShield: 0,
+        armor: 6,
+        enraged: true,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashTicks: 0,
+      }) as unknown as Asher;
+
+    const extractWakeTris = (gfx: StubGfxView) =>
+      gfx.fillTriangles.filter((t) => t.color === 0xe5a432);
+
+    const extractWakeBackingTris = (gfx: StubGfxView, cx: number, hullTopApproxY: number) =>
+      gfx.fillTriangles.filter(
+        (t) =>
+          t.color === 0x0d1015 &&
+          Math.abs(t.alpha - 0.8) < 1e-3 &&
+          Math.min(t.x0, t.x1, t.x2) >= cx - 22 &&
+          Math.max(t.x0, t.x1, t.x2) <= cx + 22 &&
+          Math.max(t.y0, t.y1, t.y2) <= hullTopApproxY + 4,
+      );
+
+    const minTriY = (tris: StubGfxView['fillTriangles']): number =>
+      tris.reduce((minY, t) => Math.min(minY, t.y0, t.y1, t.y2), Number.POSITIVE_INFINITY);
+
+    const extractKilnRamHpBarY = (gfx: StubGfxView, cx: number): number | undefined =>
+      gfx.fillRects.find(
+        (r) =>
+          r.color === 0x0c0e13 &&
+          r.h === 6 &&
+          r.w >= 36 &&
+          Math.abs(r.x + r.w * 0.5 - cx) <= 2,
+      )?.y;
+
+    try {
+      win.location.search = '';
+      win.localStorage = createMemoryStorage();
+
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+      });
+      scene.create();
+      const s = scene as unknown as Wave31KSceneAccess;
+
+      try {
+        s.bannerTimerMs = 0;
+        s.accessibility.flashEnabled = false; // deterministic 0xe5a432 wake color & 0.80 dark backing alpha
+        s.sim.phase = 'combat';
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+
+        // Verify onboarding banner is active with exact bottom y = 104
+        const onboardingBottom = s.getCombatOnboardingBannerBottomY(false);
+        expect(onboardingBottom).toBe(ONBOARDING_BANNER_RECT.y + ONBOARDING_BANNER_RECT.h);
+        expect(onboardingBottom).toBe(104);
+
+        const safeWakeMinY = onboardingBottom + 2; // 106
+
+        // 1. Enraged kiln-ram at renderY = 132 under active onboarding banner (y=104):
+        //    HP bar MUST flip below hull (barY = 132 + 18 + 10 = 160), AND speed-wake chevrons + backing MUST stay >= 106 (not floating behind banner at y=75..92)
+        const ram132 = makeEnragedKilnRam(3101, 270, 132);
+        s.sim.ashers = [ram132];
+        s.renderInterp.snap(s.sim);
+        s.renderWorld(1);
+
+        const barY132 = extractKilnRamHpBarY(s.worldGfx, 270);
+        expect(barY132).toBeDefined();
+        expect(barY132!).toBe(160); // flipped below hull (132 + 18 + 10)
+        const wakeTris132 = extractWakeTris(s.worldGfx);
+        const wakeBack132 = extractWakeBackingTris(s.worldGfx, 270, 132 - 18);
+        expect(wakeTris132.length).toBeGreaterThan(0);
+        expect(wakeBack132.length).toBeGreaterThan(0);
+        expect(minTriY(wakeTris132)).toBeGreaterThanOrEqual(safeWakeMinY - 1e-4);
+        expect(minTriY(wakeBack132)).toBeGreaterThanOrEqual(safeWakeMinY - 1e-4);
+        // Append flipped-bar rect & writeNonBossBarClearances 100% agree with drawAsher (flippedBelow === true)
+        expect(
+          s.appendNonBossFlippedBarRect(ram132, 270, 132, 1, 'elite', false, false, TOP_ENGAGE_Y, 0, onboardingBottom),
+        ).toBe(1);
+        expect(s.damageNumberPool.nonBossFlippedBarCount).toBe(1);
+        const clearOut132: {
+          entityTopClearancePx?: number | undefined;
+          entityBottomClearancePx?: number | undefined;
+          entityBarHalfWidthPx?: number | undefined;
+        } = {};
+        s.writeNonBossBarClearances(ram132, 270, 132, clearOut132, 'elite');
+        expect(clearOut132.entityBottomClearancePx).toBeGreaterThan(0);
+
+        // 2. Enraged kiln-ram at renderY = 144 under active onboarding banner (y=104):
+        //    overheadTopEdge = 144 - 18 - 15 - 1.5 = 109.5 < wakeBarSafeTopY (122) ->
+        //    HP bar flips below (172) AND all wake chevrons + backing stay strictly >= 106 (never behind banner!)
+        const ram144 = makeEnragedKilnRam(3102, 270, 144);
+        s.sim.ashers = [ram144];
+        s.renderInterp.snap(s.sim);
+        s.renderWorld(1);
+
+        const barY144 = extractKilnRamHpBarY(s.worldGfx, 270);
+        expect(barY144).toBeDefined();
+        expect(barY144!).toBe(172); // flipped below hull (144 + 18 + 10)
+        const wakeTris144 = extractWakeTris(s.worldGfx);
+        const wakeBack144 = extractWakeBackingTris(s.worldGfx, 270, 144 - 18);
+        expect(wakeTris144.length).toBeGreaterThan(0);
+        expect(wakeBack144.length).toBeGreaterThan(0);
+        expect(minTriY(wakeTris144)).toBeGreaterThanOrEqual(safeWakeMinY - 1e-4);
+        expect(minTriY(wakeBack144)).toBeGreaterThanOrEqual(safeWakeMinY - 1e-4);
+        // appendNonBossFlippedBarRect & renderWorld syncDamageNumberNonBossFlippedBars & writeNonBossBarClearances ALL agree (flippedBelow === true)
+        expect(
+          s.appendNonBossFlippedBarRect(ram144, 270, 144, 1, 'elite', false, false, TOP_ENGAGE_Y, 0, onboardingBottom),
+        ).toBe(1);
+        expect(s.damageNumberPool.nonBossFlippedBarCount).toBe(1);
+        const clearOut144: {
+          entityTopClearancePx?: number | undefined;
+          entityBottomClearancePx?: number | undefined;
+          entityBarHalfWidthPx?: number | undefined;
+        } = {};
+        s.writeNonBossBarClearances(ram144, 270, 144, clearOut144, 'elite');
+        expect(clearOut144.entityBottomClearancePx).toBeGreaterThan(0);
+        // Clipped wake top clearance at y=144: renderY - r = 126, visibleChevTopY >= 106 -> chevTopClear <= 20
+        expect(clearOut144.entityTopClearancePx).toBeLessThanOrEqual(20);
+
+        // 3. Complete onboarding (onboardingBottom === 0) -> baseline behavior 100% restored:
+        //    both y=132 (overheadTopEdge=97.5 >= 90) and y=144 (overheadTopEdge=109.5 >= 90) return to overhead bars (99 & 111)
+        //    with wake trailing above the overhead bar clipped at TOP_ENGAGE_Y (74), and appendNonBossFlippedBarRect returns 0;
+        //    while y=120 (overheadTopEdge=85.5 < 90) still flips below (148) with appendNonBossFlippedBarRect === 1.
+        s.onboardingFlow.recordAimMove(200, 480);
+        s.onboardingFlow.recordAimMove(270, 480);
+        s.onboardingFlow.recordHit(1);
+        s.onboardingFlow.recordRedlineEntered();
+        s.onboardingFlow.recordCardPicked();
+        s.onboardingFlow.step(2000, 'combat', false);
+        expect(s.getCombatOnboardingBannerBottomY(false)).toBe(0);
+
+        s.sim.ashers = [ram132];
+        s.renderInterp.snap(s.sim);
+        s.renderWorld(1);
+        const baseBarY132 = extractKilnRamHpBarY(s.worldGfx, 270);
+        expect(baseBarY132).toBe(99); // overhead: 132 - 18 - 15
+        const baseWakeTris132 = extractWakeTris(s.worldGfx);
+        expect(baseWakeTris132.length).toBeGreaterThan(0);
+        expect(minTriY(baseWakeTris132)).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
+        expect(minTriY(baseWakeTris132)).toBeLessThan(99);
+        expect(
+          s.appendNonBossFlippedBarRect(ram132, 270, 132, 1, 'elite', false, false, TOP_ENGAGE_Y, 0, 0),
+        ).toBe(0);
+        expect(s.damageNumberPool.nonBossFlippedBarCount).toBe(0);
+
+        s.sim.ashers = [ram144];
+        s.renderInterp.snap(s.sim);
+        s.renderWorld(1);
+        const baseBarY144 = extractKilnRamHpBarY(s.worldGfx, 270);
+        expect(baseBarY144).toBe(111); // overhead: 144 - 18 - 15
+        const baseWakeTris144 = extractWakeTris(s.worldGfx);
+        expect(baseWakeTris144.length).toBeGreaterThan(0);
+        expect(minTriY(baseWakeTris144)).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
+        expect(minTriY(baseWakeTris144)).toBeLessThan(111);
+        expect(
+          s.appendNonBossFlippedBarRect(ram144, 270, 144, 1, 'elite', false, false, TOP_ENGAGE_Y, 0, 0),
+        ).toBe(0);
+        expect(s.damageNumberPool.nonBossFlippedBarCount).toBe(0);
+
+        const ram120 = makeEnragedKilnRam(3103, 270, 120);
+        s.sim.ashers = [ram120];
+        s.renderInterp.snap(s.sim);
+        s.renderWorld(1);
+        expect(extractKilnRamHpBarY(s.worldGfx, 270)).toBe(148); // flipped below: 120 + 18 + 10
+        expect(
+          s.appendNonBossFlippedBarRect(ram120, 270, 120, 1, 'elite', false, false, TOP_ENGAGE_Y, 0, 0),
+        ).toBe(1);
+        expect(s.damageNumberPool.nonBossFlippedBarCount).toBe(1);
+      } finally {
+        s.events.emit('shutdown');
+      }
+    } finally {
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
+    }
+  });
+
+  it('73. [Wave-32G / R113-5] Live prefers-reduced-motion toggle invalidates Upgrade & Armory overlay caches immediately, and scene shutdown resets prefersReducedMotion before syncing climaxVictoryOutro, bossPresentation, and ashlingDebutBanner', () => {
+    interface Wave32GSceneAccess
+      extends Omit<SceneTestAccess, 'ashlingDebutBanner' | 'climaxVictoryOutro'> {
+      prefersReducedMotion: boolean;
+      lastUpgradeOverlayValid: boolean;
+      lastUpgradeOverlayTide: number;
+      lastArmoryOverlayValid: boolean;
+      lastArmoryOverlayPhase: string;
+      ashlingDebutBanner: {
+        reducedMotion: boolean;
+        onTideEntered(tide: number, isStressMode: boolean, reducedMotion?: boolean): boolean;
+        getViewState(): {
+          readonly active: boolean;
+          readonly alpha: number;
+          readonly slideOffsetY: number;
+          readonly plateY: number;
+        };
+        dismiss(): void;
+      };
+      climaxVictoryOutro: {
+        start(
+          isClimax: boolean,
+          accessibility?: {
+            flashEnabled?: boolean;
+            flashIntensity?: number;
+            reducedMotion?: boolean;
+          },
+        ): { readonly active: boolean; readonly reducedMotion: boolean };
+        reset(): void;
+        getSnapshot(): {
+          readonly active: boolean;
+          readonly act: string;
+          readonly reducedMotion: boolean;
+        };
+      };
+      climaxFlashA11yScratch: {
+        flashEnabled: boolean;
+        flashIntensity: number;
+        reducedMotion: boolean;
+      };
+      bossA11yScratch: {
+        flashEnabled: boolean;
+        flashIntensity: number;
+        reducedMotion: boolean;
+      };
+      bossPresentation: {
+        lastReducedMotion: boolean;
+      };
+    }
+
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+      matchMedia?: (query: string) => unknown;
+    };
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+    const prevMatchMedia = win.matchMedia;
+
+    let reducedMotionMatches = false;
+    const mqlListeners = new Set<(ev: { matches: boolean }) => void>();
+    const emitReducedMotion = (matches: boolean): void => {
+      reducedMotionMatches = matches;
+      for (const fn of mqlListeners) {
+        fn({ matches });
+      }
+    };
+
+    try {
+      win.location.search = '';
+      win.localStorage = createMemoryStorage();
+      win.matchMedia = (query: string) => {
+        if (query === '(prefers-reduced-motion: reduce)') {
+          return {
+            get matches() {
+              return reducedMotionMatches;
+            },
+            addEventListener: (_type: string, fn: (ev: { matches: boolean }) => void) => {
+              mqlListeners.add(fn);
+            },
+            removeEventListener: (_type: string, fn: (ev: { matches: boolean }) => void) => {
+              mqlListeners.delete(fn);
+            },
+          };
+        }
+        return { matches: false };
+      };
+
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        ash: 0,
+        unlockedTurretIds: ['ashrain'],
+        selectedTurretId: 'ashrain',
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      scene.create();
+      const s = scene as unknown as Wave32GSceneAccess;
+
+      let shutdownEmitted = false;
+      try {
+        expect(mqlListeners.size).toBe(1);
+        expect(s.prefersReducedMotion).toBe(false);
+        expect(s.isReducedMotionActive()).toBe(false);
+        // Disable UI flash so flashKey stays 0 across reduced-motion toggles —
+        // proving overlay redraw depends strictly on explicit cache invalidation.
+        s.accessibility.flashEnabled = false;
+
+        // 1A. Upgrade overlay open: live prefers-reduced-motion false -> true MUST immediately invalidate Upgrade cache
+        s.sim.phase = 'upgrade';
+        s.sim.activeDraftKind = 'rule_card';
+        s.sim.upgradeChoices = [
+          { id: 'c1', name: '改写甲', category: '炮体改造', summary: '测试效果一', kind: 'rule_card' },
+          { id: 'c2', name: '改写乙', category: '弹道附加', summary: '测试效果二', kind: 'rule_card' },
+          { id: 'c3', name: '改写丙', category: '生存', summary: '测试效果三', kind: 'rule_card' },
+        ];
+        s.enterUpgradePhase();
+        s.renderOverlays();
+        expect(s.lastUpgradeOverlayValid).toBe(true);
+        expect(s.lastUpgradeOverlayTide).toBe(s.sim.tide);
+
+        s.overlayGfx.clear();
+        emitReducedMotion(true);
+        expect(s.isReducedMotionActive()).toBe(true);
+        expect(s.lastUpgradeOverlayValid).toBe(false);
+        expect(s.lastUpgradeOverlayTide).toBe(-1);
+
+        // Next renderOverlays() immediately redraws without waiting for any other state change
+        s.renderOverlays();
+        expect(s.lastUpgradeOverlayValid).toBe(true);
+        expect(s.overlayGfx.fillRects.length).toBeGreaterThan(0);
+
+        // Steady-state frame with no further changes performs 0 Upgrade overlay redraws
+        s.overlayGfx.clear();
+        s.renderOverlays();
+        expect(s.overlayGfx.fillRects.length).toBe(0);
+
+        // Toggle back true -> false while Upgrade overlay stays open
+        s.overlayGfx.clear();
+        emitReducedMotion(false);
+        expect(s.isReducedMotionActive()).toBe(false);
+        expect(s.lastUpgradeOverlayValid).toBe(false);
+        s.renderOverlays();
+        expect(s.lastUpgradeOverlayValid).toBe(true);
+        expect(s.overlayGfx.fillRects.length).toBeGreaterThan(0);
+
+        // Steady-state frame after reverting reduced motion also performs 0 Upgrade overlay redraws
+        s.overlayGfx.clear();
+        s.renderOverlays();
+        expect(s.overlayGfx.fillRects.length).toBe(0);
+
+        // 1B. Armory overlay open: live prefers-reduced-motion false -> true MUST immediately invalidate Armory cache
+        s.sim.phase = 'combat';
+        s.openArmory(0);
+        expect(s.armoryOpen).toBe(true);
+        s.renderOverlays();
+        expect(s.lastArmoryOverlayValid).toBe(true);
+        expect(s.lastArmoryOverlayPhase).not.toBe('');
+
+        s.overlayGfx.clear();
+        emitReducedMotion(true);
+        expect(s.isReducedMotionActive()).toBe(true);
+        expect(s.lastArmoryOverlayValid).toBe(false);
+        expect(s.lastArmoryOverlayPhase).toBe('');
+
+        // Next renderOverlays() immediately redraws Armory without any other state change
+        s.renderOverlays();
+        expect(s.lastArmoryOverlayValid).toBe(true);
+        expect(s.overlayGfx.fillRects.length).toBeGreaterThan(0);
+
+        // Steady-state frame with no further changes performs 0 Armory overlay redraws
+        s.overlayGfx.clear();
+        s.renderOverlays();
+        expect(s.overlayGfx.fillRects.length).toBe(0);
+
+        // 2. While prefers-reduced-motion === true (ashlingDebutBanner, climaxVictoryOutro, and
+        //    bossPresentation all latched reducedMotion === true), emitting 'shutdown' MUST reset
+        //    prefersReducedMotion BEFORE resetClimaxVictoryOutroState() & ashlingDebutBanner sync,
+        //    and sync bossPresentation accessibility so none are left stuck with stale reducedMotion === true.
+        s.climaxVictoryOutro.start(true);
+        emitReducedMotion(true);
+        expect(s.prefersReducedMotion).toBe(true);
+        expect(s.ashlingDebutBanner.reducedMotion).toBe(true);
+        expect(s.climaxVictoryOutro.getSnapshot().active).toBe(true);
+        expect(s.climaxVictoryOutro.getSnapshot().reducedMotion).toBe(true);
+        expect(s.climaxFlashA11yScratch.reducedMotion).toBe(true);
+        expect(s.bossPresentation.lastReducedMotion).toBe(true);
+        expect(s.bossA11yScratch.reducedMotion).toBe(true);
+        expect(s.ashlingDebutBanner.onTideEntered(6, false)).toBe(true);
+        expect(s.ashlingDebutBanner.getViewState().slideOffsetY).toBe(0);
+
+        s.events.emit('shutdown');
+        shutdownEmitted = true;
+
+        expect(s.prefersReducedMotion).toBe(false);
+        expect(s.isReducedMotionActive()).toBe(false);
+        expect(s.ashlingDebutBanner.reducedMotion).toBe(false);
+        expect(s.climaxVictoryOutro.getSnapshot().active).toBe(false);
+        expect(s.climaxVictoryOutro.getSnapshot().reducedMotion).toBe(false);
+        expect(s.climaxFlashA11yScratch.reducedMotion).toBe(false);
+        expect(s.bossPresentation.lastReducedMotion).toBe(false);
+        expect(s.bossA11yScratch.reducedMotion).toBe(false);
+
+        // Behavioral verification: triggering climaxVictoryOutro or debut banner without explicit
+        // reducedMotion override uses reset reducedMotion === false (no stale latched flag).
+        expect(s.climaxVictoryOutro.start(true).reducedMotion).toBe(false);
+        s.climaxVictoryOutro.reset();
+
+        expect(s.ashlingDebutBanner.onTideEntered(6, false)).toBe(true);
+        const postShutdownView = s.ashlingDebutBanner.getViewState();
+        expect(postShutdownView.active).toBe(true);
+        expect(postShutdownView.slideOffsetY).toBeCloseTo(-6, 4);
+        expect(postShutdownView.plateY).toBeCloseTo(68, 4);
+        s.ashlingDebutBanner.dismiss();
+      } finally {
+        if (!shutdownEmitted) {
+          s.events.emit('shutdown');
+        }
+      }
+    } finally {
+      win.matchMedia = prevMatchMedia;
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
     }
   });
 });

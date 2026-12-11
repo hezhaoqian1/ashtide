@@ -29,7 +29,11 @@ import {
   isBossEntering,
   makeDataAsherSpec,
   makeWardenSpec,
+  maybeTriggerTidebringerChargeInterrupt,
+  spawnAsherFromSpec,
   stepSim,
+  stepTidebringerAbilities,
+  syncTidebringerPhase1Entrance,
   type Asher,
   type BossAbilityEvent,
   type BossPhaseChangeEvent,
@@ -339,7 +343,7 @@ describe('Tide 5 Tidebringer: 铁脊执潮者 (tidebringer-ironspine)', () => {
     expect(boss.phaseTransitionTicks).toBe(30); // 0.50s Phase 3 stagger
   });
 
-  it('holds at Phase 2 stopRange (y=490), caps summoned ash-mites at 7, fires heat_flare (+18 heat -> overheat), and prevents premature tide clear', () => {
+  it('holds at Phase 2 stopRange (y=490), caps summoned ash-mites at 7, fires heat_flare (+16 active-fire overheat & -12 cease-fire vent-deflect), and prevents premature tide clear', () => {
     const state = createSimState(5004, {
       totalTides: 1,
       enableUpgrades: false,
@@ -360,16 +364,27 @@ describe('Tide 5 Tidebringer: 铁脊执潮者 (tidebringer-ironspine)', () => {
     expect(boss.formIndex).toBe(2);
     expect(boss.summonedInPhaseCount).toBe(3);
 
-    // Set turret heat to 85 so +18 heat_flare pushes it over 100 into overheat!
+    // Set turret heat to 85 so +16 heat_flare while actively firing (recoil > 0) pushes it over 100 into overheat!
     state.turret.heat = 85;
 
     const abilityEvents: BossAbilityEvent[] = [];
     let overheatFromFlare = false;
     let firstTelegraphTick = -1;
     let firstTriggerTick = -1;
+    let firstFlareEv: BossAbilityEvent | undefined;
+    let secondFlareEv: BossAbilityEvent | undefined;
+    let heatAfterSecondFlare = -1;
 
-    // Step 15 seconds (900 ticks): covers 0.45s stagger, stopRange hold, heat_flare cycle, and 2 periodic summons (3+2+2=7 cap)
+    // Step 15 seconds (900 ticks): covers 0.45s stagger, stopRange hold, 2 heat_flare cycles (active-fire +16 -> overheat, then cease-fire -12 vent-deflect), and 2 periodic summons (3+2+2=7 cap)
     for (let t = 0; t < 900; t += 1) {
+      // Simulate active-firing recoil on the 1st flare detonation only (without firing stray 9999-dmg shots at mites)
+      if (
+        firstTriggerTick < 0 &&
+        boss.telegraphKind === 'heat_flare' &&
+        boss.telegraphTicksLeft === 1
+      ) {
+        state.turret.recoil = 0.5;
+      }
       const evs = stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
       for (const ev of evs) {
         if (ev.type === 'boss_ability') {
@@ -377,17 +392,23 @@ describe('Tide 5 Tidebringer: 铁脊执潮者 (tidebringer-ironspine)', () => {
           if (ev.abilityKind === 'heat_flare' && ev.phase === 'telegraph' && firstTelegraphTick < 0) {
             firstTelegraphTick = ev.tick;
           }
-          if (ev.abilityKind === 'heat_flare' && ev.phase === 'trigger' && firstTriggerTick < 0) {
-            firstTriggerTick = ev.tick;
+          if (ev.abilityKind === 'heat_flare' && ev.phase === 'trigger') {
+            if (firstTriggerTick < 0) {
+              firstTriggerTick = ev.tick;
+              firstFlareEv = ev;
+            } else if (!secondFlareEv) {
+              secondFlareEv = ev;
+              heatAfterSecondFlare = state.turret.heat;
+            }
           }
         } else if (ev.type === 'overheat' && ev.entered) {
           overheatFromFlare = true;
         }
       }
-      // Keep turret un-overheated after first flare test so we inspect stopRange/summons cleanly
+      // Keep turret un-overheated on a warm barrel (heat=30) after first flare test so 2nd flare verifies cease-fire vent-deflect cleanly
       if (overheatFromFlare && state.turret.overheated) {
         state.turret.overheated = false;
-        state.turret.heat = 10;
+        state.turret.heat = 30;
       }
     }
 
@@ -395,10 +416,17 @@ describe('Tide 5 Tidebringer: 铁脊执潮者 (tidebringer-ironspine)', () => {
     expect(boss.y).toBeCloseTo(DEFENSE_LINE_Y - 440 * ROAD_TO_WORLD_SCALE, 5);
     expect(boss.vy).toBe(0);
 
-    // Heat flare telegraphed for exact 0.9s (54 ticks) and pushed turret into overheat
+    // 1st heat_flare (active recoil): telegraphed exact 0.9s (54 ticks), emitted value=16 / counterplayBreak=false, and pushed turret into overheat
     expect(firstTelegraphTick).toBeGreaterThan(0);
     expect(firstTriggerTick - firstTelegraphTick).toBe(Math.round(0.9 * TICK_RATE));
+    expect(firstFlareEv?.value).toBe(16);
+    expect(firstFlareEv?.counterplayBreak).toBe(false);
     expect(overheatFromFlare).toBe(true);
+
+    // 2nd heat_flare (disciplined cease-fire on warm barrel heat=30): nullified +16 and vented -12 -> heat=18!
+    expect(secondFlareEv?.value).toBe(0);
+    expect(secondFlareEv?.counterplayBreak).toBe(true);
+    expect(heatAfterSecondFlare).toBeCloseTo(18, 5);
 
     // Periodic summons capped strictly at 7 (entry 3 + periodic 2 + periodic 2 = 7)
     expect(boss.summonedInPhaseCount).toBe(7);
@@ -562,8 +590,8 @@ describe('Tide 5 Tidebringer: 铁脊执潮者 (tidebringer-ironspine)', () => {
     }
 
     expect(teleTick).toBeGreaterThan(0);
-    expect(triggerTick - teleTick).toBe(Math.round(0.75 * TICK_RATE)); // 45 ticks
-    expect(telegraphPauseTicks).toBe(45);
+    expect(triggerTick - teleTick).toBe(Math.round(1.0 * TICK_RATE)); // 60 ticks (Commit #74B R35-C5-1)
+    expect(telegraphPauseTicks).toBe(60);
     expect(surgeSpeedTicks).toBe(Math.round(1.1 * TICK_RATE)); // 66 ticks
     expect(kbResistDuringSurge).toBe(0.95);
     expect(boss.kbResist).toBe(0.75); // Restored after surge
@@ -766,7 +794,9 @@ describe('Tide 5 Tidebringer: 铁脊执潮者 (tidebringer-ironspine)', () => {
     boss.vy = 0;
     boss.pressureCooldownTicks = 9999;
     boss.summonCooldownTicks = 9999;
-    boss.summonedInPhaseCount = 7;
+    // Keep summon quota non-exhausted (< 7) while summonCooldownTicks=9999 suppresses spawns,
+    // so R58-C5-2 standoff exhaustion advance stays inactive during this stationary obstacle test.
+    boss.summonedInPhaseCount = 0;
 
     crawler.x = TURRET_X;
     crawler.y = boss.y - boss.radius - crawler.radius - 5;
@@ -1317,7 +1347,9 @@ describe('Tide 5 Tidebringer: 铁脊执潮者 (tidebringer-ironspine)', () => {
     bossA.vy = 0;
     bossA.pressureCooldownTicks = 9999;
     bossA.summonCooldownTicks = 9999;
-    bossA.summonedInPhaseCount = 7;
+    // Keep summon quota non-exhausted (< 7) while summonCooldownTicks=9999 suppresses spawns,
+    // so R58-C5-2 standoff exhaustion advance stays inactive during this wall-side steering test.
+    bossA.summonedInPhaseCount = 0;
 
     crawler.x = 88;
     crawler.y = 300;
@@ -1406,7 +1438,9 @@ describe('Tide 5 Tidebringer: 铁脊执潮者 (tidebringer-ironspine)', () => {
     bossC.vy = 0;
     bossC.pressureCooldownTicks = 9999;
     bossC.summonCooldownTicks = 9999;
-    bossC.summonedInPhaseCount = 7;
+    // Keep summon quota non-exhausted (< 7) while summonCooldownTicks=9999 suppresses spawns,
+    // so R58-C5-2 standoff exhaustion advance stays inactive during this sprinter steering test.
+    bossC.summonedInPhaseCount = 0;
 
     sprinter.x = 88;
     sprinter.y = 300;
@@ -1750,5 +1784,422 @@ describe('Tide 5 Tidebringer: 铁脊执潮者 (tidebringer-ironspine)', () => {
     expect(bodyHit!.hardness).toBeGreaterThanOrEqual(0.65);
     expect(bodyHit!.flashMs).toBeLessThanOrEqual(55);
     expect(hashSimState(JSON.parse(JSON.stringify(state)) as SimState)).toBe(hashSimState(state));
+  });
+
+  it('[Commit #79B / R39-F5] supports O(B) optional activeBosses hook on syncTidebringerPhase1Entrance & stepTidebringerAbilities with 0 state.ashers reads on 0-boss 200-asher tides and 100% bit-identical parity', () => {
+    const noopHelpers = {
+      findBestLateralX: (baseX: number) => baseX,
+      minClearanceToAshers: () => 50,
+    };
+    const noopCallbacks = {
+      applyTurretHeatFlare: () => {},
+      applyRangedBarrageDamage: () => {},
+      summonHelpers: noopHelpers,
+    };
+
+    // 1. 200 non-boss ashers + activeBosses=[] -> EXACTLY 0 reads on state.ashers!
+    const emptyBossState = createSimState(79501, {
+      totalTides: 1,
+      enableUpgrades: false,
+      maxHp: 10_000,
+      tideProvider: () => ({
+        tide: 1,
+        name: '200灰者零首领代理测验',
+        isBossTide: false,
+        intermissionTicks: 0,
+        groups: [],
+      }),
+    });
+    const fodderSpec = makeDataAsherSpec('ash-dragger', 1);
+    for (let i = 0; i < 200; i += 1) {
+      spawnAsherFromSpec(
+        emptyBossState,
+        fodderSpec,
+        ROAD_LEFT + 30 + (i % 10) * 38,
+        [],
+        180 + Math.floor(i / 10) * 26,
+      );
+    }
+    expect(emptyBossState.ashers.length).toBe(200);
+
+    let asherReads = 0;
+    const realAshers = emptyBossState.ashers;
+    emptyBossState.ashers = new Proxy(realAshers, {
+      get(target, prop, receiver) {
+        asherReads += 1;
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+
+    const syncEvs: SimEvent[] = [];
+    const stepEvs: SimEvent[] = [];
+    syncTidebringerPhase1Entrance(emptyBossState, syncEvs, noopHelpers, []);
+    stepTidebringerAbilities(emptyBossState, stepEvs, noopCallbacks, []);
+    expect(asherReads, 'activeBosses=[] MUST perform 0 reads on state.ashers across both hooks').toBe(0);
+    expect(syncEvs.length).toBe(0);
+    expect(stepEvs.length).toBe(0);
+
+    // Defensive check: dead / non-tidebringer entries in activeBosses -> 0 reads on state.ashers
+    const nonBossFodder = realAshers[0]!;
+    syncTidebringerPhase1Entrance(emptyBossState, syncEvs, noopHelpers, [nonBossFodder]);
+    stepTidebringerAbilities(emptyBossState, stepEvs, noopCallbacks, [nonBossFodder]);
+    expect(asherReads, 'non-tidebringer entry in activeBosses MUST perform 0 reads on state.ashers').toBe(0);
+
+    // 2. 200 fodder + 1 live non-tether Boss (Ironspine P2): activeBosses=[boss] performs 0 reads on state.ashers
+    //    on normal ability ticks AND stays 100% bit-identical to legacy full-scan (activeBosses=undefined)!
+    const makeOneBossPlus200State = (seed: number, bossTide: 5 | 10) => {
+      const s = createSimState(seed, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 10_000,
+        tideProvider: () => ({
+          tide: bossTide,
+          name: `200灰者加首领T${bossTide}`,
+          isBossTide: true,
+          intermissionTicks: 0,
+          groups: [
+            {
+              spec: makeWardenSpec(bossTide),
+              count: 1,
+              spawnIntervalTicks: 1,
+              startDelayTicks: 0,
+              laneX: [HIGHWAY_LANES[2]!],
+            },
+          ],
+        }),
+      });
+      stepSim(s, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const boss = findBoss(s);
+      boss.entranceComplete = true;
+      boss.x = TURRET_X;
+      boss.y = 320;
+      for (let i = 0; i < 200; i += 1) {
+        spawnAsherFromSpec(
+          s,
+          fodderSpec,
+          ROAD_LEFT + 30 + (i % 10) * 38,
+          [],
+          180 + Math.floor(i / 10) * 26,
+        );
+      }
+      return { s, boss };
+    };
+
+    // 2A. Non-tether Boss (Ironspine P2) zero-scan + bit-identical parity
+    {
+      const { s: sOpt, boss: bOpt } = makeOneBossPlus200State(79502, 5);
+      const { s: sLeg, boss: bLeg } = makeOneBossPlus200State(79502, 5);
+      for (const b of [bOpt, bLeg]) {
+        b.phase1SummonTriggered = true;
+        b.formIndex = 2;
+        b.summonCooldownTicks = 9999;
+        b.pressureCooldownTicks = 2;
+      }
+
+      let bossTickReads = 0;
+      const optUnderlying = sOpt.ashers;
+      sOpt.ashers = new Proxy(optUnderlying, {
+        get(target, prop, receiver) {
+          bossTickReads += 1;
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+
+      for (let t = 0; t < 60; t += 1) {
+        const evOpt: SimEvent[] = [];
+        const evLeg: SimEvent[] = [];
+        syncTidebringerPhase1Entrance(sOpt, evOpt, noopHelpers, [bOpt]);
+        syncTidebringerPhase1Entrance(sLeg, evLeg, noopHelpers);
+        stepTidebringerAbilities(sOpt, evOpt, noopCallbacks, [bOpt]);
+        stepTidebringerAbilities(sLeg, evLeg, noopCallbacks);
+        expect(evOpt).toEqual(evLeg);
+        sOpt.tick += 1;
+        sLeg.tick += 1;
+      }
+      expect(bossTickReads, 'non-tether activeBosses=[boss] performs 0 state.ashers reads across 60 ticks').toBe(0);
+      sOpt.ashers = optUnderlying;
+      expect(hashSimState(sOpt), 'activeBosses=[boss] matches legacy full-scan bit-identically').toBe(
+        hashSimState(sLeg),
+      );
+    }
+
+    // 2B. Tethered Boss (Veilcaster P1): entrance summon + shield-tether sync stays 100% bit-identical to full scan
+    {
+      const { s: sOpt, boss: bOpt } = makeOneBossPlus200State(79503, 10);
+      const { s: sLeg, boss: bLeg } = makeOneBossPlus200State(79503, 10);
+      const evOptInit: SimEvent[] = [];
+      const evLegInit: SimEvent[] = [];
+      syncTidebringerPhase1Entrance(sOpt, evOptInit, noopHelpers, [bOpt]);
+      syncTidebringerPhase1Entrance(sLeg, evLegInit, noopHelpers);
+      expect(evOptInit).toEqual(evLegInit);
+      expect(bOpt.activeTetherCount).toBe(2);
+
+      // Kill all summoned escorts silently so syncTidebringerShieldTetherCount drops 2 -> 0
+      for (const a of sOpt.ashers) {
+        if (!a.isBoss && a.summonerBossId === bOpt.id) a.hp = 0;
+      }
+      for (const a of sLeg.ashers) {
+        if (!a.isBoss && a.summonerBossId === bLeg.id) a.hp = 0;
+      }
+      const evOptSync: SimEvent[] = [];
+      const evLegSync: SimEvent[] = [];
+      stepTidebringerAbilities(sOpt, evOptSync, noopCallbacks, [bOpt]);
+      stepTidebringerAbilities(sLeg, evLegSync, noopCallbacks);
+      expect(evOptSync).toEqual(evLegSync);
+      expect(bOpt.activeTetherCount).toBe(0);
+      expect(hashSimState(sOpt), 'Veilcaster P1 tethered activeBosses=[boss] matches full-scan bit-identically').toBe(
+        hashSimState(sLeg),
+      );
+    }
+
+    // 2C. Duplicate activeBosses=[boss, boss] deduplication (zero double-step cooldowns & zero spurious Veilcaster P1 tether drop)
+    {
+      const { s: sDup, boss: bDup } = makeOneBossPlus200State(79504, 10);
+      const { s: sRef, boss: bRef } = makeOneBossPlus200State(79504, 10);
+      bDup.summonCooldownTicks = 20;
+      bRef.summonCooldownTicks = 20;
+      const evDup: SimEvent[] = [];
+      const evRef: SimEvent[] = [];
+      stepTidebringerAbilities(sDup, evDup, noopCallbacks, [bDup, bDup]);
+      stepTidebringerAbilities(sRef, evRef, noopCallbacks);
+      expect(bDup.activeTetherCount, 'duplicate [boss, boss] keeps Veilcaster P1 2 anchors').toBe(2);
+      expect(
+        evDup.some((e) => e.type === 'boss_ability' && e.abilityKind === 'shield_tether' && e.value === 0),
+        'duplicate [boss, boss] emits 0 spurious shield_tether(0) break events',
+      ).toBe(false);
+      expect(bDup.summonCooldownTicks, 'duplicate [boss, boss] decrements cooldown only once').toBe(
+        bRef.summonCooldownTicks,
+      );
+      expect(evDup).toEqual(evRef);
+      expect(hashSimState(sDup), 'duplicate [boss, boss] matches full-scan bit-identically').toBe(
+        hashSimState(sRef),
+      );
+
+      // Standard non-tether Boss cooldown deduplication (T5 Ironspine P2 pressureCooldownTicks)
+      const { s: sIronDup, boss: bIronDup } = makeOneBossPlus200State(79505, 5);
+      const { s: sIronRef, boss: bIronRef } = makeOneBossPlus200State(79505, 5);
+      bIronDup.formIndex = 2;
+      bIronRef.formIndex = 2;
+      bIronDup.pressureCooldownTicks = 12;
+      bIronRef.pressureCooldownTicks = 12;
+      const evIronDup: SimEvent[] = [];
+      const evIronRef: SimEvent[] = [];
+      stepTidebringerAbilities(sIronDup, evIronDup, noopCallbacks, [bIronDup, bIronDup]);
+      stepTidebringerAbilities(sIronRef, evIronRef, noopCallbacks);
+      expect(bIronDup.pressureCooldownTicks).toBe(11);
+      expect(bIronDup.pressureCooldownTicks).toBe(bIronRef.pressureCooldownTicks);
+      expect(hashSimState(sIronDup)).toBe(hashSimState(sIronRef));
+    }
+  });
+
+  it('[Commit #79B / R39-F6 exploratory] shatters T5 Ironspine P1 28% carapace shield into 24-tick stagger + 20u pushback (minBossY guarded) while blocking 1-HP sliver loophole and preserving P1->P2 precedence', () => {
+    // 1. Multi-hit organic carapace shatter on Ironspine P1 (157 maxShield):
+    //    Shot 1 (52 shield dmg -> 105) + Shot 2 (52 -> 53) + Shot 3 (53 -> 0) triggers iron-carapace shatter!
+    {
+      const state = createSimState(79651, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 5000,
+        turretSpec: makePrecisionTurret({ damage: 100 }), // 0.48 shieldDR -> 52 shield dmg/shot
+        tideProvider: makeIronspineSoloTide(),
+      });
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const boss = findBoss(state);
+      boss.entranceComplete = true;
+      boss.x = TURRET_X;
+      boss.y = 320;
+      boss.speed = 0;
+
+      // Shot 1 & Shot 2 chip shield 157 -> 105 -> 53 (NO shatter yet)
+      for (let shot = 0; shot < 2; shot += 1) {
+        state.turret.fireCooldown = 0;
+        let hit = false;
+        for (let t = 0; t < 10 && !hit; t += 1) {
+          const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+          expect(evs.some((e) => e.type === 'boss_ability' && e.abilityKind === 'charge_interrupt')).toBe(false);
+          if (evs.some((e) => e.type === 'hit' && e.targetId === boss.id)) hit = true;
+        }
+        expect(hit).toBe(true);
+      }
+      expect(boss.shield).toBeCloseTo(53, 5);
+
+      // Shot 3 breaks remaining 53 shield -> 0 (cumulative 157 >= minMeaningfulCarapace) -> SHATTER!
+      const yBeforeShatter = boss.y;
+      state.turret.fireCooldown = 0;
+      state.turret.spec = makePrecisionTurret({ damage: 105 }); // 54.6 shield dmg -> cleanly breaks 53 -> 0 without P2 gate!
+      let shatterEv: BossAbilityEvent | undefined;
+      for (let t = 0; t < 10 && !shatterEv; t += 1) {
+        const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+        shatterEv = evs.find(
+          (e): e is BossAbilityEvent =>
+            e.type === 'boss_ability' && e.abilityKind === 'charge_interrupt' && e.phase === 'trigger',
+        );
+      }
+      expect(shatterEv, 'Ironspine P1 carapace shatter emits charge_interrupt trigger').toBeDefined();
+      expect(shatterEv?.backfireShieldDamage, 'direct hit zeroed shield -> omit backfireShieldDamage (R16 C2-2)').toBeUndefined();
+      expect(shatterEv?.value).toBe(157);
+      expect(boss.shield).toBe(0);
+      expect(boss.formIndex).toBe(1);
+      expect(boss.chargeInterruptStaggerTicks).toBe(24);
+      expect(yBeforeShatter - boss.y).toBeCloseTo(20 * ROAD_TO_WORLD_SCALE, 4); // 15px
+    }
+
+    // 2. minBossY floor guard (boss at y=155 cannot be pushed above minBossY=152)
+    {
+      const state = createSimState(79652, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 5000,
+        turretSpec: makePrecisionTurret({ damage: 350 }), // 350 * 0.52 = 182 shield dmg -> breaks 157 in 1 hit!
+        tideProvider: makeIronspineSoloTide(),
+      });
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const boss = findBoss(state);
+      boss.entranceComplete = true;
+      boss.x = TURRET_X;
+      boss.y = 155;
+      boss.speed = 0;
+
+      const minBossY = Math.max(BOSS_ENGAGE_Y, 108 + boss.radius); // 152
+      let shatterEv: BossAbilityEvent | undefined;
+      for (let t = 0; t < 10 && !shatterEv; t += 1) {
+        const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+        shatterEv = evs.find(
+          (e): e is BossAbilityEvent =>
+            e.type === 'boss_ability' && e.abilityKind === 'charge_interrupt' && e.phase === 'trigger',
+        );
+      }
+      expect(shatterEv).toBeDefined();
+      expect(shatterEv?.backfireShieldDamage, 'direct 1-hit shatter omits backfireShieldDamage (R16 C2-2)').toBeUndefined();
+      expect(shatterEv?.value).toBe(157);
+      expect(boss.y).toBe(minBossY);
+    }
+
+    // 2B. Sub-0.5 fractional residual shield finishing hit (prevShield = 0.48) stays payload-consistent (value=157, backfireShieldDamage=undefined)
+    {
+      const state = createSimState(79654, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 5000,
+        turretSpec: makePrecisionTurret({ damage: 301 }), // 301 * 0.52 = 156.52 -> leaves 0.48 shield!
+        tideProvider: makeIronspineSoloTide(),
+      });
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const boss = findBoss(state);
+      boss.entranceComplete = true;
+      boss.x = TURRET_X;
+      boss.y = 320;
+      boss.speed = 0;
+
+      let hit1 = false;
+      for (let t = 0; t < 10 && !hit1; t += 1) {
+        const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+        if (evs.some((e) => e.type === 'hit' && e.targetId === boss.id)) hit1 = true;
+      }
+      expect(hit1).toBe(true);
+      expect(boss.shield).toBeCloseTo(0.48, 2);
+
+      state.turret.fireCooldown = 0;
+      state.turret.spec = makePrecisionTurret({ damage: 5 }); // finishes 0.48 -> 0 cleanly
+      let shatterEv: BossAbilityEvent | undefined;
+      for (let t = 0; t < 10 && !shatterEv; t += 1) {
+        const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+        shatterEv = evs.find(
+          (e): e is BossAbilityEvent =>
+            e.type === 'boss_ability' && e.abilityKind === 'charge_interrupt' && e.phase === 'trigger',
+        );
+      }
+      expect(shatterEv).toBeDefined();
+      expect(shatterEv?.backfireShieldDamage).toBeUndefined();
+      expect(shatterEv?.value).toBe(157);
+      expect(boss.chargeInterruptStaggerTicks).toBe(24);
+    }
+
+    // 3. Anti-loophole guard: 1-HP shield sliver with 0 prior shield dmg MUST NOT trigger carapace shatter
+    {
+      const state = createSimState(79653, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 5000,
+        turretSpec: makePrecisionTurret({ damage: 20 }),
+        tideProvider: makeIronspineSoloTide(),
+      });
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const boss = findBoss(state);
+      boss.entranceComplete = true;
+      boss.x = TURRET_X;
+      boss.y = 320;
+      boss.shield = 1;
+      boss.telegraphShieldDamageTaken = 0;
+
+      const directEvs: SimEvent[] = [];
+      boss.shield = 0;
+      expect(maybeTriggerTidebringerChargeInterrupt(state, boss, 1, 20, directEvs)).toBe(false);
+      expect(directEvs.length).toBe(0);
+      expect(boss.chargeInterruptStaggerTicks ?? 0).toBe(0);
+    }
+
+    // 4. P1 -> P2 phase-gate precedence: massive burst shattering shield AND crossing <= 364 HP triggers boss_phase_change, NOT P1 shatter
+    {
+      const state = createSimState(79654, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 5000,
+        turretSpec: makePrecisionTurret({ damage: 5000 }),
+        tideProvider: makeIronspineSoloTide(),
+      });
+      stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+      const boss = findBoss(state);
+      boss.entranceComplete = true;
+      boss.x = TURRET_X;
+      boss.y = 320;
+      boss.speed = 0;
+
+      let sawPhaseChange = false;
+      let sawInterrupt = false;
+      for (let t = 0; t < 10 && !sawPhaseChange; t += 1) {
+        const evs = stepSim(state, { aimX: boss.x, aimY: boss.y, holdFire: t === 0 });
+        if (evs.some((e) => e.type === 'boss_phase_change')) sawPhaseChange = true;
+        if (evs.some((e) => e.type === 'boss_ability' && e.abilityKind === 'charge_interrupt')) {
+          sawInterrupt = true;
+        }
+      }
+      expect(sawPhaseChange).toBe(true);
+      expect(sawInterrupt, 'P1->P2 phase transition takes precedence over P1 carapace shatter').toBe(false);
+      expect(boss.formIndex).toBe(2);
+    }
+
+    // 5. Twin-run + mid-chip JSON round-trip determinism across P1 carapace shatter
+    {
+      const runShatterDeterminism = (roundTripMidChip: boolean): string[] => {
+        let state = createSimState(79655, {
+          totalTides: 1,
+          enableUpgrades: false,
+          maxHp: 5000,
+          turretSpec: makePrecisionTurret({ damage: 105, fireRate: 6 }),
+          tideProvider: makeIronspineSoloTide(),
+        });
+        stepSim(state, { aimX: TURRET_X, aimY: 200, holdFire: false });
+        const b0 = findBoss(state);
+        b0.entranceComplete = true;
+        b0.x = TURRET_X;
+        b0.y = 320;
+        const hashes: string[] = [];
+        for (let t = 0; t < 50; t += 1) {
+          if (roundTripMidChip && t === 14) {
+            state = JSON.parse(JSON.stringify(state)) as SimState;
+          }
+          const b = findBoss(state);
+          stepSim(state, { aimX: b.x, aimY: b.y, holdFire: t < 35 });
+          hashes.push(hashSimState(state));
+        }
+        return hashes;
+      };
+      const hA = runShatterDeterminism(false);
+      const hB = runShatterDeterminism(false);
+      const hRt = runShatterDeterminism(true);
+      expect(hA).toEqual(hB);
+      expect(hRt).toEqual(hA);
+    }
   });
 });

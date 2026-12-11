@@ -589,7 +589,13 @@ describe('R30-A 5-Category Quality Audit Regressions (D1..D5)', () => {
         worldGfx.clear();
         fxGfx.clear();
         s.drawTurret(worldGfx, fxGfx, -Math.PI / 2, 0);
-        const expectedColor = lvl.flashEnabled && lvl.flashIntensity > 0 ? 0xff6b2b : 0xe87a38;
+        const expectedColor =
+          lvl.flashEnabled && lvl.flashIntensity > 0
+            ? (((Math.round(0xe8 + (0xff - 0xe8) * lvl.flashIntensity) << 16) |
+                (Math.round(0x7a + (0x8c - 0x7a) * lvl.flashIntensity) << 8) |
+                Math.round(0x38 + (0x3a - 0x38) * lvl.flashIntensity)) >>>
+              0)
+            : 0xe87a38;
         const tri = fxGfx.triangles.find((tr) => tr.color === expectedColor);
         expect(tri, `redline muzzle outer star @ t=${t} ${lvl.label}`).toBeDefined();
         return { label: lvl.label, color: tri!.color, alpha: tri!.alpha };
@@ -651,11 +657,11 @@ describe('R30-A 5-Category Quality Audit Regressions (D1..D5)', () => {
       `overheatReticleLabel.y=${s.overheatReticleLabel.y} must clear Ashling debut plate bottom (${debutBottomHold} + 12 = ${debutBottomHold + 12})`,
     ).toBeGreaterThanOrEqual(debutBottomHold + 12);
 
-    // Fade-in state (plateY=80..126 -> debutBottom=126 -> labelY >= 138)
+    // Fade-in state (R86-F7b: plateY=68..114 -> debutBottom=Math.max(120, 114)=120 -> labelY >= 132)
     s.ashlingDebutBanner.reset();
     expect(s.ashlingDebutBanner.onTideEntered(6, false)).toBe(true);
     const debutBottomFadeIn = s.getAshlingDebutPlateBottomY();
-    expect(debutBottomFadeIn).toBeGreaterThanOrEqual(126);
+    expect(debutBottomFadeIn).toBe(120);
 
     s.renderWorld(1);
     expect(s.overheatReticleLabel.visible).toBe(true);

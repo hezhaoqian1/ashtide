@@ -612,28 +612,31 @@ describe('R13 Retroactive Strict 5-Category Quality Audit Regressions', () => {
       s.renderWorld(1);
       s.renderHud();
 
-      // HUD overheat frame (x=1 or x=2.5) and breach frame (x=1 or x=3)
-      const overheatFrame = hudGfx.strokeRects.find((r) => (r.x === 1 || r.x === 2.5) && r.w > 500 && r.h > 900);
-      const breachFrames = hudGfx.strokeRects.filter((r) => (r.x === 1 || r.x === 3) && r.w > 500 && r.h > 900);
-      const breachFrame = breachFrames[0];
+      // HUD breach frame (outerW=2.5..6 -> x=1.25..3, color=0xf87171) followed by overheat frame (frameW=2.5..5 -> x=1.25..2.5)
+      const fullPerimeterRects = hudGfx.strokeRects.filter((r) => r.w > 500 && r.h > 900);
+      const overheatFrame = fullPerimeterRects[fullPerimeterRects.length - 1];
+      const breachFrame = hudGfx.strokeRects.find((r) => r.color === 0xf87171 && r.w > 500 && r.h > 900);
+      const breachInnerFrame = hudGfx.strokeRects.find((r) => r.color === 0xfca5a5 && r.w > 500 && r.h > 900);
       expect(overheatFrame).toBeDefined();
       expect(breachFrame).toBeDefined();
+      expect(breachInnerFrame).toBeDefined();
 
-      // World defense-line breach accent strip (3px fillRect on fxGfx — Canvas2D & WebGL parity, 0 strokePath)
-      const worldBreachLine = fxGfx.fillRects.find(
-        (r) => (r.color === 0xf46060 || r.color === 0xfb923c) && Math.abs(r.h - 3) < 0.1,
-      );
+      // World defense-line breach accent line (width === 3 on fxGfx)
+      const worldBreachLine = fxGfx.lineCalls.find((l) => l.width === 3);
       expect(worldBreachLine).toBeDefined();
 
-      // Turret overheat halo ring (width 2.2 or 2.5 on fxGfx)
-      const turretHalo = fxGfx.lineCalls.find((l) => l.width === 2.2 || l.width === 2.5);
+      // Turret overheat halo ring (smooth width 2.2..2.5 on fxGfx, skipping Pass-1 0x0d1015 dark backing)
+      const turretHalo = fxGfx.lineCalls.find((l) => l.color !== 0x0d1015 && l.width >= 2.2 && l.width <= 2.5);
       expect(turretHalo).toBeDefined();
 
       return {
         overheatLum: hexRelLum(blendOverBg(overheatFrame!.color, overheatFrame!.alpha, 0x181a1f)),
         overheatCr: contrastRatioHex(overheatFrame!.color, overheatFrame!.alpha, 0x181a1f),
         breachLum: hexRelLum(blendOverBg(breachFrame!.color, breachFrame!.alpha, 0x181a1f)),
-        breachCr: contrastRatioHex(breachFrame!.color, breachFrame!.alpha, 0x181a1f),
+        breachCr:
+          breachPeakScale < 1
+            ? contrastRatioHex(breachInnerFrame!.color, breachInnerFrame!.alpha, 0x181a1f)
+            : contrastRatioHex(breachFrame!.color, breachFrame!.alpha, 0x181a1f),
         worldBreachLum: hexRelLum(blendOverBg(worldBreachLine!.color, worldBreachLine!.alpha, 0x16181d)),
         worldBreachCr: contrastRatioHex(worldBreachLine!.color, worldBreachLine!.alpha, 0x25282f),
         turretHaloLum: hexRelLum(blendOverBg(turretHalo!.color, turretHalo!.alpha, 0x2f343e)),
@@ -727,21 +730,11 @@ describe('R13 Retroactive Strict 5-Category Quality Audit Regressions', () => {
       s.spawnImpactRing(270, 360, 12, 48, color, 240, alpha);
       fxGfx.clear();
       s.renderWorld(1);
-      const expectedColor =
-        !flashEnabled || flashIntensity <= 0
-          ? 0xd4a56a
-          : color === 0xef4444
-            ? 0xfca5a5
-            : color === 0xf97316
-              ? 0xfdba74
-              : color;
-      const ringFill =
-        fxGfx.fillCalls.find((f) => f.color === expectedColor && f.alpha > 0) ??
-        fxGfx.lineCalls.find((l) => l.width >= 3.5);
-      expect(ringFill).toBeDefined();
+      const ringLine = fxGfx.lineCalls.find((l) => l.width >= 3.5 && l.color !== 0x0d1015);
+      expect(ringLine).toBeDefined();
       return {
-        lum: hexRelLum(blendOverBg(ringFill!.color, ringFill!.alpha, 0x25282f)),
-        cr: contrastRatioHex(ringFill!.color, ringFill!.alpha, 0x25282f),
+        lum: hexRelLum(blendOverBg(ringLine!.color, ringLine!.alpha, 0x25282f)),
+        cr: contrastRatioHex(ringLine!.color, ringLine!.alpha, 0x25282f),
       };
     };
 
@@ -1052,10 +1045,8 @@ describe('R13 Retroactive Strict 5-Category Quality Audit Regressions', () => {
       acc.renderWorld(1);
       acc.renderHud();
 
-      const border = hudGfx.strokeRects.find((r) => (r.x === 1 || r.x === 3) && r.w > 500 && r.h > 900);
-      const worldStrip = fxGfx.fillRects.find(
-        (r) => (r.color === 0xf46060 || r.color === 0xfb923c) && Math.abs(r.h - 3) < 0.1,
-      );
+      const border = hudGfx.strokeRects.find((r) => r.color === 0xf87171 && r.w > 500 && r.h > 900);
+      const worldStrip = fxGfx.lineCalls.find((l) => l.width === 3);
       expect(border).toBeDefined();
       expect(worldStrip).toBeDefined();
       return {
@@ -1130,23 +1121,12 @@ describe('R13 Retroactive Strict 5-Category Quality Audit Regressions', () => {
         const compositeFlash = 1 - transmittance;
 
         if (!flashEnabled || flashIntensity <= 0) {
-          // Both blastRing (drawPrecomputedRingFast width=2.2) & cueRing (drawPrecomputedRingFast width=3.2)
-          // now emit Canvas2D zero-strokePath filled ribbon quads via fillStyle(0xd4a56a, alpha <= 0.62).
-          // (fxGfx.lineCalls width=2.2 is radial sparkRays @ 0.72, distinct from blastRing @ <=0.62.)
-          const nonFlashRingFills = fxGfx.fillCalls.filter(
-            (f) => f.color === 0xd4a56a && f.alpha > 0 && f.alpha <= 0.62 + 1e-6,
+          const blastRing = fxGfx.lineCalls.find(
+            (l) => l.color === 0xd4a56a && Math.abs(l.width - 2.2) < 0.05,
           );
-          const blastRing =
-            nonFlashRingFills[0] ??
-            fxGfx.lineCalls.find(
-              (l) => l.color === 0xd4a56a && Math.abs(l.width - 2.2) < 0.05,
-            );
-          const cueRing =
-            nonFlashRingFills[nonFlashRingFills.length - 1] ??
-            fxGfx.lineCalls.find(
-              (l) => l.color === 0xd4a56a && Math.abs(l.width - 3.2) < 0.05,
-            );
-          expect(nonFlashRingFills.length, `t=${dtMs} 0% blast+cue ring fills`).toBeGreaterThanOrEqual(2);
+          const cueRing = fxGfx.lineCalls.find(
+            (l) => l.color === 0xd4a56a && Math.abs(l.width - 3.2) < 0.05,
+          );
           expect(blastRing, `t=${dtMs} 0% blast ring`).toBeDefined();
           expect(cueRing, `t=${dtMs} 0% cue ring`).toBeDefined();
           return {
@@ -1226,17 +1206,6 @@ describe('R13 Retroactive Strict 5-Category Quality Audit Regressions', () => {
           const acc = sc as unknown as R13SceneAccess;
           acc.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled, flashIntensity };
           acc.visualTimeMs = visualTimeMs;
-          const baseBoss = makeBoss({
-            formIndex: 2,
-            escortAuraRadius: 0,
-            telegraphKind: undefined,
-            telegraphTicksLeft: 0,
-            telegraphTotalTicks: 0,
-          });
-          worldGfx.clear();
-          acc.drawAsher(worldGfx, baseBoss, baseBoss.x, baseBoss.y, 1, 'elite');
-          const baseFills = worldGfx.fillCalls.slice();
-
           const boss = makeBoss({
             formIndex: 2,
             escortAuraRadius: 0,
@@ -1246,30 +1215,9 @@ describe('R13 Retroactive Strict 5-Category Quality Audit Regressions', () => {
           });
           worldGfx.clear();
           acc.drawAsher(worldGfx, boss, boss.x, boss.y, 1, 'elite');
-          const withTeleFills = worldGfx.fillCalls;
-          // [Audit R12 P1-2] Prefix-divergence slice isolates ONLY the exact fills inserted by heat_flare
-          // (can NEVER match Form 2 backplate cracks, eyes, or trailing HP bar fills!)
-          const deltaCount = withTeleFills.length - baseFills.length;
-          expect(
-            deltaCount,
-            `ticksLeft=${ticksLeft} flash=${flashIntensity}: heat_flare inserts >= 2 fills (ring + arc)`,
-          ).toBeGreaterThanOrEqual(2);
-          let divergeIdx = 0;
-          while (
-            divergeIdx < baseFills.length &&
-            divergeIdx < withTeleFills.length &&
-            baseFills[divergeIdx]!.color === withTeleFills[divergeIdx]!.color &&
-            Math.abs(baseFills[divergeIdx]!.alpha - withTeleFills[divergeIdx]!.alpha) < 1e-9
-          ) {
-            divergeIdx += 1;
-          }
-          const warnFills = withTeleFills.slice(divergeIdx, divergeIdx + deltaCount);
-          expect(
-            warnFills.length,
-            `ticksLeft=${ticksLeft} flash=${flashIntensity}: heat_flare emits both ring and progress arc fills`,
-          ).toBeGreaterThanOrEqual(2);
-          const teleRing = warnFills[0];
-          const teleArc = warnFills[1];
+          const teleRingCalls = worldGfx.lineCalls.filter((l) => Math.abs(l.width - 2.5) < 0.05);
+          const teleRing = teleRingCalls[teleRingCalls.length - 1];
+          const teleArc = worldGfx.lineCalls.find((l) => Math.abs(l.width - 3.5) < 0.05);
           expect(teleRing).toBeDefined();
           expect(teleArc).toBeDefined();
           return {

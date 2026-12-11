@@ -383,7 +383,7 @@ describe('R28 Feel & Audio Polish — Mix Ducking (R28-3) & 6->12 / 6-Turret Hit
     const turretHitSpy = vi.spyOn(s.soundEngine, 'playTurretHit');
     const acidSpy = vi.spyOn(s.soundEngine, 'playSpitterAcidSpit');
     const heatSpy = vi.spyOn(s.soundEngine, 'playHeatHexBolt');
-    const volatileSpy = vi.spyOn(s.soundEngine, 'playVolatileDetonate');
+    const volatileSpy = vi.spyOn(s.soundEngine, 'playFlareSkitterDetonate');
 
     // 1. Living ember-spitter ranged spit -> playSpitterAcidSpit ONLY (0 playTurretHit, exactly +1 synthesized voice)
     const playedBeforeAcid = liveEngine.getTelemetry().playedCount;

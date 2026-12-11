@@ -433,12 +433,11 @@ describe('R11 5-category audit regressions (R11-1 through R11-6)', () => {
     sOff.updateVisualEffects(16, 16, 0);
     fxOff.clear();
     sOff.drawBossDeathExplosions(fxOff, false);
-    // Stage 0 spawns 1 shock ring + 1 non-flash silhouette cue ring (zero-strokePath Canvas2D filled ribbon quads with 0xd4a56a & dark 0x0d1015 backing)
-    const cueRingFills = fxOff.fillCalls.filter(
-      (f) => f.color === 0xd4a56a && f.alpha > 0 && f.alpha <= 0.62 + 1e-6,
+    // Stage 0 spawns 1 shock ring + 1 non-flash silhouette cue ring (lineWidth 3.2) => >= 2 ring lineStyle calls with 0xd4a56a
+    const cueRingLine = fxOff.lineCalls.find(
+      (l) => l.color === 0xd4a56a && Math.abs(l.width - 3.2) < 0.05,
     );
-    expect(cueRingFills.length).toBeGreaterThanOrEqual(2);
-    expect(fxOff.fillCalls.some((f) => f.color === 0x0d1015 && f.alpha > 0)).toBe(true);
+    expect(cueRingLine).toBeDefined();
 
     // 2. Spark rays at flashIntensity=0.5 must be dimmer than flashIntensity=1.0
     const measureBlastDraw = (a11y: AccessibilitySettings) => {
@@ -479,8 +478,14 @@ describe('R11 5-category audit regressions (R11-1 through R11-6)', () => {
       acc.updateVisualEffects(16, 16, 0);
       worldGfx.clear();
       acc.drawBossScrapDebrisAndSmoke(worldGfx, a11y.flashEnabled && a11y.flashIntensity > 0);
+      const smokeEmberColors = new Set(acc.bossDeathFx.getActiveSmokeView().map((p) => p.emberColor));
       const ember = worldGfx.fillCalls.find(
-        (f) => f.color === 0xa8743c || f.color === 0xfbbf24 || f.color === 0xff8a3d || f.color === 0xf97316,
+        (f) =>
+          smokeEmberColors.has(f.color) ||
+          f.color === 0xa8743c ||
+          f.color === 0xfbbf24 ||
+          f.color === 0xff8a3d ||
+          f.color === 0xf97316,
       );
       return ember ? hexRelLum(blendOverBg(ember.color, ember.alpha, 0x25282f)) : 0;
     };

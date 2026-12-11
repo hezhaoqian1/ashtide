@@ -1264,7 +1264,7 @@ describe('M1-2: Crit Impact Punch & Turret-Calibrated Hitstop', () => {
       const calmTris = s.fxGfx.triangles.filter((t) => t.color === 0xd4a56a);
       expect(calmTris.length).toBeGreaterThanOrEqual(14);
       expect(s.fxGfx.triangles.some((t) => t.color === 0xfde047)).toBe(false);
-      expect(calmTris[0]!.alpha).toBeCloseTo(0.36, 4);
+      expect(calmTris[0]!.alpha).toBeCloseTo(0.15, 4);
       for (const surf of SURFACES_5) {
         const dl = directDeltaLum(calmTris[0]!.color, calmTris[0]!.alpha, surf.hex);
         expect(dl, `throttled crit ring ΔL=${dl.toFixed(4)} < 0.09 over ${surf.label}`).toBeLessThan(
@@ -1302,12 +1302,18 @@ describe('M1-2: Crit Impact Punch & Turret-Calibrated Hitstop', () => {
           s.renderWorld(1);
           expect(s.fxGfx.strokePathCalls).toBe(0);
 
-          const expectedHex = tier.flashEnabled && tier.flashIntensity > 0 ? 0xfde047 : 0xd4a56a;
-          const ringTris = s.fxGfx.triangles.filter((t) => t.color === expectedHex);
+          const ringTris = s.fxGfx.triangles.filter(
+            (t) => t.color !== 0x0d1015 && t.alpha >= 0.65,
+          );
           expect(
             ringTris.length,
-            `0xffe14d crit ring renders ${expectedHex.toString(16)} at Flash ${tier.label}`,
+            `0xffe14d crit ring renders monotonic ochre->gold ring at Flash ${tier.label}`,
           ).toBeGreaterThanOrEqual(14);
+          if (!tier.flashEnabled || tier.flashIntensity <= 0) {
+            expect(ringTris[0]!.color).toBe(0xd4a56a);
+          } else if (tier.flashIntensity >= 1) {
+            expect(ringTris[0]!.color).toBe(0xfde047);
+          }
 
           const sampleTri = ringTris[0]!;
           const crFloat = contrastRatioRgb(blendFloat(sampleTri.color, sampleTri.alpha, surf.hex), bgRgb);
@@ -1430,6 +1436,9 @@ describe('M1-2: Crit Impact Punch & Turret-Calibrated Hitstop', () => {
 
       for (let i = 0; i < sparkCases.length; i += 1) {
         const sc = sparkCases[i]!;
+        if (i > 0) {
+          s.updateVisualEffects(350, 350, 0);
+        }
         for (const p of s.particles) p.active = false;
         s.sim.turret.spec = turretDefToSimSpec(TURRET_BY_ID[sc.id]);
         s.consumeSimEvents([makeHitEvent({ tick: 300 + i, isCrit: true })]);
@@ -1554,7 +1563,7 @@ describe('M1-2: Crit Impact Punch & Turret-Calibrated Hitstop', () => {
       expect(s.resolveArcChainBright(200)).toBe(true);
       expect(s.arcChainBrightCooldownMs).toBe(340);
 
-      s.updateVisualEffects(350, 0, 0);
+      s.updateVisualEffects(350, 350, 0);
       expect(s.arcChainBrightCooldownMs).toBe(0);
 
       expect(s.resolveArcChainBright(200)).toBe(true);
@@ -1562,7 +1571,8 @@ describe('M1-2: Crit Impact Punch & Turret-Calibrated Hitstop', () => {
       s.updateVisualEffects(16, 16, 0);
       expect(s.resolveArcChainBright(201)).toBe(false);
 
-      s.updateVisualEffects(350, 0, 0);
+      s.updateVisualEffects(350, 350, 0);
+      expect(s.arcChainBrightCooldownMs).toBe(0);
       expect(s.resolveArcChainBright(201)).toBe(true);
       expect(s.arcChainBrightCooldownMs).toBe(340);
 

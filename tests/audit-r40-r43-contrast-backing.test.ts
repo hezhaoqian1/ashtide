@@ -1046,8 +1046,9 @@ describe('R40-A: R43 Cat 5 WCAG 1.4.11 Contrast Backing Verification', () => {
       }
 
       // 1b. critGfx: top-right corner gleam (0xffe066@0.88, w=1.6) & bottom-left corner gleam (0xff6b2b@0.88, w=1.6)
-      // Filter critGfx segments after the chamfered plate (6 fill tris + 16 border tris + 2 energy bar tris = 24 tris)
-      const critTailTris = mock.critGfx.triangles.slice(24);
+      // Skip only the 6 outer dark contour tris + 6 obsidian plate fill tris (= 12 tris) so Pass-1 gleam backings
+      // (strictly before Pass-2 gold plate border & gleam foregrounds) are included alongside Pass-2 segments.
+      const critTailTris = mock.critGfx.triangles.slice(12);
       const critTailSegs = reconstructSegmentsFromTriangles(critTailTris);
       const gleamTrFg = critTailSegs.find(
         (seg) => seg.color === COLOR_CRIT_GOLD && Math.abs(seg.alpha - 0.88) < 1e-4 && Math.abs(seg.width - 1.6) < 0.1,
@@ -1090,6 +1091,8 @@ describe('R40-A: R43 Cat 5 WCAG 1.4.11 Contrast Backing Verification', () => {
       }
 
       // 1c. Pending frame-0 impact slashes also scale backing alpha linearly with slash.alpha
+      // (reset 340ms strobe cooldown from subcheck 1a so this independent pending slash renders unthrottled)
+      renderer.clear();
       const pending: PendingImpactSlash = {
         id: 702,
         originX: 200,

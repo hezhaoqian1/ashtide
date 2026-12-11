@@ -15,6 +15,7 @@ export interface HitFlashState {
   readonly progress: number;
   readonly durationMs: number;
   readonly isHardHit: boolean;
+  readonly suppressedStrobe: boolean;
 }
 
 export interface MutableHitFlashState {
@@ -24,6 +25,7 @@ export interface MutableHitFlashState {
   progress: number;
   durationMs: number;
   isHardHit: boolean;
+  suppressedStrobe?: boolean;
 }
 
 interface HitFlashEntry {
@@ -34,12 +36,18 @@ interface HitFlashEntry {
   suppressedStrobe: boolean;
 }
 
-// WCAG 2.1 SC 2.3.1: strictly cap full-bright white flashes on a single target to <= 3 Hz (>= 340ms spacing)
-// and cap concurrent horde-wide full-white flashes so 20-enemy AoE bursts never strobe the whole screen.
+// WCAG 2.1 SC 2.3.1: strictly cap full-bright white flashes & high-contrast non-flash cues on a single target
+// AND across staggered horde-wide distinct targets to <= 2.94 Hz (>= 340ms spacing) in BOTH Flash-ON and
+// Flash-OFF, while preserving same-frame AoE concurrency (<= 8 targets triggered on the same tick).
+// Paired peakScale (0.09 -> <= 0.0846) and suppressed non-flash cue cap (0.11 <= 0.16) guarantee ΔL < 0.09 even
+// when white fill and cue overlap on the same pixel over #333845/#4e5460 + 2x Bulwark aura.
 const RAPID_HIT_WINDOW_MS = 340;
-const RAPID_HIT_PEAK_SCALE = 0.14;
+const RAPID_HIT_PEAK_SCALE = 0.09;
+const SUPPRESSED_NON_FLASH_CUE_ALPHA_CAP = 0.11;
+const SCENE_WHITE_DRAW_CUTOFF = 0.01;
 const MAX_CONCURRENT_BRIGHT_FLASHES = 8;
 const MAX_ENTRY_POOL_SIZE = 256;
+const BURST_TIME_EPS_MS = 1e-6;
 
 const INACTIVE_FLASH_STATE: HitFlashState = {
   active: false,
@@ -48,6 +56,7 @@ const INACTIVE_FLASH_STATE: HitFlashState = {
   progress: 1,
   durationMs: 0,
   isHardHit: false,
+  suppressedStrobe: false,
 };
 
 export class HitFlashController {
@@ -56,9 +65,14 @@ export class HitFlashController {
   private readonly entryPool: HitFlashEntry[] = [];
   private readonly lastTriggerMs = new Map<string, number>();
   private readonly lastBrightFlashMs = new Map<string, number>();
-  // Fixed 8-slot circular timestamp window capping horde-wide bright flash starts to <= 8 per 340ms
-  private readonly globalBrightTimes = new Float64Array(MAX_CONCURRENT_BRIGHT_FLASHES).fill(-1e9);
-  private globalBrightCursor = 0;
+  // Separate same-frame AoE bright concurrency (<= 8 distinct targets sharing lastGlobalBrightBurstMs)
+  // from staggered temporal bright onset rate (>= RAPID_HIT_WINDOW_MS = 340ms => <= 2.94 Hz).
+  private lastGlobalBrightBurstMs = Number.NEGATIVE_INFINITY;
+  private lastOwnBrightBurstMs = Number.NEGATIVE_INFINITY;
+  private externalBurstLockedAtMs = Number.NEGATIVE_INFINITY;
+  private _brightBurstGeneration = 0;
+  private _globalBrightBurstGeneration = 0;
+  private currentBurstBrightCount = 0;
   private brightActiveCount = 0;
   private activeUpdateDt = 0;
   private clockMs = 0;
@@ -138,6 +152,7 @@ export class HitFlashController {
       prevBright !== undefined &&
       this.clockMs - prevBright < RAPID_HIT_WINDOW_MS;
     let hordeBrightSaturated = false;
+    let opensNewGlobalBurst = false;
     if (!isSameFrame && !isRapidRepeat) {
       const otherBrightCount =
         existing !== undefined && existing.peakScale > 0.5
@@ -145,17 +160,20 @@ export class HitFlashController {
           : this.brightActiveCount;
       if (otherBrightCount >= MAX_CONCURRENT_BRIGHT_FLASHES) {
         hordeBrightSaturated = true;
-      }
-      if (!hordeBrightSaturated) {
-        let recentGlobalBright = 0;
-        for (let i = 0; i < MAX_CONCURRENT_BRIGHT_FLASHES; i += 1) {
-          if (this.clockMs - this.globalBrightTimes[i]! < RAPID_HIT_WINDOW_MS) {
-            recentGlobalBright += 1;
-          }
-        }
-        if (recentGlobalBright >= MAX_CONCURRENT_BRIGHT_FLASHES) {
+      } else if (this.clockMs === this.lastGlobalBrightBurstMs) {
+        if (
+          this.currentBurstBrightCount >= MAX_CONCURRENT_BRIGHT_FLASHES ||
+          this.externalBurstLockedAtMs === this.clockMs
+        ) {
           hordeBrightSaturated = true;
         }
+      } else if (
+        this.clockMs > this.lastGlobalBrightBurstMs &&
+        this.clockMs - this.lastGlobalBrightBurstMs < RAPID_HIT_WINDOW_MS
+      ) {
+        hordeBrightSaturated = true;
+      } else {
+        opensNewGlobalBurst = true;
       }
     }
     const suppressBright = isRapidRepeat || hordeBrightSaturated;
@@ -168,8 +186,17 @@ export class HitFlashController {
     this.lastTriggerMs.set(targetId, this.clockMs);
     if (!isSameFrame && !suppressBright) {
       this.lastBrightFlashMs.set(targetId, this.clockMs);
-      this.globalBrightTimes[this.globalBrightCursor] = this.clockMs;
-      this.globalBrightCursor = (this.globalBrightCursor + 1) % MAX_CONCURRENT_BRIGHT_FLASHES;
+      if (opensNewGlobalBurst) {
+        this.lastGlobalBrightBurstMs = this.clockMs;
+        this._globalBrightBurstGeneration = (this._globalBrightBurstGeneration + 1) >>> 0;
+        this.currentBurstBrightCount = 1;
+      } else {
+        this.currentBurstBrightCount += 1;
+      }
+      if (this.lastOwnBrightBurstMs !== this.clockMs) {
+        this.lastOwnBrightBurstMs = this.clockMs;
+        this._brightBurstGeneration = (this._brightBurstGeneration + 1) >>> 0;
+      }
     }
     if (existing !== undefined) {
       const wasBright = existing.peakScale > 0.5;
@@ -249,9 +276,17 @@ export class HitFlashController {
       if (this.lastBrightFlashMs.size > 0) {
         this.lastBrightFlashMs.forEach(this.rebaseLastBright);
       }
-      for (let i = 0; i < MAX_CONCURRENT_BRIGHT_FLASHES; i += 1) {
-        const shifted = this.globalBrightTimes[i]! - shift;
-        this.globalBrightTimes[i] = shifted < -1e9 ? -1e9 : shifted;
+      if (Number.isFinite(this.lastGlobalBrightBurstMs)) {
+        const shifted = this.lastGlobalBrightBurstMs - shift;
+        this.lastGlobalBrightBurstMs = shifted < -1e9 ? Number.NEGATIVE_INFINITY : shifted;
+      }
+      if (Number.isFinite(this.lastOwnBrightBurstMs)) {
+        const shifted = this.lastOwnBrightBurstMs - shift;
+        this.lastOwnBrightBurstMs = shifted < -1e9 ? Number.NEGATIVE_INFINITY : shifted;
+      }
+      if (Number.isFinite(this.externalBurstLockedAtMs)) {
+        const shifted = this.externalBurstLockedAtMs - shift;
+        this.externalBurstLockedAtMs = shifted < -1e9 ? Number.NEGATIVE_INFINITY : shifted;
       }
     }
   }
@@ -270,26 +305,39 @@ export class HitFlashController {
         out.progress = 1;
         out.durationMs = 0;
         out.isHardHit = false;
-        return out;
+        out.suppressedStrobe = false;
+        return out as HitFlashState;
       }
       return INACTIVE_FLASH_STATE;
     }
 
     const progress = clamp01(entry.elapsedMs / entry.durationMs);
     const falloff = Math.pow(1 - progress, 1.35);
-    const rawIntensity = accessibility ? accessibility.flashIntensity : 0;
+    const validAcc = accessibility !== null && accessibility !== undefined && typeof accessibility === 'object';
+    const rawIntensity = validAcc ? accessibility.flashIntensity : 0;
     const intensity =
       Number.isFinite(rawIntensity) && rawIntensity > 0 && rawIntensity <= 1e6
         ? clamp01(rawIntensity)
         : 0;
-    const flashAllowed = Boolean(accessibility?.flashEnabled) && intensity > 0;
-    const alpha = flashAllowed
-      ? this.config.maxAlpha * entry.peakScale * intensity * falloff
+    const flashAllowed = validAcc && accessibility.flashEnabled === true && intensity > 0;
+    const peakWhiteAlpha = flashAllowed
+      ? this.config.maxAlpha * entry.peakScale * intensity
       : 0;
-    const nonFlashCueAlpha =
-      !flashAllowed || entry.suppressedStrobe
-        ? this.config.nonFlashCueAlpha * (1 - progress)
-        : this.config.nonFlashCueAlpha * (1 - progress) * clamp01(1 - intensity);
+    const alpha = peakWhiteAlpha * falloff;
+    const cueBase = this.config.nonFlashCueAlpha * (1 - progress);
+    let nonFlashCueAlpha: number;
+    if (entry.suppressedStrobe) {
+      const suppressedBase = Math.min(
+        this.config.nonFlashCueAlpha,
+        SUPPRESSED_NON_FLASH_CUE_ALPHA_CAP,
+      );
+      nonFlashCueAlpha = suppressedBase * (1 - progress);
+    } else if (!flashAllowed || peakWhiteAlpha <= SCENE_WHITE_DRAW_CUTOFF) {
+      // Preserve full 0% baseline whenever white flash is disabled or culled (<= 0.01) so 0% -> 1% never dips.
+      nonFlashCueAlpha = cueBase;
+    } else {
+      nonFlashCueAlpha = cueBase * clamp01(1 - intensity);
+    }
 
     if (out !== undefined) {
       out.active = true;
@@ -298,7 +346,8 @@ export class HitFlashController {
       out.progress = progress;
       out.durationMs = entry.durationMs;
       out.isHardHit = entry.isHardHit;
-      return out;
+      out.suppressedStrobe = entry.suppressedStrobe;
+      return out as HitFlashState;
     }
 
     return {
@@ -308,10 +357,13 @@ export class HitFlashController {
       progress,
       durationMs: entry.durationMs,
       isHardHit: entry.isHardHit,
+      suppressedStrobe: entry.suppressedStrobe,
     };
   }
 
-  reset(): void {
+  reset(preserveCooldown = false): void {
+    const savedGlobalRem = preserveCooldown ? this.globalBrightCooldownRemainingMs : 0;
+    const savedOwnRem = preserveCooldown ? this.ownBrightCooldownRemainingMs : 0;
     if (this.entries.size > 0) {
       this.entries.forEach(this.recycleEntry);
       this.entries.clear();
@@ -319,9 +371,91 @@ export class HitFlashController {
     this.brightActiveCount = 0;
     this.lastTriggerMs.clear();
     this.lastBrightFlashMs.clear();
-    this.globalBrightTimes.fill(-1e9);
-    this.globalBrightCursor = 0;
+    this.lastGlobalBrightBurstMs = Number.NEGATIVE_INFINITY;
+    this.lastOwnBrightBurstMs = Number.NEGATIVE_INFINITY;
+    this.externalBurstLockedAtMs = Number.NEGATIVE_INFINITY;
+    this._brightBurstGeneration = 0;
+    this._globalBrightBurstGeneration = 0;
+    this.currentBurstBrightCount = 0;
     this.clockMs = 0;
+    if (savedGlobalRem > 0) {
+      const burstMs = -(RAPID_HIT_WINDOW_MS - savedGlobalRem);
+      this.lastGlobalBrightBurstMs = burstMs;
+      this.currentBurstBrightCount = MAX_CONCURRENT_BRIGHT_FLASHES;
+      // [R50-C3-2] Lock external co-burst unconditionally across preserved cooldown so same-tick
+      // reset(true) after an own bright burst never exposes isBrightBurstActiveThisTick === true.
+      this.externalBurstLockedAtMs = burstMs;
+    }
+    if (savedOwnRem > 0) {
+      this.lastOwnBrightBurstMs = -(RAPID_HIT_WINDOW_MS - savedOwnRem);
+    }
+  }
+
+  get brightBurstGeneration(): number {
+    return this._brightBurstGeneration;
+  }
+
+  get globalBrightBurstGeneration(): number {
+    return this._globalBrightBurstGeneration;
+  }
+
+  get globalBrightCooldownRemainingMs(): number {
+    const elapsed = this.clockMs - this.lastGlobalBrightBurstMs;
+    if (!Number.isFinite(elapsed) || elapsed >= RAPID_HIT_WINDOW_MS) {
+      return 0;
+    }
+    return elapsed <= 0 ? RAPID_HIT_WINDOW_MS : RAPID_HIT_WINDOW_MS - elapsed;
+  }
+
+  get ownBrightCooldownRemainingMs(): number {
+    const elapsed = this.clockMs - this.lastOwnBrightBurstMs;
+    if (!Number.isFinite(elapsed) || elapsed >= RAPID_HIT_WINDOW_MS) {
+      return 0;
+    }
+    return elapsed <= 0 ? RAPID_HIT_WINDOW_MS : RAPID_HIT_WINDOW_MS - elapsed;
+  }
+
+  get isBrightBurstActiveThisTick(): boolean {
+    return (
+      this.clockMs === this.lastGlobalBrightBurstMs &&
+      this.externalBurstLockedAtMs !== this.clockMs
+    );
+  }
+
+  get isGlobalBurstLocked(): boolean {
+    return (
+      Number.isFinite(this.lastGlobalBrightBurstMs) &&
+      this.externalBurstLockedAtMs === this.lastGlobalBrightBurstMs
+    );
+  }
+
+  notifyExternalBrightBurst(
+    cooldownMs = RAPID_HIT_WINDOW_MS,
+    allowSameTickCoBurst = false,
+  ): void {
+    const remaining = Number.isFinite(cooldownMs)
+      ? Math.max(0, Math.min(RAPID_HIT_WINDOW_MS, cooldownMs))
+      : 0;
+    if (remaining <= 0) {
+      return;
+    }
+    const burstMs = this.clockMs - (RAPID_HIT_WINDOW_MS - remaining);
+    if (burstMs > this.lastGlobalBrightBurstMs + BURST_TIME_EPS_MS) {
+      this.lastGlobalBrightBurstMs = burstMs;
+      this._globalBrightBurstGeneration = (this._globalBrightBurstGeneration + 1) >>> 0;
+      if (allowSameTickCoBurst) {
+        this.currentBurstBrightCount = 0;
+      } else {
+        this.currentBurstBrightCount = MAX_CONCURRENT_BRIGHT_FLASHES;
+        this.externalBurstLockedAtMs = burstMs;
+      }
+    } else if (
+      !allowSameTickCoBurst &&
+      Math.abs(burstMs - this.lastGlobalBrightBurstMs) <= BURST_TIME_EPS_MS
+    ) {
+      this.currentBurstBrightCount = MAX_CONCURRENT_BRIGHT_FLASHES;
+      this.externalBurstLockedAtMs = this.lastGlobalBrightBurstMs;
+    }
   }
 
   get activeCount(): number {

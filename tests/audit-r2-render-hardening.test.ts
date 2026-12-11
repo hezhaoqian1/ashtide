@@ -44,9 +44,7 @@ import {
   ASHLING_DEBUT_PLATE_BASE_Y,
   ASHLING_DEBUT_PLATE_HEIGHT,
   ASHLING_FX_BRIGHT_COOLDOWN_MS,
-  ASHLING_FX_THROTTLED_ALPHA_SCALE,
   ASH_WARDER_FLASH_TEAL_HEX,
-  ASH_WARDER_STEADY_TEAL_HEX,
   AshlingAuraCollapsePool,
   AshlingDebutBannerController,
   AshlingShieldShatterPool,
@@ -68,7 +66,6 @@ import {
   SHAKE_REFRACTORY_MS,
   SHIELD_SHATTER_FLASH_EDGE_COLOR,
   SHIELD_SHATTER_LIFE_MS,
-  SHIELD_SHATTER_STEADY_EDGE_COLOR,
   ScreenShakeController,
   computeHorizonHordeState,
   createBulwarkAuraToneScratch,
@@ -2250,34 +2247,28 @@ describe('Audit R2 Render Hardening (P1-2, P1-4, P2-2)', () => {
         shatter.update(SHIELD_SHATTER_LIFE_MS, false);
         expect(shatter.getActiveCount()).toBe(0);
 
-        // Slot #2 MUST still be throttled (steady edge color, throttled alpha, zero flash edge color)
+        // Slot #2 MUST still be throttled (main R68/R75 unbacked soft cue <= 0.13 alpha, zero dark backing)
         shatter.triggerShieldShatter(270, 360, 18);
         const throttledSpy = makeR13GraphicsSpy();
         shatter.draw(throttledSpy.g, true, 1);
         expect(
-          throttledSpy.fills.some((f) => f.color === SHIELD_SHATTER_FLASH_EDGE_COLOR),
-          `AshlingShieldShatterPool 2nd burst after dt=${hugeDt} must NOT flash bright`,
+          throttledSpy.fills.some((f) => f.color === 0x0d1015),
+          `AshlingShieldShatterPool 2nd burst after dt=${hugeDt} must NOT emit bright dark backing`,
         ).toBe(false);
-        expect(
-          throttledSpy.fills.some((f) => f.color === SHIELD_SHATTER_STEADY_EDGE_COLOR),
-          `AshlingShieldShatterPool 2nd burst after dt=${hugeDt} uses steady edge color`,
-        ).toBe(true);
         const maxThrottledAlpha = Math.max(...throttledSpy.fills.map((f) => f.alpha));
-        expect(maxThrottledAlpha).toBeLessThanOrEqual(0.92 * ASHLING_FX_THROTTLED_ALPHA_SCALE + 1e-6);
-        const maxEdgeAlpha = Math.max(
-          ...throttledSpy.fills
-            .filter((f) => f.color === SHIELD_SHATTER_STEADY_EDGE_COLOR)
-            .map((f) => f.alpha),
-        );
-        expect(maxEdgeAlpha).toBeLessThanOrEqual(0.84 * ASHLING_FX_THROTTLED_ALPHA_SCALE + 1e-6);
+        expect(
+          maxThrottledAlpha,
+          `AshlingShieldShatterPool 2nd burst after dt=${hugeDt} stays <= 0.13 throttled cap`,
+        ).toBeLessThanOrEqual(0.13 + 1e-6);
 
-        // Genuine 340ms drain restores full bright flash on slot #3
+        // Genuine 340ms drain restores full bright flash (with 0x0d1015 dark backing & >= 0.84 edge) on slot #3
         shatter.update(SHIELD_SHATTER_LIFE_MS, false);
         shatter.tickBrightCooldown(ASHLING_FX_BRIGHT_COOLDOWN_MS);
         shatter.triggerShieldShatter(270, 360, 18);
         const brightSpy = makeR13GraphicsSpy();
         shatter.draw(brightSpy.g, true, 1);
-        expect(brightSpy.fills.some((f) => f.color === SHIELD_SHATTER_FLASH_EDGE_COLOR)).toBe(true);
+        expect(brightSpy.fills.some((f) => f.color === 0x0d1015)).toBe(true);
+        expect(brightSpy.fills.some((f) => f.color === SHIELD_SHATTER_FLASH_EDGE_COLOR && f.alpha >= 0.8)).toBe(true);
       }
 
       // 4. AshlingAuraCollapsePool (src/render/ashlingVisuals.ts)
@@ -2294,27 +2285,28 @@ describe('Audit R2 Render Hardening (P1-2, P1-4, P2-2)', () => {
         collapse.update(300, false);
         expect(collapse.getActiveCount()).toBe(0);
 
-        // Slot #2 MUST still be throttled (steady teal color, throttled alpha, zero flash teal)
+        // Slot #2 MUST still be throttled (main R68/R75 unbacked soft cue <= 0.14 alpha, zero dark backing, zero bright flash teal)
         collapse.triggerAuraCollapse(270, 360, 96);
         const throttledSpy = makeR13GraphicsSpy();
         collapse.draw(throttledSpy.g, true, 1);
         expect(
+          throttledSpy.fills.some((f) => f.color === 0x0d1015),
+          `AshlingAuraCollapsePool 2nd burst after dt=${hugeDt} must NOT emit bright dark backing`,
+        ).toBe(false);
+        expect(
           throttledSpy.fills.some((f) => f.color === ASH_WARDER_FLASH_TEAL_HEX),
           `AshlingAuraCollapsePool 2nd burst after dt=${hugeDt} must NOT flash bright`,
         ).toBe(false);
-        expect(
-          throttledSpy.fills.some((f) => f.color === ASH_WARDER_STEADY_TEAL_HEX),
-          `AshlingAuraCollapsePool 2nd burst after dt=${hugeDt} uses steady teal`,
-        ).toBe(true);
         const maxThrottledAlpha = Math.max(...throttledSpy.fills.map((f) => f.alpha));
-        expect(maxThrottledAlpha).toBeLessThanOrEqual(0.88 * ASHLING_FX_THROTTLED_ALPHA_SCALE + 1e-6);
+        expect(maxThrottledAlpha).toBeLessThanOrEqual(0.14 + 1e-6);
 
-        // Genuine 340ms drain restores full bright flash on slot #3
+        // Genuine 340ms drain restores full bright flash (with 0x0d1015 dark backing & bright teal) on slot #3
         collapse.update(300, false);
         collapse.tickBrightCooldown(ASHLING_FX_BRIGHT_COOLDOWN_MS);
         collapse.triggerAuraCollapse(270, 360, 96);
         const brightSpy = makeR13GraphicsSpy();
         collapse.draw(brightSpy.g, true, 1);
+        expect(brightSpy.fills.some((f) => f.color === 0x0d1015)).toBe(true);
         expect(brightSpy.fills.some((f) => f.color === ASH_WARDER_FLASH_TEAL_HEX)).toBe(true);
       }
     });
@@ -3432,7 +3424,7 @@ describe('Audit R2 Render Hardening (P1-2, P1-4, P2-2)', () => {
       ).toBeGreaterThanOrEqual(3);
 
       // Case 2: clipTopY = 630 — all outbound dashes & return i=0..3 + chevron clip empty,
-      // then visible return dashes i=5,6 MUST emit exactly 1 fillStyle(0xfef08a) instead of 0 unstyled draws.
+      // then visible return dashes i=5,6 MUST commit exact 2-pass fillStyle (0x0d1015 backing + 0xfef08a gold, never unstyled -1).
       const c630 = makeColorTrackingSpies();
       drawTurretAimPreview(c630.wglG as never, { ...baseInput, clipTopY: 630 });
       drawTurretAimPreview(c630.c2dG as never, { ...baseInput, clipTopY: 630 });
@@ -3440,20 +3432,22 @@ describe('Audit R2 Render Hardening (P1-2, P1-4, P2-2)', () => {
       expect(c630.c2dPolyColors.length).toBeGreaterThan(0);
       expect(
         c630.getWglFillStyleCalls(),
-        'R17-5 clipTopY=630 WebGL must commit fillStyle exactly once before visible return dashes',
-      ).toBe(1);
+        'R17-5 clipTopY=630 WebGL must commit exact 2-pass fillStyle (backing + gold)',
+      ).toBe(2);
       expect(
-        c630.wglTriColors.every((c) => c === 0xfef08a),
-        'R17-5 clipTopY=630 WebGL every drawn return triangle must use 0xfef08a (never unstyled -1)',
+        c630.wglTriColors.every((c) => c === 0x0d1015 || c === 0xfef08a),
+        'R17-5 clipTopY=630 WebGL every drawn return triangle must use 0x0d1015 backing or 0xfef08a (never unstyled -1)',
       ).toBe(true);
+      expect(c630.wglTriColors.some((c) => c === 0xfef08a)).toBe(true);
       expect(
         c630.getC2dFillStyleCalls(),
-        'R17-5 clipTopY=630 Canvas2D must commit fillStyle exactly once before visible return dashes',
-      ).toBe(1);
+        'R17-5 clipTopY=630 Canvas2D must commit exact 2-pass fillStyle (backing + gold)',
+      ).toBe(2);
       expect(
-        c630.c2dPolyColors.every((c) => c === 0xfef08a),
-        'R17-5 clipTopY=630 Canvas2D every drawn return polygon must use 0xfef08a (never unstyled -1)',
+        c630.c2dPolyColors.every((c) => c === 0x0d1015 || c === 0xfef08a),
+        'R17-5 clipTopY=630 Canvas2D every drawn return polygon must use 0x0d1015 backing or 0xfef08a (never unstyled -1)',
       ).toBe(true);
+      expect(c630.c2dPolyColors.some((c) => c === 0xfef08a)).toBe(true);
     });
 
     it('[R17-6] guards partial/poly-only Canvas2D Graphics in drawAshWarderBulwarkField, AshlingShieldShatterPool.draw, and fillClippedStyledQuadCanvas2D, and enforces sub-epsilon corner-graze clipping parity', () => {

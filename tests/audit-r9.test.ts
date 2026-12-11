@@ -475,10 +475,7 @@ describe('R9 5-category audit regressions (R9-1 through R9-9)', () => {
       angle: -Math.PI / 2, overkillDamage: 4, isCrit: false, isBoss: false, isSplit: false, reward: 10,
     }]);
     s.renderWorld(1);
-    // Canvas2D drawPrecomputedRingFast routes impactRings through zero-strokePath filled quads (fillStyle/fillPath)
-    const whiteRing =
-      s.fxGfx.fills.find((f) => f.color === 0xf8fafc && f.alpha > 0) ??
-      s.fxGfx.lines.find((l) => l.color === 0xf8fafc && l.width > 2);
+    const whiteRing = s.fxGfx.lines.find((l) => l.color === 0xf8fafc && l.width > 2);
     expect(whiteRing).toBeDefined();
     expect(whiteRing!.alpha).toBeLessThanOrEqual(0.62);
 
@@ -522,18 +519,12 @@ describe('R9 5-category audit regressions (R9-1 through R9-9)', () => {
     s.sim.tideState.pendingSpawns = Array.from({ length: 80 }, () => ({}));
     s.renderWorld(1);
 
-    // Horizon silhouettes must include a backlit crest rim >= 3.0:1 vs haze #1f2229 (Canvas2D zero-strokePath strokeClosedPolyFast -> fillStyle)
-    const horizonRim =
-      s.worldGfx.fills.find((f) => {
-        if (f.color !== 0x94a3b8 && f.color !== 0x8b95a3) return false;
-        const comp = compositeHex(numToHex(f.color), '#1f2229', f.alpha);
-        return contrastRatio(comp, '#1f2229') >= 3.0;
-      }) ??
-      s.worldGfx.lines.find((l) => {
-        if (l.width < 1 || l.width > 1.8) return false;
-        const comp = compositeHex(numToHex(l.color), '#1f2229', l.alpha);
-        return contrastRatio(comp, '#1f2229') >= 3.0;
-      });
+    // Horizon silhouettes must include a backlit crest rim stroke >= 3.0:1 vs haze #1f2229
+    const horizonRim = s.worldGfx.lines.find((l) => {
+      if (l.width < 1 || l.width > 1.8) return false;
+      const comp = compositeHex(numToHex(l.color), '#1f2229', l.alpha);
+      return contrastRatio(comp, '#1f2229') >= 3.0;
+    });
     expect(horizonRim).toBeDefined();
 
     // Horizon eye glow at full pressure must reach >= 3.0:1 against silhouette fill
@@ -602,21 +593,14 @@ describe('R9 5-category audit regressions (R9-1 through R9-9)', () => {
     s.renderWorld(1);
 
     // All three flash-disabled telegraphs on fxGfx at peak (t=0) must pass >= 3.0:1 against #25282f asphalt
-    // (blastBands, chainSweeps & impactRings route Canvas2D through highway-clipped zero-strokePath fillRect/fillPath)
-    const blastLine =
-      s.fxGfx.fills.find((f) => f.color === 0xfbbf24 && f.alpha > 0 && Math.abs(f.alpha - 0.76) < 0.02) ??
-      s.fxGfx.lines.find((l) => l.width === 2.2);
-    const ringLine =
-      s.fxGfx.fills.find((f) => f.color === 0xd4a56a && f.alpha > 0) ??
-      s.fxGfx.lines.find((l) => l.width >= 4.0 && l.color !== 0x090b10);
-    const sweepCue =
-      s.fxGfx.fills.find((f) => f.color === 0xb6c5d6 && f.alpha > 0) ??
-      s.fxGfx.lines.find((l) => l.width === 3.2);
+    const blastLine = s.fxGfx.lines.find((l) => l.width === 2.2);
+    const ringLine = s.fxGfx.lines.find((l) => l.width >= 4.0 && l.color !== 0x090b10);
+    const sweepLine = s.fxGfx.lines.find((l) => l.width === 3.2);
     expect(blastLine).toBeDefined();
     expect(ringLine).toBeDefined();
-    expect(sweepCue).toBeDefined();
+    expect(sweepLine).toBeDefined();
     expect(contrastRatio(compositeHex(numToHex(blastLine!.color), '#25282f', blastLine!.alpha), '#25282f')).toBeGreaterThanOrEqual(3.0);
     expect(contrastRatio(compositeHex(numToHex(ringLine!.color), '#25282f', ringLine!.alpha), '#25282f')).toBeGreaterThanOrEqual(3.0);
-    expect(contrastRatio(compositeHex(numToHex(sweepCue!.color), '#25282f', sweepCue!.alpha), '#25282f')).toBeGreaterThanOrEqual(3.0);
+    expect(contrastRatio(compositeHex(numToHex(sweepLine!.color), '#25282f', sweepLine!.alpha), '#25282f')).toBeGreaterThanOrEqual(3.0);
   });
 });

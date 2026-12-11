@@ -1067,7 +1067,7 @@ describe('Defect #1: Integrated DamageNumberPool + PhaserDamageNumberRenderer, t
     s.sim.turret.heat = 70.0;
     s.renderWorld();
     const reticleCallsAt60 = s.overheatReticleLabel.setTextCalls;
-    expect(s.overheatReticleLabel.text).toBe('过热 60%');
+    expect(s.overheatReticleLabel.text).toBe('待冷 60%');
     // heat = 70.8 -> coolProgress = 61.07% -> still in 60% bucket -> 0 extra setText
     s.sim.turret.heat = 70.8;
     s.renderWorld();
@@ -1076,7 +1076,7 @@ describe('Defect #1: Integrated DamageNumberPool + PhaserDamageNumberRenderer, t
     s.sim.turret.heat = 72.0;
     s.renderWorld();
     expect(s.overheatReticleLabel.setTextCalls).toBe(reticleCallsAt60 + 1);
-    expect(s.overheatReticleLabel.text).toBe('过热 62%');
+    expect(s.overheatReticleLabel.text).toBe('待冷 62%');
   });
 });
 
@@ -1262,13 +1262,13 @@ describe('Defect #3 (Scene integration): No shake on fire/non-crit hit, zero sha
     expect(s.hitFlashController.getFlashState('42').active).toBe(true);
     expect(s.hitFlashController.getFlashState('42').progress).toBe(0);
 
-    // Advance two frames during hitstop (15ms + 15ms = 30ms): flash MUST remain 100% frozen (progress === 0) and camera scroll MUST be (0,0)
-    scene.update(15, 15);
+    // Advance two frames during hitstop (16ms + 14ms = 30ms exact): flash MUST remain 100% frozen (progress === 0) and camera scroll MUST be (0,0)
+    scene.update(16, 16);
     expect(s.hitFlashController.getFlashState('42').progress).toBe(0);
     expect(s.scrollX).toBe(0);
     expect(s.scrollY).toBe(0);
 
-    scene.update(30, 15);
+    scene.update(30, 14);
     expect(s.hitstopController.remainingMs).toBe(0);
     expect(s.hitFlashController.getFlashState('42').progress).toBe(0);
     expect(s.scrollX).toBe(0);
@@ -1444,7 +1444,7 @@ describe('Defect #3 (Scene integration): No shake on fire/non-crit hit, zero sha
     scene.update(112, 48); // elapsedMs = 96 (29ms remaining on 125ms pulse1)
     expect(s.cameraShake.getActivePulseCount()).toBe(1);
 
-    // Now a kill triggers 42ms ashrain kill hitstop (M1-2 calibrated) + fresh pulse2 (145ms)
+    // Now a kill triggers 56ms hitstop + fresh pulse2 (145ms)
     s.consumeSimEvents([
       {
         type: 'kill',
@@ -1476,7 +1476,7 @@ describe('Defect #3 (Scene integration): No shake on fire/non-crit hit, zero sha
     // pulse1 MUST already have expired during freeze (only fresh pulse2 remains poised!)
     expect(s.cameraShake.getActivePulseCount()).toBe(1);
 
-    // Final unfreeze frame (20ms -> 2ms freeze + 18ms live) delivers pulse2 cleanly
+    // Final unfreeze frame (20ms -> 16ms freeze + 4ms live) delivers pulse2 cleanly
     scene.update(172, 20);
     expect(s.hitstopController.isFrozen).toBe(false);
     expect(Math.hypot(s.scrollX, s.scrollY)).toBeGreaterThan(1.5);
@@ -1890,7 +1890,7 @@ describe('Fixed-timestep render interpolation & zero accumulator truncation', ()
     expect(beforeFreeze.simY).toBeCloseTo(201, 4);
     expect(beforeFreeze.y).toBeCloseTo(200.5, 3);
 
-    // Trigger 30ms ashrain normal hitstop (M1-2 calibrated) and advance two 14ms frozen frames: rendered y MUST stay strictly frozen at 200.5
+    // Trigger 32ms hitstop and advance two 14ms frozen frames: rendered y MUST stay strictly frozen at 200.5
     s.hitstopController.trigger('normal');
     scene.update(39, 14);
     const frozen1 = telemetryFn().ashers.find((a) => a.id === 1)!;
@@ -2604,6 +2604,9 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
     expect(s.hordeSpecialFx.getActiveSpitsView()[0]?.impactAlpha).toBeGreaterThan(0.45);
 
     // Breached (removed) asher emitting turret_hit STILL cleans up state and emits full shatter
+    // [R65-F1]: living ember-spitter droplet sparks on tick 120 arm shared 340ms sparkBrightCooldownMs,
+    // so advance visual cooldowns past 340ms before verifying an isolated breach shatter burst.
+    s.updateVisualEffects(340, 340, 0);
     s.hitFlashController.trigger('888', 60, false);
     s.hpTrailMap.set(888, { ratio: 0.5, holdMs: 220 });
     for (const p of s.particles) {
@@ -2624,7 +2627,7 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
     expect(s.hpTrailMap.has(888)).toBe(false);
     expect(s.particles.filter((p) => p.active).length).toBeGreaterThanOrEqual(10);
 
-    // --- P2-1: Non-flash Boss death central cue ring still renders when flashEnabled === false (Canvas2D zero-strokePath filled ribbon parity) ---
+    // --- P2-1: Non-flash Boss death central cue ring still renders when flashEnabled === false ---
     s.accessibility = { ...s.accessibility, flashEnabled: false, flashIntensity: 0 };
     s.consumeSimEvents([
       {
@@ -2644,26 +2647,13 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
       },
     ]);
     s.updateVisualEffects(16.67, 16.67, 0);
-    const fillStyleSpy = vi.spyOn(s.fxGfx, 'fillStyle');
-    const fillPathSpy = vi.spyOn(s.fxGfx, 'fillPath');
-    const lineStyleSpy = vi.spyOn(s.fxGfx, 'lineStyle');
+    const lineSpy = vi.spyOn(s.fxGfx, 'lineStyle');
     s.renderWorld(1);
-    const drewNonFlashBacking = fillStyleSpy.mock.calls.some(
-      (args) => args[0] === 0x0d1015 && typeof args[1] === 'number' && args[1] > 0 && args[1] <= 0.8 + 1e-6,
-    );
-    const drewNonFlashCue = fillStyleSpy.mock.calls.some(
-      (args) => args[0] === 0xd4a56a && typeof args[1] === 'number' && args[1] > 0 && args[1] <= 0.62 + 1e-6,
-    );
-    const strokedNonFlashCue = lineStyleSpy.mock.calls.some(
+    const drewNonFlashCue = lineSpy.mock.calls.some(
       (args) => args[0] === 3.2 && args[1] === 0xd4a56a,
     );
-    expect(drewNonFlashBacking).toBe(true);
     expect(drewNonFlashCue).toBe(true);
-    expect(fillPathSpy.mock.calls.length).toBeGreaterThanOrEqual(36);
-    expect(strokedNonFlashCue).toBe(false);
-    fillStyleSpy.mockRestore();
-    fillPathSpy.mockRestore();
-    lineStyleSpy.mockRestore();
+    lineSpy.mockRestore();
 
     s.events.emit('shutdown');
   });
@@ -3497,8 +3487,22 @@ describe('WebAudio SFX bridge, [M] mute pill, and two-tier draft UI distinction'
             : liveRing!.color === 0xd99226 || liveRing!.color === 0xf59e0b
               ? 0xfbbf24
               : liveRing!.color;
-      const targetColor = flashEnabled && flashIntensity > 0 ? mappedFlashColor : 0xd4a56a;
-      const hit = captured.find((c) => c.color === targetColor);
+      // [Commit #44 / #161] Foreground ring smoothly interpolates 0xd4a56a -> mappedFlashColor
+      // across flashIntensity in [0, 1] strictly above Pass-1 dark backing (last 0x0d1015 on fxGfx).
+      // Note: single-kill 0xf8fafc rings taper alpha down to 0.61 at 25%..50%, so pick the immediate Pass-2 fill!
+      let lastBackingIdx = -1;
+      for (let i = captured.length - 1; i >= 0; i -= 1) {
+        if (captured[i]!.color === 0x0d1015) {
+          lastBackingIdx = i;
+          break;
+        }
+      }
+      const hit =
+        !flashEnabled || flashIntensity <= 0
+          ? captured.find((c, idx) => idx > lastBackingIdx && c.color === 0xd4a56a)
+          : flashIntensity >= 1
+            ? captured.find((c, idx) => idx > lastBackingIdx && c.color === mappedFlashColor)
+            : captured.find((c, idx) => idx > lastBackingIdx && c.color !== 0x0d1015);
       expect(hit).toBeDefined();
       return hit!;
     };

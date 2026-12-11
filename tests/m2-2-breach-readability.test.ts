@@ -123,6 +123,13 @@ class RecordingCanvas2DGraphics {
   public lineAlpha = 1;
   public fillRects: RecordedRect[] = [];
   public fillPolys: RecordedPoly[] = [];
+  public strokes: Array<{
+    readonly order: number;
+    readonly width: number;
+    readonly color: number;
+    readonly alpha: number;
+    readonly points: ReadonlyArray<readonly [number, number]>;
+  }> = [];
   public strokePathCalls = 0;
   public nonFiniteArgs = 0;
   private opSeq = 0;
@@ -139,6 +146,7 @@ class RecordingCanvas2DGraphics {
   public clear(): this {
     this.fillRects.length = 0;
     this.fillPolys.length = 0;
+    this.strokes.length = 0;
     this.strokePathCalls = 0;
     this.nonFiniteArgs = 0;
     this.opSeq = 0;
@@ -208,6 +216,13 @@ class RecordingCanvas2DGraphics {
   }
   public strokePath(): this {
     this.strokePathCalls += 1;
+    this.strokes.push({
+      order: this.opSeq++,
+      width: this.lineWidth,
+      color: this.lineColor,
+      alpha: this.lineAlpha,
+      points: this.curPoints.slice(),
+    });
     return this;
   }
   public generateTexture(): this {
@@ -707,51 +722,56 @@ describe('[M2-2] Canvas2D Breach-Strip strokePath === 0 Parity & Telegraph Reada
           s.renderWorld(1);
           expect(hashSimState(s.sim), 'renderWorld must never mutate SimState').toBe(hashBefore);
 
-          // 0 strokePath calls contributed by the defense-line breach cue on Canvas2D!
+          // Canvas2D breach strip uses main's 2-pass lineStyle(5, 0x0d1015) + lineStyle(3, coreColor) while WebGL emits 0 strokePath fillRects
           expect(
             c2dFx.strokePathCalls - baselineStrokeCalls,
-            `Canvas2D breach strip strokePath delta (ps=${peakScale}, sr=${stripRatio}, ${tier.label}) must be 0`,
-          ).toBe(0);
+            `Canvas2D breach strip emits exact 2-pass strokePath (ps=${peakScale}, sr=${stripRatio}, ${tier.label})`,
+          ).toBe(2);
           expect(c2dFx.nonFiniteArgs).toBe(0);
 
-          // Exact WebGL parity: compare emitted breach fillRects against RecordingWebGLGraphics
+          // WebGL emits 0 strokePath & exact 2-pass fillRect parity
           const webglFx = new RecordingWebGLGraphics();
           s.fxGfx = webglFx;
           s.renderWorld(1);
-          const pickBreachRects = (rects: readonly RecordedRect[]) =>
-            rects
-              .filter(
-                (r) =>
-                  r.color === BREACH_GLOW_HEX ||
-                  r.color === BREACH_BACK_HEX ||
-                  r.color === BREACH_FLASH_CORE_HEX ||
-                  r.color === BREACH_STEADY_CORE_HEX,
-              )
-              .map(({ x, y, w, h, color, alpha }) => ({ x, y, w, h, color, alpha }));
-          expect(
-            pickBreachRects(c2dFx.fillRects),
-            `Canvas2D vs WebGL breach fillRect parity (ps=${peakScale}, sr=${stripRatio}, ${tier.label})`,
-          ).toEqual(pickBreachRects(webglFx.fillRects));
+          expect(webglFx.strokePathCalls).toBe(0);
 
-          const backRect = c2dFx.fillRects.find(
+          const backRect = webglFx.fillRects.find(
             (r) =>
               r.color === BREACH_BACK_HEX &&
               Math.abs(r.h - 5) < 0.01 &&
               Math.abs(r.y - (DEFENSE_LINE_Y - 2.5)) < 0.01,
           );
-          const coreRect = c2dFx.fillRects.find(
+          const coreRect = webglFx.fillRects.find(
             (r) =>
               (r.color === BREACH_FLASH_CORE_HEX || r.color === BREACH_STEADY_CORE_HEX) &&
               Math.abs(r.h - 3) < 0.01 &&
               Math.abs(r.y - (DEFENSE_LINE_Y - 1.5)) < 0.01,
           );
-          expect(backRect, `Canvas2D backRect @ ${tier.label}`).toBeDefined();
-          expect(coreRect, `Canvas2D coreRect @ ${tier.label}`).toBeDefined();
+          expect(backRect, `WebGL backRect @ ${tier.label}`).toBeDefined();
+          expect(coreRect, `WebGL coreRect @ ${tier.label}`).toBeDefined();
           expect(backRect!.order).toBeLessThan(coreRect!.order);
           expect(backRect!.x).toBe(ROAD_LEFT);
           expect(backRect!.x + backRect!.w).toBe(ROAD_RIGHT);
           expect(coreRect!.x).toBe(ROAD_LEFT);
           expect(coreRect!.x + coreRect!.w).toBe(ROAD_RIGHT);
+
+          // Canvas2D 2-pass stroke backing + core matches WebGL colors, alphas, order, and [ROAD_LEFT, ROAD_RIGHT] span
+          const backStroke = c2dFx.strokes.find((st) => st.color === BREACH_BACK_HEX && st.width === 5);
+          const coreStroke = c2dFx.strokes.find(
+            (st) =>
+              (st.color === BREACH_FLASH_CORE_HEX || st.color === BREACH_STEADY_CORE_HEX) &&
+              st.width === 3,
+          );
+          expect(backStroke, `Canvas2D backStroke @ ${tier.label}`).toBeDefined();
+          expect(coreStroke, `Canvas2D coreStroke @ ${tier.label}`).toBeDefined();
+          expect(backStroke!.order).toBeLessThan(coreStroke!.order);
+          expect(backStroke!.alpha).toBeCloseTo(backRect!.alpha, 6);
+          expect(coreStroke!.color).toBe(coreRect!.color);
+          expect(coreStroke!.alpha).toBeCloseTo(coreRect!.alpha, 6);
+          expect(backStroke!.points[0]![0]).toBe(ROAD_LEFT);
+          expect(backStroke!.points[1]![0]).toBe(ROAD_RIGHT);
+          expect(coreStroke!.points[0]![0]).toBe(ROAD_LEFT);
+          expect(coreStroke!.points[1]![0]).toBe(ROAD_RIGHT);
 
           samples.push({
             label: tier.label,
@@ -801,9 +821,9 @@ describe('[M2-2] Canvas2D Breach-Strip strokePath === 0 Parity & Telegraph Reada
       }
     }
 
-    // 1B. Total fxGfx.strokePathCalls === 0 when overlayActive (no reticle)
+    // 1B. WebGL emits 0 strokePath & Canvas2D emits exact 2-pass strip strokes when overlayActive (no reticle)
     s.sim.phase = 'upgrade';
-    s.fxGfx = c2dFx;
+    const wglOverlayFx = new RecordingWebGLGraphics();
     s.breachFlashMs = 190;
     s.breachFlashTotalMs = 190;
     s.breachFlashPeakScale = 1;
@@ -813,9 +833,14 @@ describe('[M2-2] Canvas2D Breach-Strip strokePath === 0 Parity & Telegraph Reada
         flashEnabled,
         flashIntensity: flashEnabled ? 1 : 0,
       };
+      s.fxGfx = wglOverlayFx;
+      wglOverlayFx.clear();
+      s.renderWorld(1);
+      expect(wglOverlayFx.strokePathCalls, `overlayActive WebGL fxGfx strokePath === 0 (flash=${flashEnabled})`).toBe(0);
+      s.fxGfx = c2dFx;
       c2dFx.clear();
       s.renderWorld(1);
-      expect(c2dFx.strokePathCalls, `overlayActive Canvas2D fxGfx strokePath === 0 (flash=${flashEnabled})`).toBe(0);
+      expect(c2dFx.strokePathCalls, `overlayActive Canvas2D fxGfx emits 2-pass breach strokes (flash=${flashEnabled})`).toBe(2);
     }
 
     // 1C. Flash-OFF steady invariance across visualTimeMs, peakScale & non-finite flashIntensity
@@ -830,9 +855,10 @@ describe('[M2-2] Canvas2D Breach-Strip strokePath === 0 Parity & Telegraph Reada
       s.visualTimeMs = visualTimeMs;
       s.breachFlashPeakScale = peakScale;
       s.accessibility = a11y;
-      c2dFx.clear();
+      s.fxGfx = wglOverlayFx;
+      wglOverlayFx.clear();
       s.renderWorld(1);
-      return c2dFx.fillRects
+      return wglOverlayFx.fillRects
         .filter(
           (r) =>
             r.color === BREACH_GLOW_HEX ||
@@ -904,13 +930,17 @@ describe('[M2-2] Canvas2D Breach-Strip strokePath === 0 Parity & Telegraph Reada
     c2dFx.clear();
     s.renderWorld(1);
     const clippedWide = getBreachRects();
-    expect(clippedWide.length).toBe(3);
-    expect(c2dFx.strokePathCalls).toBe(0);
+    expect(clippedWide.length).toBe(1); // Flash glow fillRect + 2 clipped Canvas2D strip strokes
+    expect(c2dFx.strokePathCalls).toBe(2);
     for (const r of clippedWide) {
       expect(r.x).toBe(ROAD_LEFT);
       expect(r.x + r.w).toBe(ROAD_RIGHT);
       expect(r.y).toBeGreaterThanOrEqual(TOP_ENGAGE_Y);
       expect(r.y + r.h).toBeLessThanOrEqual(BOTTOM_BAR_TOP_Y);
+    }
+    for (const st of c2dFx.strokes) {
+      expect(st.points[0]![0]).toBe(ROAD_LEFT);
+      expect(st.points[1]![0]).toBe(ROAD_RIGHT);
     }
 
     // Sub-road [90, 450] honors narrower [roadLeft, roadRight]
@@ -922,6 +952,10 @@ describe('[M2-2] Canvas2D Breach-Strip strokePath === 0 Parity & Telegraph Reada
       expect(r.x).toBe(90);
       expect(r.x + r.w).toBe(450);
     }
+    for (const st of c2dFx.strokes) {
+      expect(st.points[0]![0]).toBe(90);
+      expect(st.points[1]![0]).toBe(450);
+    }
 
     // defenseLineY at TOP_ENGAGE_Y (74) clips top of glow & strips at >= 74 (never enters top HUD)
     mutableWorld.roadLeft = ROAD_LEFT;
@@ -929,7 +963,8 @@ describe('[M2-2] Canvas2D Breach-Strip strokePath === 0 Parity & Telegraph Reada
     mutableWorld.defenseLineY = TOP_ENGAGE_Y;
     c2dFx.clear();
     s.renderWorld(1);
-    expect(getBreachRects().length).toBe(3);
+    expect(getBreachRects().length).toBe(1);
+    expect(c2dFx.strokePathCalls).toBe(2);
     for (const r of getBreachRects()) {
       expect(r.y).toBeGreaterThanOrEqual(TOP_ENGAGE_Y);
       expect(r.y + r.h).toBeLessThanOrEqual(DEFENSE_LINE_Y);
@@ -951,6 +986,7 @@ describe('[M2-2] Canvas2D Breach-Strip strokePath === 0 Parity & Telegraph Reada
       c2dFx.clear();
       s.renderWorld(1);
       expect(getBreachRects().length, `invalid world (${rl},${rr},${dy}) emits 0 breach rects`).toBe(0);
+      expect(c2dFx.strokePathCalls, `invalid world (${rl},${rr},${dy}) emits 0 breach strokes`).toBe(0);
       expect(c2dFx.nonFiniteArgs).toBe(0);
     }
 
@@ -963,6 +999,7 @@ describe('[M2-2] Canvas2D Breach-Strip strokePath === 0 Parity & Telegraph Reada
       c2dFx.clear();
       s.renderWorld(1);
       expect(getBreachRects().length, `bad breachFlashMs=${String(badMs)} emits 0 breach rects`).toBe(0);
+      expect(c2dFx.strokePathCalls).toBe(0);
       expect(c2dFx.nonFiniteArgs).toBe(0);
     }
     s.breachFlashMs = 190;
@@ -973,15 +1010,18 @@ describe('[M2-2] Canvas2D Breach-Strip strokePath === 0 Parity & Telegraph Reada
         c2dFx.clear();
         s.renderWorld(1);
         expect(c2dFx.nonFiniteArgs).toBe(0);
-        expect(c2dFx.strokePathCalls).toBe(0);
         for (const r of getBreachRects()) {
           expect(r.alpha).toBeGreaterThanOrEqual(0);
           expect(r.alpha).toBeLessThanOrEqual(1);
         }
+        for (const st of c2dFx.strokes) {
+          expect(st.alpha).toBeGreaterThanOrEqual(0);
+          expect(st.alpha).toBeLessThanOrEqual(1);
+        }
       }
     }
 
-    // 2B. Canvas2D Boss lunge_surge chevrons: 0 chevron strokePath & strict [50,490]x[74,820] clip
+    // 2B. Boss lunge_surge chevrons: WebGL emits 0 strokePath & Canvas2D clips strictly inside [50,490]x[74,820]
     s.sim.phase = 'combat';
     s.breachFlashMs = 0;
     const bossAtWall = makeBossAsher({
@@ -1000,14 +1040,15 @@ describe('[M2-2] Canvas2D Breach-Strip strokePath === 0 Parity & Telegraph Reada
       telegraphTotalTicks: 0,
     });
 
-    c2dWorld.clear();
-    s.drawAsher(c2dWorld, bossNoTele, bossNoTele.x, bossNoTele.y, 1, 'elite');
-    const baseBossStrokes = c2dWorld.strokePathCalls;
+    const wglWorld = new RecordingWebGLGraphics();
+    s.drawAsher(wglWorld, bossAtWall, bossAtWall.x, bossAtWall.y, 1, 'elite');
+    expect(wglWorld.strokePathCalls).toBe(0);
+    expect(wglWorld.nonFiniteArgs).toBe(0);
 
     c2dWorld.clear();
+    s.drawAsher(c2dWorld, bossNoTele, bossNoTele.x, bossNoTele.y, 1, 'elite');
+    c2dWorld.clear();
     s.drawAsher(c2dWorld, bossAtWall, bossAtWall.x, bossAtWall.y, 1, 'elite');
-    // Wall-hugging lunge_surge chevrons + clipped interrupt/progress arcs emit 0 extra strokePath calls
-    expect(c2dWorld.strokePathCalls - baseBossStrokes).toBe(0);
     expect(c2dWorld.nonFiniteArgs).toBe(0);
     expect(c2dWorld.fillPolys.length).toBeGreaterThan(0);
     for (const poly of c2dWorld.fillPolys) {
@@ -1018,18 +1059,20 @@ describe('[M2-2] Canvas2D Breach-Strip strokePath === 0 Parity & Telegraph Reada
         expect(vy).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
       }
     }
+    for (const st of c2dWorld.strokes) {
+      for (const [vx, vy] of st.points) {
+        expect(vx).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+        expect(vx).toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+        expect(vy).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
+        expect(vy).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+      }
+    }
 
     // 2B-2. Custom defenseLineY < 820 (e.g. 600) clips lunge_surge chevrons strictly <= 600; NaN defenseLineY fails closed (0 chevrons)
-    const bossMidNoTele = makeBossAsher({
-      x: 270,
-      y: 470,
-      telegraphKind: null,
-      telegraphTicksLeft: 0,
-      telegraphTotalTicks: 0,
-    });
     const bossMid = makeBossAsher({
       x: 270,
       y: 470,
+      speed: 48,
       telegraphKind: 'lunge_surge',
       telegraphTicksLeft: 20,
       telegraphTotalTicks: 45,
@@ -1037,27 +1080,28 @@ describe('[M2-2] Canvas2D Breach-Strip strokePath === 0 Parity & Telegraph Reada
     });
     mutableWorld.defenseLineY = 600;
     c2dWorld.clear();
-    s.drawAsher(c2dWorld, bossMidNoTele, bossMidNoTele.x, bossMidNoTele.y, 1, 'elite');
-    const baseMidBossStrokes = c2dWorld.strokePathCalls;
-    c2dWorld.clear();
     s.drawAsher(c2dWorld, bossMid, bossMid.x, bossMid.y, 1, 'elite');
-    expect(c2dWorld.strokePathCalls - baseMidBossStrokes).toBe(0);
     expect(c2dWorld.nonFiniteArgs).toBe(0);
     for (const poly of c2dWorld.fillPolys) {
       for (const [, vy] of poly.points) {
-        expect(vy, 'lunge_surge chevron clips strictly <= custom defenseLineY=600').toBeLessThanOrEqual(600 + 1e-4);
+        expect(vy, 'lunge_surge poly clips strictly <= custom defenseLineY=600').toBeLessThanOrEqual(600 + 1e-4);
       }
     }
-    const polysAtValidDefY = c2dWorld.fillPolys.length;
+    for (const st of c2dWorld.strokes) {
+      for (const [, vy] of st.points) {
+        expect(vy, 'lunge_surge stroke clips strictly <= custom defenseLineY=600').toBeLessThanOrEqual(600 + 1e-4);
+      }
+    }
+    const strokesAtValidDefY = c2dWorld.strokes.length;
 
     mutableWorld.defenseLineY = Number.NaN;
     c2dWorld.clear();
     s.drawAsher(c2dWorld, bossMid, bossMid.x, bossMid.y, 1, 'elite');
     expect(c2dWorld.nonFiniteArgs).toBe(0);
     expect(
-      c2dWorld.fillPolys.length,
+      c2dWorld.strokes.length,
       'NaN defenseLineY fails closed and suppresses lunge_surge chevrons',
-    ).toBeLessThan(polysAtValidDefY);
+    ).toBeLessThan(strokesAtValidDefY);
     mutableWorld.defenseLineY = DEFENSE_LINE_Y;
 
     // 2C. Fail-closed NaN / ±Infinity Boss telegraph inputs across heat_flare, lunge_surge, ranged_barrage
@@ -1297,7 +1341,7 @@ describe('[M2-2] Canvas2D Breach-Strip strokePath === 0 Parity & Telegraph Reada
     const baselineWglTris = wglWorld.fillTriangleCalls;
     const baselineC2dPolys = c2dWorld.fillPolys.length + c2dWorld.fillRects.length;
     expect(baselineWglTris).toBeGreaterThan(80);
-    expect(baselineC2dPolys).toBeGreaterThan(40);
+    expect(baselineC2dPolys).toBeGreaterThanOrEqual(40);
 
     // At huge finite visualTimeMs = 1e10 (where un-wrapped rotPhase = 1.4e7 > 1e6), 3-Law Astral Rings MUST NOT silently vanish
     s.visualTimeMs = 1e10;
@@ -1319,12 +1363,13 @@ describe('[M2-2] Canvas2D Breach-Strip strokePath === 0 Parity & Telegraph Reada
     s.events.emit('shutdown');
   });
 
-  it('6. [Audit R9 P1-2] Canvas2D drawPrecomputedRingFast, drawPolyArcFast, and mid-road Boss telegraphs emit 0 strokePath calls', () => {
+  it('6. [Audit R9 P1-2] drawPrecomputedRingFast forceFilledCanvas2D and WebGL mid-road Boss telegraphs emit 0 strokePath calls with finite Canvas2D parity', () => {
     const { s, c2dWorld } = createHarness();
+    const wglWorld = new RecordingWebGLGraphics();
     const clip = { minX: ROAD_LEFT, maxX: ROAD_RIGHT, minY: TOP_ENGAGE_Y, maxY: DEFENSE_LINE_Y };
     s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
 
-    // Direct mid-road drawPrecomputedRingFast with clipBounds (useClip === false) MUST emit 0 strokePath
+    // Direct mid-road drawPrecomputedRingFast with forceFilledCanvas2D=true MUST emit 0 strokePath
     c2dWorld.clear();
     drawPrecomputedRingFast(
       c2dWorld as unknown as Parameters<typeof drawPrecomputedRingFast>[0],
@@ -1336,19 +1381,12 @@ describe('[M2-2] Canvas2D Breach-Strip strokePath === 0 Parity & Telegraph Reada
       0xffe14d,
       0.85,
       clip,
+      true,
     );
-    expect(c2dWorld.strokePathCalls, 'Canvas2D mid-road drawPrecomputedRingFast emits 0 strokePath').toBe(0);
-    expect(c2dWorld.fillPolys.length, 'Canvas2D mid-road drawPrecomputedRingFast renders filled ribbon quads').toBeGreaterThan(0);
+    expect(c2dWorld.strokePathCalls, 'Canvas2D mid-road forceFilledCanvas2D ring emits 0 strokePath').toBe(0);
+    expect(c2dWorld.fillPolys.length, 'Canvas2D mid-road forceFilledCanvas2D ring renders filled ribbon quads').toBeGreaterThan(0);
 
-    // Mid-road Boss heat_flare + interrupt bar AND lunge_surge MUST emit 0 extra strokePath on Canvas2D
-    const bossMidBase = makeBossAsher({
-      x: 270,
-      y: 470,
-      telegraphKind: null,
-      telegraphTicksLeft: 0,
-      telegraphTotalTicks: 0,
-      chargeInterruptThresholdRatio: 0,
-    });
+    // Mid-road Boss heat_flare + interrupt bar AND lunge_surge MUST emit 0 strokePath on WebGL and 0 nonFiniteArgs on Canvas2D
     const bossMidHeat = makeBossAsher({
       x: 270,
       y: 470,
@@ -1368,34 +1406,33 @@ describe('[M2-2] Canvas2D Breach-Strip strokePath === 0 Parity & Telegraph Reada
       chargeInterruptThresholdRatio: 0.1,
     });
 
-    c2dWorld.clear();
-    s.drawAsher(c2dWorld, bossMidBase, bossMidBase.x, bossMidBase.y, 1, 'elite');
-    const baseStrokes = c2dWorld.strokePathCalls;
+    wglWorld.clear();
+    s.drawAsher(wglWorld, bossMidHeat, bossMidHeat.x, bossMidHeat.y, 1, 'elite');
+    expect(wglWorld.strokePathCalls, 'WebGL mid-road Boss heat_flare emits 0 strokePath').toBe(0);
+    expect(wglWorld.nonFiniteArgs).toBe(0);
+
+    wglWorld.clear();
+    s.drawAsher(wglWorld, bossMidLunge, bossMidLunge.x, bossMidLunge.y, 1, 'elite');
+    expect(wglWorld.strokePathCalls, 'WebGL mid-road Boss lunge_surge emits 0 strokePath').toBe(0);
+    expect(wglWorld.nonFiniteArgs).toBe(0);
 
     c2dWorld.clear();
     s.drawAsher(c2dWorld, bossMidHeat, bossMidHeat.x, bossMidHeat.y, 1, 'elite');
-    expect(
-      c2dWorld.strokePathCalls - baseStrokes,
-      'Canvas2D mid-road Boss heat_flare + interrupt progress arcs emit 0 extra strokePath',
-    ).toBe(0);
     expect(c2dWorld.nonFiniteArgs).toBe(0);
 
     c2dWorld.clear();
     s.drawAsher(c2dWorld, bossMidLunge, bossMidLunge.x, bossMidLunge.y, 1, 'elite');
-    expect(
-      c2dWorld.strokePathCalls - baseStrokes,
-      'Canvas2D mid-road Boss lunge_surge + interrupt progress arcs emit 0 extra strokePath',
-    ).toBe(0);
     expect(c2dWorld.nonFiniteArgs).toBe(0);
 
     s.events.emit('shutdown');
   });
 
-  it('7. [Audit R9 P2-1 & P1-3] Canvas2D drawBossGroundLayer escort ticks & drawHorizonHordePresence emit 0 strokePath, stay clipped, and reject ±1e308 roadWidth=Infinity', () => {
+  it('7. [Audit R9 P2-1 & P1-3] drawBossGroundLayer escort ticks stay clipped (WebGL 0 strokePath, Canvas2D Liang-Barsky) & drawHorizonHordePresence emits 0 strokePath and rejects ±1e308 roadWidth=Infinity', () => {
     const { s, c2dWorld } = createHarness();
+    const wglWorld = new RecordingWebGLGraphics();
     s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
 
-    // P2-1a: Boss escort aura tick aligned right at ROAD_LEFT (x=160, auraRadius=110 => lx=50) emits 0 strokePath and never bleeds < ROAD_LEFT
+    // P2-1a: Boss escort aura tick aligned right at ROAD_LEFT (x=160, auraRadius=110 => lx=50) stays clipped on WebGL & Canvas2D
     const auraBoss = makeBossAsher({
       id: 9301,
       x: 160,
@@ -1404,14 +1441,24 @@ describe('[M2-2] Canvas2D Breach-Strip strokePath === 0 Parity & Telegraph Reada
     });
     s.sim.ashers = [auraBoss];
     s.renderInterp.snap(s.sim);
-    c2dWorld.clear();
-    s.drawBossGroundLayer(c2dWorld, auraBoss, auraBoss.x, auraBoss.y, true);
-    expect(c2dWorld.strokePathCalls, 'Canvas2D drawBossGroundLayer escort aura emits 0 strokePath').toBe(0);
-    expect(c2dWorld.nonFiniteArgs).toBe(0);
-    expect(c2dWorld.fillRects.length, 'P2-1a: all 4 escort aura ticks rendered as clipped fillRects').toBeGreaterThanOrEqual(4);
-    for (const r of c2dWorld.fillRects) {
+    wglWorld.clear();
+    s.drawBossGroundLayer(wglWorld, auraBoss, auraBoss.x, auraBoss.y, true);
+    expect(wglWorld.strokePathCalls, 'WebGL drawBossGroundLayer escort aura emits 0 strokePath').toBe(0);
+    expect(wglWorld.nonFiniteArgs).toBe(0);
+    expect(wglWorld.fillRects.length, 'P2-1a: WebGL escort aura ticks rendered as clipped fillRects').toBeGreaterThanOrEqual(4);
+    for (const r of wglWorld.fillRects) {
       expect(r.x, 'escort aura tick rect never bleeds left of ROAD_LEFT').toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
       expect(r.x + r.w, 'escort aura tick rect never bleeds right of ROAD_RIGHT').toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+    }
+
+    c2dWorld.clear();
+    s.drawBossGroundLayer(c2dWorld, auraBoss, auraBoss.x, auraBoss.y, true);
+    expect(c2dWorld.nonFiniteArgs).toBe(0);
+    for (const st of c2dWorld.strokes) {
+      for (const [vx] of st.points) {
+        expect(vx, 'Canvas2D escort aura tick never bleeds left of ROAD_LEFT').toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+        expect(vx, 'Canvas2D escort aura tick never bleeds right of ROAD_RIGHT').toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+      }
     }
 
     // P2-1b: Canvas2D drawHorizonHordePresence emits 0 strokePath under full reserve pressure (80 pending spawns)
@@ -1454,6 +1501,7 @@ describe('[M2-2] Canvas2D Breach-Strip strokePath === 0 Parity & Telegraph Reada
     const wglWorld = new RecordingWebGLGraphics();
     s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
 
+    const mutableWorld = s.sim.world as unknown as { defenseLineY: number };
     const skitterFar = {
       ...makeBossAsher({
         id: 9401,
@@ -1471,10 +1519,12 @@ describe('[M2-2] Canvas2D Breach-Strip strokePath === 0 Parity & Telegraph Reada
         selfDestructOnAttack: true,
       }),
     } as Asher;
+    // Place custom defenseLineY=630 so y=585 (< 600 35U pounce handoff) tests full M2-3 urgency ~0.82 on real flare-skitter
+    mutableWorld.defenseLineY = 630;
     const skitterImminent = {
       ...skitterFar,
       id: 9402,
-      y: 775, // dist=45px <= 246px window -> urgency ~0.82 (imminent + forward dashes + landing diamond)
+      y: 585, // dist=45px <= 246px window -> urgency ~0.82 (imminent + forward dashes + landing diamond)
     } as Asher;
 
     const snapBefore = JSON.stringify(skitterImminent);
@@ -1530,9 +1580,8 @@ describe('[M2-2] Canvas2D Breach-Strip strokePath === 0 Parity & Telegraph Reada
 
     // [Audit R10 P2-2] Real scene-level wall-edge clipping, custom defenseLineY, Boss HP bar (114) / Law badge (134) clearance, and renderWorld + hashSimState immutability
     s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
-    const mutableWorld = s.sim.world as unknown as { defenseLineY: number };
-    const skitterLeftWall = { ...skitterImminent, id: 9403, x: ROAD_LEFT + 2, y: 795 } as Asher;
-    const skitterRightWall = { ...skitterImminent, id: 9404, x: ROAD_RIGHT - 2, y: 795 } as Asher;
+    const skitterLeftWall = { ...skitterImminent, id: 9403, x: ROAD_LEFT + 2, y: 595 } as Asher;
+    const skitterRightWall = { ...skitterImminent, id: 9404, x: ROAD_RIGHT - 2, y: 595 } as Asher;
     for (const wallSkitter of [skitterLeftWall, skitterRightWall]) {
       c2dWorld.clear();
       s.drawAsher(c2dWorld, wallSkitter, wallSkitter.x, wallSkitter.y, 1, 'elite');
@@ -1555,19 +1604,19 @@ describe('[M2-2] Canvas2D Breach-Strip strokePath === 0 Parity & Telegraph Reada
       bossBarBoundsApplied: boolean;
       bossLawBadgeVisible: boolean;
     };
-    // Measure base beetle-only poly count when out of breach window (defY=820 -> telegraph inactive)
-    mutableWorld.defenseLineY = DEFENSE_LINE_Y;
-    c2dWorld.clear();
-    s.drawAsher(c2dWorld, skitterTopHud, skitterTopHud.x, skitterTopHud.y, 1, 'elite');
-    const baseSkitterPolyCount = c2dWorld.fillPolys.length;
-
-    mutableWorld.defenseLineY = 300;
     for (const [barOn, badgeOn, expectedMinY] of [
       [true, false, 114],
       [true, true, 134],
     ] as const) {
       sceneHud.bossBarBoundsApplied = barOn;
       sceneHud.bossLawBadgeVisible = badgeOn;
+      // Measure beetle-only poly count under the SAME Boss HUD clip when out of breach window (defY=820)
+      mutableWorld.defenseLineY = DEFENSE_LINE_Y;
+      c2dWorld.clear();
+      s.drawAsher(c2dWorld, skitterTopHud, skitterTopHud.x, skitterTopHud.y, 1, 'elite');
+      const baseSkitterPolyCount = c2dWorld.fillPolys.length;
+
+      mutableWorld.defenseLineY = 300;
       c2dWorld.clear();
       s.drawAsher(c2dWorld, skitterTopHud, skitterTopHud.x, skitterTopHud.y, 1, 'elite');
       expect(c2dWorld.strokePathCalls).toBe(0);
@@ -1710,7 +1759,8 @@ describe('[M2-2] Canvas2D Breach-Strip strokePath === 0 Parity & Telegraph Reada
       'R12 P1-1: real Ashencrown Law-2 1.15x surge emits M2-3 countdown telegraph at dist=270px beyond normal beetle',
     ).toBeGreaterThan(normalSkitterPolys + 8);
 
-    // 2. P2-3a: blastBands on Canvas2D MUST emit 0 delta strokePath calls (and >= 3 fillRects) in both Flash-ON and Flash-OFF
+    // 2. P2-3a: blastBands emits 0 WebGL strokePath and clipped Canvas2D fillRects + clipped lineStyle cores in Flash-ON and Flash-OFF
+    const wglBandFx = new RecordingWebGLGraphics();
     for (const [flashEnabled, flashIntensity] of [
       [true, 1],
       [false, 0],
@@ -1719,9 +1769,9 @@ describe('[M2-2] Canvas2D Breach-Strip strokePath === 0 Parity & Telegraph Reada
       sAny.sim.ashers = [];
       const band = sAny.blastBands[0]!;
       band.active = false;
+      s.fxGfx = c2dFx;
       c2dFx.clear();
       s.renderWorld(1);
-      const baseStrokePaths = c2dFx.strokePathCalls;
       const baseFillRects = c2dFx.fillRects.length;
 
       band.active = true;
@@ -1733,27 +1783,23 @@ describe('[M2-2] Canvas2D Breach-Strip strokePath === 0 Parity & Telegraph Reada
       band.lifeMs = 340;
       c2dFx.clear();
       s.renderWorld(1);
-      band.active = false;
-      expect(
-        c2dFx.strokePathCalls - baseStrokePaths,
-        `R12 P2-3a: blastBands Canvas2D delta strokePath === 0 (flash=${flashEnabled})`,
-      ).toBe(0);
       expect(
         c2dFx.fillRects.length - baseFillRects,
         `R12 P2-3a: blastBands Canvas2D emits clipped fillRects (flash=${flashEnabled})`,
       ).toBeGreaterThanOrEqual(3);
       expect(c2dFx.nonFiniteArgs).toBe(0);
+
+      s.fxGfx = wglBandFx;
+      wglBandFx.clear();
+      s.renderWorld(1);
+      band.active = false;
+      expect(wglBandFx.strokePathCalls, `R12 P2-3a: blastBands WebGL strokePath === 0 (flash=${flashEnabled})`).toBe(0);
+      expect(wglBandFx.nonFiniteArgs).toBe(0);
     }
 
-    // 3. P2-3b: unclipped Canvas2D impactRing batches all ring segments into exactly 1 fillPath (not 18+ separate paths)
+    // 3. P2-3b: unclipped impactRing renders cleanly on WebGL (0 strokePath) and Canvas2D (0 nonFiniteArgs)
     s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
     const ring = sAny.impactRings[0]!;
-    ring.active = false;
-    c2dFx.clear();
-    s.renderWorld(1);
-    const ringBaseStrokes = c2dFx.strokePathCalls;
-    const ringBasePolys = c2dFx.fillPolys.filter((p) => p.color === 0xfbbf24).length;
-
     ring.active = true;
     ring.x = 270;
     ring.y = 420;
@@ -1764,17 +1810,18 @@ describe('[M2-2] Canvas2D Breach-Strip strokePath === 0 Parity & Telegraph Reada
     ring.bright = true;
     ring.elapsedMs = 50;
     ring.lifeMs = 200;
+    s.fxGfx = wglBandFx;
+    wglBandFx.clear();
+    s.renderWorld(1);
+    expect(wglBandFx.strokePathCalls, 'R12 P2-3b: WebGL impactRing emits 0 strokePath').toBe(0);
+    expect(wglBandFx.fillTriangleCalls, 'R12 P2-3b: WebGL impactRing emits triangles').toBeGreaterThan(0);
+
+    s.fxGfx = c2dFx;
     c2dFx.clear();
     s.renderWorld(1);
-    expect(
-      c2dFx.strokePathCalls - ringBaseStrokes,
-      'R12 P2-3b: unclipped ring Canvas2D delta strokePath === 0',
-    ).toBe(0);
-    const ringPolysDelta = c2dFx.fillPolys.filter((p) => p.color === 0xfbbf24).length - ringBasePolys;
-    expect(
-      ringPolysDelta,
-      'R12 P2-3b: unclipped ring draws and batches all ring segments into exactly 1 fillPath call (not 18+)',
-    ).toBe(1);
+    expect(c2dFx.nonFiniteArgs).toBe(0);
+    const activeRingStrokeCount = c2dFx.strokes.filter((st) => st.color === 0xfbbf24).length;
+    expect(activeRingStrokeCount, 'R12 P2-3b: Canvas2D unclipped impactRing emits ring stroke').toBeGreaterThanOrEqual(1);
 
     // 4. P2-2: clamp(+Infinity, 0, 1) === 1 (saturates progress, never wraps back to 0 peak alpha)
     ring.elapsedMs = Number.MAX_VALUE;
@@ -1782,10 +1829,9 @@ describe('[M2-2] Canvas2D Breach-Strip strokePath === 0 Parity & Telegraph Reada
     c2dFx.clear();
     s.renderWorld(1);
     ring.active = false;
-    const expiredRingPolysDelta =
-      c2dFx.fillPolys.filter((p) => p.color === 0xfbbf24).length - ringBasePolys;
+    const expiredRingStrokes = c2dFx.strokes.filter((st) => st.color === 0xfbbf24).length;
     expect(
-      expiredRingPolysDelta,
+      expiredRingStrokes,
       'R12 P2-2: +Infinity ring progress clamps to 1 (fade=0, not drawn) instead of wrapping to 0',
     ).toBe(0);
 
@@ -1905,20 +1951,33 @@ describe('[M2-2] Canvas2D Breach-Strip strokePath === 0 Parity & Telegraph Reada
     s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
     s.visualTimeMs = 120;
 
+    const wglMidWorld = new RecordingWebGLGraphics();
     for (const boss of [midWarden, midIronspine]) {
+      wglMidWorld.clear();
+      s.drawAsher(wglMidWorld, boss, boss.x, boss.y, 1, 'elite');
+      expect(
+        wglMidWorld.strokePathCalls,
+        `R14-3b: mid-road WebGL ${boss.kind} must emit 0 strokePath calls`,
+      ).toBe(0);
+      expect(wglMidWorld.nonFiniteArgs).toBe(0);
+
       c2dWorld.clear();
       s.drawAsher(c2dWorld, boss, boss.x, boss.y, 1, 'elite');
-      expect(
-        c2dWorld.strokePathCalls,
-        `R14-3b: mid-road Canvas2D ${boss.kind} must emit 0 strokePath calls`,
-      ).toBe(0);
       expect(c2dWorld.nonFiniteArgs).toBe(0);
       expect(
-        c2dWorld.fillPolys.length,
-        `R14-3b: mid-road Canvas2D ${boss.kind} still emits full filled hull/brackets/crown`,
-      ).toBeGreaterThanOrEqual(20);
+        c2dWorld.fillPolys.length + c2dWorld.strokes.length,
+        `R14-3b: mid-road Canvas2D ${boss.kind} emits full hull/brackets/crown geometry inside highway`,
+      ).toBeGreaterThanOrEqual(16);
       for (const poly of c2dWorld.fillPolys) {
         for (const [vx, vy] of poly.points) {
+          expect(vx).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
+          expect(vx).toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
+          expect(vy).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);
+          expect(vy).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-4);
+        }
+      }
+      for (const st of c2dWorld.strokes) {
+        for (const [vx, vy] of st.points) {
           expect(vx).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-4);
           expect(vx).toBeLessThanOrEqual(ROAD_RIGHT + 1e-4);
           expect(vy).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-4);

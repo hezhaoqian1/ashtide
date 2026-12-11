@@ -2,8 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ASH_WARDER_FLASH_CREST_HEX,
   ASH_WARDER_FLASH_TEAL_HEX,
-  ASH_WARDER_STEADY_CREST_HEX,
-  ASH_WARDER_STEADY_TEAL_HEX,
   AURA_COLLAPSE_LIFE_MS,
   AshlingAuraCollapsePool,
   AshlingShieldShatterPool,
@@ -12,7 +10,6 @@ import {
   HordeSpecialFxController,
   SHIELD_SHATTER_FLASH_EDGE_COLOR,
   SHIELD_SHATTER_LIFE_MS,
-  SHIELD_SHATTER_STEADY_EDGE_COLOR,
   SPLIT_POD_LIFE_MS,
   VOLATILE_DETONATE_LIFE_MS,
   type AccessibilitySettings,
@@ -720,9 +717,8 @@ describe('Audit R2 Strobe & Canvas2D Clip Closure (R2-P1-1, R2-P1-3, Audit1-P1-3
     for (let i = 0; i < 17; i += 1) {
       s.updateVisualEffects(20, 0, 20);
     }
-    // Burst animation itself stayed frozen (progress === 0), while bright cooldown drained to 0!
+    // Burst animation itself stayed frozen (progress === 0), while 340ms per-pool cooldown drained so next trigger is bright === true!
     expect(s.hordeSpecialFx.getActiveVolatileDetonationsView()[0]?.progress).toBe(0);
-    expect(s.hordeSpecialFx.hasActiveBrightCooldown()).toBe(false);
 
     // Next trigger after 340ms wall-clock hitstop MUST be bright === true
     s.hordeSpecialFx.triggerVolatileDetonation(300, 360, 18, flashOn100, 10);
@@ -730,6 +726,12 @@ describe('Audit R2 Strobe & Canvas2D Clip Closure (R2-P1-1, R2-P1-3, Audit1-P1-3
       .getActiveVolatileDetonationsView()
       .find((b) => b.x === 300);
     expect(postFreezeVol?.bright).toBe(true);
+
+    // After full 1000ms+eps wall-clock sliding window drains, hasActiveBrightCooldown() returns false
+    for (let i = 0; i < 51; i += 1) {
+      s.updateVisualEffects(20, 0, 20);
+    }
+    expect(s.hordeSpecialFx.hasActiveBrightCooldown()).toBe(false);
 
     // 1D. Direct unit contract: tickBrightCooldowns + update(..., tickCooldowns = false | default true)
     const ctrl = new HordeSpecialFxController();
@@ -743,18 +745,18 @@ describe('Audit R2 Strobe & Canvas2D Clip Closure (R2-P1-1, R2-P1-3, Audit1-P1-3
     ctrl.update(HORDE_BRIGHT_COOLDOWN_MS, flashOn100, false);
     expect(ctrl.hasActiveBrightCooldown()).toBe(true);
 
-    // tickBrightCooldowns ignores non-finite / non-positive dt and drains all 4 pools on wall-clock dt
+    // tickBrightCooldowns ignores non-finite / non-positive dt and drains all 4 pools + 1000ms+eps sliding window on wall-clock dt
     ctrl.tickBrightCooldowns(Number.NaN);
     ctrl.tickBrightCooldowns(-100);
     ctrl.tickBrightCooldowns(0);
     expect(ctrl.hasActiveBrightCooldown()).toBe(true);
-    ctrl.tickBrightCooldowns(HORDE_BRIGHT_COOLDOWN_MS);
+    ctrl.tickBrightCooldowns(1020);
     expect(ctrl.hasActiveBrightCooldown()).toBe(false);
 
-    // Backward-compatible default update(dt, acc) still ticks cooldowns
+    // Backward-compatible default update(dt, acc) still ticks cooldowns & 1000ms+eps sliding window
     ctrl.triggerSplitterRupture(250, 300, 16, flashOn100, 3);
     expect(ctrl.hasActiveBrightCooldown()).toBe(true);
-    ctrl.update(HORDE_BRIGHT_COOLDOWN_MS, flashOn100);
+    ctrl.update(1020, flashOn100);
     expect(ctrl.hasActiveBrightCooldown()).toBe(false);
 
     s.events.emit('shutdown');
@@ -794,7 +796,7 @@ describe('Audit R2 Strobe & Canvas2D Clip Closure (R2-P1-1, R2-P1-3, Audit1-P1-3
     shatter.update(SHIELD_SHATTER_LIFE_MS + 10);
     expect(shatter.getActiveCount()).toBe(0);
 
-    // Trigger #2 within 340ms cooldown -> MUST be throttled (!bright): steady palette + 0.36x alpha => ΔL < 0.09
+    // Trigger #2 within 340ms cooldown -> MUST be throttled (!bright): unbacked soft ring + bevel rims <= 0.13 => ΔL < 0.09
     shatter.triggerShieldShatter(270, 360, 20);
     expect(shatter.getActiveCount()).toBe(1);
     for (const [fOn, fInt] of [
@@ -804,12 +806,11 @@ describe('Audit R2 Strobe & Canvas2D Clip Closure (R2-P1-1, R2-P1-3, Audit1-P1-3
       gfx.clear();
       shatter.draw(gfx, fOn, fInt);
       expect(gfx.strokePathCalls).toBe(0);
-      expect(gfx.triangles.length).toBeGreaterThanOrEqual(32 + 4 * 6);
-      // Zero Flash-ON highlight color leak when throttled
-      expect(gfx.triangles.some((t) => t.color === SHIELD_SHATTER_FLASH_EDGE_COLOR)).toBe(false);
-      const steadyTris = gfx.triangles.filter((t) => t.color === SHIELD_SHATTER_STEADY_EDGE_COLOR);
-      expect(steadyTris.length).toBeGreaterThanOrEqual(32);
+      // Main unbacked throttled cue emits 32 ring tris + 8 bevel shard rim tris = 40 tris (zero 0x0d1015 backing)
+      expect(gfx.triangles.length).toBeGreaterThanOrEqual(40);
+      expect(gfx.triangles.some((t) => t.color === 0x0d1015)).toBe(false);
       for (const tri of gfx.triangles) {
+        expect(tri.alpha).toBeLessThanOrEqual(0.13 + 1e-6);
         for (const surf of ROAD_SURFACES) {
           const dl = deltaLumOver(tri.color, tri.alpha, surf.hex);
           expect(
@@ -846,9 +847,10 @@ describe('Audit R2 Strobe & Canvas2D Clip Closure (R2-P1-1, R2-P1-3, Audit1-P1-3
     expect(collapse.getActiveCount()).toBe(1);
     gfx.clear();
     collapse.draw(gfx, true, 1.0);
+    expect(gfx.triangles.some((t) => t.color === 0x0d1015)).toBe(true);
     expect(gfx.triangles.some((t) => t.color === ASH_WARDER_FLASH_TEAL_HEX)).toBe(true);
     expect(gfx.triangles.some((t) => t.color === ASH_WARDER_FLASH_CREST_HEX)).toBe(true);
-    for (const tri of gfx.triangles) {
+    for (const tri of gfx.triangles.filter((t) => t.color !== 0x0d1015)) {
       expect(contrastRatioOver(tri.color, tri.alpha, ASPHALT_HEX)).toBeGreaterThanOrEqual(
         MIN_WCAG_CR,
       );
@@ -858,7 +860,7 @@ describe('Audit R2 Strobe & Canvas2D Clip Closure (R2-P1-1, R2-P1-3, Audit1-P1-3
     collapse.update(AURA_COLLAPSE_LIFE_MS + 20);
     expect(collapse.getActiveCount()).toBe(0);
 
-    // Trigger #2 within 340ms cooldown -> MUST be throttled (!bright): steady palette + 0.36x alpha => ΔL < 0.09
+    // Trigger #2 within 340ms cooldown -> MUST be throttled (!bright): unbacked <= 0.14 soft palette => ΔL < 0.09
     collapse.triggerAuraCollapse(270, 360, 101.25);
     expect(collapse.getActiveCount()).toBe(1);
     for (const [fOn, fInt] of [
@@ -869,11 +871,11 @@ describe('Audit R2 Strobe & Canvas2D Clip Closure (R2-P1-1, R2-P1-3, Audit1-P1-3
       collapse.draw(gfx, fOn, fInt);
       expect(gfx.strokePathCalls).toBe(0);
       expect(gfx.triangles.length).toBe(24);
+      expect(gfx.triangles.some((t) => t.color === 0x0d1015)).toBe(false);
       expect(gfx.triangles.some((t) => t.color === ASH_WARDER_FLASH_TEAL_HEX)).toBe(false);
       expect(gfx.triangles.some((t) => t.color === ASH_WARDER_FLASH_CREST_HEX)).toBe(false);
-      expect(gfx.triangles.some((t) => t.color === ASH_WARDER_STEADY_TEAL_HEX)).toBe(true);
-      expect(gfx.triangles.some((t) => t.color === ASH_WARDER_STEADY_CREST_HEX)).toBe(true);
       for (const tri of gfx.triangles) {
+        expect(tri.alpha).toBeLessThanOrEqual(0.14 + 1e-6);
         for (const surf of ROAD_SURFACES) {
           const dl = deltaLumOver(tri.color, tri.alpha, surf.hex);
           expect(
@@ -919,14 +921,16 @@ describe('Audit R2 Strobe & Canvas2D Clip Closure (R2-P1-1, R2-P1-3, Audit1-P1-3
     expect(s.ashlingShatterPool.isActive()).toBe(false);
     expect(s.ashlingAuraCollapsePool.isActive()).toBe(false);
 
-    // Trigger at 300ms -> MUST still be throttled (proving no double-deduction!)
+    // Trigger at 300ms -> MUST still be throttled (proving no double-deduction: unbacked <= 0.13/0.14!)
     s.ashlingShatterPool.triggerShieldShatter(270, 360, 20);
     s.ashlingAuraCollapsePool.triggerAuraCollapse(270, 360, 101.25);
     gfx.clear();
     s.ashlingShatterPool.draw(gfx, true, 1.0);
-    expect(gfx.triangles.some((t) => t.color === SHIELD_SHATTER_FLASH_EDGE_COLOR)).toBe(false);
+    expect(gfx.triangles.some((t) => t.color === 0x0d1015)).toBe(false);
+    expect(gfx.triangles.every((t) => t.alpha <= 0.13 + 1e-6)).toBe(true);
     gfx.clear();
     s.ashlingAuraCollapsePool.draw(gfx, true, 1.0);
+    expect(gfx.triangles.some((t) => t.color === 0x0d1015)).toBe(false);
     expect(gfx.triangles.some((t) => t.color === ASH_WARDER_FLASH_TEAL_HEX)).toBe(false);
 
     // Advance 300ms to expire both slots, then wait 1000ms while pools are EMPTY -> cooldown drains cleanly!
@@ -1019,28 +1023,21 @@ describe('Audit R2 Strobe & Canvas2D Clip Closure (R2-P1-1, R2-P1-3, Audit1-P1-3
       c2dFx.clear();
       s.renderWorld(1);
 
-      // Zero strokePath calls from chainSweeps on Canvas2D!
-      expect(
-        c2dFx.strokePathCalls - baselineStrokeCalls,
-        `chainSweeps Canvas2D strokePathCalls (flash=${acc.flashEnabled}) must be 0`,
-      ).toBe(0);
-
-      // Clipped filled quad polygons MUST be emitted for both outer & inner arcs
+      // Clipped ash-cloud polys + Liang-Barsky clipped fracture strokes MUST be emitted strictly inside [50,490]x[74,820]
       expect(c2dFx.fillPolys.length).toBeGreaterThan(baselineFillPolys);
-      const sweepColors = acc.flashEnabled
-        ? new Set([0x1f242d, 0xfbbf24, 0xfef3c7])
-        : new Set([0x1f242d, 0xb6c5d6]);
-      const sweepPolys = c2dFx.fillPolys.filter((p) => sweepColors.has(p.color));
-      expect(sweepPolys.length).toBeGreaterThanOrEqual(acc.flashEnabled ? 10 : 6);
+      expect(c2dFx.strokePathCalls).toBeGreaterThan(baselineStrokeCalls);
+      const sweepCloudPolys = c2dFx.fillPolys.filter((p) => p.color === 0x1f242d);
+      expect(sweepCloudPolys.length).toBeGreaterThanOrEqual(2);
+      expect(c2dFx.strokes.some((st) => st.color === 0x0d1015)).toBe(true);
       if (acc.flashEnabled) {
-        expect(sweepPolys.some((p) => p.color === 0xfbbf24)).toBe(true);
-        expect(sweepPolys.some((p) => p.color === 0xfef3c7)).toBe(true);
+        expect(c2dFx.strokes.some((st) => st.color === 0xfbbf24)).toBe(true);
+        expect(c2dFx.strokes.some((st) => st.color === 0xfef3c7)).toBe(true);
       } else {
-        expect(sweepPolys.some((p) => p.color === 0xb6c5d6)).toBe(true);
+        expect(c2dFx.strokes.some((st) => st.color === 0xb6c5d6)).toBe(true);
       }
 
-      // Every vertex of every emitted sweep polygon (and any stroke!) MUST be strictly inside [50,490]x[74,820]
-      for (const poly of sweepPolys) {
+      // Every vertex of every emitted sweep cloud polygon AND every clipped stroke MUST be strictly inside [50,490]x[74,820]
+      for (const poly of sweepCloudPolys) {
         expect(poly.points.length).toBeGreaterThanOrEqual(3);
         for (const [vx, vy] of poly.points) {
           expect(Number.isFinite(vx)).toBe(true);
@@ -1071,12 +1068,15 @@ describe('Audit R2 Strobe & Canvas2D Clip Closure (R2-P1-1, R2-P1-3, Audit1-P1-3
       }
     }
 
-    // Also verify zero-strokePath when overlayActive === true (so TOTAL fxGfx strokePathCalls === 0)
+    // Also verify WebGL path emits exact 0 strokePath calls for the exact same boundary-crossing chainSweeps
+    const wglFx = new RecordingWebGLGraphics();
+    s.fxGfx = wglFx as unknown as typeof s.fxGfx;
     s.sim.phase = 'upgrade';
     s.accessibility = flashOn100;
-    c2dFx.clear();
+    wglFx.clear();
     s.renderWorld(1);
-    expect(c2dFx.strokePathCalls).toBe(0);
+    expect(wglFx.strokePathCalls).toBe(0);
+    expect(wglFx.triangles.length).toBeGreaterThan(0);
 
     s.events.emit('shutdown');
   });
