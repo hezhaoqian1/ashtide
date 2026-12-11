@@ -411,14 +411,21 @@ function resolveMergedFlashEnabled(
   return baseEnabled;
 }
 
+function sanitizeFlashIntensity01(value: number | undefined, defaultWhenUndefined = 1): number {
+  if (value === undefined) {
+    return clamp01(defaultWhenUndefined);
+  }
+  return Number.isFinite(value) ? clamp01(value) : 0;
+}
+
 function resolveMergedFlashIntensity(
   baseIntensity: number,
   accessibility?: Partial<ClimaxFlashAccessibility>,
 ): number {
   if (accessibility !== undefined && accessibility.flashIntensity !== undefined) {
-    return clamp01(finiteOr(accessibility.flashIntensity, baseIntensity));
+    return sanitizeFlashIntensity01(accessibility.flashIntensity, 1);
   }
-  return clamp01(finiteOr(baseIntensity, 1));
+  return sanitizeFlashIntensity01(baseIntensity, 1);
 }
 
 function resolveFlashFactor(accessibility?: Partial<ClimaxFlashAccessibility>): number {
@@ -428,7 +435,7 @@ function resolveFlashFactor(accessibility?: Partial<ClimaxFlashAccessibility>): 
   if (accessibility.flashEnabled === false) {
     return 0;
   }
-  return clamp01(finiteOr(accessibility.flashIntensity, 1));
+  return sanitizeFlashIntensity01(accessibility.flashIntensity, 1);
 }
 
 function resolveCrestFlashFactor(input?: ClimaxVictoryCrestInput): number {
@@ -447,7 +454,7 @@ function resolveCrestFlashFactor(input?: ClimaxVictoryCrestInput): number {
     const rawIntensity = hasExplicitIntensity
       ? input.flashIntensity
       : input.accessibility?.flashIntensity;
-    return clamp01(finiteOr(rawIntensity, 1));
+    return sanitizeFlashIntensity01(rawIntensity, 1);
   }
   return resolveFlashFactor(input.accessibility);
 }
@@ -1169,15 +1176,21 @@ export function drawClimaxTideRecede(
   const hasFlashOverride = hasFlashAccessibilityField(accessibility);
   const hasReducedMotionOverride =
     accessibility !== undefined && typeof accessibility.reducedMotion === 'boolean';
-  const baseFlash = clamp01(finiteOr(snapshot.flashFactor, 1));
+  const hasCorruptFlashFactor =
+    snapshot.flashFactor !== undefined && !Number.isFinite(snapshot.flashFactor);
+  const hasCorruptFlashIntensity =
+    snapshot.flashIntensity !== undefined && !Number.isFinite(snapshot.flashIntensity);
+  const hasCorruptBaseFlash = hasCorruptFlashFactor || hasCorruptFlashIntensity;
+  const baseFlash = hasCorruptBaseFlash ? 0 : sanitizeFlashIntensity01(snapshot.flashFactor, 1);
   const baseFlashEnabled =
     typeof snapshot.flashEnabled === 'boolean' ? snapshot.flashEnabled : baseFlash > 0;
-  const baseFlashIntensity =
-    snapshot.flashIntensity !== undefined && Number.isFinite(snapshot.flashIntensity)
-      ? clamp01(snapshot.flashIntensity)
-      : baseFlash > 0
+  const baseFlashIntensity = hasCorruptBaseFlash
+    ? 0
+    : snapshot.flashIntensity === undefined
+      ? baseFlash > 0
         ? baseFlash
-        : 1;
+        : 1
+      : clamp01(snapshot.flashIntensity);
   const mergedFlashEnabled = hasFlashOverride
     ? resolveMergedFlashEnabled(baseFlashEnabled, accessibility)
     : baseFlashEnabled;
@@ -1192,7 +1205,7 @@ export function drawClimaxTideRecede(
   const resumeMotionFromTime =
     !reducedMotion && hasReducedMotionOverride && snapshot.reducedMotion === true;
   const washAlpha =
-    hasFlashOverride || hasReducedMotionOverride
+    hasFlashOverride || hasReducedMotionOverride || hasCorruptBaseFlash
       ? computeDawnWashAlpha(snapshot.act, snapshot.elapsedMs, qf, reducedMotion)
       : clamp(finiteOr(snapshot.dawnWashAlpha, 0), 0, CLIMAX_OUTRO_MAX_WASH_ALPHA);
   const washColor = lerpColorHex(CLIMAX_OUTRO_DAWN_STEADY_HEX, CLIMAX_OUTRO_DAWN_FLASH_HEX, qf);
@@ -1339,7 +1352,7 @@ export function drawClimaxTideRecede(
     const bottomFade = clamp01((MOTE_MAX_Y - my) / 44);
     const edgeTaper = Math.min(topFade, bottomFade);
     const moteAlpha =
-      hasFlashOverride || hasReducedMotionOverride
+      hasFlashOverride || hasReducedMotionOverride || hasCorruptBaseFlash
         ? computeMoteAlpha(i, snapshot.act, snapshot.actElapsedMs, wrappedSec, qf, reducedMotion) *
           edgeTaper
         : clamp(finiteOr(mote.alpha, 0), 0, CLIMAX_OUTRO_MAX_WASH_ALPHA);

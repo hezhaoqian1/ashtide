@@ -6,12 +6,14 @@ import {
   ARMORY_PREVIEW_BTN,
   ARMORY_SHOWCASE_COLORS,
 } from '../src/game/armoryShowcaseRenderer.ts';
+import { SETTLEMENT_ROLL_DURATION_MS } from '../src/game/settlementFlow.ts';
 import {
   SHOWCASE_CLOSE_BTN,
   SHOWCASE_LANE_RECT,
   SHOWCASE_LAUNCH_BTN,
 } from '../src/game/turretShowcase.ts';
 import { ONBOARDING_CONFIRM_DONE_MS } from '../src/game/onboardingFlow.ts';
+import { EARLY_DANGER_CUE_BIT_CINDER_DART } from '../src/game/onboardingFunnel.ts';
 import {
   COMBAT_A11Y_TOAST_Y,
   DEFAULT_THROTTLE_HIGHLIGHT_RECT,
@@ -22,6 +24,7 @@ import {
   ONBOARDING_ROAD_GUIDE_Y,
   ONBOARDING_ROAD_HINT_RECT,
   ONBOARDING_TOUCH_COLORS,
+  getOnboardingStepBadgeRect,
 } from '../src/game/onboardingTouchRenderer.ts';
 import {
   TOUCH_AIM_OFFSET_Y,
@@ -51,7 +54,13 @@ import {
   WORLD_WIDTH,
 } from '../src/sim/constants.ts';
 import { getOrCreateExpansionMods } from '../src/sim/cardsExpansion.ts';
-import type { Asher, SimState } from '../src/sim/index.ts';
+import {
+  ONBOARDING_T1_TEACHING_BUCKETS,
+  ONBOARDING_T1_TRAP_CARD_IDS,
+  rollUpgradeChoices,
+  type Asher,
+  type SimState,
+} from '../src/sim/index.ts';
 
 function createMemoryStorage(): StorageLike {
   const map = new Map<string, string>();
@@ -137,6 +146,12 @@ const { MockSceneBase, stepSimHookRef } = vi.hoisted(() => {
       color: number;
       alpha: number;
     }> = [];
+    public filledPaths: Array<{
+      points: Array<{ x: number; y: number }>;
+      closed: boolean;
+      color: number;
+      alpha: number;
+    }> = [];
     public pathPoints: Array<{ x: number; y: number }> = [];
     public clearCalls = 0;
     public totalFillRectCalls = 0;
@@ -150,6 +165,8 @@ const { MockSceneBase, stepSimHookRef } = vi.hoisted(() => {
     public arcCalls = 0;
     private fillColor = 0;
     private fillAlpha = 1;
+    private currentPathPoints: Array<{ x: number; y: number }> = [];
+    private currentPathClosed = false;
 
     public setDepth(): this {
       return this;
@@ -161,6 +178,9 @@ const { MockSceneBase, stepSimHookRef } = vi.hoisted(() => {
       this.clearCalls += 1;
       this.fillRects.length = 0;
       this.fillTriangles.length = 0;
+      this.filledPaths.length = 0;
+      this.currentPathPoints.length = 0;
+      this.currentPathClosed = false;
       this.pathPoints.length = 0;
       this.fillTriangleCalls = 0;
       this.fillPathCalls = 0;
@@ -236,21 +256,32 @@ const { MockSceneBase, stepSimHookRef } = vi.hoisted(() => {
       return this;
     }
     public beginPath(): this {
+      this.currentPathPoints = [];
+      this.currentPathClosed = false;
       return this;
     }
     public moveTo(x = 0, y = 0): this {
       this.pathPoints.push({ x, y });
+      this.currentPathPoints.push({ x, y });
       return this;
     }
     public lineTo(x = 0, y = 0): this {
       this.pathPoints.push({ x, y });
+      this.currentPathPoints.push({ x, y });
       return this;
     }
     public closePath(): this {
+      this.currentPathClosed = true;
       return this;
     }
     public fillPath(): this {
       this.fillPathCalls += 1;
+      this.filledPaths.push({
+        points: this.currentPathPoints.slice(),
+        closed: this.currentPathClosed,
+        color: this.fillColor,
+        alpha: this.fillAlpha,
+      });
       return this;
     }
     public strokePath(): this {
@@ -555,6 +586,12 @@ interface StubGfxView {
     color: number;
     alpha: number;
   }>;
+  filledPaths: Array<{
+    points: Array<{ x: number; y: number }>;
+    closed: boolean;
+    color: number;
+    alpha: number;
+  }>;
   pathPoints: Array<{ x: number; y: number }>;
   fillPathCalls: number;
   strokePathCalls: number;
@@ -665,6 +702,14 @@ interface SceneTestAccess {
     getStep(): string;
     isCompleted(): boolean;
     isDisabled(): boolean;
+    isThermalRescueActive(): boolean;
+    getProgressSnapshot(): {
+      readonly completed: boolean;
+      readonly aimed: boolean;
+      readonly shiftedThrottle: boolean;
+      readonly pickedCard: boolean;
+    };
+    syncExternalProgress(progress: { readonly completed?: boolean }): boolean;
     recordAimMove(x: number, y: number): unknown;
     recordHit(kills?: number): unknown;
     recordRedlineEntered(): unknown;
@@ -738,8 +783,13 @@ interface SceneTestAccess {
   cycleFlashAccessibility(): void;
   closeArmoryResumeRun(preserve?: boolean): void;
   computeHoldFire(): boolean;
-  consumeSimEvents(events: readonly unknown[]): boolean;
+  consumeSimEvents(
+    events: readonly unknown[],
+    overheatedBeforeTick?: boolean,
+    phaseBeforeTick?: string,
+  ): boolean;
   enterUpgradePhase(): void;
+  freezeEndPhaseVisuals(endPhase: 'victory' | 'defeat'): void;
   openArmory(inputLockMs?: number): void;
   openArmoryFromSettlement(): void;
   openTurretShowcase(turretId: string, mode: 'unlock' | 'preview'): void;
@@ -12179,6 +12229,7 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       // Part B: Cold Boot in Desktop Mode + Live Desktop <-> Touch across Combat,
       //         Paused Armory (mode=1), and Steady Settlement (mode=2) backdrops
       // =========================================================================
+      win.localStorage = createMemoryStorage();
       win.matchMedia = (query: string) =>
         query === '(pointer: fine)' ? { matches: true } : { matches: false };
 
@@ -13510,5 +13561,4104 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       win.location.search = prevSearch;
       win.localStorage = prevStorage;
     }
+  });
+
+  it('74. [Wave-32I] Canvas2D fallback renders onboarding banner & step-tag pill behind #0b0e14 labels in combat & upgrade, and mid-run Armory cleanly hides & restores active Tide-5 Boss HP bar/labels', () => {
+    interface Wave32ISceneAccess extends SceneTestAccess {
+      bossBarNameLabel: StubTextView;
+      bossBarHpLabel: StubTextView;
+      bossBarFormLabel: StubTextView;
+      bossPresentation: {
+        getState(): {
+          bar: { visible: boolean; alpha: number; panelY: number; panelHeight: number };
+        };
+      };
+      enterUpgradePhase(): void;
+      renderOverlays(): void;
+    }
+
+    // --- Part A: Canvas2D fallback (hudGfx & overlayGfx lacking fillTriangle) draws onboarding cue in combat (Step 1) and upgrade (Step 3) ---
+    const sceneA = new AshtideScene();
+    sceneA.getMetaStore().resetForTesting({
+      ash: 0,
+      unlockedTurretIds: ['ashrain'],
+      selectedTurretId: 'ashrain',
+      onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+    });
+    sceneA.create();
+    const sA = sceneA as unknown as Wave32ISceneAccess;
+    try {
+      (sA.hudGfx as unknown as { fillTriangle?: undefined }).fillTriangle = undefined;
+      (sA.overlayGfx as unknown as { fillTriangle?: undefined }).fillTriangle = undefined;
+      expect(typeof (sA.hudGfx as unknown as { fillTriangle?: unknown }).fillTriangle).toBe('undefined');
+      expect(typeof (sA.overlayGfx as unknown as { fillTriangle?: unknown }).fillTriangle).toBe('undefined');
+
+      // Advance past opening tide banner -> Step 1 banner active in combat
+      advanceMs(sceneA, 1600, 50);
+      expect(sA.bannerTimerMs).toBe(0);
+      expect(sA.onboardingFlow.getStep()).toBe('aim');
+      expect(sA.onboardingStepTagLabel.visible).toBe(true);
+      expect(sA.onboardingStepTagLabel.style.color).toBe('#0b0e14');
+
+      const badge = getOnboardingStepBadgeRect(false, false);
+      expect(
+        sA.hudGfx.fillRects.some(
+          (r) =>
+            r.color === ONBOARDING_TOUCH_COLORS.bannerFill &&
+            r.x === ONBOARDING_BANNER_RECT.x &&
+            r.y === ONBOARDING_BANNER_RECT.y &&
+            r.w === ONBOARDING_BANNER_RECT.w &&
+            r.h === ONBOARDING_BANNER_RECT.h,
+        ),
+      ).toBe(true);
+      expect(
+        sA.hudGfx.fillRects.some(
+          (r) =>
+            r.color === ONBOARDING_TOUCH_COLORS.stepBadgeFill &&
+            r.x === badge.x &&
+            r.y === badge.y &&
+            r.w === badge.w &&
+            r.h === badge.h,
+        ),
+      ).toBe(true);
+
+      // Advance onboarding to Step 3 (upgrade_cards) & enter upgrade phase
+      sA.onboardingFlow.recordAimMove(180, 420);
+      sA.onboardingFlow.recordAimMove(310, 420);
+      sA.onboardingFlow.recordHit(1);
+      sA.onboardingFlow.recordRedlineEntered();
+      sA.onboardingFlow.step(1200, 'combat');
+      expect(sA.onboardingFlow.getStep()).toBe('pick_card');
+
+      sA.sim.phase = 'upgrade';
+      sA.sim.activeDraftKind = 'rule_card';
+      sA.sim.upgradeChoices = [
+        { id: 'c1', name: '改写甲', category: '炮体改造', summary: '测试效果一', kind: 'rule_card' },
+        { id: 'c2', name: '改写乙', category: '弹道附加', summary: '测试效果二', kind: 'rule_card' },
+        { id: 'c3', name: '改写丙', category: '生存', summary: '测试效果三', kind: 'rule_card' },
+      ];
+      sA.enterUpgradePhase();
+      sA.renderHud();
+      sA.renderOverlays();
+      expect(sA.onboardingStepTagLabel.visible).toBe(true);
+      expect(sA.onboardingStepTagLabel.style.color).toBe('#0b0e14');
+      expect(
+        sA.overlayGfx.fillRects.some(
+          (r) =>
+            r.color === ONBOARDING_TOUCH_COLORS.bannerFill &&
+            r.x === ONBOARDING_BANNER_RECT.x &&
+            r.y === ONBOARDING_BANNER_RECT.y &&
+            r.w === ONBOARDING_BANNER_RECT.w &&
+            r.h === ONBOARDING_BANNER_RECT.h,
+        ),
+      ).toBe(true);
+      expect(
+        sA.overlayGfx.fillRects.some(
+          (r) =>
+            r.color === ONBOARDING_TOUCH_COLORS.stepBadgeFill &&
+            r.x === badge.x &&
+            r.y === badge.y &&
+            r.w === badge.w &&
+            r.h === badge.h,
+        ),
+      ).toBe(true);
+    } finally {
+      sA.events.emit('shutdown');
+    }
+
+    // --- Part B: Mid-run Tide-5 Boss fight -> openArmory() hides Boss HP bar & labels while keeping y=0..66 top HUD visible; closeArmoryResumeRun() restores both ---
+    const sceneB = new AshtideScene();
+    sceneB.getMetaStore().resetForTesting({
+      ash: 100,
+      unlockedTurretIds: ['ashrain'],
+      selectedTurretId: 'ashrain',
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    sceneB.create();
+    const sB = sceneB as unknown as Wave32ISceneAccess;
+    try {
+      sB.bannerTimerMs = 0;
+      sB.sim.phase = 'combat';
+      sB.sim.tide = 5;
+      sB.sim.kills = 12;
+      const boss: Asher = {
+        id: 32005,
+        kind: 'tidebringer-ironspine',
+        name: '铁脊执潮者',
+        archetype: 'warden',
+        x: TURRET_X,
+        y: 300,
+        vx: 0,
+        vy: 0,
+        speed: 30,
+        radius: 44,
+        hp: 780,
+        maxHp: 780,
+        shield: 240,
+        maxShield: 240,
+        armor: 18,
+        hardness: 0.72,
+        contactDamage: 50,
+        reward: 120,
+        isBoss: true,
+        entranceComplete: true,
+        formIndex: 1,
+        hitFlashMs: 0,
+        tidebringerId: 'tidebringer-ironspine',
+        escortAuraRadius: 0,
+      };
+      sB.sim.ashers = [boss];
+      advanceMs(sceneB, 250, 50);
+
+      const bossBarBefore = sB.bossPresentation.getState().bar;
+      expect(bossBarBefore.visible).toBe(true);
+      expect(bossBarBefore.alpha).toBeGreaterThan(0.5);
+      expect(sB.bossBarNameLabel.visible).toBe(true);
+      expect(sB.bossBarHpLabel.visible).toBe(true);
+      expect(sB.bossBarFormLabel.visible).toBe(true);
+
+      const getBossBarRects = () =>
+        sB.hudGfx.fillRects.filter(
+          (r) =>
+            r.x >= 50 &&
+            r.x + r.w <= WORLD_WIDTH - 50 &&
+            r.y >= 66 &&
+            r.y + r.h <= 112 &&
+            r.w >= 200 &&
+            r.h >= 10,
+        );
+      expect(getBossBarRects().length).toBeGreaterThan(0);
+
+      // Open Armory mid-run during active Boss fight
+      sB.openArmory(0);
+      expect(sB.bossBarNameLabel.visible).toBe(false);
+      expect(sB.bossBarHpLabel.visible).toBe(false);
+      expect(sB.bossBarFormLabel.visible).toBe(false);
+
+      sceneB.update(2000, 16.67);
+      expect(sB.armoryOpen).toBe(true);
+      expect(sB.bossBarNameLabel.visible).toBe(false);
+      expect(sB.bossBarHpLabel.visible).toBe(false);
+      expect(sB.bossBarFormLabel.visible).toBe(false);
+      // Zero Boss HP bar rects on hudGfx while Armory is open
+      expect(getBossBarRects()).toHaveLength(0);
+      // Top HUD band y=0..66 remains visible
+      expect(
+        sB.hudGfx.fillRects.some((r) => r.x === 0 && r.y === 0 && r.w === WORLD_WIDTH && r.h === 66),
+      ).toBe(true);
+
+      // Resume combat via closeArmoryResumeRun -> Boss HP bar & labels restore cleanly on next update
+      sB.closeArmoryResumeRun(false);
+      sceneB.update(2050, 16.67);
+      expect(sB.armoryOpen).toBe(false);
+      expect(sB.bossPresentation.getState().bar.visible).toBe(true);
+      expect(sB.bossBarNameLabel.visible).toBe(true);
+      expect(sB.bossBarHpLabel.visible).toBe(true);
+      expect(sB.bossBarFormLabel.visible).toBe(true);
+      expect(getBossBarRects().length).toBeGreaterThan(0);
+    } finally {
+      sB.events.emit('shutdown');
+    }
+  });
+
+  it('Pre-Tide-3 Thermal Cooldown Rescue: activates on Tide 2 high-heat/overheat after Step 1-3, respects banner/upgrade/veteran guards, and resolves via Q downshift or touch cool pad', () => {
+    // 1. Desktop new-player flow: Tide 1 Step 1 -> upshift Tier 2 -> Step 3 card pick -> Tide 2 near-overheat -> overheat -> Q downshift
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    // Clear initial tide banner and complete Step 1 (aim + hit)
+    s.bannerTimerMs = 0;
+    s.sim.ashers.length = 0;
+    scene.update(200, 16.67);
+    s.onboardingFlow.recordAimMove(200, 460);
+    s.onboardingFlow.recordAimMove(270, 460);
+    s.consumeSimEvents([
+      {
+        type: 'hit',
+        tick: 10,
+        targetId: 1,
+        x: 270,
+        y: 300,
+        damage: 15,
+        hpDamage: 15,
+        shieldDamage: 0,
+        armorMitigated: 0,
+        hardness: 0,
+        isCrit: false,
+        angle: -Math.PI / 2,
+      },
+    ]);
+    expect(s.onboardingFlow.getStep()).toBe('throttle_redline');
+
+    // Upshift Tier 1 -> Tier 2 (completes Step 2 without mastering cooldown)
+    s.sim.turret.throttleTier = 2;
+    s.consumeSimEvents([{ type: 'throttle_change', tick: 20, tier: 2, prevTier: 1 }]);
+    expect(s.onboardingFlow.getStep()).toBe('pick_card');
+
+    // Pick card on Tide 1 -> Step 3 completes locally (MetaStore subscribe echoes completed=true)
+    s.sim.tide = 2;
+    s.sim.phase = 'combat';
+    s.consumeSimEvents([
+      { type: 'upgrade_picked', tick: 30, cardId: 'c1', cardName: '测试卡', tide: 2 },
+    ]);
+    expect(s.onboardingFlow.isCompleted()).toBe(true);
+    // Card-pick banner ('bannerTimerMs > 0') MUST defer thermal rescue without activating, burning episode budget, or leaking throttle bracket
+    s.sim.turret.throttleTier = 3;
+    s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.92;
+    s.sim.turret.overheated = false;
+    s.bannerTimerMs = 1200;
+    scene.update(400, 16.67);
+    expect(s.onboardingFlow.isThermalRescueActive()).toBe(false);
+    expect(s.onboardingPromptLabel.visible).toBe(false);
+    expect(
+      s.hudGfx.fillRects.some(
+        (r) =>
+          r.x === DEFAULT_THROTTLE_HIGHLIGHT_RECT.x &&
+          r.y === DEFAULT_THROTTLE_HIGHLIGHT_RECT.y &&
+          r.w === DEFAULT_THROTTLE_HIGHLIGHT_RECT.w,
+      ),
+    ).toBe(false);
+
+    // Clear bannerTimerMs -> while '✓ 上手完成' toast is showing, thermal rescue MUST stay deferred without leaking amber bracket
+    s.bannerTimerMs = 0;
+    s.sim.turret.throttleTier = 3;
+    s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.92;
+    scene.update(450, 50);
+    expect(s.onboardingConfirmLabel.visible).toBe(true);
+    expect(s.onboardingConfirmLabel.text).toBe('✓ 上手完成');
+    expect(s.onboardingFlow.isThermalRescueActive()).toBe(false);
+    expect(
+      s.hudGfx.fillRects.some(
+        (r) =>
+          r.x === DEFAULT_THROTTLE_HIGHLIGHT_RECT.x &&
+          r.y === DEFAULT_THROTTLE_HIGHLIGHT_RECT.y &&
+          r.w === DEFAULT_THROTTLE_HIGHLIGHT_RECT.w,
+      ),
+    ).toBe(false);
+
+    // Drain '✓ 上手完成' toast -> Tide 2 near-overheat prompt + throttle highlight bracket activate cleanly
+    for (let f = 0; f < 30; f += 1) {
+      s.sim.turret.throttleTier = 3;
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.92;
+      s.sim.turret.overheated = false;
+      scene.update(500 + f * 50, 50);
+    }
+    expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+    expect(s.onboardingStepTagLabel.visible).toBe(true);
+    expect(s.onboardingStepTagLabel.text).toBe('降温');
+    expect(s.onboardingPromptLabel.visible).toBe(true);
+    expect(s.onboardingPromptLabel.text).toBe('即将过热 · 按Q降省热档或空格散热');
+    expect(
+      s.hudGfx.fillRects.some(
+        (r) =>
+          r.x === DEFAULT_THROTTLE_HIGHLIGHT_RECT.x &&
+          r.y === DEFAULT_THROTTLE_HIGHLIGHT_RECT.y &&
+          r.w === DEFAULT_THROTTLE_HIGHLIGHT_RECT.w,
+      ),
+    ).toBe(true);
+
+    // Escalate to overheat lockout -> prompt switches in-place to overheat wording
+    s.sim.turret.overheated = true;
+    s.sim.turret.heat = s.sim.turret.spec.maxHeat;
+    scene.update(2500, 16.67);
+    expect(s.onboardingStepTagLabel.text).toBe('降温');
+    expect(s.onboardingPromptLabel.text).toBe('过热锁死 · 按Q降省热档防再锁');
+
+    // First Q press (Tier 3 -> Tier 2, still overheat-prone) MUST keep rescue active
+    s.keysByCode.get(81)?.emit('down', {}, { repeat: false });
+    scene.update(2520, 20);
+    expect(s.sim.turret.throttleTier).toBe(2);
+    expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+    expect(s.onboardingPromptLabel.visible).toBe(true);
+
+    // Second Q press (Tier 2 -> Tier 1 '标准') resolves rescue with truthful Tier-1 confirm copy and single left-pill checkmark
+    s.keysByCode.get(81)?.emit('down', {}, { repeat: false });
+    scene.update(2540, 20);
+    expect(s.sim.turret.throttleTier).toBe(1);
+    expect(s.onboardingFlow.isThermalRescueActive()).toBe(false);
+    expect(s.onboardingPromptLabel.visible).toBe(false);
+    expect(s.onboardingStepTagLabel.text).toBe('完成');
+    expect(s.onboardingConfirmLabel.visible).toBe(true);
+    expect(s.onboardingConfirmLabel.text).toBe('控温生效 · 再降省热档可边打边冷');
+    s.events.emit('shutdown');
+
+    // 2. Touch cool-pad hold (>= 250ms) + upgrade phase clearing + Tier-0 overheat guard
+    const touchScene = new AshtideScene();
+    touchScene.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+    });
+    touchScene.create();
+    const ts = touchScene as unknown as SceneTestAccess;
+    ts.bannerTimerMs = 0;
+    ts.sim.ashers.length = 0;
+    ts.sim.tide = 2;
+    ts.sim.phase = 'combat';
+    ts.input.emit('pointerdown', makePointer(1, 200, 480, true, true));
+    ts.input.emit('pointerup', makePointer(1, 200, 480, true, false));
+    // Tier 0 overheat must NOT show impossible downshift instruction
+    ts.sim.turret.throttleTier = 0;
+    ts.sim.turret.heat = ts.sim.turret.spec.maxHeat;
+    ts.sim.turret.overheated = true;
+    touchScene.update(180, 16.67);
+    expect(ts.onboardingFlow.isThermalRescueActive()).toBe(false);
+    expect(ts.onboardingPromptLabel.visible).toBe(false);
+
+    ts.sim.turret.throttleTier = 2;
+    ts.sim.turret.heat = ts.sim.turret.spec.maxHeat * 0.91;
+    ts.sim.turret.overheated = false;
+    touchScene.update(200, 16.67);
+    expect(ts.onboardingFlow.isThermalRescueActive()).toBe(true);
+    expect(ts.onboardingStepTagLabel.text).toBe('降温');
+    expect(ts.onboardingPromptLabel.text).toBe('即将过热 · 点-降档或按住右侧散热');
+
+    // Switching to upgrade phase immediately hides & clears rescue
+    ts.sim.phase = 'upgrade';
+    touchScene.update(230, 16.67);
+    expect(ts.onboardingFlow.isThermalRescueActive()).toBe(false);
+
+    // Return to Tide 2 combat, re-trigger rescue (Episode 2), then hold touch cool pad >= 250ms
+    ts.sim.phase = 'combat';
+    ts.sim.turret.throttleTier = 2;
+    ts.sim.turret.heat = ts.sim.turret.spec.maxHeat * 0.9;
+    ts.sim.turret.overheated = false;
+    touchScene.update(260, 16.67);
+    expect(ts.onboardingFlow.isThermalRescueActive()).toBe(true);
+
+    const coolX = TOUCH_COOL_PAD_RECT.x + TOUCH_COOL_PAD_RECT.w * 0.5;
+    const coolY = TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h * 0.5;
+    ts.input.emit('pointerdown', makePointer(2, coolX, coolY, true, true));
+    for (let f = 0; f < 6; f += 1) {
+      ts.sim.turret.heat = ts.sim.turret.spec.maxHeat * 0.8;
+      ts.sim.turret.overheated = false;
+      touchScene.update(300 + f * 50, 50);
+    }
+    ts.input.emit('pointerup', makePointer(2, coolX, coolY, true, false));
+    expect(ts.onboardingFlow.isThermalRescueActive()).toBe(false);
+    expect(ts.onboardingStepTagLabel.text).toBe('完成');
+    expect(ts.onboardingConfirmLabel.visible).toBe(true);
+    expect(ts.onboardingConfirmLabel.text).toBe('控温生效 · 停火可快冷');
+    ts.events.emit('shutdown');
+
+    // 3. Veteran save (completed=true) and external syncExternalProgress({ completed: true }) never show rescue
+    const veteranScene = new AshtideScene();
+    veteranScene.getMetaStore().resetForTesting({
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    veteranScene.create();
+    const vs = veteranScene as unknown as SceneTestAccess;
+    vs.bannerTimerMs = 0;
+    vs.sim.tide = 2;
+    vs.sim.phase = 'combat';
+    vs.sim.turret.throttleTier = 2;
+    vs.sim.turret.heat = vs.sim.turret.spec.maxHeat;
+    vs.sim.turret.overheated = true;
+    veteranScene.update(200, 16.67);
+    expect(vs.onboardingFlow.isThermalRescueActive()).toBe(false);
+    expect(vs.onboardingPromptLabel.visible).toBe(false);
+    vs.events.emit('shutdown');
+
+    const syncedScene = new AshtideScene();
+    syncedScene.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+    });
+    syncedScene.create();
+    const ss = syncedScene as unknown as SceneTestAccess;
+    ss.bannerTimerMs = 0;
+    expect(ss.onboardingFlow.syncExternalProgress({ completed: true })).toBe(true);
+    ss.sim.tide = 2;
+    ss.sim.phase = 'combat';
+    ss.sim.turret.throttleTier = 2;
+    ss.sim.turret.heat = ss.sim.turret.spec.maxHeat;
+    ss.sim.turret.overheated = true;
+    syncedScene.update(200, 16.67);
+    expect(ss.onboardingFlow.isThermalRescueActive()).toBe(false);
+    expect(ss.onboardingPromptLabel.visible).toBe(false);
+    ss.events.emit('shutdown');
+  });
+
+  it('R1-B audit repro: Tide 1 double-overheat leaves Tide 2 mobile rescue armed, touch [-] resolves with confirm toast, and telemetry exposes live onboarding state', () => {
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    // Enter touch mode & complete Step 1 + Step 2 upshift on Tide 1
+    s.bannerTimerMs = 0;
+    s.sim.ashers.length = 0;
+    s.input.emit('pointerdown', makePointer(1, 180, 480, true, true));
+    s.input.emit('pointermove', makePointer(1, 260, 480, true, true));
+    s.input.emit('pointerup', makePointer(1, 260, 480, true, false));
+    s.consumeSimEvents([
+      {
+        type: 'hit',
+        tick: 10,
+        targetId: 1,
+        x: 260,
+        y: 300,
+        damage: 18,
+        hpDamage: 18,
+        shieldDamage: 0,
+        armorMitigated: 0,
+        hardness: 0,
+        isCrit: false,
+        angle: -Math.PI / 2,
+      },
+    ]);
+    s.sim.turret.throttleTier = 2;
+    s.consumeSimEvents([{ type: 'throttle_change', tick: 20, tier: 2, prevTier: 1 }]);
+    // Drain Step-2 confirm toast during Tide 1
+    for (let f = 0; f < 30; f += 1) {
+      scene.update(100 + f * 50, 50);
+    }
+
+    // Two full overheat cycles during Tide 1 must NOT burn Tide 2-3 rescue budget
+    for (let cycle = 0; cycle < 2; cycle += 1) {
+      s.sim.tide = 1;
+      s.sim.phase = 'combat';
+      s.sim.turret.throttleTier = 2;
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.92;
+      s.sim.turret.overheated = false;
+      scene.update(2000 + cycle * 400, 16.67);
+      expect(s.onboardingFlow.isThermalRescueActive()).toBe(false);
+
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat;
+      s.sim.turret.overheated = true;
+      scene.update(2100 + cycle * 400, 16.67);
+      expect(s.onboardingFlow.isThermalRescueActive()).toBe(false);
+
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.3;
+      s.sim.turret.overheated = false;
+      scene.update(2200 + cycle * 400, 16.67);
+    }
+
+    // Non-combat downshift during upgrade must NOT mark cooldown mastered
+    s.sim.phase = 'upgrade';
+    s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.8;
+    s.sim.turret.throttleTier = 1;
+    s.consumeSimEvents([{ type: 'throttle_change', tick: 50, tier: 1, prevTier: 2 }]);
+    s.sim.turret.throttleTier = 2;
+
+    // Pick card -> enter Tide 2 -> overheat immediately while '✓ 上手完成' is still active (bannerTimerMs=0)
+    s.sim.tide = 2;
+    s.sim.phase = 'combat';
+    s.consumeSimEvents([
+      { type: 'upgrade_picked', tick: 60, cardId: 'c1', cardName: '测试卡', tide: 2 },
+    ]);
+    s.bannerTimerMs = 0;
+    s.sim.turret.throttleTier = 2;
+    s.sim.turret.heat = s.sim.turret.spec.maxHeat;
+    s.sim.turret.overheated = true;
+    scene.update(3200, 16.67);
+
+    expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+    expect(s.onboardingStepTagLabel.visible).toBe(true);
+    expect(s.onboardingStepTagLabel.text).toBe('降温');
+    expect(s.onboardingPromptLabel.visible).toBe(true);
+    expect(s.onboardingPromptLabel.text).toBe('过热锁死 · 点-降省热档防再锁');
+
+    // Telemetry must accurately expose live onboarding rescue state
+    const teleBefore = (
+      window as unknown as {
+        __ashtideTelemetry?: () => {
+          onboarding?: {
+            thermalRescueActive: boolean;
+            stepTag: string;
+            promptVisible: boolean;
+            promptText: string;
+            confirmVisible: boolean;
+            confirmText: string;
+          };
+        };
+      }
+    ).__ashtideTelemetry?.();
+    expect(teleBefore?.onboarding?.thermalRescueActive).toBe(true);
+    expect(teleBefore?.onboarding?.stepTag).toBe('降温');
+    expect(teleBefore?.onboarding?.promptVisible).toBe(true);
+    expect(teleBefore?.onboarding?.promptText).toBe('过热锁死 · 点-降省热档防再锁');
+
+    // Tap mobile bottom-bar [-] button -> shifts Tier 2 -> Tier 1 and shows confirm toast!
+    s.input.emit('pointerdown', makePointer(2, 269, 933, true, true));
+    s.input.emit('pointerup', makePointer(2, 269, 933, true, false));
+    scene.update(3250, 20);
+    expect(s.sim.turret.throttleTier).toBe(1);
+    expect(s.onboardingFlow.isThermalRescueActive()).toBe(false);
+    expect(s.onboardingConfirmLabel.visible).toBe(true);
+    expect(s.onboardingConfirmLabel.text).toBe('控温生效 · 再降省热档可边打边冷');
+
+    const teleAfter = (
+      window as unknown as {
+        __ashtideTelemetry?: () => {
+          onboarding?: {
+            thermalRescueActive: boolean;
+            confirmVisible: boolean;
+            confirmText: string;
+          };
+        };
+      }
+    ).__ashtideTelemetry?.();
+    expect(teleAfter?.onboarding?.thermalRescueActive).toBe(false);
+    expect(teleAfter?.onboarding?.confirmVisible).toBe(true);
+    expect(teleAfter?.onboarding?.confirmText).toBe('控温生效 · 再降省热档可边打边冷');
+
+    // Second tap on [-] (Tier 1 -> Tier 0) updates confirm toast truthfully to Tier-0 copy
+    s.input.emit('pointerdown', makePointer(3, 269, 933, true, true));
+    s.input.emit('pointerup', makePointer(3, 269, 933, true, false));
+    scene.update(3280, 20);
+    expect(s.sim.turret.throttleTier).toBe(0);
+    expect(s.onboardingConfirmLabel.visible).toBe(true);
+    expect(s.onboardingConfirmLabel.text).toBe('控温生效 · 省热档可边打边冷');
+    s.events.emit('shutdown');
+  });
+
+  it('44. [R2-A T1 Teaching Draft] AshtideScene enables enableOnboardingT1Draft only on fresh save (completed=false & pickedCard=false), disables once pickedCard/completed is true, and disables in ?cards=all / ?tide= / ?stress= dev modes', () => {
+    const win = window as unknown as {
+      location: { search: string };
+      localStorage: StorageLike;
+    };
+    const trapSet = new Set<string>(ONBOARDING_T1_TRAP_CARD_IDS);
+
+    // 1. Fresh save (default empty storage: completed=false, pickedCard=false) -> enabled + T1 rolls 1 per teaching bucket
+    const freshScene = new AshtideScene();
+    freshScene.create();
+    const fresh = freshScene as unknown as SceneTestAccess;
+    expect(fresh.sim.enableOnboardingT1Draft).toBe(true);
+
+    const choices = rollUpgradeChoices(fresh.sim, 3);
+    expect(choices.length).toBe(3);
+    const bucketHits = choices.map((c) =>
+      ONBOARDING_T1_TEACHING_BUCKETS.findIndex((b) => b.includes(c.id)),
+    );
+    expect([...bucketHits].sort((a, b) => a - b)).toEqual([0, 1, 2]);
+    for (const c of choices) {
+      expect(trapSet.has(c.id)).toBe(false);
+    }
+
+    // Picking a card in Run 1 persists pickedCard=true -> subsequent startNewRun disables T1 teaching draft
+    fresh.consumeSimEvents([
+      { type: 'upgrade_picked', tick: 120, tide: 1, cardId: choices[0]!.id, cardName: choices[0]!.name, choiceIndex: 0 },
+    ]);
+    expect(freshScene.getMetaStore().getState().onboarding.pickedCard).toBe(true);
+    fresh.startNewRun(20261209);
+    expect(fresh.sim.enableOnboardingT1Draft).toBeUndefined();
+    expect('enableOnboardingT1Draft' in fresh.sim).toBe(false);
+    fresh.events.emit('shutdown');
+
+    // 2. Existing save with pickedCard: true (even when completed: false) -> disabled
+    saveMetaSave(
+      win.localStorage,
+      migrateAndSanitizeMetaSave({
+        onboarding: { completed: false, aimed: true, shiftedThrottle: false, pickedCard: true },
+      }),
+    );
+    const pickedScene = new AshtideScene();
+    pickedScene.create();
+    const picked = pickedScene as unknown as SceneTestAccess;
+    expect(picked.sim.enableOnboardingT1Draft).toBeUndefined();
+    expect('enableOnboardingT1Draft' in picked.sim).toBe(false);
+    picked.events.emit('shutdown');
+
+    // 3. Existing save with completed: true -> disabled
+    saveMetaSave(
+      win.localStorage,
+      migrateAndSanitizeMetaSave({
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      }),
+    );
+    const completedScene = new AshtideScene();
+    completedScene.create();
+    const completed = completedScene as unknown as SceneTestAccess;
+    expect(completed.sim.enableOnboardingT1Draft).toBeUndefined();
+    expect('enableOnboardingT1Draft' in completed.sim).toBe(false);
+    completed.events.emit('shutdown');
+
+    // 4. Dev / Stress query modes (?cards=all, ?cards=expansion, ?tide=5, ?turret=ridgebreaker, ?stress=100) MUST disable even on a fresh save
+    win.localStorage.removeItem(META_SAVE_KEY);
+    win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+    const prevSearch = win.location.search;
+    try {
+      for (const query of [
+        '?cards=all',
+        '?cards=expansion',
+        '?tide=5',
+        '?turret=ridgebreaker',
+        '?stress=100',
+      ] as const) {
+        win.location.search = query;
+        const devScene = new AshtideScene();
+        devScene.create();
+        const dev = devScene as unknown as SceneTestAccess;
+        expect(dev.sim.enableOnboardingT1Draft, `query ${query} must not enable T1 teaching draft`).toBeUndefined();
+        expect('enableOnboardingT1Draft' in dev.sim).toBe(false);
+        dev.events.emit('shutdown');
+      }
+    } finally {
+      win.location.search = prevSearch;
+    }
+  });
+
+  it('45. [R1-C Deep-Audit Repro] Real natural cooling while holding touch cool pad across 0.55/0.50 thresholds preserves cool-hold confirm toast & mastery, and NaN throttle_change tier never pollutes lastKnownThrottleTier', () => {
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      onboarding: {
+        completed: false,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: false,
+      },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    // 1. Activate touch mode and trigger near_overheat on Tide 2
+    s.bannerTimerMs = 0;
+    s.sim.tide = 2;
+    s.sim.phase = 'combat';
+    s.input.emit('pointerdown', makePointer(1, 200, 480, true, true));
+    s.input.emit('pointerup', makePointer(1, 200, 480, true, false));
+    s.sim.turret.throttleTier = 2;
+    s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.91;
+    s.sim.turret.overheated = false;
+    scene.update(100, 16.67);
+    expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+
+    // 2. Start holding touch cool pad at heatRatio = 0.56 (just above 0.55 early dismiss)
+    // and let real 60Hz cooling drop heat naturally across BOTH 0.55 and 0.50 during the 250ms hold!
+    s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.56;
+    const coolX = TOUCH_COOL_PAD_RECT.x + TOUCH_COOL_PAD_RECT.w * 0.5;
+    const coolY = TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h * 0.5;
+    s.input.emit('pointerdown', makePointer(2, coolX, coolY, true, true));
+    for (let f = 0; f < 7; f += 1) {
+      scene.update(150 + f * 50, 50);
+    }
+    s.input.emit('pointerup', makePointer(2, coolX, coolY, true, false));
+
+    // Heat genuinely cooled below 0.50 during the hold, yet confirm toast & mastery MUST succeed!
+    expect(s.sim.turret.heat / s.sim.turret.spec.maxHeat).toBeLessThan(0.5);
+    expect(s.onboardingFlow.isThermalRescueActive()).toBe(false);
+    expect(s.onboardingConfirmLabel.visible).toBe(true);
+    expect(s.onboardingConfirmLabel.text).toBe('控温生效 · 停火可快冷');
+
+    // Subsequent overheat on Tide 3 must NOT re-trigger rescue (mastery latched)
+    s.sim.tide = 3;
+    s.sim.turret.heat = s.sim.turret.spec.maxHeat;
+    s.sim.turret.overheated = true;
+    s.sim.turret.throttleTier = 2;
+    scene.update(2000, 50);
+    expect(s.onboardingFlow.isThermalRescueActive()).toBe(false);
+
+    // 3. Non-finite ev.tier on throttle_change MUST NOT pollute lastKnownThrottleTier
+    const tierProbe = s as unknown as { lastKnownThrottleTier: number | null };
+    tierProbe.lastKnownThrottleTier = 2;
+    s.consumeSimEvents([
+      { type: 'throttle_change', tick: 200, prevTier: 2, tier: Number.NaN },
+    ]);
+    expect(tierProbe.lastKnownThrottleTier).toBe(2);
+
+    s.events.emit('shutdown');
+  });
+
+  it('46. [R5-B] window.__ashtideTelemetry().onboardingFunnel tracks Run 1 milestones, T1-T3 pacing, danger cue, thermal rescue, first defeat supply, Armory conversion across monotonic session clock, and Run 2 reset', () => {
+    const win = window as unknown as { localStorage: StorageLike };
+    win.localStorage.removeItem(META_SAVE_KEY);
+    win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as SceneTestAccess & {
+      closeArmoryAndLaunch(fromPointerClick?: boolean): void;
+      handleArmoryBonusAction(entry: unknown, slotIndex: number): void;
+      sessionFunnelElapsedMs: number;
+    };
+
+    const readFunnel = () => window.__ashtideTelemetry?.()?.onboardingFunnel;
+
+    // 1. Fresh-save initialization
+    const init = readFunnel();
+    expect(init).toBeDefined();
+    expect(init?.enabled).toBe(true);
+    expect(init?.isFreshProfile).toBe(true);
+    expect(init?.runIndex).toBe(1);
+    expect(init?.currentRunHighestTide).toBe(1);
+    expect(init?.earlyTides[0]).toEqual({
+      tide: 1,
+      enteredMs: 0,
+      clearedMs: null,
+      durationMs: null,
+      hullDamageTaken: 0,
+      overheats: 0,
+    });
+    expect(init?.firstAimMoveMs).toBeNull();
+
+    // 2. First aim move at t = 250ms (5 frames x 50ms), plus second drag >24px for Step 1 aim displacement
+    for (let i = 0; i < 5; i += 1) {
+      scene.update(50 * (i + 1), 50);
+    }
+    s.input.emit('pointermove', makePointer(0, 310, 420, false, false));
+    s.input.emit('pointermove', makePointer(0, 360, 420, false, false));
+    expect(readFunnel()?.firstAimMoveMs).toBe(250);
+
+    // 3. First hit, kill, and upshift at t = 400ms
+    for (let i = 0; i < 3; i += 1) {
+      scene.update(300 + 50 * i, 50);
+    }
+    s.sim.turret.throttleTier = 2;
+    s.consumeSimEvents([
+      {
+        type: 'hit',
+        tick: 20,
+        targetId: 101,
+        x: 270,
+        y: 360,
+        damage: 25,
+        hpDamage: 25,
+        shieldDamage: 0,
+        armorMitigated: 0,
+        hardness: 0,
+        isCrit: false,
+        angle: -Math.PI / 2,
+        piercedCount: 0,
+      },
+      {
+        type: 'kill',
+        tick: 20,
+        targetId: 101,
+        x: 270,
+        y: 360,
+        radius: 14,
+        kind: 'ash-crawler',
+        isBoss: false,
+        overkillDamage: 5,
+        angle: -Math.PI / 2,
+        isCrit: false,
+      },
+      {
+        type: 'throttle_change',
+        tick: 20,
+        prevTier: 1,
+        tier: 2,
+      },
+    ]);
+    const afterT1Combat = readFunnel()!;
+    expect(afterT1Combat.firstHitMs).toBe(400);
+    expect(afterT1Combat.firstKillMs).toBe(400);
+    expect(afterT1Combat.firstThrottleShiftMs).toBe(400);
+    expect(afterT1Combat.firstDownshiftMs).toBeNull();
+
+    // 4. Tide 1 clear + Rule-card draft offer & pick (t = 600 -> 700 -> 1000)
+    for (let i = 0; i < 4; i += 1) {
+      scene.update(450 + 50 * i, 50);
+    }
+    s.consumeSimEvents([{ type: 'tide_clear', tick: 60, tide: 1 }]);
+    expect(readFunnel()?.earlyTides[0]).toEqual({
+      tide: 1,
+      enteredMs: 0,
+      clearedMs: 600,
+      durationMs: 600,
+      hullDamageTaken: 0,
+      overheats: 0,
+    });
+
+    for (let i = 0; i < 2; i += 1) {
+      scene.update(650 + 50 * i, 50);
+    }
+    s.consumeSimEvents([
+      {
+        type: 'upgrade_offered',
+        tick: 65,
+        tide: 1,
+        draftKind: 'rule_card',
+        choices: [
+          { id: 'chain-arc', name: '链式电弧', category: '弹道附加', summary: '测试', kind: 'rule_card' },
+          { id: 'heavy-slug', name: '重铅独头', category: '炮体改造', summary: '测试', kind: 'rule_card' },
+          { id: 'field-aegis', name: '壁垒护盾', category: '生存', summary: '测试', kind: 'rule_card' },
+        ],
+      },
+    ]);
+    expect(readFunnel()?.firstDraftOfferedMs).toBe(700);
+    expect(readFunnel()?.firstDraftCardCount).toBe(3);
+    expect(readFunnel()?.firstDraftPickedMs).toBeNull();
+
+    for (let i = 0; i < 6; i += 1) {
+      scene.update(750 + 50 * i, 50);
+    }
+    s.consumeSimEvents([
+      {
+        type: 'upgrade_picked',
+        tick: 70,
+        tide: 1,
+        draftKind: 'rule_card',
+        cardId: 'chain-arc',
+        cardName: '链式电弧',
+        choiceIndex: 0,
+      },
+      {
+        type: 'tide_start',
+        tick: 71,
+        tide: 2,
+        totalTides: 20,
+        isBossTide: false,
+      },
+    ]);
+    const afterDraft = readFunnel()!;
+    expect(afterDraft.firstDraftPickedMs).toBe(1000);
+    expect(afterDraft.firstDraftDecisionMs).toBe(300);
+    expect(afterDraft.firstDraftPickedCardId).toBe('chain-arc');
+    expect(afterDraft.currentRunHighestTide).toBe(2);
+    expect(afterDraft.earlyTides[1].enteredMs).toBe(1000);
+
+    // 5. Tide 2: wait for onboarding confirm toast (1200ms) & banner to clear naturally (26 x 50ms = 1300ms -> t = 2300ms)
+    s.sim.tide = 2;
+    s.sim.phase = 'combat';
+    s.bannerTimerMs = 0;
+    for (let i = 0; i < 26; i += 1) {
+      scene.update(1050 + 50 * i, 50);
+    }
+    s.sim.tide = 2;
+    s.sim.phase = 'combat';
+    s.bannerTimerMs = 0;
+    s.sim.ashers.push({
+      id: 202,
+      kind: 'cinder-dart',
+      name: '烬箭',
+      archetype: 'sprinter',
+      x: 270,
+      y: 260,
+      vx: 0,
+      vy: 40,
+      radius: 12,
+      hp: 40,
+      maxHp: 40,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      speed: 40,
+      contactDamage: 10,
+      reward: 5,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+    });
+    scene.update(2350, 50);
+    const afterCue = readFunnel()!;
+    expect(afterCue.earlyDangerCuesShownCount).toBe(1);
+    expect(afterCue.earlyDangerCuesUniqueCount).toBe(1);
+    expect(afterCue.earlyDangerCuesMask).toBe(EARLY_DANGER_CUE_BIT_CINDER_DART);
+    expect(afterCue.firstEarlyDangerCueMs).toBe(2350);
+
+    // Trigger urgent overheat lockout rescue (preempts early cue!) and record overheat event
+    s.sim.turret.throttleTier = 2;
+    s.sim.turret.heat = s.sim.turret.spec.maxHeat;
+    s.sim.turret.overheated = true;
+    s.consumeSimEvents([{ type: 'overheat', tick: 90, entered: true }]);
+    scene.update(2400, 50);
+    const afterOverheat = readFunnel()!;
+    expect(afterOverheat.overheatCount).toBe(1);
+    expect(afterOverheat.currentRunOverheatCount).toBe(1);
+    expect(afterOverheat.firstOverheatMs).toBe(2350);
+    expect(afterOverheat.thermalRescueShownCount).toBe(1);
+    expect(afterOverheat.currentRunThermalRescueShownCount).toBe(1);
+    expect(afterOverheat.firstThermalRescueShownMs).toBe(2400);
+
+    // Downshift resolves thermal rescue
+    s.sim.turret.throttleTier = 1;
+    s.consumeSimEvents([{ type: 'throttle_change', tick: 92, prevTier: 2, tier: 1 }]);
+    const afterRescueResolve = readFunnel()!;
+    expect(afterRescueResolve.firstDownshiftMs).toBe(2400);
+    expect(afterRescueResolve.thermalRescueResolvedCount).toBe(1);
+    expect(afterRescueResolve.currentRunThermalRescueResolvedCount).toBe(1);
+    expect(afterRescueResolve.firstThermalRescueResolvedMs).toBe(2400);
+
+    // 6. Spitter hull damage & first defeat with R4-A 20-Ash supply floor
+    s.sim.turret.overheated = false;
+    s.sim.turret.heat = 0;
+    s.sim.ashers.push({
+      id: 203,
+      kind: 'ember-spitter',
+      name: '灰吐者',
+      archetype: 'spitter',
+      x: 240,
+      y: 300,
+      vx: 0,
+      vy: 0,
+      radius: 15,
+      hp: 50,
+      maxHp: 50,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      speed: 20,
+      contactDamage: 12,
+      reward: 8,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+    });
+    s.sim.phase = 'defeat';
+    s.consumeSimEvents([
+      {
+        type: 'turret_hit',
+        tick: 110,
+        targetId: 203,
+        damage: 100,
+        remainingHp: 0,
+        sourceX: 240,
+        sourceY: 300,
+        attackKind: 'spit',
+      },
+      {
+        type: 'run_end',
+        tick: 110,
+        outcome: 'defeat',
+        finalTide: 2,
+        kills: 15,
+        score: 420,
+      },
+    ]);
+    const afterDefeat = readFunnel()!;
+    expect(afterDefeat.currentRunOutcome).toBe('defeat');
+    expect(afterDefeat.firstDefeatTide).toBe(2);
+    expect(afterDefeat.firstDefeatElapsedMs).toBe(2400);
+    expect(afterDefeat.firstDefeatOverheated).toBe(false);
+    expect(afterDefeat.firstDefeatCause).toBe('spitter_chip');
+    expect(afterDefeat.firstDefeatAshEarned).toBe(20);
+    expect(afterDefeat.firstDefeatSupplyGranted).toBe(true);
+
+    // 7. Settlement -> Armory -> Purchase with monotonic session clock advancing even while armoryOpen === true!
+    for (let i = 0; i < 8; i += 1) {
+      scene.update(2450 + 50 * i, 50);
+    }
+    s.openArmoryFromSettlement();
+    expect(readFunnel()?.firstArmoryOpenMs).toBe(2800);
+
+    for (let i = 0; i < 6; i += 1) {
+      scene.update(2850 + 50 * i, 50);
+    }
+    const bonusEntry = scene.getMetaStore().getCatalogSnapshot().bonuses[0]!;
+    s.handleArmoryBonusAction(bonusEntry, 0);
+    const afterPurchase = readFunnel()!;
+    expect(afterPurchase.firstPurchaseMs).toBe(3100);
+    expect(afterPurchase.firstPurchaseItemKind).toBe('bonus');
+    expect(afterPurchase.firstPurchaseItemId).toBe(bonusEntry.id);
+    expect(afterPurchase.firstPurchaseCost).toBe(20);
+    expect(afterPurchase.firstPurchaseAfterDefeatMs).toBe(700);
+
+    // 8. Launch Run 2: per-run fields reset while session first* milestones stay intact
+    s.closeArmoryAndLaunch();
+    const run2 = readFunnel()!;
+    expect(run2.runIndex).toBe(2);
+    expect(run2.currentRunHighestTide).toBe(1);
+    expect(run2.currentRunOutcome).toBeNull();
+    expect(run2.currentRunOverheatCount).toBe(0);
+    expect(run2.currentRunThermalRescueShownCount).toBe(0);
+    expect(run2.currentRunThermalRescueResolvedCount).toBe(0);
+    expect(run2.earlyTides[0]).toEqual({
+      tide: 1,
+      enteredMs: 3100,
+      clearedMs: null,
+      durationMs: null,
+      hullDamageTaken: 0,
+      overheats: 0,
+    });
+    expect(run2.earlyTides[1].enteredMs).toBeNull();
+    // Session milestones remain preserved
+    expect(run2.firstAimMoveMs).toBe(250);
+    expect(run2.firstDraftPickedCardId).toBe('chain-arc');
+    expect(run2.firstDefeatTide).toBe(2);
+    expect(run2.firstDefeatSupplyGranted).toBe(true);
+    expect(run2.firstPurchaseItemId).toBe(bonusEntry.id);
+    expect(run2.firstPurchaseAfterDefeatMs).toBe(700);
+
+    // 9. [R5-B Audit P1-3] Non-zero Tide 1 hull damage (18) + overheat (1) & Tide 2 reset + independent damage
+    s.sim.ashers.length = 0;
+    s.sim.turret.heat = 0;
+    s.sim.turret.overheated = false;
+    scene.update(3150, 50);
+    scene.update(3200, 50);
+    s.consumeSimEvents([
+      {
+        type: 'turret_hit',
+        tick: 15,
+        targetId: 901,
+        damage: 18,
+        remainingHp: 82,
+        sourceX: 270,
+        sourceY: 700,
+        attackKind: 'breach',
+      },
+      { type: 'overheat', tick: 16, entered: true },
+      { type: 'tide_clear', tick: 20, tide: 1 },
+    ]);
+    const run2AfterT1 = readFunnel()!;
+    expect(run2AfterT1.earlyTides[0]).toEqual({
+      tide: 1,
+      enteredMs: 3100,
+      clearedMs: 3200,
+      durationMs: 100,
+      hullDamageTaken: 18,
+      overheats: 1,
+    });
+    expect(run2AfterT1.currentRunOverheatCount).toBe(1);
+    expect(run2AfterT1.overheatCount).toBe(2);
+
+    // Tide 2 start resets per-tide damage & overheat accumulators cleanly before Tide 2 clear
+    s.consumeSimEvents([
+      { type: 'tide_start', tick: 21, tide: 2, totalTides: 20, isBossTide: false },
+    ]);
+    s.sim.turret.heat = 0;
+    s.sim.turret.overheated = false;
+    scene.update(3250, 50);
+    scene.update(3300, 50);
+    s.consumeSimEvents([
+      {
+        type: 'turret_hit',
+        tick: 28,
+        targetId: 902,
+        damage: 7,
+        remainingHp: 75,
+        sourceX: 270,
+        sourceY: 700,
+        attackKind: 'breach',
+      },
+      { type: 'tide_clear', tick: 30, tide: 2 },
+    ]);
+    const run2AfterT2 = readFunnel()!;
+    expect(run2AfterT2.earlyTides[1]).toEqual({
+      tide: 2,
+      enteredMs: 3200,
+      clearedMs: 3300,
+      durationMs: 100,
+      hullDamageTaken: 7,
+      overheats: 0,
+    });
+
+    s.events.emit('shutdown');
+  });
+
+  it('47. [R5-B] Dev/stress queries disable onboardingFunnel cleanly, field_tuning does not pollute firstDraft, and returning saves track with isFreshProfile: false', () => {
+    const win = window as unknown as {
+      localStorage: StorageLike;
+      location: { search: string };
+    };
+    const prevSearch = win.location.search;
+    try {
+      // 1. Dev / Stress modes disable funnel telemetry completely
+      for (const query of ['?tide=2', '?stress=40', '?cards=all', '?turret=ridgebreaker'] as const) {
+        win.localStorage.removeItem(META_SAVE_KEY);
+        win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+        win.location.search = query;
+        const devScene = new AshtideScene();
+        devScene.create();
+        const dev = devScene as unknown as SceneTestAccess;
+        devScene.update(50, 50);
+        dev.input.emit('pointermove', makePointer(0, 300, 400, false, false));
+        dev.consumeSimEvents([
+          { type: 'overheat', tick: 10, entered: true },
+          { type: 'tide_clear', tick: 20, tide: 1 },
+        ]);
+        const snap = window.__ashtideTelemetry?.()?.onboardingFunnel;
+        expect(snap?.enabled, `query ${query} must disable funnel`).toBe(false);
+        expect(snap?.isFreshProfile).toBe(false);
+        expect(snap?.firstAimMoveMs).toBeNull();
+        expect(snap?.overheatCount).toBe(0);
+        expect(snap?.earlyTides[0].enteredMs).toBeNull();
+        dev.events.emit('shutdown');
+      }
+    } finally {
+      win.location.search = prevSearch;
+    }
+
+    // 2. Returning completed save: enabled: true, isFreshProfile: false, records aim even with onboarding completed, ignores field_tuning draft (with or without draftKind)
+    saveMetaSave(
+      win.localStorage,
+      migrateAndSanitizeMetaSave({
+        stats: { runsCompleted: 1, bestTide: 3, totalKills: 30, victories: 0 },
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      }),
+    );
+    const retScene = new AshtideScene();
+    retScene.create();
+    const ret = retScene as unknown as SceneTestAccess;
+    retScene.update(50, 50);
+    retScene.update(100, 50);
+    ret.input.emit('pointermove', makePointer(0, 330, 440, false, false));
+    ret.consumeSimEvents([
+      {
+        type: 'upgrade_offered',
+        tick: 39,
+        tide: 2,
+        draftKind: 'rule_card',
+        choices: [],
+      },
+      {
+        type: 'upgrade_offered',
+        tick: 40,
+        tide: 2,
+        draftKind: 'field_tuning',
+        choices: [
+          { id: 'tune-a', name: '调校甲', category: '炮体改造', summary: '测试', kind: 'field_tuning' },
+        ],
+      },
+      {
+        type: 'upgrade_picked',
+        tick: 41,
+        tide: 2,
+        draftKind: 'field_tuning',
+        cardId: 'tune-a',
+        cardName: '调校甲',
+        choiceIndex: 0,
+      },
+      {
+        type: 'upgrade_offered',
+        tick: 42,
+        tide: 2,
+        choices: [
+          { id: 'tune-b', name: '调校乙', category: '炮体改造', summary: '测试', kind: 'field_tuning' },
+        ],
+      },
+      {
+        type: 'upgrade_picked',
+        tick: 43,
+        tide: 2,
+        cardId: 'tune-b',
+        cardName: '调校乙',
+        choiceIndex: 0,
+      },
+      {
+        type: 'upgrade_picked',
+        tick: 44,
+        tide: 2,
+        cardId: FIELD_TUNINGS[0]!.id,
+        cardName: FIELD_TUNINGS[0]!.name,
+        choiceIndex: 0,
+      },
+    ]);
+    const retSnap = window.__ashtideTelemetry?.()?.onboardingFunnel;
+    expect(retSnap?.enabled).toBe(true);
+    expect(retSnap?.isFreshProfile).toBe(false);
+    expect(retSnap?.firstAimMoveMs).toBe(100);
+    expect(retSnap?.firstDraftOfferedMs).toBeNull();
+    expect(retSnap?.firstDraftCardCount).toBe(0);
+    expect(retSnap?.firstDraftPickedMs).toBeNull();
+    expect(retSnap?.firstDraftPickedCardId).toBeNull();
+
+    // Subsequent real rule_card draft records cleanly after ignored field_tuning & empty choices
+    retScene.update(150, 50);
+    ret.consumeSimEvents([
+      {
+        type: 'upgrade_offered',
+        tick: 50,
+        tide: 2,
+        choices: [
+          { id: 'chain-arc', name: '链式电弧', category: '弹道附加', summary: '测试', kind: 'rule_card' },
+          { id: 'heavy-slug', name: '重铅独头', category: '炮体改造', summary: '测试', kind: 'rule_card' },
+        ],
+      },
+      {
+        type: 'upgrade_picked',
+        tick: 51,
+        tide: 2,
+        cardId: 'chain-arc',
+        cardName: '链式电弧',
+        choiceIndex: 0,
+      },
+    ]);
+    const retAfterRealDraft = window.__ashtideTelemetry?.()?.onboardingFunnel;
+    expect(retAfterRealDraft?.firstDraftOfferedMs).toBe(150);
+    expect(retAfterRealDraft?.firstDraftCardCount).toBe(2);
+    expect(retAfterRealDraft?.firstDraftPickedMs).toBe(150);
+    expect(retAfterRealDraft?.firstDraftPickedCardId).toBe('chain-arc');
+    ret.events.emit('shutdown');
+
+    // 3. Partial-progress save (onboarding incomplete, runsCompleted=0, totalAshEarned=0, but bestTide>0 / bonus upgraded) -> isFreshProfile: false
+    saveMetaSave(
+      win.localStorage,
+      migrateAndSanitizeMetaSave({
+        stats: { runsCompleted: 0, bestTide: 2, totalKills: 0, victories: 0 },
+        bonusLevels: { hull_reinforce: 1, barrel_calibration: 0, cooling_manifold: 0, ash_salvage: 0 },
+        onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+      }),
+    );
+    const partialScene = new AshtideScene();
+    partialScene.create();
+    const partialSnap = window.__ashtideTelemetry?.()?.onboardingFunnel;
+    expect(partialSnap?.enabled).toBe(true);
+    expect(partialSnap?.isFreshProfile).toBe(false);
+    (partialScene as unknown as SceneTestAccess).events.emit('shutdown');
+
+    // 4. Repaired corrupt save -> enabled: true, isFreshProfile: false
+    win.localStorage.setItem(META_SAVE_KEY, '{corrupt json');
+    win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+    const corruptScene = new AshtideScene();
+    corruptScene.create();
+    const corruptSnap = window.__ashtideTelemetry?.()?.onboardingFunnel;
+    expect(corruptScene.getMetaStore().getLoadStatus()).toBe('repaired_corrupt');
+    expect(corruptSnap?.enabled).toBe(true);
+    expect(corruptSnap?.isFreshProfile).toBe(false);
+    (corruptScene as unknown as SceneTestAccess).events.emit('shutdown');
+
+    // 5. Storage read failure (SecurityError on getItem) -> enabled: true, isFreshProfile: false
+    const origStorage = win.localStorage;
+    win.localStorage = {
+      getItem: () => {
+        throw new Error('SecurityError: storage blocked');
+      },
+      setItem: () => {
+        throw new Error('SecurityError: storage blocked');
+      },
+      removeItem: () => {
+        throw new Error('SecurityError: storage blocked');
+      },
+    };
+    try {
+      const errScene = new AshtideScene();
+      errScene.create();
+      const errSnap = window.__ashtideTelemetry?.()?.onboardingFunnel;
+      expect(errSnap?.enabled).toBe(true);
+      expect(errSnap?.isFreshProfile).toBe(false);
+      (errScene as unknown as SceneTestAccess).events.emit('shutdown');
+    } finally {
+      win.localStorage = origStorage;
+    }
+  });
+
+  it('48. [Audit P1-2] openArmory() and closeArmoryResumeRun() reset manualCoolHoldMs so holding cool across Armory modal cannot accumulate false cooldown mastery', () => {
+    const scene = new AshtideScene();
+    scene.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+    });
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+
+    s.bannerTimerMs = 0;
+    s.sim.ashers.length = 0;
+    s.sim.tide = 2;
+    s.sim.phase = 'combat';
+    s.sim.turret.throttleTier = 2;
+    s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.92;
+    s.sim.turret.overheated = false;
+
+    // Activate near_overheat rescue on Tide 2
+    scene.update(100, 16.67);
+    expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+
+    // Hold Space to accumulate 180ms (< 250ms threshold)
+    const spaceKey = s.keysByCode.get(32);
+    expect(spaceKey).toBeDefined();
+    spaceKey!.isDown = true;
+    for (let f = 0; f < 4; f += 1) {
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+      s.sim.turret.overheated = false;
+      scene.update(145 + f * 45, 45);
+    }
+    expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+
+    // Open Armory while Space is still held -> advance paused frame -> close Armory and resume
+    s.openArmory(0);
+    expect(s.armoryOpen).toBe(true);
+    scene.update(400, 50);
+    s.closeArmoryResumeRun(false);
+    expect(s.armoryOpen).toBe(false);
+
+    // Holding Space for only 100ms after closing Armory (180 + 100 = 280ms if leaked!) MUST NOT falsely master cooldown
+    for (let f = 0; f < 2; f += 1) {
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+      s.sim.turret.overheated = false;
+      scene.update(450 + f * 50, 50);
+    }
+    expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+    expect(s.onboardingConfirmLabel.visible).toBe(false);
+
+    // Continuing to hold for another 150ms (reaching a genuine continuous 250ms post-Armory hold) resolves cleanly
+    for (let f = 0; f < 3; f += 1) {
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+      s.sim.turret.overheated = false;
+      scene.update(550 + f * 50, 50);
+    }
+    spaceKey!.isDown = false;
+    expect(s.onboardingFlow.isThermalRescueActive()).toBe(false);
+    expect(s.onboardingConfirmLabel.visible).toBe(true);
+    expect(s.onboardingConfirmLabel.text).toBe('控温生效 · 停火可快冷');
+
+    s.events.emit('shutdown');
+  });
+
+  it('49. [R5-B Audit P1-1/P1-2/P1-3 & P2-2/P2-3] Stale meta store syncs before isFreshProfile latch, Armory turret/card/failure paths, manual cool-hold rescue resolution, spitter->breach cause overwrite, cleanup reset, and throttle guards', () => {
+    const win = window as unknown as { localStorage: StorageLike };
+    const readFunnel = () => window.__ashtideTelemetry?.()?.onboardingFunnel;
+
+    // 1. [P1-1] getMetaStore() reads empty disk -> external veteran save written -> create() MUST sync before latching isFreshProfile!
+    win.localStorage.removeItem(META_SAVE_KEY);
+    win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+    const staleScene = new AshtideScene();
+    staleScene.getMetaStore(); // reads empty storage and caches fresh default state
+    saveMetaSave(
+      win.localStorage,
+      migrateAndSanitizeMetaSave({
+        ash: 40,
+        totalAshEarned: 40,
+        stats: { runsCompleted: 3, bestTide: 5, totalKills: 80, victories: 0 },
+        onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+      }),
+    );
+    staleScene.create();
+    const staleSnap = readFunnel()!;
+    expect(staleSnap.enabled).toBe(true);
+    expect(staleSnap.isFreshProfile).toBe(false);
+    (staleScene as unknown as SceneTestAccess).events.emit('shutdown');
+
+    // 2. [P1-3(4)] Armory failures (insufficient_ash) and selecting already-unlocked turret MUST NOT record firstPurchase
+    win.localStorage.removeItem(META_SAVE_KEY);
+    win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+    const failArmoryScene = new AshtideScene();
+    failArmoryScene.getMetaStore().resetForTesting({
+      ash: 10,
+      unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+      selectedTurretId: 'ashrain',
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    failArmoryScene.create();
+    const failArmory = failArmoryScene as unknown as SceneTestAccess & {
+      handleArmoryTurretAction(index: number, fromPointer?: boolean): void;
+      handleArmoryCardAction(entry: unknown, slotIndex: number): void;
+    };
+    failArmoryScene.update(50, 50);
+    failArmory.openArmory(0);
+    failArmory.handleArmoryTurretAction(0, false); // already selected starter turret
+    failArmory.handleArmoryTurretAction(1, false); // already unlocked ridgebreaker (select only, not purchase)
+    failArmory.handleArmoryTurretAction(2, false); // locked mawbore (insufficient_ash)
+    const lockedCardFail = failArmoryScene
+      .getMetaStore()
+      .getCatalogSnapshot()
+      .cards.find((c) => !c.unlocked && !c.starter)!;
+    failArmory.handleArmoryCardAction(lockedCardFail, 0); // locked gated card (insufficient_ash)
+    expect(readFunnel()?.firstPurchaseMs).toBeNull();
+    expect(readFunnel()?.firstPurchaseItemKind).toBeNull();
+    expect(readFunnel()?.firstPurchaseItemId).toBeNull();
+    expect(readFunnel()?.firstPurchaseCost).toBeNull();
+    failArmory.events.emit('shutdown');
+
+    // 3. [P1-3(4)] Armory turret purchase with sufficient Ash records kind='turret', id, and cost
+    win.localStorage.removeItem(META_SAVE_KEY);
+    win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+    const turretBuyScene = new AshtideScene();
+    turretBuyScene.getMetaStore().resetForTesting({
+      ash: 200,
+      unlockedTurretIds: ['ashrain'],
+      selectedTurretId: 'ashrain',
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    turretBuyScene.create();
+    const turretBuy = turretBuyScene as unknown as SceneTestAccess & {
+      handleArmoryTurretAction(index: number, fromPointer?: boolean): void;
+    };
+    turretBuyScene.update(50, 50);
+    turretBuyScene.update(100, 50);
+    turretBuy.openArmory(0);
+    turretBuyScene.update(150, 50);
+    turretBuy.handleArmoryTurretAction(1, false); // unlocks ridgebreaker (cost 80)
+    const afterTurretBuy = readFunnel()!;
+    expect(afterTurretBuy.firstPurchaseMs).toBe(150);
+    expect(afterTurretBuy.firstPurchaseItemKind).toBe('turret');
+    expect(afterTurretBuy.firstPurchaseItemId).toBe('ridgebreaker');
+    expect(afterTurretBuy.firstPurchaseCost).toBe(80);
+    turretBuy.events.emit('shutdown');
+
+    // 4. [P1-3(4)] Armory card purchase with sufficient Ash records kind='card', id, and cost
+    win.localStorage.removeItem(META_SAVE_KEY);
+    win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+    const cardBuyScene = new AshtideScene();
+    cardBuyScene.getMetaStore().resetForTesting({
+      ash: 200,
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    cardBuyScene.create();
+    const cardBuy = cardBuyScene as unknown as SceneTestAccess & {
+      handleArmoryCardAction(entry: unknown, slotIndex: number): void;
+    };
+    cardBuyScene.update(50, 50);
+    cardBuy.openArmory(0);
+    cardBuyScene.update(100, 50);
+    const unlockableCards = cardBuyScene
+      .getMetaStore()
+      .getCatalogSnapshot()
+      .cards.filter((c) => !c.starter);
+    const targetCard = unlockableCards[0]!;
+    expect(targetCard.unlocked).toBe(false);
+    cardBuy.handleArmoryCardAction(targetCard, 0);
+    const afterCardBuy = readFunnel()!;
+    expect(afterCardBuy.firstPurchaseMs).toBe(100);
+    expect(afterCardBuy.firstPurchaseItemKind).toBe('card');
+    expect(afterCardBuy.firstPurchaseItemId).toBe(targetCard.id);
+    expect(afterCardBuy.firstPurchaseCost).toBe(targetCard.cost);
+    cardBuy.events.emit('shutdown');
+
+    // 5. [P1-3(5)] Manual cool-hold (recordManualCoolHold) resolves thermal rescue into funnel + spitter->breach overwrites defeat cause
+    win.localStorage.removeItem(META_SAVE_KEY);
+    win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+    const coolScene = new AshtideScene();
+    coolScene.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+    });
+    coolScene.create();
+    const cs = coolScene as unknown as SceneTestAccess;
+    cs.bannerTimerMs = 0;
+    cs.sim.ashers.length = 0;
+    cs.sim.tide = 2;
+    cs.sim.phase = 'combat';
+    cs.sim.turret.throttleTier = 2;
+    cs.sim.turret.heat = cs.sim.turret.spec.maxHeat * 0.92;
+    cs.sim.turret.overheated = false;
+    coolScene.update(50, 50);
+    expect(cs.onboardingFlow.isThermalRescueActive()).toBe(true);
+    expect(readFunnel()?.thermalRescueShownCount).toBe(1);
+    expect(readFunnel()?.thermalRescueResolvedCount).toBe(0);
+    expect(readFunnel()?.firstThermalRescueResolvedMs).toBeNull();
+
+    // Hold touch cool pad across 250ms to resolve thermal rescue via recordManualCoolHold
+    const coolX = TOUCH_COOL_PAD_RECT.x + TOUCH_COOL_PAD_RECT.w * 0.5;
+    const coolY = TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h * 0.5;
+    cs.input.emit('pointerdown', makePointer(2, coolX, coolY, true, true));
+    for (let f = 0; f < 5; f += 1) {
+      cs.sim.ashers.length = 0;
+      cs.sim.turret.heat = cs.sim.turret.spec.maxHeat * 0.85;
+      cs.sim.turret.overheated = false;
+      coolScene.update(100 + f * 50, 50);
+    }
+    cs.input.emit('pointerup', makePointer(2, coolX, coolY, true, false));
+    expect(cs.onboardingFlow.isThermalRescueActive()).toBe(false);
+    expect(readFunnel()?.thermalRescueResolvedCount).toBe(1);
+    expect(readFunnel()?.currentRunThermalRescueResolvedCount).toBe(1);
+    expect(readFunnel()?.firstThermalRescueResolvedMs).toBe(300);
+
+    // Spitter chip damage followed by normal breach lethal hit -> firstDefeatCause MUST be 'swarm_breach', NOT 'spitter_chip'
+    cs.sim.turret.heat = 0;
+    cs.sim.turret.overheated = false;
+    cs.sim.ashers.push({
+      id: 501,
+      kind: 'ember-spitter',
+      name: '灰吐者',
+      archetype: 'spitter',
+      x: 240,
+      y: 300,
+      vx: 0,
+      vy: 0,
+      radius: 15,
+      hp: 50,
+      maxHp: 50,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      speed: 20,
+      contactDamage: 12,
+      reward: 8,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+    });
+    cs.sim.phase = 'defeat';
+    cs.consumeSimEvents([
+      {
+        type: 'turret_hit',
+        tick: 120,
+        targetId: 501,
+        damage: 15,
+        remainingHp: 85,
+        sourceX: 240,
+        sourceY: 300,
+        attackKind: 'spit',
+      },
+      {
+        type: 'turret_hit',
+        tick: 121,
+        targetId: 502,
+        damage: 85,
+        remainingHp: 0,
+        sourceX: 270,
+        sourceY: 700,
+        attackKind: 'breach',
+      },
+      {
+        type: 'run_end',
+        tick: 121,
+        outcome: 'defeat',
+        finalTide: 2,
+        kills: 10,
+        score: 250,
+      },
+    ]);
+    const afterOverwriteDefeat = readFunnel()!;
+    expect(afterOverwriteDefeat.firstDefeatOverheated).toBe(false);
+    expect(afterOverwriteDefeat.firstDefeatCause).toBe('swarm_breach');
+    cs.events.emit('shutdown');
+
+    // 6. [P2-2 & P2-3] throttle_change NaN prevTier guard, updateVisualEffects phase guard, and handleSceneCleanup funnel reset
+    win.localStorage.removeItem(META_SAVE_KEY);
+    win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+    const guardScene = new AshtideScene();
+    guardScene.create();
+    const gs = guardScene as unknown as SceneTestAccess & {
+      lastKnownThrottleTier: number | null;
+      sessionFunnelElapsedMs: number;
+      funnelRunStarted: boolean;
+      funnelTideHullDamage: number;
+      funnelTideOverheats: number;
+      funnelLastDamageWasSpitter: boolean;
+      funnelPendingDraftKind: string | null;
+      funnelOfferCardIdsScratch: string[];
+    };
+
+    // Malformed throttle_change with prevTier: NaN while lastKnownThrottleTier === null MUST NOT record firstThrottleShiftMs
+    expect(gs.lastKnownThrottleTier).toBeNull();
+    gs.consumeSimEvents([
+      { type: 'throttle_change', tick: 1, prevTier: Number.NaN, tier: 1 },
+    ]);
+    expect(readFunnel()?.firstThrottleShiftMs).toBeNull();
+
+    // Polling fallback in updateVisualEffects outside combat/intermission (e.g., upgrade phase) MUST NOT record throttle shift
+    gs.sim.phase = 'upgrade';
+    gs.sim.turret.throttleTier = 2;
+    guardScene.update(50, 50);
+    expect(readFunnel()?.firstThrottleShiftMs).toBeNull();
+
+    // Returning to combat phase with a real tier change DOES record throttle shift via polling fallback
+    gs.sim.phase = 'combat';
+    gs.sim.turret.throttleTier = 3;
+    guardScene.update(100, 50);
+    expect(readFunnel()?.firstThrottleShiftMs).toBe(100);
+
+    // Populate funnel scratch/accumulators, then emit shutdown -> handleSceneCleanup clears all 7 funnel fields
+    gs.consumeSimEvents([
+      {
+        type: 'turret_hit',
+        tick: 10,
+        targetId: 601,
+        damage: 14,
+        remainingHp: 86,
+        sourceX: 250,
+        sourceY: 320,
+        attackKind: 'spit',
+      },
+      { type: 'overheat', tick: 11, entered: true },
+      {
+        type: 'upgrade_offered',
+        tick: 12,
+        tide: 1,
+        choices: [
+          { id: 'tune-x', name: '调校', category: '炮体改造', summary: '测试', kind: 'field_tuning' },
+        ],
+      },
+    ]);
+    expect(gs.sessionFunnelElapsedMs).toBeGreaterThan(0);
+    expect(gs.funnelRunStarted).toBe(true);
+    expect(gs.funnelTideHullDamage).toBe(14);
+    expect(gs.funnelTideOverheats).toBe(1);
+    expect(gs.funnelLastDamageWasSpitter).toBe(true);
+    expect(gs.funnelPendingDraftKind).toBe('field_tuning');
+    gs.events.emit('shutdown');
+    expect(gs.sessionFunnelElapsedMs).toBe(0);
+    expect(gs.funnelRunStarted).toBe(false);
+    expect(gs.funnelTideHullDamage).toBe(0);
+    expect(gs.funnelTideOverheats).toBe(0);
+    expect(gs.funnelLastDamageWasSpitter).toBe(false);
+    expect(gs.funnelPendingDraftKind).toBeNull();
+    expect(gs.funnelOfferCardIdsScratch.length).toBe(0);
+  });
+
+  it('50. [Audit P2-1] window blur & document visibilitychange (resetHeldInputs) reset partial manualCoolHoldMs', () => {
+    const win = globalThis.window as unknown as {
+      localStorage: { removeItem(k: string): void };
+    };
+
+    // (a1) window blur -> resetHeldInputs() resets partial manualCoolHoldMs
+    win.localStorage.removeItem(META_SAVE_KEY);
+    win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+    const blurScene = new AshtideScene();
+    blurScene.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+    });
+    blurScene.create();
+    const bs = blurScene as unknown as SceneTestAccess;
+    bs.bannerTimerMs = 0;
+    bs.sim.ashers.length = 0;
+    bs.sim.tide = 2;
+    bs.sim.phase = 'combat';
+    bs.sim.turret.throttleTier = 2;
+    bs.sim.turret.heat = bs.sim.turret.spec.maxHeat * 0.92;
+    bs.sim.turret.overheated = false;
+    blurScene.update(50, 50);
+    expect(bs.onboardingFlow.isThermalRescueActive()).toBe(true);
+
+    // Hold touch cool pad for 180ms (3 x 50ms + 30ms) -> partial hold, rescue stays active
+    const coolX = TOUCH_COOL_PAD_RECT.x + TOUCH_COOL_PAD_RECT.w * 0.5;
+    const coolY = TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h * 0.5;
+    bs.input.emit('pointerdown', makePointer(2, coolX, coolY, true, true));
+    let t = 100;
+    for (const dt of [50, 50, 50, 30]) {
+      bs.sim.ashers.length = 0;
+      bs.sim.turret.heat = bs.sim.turret.spec.maxHeat * 0.85;
+      bs.sim.turret.overheated = false;
+      blurScene.update(t, dt);
+      t += dt;
+    }
+    expect(bs.onboardingFlow.isThermalRescueActive()).toBe(true);
+
+    // Window blur cancels held inputs & MUST immediately reset manualCoolHoldMs;
+    // immediately re-holding cool pad before the next RAF frame for 100ms (2 x 50ms) MUST NOT falsely master cooldown
+    emitWindowEvent('blur');
+    bs.input.emit('pointerdown', makePointer(3, coolX, coolY, true, true));
+    for (const dt of [50, 50]) {
+      bs.sim.ashers.length = 0;
+      bs.sim.turret.heat = bs.sim.turret.spec.maxHeat * 0.85;
+      bs.sim.turret.overheated = false;
+      blurScene.update(t, dt);
+      t += dt;
+    }
+    expect(bs.onboardingFlow.isThermalRescueActive()).toBe(true);
+
+    // Continuing the same hold another 150ms (total 250ms post-blur) DOES resolve & master cleanly
+    for (const dt of [50, 50, 50]) {
+      bs.sim.ashers.length = 0;
+      bs.sim.turret.heat = bs.sim.turret.spec.maxHeat * 0.85;
+      bs.sim.turret.overheated = false;
+      blurScene.update(t, dt);
+      t += dt;
+    }
+    bs.input.emit('pointerup', makePointer(3, coolX, coolY, true, false));
+    expect(bs.onboardingFlow.isThermalRescueActive()).toBe(false);
+    expect(
+      bs.onboardingFlow.getViewState({
+        phase: 'combat',
+        isTouchMode: true,
+        visualTimeMs: t,
+        flashEnabled: true,
+        flashIntensity: 1,
+      }).confirmText,
+    ).toBe('控温生效 · 停火可快冷');
+    bs.events.emit('shutdown');
+
+    // (a2) document visibilitychange (hidden=true) -> resetHeldInputs() also resets partial manualCoolHoldMs
+    const docListeners = new Map<string, Set<() => void>>();
+    const docStub = {
+      hidden: false,
+      addEventListener: (ev: string, fn: () => void) => {
+        let set = docListeners.get(ev);
+        if (!set) {
+          set = new Set();
+          docListeners.set(ev, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener: (ev: string, fn: () => void) => {
+        docListeners.get(ev)?.delete(fn);
+      },
+    };
+    const origDocument = (globalThis as Record<string, unknown>).document;
+    (globalThis as Record<string, unknown>).document = docStub;
+
+    try {
+      win.localStorage.removeItem(META_SAVE_KEY);
+      win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+      const visScene = new AshtideScene();
+      visScene.getMetaStore().resetForTesting({
+        onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+      });
+      visScene.create();
+      const vs = visScene as unknown as SceneTestAccess;
+      vs.bannerTimerMs = 0;
+      vs.sim.ashers.length = 0;
+      vs.sim.tide = 2;
+      vs.sim.phase = 'combat';
+      vs.sim.turret.throttleTier = 2;
+      vs.sim.turret.heat = vs.sim.turret.spec.maxHeat * 0.92;
+      vs.sim.turret.overheated = false;
+      visScene.update(50, 50);
+      expect(vs.onboardingFlow.isThermalRescueActive()).toBe(true);
+
+      vs.input.emit('pointerdown', makePointer(4, coolX, coolY, true, true));
+      let vt = 100;
+      for (const dt of [50, 50, 50, 30]) {
+        vs.sim.ashers.length = 0;
+        vs.sim.turret.heat = vs.sim.turret.spec.maxHeat * 0.85;
+        vs.sim.turret.overheated = false;
+        visScene.update(vt, dt);
+        vt += dt;
+      }
+      expect(vs.onboardingFlow.isThermalRescueActive()).toBe(true);
+
+      docStub.hidden = true;
+      for (const fn of [...(docListeners.get('visibilitychange') ?? [])]) {
+        fn();
+      }
+      docStub.hidden = false;
+      vs.input.emit('pointerdown', makePointer(5, coolX, coolY, true, true));
+      for (const dt of [50, 50]) {
+        vs.sim.ashers.length = 0;
+        vs.sim.turret.heat = vs.sim.turret.spec.maxHeat * 0.85;
+        vs.sim.turret.overheated = false;
+        visScene.update(vt, dt);
+        vt += dt;
+      }
+      expect(vs.onboardingFlow.isThermalRescueActive()).toBe(true);
+      for (const dt of [50, 50, 50]) {
+        vs.sim.ashers.length = 0;
+        vs.sim.turret.heat = vs.sim.turret.spec.maxHeat * 0.85;
+        vs.sim.turret.overheated = false;
+        visScene.update(vt, dt);
+        vt += dt;
+      }
+      vs.input.emit('pointerup', makePointer(5, coolX, coolY, true, false));
+      expect(vs.onboardingFlow.isThermalRescueActive()).toBe(false);
+      vs.events.emit('shutdown');
+    } finally {
+      if (origDocument === undefined) {
+        delete (globalThis as Record<string, unknown>).document;
+      } else {
+        (globalThis as Record<string, unknown>).document = origDocument;
+      }
+    }
+  });
+
+  it('51. [Audit P2-2] malformed throttle_change & non-live phase polling fallback do not flip onboardingFlow shiftedThrottle or flush to MetaStore', () => {
+    const win = globalThis.window as unknown as {
+      localStorage: { removeItem(k: string): void };
+    };
+
+    // (b) Malformed throttle_change & non-live phase polling fallback MUST NOT flip onboardingFlow shiftedThrottle or persist to MetaStore
+    win.localStorage.removeItem(META_SAVE_KEY);
+    win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+    const guardScene = new AshtideScene();
+    guardScene.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: true, shiftedThrottle: false, pickedCard: false },
+    });
+    guardScene.create();
+    const gs = guardScene as unknown as SceneTestAccess & {
+      lastKnownThrottleTier: number | null;
+    };
+    expect(gs.onboardingFlow.getStep()).toBe('throttle_redline');
+    expect(gs.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(false);
+    expect(guardScene.getMetaStore().getState().onboarding.shiftedThrottle).toBe(false);
+    expect(gs.lastKnownThrottleTier).toBeNull();
+
+    // 1. Malformed throttle_change with prevTier: NaN while lastKnownThrottleTier === null
+    gs.consumeSimEvents([
+      { type: 'throttle_change', tick: 1, prevTier: Number.NaN, tier: 1 },
+    ]);
+    expect(gs.onboardingFlow.getStep()).toBe('throttle_redline');
+    expect(gs.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(false);
+    expect(guardScene.getMetaStore().getState().onboarding.shiftedThrottle).toBe(false);
+
+    // 2. Same-tier no-op and non-finite tier throttle_change events
+    gs.consumeSimEvents([
+      { type: 'throttle_change', tick: 2, prevTier: 1, tier: 1 },
+      { type: 'throttle_change', tick: 3, prevTier: 1, tier: Number.NaN },
+    ]);
+    expect(gs.onboardingFlow.getStep()).toBe('throttle_redline');
+    expect(gs.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(false);
+    expect(guardScene.getMetaStore().getState().onboarding.shiftedThrottle).toBe(false);
+
+    // 3. throttle_change event during non-live phase ('upgrade')
+    gs.sim.phase = 'upgrade';
+    gs.consumeSimEvents([
+      { type: 'throttle_change', tick: 4, prevTier: 1, tier: 2 },
+    ]);
+    expect(gs.onboardingFlow.getStep()).toBe('throttle_redline');
+    expect(gs.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(false);
+    expect(guardScene.getMetaStore().getState().onboarding.shiftedThrottle).toBe(false);
+
+    // 4. Polling fallback in updateVisualEffects during sim.phase === 'upgrade'
+    gs.sim.phase = 'upgrade';
+    gs.sim.turret.throttleTier = 3;
+    guardScene.update(50, 50);
+    expect(gs.onboardingFlow.getStep()).toBe('throttle_redline');
+    expect(gs.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(false);
+    expect(guardScene.getMetaStore().getState().onboarding.shiftedThrottle).toBe(false);
+
+    // 5. Real throttle shift in combat phase DOES complete Step 2 cleanly & persists to MetaStore
+    gs.sim.phase = 'combat';
+    gs.sim.turret.throttleTier = 2;
+    gs.consumeSimEvents([
+      { type: 'throttle_change', tick: 5, prevTier: 3, tier: 2 },
+    ]);
+    expect(gs.onboardingFlow.getStep()).toBe('pick_card');
+    expect(gs.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(true);
+    expect(guardScene.getMetaStore().getState().onboarding.shiftedThrottle).toBe(true);
+    gs.events.emit('shutdown');
+
+    // 6. Polling fallback in combat phase also completes Step 2 cleanly
+    win.localStorage.removeItem(META_SAVE_KEY);
+    win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+    const pollScene = new AshtideScene();
+    pollScene.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: true, shiftedThrottle: false, pickedCard: false },
+    });
+    pollScene.create();
+    const ps = pollScene as unknown as SceneTestAccess;
+    ps.sim.phase = 'combat';
+    ps.sim.turret.throttleTier = 1;
+    pollScene.update(50, 50); // seeds lastKnownThrottleTier = 1
+    expect(ps.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(false);
+    expect(pollScene.getMetaStore().getState().onboarding.shiftedThrottle).toBe(false);
+
+    ps.sim.turret.throttleTier = 2;
+    pollScene.update(100, 50); // polling fallback detects 1 -> 2 in combat
+    expect(ps.onboardingFlow.getStep()).toBe('pick_card');
+    expect(ps.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(true);
+    expect(pollScene.getMetaStore().getState().onboarding.shiftedThrottle).toBe(true);
+    ps.events.emit('shutdown');
+  });
+
+  it('52. [Audit 68776967 P1-3 & P1-4] pendingStorageHeal after repaired_corrupt preserves non-fresh funnel/supply guard, and cross-tab supply strip reconciles lastRunSettlement UI', () => {
+    const win = globalThis.window as unknown as {
+      localStorage: StorageLike;
+    };
+    const origStorage = win.localStorage;
+    const readFunnel = () => window.__ashtideTelemetry?.()?.onboardingFunnel;
+
+    try {
+      // Part A [P1-4]: Corrupt save + transient QuotaExceededError during boot heal -> create() syncs & flushes heal ->
+      // isFreshProfile MUST remain false and Run-1 defeat MUST NOT grant firstDefeatSupplyAsh
+      const backingA = new Map<string, string>([
+        [META_SAVE_KEY, '{corrupt-primary'],
+        [META_SAVE_BACKUP_KEY, '{corrupt-backup'],
+      ]);
+      let failWriteA = true;
+      win.localStorage = {
+        getItem: (k) => backingA.get(k) ?? null,
+        setItem: (k, v) => {
+          if (failWriteA) {
+            throw new Error('QuotaExceededError: transient boot quota');
+          }
+          backingA.set(k, v);
+        },
+        removeItem: (k) => {
+          backingA.delete(k);
+        },
+      };
+      const corruptHealScene = new AshtideScene();
+      const preStore = corruptHealScene.getMetaStore();
+      expect(preStore.getLoadStatus()).toBe('repaired_corrupt');
+      expect(preStore.getLastSaveResult().ok).toBe(false);
+
+      // Clear transient write fault before create() calls store.syncFromStorage()
+      failWriteA = false;
+      corruptHealScene.create();
+      const csA = corruptHealScene as unknown as SceneTestAccess;
+      expect(readFunnel()?.enabled).toBe(true);
+      expect(readFunnel()?.isFreshProfile).toBe(false);
+
+      // Defeat on Tide 1 must NOT award firstDefeatSupplyAsh
+      csA.sim.phase = 'defeat';
+      csA.consumeSimEvents([
+        { type: 'run_end', tick: 20, outcome: 'defeat', finalTide: 1, kills: 5, score: 100 },
+      ]);
+      const viewA = corruptHealScene.getRunSettlementViewState()!;
+      expect(viewA).not.toBeNull();
+      expect(viewA.settlement?.firstDefeatSupplyAsh).toBeUndefined();
+      expect(viewA.roll.targetAshEarned).toBe(4);
+      expect(viewA.ashBreakdownText).not.toContain('首次探索补给');
+      expect(readFunnel()?.firstDefeatSupplyGranted).toBe(false);
+      csA.events.emit('shutdown');
+
+      // Part B [P1-3]: Tab A settles Run 1 under QuotaExceededError (optimistic +20 Ash w/ +16 supply),
+      // Tab B settles Run 1 & spends 20 Ash on hull_reinforce Lv.1 -> Tab A syncs -> replay strips 16 supply ->
+      // Tab A's Settlement UI MUST reconcile from (+20 / 首次探索补给 +16) to (+4 / 累计 4 / no supply text)
+      const backingB = new Map<string, string>();
+      let failWriteB = false;
+      win.localStorage = {
+        getItem: (k) => backingB.get(k) ?? null,
+        setItem: (k, v) => {
+          if (failWriteB) {
+            throw new Error('QuotaExceededError: Tab A offline');
+          }
+          backingB.set(k, v);
+        },
+        removeItem: (k) => {
+          backingB.delete(k);
+        },
+      };
+
+      const tabAScene = new AshtideScene();
+      tabAScene.create();
+      const tabA = tabAScene as unknown as SceneTestAccess;
+      failWriteB = true;
+      tabA.sim.phase = 'defeat';
+      tabA.consumeSimEvents([
+        { type: 'run_end', tick: 30, outcome: 'defeat', finalTide: 1, kills: 5, score: 100 },
+      ]);
+      const beforeSyncView = tabAScene.getRunSettlementViewState()!;
+      expect(beforeSyncView).not.toBeNull();
+      expect(beforeSyncView.settlement?.firstDefeatSupplyAsh).toBe(16);
+      expect(beforeSyncView.roll.targetAshEarned).toBe(20);
+      expect(beforeSyncView.ashBreakdownText).toContain('首次探索补给 +16');
+
+      // Tab B completes Run 1 (+20 Ash) and buys hull_reinforce Lv.1 (20 Ash -> 0 Ash left)
+      failWriteB = false;
+      saveMetaSave(
+        win.localStorage,
+        migrateAndSanitizeMetaSave({
+          ash: 0,
+          totalAshEarned: 20,
+          bonusLevels: {
+            hull_reinforce: 1,
+            barrel_calibration: 0,
+            cooling_manifold: 0,
+            ash_salvage: 0,
+          },
+          stats: { runsCompleted: 1, bestTide: 1, totalKills: 5, victories: 0 },
+        }),
+      );
+
+      // Tab A syncs external storage -> replayPendingMutations strips duplicate 16 supply -> live ash = 4
+      tabAScene.getMetaStore().syncFromStorage();
+      expect(tabAScene.getMetaStore().getState().ash).toBe(4);
+
+      const afterSyncView = tabAScene.getRunSettlementViewState()!;
+      expect(afterSyncView).not.toBeNull();
+      expect(afterSyncView.settlement?.firstDefeatSupplyAsh).toBeUndefined();
+      expect(afterSyncView.roll.targetAshEarned).toBe(4);
+      expect(afterSyncView.roll.targetAshBalance).toBe(4);
+      expect(afterSyncView.ashBreakdownText).not.toContain('首次探索补给');
+      // [Audit 9f3b8fc7 P1-3a] onboardingFunnel telemetry MUST reconcile in lockstep with stripped settlement
+      expect(readFunnel()?.firstDefeatSupplyGranted).toBe(false);
+      expect(readFunnel()?.firstDefeatAshEarned).toBe(4);
+      tabA.events.emit('shutdown');
+
+      // Part C [Audit af9da76f P1-2]: Quick Restart (startNewRun) clears lastRunSettlement BEFORE calling syncFromStorage() ->
+      // session-level onboardingFunnel MUST STILL reconcile firstDefeatSupplyGranted & firstDefeatAshEarned!
+      const backingC = new Map<string, string>();
+      let failWriteC = false;
+      win.localStorage = {
+        getItem: (k) => backingC.get(k) ?? null,
+        setItem: (k, v) => {
+          if (failWriteC) {
+            throw new Error('QuotaExceededError: Tab A offline');
+          }
+          backingC.set(k, v);
+        },
+        removeItem: (k) => {
+          backingC.delete(k);
+        },
+      };
+      const quickRestartScene = new AshtideScene();
+      quickRestartScene.create();
+      const qr = quickRestartScene as unknown as SceneTestAccess;
+      failWriteC = true;
+      qr.sim.phase = 'defeat';
+      qr.consumeSimEvents([
+        { type: 'run_end', tick: 30, outcome: 'defeat', finalTide: 1, kills: 5, score: 100 },
+      ]);
+      expect(readFunnel()?.firstDefeatSupplyGranted).toBe(true);
+      expect(readFunnel()?.firstDefeatAshEarned).toBe(20);
+
+      // Tab B completes Run 1 (+20 Ash) and spends 20 Ash online
+      failWriteC = false;
+      saveMetaSave(
+        win.localStorage,
+        migrateAndSanitizeMetaSave({
+          ash: 0,
+          totalAshEarned: 20,
+          bonusLevels: {
+            hull_reinforce: 1,
+            barrel_calibration: 0,
+            cooling_manifold: 0,
+            ash_salvage: 0,
+          },
+          stats: { runsCompleted: 1, bestTide: 1, totalKills: 5, victories: 0 },
+        }),
+      );
+
+      // Player hits Quick Restart (startNewRun clears lastRunSettlement BEFORE syncFromStorage!)
+      qr.startNewRun(4242);
+      expect(quickRestartScene.getMetaStore().getState().ash).toBe(4);
+      expect(readFunnel()?.firstDefeatSupplyGranted).toBe(false);
+      expect(readFunnel()?.firstDefeatAshEarned).toBe(4);
+      qr.events.emit('shutdown');
+    } finally {
+      win.localStorage = origStorage;
+    }
+  });
+
+  it('53. [Audit 68776967 P1-1 & P2-5] thermal-rescue preemption does not double-count earlyDangerCuesShownCount in a single run, and final-tick combat throttle_change records using phaseBeforeTick', () => {
+    const win = globalThis.window as unknown as {
+      localStorage: { removeItem(k: string): void };
+    };
+    const readFunnel = () => window.__ashtideTelemetry?.()?.onboardingFunnel;
+
+    // Part A [P1-1]: Ember-spitter early danger cue on Tide 3 -> preempted within < 1690ms by overheat lockout ->
+    // re-displayed after rescue resolves -> earlyDangerCuesShownCount MUST stay 1 in Run 1 (and reset cleanly in Run 2)
+    win.localStorage.removeItem(META_SAVE_KEY);
+    win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+    const cueScene = new AshtideScene();
+    cueScene.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+    });
+    cueScene.create();
+    const cs = cueScene as unknown as SceneTestAccess & {
+      checkAshlingDebutEmergence(): void;
+      syncOnboardingThermalRescueState(): void;
+      ashlingDebutBanner: {
+        getViewState(): { readonly active: boolean; readonly ashlingId: string };
+      };
+    };
+    cs.bannerTimerMs = 0;
+    cs.sim.tide = 3;
+    cs.sim.phase = 'combat';
+    cs.sim.turret.throttleTier = 1;
+    cs.sim.turret.heat = 0;
+    cs.sim.turret.overheated = false;
+    cs.sim.ashers = [
+      {
+        id: 701,
+        kind: 'ember-spitter',
+        name: '烬喉远吐',
+        archetype: 'spitter',
+        x: 270,
+        y: 260,
+        vx: 0,
+        vy: 0,
+        radius: 15,
+        hp: 60,
+        maxHp: 60,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0,
+        speed: 20,
+        contactDamage: 12,
+        reward: 8,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+      },
+    ];
+    // Complete Step 3 and let confirm toast expire so R3-A cue displays cleanly on Tide 3
+    cs.onboardingFlow.recordCardPicked();
+    cs.onboardingFlow.step(1500, 'combat', false);
+
+    cueScene.update(100, 50);
+    cs.checkAshlingDebutEmergence();
+    const afterFirstCue = readFunnel()!;
+    expect(afterFirstCue.earlyDangerCuesShownCount).toBe(1);
+    expect(afterFirstCue.earlyDangerCuesUniqueCount).toBe(1);
+
+    // Preempt within < 1690ms via overheat lockout at Tier 2 -> requeues ember-spitter
+    cs.sim.turret.throttleTier = 2;
+    cs.sim.turret.heat = cs.sim.turret.spec.maxHeat;
+    cs.sim.turret.overheated = true;
+    cs.syncOnboardingThermalRescueState();
+    expect(cs.onboardingFlow.isThermalRescueActive()).toBe(true);
+
+    // Resolve thermal rescue by downshifting to Tier 0 and expire confirm toast
+    cs.sim.turret.throttleTier = 0;
+    cs.sim.turret.heat = 0;
+    cs.sim.turret.overheated = false;
+    cs.consumeSimEvents([{ type: 'throttle_change', tick: 25, prevTier: 2, tier: 0 }]);
+    cs.onboardingFlow.step(1500, 'combat', false);
+
+    // Re-display queued ember-spitter in the same run -> banner MUST visibly re-display while NOT double-counting earlyDangerCuesShownCount!
+    cs.checkAshlingDebutEmergence();
+    const replayBanner = cs.ashlingDebutBanner.getViewState();
+    expect(replayBanner.active).toBe(true);
+    expect(replayBanner.ashlingId).toBe('ember-spitter');
+    const afterReplayCue = readFunnel()!;
+    expect(afterReplayCue.earlyDangerCuesShownCount).toBe(1);
+    expect(afterReplayCue.earlyDangerCuesUniqueCount).toBe(1);
+
+    // New run resets the per-run deduplication mask so Run 2 DOES count its own display
+    cs.startNewRun(20261210);
+    cs.bannerTimerMs = 0;
+    cs.sim.tide = 3;
+    cs.sim.phase = 'combat';
+    cs.sim.ashers = [
+      {
+        id: 702,
+        kind: 'ember-spitter',
+        name: '烬喉远吐',
+        archetype: 'spitter',
+        x: 270,
+        y: 260,
+        vx: 0,
+        vy: 0,
+        radius: 15,
+        hp: 60,
+        maxHp: 60,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0,
+        speed: 20,
+        contactDamage: 12,
+        reward: 8,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+      },
+    ];
+    cs.checkAshlingDebutEmergence();
+    expect(readFunnel()?.earlyDangerCuesShownCount).toBe(2);
+    cs.events.emit('shutdown');
+
+    // Part B [P2-5]: Combat throttle_change emitted on the exact final tick where sim.phase transitions
+    // from 'combat' -> 'upgrade' MUST still record funnel shift, Step-2 completion, and thermal rescue downshift
+    win.localStorage.removeItem(META_SAVE_KEY);
+    win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+    const tickScene = new AshtideScene();
+    tickScene.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: true, shiftedThrottle: false, pickedCard: false },
+    });
+    tickScene.create();
+    const ts = tickScene as unknown as SceneTestAccess;
+    ts.sim.tide = 1;
+    ts.sim.phase = 'upgrade'; // post-tick phase already transitioned out of combat
+    tickScene.update(50, 50);
+    ts.consumeSimEvents([{ type: 'throttle_change', tick: 40, prevTier: 1, tier: 2 }], false, 'combat');
+    expect(readFunnel()?.firstThrottleShiftMs).toBe(50);
+    expect(ts.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(true);
+    expect(tickScene.getMetaStore().getState().onboarding.shiftedThrottle).toBe(true);
+
+    // Also verify thermal-rescue downshift on a Tide 2 combat -> upgrade final tick resolves cleanly
+    ts.onboardingFlow.recordCardPicked();
+    ts.onboardingFlow.step(1500, 'combat', false);
+    ts.bannerTimerMs = 0;
+    ts.sim.tide = 2;
+    ts.sim.phase = 'combat';
+    ts.sim.turret.throttleTier = 2;
+    ts.sim.turret.heat = ts.sim.turret.spec.maxHeat * 0.92;
+    ts.sim.turret.overheated = false;
+    tickScene.update(100, 50);
+    expect(ts.onboardingFlow.isThermalRescueActive()).toBe(true);
+
+    ts.sim.phase = 'upgrade'; // post-tick transition on the exact downshift tick
+    ts.sim.turret.throttleTier = 0;
+    ts.consumeSimEvents([{ type: 'throttle_change', tick: 80, prevTier: 2, tier: 0 }], false, 'combat');
+    expect(ts.onboardingFlow.isThermalRescueActive()).toBe(false);
+    expect(readFunnel()?.thermalRescueResolvedCount).toBe(1);
+    ts.events.emit('shutdown');
+
+    // Part C [8d677c9c P2-5]: Real AshtideScene.update() -> stepSim() final-tick combat -> defeat transition
+    // proves update() captures phaseBeforeTick='combat' and passes it into consumeSimEvents without synthetic calls
+    win.localStorage.removeItem(META_SAVE_KEY);
+    win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+    const liveTickScene = new AshtideScene();
+    liveTickScene.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: true, shiftedThrottle: false, pickedCard: false },
+    });
+    liveTickScene.create();
+    const lts = liveTickScene as unknown as SceneTestAccess & {
+      queueThrottleDelta(delta: number): void;
+      sim: SceneTestAccess['sim'] & {
+        hp: number;
+        world: { defenseLineY: number };
+        tideState: { pendingSpawns: unknown[] };
+      };
+    };
+    lts.sim.tide = 1;
+    lts.sim.phase = 'combat';
+    lts.sim.hp = 1;
+    lts.sim.turret.throttleTier = 1;
+    lts.sim.tideState.pendingSpawns = [];
+    // Place a lethal breacher right on defenseLineY so the very next sim tick transitions combat -> defeat
+    lts.sim.ashers = [
+      {
+        id: 799,
+        kind: 'ash-crawler',
+        name: '灰爬者',
+        archetype: 'crawler',
+        x: 120,
+        y: lts.sim.world.defenseLineY,
+        vx: 0,
+        vy: 120,
+        radius: 14,
+        hp: 500,
+        maxHp: 500,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0,
+        speed: 120,
+        contactDamage: 25,
+        reward: 4,
+        isBoss: false,
+        formIndex: 0,
+        hitFlashMs: 0,
+      },
+    ];
+    // Queue +1 throttle delta right before the lethal combat tick -> stepSim emits throttle_change AND transitions to defeat in the same tick
+    lts.queueThrottleDelta(1);
+    liveTickScene.update(20, 20);
+    expect(lts.sim.phase).toBe('defeat');
+    expect(lts.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(true);
+    expect(liveTickScene.getMetaStore().getState().onboarding.shiftedThrottle).toBe(true);
+    expect(readFunnel()?.firstThrottleShiftMs).not.toBeNull();
+    lts.events.emit('shutdown');
+  });
+
+  it('54. [Audit 4dc33ccc P2-1 & P2-2] throttle_change enforces strict [0..3] integer tiers, ignores invalid prevTier without poisoning state/flash, and pointer release/cancel/GAME_OUT resets partial manualCoolHoldMs', () => {
+    const win = globalThis.window as unknown as {
+      localStorage: { removeItem(k: string): void };
+    };
+    const readFunnel = () => window.__ashtideTelemetry?.()?.onboardingFunnel;
+
+    // --- Part A [P2-1]: Strict [0..3] integer tier guard, explicit invalid prevTier guard, & throttleSwitchFlashMs gate ---
+    win.localStorage.removeItem(META_SAVE_KEY);
+    win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+    const guardScene = new AshtideScene();
+    guardScene.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: true, shiftedThrottle: false, pickedCard: false },
+    });
+    guardScene.create();
+    const gs = guardScene as unknown as SceneTestAccess & {
+      lastKnownThrottleTier: number | null;
+      throttleSwitchFlashMs: number;
+    };
+    gs.sim.phase = 'combat';
+    gs.lastKnownThrottleTier = null;
+    gs.throttleSwitchFlashMs = 180;
+
+    // 1. Out-of-range / non-integer tier values MUST NOT poison lastKnownThrottleTier, advance Step 2, record funnel, or reset flash
+    gs.consumeSimEvents([
+      { type: 'throttle_change', tick: 1, prevTier: 1, tier: 4 },
+      { type: 'throttle_change', tick: 2, prevTier: 1, tier: -1 },
+      { type: 'throttle_change', tick: 3, prevTier: 1, tier: 1.5 },
+    ]);
+    expect(gs.lastKnownThrottleTier).toBeNull();
+    expect(gs.throttleSwitchFlashMs).toBe(180);
+    expect(gs.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(false);
+    expect(readFunnel()?.firstThrottleShiftMs).toBeNull();
+
+    // 2. Double malformed prevTier: NaN sequence AND out-of-range prevTier MUST NOT poison lastKnownThrottleTier or fake a shift
+    gs.consumeSimEvents([
+      { type: 'throttle_change', tick: 4, prevTier: Number.NaN, tier: 1 },
+      { type: 'throttle_change', tick: 5, prevTier: Number.NaN, tier: 2 },
+      { type: 'throttle_change', tick: 6, prevTier: 4, tier: 2 },
+      { type: 'throttle_change', tick: 7, prevTier: -1, tier: 0 },
+      { type: 'throttle_change', tick: 8, prevTier: 1.5, tier: 2 },
+    ]);
+    expect(gs.lastKnownThrottleTier).toBeNull();
+    expect(gs.throttleSwitchFlashMs).toBe(180);
+    expect(gs.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(false);
+    expect(readFunnel()?.firstThrottleShiftMs).toBeNull();
+
+    // 3. Omitted prevTier (undefined) seeds lastKnownThrottleTier cleanly without resetting flash or advancing Step 2
+    gs.consumeSimEvents([{ type: 'throttle_change', tick: 9, tier: 1 }]);
+    expect(gs.lastKnownThrottleTier).toBe(1);
+    expect(gs.throttleSwitchFlashMs).toBe(180);
+    expect(gs.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(false);
+
+    // 4. Same-tier no-op and non-live phase ('upgrade') MUST NOT reset throttleSwitchFlashMs or advance Step 2
+    gs.consumeSimEvents([{ type: 'throttle_change', tick: 10, prevTier: 1, tier: 1 }]);
+    expect(gs.throttleSwitchFlashMs).toBe(180);
+    gs.sim.phase = 'upgrade';
+    gs.consumeSimEvents([{ type: 'throttle_change', tick: 11, prevTier: 1, tier: 2 }]);
+    expect(gs.lastKnownThrottleTier).toBe(2);
+    expect(gs.throttleSwitchFlashMs).toBe(180);
+    expect(gs.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(false);
+
+    // 5. Real live shift in combat DOES update lastKnownThrottleTier, reset flash to 0, advance Step 2 & record funnel
+    gs.sim.phase = 'combat';
+    gs.sim.turret.throttleTier = 2;
+    guardScene.update(50, 50);
+    expect(gs.lastKnownThrottleTier).toBe(2);
+    expect(gs.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(false);
+    gs.throttleSwitchFlashMs = 180;
+    gs.consumeSimEvents([{ type: 'throttle_change', tick: 12, prevTier: 2, tier: 1 }]);
+    expect(gs.lastKnownThrottleTier).toBe(1);
+    expect(gs.throttleSwitchFlashMs).toBe(0);
+    expect(gs.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(true);
+    expect(readFunnel()?.firstThrottleShiftMs).toBe(50);
+    gs.events.emit('shutdown');
+
+    // --- Part B [P2-2]: Pointer release / cancel / window.touchcancel / window.pointercancel / GAME_OUT reset partial manualCoolHoldMs ---
+    const coolX = TOUCH_COOL_PAD_RECT.x + TOUCH_COOL_PAD_RECT.w * 0.5;
+    const coolY = TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h * 0.5;
+    const makeRightMouse = (id: number, isDown: boolean): PointerStub => ({
+      id,
+      x: 270,
+      y: 420,
+      button: 2,
+      wasTouch: false,
+      wasCanceled: false,
+      pointerType: 'mouse',
+      isDown,
+      leftButtonDown: () => false,
+      rightButtonDown: () => isDown,
+    });
+
+    const cases: ReadonlyArray<{
+      readonly label: string;
+      readonly isTouch: boolean;
+      readonly press: (s: SceneTestAccess) => void;
+      readonly releaseThenRepress: (s: SceneTestAccess) => void;
+      readonly finalRelease: (s: SceneTestAccess) => void;
+    }> = [
+      {
+        label: 'touch pointerup',
+        isTouch: true,
+        press: (s) => s.input.emit('pointerdown', makePointer(11, coolX, coolY, true, true)),
+        releaseThenRepress: (s) => {
+          s.input.emit('pointerup', makePointer(11, coolX, coolY, true, false));
+          s.input.emit('pointerdown', makePointer(12, coolX, coolY, true, true));
+        },
+        finalRelease: (s) => s.input.emit('pointerup', makePointer(12, coolX, coolY, true, false)),
+      },
+      {
+        label: 'touch pointercancel',
+        isTouch: true,
+        press: (s) => s.input.emit('pointerdown', makePointer(21, coolX, coolY, true, true)),
+        releaseThenRepress: (s) => {
+          s.input.emit('pointercancel', makePointer(21, coolX, coolY, true, false, undefined, true));
+          s.input.emit('pointerdown', makePointer(22, coolX, coolY, true, true));
+        },
+        finalRelease: (s) => s.input.emit('pointerup', makePointer(22, coolX, coolY, true, false)),
+      },
+      {
+        label: 'window touchcancel (matched identifier)',
+        isTouch: true,
+        press: (s) => s.input.emit('pointerdown', makePointer(31, coolX, coolY, true, true, 31, false, 77)),
+        releaseThenRepress: (s) => {
+          emitWindowEvent('touchcancel', { changedTouches: [{ identifier: 77 }] });
+          s.input.emit('pointerdown', makePointer(32, coolX, coolY, true, true, 32, false, 78));
+        },
+        finalRelease: (s) => s.input.emit('pointerup', makePointer(32, coolX, coolY, true, false, 32, false, 78)),
+      },
+      {
+        label: 'window pointercancel (matched pointerId)',
+        isTouch: true,
+        press: (s) => s.input.emit('pointerdown', makePointer(41, coolX, coolY, true, true, 88)),
+        releaseThenRepress: (s) => {
+          emitWindowEvent('pointercancel', { pointerId: 88 });
+          s.input.emit('pointerdown', makePointer(42, coolX, coolY, true, true, 89));
+        },
+        finalRelease: (s) => s.input.emit('pointerup', makePointer(42, coolX, coolY, true, false, 89)),
+      },
+      {
+        label: 'desktop RMB GAME_OUT',
+        isTouch: false,
+        press: (s) => s.input.emit('pointerdown', makeRightMouse(51, true)),
+        releaseThenRepress: (s) => {
+          s.input.emit('gameout', 2000, { type: 'mouseout' });
+          s.input.emit('pointerdown', makeRightMouse(52, true));
+        },
+        finalRelease: (s) => s.input.emit('pointerup', makeRightMouse(52, false)),
+      },
+    ];
+
+    for (const c of cases) {
+      win.localStorage.removeItem(META_SAVE_KEY);
+      win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+      });
+      scene.create();
+      const s = scene as unknown as SceneTestAccess;
+      s.bannerTimerMs = 0;
+      s.sim.ashers.length = 0;
+      s.sim.tide = 2;
+      s.sim.phase = 'combat';
+      s.sim.turret.throttleTier = 2;
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.92;
+      s.sim.turret.overheated = false;
+      scene.update(50, 50);
+      expect(s.onboardingFlow.isThermalRescueActive(), `${c.label}: rescue active`).toBe(true);
+
+      // Hold for 180ms (< 220ms threshold)
+      c.press(s);
+      let t = 100;
+      for (const dt of [50, 50, 50, 30]) {
+        s.sim.ashers.length = 0;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+        s.sim.turret.overheated = false;
+        scene.update(t, dt);
+        t += dt;
+      }
+      expect(s.onboardingFlow.isThermalRescueActive(), `${c.label}: still active at 180ms`).toBe(true);
+
+      // Release/cancel and immediately re-press in the same frame -> MUST reset manualCoolHoldMs to 0!
+      c.releaseThenRepress(s);
+      for (const dt of [50, 50]) {
+        s.sim.ashers.length = 0;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+        s.sim.turret.overheated = false;
+        scene.update(t, dt);
+        t += dt;
+      }
+      expect(
+        s.onboardingFlow.isThermalRescueActive(),
+        `${c.label}: 100ms after same-frame release+repress must NOT falsely resolve rescue`,
+      ).toBe(true);
+
+      // Holding another 150ms (250ms total since re-press) DOES resolve cleanly
+      for (const dt of [50, 50, 50]) {
+        s.sim.ashers.length = 0;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+        s.sim.turret.overheated = false;
+        scene.update(t, dt);
+        t += dt;
+      }
+      c.finalRelease(s);
+      expect(s.onboardingFlow.isThermalRescueActive(), `${c.label}: 250ms post-repress resolves`).toBe(false);
+      expect(
+        s.onboardingFlow.getViewState({
+          phase: 'combat',
+          isTouchMode: c.isTouch,
+          visualTimeMs: t,
+          flashEnabled: true,
+          flashIntensity: 1,
+        }).confirmText,
+      ).toBe('控温生效 · 停火可快冷');
+      s.events.emit('shutdown');
+    }
+  });
+
+  it('55. [Audit 8d677c9c P1-2] AshtideScene enables independent enableOnboardingT3Draft on Run 1 AND Run 2 after Tide 2/3 defeat (even when pickedCard/completed is true), and disables after bestTide>=4, victory, repaired_corrupt, veteran stub, or dev/stress modes', () => {
+    const win = window as unknown as {
+      location: { search: string };
+      localStorage: StorageLike;
+    };
+
+    const readT3Flag = (scene: AshtideScene): boolean | undefined =>
+      (scene as unknown as { sim: { enableOnboardingT3Draft?: boolean } }).sim.enableOnboardingT3Draft;
+    const readT1Flag = (scene: AshtideScene): boolean | undefined =>
+      (scene as unknown as { sim: { enableOnboardingT1Draft?: boolean } }).sim.enableOnboardingT1Draft;
+
+    // 1. Fresh Run 1 -> BOTH T1 & T3 onboarding drafts enabled
+    win.localStorage.removeItem(META_SAVE_KEY);
+    win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+    const run1Scene = new AshtideScene();
+    run1Scene.create();
+    const r1 = run1Scene as unknown as SceneTestAccess;
+    expect(readT1Flag(run1Scene)).toBe(true);
+    expect(readT3Flag(run1Scene)).toBe(true);
+
+    // Clear T1 (complete all 3 steps -> completed=true, pickedCard=true), then die on Tide 2 (bestTide=2) ->
+    // Run 2 disables T1 draft while KEEPING enableOnboardingT3Draft=true so player still gets their first R2-B Tide-3 draft!
+    run1Scene.getMetaStore().markOnboardingProgress({ completed: true, aimed: true, shiftedThrottle: true, pickedCard: true });
+    run1Scene.getMetaStore().settleRun({ outcome: 'defeat', finalTide: 2, kills: 20 }, { enableFirstDefeatSupply: true });
+    r1.startNewRun(20261211);
+    expect(readT1Flag(run1Scene)).toBeUndefined();
+    expect(readT3Flag(run1Scene)).toBe(true);
+
+    // Die on Tide 3 (bestTide=3, before reaching Tide-3 upgrade draft) -> Run 3 STILL keeps enableOnboardingT3Draft=true
+    run1Scene.getMetaStore().settleRun({ outcome: 'defeat', finalTide: 3, kills: 35 });
+    r1.startNewRun(20261212);
+    expect(readT1Flag(run1Scene)).toBeUndefined();
+    expect(readT3Flag(run1Scene)).toBe(true);
+
+    // Clear Tide 3 & die on Tide 4 (bestTide=4) -> Run 4 disables enableOnboardingT3Draft cleanly
+    run1Scene.getMetaStore().settleRun({ outcome: 'defeat', finalTide: 4, kills: 60 });
+    r1.startNewRun(20261213);
+    expect(readT1Flag(run1Scene)).toBeUndefined();
+    expect(readT3Flag(run1Scene)).toBeUndefined();
+    r1.events.emit('shutdown');
+
+    const assertT3DraftMatchesDisabledBaseline = (scene: AshtideScene, label: string): void => {
+      const sim = (scene as unknown as { sim: Parameters<typeof rollUpgradeChoices>[0] }).sim;
+      sim.appliedUpgrades = ['ballistics-ricochet-edge'];
+      sim.tide = 3;
+      const ctrl = structuredClone(sim);
+      delete (ctrl as { enableOnboardingT1Draft?: boolean }).enableOnboardingT1Draft;
+      delete (ctrl as { enableOnboardingT3Draft?: boolean }).enableOnboardingT3Draft;
+      expect(rollUpgradeChoices(sim, 3), `${label}: Tide-3 roll must match disabled baseline`).toEqual(
+        rollUpgradeChoices(ctrl, 3),
+      );
+    };
+
+    // 2. Victory save (even with onboarding.completed=false, pickedCard=false, low bestTide) -> BOTH T1 & T3 disabled
+    saveMetaSave(
+      win.localStorage,
+      migrateAndSanitizeMetaSave({
+        onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+        stats: { runsCompleted: 1, victories: 1, bestTide: 3, totalKills: 40 },
+      }),
+    );
+    const vicScene = new AshtideScene();
+    vicScene.create();
+    expect(readT1Flag(vicScene)).toBeUndefined();
+    expect(readT3Flag(vicScene)).toBeUndefined();
+    assertT3DraftMatchesDisabledBaseline(vicScene, 'victory save');
+    (vicScene as unknown as SceneTestAccess).events.emit('shutdown');
+
+    // 3. Veteran test stub (completed: true with default stats runsCompleted: 0, bestTide: 0) -> BOTH T1 & T3 disabled
+    saveMetaSave(
+      win.localStorage,
+      migrateAndSanitizeMetaSave({
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      }),
+    );
+    const vetScene = new AshtideScene();
+    vetScene.create();
+    expect(readT1Flag(vetScene)).toBeUndefined();
+    expect(readT3Flag(vetScene)).toBeUndefined();
+    assertT3DraftMatchesDisabledBaseline(vetScene, 'veteran stub');
+    (vetScene as unknown as SceneTestAccess).events.emit('shutdown');
+
+    // 4. Repaired-corrupt save -> BOTH T1 & T3 disabled (and actual Tide-3 roll matches disabled baseline!)
+    win.localStorage.setItem(META_SAVE_KEY, '{corrupt');
+    win.localStorage.setItem(META_SAVE_BACKUP_KEY, '{corrupt-bak');
+    const corruptScene = new AshtideScene();
+    corruptScene.create();
+    expect(readT1Flag(corruptScene)).toBeUndefined();
+    expect(readT3Flag(corruptScene)).toBeUndefined();
+    assertT3DraftMatchesDisabledBaseline(corruptScene, 'repaired_corrupt save');
+    (corruptScene as unknown as SceneTestAccess).events.emit('shutdown');
+
+    // 5. Migrated/custom save with completed=false, pickedCard=false, bestTide=10 -> T1 enabled, T3 EXPLICITLY false (Tide-3 roll matches disabled baseline)
+    saveMetaSave(
+      win.localStorage,
+      migrateAndSanitizeMetaSave({
+        onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+        stats: { runsCompleted: 2, victories: 0, bestTide: 10, totalKills: 90 },
+      }),
+    );
+    const migratedHighTideScene = new AshtideScene();
+    migratedHighTideScene.create();
+    expect(readT1Flag(migratedHighTideScene)).toBe(true);
+    expect(readT3Flag(migratedHighTideScene)).toBe(false);
+    assertT3DraftMatchesDisabledBaseline(migratedHighTideScene, 'migrated bestTide=10 save');
+    (migratedHighTideScene as unknown as SceneTestAccess).events.emit('shutdown');
+
+    // 6. Dev/stress query modes (?cards=all, ?tide=3, ?turret=ridgebreaker, ?stress=100) -> disabled even on fresh save
+    win.localStorage.removeItem(META_SAVE_KEY);
+    win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+    const prevSearch = win.location.search;
+    try {
+      for (const query of ['?cards=all', '?tide=3', '?turret=ridgebreaker', '?stress=100'] as const) {
+        win.location.search = query;
+        const devScene = new AshtideScene();
+        devScene.create();
+        expect(readT3Flag(devScene), `query ${query} must not enable T3 draft`).toBeUndefined();
+        (devScene as unknown as SceneTestAccess).events.emit('shutdown');
+      }
+    } finally {
+      win.location.search = prevSearch;
+    }
+  });
+
+  it('56. [Audit 9f3b8fc7 P1-1/P1-2/P1-5] polling throttle fallback validates raw [0..3] integer tier & gates flash/SFX on live phases, 4 single-frame cool-hold interruption paths reset manualCoolHoldMs, and Canvas2D renders onboarding cues & touch tether cleanly', () => {
+    const win = globalThis.window as unknown as {
+      localStorage: { removeItem(k: string): void };
+    };
+    const readFunnel = () => window.__ashtideTelemetry?.()?.onboardingFunnel;
+
+    // --- Part A [P1-1]: updateVisualEffects throttle polling fallback guards ---
+    win.localStorage.removeItem(META_SAVE_KEY);
+    win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+    const pollScene = new AshtideScene();
+    pollScene.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: true, shiftedThrottle: false, pickedCard: false },
+    });
+    pollScene.create();
+    const ps = pollScene as unknown as SceneTestAccess & {
+      lastKnownThrottleTier: number | null;
+      throttleSwitchFlashMs: number;
+      soundEngine: { playThrottleChange(next: number, prev: number): void };
+    };
+    const sfxSpy = vi.spyOn(ps.soundEngine, 'playThrottleChange');
+
+    // Seed lastKnownThrottleTier = 1 cleanly
+    ps.sim.phase = 'combat';
+    ps.sim.turret.throttleTier = 1;
+    pollScene.update(50, 50);
+    expect(ps.lastKnownThrottleTier).toBe(1);
+    expect(sfxSpy).not.toHaveBeenCalled();
+
+    // 1. Non-live phases ('upgrade' & 'defeat') MUST NOT reset throttleSwitchFlashMs or play throttle SFX
+    ps.throttleSwitchFlashMs = 180;
+    ps.sim.phase = 'upgrade';
+    ps.sim.turret.throttleTier = 3;
+    pollScene.update(100, 50);
+    expect(ps.throttleSwitchFlashMs).toBe(180);
+    expect(sfxSpy).not.toHaveBeenCalled();
+    expect(ps.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(false);
+
+    ps.sim.phase = 'defeat';
+    ps.sim.turret.throttleTier = 0;
+    pollScene.update(150, 50);
+    expect(ps.throttleSwitchFlashMs).toBe(180);
+    expect(sfxSpy).not.toHaveBeenCalled();
+    expect(ps.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(false);
+
+    // 2. Out-of-range / non-integer raw throttleTier in live combat (4, -1, 1.6, NaN) MUST NOT coerce via toThrottleTier,
+    // poison lastKnownThrottleTier, reset flash, play SFX, advance Step 2, or record funnel shift
+    ps.sim.phase = 'combat';
+    ps.lastKnownThrottleTier = 1;
+    ps.throttleSwitchFlashMs = 180;
+    for (const badTier of [4, -1, 1.6, Number.NaN] as const) {
+      (ps.sim.turret as { throttleTier: number }).throttleTier = badTier;
+      pollScene.update(200, 50);
+      expect(ps.lastKnownThrottleTier, `badTier=${String(badTier)} must not poison lastKnownThrottleTier`).toBe(1);
+      expect(ps.throttleSwitchFlashMs, `badTier=${String(badTier)} must not reset flash`).toBe(180);
+      expect(sfxSpy, `badTier=${String(badTier)} must not play throttle SFX`).not.toHaveBeenCalled();
+      expect(ps.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(false);
+      expect(readFunnel()?.firstThrottleShiftMs).toBeNull();
+    }
+
+    // 3. Valid live combat polling shift (1 -> 2) DOES reset flash, play SFX, advance Step 2 & record funnel
+    ps.sim.turret.throttleTier = 2;
+    pollScene.update(250, 50);
+    expect(ps.lastKnownThrottleTier).toBe(2);
+    expect(ps.throttleSwitchFlashMs).toBe(0);
+    expect(sfxSpy).toHaveBeenCalledWith(2, 1);
+    expect(ps.onboardingFlow.getProgressSnapshot().shiftedThrottle).toBe(true);
+    expect(readFunnel()?.firstThrottleShiftMs).not.toBeNull();
+    ps.events.emit('shutdown');
+
+    // --- Part B [P1-2]: 4 single-frame cool-hold interruption paths reset partial manualCoolHoldMs ---
+    const coolX = TOUCH_COOL_PAD_RECT.x + TOUCH_COOL_PAD_RECT.w * 0.5;
+    const coolY = TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h * 0.5;
+    const makeRightMouse = (id: number, isDown: boolean): PointerStub => ({
+      id,
+      x: 270,
+      y: 420,
+      button: 2,
+      wasTouch: false,
+      wasCanceled: false,
+      pointerType: 'mouse',
+      isDown,
+      leftButtonDown: () => false,
+      rightButtonDown: () => isDown,
+    });
+    type KeyStubAccess = { isDown: boolean; emit(ev: string, ...args: unknown[]): void; listenerCount(ev: string): number };
+
+    const interruptCases: ReadonlyArray<{
+      readonly label: string;
+      readonly isTouch: boolean;
+      readonly press: (s: SceneTestAccess, space: KeyStubAccess) => void;
+      readonly interruptThenResume: (s: SceneTestAccess, space: KeyStubAccess) => void;
+      readonly finalRelease: (s: SceneTestAccess, space: KeyStubAccess) => void;
+    }> = [
+      {
+        label: 'Space up + same-frame re-press',
+        isTouch: false,
+        press: (_s, space) => {
+          space.isDown = true;
+          space.emit('down');
+        },
+        interruptThenResume: (_s, space) => {
+          space.isDown = false;
+          space.emit('up');
+          space.isDown = true;
+          space.emit('down');
+        },
+        finalRelease: (_s, space) => {
+          space.isDown = false;
+          space.emit('up');
+        },
+      },
+      {
+        label: 'Space held + same-frame LMB override press & release',
+        isTouch: false,
+        press: (_s, space) => {
+          space.isDown = true;
+          space.emit('down');
+        },
+        interruptThenResume: (s) => {
+          s.input.emit('pointerdown', makePointer(61, 270, 420, false, true));
+          s.input.emit('pointerup', makePointer(61, 270, 420, false, false));
+          // Simulate LMB shot consumed immediately (clearing leftClickBuffered) so manualPause resumes on the exact same frame
+          (s as unknown as { leftClickBuffered: boolean }).leftClickBuffered = false;
+        },
+        finalRelease: (_s, space) => {
+          space.isDown = false;
+          space.emit('up');
+        },
+      },
+      {
+        label: 'Desktop RMB dropped pointerup via pointermove (!rightButtonDown)',
+        isTouch: false,
+        press: (s) => s.input.emit('pointerdown', makeRightMouse(71, true)),
+        interruptThenResume: (s) => {
+          s.input.emit('pointermove', makeRightMouse(71, false));
+          s.input.emit('pointerdown', makeRightMouse(72, true));
+        },
+        finalRelease: (s) => s.input.emit('pointerup', makeRightMouse(72, false)),
+      },
+      {
+        label: 'Touch Cool Pad dropped pointerup via pointermove (!isDown)',
+        isTouch: true,
+        press: (s) => s.input.emit('pointerdown', makePointer(81, coolX, coolY, true, true)),
+        interruptThenResume: (s) => {
+          s.input.emit('pointermove', makePointer(81, coolX + 2, coolY, true, false));
+          s.input.emit('pointerdown', makePointer(82, coolX, coolY, true, true));
+        },
+        finalRelease: (s) => s.input.emit('pointerup', makePointer(82, coolX, coolY, true, false)),
+      },
+    ];
+
+    for (const c of interruptCases) {
+      win.localStorage.removeItem(META_SAVE_KEY);
+      win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+      });
+      scene.create();
+      const s = scene as unknown as SceneTestAccess;
+      const space = s.keysByCode.get(32) as unknown as KeyStubAccess;
+      expect(space.listenerCount('up'), `${c.label}: spaceKey up listener bound`).toBe(1);
+
+      s.bannerTimerMs = 0;
+      s.sim.ashers.length = 0;
+      s.sim.tide = 2;
+      s.sim.phase = 'combat';
+      s.sim.turret.throttleTier = 2;
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.92;
+      s.sim.turret.overheated = false;
+      scene.update(50, 50);
+      expect(s.onboardingFlow.isThermalRescueActive(), `${c.label}: rescue active`).toBe(true);
+
+      c.press(s, space);
+      let t = 100;
+      for (const dt of [50, 50, 50, 30]) {
+        s.sim.ashers.length = 0;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+        s.sim.turret.overheated = false;
+        scene.update(t, dt);
+        t += dt;
+      }
+      expect(s.onboardingFlow.isThermalRescueActive(), `${c.label}: still active at 180ms`).toBe(true);
+
+      c.interruptThenResume(s, space);
+      for (const dt of [50, 50]) {
+        s.sim.ashers.length = 0;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+        s.sim.turret.overheated = false;
+        scene.update(t, dt);
+        t += dt;
+      }
+      expect(
+        s.onboardingFlow.isThermalRescueActive(),
+        `${c.label}: 100ms post-interrupt must NOT falsely resolve rescue`,
+      ).toBe(true);
+
+      for (const dt of [50, 50, 50]) {
+        s.sim.ashers.length = 0;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+        s.sim.turret.overheated = false;
+        scene.update(t, dt);
+        t += dt;
+      }
+      c.finalRelease(s, space);
+      expect(s.onboardingFlow.isThermalRescueActive(), `${c.label}: 250ms post-resume resolves`).toBe(false);
+      s.events.emit('shutdown');
+      expect(space.listenerCount('up'), `${c.label}: spaceKey up listener cleaned up on shutdown`).toBe(0);
+    }
+
+    // --- Part C [P1-5 + Audit 8d3aefa7 P1-2/P2-6]: Canvas2D (no fillTriangle) still renders onboarding banner, amber badge, chevrons, throttle bracket, touch tether & Step-3 focus rim with valid triangle geometry, optional closePath/moveTo/lineTo guards, and try/finally target cleanup ---
+    win.localStorage.removeItem(META_SAVE_KEY);
+    win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+    const c2dScene = new AshtideScene();
+    c2dScene.create();
+    const cs = c2dScene as unknown as SceneTestAccess & {
+      renderHud(): void;
+      renderOnboardingHud(g: unknown): void;
+      renderOverlays(): void;
+      canvas2dTriTarget: unknown;
+      hudGfx: StubGfxView & {
+        fillTriangle?: unknown;
+        closePath?: unknown;
+        moveTo?: unknown;
+        lineTo?: unknown;
+        fillPath?: unknown;
+        fillPathCalls: number;
+        clear(): void;
+      };
+      overlayGfx: StubGfxView & {
+        fillTriangle?: unknown;
+        fillStyle?: unknown;
+        fillPathCalls: number;
+        clear(): void;
+      };
+      onboardingStepTagLabel: { visible: boolean; text: string };
+      onboardingFlow: SceneTestAccess['onboardingFlow'] & {
+        recordAimMove(x: number, y: number): void;
+        recordHit(): void;
+        recordThrottleChange(): void;
+      };
+    };
+    const expectValidTrianglePath = (
+      path: {
+        points: Array<{ x: number; y: number }>;
+        closed: boolean;
+        color: number;
+        alpha: number;
+      },
+      expectedClosed: boolean,
+      label: string,
+    ): void => {
+      expect(path.points, `${label}: 3 vertices`).toHaveLength(3);
+      expect(path.closed, `${label}: closed=${String(expectedClosed)}`).toBe(expectedClosed);
+      for (const pt of path.points) {
+        expect(Number.isFinite(pt.x), `${label}: finite x`).toBe(true);
+        expect(Number.isFinite(pt.y), `${label}: finite y`).toBe(true);
+        expect(pt.x, `${label}: x in [0, 540]`).toBeGreaterThanOrEqual(0);
+        expect(pt.x, `${label}: x in [0, 540]`).toBeLessThanOrEqual(WORLD_WIDTH);
+        expect(pt.y, `${label}: y in [0, 960]`).toBeGreaterThanOrEqual(0);
+        expect(pt.y, `${label}: y in [0, 960]`).toBeLessThanOrEqual(960);
+      }
+      const [p0, p1, p2] = path.points as [
+        { x: number; y: number },
+        { x: number; y: number },
+        { x: number; y: number },
+      ];
+      const area = Math.abs((p1.x - p0.x) * (p2.y - p0.y) - (p2.x - p0.x) * (p1.y - p0.y)) * 0.5;
+      expect(area, `${label}: non-degenerate triangle area`).toBeGreaterThan(1);
+      expect(path.alpha, `${label}: visible alpha`).toBeGreaterThan(0);
+      expect(path.alpha, `${label}: alpha <= 1`).toBeLessThanOrEqual(1);
+    };
+
+    // Simulate Canvas2D Graphics context lacking fillTriangle (shadow prototype method cleanly)
+    cs.hudGfx.fillTriangle = undefined;
+    cs.overlayGfx.fillTriangle = undefined;
+    cs.bannerTimerMs = 0;
+    cs.sim.phase = 'combat';
+
+    // Step 1 (road_aim): banner plate + amber step badge fillRects AND 2 chevron fillPath triangles
+    cs.hudGfx.clear();
+    cs.hudGfx.fillPathCalls = 0;
+    cs.renderHud();
+    expect(cs.onboardingStepTagLabel.visible).toBe(true);
+    expect(
+      cs.hudGfx.fillRects.some((r) => r.color === 0xf59e0b && r.w === 34 && r.h === 20),
+      'Canvas2D Step 1 MUST paint amber step badge pill behind dark #0b0e14 text',
+    ).toBe(true);
+    expect(
+      cs.hudGfx.filledPaths.length,
+      'Canvas2D Step 1 MUST paint both backing (2) and foreground amber (2) road_aim chevron triangles via fillPath fallback',
+    ).toBeGreaterThanOrEqual(4);
+    for (let i = 0; i < cs.hudGfx.filledPaths.length; i += 1) {
+      const tri = cs.hudGfx.filledPaths[i]!;
+      expectValidTrianglePath(tri, true, `Step 1 chevron #${i}`);
+      for (const pt of tri.points) {
+        expect(pt.y).toBeGreaterThanOrEqual(ONBOARDING_ROAD_GUIDE_Y - 12);
+        expect(pt.y).toBeLessThanOrEqual(ONBOARDING_ROAD_GUIDE_Y + 12);
+      }
+    }
+    const step1BackingChevrons = cs.hudGfx.filledPaths.filter(
+      (tri) =>
+        tri.color === ONBOARDING_TOUCH_COLORS.touchTetherBacking &&
+        tri.points.every(
+          (pt) => pt.y >= ONBOARDING_ROAD_GUIDE_Y - 12 && pt.y <= ONBOARDING_ROAD_GUIDE_Y + 12,
+        ),
+    );
+    const step1AmberChevrons = cs.hudGfx.filledPaths.filter(
+      (tri) =>
+        ((tri.color >>> 16) & 0xff) >= 0xf5 &&
+        tri.points.every(
+          (pt) => pt.y >= ONBOARDING_ROAD_GUIDE_Y - 10 && pt.y <= ONBOARDING_ROAD_GUIDE_Y + 10,
+        ),
+    );
+    expect(step1BackingChevrons.length).toBeGreaterThanOrEqual(2);
+    expect(step1AmberChevrons.length).toBeGreaterThanOrEqual(2);
+    expect(cs.canvas2dTriTarget).toBeNull();
+
+    // Touch aim tether + Step 1 chevrons coexisting on Canvas2D: >= 8 valid triangles (4 tether + 2 backing + 2 amber chevrons)
+    cs.input.emit('pointerdown', makePointer(91, 270, 500, true, true));
+    cs.hudGfx.clear();
+    cs.hudGfx.fillPathCalls = 0;
+    cs.renderHud();
+    expect(
+      cs.hudGfx.filledPaths.length,
+      'Canvas2D Step-1 chevrons (2 backing + 2 amber) + touch aim tether (4) MUST coexist (>= 8 triangles)',
+    ).toBeGreaterThanOrEqual(8);
+    for (let i = 0; i < cs.hudGfx.filledPaths.length; i += 1) {
+      expectValidTrianglePath(cs.hudGfx.filledPaths[i]!, true, `Step 1 + tether tri #${i}`);
+    }
+    const tetherBackingTris = cs.hudGfx.filledPaths.filter(
+      (p) =>
+        p.color === ONBOARDING_TOUCH_COLORS.touchTetherBacking &&
+        p.points.every((pt) => Math.abs(pt.x - 270) <= 10 && Math.abs(pt.y - 500) <= 10),
+    );
+    const tetherFrontTris = cs.hudGfx.filledPaths.filter(
+      (p) =>
+        (p.color & 0xff) >= 0xe8 &&
+        p.points.every((pt) => Math.abs(pt.x - 270) <= 10 && Math.abs(pt.y - 500) <= 10),
+    );
+    const step1CoexistChevrons = cs.hudGfx.filledPaths.filter(
+      (p) =>
+        ((p.color >>> 16) & 0xff) >= 0xf5 &&
+        p.points.every(
+          (pt) => pt.y >= ONBOARDING_ROAD_GUIDE_Y - 10 && pt.y <= ONBOARDING_ROAD_GUIDE_Y + 10,
+        ),
+    );
+    expect(tetherBackingTris.length).toBeGreaterThanOrEqual(2);
+    expect(tetherFrontTris.length).toBeGreaterThanOrEqual(2);
+    expect(step1CoexistChevrons.length).toBeGreaterThanOrEqual(2);
+
+    // Sub-check [8d3aefa7 P1-2]: closePath === undefined must succeed cleanly (closed=false), and missing moveTo/lineTo must no-op without throwing
+    cs.hudGfx.closePath = undefined;
+    cs.hudGfx.clear();
+    expect(() => cs.renderHud()).not.toThrow();
+    expect(cs.hudGfx.filledPaths.length).toBeGreaterThanOrEqual(8);
+    for (let i = 0; i < cs.hudGfx.filledPaths.length; i += 1) {
+      expectValidTrianglePath(cs.hudGfx.filledPaths[i]!, false, `closePath=undefined tri #${i}`);
+    }
+    delete cs.hudGfx.closePath;
+
+    cs.hudGfx.moveTo = undefined;
+    cs.hudGfx.clear();
+    expect(() => cs.renderOnboardingHud(cs.hudGfx)).not.toThrow();
+    expect(cs.hudGfx.filledPaths.length).toBe(0);
+    expect(cs.canvas2dTriTarget).toBeNull();
+    delete cs.hudGfx.moveTo;
+
+    cs.hudGfx.lineTo = undefined;
+    cs.hudGfx.clear();
+    expect(() => cs.renderOnboardingHud(cs.hudGfx)).not.toThrow();
+    expect(cs.hudGfx.filledPaths.length).toBe(0);
+    expect(cs.canvas2dTriTarget).toBeNull();
+    delete cs.hudGfx.lineTo;
+
+    // Sub-check [8d3aefa7 P1-2]: throwing fillPath during drawTouchAimTether MUST clear canvas2dTriTarget via try/finally
+    cs.hudGfx.fillPath = () => {
+      throw new Error('boom-tether-fillPath');
+    };
+    expect(() => cs.renderHud()).toThrow('boom-tether-fillPath');
+    expect(cs.canvas2dTriTarget, 'tether throw MUST clear canvas2dTriTarget').toBeNull();
+    delete cs.hudGfx.fillPath;
+
+    cs.input.emit('pointerup', makePointer(91, 270, 500, true, false));
+
+    // Sub-check [8d3aefa7 P1-2]: throwing fillPath during HUD drawOnboardingCue MUST clear canvas2dTriTarget via try/finally
+    cs.hudGfx.fillPath = () => {
+      throw new Error('boom-hud-cue-fillPath');
+    };
+    expect(() => cs.renderHud()).toThrow('boom-hud-cue-fillPath');
+    expect(cs.canvas2dTriTarget, 'HUD cue throw MUST clear canvas2dTriTarget').toBeNull();
+    delete cs.hudGfx.fillPath;
+
+    // Step 2 (throttle_bar): complete Step 1 (sweep aim + hit) -> amber badge + throttle highlight bracket + downward triangle fillPath
+    cs.onboardingFlow.recordAimMove(180, 420);
+    cs.onboardingFlow.recordAimMove(340, 420);
+    cs.onboardingFlow.recordHit();
+    cs.onboardingFlow.step(1500, 'combat', false);
+    expect(cs.onboardingFlow.getStep()).toBe('throttle_redline');
+    cs.hudGfx.clear();
+    cs.hudGfx.fillPathCalls = 0;
+    cs.renderHud();
+    expect(
+      cs.hudGfx.fillRects.some((r) => r.color === 0xf59e0b && r.w === 34 && r.h === 20),
+      'Canvas2D Step 2 MUST paint amber step badge pill',
+    ).toBe(true);
+    expect(
+      cs.hudGfx.filledPaths.length,
+      'Canvas2D Step 2 MUST paint throttle downward indicator triangle',
+    ).toBeGreaterThanOrEqual(1);
+    const step2Tri = cs.hudGfx.filledPaths[0]!;
+    expectValidTrianglePath(step2Tri, true, 'Step 2 throttle indicator');
+    const expectedTipX = DEFAULT_THROTTLE_HIGHLIGHT_RECT.x + DEFAULT_THROTTLE_HIGHLIGHT_RECT.w * 0.5;
+    const expectedTipY = DEFAULT_THROTTLE_HIGHLIGHT_RECT.y - 2;
+    expect(step2Tri.points.some((pt) => Math.abs(pt.x - expectedTipX) <= 1 && Math.abs(pt.y - expectedTipY) <= 1)).toBe(true);
+    expect((step2Tri.color >>> 16) & 0xff).toBeGreaterThanOrEqual(0xf5);
+
+    // Step 3 (upgrade_cards): overlayGfx MUST paint Step-3 banner + badge + card focus rim without fillTriangle
+    cs.onboardingFlow.recordThrottleChange();
+    cs.onboardingFlow.step(1500, 'combat', false);
+    expect(cs.onboardingFlow.getStep()).toBe('pick_card');
+    cs.sim.phase = 'upgrade';
+    (cs.sim as unknown as { upgradeChoices: unknown[] }).upgradeChoices = rollUpgradeChoices(
+      cs.sim as unknown as Parameters<typeof rollUpgradeChoices>[0],
+      3,
+    );
+    cs.enterUpgradePhase();
+    cs.overlayGfx.clear();
+    cs.renderOverlays();
+    expect(
+      cs.overlayGfx.fillRects.some((r) => r.color === 0xf59e0b && r.w === 34 && r.h === 20),
+      'Canvas2D Step 3 overlay MUST paint amber step badge pill behind 3/3 text',
+    ).toBe(true);
+    expect(
+      cs.overlayGfx.fillRects.some((r) => r.w === 452 && r.h === 2),
+      'Canvas2D Step 3 overlay MUST paint upgrade card focus rim (UPGRADE_CARD_W + 8 = 452)',
+    ).toBe(true);
+    expect(cs.canvas2dTriTarget).toBeNull();
+
+    // Sub-check [8d3aefa7 P1-2]: throwing inside upgrade drawOnboardingCue MUST clear canvas2dTriTarget via try/finally
+    const origOverlayFillStyle = Object.getPrototypeOf(cs.overlayGfx).fillStyle as (
+      color?: number,
+      alpha?: number,
+    ) => unknown;
+    cs.overlayGfx.fillStyle = function (this: unknown, color?: number, alpha?: number): unknown {
+      if (color === ONBOARDING_TOUCH_COLORS.bannerFill) {
+        throw new Error('boom-upgrade-cue');
+      }
+      return origOverlayFillStyle.call(this, color, alpha);
+    };
+    cs.enterUpgradePhase();
+    expect(() => cs.renderOverlays()).toThrow('boom-upgrade-cue');
+    expect(cs.canvas2dTriTarget, 'upgrade cue throw MUST clear canvas2dTriTarget').toBeNull();
+    delete cs.overlayGfx.fillStyle;
+    cs.events.emit('shutdown');
+  });
+
+  it('57. [Audits 8d3aefa7 P1-3, 9f3b8fc7 P1-3b, a6be2992 P1-1/P1-2] UI-captured RMB & recycled-ID cool eviction reset manualCoolHoldMs, cross-tab live Ash hits fastRollMatch, upgrade summary font fit caches & invalidates on textResolution change, and modal touch drags refresh touch activity', () => {
+    const win = globalThis.window as unknown as {
+      localStorage: StorageLike;
+    };
+
+    // --- Part A [8d3aefa7 P1-3]: Desktop RMB + UI-captured LMB dropped RMB pointerup AND recycled pointerId UI tap evicting 'cool' ---
+    const coolX = TOUCH_COOL_PAD_RECT.x + TOUCH_COOL_PAD_RECT.w * 0.5;
+    const coolY = TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h * 0.5;
+
+    // A1: Desktop RMB held + LMB captured as 'ui' (top HUD band y<66) + dropped RMB pointerup -> next pointermove resets manualCoolHoldMs
+    win.localStorage.removeItem(META_SAVE_KEY);
+    win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+    {
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+      });
+      scene.create();
+      const s = scene as unknown as SceneTestAccess;
+
+      s.bannerTimerMs = 0;
+      s.sim.ashers.length = 0;
+      s.sim.tide = 2;
+      s.sim.phase = 'combat';
+      s.sim.turret.throttleTier = 2;
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.92;
+      s.sim.turret.overheated = false;
+      scene.update(50, 50);
+      expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+
+      // Hold RMB on pointerId=1 for 180ms
+      s.input.emit('pointerdown', {
+        id: 1,
+        x: 270,
+        y: 420,
+        button: 2,
+        wasTouch: false,
+        wasCanceled: false,
+        pointerType: 'mouse',
+        isDown: true,
+        leftButtonDown: () => false,
+        rightButtonDown: () => true,
+      } satisfies PointerStub);
+      let t = 100;
+      for (const dt of [50, 50, 50, 30]) {
+        s.sim.ashers.length = 0;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+        s.sim.turret.overheated = false;
+        scene.update(t, dt);
+        t += dt;
+      }
+      expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+      expect(s.pointerDownRight).toBe(true);
+
+      // Capture pointerId=1 as 'ui' (LMB down on top HUD band while RMB still held)
+      s.input.emit('pointerdown', {
+        id: 1,
+        x: 200,
+        y: 30,
+        button: 0,
+        wasTouch: false,
+        wasCanceled: false,
+        pointerType: 'mouse',
+        isDown: true,
+        leftButtonDown: () => true,
+        rightButtonDown: () => true,
+      } satisfies PointerStub);
+      expect(s.touchTracker.isUiPointerCaptured(1)).toBe(true);
+      expect(s.pointerDownRight).toBe(true);
+
+      // Drop RMB pointerup: pointermove arrives with LMB still down (keeps pointerId=1 UI-captured) and rightButtonDown() === false
+      s.input.emit('pointermove', {
+        id: 1,
+        x: 205,
+        y: 32,
+        button: 0,
+        wasTouch: false,
+        wasCanceled: false,
+        pointerType: 'mouse',
+        isDown: true,
+        leftButtonDown: () => true,
+        rightButtonDown: () => false,
+      } satisfies PointerStub);
+      expect(s.pointerDownRight, 'UI-captured pointermove MUST sync desktop pointerDownRight=false').toBe(false);
+
+      // Re-press RMB on the same frame and hold only 100ms: MUST NOT falsely resolve rescue (180+100 would if reset missed!)
+      s.input.emit('pointerdown', {
+        id: 2,
+        x: 270,
+        y: 420,
+        button: 2,
+        wasTouch: false,
+        wasCanceled: false,
+        pointerType: 'mouse',
+        isDown: true,
+        leftButtonDown: () => false,
+        rightButtonDown: () => true,
+      } satisfies PointerStub);
+      for (const dt of [50, 50]) {
+        s.sim.ashers.length = 0;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+        s.sim.turret.overheated = false;
+        scene.update(t, dt);
+        t += dt;
+      }
+      expect(
+        s.onboardingFlow.isThermalRescueActive(),
+        '100ms post-UI-move RMB release MUST NOT accumulate stale 180ms cool hold',
+      ).toBe(true);
+
+      // Additional 150ms (250ms total fresh hold) resolves rescue cleanly
+      for (const dt of [50, 50, 50]) {
+        s.sim.ashers.length = 0;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+        s.sim.turret.overheated = false;
+        scene.update(t, dt);
+        t += dt;
+      }
+      expect(s.onboardingFlow.isThermalRescueActive()).toBe(false);
+      s.events.emit('shutdown');
+    }
+
+    // A2: Recycled pointerId UI-role tap evicting 'cool' resets manualCoolHoldMs
+    win.localStorage.removeItem(META_SAVE_KEY);
+    win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+    {
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+      });
+      scene.create();
+      const s = scene as unknown as SceneTestAccess;
+
+      s.bannerTimerMs = 0;
+      s.sim.ashers.length = 0;
+      s.sim.tide = 2;
+      s.sim.phase = 'combat';
+      s.sim.turret.throttleTier = 2;
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.92;
+      s.sim.turret.overheated = false;
+      scene.update(50, 50);
+      expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+
+      // Hold Cool Pad with pointerId=15 for 180ms
+      s.input.emit('pointerdown', makePointer(15, coolX, coolY, true, true));
+      expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+      let t = 100;
+      for (const dt of [50, 50, 50, 30]) {
+        s.sim.ashers.length = 0;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+        s.sim.turret.overheated = false;
+        scene.update(t, dt);
+        t += dt;
+      }
+      expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+
+      // Dropped pointerup -> same pointerId=15 taps top HUD band ('ui' role) evicting 'cool', then fresh finger #16 holds cool same frame
+      s.input.emit('pointerdown', makePointer(15, 200, 30, true, true));
+      expect(s.touchTracker.isCoolPadHeld()).toBe(false);
+      s.input.emit('pointerdown', makePointer(16, coolX, coolY, true, true));
+      expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+
+      for (const dt of [50, 50]) {
+        s.sim.ashers.length = 0;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+        s.sim.turret.overheated = false;
+        scene.update(t, dt);
+        t += dt;
+      }
+      expect(
+        s.onboardingFlow.isThermalRescueActive(),
+        'Recycled pointerId UI eviction MUST reset partial manualCoolHoldMs before same-frame resume',
+      ).toBe(true);
+
+      for (const dt of [50, 50, 50]) {
+        s.sim.ashers.length = 0;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+        s.sim.turret.overheated = false;
+        scene.update(t, dt);
+        t += dt;
+      }
+      expect(s.onboardingFlow.isThermalRescueActive()).toBe(false);
+      s.events.emit('shutdown');
+    }
+
+    // --- Part B [9f3b8fc7 P1-3b]: Cross-tab live Ash update during active settlement roll hits fastRollMatch ---
+    win.localStorage.removeItem(META_SAVE_KEY);
+    win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+    {
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({ ash: 10 });
+      scene.create();
+      const s = scene as unknown as SceneTestAccess & {
+        lastSettlementViewRef: { roll: { targetAshBalance: number; ashBalance: number } } | null;
+        renderEndOverlay(...args: unknown[]): void;
+      };
+
+      s.sim.phase = 'defeat';
+      s.consumeSimEvents([
+        {
+          type: 'run_end',
+          tick: 900,
+          outcome: 'defeat',
+          finalTide: 3,
+          kills: 20,
+          score: 600,
+        },
+      ]);
+      expect(s.lastRunSettlement).not.toBeNull();
+      s.settlementRollMs = Math.min(200, SETTLEMENT_ROLL_DURATION_MS - 100);
+      s.renderOverlays();
+
+      // Simulate cross-tab storage write changing live wallet Ash far above settlement.newAshBalance
+      const liveSyncedAsh = (s.lastRunSettlement?.newAshBalance ?? 30) + 150;
+      const externalSave = {
+        ...scene.getMetaStore().getState(),
+        ash: liveSyncedAsh,
+      };
+      saveMetaSave(win.localStorage, externalSave);
+      expect(scene.getMetaStore().syncFromStorage()).toBe(true);
+      expect(scene.getMetaStore().getState().ash).toBe(liveSyncedAsh);
+
+      // First render after cross-tab sync picks up new liveAshBalance target
+      s.renderOverlays();
+      const viewAfterSync = s.lastSettlementViewRef;
+      expect(viewAfterSync).not.toBeNull();
+      expect(viewAfterSync?.roll.targetAshBalance).toBe(liveSyncedAsh);
+
+      const clearsAfterSync = s.overlayGfx.clearCalls;
+      const getStateSpy = vi.spyOn(scene.getMetaStore(), 'getState');
+      const renderEndSpy = vi.spyOn(s, 'renderEndOverlay');
+
+      // 10 steady frames on the same integer counter tick MUST hit fastRollMatch with 0 getState(), 0 view rebuild, 0 redraws
+      for (let i = 0; i < 10; i += 1) {
+        s.renderOverlays();
+      }
+      expect(getStateSpy, 'fastRollMatch MUST skip metaStore.getState() during cross-tab live roll').not.toHaveBeenCalled();
+      expect(s.lastSettlementViewRef, 'fastRollMatch MUST preserve lastSettlementViewRef identity').toBe(viewAfterSync);
+      expect(s.overlayGfx.clearCalls, 'fastRollMatch MUST avoid repeated g.clear() redraws').toBe(clearsAfterSync);
+      expect(renderEndSpy, 'fastRollMatch MUST avoid repeated renderEndOverlay calls').not.toHaveBeenCalled();
+
+      // Advancing roll time to next integer counter step MUST invalidate fastRollMatch and redraw cleanly
+      s.settlementRollMs = Math.min(550, SETTLEMENT_ROLL_DURATION_MS - 50);
+      s.renderOverlays();
+      expect(s.overlayGfx.clearCalls).toBe(clearsAfterSync + 1);
+      expect(renderEndSpy).toHaveBeenCalledTimes(1);
+      expect(s.lastSettlementViewRef).not.toBe(viewAfterSync);
+      expect(s.lastSettlementViewRef?.roll.ashBalance).toBeGreaterThan(viewAfterSync!.roll.ashBalance);
+
+      // A second cross-tab live Ash sync MUST still invalidate via metaStoreRevision immediately
+      const secondSyncedAsh = liveSyncedAsh + 200;
+      saveMetaSave(win.localStorage, { ...scene.getMetaStore().getState(), ash: secondSyncedAsh });
+      expect(scene.getMetaStore().syncFromStorage()).toBe(true);
+      s.renderOverlays();
+      expect(s.lastSettlementViewRef?.roll.targetAshBalance).toBe(secondSyncedAsh);
+
+      getStateSpy.mockRestore();
+      renderEndSpy.mockRestore();
+      s.events.emit('shutdown');
+    }
+
+    // --- Part C [a6be2992 P1-1]: Upgrade slot summary font fit cache & syncCameraViewport textResolution invalidation ---
+    win.localStorage.removeItem(META_SAVE_KEY);
+    win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+    {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneTestAccess & {
+        scale: { width: number; height: number };
+        textResolution: number;
+        syncCameraViewport(): void;
+        renderUpgradeOverlay(g: unknown): void;
+        upgradeCardSlots: Array<{
+          badgeText: StubTextView;
+          categoryText: StubTextView;
+          titleText: StubTextView;
+          summaryText: StubTextView & {
+            height?: number;
+            setFontSize(size: number | string): unknown;
+            setLineSpacing(v: number): unknown;
+          };
+        }>;
+      };
+
+      s.sim.phase = 'upgrade';
+      (s.sim as unknown as { upgradeChoices: unknown[] }).upgradeChoices = rollUpgradeChoices(
+        s.sim as unknown as Parameters<typeof rollUpgradeChoices>[0],
+        3,
+      );
+      s.enterUpgradePhase();
+
+      const slot0Summary = s.upgradeCardSlots[0]!.summaryText;
+      // Simulate real Canvas height overflow at >= 14px (res=2) and at >= 13px once textResolution increases to 3
+      let overflowThresholdPx = 14;
+      Object.defineProperty(slot0Summary, 'height', {
+        configurable: true,
+        get: () => (slot0Summary.fontSizePx >= overflowThresholdPx ? 200 : 42),
+      });
+
+      const setFontSizeSpy = vi.spyOn(slot0Summary, 'setFontSize');
+      const setLineSpacingSpy = vi.spyOn(slot0Summary, 'setLineSpacing');
+
+      // Initial render steps down from 14px -> 13px via the overflow guard and caches the fit
+      s.renderOverlays();
+      expect(slot0Summary.fontSizePx).toBe(13);
+      expect(setFontSizeSpy).toHaveBeenCalledWith(13);
+
+      // Repeated redraws (e.g. hover/pulse forcing renderUpgradeOverlay) MUST reuse cached fit with ZERO setFontSize/setLineSpacing thrashing
+      setFontSizeSpy.mockClear();
+      setLineSpacingSpy.mockClear();
+      for (let i = 0; i < 5; i += 1) {
+        s.renderUpgradeOverlay(s.overlayGfx);
+      }
+      expect(
+        setFontSizeSpy,
+        'Repeated renderUpgradeOverlay redraws MUST NOT reset & re-step summaryText.setFontSize()',
+      ).not.toHaveBeenCalled();
+      expect(
+        setLineSpacingSpy,
+        'Repeated renderUpgradeOverlay redraws MUST NOT thrash summaryText.setLineSpacing()',
+      ).not.toHaveBeenCalled();
+      expect(slot0Summary.fontSizePx).toBe(13);
+
+      // Viewport resize changing textResolution (2 -> 3) MUST invalidate upgrade overlay cache & re-measure summary fit
+      const prevRes = s.textResolution;
+      const clearsBeforeResize = s.overlayGfx.clearCalls;
+      overflowThresholdPx = 13; // At new textResolution=3, 13px overflows -> must step down to 12px
+      s.scale.width = 1080;
+      s.scale.height = 1920;
+      s.syncCameraViewport();
+      expect(s.textResolution).not.toBe(prevRes);
+
+      s.renderOverlays();
+      expect(
+        s.overlayGfx.clearCalls,
+        'syncCameraViewport textResolution change MUST invalidate upgrade overlay cache',
+      ).toBe(clearsBeforeResize + 1);
+      expect(slot0Summary.fontSizePx).toBe(12);
+
+      // Steady redraws at new resolution MUST cache 12px cleanly with zero thrash
+      setFontSizeSpy.mockClear();
+      s.renderUpgradeOverlay(s.overlayGfx);
+      expect(setFontSizeSpy).not.toHaveBeenCalled();
+      expect(slot0Summary.fontSizePx).toBe(12);
+
+      setFontSizeSpy.mockRestore();
+      setLineSpacingSpy.mockRestore();
+      s.events.emit('shutdown');
+    }
+
+    // --- Part D [a6be2992 P1-2]: Touch drag/hold inside Upgrade, Armory & Settlement modals refreshes touchTracker activity ---
+    const modalCases: ReadonlyArray<{
+      readonly label: string;
+      readonly baseTimeMs: number;
+      readonly enterModal: (s: SceneTestAccess) => void;
+    }> = [
+      {
+        label: 'Upgrade modal',
+        baseTimeMs: 1000,
+        enterModal: (s) => {
+          s.sim.phase = 'upgrade';
+          (s.sim as unknown as { upgradeChoices: unknown[] }).upgradeChoices = rollUpgradeChoices(
+            s.sim as unknown as Parameters<typeof rollUpgradeChoices>[0],
+            3,
+          );
+          s.enterUpgradePhase();
+        },
+      },
+      {
+        label: 'Armory modal',
+        baseTimeMs: 3000,
+        enterModal: (s) => {
+          s.openArmory(0);
+        },
+      },
+      {
+        label: 'Settlement modal',
+        baseTimeMs: 5000,
+        enterModal: (s) => {
+          s.sim.phase = 'defeat';
+          s.consumeSimEvents([
+            {
+              type: 'run_end',
+              tick: 600,
+              outcome: 'defeat',
+              finalTide: 2,
+              kills: 15,
+              score: 300,
+            },
+          ]);
+        },
+      },
+    ];
+
+    for (const mc of modalCases) {
+      win.localStorage.removeItem(META_SAVE_KEY);
+      win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+      nowClockMs = mc.baseTimeMs;
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneTestAccess;
+
+      // Enter touch mode via combat finger, then transition into modal (beginModalSession clears activeTouchPointerIds)
+      s.input.emit('pointerdown', makePointer(1, 270, 500, true, true));
+      expect(s.touchTracker.isTouchModeActive(), `${mc.label}: touch mode active`).toBe(true);
+      mc.enterModal(s);
+      expect(s.touchTracker.hasActiveTouchPointer(), `${mc.label}: modal session suppressed combat pointer`).toBe(false);
+
+      // Advance past the 500ms quiet window, then drag/hold touch inside the modal -> MUST refresh lastTouchActivityMs
+      nowClockMs = mc.baseTimeMs + TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 50;
+      s.input.emit('pointermove', makePointer(1, 272, 504, true, true));
+
+      // Emulated mouse move 100ms later MUST NOT exit touch mode because the modal touch move refreshed activity
+      nowClockMs += 100;
+      s.input.emit('pointermove', makePointer(99, 270, 300, false, false));
+      expect(
+        s.touchTracker.isTouchModeActive(),
+        `${mc.label}: touch move inside modal MUST keep touch mode active against mouse move 100ms later`,
+      ).toBe(true);
+
+      // Once a full quiet window elapses after the modal touch move, a real mouse move exits cleanly
+      nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS;
+      s.input.emit('pointermove', makePointer(99, 270, 300, false, false));
+      expect(
+        s.touchTracker.isTouchModeActive(),
+        `${mc.label}: quiet mouse move after full quiet window exits touch mode`,
+      ).toBe(false);
+      s.events.emit('shutdown');
+    }
+  });
+
+  it('58. [Audit 0b6aa45f P1-3] non-touch pointercancel & window pointercancel clear held RMB, computeHoldFire lockout & manualCoolHoldMs while touch aim stays active (touch cancel preserves RMB)', () => {
+    const makeRmb = (
+      id: number,
+      pointerType = 'mouse',
+      isDown = true,
+      wasCanceled = false,
+    ): PointerStub => ({
+      id,
+      x: 270,
+      y: 420,
+      button: 2,
+      wasTouch: false,
+      wasCanceled,
+      pointerType,
+      event: { pointerId: id, pointerType },
+      isDown,
+      leftButtonDown: () => false,
+      rightButtonDown: () => isDown,
+    });
+
+    const runCase = (
+      label: string,
+      cancel: (s: SceneTestAccess) => void,
+      expectRmbCleared: boolean,
+    ): void => {
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+      });
+      scene.create();
+      const s = scene as unknown as SceneTestAccess;
+
+      s.bannerTimerMs = 0;
+      s.sim.ashers.length = 0;
+      s.sim.tide = 2;
+      s.sim.phase = 'combat';
+      s.sim.turret.throttleTier = 2;
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.92;
+      s.sim.turret.overheated = false;
+      scene.update(50, 50);
+      expect(s.onboardingFlow.isThermalRescueActive(), `${label}: rescue armed`).toBe(true);
+
+      // Hold desktop RMB (id=61) + active touch aim finger (id=62) + secondary touch finger (id=63)
+      s.input.emit('pointerdown', makeRmb(61, 'mouse', true));
+      s.input.emit('pointerdown', makePointer(62, 270, 500, true, true, 62));
+      s.input.emit('pointerdown', makePointer(63, 220, 520, true, true, 63));
+      expect(s.pointerDownRight, `${label}: RMB held`).toBe(true);
+      expect(s.touchTracker.isAimPointerActive(), `${label}: touch aim held`).toBe(true);
+      expect(s.computeHoldFire(), `${label}: RMB suppresses fire`).toBe(false);
+
+      // Accumulate 180ms (< 250ms cool-hold threshold) while RMB is held
+      let t = 100;
+      for (const dt of [50, 50, 50, 30]) {
+        s.sim.ashers.length = 0;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+        s.sim.turret.overheated = false;
+        scene.update(t, dt);
+        t += dt;
+      }
+      expect(s.onboardingFlow.isThermalRescueActive(), `${label}: still active at 180ms`).toBe(true);
+
+      // Trigger cancel while touch aim finger (id=62) remains active
+      cancel(s);
+      expect(s.touchTracker.isAimPointerActive(), `${label}: aim stays active`).toBe(true);
+      expect(s.pointerDownRight, `${label}: pointerDownRight`).toBe(!expectRmbCleared);
+      expect(s.computeHoldFire(), `${label}: computeHoldFire unlocked iff RMB cleared`).toBe(
+        expectRmbCleared,
+      );
+
+      if (expectRmbCleared) {
+        // Engage Touch Cool Pad on the SAME frame (while touch aim finger 62 stays held):
+        // holding 100ms MUST NOT resolve rescue (proves stale 180ms RMB hold was truly wiped!),
+        // and holding +150ms more (250ms fresh cool hold) MUST genuinely resolve rescue (non-tautological!)
+        const coolX = TOUCH_COOL_PAD_RECT.x + TOUCH_COOL_PAD_RECT.w * 0.5;
+        const coolY = TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h * 0.5;
+        s.input.emit('pointerdown', makePointer(65, coolX, coolY, true, true, 65));
+        expect(s.touchTracker.isCoolPadHeld(), `${label}: Touch Cool Pad engaged`).toBe(true);
+        for (const dt of [50, 50]) {
+          s.sim.ashers.length = 0;
+          s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+          s.sim.turret.overheated = false;
+          scene.update(t, dt);
+          t += dt;
+        }
+        expect(
+          s.onboardingFlow.isThermalRescueActive(),
+          `${label}: 100ms fresh cool hold after cancel MUST NOT falsely resolve rescue`,
+        ).toBe(true);
+        for (const dt of [50, 50, 50]) {
+          s.sim.ashers.length = 0;
+          s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+          s.sim.turret.overheated = false;
+          scene.update(t, dt);
+          t += dt;
+        }
+        expect(
+          s.onboardingFlow.isThermalRescueActive(),
+          `${label}: +150ms (250ms fresh cool hold) MUST resolve rescue`,
+        ).toBe(false);
+      } else {
+        // Touch cancel preserved independent desktop RMB -> holding 100ms more (280ms total) resolves cleanly
+        for (const dt of [50, 50]) {
+          s.sim.ashers.length = 0;
+          s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+          s.sim.turret.overheated = false;
+          scene.update(t, dt);
+          t += dt;
+        }
+        expect(
+          s.onboardingFlow.isThermalRescueActive(),
+          `${label}: preserved RMB resolves after 280ms total`,
+        ).toBe(false);
+      }
+      s.events.emit('shutdown');
+    };
+
+    // Touch cancels (Phaser & window, including empty pointerType on touch-owned pointerId) MUST preserve independently held desktop RMB
+    runCase(
+      'phaser touch pointercancel',
+      (s) => s.input.emit('pointercancel', makePointer(63, 220, 520, true, false, 63, true)),
+      false,
+    );
+    runCase(
+      'window touch pointercancel',
+      () => emitWindowEvent('pointercancel', { pointerType: 'touch', pointerId: 63 }),
+      false,
+    );
+    runCase(
+      'window empty-pointerType touch-owned pointercancel',
+      () => emitWindowEvent('pointercancel', { pointerType: '', pointerId: 63 }),
+      false,
+    );
+
+    // Non-touch cancels (Phaser & window mouse/pen/empty, plus wasCanceled pointerup/pointerupoutside with rightButtonDown still true)
+    // MUST clear held RMB & manualCoolHoldMs even while touch aim stays active
+    runCase(
+      'phaser mouse pointercancel',
+      (s) => s.input.emit('pointercancel', makeRmb(61, 'mouse', false, true)),
+      true,
+    );
+    runCase(
+      'phaser mouse wasCanceled pointerup (rightButtonDown=true)',
+      (s) => s.input.emit('pointerup', makeRmb(61, 'mouse', true, true)),
+      true,
+    );
+    runCase(
+      'phaser mouse wasCanceled pointerupoutside (rightButtonDown=true)',
+      (s) => s.input.emit('pointerupoutside', makeRmb(61, 'mouse', true, true)),
+      true,
+    );
+    for (const pointerType of ['mouse', 'pen', ''] as const) {
+      runCase(
+        `window ${pointerType || 'empty'} pointercancel`,
+        () => emitWindowEvent('pointercancel', { pointerType, pointerId: 61 }),
+        true,
+      );
+    }
+  });
+
+  it('59. [Audit 7bbae207 P1-2 / P2-1 / P2-2] resets RMB & cool-hold on Upgrade/End entry, clears pointerDownLeft on recycled OOB/Cool-Pad aim eviction, and preserves desktop RMB on !isAimPointerActive touch cancels', () => {
+    const makeRmb = (id: number, isDown = true): PointerStub => ({
+      id,
+      x: 270,
+      y: 420,
+      button: 2,
+      wasTouch: false,
+      wasCanceled: false,
+      pointerType: 'mouse',
+      event: { pointerId: id, pointerType: 'mouse' },
+      isDown,
+      leftButtonDown: () => false,
+      rightButtonDown: () => isDown,
+    });
+
+    // Part A (P1-2): enterUpgradePhase() & freezeEndPhaseVisuals() clear pointerDownRight and manualCoolHoldMs
+    {
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+      });
+      scene.create();
+      const s = scene as unknown as SceneTestAccess;
+
+      s.bannerTimerMs = 0;
+      s.sim.ashers.length = 0;
+      s.sim.tide = 2;
+      s.sim.phase = 'combat';
+      s.sim.turret.throttleTier = 2;
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.92;
+      s.sim.turret.overheated = false;
+      scene.update(50, 50);
+      expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+
+      // Hold desktop RMB for 180ms (< 250ms cool-hold threshold)
+      s.input.emit('pointerdown', makeRmb(1, true));
+      let t = 100;
+      for (const dt of [50, 50, 50, 30]) {
+        s.sim.ashers.length = 0;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+        s.sim.turret.overheated = false;
+        scene.update(t, dt);
+        t += dt;
+      }
+      expect(s.pointerDownRight).toBe(true);
+      expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+
+      // At throttleTier=1 & 25% heat (outside redline), renderHud() emits full-width '停火散热' (#60a5fa) vs '待命散热' (#93c5fd)
+      s.sim.turret.throttleTier = 1;
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.25;
+      s.sim.turret.inRedlineZone = false;
+      s.sim.turret.overheated = false;
+      s.renderHud();
+      expect(s.heatStatusLabel.text).toContain('停火散热');
+      expect(s.heatStatusLabel.style.color).toBe('#60a5fa');
+
+      // Transition into Upgrade draft -> MUST clear pointerDownRight, HUD manual_pause text/color, and manualCoolHoldMs
+      s.sim.phase = 'upgrade';
+      s.enterUpgradePhase();
+      expect(s.pointerDownRight).toBe(false);
+      expect(s.pointerDownLeft).toBe(false);
+      expect(s.leftClickBuffered).toBe(false);
+      s.renderHud();
+      expect(s.heatStatusLabel.text).toContain('待命散热');
+      expect(s.heatStatusLabel.style.color).toBe('#93c5fd');
+      s.sim.turret.throttleTier = 2;
+
+      // Return to combat: holding RMB for only 100ms MUST NOT falsely resolve rescue (proves 180ms hold was cleared),
+      // while +150ms (250ms fresh hold) MUST resolve rescue!
+      s.sim.phase = 'combat';
+      s.input.emit('pointerdown', makeRmb(2, true));
+      for (const dt of [50, 50]) {
+        s.sim.ashers.length = 0;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+        s.sim.turret.overheated = false;
+        scene.update(t, dt);
+        t += dt;
+      }
+      expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+      for (const dt of [50, 50, 50]) {
+        s.sim.ashers.length = 0;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+        s.sim.turret.overheated = false;
+        scene.update(t, dt);
+        t += dt;
+      }
+      expect(s.onboardingFlow.isThermalRescueActive()).toBe(false);
+      s.events.emit('shutdown');
+    }
+
+    // Part A2 (P1-2): freezeEndPhaseVisuals('defeat') clears pointerDownLeft, pointerDownRight, AND manualCoolHoldMs in a fresh scene
+    {
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+      });
+      scene.create();
+      const s = scene as unknown as SceneTestAccess;
+
+      s.bannerTimerMs = 0;
+      s.sim.ashers.length = 0;
+      s.sim.tide = 2;
+      s.sim.phase = 'combat';
+      s.sim.turret.throttleTier = 2;
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.92;
+      s.sim.turret.overheated = false;
+      scene.update(50, 50);
+      expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+
+      s.input.emit('pointerdown', makeRmb(3, true));
+      let t = 100;
+      for (const dt of [50, 50, 50, 30]) {
+        s.sim.ashers.length = 0;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+        s.sim.turret.overheated = false;
+        scene.update(t, dt);
+        t += dt;
+      }
+      expect(s.pointerDownRight).toBe(true);
+      expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+
+      s.pointerDownLeft = true;
+      s.leftClickBuffered = true;
+      s.sim.phase = 'defeat';
+      s.freezeEndPhaseVisuals('defeat');
+      expect(s.pointerDownLeft).toBe(false);
+      expect(s.pointerDownRight).toBe(false);
+      expect(s.leftClickBuffered).toBe(false);
+
+      // Verify manualCoolHoldMs was genuinely reset (100ms fresh hold stays active; +150ms resolves)
+      s.sim.phase = 'combat';
+      s.input.emit('pointerdown', makeRmb(4, true));
+      for (const dt of [50, 50]) {
+        s.sim.ashers.length = 0;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+        s.sim.turret.overheated = false;
+        scene.update(t, dt);
+        t += dt;
+      }
+      expect(s.onboardingFlow.isThermalRescueActive()).toBe(true);
+      for (const dt of [50, 50, 50]) {
+        s.sim.ashers.length = 0;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+        s.sim.turret.overheated = false;
+        scene.update(t, dt);
+        t += dt;
+      }
+      expect(s.onboardingFlow.isThermalRescueActive()).toBe(false);
+      s.events.emit('shutdown');
+    }
+
+    // Part B (P2-1): Recycled activeAimPointerId hitting OOB or Touch Cool Pad clears pointerDownLeft & stops empty-road fire
+    {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneTestAccess;
+
+      s.sim.phase = 'combat';
+      s.sim.ashers.length = 0;
+      s.input.emit('pointerdown', makePointer(10, 270, 500, true, true, 10));
+      expect(s.touchTracker.isAimPointerActive()).toBe(true);
+      expect(s.pointerDownLeft).toBe(true);
+      expect(s.computeHoldFire()).toBe(true);
+
+      // Recycled pointerId=10 hits out-of-bounds bezel without prior pointerup
+      s.input.emit('pointerdown', makePointer(10, -5, 400, true, true, 10));
+      expect(s.touchTracker.isAimPointerActive()).toBe(false);
+      expect(s.pointerDownLeft).toBe(false);
+      expect(s.pillPointerCaptured).toBe(true);
+      expect(s.computeHoldFire()).toBe(false);
+
+      // Recycled pointerId=11 moves directly from highway onto Touch Cool Pad without prior pointerup
+      s.input.emit('pointerdown', makePointer(11, 270, 500, true, true, 11));
+      expect(s.touchTracker.isAimPointerActive()).toBe(true);
+      expect(s.pointerDownLeft).toBe(true);
+      const coolX = TOUCH_COOL_PAD_RECT.x + TOUCH_COOL_PAD_RECT.w * 0.5;
+      const coolY = TOUCH_COOL_PAD_RECT.y + TOUCH_COOL_PAD_RECT.h * 0.5;
+      s.input.emit('pointerdown', makePointer(11, coolX, coolY, true, true, 11));
+      expect(s.touchTracker.isAimPointerActive()).toBe(false);
+      expect(s.touchTracker.isCoolPadHeld()).toBe(true);
+      expect(s.pointerDownLeft).toBe(false);
+      expect(s.computeHoldFire()).toBe(false);
+      s.events.emit('shutdown');
+    }
+
+    // Part B2 (Audit 936c3218 P1): Non-touch desktop/pen recycled activeAimPointerId hitting OOB also evicts aim & clears pointerDownLeft
+    {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneTestAccess;
+
+      s.sim.phase = 'combat';
+      s.sim.ashers.length = 0;
+      s.input.emit('pointerdown', makePointer(0, 270, 500, false, true, 0));
+      expect(s.touchTracker.isAimPointerActive()).toBe(true);
+      expect(s.pointerDownLeft).toBe(true);
+      expect(s.computeHoldFire()).toBe(true);
+
+      // Recycled desktop pointerId=0 hits OOB letterbox without prior pointerup
+      s.input.emit('pointerdown', makePointer(0, -5, 400, false, true, 0));
+      expect(s.touchTracker.isAimPointerActive()).toBe(false);
+      expect(s.pointerDownLeft).toBe(false);
+      expect(s.pillPointerCaptured).toBe(true);
+      expect(s.computeHoldFire()).toBe(false);
+      s.events.emit('shutdown');
+    }
+
+    // Part C (P2-2): Touch cancel paths when !isAimPointerActive() preserve independently held desktop RMB & cool hold
+    const touchCancelCases: Array<{
+      readonly label: string;
+      readonly trigger: (s: SceneTestAccess) => void;
+    }> = [
+      {
+        label: 'phaser touch wasCanceled pointerup (!aim)',
+        trigger: (s) => s.input.emit('pointerup', makePointer(62, 270, 500, true, false, 62, true)),
+      },
+      {
+        label: 'phaser touch pointercancel (!aim)',
+        trigger: (s) =>
+          s.input.emit('pointercancel', makePointer(62, 270, 500, true, false, 62, true)),
+      },
+      {
+        label: 'window touchcancel matched changedTouches (!aim)',
+        trigger: () =>
+          emitWindowEvent('touchcancel', {
+            changedTouches: [{ identifier: 62 }],
+          }),
+      },
+      {
+        label: 'window touch pointercancel (!aim)',
+        trigger: () =>
+          emitWindowEvent('pointercancel', {
+            pointerType: 'touch',
+            pointerId: 62,
+          }),
+      },
+      {
+        label: 'window empty-pointerType touch-owned pointercancel (!aim)',
+        trigger: () =>
+          emitWindowEvent('pointercancel', {
+            pointerType: '',
+            pointerId: 62,
+          }),
+      },
+    ];
+
+    for (const tc of touchCancelCases) {
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+      });
+      scene.create();
+      const s = scene as unknown as SceneTestAccess;
+
+      s.bannerTimerMs = 0;
+      s.sim.ashers.length = 0;
+      s.sim.tide = 2;
+      s.sim.phase = 'combat';
+      s.sim.turret.throttleTier = 2;
+      s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.92;
+      s.sim.turret.overheated = false;
+      scene.update(50, 50);
+      expect(s.onboardingFlow.isThermalRescueActive(), `${tc.label}: rescue armed`).toBe(true);
+
+      // Hold desktop RMB (id=61) + lone touch aim finger (id=62, touchIdentifier=62, no second aim finger)
+      s.input.emit('pointerdown', makeRmb(61, true));
+      s.input.emit('pointerdown', makePointer(62, 270, 500, true, true, 62, false, 62));
+      expect(s.pointerDownRight, `${tc.label}: RMB held`).toBe(true);
+      expect(s.touchTracker.isAimPointerActive(), `${tc.label}: lone touch aim active`).toBe(true);
+
+      let t = 100;
+      for (const dt of [50, 50, 50, 30]) {
+        s.sim.ashers.length = 0;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+        s.sim.turret.overheated = false;
+        scene.update(t, dt);
+        t += dt;
+      }
+      expect(s.onboardingFlow.isThermalRescueActive(), `${tc.label}: active at 180ms`).toBe(true);
+
+      // Cancel the lone touch finger -> !isAimPointerActive(), pointerDownLeft clears, desktop RMB & cool hold preserved!
+      tc.trigger(s);
+      expect(s.touchTracker.isAimPointerActive(), `${tc.label}: aim cleared`).toBe(false);
+      expect(s.pointerDownLeft, `${tc.label}: touch fire cleared`).toBe(false);
+      expect(s.pointerDownRight, `${tc.label}: desktop RMB preserved`).toBe(true);
+      expect(s.computeHoldFire(), `${tc.label}: RMB still suppresses fire`).toBe(false);
+
+      // +100ms more (280ms continuous RMB cool hold) MUST resolve Thermal Rescue cleanly
+      for (const dt of [50, 50]) {
+        s.sim.ashers.length = 0;
+        s.sim.turret.heat = s.sim.turret.spec.maxHeat * 0.85;
+        s.sim.turret.overheated = false;
+        scene.update(t, dt);
+        t += dt;
+      }
+      expect(
+        s.onboardingFlow.isThermalRescueActive(),
+        `${tc.label}: preserved RMB finishes rescue at 280ms`,
+      ).toBe(false);
+      s.events.emit('shutdown');
+    }
+  });
+
+  it('60. [Audit a80e0e74 P2-1] Turret Showcase unlock records onboardingFunnel.onArmoryPurchase while insufficient-Ash and already-unlocked clicks do not', () => {
+    const readFunnel = () => window.__ashtideTelemetry?.()?.onboardingFunnel;
+
+    const launchCx = SHOWCASE_LAUNCH_BTN.x + SHOWCASE_LAUNCH_BTN.w * 0.5;
+    const launchCy = SHOWCASE_LAUNCH_BTN.y + SHOWCASE_LAUNCH_BTN.h * 0.5;
+
+    // Case A: Locked turret with insufficient Ash -> clicking Showcase button MUST NOT record purchase
+    const lowScene = new AshtideScene();
+    lowScene.getMetaStore().resetForTesting({
+      ash: 40,
+      unlockedTurretIds: ['ashrain'],
+      selectedTurretId: 'ashrain',
+      onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+    });
+    lowScene.create();
+    const ls = lowScene as unknown as SceneTestAccess;
+    lowScene.update(100, 100);
+    ls.openArmory(0);
+    ls.openTurretShowcase('ridgebreaker', 'preview');
+    ls.armoryInputLockMs = 0;
+    ls.input.emit('pointerdown', makePointer(1, launchCx, launchCy, false, true));
+    ls.input.emit('pointerup', makePointer(1, launchCx, launchCy, false, false));
+    expect(lowScene.getMetaStore().getState().unlockedTurretIds).not.toContain('ridgebreaker');
+    const lowFunnel = readFunnel();
+    expect(lowFunnel?.firstPurchaseMs).toBeNull();
+    expect(lowFunnel?.firstPurchaseItemKind).toBeNull();
+    expect(lowFunnel?.firstPurchaseItemId).toBeNull();
+    expect(lowFunnel?.firstPurchaseCost).toBeNull();
+    ls.events.emit('shutdown');
+
+    // Case B: Locked turret with sufficient Ash (95 >= 80) -> unlocking inside Showcase records turret funnel purchase
+    const buyScene = new AshtideScene();
+    buyScene.getMetaStore().resetForTesting({
+      ash: 95,
+      unlockedTurretIds: ['ashrain'],
+      selectedTurretId: 'ashrain',
+      onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+    });
+    buyScene.create();
+    const bs = buyScene as unknown as SceneTestAccess;
+    for (let i = 1; i <= 4; i += 1) {
+      buyScene.update(i * 40, 40);
+    }
+    bs.openArmory(0);
+    bs.openTurretShowcase('ridgebreaker', 'preview');
+    bs.armoryInputLockMs = 0;
+    bs.input.emit('pointerdown', makePointer(2, launchCx, launchCy, false, true));
+    bs.input.emit('pointerup', makePointer(2, launchCx, launchCy, false, false));
+    expect(buyScene.getMetaStore().getState().unlockedTurretIds).toContain('ridgebreaker');
+    expect(buyScene.getMetaStore().getState().ash).toBe(15);
+    const buyFunnel = readFunnel();
+    expect(buyFunnel?.firstPurchaseMs).toBe(160);
+    expect(buyFunnel?.firstPurchaseItemKind).toBe('turret');
+    expect(buyFunnel?.firstPurchaseItemId).toBe('ridgebreaker');
+    expect(buyFunnel?.firstPurchaseCost).toBe(80);
+    bs.events.emit('shutdown');
+
+    // Case C: Already-unlocked turret ('ashrain') -> launch click MUST NOT record a fake purchase
+    const ownedScene = new AshtideScene();
+    ownedScene.getMetaStore().resetForTesting({
+      ash: 100,
+      unlockedTurretIds: ['ashrain'],
+      selectedTurretId: 'ashrain',
+      onboarding: { completed: false, aimed: false, shiftedThrottle: false, pickedCard: false },
+    });
+    ownedScene.create();
+    const os = ownedScene as unknown as SceneTestAccess;
+    ownedScene.update(120, 120);
+    os.openArmory(0);
+    os.openTurretShowcase('ashrain', 'preview');
+    os.armoryInputLockMs = 0;
+    os.input.emit('pointerdown', makePointer(3, launchCx, launchCy, false, true));
+    os.input.emit('pointerup', makePointer(3, launchCx, launchCy, false, false));
+    const ownedFunnel = readFunnel();
+    expect(ownedFunnel?.firstPurchaseMs).toBeNull();
+    expect(ownedFunnel?.firstPurchaseItemId).toBeNull();
+    os.events.emit('shutdown');
+  });
+
+  it('61. [Audit 8d3aefa7 P1-1] preserves enableOnboardingT3Draft across same-session mid-run restart after Tide-1 clear while keeping cross-tab progression and cold-boot veteran stubs disabled', () => {
+    const win = window as unknown as {
+      localStorage: StorageLike;
+    };
+    const readT1Flag = (scene: AshtideScene): boolean | undefined =>
+      (scene as unknown as { sim: { enableOnboardingT1Draft?: boolean } }).sim.enableOnboardingT1Draft;
+    const readT3Flag = (scene: AshtideScene): boolean | undefined =>
+      (scene as unknown as { sim: { enableOnboardingT3Draft?: boolean } }).sim.enableOnboardingT3Draft;
+
+    // 1. Fresh Run 1 -> player finishes Tide 1 onboarding (completed=true, runsCompleted=0, bestTide=0)
+    //    and restarts mid-run via Armory/Retry in the SAME session -> T1 turns off, T3 MUST stay true!
+    win.localStorage.removeItem(META_SAVE_KEY);
+    win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+    expect(readT1Flag(scene)).toBe(true);
+    expect(readT3Flag(scene)).toBe(true);
+
+    scene.getMetaStore().markOnboardingProgress({
+      completed: true,
+      aimed: true,
+      shiftedThrottle: true,
+      pickedCard: true,
+    });
+    expect(scene.getMetaStore().getState().stats.runsCompleted).toBe(0);
+    expect(scene.getMetaStore().getState().stats.bestTide).toBe(0);
+
+    s.startNewRun(20261221);
+    expect(readT1Flag(scene)).toBeUndefined();
+    expect(readT3Flag(scene)).toBe(true);
+
+    // 2. Cross-tab progression past Tide 3 (bestTide=4) immediately overrides session latch and disables T3
+    saveMetaSave(
+      win.localStorage,
+      migrateAndSanitizeMetaSave({
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        stats: { runsCompleted: 1, victories: 0, bestTide: 4, totalKills: 60 },
+      }),
+    );
+    s.startNewRun(20261222);
+    expect(readT1Flag(scene)).toBeUndefined();
+    expect(readT3Flag(scene)).toBeUndefined();
+
+    // 3. Cross-tab victory (even with bestTide <= 3) also disables T3
+    saveMetaSave(
+      win.localStorage,
+      migrateAndSanitizeMetaSave({
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        stats: { runsCompleted: 1, victories: 1, bestTide: 3, totalKills: 45 },
+      }),
+    );
+    s.startNewRun(20261223);
+    expect(readT3Flag(scene)).toBeUndefined();
+    s.events.emit('shutdown');
+
+    // 4. Cold-boot veteran stub (completed=true, runsCompleted=0, bestTide=0) keeps T1 & T3 disabled
+    saveMetaSave(
+      win.localStorage,
+      migrateAndSanitizeMetaSave({
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      }),
+    );
+    const vetScene = new AshtideScene();
+    vetScene.create();
+    expect(readT1Flag(vetScene)).toBeUndefined();
+    expect(readT3Flag(vetScene)).toBeUndefined();
+    (vetScene as unknown as SceneTestAccess).events.emit('shutdown');
+
+    // 5. Corrupt storage on mid-run restart immediately disables T3 even if session started fresh
+    win.localStorage.removeItem(META_SAVE_KEY);
+    win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+    const corruptMidScene = new AshtideScene();
+    corruptMidScene.create();
+    const cm = corruptMidScene as unknown as SceneTestAccess;
+    expect(readT3Flag(corruptMidScene)).toBe(true);
+    corruptMidScene.getMetaStore().markOnboardingProgress({
+      completed: true,
+      aimed: true,
+      shiftedThrottle: true,
+      pickedCard: true,
+    });
+    win.localStorage.setItem(META_SAVE_KEY, '{corrupt');
+    win.localStorage.setItem(META_SAVE_BACKUP_KEY, '{corrupt-bak');
+    cm.startNewRun(20261224);
+    expect(readT3Flag(corruptMidScene)).toBeUndefined();
+    cm.events.emit('shutdown');
   });
 });

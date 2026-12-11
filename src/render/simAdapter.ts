@@ -1,8 +1,13 @@
-import { TIDEBRINGER_BY_ID } from '../data/tidebringers';
+import {
+  DEFAULT_BOSS_WARNING_LEAD_TICKS,
+  TIDEBRINGER_BY_ID,
+  TIDEBRINGER_BY_TIDE,
+  getTidebringerWarningLeadTicks,
+} from '../data/tidebringers';
 import type { TidebringerDeathTier, TidebringerRuleOverride } from '../data/types';
 import { computeScorchHexerChargeRatio } from '../sim/ashlings';
-import { BOSS_CORRIDOR_HALF_WIDTH, BOSS_WARNING_LEAD_TICKS } from '../sim/constants';
-import { isBossEntering } from '../sim/tide';
+import { BOSS_CORRIDOR_HALF_WIDTH } from '../sim/constants';
+import { isBossEntering, resolveTidebringerForTide } from '../sim/tide';
 import type {
   AsherArchetype,
   BossAbilityKind,
@@ -922,6 +927,109 @@ const SNAPSHOT_WORLD_SCRATCH: MutableSimRenderWorldSnapshot = {
   bossCorridorHalfWidth: BOSS_CORRIDOR_HALF_WIDTH,
 };
 
+const ENDLESS_BOSS_ENTRANCE_DELAY_TICKS = 90;
+
+function resolveBossWarningLeadTicks(state: SimState): number {
+  const pendingSpawns = state.tideState.pendingSpawns;
+  const tideTick = Number.isFinite(state.tideState.tideTick) ? state.tideState.tideTick : 0;
+
+  // Priority 1: earliest strictly upcoming Boss (delta > 0, smallest delta) — aligns with findIncomingBossPendingSpawn
+  let hasUpcoming = false;
+  let upcomingDelta = Number.POSITIVE_INFINITY;
+  let upcomingTidebringerId: string | undefined;
+  let upcomingSpawnAtTick = Number.NaN;
+
+  // Priority 2: due-now Boss (delta === 0, first in queue order)
+  let hasDueNow = false;
+  let dueNowTidebringerId: string | undefined;
+  let dueNowSpawnAtTick = Number.NaN;
+
+  // Priority 3: first overdue Boss (delta < 0, first in queue order) — aligns with findNextPendingBoss
+  let hasOverdue = false;
+  let overdueTidebringerId: string | undefined;
+  let overdueSpawnAtTick = Number.NaN;
+
+  // Last-resort pending Boss fallback when every pending Boss has non-finite spawnAtTick
+  let hasFirstBoss = false;
+  let firstBossTidebringerId: string | undefined;
+
+  for (let i = 0; i < pendingSpawns.length; i += 1) {
+    const entry = pendingSpawns[i];
+    if (entry === undefined || entry.spec === undefined || entry.spec.isBoss !== true) {
+      continue;
+    }
+    if (!hasFirstBoss) {
+      hasFirstBoss = true;
+      firstBossTidebringerId = entry.spec.tidebringerId;
+    }
+    const delta = entry.spawnAtTick - tideTick;
+    if (!Number.isFinite(delta)) {
+      continue;
+    }
+    if (delta > 0) {
+      if (delta < upcomingDelta) {
+        hasUpcoming = true;
+        upcomingDelta = delta;
+        upcomingTidebringerId = entry.spec.tidebringerId;
+        upcomingSpawnAtTick = entry.spawnAtTick;
+      }
+    } else if (delta === 0) {
+      if (!hasDueNow) {
+        hasDueNow = true;
+        dueNowTidebringerId = entry.spec.tidebringerId;
+        dueNowSpawnAtTick = entry.spawnAtTick;
+      }
+    } else if (!hasOverdue) {
+      hasOverdue = true;
+      overdueTidebringerId = entry.spec.tidebringerId;
+      overdueSpawnAtTick = entry.spawnAtTick;
+    }
+  }
+
+  let resolvedTidebringerId: string | undefined;
+  let chosenSpawnAtTick = Number.NaN;
+  if (hasUpcoming) {
+    resolvedTidebringerId = upcomingTidebringerId;
+    chosenSpawnAtTick = upcomingSpawnAtTick;
+  } else if (hasDueNow) {
+    resolvedTidebringerId = dueNowTidebringerId;
+    chosenSpawnAtTick = dueNowSpawnAtTick;
+  } else if (hasOverdue) {
+    resolvedTidebringerId = overdueTidebringerId;
+    chosenSpawnAtTick = overdueSpawnAtTick;
+  } else if (hasFirstBoss) {
+    resolvedTidebringerId = firstBossTidebringerId;
+  } else {
+    const tideNum = state.tide;
+    const isValidTide =
+      typeof tideNum === 'number' &&
+      Number.isFinite(tideNum) &&
+      Math.trunc(tideNum) === tideNum &&
+      tideNum >= 1;
+    const isAuthoredBossTide =
+      isValidTide && Object.prototype.hasOwnProperty.call(TIDEBRINGER_BY_TIDE, tideNum);
+    if (isAuthoredBossTide) {
+      resolvedTidebringerId = TIDEBRINGER_BY_TIDE[tideNum]?.id;
+    } else if (isValidTide && tideNum > 20 && tideNum % 5 === 0) {
+      const endlessDef = resolveTidebringerForTide(tideNum);
+      if (endlessDef !== undefined) {
+        resolvedTidebringerId = endlessDef.id;
+        chosenSpawnAtTick = ENDLESS_BOSS_ENTRANCE_DELAY_TICKS;
+      }
+    }
+  }
+
+  const rawLeadTicks = getTidebringerWarningLeadTicks(resolvedTidebringerId);
+  const safeLeadTicks =
+    Number.isFinite(rawLeadTicks) && rawLeadTicks > 0
+      ? rawLeadTicks
+      : DEFAULT_BOSS_WARNING_LEAD_TICKS;
+  if (Number.isFinite(chosenSpawnAtTick) && chosenSpawnAtTick > 0) {
+    return Math.min(safeLeadTicks, Math.max(1, chosenSpawnAtTick));
+  }
+  return safeLeadTicks;
+}
+
 export function adaptSimStateToRenderSnapshot(state: SimState): SimRenderWorldSnapshot {
   const asherCount = state.ashers.length;
   const defenseLineY = state.world.defenseLineY;
@@ -1094,16 +1202,22 @@ export function adaptSimStateToRenderSnapshot(state: SimState): SimRenderWorldSn
     PROJECTILE_SNAPSHOT_VIEW[i] = pSlot;
   }
 
+  const rawBossWarningTicksLeft = state.tideState.bossWarningTicksLeft;
+  const hasFiniteBossWarningTicks = Number.isFinite(rawBossWarningTicksLeft);
   const bossWarningActive =
     state.phase === 'combat' &&
-    (state.tideState.bossWarningTicksLeft > 0 ||
+    ((hasFiniteBossWarningTicks && rawBossWarningTicksLeft > 0) ||
       state.tideState.bossWarningName.length > 0);
-  const bossWarningProgress = bossWarningActive
-    ? Math.max(
+  let bossWarningProgress = 0;
+  if (bossWarningActive && hasFiniteBossWarningTicks) {
+    const bossWarningLeadTicks = resolveBossWarningLeadTicks(state);
+    if (Number.isFinite(bossWarningLeadTicks) && bossWarningLeadTicks > 0) {
+      bossWarningProgress = Math.max(
         0,
-        Math.min(1, 1 - state.tideState.bossWarningTicksLeft / BOSS_WARNING_LEAD_TICKS),
-      )
-    : 0;
+        Math.min(1, 1 - rawBossWarningTicksLeft / bossWarningLeadTicks),
+      );
+    }
+  }
   const bossCorridorCenterX = (state.world.roadLeft + state.world.roadRight) * 0.5;
 
   SNAPSHOT_ROAD_SCRATCH.left = state.world.roadLeft;

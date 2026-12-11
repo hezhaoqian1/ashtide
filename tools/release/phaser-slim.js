@@ -16,8 +16,6 @@
  * Escape hatch: build with ASHTIDE_PHASER_MODE=full to bundle stock full Phaser 3.90 without editing src/.
  */
 
-import 'phaser/src/polyfills/requestVideoFrame.js';
-
 import CONST from 'phaser/src/const.js';
 import Extend from 'phaser/src/utils/object/Extend.js';
 

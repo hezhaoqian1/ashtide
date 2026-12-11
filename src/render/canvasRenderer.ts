@@ -1700,8 +1700,17 @@ function drawExpansionSpeciesDetails(
     ctx.fill();
 
     ctx.save();
-    // Pass 1: All #0E1116 dark backings strictly BEFORE bright foregrounds
-    // (twin bastion stripes + prow barricade wall + outer reinforcement bar & 3 lock bolts + low-shield stress fractures)
+    // Pass 1: All dark plates & #0E1116 backings strictly BEFORE bright foregrounds
+    // (broken-shield dark furnace core cavity + twin bastion stripes & broken-shield shatter flank cracks
+    //  + prow barricade wall + outer reinforcement bar & 3 lock bolts + low-shield stress fractures)
+    if (!hasShield) {
+      ctx.globalAlpha = 0.96;
+      ctx.fillStyle = SPECIES_INTERIOR_FURNACE;
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.44, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
     ctx.globalAlpha = SPECIES_BACKING_ALPHA;
     ctx.strokeStyle = PALETTE.damageNumber.stroke;
     ctx.lineWidth = 4.2;
@@ -1710,6 +1719,15 @@ function drawExpansionSpeciesDetails(
     ctx.lineTo(r * 0.44, -r * 0.52);
     ctx.moveTo(-r * 0.66, r * 0.52);
     ctx.lineTo(r * 0.44, r * 0.52);
+    if (!hasShield) {
+      // Shatter flank crack dark backings batched into the Pass-1 #0E1116 stroke (strictly before Pass-2)
+      ctx.moveTo(r * 0.2, -r * 0.62);
+      ctx.lineTo(0, -r * 0.34);
+      ctx.lineTo(-r * 0.24, -r * 0.56);
+      ctx.moveTo(r * 0.2, r * 0.62);
+      ctx.lineTo(0, r * 0.34);
+      ctx.lineTo(-r * 0.24, r * 0.56);
+    }
     ctx.stroke();
 
     const boltR = Math.max(2.4, r * 0.14);
@@ -1802,13 +1820,7 @@ function drawExpansionSpeciesDetails(
         ctx.stroke();
       }
     } else {
-      // Exposed fragile core after shield break (zero cyan barrier)
-      ctx.globalAlpha = 0.96;
-      ctx.fillStyle = SPECIES_INTERIOR_FURNACE;
-      ctx.beginPath();
-      ctx.arc(0, 0, r * 0.44, 0, Math.PI * 2);
-      ctx.fill();
-
+      // Exposed fragile core bright foregrounds after shield break (zero cyan barrier; dark plate & crack backing painted in Pass-1)
       ctx.globalAlpha = accentAlpha;
       ctx.fillStyle = colors.amberAccent;
       ctx.beginPath();

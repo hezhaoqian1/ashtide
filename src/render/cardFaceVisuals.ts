@@ -109,6 +109,7 @@ export interface UpgradeCardChromeParams {
   readonly isHovered: boolean;
   readonly isFieldTuning: boolean;
   readonly hasSynergy: boolean;
+  readonly hasSameArchetype?: boolean | undefined;
   readonly flashEnabled: boolean;
   readonly flashIntensity: number;
   readonly visualTimeMs: number;
@@ -2147,22 +2148,32 @@ export function drawUpgradeCardChrome(
     fillChamferedPill(g, rarityPillX, pillY, rarityPillW, pillH, 4);
     drawChamferedPillOutlineFast(g, rarityPillX, pillY, rarityPillW, pillH, 4, 1.2, pillBorderColor, 0.94);
 
-    if (params.hasSynergy) {
+    if (params.hasSynergy || (!params.isFieldTuning && params.hasSameArchetype === true)) {
       const synRightEdge = rarityPillX - 6;
       const availSynW = synRightEdge - pillLeftLimit;
       const synPillW = Math.min(clamp(w * 0.14, 38, 68), Math.max(0, availSynW));
       if (synPillW >= 24) {
         const synPillX = synRightEdge - synPillW;
-        g.fillStyle(arch.badgeBgHex, 0.96);
-        fillChamferedPill(g, synPillX, pillY, synPillW, pillH, 4);
-        drawChamferedPillOutlineFast(g, synPillX, pillY, synPillW, pillH, 4, 1.2, arch.borderHex, 0.96);
-
-        // Tiny interlocking diamond link glyph on left edge of synergy pill
         const linkCx = synPillX + 10;
         const linkCy = headerCy;
-        g.fillStyle(arch.borderHex, 0.96);
-        fillDiamond(g, linkCx - 2, linkCy, 3.0, 3.0);
-        fillDiamond(g, linkCx + 2.5, linkCy, 3.0, 3.0);
+        if (params.hasSynergy) {
+          g.fillStyle(arch.badgeBgHex, 0.96);
+          fillChamferedPill(g, synPillX, pillY, synPillW, pillH, 4);
+          drawChamferedPillOutlineFast(g, synPillX, pillY, synPillW, pillH, 4, 1.2, arch.borderHex, 0.96);
+
+          // Tiny interlocking diamond link glyph on left edge of synergy pill
+          g.fillStyle(arch.borderHex, 0.96);
+          fillDiamond(g, linkCx - 2, linkCy, 3.0, 3.0);
+          fillDiamond(g, linkCx + 2.5, linkCy, 3.0, 3.0);
+        } else {
+          // Subtle Tier-B same-archetype family hint pill (softer alpha + single centered diamond)
+          g.fillStyle(arch.badgeBgHex, 0.72);
+          fillChamferedPill(g, synPillX, pillY, synPillW, pillH, 4);
+          drawChamferedPillOutlineFast(g, synPillX, pillY, synPillW, pillH, 4, 1.0, arch.borderHex, 0.68);
+
+          g.fillStyle(arch.borderHex, 0.76);
+          fillDiamond(g, linkCx, linkCy, 2.7, 2.7);
+        }
       }
     }
   }

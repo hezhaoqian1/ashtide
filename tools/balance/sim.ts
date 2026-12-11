@@ -379,6 +379,7 @@ interface CompiledCardMods {
   salvagePulseRadius: number;
   salvageNearbyShieldStripRatio: number;
   salvageHullHealOnBreak: number;
+  salvageHullHealMaxPerTide: number;
 
   hasChokepointCompression: boolean;
   spawnWidthMult: number;
@@ -463,6 +464,47 @@ interface ActiveReturningBlade {
   outboundPierceLeft: number;
   hasBounced: boolean;
   timer: number;
+}
+
+function getSimEnemyWorldRadiusPx(e: ActiveEnemy): number {
+  if (e.tidebringer !== undefined) {
+    const rawRadius = Number((e.tidebringer.bodyRadius * ROAD_TO_WORLD_SCALE).toFixed(4));
+    return Math.max(
+      BOSS_MIN_COLOSSAL_RADIUS,
+      Math.round(rawRadius * BOSS_COLOSSAL_RADIUS_SCALE),
+    );
+  }
+  switch (e.def.id) {
+    case 'ash-mite':
+      return 10;
+    case 'cinder-dart':
+      return 11;
+    case 'ash-dragger':
+      return 12;
+    case 'ember-spitter':
+    case 'scorch-hexer':
+      return 14;
+    case 'fissure-husk':
+      return 15;
+    case 'cinder-brood':
+      return 16;
+    case 'kiln-ram':
+      return 18;
+    default:
+      break;
+  }
+  switch (e.def.archetype) {
+    case 'armored':
+      return 20;
+    case 'spitter':
+      return 14;
+    case 'splitter':
+      return 15;
+    case 'sprinter':
+      return 11;
+    default:
+      return 12;
+  }
 }
 
 function getBladeEnemyRadius(e: ActiveEnemy): number {
@@ -702,6 +744,7 @@ function compileCardMods(cards: readonly UpgradeCardDef[]): CompiledCardMods {
     salvagePulseRadius: 0,
     salvageNearbyShieldStripRatio: 0,
     salvageHullHealOnBreak: 0,
+    salvageHullHealMaxPerTide: 0,
 
     hasChokepointCompression: false,
     spawnWidthMult: 1,
@@ -922,6 +965,15 @@ function compileCardMods(cards: readonly UpgradeCardDef[]): CompiledCardMods {
             Math.max(mods.salvageNearbyShieldStripRatio, effect.nearbyShieldStripRatio),
           );
           mods.salvageHullHealOnBreak += effect.hullHealOnBreak;
+          if (
+            effect.maxHealPerTide !== undefined &&
+            Number.isFinite(effect.maxHealPerTide) &&
+            effect.maxHealPerTide > 0
+          ) {
+            const cap = clamp(effect.maxHealPerTide, 0, 1_000_000);
+            mods.salvageHullHealMaxPerTide =
+              Math.round((mods.salvageHullHealMaxPerTide + cap) * 100) / 100;
+          }
           break;
         case 'corridor_chokepoint_compression':
           mods.hasChokepointCompression = true;
@@ -1040,7 +1092,7 @@ function scoreCardForAi(
       case 'kill_heat_vent':
         switch (turret.delivery) {
           case 'delayed_mortar':
-            score -= 0.06;
+            score += profile === 'ace' ? -0.22 : -0.06;
             break;
           case 'rapid_stream':
             score += 0.05;
@@ -1354,7 +1406,7 @@ function scoreCardForAi(
         }
         break;
       case 'regenerating_aegis_plate':
-        score += profile === 'ace' ? -0.07 : 0.04;
+        score += profile === 'ace' ? -0.07 : 0.02;
         if (turret.delivery === 'escalating_lance') {
           score += 0.02;
         } else if (turret.delivery === 'returning_blade') {
@@ -1557,7 +1609,7 @@ function scoreCardForAi(
         switch (turret.delivery) {
           case 'escalating_lance':
           case 'pierce_slug':
-            score += profile === 'ace' ? -0.02 : 0.03;
+            score += profile === 'ace' ? -0.04 : 0.03;
             break;
           case 'returning_blade':
             score += profile === 'ace' ? -0.18 : -0.24;
@@ -1566,7 +1618,7 @@ function scoreCardForAi(
             score -= 0.05;
             break;
           case 'rapid_stream':
-            score += profile === 'ace' ? -0.02 : 0.03;
+            score += profile === 'ace' ? -0.04 : 0.03;
             break;
           case 'delayed_mortar':
             score += profile === 'ace' ? -0.08 : -0.06;
@@ -2872,6 +2924,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
     let ventArmed = false;
     let ventBarriersThisTide = 0;
     let fieldRepairThisTide = 0;
+    let salvageHullHealUsedInTide = 0;
     let nonFiringNonOverheatSec = 0;
     let salvoShotIndex = 0;
     let tideOffspringStacks = 0;
@@ -3317,6 +3370,38 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
               }
             }
           }
+        } else if (
+          pr.kind === 'lunge_surge' &&
+          ci?.backfireShieldRatio !== undefined &&
+          Number.isFinite(ci.backfireShieldRatio) &&
+          ci.backfireShieldRatio > 0 &&
+          boss.shield > 0 &&
+          tbPhase.shieldGrantRatio > 0
+        ) {
+          // [Commit 6B / #289 Boss #90A] Mirror src/sim/tidebringer.ts:1841-1861: Breachfang P3 chargeInterrupt shield backfire
+          const backfireRatio = clamp(ci.backfireShieldRatio, 0, 0.5);
+          const phaseMaxShield = Math.round(boss.maxHp * tbPhase.shieldGrantRatio);
+          const backfireShield = Math.round(phaseMaxShield * backfireRatio);
+          if (backfireShield > 0) {
+            const shieldBeforeBackfire = boss.shield;
+            boss.shield = Math.max(0, shieldBeforeBackfire - backfireShield);
+            if (shieldBeforeBackfire > 0 && boss.shield <= 0) {
+              backfireBrokeShield = true;
+            }
+          }
+        }
+        if (
+          pr.kind === 'lunge_surge' &&
+          ci?.counterplayTurretHeatCool !== undefined &&
+          Number.isFinite(ci.counterplayTurretHeatCool) &&
+          ci.counterplayTurretHeatCool > 0 &&
+          overheatLockTimer <= 0
+        ) {
+          // [Commit 6B / #289 Boss #90A] Mirror src/sim/tidebringer.ts:1864-1882: Breachfang P3 chargeInterrupt turret heat cool
+          const rawCool = clamp(ci.counterplayTurretHeatCool, 0, 40);
+          if (rawCool > 0) {
+            heat = Math.max(0, heat - Math.min(heat, rawCool));
+          }
         }
         if (ci !== undefined) {
           boss.tbInterruptStaggerTimer = ci.staggerSec;
@@ -3341,9 +3426,25 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
     const triggerArmorBreakSalvageSim = (source: ActiveEnemy, depth: number): void => {
       telemetry.armorSalvagePulses += 1;
       if (mods.salvageHullHealOnBreak > 0 && hp > 0) {
-        const beforeHp = hp;
-        hp = Math.min(effectiveMaxHp, hp + mods.salvageHullHealOnBreak);
-        telemetry.hullRepaired += hp - beforeHp;
+        // [Commit 6B / #288 Core Slice H] Mirror src/sim/engine.ts:3465-3484 realized per-tide heal budget (0 consumed at full HP)
+        const maxPerTide = mods.salvageHullHealMaxPerTide;
+        const allowedHeal =
+          maxPerTide > 0
+            ? Math.min(
+                mods.salvageHullHealOnBreak,
+                Math.max(0, Math.round((maxPerTide - salvageHullHealUsedInTide) * 100) / 100),
+              )
+            : mods.salvageHullHealOnBreak;
+        if (allowedHeal > 0) {
+          const beforeHp = hp;
+          hp = Math.min(effectiveMaxHp, hp + allowedHeal);
+          const realizedHeal = Math.max(0, Math.round((hp - beforeHp) * 100) / 100);
+          telemetry.hullRepaired += hp - beforeHp;
+          if (maxPerTide > 0 && realizedHeal > 0) {
+            salvageHullHealUsedInTide =
+              Math.round((salvageHullHealUsedInTide + realizedHeal) * 100) / 100;
+          }
+        }
       }
       if (mods.salvagePulseRadius > 0 && mods.salvageNearbyShieldStripRatio > 0) {
         const pulseR = mods.salvagePulseRadius;
@@ -3419,7 +3520,13 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         const phase = boss.tidebringer?.phases[boss.tbPhaseIdx];
         let bestBulwarkDr = 0;
         if (phase?.pressure?.kind === 'escort_bulwark') {
-          if (Math.hypot(target.x - boss.x, target.y - boss.y) <= phase.pressure.auraRadius) {
+          if (
+            Math.hypot(
+              (target.x - boss.x) * ROAD_TO_WORLD_SCALE,
+              (target.y - boss.y) * WORLD_LATERAL_SCALE,
+            ) <=
+            phase.pressure.auraRadius * ROAD_TO_WORLD_SCALE + 1e-9
+          ) {
             bestBulwarkDr = phase.pressure.escortDamageReduction;
           }
         }
@@ -3893,7 +4000,12 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         try {
           for (let i = 0; i < snapshotLen; i++) {
             const e = enemies[i];
-            if (e === undefined || !e.alive || e.tbStaggerTimer > 0 || e.x > mods.shockwaveRadius) {
+            if (
+              e === undefined ||
+              !e.alive ||
+              e.tbStaggerTimer > 0 ||
+              e.x > mods.shockwaveRadius + getSimEnemyWorldRadiusPx(e) / ROAD_TO_WORLD_SCALE
+            ) {
               continue;
             }
             telemetry.shockwaveHits += 1;
@@ -4105,7 +4217,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
       if (
         tidebringerDef !== undefined &&
         !tidebringerSpawned &&
-        tideElapsed + 1e-9 >= tidebringerDef.spawnDelaySec / mods.wagerSpawnRateMult
+        tideElapsed + 1e-9 >= tidebringerDef.spawnDelaySec
       ) {
         tidebringerSpawned = true;
         spawnTidebringer(tidebringerDef);
@@ -4136,6 +4248,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         if (e === undefined || !e.alive) {
           continue;
         }
+        let holdMeleeThisTick = false;
         if (e.tidebringer !== undefined) {
           const tbPhase = e.tidebringer.phases[e.tbPhaseIdx];
           if (e.tbStaggerTimer > 0) {
@@ -4197,12 +4310,42 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
             // Phase oppression mechanic (heat_flare / lunge_surge / ranged_barrage)
             const pr = tbPhase.pressure;
             if (pr !== undefined) {
+              const isWallBoss = e.stopRange <= 0 && e.x <= 1e-6;
               if (pr.kind === 'lunge_surge' && e.tbSurgeTimer > 0) {
-                e.tbSurgeTimer = Math.max(0, e.tbSurgeTimer - DT);
-                if (e.tbSurgeTimer <= 1e-9) {
+                // [Commit 6B / Boss #89H R3] Mirror src/sim/tidebringer.ts:2311-2360:
+                // Detect mid-surge wall arrival on tick T itself to clear surge, restore phase kbResist & pressure timer,
+                // and deliver a single wall-ram contact hit without a 33ms knockback double-tap.
+                const nextSurge = Math.max(0, e.tbSurgeTimer - DT);
+                const stepKbResist =
+                  nextSurge <= 1e-9 ? tbPhase.knockbackResist : pr.surgeKnockbackResist;
+                const surgeStepSnare =
+                  e.snareTimer > 0
+                    ? 1 - (1 - e.snareSpeedMult) * (1 - clamp(stepKbResist, 0, 1) * 0.5)
+                    : 1;
+                const safeSurgeSpeedMult = Number.isFinite(pr.speedMultiplier)
+                  ? clamp(pr.speedMultiplier, 0, 20)
+                  : 1;
+                const surgeStepDist =
+                  e.moveSpeedBase * safeSurgeSpeedMult * mods.enemySpeedMult * surgeStepSnare * DT;
+                const willReachWallThisTick =
+                  e.stopRange <= 0 &&
+                  Number.isFinite(surgeStepDist) &&
+                  e.x - surgeStepDist <= 1e-6;
+                if (isWallBoss || willReachWallThisTick) {
                   e.tbSurgeTimer = 0;
+                  e.x = 0;
                   e.knockbackResist = tbPhase.knockbackResist;
                   e.tbPressureTimer = pr.intervalSec;
+                  if (!isWallBoss || Math.abs(e.attackTimer - e.def.attackCooldownSec) > 1e-6) {
+                    e.attackTimer = DT;
+                  }
+                } else {
+                  e.tbSurgeTimer = nextSurge;
+                  if (e.tbSurgeTimer <= 1e-9) {
+                    e.tbSurgeTimer = 0;
+                    e.knockbackResist = tbPhase.knockbackResist;
+                    e.tbPressureTimer = pr.intervalSec;
+                  }
                 }
               } else if (e.tbTelegraphTimer > 0) {
                 e.tbTelegraphTimer -= DT;
@@ -4252,12 +4395,66 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                       }
                     }
                   } else if (pr.kind === 'lunge_surge') {
-                    e.tbSurgeTimer = pr.durationSec;
-                    e.knockbackResist = pr.surgeKnockbackResist;
-                    if (e.tbSurgeTimer <= 1e-9) {
+                    // [Commit 6B / Boss #89F + R61-C2-1] Mirror src/sim/tidebringer.ts:2381-2414:
+                    // Wall-pinned or near-wall (x <= single-tick surgeStepDist) lunge_surge completes immediately
+                    // into a wall-ram contact slam instead of a dead surge or swallowed knockback slam.
+                    const safeLaunchSpeedMult = Number.isFinite(pr.speedMultiplier)
+                      ? clamp(pr.speedMultiplier, 0, 20)
+                      : 1;
+                    const launchKbResist =
+                      pr.durationSec <= 1e-9 ? tbPhase.knockbackResist : pr.surgeKnockbackResist;
+                    const launchSnare =
+                      e.snareTimer > 0
+                        ? 1 - (1 - e.snareSpeedMult) * (1 - clamp(launchKbResist, 0, 1) * 0.5)
+                        : 1;
+                    const launchStepDist =
+                      e.moveSpeedBase * safeLaunchSpeedMult * mods.enemySpeedMult * launchSnare * DT;
+                    const launchWillReachWall =
+                      e.stopRange <= 0 &&
+                      Number.isFinite(launchStepDist) &&
+                      e.x - launchStepDist <= 1e-6;
+                    if (isWallBoss || launchWillReachWall) {
                       e.tbSurgeTimer = 0;
+                      e.x = 0;
                       e.knockbackResist = tbPhase.knockbackResist;
                       e.tbPressureTimer = pr.intervalSec;
+                      e.attackTimer = DT;
+                    } else {
+                      e.tbSurgeTimer = pr.durationSec;
+                      e.knockbackResist = pr.surgeKnockbackResist;
+                      if (e.tbSurgeTimer <= 1e-9) {
+                        e.tbSurgeTimer = 0;
+                        e.knockbackResist = tbPhase.knockbackResist;
+                        e.tbPressureTimer = pr.intervalSec;
+                      }
+                    }
+                    // [Commit 6B / #289 Boss #90A] Mirror src/sim/tidebringer.ts:2415-2426: Breachfang P3 launchTurretHeatAdd
+                    if (
+                      pr.launchTurretHeatAdd !== undefined &&
+                      Number.isFinite(pr.launchTurretHeatAdd) &&
+                      pr.launchTurretHeatAdd > 0
+                    ) {
+                      const clampedLaunchHeat = clamp(pr.launchTurretHeatAdd, 0, 40);
+                      if (clampedLaunchHeat > 0 && overheatLockTimer <= 0) {
+                        heat += clampedLaunchHeat;
+                        if (heat >= effectiveHeatMax) {
+                          triggerOverheat();
+                          if (hp <= 0) {
+                            break;
+                          }
+                          // [Commit 6B / Boss #89K R61-C2-1] Mirror src/sim/tidebringer.ts:2430-2446:
+                          // If launch heat tripped #04 overheat_blast and knocked a wall/near-wall lunge Boss off x=0, reset armed DT slam cd.
+                          if (
+                            (isWallBoss || launchWillReachWall) &&
+                            e.alive &&
+                            e.tbStaggerTimer <= 0 &&
+                            e.tbInterruptStaggerTimer <= 0 &&
+                            e.x > 1e-6
+                          ) {
+                            e.attackTimer = e.def.attackCooldownSec * 0.5;
+                          }
+                        }
+                      }
                     }
                   } else if (pr.kind === 'ranged_barrage') {
                     restoreTidebringerPhaseDefenseSim(e, tbPhase);
@@ -4287,6 +4484,10 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                       e.tbPressureTimer = pr.telegraphSec;
                     }
                   }
+                } else if (pr.kind === 'lunge_surge') {
+                  if (isWallBoss) {
+                    holdMeleeThisTick = true;
+                  }
                 } else if (pr.kind === 'ranged_barrage') {
                   applyBarrageCoreExposureSim(e, tbPhase);
                 }
@@ -4311,14 +4512,14 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                       applyBarrageCoreExposureSim(e, tbPhase);
                     }
                   } else if (pr.kind === 'lunge_surge') {
-                    // Mirror src/sim/tidebringer.ts:1632 — wall-parked Boss never initiates lunge_surge; cooldown resets to intervalSec post-surge
-                    if (e.x <= 2 / ROAD_TO_WORLD_SCALE) {
-                      e.tbPressureTimer = 0;
-                    } else {
-                      e.tbPressureTimer = 0;
-                      e.tbTelegraphTimer = pr.telegraphSec;
-                      e.tbTelegraphDamage = 0;
-                      e.tbTelegraphShieldDamage = 0;
+                    // [Commit 6B / Boss #89F] Mirror src/sim/tidebringer.ts:2468-2483:
+                    // Allow lunge_surge telegraphs at the wall while holding melee during brace.
+                    e.tbPressureTimer = 0;
+                    e.tbTelegraphTimer = pr.telegraphSec;
+                    e.tbTelegraphDamage = 0;
+                    e.tbTelegraphShieldDamage = 0;
+                    if (isWallBoss) {
+                      holdMeleeThisTick = true;
                     }
                   } else {
                     e.tbPressureTimer = 0;
@@ -4350,7 +4551,10 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         const effectiveStopRange = getEffectiveEnemyStopRange(e);
         if (e.x > effectiveStopRange) {
           e.x = Math.max(effectiveStopRange, e.x - moveSpeed * DT);
-        } else if (e.tidebringer === undefined || effectiveStopRange === 0) {
+        } else if (
+          (e.tidebringer === undefined || effectiveStopRange === 0) &&
+          !holdMeleeThisTick
+        ) {
           e.attackTimer -= DT;
           if (e.attackTimer <= 1e-9) {
             e.attackTimer += e.def.attackCooldownSec;
@@ -4841,17 +5045,11 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
             activeTidebringer !== undefined &&
             activeTidebringer.alive &&
             isWithinTurretRange(activeTidebringer, turret.stats.range);
-          // Under Ashencrown P3 Law 3 (+50% hot bonus), Redline (1.45*1.50*0.73 = 1.588x) beats cold-bore neutral;
-          // otherwise stay in cold-bore cycling (<25% snaps + Tier-0 cooling-while-firing, never entering >52% 0.73x penalty;
-          // if manual_vent_barrier is also owned, coldOnlyMode's needsBarrierClimb handles the single-tide barrier arm cleanly).
-          const law3RedlineOverride =
-            activeTidebringer !== undefined &&
-            activeTidebringer.alive &&
-            activeTidebringer.tidebringer?.phases[activeTidebringer.tbPhaseIdx]?.ruleOverride
-              ?.kind === 'redline_brinkmanship';
+          // [Commit 6C / #304 Core Slice J] Under Ashencrown P3 Law 3 (+50% bonus), #07 cold-bore window (<= coldThreshold)
+          // now qualifies directly for Law 3 (1.49 * 1.50 = 2.235x + 35% shred, strictly beating Redline 1.45*1.50*0.73 = 1.588x),
+          // so stay in cold-bore cycling instead of abandoning to Redline.
           const coldOnlyMode =
             mods.hasColdBore &&
-            !law3RedlineOverride &&
             !(profile === 'ace' && mods.hasMissingHpOverdrive && missingRatio > 0.25);
           // Tier 3 (1.9x heat / 1.55x FR = 0.816 DPS/heat) is reserved by ace for shockwaves and cold-start urgency (<45-50% heat)
           // Never fire Tier 3 inside 70%-90% Redline (bleeds heat >90% and loses +45% Redline damage!)
@@ -5409,11 +5607,18 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
               REDLINE_MAX_RATIO,
             );
             const redlineDamageMult = inRedline ? 1 + REDLINE_DAMAGE_BONUS : 1;
+            const shotHeatPctForColdBore = mods.hasColdBore ? toHeatPct(heat) : 0;
+            // [Commit 6C / #304 Core Slice J] Mirror src/sim/engine.ts:6889-6914:
+            // #07 cold-bore window (<= coldThreshold + 1e-6) also qualifies for T20 P3 redline_brinkmanship (+50%).
+            const inColdBoreWindow =
+              mods.hasColdBore &&
+              mods.coldBoreColdThreshold > 0 &&
+              shotHeatPctForColdBore <= mods.coldBoreColdThreshold + 1e-6;
             const lawHotDamageMult =
               shotLawHotDamageBonus > 0 &&
               overheatLockTimer <= 0 &&
               effectiveHeatMax > 0 &&
-              heat / effectiveHeatMax >= shotLawRedlineThresholdRatio - 1e-9
+              (inColdBoreWindow || heat / effectiveHeatMax >= shotLawRedlineThresholdRatio - 1e-9)
                 ? 1 + shotLawHotDamageBonus
                 : 1;
             const baseShotDamageMult =
@@ -5430,13 +5635,12 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
 
             let coldBoreShotMult = 1;
             if (mods.hasColdBore) {
-              const shotHeatPct = toHeatPct(heat);
-              if (shotHeatPct <= mods.coldBoreColdThreshold + 1e-6) {
+              if (inColdBoreWindow) {
                 coldBoreShotMult = mods.coldBoreColdDamageMult;
                 shotDamageMult *= coldBoreShotMult;
                 shotArmorShred = Math.min(1, shotArmorShred + mods.coldBoreColdArmorShredBonus);
                 telemetry.coldBoreShots += 1;
-              } else if (shotHeatPct > mods.coldBoreHotThreshold + 1e-6) {
+              } else if (shotHeatPctForColdBore > mods.coldBoreHotThreshold + 1e-6) {
                 coldBoreShotMult = mods.coldBoreHotDamageMult;
                 shotDamageMult *= coldBoreShotMult;
               }
