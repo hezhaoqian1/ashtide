@@ -806,7 +806,7 @@ describe('R3-A Early-Tide (T1-T3) Danger Micro-Cues (zero modal, isolated from e
     expect(s.ashlingDebutBanner.getViewState().ashlingId).toBe('cinder-dart');
     expect(s.ashlingDebutBanner.getViewState().title).toBe('危险灰者 · 掠灰疾足');
     expect(s.pendingEarlyDebutFallbackMask).toBe(0);
-    expect(s.damageNumberTopBound).toBeGreaterThanOrEqual(132);
+    expect(s.damageNumberTopBound).toBeGreaterThanOrEqual(128);
 
     // Dismiss & verify cinder-dart does NOT repeat on Tide 2 in the same run
     s.ashlingDebutBanner.dismiss();

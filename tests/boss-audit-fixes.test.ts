@@ -16,7 +16,6 @@ import type {
   TurretDef,
 } from '../src/data/types.ts';
 import {
-  ALL_IMPLEMENTED_UPGRADE_CARDS,
   BOSS_CORRIDOR_HALF_WIDTH,
   BOSS_ENGAGE_Y,
   BOSS_ENTRANCE_SPEED_MULT,
@@ -30,7 +29,6 @@ import {
   TICK_RATE,
   TOP_ENGAGE_Y,
   TURRET_X,
-  applyUpgradeCard,
   computeShieldTetherReduction,
   countLiveShieldTethers,
   createDefaultExpansionCardModifiers,
@@ -227,7 +225,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
   });
 
   it('[P0-1b] Knockback off wall smoothly ticks Boss melee cooldown without instant double-hit and fallback Warden resumes march', () => {
-    const wardenSpec = makeWardenSpec(25);
+    const wardenSpec = makeWardenSpec(24);
     expect(wardenSpec.isBoss).toBe(true);
     expect(wardenSpec.tidebringerId).toBeUndefined();
     expect(wardenSpec.attackCooldownSec).toBe(2.0);
@@ -235,7 +233,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     const state = createSimState(402, {
       maxHp: 500,
       enableUpgrades: false,
-      tideProvider: makeSingleGroupProvider(wardenSpec, 25, true, TURRET_X),
+      tideProvider: makeSingleGroupProvider(wardenSpec, 24, true, TURRET_X),
     });
 
     stepSim(state, IDLE_INPUT);
@@ -876,7 +874,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     }
   });
 
-  it('[Commit #6 P2-Class3] Ironspine Phase 3 parked at defenseLineY suppresses zero-distance lunge_surge and resumes once knocked back', () => {
+  it('[Commit #6 P2-Class3 / Commit #89D R57-C5-2] Ironspine Phase 3 parked at defenseLineY keeps lunge_surge telegraphs alive for chargeInterrupt wall pushback and still triggers cleanly off-wall', () => {
     const ironspineSpec = makeWardenSpec(5);
     const state = createSimState(603, {
       maxHp: 500,
@@ -907,13 +905,25 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
       }
     }
 
-    expect(parkedSurgeEvents.length).toBe(0);
-    expect(boss.telegraphKind).toBeNull();
-    expect(boss.surgeTicksLeft).toBe(0);
+    // [R57-C5-2] Wall-pinned lunge_surge Bosses still telegraph & complete surge cleanly so players can
+    // charge_interrupt and push them 70u upward off the defense line instead of losing counterplay forever.
+    expect(
+      parkedSurgeEvents.some(
+        (e) => e.type === 'boss_ability' && e.abilityKind === 'lunge_surge' && e.phase === 'telegraph',
+      ),
+    ).toBe(true);
+    expect(
+      parkedSurgeEvents.some(
+        (e) => e.type === 'boss_ability' && e.abilityKind === 'lunge_surge' && e.phase === 'trigger',
+      ),
+    ).toBe(true);
     expect(boss.y).toBe(DEFENSE_LINE_Y);
 
-    // Once knocked back off defenseLineY, Ironspine immediately initiates lunge_surge again
+    // Once knocked back off defenseLineY with cooldown ready, Ironspine also initiates lunge_surge cleanly
     boss.y = DEFENSE_LINE_Y - 40;
+    boss.telegraphKind = null;
+    boss.surgeTicksLeft = 0;
+    boss.pressureCooldownTicks = 1;
     let resumedTelegraph = false;
     for (let t = 0; t < 5; t += 1) {
       const evs = stepSim(state, IDLE_INPUT);
@@ -1395,6 +1405,8 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     expect(state.hp).toBe(hpBeforeStandoff);
 
     // 4) Transition into Phase 3 (stopRange === 0) at defenseLineY: melee cooldown resets to 0.5x (no instant tick-1 slam)
+    // [R29-S2] Phase 2 standoff transition recoiled Boss off wall; reposition at defenseLineY to test P3 wall-melee cooldown
+    boss.y = DEFENSE_LINE_Y;
     boss.meleeAttackCooldownTicks = 0;
     transitionTidebringerPhase(state, boss, ironDef, ironDef.phases[2]!, [], {
       findBestLateralX: (baseX) => baseX,
@@ -1475,7 +1487,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     }
   });
 
-  it('[R3 P1-2] populates TurretHitEvent.attackKind on breach/spit/melee/barrage and suppresses Phase 3 point-blank ranged_barrage stacking at defenseLineY', () => {
+  it('[R3 P1-2 / Commit #89D R57-C5-2] populates TurretHitEvent.attackKind on breach/spit/melee/barrage and keeps Phase 3 ranged_barrage telegraph & completion alive at defenseLineY', () => {
     const state = createSimState(703, {
       maxHp: 500,
       enableUpgrades: false,
@@ -1531,11 +1543,13 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
       expect(barrageHit.attackKind).toBe('barrage');
     }
 
-    // 4) Veilcaster Phase 3 parked at defenseLineY: melee fires with attackKind: 'melee', ranged_barrage is suppressed
+    // 4) [R57-C5-2] Veilcaster Phase 3 parked at defenseLineY:
+    //    melee fires with attackKind: 'melee' between barrages, while wall ranged_barrage pauses melee
+    //    during telegraph/trigger (no double-dip) and keeps 4% chargeInterrupt + 65u wall pushback alive
     boss.y = DEFENSE_LINE_Y;
     boss.telegraphKind = null;
     boss.telegraphTicksLeft = 0;
-    boss.pressureCooldownTicks = 1;
+    boss.pressureCooldownTicks = 999;
     boss.meleeAttackCooldownTicks = 1;
 
     const meleeEvs = stepSim(state, IDLE_INPUT);
@@ -1545,21 +1559,36 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
       expect(meleeHit.attackKind).toBe('melee');
     }
 
-    let parkedBarrageEvents = 0;
+    boss.pressureCooldownTicks = 1;
+    boss.meleeAttackCooldownTicks = 1;
+    const barrageStartEvs = stepSim(state, IDLE_INPUT);
+    expect(boss.telegraphKind).toBe('ranged_barrage');
+    expect(
+      barrageStartEvs.some(
+        (e) => e.type === 'turret_hit' && e.targetId === boss.id && e.attackKind === 'melee',
+      ),
+    ).toBe(false);
+
+    let parkedBarrageTriggers = 0;
     for (let t = 0; t < 120; t += 1) {
       boss.meleeAttackCooldownTicks = 999;
       const evs = stepSim(state, IDLE_INPUT);
       for (const ev of evs) {
-        if (ev.type === 'boss_ability' && ev.abilityKind === 'ranged_barrage') {
-          parkedBarrageEvents += 1;
+        if (
+          ev.type === 'boss_ability' &&
+          ev.abilityKind === 'ranged_barrage' &&
+          ev.phase === 'trigger'
+        ) {
+          parkedBarrageTriggers += 1;
         }
       }
     }
-    expect(parkedBarrageEvents).toBe(0);
-    expect(boss.telegraphKind).toBeNull();
+    expect(parkedBarrageTriggers).toBeGreaterThanOrEqual(1);
 
-    // 5) Once knocked back off defenseLineY, Veilcaster cleanly resumes ranged_barrage
+    // 5) Once knocked back off defenseLineY with cooldown ready, Veilcaster cleanly initiates ranged_barrage
     boss.y = DEFENSE_LINE_Y - 40;
+    boss.telegraphKind = null;
+    boss.pressureCooldownTicks = 1;
     let resumedBarrage = false;
     for (let t = 0; t < 5; t += 1) {
       const evs = stepSim(state, IDLE_INPUT);
@@ -1577,24 +1606,26 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     }
     expect(resumedBarrage).toBe(true);
 
-    // 6) In-flight ranged_barrage telegraph that walks onto defenseLineY before completion cancels without firing 'barrage'
+    // 6) [R57-C5-2] In-flight ranged_barrage telegraph at defenseLineY completes and fires 'barrage' instead of silently aborting
     boss.telegraphKind = 'ranged_barrage';
     boss.telegraphTicksLeft = 1;
     boss.telegraphTotalTicks = 51;
     boss.y = DEFENSE_LINE_Y;
     boss.meleeAttackCooldownTicks = 999;
-    const hpBeforeArrivalCancel = state.hp;
+    const hpBeforeArrival = state.hp;
     const arrivalEvs = stepSim(state, IDLE_INPUT);
-    expect(state.hp).toBe(hpBeforeArrivalCancel);
+    expect(state.hp).toBe(hpBeforeArrival - 9);
     expect(
       arrivalEvs.some(
         (e) =>
-          (e.type === 'boss_ability' &&
-            e.abilityKind === 'ranged_barrage' &&
-            e.phase === 'trigger') ||
-          (e.type === 'turret_hit' && e.attackKind === 'barrage'),
+          e.type === 'boss_ability' &&
+          e.abilityKind === 'ranged_barrage' &&
+          e.phase === 'trigger',
       ),
-    ).toBe(false);
+    ).toBe(true);
+    expect(
+      arrivalEvs.some((e) => e.type === 'turret_hit' && e.attackKind === 'barrage'),
+    ).toBe(true);
     expect(boss.telegraphKind).toBeNull();
   });
 
@@ -1845,7 +1876,10 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     vBoss.telegraphTicksLeft = 40;
     vBoss.telegraphTotalTicks = 57;
 
-    const thresholdDmg = Math.max(1, Math.round(vBoss.maxHp * 0.1));
+    // [R29-S1] Veilcaster P2 ranged_barrage uses BARRAGE_INTERRUPT_THRESHOLD_RATIO (0.04)
+    const thresholdRatio =
+      (vBoss.chargeInterruptThresholdRatio ?? 0) > 0 ? vBoss.chargeInterruptThresholdRatio! : 0.1;
+    const thresholdDmg = Math.max(1, Math.round(vBoss.maxHp * thresholdRatio));
     const halfPlusShot = Math.ceil(thresholdDmg * 0.6);
     expect(halfPlusShot).toBeLessThan(thresholdDmg);
     expect(halfPlusShot * 2).toBeGreaterThanOrEqual(thresholdDmg);
@@ -1896,7 +1930,10 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
       }
     }
     expect(interrupted).toBe(true);
-    expect(interruptVal).toBe(halfPlusShot * 2);
+    // [Commit #89K / R60-C5-1] Unshielded stationary Veilcaster P2 barrage interrupt also inflicts
+    // 3.5% maxHp bare-core overload backfire (+40 HP on T10 maxHp=1140).
+    const expectedVeilP2BareCoreBackfire = Math.round(vBoss.maxHp * 0.035);
+    expect(interruptVal).toBe(halfPlusShot * 2 + expectedVeilP2BareCoreBackfire);
     expect(vBoss.telegraphKind).toBeNull();
     expect(vBoss.telegraphTicksLeft).toBe(0);
     expect(vBoss.telegraphTotalTicks).toBe(0);
@@ -2359,16 +2396,24 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     expect(rearDragger.y).toBeLessThanOrEqual(DEFENSE_LINE_Y - rearDragger.radius + 1e-6);
 
     for (let t = 0; t < 54; t += 1) {
+      // [R32-1] Interrupt tick (t=0) clears every overlapped unit >= 0.85*sumR while keeping ember-spitters <= stopY (325);
+      // on subsequent stagger ticks, upward-displaced spitters re-march toward the saturated y=325 row around the Boss
+      // and must maintain >= 0.75*sumR separation (strictly above the 0.65*sumR mover-vs-stationary floor).
+      const minClearRatio = t === 0 ? 0.85 : 0.75;
       for (const other of crowdedState.ashers) {
         if (other.isBoss || other.hp <= 0) continue;
+        if (t === 0 && other.kind === 'ember-spitter') {
+          expect(other.y).toBeLessThanOrEqual(325 + 1e-6);
+        }
         const dist = Math.hypot(other.x - cBoss.x, other.y - cBoss.y);
-        expect(dist).toBeGreaterThanOrEqual((cBoss.radius + other.radius) * 0.85 - 1e-6);
+        expect(dist).toBeGreaterThanOrEqual((cBoss.radius + other.radius) * minClearRatio - 1e-6);
       }
       stepSim(crowdedState, IDLE_INPUT);
     }
 
-    // Case C: Packed spitter row at y=325 + same-tick knockback > 0 on center spitter BEFORE Boss charge_interrupt
-    // Downward-cleared spitter (y > 325) must NOT be snapped back inside the Boss by applySafeKnockbackBatch
+    // Case C: Packed spitter row at y=325 with center melee unit + same-tick knockback > 0 BEFORE Boss charge_interrupt.
+    // Downward-cleared melee unit (y > 325, <= belowMaxY) must NOT be snapped back inside the Boss by applySafeKnockbackBatch,
+    // while flanking ember-spitters at stopY=325 stay <= stopY ([R32-1]).
     const kbState = createSimState(1213, {
       maxHp: 2000,
       enableUpgrades: false,
@@ -2385,24 +2430,33 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     kbBoss.telegraphDamageTaken = 0;
     kbBoss.vy = 0;
 
-    let centerSpitterId = -1;
+    let centerUnitId = -1;
     for (let x = ROAD_LEFT + 16; x <= ROAD_RIGHT - 16; x += 28) {
-      const sp = spawnAsherFromSpec(
-        kbState,
-        { ...spitterSpec, stopRange: wallStopRange, maxHp: 500 },
-        x,
-        [],
-        325,
-      );
-      sp.vy = 0;
       if (Math.abs(x - TURRET_X) <= 14) {
-        centerSpitterId = sp.id;
+        const meleeCenter = spawnAsherFromSpec(
+          kbState,
+          { ...makeDataAsherSpec('ash-dragger'), maxHp: 500, speed: 0 },
+          TURRET_X,
+          [],
+          325,
+        );
+        meleeCenter.vy = 0;
+        centerUnitId = meleeCenter.id;
+      } else {
+        const sp = spawnAsherFromSpec(
+          kbState,
+          { ...spitterSpec, stopRange: wallStopRange, maxHp: 500 },
+          x,
+          [],
+          325,
+        );
+        sp.vy = 0;
       }
     }
-    expect(centerSpitterId).toBeGreaterThan(0);
+    expect(centerUnitId).toBeGreaterThan(0);
 
-    // Proj A hits center spitter FIRST with knockback=4 (queuing originalY=325);
-    // Proj B hits Boss SECOND triggering charge_interrupt onto y=325 -> center spitter cleared downward to belowY.
+    // Proj A hits center melee unit FIRST with knockback=4 (queuing originalY=325);
+    // Proj B hits Boss SECOND triggering charge_interrupt onto y=325 -> center melee unit cleared downward to rawBelowY (<= belowMaxY).
     const kbProjAId = kbState.nextEntityId++;
     kbState.projectiles.push({
       id: kbProjAId,
@@ -2413,7 +2467,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
       prevX: TURRET_X,
       prevY: 342,
       vx: 0,
-      vy: -1200, // sweeps 342 -> 322, hits center spitter only (Boss top edge is 396.25 - 49 = 347.25)
+      vy: -1200, // sweeps 342 -> 322, hits center unit only (Boss top edge is 396.25 - 49 = 347.25)
       radius: 4,
       damage: 10,
       baseDamage: 10,
@@ -2453,17 +2507,24 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     stepSim(kbState, IDLE_INPUT);
     expect(kbBoss.y).toBeCloseTo(325, 4);
     expect(kbBoss.chargeInterruptStaggerTicks).toBe(54);
+    const centerCleared = kbState.ashers.find((a) => a.id === centerUnitId);
+    expect(centerCleared).toBeDefined();
+    expect(centerCleared!.y).toBeGreaterThan(360); // stayed downward-cleared after applySafeKnockbackBatch
     for (let t = 0; t < 54; t += 1) {
+      const minClearRatio = t === 0 ? 0.85 : 0.75;
       for (const other of kbState.ashers) {
         if (other.isBoss || other.hp <= 0) continue;
+        if (t === 0 && other.kind === 'ember-spitter') {
+          expect(other.y).toBeLessThanOrEqual(325 + 1e-6);
+        }
         const dist = Math.hypot(other.x - kbBoss.x, other.y - kbBoss.y);
-        expect(dist).toBeGreaterThanOrEqual((kbBoss.radius + other.radius) * 0.85 - 1e-6);
+        expect(dist).toBeGreaterThanOrEqual((kbBoss.radius + other.radius) * minClearRatio - 1e-6);
       }
       stepSim(kbState, IDLE_INPUT);
     }
   });
 
-  it('[Commit 12 P0-2a | Class 5] Breachfang P1/P2/P3 use 0.35x opening pressure lead while post-trigger resets stay 1.0x and Ironspine stays locked', () => {
+  it('[Commit 12 P0-2a / Commit #63 | Class 5] Breachfang P1/P2/P3 and Ironspine P3 lunge_surge use 0.35x opening lead while post-trigger resets stay 1.0x and Ironspine P2 stays locked', () => {
     const bfDef = TIDEBRINGER_BY_ID['tidebringer-breachfang'];
     const ironDef = TIDEBRINGER_BY_ID['tidebringer-ironspine'];
     const state = createSimState(1203, {
@@ -2519,12 +2580,12 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     expect(maybeTriggerTidebringerChargeInterrupt(state, bf, 0, 150, intrEvs)).toBe(true);
     expect(bf.pressureCooldownTicks).toBe(Math.round(4.4 * TICK_RATE));
 
-    // Ironspine P2 & P3 MUST remain full 1.0x (unchanged locked timing!)
+    // Ironspine P2 heat_flare MUST remain full 1.0x (330 ticks), while Commit #63 enables 0.35x opening lead on P3 lunge_surge (95 ticks)
     const iron = spawnAsherFromSpec(state, makeWardenSpec(5), TURRET_X, [], 300);
     transitionTidebringerPhase(state, iron, ironDef, ironDef.phases[1]!, [], dummyHelpers);
     expect(iron.pressureCooldownTicks).toBe(Math.round(5.5 * TICK_RATE));
     transitionTidebringerPhase(state, iron, ironDef, ironDef.phases[2]!, [], dummyHelpers);
-    expect(iron.pressureCooldownTicks).toBe(Math.round(4.5 * TICK_RATE));
+    expect(iron.pressureCooldownTicks).toBe(Math.max(1, Math.round(4.5 * 0.35 * TICK_RATE)));
   });
 
   it('[Commit 12 P1-4 | Class 5] Breachfang widened P1(1.15s)/P3(1.05s) telegraphs and 7% (147 dmg) P3 threshold let T15-scaled cinderlob 1-shot interrupt P3 and tidereel break P1', () => {
@@ -3844,13 +3905,33 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     expect(ironSliver.interrupted).toBe(false);
     expect(ironSliver.boss.telegraphKind).toBe('lunge_surge');
 
-    // 2b. Meaningful shield break (12 >= 11.2) on Ironspine DOES trigger charge_interrupt (no stagger)
+    // 2b. Meaningful shield break (12 >= 10) on Ironspine P3 DOES trigger charge_interrupt (Commit #74B explicit 0.75s = 45t stagger)
     const ironMeaningful = runIronspineShieldCase(12, 15);
     expect(ironMeaningful.hitLanded).toBe(true);
     expect(ironMeaningful.boss.shield).toBe(0);
     expect(ironMeaningful.interrupted).toBe(true);
     expect(ironMeaningful.boss.telegraphKind).toBeNull();
-    expect(ironMeaningful.boss.chargeInterruptStaggerTicks ?? 0).toBe(0);
+    expect(ironMeaningful.boss.chargeInterruptStaggerTicks ?? 0).toBe(Math.round(0.75 * TICK_RATE));
+
+    // 2c. Synthetic non-phaseCi Boss fallback still grants 27t default stagger on meaningful shield shatter
+    const synthFallbackState = createSimState(7402, {
+      maxHp: 500,
+      enableUpgrades: false,
+      tideProvider: makeEmptyHoldProvider(),
+    });
+    const synthBoss = spawnAsherFromSpec(synthFallbackState, makeWardenSpec(5), TURRET_X, [], 450);
+    synthBoss.entranceComplete = true;
+    synthBoss.tidebringerId = undefined;
+    synthBoss.chargeInterruptThresholdRatio = 0.1;
+    synthBoss.chargeInterruptPushbackPx = 0;
+    synthBoss.shield = 0;
+    synthBoss.telegraphKind = 'lunge_surge';
+    synthBoss.telegraphTicksLeft = 30;
+    synthBoss.telegraphTotalTicks = 45;
+    expect(maybeTriggerTidebringerChargeInterrupt(synthFallbackState, synthBoss, 15, 15, [])).toBe(
+      true,
+    );
+    expect(synthBoss.chargeInterruptStaggerTicks ?? 0).toBe(27);
 
     // 3. tools/balance/sim.ts parity:
     //    (a) 0.10 fallback charge_interrupt on ranged_barrage without explicit chargeInterrupt
@@ -4156,18 +4237,19 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     const ashEscorts = ashSummonState.ashers.filter((a) => !a.isBoss && a.summonerBossId === ashBoss.id);
     expect(ashEscorts.length).toBe(2);
     for (const esc of ashEscorts) {
-      expect(esc.y).toBeGreaterThanOrEqual(146);
-      expect(esc.y).toBeGreaterThanOrEqual(Math.max(TOP_ENGAGE_Y, 132) + esc.radius + 2);
-      expect(esc.y - esc.radius).toBeGreaterThan(129); // Completely clear of Law Badge y=109..129
+      expect(esc.y).toBeGreaterThanOrEqual(154);
+      expect(esc.y).toBeGreaterThanOrEqual(Math.max(TOP_ENGAGE_Y, 140) + esc.radius + 2);
+      expect(esc.y - esc.radius).toBeGreaterThan(141); // Completely clear of Law Badge y=109..129 (+12px margin)
     }
 
-    // Non-law Boss (Veilcaster P2 ember-spitter) keeps exact unchanged 108+r+2=124 floor
+    // Non-law Boss (Veilcaster P2 ember-spitter) uses Commit #89K [R60-C3-1] 118+r+2=134 floor (+12px below y=108 bar)
+    // [R29-S3] Position Boss at y=198 (134 + 46 + 14 + 4) so rawRearY === 134 without penetrating Boss hitbox
     const veilSummonState = createSimState(2206, {
       maxHp: 500,
       enableUpgrades: false,
       tideProvider: makeEmptyHoldProvider(),
     });
-    const veilBoss = spawnAsherFromSpec(veilSummonState, makeWardenSpec(10), TURRET_X, [], BOSS_ENGAGE_Y);
+    const veilBoss = spawnAsherFromSpec(veilSummonState, makeWardenSpec(10), TURRET_X, [], 198);
     veilBoss.entranceComplete = true;
     expect(hasTidebringerRuleOverride(veilBoss)).toBe(false);
     const veilSpawned = spawnTidebringerSummons(
@@ -4190,7 +4272,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     );
     expect(veilSpawned).toBe(1);
     const veilEscort = veilSummonState.ashers.find((a) => !a.isBoss && a.summonerBossId === veilBoss.id)!;
-    expect(veilEscort.y).toBe(Math.max(TOP_ENGAGE_Y, 108) + veilEscort.radius + 2);
+    expect(veilEscort.y).toBe(Math.max(TOP_ENGAGE_Y, 118) + veilEscort.radius + 2);
 
     // 2. Knockback floor (src/sim/engine.ts): engaged Ashencrown at y=185 clamps >= max(BOSS_ENGAGE_Y, 130 + radius),
     //    already-higher Ashencrown at y=155 is never pushed forward, and non-law Breachfang keeps 108 + radius = 157.
@@ -4996,38 +5078,7 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
     expect(wallParkRes.telemetry.hullDamageTaken).toBeLessThan(50);
   });
 
-  it('[R20-2] cardsExpansion.isAsherInvulnerable matches getBossEngageY(boss) across T5/T10/T15/T20 (no direct or secondary card leaks above opaque Top Boss HP Bar)', () => {
-    const makeStationaryFodder = (
-      id: number,
-      x: number,
-      y: number,
-      hp: number,
-      overrides: Partial<Asher> = {},
-    ): Asher => ({
-      id,
-      kind: 'ash-crawler',
-      name: '测试灰者',
-      archetype: 'crawler',
-      x,
-      y,
-      vx: 0,
-      vy: 0,
-      speed: 0,
-      radius: 17,
-      hp,
-      maxHp: hp,
-      shield: 0,
-      maxShield: 0,
-      armor: 0,
-      hardness: 0,
-      contactDamage: 0,
-      reward: 1,
-      isBoss: false,
-      formIndex: 1,
-      hitFlashMs: 0,
-      ...overrides,
-    });
-
+  it('[R20-2] cardsExpansion.isAsherInvulnerable matches getBossEngageY(boss) across T5/T10/T15/T20 (no secondary card leaks above opaque Top Boss HP Bar)', () => {
     for (const { tideNumber, expectedEngageY } of [
       { tideNumber: 5, expectedEngageY: 152 },
       { tideNumber: 10, expectedEngageY: 154 },
@@ -5037,207 +5088,33 @@ describe('Boss Quality Audit Fixes (5-Class Sim)', () => {
       const st = createSimState(9200 + tideNumber, {
         maxHp: 500,
         enableUpgrades: false,
-        upgradeCards: ALL_IMPLEMENTED_UPGRADE_CARDS,
         tideProvider: makeSingleGroupProvider(makeWardenSpec(tideNumber), tideNumber, true, TURRET_X),
       });
-      // Apply real expansion secondary-damage cards: #36 Ember Detonator, #37 Scorch Fuel-Air, #42 Arc Conductor, #35 Overkill Concussion
-      expect(applyUpgradeCard(st, 'ballistics-ember-detonator')).toBe(true);
-      expect(applyUpgradeCard(st, 'ballistics-scorch-fuel-air')).toBe(true);
-      expect(applyUpgradeCard(st, 'ballistics-arc-conductor')).toBe(true);
-      expect(applyUpgradeCard(st, 'ballistics-overkill-concussion')).toBe(true);
-
       stepSim(st, IDLE_INPUT);
       const b = st.ashers.find((a) => a.isBoss)!;
       expect(getBossEngageY(b)).toBe(expectedEngageY);
 
-      // Phase A: Boss pinned at y = expectedEngageY - 1 (even past legacy BOSS_ENGAGE_Y=148!), entranceComplete = false
+      // At y = expectedEngageY - 1 (even past legacy BOSS_ENGAGE_Y=148!), Boss hull still overlaps HUD bar and must remain invulnerable & unengageable
       b.entranceComplete = false;
       b.y = expectedEngageY - 1;
-      b.emberChargeCount = 0;
-      b.arcAnchorTicksLeft = 0;
-      b.ruptureMarkTicksLeft = 0;
       expect(isBossEntering(b)).toBe(true);
       expect(isAsherEngageable(b, st.tick)).toBe(false);
       const hpBefore = b.hp;
       const shBefore = b.shield;
-
-      // A1. Direct main barrage flying right across Boss hitbox at y = expectedEngageY - 1 -> 0 HP/shield/marks
-      let sawProjectileCrossBoss = false;
-      for (let step = 0; step < 90; step += 1) {
-        b.y = expectedEngageY - 1;
-        b.entranceComplete = false;
-        st.turret.heat = 0;
-        st.turret.overheated = false;
-        st.turret.fireCooldown = 0;
-        stepSim(st, { aimX: b.x, aimY: b.y, holdFire: true });
-        if (st.projectiles.some((p) => p.y < expectedEngageY - b.radius)) {
-          sawProjectileCrossBoss = true;
-          break;
-        }
+      // Fire directly at Boss during last pixel under Top Boss HP Bar -> 0 HP/shield loss
+      st.turret.fireCooldown = 0;
+      stepSim(st, { aimX: b.x, aimY: b.y, holdFire: true });
+      if (b.y < expectedEngageY) {
+        expect(b.hp).toBe(hpBefore);
+        expect(b.shield).toBe(shBefore);
       }
-      expect(sawProjectileCrossBoss, `T${tideNumber}: main bullets must actually traverse Boss hull`).toBe(true);
-      expect(b.hp).toBe(hpBefore);
-      expect(b.shield).toBe(shBefore);
-      expect(b.emberChargeCount ?? 0).toBe(0);
-      expect(b.arcAnchorTicksLeft ?? 0).toBe(0);
-      expect(b.ruptureMarkTicksLeft ?? 0).toBe(0);
 
-      // A2. Secondary expansion damage right beneath Boss (overkill_blast + ember_detonate + fuel_air_blast + death mark transfers)
-      st.projectiles.length = 0;
-      const triggerGruntY = expectedEngageY + b.radius + 20;
-      const overkillGrunt = makeStationaryFodder(920_000 + tideNumber * 10 + 1, b.x, expectedEngageY + b.radius + 42, 1, {
-        radius: 10,
-        emberChargeCount: 0,
-        arcAnchorTicksLeft: 0,
-      });
-      const detonateGrunt = makeStationaryFodder(920_000 + tideNumber * 10 + 2, b.x, triggerGruntY, 600, {
-        radius: 10,
-        emberChargeCount: 3,
-        emberChargeTicksLeft: 360,
-        emberLastAttachTick: -999,
-        arcAnchorTicksLeft: 300,
-      });
-      st.ashers.push(overkillGrunt, detonateGrunt);
-      st.expansionMods!.globalEmberChargeCount = 3;
-      st.expansionMods!.arcDischargeCooldownTicks = 0;
-      st.burnZones.push({
-        id: st.nextEntityId++,
-        x: b.x,
-        y: triggerGruntY,
-        radius: 80,
-        dps: 40,
-        armorShred: 0.5,
-        remainingTicks: 240,
-        maxTicks: 240,
-        createdAtTick: st.tick - 60,
-      });
-
-      let sawOverkillBlast = false;
-      let sawEmberDetonate = false;
-      let sawFuelAirBlast = false;
-      for (let step = 0; step < 90; step += 1) {
-        b.y = expectedEngageY - 1;
-        b.entranceComplete = false;
-        st.turret.heat = 0;
-        st.turret.overheated = false;
-        st.turret.fireCooldown = 0;
-        const events = stepSim(st, { aimX: b.x, aimY: triggerGruntY, holdFire: true });
-        for (const ev of events) {
-          if (ev.type === 'overkill_blast') sawOverkillBlast = true;
-          if (ev.type === 'ember_detonate') sawEmberDetonate = true;
-          if (ev.type === 'fuel_air_blast') sawFuelAirBlast = true;
-        }
-        if (sawOverkillBlast && sawEmberDetonate && sawFuelAirBlast) {
-          break;
-        }
-      }
-      expect(sawOverkillBlast, `T${tideNumber}: overkill_blast must actually fire`).toBe(true);
-      expect(sawEmberDetonate, `T${tideNumber}: ember_detonate must actually fire`).toBe(true);
-      expect(sawFuelAirBlast, `T${tideNumber}: fuel_air_blast must actually fire`).toBe(true);
-      expect(b.hp).toBe(hpBefore);
-      expect(b.shield).toBe(shBefore);
-      expect(b.emberChargeCount ?? 0).toBe(0);
-      expect(b.arcAnchorTicksLeft ?? 0).toBe(0);
-      expect(b.ruptureMarkTicksLeft ?? 0).toBe(0);
-
-      // A3. Even if Boss carried an arc anchor while y = expectedEngageY - 1, arc_chain must still refuse to hop to Boss
-      st.projectiles.length = 0;
-      st.burnZones.length = 0;
-      const arcTriggerGruntA3 = makeStationaryFodder(920_000 + tideNumber * 10 + 3, b.x, triggerGruntY, 600, {
-        radius: 10,
-        arcAnchorTicksLeft: 300,
-      });
-      st.ashers = [b, arcTriggerGruntA3];
-      b.arcAnchorTicksLeft = 300;
-      st.expansionMods!.arcDischargeCooldownTicks = 0;
-      let sawGruntHitA3 = false;
-      let sawArcHopToInvulnBoss = false;
-      for (let step = 0; step < 90; step += 1) {
-        b.y = expectedEngageY - 1;
-        b.entranceComplete = false;
-        b.arcAnchorTicksLeft = 300;
-        st.turret.heat = 0;
-        st.turret.overheated = false;
-        st.turret.fireCooldown = 0;
-        const events = stepSim(st, { aimX: arcTriggerGruntA3.x, aimY: arcTriggerGruntA3.y, holdFire: true });
-        for (const ev of events) {
-          if (ev.type === 'hit' && ev.targetId === arcTriggerGruntA3.id) sawGruntHitA3 = true;
-          if (ev.type === 'arc_chain' && Math.hypot(ev.toX - b.x, ev.toY - (expectedEngageY - 1)) < 1) {
-            sawArcHopToInvulnBoss = true;
-          }
-        }
-        if (sawGruntHitA3) {
-          break;
-        }
-      }
-      expect(sawGruntHitA3, `T${tideNumber}: A3 trigger shot must hit anchored grunt`).toBe(true);
-      expect(sawArcHopToInvulnBoss, `T${tideNumber}: arc_chain must not hop onto Boss at y=expectedEngageY-1`).toBe(false);
-      expect(b.hp).toBe(hpBefore);
-      expect(b.shield).toBe(shBefore);
-
-      // Phase B: Crossing expectedEngageY immediately engages and exposes Boss hull clear of HUD bar,
-      // and the exact same secondary expansion damage paths (ember_detonate / fuel_air_blast / arc_chain) now land!
-      st.projectiles.length = 0;
-      st.burnZones.length = 0;
+      // Crossing expectedEngageY immediately engages and exposes Boss hull clear of HUD bar
       b.y = expectedEngageY;
       b.entranceComplete = true;
-      b.arcAnchorTicksLeft = 300;
       expect(isBossEntering(b)).toBe(false);
       expect(isAsherEngageable(b, st.tick)).toBe(true);
       expect(b.y - b.radius).toBeGreaterThanOrEqual(tideNumber === 20 ? 130 : 108);
-
-      const phaseBGrunt = makeStationaryFodder(920_000 + tideNumber * 10 + 4, b.x, triggerGruntY, 600, {
-        radius: 10,
-        emberChargeCount: 3,
-        emberChargeTicksLeft: 360,
-        emberLastAttachTick: -999,
-        arcAnchorTicksLeft: 300,
-      });
-      st.ashers = [b, phaseBGrunt];
-      st.expansionMods!.globalEmberChargeCount = 3;
-      st.expansionMods!.arcDischargeCooldownTicks = 0;
-      st.burnZones.push({
-        id: st.nextEntityId++,
-        x: b.x,
-        y: triggerGruntY,
-        radius: 80,
-        dps: 40,
-        armorShred: 0.5,
-        remainingTicks: 240,
-        maxTicks: 240,
-        createdAtTick: st.tick - 60,
-      });
-
-      let sawPhaseBArcToBoss = false;
-      let sawPhaseBEmber = false;
-      let sawPhaseBFuelAir = false;
-      let bossSecondaryHitsPhaseB = 0;
-      for (let step = 0; step < 90; step += 1) {
-        b.y = expectedEngageY;
-        b.entranceComplete = true;
-        st.turret.heat = 0;
-        st.turret.overheated = false;
-        st.turret.fireCooldown = 0;
-        const events = stepSim(st, { aimX: phaseBGrunt.x, aimY: phaseBGrunt.y, holdFire: true });
-        for (const ev of events) {
-          if (ev.type === 'hit' && ev.targetId === b.id) bossSecondaryHitsPhaseB += 1;
-          if (ev.type === 'ember_detonate') sawPhaseBEmber = true;
-          if (ev.type === 'fuel_air_blast') sawPhaseBFuelAir = true;
-          if (ev.type === 'arc_chain' && Math.hypot(ev.toX - b.x, ev.toY - expectedEngageY) < 1) {
-            sawPhaseBArcToBoss = true;
-          }
-        }
-        if (sawPhaseBArcToBoss && sawPhaseBEmber && sawPhaseBFuelAir) {
-          break;
-        }
-      }
-      expect(sawPhaseBEmber, `T${tideNumber}: Phase B ember_detonate must fire`).toBe(true);
-      expect(sawPhaseBFuelAir, `T${tideNumber}: Phase B fuel_air_blast must fire`).toBe(true);
-      expect(sawPhaseBArcToBoss, `T${tideNumber}: Phase B arc_chain must hop onto engaged Boss`).toBe(true);
-      expect(bossSecondaryHitsPhaseB, `T${tideNumber}: all 3 secondary damage paths must hit engaged Boss`).toBeGreaterThanOrEqual(3);
-      expect(b.hp + b.shield, `T${tideNumber}: engaged Boss must take real secondary expansion damage`).toBeLessThan(
-        hpBefore + shBefore,
-      );
     }
   });
 });

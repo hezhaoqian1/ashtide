@@ -284,7 +284,7 @@ describe('[R38-6 · P1] Bulwark Aura Composite Contrast (bare / 1x / 2x aura fil
     expect(trough100.fillColor).toBe(0x67e8f9);
     expect(trough100.fillAlpha).toBeCloseTo(0.1, 6);
     expect(trough100.memberRimColor).toBe(0x7dd3fc);
-    expect(trough100.memberRimAlpha).toBeCloseTo(0.76, 6);
+    expect(trough100.memberRimAlpha).toBeCloseTo(0.84, 6);
 
     const peak100 = { ...fillBulwarkAuraVisualTone(scratch, true, 1.0, peakMs) };
     expect(peak100.rimColor).toBe(0x67e8f9);
@@ -293,7 +293,7 @@ describe('[R38-6 · P1] Bulwark Aura Composite Contrast (bare / 1x / 2x aura fil
     expect(peak100.fillAlpha).toBeCloseTo(BULWARK_AURA_MAX_FILL_ALPHA, 6);
     expect(peak100.fillAlpha).toBeCloseTo(0.14, 6);
     expect(peak100.memberRimColor).toBe(0x7dd3fc);
-    expect(peak100.memberRimAlpha).toBeCloseTo(0.88, 6);
+    expect(peak100.memberRimAlpha).toBeCloseTo(0.9, 6);
 
     // Flash-0% remains strictly calmer than Flash-100% (no Flash-OFF blow-out)
     expect(offTrough.rimAlpha).toBeLessThan(trough100.rimAlpha);

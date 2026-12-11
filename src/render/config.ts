@@ -3,6 +3,7 @@ export interface AccessibilitySettings {
   readonly shakeIntensity: number;
   readonly flashEnabled: boolean;
   readonly flashIntensity: number;
+  readonly reducedMotion?: boolean | undefined;
 }
 
 export interface HitFlashConfig {
@@ -249,8 +250,15 @@ export function normalizeAccessibility(
       shakeIntensity: clamp01(base.shakeIntensity),
       flashEnabled: base.flashEnabled,
       flashIntensity: clamp01(base.flashIntensity),
+      ...(typeof base.reducedMotion === 'boolean' ? { reducedMotion: base.reducedMotion } : {}),
     };
   }
+  const reducedMotion =
+    typeof partial.reducedMotion === 'boolean'
+      ? partial.reducedMotion
+      : typeof base.reducedMotion === 'boolean'
+        ? base.reducedMotion
+        : undefined;
   return {
     shakeEnabled:
       typeof partial.shakeEnabled === 'boolean' ? partial.shakeEnabled : base.shakeEnabled,
@@ -258,6 +266,7 @@ export function normalizeAccessibility(
     flashEnabled:
       typeof partial.flashEnabled === 'boolean' ? partial.flashEnabled : base.flashEnabled,
     flashIntensity: clamp01(finiteOr(partial.flashIntensity, base.flashIntensity)),
+    ...(reducedMotion !== undefined ? { reducedMotion } : {}),
   };
 }
 
@@ -266,10 +275,10 @@ function normalizeTierConfig(
   base: DamageNumberTierConfig,
 ): DamageNumberTierConfig {
   return {
-    fontSizePx: Math.max(8, finiteOr(partial?.fontSizePx, base.fontSizePx)),
+    fontSizePx: Math.min(48, Math.max(8, Math.round(finiteOr(partial?.fontSizePx, base.fontSizePx)))),
     risePx: nonNegativeOr(partial?.risePx, base.risePx),
     lifetimeMs: Math.max(50, finiteOr(partial?.lifetimeMs, base.lifetimeMs)),
-    popScaleStart: Math.max(1, finiteOr(partial?.popScaleStart, base.popScaleStart)),
+    popScaleStart: Math.min(2.5, Math.max(0.5, finiteOr(partial?.popScaleStart, base.popScaleStart))),
     popDurationMs: nonNegativeOr(partial?.popDurationMs, base.popDurationMs),
   };
 }

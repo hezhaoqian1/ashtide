@@ -1,5 +1,5 @@
-import { TIDEBRINGER_BY_ID } from '../data/tidebringers';
-import type { BossExplosionStageKind } from './bossDeathFx';
+import { TIDEBRINGER_BY_ID, getTidebringerWarningLeadTicks } from '../data/tidebringers';
+import { lerpHexColor, type BossExplosionStageKind } from './bossDeathFx';
 import type { BossFormIndex, BossFormVisualProfile } from './bossPresentation';
 import { clamp, clamp01, lerp } from './config';
 
@@ -480,7 +480,7 @@ export const VEILCASTER_BUNDLE: TidebringerVisualBundle = freezeValue<Tidebringe
   visualRadiusMultiplier: 1.06,
   defaultNotches: VEILCASTER_NOTCHES,
   warning: freezeValue<TidebringerWarningTheme>({
-    warningLeadTicks: 120,
+    warningLeadTicks: getTidebringerWarningLeadTicks('tidebringer-veilcaster'),
     pulseHz: 1.75,
     edgeFlashColor: 0x38bdf8,
     edgeSteadyColor: 0x2fa8dc,
@@ -687,7 +687,7 @@ export const BREACHFANG_BUNDLE: TidebringerVisualBundle = freezeValue<Tidebringe
   visualRadiusMultiplier: 1.12,
   defaultNotches: BREACHFANG_NOTCHES,
   warning: freezeValue<TidebringerWarningTheme>({
-    warningLeadTicks: 135,
+    warningLeadTicks: getTidebringerWarningLeadTicks('tidebringer-breachfang'),
     pulseHz: 1.85,
     edgeFlashColor: 0xf97316,
     edgeSteadyColor: 0xd96b1f,
@@ -901,7 +901,7 @@ export const ASHENCROWN_BUNDLE: TidebringerVisualBundle = freezeValue<Tidebringe
   visualRadiusMultiplier: 1.24,
   defaultNotches: ASHENCROWN_NOTCHES,
   warning: freezeValue<TidebringerWarningTheme>({
-    warningLeadTicks: 90,
+    warningLeadTicks: getTidebringerWarningLeadTicks('tidebringer-ashencrown'),
     pulseHz: 1.92,
     edgeFlashColor: 0xfb7185,
     edgeSteadyColor: 0xd95f70,
@@ -1526,7 +1526,8 @@ export function createBossAbilityTelegraphScratch(): MutableBossAbilityTelegraph
  * Accessibility guarantees across ALL 8 known abilities + unknown fallback and ALL
  * `(progress, pulse01) ∈ [0, 1]²`:
  * - Blended ring, core fill, accent, and layered composite meet WCAG 1.4.11 >= 3.0:1 over #25282f asphalt.
- * - Strict luminance monotonicity `lum(0%) <= lum(50%) <= lum(100%)` with zero 0% > 50% inversion.
+ * - Continuous 0%..100% color & alpha ramp (`lerpHexColor` + alpha scaling) with strict luminance
+ *   monotonicity across all flash intensities and zero 0% -> 1% color cliff or 0% > 50% inversion.
  * - `fillAlpha` stays strictly <= 0.60 (within 0.62 WCAG large-area glow ceiling).
  * - Steady non-oscillating visual output when `flashEnabled` is false or `flashIntensity <= 0`.
  */
@@ -1600,9 +1601,24 @@ export function resolveBossAbilityVisual(
       : preset.canonicalKind;
   target.shape = preset.shape;
   target.label = preset.label;
-  target.ringColor = flashVisible ? preset.ringFlashColor : preset.ringSteadyColor;
-  target.coreColor = flashVisible ? preset.coreFlashColor : preset.coreSteadyColor;
-  target.accentColor = flashVisible ? preset.accentFlashColor : preset.accentSteadyColor;
+  target.ringColor =
+    effectiveFlash <= 0
+      ? preset.ringSteadyColor
+      : effectiveFlash >= 1
+        ? preset.ringFlashColor
+        : lerpHexColor(preset.ringSteadyColor, preset.ringFlashColor, effectiveFlash);
+  target.coreColor =
+    effectiveFlash <= 0
+      ? preset.coreSteadyColor
+      : effectiveFlash >= 1
+        ? preset.coreFlashColor
+        : lerpHexColor(preset.coreSteadyColor, preset.coreFlashColor, effectiveFlash);
+  target.accentColor =
+    effectiveFlash <= 0
+      ? preset.accentSteadyColor
+      : effectiveFlash >= 1
+        ? preset.accentFlashColor
+        : lerpHexColor(preset.accentSteadyColor, preset.accentFlashColor, effectiveFlash);
   target.ringAlpha = ringAlpha;
   target.fillAlpha = fillAlpha;
   target.accentAlpha = accentAlpha;

@@ -612,12 +612,13 @@ describe('R13 Retroactive Strict 5-Category Quality Audit Regressions', () => {
       s.renderWorld(1);
       s.renderHud();
 
-      // HUD overheat frame (x=1 or x=2.5) and breach frame (x=1 or x=3)
+      // HUD overheat frame (x=1 or x=2.5) and breach frame (smooth outerW=2.5..6 -> x=1.25..3, color=0xf87171)
       const overheatFrame = hudGfx.strokeRects.find((r) => (r.x === 1 || r.x === 2.5) && r.w > 500 && r.h > 900);
-      const breachFrames = hudGfx.strokeRects.filter((r) => (r.x === 1 || r.x === 3) && r.w > 500 && r.h > 900);
-      const breachFrame = breachFrames[0];
+      const breachFrame = hudGfx.strokeRects.find((r) => r.color === 0xf87171 && r.w > 500 && r.h > 900);
+      const breachInnerFrame = hudGfx.strokeRects.find((r) => r.color === 0xfca5a5 && r.w > 500 && r.h > 900);
       expect(overheatFrame).toBeDefined();
       expect(breachFrame).toBeDefined();
+      expect(breachInnerFrame).toBeDefined();
 
       // World defense-line breach accent line (width === 3 on fxGfx)
       const worldBreachLine = fxGfx.lineCalls.find((l) => l.width === 3);
@@ -631,7 +632,10 @@ describe('R13 Retroactive Strict 5-Category Quality Audit Regressions', () => {
         overheatLum: hexRelLum(blendOverBg(overheatFrame!.color, overheatFrame!.alpha, 0x181a1f)),
         overheatCr: contrastRatioHex(overheatFrame!.color, overheatFrame!.alpha, 0x181a1f),
         breachLum: hexRelLum(blendOverBg(breachFrame!.color, breachFrame!.alpha, 0x181a1f)),
-        breachCr: contrastRatioHex(breachFrame!.color, breachFrame!.alpha, 0x181a1f),
+        breachCr:
+          breachPeakScale < 1
+            ? contrastRatioHex(breachInnerFrame!.color, breachInnerFrame!.alpha, 0x181a1f)
+            : contrastRatioHex(breachFrame!.color, breachFrame!.alpha, 0x181a1f),
         worldBreachLum: hexRelLum(blendOverBg(worldBreachLine!.color, worldBreachLine!.alpha, 0x16181d)),
         worldBreachCr: contrastRatioHex(worldBreachLine!.color, worldBreachLine!.alpha, 0x25282f),
         turretHaloLum: hexRelLum(blendOverBg(turretHalo!.color, turretHalo!.alpha, 0x2f343e)),
@@ -1040,7 +1044,7 @@ describe('R13 Retroactive Strict 5-Category Quality Audit Regressions', () => {
       acc.renderWorld(1);
       acc.renderHud();
 
-      const border = hudGfx.strokeRects.find((r) => (r.x === 1 || r.x === 3) && r.w > 500 && r.h > 900);
+      const border = hudGfx.strokeRects.find((r) => r.color === 0xf87171 && r.w > 500 && r.h > 900);
       const worldStrip = fxGfx.lineCalls.find((l) => l.width === 3);
       expect(border).toBeDefined();
       expect(worldStrip).toBeDefined();

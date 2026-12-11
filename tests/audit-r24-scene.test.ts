@@ -392,6 +392,14 @@ interface R24SceneAccess {
     radiusSq: number;
   }>;
   activeBulwarkEmitterCount: number;
+  bossEscortAuraPool: Array<{
+    id: number;
+    simX: number;
+    simY: number;
+    radiusSq: number;
+    dr: number;
+  }>;
+  activeBossEscortAuraCount: number;
   bulwarkToneScratch: BulwarkAuraTone;
   damageNumberPool: DamageNumberPool;
   sweepCalloutLabel: MockLabelAccess;
@@ -697,6 +705,7 @@ describe('R24 In-Run Scene Combat Audit (R24-5, R24-6c, R24-7, SweepCallout-vs-P
       s.renderWorld(1);
 
       const sparkTris = fxGfx.triangles.filter((t) => {
+        if (t.color === 0x0d1015) return false;
         const cx = (t.x0 + t.x1 + t.x2) / 3;
         const cy = (t.y0 + t.y1 + t.y2) / 3;
         return Math.abs(cx - 270) < 12 && Math.abs(cy - 420) < 12;
@@ -861,16 +870,15 @@ describe('R24 In-Run Scene Combat Audit (R24-5, R24-6c, R24-7, SweepCallout-vs-P
     const crawler = makeAsher(701, { kind: 'crawler', x: cx, y: cy, radius: r });
 
     s.bulwarkEmitterPool.length = 0;
-    s.bulwarkEmitterPool.push({
+    s.activeBulwarkEmitterCount = 0;
+    s.bossEscortAuraPool[0] = {
       id: 700,
       simX: cx + 40,
       simY: cy,
-      x: cx + 40,
-      y: cy,
-      radius: 120,
       radiusSq: 120 * 120,
-    });
-    s.activeBulwarkEmitterCount = 1;
+      dr: 0.25,
+    };
+    s.activeBossEscortAuraCount = 1;
 
     for (const [flashEnabled, flashIntensity] of [
       [false, 0],

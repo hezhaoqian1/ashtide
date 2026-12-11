@@ -127,17 +127,19 @@ export const META_BONUS_BY_ID: Readonly<Record<MetaBonusId, MetaBonusDef>> = {
 };
 
 function clampInt(value: number, min: number, max: number): number {
+  const safeMin = min === 0 ? 0 : min;
+  const safeMax = max === 0 ? 0 : max;
   if (!Number.isFinite(value)) {
-    return min;
+    return safeMin;
   }
   const truncated = Math.trunc(value);
-  if (truncated < min) {
-    return min;
+  if (truncated < safeMin) {
+    return safeMin;
   }
-  if (truncated > max) {
-    return max;
+  if (truncated > safeMax) {
+    return safeMax;
   }
-  return truncated;
+  return truncated === 0 ? 0 : truncated;
 }
 
 export function isValidTurretId(id: unknown): id is TurretId {
@@ -149,6 +151,9 @@ export function isValidMetaCardId(id: unknown): id is string {
 }
 
 export function getMetaBonusNextCost(id: MetaBonusId, level: number): number | null {
+  if (typeof id !== 'string' || !Object.prototype.hasOwnProperty.call(META_BONUS_BY_ID, id)) {
+    return null;
+  }
   const def = META_BONUS_BY_ID[id];
   const clamped = clampInt(level, 0, def.maxLevel);
   if (clamped >= def.maxLevel) {
@@ -222,6 +227,7 @@ export function calculateRunAshSettlement(
     options?.enableFirstDefeatSupply === true &&
     outcome === 'defeat' &&
     finalTide >= 1 &&
+    finalTide <= 3 &&
     kills > 0 &&
     baseTotalAshEarned < FIRST_DEFEAT_ASH_FLOOR
       ? FIRST_DEFEAT_ASH_FLOOR - baseTotalAshEarned

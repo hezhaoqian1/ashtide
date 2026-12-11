@@ -28,6 +28,7 @@ export interface OnboardingViewInput {
   readonly visualTimeMs: number;
   readonly flashEnabled: boolean;
   readonly flashIntensity: number;
+  readonly reducedMotion?: boolean | undefined;
 }
 
 export interface OnboardingViewState {
@@ -101,7 +102,7 @@ const THERMAL_RESCUE_EARLY_DISMISS_RATIO = 0.55;
 const PROMPT_AIM_DESKTOP = '移动瞄准 · 自动开火';
 const PROMPT_AIM_TOUCH = '按住屏幕拖动瞄准 · 自动开火';
 const PROMPT_THROTTLE_DESKTOP = '滚轮/Q·E 换档 · 红线区 +45%伤';
-const PROMPT_THROTTLE_TOUCH = '点下方 -/+ 换档 · 红线区 +45%伤';
+const PROMPT_THROTTLE_TOUCH = '轻点档位或-/+换档 · 红线 +45%伤';
 const PROMPT_PICK_CARD_DESKTOP = '点击或按 1/2/3 选卡 · 立刻改写打法';
 const PROMPT_PICK_CARD_TOUCH = '轻点一张卡片 · 立刻改写打法';
 
@@ -145,7 +146,7 @@ function sanitizeIntensity01(value: number): number {
 }
 
 function isLiveGameplayPhase(phase: SimPhase): boolean {
-  return phase === 'combat' || phase === 'intermission' || phase === 'boss_intro';
+  return phase === 'combat' || phase === 'intermission';
 }
 
 function buildPatchFromMask(mask: number): OnboardingProgressPatch | null {
@@ -429,7 +430,7 @@ export class OnboardingFlowController {
       this.clearThermalRescueState();
     }
     const safeDt = Number.isFinite(dtMs) && dtMs > 0 ? dtMs : 0;
-    if (safeDt <= 0 || bannerDeferred === true) {
+    if (safeDt <= 0 || bannerDeferred === true || phase === 'boss_intro') {
       return false;
     }
 
@@ -907,7 +908,15 @@ export class OnboardingFlowController {
         PATCH_BIT_PICKED_CARD |
         PATCH_BIT_COMPLETED;
     }
-    const nextPendingMask = prevPendingMask & ~satisfiedMask;
+    let nextPendingMask = prevPendingMask & ~satisfiedMask;
+    if (
+      nextCompleted &&
+      !prevCompleted &&
+      !extCompleted &&
+      !(extAimed && extShiftedThrottle && extPickedCard)
+    ) {
+      nextPendingMask |= PATCH_BIT_COMPLETED;
+    }
 
     this.aimed = nextAimed;
     this.shiftedThrottle = nextShiftedThrottle;
@@ -1026,11 +1035,14 @@ export class OnboardingFlowController {
     const timeSec = (Number.isFinite(input.visualTimeMs) ? input.visualTimeMs : 0) * 0.001;
     const rawIntensity = sanitizeIntensity01(input.flashIntensity);
     const effectiveFlash = input.flashEnabled ? rawIntensity : 0;
+    const reducedMotion = input.reducedMotion === true;
 
     let pulseAlpha = 0;
     if (bannerVisible && cueTarget !== 'none') {
       if (effectiveFlash > 0) {
-        const pulse01 = 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * ONBOARDING_PULSE_HZ);
+        const pulse01 = reducedMotion
+          ? 0
+          : 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * ONBOARDING_PULSE_HZ);
         pulseAlpha = clamp01(
           ONBOARDING_PULSE_STEADY_ALPHA +
             (ONBOARDING_PULSE_FLASH_BOOST + ONBOARDING_PULSE_SWING_ALPHA * pulse01) *
@@ -1042,7 +1054,7 @@ export class OnboardingFlowController {
     }
 
     let aimGuideOffset = 0;
-    if (bannerVisible && cueTarget === 'road_aim' && effectiveFlash > 0) {
+    if (bannerVisible && cueTarget === 'road_aim' && effectiveFlash > 0 && !reducedMotion) {
       const rawOffset =
         Math.sin(timeSec * TWO_PI * ONBOARDING_AIM_GUIDE_HZ) *
         ONBOARDING_AIM_GUIDE_AMPLITUDE_PX *

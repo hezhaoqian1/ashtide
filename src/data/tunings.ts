@@ -3,11 +3,11 @@ import type { FieldTuningDef } from './types.ts';
 const BARREL_RIFLING: FieldTuningDef = {
   id: 'tuning-barrel-rifling',
   name: '膛线精校',
-  summary: '炮弹基础伤害永久 +1.1%（单局最多叠加 5 层），稳步拉高单发击穿效率。',
+  summary: '炮弹基础伤害永久 +1.4%（单局最多叠加 5 层），稳步拉高单发击穿效率。',
   maxStacks: 5,
   effect: {
     kind: 'barrel_damage',
-    damageBonusRatio: 0.011,
+    damageBonusRatio: 0.014,
   },
 };
 
@@ -26,12 +26,12 @@ const FEED_SERVO: FieldTuningDef = {
 const COOLING_FINS: FieldTuningDef = {
   id: 'tuning-cooling-fins',
   name: '散热扩容',
-  summary: '散热速率永久 +1.7%，热量上限提高 +4 点（单局最多叠加 5 层，拓宽红线甜点区与抗热涌余量）。',
+  summary: '散热速率永久 +0.7%，热量上限提高 +2 点（单局最多叠加 5 层，拓宽红线甜点区与抗热涌余量）。',
   maxStacks: 5,
   effect: {
     kind: 'cooling_capacity',
-    coolRateBonusRatio: 0.017,
-    heatCapacityBonus: 4,
+    coolRateBonusRatio: 0.007,
+    heatCapacityBonus: 2,
   },
 };
 

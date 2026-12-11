@@ -763,6 +763,7 @@ describe('R24 Canvas, Pipeline & Turret Polish Audit Regressions', () => {
         const streak = spy.ops.find(
           (op) =>
             op.op === 'stroke' &&
+            op.color.toUpperCase() !== '#0D1015' &&
             op.pathPoints.length === 2 &&
             Math.abs(op.pathPoints[0]![0] - 640) < 0.01 &&
             Math.abs(op.pathPoints[0]![1] - 390) < 0.01 &&
@@ -902,7 +903,7 @@ describe('R24 Canvas, Pipeline & Turret Polish Audit Regressions', () => {
     expect(gOn.triangles.length).toBeGreaterThan(80);
 
     // Inspect every bright vein/ring triangle edge length: no single straight yellow stick spanning > 0.72 * r (50.4px)!
-    const darkChars = new Set([0x141316, 0x221714]);
+    const darkChars = new Set([0x0d1015, 0x141316, 0x221714]);
     let maxBrightTriEdge = 0;
     let innerRingTris = 0;
     let veinCoreTris = 0;

@@ -1,4 +1,5 @@
 import type {
+  Asher,
   AsherSpec,
   ThrottleTier,
   ThrottleTierSpec,
@@ -42,6 +43,7 @@ export const ROAD_TO_WORLD_SCALE = 0.75;
 export const RICOCHET_SEARCH_SCALE = 1.15;
 export const INTERMISSION_COOL_MULTIPLIER = 1.6;
 export const PROJECTILE_DESPAWN_MARGIN = 64;
+export const BLADE_MAX_FLANK_ARC = 24;
 export const TOP_ENGAGE_Y = 74;
 export const BOSS_ENGAGE_Y = 148;
 export const BOSS_ENTRANCE_SPEED_MULT = 1.9;
@@ -189,3 +191,73 @@ export const DEFAULT_ASHER_SPEC: AsherSpec = {
   contactDamage: 12,
   reward: 10,
 };
+
+const pendingBossArrivalIdsScratch: number[] = [];
+let pendingBossArrivalCount = 0;
+
+export function isBossPendingPhase1ArrivalSync(
+  asher: { readonly isBoss: boolean; readonly id?: number },
+): boolean {
+  if (!asher.isBoss || pendingBossArrivalCount === 0 || asher.id === undefined) {
+    return false;
+  }
+  for (let i = 0; i < pendingBossArrivalCount; i += 1) {
+    if (pendingBossArrivalIdsScratch[i] === asher.id) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function recordPendingBossArrivalId(id: number): void {
+  for (let i = 0; i < pendingBossArrivalCount; i += 1) {
+    if (pendingBossArrivalIdsScratch[i] === id) {
+      return;
+    }
+  }
+  pendingBossArrivalIdsScratch[pendingBossArrivalCount] = id;
+  pendingBossArrivalCount += 1;
+}
+
+export function hasPendingBossArrivalIds(): boolean {
+  return pendingBossArrivalCount > 0;
+}
+
+export function clearPendingBossArrivalIds(): void {
+  pendingBossArrivalCount = 0;
+}
+
+export const FLARE_SKITTER_POUNCE_MIN_Y = 600;
+export const FLARE_SKITTER_POUNCE_KB_RESIST_FLOOR = 0.6;
+export const FLARE_SKITTER_POUNCE_BASE_SPEED_MULT = 1.05;
+export const FLARE_SKITTER_POUNCE_SPEED_MULT = 1.35;
+
+/**
+ * Pure stateless predicate for `#10 flare-skitter` (and E3 `flare-skitter-surge`) red-zone pounce:
+ * active strictly for non-Boss self-destruct units once `y >= FLARE_SKITTER_POUNCE_MIN_Y` (600).
+ */
+export function isFlareSkitterPounceActive(
+  asher: Pick<Asher, 'isBoss' | 'selfDestructOnAttack' | 'y'>,
+): boolean {
+  return (
+    !asher.isBoss &&
+    asher.selfDestructOnAttack === true &&
+    Number.isFinite(asher.y) &&
+    asher.y >= FLARE_SKITTER_POUNCE_MIN_Y
+  );
+}
+
+/**
+ * Resolves effective knockback & soft-control resist including `#10 flare-skitter` red-zone `0.60` floor.
+ * Lives in leaf `constants.ts` (and re-exported by `engine.ts`) so `engine.ts` and `cardsExpansion.ts`
+ * share one SSOT without circular ESM initialization.
+ */
+export function resolveEffectiveKnockbackResist(
+  asher: Pick<Asher, 'kbResist' | 'isBoss' | 'selfDestructOnAttack' | 'y'>,
+): number {
+  const raw = asher.kbResist ?? 0;
+  const baseResist = Number.isFinite(raw) ? (raw < 0 ? 0 : raw > 1 ? 1 : raw) : 0;
+  return isFlareSkitterPounceActive(asher)
+    ? Math.max(baseResist, FLARE_SKITTER_POUNCE_KB_RESIST_FLOOR)
+    : baseResist;
+}
