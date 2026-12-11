@@ -3332,11 +3332,11 @@ export class AshtideScene extends Phaser.Scene {
   private onboardingStepTagLabel!: Phaser.GameObjects.Text;
   private onboardingPromptLabel!: Phaser.GameObjects.Text;
   private onboardingConfirmLabel!: Phaser.GameObjects.Text;
-  private spaceKey!: Phaser.Input.Keyboard.Key;
-  private restartKey!: Phaser.Input.Keyboard.Key;
-  private muteToggleKey!: Phaser.Input.Keyboard.Key;
-  private shakeToggleKey!: Phaser.Input.Keyboard.Key;
-  private flashToggleKey!: Phaser.Input.Keyboard.Key;
+  private spaceKey: Phaser.Input.Keyboard.Key | undefined;
+  private restartKey: Phaser.Input.Keyboard.Key | undefined;
+  private muteToggleKey: Phaser.Input.Keyboard.Key | undefined;
+  private shakeToggleKey: Phaser.Input.Keyboard.Key | undefined;
+  private flashToggleKey: Phaser.Input.Keyboard.Key | undefined;
   private cleanupInputListeners: (() => void) | null = null;
   private cleanupViewportListeners: (() => void) | null = null;
   private cleanupSceneLifecycle: (() => void) | null = null;
@@ -4550,117 +4550,149 @@ export class AshtideScene extends Phaser.Scene {
   public create(): void {
     // Clean up any leftover listeners/pools if create() is re-entered without prior SHUTDOWN
     this.cleanupSceneLifecycle?.();
-    this.initTouchTrackerForEnvironment();
-    if (this.soundEngineDisposed) {
-      this.soundEngine = new ProceduralSoundEngine();
-      this.soundEngineDisposed = false;
-    }
-    this.soundEngine.setMuted(this.audioMuted);
-    this.readStressQueryConfig();
-    this.stressQueryConfigRead = true;
-    if (
-      this.metaStore !== null &&
-      this.metaStore.isReadOnly() !== this.isMetaPersistenceDisabled()
-    ) {
-      this.unsubscribeMetaStore?.();
-      this.unsubscribeMetaStore = null;
-      this.metaStore = null;
-    }
-    const store = this.getMetaStore();
-    this.unsubscribeMetaStore?.();
-    this.metaStoreRevision = 0;
-    this.devCardsSelectedTurretId = null;
-    this.cachedLoadoutSignature = '';
-    this.cachedLoadoutSignatureRevision = -1;
-    this.cachedMetaSaveFailed = false;
-    this.cachedMetaSaveFailedRevision = -1;
-    this.unsubscribeMetaStore = store.subscribe((nextState) => {
-      this.metaStoreRevision += 1;
+    try {
+      this.initTouchTrackerForEnvironment();
+      if (this.soundEngineDisposed) {
+        this.soundEngine = new ProceduralSoundEngine();
+        this.soundEngineDisposed = false;
+      }
+      this.soundEngine.setMuted(this.audioMuted);
+      this.readStressQueryConfig();
+      this.stressQueryConfigRead = true;
       if (
-        this.devCardsMode === null ||
-        (this.devCardsSelectedTurretId !== null &&
-          !nextState.unlockedTurretIds.includes(this.devCardsSelectedTurretId))
+        this.metaStore !== null &&
+        this.metaStore.isReadOnly() !== this.isMetaPersistenceDisabled()
       ) {
-        this.devCardsSelectedTurretId = null;
+        this.unsubscribeMetaStore?.();
+        this.unsubscribeMetaStore = null;
+        this.metaStore = null;
       }
-      if (!this.isMetaPersistenceDisabled() && this.onboardingFlow) {
-        if (this.onboardingFlow.syncExternalProgress(nextState.onboarding)) {
-          if (
-            this.onboardingFlow.isCompleted() ||
-            (this.sim?.phase === 'upgrade' && nextState.onboarding.pickedCard)
-          ) {
-            this.hideOnboardingCueLabels();
-          }
-          this.resetArmoryOverlayCache();
-          this.resetUpgradeOverlayCache();
+      const store = this.getMetaStore();
+      this.unsubscribeMetaStore?.();
+      this.metaStoreRevision = 0;
+      this.devCardsSelectedTurretId = null;
+      this.cachedLoadoutSignature = '';
+      this.cachedLoadoutSignatureRevision = -1;
+      this.cachedMetaSaveFailed = false;
+      this.cachedMetaSaveFailedRevision = -1;
+      this.unsubscribeMetaStore = store.subscribe((nextState) => {
+        this.metaStoreRevision += 1;
+        if (
+          this.devCardsMode === null ||
+          (this.devCardsSelectedTurretId !== null &&
+            !nextState.unlockedTurretIds.includes(this.devCardsSelectedTurretId))
+        ) {
+          this.devCardsSelectedTurretId = null;
         }
+        if (!this.isMetaPersistenceDisabled() && this.onboardingFlow) {
+          if (this.onboardingFlow.syncExternalProgress(nextState.onboarding)) {
+            if (
+              this.onboardingFlow.isCompleted() ||
+              (this.sim?.phase === 'upgrade' && nextState.onboarding.pickedCard)
+            ) {
+              this.hideOnboardingCueLabels();
+            }
+            this.resetArmoryOverlayCache();
+            this.resetUpgradeOverlayCache();
+          }
+        }
+      });
+      this.armoryOpen = false;
+      this.armoryInputLockMs = 0;
+      this.armoryLoadoutChanged = false;
+      this.armoryMidRunRestartArmed = false;
+      this.armoryNotice = '';
+      this.armoryUnlockPulseMs = 0;
+      this.armoryUnlockPulseRect = null;
+      this.turretShowcase.close();
+      this.showcaseCuesScratch.length = 0;
+      this.lastShowcaseTitleTurretId = null;
+      this.hasSettledCurrentRun = false;
+      this.lastRunSettlement = null;
+      this.settlementRollMs = 0;
+      this.settlementRollTickMs = 0;
+      this.settlementRollChimePlayed = false;
+      this.resetSettlementOverlayCache();
+      this.resetArmoryOverlayCache();
+      this.resetPausedBackdropCache();
+
+      this.cameras.main.setBackgroundColor('#181a1f');
+      if (this.managedTexts.length > 0) {
+        this.rollbackManagedTexts(0);
       }
-    });
-    this.armoryOpen = false;
-    this.armoryInputLockMs = 0;
-    this.armoryLoadoutChanged = false;
-    this.armoryMidRunRestartArmed = false;
-    this.armoryNotice = '';
-    this.armoryUnlockPulseMs = 0;
-    this.armoryUnlockPulseRect = null;
-    this.turretShowcase.close();
-    this.showcaseCuesScratch.length = 0;
-    this.lastShowcaseTitleTurretId = null;
-    this.hasSettledCurrentRun = false;
-    this.lastRunSettlement = null;
-    this.settlementRollMs = 0;
-    this.settlementRollTickMs = 0;
-    this.settlementRollChimePlayed = false;
-    this.resetSettlementOverlayCache();
-    this.resetArmoryOverlayCache();
-    this.resetPausedBackdropCache();
+      this.managedTexts = [];
+      this.syncCameraViewport();
+      this.bindViewportResize();
 
-    this.cameras.main.setBackgroundColor('#181a1f');
-    this.managedTexts = [];
-    this.syncCameraViewport();
-    this.bindViewportResize();
+      this.createStaticHighway();
+      this.worldGfx = this.add.graphics().setDepth(10);
+      this.fxGfx = this.add.graphics().setDepth(20);
+      this.hudGfx = this.add.graphics().setDepth(40).setScrollFactor(0);
+      this.a11yPillsGfx = this.add.graphics().setDepth(41).setScrollFactor(0);
+      this.lastA11yPillsKey = -1;
+      this.overlayGfx = this.add.graphics().setDepth(60).setScrollFactor(0);
+      this.installFastGraphicsOnWebGL();
 
-    this.createStaticHighway();
-    this.worldGfx = this.add.graphics().setDepth(10);
-    this.fxGfx = this.add.graphics().setDepth(20);
-    this.hudGfx = this.add.graphics().setDepth(40).setScrollFactor(0);
-    this.a11yPillsGfx = this.add.graphics().setDepth(41).setScrollFactor(0);
-    this.lastA11yPillsKey = -1;
-    this.overlayGfx = this.add.graphics().setDepth(60).setScrollFactor(0);
-    this.installFastGraphicsOnWebGL();
+      this.createHud();
+      this.damageNumberPool = new DamageNumberPool(undefined, 0x5a17c3d1, {
+        left: ROAD_LEFT,
+        right: ROAD_RIGHT,
+        top: TOP_ENGAGE_Y - 8,
+        bottom: DEFENSE_LINE_Y,
+        orientation: 'vertical',
+      });
+      this.damageNumberRenderer = new PhaserDamageNumberRenderer(
+        this,
+        this.damageNumberPool.capacity,
+        this.textResolution,
+        4,
+      );
+      this.createParticlePool();
+      this.createImpactRingPool();
+      this.createBlastBandPool();
+      this.createChainSweepPool();
+      this.createExpansionFxPools();
+      this.bindInput();
+      this.touchTracker.resetAllPointers();
+      this.clearPendingTouchModalTaps();
+      const isMetaDisabled = this.isMetaPersistenceDisabled();
+      this.onboardingFlow = new OnboardingFlowController({
+        initialProgress: isMetaDisabled
+          ? DEFAULT_ONBOARDING_PROGRESS
+          : store.getState().onboarding,
+        disabled: isMetaDisabled,
+      });
 
-    this.createHud();
-    this.damageNumberPool = new DamageNumberPool(undefined, 0x5a17c3d1, {
-      left: ROAD_LEFT,
-      right: ROAD_RIGHT,
-      top: TOP_ENGAGE_Y - 8,
-      bottom: DEFENSE_LINE_Y,
-      orientation: 'vertical',
-    });
-    this.damageNumberRenderer = new PhaserDamageNumberRenderer(
-      this,
-      this.damageNumberPool.capacity,
-      this.textResolution,
-      4,
-    );
-    this.createParticlePool();
-    this.createImpactRingPool();
-    this.createBlastBandPool();
-    this.createChainSweepPool();
-    this.createExpansionFxPools();
-    this.bindInput();
-    this.touchTracker.resetAllPointers();
-    this.clearPendingTouchModalTaps();
-    const isMetaDisabled = this.isMetaPersistenceDisabled();
-    this.onboardingFlow = new OnboardingFlowController({
-      initialProgress: isMetaDisabled
-        ? DEFAULT_ONBOARDING_PROGRESS
-        : store.getState().onboarding,
-      disabled: isMetaDisabled,
-    });
-
-    this.startNewRun(this.runSeed);
-    this.mountReadonlyTelemetry();
+      this.startNewRun(this.runSeed);
+      this.mountReadonlyTelemetry();
+    } catch (err) {
+      if (this.cleanupSceneLifecycle !== null) {
+        this.runCleanupSafely(this.cleanupSceneLifecycle);
+      } else {
+        const cleanupInput = this.cleanupInputListeners;
+        this.cleanupInputListeners = null;
+        this.runCleanupSafely(cleanupInput);
+        const cleanupViewport = this.cleanupViewportListeners;
+        this.cleanupViewportListeners = null;
+        this.runCleanupSafely(cleanupViewport);
+        const cleanupTel = this.cleanupTelemetry;
+        this.cleanupTelemetry = null;
+        this.runCleanupSafely(cleanupTel);
+        const unsubMeta = this.unsubscribeMetaStore;
+        this.unsubscribeMetaStore = null;
+        this.runCleanupSafely(unsubMeta);
+        this.runCleanupSafely(() => {
+          this.damageNumberRenderer?.destroy();
+        });
+        this.runCleanupSafely(() => {
+          this.destroySceneDisplayObjects();
+        });
+        this.managedTexts.length = 0;
+        this.hudActive = false;
+        this.clearLazyOverlayHudRefs();
+      }
+      throw err;
+    }
   }
 
   private readStressQueryConfig(): void {
@@ -7551,14 +7583,20 @@ export class AshtideScene extends Phaser.Scene {
       return key;
     };
 
-    this.spaceKey = registerKey(Phaser.Input.Keyboard.KeyCodes.SPACE);
-    this.restartKey = registerKey(Phaser.Input.Keyboard.KeyCodes.R);
-    this.muteToggleKey = registerKey(Phaser.Input.Keyboard.KeyCodes.M);
-    this.shakeToggleKey = registerKey(Phaser.Input.Keyboard.KeyCodes.V);
-    this.flashToggleKey = registerKey(Phaser.Input.Keyboard.KeyCodes.B);
+    this.spaceKey = undefined;
+    this.restartKey = undefined;
+    this.muteToggleKey = undefined;
+    this.shakeToggleKey = undefined;
+    this.flashToggleKey = undefined;
 
     const keyDownCleanups: Array<() => void> = [];
-    if (keyboard !== null) {
+    if (keyboard != null) {
+      this.spaceKey = registerKey(Phaser.Input.Keyboard.KeyCodes.SPACE);
+      this.restartKey = registerKey(Phaser.Input.Keyboard.KeyCodes.R);
+      this.muteToggleKey = registerKey(Phaser.Input.Keyboard.KeyCodes.M);
+      this.shakeToggleKey = registerKey(Phaser.Input.Keyboard.KeyCodes.V);
+      this.flashToggleKey = registerKey(Phaser.Input.Keyboard.KeyCodes.B);
+
       const cardKeyBindings: ReadonlyArray<{ readonly code: number; readonly index: number }> = [
         { code: Phaser.Input.Keyboard.KeyCodes.ONE, index: 0 },
         { code: Phaser.Input.Keyboard.KeyCodes.TWO, index: 1 },
@@ -7709,7 +7747,7 @@ export class AshtideScene extends Phaser.Scene {
       armoryToggleKey.on('down', onArmoryToggleDown);
       armoryEscKey.on('down', onArmoryEscDown);
       armoryEnterKey.on('down', onEnterKeyDown);
-      this.spaceKey.on('down', onSpaceKeyDown);
+      this.spaceKey?.on('down', onSpaceKeyDown);
       keyDownCleanups.push(() => {
         armoryToggleKey.off('down', onArmoryToggleDown);
         armoryEscKey.off('down', onArmoryEscDown);
@@ -9321,10 +9359,10 @@ export class AshtideScene extends Phaser.Scene {
     this.input.on('pointerupoutside', handlePointerUpOutside);
     this.input.on('pointercancel', handlePointerCancel);
     this.input.on(Phaser.Input.Events.GAME_OUT, handleGameOut);
-    this.restartKey.on('down', handleRestartDown);
-    this.muteToggleKey.on('down', handleMuteToggleDown);
-    this.shakeToggleKey.on('down', handleShakeToggleDown);
-    this.flashToggleKey.on('down', handleFlashToggleDown);
+    this.restartKey?.on('down', handleRestartDown);
+    this.muteToggleKey?.on('down', handleMuteToggleDown);
+    this.shakeToggleKey?.on('down', handleShakeToggleDown);
+    this.flashToggleKey?.on('down', handleFlashToggleDown);
 
     const handleBlur = (): void => {
       this.resetHeldInputs();
@@ -9467,28 +9505,51 @@ export class AshtideScene extends Phaser.Scene {
       }
       registeredKeys.length = 0;
       registeredKeyCodes.length = 0;
+      this.spaceKey = undefined;
+      this.restartKey = undefined;
+      this.muteToggleKey = undefined;
+      this.shakeToggleKey = undefined;
+      this.flashToggleKey = undefined;
     };
 
     const handleSceneCleanup = (): void => {
-      this.events.off(Phaser.Scenes.Events.SHUTDOWN, handleSceneCleanup);
-      this.events.off(Phaser.Scenes.Events.DESTROY, handleSceneCleanup);
+      this.runCleanupSafely(() => {
+        this.events.off(Phaser.Scenes.Events.SHUTDOWN, handleSceneCleanup);
+        this.events.off(Phaser.Scenes.Events.DESTROY, handleSceneCleanup);
+      });
       this.cleanupSceneLifecycle = null;
 
-      this.cleanupInputListeners?.();
+      const cleanupInput = this.cleanupInputListeners;
       this.cleanupInputListeners = null;
-      this.cleanupViewportListeners?.();
+      this.runCleanupSafely(cleanupInput);
+      const cleanupViewport = this.cleanupViewportListeners;
       this.cleanupViewportListeners = null;
-      this.cleanupTelemetry?.();
+      this.runCleanupSafely(cleanupViewport);
+      const cleanupTel = this.cleanupTelemetry;
       this.cleanupTelemetry = null;
-      this.unsubscribeMetaStore?.();
+      this.runCleanupSafely(cleanupTel);
+      const unsubMeta = this.unsubscribeMetaStore;
       this.unsubscribeMetaStore = null;
+      this.runCleanupSafely(unsubMeta);
       this.turretShowcase.close();
       this.showcaseCuesScratch.length = 0;
       this.lastShowcaseTitleTurretId = null;
-      this.damageNumberRenderer?.destroy();
-      this.hideAshlingDebutLabels();
-      this.destroySceneDisplayObjects();
-      this.soundEngine.dispose();
+      this.runCleanupSafely(() => {
+        this.damageNumberRenderer?.destroy();
+      });
+      this.runCleanupSafely(() => {
+        this.hideAshlingDebutLabels();
+      });
+      // Reset climax outro & hide climax labels BEFORE destroying scene display objects
+      this.runCleanupSafely(() => {
+        this.resetClimaxVictoryOutroState();
+      });
+      this.runCleanupSafely(() => {
+        this.destroySceneDisplayObjects();
+      });
+      this.runCleanupSafely(() => {
+        this.soundEngine.dispose();
+      });
       this.soundEngineDisposed = true;
 
       this.pointerDownLeft = false;
@@ -9611,7 +9672,6 @@ export class AshtideScene extends Phaser.Scene {
       this.damageNumberPool?.clearCorridorExclusion();
       this.bossPresentation.reset();
       this.bossDeathFx.reset();
-      this.resetClimaxVictoryOutroState();
       this.hordeSpecialFx.reset();
       this.ashlingShatterPool.reset();
       this.ashlingAuraCollapsePool.reset();
@@ -9692,12 +9752,27 @@ export class AshtideScene extends Phaser.Scene {
     this.pendingThrottleDelta = nextTier - curTier;
   }
 
+  private runCleanupSafely(fn: (() => void) | null | undefined): void {
+    if (typeof fn !== 'function') {
+      return;
+    }
+    try {
+      fn();
+    } catch {
+      // Isolate teardown failures so subsequent cleanup steps still run
+    }
+  }
+
   private destroySceneDisplayObjects(): void {
     const destroyIfPresent = (
       obj: { readonly destroy?: () => void } | null | undefined,
     ): void => {
       if (obj && typeof obj.destroy === 'function') {
-        obj.destroy();
+        try {
+          obj.destroy();
+        } catch {
+          // Isolate display-object destroy failures so remaining objects still release
+        }
       }
     };
 
@@ -16167,8 +16242,12 @@ export class AshtideScene extends Phaser.Scene {
     const fontFamily = HUD_FONT_FAMILY;
     this.hudActive = false;
     this.clearLazyOverlayHudRefs();
+    if (this.managedTexts.length > 0) {
+      this.rollbackManagedTexts(0);
+    }
 
-    this.tideLabel = this.createManagedText(16, 10, '', {
+    try {
+      this.tideLabel = this.createManagedText(16, 10, '', {
       fontFamily,
       fontSize: '18px',
       fontStyle: 'bold',
@@ -16765,7 +16844,13 @@ export class AshtideScene extends Phaser.Scene {
       .setScrollFactor(0)
       .setVisible(false);
 
-    this.hudActive = true;
+      this.hudActive = true;
+    } catch (err) {
+      this.hudActive = false;
+      this.clearLazyOverlayHudRefs();
+      this.rollbackManagedTexts(0);
+      throw err;
+    }
   }
 
   private clearUpgradeOverlayHudRefs(): void {

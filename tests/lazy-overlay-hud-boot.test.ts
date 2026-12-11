@@ -31,6 +31,10 @@ class StubEventEmitter {
     return this;
   }
 
+  public listenerCount(event: string): number {
+    return this.listeners.get(event)?.length ?? 0;
+  }
+
   public emit(event: string, ...args: unknown[]): void {
     const arr = this.listeners.get(event);
     if (!arr || arr.length === 0) return;
@@ -375,6 +379,13 @@ interface LazyOverlayHudSceneAccess {
   clearLazyOverlayHudRefs(): void;
   destroySceneDisplayObjects(): void;
   hudActive: boolean;
+  unsubscribeMetaStore: (() => void) | null;
+  cleanupViewportListeners: (() => void) | null;
+  highwayImage: { destroyed: boolean } | null;
+  worldGfx: StubGraphics;
+  fxGfx: StubGraphics;
+  hudGfx: StubGraphics;
+  a11yPillsGfx: StubGraphics;
   armoryOpen: boolean;
   upgradeOverlayHudCreated: boolean;
   armoryOverlayHudCreated: boolean;
@@ -472,6 +483,7 @@ interface LazyOverlayHudSceneAccess {
 function attachFullBootHarness(scene: LazyOverlayHudSceneAccess, hooks?: { onAddText?: () => void }) {
   let addTextCalls = 0;
   const createdTexts: StubCreatedText[] = [];
+  const createdImages: Array<{ destroyed: boolean }> = [];
   const textures = new Set<string>();
   const events = new StubEventEmitter();
   const scale = Object.assign(new StubEventEmitter(), { width: 540, height: 960 });
@@ -545,14 +557,18 @@ function attachFullBootHarness(scene: LazyOverlayHudSceneAccess, hooks?: { onAdd
     },
     image() {
       const img = {
+        destroyed: false,
         setOrigin() {
           return img;
         },
         setDepth() {
           return img;
         },
-        destroy() {},
+        destroy() {
+          img.destroyed = true;
+        },
       };
+      createdImages.push(img);
       return img;
     },
     text(x, y, text, style) {
@@ -567,6 +583,7 @@ function attachFullBootHarness(scene: LazyOverlayHudSceneAccess, hooks?: { onAdd
   return {
     getAddTextCalls: () => addTextCalls,
     createdTexts,
+    createdImages,
     events,
   };
 }
@@ -766,9 +783,24 @@ describe('Commit B3b: Lazy Hidden Overlay HUD Creation (Cold-Boot Phaser.Text De
       const initialShowcaseTitle = scene.showcaseTitleLabel.text;
       expect(initialShowcaseTitle.length, 'Showcase title must populate on first render').toBeGreaterThan(0);
 
-      // [Audit-83914a1 · P2] Re-initializing HUD via createHud() while Showcase remains open on the same turret
-      // MUST reset lastShowcaseTitleTurretId so the recreated showcaseTitleLabel is repopulated (never blank '')!
+      // [Audit-83914a1 · P2 & Audit-eb49793 · P1] Re-initializing HUD via createHud() while Showcase remains open
+      // MUST destroy all prior managedTexts (including old showcaseTitleLabel) so GPU texts never leak,
+      // AND reset lastShowcaseTitleTurretId so the recreated showcaseTitleLabel is repopulated!
+      const oldShowcaseTitle = scene.showcaseTitleLabel;
+      const managedBeforeReinit = [...scene.managedTexts];
       scene.createHud();
+      expect(
+        oldShowcaseTitle.destroyed,
+        '[Audit-eb49793 · P1] createHud() re-init must destroy prior showcaseTitleLabel instead of leaking it',
+      ).toBe(true);
+      expect(
+        managedBeforeReinit.every((t) => t.destroyed),
+        '[Audit-eb49793 · P1] createHud() re-init must destroy all prior managedTexts',
+      ).toBe(true);
+      expect(
+        scene.managedTexts.length,
+        '[Audit-eb49793 · P1] createHud() re-init must reset managedTexts length to eager boot count',
+      ).toBe(bootManagedCount);
       scene.renderOverlays();
       expect(scene.showcaseOverlayHudCreated).toBe(true);
       expect(
@@ -853,5 +885,83 @@ describe('Commit B3b: Lazy Hidden Overlay HUD Creation (Cold-Boot Phaser.Text De
     partialScene._armoryBonusSlots = Array.from({ length: 4 }, () => ({ titleText: dummy, subText: dummy }));
     expect(partialScene.ensureArmoryOverlayHud()).toBe(false);
     expect(partialScene.armoryOverlayHudCreated).toBe(false);
+  });
+
+  it('[Audit-eb49793 · P1] rolls back partial managedTexts on createHud() mid-init throw and cleans up metaStore/viewport/displayObjects when create() throws before bindInput()', () => {
+    // 1. createHud() mid-init throw rollback
+    const hudScene = new AshtideScene() as unknown as LazyOverlayHudSceneAccess;
+    let hudThrowAt = 15;
+    const hudHarness = attachFullBootHarness(hudScene, {
+      onAddText() {
+        if (hudThrowAt > 0 && hudHarness.getAddTextCalls() === hudThrowAt) {
+          throw new Error('simulated createHud mid-init throw');
+        }
+      },
+    });
+    expect(() => hudScene.createHud()).toThrow('simulated createHud mid-init throw');
+    expect(hudScene.hudActive).toBe(false);
+    expect(hudScene.managedTexts).toHaveLength(0);
+    expect(hudHarness.createdTexts.length).toBe(14);
+    expect(
+      hudHarness.createdTexts.every((t) => t.destroyed),
+      '[Audit-eb49793 · P1] all partial texts created before createHud() throw must be destroyed',
+    ).toBe(true);
+
+    // Retry succeeds cleanly
+    hudThrowAt = -1;
+    hudScene.createHud();
+    expect(hudScene.hudActive).toBe(true);
+    expect(hudScene.managedTexts.length).toBeGreaterThan(0);
+    expect(hudScene.managedTexts.length).toBeLessThanOrEqual(50);
+
+    // 2. create() mid-init throw BEFORE bindInput() must release metaStore, viewport resize listener, highwayImage, graphics, and partial managedTexts
+    const origWindow = (globalThis as Record<string, unknown>).window;
+    const origDocument = (globalThis as Record<string, unknown>).document;
+    const stubDom = {
+      addEventListener() {},
+      removeEventListener() {},
+      location: { search: '' },
+      devicePixelRatio: 1,
+      hidden: false,
+    };
+    (globalThis as Record<string, unknown>).window = stubDom;
+    (globalThis as Record<string, unknown>).document = stubDom;
+    try {
+      const bootScene = new AshtideScene() as unknown as LazyOverlayHudSceneAccess;
+      let bootThrowAt = 10;
+      const bootHarness = attachFullBootHarness(bootScene, {
+        onAddText() {
+          if (bootThrowAt > 0 && bootHarness.getAddTextCalls() === bootThrowAt) {
+            throw new Error('simulated create() mid-init throw');
+          }
+        },
+      });
+      expect(() => bootScene.create()).toThrow('simulated create() mid-init throw');
+      expect(bootScene.unsubscribeMetaStore, 'metaStore subscription must be released on create() throw').toBeNull();
+      expect(bootScene.cleanupViewportListeners, 'viewport resize listener must be released on create() throw').toBeNull();
+      expect(bootScene.scale.listenerCount('resize')).toBe(0);
+      expect(bootScene.highwayImage).toBeNull();
+      expect(bootHarness.createdImages.length).toBeGreaterThanOrEqual(1);
+      expect(bootHarness.createdImages[0]!.destroyed).toBe(true);
+      expect(bootScene.worldGfx.destroyed).toBe(true);
+      expect(bootScene.fxGfx.destroyed).toBe(true);
+      expect(bootScene.hudGfx.destroyed).toBe(true);
+      expect(bootScene.a11yPillsGfx.destroyed).toBe(true);
+      expect(bootScene.overlayGfx.destroyed).toBe(true);
+      expect(bootScene.managedTexts).toHaveLength(0);
+      expect(bootScene.hudActive).toBe(false);
+      expect(bootHarness.createdTexts.every((t) => t.destroyed)).toBe(true);
+    } finally {
+      if (origWindow === undefined) {
+        delete (globalThis as Record<string, unknown>).window;
+      } else {
+        (globalThis as Record<string, unknown>).window = origWindow;
+      }
+      if (origDocument === undefined) {
+        delete (globalThis as Record<string, unknown>).document;
+      } else {
+        (globalThis as Record<string, unknown>).document = origDocument;
+      }
+    }
   });
 });

@@ -434,4 +434,149 @@ describe('Commit A1-Scene: AshtideScene keyboard.removeKey & soundEngine lifecyc
       stopAllSpy.mockRestore();
     }
   });
+
+  it('[Audit-eb49793 · P1] tolerates null input.keyboard in bindInput(), resets climax labels before destroying display objects, and isolates teardown throws on real SHUTDOWN', () => {
+    const scene = new AshtideScene() as unknown as Record<string, unknown> & {
+      bindInput(): void;
+      cleanupInputListeners: (() => void) | null;
+      cleanupViewportListeners: (() => void) | null;
+      cleanupSceneLifecycle: (() => void) | null;
+      hudActive: boolean;
+      soundEngineDisposed: boolean;
+      managedTexts: Array<{ destroy(): void }>;
+      soundEngine: { dispose(): void; unlock(): void; pruneExpired(): number };
+      input: {
+        on: ReturnType<typeof vi.fn>;
+        off: ReturnType<typeof vi.fn>;
+        keyboard: null;
+      };
+      events: {
+        once: (ev: string, fn: () => void) => void;
+        off: (ev: string, fn: () => void) => void;
+        emit: (ev: string) => void;
+      };
+    };
+
+    const eventListeners: Record<string, Array<() => void>> = {};
+    scene.input = {
+      on: vi.fn(),
+      off: vi.fn(),
+      keyboard: null,
+    };
+    scene.events = {
+      once(ev: string, fn: () => void) {
+        (eventListeners[ev] ??= []).push(fn);
+      },
+      off(ev: string, fn: () => void) {
+        const list = eventListeners[ev];
+        if (!list) return;
+        const idx = list.indexOf(fn);
+        if (idx >= 0) list.splice(idx, 1);
+      },
+      emit(ev: string) {
+        const list = [...(eventListeners[ev] ?? [])];
+        eventListeners[ev] = [];
+        for (const fn of list) fn();
+      },
+    };
+    scene['resetHeldInputs'] = vi.fn();
+    scene['getMetaStore'] = () => ({ syncFromStorage: vi.fn() });
+
+    const origDoc = globalThis.document;
+    const origWin = globalThis.window;
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      value: { addEventListener: vi.fn(), removeEventListener: vi.fn() },
+    });
+    Object.defineProperty(globalThis, 'document', {
+      configurable: true,
+      value: { hidden: false, addEventListener: vi.fn(), removeEventListener: vi.fn() },
+    });
+
+    const disposeSpy = vi.spyOn(scene.soundEngine, 'dispose').mockImplementation(() => {});
+
+    try {
+      // 1. bindInput() with input.keyboard === null must NOT throw TypeError
+      expect(() => scene.bindInput()).not.toThrow();
+      expect(eventListeners['shutdown']).toHaveLength(1);
+      expect(eventListeners['destroy']).toHaveLength(1);
+
+      // 2. Wire real climax labels whose setVisible(false) throws if called AFTER destroy(),
+      // plus a throwing managedText.destroy() and throwing cleanupViewportListeners()
+      const callOrder: string[] = [];
+      const makeStrictLabel = (name: string) => {
+        const label = {
+          destroyed: false,
+          visible: true,
+          setVisible(v: boolean) {
+            if (label.destroyed) {
+              throw new Error(`${name}.setVisible(${v}) called AFTER destroy()`);
+            }
+            label.visible = v;
+            callOrder.push(`${name}:setVisible`);
+            return label;
+          },
+          destroy() {
+            label.destroyed = true;
+            callOrder.push(`${name}:destroy`);
+          },
+        };
+        return label;
+      };
+
+      const climaxTitle = makeStrictLabel('climaxTitle');
+      const climaxSub = makeStrictLabel('climaxSub');
+      const settlementClimaxSub = makeStrictLabel('settlementClimaxSub');
+      const throwingText = {
+        destroy() {
+          throw new Error('simulated managedText destroy failure');
+        },
+      };
+      const survivorText = {
+        destroyed: false,
+        destroy() {
+          survivorText.destroyed = true;
+        },
+      };
+      const damageRendererDestroy = vi.fn();
+
+      scene['climaxBannerTitleLabel'] = climaxTitle;
+      scene['climaxBannerSubLabel'] = climaxSub;
+      scene['settlementClimaxSubtitleLabel'] = settlementClimaxSub;
+      scene['damageNumberRenderer'] = { destroy: damageRendererDestroy };
+      scene.cleanupViewportListeners = () => {
+        throw new Error('simulated viewport cleanup throw');
+      };
+      scene.hudActive = true;
+      scene.managedTexts = [throwingText, climaxTitle, climaxSub, settlementClimaxSub, survivorText];
+
+      // 3. Fire real SHUTDOWN via scene.events.emit('shutdown')
+      expect(() => scene.events.emit('shutdown')).not.toThrow();
+
+      // Climax labels MUST have setVisible(false) BEFORE destroy() (no post-destroy mutation!)
+      for (const name of ['climaxTitle', 'climaxSub', 'settlementClimaxSub']) {
+        const hideIdx = callOrder.indexOf(`${name}:setVisible`);
+        const destroyIdx = callOrder.indexOf(`${name}:destroy`);
+        expect(hideIdx, `${name} must call setVisible(false)`).toBeGreaterThanOrEqual(0);
+        expect(destroyIdx, `${name} must call destroy()`).toBeGreaterThan(hideIdx);
+      }
+      expect(climaxTitle.destroyed).toBe(true);
+      expect(climaxSub.destroyed).toBe(true);
+      expect(settlementClimaxSub.destroyed).toBe(true);
+
+      // Earlier throws MUST NOT skip remaining display objects, damageNumberRenderer, soundEngine.dispose(), or hudActive reset
+      expect(survivorText.destroyed, 'survivor managedText must still be destroyed after earlier throw').toBe(true);
+      expect(damageRendererDestroy).toHaveBeenCalledTimes(1);
+      expect(disposeSpy).toHaveBeenCalledTimes(1);
+      expect(scene.soundEngineDisposed).toBe(true);
+      expect(scene.managedTexts).toHaveLength(0);
+      expect(scene.hudActive).toBe(false);
+      expect(scene.cleanupSceneLifecycle).toBeNull();
+      expect(scene.cleanupViewportListeners).toBeNull();
+    } finally {
+      disposeSpy.mockRestore();
+      Object.defineProperty(globalThis, 'document', { configurable: true, value: origDoc });
+      Object.defineProperty(globalThis, 'window', { configurable: true, value: origWin });
+    }
+  });
 });
