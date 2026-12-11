@@ -15058,17 +15058,17 @@ export class AshtideScene extends Phaser.Scene {
         this.touchTracker.isUiPointerCaptured(pointerId) ||
         this.touchTracker.isPointerSuppressed(pointerId)
       ) {
-        if (!wasTouch && !pointer.rightButtonDown()) {
-          this.suppressRightCoolUntilRelease = false;
-          this.pointerDownRight = false;
-        }
         if (wasTouch && !isDown) {
           releaseDroppedTouchPointer(pointer, pointerId, nowMs);
         } else if (!this.touchTracker.isAimPointerActive() && !isDown) {
           this.pillPointerCaptured = false;
         }
         if (!wasTouch) {
-          this.pointerDownRight = pointer.rightButtonDown();
+          const rightDown = pointer.rightButtonDown();
+          if (!rightDown) {
+            this.suppressRightCoolUntilRelease = false;
+          }
+          this.pointerDownRight = rightDown && !this.suppressRightCoolUntilRelease;
           if (this.pointerDownRight) {
             this.leftClickBuffered = false;
           }

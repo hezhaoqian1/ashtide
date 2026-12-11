@@ -2191,7 +2191,7 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
         mutableScale.width = 1080;
         mutableScale.height = 1920;
 
-        const detailFontSpy = vi.spyOn(s.upgradeDetailBody, 'setFontSize');
+        const detailCommitSpy = vi.spyOn(s.upgradeDetailBody, 'setText');
         const clearsBeforeResize = s.overlayGfx.clearCalls;
         s.syncCameraViewport();
 
@@ -2202,6 +2202,9 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
         expect(s.upgradeCardSlots[0]!.summaryLayoutTextRes).toBe(-1);
 
         // Simulate taller Canvas glyph metrics at new resolution on slot 0 to prove summary font fit re-measures
+        // (under #321 dev-perf single-commit applyTextStyleAndContent: detail commits via setText(forceUpdate=true),
+        // summary font-tier step-down commits via setFontSize when text is unchanged)
+        const summaryFsBefore = s.upgradeCardSlots[0]!.summaryText.fontSize;
         s.upgradeCardSlots[0]!.summaryText.height = 120;
         const summaryFontSpy = vi.spyOn(s.upgradeCardSlots[0]!.summaryText, 'setFontSize');
         s.renderOverlays();
@@ -2212,11 +2215,12 @@ describe('Track C: Card Visuals & Batch 1 Battlefield Integration', () => {
         expect(s.upgradeDetailBody.text).toBe(
           getCardVisualMeta('chassis-redline-governor')!.detailSummary,
         );
-        expect(detailFontSpy.mock.calls.length).toBeGreaterThan(0);
+        expect(detailCommitSpy.mock.calls.length).toBeGreaterThan(0);
         expect(summaryFontSpy.mock.calls.length).toBeGreaterThan(0);
+        expect(s.upgradeCardSlots[0]!.summaryText.fontSize).toBeLessThan(summaryFsBefore);
         expect(s.upgradeCardSlots[0]!.summaryLayoutTextRes).toBe(3);
         expect(s.upgradeSummaryCacheDirty).toBe(true);
-        detailFontSpy.mockRestore();
+        detailCommitSpy.mockRestore();
         summaryFontSpy.mockRestore();
 
         // Even when lastUpgradeOverlayValid is false while slot caches are dirty, syncCameraViewport() still clears them
