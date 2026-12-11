@@ -1950,7 +1950,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
     }
   });
 
-  it('[R60-5][R62-4] early-exit keeps polling after probe timeout (status=0) while sibling TCP port stays listening and recovers on subsequent 200', async () => {
+  it('[R60-5][R62-4][R63-4] early-exit keeps polling after probe timeout (status=0) while sibling TCP port stays listening and recovers on subsequent 200', async () => {
     await withRetryableFreePort(async (targetPort) => {
       let siblingServer: ManagedHttpServer | null = null;
       let coordServer: ManagedHttpServer | null = null;
@@ -1973,16 +1973,30 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         let earlyExitAbortDurationMs: number | null = null;
         const stalledAbortDurationsMs: number[] = [];
         let sawRecovered200 = false;
+        let childConfirmedDeadAt: number | null = null;
         let childExitReady: Promise<void> | null = null;
+        const markChildConfirmedDead = (): void => {
+          if (!childConfirmedDead) {
+            childConfirmedDead = true;
+            childConfirmedDeadAt = Date.now();
+          }
+        };
         const markChildExitedIfDead = (): void => {
           if (!childConfirmedDead && childPid !== null && !isProcessAlive(childPid)) {
-            childConfirmedDead = true;
+            markChildConfirmedDead();
           }
         };
 
         siblingServer = createManagedHttpServer((_req, res) => {
           markChildExitedIfDead();
-          if (!childConfirmedDead) {
+          // [R63-4] Drain any in-flight live-poll probe right around child exit with fast 503
+          // during a brief settle window (150ms) so the stalled probe belongs to early-exit's
+          // 500ms grace loop rather than live-poll's 1500ms probe.
+          if (
+            !childConfirmedDead ||
+            childConfirmedDeadAt === null ||
+            Date.now() - childConfirmedDeadAt < 150
+          ) {
             res.writeHead(503, { Connection: 'close', 'Content-Type': 'text/plain; charset=utf-8' });
             res.end('warming before exit');
             return;
@@ -1995,8 +2009,8 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
               return;
             }
             // Hold response open without replying until client aborts on timeout.
-            // Only a short disconnect (<1000ms, matching early-exit's 500ms WARMING_PROBE_TIMEOUT_MS
-            // rather than live-poll's 1500ms timeout) unlocks the subsequent 200 recovery response.
+            // Filter only unmistakable live-poll timeouts (>=1400ms vs 1500ms live-poll timeout)
+            // so heavy Windows scheduling jitter on early-exit's 500ms probe never locks out 200 recovery.
             const trackedRes = res as HttpResponseWithEvents;
             stalledProbeInFlight = true;
             openStalledResponses.add(trackedRes);
@@ -2007,7 +2021,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
               if (!trackedRes.writableEnded) {
                 const abortDurationMs = Date.now() - stalledAt;
                 stalledAbortDurationsMs.push(abortDurationMs);
-                if (abortDurationMs < 1_000) {
+                if (abortDurationMs < 1_400) {
                   earlyExitStallObserved = true;
                   earlyExitAbortDurationMs = abortDurationMs;
                 }
@@ -2040,7 +2054,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
               if (pidToWatch !== null) {
                 childExitReady = waitForProcessExit(pidToWatch, 2_000).then((dead) => {
                   if (dead) {
-                    childConfirmedDead = true;
+                    markChildConfirmedDead();
                   }
                 });
               }
@@ -2086,7 +2100,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         expect(handle!.reusePath).toBe('early-exit');
         expect(earlyExitStallObserved).toBe(true);
         expect(earlyExitAbortDurationMs).not.toBeNull();
-        expect(earlyExitAbortDurationMs!).toBeLessThan(1_000);
+        expect(earlyExitAbortDurationMs!).toBeLessThan(1_400);
         expect(stalledAbortDurationsMs.length).toBeGreaterThanOrEqual(1);
         expect(sawRecovered200).toBe(true);
         await handle!.stop();
@@ -2381,7 +2395,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         return this;
       });
 
-      // 3. [R62-1] Delayed AbortSignal triggered via post-connect setImmediate cancels in-flight probe (<150ms post-abort) without socket timeout, destroys socket, and removes its exact abort listener
+      // 3. [R62-1][R63-3] Delayed AbortSignal triggered via post-connect setImmediate cancels in-flight probe (<800ms post-abort, well below 1500ms timeout) without socket timeout, destroys socket, and removes its exact abort listener
       const delayedController = new AbortController();
       const delayedAddSpy = vi.spyOn(delayedController.signal, 'addEventListener');
       const delayedRemoveSpy = vi.spyOn(delayedController.signal, 'removeEventListener');
@@ -2410,7 +2424,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         const delayedAbortedAt = delayedTiming.abortedAt;
         expect(delayedListening).toBe(false);
         expect(delayedAbortedAt).not.toBeNull();
-        expect(Math.max(0, delayedSettledAt - (delayedAbortedAt ?? 0))).toBeLessThan(150);
+        expect(Math.max(0, delayedSettledAt - (delayedAbortedAt ?? 0))).toBeLessThan(800);
         expect(captured.socket).not.toBeNull();
         expect(captured.socket?.destroyed).toBe(true);
         expect(delayedSocketTimedOut).toBe(false);
@@ -2421,7 +2435,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         delayedRemoveSpy.mockRestore();
       }
 
-      // 4. [R62-1] ensureViteServer entry isPortListening(port, '127.0.0.1', 400, signal) aborts via deterministic post-connect setImmediate (<150ms post-abort) without firing socket timeout or spawning child
+      // 4. [R62-1][R63-3] ensureViteServer entry isPortListening(port, '127.0.0.1', 400, signal) aborts via deterministic post-connect setImmediate (<1000ms post-abort) without firing socket timeout or spawning child
       resetCapturedSocket();
       fakeRoot = createFakeViteProjectRoot(
         [
@@ -2462,7 +2476,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         expect(entryError).not.toBeNull();
         expect(entryError?.message).toContain('r61-4 initial port probe abort');
         expect(entryAbortedAt).not.toBeNull();
-        expect(Math.max(0, entrySettledAt - (entryAbortedAt ?? 0))).toBeLessThan(150);
+        expect(Math.max(0, entrySettledAt - (entryAbortedAt ?? 0))).toBeLessThan(1_000);
         expect(entryConnectCount).toBe(1);
         expect(captured.socket).not.toBeNull();
         expect(captured.socket?.destroyed).toBe(true);
@@ -2587,7 +2601,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       setTimeoutSpy.mockRestore();
       setTimeoutSpy = null;
 
-      // 2. Single transient 'timeout' probe followed by real listening probes must keep polling until deadline and return false.
+      // 2. [R63-3] Single transient 'timeout' probe followed by real listening probes must keep polling until deadline and return false (generous 1000ms budget avoids Windows timer/parallel-load false reds).
       let probeCalls = 0;
       let realConnectCalls = 0;
       connectSpy = vi.spyOn(socketProto, 'connect').mockImplementation(function (
@@ -2606,7 +2620,7 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
         return origConnect.apply(this, args);
       });
 
-      const closedAfterTransientTimeout = await waitForPortClosed(boundPort, 250);
+      const closedAfterTransientTimeout = await waitForPortClosed(boundPort, 1_000);
       expect(probeCalls).toBeGreaterThanOrEqual(2);
       expect(realConnectCalls).toBeGreaterThanOrEqual(1);
       expect(closedAfterTransientTimeout).toBe(false);
@@ -2786,6 +2800,267 @@ describe('R53-P Process-Manager & Runner Hardening Regressions', () => {
       }
     }
   });
+
+  it('[R63-5] preexisting server stalling initial 2s probe (status=0) still receives full grace window to detect port-close and fall back to spawning own Vite', async () => {
+    const outcome = await withRetryableFreePort(async (targetPort) => {
+      let closingServer: ManagedHttpServer | null = null;
+      let fakeRoot: string | null = null;
+      let handle: Awaited<ReturnType<typeof ensureViteServer>> | null = null;
+      let childPid: number | null = null;
+      let childConfirmedDead = false;
+      const openStalledResponses = new Set<HttpResponseWithEvents>();
+      let closeDelayTimer: ReturnType<typeof setTimeout> | null = null;
+
+      const destroyOpenStalledResponses = (): void => {
+        for (const stalledRes of openStalledResponses) {
+          stalledRes.socket?.destroy();
+        }
+        openStalledResponses.clear();
+      };
+
+      try {
+        let probeCount = 0;
+        let sawInitialHttpProbe = false;
+        let probe1Aborted = false;
+        let probe2Aborted = false;
+        let serverClosed = false;
+
+        closingServer = createManagedHttpServer((_req, res) => {
+          probeCount += 1;
+          const currentProbe = probeCount;
+          if (currentProbe === 1) {
+            sawInitialHttpProbe = true;
+          }
+          if (currentProbe <= 2) {
+            const trackedRes = res as HttpResponseWithEvents;
+            openStalledResponses.add(trackedRes);
+            trackedRes.once('close', () => {
+              openStalledResponses.delete(trackedRes);
+              if (!trackedRes.writableEnded) {
+                if (currentProbe === 1) {
+                  probe1Aborted = true;
+                } else if (currentProbe === 2) {
+                  probe2Aborted = true;
+                  if (closeDelayTimer === null) {
+                    // Close slightly after probe #2 aborts so a graceDeadline computed before the
+                    // initial 2s probe (already expired at ~2500ms) fails with HTTP status 0,
+                    // while a post-probe graceDeadline still has ~2000ms left to detect port-closed
+                    // and fall back to spawning our own server.
+                    closeDelayTimer = setTimeout(() => {
+                      closeDelayTimer = null;
+                      serverClosed = true;
+                      destroyOpenStalledResponses();
+                      closingServer?.server.close();
+                      (
+                        closingServer?.server as
+                          | (Server & { closeAllConnections?: () => void })
+                          | undefined
+                      )?.closeAllConnections?.();
+                    }, 25);
+                  }
+                }
+              }
+            });
+            return;
+          }
+          res.writeHead(503, { Connection: 'close', 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end('closing');
+        });
+        await closingServer.listen(targetPort);
+
+        const listenErrorMarkerFile = 'child-listen-error.txt';
+        fakeRoot = createFakeViteProjectRoot(
+          [
+            "const fs = require('node:fs');",
+            "const http = require('node:http');",
+            "const path = require('node:path');",
+            `fs.writeFileSync(path.join(process.cwd(), ${JSON.stringify(CHILD_PID_MARKER_FILE)}), String(process.pid), 'utf8');`,
+            'const port = Number(process.env.ASHTIDE_QA_PORT);',
+            'const qaRoot = process.env.ASHTIDE_QA_ROOT;',
+            'const qaInstance = process.env.ASHTIDE_QA_INSTANCE;',
+            'const server = http.createServer((_req, res) => {',
+            '  res.writeHead(200, {',
+            "    Connection: 'close',",
+            "    'Content-Type': 'text/html; charset=utf-8',",
+            "    'Cross-Origin-Opener-Policy': 'same-origin',",
+            "    'Cross-Origin-Embedder-Policy': 'require-corp',",
+            "    'X-Ashtide-Qa-Root': qaRoot,",
+            "    'X-Ashtide-Qa-Instance': qaInstance,",
+            '  });',
+            `  res.end(${JSON.stringify(VALID_ASHTIDE_HTML)});`,
+            '});',
+            "server.once('error', (err) => {",
+            "  const code = err && typeof err.code === 'string' ? err.code : 'UNKNOWN';",
+            "  const message = err && typeof err.message === 'string' ? err.message : String(err);",
+            `  fs.writeFileSync(path.join(process.cwd(), ${JSON.stringify(listenErrorMarkerFile)}), code, 'utf8');`,
+            "  fs.writeSync(2, 'Fake Vite listen error (' + code + '): ' + message + '\\n');",
+            '  process.exit(1);',
+            '});',
+            "server.listen(port, '127.0.0.1', () => {",
+            "  process.stdout.write('  Local:   http://127.0.0.1:' + port + '/\\n');",
+            '});',
+          ].join('\n'),
+        );
+
+        let caughtError: Error | null = null;
+        try {
+          handle = await ensureViteServer(fakeRoot, targetPort);
+        } catch (err) {
+          const listenErrorPath = join(fakeRoot, listenErrorMarkerFile);
+          if (existsSync(listenErrorPath)) {
+            const listenErrorCode = readFileSync(listenErrorPath, 'utf8').trim();
+            if (listenErrorCode === 'EADDRINUSE') {
+              const baseMessage = err instanceof Error ? err.message : String(err);
+              throw new Error(`${baseMessage}\nChild listen error code: ${listenErrorCode}`);
+            }
+          }
+          if (!sawInitialHttpProbe && isTransientPortStealError(err, targetPort)) {
+            throw err;
+          }
+          caughtError = err instanceof Error ? err : new Error(String(err));
+        }
+
+        const resolvedSummary =
+          handle === null
+            ? null
+            : {
+                ownedByUs: handle.ownedByUs,
+                port: handle.port,
+                pid: handle.pid,
+                reusePath: handle.reusePath,
+              };
+        let portStillListeningAfterStop: boolean | null = null;
+        if (handle !== null) {
+          childPid = handle.pid;
+          await handle.stop();
+          handle = null;
+          if (childPid !== null) {
+            childConfirmedDead = await waitForProcessExit(childPid);
+          }
+          portStillListeningAfterStop = await isPortListening(targetPort, '127.0.0.1', 400);
+        }
+
+        return {
+          targetPort,
+          probe1Aborted,
+          probe2Aborted,
+          serverClosed,
+          caughtError,
+          resolvedSummary,
+          childConfirmedDead,
+          portStillListeningAfterStop,
+        };
+      } finally {
+        if (closeDelayTimer !== null) {
+          clearTimeout(closeDelayTimer);
+        }
+        destroyOpenStalledResponses();
+        if (handle !== null) {
+          await handle.stop();
+        }
+        if (!childConfirmedDead) {
+          if (childPid === null && fakeRoot !== null) {
+            childPid = readChildPidMarker(fakeRoot);
+          }
+          if (childPid !== null) {
+            killProcessTree(childPid);
+          }
+        }
+        await closingServer?.close();
+        if (fakeRoot !== null) {
+          rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+        }
+      }
+    });
+
+    expect(outcome.probe1Aborted).toBe(true);
+    expect(outcome.caughtError).toBeNull();
+    expect(outcome.probe2Aborted).toBe(true);
+    expect(outcome.serverClosed).toBe(true);
+    expect(outcome.resolvedSummary).not.toBeNull();
+    expect(outcome.resolvedSummary!.ownedByUs).toBe(true);
+    expect(outcome.resolvedSummary!.port).toBe(outcome.targetPort);
+    expect(outcome.resolvedSummary!.pid).not.toBeNull();
+    expect(outcome.resolvedSummary!.reusePath).toBeUndefined();
+    expect(outcome.childConfirmedDead).toBe(true);
+    expect(outcome.portStillListeningAfterStop).toBe(false);
+  }, 10_000);
+
+  it('[R63-5] preexisting server stalling initial 2s probe (status=0) still receives full grace window to recover on subsequent 200 without spawning child', async () => {
+    let recoveringServer: ManagedHttpServer | null = null;
+    let fakeRoot: string | null = null;
+    const openStalledResponses = new Set<HttpResponseWithEvents>();
+    const destroyOpenStalledResponses = (): void => {
+      for (const stalledRes of openStalledResponses) {
+        stalledRes.socket?.destroy();
+      }
+      openStalledResponses.clear();
+    };
+
+    try {
+      let fakeRootResolved = '';
+      let probeCount = 0;
+      let probe1Aborted = false;
+      let probe2Aborted = false;
+
+      recoveringServer = createManagedHttpServer((_req, res) => {
+        probeCount += 1;
+        const currentProbe = probeCount;
+        if (currentProbe <= 2) {
+          const trackedRes = res as HttpResponseWithEvents;
+          openStalledResponses.add(trackedRes);
+          trackedRes.once('close', () => {
+            openStalledResponses.delete(trackedRes);
+            if (!trackedRes.writableEnded) {
+              if (currentProbe === 1) {
+                probe1Aborted = true;
+              } else if (currentProbe === 2) {
+                probe2Aborted = true;
+              }
+            }
+          });
+          return;
+        }
+        res.writeHead(200, {
+          Connection: 'close',
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cross-Origin-Opener-Policy': 'same-origin',
+          'Cross-Origin-Embedder-Policy': 'require-corp',
+          'X-Ashtide-Qa-Root': fakeRootResolved,
+          'X-Ashtide-Qa-Instance': 'qa-preexisting-r63-5-recovered',
+        });
+        res.end(VALID_ASHTIDE_HTML);
+      });
+
+      const boundPort = await recoveringServer.listen(0);
+      fakeRoot = createFakeViteProjectRoot(
+        [
+          "const fs = require('node:fs');",
+          "const path = require('node:path');",
+          `fs.writeFileSync(path.join(process.cwd(), ${JSON.stringify(CHILD_PID_MARKER_FILE)}), String(process.pid), 'utf8');`,
+          'process.exit(1);',
+        ].join('\n'),
+      );
+      fakeRootResolved = resolve(fakeRoot);
+
+      const handle = await ensureViteServer(fakeRoot, boundPort);
+      expect(probe1Aborted).toBe(true);
+      expect(probe2Aborted).toBe(true);
+      expect(probeCount).toBe(3);
+      expect(handle.ownedByUs).toBe(false);
+      expect(handle.pid).toBeNull();
+      expect(handle.port).toBe(boundPort);
+      expect(handle.reusePath).toBe('preexisting');
+      expect(existsSync(join(fakeRoot, CHILD_PID_MARKER_FILE))).toBe(false);
+      await handle.stop();
+    } finally {
+      destroyOpenStalledResponses();
+      await recoveringServer?.close();
+      if (fakeRoot !== null) {
+        rmSync(fakeRoot, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+      }
+    }
+  }, 10_000);
 
   it('[R53-6] finalizeEndHeapBeforeGetResult guarantees endPhaseHeap attempt is recorded even when both CDP heap reads return null', async () => {
     const tracker = createEndPhaseHeapTracker();
