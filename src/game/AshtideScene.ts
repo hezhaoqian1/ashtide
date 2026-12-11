@@ -21072,16 +21072,30 @@ export class AshtideScene extends Phaser.Scene {
                   );
                 }
               }
+              const isKnownLungeInterrupt =
+                (preStep !== undefined && preStep.telegraphKind === 'lunge_surge') ||
+                (preStep?.telegraphKind == null && bossPhaseDef?.pressure?.kind === 'lunge_surge') ||
+                (livingBoss === null && preStep === undefined && ev.kind === 'tidebringer-breachfang');
+              const hasThermalLungeCounterplayDef =
+                (bossPhaseDef?.chargeInterrupt?.counterplayTurretHeatCool ?? 0) > 0 ||
+                (bossPhaseDef?.chargeInterrupt?.backfireShieldRatio ?? 0) > 0 ||
+                (livingBoss === null && preStep === undefined && ev.kind === 'tidebringer-breachfang');
+              const lungeThermalCounterplay =
+                !isBarrageInterrupt &&
+                isKnownLungeInterrupt &&
+                (shieldBackfired || (ev.counterplayBreak === true && hasThermalLungeCounterplayDef));
               this.showBossCounterplayCallout(
-                shieldBackfired
-                  ? '齐射反噬!'
-                  : bareCoreBackfired
-                    ? '裸核反噬!'
-                    : isBarrageInterrupt
-                      ? '齐射打断!'
-                      : isIronspineP1Shatter
-                        ? '破甲崩裂!'
-                        : '冲锋打断!',
+                lungeThermalCounterplay
+                  ? '破锋泄热!'
+                  : shieldBackfired
+                    ? '齐射反噬!'
+                    : bareCoreBackfired
+                      ? '裸核反噬!'
+                      : isBarrageInterrupt
+                        ? '齐射打断!'
+                        : isIronspineP1Shatter
+                          ? '破甲崩裂!'
+                          : '冲锋打断!',
                 ev.x,
                 ev.y,
                 lerpCssHexColor('#e0c98a', '#fde047', 0xe0c98a, 0xfde047, bossFxFi),
