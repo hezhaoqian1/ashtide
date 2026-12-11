@@ -960,12 +960,40 @@ describe('ArmorDeflectFxPool', () => {
       expect(wgHighColors.has(ARMOR_DEFLECT_CRIT_CORE_FLASH_HEX)).toBe(true);
       for (const sh of [...wgHigh.shapes, ...c2dHigh.shapes]) {
         for (const v of sh.vertices) {
-          expect(v.x).toBeGreaterThanOrEqual(straddleHighBounds.minX - 1e-4);
-          expect(v.x).toBeLessThanOrEqual(straddleHighBounds.maxX + 1e-4);
-          expect(v.y).toBeGreaterThanOrEqual(straddleHighBounds.minY - 1e-4);
-          expect(v.y).toBeLessThanOrEqual(straddleHighBounds.maxY + 1e-4);
+          expect(v.x).toBeGreaterThanOrEqual(straddleHighBounds.minX);
+          expect(v.x).toBeLessThanOrEqual(straddleHighBounds.maxX);
+          expect(v.y).toBeGreaterThanOrEqual(straddleHighBounds.minY);
+          expect(v.y).toBeLessThanOrEqual(straddleHighBounds.maxY);
         }
       }
+
+      // [R16-5] Partial/malformed Graphics objects must fail-closed without TypeError,
+      // and non-boolean flashEnabled ('false') must resolve to 0 (strict === true).
+      expect(
+        resolveArmorDeflectFlash({
+          ...DEFAULT_ACCESSIBILITY,
+          flashEnabled: 'false' as unknown as boolean,
+          flashIntensity: 1,
+        }),
+      ).toBe(0);
+      expect(resolveArmorDeflectFlash('bad' as unknown as AccessibilitySettings)).toBe(0);
+
+      pool.clear();
+      expect(pool.trigger(makeInput({ x: 270, y: 420 }))).toBe(true);
+      expect(() =>
+        pool.render(
+          { closePath() {}, fillPath() {} } as unknown as ArmorDeflectGraphicsLike,
+          HIGHWAY_BOUNDS,
+          DEFAULT_ACCESSIBILITY,
+        ),
+      ).not.toThrow();
+      expect(() =>
+        pool.render(
+          { fillStyle() {}, closePath() {}, fillPath() {} } as unknown as ArmorDeflectGraphicsLike,
+          HIGHWAY_BOUNDS,
+          DEFAULT_ACCESSIBILITY,
+        ),
+      ).not.toThrow();
     });
   });
 

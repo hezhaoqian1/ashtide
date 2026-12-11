@@ -223,10 +223,15 @@ function sanitizeSafeDtMs(dtMs: number): number {
 export function resolveArmorDeflectFlash(
   accessibility: AccessibilitySettings | null | undefined,
 ): number {
-  if (accessibility === null || accessibility === undefined) {
+  if (
+    accessibility === null ||
+    accessibility === undefined ||
+    typeof accessibility !== 'object' ||
+    accessibility.flashEnabled !== true
+  ) {
     return 0;
   }
-  return resolveSafeIntensity01(Boolean(accessibility.flashEnabled), accessibility.flashIntensity);
+  return resolveSafeIntensity01(true, accessibility.flashIntensity);
 }
 
 function isValidClipBounds(
@@ -321,6 +326,13 @@ function fillClippedQuad(
   count = clipPolyHalfPlane(CLIP_BUF_B, count, CLIP_BUF_A, 3, maxY);
   if (count < 3) {
     return;
+  }
+
+  // Clamp clipped vertices strictly inside [minX, maxX] x [minY, maxY] to eliminate 1-ULP rounding overshoot
+  for (let i = 0; i < count; i += 1) {
+    const xi = i * 2;
+    CLIP_BUF_A[xi] = clamp(CLIP_BUF_A[xi]!, minX, maxX);
+    CLIP_BUF_A[xi + 1] = clamp(CLIP_BUF_A[xi + 1]!, minY, maxY);
   }
 
   // Reject degenerate zero-area slivers along boundary edges
@@ -747,7 +759,14 @@ export class ArmorDeflectFxPool {
     clipBounds: ArmorDeflectClipBounds,
     accessibility?: AccessibilitySettings | null,
   ): void {
-    if (!g || !clipBounds || this.count === 0 || !isValidClipBounds(clipBounds)) {
+    if (
+      !g ||
+      typeof g !== 'object' ||
+      typeof g.fillStyle !== 'function' ||
+      !clipBounds ||
+      this.count === 0 ||
+      !isValidClipBounds(clipBounds)
+    ) {
       return;
     }
 
@@ -756,6 +775,16 @@ export class ArmorDeflectFxPool {
     const minY = clipBounds.minY;
     const maxY = clipBounds.maxY;
     const fastWebGL = isFastWebGLGraphics(g);
+    if (
+      !fastWebGL &&
+      (typeof g.beginPath !== 'function' ||
+        typeof g.moveTo !== 'function' ||
+        typeof g.lineTo !== 'function' ||
+        typeof g.closePath !== 'function' ||
+        typeof g.fillPath !== 'function')
+    ) {
+      return;
+    }
     const globalFlashT = resolveArmorDeflectFlash(accessibility);
 
     for (let i = 0; i < MAX_ARMOR_DEFLECT_CUES; i += 1) {

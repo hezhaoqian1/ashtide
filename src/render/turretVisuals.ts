@@ -641,7 +641,58 @@ function clipPolyMaxY(
 }
 
 const MAX_SAFE_TURRET_CLIP_COORD = 1e6;
+const MAX_SAFE_TURRET_CLIP_VERTEX = 1_020_000;
 const MAX_SAFE_TURRET_RADIUS = 1e4;
+
+type Canvas2DPathGraphics = {
+  beginPath?(): unknown;
+  moveTo?(x: number, y: number): unknown;
+  lineTo?(x: number, y: number): unknown;
+  closePath?(): unknown;
+  fillPath?(): unknown;
+};
+
+function hasFastFillTriangle(g: GraphicsLike): boolean {
+  return typeof (g as unknown as { fillTriangle?: unknown }).fillTriangle === 'function';
+}
+
+function fillPolyFallbackCanvas2D(g: GraphicsLike, buf: Float64Array, count: number): void {
+  const cg = g as unknown as Canvas2DPathGraphics;
+  if (
+    typeof cg.beginPath !== 'function' ||
+    typeof cg.moveTo !== 'function' ||
+    typeof cg.lineTo !== 'function' ||
+    typeof cg.closePath !== 'function' ||
+    typeof cg.fillPath !== 'function'
+  ) {
+    return;
+  }
+  cg.beginPath();
+  cg.moveTo(buf[0]!, buf[1]!);
+  for (let i = 1; i < count; i += 1) {
+    cg.lineTo(buf[i * 2]!, buf[i * 2 + 1]!);
+  }
+  cg.closePath();
+  cg.fillPath();
+}
+
+function fillTriFallbackCanvas2D(
+  g: GraphicsLike,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+): void {
+  CLIP_TRI_BUF_A[0] = x0;
+  CLIP_TRI_BUF_A[1] = y0;
+  CLIP_TRI_BUF_A[2] = x1;
+  CLIP_TRI_BUF_A[3] = y1;
+  CLIP_TRI_BUF_A[4] = x2;
+  CLIP_TRI_BUF_A[5] = y2;
+  fillPolyFallbackCanvas2D(g, CLIP_TRI_BUF_A, 3);
+}
 
 function isInvalidTurretClipBounds(
   minX: number,
@@ -677,18 +728,19 @@ export function fillClippedTriangle(
   maxY: number,
 ): void {
   if (
+    !g ||
     !Number.isFinite(x0) ||
     !Number.isFinite(y0) ||
     !Number.isFinite(x1) ||
     !Number.isFinite(y1) ||
     !Number.isFinite(x2) ||
     !Number.isFinite(y2) ||
-    Math.abs(x0) > MAX_SAFE_TURRET_CLIP_COORD ||
-    Math.abs(y0) > MAX_SAFE_TURRET_CLIP_COORD ||
-    Math.abs(x1) > MAX_SAFE_TURRET_CLIP_COORD ||
-    Math.abs(y1) > MAX_SAFE_TURRET_CLIP_COORD ||
-    Math.abs(x2) > MAX_SAFE_TURRET_CLIP_COORD ||
-    Math.abs(y2) > MAX_SAFE_TURRET_CLIP_COORD ||
+    Math.abs(x0) > MAX_SAFE_TURRET_CLIP_VERTEX ||
+    Math.abs(y0) > MAX_SAFE_TURRET_CLIP_VERTEX ||
+    Math.abs(x1) > MAX_SAFE_TURRET_CLIP_VERTEX ||
+    Math.abs(y1) > MAX_SAFE_TURRET_CLIP_VERTEX ||
+    Math.abs(x2) > MAX_SAFE_TURRET_CLIP_VERTEX ||
+    Math.abs(y2) > MAX_SAFE_TURRET_CLIP_VERTEX ||
     isInvalidTurretClipBounds(minX, maxX, minY, maxY)
   ) {
     return;
@@ -701,8 +753,13 @@ export function fillClippedTriangle(
   if (tMaxX <= minX || tMinX >= maxX || tMaxY <= minY || tMinY >= maxY) {
     return;
   }
+  const fastTri = hasFastFillTriangle(g);
   if (tMinX >= minX && tMaxX <= maxX && tMinY >= minY && tMaxY <= maxY) {
-    g.fillTriangle(x0, y0, x1, y1, x2, y2);
+    if (fastTri) {
+      g.fillTriangle(x0, y0, x1, y1, x2, y2);
+    } else {
+      fillTriFallbackCanvas2D(g, x0, y0, x1, y1, x2, y2);
+    }
     return;
   }
 
@@ -752,6 +809,11 @@ export function fillClippedTriangle(
     cur = next;
   }
 
+  if (!fastTri) {
+    fillPolyFallbackCanvas2D(g, cur, count);
+    return;
+  }
+
   const ax = cur[0]!;
   const ay = cur[1]!;
   for (let i = 1; i + 1 < count; i += 1) {
@@ -776,7 +838,11 @@ function emitTriangle(
   y2: number,
 ): void {
   if (!activeClipEnabled) {
-    g.fillTriangle(x0, y0, x1, y1, x2, y2);
+    if (hasFastFillTriangle(g)) {
+      g.fillTriangle(x0, y0, x1, y1, x2, y2);
+    } else {
+      fillTriFallbackCanvas2D(g, x0, y0, x1, y1, x2, y2);
+    }
     return;
   }
   fillClippedTriangle(

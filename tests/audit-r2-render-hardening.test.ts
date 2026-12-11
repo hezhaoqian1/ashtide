@@ -2802,4 +2802,81 @@ describe('Audit R2 Render Hardening (P1-2, P1-4, P2-2)', () => {
       expect(() => drawFlareSkitterDetailOverlay(nullG, 270, 360, 18, true, 1, 0, validBounds)).not.toThrow();
     });
   });
+
+  describe('Audit R16 Clipper High-Coord Parity & Canvas2D Fallback (R16-1, R16-2)', () => {
+    it('[R16-2] preserves WebGL & Canvas2D quad/triangle clipping parity when valid near-1e6 geometry straddles maxX = 1_000_000', () => {
+      const tris: Array<[number, number, number, number, number, number]> = [];
+      const wglG = {
+        fillStyle() { return wglG; },
+        lineStyle() { return wglG; },
+        fillRect() { return wglG; },
+        fillTriangle(x0: number, y0: number, x1: number, y1: number, x2: number, y2: number) {
+          tris.push([x0, y0, x1, y1, x2, y2]);
+          return wglG;
+        },
+        beginPath() { return wglG; },
+        moveTo() { return wglG; },
+        lineTo() { return wglG; },
+        strokePath() { return wglG; },
+      };
+
+      const polys: Array<Array<[number, number]>> = [];
+      let curPoly: Array<[number, number]> = [];
+      const c2dG = {
+        fillStyle() { return c2dG; },
+        lineStyle() { return c2dG; },
+        fillRect() { return c2dG; },
+        beginPath() { curPoly = []; return c2dG; },
+        moveTo(x: number, y: number) { curPoly.push([x, y]); return c2dG; },
+        lineTo(x: number, y: number) { curPoly.push([x, y]); return c2dG; },
+        closePath() { return c2dG; },
+        fillPath() { polys.push(curPoly); return c2dG; },
+        strokePath() { return c2dG; },
+      };
+
+      // Diamond centered at (999_998, 700) with right vertex x1 = 1_000_008 straddling maxX = 1_000_000
+      fillClippedTriangle(wglG, 999_998, 690, 1_000_008, 700, 999_998, 710, 999_900, 1_000_000, 74, 820);
+      expect(
+        tris.length,
+        'R16-2: fillClippedTriangle must clip (not drop) valid near-1e6 triangle straddling maxX=1e6',
+      ).toBeGreaterThan(0);
+      for (const [x0, y0, x1, y1, x2, y2] of tris) {
+        for (const vx of [x0, x1, x2]) {
+          expect(vx).toBeGreaterThanOrEqual(999_900);
+          expect(vx).toBeLessThanOrEqual(1_000_000);
+        }
+        for (const vy of [y0, y1, y2]) {
+          expect(vy).toBeGreaterThanOrEqual(74);
+          expect(vy).toBeLessThanOrEqual(820);
+        }
+      }
+
+      const drewCanvasQuad = fillClippedQuadCanvas2D(
+        c2dG,
+        999_998,
+        690,
+        1_000_008,
+        700,
+        999_998,
+        710,
+        999_988,
+        700,
+        999_900,
+        1_000_000,
+        74,
+        820,
+      );
+      expect(
+        drewCanvasQuad,
+        'R16-2: fillClippedQuadCanvas2D must clip (not drop) valid near-1e6 quad straddling maxX=1e6',
+      ).toBe(true);
+      expect(polys.length).toBe(1);
+      for (const [vx, vy] of polys[0]!) {
+        expect(vx).toBeGreaterThanOrEqual(999_900);
+        expect(vx).toBeLessThanOrEqual(1_000_000);
+        expect(vy).toBeGreaterThanOrEqual(74);
+        expect(vy).toBeLessThanOrEqual(820);
+      }
+    });
+  });
 });

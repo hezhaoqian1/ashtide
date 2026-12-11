@@ -875,10 +875,10 @@ describe('[M5-1] Armor Deflect Ricochet & Glance Scene Integration', () => {
       expect(gfx.nonFiniteArgs, `${label} (${mode}): nonFiniteArgs === 0`).toBe(0);
       for (const shape of shapes) {
         for (const [vx, vy] of shape.points) {
-          expect(vx, `${label} (${mode}): vx >= ${minX}`).toBeGreaterThanOrEqual(minX - 1e-4);
-          expect(vx, `${label} (${mode}): vx <= ${maxX}`).toBeLessThanOrEqual(maxX + 1e-4);
-          expect(vy, `${label} (${mode}): vy >= ${minY}`).toBeGreaterThanOrEqual(minY - 1e-4);
-          expect(vy, `${label} (${mode}): vy <= ${maxY}`).toBeLessThanOrEqual(maxY + 1e-4);
+          expect(vx, `${label} (${mode}): vx >= ${minX}`).toBeGreaterThanOrEqual(minX);
+          expect(vx, `${label} (${mode}): vx <= ${maxX}`).toBeLessThanOrEqual(maxX);
+          expect(vy, `${label} (${mode}): vy >= ${minY}`).toBeGreaterThanOrEqual(minY);
+          expect(vy, `${label} (${mode}): vy <= ${maxY}`).toBeLessThanOrEqual(maxY);
         }
       }
     };

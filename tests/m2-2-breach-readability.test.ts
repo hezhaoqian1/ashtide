@@ -2017,4 +2017,83 @@ describe('[M2-2] Canvas2D Breach-Strip strokePath === 0 Parity & Telegraph Reada
 
     s.events.emit('shutdown');
   });
+
+  it('13. [Audit R16-1] Canvas2D renderWorld renders all 5 non-rapid_stream delivery projectiles without TypeError: g.fillTriangle is not a function and with 0 strokePath', () => {
+    const { s, c2dFx } = createHarness();
+    const sAny = s as unknown as {
+      sim: {
+        phase: string;
+        projectiles: Array<Record<string, unknown>>;
+      };
+      fxGfx: unknown;
+      renderInterp: { snap(sim: unknown): void };
+      renderWorld(alpha: number): void;
+    };
+
+    sAny.sim.phase = 'combat';
+    sAny.fxGfx = c2dFx;
+    s.accessibility = { ...DEFAULT_ACCESSIBILITY, flashEnabled: true, flashIntensity: 1 };
+
+    // Baseline strokePathCalls on fxGfx with empty projectiles (aim reticle ticks only)
+    sAny.sim.projectiles = [];
+    sAny.renderInterp.snap(sAny.sim);
+    c2dFx.clear();
+    sAny.renderWorld(1);
+    const baseStrokes = c2dFx.strokePathCalls;
+    const basePolys = c2dFx.fillPolys.length;
+
+    const deliveries = [
+      'pierce_slug',
+      'delayed_mortar',
+      'breach_scatter',
+      'escalating_lance',
+      'returning_blade',
+    ] as const;
+
+    for (let idx = 0; idx < deliveries.length; idx += 1) {
+      const delivery = deliveries[idx]!;
+      sAny.sim.projectiles = [
+        {
+          id: 9800 + idx,
+          x: 270,
+          y: 440,
+          vx: 0,
+          vy: -900,
+          radius: 6,
+          damage: 50,
+          pierceLeft: 2,
+          piercedCount: 0,
+          bouncedCount: 0,
+          delivery,
+          weaponId: delivery,
+          isCrit: false,
+          inRedline: false,
+          targetX: 270,
+          targetY: 320,
+          blastRadius: 68,
+          fuseTicks: 30,
+          fuseRemainingTicks: 15,
+          bladePhase: 'outbound',
+          hitIds: [],
+        },
+      ];
+      sAny.renderInterp.snap(sAny.sim);
+      c2dFx.clear();
+      expect(
+        () => sAny.renderWorld(1),
+        `R16-1: Canvas2D renderWorld must not throw for delivery=${delivery}`,
+      ).not.toThrow();
+      expect(
+        c2dFx.strokePathCalls - baseStrokes,
+        `R16-1: Canvas2D ${delivery} contributes 0 strokePath`,
+      ).toBe(0);
+      expect(c2dFx.nonFiniteArgs, `R16-1: Canvas2D ${delivery} emits 0 nonFiniteArgs`).toBe(0);
+      expect(
+        c2dFx.fillPolys.length - basePolys,
+        `R16-1: Canvas2D ${delivery} renders visible filled polygons`,
+      ).toBeGreaterThan(0);
+    }
+
+    s.events.emit('shutdown');
+  });
 });

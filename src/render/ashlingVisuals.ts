@@ -228,10 +228,15 @@ function isFastTriangleGraphics(
 }
 
 const MAX_SAFE_ASHLING_COORD_ABS = 1e6;
+const MAX_SAFE_ASHLING_CLIP_VERTEX_ABS = 1_020_000;
 const MAX_SAFE_ASHLING_RADIUS = 1e4;
 
 function isSafeAshlingCoord(v: number): boolean {
   return Number.isFinite(v) && Math.abs(v) <= MAX_SAFE_ASHLING_COORD_ABS;
+}
+
+function isSafeAshlingClipVertex(v: number): boolean {
+  return Number.isFinite(v) && Math.abs(v) <= MAX_SAFE_ASHLING_CLIP_VERTEX_ABS;
 }
 
 function hasInvalidBoundsScalars(
@@ -510,13 +515,14 @@ export function fillClippedTriangleCanvas2D(
   maxY: number,
 ): boolean {
   if (
+    !g ||
     hasInvalidBoundsScalars(minX, maxX, minY, maxY) ||
-    !isSafeAshlingCoord(x0) ||
-    !isSafeAshlingCoord(y0) ||
-    !isSafeAshlingCoord(x1) ||
-    !isSafeAshlingCoord(y1) ||
-    !isSafeAshlingCoord(x2) ||
-    !isSafeAshlingCoord(y2)
+    !isSafeAshlingClipVertex(x0) ||
+    !isSafeAshlingClipVertex(y0) ||
+    !isSafeAshlingClipVertex(x1) ||
+    !isSafeAshlingClipVertex(y1) ||
+    !isSafeAshlingClipVertex(x2) ||
+    !isSafeAshlingClipVertex(y2)
   ) {
     return false;
   }
@@ -566,15 +572,16 @@ export function fillClippedQuadCanvas2D(
   maxY: number,
 ): boolean {
   if (
+    !g ||
     hasInvalidBoundsScalars(minX, maxX, minY, maxY) ||
-    !isSafeAshlingCoord(x0) ||
-    !isSafeAshlingCoord(y0) ||
-    !isSafeAshlingCoord(x1) ||
-    !isSafeAshlingCoord(y1) ||
-    !isSafeAshlingCoord(x2) ||
-    !isSafeAshlingCoord(y2) ||
-    !isSafeAshlingCoord(x3) ||
-    !isSafeAshlingCoord(y3)
+    !isSafeAshlingClipVertex(x0) ||
+    !isSafeAshlingClipVertex(y0) ||
+    !isSafeAshlingClipVertex(x1) ||
+    !isSafeAshlingClipVertex(y1) ||
+    !isSafeAshlingClipVertex(x2) ||
+    !isSafeAshlingClipVertex(y2) ||
+    !isSafeAshlingClipVertex(x3) ||
+    !isSafeAshlingClipVertex(y3)
   ) {
     return false;
   }
@@ -642,17 +649,18 @@ export function fillClippedStyledQuadCanvas2D(
   alreadyStyled: boolean,
 ): boolean {
   if (
+    !g ||
     hasInvalidBoundsScalars(minX, maxX, minY, maxY) ||
     !Number.isFinite(alpha) ||
     alpha <= 0 ||
-    !isSafeAshlingCoord(x0) ||
-    !isSafeAshlingCoord(y0) ||
-    !isSafeAshlingCoord(x1) ||
-    !isSafeAshlingCoord(y1) ||
-    !isSafeAshlingCoord(x2) ||
-    !isSafeAshlingCoord(y2) ||
-    !isSafeAshlingCoord(x3) ||
-    !isSafeAshlingCoord(y3)
+    !isSafeAshlingClipVertex(x0) ||
+    !isSafeAshlingClipVertex(y0) ||
+    !isSafeAshlingClipVertex(x1) ||
+    !isSafeAshlingClipVertex(y1) ||
+    !isSafeAshlingClipVertex(x2) ||
+    !isSafeAshlingClipVertex(y2) ||
+    !isSafeAshlingClipVertex(x3) ||
+    !isSafeAshlingClipVertex(y3)
   ) {
     return false;
   }
@@ -747,6 +755,7 @@ export function fillClippedConvexPolyCanvas2D(
   clipBounds: TurretClipBounds,
 ): boolean {
   if (
+    !g ||
     !Number.isInteger(count) ||
     count < 3 ||
     verts.length < count * 2 ||
@@ -760,7 +769,7 @@ export function fillClippedConvexPolyCanvas2D(
   const maxY = clipBounds.maxY;
   const x0 = verts[0]!;
   const y0 = verts[1]!;
-  if (!isSafeAshlingCoord(x0) || !isSafeAshlingCoord(y0)) {
+  if (!isSafeAshlingClipVertex(x0) || !isSafeAshlingClipVertex(y0)) {
     return false;
   }
   let pMinX = x0;
@@ -770,7 +779,7 @@ export function fillClippedConvexPolyCanvas2D(
   for (let i = 1; i < count; i += 1) {
     const vx = verts[i * 2]!;
     const vy = verts[i * 2 + 1]!;
-    if (!isSafeAshlingCoord(vx) || !isSafeAshlingCoord(vy)) {
+    if (!isSafeAshlingClipVertex(vx) || !isSafeAshlingClipVertex(vy)) {
       return false;
     }
     if (vx < pMinX) pMinX = vx;
