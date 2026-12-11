@@ -45,6 +45,7 @@ export interface MusicStateInput {
   readonly combatIntensity: number;
   readonly turretOverheated: boolean;
   readonly turretInRedline?: boolean | undefined;
+  readonly bunkerCritical?: boolean | undefined;
   readonly climaxOutroAct: ClimaxOutroAct;
   readonly tabHidden: boolean;
 }
@@ -129,6 +130,9 @@ const REDLINE_SHIMMER_MAX_GAIN = 0.042;
 const REDLINE_COMBAT_EVEN_HZ = new Float32Array([587.33, 880.0]);
 const REDLINE_COMBAT_ODD_HZ = new Float32Array([698.46, 880.0]);
 const REDLINE_BOSS_HARMONIC_MULTS = new Float32Array([8, 12, 16, 12]);
+const BUNKER_CRITICAL_BPM_MULT = 1.04;
+const BUNKER_CRITICAL_MAX_BPM = 180;
+const BUNKER_HEARTBEAT_MAX_GAIN = 0.045;
 
 // Precomputed semitone frequency ratios for offsets -24..+36 (zero Math.pow in hot loop).
 const SEMITONE_TABLE_OFFSET = 24;
@@ -1215,6 +1219,12 @@ export class ProceduralMusicEngine {
       targetFilterHz = Math.min(redlineCapHz, targetFilterHz * REDLINE_FILTER_LIFT_MULT);
     }
 
+    const bunkerCriticalActive =
+      Boolean(state.bunkerCritical) && (mode === 'combat' || mode === 'boss');
+    if (bunkerCriticalActive) {
+      targetBpm = Math.min(BUNKER_CRITICAL_MAX_BPM, targetBpm * BUNKER_CRITICAL_BPM_MULT);
+    }
+
     if (state.showcaseOpen && !state.armoryOpen) {
       modeMixGain *= 0.1;
     }
@@ -1341,6 +1351,7 @@ export class ProceduralMusicEngine {
         resolvedBossForm,
         state.climaxOutroAct,
         redlineActive,
+        bunkerCriticalActive,
       );
 
       if (behindHalfStep) {
@@ -1690,6 +1701,7 @@ export class ProceduralMusicEngine {
     bossForm: 1 | 2 | 3,
     climaxAct: ClimaxOutroAct,
     redlineActive: boolean,
+    bunkerCriticalActive: boolean,
   ): void {
     switch (mode) {
       case 'armory':
@@ -1699,14 +1711,32 @@ export class ProceduralMusicEngine {
         this.scheduleIntermissionStep(step, bar, time, stepDur);
         return;
       case 'combat':
-        this.scheduleCombatStep(step, bar, time, stepDur, tide, intensity, redlineActive);
+        this.scheduleCombatStep(
+          step,
+          bar,
+          time,
+          stepDur,
+          tide,
+          intensity,
+          redlineActive,
+          bunkerCriticalActive,
+        );
         return;
       case 'boss_warning':
         this.scheduleBossWarningStep(step, time, stepDur, tide, bossWarnProgress, bossId);
         return;
       case 'boss':
         if (bossId !== null) {
-          this.scheduleBossStep(bossId, bossForm, step, bar, time, stepDur, redlineActive);
+          this.scheduleBossStep(
+            bossId,
+            bossForm,
+            step,
+            bar,
+            time,
+            stepDur,
+            redlineActive,
+            bunkerCriticalActive,
+          );
         }
         return;
       case 'climax_outro':
@@ -1758,6 +1788,7 @@ export class ProceduralMusicEngine {
     tide: number,
     intensity: number,
     redlineActive: boolean,
+    bunkerCriticalActive: boolean,
   ): void {
     const isAltBar = (bar & 1) === 1;
 
@@ -1857,6 +1888,11 @@ export class ProceduralMusicEngine {
         false,
       );
     }
+
+    // Bunker critical-HP sub-heartbeat undertone (mono lub/dub on steps 0 & 3, priority 1, headroom-guarded)
+    if (bunkerCriticalActive && (step === 0 || step === 3)) {
+      this.spawnBunkerHeartbeatAccent(step, time, stepDur);
+    }
   }
 
   private scheduleBossWarningStep(
@@ -1903,6 +1939,7 @@ export class ProceduralMusicEngine {
     time: number,
     stepDur: number,
     redlineActive: boolean,
+    bunkerCriticalActive: boolean,
   ): void {
     switch (bossId) {
       case 'tidebringer-ironspine':
@@ -1932,6 +1969,11 @@ export class ProceduralMusicEngine {
         redlineGain,
         true,
       );
+    }
+
+    // Bunker critical-HP sub-heartbeat undertone (mono lub/dub on steps 0 & 3, priority 1, headroom-guarded)
+    if (bunkerCriticalActive && (step === 0 || step === 3)) {
+      this.spawnBunkerHeartbeatAccent(step, time, stepDur);
     }
   }
 
@@ -1986,6 +2028,26 @@ export class ProceduralMusicEngine {
       1,
       shimmerPan,
     );
+  }
+
+  private spawnBunkerHeartbeatAccent(step: number, time: number, stepDur: number): void {
+    if (this.activeVoices.length >= MAX_MUSIC_VOICES) {
+      return;
+    }
+    if (step !== 0 && step !== 3) {
+      return;
+    }
+    const safeStepDur = Number.isFinite(stepDur) && stepDur > 0 ? stepDur : 0.125;
+    const isLub = step === 0;
+    const startHz = isLub ? 52 : 46;
+    const endHz = isLub ? 34 : 32;
+    const dur = isLub
+      ? Math.min(0.11, safeStepDur * 0.82)
+      : Math.min(0.095, safeStepDur * 0.72);
+    const attack = 0.004;
+    const sustain = isLub ? 0.012 : 0.008;
+    const peakGain = Math.min(BUNKER_HEARTBEAT_MAX_GAIN, isLub ? 0.042 : 0.034);
+    this.spawnToneVoice('sine', startHz, endHz, time, dur, attack, sustain, peakGain, 1, 0);
   }
 
   private scheduleIronspineStep(form: 1 | 2 | 3, step: number, time: number, stepDur: number): void {
@@ -2887,6 +2949,31 @@ export class ProceduralMusicEngine {
       return;
     }
 
+    if (voice.endTimeSec <= fadeStart) {
+      const rawCtxNow =
+        Number.isFinite(this.ctx.currentTime) && this.ctx.currentTime >= 0
+          ? Math.min(this.ctx.currentTime, MAX_SAFE_INPUT_TIME_SEC)
+          : this.lastUpdateNowSec;
+      const clockNow = Math.min(fadeStart, Math.max(this.lastUpdateNowSec, rawCtxNow));
+      if (clockNow >= voice.expiresAtSec) {
+        voice.source.onended = null;
+        disconnectVoiceNodes(voice);
+        return;
+      }
+      let finalized = false;
+      voice.source.onended = () => {
+        if (finalized) {
+          return;
+        }
+        finalized = true;
+        this.finalizeFadingVoice(voice);
+      };
+      if (!finalized) {
+        this.pushFadingVoice(voice);
+      }
+      return;
+    }
+
     const stopAt = Math.min(
       voice.endTimeSec + STOP_PAD_SEC,
       Math.max(voice.startedAtSec, fadeStart + VOICE_FADE_STOP_SEC),
@@ -2980,13 +3067,36 @@ export class ProceduralMusicEngine {
     }
   }
 
+  private retireStoppedVoice(voice: ActiveMusicVoice): void {
+    if (voice.released) {
+      return;
+    }
+    voice.released = true;
+    this.removeVoiceFrom(this.activeVoices, voice);
+    let finalized = false;
+    voice.source.onended = () => {
+      if (finalized) {
+        return;
+      }
+      finalized = true;
+      this.finalizeFadingVoice(voice);
+    };
+    if (!finalized) {
+      this.pushFadingVoice(voice);
+    }
+  }
+
   private pruneExpiredVoices(nowSec: number): void {
     const voices = this.activeVoices;
     let i = voices.length - 1;
     while (i >= 0) {
       const voice = voices[i];
-      if (voice !== undefined && voice.expiresAtSec <= nowSec) {
-        this.releaseVoiceImmediate(voice, false);
+      if (voice !== undefined) {
+        if (voice.expiresAtSec <= nowSec) {
+          this.releaseVoiceImmediate(voice, false);
+        } else if (voice.endTimeSec + STOP_PAD_SEC <= nowSec) {
+          this.retireStoppedVoice(voice);
+        }
       }
       i -= 1;
     }

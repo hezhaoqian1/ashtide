@@ -1899,7 +1899,7 @@ describe('ProceduralMusicEngine', () => {
         engine.update(ctx, m, w, p, makeState({ tide: 20, climaxOutroAct: 'detonation' }), now),
       );
 
-      // Voice preemption in ensureVoiceSlot() also uses 5ms fade-out
+      // Voice preemption in checkVoiceSlot() also uses a genuine 5ms live fade-out
       {
         const { ctx, masterGain, whiteBuf, pinkBuf } = createHarness();
         const engine = new ProceduralMusicEngine({ musicVolume: 0.5 });
@@ -1914,9 +1914,57 @@ describe('ProceduralMusicEngine', () => {
           1.2,
           0.02,
         );
-        const preemptedFades = ctx.gains.slice(2).filter((g) =>
-          g.gain.ops.some((op) => op.op === 'cancelScheduledValues'),
+        assertAllVoiceEnvelopesValid(ctx);
+
+        // Saturate all 8 active voice slots with live overlapping tones, then preempt at t=2.05s
+        // while every victim is mid-envelope (currentGain > 0) to verify true 5ms live fade-out.
+        const spawner = engine as unknown as {
+          spawnToneVoice(
+            shape: OscillatorType,
+            startHz: number,
+            endHz: number | undefined,
+            startTime: number,
+            durationSec: number,
+            attackSec: number,
+            sustainSec: number,
+            peakGain: number,
+            priority: 1 | 2 | 3 | 4,
+          ): void;
+        };
+        ctx.currentTime = 2.0;
+        engine.update(
+          ctx,
+          masterGain,
+          whiteBuf,
+          pinkBuf,
+          makeState({ phase: 'combat', tide: 1, combatIntensity: 0.2 }),
+          2.0,
         );
+        const gainsBeforePreempt = ctx.gains.length;
+        for (let i = 0; i < MAX_MUSIC_VOICES; i += 1) {
+          spawner.spawnToneVoice('sine', 220 + i * 20, undefined, 2.0, 0.5, 0.01, 0.2, 0.06, 2);
+        }
+        ctx.currentTime = 2.05;
+        spawner.spawnToneVoice('sawtooth', 440, undefined, 2.05, 0.25, 0.005, 0.05, 0.08, 4);
+
+        const preemptedFades = ctx.gains.slice(gainsBeforePreempt).filter((g) => {
+          const cancelIdx = g.gain.ops.findIndex(
+            (op) => op.op === 'cancelScheduledValues' && Math.abs(op.time - 2.05) < 1e-6,
+          );
+          if (cancelIdx < 0) {
+            return false;
+          }
+          const anchor = g.gain.ops[cancelIdx + 1];
+          const ramp = g.gain.ops[cancelIdx + 2];
+          return (
+            anchor?.op === 'setValueAtTime' &&
+            anchor.value > 0 &&
+            Math.abs(anchor.time - 2.05) < 1e-6 &&
+            ramp?.op === 'linearRampToValueAtTime' &&
+            ramp.value === 0 &&
+            Math.abs(ramp.time - 2.055) < 1e-6
+          );
+        });
         expect(preemptedFades.length).toBeGreaterThan(0);
         assertAllVoiceEnvelopesValid(ctx);
       }
