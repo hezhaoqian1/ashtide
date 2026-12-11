@@ -6191,12 +6191,16 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
       const cryoFrMult = isFiniteNum(rawCryoFrMult) && rawCryoFrMult > 0 ? rawCryoFrMult : 1.35;
       if (isFiniteNum(cryoCoolMult) && cryoCoolMult > 0 && cryoFrMult > 1 + 1e-9) {
         const calc4TierFr = (gross: number, cool: number, frScale: number, heatScale: number): number => {
+          const t0 = THROTTLE_TIERS[0];
+          const t1 = THROTTLE_TIERS[1];
+          const t2 = THROTTLE_TIERS[2];
+          const t3 = THROTTLE_TIERS[3];
           const pts: ReadonlyArray<readonly [number, number]> = [
             [0, 0],
-            [0.65 * frScale, gross * 0.65 * 0.45 * frScale * heatScale],
-            [1.0 * frScale, gross * 1.0 * 1.0 * frScale * heatScale],
-            [1.28 * frScale, gross * 1.28 * 1.2 * frScale * heatScale],
-            [1.55 * frScale, gross * 1.55 * 1.9 * frScale * heatScale],
+            [t0.fireRateMult * frScale, gross * t0.fireRateMult * t0.heatPerShotMult * frScale * heatScale],
+            [t1.fireRateMult * frScale, gross * t1.fireRateMult * t1.heatPerShotMult * frScale * heatScale],
+            [t2.fireRateMult * frScale, gross * t2.fireRateMult * t2.heatPerShotMult * frScale * heatScale],
+            [t3.fireRateMult * frScale, gross * t3.fireRateMult * t3.heatPerShotMult * frScale * heatScale],
           ];
           let best = 0;
           for (let a = 0; a < pts.length; a++) {
@@ -6355,6 +6359,68 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
             const msg = `cross-card cryo+gearshift: ${expCard.id} + ${gearCard.id} 4-tier sustained Cryo Redline DPS exceeds 1.03x baseline on [${cryoGearBreaches.join(', ')}] (worst ${worstComboTurret} ${worstComboRatio.toFixed(3)}x)`;
             if (worstComboRatio > 1.1 + 1e-9) {
               errors.push(`${msg} (> 1.10x hard ceiling)`);
+            } else {
+              warnings.push(msg);
+            }
+          }
+        }
+        // [Commit 6A / R43-BAL-1] Cross-card #26 cryo_inversion_redline + #02 kill_heat_vent 4-tier sustained Cryo Redline DPS guard
+        for (const kvCard of allCardsWithEffects) {
+          if (kvCard === undefined || kvCard === null || kvCard.id === expCard.id || !canCoDraft(expCard, kvCard)) {
+            continue;
+          }
+          if (!Array.isArray(kvCard.effects)) continue;
+          const kvEff = kvCard.effects.find(
+            (e) => e !== null && e !== undefined && typeof e === 'object' && (e as Record<string, unknown>).kind === 'kill_heat_vent',
+          ) as Record<string, unknown> | undefined;
+          if (kvEff === undefined) continue;
+          const kvPassiveCoolMult = Number(kvEff.passiveCoolMultiplier);
+          const kvMaxRefundPerSec = Number(kvEff.maxHeatRefundPerSec);
+          if (
+            !isFiniteNum(kvPassiveCoolMult) ||
+            kvPassiveCoolMult < 0 ||
+            !isFiniteNum(kvMaxRefundPerSec) ||
+            kvMaxRefundPerSec <= 0
+          ) {
+            continue;
+          }
+          const kvExcl = new Set<string>(
+            Array.isArray(kvCard.draftPolicy?.excludedTurrets) ? kvCard.draftPolicy.excludedTurrets : [],
+          );
+          const cryoKvBreaches: string[] = [];
+          let worstKvRatio = 0;
+          let worstKvTurret = '';
+          for (const t of bundle.turrets) {
+            if (
+              t === undefined ||
+              t === null ||
+              cryoExcl.has(t.id) ||
+              kvExcl.has(t.id) ||
+              !isFiniteNum(t.stats.fireRate) ||
+              t.stats.fireRate <= 0 ||
+              !isFiniteNum(t.stats.heatPerShot) ||
+              !isFiniteNum(t.stats.coolPerSec) ||
+              t.stats.coolPerSec <= 0
+            ) {
+              continue;
+            }
+            const grossT1 = t.stats.fireRate * t.stats.heatPerShot;
+            const baseRedFr = calc4TierFr(grossT1, t.stats.coolPerSec, 1, 1);
+            const effCool = t.stats.coolPerSec * cryoCoolMult * kvPassiveCoolMult + kvMaxRefundPerSec;
+            const cryoKvFr = calc4TierFr(grossT1, effCool, cryoFrMult, 1);
+            const ratio = baseRedFr > 1e-9 ? cryoKvFr / baseRedFr : 0;
+            if (ratio > 1.03 + 1e-9) {
+              cryoKvBreaches.push(`${t.id}(${ratio.toFixed(3)}x)`);
+              if (ratio > worstKvRatio) {
+                worstKvRatio = ratio;
+                worstKvTurret = t.id;
+              }
+            }
+          }
+          if (cryoKvBreaches.length > 0) {
+            const msg = `cross-card cryo+kill-vent: ${expCard.id} + ${kvCard.id} 4-tier sustained Cryo Redline DPS exceeds 1.03x baseline on [${cryoKvBreaches.join(', ')}] (worst ${worstKvTurret} ${worstKvRatio.toFixed(3)}x)`;
+            if (worstKvRatio > 1.15 + 1e-9) {
+              errors.push(`${msg} (> 1.15x hard ceiling)`);
             } else {
               warnings.push(msg);
             }
@@ -8046,6 +8112,74 @@ export function validateGameData(bundle: GameDataBundle): ValidationResult {
       errors.push(
         `cross-card barrier stacking: ${weldCard.id} + ${bestSubset.partners.join(' + ')} share no exclusiveGroup/conflict (${reasons.join(', ')})`,
       );
+    }
+  }
+
+  // [Commit 6A / R43-BAL-2] Cross-card passive combat hull-heal stacking guard across co-draftable hold_fire_field_repair (#14) & weld_drone_bay (#59)
+  {
+    interface CombatHealCard {
+      readonly card: { readonly id: string; readonly draftPolicy: UpgradeCardDef['draftPolicy'] };
+      readonly healPerTide: number;
+      readonly barrierPerTide: number;
+      readonly excl: ReadonlySet<string>;
+    }
+    const combatHealCards: CombatHealCard[] = [];
+    for (const c of allCardsWithEffects) {
+      if (c === undefined || c === null || !Array.isArray(c.effects)) continue;
+      let healPerTide = 0;
+      let barrierPerTide = 0;
+      for (const rawEff of c.effects) {
+        if (rawEff === undefined || rawEff === null || typeof rawEff !== 'object') continue;
+        const rec = rawEff as Record<string, unknown>;
+        if (rec.kind === 'hold_fire_field_repair') {
+          const cap = Number(rec.maxRepairPerTide);
+          if (isFiniteNum(cap) && cap > 0) healPerTide += cap;
+        } else if (rec.kind === 'weld_drone_bay') {
+          const hCap = Number(rec.maxHullRepairPerTide);
+          const bCap = Number(rec.maxBarrierPerTide);
+          if (isFiniteNum(hCap) && hCap > 0) healPerTide += hCap;
+          if (isFiniteNum(bCap) && bCap > 0) barrierPerTide += bCap;
+        }
+      }
+      if (healPerTide > 0) {
+        combatHealCards.push({
+          card: c,
+          healPerTide,
+          barrierPerTide,
+          excl: new Set<string>(
+            Array.isArray(c.draftPolicy?.excludedTurrets) ? c.draftPolicy.excludedTurrets : [],
+          ),
+        });
+      }
+    }
+    for (let i = 0; i < combatHealCards.length; i++) {
+      const a = combatHealCards[i]!;
+      for (let j = i + 1; j < combatHealCards.length; j++) {
+        const b = combatHealCards[j]!;
+        if (a.card.id === b.card.id || !canCoDraft(a.card, b.card)) continue;
+        if (turretIds.size > 0) {
+          let shared = 0;
+          for (const tid of turretIds) {
+            if (!a.excl.has(tid) && !b.excl.has(tid)) {
+              shared += 1;
+              break;
+            }
+          }
+          if (shared === 0) continue;
+        }
+        const combinedHeal = a.healPerTide + b.healPerTide;
+        const combinedBarrier = a.barrierPerTide + b.barrierPerTide;
+        const combinedEhp = combinedHeal + combinedBarrier;
+        const fmtVal = (v: number): string => (Number.isInteger(v) ? String(v) : v.toFixed(1));
+        if (combinedHeal > 24 + 1e-9) {
+          const msg = `cross-card combat hull-heal: ${a.card.id} + ${b.card.id} reaches +${fmtVal(combinedHeal)} HP/tide (> 24 HP/tide sustain cap; combined sustain +${fmtVal(combinedEhp)} combat EHP/tide${combinedBarrier > 0 ? ` incl. +${fmtVal(combinedBarrier)} barrier` : ''})`;
+          if (combinedHeal > 36 + 1e-9) {
+            errors.push(`${msg} (> 36 HP/tide hard ceiling)`);
+          } else {
+            warnings.push(msg);
+          }
+        }
+      }
     }
   }
 
