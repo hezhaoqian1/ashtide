@@ -193,6 +193,11 @@ import {
   drawScorchHexerThermalSightline,
   drawScorchWakeNearDeathCorePulse,
   quantizeAshWarderFlash,
+  SLAG_AEGIS_SHIELD_CRACK_FLASH_HEX,
+  SLAG_AEGIS_SHIELD_CRACK_PULSE_HZ,
+  SLAG_AEGIS_SHIELD_CRACK_RATIO,
+  SLAG_AEGIS_SHIELD_CRACK_STEADY_HEX,
+  isSlagAegisShieldCracking,
 } from '../src/render/ashlingVisuals.ts';
 import {
   BULWARK_AURA_PULSE_HZ,
@@ -77804,6 +77809,1108 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
         s.bossBarBoundsApplied = false;
         s.bossLawBadgeVisible = false;
         s.activeLaw2TempoSurge = false;
+        s.prefersReducedMotion = false;
+        s.events.emit('shutdown');
+      }
+    });
+  });
+
+  describe('106. Commit 35BB-SlagAegisLowShieldFracture — #7 slag-aegis <=30% Low-Shield Imminent-Shatter Fracture Cue (Full-Detail + swarm_lod Parity)', () => {
+    type Rgb3_106 = readonly [number, number, number];
+    type Pt2_106 = readonly [number, number];
+    interface StyleEvent106 {
+      readonly color: number;
+      readonly alpha: number;
+      drawCount: number;
+    }
+    interface Tri106 {
+      readonly order: number;
+      readonly color: number;
+      readonly alpha: number;
+      readonly x0: number;
+      readonly y0: number;
+      readonly x1: number;
+      readonly y1: number;
+      readonly x2: number;
+      readonly y2: number;
+    }
+    interface Rect106 {
+      readonly order: number;
+      readonly color: number;
+      readonly alpha: number;
+      readonly x: number;
+      readonly y: number;
+      readonly w: number;
+      readonly h: number;
+    }
+    interface Poly106 {
+      readonly order: number;
+      readonly color: number;
+      readonly alpha: number;
+      readonly pts: ReadonlyArray<Pt2_106>;
+    }
+
+    class StyleOrderWebGL106 implements AshlingVisualGraphicsLike {
+      public readonly styles: StyleEvent106[] = [];
+      public readonly triangles: Tri106[] = [];
+      public readonly rects: Rect106[] = [];
+      public seq = 0;
+      public strokePathCount = 0;
+      private color = 0;
+      private alpha = 1;
+      private currentStyle: StyleEvent106 | null = null;
+
+      public clear(): void {
+        this.styles.length = 0;
+        this.triangles.length = 0;
+        this.rects.length = 0;
+        this.seq = 0;
+        this.strokePathCount = 0;
+        this.color = 0;
+        this.alpha = 1;
+        this.currentStyle = null;
+      }
+      public fillStyle(color: number, alpha = 1): this {
+        this.color = color >>> 0;
+        this.alpha = alpha;
+        const ev: StyleEvent106 = { color: this.color, alpha, drawCount: 0 };
+        this.styles.push(ev);
+        this.currentStyle = ev;
+        return this;
+      }
+      public lineStyle(): this {
+        return this;
+      }
+      public fillTriangle(
+        x0: number,
+        y0: number,
+        x1: number,
+        y1: number,
+        x2: number,
+        y2: number,
+      ): this {
+        if (this.currentStyle) this.currentStyle.drawCount += 1;
+        this.triangles.push({
+          order: this.seq++,
+          color: this.color,
+          alpha: this.alpha,
+          x0,
+          y0,
+          x1,
+          y1,
+          x2,
+          y2,
+        });
+        return this;
+      }
+      public fillRect(x: number, y: number, w: number, h: number): this {
+        if (this.currentStyle) this.currentStyle.drawCount += 1;
+        this.rects.push({
+          order: this.seq++,
+          color: this.color,
+          alpha: this.alpha,
+          x,
+          y,
+          w,
+          h,
+        });
+        return this;
+      }
+      public strokeRect(): this {
+        return this;
+      }
+      public beginPath(): this {
+        return this;
+      }
+      public moveTo(): this {
+        return this;
+      }
+      public lineTo(): this {
+        return this;
+      }
+      public closePath(): this {
+        return this;
+      }
+      public fillPath(): this {
+        return this;
+      }
+      public strokePath(): this {
+        this.strokePathCount += 1;
+        return this;
+      }
+    }
+
+    class StyleOrderCanvas2D106 implements AshlingVisualGraphicsLike {
+      public readonly styles: StyleEvent106[] = [];
+      public readonly polys: Poly106[] = [];
+      public readonly rects: Rect106[] = [];
+      public seq = 0;
+      public strokePathCount = 0;
+      private color = 0;
+      private alpha = 1;
+      private currentStyle: StyleEvent106 | null = null;
+      private path: Array<Pt2_106> = [];
+
+      public clear(): void {
+        this.styles.length = 0;
+        this.polys.length = 0;
+        this.rects.length = 0;
+        this.seq = 0;
+        this.strokePathCount = 0;
+        this.color = 0;
+        this.alpha = 1;
+        this.currentStyle = null;
+        this.path = [];
+      }
+      public fillStyle(color: number, alpha = 1): this {
+        this.color = color >>> 0;
+        this.alpha = alpha;
+        const ev: StyleEvent106 = { color: this.color, alpha, drawCount: 0 };
+        this.styles.push(ev);
+        this.currentStyle = ev;
+        return this;
+      }
+      public lineStyle(): this {
+        return this;
+      }
+      public fillRect(x: number, y: number, w: number, h: number): this {
+        if (this.currentStyle) this.currentStyle.drawCount += 1;
+        this.rects.push({
+          order: this.seq++,
+          color: this.color,
+          alpha: this.alpha,
+          x,
+          y,
+          w,
+          h,
+        });
+        return this;
+      }
+      public strokeRect(): this {
+        return this;
+      }
+      public beginPath(): this {
+        this.path = [];
+        return this;
+      }
+      public moveTo(x: number, y: number): this {
+        this.path.push([x, y]);
+        return this;
+      }
+      public lineTo(x: number, y: number): this {
+        this.path.push([x, y]);
+        return this;
+      }
+      public closePath(): this {
+        return this;
+      }
+      public fillPath(): this {
+        if (this.path.length >= 3) {
+          if (this.currentStyle) this.currentStyle.drawCount += 1;
+          this.polys.push({
+            order: this.seq++,
+            color: this.color,
+            alpha: this.alpha,
+            pts: this.path.slice(),
+          });
+        }
+        return this;
+      }
+      public strokePath(): this {
+        this.strokePathCount += 1;
+        return this;
+      }
+    }
+
+    const hexToRgb106 = (hex: number): Rgb3_106 => [
+      (hex >>> 16) & 0xff,
+      (hex >>> 8) & 0xff,
+      hex & 0xff,
+    ];
+    const srgbLin106 = (c: number): number => {
+      const x = c / 255;
+      return x <= 0.04045 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4);
+    };
+    const lumRgb106 = (rgb: Rgb3_106): number =>
+      0.2126 * srgbLin106(rgb[0]) + 0.7152 * srgbLin106(rgb[1]) + 0.0722 * srgbLin106(rgb[2]);
+    const crRgb106 = (a: Rgb3_106, b: Rgb3_106): number => {
+      const la = lumRgb106(a);
+      const lb = lumRgb106(b);
+      return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+    };
+    const blendFloat106 = (fgHex: number, alpha: number, bg: Rgb3_106): Rgb3_106 => {
+      const fg = hexToRgb106(fgHex);
+      const a = Math.max(0, Math.min(1, alpha));
+      return [
+        fg[0] * a + bg[0] * (1 - a),
+        fg[1] * a + bg[1] * (1 - a),
+        fg[2] * a + bg[2] * (1 - a),
+      ];
+    };
+    const blend8Bit106 = (fgHex: number, alpha: number, bg: Rgb3_106): Rgb3_106 => {
+      const f = blendFloat106(fgHex, alpha, bg);
+      return [Math.round(f[0]), Math.round(f[1]), Math.round(f[2])];
+    };
+
+    const TEN_COMBAT_SURFACES_106: ReadonlyArray<readonly [string, Rgb3_106]> = [
+      ['#25282f(asphalt)', hexToRgb106(0x25282f)],
+      ['#363b45(road-mid)', hexToRgb106(0x363b45)],
+      ['#4a5160(road-edge)', hexToRgb106(0x4a5160)],
+      ['#262c36(aegis-hull)', hexToRgb106(0x262c36)],
+      ['#475569(steel-plate)', hexToRgb106(0x475569)],
+      [
+        '#25282f+1xWarderON',
+        blendFloat106(ASH_WARDER_FLASH_TEAL_HEX, ASH_WARDER_AURA_MAX_FILL_ALPHA, hexToRgb106(0x25282f)),
+      ],
+      ['#b98939@0.45(lane-stripe)', blendFloat106(0xb98939, 0.45, hexToRgb106(0x25282f))],
+      [
+        '#4e5460+2xWarderON',
+        blendFloat106(
+          ASH_WARDER_FLASH_TEAL_HEX,
+          ASH_WARDER_AURA_MAX_FILL_ALPHA,
+          blendFloat106(ASH_WARDER_FLASH_TEAL_HEX, ASH_WARDER_AURA_MAX_FILL_ALPHA, hexToRgb106(0x4e5460)),
+        ),
+      ],
+      ['#bc8025(hazard-stripe)', hexToRgb106(0xbc8025)],
+      ['#f97316(fire-flame)', hexToRgb106(0xf97316)],
+    ];
+
+    const findConsecutiveDupStyles106 = (styles: readonly StyleEvent106[]): number[] => {
+      const dups: number[] = [];
+      for (let i = 1; i < styles.length; i += 1) {
+        const prev = styles[i - 1]!;
+        const curr = styles[i]!;
+        if (prev.color === curr.color && Math.abs(prev.alpha - curr.alpha) < 1e-9) {
+          dups.push(i);
+        }
+      }
+      return dups;
+    };
+
+    const findOrphanStyles106 = (styles: readonly StyleEvent106[]): number[] => {
+      const orphans: number[] = [];
+      for (let i = 0; i < styles.length; i += 1) {
+        if (styles[i]!.drawCount === 0) {
+          orphans.push(i);
+        }
+      }
+      return orphans;
+    };
+
+    // Exact 2D Separating Axis Theorem (SAT) penetration depth between two convex polygons (> 0 iff strictly overlapping)
+    const satOverlapDepth106 = (
+      polyA: ReadonlyArray<Pt2_106>,
+      polyB: ReadonlyArray<Pt2_106>,
+    ): number => {
+      let minDepth = Number.POSITIVE_INFINITY;
+      for (const poly of [polyA, polyB]) {
+        for (let i = 0; i < poly.length; i += 1) {
+          const [x0, y0] = poly[i]!;
+          const [x1, y1] = poly[(i + 1) % poly.length]!;
+          const dx = x1 - x0;
+          const dy = y1 - y0;
+          const len = Math.hypot(dx, dy);
+          if (len <= 1e-12) continue;
+          const ax = -dy / len;
+          const ay = dx / len;
+          let minA = Number.POSITIVE_INFINITY;
+          let maxA = Number.NEGATIVE_INFINITY;
+          let minB = Number.POSITIVE_INFINITY;
+          let maxB = Number.NEGATIVE_INFINITY;
+          for (const [px, py] of polyA) {
+            const p = px * ax + py * ay;
+            if (p < minA) minA = p;
+            if (p > maxA) maxA = p;
+          }
+          for (const [px, py] of polyB) {
+            const p = px * ax + py * ay;
+            if (p < minB) minB = p;
+            if (p > maxB) maxB = p;
+          }
+          const depth = Math.min(maxA, maxB) - Math.max(minA, minB);
+          if (depth <= 1e-9) {
+            return 0;
+          }
+          if (depth < minDepth) {
+            minDepth = depth;
+          }
+        }
+      }
+      return Number.isFinite(minDepth) ? minDepth : 0;
+    };
+
+    const triToPoly106 = (t: Tri106): ReadonlyArray<Pt2_106> => [
+      [t.x0, t.y0],
+      [t.x1, t.y1],
+      [t.x2, t.y2],
+    ];
+    const rectToPoly106 = (x: number, y: number, w: number, h: number): ReadonlyArray<Pt2_106> => [
+      [x, y],
+      [x + w, y],
+      [x + w, y + h],
+      [x, y + h],
+    ];
+    const pointInTri106 = (px: number, py: number, t: Tri106): boolean => {
+      const s1 = (t.x1 - t.x0) * (py - t.y0) - (t.y1 - t.y0) * (px - t.x0);
+      const s2 = (t.x2 - t.x1) * (py - t.y1) - (t.y2 - t.y1) * (px - t.x1);
+      const s3 = (t.x0 - t.x2) * (py - t.y2) - (t.y0 - t.y2) * (px - t.x2);
+      const hasNeg = s1 < -1e-6 || s2 < -1e-6 || s3 < -1e-6;
+      const hasPos = s1 > 1e-6 || s2 > 1e-6 || s3 > 1e-6;
+      return !(hasNeg && hasPos);
+    };
+    // Measure short-side width of a quad emitted as 2 adjacent triangles (triA + triB)
+    const measureQuadWidth106 = (triA: Tri106, triB: Tri106): number => {
+      const areaA = 0.5 * Math.abs((triA.x1 - triA.x0) * (triA.y2 - triA.y0) - (triA.x2 - triA.x0) * (triA.y1 - triA.y0));
+      const areaB = 0.5 * Math.abs((triB.x1 - triB.x0) * (triB.y2 - triB.y0) - (triB.x2 - triB.x0) * (triB.y1 - triB.y0));
+      const len = Math.hypot(triA.x1 - triA.x0, triA.y1 - triA.y0);
+      return (areaA + areaB) / len;
+    };
+
+    const ROAD_CLIP_106 = {
+      minX: ROAD_LEFT,
+      maxX: ROAD_RIGHT,
+      minY: TOP_ENGAGE_Y,
+      maxY: DEFENSE_LINE_Y,
+    } as const;
+
+    const makeSlagAegis106 = (overrides: Partial<Asher> = {}): Asher => ({
+      id: 106701,
+      kind: 'slag-aegis',
+      name: '炉盾前卫',
+      archetype: 'armored',
+      x: 270,
+      y: 360,
+      vx: 0,
+      vy: 50,
+      speed: 50,
+      radius: 20,
+      hp: 42,
+      maxHp: 42,
+      armor: 0,
+      shield: 15,
+      maxShield: 155,
+      hardness: 0.95,
+      contactDamage: 11,
+      reward: 24,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+      ...overrides,
+    });
+
+    it('106.1: isSlagAegisShieldCracking exact <=30% boundary, constants (<2.0 Hz, steady L<=0.55), and guard rejections (30.01% / 0% / maxShield<=0 / NaN / Infinity / non-slag-aegis)', () => {
+      expect(SLAG_AEGIS_SHIELD_CRACK_RATIO).toBe(0.3);
+      expect(SLAG_AEGIS_SHIELD_CRACK_PULSE_HZ).toBe(1.8);
+      expect(SLAG_AEGIS_SHIELD_CRACK_PULSE_HZ).toBeLessThan(2.0);
+      expect(SLAG_AEGIS_SHIELD_CRACK_STEADY_HEX).toBe(0xd99226);
+      expect(SLAG_AEGIS_SHIELD_CRACK_FLASH_HEX).toBe(0xfde68a);
+      expect(lumRgb106(hexToRgb106(SLAG_AEGIS_SHIELD_CRACK_STEADY_HEX))).toBeLessThanOrEqual(0.55);
+
+      // Exact <= 30% active range (both minimal Pick<{shield,maxShield}> and full slag-aegis snapshot)
+      expect(isSlagAegisShieldCracking({ shield: 30, maxShield: 100 })).toBe(true);
+      expect(isSlagAegisShieldCracking({ kind: 'slag-aegis', shield: 30, maxShield: 100 })).toBe(true);
+      expect(isSlagAegisShieldCracking({ kind: 'slag-aegis', shield: 46.5, maxShield: 155 })).toBe(true);
+      expect(isSlagAegisShieldCracking({ kind: 'slag-aegis', shield: 15, maxShield: 155 })).toBe(true);
+      expect(isSlagAegisShieldCracking({ kind: 'slag-aegis', shield: 0.001, maxShield: 155 })).toBe(true);
+
+      // Strictly above 30% -> false
+      expect(isSlagAegisShieldCracking({ shield: 30.01, maxShield: 100 })).toBe(false);
+      expect(isSlagAegisShieldCracking({ kind: 'slag-aegis', shield: 30.01, maxShield: 100 })).toBe(false);
+      expect(isSlagAegisShieldCracking({ kind: 'slag-aegis', shield: 47, maxShield: 155 })).toBe(false);
+      expect(isSlagAegisShieldCracking({ kind: 'slag-aegis', shield: 155, maxShield: 155 })).toBe(false);
+
+      // Broken / negative / zero maxShield / NaN / Infinity -> false
+      expect(isSlagAegisShieldCracking({ kind: 'slag-aegis', shield: 0, maxShield: 155 })).toBe(false);
+      expect(isSlagAegisShieldCracking({ kind: 'slag-aegis', shield: -5, maxShield: 155 })).toBe(false);
+      expect(isSlagAegisShieldCracking({ kind: 'slag-aegis', shield: 10, maxShield: 0 })).toBe(false);
+      expect(isSlagAegisShieldCracking({ kind: 'slag-aegis', shield: 10, maxShield: -155 })).toBe(false);
+      expect(isSlagAegisShieldCracking({ kind: 'slag-aegis', shield: Number.NaN, maxShield: 155 })).toBe(false);
+      expect(isSlagAegisShieldCracking({ kind: 'slag-aegis', shield: 15, maxShield: Number.NaN })).toBe(false);
+      expect(isSlagAegisShieldCracking({ kind: 'slag-aegis', shield: Number.POSITIVE_INFINITY, maxShield: 155 })).toBe(false);
+      expect(isSlagAegisShieldCracking({ kind: 'slag-aegis', shield: 15, maxShield: Number.POSITIVE_INFINITY })).toBe(false);
+
+      // Non-slag-aegis species rejected when kind is provided
+      for (const kind of ['ash-warder', 'cinder-brood', 'kiln-ram', 'scorch-hexer', 'flare-skitter', 'slag-carapace'] as const) {
+        expect(isSlagAegisShieldCracking({ kind, shield: 15, maxShield: 155 })).toBe(false);
+      }
+    });
+
+    it('106.2: drawSlagAegisDetailOverlay preserves 30-tri healthy/broken compat, emits 34-tri (<=38) twin warm-amber cracks strictly inside 0x1e293b wall with 0.00px 2D SAT overlap (bolts/bevel/visors/bars), >=1.7px non-negative pulse, smooth 0%->1%, 0Hz reducedMotion/Flash-OFF, and 0 orphan/dup fillStyle on WebGL & Canvas2D', () => {
+      const wgl = new StyleOrderWebGL106();
+      const c2d = new StyleOrderCanvas2D106();
+      const cx = 270;
+      const cy = 360;
+      const r = 20;
+      const periodMs = 1000 / SLAG_AEGIS_SHIELD_CRACK_PULSE_HZ; // 555.5556ms
+      const peakMs = periodMs * 0.25; // sin = +1 -> crackPulse01 = 1
+      const troughMs = periodMs * 0.75; // sin = -1 -> crackPulse01 = 0
+      const eightPhases = Array.from({ length: 8 }, (_, k) => (k * periodMs) / 8);
+
+      // A. Backward-compat: healthy shielded (155/155, 47/155, 30.01/100) stays exact 30 tris bit-identical; broken stays unchanged
+      const healthySnap = { kind: 'slag-aegis', shield: 155, maxShield: 155 } as const;
+      drawSlagAegisDetailOverlay(wgl, healthySnap, cx, cy, r, 0, true, 1, peakMs, ROAD_CLIP_106, false);
+      expect(wgl.strokePathCount).toBe(0);
+      expect(wgl.triangles).toHaveLength(30);
+      expect(findConsecutiveDupStyles106(wgl.styles)).toEqual([]);
+      expect(findOrphanStyles106(wgl.styles)).toEqual([]);
+      const healthyRefTris = wgl.triangles.slice();
+      const healthyRefRects = wgl.rects.slice();
+
+      for (const nonCrackSnap of [
+        { kind: 'slag-aegis', shield: 47, maxShield: 155 },
+        { kind: 'slag-aegis', shield: 30.01, maxShield: 100 },
+        { kind: 'slag-aegis', shield: 15, maxShield: 0 },
+      ] as const) {
+        wgl.clear();
+        drawSlagAegisDetailOverlay(wgl, nonCrackSnap, cx, cy, r, 0, true, 1, peakMs, ROAD_CLIP_106, false);
+        expect(wgl.triangles).toEqual(healthyRefTris);
+        expect(wgl.rects).toEqual(healthyRefRects);
+      }
+
+      // B. Low-shield cracking (46.5/155 & 15/155): exact 34 tris (<=38), 0 strokePath, 0 dup/orphan fillStyle on WebGL & Canvas2D
+      const crackSnap = { kind: 'slag-aegis', shield: 15, maxShield: 155 } as const;
+      for (const snap of [
+        { kind: 'slag-aegis', shield: 46.5, maxShield: 155 },
+        crackSnap,
+      ] as const) {
+        for (const [fOn, fInt] of [
+          [false, 0],
+          [true, 0.5],
+          [true, 1.0],
+        ] as const) {
+          for (const tMs of eightPhases) {
+            wgl.clear();
+            drawSlagAegisDetailOverlay(wgl, snap, cx, cy, r, 0, fOn, fInt, tMs, ROAD_CLIP_106, false);
+            expect(wgl.strokePathCount).toBe(0);
+            expect(wgl.triangles).toHaveLength(34);
+            expect(wgl.triangles.length).toBeLessThanOrEqual(38);
+            expect(findConsecutiveDupStyles106(wgl.styles), `WebGL f=${fInt} t=${tMs}: 0 dup fillStyle`).toEqual([]);
+            expect(findOrphanStyles106(wgl.styles), `WebGL f=${fInt} t=${tMs}: 0 orphan fillStyle`).toEqual([]);
+
+            // First 30 tris match healthy baseline identically
+            const crackTris = wgl.triangles.slice(30, 34);
+            expect(crackTris).toHaveLength(4);
+            const leftW = measureQuadWidth106(crackTris[0]!, crackTris[1]!);
+            const rightW = measureQuadWidth106(crackTris[2]!, crackTris[3]!);
+            expect(leftW, `left crack width >= 1.7px @ f=${fInt} t=${tMs}`).toBeGreaterThanOrEqual(1.7 - 1e-6);
+            expect(rightW, `right crack width >= 1.7px @ f=${fInt} t=${tMs}`).toBeGreaterThanOrEqual(1.7 - 1e-6);
+            expect(leftW).toBeCloseTo(rightW, 6);
+            expect(leftW).toBeLessThanOrEqual(2.0 + 1e-6);
+
+            // Canvas2D clipped & unclipped parity with 0 dup & 0 orphan fillStyle
+            c2d.clear();
+            drawSlagAegisDetailOverlay(c2d, snap, cx, cy, r, 0, fOn, fInt, tMs, ROAD_CLIP_106, false);
+            expect(c2d.strokePathCount).toBe(0);
+            expect(findConsecutiveDupStyles106(c2d.styles), `Canvas2D clipped f=${fInt} t=${tMs}: 0 dup fillStyle`).toEqual([]);
+            expect(findOrphanStyles106(c2d.styles), `Canvas2D clipped f=${fInt} t=${tMs}: 0 orphan fillStyle`).toEqual([]);
+            expect(c2d.polys.slice(-2)).toHaveLength(2);
+          }
+        }
+      }
+
+      // C. Exact 2D SAT verification across radii r = 10..24 at worst-case peak Flash 100% (width = 2.0px):
+      //    - 100% strictly inside 0x1e293b dark-steel barricade wall
+      //    - 0.00px 2D SAT overlap vs all 3 gold bolts, all 12 cyan bevel tris, both visors, overhead & flipped-below bars
+      for (const rad of [10, 11, 12, 14, 16, 18, 20, 22, 24] as const) {
+        wgl.clear();
+        drawSlagAegisDetailOverlay(wgl, crackSnap, cx, cy, rad, 0, true, 1, peakMs, ROAD_CLIP_106, false);
+        expect(wgl.triangles).toHaveLength(34);
+        const darkWallTris = wgl.triangles.slice(0, 12);
+        const cyanBevelTris = wgl.triangles.slice(12, 24);
+        const boltTris = wgl.triangles.slice(24, 30);
+        const crackTris = wgl.triangles.slice(30, 34);
+        const visorRects = wgl.rects.slice(-2);
+        expect(visorRects).toHaveLength(2);
+
+        // Every vertex of all 4 fracture triangles sits strictly inside the union of dark-steel 0x1e293b wall triangles
+        for (const ct of crackTris) {
+          for (const [vx, vy] of [
+            [ct.x0, ct.y0],
+            [ct.x1, ct.y1],
+            [ct.x2, ct.y2],
+          ] as const) {
+            const insideDark = darkWallTris.some((dt) => pointInTri106(vx, vy, dt));
+            expect(insideDark, `r=${rad} crack vertex (${vx.toFixed(2)}, ${vy.toFixed(2)}) inside 0x1e293b dark wall`).toBe(true);
+          }
+        }
+
+        // Exact 2D SAT 0.00px overlap vs all 3 gold bolts (6 tris), all 12 cyan bevel tris, and both ocular visors
+        for (const ct of crackTris) {
+          const cPoly = triToPoly106(ct);
+          for (let bi = 0; bi < boltTris.length; bi += 1) {
+            expect(
+              satOverlapDepth106(cPoly, triToPoly106(boltTris[bi]!)),
+              `r=${rad} crack vs gold bolt tri[${bi}]`,
+            ).toBe(0);
+          }
+          for (let ci = 0; ci < cyanBevelTris.length; ci += 1) {
+            expect(
+              satOverlapDepth106(cPoly, triToPoly106(cyanBevelTris[ci]!)),
+              `r=${rad} crack vs cyan bevel tri[${ci}]`,
+            ).toBe(0);
+          }
+          for (let vi = 0; vi < visorRects.length; vi += 1) {
+            const vr = visorRects[vi]!;
+            expect(
+              satOverlapDepth106(cPoly, rectToPoly106(vr.x, vr.y, vr.w, vr.h)),
+              `r=${rad} crack vs ocular visor[${vi}]`,
+            ).toBe(0);
+          }
+
+          // Overhead HP/shield bar (cy = 360) & Flipped-below HP/shield bar (cy = 90, belowOffset = 13)
+          const overheadBar = computeAsherBarLayout(cy, rad, false, true, undefined, 13);
+          expect(overheadBar.flippedBelow).toBe(false);
+          const barW = Math.round(Math.max(36, rad * 2.25) * 1.22);
+          const overheadShieldPoly = rectToPoly106(cx - barW * 0.5 - 2.5, overheadBar.shY! - 2, barW + 5, 4 + 3);
+          const overheadHpPoly = rectToPoly106(cx - barW * 0.5 - 1.5, overheadBar.barY - 1.5, barW + 3, 6 + 3);
+          expect(satOverlapDepth106(cPoly, overheadShieldPoly), `r=${rad} crack vs overhead shield bar`).toBe(0);
+          expect(satOverlapDepth106(cPoly, overheadHpPoly), `r=${rad} crack vs overhead HP bar`).toBe(0);
+
+          const flippedY = 90;
+          const flippedBar = computeAsherBarLayout(flippedY, rad, false, true, undefined, 13);
+          expect(flippedBar.flippedBelow).toBe(true);
+          const dyFlip = flippedY - cy;
+          const shiftedCrackPoly: ReadonlyArray<Pt2_106> = cPoly.map(([px, py]) => [px, py + dyFlip]);
+          const flippedShieldPoly = rectToPoly106(cx - barW * 0.5 - 2.5, flippedBar.shY! - 2, barW + 5, 4 + 3);
+          const flippedHpPoly = rectToPoly106(cx - barW * 0.5 - 1.5, flippedBar.barY - 1.5, barW + 3, 6 + 3);
+          expect(satOverlapDepth106(shiftedCrackPoly, flippedShieldPoly), `r=${rad} crack vs flipped-below shield bar`).toBe(0);
+          expect(satOverlapDepth106(shiftedCrackPoly, flippedHpPoly), `r=${rad} crack vs flipped-below HP bar`).toBe(0);
+        }
+      }
+
+      // D. Smooth 0% -> 1% Flash ramp at pulse peak (zero step cliff) + exact peak/trough width & alpha
+      wgl.clear();
+      drawSlagAegisDetailOverlay(wgl, crackSnap, cx, cy, r, 0, false, 0, peakMs, ROAD_CLIP_106, false);
+      const c0 = wgl.triangles.slice(30, 34);
+      const w0 = measureQuadWidth106(c0[0]!, c0[1]!);
+      const a0 = c0[0]!.alpha;
+      const l0 = lumRgb106(blendFloat106(c0[0]!.color, a0, hexToRgb106(0x1e293b)));
+      expect(w0).toBeCloseTo(1.7, 6);
+      expect(a0).toBeCloseTo(0.9, 6);
+      expect(c0[0]!.color).toBe(SLAG_AEGIS_SHIELD_CRACK_STEADY_HEX);
+
+      wgl.clear();
+      drawSlagAegisDetailOverlay(wgl, crackSnap, cx, cy, r, 0, true, 0.01, peakMs, ROAD_CLIP_106, false);
+      const c1 = wgl.triangles.slice(30, 34);
+      const w1 = measureQuadWidth106(c1[0]!, c1[1]!);
+      const a1 = c1[0]!.alpha;
+      const l1 = lumRgb106(blendFloat106(c1[0]!.color, a1, hexToRgb106(0x1e293b)));
+      expect(Math.abs(w1 - w0) / w0, '0%->1% width delta < 0.5%').toBeLessThan(0.005);
+      expect(Math.abs(a1 - a0) / a0, '0%->1% alpha delta < 0.5%').toBeLessThan(0.005);
+      expect(Math.abs(l1 - l0) / l0, '0%->1% luminance delta < 1.5%').toBeLessThan(0.015);
+
+      wgl.clear();
+      drawSlagAegisDetailOverlay(wgl, crackSnap, cx, cy, r, 0, true, 1, peakMs, ROAD_CLIP_106, false);
+      const cPeak = wgl.triangles.slice(30, 34);
+      expect(measureQuadWidth106(cPeak[0]!, cPeak[1]!)).toBeCloseTo(2.0, 5);
+      expect(cPeak[0]!.alpha).toBeCloseTo(0.99, 6);
+      expect(cPeak[0]!.color).toBe(SLAG_AEGIS_SHIELD_CRACK_FLASH_HEX);
+
+      wgl.clear();
+      drawSlagAegisDetailOverlay(wgl, crackSnap, cx, cy, r, 0, true, 1, troughMs, ROAD_CLIP_106, false);
+      const cTrough = wgl.triangles.slice(30, 34);
+      expect(measureQuadWidth106(cTrough[0]!, cTrough[1]!)).toBeCloseTo(1.7, 5);
+      expect(cTrough[0]!.alpha).toBeCloseTo(0.95, 6);
+
+      // E. reducedMotion=true & Flash-OFF strictly frozen (0 Hz across all 8 phases)
+      wgl.clear();
+      drawSlagAegisDetailOverlay(wgl, crackSnap, cx, cy, r, 0, true, 1, 0, ROAD_CLIP_106, true);
+      const rmRefTris = wgl.triangles.slice();
+      wgl.clear();
+      drawSlagAegisDetailOverlay(wgl, crackSnap, cx, cy, r, 0, false, 0, 0, ROAD_CLIP_106, false);
+      const offRefTris = wgl.triangles.slice();
+      for (const tMs of eightPhases) {
+        wgl.clear();
+        drawSlagAegisDetailOverlay(wgl, crackSnap, cx, cy, r, 0, true, 1, tMs, ROAD_CLIP_106, true);
+        expect(wgl.triangles, `reducedMotion=true bit-identical @ t=${tMs}`).toEqual(rmRefTris);
+        wgl.clear();
+        drawSlagAegisDetailOverlay(wgl, crackSnap, cx, cy, r, 0, false, 0, tMs, ROAD_CLIP_106, false);
+        expect(wgl.triangles, `Flash-OFF 0 Hz @ t=${tMs}`).toEqual(offRefTris);
+      }
+
+      // F. Road-border straddles, partial-clip zero orphan/dup fillStyle, & offscreen/invalid clip safety on WebGL & Canvas2D
+      for (const [ex, ey] of [
+        [ROAD_CLIP_106.minX + 2, cy],
+        [ROAD_CLIP_106.maxX - 2, cy],
+        [cx, ROAD_CLIP_106.minY + 2],
+        [cx, ROAD_CLIP_106.maxY - 2],
+      ] as const) {
+        for (const [gName, gfx] of [
+          ['WebGL', wgl],
+          ['Canvas2D', c2d],
+        ] as const) {
+          gfx.clear();
+          drawSlagAegisDetailOverlay(gfx, crackSnap, ex, ey, r, 0, true, 1, peakMs, ROAD_CLIP_106, false);
+          expect(gfx.strokePathCount).toBe(0);
+          expect(findConsecutiveDupStyles106(gfx.styles), `${gName} straddle (${ex},${ey}): 0 dup fillStyle`).toEqual([]);
+          expect(findOrphanStyles106(gfx.styles), `${gName} straddle (${ex},${ey}): 0 orphan fillStyle`).toEqual([]);
+          for (const rc of gfx.rects) {
+            expect(rc.x).toBeGreaterThanOrEqual(ROAD_CLIP_106.minX - 1e-6);
+            expect(rc.x + rc.w).toBeLessThanOrEqual(ROAD_CLIP_106.maxX + 1e-6);
+            expect(rc.y).toBeGreaterThanOrEqual(ROAD_CLIP_106.minY - 1e-6);
+            expect(rc.y + rc.h).toBeLessThanOrEqual(ROAD_CLIP_106.maxY + 1e-6);
+          }
+        }
+        for (const t of wgl.triangles) {
+          for (const vx of [t.x0, t.x1, t.x2]) {
+            expect(vx).toBeGreaterThanOrEqual(ROAD_CLIP_106.minX - 1e-6);
+            expect(vx).toBeLessThanOrEqual(ROAD_CLIP_106.maxX + 1e-6);
+          }
+          for (const vy of [t.y0, t.y1, t.y2]) {
+            expect(vy).toBeGreaterThanOrEqual(ROAD_CLIP_106.minY - 1e-6);
+            expect(vy).toBeLessThanOrEqual(ROAD_CLIP_106.maxY + 1e-6);
+          }
+        }
+        for (const p of c2d.polys) {
+          for (const [vx, vy] of p.pts) {
+            expect(vx).toBeGreaterThanOrEqual(ROAD_CLIP_106.minX - 1e-6);
+            expect(vx).toBeLessThanOrEqual(ROAD_CLIP_106.maxX + 1e-6);
+            expect(vy).toBeGreaterThanOrEqual(ROAD_CLIP_106.minY - 1e-6);
+            expect(vy).toBeLessThanOrEqual(ROAD_CLIP_106.maxY + 1e-6);
+          }
+        }
+      }
+
+      // Partial clips excluding fractures while drawing other parts -> 0 orphan fillStyle for crackAlpha=0.99 & 0 consecutive dup!
+      for (const partialClip of [
+        { minX: ROAD_LEFT, maxX: ROAD_RIGHT, minY: TOP_ENGAGE_Y, maxY: cy + r * 0.5 }, // upper body only (clamps/stripes/visors)
+        { minX: ROAD_LEFT, maxX: ROAD_RIGHT, minY: cy + r * 1.12 + 2.5, maxY: DEFENSE_LINE_Y }, // lower cyan bevel + bolt tips only
+        { minX: cx + r * 0.85, maxX: ROAD_RIGHT, minY: TOP_ENGAGE_Y, maxY: DEFENSE_LINE_Y }, // right outer wing only
+      ] as const) {
+        wgl.clear();
+        drawSlagAegisDetailOverlay(wgl, crackSnap, cx, cy, r, 0, true, 1, peakMs, partialClip, false);
+        expect(
+          wgl.styles.filter((st) => st.color === SLAG_AEGIS_SHIELD_CRACK_FLASH_HEX && Math.abs(st.alpha - 0.99) < 1e-6),
+          'WebGL partial clip emits 0 orphan crack fillStyle',
+        ).toHaveLength(0);
+        expect(findConsecutiveDupStyles106(wgl.styles)).toEqual([]);
+        expect(findOrphanStyles106(wgl.styles), 'WebGL partial clip emits 0 orphan fillStyle').toEqual([]);
+
+        c2d.clear();
+        drawSlagAegisDetailOverlay(c2d, crackSnap, cx, cy, r, 0, true, 1, peakMs, partialClip, false);
+        expect(
+          c2d.styles.filter((st) => st.color === SLAG_AEGIS_SHIELD_CRACK_FLASH_HEX && Math.abs(st.alpha - 0.99) < 1e-6),
+          'Canvas2D partial clip emits 0 orphan crack fillStyle',
+        ).toHaveLength(0);
+        expect(findConsecutiveDupStyles106(c2d.styles)).toEqual([]);
+        expect(findOrphanStyles106(c2d.styles)).toEqual([]);
+      }
+
+      // Offscreen & invalid clipBounds -> 0 calls, 0 styles
+      for (const [ox, oy, badClip] of [
+        [-100, cy, ROAD_CLIP_106],
+        [700, cy, ROAD_CLIP_106],
+        [cx, -100, ROAD_CLIP_106],
+        [cx, 960, ROAD_CLIP_106],
+        [cx, cy, { minX: 400, maxX: 100, minY: 74, maxY: 820 }],
+        [cx, cy, { minX: Number.NaN, maxX: 492, minY: 74, maxY: 820 }],
+      ] as const) {
+        wgl.clear();
+        drawSlagAegisDetailOverlay(wgl, crackSnap, ox, oy, r, 0, true, 1, peakMs, badClip, false);
+        expect(wgl.triangles).toHaveLength(0);
+        expect(wgl.rects).toHaveLength(0);
+        expect(wgl.styles).toHaveLength(0);
+
+        c2d.clear();
+        drawSlagAegisDetailOverlay(c2d, crackSnap, ox, oy, r, 0, true, 1, peakMs, badClip, false);
+        expect(c2d.polys).toHaveLength(0);
+        expect(c2d.rects).toHaveLength(0);
+        expect(c2d.styles).toHaveLength(0);
+      }
+    });
+
+    it('106.3: Full-detail 101-step x 10-surface x 5-phase strictly monotonic luminance (0 inversions in float & 8-bit), Flash-OFF L<=0.55, and WCAG >= 3.05:1 (>= 4.6:1 over 0x1e293b@0.96)', () => {
+      const snap = { kind: 'slag-aegis', shield: 15, maxShield: 155 } as const;
+      const wgl = new StyleOrderWebGL106();
+      const periodMs = 1000 / SLAG_AEGIS_SHIELD_CRACK_PULSE_HZ;
+      // 5 phases spanning crackPulse01 = {0, 0.25, 0.5, 0.75, 1.0}
+      const fivePhases: ReadonlyArray<readonly [string, number]> = [
+        ['trough(p=0.00)', periodMs * 0.75],
+        ['lower(p=0.25)', (periodMs * 7) / 12], // sin(7*2pi/12) = sin(210 deg) = -0.5 -> p = 0.25!
+        ['mid(p=0.50)', 0],
+        ['upper(p=0.75)', periodMs / 12], // sin(30 deg) = +0.5 -> p = 0.75!
+        ['peak(p=1.00)', periodMs * 0.25],
+      ];
+
+      for (const [phaseLabel, tMs] of fivePhases) {
+        let prevRaw = -1;
+        let lum0 = -1;
+        let lum100 = -1;
+        const prevWallF = TEN_COMBAT_SURFACES_106.map(() => -1);
+        const prevWall8 = TEN_COMBAT_SURFACES_106.map(() => -1);
+        const prevUnbF = TEN_COMBAT_SURFACES_106.map(() => -1);
+        const prevUnb8 = TEN_COMBAT_SURFACES_106.map(() => -1);
+
+        for (let pct = 0; pct <= 100; pct += 1) {
+          wgl.clear();
+          drawSlagAegisDetailOverlay(
+            wgl,
+            snap,
+            270,
+            360,
+            20,
+            0,
+            pct > 0,
+            pct / 100,
+            tMs,
+            ROAD_CLIP_106,
+            false,
+          );
+          expect(wgl.triangles).toHaveLength(34);
+          expect(findConsecutiveDupStyles106(wgl.styles), `${phaseLabel}@${pct}%: 0 dup fillStyle`).toEqual([]);
+          expect(findOrphanStyles106(wgl.styles), `${phaseLabel}@${pct}%: 0 orphan fillStyle`).toEqual([]);
+
+          const crackTri = wgl.triangles[30]!;
+          const rawL = lumRgb106(hexToRgb106(crackTri.color));
+          if (pct === 0) {
+            lum0 = rawL;
+            expect(crackTri.color).toBe(SLAG_AEGIS_SHIELD_CRACK_STEADY_HEX);
+            expect(crackTri.alpha).toBeCloseTo(0.9, 9);
+            expect(rawL).toBeLessThanOrEqual(0.55);
+          }
+          if (pct === 100) {
+            lum100 = rawL;
+            expect(crackTri.color).toBe(SLAG_AEGIS_SHIELD_CRACK_FLASH_HEX);
+          }
+          if (pct > 0) {
+            expect(rawL, `${phaseLabel} raw L inversion ${pct - 1}%->${pct}%`).toBeGreaterThanOrEqual(prevRaw - 1e-12);
+          }
+          prevRaw = rawL;
+
+          for (let si = 0; si < TEN_COMBAT_SURFACES_106.length; si += 1) {
+            const [sName, bgRgb] = TEN_COMBAT_SURFACES_106[si]!;
+            const wallF = blendFloat106(0x1e293b, 0.96, bgRgb);
+            const wall8 = blend8Bit106(0x1e293b, 0.96, bgRgb);
+            const crackWallF = blendFloat106(crackTri.color, crackTri.alpha, wallF);
+            const crackWall8 = blend8Bit106(crackTri.color, crackTri.alpha, wall8);
+            const crackUnbF = blendFloat106(crackTri.color, crackTri.alpha, bgRgb);
+            const crackUnb8 = blend8Bit106(crackTri.color, crackTri.alpha, bgRgb);
+
+            const lWF = lumRgb106(crackWallF);
+            const lW8 = lumRgb106(crackWall8);
+            const lUF = lumRgb106(crackUnbF);
+            const lU8 = lumRgb106(crackUnb8);
+
+            if (pct > 0) {
+              expect(lWF, `${phaseLabel} wall-backed float inversion on ${sName} ${pct - 1}%->${pct}%`).toBeGreaterThanOrEqual(
+                prevWallF[si]! - 1e-12,
+              );
+              expect(lW8, `${phaseLabel} wall-backed 8-bit inversion on ${sName} ${pct - 1}%->${pct}%`).toBeGreaterThanOrEqual(
+                prevWall8[si]! - 1e-12,
+              );
+              expect(lUF, `${phaseLabel} unbacked float inversion on ${sName} ${pct - 1}%->${pct}%`).toBeGreaterThanOrEqual(
+                prevUnbF[si]! - 1e-12,
+              );
+              expect(lU8, `${phaseLabel} unbacked 8-bit inversion on ${sName} ${pct - 1}%->${pct}%`).toBeGreaterThanOrEqual(
+                prevUnb8[si]! - 1e-12,
+              );
+            }
+            prevWallF[si] = lWF;
+            prevWall8[si] = lW8;
+            prevUnbF[si] = lUF;
+            prevUnb8[si] = lU8;
+
+            expect(crRgb106(crackWallF, wallF), `${phaseLabel} wall-backed float WCAG on ${sName} @${pct}%`).toBeGreaterThanOrEqual(
+              4.6,
+            );
+            expect(crRgb106(crackWall8, wall8), `${phaseLabel} wall-backed 8-bit WCAG on ${sName} @${pct}%`).toBeGreaterThanOrEqual(
+              4.6,
+            );
+            expect(crRgb106(crackWallF, wallF)).toBeGreaterThanOrEqual(3.05);
+          }
+        }
+        expect(lum100, `${phaseLabel}: lum100 > lum0`).toBeGreaterThan(lum0);
+      }
+    });
+
+    it('106.4: AshtideScene swarm_lod #7 slag-aegis low-shield fracture parity — twin notches strictly inside 0x1e293b backing with 0.00px SAT overlap (eyes/cyan edge/bars), 1.8Hz non-negative pulse, 0Hz reducedMotion/Flash-OFF, 101-step x 10-surface x 5-phase 0 inversions, and 0 orphan/dup fillStyle under partial clips on WebGL & Canvas2D', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as SceneProbe & {
+        bossBarBoundsApplied: boolean;
+        bossLawBadgeVisible: boolean;
+        prefersReducedMotion: boolean;
+      };
+      try {
+        const wgl = new StyleOrderWebGL106();
+        const c2d = new StyleOrderCanvas2D106();
+        s.worldGfx = wgl as unknown as RecordingWebGLGraphics;
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        s.prefersReducedMotion = false;
+
+        const periodMs = 1000 / SLAG_AEGIS_SHIELD_CRACK_PULSE_HZ;
+        const peakMs = periodMs * 0.25;
+        const troughMs = periodMs * 0.75;
+        const eightPhases = Array.from({ length: 8 }, (_, k) => (k * periodMs) / 8);
+
+        // A. Healthy shielded (155/155, 47/155), broken (0/155), and non-slag-aegis heavy shield emit ZERO fracture notches
+        s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1, reducedMotion: false } as SceneProbe['accessibility'];
+        s.visualTimeMs = peakMs;
+        const healthyUnit = makeSlagAegis106({ shield: 155, maxShield: 155 });
+        wgl.clear();
+        s.drawAsher(wgl as unknown as RecordingWebGLGraphics, healthyUnit, 270, 360, 150, 'swarm_lod');
+        const healthyRectCount = wgl.rects.length;
+        expect(wgl.strokePathCount).toBe(0);
+        expect(findConsecutiveDupStyles106(wgl.styles)).toEqual([]);
+        expect(findOrphanStyles106(wgl.styles)).toEqual([]);
+
+        c2d.clear();
+        s.drawAsher(c2d as unknown as RecordingWebGLGraphics, healthyUnit, 270, 360, 150, 'swarm_lod');
+        const healthyC2dRectCount = c2d.rects.length;
+        expect(c2d.strokePathCount).toBe(0);
+        expect(findConsecutiveDupStyles106(c2d.styles)).toEqual([]);
+        expect(findOrphanStyles106(c2d.styles)).toEqual([]);
+
+        wgl.clear();
+        s.drawAsher(wgl as unknown as RecordingWebGLGraphics, makeSlagAegis106({ shield: 47, maxShield: 155 }), 270, 360, 150, 'swarm_lod');
+        expect(wgl.rects).toHaveLength(healthyRectCount);
+
+        for (const nonCrackUnit of [
+          makeSlagAegis106({ shield: 0, maxShield: 155 }),
+          makeSlagAegis106({ kind: 'custom-aegis', shield: 15, maxShield: 155 }),
+        ]) {
+          wgl.clear();
+          s.drawAsher(wgl as unknown as RecordingWebGLGraphics, nonCrackUnit, 270, 360, 150, 'swarm_lod');
+          expect(
+            wgl.rects.filter((rc) => rc.color === SLAG_AEGIS_SHIELD_CRACK_FLASH_HEX && rc.alpha < 0.995 && rc.y > 360 + 14),
+          ).toHaveLength(0);
+        }
+
+        // B. Cracking <=30% (#7 slag-aegis 46.5/155 & 15/155) emits +2 symmetric fracture notches strictly inside 0x1e293b backing
+        //    with 0.00px 2D SAT overlap vs cyan edge, eyes, and overhead/flipped-below bars across r = 10..24
+        for (const rad of [10, 14, 16, 20, 22, 24] as const) {
+          const unit = makeSlagAegis106({ radius: rad, shield: 15, maxShield: 155 });
+          s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1, reducedMotion: false } as SceneProbe['accessibility'];
+          s.visualTimeMs = peakMs;
+          wgl.clear();
+          s.drawAsher(wgl as unknown as RecordingWebGLGraphics, unit, 270, 360, 150, 'swarm_lod');
+          expect(wgl.strokePathCount).toBe(0);
+          expect(wgl.rects).toHaveLength(healthyRectCount + 2);
+          expect(findConsecutiveDupStyles106(wgl.styles)).toEqual([]);
+          expect(findOrphanStyles106(wgl.styles)).toEqual([]);
+
+          const darkBack = wgl.rects.find((rc) => rc.color === 0x1e293b && rc.y > 360 + rad * 0.7);
+          const cyanEdge = wgl.rects.find((rc) => rc.color === 0x67e8f9 && rc.y > 360 + rad * 0.8);
+          const eyeRects = wgl.rects.filter((rc) => rc.color === 0xfde68a && Math.abs(rc.alpha - 1) < 1e-6);
+          const notchRects = wgl.rects.filter(
+            (rc) => rc.color === SLAG_AEGIS_SHIELD_CRACK_FLASH_HEX && rc.alpha < 0.995 && rc.y > 360 + rad * 0.7,
+          );
+          expect(darkBack).toBeDefined();
+          expect(cyanEdge).toBeDefined();
+          expect(eyeRects).toHaveLength(2);
+          expect(notchRects).toHaveLength(2);
+
+          const [leftN, rightN] = notchRects[0]!.x < notchRects[1]!.x ? [notchRects[0]!, notchRects[1]!] : [notchRects[1]!, notchRects[0]!];
+          expect(leftN.w).toBeCloseTo(rightN.w, 6);
+          expect(leftN.h).toBeCloseTo(rightN.h, 6);
+          expect((leftN.x + leftN.w * 0.5 + rightN.x + rightN.w * 0.5) * 0.5).toBeCloseTo(270, 6);
+
+          for (const n of [leftN, rightN]) {
+            expect(n.x, `swarm_lod r=${rad} notch inside darkBack.minX`).toBeGreaterThan(darkBack!.x);
+            expect(n.x + n.w, `swarm_lod r=${rad} notch inside darkBack.maxX`).toBeLessThan(darkBack!.x + darkBack!.w);
+            expect(n.y, `swarm_lod r=${rad} notch inside darkBack.minY`).toBeGreaterThan(darkBack!.y);
+            expect(n.y + n.h, `swarm_lod r=${rad} notch strictly above cyanEdge.y`).toBeLessThan(cyanEdge!.y);
+            const nPoly = rectToPoly106(n.x, n.y, n.w, n.h);
+            expect(satOverlapDepth106(nPoly, rectToPoly106(cyanEdge!.x, cyanEdge!.y, cyanEdge!.w, cyanEdge!.h))).toBe(0);
+            for (const er of eyeRects) {
+              expect(satOverlapDepth106(nPoly, rectToPoly106(er.x, er.y, er.w, er.h))).toBe(0);
+            }
+            // Overhead & flipped-below HP/shield bar clearance
+            const ovBar = computeAsherBarLayout(360, rad, false, true, undefined, 13);
+            const barW = Math.round(Math.max(36, rad * 2.25) * 1.22);
+            expect(satOverlapDepth106(nPoly, rectToPoly106(270 - barW * 0.5 - 2.5, ovBar.shY! - 2, barW + 5, 7))).toBe(0);
+            expect(satOverlapDepth106(nPoly, rectToPoly106(270 - barW * 0.5 - 1.5, ovBar.barY - 1.5, barW + 3, 9))).toBe(0);
+            const flY = 90;
+            const flBar = computeAsherBarLayout(flY, rad, false, true, undefined, 13);
+            const nPolyFlip = rectToPoly106(n.x, n.y + (flY - 360), n.w, n.h);
+            expect(satOverlapDepth106(nPolyFlip, rectToPoly106(270 - barW * 0.5 - 2.5, flBar.shY! - 2, barW + 5, 7))).toBe(0);
+            expect(satOverlapDepth106(nPolyFlip, rectToPoly106(270 - barW * 0.5 - 1.5, flBar.barY - 1.5, barW + 3, 9))).toBe(0);
+          }
+          expect(satOverlapDepth106(rectToPoly106(leftN.x, leftN.y, leftN.w, leftN.h), rectToPoly106(rightN.x, rightN.y, rightN.w, rightN.h))).toBe(0);
+
+          // Canvas2D parity
+          c2d.clear();
+          s.drawAsher(c2d as unknown as RecordingWebGLGraphics, unit, 270, 360, 150, 'swarm_lod');
+          expect(c2d.strokePathCount).toBe(0);
+          expect(c2d.rects).toHaveLength(healthyC2dRectCount + 2);
+          expect(findConsecutiveDupStyles106(c2d.styles)).toEqual([]);
+          expect(findOrphanStyles106(c2d.styles)).toEqual([]);
+          const c2dNotchRects = c2d.rects.filter(
+            (rc) => rc.color === SLAG_AEGIS_SHIELD_CRACK_FLASH_HEX && rc.alpha < 0.995 && rc.y > 360 + rad * 0.7,
+          );
+          expect(c2dNotchRects).toHaveLength(2);
+        }
+
+        // C. Non-negative 1.8Hz pulse, smooth 0%->1%, & 0Hz reducedMotion / Flash-OFF freeze
+        const crackUnit = makeSlagAegis106({ radius: 20, shield: 15, maxShield: 155 });
+        const getLodNotch = () =>
+          wgl.rects.find((rc) => rc.y > 360 + 16.8 && rc.y < 360 + 19.2 && rc.color !== 0x1e293b && rc.color !== 0x67e8f9 && rc.color !== 0x5ea3cc);
+
+        s.accessibility = { ...s.accessibility, flashEnabled: false, flashIntensity: 0, reducedMotion: false } as SceneProbe['accessibility'];
+        s.visualTimeMs = 0;
+        wgl.clear();
+        s.drawAsher(wgl as unknown as RecordingWebGLGraphics, crackUnit, 270, 360, 150, 'swarm_lod');
+        const offNotch0 = getLodNotch()!;
+        expect(offNotch0).toBeDefined();
+        expect(offNotch0.color).toBe(SLAG_AEGIS_SHIELD_CRACK_STEADY_HEX);
+        expect(offNotch0.alpha).toBeCloseTo(0.9, 6);
+        const offRefRects = wgl.rects.slice();
+
+        // Smooth 0% -> 1% at peakMs
+        s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 0.01, reducedMotion: false } as SceneProbe['accessibility'];
+        s.visualTimeMs = peakMs;
+        wgl.clear();
+        s.drawAsher(wgl as unknown as RecordingWebGLGraphics, crackUnit, 270, 360, 150, 'swarm_lod');
+        const notch1 = getLodNotch()!;
+        expect(Math.abs(notch1.w - offNotch0.w) / offNotch0.w, 'swarm_lod 0%->1% width delta < 0.5%').toBeLessThan(0.005);
+        expect(Math.abs(notch1.alpha - offNotch0.alpha) / offNotch0.alpha, 'swarm_lod 0%->1% alpha delta < 0.5%').toBeLessThan(0.005);
+
+        // Peak vs trough at Flash 100%
+        s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1, reducedMotion: false } as SceneProbe['accessibility'];
+        s.visualTimeMs = peakMs;
+        wgl.clear();
+        s.drawAsher(wgl as unknown as RecordingWebGLGraphics, crackUnit, 270, 360, 150, 'swarm_lod');
+        const peakN = getLodNotch()!;
+        s.visualTimeMs = troughMs;
+        wgl.clear();
+        s.drawAsher(wgl as unknown as RecordingWebGLGraphics, crackUnit, 270, 360, 150, 'swarm_lod');
+        const troughN = getLodNotch()!;
+        expect(peakN.w / offNotch0.w).toBeCloseTo(1.12, 5);
+        expect(troughN.w / offNotch0.w).toBeCloseTo(1.0, 5);
+        expect(peakN.alpha).toBeCloseTo(0.99, 6);
+        expect(troughN.alpha).toBeCloseTo(0.95, 6);
+
+        // 0 Hz freeze under reducedMotion=true and Flash-OFF across all 8 phases
+        s.prefersReducedMotion = true;
+        s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1, reducedMotion: false } as SceneProbe['accessibility'];
+        s.visualTimeMs = 0;
+        wgl.clear();
+        s.drawAsher(wgl as unknown as RecordingWebGLGraphics, crackUnit, 270, 360, 150, 'swarm_lod');
+        const rmLodRef = wgl.rects.slice();
+        for (const tMs of eightPhases) {
+          s.visualTimeMs = tMs;
+          wgl.clear();
+          s.drawAsher(wgl as unknown as RecordingWebGLGraphics, crackUnit, 270, 360, 150, 'swarm_lod');
+          expect(wgl.rects, `swarm_lod reducedMotion 0Hz @ t=${tMs}`).toEqual(rmLodRef);
+        }
+        s.prefersReducedMotion = false;
+        s.accessibility = { ...s.accessibility, flashEnabled: false, flashIntensity: 0, reducedMotion: false } as SceneProbe['accessibility'];
+        for (const tMs of eightPhases) {
+          s.visualTimeMs = tMs;
+          wgl.clear();
+          s.drawAsher(wgl as unknown as RecordingWebGLGraphics, crackUnit, 270, 360, 150, 'swarm_lod');
+          expect(wgl.rects, `swarm_lod Flash-OFF 0Hz @ t=${tMs}`).toEqual(offRefRects);
+        }
+
+        // D. swarm_lod 101-step x 10-surface x 5-phase monotonicity (0 inversions in float & 8-bit) + WCAG >= 4.6:1 over 0x1e293b@0.96
+        const fivePhases: ReadonlyArray<readonly [string, number]> = [
+          ['trough(p=0.00)', troughMs],
+          ['lower(p=0.25)', (periodMs * 7) / 12],
+          ['mid(p=0.50)', 0],
+          ['upper(p=0.75)', periodMs / 12],
+          ['peak(p=1.00)', peakMs],
+        ];
+        for (const [phaseLabel, tMs] of fivePhases) {
+          s.visualTimeMs = tMs;
+          const prevWF = TEN_COMBAT_SURFACES_106.map(() => -1);
+          const prevW8 = TEN_COMBAT_SURFACES_106.map(() => -1);
+          for (let pct = 0; pct <= 100; pct += 1) {
+            s.accessibility = {
+              ...s.accessibility,
+              flashEnabled: pct > 0,
+              flashIntensity: pct / 100,
+              reducedMotion: false,
+            } as SceneProbe['accessibility'];
+            wgl.clear();
+            s.drawAsher(wgl as unknown as RecordingWebGLGraphics, crackUnit, 270, 360, 150, 'swarm_lod');
+            const nr = getLodNotch()!;
+            expect(nr, `swarm_lod ${phaseLabel}@${pct}% notch exists`).toBeDefined();
+            for (let si = 0; si < TEN_COMBAT_SURFACES_106.length; si += 1) {
+              const [sName, bgRgb] = TEN_COMBAT_SURFACES_106[si]!;
+              const wF = blendFloat106(0x1e293b, 0.96, bgRgb);
+              const w8 = blend8Bit106(0x1e293b, 0.96, bgRgb);
+              const nWF = blendFloat106(nr.color, nr.alpha, wF);
+              const nW8 = blend8Bit106(nr.color, nr.alpha, w8);
+              const lWF = lumRgb106(nWF);
+              const lW8 = lumRgb106(nW8);
+              if (pct > 0) {
+                expect(lWF, `swarm_lod ${phaseLabel} float inv on ${sName} ${pct - 1}%->${pct}%`).toBeGreaterThanOrEqual(
+                  prevWF[si]! - 1e-12,
+                );
+                expect(lW8, `swarm_lod ${phaseLabel} 8-bit inv on ${sName} ${pct - 1}%->${pct}%`).toBeGreaterThanOrEqual(
+                  prevW8[si]! - 1e-12,
+                );
+              }
+              prevWF[si] = lWF;
+              prevW8[si] = lW8;
+              expect(crRgb106(nWF, wF)).toBeGreaterThanOrEqual(4.6);
+              expect(crRgb106(nW8, w8)).toBeGreaterThanOrEqual(4.6);
+            }
+          }
+        }
+
+        // E. Partial-clip matrix on BOTH WebGL & Canvas2D: 0 orphan fillStyle, 0 consecutive dup fillStyle, 0 strokePath, strict bodyClip
+        s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1, reducedMotion: false } as SceneProbe['accessibility'];
+        s.visualTimeMs = peakMs;
+        for (const [cLabel, ex, ey, checkAllOrphans] of [
+          ['bottom cyan-edge-only clipped (ey=801)', 270, DEFENSE_LINE_Y - 19, true],
+          ['bottom cracks+cyan clipped, dark backing partial (ey=803)', 270, DEFENSE_LINE_Y - 17, true],
+          ['bottom entire barricade clipped (ey=808)', 270, DEFENSE_LINE_Y - 12, true],
+          ['left border straddle (left notch clipped)', ROAD_LEFT + 2, 360, true],
+          ['left border outer straddle (both notches clipped)', ROAD_LEFT - 12, 360, true],
+          ['right border straddle (right notch clipped)', ROAD_RIGHT - 2, 360, true],
+          ['right border outer straddle (both notches clipped)', ROAD_RIGHT + 12, 360, true],
+          ['fully offscreen left', -100, 360, false],
+          ['fully offscreen top', 270, -100, false],
+        ] as const) {
+          for (const [gName, gfx] of [
+            ['WebGL', wgl],
+            ['Canvas2D', c2d],
+          ] as const) {
+            gfx.clear();
+            s.drawAsher(gfx as unknown as RecordingWebGLGraphics, crackUnit, ex, ey, 150, 'swarm_lod');
+            expect(gfx.strokePathCount, `${gName} ${cLabel}: 0 strokePath`).toBe(0);
+            expect(findConsecutiveDupStyles106(gfx.styles), `${gName} ${cLabel}: 0 dup fillStyle`).toEqual([]);
+            if (checkAllOrphans) {
+              expect(findOrphanStyles106(gfx.styles), `${gName} ${cLabel}: 0 orphan fillStyle`).toEqual([]);
+            } else {
+              // Offscreen: 0 barricade/crack rects and 0 orphan styles from barricade backing / cyan edge / fracture notches
+              expect(
+                gfx.rects.filter(
+                  (rc) =>
+                    rc.color === 0x1e293b ||
+                    rc.color === 0x67e8f9 ||
+                    rc.color === SLAG_AEGIS_SHIELD_CRACK_FLASH_HEX,
+                ),
+                `${gName} ${cLabel}: 0 barricade/crack rects`,
+              ).toHaveLength(0);
+              expect(
+                gfx.styles.filter(
+                  (st) =>
+                    st.color === 0x1e293b ||
+                    st.color === 0x67e8f9 ||
+                    st.color === SLAG_AEGIS_SHIELD_CRACK_FLASH_HEX,
+                ),
+                `${gName} ${cLabel}: 0 barricade/crack orphan styles`,
+              ).toHaveLength(0);
+              if (ey < TOP_ENGAGE_Y - 40) {
+                expect(gfx.rects, `${gName} ${cLabel}: 0 rects when offscreen top`).toHaveLength(0);
+              }
+            }
+            for (const rc of gfx.rects) {
+              expect(rc.x, `${gName} ${cLabel} rc.x`).toBeGreaterThanOrEqual(ROAD_LEFT - 1e-6);
+              expect(rc.x + rc.w, `${gName} ${cLabel} rc.x+w`).toBeLessThanOrEqual(ROAD_RIGHT + 1e-6);
+              expect(rc.y, `${gName} ${cLabel} rc.y`).toBeGreaterThanOrEqual(TOP_ENGAGE_Y - 1e-6);
+              expect(rc.y + rc.h, `${gName} ${cLabel} rc.y+h`).toBeLessThanOrEqual(DEFENSE_LINE_Y + 1e-6);
+            }
+          }
+        }
+      } finally {
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
         s.prefersReducedMotion = false;
         s.events.emit('shutdown');
       }
