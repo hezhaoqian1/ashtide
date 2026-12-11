@@ -2158,7 +2158,7 @@ function drawBarricadeStripFast(
   color: number,
   alpha: number,
   clipBounds?: TurretClipBounds,
-): void {
+): boolean {
   const pts = posTable.length >> 1;
   if (
     pts < 2 ||
@@ -2171,10 +2171,10 @@ function drawBarricadeStripFast(
     !Number.isFinite(alpha) ||
     alpha <= 0
   ) {
-    return;
+    return false;
   }
   if (clipBounds !== undefined && hasInvalidClipBounds(clipBounds)) {
-    return;
+    return false;
   }
   if (isFastTriangleGraphics(g)) {
     let useClip = false;
@@ -2198,7 +2198,7 @@ function drawBarricadeStripFast(
           cy + maxLocalY <= minY ||
           cy + minLocalY >= maxY
         ) {
-          return;
+          return false;
         }
         useClip =
           cx - reachX < minX ||
@@ -2218,7 +2218,7 @@ function drawBarricadeStripFast(
           cy + maxLocalY <= minY ||
           cy + minLocalY >= maxY
         ) {
-          return;
+          return false;
         }
         useClip =
           cx - reachX < minX ||
@@ -2238,7 +2238,7 @@ function drawBarricadeStripFast(
           cy + maxLocalY <= minY ||
           cy + minLocalY >= maxY
         ) {
-          return;
+          return false;
         }
         useClip =
           cx - reachX < minX ||
@@ -2313,7 +2313,7 @@ function drawBarricadeStripFast(
         prevOutX = outX;
         prevOutY = outY;
       }
-      return;
+      return styled;
     }
     g.fillStyle(color, alpha);
     for (let i = 1; i < pts; i += 1) {
@@ -2332,7 +2332,7 @@ function drawBarricadeStripFast(
       prevOutX = outX;
       prevOutY = outY;
     }
-    return;
+    return true;
   }
   if (clipBounds !== undefined) {
     const minX = clipBounds.minX;
@@ -2350,7 +2350,7 @@ function drawBarricadeStripFast(
         cy + maxLocalY <= minY ||
         cy + minLocalY >= maxY
       ) {
-        return;
+        return false;
       }
     } else if (posTable === CINDER_BROOD_PROW_POS_5) {
       const maxOff = Math.max(Math.abs(innerOffsetPx), Math.abs(outerOffsetPx));
@@ -2363,7 +2363,7 @@ function drawBarricadeStripFast(
         cy + maxLocalY <= minY ||
         cy + minLocalY >= maxY
       ) {
-        return;
+        return false;
       }
     } else if (posTable === KILN_RAM_PROW_POS_4) {
       const maxOff = Math.max(Math.abs(innerOffsetPx), Math.abs(outerOffsetPx));
@@ -2376,7 +2376,7 @@ function drawBarricadeStripFast(
         cy + maxLocalY <= minY ||
         cy + minLocalY >= maxY
       ) {
-        return;
+        return false;
       }
     }
     const x0 = cx + posTable[0]! * r;
@@ -2424,7 +2424,7 @@ function drawBarricadeStripFast(
       prevOutX = outX;
       prevOutY = outY;
     }
-    return;
+    return styled;
   }
   const midOff = (innerOffsetPx + outerOffsetPx) * 0.5;
   const width = Math.max(1, Math.abs(outerOffsetPx - innerOffsetPx));
@@ -2438,6 +2438,7 @@ function drawBarricadeStripFast(
     );
   }
   g.strokePath();
+  return false;
 }
 
 export function drawRingFast(
@@ -4108,11 +4109,122 @@ export function computeScorchHexerApproachRatio(
 }
 
 /**
+ * Reusable zero-GC output buffer for `#8 scorch-hexer` / `E6 scorch-hexer-bastion` approaching
+ * calibration sight-pip diamond coordinates and backing half-extents.
+ */
+export interface MutableScorchHexerSightPipGeometry {
+  pipY: number;
+  pipRx: number;
+  pipRy: number;
+  bkRx: number;
+  bkRy: number;
+}
+
+const SCORCH_HEXER_PIP_SCRATCH: MutableScorchHexerSightPipGeometry = {
+  pipY: 0,
+  pipRx: 0,
+  pipRy: 0,
+  bkRx: 0,
+  bkRy: 0,
+};
+
+/**
+ * Pure zero-GC geometry resolver for `#8 scorch-hexer` / `E6 scorch-hexer-bastion` approaching
+ * calibration sight-pip (shared by `drawScorchHexerDetailOverlay` and `AshtideScene` `swarm_lod`):
+ * - Unshielded `#8` (`!isShielded`): compact forward muzzle diamond positioned strictly `>= +1.0px`
+ *   ahead of BOTH full-detail hull backing `(r+3)*1.2` / hull stroke `(r+2)*1.2` / center prong backing
+ *   AND `swarm_lod` hull backing `(r+3.4)*1.14` / prow stroke `(r+1.8)*1.14`, pulling in linearly as
+ *   `approach` rises with zero Flash vertical jitter.
+ * - Shielded `E6` (`isShielded`): compact dorsal cradle diamond centered strictly between the twin
+ *   smokestacks, above the dorsal thermal sac (`cy - 0.16r - sacR`) / `swarm_lod` dorsal square,
+ *   below Bulwark/Law-2 crowns & overhead HP/shield bars, and strictly clear of the preserved
+ *   `r * 1.35 + 4.0` front shield arc and `botClear = 29` flipped-below bars across `r ∈ [10, 18]`.
+ * - Non-negative `0.5 + 0.5 * sin` breathing (`1.00x..1.06x` at 1.6 Hz < 2.0 Hz), frozen 0 Hz under
+ *   `reducedMotion` or `effFlash <= 0`.
+ */
+export function computeScorchHexerSightPipGeometry(
+  cy: number,
+  r: number,
+  approach: number,
+  effFlash: number,
+  visualTimeMs: number,
+  reducedMotion: boolean,
+  isShielded: boolean,
+  isSwarmLod: boolean,
+  out: MutableScorchHexerSightPipGeometry = SCORCH_HEXER_PIP_SCRATCH,
+): MutableScorchHexerSightPipGeometry {
+  const safeApproach = clamp01(Number.isFinite(approach) ? approach : 0);
+  const safeFlash = clamp01(Number.isFinite(effFlash) ? effFlash : 0);
+  const timeSec = Number.isFinite(visualTimeMs) ? visualTimeMs * 0.001 : 0;
+  const approachPulse =
+    safeFlash > 0 && !reducedMotion
+      ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * SCORCH_HEXER_APPROACH_PULSE_HZ)
+      : 0;
+  const pipPulseScale = 1 + 0.06 * approachPulse * safeFlash;
+
+  if (isShielded) {
+    // [Commit 35AZ-R3] Shielded E6 inner dorsal smokestack targeting cradle: strictly inside dark hull fill
+    // ([topBound, botBound]) with 0.00px 2D SAT overlap vs orange hull top stroke band, dorsal sac,
+    // twin smokestacks, Bulwark/Law-2 crowns, overhead & flipped-below bars, and r*1.35+4.0 shield arc across r=10..18.
+    const topBound = isSwarmLod ? cy - r * 0.82 : cy - r * 0.96;
+    const botBound = isSwarmLod
+      ? cy - r * 0.32 - Math.max(3, r * 0.34) * 0.08
+      : cy - r * 0.16 - Math.max(3.8, r * 0.34) * 1.21;
+    const corridorH = botBound - topBound;
+    const midY = (topBound + botBound) * 0.5;
+    const bkPadY = Math.min(0.85, Math.max(0.45, corridorH * 0.14));
+    const bkPadX = 1.0;
+    const maxRyRoom = Math.max(0.9, (corridorH - 0.45) * 0.5 - bkPadY) / 1.06;
+    const baseRy = Math.min(Math.max(1.2, r * (0.075 + 0.025 * safeApproach)), maxRyRoom);
+    const maxBaseRy = Math.min(Math.max(1.2, r * 0.1), maxRyRoom);
+    const maxBkRy = maxBaseRy * 1.06 + bkPadY;
+    const stackInnerX = r * 0.56 - Math.max(3.2, r * 0.24) * 0.5 - 1.1;
+    const maxRxRoom = Math.max(1.2, (stackInnerX - 0.3 - bkPadX) / 1.06);
+    const baseRx = Math.min(Math.max(1.4, r * (0.1 + 0.04 * safeApproach)), maxRxRoom);
+    const travel = Math.max(0, Math.min(r * 0.015, (corridorH * 0.5 - maxBkRy - 0.15) * 0.8));
+    const pipRx = baseRx * pipPulseScale;
+    const pipRy = baseRy * pipPulseScale;
+    out.pipY = midY - travel * (1 - safeApproach);
+    out.pipRx = pipRx;
+    out.pipRy = pipRy;
+    out.bkRx = pipRx + bkPadX;
+    out.bkRy = pipRy + bkPadY;
+    return out;
+  }
+
+  // [Commit 35AZ-R2] Unshielded #8 forward muzzle sight-pip: strictly >= +1.0px ahead of BOTH
+  // full-detail hull backing (r+3)*1.2 / center prong backing 1.16*r+1.0 AND swarm_lod prow stroke (r+1.8)*1.14 / backing (r+3.4)*1.14.
+  const pipRx = Math.max(1.8, r * (0.12 + 0.06 * safeApproach)) * pipPulseScale;
+  const pipRy = Math.max(2.0, r * (0.14 + 0.05 * safeApproach)) * pipPulseScale;
+  const bkPad = 1.3;
+  const maxBkRy = Math.max(2.0, r * 0.19) * 1.06 + bkPad;
+  const minPipTop = cy + (r + 3) * 1.2 + 1.0;
+  out.pipY = minPipTop + maxBkRy + r * 0.08 * (1 - safeApproach);
+  out.pipRx = pipRx;
+  out.pipRy = pipRy;
+  out.bkRx = pipRx + bkPad;
+  out.bkRy = pipRy + bkPad;
+  return out;
+}
+
+/**
+ * Pure flipped-below HP bar offset (px below `cy + r`) for UNSHIELDED `#8 scorch-hexer`,
+ * guaranteeing `>= +1.5px` clearance between the forward sight-pip dark backing bottom
+ * (`pipY + bkRy` at `approach -> 0.05+`, peak 1.06x) and the flipped-below HP bar rim (`cy + r + offset - 1.5`).
+ */
+export function computeScorchHexerUnshieldedBelowBarOffset(r: number): number {
+  const safeR = Number.isFinite(r) && r > 0 ? r : 14;
+  const maxBkRy = Math.max(2.0, safeR * 0.19) * 1.06 + 1.3;
+  const maxBottomFromCy = (safeR + 3) * 1.2 + 1.0 + maxBkRy * 2 + safeR * 0.08;
+  return Math.max(16, Math.ceil(maxBottomFromCy - safeR + 3.0));
+}
+
+/**
  * Draws full-detail Scorch-Hexer (#8) thermal overlay:
  * - Dark-iron dorsal backplate (3 tris) + twin vertical cast-iron smokestacks with approaching/charging vent lips (0 tris)
  * - Triple-prong tuning-fork thermal conduits (Pass-0 0x0d1015 @ 0.84 dark contour backing + Pass-1 colored prongs => 6 backing + 6 colored tris)
  * - Expanding dorsal thermal sac (12 tris, 1.0x -> 1.16x approaching, 1.0x -> 1.48x during 0.65s charge; strictly steady at Flash-OFF idle)
- * - Approaching-to-brace 2-Pass dark-backed forward calibration sight-pip diamond ONLY while approach > 0.05 & charge <= 0.01 (+2 backing + 2 colored tris => 23 colored <= 34, 31 total approaching)
+ * - Approaching-to-brace 2-Pass dark-backed calibration sight-pip diamond ONLY while approach > 0.05 & charge <= 0.01 (+2 backing + 2 colored tris => 23 colored <= 34, 31 total approaching; unshielded forward muzzle ahead of prow/prong, shielded E6 dorsal smokestack cradle)
  * - Charging convergence ring around muzzle ONLY while chargeRatio > 0.01 (+12 backing + 12 colored tris => 33 colored <= 34, 51 total charging)
  * - Forward glowing twin thermal eyes (0 tris)
  * Total: 27 tris idle (21 colored + 6 backing) / 31 tris approaching (23 colored + 8 backing) / 51 tris charging (33 colored + 18 backing), zero strokePath, WCAG >= 3.05:1, monotonic 0..100%, clipped via clipBounds.
@@ -4141,7 +4253,7 @@ export function drawScorchHexerDetailOverlay(
       return;
     }
     const reachX = r * 1.1 + 8;
-    const reachY = r * 1.5 + Math.abs(safeStride) * 0.15 + 8;
+    const reachY = r * 2.0 + Math.abs(safeStride) * 0.15 + 14;
     if (
       cx + reachX <= clipBounds.minX ||
       cx - reachX >= clipBounds.maxX ||
@@ -4159,15 +4271,26 @@ export function drawScorchHexerDetailOverlay(
   let pipY = 0;
   let pipRx = 0;
   let pipRy = 0;
+  let pipBkRx = 0;
+  let pipBkRy = 0;
   if (approach > 0) {
-    const approachPulse =
-      effFlash > 0 && !reducedMotion
-        ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * SCORCH_HEXER_APPROACH_PULSE_HZ)
-        : 0;
-    const pipPulseScale = 1 + 0.06 * approachPulse * effFlash;
-    pipY = cy + r * (1.28 + 0.12 * (1 - approach));
-    pipRx = Math.max(2.0, r * (0.14 + 0.08 * approach)) * pipPulseScale;
-    pipRy = Math.max(2.6, r * (0.19 + 0.09 * approach)) * pipPulseScale;
+    const isShieldedHexer = Number.isFinite(asher.shield) && asher.shield > 0;
+    const pipGeom = computeScorchHexerSightPipGeometry(
+      cy,
+      r,
+      approach,
+      effFlash,
+      visualTimeMs,
+      reducedMotion,
+      isShieldedHexer,
+      false,
+      SCORCH_HEXER_PIP_SCRATCH,
+    );
+    pipY = pipGeom.pipY;
+    pipRx = pipGeom.pipRx;
+    pipRy = pipGeom.pipRy;
+    pipBkRx = pipGeom.bkRx;
+    pipBkRy = pipGeom.bkRy;
   }
   const outerColor =
     effFlash > 0
@@ -4294,15 +4417,13 @@ export function drawScorchHexerDetailOverlay(
       (hexerFastTri || clipBounds !== undefined) && prongBackStyled,
     );
   } else if (approach > 0) {
-    const bkRx = pipRx + 1.6;
-    const bkRy = pipRy + 1.6;
     POLY_SCRATCH[0] = cx;
-    POLY_SCRATCH[1] = pipY - bkRy;
-    POLY_SCRATCH[2] = cx + bkRx;
+    POLY_SCRATCH[1] = pipY - pipBkRy;
+    POLY_SCRATCH[2] = cx + pipBkRx;
     POLY_SCRATCH[3] = pipY;
     POLY_SCRATCH[4] = cx;
-    POLY_SCRATCH[5] = pipY + bkRy;
-    POLY_SCRATCH[6] = cx - bkRx;
+    POLY_SCRATCH[5] = pipY + pipBkRy;
+    POLY_SCRATCH[6] = cx - pipBkRx;
     POLY_SCRATCH[7] = pipY;
     fillStyledConvexPolyFast(
       g,
@@ -7956,67 +8077,114 @@ export function drawKilnRamDetailOverlay(
     ? clamp(0.92 + (0.04 + 0.04 * pulse01) * effFlash, 0.92, 1)
     : clamp(0.9 + 0.08 * effFlash, 0.9, 0.98);
 
-  drawBarricadeStripFast(
-    g,
-    cx,
-    cy,
-    r,
-    KILN_RAM_PROW_POS_4,
-    KILN_RAM_PROW_NORM_4,
-    -3.4,
-    5.4,
-    KILN_RAM_PROW_BACK_HEX,
-    0.98,
-    clipBounds,
-  );
-  drawBarricadeStripFast(
-    g,
-    cx,
-    cy,
-    r,
-    KILN_RAM_PROW_POS_4,
-    KILN_RAM_PROW_NORM_4,
-    1.6,
-    3.8,
-    prowBevelColor,
-    prowBevelAlpha,
-    clipBounds,
-  );
+  let lastFillKnown = false;
+  let lastFillColor = -1;
+  let lastFillAlpha = -1;
+
+  if (
+    drawBarricadeStripFast(
+      g,
+      cx,
+      cy,
+      r,
+      KILN_RAM_PROW_POS_4,
+      KILN_RAM_PROW_NORM_4,
+      -3.4,
+      5.4,
+      KILN_RAM_PROW_BACK_HEX,
+      0.98,
+      clipBounds,
+    )
+  ) {
+    lastFillKnown = true;
+    lastFillColor = KILN_RAM_PROW_BACK_HEX;
+    lastFillAlpha = 0.98;
+  }
+  if (
+    drawBarricadeStripFast(
+      g,
+      cx,
+      cy,
+      r,
+      KILN_RAM_PROW_POS_4,
+      KILN_RAM_PROW_NORM_4,
+      1.6,
+      3.8,
+      prowBevelColor,
+      prowBevelAlpha,
+      clipBounds,
+    )
+  ) {
+    lastFillKnown = true;
+    lastFillColor = prowBevelColor;
+    lastFillAlpha = prowBevelAlpha;
+  }
 
   // 2. Twin dark cast-iron anvil shoulder cheek gussets (4 tris) + recessed blast-furnace chamber (0 tris)
-  g.fillStyle(KILN_RAM_PROW_BACK_HEX, 0.96);
-  fillQuadFast(
-    g,
-    cx - r * 1.06,
-    cy - r * 0.36 - cheekSway,
-    cx - r * 0.78,
-    cy - r * 0.44,
-    cx - r * 0.8,
-    cy + r * 0.48,
-    cx - r * 1.12,
-    cy + r * 0.42 - cheekSway,
-    clipBounds,
-  );
-  fillQuadFast(
-    g,
-    cx + r * 0.78,
-    cy - r * 0.44,
-    cx + r * 1.06,
-    cy - r * 0.36 + cheekSway,
-    cx + r * 1.12,
-    cy + r * 0.42 + cheekSway,
-    cx + r * 0.8,
-    cy + r * 0.48,
-    clipBounds,
-  );
-  fillClippedRectFast(
-    g,
-    cx - r * 0.68,
-    cy - r * 0.54,
-    r * 1.36,
-    r * 0.92,
-    clipBounds,
-  );
+  //    Lazy clip-guarded fillStyle prevents orphan & consecutive-duplicate fillStyle under partial clipping.
+  let cheekStyled =
+    lastFillKnown && lastFillColor === KILN_RAM_PROW_BACK_HEX && lastFillAlpha === 0.96;
+  let cheekDrew = false;
+  if (
+    fillStyledQuadFast(
+      g,
+      cx - r * 1.06,
+      cy - r * 0.36 - cheekSway,
+      cx - r * 0.78,
+      cy - r * 0.44,
+      cx - r * 0.8,
+      cy + r * 0.48,
+      cx - r * 1.12,
+      cy + r * 0.42 - cheekSway,
+      KILN_RAM_PROW_BACK_HEX,
+      0.96,
+      clipBounds,
+      cheekStyled,
+    )
+  ) {
+    cheekStyled = true;
+    cheekDrew = true;
+  }
+  if (
+    fillStyledQuadFast(
+      g,
+      cx + r * 0.78,
+      cy - r * 0.44,
+      cx + r * 1.06,
+      cy - r * 0.36 + cheekSway,
+      cx + r * 1.12,
+      cy + r * 0.42 + cheekSway,
+      cx + r * 0.8,
+      cy + r * 0.48,
+      KILN_RAM_PROW_BACK_HEX,
+      0.96,
+      clipBounds,
+      cheekStyled,
+    )
+  ) {
+    cheekStyled = true;
+    cheekDrew = true;
+  }
+  if (
+    fillStyledClippedRectFast(
+      g,
+      cx - r * 0.68,
+      cy - r * 0.54,
+      r * 1.36,
+      r * 0.92,
+      KILN_RAM_PROW_BACK_HEX,
+      0.96,
+      clipBounds,
+      cheekStyled,
+    )
+  ) {
+    cheekDrew = true;
+  }
+  if (cheekDrew) {
+    lastFillKnown = true;
+    lastFillColor = KILN_RAM_PROW_BACK_HEX;
+    lastFillAlpha = 0.96;
+  }
 
   // 3. Three horizontal furnace slag grate bars across the torso (y = -0.40r, -0.10r, +0.20r)
   //    Calm: 3 smoldering amber bars (6 tris); Enraged: 3 swollen orange-gold outer bars + 3 white-hot inner core bars (12 tris)
@@ -8042,43 +8210,73 @@ export function drawKilnRamDetailOverlay(
   const gY1 = cy - r * 0.1;
   const gY2 = cy + r * 0.2;
 
-  g.fillStyle(grateOuterColor, grateOuterAlpha);
-  fillQuadFast(
-    g,
-    cx - grateHalfW,
-    gY0 - grateHalfH,
-    cx + grateHalfW,
-    gY0 - grateHalfH,
-    cx + grateHalfW,
-    gY0 + grateHalfH,
-    cx - grateHalfW,
-    gY0 + grateHalfH,
-    clipBounds,
-  );
-  fillQuadFast(
-    g,
-    cx - grateHalfW,
-    gY1 - grateHalfH,
-    cx + grateHalfW,
-    gY1 - grateHalfH,
-    cx + grateHalfW,
-    gY1 + grateHalfH,
-    cx - grateHalfW,
-    gY1 + grateHalfH,
-    clipBounds,
-  );
-  fillQuadFast(
-    g,
-    cx - grateHalfW,
-    gY2 - grateHalfH,
-    cx + grateHalfW,
-    gY2 - grateHalfH,
-    cx + grateHalfW,
-    gY2 + grateHalfH,
-    cx - grateHalfW,
-    gY2 + grateHalfH,
-    clipBounds,
-  );
+  let grateOuterStyled =
+    lastFillKnown && lastFillColor === grateOuterColor && lastFillAlpha === grateOuterAlpha;
+  let grateOuterDrew = false;
+  if (
+    fillStyledQuadFast(
+      g,
+      cx - grateHalfW,
+      gY0 - grateHalfH,
+      cx + grateHalfW,
+      gY0 - grateHalfH,
+      cx + grateHalfW,
+      gY0 + grateHalfH,
+      cx - grateHalfW,
+      gY0 + grateHalfH,
+      grateOuterColor,
+      grateOuterAlpha,
+      clipBounds,
+      grateOuterStyled,
+    )
+  ) {
+    grateOuterStyled = true;
+    grateOuterDrew = true;
+  }
+  if (
+    fillStyledQuadFast(
+      g,
+      cx - grateHalfW,
+      gY1 - grateHalfH,
+      cx + grateHalfW,
+      gY1 - grateHalfH,
+      cx + grateHalfW,
+      gY1 + grateHalfH,
+      cx - grateHalfW,
+      gY1 + grateHalfH,
+      grateOuterColor,
+      grateOuterAlpha,
+      clipBounds,
+      grateOuterStyled,
+    )
+  ) {
+    grateOuterStyled = true;
+    grateOuterDrew = true;
+  }
+  if (
+    fillStyledQuadFast(
+      g,
+      cx - grateHalfW,
+      gY2 - grateHalfH,
+      cx + grateHalfW,
+      gY2 - grateHalfH,
+      cx + grateHalfW,
+      gY2 + grateHalfH,
+      cx - grateHalfW,
+      gY2 + grateHalfH,
+      grateOuterColor,
+      grateOuterAlpha,
+      clipBounds,
+      grateOuterStyled,
+    )
+  ) {
+    grateOuterDrew = true;
+  }
+  if (grateOuterDrew) {
+    lastFillKnown = true;
+    lastFillColor = grateOuterColor;
+    lastFillAlpha = grateOuterAlpha;
+  }
 
   if (isEnraged) {
     const coreColor =
@@ -8092,43 +8290,72 @@ export function drawKilnRamDetailOverlay(
     const coreAlpha = clamp(0.92 + (0.04 + 0.04 * pulse01) * effFlash, 0.92, 1);
     const coreHalfW = grateHalfW * 0.72;
     const coreHalfH = grateHalfH * 0.48;
-    g.fillStyle(coreColor, coreAlpha);
-    fillQuadFast(
-      g,
-      cx - coreHalfW,
-      gY0 - coreHalfH,
-      cx + coreHalfW,
-      gY0 - coreHalfH,
-      cx + coreHalfW,
-      gY0 + coreHalfH,
-      cx - coreHalfW,
-      gY0 + coreHalfH,
-      clipBounds,
-    );
-    fillQuadFast(
-      g,
-      cx - coreHalfW,
-      gY1 - coreHalfH,
-      cx + coreHalfW,
-      gY1 - coreHalfH,
-      cx + coreHalfW,
-      gY1 + coreHalfH,
-      cx - coreHalfW,
-      gY1 + coreHalfH,
-      clipBounds,
-    );
-    fillQuadFast(
-      g,
-      cx - coreHalfW,
-      gY2 - coreHalfH,
-      cx + coreHalfW,
-      gY2 - coreHalfH,
-      cx + coreHalfW,
-      gY2 + coreHalfH,
-      cx - coreHalfW,
-      gY2 + coreHalfH,
-      clipBounds,
-    );
+    let coreStyled = lastFillKnown && lastFillColor === coreColor && lastFillAlpha === coreAlpha;
+    let coreDrew = false;
+    if (
+      fillStyledQuadFast(
+        g,
+        cx - coreHalfW,
+        gY0 - coreHalfH,
+        cx + coreHalfW,
+        gY0 - coreHalfH,
+        cx + coreHalfW,
+        gY0 + coreHalfH,
+        cx - coreHalfW,
+        gY0 + coreHalfH,
+        coreColor,
+        coreAlpha,
+        clipBounds,
+        coreStyled,
+      )
+    ) {
+      coreStyled = true;
+      coreDrew = true;
+    }
+    if (
+      fillStyledQuadFast(
+        g,
+        cx - coreHalfW,
+        gY1 - coreHalfH,
+        cx + coreHalfW,
+        gY1 - coreHalfH,
+        cx + coreHalfW,
+        gY1 + coreHalfH,
+        cx - coreHalfW,
+        gY1 + coreHalfH,
+        coreColor,
+        coreAlpha,
+        clipBounds,
+        coreStyled,
+      )
+    ) {
+      coreStyled = true;
+      coreDrew = true;
+    }
+    if (
+      fillStyledQuadFast(
+        g,
+        cx - coreHalfW,
+        gY2 - coreHalfH,
+        cx + coreHalfW,
+        gY2 - coreHalfH,
+        cx + coreHalfW,
+        gY2 + coreHalfH,
+        cx - coreHalfW,
+        gY2 + coreHalfH,
+        coreColor,
+        coreAlpha,
+        clipBounds,
+        coreStyled,
+      )
+    ) {
+      coreDrew = true;
+    }
+    if (coreDrew) {
+      lastFillKnown = true;
+      lastFillColor = coreColor;
+      lastFillAlpha = coreAlpha;
+    }
   } else if (preEnrage > 0.01) {
     const prePulse01 =
       effFlash > 0 && !reducedMotion
@@ -8146,21 +8373,29 @@ export function drawKilnRamDetailOverlay(
           )
         : KILN_RAM_GRATE_ENRAGED_CORE_STEADY_HEX;
     const preCoreAlpha = clamp(0.88 + (0.06 + 0.04 * prePulse01) * effFlash, 0.88, 0.98);
-    fillStyledQuadFast(
-      g,
-      cx - preCoreHalfW,
-      gY1 - preCoreHalfH,
-      cx + preCoreHalfW,
-      gY1 - preCoreHalfH,
-      cx + preCoreHalfW,
-      gY1 + preCoreHalfH,
-      cx - preCoreHalfW,
-      gY1 + preCoreHalfH,
-      preCoreColor,
-      preCoreAlpha,
-      clipBounds,
-      false,
-    );
+    const preCoreAlreadyStyled =
+      lastFillKnown && lastFillColor === preCoreColor && lastFillAlpha === preCoreAlpha;
+    if (
+      fillStyledQuadFast(
+        g,
+        cx - preCoreHalfW,
+        gY1 - preCoreHalfH,
+        cx + preCoreHalfW,
+        gY1 - preCoreHalfH,
+        cx + preCoreHalfW,
+        gY1 + preCoreHalfH,
+        cx - preCoreHalfW,
+        gY1 + preCoreHalfH,
+        preCoreColor,
+        preCoreAlpha,
+        clipBounds,
+        preCoreAlreadyStyled,
+      )
+    ) {
+      lastFillKnown = true;
+      lastFillColor = preCoreColor;
+      lastFillAlpha = preCoreAlpha;
+    }
   }
 
   // 4. Twin rear furnace vent slits strictly terminating at y >= cy - 0.82 * r
@@ -8169,23 +8404,45 @@ export function drawKilnRamDetailOverlay(
   const ventHousingHalfW = Math.max(2.6, r * 0.17);
   const ventTopY = cy - r * 0.82;
   const ventBotY = cy - r * 0.6;
-  g.fillStyle(KILN_RAM_PROW_BACK_HEX, 0.96);
-  fillClippedRectFast(
-    g,
-    cx - ventOffX - ventHousingHalfW,
-    ventTopY,
-    ventHousingHalfW * 2,
-    ventBotY - ventTopY,
-    clipBounds,
-  );
-  fillClippedRectFast(
-    g,
-    cx + ventOffX - ventHousingHalfW,
-    ventTopY,
-    ventHousingHalfW * 2,
-    ventBotY - ventTopY,
-    clipBounds,
-  );
+  let ventHousingStyled =
+    lastFillKnown && lastFillColor === KILN_RAM_PROW_BACK_HEX && lastFillAlpha === 0.96;
+  let ventHousingDrew = false;
+  if (
+    fillStyledClippedRectFast(
+      g,
+      cx - ventOffX - ventHousingHalfW,
+      ventTopY,
+      ventHousingHalfW * 2,
+      ventBotY - ventTopY,
+      KILN_RAM_PROW_BACK_HEX,
+      0.96,
+      clipBounds,
+      ventHousingStyled,
+    )
+  ) {
+    ventHousingStyled = true;
+    ventHousingDrew = true;
+  }
+  if (
+    fillStyledClippedRectFast(
+      g,
+      cx + ventOffX - ventHousingHalfW,
+      ventTopY,
+      ventHousingHalfW * 2,
+      ventBotY - ventTopY,
+      KILN_RAM_PROW_BACK_HEX,
+      0.96,
+      clipBounds,
+      ventHousingStyled,
+    )
+  ) {
+    ventHousingDrew = true;
+  }
+  if (ventHousingDrew) {
+    lastFillKnown = true;
+    lastFillColor = KILN_RAM_PROW_BACK_HEX;
+    lastFillAlpha = 0.96;
+  }
 
   const ventColor = isEnraged
     ? effFlash > 0
@@ -8201,31 +8458,53 @@ export function drawKilnRamDetailOverlay(
   const slitTopY = isEnraged ? cy - r * 0.82 : cy - r * 0.79;
   const slitBotY = isEnraged ? cy - r * 0.62 : cy - r * 0.64;
 
-  g.fillStyle(ventColor, ventAlpha);
-  fillQuadFast(
-    g,
-    cx - ventOffX - slitHalfW,
-    slitTopY,
-    cx - ventOffX + slitHalfW,
-    slitTopY,
-    cx - ventOffX + slitHalfW,
-    slitBotY,
-    cx - ventOffX - slitHalfW,
-    slitBotY,
-    clipBounds,
-  );
-  fillQuadFast(
-    g,
-    cx + ventOffX - slitHalfW,
-    slitTopY,
-    cx + ventOffX + slitHalfW,
-    slitTopY,
-    cx + ventOffX + slitHalfW,
-    slitBotY,
-    cx + ventOffX - slitHalfW,
-    slitBotY,
-    clipBounds,
-  );
+  let ventSlitStyled =
+    lastFillKnown && lastFillColor === ventColor && lastFillAlpha === ventAlpha;
+  let ventSlitDrew = false;
+  if (
+    fillStyledQuadFast(
+      g,
+      cx - ventOffX - slitHalfW,
+      slitTopY,
+      cx - ventOffX + slitHalfW,
+      slitTopY,
+      cx - ventOffX + slitHalfW,
+      slitBotY,
+      cx - ventOffX - slitHalfW,
+      slitBotY,
+      ventColor,
+      ventAlpha,
+      clipBounds,
+      ventSlitStyled,
+    )
+  ) {
+    ventSlitStyled = true;
+    ventSlitDrew = true;
+  }
+  if (
+    fillStyledQuadFast(
+      g,
+      cx + ventOffX - slitHalfW,
+      slitTopY,
+      cx + ventOffX + slitHalfW,
+      slitTopY,
+      cx + ventOffX + slitHalfW,
+      slitBotY,
+      cx + ventOffX - slitHalfW,
+      slitBotY,
+      ventColor,
+      ventAlpha,
+      clipBounds,
+      ventSlitStyled,
+    )
+  ) {
+    ventSlitDrew = true;
+  }
+  if (ventSlitDrew) {
+    lastFillKnown = true;
+    lastFillColor = ventColor;
+    lastFillAlpha = ventAlpha;
+  }
 
   // 5. Forward furnace ocular visors above the blunt prow plate (clipped rects, 0 tris)
   const eyeColor = isEnraged
@@ -8238,22 +8517,32 @@ export function drawKilnRamDetailOverlay(
   const eyeAlpha = clamp(0.92 + 0.08 * effFlash, 0.92, 1);
   const eyeW = Math.max(3.6, r * 0.25);
   const eyeH = Math.max(2.6, r * 0.16);
-  g.fillStyle(eyeColor, eyeAlpha);
-  fillClippedRectFast(
-    g,
-    cx - r * 0.38 - eyeW * 0.5,
-    cy + r * 0.56 - eyeH * 0.5,
-    eyeW,
-    eyeH,
-    clipBounds,
-  );
-  fillClippedRectFast(
+  let eyeStyled = lastFillKnown && lastFillColor === eyeColor && lastFillAlpha === eyeAlpha;
+  if (
+    fillStyledClippedRectFast(
+      g,
+      cx - r * 0.38 - eyeW * 0.5,
+      cy + r * 0.56 - eyeH * 0.5,
+      eyeW,
+      eyeH,
+      eyeColor,
+      eyeAlpha,
+      clipBounds,
+      eyeStyled,
+    )
+  ) {
+    eyeStyled = true;
+  }
+  fillStyledClippedRectFast(
     g,
     cx + r * 0.38 - eyeW * 0.5,
     cy + r * 0.56 - eyeH * 0.5,
     eyeW,
     eyeH,
+    eyeColor,
+    eyeAlpha,
     clipBounds,
+    eyeStyled,
   );
 }
 
@@ -9220,8 +9509,8 @@ export function drawScorchWakeNearDeathCorePulse(
       : SCORCH_WAKE_NEAR_ZONE_CORE_STEADY_HEX;
   const coreAlpha = clamp(0.92 + (0.04 + 0.04 * pulse01) * effFlash, 0.92, 1);
 
-  g.fillStyle(0x0d1015, 0.86);
-  fillQuadFast(
+  // [35AZ · a37a479b NEW-4] Use lazy clip-guarded fillStyledQuadFast per diamond so partial clips emit 0 orphan fillStyle
+  fillStyledQuadFast(
     g,
     cx,
     coreCy - backR,
@@ -9231,10 +9520,12 @@ export function drawScorchWakeNearDeathCorePulse(
     coreCy + backR,
     cx - backR,
     coreCy,
+    0x0d1015,
+    0.86,
     clipBounds,
+    false,
   );
-  g.fillStyle(outerColor, outerAlpha);
-  fillQuadFast(
+  fillStyledQuadFast(
     g,
     cx,
     coreCy - outerR,
@@ -9244,10 +9535,12 @@ export function drawScorchWakeNearDeathCorePulse(
     coreCy + outerR,
     cx - outerR,
     coreCy,
+    outerColor,
+    outerAlpha,
     clipBounds,
+    false,
   );
-  g.fillStyle(coreColor, coreAlpha);
-  fillQuadFast(
+  fillStyledQuadFast(
     g,
     cx,
     coreCy - innerR,
@@ -9257,6 +9550,9 @@ export function drawScorchWakeNearDeathCorePulse(
     coreCy + innerR,
     cx - innerR,
     coreCy,
+    coreColor,
+    coreAlpha,
     clipBounds,
+    false,
   );
 }
