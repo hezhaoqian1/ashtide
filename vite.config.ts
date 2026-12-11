@@ -38,9 +38,17 @@ export const PHASER_SLIM_ANIMATION_MANAGER = resolve(
   CONFIG_ROOT,
   'tools/release/phaser-slim-animation-manager.cjs',
 );
+export const PHASER_SLIM_MATH = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-math.cjs',
+);
+export const PHASER_SLIM_CAMERA_EFFECTS = resolve(
+  CONFIG_ROOT,
+  'tools/release/phaser-slim-camera-effects.cjs',
+);
 const UNSAFE_BASE_PATH_REGEX = /[\x00-\x1f\x7f"'<>\\]/;
 const PHASER_SLIM_INTERNAL_SPECIFIER_REGEX =
-  /(?:^|\/)(?:PipelineManager|FX|DynamicTexture|GenerateTexture|AnimationManager|parsers(?:\/index)?)(?:\.js)?\/?$/;
+  /(?:^|\/)(?:PipelineManager|FX|DynamicTexture|GenerateTexture|AnimationManager|(?:parsers|math|effects)(?:\/index)?)(?:\.js)?\/?$/;
 const PHASER_INTERNAL_PIPELINE_MANAGER_SUFFIX =
   '/node_modules/phaser/src/renderer/webgl/PipelineManager.js';
 const PHASER_INTERNAL_FX_COMPONENT_SUFFIX =
@@ -53,6 +61,10 @@ const PHASER_INTERNAL_GENERATE_TEXTURE_SUFFIX =
   '/node_modules/phaser/src/create/GenerateTexture.js';
 const PHASER_INTERNAL_ANIMATION_MANAGER_SUFFIX =
   '/node_modules/phaser/src/animations/AnimationManager.js';
+const PHASER_INTERNAL_MATH_INDEX_SUFFIX =
+  '/node_modules/phaser/src/math/index.js';
+const PHASER_INTERNAL_CAMERA_EFFECTS_SUFFIX =
+  '/node_modules/phaser/src/cameras/2d/effects/index.js';
 
 export const PHASER_SLIM_DEFINES: Readonly<Record<string, string>> = Object.freeze({
   'typeof CANVAS_RENDERER': 'true',
@@ -239,6 +251,11 @@ export function createPhaserSlimInternalsPlugin(projectRoot: string = CONFIG_ROO
     projectRoot,
     'tools/release/phaser-slim-animation-manager.cjs',
   );
+  const slimMath = resolve(projectRoot, 'tools/release/phaser-slim-math.cjs');
+  const slimCameraEffects = resolve(
+    projectRoot,
+    'tools/release/phaser-slim-camera-effects.cjs',
+  );
 
   return {
     name: 'ashtide-phaser-slim-internals',
@@ -277,6 +294,12 @@ export function createPhaserSlimInternalsPlugin(projectRoot: string = CONFIG_ROO
       }
       if (resolvedPath.endsWith(PHASER_INTERNAL_ANIMATION_MANAGER_SUFFIX)) {
         return slimAnimationManager;
+      }
+      if (resolvedPath.endsWith(PHASER_INTERNAL_MATH_INDEX_SUFFIX)) {
+        return slimMath;
+      }
+      if (resolvedPath.endsWith(PHASER_INTERNAL_CAMERA_EFFECTS_SUFFIX)) {
+        return slimCameraEffects;
       }
       return null;
     },
@@ -330,8 +353,9 @@ export function createAshtideViteConfig(
       sourcemap: false,
       assetsInlineLimit: 0,
       reportCompressedSize: true,
-      // Slim Phaser (WebGL+Canvas2D, FX/unused pipelines pruned) is ~370-430 kB and AshtideScene is ~539 kB;
-      // 600 kB keeps a tight regression ceiling (stock full Phaser ~1.23 MB or collapsed chunks >1 MB still warn).
+      // Slim Phaser Round-3 (WebGL+Canvas2D; unused FX/Utility pipelines, atlas parsers, DynamicTexture,
+      // GenerateTexture, AnimationManager, math 3D/easing & Camera2D effects pruned) is ~394 kB and AshtideScene
+      // is ~539 kB; 600 kB keeps a tight regression ceiling (stock full Phaser ~1.19 MB or collapsed chunks still warn).
       chunkSizeWarningLimit: 600,
       rolldownOptions: {
         output: {

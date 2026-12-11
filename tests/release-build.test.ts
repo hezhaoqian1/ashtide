@@ -54,11 +54,13 @@ import {
   DEFAULT_PHASER_MODE,
   DEFAULT_SERVER_PORT,
   PHASER_SLIM_ANIMATION_MANAGER,
+  PHASER_SLIM_CAMERA_EFFECTS,
   PHASER_SLIM_DEFINES,
   PHASER_SLIM_DYNAMIC_TEXTURE_STUB,
   PHASER_SLIM_ENTRY,
   PHASER_SLIM_FX_STUB,
   PHASER_SLIM_GENERATE_TEXTURE_STUB,
+  PHASER_SLIM_MATH,
   PHASER_SLIM_PIPELINE_MANAGER,
   PHASER_SLIM_TEXTURE_PARSERS,
   resolveBasePath,
@@ -292,6 +294,8 @@ describe('vite.config.ts build hardening & determinism', () => {
       expect(phaserGroup.test.test('/repo/tools/release/phaser-slim-dynamic-texture-stub.cjs?commonjs-proxy')).toBe(true);
       expect(phaserGroup.test.test('/repo/tools/release/phaser-slim-generate-texture-stub.cjs')).toBe(true);
       expect(phaserGroup.test.test('D:\\repo\\tools\\release\\phaser-slim-animation-manager.cjs')).toBe(true);
+      expect(phaserGroup.test.test('/repo/tools/release/phaser-slim-math.cjs?commonjs-proxy')).toBe(true);
+      expect(phaserGroup.test.test('D:\\repo\\tools\\release\\phaser-slim-camera-effects.cjs')).toBe(true);
       expect(phaserGroup.test.test('/repo/tools/release/other.js')).toBe(false);
       expect(phaserGroup.test.test('/repo/src/game/AshtideScene.ts')).toBe(false);
     }
@@ -394,6 +398,8 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(existsSync(PHASER_SLIM_DYNAMIC_TEXTURE_STUB)).toBe(true);
     expect(existsSync(PHASER_SLIM_GENERATE_TEXTURE_STUB)).toBe(true);
     expect(existsSync(PHASER_SLIM_ANIMATION_MANAGER)).toBe(true);
+    expect(existsSync(PHASER_SLIM_MATH)).toBe(true);
+    expect(existsSync(PHASER_SLIM_CAMERA_EFFECTS)).toBe(true);
     const slimPluginNames = (slimCfg.plugins ?? []).map((p) =>
       p && typeof p === 'object' && !Array.isArray(p) && 'name' in p ? p.name : undefined,
     );
@@ -668,6 +674,22 @@ describe('vite.config.ts build hardening & determinism', () => {
         'D:/repo/node_modules/phaser/src/animations/AnimationManager.js',
       ],
       [
+        '../math/::D:/repo/node_modules/phaser/src/core/Config.js',
+        'D:/repo/node_modules/phaser/src/math/index.js',
+      ],
+      [
+        '../../math::D:/repo/node_modules/phaser/src/utils/object/GetAdvancedValue.js',
+        'D:/repo/node_modules/phaser/src/math/index.js',
+      ],
+      [
+        './effects::D:/repo/node_modules/phaser/src/cameras/2d/Camera.js',
+        'D:/repo/node_modules/phaser/src/cameras/2d/effects/index.js',
+      ],
+      [
+        './effects::D:/repo/node_modules/phaser/src/sound/index.js',
+        'D:/repo/node_modules/phaser/src/sound/effects/index.js',
+      ],
+      [
         './fx::D:/repo/node_modules/phaser/src/phaser.js',
         'D:/repo/node_modules/phaser/src/fx/index.js',
       ],
@@ -732,9 +754,21 @@ describe('vite.config.ts build hardening & determinism', () => {
         'D:/repo/node_modules/phaser/src/core/Game.js',
       ),
     ).toBe(resolve(customRoot, 'tools/release/phaser-slim-animation-manager.cjs'));
-    // Unrelated ./parsers in tilemaps MUST NOT collide with textures/parsers
+    // Unrelated ./parsers in tilemaps & ./effects outside cameras/2d MUST NOT collide
     expect(
       await invokeResolve('./parsers', 'D:/repo/node_modules/phaser/src/tilemaps/index.js'),
+    ).toBeNull();
+    expect(
+      await invokeResolve('../math/', 'D:/repo/node_modules/phaser/src/core/Config.js'),
+    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-math.cjs'));
+    expect(
+      await invokeResolve('../../math', 'D:/repo/node_modules/phaser/src/utils/object/GetAdvancedValue.js'),
+    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-math.cjs'));
+    expect(
+      await invokeResolve('./effects', 'D:/repo/node_modules/phaser/src/cameras/2d/Camera.js'),
+    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-camera-effects.cjs'));
+    expect(
+      await invokeResolve('./effects', 'D:/repo/node_modules/phaser/src/sound/index.js'),
     ).toBeNull();
     // Unrelated / lowercase ./fx / non-Phaser / missing-importer paths must short-circuit cleanly
     const callsBeforePassthrough = resolveCalls;
@@ -1288,6 +1322,90 @@ describe('vite.config.ts build hardening & determinism', () => {
     mockGameEvents.emit('destroy');
     expect(anims.textureManager).toBeNull();
     expect(anims.game).toBeNull();
+
+    // 5. Execute Phaser Slim Round-3B stubs (math & camera effects) in VM and verify runtime contracts
+    const mathModule: { exports: Record<string, unknown> } = { exports: {} };
+    const mathRequires: string[] = [];
+    class MockRandomDataGenerator {
+      seeds: unknown;
+      constructor(seeds: unknown) {
+        this.seeds = seeds;
+      }
+      pick(arr: unknown[]) {
+        return arr[0];
+      }
+    }
+    (
+      runInContext(
+        `(function(require, module, exports) {\n${readFileSync(PHASER_SLIM_MATH, 'utf8')}\n})`,
+        createContext({}),
+      ) as (req: (id: string) => unknown, mod: unknown, exp: unknown) => void
+    )(
+      (id: string) => {
+        mathRequires.push(id);
+        expect(existsSync(resolve(CONFIG_ROOT, 'node_modules', id)), `missing Phaser dep: ${id}`).toBe(true);
+        if (id.endsWith('/math/random-data-generator/RandomDataGenerator.js')) {
+          return MockRandomDataGenerator;
+        }
+        throw new Error(`Unexpected require in phaser-slim-math.cjs: ${id}`);
+      },
+      mathModule,
+      mathModule.exports,
+    );
+    expect(mathRequires).toEqual(['phaser/src/math/random-data-generator/RandomDataGenerator.js']);
+    expect(mathModule.exports.RandomDataGenerator).toBe(MockRandomDataGenerator);
+    expect(mathModule.exports.RND).toBeNull();
+    // Mutable singleton contract: Config.js writes PhaserMath.RND and GetAdvancedValue.js reads it
+    const RndCtor = mathModule.exports.RandomDataGenerator as new (seeds: unknown) => MockRandomDataGenerator;
+    const rndInstance = new RndCtor(['seed-1']);
+    mathModule.exports.RND = rndInstance;
+    expect(mathModule.exports.RND).toBe(rndInstance);
+    expect((mathModule.exports.RND as MockRandomDataGenerator).pick(['a', 'b'])).toBe('a');
+
+    const camFxModule: { exports: Record<string, unknown> } = { exports: {} };
+    (
+      runInContext(
+        `(function(require, module, exports) {\n${readFileSync(PHASER_SLIM_CAMERA_EFFECTS, 'utf8')}\n})`,
+        createContext({}),
+      ) as (req: (id: string) => unknown, mod: unknown, exp: unknown) => void
+    )(
+      (id: string) => {
+        throw new Error(`Unexpected require in phaser-slim-camera-effects.cjs: ${id}`);
+      },
+      camFxModule,
+      camFxModule.exports,
+    );
+    const mockCamera = { id: 'cam-main' };
+    for (const effectName of ['Fade', 'Flash', 'Pan', 'Shake', 'RotateTo', 'Zoom'] as const) {
+      const EffectCtor = camFxModule.exports[effectName] as new (cam: unknown) => Record<string, unknown>;
+      expect(typeof EffectCtor).toBe('function');
+      const eff = new EffectCtor(mockCamera);
+      expect(eff.camera).toBe(mockCamera);
+      expect(eff.isRunning).toBe(false);
+      expect(eff.duration).toBe(0);
+      expect(eff.progress).toBe(0);
+      if (effectName === 'Fade') {
+        expect(eff.isComplete).toBe(false);
+        expect((eff.postRenderCanvas as () => boolean)()).toBe(false);
+        expect((eff.postRenderWebGL as () => boolean)()).toBe(false);
+      } else if (effectName === 'Flash') {
+        expect((eff.postRenderCanvas as () => boolean)()).toBe(false);
+        expect((eff.postRenderWebGL as () => boolean)()).toBe(false);
+      } else if (effectName === 'Shake') {
+        expect(() => (eff.preRender as () => void)()).not.toThrow();
+      }
+      expect(() => (eff.update as (t: number, d: number) => void)(0, 16)).not.toThrow();
+      expect(() => (eff.start as () => void)()).toThrow(
+        new RegExp(`Cameras\\.Scene2D\\.Effects\\.${effectName}\\.start[\\s\\S]*ASHTIDE_PHASER_MODE=slim[\\s\\S]*ASHTIDE_PHASER_MODE=full`),
+      );
+      (eff.reset as () => void)();
+      expect(eff.isRunning).toBe(false);
+      if (effectName === 'Fade') {
+        expect(eff.isComplete).toBe(false);
+      }
+      (eff.destroy as () => void)();
+      expect(eff.camera).toBeNull();
+    }
   });
 
   it('minifies classic inline <script> blocks in built HTML safely without corrupting comments, non-JS scripts, or HTML5 script closers', () => {
@@ -3376,9 +3494,10 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       for (const chunk of [phaserChunk!, simChunk!, renderChunk!, indexChunk!]) {
         expect(chunk.bytes, `chunk ${chunk.relativePath} exceeded 600 KiB ceiling`).toBeLessThan(600 * 1024);
       }
-      // Phaser Slim Round-2: pruned FX/Utility/Light/Rope/BitmapMask WebGL pipelines keep phaser-engine well under 500 KiB
-      expect(phaserChunk!.bytes, `phaser-engine ${phaserChunk!.relativePath} exceeded Round-2 500 KiB ceiling`).toBeLessThan(
-        500 * 1024,
+      // Phaser Slim Round-3: pruned FX/Utility pipelines, atlas parsers, DynamicTexture, GenerateTexture,
+      // AnimationManager, math 3D/easing & Camera2D effects keep phaser-engine well under 440 KiB
+      expect(phaserChunk!.bytes, `phaser-engine ${phaserChunk!.relativePath} exceeded Round-3 440 KiB ceiling`).toBeLessThan(
+        440 * 1024,
       );
       const builtPhaserCode = readFileSync(join(outDir, phaserChunk!.relativePath), 'utf8');
       expect(builtPhaserCode).toContain('ASHTIDE_PHASER_MODE=slim');
@@ -3388,14 +3507,19 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(builtPhaserCode).toContain('Textures.DynamicTexture');
       expect(builtPhaserCode).toContain('Create.GenerateTexture');
       expect(builtPhaserCode).toContain('AnimationManager.');
+      expect(builtPhaserCode).toContain('Cameras.Scene2D.Effects.');
       expect(builtPhaserCode).not.toContain('SHADER_NAME BLOOM_FS');
       expect(builtPhaserCode).not.toContain('SHADER_NAME GLOW_FS');
       expect(builtPhaserCode).not.toContain('uMainSampler2');
-      // Phaser Slim Round-3A: pruned atlas/GPU parsers, DynamicTexture, GenerateTexture/Arne16, and AnimationManager
+      // Phaser Slim Round-3A & 3B: pruned atlas/GPU parsers, DynamicTexture, GenerateTexture/Arne16,
+      // AnimationManager, Quaternion/EaseMap & Camera2D effects
       expect(builtPhaserCode).not.toContain('Invalid Texture Atlas XML');
       expect(builtPhaserCode).not.toContain('batchDrawFrame');
       expect(builtPhaserCode).not.toContain('#9D9D9D');
       expect(builtPhaserCode).not.toContain('animationcomplete');
+      expect(builtPhaserCode).not.toContain('calculateW');
+      expect(builtPhaserCode).not.toContain('Expo.easeInOut');
+      expect(builtPhaserCode).not.toContain('effectComplete');
 
       // Verify ASHTIDE_PHASER_MODE=full escape hatch builds cleanly with larger stock Phaser engine chunk
       const fullOutDir = join(tmpDir, 'dist-full-fallback');
@@ -3421,6 +3545,9 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(builtFullPhaserCode).toContain('batchDrawFrame');
       expect(builtFullPhaserCode).toContain('#9D9D9D');
       expect(builtFullPhaserCode).toContain('animationcomplete');
+      expect(builtFullPhaserCode).toContain('calculateW');
+      expect(builtFullPhaserCode).toContain('Expo.easeInOut');
+      expect(builtFullPhaserCode).toContain('effectComplete');
 
       // Verify actual built HTML contains deterministic meta tags, minified inline boot script, & only relative asset URLs
       const builtHtml = readFileSync(join(outDir, 'index.html'), 'utf8');
@@ -3539,6 +3666,9 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(allDepsBody).not.toContain('batchDrawFrame');
       expect(allDepsBody).not.toContain('#9D9D9D');
       expect(allDepsBody).not.toContain('animationcomplete');
+      expect(allDepsBody).not.toContain('calculateW');
+      expect(allDepsBody).not.toContain('Expo.easeInOut');
+      expect(allDepsBody).not.toContain('effectComplete');
       expect(allDepsBody).toContain('ASHTIDE_PHASER_MODE=slim');
       expect(allDepsBody).toContain('PipelineManager.');
       expect(allDepsBody).toContain('FX.');
@@ -3546,6 +3676,7 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(allDepsBody).toContain('Textures.DynamicTexture');
       expect(allDepsBody).toContain('Create.GenerateTexture');
       expect(allDepsBody).toContain('AnimationManager.');
+      expect(allDepsBody).toContain('Cameras.Scene2D.Effects.');
     } finally {
       await server?.close();
       rmSync(cacheDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });

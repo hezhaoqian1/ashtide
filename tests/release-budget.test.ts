@@ -54,15 +54,15 @@ function makeHealthyInventory(): ArtifactEntry[] {
       sha256: '3'.repeat(64),
     },
     {
-      relativePath: 'assets/phaser-engine-BL2FwNM7.js',
-      bytes: 455_530,
-      gzipBytes: 121_500,
+      relativePath: 'assets/phaser-engine-BsEOJmsJ.js',
+      bytes: 394_093,
+      gzipBytes: 105_993,
       sha256: '4'.repeat(64),
     },
     {
       relativePath: 'index.html',
-      bytes: 12_200,
-      gzipBytes: 3_830,
+      bytes: 8_367,
+      gzipBytes: 3_451,
       sha256: '5'.repeat(64),
     },
   ];
@@ -133,17 +133,17 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
       expect(report.ok).toBe(true);
       expect(report.violations).toEqual([]);
       expect(report.totalFiles).toBe(5);
-      expect(report.totalRawBytes).toBe(1_841_804);
-      expect(report.totalGzipBytes).toBe(515_173);
+      expect(report.totalRawBytes).toBe(1_776_534);
+      expect(report.totalGzipBytes).toBe(499_287);
       expect(report.zipBytes).toBe(547_314);
       expect(report.largestJsChunk?.path).toBe('assets/index-j35WBsMY.js');
       expect(report.phaserChunk).toEqual({
-        path: 'assets/phaser-engine-BL2FwNM7.js',
-        bytes: 455_530,
-        gzipBytes: 121_500,
+        path: 'assets/phaser-engine-BsEOJmsJ.js',
+        bytes: 394_093,
+        gzipBytes: 105_993,
         chunkCount: 1,
       });
-      expect(report.indexHtmlBytes).toBe(12_200);
+      expect(report.indexHtmlBytes).toBe(8_367);
 
       // Finding #5: every passing check MUST have positive headroom detail (never "exceeds", "Missing", or "+-")
       expect(report.checks.length).toBe(7);
@@ -207,18 +207,25 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
       expect(formatted).toContain('[Ashtide Bundle Budget] FAIL');
       expect(formatted).toContain('Violations (7)');
 
-      // 1b. Regressing to unpruned Round-1 phaser-engine (~528 KB) must fail the tightened 500 KiB guardrail
-      const round1RegressedInventory = makeHealthyInventory().map((e) =>
-        e.relativePath.startsWith('assets/phaser-engine-')
-          ? { ...e, bytes: 527_506, gzipBytes: 138_970 }
-          : e,
-      );
-      const round1Report = evaluateBundleBudget({
-        distDir: join(rootDir, 'dist'),
-        inventory: round1RegressedInventory,
-      });
-      expect(round1Report.ok).toBe(false);
-      expect(round1Report.violations.some((v) => v.includes('Phaser engine chunk'))).toBe(true);
+      // 1b. Regressing to Round-2 (~456 KB) or Round-1 (~528 KB) phaser-engine must fail the tightened 440 KiB guardrail
+      for (const [label, bytes, gzipBytes] of [
+        ['Round-2', 455_530, 121_500],
+        ['Round-1', 527_506, 138_970],
+      ] as const) {
+        const regressedPhaserInv = makeHealthyInventory().map((e) =>
+          e.relativePath.startsWith('assets/phaser-engine-')
+            ? { ...e, bytes, gzipBytes }
+            : e,
+        );
+        const regressedPhaserReport = evaluateBundleBudget({
+          distDir: join(rootDir, 'dist'),
+          inventory: regressedPhaserInv,
+        });
+        expect(regressedPhaserReport.ok, `expected ${label} regression (${bytes} B) to fail`).toBe(false);
+        expect(
+          regressedPhaserReport.violations.some((v) => v.includes('Phaser engine chunk')),
+        ).toBe(true);
+      }
 
       // 2. [Finding #2a & P3] Non-JS decoy (.js.map) and empty-hash (phaser-engine-.js) MUST NOT satisfy required-chunks or phaser-engine-chunk
       const decoyInventory = makeHealthyInventory().filter(
@@ -434,8 +441,8 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
         baselinePath: validBase,
       });
       expect(baseReport.ok).toBe(true);
-      expect(baseReport.baseline?.deltaTotalRawPct).toBeCloseTo(-28.4, 1);
-      expect(baseReport.baseline?.deltaTotalGzipPct).toBeCloseTo(-26.9, 1);
+      expect(baseReport.baseline?.deltaTotalRawPct).toBeCloseTo(-30.9, 1);
+      expect(baseReport.baseline?.deltaTotalGzipPct).toBeCloseTo(-29.1, 1);
 
       // [Audit e576ecf1 P3-1] Unconditional Windows junction / dir symlink check on baselinePath
       expect(() =>
