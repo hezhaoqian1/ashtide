@@ -46245,6 +46245,7 @@ export class AshtideScene extends Phaser.Scene {
     this.resetArmoryOverlayCache();
     this.resetPausedBackdropCache();
     if (!this.isMetaPersistenceDisabled()) {
+      const isMidRun = this.canResumeMidRunFromArmory();
       const liveState = store.getState();
       if (liveState.selectedTurretId === turretId) {
         this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
@@ -46254,7 +46255,10 @@ export class AshtideScene extends Phaser.Scene {
           label: `${def.name} · ${def.subtitle}`,
           shortLabel: def.name,
         });
-        this.armoryNotice = `${def.name} 已解锁并装配 · 可直接出击`;
+        this.armoryNotice =
+          isMidRun && this.armoryLoadoutChanged
+            ? `${def.name} 已解锁并装配 · 新装备/改装将于下局生效`
+            : `${def.name} 已解锁并装配 · 可直接出击`;
       } else {
         const selectRes = store.selectTurret(turretId);
         if (selectRes.ok) {
@@ -46265,7 +46269,10 @@ export class AshtideScene extends Phaser.Scene {
             label: `${def.name} · ${def.subtitle}`,
             shortLabel: def.name,
           });
-          this.armoryNotice = `${def.name} 已解锁并装配 · 可直接出击`;
+          this.armoryNotice =
+            isMidRun && this.armoryLoadoutChanged
+              ? `${def.name} 已解锁并装配 · 新装备/改装将于下局生效`
+              : `${def.name} 已解锁并装配 · 可直接出击`;
         }
       }
     }

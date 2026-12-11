@@ -18450,4 +18450,106 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       win.navigator = prevNavigator;
     }
   });
+
+  it('79. [Wave-32F] Cross-tab already-unlocked Showcase launch shows next-run armoryNotice when paused mid-run (both Tab-B-selected and Tab-B-unselected branches) while preserving "可直接出击" post-defeat', () => {
+    type Wave32FShowcaseAccess = Omit<SceneTestAccess, 'turretShowcase'> & {
+      armoryNotice: string;
+      armoryLoadoutChanged: boolean;
+      turretShowcase: {
+        isOpen: () => boolean;
+      };
+      openTurretShowcase: (turretId: string, mode: 'unlock' | 'preview', applyLock?: boolean) => void;
+      closeTurretShowcase: () => void;
+      handleShowcaseLaunchAction: (fromPointerClick: boolean) => void;
+    };
+
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+    };
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+
+    const runCase = (
+      phase: 'combat' | 'defeat',
+      tabBSelectedTurretId: 'cinderlob' | 'ashrain',
+      expectedNotice: string,
+    ): void => {
+      win.location.search = '';
+      win.localStorage = createMemoryStorage();
+      saveMetaSave(win.localStorage, {
+        ...createDefaultMetaSaveData(),
+        ash: 250,
+        totalAshEarned: 250,
+        unlockedTurretIds: ['ashrain'],
+        selectedTurretId: 'ashrain',
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as Wave32FShowcaseAccess;
+
+      try {
+        s.sim.phase = phase;
+        if (phase === 'combat') {
+          s.sim.tide = 2;
+        }
+        expect(s.sim.turret.spec.id).toBe('ashrain');
+
+        // Tab A opens Armory and previews locked affordable cinderlob (210 Ash <= 250 Ash)
+        s.openArmory(0);
+        s.openTurretShowcase('cinderlob', 'preview', false);
+        s.renderOverlays();
+        expect(s.armoryOpen).toBe(true);
+        expect(s.turretShowcase.isOpen()).toBe(true);
+
+        // Cross-tab Tab B unlocks cinderlob in localStorage (with or without selecting it)
+        saveMetaSave(win.localStorage, {
+          ...createDefaultMetaSaveData(),
+          ash: 40,
+          totalAshEarned: 250,
+          unlockedTurretIds: ['ashrain', 'cinderlob'],
+          selectedTurretId: tabBSelectedTurretId,
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+
+        // Tab A taps "解锁并试射" -> hits cross-tab race guard #2 -> handleAlreadyUnlockedInShowcase()
+        s.handleShowcaseLaunchAction(true);
+
+        expect(s.armoryOpen).toBe(true);
+        expect(s.turretShowcase.isOpen()).toBe(true);
+        expect(s.sim.turret.spec.id).toBe('ashrain');
+        expect(scene.getMetaStore().getState().unlockedTurretIds).toContain('cinderlob');
+        expect(scene.getMetaStore().getState().selectedTurretId).toBe('cinderlob');
+        expect(s.armoryLoadoutChanged).toBe(true);
+        expect(s.armoryNotice).toBe(expectedNotice);
+        if (phase === 'combat') {
+          expect(s.armoryNotice).not.toContain('可直接出击');
+        }
+
+        // Closing Showcase renders the exact notice in Armory's armoryNoticeLabel
+        s.closeTurretShowcase();
+        s.renderOverlays();
+        expect(s.turretShowcase.isOpen()).toBe(false);
+        expect(s.armoryNoticeLabel.visible).toBe(true);
+        expect(s.armoryNoticeLabel.text).toBe(expectedNotice);
+      } finally {
+        s.events.emit('shutdown');
+      }
+    };
+
+    try {
+      // (a) Mid-run pause: both Tab B unlocked+selected cinderlob AND Tab B unlocked cinderlob keeping ashrain selected
+      runCase('combat', 'cinderlob', '余烬 已解锁并装配 · 新装备/改装将于下局生效');
+      runCase('combat', 'ashrain', '余烬 已解锁并装配 · 新装备/改装将于下局生效');
+
+      // (b) Post-defeat control: same cross-tab unlock preserves "可直接出击"
+      runCase('defeat', 'cinderlob', '余烬 已解锁并装配 · 可直接出击');
+      runCase('defeat', 'ashrain', '余烬 已解锁并装配 · 可直接出击');
+    } finally {
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
+    }
+  });
 });
