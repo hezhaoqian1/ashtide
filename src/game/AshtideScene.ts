@@ -284,6 +284,9 @@ import {
   SCORCH_HEXER_APPROACH_PULSE_HZ,
   SCORCH_HEXER_FLASH_CORE_HEX,
   SCORCH_HEXER_STEADY_HEX,
+  SLAG_AEGIS_SHIELD_CRACK_FLASH_HEX,
+  SLAG_AEGIS_SHIELD_CRACK_PULSE_HZ,
+  SLAG_AEGIS_SHIELD_CRACK_STEADY_HEX,
   computeFlareSkitterPounceArcOuterRadius,
   computeKilnRamPreEnrageRatio,
   computeScorchHexerApproachRatio,
@@ -291,6 +294,7 @@ import {
   fillStyledConvexPolyFast,
   fillStyledQuadFast as fillAshlingStyledQuadFast,
   isAshWarderCriticalAuraUnstable,
+  isSlagAegisShieldCracking,
 } from '../render/ashlingVisuals.ts';
 import {
   DAMAGE_NUMBER_BRIGHT_COOLDOWN_MS,
@@ -32940,8 +32944,17 @@ export class AshtideScene extends Phaser.Scene {
                 ? lerpColor(0xd99226, 0xfde68a, asherFlashIntensity)
                 : 0xd99226
             : lodStyle.accentColor;
-          g.fillStyle(lodAccentColor, 0.95);
-          fillClippedRectFast(g, cx - sacSize * 0.5, cy - r * 0.32, sacSize, sacSize, bodyClip);
+          const sacX = cx - sacSize * 0.5;
+          const sacY = cy - r * 0.32;
+          if (
+            sacX + sacSize > bodyClip.minX &&
+            sacX < bodyClip.maxX &&
+            sacY + sacSize > bodyClip.minY &&
+            sacY < bodyClip.maxY
+          ) {
+            g.fillStyle(lodAccentColor, 0.95);
+            fillClippedRectFast(g, sacX, sacY, sacSize, sacSize, bodyClip);
+          }
         }
       }
       if (lodStyle.isHeavyShield && asher.shield > 0) {
@@ -32950,10 +32963,71 @@ export class AshtideScene extends Phaser.Scene {
             ? lerpColor(0x5ea3cc, 0x67e8f9, asherFlashIntensity)
             : 0x5ea3cc;
         const heavyShieldEdgeAlpha = 0.88 + 0.07 * asherFlashIntensity;
-        g.fillStyle(0x1e293b, 0.96);
-        fillClippedRectFast(g, cx - r * 0.68 - 1.2, cy + r * 0.84, r * 1.36 + 2.4, r * 0.12 + 3.6, bodyClip);
-        g.fillStyle(heavyShieldEdgeColor, heavyShieldEdgeAlpha);
-        fillClippedRectFast(g, cx - r * 0.64, cy + r * 0.96, r * 1.28, 2, bodyClip);
+        const heavyBackX = cx - r * 0.68 - 1.2;
+        const heavyBackY = cy + r * 0.84;
+        const heavyBackW = r * 1.36 + 2.4;
+        const heavyBackH = r * 0.12 + 3.6;
+        if (
+          heavyBackX + heavyBackW > bodyClip.minX &&
+          heavyBackX < bodyClip.maxX &&
+          heavyBackY + heavyBackH > bodyClip.minY &&
+          heavyBackY < bodyClip.maxY
+        ) {
+          g.fillStyle(0x1e293b, 0.96);
+          fillClippedRectFast(g, heavyBackX, heavyBackY, heavyBackW, heavyBackH, bodyClip);
+        }
+        const heavyEdgeX = cx - r * 0.64;
+        const heavyEdgeY = cy + r * 0.96;
+        const heavyEdgeW = r * 1.28;
+        const heavyEdgeH = 2;
+        if (
+          heavyEdgeX + heavyEdgeW > bodyClip.minX &&
+          heavyEdgeX < bodyClip.maxX &&
+          heavyEdgeY + heavyEdgeH > bodyClip.minY &&
+          heavyEdgeY < bodyClip.maxY
+        ) {
+          g.fillStyle(heavyShieldEdgeColor, heavyShieldEdgeAlpha);
+          fillClippedRectFast(g, heavyEdgeX, heavyEdgeY, heavyEdgeW, heavyEdgeH, bodyClip);
+        }
+        // [Commit 35BB] swarm_lod parity for #7 slag-aegis <= 30% low-shield imminent-shatter fracture cue:
+        // twin symmetric warm-amber fracture notches strictly inside the dark-steel barricade backing above the 2px cyan edge
+        if (isSlagAegisLod && isSlagAegisShieldCracking(asher)) {
+          const crackTimeSec = Number.isFinite(this.visualTimeMs) ? this.visualTimeMs * 0.001 : 0;
+          const crackPulse01 =
+            asherFlashIntensity > 0 && !this.isReducedMotionActive()
+              ? 0.5 +
+                0.5 * Math.sin(crackTimeSec * Math.PI * 2 * SLAG_AEGIS_SHIELD_CRACK_PULSE_HZ)
+              : 0;
+          const crackColor =
+            asherFlashIntensity > 0
+              ? lerpColor(
+                  SLAG_AEGIS_SHIELD_CRACK_STEADY_HEX,
+                  SLAG_AEGIS_SHIELD_CRACK_FLASH_HEX,
+                  asherFlashIntensity,
+                )
+              : SLAG_AEGIS_SHIELD_CRACK_STEADY_HEX;
+          const crackAlpha = clamp(
+            0.9 + (0.05 + 0.04 * crackPulse01) * asherFlashIntensity,
+            0.9,
+            0.99,
+          );
+          const notchH = Math.min(Math.max(1.2, r * 0.08), Math.max(0.8, r * 0.12 - 0.3));
+          const notchY = heavyBackY + (r * 0.12 - notchH) * 0.5;
+          const notchW = Math.max(2.6, r * 0.22) * (1 + 0.12 * crackPulse01 * asherFlashIntensity);
+          const notchSpanX = r * 0.36;
+          const leftNotchX = cx - notchSpanX - notchW * 0.5;
+          const rightNotchX = cx + notchSpanX - notchW * 0.5;
+          const notchVisible =
+            notchY + notchH > bodyClip.minY &&
+            notchY < bodyClip.maxY &&
+            ((leftNotchX + notchW > bodyClip.minX && leftNotchX < bodyClip.maxX) ||
+              (rightNotchX + notchW > bodyClip.minX && rightNotchX < bodyClip.maxX));
+          if (notchVisible) {
+            g.fillStyle(crackColor, crackAlpha);
+            fillClippedRectFast(g, leftNotchX, notchY, notchW, notchH, bodyClip);
+            fillClippedRectFast(g, rightNotchX, notchY, notchW, notchH, bodyClip);
+          }
+        }
       }
       const lodEyeSize = Math.max(2.2, r * 0.24);
       const lodEyeSpan = Math.max(2.6, r * 0.34);

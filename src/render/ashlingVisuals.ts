@@ -57,6 +57,10 @@ export interface AshlingVisualSnapshot {
 
 export const ASHLING_VISUALS_ASPHALT_HEX = 0x25282f;
 export const SLAG_AEGIS_CORE_PULSE_HZ = 1.5;
+export const SLAG_AEGIS_SHIELD_CRACK_RATIO = 0.3;
+export const SLAG_AEGIS_SHIELD_CRACK_PULSE_HZ = 1.8;
+export const SLAG_AEGIS_SHIELD_CRACK_STEADY_HEX = 0xd99226;
+export const SLAG_AEGIS_SHIELD_CRACK_FLASH_HEX = 0xfde68a;
 export const SCORCH_HEXER_IDLE_PULSE_HZ = 1.4;
 export const SCORCH_HEXER_STEADY_HEX = 0xd99226;
 export const SCORCH_HEXER_FLASH_OUTER_HEX = 0xfba83c;
@@ -2245,7 +2249,6 @@ function drawBarricadeStripFast(
         useClip = true;
       }
     }
-    g.fillStyle(color, alpha);
     const x0 = cx + posTable[0]! * r;
     const y0 = cy + posTable[1]! * r;
     const nx0 = normTable[0]!;
@@ -2255,6 +2258,7 @@ function drawBarricadeStripFast(
     let prevOutX = x0 + nx0 * outerOffsetPx;
     let prevOutY = y0 + ny0 * outerOffsetPx;
     if (useClip) {
+      let styled = false;
       for (let i = 1; i < pts; i += 1) {
         const px = cx + posTable[i * 2]! * r;
         const py = cy + posTable[i * 2 + 1]! * r;
@@ -2264,8 +2268,46 @@ function drawBarricadeStripFast(
         const inY = py + ny * innerOffsetPx;
         const outX = px + nx * outerOffsetPx;
         const outY = py + ny * outerOffsetPx;
-        fillClippedTriangle(g, prevInX, prevInY, prevOutX, prevOutY, outX, outY, minX, maxX, minY, maxY);
-        fillClippedTriangle(g, prevInX, prevInY, outX, outY, inX, inY, minX, maxX, minY, maxY);
+        if (
+          fillClippedStyledTriangleWebGL(
+            g,
+            prevInX,
+            prevInY,
+            prevOutX,
+            prevOutY,
+            outX,
+            outY,
+            minX,
+            maxX,
+            minY,
+            maxY,
+            color,
+            alpha,
+            styled,
+          )
+        ) {
+          styled = true;
+        }
+        if (
+          fillClippedStyledTriangleWebGL(
+            g,
+            prevInX,
+            prevInY,
+            outX,
+            outY,
+            inX,
+            inY,
+            minX,
+            maxX,
+            minY,
+            maxY,
+            color,
+            alpha,
+            styled,
+          )
+        ) {
+          styled = true;
+        }
         prevInX = inX;
         prevInY = inY;
         prevOutX = outX;
@@ -2273,6 +2315,7 @@ function drawBarricadeStripFast(
       }
       return;
     }
+    g.fillStyle(color, alpha);
     for (let i = 1; i < pts; i += 1) {
       const px = cx + posTable[i * 2]! * r;
       const py = cy + posTable[i * 2 + 1]! * r;
@@ -3434,10 +3477,84 @@ export function writeExpansionAshlingHullVerts(
 }
 
 /**
+ * Pure read-only low-shield imminent-shatter predicate for `#7 slag-aegis`:
+ * returns `true` iff `0 < shield && maxShield > 0 && shield / maxShield <= 0.30`
+ * (and `kind === 'slag-aegis'` when `kind` is provided).
+ */
+export function isSlagAegisShieldCracking(
+  asher: Pick<AshlingVisualSnapshot, 'shield' | 'maxShield'> & { readonly kind?: string },
+): boolean {
+  if (asher.kind !== undefined && asher.kind !== 'slag-aegis') {
+    return false;
+  }
+  const shield = asher.shield;
+  const maxShield = asher.maxShield;
+  return (
+    Number.isFinite(shield) &&
+    Number.isFinite(maxShield) &&
+    maxShield > 0 &&
+    shield > 0 &&
+    shield / maxShield <= SLAG_AEGIS_SHIELD_CRACK_RATIO
+  );
+}
+
+function fillStyledThickLineQuadFast(
+  g: AshlingVisualGraphicsLike,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  width: number,
+  color: number,
+  alpha: number,
+  clipBounds: TurretClipBounds | undefined,
+  alreadyStyled: boolean,
+): boolean {
+  if (
+    !Number.isFinite(x0) ||
+    !Number.isFinite(y0) ||
+    !Number.isFinite(x1) ||
+    !Number.isFinite(y1) ||
+    !Number.isFinite(width) ||
+    width <= 0 ||
+    !Number.isFinite(alpha) ||
+    alpha <= 0
+  ) {
+    return false;
+  }
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const lenSq = dx * dx + dy * dy;
+  if (!(lenSq > 1e-9)) {
+    return false;
+  }
+  const invLen = (width * 0.5) / Math.sqrt(lenSq);
+  const nx = -dy * invLen;
+  const ny = dx * invLen;
+  return fillStyledQuadFast(
+    g,
+    x0 + nx,
+    y0 + ny,
+    x1 + nx,
+    y1 + ny,
+    x1 - nx,
+    y1 - ny,
+    x0 - nx,
+    y0 - ny,
+    color,
+    alpha,
+    clipBounds,
+    alreadyStyled,
+  );
+}
+
+/**
  * Draws full-detail Slag-Aegis armor overlay:
  * - Shielded (shield > 0): twin forged iron flank bastion clamps + twin vertical gold bastion stripes +
  *   bold warm-gold ocular visors + broad flat-chamfered 6-segment siege-barricade prow wall (width = 2.72r,
- *   30 overlay triangles total: 12 dark-steel + 12 cyan energy bevel + 6 gold barricade bolts).
+ *   30 overlay triangles healthy: 12 dark-steel + 12 cyan energy bevel + 6 gold barricade bolts;
+ *   34 overlay triangles <= 38 when low-shield cracking <= 30%: +4 tris for twin warm-amber diagonal stress fractures
+ *   strictly inside the dark-steel barricade backing with 0.00px overlap against bolts, cyan bevel, visors, or bars).
  * - Unshielded (shield <= 0): exposed dark furnace cavity + < 1.7 Hz pulsing warm-gold fragile core
  *   + jagged broken-armor flank cracks + slender visors (strictly ZERO 0x67e8f9 triangles).
  */
@@ -3487,31 +3604,116 @@ export function drawSlagAegisDetailOverlay(
         : SLAG_AEGIS_CORE_STEADY_OUTER;
     const shieldStudAlpha = 0.9 + 0.06 * shieldFlash;
 
-    // 1. Twin forged iron flank bastion clamps (2 clean fillRect pairs, zero micro-rivet clutter)
+    // 1. Twin forged iron flank bastion clamps (2 clean lazy fillRect pairs, zero orphan fillStyle)
     const clampW = r * 0.3;
     const clampH = r * 0.82;
     const leftClampX = cx - r * 1.24;
     const leftClampY = cy - r * 0.44 - safeStride * 0.18;
     const rightClampX = cx + r * 0.94;
     const rightClampY = cy - r * 0.44 + safeStride * 0.18;
-    g.fillStyle(0x1e293b, 1);
-    fillClippedRectFast(g, leftClampX - 1.4, leftClampY - 1.4, clampW + 2.8, clampH + 2.8, clipBounds);
-    fillClippedRectFast(g, rightClampX - 1.4, rightClampY - 1.4, clampW + 2.8, clampH + 2.8, clipBounds);
-    g.fillStyle(0x475569, 0.96);
-    fillClippedRectFast(g, leftClampX, leftClampY, clampW, clampH, clipBounds);
-    fillClippedRectFast(g, rightClampX, rightClampY, clampW, clampH, clipBounds);
+    let clampBackStyled = false;
+    clampBackStyled =
+      fillStyledClippedRectFast(
+        g,
+        leftClampX - 1.4,
+        leftClampY - 1.4,
+        clampW + 2.8,
+        clampH + 2.8,
+        0x1e293b,
+        1,
+        clipBounds,
+        clampBackStyled,
+      ) || clampBackStyled;
+    fillStyledClippedRectFast(
+      g,
+      rightClampX - 1.4,
+      rightClampY - 1.4,
+      clampW + 2.8,
+      clampH + 2.8,
+      0x1e293b,
+      1,
+      clipBounds,
+      clampBackStyled,
+    );
+    let clampPlateStyled = false;
+    clampPlateStyled =
+      fillStyledClippedRectFast(
+        g,
+        leftClampX,
+        leftClampY,
+        clampW,
+        clampH,
+        0x475569,
+        0.96,
+        clipBounds,
+        clampPlateStyled,
+      ) || clampPlateStyled;
+    fillStyledClippedRectFast(
+      g,
+      rightClampX,
+      rightClampY,
+      clampW,
+      clampH,
+      0x475569,
+      0.96,
+      clipBounds,
+      clampPlateStyled,
+    );
 
     // 2. Twin vertical gold bastion stripes (unmistakable dorsal signature vs slag-carapace)
     const stripeW = Math.max(2.6, r * 0.14);
     const stripeH = r * 0.88;
-    g.fillStyle(shieldStudColor, shieldStudAlpha);
-    fillClippedRectFast(g, cx - r * 0.56, cy - r * 0.66, stripeW, stripeH, clipBounds);
-    fillClippedRectFast(g, cx + r * 0.56 - stripeW, cy - r * 0.66, stripeW, stripeH, clipBounds);
+    let stripeStyled = false;
+    stripeStyled =
+      fillStyledClippedRectFast(
+        g,
+        cx - r * 0.56,
+        cy - r * 0.66,
+        stripeW,
+        stripeH,
+        shieldStudColor,
+        shieldStudAlpha,
+        clipBounds,
+        stripeStyled,
+      ) || stripeStyled;
+    fillStyledClippedRectFast(
+      g,
+      cx + r * 0.56 - stripeW,
+      cy - r * 0.66,
+      stripeW,
+      stripeH,
+      shieldStudColor,
+      shieldStudAlpha,
+      clipBounds,
+      stripeStyled,
+    );
 
     // 3. Bold twin Flash-modulated warm-gold ocular visors (0xd99226 -> 0xfde68a, matching swarm_lod)
-    g.fillStyle(shieldStudColor, 1);
-    fillClippedRectFast(g, cx - r * 0.48, cy + r * 0.28, r * 0.36, Math.max(3.6, r * 0.2), clipBounds);
-    fillClippedRectFast(g, cx + r * 0.12, cy + r * 0.28, r * 0.36, Math.max(3.6, r * 0.2), clipBounds);
+    const visorH = Math.max(3.6, r * 0.2);
+    let visorStyled = false;
+    visorStyled =
+      fillStyledClippedRectFast(
+        g,
+        cx - r * 0.48,
+        cy + r * 0.28,
+        r * 0.36,
+        visorH,
+        shieldStudColor,
+        1,
+        clipBounds,
+        visorStyled,
+      ) || visorStyled;
+    fillStyledClippedRectFast(
+      g,
+      cx + r * 0.12,
+      cy + r * 0.28,
+      r * 0.36,
+      visorH,
+      shieldStudColor,
+      1,
+      clipBounds,
+      visorStyled,
+    );
 
     // 4. Broad flat-chamfered 6-segment siege-barricade prow wall (width = 2.72r centerline, > 3.0r outer bevel)
     // Layer 1 (forged dark-steel wall backing 0x1e293b, extended +1.6px past 5.2px bevel outer edge): exact 12 tris strictly below cy + 0.5r
@@ -3543,35 +3745,118 @@ export function drawSlagAegisDetailOverlay(
       clipBounds,
     );
 
-    // 5. Three bold diamond gold barricade bolts along the flat wide front ram face (6 tris)
-    const boltY = cy + r * 1.12 + 0.4;
+    // 5. Three bold diamond gold barricade bolts along the flat wide front ram face (6 tris, lazy fillStyle)
+    const prowBaseY = cy + r * 1.12;
+    const boltY = prowBaseY + 0.4;
     const flankBoltOffX = r * 0.68;
-    g.fillStyle(shieldStudColor, shieldStudAlpha);
-    fillQuadFast(g, cx, boltY - 3.4, cx + 3.4, boltY, cx, boltY + 3.4, cx - 3.4, boltY, clipBounds);
-    fillQuadFast(
-      g,
-      cx - flankBoltOffX,
-      boltY - 2.5,
-      cx - flankBoltOffX + 2.5,
-      boltY,
-      cx - flankBoltOffX,
-      boltY + 2.5,
-      cx - flankBoltOffX - 2.5,
-      boltY,
-      clipBounds,
-    );
-    fillQuadFast(
-      g,
-      cx + flankBoltOffX,
-      boltY - 2.5,
-      cx + flankBoltOffX + 2.5,
-      boltY,
-      cx + flankBoltOffX,
-      boltY + 2.5,
-      cx + flankBoltOffX - 2.5,
-      boltY,
-      clipBounds,
-    );
+    let boltsStyled = false;
+    boltsStyled =
+      fillStyledQuadFast(
+        g,
+        cx,
+        boltY - 3.4,
+        cx + 3.4,
+        boltY,
+        cx,
+        boltY + 3.4,
+        cx - 3.4,
+        boltY,
+        shieldStudColor,
+        shieldStudAlpha,
+        clipBounds,
+        boltsStyled,
+      ) || boltsStyled;
+    boltsStyled =
+      fillStyledQuadFast(
+        g,
+        cx - flankBoltOffX,
+        boltY - 2.5,
+        cx - flankBoltOffX + 2.5,
+        boltY,
+        cx - flankBoltOffX,
+        boltY + 2.5,
+        cx - flankBoltOffX - 2.5,
+        boltY,
+        shieldStudColor,
+        shieldStudAlpha,
+        clipBounds,
+        boltsStyled,
+      ) || boltsStyled;
+    boltsStyled =
+      fillStyledQuadFast(
+        g,
+        cx + flankBoltOffX,
+        boltY - 2.5,
+        cx + flankBoltOffX + 2.5,
+        boltY,
+        cx + flankBoltOffX,
+        boltY + 2.5,
+        cx + flankBoltOffX - 2.5,
+        boltY,
+        shieldStudColor,
+        shieldStudAlpha,
+        clipBounds,
+        boltsStyled,
+      ) || boltsStyled;
+
+    // 6. [Commit 35BB] Low-shield imminent-shatter fracture cue (<= 30% shield):
+    //    Twin symmetric warm-amber diagonal stress fractures (+4 tris, total 34 <= 38) strictly inside the
+    //    0x1e293b dark-steel barricade backing between the center & flank bolts and strictly above the cyan bevel.
+    if (isSlagAegisShieldCracking(asher)) {
+      const timeSec = Number.isFinite(visualTimeMs) ? visualTimeMs * 0.001 : 0;
+      const crackPulse01 =
+        shieldFlash > 0 && !reducedMotion
+          ? 0.5 + 0.5 * Math.sin(timeSec * TWO_PI * SLAG_AEGIS_SHIELD_CRACK_PULSE_HZ)
+          : 0;
+      const crackColor =
+        shieldFlash > 0
+          ? lerpColorHex(
+              SLAG_AEGIS_SHIELD_CRACK_STEADY_HEX,
+              SLAG_AEGIS_SHIELD_CRACK_FLASH_HEX,
+              shieldFlash,
+            )
+          : SLAG_AEGIS_SHIELD_CRACK_STEADY_HEX;
+      const crackAlpha = clamp(0.9 + (0.05 + 0.04 * crackPulse01) * shieldFlash, 0.9, 0.99);
+      const crackW = 1.7 + 0.3 * crackPulse01 * shieldFlash;
+      const compactCrack = r < 12.2;
+      const crackTopY = prowBaseY - (compactCrack ? 2.8 : 2.6);
+      const crackBotY = compactCrack ? prowBaseY - 1.4 : prowBaseY + 1.0;
+      const crackOuterX = compactCrack
+        ? r * 0.46
+        : Math.max(4.45, Math.min(r * 0.46, r * 0.68 - 3.65));
+      const crackInnerX = compactCrack
+        ? r * 0.28
+        : Math.min(crackOuterX, Math.max(r * 0.28, 4.45));
+      let crackStyled =
+        boltsStyled &&
+        crackColor === shieldStudColor &&
+        Math.abs(crackAlpha - shieldStudAlpha) < 1e-9;
+      crackStyled =
+        fillStyledThickLineQuadFast(
+          g,
+          cx - crackOuterX,
+          crackTopY,
+          cx - crackInnerX,
+          crackBotY,
+          crackW,
+          crackColor,
+          crackAlpha,
+          clipBounds,
+          crackStyled,
+        ) || crackStyled;
+      fillStyledThickLineQuadFast(
+        g,
+        cx + crackOuterX,
+        crackTopY,
+        cx + crackInnerX,
+        crackBotY,
+        crackW,
+        crackColor,
+        crackAlpha,
+        clipBounds,
+        crackStyled,
+      );
+    }
     return;
   }
 
