@@ -3976,4 +3976,168 @@ describe('Mobile viewport & pure-module contracts', () => {
       expect(src).not.toMatch(/\.\.\/meta\b/);
     }
   });
+
+  it('43. [Wave-31N] preserves suppressed mouse pointers on touch-mode exit, queues completed patch on combined external onboarding merge, and replaces 100vh/100vw fallback on #viewport-shell', () => {
+    // 1. Touch/Mouse hybrid modal suppression: exitTouchModeOnMouse deletes touch-suppressed entries
+    //    while strictly preserving non-touch (wasTouch=false) suppressed mouse pointers until release.
+    const tracker = new TouchInputTracker({ initialTouchMode: false });
+    tracker.onPointerDown({
+      pointerId: 10,
+      x: 240,
+      y: 480,
+      wasTouch: true,
+      role: 'aim',
+      nowMs: 100,
+    });
+    tracker.onPointerUp(10, 100);
+    expect(tracker.isTouchModeActive()).toBe(true);
+
+    tracker.onPointerDown({
+      pointerId: 1,
+      x: 260,
+      y: 460,
+      wasTouch: false,
+      role: 'aim',
+      nowMs: 400,
+    });
+    expect(tracker.isTouchModeActive()).toBe(true);
+
+    tracker.beginModalSession(500);
+    expect(tracker.isPointerSuppressed(1)).toBe(true);
+    expect(tracker.isTouchPointerTracked(1)).toBe(false);
+
+    expect(tracker.exitTouchModeOnMouse(700)).toBe(true);
+    expect(tracker.isTouchModeActive()).toBe(false);
+    expect(tracker.isPointerSuppressed(1)).toBe(true);
+    expect(
+      tracker.onPointerMove({
+        pointerId: 1,
+        x: 280,
+        y: 440,
+        isDown: true,
+        wasTouch: false,
+        nowMs: 720,
+      }).updatedAim,
+    ).toBe(false);
+    expect(tracker.isPointerSuppressed(1)).toBe(true);
+    tracker.onPointerUp(1, 750);
+    expect(tracker.isPointerSuppressed(1)).toBe(false);
+
+    // Hybrid stale touch + held mouse suppression: exitTouchModeOnMouse clears touch entry (20) only
+    const hybridTracker = new TouchInputTracker({ initialTouchMode: false });
+    hybridTracker.onPointerDown({
+      pointerId: 20,
+      x: 220,
+      y: 500,
+      wasTouch: true,
+      role: 'aim',
+      nowMs: 100,
+    });
+    hybridTracker.beginModalSession(100); // dropped pointerup leaves touch pointer 20 suppressed
+    expect(hybridTracker.isPointerSuppressed(20)).toBe(true);
+    expect(hybridTracker.isTouchPointerTracked(20)).toBe(true);
+
+    hybridTracker.onPointerDown({
+      pointerId: 1,
+      x: 260,
+      y: 460,
+      wasTouch: false,
+      role: 'aim',
+      nowMs: 400,
+    });
+    hybridTracker.beginModalSession(500);
+    expect(hybridTracker.isPointerSuppressed(20)).toBe(true);
+    expect(hybridTracker.isPointerSuppressed(1)).toBe(true);
+
+    expect(hybridTracker.exitTouchModeOnMouse(700)).toBe(true);
+    expect(hybridTracker.isTouchModeActive()).toBe(false);
+    expect(hybridTracker.isPointerSuppressed(20)).toBe(false);
+    expect(hybridTracker.isTouchPointerTracked(20)).toBe(false);
+    expect(hybridTracker.isPointerSuppressed(1)).toBe(true);
+    hybridTracker.onPointerCancel(1, 750);
+    expect(hybridTracker.isPointerSuppressed(1)).toBe(false);
+
+    // 2. Onboarding combined external completion queues PATCH_BIT_COMPLETED when external did not complete
+    const combinedCtrl = new OnboardingFlowController({
+      initialProgress: {
+        completed: false,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: false,
+      },
+    });
+    expect(combinedCtrl.hasPendingPatch()).toBe(false);
+    expect(combinedCtrl.syncExternalProgress({ pickedCard: true })).toBe(true);
+    expect(combinedCtrl.isCompleted()).toBe(true);
+    expect(combinedCtrl.getStep()).toBe('done');
+    expect(combinedCtrl.hasPendingPatch()).toBe(true);
+    expect(combinedCtrl.consumePendingPatch()).toEqual({ completed: true });
+    expect(combinedCtrl.hasPendingPatch()).toBe(false);
+    expect(combinedCtrl.consumePendingPatch()).toBeNull();
+
+    // Preserves unflushed local milestone bit while adding completed: true on combined merge
+    const localPlusExtCtrl = new OnboardingFlowController({
+      initialProgress: {
+        completed: false,
+        aimed: false,
+        shiftedThrottle: true,
+        pickedCard: false,
+      },
+    });
+    localPlusExtCtrl.recordAimMove(200, 400);
+    localPlusExtCtrl.recordAimMove(200 + ONBOARDING_AIM_MOVE_THRESHOLD_PX, 400);
+    expect(localPlusExtCtrl.recordHit(1)).toEqual({ aimed: true });
+    expect(localPlusExtCtrl.syncExternalProgress({ pickedCard: true })).toBe(true);
+    expect(localPlusExtCtrl.isCompleted()).toBe(true);
+    expect(localPlusExtCtrl.consumePendingPatch()).toEqual({ aimed: true, completed: true });
+    expect(localPlusExtCtrl.hasPendingPatch()).toBe(false);
+
+    // Negative controls: external already sets completed: true OR all 3 flags -> zero redundant write
+    const extDoneCtrl = new OnboardingFlowController({
+      initialProgress: {
+        completed: false,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: false,
+      },
+    });
+    expect(extDoneCtrl.syncExternalProgress({ completed: true })).toBe(true);
+    expect(extDoneCtrl.isCompleted()).toBe(true);
+    expect(extDoneCtrl.hasPendingPatch()).toBe(false);
+    expect(extDoneCtrl.consumePendingPatch()).toBeNull();
+
+    const extAllFlagsCtrl = new OnboardingFlowController({
+      initialProgress: {
+        completed: false,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: false,
+      },
+    });
+    expect(
+      extAllFlagsCtrl.syncExternalProgress({
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: true,
+      }),
+    ).toBe(true);
+    expect(extAllFlagsCtrl.isCompleted()).toBe(true);
+    expect(extAllFlagsCtrl.hasPendingPatch()).toBe(false);
+    expect(extAllFlagsCtrl.consumePendingPatch()).toBeNull();
+
+    // 3. index.html #viewport-shell uses 100% fallback before 100dvh and forbids 100vh/100vw
+    const html = readFileSync(resolve(process.cwd(), 'index.html'), 'utf8');
+    const styleMatch = html.match(/<style>([\s\S]*?)<\/style>/i);
+    expect(styleMatch).not.toBeNull();
+    const css = (styleMatch?.[1] ?? '').replace(/\/\*[\s\S]*?\*\//g, '');
+    const viewportShellBlocks = [...css.matchAll(/#viewport-shell\s*\{([^}]*)\}/g)];
+    expect(viewportShellBlocks.length).toBeGreaterThanOrEqual(1);
+    const viewportShellCss = viewportShellBlocks.map((m) => m[1] ?? '').join('\n');
+    expect(viewportShellCss).toMatch(/position\s*:\s*fixed\b/);
+    expect(viewportShellCss).toMatch(/inset\s*:\s*0\b/);
+    expect(viewportShellCss).toMatch(/width\s*:\s*100%/);
+    expect(viewportShellCss).toMatch(/height\s*:\s*100%\s*;[\s\S]*height\s*:\s*100dvh\b/);
+    expect(viewportShellCss).not.toMatch(/\b100vh\b/i);
+    expect(viewportShellCss).not.toMatch(/\b100vw\b/i);
+  });
 });
