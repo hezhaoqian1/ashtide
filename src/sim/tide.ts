@@ -1961,6 +1961,9 @@ export function beginTide(
   cm.ventBarrierArmed = false;
   cm.ventBarrierGrantsInTide = 0;
   cm.fieldRepairUsedInTide = 0;
+  if ((cm.salvageHullHealUsedInTide ?? 0) !== 0) {
+    cm.salvageHullHealUsedInTide = 0;
+  }
   cm.offspringHarvestStacks = 0;
   const sanitizedKillRefundCap = sanitizeFinite(
     cm.killHeatRefundMaxPerSec,

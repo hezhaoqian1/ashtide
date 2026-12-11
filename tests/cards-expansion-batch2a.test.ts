@@ -183,7 +183,7 @@ function stepAndCollect(
 }
 
 describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
-  it('registers 15 expansion / 35 total cards cleanly with exact metadata, bidirectional synergies, 92-key CardModifiers, and zero forbidden terms', () => {
+  it('registers 15 expansion / 35 total cards cleanly with exact metadata, bidirectional synergies, 98-key CardModifiers, and zero forbidden terms', () => {
     expect(EXPANSION_UPGRADE_CARDS.length).toBe(30);
     expect(EXPANSION_IMPLEMENTED_CARDS.length).toBe(30);
     expect(EXPANSION_IMPLEMENTED_CARD_IDS.length).toBe(30);
@@ -192,7 +192,7 @@ describe('Batch 2A expansion cards (#23, #31, #37, #43, #50)', () => {
     expect(ALL_IMPLEMENTED_UPGRADE_CARD_IDS.length).toBe(50);
 
     const baseState = createSimState(2026001);
-    expect(Object.keys(baseState.cardMods).length).toBe(96);
+    expect(Object.keys(baseState.cardMods).length).toBe(98);
 
     const forbiddenTerm = /(?:^|[^a-z])waves?(?:[^a-z]|$)|\bzombies?\b|僵尸|丧尸|波次/i;
     const expectedArchetypes: Record<(typeof BATCH_2A_IDS)[number], string> = {

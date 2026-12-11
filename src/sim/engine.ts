@@ -3474,7 +3474,23 @@ function triggerArmorBreakSalvage(
   const healOnBreak = sanitizeFinite(cm.salvageHullHealOnBreak, 0, 0, 1_000_000);
   if (healOnBreak > 0 && state.hp > 0) {
     const safeMaxHp = sanitizeFinite(state.maxHp, DEFAULT_MAX_HP, 1, 1_000_000_000);
-    state.hp = normalizeHp(state.hp + healOnBreak, safeMaxHp);
+    const maxPerTide = sanitizeFinite(cm.salvageHullHealMaxPerTide ?? 0, 0, 0, 1_000_000);
+    const usedInTide = sanitizeFinite(cm.salvageHullHealUsedInTide ?? 0, 0, 0, 1_000_000);
+    const allowedHeal =
+      maxPerTide > 0
+        ? Math.min(healOnBreak, Math.max(0, Math.round((maxPerTide - usedInTide) * 100) / 100))
+        : healOnBreak;
+    if (allowedHeal > 0) {
+      const prevHp = state.hp;
+      const nextHp = normalizeHp(prevHp + allowedHeal, safeMaxHp);
+      state.hp = nextHp;
+      if (maxPerTide > 0) {
+        const realizedHeal = Math.max(0, Math.round((nextHp - prevHp) * 100) / 100);
+        if (realizedHeal > 0) {
+          cm.salvageHullHealUsedInTide = Math.round((usedInTide + realizedHeal) * 100) / 100;
+        }
+      }
+    }
   }
   const pulseRadiusRoad = sanitizeFinite(cm.salvagePulseRadius, 0, 0, 10_000);
   const stripRatio = clamp(
