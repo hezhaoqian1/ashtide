@@ -1901,10 +1901,10 @@ export function maybeTriggerTidebringerChargeInterrupt(
         : 0;
   const pushPx = sanitizeFinite(rawPushPx, 0, 0, maxPushPx);
   if (pushPx > 0) {
-    const bossHudBottom = hasTidebringerRuleOverride(asher) ? 130 : 108;
-    const minBossY = Math.max(BOSS_ENGAGE_Y, bossHudBottom + asher.radius);
-    const floorY = Math.min(asher.y, minBossY);
-    asher.y = Math.max(floorY, asher.y - pushPx);
+    const minBossY = getBossEngageY(asher);
+    const safeY = Number.isFinite(asher.y) ? asher.y : minBossY;
+    const floorY = Math.min(safeY, minBossY);
+    asher.y = Math.max(floorY, safeY - pushPx);
     onPushback?.(state, asher);
   }
 
