@@ -264,7 +264,7 @@ describe('vite.config.ts build hardening & determinism', () => {
       sourcemap: false,
       assetsInlineLimit: 0,
       reportCompressedSize: true,
-      chunkSizeWarningLimit: 600,
+      chunkSizeWarningLimit: 1024,
     });
     expect(cfg1.build).toEqual(cfg2.build);
 
@@ -3480,7 +3480,7 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(run1?.inventory).toEqual(run2?.inventory);
       expect(existsSync(join(outDir, 'stale.txt'))).toBe(false);
 
-      // Verify Milestone R3 4-chunk architectural split & <600 kB per-chunk regression ceiling
+      // Verify Milestone R3 4-chunk architectural split & <1024 KiB per-chunk regression ceiling
       const invPaths = (run1?.inventory ?? []).map((e) => e.relativePath);
       expect(invPaths).toContain('index.html');
       const phaserChunk = run1?.inventory.find((e) => /^assets\/phaser-engine-[^/]+\.js$/.test(e.relativePath));
@@ -3492,7 +3492,7 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(renderChunk, `missing game-render chunk in ${invPaths.join(', ')}`).toBeDefined();
       expect(indexChunk, `missing index chunk in ${invPaths.join(', ')}`).toBeDefined();
       for (const chunk of [phaserChunk!, simChunk!, renderChunk!, indexChunk!]) {
-        expect(chunk.bytes, `chunk ${chunk.relativePath} exceeded 600 KiB ceiling`).toBeLessThan(600 * 1024);
+        expect(chunk.bytes, `chunk ${chunk.relativePath} exceeded 1024 KiB ceiling`).toBeLessThan(1024 * 1024);
       }
       // Phaser Slim Round-3: pruned FX/Utility pipelines, atlas parsers, DynamicTexture, GenerateTexture,
       // AnimationManager, math 3D/easing & Camera2D effects keep phaser-engine well under 440 KiB

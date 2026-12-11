@@ -125,13 +125,13 @@
 --dir=<path>               待校验的 dist/ 目录（默认：dist，相对于当前工作目录）
 --zip=<path>               可选：同时校验指定 .zip 试玩包体积上限
 --baseline=<path>          可选：传入历史 build-info.json 输出逐块与总量字节差分
---max-raw=<bytes>          覆盖 dist/ 总原始字节上限（默认：2200000）
---max-gzip=<bytes>         覆盖 dist/ 总 Gzip(L9) 上限（默认：620000）
---max-chunk=<bytes>        覆盖单 JS 分块上限（默认：614400 / 600 KiB）
---max-phaser=<bytes>       覆盖 phaser-engine 引擎块总计上限（默认：512000 / 500 KiB）
+--max-raw=<bytes>          覆盖 dist/ 总原始字节上限（默认：3100000）
+--max-gzip=<bytes>         覆盖 dist/ 总 Gzip(L9) 上限（默认：860000）
+--max-chunk=<bytes>        覆盖单 JS 分块上限（默认：1048576 / 1024 KiB）
+--max-phaser=<bytes>       覆盖 phaser-engine 引擎块总计上限（默认：450560 / 440 KiB）
 --max-html=<bytes>         覆盖 index.html 上限（默认：24576 / 24 KiB）
---max-zip=<bytes>          覆盖 .zip 归档上限（默认：655360 / 640 KiB）
---precompress              校验含 --precompress 侧车的 .zip 归档（默认上限切换为 1689600 / 1650 KiB）
+--max-zip=<bytes>          覆盖 .zip 归档上限（默认：901120 / 880 KiB）
+--precompress              校验含 --precompress 侧车的 .zip 归档（默认上限切换为 2457600 / 2400 KiB）
 --json                     向 stdout 输出完整结构化 JSON 报告
 --help, -h                 打印帮助信息
 ```
@@ -191,10 +191,10 @@ release/
 ├── <slug>/                        # 解压即玩目录（含全部 10 项交付文件）
 │   ├── index.html                 # 含零白屏内联 #boot-loader 首屏壳与 file:// 提示
 │   ├── assets/
-│   │   ├── index-<hash>.js        # 入口与场景编排块（~539 kB / gzip ~144 kB）
-│   │   ├── phaser-engine-<hash>.js# 裁剪版 Phaser 3.90 长效缓存引擎块（~528 kB / gzip ~140 kB）
-│   │   ├── game-sim-<hash>.js     # 确定性模拟/卡牌数据/音频/元进度块（~498 kB / gzip ~148 kB）
-│   │   └── game-render-<hash>.js  # 程序化视觉/飘字/首领表现块（~338 kB / gzip ~101 kB）
+│   │   ├── index-<hash>.js        # 入口与场景编排块（~846 kB / gzip ~224 kB）
+│   │   ├── phaser-engine-<hash>.js# 裁剪版 Phaser 3.90 长效缓存引擎块（~394 kB / gzip ~107 kB）
+│   │   ├── game-sim-<hash>.js     # 确定性模拟/卡牌数据/音频/元进度块（~781 kB / gzip ~226 kB）
+│   │   └── game-render-<hash>.js  # 程序化视觉/飘字/首领表现块（~537 kB / gzip ~158 kB）
 │   ├── build-info.json
 │   ├── CHECKSUMS.sha256
 │   ├── RELEASE_NOTES.md
@@ -211,7 +211,7 @@ release/
 | 序号 | 包内路径 | 角色与内容说明 |
 | --- | --- | --- |
 | 1 | `index.html` | 游戏 HTML5 入口；全部静态资源采用相对路径 `./assets/...` + `modulepreload`；内置零外部请求的暗灰/熔金 `#boot-loader` 即刻首屏壳（支持 `prefers-reduced-motion`、异常/15s 超时重试与 `file://` 本地打开提示）；`<head>` 注入 3 项 `<meta name="ashtide-*">` 与只读冻结的 `window.__ASHTIDE_BUILD__` |
-| 2 | `assets/`（4 个带内容哈希的 JS 分块） | Vite 8 Rolldown 四分块产出：`phaser-engine-*.js`、`game-sim-*.js`、`game-render-*.js`、`index-*.js`（全块 `< 600 kB` 零告警，引擎块长效缓存解耦） |
+| 2 | `assets/`（4 个带内容哈希的 JS 分块） | Vite 8 Rolldown 四分块产出：`phaser-engine-*.js`、`game-sim-*.js`、`game-render-*.js`、`index-*.js`（全块 `< 1024 kB` 零告警，引擎块 `< 440 KiB` 长效缓存解耦） |
 | 3 | `build-info.json` | `schemaVersion: 1` 的机器可读构建元数据清单，记录版本标签、`git` 完整指纹、`toolchain`（Node/Vite 版本）、`distManifestSha256`、`distTotalBytes`、`distTotalGzipBytes` 以及按码点排序的 `files[]` 逐文件字节与 SHA-256 |
 | 4 | `CHECKSUMS.sha256` | 全包完整性校验清单（标准双空格格式 `<64位小写SHA-256>  <相对路径>`），覆盖包内除自身外的全部文件 |
 | 5 | `RELEASE_NOTES.md` | 本次交付版本的中文分类变更说明、版本指纹、前端产物体积、构建清单哈希及快速试玩指引 |
@@ -330,7 +330,7 @@ npm run release:verify -- --subpath=/ashtide-playtest/
 
 ### 4.5 自建静态站 / CDN 零 CPU 预压缩托管（`--precompress`：Brotli `.br` + Gzip `.gz`）
 
-默认 `npm run release` 保持精简 itch.io 归档（`~535 KiB`，不含预压缩侧车）；面向自建 Nginx / Caddy / 对象存储 + CDN 托管时，可加 `--precompress` 一键产出跨平台字节确定性的 `.gz`（Level 9，归零 RFC 1952 `mtime`/`OS` 头）与 `.br`（Brotli Quality 11）侧车并同步写入 `build-info.json`（`precompressed[]`）与 `CHECKSUMS.sha256`：
+默认 `npm run release` 保持精简 itch.io 归档（`~710 KiB`，不含预压缩侧车）；面向自建 Nginx / Caddy / 对象存储 + CDN 托管时，可加 `--precompress` 一键产出跨平台字节确定性的 `.gz`（Level 9，归零 RFC 1952 `mtime`/`OS` 头）与 `.br`（Brotli Quality 11）侧车并同步写入 `build-info.json`（`precompressed[]`）与 `CHECKSUMS.sha256`：
 
 ```bash
 npm run release -- --precompress --smoke

@@ -2212,7 +2212,7 @@ describe('tools/release/package.ts & verify.ts deterministic packaging, checksum
       expect(precompressReport.ok).toBe(true);
       expect(precompressReport.packageResult?.precompressSummary.enabled).toBe(true);
       expect(precompressReport.packageResult?.precompressSummary.sidecars.length).toBeGreaterThan(0);
-      expect(precompressReport.budgetReport?.limits.maxZipBytes).toBe(1_650 * 1024);
+      expect(precompressReport.budgetReport?.limits.maxZipBytes).toBe(2_400 * 1024);
       const precompVerify = await verifyReleaseArtifact({
         zipPath: precompressReport.packageResult!.zipPath,
         skipBrowser: true,

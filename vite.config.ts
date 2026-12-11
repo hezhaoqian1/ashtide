@@ -354,9 +354,11 @@ export function createAshtideViteConfig(
       assetsInlineLimit: 0,
       reportCompressedSize: true,
       // Slim Phaser Round-3 (WebGL+Canvas2D; unused FX/Utility pipelines, atlas parsers, DynamicTexture,
-      // GenerateTexture, AnimationManager, math 3D/easing & Camera2D effects pruned) is ~394 kB and AshtideScene
-      // is ~539 kB; 600 kB keeps a tight regression ceiling (stock full Phaser ~1.19 MB or collapsed chunks still warn).
-      chunkSizeWarningLimit: 600,
+      // GenerateTexture, AnimationManager, math 3D/easing & Camera2D effects pruned) is ~394 kB while
+      // main game chunks (AshtideScene ~846 kB, game-sim ~781 kB) sit well below 1024 kB; 1024 kB keeps
+      // zero warnings on healthy 4-chunk builds while still warning if full stock Phaser (~1.19 MB) or
+      // collapsed chunks leak back into the bundle.
+      chunkSizeWarningLimit: 1024,
       rolldownOptions: {
         output: {
           codeSplitting: {

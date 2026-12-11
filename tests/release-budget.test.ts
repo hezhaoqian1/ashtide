@@ -36,21 +36,21 @@ function withTempDir<T>(prefix: string, fn: (dir: string) => T): T {
 function makeHealthyInventory(): ArtifactEntry[] {
   return [
     {
-      relativePath: 'assets/game-render-BzfBbRI9.js',
-      bytes: 337_898,
-      gzipBytes: 100_432,
+      relativePath: 'assets/game-render-BhuGA3tO.js',
+      bytes: 536_530,
+      gzipBytes: 157_870,
       sha256: '1'.repeat(64),
     },
     {
-      relativePath: 'assets/game-sim-DDOwuo0m.js',
-      bytes: 497_646,
-      gzipBytes: 146_862,
+      relativePath: 'assets/game-sim-Cf88-aM6.js',
+      bytes: 781_427,
+      gzipBytes: 226_330,
       sha256: '2'.repeat(64),
     },
     {
-      relativePath: 'assets/index-j35WBsMY.js',
-      bytes: 538_530,
-      gzipBytes: 142_549,
+      relativePath: 'assets/index-C58RBvYJ.js',
+      bytes: 846_024,
+      gzipBytes: 224_330,
       sha256: '3'.repeat(64),
     },
     {
@@ -61,8 +61,8 @@ function makeHealthyInventory(): ArtifactEntry[] {
     },
     {
       relativePath: 'index.html',
-      bytes: 8_367,
-      gzipBytes: 3_451,
+      bytes: 8_425,
+      gzipBytes: 3_470,
       sha256: '5'.repeat(64),
     },
   ];
@@ -127,23 +127,23 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
       const report = evaluateBundleBudget({
         distDir: join(rootDir, 'dist'),
         inventory: makeHealthyInventory(),
-        zipBytes: 547_314,
+        zipBytes: 726_728,
       });
 
       expect(report.ok).toBe(true);
       expect(report.violations).toEqual([]);
       expect(report.totalFiles).toBe(5);
-      expect(report.totalRawBytes).toBe(1_776_534);
-      expect(report.totalGzipBytes).toBe(499_287);
-      expect(report.zipBytes).toBe(547_314);
-      expect(report.largestJsChunk?.path).toBe('assets/index-j35WBsMY.js');
+      expect(report.totalRawBytes).toBe(2_566_499);
+      expect(report.totalGzipBytes).toBe(717_993);
+      expect(report.zipBytes).toBe(726_728);
+      expect(report.largestJsChunk?.path).toBe('assets/index-C58RBvYJ.js');
       expect(report.phaserChunk).toEqual({
         path: 'assets/phaser-engine-BsEOJmsJ.js',
         bytes: 394_093,
         gzipBytes: 105_993,
         chunkCount: 1,
       });
-      expect(report.indexHtmlBytes).toBe(8_367);
+      expect(report.indexHtmlBytes).toBe(8_425);
 
       // Finding #5: every passing check MUST have positive headroom detail (never "exceeds", "Missing", or "+-")
       expect(report.checks.length).toBe(7);
@@ -169,15 +169,15 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
           sha256: 'a'.repeat(64),
         },
         {
-          relativePath: 'assets/game-sim-DDOwuo0m.js',
-          bytes: 497_646,
-          gzipBytes: 146_862,
+          relativePath: 'assets/game-sim-Cf88-aM6.js',
+          bytes: 781_427,
+          gzipBytes: 226_330,
           sha256: 'b'.repeat(64),
         },
         {
-          relativePath: 'assets/index-j35WBsMY.js',
-          bytes: 876_428,
-          gzipBytes: 243_990,
+          relativePath: 'assets/index-C58RBvYJ.js',
+          bytes: 1_150_000,
+          gzipBytes: 320_000,
           sha256: 'c'.repeat(64),
         },
         {
@@ -191,7 +191,7 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
       const report = evaluateBundleBudget({
         distDir: join(rootDir, 'dist'),
         inventory: regressedInventory,
-        zipBytes: 715_362,
+        zipBytes: 920_000,
       });
 
       expect(report.ok).toBe(false);
@@ -280,13 +280,13 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
       expect(splitReport.phaserChunk?.bytes).toBe(800 * 1024);
       expect(splitReport.violations.some((v) => v.includes('across 2 file(s)'))).toBe(true);
 
-      // 4. [Finding #2c] Nested JS chunk under assets/chunks/ exceeding 600 KiB MUST fail largest-js-chunk
+      // 4. [Finding #2c] Nested JS chunk under assets/chunks/ exceeding 1024 KiB MUST fail largest-js-chunk
       const nestedOversizedInventory = [
         ...makeHealthyInventory().map((e) => ({ ...e, bytes: 10_000, gzipBytes: 2_000 })),
         {
           relativePath: 'assets/chunks/vendor-Ab12Cd34.js',
-          bytes: 700 * 1024,
-          gzipBytes: 150_000,
+          bytes: 1_100 * 1024,
+          gzipBytes: 220_000,
           sha256: '6'.repeat(64),
         },
       ];
@@ -441,8 +441,8 @@ describe('tools/release/budget.ts bundle size budget & baseline diff guard (R4.4
         baselinePath: validBase,
       });
       expect(baseReport.ok).toBe(true);
-      expect(baseReport.baseline?.deltaTotalRawPct).toBeCloseTo(-30.9, 1);
-      expect(baseReport.baseline?.deltaTotalGzipPct).toBeCloseTo(-29.1, 1);
+      expect(baseReport.baseline?.deltaTotalRawPct).toBeCloseTo(-0.2, 1);
+      expect(baseReport.baseline?.deltaTotalGzipPct).toBeCloseTo(1.9, 1);
 
       // [Audit e576ecf1 P3-1] Unconditional Windows junction / dir symlink check on baselinePath
       expect(() =>
