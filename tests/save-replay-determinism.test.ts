@@ -15,6 +15,7 @@ import {
 import {
   ALL_CARD_BY_ID,
   ALL_IMPLEMENTED_UPGRADE_CARDS,
+  ALL_UPGRADE_CARDS,
   DEFAULT_TURRET_SPEC,
   EXPANSION_IMPLEMENTED_CARDS,
   EXPANSION_UPGRADE_CARDS,
@@ -47,6 +48,7 @@ import {
   stepSim,
   turretDefToCreateSimOptions,
   turretDefToSimSpec,
+  type Asher,
   type CreateSimOptions,
   type SimInput,
   type SimState,
@@ -4753,5 +4755,536 @@ describe('End-to-End Save -> Boot -> Replay Determinism Suite (R4.1/R4.2)', () =
     expect(nameReads).toBe(1);
     expect(singleReadSim.turret.spec.id).toBe('single-read-turret');
     expect(singleReadSim.turret.spec.name).toBe('单次读取炮');
+  });
+
+  it('Wave-19 P1-1: getEffectiveTurretBlastRadius and computeSplitProjectileMods scan custom pools at most once, preserve canonical/override parity, and clean scratch across nested TOCTOU throws', () => {
+    const SEED = 20261119;
+    const mortarSpec: TurretSpec = {
+      ...DEFAULT_TURRET_SPEC,
+      id: 'mortar-wave19-p1-1',
+      name: '迫炮热路径测试',
+      delivery: 'delayed_mortar',
+      fireRate: 1,
+      damage: 40,
+      knockback: 20,
+      blastRadius: 100,
+      fuseSec: 0.5,
+      critChance: 0,
+    };
+
+    const customSplitCard: UpgradeCardDef = {
+      ...UPGRADE_CARDS[0]!,
+      id: 'custom-split-wave19-p1-1',
+      ruleHook: {
+        ...UPGRADE_CARDS[0]!.ruleHook,
+        effects: [
+          {
+            kind: 'split_projectile',
+            countMultiplier: 2,
+            spreadAddDeg: 10,
+            damageMultiplier: 0.65,
+            pierceDelta: 0,
+            blastRadiusMultiplier: 0.72,
+          },
+        ],
+      },
+      draftPolicy: { minTide: 1, maxStacks: 3, powerBudget: 5 },
+    };
+
+    // (a) T20 full loadout (19 appliedUpgrades: 16 field tunings + 2 non-split rule cards + 1 custom split card)
+    //     on a 29-card custom cardPoolOverride with element-read counters on every slot.
+    const rawPoolCards: readonly AnyUpgradeCardDef[] = [
+      ...ALL_UPGRADE_CARDS.slice(0, 28),
+      customSplitCard,
+    ];
+    let poolElementReads = 0;
+    const trackedPool: AnyUpgradeCardDef[] = [];
+    for (let idx = 0; idx < rawPoolCards.length; idx += 1) {
+      const card = rawPoolCards[idx]!;
+      Object.defineProperty(trackedPool, idx, {
+        enumerable: true,
+        configurable: true,
+        get() {
+          poolElementReads += 1;
+          return card;
+        },
+      });
+    }
+
+    const makeT20AppliedUpgrades = (splitIds: readonly string[]): string[] => {
+      const ids: string[] = [];
+      for (let i = 0; i < 16; i += 1) {
+        ids.push(FIELD_TUNINGS[i % FIELD_TUNINGS.length]!.id);
+      }
+      ids.push('chassis-kill-vent', 'survival-reactive-counterbarrage', ...splitIds);
+      return ids;
+    };
+
+    const previewSim = createSimState(SEED, { turretSpec: mortarSpec });
+    previewSim.appliedUpgrades.push(...makeT20AppliedUpgrades([customSplitCard.id]));
+    expect(previewSim.appliedUpgrades.length).toBe(19);
+
+    poolElementReads = 0;
+    const previewRadius = getEffectiveTurretBlastRadius(previewSim, trackedPool);
+    expect(previewRadius).toBeCloseTo(72, 6);
+    expect(poolElementReads).toBeGreaterThan(0);
+    expect(poolElementReads).toBeLessThanOrEqual(trackedPool.length);
+
+    const fireSim = createSimState(SEED + 1, { turretSpec: mortarSpec });
+    fireSim.appliedUpgrades.push(...makeT20AppliedUpgrades([customSplitCard.id]));
+    poolElementReads = 0;
+    stepSim(
+      fireSim,
+      { aimX: 270, aimY: 400, holdFire: true, throttleTier: 1 },
+      undefined,
+      trackedPool,
+    );
+    expect(fireSim.turret.shotsFired).toBe(1);
+    expect(fireSim.projectiles.length).toBeGreaterThan(0);
+    expect(fireSim.projectiles[0]!.blastRadius).toBeCloseTo(72, 6);
+    expect(fireSim.projectiles[0]!.knockback).toBeCloseTo(20 * 0.65, 6);
+    expect(poolElementReads).toBeGreaterThan(0);
+    expect(poolElementReads).toBeLessThanOrEqual(trackedPool.length);
+
+    // (b) Canonical pools (UPGRADE_CARDS, registered ALL_UPGRADE_CARDS, reconstructed clone)
+    //     match non-canonical shallow copies bit-identically, and custom override of
+    //     'ballistics-trifurcate-prism' does NOT fall back to UPGRADE_CARDS when split_projectile is removed.
+    const defaultSim = createSimState(SEED + 2, { turretSpec: mortarSpec });
+    defaultSim.appliedUpgrades.push(...makeT20AppliedUpgrades(['ballistics-trifurcate-prism']));
+    const defaultCopySim = structuredClone(defaultSim);
+    const nonCanonicalBaseCopy: readonly AnyUpgradeCardDef[] = [...UPGRADE_CARDS];
+
+    expect(getEffectiveTurretBlastRadius(defaultSim)).toBeCloseTo(
+      getEffectiveTurretBlastRadius(defaultCopySim, nonCanonicalBaseCopy),
+      10,
+    );
+    stepSim(defaultSim, { aimX: 270, aimY: 400, holdFire: true, throttleTier: 1 });
+    stepSim(
+      defaultCopySim,
+      { aimX: 270, aimY: 400, holdFire: true, throttleTier: 1 },
+      undefined,
+      nonCanonicalBaseCopy,
+    );
+    expect(defaultSim.projectiles[0]!.knockback).toBeCloseTo(20 * 0.42, 6);
+    expect(hashSimState(defaultSim)).toBe(hashSimState(defaultCopySim));
+
+    const regAllSim = createSimState(SEED + 3, { turretSpec: mortarSpec });
+    registerUpgradeCards(regAllSim, ALL_UPGRADE_CARDS);
+    regAllSim.appliedUpgrades.push(...makeT20AppliedUpgrades(['ballistics-trifurcate-prism']));
+    const reconstructedAllSim = structuredClone(regAllSim);
+    const nonCanonicalAllCopy: readonly AnyUpgradeCardDef[] = [...ALL_UPGRADE_CARDS];
+    const regAllCopySim = structuredClone(regAllSim);
+
+    expect(getEffectiveTurretBlastRadius(regAllSim)).toBeCloseTo(100, 10);
+    expect(getEffectiveTurretBlastRadius(reconstructedAllSim)).toBeCloseTo(100, 10);
+    stepSim(regAllSim, { aimX: 270, aimY: 400, holdFire: true, throttleTier: 1 });
+    stepSim(reconstructedAllSim, { aimX: 270, aimY: 400, holdFire: true, throttleTier: 1 });
+    stepSim(
+      regAllCopySim,
+      { aimX: 270, aimY: 400, holdFire: true, throttleTier: 1 },
+      undefined,
+      nonCanonicalAllCopy,
+    );
+    expect(hashSimState(regAllSim)).toBe(hashSimState(reconstructedAllSim));
+    expect(hashSimState(regAllSim)).toBe(hashSimState(regAllCopySim));
+
+    // Custom card overriding 'ballistics-trifurcate-prism' and removing split_projectile
+    const overrideNoSplit: UpgradeCardDef = {
+      ...UPGRADE_CARDS[0]!,
+      id: 'ballistics-trifurcate-prism',
+      ruleHook: {
+        ...UPGRADE_CARDS[1]!.ruleHook,
+      },
+    };
+    const overrideNoSplitPool: readonly AnyUpgradeCardDef[] = [overrideNoSplit];
+
+    const overrideViaArgSim = createSimState(SEED + 4, { turretSpec: mortarSpec });
+    overrideViaArgSim.appliedUpgrades.push('ballistics-trifurcate-prism');
+    expect(getEffectiveTurretBlastRadius(overrideViaArgSim, overrideNoSplitPool)).toBeCloseTo(
+      100,
+      10,
+    );
+    stepSim(
+      overrideViaArgSim,
+      { aimX: 270, aimY: 400, holdFire: true, throttleTier: 1 },
+      undefined,
+      overrideNoSplitPool,
+    );
+    expect(overrideViaArgSim.projectiles[0]!.knockback).toBeCloseTo(20, 6);
+
+    const overrideViaRegSim = createSimState(SEED + 4, { turretSpec: mortarSpec });
+    registerUpgradeCards(overrideViaRegSim, overrideNoSplitPool);
+    overrideViaRegSim.appliedUpgrades.push('ballistics-trifurcate-prism');
+    expect(getEffectiveTurretBlastRadius(overrideViaRegSim)).toBeCloseTo(100, 10);
+    stepSim(overrideViaRegSim, { aimX: 270, aimY: 400, holdFire: true, throttleTier: 1 });
+    expect(overrideViaRegSim.projectiles[0]!.knockback).toBeCloseTo(20, 6);
+
+    // Multiple stacked custom split cards preserve exact IEEE-754 multiplication order and twin-run hash
+    const customSplitCardB: UpgradeCardDef = {
+      ...customSplitCard,
+      id: 'custom-split-wave19-p1-1-b',
+      ruleHook: {
+        ...customSplitCard.ruleHook,
+        effects: [
+          {
+            kind: 'split_projectile',
+            countMultiplier: 2,
+            spreadAddDeg: 6,
+            damageMultiplier: 0.85,
+            pierceDelta: 0,
+            blastRadiusMultiplier: 0.8,
+          },
+        ],
+      },
+    };
+    const multiSplitPool: readonly AnyUpgradeCardDef[] = [customSplitCard, customSplitCardB];
+    const multiSimA = createSimState(SEED + 5, { turretSpec: mortarSpec });
+    multiSimA.appliedUpgrades.push(
+      customSplitCard.id,
+      customSplitCardB.id,
+      customSplitCard.id,
+    );
+    const multiSimB = structuredClone(multiSimA);
+    const expectedBlastMult = ((1 * 0.72) * 0.8) * 0.72;
+    const expectedDmgMult = ((1 * 0.65) * 0.85) * 0.65;
+    expect(getEffectiveTurretBlastRadius(multiSimA, multiSplitPool)).toBe(
+      100 * expectedBlastMult,
+    );
+    stepSim(
+      multiSimA,
+      { aimX: 270, aimY: 400, holdFire: true, throttleTier: 1 },
+      undefined,
+      multiSplitPool,
+    );
+    stepSim(
+      multiSimB,
+      { aimX: 270, aimY: 400, holdFire: true, throttleTier: 1 },
+      undefined,
+      multiSplitPool,
+    );
+    expect(multiSimA.projectiles[0]!.blastRadius).toBe(100 * expectedBlastMult);
+    expect(multiSimA.projectiles[0]!.knockback).toBe(20 * expectedDmgMult);
+    expect(hashSimState(multiSimA)).toBe(hashSimState(multiSimB));
+
+    // (c) Re-entrant nested TOCTOU exception cleans scratch collections with zero cross-call pollution
+    const innerSplitCard: UpgradeCardDef = {
+      ...customSplitCard,
+      id: 'custom-split-wave19-inner',
+      ruleHook: {
+        ...customSplitCard.ruleHook,
+        effects: [
+          {
+            kind: 'split_projectile',
+            countMultiplier: 2,
+            spreadAddDeg: 8,
+            damageMultiplier: 0.5,
+            pierceDelta: 0,
+            blastRadiusMultiplier: 0.5,
+          },
+        ],
+      },
+    };
+    const innerSim = createSimState(SEED + 6, { turretSpec: mortarSpec });
+    innerSim.appliedUpgrades.push(innerSplitCard.id);
+
+    let nestedRadiusObserved = -1;
+    let outerRuleHookReads = 0;
+    const reentrantThrowingCard: AnyUpgradeCardDef = {
+      ...customSplitCard,
+      id: 'custom-split-wave19-reentrant-throw',
+    };
+    Object.defineProperty(reentrantThrowingCard, 'ruleHook', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        outerRuleHookReads += 1;
+        if (outerRuleHookReads === 1) {
+          return customSplitCard.ruleHook;
+        }
+        nestedRadiusObserved = getEffectiveTurretBlastRadius(innerSim, [innerSplitCard]);
+        throw new Error('boom:wave19-reentrant-ruleHook');
+      },
+    });
+
+    const outerSim = createSimState(SEED + 7, { turretSpec: mortarSpec });
+    outerSim.appliedUpgrades.push(reentrantThrowingCard.id, customSplitCardB.id);
+    const outerRadius = getEffectiveTurretBlastRadius(outerSim, [
+      reentrantThrowingCard,
+      customSplitCardB,
+    ]);
+    expect(nestedRadiusObserved).toBeCloseTo(50, 6);
+    expect(outerRadius).toBeCloseTo(80, 6);
+
+    // Follow-up calls after throwing/re-entrant call must observe zero leaked scratch entries
+    const cleanAfterSim = createSimState(SEED + 8, { turretSpec: mortarSpec });
+    cleanAfterSim.appliedUpgrades.push(customSplitCardB.id);
+    expect(getEffectiveTurretBlastRadius(cleanAfterSim, [])).toBeCloseTo(100, 6);
+    expect(getEffectiveTurretBlastRadius(cleanAfterSim, [customSplitCardB])).toBeCloseTo(80, 6);
+
+    // (e) Wave-19 R1 P1: every canonical card pool (static, empty, registered, reconstructed) MUST be Object.isFrozen
+    // so external mutation cannot poison canonicalSplitModsCache or crash getCanonicalSplitModsMap()
+    const emptyArrSim = createSimState(SEED + 9, { upgradeCards: [], turretSpec: mortarSpec });
+    const emptyNullSim = createSimState(SEED + 10, {
+      upgradeCards: null as unknown as AnyUpgradeCardDef[],
+      turretSpec: mortarSpec,
+    });
+    const emptyClonedSim = structuredClone(emptyArrSim);
+    const registeredAllSim = createSimState(SEED + 11, {
+      upgradeCards: ALL_UPGRADE_CARDS,
+      turretSpec: mortarSpec,
+    });
+    const frozenReconstructedSim = structuredClone(registeredAllSim);
+
+    const emptyPoolA = resolveRegisteredCardPool(emptyArrSim);
+    const emptyPoolB = resolveRegisteredCardPool(emptyNullSim);
+    const emptyPoolC = resolveRegisteredCardPool(emptyClonedSim);
+    const registeredPool = resolveRegisteredCardPool(registeredAllSim);
+    const reconstructedPool = resolveRegisteredCardPool(frozenReconstructedSim);
+
+    expect(emptyPoolA).toBe(emptyPoolB);
+    expect(emptyPoolA).toBe(emptyPoolC);
+    for (const pool of [
+      UPGRADE_CARDS,
+      ALL_UPGRADE_CARDS,
+      IMPLEMENTED_UPGRADE_CARDS,
+      ALL_IMPLEMENTED_UPGRADE_CARDS,
+      emptyPoolA,
+      registeredPool,
+      reconstructedPool,
+    ]) {
+      expect(Object.isFrozen(pool)).toBe(true);
+      expect(() => {
+        (pool as AnyUpgradeCardDef[]).push(customSplitCard);
+      }).toThrow(TypeError);
+    }
+
+    // (f) Wave-19 R1 P2: isolated damageMultiplier / blastRadiusMultiplier TOCTOU throws keep preview & fired mortar blastRadius 100% aligned
+    const makeIsolatedSplitCard = (
+      id: string,
+      throwField: 'damageMultiplier' | 'blastRadiusMultiplier',
+    ): AnyUpgradeCardDef => {
+      const splitEff: Record<string, unknown> = {
+        kind: 'split_projectile',
+        countMultiplier: 2,
+        spreadAddDeg: 10,
+        pierceDelta: 0,
+      };
+      if (throwField === 'damageMultiplier') {
+        Object.defineProperty(splitEff, 'damageMultiplier', {
+          enumerable: true,
+          configurable: true,
+          get() {
+            throw new Error('boom:damageMultiplier');
+          },
+        });
+        splitEff.blastRadiusMultiplier = 0.5;
+      } else {
+        splitEff.damageMultiplier = 0.5;
+        Object.defineProperty(splitEff, 'blastRadiusMultiplier', {
+          enumerable: true,
+          configurable: true,
+          get() {
+            throw new Error('boom:blastRadiusMultiplier');
+          },
+        });
+      }
+      return {
+        ...customSplitCard,
+        id,
+        ruleHook: {
+          ...customSplitCard.ruleHook,
+          effects: [splitEff as unknown as UpgradeCardDef['ruleHook']['effects'][number]],
+        },
+      };
+    };
+
+    const isoMortarSpec: TurretSpec = {
+      ...mortarSpec,
+      knockback: 40,
+    };
+    const throwDmgCard = makeIsolatedSplitCard('custom-split-throw-dmg', 'damageMultiplier');
+    const previewVsFireSim = createSimState(SEED + 12, { turretSpec: isoMortarSpec });
+    previewVsFireSim.appliedUpgrades.push(throwDmgCard.id);
+    const throwDmgPreviewRadius = getEffectiveTurretBlastRadius(previewVsFireSim, [throwDmgCard]);
+    expect(throwDmgPreviewRadius).toBeCloseTo(50, 6);
+    stepSim(
+      previewVsFireSim,
+      { aimX: 270, aimY: 400, holdFire: true, throttleTier: 1 },
+      undefined,
+      [throwDmgCard],
+    );
+    expect(previewVsFireSim.projectiles.length).toBeGreaterThan(0);
+    expect(previewVsFireSim.projectiles[0]!.blastRadius).toBeCloseTo(throwDmgPreviewRadius, 6);
+    expect(previewVsFireSim.projectiles[0]!.knockback).toBeCloseTo(40, 4);
+
+    const throwBlastCard = makeIsolatedSplitCard('custom-split-throw-blast', 'blastRadiusMultiplier');
+    const throwBlastSim = createSimState(SEED + 13, { turretSpec: isoMortarSpec });
+    throwBlastSim.appliedUpgrades.push(throwBlastCard.id);
+    expect(getEffectiveTurretBlastRadius(throwBlastSim, [throwBlastCard])).toBeCloseTo(100, 6);
+    stepSim(
+      throwBlastSim,
+      { aimX: 270, aimY: 400, holdFire: true, throttleTier: 1 },
+      undefined,
+      [throwBlastCard],
+    );
+    expect(throwBlastSim.projectiles.length).toBeGreaterThan(0);
+    expect(throwBlastSim.projectiles[0]!.blastRadius).toBeCloseTo(100, 6);
+    expect(throwBlastSim.projectiles[0]!.knockback).toBeCloseTo(20, 4);
+  });
+
+  it('Wave-19 P2-1: applyRangedBarrageDamage forwards cardPoolOverride so Boss ranged_barrage hit_triggered_counter_salvo applies custom split_projectile multipliers', () => {
+    const SEED = 20261120;
+    const turretSpec: TurretSpec = {
+      ...DEFAULT_TURRET_SPEC,
+      id: 'turret-wave19-p2-1',
+      name: '反击齐射透传测试炮',
+      damage: 10,
+      knockback: 40,
+      range: 1000,
+      critChance: 0,
+    };
+
+    const customCounterCard: UpgradeCardDef = {
+      ...UPGRADE_CARDS[0]!,
+      id: 'custom-counter-salvo-wave19-p2-1',
+      ruleHook: {
+        ...UPGRADE_CARDS[0]!.ruleHook,
+        targetRule: 'defense_response',
+        trigger: 'on_player_hit',
+        effects: [
+          {
+            kind: 'hit_triggered_counter_salvo',
+            counterShots: 1,
+            heatRefundOnHit: 0,
+            fireStaggerSec: 0,
+            counterCooldownSec: 0,
+            counterDamageMultiplier: 1,
+          },
+        ],
+      },
+      draftPolicy: { minTide: 1, maxStacks: 1, powerBudget: 5 },
+    };
+
+    const customSplitCard: UpgradeCardDef = {
+      ...UPGRADE_CARDS[0]!,
+      id: 'custom-split-barrage-wave19-p2-1',
+      ruleHook: {
+        ...UPGRADE_CARDS[0]!.ruleHook,
+        effects: [
+          {
+            kind: 'split_projectile',
+            countMultiplier: 2,
+            spreadAddDeg: 10,
+            damageMultiplier: 4,
+            pierceDelta: 0,
+            blastRadiusMultiplier: 1,
+          },
+        ],
+      },
+      draftPolicy: { minTide: 1, maxStacks: 1, powerBudget: 5 },
+    };
+
+    const customPool: readonly AnyUpgradeCardDef[] = [customCounterCard, customSplitCard];
+    const idleInput: SimInput = { aimX: 270, aimY: 200, holdFire: false };
+
+    const makeBarrageScenario = (): { readonly sim: SimState; readonly initialBossY: number } => {
+      const sim = createSimState(SEED, {
+        totalTides: 1,
+        enableUpgrades: false,
+        maxHp: 500,
+        turretSpec,
+        tideProvider: () => ({
+          tide: 1,
+          name: 'wave19-p2-1-barrage',
+          isBossTide: false,
+          intermissionTicks: 0,
+          groups: [],
+        }),
+      });
+      const initialBossY = sim.world.defenseLineY - 260;
+      const boss: Asher = {
+        id: sim.nextEntityId,
+        kind: 'tidebringer-veilcaster',
+        name: '灰幕铸潮者',
+        archetype: 'warden',
+        x: 270,
+        y: initialBossY,
+        vx: 0,
+        vy: 0,
+        radius: 40,
+        hp: 500,
+        maxHp: 950,
+        shield: 0,
+        maxShield: 0,
+        armor: 0,
+        hardness: 0.5,
+        speed: 34,
+        contactDamage: 26,
+        reward: 95,
+        isBoss: true,
+        formIndex: 2,
+        hitFlashMs: 0,
+        entranceComplete: true,
+        tidebringerId: 'tidebringer-veilcaster',
+        stopRange: 380,
+        kbResist: 0.7,
+        telegraphKind: 'ranged_barrage',
+        telegraphTicksLeft: 1,
+        telegraphTotalTicks: 57,
+        summonedInPhaseCount: 99,
+        summonCooldownTicks: 999,
+      };
+      sim.nextEntityId += 1;
+      sim.ashers.push(boss);
+
+      expect(applyUpgradeCard(sim, customCounterCard.id, customPool)).toBe(true);
+      expect(applyUpgradeCard(sim, customSplitCard.id, customPool)).toBe(true);
+      return { sim, initialBossY };
+    };
+
+    // 1. Unregistered sim receiving customPool solely via stepSim(..., cardPoolOverride)
+    const overrideRunA = makeBarrageScenario();
+    const overrideRunB = makeBarrageScenario();
+    const eventsA = stepSim(overrideRunA.sim, idleInput, undefined, customPool);
+    stepSim(overrideRunB.sim, idleInput, undefined, customPool);
+
+    // 2. Registered sim using the exact same customPool via registerUpgradeCards
+    const registeredRun = makeBarrageScenario();
+    registerUpgradeCards(registeredRun.sim, customPool);
+    stepSim(registeredRun.sim, idleInput);
+
+    // 3. Control sim with NO customPool override (falls back to default UPGRADE_CARDS, damageMult = 1)
+    const noOverrideRun = makeBarrageScenario();
+    stepSim(noOverrideRun.sim, idleInput);
+
+    expect(
+      eventsA.some(
+        (ev) =>
+          ev.type === 'boss_ability' &&
+          ev.abilityKind === 'ranged_barrage' &&
+          ev.phase === 'trigger',
+      ),
+    ).toBe(true);
+    expect(overrideRunA.sim.hp).toBeLessThan(500);
+
+    const bossOverride = overrideRunA.sim.ashers[0]!;
+    const bossRegistered = registeredRun.sim.ashers[0]!;
+    const bossNoOverride = noOverrideRun.sim.ashers[0]!;
+
+    expect(bossOverride.hp).toBeLessThan(500);
+
+    const pushOverride = overrideRunA.initialBossY - bossOverride.y;
+    const pushRegistered = registeredRun.initialBossY - bossRegistered.y;
+    const pushNoOverride = noOverrideRun.initialBossY - bossNoOverride.y;
+
+    // Without custom split card: push = 40 * 1 * (1 - 0.7) = 12
+    // With custom split card (damageMultiplier = 4): push = 40 * 4 * (1 - 0.7) = 48
+    expect(pushNoOverride).toBeCloseTo(12, 4);
+    expect(pushRegistered).toBeCloseTo(48, 4);
+    expect(pushOverride).toBeCloseTo(pushRegistered, 6);
+    expect(pushOverride).toBeGreaterThan(pushNoOverride * 3);
+    expect(bossOverride.hp).toBe(bossRegistered.hp);
+    expect(overrideRunA.sim.hp).toBe(registeredRun.sim.hp);
+    expect(hashSimState(overrideRunA.sim)).toBe(hashSimState(overrideRunB.sim));
   });
 });

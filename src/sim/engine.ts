@@ -4,6 +4,7 @@ import type {
   FieldTuningDef,
   RecoilTier,
   TurretDelivery,
+  UpgradeCardDef,
 } from '../data/types.ts';
 import {
   applyExpansionConditionalDamageSoftCap,
@@ -121,6 +122,7 @@ import {
   createDefaultCardModifiers,
   forEachSafeArrayElement,
   forEachValidUpgradeCard,
+  isCanonicalCardPool,
   normalizeHp,
   registerFieldTunings,
   registerUpgradeCards,
@@ -534,6 +536,29 @@ interface MutableKnockbackCandidate {
   push: number;
 }
 const overheatBlastKbPool: MutableKnockbackCandidate[] = [];
+interface SplitCardMult {
+  readonly damageMult: number;
+  readonly blastRadiusMult: number;
+}
+
+const UPGRADE_CARDS_BY_ID: ReadonlyMap<string, UpgradeCardDef> = (() => {
+  const map = new Map<string, UpgradeCardDef>();
+  for (let i = 0; i < UPGRADE_CARDS.length; i += 1) {
+    const card = UPGRADE_CARDS[i]!;
+    if (!map.has(card.id)) {
+      map.set(card.id, card);
+    }
+  }
+  return map;
+})();
+
+const canonicalSplitModsCache = new WeakMap<
+  readonly AnyUpgradeCardDef[],
+  ReadonlyMap<string, SplitCardMult>
+>();
+const splitNeededIdsScratch = new Set<string>();
+const splitMatchedCardsScratch = new Map<string, AnyUpgradeCardDef>();
+let splitLookupScratchInUse = false;
 const splitProjModsScratch = { damageMult: 1, blastRadiusMult: 1 };
 const counterSalvoVisitedScratch: number[] = [];
 const counterSalvoKbScratch: MutableKnockbackCandidate[] = [];
@@ -1303,6 +1328,214 @@ function hasHitId(hitIds: readonly number[], id: number): boolean {
   return false;
 }
 
+function getCanonicalSplitModsMap(
+  primaryPool: readonly AnyUpgradeCardDef[],
+): ReadonlyMap<string, SplitCardMult> {
+  const cached = canonicalSplitModsCache.get(primaryPool);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const map = new Map<string, SplitCardMult>();
+  const seen = new Set<string>();
+  const addCard = (card: AnyUpgradeCardDef): void => {
+    if (seen.has(card.id)) {
+      return;
+    }
+    seen.add(card.id);
+    const effects = card.ruleHook.effects;
+    let damageMult = 1;
+    let blastRadiusMult = 1;
+    let hasSplit = false;
+    for (let j = 0; j < effects.length; j += 1) {
+      const eff = effects[j];
+      if (
+        eff !== null &&
+        eff !== undefined &&
+        typeof eff === 'object' &&
+        eff.kind === 'split_projectile'
+      ) {
+        hasSplit = true;
+        const splitEff = eff as Partial<{
+          readonly damageMultiplier: unknown;
+          readonly blastRadiusMultiplier: unknown;
+        }>;
+        const rawDamageMult = splitEff.damageMultiplier;
+        const rawBlastMult = splitEff.blastRadiusMultiplier;
+        damageMult *= sanitizeFinite(
+          typeof rawDamageMult === 'number' ? rawDamageMult : 1,
+          1,
+          0,
+          100,
+        );
+        blastRadiusMult *= sanitizeFinite(
+          typeof rawBlastMult === 'number' ? rawBlastMult : 1,
+          1,
+          0.05,
+          10,
+        );
+      }
+    }
+    if (hasSplit) {
+      map.set(card.id, { damageMult, blastRadiusMult });
+    }
+  };
+  for (let i = 0; i < primaryPool.length; i += 1) {
+    const card = primaryPool[i];
+    if (card !== undefined) {
+      addCard(card);
+    }
+  }
+  if (primaryPool !== UPGRADE_CARDS) {
+    for (let i = 0; i < UPGRADE_CARDS.length; i += 1) {
+      addCard(UPGRADE_CARDS[i]!);
+    }
+  }
+  canonicalSplitModsCache.set(primaryPool, map);
+  return map;
+}
+
+function accumulateSplitProjectileMods(
+  state: SimState,
+  cardPoolOverride: readonly AnyUpgradeCardDef[] | undefined,
+  includeDamageMult: boolean,
+): number {
+  const appliedUpgrades = state.appliedUpgrades;
+  const primaryPool = resolveRegisteredCardPool(state, cardPoolOverride);
+
+  if (isCanonicalCardPool(primaryPool)) {
+    const splitMap = getCanonicalSplitModsMap(primaryPool);
+    if (splitMap.size === 0) {
+      if (includeDamageMult) {
+        splitProjModsScratch.damageMult = 1;
+        splitProjModsScratch.blastRadiusMult = 1;
+      }
+      return 1;
+    }
+    let damageMult = 1;
+    let blastRadiusMult = 1;
+    for (let i = 0; i < appliedUpgrades.length; i += 1) {
+      const mod = splitMap.get(appliedUpgrades[i]!);
+      if (mod !== undefined) {
+        if (includeDamageMult) {
+          damageMult *= mod.damageMult;
+        }
+        blastRadiusMult *= mod.blastRadiusMult;
+      }
+    }
+    if (includeDamageMult) {
+      splitProjModsScratch.damageMult = damageMult;
+      splitProjModsScratch.blastRadiusMult = blastRadiusMult;
+    }
+    return blastRadiusMult;
+  }
+
+  const useScratch = !splitLookupScratchInUse;
+  const neededIds = useScratch ? splitNeededIdsScratch : new Set<string>();
+  const matchedCards = useScratch
+    ? splitMatchedCardsScratch
+    : new Map<string, AnyUpgradeCardDef>();
+  if (useScratch) {
+    splitLookupScratchInUse = true;
+  }
+  let damageMult = 1;
+  let blastRadiusMult = 1;
+  try {
+    neededIds.clear();
+    matchedCards.clear();
+    for (let i = 0; i < appliedUpgrades.length; i += 1) {
+      const cardId: unknown = appliedUpgrades[i];
+      if (typeof cardId === 'string') {
+        neededIds.add(cardId);
+      }
+    }
+    if (neededIds.size > 0) {
+      forEachValidUpgradeCard(primaryPool, (candidate, id) => {
+        if (neededIds.has(id) && !matchedCards.has(id)) {
+          matchedCards.set(id, candidate);
+          if (matchedCards.size === neededIds.size) {
+            return false;
+          }
+        }
+        return true;
+      });
+    }
+    const fallbackToBase = primaryPool !== UPGRADE_CARDS;
+    for (let i = 0; i < appliedUpgrades.length; i += 1) {
+      const cardId: unknown = appliedUpgrades[i];
+      if (typeof cardId !== 'string') {
+        continue;
+      }
+      const card =
+        matchedCards.get(cardId) ??
+        (fallbackToBase ? UPGRADE_CARDS_BY_ID.get(cardId) : undefined);
+      if (card === undefined) {
+        continue;
+      }
+      try {
+        const ruleHook = card.ruleHook;
+        if (ruleHook === null || ruleHook === undefined || typeof ruleHook !== 'object') {
+          continue;
+        }
+        forEachSafeArrayElement(ruleHook.effects, (eff) => {
+          if (eff === null || eff === undefined || typeof eff !== 'object') {
+            return;
+          }
+          try {
+            const splitEff = eff as Partial<{
+              readonly kind: unknown;
+              readonly damageMultiplier: unknown;
+              readonly blastRadiusMultiplier: unknown;
+            }>;
+            if (splitEff.kind === 'split_projectile') {
+              let rawBlastMult: unknown = 1;
+              try {
+                rawBlastMult = splitEff.blastRadiusMultiplier;
+              } catch {
+                rawBlastMult = 1;
+              }
+              blastRadiusMult *= sanitizeFinite(
+                typeof rawBlastMult === 'number' ? rawBlastMult : 1,
+                1,
+                0.05,
+                10,
+              );
+              if (includeDamageMult) {
+                let rawDamageMult: unknown = 1;
+                try {
+                  rawDamageMult = splitEff.damageMultiplier;
+                } catch {
+                  rawDamageMult = 1;
+                }
+                damageMult *= sanitizeFinite(
+                  typeof rawDamageMult === 'number' ? rawDamageMult : 1,
+                  1,
+                  0,
+                  100,
+                );
+              }
+            }
+          } catch {
+            // Ignore malformed/throwing effect entry on TOCTOU read.
+          }
+        });
+      } catch {
+        // Ignore malformed/throwing ruleHook/effects on TOCTOU read.
+      }
+    }
+  } finally {
+    neededIds.clear();
+    matchedCards.clear();
+    if (useScratch) {
+      splitLookupScratchInUse = false;
+    }
+  }
+  if (includeDamageMult) {
+    splitProjModsScratch.damageMult = damageMult;
+    splitProjModsScratch.blastRadiusMult = blastRadiusMult;
+  }
+  return blastRadiusMult;
+}
+
 function computeSplitProjectileMods(
   state: SimState,
   cardPoolOverride?: readonly AnyUpgradeCardDef[],
@@ -1312,71 +1545,7 @@ function computeSplitProjectileMods(
   if (state.appliedUpgrades.length === 0) {
     return splitProjModsScratch;
   }
-  const primaryPool = resolveRegisteredCardPool(state, cardPoolOverride);
-  let damageMult = 1;
-  let blastRadiusMult = 1;
-  for (let i = 0; i < state.appliedUpgrades.length; i += 1) {
-    const cardId = state.appliedUpgrades[i]!;
-    let card: AnyUpgradeCardDef | undefined;
-    forEachValidUpgradeCard(primaryPool, (candidate, id) => {
-      if (id === cardId) {
-        card = candidate;
-        return false;
-      }
-      return true;
-    });
-    if (card === undefined && primaryPool !== UPGRADE_CARDS) {
-      for (let p = 0; p < UPGRADE_CARDS.length; p += 1) {
-        if (UPGRADE_CARDS[p]!.id === cardId) {
-          card = UPGRADE_CARDS[p]!;
-          break;
-        }
-      }
-    }
-    if (card === undefined) {
-      continue;
-    }
-    try {
-      const ruleHook = card.ruleHook;
-      if (ruleHook === null || ruleHook === undefined || typeof ruleHook !== 'object') {
-        continue;
-      }
-      forEachSafeArrayElement(ruleHook.effects, (eff) => {
-        if (eff === null || eff === undefined || typeof eff !== 'object') {
-          return;
-        }
-        try {
-          const splitEff = eff as Partial<{
-            readonly kind: unknown;
-            readonly damageMultiplier: unknown;
-            readonly blastRadiusMultiplier: unknown;
-          }>;
-          if (splitEff.kind === 'split_projectile') {
-            const rawDamageMult = splitEff.damageMultiplier;
-            const rawBlastMult = splitEff.blastRadiusMultiplier;
-            damageMult *= sanitizeFinite(
-              typeof rawDamageMult === 'number' ? rawDamageMult : 1,
-              1,
-              0,
-              100,
-            );
-            blastRadiusMult *= sanitizeFinite(
-              typeof rawBlastMult === 'number' ? rawBlastMult : 1,
-              1,
-              0.05,
-              10,
-            );
-          }
-        } catch {
-          // Ignore malformed/throwing effect entry on TOCTOU read.
-        }
-      });
-    } catch {
-      // Ignore malformed/throwing ruleHook/effects on TOCTOU read.
-    }
-  }
-  splitProjModsScratch.damageMult = damageMult;
-  splitProjModsScratch.blastRadiusMult = blastRadiusMult;
+  accumulateSplitProjectileMods(state, cardPoolOverride, true);
   return splitProjModsScratch;
 }
 
@@ -1388,60 +1557,7 @@ export function getEffectiveTurretBlastRadius(
   if (baseBlastRadius <= 0 || state.appliedUpgrades.length === 0) {
     return baseBlastRadius;
   }
-  const primaryPool = resolveRegisteredCardPool(state, cardPoolOverride);
-  let blastRadiusMult = 1;
-  for (let i = 0; i < state.appliedUpgrades.length; i += 1) {
-    const cardId = state.appliedUpgrades[i]!;
-    let card: AnyUpgradeCardDef | undefined;
-    forEachValidUpgradeCard(primaryPool, (candidate, id) => {
-      if (id === cardId) {
-        card = candidate;
-        return false;
-      }
-      return true;
-    });
-    if (card === undefined && primaryPool !== UPGRADE_CARDS) {
-      for (let p = 0; p < UPGRADE_CARDS.length; p += 1) {
-        if (UPGRADE_CARDS[p]!.id === cardId) {
-          card = UPGRADE_CARDS[p]!;
-          break;
-        }
-      }
-    }
-    if (card === undefined) {
-      continue;
-    }
-    try {
-      const ruleHook = card.ruleHook;
-      if (ruleHook === null || ruleHook === undefined || typeof ruleHook !== 'object') {
-        continue;
-      }
-      forEachSafeArrayElement(ruleHook.effects, (eff) => {
-        if (eff === null || eff === undefined || typeof eff !== 'object') {
-          return;
-        }
-        try {
-          const splitEff = eff as Partial<{
-            readonly kind: unknown;
-            readonly blastRadiusMultiplier: unknown;
-          }>;
-          if (splitEff.kind === 'split_projectile') {
-            const rawBlastMult = splitEff.blastRadiusMultiplier;
-            blastRadiusMult *= sanitizeFinite(
-              typeof rawBlastMult === 'number' ? rawBlastMult : 1,
-              1,
-              0.05,
-              10,
-            );
-          }
-        } catch {
-          // Ignore malformed/throwing effect entry on TOCTOU read.
-        }
-      });
-    } catch {
-      // Ignore malformed/throwing ruleHook/effects on TOCTOU read.
-    }
-  }
+  let blastRadiusMult = accumulateSplitProjectileMods(state, cardPoolOverride, false);
   const em = state.expansionMods;
   if (
     em !== undefined &&
@@ -13132,6 +13248,7 @@ function applyRangedBarrageDamage(
   rawDamage: number,
   events: SimEvent[],
   projectileCount = 1,
+  cardPoolOverride?: readonly AnyUpgradeCardDef[],
 ): void {
   if (state.hp <= 0 || state.phase === 'defeat') {
     return;
@@ -13162,7 +13279,15 @@ function applyRangedBarrageDamage(
       return;
     }
   }
-  resolveEnemyAttackOnTurret(state, source, damage, false, events, 'barrage');
+  resolveEnemyAttackOnTurret(
+    state,
+    source,
+    damage,
+    false,
+    events,
+    'barrage',
+    cardPoolOverride,
+  );
 }
 
 const TIDEBRINGER_SUMMON_HELPERS: TidebringerSummonHelpers = {
@@ -13749,7 +13874,7 @@ function stepAshersAndBreaches(
   resetCounterSalvoKbScratch();
   removedSummonedEscortsScratch.length = 0;
   try {
-    stepTidebringerAbilities(state, events, TIDEBRINGER_ABILITY_CALLBACKS);
+    stepTidebringerAbilities(state, events, TIDEBRINGER_ABILITY_CALLBACKS, cardPoolOverride);
 
     if (state.phase === 'combat' && state.hp > 0) {
       const breachMult = sanitizeFinite(state.cardMods.breachDamageMultiplier, 1, 0, 100);

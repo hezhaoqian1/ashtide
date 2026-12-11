@@ -1,3 +1,4 @@
+import type { AnyUpgradeCardDef } from '../data/cardsExpansion.ts';
 import { TIDEBRINGER_BY_ID } from '../data/tidebringers.ts';
 import type {
   TidebringerDef,
@@ -62,6 +63,7 @@ export interface TidebringerAbilityCallbacks {
     rawDamage: number,
     events: SimEvent[],
     projectileCount?: number,
+    cardPoolOverride?: readonly AnyUpgradeCardDef[],
   ) => void;
   readonly summonHelpers: TidebringerSummonHelpers;
 }
@@ -902,6 +904,7 @@ export function stepTidebringerAbilities(
   state: SimState,
   events: SimEvent[],
   callbacks: TidebringerAbilityCallbacks,
+  cardPoolOverride?: readonly AnyUpgradeCardDef[],
 ): void {
   if (state.hp <= 0) {
     return;
@@ -1157,6 +1160,7 @@ export function stepTidebringerAbilities(
               pressure.projectileCount * pressure.damagePerHit,
               events,
               pressure.projectileCount,
+              cardPoolOverride,
             );
             if (state.hp <= 0) {
               break;

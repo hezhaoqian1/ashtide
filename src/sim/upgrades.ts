@@ -1,6 +1,7 @@
 import { UPGRADE_CARDS } from '../data/cards.ts';
 import {
   ALL_CARD_BY_ID,
+  ALL_UPGRADE_CARDS,
   EXPANSION_CARD_BY_ID,
   EXPANSION_UPGRADE_CARDS,
   getCardVisualMeta,
@@ -154,6 +155,20 @@ export const ALL_IMPLEMENTED_UPGRADE_CARD_IDS: readonly string[] =
 
 const upgradeCardsRegistry = new WeakMap<SimState, readonly AnyUpgradeCardDef[]>();
 const fieldTuningsRegistry = new WeakMap<SimState, readonly FieldTuningDef[]>();
+const EMPTY_CANONICAL_CARD_POOL: readonly AnyUpgradeCardDef[] = Object.freeze([]);
+const canonicalCardPools = new WeakSet<readonly AnyUpgradeCardDef[]>([
+  EMPTY_CANONICAL_CARD_POOL,
+  Object.freeze(UPGRADE_CARDS),
+  Object.freeze(ALL_UPGRADE_CARDS),
+  Object.freeze(EXPANSION_UPGRADE_CARDS),
+  Object.freeze(IMPLEMENTED_UPGRADE_CARDS),
+  Object.freeze(EXPANSION_IMPLEMENTED_CARDS),
+  Object.freeze(ALL_IMPLEMENTED_UPGRADE_CARDS),
+]);
+
+export function isCanonicalCardPool(pool: readonly AnyUpgradeCardDef[]): boolean {
+  return canonicalCardPools.has(pool);
+}
 
 function clamp(value: number, min: number, max: number): number {
   if (value < min) {
@@ -726,8 +741,7 @@ export function registerUpgradeCards(
   }
 
   if (!isSafeArray(cards)) {
-    const empty: readonly AnyUpgradeCardDef[] = [];
-    upgradeCardsRegistry.set(state, empty);
+    upgradeCardsRegistry.set(state, EMPTY_CANONICAL_CARD_POOL);
     const em = getOrCreateExpansionMods(state);
     em.poolCardIds = [];
     em.emptyCardPool = true;
@@ -736,8 +750,7 @@ export function registerUpgradeCards(
 
   const len = readArrayLengthSafe(cards);
   if (len === null || len === 0) {
-    const empty: readonly AnyUpgradeCardDef[] = [];
-    upgradeCardsRegistry.set(state, empty);
+    upgradeCardsRegistry.set(state, EMPTY_CANONICAL_CARD_POOL);
     const em = getOrCreateExpansionMods(state);
     em.poolCardIds = [];
     em.emptyCardPool = true;
@@ -747,23 +760,34 @@ export function registerUpgradeCards(
   const seen = new Set<string>();
   const uniqueIds: string[] = [];
   const uniqueCards: AnyUpgradeCardDef[] = [];
+  let allCanonical = true;
   forEachValidUpgradeCard(cards, (card, id) => {
     if (!seen.has(id)) {
       seen.add(id);
       uniqueIds.push(id);
       uniqueCards.push(card);
+      if (
+        allCanonical &&
+        (!Object.prototype.hasOwnProperty.call(ALL_CARD_BY_ID, id) ||
+          ALL_CARD_BY_ID[id] !== card)
+      ) {
+        allCanonical = false;
+      }
     }
   });
 
   if (uniqueIds.length === 0) {
-    const empty: readonly AnyUpgradeCardDef[] = [];
-    upgradeCardsRegistry.set(state, empty);
+    upgradeCardsRegistry.set(state, EMPTY_CANONICAL_CARD_POOL);
     const em = getOrCreateExpansionMods(state);
     em.poolCardIds = [];
     em.emptyCardPool = true;
     return;
   }
 
+  if (allCanonical) {
+    Object.freeze(uniqueCards);
+    canonicalCardPools.add(uniqueCards);
+  }
   upgradeCardsRegistry.set(state, uniqueCards);
   if (isDefaultBaseCardIds(uniqueIds)) {
     clearStoredCardPool(state);
@@ -805,16 +829,15 @@ export function resolveRegisteredCardPool(
   cardPool?: readonly AnyUpgradeCardDef[],
 ): readonly AnyUpgradeCardDef[] {
   if (cardPool !== undefined) {
-    return isSafeArray(cardPool) ? cardPool : [];
+    return isSafeArray(cardPool) ? cardPool : EMPTY_CANONICAL_CARD_POOL;
   }
   const cached = upgradeCardsRegistry.get(state);
   if (cached !== undefined) {
     return cached;
   }
   if (state.expansionMods?.emptyCardPool === true) {
-    const empty: readonly AnyUpgradeCardDef[] = [];
-    upgradeCardsRegistry.set(state, empty);
-    return empty;
+    upgradeCardsRegistry.set(state, EMPTY_CANONICAL_CARD_POOL);
+    return EMPTY_CANONICAL_CARD_POOL;
   }
   const storedIds = state.expansionMods?.poolCardIds;
   if (Array.isArray(storedIds) && storedIds.length > 0) {
@@ -833,6 +856,8 @@ export function resolveRegisteredCardPool(
         }
       }
     }
+    Object.freeze(reconstructed);
+    canonicalCardPools.add(reconstructed);
     upgradeCardsRegistry.set(state, reconstructed);
     return reconstructed;
   }
