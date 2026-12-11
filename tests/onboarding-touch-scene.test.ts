@@ -17372,4 +17372,93 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(ownedFunnel?.firstPurchaseItemId).toBeNull();
     os.events.emit('shutdown');
   });
+
+  it('61. [Audit 8d3aefa7 P1-1] preserves enableOnboardingT3Draft across same-session mid-run restart after Tide-1 clear while keeping cross-tab progression and cold-boot veteran stubs disabled', () => {
+    const win = window as unknown as {
+      localStorage: StorageLike;
+    };
+    const readT1Flag = (scene: AshtideScene): boolean | undefined =>
+      (scene as unknown as { sim: { enableOnboardingT1Draft?: boolean } }).sim.enableOnboardingT1Draft;
+    const readT3Flag = (scene: AshtideScene): boolean | undefined =>
+      (scene as unknown as { sim: { enableOnboardingT3Draft?: boolean } }).sim.enableOnboardingT3Draft;
+
+    // 1. Fresh Run 1 -> player finishes Tide 1 onboarding (completed=true, runsCompleted=0, bestTide=0)
+    //    and restarts mid-run via Armory/Retry in the SAME session -> T1 turns off, T3 MUST stay true!
+    win.localStorage.removeItem(META_SAVE_KEY);
+    win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as SceneTestAccess;
+    expect(readT1Flag(scene)).toBe(true);
+    expect(readT3Flag(scene)).toBe(true);
+
+    scene.getMetaStore().markOnboardingProgress({
+      completed: true,
+      aimed: true,
+      shiftedThrottle: true,
+      pickedCard: true,
+    });
+    expect(scene.getMetaStore().getState().stats.runsCompleted).toBe(0);
+    expect(scene.getMetaStore().getState().stats.bestTide).toBe(0);
+
+    s.startNewRun(20261221);
+    expect(readT1Flag(scene)).toBeUndefined();
+    expect(readT3Flag(scene)).toBe(true);
+
+    // 2. Cross-tab progression past Tide 3 (bestTide=4) immediately overrides session latch and disables T3
+    saveMetaSave(
+      win.localStorage,
+      migrateAndSanitizeMetaSave({
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        stats: { runsCompleted: 1, victories: 0, bestTide: 4, totalKills: 60 },
+      }),
+    );
+    s.startNewRun(20261222);
+    expect(readT1Flag(scene)).toBeUndefined();
+    expect(readT3Flag(scene)).toBeUndefined();
+
+    // 3. Cross-tab victory (even with bestTide <= 3) also disables T3
+    saveMetaSave(
+      win.localStorage,
+      migrateAndSanitizeMetaSave({
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        stats: { runsCompleted: 1, victories: 1, bestTide: 3, totalKills: 45 },
+      }),
+    );
+    s.startNewRun(20261223);
+    expect(readT3Flag(scene)).toBeUndefined();
+    s.events.emit('shutdown');
+
+    // 4. Cold-boot veteran stub (completed=true, runsCompleted=0, bestTide=0) keeps T1 & T3 disabled
+    saveMetaSave(
+      win.localStorage,
+      migrateAndSanitizeMetaSave({
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      }),
+    );
+    const vetScene = new AshtideScene();
+    vetScene.create();
+    expect(readT1Flag(vetScene)).toBeUndefined();
+    expect(readT3Flag(vetScene)).toBeUndefined();
+    (vetScene as unknown as SceneTestAccess).events.emit('shutdown');
+
+    // 5. Corrupt storage on mid-run restart immediately disables T3 even if session started fresh
+    win.localStorage.removeItem(META_SAVE_KEY);
+    win.localStorage.removeItem(META_SAVE_BACKUP_KEY);
+    const corruptMidScene = new AshtideScene();
+    corruptMidScene.create();
+    const cm = corruptMidScene as unknown as SceneTestAccess;
+    expect(readT3Flag(corruptMidScene)).toBe(true);
+    corruptMidScene.getMetaStore().markOnboardingProgress({
+      completed: true,
+      aimed: true,
+      shiftedThrottle: true,
+      pickedCard: true,
+    });
+    win.localStorage.setItem(META_SAVE_KEY, '{corrupt');
+    win.localStorage.setItem(META_SAVE_BACKUP_KEY, '{corrupt-bak');
+    cm.startNewRun(20261224);
+    expect(readT3Flag(corruptMidScene)).toBeUndefined();
+    cm.events.emit('shutdown');
+  });
 });

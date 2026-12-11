@@ -6393,6 +6393,7 @@ export class AshtideScene extends Phaser.Scene {
     isFreshProfile: false,
     disabled: true,
   });
+  private sessionStartedWithIncompleteOnboarding = false;
   private sessionFunnelElapsedMs = 0;
   private funnelRunStarted = false;
   private funnelTideHullDamage = 0;
@@ -8481,6 +8482,15 @@ export class AshtideScene extends Phaser.Scene {
         isCleanFreshAccount(metaInitState),
       disabled: isMetaDisabled,
     });
+    this.sessionStartedWithIncompleteOnboarding =
+      !isMetaDisabled &&
+      !hasInitReadOrConflictError &&
+      store.getLoadStatus() !== 'repaired_corrupt' &&
+      !store.wasRepairedFromCorruption() &&
+      !metaInitState.onboarding.completed &&
+      metaInitState.stats.runsCompleted === 0 &&
+      metaInitState.stats.bestTide === 0 &&
+      metaInitState.stats.victories === 0;
     this.sessionFunnelElapsedMs = 0;
     this.funnelRunStarted = false;
     this.funnelTideHullDamage = 0;
@@ -15048,6 +15058,7 @@ export class AshtideScene extends Phaser.Scene {
       this.wheelDeltaAccum = 0;
       this.lastWheelEventMs = -1000;
       this.throttleCacheVisualTimeMs = Number.NaN;
+      this.sessionStartedWithIncompleteOnboarding = false;
       this.sessionFunnelElapsedMs = 0;
       this.funnelRunStarted = false;
       this.funnelTideHullDamage = 0;
@@ -15613,6 +15624,7 @@ export class AshtideScene extends Phaser.Scene {
       const metaState = metaStore.getState();
       const onboardingDraftEligible =
         !this.isMetaPersistenceDisabled() &&
+        metaStore.getLoadStatus() !== 'repaired_corrupt' &&
         !metaStore.wasRepairedFromCorruption() &&
         metaState.stats.victories === 0;
       const enableOnboardingT1Draft =
@@ -15622,7 +15634,9 @@ export class AshtideScene extends Phaser.Scene {
       const enableOnboardingT3Draft =
         onboardingDraftEligible &&
         metaState.stats.bestTide <= 3 &&
-        (!metaState.onboarding.completed || metaState.stats.runsCompleted > 0);
+        (!metaState.onboarding.completed ||
+          metaState.stats.runsCompleted > 0 ||
+          this.sessionStartedWithIncompleteOnboarding);
       const cardsOverride =
         this.devCardsMode === 'all'
           ? ALL_IMPLEMENTED_UPGRADE_CARDS
