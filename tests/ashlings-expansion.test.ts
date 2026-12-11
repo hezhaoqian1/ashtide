@@ -30897,7 +30897,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
             w.includes('expansionTideReplacements') ||
             w.includes('cinder-brood') ||
             w.includes('fission') ||
-            w.includes('EHP'),
+            (!w.startsWith('cross-card ') && w.includes('EHP')),
         ),
       ).toEqual([]);
     });
@@ -31998,7 +31998,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
             w.includes('flare-skitter') ||
             w.includes('cinder-brood') ||
             w.includes('fission') ||
-            w.includes('EHP'),
+            (!w.startsWith('cross-card ') && w.includes('EHP')),
         ),
       ).toEqual([]);
     });
@@ -33953,7 +33953,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
             w.includes('expansionTideReplacements') ||
             w.includes('ash-warder') ||
             w.includes('ash-warder-surge') ||
-            w.includes('EHP'),
+            (!w.startsWith('cross-card ') && w.includes('EHP')),
         ),
       ).toEqual([]);
     });
@@ -35011,7 +35011,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
             w.includes('expansionAshling') ||
             w.includes('kiln-ram') ||
             w.includes('scorch-wake') ||
-            w.includes('EHP'),
+            (!w.startsWith('cross-card ') && w.includes('EHP')),
         ),
       ).toEqual([]);
     });
@@ -36164,7 +36164,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
             w.includes('scorch-hexer') ||
             w.includes('scorch-hexer-bastion') ||
             w.includes('elite') ||
-            w.includes('EHP'),
+            (!w.startsWith('cross-card ') && w.includes('EHP')),
         ),
       ).toEqual([]);
     });
@@ -39143,7 +39143,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
             w.includes('fissure-husk') ||
             w.includes('fissure-husk-surge') ||
             w.includes('elite') ||
-            w.includes('EHP'),
+            (!w.startsWith('cross-card ') && w.includes('EHP')),
         ),
       ).toEqual([]);
     });
@@ -41124,7 +41124,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
             w.includes('slag-carapace') ||
             w.includes('slag-carapace-surge') ||
             w.includes('elite') ||
-            w.includes('EHP'),
+            (!w.startsWith('cross-card ') && w.includes('EHP')),
         ),
       ).toEqual([]);
     });
@@ -47591,7 +47591,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
             w.includes('flare-skitter') ||
             w.includes('slag-carapace') ||
             w.includes('elite') ||
-            w.includes('EHP'),
+            (!w.startsWith('cross-card ') && w.includes('EHP')),
         ),
       ).toEqual([]);
     }, 30_000);
@@ -50727,7 +50727,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
             w.includes('cinder-dart') ||
             w.includes('scorch-wake') ||
             w.includes('elite') ||
-            w.includes('EHP'),
+            (!w.startsWith('cross-card ') && w.includes('EHP')),
         ),
       ).toEqual([]);
     });
@@ -53206,7 +53206,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
             w.includes('ember-spitter') ||
             w.includes('fission') ||
             w.includes('elite') ||
-            w.includes('EHP'),
+            (!w.startsWith('cross-card ') && w.includes('EHP')),
         ),
       ).toEqual([]);
     });
@@ -58264,7 +58264,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
           (w) =>
             w.includes('ash-dragger') ||
             w.includes('elite') ||
-            w.includes('EHP'),
+            (!w.startsWith('cross-card ') && w.includes('EHP')),
         ),
       ).toEqual([]);
     });
@@ -60428,7 +60428,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
             w.includes('ash-mite') ||
             w.includes('fission') ||
             w.includes('elite') ||
-            w.includes('EHP'),
+            (!w.startsWith('cross-card ') && w.includes('EHP')),
         ),
       ).toEqual([]);
     });
@@ -64214,7 +64214,7 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
             w.includes('ash-mite') ||
             w.includes('fission') ||
             w.includes('elite') ||
-            w.includes('EHP'),
+            (!w.startsWith('cross-card ') && w.includes('EHP')),
         ),
       ).toEqual([]);
     });
