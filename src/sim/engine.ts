@@ -93,6 +93,7 @@ import {
   TURRET_Y,
   clampThrottleTier,
   clearPendingBossArrivalIds,
+  computeFlareSkitterPounceSpeedMult,
   getThrottleTierSpec,
   hasPendingBossArrivalIds,
   isBossPendingPhase1ArrivalSync,
@@ -175,6 +176,7 @@ import type {
 
 export const MAX_BURN_ZONES = 16;
 export {
+  computeFlareSkitterPounceSpeedMult,
   FLARE_SKITTER_POUNCE_BASE_SPEED_MULT,
   FLARE_SKITTER_POUNCE_KB_RESIST_FLOOR,
   FLARE_SKITTER_POUNCE_MIN_Y,
@@ -182,25 +184,6 @@ export {
   isFlareSkitterPounceActive,
   resolveEffectiveKnockbackResist,
 };
-
-/**
- * Progressive red-zone fuse-ignition sprint multiplier for `#10 flare-skitter` (and E3 surge):
- * `1.00×` while `y < 600`, then accelerates smoothly from `1.05×` at `y = 600` to `1.35×` peak at `defenseLineY`.
- */
-export function computeFlareSkitterPounceSpeedMult(
-  asher: Pick<Asher, 'isBoss' | 'selfDestructOnAttack' | 'y'>,
-  defenseLineY: number,
-): number {
-  if (!isFlareSkitterPounceActive(asher)) {
-    return 1;
-  }
-  const span = Math.max(1, defenseLineY - FLARE_SKITTER_POUNCE_MIN_Y);
-  const progress = clamp((asher.y - FLARE_SKITTER_POUNCE_MIN_Y) / span, 0, 1);
-  return (
-    FLARE_SKITTER_POUNCE_BASE_SPEED_MULT +
-    (FLARE_SKITTER_POUNCE_SPEED_MULT - FLARE_SKITTER_POUNCE_BASE_SPEED_MULT) * progress
-  );
-}
 
 const FIRE_COOLDOWN_EPS = 1e-9;
 const MAX_SHOTS_PER_TICK = 4;
@@ -6901,11 +6884,26 @@ function fireTurretVolley(
   );
   const effectiveInRedline = inRedline && !expansionShotModsScratch.suppressRedlineDamageBonus;
   const redlineDamageMult = effectiveInRedline ? 1 + redlineBonus : 1;
+  const coldThreshold = sanitizeFinite(cm.coldBoreColdThreshold, 0, 0, 100);
+  const hotThreshold = sanitizeFinite(cm.coldBoreHotThreshold, 100, 0, 100);
+  const inColdBoreWindow = coldThreshold > 0 && shotHeatPct <= coldThreshold + 1e-6;
   const activeLaw = resolveActiveTidebringerRuleOverride(state);
   const lawHotQualifies =
     state.expansionMods?.hasCryoInversion === true
       ? heatRatioBeforeShot <= redlineMaxRatio + 1e-9
-      : heatRatioBeforeShot >= clamp(sanitizeFinite(activeLaw?.kind === 'redline_brinkmanship' ? activeLaw.heatThresholdRatio : 0.5, 0.5, 0, 1), 0, 1) - 1e-9;
+      : inColdBoreWindow ||
+        heatRatioBeforeShot >=
+          clamp(
+            sanitizeFinite(
+              activeLaw?.kind === 'redline_brinkmanship' ? activeLaw.heatThresholdRatio : 0.5,
+              0.5,
+              0,
+              1,
+            ),
+            0,
+            1,
+          ) -
+            1e-9;
   const lawHotDamageMult =
     activeLaw?.kind === 'redline_brinkmanship' &&
     !turret.overheated &&
@@ -6919,11 +6917,9 @@ function fireTurretVolley(
       ? clamp(sanitizeFinite(activeLaw.heatPerShotMultiplier, 1, 1, 2.5), 1, 2.5)
       : 1;
 
-  const coldThreshold = sanitizeFinite(cm.coldBoreColdThreshold, 0, 0, 100);
-  const hotThreshold = sanitizeFinite(cm.coldBoreHotThreshold, 100, 0, 100);
   let coldBoreDamageMult = 1;
   let projArmorShredBonus = 0;
-  if (coldThreshold > 0 && shotHeatPct <= coldThreshold + 1e-6) {
+  if (inColdBoreWindow) {
     coldBoreDamageMult = sanitizeFinite(cm.coldBoreColdDamageMult, 1, 0, 100);
     projArmorShredBonus = clamp(
       sanitizeFinite(cm.coldBoreColdArmorShredBonus, 0, 0, 1),
@@ -20570,7 +20566,13 @@ export function stepSim(
           state.ashers.length > 0 ? collectActiveAuraEmitters(state) : false;
         beginDeferredKillVentPhase();
         try {
-          stepDeployablesExpansion(state, input, events, DEFAULT_EXPANSION_CALLBACKS);
+          stepDeployablesExpansion(
+            state,
+            input,
+            events,
+            DEFAULT_EXPANSION_CALLBACKS,
+            resolveLawNonBossSpeedMult(state),
+          );
         } finally {
           releaseActiveAuraEmitters(acquiredDeployableAuras);
         }

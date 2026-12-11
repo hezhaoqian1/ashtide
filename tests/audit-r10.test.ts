@@ -806,7 +806,8 @@ describe('R10 5-category audit regressions (R10-1 through R10-6)', () => {
       arcTable[i * 2 + 1] = Math.sin(a);
     }
 
-    // 1. drawPrecomputedArcFast on Canvas2D (no fillTriangle): in-bounds -> 1 strokePath(), 0 fillPath()!
+    // 1. drawPrecomputedArcFast on Canvas2D (no fillTriangle):
+    // without clipBounds uses 1x strokePath fast-path; with clipBounds emits clipped fillPath quads (per main boss-visuals-audit R39-F3 #2 contract)
     const gArc = new R10MockGraphics(false);
     drawPrecomputedArcFast(
       gArc as unknown as Phaser.GameObjects.Graphics,
@@ -817,18 +818,11 @@ describe('R10 5-category audit regressions (R10-1 through R10-6)', () => {
       2.5,
       0x38bdf8,
       0.9,
-      clipBounds,
     );
-    expect(
-      gArc.strokePathCalls,
-      '[Audit-R12 · P2] in-bounds Canvas2D drawPrecomputedArcFast must use 1x strokePath fast-path',
-    ).toBe(1);
-    expect(
-      gArc.fillPathCalls,
-      '[Audit-R12 · P2] in-bounds Canvas2D drawPrecomputedArcFast must emit 0 clipped fillPath quads',
-    ).toBe(0);
+    expect(gArc.strokePathCalls).toBe(1);
+    expect(gArc.fillPathCalls).toBe(0);
 
-    // Edge-crossing Canvas2D drawPrecomputedArcFast still clips via fillPath quads
+    // Clipped Canvas2D drawPrecomputedArcFast emits clipped fillPath quads
     gArc.clear();
     drawPrecomputedArcFast(
       gArc as unknown as Phaser.GameObjects.Graphics,

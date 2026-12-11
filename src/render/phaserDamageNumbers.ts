@@ -81,6 +81,12 @@ function resolveFontSizeStr(fontSizePx: number): string {
 }
 
 type TierIndex = 0 | 1 | 2;
+type BaseGfxPass = 'both' | 'backing' | 'foreground';
+
+const BASE_OP_SLASH = 0;
+const BASE_OP_ARMORED = 1;
+const BASE_OP_BASELINE = 2;
+const BASE_OP_STRIDE = 7;
 
 function tierToIndex(tier: DamageNumberTier): TierIndex {
   return tier === 'crit' ? 2 : tier === 'armored' ? 1 : 0;
@@ -354,6 +360,9 @@ export class PhaserDamageNumberRenderer {
   private readonly slashDecisionSeenGen: Uint32Array;
   private slashDecisionCount = 0;
   private slashDecisionCursor = 0;
+  private baseOpKinds: Uint8Array;
+  private baseOpData: Float64Array;
+  private baseOpCount = 0;
   private renderFrameGen = 0;
   private globalBrightCdMs = 0;
   private pendingExternalBrightCdMs = 0;
@@ -392,6 +401,8 @@ export class PhaserDamageNumberRenderer {
     this.slashDecisionIds = new Float64Array(slashDecisionCap).fill(-1);
     this.slashDecisionBright = new Uint8Array(slashDecisionCap);
     this.slashDecisionSeenGen = new Uint32Array(slashDecisionCap);
+    this.baseOpKinds = new Uint8Array(slashDecisionCap);
+    this.baseOpData = new Float64Array(slashDecisionCap * BASE_OP_STRIDE);
     this.textResolution = Math.max(
       1,
       Math.min(4, Math.round(Number.isFinite(textResolution) ? textResolution : 2)),
@@ -863,6 +874,161 @@ export class PhaserDamageNumberRenderer {
     return created;
   }
 
+  private reserveBaseOpSlot(kind: number): number {
+    const idx = this.baseOpCount;
+    const cap = this.baseOpKinds.length;
+    if (idx >= cap) {
+      const nextCap = Math.max(cap * 2, idx + 16);
+      const nextKinds = new Uint8Array(nextCap);
+      nextKinds.set(this.baseOpKinds);
+      this.baseOpKinds = nextKinds;
+      const nextData = new Float64Array(nextCap * BASE_OP_STRIDE);
+      nextData.set(this.baseOpData);
+      this.baseOpData = nextData;
+    }
+    this.baseOpKinds[idx] = kind;
+    this.baseOpCount = idx + 1;
+    return idx * BASE_OP_STRIDE;
+  }
+
+  private enqueueBaseSlash(ox: number, oy: number, cx: number, cy: number, slashAlpha: number): void {
+    const off = this.reserveBaseOpSlot(BASE_OP_SLASH);
+    const data = this.baseOpData;
+    data[off] = ox;
+    data[off + 1] = oy;
+    data[off + 2] = cx;
+    data[off + 3] = cy;
+    data[off + 4] = slashAlpha;
+  }
+
+  private enqueueBaseArmored(
+    textLen: number,
+    fontSizePx: number,
+    cx: number,
+    cy: number,
+    scale: number,
+    alpha: number,
+  ): void {
+    const off = this.reserveBaseOpSlot(BASE_OP_ARMORED);
+    const data = this.baseOpData;
+    data[off] = textLen;
+    data[off + 1] = fontSizePx;
+    data[off + 2] = cx;
+    data[off + 3] = cy;
+    data[off + 4] = scale;
+    data[off + 5] = alpha;
+  }
+
+  private enqueueBaseNormalBaseline(
+    textLen: number,
+    fontSizePx: number,
+    ageMs: number,
+    cx: number,
+    cy: number,
+    scale: number,
+    alpha: number,
+  ): void {
+    if (!Number.isFinite(ageMs) || ageMs < 0 || ageMs >= 100) {
+      return;
+    }
+    if (clamp01(1 - ageMs / 100) * alpha <= 0.01) {
+      return;
+    }
+    const off = this.reserveBaseOpSlot(BASE_OP_BASELINE);
+    const data = this.baseOpData;
+    data[off] = textLen;
+    data[off + 1] = fontSizePx;
+    data[off + 2] = ageMs;
+    data[off + 3] = cx;
+    data[off + 4] = cy;
+    data[off + 5] = scale;
+    data[off + 6] = alpha;
+  }
+
+  private flushBaseGfx(safeFlashIntensity: number): void {
+    const count = this.baseOpCount;
+    if (count === 0) {
+      return;
+    }
+    const kinds = this.baseOpKinds;
+    const data = this.baseOpData;
+    // Pass 1: Paint ALL dark COLOR_STROKE (0x0E1116) backings across all queued baseGfx ops
+    for (let i = 0; i < count; i += 1) {
+      const kind = kinds[i]!;
+      const off = i * BASE_OP_STRIDE;
+      if (kind === BASE_OP_SLASH) {
+        this.drawCritImpactSlash(
+          data[off]!,
+          data[off + 1]!,
+          data[off + 2]!,
+          data[off + 3]!,
+          data[off + 4]!,
+          safeFlashIntensity,
+          'backing',
+        );
+      } else if (kind === BASE_OP_ARMORED) {
+        this.drawArmoredAccent(
+          data[off]!,
+          data[off + 1]!,
+          data[off + 2]!,
+          data[off + 3]!,
+          data[off + 4]!,
+          data[off + 5]!,
+          'backing',
+        );
+      } else {
+        this.drawNormalBaseline(
+          data[off]!,
+          data[off + 1]!,
+          data[off + 2]!,
+          data[off + 3]!,
+          data[off + 4]!,
+          data[off + 5]!,
+          data[off + 6]!,
+          'backing',
+        );
+      }
+    }
+    // Pass 2: Paint ALL bright foregrounds strictly after ALL Pass-1 dark backings
+    for (let i = 0; i < count; i += 1) {
+      const kind = kinds[i]!;
+      const off = i * BASE_OP_STRIDE;
+      if (kind === BASE_OP_SLASH) {
+        this.drawCritImpactSlash(
+          data[off]!,
+          data[off + 1]!,
+          data[off + 2]!,
+          data[off + 3]!,
+          data[off + 4]!,
+          safeFlashIntensity,
+          'foreground',
+        );
+      } else if (kind === BASE_OP_ARMORED) {
+        this.drawArmoredAccent(
+          data[off]!,
+          data[off + 1]!,
+          data[off + 2]!,
+          data[off + 3]!,
+          data[off + 4]!,
+          data[off + 5]!,
+          'foreground',
+        );
+      } else {
+        this.drawNormalBaseline(
+          data[off]!,
+          data[off + 1]!,
+          data[off + 2]!,
+          data[off + 3]!,
+          data[off + 4]!,
+          data[off + 5]!,
+          data[off + 6]!,
+          'foreground',
+        );
+      }
+    }
+    this.baseOpCount = 0;
+  }
+
   private drawArmoredAccent(
     textLen: number,
     fontSizePx: number,
@@ -870,6 +1036,7 @@ export class PhaserDamageNumberRenderer {
     cy: number,
     scale: number,
     alpha: number,
+    pass: BaseGfxPass = 'both',
   ): void {
     const g = this.baseGfx;
     const numHalfW = Math.max(12, textLen * fontSizePx * 0.31);
@@ -878,46 +1045,50 @@ export class PhaserDamageNumberRenderer {
     const slashSkew = 2.6 * scale;
     const gap = 4.2 * scale;
 
-    fillThickSegment(
-      g,
-      baseX - gap - slashSkew,
-      cy + slashH,
-      baseX - gap + slashSkew,
-      cy - slashH,
-      3.6 * scale,
-      COLOR_STROKE,
-      alpha * 0.9,
-    );
-    fillThickSegment(
-      g,
-      baseX - slashSkew,
-      cy + slashH,
-      baseX + slashSkew,
-      cy - slashH,
-      3.6 * scale,
-      COLOR_STROKE,
-      alpha * 0.9,
-    );
-    fillThickSegment(
-      g,
-      baseX - gap - slashSkew,
-      cy + slashH,
-      baseX - gap + slashSkew,
-      cy - slashH,
-      2.0 * scale,
-      COLOR_ARMORED_TICK,
-      alpha * 0.95,
-    );
-    fillThickSegment(
-      g,
-      baseX - slashSkew,
-      cy + slashH,
-      baseX + slashSkew,
-      cy - slashH,
-      2.0 * scale,
-      COLOR_ARMORED_TICK,
-      alpha * 0.95,
-    );
+    if (pass !== 'foreground') {
+      fillThickSegment(
+        g,
+        baseX - gap - slashSkew,
+        cy + slashH,
+        baseX - gap + slashSkew,
+        cy - slashH,
+        3.6 * scale,
+        COLOR_STROKE,
+        alpha * 0.9,
+      );
+      fillThickSegment(
+        g,
+        baseX - slashSkew,
+        cy + slashH,
+        baseX + slashSkew,
+        cy - slashH,
+        3.6 * scale,
+        COLOR_STROKE,
+        alpha * 0.9,
+      );
+    }
+    if (pass !== 'backing') {
+      fillThickSegment(
+        g,
+        baseX - gap - slashSkew,
+        cy + slashH,
+        baseX - gap + slashSkew,
+        cy - slashH,
+        2.0 * scale,
+        COLOR_ARMORED_TICK,
+        alpha * 0.95,
+      );
+      fillThickSegment(
+        g,
+        baseX - slashSkew,
+        cy + slashH,
+        baseX + slashSkew,
+        cy - slashH,
+        2.0 * scale,
+        COLOR_ARMORED_TICK,
+        alpha * 0.95,
+      );
+    }
   }
 
   private drawNormalBaseline(
@@ -928,6 +1099,7 @@ export class PhaserDamageNumberRenderer {
     cy: number,
     scale: number,
     alpha: number,
+    pass: BaseGfxPass = 'both',
   ): void {
     if (!Number.isFinite(ageMs) || ageMs < 0 || ageMs >= 100) {
       return;
@@ -941,15 +1113,23 @@ export class PhaserDamageNumberRenderer {
     const lineY = cy + fontSizePx * 0.54 * scale;
 
     if (typeof g.fillRect === 'function') {
-      g.fillStyle(COLOR_STROKE, baseAlpha * 0.85);
-      g.fillRect(cx - halfLineW, lineY - 1.7, halfLineW * 2, 3.4);
-      g.fillStyle(COLOR_NORMAL_FILL, baseAlpha * 0.95);
-      g.fillRect(cx - halfLineW, lineY - 1, halfLineW * 2, 2);
+      if (pass !== 'foreground') {
+        g.fillStyle(COLOR_STROKE, baseAlpha * 0.85);
+        g.fillRect(cx - halfLineW, lineY - 1.7, halfLineW * 2, 3.4);
+      }
+      if (pass !== 'backing') {
+        g.fillStyle(COLOR_NORMAL_FILL, baseAlpha * 0.95);
+        g.fillRect(cx - halfLineW, lineY - 1, halfLineW * 2, 2);
+      }
       return;
     }
 
-    fillThickSegment(g, cx - halfLineW, lineY, cx + halfLineW, lineY, 3.4, COLOR_STROKE, baseAlpha * 0.85);
-    fillThickSegment(g, cx - halfLineW, lineY, cx + halfLineW, lineY, 2, COLOR_NORMAL_FILL, baseAlpha * 0.95);
+    if (pass !== 'foreground') {
+      fillThickSegment(g, cx - halfLineW, lineY, cx + halfLineW, lineY, 3.4, COLOR_STROKE, baseAlpha * 0.85);
+    }
+    if (pass !== 'backing') {
+      fillThickSegment(g, cx - halfLineW, lineY, cx + halfLineW, lineY, 2, COLOR_NORMAL_FILL, baseAlpha * 0.95);
+    }
   }
 
   private drawCritImpactSlash(
@@ -959,6 +1139,7 @@ export class PhaserDamageNumberRenderer {
     cy: number,
     slashAlpha: number,
     flashIntensity = 1,
+    pass: BaseGfxPass = 'both',
   ): void {
     if (slashAlpha <= 0.01) {
       return;
@@ -989,45 +1170,48 @@ export class PhaserDamageNumberRenderer {
     const c2 = 6.0582; // cos(0.92) * 10
     const s2 = 7.956; // sin(0.92) * 10
 
-    const backAlpha = slashAlpha * 0.88;
-
     // Pass 1: Paint ALL dark COLOR_STROKE backings (optional lead-in guide + both X-slash arms)
     // strictly before ANY bright foreground so arm backings never slice over the orange guide line
-    if (hasGuide) {
-      fillThickSegment(g, gx0, gy0, gx1, gy1, 3.8, COLOR_STROKE, backAlpha);
+    if (pass !== 'foreground') {
+      const backAlpha = slashAlpha * 0.88;
+      if (hasGuide) {
+        fillThickSegment(g, gx0, gy0, gx1, gy1, 3.8, COLOR_STROKE, backAlpha);
+      }
+      fillThickSegment(g, ox - c1, oy - s1, ox + c1, oy + s1, 4.8, COLOR_STROKE, backAlpha);
+      fillThickSegment(g, ox - c2, oy - s2, ox + c2, oy + s2, 4.4, COLOR_STROKE, backAlpha);
     }
-    fillThickSegment(g, ox - c1, oy - s1, ox + c1, oy + s1, 4.8, COLOR_STROKE, backAlpha);
-    fillThickSegment(g, ox - c2, oy - s2, ox + c2, oy + s2, 4.4, COLOR_STROKE, backAlpha);
 
     // Pass 2: Paint ALL bright foregrounds (optional lead-in guide + gold arm 1 + accent arm 2 + optional spark cores)
-    if (hasGuide) {
-      fillThickSegment(g, gx0, gy0, gx1, gy1, 1.8, COLOR_CRIT_ACCENT, slashAlpha * 0.78);
-    }
-    fillThickSegment(g, ox - c1, oy - s1, ox + c1, oy + s1, 2.8, COLOR_CRIT_GOLD, slashAlpha * 0.85);
-    fillThickSegment(g, ox - c2, oy - s2, ox + c2, oy + s2, 2.4, COLOR_CRIT_ACCENT, slashAlpha * 0.82);
-    const safeFlash = Number.isFinite(flashIntensity) ? clamp01(flashIntensity) : 0;
-    if (safeFlash > 0) {
-      const coreAlpha = slashAlpha * safeFlash;
-      fillThickSegment(
-        g,
-        ox - c1 * 0.85,
-        oy - s1 * 0.85,
-        ox + c1 * 0.85,
-        oy + s1 * 0.85,
-        1.3,
-        COLOR_CRIT_SPARK_CORE,
-        coreAlpha,
-      );
-      fillThickSegment(
-        g,
-        ox - c2 * 0.85,
-        oy - s2 * 0.85,
-        ox + c2 * 0.85,
-        oy + s2 * 0.85,
-        1.3,
-        COLOR_CRIT_SPARK_CORE,
-        coreAlpha,
-      );
+    if (pass !== 'backing') {
+      if (hasGuide) {
+        fillThickSegment(g, gx0, gy0, gx1, gy1, 1.8, COLOR_CRIT_ACCENT, slashAlpha * 0.78);
+      }
+      fillThickSegment(g, ox - c1, oy - s1, ox + c1, oy + s1, 2.8, COLOR_CRIT_GOLD, slashAlpha * 0.85);
+      fillThickSegment(g, ox - c2, oy - s2, ox + c2, oy + s2, 2.4, COLOR_CRIT_ACCENT, slashAlpha * 0.82);
+      const safeFlash = Number.isFinite(flashIntensity) ? clamp01(flashIntensity) : 0;
+      if (safeFlash > 0) {
+        const coreAlpha = slashAlpha * safeFlash;
+        fillThickSegment(
+          g,
+          ox - c1 * 0.85,
+          oy - s1 * 0.85,
+          ox + c1 * 0.85,
+          oy + s1 * 0.85,
+          1.3,
+          COLOR_CRIT_SPARK_CORE,
+          coreAlpha,
+        );
+        fillThickSegment(
+          g,
+          ox - c2 * 0.85,
+          oy - s2 * 0.85,
+          ox + c2 * 0.85,
+          oy + s2 * 0.85,
+          1.3,
+          COLOR_CRIT_SPARK_CORE,
+          coreAlpha,
+        );
+      }
     }
   }
 
@@ -1094,7 +1278,6 @@ export class PhaserDamageNumberRenderer {
     tiltRad: number,
     badgeSlot: PooledCritBadge,
     outTextPos: Point2D,
-    flashIntensity: number,
   ): void {
     const g = this.critGfx;
     const buf = this.polyScratch;
@@ -1106,12 +1289,12 @@ export class PhaserDamageNumberRenderer {
     const halfW = plateW * 0.5;
     const halfH = plateH * 0.5;
 
-    // 1. Entity-edge X-impact slash on baseGfx (gated by >= 340ms bright refractory cooldown)
+    // 1. Entity-edge X-impact slash queued for pool-level 2-Pass baseGfx flush (gated by >= 340ms bright refractory cooldown)
     const slashAlpha = clamp01(finiteOr(item.slashAlpha, 0)) * alpha;
     if (slashAlpha > 0.01 && this.resolveCritSlashBright(item.id)) {
       const ox = finiteOr(item.originX, cx);
       const oy = finiteOr(item.originY, cy);
-      this.drawCritImpactSlash(ox, oy, cx, cy, slashAlpha, flashIntensity);
+      this.enqueueBaseSlash(ox, oy, cx, cy, slashAlpha);
     }
 
     // 2. Strict 2-Pass crit plate + corner gleams + protruding '暴击' tab:
@@ -1527,8 +1710,9 @@ export class PhaserDamageNumberRenderer {
     const safeFlashIntensity = Number.isFinite(flashIntensity) ? clamp01(flashIntensity) : 0;
     this.baseGfx.clear();
     this.critGfx.clear();
+    this.baseOpCount = 0;
 
-    // Render immediate frame-0 crit X-slashes during the freeze/flash beat before plates burst
+    // Queue immediate frame-0 crit X-slashes for pool-level 2-Pass baseGfx flush
     // (gated by >= 340ms bright refractory cooldown; active bright slashes finish uninterrupted)
     for (let i = 0; i < pendingSlashes.length; i += 1) {
       const slash = pendingSlashes[i];
@@ -1538,13 +1722,12 @@ export class PhaserDamageNumberRenderer {
       const slashAlpha = clamp01(finiteOr(slash.alpha, 1));
       if (slashAlpha > 0.01) {
         if (this.resolveCritSlashBright(slash.id)) {
-          this.drawCritImpactSlash(
+          this.enqueueBaseSlash(
             finiteOr(slash.originX, 0),
             finiteOr(slash.originY, 0),
             finiteOr(slash.targetX, 0),
             finiteOr(slash.targetY, 0),
             slashAlpha,
-            safeFlashIntensity,
           );
         }
       } else {
@@ -1655,7 +1838,7 @@ export class PhaserDamageNumberRenderer {
         let textY = cy;
 
         if (item.tier === 'armored') {
-          this.drawArmoredAccent(item.text.length, fontSizePx, cx, cy, scale, alpha);
+          this.enqueueBaseArmored(item.text.length, fontSizePx, cx, cy, scale, alpha);
           textX = cx + 4 * scale;
         } else if (item.tier === 'normal') {
           if (
@@ -1674,7 +1857,7 @@ export class PhaserDamageNumberRenderer {
             }
           }
           if (slot.brightBaseline) {
-            this.drawNormalBaseline(item.text.length, fontSizePx, ageMs, cx, cy, scale, alpha);
+            this.enqueueBaseNormalBaseline(item.text.length, fontSizePx, ageMs, cx, cy, scale, alpha);
           }
         } else {
           const badge = this.acquireCritBadge(item.id);
@@ -1689,7 +1872,6 @@ export class PhaserDamageNumberRenderer {
               tiltRad,
               badge,
               this.ptTextOut,
-              safeFlashIntensity,
             );
             textX = this.ptTextOut.x;
             textY = this.ptTextOut.y;
@@ -1721,6 +1903,9 @@ export class PhaserDamageNumberRenderer {
         }
       }
     }
+
+    // Flush ALL queued baseGfx ops in strict pool-level 2-Pass (Pass 1 dark COLOR_STROKE -> Pass 2 bright foregrounds)
+    this.flushBaseGfx(safeFlashIntensity);
 
     // Prune expired crit slash decisions in-place (zero allocations) so tracked IDs stay bounded to active crits
     let k = 0;
@@ -1834,6 +2019,7 @@ export class PhaserDamageNumberRenderer {
     this.slashDecisionSeenGen.fill(0);
     this.slashDecisionCount = 0;
     this.slashDecisionCursor = 0;
+    this.baseOpCount = 0;
     this.mainSlotById.clear();
     this.badgeSlotById.clear();
     for (let i = 0; i < this.mainTexts.length; i += 1) {
@@ -1895,6 +2081,7 @@ export class PhaserDamageNumberRenderer {
     this.slashDecisionSeenGen.fill(0);
     this.slashDecisionCount = 0;
     this.slashDecisionCursor = 0;
+    this.baseOpCount = 0;
     this.mainSlotById.clear();
     this.badgeSlotById.clear();
     this.metricsCacheByTier[0].clear();
