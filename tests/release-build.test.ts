@@ -14,7 +14,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join, parse, resolve } from 'node:path';
 import { createContext, runInContext } from 'node:vm';
-import { createServer, type HtmlTagDescriptor, type Plugin } from 'vite';
+import { build as viteBuild, createServer, type HtmlTagDescriptor, type Plugin } from 'vite';
 import { describe, expect, it } from 'vitest';
 import { minifyInlineClassicScriptsInHtml } from '../tools/release/html-minify.ts';
 import {
@@ -985,7 +985,21 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(
       await invokeResolve('../geom/triangle/Contains', 'D:/repo/node_modules/phaser/src/input/InputPlugin.js'),
     ).toBe(resolve(customRoot, 'tools/release/phaser-slim-geom-triangle.cjs'));
-    // Unrelated Rectangle.Contains and Shape Ellipse/Triangle MUST NOT collide
+    // [Audit R84 P1 #2] Relative index imports ('./index', './', '../') inside intercepted dirs MUST be caught
+    expect(
+      await invokeResolve('./index', 'D:/repo/node_modules/phaser/src/utils/array/Add.js'),
+    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-array-utils.cjs'));
+    expect(
+      await invokeResolve('./index.js', 'D:/repo/node_modules/phaser/src/gameobjects/components/Alpha.js'),
+    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-components-index.cjs'));
+    expect(
+      await invokeResolve('./', 'D:/repo/node_modules/phaser/src/math/Clamp.js'),
+    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-math.cjs'));
+    expect(
+      await invokeResolve('../', 'D:/repo/node_modules/phaser/src/utils/array/matrix/RotateMatrix.js'),
+    ).toBe(resolve(customRoot, 'tools/release/phaser-slim-array-utils.cjs'));
+    // Unrelated Rectangle.Contains and Shape Ellipse/Triangle MUST NOT collide AND MUST NOT incur fallback this.resolve()
+    const callsBeforeNonCollisions = resolveCalls;
     expect(
       await invokeResolve('../geom/rectangle/Contains', 'D:/repo/node_modules/phaser/src/input/InputPlugin.js'),
     ).toBeNull();
@@ -995,8 +1009,7 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(
       await invokeResolve('./Triangle', 'D:/repo/node_modules/phaser/src/gameobjects/shape/triangle/index.js'),
     ).toBeNull();
-    // Unrelated / lowercase ./fx / non-Phaser / missing-importer paths must short-circuit cleanly
-    const callsBeforePassthrough = resolveCalls;
+    // Unrelated / lowercase ./fx / non-Phaser / missing-importer paths must short-circuit cleanly with 0 this.resolve() calls
     expect(await invokeResolve('./fx', 'D:/repo/node_modules/phaser/src/phaser.js')).toBeNull();
     expect(
       await invokeResolve(
@@ -1006,7 +1019,7 @@ describe('vite.config.ts build hardening & determinism', () => {
     ).toBeNull();
     expect(await invokeResolve('./PipelineManager', 'D:/repo/src/game/AshtideScene.ts')).toBeNull();
     expect(await invokeResolve('./PipelineManager', undefined)).toBeNull();
-    expect(resolveCalls).toBe(callsBeforePassthrough);
+    expect(resolveCalls).toBe(callsBeforeNonCollisions);
 
     // 2. Execute phaser-slim-pipeline-manager.cjs in VM and verify dependencies + lifecycle + fail-loudly guards
     const pmSource = readFileSync(PHASER_SLIM_PIPELINE_MANAGER, 'utf8');
@@ -1839,13 +1852,17 @@ describe('vite.config.ts build hardening & determinism', () => {
       destroy(): void;
     };
     let dmDestroyCb: (() => void) | null = null;
-    const dmOffEvents: string[] = [];
+    let dmDestroyCtx: unknown = null;
+    const dmOffCalls: Array<{ ev: string; fn?: unknown; ctx?: unknown }> = [];
     const dmEmitter = {
-      once: (ev: string, fn: () => void) => {
-        if (ev === 'destroy') dmDestroyCb = fn;
+      once: (ev: string, fn: () => void, ctx?: unknown) => {
+        if (ev === 'destroy') {
+          dmDestroyCb = fn;
+          dmDestroyCtx = ctx;
+        }
       },
-      off: (ev: string) => {
-        dmOffEvents.push(ev);
+      off: (ev: string, fn?: unknown, ctx?: unknown) => {
+        dmOffCalls.push({ ev, fn, ctx });
       },
     };
     const dmParent = { id: 'game' };
@@ -1861,7 +1878,9 @@ describe('vite.config.ts build hardening & determinism', () => {
     expect(dm.setFreeze(false)).toBe(dm);
     expect(dm.freeze).toBe(false);
     expect(dm.get('gold')).toBeUndefined();
-    expect(dm.get(['a', 'b'])).toEqual([]);
+    // [Audit R84 P1 #1] Stock DataManager.get(Array) preserves array length with undefined entries
+    expect(dm.get(['a', 'b'])).toEqual([undefined, undefined]);
+    expect(dm.get([])).toEqual([]);
     expect(dm.getAll()).toEqual({});
     expect(dm.query()).toEqual({});
     expect(dm.has('gold')).toBe(false);
@@ -1871,10 +1890,46 @@ describe('vite.config.ts build hardening & determinism', () => {
         new RegExp(`Data\\.DataManager\\.${mName}[\\s\\S]*ASHTIDE_PHASER_MODE=slim[\\s\\S]*ASHTIDE_PHASER_MODE=full`),
       );
     }
+    // [Audit R84 P2 #5] Verify context binding on once('destroy', fn, this) + actual callback execution + double destroy
     expect(dmDestroyCb).not.toBeNull();
-    dm.destroy();
+    expect(dmDestroyCtx).toBe(dm);
+    dmDestroyCb!.call(dmDestroyCtx);
     expect(dm.parent).toBeNull();
-    expect(dmOffEvents).toEqual(['changedata', 'setdata', 'removedata', 'destroy']);
+    expect(dmOffCalls.map((c) => c.ev)).toEqual(['changedata', 'setdata', 'removedata', 'destroy']);
+    expect(() => dm.destroy()).not.toThrow();
+
+    // [Audit R84 P2 #5] DataManager omitted eventEmitter (GameObject path) & Scene parent with own 'sys' (no destroy hook)
+    let goDestroyCb: (() => void) | null = null;
+    let goDestroyCtx: unknown = null;
+    const goParent = {
+      once: (ev: string, fn: () => void, ctx?: unknown) => {
+        if (ev === 'destroy') {
+          goDestroyCb = fn;
+          goDestroyCtx = ctx;
+        }
+      },
+      off: () => {},
+    };
+    const goDm = new SlimDataManager(goParent);
+    expect(goDm.events).toBe(goParent);
+    expect(goDestroyCtx).toBe(goDm);
+    goDestroyCb!.call(goDestroyCtx);
+    expect(goDm.parent).toBeNull();
+
+    let sceneSubscribed = false;
+    const sceneParent = {
+      sys: {},
+      events: {
+        once: () => {
+          sceneSubscribed = true;
+        },
+        off: () => {},
+      },
+    };
+    const sceneDm = new SlimDataManager(sceneParent);
+    expect(sceneDm.events).toBe(sceneParent.events);
+    expect(sceneSubscribed).toBe(false);
+    expect(() => sceneDm.destroy()).not.toThrow();
 
     const SlimCacheManager = runCjsStub(PHASER_SLIM_CACHE_MANAGER) as new (
       game: Record<string, unknown>,
@@ -1883,10 +1938,18 @@ describe('vite.config.ts build hardening & determinism', () => {
       destroy(): void;
     };
     let cmDestroyCb: (() => void) | null = null;
+    let cmDestroyCtx: unknown = null;
+    const cmOffCalls: Array<{ ev: string; fn?: unknown; ctx?: unknown }> = [];
     const cmGame = {
       events: {
-        once: (ev: string, fn: () => void) => {
-          if (ev === 'destroy') cmDestroyCb = fn;
+        once: (ev: string, fn: () => void, ctx?: unknown) => {
+          if (ev === 'destroy') {
+            cmDestroyCb = fn;
+            cmDestroyCtx = ctx;
+          }
+        },
+        off: (ev: string, fn?: unknown, ctx?: unknown) => {
+          cmOffCalls.push({ ev, fn, ctx });
         },
       },
     };
@@ -1907,6 +1970,8 @@ describe('vite.config.ts build hardening & determinism', () => {
     ] as const;
     for (const slot of expectedCacheSlots) {
       const c = cm[slot] as {
+        entries: { size: number; has(k: string): boolean; get(k: string): unknown; keys(): string[] };
+        events: { off(): void; removeAllListeners(): void };
         has(k: string): boolean;
         exists(k: string): boolean;
         get(k: string): unknown;
@@ -1914,6 +1979,12 @@ describe('vite.config.ts build hardening & determinism', () => {
         add(): void;
         remove(): void;
       };
+      // [Audit R84 P2 #5] Live read-only entries/events pre-destroy (matches BaseCache shape)
+      expect(c.entries.size).toBe(0);
+      expect(c.entries.has('x')).toBe(false);
+      expect(c.entries.get('x')).toBeUndefined();
+      expect(c.entries.keys()).toEqual([]);
+      expect(typeof c.events.off).toBe('function');
       expect(c.has('x')).toBe(false);
       expect(c.exists('x')).toBe(false);
       expect(c.get('x')).toBeUndefined();
@@ -1923,12 +1994,22 @@ describe('vite.config.ts build hardening & determinism', () => {
     }
     expect(() => cm.addCustom('foo')).toThrow(/Cache\.CacheManager\.addCustom[\s\S]*ASHTIDE_PHASER_MODE=full/);
     expect(cmDestroyCb).not.toBeNull();
+    expect(cmDestroyCtx).toBe(cm);
+    // [Audit R84 P2 #5] Manual destroy() must detach 'destroy' listener from game.events & remain idempotent
     cm.destroy();
+    expect(cmOffCalls).toHaveLength(1);
+    expect(cmOffCalls[0]).toEqual({ ev: 'destroy', fn: cm.destroy, ctx: cm });
     for (const slot of expectedCacheSlots) {
       expect(cm[slot]).toBeNull();
     }
     expect(cm.custom).toBeNull();
     expect(cm.game).toBeNull();
+    expect(() => cm.destroy()).not.toThrow();
+    // Verify once('destroy', fn, ctx) callback execution path on a fresh instance
+    const cm2 = new SlimCacheManager(cmGame);
+    expect(cmDestroyCtx).toBe(cm2);
+    cmDestroyCb!.call(cmDestroyCtx);
+    expect(cm2.game).toBeNull();
 
     const SlimKeyCombo = runCjsStub(PHASER_SLIM_KEY_COMBO) as new () => unknown;
     expect(() => new SlimKeyCombo()).toThrow(/Input\.Keyboard\.KeyCombo[\s\S]*ASHTIDE_PHASER_MODE=full/);
@@ -3985,7 +4066,7 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
     });
   }, 60_000);
 
-  it('end-to-end verifyReproducibleBuild executes two clean Vite builds with 100% identical SHA-256 and subpath-portable HTML', () => {
+  it('end-to-end verifyReproducibleBuild executes two clean Vite builds with 100% identical SHA-256 and subpath-portable HTML', async () => {
     withTempDir('ashtide-rel-e2e-', (tmpDir) => {
       const outDir = join(tmpDir, 'dist-repro');
       // Seed stale file to confirm clean wipe before each build
@@ -4161,7 +4242,243 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       runInContext(builtBootScript!, createContext({ window: vmWin, document: fakeDoc }));
       expect(addedClasses).toContain('is-file-protocol');
       expect(statusNode.textContent).toContain('HTTP');
+
+      // [Audit R84 P2 #6] Also execute the HTTP MutationObserver -> canvas mount -> dismiss & error paths on the built minified script
+      const httpClasses = new Set<string>();
+      const httpStatus = { textContent: '' };
+      let canvasMountedNow = false;
+      let observerCb: (() => void) | null = null;
+      let observerDisconnected = false;
+      const winListeners = new Map<string, Set<(...args: unknown[]) => void>>();
+      const docListeners = new Map<string, Set<(...args: unknown[]) => void>>();
+      const queuedTimers = new Map<number, () => void>();
+      let nextTimerId = 0;
+      const queuedRafs: Array<() => void> = [];
+      let loaderRemoved = false;
+      const httpLoaderEl = {
+        isConnected: true,
+        classList: {
+          add: (c: string) => httpClasses.add(c),
+          remove: (c: string) => httpClasses.delete(c),
+          contains: (c: string) => httpClasses.has(c),
+        },
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        remove: () => {
+          loaderRemoved = true;
+          httpLoaderEl.isConnected = false;
+        },
+        parentNode: { removeChild: () => { loaderRemoved = true; httpLoaderEl.isConnected = false; } },
+      };
+      const httpAppEl = {
+        querySelector: (sel: string) =>
+          sel === 'canvas' && canvasMountedNow
+            ? { isConnected: true, width: 540, height: 960, getBoundingClientRect: () => ({ width: 405, height: 720 }) }
+            : null,
+      };
+      const httpDoc = {
+        hidden: false,
+        getElementById: (id: string) => {
+          if (id === 'boot-loader') return httpLoaderEl;
+          if (id === 'app') return httpAppEl;
+          if (id === 'boot-status') return httpStatus;
+          return null;
+        },
+        addEventListener: (ev: string, fn: (...args: unknown[]) => void) => {
+          const s = docListeners.get(ev) ?? new Set();
+          s.add(fn);
+          docListeners.set(ev, s);
+        },
+        removeEventListener: (ev: string, fn: (...args: unknown[]) => void) => {
+          docListeners.get(ev)?.delete(fn);
+        },
+      };
+      class FakeMutationObserver {
+        constructor(cb: () => void) {
+          observerCb = cb;
+        }
+        observe() {}
+        disconnect() {
+          observerDisconnected = true;
+        }
+      }
+      const httpWin = {
+        location: { protocol: 'http:', reload: () => {} },
+        document: httpDoc,
+        matchMedia: () => ({ matches: false }),
+        requestAnimationFrame: (cb: () => void) => {
+          queuedRafs.push(cb);
+          return queuedRafs.length;
+        },
+        cancelAnimationFrame: () => {},
+        setTimeout: (cb: () => void) => {
+          nextTimerId += 1;
+          queuedTimers.set(nextTimerId, cb);
+          return nextTimerId;
+        },
+        clearTimeout: (id: number) => {
+          queuedTimers.delete(id);
+        },
+        addEventListener: (ev: string, fn: (...args: unknown[]) => void) => {
+          const s = winListeners.get(ev) ?? new Set();
+          s.add(fn);
+          winListeners.set(ev, s);
+        },
+        removeEventListener: (ev: string, fn: (...args: unknown[]) => void) => {
+          winListeners.get(ev)?.delete(fn);
+        },
+      };
+      runInContext(
+        builtBootScript!,
+        createContext({
+          window: httpWin,
+          document: httpDoc,
+          MutationObserver: FakeMutationObserver,
+          setTimeout: httpWin.setTimeout,
+          clearTimeout: httpWin.clearTimeout,
+          requestAnimationFrame: httpWin.requestAnimationFrame,
+          cancelAnimationFrame: httpWin.cancelAnimationFrame,
+        }),
+      );
+      expect(observerCb).not.toBeNull();
+      expect(httpClasses.has('is-dismissed')).toBe(false);
+      canvasMountedNow = true;
+      observerCb!();
+      while (queuedRafs.length > 0) {
+        queuedRafs.shift()!();
+      }
+      expect(httpClasses.has('is-dismissed')).toBe(true);
+      expect(observerDisconnected).toBe(true);
+      // Watchdog was cleared; only removeTimer remains pending -> draining removes loader cleanly
+      expect(queuedTimers.size).toBe(1);
+      for (const cb of [...queuedTimers.values()]) {
+        cb();
+      }
+      expect(loaderRemoved).toBe(true);
+      expect(winListeners.get('error')?.size ?? 0).toBe(0);
+
+      // Watchdog timeout error path on the built minified script (no canvas ever mounts -> is-error + retry button)
+      const errClasses = new Set<string>();
+      const errStatus = { textContent: '' };
+      let retryClickHandler: (() => void) | null = null;
+      let reloaded = false;
+      const errTimers = new Map<number, () => void>();
+      let nextErrTimer = 0;
+      const errDoc = {
+        hidden: false,
+        getElementById: (id: string) => {
+          if (id === 'boot-loader') return { isConnected: true, classList: { add: (c: string) => errClasses.add(c) } };
+          if (id === 'app') return { querySelector: () => null };
+          if (id === 'boot-status') return errStatus;
+          if (id === 'boot-retry') {
+            return {
+              addEventListener: (ev: string, fn: () => void) => {
+                if (ev === 'click') retryClickHandler = fn;
+              },
+            };
+          }
+          return null;
+        },
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      };
+      const errWin = {
+        location: { protocol: 'http:', reload: () => { reloaded = true; } },
+        document: errDoc,
+        matchMedia: () => ({ matches: false }),
+        setTimeout: (cb: () => void) => {
+          nextErrTimer += 1;
+          errTimers.set(nextErrTimer, cb);
+          return nextErrTimer;
+        },
+        clearTimeout: (id: number) => {
+          errTimers.delete(id);
+        },
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      };
+      runInContext(
+        builtBootScript!,
+        createContext({
+          window: errWin,
+          document: errDoc,
+          setTimeout: errWin.setTimeout,
+          clearTimeout: errWin.clearTimeout,
+        }),
+      );
+      expect(errTimers.size).toBe(1);
+      for (const cb of [...errTimers.values()]) {
+        cb();
+      }
+      expect(errClasses.has('is-error')).toBe(true);
+      expect(errStatus.textContent).toContain('超时');
+      expect(retryClickHandler).not.toBeNull();
+      retryClickHandler!();
+      expect(reloaded).toBe(true);
     });
+
+    // [Audit R84 P1 #4] Verify production Rolldown moduleIds directly prove ALL 26 intercepted Phaser modules
+    // (including CanvasSnapshot, BaseCache, CacheManager, Geom.Triangle & geom/*/Contains) are excluded while
+    // non-intercepted geom/rectangle/Contains.js & core/Game.js stay bundled.
+    const cfgForGraph = createAshtideViteConfig({ env: { SOURCE_DATE_EPOCH: '1700000000' } });
+    const buildRes = await viteBuild({
+      ...cfgForGraph,
+      configFile: false,
+      logLevel: 'silent',
+      build: {
+        ...cfgForGraph.build,
+        write: false,
+      },
+    });
+    const buildOutputs = (Array.isArray(buildRes) ? buildRes : [buildRes]).flatMap((r) =>
+      'output' in r ? r.output : [],
+    );
+    const phaserGraphChunk = buildOutputs.find(
+      (o) => o.type === 'chunk' && /^assets\/phaser-engine-[^/]+\.js$/.test(o.fileName),
+    );
+    expect(phaserGraphChunk?.type).toBe('chunk');
+    const normalizedModuleIds =
+      phaserGraphChunk && phaserGraphChunk.type === 'chunk'
+        ? phaserGraphChunk.moduleIds.map((id) => id.replace(/\\/g, '/').split('?', 1)[0] ?? '')
+        : [];
+    expect(normalizedModuleIds.some((id) => id.endsWith('/node_modules/phaser/src/core/Game.js'))).toBe(true);
+    expect(
+      normalizedModuleIds.some((id) => id.endsWith('/node_modules/phaser/src/geom/rectangle/Contains.js')),
+    ).toBe(true);
+    for (const excludedSubpath of [
+      '/node_modules/phaser/src/renderer/webgl/PipelineManager.js',
+      '/node_modules/phaser/src/gameobjects/components/FX.js',
+      '/node_modules/phaser/src/textures/parsers/index.js',
+      '/node_modules/phaser/src/textures/DynamicTexture.js',
+      '/node_modules/phaser/src/create/GenerateTexture.js',
+      '/node_modules/phaser/src/animations/AnimationManager.js',
+      '/node_modules/phaser/src/math/index.js',
+      '/node_modules/phaser/src/cameras/2d/effects/index.js',
+      '/node_modules/phaser/src/math/Matrix4.js',
+      '/node_modules/phaser/src/device/Video.js',
+      '/node_modules/phaser/src/device/Audio.js',
+      '/node_modules/phaser/src/core/DebugHeader.js',
+      '/node_modules/phaser/src/gameobjects/components/index.js',
+      '/node_modules/phaser/src/gameobjects/components/Mask.js',
+      '/node_modules/phaser/src/utils/array/index.js',
+      '/node_modules/phaser/src/data/DataManager.js',
+      '/node_modules/phaser/src/cache/CacheManager.js',
+      '/node_modules/phaser/src/cache/BaseCache.js',
+      '/node_modules/phaser/src/input/keyboard/combo/KeyCombo.js',
+      '/node_modules/phaser/src/renderer/snapshot/WebGLSnapshot.js',
+      '/node_modules/phaser/src/renderer/snapshot/CanvasSnapshot.js',
+      '/node_modules/phaser/src/geom/circle/Circle.js',
+      '/node_modules/phaser/src/geom/circle/Contains.js',
+      '/node_modules/phaser/src/geom/ellipse/Ellipse.js',
+      '/node_modules/phaser/src/geom/ellipse/Contains.js',
+      '/node_modules/phaser/src/geom/triangle/Triangle.js',
+      '/node_modules/phaser/src/geom/triangle/Contains.js',
+    ]) {
+      expect(
+        normalizedModuleIds.some((id) => id.endsWith(excludedSubpath)),
+        `expected slim phaser-engine moduleIds to exclude ${excludedSubpath}`,
+      ).toBe(false);
+    }
   }, 60_000);
 
   it('end-to-end repro CLI succeeds in --single --json mode and fails non-zero on root-absolute ASHTIDE_BASE', () => {
@@ -4285,6 +4602,26 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       expect(allDepsBody).toContain('Geom.Circle');
       expect(allDepsBody).toContain('Geom.Ellipse');
       expect(allDepsBody).toContain('Geom.Triangle');
+      // [Audit R84 P1 #4] Exact Rolldown source-header checks in dev optimizeDeps prove individual files
+      // (including CanvasSnapshot, BaseCache, Geom.Triangle & geom/*/Contains) are excluded while rectangle/Contains stays
+      expect(allDepsBody).toContain('// node_modules/phaser/src/core/Game.js');
+      expect(allDepsBody).toContain('// node_modules/phaser/src/geom/rectangle/Contains.js');
+      for (const excludedDevModule of [
+        '// node_modules/phaser/src/cache/CacheManager.js',
+        '// node_modules/phaser/src/cache/BaseCache.js',
+        '// node_modules/phaser/src/renderer/snapshot/WebGLSnapshot.js',
+        '// node_modules/phaser/src/renderer/snapshot/CanvasSnapshot.js',
+        '// node_modules/phaser/src/geom/circle/Circle.js',
+        '// node_modules/phaser/src/geom/circle/Contains.js',
+        '// node_modules/phaser/src/geom/ellipse/Ellipse.js',
+        '// node_modules/phaser/src/geom/ellipse/Contains.js',
+        '// node_modules/phaser/src/geom/triangle/Triangle.js',
+        '// node_modules/phaser/src/geom/triangle/Contains.js',
+      ]) {
+        expect(allDepsBody, `expected dev optimizeDeps to exclude ${excludedDevModule}`).not.toContain(
+          excludedDevModule,
+        );
+      }
     } finally {
       await server?.close();
       rmSync(cacheDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
