@@ -18110,4 +18110,344 @@ describe('Director Priority #1: Opening [H] Armory hint -> Rolling Settlement ->
       win.localStorage = prevStorage;
     }
   });
+
+  it('78. [Wave-32E] Armory locked-turret live-preview ▶ badge renders on unaffordable locked turrets (Run-1 8 Ash -> slots 1..5, clears title/sub/edges/isNextTarget beacon+bar), skips equipped/unlocked/affordable/suppressors, opens Showcase on click, and keeps 60 idle frames at 0 redraws & 0 earcut', () => {
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+      matchMedia?: (query: string) => { matches: boolean };
+      innerWidth?: number;
+      navigator?: { maxTouchPoints: number };
+    };
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+    const prevMatchMedia = win.matchMedia;
+    const prevInnerWidth = win.innerWidth;
+    const prevNavigator = win.navigator;
+
+    type SlotRect = { readonly x: number; readonly y: number; readonly w: number; readonly h: number };
+    type TextLike = {
+      readonly x: number;
+      readonly y: number;
+      readonly text: string;
+      readonly visible: boolean;
+      readonly fontSizePx: number;
+      readonly style: { readonly color: string };
+    };
+    type BadgeSceneAccess = Omit<SceneTestAccess, 'armoryTurretSlots' | 'turretShowcase'> & {
+      armoryTurretSlots: Array<{ titleText: TextLike; subText: TextLike }>;
+      armoryPreviewBtnLabel: TextLike;
+      turretShowcase: {
+        isOpen: () => boolean;
+        getRenderState: () => {
+          readonly turretDef: { readonly id: string } | null;
+          readonly mode: 'unlock' | 'preview';
+        };
+      };
+      getArmoryTurretSlotRect: (index: number) => SlotRect;
+      openTurretShowcase: (turretId: string, mode: 'unlock' | 'preview', applyLock?: boolean) => void;
+      closeTurretShowcase: () => void;
+    };
+
+    const BADGE_SIZE = 24;
+    const ALL_META_CARD_IDS = [
+      'ballistics-trifurcate-prism',
+      'chassis-kill-vent',
+      'survival-redline-adrenaline',
+      'chassis-overheat-blast',
+      'ballistics-ricochet-edge',
+      'tide-blood-surge',
+      'chassis-cold-bore-chamber',
+      'survival-recoil-bulwark',
+      'ballistics-shrapnel-deathburst',
+      'tide-glass-bounty',
+    ];
+    const ALL_MAXED_BONUSES = {
+      hull_reinforce: 5,
+      barrel_calibration: 5,
+      cooling_manifold: 5,
+      ash_salvage: 4,
+    };
+
+    const rectContains = (outer: SlotRect, inner: SlotRect): boolean =>
+      inner.x >= outer.x &&
+      inner.y >= outer.y &&
+      inner.x + inner.w <= outer.x + outer.w &&
+      inner.y + inner.h <= outer.y + outer.h;
+
+    const rectsOverlap = (a: SlotRect, b: SlotRect): boolean =>
+      a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+
+    const getPreviewBadgeInSlot = (gfx: SceneTestAccess['overlayGfx'], rect: SlotRect) => {
+      const bx = rect.x + rect.w - 32;
+      const by = rect.y + 20;
+      const cx = bx + BADGE_SIZE * 0.5;
+      const cy = by + BADGE_SIZE * 0.5;
+      const bgBoxes = gfx.fillRects.filter(
+        (r) =>
+          r.x === bx &&
+          r.y === by &&
+          r.w === BADGE_SIZE &&
+          r.h === BADGE_SIZE &&
+          r.color === ARMORY_SHOWCASE_COLORS.armoryPreviewFill &&
+          Math.abs(r.alpha - 0.96) < 1e-4,
+      );
+      const borderRects = gfx.fillRects.filter(
+        (r) =>
+          r.color === ARMORY_SHOWCASE_COLORS.armoryPreviewBorder &&
+          Math.abs(r.alpha - 0.92) < 1e-4 &&
+          rectContains({ x: bx, y: by, w: BADGE_SIZE, h: BADGE_SIZE }, r),
+      );
+      const playTris = gfx.fillTriangles.filter(
+        (t) =>
+          t.color === 0x7dd3fc &&
+          t.alpha === 1 &&
+          Math.abs(t.x0 - (cx - 4)) < 1e-4 &&
+          Math.abs(t.y0 - (cy - 5.5)) < 1e-4 &&
+          Math.abs(t.x1 - (cx + 5.5)) < 1e-4 &&
+          Math.abs(t.y1 - cy) < 1e-4 &&
+          Math.abs(t.x2 - (cx - 4)) < 1e-4 &&
+          Math.abs(t.y2 - (cy + 5.5)) < 1e-4,
+      );
+      return { bx, by, bgBoxes, borderRects, playTris };
+    };
+
+    const countBadgesAcrossSlots = (sa: BadgeSceneAccess): number => {
+      let total = 0;
+      for (let i = 0; i < 6; i += 1) {
+        const rect = sa.getArmoryTurretSlotRect(i);
+        const found = getPreviewBadgeInSlot(sa.overlayGfx, rect);
+        if (found.bgBoxes.length > 0 || found.playTris.length > 0) {
+          total += 1;
+        }
+      }
+      return total;
+    };
+
+    const assertZeroEarcut = (gfx: SceneTestAccess['overlayGfx'], label: string): void => {
+      expect(gfx.fillPathCalls, `${label}: zero fillPath`).toBe(0);
+      expect(gfx.strokePathCalls, `${label}: zero strokePath`).toBe(0);
+      expect(gfx.strokeRectCalls, `${label}: zero strokeRect`).toBe(0);
+      expect(gfx.fillRoundedRectCalls, `${label}: zero fillRoundedRect`).toBe(0);
+      expect(gfx.strokeRoundedRectCalls, `${label}: zero strokeRoundedRect`).toBe(0);
+      expect(gfx.fillCircleCalls, `${label}: zero fillCircle`).toBe(0);
+      expect(gfx.arcCalls, `${label}: zero arc`).toBe(0);
+    };
+
+    try {
+      // --- Part 1: Run-1 0-affordable state (8 Ash, touch mode) -> slots 1..5 render badge, slot 0 renders 0 ---
+      win.location.search = '';
+      win.localStorage = createMemoryStorage();
+      win.matchMedia = (query: string) => ({ matches: query === '(pointer: coarse)' });
+      win.innerWidth = 390;
+      win.navigator = { maxTouchPoints: 5 };
+
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        ash: 8,
+        totalAshEarned: 8,
+        unlockedTurretIds: ['ashrain'],
+        selectedTurretId: 'ashrain',
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      scene.create();
+      const s = scene as unknown as BadgeSceneAccess;
+
+      try {
+        s.sim.phase = 'defeat';
+        s.openArmory(0);
+        s.renderOverlays();
+        assertZeroEarcut(s.overlayGfx, 'run1-8ash');
+
+        // Locked header/button copy remains untouched
+        expect(s.armoryPreviewBtnLabel.text).toBe('试射当前炮');
+
+        // Slot 0 (equipped starter) renders 0 preview badges
+        const slot0Badge = getPreviewBadgeInSlot(s.overlayGfx, s.getArmoryTurretSlotRect(0));
+        expect(slot0Badge.bgBoxes).toHaveLength(0);
+        expect(slot0Badge.borderRects).toHaveLength(0);
+        expect(slot0Badge.playTris).toHaveLength(0);
+
+        // Slots 1..5 (all 5 locked unaffordable turrets) render exact 1 preview badge each, clearing titleText, subText, and card edges
+        expect(countBadgesAcrossSlots(s)).toBe(5);
+        for (let i = 1; i < 6; i += 1) {
+          const rect = s.getArmoryTurretSlotRect(i);
+          const badge = getPreviewBadgeInSlot(s.overlayGfx, rect);
+          expect(badge.bgBoxes, `slot ${i} bg box`).toHaveLength(1);
+          expect(badge.borderRects, `slot ${i} 4 border rects`).toHaveLength(4);
+          expect(badge.playTris, `slot ${i} play triangle`).toHaveLength(1);
+
+          // Existing locked slot text & #94a3b8 color contract preserved
+          const slotTexts = s.armoryTurretSlots[i]!;
+          expect(slotTexts.titleText.style.color).toBe('#94a3b8');
+          expect(slotTexts.subText.style.color).toBe('#94a3b8');
+          expect(slotTexts.subText.text).toContain('灰烬 · 轻点试射');
+
+          // Horizontal clearance: titleText (14px bold) & subText (12px) clear badge left edge (rect.x + 202), and badge clears card right edge by 8px
+          const titleRightX = slotTexts.titleText.x + estimateCjk12PxWidth(slotTexts.titleText.text) * (14 / 12);
+          const subRightX = slotTexts.subText.x + estimateCjk12PxWidth(slotTexts.subText.text);
+          expect(badge.bx - titleRightX, `slot ${i} title clears badge`).toBeGreaterThanOrEqual(50);
+          expect(badge.bx - subRightX, `slot ${i} sub clears badge`).toBeGreaterThanOrEqual(70);
+          expect(rect.x + rect.w - (badge.bx + BADGE_SIZE), `slot ${i} right margin`).toBe(8);
+          expect(badge.by - rect.y, `slot ${i} top margin`).toBe(20);
+          expect(rect.y + rect.h - (badge.by + BADGE_SIZE), `slot ${i} bottom margin`).toBe(24);
+        }
+
+        // Also check desktop longest title "[6] 折潮 · 回旋投刃" clears badge by >= 50px
+        const longestDesktopTitleW = estimateCjk12PxWidth('[6] 折潮 · 回旋投刃') * (14 / 12);
+        expect(202 - (10 + longestDesktopTitleW)).toBeGreaterThanOrEqual(50);
+
+        // 60 steady frames in Armory produce 0 idle redraws & 0 earcut calls
+        scene.update(1000, 16.67);
+        const clearsBeforeIdle60 = s.overlayGfx.clearCalls;
+        for (let f = 0; f < 60; f += 1) {
+          scene.update(1016.67 + f * 16.67, 16.67);
+        }
+        expect(s.overlayGfx.clearCalls).toBe(clearsBeforeIdle60);
+        assertZeroEarcut(s.overlayGfx, 'armory-idle-60');
+
+        // Clicking a locked turret slot directly on its ▶ preview badge launches Turret Showcase for that turret
+        const slot5Rect = s.getArmoryTurretSlotRect(5);
+        const slot5Badge = getPreviewBadgeInSlot(s.overlayGfx, slot5Rect);
+        s.handleArmoryClick(slot5Badge.bx + BADGE_SIZE * 0.5, slot5Badge.by + BADGE_SIZE * 0.5, true);
+        expect(s.turretShowcase.isOpen()).toBe(true);
+        expect(s.turretShowcase.getRenderState().turretDef?.id).toBe('tidereel');
+        expect(s.turretShowcase.getRenderState().mode).toBe('preview');
+
+        // Suppressor: Turret Showcase open renders 0 turret slot preview badges
+        s.renderOverlays();
+        assertZeroEarcut(s.overlayGfx, 'showcase-open');
+        expect(countBadgesAcrossSlots(s)).toBe(0);
+        s.closeTurretShowcase();
+        s.renderOverlays();
+        expect(countBadgesAcrossSlots(s)).toBe(5);
+
+        // --- Part 2: Unlocked turret (slot 1 unlocked) -> 0 badges on slots 0..1, 4 badges on slots 2..5 ---
+        scene.getMetaStore().resetForTesting({
+          ash: 8,
+          totalAshEarned: 88,
+          unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+          selectedTurretId: 'ashrain',
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        s.renderOverlays();
+        expect(getPreviewBadgeInSlot(s.overlayGfx, s.getArmoryTurretSlotRect(0)).bgBoxes).toHaveLength(0);
+        expect(getPreviewBadgeInSlot(s.overlayGfx, s.getArmoryTurretSlotRect(1)).bgBoxes).toHaveLength(0);
+        expect(getPreviewBadgeInSlot(s.overlayGfx, s.getArmoryTurretSlotRect(1)).playTris).toHaveLength(0);
+        for (let i = 2; i < 6; i += 1) {
+          const b = getPreviewBadgeInSlot(s.overlayGfx, s.getArmoryTurretSlotRect(i));
+          expect(b.bgBoxes, `unlocked-case slot ${i} bg`).toHaveLength(1);
+          expect(b.playTris, `unlocked-case slot ${i} tri`).toHaveLength(1);
+        }
+        expect(countBadgesAcrossSlots(s)).toBe(4);
+
+        // --- Part 3: Affordable locked turret (80 Ash -> slot 1 gold affordable) -> 0 badges on slot 1, 4 badges on slots 2..5 ---
+        scene.getMetaStore().resetForTesting({
+          ash: 80,
+          totalAshEarned: 80,
+          unlockedTurretIds: ['ashrain'],
+          selectedTurretId: 'ashrain',
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        s.renderOverlays();
+        expect(getPreviewBadgeInSlot(s.overlayGfx, s.getArmoryTurretSlotRect(0)).bgBoxes).toHaveLength(0);
+        expect(getPreviewBadgeInSlot(s.overlayGfx, s.getArmoryTurretSlotRect(1)).bgBoxes).toHaveLength(0);
+        expect(getPreviewBadgeInSlot(s.overlayGfx, s.getArmoryTurretSlotRect(1)).playTris).toHaveLength(0);
+        for (let i = 2; i < 6; i += 1) {
+          const b = getPreviewBadgeInSlot(s.overlayGfx, s.getArmoryTurretSlotRect(i));
+          expect(b.bgBoxes, `affordable-case slot ${i} bg`).toHaveLength(1);
+          expect(b.playTris, `affordable-case slot ${i} tri`).toHaveLength(1);
+        }
+        expect(countBadgesAcrossSlots(s)).toBe(4);
+
+        // --- Part 4: isNextTarget locked turret (65 Ash, cards & bonuses maxed -> slot 1 has beacon + progress bar + ▶ badge with 0 overlap) ---
+        scene.getMetaStore().resetForTesting({
+          ash: 65,
+          totalAshEarned: 3000,
+          unlockedTurretIds: ['ashrain'],
+          selectedTurretId: 'ashrain',
+          unlockedCardIds: ALL_META_CARD_IDS,
+          bonusLevels: ALL_MAXED_BONUSES,
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        s.renderOverlays();
+        assertZeroEarcut(s.overlayGfx, 'isNextTarget-turret');
+        const slot1Rect = s.getArmoryTurretSlotRect(1);
+        const topBeacons = s.overlayGfx.fillRects.filter(
+          (r) =>
+            r.color === 0xbae6fd &&
+            r.alpha === 1 &&
+            r.x === slot1Rect.x + 2 &&
+            r.y === slot1Rect.y + 1.5 &&
+            r.w === slot1Rect.w - 4 &&
+            r.h === 2,
+        );
+        const progressTroughs = s.overlayGfx.fillRects.filter(
+          (r) =>
+            r.color === 0x557085 &&
+            r.alpha === 1 &&
+            r.x === slot1Rect.x + 10 &&
+            r.y === slot1Rect.y + slot1Rect.h - 7 &&
+            r.w === slot1Rect.w - 20 &&
+            r.h === 3,
+        );
+        const progressFills = s.overlayGfx.fillRects.filter(
+          (r) =>
+            r.color === 0xbae6fd &&
+            r.alpha === 1 &&
+            r.x === slot1Rect.x + 10 &&
+            r.y === slot1Rect.y + slot1Rect.h - 7 &&
+            r.h === 3 &&
+            r.w > 0,
+        );
+        const slot1Badge = getPreviewBadgeInSlot(s.overlayGfx, slot1Rect);
+        expect(topBeacons).toHaveLength(1);
+        expect(progressTroughs).toHaveLength(1);
+        expect(progressFills).toHaveLength(1);
+        expect(slot1Badge.bgBoxes).toHaveLength(1);
+        expect(slot1Badge.borderRects).toHaveLength(4);
+        expect(slot1Badge.playTris).toHaveLength(1);
+
+        const badgeRect: SlotRect = { x: slot1Badge.bx, y: slot1Badge.by, w: BADGE_SIZE, h: BADGE_SIZE };
+        expect(rectsOverlap(badgeRect, topBeacons[0]!)).toBe(false);
+        expect(rectsOverlap(badgeRect, progressTroughs[0]!)).toBe(false);
+        expect(rectsOverlap(badgeRect, progressFills[0]!)).toBe(false);
+        expect(badgeRect.y - (topBeacons[0]!.y + topBeacons[0]!.h)).toBeCloseTo(16.5, 6);
+        expect(progressTroughs[0]!.y - (badgeRect.y + badgeRect.h)).toBe(17);
+        expect(countBadgesAcrossSlots(s)).toBe(5);
+      } finally {
+        s.events.emit('shutdown');
+      }
+
+      // --- Part 5: Suppressors (?cards=all devCardsReadOnly, ?turret=ridgebreaker devJumpMode, ?stress=20 stressTargetCount) -> 0 badges ---
+      for (const query of ['?cards=all', '?turret=ridgebreaker', '?stress=20'] as const) {
+        win.location.search = query;
+        win.localStorage = createMemoryStorage();
+        saveMetaSave(win.localStorage, {
+          ...createDefaultMetaSaveData(),
+          ash: 8,
+          totalAshEarned: 8,
+          onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+        });
+        const devScene = new AshtideScene();
+        devScene.create();
+        const ds = devScene as unknown as BadgeSceneAccess;
+        try {
+          ds.sim.phase = 'defeat';
+          ds.openArmory(0);
+          ds.renderOverlays();
+          assertZeroEarcut(ds.overlayGfx, `suppressor-${query}`);
+          expect(countBadgesAcrossSlots(ds), `suppressor ${query} draws 0 preview badges`).toBe(0);
+        } finally {
+          ds.events.emit('shutdown');
+        }
+      }
+    } finally {
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
+      win.matchMedia = prevMatchMedia;
+      win.innerWidth = prevInnerWidth;
+      win.navigator = prevNavigator;
+    }
+  });
 });

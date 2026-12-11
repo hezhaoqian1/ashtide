@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { TURRETS, TURRET_BY_ID } from '../src/data/turrets.ts';
 import {
+  ARMORY_LOCKED_PREVIEW_BADGE_SIZE,
   ARMORY_PREVIEW_BTN,
   ARMORY_SHOWCASE_COLORS,
   ARMORY_UNLOCK_PULSE_DURATION_MS,
@@ -16,6 +17,7 @@ import {
   SHOWCASE_STAT_BAR_AREA,
   SHOWCASE_SWITCH_PULSE_DURATION_MS,
   SHOWCASE_VEIL_RECT,
+  drawArmoryLockedTurretPreviewBadge,
   drawArmoryPreviewButton,
   drawArmoryUnlockPulse,
   drawRectBorderFast,
@@ -2468,6 +2470,133 @@ describe('Robustness edge cases and pure module isolation', () => {
           expect(recFade.rects[i]!.alpha).toBeCloseTo(recDefault.rects[i]!.alpha * fadeAlpha, 6);
         }
       }
+    }
+  });
+
+  it('Wave-32E: draws locked-turret live-preview ▶ badge with exact 24x24 geometry, WCAG 1.4.11 >= 3.0:1 contrast, 0 earcut/strokePath, and safe degenerate rect guards', () => {
+    expect(ARMORY_LOCKED_PREVIEW_BADGE_SIZE).toBe(24);
+
+    const sampleSlots: readonly Rect[] = [
+      { x: 30, y: 190, w: 234, h: 68 },
+      { x: 276, y: 266, w: 234, h: 68 },
+      { x: 276, y: 342, w: 234, h: 68 },
+    ];
+
+    for (const slot of sampleSlots) {
+      const rec = createStrictRecorder();
+      drawArmoryLockedTurretPreviewBadge(rec.g, slot);
+
+      // 1. Strict zero-earcut / zero-strokePath / finite / valid-style invariant
+      expect(rec.getForbiddenTotal()).toBe(0);
+      expect(rec.forbiddenCalls.strokePath).toBe(0);
+      expect(rec.forbiddenCalls.fillRoundedRect).toBe(0);
+      expect(rec.forbiddenCalls.strokeRoundedRect).toBe(0);
+      expect(rec.forbiddenCalls.fillCircle).toBe(0);
+      expect(rec.forbiddenCalls.arc).toBe(0);
+      expect(rec.forbiddenCalls.fillPath).toBe(0);
+      expect(rec.getNonFiniteArgs()).toBe(0);
+      expect(rec.getInvalidStyleArgs()).toBe(0);
+
+      // 2. Exact primitives: 1 fill box + 4 1px border rects = 5 fillRects, 1 play triangle
+      expect(rec.rects).toHaveLength(5);
+      expect(rec.tris).toHaveLength(1);
+
+      const expectedX = slot.x + slot.w - 32;
+      const expectedY = slot.y + 20;
+      const expectedBadge: Rect = {
+        x: expectedX,
+        y: expectedY,
+        w: ARMORY_LOCKED_PREVIEW_BADGE_SIZE,
+        h: ARMORY_LOCKED_PREVIEW_BADGE_SIZE,
+      };
+      expect(rectContains(slot, expectedBadge)).toBe(true);
+      // Right edge clearance = 8px, top #bae6fd beacon (y+1.5..3.5) clearance = 16.5px, bottom progress bar (y+61..64) clearance = 17px
+      expect((slot.x + slot.w) - (expectedBadge.x + expectedBadge.w)).toBe(8);
+      expect(expectedBadge.y - (slot.y + 3.5)).toBeCloseTo(16.5, 6);
+      expect((slot.y + slot.h - 7) - (expectedBadge.y + expectedBadge.h)).toBe(17);
+
+      for (const r of rec.rects) {
+        expect(rectContains(expectedBadge, r)).toBe(true);
+      }
+
+      const bgBox = rec.rects[0]!;
+      expect(bgBox.x).toBe(expectedX);
+      expect(bgBox.y).toBe(expectedY);
+      expect(bgBox.w).toBe(24);
+      expect(bgBox.h).toBe(24);
+      expect(bgBox.color).toBe(ARMORY_SHOWCASE_COLORS.armoryPreviewFill);
+      expect(bgBox.color).toBe(0x1a2230);
+      expect(bgBox.alpha).toBeCloseTo(0.96, 6);
+
+      const borderRects = rec.rects.slice(1);
+      expect(borderRects).toHaveLength(4);
+      for (const br of borderRects) {
+        expect(br.color).toBe(ARMORY_SHOWCASE_COLORS.armoryPreviewBorder);
+        expect(br.color).toBe(0x7cc7e8);
+        expect(br.alpha).toBeCloseTo(0.92, 6);
+      }
+      // Exact 1px trim segments (top, bottom, left, right)
+      expect(borderRects[0]).toMatchObject({ x: expectedX, y: expectedY, w: 24, h: 1 });
+      expect(borderRects[1]).toMatchObject({ x: expectedX, y: expectedY + 23, w: 24, h: 1 });
+      expect(borderRects[2]).toMatchObject({ x: expectedX, y: expectedY + 1, w: 1, h: 22 });
+      expect(borderRects[3]).toMatchObject({ x: expectedX + 23, y: expectedY + 1, w: 1, h: 22 });
+
+      const tri = rec.tris[0]!;
+      const cx = expectedX + 12;
+      const cy = expectedY + 12;
+      expect(tri.color).toBe(0x7dd3fc);
+      expect(tri.alpha).toBe(1);
+      expect(tri.x0).toBeCloseTo(cx - 4, 6);
+      expect(tri.y0).toBeCloseTo(cy - 5.5, 6);
+      expect(tri.x1).toBeCloseTo(cx + 5.5, 6);
+      expect(tri.y1).toBeCloseTo(cy, 6);
+      expect(tri.x2).toBeCloseTo(cx - 4, 6);
+      expect(tri.y2).toBeCloseTo(cy + 5.5, 6);
+      // Triangle stays strictly inside the 1px border interior
+      expect(Math.min(tri.x0, tri.x1, tri.x2)).toBeGreaterThan(expectedX + 1);
+      expect(Math.max(tri.x0, tri.x1, tri.x2)).toBeLessThan(expectedX + 23);
+      expect(Math.min(tri.y0, tri.y1, tri.y2)).toBeGreaterThan(expectedY + 1);
+      expect(Math.max(tri.y0, tri.y1, tri.y2)).toBeLessThan(expectedY + 23);
+      // Strict Painter's order: bg box -> 4 border rects -> play triangle
+      expect(bgBox.order).toBeLessThan(borderRects[0]!.order);
+      expect(borderRects[3]!.order).toBeLessThan(tri.order);
+
+      // 3. WCAG 1.4.11 non-text contrast (>= 3.0:1) against both normal locked (0x12161f) & isNextTarget locked (0x13202b) slots
+      for (const lockedSlotBg of [0x12161f, 0x13202b] as const) {
+        expect(
+          blendedContrast(borderRects[0]!.color, borderRects[0]!.alpha, lockedSlotBg),
+          `border vs locked slot 0x${lockedSlotBg.toString(16)}`,
+        ).toBeGreaterThanOrEqual(3.0);
+        const blendedBadgeFill = blendOverBg(bgBox.color, bgBox.alpha, lockedSlotBg);
+        expect(
+          wcagContrast(tri.color, blendedBadgeFill),
+          `triangle vs blended badge fill over 0x${lockedSlotBg.toString(16)}`,
+        ).toBeGreaterThanOrEqual(3.0);
+      }
+      expect(
+        blendedContrast(borderRects[0]!.color, borderRects[0]!.alpha, bgBox.color),
+        'border vs badge fill 0x1a2230',
+      ).toBeGreaterThanOrEqual(3.0);
+      expect(wcagContrast(tri.color, bgBox.color), 'triangle vs 0x1a2230').toBeGreaterThanOrEqual(9.0);
+    }
+
+    // 4. Non-finite, non-positive, and too-small degenerate rects emit 0 draw calls without throwing
+    const degenerateRects: readonly Rect[] = [
+      { x: Number.NaN, y: 190, w: 234, h: 68 },
+      { x: 30, y: Number.POSITIVE_INFINITY, w: 234, h: 68 },
+      { x: 30, y: 190, w: Number.NEGATIVE_INFINITY, h: 68 },
+      { x: 30, y: 190, w: 234, h: Number.NaN },
+      { x: 30, y: 190, w: 0, h: 68 },
+      { x: 30, y: 190, w: -20, h: 68 },
+      { x: 30, y: 190, w: 234, h: 0 },
+      { x: 30, y: 190, w: 234, h: -68 },
+      { x: 30, y: 190, w: 24, h: 68 },
+      { x: 30, y: 190, w: 234, h: 40 },
+    ];
+    for (const bad of degenerateRects) {
+      const recBad = createStrictRecorder();
+      drawArmoryLockedTurretPreviewBadge(recBad.g, bad);
+      expect(recBad.getTotalCalls(), `degenerate rect ${JSON.stringify(bad)}`).toBe(0);
     }
   });
 
