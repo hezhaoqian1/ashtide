@@ -1,0 +1,511 @@
+import { describe, expect, it } from 'vitest';
+import {
+  ALL_UPGRADE_CARDS,
+  BATCH4A1_EXPANSION_CARDS,
+  BATCH4A1_VISUAL_META_BY_ID,
+  EXPANSION_UPGRADE_CARDS,
+  getCardVisualMeta,
+} from '../src/data/cardsExpansion.ts';
+import { FIELD_TUNINGS } from '../src/data/tunings.ts';
+import { TURRET_BY_ID } from '../src/data/turrets.ts';
+import {
+  DEFAULT_ASHER_SPEC,
+  TURRET_X,
+  applyFieldTuning,
+  applyUpgradeCard,
+  createSimState,
+  hashSimState,
+  stepSim,
+  turretDefToCreateSimOptions,
+  type Asher,
+  type SimInput,
+  type SimState,
+  type TideConfig,
+  type TideProvider,
+} from '../src/sim/index.ts';
+
+const IDLE_INPUT: SimInput = { aimX: TURRET_X, aimY: 360, holdFire: false };
+
+function makeStaticTideProvider(tideConfig: TideConfig): TideProvider {
+  return (tide) => ({ ...tideConfig, tide });
+}
+
+function makeDormantTideConfig(): TideConfig {
+  return {
+    tide: 1,
+    name: 'Batch4A Test Tide',
+    isBossTide: false,
+    intermissionTicks: 0,
+    groups: [
+      {
+        startDelayTicks: 99_999,
+        count: 1,
+        spawnIntervalTicks: 60,
+        spec: {
+          ...DEFAULT_ASHER_SPEC,
+          maxHp: 40,
+          armor: 0,
+          speed: 30,
+          radius: 12,
+          contactDamage: 8,
+          reward: 5,
+        },
+      },
+    ],
+  };
+}
+
+function injectAsher(state: SimState, overrides: Partial<Asher> = {}): Asher {
+  const id = state.nextEntityId;
+  state.nextEntityId += 1;
+  const maxHp = overrides.maxHp ?? overrides.hp ?? 300;
+  const maxShield = overrides.maxShield ?? overrides.shield ?? 0;
+  const asher: Asher = {
+    id,
+    kind: overrides.kind ?? 'ash-crawler',
+    name: overrides.name ?? '灰爬者',
+    archetype: overrides.archetype ?? 'crawler',
+    x: overrides.x ?? 270,
+    y: overrides.y ?? 340,
+    vx: overrides.vx ?? 0,
+    vy: overrides.vy ?? 0,
+    radius: overrides.radius ?? 14,
+    hp: overrides.hp ?? maxHp,
+    maxHp,
+    shield: overrides.shield ?? maxShield,
+    maxShield,
+    armor: overrides.armor ?? 0,
+    hardness: overrides.hardness ?? 0,
+    speed: overrides.speed ?? 0,
+    contactDamage: overrides.contactDamage ?? 10,
+    reward: overrides.reward ?? 5,
+    isBoss: overrides.isBoss ?? false,
+    formIndex: overrides.formIndex ?? 0,
+    hitFlashMs: 0,
+    ...overrides,
+  };
+  state.ashers.push(asher);
+  return asher;
+}
+
+function createCombatState(
+  seed = 4041,
+  turretId: keyof typeof TURRET_BY_ID = 'ridgebreaker',
+  startTide = 5,
+): SimState {
+  return createSimState(seed, {
+    ...turretDefToCreateSimOptions(TURRET_BY_ID[turretId]),
+    startTide,
+    enableUpgrades: false,
+    tideProvider: makeStaticTideProvider(makeDormantTideConfig()),
+  });
+}
+
+function stepMany(state: SimState, ticks: number, input: SimInput = IDLE_INPUT): void {
+  for (let i = 0; i < ticks; i += 1) {
+    stepSim(state, input);
+  }
+}
+
+describe('Batch 4A Staged Cards (#27, #34, #40, #47, #51)', () => {
+  it('stays staged out of live 50-card pool while passing all copy redlines', () => {
+    expect(EXPANSION_UPGRADE_CARDS.length).toBe(30);
+    expect(ALL_UPGRADE_CARDS.length).toBe(50);
+    expect(BATCH4A1_EXPANSION_CARDS.map((c) => c.id)).toEqual([
+      'tide-kiln-draft-bellows',
+      'tide-rail-corridor-protocol',
+      'ballistics-shatter-breach-charge',
+      'chassis-twin-beam-filament',
+      'survival-slag-plate-converter',
+    ]);
+    const devCopyRe = /\bDPS\b|路距|距内|px|\d+u\b|叠成|拉满|白嫖|翻车|不讲理|护甲穿透|燃烧弹|脉冲|激光|暴走/i;
+    for (const card of BATCH4A1_EXPANSION_CARDS) {
+      expect(ALL_UPGRADE_CARDS.some((c) => c.id === card.id)).toBe(false);
+      expect(card.oneLiner.length).toBeLessThanOrEqual(28);
+      expect(card.ruleHook.ruleChangeSummary.length).toBeLessThanOrEqual(192);
+      const meta = BATCH4A1_VISUAL_META_BY_ID[card.id];
+      expect(meta).toBeDefined();
+      expect(getCardVisualMeta(card.id)).toBe(meta);
+      expect(meta!.cardSummary.length).toBeLessThanOrEqual(25);
+      expect(/\d/.test(meta!.cardSummary)).toBe(false);
+      expect(meta!.detailSummary.length).toBeLessThanOrEqual(165);
+      expect(devCopyRe.test(meta!.detailSummary)).toBe(false);
+      expect(devCopyRe.test(meta!.cardSummary)).toBe(false);
+    }
+  });
+
+  it('preserves baseline 20-card determinism and hash bit-for-bit when Batch 4A is unowned', () => {
+    const a = createSimState(4049, { enableUpgrades: false });
+    const b = createSimState(4049, { enableUpgrades: false });
+    for (let t = 0; t < 180; t += 1) {
+      const input: SimInput = { holdFire: t % 6 < 4, aimX: 270, aimY: 300, throttleTier: 1 };
+      stepSim(a, input);
+      stepSim(b, input);
+    }
+    expect(hashSimState(a)).toBe(hashSimState(b));
+    expect(a.filaments).toBeUndefined();
+    expect(a.expansionMods).toBeUndefined();
+  });
+
+  it('#27 灰窑鼓风潮: triggers 4.5s kiln wind after 14.0s, forces +5/s heat, boosts non-Boss speed 1.10x, applies scorch burn & +0.40 crit mult', () => {
+    const state = createCombatState(4027, 'ridgebreaker');
+    expect(applyUpgradeCard(state, 'tide-kiln-draft-bellows', BATCH4A1_EXPANSION_CARDS)).toBe(true);
+    const em = state.expansionMods!;
+    expect(em.hasKilnDraftBellows).toBe(true);
+    expect(em.kilnDraftCooldownTicks).toBe(840);
+    expect(em.kilnDraftActiveTicks).toBe(0);
+
+    // Run 839 calm ticks: wind not active yet
+    stepMany(state, 839);
+    expect(em.kilnDraftActiveTicks).toBe(0);
+    expect(state.turret.heat).toBe(0);
+
+    // Tick 840 activates kiln wind (270 ticks = 4.50s)
+    const startEvs = stepSim(state, IDLE_INPUT);
+    expect(startEvs.some((e) => e.type === 'kiln_draft_wind' && e.active === true && e.durationTicks === 270)).toBe(true);
+    expect(em.kilnDraftActiveTicks).toBe(270);
+
+    // Place a non-Boss crawler and a Boss to verify 1.10x speed ONLY affects non-Boss
+    const crawler = injectAsher(state, { x: 180, y: 200, speed: 60, vy: 60, hp: 500, maxHp: 500 });
+    const boss = injectAsher(state, { x: 360, y: 200, speed: 60, vy: 60, hp: 5000, maxHp: 5000, isBoss: true, entranceComplete: true });
+    const crawlerY0 = crawler.y;
+    const bossY0 = boss.y;
+
+    // Step 120 ticks (2.0s) idle during kiln wind -> forced heat should be exactly 10.0 (2.0 * 5.0)
+    stepMany(state, 120);
+    expect(state.turret.heat).toBeCloseTo(10.0, 4);
+    expect(crawler.y - crawlerY0).toBeCloseTo(120 * (60 * 1.10) / 60, 2);
+    expect(boss.y - bossY0).toBeCloseTo(120 * 60 / 60, 2);
+
+    // Fire during active kiln wind at hitTarget -> applies 2.0s 22 dps scorch burn & +0.40 crit mult
+    const hitTarget = injectAsher(state, { x: 270, y: 360, speed: 0, vy: 0, hp: 600, maxHp: 600, armor: 0 });
+    state.turret.spec = { ...state.turret.spec, critChance: 1.0, critMultiplier: 1.5, damage: 20, spreadRad: 0 };
+    let sawCritDmg = 0;
+    for (let t = 0; t < 20; t += 1) {
+      const evs = stepSim(state, { holdFire: true, aimX: hitTarget.x, aimY: hitTarget.y, throttleTier: 1 });
+      for (const e of evs) {
+        if (e.type === 'hit' && e.targetId === hitTarget.id && e.isCrit) {
+          sawCritDmg = e.damage;
+        }
+      }
+      if (sawCritDmg > 0) break;
+    }
+    // Base critMultiplier 1.5 + #27 0.40 = 1.90x -> 20 * 1.90 = 38 damage!
+    expect(sawCritDmg).toBeCloseTo(38, 1);
+    expect(hitTarget.scorchBurnTicksLeft ?? 0).toBeGreaterThan(100);
+    expect(hitTarget.scorchBurnDps).toBeCloseTo(22, 2);
+
+    // Verify scorch burn ticks down HP even WITHOUT #45 slag-contagion owned
+    const hpAfterHit = hitTarget.hp;
+    stepMany(state, 60);
+    expect(hitTarget.hp).toBeLessThan(hpAfterHit - 18);
+
+    // Finish remaining wind ticks and verify wind turns off cleanly
+    let sawEnd = false;
+    for (let t = 0; t < 120; t += 1) {
+      const evs = stepSim(state, IDLE_INPUT);
+      if (evs.some((e) => e.type === 'kiln_draft_wind' && e.active === false)) {
+        sawEnd = true;
+        break;
+      }
+    }
+    expect(sawEnd).toBe(true);
+    expect(em.kilnDraftActiveTicks).toBe(0);
+    expect(em.kilnDraftCooldownTicks).toBe(840);
+  });
+
+  it('#34 铁轨双渠令: compresses non-Boss spawns onto left/right rails (175±23 / 365±23) and applies 22% mutual DR only when opposite rail has live peer within 80u (60px)', () => {
+    const tideWithSwarm: TideConfig = {
+      tide: 1,
+      name: 'Rail Test',
+      isBossTide: false,
+      intermissionTicks: 0,
+      groups: [
+        {
+          startDelayTicks: 0,
+          count: 16,
+          spawnIntervalTicks: 9,
+          spec: {
+            ...DEFAULT_ASHER_SPEC,
+            maxHp: 100,
+            armor: 0,
+            speed: 45,
+            radius: 12,
+            contactDamage: 8,
+            reward: 5,
+          },
+        },
+      ],
+    };
+    const state = createSimState(4034, {
+      ...turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker),
+      startTide: 5,
+      enableUpgrades: false,
+      tideProvider: makeStaticTideProvider(tideWithSwarm),
+    });
+    expect(applyUpgradeCard(state, 'tide-rail-corridor-protocol', BATCH4A1_EXPANSION_CARDS)).toBe(true);
+    stepMany(state, 180);
+    expect(state.ashers.length).toBeGreaterThanOrEqual(12);
+    let leftCount = 0;
+    let rightCount = 0;
+    for (const a of state.ashers) {
+      const inLeft = a.x >= 175 - 23 - 1e-6 && a.x <= 175 + 23 + 1e-6;
+      const inRight = a.x >= 365 - 23 - 1e-6 && a.x <= 365 + 23 + 1e-6;
+      expect(inLeft || inRight).toBe(true);
+      if (inLeft) leftCount += 1;
+      if (inRight) rightCount += 1;
+    }
+    expect(leftCount).toBeGreaterThan(0);
+    expect(rightCount).toBeGreaterThan(0);
+
+    // Test mutual 22% DR vs broken DR when opposite rail peer is > 60px away
+    const drState = createCombatState(4035, 'ridgebreaker');
+    expect(applyUpgradeCard(drState, 'tide-rail-corridor-protocol', BATCH4A1_EXPANSION_CARDS)).toBe(true);
+    drState.turret.spec = { ...drState.turret.spec, damage: 100, critChance: 0, spreadRad: 0, fireRate: 2 };
+    const leftMob = injectAsher(drState, { x: 175, y: 360, hp: 500, maxHp: 500, armor: 0, speed: 0, vy: 0 });
+    const rightPeer = injectAsher(drState, { x: 365, y: 390, hp: 500, maxHp: 500, armor: 0, speed: 0, vy: 0 });
+
+    let pairedDmg = 0;
+    for (let t = 0; t < 25; t += 1) {
+      const evs = stepSim(drState, { holdFire: true, aimX: leftMob.x, aimY: leftMob.y, throttleTier: 1 });
+      const hit = evs.find((e) => e.type === 'hit' && e.targetId === leftMob.id);
+      if (hit && hit.type === 'hit') {
+        pairedDmg = hit.damage;
+        break;
+      }
+    }
+    expect(pairedDmg).toBeCloseTo(78, 1);
+
+    // Move opposite rail peer outside 60px band -> DR disappears, full 100 damage!
+    rightPeer.y = 480;
+    drState.turret.fireCooldown = 0;
+    let soloDmg = 0;
+    for (let t = 0; t < 25; t += 1) {
+      const evs = stepSim(drState, { holdFire: true, aimX: leftMob.x, aimY: leftMob.y, throttleTier: 1 });
+      const hit = evs.find((e) => e.type === 'hit' && e.targetId === leftMob.id);
+      if (hit && hit.type === 'hit') {
+        soloDmg = hit.damage;
+        break;
+      }
+    }
+    expect(soloDmg).toBeCloseTo(100, 1);
+  });
+
+  it('#40 破盾定向装药: reduces shield damage efficiency to 86% and blasts a 55° 170u cone behind broken shield without recursion', () => {
+    const state = createCombatState(4040, 'ridgebreaker');
+    expect(applyUpgradeCard(state, 'ballistics-shatter-breach-charge', BATCH4A1_EXPANSION_CARDS)).toBe(true);
+    state.turret.spec = { ...state.turret.spec, damage: 100, critChance: 0, spreadRad: 0, pierce: 0 };
+
+    const frontShielded = injectAsher(state, {
+      x: 270, y: 420, hp: 300, maxHp: 300, shield: 100, maxShield: 100, armor: 0, speed: 0, vy: 0,
+    });
+    const behindTarget = injectAsher(state, {
+      x: 270, y: 340, hp: 300, maxHp: 300, shield: 100, maxShield: 100, armor: 0, speed: 0, vy: 0,
+    });
+    const sideTarget = injectAsher(state, {
+      x: 370, y: 420, hp: 300, maxHp: 300, shield: 0, maxShield: 0, armor: 0, speed: 0, vy: 0,
+    });
+
+    // Shot 1: takes 86 shield dmg (no break yet)
+    let shot1Hit = false;
+    for (let t = 0; t < 25; t += 1) {
+      const evs = stepSim(state, { holdFire: true, aimX: frontShielded.x, aimY: frontShielded.y, throttleTier: 1 });
+      if (evs.some((e) => e.type === 'hit' && e.targetId === frontShielded.id)) {
+        shot1Hit = true;
+        break;
+      }
+    }
+    expect(shot1Hit).toBe(true);
+    expect(frontShielded.shield).toBeCloseTo(14, 1);
+    expect(behindTarget.shield).toBe(100);
+
+    // Shot 2: shatters remaining 14 shield -> triggers shatter_breach_cone (85 dmg), breaks behindTarget's shield -> ZERO recursion!
+    behindTarget.shield = 20;
+    const farBehind = injectAsher(state, { x: 270, y: 220, hp: 300, maxHp: 300, speed: 0, vy: 0 });
+    const behindYBefore = behindTarget.y;
+    let coneEvents = 0;
+    state.turret.fireCooldown = 0;
+    for (let t = 0; t < 25; t += 1) {
+      const evs = stepSim(state, { holdFire: true, aimX: frontShielded.x, aimY: frontShielded.y, throttleTier: 1 });
+      for (const e of evs) {
+        if (e.type === 'shatter_breach_cone') {
+          coneEvents += 1;
+          expect(e.damage).toBeCloseTo(85, 1);
+          expect(e.hitCount).toBe(1);
+        }
+      }
+      if (coneEvents > 0) break;
+    }
+    expect(coneEvents).toBe(1);
+    expect(behindTarget.shield).toBe(0);
+    expect(behindTarget.hp).toBeLessThan(300);
+    expect(behindTarget.y).toBeLessThan(behindYBefore);
+    expect(sideTarget.hp).toBe(300);
+    expect(farBehind.hp).toBe(300);
+  });
+
+  it('#47 跨发弧丝: penalizes same-spot (<40u) follow-up to 80%, stretches electric filament on spaced volleys (40–220u), slows & zaps without stacking overlaps', () => {
+    const state = createCombatState(4047, 'ridgebreaker');
+    expect(applyUpgradeCard(state, 'chassis-twin-beam-filament', BATCH4A1_EXPANSION_CARDS)).toBe(true);
+    state.turret.spec = { ...state.turret.spec, damage: 50, critChance: 0, spreadRad: 0, fireRate: 2, pierce: 0 };
+
+    const leftMob = injectAsher(state, { x: 180, y: 400, hp: 500, maxHp: 500, armor: 0, speed: 0, vy: 0, kbResist: 1 });
+    const midMob = injectAsher(state, { x: 240, y: 400, hp: 500, maxHp: 500, armor: 0, speed: 60, vy: 60, kbResist: 0 });
+    const rightMob = injectAsher(state, { x: 300, y: 400, hp: 500, maxHp: 500, armor: 0, speed: 0, vy: 0, kbResist: 1 });
+
+    let v1Dmg = 0;
+    for (let t = 0; t < 25; t += 1) {
+      const evs = stepSim(state, { holdFire: true, aimX: leftMob.x, aimY: leftMob.y, throttleTier: 1 });
+      const h = evs.find((e) => e.type === 'hit' && e.targetId === leftMob.id);
+      if (h && h.type === 'hit') { v1Dmg = h.damage; break; }
+    }
+    expect(v1Dmg).toBeCloseTo(50, 1);
+
+    state.turret.fireCooldown = 0;
+    let v2Dmg = 0;
+    for (let t = 0; t < 25; t += 1) {
+      const evs = stepSim(state, { holdFire: true, aimX: leftMob.x, aimY: leftMob.y, throttleTier: 1 });
+      const h = evs.find((e) => e.type === 'hit' && e.targetId === leftMob.id);
+      if (h && h.type === 'hit') { v2Dmg = h.damage; break; }
+    }
+    expect(v2Dmg).toBeCloseTo(40, 1);
+    expect(state.filaments?.length ?? 0).toBe(0);
+
+    state.turret.fireCooldown = 0;
+    let spawnedFilament = false;
+    let v3Dmg = 0;
+    for (let t = 0; t < 25; t += 1) {
+      const evs = stepSim(state, { holdFire: true, aimX: rightMob.x, aimY: rightMob.y, throttleTier: 1 });
+      if (evs.some((e) => e.type === 'filament_spawn')) spawnedFilament = true;
+      const h = evs.find((e) => e.type === 'hit' && e.targetId === rightMob.id);
+      if (h && h.type === 'hit') { v3Dmg = h.damage; break; }
+    }
+    expect(v3Dmg).toBeCloseTo(50, 1);
+    expect(spawnedFilament).toBe(true);
+    expect(state.filaments?.length).toBe(1);
+
+    midMob.y = 400;
+    const midHpBefore = midMob.hp;
+    stepMany(state, 3);
+    expect(midHpBefore - midMob.hp).toBeCloseTo(24, 1);
+    expect(midMob.filamentSlowTicksLeft ?? 0).toBeGreaterThan(0);
+
+    state.filaments!.push({
+      id: state.nextEntityId++,
+      x1: 180, y1: 400, x2: 300, y2: 400,
+      remainingTicks: 96, maxTicks: 96, pulseCooldownTicks: 1, createdAtTick: state.tick - 1,
+    });
+    const hpAfterFirstZap = midMob.hp;
+    stepMany(state, 5);
+    expect(midMob.hp).toBe(hpAfterFirstZap);
+  });
+
+  it('#51 熔壳铸盾炉: converts tide-clear & card heals at 1.8x into cross-tide barrier (cap 75% maxHp, 48/tide), boosts shielded cooling +12%, halves tuning heal', () => {
+    const oneMobTide: TideConfig = {
+      tide: 1,
+      name: 'SlagPlate Tide',
+      isBossTide: false,
+      intermissionTicks: 0,
+      groups: [
+        {
+          startDelayTicks: 0,
+          count: 1,
+          spawnIntervalTicks: 60,
+          spec: {
+            ...DEFAULT_ASHER_SPEC,
+            maxHp: 10,
+            armor: 0,
+            speed: 30,
+            radius: 12,
+            contactDamage: 8,
+            reward: 5,
+          },
+        },
+      ],
+    };
+    const state = createSimState(4051, {
+      ...turretDefToCreateSimOptions(TURRET_BY_ID.ridgebreaker),
+      startTide: 5,
+      maxHp: 100,
+      clearHealAmount: 0,
+      enableUpgrades: false,
+      tideProvider: makeStaticTideProvider(oneMobTide),
+    });
+    expect(applyUpgradeCard(state, 'survival-slag-plate-converter', BATCH4A1_EXPANSION_CARDS)).toBe(true);
+    expect(state.cardMods.ventBarrierMax).toBeGreaterThanOrEqual(75);
+
+    // Damage hull to 60/100 and apply #17 armor-break salvage (3 HP heal -> 5.4 barrier, 0 HP healed!)
+    state.hp = 60;
+    expect(applyUpgradeCard(state, 'tide-armor-salvage-bounty')).toBe(true);
+    const shieldedMob = injectAsher(state, { x: 270, y: 400, hp: 50, maxHp: 50, shield: 10, maxShield: 10, speed: 0, vy: 0 });
+    state.turret.spec = { ...state.turret.spec, damage: 40, critChance: 0, spreadRad: 0 };
+    for (let t = 0; t < 25; t += 1) {
+      stepSim(state, { holdFire: true, aimX: shieldedMob.x, aimY: shieldedMob.y, throttleTier: 1 });
+      if (shieldedMob.shield <= 0) break;
+    }
+    expect(state.hp).toBe(60);
+    expect(state.cardMods.ventBarrierHp).toBeCloseTo(5.4, 2);
+
+    // Shielded cooling bonus (+12% passive cooling while ventBarrierHp > 0)
+    const coolBaseline = createCombatState(4052, 'ridgebreaker');
+    const coolSlag = createCombatState(4052, 'ridgebreaker');
+    applyUpgradeCard(coolSlag, 'survival-slag-plate-converter', BATCH4A1_EXPANSION_CARDS);
+    coolBaseline.turret.heat = 50;
+    coolSlag.turret.heat = 50;
+    coolSlag.cardMods.ventBarrierHp = 20;
+    stepMany(coolBaseline, 60);
+    stepMany(coolSlag, 60);
+    const baseCooled = 50 - coolBaseline.turret.heat;
+    const slagCooled = 50 - coolSlag.turret.heat;
+    expect(slagCooled / baseCooled).toBeCloseTo(1.12, 2);
+
+    // Field tuning hull_repair heals at 50% only
+    const hullRepairTuning = FIELD_TUNINGS.find((t) => t.effect.kind === 'hull_repair')!;
+    expect(hullRepairTuning).toBeDefined();
+    const expectedHalf =
+      hullRepairTuning.effect.kind === 'hull_repair' ? hullRepairTuning.effect.instantRepair * 0.5 : 0;
+    const hpBeforeTuning = state.hp;
+    expect(applyFieldTuning(state, hullRepairTuning.id)).toBe(true);
+    expect(state.hp - hpBeforeTuning).toBeCloseTo(expectedHalf, 2);
+
+    // Clear tide 5 -> tide-clear auto repair converts at 1.8x & persists into Tide 6!
+    const hpBeforeClear = state.hp;
+    const barBeforeClear = state.cardMods.ventBarrierHp;
+    for (let t = 0; t < 240; t += 1) {
+      stepSim(state, { holdFire: true, aimX: state.ashers[0]?.x ?? 270, aimY: state.ashers[0]?.y ?? 200, throttleTier: 1 });
+      if (state.tide >= 6) break;
+    }
+    expect(state.tide).toBe(6);
+    expect(state.hp).toBe(hpBeforeClear);
+    expect(state.cardMods.ventBarrierHp).toBeGreaterThan(barBeforeClear + 10);
+    expect(state.expansionMods!.slagPlateBarrierConvertedInTide).toBe(0);
+  });
+
+  it('maintains deterministic JSON round-trip and identical hashSimState across all 5 Batch 4A cards', () => {
+    const runWithAll = (roundTripAt: number): string => {
+      const s = createCombatState(4099, 'ridgebreaker');
+      for (const card of BATCH4A1_EXPANSION_CARDS) {
+        applyUpgradeCard(s, card.id, BATCH4A1_EXPANSION_CARDS);
+      }
+      injectAsher(s, { x: 175, y: 380, hp: 500, maxHp: 500, shield: 80, maxShield: 80, speed: 20, vy: 20 });
+      injectAsher(s, { x: 365, y: 390, hp: 500, maxHp: 500, shield: 80, maxShield: 80, speed: 20, vy: 20 });
+      let cur = s;
+      for (let t = 0; t < 180; t += 1) {
+        if (t === roundTripAt) {
+          cur = JSON.parse(JSON.stringify(cur)) as SimState;
+        }
+        const target = cur.ashers[t % Math.max(1, cur.ashers.length)];
+        stepSim(cur, {
+          holdFire: true,
+          aimX: target?.x ?? 270,
+          aimY: target?.y ?? 350,
+          throttleTier: 1,
+        });
+      }
+      return hashSimState(cur);
+    };
+    const hDirect = runWithAll(-1);
+    const hRoundTrip = runWithAll(90);
+    expect(hRoundTrip).toBe(hDirect);
+  });
+});

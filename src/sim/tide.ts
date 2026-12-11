@@ -31,9 +31,11 @@ import type {
 import {
   applyVolatileAshfallOnSpawnExpansion,
   computeStormPylonSpitterStopRangeExpansion,
+  convertHullHealToBarrierExpansion,
   getExpansionEnemyVitalityMult,
   getExpansionExtraSpittersForTide,
   onBeginTideExpansion,
+  resolveRailCorridorSpawnXExpansion,
 } from './cardsExpansion.ts';
 import {
   ARMOR_HARDNESS_SCALE,
@@ -1639,6 +1641,10 @@ export function spawnAsherFromSpec(
     }
   }
 
+  if (!isBoss && overrideY === undefined && state.expansionMods?.hasRailCorridorProtocol === true) {
+    x = resolveRailCorridorSpawnXExpansion(state, x, laneX, rawMinX, rawMaxX, centerX, y, radius);
+  }
+
   const id = state.nextEntityId;
   state.nextEntityId += 1;
 
@@ -1922,12 +1928,13 @@ export function beginTide(
   cm.aegisCooldownTicks = 0;
   cm.counterSalvoCooldownTicks = 0;
   const maxVentBar = sanitizeFinite(cm.ventBarrierMax, 0, 0, 1_000_000);
-  // Base #16 and expansion #49/#50/#59 preserve cross-tide barrier clamped to ventBarrierMax
+  // Base #16 and expansion #49/#50/#51/#59 preserve cross-tide barrier clamped to ventBarrierMax
   const preservesCrossTideBarrier =
     cm.hasManualVentBarrier ||
     state.expansionMods?.hasAegisDischarge === true ||
     state.expansionMods?.hasBulwarkSlam === true ||
-    state.expansionMods?.hasWeldDroneBay === true;
+    state.expansionMods?.hasWeldDroneBay === true ||
+    state.expansionMods?.hasSlagPlateConverter === true;
   cm.ventBarrierHp =
     preservesCrossTideBarrier && maxVentBar > 0
       ? Math.min(maxVentBar, sanitizeFinite(cm.ventBarrierHp, 0, 0, maxVentBar))
@@ -2526,7 +2533,9 @@ export function stepTideSpawner(
       const repairMult = sanitizeFinite(state.cardMods.tideRepairMultiplier, 1, 0, 100);
       const totalRepair = Math.round((DEFAULT_TIDE_CLEAR_REPAIR + clearHeal) * repairMult);
       if (totalRepair > 0 && state.hp > 0) {
-        state.hp = normalizeHp(state.hp + totalRepair, state.maxHp);
+        if (convertHullHealToBarrierExpansion(state, totalRepair) < 0) {
+          state.hp = normalizeHp(state.hp + totalRepair, state.maxHp);
+        }
       }
 
       const cm = state.cardMods;

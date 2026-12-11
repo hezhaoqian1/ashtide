@@ -311,6 +311,11 @@ export function hashSimState(state: SimState): string {
     h = hashTaggedInt(h, 0x4b81, a.barricadeSlowTicksLeft ?? 0);
     h = hashTaggedFloat(h, 0x4b82, a.barricadeSlowSpeedMult ?? 1, 1);
     h = hashTaggedBool(h, 0x4b41, a.isVolatileAshfall === true);
+    h = hashTaggedInt(h, 0x4a81, a.filamentSlowTicksLeft ?? 0);
+    h = hashTaggedFloat(h, 0x4a82, a.filamentSlowSpeedMult ?? 1, 1);
+    if (a.filamentLastHitTick !== undefined && a.filamentLastHitTick >= 0) {
+      h = hashInt32(hashInt32(h, 0x4a83), a.filamentLastHitTick);
+    }
   }
 
   h = hashInt32(h, state.projectiles.length);
@@ -493,6 +498,16 @@ export function hashSimState(state: SimState): string {
       h = hashInt32(hashInt32(h, m.fuseTicksLeft), m.maxFuseTicks);
       h = hashFloat64(hashFloat64(hashFloat64(h, m.blastRadiusPx), m.damage), m.armorShred);
       h = hashInt32(h, m.createdAtTick);
+    }
+  }
+
+  const filaments = state.filaments;
+  if (Array.isArray(filaments) && filaments.length > 0) {
+    h = hashInt32(hashInt32(h, 0x4a80), filaments.length);
+    for (let i = 0; i < filaments.length; i += 1) {
+      const f = filaments[i]!;
+      h = hashFloat64(hashFloat64(hashFloat64(hashFloat64(hashInt32(h, f.id), f.x1), f.y1), f.x2), f.y2);
+      h = hashInt32(hashInt32(hashInt32(hashInt32(h, f.remainingTicks), f.maxTicks), f.pulseCooldownTicks), f.createdAtTick);
     }
   }
 
@@ -1050,6 +1065,66 @@ export function hashSimState(state: SimState): string {
       h = hashOptInt(h, 0x4b1b, em.gravityBarricadeRebuildTicks);
       h = hashTaggedInt(h, 0x4b1c, em.gravityBarricadeLeftRebuildTicks ?? 0);
       h = hashTaggedInt(h, 0x4b1d, em.gravityBarricadeRightRebuildTicks ?? 0);
+    }
+    // Batch 4A staged modifiers (strictly guarded on card ownership -> zero impact on baseline & Batch 1-3/4B hashes)
+    if (em.hasKilnDraftBellows === true) {
+      h = hashTaggedBool(h, 0x4a11, true);
+      h = hashOptInt(h, 0x4a12, em.kilnDraftIntervalTicks);
+      h = hashOptInt(h, 0x4a13, em.kilnDraftDurationTicks);
+      h = hashOptFloat(h, 0x4a14, em.kilnDraftForcedHeatPerSec);
+      h = hashOptFloat(h, 0x4a15, em.kilnDraftEnemySpeedMult);
+      h = hashOptInt(h, 0x4a16, em.kilnDraftBurnDurationTicks);
+      h = hashOptFloat(h, 0x4a17, em.kilnDraftBurnDps);
+      h = hashOptFloat(h, 0x4a18, em.kilnDraftBurnArmorShred);
+      h = hashOptFloat(h, 0x4a19, em.kilnDraftCritMultBonus);
+      h = hashTaggedInt(h, 0x4a1a, em.kilnDraftCooldownTicks ?? 0);
+      h = hashTaggedInt(h, 0x4a1b, em.kilnDraftActiveTicks ?? 0);
+    }
+    if (em.hasRailCorridorProtocol === true) {
+      h = hashTaggedBool(h, 0x4a21, true);
+      h = hashOptFloat(h, 0x4a22, em.railCorridorLeftX);
+      h = hashOptFloat(h, 0x4a23, em.railCorridorRightX);
+      h = hashOptFloat(h, 0x4a24, em.railCorridorHalfJitterPx);
+      h = hashOptFloat(h, 0x4a25, em.railCorridorYBandPx);
+      h = hashOptFloat(h, 0x4a26, em.railCorridorMutualDr);
+      h = hashTaggedInt(h, 0x4a27, em.railCorridorSpawnParity ?? 0);
+    }
+    if (em.hasShatterBreachCharge === true) {
+      h = hashTaggedBool(h, 0x4a31, true);
+      h = hashOptFloat(h, 0x4a32, em.shatterBreachConeLengthRoadUnits);
+      h = hashOptFloat(h, 0x4a33, em.shatterBreachConeHalfAngleDeg);
+      h = hashOptFloat(h, 0x4a34, em.shatterBreachShieldDamageRatio);
+      h = hashOptFloat(h, 0x4a35, em.shatterBreachMaxDamageCap);
+      h = hashOptFloat(h, 0x4a36, em.shatterBreachArmorShred);
+      h = hashOptFloat(h, 0x4a37, em.shatterBreachKnockbackRoadUnits);
+      h = hashOptFloat(h, 0x4a38, em.shatterBreachShieldEfficiencyMult);
+    }
+    if (em.hasTwinBeamFilament === true) {
+      h = hashTaggedBool(h, 0x4a41, true);
+      h = hashOptInt(h, 0x4a42, em.filamentWindowTicks);
+      h = hashOptFloat(h, 0x4a43, em.filamentMinDistRoadUnits);
+      h = hashOptFloat(h, 0x4a44, em.filamentMaxDistRoadUnits);
+      h = hashOptInt(h, 0x4a45, em.filamentDurationTicks);
+      h = hashOptInt(h, 0x4a46, em.filamentMaxActive);
+      h = hashOptInt(h, 0x4a47, em.filamentPulseIntervalTicks);
+      h = hashOptFloat(h, 0x4a48, em.filamentPulseDamage);
+      h = hashOptFloat(h, 0x4a49, em.filamentArmorShred);
+      h = hashOptFloat(h, 0x4a4a, em.filamentSlowSpeedMult);
+      h = hashOptFloat(h, 0x4a4b, em.filamentSameSpotDamageMult);
+      h = hashTaggedFloat(h, 0x4a4c, em.filamentLastHitX ?? 0);
+      h = hashTaggedFloat(h, 0x4a4d, em.filamentLastHitY ?? 0);
+      h = hashTaggedInt(h, 0x4a4e, em.filamentLastHitTick ?? -999, -999);
+      h = hashTaggedInt(h, 0x4a4f, em.filamentLastVolleyId ?? 0);
+      h = hashTaggedBool(h, 0x4a50, em.filamentLastVolleyPenalized === true);
+    }
+    if (em.hasSlagPlateConverter === true) {
+      h = hashTaggedBool(h, 0x4a51, true);
+      h = hashOptFloat(h, 0x4a52, em.slagPlateConversionMult);
+      h = hashOptFloat(h, 0x4a53, em.slagPlateBarrierCapRatio);
+      h = hashOptFloat(h, 0x4a54, em.slagPlateMaxBarrierPerTide);
+      h = hashTaggedFloat(h, 0x4a55, em.slagPlateBarrierConvertedInTide ?? 0);
+      h = hashOptFloat(h, 0x4a56, em.slagPlateShieldCoolMult);
+      h = hashOptFloat(h, 0x4a57, em.slagPlateTuningHealMult);
     }
   }
   const lastOfferedRuleCardIds = em?.lastOfferedRuleCardIds;

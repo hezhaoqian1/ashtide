@@ -3,6 +3,7 @@ import {
   ALL_CARD_BY_ID,
   BATCH3A_CARD_BY_ID,
   BATCH3B_CARD_BY_ID,
+  BATCH4A1_CARD_BY_ID,
   BATCH4B1_CARD_BY_ID,
   BATCH4B2_CARD_BY_ID,
   EXPANSION_CARD_BY_ID,
@@ -31,6 +32,7 @@ import type {
 import {
   applyExpansionCardEffect,
   getOrCreateExpansionMods,
+  getSlagPlateTuningHealMultExpansion,
   isImplementedExpansionEffect,
 } from './cardsExpansion.ts';
 import { DEFAULT_MAX_HP, DEFAULT_TURRET_SPEC } from './constants.ts';
@@ -342,6 +344,9 @@ export function resolveRegisteredCardPool(
           : undefined) ??
         (Object.prototype.hasOwnProperty.call(BATCH4B2_CARD_BY_ID, id)
           ? BATCH4B2_CARD_BY_ID[id]
+          : undefined) ??
+        (Object.prototype.hasOwnProperty.call(BATCH4A1_CARD_BY_ID, id)
+          ? BATCH4A1_CARD_BY_ID[id]
           : undefined);
       if (def !== undefined) {
         seen.add(id);
@@ -497,6 +502,9 @@ function buildSimDraftContext(
           : undefined) ??
         (Object.prototype.hasOwnProperty.call(BATCH4B2_CARD_BY_ID, appliedId)
           ? BATCH4B2_CARD_BY_ID[appliedId]
+          : undefined) ??
+        (Object.prototype.hasOwnProperty.call(BATCH4A1_CARD_BY_ID, appliedId)
+          ? BATCH4A1_CARD_BY_ID[appliedId]
           : undefined);
       if (def !== undefined) {
         if (extraDefs === null) {
@@ -615,7 +623,8 @@ function isExpansionCardId(cardId: string): boolean {
     Object.prototype.hasOwnProperty.call(BATCH3A_CARD_BY_ID, cardId) ||
     Object.prototype.hasOwnProperty.call(BATCH3B_CARD_BY_ID, cardId) ||
     Object.prototype.hasOwnProperty.call(BATCH4B1_CARD_BY_ID, cardId) ||
-    Object.prototype.hasOwnProperty.call(BATCH4B2_CARD_BY_ID, cardId)
+    Object.prototype.hasOwnProperty.call(BATCH4B2_CARD_BY_ID, cardId) ||
+    Object.prototype.hasOwnProperty.call(BATCH4A1_CARD_BY_ID, cardId)
   );
 }
 
@@ -1697,7 +1706,9 @@ export function applyFieldTuning(
     }
 
     case 'hull_repair': {
-      const repair = sanitizeFinite(effect.instantRepair, 0, 0, 1_000_000_000);
+      const baseRepair = sanitizeFinite(effect.instantRepair, 0, 0, 1_000_000_000);
+      const tuningHealMult = getSlagPlateTuningHealMultExpansion(state);
+      const repair = tuningHealMult === 1 ? baseRepair : round2(baseRepair * tuningHealMult);
       if (state.hp > 0 && repair > 0) {
         const safeMaxHp = sanitizeFinite(state.maxHp, DEFAULT_MAX_HP, 1, 1_000_000_000);
         state.hp = normalizeHp(state.hp + repair, safeMaxHp);
@@ -1714,7 +1725,10 @@ export function applyFieldTuning(
         maxHpMult === 1 ? bonus : Math.max(0, Math.round(bonus * maxHpMult));
       state.maxHp = round2(prevMaxHp + scaledBonus);
       const realizedGain = Math.max(0, state.maxHp - prevMaxHp);
-      const healAmount = maxHpMult === 1 ? repair : Math.min(repair, realizedGain);
+      const baseHealAmount = maxHpMult === 1 ? repair : Math.min(repair, realizedGain);
+      const tuningHealMult = getSlagPlateTuningHealMultExpansion(state);
+      const healAmount =
+        tuningHealMult === 1 ? baseHealAmount : round2(baseHealAmount * tuningHealMult);
       if (state.hp > 0 && healAmount > 0) {
         state.hp = normalizeHp(state.hp + healAmount, state.maxHp);
       }
