@@ -12444,6 +12444,17 @@ export class AshtideScene extends Phaser.Scene {
       this.touchSettlementDownPointerId === pid ||
       this.touchTracker.isTouchPointerTracked(pid);
 
+    const clearCaptureAndSuppressionIfIdle = (): void => {
+      if (
+        !this.touchTracker.isAimPointerActive() &&
+        !this.touchTracker.hasActiveTouchPointer() &&
+        this.activePointerIds.size === 0
+      ) {
+        this.pillPointerCaptured = false;
+        this.suppressLeftFireUntilRelease = false;
+      }
+    };
+
     const releaseDroppedTouchPointer = (
       pointer: Phaser.Input.Pointer,
       pointerId: number,
@@ -12452,13 +12463,19 @@ export class AshtideScene extends Phaser.Scene {
       this.activePointerIds.delete(pointerId);
       this.removeTouchIdentifierMapping(pointerId, this.getTouchIdentifier(pointer));
       this.touchTracker.onPointerUp(pointerId, nowMs);
-      if (
-        !this.touchTracker.isAimPointerActive() &&
-        !this.touchTracker.hasActiveTouchPointer()
-      ) {
-        this.pillPointerCaptured = false;
-      }
+      clearCaptureAndSuppressionIfIdle();
       this.resetManualCoolHoldIfReleased();
+    };
+
+    const releaseDroppedDesktopModalPointer = (pointerId: number, nowMs: number): void => {
+      this.activePointerIds.delete(pointerId);
+      this.touchTracker.onPointerUp(pointerId, nowMs);
+      if (this.heldDesktopAimPointerId === pointerId) {
+        this.heldDesktopAimPointerId = null;
+      }
+      this.pointerDownRight = false;
+      this.resetManualCoolHoldIfReleased();
+      clearCaptureAndSuppressionIfIdle();
     };
 
     const captureUiPointerDown = (
@@ -12497,10 +12514,7 @@ export class AshtideScene extends Phaser.Scene {
         this.heldDesktopAimPointerId = null;
         this.pointerDownLeft = false;
         this.leftClickBuffered = false;
-        if (!this.touchTracker.hasActiveTouchPointer()) {
-          this.pillPointerCaptured = false;
-          this.suppressLeftFireUntilRelease = false;
-        }
+        clearCaptureAndSuppressionIfIdle();
       }
     };
 
@@ -12874,8 +12888,12 @@ export class AshtideScene extends Phaser.Scene {
               : null;
           }
         }
-        if (wasTouch && !isDown) {
-          releaseDroppedTouchPointer(pointer, pointerId, nowMs);
+        if (!isDown) {
+          if (wasTouch) {
+            releaseDroppedTouchPointer(pointer, pointerId, nowMs);
+          } else {
+            releaseDroppedDesktopModalPointer(pointerId, nowMs);
+          }
         }
         return;
       }
@@ -12947,8 +12965,12 @@ export class AshtideScene extends Phaser.Scene {
             this.touchUpgradeDetailIndex = -1;
           }
         }
-        if (wasTouch && !isDown) {
-          releaseDroppedTouchPointer(pointer, pointerId, nowMs);
+        if (!isDown) {
+          if (wasTouch) {
+            releaseDroppedTouchPointer(pointer, pointerId, nowMs);
+          } else {
+            releaseDroppedDesktopModalPointer(pointerId, nowMs);
+          }
         }
         return;
       }
@@ -13013,8 +13035,12 @@ export class AshtideScene extends Phaser.Scene {
             this.touchSettlementPressedTargetId = validSettlementPress ? targetId : null;
           }
         }
-        if (wasTouch && !isDown) {
-          releaseDroppedTouchPointer(pointer, pointerId, nowMs);
+        if (!isDown) {
+          if (wasTouch) {
+            releaseDroppedTouchPointer(pointer, pointerId, nowMs);
+          } else {
+            releaseDroppedDesktopModalPointer(pointerId, nowMs);
+          }
         }
         return;
       }
@@ -13039,8 +13065,12 @@ export class AshtideScene extends Phaser.Scene {
         if (!wasTouch && !pointer.leftButtonDown() && this.heldDesktopAimPointerId === pointerId) {
           this.heldDesktopAimPointerId = null;
         }
-        if (wasTouch && !isDown) {
-          releaseDroppedTouchPointer(pointer, pointerId, nowMs);
+        if (!isDown) {
+          if (wasTouch) {
+            releaseDroppedTouchPointer(pointer, pointerId, nowMs);
+          } else {
+            releaseDroppedDesktopModalPointer(pointerId, nowMs);
+          }
         }
         return;
       }
@@ -13093,8 +13123,12 @@ export class AshtideScene extends Phaser.Scene {
       ) {
         if (wasTouch && !isDown) {
           releaseDroppedTouchPointer(pointer, pointerId, nowMs);
-        } else if (!this.touchTracker.isAimPointerActive() && !isDown) {
-          this.pillPointerCaptured = false;
+        } else if (!isDown) {
+          this.activePointerIds.delete(pointerId);
+          if (this.heldDesktopAimPointerId === pointerId) {
+            this.heldDesktopAimPointerId = null;
+          }
+          clearCaptureAndSuppressionIfIdle();
         }
         if (!wasTouch) {
           this.pointerDownRight = pointer.rightButtonDown();
@@ -13108,8 +13142,9 @@ export class AshtideScene extends Phaser.Scene {
 
       if (wasTouch && !isDown) {
         releaseDroppedTouchPointer(pointer, pointerId, nowMs);
-      } else if (!this.touchTracker.isAimPointerActive() && !isDown) {
-        this.pillPointerCaptured = false;
+      } else if (!isDown) {
+        this.activePointerIds.delete(pointerId);
+        clearCaptureAndSuppressionIfIdle();
       }
 
       if (
@@ -13133,7 +13168,13 @@ export class AshtideScene extends Phaser.Scene {
         if (!leftDown) {
           this.heldDesktopAimPointerId = null;
         }
-        if (!leftDown && !this.touchTracker.isAimPointerActive()) {
+        if (
+          !leftDown &&
+          !this.touchTracker.isAimPointerActive() &&
+          !this.touchTracker.hasActiveTouchPointer() &&
+          (this.activePointerIds.size === 0 ||
+            (this.activePointerIds.size === 1 && this.activePointerIds.has(pointerId)))
+        ) {
           this.suppressLeftFireUntilRelease = false;
         }
         this.pointerDownLeft =
@@ -13165,6 +13206,10 @@ export class AshtideScene extends Phaser.Scene {
         }
         this.touchUpgradeDetailIndex = -1;
         this.touchUpgradeLongPressTriggered = false;
+        if (!pointer.rightButtonDown() && pointer.button !== 2) {
+          this.pointerDownRight = false;
+          this.resetManualCoolHoldIfReleased();
+        }
       }
       if (this.touchArmoryPillDownPointerId === pointerId) {
         this.clearPendingTouchArmoryPillTap();
@@ -14038,13 +14083,6 @@ export class AshtideScene extends Phaser.Scene {
         }
         this.pointerDownLeft = !this.suppressLeftFireUntilRelease;
       } else {
-        const uiStillCaptured =
-          !wasTouch &&
-          (this.touchTracker.isUiPointerCaptured(pointerId) ||
-            this.touchTracker.isPointerSuppressed(pointerId));
-        if (!uiStillCaptured) {
-          this.pillPointerCaptured = false;
-        }
         if (wasCanceled) {
           this.heldDesktopAimPointerId = null;
           this.pointerDownLeft = false;
@@ -14052,8 +14090,11 @@ export class AshtideScene extends Phaser.Scene {
             this.pointerDownRight = false;
           }
           this.leftClickBuffered = false;
-          this.suppressLeftFireUntilRelease = false;
+          clearCaptureAndSuppressionIfIdle();
         } else if (!wasTouch) {
+          const uiStillCaptured =
+            this.touchTracker.isUiPointerCaptured(pointerId) ||
+            this.touchTracker.isPointerSuppressed(pointerId);
           this.pointerDownRight = pointer.rightButtonDown();
           if (this.pointerDownRight || !allowModalConfirm) {
             this.leftClickBuffered = false;
@@ -14061,6 +14102,13 @@ export class AshtideScene extends Phaser.Scene {
           const leftDown = pointer.leftButtonDown();
           if (!leftDown) {
             this.heldDesktopAimPointerId = null;
+          }
+          const noOtherActivePointers =
+            !this.touchTracker.hasActiveTouchPointer() &&
+            (this.activePointerIds.size === 0 ||
+              (this.activePointerIds.size === 1 && this.activePointerIds.has(pointerId)));
+          if (!leftDown && !uiStillCaptured && noOtherActivePointers) {
+            this.pillPointerCaptured = false;
             this.suppressLeftFireUntilRelease = false;
           }
           this.pointerDownLeft =
@@ -14070,8 +14118,8 @@ export class AshtideScene extends Phaser.Scene {
             this.leftClickBuffered = false;
           }
           this.heldDesktopAimPointerId = null;
-          this.suppressLeftFireUntilRelease = false;
           this.pointerDownLeft = false;
+          clearCaptureAndSuppressionIfIdle();
         }
       }
       this.resetManualCoolHoldIfReleased();
@@ -14153,14 +14201,13 @@ export class AshtideScene extends Phaser.Scene {
         }
         this.pointerDownLeft = !this.suppressLeftFireUntilRelease;
       } else {
-        this.pillPointerCaptured = false;
+        clearCaptureAndSuppressionIfIdle();
         this.heldDesktopAimPointerId = null;
         this.pointerDownLeft = false;
         if (!wasTouch) {
           this.pointerDownRight = false;
         }
         this.leftClickBuffered = false;
-        this.suppressLeftFireUntilRelease = false;
       }
       this.resetManualCoolHoldIfReleased();
     };
@@ -14306,11 +14353,10 @@ export class AshtideScene extends Phaser.Scene {
             this.resetManualCoolHoldIfReleased();
             return;
           }
-          this.pillPointerCaptured = false;
+          clearCaptureAndSuppressionIfIdle();
           this.heldDesktopAimPointerId = null;
           this.pointerDownLeft = false;
           this.leftClickBuffered = false;
-          this.suppressLeftFireUntilRelease = false;
           this.resetManualCoolHoldIfReleased();
           return;
         }
@@ -14494,14 +14540,13 @@ export class AshtideScene extends Phaser.Scene {
             this.resetManualCoolHoldIfReleased();
             return;
           }
-          this.pillPointerCaptured = false;
+          clearCaptureAndSuppressionIfIdle();
           this.heldDesktopAimPointerId = null;
           this.pointerDownLeft = false;
           if (pType !== 'touch' && !wasTouchOwned) {
             this.pointerDownRight = false;
           }
           this.leftClickBuffered = false;
-          this.suppressLeftFireUntilRelease = false;
           this.resetManualCoolHoldIfReleased();
           return;
         }

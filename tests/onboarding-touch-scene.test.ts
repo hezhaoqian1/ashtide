@@ -17461,4 +17461,412 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
     expect(readT3Flag(corruptMidScene)).toBeUndefined();
     cm.events.emit('shutdown');
   });
+
+  it('62. [Commit M3] hardens multi-pointer capture/suppression guards, dropped touch/desktop pointerup across modals & pills, chorded LMB+RMB release, and stale desktop RMB reconcile', () => {
+    type M3InputAccess = SceneTestAccess & {
+      activePointerIds: Set<number>;
+      touchIdentifierToPointerId: Map<number, number>;
+      heldDesktopAimPointerId: number | null;
+      pillPointerCaptured: boolean;
+      suppressLeftFireUntilRelease: boolean;
+      leftClickBuffered: boolean;
+      pointerDownLeft: boolean;
+      pointerDownRight: boolean;
+      aimX: number;
+      aimY: number;
+      bannerTimerMs: number;
+      endCooldownMs: number;
+      touchA11yPillDownPointerId: number | null;
+      touchThrottleDownPointerId: number | null;
+    };
+
+    const makeMouseBtnPointer = (
+      x: number,
+      y: number,
+      button: 0 | 2,
+      leftDown: boolean,
+      rightDown: boolean,
+      id = 0,
+      wasCanceled = false,
+    ): PointerStub => ({
+      id,
+      x,
+      y,
+      button,
+      wasTouch: false,
+      wasCanceled,
+      pointerType: 'mouse',
+      event: { pointerId: id, pointerType: 'mouse' },
+      isDown: leftDown || rightDown,
+      leftButtonDown: () => leftDown,
+      rightButtonDown: () => rightDown,
+    });
+
+    // 1. Dropped touch pointerup on pills & Armory modal clears suppressLeftFireUntilRelease when idle,
+    //    and preserves both flags while another touch pill stays active
+    const touchScene = new AshtideScene();
+    touchScene.getMetaStore().resetForTesting({
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    touchScene.create();
+    const ts = touchScene as unknown as M3InputAccess;
+    try {
+      ts.sim.phase = 'combat';
+      ts.sim.ashers.length = 0;
+
+      // 1a. Multi-touch pill cancel (#55) preserves pillPointerCaptured & suppressLeftFireUntilRelease while #54 holds A11y pill,
+      //     then dropped pointerup (pointermove isDown=false) on #54 clears BOTH flags cleanly
+      ts.input.emit('pointerdown', makePointer(1, 412, 933, true, true, 54, false, 154));
+      ts.suppressLeftFireUntilRelease = true;
+      ts.input.emit('pointerdown', makePointer(2, 353, 950, true, true, 55, false, 155));
+      ts.leftClickBuffered = true;
+      expect(ts.touchTracker.isAimPointerActive()).toBe(false);
+      expect(ts.pillPointerCaptured).toBe(true);
+      expect(ts.suppressLeftFireUntilRelease).toBe(true);
+      expect(ts.activePointerIds.size).toBe(2);
+
+      ts.input.emit('pointercancel', makePointer(2, 353, 950, true, false, 55, true, 155));
+      expect(ts.activePointerIds.has(55)).toBe(false);
+      expect(ts.activePointerIds.has(54)).toBe(true);
+      expect(ts.touchTracker.hasActiveTouchPointer()).toBe(true);
+      expect(ts.leftClickBuffered).toBe(false);
+      expect(
+        ts.pillPointerCaptured,
+        'pointercancel MUST preserve pillPointerCaptured while another touch pointer stays active',
+      ).toBe(true);
+      expect(
+        ts.suppressLeftFireUntilRelease,
+        'pointercancel MUST preserve suppressLeftFireUntilRelease while another touch pointer stays active',
+      ).toBe(true);
+
+      ts.input.emit('pointermove', makePointer(1, 412, 933, true, false, 54, false, 154));
+      expect(ts.touchA11yPillDownPointerId).toBeNull();
+      expect(ts.activePointerIds.size).toBe(0);
+      expect(ts.touchIdentifierToPointerId.has(154)).toBe(false);
+      expect(ts.pillPointerCaptured).toBe(false);
+      expect(
+        ts.suppressLeftFireUntilRelease,
+        'dropped touch pointerup on last pill MUST clear suppressLeftFireUntilRelease',
+      ).toBe(false);
+
+      // 1b. Dropped touch pointerup inside Armory modal clears suppressLeftFireUntilRelease & activePointerIds when idle
+      ts.openArmory(0);
+      ts.input.emit('pointerdown', makePointer(3, 120, 180, true, true, 56, false, 156));
+      expect(ts.suppressLeftFireUntilRelease).toBe(true);
+      expect(ts.activePointerIds.has(56)).toBe(true);
+      ts.input.emit('pointermove', makePointer(3, 120, 180, true, false, 56, false, 156));
+      expect(ts.activePointerIds.size).toBe(0);
+      expect(ts.touchIdentifierToPointerId.has(156)).toBe(false);
+      expect(ts.pillPointerCaptured).toBe(false);
+      expect(
+        ts.suppressLeftFireUntilRelease,
+        'dropped touch pointerup inside Armory modal MUST clear suppressLeftFireUntilRelease',
+      ).toBe(false);
+      ts.closeArmoryResumeRun(false);
+
+      // 1c. Dragging off A11y pill (>28px) then dropping pointerup via main move path cleans activePointerIds & suppression
+      ts.input.emit('pointerdown', makePointer(4, 412, 933, true, true, 57, false, 157));
+      ts.suppressLeftFireUntilRelease = true;
+      ts.input.emit('pointermove', makePointer(4, 300, 860, true, true, 57, false, 157));
+      expect(ts.touchA11yPillDownPointerId).toBeNull();
+      ts.input.emit('pointermove', makePointer(4, 300, 860, true, false, 57, false, 157));
+      expect(ts.activePointerIds.has(57)).toBe(false);
+      expect(ts.touchIdentifierToPointerId.has(157)).toBe(false);
+      expect(ts.pillPointerCaptured).toBe(false);
+      expect(ts.suppressLeftFireUntilRelease).toBe(false);
+
+      // 1d. Dropped Armory pill touch while Throttle pill stays held preserves capture/suppression until Throttle pill drops
+      const armoryX = TOUCH_ARMORY_PILL_HIT_RECT.x + TOUCH_ARMORY_PILL_HIT_RECT.w * 0.5;
+      const armoryY = TOUCH_ARMORY_PILL_HIT_RECT.y + TOUCH_ARMORY_PILL_HIT_RECT.h * 0.5;
+      ts.input.emit('pointerdown', makePointer(5, 353, 950, true, true, 58, false, 158));
+      ts.suppressLeftFireUntilRelease = true;
+      ts.input.emit('pointerdown', makePointer(6, armoryX, armoryY, true, true, 59, false, 159));
+      ts.input.emit('pointermove', makePointer(6, armoryX, armoryY, true, false, 59, false, 159));
+      expect(ts.activePointerIds.has(59)).toBe(false);
+      expect(ts.activePointerIds.has(58)).toBe(true);
+      expect(ts.pillPointerCaptured).toBe(true);
+      expect(ts.suppressLeftFireUntilRelease).toBe(true);
+      ts.input.emit('pointermove', makePointer(5, 353, 950, true, false, 58, false, 158));
+      expect(ts.activePointerIds.size).toBe(0);
+      expect(ts.pillPointerCaptured).toBe(false);
+      expect(ts.suppressLeftFireUntilRelease).toBe(false);
+
+      // 2. Multi-pointer release & cancel paths (pointerup normal/canceled, window.touchcancel, window.pointercancel)
+      for (const wasCanceled of [false, true] as const) {
+        ts.input.emit('pointerdown', makePointer(1, 412, 933, true, true, 61, false, 161));
+        ts.suppressLeftFireUntilRelease = true;
+        ts.input.emit('pointerdown', makePointer(2, 353, 950, true, true, 62, false, 162));
+        ts.input.emit('pointerup', makePointer(2, 353, 950, true, false, 62, wasCanceled, 162));
+        expect(
+          ts.pillPointerCaptured,
+          `pointerup(wasCanceled=${wasCanceled}) preserves pillPointerCaptured while #61 active`,
+        ).toBe(true);
+        expect(
+          ts.suppressLeftFireUntilRelease,
+          `pointerup(wasCanceled=${wasCanceled}) preserves suppressLeftFireUntilRelease while #61 active`,
+        ).toBe(true);
+        ts.input.emit('pointerup', makePointer(1, 412, 933, true, false, 61, false, 161));
+        expect(ts.activePointerIds.size).toBe(0);
+        expect(ts.pillPointerCaptured).toBe(false);
+        expect(ts.suppressLeftFireUntilRelease).toBe(false);
+      }
+
+      ts.input.emit('pointerdown', makePointer(1, 412, 933, true, true, 63, false, 163));
+      ts.suppressLeftFireUntilRelease = true;
+      ts.input.emit('pointerdown', makePointer(2, 353, 950, true, true, 64, false, 164));
+      emitWindowEvent('touchcancel', { changedTouches: [{ identifier: 164 }] });
+      expect(
+        ts.pillPointerCaptured,
+        'window.touchcancel preserves pillPointerCaptured while #63 stays active',
+      ).toBe(true);
+      expect(
+        ts.suppressLeftFireUntilRelease,
+        'window.touchcancel preserves suppressLeftFireUntilRelease while #63 stays active',
+      ).toBe(true);
+      emitWindowEvent('pointercancel', { pointerType: '', pointerId: 63 });
+      expect(ts.activePointerIds.size).toBe(0);
+      expect(ts.pillPointerCaptured).toBe(false);
+      expect(ts.suppressLeftFireUntilRelease).toBe(false);
+
+      // 2b. syncCombatFlagsAfterOrphanPurge preserves capture/suppression while a non-touch desktop pointer remains in activePointerIds
+      nowClockMs += TOUCH_MODE_MOUSE_EXIT_QUIET_MS + 100;
+      ts.input.emit('pointermove', makeMouseBtnPointer(270, 400, 0, false, false, 0));
+      expect(ts.touchTracker.isTouchModeActive()).toBe(false);
+      ts.input.emit('pointerdown', makeMouseBtnPointer(200, 20, 0, true, false, 0));
+      ts.suppressLeftFireUntilRelease = true;
+      expect(ts.pillPointerCaptured).toBe(true);
+      expect(ts.activePointerIds.has(0)).toBe(true);
+      ts.input.emit('pointerdown', makePointer(1, 412, 933, true, true, 65, false, 165));
+      expect(ts.activePointerIds.has(65)).toBe(true);
+      ts.input.emit('pointerdown', {
+        ...makePointer(2, 412, 933, true, true, 66, false, 166),
+        event: { pointerId: 66, pointerType: 'touch', touches: [{ identifier: 166 }] },
+      });
+      expect(ts.activePointerIds.has(65), 'orphan touch #65 purged').toBe(false);
+      expect(ts.activePointerIds.has(0), 'held desktop pointer #0 preserved').toBe(true);
+      expect(
+        ts.suppressLeftFireUntilRelease,
+        'syncCombatFlagsAfterOrphanPurge MUST preserve suppressLeftFireUntilRelease while desktop pointer #0 stays active',
+      ).toBe(true);
+      expect(ts.pillPointerCaptured).toBe(true);
+      ts.input.emit('pointerup', makePointer(2, 412, 933, true, false, 66, false, 166));
+      expect(ts.pillPointerCaptured).toBe(true);
+      expect(ts.suppressLeftFireUntilRelease).toBe(true);
+      ts.input.emit('pointerup', makeMouseBtnPointer(200, 20, 0, false, false, 0));
+      expect(ts.activePointerIds.size).toBe(0);
+      expect(ts.pillPointerCaptured).toBe(false);
+      expect(ts.suppressLeftFireUntilRelease).toBe(false);
+    } finally {
+      ts.events.emit('shutdown');
+    }
+
+    // 3. Desktop !wasTouch && !isDown dropped pointerup across Armory, Upgrade, Settlement, boss_intro & main move
+    const deskScene = new AshtideScene();
+    deskScene.getMetaStore().resetForTesting({
+      onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+    });
+    deskScene.create();
+    const ds = deskScene as unknown as M3InputAccess;
+    try {
+      ds.sim.phase = 'combat';
+      ds.sim.ashers.length = 0;
+
+      // 3a. Armory modal dropped desktop pointerup
+      ds.openArmory(0);
+      ds.input.emit('pointerdown', makeMouseBtnPointer(100, 140, 0, true, false, 70));
+      ds.heldDesktopAimPointerId = 70;
+      ds.pointerDownRight = true;
+      ds.pillPointerCaptured = true;
+      expect(ds.activePointerIds.has(70)).toBe(true);
+      expect(ds.suppressLeftFireUntilRelease).toBe(true);
+      ds.input.emit('pointermove', makeMouseBtnPointer(110, 145, 0, false, false, 70));
+      expect(ds.activePointerIds.has(70), 'Armory desktop dropped pointerup clears activePointerIds').toBe(false);
+      expect(ds.heldDesktopAimPointerId).toBeNull();
+      expect(ds.pointerDownRight).toBe(false);
+      expect(ds.pillPointerCaptured).toBe(false);
+      expect(ds.suppressLeftFireUntilRelease).toBe(false);
+      ds.closeArmoryResumeRun(false);
+
+      // 3b. Upgrade modal dropped desktop pointerup
+      ds.sim.phase = 'upgrade';
+      ds.input.emit('pointerdown', makeMouseBtnPointer(140, 320, 0, true, false, 71));
+      ds.heldDesktopAimPointerId = 71;
+      ds.pointerDownRight = true;
+      ds.pillPointerCaptured = true;
+      expect(ds.activePointerIds.has(71)).toBe(true);
+      expect(ds.suppressLeftFireUntilRelease).toBe(true);
+      ds.input.emit('pointermove', makeMouseBtnPointer(145, 325, 0, false, false, 71));
+      expect(ds.activePointerIds.has(71), 'Upgrade desktop dropped pointerup clears activePointerIds').toBe(false);
+      expect(ds.heldDesktopAimPointerId).toBeNull();
+      expect(ds.pointerDownRight).toBe(false);
+      expect(ds.pillPointerCaptured).toBe(false);
+      expect(ds.suppressLeftFireUntilRelease).toBe(false);
+
+      // 3c. Settlement (victory & defeat) dropped desktop pointerup
+      for (const endPhase of ['victory', 'defeat'] as const) {
+        ds.sim.phase = endPhase;
+        ds.endCooldownMs = 300;
+        const pid = endPhase === 'victory' ? 72 : 73;
+        ds.input.emit('pointerdown', makeMouseBtnPointer(200, 420, 0, true, false, pid));
+        ds.heldDesktopAimPointerId = pid;
+        ds.pointerDownRight = true;
+        ds.pillPointerCaptured = true;
+        expect(ds.activePointerIds.has(pid)).toBe(true);
+        expect(ds.suppressLeftFireUntilRelease).toBe(true);
+        ds.input.emit('pointermove', makeMouseBtnPointer(210, 425, 0, false, false, pid));
+        expect(
+          ds.activePointerIds.has(pid),
+          `Settlement (${endPhase}) desktop dropped pointerup clears activePointerIds`,
+        ).toBe(false);
+        expect(ds.heldDesktopAimPointerId).toBeNull();
+        expect(ds.pointerDownRight).toBe(false);
+        expect(ds.pillPointerCaptured).toBe(false);
+        expect(ds.suppressLeftFireUntilRelease).toBe(false);
+      }
+
+      // 3d. boss_intro dropped desktop pointerup
+      ds.sim.phase = 'boss_intro';
+      ds.input.emit('pointerdown', makeMouseBtnPointer(260, 440, 0, true, false, 74));
+      ds.heldDesktopAimPointerId = 74;
+      ds.pointerDownRight = true;
+      ds.suppressLeftFireUntilRelease = true;
+      expect(ds.activePointerIds.has(74)).toBe(true);
+      expect(ds.pillPointerCaptured).toBe(true);
+      ds.input.emit('pointermove', makeMouseBtnPointer(265, 445, 0, false, false, 74));
+      expect(ds.activePointerIds.has(74), 'boss_intro desktop dropped pointerup clears activePointerIds').toBe(false);
+      expect(ds.heldDesktopAimPointerId).toBeNull();
+      expect(ds.pointerDownRight).toBe(false);
+      expect(ds.pillPointerCaptured).toBe(false);
+      expect(ds.suppressLeftFireUntilRelease).toBe(false);
+
+      // 3e. Main move path dropped desktop pointerup (LMB pressed on Bottom Bar [M] pill -> dropped pointerup -> pointermove !isDown)
+      ds.sim.phase = 'combat';
+      ds.input.emit('pointerdown', makeMouseBtnPointer(411, 933, 0, true, false, 0));
+      ds.suppressLeftFireUntilRelease = true;
+      expect(ds.activePointerIds.has(0)).toBe(true);
+      expect(ds.pillPointerCaptured).toBe(true);
+      ds.input.emit('pointermove', makeMouseBtnPointer(310, 360, 0, false, false, 0));
+      expect(ds.activePointerIds.has(0), 'main move desktop dropped pointerup clears activePointerIds').toBe(false);
+      expect(ds.pillPointerCaptured).toBe(false);
+      expect(ds.suppressLeftFireUntilRelease).toBe(false);
+      expect(ds.aimX).toBe(310);
+      expect(ds.aimY).toBe(360);
+
+      // 4. Chorded desktop LMB+RMB on same pointerId=0: releasing LMB off a pill while RMB remains held
+      //    MUST still clear pillPointerCaptured & suppressLeftFireUntilRelease and keep aim/RMB responsive!
+      ds.sim.turret.heat = 55;
+      ds.input.emit('pointerdown', makeMouseBtnPointer(270, 400, 2, false, true, 0));
+      expect(ds.pointerDownRight).toBe(true);
+      expect(ds.activePointerIds.has(0)).toBe(true);
+
+      const mutedBefore = ds.audioMuted;
+      ds.input.emit('pointerdown', makeMouseBtnPointer(411, 933, 0, true, true, 0));
+      ds.suppressLeftFireUntilRelease = true;
+      expect(ds.audioMuted).toBe(!mutedBefore);
+      expect(ds.pillPointerCaptured).toBe(true);
+      expect(ds.touchTracker.isUiPointerCaptured(0)).toBe(true);
+      expect(ds.pointerDownRight).toBe(true);
+
+      // Lift LMB while RMB stays held -> pointerId=0 stays in activePointerIds (size === 1)
+      ds.input.emit('pointerup', makeMouseBtnPointer(411, 933, 0, false, true, 0));
+      expect(ds.activePointerIds.size).toBe(1);
+      expect(ds.activePointerIds.has(0)).toBe(true);
+      expect(ds.touchTracker.isUiPointerCaptured(0)).toBe(false);
+      expect(ds.pointerDownRight).toBe(true);
+      expect(ds.pointerDownLeft).toBe(false);
+      expect(
+        ds.pillPointerCaptured,
+        'releasing chorded LMB off pill while RMB stays held MUST clear pillPointerCaptured so aim never jams',
+      ).toBe(false);
+      expect(
+        ds.suppressLeftFireUntilRelease,
+        'releasing chorded LMB off pill while RMB stays held MUST clear suppressLeftFireUntilRelease',
+      ).toBe(false);
+
+      // Dragging mouse while RMB stays held smoothly updates aim
+      ds.input.emit('pointermove', makeMouseBtnPointer(345, 315, 2, false, true, 0));
+      expect(ds.aimX).toBe(345);
+      expect(ds.aimY).toBe(315);
+      expect(ds.pointerDownRight).toBe(true);
+
+      // Release RMB -> clean teardown
+      ds.input.emit('pointerup', makeMouseBtnPointer(345, 315, 2, false, false, 0));
+      expect(ds.pointerDownRight).toBe(false);
+      expect(ds.activePointerIds.size).toBe(0);
+    } finally {
+      ds.events.emit('shutdown');
+    }
+
+    // 5. Stale desktop pointerDownRight after dropped RMB pointerup reconciles cleanly on next LMB pointerdown
+    //    so firing + manualCoolHoldMs recover (on both highway and OOB letterbox)
+    const rmbScene = new AshtideScene();
+    rmbScene.getMetaStore().resetForTesting({
+      onboarding: { completed: false, aimed: true, shiftedThrottle: true, pickedCard: false },
+    });
+    rmbScene.create();
+    const rs = rmbScene as unknown as M3InputAccess;
+    try {
+      rs.bannerTimerMs = 0;
+      rs.sim.phase = 'combat';
+      rs.sim.tide = 2;
+      rs.sim.ashers.length = 0;
+      rs.sim.turret.throttleTier = 2;
+      rs.sim.turret.heat = rs.sim.turret.spec.maxHeat * 0.92;
+      rs.sim.turret.overheated = false;
+      rmbScene.update(50, 50);
+      expect(rs.onboardingFlow.isThermalRescueActive()).toBe(true);
+
+      // Hold desktop RMB for 180ms (<250ms rescue threshold), then drop pointerup and press LMB on highway
+      rs.input.emit('pointerdown', makeMouseBtnPointer(270, 420, 2, false, true, 0));
+      let tRmb = 100;
+      for (const dt of [50, 50, 50, 30]) {
+        rs.sim.ashers.length = 0;
+        rs.sim.turret.heat = rs.sim.turret.spec.maxHeat * 0.85;
+        rs.sim.turret.overheated = false;
+        rmbScene.update(tRmb, dt);
+        tRmb += dt;
+      }
+      expect(rs.pointerDownRight).toBe(true);
+      expect(rs.onboardingFlow.isThermalRescueActive()).toBe(true);
+
+      // Subsequent LMB pointerdown reconciles stale pointerDownRight & resets manualCoolHoldMs
+      rs.input.emit('pointerdown', makeMouseBtnPointer(270, 500, 0, true, false, 0));
+      expect(rs.pointerDownRight, 'desktop LMB pointerdown MUST clear stale pointerDownRight').toBe(false);
+      expect(rs.pointerDownLeft).toBe(true);
+      expect(rs.computeHoldFire(), 'desktop LMB after dropped RMB MUST fire without swallow').toBe(true);
+
+      // Prove manualCoolHoldMs actually reset: re-holding RMB for 100ms stays active (not 180+100=280ms), +150ms resolves
+      rs.input.emit('pointerup', makeMouseBtnPointer(270, 500, 0, false, false, 0));
+      rs.input.emit('pointerdown', makeMouseBtnPointer(270, 420, 2, false, true, 0));
+      for (const dt of [50, 50]) {
+        rs.sim.ashers.length = 0;
+        rs.sim.turret.heat = rs.sim.turret.spec.maxHeat * 0.85;
+        rs.sim.turret.overheated = false;
+        rmbScene.update(tRmb, dt);
+        tRmb += dt;
+      }
+      expect(
+        rs.onboardingFlow.isThermalRescueActive(),
+        '100ms fresh RMB hold after LMB reconcile MUST keep thermal rescue active (proving manualCoolHoldMs reset)',
+      ).toBe(true);
+      for (const dt of [50, 50, 50]) {
+        rs.sim.ashers.length = 0;
+        rs.sim.turret.heat = rs.sim.turret.spec.maxHeat * 0.85;
+        rs.sim.turret.overheated = false;
+        rmbScene.update(tRmb, dt);
+        tRmb += dt;
+      }
+      expect(
+        rs.onboardingFlow.isThermalRescueActive(),
+        '+150ms (250ms total fresh RMB hold) resolves thermal rescue',
+      ).toBe(false);
+
+      // OOB letterbox desktop LMB click also reconciles stale pointerDownRight
+      rs.pointerDownRight = true;
+      rs.input.emit('pointerdown', makeMouseBtnPointer(-5, 400, 0, true, false, 0));
+      expect(rs.pointerDownRight, 'desktop OOB LMB pointerdown MUST clear stale pointerDownRight').toBe(false);
+    } finally {
+      rs.events.emit('shutdown');
+    }
+  });
 });
