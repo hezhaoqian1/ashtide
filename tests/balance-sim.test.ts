@@ -10127,7 +10127,7 @@ describe('Headless balance simulator', () => {
             phaseIndex: 1,
             hpThresholdRatio: 1.0,
             transitionStaggerSec: 0,
-            speed: 75, // 100 road-u/s -> reaches wall at t=10.0s, deals 1st melee (40 dmg, cd=100s)
+            speed: 75, // 100 road-u/s -> reaches wall at t=10.0s with initial attackTimer=50s (no pre-launch melee)
             stopRange: 0,
             knockbackResist: 0,
             summon: undefined,
@@ -10168,7 +10168,7 @@ describe('Headless balance simulator', () => {
         enableDraft: false,
       });
       expect(r61Res.telemetry.shockwaveHits).toBeGreaterThanOrEqual(1);
-      // Without P1 launchWillReachWall + R61-C2-1 reset, Boss stays in surge (kbResist=0.95) and slams 75-HP turret dead at ~11.1s;
+      // Without P1 launchWillReachWall + R61-C2-1 reset, Boss stays in surge (kbResist=0.95) and slams 35-HP turret dead at ~11.1s;
       // with both fixes, #04 blasts Boss 260u away against phase kbResist=0 and resets cd=50s -> survives > 30s!
       expect(
         r61Res.tideStats[0]!.durationSec,
@@ -10344,6 +10344,120 @@ describe('Headless balance simulator', () => {
         bulwarkRes.telemetry.hullDamageTaken,
         '[R42-SIM-4] escort at dy=60 (120 world px > 75px aura) must take full 60 dmg (1-shot before attacking -> 0 hull dmg)',
       ).toBe(0);
+    });
+
+    it('[Commit 6C / #304 Core Slice J / R46-1] #07 cold_bore_burst qualifies for T20 P3 redline_brinkmanship (+50%) at <= coldThreshold and stays in cold-bore mode', () => {
+      const ashBase = TURRETS.find((t) => t.id === 'ashrain')!;
+      const ashencrown = TIDEBRINGERS.find((b) => b.id === 'tidebringer-ashencrown')!;
+      const coldBoreCard = UPGRADE_CARDS.find((c) => c.id === 'chassis-cold-bore-chamber')!;
+      // Shot 1..5 at cold heat (<=28%): 100 * 1.49 (cold) * 1.50 (Law 3) = 223.5 dmg/shot!
+      // With 1000 HP and phase clamps at 780 (0.78) & 560 (0.56):
+      //   WITH #304 Law 3: Shot 1 -> 780 (P2), Shot 2 -> 560 (P3), Shot 3 -> 336.5, Shot 4 -> 113, Shot 5 -> 0 (5 shots!)
+      //   WITHOUT #304 Law 3 (149/shot): Shot 1 -> 851, Shot 2 -> 780 (P2), Shot 3 -> 631, Shot 4 -> 560 (P3), Shot 5..8 -> 0 (8 shots!)
+      const probeTurret: TurretDef = {
+        ...ashBase,
+        stats: {
+          ...ashBase.stats,
+          damage: 100,
+          fireRate: 2.0,
+          heatPerShot: 5,
+          coolPerSec: 25,
+          critChance: 0,
+          armorShred: 1.0,
+          knockback: 0,
+          spreadDeg: 0,
+          heatSpreadDeg: 0,
+          range: 1200,
+        },
+        hull: { maxHp: 500, tideClearRepair: 0 },
+      };
+      const law3Boss: TidebringerDef = {
+        ...ashencrown,
+        tideNumber: 1,
+        spawnDelaySec: 0,
+        baseHp: 1000,
+        contactDamage: 1,
+        attackCooldownSec: 50,
+        phases: [
+          {
+            ...ashencrown.phases[2]!,
+            phaseIndex: 1,
+            hpThresholdRatio: 1.0,
+            transitionStaggerSec: 0,
+            shieldGrantRatio: 0,
+            summon: undefined,
+            pressure: undefined,
+          },
+          { ...ashencrown.phases[2]!, phaseIndex: 2, hpThresholdRatio: 0.78, transitionStaggerSec: 0, shieldGrantRatio: 0, summon: undefined, pressure: undefined },
+          { ...ashencrown.phases[2]!, phaseIndex: 3, hpThresholdRatio: 0.56, transitionStaggerSec: 0, shieldGrantRatio: 0, summon: undefined, pressure: undefined },
+        ] as const,
+      };
+      const oneShotRes = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'ashrain' ? probeTurret : t)),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·冷膛首弹三律低温触发验真',
+              phase: 'onboarding' as const,
+              isEliteTide: true,
+              hpScale: 1,
+              groups: [],
+            },
+          ],
+          tidebringers: [law3Boss],
+        },
+        turretId: 'ashrain',
+        seed: 1,
+        profile: 'ace',
+        startingCardIds: [coldBoreCard.id],
+        enableDraft: false,
+      });
+      expect(oneShotRes.won).toBe(true);
+      expect(
+        oneShotRes.telemetry.shotsFired,
+        '[#304 Core Slice J] #07 cold shots under Law 3 must deal 100*1.49*1.50=223.5 (5 shots across 1.0/0.78/0.56 clamps, not 8)',
+      ).toBe(5);
+      expect(oneShotRes.telemetry.coldBoreShots).toBe(5);
+
+      // B. Sustained fight under Law 3: ace AI must stay in cold-bore cycling instead of climbing to Redline (which eats 0.73x penalty)
+      const longBoss: TidebringerDef = {
+        ...law3Boss,
+        baseHp: 3000,
+      };
+      const sustainTurret: TurretDef = {
+        ...probeTurret,
+        stats: { ...probeTurret.stats, damage: 100, fireRate: 2.0, heatPerShot: 14, coolPerSec: 25 },
+      };
+      const sustainRes = simulateRun({
+        data: {
+          ...DATA,
+          turrets: TURRETS.map((t) => (t.id === 'ashrain' ? sustainTurret : t)),
+          tides: [
+            {
+              tideNumber: 1,
+              label: '第1潮·冷膛首弹三律保冷循环验真',
+              phase: 'onboarding' as const,
+              isEliteTide: true,
+              hpScale: 1,
+              groups: [],
+            },
+          ],
+          tidebringers: [longBoss],
+        },
+        turretId: 'ashrain',
+        seed: 1,
+        profile: 'ace',
+        startingCardIds: [coldBoreCard.id],
+        enableDraft: false,
+      });
+      expect(sustainRes.won).toBe(true);
+      const coldFrac = sustainRes.telemetry.coldBoreShots / Math.max(1, sustainRes.telemetry.shotsFired);
+      expect(
+        coldFrac,
+        '[#304 Core Slice J] ace AI holding #07 under Law 3 must stay in cold-bore cycling (>= 80% cold shots, not abandoning to Redline)',
+      ).toBeGreaterThanOrEqual(0.8);
     });
   });
 });
