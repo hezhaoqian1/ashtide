@@ -1756,7 +1756,6 @@ export class MetaProgressionStore {
         this.primaryRawMatchesState = false;
         const hadPendingFutureMirror = this.pendingFutureSlotMirror !== null;
         this.pendingFutureSlotMirror = null;
-        const wasPendingStorageHeal = this.pendingStorageHeal;
         this.pendingStorageHeal = false;
         this.backupMirrorHealOnly = false;
         let clearedFutureConflict = false;
@@ -1768,14 +1767,7 @@ export class MetaProgressionStore {
         if (
           !this.readOnly &&
           this.pendingMutations.length === 0 &&
-          (clearedFutureConflict ||
-            hadPendingFutureMirror ||
-            (wasPendingStorageHeal && !this.lastSaveResult.ok) ||
-            (!this.lastSaveResult.ok &&
-              ((this.lastSaveResult.primarySaved === true &&
-                this.lastSaveResult.backupSaved === false) ||
-                (this.lastSaveResult.primarySaved === false &&
-                  this.lastSaveResult.backupSaved === true))))
+          (clearedFutureConflict || hadPendingFutureMirror || !this.lastSaveResult.ok)
         ) {
           this.lastSaveResult = { ok: true };
         }
@@ -1862,13 +1854,8 @@ export class MetaProgressionStore {
         if (
           !this.readOnly &&
           this.pendingMutations.length === 0 &&
-          (clearedFutureConflict ||
-            hadPendingFutureMirror ||
-            (!this.lastSaveResult.ok &&
-              ((this.lastSaveResult.primarySaved === true &&
-                this.lastSaveResult.backupSaved === false) ||
-                (this.lastSaveResult.primarySaved === false &&
-                  this.lastSaveResult.backupSaved === true))))
+          !this.pendingStorageHeal &&
+          (clearedFutureConflict || hadPendingFutureMirror || !this.lastSaveResult.ok)
         ) {
           this.lastSaveResult = { ok: true };
         }

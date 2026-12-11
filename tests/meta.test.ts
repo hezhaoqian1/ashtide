@@ -18937,6 +18937,86 @@ describe('Wave-19 P1-2: settleRun() reentrant subscriber reconciliation & sequen
       expect(store.getLastRunSettlement()?.finalTide).toBe(20);
     }
   });
+
+  it('Wave-23 P1-4: clears stale double-slot QuotaExceededError without deadlock across case empty & case corrupted after pendingMutations drain against unhealthy external storage', () => {
+    const base = createDefaultMetaSaveData();
+    const initialData = {
+      ...base,
+      ash: 100,
+      totalAshEarned: 100,
+      stats: { ...base.stats, bestTide: 10, runsCompleted: 3 },
+    };
+    const hullCost = META_BONUS_BY_ID.hull_reinforce.costs[0]!;
+    const afterPurchaseData = {
+      ...initialData,
+      ash: 100 - hullCost,
+      bonusLevels: { ...initialData.bonusLevels, hull_reinforce: 1 },
+    };
+    const tabBPrimaryRaw = JSON.stringify(createMetaSaveEnvelope(afterPurchaseData));
+
+    for (const mode of ['empty', 'corrupted'] as const) {
+      const backing = createMemoryStorage();
+      saveMetaSave(backing, initialData);
+      let blockWrites = false;
+      let writeCalls = 0;
+      const storage: StorageLike = {
+        getItem: (k) => backing.getItem(k),
+        setItem: (k, v) => {
+          if (blockWrites) {
+            throw new DOMException('Quota full', 'QuotaExceededError');
+          }
+          writeCalls += 1;
+          backing.setItem(k, v);
+        },
+        removeItem: (k) => backing.removeItem(k),
+      };
+
+      const store = new MetaProgressionStore(storage);
+      expect(store.getLastSaveResult().ok).toBe(true);
+
+      // Local double-slot QuotaExceededError queues pendingMutations (pendingStorageHeal remains false)
+      blockWrites = true;
+      expect(store.purchaseBonus('hull_reinforce').ok).toBe(true);
+      expect(store.getLastSaveResult().ok).toBe(false);
+      expect(store.getLastSaveResult().primarySaved).toBe(false);
+      expect(store.getLastSaveResult().backupSaved).toBe(false);
+
+      // Tab B completes the same purchase on primary only (.bak stays stale -> externalHealthy === false)
+      backing.setItem(META_SAVE_KEY, tabBPrimaryRaw);
+      blockWrites = false;
+      writeCalls = 0;
+      store.syncFromStorage();
+      // Per C1c Bug 6 contract: pendingMutations drained, unhealthy external preserves !ok with 0 writes
+      expect(store.getState().bonusLevels.hull_reinforce).toBe(1);
+      expect(store.getLastSaveResult().ok).toBe(false);
+      expect(store.getLastSaveResult().primarySaved).toBe(false);
+      expect(store.getLastSaveResult().backupSaved).toBe(false);
+      expect(writeCalls).toBe(0);
+
+      // Now Tab B wipes storage (case 'empty') or corrupts both slots (case 'corrupted'):
+      // because pendingMutations is empty and pendingStorageHeal is false, stale error MUST clear & notify with 0 writes
+      if (mode === 'empty') {
+        backing.removeItem(META_SAVE_KEY);
+        backing.removeItem(META_SAVE_BACKUP_KEY);
+      } else {
+        backing.setItem(META_SAVE_KEY, '{corrupt-primary');
+        backing.setItem(META_SAVE_BACKUP_KEY, '{corrupt-bak');
+      }
+
+      let notifications = 0;
+      const unsub = store.subscribe(() => {
+        notifications += 1;
+      });
+      const revBefore = store.revision;
+      store.syncFromStorage();
+      unsub();
+
+      expect(store.getLastSaveResult(), mode).toEqual({ ok: true });
+      expect(store.revision, mode).toBe(revBefore + 1);
+      expect(notifications, mode).toBe(1);
+      expect(writeCalls, mode).toBe(0);
+    }
+  });
 });
 
 // Compile-time check that every MetaBonusId exists in META_BONUS_BY_ID
