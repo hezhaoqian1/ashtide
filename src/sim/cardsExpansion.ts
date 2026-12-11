@@ -7897,10 +7897,18 @@ function stepWeldDroneBay(state: SimState, events: SimEvent[]): void {
   const activeSpan = Math.max(1, Math.trunc(em.weldActiveFireSpanTicks ?? Math.round(WELD_CFG.activeFireSpanSec * TICK_RATE)));
   const lastFire = Math.trunc(em.weldLastFireTick ?? -1);
   const cm = state.cardMods;
+  const safeMaxHp = sanitizeFinite(state.maxHp, DEFAULT_MAX_HP, 1, 1_000_000_000);
+  const maxRepairPerTide = sanitizeFinite(cm.fieldRepairMaxPerTide ?? 0, 0, 0, 1_000_000);
+  const usedRepairInTide = sanitizeFinite(cm.fieldRepairUsedInTide ?? 0, 0, 0, 1_000_000);
+  const fieldRepairCanHeal =
+    state.hp > 0 &&
+    state.hp < safeMaxHp &&
+    (maxRepairPerTide <= 0 || usedRepairInTide < maxRepairPerTide - 1e-6);
   const fieldRepairDelayTicks = Math.round(
     sanitizeFinite(cm.fieldRepairHoldDelaySec, 1, 0, 1_000) * TICK_RATE,
   );
   const fieldRepairActive =
+    fieldRepairCanHeal &&
     sanitizeFinite(cm.fieldRepairPerSec, 0, 0, 1_000_000) > 0 &&
     Math.trunc(sanitizeFinite(cm.fieldRepairHoldTicks, 0, 0, 1_000_000_000)) > fieldRepairDelayTicks;
   if (lastFire >= 0 && state.tick - lastFire <= activeSpan && !state.turret.overheated && !fieldRepairActive) {
@@ -7912,7 +7920,6 @@ function stepWeldDroneBay(state: SimState, events: SimEvent[]): void {
     const maxBarPerTide = sanitizeFinite(em.weldMaxBarrierPerTide ?? WELD_CFG.maxBarrierPerTide, WELD_CFG.maxBarrierPerTide, 0, 1_000_000);
     const hullAmt = sanitizeFinite(em.weldHullRepairAmount ?? WELD_CFG.hullRepairAmount, WELD_CFG.hullRepairAmount, 0, 1_000_000);
     const maxHullPerTide = sanitizeFinite(em.weldMaxHullRepairPerTide ?? WELD_CFG.maxHullRepairPerTide, WELD_CFG.maxHullRepairPerTide, 0, 1_000_000);
-    const safeMaxHp = sanitizeFinite(state.maxHp, DEFAULT_MAX_HP, 1, 1_000_000_000);
     while (timer >= intervalTicks - 1e-9) {
       timer = Math.max(0, round4(timer - intervalTicks));
       cm.ventBarrierMax = Math.max(sanitizeFinite(cm.ventBarrierMax, 0, 0, 1_000_000), barrierCap);
