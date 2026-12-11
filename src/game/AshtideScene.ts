@@ -183,6 +183,7 @@ import {
   TOP_HUD_EMERGENCE_SHADOW_BANDS,
   applyFillStyleCached,
   classifyHordeEntityLod,
+  collectDefenseLineThreats,
   computeBossVisualRadius,
   computeBossWalkInRenderY,
   computeDamageNumberHandoffMs,
@@ -193,6 +194,7 @@ import {
   createAshencrownLawTelegraphScratch,
   createAshencrownLawTelegraphToneScratch,
   createBulwarkAuraToneScratch,
+  createDefenseLineThreatScratch,
   createEnragedVisualToneScratch,
   createFillStyleBatchScratch,
   createHorizonHordeScratch,
@@ -208,6 +210,7 @@ import {
   drawCinderBroodDetailOverlay,
   drawCinderBroodShieldHitFlash,
   drawCinderBroodShieldNonFlashCue,
+  drawDefenseLineProximityCue,
   drawDeliveryProjectile,
   drawFlareSkitterDetailOverlay,
   drawKilnRamDetailOverlay,
@@ -6721,6 +6724,7 @@ export class AshtideScene extends Phaser.Scene {
   private breachFlashCooldownMs = 0;
   private lastUpdateClockMs = -1;
   private breachFlashPeakScale = 1;
+  private readonly defenseLineThreatScratch = createDefenseLineThreatScratch();
   private defenseHpTrailRatio = 1;
   private defenseHpTrailHoldMs = 0;
   private readonly lowHpWarningScratch: MutableLowHpWarningState = createLowHpWarningScratch();
@@ -9600,6 +9604,7 @@ export class AshtideScene extends Phaser.Scene {
     this.handledHitAudioEventsScratch.length = 0;
     this.suppressedBossAbilityAudioEventsScratch.length = 0;
     this.breachFlashCooldownMs = preserveStrobeCooldown(this.breachFlashCooldownMs, 550);
+    this.resetDefenseLineThreatScratch();
     this.redlineEnterFlashMs = REDLINE_ENTER_FLASH_MS;
     this.redlineEnterCooldownMs = preserveStrobeCooldown(
       this.redlineEnterCooldownMs,
@@ -9728,6 +9733,7 @@ export class AshtideScene extends Phaser.Scene {
     this.clearBarrageBolts();
     this.clearBossFlankCues(preserveCooldown);
     this.clearBossInterruptRecoilTrails();
+    this.resetDefenseLineThreatScratch();
   }
 
   private enterUpgradePhase(): void {
@@ -9788,6 +9794,7 @@ export class AshtideScene extends Phaser.Scene {
     this.clearMidTickDisplaced();
     this.syncDamageNumberTopBound(false, 0);
     this.breachFlashCooldownMs = preserveStrobeCooldown(this.breachFlashCooldownMs, 550);
+    this.resetDefenseLineThreatScratch();
     this.redlineEnterFlashMs = REDLINE_ENTER_FLASH_MS;
     this.redlineEnterCooldownMs = preserveStrobeCooldown(
       this.redlineEnterCooldownMs,
@@ -9884,6 +9891,7 @@ export class AshtideScene extends Phaser.Scene {
     this.clearActiveBossLawSweep();
     this.clearHeatFlareHudTagHold();
     this.clearCoolantBackwashSweep();
+    this.resetDefenseLineThreatScratch();
     this.clearBossTrackingScratch();
     this.resetBossHudCache(true);
     this.sweepCalloutTimerMs = 0;
@@ -14916,6 +14924,7 @@ export class AshtideScene extends Phaser.Scene {
       this.breachFlashTotalMs = 260;
       this.breachFlashCooldownMs = 0;
       this.breachFlashPeakScale = 1;
+      this.resetDefenseLineThreatScratch();
       this.resetHeatTrendTracker();
       this.lastKnownThrottleTier = null;
       this.throttleSwitchFlashMs = THROTTLE_SWITCH_FLASH_MS;
@@ -14975,6 +14984,12 @@ export class AshtideScene extends Phaser.Scene {
     a11y.flashIntensity = this.accessibility.flashIntensity;
     a11y.reducedMotion = this.isReducedMotionActive();
     resolveLowHpWarningState(input, a11y, this.lowHpWarningScratch);
+  }
+
+  private resetDefenseLineThreatScratch(): void {
+    this.defenseLineThreatScratch.count = 0;
+    this.defenseLineThreatScratch.maxUrgency = 0;
+    this.defenseLineThreatScratch.hasBossThreat = false;
   }
 
   private getEffectiveUiFlashIntensity(): number {
@@ -15575,6 +15590,7 @@ export class AshtideScene extends Phaser.Scene {
     this.breachFlashTotalMs = 260;
     this.breachFlashCooldownMs = preserveStrobeCooldown(this.breachFlashCooldownMs, 550);
     this.breachFlashPeakScale = 1;
+    this.resetDefenseLineThreatScratch();
     this.defenseHpTrailRatio =
       this.sim.maxHp > 0 ? clamp(this.sim.hp / this.sim.maxHp, 0, 1) : 1;
     this.defenseHpTrailHoldMs = 0;
@@ -27123,11 +27139,14 @@ export class AshtideScene extends Phaser.Scene {
     const holdFire = this.computeHoldFire();
     const flashVisible =
       this.accessibility.flashEnabled && this.accessibility.flashIntensity > 0;
+    const worldFlashIntensity = flashVisible ? this.accessibility.flashIntensity : 0;
+    const worldReducedMotion = this.isReducedMotionActive();
     const renderAimAngle = this.renderInterp.getTurretAngle(turret.aimAngle, renderAlpha);
     const renderRecoil = this.renderInterp.getTurretRecoil(turret.recoil, renderAlpha);
 
     // Defense-line world breach cue (full-screen edge frame lives on scrollFactor=0 hudGfx)
     if (this.breachFlashMs > 0) {
+      this.resetDefenseLineThreatScratch();
       hasPriorWorldFxOverlay = true;
       const breachRatio = clamp(this.breachFlashMs / Math.max(1, this.breachFlashTotalMs), 0, 1);
       // Normalize defense-line strip onset to 190ms so Flash-OFF ranged spitter onset stays >= 5.0:1 vs #bc8025 & #25282f
@@ -27182,6 +27201,35 @@ export class AshtideScene extends Phaser.Scene {
           fx.strokePath();
         }
       }
+    } else if (
+      !this.armoryOpen &&
+      (this.sim.phase === 'combat' || this.sim.phase === 'intermission')
+    ) {
+      // Localized defense-line close-quarters proximity warning cue (fxGfx Layer 1, strictly before projectiles/sparks/reticle)
+      const threats = collectDefenseLineThreats(
+        this.defenseLineThreatScratch,
+        this.sim.ashers,
+        this.sim.world.roadLeft,
+        this.sim.world.roadRight,
+        TOP_ENGAGE_Y,
+        this.sim.world.defenseLineY,
+      );
+      if (threats.count > 0) {
+        hasPriorWorldFxOverlay = true;
+        drawDefenseLineProximityCue(
+          fx,
+          threats,
+          this.sim.world.roadLeft,
+          this.sim.world.roadRight,
+          TOP_ENGAGE_Y,
+          this.sim.world.defenseLineY,
+          flashVisible,
+          worldFlashIntensity,
+          worldReducedMotion ? 0 : this.visualTimeMs,
+        );
+      }
+    } else {
+      this.resetDefenseLineThreatScratch();
     }
 
     // Subtle aim sightline using interpolated turret aim angle (WCAG >= 3.0:1 vs bunker/lane & >= 3.41:1 over center stripe, [B]-monotonic, zero strokePath)
@@ -27332,7 +27380,6 @@ export class AshtideScene extends Phaser.Scene {
         reticleX = clamp(turret.x + aimDirX * projT, 0, WORLD_WIDTH);
       }
     }
-    const worldReducedMotion = this.isReducedMotionActive();
     if (
       previewDelivery !== undefined &&
       !this.armoryOpen &&
@@ -27573,7 +27620,6 @@ export class AshtideScene extends Phaser.Scene {
 
     // Incendiary mortar charred burn zones beneath advancing ashers (zero-earcut, WCAG >= 3.0:1)
     const burnZones = this.sim.burnZones;
-    const worldFlashIntensity = flashVisible ? this.accessibility.flashIntensity : 0;
     if (burnZones && burnZones.length > 0) {
       for (let i = 0; i < burnZones.length; i += 1) {
         drawBurnZone(
@@ -47744,6 +47790,7 @@ export class AshtideScene extends Phaser.Scene {
     this.resetArmoryOverlayCache();
     this.resetPausedBackdropCache();
     this.breachFlashMs = 0;
+    this.resetDefenseLineThreatScratch();
     this.armoryOpen = true;
     this.armoryInputLockMs = inputLockMs;
     this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
