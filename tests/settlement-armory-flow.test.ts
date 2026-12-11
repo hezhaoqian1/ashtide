@@ -41,6 +41,7 @@ import {
   estimateCjk11PxWidth,
   estimateCjk12PxWidth,
   estimateCjk13PxWidth,
+  formatArmoryCardTileSubtext,
   formatArmoryPostPurchaseNotice,
   formatRunStartLoadoutCue,
   type ArmoryGuidanceInput,
@@ -1921,6 +1922,312 @@ describe('Pure settlement presentation contract (src/game/settlementFlow.ts)', (
       expect(synced50To158DownTo6.hasAffordableUnlock).toBe(false);
       expect(synced50To158DownTo6.unlockProgressRatio).toBeCloseTo(6 / 20, 6);
       expect(synced50To158DownTo6.unlockTeaserText).toBe('距「壁垒补强」还差 14 灰烬');
+    }
+  });
+
+  it('[Wave-31M] CJK 11/12/13px width & truncation helpers preserve UTF-16 surrogate pairs and strip dangling opening brackets', () => {
+    const hasLoneSurrogate = (text: string): boolean => {
+      for (let i = 0; i < text.length; i += 1) {
+        const code = text.charCodeAt(i);
+        if (code >= 0xd800 && code <= 0xdbff) {
+          const next = i + 1 < text.length ? text.charCodeAt(i + 1) : 0;
+          if (next < 0xdc00 || next > 0xdfff) {
+            return true;
+          }
+          i += 1;
+        } else if (code >= 0xdc00 && code <= 0xdfff) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    // 1. Surrogate-pair width parity across 11px, 12px, and 13px
+    expect(estimateCjk11PxWidth('🔥')).toBe(11);
+    expect(estimateCjk12PxWidth('🔥')).toBe(12);
+    expect(estimateCjk13PxWidth('🔥')).toBe(13);
+    expect(estimateCjk11PxWidth('A🔥一')).toBe(28.2);
+    expect(estimateCjk12PxWidth('A🔥一')).toBe(30.8);
+    expect(estimateCjk13PxWidth('A🔥一')).toBe(33.4);
+
+    // Lone-surrogate input sanity check & fitTextToWidth parity across 11/12/13px public helpers
+    expect(estimateCjk11PxWidth('\uD83D🔥')).toBe(22);
+    expect(estimateCjk12PxWidth('\uD83D🔥')).toBe(24);
+    expect(estimateCjk13PxWidth('\uD83D🔥')).toBe(26);
+    expect(
+      formatArmoryCardTileSubtext({
+        id: 'custom-lone-surrogate',
+        cost: 0,
+        unlocked: false,
+        summary: '\uD83D🔥一',
+        maxWidthPx: 68,
+      }),
+    ).toBe('0灰 · \uD83D…');
+    expect(
+      formatArmoryCardTileSubtext({
+        id: 'custom-lone-surrogate',
+        cost: 0,
+        unlocked: false,
+        summary: '\uD83D🔥一',
+        maxWidthPx: 69,
+      }),
+    ).toBe('0灰 · \uD83D🔥一');
+    expect(
+      formatRunStartLoadoutCue(
+        [
+          {
+            kind: 'upgrade_bonus',
+            id: 'cooling_manifold',
+            label: '\uD83D🔥一',
+            shortLabel: '\uD83D🔥',
+          },
+        ],
+        { maxWidthPx: 126 },
+      ),
+    ).toBe('新武装生效 · \uD83D…');
+    expect(
+      formatRunStartLoadoutCue(
+        [
+          {
+            kind: 'upgrade_bonus',
+            id: 'cooling_manifold',
+            label: '\uD83D🔥一',
+            shortLabel: '\uD83D🔥',
+          },
+        ],
+        { maxWidthPx: 127 },
+      ),
+    ).toBe('新武装生效 · \uD83D🔥一');
+
+    // 12px post-purchase notice honors surrogate-pair width (10x 🔥 = 120px, not 240px)
+    const affordableMilestones: MetaUnlockMilestones = {
+      affordableCount: 1,
+      newlyAffordableCount: 1,
+      affordableTurretNames: [],
+      nextLockedTurret: null,
+      nextCheapestUnlock: null,
+      unlockedTurretCount: 1,
+      totalTurretCount: 6,
+      unlockedCardCount: 0,
+      totalUnlockableCardCount: 4,
+      bonusLevelsEarned: 0,
+      bonusLevelsTotal: 19,
+    };
+    expect(
+      formatArmoryPostPurchaseNotice('🔥'.repeat(10), affordableMilestones, { maxWidthPx: 230 }),
+    ).toBe(`${'🔥'.repeat(10)} · 还可解锁 1 项`);
+    expect(
+      formatArmoryPostPurchaseNotice('\uD83D🔥', affordableMilestones, { maxWidthPx: 125 }),
+    ).toBe('\uD83D🔥 · 还可解锁 1 项');
+    expect(
+      formatArmoryPostPurchaseNotice('\uD83D🔥', affordableMilestones, { maxWidthPx: 124 }),
+    ).toBe('\uD83D🔥');
+
+    // 2. Zero lone UTF-16 surrogates on truncation across 11px, 12px, and 13px
+    const subtextFire = formatArmoryCardTileSubtext({
+      id: 'custom-fire',
+      cost: 50,
+      unlocked: false,
+      summary: '🔥🔥🔥火焰伤害',
+      maxWidthPx: 64,
+    });
+    expect(subtextFire).toBe('50灰 · 🔥…');
+    expect(hasLoneSurrogate(subtextFire)).toBe(false);
+
+    for (let w = 10; w <= 130; w += 2) {
+      const fitted11 = formatArmoryCardTileSubtext({
+        id: 'custom-fire-sweep',
+        cost: 50,
+        unlocked: false,
+        summary: '🔥🔥🔥火焰伤害',
+        maxWidthPx: w,
+      });
+      expect(hasLoneSurrogate(fitted11), `11px lone surrogate at maxWidthPx=${w}`).toBe(false);
+      expect(estimateCjk11PxWidth(fitted11)).toBeLessThanOrEqual(w);
+    }
+
+    for (let w = 10; w <= 260; w += 2) {
+      const recap = buildSettlementRunRecap({
+        outcome: 'defeat',
+        turretId: 'ashrain',
+        appliedCardIds: ['ballistics-trifurcate-prism'],
+        survivingBoss: {
+          kind: 'tidebringer-ashencrown',
+          hp: 540,
+          maxHp: 4500,
+          formIndex: 3,
+        },
+        maxWidthPx: w,
+      });
+      expect(hasLoneSurrogate(recap.headlineText), `12px lone surrogate at w=${w}`).toBe(false);
+      expect(hasLoneSurrogate(recap.buildLineText), `11px recap lone surrogate at w=${w}`).toBe(
+        false,
+      );
+      expect(estimateCjk12PxWidth(recap.headlineText)).toBeLessThanOrEqual(w);
+      expect(estimateCjk11PxWidth(recap.buildLineText)).toBeLessThanOrEqual(w);
+      expect(recap.headlineText).not.toMatch(/[（(「+]…$/);
+      expect(recap.buildLineText).not.toMatch(/[（(「+]…$/);
+    }
+
+    for (let w = 10; w <= 220; w += 2) {
+      const cue13 = formatRunStartLoadoutCue(
+        [
+          {
+            kind: 'upgrade_bonus',
+            id: 'cooling_manifold',
+            label: '🔥🔥🔥散热歧管（+25%）',
+            shortLabel: '🔥散热',
+          },
+        ],
+        { maxWidthPx: w },
+      );
+      expect(hasLoneSurrogate(cue13), `13px lone surrogate at maxWidthPx=${w}`).toBe(false);
+      expect(estimateCjk13PxWidth(cue13)).toBeLessThanOrEqual(w);
+      expect(cue13).not.toMatch(/[（(「+]…$/);
+    }
+
+    // 3. Zero dangling opening brackets ('（', '(', '「', '+') on canonical strings
+    expect(
+      formatArmoryCardTileSubtext({
+        id: 'x',
+        cost: 0,
+        unlocked: true,
+        summary: '',
+        excludedTurrets: ['ashrain'],
+        selectedTurretId: 'ashrain',
+        maxWidthPx: 55,
+      }),
+    ).toBe('已入池…');
+
+    // Recap '构筑（骤雨）：...' (11px) & '惜败于 终烬执潮者 · 剩 12% 血（形态三）' (12px) never end in '（…'
+    const narrowRecapBuild = buildSettlementRunRecap({
+      outcome: 'defeat',
+      turretId: 'ashrain',
+      appliedCardIds: ['ballistics-trifurcate-prism'],
+      survivingBoss: {
+        kind: 'tidebringer-ashencrown',
+        hp: 540,
+        maxHp: 4500,
+        formIndex: 3,
+      },
+      maxWidthPx: 44,
+    });
+    expect(narrowRecapBuild.buildLineText).toBe('构筑…');
+
+    const narrowRecapHeadline = buildSettlementRunRecap({
+      outcome: 'defeat',
+      turretId: 'ashrain',
+      appliedCardIds: ['ballistics-trifurcate-prism'],
+      survivingBoss: {
+        kind: 'tidebringer-ashencrown',
+        hp: 540,
+        maxHp: 4500,
+        formIndex: 3,
+      },
+      maxWidthPx: 206,
+    });
+    expect(narrowRecapHeadline.headlineText).toBe('惜败于 终烬执潮者 · 剩 12% 血…');
+
+    // '距「散热歧管」...' across 11px & 13px never leaves dangling '「…', and '+' / '(' are trimmed
+    expect(
+      formatArmoryCardTileSubtext({
+        id: 'custom-quote',
+        cost: 0,
+        unlocked: false,
+        summary: '距「散热歧管」还差 10 灰烬',
+        maxWidthPx: 69,
+      }),
+    ).toBe('0灰 · 距…');
+    expect(
+      formatArmoryCardTileSubtext({
+        id: 'custom-plus',
+        cost: 0,
+        unlocked: false,
+        summary: '测试+额外',
+        maxWidthPx: 75,
+      }),
+    ).toBe('0灰 · 测试…');
+    expect(
+      formatArmoryCardTileSubtext({
+        id: 'custom-paren',
+        cost: 0,
+        unlocked: false,
+        summary: '测试(甲乙',
+        maxWidthPx: 75,
+      }),
+    ).toBe('0灰 · 测试…');
+    expect(
+      formatRunStartLoadoutCue(
+        [
+          {
+            kind: 'upgrade_bonus',
+            id: 'cooling_manifold',
+            label: '距「散热歧管」还差 10 灰烬',
+            shortLabel: '散热歧管',
+          },
+        ],
+        { maxWidthPx: 127 },
+      ),
+    ).toBe('新武装生效 · 距…');
+
+    // 4. Self-burn defeat headline truncation sweep + boundary checks + invalid maxWidthPx fallback
+    for (let w = 10; w <= 150; w += 2) {
+      const selfBurnRecap = buildSettlementRunRecap({
+        outcome: 'defeat',
+        fatalCause: { isSelfBurn: true },
+        maxWidthPx: w,
+      });
+      expect(selfBurnRecap.headlineTone).toBe('defeat_cause');
+      expect(
+        estimateCjk12PxWidth(selfBurnRecap.headlineText),
+        `self-burn headline exceeded maxWidthPx=${w}: "${selfBurnRecap.headlineText}"`,
+      ).toBeLessThanOrEqual(w);
+      expect(
+        hasLoneSurrogate(selfBurnRecap.headlineText),
+        `self-burn lone surrogate at maxWidthPx=${w}`,
+      ).toBe(false);
+      expect(selfBurnRecap.headlineText).not.toMatch(/[（(「+]…$/);
+    }
+
+    expect(
+      buildSettlementRunRecap({
+        outcome: 'defeat',
+        fatalCause: { isSelfBurn: true },
+        maxWidthPx: 48,
+      }).headlineText,
+    ).toBe('败因…');
+    expect(
+      buildSettlementRunRecap({
+        outcome: 'defeat',
+        fatalCause: { isSelfBurn: true },
+        maxWidthPx: 60,
+      }).headlineText,
+    ).toBe('败因：过…');
+    expect(
+      buildSettlementRunRecap({
+        outcome: 'defeat',
+        fatalCause: { isSelfBurn: true },
+        maxWidthPx: 10,
+      }).headlineText,
+    ).toBe('');
+
+    for (const invalidMaxWidthPx of [
+      0,
+      -20,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+    ]) {
+      const fallbackRecap = buildSettlementRunRecap({
+        outcome: 'defeat',
+        fatalCause: { isSelfBurn: true },
+        maxWidthPx: invalidMaxWidthPx,
+      });
+      expect(fallbackRecap.headlineTone).toBe('defeat_cause');
+      expect(fallbackRecap.headlineText).toBe('败因：过热自灼耗尽防线');
+      expect(estimateCjk12PxWidth(fallbackRecap.headlineText)).toBeLessThanOrEqual(
+        SETTLEMENT_RECAP_LINE_MAX_WIDTH_PX,
+      );
     }
   });
 });

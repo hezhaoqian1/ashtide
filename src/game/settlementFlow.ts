@@ -55,6 +55,7 @@ export interface SettlementRunRecapInput {
   readonly ownedTuningCounts?: Readonly<Record<string, number>>;
   readonly survivingBoss?: SettlementSurvivingBossSnapshot | null;
   readonly fatalCause?: SettlementFatalCause | null;
+  readonly maxWidthPx?: number;
 }
 
 export interface SettlementRunRecapView {
@@ -235,15 +236,73 @@ function hasOwn(obj: object, key: PropertyKey): boolean {
   return Object.prototype.hasOwnProperty.call(obj, key);
 }
 
-function estimateCjk11PxTenths(text: string): number {
+const TRAILING_TRUNCATION_TRIM_RE = /[\s，、；：·/+（(「]+$/;
+
+function estimateCjkTenths(text: string, wideTenths: number, asciiTenths: number): number {
   if (typeof text !== 'string') {
     return 0;
   }
   let tenths = 0;
   for (let i = 0; i < text.length; i += 1) {
-    tenths += text.charCodeAt(i) > 0xff ? 110 : 62;
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        tenths += wideTenths;
+        i += 1;
+        continue;
+      }
+    }
+    tenths += code > 0xff ? wideTenths : asciiTenths;
   }
   return tenths;
+}
+
+function fitTextToWidthTenthsGeneric(
+  text: string,
+  maxWidthTenths: number,
+  wideTenths: number,
+  asciiTenths: number,
+): string {
+  if (typeof text !== 'string') {
+    return '';
+  }
+  if (estimateCjkTenths(text, wideTenths, asciiTenths) <= maxWidthTenths) {
+    return text;
+  }
+  const ellipsisTenths = wideTenths; // '…' (U+2026) = 1 wide glyph width
+  const contentBudgetTenths = Math.max(0, maxWidthTenths - ellipsisTenths);
+  let widthTenths = 0;
+  let endIdx = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    let step = 1;
+    let charTenths = code > 0xff ? wideTenths : asciiTenths;
+    if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        step = 2;
+        charTenths = wideTenths;
+      }
+    }
+    if (widthTenths + charTenths > contentBudgetTenths) {
+      break;
+    }
+    widthTenths += charTenths;
+    endIdx = i + step;
+    if (step === 2) {
+      i += 1;
+    }
+  }
+  const trimmed = text.slice(0, endIdx).replace(TRAILING_TRUNCATION_TRIM_RE, '');
+  if (trimmed.length > 0) {
+    return `${trimmed}…`;
+  }
+  return maxWidthTenths >= ellipsisTenths ? '…' : '';
+}
+
+function estimateCjk11PxTenths(text: string): number {
+  return estimateCjkTenths(text, 110, 62);
 }
 
 /** Estimates rendered logical width (px) at 11px CJK font sizing (CJK > 0xff = 11px, ASCII/Latin = 6.2px). */
@@ -252,14 +311,7 @@ export function estimateCjk11PxWidth(text: string): number {
 }
 
 function estimateCjk12PxTenths(text: string): number {
-  if (typeof text !== 'string') {
-    return 0;
-  }
-  let tenths = 0;
-  for (let i = 0; i < text.length; i += 1) {
-    tenths += text.charCodeAt(i) > 0xff ? 120 : 68;
-  }
-  return tenths;
+  return estimateCjkTenths(text, 120, 68);
 }
 
 /** Estimates rendered logical width (px) at 12px CJK font sizing (CJK > 0xff = 12px, ASCII/Latin = 6.8px). */
@@ -268,26 +320,7 @@ export function estimateCjk12PxWidth(text: string): number {
 }
 
 function fitTextToWidth12PxTenths(text: string, maxWidthTenths: number): string {
-  if (estimateCjk12PxTenths(text) <= maxWidthTenths) {
-    return text;
-  }
-  const ellipsisTenths = 120; // '…' (U+2026) = 12.0px
-  const contentBudgetTenths = Math.max(0, maxWidthTenths - ellipsisTenths);
-  let widthTenths = 0;
-  let endIdx = 0;
-  for (let i = 0; i < text.length; i += 1) {
-    const charTenths = text.charCodeAt(i) > 0xff ? 120 : 68;
-    if (widthTenths + charTenths > contentBudgetTenths) {
-      break;
-    }
-    widthTenths += charTenths;
-    endIdx = i + 1;
-  }
-  const trimmed = text.slice(0, endIdx).replace(/[\s，、；：·/]+$/, '');
-  if (trimmed.length > 0) {
-    return `${trimmed}…`;
-  }
-  return maxWidthTenths >= ellipsisTenths ? '…' : '';
+  return fitTextToWidthTenthsGeneric(text, maxWidthTenths, 120, 68);
 }
 
 function resolveRecapEnemyName(kind: unknown, isBoss: boolean): string {
@@ -311,7 +344,11 @@ function resolveRecapEnemyName(kind: unknown, isBoss: boolean): string {
  * and deduplicated width-capped rule-card + field-tuning build summary on line 2.
  */
 export function buildSettlementRunRecap(input: SettlementRunRecapInput): SettlementRunRecapView {
-  const maxWidthTenths = toMaxWidthTenths(SETTLEMENT_RECAP_LINE_MAX_WIDTH_PX);
+  const safeMaxWidthPx =
+    input.maxWidthPx !== undefined && Number.isFinite(input.maxWidthPx) && input.maxWidthPx > 0
+      ? input.maxWidthPx
+      : SETTLEMENT_RECAP_LINE_MAX_WIDTH_PX;
+  const maxWidthTenths = toMaxWidthTenths(safeMaxWidthPx);
   const turretName = isKnownTurretId(input.turretId) ? TURRET_BY_ID[input.turretId].name : '';
 
   const orderedCardIds: string[] = [];
@@ -397,7 +434,7 @@ export function buildSettlementRunRecap(input: SettlementRunRecapInput): Settlem
     headlineTone = 'defeat_cause';
     const cause = input.fatalCause;
     if (cause.isSelfBurn === true) {
-      headlineText = '败因：过热自灼耗尽防线';
+      headlineText = fitTextToWidth12PxTenths('败因：过热自灼耗尽防线', maxWidthTenths);
     } else {
       const attackerName = resolveRecapEnemyName(cause.enemyKind, cause.isBoss === true);
       let verb: string;
@@ -572,26 +609,7 @@ export function formatArmoryCardExclusionTag(excludedTurrets?: readonly TurretId
 }
 
 function fitTextToWidthTenths(text: string, maxWidthTenths: number): string {
-  if (estimateCjk11PxTenths(text) <= maxWidthTenths) {
-    return text;
-  }
-  const ellipsisTenths = 110; // '…' (U+2026) = 11.0px
-  const contentBudgetTenths = Math.max(0, maxWidthTenths - ellipsisTenths);
-  let widthTenths = 0;
-  let endIdx = 0;
-  for (let i = 0; i < text.length; i += 1) {
-    const charTenths = text.charCodeAt(i) > 0xff ? 110 : 62;
-    if (widthTenths + charTenths > contentBudgetTenths) {
-      break;
-    }
-    widthTenths += charTenths;
-    endIdx = i + 1;
-  }
-  const trimmed = text.slice(0, endIdx).replace(/[\s，、；：·/]+$/, '');
-  if (trimmed.length > 0) {
-    return `${trimmed}…`;
-  }
-  return maxWidthTenths >= ellipsisTenths ? '…' : '';
+  return fitTextToWidthTenthsGeneric(text, maxWidthTenths, 110, 62);
 }
 
 function extractFallbackCardClause(summary: string): string {
@@ -1118,23 +1136,7 @@ export function computeArmoryGuidanceView(input: ArmoryGuidanceInput): ArmoryGui
 }
 
 function estimateCjk13PxTenths(text: string): number {
-  if (typeof text !== 'string') {
-    return 0;
-  }
-  let tenths = 0;
-  for (let i = 0; i < text.length; i += 1) {
-    const code = text.charCodeAt(i);
-    if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
-      const next = text.charCodeAt(i + 1);
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        tenths += 130;
-        i += 1;
-        continue;
-      }
-    }
-    tenths += code > 0xff ? 130 : 74;
-  }
-  return tenths;
+  return estimateCjkTenths(text, 130, 74);
 }
 
 /** Estimates rendered logical width (px) at 13px CJK font sizing (CJK > 0xff = 13px, ASCII = 7.4px). */
@@ -1143,38 +1145,7 @@ export function estimateCjk13PxWidth(text: string): number {
 }
 
 function fitTextToWidth13PxTenths(text: string, maxWidthTenths: number): string {
-  if (estimateCjk13PxTenths(text) <= maxWidthTenths) {
-    return text;
-  }
-  const ellipsisTenths = 130;
-  const contentBudgetTenths = Math.max(0, maxWidthTenths - ellipsisTenths);
-  let widthTenths = 0;
-  let endIdx = 0;
-  for (let i = 0; i < text.length; i += 1) {
-    const code = text.charCodeAt(i);
-    let step = 1;
-    let charTenths = code > 0xff ? 130 : 74;
-    if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
-      const next = text.charCodeAt(i + 1);
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        step = 2;
-        charTenths = 130;
-      }
-    }
-    if (widthTenths + charTenths > contentBudgetTenths) {
-      break;
-    }
-    widthTenths += charTenths;
-    endIdx = i + step;
-    if (step === 2) {
-      i += 1;
-    }
-  }
-  const trimmed = text.slice(0, endIdx).replace(/[\s，、；：·/+（(]+$/, '');
-  if (trimmed.length > 0) {
-    return `${trimmed}…`;
-  }
-  return maxWidthTenths >= ellipsisTenths ? '…' : '';
+  return fitTextToWidthTenthsGeneric(text, maxWidthTenths, 130, 74);
 }
 
 function getRunStartLoadoutPriority(
