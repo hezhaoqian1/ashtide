@@ -1858,6 +1858,7 @@ export function computeUltraWhiteSparkAlphaScale(
 const UNIT_CIRCLE_CACHE = new Map<number, Float32Array>();
 const HULL_VERTS_SCRATCH = new Float64Array(24);
 const CARAPACE_VERTS_SCRATCH = new Float64Array(12);
+const HEXER_PIP_VERTS_SCRATCH = new Float64Array(8);
 const SCENE_DISK_SCRATCH = new Float64Array(64);
 
 function buildUnitArcTable(startA: number, endA: number, segs: number): Float32Array {
@@ -31892,6 +31893,41 @@ export class AshtideScene extends Phaser.Scene {
       const ro = r + 1.8;
       const rb = ro + 1.6;
       const isKilnRamLod = asher.kind === 'kiln-ram';
+      const isScorchHexerLod = asher.kind === 'scorch-hexer';
+      let hexerChargeLod = 0;
+      let hexerApproachLod = 0;
+      let hexerPipY = 0;
+      let hexerPipRx = 0;
+      let hexerPipRy = 0;
+      if (isScorchHexerLod) {
+        hexerChargeLod = computeScorchHexerChargeRatio(asher, this.sim.world.defenseLineY);
+        if (hexerChargeLod <= 0.01) {
+          const rawHexerApproachLod = computeScorchHexerApproachRatio(
+            asher,
+            hexerChargeLod,
+            this.sim.world.defenseLineY,
+          );
+          if (rawHexerApproachLod > SCORCH_HEXER_APPROACH_MIN_RATIO) {
+            hexerApproachLod = rawHexerApproachLod;
+            const approachPulseLod =
+              asherFlashIntensity > 0 && !this.isReducedMotionActive()
+                ? 0.5 +
+                  0.5 *
+                    Math.sin(
+                      (Number.isFinite(this.visualTimeMs) ? this.visualTimeMs : 0) *
+                        0.001 *
+                        Math.PI *
+                        2 *
+                        SCORCH_HEXER_APPROACH_PULSE_HZ,
+                    )
+                : 0;
+            const pipScaleLod = 1 + 0.06 * approachPulseLod * asherFlashIntensity;
+            hexerPipY = cy + r * (1.28 + 0.12 * (1 - hexerApproachLod));
+            hexerPipRx = Math.max(2.0, r * (0.14 + 0.08 * hexerApproachLod)) * pipScaleLod;
+            hexerPipRy = Math.max(2.6, r * (0.19 + 0.09 * hexerApproachLod)) * pipScaleLod;
+          }
+        }
+      }
       const lodVertCount = isKilnRamLod ? 6 : isMite ? 4 : 5;
       if (isKilnRamLod) {
         // Distinct 6-vert strictly convex CW blunt square-nosed anvil wedge for #12 kiln-ram
@@ -31976,12 +32012,46 @@ export class AshtideScene extends Phaser.Scene {
           HULL_VERTS_SCRATCH[7] = cy + rb * 1.14;
           HULL_VERTS_SCRATCH[8] = cx - rb * 0.96;
           HULL_VERTS_SCRATCH[9] = cy + rb * 0.14;
-          if (asher.kind === 'flare-skitter') {
-            g.fillStyle(0x1b1f27, 0.94);
+          if (isScorchHexerLod && hexerApproachLod > 0) {
+            // [Commit 35AY / R96-P1-3] Emit #8 hull Pass-0 backing AND approach sight-pip Pass-1
+            // 0x0d1015 @ 0.84 dark contour backing STRICTLY BEFORE hull stroke & fill so the bright
+            // prow stroke sits cleanly ON TOP of the sight-pip backing (0 duplicate & 0 orphan fillStyle).
+            const hullBackStyled = fillStyledConvexPolyFast(
+              g,
+              HULL_VERTS_SCRATCH,
+              5,
+              0x0d1015,
+              0.84,
+              bodyClip,
+              false,
+            );
+            const bkRx = hexerPipRx + 1.6;
+            const bkRy = hexerPipRy + 1.6;
+            HEXER_PIP_VERTS_SCRATCH[0] = cx;
+            HEXER_PIP_VERTS_SCRATCH[1] = hexerPipY - bkRy;
+            HEXER_PIP_VERTS_SCRATCH[2] = cx + bkRx;
+            HEXER_PIP_VERTS_SCRATCH[3] = hexerPipY;
+            HEXER_PIP_VERTS_SCRATCH[4] = cx;
+            HEXER_PIP_VERTS_SCRATCH[5] = hexerPipY + bkRy;
+            HEXER_PIP_VERTS_SCRATCH[6] = cx - bkRx;
+            HEXER_PIP_VERTS_SCRATCH[7] = hexerPipY;
+            fillStyledConvexPolyFast(
+              g,
+              HEXER_PIP_VERTS_SCRATCH,
+              4,
+              0x0d1015,
+              0.84,
+              bodyClip,
+              hullBackStyled,
+            );
           } else {
-            g.fillStyle(0x0d1015, 0.84);
+            if (asher.kind === 'flare-skitter') {
+              g.fillStyle(0x1b1f27, 0.94);
+            } else {
+              g.fillStyle(0x0d1015, 0.84);
+            }
+            fillConvexPolyFan(g, HULL_VERTS_SCRATCH, 5, bodyClip);
           }
-          fillConvexPolyFan(g, HULL_VERTS_SCRATCH, 5, bodyClip);
         }
         HULL_VERTS_SCRATCH[0] = cx - ro * 0.72;
         HULL_VERTS_SCRATCH[1] = cy - ro * 0.82;
@@ -31993,8 +32063,12 @@ export class AshtideScene extends Phaser.Scene {
         HULL_VERTS_SCRATCH[7] = cy + ro * 1.14;
         HULL_VERTS_SCRATCH[8] = cx - ro * 0.96;
         HULL_VERTS_SCRATCH[9] = cy + ro * 0.14;
-        g.fillStyle(hullStroke, 1);
-        fillConvexPolyFan(g, HULL_VERTS_SCRATCH, 5, bodyClip);
+        if (isScorchHexerLod && hexerApproachLod > 0) {
+          fillStyledConvexPolyFast(g, HULL_VERTS_SCRATCH, 5, hullStroke, 1, bodyClip, false);
+        } else {
+          g.fillStyle(hullStroke, 1);
+          fillConvexPolyFan(g, HULL_VERTS_SCRATCH, 5, bodyClip);
+        }
 
         HULL_VERTS_SCRATCH[0] = cx - r * 0.72;
         HULL_VERTS_SCRATCH[1] = cy - r * 0.82;
@@ -32006,8 +32080,12 @@ export class AshtideScene extends Phaser.Scene {
         HULL_VERTS_SCRATCH[7] = cy + r * 1.14;
         HULL_VERTS_SCRATCH[8] = cx - r * 0.96;
         HULL_VERTS_SCRATCH[9] = cy + r * 0.14;
-        g.fillStyle(hullFill, 1);
-        fillConvexPolyFan(g, HULL_VERTS_SCRATCH, 5, bodyClip);
+        if (isScorchHexerLod && hexerApproachLod > 0) {
+          fillStyledConvexPolyFast(g, HULL_VERTS_SCRATCH, 5, hullFill, 1, bodyClip, false);
+        } else {
+          g.fillStyle(hullFill, 1);
+          fillConvexPolyFan(g, HULL_VERTS_SCRATCH, 5, bodyClip);
+        }
       }
 
       // Alive swarm-LOD eyes + dark dorsal spine + 6->12 species/state cues (pure fillRect/fillTriangle, zero strokePath)
@@ -32022,7 +32100,6 @@ export class AshtideScene extends Phaser.Scene {
       const lodStyle = resolveSwarmLodStyle(asher.archetype, asher.kind, lodFlags);
       const isAshWarderLod = asher.kind === 'ash-warder';
       const isSlagAegisLod = asher.kind === 'slag-aegis';
-      const isScorchHexerLod = asher.kind === 'scorch-hexer';
       const isFlareSkitterLod = asher.kind === 'flare-skitter';
       const isCinderBroodLod = asher.kind === 'cinder-brood';
       const spineW = Math.max(3, r * 0.42);
@@ -32596,20 +32673,6 @@ export class AshtideScene extends Phaser.Scene {
             }
           }
         } else if (isScorchHexerLod) {
-          const hexerChargeLod = computeScorchHexerChargeRatio(
-            asher,
-            this.sim.world.defenseLineY,
-          );
-          const rawHexerApproachLod =
-            hexerChargeLod <= 0.01
-              ? computeScorchHexerApproachRatio(
-                  asher,
-                  hexerChargeLod,
-                  this.sim.world.defenseLineY,
-                )
-              : 0;
-          const hexerApproachLod =
-            rawHexerApproachLod > SCORCH_HEXER_APPROACH_MIN_RATIO ? rawHexerApproachLod : 0;
           const sacSize = Math.max(3, r * 0.34);
           const lodAccentColor =
             asherFlashIntensity > 0
@@ -32667,51 +32730,9 @@ export class AshtideScene extends Phaser.Scene {
               bodyClip,
             );
           } else if (hexerApproachLod > 0) {
-            // [Commit 35AU] Approaching-to-brace swarm_lod parity with Commit 35AR:
-            // Strict 2-Pass (Pass-1 0x0d1015@0.84 calibration sight-pip backing strictly before Pass-2 expanded dorsal sac & foreground pip),
-            // reducedMotion/Flash-OFF 0 Hz freeze, zero strokePath, zero GC, strict bodyClip.
-            const approachPulseLod =
-              asherFlashIntensity > 0 && !this.isReducedMotionActive()
-                ? Math.sin(
-                    (Number.isFinite(this.visualTimeMs) ? this.visualTimeMs : 0) *
-                      0.001 *
-                      Math.PI *
-                      2 *
-                      SCORCH_HEXER_APPROACH_PULSE_HZ,
-                  )
-                : 0;
-            const pipScaleLod = 1 + 0.06 * approachPulseLod * asherFlashIntensity;
-            const pipY = cy + r * (1.28 + 0.12 * (1 - hexerApproachLod));
-            const pipRx = Math.max(2.0, r * (0.14 + 0.08 * hexerApproachLod)) * pipScaleLod;
-            const pipRy = Math.max(2.6, r * (0.19 + 0.09 * hexerApproachLod)) * pipScaleLod;
-            const bkRx = pipRx + 1.6;
-            const bkRy = pipRy + 1.6;
-
-            // Pass 1: flash-invariant 0x0d1015 @ 0.84 dark contour backing strictly BEFORE all Pass-2 foregrounds
-            if (
-              cx + bkRx > bodyClip.minX &&
-              cx - bkRx < bodyClip.maxX &&
-              pipY + bkRy > bodyClip.minY &&
-              pipY - bkRy < bodyClip.maxY
-            ) {
-              fillStyledQuadFast(
-                g,
-                cx,
-                pipY - bkRy,
-                cx + bkRx,
-                pipY,
-                cx,
-                pipY + bkRy,
-                cx - bkRx,
-                pipY,
-                0x0d1015,
-                0.84,
-                bodyClip,
-                false,
-              );
-            }
-
-            // Pass 2: subtly expanded dorsal sac (+16% * approach, centered on idle sac) + foreground calibration sight-pip diamond
+            // [Commit 35AU / 35AY] Approaching-to-brace swarm_lod parity:
+            // Pass-1 0x0d1015@0.84 calibration sight-pip backing was emitted during Pass-0 hull backing
+            // strictly BEFORE hull stroke & fill; Pass-2 emits expanded dorsal sac (+16% * approach) & foreground pip.
             const approachSacSize = sacSize * (1 + 0.16 * hexerApproachLod);
             const approachSacX = cx - approachSacSize * 0.5;
             const approachSacY = cy - r * 0.32 - (approachSacSize - sacSize) * 0.5;
@@ -32732,10 +32753,10 @@ export class AshtideScene extends Phaser.Scene {
               );
             }
             if (
-              cx + pipRx > bodyClip.minX &&
-              cx - pipRx < bodyClip.maxX &&
-              pipY + pipRy > bodyClip.minY &&
-              pipY - pipRy < bodyClip.maxY
+              cx + hexerPipRx > bodyClip.minX &&
+              cx - hexerPipRx < bodyClip.maxX &&
+              hexerPipY + hexerPipRy > bodyClip.minY &&
+              hexerPipY - hexerPipRy < bodyClip.maxY
             ) {
               const hexerCoreColor =
                 asherFlashIntensity > 0
@@ -32746,16 +32767,18 @@ export class AshtideScene extends Phaser.Scene {
                     )
                   : SCORCH_HEXER_STEADY_HEX;
               const hexerCoreAlpha = clamp(0.92 + 0.06 * asherFlashIntensity, 0.92, 0.98);
-              fillStyledQuadFast(
+              HEXER_PIP_VERTS_SCRATCH[0] = cx;
+              HEXER_PIP_VERTS_SCRATCH[1] = hexerPipY - hexerPipRy;
+              HEXER_PIP_VERTS_SCRATCH[2] = cx + hexerPipRx;
+              HEXER_PIP_VERTS_SCRATCH[3] = hexerPipY;
+              HEXER_PIP_VERTS_SCRATCH[4] = cx;
+              HEXER_PIP_VERTS_SCRATCH[5] = hexerPipY + hexerPipRy;
+              HEXER_PIP_VERTS_SCRATCH[6] = cx - hexerPipRx;
+              HEXER_PIP_VERTS_SCRATCH[7] = hexerPipY;
+              fillStyledConvexPolyFast(
                 g,
-                cx,
-                pipY - pipRy,
-                cx + pipRx,
-                pipY,
-                cx,
-                pipY + pipRy,
-                cx - pipRx,
-                pipY,
+                HEXER_PIP_VERTS_SCRATCH,
+                4,
                 hexerCoreColor,
                 hexerCoreAlpha,
                 bodyClip,
@@ -35433,12 +35456,18 @@ export class AshtideScene extends Phaser.Scene {
           bossHudClip.maxY = DEFENSE_LINE_Y;
           const interruptRatio = this.resolveBossTelegraphInterruptRatio(asher);
           const arcR = interruptArcR;
-          const arcStart = Math.PI * 0.14;
-          const arcEnd = Math.PI * 0.86;
-          const arcSpan = arcEnd - arcStart;
           const isHeavyThreshold = effectiveInterruptThreshold >= 0.07 || wardenForm >= 3;
           const troughW = isHeavyThreshold ? 8.5 : 6.5;
           const fillW = isHeavyThreshold ? 5.6 : 4.2;
+          // [Commit #81B / R41-F3(c)] Widen 0x0b0e14@0.90 trough (+5.4px radial, ±1.1px angular) to enclose both outer (1.6px) & inner (1.2px) rims with >= 1.1px dark margin
+          const troughBackW = troughW + 5.4;
+          // [Commit #89E] Flip semicircular prow arc upward when downward extent clips DEFENSE_LINE_Y (wall-pinned / near-wall Boss) and upward arc clears Top Boss HUD
+          const arcOuterExtent = arcR + Math.max(troughBackW * 0.5, troughW * 0.85 + 1.1);
+          const flipArcUpward =
+            cy + arcOuterExtent > bossHudClip.maxY && cy - arcOuterExtent >= bossHudClip.minY;
+          const arcStart = flipArcUpward ? Math.PI * 1.14 : Math.PI * 0.14;
+          const arcEnd = flipArcUpward ? Math.PI * 1.86 : Math.PI * 0.86;
+          const arcSpan = arcEnd - arcStart;
           const arcSegs = 16;
 
           // Dark backing trough (0x0b0e14 @ 0.90) + high-contrast outer/inner rim (shield-backfire cyan on meaningful shielded ranged_barrage, steel 0x94a3b8 otherwise; CR >= 4.5:1)
@@ -35449,8 +35478,6 @@ export class AshtideScene extends Phaser.Scene {
               ? 0x7dd3fc
               : 0x5cc2e2
             : 0x94a3b8;
-          // [Commit #81B / R41-F3(c)] Widen 0x0b0e14@0.90 trough (+5.4px radial, ±1.1px angular) to enclose both outer (1.6px) & inner (1.2px) rims with >= 1.1px dark margin
-          const troughBackW = troughW + 5.4;
           const troughAnglePad = 1.1 / Math.max(1, arcR);
           drawPolyArcFast(
             g,

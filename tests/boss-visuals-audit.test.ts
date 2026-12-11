@@ -2025,9 +2025,19 @@ describe('Commit #5: Veilcaster #2 Visuals & Render/HUD/Perf Boss Audit Fixes', 
       });
       sLaser.worldGfx.clear();
       sLaser.drawAsher(sLaser.worldGfx, veilBarrageAtWall, 270, defY, 1, 'elite');
-      // Backing laser rails (0x0b0e14) connect (startX, startY) -> (targetX, defY); startY must be clamped <= defY - 12
-      const laserRailOps = sLaser.worldGfx.ops.filter((o) => o.op === 'tri' && o.color === 0x0b0e14);
+      // Backing laser rails (0x0b0e14 @ BOSS_HIGH_CONTRAST_BACKING_ALPHA=0.92) connect (startX, startY) -> (targetX, defY); startY must be clamped <= defY - 12
+      // [Commit #89E] Wall-pinned Charge-Interrupt Progress Arc trough (0x0b0e14 @ 0.90) now flips upward above cy instead of clipping invisible below defY.
+      const laserRailOps = sLaser.worldGfx.ops.filter(
+        (o) =>
+          o.op === 'tri' &&
+          o.color === 0x0b0e14 &&
+          Math.abs(o.alpha - BOSS_HIGH_CONTRAST_BACKING_ALPHA) < 1e-4,
+      );
       expect(laserRailOps.length).toBe(6);
+      const flippedArcTroughOps = sLaser.worldGfx.ops.filter(
+        (o) => o.op === 'tri' && o.color === 0x0b0e14 && Math.abs(o.alpha - 0.9) < 1e-4,
+      );
+      expect(flippedArcTroughOps.length).toBe(32);
       for (const tri of laserRailOps) {
         const maxTriY = Math.max(tri.y!, tri.y1!, tri.y2!);
         const minTriY = Math.min(tri.y!, tri.y1!, tri.y2!);
