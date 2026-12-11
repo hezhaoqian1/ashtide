@@ -10,7 +10,6 @@ import {
   RULE_CARD_DRAFT_TIDES,
   TIDEBRINGERS,
   TIDEBRINGER_BY_ID,
-  TIDEBRINGER_BY_TIDE,
   TURRETS,
   TURRET_BY_ID,
   TURRET_IDS,
@@ -37,6 +36,7 @@ import type {
   SimState,
   ThrottleTier,
 } from '../../src/sim/index.ts';
+import { resolveTidebringerForTide } from '../../src/sim/tide.ts';
 import { getCliArgs, isExecutedDirectly, setCliExitCode } from './cli-utils.ts';
 import { hashString } from './rng.ts';
 
@@ -1462,7 +1462,8 @@ export function runBossBenchmark(
   for (let ti = 0; ti < tides.length; ti += 1) {
     const tideNumber = tides[ti]!;
     const tideConfig = getDefaultTideConfig(tideNumber);
-    const tidebringerDef = TIDEBRINGER_BY_TIDE[tideNumber];
+    // [Commit 6D / R47-5] Mirror src/sim/tide.ts:849 so Endless T25+ Boss tides resolve canonical Tidebringers instead of fallback wardens
+    const tidebringerDef = resolveTidebringerForTide(tideNumber);
     const bossGroup = tideConfig.groups.find((g) => g.spec.isBoss);
     const bossId = tidebringerDef?.id ?? bossGroup?.spec.id ?? 'none';
     const bossName = tidebringerDef?.name ?? bossGroup?.spec.name ?? '无执潮者';
@@ -1646,7 +1647,7 @@ export function formatBossBenchmarkMarkdown(
   if (report.byTide.some((t) => !t.isCanonicalTidebringer && t.bossId !== 'none')) {
     lines.push('');
     lines.push(
-      '_Note: `*` indicates a fallback warden (not yet registered in `TIDEBRINGER_BY_TIDE`)._',
+      '_Note: `*` indicates a fallback warden (not yet registered in `resolveTidebringerForTide`)._',
     );
   }
 

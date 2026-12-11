@@ -310,6 +310,7 @@ interface CompiledCardMods {
   hasColdBore: boolean;
   coldBoreColdThreshold: number;
   coldBoreColdDamageMult: number;
+  coldBoreColdShieldDamageMult: number;
   coldBoreColdArmorShredBonus: number;
   coldBoreHotThreshold: number;
   coldBoreHotDamageMult: number;
@@ -435,6 +436,7 @@ interface ActiveMortarShell {
   damage: number;
   armorShred: number;
   knockback: number;
+  shieldDamageMult: number;
   burnDps: number;
   burnDurationSec: number;
 }
@@ -460,6 +462,7 @@ interface ActiveReturningBlade {
   readonly returnBaseDamage: number;
   readonly armorShred: number;
   readonly knockback: number;
+  readonly shieldDamageMult: number;
   readonly outboundHitIds: number[];
   outboundPierceLeft: number;
   hasBounced: boolean;
@@ -675,6 +678,7 @@ function compileCardMods(cards: readonly UpgradeCardDef[]): CompiledCardMods {
     hasColdBore: false,
     coldBoreColdThreshold: 0,
     coldBoreColdDamageMult: 1,
+    coldBoreColdShieldDamageMult: 1,
     coldBoreColdArmorShredBonus: 0,
     coldBoreHotThreshold: HEAT_MAX,
     coldBoreHotDamageMult: 1,
@@ -839,6 +843,13 @@ function compileCardMods(cards: readonly UpgradeCardDef[]): CompiledCardMods {
             : effect.hotThreshold;
           mods.hasColdBore = true;
           mods.coldBoreColdDamageMult *= effect.coldDamageMultiplier;
+          if (
+            effect.coldShieldDamageMultiplier !== undefined &&
+            Number.isFinite(effect.coldShieldDamageMultiplier) &&
+            effect.coldShieldDamageMultiplier > 1
+          ) {
+            mods.coldBoreColdShieldDamageMult *= clamp(effect.coldShieldDamageMultiplier, 1, 2);
+          }
           mods.coldBoreColdArmorShredBonus = Math.min(
             1,
             mods.coldBoreColdArmorShredBonus + effect.coldArmorShredBonus,
@@ -3491,6 +3502,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
       isBurn: boolean,
       extraCritChance = 0,
       shrapnelDepth = 0,
+      shieldDamageMult = 1,
     ): number => {
       if (!target.alive || rawDamage <= 0 || target.tbStaggerTimer > 0) {
         return 0;
@@ -3563,7 +3575,8 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
       let shieldBroken = false;
       if (target.shield > 0) {
         const effectiveReduction = target.shieldDamageReduction * (1 - clamp(armorShred, 0, 1));
-        const mitigated = dmg * (1 - effectiveReduction);
+        const safeShieldMult = Number.isFinite(shieldDamageMult) && shieldDamageMult > 0 ? shieldDamageMult : 1;
+        const mitigated = dmg * safeShieldMult * (1 - effectiveReduction);
         if (mitigated < target.shield) {
           target.shield -= mitigated;
           dealt = mitigated;
@@ -3793,6 +3806,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
       armorShred: number,
       knockback: number,
       isDirectHit: boolean,
+      shieldDamageMult = 1,
     ): number => {
       if (!target.alive || target.tbStaggerTimer > 0 || prePenaltyBaseDamage <= 0) {
         return 0;
@@ -3829,7 +3843,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
         }
       }
 
-      return applyDamage(target, dmg, armorShred, knockback, true, false, extraCritChance, 0);
+      return applyDamage(target, dmg, armorShred, knockback, true, false, extraCritChance, 0, shieldDamageMult);
     };
 
     const applyDirectWeaponHit = (
@@ -3837,7 +3851,8 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
       prePenaltyBaseDamage: number,
       armorShred: number,
       knockback: number,
-    ): number => applyWeaponImpact(target, prePenaltyBaseDamage, armorShred, knockback, true);
+      shieldDamageMult = 1,
+    ): number => applyWeaponImpact(target, prePenaltyBaseDamage, armorShred, knockback, true, shieldDamageMult);
 
     // [R21-A1] Zero-GC helper mirroring src/sim/engine.ts:7413 collectReservedPierceIds:
     // excludes already-hit IDs PLUS upcoming on-ray pierce targets so ricochet never steals main-ray pierces.
@@ -3878,6 +3893,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
       armorShred: number,
       knockback: number,
       extraExcludedIds?: readonly number[],
+      shieldDamageMult = 1,
     ): boolean => {
       ricochetVisitedScratch.length = 0;
       ricochetAttemptExcludedScratch.length = 0;
@@ -3935,6 +3951,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
             armorShred,
             knockback,
             false,
+            shieldDamageMult,
           );
         } else {
           break;
@@ -4615,7 +4632,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                 epicenterY = e.y;
               }
               blastHitIds.push(e.id);
-              applyDirectWeaponHit(e, shell.damage, shell.armorShred, shell.knockback);
+              applyDirectWeaponHit(e, shell.damage, shell.armorShred, shell.knockback, shell.shieldDamageMult);
             }
           }
 
@@ -4628,6 +4645,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
               shell.armorShred,
               shell.knockback,
               blastHitIds,
+              shell.shieldDamageMult,
             );
           }
 
@@ -4705,7 +4723,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
             }
             const impactX = hitEnemy.x;
             const impactY = hitEnemy.y;
-            applyDirectWeaponHit(hitEnemy, blade.returnBaseDamage, blade.armorShred, blade.knockback);
+            applyDirectWeaponHit(hitEnemy, blade.returnBaseDamage, blade.armorShred, blade.knockback, blade.shieldDamageMult);
             if (mods.hasRicochet && !blade.hasBounced) {
               if (
                 triggerRicochet(
@@ -4721,6 +4739,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                     idx + 1,
                     blade.pierce - hitsLanded,
                   ),
+                  blade.shieldDamageMult,
                 )
               ) {
                 blade.hasBounced = true;
@@ -4757,7 +4776,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
               if (blade.outboundHitIds.length > 1) {
                 telemetry.pierceBonusHits += 1;
               }
-              applyDirectWeaponHit(hitEnemy, blade.outboundBaseDamage, blade.armorShred, blade.knockback);
+              applyDirectWeaponHit(hitEnemy, blade.outboundBaseDamage, blade.armorShred, blade.knockback, blade.shieldDamageMult);
             }
           }
           returningBlades[bladeWrite++] = blade;
@@ -5634,10 +5653,12 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
             let shotShredRampMult = 1;
 
             let coldBoreShotMult = 1;
+            let shotShieldDamageMult = 1;
             if (mods.hasColdBore) {
               if (inColdBoreWindow) {
                 coldBoreShotMult = mods.coldBoreColdDamageMult;
                 shotDamageMult *= coldBoreShotMult;
+                shotShieldDamageMult = mods.coldBoreColdShieldDamageMult;
                 shotArmorShred = Math.min(1, shotArmorShred + mods.coldBoreColdArmorShredBonus);
                 telemetry.coldBoreShots += 1;
               } else if (shotHeatPctForColdBore > mods.coldBoreHotThreshold + 1e-6) {
@@ -5708,6 +5729,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                     damage: baseProjDamage,
                     armorShred: shotArmorShred,
                     knockback: shotKnockback,
+                    shieldDamageMult: shotShieldDamageMult,
                     burnDps: burnDpsScaled,
                     burnDurationSec: turret.stats.burnDurationSec,
                   });
@@ -5797,7 +5819,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                     }
                     const impactX = hitEnemy.x;
                     const impactY = hitEnemy.y;
-                    applyDirectWeaponHit(hitEnemy, baseProjDamage, shotArmorShred, shotKnockback);
+                    applyDirectWeaponHit(hitEnemy, baseProjDamage, shotArmorShred, shotKnockback, shotShieldDamageMult);
                     if (mods.hasRicochet && !bladeHasBounced) {
                       bladeHasBounced = triggerRicochet(
                         hitEnemy,
@@ -5812,6 +5834,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                           idx + 1,
                           effectivePierce - hitsLanded,
                         ),
+                        shotShieldDamageMult,
                       );
                     }
                   }
@@ -5837,6 +5860,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                     returnBaseDamage: baseProjDamage * turret.stats.returnDamageMult,
                     armorShred: shotArmorShred,
                     knockback: shotKnockback,
+                    shieldDamageMult: shotShieldDamageMult,
                     outboundHitIds,
                     outboundPierceLeft: Math.max(0, effectivePierce - hitsLanded),
                     hasBounced: bladeHasBounced,
@@ -5925,7 +5949,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                       }
                     }
                     const pelletBaseDmg = baseProjDamage * distMult;
-                    applyDirectWeaponHit(hitEnemy, pelletBaseDmg, shotArmorShred, shotKnockback);
+                    applyDirectWeaponHit(hitEnemy, pelletBaseDmg, shotArmorShred, shotKnockback, shotShieldDamageMult);
                     if (mods.hasRicochet && !pelletHasBounced) {
                       pelletHasBounced = triggerRicochet(
                         hitEnemy,
@@ -5940,6 +5964,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                           idx + 1,
                           effectivePierce - hitsLanded,
                         ),
+                        shotShieldDamageMult,
                       );
                     }
                   }
@@ -6062,7 +6087,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                     }
                     const impactX = hitEnemy.x;
                     const impactY = hitEnemy.y;
-                    applyDirectWeaponHit(hitEnemy, hitBaseDmg, hitArmorShred, shotKnockback);
+                    applyDirectWeaponHit(hitEnemy, hitBaseDmg, hitArmorShred, shotKnockback, shotShieldDamageMult);
                     if (mods.hasRicochet && !rayHasBounced) {
                       rayHasBounced = triggerRicochet(
                         hitEnemy,
@@ -6077,6 +6102,7 @@ export function simulateRun(options: SimulateRunOptions): RunResult {
                           idx + 1,
                           effectivePierce - hitsLanded,
                         ),
+                        shotShieldDamageMult,
                       );
                     }
                   }
