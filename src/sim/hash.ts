@@ -584,6 +584,14 @@ export function hashSimState(state: SimState): string {
   h = hashFloat64(h, cm.salvagePulseRadius);
   h = hashFloat64(h, cm.salvageNearbyShieldStripRatio);
   h = hashFloat64(h, cm.salvageHullHealOnBreak);
+  if ((cm.salvageHullHealMaxPerTide ?? 0) > 0) {
+    h = hashInt32(h, 0x53484d50);
+    h = hashFloat64(h, cm.salvageHullHealMaxPerTide!);
+  }
+  if ((cm.salvageHullHealUsedInTide ?? 0) > 0) {
+    h = hashInt32(h, 0x53485554);
+    h = hashFloat64(h, cm.salvageHullHealUsedInTide!);
+  }
   h = hashInt32(h, cm.splitterExtraOffspring);
   h = hashInt32(h, cm.splitterExtraPerTide);
   h = hashInt32(h, cm.splitterMinExtraTide);

@@ -57,13 +57,13 @@ function fireShots(s: SimState, count: number, aimX: number, aimY: number, ticks
 }
 
 describe('Batch 2B expansion cards (#24, #30, #38, #44, #57)', () => {
-  it('passes static metadata, <=25-char cardSummary UX, bidirectional synergies, exclusions, 96-key CardModifiers, and sim purity', () => {
+  it('passes static metadata, <=25-char cardSummary UX, bidirectional synergies, exclusions, 98-key CardModifiers, and sim purity', () => {
     expect(EXPANSION_UPGRADE_CARDS.length).toBe(30);
     expect(EXPANSION_IMPLEMENTED_CARDS.length).toBe(30);
     expect(ALL_UPGRADE_CARDS.length).toBe(UPGRADE_CARDS.length + 30);
     expect(ALL_IMPLEMENTED_UPGRADE_CARDS.length).toBe(50);
     const base = createSimState(2026200);
-    expect(Object.keys(base.cardMods).length).toBe(96);
+    expect(Object.keys(base.cardMods).length).toBe(98);
     expect(base.expansionMods).toBeUndefined();
 
     const forbidden = /(?:^|[^a-z])waves?(?:[^a-z]|$)|\bzombies?\b|僵尸|丧尸|波次/i;

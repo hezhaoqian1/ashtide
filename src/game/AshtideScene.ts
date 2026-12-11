@@ -21072,16 +21072,30 @@ export class AshtideScene extends Phaser.Scene {
                   );
                 }
               }
+              const isKnownLungeInterrupt =
+                (preStep !== undefined && preStep.telegraphKind === 'lunge_surge') ||
+                (preStep?.telegraphKind == null && bossPhaseDef?.pressure?.kind === 'lunge_surge') ||
+                (livingBoss === null && preStep === undefined && ev.kind === 'tidebringer-breachfang');
+              const hasThermalLungeCounterplayDef =
+                (bossPhaseDef?.chargeInterrupt?.counterplayTurretHeatCool ?? 0) > 0 ||
+                (bossPhaseDef?.chargeInterrupt?.backfireShieldRatio ?? 0) > 0 ||
+                (livingBoss === null && preStep === undefined && ev.kind === 'tidebringer-breachfang');
+              const lungeThermalCounterplay =
+                !isBarrageInterrupt &&
+                isKnownLungeInterrupt &&
+                (shieldBackfired || (ev.counterplayBreak === true && hasThermalLungeCounterplayDef));
               this.showBossCounterplayCallout(
-                shieldBackfired
-                  ? '齐射反噬!'
-                  : bareCoreBackfired
-                    ? '裸核反噬!'
-                    : isBarrageInterrupt
-                      ? '齐射打断!'
-                      : isIronspineP1Shatter
-                        ? '破甲崩裂!'
-                        : '冲锋打断!',
+                lungeThermalCounterplay
+                  ? '破锋泄热!'
+                  : shieldBackfired
+                    ? '齐射反噬!'
+                    : bareCoreBackfired
+                      ? '裸核反噬!'
+                      : isBarrageInterrupt
+                        ? '齐射打断!'
+                        : isIronspineP1Shatter
+                          ? '破甲崩裂!'
+                          : '冲锋打断!',
                 ev.x,
                 ev.y,
                 lerpCssHexColor('#e0c98a', '#fde047', 0xe0c98a, 0xfde047, bossFxFi),
@@ -46245,6 +46259,7 @@ export class AshtideScene extends Phaser.Scene {
     this.resetArmoryOverlayCache();
     this.resetPausedBackdropCache();
     if (!this.isMetaPersistenceDisabled()) {
+      const isMidRun = this.canResumeMidRunFromArmory();
       const liveState = store.getState();
       if (liveState.selectedTurretId === turretId) {
         this.armoryLoadoutChanged = this.hasMidRunLoadoutChanged();
@@ -46254,7 +46269,10 @@ export class AshtideScene extends Phaser.Scene {
           label: `${def.name} · ${def.subtitle}`,
           shortLabel: def.name,
         });
-        this.armoryNotice = `${def.name} 已解锁并装配 · 可直接出击`;
+        this.armoryNotice =
+          isMidRun && this.armoryLoadoutChanged
+            ? `${def.name} 已解锁并装配 · 新装备/改装将于下局生效`
+            : `${def.name} 已解锁并装配 · 可直接出击`;
       } else {
         const selectRes = store.selectTurret(turretId);
         if (selectRes.ok) {
@@ -46265,7 +46283,10 @@ export class AshtideScene extends Phaser.Scene {
             label: `${def.name} · ${def.subtitle}`,
             shortLabel: def.name,
           });
-          this.armoryNotice = `${def.name} 已解锁并装配 · 可直接出击`;
+          this.armoryNotice =
+            isMidRun && this.armoryLoadoutChanged
+              ? `${def.name} 已解锁并装配 · 新装备/改装将于下局生效`
+              : `${def.name} 已解锁并装配 · 可直接出击`;
         }
       }
     }
