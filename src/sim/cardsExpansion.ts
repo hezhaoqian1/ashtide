@@ -2493,7 +2493,8 @@ function detonateEmberAtPosition(
   allowBurnZone = true,
 ): boolean {
   const em = state.expansionMods;
-  if (charges <= 0 || em === undefined) {
+  const safeCharges = sanitizeInt(charges, 0, 0, 100);
+  if (safeCharges <= 0 || em === undefined) {
     return false;
   }
 
@@ -2503,7 +2504,7 @@ function detonateEmberAtPosition(
     ? sanitizeFinite(em.emberAutoOverloadDamageMult ?? 0.5, 0.5, 0.05, 10)
     : 1;
   const specDmg = sanitizeFinite(state.turret.spec.damage, DEFAULT_TURRET_SPEC.damage, 0, 1_000_000);
-  const blastDamage = charges * (flatDmg + specDmg * scale) * overloadMult;
+  const blastDamage = safeCharges * (flatDmg + specDmg * scale) * overloadMult;
   const radiusPx =
     sanitizeFinite(em.emberBlastRadiusRoadUnits ?? 56, 56, 1, 10_000) * ROAD_TO_WORLD_SCALE;
   const armorShred = clamp(sanitizeFinite(em.emberArmorShred ?? 0.35, 0.35, 0, 1), 0, 1);
@@ -2577,7 +2578,7 @@ function detonateEmberAtPosition(
   }
 
   // Only intentional 0.50s hold-fire detonation leaves a burn zone (capped at <= 4 per detonation burst); 4-stack auto-overload pops early without burn zone
-  const burnDurationTicks = Math.max(0, Math.trunc(em.emberBurnDurationTicks ?? 66));
+  const burnDurationTicks = sanitizeInt(em.emberBurnDurationTicks ?? 66, 66, 0, 36_000);
   const burnDps = sanitizeFinite(em.emberBurnDps ?? 10, 10, 0, 1_000_000);
   if (
     !isAutoOverload &&
@@ -2608,7 +2609,7 @@ function detonateEmberAtPosition(
     x: detX,
     y: detY,
     radiusPx,
-    charges,
+    charges: safeCharges,
     damage: blastDamage,
     hitCount,
   });
@@ -2623,17 +2624,18 @@ function detonateEmberTarget(
   callbacks: ExpansionDamageCallbacks,
 ): boolean {
   const em = state.expansionMods;
-  const charges = Math.max(0, Math.trunc(carrier.emberChargeCount ?? 0));
-  if (charges <= 0 || em === undefined) {
+  const charges = sanitizeInt(carrier.emberChargeCount ?? 0, 0, 0, 100);
+  carrier.emberChargeCount = 0;
+  carrier.emberChargeTicksLeft = 0;
+  if (em === undefined) {
     return false;
   }
 
-  carrier.emberChargeCount = 0;
-  carrier.emberChargeTicksLeft = 0;
-  em.globalEmberChargeCount = Math.max(
-    0,
-    Math.trunc(em.globalEmberChargeCount ?? 0) - charges,
-  );
+  const curGlobal = sanitizeInt(em.globalEmberChargeCount ?? 0, 0, 0, 10_000);
+  em.globalEmberChargeCount = Math.max(0, curGlobal - charges);
+  if (charges <= 0) {
+    return false;
+  }
 
   return detonateEmberAtPosition(state, carrier.x, carrier.y, charges, events, callbacks, true);
 }
@@ -2703,9 +2705,20 @@ export function stepTurretPostFireExpansion(
       em.emberHoldFireTicks = nextHold;
       const requiredTicks = sanitizeInt(em.emberHoldFireDetonateTicks ?? 30, 30, 1, 36_000);
       const rawGlobalEmber = em.globalEmberChargeCount ?? 0;
-      const curGlobalEmber = sanitizeInt(rawGlobalEmber, 0, 0, 10_000);
+      let curGlobalEmber: number;
       if (!Number.isFinite(rawGlobalEmber) || rawGlobalEmber < 0) {
-        em.globalEmberChargeCount = 0;
+        let rebuiltGlobalEmber = 0;
+        const ashers = state.ashers;
+        for (let i = 0; i < ashers.length; i += 1) {
+          const a = ashers[i]!;
+          if (a.hp > 0) {
+            rebuiltGlobalEmber += sanitizeInt(a.emberChargeCount ?? 0, 0, 0, 100);
+          }
+        }
+        curGlobalEmber = sanitizeInt(rebuiltGlobalEmber, 0, 0, 10_000);
+        em.globalEmberChargeCount = curGlobalEmber;
+      } else {
+        curGlobalEmber = sanitizeInt(rawGlobalEmber, 0, 0, 10_000);
       }
       if (nextHold >= requiredTicks && curGlobalEmber > 0) {
         const isOverheatOverload = state.turret.overheated === true;
@@ -2819,7 +2832,7 @@ export function computePierceAndBankshotMult(
     if (piercedSoFar === 0 && !hasPriorHit) {
       mult *= sanitizeFinite(em.skewerFirstHitDamageMult ?? 0.94, 0.94, 0.05, 10);
     } else {
-      const maxStacks = Math.max(1, Math.trunc(em.skewerMaxRampStacks ?? 4));
+      const maxStacks = sanitizeInt(em.skewerMaxRampStacks ?? 4, 4, 1, 50);
       const perPierce = sanitizeFinite(em.skewerPerPierceBonus ?? 0.22, 0.22, 0, 10);
       const effectiveSkewerPierce = hasPriorHit ? Math.max(piercedSoFar, 1) : piercedSoFar;
       const cappedN = Math.min(effectiveSkewerPierce, maxStacks);
@@ -2920,8 +2933,8 @@ export function prepareGuardrailWallContact(
   if (
     proj.isDeployableShot === true ||
     proj.isRicochetShot === true ||
-    proj.bouncedCount > 0 ||
-    (proj.wallBouncesLeft ?? 0) <= 0
+    proj.bouncedCount !== 0 ||
+    sanitizeInt(proj.wallBouncesLeft ?? 0, 0, 0, 100) <= 0
   ) {
     return null;
   }
@@ -2986,12 +2999,14 @@ export function commitGuardrailBounce(
   proj.vy = nextVy;
   proj.prevX = proj.x;
   proj.prevY = proj.y;
-  proj.wallBouncesLeft = Math.max(0, Math.trunc(proj.wallBouncesLeft ?? 1) - 1);
+  proj.wallBouncesLeft = Math.max(0, sanitizeInt(proj.wallBouncesLeft ?? 1, 1, 0, 100) - 1);
   proj.hasWallBounced = true;
   // Preserve proj.hitIds so enemies hit pre-bounce can never suffer a 0.84 + 1.28 double-hit;
   // reset post-bounce pierce ramp counter so pre-bounce pierces do not carry across wall reflection.
   proj.piercedCount = 0;
-  proj.pierceLeft += Math.max(0, Math.trunc(em?.guardrailBankedPierceBonus ?? 1));
+  proj.pierceLeft =
+    sanitizeInt(proj.pierceLeft, 0, 0, 1_000) +
+    sanitizeInt(em?.guardrailBankedPierceBonus ?? 1, 1, 0, 50);
   proj.armorShredBonus = clamp(
     sanitizeFinite(proj.armorShredBonus ?? 0, 0, 0, 1) +
       clamp(sanitizeFinite(em?.guardrailBankedArmorShredBonus ?? 0.2, 0.2, 0, 1), 0, 1),
@@ -3066,7 +3081,7 @@ function triggerArcConductorChain(
   if (
     em === undefined ||
     em.hasArcConductor !== true ||
-    (em.arcDischargeCooldownTicks ?? 0) > 0 ||
+    !((em.arcDischargeCooldownTicks ?? 0) <= 0) ||
     !(triggerDamage > 0) ||
     (maxTotalArcEvents !== undefined && maxTotalArcEvents <= 0)
   ) {
@@ -3075,7 +3090,7 @@ function triggerArcConductorChain(
 
   const searchRadiusPx =
     sanitizeFinite(em.arcChainRadiusRoadUnits ?? 165, 165, 1, 10_000) * ROAD_TO_WORLD_SCALE;
-  const baseMaxHops = Math.max(1, Math.trunc(em.arcMaxHops ?? 4));
+  const baseMaxHops = sanitizeInt(em.arcMaxHops ?? 4, 4, 1, 50);
   const specDmg = sanitizeFinite(
     state.turret.spec.damage,
     DEFAULT_TURRET_SPEC.damage,
@@ -3176,7 +3191,7 @@ function triggerArcConductorChain(
         const a = ashers[i]!;
         if (
           !isAsherEngageable(a, state.tick) ||
-          (a.arcAnchorTicksLeft ?? 0) <= 0 ||
+          !((a.arcAnchorTicksLeft ?? 0) > 0) ||
           hasId(arcVisitedAsherIdsScratch, a.id)
         ) {
           continue;
@@ -3318,7 +3333,12 @@ function triggerArcConductorChain(
 
   // Empty-hop protection: only consume cooldown and start anchor if >= 1 valid hop occurred
   if (hopsDone >= 1) {
-    em.arcDischargeCooldownTicks = em.arcDischargeCooldownDurationTicks ?? 12;
+    em.arcDischargeCooldownTicks = sanitizeInt(
+      em.arcDischargeCooldownDurationTicks ?? 12,
+      12,
+      1,
+      36_000,
+    );
     em.lastArcDischargeTick = state.tick;
     if (startAsher !== null) {
       startAsher.arcAnchorTicksLeft = 0;
@@ -3343,13 +3363,15 @@ function attachEmberChargeToTarget(
     return false;
   }
   const attachCd = getEffectiveEmberAttachCooldownTicks(state);
-  const maxGlobal = Math.max(1, Math.trunc(em.emberMaxGlobalCharges ?? 40));
-  const maxPerTarget = Math.max(1, Math.trunc(em.emberMaxChargesPerTarget ?? 4));
-  const lastAttach = target.emberLastAttachTick ?? -999;
+  const maxGlobal = sanitizeInt(em.emberMaxGlobalCharges ?? 40, 40, 1, 10_000);
+  const maxPerTarget = sanitizeInt(em.emberMaxChargesPerTarget ?? 4, 4, 1, 100);
+  const rawLastAttach = target.emberLastAttachTick;
+  const lastAttach =
+    rawLastAttach !== undefined && Number.isFinite(rawLastAttach) ? rawLastAttach : -999;
   if (state.tick - lastAttach < attachCd) {
     return false;
   }
-  let globalCount = Math.max(0, Math.trunc(em.globalEmberChargeCount ?? 0));
+  let globalCount = sanitizeInt(em.globalEmberChargeCount ?? 0, 0, 0, 10_000);
   if (globalCount >= maxGlobal) {
     // At global cap (40): evict 1 charge from oldest carrier (lowest remaining ticks, tie-break lowest attach tick, then lowest id)
     let oldest: Asher | null = null;
@@ -3358,11 +3380,15 @@ function attachEmberChargeToTarget(
     const ashers = state.ashers;
     for (let i = 0; i < ashers.length; i += 1) {
       const a = ashers[i]!;
-      if (a.id === target.id || a.hp <= 0 || (a.emberChargeCount ?? 0) <= 0) {
+      const aCharges = sanitizeInt(a.emberChargeCount ?? 0, 0, 0, 100);
+      if (a.id === target.id || a.hp <= 0 || aCharges <= 0) {
         continue;
       }
-      const rem = a.emberChargeTicksLeft ?? Number.POSITIVE_INFINITY;
-      const att = a.emberLastAttachTick ?? -999;
+      const rawRem = a.emberChargeTicksLeft;
+      const rem =
+        rawRem !== undefined && Number.isFinite(rawRem) ? rawRem : Number.POSITIVE_INFINITY;
+      const rawAtt = a.emberLastAttachTick;
+      const att = rawAtt !== undefined && Number.isFinite(rawAtt) ? rawAtt : -999;
       if (
         rem < oldestRemTicks ||
         (rem === oldestRemTicks &&
@@ -3376,7 +3402,7 @@ function attachEmberChargeToTarget(
     if (oldest === null) {
       return false;
     }
-    const nextOldestCount = Math.max(0, Math.trunc(oldest.emberChargeCount ?? 0) - 1);
+    const nextOldestCount = Math.max(0, sanitizeInt(oldest.emberChargeCount ?? 0, 0, 0, 100) - 1);
     oldest.emberChargeCount = nextOldestCount;
     if (nextOldestCount <= 0) {
       oldest.emberChargeTicksLeft = 0;
@@ -3385,9 +3411,9 @@ function attachEmberChargeToTarget(
     em.globalEmberChargeCount = globalCount;
   }
 
-  const nextCharges = Math.max(0, Math.trunc(target.emberChargeCount ?? 0)) + 1;
+  const nextCharges = sanitizeInt(target.emberChargeCount ?? 0, 0, 0, 100) + 1;
   target.emberChargeCount = nextCharges;
-  target.emberChargeTicksLeft = Math.max(1, Math.trunc(em.emberChargeDurationTicks ?? 360));
+  target.emberChargeTicksLeft = sanitizeInt(em.emberChargeDurationTicks ?? 360, 360, 1, 36_000);
   target.emberLastAttachTick = state.tick;
   em.globalEmberChargeCount = globalCount + 1;
   if (nextCharges >= maxPerTarget) {
@@ -3405,17 +3431,21 @@ function findEmberTransferTarget(
     return null;
   }
   const attachCd = getEffectiveEmberAttachCooldownTicks(state);
-  const maxPerTarget = Math.max(1, Math.trunc(em.emberMaxChargesPerTarget ?? 4));
+  const maxPerTarget = sanitizeInt(em.emberMaxChargesPerTarget ?? 4, 4, 1, 100);
   let best: Asher | null = null;
   let bestDistSq = Number.POSITIVE_INFINITY;
   const ashers = state.ashers;
   for (let i = 0; i < ashers.length; i += 1) {
     const a = ashers[i]!;
+    const aCharges = sanitizeInt(a.emberChargeCount ?? 0, 0, 0, 100);
+    const rawLastAttach = a.emberLastAttachTick;
+    const aLastAttach =
+      rawLastAttach !== undefined && Number.isFinite(rawLastAttach) ? rawLastAttach : -999;
     if (
       a.id === deadAsher.id ||
       !isAsherEngageable(a, state.tick) ||
-      (a.emberChargeCount ?? 0) >= maxPerTarget ||
-      state.tick - (a.emberLastAttachTick ?? -999) < attachCd
+      aCharges >= maxPerTarget ||
+      state.tick - aLastAttach < attachCd
     ) {
       continue;
     }
@@ -3446,9 +3476,9 @@ function plantArcAnchorOnAsher(state: SimState, target: Asher): void {
   ) {
     return;
   }
-  target.arcAnchorTicksLeft = Math.max(1, Math.trunc(em.arcAnchorDurationTicks ?? 270));
+  target.arcAnchorTicksLeft = sanitizeInt(em.arcAnchorDurationTicks ?? 270, 270, 1, 36_000);
   target.arcAnchorAttachedTick = state.tick;
-  const maxAnchors = Math.max(1, Math.trunc(em.arcMaxGlobalAnchors ?? 8));
+  const maxAnchors = sanitizeInt(em.arcMaxGlobalAnchors ?? 8, 8, 1, 100);
   let anchoredCount = 0;
   const ashers = state.ashers;
   for (let i = 0; i < ashers.length; i += 1) {
@@ -3462,10 +3492,11 @@ function plantArcAnchorOnAsher(state: SimState, target: Asher): void {
     let oldestTick = Number.POSITIVE_INFINITY;
     for (let i = 0; i < ashers.length; i += 1) {
       const a = ashers[i]!;
-      if (a.id === target.id || a.hp <= 0 || (a.arcAnchorTicksLeft ?? 0) <= 0) {
+      if (a.id === target.id || !(a.hp > 0) || !((a.arcAnchorTicksLeft ?? 0) > 0)) {
         continue;
       }
-      const t = a.arcAnchorAttachedTick ?? -999;
+      const rawT = a.arcAnchorAttachedTick;
+      const t = rawT !== undefined && Number.isFinite(rawT) ? rawT : -999;
       if (t < oldestTick || (t === oldestTick && oldest !== null && a.id < oldest.id)) {
         oldestTick = t;
         oldest = a;
@@ -3495,7 +3526,7 @@ function findArcTransferTarget(state: SimState, deadAsher: Asher): Asher | null 
     const distSq = dx * dx + dy * dy;
     const reach = ARC_TRANSFER_RADIUS_PX + a.radius;
     if (distSq <= reach * reach) {
-      if ((a.arcAnchorTicksLeft ?? 0) <= 0) {
+      if (!((a.arcAnchorTicksLeft ?? 0) > 0)) {
         if (
           distSq < bestUnanchoredDistSq ||
           (distSq === bestUnanchoredDistSq && bestUnanchored !== null && a.id < bestUnanchored.id)
@@ -3526,9 +3557,9 @@ function detonateFuelAirBurnZone(
   if (em === undefined || em.hasScorchFuelAir !== true) {
     return false;
   }
-  const maxPerTick = Math.max(1, Math.trunc(em.fuelAirMaxDetonationsPerTick ?? 2));
-  const usedThisTick = Math.max(0, Math.trunc(em.fuelAirDetonationsThisTick ?? 0));
-  if (usedThisTick >= maxPerTick) {
+  const maxPerTick = sanitizeInt(em.fuelAirMaxDetonationsPerTick ?? 2, 2, 1, 50);
+  const usedThisTick = sanitizeInt(em.fuelAirDetonationsThisTick ?? 0, maxPerTick, 0, 1_000);
+  if (!(usedThisTick < maxPerTick)) {
     return false;
   }
   const zone: BurnZone | undefined = state.burnZones[zoneIndex];
@@ -3539,11 +3570,14 @@ function detonateFuelAirBurnZone(
   state.burnZones.splice(zoneIndex, 1);
   em.fuelAirDetonationsThisTick = usedThisTick + 1;
 
-  const remainingSec = Math.max(0, zone.remainingTicks) / TICK_RATE;
-  const remainingTotalBurn = Math.max(0, zone.dps) * remainingSec;
+  const remainingTicks = sanitizeFinite(zone.remainingTicks, 0, 0, 36_000);
+  const zoneDps = sanitizeFinite(zone.dps, 0, 0, 1_000_000);
+  const zoneRadius = sanitizeFinite(zone.radius, 0, 0, 10_000);
+  const remainingSec = remainingTicks / TICK_RATE;
+  const remainingTotalBurn = zoneDps * remainingSec;
   const radiusMult = sanitizeFinite(em.fuelAirBlastRadiusMult ?? 1.45, 1.45, 0.1, 10);
   const maxRadiusPx = sanitizeFinite(em.fuelAirMaxBlastRadiusPx ?? 165, 165, 1, 10_000);
-  const blastRadius = Math.min(maxRadiusPx, Math.max(0, zone.radius) * radiusMult);
+  const blastRadius = Math.min(maxRadiusPx, zoneRadius * radiusMult);
 
   const burnRatio = sanitizeFinite(em.fuelAirRemainingBurnRatio ?? 1.65, 1.65, 0, 100);
   const flatBonus = sanitizeFinite(em.fuelAirFlatBonusDamage ?? 34, 34, 0, 1_000_000);
@@ -3654,12 +3688,13 @@ function triggerFuelAirForCircleOverlap(
   ) {
     return false;
   }
-  const maxPerTick = Math.max(1, Math.trunc(em.fuelAirMaxDetonationsPerTick ?? 2));
-  if (Math.max(0, Math.trunc(em.fuelAirDetonationsThisTick ?? 0)) >= maxPerTick) {
+  const maxPerTick = sanitizeInt(em.fuelAirMaxDetonationsPerTick ?? 2, 2, 1, 50);
+  const usedThisTick = sanitizeInt(em.fuelAirDetonationsThisTick ?? 0, maxPerTick, 0, 1_000);
+  if (!(usedThisTick < maxPerTick)) {
     return false;
   }
 
-  const graceTicks = Math.max(0, Math.trunc(em.fuelAirArmingGraceTicks ?? 15));
+  const graceTicks = sanitizeInt(em.fuelAirArmingGraceTicks ?? 15, 15, 0, 36_000);
   const radiusMult = sanitizeFinite(em.fuelAirBlastRadiusMult ?? 1.45, 1.45, 0.1, 10);
   const maxRadiusPx = sanitizeFinite(em.fuelAirMaxBlastRadiusPx ?? 165, 165, 1, 10_000);
   let bestIdx = -1;
@@ -3667,20 +3702,23 @@ function triggerFuelAirForCircleOverlap(
   const zones = state.burnZones;
   for (let i = 0; i < zones.length; i += 1) {
     const z = zones[i]!;
-    if (z.remainingTicks <= 0 || z.radius <= 0 || z.dps <= 0) {
+    const zRem = sanitizeFinite(z.remainingTicks, 0, 0, 36_000);
+    const zRadius = sanitizeFinite(z.radius, 0, 0, 10_000);
+    const zDps = sanitizeFinite(z.dps, 0, 0, 1_000_000);
+    if (zRem <= 0 || zRadius <= 0 || zDps <= 0) {
       continue;
     }
     const age = state.tick - (z.createdAtTick ?? 0);
-    if (age < graceTicks) {
+    if (!(age >= graceTicks)) {
       continue;
     }
     const dx = cx - z.x;
     const dy = cy - z.y;
-    const reach = z.radius + overlapRadiusPx;
+    const reach = zRadius + overlapRadiusPx;
     if (dx * dx + dy * dy <= reach * reach) {
       if (
         requireEngageableTarget &&
-        !hasEngageableAsherInRadius(state, z.x, z.y, Math.min(maxRadiusPx, z.radius * radiusMult))
+        !hasEngageableAsherInRadius(state, z.x, z.y, Math.min(maxRadiusPx, zRadius * radiusMult))
       ) {
         continue;
       }
@@ -3720,16 +3758,19 @@ function handlePainShackleMainHit(
     return;
   }
 
-  const linkTimeout = Math.max(1, Math.trunc(em.shackleLinkTimeoutTicks ?? 150));
+  const linkTimeout = sanitizeInt(em.shackleLinkTimeoutTicks ?? 150, 150, 1, 36_000);
   const linkMaxDistPx =
     sanitizeFinite(em.shackleLinkMaxDistRoadUnits ?? 210, 210, 1, 10_000) * ROAD_TO_WORLD_SCALE;
-  const durationTicks = Math.max(1, Math.trunc(em.shackleDurationTicks ?? 300));
-  const maxActiveLinks = Math.max(1, Math.trunc(em.shackleMaxActiveLinks ?? 3));
+  const durationTicks = sanitizeInt(em.shackleDurationTicks ?? 300, 300, 1, 36_000);
+  const maxActiveLinks = sanitizeInt(em.shackleMaxActiveLinks ?? 3, 3, 1, 50);
 
   // Create or refresh link between previous target and current living target
   if (target.hp > 0) {
-    const prevId = Math.trunc(em.lastShackleTargetId ?? 0);
-    const prevTick = Math.trunc(em.lastShackleHitTick ?? -1);
+    const prevId = sanitizeInt(em.lastShackleTargetId ?? 0, 0, 0, Number.MAX_SAFE_INTEGER);
+    const prevTick =
+      em.lastShackleHitTick !== undefined && Number.isFinite(em.lastShackleHitTick)
+        ? Math.trunc(em.lastShackleHitTick)
+        : -1;
     if (
       prevId > 0 &&
       prevId !== target.id &&
@@ -3768,29 +3809,34 @@ function handlePainShackleMainHit(
                 link.aId === target.id ||
                 link.bId === target.id
               ) {
-                const remCd = Math.max(0, Math.trunc(link.cooldownTicksLeft ?? 0));
+                const remCd = sanitizeInt(
+                  link.cooldownTicksLeft ?? 0,
+                  PAIN_SHACKLE_TRANSFER_COOLDOWN_TICKS,
+                  0,
+                  36_000,
+                );
                 if (remCd > inheritedCooldownTicks) {
                   inheritedCooldownTicks = remCd;
                 }
               }
             }
             const pRecv = prevAsher.lastPainShackleTransferTick;
-            if (pRecv !== undefined && pRecv >= 0) {
+            if (pRecv !== undefined && Number.isFinite(pRecv) && pRecv >= 0) {
               const rem = PAIN_SHACKLE_TRANSFER_COOLDOWN_TICKS - (state.tick - pRecv);
               if (rem > inheritedCooldownTicks) inheritedCooldownTicks = rem;
             }
             const pSend = prevAsher.lastPainShackleSourceTick;
-            if (pSend !== undefined && pSend >= 0) {
+            if (pSend !== undefined && Number.isFinite(pSend) && pSend >= 0) {
               const rem = PAIN_SHACKLE_TRANSFER_COOLDOWN_TICKS - (state.tick - pSend);
               if (rem > inheritedCooldownTicks) inheritedCooldownTicks = rem;
             }
             const tRecv = target.lastPainShackleTransferTick;
-            if (tRecv !== undefined && tRecv >= 0) {
+            if (tRecv !== undefined && Number.isFinite(tRecv) && tRecv >= 0) {
               const rem = PAIN_SHACKLE_TRANSFER_COOLDOWN_TICKS - (state.tick - tRecv);
               if (rem > inheritedCooldownTicks) inheritedCooldownTicks = rem;
             }
             const tSend = target.lastPainShackleSourceTick;
-            if (tSend !== undefined && tSend >= 0) {
+            if (tSend !== undefined && Number.isFinite(tSend) && tSend >= 0) {
               const rem = PAIN_SHACKLE_TRANSFER_COOLDOWN_TICKS - (state.tick - tSend);
               if (rem > inheritedCooldownTicks) inheritedCooldownTicks = rem;
             }
@@ -3824,10 +3870,14 @@ function handlePainShackleMainHit(
             }
             const linkId = state.nextEntityId;
             state.nextEntityId += 1;
-            const initialCooldownTicks =
+            const initialCooldownTicks = sanitizeInt(
               prevTick === state.tick
                 ? Math.max(inheritedCooldownTicks, PAIN_SHACKLE_TRANSFER_COOLDOWN_TICKS)
-                : inheritedCooldownTicks;
+                : inheritedCooldownTicks,
+              PAIN_SHACKLE_TRANSFER_COOLDOWN_TICKS,
+              0,
+              36_000,
+            );
             shackles.push({
               id: linkId,
               aId: prevAsher.id,
@@ -3855,7 +3905,11 @@ function handlePainShackleMainHit(
   try {
     for (let i = 0; i < shackles.length; i += 1) {
       const link = shackles[i]!;
-      if (link.remainingTicks <= 0 || (link.cooldownTicksLeft ?? 0) > 0) {
+      if (
+        !Number.isFinite(link.remainingTicks) ||
+        link.remainingTicks <= 0 ||
+        !((link.cooldownTicksLeft ?? 0) <= 0)
+      ) {
         continue;
       }
       if (link.aId === target.id) {
@@ -3998,7 +4052,7 @@ export function onBarrierAbsorbedExpansion(
   const shattered = prevBarrier > 0 && nextBarrier <= 1e-9;
   const shatterQualifies = shattered && nextAccum >= minShatter - 1e-9;
   if (
-    (em.bulwarkCooldownTicks ?? 0) > 0 ||
+    !((em.bulwarkCooldownTicks ?? 0) <= 0) ||
     (nextAccum < threshold - 1e-9 && !shatterQualifies)
   ) {
     if (shattered) {
@@ -4007,7 +4061,7 @@ export function onBarrierAbsorbedExpansion(
     return false;
   }
 
-  em.bulwarkCooldownTicks = Math.max(1, Math.trunc(em.bulwarkCooldownResetTicks ?? 120));
+  em.bulwarkCooldownTicks = sanitizeInt(em.bulwarkCooldownResetTicks ?? 120, 120, 1, 36_000);
   const cap = sanitizeFinite(em.bulwarkMaxCycleAbsorbCap ?? 48, 48, 0, 1_000_000);
   const cycleAbsorbed = Math.min(nextAccum, cap);
   em.bulwarkAbsorbedAccum = 0;
@@ -4180,14 +4234,14 @@ export function onMainHitAsherExpansion(
   if (em.hasAegisDischarge === true && isAegisForgeShot) {
     const maxPerTide = sanitizeFinite(em.aegisMaxShieldForgedPerTide ?? 36, 36, 0, 1_000_000);
     const forgedInTide = sanitizeFinite(em.aegisForgedInTide ?? 0, 0, 0, 1_000_000);
-    const forgeCd = Math.max(0, Math.trunc(em.aegisForgeCooldownTicks ?? 0));
-    if (forgeCd <= 0 && forgedInTide < maxPerTide - 1e-9) {
+    const rawForgeCd = em.aegisForgeCooldownTicks ?? 0;
+    if (Number.isFinite(rawForgeCd) && rawForgeCd <= 0 && forgedInTide < maxPerTide - 1e-9) {
       const cm = state.cardMods;
-      const hitsPerRefill = Math.max(1, Math.trunc(em.aegisHitsPerRefill ?? 2));
+      const hitsPerRefill = sanitizeInt(em.aegisHitsPerRefill ?? 2, 2, 1, 50);
       const refillAmount = sanitizeFinite(em.aegisShieldRefillAmount ?? 4, 4, 0, 1_000_000);
       const minMax = sanitizeFinite(em.aegisMinMaxBarrier ?? 48, 48, 1, 1_000_000);
-      const forgeResetTicks = Math.max(1, Math.trunc(em.aegisForgeCooldownResetTicks ?? 27));
-      const counter = Math.max(0, Math.trunc(em.aegisHitCounter ?? 0)) + 1;
+      const forgeResetTicks = sanitizeInt(em.aegisForgeCooldownResetTicks ?? 27, 27, 1, 36_000);
+      const counter = sanitizeInt(em.aegisHitCounter ?? 0, 0, 0, 1_000) + 1;
       if (counter >= hitsPerRefill) {
         em.aegisHitCounter = 0;
         em.aegisForgeCooldownTicks = forgeResetTicks;
@@ -4216,9 +4270,9 @@ export function onMainHitAsherExpansion(
     (piercedBeforeHit >= 1 || hadPriorHit) &&
     asher.hp > 0
   ) {
-    asher.ruptureMarkTicksLeft = Math.max(1, Math.trunc(em.skewerRuptureDurationTicks ?? 240));
+    asher.ruptureMarkTicksLeft = sanitizeInt(em.skewerRuptureDurationTicks ?? 240, 240, 1, 36_000);
     asher.ruptureBonusRatio = Math.max(
-      asher.ruptureBonusRatio ?? 0,
+      sanitizeFinite(asher.ruptureBonusRatio ?? 0, 0, 0, 10),
       sanitizeFinite(em.skewerRuptureIncomingBonus ?? 0.18, 0.18, 0, 10),
     );
   }
@@ -4301,19 +4355,17 @@ export function onMainHitAsherExpansion(
 }
 
 export function releaseAsherEmberCharges(state: SimState, asher: Asher): void {
-  const charges = Math.max(0, Math.trunc(asher.emberChargeCount ?? 0));
-  if (charges > 0) {
+  if (asher.emberChargeCount !== undefined && asher.emberChargeCount !== 0) {
+    const charges = sanitizeInt(asher.emberChargeCount, 0, 0, 100);
     asher.emberChargeCount = 0;
     asher.emberChargeTicksLeft = 0;
     const em = state.expansionMods;
     if (em !== undefined && em.hasEmberDetonator === true) {
-      em.globalEmberChargeCount = Math.max(
-        0,
-        Math.trunc(em.globalEmberChargeCount ?? 0) - charges,
-      );
+      const curGlobal = sanitizeInt(em.globalEmberChargeCount ?? 0, 0, 0, 10_000);
+      em.globalEmberChargeCount = Math.max(0, curGlobal - charges);
     }
   }
-  if ((asher.arcAnchorTicksLeft ?? 0) > 0) {
+  if (asher.arcAnchorTicksLeft !== undefined && asher.arcAnchorTicksLeft !== 0) {
     asher.arcAnchorTicksLeft = 0;
   }
 }
@@ -5088,7 +5140,7 @@ function triggerArcPylonRelay(
       remainingArcBudget > 0
     ) {
       for (let k = 0; k < pylonRelayAnchoredTargetsScratch.length; k += 1) {
-        if ((em.arcDischargeCooldownTicks ?? 0) > 0 || remainingArcBudget <= 0) {
+        if (!((em.arcDischargeCooldownTicks ?? 0) <= 0) || remainingArcBudget <= 0) {
           break;
         }
         const anchoredTarget = pylonRelayAnchoredTargetsScratch[k]!;

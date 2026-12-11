@@ -2,8 +2,15 @@ import { describe, expect, it } from 'vitest';
 import { CARD_BY_ID, UPGRADE_CARDS } from '../src/data/cards.ts';
 import type { CardEffect, FieldTuningEffect, UpgradeCardDef } from '../src/data/types.ts';
 import {
+  checkMortarFuelAirDetonationExpansion,
   checkMortarPylonRelayExpansion,
   checkProjectilePylonRelayExpansion,
+  commitGuardrailBounce,
+  computePierceAndBankshotMult,
+  onBarrierAbsorbedExpansion,
+  onMainHitAsherExpansion,
+  prepareGuardrailWallContact,
+  releaseAsherEmberCharges,
   stepTurretPostFireExpansion,
 } from '../src/sim/cardsExpansion.ts';
 import {
@@ -55,17 +62,21 @@ import {
   stepExpansionTickTimers,
   stepSim,
   stepTideSpawner,
+  type ArcChainEvent,
   type Asher,
   type AsherSpec,
   type CardModifiers,
   type DeployableSpawnEvent,
+  type EmberDetonateEvent,
   type ExpansionDamageCallbacks,
   type ExpansionShotMods,
+  type FuelAirBlastEvent,
   type HitEvent,
   type KillEvent,
   type OverheatBlastEvent,
   type OverheatEvent,
   type OverkillBlastEvent,
+  type Projectile,
   type QuenchConeEvent,
   type SimEvent,
   type SimInput,
@@ -5410,8 +5421,15 @@ describe('Wave-14 P0-1 & P1-2: cardsExpansion O(1) bounds and NaN/Infinity harde
     expect(Number.isFinite(em1.globalEmberChargeCount)).toBe(true);
     expect(em1.globalEmberChargeCount).toBe(0);
     expect(Number.isFinite(carrier1.hp)).toBe(true);
+    expect(carrier1.emberChargeCount).toBe(0);
+    expect(carrier1.hp).toBeLessThan(1000);
+    expect(events1.some((e) => e.type === 'ember_detonate')).toBe(true);
 
     // 1b. Oversized finite globalEmberChargeCount clamps to 10_000 and deducts detonated finite carrier charges cleanly
+    carrier1.emberChargeCount = 2;
+    carrier1.emberChargeTicksLeft = 60;
+    carrier1.hp = 1000;
+    events1.length = 0;
     em1.globalEmberChargeCount = 20_000;
     em1.emberHoldFireTicks = 29;
     stepTurretPostFireExpansion(
@@ -5455,5 +5473,823 @@ describe('Wave-14 P0-1 & P1-2: cardsExpansion O(1) bounds and NaN/Infinity harde
     expect(em2.globalEmberChargeCount).toBe(5);
     expect(carrier2.emberChargeCount).toBe(0);
     expect(carrier2.hp).toBe(1000);
+  });
+});
+
+describe('Wave-21 Commit49 Retro Audit Fixes (P1-1, P1-2, P1-3, P2-1)', () => {
+  function makeTestAsher(id: number, x: number, y: number, hp = 1000): Asher {
+    return {
+      id,
+      kind: 'ash-dragger',
+      name: '测试灰者',
+      archetype: 'crawler',
+      x,
+      y,
+      vx: 0,
+      vy: 0,
+      radius: 12,
+      hp,
+      maxHp: hp,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0,
+      speed: 0,
+      contactDamage: 5,
+      reward: 5,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+    };
+  }
+
+  function makeDirectDamageCallbacks(): ExpansionDamageCallbacks {
+    return {
+      applyDamage: (_state, asher, params) => {
+        asher.hp = Math.max(0, asher.hp - params.rawDamage);
+      },
+    };
+  }
+
+  function makeTestProjectile(overrides: Partial<Projectile> = {}): Projectile {
+    return {
+      id: 9001,
+      weaponId: 'ashlance',
+      x: 270,
+      y: 420,
+      prevX: 270,
+      prevY: 460,
+      vx: -300,
+      vy: -600,
+      radius: 4,
+      damage: 40,
+      baseDamage: 40,
+      isCrit: false,
+      pierceLeft: 1,
+      piercedCount: 0,
+      bouncesLeft: 0,
+      bouncedCount: 0,
+      hitIds: [],
+      lifeTicks: 120,
+      ...overrides,
+    };
+  }
+
+  it('P1-1: #36 stepTurretPostFireExpansion rebuilds globalEmberChargeCount on NaN/Infinity/negative and detonates living carriers', () => {
+    for (const corruptedGlobal of [
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      -7,
+    ]) {
+      const state = createSimState(21001);
+      const em = getOrCreateExpansionMods(state);
+      em.hasEmberDetonator = true;
+      em.emberFlatBlastDamage = 30;
+      em.emberBaseDamageScale = 0.14;
+      em.emberBlastRadiusRoadUnits = 60;
+      em.emberBurnDurationTicks = Number.POSITIVE_INFINITY;
+      em.emberBurnDps = 10;
+      em.emberHoldFireDetonateTicks = 30;
+      em.emberHoldFireTicks = 10;
+      em.globalEmberChargeCount = corruptedGlobal;
+
+      const carrierA = makeTestAsher(101, 180, 360, 1000);
+      carrierA.emberChargeCount = 2;
+      carrierA.emberChargeTicksLeft = 60;
+      const carrierB = makeTestAsher(102, 360, 360, 1000);
+      carrierB.emberChargeCount = 3;
+      carrierB.emberChargeTicksLeft = 60;
+      const deadCarrier = makeTestAsher(103, 270, 360, 0);
+      deadCarrier.emberChargeCount = 5;
+      const badCarrier = makeTestAsher(104, 270, 200, 1000);
+      badCarrier.emberChargeCount = Number.POSITIVE_INFINITY;
+      badCarrier.emberChargeTicksLeft = 60;
+      state.ashers = [carrierA, carrierB, deadCarrier, badCarrier];
+
+      // Non-detonating tick immediately resyncs globalEmberChargeCount to living finite sum (2 + 3 = 5)
+      const earlyEvents: SimEvent[] = [];
+      stepTurretPostFireExpansion(
+        state,
+        { aimX: TURRET_X, aimY: 400, holdFire: false },
+        false,
+        false,
+        false,
+        earlyEvents,
+        makeDirectDamageCallbacks(),
+      );
+      expect(em.globalEmberChargeCount).toBe(5);
+      expect(earlyEvents.length).toBe(0);
+
+      // Re-corrupt global count right before the detonation tick (29 -> 30): rebuilds and detonates cleanly
+      em.globalEmberChargeCount = corruptedGlobal;
+      em.emberHoldFireTicks = 29;
+      const detEvents: SimEvent[] = [];
+      stepTurretPostFireExpansion(
+        state,
+        { aimX: TURRET_X, aimY: 400, holdFire: false },
+        false,
+        false,
+        false,
+        detEvents,
+        makeDirectDamageCallbacks(),
+      );
+
+      const emberEvs = detEvents.filter(
+        (e): e is EmberDetonateEvent => e.type === 'ember_detonate',
+      );
+      expect(emberEvs.length).toBe(2);
+      expect(emberEvs.every((e) => Number.isFinite(e.damage) && e.damage > 0)).toBe(true);
+      expect(carrierA.emberChargeCount).toBe(0);
+      expect(carrierB.emberChargeCount).toBe(0);
+      expect(badCarrier.emberChargeCount).toBe(0);
+      expect(carrierA.hp).toBeLessThan(1000);
+      expect(carrierB.hp).toBeLessThan(1000);
+      expect(badCarrier.hp).toBe(1000);
+      expect(em.globalEmberChargeCount).toBe(0);
+      // emberBurnDurationTicks = Infinity fell back to finite 66 ticks (not Infinity)
+      expect(state.burnZones.length).toBe(2);
+      for (const z of state.burnZones) {
+        expect(Number.isFinite(z.remainingTicks)).toBe(true);
+        expect(z.remainingTicks).toBe(66);
+      }
+    }
+  });
+
+  it('P1-2: #36 auto-overload attach/detonate path and releaseAsherEmberCharges sanitize NaN/Infinity fields', () => {
+    // Part A: attachEmberChargeToTarget + detonateEmberTarget + detonateEmberAtPosition via onMainHitAsherExpansion
+    const state = createSimState(21002);
+    state.tick = 100;
+    const em = getOrCreateExpansionMods(state);
+    em.hasEmberDetonator = true;
+    em.emberAttachCooldownTicks = 10;
+    em.emberMaxGlobalCharges = Number.NaN;
+    em.emberMaxChargesPerTarget = Number.NaN;
+    em.emberChargeDurationTicks = Number.POSITIVE_INFINITY;
+    em.emberFlatBlastDamage = 25;
+    em.emberBaseDamageScale = 0.14;
+    em.emberAutoOverloadDamageMult = 0.5;
+    em.emberBlastRadiusRoadUnits = 60;
+    em.emberBurnDurationTicks = Number.NaN;
+    em.emberBurnDps = 10;
+    em.globalEmberChargeCount = Number.POSITIVE_INFINITY;
+
+    const target = makeTestAsher(201, 270, 400, 1000);
+    target.emberChargeCount = Number.POSITIVE_INFINITY;
+    target.emberLastAttachTick = Number.POSITIVE_INFINITY;
+    state.ashers = [target];
+
+    const attachEvents: SimEvent[] = [];
+    onMainHitAsherExpansion(
+      state,
+      target,
+      false,
+      20,
+      0,
+      true,
+      attachEvents,
+      makeDirectDamageCallbacks(),
+    );
+    expect(target.emberChargeCount).toBe(1);
+    expect(target.emberChargeTicksLeft).toBe(360);
+    expect(target.emberLastAttachTick).toBe(100);
+    expect(em.globalEmberChargeCount).toBe(1);
+    expect(attachEvents.length).toBe(0);
+
+    // Advance past attach cooldown and trigger 4-stack auto-overload with corrupted global count
+    state.tick = 130;
+    target.emberChargeCount = 3;
+    em.globalEmberChargeCount = Number.NaN;
+    const overloadEvents: SimEvent[] = [];
+    onMainHitAsherExpansion(
+      state,
+      target,
+      false,
+      20,
+      0,
+      true,
+      overloadEvents,
+      makeDirectDamageCallbacks(),
+    );
+    const overloadEv = overloadEvents.find(
+      (e): e is EmberDetonateEvent => e.type === 'ember_detonate',
+    );
+    expect(overloadEv).toBeDefined();
+    expect(overloadEv!.charges).toBe(4);
+    expect(Number.isFinite(overloadEv!.damage)).toBe(true);
+    expect(overloadEv!.damage).toBeGreaterThan(0);
+    expect(target.emberChargeCount).toBe(0);
+    expect(target.emberChargeTicksLeft).toBe(0);
+    expect(target.hp).toBeLessThan(1000);
+    expect(Number.isFinite(em.globalEmberChargeCount)).toBe(true);
+    expect(em.globalEmberChargeCount).toBe(0);
+
+    // Part B: releaseAsherEmberCharges cleans NaN/Infinity/negative emberChargeCount, global count, and arcAnchorTicksLeft
+    const relState = createSimState(21003);
+    const relEm = getOrCreateExpansionMods(relState);
+    relEm.hasEmberDetonator = true;
+
+    const nanAsher = makeTestAsher(211, 270, 400, 100);
+    nanAsher.emberChargeCount = Number.NaN;
+    nanAsher.emberChargeTicksLeft = 90;
+    nanAsher.arcAnchorTicksLeft = Number.NaN;
+    relEm.globalEmberChargeCount = Number.POSITIVE_INFINITY;
+    releaseAsherEmberCharges(relState, nanAsher);
+    expect(nanAsher.emberChargeCount).toBe(0);
+    expect(nanAsher.emberChargeTicksLeft).toBe(0);
+    expect(nanAsher.arcAnchorTicksLeft).toBe(0);
+    expect(relEm.globalEmberChargeCount).toBe(0);
+
+    const infAsher = makeTestAsher(212, 270, 400, 100);
+    infAsher.emberChargeCount = Number.POSITIVE_INFINITY;
+    infAsher.emberChargeTicksLeft = 90;
+    infAsher.arcAnchorTicksLeft = -5;
+    relEm.globalEmberChargeCount = 5;
+    releaseAsherEmberCharges(relState, infAsher);
+    expect(infAsher.emberChargeCount).toBe(0);
+    expect(infAsher.emberChargeTicksLeft).toBe(0);
+    expect(infAsher.arcAnchorTicksLeft).toBe(0);
+    expect(relEm.globalEmberChargeCount).toBe(5);
+
+    const negAsher = makeTestAsher(213, 270, 400, 100);
+    negAsher.emberChargeCount = -3;
+    negAsher.emberChargeTicksLeft = 40;
+    negAsher.arcAnchorTicksLeft = Number.POSITIVE_INFINITY;
+    relEm.globalEmberChargeCount = 4;
+    releaseAsherEmberCharges(relState, negAsher);
+    expect(negAsher.emberChargeCount).toBe(0);
+    expect(negAsher.emberChargeTicksLeft).toBe(0);
+    expect(negAsher.arcAnchorTicksLeft).toBe(0);
+    expect(relEm.globalEmberChargeCount).toBe(4);
+
+    const finiteAsher = makeTestAsher(214, 270, 400, 100);
+    finiteAsher.emberChargeCount = 2;
+    finiteAsher.emberChargeTicksLeft = 40;
+    relEm.globalEmberChargeCount = Number.NaN;
+    releaseAsherEmberCharges(relState, finiteAsher);
+    expect(finiteAsher.emberChargeCount).toBe(0);
+    expect(finiteAsher.emberChargeTicksLeft).toBe(0);
+    expect(relEm.globalEmberChargeCount).toBe(0);
+  });
+
+  it('P1-3: #28/#29 computePierceAndBankshotMult and commitGuardrailBounce sanitize NaN/Infinity stacks, bounces, and pierce', () => {
+    const state = createSimState(21004);
+    const em = getOrCreateExpansionMods(state);
+    em.hasSkewerRupture = true;
+    em.skewerFirstHitDamageMult = 0.94;
+    em.skewerPerPierceBonus = 0.22;
+    em.skewerTotalPierceRampHardCap = 100;
+
+    // 1. skewerMaxRampStacks = NaN falls back to 4 (not NaN mult)
+    em.skewerMaxRampStacks = Number.NaN;
+    const projNan = makeTestProjectile({ piercedCount: 2, hitIds: [1, 2] });
+    const multNan = computePierceAndBankshotMult(state, projNan, 2, true);
+    expect(Number.isFinite(multNan)).toBe(true);
+    expect(multNan).toBeCloseTo(1 + 2 * 0.22, 6);
+
+    // 2. skewerMaxRampStacks = Infinity falls back to 4 (capped at 4 stacks, not 20)
+    em.skewerMaxRampStacks = Number.POSITIVE_INFINITY;
+    const projInf = makeTestProjectile({ piercedCount: 20, hitIds: [1] });
+    const multInf = computePierceAndBankshotMult(state, projInf, 20, true);
+    expect(Number.isFinite(multInf)).toBe(true);
+    expect(multInf).toBeCloseTo(1 + 4 * 0.22, 6);
+
+    // 3. commitGuardrailBounce sanitizes Infinity/NaN wallBouncesLeft, pierceLeft, guardrailBankedPierceBonus
+    em.guardrailBankedPierceBonus = Number.POSITIVE_INFINITY;
+    const bounceInfProj = makeTestProjectile({
+      wallBouncesLeft: Number.POSITIVE_INFINITY,
+      pierceLeft: Number.NaN,
+    });
+    const bounceEvents1: SimEvent[] = [];
+    commitGuardrailBounce(state, bounceInfProj, 'left', bounceEvents1);
+    expect(bounceInfProj.wallBouncesLeft).toBe(0);
+    expect(bounceInfProj.pierceLeft).toBe(1);
+    expect(bounceInfProj.hasWallBounced).toBe(true);
+    expect(bounceEvents1.some((e) => e.type === 'guardrail_bounce')).toBe(true);
+
+    em.guardrailBankedPierceBonus = Number.NaN;
+    const bounceNanProj = makeTestProjectile({
+      wallBouncesLeft: Number.NaN,
+      pierceLeft: Number.POSITIVE_INFINITY,
+    });
+    commitGuardrailBounce(state, bounceNanProj, 'right', []);
+    expect(bounceNanProj.wallBouncesLeft).toBe(0);
+    expect(bounceNanProj.pierceLeft).toBe(1);
+
+    // 4. Oversized finite wallBouncesLeft / pierceLeft / guardrailBankedPierceBonus clamp to bounds
+    em.guardrailBankedPierceBonus = 200;
+    const bounceHugeProj = makeTestProjectile({
+      wallBouncesLeft: 500,
+      pierceLeft: 5_000,
+    });
+    commitGuardrailBounce(state, bounceHugeProj, 'left', []);
+    expect(bounceHugeProj.wallBouncesLeft).toBe(99);
+    expect(bounceHugeProj.pierceLeft).toBe(1_050);
+
+    // 5. Wave-21 R1 P2: prepareGuardrailWallContact fails closed on NaN/Infinity wallBouncesLeft and NaN bouncedCount
+    for (const badOverrides of [
+      { wallBouncesLeft: Number.NaN, bouncedCount: 0 },
+      { wallBouncesLeft: Number.POSITIVE_INFINITY, bouncedCount: 0 },
+      { wallBouncesLeft: 1, bouncedCount: Number.NaN },
+    ]) {
+      const outsideX = state.world.roadLeft - 5;
+      const wallProj = makeTestProjectile({
+        x: outsideX,
+        prevX: state.world.roadLeft + 10,
+        y: 420,
+        prevY: 440,
+        ...badOverrides,
+      });
+      expect(prepareGuardrailWallContact(state, wallProj, 20)).toBeNull();
+      expect(wallProj.x).toBe(outsideX);
+    }
+  });
+
+  it('P2-1 (1): #50 onBarrierAbsorbedExpansion fails closed on NaN cooldown and sanitizes NaN/Infinity reset ticks', () => {
+    const state = createSimState(21005);
+    const em = getOrCreateExpansionMods(state);
+    em.hasBulwarkSlam = true;
+    em.bulwarkAbsorbThreshold = 14;
+    em.bulwarkMinShatterAbsorb = 10;
+    em.bulwarkAbsorbedAccum = 0;
+    em.bulwarkBaseDamage = 65;
+    em.bulwarkDamagePerAbsorbed = 1.2;
+    em.bulwarkSlamRadiusRoadUnits = 320;
+    em.bulwarkKnockbackRoadUnits = 0;
+
+    const target = makeTestAsher(301, TURRET_X, DEFENSE_LINE_Y - 80, 500);
+    state.ashers = [target];
+
+    // 1. NaN cooldown must fail closed (no slam)
+    em.bulwarkCooldownTicks = Number.NaN;
+    const nanCdEvents: SimEvent[] = [];
+    const triggeredOnNan = onBarrierAbsorbedExpansion(
+      state,
+      20,
+      30,
+      10,
+      nanCdEvents,
+      makeDirectDamageCallbacks(),
+    );
+    expect(triggeredOnNan).toBe(false);
+    expect(nanCdEvents.length).toBe(0);
+    expect(target.hp).toBe(500);
+
+    // 2. NaN and Infinity bulwarkCooldownResetTicks fall back to finite 120
+    for (const badReset of [Number.NaN, Number.POSITIVE_INFINITY]) {
+      em.bulwarkCooldownTicks = 0;
+      em.bulwarkAbsorbedAccum = 0;
+      em.bulwarkCooldownResetTicks = badReset;
+      const events: SimEvent[] = [];
+      const triggered = onBarrierAbsorbedExpansion(
+        state,
+        20,
+        30,
+        10,
+        events,
+        makeDirectDamageCallbacks(),
+      );
+      expect(triggered).toBe(true);
+      expect(em.bulwarkCooldownTicks).toBe(120);
+      expect(events.some((e) => e.type === 'bulwark_slam')).toBe(true);
+    }
+  });
+
+  it('P2-1 (2): #43 handlePainShackleMainHit fails closed on NaN link timers and sanitizes NaN/Infinity duration & link cap', () => {
+    // 1. NaN remainingTicks or NaN cooldownTicksLeft must NOT propagate damage
+    const state = createSimState(21006);
+    state.tick = 100;
+    const em = getOrCreateExpansionMods(state);
+    em.hasPainShackle = true;
+    em.shackleLinkTimeoutTicks = 150;
+    em.shackleLinkMaxDistRoadUnits = 210;
+    em.shackleDurationTicks = 300;
+    em.shackleMaxActiveLinks = 3;
+    em.shackleTransferRatio = 0.5;
+    em.shackleMaxBaseDamageCapMult = 2.0;
+
+    const a = makeTestAsher(401, 240, 400, 1000);
+    const b = makeTestAsher(402, 290, 400, 1000);
+    state.ashers = [a, b];
+
+    state.painShackles = [
+      { id: 1, aId: a.id, bId: b.id, remainingTicks: Number.NaN, maxTicks: 300, cooldownTicksLeft: 0 },
+    ];
+    const nanRemEvents: SimEvent[] = [];
+    onMainHitAsherExpansion(state, a, false, 40, 0, true, nanRemEvents, makeDirectDamageCallbacks());
+    expect(b.hp).toBe(1000);
+    expect(nanRemEvents.some((e) => e.type === 'arc_chain')).toBe(false);
+
+    state.painShackles = [
+      { id: 2, aId: a.id, bId: b.id, remainingTicks: 200, maxTicks: 300, cooldownTicksLeft: Number.NaN },
+    ];
+    const nanCdEvents: SimEvent[] = [];
+    onMainHitAsherExpansion(state, a, false, 40, 0, true, nanCdEvents, makeDirectDamageCallbacks());
+    expect(b.hp).toBe(1000);
+    expect(nanCdEvents.some((e) => e.type === 'arc_chain')).toBe(false);
+
+    // 2. NaN/Infinity shackleDurationTicks & shackleMaxActiveLinks fall back to finite 300 and cap 3
+    const capState = createSimState(21007);
+    capState.tick = 200;
+    const capEm = getOrCreateExpansionMods(capState);
+    capEm.hasPainShackle = true;
+    capEm.shackleLinkTimeoutTicks = Number.NaN;
+    capEm.shackleLinkMaxDistRoadUnits = 210;
+    capEm.shackleDurationTicks = Number.POSITIVE_INFINITY;
+    capEm.shackleMaxActiveLinks = Number.NaN;
+    capEm.shackleTransferRatio = 0.5;
+    capEm.shackleMaxBaseDamageCapMult = 2.0;
+
+    const ashers = Array.from({ length: 8 }, (_, idx) =>
+      makeTestAsher(500 + idx, 200 + (idx % 4) * 30, 380 + Math.floor(idx / 4) * 30, 1000),
+    );
+    capState.ashers = ashers;
+    const cb = makeDirectDamageCallbacks();
+    for (let pair = 0; pair < 4; pair += 1) {
+      capState.tick += 200;
+      onMainHitAsherExpansion(capState, ashers[pair * 2]!, false, 20, 0, true, [], cb);
+      capState.tick += 1;
+      onMainHitAsherExpansion(capState, ashers[pair * 2 + 1]!, false, 20, 0, true, [], cb);
+    }
+    expect(capState.painShackles).toBeDefined();
+    const activeShackles = capState.painShackles ?? [];
+    expect(activeShackles.length).toBe(3);
+    for (const link of activeShackles) {
+      expect(link.remainingTicks).toBe(300);
+      expect(link.maxTicks).toBe(300);
+      expect(Number.isFinite(link.cooldownTicksLeft ?? 0)).toBe(true);
+    }
+  });
+
+  it('P2-1 (3): #37 fuel-air detonation fails closed on NaN counters/grace/zone fields and sanitizes NaN/Infinity maxPerTick', () => {
+    const state = createSimState(21008);
+    state.tick = 100;
+    const em = getOrCreateExpansionMods(state);
+    em.hasScorchFuelAir = true;
+    em.fuelAirMaxDetonationsPerTick = 2;
+    em.fuelAirArmingGraceTicks = 15;
+    em.fuelAirBlastRadiusMult = 1.45;
+    em.fuelAirMaxBlastRadiusPx = 165;
+    em.fuelAirRemainingBurnRatio = 1.65;
+    em.fuelAirFlatBonusDamage = 34;
+    em.fuelAirMinDamageCap = 110;
+    em.fuelAirMaxBaseDamageCapMult = 2.0;
+    em.fuelAirArmorShred = 0.5;
+
+    const target = makeTestAsher(601, 270, 400, 1000);
+    state.ashers = [target];
+    const healthyZone = {
+      id: 1,
+      x: 270,
+      y: 400,
+      radius: 40,
+      dps: 12,
+      remainingTicks: 120,
+      maxTicks: 120,
+      createdAtTick: 50,
+    };
+
+    // 1. NaN fuelAirDetonationsThisTick must fail closed
+    state.burnZones = [{ ...healthyZone }];
+    em.fuelAirDetonationsThisTick = Number.NaN;
+    const nanUsedEvents: SimEvent[] = [];
+    expect(
+      checkMortarFuelAirDetonationExpansion(
+        state,
+        270,
+        400,
+        40,
+        nanUsedEvents,
+        makeDirectDamageCallbacks(),
+      ),
+    ).toBe(false);
+    expect(nanUsedEvents.length).toBe(0);
+    expect(state.burnZones.length).toBe(1);
+
+    // 2. NaN fuelAirMaxDetonationsPerTick falls back to 2 -> blocked when already used 2
+    state.burnZones = [{ ...healthyZone }];
+    em.fuelAirMaxDetonationsPerTick = Number.NaN;
+    em.fuelAirDetonationsThisTick = 2;
+    expect(
+      checkMortarFuelAirDetonationExpansion(state, 270, 400, 40, [], makeDirectDamageCallbacks()),
+    ).toBe(false);
+    expect(state.burnZones.length).toBe(1);
+
+    // 3. NaN fuelAirArmingGraceTicks falls back to 15 -> blocks newly created burnZone (age 0)
+    state.burnZones = [{ ...healthyZone, createdAtTick: 100 }];
+    em.fuelAirMaxDetonationsPerTick = 2;
+    em.fuelAirDetonationsThisTick = 0;
+    em.fuelAirArmingGraceTicks = Number.NaN;
+    expect(
+      checkMortarFuelAirDetonationExpansion(state, 270, 400, 40, [], makeDirectDamageCallbacks()),
+    ).toBe(false);
+    expect(state.burnZones.length).toBe(1);
+
+    // 4. Corrupted zone fields (NaN remainingTicks/dps/radius) must never emit NaN damage/radius
+    em.fuelAirArmingGraceTicks = 15;
+    for (const badZone of [
+      { ...healthyZone, remainingTicks: Number.NaN },
+      { ...healthyZone, dps: Number.NaN },
+      { ...healthyZone, radius: Number.NaN },
+    ]) {
+      state.burnZones = [badZone];
+      em.fuelAirDetonationsThisTick = 0;
+      const badZoneEvents: SimEvent[] = [];
+      const res = checkMortarFuelAirDetonationExpansion(
+        state,
+        270,
+        400,
+        40,
+        badZoneEvents,
+        makeDirectDamageCallbacks(),
+      );
+      expect(res).toBe(false);
+      const blasts = badZoneEvents.filter(
+        (e): e is FuelAirBlastEvent => e.type === 'fuel_air_blast',
+      );
+      expect(blasts.length).toBe(0);
+      expect(Number.isFinite(target.hp)).toBe(true);
+    }
+  });
+
+  it('P2-1 (4): #42 arc conductor fails closed on NaN cooldown and sanitizes NaN/Infinity hops, cooldown reset, and anchor caps', () => {
+    // 1. Pylon relay hitting two anchored targets with NaN arcDischargeCooldownDurationTicks:
+    //    first conductor chain must write finite cooldown 12 (not NaN) so the second anchored target cannot fail-open on the same tick
+    const state = createSimState(21009);
+    state.tick = 100;
+    const em = getOrCreateExpansionMods(state);
+    em.hasArcPylon = true;
+    em.pylonRelayRadiusRoadUnits = 200;
+    em.pylonRelayMaxTargets = 2;
+    em.pylonRelayDamageRatio = 0.5;
+    em.pylonRelayCooldownDurationTicks = 24;
+    em.pylonGlobalRelayCooldownTicks = 0;
+    em.hasArcConductor = true;
+    em.arcChainRadiusRoadUnits = 100; // 75px: each anchored target reaches only its own nearby extra target
+    em.arcDamageRatio = 0.45;
+    em.arcMaxHops = 4;
+    em.arcDischargeCooldownTicks = 0;
+    em.arcDischargeCooldownDurationTicks = Number.NaN;
+
+    state.deployables = [
+      {
+        id: 1,
+        kind: 'arc_pylon',
+        x: 270,
+        y: 420,
+        radius: 18,
+        permanent: false,
+        remainingTicks: 300,
+        maxTicks: 600,
+        actionCooldownTicks: 60,
+        relayCooldownTicks: 0,
+        hp: 100,
+        maxHp: 100,
+        createdAtTick: 1,
+        side: 0,
+      },
+    ];
+    const anchored1 = makeTestAsher(701, 180, 400, 1000);
+    anchored1.arcAnchorTicksLeft = 200;
+    const anchored2 = makeTestAsher(702, 360, 400, 1000);
+    anchored2.arcAnchorTicksLeft = 200;
+    const extra1 = makeTestAsher(703, 150, 360, 1000);
+    extra1.arcAnchorTicksLeft = 200;
+    const extra2 = makeTestAsher(704, 390, 360, 1000);
+    extra2.arcAnchorTicksLeft = 200;
+    state.ashers = [anchored1, anchored2, extra1, extra2];
+
+    const proj = makeTestProjectile({ x: 270, y: 420, prevX: 270, prevY: 460 });
+    const relayEvents: SimEvent[] = [];
+    expect(
+      checkProjectilePylonRelayExpansion(state, proj, relayEvents, makeDirectDamageCallbacks()),
+    ).toBe('relayed');
+    const conductorEvents = relayEvents.filter(
+      (e): e is ArcChainEvent => e.type === 'arc_chain' && e.arcSource === 'conductor',
+    );
+    expect(conductorEvents.length).toBe(1);
+    // Cooldown reset fell back to finite 12 (never NaN), preventing second conductor trigger on same tick
+    expect(em.arcDischargeCooldownTicks).toBe(12);
+    // Anchored2 & extra2 were NOT consumed by a second fail-open conductor chain
+    expect(anchored2.arcAnchorTicksLeft).toBe(200);
+    expect(extra2.arcAnchorTicksLeft).toBe(200);
+
+    // 2. Direct hit on anchored target with arcMaxHops = NaN & arcDischargeCooldownDurationTicks = Infinity
+    const chainState = createSimState(21010);
+    chainState.tick = 150;
+    const chainEm = getOrCreateExpansionMods(chainState);
+    chainEm.hasArcConductor = true;
+    chainEm.arcChainRadiusRoadUnits = 250;
+    chainEm.arcDamageRatio = 0.45;
+    chainEm.arcMaxHops = Number.NaN;
+    chainEm.arcDischargeCooldownTicks = 0;
+    chainEm.arcDischargeCooldownDurationTicks = Number.POSITIVE_INFINITY;
+
+    const startAsher = makeTestAsher(710, 270, 400, 1000);
+    startAsher.arcAnchorTicksLeft = 200;
+    const chainTargets = Array.from({ length: 6 }, (_, idx) => {
+      const a = makeTestAsher(711 + idx, 270, 380 - idx * 20, 1000);
+      a.arcAnchorTicksLeft = 200;
+      return a;
+    });
+    chainState.ashers = [startAsher, ...chainTargets];
+    const chainEvents: SimEvent[] = [];
+    onMainHitAsherExpansion(
+      chainState,
+      startAsher,
+      true,
+      50,
+      0,
+      true,
+      chainEvents,
+      makeDirectDamageCallbacks(),
+    );
+    const arcs = chainEvents.filter(
+      (e): e is ArcChainEvent => e.type === 'arc_chain' && e.arcSource === 'conductor',
+    );
+    expect(arcs.length).toBe(4);
+    expect(chainEm.arcDischargeCooldownTicks).toBe(12);
+
+    // 2b. NaN arcDischargeCooldownTicks must fail closed (0 conductor hops)
+    chainEm.arcDischargeCooldownTicks = Number.NaN;
+    const blockedStart = makeTestAsher(720, 270, 400, 1000);
+    blockedStart.arcAnchorTicksLeft = 200;
+    const blockedNext = makeTestAsher(721, 270, 380, 1000);
+    blockedNext.arcAnchorTicksLeft = 200;
+    chainState.ashers = [blockedStart, blockedNext];
+    const nanCdEvents: SimEvent[] = [];
+    onMainHitAsherExpansion(
+      chainState,
+      blockedStart,
+      true,
+      50,
+      0,
+      true,
+      nanCdEvents,
+      makeDirectDamageCallbacks(),
+    );
+    expect(nanCdEvents.some((e) => e.type === 'arc_chain')).toBe(false);
+    expect(blockedNext.hp).toBe(1000);
+
+    // 2c. Wave-21 R1 P1: neighbor with arcAnchorTicksLeft = NaN must NOT be arc-chained
+    chainEm.arcDischargeCooldownTicks = 0;
+    const startClean = makeTestAsher(722, 270, 400, 1000);
+    startClean.arcAnchorTicksLeft = 200;
+    const nanAnchorNeighbor = makeTestAsher(723, 270, 380, 1000);
+    nanAnchorNeighbor.arcAnchorTicksLeft = Number.NaN;
+    chainState.ashers = [startClean, nanAnchorNeighbor];
+    const nanNeighborEvents: SimEvent[] = [];
+    onMainHitAsherExpansion(
+      chainState,
+      startClean,
+      true,
+      50,
+      0,
+      true,
+      nanNeighborEvents,
+      makeDirectDamageCallbacks(),
+    );
+    expect(nanNeighborEvents.some((e) => e.type === 'arc_chain')).toBe(false);
+    expect(nanAnchorNeighbor.hp).toBe(1000);
+    expect(chainEm.arcDischargeCooldownTicks).toBe(0);
+
+    // 3. plantArcAnchorOnAsher with NaN/Infinity arcAnchorDurationTicks & arcMaxGlobalAnchors caps at 8 and duration 270
+    const anchorState = createSimState(21011);
+    anchorState.tick = 200;
+    const anchorEm = getOrCreateExpansionMods(anchorState);
+    anchorEm.hasArcConductor = true;
+    anchorEm.arcAnchorDurationTicks = Number.POSITIVE_INFINITY;
+    anchorEm.arcMaxGlobalAnchors = Number.NaN;
+    const anchorAshers = Array.from({ length: 10 }, (_, idx) =>
+      makeTestAsher(750 + idx, 180 + idx * 20, 400, 1000),
+    );
+    anchorState.ashers = anchorAshers;
+    const cb = makeDirectDamageCallbacks();
+    for (let i = 0; i < anchorAshers.length; i += 1) {
+      anchorState.tick += 1;
+      onMainHitAsherExpansion(anchorState, anchorAshers[i]!, false, 20, 0, true, [], cb);
+    }
+    const activeAnchors = anchorAshers.filter((a) => (a.arcAnchorTicksLeft ?? 0) > 0);
+    expect(activeAnchors.length).toBe(8);
+    for (const a of activeAnchors) {
+      expect(a.arcAnchorTicksLeft).toBe(270);
+    }
+
+    // 3b. Wave-21 R1 P2: corrupted NaN arcAnchorTicksLeft enemy with earliest tick MUST NOT trick plantArcAnchorOnAsher eviction into exceeding maxAnchors
+    anchorEm.arcMaxGlobalAnchors = 2;
+    anchorState.tick = 300;
+    const corruptedAnchor = makeTestAsher(780, 200, 400, 1000);
+    corruptedAnchor.arcAnchorTicksLeft = Number.NaN;
+    corruptedAnchor.arcAnchorAttachedTick = 1;
+    const validAnchor1 = makeTestAsher(781, 220, 400, 1000);
+    validAnchor1.arcAnchorTicksLeft = 200;
+    validAnchor1.arcAnchorAttachedTick = 10;
+    const validAnchor2 = makeTestAsher(782, 240, 400, 1000);
+    validAnchor2.arcAnchorTicksLeft = 200;
+    validAnchor2.arcAnchorAttachedTick = 20;
+    const newAnchorTarget = makeTestAsher(783, 260, 400, 1000);
+    anchorState.ashers = [corruptedAnchor, validAnchor1, validAnchor2, newAnchorTarget];
+    onMainHitAsherExpansion(anchorState, newAnchorTarget, false, 20, 0, true, [], cb);
+    const validAfterEvict = anchorState.ashers.filter((a) => (a.arcAnchorTicksLeft ?? 0) > 0);
+    expect(validAfterEvict.length).toBe(2);
+    expect(validAfterEvict.map((a) => a.id)).toEqual([782, 783]);
+  });
+
+  it('P2-1 (5): #49/#28 onMainHitAsherExpansion sanitizes NaN/Infinity aegis counters/reset and skewer rupture fields', () => {
+    const state = createSimState(21012);
+    const em = getOrCreateExpansionMods(state);
+    em.hasAegisDischarge = true;
+    em.aegisMaxShieldForgedPerTide = 36;
+    em.aegisForgedInTide = 0;
+    em.aegisShieldRefillAmount = 4;
+    em.aegisMinMaxBarrier = 48;
+    em.aegisHitsPerRefill = Number.NaN;
+    em.aegisForgeCooldownResetTicks = Number.NaN;
+    em.aegisHitCounter = Number.NaN;
+    em.aegisForgeCooldownTicks = 0;
+
+    em.hasSkewerRupture = true;
+    em.skewerRuptureDurationTicks = Number.POSITIVE_INFINITY;
+    em.skewerRuptureIncomingBonus = 0.18;
+
+    const target = makeTestAsher(801, 270, 400, 1000);
+    target.ruptureBonusRatio = Number.NaN;
+    state.ashers = [target];
+
+    // Hit 1: heals aegisHitCounter (NaN -> 1), sanitizes skewer rupture duration (Infinity -> 240) and bonusRatio (NaN -> 0.18)
+    onMainHitAsherExpansion(
+      state,
+      target,
+      false,
+      25,
+      1,
+      true,
+      [],
+      makeDirectDamageCallbacks(),
+      0,
+      true,
+    );
+    expect(em.aegisHitCounter).toBe(1);
+    expect(state.cardMods.ventBarrierHp).toBe(0);
+    expect(target.ruptureMarkTicksLeft).toBe(240);
+    expect(target.ruptureBonusRatio).toBeCloseTo(0.18, 6);
+
+    // Hit 2: reaches fallback hitsPerRefill (2), forges +4 barrier, writes finite cooldown reset 27
+    target.ruptureBonusRatio = Number.POSITIVE_INFINITY;
+    em.skewerRuptureDurationTicks = Number.NaN;
+    onMainHitAsherExpansion(
+      state,
+      target,
+      false,
+      25,
+      1,
+      true,
+      [],
+      makeDirectDamageCallbacks(),
+      0,
+      true,
+    );
+    expect(em.aegisHitCounter).toBe(0);
+    expect(em.aegisForgeCooldownTicks).toBe(27);
+    expect(state.cardMods.ventBarrierHp).toBe(4);
+    expect(target.ruptureMarkTicksLeft).toBe(240);
+    expect(target.ruptureBonusRatio).toBeCloseTo(0.18, 6);
+
+    // NaN forge cooldown fails closed (does not increment counter or forge)
+    em.aegisForgeCooldownTicks = Number.NaN;
+    onMainHitAsherExpansion(
+      state,
+      target,
+      false,
+      25,
+      1,
+      true,
+      [],
+      makeDirectDamageCallbacks(),
+      0,
+      true,
+    );
+    expect(em.aegisHitCounter).toBe(0);
+    expect(state.cardMods.ventBarrierHp).toBe(4);
+
+    // Infinity aegisForgeCooldownResetTicks falls back to finite 27
+    em.aegisForgeCooldownTicks = 0;
+    em.aegisHitCounter = 1;
+    em.aegisHitsPerRefill = 2;
+    em.aegisForgeCooldownResetTicks = Number.POSITIVE_INFINITY;
+    onMainHitAsherExpansion(
+      state,
+      target,
+      false,
+      25,
+      1,
+      true,
+      [],
+      makeDirectDamageCallbacks(),
+      0,
+      true,
+    );
+    expect(em.aegisForgeCooldownTicks).toBe(27);
+    expect(state.cardMods.ventBarrierHp).toBe(8);
   });
 });
