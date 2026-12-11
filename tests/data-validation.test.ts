@@ -9286,8 +9286,8 @@ describe('Ashtide game data validation', () => {
       '[R31A-2] #33 must still warn when even 50% crit retention drops single-target EV below 0.90x',
     ).toBe(true);
 
-    // 3. [R31A-3 / R35 / Commit 5U / Commit 5V] Live 50-card warning count stays <= 14 (0 core warnings; 3 pre-R35 + 5 R35 + 5 Commit 5U + 1 Commit 5V expansion conflict-copy monitor) + #53+#03 uncapped runaway guard intact
-    expect(fullLive50.warnings.length).toBeLessThanOrEqual(14);
+    // 3. [R31A-3 / R35 / Commit 5U / Commit 5V / Commit 5W] Live 50-card warning count stays <= 17 (1 core #04 feed/cross-card + 16 expansion/cross-card monitors) + #53+#03 uncapped runaway guard intact
+    expect(fullLive50.warnings.length).toBeLessThanOrEqual(17);
     const runaway53 = validateGameData({
       ...cloneBundle(),
       tunings: FIELD_TUNINGS,
@@ -9463,6 +9463,8 @@ describe('Ashtide game data validation', () => {
         !w.includes('cross-card choke+gearshift:') &&
         !w.includes('cross-card cryo+gearshift:') &&
         !w.includes('cross-card furnace overheat-cycle:') &&
+        !w.includes('cross-card furnace overheat-cycle (conditional overdrive/lock-cut):') &&
+        !w.includes('cross-card overheat-cycle:') &&
         !w.includes('expansion conflict-copy omissions:'),
     );
     expect(nonQ10BOrR35Warnings.length).toBeLessThanOrEqual(3);
@@ -9759,7 +9761,7 @@ describe('Ashtide game data validation', () => {
       eliteSchedule: EXPANSION_ELITE_SCHEDULE,
     });
     expect(fullLive50.errors).toEqual([]);
-    expect(fullLive50.warnings.length).toBeLessThanOrEqual(14);
+    expect(fullLive50.warnings.length).toBeLessThanOrEqual(17);
 
     // 1. [R33-SYS-1a] #26 must honor BOTH `cryoRedlineFireRateMultiplier` and Q10D R2 `coldFireRateMultiplier` (1.10x inside 2.5x cap clears all #26 warnings)
     for (const fieldName of ['cryoRedlineFireRateMultiplier', 'coldFireRateMultiplier'] as const) {
@@ -10014,7 +10016,7 @@ describe('Ashtide game data validation', () => {
       eliteSchedule: EXPANSION_ELITE_SCHEDULE,
     });
     expect(fullLive50.errors).toEqual([]);
-    expect(fullLive50.warnings.length).toBeLessThanOrEqual(14);
+    expect(fullLive50.warnings.length).toBeLessThanOrEqual(17);
 
     // 1. [R34-SYS-3A] Standalone #22 redline_governor_valve at 0.86 stretches tidereel Tier-1 Redline hover to 69.6s (>38s) -> MUST hard-error
     const slowGov22 = validateGameData({
@@ -11087,5 +11089,182 @@ describe('Ashtide game data validation', () => {
     expect(auditSrc, '[R39-SYS-4] draft-audit.ts JSDoc must not claim stale 40-card ALL_UPGRADE_CARDS').not.toContain(
       'full 40-card ALL_UPGRADE_CARDS',
     );
+  });
+
+  it('[Commit 5W / R40-SYS-1..4] guards #24/#04 conditional & feed overheat-cycle, #22+#02 Redline hover, #22+#04 conflictsWithCardIds, #46 live T2 1.28x SSOT, and CODEX header parity', () => {
+    const full50 = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      expansionCards: EXPANSION_UPGRADE_CARDS,
+      cardVisualMeta: CARD_VISUAL_META_BY_ID,
+      expansionAshlings: EXPANSION_ASHLINGS,
+      expansionTideReplacements: EXPANSION_TIDE_REPLACEMENTS,
+      ashlingDebutByTide: ASHLING_DEBUT_BY_TIDE,
+      eliteAffixes: ASHLING_ELITE_AFFIXES,
+      eliteVariants: EXPANSION_ELITE_VARIANTS,
+      eliteSchedule: EXPANSION_ELITE_SCHEDULE,
+    });
+    expect(full50.errors).toEqual([]);
+
+    // 1. [R40-SYS-3] #46 shred_resonance_arc uses live THROTTLE_TIERS[2].fireRateMult (1.28, not stale 1.2 heatPerShotMult) -> ashrain T2 is 42.9% (not 42.6%)
+    const shredWarn = full50.warnings.find((w) => w.includes('shred_resonance_arc') && w.includes('break-even'));
+    expect(shredWarn, '[R40-SYS-3] live #46 must emit 60Hz break-even warning').toBeDefined();
+    expect(shredWarn, '[R40-SYS-3] #46 T2 ashrain must reflect live THROTTLE_TIERS[2].fireRateMult=1.28 (42.9%, not stale 42.6%)').toContain('ashrain(42.9%/51.4%)');
+    const validateSrc = readFileSync(resolve(process.cwd(), 'tools/balance/validate.ts'), 'utf8');
+    expect(validateSrc, '[R40-SYS-3] validate.ts must import THROTTLE_TIERS from src/sim/constants.ts').toContain(
+      'THROTTLE_TIERS',
+    );
+
+    // 2. [R40-SYS-2] #22 redline_governor_valve + #02 kill_heat_vent infinite Tier-1 Redline hover on tidereel (0-tuning) + extreme hard ERR
+    const govKvWarn = full50.warnings.find(
+      (w) =>
+        w.includes('cross-card redline hover:') &&
+        w.includes('chassis-redline-governor') &&
+        w.includes('chassis-kill-vent'),
+    );
+    expect(govKvWarn, '[R40-SYS-2] live #22+#02 must warn on tidereel infinite Tier-1 Redline hover').toBeDefined();
+    expect(govKvWarn).toContain('tidereel(Inf)');
+    expect(govKvWarn).not.toContain('ashrain(');
+    expect(govKvWarn).not.toContain('ashlance(');
+
+    const extremeGovKv = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      cards: UPGRADE_CARDS.map((c) =>
+        c.id === 'chassis-kill-vent'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'kill_heat_vent' ? { ...e, maxHeatRefundPerSec: 17 } : e,
+                ),
+              },
+            }
+          : c,
+      ),
+      expansionCards: EXPANSION_UPGRADE_CARDS,
+    });
+    expect(
+      extremeGovKv.errors.some(
+        (e) =>
+          e.includes('cross-card redline hover:') &&
+          e.includes('chassis-redline-governor') &&
+          e.includes('chassis-kill-vent') &&
+          e.includes('tidereel'),
+      ),
+      '[R40-SYS-2] extreme #22+#02 cooling surplus (> 8/s) must hard-error',
+    ).toBe(true);
+
+    // 3. [R40-SYS-1A] #24 furnace_overpressure_chamber conditional overdrive (#03 @ 50% HP) & lock-cut (#02 @ maxLockCutRatio) monitor + >135 hard ERR
+    const furnaceCondWarn = full50.warnings.find((w) =>
+      w.includes('cross-card furnace overheat-cycle (conditional overdrive/lock-cut):'),
+    );
+    expect(furnaceCondWarn, '[R40-SYS-1A] live #24 must warn on #03@50%HP and #02@lockCut conditional cycles').toBeDefined();
+    expect(furnaceCondWarn).toContain('survival-redline-adrenaline@50%HP');
+    expect(furnaceCondWarn).toContain('chassis-kill-vent@lockCut');
+    expect(furnaceCondWarn).toContain('ashlance');
+    expect(furnaceCondWarn).toContain('ridgebreaker');
+
+    const extremeLockCut24 = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      cards: UPGRADE_CARDS.map((c) =>
+        c.id === 'chassis-kill-vent'
+          ? {
+              ...c,
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) =>
+                  e.kind === 'kill_heat_vent' ? { ...e, maxLockCutRatio: 0.65 } : e,
+                ),
+              },
+            }
+          : c,
+      ),
+      expansionCards: EXPANSION_UPGRADE_CARDS,
+    });
+    expect(
+      extremeLockCut24.errors.some(
+        (e) =>
+          e.includes('cross-card furnace overheat-cycle (conditional overdrive/lock-cut):') &&
+          e.includes('chassis-kill-vent@lockCut'),
+      ),
+      '[R40-SYS-1A] extreme #24+#02 lock-cut (> 135 AoE DPS) must hard-error',
+    ).toBe(true);
+
+    // 4. [R40-SYS-1B] #04 overheat_blast cross-card & feed-tuning 60Hz overheat-cycle guard (tidereel 5xFeed 73.26, +heat-tax 80.93, +#03@50%HP 90.98, +#02@lockCut 104.27) + extreme hard ERR
+    const obCrossWarn = full50.warnings.find(
+      (w) => w.includes('cross-card overheat-cycle:') && w.includes('chassis-overheat-blast'),
+    );
+    expect(obCrossWarn, '[R40-SYS-1B] live #04 must warn on tidereel 5xFeed / heat-tax / conditional partners > 72 AoE DPS').toBeDefined();
+    expect(obCrossWarn).toContain('tidereel');
+    expect(obCrossWarn).toContain('tuning-feed-servo');
+    expect(obCrossWarn).toContain('ballistics-vacuum-slipstream');
+    expect(obCrossWarn).toContain('survival-redline-adrenaline@50%HP');
+    expect(obCrossWarn).toContain('chassis-kill-vent@lockCut');
+    // Must not trip legacy [R23-5] #22+#04 assertion (which checks w.includes('overheat_blast') && w.includes('80.93'))
+    expect(obCrossWarn).not.toContain('overheat_blast');
+
+    const extremeFeedOb = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS.map((t) =>
+        t.id === 'tuning-feed-servo'
+          ? { ...t, maxStacks: 5, effect: { kind: 'fire_cadence' as const, fireRateBonusRatio: 0.08, heatPerShotMultiplier: 1.05 } }
+          : t,
+      ),
+      expansionCards: EXPANSION_UPGRADE_CARDS,
+    });
+    expect(
+      extremeFeedOb.errors.some(
+        (e) => e.includes('cross-card overheat-cycle:') && e.includes('chassis-overheat-blast') && e.includes('tidereel'),
+      ),
+      '[R40-SYS-1B] extreme #04 + fire_cadence (> 85 AoE DPS) must hard-error',
+    ).toBe(true);
+
+    // 5. [R40-SYS-1C] #22 + #04 warning must respect explicit conflictsWithCardIds even when exclusiveGroup is cleared
+    const conflictOnly2204 = validateGameData({
+      ...cloneBundle(),
+      tunings: FIELD_TUNINGS,
+      cards: UPGRADE_CARDS.map((c) =>
+        c.id === 'chassis-overheat-blast'
+          ? {
+              ...c,
+              draftPolicy: {
+                ...c.draftPolicy,
+                exclusiveGroup: undefined,
+                conflictsWithCardIds: [...(c.draftPolicy.conflictsWithCardIds ?? []), 'chassis-redline-governor'],
+              },
+              ruleHook: {
+                ...c.ruleHook,
+                effects: c.ruleHook.effects.map((e) => (e.kind === 'overheat_blast' ? { ...e, damage: 450 } : e)),
+              },
+            }
+          : c,
+      ),
+      expansionCards: EXPANSION_UPGRADE_CARDS.map((c) =>
+        c.id === 'chassis-redline-governor'
+          ? {
+              ...c,
+              draftPolicy: {
+                ...c.draftPolicy,
+                exclusiveGroup: undefined,
+                conflictsWithCardIds: [...(c.draftPolicy.conflictsWithCardIds ?? []), 'chassis-overheat-blast'],
+              },
+            }
+          : c,
+      ),
+    });
+    expect(
+      conflictOnly2204.warnings.some(
+        (w) => w.includes('redline_governor_valve') && w.includes('chassis-overheat-blast'),
+      ),
+      '[R40-SYS-1C] #22+#04 guard must skip pairs blocked by explicit conflictsWithCardIds',
+    ).toBe(false);
+
+    // 6. [R40-SYS-4] docs/CODEX.md header synced with Commit 5W & footer
+    const codex = readFileSync(resolve(process.cwd(), 'docs/CODEX.md'), 'utf8');
+    const codexHeader = codex.split(/\r?\n/).slice(0, 6).join('\n');
+    expect(codexHeader, '[R40-SYS-4] CODEX.md header must stay synced through Commit 5W').toContain('Commit 5A–5W');
   });
 });
