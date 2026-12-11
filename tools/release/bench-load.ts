@@ -11,8 +11,13 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, relative, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  inspectPathColonAndReservedDevice,
+  WINDOWS_DEVICE_PREFIX_REGEX,
+  WINDOWS_DRIVE_RELATIVE_REGEX,
+} from './path-safety.ts';
 import {
   BOOT_SHELL_DISMISSED_SNIPPET,
   DEFAULT_VERIFY_PORT,
@@ -2194,51 +2199,6 @@ function isSameOrAncestorPath(candidate: string, target: string): boolean {
   return t.startsWith(withSep);
 }
 
-const BENCH_WINDOWS_DEVICE_PREFIX_REGEX = /^[\\/]{2}[?.][\\/]/;
-const BENCH_WINDOWS_DRIVE_RELATIVE_REGEX = /^[A-Za-z]:(?![\\/])/;
-const BENCH_WINDOWS_RESERVED_DEVICE_STEM_REGEX =
-  /^(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])$/i;
-
-function hasBenchWindowsReservedDeviceSegment(pathValue: string): boolean {
-  const withoutDrive = pathValue.replace(/^[A-Za-z]:/, '');
-  const segments = withoutDrive.split(/[\\/]+/);
-  for (let i = 0; i < segments.length; i += 1) {
-    const seg = segments[i]!;
-    if (seg.length === 0) {
-      continue;
-    }
-    const stem = seg.split(/[.:]/, 1)[0]!.replace(/ +$/, '');
-    if (stem.length > 0 && BENCH_WINDOWS_RESERVED_DEVICE_STEM_REGEX.test(stem)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function stripBenchSharedBasePrefix(resolvedBase: string, rawPath: string): string {
-  if (!rawPath.startsWith('/') && !rawPath.startsWith('\\') && !/^[A-Za-z]:[\\/]/.test(rawPath)) {
-    return rawPath;
-  }
-  const splitNonTrailing = (p: string): string[] => {
-    const parts = p.split(/[\\/]+/);
-    while (parts.length > 1 && parts[parts.length - 1] === '') {
-      parts.pop();
-    }
-    return parts;
-  };
-  const baseParts = splitNonTrailing(resolvedBase);
-  const rawParts = splitNonTrailing(rawPath);
-  let common = 0;
-  const limit = Math.min(baseParts.length, rawParts.length - 1);
-  while (common < limit && baseParts[common] === rawParts[common]) {
-    common += 1;
-  }
-  if (common === 0 || (common === 1 && (baseParts[0] === '' || /^[A-Za-z]:$/.test(baseParts[0]!)))) {
-    return rawPath;
-  }
-  return rawParts.slice(common).join('/');
-}
-
 export function assertSafeOutputFilePath(
   rawOutPath: string,
   ambientBaseDir?: string,
@@ -2253,12 +2213,12 @@ export function assertSafeOutputFilePath(
   if (trimmed.length === 0) {
     throw new Error('Invalid --out path: expected a non-empty file path');
   }
-  if (BENCH_WINDOWS_DEVICE_PREFIX_REGEX.test(trimmed)) {
+  if (WINDOWS_DEVICE_PREFIX_REGEX.test(trimmed)) {
     throw new Error(
       `Invalid --out path "${rawOutPath}": Windows device or verbatim path prefixes are not allowed`,
     );
   }
-  if (BENCH_WINDOWS_DRIVE_RELATIVE_REGEX.test(trimmed)) {
+  if (WINDOWS_DRIVE_RELATIVE_REGEX.test(trimmed)) {
     throw new Error(
       `Invalid --out path "${rawOutPath}": Windows drive-relative paths are not allowed`,
     );
@@ -2276,27 +2236,23 @@ export function assertSafeOutputFilePath(
       ? resolve(ambientBaseDir)
       : resolve(process.cwd());
   const normalizedOut = resolve(resolvedBase, trimmed);
-  const isWin32 = platform === 'win32';
-  const rawInspect = isWin32 ? trimmed : stripBenchSharedBasePrefix(resolvedBase, trimmed);
-  const resolvedInspect = isWin32 ? normalizedOut : relative(resolvedBase, normalizedOut);
-  const hasColon = (p: string): boolean => (isWin32 ? p.replace(/^[A-Za-z]:/, '') : p).includes(':');
-
-  if (hasColon(rawInspect)) {
+  const hazard = inspectPathColonAndReservedDevice(trimmed, normalizedOut, resolvedBase, platform);
+  if (hazard === 'raw-colon') {
     throw new Error(
       `Invalid --out path "${rawOutPath}": colons / NTFS alternate data streams are not allowed`,
     );
   }
-  if (hasBenchWindowsReservedDeviceSegment(rawInspect)) {
+  if (hazard === 'raw-reserved') {
     throw new Error(
       `Invalid --out path "${rawOutPath}": path must not contain Windows reserved device names`,
     );
   }
-  if (hasColon(resolvedInspect)) {
+  if (hazard === 'resolved-colon') {
     throw new Error(
       `Invalid --out path "${rawOutPath}": resolved path contains colons / NTFS alternate data streams`,
     );
   }
-  if (hasBenchWindowsReservedDeviceSegment(resolvedInspect)) {
+  if (hazard === 'resolved-reserved') {
     throw new Error(
       `Invalid --out path "${rawOutPath}": resolved path contains a Windows reserved device name`,
     );

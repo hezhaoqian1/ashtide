@@ -2784,6 +2784,45 @@ describe('tools/release/repro.ts inventory, HTML audit & reproducible build veri
       );
     }
 
+    // [Audit R64 P2-1] POSIX parity with changelog.ts/bench-load.ts:
+    // - 'c:/dist' on POSIX ('linux') is a literal colon path and MUST be rejected
+    // - Relative, in-base, and shared-parent sibling paths under POSIX ambient workspaces containing ':' or 'aux'
+    //   MUST succeed on 'linux', while targeting a reserved/colon leaf or running on 'win32' remains blocked
+    expect(() => resolveOutDirSafe('/tmp/repo', 'c:/dist', 'linux')).toThrow(
+      /colon|alternate data stream/i,
+    );
+    expect(() => resolveOutDirSafe('/builds/org:ashtide/repo', 'dist', 'linux')).not.toThrow();
+    expect(() =>
+      resolveOutDirSafe(
+        '/builds/org:ashtide/repo',
+        join(resolve('/builds/org:ashtide'), 'dist-out'),
+        'linux',
+      ),
+    ).not.toThrow();
+    expect(() =>
+      resolveOutDirSafe('/tmp/aux/repo', join(resolve('/tmp/aux'), 'dist-out'), 'linux'),
+    ).not.toThrow();
+    expect(() =>
+      resolveOutDirSafe(
+        '/builds/org:ashtide/repo',
+        join(resolve('/builds/org:ashtide'), 'bad:out'),
+        'linux',
+      ),
+    ).toThrow(/colon|alternate data stream/i);
+    expect(() =>
+      resolveOutDirSafe('/tmp/aux/repo', join(resolve('/tmp/aux'), 'NUL'), 'linux'),
+    ).toThrow(/reserved device/i);
+    expect(() =>
+      resolveOutDirSafe('/builds/org:ashtide/repo', resolve('/builds/org:ashtide'), 'linux'),
+    ).toThrow(/colon|alternate data stream/i);
+    expect(() =>
+      resolveOutDirSafe('/tmp/aux/repo', resolve('/tmp/aux'), 'linux'),
+    ).toThrow(/reserved device/i);
+    expect(() => resolveOutDirSafe('/builds/org:ashtide/repo', 'dist', 'win32')).toThrow(
+      /colon|alternate data stream/i,
+    );
+    expect(() => resolveOutDirSafe('/tmp/aux/repo', 'dist', 'win32')).toThrow(/reserved device/i);
+
     withTempDir('ashtide-rel-out-guard-', (dir) => {
       const existingOut = join(dir, 'existing-dist');
       mkdirSync(existingOut, { recursive: true });
