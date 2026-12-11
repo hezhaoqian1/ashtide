@@ -152,6 +152,28 @@ export function computeAshlingEffectiveHardness(
 }
 
 /**
+ * Resolves the `EXPANSION_TIDE_REPLACEMENTS` lookup key for a tide number.
+ * - Non-finite tides: `undefined`.
+ * - Explicit own keys in `EXPANSION_TIDE_REPLACEMENTS` (authored T6..T20 and synthetic overrides):
+ *   exact truncated tide key (100% bit-identical for all `tide <= 20`).
+ * - Endless Mode (`tide > 20`): falls back to key `20` so all 6 expansion species (`#7..#12`)
+ *   continue pairing cleanly with `TIDES[19]` (`Tide 20`) on every Endless tide (`21..1000`).
+ */
+export function resolveExpansionTideReplacementKey(tideNumber: number): number | undefined {
+  if (!Number.isFinite(tideNumber)) {
+    return undefined;
+  }
+  const tide = Math.trunc(tideNumber);
+  if (hasOwn.call(EXPANSION_TIDE_REPLACEMENTS, tide)) {
+    return tide;
+  }
+  if (tide > 20 && hasOwn.call(EXPANSION_TIDE_REPLACEMENTS, 20)) {
+    return 20;
+  }
+  return undefined;
+}
+
+/**
  * Applies expansion tide spawn-group replacements deterministically (pure function).
  * Per-species Yield-to-SSOT guard:
  * - Only positive finite `count` entries in `baseGroups` mark a species as already present (zero-count
@@ -171,10 +193,11 @@ export function resolveExpansionTideSpawnGroups(
   tideNumber: number,
   baseGroups: readonly DataTideSpawnGroup[],
 ): readonly DataTideSpawnGroup[] {
-  if (!Number.isFinite(tideNumber)) {
+  const ruleKey = resolveExpansionTideReplacementKey(tideNumber);
+  if (ruleKey === undefined) {
     return baseGroups;
   }
-  const rule = EXPANSION_TIDE_REPLACEMENTS[Math.trunc(tideNumber)];
+  const rule = EXPANSION_TIDE_REPLACEMENTS[ruleKey];
   if (rule === undefined) {
     return baseGroups;
   }
