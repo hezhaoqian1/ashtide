@@ -15,16 +15,8 @@ import {
   lerp,
   type AccessibilitySettings,
 } from './config';
-import {
-  fillClippedQuadCanvas2D,
-  fillClippedTriangleCanvas2D,
-  type AshlingVisualGraphicsLike,
-} from './ashlingVisuals';
-import {
-  fillClippedTriangle,
-  type GraphicsLike,
-  type TurretClipBounds,
-} from './turretVisuals';
+import type { AshlingVisualGraphicsLike } from './ashlingVisuals';
+import type { GraphicsLike, TurretClipBounds } from './turretVisuals';
 
 /** Reference asphalt tone used for WCAG 1.4.11 contrast checks. */
 export const VOLATILE_TELEGRAPH_ASPHALT_HEX = 0x25282f;
@@ -105,11 +97,28 @@ export interface MutableVolatileBreachTelegraphState {
 
 const TWO_PI = Math.PI * 2;
 const MAX_SAFE_COORD_ABS = 1e6;
+const MAX_SAFE_BOUNDS_ABS = 1e6;
 const MAX_SAFE_RADIUS = 1e4;
+const MAX_SAFE_CLIP_VERTEX_ABS = 2e6;
 const MAX_SAFE_TICKS = 1e6;
 const MAX_SAFE_HP = 1e12;
 const MAX_SAFE_TIME_MS = 1e12;
 const MAX_LAW_SPEED_MULT = 2.5;
+
+/** Reusable 8-vertex scratch buffers for exact Sutherland-Hodgman quad/tri clipping (Zero-GC). */
+const CLIP_BUF_A = new Float64Array(16);
+const CLIP_BUF_B = new Float64Array(16);
+
+/** Module-local lazy style commitment state for current render pass (Zero-GC). */
+let activePassColor = 0;
+let activePassAlpha = 0;
+let activePassStyleApplied = false;
+
+function beginLazyPassStyle(color: number, alpha: number): void {
+  activePassColor = color;
+  activePassAlpha = alpha;
+  activePassStyleApplied = false;
+}
 
 // Precomputed 4 diagonal corner directions (NE, SE, SW, NW) — strictly zero-GC
 const BRACKET_DIR_COS = new Float64Array([
@@ -361,10 +370,10 @@ function isValidClipBounds(bounds: TurretClipBounds | null | undefined): bounds 
     Number.isFinite(bounds.maxX) &&
     Number.isFinite(bounds.minY) &&
     Number.isFinite(bounds.maxY) &&
-    Math.abs(bounds.minX) <= MAX_SAFE_COORD_ABS &&
-    Math.abs(bounds.maxX) <= MAX_SAFE_COORD_ABS &&
-    Math.abs(bounds.minY) <= MAX_SAFE_COORD_ABS &&
-    Math.abs(bounds.maxY) <= MAX_SAFE_COORD_ABS &&
+    Math.abs(bounds.minX) <= MAX_SAFE_BOUNDS_ABS &&
+    Math.abs(bounds.maxX) <= MAX_SAFE_BOUNDS_ABS &&
+    Math.abs(bounds.minY) <= MAX_SAFE_BOUNDS_ABS &&
+    Math.abs(bounds.maxY) <= MAX_SAFE_BOUNDS_ABS &&
     bounds.minX < bounds.maxX &&
     bounds.minY < bounds.maxY
   );
@@ -374,6 +383,162 @@ function isFastWebGLGraphics(
   g: AshlingVisualGraphicsLike,
 ): g is AshlingVisualGraphicsLike & GraphicsLike {
   return typeof g.fillTriangle === 'function';
+}
+
+function isSafeClipVertexCoord(v: number): boolean {
+  return Number.isFinite(v) && Math.abs(v) <= MAX_SAFE_CLIP_VERTEX_ABS;
+}
+
+function clipPolyHalfPlane(
+  src: Float64Array,
+  srcCount: number,
+  dst: Float64Array,
+  edge: 0 | 1 | 2 | 3,
+  bound: number,
+): number {
+  let outCount = 0;
+  let ax = src[(srcCount - 1) * 2]!;
+  let ay = src[(srcCount - 1) * 2 + 1]!;
+  let aIn =
+    edge === 0 ? ax >= bound : edge === 1 ? ax <= bound : edge === 2 ? ay >= bound : ay <= bound;
+  for (let i = 0; i < srcCount; i += 1) {
+    const bx = src[i * 2]!;
+    const by = src[i * 2 + 1]!;
+    const bIn =
+      edge === 0 ? bx >= bound : edge === 1 ? bx <= bound : edge === 2 ? by >= bound : by <= bound;
+    if (aIn !== bIn) {
+      const aCoord = edge < 2 ? ax : ay;
+      const bCoord = edge < 2 ? bx : by;
+      const onBound = bIn ? bCoord === bound : aCoord === bound;
+      if (!onBound) {
+        const denom = bCoord - aCoord;
+        if (Math.abs(denom) > 1e-12) {
+          const ratio = clamp01((bound - aCoord) / denom);
+          dst[outCount * 2] = edge < 2 ? bound : ax + (bx - ax) * ratio;
+          dst[outCount * 2 + 1] = edge < 2 ? ay + (by - ay) * ratio : bound;
+          outCount += 1;
+        }
+      }
+    }
+    if (bIn) {
+      dst[outCount * 2] = bx;
+      dst[outCount * 2 + 1] = by;
+      outCount += 1;
+    }
+    ax = bx;
+    ay = by;
+    aIn = bIn;
+  }
+  return outCount;
+}
+
+function fillClippedScratchPoly(
+  g: AshlingVisualGraphicsLike,
+  fastWebGL: boolean,
+  inCount: 3 | 4,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+): void {
+  let pMinX = CLIP_BUF_A[0]!;
+  let pMaxX = pMinX;
+  let pMinY = CLIP_BUF_A[1]!;
+  let pMaxY = pMinY;
+  if (!isSafeClipVertexCoord(pMinX) || !isSafeClipVertexCoord(pMinY)) {
+    return;
+  }
+  for (let i = 1; i < inCount; i += 1) {
+    const vx = CLIP_BUF_A[i * 2]!;
+    const vy = CLIP_BUF_A[i * 2 + 1]!;
+    if (!isSafeClipVertexCoord(vx) || !isSafeClipVertexCoord(vy)) {
+      return;
+    }
+    if (vx < pMinX) pMinX = vx;
+    else if (vx > pMaxX) pMaxX = vx;
+    if (vy < pMinY) pMinY = vy;
+    else if (vy > pMaxY) pMaxY = vy;
+  }
+
+  // Fast AABB reject before polygon clipping
+  if (pMaxX <= minX || pMinX >= maxX || pMaxY <= minY || pMinY >= maxY) {
+    return;
+  }
+
+  let count: number = inCount;
+  if (pMinX < minX || pMaxX > maxX || pMinY < minY || pMaxY > maxY) {
+    count = clipPolyHalfPlane(CLIP_BUF_A, count, CLIP_BUF_B, 0, minX);
+    if (count < 3) {
+      return;
+    }
+    count = clipPolyHalfPlane(CLIP_BUF_B, count, CLIP_BUF_A, 1, maxX);
+    if (count < 3) {
+      return;
+    }
+    count = clipPolyHalfPlane(CLIP_BUF_A, count, CLIP_BUF_B, 2, minY);
+    if (count < 3) {
+      return;
+    }
+    count = clipPolyHalfPlane(CLIP_BUF_B, count, CLIP_BUF_A, 3, maxY);
+    if (count < 3) {
+      return;
+    }
+
+    // Clamp final clipped coordinates to exact bounds to prevent 1-ULP overshoot at high coords
+    for (let i = 0; i < count; i += 1) {
+      const ix = i * 2;
+      CLIP_BUF_A[ix] = clamp(CLIP_BUF_A[ix]!, minX, maxX);
+      CLIP_BUF_A[ix + 1] = clamp(CLIP_BUF_A[ix + 1]!, minY, maxY);
+    }
+  }
+
+  // Reject degenerate zero-area slivers along boundary edges
+  const p0x = CLIP_BUF_A[0]!;
+  const p0y = CLIP_BUF_A[1]!;
+  let area2 = 0;
+  for (let i = 1; i < count - 1; i += 1) {
+    const ax = CLIP_BUF_A[i * 2]! - p0x;
+    const ay = CLIP_BUF_A[i * 2 + 1]! - p0y;
+    const bx = CLIP_BUF_A[(i + 1) * 2]! - p0x;
+    const by = CLIP_BUF_A[(i + 1) * 2 + 1]! - p0y;
+    area2 += ax * by - ay * bx;
+  }
+  if (!(Math.abs(area2) > 1e-6)) {
+    return;
+  }
+
+  if (!fastWebGL && typeof g.fillPath !== 'function') {
+    return;
+  }
+
+  // Lazy pass-level fillStyle: committed only once a clipped polygon is genuinely visible
+  if (!activePassStyleApplied) {
+    g.fillStyle(activePassColor, activePassAlpha);
+    activePassStyleApplied = true;
+  }
+
+  if (fastWebGL) {
+    const wg = g as GraphicsLike;
+    for (let i = 1; i < count - 1; i += 1) {
+      wg.fillTriangle(
+        p0x,
+        p0y,
+        CLIP_BUF_A[i * 2]!,
+        CLIP_BUF_A[i * 2 + 1]!,
+        CLIP_BUF_A[(i + 1) * 2]!,
+        CLIP_BUF_A[(i + 1) * 2 + 1]!,
+      );
+    }
+    return;
+  }
+
+  g.beginPath();
+  g.moveTo(p0x, p0y);
+  for (let i = 1; i < count; i += 1) {
+    g.lineTo(CLIP_BUF_A[i * 2]!, CLIP_BUF_A[i * 2 + 1]!);
+  }
+  g.closePath?.();
+  g.fillPath!();
 }
 
 function fillClippedTri(
@@ -390,11 +555,13 @@ function fillClippedTri(
   minY: number,
   maxY: number,
 ): void {
-  if (fastWebGL) {
-    fillClippedTriangle(g as GraphicsLike, x0, y0, x1, y1, x2, y2, minX, maxX, minY, maxY);
-    return;
-  }
-  fillClippedTriangleCanvas2D(g, x0, y0, x1, y1, x2, y2, minX, maxX, minY, maxY);
+  CLIP_BUF_A[0] = x0;
+  CLIP_BUF_A[1] = y0;
+  CLIP_BUF_A[2] = x1;
+  CLIP_BUF_A[3] = y1;
+  CLIP_BUF_A[4] = x2;
+  CLIP_BUF_A[5] = y2;
+  fillClippedScratchPoly(g, fastWebGL, 3, minX, maxX, minY, maxY);
 }
 
 function fillClippedQuad(
@@ -413,13 +580,15 @@ function fillClippedQuad(
   minY: number,
   maxY: number,
 ): void {
-  if (fastWebGL) {
-    const wg = g as GraphicsLike;
-    fillClippedTriangle(wg, x0, y0, x1, y1, x2, y2, minX, maxX, minY, maxY);
-    fillClippedTriangle(wg, x0, y0, x2, y2, x3, y3, minX, maxX, minY, maxY);
-    return;
-  }
-  fillClippedQuadCanvas2D(g, x0, y0, x1, y1, x2, y2, x3, y3, minX, maxX, minY, maxY);
+  CLIP_BUF_A[0] = x0;
+  CLIP_BUF_A[1] = y0;
+  CLIP_BUF_A[2] = x1;
+  CLIP_BUF_A[3] = y1;
+  CLIP_BUF_A[4] = x2;
+  CLIP_BUF_A[5] = y2;
+  CLIP_BUF_A[6] = x3;
+  CLIP_BUF_A[7] = y3;
+  fillClippedScratchPoly(g, fastWebGL, 4, minX, maxX, minY, maxY);
 }
 
 function drawFourCornerBrackets(
@@ -596,6 +765,9 @@ export function drawVolatileBreachTelegraph(
   }
 
   const fastWebGL = isFastWebGLGraphics(g);
+  if (!fastWebGL && typeof g.fillPath !== 'function') {
+    return;
+  }
   const flashT = resolveSafeFlash(accessibility);
   const hasValidTime = Number.isFinite(visualTimeMs) && Math.abs(visualTimeMs) <= MAX_SAFE_TIME_MS;
   const safeTimeSec = hasValidTime ? (visualTimeMs * 0.001) % 600 : 0;
@@ -624,7 +796,7 @@ export function drawVolatileBreachTelegraph(
   const strokeHalfW = clamp(r * 0.08, 1.05, 2.0);
   const backHalfW = strokeHalfW + 1.15;
 
-  g.fillStyle(VOLATILE_BACKING_HEX, backingAlpha);
+  beginLazyPassStyle(VOLATILE_BACKING_HEX, backingAlpha);
   drawFourCornerBrackets(
     g,
     fastWebGL,
@@ -639,7 +811,7 @@ export function drawVolatileBreachTelegraph(
     maxY,
   );
 
-  g.fillStyle(amberColor, amberAlpha);
+  beginLazyPassStyle(amberColor, amberAlpha);
   drawFourCornerBrackets(
     g,
     fastWebGL,
@@ -672,7 +844,7 @@ export function drawVolatileBreachTelegraph(
     const dashCount = dashSpanY >= 78 ? 3 : dashSpanY >= 24 ? 2 : dashSpanY >= 8 ? 1 : 0;
 
     // Backing pass for dashes + landing diamond
-    g.fillStyle(VOLATILE_BACKING_HEX, backingAlpha);
+    beginLazyPassStyle(VOLATILE_BACKING_HEX, backingAlpha);
     if (dashCount > 0) {
       const slotH = dashSpanY / dashCount;
       const dashLen = clamp(slotH * 0.54, 4.5, 16.0);
@@ -718,7 +890,7 @@ export function drawVolatileBreachTelegraph(
     );
 
     // Foreground amber pass for dashes + landing diamond
-    g.fillStyle(amberColor, amberAlpha);
+    beginLazyPassStyle(amberColor, amberAlpha);
     if (dashCount > 0) {
       const slotH = dashSpanY / dashCount;
       const dashLen = clamp(slotH * 0.54, 4.5, 16.0);
@@ -790,7 +962,7 @@ export function drawVolatileBreachTelegraph(
     const tipY2 = baseY2 + len2;
 
     // Dark backing pass for inner ring + twin sprint arrows
-    g.fillStyle(VOLATILE_BACKING_HEX, 0.92);
+    beginLazyPassStyle(VOLATILE_BACKING_HEX, 0.92);
     drawInnerHexRing(
       g,
       fastWebGL,
@@ -833,7 +1005,7 @@ export function drawVolatileBreachTelegraph(
     );
 
     // Foreground imminent gold pass for inner ring + twin sprint arrows
-    g.fillStyle(imminentColor, immAlpha);
+    beginLazyPassStyle(imminentColor, immAlpha);
     drawInnerHexRing(
       g,
       fastWebGL,

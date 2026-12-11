@@ -1052,6 +1052,136 @@ describe('KnockbackAfterimagePool', () => {
         true,
       );
     });
+
+    it('[Audit R16-3 & R16-2] emits 0 orphan fillStyle calls on clipped-empty edge/corner slots and renders 100% isomorphic WebGL/Canvas2D output straddling maxX=1e6 at x=999_998', () => {
+      const triArea = (tris: readonly RecordedTriangle[]): number => {
+        let total = 0;
+        for (const t of tris) {
+          total +=
+            Math.abs((t.x1 - t.x0) * (t.y2 - t.y0) - (t.y1 - t.y0) * (t.x2 - t.x0)) * 0.5;
+        }
+        return total;
+      };
+      const polyArea = (polys: readonly RecordedPoly[]): number => {
+        let total = 0;
+        for (const p of polys) {
+          const pts = p.points;
+          if (pts.length < 3) continue;
+          const p0 = pts[0]!;
+          let area2 = 0;
+          for (let i = 1; i < pts.length - 1; i += 1) {
+            const a = pts[i]!;
+            const b = pts[i + 1]!;
+            area2 += (a.x - p0.x) * (b.y - p0.y) - (a.y - p0.y) * (b.x - p0.x);
+          }
+          total += Math.abs(area2) * 0.5;
+        }
+        return total;
+      };
+
+      // [R16-3] Corner-adjacent diagonal knockback whose skid AABB & ghost hull AABB both overlap
+      // top-left corner (50, 74), yet all actual polygons clip strictly outside HIGHWAY_BOUNDS:
+      // MUST emit 0 shapes AND 0 orphan fillStyle calls on both WebGL and Canvas2D.
+      const pool = new KnockbackAfterimagePool();
+      expect(
+        pool.recordKnockback({ fromX: 40, fromY: 77, toX: 54, toY: 63, radius: 4 }),
+      ).toBe(true);
+      const wgCorner = new MockWebGLGraphics();
+      const c2dCorner = new MockCanvas2DGraphics();
+      pool.render(wgCorner, HIGHWAY_BOUNDS, DEFAULT_ACCESSIBILITY);
+      pool.render(c2dCorner, HIGHWAY_BOUNDS, DEFAULT_ACCESSIBILITY);
+      expect(wgCorner.triangles).toHaveLength(0);
+      expect(wgCorner.fillStyleCalls).toBe(0);
+      expect(wgCorner.strokePathCalls).toBe(0);
+      expect(wgCorner.nonFiniteCalls).toBe(0);
+      expect(c2dCorner.polys).toHaveLength(0);
+      expect(c2dCorner.fillStyleCalls).toBe(0);
+      expect(c2dCorner.strokePathCalls).toBe(0);
+      expect(c2dCorner.nonFiniteCalls).toBe(0);
+
+      // [R16-2] High-coordinate boundary parity: clipBounds up to 1e6 with x=999_998 straddling maxX=1_000_000
+      // (both vertical and diagonal knockback): WebGL & Canvas2D MUST produce 100% isomorphic coverage with
+      // zero half-quad tearing or 1e6 vertex hard-drops.
+      const highBounds: TurretClipBounds = {
+        minX: 999_900,
+        maxX: 1_000_000,
+        minY: 74,
+        maxY: 820,
+      };
+      for (const tc of [
+        { label: 'vertical', fromX: 999_998, fromY: 420, toX: 999_998, toY: 380, radius: 16 },
+        { label: 'diagonal', fromX: 999_998, fromY: 420, toX: 999_986, toY: 380, radius: 16 },
+      ] as const) {
+        pool.reset();
+        expect(pool.recordKnockback({ ...tc, isCrit: true }), tc.label).toBe(true);
+        const wgHigh = new MockWebGLGraphics();
+        const c2dHigh = new MockCanvas2DGraphics();
+        pool.render(wgHigh, highBounds, DEFAULT_ACCESSIBILITY);
+        pool.render(c2dHigh, highBounds, DEFAULT_ACCESSIBILITY);
+
+        expect(wgHigh.triangles.length, `${tc.label} wg tris`).toBeGreaterThan(0);
+        expect(c2dHigh.polys.length, `${tc.label} c2d polys`).toBeGreaterThan(0);
+        expect(wgHigh.fillStyleCalls, `${tc.label} fillStyle parity`).toBe(c2dHigh.fillStyleCalls);
+        expect(wgHigh.strokePathCalls).toBe(0);
+        expect(c2dHigh.strokePathCalls).toBe(0);
+        expect(wgHigh.nonFiniteCalls).toBe(0);
+        expect(c2dHigh.nonFiniteCalls).toBe(0);
+
+        let wgMaxX = Number.NEGATIVE_INFINITY;
+        for (const t of wgHigh.triangles) {
+          for (const x of [t.x0, t.x1, t.x2]) {
+            expect(x).toBeGreaterThanOrEqual(highBounds.minX);
+            expect(x).toBeLessThanOrEqual(highBounds.maxX);
+            if (x > wgMaxX) wgMaxX = x;
+          }
+          for (const y of [t.y0, t.y1, t.y2]) {
+            expect(y).toBeGreaterThanOrEqual(highBounds.minY);
+            expect(y).toBeLessThanOrEqual(highBounds.maxY);
+          }
+        }
+        let c2dMaxX = Number.NEGATIVE_INFINITY;
+        for (const p of c2dHigh.polys) {
+          for (const pt of p.points) {
+            expect(pt.x).toBeGreaterThanOrEqual(highBounds.minX);
+            expect(pt.x).toBeLessThanOrEqual(highBounds.maxX);
+            expect(pt.y).toBeGreaterThanOrEqual(highBounds.minY);
+            expect(pt.y).toBeLessThanOrEqual(highBounds.maxY);
+            if (pt.x > c2dMaxX) c2dMaxX = pt.x;
+          }
+        }
+        expect(wgMaxX, `${tc.label} wg reaches maxX=1e6 without dropping right half`).toBeCloseTo(
+          1_000_000,
+          6,
+        );
+        expect(c2dMaxX, `${tc.label} c2d reaches maxX=1e6 without dropping right half`).toBeCloseTo(
+          1_000_000,
+          6,
+        );
+        expect(polyArea(c2dHigh.polys), `${tc.label} total area parity`).toBeCloseTo(
+          triArea(wgHigh.triangles),
+          3,
+        );
+        for (const hex of [KNOCKBACK_CRIT_RIM_FLASH_HEX, KNOCKBACK_FILL_DEFAULT_HEX]) {
+          const wgLayer = wgHigh.triangles.filter((t) => t.color === hex);
+          const c2dLayer = c2dHigh.polys.filter((p) => p.color === hex);
+          expect(wgLayer.length, `${tc.label} wg 0x${hex.toString(16)}`).toBeGreaterThan(0);
+          expect(c2dLayer.length, `${tc.label} c2d 0x${hex.toString(16)}`).toBeGreaterThan(0);
+          expect(polyArea(c2dLayer), `${tc.label} area parity 0x${hex.toString(16)}`).toBeCloseTo(
+            triArea(wgLayer),
+            3,
+          );
+        }
+      }
+
+      // Beyond 1e6 clipBounds/coords still fail closed with 0 fillStyleCalls
+      const wgOver = new MockWebGLGraphics();
+      pool.render(wgOver, { ...highBounds, maxX: 1_000_001 }, DEFAULT_ACCESSIBILITY);
+      expect(wgOver.triangles).toHaveLength(0);
+      expect(wgOver.fillStyleCalls).toBe(0);
+      expect(
+        pool.recordKnockback({ fromX: 1_000_001, fromY: 420, toX: 1_000_001, toY: 380, radius: 16 }),
+      ).toBe(false);
+    });
   });
 
   describe('WCAG 1.4.11 contrast (>= 3.0:1 vs #25282f) & strict luminance monotonicity', () => {
@@ -1461,6 +1591,51 @@ describe('HitRecoilController', () => {
     ctrl.clearTarget(-0);
     expect(ctrl.sampleInto(-2147483648, out).active).toBe(false);
     expect(ctrl.sampleInto(0, out).active).toBe(false);
+  });
+
+  it('[Audit R16-4] guards HitRecoilController update(dtMs > 1e6) and trigger(1e308 impactAngle / hardness) fail-closed identically to KnockbackAfterimagePool', () => {
+    const ctrl = new HitRecoilController();
+    const out = createHitRecoilOffsetScratch();
+
+    // 1. Corrupted dtMs (1e6 + 1, 1e308, Number.MAX_VALUE) MUST fail closed to 0, preserving activeCount & peak recoil
+    expect(ctrl.trigger(101, -Math.PI / 2, 0, false, false)).toBe(true);
+    for (const badDt of [1e6 + 1, 1e12, 1e308, Number.MAX_VALUE]) {
+      ctrl.update(badDt);
+      expect(ctrl.activeCount, `update(${String(badDt)}) must not clear active entries`).toBe(1);
+      ctrl.sampleInto(101, out);
+      expect(out.active).toBe(true);
+      expect(out.offsetY, `update(${String(badDt)}) preserves peak recoil`).toBeCloseTo(-3.4, 5);
+    }
+
+    // Valid large dt <= 1e6 still expires cleanly
+    ctrl.update(1e6);
+    expect(ctrl.activeCount).toBe(0);
+
+    // 2. Out-of-bounds impactAngle (|angle| > 1e6) MUST fall back to safe default upward direction (0, -1)
+    for (const badAngle of [1e6 + 1, -(1e6 + 1), 1e308, -1e308, Number.MAX_VALUE]) {
+      ctrl.reset();
+      expect(ctrl.trigger(202, badAngle, 0, false, false)).toBe(true);
+      ctrl.sampleInto(202, out);
+      expect(out.active).toBe(true);
+      expect(out.offsetX, `impactAngle=${String(badAngle)} falls back to dirX=0`).toBe(0);
+      expect(out.offsetY, `impactAngle=${String(badAngle)} falls back to dirY=-1`).toBeCloseTo(-3.4, 5);
+    }
+
+    // 3. Out-of-bounds hardness (|hardness| > 1e6) MUST fail closed to hardness=0 (NOT full-armor 1.0 damping)
+    for (const badHardness of [1e6 + 1, -(1e6 + 1), 1e308, -1e308, Number.MAX_VALUE]) {
+      ctrl.reset();
+      expect(ctrl.trigger(303, -Math.PI / 2, badHardness, false, false)).toBe(true);
+      ctrl.sampleInto(303, out);
+      expect(out.active).toBe(true);
+      expect(out.offsetY, `hardness=${String(badHardness)} fails closed to h=0 (full 3.4px recoil)`).toBeCloseTo(
+        -3.4,
+        5,
+      );
+      expect(out.squashY, `hardness=${String(badHardness)} fails closed to h=0 (0.89 squashY)`).toBeCloseTo(
+        0.89,
+        5,
+      );
+    }
   });
 });
 

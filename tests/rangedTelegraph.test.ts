@@ -87,6 +87,7 @@ interface RecordedShape {
 
 class UnitMockGraphics implements AshlingVisualGraphicsLike {
   public readonly shapes: RecordedShape[] = [];
+  public fillStyleCalls = 0;
   public strokePathCalls = 0;
   public nonFiniteCount = 0;
   public fillTriangle?: (
@@ -131,12 +132,14 @@ class UnitMockGraphics implements AshlingVisualGraphicsLike {
 
   public reset(): void {
     this.shapes.length = 0;
+    this.fillStyleCalls = 0;
     this.strokePathCalls = 0;
     this.nonFiniteCount = 0;
     this.curPath = [];
   }
 
   public fillStyle(color: number, alpha = 1): this {
+    this.fillStyleCalls += 1;
     this.checkFinite(color, alpha);
     this.curColor = color;
     this.curAlpha = alpha;
@@ -1342,6 +1345,144 @@ describe('M2-1 rangedTelegraph unit tests', () => {
         '[Audit R10 P2-1] phaseTransitionTicks=-1e308 fails closed',
       ).toBe(false);
     }
+  });
+
+  it('[Audit R16-3 & R16-2] emits 0 orphan fillStyle calls when clipped empty and renders 100% isomorphic WebGL/Canvas2D output straddling maxX=1e6 at x=999_998', () => {
+    const imminentState: EmberSpitterTelegraphState = {
+      active: true,
+      chargeRatio: 0.9,
+      imminent: true,
+      ticksRemaining: 5,
+    };
+    const computeShapesArea = (shapes: readonly RecordedShape[]): number => {
+      let total = 0;
+      for (const s of shapes) {
+        const verts = s.vertices;
+        if (verts.length < 3) continue;
+        const p0 = verts[0]!;
+        let area2 = 0;
+        for (let i = 1; i < verts.length - 1; i += 1) {
+          const a = verts[i]!;
+          const b = verts[i + 1]!;
+          area2 += (a.x - p0.x) * (b.y - p0.y) - (a.y - p0.y) * (b.x - p0.x);
+        }
+        total += Math.abs(area2) * 0.5;
+      }
+      return total;
+    };
+
+    // [R16-3a] Coarse AABB overlaps clipBounds (cx=15, r=16, minX=50), yet every primitive clips empty:
+    // MUST emit 0 shapes AND 0 orphan fillStyle() calls on both WebGL and Canvas2D.
+    for (const mode of ['webgl', 'canvas2d'] as const) {
+      const gfx = new UnitMockGraphics(mode);
+      drawEmberSpitterTelegraph(
+        gfx,
+        15,
+        420,
+        16,
+        imminentState,
+        0,
+        { minX: 50, maxX: 490, minY: 74, maxY: 820 },
+        DEFAULT_ACCESSIBILITY,
+      );
+      expect(gfx.shapes, `${mode} clipped-empty emits 0 shapes`).toHaveLength(0);
+      expect(gfx.fillStyleCalls, `${mode} clipped-empty emits 0 orphan fillStyle calls`).toBe(0);
+      expect(gfx.strokePathCalls).toBe(0);
+      expect(gfx.nonFiniteCount).toBe(0);
+    }
+
+    // [R16-3b] Partial clip where only the downward imminent jet tip crosses minY=74:
+    // brackets & acid sac clip empty above minY=74 -> only the 2 imminent passes commit fillStyle (not 6).
+    for (const mode of ['webgl', 'canvas2d'] as const) {
+      const gfx = new UnitMockGraphics(mode);
+      drawEmberSpitterTelegraph(
+        gfx,
+        270,
+        55,
+        16,
+        imminentState,
+        0,
+        { minX: 50, maxX: 490, minY: 74, maxY: 820 },
+        DEFAULT_ACCESSIBILITY,
+      );
+      expect(gfx.shapes.length, `${mode} partial clip emits imminent tip`).toBeGreaterThan(0);
+      expect(gfx.fillStyleCalls, `${mode} partial clip skips clipped-empty passes`).toBe(2);
+      expect(gfx.strokePathCalls).toBe(0);
+      expect(gfx.nonFiniteCount).toBe(0);
+    }
+
+    // [R16-2] High-coordinate boundary parity: clipBounds up to 1e6 with x=999_998 straddling maxX=1_000_000.
+    // Shared Sutherland-Hodgman clipper guarantees 100% WebGL/Canvas2D isomorphism with zero vertex drops.
+    const highBounds: TurretClipBounds = {
+      minX: 999_900,
+      maxX: 1_000_000,
+      minY: 74,
+      maxY: 820,
+    };
+    const wgHigh = new UnitMockGraphics('webgl');
+    const c2dHigh = new UnitMockGraphics('canvas2d');
+    drawEmberSpitterTelegraph(wgHigh, 999_998, 420, 16, imminentState, 0, highBounds, DEFAULT_ACCESSIBILITY);
+    drawEmberSpitterTelegraph(c2dHigh, 999_998, 420, 16, imminentState, 0, highBounds, DEFAULT_ACCESSIBILITY);
+
+    expect(wgHigh.shapes.length).toBeGreaterThan(0);
+    expect(c2dHigh.shapes.length).toBeGreaterThan(0);
+    expect(wgHigh.fillStyleCalls).toBe(6);
+    expect(c2dHigh.fillStyleCalls).toBe(wgHigh.fillStyleCalls);
+    expect(wgHigh.strokePathCalls).toBe(0);
+    expect(c2dHigh.strokePathCalls).toBe(0);
+    expect(wgHigh.nonFiniteCount).toBe(0);
+    expect(c2dHigh.nonFiniteCount).toBe(0);
+
+    assertAllShapesStrictlyClipped(wgHigh.shapes, highBounds, 'webgl/high-1e6');
+    assertAllShapesStrictlyClipped(c2dHigh.shapes, highBounds, 'canvas2d/high-1e6');
+
+    let wgMaxX = Number.NEGATIVE_INFINITY;
+    let c2dMaxX = Number.NEGATIVE_INFINITY;
+    for (const sh of wgHigh.shapes) {
+      for (const v of sh.vertices) {
+        if (v.x > wgMaxX) wgMaxX = v.x;
+      }
+    }
+    for (const sh of c2dHigh.shapes) {
+      for (const v of sh.vertices) {
+        if (v.x > c2dMaxX) c2dMaxX = v.x;
+      }
+    }
+    expect(wgMaxX).toBeCloseTo(1_000_000, 6);
+    expect(c2dMaxX).toBeCloseTo(1_000_000, 6);
+    expect(computeShapesArea(c2dHigh.shapes)).toBeCloseTo(computeShapesArea(wgHigh.shapes), 3);
+
+    for (const hex of [
+      EMBER_SPITTER_BACKING_HEX,
+      EMBER_SPITTER_BRACKET_FLASH_HEX,
+      EMBER_SPITTER_SAC_FLASH_HEX,
+      EMBER_SPITTER_IMMINENT_FLASH_HEX,
+    ]) {
+      const wgLayer = wgHigh.shapes.filter((s) => s.color === hex);
+      const c2dLayer = c2dHigh.shapes.filter((s) => s.color === hex);
+      expect(wgLayer.length, `wg layer 0x${hex.toString(16)}`).toBeGreaterThan(0);
+      expect(c2dLayer.length, `c2d layer 0x${hex.toString(16)}`).toBeGreaterThan(0);
+      expect(computeShapesArea(c2dLayer), `area parity 0x${hex.toString(16)}`).toBeCloseTo(
+        computeShapesArea(wgLayer),
+        3,
+      );
+    }
+
+    // Beyond 1e6 bounds/coords still fail closed with 0 fillStyleCalls
+    const wgOver = new UnitMockGraphics('webgl');
+    drawEmberSpitterTelegraph(wgOver, 1_000_001, 420, 16, imminentState, 0, highBounds, DEFAULT_ACCESSIBILITY);
+    drawEmberSpitterTelegraph(
+      wgOver,
+      999_998,
+      420,
+      16,
+      imminentState,
+      0,
+      { ...highBounds, maxX: 1_000_001 },
+      DEFAULT_ACCESSIBILITY,
+    );
+    expect(wgOver.shapes).toHaveLength(0);
+    expect(wgOver.fillStyleCalls).toBe(0);
   });
 
   it('maintains strict module isolation (zero Phaser/DOM/nondeterministic APIs, zero strokePath, zero forbidden naming)', () => {

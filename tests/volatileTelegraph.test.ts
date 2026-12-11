@@ -120,6 +120,7 @@ interface RecordedShape {
 
 class RecordingGraphics implements AshlingVisualGraphicsLike {
   public readonly shapes: RecordedShape[] = [];
+  public fillStyleCalls = 0;
   public strokePathCalls = 0;
   public nonFiniteCount = 0;
   public fillTriangle?: (
@@ -164,12 +165,14 @@ class RecordingGraphics implements AshlingVisualGraphicsLike {
 
   public reset(): void {
     this.shapes.length = 0;
+    this.fillStyleCalls = 0;
     this.strokePathCalls = 0;
     this.nonFiniteCount = 0;
     this.curPath = [];
   }
 
   public fillStyle(color: number, alpha = 1): this {
+    this.fillStyleCalls += 1;
     this.checkFinite(color, alpha);
     this.curColor = color;
     this.curAlpha = alpha;
@@ -1528,6 +1531,172 @@ describe('M2-3 volatileTelegraph pure computation & rendering', () => {
           ).active,
         ).toBe(false);
       }
+    });
+
+    it('[Audit R16-3 & R16-2] emits 0 orphan fillStyle calls when clipped empty and renders 100% isomorphic WebGL/Canvas2D output straddling maxX=1e6 at x=999_998', () => {
+      const imminentState: VolatileBreachTelegraphState = {
+        active: true,
+        urgency: 0.85,
+        imminent: true,
+        etaSec: 0.3,
+        distToDefensePx: 120,
+      };
+      const computeShapesArea = (shapes: readonly RecordedShape[]): number => {
+        let total = 0;
+        for (const s of shapes) {
+          const verts = s.vertices;
+          if (verts.length < 3) continue;
+          const p0 = verts[0]!;
+          let area2 = 0;
+          for (let i = 1; i < verts.length - 1; i += 1) {
+            const a = verts[i]!;
+            const b = verts[i + 1]!;
+            area2 += (a.x - p0.x) * (b.y - p0.y) - (a.y - p0.y) * (b.x - p0.x);
+          }
+          total += Math.abs(area2) * 0.5;
+        }
+        return total;
+      };
+
+      // [R16-3a] Coarse AABB overlaps clipBounds (cx=15, r=16, minX=50), yet every primitive clips empty:
+      // MUST emit 0 shapes AND 0 orphan fillStyle() calls on both WebGL and Canvas2D.
+      for (const mode of ['webgl', 'canvas2d'] as const) {
+        const gfx = new RecordingGraphics(mode);
+        drawVolatileBreachTelegraph(
+          gfx,
+          15,
+          700,
+          16,
+          820,
+          imminentState,
+          0,
+          { minX: 50, maxX: 490, minY: 74, maxY: 820 },
+          DEFAULT_ACCESSIBILITY,
+        );
+        expect(gfx.shapes, `${mode} clipped-empty emits 0 shapes`).toHaveLength(0);
+        expect(gfx.fillStyleCalls, `${mode} clipped-empty emits 0 orphan fillStyle calls`).toBe(0);
+        expect(gfx.strokePathCalls).toBe(0);
+        expect(gfx.nonFiniteCount).toBe(0);
+      }
+
+      // [R16-3b] Partial clip where only the defense-line landing diamond sits inside [795, 820]:
+      // brackets & imminent passes clip empty -> only the 2 lane passes commit fillStyle (not 6).
+      for (const mode of ['webgl', 'canvas2d'] as const) {
+        const gfx = new RecordingGraphics(mode);
+        drawVolatileBreachTelegraph(
+          gfx,
+          270,
+          700,
+          16,
+          820,
+          imminentState,
+          0,
+          { minX: 50, maxX: 490, minY: 795, maxY: 820 },
+          DEFAULT_ACCESSIBILITY,
+        );
+        expect(gfx.shapes.length, `${mode} partial clip emits landing diamond`).toBeGreaterThan(0);
+        expect(gfx.fillStyleCalls, `${mode} partial clip skips clipped-empty passes`).toBe(2);
+        expect(gfx.strokePathCalls).toBe(0);
+        expect(gfx.nonFiniteCount).toBe(0);
+      }
+
+      // [R16-2] High-coordinate boundary parity: clipBounds up to 1e6 with x=999_998 straddling maxX=1_000_000.
+      // Shared Sutherland-Hodgman clipper guarantees 100% WebGL/Canvas2D isomorphism with zero half-quad tearing.
+      const highBounds: TurretClipBounds = {
+        minX: 999_900,
+        maxX: 1_000_000,
+        minY: 74,
+        maxY: 820,
+      };
+      const wgHigh = new RecordingGraphics('webgl');
+      const c2dHigh = new RecordingGraphics('canvas2d');
+      drawVolatileBreachTelegraph(
+        wgHigh,
+        999_998,
+        700,
+        16,
+        820,
+        imminentState,
+        0,
+        highBounds,
+        DEFAULT_ACCESSIBILITY,
+      );
+      drawVolatileBreachTelegraph(
+        c2dHigh,
+        999_998,
+        700,
+        16,
+        820,
+        imminentState,
+        0,
+        highBounds,
+        DEFAULT_ACCESSIBILITY,
+      );
+
+      expect(wgHigh.shapes.length).toBeGreaterThan(0);
+      expect(c2dHigh.shapes.length).toBeGreaterThan(0);
+      expect(wgHigh.fillStyleCalls).toBe(6);
+      expect(c2dHigh.fillStyleCalls).toBe(wgHigh.fillStyleCalls);
+      expect(wgHigh.strokePathCalls).toBe(0);
+      expect(c2dHigh.strokePathCalls).toBe(0);
+      expect(wgHigh.nonFiniteCount).toBe(0);
+      expect(c2dHigh.nonFiniteCount).toBe(0);
+
+      for (const sh of [...wgHigh.shapes, ...c2dHigh.shapes]) {
+        for (const v of sh.vertices) {
+          expect(v.x).toBeGreaterThanOrEqual(highBounds.minX);
+          expect(v.x).toBeLessThanOrEqual(highBounds.maxX);
+          expect(v.y).toBeGreaterThanOrEqual(highBounds.minY);
+          expect(v.y).toBeLessThanOrEqual(highBounds.maxY);
+        }
+      }
+
+      const bbWg = computeShapesBBox(wgHigh.shapes);
+      const bb2d = computeShapesBBox(c2dHigh.shapes);
+      expect(bbWg.maxX).toBeCloseTo(1_000_000, 6);
+      expect(bb2d.maxX).toBeCloseTo(1_000_000, 6);
+      expect(bb2d.minX).toBeCloseTo(bbWg.minX, 4);
+      expect(bb2d.minY).toBeCloseTo(bbWg.minY, 4);
+      expect(bb2d.maxY).toBeCloseTo(bbWg.maxY, 4);
+
+      expect(computeShapesArea(c2dHigh.shapes)).toBeCloseTo(computeShapesArea(wgHigh.shapes), 3);
+      for (const hex of [VOLATILE_BACKING_HEX, VOLATILE_AMBER_FLASH_HEX, VOLATILE_IMMINENT_FLASH_HEX]) {
+        const wgColorShapes = wgHigh.shapes.filter((s) => s.color === hex);
+        const c2dColorShapes = c2dHigh.shapes.filter((s) => s.color === hex);
+        expect(wgColorShapes.length, `wg layer 0x${hex.toString(16)}`).toBeGreaterThan(0);
+        expect(c2dColorShapes.length, `c2d layer 0x${hex.toString(16)}`).toBeGreaterThan(0);
+        expect(computeShapesArea(c2dColorShapes), `area parity 0x${hex.toString(16)}`).toBeCloseTo(
+          computeShapesArea(wgColorShapes),
+          3,
+        );
+      }
+
+      // Beyond 1e6 bounds/coords still fail closed with 0 fillStyleCalls
+      const wgOver = new RecordingGraphics('webgl');
+      drawVolatileBreachTelegraph(
+        wgOver,
+        1_000_001,
+        700,
+        16,
+        820,
+        imminentState,
+        0,
+        highBounds,
+        DEFAULT_ACCESSIBILITY,
+      );
+      drawVolatileBreachTelegraph(
+        wgOver,
+        999_998,
+        700,
+        16,
+        820,
+        imminentState,
+        0,
+        { ...highBounds, maxX: 1_000_001 },
+        DEFAULT_ACCESSIBILITY,
+      );
+      expect(wgOver.shapes).toHaveLength(0);
+      expect(wgOver.fillStyleCalls).toBe(0);
     });
   });
 

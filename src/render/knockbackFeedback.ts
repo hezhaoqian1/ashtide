@@ -10,19 +10,10 @@ import {
   clamp01,
   lerp,
   sanitizeCooldownDtMs,
-  sanitizeDtMs,
   type AccessibilitySettings,
 } from './config';
-import {
-  fillClippedQuadCanvas2D,
-  fillClippedTriangleCanvas2D,
-  type AshlingVisualGraphicsLike,
-} from './ashlingVisuals';
-import {
-  fillClippedTriangle,
-  type GraphicsLike,
-  type TurretClipBounds,
-} from './turretVisuals';
+import type { AshlingVisualGraphicsLike } from './ashlingVisuals';
+import type { GraphicsLike, TurretClipBounds } from './turretVisuals';
 
 // ---------------------------------------------------------------------------
 // Part 1 Constants & Types: KnockbackAfterimagePool
@@ -40,7 +31,9 @@ export const KNOCKBACK_BRIGHT_FLASH_COOLDOWN_MS = 340;
 /** WCAG 2.1 SC 2.3.1 alpha attenuation on 340ms-throttled (!bright) slots (keeps blended ΔL < 0.09 over asphalt). */
 export const KNOCKBACK_THROTTLED_ALPHA_SCALE = 0.36;
 const MAX_SAFE_KNOCKBACK_COORD_ABS = 1e6;
+const MAX_SAFE_KNOCKBACK_BOUNDS_ABS = 1e6;
 const MAX_SAFE_KNOCKBACK_RADIUS = 1e4;
+const MAX_SAFE_CLIP_VERTEX_ABS = 2e6;
 
 export const KNOCKBACK_NORMAL_RIM_STEADY_HEX = 0x94a3b8;
 export const KNOCKBACK_NORMAL_RIM_FLASH_HEX = 0xe2e8f0;
@@ -172,6 +165,21 @@ const RECOIL_SQUASH_X_RATIO = 0.75;
 const RECOIL_HASH_TABLE_SIZE = 256;
 const RECOIL_HASH_TABLE_MASK = RECOIL_HASH_TABLE_SIZE - 1;
 
+/** Reusable 8-vertex scratch buffers for exact Sutherland-Hodgman quad/tri clipping (Zero-GC). */
+const CLIP_BUF_A = new Float64Array(16);
+const CLIP_BUF_B = new Float64Array(16);
+
+/** Module-local lazy style commitment state for current render pass (Zero-GC). */
+let activePassColor = 0;
+let activePassAlpha = 0;
+let activePassStyleApplied = false;
+
+function beginLazyPassStyle(color: number, alpha: number): void {
+  activePassColor = color;
+  activePassAlpha = alpha;
+  activePassStyleApplied = false;
+}
+
 // ---------------------------------------------------------------------------
 // Internal Pure Color, Bounds & Drawing Helpers
 // ---------------------------------------------------------------------------
@@ -286,10 +294,10 @@ function isValidClipBounds(
     Number.isFinite(bounds.maxX) &&
     Number.isFinite(bounds.minY) &&
     Number.isFinite(bounds.maxY) &&
-    Math.abs(bounds.minX) <= MAX_SAFE_KNOCKBACK_COORD_ABS &&
-    Math.abs(bounds.maxX) <= MAX_SAFE_KNOCKBACK_COORD_ABS &&
-    Math.abs(bounds.minY) <= MAX_SAFE_KNOCKBACK_COORD_ABS &&
-    Math.abs(bounds.maxY) <= MAX_SAFE_KNOCKBACK_COORD_ABS &&
+    Math.abs(bounds.minX) <= MAX_SAFE_KNOCKBACK_BOUNDS_ABS &&
+    Math.abs(bounds.maxX) <= MAX_SAFE_KNOCKBACK_BOUNDS_ABS &&
+    Math.abs(bounds.minY) <= MAX_SAFE_KNOCKBACK_BOUNDS_ABS &&
+    Math.abs(bounds.maxY) <= MAX_SAFE_KNOCKBACK_BOUNDS_ABS &&
     bounds.minX < bounds.maxX &&
     bounds.minY < bounds.maxY
   );
@@ -299,6 +307,162 @@ function isFastWebGLGraphics(
   g: AshlingVisualGraphicsLike,
 ): g is AshlingVisualGraphicsLike & GraphicsLike {
   return typeof g.fillTriangle === 'function';
+}
+
+function isSafeClipVertexCoord(v: number): boolean {
+  return Number.isFinite(v) && Math.abs(v) <= MAX_SAFE_CLIP_VERTEX_ABS;
+}
+
+function clipPolyHalfPlane(
+  src: Float64Array,
+  srcCount: number,
+  dst: Float64Array,
+  edge: 0 | 1 | 2 | 3,
+  bound: number,
+): number {
+  let outCount = 0;
+  let ax = src[(srcCount - 1) * 2]!;
+  let ay = src[(srcCount - 1) * 2 + 1]!;
+  let aIn =
+    edge === 0 ? ax >= bound : edge === 1 ? ax <= bound : edge === 2 ? ay >= bound : ay <= bound;
+  for (let i = 0; i < srcCount; i += 1) {
+    const bx = src[i * 2]!;
+    const by = src[i * 2 + 1]!;
+    const bIn =
+      edge === 0 ? bx >= bound : edge === 1 ? bx <= bound : edge === 2 ? by >= bound : by <= bound;
+    if (aIn !== bIn) {
+      const aCoord = edge < 2 ? ax : ay;
+      const bCoord = edge < 2 ? bx : by;
+      const onBound = bIn ? bCoord === bound : aCoord === bound;
+      if (!onBound) {
+        const denom = bCoord - aCoord;
+        if (Math.abs(denom) > 1e-12) {
+          const ratio = clamp01((bound - aCoord) / denom);
+          dst[outCount * 2] = edge < 2 ? bound : ax + (bx - ax) * ratio;
+          dst[outCount * 2 + 1] = edge < 2 ? ay + (by - ay) * ratio : bound;
+          outCount += 1;
+        }
+      }
+    }
+    if (bIn) {
+      dst[outCount * 2] = bx;
+      dst[outCount * 2 + 1] = by;
+      outCount += 1;
+    }
+    ax = bx;
+    ay = by;
+    aIn = bIn;
+  }
+  return outCount;
+}
+
+function fillClippedScratchPoly(
+  g: AshlingVisualGraphicsLike,
+  fastWebGL: boolean,
+  inCount: 3 | 4,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+): void {
+  let pMinX = CLIP_BUF_A[0]!;
+  let pMaxX = pMinX;
+  let pMinY = CLIP_BUF_A[1]!;
+  let pMaxY = pMinY;
+  if (!isSafeClipVertexCoord(pMinX) || !isSafeClipVertexCoord(pMinY)) {
+    return;
+  }
+  for (let i = 1; i < inCount; i += 1) {
+    const vx = CLIP_BUF_A[i * 2]!;
+    const vy = CLIP_BUF_A[i * 2 + 1]!;
+    if (!isSafeClipVertexCoord(vx) || !isSafeClipVertexCoord(vy)) {
+      return;
+    }
+    if (vx < pMinX) pMinX = vx;
+    else if (vx > pMaxX) pMaxX = vx;
+    if (vy < pMinY) pMinY = vy;
+    else if (vy > pMaxY) pMaxY = vy;
+  }
+
+  // Fast AABB reject before polygon clipping
+  if (pMaxX <= minX || pMinX >= maxX || pMaxY <= minY || pMinY >= maxY) {
+    return;
+  }
+
+  let count: number = inCount;
+  if (pMinX < minX || pMaxX > maxX || pMinY < minY || pMaxY > maxY) {
+    count = clipPolyHalfPlane(CLIP_BUF_A, count, CLIP_BUF_B, 0, minX);
+    if (count < 3) {
+      return;
+    }
+    count = clipPolyHalfPlane(CLIP_BUF_B, count, CLIP_BUF_A, 1, maxX);
+    if (count < 3) {
+      return;
+    }
+    count = clipPolyHalfPlane(CLIP_BUF_A, count, CLIP_BUF_B, 2, minY);
+    if (count < 3) {
+      return;
+    }
+    count = clipPolyHalfPlane(CLIP_BUF_B, count, CLIP_BUF_A, 3, maxY);
+    if (count < 3) {
+      return;
+    }
+
+    // Clamp final clipped coordinates to exact bounds to prevent 1-ULP overshoot at high coords
+    for (let i = 0; i < count; i += 1) {
+      const ix = i * 2;
+      CLIP_BUF_A[ix] = clamp(CLIP_BUF_A[ix]!, minX, maxX);
+      CLIP_BUF_A[ix + 1] = clamp(CLIP_BUF_A[ix + 1]!, minY, maxY);
+    }
+  }
+
+  // Reject degenerate zero-area slivers along boundary edges
+  const p0x = CLIP_BUF_A[0]!;
+  const p0y = CLIP_BUF_A[1]!;
+  let area2 = 0;
+  for (let i = 1; i < count - 1; i += 1) {
+    const ax = CLIP_BUF_A[i * 2]! - p0x;
+    const ay = CLIP_BUF_A[i * 2 + 1]! - p0y;
+    const bx = CLIP_BUF_A[(i + 1) * 2]! - p0x;
+    const by = CLIP_BUF_A[(i + 1) * 2 + 1]! - p0y;
+    area2 += ax * by - ay * bx;
+  }
+  if (!(Math.abs(area2) > 1e-6)) {
+    return;
+  }
+
+  if (!fastWebGL && typeof g.fillPath !== 'function') {
+    return;
+  }
+
+  // Lazy pass-level fillStyle: committed only once a clipped polygon is genuinely visible
+  if (!activePassStyleApplied) {
+    g.fillStyle(activePassColor, activePassAlpha);
+    activePassStyleApplied = true;
+  }
+
+  if (fastWebGL) {
+    const wg = g as GraphicsLike;
+    for (let i = 1; i < count - 1; i += 1) {
+      wg.fillTriangle(
+        p0x,
+        p0y,
+        CLIP_BUF_A[i * 2]!,
+        CLIP_BUF_A[i * 2 + 1]!,
+        CLIP_BUF_A[(i + 1) * 2]!,
+        CLIP_BUF_A[(i + 1) * 2 + 1]!,
+      );
+    }
+    return;
+  }
+
+  g.beginPath();
+  g.moveTo(p0x, p0y);
+  for (let i = 1; i < count; i += 1) {
+    g.lineTo(CLIP_BUF_A[i * 2]!, CLIP_BUF_A[i * 2 + 1]!);
+  }
+  g.closePath?.();
+  g.fillPath!();
 }
 
 function fillClippedTri(
@@ -315,21 +479,13 @@ function fillClippedTri(
   minY: number,
   maxY: number,
 ): void {
-  if (fastWebGL) {
-    if (
-      !Number.isFinite(x0) ||
-      !Number.isFinite(y0) ||
-      !Number.isFinite(x1) ||
-      !Number.isFinite(y1) ||
-      !Number.isFinite(x2) ||
-      !Number.isFinite(y2)
-    ) {
-      return;
-    }
-    fillClippedTriangle(g as GraphicsLike, x0, y0, x1, y1, x2, y2, minX, maxX, minY, maxY);
-    return;
-  }
-  fillClippedTriangleCanvas2D(g, x0, y0, x1, y1, x2, y2, minX, maxX, minY, maxY);
+  CLIP_BUF_A[0] = x0;
+  CLIP_BUF_A[1] = y0;
+  CLIP_BUF_A[2] = x1;
+  CLIP_BUF_A[3] = y1;
+  CLIP_BUF_A[4] = x2;
+  CLIP_BUF_A[5] = y2;
+  fillClippedScratchPoly(g, fastWebGL, 3, minX, maxX, minY, maxY);
 }
 
 function fillClippedQuad(
@@ -348,25 +504,15 @@ function fillClippedQuad(
   minY: number,
   maxY: number,
 ): void {
-  if (fastWebGL) {
-    if (
-      !Number.isFinite(x0) ||
-      !Number.isFinite(y0) ||
-      !Number.isFinite(x1) ||
-      !Number.isFinite(y1) ||
-      !Number.isFinite(x2) ||
-      !Number.isFinite(y2) ||
-      !Number.isFinite(x3) ||
-      !Number.isFinite(y3)
-    ) {
-      return;
-    }
-    const wg = g as GraphicsLike;
-    fillClippedTriangle(wg, x0, y0, x1, y1, x2, y2, minX, maxX, minY, maxY);
-    fillClippedTriangle(wg, x0, y0, x2, y2, x3, y3, minX, maxX, minY, maxY);
-    return;
-  }
-  fillClippedQuadCanvas2D(g, x0, y0, x1, y1, x2, y2, x3, y3, minX, maxX, minY, maxY);
+  CLIP_BUF_A[0] = x0;
+  CLIP_BUF_A[1] = y0;
+  CLIP_BUF_A[2] = x1;
+  CLIP_BUF_A[3] = y1;
+  CLIP_BUF_A[4] = x2;
+  CLIP_BUF_A[5] = y2;
+  CLIP_BUF_A[6] = x3;
+  CLIP_BUF_A[7] = y3;
+  fillClippedScratchPoly(g, fastWebGL, 4, minX, maxX, minY, maxY);
 }
 
 function drawGhostHullFan(
@@ -679,6 +825,9 @@ export class KnockbackAfterimagePool {
     const minY = clipBounds.minY;
     const maxY = clipBounds.maxY;
     const fastWebGL = isFastWebGLGraphics(g);
+    if (!fastWebGL && typeof g.fillPath !== 'function') {
+      return;
+    }
     const globalFlashT = resolveEffectiveFlash(accessibility);
 
     for (let i = 0; i < MAX_KNOCKBACK_AFTERIMAGES; i += 1) {
@@ -742,7 +891,7 @@ export class KnockbackAfterimagePool {
               ? lerpColorHex(slot.skidSteadyHex, slot.skidFlashHex, slotFlashT)
               : slot.skidSteadyHex;
 
-          g.fillStyle(skidColor, skidAlpha);
+          beginLazyPassStyle(skidColor, skidAlpha);
 
           for (let side = -1; side <= 1; side += 2) {
             const offsetX = px * (side * lat);
@@ -808,7 +957,7 @@ export class KnockbackAfterimagePool {
           const fillAlpha = ghostFade * rankTaper * fillPeakAlpha;
 
           if (rimAlpha > MIN_DRAW_FADE) {
-            g.fillStyle(rimColor, rimAlpha);
+            beginLazyPassStyle(rimColor, rimAlpha);
             drawGhostHullFan(g, fastWebGL, gx, gy, outerR, minX, maxX, minY, maxY);
           }
           if (
@@ -818,7 +967,7 @@ export class KnockbackAfterimagePool {
             gy + 1.08 * innerR > minY &&
             gy - 0.82 * innerR < maxY
           ) {
-            g.fillStyle(slot.fillHex, fillAlpha);
+            beginLazyPassStyle(slot.fillHex, fillAlpha);
             drawGhostHullFan(g, fastWebGL, gx, gy, innerR, minX, maxX, minY, maxY);
           }
         }
@@ -1030,7 +1179,10 @@ export class HitRecoilController {
 
     let dirX: number;
     let dirY: number;
-    if (Number.isFinite(impactAngleRad)) {
+    if (
+      Number.isFinite(impactAngleRad) &&
+      Math.abs(impactAngleRad) <= MAX_SAFE_KNOCKBACK_COORD_ABS
+    ) {
       const rawX = Math.cos(impactAngleRad);
       const rawY = Math.sin(impactAngleRad);
       dirX = Math.abs(rawX) < 1e-12 ? 0 : rawX;
@@ -1039,7 +1191,11 @@ export class HitRecoilController {
       dirX = 0;
       dirY = -1;
     }
-    const h = clamp01(Number.isFinite(hardness) ? hardness : 0);
+    const h = clamp01(
+      Number.isFinite(hardness) && Math.abs(hardness) <= MAX_SAFE_KNOCKBACK_COORD_ABS
+        ? hardness
+        : 0,
+    );
     const damp = clamp(1 - h * 0.72, 0.25, 1);
 
     const capPx = isBoss ? MAX_BOSS_HIT_RECOIL_PX : MAX_HIT_RECOIL_PX;
@@ -1125,7 +1281,7 @@ export class HitRecoilController {
   }
 
   public update(dtMs: number): void {
-    const dt = sanitizeDtMs(dtMs);
+    const dt = sanitizeCooldownDtMs(dtMs);
     if (dt <= 0 || this.count === 0) {
       return;
     }
