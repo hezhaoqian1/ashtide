@@ -1289,6 +1289,7 @@ export function salvageCorruptedMetaSavePair(
   if (hasPrimary && hasBackup) {
     const merged = mergeMonotonicMetaSave(primaryCandidate.data, backupCandidate.data);
     const primaryHasProgress = hasAnyMetaProgress(primaryCandidate.data);
+    const backupHasProgress = hasAnyMetaProgress(backupCandidate.data);
     const shouldTakeBackupAsh =
       backupCandidate.hasValidAsh &&
       (!primaryCandidate.hasValidAsh ||
@@ -1329,12 +1330,25 @@ export function salvageCorruptedMetaSavePair(
             selectedTurretId: nextSelectedTurretId,
           };
 
+    const primaryAshAuthoritative =
+      primaryCandidate.hasValidAsh &&
+      (primaryCandidate.data.ash > 0 || primaryHasProgress || !backupHasProgress);
+    const backupAshAuthoritative =
+      backupCandidate.hasValidAsh &&
+      (backupCandidate.data.ash > 0 || backupHasProgress || !primaryHasProgress);
+    const primaryTurretAuthoritative =
+      primarySelected !== null &&
+      (primarySelected !== STARTER_TURRET_ID || primaryHasProgress || !backupHasProgress);
+    const backupTurretAuthoritative =
+      backupSelected !== null &&
+      (backupSelected !== STARTER_TURRET_ID || backupHasProgress || !primaryHasProgress);
+
     return {
       data: combinedData,
       sourceVersion: Math.max(primaryCandidate.sourceVersion, backupCandidate.sourceVersion),
       salvagedAnyField: true,
-      hasValidAsh: primaryCandidate.hasValidAsh || backupCandidate.hasValidAsh,
-      hasValidSelectedTurret: primarySelected !== null || backupSelected !== null,
+      hasValidAsh: primaryAshAuthoritative || backupAshAuthoritative,
+      hasValidSelectedTurret: primaryTurretAuthoritative || backupTurretAuthoritative,
     };
   }
 
@@ -1391,11 +1405,35 @@ export function salvageCorruptedMetaSavePair(
   };
 }
 
+function hasNewSpendableMetaProgress(candidate: MetaSaveData, baseline: MetaSaveData): boolean {
+  if (
+    candidate.bonusLevels.hull_reinforce > baseline.bonusLevels.hull_reinforce ||
+    candidate.bonusLevels.barrel_calibration > baseline.bonusLevels.barrel_calibration ||
+    candidate.bonusLevels.cooling_manifold > baseline.bonusLevels.cooling_manifold ||
+    candidate.bonusLevels.ash_salvage > baseline.bonusLevels.ash_salvage
+  ) {
+    return true;
+  }
+  for (let i = 0; i < candidate.unlockedTurretIds.length; i += 1) {
+    if (!baseline.unlockedTurretIds.includes(candidate.unlockedTurretIds[i]!)) {
+      return true;
+    }
+  }
+  for (let i = 0; i < candidate.unlockedCardIds.length; i += 1) {
+    const cardId = candidate.unlockedCardIds[i]!;
+    if (META_GATED_CARD_IDS.has(cardId) && !baseline.unlockedCardIds.includes(cardId)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Merges unverified partial fields salvaged from corrupted storage against a trusted
  * local baseline (`this.state` / `this.lastSyncedState`).
- * Unlike `mergeMonotonicMetaSave()`, synthetic fallback `ash: 0` or `selectedTurretId: 'ashrain'`
- * from partial corruption never clobber valid local Ash balance or turret selection.
+ * Unlike `mergeMonotonicMetaSave()`, synthetic fallback `ash: 0`, stale/unverified lower Ash
+ * without new spendable unlocks/bonuses, or default `selectedTurretId: 'ashrain'` from partial
+ * corruption never clobber valid local Ash balance or turret selection.
  */
 export function mergeSalvagedCorruptedMetaSave(
   salvaged: CorruptedMetaSaveSalvageResult,
@@ -1406,7 +1444,8 @@ export function mergeSalvagedCorruptedMetaSave(
   const salvagedHasProgress = hasAnyMetaProgress(salvaged.data);
   const preserveLocalAsh =
     !salvaged.hasValidAsh ||
-    (salvaged.data.ash === 0 && !salvagedHasProgress && loc.ash > 0);
+    (salvaged.data.ash === 0 && !salvagedHasProgress && loc.ash > 0) ||
+    (salvaged.data.ash < loc.ash && !hasNewSpendableMetaProgress(salvaged.data, loc));
   const nextAsh = preserveLocalAsh ? loc.ash : merged.ash;
   const nextTotalAshEarned = Math.max(merged.totalAshEarned, nextAsh);
   const preserveLocalSelectedTurret =

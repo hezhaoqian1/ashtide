@@ -1153,6 +1153,64 @@ describe('OnboardingFunnelTracker (R5-A)', () => {
     expect(rSnap.firstThermalRescueResolvedMs).toBe(8200);
   });
 
+  it('[Audit 0b6aa45f Finding 5] resets stale activeDraftOfferedMs on valid onTideStart across skipped drafts and ignores tide <= 0 / NaN in onRuleCardDraftOffered', () => {
+    // 1. Skipped Tide 1 draft -> valid onTideStart(2) clears stale activeDraftOfferedMs -> Tide 2 draft pick measures Tide 2 decision latency
+    const skippedDraft = new OnboardingFunnelTracker({ isFreshProfile: true });
+    skippedDraft.onTideStart(1, 0);
+    skippedDraft.onRuleCardDraftOffered(1, 15000, ['c1', 'c2', 'c3']);
+    // Invalid tide start (0 / NaN) must NOT disturb an active draft offer
+    skippedDraft.onTideStart(0, 16000);
+    skippedDraft.onTideStart(Number.NaN, 16500);
+    // Valid Tide 2 start clears stale Tide 1 offer timestamp
+    skippedDraft.onTideStart(2, 20000);
+    skippedDraft.onRuleCardDraftOffered(2, 35000, ['c4', 'c5']);
+    skippedDraft.onRuleCardPicked(2, 37200, 'c5');
+    const skippedSnap = skippedDraft.getSnapshot();
+    expect(skippedSnap.firstDraftOfferedMs).toBe(15000);
+    expect(skippedSnap.firstDraftCardCount).toBe(3);
+    expect(skippedSnap.firstDraftPickedMs).toBe(37200);
+    expect(skippedSnap.firstDraftDecisionMs).toBe(2200);
+    expect(skippedSnap.firstDraftPickedCardId).toBe('c5');
+
+    // 2. Skipped Tide 1 draft -> valid onTideStart(2) -> orphan pick on Tide 2 (no Tide 2 offer) leaves decisionMs null
+    const skippedThenOrphan = new OnboardingFunnelTracker({ isFreshProfile: true });
+    skippedThenOrphan.onTideStart(1, 0);
+    skippedThenOrphan.onRuleCardDraftOffered(1, 15000, ['c1', 'c2']);
+    skippedThenOrphan.onTideStart(2, 20000);
+    skippedThenOrphan.onRuleCardPicked(2, 38000, 'c2');
+    const skippedOrphanSnap = skippedThenOrphan.getSnapshot();
+    expect(skippedOrphanSnap.firstDraftOfferedMs).toBe(15000);
+    expect(skippedOrphanSnap.firstDraftPickedMs).toBe(38000);
+    expect(skippedOrphanSnap.firstDraftDecisionMs).toBeNull();
+
+    // 3. Invalid tide (0 / negative / NaN / fractional < 1) in BOTH onRuleCardDraftOffered and onRuleCardPicked is ignored
+    const badTideOffer = new OnboardingFunnelTracker({ isFreshProfile: true });
+    badTideOffer.onRuleCardDraftOffered(0, 5000, ['bad-0']);
+    badTideOffer.onRuleCardPicked(0, 5200, 'bad-0');
+    badTideOffer.onRuleCardDraftOffered(-2, 5500, ['bad-neg']);
+    badTideOffer.onRuleCardPicked(-1, 5700, 'bad-neg');
+    badTideOffer.onRuleCardDraftOffered(Number.NaN, 6000, ['bad-nan']);
+    badTideOffer.onRuleCardPicked(Number.NaN, 6200, 'bad-nan');
+    badTideOffer.onRuleCardDraftOffered(0.9, 6500, ['bad-frac']);
+    badTideOffer.onRuleCardPicked(0.9, 6700, 'bad-frac');
+    const beforeValidOffer = badTideOffer.getSnapshot();
+    expect(beforeValidOffer.firstDraftOfferedMs).toBeNull();
+    expect(beforeValidOffer.firstDraftPickedMs).toBeNull();
+    expect(beforeValidOffer.firstDraftCardCount).toBe(0);
+
+    // Subsequent valid Tide 1 offer is NOT cleared by an invalid-tide pick and measures accurate decision latency
+    badTideOffer.onRuleCardDraftOffered(1, 12000, ['ok-1', 'ok-2']);
+    badTideOffer.onRuleCardPicked(0, 12500, 'bad-interrupt');
+    badTideOffer.onRuleCardPicked(Number.NaN, 12800, 'bad-interrupt-nan');
+    badTideOffer.onRuleCardPicked(1, 14500, 'ok-2');
+    const afterValidOffer = badTideOffer.getSnapshot();
+    expect(afterValidOffer.firstDraftOfferedMs).toBe(12000);
+    expect(afterValidOffer.firstDraftCardCount).toBe(2);
+    expect(afterValidOffer.firstDraftPickedMs).toBe(14500);
+    expect(afterValidOffer.firstDraftDecisionMs).toBe(2500);
+    expect(afterValidOffer.firstDraftPickedCardId).toBe('ok-2');
+  });
+
   it('maintains strict source isolation (no Phaser, DOM, storage, implicit clocks, randomness, or forbidden terms)', () => {
     const sourcePath = resolve(process.cwd(), 'src', 'game', 'onboardingFunnel.ts');
     const source = readFileSync(sourcePath, 'utf8');

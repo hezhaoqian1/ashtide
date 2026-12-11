@@ -1603,6 +1603,7 @@ const EXPANSION_VISUAL_META_BY_ID: Readonly<Record<string, CardVisualMeta>> = {
     synergyPartnerIds: [
       'ballistics-arc-conductor',
       'ballistics-pain-shackle',
+      'ballistics-gravity-tether',
     ],
   },
   [QUENCH_DISCHARGE.id]: {
@@ -1663,14 +1664,28 @@ export function getActiveSynergyPartners(
   appliedUpgrades: readonly string[],
 ): readonly string[] {
   const meta = getCardVisualMeta(cardId);
-  if (!meta || meta.synergyPartnerIds.length === 0 || appliedUpgrades.length === 0) {
+  if (!meta || appliedUpgrades.length === 0) {
     return [];
   }
   const active: string[] = [];
   for (let i = 0; i < meta.synergyPartnerIds.length; i += 1) {
     const partnerId = meta.synergyPartnerIds[i]!;
-    if (appliedUpgrades.includes(partnerId) && !active.includes(partnerId)) {
+    if (
+      partnerId !== cardId &&
+      appliedUpgrades.includes(partnerId) &&
+      !active.includes(partnerId)
+    ) {
       active.push(partnerId);
+    }
+  }
+  for (let j = 0; j < appliedUpgrades.length; j += 1) {
+    const ownedId = appliedUpgrades[j]!;
+    if (ownedId === cardId || active.includes(ownedId)) {
+      continue;
+    }
+    const ownedMeta = getCardVisualMeta(ownedId);
+    if (ownedMeta !== undefined && ownedMeta.synergyPartnerIds.includes(cardId)) {
+      active.push(ownedId);
     }
   }
   return active;

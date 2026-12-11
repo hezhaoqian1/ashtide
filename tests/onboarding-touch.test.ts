@@ -828,6 +828,45 @@ describe('OnboardingFlowController', () => {
     expect(unlockCtrl.recordThermalState(2, 0.92, false, 2, 'combat')).toBe(true);
     expect(unlockCtrl.isThermalRescueActive()).toBe(true);
 
+    // 3b. [Audit 0b6aa45f Finding 4] Tier-0 + low-heat (< 0.70, !overheated) dismisses active rescue AND resets
+    // thermalRescueEpisodeActive so an immediate next-frame upshift + re-spike re-triggers thermal rescue,
+    // while Tier-0 at high heat (>= 0.70) keeps episode latch armed.
+    const tier0LowHeatCtrl = new OnboardingFlowController({
+      initialProgress: {
+        completed: false,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: false,
+      },
+    });
+    tier0LowHeatCtrl.recordCardPicked();
+    tier0LowHeatCtrl.step(1300, 'combat');
+    expect(tier0LowHeatCtrl.recordThermalState(2, 0.92, false, 2, 'combat')).toBe(true);
+    expect(tier0LowHeatCtrl.isThermalRescueActive()).toBe(true);
+    // Drop to Tier 0 at low heat (0.35): must clear rescue AND reset thermalRescueEpisodeActive on the same frame
+    expect(tier0LowHeatCtrl.recordThermalState(2, 0.35, false, 0, 'combat')).toBe(false);
+    expect(tier0LowHeatCtrl.isThermalRescueActive()).toBe(false);
+    // Immediate next-frame upshift to Tier 2 + re-spike (0.92) MUST re-trigger thermal rescue (2nd of 2 triggers)
+    expect(tier0LowHeatCtrl.recordThermalState(2, 0.92, false, 2, 'combat')).toBe(true);
+    expect(tier0LowHeatCtrl.isThermalRescueActive()).toBe(true);
+
+    const tier0HighHeatCtrl = new OnboardingFlowController({
+      initialProgress: {
+        completed: false,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: false,
+      },
+    });
+    tier0HighHeatCtrl.recordCardPicked();
+    tier0HighHeatCtrl.step(1300, 'combat');
+    expect(tier0HighHeatCtrl.recordThermalState(2, 0.92, false, 2, 'combat')).toBe(true);
+    // Drop to Tier 0 while still hot (0.80 >= 0.70): dismisses active prompt but MUST NOT reset episode latch
+    expect(tier0HighHeatCtrl.recordThermalState(2, 0.8, false, 0, 'combat')).toBe(false);
+    expect(tier0HighHeatCtrl.isThermalRescueActive()).toBe(false);
+    expect(tier0HighHeatCtrl.recordThermalState(2, 0.92, false, 2, 'combat')).toBe(false);
+    expect(tier0HighHeatCtrl.isThermalRescueActive()).toBe(false);
+
     // 4. [db13d24d P2-4] Non-integer fractional tides must be rejected by recordThermalState
     const tideCtrl = new OnboardingFlowController({
       initialProgress: {

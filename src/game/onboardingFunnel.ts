@@ -432,6 +432,7 @@ export class OnboardingFunnelTracker {
     if (safeTide <= 0) {
       return;
     }
+    this.activeDraftOfferedMs = null;
     if (safeTide > this.currentRunHighestTide) {
       this.currentRunHighestTide = safeTide;
     }
@@ -489,6 +490,9 @@ export class OnboardingFunnelTracker {
       return;
     }
     const safeTide = sanitizeTideNumber(tide);
+    if (safeTide <= 0) {
+      return;
+    }
     if (safeTide > this.currentRunHighestTide) {
       this.currentRunHighestTide = safeTide;
     }
@@ -513,6 +517,9 @@ export class OnboardingFunnelTracker {
       return;
     }
     const safeTide = sanitizeTideNumber(tide);
+    if (safeTide <= 0) {
+      return;
+    }
     if (safeTide > this.currentRunHighestTide) {
       this.currentRunHighestTide = safeTide;
     }

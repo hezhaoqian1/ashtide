@@ -594,6 +594,9 @@ export class OnboardingFlowController {
         this.thermalRescueMode = 'none';
         this.thermalRescueRemainingMs = 0;
         this.manualCoolHoldMs = 0;
+        if (!overheated && heatRatio < THERMAL_RESCUE_EPISODE_RESET_RATIO) {
+          this.thermalRescueEpisodeActive = false;
+        }
         return false;
       }
       if (overheated && tier > 0 && this.thermalRescueMode === 'near_overheat') {

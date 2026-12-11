@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+  CARD_VISUAL_META_BY_ID,
   EXPANSION_CARD_BY_ID,
   getActiveSynergyPartners,
   getCardVisualMeta,
@@ -1245,5 +1246,43 @@ describe('Post-4G Audit (da8e6dfe) 5-Fix Red-to-Green Suite', () => {
     const swapEvs = stepAndCollect(swapSim, 25, (t) => ({ aimX: sB.x, aimY: sB.y, holdFire: t === 0 }));
     expect(swapSim.painShackles?.length).toBe(1);
     expect(swapEvs.filter((e): e is ArcChainEvent => e.type === 'arc_chain' && e.arcSource === 'shackle').length).toBe(1);
+  });
+
+  it('[Audit 0b6aa45f Finding 2] getActiveSynergyPartners is bidirectional with self-ID & prototype-key guards and full CARD_VISUAL_META_BY_ID parity', () => {
+    // Explicit symmetric check for #56 arc-pylon-beacon <-> #12 gravity-tether
+    expect(
+      getActiveSynergyPartners('ballistics-arc-pylon-beacon', ['ballistics-gravity-tether']),
+    ).toEqual(['ballistics-gravity-tether']);
+    expect(
+      getActiveSynergyPartners('ballistics-gravity-tether', ['ballistics-arc-pylon-beacon']),
+    ).toEqual(['ballistics-arc-pylon-beacon']);
+    expect(
+      getCardVisualMeta('ballistics-arc-pylon-beacon')!.synergyPartnerIds,
+    ).toContain('ballistics-gravity-tether');
+
+    // Self-ID exclusion and prototype-key safety (both cardId and appliedUpgrades entries)
+    expect(
+      getActiveSynergyPartners('ballistics-arc-pylon-beacon', ['ballistics-arc-pylon-beacon']),
+    ).toEqual([]);
+    for (const protoKey of ['__proto__', 'constructor', 'toString', 'valueOf']) {
+      expect(getActiveSynergyPartners(protoKey, ['ballistics-arc-pylon-beacon'])).toEqual([]);
+      expect(
+        getActiveSynergyPartners('ballistics-arc-pylon-beacon', [
+          protoKey,
+          'ballistics-gravity-tether',
+        ]),
+      ).toEqual(['ballistics-gravity-tether']);
+    }
+
+    // Bidirectional parity across ALL CARD_VISUAL_META_BY_ID pairs + deduplication
+    for (const [cardA, metaA] of Object.entries(CARD_VISUAL_META_BY_ID)) {
+      for (const cardB of metaA.synergyPartnerIds) {
+        expect(cardB, `${cardA} must not list itself`).not.toBe(cardA);
+        const aGivenB = getActiveSynergyPartners(cardA, [cardB, cardB, cardA]);
+        const bGivenA = getActiveSynergyPartners(cardB, [cardA, cardA, cardB]);
+        expect(aGivenB, `${cardA} with owned [${cardB}]`).toEqual([cardB]);
+        expect(bGivenA, `${cardB} with owned [${cardA}]`).toEqual([cardA]);
+      }
+    }
   });
 });

@@ -11057,6 +11057,11 @@ describe('R4-A: First-defeat Ash floor compensation (>= 20 Ash) & Settlement bre
     expect(healthyTab.getState().ash).toBe(103);
     expect(healthyTab.getState().selectedTurretId).toBe('ridgebreaker');
     expect(healthyTab.getState().onboarding.aimed).toBe(true);
+    const reloadedHealthy = loadMetaSave(backingHealthy, { readOnly: true });
+    expect(reloadedHealthy.status).toBe('ok');
+    expect(reloadedHealthy.data.ash).toBe(103);
+    expect(reloadedHealthy.data.selectedTurretId).toBe('ridgebreaker');
+    expect(reloadedHealthy.data.onboarding.aimed).toBe(true);
 
     // 3b. With pending mutations (QuotaExceededError): healthy Tab A (ash=120) settles offline (+20 -> 140),
     // storage corrupts with partial stats (no ash field), quota clears -> syncFromStorage MUST preserve 120 + 20 = 140 Ash!
@@ -11136,6 +11141,97 @@ describe('R4-A: First-defeat Ash floor compensation (>= 20 Ash) & Settlement bre
     expect(readErrTab.getState().ash).toBe(120);
     expect(readErrTab.getState().selectedTurretId).toBe('ridgebreaker');
     expect(loadMetaSave(backingReadErr, { readOnly: true }).data.ash).toBe(120);
+
+    // 3d. [Audit 3f89018f P2 & 0b6aa45f Finding 1] Asymmetric dual-corruption: zero-progress stub
+    // ({ash:0, selectedTurretId:'ashrain'}) paired with sibling progress ({stats:{runsCompleted:5}})
+    // MUST preserve healthy Tab A's Ash & selectedTurretId, salvage runsCompleted, and heal disk!
+    const backingAsym = createMemoryStorage();
+    saveMetaSave(
+      backingAsym,
+      migrateAndSanitizeMetaSave({
+        ash: 103,
+        totalAshEarned: 220,
+        selectedTurretId: 'ridgebreaker',
+        unlockedTurretIds: ['ashrain', 'ridgebreaker'],
+        stats: { runsCompleted: 3, victories: 0, bestTide: 5, totalKills: 90 },
+      }),
+    );
+    const asymTab = new MetaProgressionStore(backingAsym);
+    backingAsym.setItem(
+      META_SAVE_KEY,
+      '{"v":2,"checksum":"bad","payload":{"ash":0,"selectedTurretId":"ashrain"}}',
+    );
+    backingAsym.setItem(
+      META_SAVE_BACKUP_KEY,
+      '{"v":2,"checksum":"bad","payload":{"stats":{"runsCompleted":5}}}',
+    );
+    expect(asymTab.syncFromStorage()).toBe(true);
+    expect(asymTab.getState().ash).toBe(103);
+    expect(asymTab.getState().selectedTurretId).toBe('ridgebreaker');
+    expect(asymTab.getState().stats.runsCompleted).toBe(5);
+    const reloadedAsym = loadMetaSave(backingAsym, { readOnly: true });
+    expect(reloadedAsym.status).toBe('ok');
+    expect(reloadedAsym.data.ash).toBe(103);
+    expect(reloadedAsym.data.selectedTurretId).toBe('ridgebreaker');
+    expect(reloadedAsym.data.stats.runsCompleted).toBe(5);
+
+    // Symmetric reversed pair: primary holds progress without ash/turret, backup holds zero-progress stub
+    backingAsym.setItem(
+      META_SAVE_KEY,
+      '{"v":2,"checksum":"bad","payload":{"stats":{"runsCompleted":6}}}',
+    );
+    backingAsym.setItem(
+      META_SAVE_BACKUP_KEY,
+      '{"v":2,"checksum":"bad","payload":{"ash":0,"selectedTurretId":"ashrain"}}',
+    );
+    expect(asymTab.syncFromStorage()).toBe(true);
+    expect(asymTab.getState().ash).toBe(103);
+    expect(asymTab.getState().selectedTurretId).toBe('ridgebreaker');
+    expect(asymTab.getState().stats.runsCompleted).toBe(6);
+    const reloadedAsymRev = loadMetaSave(backingAsym, { readOnly: true });
+    expect(reloadedAsymRev.status).toBe('ok');
+    expect(reloadedAsymRev.data.ash).toBe(103);
+    expect(reloadedAsymRev.data.selectedTurretId).toBe('ridgebreaker');
+    expect(reloadedAsymRev.data.stats.runsCompleted).toBe(6);
+
+    // 3e. [Audit dcc919fd P2 & 8aecb3be P1] Unverified checksum-failed corrupted payload with lower ash:0 + unrelated stats,
+    // non-gated canonical card ID ('ballistics-gravity-tether'), or arbitrary extraCardSet junk ID ('corrupt_junk_card')
+    // (zero new META_GATED_CARD_IDS / turret / bonus progress) MUST NOT wipe trusted local Ash (103), while corrupted payload
+    // carrying genuine new spendable progress (META_GATED_CARD_IDS unlock or higher bonusLevels) still reflects the spend cleanly
+    for (const fakeNoSpendPayload of [
+      '{"v":2,"checksum":"bad","payload":{"ash":0,"stats":{"runsCompleted":1}}}',
+      '{"v":2,"checksum":"bad","payload":{"ash":0,"stats":{"runsCompleted":1},"unlockedCardIds":["corrupt_junk_card"]}}',
+      '{"v":2,"checksum":"bad","payload":{"ash":5,"unlockedCardIds":["ballistics-gravity-tether"]}}',
+    ]) {
+      backingAsym.setItem(META_SAVE_KEY, fakeNoSpendPayload);
+      backingAsym.setItem(META_SAVE_BACKUP_KEY, '{corrupt-bak');
+      asymTab.syncFromStorage();
+      expect(asymTab.getState().ash).toBe(103);
+      const reloadedSafe = loadMetaSave(backingAsym, { readOnly: true });
+      expect(reloadedSafe.status).toBe('ok');
+      expect(reloadedSafe.data.ash).toBe(103);
+    }
+
+    // Genuine new META_GATED_CARD_IDS unlock ('chassis-cold-bore-chamber') reflects the spend cleanly
+    backingAsym.setItem(
+      META_SAVE_KEY,
+      '{"v":2,"checksum":"bad","payload":{"ash":65,"unlockedCardIds":["chassis-cold-bore-chamber"]}}',
+    );
+    backingAsym.setItem(META_SAVE_BACKUP_KEY, '{corrupt-bak');
+    expect(asymTab.syncFromStorage()).toBe(true);
+    expect(asymTab.getState().ash).toBe(65);
+    expect(asymTab.getState().unlockedCardIds).toContain('chassis-cold-bore-chamber');
+    expect(loadMetaSave(backingAsym, { readOnly: true }).data.ash).toBe(65);
+
+    backingAsym.setItem(
+      META_SAVE_KEY,
+      '{"v":2,"checksum":"bad","payload":{"ash":40,"bonusLevels":{"hull_reinforce":2}}}',
+    );
+    backingAsym.setItem(META_SAVE_BACKUP_KEY, '{corrupt-bak');
+    expect(asymTab.syncFromStorage()).toBe(true);
+    expect(asymTab.getState().ash).toBe(40);
+    expect(asymTab.getState().bonusLevels.hull_reinforce).toBe(2);
+    expect(loadMetaSave(backingAsym, { readOnly: true }).data.ash).toBe(40);
   });
 });
 

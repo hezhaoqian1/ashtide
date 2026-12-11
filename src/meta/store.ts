@@ -1375,10 +1375,15 @@ export class MetaProgressionStore {
             this.state = replayed.state;
           }
         }
-        if (!this.readOnly && hadPendingMutations) {
+        if (!this.readOnly && (hadPendingMutations || salvaged.salvagedAnyField)) {
           this.pendingStorageHeal = true;
         }
-        if (!this.readOnly && this.pendingMutations.length === 0 && clearedFutureConflict) {
+        if (
+          !this.readOnly &&
+          this.pendingMutations.length === 0 &&
+          !this.pendingStorageHeal &&
+          clearedFutureConflict
+        ) {
           this.lastSaveResult = { ok: true };
         }
         return {
