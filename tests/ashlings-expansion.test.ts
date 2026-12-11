@@ -88319,4 +88319,674 @@ describe('32. Post-2241358 Audit (b439fef0): #12 Kiln-Ram Visuals/WCAG/Layout & 
       }
     });
   });
+
+  describe('117. Commit 35BM-Audit24BossStrobeAndOnboardingClip — Close 15fe9997 #2 (Boss ↔ Ashling/Horde 340ms Anti-Strobe Interlock) & #3/#4 (Onboarding Banner Clip in asherMarkerClipScratch/overlayClip + Frame-Cached O(1) Lookups)', () => {
+    type Scene35BMProbe = Omit<SceneProbe, 'aegisDeflectedBolts'> & {
+      bossBarBoundsApplied: boolean;
+      bossLawBadgeVisible: boolean;
+      bannerTimerMs: number;
+      onboardingFlow: OnboardingFlowController;
+      sceneBrightOpenedThisFrame: boolean;
+      bossFlankCueBrightCooldownMs: number;
+      bossFlankCueBrightBurstTick: number;
+      bossFlankCueBrightBurstState: boolean;
+      coolantBackwashSweepBrightCooldownMs: number;
+      coolantBackwashSweepBright: boolean;
+      bossLawSweepBrightCooldownMs: number;
+      bossLawSweepBright: boolean;
+      aegisDeflectedBoltBrightCooldownMs: number;
+      externalAegisDeflectedBoltBrightLockMs: number;
+      aegisDeflectedBoltActiveCount: number;
+      aegisDeflectedBolts: Array<{
+        active: boolean;
+        bright: boolean;
+        elapsedMs: number;
+        durationMs: number;
+        impactBrightEvaluated: boolean;
+        impactBright: boolean;
+      }>;
+      hitImpactRingBrightCooldownMs: number;
+      sparkBrightCooldownMs: number;
+      frameAsherDebutBottomY: number;
+      frameAsherOnboardingBottomY: number;
+      asherOverlayClipScratch: { minX: number; maxX: number; minY: number; maxY: number };
+      asherMarkerClipScratch: { minX: number; maxX: number; minY: number; maxY: number };
+      eliteAffixClipScratch: { minX: number; maxX: number; minY: number; maxY: number };
+      getCombatOnboardingBannerBottomY: (bossBarVisible: boolean) => number;
+      getAshlingDebutPlateBottomY: () => number;
+      acquireBossFlankCueBright: (tick: number) => boolean;
+      spawnAegisDeflectedBolt: (sx: number, sy: number, tx: number, ty: number) => boolean;
+      updateAegisDeflectedBolts: (dtMs: number, advanceClock?: boolean) => void;
+      drawAegisDeflectedBolts: (fx: RecordingWebGLGraphics, flashVisible: boolean) => void;
+      resetAegisDeflectedBolts: (preserveCooldown?: boolean) => void;
+      triggerAshlingShieldShatter: (
+        x: number,
+        y: number,
+        radius: number,
+        variant: 'aegis' | 'brood' | 'warder',
+        deferHordeBrightNotify?: boolean,
+      ) => boolean;
+      triggerTaggedSplitterRupture: (
+        x: number,
+        y: number,
+        radius: number,
+        splitCount: 2 | 3,
+        isCinderBrood: boolean,
+      ) => void;
+      detectAsherEnrageTransitions: () => void;
+      capturePreStepAsherSnapshots: () => void;
+      syncAsherByIdIndex: () => void;
+      updateVisualEffects: (
+        rawDtMs: number,
+        effDtMs?: number,
+        frozenDtMs?: number,
+        strobeCooldownDtMs?: number,
+        strictStrobeDtMs?: number,
+      ) => void;
+      hordeSpecialFx: SceneProbe['hordeSpecialFx'] & {
+        hasActiveBrightCooldown: () => boolean;
+      };
+      renderInterp: {
+        snap: (sim: SimState) => void;
+      };
+    };
+
+    const makeUnit117 = (
+      overrides: Partial<Asher> & Pick<Asher, 'id' | 'kind' | 'archetype' | 'radius'>,
+    ): Asher => ({
+      name: overrides.kind,
+      x: 270,
+      y: 220,
+      vx: 0,
+      vy: 30,
+      hp: 80,
+      maxHp: 120,
+      shield: 0,
+      maxShield: 0,
+      armor: 0,
+      hardness: 0.6,
+      speed: 30,
+      contactDamage: 12,
+      reward: 16,
+      isBoss: false,
+      formIndex: 0,
+      hitFlashMs: 0,
+      ...overrides,
+    });
+
+    it('117.1 [15fe9997 #2 · P1 + 1b532e6d R2]: bidirectional 340ms WCAG 2.3.1 anti-strobe interlock between all 4 Boss FX bright channels (incl. delayed aegisDeflectedBolt impactBright) and all 3 Ashling/Horde bright pools (incl. delayed spitter impact externalAegisDeflectedBoltBrightLockMs & non-finite fail-closed self-heal)', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as Scene35BMProbe;
+      try {
+        s.worldGfx = new RecordingWebGLGraphics();
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.sim.phase = 'combat';
+        s.sim.tide = 20;
+        s.sim.tick = 400;
+        s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1.0 };
+
+        const resetAllBrightCooldowns = (): void => {
+          s.ashlingShatterPool.reset();
+          s.ashlingAuraCollapsePool.reset();
+          s.hordeSpecialFx.reset();
+          s.bossFlankCueBrightCooldownMs = 0;
+          s.bossFlankCueBrightBurstTick = -1;
+          s.bossFlankCueBrightBurstState = false;
+          s.coolantBackwashSweepBrightCooldownMs = 0;
+          s.coolantBackwashSweepBright = false;
+          s.bossLawSweepBrightCooldownMs = 0;
+          s.bossLawSweepBright = false;
+          s.aegisDeflectedBoltBrightCooldownMs = 0;
+          s.externalAegisDeflectedBoltBrightLockMs = 0;
+          s.resetAegisDeflectedBolts(false);
+          s.hitImpactRingBrightCooldownMs = 340;
+          s.sparkBrightCooldownMs = 340;
+          s.sceneBrightOpenedThisFrame = false;
+        };
+
+        const triggerWarderCollapse117 = (id: number, x: number): void => {
+          const warder = makeUnit117({
+            id,
+            kind: 'ash-warder',
+            archetype: 'armored',
+            radius: 20,
+            x,
+            y: 360,
+            hp: 60,
+            maxHp: 60,
+            bulwarkAura: { radius: 101.25, damageReduction: 0.32 },
+          });
+          s.sim.ashers = [warder];
+          s.syncAsherByIdIndex();
+          s.capturePreStepAsherSnapshots();
+          s.sim.ashers = [];
+          s.syncAsherByIdIndex();
+          s.consumeSimEvents([
+            {
+              type: 'kill',
+              tick: s.sim.tick,
+              targetId: warder.id,
+              kind: 'ash-warder',
+              x: warder.x,
+              y: warder.y,
+              radius: warder.radius,
+              angle: -Math.PI / 2,
+              overkillDamage: 0,
+              isCrit: false,
+              isBoss: false,
+              isSplit: false,
+              reward: 4,
+            },
+          ]);
+        };
+
+        // --- Direction A: Each of the 4 Boss FX bright openers locks all 3 Ashling/Horde pools >= 340ms (preserving legacy sibling Boss channel independence) ---
+        const bossOpeners: ReadonlyArray<readonly [string, (seq: number) => void]> = [
+          [
+            'bossFlankCue',
+            (seq) => {
+              expect(s.acquireBossFlankCueBright(410 + seq), 'bossFlankCue opens bright').toBe(true);
+            },
+          ],
+          [
+            'coolantBackwashSweep',
+            (seq) => {
+              s.consumeSimEvents([
+                {
+                  type: 'boss_ability',
+                  tick: 420 + seq,
+                  targetId: 901,
+                  kind: 'tidebringer-ironspine',
+                  abilityKind: 'heat_flare',
+                  phase: 'trigger',
+                  x: 270,
+                  y: 260,
+                  value: 0,
+                  counterplayBreak: true,
+                },
+              ]);
+              expect(s.coolantBackwashSweepBright, 'coolantBackwashSweep opens bright').toBe(true);
+            },
+          ],
+          [
+            'bossLawSweep',
+            (seq) => {
+              s.consumeSimEvents([
+                {
+                  type: 'boss_ability',
+                  tick: 430 + seq,
+                  targetId: 902,
+                  kind: 'tidebringer-ashencrown',
+                  abilityKind: 'rule_override',
+                  phase: 'trigger',
+                  x: 270,
+                  y: 260,
+                  value: 2,
+                },
+              ]);
+              expect(s.bossLawSweepBright, 'bossLawSweep opens bright').toBe(true);
+            },
+          ],
+          [
+            'aegisDeflectedBolt',
+            () => {
+              expect(
+                s.spawnAegisDeflectedBolt(270, 340, 310, 420),
+                'aegisDeflectedBolt spawns',
+              ).toBe(true);
+              const brightBolt = s.aegisDeflectedBolts.find((b) => b.active);
+              expect(brightBolt?.bright, 'aegisDeflectedBolt opens bright').toBe(true);
+            },
+          ],
+        ];
+
+        for (let bi = 0; bi < bossOpeners.length; bi += 1) {
+          const [bossLabel, openBossBright] = bossOpeners[bi]!;
+          resetAllBrightCooldowns();
+
+          openBossBright(bi);
+
+          expect(s.sceneBrightOpenedThisFrame, `${bossLabel} sets sceneBrightOpenedThisFrame`).toBe(true);
+
+          // All 3 Ashling/Horde pools must be locked to >= 340ms and throttled immediately
+          expect(
+            s.ashlingShatterPool.getBrightCooldownRemainingMs(),
+            `${bossLabel} -> shatter cooldown >= 340`,
+          ).toBeGreaterThanOrEqual(340);
+          expect(
+            s.ashlingAuraCollapsePool.getBrightCooldownRemainingMs(),
+            `${bossLabel} -> collapse cooldown >= 340`,
+          ).toBeGreaterThanOrEqual(340);
+          expect(
+            s.hordeSpecialFx.hasActiveBrightCooldown(),
+            `${bossLabel} -> hordeSpecialFx locked`,
+          ).toBe(true);
+
+          // Actual triggers within 340ms must throttle cleanly
+          expect(
+            s.triggerAshlingShieldShatter(270, 360, 18, 'aegis'),
+            `${bossLabel} throttles ashlingShatterPool`,
+          ).toBe(false);
+          s.triggerTaggedSplitterRupture(270, 380, 16, 2, true);
+          const splits = s.hordeSpecialFx.getActiveSplitsView();
+          expect(splits[splits.length - 1]?.bright, `${bossLabel} throttles hordeSpecialFx split`).toBe(false);
+          triggerWarderCollapse117(11701 + bi, 270);
+          expect(
+            s.ashlingAuraCollapsePool.getActiveCount(),
+            `${bossLabel} still spawns throttled collapse`,
+          ).toBeGreaterThan(0);
+          // After 350ms decay, shatter pool can open bright again
+          s.ashlingShatterPool.update(350);
+          expect(
+            s.triggerAshlingShieldShatter(270, 360, 18, 'aegis'),
+            `${bossLabel} re-arms shatter after 350ms`,
+          ).toBe(true);
+        }
+
+        // --- Direction B: Each of the 3 Ashling/Horde bright openers raises ALL 4 Boss cooldowns >= 340ms and throttles Boss FX ---
+        const ashlingOpeners: ReadonlyArray<readonly [string, (seq: number) => void]> = [
+          [
+            'ashlingShatterPool',
+            () => {
+              expect(s.triggerAshlingShieldShatter(270, 360, 18, 'aegis')).toBe(true);
+            },
+          ],
+          [
+            'ashlingShatterPool(deferHorde)',
+            () => {
+              expect(s.triggerAshlingShieldShatter(270, 360, 18, 'brood', true)).toBe(true);
+            },
+          ],
+          [
+            'ashlingAuraCollapsePool',
+            (seq) => {
+              triggerWarderCollapse117(11730 + seq, 270);
+            },
+          ],
+          [
+            'hordeSpecialFx(splitter)',
+            () => {
+              s.triggerTaggedSplitterRupture(270, 380, 16, 2, true);
+            },
+          ],
+          [
+            'hordeSpecialFx(enrage)',
+            (seq) => {
+              const ram = makeUnit117({
+                id: 11740 + seq,
+                kind: 'kiln-ram',
+                archetype: 'crawler',
+                radius: 18,
+                hp: 100,
+                maxHp: 180,
+                enraged: false,
+              });
+              s.sim.ashers = [ram];
+              s.syncAsherByIdIndex();
+              s.capturePreStepAsherSnapshots();
+              ram.enraged = true;
+              s.detectAsherEnrageTransitions();
+            },
+          ],
+        ];
+
+        for (let ai = 0; ai < ashlingOpeners.length; ai += 1) {
+          const [ashLabel, openAshBright] = ashlingOpeners[ai]!;
+          resetAllBrightCooldowns();
+          const preserveAegis = ai % 2 === 1;
+          if (preserveAegis) {
+            s.aegisDeflectedBoltBrightCooldownMs = 480; // >340ms must be preserved
+          } else {
+            s.bossLawSweepBrightCooldownMs = 480; // >340ms must be preserved
+          }
+
+          openAshBright(ai);
+
+          expect(s.sceneBrightOpenedThisFrame, `${ashLabel} sets sceneBrightOpenedThisFrame`).toBe(true);
+          expect(s.bossFlankCueBrightCooldownMs, `${ashLabel} -> bossFlankCue >= 340`).toBeGreaterThanOrEqual(340);
+          expect(
+            s.coolantBackwashSweepBrightCooldownMs,
+            `${ashLabel} -> coolantBackwashSweep >= 340`,
+          ).toBeGreaterThanOrEqual(340);
+          expect(s.bossLawSweepBrightCooldownMs, `${ashLabel} -> bossLawSweep >= 340`).toBeGreaterThanOrEqual(340);
+          expect(
+            s.aegisDeflectedBoltBrightCooldownMs,
+            `${ashLabel} -> aegisDeflectedBolt >= 340`,
+          ).toBeGreaterThanOrEqual(340);
+          if (preserveAegis) {
+            expect(
+              s.aegisDeflectedBoltBrightCooldownMs,
+              `${ashLabel} preserves >340ms aegisDeflectedBolt cooldown`,
+            ).toBe(480);
+          } else {
+            expect(
+              s.bossLawSweepBrightCooldownMs,
+              `${ashLabel} preserves >340ms bossLawSweep cooldown`,
+            ).toBe(480);
+          }
+
+          // All 4 Boss FX channels must be throttled while locked
+          expect(
+            s.acquireBossFlankCueBright(460 + ai),
+            `${ashLabel} throttles bossFlankCue`,
+          ).toBe(false);
+          s.consumeSimEvents([
+            {
+              type: 'boss_ability',
+              tick: 470 + ai,
+              targetId: 910,
+              kind: 'tidebringer-ironspine',
+              abilityKind: 'heat_flare',
+              phase: 'trigger',
+              x: 270,
+              y: 260,
+              value: 0,
+              counterplayBreak: true,
+            },
+            {
+              type: 'boss_ability',
+              tick: 470 + ai,
+              targetId: 911,
+              kind: 'tidebringer-ashencrown',
+              abilityKind: 'rule_override',
+              phase: 'trigger',
+              x: 270,
+              y: 260,
+              value: 1,
+            },
+          ]);
+          expect(s.coolantBackwashSweepBright, `${ashLabel} throttles coolantBackwashSweep`).toBe(false);
+          expect(s.bossLawSweepBright, `${ashLabel} throttles bossLawSweep`).toBe(false);
+          expect(s.spawnAegisDeflectedBolt(270, 340, 310, 420)).toBe(true);
+          const bolt = s.aegisDeflectedBolts.find((b) => b.active);
+          expect(bolt?.bright, `${ashLabel} throttles aegisDeflectedBolt`).toBe(false);
+        }
+
+        // --- Direction C (1b532e6d P1-1): Delayed spitter impact locks externalAegisDeflectedBoltBrightLockMs >= 340 for full 340ms post-impact while preserving aegisDeflectedBoltBrightCooldownMs === 100 ---
+        resetAllBrightCooldowns();
+        s.aegisDeflectedBoltBrightCooldownMs = 340;
+        s.hordeSpecialFx.triggerSpitterAttack(270, 400, 270, DEFENSE_LINE_Y, s.accessibility, 'acid');
+        // Advance 15 * 16ms = 240ms: acid spit arrives & opens impactBright mid-flight (~176ms), leaving ~276ms on external lock while own cooldown drains cleanly to 100ms
+        for (let k = 0; k < 15; k += 1) {
+          s.updateVisualEffects(16, 16, 0, 16, 16);
+        }
+        expect(
+          s.aegisDeflectedBoltBrightCooldownMs,
+          'delayed spitter impact preserves audit-r50 own aegisDeflectedBoltBrightCooldownMs === 100',
+        ).toBeCloseTo(100, 4);
+        expect(
+          s.externalAegisDeflectedBoltBrightLockMs,
+          'delayed spitter impact raises externalAegisDeflectedBoltBrightLockMs > 200 after 240ms total',
+        ).toBeGreaterThan(200);
+        // Drain remaining 100ms so own cooldown reaches 0 while external lock is STILL active (< 340ms post-impact!)
+        s.updateVisualEffects(100, 100, 0, 100, 100);
+        expect(s.aegisDeflectedBoltBrightCooldownMs).toBe(0);
+        expect(s.externalAegisDeflectedBoltBrightLockMs).toBeGreaterThan(100);
+        expect(s.spawnAegisDeflectedBolt(270, 340, 310, 420)).toBe(true);
+        const lockedPostSpitBolt = s.aegisDeflectedBolts.find((b) => b.active);
+        expect(
+          lockedPostSpitBolt?.bright,
+          'externalAegisDeflectedBoltBrightLockMs blocks bright Aegis bolt until full 340ms post-impact',
+        ).toBe(false);
+        // Drain remaining external lock -> Aegis bolt can open bright again
+        const remExternalLock = s.externalAegisDeflectedBoltBrightLockMs;
+        s.updateVisualEffects(remExternalLock + 16, remExternalLock + 16, 0, remExternalLock + 16, remExternalLock + 16);
+        expect(s.externalAegisDeflectedBoltBrightLockMs).toBe(0);
+        s.resetAegisDeflectedBolts(false);
+        expect(s.spawnAegisDeflectedBolt(270, 340, 310, 420)).toBe(true);
+        expect(
+          s.aegisDeflectedBolts.find((b) => b.active)?.bright,
+          'Aegis bolt re-arms bright after external lock expires',
+        ).toBe(true);
+
+        // --- Direction D (1b532e6d P1-2): Delayed aegisDeflectedBolt secondary impactBright (updateAegisDeflectedBolts & drawAegisDeflectedBolts) re-locks all 3 Ashling/Horde pools >= 340ms ---
+        for (const impactPath of ['updateAegisDeflectedBolts', 'drawAegisDeflectedBolts'] as const) {
+          resetAllBrightCooldowns();
+          expect(s.spawnAegisDeflectedBolt(270, 340, 310, 420)).toBe(true);
+          const activeBolt = s.aegisDeflectedBolts.find((b) => b.active)!;
+          expect(activeBolt.bright).toBe(true);
+          expect(activeBolt.impactBrightEvaluated).toBe(false);
+          // Clear Ashling/Horde cooldowns and sceneBrightOpenedThisFrame to isolate secondary impact notification
+          s.ashlingShatterPool.reset();
+          s.ashlingAuraCollapsePool.reset();
+          s.hordeSpecialFx.reset();
+          s.sceneBrightOpenedThisFrame = false;
+
+          if (impactPath === 'updateAegisDeflectedBolts') {
+            s.updateAegisDeflectedBolts(180, true);
+          } else {
+            activeBolt.elapsedMs = 180;
+            s.fxGfx.clear();
+            s.drawAegisDeflectedBolts(s.fxGfx, true);
+          }
+          expect(activeBolt.impactBrightEvaluated, `${impactPath} evaluates impactBright`).toBe(true);
+          expect(activeBolt.impactBright, `${impactPath} opens secondary impactBright`).toBe(true);
+          expect(
+            s.sceneBrightOpenedThisFrame,
+            `${impactPath} sets sceneBrightOpenedThisFrame`,
+          ).toBe(true);
+          expect(
+            s.ashlingShatterPool.getBrightCooldownRemainingMs(),
+            `${impactPath} re-locks ashlingShatterPool >= 340`,
+          ).toBeGreaterThanOrEqual(340);
+          expect(
+            s.ashlingAuraCollapsePool.getBrightCooldownRemainingMs(),
+            `${impactPath} re-locks ashlingAuraCollapsePool >= 340`,
+          ).toBeGreaterThanOrEqual(340);
+          expect(
+            s.hordeSpecialFx.hasActiveBrightCooldown(),
+            `${impactPath} re-locks hordeSpecialFx`,
+          ).toBe(true);
+        }
+
+        // --- Direction E (1b532e6d P2-1): Non-finite (-Infinity / NaN) aegisDeflectedBoltBrightCooldownMs & externalAegisDeflectedBoltBrightLockMs fail closed and self-heal to 340ms ---
+        for (const badVal of [Number.NEGATIVE_INFINITY, Number.NaN] as const) {
+          resetAllBrightCooldowns();
+          s.aegisDeflectedBoltBrightCooldownMs = badVal;
+          expect(s.spawnAegisDeflectedBolt(270, 340, 310, 420)).toBe(true);
+          expect(
+            s.aegisDeflectedBolts.find((b) => b.active)?.bright,
+            `non-finite own cooldown (${badVal}) fails closed`,
+          ).toBe(false);
+
+          resetAllBrightCooldowns();
+          s.externalAegisDeflectedBoltBrightLockMs = badVal;
+          expect(s.spawnAegisDeflectedBolt(270, 340, 310, 420)).toBe(true);
+          expect(
+            s.aegisDeflectedBolts.find((b) => b.active)?.bright,
+            `non-finite external lock (${badVal}) fails closed`,
+          ).toBe(false);
+
+          // Direct updateVisualEffects self-heal (even during hitstop effDtMs=0 / poolStrobeDecayMs=0)
+          resetAllBrightCooldowns();
+          s.aegisDeflectedBoltBrightCooldownMs = badVal;
+          s.externalAegisDeflectedBoltBrightLockMs = badVal;
+          s.updateVisualEffects(16, 0, 16, 0, 0);
+          expect(
+            s.aegisDeflectedBoltBrightCooldownMs,
+            `updateVisualEffects self-heals own cooldown (${badVal}) -> 340`,
+          ).toBe(340);
+          expect(
+            s.externalAegisDeflectedBoltBrightLockMs,
+            `updateVisualEffects self-heals external lock (${badVal}) -> 340`,
+          ).toBe(340);
+        }
+      } finally {
+        s.events.emit('shutdown');
+      }
+    });
+
+    it('117.2 [15fe9997 #3/#4 · P1/P2]: active Combat Onboarding Banner folds obBottom + 2 into asherMarkerClipScratch.minY & drawAsher overlayClip.minY (0 tris above obBottom + 2), frame-caches onboardingBottom & debutBottom to O(1) calls across 120 ashers in renderWorld, and resets cache cleanly for direct drawAsher calls', () => {
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as Scene35BMProbe;
+      const origOnboardingFlow = s.onboardingFlow;
+      try {
+        s.worldGfx = new RecordingWebGLGraphics();
+        s.fxGfx = new RecordingWebGLGraphics();
+        s.hudGfx = new RecordingWebGLGraphics();
+        s.sim.phase = 'combat';
+        s.sim.tide = 1;
+        s.sim.tick = 120;
+        s.bannerTimerMs = 0;
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        s.ashlingDebutBanner.reset();
+        s.accessibility = { ...s.accessibility, flashEnabled: true, flashIntensity: 1.0 };
+
+        // Activate Combat Onboarding Banner (no Boss bar, no debut banner)
+        s.onboardingFlow = new OnboardingFlowController({
+          initialProgress: DEFAULT_ONBOARDING_PROGRESS,
+          disabled: false,
+        });
+        s.onboardingFlow.step(16, 'combat', false);
+        const obBottom = s.getCombatOnboardingBannerBottomY(false);
+        expect(obBottom, 'active onboarding banner bottom > TOP_ENGAGE_Y').toBeGreaterThan(TOP_ENGAGE_Y);
+        const expectedMinY = obBottom + 2;
+
+        // Part A: renderWorld with marked & affixed asher straddling onboarding banner bottom
+        const markedUnit = makeUnit117({
+          id: 11760,
+          kind: 'slag-aegis',
+          archetype: 'armored',
+          radius: 20,
+          x: 270,
+          y: obBottom + 2,
+          hp: 45,
+          maxHp: 45,
+          shield: 120,
+          maxShield: 120,
+          eliteAffix: 'bastion',
+          emberChargeCount: 3,
+          ruptureMarkTicksLeft: 30,
+          arcAnchorTicksLeft: 30,
+        });
+        s.sim.ashers = [markedUnit];
+        s.renderInterp.snap(s.sim);
+        s.worldGfx.clear();
+        s.fxGfx.clear();
+        s.renderWorld(1);
+
+        expect(s.worldGfx.strokePathCount).toBe(0);
+        expect(s.fxGfx.strokePathCount).toBe(0);
+        expect(
+          s.asherMarkerClipScratch.minY,
+          `asherMarkerClipScratch.minY >= obBottom + 2 (${expectedMinY})`,
+        ).toBeGreaterThanOrEqual(expectedMinY);
+        expect(
+          s.asherOverlayClipScratch.minY,
+          `renderWorld overlayClip.minY >= obBottom + 2 (${expectedMinY})`,
+        ).toBeGreaterThanOrEqual(expectedMinY);
+        expect(s.fxGfx.triangles.length, 'expansion status markers rendered on fxGfx').toBeGreaterThan(0);
+        for (const tri of s.fxGfx.triangles) {
+          for (const vy of [tri.y0, tri.y1, tri.y2]) {
+            expect(
+              vy,
+              `fxGfx expansion marker tri vy=${vy} must be >= obBottom + 2 (${expectedMinY})`,
+            ).toBeGreaterThanOrEqual(expectedMinY - 1e-6);
+          }
+        }
+        // Frame cache MUST be cleared (-1) after renderWorld returns
+        expect(s.frameAsherDebutBottomY).toBe(-1);
+        expect(s.frameAsherOnboardingBottomY).toBe(-1);
+
+        // Direct drawAsher (elite & swarm_lod) outside renderWorld must also fold obBottom + 2 into overlayClip.minY
+        for (const lod of ['elite', 'swarm_lod'] as const) {
+          s.worldGfx.clear();
+          s.drawAsher(s.worldGfx, markedUnit, 270, obBottom + 2, lod === 'swarm_lod' ? 120 : 1, lod);
+          expect(s.worldGfx.strokePathCount).toBe(0);
+          expect(
+            s.asherOverlayClipScratch.minY,
+            `direct drawAsher(${lod}) overlayClip.minY >= ${expectedMinY}`,
+          ).toBeGreaterThanOrEqual(expectedMinY);
+          expect(s.worldGfx.triangles.length).toBeGreaterThan(0);
+          for (const tri of s.worldGfx.triangles) {
+            for (const vy of [tri.y0, tri.y1, tri.y2]) {
+              expect(
+                vy,
+                `direct drawAsher(${lod}) tri vy=${vy} must be >= ${expectedMinY}`,
+              ).toBeGreaterThanOrEqual(expectedMinY - 1e-6);
+            }
+          }
+          for (const rc of s.worldGfx.rects) {
+            expect(
+              rc.y,
+              `direct drawAsher(${lod}) rect y=${rc.y} must be >= ${expectedMinY}`,
+            ).toBeGreaterThanOrEqual(expectedMinY - 1e-6);
+          }
+        }
+
+        // Part B: Frame-cache O(1) spy across 120 diverse ashers (mixed elite, standard, swarm_lod, enraged, affixed)
+        const swarm120: Asher[] = [];
+        const kinds117 = [
+          ['kiln-ram', 'crawler', 18],
+          ['slag-aegis', 'armored', 20],
+          ['ash-warder', 'armored', 20],
+          ['cinder-brood', 'splitter', 16],
+          ['scorch-hexer', 'spitter', 14],
+          ['ash-crawler', 'crawler', 12],
+        ] as const;
+        for (let i = 0; i < 120; i += 1) {
+          const [kind, archetype, radius] = kinds117[i % kinds117.length]!;
+          swarm120.push(
+            makeUnit117({
+              id: 11800 + i,
+              kind,
+              archetype,
+              radius,
+              x: ROAD_LEFT + 30 + ((i * 37) % Math.max(40, Math.floor(ROAD_RIGHT - ROAD_LEFT - 60))),
+              y: obBottom + 12 + (i % 20) * 28,
+              hp: kind === 'kiln-ram' ? 90 : 80,
+              maxHp: kind === 'kiln-ram' ? 260 : 120,
+              shield: kind === 'slag-aegis' || kind === 'ash-warder' ? 40 : 0,
+              maxShield: kind === 'slag-aegis' || kind === 'ash-warder' ? 80 : 0,
+              enraged: kind === 'kiln-ram' ? true : undefined,
+              eliteAffix: i % 3 === 0 ? 'bastion' : undefined,
+            }),
+          );
+        }
+        s.sim.ashers = swarm120;
+        s.renderInterp.snap(s.sim);
+
+        const obSpy = vi.spyOn(s, 'getCombatOnboardingBannerBottomY');
+        const debutSpy = vi.spyOn(s, 'getAshlingDebutPlateBottomY');
+        s.worldGfx.clear();
+        s.fxGfx.clear();
+        s.renderWorld(1);
+
+        expect(
+          obSpy.mock.calls.length,
+          `renderWorld(120 ashers) getCombatOnboardingBannerBottomY must be O(1) (<= 4), got ${obSpy.mock.calls.length}`,
+        ).toBeLessThanOrEqual(4);
+        expect(
+          debutSpy.mock.calls.length,
+          `renderWorld(120 ashers) getAshlingDebutPlateBottomY must be O(1) (<= 8), got ${debutSpy.mock.calls.length}`,
+        ).toBeLessThanOrEqual(8);
+        expect(s.frameAsherDebutBottomY).toBe(-1);
+        expect(s.frameAsherOnboardingBottomY).toBe(-1);
+        obSpy.mockRestore();
+        debutSpy.mockRestore();
+
+        // Part C: Disabling onboarding immediately restores live overlayClip.minY === TOP_ENGAGE_Y (no stale cache)
+        s.onboardingFlow = new OnboardingFlowController({
+          initialProgress: DEFAULT_ONBOARDING_PROGRESS,
+          disabled: true,
+        });
+        expect(s.getCombatOnboardingBannerBottomY(false)).toBe(0);
+        s.worldGfx.clear();
+        s.drawAsher(s.worldGfx, markedUnit, 270, 120, 1, 'elite');
+        expect(s.asherOverlayClipScratch.minY, 'inactive onboarding restores exact TOP_ENGAGE_Y (74)').toBe(
+          TOP_ENGAGE_Y,
+        );
+      } finally {
+        s.onboardingFlow = origOnboardingFlow;
+        s.bossBarBoundsApplied = false;
+        s.bossLawBadgeVisible = false;
+        s.ashlingDebutBanner.reset();
+        s.events.emit('shutdown');
+      }
+    });
+  });
 });
