@@ -18826,6 +18826,119 @@ describe('Wave-18 P1-2 & future-archive guard: corrupted unpersisted boot heal p
   });
 });
 
+describe('Wave-19 P1-2: settleRun() reentrant subscriber reconciliation & sequence guard', () => {
+  it('returns reconciled settlement when subscriber reentrantly calls syncFromStorage() during boot readError recovery, and falls back safely without null/cross-talk on reentrant resetForTesting() or nested settleRun()', () => {
+    // 1. Boot readError (disk already holds bestTide: 12, ash: 100) -> subscriber lifts read block & synchronously calls syncFromStorage()
+    {
+      const backing = createMemoryStorage();
+      const base = createDefaultMetaSaveData();
+      saveMetaSave(backing, {
+        ...base,
+        ash: 100,
+        totalAshEarned: 100,
+        stats: {
+          runsCompleted: 5,
+          victories: 1,
+          bestTide: 12,
+          totalKills: 300,
+        },
+      });
+
+      let blockReads = true;
+      const storage: StorageLike = {
+        getItem: (k) => {
+          if (blockReads) {
+            throw new DOMException('Storage read blocked', 'SecurityError');
+          }
+          return backing.getItem(k);
+        },
+        setItem: (k, v) => backing.setItem(k, v),
+        removeItem: (k) => backing.removeItem(k),
+      };
+
+      const store = new MetaProgressionStore(storage);
+      expect(store.getLastSaveResult().ok).toBe(false);
+      expect(store.getState().ash).toBe(0);
+      expect(store.getState().stats.bestTide).toBe(0);
+
+      let syncedInSubscriber = false;
+      store.subscribe(() => {
+        if (!syncedInSubscriber) {
+          syncedInSubscriber = true;
+          blockReads = false;
+          store.syncFromStorage();
+        }
+      });
+
+      const summary = { outcome: 'defeat' as const, finalTide: 4, kills: 30 };
+      const expectedReconciled = calculateRunAshSettlement(summary, 0, 12, 100);
+      const returned = store.settleRun(summary);
+
+      expect(syncedInSubscriber).toBe(true);
+      expect(store.hasPendingRunSettlementReconciliation()).toBe(false);
+      expect(returned.isNewBestTide).toBe(false);
+      expect(returned.prevBestTide).toBe(12);
+      expect(returned.newBestTide).toBe(12);
+      expect(returned.previousAsh).toBe(100);
+      expect(returned.newAshBalance).toBe(100 + returned.totalAshEarned);
+      expect(returned).toEqual(expectedReconciled);
+      expect(store.getLastRunSettlement()).toEqual(expectedReconciled);
+      expect(store.getState().ash).toBe(100 + returned.totalAshEarned);
+      expect(store.getState().stats.bestTide).toBe(12);
+    }
+
+    // 2. Reentrant resetForTesting() during settleRun() notification must NOT return null or cross-talk reset state
+    {
+      const storage = createMemoryStorage();
+      const store = new MetaProgressionStore(storage);
+      let didReset = false;
+      store.subscribe(() => {
+        if (!didReset) {
+          didReset = true;
+          store.resetForTesting({ ash: 500, totalAshEarned: 500 });
+        }
+      });
+
+      const summary = { outcome: 'defeat' as const, finalTide: 4, kills: 30 };
+      const expectedLocal = calculateRunAshSettlement(summary, 0, 0, 0);
+      const returned = store.settleRun(summary);
+
+      expect(didReset).toBe(true);
+      expect(returned).not.toBeNull();
+      expect(returned).toEqual(expectedLocal);
+      expect(returned.previousAsh).toBe(0);
+      expect(store.getLastRunSettlement()).toBeNull();
+      expect(store.getState().ash).toBe(500);
+    }
+
+    // 3. Reentrant resetForTesting() + nested settleRun() must NOT leak the nested run's settlement to outer caller
+    {
+      const storage = createMemoryStorage();
+      const store = new MetaProgressionStore(storage);
+      let didNestedSettle = false;
+      store.subscribe(() => {
+        if (!didNestedSettle) {
+          didNestedSettle = true;
+          store.resetForTesting({ ash: 250, totalAshEarned: 250 });
+          store.settleRun({ outcome: 'victory', finalTide: 20, kills: 500 });
+        }
+      });
+
+      const outerSummary = { outcome: 'defeat' as const, finalTide: 4, kills: 30 };
+      const expectedOuter = calculateRunAshSettlement(outerSummary, 0, 0, 0);
+      const outerReturned = store.settleRun(outerSummary);
+
+      expect(didNestedSettle).toBe(true);
+      expect(outerReturned).toEqual(expectedOuter);
+      expect(outerReturned.outcome).toBe('defeat');
+      expect(outerReturned.finalTide).toBe(4);
+      expect(outerReturned.kills).toBe(30);
+      expect(store.getLastRunSettlement()?.outcome).toBe('victory');
+      expect(store.getLastRunSettlement()?.finalTide).toBe(20);
+    }
+  });
+});
+
 // Compile-time check that every MetaBonusId exists in META_BONUS_BY_ID
 const _bonusCoverageCheck: readonly MetaBonusId[] = [
   'hull_reinforce',

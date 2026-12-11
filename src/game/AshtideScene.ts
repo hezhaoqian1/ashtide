@@ -9344,6 +9344,9 @@ export class AshtideScene extends Phaser.Scene {
     this.hitstopController.reset();
     this.hitFlashController.reset();
     this.cameraShake.reset();
+    this.pendingFrameShakeMag = 0;
+    this.pendingFrameShakeSuppressed = false;
+    this.pendingFrameShakeFromBossDeath = false;
     this.breachFlashMs = 0;
     this.breachFlashTotalMs = 260;
     this.breachFlashCooldownMs = 0;
@@ -12951,15 +12954,15 @@ export class AshtideScene extends Phaser.Scene {
           this.armoryPillLabel?.setVisible(false);
           this.coolPadLabel?.setVisible(false);
           this.hideOnboardingCueLabels();
-          if (
+          const settledSim = this.sim;
+          const shouldRecordOnboardingRunEnd =
             !this.isMetaPersistenceDisabled() &&
-            !this.onboardingFlow.isDisabled()
-          ) {
+            !this.onboardingFlow.isDisabled();
+          if (shouldRecordOnboardingRunEnd) {
             this.onboardingFlow.recordRunEnded({
               finalTide: ev.finalTide,
               kills: ev.kills,
             });
-            this.flushOnboardingPersistPatch();
           }
           const alreadySettled = this.hasSettledCurrentRun;
           // ZERO SAVE LOSS: always settle immediately on run_end before any 3-act outro plays
@@ -12968,6 +12971,30 @@ export class AshtideScene extends Phaser.Scene {
             finalTide: ev.finalTide,
             kills: ev.kills,
           });
+          if (shouldRecordOnboardingRunEnd) {
+            this.flushOnboardingPersistPatch();
+          }
+          if (this.sim !== settledSim) {
+            this.hitBatchView.length = 0;
+            this.killBatchView.length = 0;
+            this.pendingFrameShakeMag = 0;
+            this.pendingFrameShakeSuppressed = false;
+            this.pendingFrameShakeFromBossDeath = false;
+            this.handledTurretHitAudioEventsScratch.length = 0;
+            this.handledHitAudioEventsScratch.length = 0;
+            this.clearPreStepProjectiles(false);
+            if (this.freshHpTrailIdsScratch.size > 0) {
+              this.freshHpTrailIdsScratch.clear();
+            }
+            this.aliveProjIdScratchValid = false;
+            this.sameTickFireRayCount = 0;
+            this.hasPreStepLaw3Hot = false;
+            this.preStepLaw3HotBeforeTick = false;
+            if (this.aliveIdScratch.size > 0) {
+              this.aliveIdScratch.clear();
+            }
+            return false;
+          }
           if (!alreadySettled) {
             this.settlementRollMs = 0;
             this.resetSettlementOverlayCache();
@@ -27963,8 +27990,13 @@ export class AshtideScene extends Phaser.Scene {
     this.hasSettledCurrentRun = true;
     this.settlementRollTickMs = 0;
     this.settlementRollChimePlayed = false;
+    const settledSim = this.sim;
     const store = this.getMetaStore();
-    this.lastRunSettlement = store.settleRun(summary);
+    const settled = store.settleRun(summary);
+    if (this.sim !== settledSim) {
+      return this.lastRunSettlement;
+    }
+    this.lastRunSettlement = settled;
     this.lastRunSettlementNeedsReconcile = store.hasPendingRunSettlementReconciliation();
     this.lastRunSettlementReconcileCheckedRevision = -1;
     return this.lastRunSettlement;

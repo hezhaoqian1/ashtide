@@ -4,6 +4,7 @@ import {
   META_SAVE_BACKUP_KEY,
   META_SAVE_FUTURE_BACKUP_KEY,
   META_SAVE_KEY,
+  calculateRunAshSettlement,
   computeMetaChecksum,
   createDefaultMetaSaveData,
   createMetaSaveEnvelope,
@@ -891,6 +892,33 @@ type U1bSceneAccess = InstanceType<typeof MockSceneBase> & {
   a11yToastMs: number;
   pointerDownLeft: boolean;
   settlementRollMs: number;
+  hasSettledCurrentRun: boolean;
+  lastRunSettlement: RunAshSettlement | null;
+  lastRunSettlementNeedsReconcile: boolean;
+  endCooldownMs: number;
+  bannerTimerMs: number;
+  frameShakeActive: boolean;
+  pendingFrameShakeMag: number;
+  pendingFrameShakeSuppressed: boolean;
+  pendingFrameShakeFromBossDeath: boolean;
+  freshHpTrailIdsScratch: Set<number>;
+  aliveIdScratch: Set<number>;
+  aliveProjIdScratchValid: boolean;
+  sameTickFireRayCount: number;
+  hasPreStepLaw3Hot: boolean;
+  preStepLaw3HotBeforeTick: boolean;
+  handledTurretHitAudioEventsScratch: SimEvent[];
+  handledHitAudioEventsScratch: SimEvent[];
+  hitBatchView: unknown[];
+  killBatchView: unknown[];
+  preStepProjectiles: Array<{ preHitIdsRef: readonly number[] | null }>;
+  preStepProjById: Map<number, { preHitIdsRef: readonly number[] | null }>;
+  preStepProjectileCount: number;
+  climaxVictoryTriggeredThisRun: boolean;
+  climaxVictoryOutro: {
+    isHoldingSettlement: () => boolean;
+  };
+  bannerLabel: { text: string; visible: boolean };
   touchTracker: {
     onPointerDown: (ev: { pointerId: number; x: number; y: number; wasTouch: boolean; nowMs?: number }) => unknown;
     onPointerUp: (pointerId: number, nowMs?: number) => unknown;
@@ -920,6 +948,7 @@ type U1bSceneAccess = InstanceType<typeof MockSceneBase> & {
   settlementBreakdownLabel: { text: string; visible: boolean; style: { color: string } };
   showcaseHintLabel: { text: string; visible: boolean; style: { color: string } };
   recordOnboardingAim: (aimX: number, aimY: number) => void;
+  startNewRun: (seed: number, preserveSuppressedPointers?: boolean) => void;
   consumeSimEvents: (events: readonly SimEvent[]) => boolean;
   settleRunOnce: (summary: { outcome: 'victory' | 'defeat'; finalTide: number; kills: number }) => RunAshSettlement | null;
   openArmory: (inputLockMs?: number) => void;
@@ -4206,5 +4235,392 @@ describe('U1b Scene UX Integration (src/game/AshtideScene.ts)', () => {
         mockWin.location.search = prevSearch;
       }
     }
+  });
+
+  it('23a. [Wave19 P1-2] Reentrant subscriber syncFromStorage() during settleRunOnce() immediately updates scene lastRunSettlement without fake new-best lock-in', () => {
+    const backing = createMemoryStorage();
+    const base = createDefaultMetaSaveData();
+    saveMetaSave(backing, {
+      ...base,
+      ash: 100,
+      totalAshEarned: 100,
+      stats: {
+        runsCompleted: 5,
+        victories: 1,
+        bestTide: 12,
+        totalKills: 300,
+      },
+    });
+
+    let blockReads = true;
+    mockWin.localStorage = {
+      getItem: (k) => {
+        if (blockReads) {
+          throw new DOMException('Boot read blocked', 'SecurityError');
+        }
+        return backing.getItem(k);
+      },
+      setItem: (k, v) => backing.setItem(k, v),
+      removeItem: (k) => backing.removeItem(k),
+    };
+
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as U1bSceneAccess;
+    const store = scene.getMetaStore();
+    expect(store.getLastSaveResult().ok).toBe(false);
+    expect(store.getState().stats.bestTide).toBe(0);
+
+    let syncedInSubscriber = false;
+    store.subscribe(() => {
+      if (!syncedInSubscriber) {
+        syncedInSubscriber = true;
+        blockReads = false;
+        store.syncFromStorage();
+      }
+    });
+
+    const summary = { outcome: 'defeat' as const, finalTide: 4, kills: 30 };
+    const expectedReconciled = calculateRunAshSettlement(summary, 0, 12, 100);
+    s.sim.phase = 'defeat';
+    s.sim.tide = 4;
+    s.sim.kills = 30;
+    s.sim.summary = {
+      outcome: 'defeat',
+      finalTide: 4,
+      kills: 30,
+      scrap: 60,
+      score: 520,
+      elapsedMs: 25_000,
+    };
+    const returned = s.settleRunOnce(summary);
+
+    expect(syncedInSubscriber).toBe(true);
+    expect(store.hasPendingRunSettlementReconciliation()).toBe(false);
+    expect(s.lastRunSettlementNeedsReconcile).toBe(false);
+    expect(returned).toEqual(expectedReconciled);
+    expect(s.lastRunSettlement).toEqual(expectedReconciled);
+    expect(s.lastRunSettlement?.isNewBestTide).toBe(false);
+    expect(s.lastRunSettlement?.previousAsh).toBe(100);
+    expect(s.lastRunSettlement?.newAshBalance).toBe(100 + expectedReconciled.totalAshEarned);
+
+    const view = scene.getRunSettlementViewState();
+    expect(view).not.toBeNull();
+    expect(view!.settlement).toEqual(expectedReconciled);
+    expect(view!.settlement?.isNewBestTide).toBe(false);
+    expect(view!.newBestBadgeText).toBe('');
+    expect(view!.roll.previousAshBalance).toBe(100);
+    expect(view!.roll.targetAshBalance).toBe(100 + expectedReconciled.totalAshEarned);
+
+    s.events.emit('shutdown');
+  });
+
+  it('23b. [Wave19 P1-2] Reentrant subscriber startNewRun() during run_end -> settleRunOnce() keeps new run clean and aborts stale run_end cleanup', () => {
+    const backing = createMemoryStorage();
+    const base = createDefaultMetaSaveData();
+    saveMetaSave(backing, {
+      ...base,
+      ash: 80,
+      totalAshEarned: 80,
+      onboarding: {
+        completed: true,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: true,
+      },
+    });
+    mockWin.localStorage = backing;
+
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as U1bSceneAccess;
+    const store = scene.getMetaStore();
+    const oldSim = s.sim;
+
+    let restartedInSubscriber = false;
+    store.subscribe(() => {
+      if (!restartedInSubscriber) {
+        restartedInSubscriber = true;
+        s.startNewRun(90210);
+      }
+    });
+
+    s.climaxVictoryTriggeredThisRun = true;
+    s.sim.phase = 'victory';
+    s.sim.tide = 20;
+    s.sim.kills = 420;
+    s.sim.summary = {
+      outcome: 'victory',
+      finalTide: 20,
+      kills: 420,
+      scrap: 500,
+      score: 9_800,
+      elapsedMs: 180_000,
+    };
+    s.consumeSimEvents([
+      { type: 'run_end', tick: 9000, outcome: 'victory', finalTide: 20, kills: 420, score: 9_800 },
+    ]);
+
+    expect(restartedInSubscriber).toBe(true);
+    expect(store.getState().ash).toBeGreaterThan(80);
+    expect(s.sim).not.toBe(oldSim);
+    expect(s.sim.phase).toBe('combat');
+    expect(s.hasSettledCurrentRun).toBe(false);
+    expect(s.lastRunSettlement).toBeNull();
+    expect(s.lastRunSettlementNeedsReconcile).toBe(false);
+    expect(s.endCooldownMs).toBe(0);
+    expect(s.climaxVictoryOutro.isHoldingSettlement()).toBe(false);
+    expect(s.bannerTimerMs).toBeGreaterThan(0);
+    expect(s.bannerLabel.visible).toBe(true);
+    expect(scene.getRunSettlementViewState()).toBeNull();
+
+    s.events.emit('shutdown');
+  });
+
+  it('23c. [Wave19 P1-2 R1 P1] Reentrant subscriber startNewRun() during incomplete-onboarding run_end still settles run ash/stats and persists onboarding patch', () => {
+    // Subcase 1: subscriber restarts on first store notification during run_end when onboarding.completed === false
+    {
+      const backing = createMemoryStorage();
+      const base = createDefaultMetaSaveData();
+      saveMetaSave(backing, {
+        ...base,
+        ash: 80,
+        totalAshEarned: 80,
+        onboarding: {
+          completed: false,
+          aimed: false,
+          shiftedThrottle: false,
+          pickedCard: false,
+        },
+      });
+      mockWin.localStorage = backing;
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as U1bSceneAccess;
+      const store = scene.getMetaStore();
+      const oldSim = s.sim;
+
+      const expectedSettlement = calculateRunAshSettlement(
+        { outcome: 'victory', finalTide: 20, kills: 420 },
+        0,
+        0,
+        80,
+      );
+
+      let restartedInSubscriber = false;
+      store.subscribe(() => {
+        if (!restartedInSubscriber) {
+          restartedInSubscriber = true;
+          s.startNewRun(90210);
+        }
+      });
+
+      s.climaxVictoryTriggeredThisRun = true;
+      s.sim.phase = 'victory';
+      s.sim.tide = 20;
+      s.sim.kills = 420;
+      s.sim.summary = {
+        outcome: 'victory',
+        finalTide: 20,
+        kills: 420,
+        scrap: 500,
+        score: 9_800,
+        elapsedMs: 180_000,
+      };
+      const hitstop = s.consumeSimEvents([
+        { type: 'run_end', tick: 9000, outcome: 'victory', finalTide: 20, kills: 420, score: 9_800 },
+      ]);
+
+      expect(hitstop).toBe(false);
+      expect(restartedInSubscriber).toBe(true);
+      expect(store.getState().ash).toBe(80 + expectedSettlement.totalAshEarned);
+      expect(store.getState().stats.runsCompleted).toBe(1);
+      expect(store.getState().stats.victories).toBe(1);
+      expect(store.getState().stats.bestTide).toBe(20);
+      expect(store.getState().stats.totalKills).toBe(420);
+      expect(store.getState().onboarding.aimed).toBe(true);
+      expect(store.getState().onboarding.shiftedThrottle).toBe(true);
+
+      const persisted = loadMetaSave(backing);
+      expect(persisted.status).toBe('ok');
+      expect(persisted.data.ash).toBe(80 + expectedSettlement.totalAshEarned);
+      expect(persisted.data.stats.runsCompleted).toBe(1);
+      expect(persisted.data.onboarding.aimed).toBe(true);
+      expect(persisted.data.onboarding.shiftedThrottle).toBe(true);
+
+      expect(s.sim).not.toBe(oldSim);
+      expect(s.sim.phase).toBe('combat');
+      expect(s.hasSettledCurrentRun).toBe(false);
+      expect(s.lastRunSettlement).toBeNull();
+      expect(s.endCooldownMs).toBe(0);
+      expect(s.climaxVictoryOutro.isHoldingSettlement()).toBe(false);
+      expect(scene.getRunSettlementViewState()).toBeNull();
+
+      s.events.emit('shutdown');
+    }
+
+    // Subcase 2: subscriber restarts only when onboarding persist patch fires after settleRunOnce()
+    {
+      const backing = createMemoryStorage();
+      const base = createDefaultMetaSaveData();
+      saveMetaSave(backing, {
+        ...base,
+        ash: 50,
+        totalAshEarned: 50,
+        onboarding: {
+          completed: false,
+          aimed: false,
+          shiftedThrottle: false,
+          pickedCard: false,
+        },
+      });
+      mockWin.localStorage = backing;
+
+      const scene = new AshtideScene();
+      scene.create();
+      const s = scene as unknown as U1bSceneAccess;
+      const store = scene.getMetaStore();
+      const oldSim = s.sim;
+
+      const expectedSettlement = calculateRunAshSettlement(
+        { outcome: 'defeat', finalTide: 3, kills: 25 },
+        0,
+        0,
+        50,
+      );
+
+      let restartedOnOnboardingFlush = false;
+      store.subscribe((nextState) => {
+        if (!restartedOnOnboardingFlush && nextState.onboarding.aimed) {
+          restartedOnOnboardingFlush = true;
+          s.startNewRun(90215);
+        }
+      });
+
+      s.sim.phase = 'defeat';
+      s.sim.tide = 3;
+      s.sim.kills = 25;
+      s.sim.summary = {
+        outcome: 'defeat',
+        finalTide: 3,
+        kills: 25,
+        scrap: 40,
+        score: 700,
+        elapsedMs: 30_000,
+      };
+      const hitstop = s.consumeSimEvents([
+        { type: 'run_end', tick: 1800, outcome: 'defeat', finalTide: 3, kills: 25, score: 700 },
+      ]);
+
+      expect(hitstop).toBe(false);
+      expect(restartedOnOnboardingFlush).toBe(true);
+      expect(store.getState().ash).toBe(50 + expectedSettlement.totalAshEarned);
+      expect(store.getState().stats.runsCompleted).toBe(1);
+      expect(store.getState().onboarding.aimed).toBe(true);
+      expect(store.getState().onboarding.shiftedThrottle).toBe(true);
+      expect(s.sim).not.toBe(oldSim);
+      expect(s.sim.phase).toBe('combat');
+      expect(s.hasSettledCurrentRun).toBe(false);
+      expect(s.lastRunSettlement).toBeNull();
+      expect(s.endCooldownMs).toBe(0);
+      expect(scene.getRunSettlementViewState()).toBeNull();
+
+      s.events.emit('shutdown');
+    }
+  });
+
+  it('23d. [Wave19 P1-2 R1 P2] startNewRun() and reentrant run_end early return clear pendingFrameShakeMag and trailing per-tick scratch buffers', () => {
+    const backing = createMemoryStorage();
+    const base = createDefaultMetaSaveData();
+    saveMetaSave(backing, {
+      ...base,
+      ash: 60,
+      totalAshEarned: 60,
+      onboarding: {
+        completed: true,
+        aimed: true,
+        shiftedThrottle: true,
+        pickedCard: true,
+      },
+    });
+    mockWin.localStorage = backing;
+
+    const scene = new AshtideScene();
+    scene.create();
+    const s = scene as unknown as U1bSceneAccess;
+    const store = scene.getMetaStore();
+
+    // Direct startNewRun() clears pendingFrameShakeMag / Suppressed / FromBossDeath
+    s.frameShakeActive = true;
+    s.pendingFrameShakeMag = 14;
+    s.pendingFrameShakeSuppressed = true;
+    s.pendingFrameShakeFromBossDeath = true;
+    s.startNewRun(90211);
+    expect(s.pendingFrameShakeMag).toBe(0);
+    expect(s.pendingFrameShakeSuppressed).toBe(false);
+    expect(s.pendingFrameShakeFromBossDeath).toBe(false);
+
+    // Reentrant subscriber during run_end: populate ALL per-tick scratch buffers AFTER consumeSimEvents
+    // entry cleanup (right before swapping s.sim) so deleting ANY cleanup line in the early-return guard fails!
+    const dummyEvent: SimEvent = {
+      type: 'run_end',
+      tick: 500,
+      outcome: 'defeat',
+      finalTide: 2,
+      kills: 10,
+      score: 200,
+    };
+    const dummyProjSnap = { preHitIdsRef: [42] as readonly number[] | null };
+    let swappedSim = false;
+    store.subscribe(() => {
+      if (!swappedSim) {
+        swappedSim = true;
+        s.frameShakeActive = true;
+        s.pendingFrameShakeMag = 18;
+        s.pendingFrameShakeSuppressed = true;
+        s.pendingFrameShakeFromBossDeath = true;
+        s.hitBatchView.push({ x: 1, y: 2 });
+        s.killBatchView.push({ x: 3, y: 4 });
+        s.preStepProjectiles[0] = dummyProjSnap;
+        s.preStepProjectileCount = 1;
+        s.preStepProjById.set(1, dummyProjSnap);
+        s.freshHpTrailIdsScratch.add(99);
+        s.aliveIdScratch.add(77);
+        s.aliveProjIdScratchValid = true;
+        s.sameTickFireRayCount = 3;
+        s.hasPreStepLaw3Hot = true;
+        s.preStepLaw3HotBeforeTick = true;
+        s.handledHitAudioEventsScratch.push(dummyEvent);
+        s.handledTurretHitAudioEventsScratch.push(dummyEvent);
+        s.sim = { ...s.sim };
+      }
+    });
+
+    s.sim.phase = 'defeat';
+    s.sim.tide = 2;
+    s.sim.kills = 10;
+    const hitstop = s.consumeSimEvents([dummyEvent]);
+
+    expect(hitstop).toBe(false);
+    expect(swappedSim).toBe(true);
+    expect(s.hitBatchView.length).toBe(0);
+    expect(s.killBatchView.length).toBe(0);
+    expect(s.pendingFrameShakeMag).toBe(0);
+    expect(s.pendingFrameShakeSuppressed).toBe(false);
+    expect(s.pendingFrameShakeFromBossDeath).toBe(false);
+    expect(s.preStepProjectileCount).toBe(0);
+    expect(s.preStepProjById.size).toBe(0);
+    expect(dummyProjSnap.preHitIdsRef).toBeNull();
+    expect(s.freshHpTrailIdsScratch.size).toBe(0);
+    expect(s.aliveIdScratch.size).toBe(0);
+    expect(s.aliveProjIdScratchValid).toBe(false);
+    expect(s.sameTickFireRayCount).toBe(0);
+    expect(s.hasPreStepLaw3Hot).toBe(false);
+    expect(s.preStepLaw3HotBeforeTick).toBe(false);
+    expect(s.handledHitAudioEventsScratch.length).toBe(0);
+    expect(s.handledTurretHitAudioEventsScratch.length).toBe(0);
+
+    s.events.emit('shutdown');
   });
 });

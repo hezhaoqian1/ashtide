@@ -728,7 +728,9 @@ export class MetaProgressionStore {
           }
         : {}),
     });
-    return settlement;
+    return this.lastRunSettlement !== null && this.lastRunSettlementSeq === seq
+      ? { ...this.lastRunSettlement }
+      : settlement;
   }
 
   public buildSimOptions(
