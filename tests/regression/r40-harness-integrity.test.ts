@@ -13,7 +13,7 @@ import {
   type BrowserHarnessConfig,
 } from '../../tools/playtest/browser-harness.ts';
 import { MIN_VALID_SCREENSHOT_BYTES } from '../../tools/playtest/cdp.ts';
-import { formatComparableHighVarianceWarning } from '../../tools/playtest/cli.ts';
+import { formatCliUsage, formatComparableHighVarianceWarning } from '../../tools/playtest/cli.ts';
 import {
   ALL_META_CARD_IDS as barrelAllMetaCardIds,
   LIVE_CARD_POOL_COUNTS as barrelLiveCardPoolCounts,
@@ -17515,6 +17515,643 @@ describe('R40 Harness & Stats Integrity Regressions (R40-6..R40-9)', () => {
           makeLtReport({ startTide: 15, finalTide: 18, ltFrame: 500, ltTide: 14 }),
         ).ok,
       ).toBe(false);
+    });
+  });
+
+  describe('[R67-4 / R67-5 / R65-2 / 8a0ee06b-Nit] Mobile CLI portrait defaults, compareDeterminism viewport parity, endless T26+ provenance/honesty, zero-frame wallDurationMs=0, and unlockedCardCount spread parity', () => {
+    it('[R67-4] parseCliArgs defaults --mobile to 390x844@3x while honoring explicit --viewport/--dpr overrides and documenting defaults in formatCliUsage', () => {
+      // Desktop defaults unchanged
+      const desktop = parseCliArgs([]);
+      expect(desktop.mobile).toBe(false);
+      expect(desktop.viewportWidth).toBe(1280);
+      expect(desktop.viewportHeight).toBe(720);
+      expect(desktop.dpr).toBe(1);
+
+      // Bare --mobile, --mobile=true, and space-separated --mobile true all adopt 390x844@3x
+      for (const argv of [['--mobile'], ['--mobile=true'], ['--mobile', 'true']] as const) {
+        const parsed = parseCliArgs(argv);
+        expect(parsed.mobile, `argv=${argv.join(' ')}`).toBe(true);
+        expect(parsed.viewportWidth, `argv=${argv.join(' ')}`).toBe(390);
+        expect(parsed.viewportHeight, `argv=${argv.join(' ')}`).toBe(844);
+        expect(parsed.dpr, `argv=${argv.join(' ')}`).toBe(3);
+      }
+
+      // --mobile=false / --mobile false / overridden --mobile --mobile false keep desktop 1280x720@1x
+      for (const argv of [
+        ['--mobile=false'],
+        ['--mobile', 'false'],
+        ['--mobile', '--mobile', 'false'],
+      ] as const) {
+        const parsed = parseCliArgs(argv);
+        expect(parsed.mobile, `argv=${argv.join(' ')}`).toBe(false);
+        expect(parsed.viewportWidth, `argv=${argv.join(' ')}`).toBe(1280);
+        expect(parsed.viewportHeight, `argv=${argv.join(' ')}`).toBe(720);
+        expect(parsed.dpr, `argv=${argv.join(' ')}`).toBe(1);
+      }
+
+      // Explicit overrides respected regardless of flag order (including desktop dimensions on --mobile)
+      const explicitAfter = parseCliArgs(['--mobile', '--viewport=1280x720', '--dpr=1']);
+      expect(explicitAfter.mobile).toBe(true);
+      expect(explicitAfter.viewportWidth).toBe(1280);
+      expect(explicitAfter.viewportHeight).toBe(720);
+      expect(explicitAfter.dpr).toBe(1);
+
+      const explicitBefore = parseCliArgs(['--viewport=1280x720', '--dpr=1', '--mobile']);
+      expect(explicitBefore.mobile).toBe(true);
+      expect(explicitBefore.viewportWidth).toBe(1280);
+      expect(explicitBefore.viewportHeight).toBe(720);
+      expect(explicitBefore.dpr).toBe(1);
+
+      // Partial overrides: only viewport overridden -> dpr still defaults to 3; only dpr overridden -> viewport defaults to 390x844
+      const onlyVp = parseCliArgs(['--mobile', '--viewport=412x915']);
+      expect(onlyVp.mobile).toBe(true);
+      expect(onlyVp.viewportWidth).toBe(412);
+      expect(onlyVp.viewportHeight).toBe(915);
+      expect(onlyVp.dpr).toBe(3);
+
+      const onlyDpr = parseCliArgs(['--dpr=2', '--mobile']);
+      expect(onlyDpr.mobile).toBe(true);
+      expect(onlyDpr.viewportWidth).toBe(390);
+      expect(onlyDpr.viewportHeight).toBe(844);
+      expect(onlyDpr.dpr).toBe(2);
+
+      // Usage text documents mobile defaults
+      const usage = formatCliUsage();
+      expect(usage).toContain('390x844');
+      expect(usage).toMatch(/--dpr=.*3/);
+    });
+
+    it('[R67-4] compareDeterminism strictly validates environment.viewport own-properties, domain bounds, and desktop vs --mobile parity', () => {
+      const makeVpReport = (
+        vpOverrides?: Partial<PlaytestRunReport['environment']['viewport']>,
+      ): PlaytestRunReport =>
+        makeSampleRunReport({
+          environment: {
+            viewport: {
+              width: 1280,
+              height: 720,
+              dpr: 1,
+              mobile: false,
+              backingWidth: 405,
+              backingHeight: 720,
+              textResolution: 2,
+              ...vpOverrides,
+            },
+          },
+        });
+
+      const desktop = makeVpReport();
+      const desktopOmittedMobile = makeSampleRunReport(); // defaultViewport omits mobile
+      const mobile = makeVpReport({
+        width: 390,
+        height: 844,
+        dpr: 3,
+        mobile: true,
+        backingWidth: 1170,
+        backingHeight: 2080,
+        textResolution: 3,
+      });
+
+      // Identical desktop (including omitted mobile === false compat) and identical mobile pass
+      expect(compareDeterminism(desktop, makeVpReport())).toEqual([]);
+      expect(compareDeterminism(desktop, desktopOmittedMobile)).toEqual([]);
+      expect(compareDeterminism(mobile, makeVpReport({
+        width: 390,
+        height: 844,
+        dpr: 3,
+        mobile: true,
+        backingWidth: 1170,
+        backingHeight: 2080,
+        textResolution: 3,
+      }))).toEqual([]);
+
+      // Null-prototype own viewport passes
+      const nullProtoVp = Object.assign(
+        Object.create(null) as Record<string, unknown>,
+        desktop.environment.viewport,
+      ) as unknown as PlaytestRunReport['environment']['viewport'];
+      expect(
+        compareDeterminism(desktop, {
+          ...desktop,
+          environment: { ...desktop.environment, viewport: nullProtoVp },
+        }),
+      ).toEqual([]);
+
+      // Desktop vs mobile MUST fail across all 7 viewport keys
+      const desktopVsMobileFields = compareDeterminism(desktop, mobile).map((m) => m.field);
+      for (const key of [
+        'width',
+        'height',
+        'dpr',
+        'mobile',
+        'backingWidth',
+        'backingHeight',
+        'textResolution',
+      ] as const) {
+        expect(
+          desktopVsMobileFields,
+          `desktop vs mobile must flag environment.viewport.${key}`,
+        ).toContain(`environment.viewport.${key}`);
+      }
+
+      // Single-field drift for each of the 7 keys
+      const singleDrifts: ReadonlyArray<
+        readonly [string, Partial<PlaytestRunReport['environment']['viewport']>]
+      > = [
+        ['width', { width: 390 }],
+        ['height', { height: 844 }],
+        ['dpr', { dpr: 3 }],
+        ['mobile', { mobile: true }],
+        ['backingWidth', { backingWidth: 1170 }],
+        ['backingHeight', { backingHeight: 2080 }],
+        ['textResolution', { textResolution: 3 }],
+      ];
+      for (const [key, patch] of singleDrifts) {
+        const diff = compareDeterminism(desktop, makeVpReport(patch));
+        expect(
+          diff.map((m) => m.field),
+          `single-field drift on ${key}`,
+        ).toEqual([`environment.viewport.${key}`]);
+      }
+
+      // Missing / non-plain / prototype-inherited environment.viewport (both dual and single) MUST fail
+      const missingVpEnv = { ...(desktop.environment as unknown as Record<string, unknown>) };
+      delete missingVpEnv['viewport'];
+      const missingVpRep: PlaytestRunReport = {
+        ...desktop,
+        environment: missingVpEnv as unknown as PlaytestRunReport['environment'],
+      };
+      expect(compareDeterminism(missingVpRep, missingVpRep).map((m) => m.field)).toContain(
+        'environment.viewport',
+      );
+
+      const protoVpEnv = Object.assign(
+        Object.create({ viewport: desktop.environment.viewport }) as Record<string, unknown>,
+        missingVpEnv,
+      );
+      const protoVpRep: PlaytestRunReport = {
+        ...desktop,
+        environment: protoVpEnv as unknown as PlaytestRunReport['environment'],
+      };
+      expect(compareDeterminism(protoVpRep, protoVpRep).map((m) => m.field)).toContain(
+        'environment.viewport',
+      );
+      expect(compareDeterminism(desktop, protoVpRep).map((m) => m.field)).toContain(
+        'environment.viewport',
+      );
+
+      for (const badVp of [null, [], '1280x720', 42]) {
+        const badVpRep: PlaytestRunReport = {
+          ...desktop,
+          environment: {
+            ...desktop.environment,
+            viewport: badVp as unknown as PlaytestRunReport['environment']['viewport'],
+          },
+        };
+        expect(compareDeterminism(badVpRep, badVpRep).map((m) => m.field)).toContain(
+          'environment.viewport',
+        );
+      }
+
+      // Prototype-inherited numeric viewport keys (both dual and single) MUST fail
+      const numericKeys = [
+        'width',
+        'height',
+        'dpr',
+        'backingWidth',
+        'backingHeight',
+        'textResolution',
+      ] as const;
+      for (const key of numericKeys) {
+        const vpClone: Record<string, unknown> = { ...desktop.environment.viewport };
+        const val = vpClone[key];
+        delete vpClone[key];
+        const protoSubVp = Object.assign(Object.create({ [key]: val }) as Record<string, unknown>, vpClone);
+        const rep: PlaytestRunReport = {
+          ...desktop,
+          environment: {
+            ...desktop.environment,
+            viewport: protoSubVp as unknown as PlaytestRunReport['environment']['viewport'],
+          },
+        };
+        expect(
+          compareDeterminism(rep, rep).map((m) => m.field),
+          `dual prototype-inherited environment.viewport.${key} must fail`,
+        ).toContain(`environment.viewport.${key}`);
+        expect(
+          compareDeterminism(desktop, rep).map((m) => m.field),
+          `single prototype-inherited environment.viewport.${key} must fail`,
+        ).toContain(`environment.viewport.${key}`);
+      }
+
+      // Prototype-inherited mobile: true vs own mobile: true MUST fail
+      const mobileOwn = makeVpReport({ mobile: true });
+      const mobileVpWithoutOwn: Record<string, unknown> = { ...mobileOwn.environment.viewport };
+      delete mobileVpWithoutOwn['mobile'];
+      const protoMobileVp = Object.assign(
+        Object.create({ mobile: true }) as Record<string, unknown>,
+        mobileVpWithoutOwn,
+      );
+      const protoMobileRep: PlaytestRunReport = {
+        ...mobileOwn,
+        environment: {
+          ...mobileOwn.environment,
+          viewport: protoMobileVp as unknown as PlaytestRunReport['environment']['viewport'],
+        },
+      };
+      expect(compareDeterminism(mobileOwn, protoMobileRep).map((m) => m.field)).toContain(
+        'environment.viewport.mobile',
+      );
+
+      // Dual invalid domain values MUST fail (never silently equal)
+      for (const badNum of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, null, '1280']) {
+        const badNumRep = makeVpReport({ width: badNum as unknown as number });
+        expect(
+          compareDeterminism(badNumRep, badNumRep).map((m) => m.field),
+          `dual invalid width=${String(badNum)} must fail`,
+        ).toContain('environment.viewport.width');
+      }
+      for (const badMobile of ['true', 1, null, {}]) {
+        const badMobileRep = makeVpReport({ mobile: badMobile as unknown as boolean });
+        expect(
+          compareDeterminism(badMobileRep, badMobileRep).map((m) => m.field),
+          `dual invalid mobile=${String(badMobile)} must fail`,
+        ).toContain('environment.viewport.mobile');
+      }
+    });
+
+    it('[R67-5] lifts endless-mode T25+/50/40 truncation caps to 1000/2000 in validateCoreSingleRunProvenance and T21..T1000 in validatePlaytestDocHonesty', () => {
+      const makeEndlessReport = (
+        tideCount: number,
+        upgradesPickedCount: number,
+        combatFrames: number,
+        combatRafCount: number,
+        finalTideOverride?: number,
+      ): PlaytestRunReport => {
+        const perTideFrames = Math.floor(combatFrames / tideCount);
+        const remainder = combatFrames - perTideFrames * tideCount;
+        const tideTimeline: PlaytestRunReport['gameplay']['tideTimeline'][number][] = [];
+        const perfByTide: Record<string, PlaytestRunReport['performance']['perfByTide'][string]> = {};
+        const peakConcurrentByTide: Record<string, number> = {};
+        for (let t = 1; t <= tideCount; t += 1) {
+          const cf = t === tideCount ? perTideFrames + remainder : perTideFrames;
+          tideTimeline.push({
+            tide: t,
+            startTick: (t - 1) * 500,
+            endTick: t * 500,
+            hpStart: 120,
+            hpEnd: 120,
+            hpLost: 0,
+            killsInTide: 80,
+            overheatsInTide: 0,
+            peakConcurrent: 20,
+            combatFrames: cf,
+            redlineFrames: Math.floor(cf * 0.7),
+            overheatedFrames: 0,
+            throttleTierFrames: [Math.floor(cf * 0.2), Math.floor(cf * 0.6), cf - Math.floor(cf * 0.2) - Math.floor(cf * 0.6), 0],
+          });
+          perfByTide[String(t)] = {
+            combatFrames: cf,
+            frameWorkMs: { count: cf, min: 0.5, avg: 1.0, p50: 1.0, p95: 1.8, p99: 2.4, max: 3.0 },
+            simActiveCombatFrames: cf,
+            simActiveFrameWorkMs: { count: cf, min: 0.5, avg: 1.0, p50: 1.0, p95: 1.8, p99: 2.4, max: 3.0 },
+            peakConcurrent: 20,
+          };
+          peakConcurrentByTide[String(t)] = 20;
+        }
+        const totalRedline = tideTimeline.reduce((acc, e) => acc + e.redlineFrames, 0);
+        const measuredFrames = combatFrames + tideCount * 20;
+        const wallDurationMs = roundMetric(measuredFrames * 4.0, 2);
+        const combatWallDurationMs = roundMetric(combatFrames * 4.0, 2);
+        return makeSampleRunReport({
+          mode: 'normal',
+          policy: 'tactical',
+          gameplay: {
+            outcome: 'defeat',
+            finalTide: finalTideOverride ?? tideCount,
+            finalTick: tideCount * 500,
+            finalHp: 0,
+            maxHp: 120,
+            kills: tideCount * 80,
+            overheatCount: 0,
+            combatFrames,
+            measuredFrames,
+            renderedFrames: measuredFrames,
+            warmupFrames: 0,
+            redlineFrames: totalRedline,
+            redlineFrameRatio: roundMetric(totalRedline / combatFrames, 4),
+            overheatedFrames: 0,
+            overheatedFrameRatio: 0,
+            throttleTierFrames: [
+              tideTimeline.reduce((acc, e) => acc + e.throttleTierFrames[0], 0),
+              tideTimeline.reduce((acc, e) => acc + e.throttleTierFrames[1], 0),
+              tideTimeline.reduce((acc, e) => acc + e.throttleTierFrames[2], 0),
+              0,
+            ],
+            upgradesPickedCount,
+            peakConcurrentByTide,
+            tideTimeline,
+          },
+          performance: {
+            warmupFrames: 0,
+            measuredFrames,
+            wallDurationMs,
+            combatWallDurationMs,
+            effectiveFps: roundMetric((measuredFrames * 1000) / wallDurationMs, 2),
+            combatEffectiveFps: roundMetric(1000 / 4.0, 2),
+            hitstopFrozenFrames: 0,
+            hitstopFrozenFrameRatio: 0,
+            frameWorkMs: { count: measuredFrames, min: 0.5, avg: 1.0, p50: 1.0, p95: 1.8, p99: 2.4, max: 3.0 },
+            combatFrameWorkMs: { count: combatFrames, min: 0.5, avg: 1.0, p50: 1.0, p95: 1.8, p99: 2.4, max: 3.0 },
+            simActiveCombatFrameWorkMs: { count: combatFrames, min: 0.5, avg: 1.0, p50: 1.0, p95: 1.8, p99: 2.4, max: 3.0 },
+            rafDtMs: { count: measuredFrames - 1, min: 3.5, avg: 4.0, p50: 4.0, p95: 4.5, p99: 5.0, max: 6.0 },
+            combatRafDtMs: { count: combatRafCount, min: 3.5, avg: 4.0, p50: 4.0, p95: 4.5, p99: 5.0, max: 6.0 },
+            perfByTide,
+          },
+        });
+      };
+
+      // 1. Legitimate T40 endless run with 170 combat-segment drops (exceeds old 3*25+40=115 cap, within 3*40+60=180)
+      const endlessT40 = makeEndlessReport(40, 60, 20_000, 19_830);
+      expect(validateCoreSingleRunProvenance(endlessT40, 'EndlessT40')).toEqual([]);
+      expect(validateRunReport('EndlessT40', endlessT40).ok).toBe(true);
+
+      // 2. Legitimate T120 endless run (> old 50-entry scan cap on perfByTide & tideTimeline) with 500 drops (within 3*120+180=540)
+      const endlessT120 = makeEndlessReport(120, 180, 60_000, 59_500);
+      expect(validateCoreSingleRunProvenance(endlessT120, 'EndlessT120')).toEqual([]);
+      expect(validateRunReport('EndlessT120', endlessT120).ok).toBe(true);
+
+      // 3. Forged run exceeding even the real T40 drop allowance (3*40+60=180 -> min=19820) MUST still fail
+      const forgedT40Drops = makeEndlessReport(40, 60, 20_000, 19_800);
+      expect(
+        validateCoreSingleRunProvenance(forgedT40Drops, 'ForgedT40Drops').some((e) =>
+          e.includes('performance.combatRafDtMs.count'),
+        ),
+      ).toBe(true);
+
+      // 4. Forged huge finalTide=5000 with only 10 active tides is still bounded by observedActiveTides (10) & cap (1000/2000)
+      const forgedHugeFinalTide = makeEndlessReport(10, 5000, 10_000, 9_900, 5000);
+      expect(
+        validateCoreSingleRunProvenance(forgedHugeFinalTide, 'ForgedHugeFinalTide').some((e) =>
+          e.includes('performance.combatRafDtMs.count'),
+        ),
+      ).toBe(true);
+    });
+
+    it('[R67-5] validatePlaytestDocHonesty recognizes endless T21..T1000 tide ranges and mentions while preserving T0..T3 throttle-tier exclusion', () => {
+      const tmpScreensDir = mkdtempSync(join(tmpdir(), 'ashtide-r67-5-screens-'));
+      try {
+        const pngNames = Array.from({ length: 8 }, (_, idx) => `76d28bc-shot-${idx + 1}.png`);
+        const validPng = makeValidSyntheticPng(12_000);
+        for (let i = 0; i < pngNames.length; i += 1) {
+          writeFileSync(join(tmpScreensDir, pngNames[i]!), validPng);
+        }
+        const totalCards = ALL_IMPLEMENTED_UPGRADE_CARDS.length;
+        const activeCards = totalCards - META_GATED_CARD_IDS.size;
+        const kilnRamName = EXPANSION_ASHLING_BY_ID['kiln-ram']!.name;
+        const baseDoc = [
+          '# 灰潮无尽报告（`github/main@76d28bc`）',
+          `> \`unlockAllCards=false\`（\`${activeCards}/${totalCards}\` 实时卡池），\`#10 ${EXPANSION_ASHLING_BY_ID['flare-skitter']!.name}\`、\`#11 ${EXPANSION_ASHLING_BY_ID['cinder-brood']!.name}\`、\`#12 ${kilnRamName}\`，\`spreadRatio = 3.2%\`。`,
+          ...pngNames.map((n, i) => `![实拍 ${i + 1}](../tools/playtest/screens/${n})`),
+        ].join('\n\n');
+
+        // Valid endless mentions that previously caused false positives (T5-T26 fell back to T5; T26 ignored so entity bound to T3)
+        const endlessValidDoc = [
+          baseDoc,
+          `无尽长局 T5-T26 区间内观察到${kilnRamName}高频冲锋。`,
+          `第 3 潮遭遇常规先遣，T26 再次出现${kilnRamName}编队。`,
+          `T3 轻压过渡，第 1000 潮仍稳定刷出${kilnRamName}。`,
+          `T2 初期热身，Tide 42 遭遇${kilnRamName}并配合 T0→T3 换档压制。`,
+        ].join('\n\n');
+        const validHonesty = validatePlaytestDocHonesty(endlessValidDoc, tmpScreensDir, {
+          requireFullExpansionRoster: true,
+        });
+        expect(validHonesty.errors).toEqual([]);
+        expect(validHonesty.ok).toBe(true);
+
+        // Reverse arrow T26→T5 (destination T5 < debutTide T12) MUST still be caught
+        const reverseArrowDoc = `${baseDoc}\n\n从 T26→T5 倒叙记录${kilnRamName}登场。`;
+        const reverseRes = validatePlaytestDocHonesty(reverseArrowDoc, tmpScreensDir, {
+          requireFullExpansionRoster: true,
+        });
+        expect(reverseRes.ok).toBe(false);
+        expect(reverseRes.errors.some((e) => e.includes('Debut-tide inconsistency'))).toBe(true);
+      } finally {
+        rmSync(tmpScreensDir, { recursive: true, force: true });
+      }
+    });
+
+    it('[R65-2] validateCoreSingleRunProvenance allows wallDurationMs === 0 when measuredFrames === 0 without 0/0 NaN overflow while keeping > 0 when measuredFrames > 0', () => {
+      const zeroStats: PercentileStats = { count: 0, min: 0, avg: 0, p50: 0, p95: 0, p99: 0, max: 0 };
+      const makeZeroMeasuredTimeout = (overrides?: {
+        readonly wallDurationMs?: number;
+        readonly combatWallDurationMs?: number;
+        readonly effectiveFps?: number;
+        readonly combatEffectiveFps?: number;
+      }): PlaytestRunReport =>
+        makeSampleRunReport({
+          mode: 'normal',
+          policy: 'tactical',
+          gameplay: {
+            outcome: 'timeout',
+            finalTide: 1,
+            finalTick: 0,
+            finalHp: 120,
+            maxHp: 120,
+            kills: 0,
+            overheatCount: 0,
+            warmupFrames: 0,
+            measuredFrames: 0,
+            renderedFrames: 0,
+            combatFrames: 0,
+            redlineFrames: 0,
+            redlineFrameRatio: 0,
+            overheatedFrames: 0,
+            overheatedFrameRatio: 0,
+            throttleTierFrames: [0, 0, 0, 0],
+            peakConcurrentByTide: {},
+            tideTimeline: [],
+          },
+          performance: {
+            warmupFrames: 0,
+            measuredFrames: 0,
+            wallDurationMs: overrides?.wallDurationMs ?? 0,
+            combatWallDurationMs: overrides?.combatWallDurationMs ?? 0,
+            effectiveFps: overrides?.effectiveFps ?? 0,
+            combatEffectiveFps: overrides?.combatEffectiveFps ?? 0,
+            hitstopFrozenFrames: 0,
+            hitstopFrozenFrameRatio: 0,
+            rafDtMs: zeroStats,
+            frameWorkMs: zeroStats,
+            combatRafDtMs: zeroStats,
+            combatFrameWorkMs: zeroStats,
+            simActiveCombatFrameWorkMs: zeroStats,
+            perfByTide: {},
+          },
+          screenshots: [],
+        });
+
+      // 1. Legitimate zero-measured timeout with wallDurationMs=0 & effectiveFps=0 must pass with zero NaN overflow
+      const zeroClean = makeZeroMeasuredTimeout();
+      expect(
+        validateCoreSingleRunProvenance(zeroClean, 'ZeroMeasuredClean', { allowNormalTimeout: true }),
+      ).toEqual([]);
+      expect(validateRunReport('ZeroMeasuredClean', zeroClean, { allowTimeout: true }).ok).toBe(true);
+
+      // 2. Forged non-zero effectiveFps or combatEffectiveFps on zero-frame zero-wall run MUST still fail
+      const forgedFps = makeZeroMeasuredTimeout({ effectiveFps: 60 });
+      expect(
+        validateCoreSingleRunProvenance(forgedFps, 'ZeroMeasuredForgedFps', {
+          allowNormalTimeout: true,
+        }).some((e) => e.includes('performance.effectiveFps')),
+      ).toBe(true);
+      const forgedCombatFps = makeZeroMeasuredTimeout({ combatEffectiveFps: 60 });
+      expect(
+        validateCoreSingleRunProvenance(forgedCombatFps, 'ZeroMeasuredForgedCombatFps', {
+          allowNormalTimeout: true,
+        }).some((e) => e.includes('performance.combatEffectiveFps')),
+      ).toBe(true);
+
+      // 3. Negative wallDurationMs with measuredFrames=0 MUST fail
+      const negWall = makeZeroMeasuredTimeout({ wallDurationMs: -1 });
+      expect(
+        validateCoreSingleRunProvenance(negWall, 'ZeroMeasuredNegWall', {
+          allowNormalTimeout: true,
+        }).some((e) => e.includes('performance.wallDurationMs')),
+      ).toBe(true);
+
+      // 4. Positive measuredFrames with wallDurationMs=0 MUST still fail strictly (> 0 required)
+      const posFramesZeroWall = makeSampleRunReport({
+        performance: { wallDurationMs: 0 },
+      });
+      expect(
+        validateCoreSingleRunProvenance(posFramesZeroWall, 'PosFramesZeroWall').some((e) =>
+          e.includes('performance.wallDurationMs'),
+        ),
+      ).toBe(true);
+
+      // 5. Positive measuredFrames with combatFrames=0 & combatWallDurationMs=0 (timeout before combat) must pass safely
+      const preCombatTimeout = makeSampleRunReport({
+        mode: 'normal',
+        policy: 'tactical',
+        environment: { screenshotsEnabled: false },
+        gameplay: {
+          outcome: 'timeout',
+          finalTide: 1,
+          finalTick: 0,
+          finalHp: 120,
+          maxHp: 120,
+          kills: 0,
+          overheatCount: 0,
+          warmupFrames: 0,
+          measuredFrames: 10,
+          renderedFrames: 10,
+          combatFrames: 0,
+          redlineFrames: 0,
+          redlineFrameRatio: 0,
+          overheatedFrames: 0,
+          overheatedFrameRatio: 0,
+          throttleTierFrames: [0, 0, 0, 0],
+          peakConcurrentByTide: {},
+          tideTimeline: [],
+        },
+        performance: {
+          warmupFrames: 0,
+          measuredFrames: 10,
+          wallDurationMs: 166.67,
+          combatWallDurationMs: 0,
+          effectiveFps: 60,
+          combatEffectiveFps: 0,
+          hitstopFrozenFrames: 0,
+          hitstopFrozenFrameRatio: 0,
+          rafDtMs: { count: 9, min: 15, avg: 16.6, p50: 16.6, p95: 17, p99: 18, max: 18 },
+          frameWorkMs: { count: 10, min: 0.5, avg: 1.0, p50: 1.0, p95: 1.5, p99: 2.0, max: 2.0 },
+          combatRafDtMs: zeroStats,
+          combatFrameWorkMs: zeroStats,
+          simActiveCombatFrameWorkMs: zeroStats,
+          perfByTide: {},
+        },
+        screenshots: [],
+      });
+      expect(
+        validateCoreSingleRunProvenance(preCombatTimeout, 'PreCombatTimeout', {
+          allowNormalTimeout: true,
+        }),
+      ).toEqual([]);
+    });
+
+    it('[8a0ee06b-Nit] evaluateComparableMultiRunSpread enforces own-property and domain validation on gameplay.unlockedCardCount', () => {
+      const cleanA = makeSampleRunReport({ gameplay: { unlockedCardCount: 16 } });
+      const cleanB = makeSampleRunReport({ gameplay: { unlockedCardCount: 16 } });
+      expect(evaluateComparableMultiRunSpread([cleanA, cleanB]).comparable).toBe(true);
+
+      const nullA = makeSampleRunReport({ gameplay: { unlockedCardCount: null } });
+      const nullB = makeSampleRunReport({ gameplay: { unlockedCardCount: null } });
+      expect(evaluateComparableMultiRunSpread([nullA, nullB]).comparable).toBe(true);
+
+      const stripUnlocked = (rep: PlaytestRunReport): PlaytestRunReport => {
+        const gOwn: Record<string, unknown> = { ...(rep.gameplay as unknown as Record<string, unknown>) };
+        delete gOwn['unlockedCardCount'];
+        return { ...rep, gameplay: gOwn as unknown as PlaytestRunReport['gameplay'] };
+      };
+
+      // Dual missing unlockedCardCount MUST be rejected
+      const dualMissing = evaluateComparableMultiRunSpread([stripUnlocked(cleanA), stripUnlocked(cleanB)]);
+      expect(dualMissing.comparable).toBe(false);
+      expect(dualMissing.issues.some((e) => e.includes('gameplay.unlockedCardCount'))).toBe(true);
+
+      // Single missing vs own null MUST be rejected
+      const nullVsMissing = evaluateComparableMultiRunSpread([nullA, stripUnlocked(cleanB)]);
+      expect(nullVsMissing.comparable).toBe(false);
+      expect(nullVsMissing.issues.some((e) => e.includes('gameplay.unlockedCardCount'))).toBe(true);
+
+      // Dual prototype-inherited unlockedCardCount MUST be rejected
+      const makeProtoUnlocked = (rep: PlaytestRunReport): PlaytestRunReport => {
+        const gOwn: Record<string, unknown> = { ...(rep.gameplay as unknown as Record<string, unknown>) };
+        delete gOwn['unlockedCardCount'];
+        const protoGameplay = Object.assign(
+          Object.create({ unlockedCardCount: 16 }) as Record<string, unknown>,
+          gOwn,
+        );
+        return { ...rep, gameplay: protoGameplay as unknown as PlaytestRunReport['gameplay'] };
+      };
+      const dualProto = evaluateComparableMultiRunSpread([
+        makeProtoUnlocked(cleanA),
+        makeProtoUnlocked(cleanB),
+      ]);
+      expect(dualProto.comparable).toBe(false);
+      expect(dualProto.issues.some((e) => e.includes('gameplay.unlockedCardCount'))).toBe(true);
+
+      // Direct Object.prototype.unlockedCardCount pollution on stripped pair MUST be rejected
+      const objProto = Object.prototype as Record<string, unknown>;
+      try {
+        Object.defineProperty(objProto, 'unlockedCardCount', {
+          value: 16,
+          configurable: true,
+          writable: true,
+        });
+        const pollutedSpread = evaluateComparableMultiRunSpread([
+          stripUnlocked(cleanA),
+          stripUnlocked(cleanB),
+        ]);
+        expect(pollutedSpread.comparable).toBe(false);
+        expect(pollutedSpread.issues.some((e) => e.includes('gameplay.unlockedCardCount'))).toBe(true);
+      } finally {
+        delete objProto['unlockedCardCount'];
+      }
+
+      // Dual invalid domain values MUST be rejected
+      for (const badVal of [-1, 1.5, Number.NaN, '16', undefined]) {
+        const badA = makeSampleRunReport({
+          gameplay: { unlockedCardCount: badVal as unknown as number },
+        });
+        const badB = makeSampleRunReport({
+          gameplay: { unlockedCardCount: badVal as unknown as number },
+        });
+        const badRes = evaluateComparableMultiRunSpread([badA, badB]);
+        expect(badRes.comparable, `dual invalid unlockedCardCount=${String(badVal)}`).toBe(false);
+        expect(badRes.issues.some((e) => e.includes('gameplay.unlockedCardCount'))).toBe(true);
+      }
     });
   });
 });
