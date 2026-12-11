@@ -1,3 +1,4 @@
+import { FLARE_SKITTER_POUNCE_MIN_Y, TOP_ENGAGE_Y } from '../sim/constants';
 import {
   ASH_WARDER_CRIT_FLASH_HEX,
   ASH_WARDER_CRIT_PULSE_HZ,
@@ -12,9 +13,10 @@ import {
   computeKilnRamPreEnrageRatio,
   computeScorchHexerApproachRatio,
   isAshWarderCriticalAuraUnstable,
+  isKilnRamVisualEnraged,
   isSlagAegisShieldCracking,
 } from './ashlingVisuals';
-import { clamp, clamp01, sanitizeDtMs } from './config';
+import { DEFAULT_FEEL_CONFIG, clamp, clamp01, sanitizeDtMs } from './config';
 import type {
   AshlingEliteAffixId,
   EnemyArchetype,
@@ -53,6 +55,9 @@ const CANVAS_ZERO_SHAKE: MutableShakeSample = {
   offsetY: 0,
   rotationRad: 0,
 };
+
+const CANVAS_SHAKE_OVERRIDE_MAX_OFFSET_PX = 24;
+const CANVAS_SHAKE_OVERRIDE_MAX_ROTATION_RAD = 0.12;
 
 interface MutableScorchHexerApproachScratch {
   kind: string;
@@ -200,7 +205,6 @@ const MUTED_SCORCH_NEAR_CORE = '#D99226';
 const BRIGHT_SCORCH_NEAR_CORE = '#FEF08A';
 const SCORCH_WAKE_NEAR_DEATH_MIN_Y = 560;
 const SCORCH_WAKE_NEAR_ZONE_BACKING_ALPHA = 0.86;
-const FLARE_SKITTER_POUNCE_MIN_Y = 600;
 const FLARE_SKITTER_POUNCE_PULSE_HZ = 1.8;
 const FLARE_SKITTER_POUNCE_BACKING_ALPHA = 0.84;
 const FLARE_SKITTER_POUNCE_BACK_START_RAD = (5 * Math.PI) / 180;
@@ -705,6 +709,56 @@ const EMPTY_RENDER_OPTIONS: RenderCanvasOptions = {};
 
 function finiteOr(value: number, fallback: number): number {
   return Number.isFinite(value) ? value : fallback;
+}
+
+function sanitizeShakeComponent(value: number, maxAbs: number): number {
+  if (!Number.isFinite(value) || value === 0) {
+    return 0;
+  }
+  return clamp(value, -maxAbs, maxAbs);
+}
+
+function isCanvasEnemyVisualEnraged(enemy: RenderEnemySnapshot): boolean {
+  if (enemy.species === 'kiln-ram') {
+    if (Number.isFinite(enemy.hp) && enemy.hp <= 0) {
+      return false;
+    }
+    KILN_RAM_PRE_ENRAGE_SCRATCH.kind = 'kiln-ram';
+    KILN_RAM_PRE_ENRAGE_SCRATCH.shield = enemy.shield;
+    KILN_RAM_PRE_ENRAGE_SCRATCH.maxShield = enemy.maxShield;
+    KILN_RAM_PRE_ENRAGE_SCRATCH.hp = enemy.hp;
+    KILN_RAM_PRE_ENRAGE_SCRATCH.maxHp = enemy.maxHp;
+    KILN_RAM_PRE_ENRAGE_SCRATCH.enraged = enemy.enraged;
+    return isKilnRamVisualEnraged(KILN_RAM_PRE_ENRAGE_SCRATCH);
+  }
+  return enemy.enraged === true;
+}
+
+function isEnemySelfDestructVolatile(enemy: RenderEnemySnapshot): boolean {
+  return enemy.selfDestructOnAttack === true;
+}
+
+function isActiveWarderGroundAuraEmitter(
+  enemy: RenderEnemySnapshot,
+  isHorizontal: boolean,
+): boolean {
+  const rawRadius = enemy.bulwarkAuraRadius;
+  if (rawRadius === undefined || !Number.isFinite(rawRadius) || rawRadius <= 0) {
+    return false;
+  }
+  if (!Number.isFinite(enemy.hp) || enemy.hp <= 0) {
+    return false;
+  }
+  if (!Number.isFinite(enemy.x) || !Number.isFinite(enemy.y)) {
+    return false;
+  }
+  if (!Number.isFinite(enemy.radius) || enemy.radius <= 0) {
+    return false;
+  }
+  if (!isHorizontal && enemy.y + enemy.radius <= TOP_ENGAGE_Y) {
+    return false;
+  }
+  return true;
 }
 
 function sanitizeRoad(
@@ -1216,17 +1270,12 @@ function drawEnemyGroundAuras(
   turret: RenderTurretSnapshot,
   flashIntensity: number,
 ): void {
+  const isHorizontal = road.orientation === 'horizontal';
   let hasActiveWarderAura = false;
   let hasChargingHexer = false;
   for (let i = 0; i < enemies.length; i += 1) {
     const enemy = enemies[i]!;
-    const rawRadius = enemy.bulwarkAuraRadius;
-    if (
-      rawRadius !== undefined &&
-      Number.isFinite(rawRadius) &&
-      rawRadius > 0 &&
-      !(Number.isFinite(enemy.hp) && enemy.hp <= 0)
-    ) {
+    if (isActiveWarderGroundAuraEmitter(enemy, isHorizontal)) {
       hasActiveWarderAura = true;
     }
     if (isChargingScorchHexer(enemy)) {
@@ -1248,7 +1297,6 @@ function drawEnemyGroundAuras(
   const hexAlpha = clamp(0.95 + 0.05 * safeFlash, 0, 1);
   const crestAlpha = clamp(0.88 + 0.12 * safeFlash, 0, 1);
 
-  const isHorizontal = road.orientation === 'horizontal';
   const defenseLine = resolveRoadDefenseLine(road, turret);
   const safeTurretX = finiteOr(turret.x, (road.left + road.right) * 0.5);
   const safeTurretY = finiteOr(turret.y, (road.top + road.bottom) * 0.5);
@@ -1280,16 +1328,12 @@ function drawEnemyGroundAuras(
     ctx.fillStyle = colors.warderAuraDisc;
     for (let i = 0; i < enemies.length; i += 1) {
       const enemy = enemies[i]!;
-      const rawRadius = enemy.bulwarkAuraRadius;
-      if (rawRadius === undefined || !Number.isFinite(rawRadius) || rawRadius <= 0) {
+      if (!isActiveWarderGroundAuraEmitter(enemy, isHorizontal)) {
         continue;
       }
-      if (Number.isFinite(enemy.hp) && enemy.hp <= 0) {
-        continue;
-      }
-      const ex = finiteOr(enemy.x, 0);
-      const ey = finiteOr(enemy.y, 0);
-      const auraR = clamp(rawRadius, 12, 360);
+      const ex = enemy.x;
+      const ey = enemy.y;
+      const auraR = clamp(enemy.bulwarkAuraRadius!, 12, 360);
       ctx.beginPath();
       ctx.arc(ex, ey, auraR, 0, Math.PI * 2);
       ctx.fill();
@@ -1303,16 +1347,12 @@ function drawEnemyGroundAuras(
     ctx.fillStyle = PALETTE.damageNumber.stroke;
     for (let i = 0; i < enemies.length; i += 1) {
       const enemy = enemies[i]!;
-      const rawRadius = enemy.bulwarkAuraRadius;
-      if (rawRadius === undefined || !Number.isFinite(rawRadius) || rawRadius <= 0) {
+      if (!isActiveWarderGroundAuraEmitter(enemy, isHorizontal)) {
         continue;
       }
-      if (Number.isFinite(enemy.hp) && enemy.hp <= 0) {
-        continue;
-      }
-      const ex = finiteOr(enemy.x, 0);
-      const ey = finiteOr(enemy.y, 0);
-      const auraR = clamp(rawRadius, 12, 360);
+      const ex = enemy.x;
+      const ey = enemy.y;
+      const auraR = clamp(enemy.bulwarkAuraRadius!, 12, 360);
       const dRad = clamp(auraR * 0.045, 3, 5.5);
 
       ctx.lineWidth = 3.6;
@@ -1357,16 +1397,12 @@ function drawEnemyGroundAuras(
   if (hasActiveWarderAura) {
     for (let i = 0; i < enemies.length; i += 1) {
       const enemy = enemies[i]!;
-      const rawRadius = enemy.bulwarkAuraRadius;
-      if (rawRadius === undefined || !Number.isFinite(rawRadius) || rawRadius <= 0) {
+      if (!isActiveWarderGroundAuraEmitter(enemy, isHorizontal)) {
         continue;
       }
-      if (Number.isFinite(enemy.hp) && enemy.hp <= 0) {
-        continue;
-      }
-      const ex = finiteOr(enemy.x, 0);
-      const ey = finiteOr(enemy.y, 0);
-      const auraR = clamp(rawRadius, 12, 360);
+      const ex = enemy.x;
+      const ey = enemy.y;
+      const auraR = clamp(enemy.bulwarkAuraRadius!, 12, 360);
       const dRad = clamp(auraR * 0.045, 3, 5.5);
 
       // High-contrast outer containment ring (WCAG >= 4.8:1 over all road surfaces & #bc8025)
@@ -2085,7 +2121,7 @@ function drawExpansionSpeciesDetails(
   }
 
   if (species === 'flare-skitter') {
-    const isVolatile = enemy.selfDestructOnAttack === true;
+    const isVolatile = isEnemySelfDestructVolatile(enemy);
     const hasBastionShield = Number.isFinite(enemy.shield) && enemy.shield > 0;
     const sacR = Math.max(4.0, r * 0.44);
 
@@ -2311,7 +2347,7 @@ function drawExpansionSpeciesDetails(
   }
 
   if (species === 'kiln-ram') {
-    const isEnraged = enemy.enraged === true;
+    const isEnraged = isCanvasEnemyVisualEnraged(enemy);
     let preEnrage = 0;
     if (!isEnraged) {
       KILN_RAM_PRE_ENRAGE_SCRATCH.kind = 'kiln-ram';
@@ -2503,8 +2539,8 @@ function drawEnemyDetails(
     Number.isFinite(enemy.chargeRatio) &&
     enemy.chargeRatio > 0.01;
   const isNonBoss = enemy.isBoss !== true && enemy.kind !== 'boss';
-  const hasSelfDestruct = isNonBoss && enemy.selfDestructOnAttack === true;
-  const hasEnraged = isNonBoss && enemy.enraged === true;
+  const hasSelfDestruct = isNonBoss && isEnemySelfDestructVolatile(enemy);
+  const hasEnraged = isNonBoss && isCanvasEnemyVisualEnraged(enemy);
   const hasShield = Number.isFinite(enemy.shield) && enemy.shield > 0;
   const hasStateOverlay = hasCharge || hasSelfDestruct || hasEnraged || hasShield;
 
@@ -3304,9 +3340,9 @@ function drawEnemy(
       hullFill = SPECIES_HULL_CINDER_BROOD;
       rimStroke = colors.broodViolet;
     } else if (species === 'kiln-ram') {
-      hullFill =
-        enemy.enraged === true ? SPECIES_HULL_KILN_RAM_ENRAGED : SPECIES_HULL_KILN_RAM_CALM;
-      rimStroke = enemy.enraged === true ? colors.kilnEnraged : colors.amberAccent;
+      const isKilnEnraged = isCanvasEnemyVisualEnraged(enemy);
+      hullFill = isKilnEnraged ? SPECIES_HULL_KILN_RAM_ENRAGED : SPECIES_HULL_KILN_RAM_CALM;
+      rimStroke = isKilnEnraged ? colors.kilnEnraged : colors.amberAccent;
     }
     ctx.fillStyle = hullFill;
     ctx.fill();
@@ -3346,7 +3382,7 @@ function drawEnemy(
     !isBoss &&
     safeHp > 0 &&
     species === 'flare-skitter' &&
-    enemy.selfDestructOnAttack !== false &&
+    isEnemySelfDestructVolatile(enemy) &&
     Number.isFinite(enemy.y) &&
     enemy.y >= FLARE_SKITTER_POUNCE_MIN_Y
   ) {
@@ -5868,18 +5904,31 @@ export class CanvasRenderer implements CanvasStrobeGate {
       snapshot.phase === 'victory' ||
       snapshot.phase === 'defeat';
     const suppressShake = suppressOverlayShake || pipeline.hitstop.isFrozen || reducedMotion;
-    const shake = suppressShake
+    const shakeOverride = options.shakeOverride;
+    const hasShakeOverride = shakeOverride !== undefined;
+    const rawShake = suppressShake
       ? CANVAS_ZERO_SHAKE
-      : options.shakeOverride !== undefined
-        ? options.shakeOverride
+      : shakeOverride !== undefined
+        ? shakeOverride
         : pipeline.screenShake.sample(pipeline.accessibility, CANVAS_SHAKE_SCRATCH);
+    const maxShakeOffsetPx = hasShakeOverride
+      ? CANVAS_SHAKE_OVERRIDE_MAX_OFFSET_PX
+      : DEFAULT_FEEL_CONFIG.screenShake.heavyMaxOffsetPx;
+    const maxShakeRotationRad = hasShakeOverride
+      ? CANVAS_SHAKE_OVERRIDE_MAX_ROTATION_RAD
+      : DEFAULT_FEEL_CONFIG.screenShake.maxRotationRad;
+    const sx = suppressShake ? 0 : sanitizeShakeComponent(rawShake.offsetX, maxShakeOffsetPx);
+    const sy = suppressShake ? 0 : sanitizeShakeComponent(rawShake.offsetY, maxShakeOffsetPx);
+    const srot = suppressShake
+      ? 0
+      : sanitizeShakeComponent(rawShake.rotationRad, maxShakeRotationRad);
     const maxSightLength = Math.hypot(width, height);
 
     ctx.save();
-    if (shake.offsetX !== 0 || shake.offsetY !== 0 || shake.rotationRad !== 0) {
-      ctx.translate(width * 0.5 + shake.offsetX, height * 0.5 + shake.offsetY);
-      if (shake.rotationRad !== 0) {
-        ctx.rotate(shake.rotationRad);
+    if (sx !== 0 || sy !== 0 || srot !== 0) {
+      ctx.translate(width * 0.5 + sx, height * 0.5 + sy);
+      if (srot !== 0) {
+        ctx.rotate(srot);
       }
       ctx.translate(-width * 0.5, -height * 0.5);
     }
