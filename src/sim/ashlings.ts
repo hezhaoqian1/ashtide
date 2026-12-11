@@ -174,6 +174,32 @@ export function resolveExpansionTideReplacementKey(tideNumber: number): number |
 }
 
 /**
+ * Resolves the non-Boss Endless pacing reference key in `EXPANSION_TIDE_REPLACEMENTS` (`16..19`)
+ * whose `startDelaySec` / `intervalSec` cadence matches `EXPANSION_ELITE_SCHEDULE[16..19]`.
+ * - Non-finite tides, authored tides (`tide <= 20`), explicit own replacement overrides, and
+ *   Endless Boss tides (`tide % 5 === 0`, which keep T20 Boss-entrance `2.0..4.6s` clearance):
+ *   returns `undefined` (100% bit-identical for all `tide <= 20` and Boss Endless tides).
+ * - Endless non-Boss tides (`tide > 20 && tide % 5 !== 0`) falling back to key `20`:
+ *   returns `16 + ((tide - 21) % 5)` when that own key exists in `EXPANSION_TIDE_REPLACEMENTS`.
+ */
+export function resolveEndlessNonBossPacingKey(tideNumber: number): number | undefined {
+  if (!Number.isFinite(tideNumber)) {
+    return undefined;
+  }
+  const tide = Math.trunc(tideNumber);
+  if (
+    tide <= 20 ||
+    tide % 5 === 0 ||
+    hasOwn.call(EXPANSION_TIDE_REPLACEMENTS, tide) ||
+    !hasOwn.call(EXPANSION_TIDE_REPLACEMENTS, 20)
+  ) {
+    return undefined;
+  }
+  const cycleKey = 16 + ((tide - 21) % 5);
+  return hasOwn.call(EXPANSION_TIDE_REPLACEMENTS, cycleKey) ? cycleKey : undefined;
+}
+
+/**
  * Applies expansion tide spawn-group replacements deterministically (pure function).
  * Per-species Yield-to-SSOT guard:
  * - Only positive finite `count` entries in `baseGroups` mark a species as already present (zero-count
@@ -223,6 +249,25 @@ export function resolveExpansionTideSpawnGroups(
     }
   }
 
+  const pacingKey = resolveEndlessNonBossPacingKey(tideNumber);
+  const pacingRule = pacingKey !== undefined ? EXPANSION_TIDE_REPLACEMENTS[pacingKey] : undefined;
+  let pacingById: Record<string, DataTideSpawnGroup> | undefined;
+  if (pacingRule !== undefined) {
+    pacingById = Object.create(null) as Record<string, DataTideSpawnGroup>;
+    for (let i = 0; i < pacingRule.addGroups.length; i += 1) {
+      const pg = pacingRule.addGroups[i]!;
+      if (
+        !hasOwn.call(pacingById, pg.ashlingId) &&
+        Number.isFinite(pg.startDelaySec) &&
+        pg.startDelaySec >= 0 &&
+        Number.isFinite(pg.intervalSec) &&
+        pg.intervalSec > 0
+      ) {
+        pacingById[pg.ashlingId] = pg;
+      }
+    }
+  }
+
   // Per-species filtering of rule.addGroups. Also track expansion species separately from
   // non-expansion helper host slots (e.g. Commit E12 ash-mite:1 on T11/14/16/17) so full
   // expansion SSOT merges yield by exact reference without double-deducting base species
@@ -256,12 +301,26 @@ export function resolveExpansionTideSpawnGroups(
       totalExpansionAddCount += addCount;
     }
     if (!hasOwn.call(presentIds, added.ashlingId)) {
+      const pacingGroup =
+        pacingById !== undefined && hasOwn.call(pacingById, added.ashlingId)
+          ? pacingById[added.ashlingId]
+          : undefined;
+      const nextStartDelaySec =
+        pacingGroup !== undefined ? pacingGroup.startDelaySec : added.startDelaySec;
+      const nextIntervalSec =
+        pacingGroup !== undefined ? pacingGroup.intervalSec : added.intervalSec;
+      const unchanged =
+        addCount === added.count &&
+        nextStartDelaySec === added.startDelaySec &&
+        nextIntervalSec === added.intervalSec;
       filteredAddGroups.push(
-        addCount === added.count
+        unchanged
           ? added
           : {
               ...added,
               count: addCount,
+              startDelaySec: nextStartDelaySec,
+              intervalSec: nextIntervalSec,
             },
       );
       filteredAddCount += addCount;

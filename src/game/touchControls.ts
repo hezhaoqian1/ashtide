@@ -790,7 +790,11 @@ export class TouchInputTracker {
     }
 
     this.touchMode = false;
-    this.suppressedPointerIds.clear();
+    for (const [id, wasTouch] of this.suppressedPointerIds) {
+      if (wasTouch) {
+        this.suppressedPointerIds.delete(id);
+      }
+    }
     return true;
   }
 

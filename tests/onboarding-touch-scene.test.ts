@@ -13286,4 +13286,229 @@ describe('Round 2B: AshtideScene touch controls, onboarding flow & Armory/Settle
       win.localStorage = prevStorage;
     }
   });
+
+  it('73. [Wave-32G / R113-5] Live prefers-reduced-motion toggle invalidates Upgrade & Armory overlay caches immediately, and scene shutdown resets prefersReducedMotion before syncing climaxVictoryOutro, bossPresentation, and ashlingDebutBanner', () => {
+    interface Wave32GSceneAccess
+      extends Omit<SceneTestAccess, 'ashlingDebutBanner' | 'climaxVictoryOutro'> {
+      prefersReducedMotion: boolean;
+      lastUpgradeOverlayValid: boolean;
+      lastUpgradeOverlayTide: number;
+      lastArmoryOverlayValid: boolean;
+      lastArmoryOverlayPhase: string;
+      ashlingDebutBanner: {
+        reducedMotion: boolean;
+        onTideEntered(tide: number, isStressMode: boolean, reducedMotion?: boolean): boolean;
+        getViewState(): {
+          readonly active: boolean;
+          readonly alpha: number;
+          readonly slideOffsetY: number;
+          readonly plateY: number;
+        };
+        dismiss(): void;
+      };
+      climaxVictoryOutro: {
+        start(
+          isClimax: boolean,
+          accessibility?: {
+            flashEnabled?: boolean;
+            flashIntensity?: number;
+            reducedMotion?: boolean;
+          },
+        ): { readonly active: boolean; readonly reducedMotion: boolean };
+        reset(): void;
+        getSnapshot(): {
+          readonly active: boolean;
+          readonly act: string;
+          readonly reducedMotion: boolean;
+        };
+      };
+      climaxFlashA11yScratch: {
+        flashEnabled: boolean;
+        flashIntensity: number;
+        reducedMotion: boolean;
+      };
+      bossA11yScratch: {
+        flashEnabled: boolean;
+        flashIntensity: number;
+        reducedMotion: boolean;
+      };
+      bossPresentation: {
+        lastReducedMotion: boolean;
+      };
+    }
+
+    const win = (globalThis as Record<string, unknown>).window as {
+      location: { search: string };
+      localStorage: StorageLike;
+      matchMedia?: (query: string) => unknown;
+    };
+    const prevSearch = win.location.search;
+    const prevStorage = win.localStorage;
+    const prevMatchMedia = win.matchMedia;
+
+    let reducedMotionMatches = false;
+    const mqlListeners = new Set<(ev: { matches: boolean }) => void>();
+    const emitReducedMotion = (matches: boolean): void => {
+      reducedMotionMatches = matches;
+      for (const fn of mqlListeners) {
+        fn({ matches });
+      }
+    };
+
+    try {
+      win.location.search = '';
+      win.localStorage = createMemoryStorage();
+      win.matchMedia = (query: string) => {
+        if (query === '(prefers-reduced-motion: reduce)') {
+          return {
+            get matches() {
+              return reducedMotionMatches;
+            },
+            addEventListener: (_type: string, fn: (ev: { matches: boolean }) => void) => {
+              mqlListeners.add(fn);
+            },
+            removeEventListener: (_type: string, fn: (ev: { matches: boolean }) => void) => {
+              mqlListeners.delete(fn);
+            },
+          };
+        }
+        return { matches: false };
+      };
+
+      const scene = new AshtideScene();
+      scene.getMetaStore().resetForTesting({
+        ash: 0,
+        unlockedTurretIds: ['ashrain'],
+        selectedTurretId: 'ashrain',
+        onboarding: { completed: true, aimed: true, shiftedThrottle: true, pickedCard: true },
+      });
+      scene.create();
+      const s = scene as unknown as Wave32GSceneAccess;
+
+      let shutdownEmitted = false;
+      try {
+        expect(mqlListeners.size).toBe(1);
+        expect(s.prefersReducedMotion).toBe(false);
+        expect(s.isReducedMotionActive()).toBe(false);
+        // Disable UI flash so flashKey stays 0 across reduced-motion toggles —
+        // proving overlay redraw depends strictly on explicit cache invalidation.
+        s.accessibility.flashEnabled = false;
+
+        // 1A. Upgrade overlay open: live prefers-reduced-motion false -> true MUST immediately invalidate Upgrade cache
+        s.sim.phase = 'upgrade';
+        s.sim.activeDraftKind = 'rule_card';
+        s.sim.upgradeChoices = [
+          { id: 'c1', name: '改写甲', category: '炮体改造', summary: '测试效果一', kind: 'rule_card' },
+          { id: 'c2', name: '改写乙', category: '弹道附加', summary: '测试效果二', kind: 'rule_card' },
+          { id: 'c3', name: '改写丙', category: '生存', summary: '测试效果三', kind: 'rule_card' },
+        ];
+        s.enterUpgradePhase();
+        s.renderOverlays();
+        expect(s.lastUpgradeOverlayValid).toBe(true);
+        expect(s.lastUpgradeOverlayTide).toBe(s.sim.tide);
+
+        s.overlayGfx.clear();
+        emitReducedMotion(true);
+        expect(s.isReducedMotionActive()).toBe(true);
+        expect(s.lastUpgradeOverlayValid).toBe(false);
+        expect(s.lastUpgradeOverlayTide).toBe(-1);
+
+        // Next renderOverlays() immediately redraws without waiting for any other state change
+        s.renderOverlays();
+        expect(s.lastUpgradeOverlayValid).toBe(true);
+        expect(s.overlayGfx.fillRects.length).toBeGreaterThan(0);
+
+        // Steady-state frame with no further changes performs 0 Upgrade overlay redraws
+        s.overlayGfx.clear();
+        s.renderOverlays();
+        expect(s.overlayGfx.fillRects.length).toBe(0);
+
+        // Toggle back true -> false while Upgrade overlay stays open
+        s.overlayGfx.clear();
+        emitReducedMotion(false);
+        expect(s.isReducedMotionActive()).toBe(false);
+        expect(s.lastUpgradeOverlayValid).toBe(false);
+        s.renderOverlays();
+        expect(s.lastUpgradeOverlayValid).toBe(true);
+        expect(s.overlayGfx.fillRects.length).toBeGreaterThan(0);
+
+        // Steady-state frame after reverting reduced motion also performs 0 Upgrade overlay redraws
+        s.overlayGfx.clear();
+        s.renderOverlays();
+        expect(s.overlayGfx.fillRects.length).toBe(0);
+
+        // 1B. Armory overlay open: live prefers-reduced-motion false -> true MUST immediately invalidate Armory cache
+        s.sim.phase = 'combat';
+        s.openArmory(0);
+        expect(s.armoryOpen).toBe(true);
+        s.renderOverlays();
+        expect(s.lastArmoryOverlayValid).toBe(true);
+        expect(s.lastArmoryOverlayPhase).not.toBe('');
+
+        s.overlayGfx.clear();
+        emitReducedMotion(true);
+        expect(s.isReducedMotionActive()).toBe(true);
+        expect(s.lastArmoryOverlayValid).toBe(false);
+        expect(s.lastArmoryOverlayPhase).toBe('');
+
+        // Next renderOverlays() immediately redraws Armory without any other state change
+        s.renderOverlays();
+        expect(s.lastArmoryOverlayValid).toBe(true);
+        expect(s.overlayGfx.fillRects.length).toBeGreaterThan(0);
+
+        // Steady-state frame with no further changes performs 0 Armory overlay redraws
+        s.overlayGfx.clear();
+        s.renderOverlays();
+        expect(s.overlayGfx.fillRects.length).toBe(0);
+
+        // 2. While prefers-reduced-motion === true (ashlingDebutBanner, climaxVictoryOutro, and
+        //    bossPresentation all latched reducedMotion === true), emitting 'shutdown' MUST reset
+        //    prefersReducedMotion BEFORE resetClimaxVictoryOutroState() & ashlingDebutBanner sync,
+        //    and sync bossPresentation accessibility so none are left stuck with stale reducedMotion === true.
+        s.climaxVictoryOutro.start(true);
+        emitReducedMotion(true);
+        expect(s.prefersReducedMotion).toBe(true);
+        expect(s.ashlingDebutBanner.reducedMotion).toBe(true);
+        expect(s.climaxVictoryOutro.getSnapshot().active).toBe(true);
+        expect(s.climaxVictoryOutro.getSnapshot().reducedMotion).toBe(true);
+        expect(s.climaxFlashA11yScratch.reducedMotion).toBe(true);
+        expect(s.bossPresentation.lastReducedMotion).toBe(true);
+        expect(s.bossA11yScratch.reducedMotion).toBe(true);
+        expect(s.ashlingDebutBanner.onTideEntered(6, false)).toBe(true);
+        expect(s.ashlingDebutBanner.getViewState().slideOffsetY).toBe(0);
+
+        s.events.emit('shutdown');
+        shutdownEmitted = true;
+
+        expect(s.prefersReducedMotion).toBe(false);
+        expect(s.isReducedMotionActive()).toBe(false);
+        expect(s.ashlingDebutBanner.reducedMotion).toBe(false);
+        expect(s.climaxVictoryOutro.getSnapshot().active).toBe(false);
+        expect(s.climaxVictoryOutro.getSnapshot().reducedMotion).toBe(false);
+        expect(s.climaxFlashA11yScratch.reducedMotion).toBe(false);
+        expect(s.bossPresentation.lastReducedMotion).toBe(false);
+        expect(s.bossA11yScratch.reducedMotion).toBe(false);
+
+        // Behavioral verification: triggering climaxVictoryOutro or debut banner without explicit
+        // reducedMotion override uses reset reducedMotion === false (no stale latched flag).
+        expect(s.climaxVictoryOutro.start(true).reducedMotion).toBe(false);
+        s.climaxVictoryOutro.reset();
+
+        expect(s.ashlingDebutBanner.onTideEntered(6, false)).toBe(true);
+        const postShutdownView = s.ashlingDebutBanner.getViewState();
+        expect(postShutdownView.active).toBe(true);
+        expect(postShutdownView.slideOffsetY).toBeCloseTo(-6, 4);
+        expect(postShutdownView.plateY).toBeCloseTo(68, 4);
+        s.ashlingDebutBanner.dismiss();
+      } finally {
+        if (!shutdownEmitted) {
+          s.events.emit('shutdown');
+        }
+      }
+    } finally {
+      win.matchMedia = prevMatchMedia;
+      win.location.search = prevSearch;
+      win.localStorage = prevStorage;
+    }
+  });
 });

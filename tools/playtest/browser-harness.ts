@@ -1310,6 +1310,10 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     // to active measured frames (!isWarmupFrame && !isEndPhaseFrame && !wasInEndPhase).
     const isEndPhaseFrame = t.phase === 'victory' || t.phase === 'defeat';
     const isActiveMeasuredFrame = !isWarmupFrame && !isEndPhaseFrame && !wasInEndPhase;
+    // [R64-7] Only close tideTimeline or count a lethal overheat when >=1 measured frame actually
+    // ran; a zero-measured-frame lethal entry (e.g. warmupFrames=0 frame-1 defeat) must leave
+    // tideTimeline=[] and overheatCount=0 cleanly untouched.
+    const hasMeasuredHistory = measuredFrames > 0;
     let countedMeasuredOverheatThisFrame = false;
     if (t.turret && !wasInEndPhase) {
       if (!t.turret.overheated) {
@@ -1317,7 +1321,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       } else if (
         !isWarmupFrame &&
         !measuredOverheatEpisodeCounted &&
-        (!isEndPhaseFrame || !prevOverheated)
+        (!isEndPhaseFrame || (!prevOverheated && hasMeasuredHistory))
       ) {
         overheatCount += 1;
         measuredOverheatEpisodeCounted = true;
@@ -1337,7 +1341,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
     const killDelta = Math.max(0, (Number.isFinite(t.kills) ? t.kills : 0) - prevKills);
     prevKills = Number.isFinite(t.kills) ? t.kills : prevKills;
 
-    if (!isWarmupFrame && !wasInEndPhase) {
+    if (!isWarmupFrame && !wasInEndPhase && (!isEndPhaseFrame || hasMeasuredHistory)) {
       const isMeasuredCombatFrame = isActiveMeasuredFrame && t.phase === 'combat';
       const tideKey = String(t.tide);
       if (isMeasuredCombatFrame) {
@@ -1845,21 +1849,33 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
           endPhaseEnteredWallMs = tBefore;
         }
       }
-      // [R29-D3-1/R29-R2-P1-2] Snapshot pre-settlement combat heap once at the frozen pre-end frame
+      // [R29-D3-1/R29-R2-P1-2/R64-7] Snapshot pre-settlement combat heap once at the frozen pre-end frame
       // (clamped to <= renderedFrames even if defeat occurs before warmupFrames completes).
+      // When warmup-complete already fired and measuredFrames===0 (e.g. warmupFrames===0 frame-1 defeat
+      // or first post-warmup frame defeat), advance to renderedFrames (> cfg.warmupFrames) so
+      // end-phase-enter carries a distinct monotonic frame > warmup-complete's start baseline.
       endPhaseFrozenFrame =
-        Math.min(Math.max(0, renderedFrames - 1), cfg.warmupFrames) + measuredFrames;
+        warmupPausedDone && measuredFrames === 0 && renderedFrames > cfg.warmupFrames
+          ? renderedFrames
+          : Math.min(Math.max(0, renderedFrames - 1), cfg.warmupFrames) + measuredFrames;
       if (preFrameHeapMb !== null) {
         recordHeapSampleAt(endPhaseFrozenFrame, preFrameHeapMb);
       }
     }
 
-    // [R31-4 / R35-5A] LongTask attribution windows (combatWinStart..End) include combat->upgrade
-    // and combat->victory/defeat transition frames so >=50ms Tide-Clear/Boss-Kill stalls are always
-    // captured in combatLongTasks, while combatFrameWorkMs/perfByTide/combatWallDurationMs strictly
-    // measure active phase==='combat' frames (preserving 1:1 subset, per-tide count & FPS invariants).
+    // [R31-4 / R35-5A / C3-5 / R64-7] Intentional dual contract:
+    // - LongTask attribution windows (combatWinStart..End) retain combat->upgrade/intermission and
+    //   post-measured combat->victory/defeat transition frames so >=50ms Tide-Clear/Boss-Kill stalls
+    //   are never hidden from combatLongTasks, while zero-measured-frame lethal entries
+    //   (isEndPhase && measuredFrames === 0) are excluded so unmeasured runs never pollute
+    //   measuredStartWallMs or combatWin.
+    // - combatFrames/combatFrameWorkMs/perfByTide/combatWallDurationMs strictly measure pure
+    //   phase==='combat' frames (excluding upgrade/intermission setup frames per [C3-5] & [R35-5A]).
     const wasCombatFrame =
-      !isWarmupFrame && !wasInEndPhase && (lastPhase === 'combat' || telemetryAfter.phase === 'combat');
+      !isWarmupFrame &&
+      !wasInEndPhase &&
+      !(isEndPhase && measuredFrames === 0) &&
+      (lastPhase === 'combat' || telemetryAfter.phase === 'combat');
     const combatFrameTide =
       lastPhase === 'combat' && lastTelemetry !== null ? lastTelemetry.tide : telemetryAfter.tide;
     if (wasCombatFrame) {
@@ -2073,7 +2089,7 @@ export function buildBrowserHarnessScript(config: BrowserHarnessConfig): string 
       lastTelemetry ??
       (typeof window.__ashtideTelemetry === 'function' ? window.__ashtideTelemetry() : null);
     const endWall = endPhaseEnteredWallMs ?? finishedWallMs ?? realPerfNow();
-    const startWall = measuredStartWallMs ?? firstTelemetryWallMs;
+    const startWall = measuredStartWallMs ?? warmupResumeWallMs ?? firstTelemetryWallMs;
     const rawWallMs = startWall !== null ? Math.max(0, endWall - startWall) : 0;
     const effectivePauseMs = frozeFromLastActive
       ? screenshotPauseMsAtLastActive

@@ -72,7 +72,7 @@ function fireOnce(s: SimState, aimX: number, aimY: number, ticks = 45, throttleT
 }
 
 describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
-  it('enforces promoted live registration (30/50), backward-compat Batch 3A exports, copy redlines, conflicts/exclusions, 96-key CardModifiers, and sim purity', () => {
+  it('enforces promoted live registration (30/50), backward-compat Batch 3A exports, copy redlines, conflicts/exclusions, 98-key CardModifiers, and sim purity', () => {
     expect(EXPANSION_UPGRADE_CARDS.length).toBe(30); expect(EXPANSION_IMPLEMENTED_CARDS.length).toBe(30);
     expect(ALL_UPGRADE_CARDS.length).toBe(UPGRADE_CARDS.length + 30); expect(ALL_IMPLEMENTED_UPGRADE_CARDS.length).toBe(50);
     expect(BATCH3A_EXPANSION_CARDS.map((c) => c.id)).toEqual([...BATCH3A_IDS]);
@@ -81,7 +81,7 @@ describe('Batch 3A expansion cards (#26, #33, #39, #52, #59)', () => {
     }
 
     const base = createSimState(300001);
-    expect(Object.keys(base.cardMods).length).toBe(96); expect(base.expansionMods).toBeUndefined();
+    expect(Object.keys(base.cardMods).length).toBe(98); expect(base.expansionMods).toBeUndefined();
 
     const forbidden = /僵尸|丧尸|波次|(?<![a-z])zombies?(?![a-z])|(?<![a-z])plants?(?![a-z])|(?<![a-z])zergs?(?![a-z])|(?<![a-z])waves?(?![a-z])|(?<![a-z])boss(?:es)?(?![a-z])/iu;
     const staleNamesRe = /冷膛点射|蓄荷雷链|裂潮收割/;

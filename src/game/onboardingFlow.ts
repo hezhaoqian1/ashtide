@@ -589,7 +589,15 @@ export class OnboardingFlowController {
         PATCH_BIT_PICKED_CARD |
         PATCH_BIT_COMPLETED;
     }
-    const nextPendingMask = prevPendingMask & ~satisfiedMask;
+    let nextPendingMask = prevPendingMask & ~satisfiedMask;
+    if (
+      nextCompleted &&
+      !prevCompleted &&
+      !extCompleted &&
+      !(extAimed && extShiftedThrottle && extPickedCard)
+    ) {
+      nextPendingMask |= PATCH_BIT_COMPLETED;
+    }
 
     this.aimed = nextAimed;
     this.shiftedThrottle = nextShiftedThrottle;
