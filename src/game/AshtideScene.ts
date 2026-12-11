@@ -17509,6 +17509,34 @@ export class AshtideScene extends Phaser.Scene {
     p.renderColorHint = renderColorHint;
   }
 
+  private fillDeliveryProjScratch(
+    p: Projectile,
+    px: number,
+    py: number,
+    isRedlineShot: boolean,
+  ): DeliveryProjectileSnapshot {
+    const scratch = this.deliveryProjScratch;
+    scratch.x = px;
+    scratch.y = py;
+    scratch.vx = p.vx;
+    scratch.vy = p.vy;
+    scratch.radius = p.radius;
+    scratch.delivery = p.delivery;
+    scratch.weaponId = p.weaponId;
+    scratch.isCrit = p.isCrit;
+    scratch.inRedline = isRedlineShot;
+    scratch.piercedCount = p.piercedCount;
+    scratch.bouncedCount = p.bouncedCount;
+    scratch.targetX = p.targetX;
+    scratch.targetY = p.targetY;
+    scratch.blastRadius = p.blastRadius;
+    scratch.mortarProgress = p.mortarProgress;
+    scratch.fuseRemainingTicks = p.fuseRemainingTicks;
+    scratch.fuseTicks = p.fuseTicks;
+    scratch.bladePhase = p.bladePhase;
+    return scratch;
+  }
+
   private syncRedlineProjectiles(
     redlineBoostNow: boolean,
     emitBladeAudio = false,
@@ -27774,16 +27802,14 @@ export class AshtideScene extends Phaser.Scene {
     const projCount = this.sim.projectiles.length;
     if (projCount > 0) {
       hasPriorWorldFxOverlay = true;
-      // Pass 1 (batched, zero-GC): 0x0d1015 dark contrast backing beneath all inline rapid_stream bolts
-      // (normal/bounced/deployable +2.0px @ 0.85 matching drawDeliveryProjectile; redline +2.4px @ 0.90)
+      // Pass 1 (batched, zero-GC): emit all 0x0d1015 dark contrast backings & mortar ground shadows
+      // across ALL 6 turret deliveries strictly before any Pass-2 bright foregrounds (zero dark-bite).
+      // Inline rapid_stream bolts keep exact +2.0px @ 0.85 (redline +2.4px @ 0.90) backing geometry
       // so worst-case Flash-OFF contrast over #4e5460 + 2x Warder & #bc8025 clears >= 4.0:1 (> 3.05:1).
       const fastProjTri = typeof fx.fillTriangle === 'function';
       let lastBackingAlpha = -1;
       for (let i = 0; i < projCount; i += 1) {
         const p = this.sim.projectiles[i]!;
-        if (p.delivery !== undefined && p.delivery !== 'rapid_stream') {
-          continue;
-        }
         const pos = this.renderInterp.getProjectilePos(p, renderAlpha, this.interpPosScratch);
         const px = pos.x;
         const py = pos.y;
@@ -27791,6 +27817,21 @@ export class AshtideScene extends Phaser.Scene {
         const isRedlineShot =
           !isDeployableShot &&
           (typeof p.inRedline === 'boolean' ? p.inRedline : this.redlineProjectileIds.has(p.id));
+        if (p.delivery !== undefined && p.delivery !== 'rapid_stream') {
+          drawDeliveryProjectile(
+            fx,
+            this.fillDeliveryProjScratch(p, px, py, isRedlineShot),
+            flashVisible,
+            worldFlashIntensity,
+            this.visualTimeMs,
+            WORLD_PROJECTILE_CLIP_BOUNDS,
+            p.delivery === 'delayed_mortar' ? WORLD_HIGHWAY_CLIP_BOUNDS : undefined,
+            worldReducedMotion,
+            'backing',
+          );
+          lastBackingAlpha = -1;
+          continue;
+        }
         const speed = Math.hypot(p.vx, p.vy) || 1;
         const nx = p.vx / speed;
         const ny = p.vy / speed;
@@ -27829,22 +27870,24 @@ export class AshtideScene extends Phaser.Scene {
                 ? 6
                 : 4;
         const backingAlpha = isRedlineShot ? 0.9 : 0.85;
-        if (fastProjTri && backingAlpha !== lastBackingAlpha) {
-          fx.fillStyle(0x0d1015, backingAlpha);
+        const reuseBackingStyle = fastProjTri && backingAlpha === lastBackingAlpha;
+        if (
+          fillThickLineFast(
+            fx,
+            tailX,
+            tailY,
+            headX,
+            headY,
+            outerWidth + (isRedlineShot ? 2.4 : 2.0),
+            0x0d1015,
+            backingAlpha,
+            WORLD_PROJECTILE_CLIP_BOUNDS,
+            reuseBackingStyle,
+          ) &&
+          fastProjTri
+        ) {
           lastBackingAlpha = backingAlpha;
         }
-        fillThickLineFast(
-          fx,
-          tailX,
-          tailY,
-          headX,
-          headY,
-          outerWidth + (isRedlineShot ? 2.4 : 2.0),
-          0x0d1015,
-          backingAlpha,
-          WORLD_PROJECTILE_CLIP_BOUNDS,
-          fastProjTri,
-        );
       }
     }
     for (let i = 0; i < projCount; i += 1) {
@@ -27857,34 +27900,16 @@ export class AshtideScene extends Phaser.Scene {
         !isDeployableShot &&
         (typeof p.inRedline === 'boolean' ? p.inRedline : this.redlineProjectileIds.has(p.id));
       if (p.delivery !== undefined && p.delivery !== 'rapid_stream') {
-        const scratch = this.deliveryProjScratch;
-        scratch.x = px;
-        scratch.y = py;
-        scratch.vx = p.vx;
-        scratch.vy = p.vy;
-        scratch.radius = p.radius;
-        scratch.delivery = p.delivery;
-        scratch.weaponId = p.weaponId;
-        scratch.isCrit = p.isCrit;
-        scratch.inRedline = isRedlineShot;
-        scratch.piercedCount = p.piercedCount;
-        scratch.bouncedCount = p.bouncedCount;
-        scratch.targetX = p.targetX;
-        scratch.targetY = p.targetY;
-        scratch.blastRadius = p.blastRadius;
-        scratch.mortarProgress = p.mortarProgress;
-        scratch.fuseRemainingTicks = p.fuseRemainingTicks;
-        scratch.fuseTicks = p.fuseTicks;
-        scratch.bladePhase = p.bladePhase;
         drawDeliveryProjectile(
           fx,
-          scratch as DeliveryProjectileSnapshot,
+          this.fillDeliveryProjScratch(p, px, py, isRedlineShot),
           flashVisible,
           worldFlashIntensity,
           this.visualTimeMs,
           WORLD_PROJECTILE_CLIP_BOUNDS,
           p.delivery === 'delayed_mortar' ? WORLD_HIGHWAY_CLIP_BOUNDS : undefined,
           worldReducedMotion,
+          'foreground',
         );
         continue;
       }
